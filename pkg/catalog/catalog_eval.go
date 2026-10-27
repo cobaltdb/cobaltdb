@@ -104,24 +104,8 @@ var scalarFunctionHandlers = map[string]functionHandler{
 			return "text", nil
 		}
 	},
-	"TIME": func(args []interface{}) (interface{}, error) {
-		if len(args) < 1 || args[0] == nil {
-			return nil, nil
-		}
-		if t, ok := parseFlexibleTime(ValueToStringKey(args[0])); ok {
-			return t.Format("15:04:05"), nil
-		}
-		return args[0], nil
-	},
-	"DATETIME": func(args []interface{}) (interface{}, error) {
-		if len(args) < 1 || args[0] == nil {
-			return nil, nil
-		}
-		if t, ok := parseFlexibleTime(ValueToStringKey(args[0])); ok {
-			return t.Format("2006-01-02 15:04:05"), nil
-		}
-		return args[0], nil
-	},
+	"TIME":     dateTimeFunc("15:04:05"),
+	"DATETIME": dateTimeFunc("2006-01-02 15:04:05"),
 	"NOW": func(args []interface{}) (interface{}, error) {
 		return time.Now().Format("2006-01-02 15:04:05"), nil
 	},
@@ -156,15 +140,7 @@ var scalarFunctionHandlers = map[string]functionHandler{
 	"MAX": func(args []interface{}) (interface{}, error) {
 		return scalarMinMax(args, true), nil
 	},
-	"DATE": func(args []interface{}) (interface{}, error) {
-		if len(args) < 1 || args[0] == nil {
-			return nil, nil
-		}
-		if t, ok := parseFlexibleTime(ValueToStringKey(args[0])); ok {
-			return t.Format("2006-01-02"), nil
-		}
-		return args[0], nil
-	},
+	"DATE":       dateTimeFunc("2006-01-02"),
 	"YEAR":       dateFieldFunc(func(t time.Time) int64 { return int64(t.Year()) }),
 	"MONTH":      dateFieldFunc(func(t time.Time) int64 { return int64(t.Month()) }),
 	"DAY":        dateFieldFunc(func(t time.Time) int64 { return int64(t.Day()) }),
@@ -364,6 +340,10 @@ func parseFlexibleTime(s string) (time.Time, bool) {
 		"2006-01-02T15:04:05",
 		"2006-01-02 15:04",
 		"2006-01-02",
+		// Non-zero-padded month/day ('2024-1-2'), which CAST(... AS DATE)
+		// used to leave unnormalized so dates compared as strings.
+		"2006-1-2 15:04:05",
+		"2006-1-2",
 		"2006/01/02 15:04:05",
 		"2006/01/02",
 		"2006-01",
@@ -380,6 +360,78 @@ func parseFlexibleTime(s string) (time.Time, bool) {
 		return time.Unix(n, 0).UTC(), true
 	}
 	return time.Time{}, false
+}
+
+// dateTimeFunc builds DATE/DATETIME/TIME(value, modifier...): the value is
+// parsed, SQLite-style modifiers are applied in order, and the result is
+// formatted with layout. Modifiers used to be ignored, so
+// DATE('2024-01-31', '+1 month') returned the input date unchanged.
+func dateTimeFunc(layout string) func(args []interface{}) (interface{}, error) {
+	return func(args []interface{}) (interface{}, error) {
+		if len(args) < 1 || args[0] == nil {
+			return nil, nil
+		}
+		t, ok := parseFlexibleTime(ValueToStringKey(args[0]))
+		if !ok {
+			if len(args) > 1 {
+				return nil, nil
+			}
+			return args[0], nil
+		}
+		for _, m := range args[1:] {
+			if m == nil {
+				return nil, nil
+			}
+			var err error
+			if t, err = applyDateModifier(t, ValueToStringKey(m)); err != nil {
+				return nil, err
+			}
+		}
+		return t.Format(layout), nil
+	}
+}
+
+// applyDateModifier applies one SQLite date modifier: "+N unit" / "-N unit"
+// (unit: second, minute, hour, day, month, year, singular or plural) or
+// "start of day|month|year". Unknown modifiers are an error rather than being
+// ignored.
+func applyDateModifier(t time.Time, mod string) (time.Time, error) {
+	m := strings.ToLower(strings.Join(strings.Fields(mod), " "))
+	switch m {
+	case "start of day":
+		return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, t.Location()), nil
+	case "start of month":
+		return time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, t.Location()), nil
+	case "start of year":
+		return time.Date(t.Year(), time.January, 1, 0, 0, 0, 0, t.Location()), nil
+	}
+	parts := strings.Fields(m)
+	if len(parts) == 2 {
+		n, err := strconv.ParseFloat(parts[0], 64)
+		if err == nil && !math.IsNaN(n) && !math.IsInf(n, 0) {
+			unit := strings.TrimSuffix(parts[1], "s")
+			whole := int(n)
+			switch unit {
+			case "year":
+				if float64(whole) == n {
+					return t.AddDate(whole, 0, 0), nil
+				}
+			case "month":
+				if float64(whole) == n {
+					return t.AddDate(0, whole, 0), nil
+				}
+			case "day":
+				return t.Add(time.Duration(n * float64(24*time.Hour))), nil
+			case "hour":
+				return t.Add(time.Duration(n * float64(time.Hour))), nil
+			case "minute":
+				return t.Add(time.Duration(n * float64(time.Minute))), nil
+			case "second":
+				return t.Add(time.Duration(n * float64(time.Second))), nil
+			}
+		}
+	}
+	return t, fmt.Errorf("unsupported date modifier %q", mod)
 }
 
 // applyStrftime renders t using SQLite-style strftime format specifiers.
@@ -864,6 +916,21 @@ func (ctx *EvalContext) EvalCast(val interface{}, dataType query.TokenType) (int
 	switch dataType {
 	case query.TokenInteger, query.TokenReal, query.TokenText, query.TokenBoolean:
 		return applyCast(val, castTypeToString(dataType))
+	case query.TokenDate, query.TokenTimestamp:
+		// CAST AS DATE/TIMESTAMP used to return the value unchanged, so
+		// '2024-1-2' stayed a string and compared lexically against
+		// '2024-01-15'. Normalize; an unparsable value is NULL (MySQL).
+		if val == nil {
+			return nil, nil
+		}
+		t, ok := parseFlexibleTime(ValueToStringKey(val))
+		if !ok {
+			return nil, nil
+		}
+		if dataType == query.TokenDate {
+			return t.Format("2006-01-02"), nil
+		}
+		return t.Format("2006-01-02 15:04:05"), nil
 	}
 	return val, nil
 }

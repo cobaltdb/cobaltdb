@@ -160,3 +160,25 @@ func TestAmbiguousJoinColumnsAreRejected(t *testing.T) {
 		{"alias in order by", `SELECT a.x AS x FROM a JOIN b ON a.id = b.id ORDER BY x`, "10"},
 	})
 }
+
+// Q10: DATE/DATETIME/TIME ignored their modifiers (DATE('2024-01-31',
+// '+1 month') returned the input) and CAST(... AS DATE) did not normalize
+// '2024-1-2', so cast dates compared as strings. Results match SQLite.
+func TestDateModifiersAndCasts(t *testing.T) {
+	db, ctx := p2db(t)
+	defer func() { _ = db.Close() }()
+
+	runCases(t, db, ctx, []struct{ name, sql, want string }{
+		{"plus month overflows like sqlite", `SELECT DATE('2024-01-31', '+1 month')`, "2024-03-02"},
+		{"chained modifiers", `SELECT DATE('2024-03-15', 'start of month', '-1 day')`, "2024-02-29"},
+		{"leap day plus year", `SELECT DATE('2024-02-29', '+1 year')`, "2025-03-01"},
+		{"datetime hours", `SELECT DATETIME('2024-01-01 10:00:00', '+2 hours')`, "2024-01-01 12:00:00"},
+		{"time minutes", `SELECT TIME('2024-01-01 07:08:09', '+30 minutes')`, "07:38:09"},
+		{"cast normalizes", `SELECT CAST('2024-1-2' AS DATE)`, "2024-01-02"},
+		{"cast dates compare as dates", `SELECT COUNT(*) FROM (SELECT 1 AS one) AS d WHERE CAST('2024-01-15' AS DATE) < CAST('2024-1-2' AS DATE)`, "0"},
+		{"invalid cast is null", `SELECT CAST('garbage' AS DATE)`, "NULL"},
+	})
+	if got := rowsToStr(t, db, ctx, `SELECT DATE('2024-01-01', '+1 fortnight')`); !strings.HasPrefix(got, "ERR:") {
+		t.Errorf("unknown date modifier returned %q, want an error", got)
+	}
+}
