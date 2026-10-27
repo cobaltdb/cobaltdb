@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1128,12 +1129,9 @@ func (c *Catalog) Vacuum(retentionHorizon time.Duration) error {
 		}
 	}
 
-	// Compact index trees (indexes don't have soft-deleted entries)
-	for name, tree := range c.indexTrees {
-		if err := c.compactIndexTreeLocked(name, tree); err != nil {
-			return err
-		}
-	}
+	// Index trees hold no soft-deleted entries, so there is nothing to remove
+	// from them. (They used to be copied into new trees, which lost index
+	// updates committed by transactions still holding the old tree.)
 
 	return nil
 }
@@ -1171,9 +1169,20 @@ func vacuumExtractDeletedAt(data []byte) (int64, bool) {
 	return vrow.Version.DeletedAt, true
 }
 
-// vacuumTreeLocked rebuilds a single table tree, removing soft-deleted rows whose
-// deleted_at timestamp is at or before horizonSec. Rows deleted more recently are retained
-// for AS OF SYSTEM TIME temporal history.
+// vacuumTreeLocked removes, in place, the soft-deleted rows of one table tree
+// whose deleted_at timestamp is at or before horizonSec. Rows deleted more
+// recently are retained for AS OF SYSTEM TIME temporal history.
+//
+// It used to copy the surviving rows into a new tree and swap it in. A
+// transaction that had written to the table before the swap still held the
+// old tree and applied its COMMIT there, so its committed writes vanished
+// (AutoVacuum runs this in the background by default), and every vacuum
+// leaked the old tree's pages. Deleting in place keeps the tree, its root page
+// and every holder valid; the tree's next flush releases the pages it no
+// longer needs.
+//
+// A row is deleted only if it still holds the scanned tombstone, checked under
+// the row's commit lock, so a concurrent COMMIT that rewrote the key is kept.
 // Must be called with c.mu held (write lock).
 func (c *Catalog) vacuumTreeLocked(name string, horizonSec int64) error {
 	tree, exists := c.tableTrees[name]
@@ -1190,7 +1199,7 @@ func (c *Catalog) vacuumTreeLocked(name string, horizonSec int64) error {
 		key   []byte
 		value []byte
 	}
-	var entries []entry
+	var dead []entry
 	var liveCount int64
 	for iter.HasNext() {
 		key, value, iterErr := iter.Next()
@@ -1205,56 +1214,16 @@ func (c *Catalog) vacuumTreeLocked(name string, horizonSec int64) error {
 		// are kept — recent tombstones protect AS OF SYSTEM TIME history.
 		deletedAt, ok := vacuumExtractDeletedAt(value)
 		if ok && deletedAt > 0 && deletedAt <= horizonSec {
-			continue // deleted at or before the horizon: physically remove
+			dead = append(dead, entry{key: append([]byte(nil), key...), value: append([]byte(nil), value...)})
+			continue
 		}
-		entries = append(entries, entry{key: key, value: value})
 		liveCount++
 	}
 	iter.Close()
 
-	if len(entries) == 0 {
-		c.vacuumMu.Lock()
-		c.deadTuples[name] = 0
-		c.liveTuples[name] = 0
-		c.vacuumMu.Unlock()
-		return nil
-	}
-
-	newTree, err := btree.NewBTree(c.pool)
-	if err != nil {
-		return fmt.Errorf("vacuum: failed to create new tree for table %s: %w", name, err)
-	}
-	for _, e := range entries {
-		if err := newTree.Put(e.key, e.value); err != nil {
-			return fmt.Errorf("vacuum: failed to copy entry in table %s: %w", name, err)
-		}
-	}
-
-	c.tableTrees[name] = newTree
-
-	// Persist the new root page. Vacuum allocates a fresh tree (new root page),
-	// but Load() reopens a table from its persisted TableDef.RootPageID. Without
-	// updating + persisting the root, a reopen loads the OLD pre-vacuum tree —
-	// resurrecting soft-deleted rows and losing every write made after the
-	// vacuum (AutoVacuum is on by default, so this happens silently). For the
-	// non-partitioned single-tree case the root lives in TableDef.RootPageID;
-	// partition trees persist theirs through the matching PartitionDef below.
-	if td, ok := c.tables[name]; ok {
-		td.RootPageID = newTree.RootPageID()
-		if err := c.storeTableDef(td); err != nil {
-			return fmt.Errorf("vacuum: failed to persist new root for table %s: %w", name, err)
-		}
-	} else if parts := strings.SplitN(name, ":", 2); len(parts) == 2 {
-		if td, ok := c.tables[parts[0]]; ok && td.Partition != nil {
-			for i := range td.Partition.Partitions {
-				if td.Name+":"+td.Partition.Partitions[i].Name == name {
-					td.Partition.Partitions[i].RootPageID = newTree.RootPageID()
-					if err := c.storeTableDef(td); err != nil {
-						return fmt.Errorf("vacuum: failed to persist new partition root for table %s: %w", name, err)
-					}
-					break
-				}
-			}
+	for _, e := range dead {
+		if err := c.vacuumDeleteIfUnchanged(tree, name, e.key, e.value); err != nil {
+			return err
 		}
 	}
 
@@ -1267,53 +1236,23 @@ func (c *Catalog) vacuumTreeLocked(name string, horizonSec int64) error {
 	return nil
 }
 
-// compactIndexTreeLocked rebuilds an index tree.
-// Must be called with c.mu held (write lock).
-func (c *Catalog) compactIndexTreeLocked(name string, tree btree.TreeStore) error {
-	iter, err := tree.Scan(nil, nil)
-	if err != nil {
-		return fmt.Errorf("vacuum: failed to scan index %s: %w", name, err)
-	}
-
-	type entry struct {
-		key   []byte
-		value []byte
-	}
-	var entries []entry
-	for iter.HasNext() {
-		key, value, iterErr := iter.Next()
-		if iterErr != nil {
-			iter.Close()
-			return fmt.Errorf("vacuum: failed to read entry from index %s: %w", name, iterErr)
-		}
-		if key == nil {
-			break
-		}
-		entries = append(entries, entry{key: key, value: value})
-	}
-	iter.Close()
-
-	if len(entries) == 0 {
+// vacuumDeleteIfUnchanged deletes key from tree if it still holds tombstone.
+func (c *Catalog) vacuumDeleteIfUnchanged(tree btree.TreeStore, treeName string, key, tombstone []byte) error {
+	shard := c.commitLockIdx(treeName, string(key))
+	c.commitMu[shard].Lock()
+	defer c.commitMu[shard].Unlock()
+	current, err := tree.Get(key)
+	if errors.Is(err, btree.ErrKeyNotFound) {
 		return nil
 	}
-
-	newTree, err := btree.NewBTree(c.pool)
 	if err != nil {
-		return fmt.Errorf("vacuum: failed to create new tree for index %s: %w", name, err)
+		return fmt.Errorf("vacuum: failed to re-read entry in table %s: %w", treeName, err)
 	}
-	for _, e := range entries {
-		if err := newTree.Put(e.key, e.value); err != nil {
-			return fmt.Errorf("vacuum: failed to copy entry in index %s: %w", name, err)
-		}
+	if !bytes.Equal(current, tombstone) {
+		return nil
 	}
-
-	c.indexTrees[name] = newTree
-	// Persist the new index root page (same reopen hazard as table vacuum).
-	if idx, ok := c.indexes[name]; ok {
-		idx.RootPageID = newTree.RootPageID()
-		if err := c.storeIndexDef(idx); err != nil {
-			return fmt.Errorf("vacuum: failed to persist new root for index %s: %w", name, err)
-		}
+	if err := tree.Delete(key); err != nil && !errors.Is(err, btree.ErrKeyNotFound) {
+		return fmt.Errorf("vacuum: failed to remove entry from table %s: %w", treeName, err)
 	}
 	return nil
 }
@@ -1493,4 +1432,30 @@ func (c *Catalog) Analyze(tableName string) error {
 	}
 	c.stats[tableName] = stats
 	return nil
+}
+
+// ReferencedPages returns every page referenced by the catalog's trees: the
+// catalog tree itself, every table and partition tree and every index tree.
+// It fails if a tree's pages cannot be enumerated, so a caller never treats
+// a page it cannot see as free.
+func (c *Catalog) ReferencedPages() ([]uint32, error) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	trees := make([]btree.TreeStore, 0, 1+len(c.tableTrees)+len(c.indexTrees))
+	trees = append(trees, c.tree)
+	for _, tree := range c.tableTrees {
+		trees = append(trees, tree)
+	}
+	for _, tree := range c.indexTrees {
+		trees = append(trees, tree)
+	}
+	var pages []uint32
+	for _, tree := range trees {
+		bt, ok := tree.(*btree.BTree)
+		if !ok || bt == nil {
+			return nil, fmt.Errorf("cannot enumerate the pages of a %T tree", tree)
+		}
+		pages = append(pages, bt.PageIDs()...)
+	}
+	return pages, nil
 }

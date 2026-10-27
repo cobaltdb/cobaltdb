@@ -141,6 +141,10 @@ type BufferPool struct {
 	backend    Backend
 	wal        *WAL
 	nextPageID uint32 // next available page ID for allocation
+	// free holds page IDs below nextPageID that no tree references; NewPage
+	// reuses them before growing the file (see SetFreePages, FreePage).
+	free    []uint32
+	freeSet map[uint32]struct{}
 	stats      *bufferPoolStatsCollector
 	initErr    error
 	closed     bool
@@ -333,20 +337,25 @@ func (bp *BufferPool) NewPage(pageType PageType) (*CachedPage, error) {
 		return nil, fmt.Errorf("%w: %d", ErrInvalidPageType, pageType)
 	}
 
-	// Use next available page ID
-	if bp.nextPageID == 0 {
-		return nil, ErrPageIDExhausted
-	}
-	pageID := bp.nextPageID
-	bp.nextPageID++
-
 	// Evict if at capacity
 	if len(bp.pages) >= bp.capacity {
 		if err := bp.evict(); err != nil {
-			// Rollback the nextPageID increment on failure
-			bp.nextPageID--
 			return nil, err
 		}
+	}
+
+	// Reuse a free page before growing the file.
+	var pageID uint32
+	if n := len(bp.free); n > 0 {
+		pageID = bp.free[n-1]
+		bp.free = bp.free[:n-1]
+		delete(bp.freeSet, pageID)
+	} else {
+		if bp.nextPageID == 0 {
+			return nil, ErrPageIDExhausted
+		}
+		pageID = bp.nextPageID
+		bp.nextPageID++
 	}
 
 	// Create new page
@@ -748,6 +757,75 @@ func (bp *BufferPool) PageCount() int {
 	bp.mu.RLock()
 	defer bp.mu.RUnlock()
 	return len(bp.pages)
+}
+
+// SetFreePages replaces the free list with ids, the pages below
+// AllocatedPageCount that no tree references. The engine computes it once
+// the catalog has loaded every tree; pages must not be in use.
+func (bp *BufferPool) SetFreePages(ids []uint32) error {
+	bp.mu.Lock()
+	defer bp.mu.Unlock()
+	free := make([]uint32, 0, len(ids))
+	set := make(map[uint32]struct{}, len(ids))
+	for _, id := range ids {
+		if id == 0 || id >= bp.nextPageID {
+			return fmt.Errorf("%w: free page %d outside 1..%d", ErrInvalidPageID, id, bp.nextPageID-1)
+		}
+		if _, dup := set[id]; dup {
+			continue
+		}
+		if cached, ok := bp.pages[id]; ok && cached.IsPinned() {
+			return fmt.Errorf("free page %d is pinned", id)
+		}
+		set[id] = struct{}{}
+		free = append(free, id)
+	}
+	for _, id := range free {
+		bp.dropCachedLocked(id)
+	}
+	bp.free, bp.freeSet = free, set
+	return nil
+}
+
+// FreePage returns a page that its tree no longer references to the free
+// list. Its cached copy, dirty or not, is discarded.
+func (bp *BufferPool) FreePage(id uint32) error {
+	bp.mu.Lock()
+	defer bp.mu.Unlock()
+	if id == 0 || id >= bp.nextPageID {
+		return fmt.Errorf("%w: free page %d outside 1..%d", ErrInvalidPageID, id, bp.nextPageID-1)
+	}
+	if _, dup := bp.freeSet[id]; dup {
+		return nil
+	}
+	if cached, ok := bp.pages[id]; ok && cached.IsPinned() {
+		return fmt.Errorf("free page %d is pinned", id)
+	}
+	bp.dropCachedLocked(id)
+	if bp.freeSet == nil {
+		bp.freeSet = make(map[uint32]struct{})
+	}
+	bp.freeSet[id] = struct{}{}
+	bp.free = append(bp.free, id)
+	return nil
+}
+
+// FreePageCount returns the number of pages on the free list.
+func (bp *BufferPool) FreePageCount() int {
+	bp.mu.RLock()
+	defer bp.mu.RUnlock()
+	return len(bp.free)
+}
+
+func (bp *BufferPool) dropCachedLocked(id uint32) {
+	cached, ok := bp.pages[id]
+	if !ok {
+		return
+	}
+	if cached.lruElem != nil {
+		bp.lru.Remove(cached.lruElem)
+	}
+	delete(bp.pages, id)
 }
 
 // AllocatedPageCount returns the number of page IDs allocated by this pool.

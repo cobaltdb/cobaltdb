@@ -471,6 +471,19 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   with `btree.ErrTreeChecksum` instead of returning changed rows. Roots
   written before checksums (legacy v1) still open and are upgraded on their
   next flush. The meta page and WAL records have their own CRCs.
+- **Free pages** — the buffer pool keeps a free list that `NewPage` uses
+  before growing the file: a tree releases the overflow/directory pages a
+  successful flush stopped referencing (`releaseUnusedPagesLocked`), and on
+  open `DB.reclaimUnreferencedPages` frees every page no loaded tree
+  references (`Catalog.ReferencedPages`). Pages of tables/indexes dropped in
+  a running database are only reclaimed on the next open: the DROP may still
+  be rolled back and other transactions may hold the tree. The file never
+  shrinks. Reusing a page before the next checkpoint is crash-safe because
+  the rollback journal restores the last consistent image.
+- **VACUUM deletes in place** — it removes expired tombstones from the
+  existing tree (`vacuumTreeLocked`, each key under its commit lock and only
+  if unchanged). Never swap a table or index tree for a new one while
+  transactions may hold it: their COMMIT applies to the tree they cached.
 - **Table size (~4 GiB serialized per table/index tree, RAM-bound)** — each
   tree is persisted as one blob. Small trees list their data pages in the root
   page (format v1c, up to ~4 MiB); larger trees switch to root format v2, where

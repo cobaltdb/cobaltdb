@@ -1020,6 +1020,9 @@ func (db *DB) loadExisting() error {
 	if err := db.catalog.Load(); err != nil {
 		return fmt.Errorf("failed to load catalog: %w", err)
 	}
+	if err := db.reclaimUnreferencedPages(); err != nil {
+		return err
+	}
 
 	// Replay any logical WAL operations that were not flushed to pages before
 	// the last crash.  This restores primary table data; indexes may need
@@ -1038,6 +1041,42 @@ func (db *DB) loadExisting() error {
 		return err
 	}
 
+	return nil
+}
+
+// reclaimUnreferencedPages puts every page of the data file that no loaded
+// tree references on the buffer pool's free list (P7). Pages of dropped
+// tables and indexes, of trees replaced by VACUUM or index rebuilds and of
+// temporary trees are only released here, on open: in a running database a
+// transaction may still roll the DROP back or hold the old tree. Pages a
+// shrinking tree stops using are released as soon as its flush succeeds.
+func (db *DB) reclaimUnreferencedPages() error {
+	if db.path == ":memory:" || db.options.CoreStorage.InMemory || db.catalog == nil || db.pool == nil {
+		return nil
+	}
+	referenced, err := db.catalog.ReferencedPages()
+	if err != nil {
+		// Every tree the catalog loads is a *btree.BTree; anything else means
+		// pages could be in use without being visible here, so reuse none.
+		if l := db.options.CoreStorage.Logger; l != nil {
+			l.Warnf("not reusing free pages: %v", err)
+		}
+		return nil
+	}
+	used := make(map[uint32]struct{}, len(referenced)+1)
+	used[0] = struct{}{} // meta page
+	for _, id := range referenced {
+		used[id] = struct{}{}
+	}
+	var free []uint32
+	for id := uint32(1); id < db.pool.AllocatedPageCount(); id++ {
+		if _, ok := used[id]; !ok {
+			free = append(free, id)
+		}
+	}
+	if err := db.pool.SetFreePages(free); err != nil {
+		return fmt.Errorf("failed to set free pages: %w", err)
+	}
 	return nil
 }
 

@@ -1278,6 +1278,7 @@ func (t *BTree) flushLocked() (err error) {
 	}
 
 	checksum := treeChecksum(count, kvData)
+	previousPages := t.ownedPagesLocked()
 
 	// A v1c root holds the overflow page ID list itself; past
 	// maxOverflowPages it cannot, so the tree is written in the v2 format
@@ -1287,6 +1288,7 @@ func (t *BTree) flushLocked() (err error) {
 			return err
 		}
 		atomic.StoreInt64(&t.lastFlushTS, flushStartTS)
+		t.releaseUnusedPagesLocked(previousPages)
 		return nil
 	}
 	t.dirPages = nil // back to v1c: directory pages are no longer referenced
@@ -1417,7 +1419,47 @@ func (t *BTree) flushLocked() (err error) {
 	// dirty was already cleared before the snapshots (see above); publish the
 	// timestamp horizon this flush is guaranteed to have covered.
 	atomic.StoreInt64(&t.lastFlushTS, flushStartTS)
+	t.releaseUnusedPagesLocked(previousPages)
 	return nil
+}
+
+// ownedPagesLocked returns the overflow and directory pages the tree
+// currently references (not the root). Callers hold flushMu.
+func (t *BTree) ownedPagesLocked() []uint32 {
+	pages := make([]uint32, 0, len(t.overflowPages)+len(t.dirPages))
+	pages = append(pages, t.overflowPages...)
+	return append(pages, t.dirPages...)
+}
+
+// releaseUnusedPagesLocked returns the pages of previous that the tree no
+// longer references to the buffer pool's free list (P7: a shrinking tree used
+// to leak them, so the file only grew). Only the tree's own pages are
+// released, after the flush that stopped referencing them succeeded, and
+// readers of the old page set hold flushMu, so nothing can still read them.
+// A page that cannot be released stays leaked, which is safe.
+func (t *BTree) releaseUnusedPagesLocked(previous []uint32) {
+	if len(previous) == 0 || t.pool == nil {
+		return
+	}
+	current := make(map[uint32]struct{}, len(t.overflowPages)+len(t.dirPages)+1)
+	current[t.rootPageID] = struct{}{}
+	for _, id := range t.ownedPagesLocked() {
+		current[id] = struct{}{}
+	}
+	for _, id := range previous {
+		if _, used := current[id]; !used {
+			_ = t.pool.FreePage(id)
+		}
+	}
+}
+
+// PageIDs returns every page the tree references: its root and its overflow
+// and directory pages. The engine uses it to find the unreferenced pages of
+// the data file when a database opens.
+func (t *BTree) PageIDs() []uint32 {
+	t.flushMu.Lock()
+	defer t.flushMu.Unlock()
+	return append([]uint32{t.rootPageID}, t.ownedPagesLocked()...)
 }
 
 // writeV2Locked writes kvData in the v2 root format: data pages, directory

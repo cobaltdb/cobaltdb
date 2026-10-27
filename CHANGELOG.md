@@ -31,6 +31,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- VACUUM, which AutoVacuum runs in the background by default, rebuilt each
+  table and index into a new tree. A transaction that had written before
+  the rebuild committed into the old tree, so its rows and index entries
+  silently disappeared. VACUUM now removes expired rows in place.
+- The data file only grew: pages a tree stopped using were never reused.
+  Pages released by shrinking trees are reused immediately, and pages of
+  dropped tables and indexes are reclaimed when the database is next opened.
 - Reading a key that a large table had evicted from memory re-read the
   tree's pages without waiting for a concurrent flush, which rewrites those
   pages in place: the read could combine old and new pages (wrong data, or a
