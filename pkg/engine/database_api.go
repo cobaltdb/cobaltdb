@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/cobaltdb/cobaltdb/pkg/advisor"
@@ -271,14 +272,18 @@ func (db *DB) CreateBackup(ctx context.Context, backupType string) (*backup.Back
 	if db.backupMgr == nil {
 		return nil, fmt.Errorf("backup manager not initialized")
 	}
+	// An unrecognized type used to fall back to a full backup, so the CLI's
+	// documented "differential" and any typo silently produced full backups.
 	var btype backup.Type
-	switch backupType {
-	case "full":
+	switch strings.ToLower(strings.TrimSpace(backupType)) {
+	case "full", "":
 		btype = backup.TypeFull
 	case "incremental":
 		btype = backup.TypeIncremental
+	case "differential":
+		btype = backup.TypeDifferential
 	default:
-		btype = backup.TypeFull
+		return nil, fmt.Errorf("unknown backup type %q (want full, incremental or differential)", backupType)
 	}
 	return db.backupMgr.CreateBackup(ctx, btype)
 }
