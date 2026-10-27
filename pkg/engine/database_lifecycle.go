@@ -777,6 +777,20 @@ func (db *DB) createNew() error {
 		return err
 	}
 
+	// Persist the initial catalog tree before returning. The meta page was
+	// written straight to the file above, but the root tree page lived only
+	// in the buffer pool until the first checkpoint or Close: a process that
+	// died right after Open left a meta page pointing at a page that was never
+	// written, and every later open failed with "read page 1: EOF".
+	if db.path != ":memory:" && !db.options.CoreStorage.InMemory {
+		if err := db.catalog.Save(); err != nil {
+			return fmt.Errorf("failed to persist new database: %w", err)
+		}
+		if err := db.saveMetaPage(); err != nil {
+			return fmt.Errorf("failed to persist new database meta page: %w", err)
+		}
+	}
+
 	return db.backend.Sync()
 }
 

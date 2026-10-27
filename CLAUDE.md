@@ -418,6 +418,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `execute`), so a database that performs DDL+DML and then crashes before its first
   checkpoint is still recoverable; WAL logical replay is idempotent against already-flushed
   data pages (no double-apply). Schema-flush is skipped for `:memory:` databases.
+  A brand-new database is fully persisted (catalog tree, meta page, fsync) before
+  `Open` returns, so a process that dies right after creating it leaves an
+  openable file.
   Related invariants: `DB.Close` never checkpoints (truncates) the WAL after a
   failed catalog save, so data that did not reach the data file is replayed on
   the next open; `DB.Checkpoint` flushes index trees as well as table trees
