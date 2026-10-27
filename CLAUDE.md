@@ -499,7 +499,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   KDF salt in their metadata and restore it alongside the data file.
 
 ## Security Features
-- TLS support for connections
+- TLS support for connections: the native wire protocol and the MySQL
+  protocol (`MySQLServer.SetTLSConfig`; `CLIENT_SSL` upgrade in
+  `readHandshakeResponse`). With `-tls`, MySQL clients must upgrade unless
+  `-allow-cleartext-auth` is set; only `mysql_native_password` is offered.
 - Row-Level Security (RLS) with policies
 - Audit logging for compliance
 - SQL injection protection via prepared statements

@@ -314,6 +314,10 @@ func main() {
 		mysqlComponent = &MySQLServerComponent{
 			server: mysqlSrv,
 			addr:   *mysqlAddr,
+			tls:    tlsConfig,
+			// With -tls, MySQL clients must upgrade to TLS unless
+			// -allow-cleartext-auth explicitly permits plaintext.
+			requireTLS: !*allowCleartextAuth,
 		}
 		prodServer.Lifecycle.RegisterComponent(mysqlComponent)
 	}
@@ -622,8 +626,9 @@ func validateAuthTransport(wireAddr, mysqlAddr string, authEnabled, tlsEnabled, 
 	if !tlsEnabled && !isLoopbackListenAddress(wireAddr) {
 		return fmt.Errorf("authentication without TLS is not allowed on non-loopback wire address %q; enable TLS, bind to loopback, or set -allow-cleartext-auth for development", wireAddr)
 	}
-	if mysqlEnabled && !isLoopbackListenAddress(mysqlAddr) {
-		return fmt.Errorf("MySQL authentication on non-loopback address %q is cleartext; bind MySQL to loopback, disable MySQL, or set -allow-cleartext-auth for development", mysqlAddr)
+	// With TLS enabled the MySQL listener requires it (see MySQLServerComponent).
+	if mysqlEnabled && !tlsEnabled && !isLoopbackListenAddress(mysqlAddr) {
+		return fmt.Errorf("MySQL authentication on non-loopback address %q is cleartext; enable TLS, bind MySQL to loopback, disable MySQL, or set -allow-cleartext-auth for development", mysqlAddr)
 	}
 	return nil
 }
@@ -767,8 +772,10 @@ func (w *WireServerComponent) Health() server.HealthStatus {
 
 // MySQLServerComponent wraps the MySQL protocol server as a lifecycle component
 type MySQLServerComponent struct {
-	server *protocol.MySQLServer
-	addr   string
+	server     *protocol.MySQLServer
+	addr       string
+	tls        *server.TLSConfig
+	requireTLS bool
 }
 
 func (m *MySQLServerComponent) Name() string {
@@ -776,6 +783,13 @@ func (m *MySQLServerComponent) Name() string {
 }
 
 func (m *MySQLServerComponent) Start(ctx context.Context) error {
+	if m.tls != nil && m.tls.Enabled {
+		tlsConf, err := server.LoadTLSConfig(m.tls)
+		if err != nil {
+			return fmt.Errorf("failed to load TLS config for MySQL: %w", err)
+		}
+		m.server.SetTLSConfig(tlsConf, m.requireTLS)
+	}
 	if err := m.server.Listen(m.addr); err != nil {
 		return err
 	}

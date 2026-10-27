@@ -201,7 +201,7 @@ docker compose -f docker-compose.prod.yml up -d --build
      - ./certs:/etc/cobaltdb/certs
    ```
 
-   The default compose file sets `COBALTDB_ALLOW_CLEARTEXT_AUTH=true` for local development because it exposes both wire and MySQL ports without TLS; it publishes those ports on the host's loopback interface only. Do not use that development override for production. MySQL protocol authentication is cleartext in this server, so bind MySQL to loopback, keep it on a private network, or disable it when exposing the service.
+   The default compose file sets `COBALTDB_ALLOW_CLEARTEXT_AUTH=true` for local development because it exposes both wire and MySQL ports without TLS; it publishes those ports on the host's loopback interface only. Do not use that development override for production. With TLS enabled the MySQL listener uses the same certificate and requires TLS from every MySQL client (`--ssl-mode=REQUIRED` / `tls=true` in drivers); a plaintext client is refused unless `COBALTDB_ALLOW_CLEARTEXT_AUTH=true`. To expose MySQL in production, set `COBALTDB_MYSQL_ENABLED=true` with TLS enabled and publish port 3307.
 
 3. **Use external volumes**:
    ```yaml

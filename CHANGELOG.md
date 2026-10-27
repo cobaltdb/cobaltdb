@@ -92,6 +92,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- The MySQL protocol listener now supports TLS. With `-tls` it advertises
+  `CLIENT_SSL`, upgrades clients that request it and refuses plaintext
+  clients unless `-allow-cleartext-auth` is set, so a remote MySQL listener
+  no longer requires cleartext authentication.
+
 - CTE queries honor row-level security; `CREATE FOREIGN TABLE` can no longer
   read arbitrary server files; login lockout is per (user, client source);
   Argon2 hashing is bounded; Web UI history and saved queries are per user;

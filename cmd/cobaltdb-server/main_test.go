@@ -532,13 +532,21 @@ func TestValidateAuthTransport(t *testing.T) {
 			tls:       true,
 		},
 		{
-			name:      "RejectsNonLoopbackMySQL",
+			name:      "RejectsNonLoopbackMySQLWithoutTLS",
+			wireAddr:  "127.0.0.1:4200",
+			mysqlAddr: "0.0.0.0:3307",
+			auth:      true,
+			mysql:     true,
+			wantError: "MySQL authentication",
+		},
+		{
+			// With TLS the MySQL listener requires it, so non-loopback is fine.
+			name:      "AllowsNonLoopbackMySQLWithTLS",
 			wireAddr:  "127.0.0.1:4200",
 			mysqlAddr: "0.0.0.0:3307",
 			auth:      true,
 			tls:       true,
 			mysql:     true,
-			wantError: "MySQL authentication",
 		},
 		{
 			name:      "IPv6LoopbackAllowed",

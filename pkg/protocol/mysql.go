@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -210,10 +211,14 @@ type MySQLServer struct {
 	auth               *auth.Authenticator
 	maxConnections     int
 	allowCleartextAuth bool
-	admission          AdmissionController
-	wg                 sync.WaitGroup
-	stopChan           chan struct{}
-	closed             bool
+	// tlsConfig enables TLS (CLIENT_SSL); requireTLS refuses clients that do
+	// not upgrade (MySQL's require_secure_transport).
+	tlsConfig  *tls.Config
+	requireTLS bool
+	admission  AdmissionController
+	wg         sync.WaitGroup
+	stopChan   chan struct{}
+	closed     bool
 
 	lastPanic atomic.Value
 }
@@ -298,6 +303,23 @@ func (s *MySQLServer) SetAllowCleartextAuth(allow bool) {
 	s.allowCleartextAuth = allow
 }
 
+// SetTLSConfig enables TLS on the MySQL protocol: the server advertises
+// CLIENT_SSL and upgrades clients that send an SSL request. With require
+// set, a client that does not upgrade is refused before authentication.
+// A nil config disables TLS.
+func (s *MySQLServer) SetTLSConfig(config *tls.Config, require bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.tlsConfig = config
+	s.requireTLS = require && config != nil
+}
+
+func (s *MySQLServer) tlsSnapshot() (*tls.Config, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.tlsConfig, s.requireTLS
+}
+
 // LastPanicRecovery returns the latest recovered client-handler panic, if any.
 func (s *MySQLServer) LastPanicRecovery() *MySQLPanicRecovery {
 	if s == nil {
@@ -322,6 +344,10 @@ func (s *MySQLServer) recordPanic(connID uint32, value interface{}) {
 // Listen starts listening for MySQL connections
 func (s *MySQLServer) Listen(address string) error {
 	authEnabled, allowCleartextAuth := s.authTransportConfig()
+	if _, requireTLS := s.tlsSnapshot(); requireTLS {
+		// Every client authenticates over TLS.
+		allowCleartextAuth = true
+	}
 	if err := validateMySQLAuthTransport(address, authEnabled, allowCleartextAuth); err != nil {
 		return err
 	}
@@ -380,7 +406,7 @@ func validateMySQLAuthTransport(address string, authEnabled, allowCleartextAuth 
 	if !authEnabled || allowCleartextAuth || isLoopbackMySQLListenAddress(address) {
 		return nil
 	}
-	return fmt.Errorf("MySQL authentication on non-loopback address %q is cleartext; bind to loopback or call SetAllowCleartextAuth(true) for development", address)
+	return fmt.Errorf("MySQL authentication on non-loopback address %q is cleartext; require TLS (SetTLSConfig), bind to loopback or call SetAllowCleartextAuth(true) for development", address)
 }
 
 func isLoopbackMySQLListenAddress(address string) bool {
@@ -673,8 +699,12 @@ func (c *MySQLClient) sendHandshake() error {
 	// Filler
 	pkt = append(pkt, 0x00)
 
-	// Capability flags lower
-	pkt = append(pkt, 0xff, 0xf7)
+	// Capability flags lower. CLIENT_SSL (0x0800) only when TLS is set up.
+	if tlsConf, _ := c.server.tlsSnapshot(); tlsConf != nil {
+		pkt = append(pkt, 0xff, 0xff)
+	} else {
+		pkt = append(pkt, 0xff, 0xf7)
+	}
 
 	// Character set (utf8mb4)
 	pkt = append(pkt, 0x21)
@@ -704,12 +734,18 @@ func (c *MySQLClient) sendHandshake() error {
 	return c.writePacket(pkt, 0)
 }
 
-// readHandshakeResponse reads the client's handshake response
-func (c *MySQLClient) readHandshakeResponse() error {
-	// Read packet header
+// mysqlClientSSL is the CLIENT_SSL capability flag.
+const mysqlClientSSL = 0x0800
+
+// errMySQLInsecureTransport is returned when TLS is required and the client
+// did not upgrade.
+var errMySQLInsecureTransport = errors.New("connections using insecure transport are prohibited")
+
+// readHandshakePacket reads one packet of the connection phase.
+func (c *MySQLClient) readHandshakePacket() ([]byte, error) {
 	header := make([]byte, 4)
 	if _, err := io.ReadFull(c.reader, header); err != nil {
-		return err
+		return nil, err
 	}
 
 	length := int(header[0]) | int(header[1])<<8 | int(header[2])<<16
@@ -717,13 +753,48 @@ func (c *MySQLClient) readHandshakeResponse() error {
 
 	// Validate payload size to prevent DoS via unbounded allocation
 	if length <= 0 || length > maxMySQLHandshakePayloadBytes {
-		return fmt.Errorf("invalid handshake payload length: %d", length)
+		return nil, fmt.Errorf("invalid handshake payload length: %d", length)
 	}
 
-	// Read packet payload
 	payload := make([]byte, length)
 	if _, err := io.ReadFull(c.reader, payload); err != nil {
+		return nil, err
+	}
+	return payload, nil
+}
+
+// readHandshakeResponse reads the client's handshake response, first
+// upgrading the connection to TLS when the client sends an SSL request.
+func (c *MySQLClient) readHandshakeResponse() error {
+	payload, err := c.readHandshakePacket()
+	if err != nil {
 		return err
+	}
+
+	tlsConf, requireTLS := c.server.tlsSnapshot()
+	// An SSL request is the first 32 bytes of a handshake response with
+	// CLIENT_SSL set; the full response follows over TLS.
+	if len(payload) == 32 && binary.LittleEndian.Uint32(payload[0:4])&mysqlClientSSL != 0 {
+		if tlsConf == nil {
+			return errors.New("client requested TLS, which this server does not offer")
+		}
+		tlsConn := tls.Server(c.conn, tlsConf)
+		if err := tlsConn.SetDeadline(time.Now().Add(mysqlHandshakeTimeout)); err != nil {
+			return err
+		}
+		if err := tlsConn.Handshake(); err != nil {
+			return fmt.Errorf("TLS handshake: %w", err)
+		}
+		c.conn = tlsConn
+		c.reader = bufio.NewReader(tlsConn)
+		if payload, err = c.readHandshakePacket(); err != nil {
+			return err
+		}
+	} else if requireTLS {
+		if err := c.sendErrorPacket(3159, "Connections using insecure transport are prohibited while --require_secure_transport=ON."); err != nil {
+			return errors.Join(errMySQLInsecureTransport, err)
+		}
+		return errMySQLInsecureTransport
 	}
 
 	// Parse handshake response

@@ -145,9 +145,9 @@ type BufferPool struct {
 	// reuses them before growing the file (see SetFreePages, FreePage).
 	free    []uint32
 	freeSet map[uint32]struct{}
-	stats      *bufferPoolStatsCollector
-	initErr    error
-	closed     bool
+	stats   *bufferPoolStatsCollector
+	initErr error
+	closed  bool
 
 	// Public page writes hold a read lock; disposal holds the write lock.
 	// When both locks are needed, acquire mu before flushLifecycleMu.

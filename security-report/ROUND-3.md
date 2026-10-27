@@ -295,7 +295,7 @@ Method: differential testing against sqlite3 3.46, hand-computed MySQL semantics
 - **Example:** `2^64-1` → `-1`.
 
 **Suspected (not proven):**
-- The MySQL listener has no TLS; remote access requires `-allow-cleartext-auth`.
+- ~~The MySQL listener has no TLS; remote access requires `-allow-cleartext-auth`.~~ **Closed:** with `-tls` the MySQL listener advertises `CLIENT_SSL`, upgrades clients and refuses plaintext ones unless `-allow-cleartext-auth` is set (`TestMySQLProtocolTLS`). `caching_sha2_password` is still not offered.
 - The native protocol waits 300 s before authentication with no separate limit.
 - `-max-connections` is not applied to the MySQL server.
 
