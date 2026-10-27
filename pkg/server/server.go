@@ -510,6 +510,10 @@ func (s *Server) removeClient(id uint64) {
 	s.mu.Unlock()
 }
 
+// preAuthReadTimeout bounds how long an unauthenticated connection may wait
+// between messages (the MySQL listener uses the same handshake bound).
+var preAuthReadTimeout = 10 * time.Second
+
 // ClientConn represents a client connection
 // preparedStmt holds a statement prepared via the wire protocol.
 type preparedStmt struct {
@@ -547,8 +551,15 @@ func (c *ClientConn) Handle() {
 	}()
 
 	for {
-		// Set read deadline for idle timeout
-		if err := c.Conn.SetReadDeadline(time.Now().Add(c.Server.readTimeout)); err != nil {
+		// Set read deadline for idle timeout. Until the client authenticates
+		// the deadline is short: with the 300s idle timeout an unauthenticated
+		// client could hold a connection slot for five minutes doing nothing,
+		// so a handful of slow clients exhausted the connection limit.
+		deadline := c.Server.readTimeout
+		if !c.authed && c.Server.auth != nil && c.Server.auth.IsEnabled() && preAuthReadTimeout < deadline {
+			deadline = preAuthReadTimeout
+		}
+		if err := c.Conn.SetReadDeadline(time.Now().Add(deadline)); err != nil {
 			return
 		}
 

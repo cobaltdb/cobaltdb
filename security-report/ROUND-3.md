@@ -102,6 +102,7 @@ Each fix's proof was turned into a regression test. Every test was checked to fa
 | O7 | **Closed** (docs) | README/FEATURES no longer claim snapshot isolation, lock-free MVCC reads or active deadlock detection; CHANGELOG lists this round's behavior changes and fixes; stale root reports moved to `docs/archive/` | — |
 | Suspected (SyncOff) | **Closed** | `SyncNormal` is now the zero value, so an explicitly selected `SyncOff` is no longer replaced by the default | `TestSyncModeSelectionIsPreserved` |
 | Suspected (MySQL limit) | **Closed** | `-max-connections` now also bounds the MySQL listener (`SetMaxConnections`) | `TestSetMaxConnections` |
+| Suspected (pre-auth slots) | **Closed** | The native protocol drops an unauthenticated connection after 10s idle (was the 300s idle timeout) | `TestUnauthenticatedIdleConnectionIsDropped` |
 | Q8 | **Closed** | Out-of-range ORDER BY/GROUP BY positions, unknown ORDER BY columns and extra aggregate arguments are errors (single-table queries) | `TestInvalidSelectReferencesAreRejected` |
 
 **Remaining for T3:** there is still no per-query memory budget, and sorting, grouping and window evaluation do not poll the context.
