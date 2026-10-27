@@ -29,7 +29,7 @@ var (
 	ErrTxnCancelled = fmt.Errorf("transaction cancelled: %w", context.Canceled)
 )
 
-const maxTxnWALRecordDataBytes = 1<<16 - 1 // storage WAL payload length is uint16
+const maxTxnWALRecordDataBytes = storage.WALMaxRecordDataSize
 
 func txnWALRecordDataLen(keyLen, valueLen int) (int, error) {
 	if keyLen < 0 {

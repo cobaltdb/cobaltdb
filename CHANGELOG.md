@@ -31,6 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- Rows larger than ~64 KiB could not be written to a disk database (the WAL
+  record length was a 16-bit field). WAL records now carry up to 16 MiB;
+  existing WAL files are read unchanged.
 - `SELECT … FOR UPDATE` could let a lost update through: it recorded its
   read set in a pass separate from the scan that returned the rows, so a
   concurrent write in between made it record a newer value than the one the

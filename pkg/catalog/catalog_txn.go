@@ -2472,7 +2472,7 @@ func parseReplayWALKeyValue(data []byte) (string, []byte, error) {
 	return string(data[4:keyEndInt]), data[keyEndInt:], nil
 }
 
-const maxCatalogLogicalWALDataBytes = 1<<16 - 1 // storage WAL payload length is uint16
+const maxCatalogLogicalWALDataBytes = storage.WALMaxRecordDataSize
 
 func encodeLogicalWALData(treeName string, key []byte, value []byte) ([]byte, error) {
 	if treeName == "" {

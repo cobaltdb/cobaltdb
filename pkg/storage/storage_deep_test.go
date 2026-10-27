@@ -124,7 +124,7 @@ func TestWAL_AppendWithoutSyncLargeRecord(t *testing.T) {
 	}
 	defer wal.Close()
 
-	err = wal.AppendWithoutSync(&WALRecord{TxnID: 1, Type: WALInsert, Data: make([]byte, 70000)})
+	err = wal.AppendWithoutSync(&WALRecord{TxnID: 1, Type: WALInsert, Data: make([]byte, WALMaxRecordDataSize+1)})
 	if err == nil {
 		t.Error("Expected error for oversized record")
 	}
@@ -1125,7 +1125,7 @@ func TestWAL_AppendLargeRecord(t *testing.T) {
 	}
 	defer wal.Close()
 
-	err = wal.Append(&WALRecord{TxnID: 1, Type: WALInsert, Data: make([]byte, 70000)})
+	err = wal.Append(&WALRecord{TxnID: 1, Type: WALInsert, Data: make([]byte, WALMaxRecordDataSize+1)})
 	if err == nil {
 		t.Error("Expected error for oversized record")
 	}

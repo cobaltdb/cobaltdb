@@ -47,9 +47,20 @@ const (
 // WAL on-disk format constants.
 //
 //	[LSN:8][TxnID:8][Type:1][PageID:4][Offset:2][Length:2][Data:N][CRC:4]
+//
+// Length is a uint16, which capped a row at ~64 KiB (P8). A logical record
+// (PageID and Offset zero) with a longer payload sets walLongRecordFlag in
+// the Type byte and stores the payload length in the PageID field instead;
+// Offset and Length are then zero. Older binaries reject the flagged type as
+// unknown rather than misreading the record.
 const (
-	walHeaderSize        = 25        // bytes preceding the variable-length data payload
-	walMaxRecordDataSize = 1<<16 - 1 // payload length is encoded as uint16
+	walHeaderSize = 25 // bytes preceding the variable-length data payload
+	// WALMaxRecordDataSize is the largest record payload (encrypted payloads
+	// include the nonce and tag).
+	WALMaxRecordDataSize = 16 << 20
+	walMaxRecordDataSize = WALMaxRecordDataSize
+	walShortLengthMax    = 1<<16 - 1
+	walLongRecordFlag    = 0x80
 	walBatchBufferSize   = 2048
 	// Recovery buffers uncommitted transaction records until a matching commit is
 	// seen. These limits keep a corrupt WAL from turning recovery into unbounded
@@ -382,9 +393,10 @@ func (w *WAL) readLSN() error {
 
 // maxTornWALTailBytes bounds how much of the WAL's end may be discarded as a
 // torn tail. A crash can only tear the final, not-yet-fsynced append batch
-// (the write buffer is 1 MiB), so corruption farther from the end is media
-// damage to acknowledged records and must fail recovery instead.
-const maxTornWALTailBytes = 4 << 20
+// (the write buffer is 1 MiB, plus at most one record of up to
+// walMaxRecordDataSize written around it), so corruption farther from the
+// end is media damage to acknowledged records and must fail recovery instead.
+const maxTornWALTailBytes = 4<<20 + walMaxRecordDataSize
 
 // isTornWALTail reports whether a checksum failure at offset is a torn final
 // append rather than corruption of acknowledged records: it must lie within
@@ -411,7 +423,10 @@ func (w *WAL) isTornWALTail(offset, size int64, lastLSN uint64) (bool, error) {
 		if lsn <= lastLSN || lsn > maxLSN {
 			continue
 		}
-		dataLen := int(binary.LittleEndian.Uint16(tail[i+23 : i+25]))
+		dataLen, ok := walRecordDataLen(tail[i : i+walHeaderSize])
+		if !ok {
+			continue
+		}
 		end := i + walHeaderSize + dataLen
 		if end+4 > len(tail) {
 			continue
@@ -439,14 +454,22 @@ func (w *WAL) readRecord(reader *bufio.Reader, header []byte) (*WALRecord, int64
 		Offset: binary.LittleEndian.Uint16(header[21:23]),
 	}
 
-	dataLen := binary.LittleEndian.Uint16(header[23:25])
+	dataLen, ok := walRecordDataLen(header)
+	if ok && header[16]&walLongRecordFlag != 0 {
+		record.Type &^= walLongRecordFlag
+		record.PageID = 0
+	} else if !ok {
+		// Not a long record: read it with the short length so the CRC
+		// decides between a torn record and an unknown type.
+		dataLen = int(binary.LittleEndian.Uint16(header[23:25]))
+	}
 	if dataLen > 0 {
 		record.Data = make([]byte, dataLen)
 		if _, err := io.ReadFull(reader, record.Data); err != nil {
 			return nil, 0, err
 		}
 	}
-	recordSize := int64(walHeaderSize + int(dataLen) + 4)
+	recordSize := int64(walHeaderSize + dataLen + 4)
 
 	// Read and verify CRC (direct read avoids binary.Read reflection)
 	var crcBuf [4]byte
@@ -616,7 +639,7 @@ func (w *WAL) AppendBatch(records []*WALRecord) error {
 		binary.LittleEndian.PutUint64(formatted[off:], lsn)
 	}
 	for off := 0; off < len(formatted); {
-		dataLen := int(binary.LittleEndian.Uint16(formatted[off+23 : off+25]))
+		dataLen, _ := walRecordDataLen(formatted[off : off+walHeaderSize]) // written by formatBatch
 		crcOff := off + walHeaderSize + dataLen
 		crcHash := crc32.ChecksumIEEE(formatted[off : off+walHeaderSize])
 		if dataLen > 0 {
@@ -1059,6 +1082,21 @@ func zeroWALHeaderLSN(header []byte) {
 }
 
 func writeRecordHeader(dst []byte, record *WALRecord, dataLen int) error {
+	if dataLen > walShortLengthMax {
+		if record.PageID != 0 || record.Offset != 0 {
+			return fmt.Errorf("WAL page record data length %d exceeds %d bytes", dataLen, walShortLengthMax)
+		}
+		if dataLen > walMaxRecordDataSize {
+			return fmt.Errorf("WAL record data length %d exceeds maximum (%d bytes)", dataLen, walMaxRecordDataSize)
+		}
+		binary.LittleEndian.PutUint64(dst[0:8], record.LSN)
+		binary.LittleEndian.PutUint64(dst[8:16], record.TxnID)
+		dst[16] = byte(record.Type) | walLongRecordFlag
+		binary.LittleEndian.PutUint32(dst[17:21], uint32(dataLen)) // #nosec G115 -- bounded by walMaxRecordDataSize
+		binary.LittleEndian.PutUint16(dst[21:23], 0)
+		binary.LittleEndian.PutUint16(dst[23:25], 0)
+		return nil
+	}
 	dataLen16, err := checkedUint16(dataLen, "WAL record data length")
 	if err != nil {
 		return err
@@ -1070,6 +1108,20 @@ func writeRecordHeader(dst []byte, record *WALRecord, dataLen int) error {
 	binary.LittleEndian.PutUint16(dst[21:23], record.Offset)
 	binary.LittleEndian.PutUint16(dst[23:25], dataLen16)
 	return nil
+}
+
+// walRecordDataLen returns the payload length a record header declares, in
+// either length encoding, and false for a header no writer produces.
+func walRecordDataLen(header []byte) (int, bool) {
+	if header[16]&walLongRecordFlag == 0 {
+		return int(binary.LittleEndian.Uint16(header[23:25])), true
+	}
+	n := binary.LittleEndian.Uint32(header[17:21])
+	if n <= walShortLengthMax || n > walMaxRecordDataSize ||
+		binary.LittleEndian.Uint16(header[21:23]) != 0 || binary.LittleEndian.Uint16(header[23:25]) != 0 {
+		return 0, false
+	}
+	return int(n), true
 }
 
 // Checkpoint flushes dirty pages to main DB file and truncates WAL

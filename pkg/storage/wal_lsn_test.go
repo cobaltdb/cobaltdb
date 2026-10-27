@@ -186,7 +186,7 @@ func TestWALAppendWithoutSyncValidation(t *testing.T) {
 	record := &WALRecord{
 		TxnID: 1,
 		Type:  WALInsert,
-		Data:  make([]byte, 70000),
+		Data:  make([]byte, WALMaxRecordDataSize+1),
 	}
 	err = wal.AppendWithoutSync(record)
 	if err == nil {

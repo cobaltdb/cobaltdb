@@ -625,7 +625,7 @@ func TestWALAppendLargeRecordRejected(t *testing.T) {
 		TxnID:  1,
 		Type:   WALInsert,
 		PageID: 1,
-		Data:   make([]byte, 70000),
+		Data:   make([]byte, WALMaxRecordDataSize+1),
 	}
 	err = wal.Append(record)
 	if err == nil {

@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/cobaltdb/cobaltdb/pkg/storage"
 )
 
 func numScalar(t *testing.T, db *DB, query string) interface{} {
@@ -38,9 +40,9 @@ func TestFailedCommitIsAtomic(t *testing.T) {
 	mustExec(t, db, "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)")
 	mustExec(t, db, "INSERT INTO t VALUES (1, 'small')")
 
-	// A value large enough that the JSON-encoded WAL record exceeds the uint16
-	// payload limit; the commit must fail cleanly.
-	big := strings.Repeat("Q", 100000)
+	// A value large enough that the WAL record exceeds its size limit
+	// (storage.WALMaxRecordDataSize); the commit must fail cleanly.
+	big := strings.Repeat("Q", storage.WALMaxRecordDataSize+1)
 	if _, err := db.Exec(ctx, "INSERT INTO t VALUES (2, ?)", big); err == nil {
 		t.Fatal("expected oversized insert to fail at commit")
 	}
