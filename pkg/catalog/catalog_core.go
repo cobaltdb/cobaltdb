@@ -2055,7 +2055,13 @@ func (c *Catalog) getTableTreesForScanWithOptions(table *TableDef, scanOptions f
 			return nil, err
 		}
 
+		// Stop materializing a canceled query: the engine turns the cancellation
+		// into an error, but the wrapper would otherwise keep reading rows.
+		fdwCancel := c.newCancelCheck()
 		putRow := func(rowIndex int, row []interface{}) error {
+			if fdwCancel.canceled() {
+				return fdwCancel.err()
+			}
 			row = expandFDWProjectedRow(row, cols, scanOptions.Columns)
 			if maxMaterializedBytes > 0 {
 				materializedBytes += estimateFDWRowBytes(row)

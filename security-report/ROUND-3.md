@@ -97,6 +97,7 @@ Each fix's proof was turned into a regression test. Every test was checked to fa
 | F09 | **Closed** | Default compose publishes its TLS-less listeners on host loopback only and opts into cleartext auth explicitly, as DOCKER.md described | Docker smoke test: healthy, Prometheus target up, ports on 127.0.0.1 |
 | New | **Closed** | A brand-new database is persisted (catalog tree + meta page, fsync) before `Open` returns. The root page lived only in the buffer pool, so a process that died right after creating a database (seen as a container restart loop) left it permanently unopenable ("read page 1: EOF") | `TestNewDatabaseSurvivesCrashRightAfterCreate` |
 | F05 | **Closed** | Web UI history and saved queries (list, get, delete, overwrite, export, import) are scoped to the owning principal; admins see all; auth-disabled single-user mode is unchanged | `TestHistoryAndSavedQueriesAreScopedToOwner` |
+| F14 | **Closed** | A canceled or timed-out query returns its cancellation instead of rows, and foreign-table materialization stops at cancellation | `TestCanceledForeignScanStops` |
 | Q8 | **Closed** | Out-of-range ORDER BY/GROUP BY positions, unknown ORDER BY columns and extra aggregate arguments are errors (single-table queries) | `TestInvalidSelectReferencesAreRejected` |
 
 **Remaining for T3:** there is still no per-query memory budget, and sorting, grouping and window evaluation do not poll the context.
