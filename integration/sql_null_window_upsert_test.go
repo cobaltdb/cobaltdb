@@ -182,3 +182,29 @@ func TestDateModifiersAndCasts(t *testing.T) {
 		t.Errorf("unknown date modifier returned %q, want an error", got)
 	}
 }
+
+// Q11: UNION ... ORDER BY sorted NULL as the smallest value (first in ASC)
+// while a plain ORDER BY puts NULLs last in ASC and first in DESC. Set
+// operations now follow the same rule, honor NULLS FIRST/LAST, and reject an
+// ORDER BY term that names no result column instead of skipping it.
+func TestSetOperationNullOrdering(t *testing.T) {
+	db, ctx := p2db(t)
+	defer func() { _ = db.Close() }()
+
+	mustExec(t, db, ctx, `CREATE TABLE a (id INT PRIMARY KEY, x INT)`)
+	mustExec(t, db, ctx, `INSERT INTO a VALUES (1, 2), (2, NULL), (3, 1)`)
+	runCases(t, db, ctx, []struct{ name, sql, want string }{
+		{"plain asc", `SELECT x FROM a ORDER BY x`, "1;2;NULL"},
+		{"union asc", `SELECT x FROM a UNION SELECT 5 ORDER BY 1`, "1;2;5;NULL"},
+		{"union desc", `SELECT x FROM a UNION ALL SELECT 5 ORDER BY 1 DESC`, "NULL;5;2;1"},
+		{"union nulls first", `SELECT x FROM a UNION SELECT 5 ORDER BY 1 NULLS FIRST`, "NULL;1;2;5"},
+	})
+	for _, sql := range []string{
+		`SELECT x FROM a UNION SELECT 5 ORDER BY nosuch`,
+		`SELECT x FROM a UNION SELECT 5 ORDER BY 3`,
+	} {
+		if got := rowsToStr(t, db, ctx, sql); !strings.HasPrefix(got, "ERR:") {
+			t.Errorf("%s returned %q, want an error", sql, got)
+		}
+	}
+}

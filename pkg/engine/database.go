@@ -1115,7 +1115,9 @@ func (db *DB) executeUnion(ctx context.Context, stmt *query.UnionStmt, args []in
 
 	// Apply ORDER BY if present
 	if len(stmt.OrderBy) > 0 {
-		db.applyUnionOrderBy(combined, columns, stmt.OrderBy)
+		if err := db.applyUnionOrderBy(combined, columns, stmt.OrderBy); err != nil {
+			return nil, err
+		}
 	}
 
 	// Apply OFFSET
@@ -1223,29 +1225,56 @@ func normalizeRowKey(row []interface{}) string {
 
 // applyUnionOrderBy sorts union result rows
 
-func (db *DB) applyUnionOrderBy(rows [][]interface{}, columns []string, orderBy []*query.OrderByExpr) {
-	if len(rows) == 0 {
-		return
+//
+// NULL placement follows the plain SELECT rule (last for ASC, first for DESC,
+// or NULLS FIRST/LAST when given); it used to treat NULL as the smallest
+// value, so UNION ... ORDER BY put NULLs first in ascending order. An ORDER BY
+// term that names no result column, or a position outside the result, is an
+// error instead of being skipped.
+func (db *DB) applyUnionOrderBy(rows [][]interface{}, columns []string, orderBy []*query.OrderByExpr) error {
+	idx := make([]int, len(orderBy))
+	for n, ob := range orderBy {
+		colIdx := -1
+		switch expr := ob.Expr.(type) {
+		case *query.Identifier:
+			for k, col := range columns {
+				if strings.EqualFold(col, expr.Name) {
+					colIdx = k
+					break
+				}
+			}
+			if colIdx < 0 {
+				return fmt.Errorf("column not found in ORDER BY of set operation: %s", expr.Name)
+			}
+		case *query.NumberLiteral:
+			colIdx = int(expr.Value) - 1
+			if colIdx < 0 || colIdx >= len(columns) {
+				return fmt.Errorf("ORDER BY position %v is not in select list", expr.Value)
+			}
+		default:
+			return fmt.Errorf("ORDER BY of a set operation must name a result column or position")
+		}
+		idx[n] = colIdx
 	}
 
-	sort.Slice(rows, func(i, j int) bool {
-		for _, ob := range orderBy {
-			colIdx := -1
-			switch expr := ob.Expr.(type) {
-			case *query.Identifier:
-				for k, col := range columns {
-					if strings.EqualFold(col, expr.Name) {
-						colIdx = k
-						break
-					}
-				}
-			case *query.NumberLiteral:
-				colIdx = int(expr.Value) - 1
-			}
-			if colIdx < 0 || colIdx >= len(rows[i]) || colIdx >= len(rows[j]) {
+	sort.SliceStable(rows, func(i, j int) bool {
+		for n, ob := range orderBy {
+			colIdx := idx[n]
+			if colIdx >= len(rows[i]) || colIdx >= len(rows[j]) {
 				continue
 			}
-			cmp := db.compareUnionValues(rows[i][colIdx], rows[j][colIdx])
+			a, b := rows[i][colIdx], rows[j][colIdx]
+			if a == nil || b == nil {
+				if a == nil && b == nil {
+					continue
+				}
+				nullsFirst := ob.Desc
+				if ob.NullsSpecified {
+					nullsFirst = ob.NullsFirst
+				}
+				return (a == nil) == nullsFirst
+			}
+			cmp := db.compareUnionValues(a, b)
 			if cmp != 0 {
 				if ob.Desc {
 					return cmp > 0
@@ -1255,6 +1284,7 @@ func (db *DB) applyUnionOrderBy(rows [][]interface{}, columns []string, orderBy 
 		}
 		return false
 	})
+	return nil
 }
 
 // compareUnionValues compares two values for sorting
