@@ -55,6 +55,8 @@ type SavedQuery struct {
 	Query       string    `json:"query"`
 	Description string    `json:"description"`
 	CreatedAt   time.Time `json:"created_at"`
+	// Owner is the principal ID that saved the query ("" when auth is off).
+	Owner string `json:"-"`
 }
 
 // QueryRecord represents a query in history
@@ -63,6 +65,33 @@ type QueryRecord struct {
 	Timestamp time.Time `json:"timestamp"`
 	Duration  string    `json:"duration"`
 	Rows      int       `json:"rows"`
+	// Owner is the principal ID that ran the query ("" when auth is off).
+	Owner string `json:"-"`
+}
+
+// History and saved queries hold SQL text, including literals the author
+// wrote into tables other users may not read. They used to be global, so a
+// read-only token restricted to one table read an admin's INSERT into a
+// sensitive table through /api/history (F05). Records now carry their
+// owner: a principal sees its own records, admins see all, and with auth
+// disabled (single-user mode) everything stays visible.
+
+// requestOwner returns the principal ID recorded as a record's owner.
+func requestOwner(r *http.Request) string {
+	if p, ok := principalFromRequest(r); ok {
+		return p.ID
+	}
+	return ""
+}
+
+// canAccessOwned reports whether the request may read or change a record
+// owned by owner.
+func canAccessOwned(r *http.Request, owner string) bool {
+	p, ok := principalFromRequest(r)
+	if !ok {
+		return true
+	}
+	return p.Role == RoleAdmin || p.ID == owner
 }
 
 // QueryRequest represents a query request
@@ -784,7 +813,7 @@ func (s *Server) handleQuery(w http.ResponseWriter, r *http.Request) {
 
 	// Add to history
 	if resp.Success {
-		s.addToHistory(query, resp.Duration, resp.RowCount)
+		s.addToHistoryFor(requestOwner(r), query, resp.Duration, resp.RowCount)
 		s.recordAudit(r, principal, class, query, "allowed", "")
 	} else {
 		s.recordAudit(r, principal, class, query, "error", resp.Message)
@@ -849,7 +878,12 @@ func (s *Server) handleSchema(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 	s.mu.RLock()
-	history := append([]QueryRecord(nil), s.history...)
+	history := make([]QueryRecord, 0, len(s.history))
+	for _, rec := range s.history {
+		if canAccessOwned(r, rec.Owner) {
+			history = append(history, rec)
+		}
+	}
 	s.mu.RUnlock()
 
 	w.Header().Set("Content-Type", "application/json")
@@ -1080,12 +1114,14 @@ func validateWebUIQuery(query string) error {
 	return nil
 }
 
-func (s *Server) addToHistory(query, duration string, rows int) {
+// addToHistoryFor records a query run by the principal with ID owner.
+func (s *Server) addToHistoryFor(owner, query, duration string, rows int) {
 	record := QueryRecord{
 		Query:     query,
 		Timestamp: time.Now(),
 		Duration:  duration,
 		Rows:      rows,
+		Owner:     owner,
 	}
 
 	s.mu.Lock()
@@ -1163,7 +1199,9 @@ func (s *Server) handleSavedQueries(w http.ResponseWriter, r *http.Request) {
 		s.mu.RLock()
 		queries := make([]SavedQuery, 0, len(s.savedQueries))
 		for _, q := range s.savedQueries {
-			queries = append(queries, q)
+			if canAccessOwned(r, q.Owner) {
+				queries = append(queries, q)
+			}
 		}
 		s.mu.RUnlock()
 
@@ -1190,6 +1228,7 @@ func (s *Server) handleSavedQueries(w http.ResponseWriter, r *http.Request) {
 			Query:       req.Query,
 			Description: req.Description,
 			CreatedAt:   time.Now(),
+			Owner:       requestOwner(r),
 		}
 		if err := validateSavedQuery(sq); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -1200,7 +1239,13 @@ func (s *Server) handleSavedQueries(w http.ResponseWriter, r *http.Request) {
 		if s.savedQueries == nil {
 			s.savedQueries = make(map[string]SavedQuery)
 		}
-		if _, exists := s.savedQueries[sq.Name]; !exists && len(s.savedQueries) >= maxWebUISavedQueries {
+		existing, exists := s.savedQueries[sq.Name]
+		if exists && !canAccessOwned(r, existing.Owner) {
+			s.mu.Unlock()
+			http.Error(w, "a saved query with this name belongs to another user", http.StatusForbidden)
+			return
+		}
+		if !exists && len(s.savedQueries) >= maxWebUISavedQueries {
 			s.mu.Unlock()
 			http.Error(w, "too many saved queries", http.StatusBadRequest)
 			return
@@ -1230,7 +1275,7 @@ func (s *Server) handleSavedQuery(w http.ResponseWriter, r *http.Request) {
 		query, exists := s.savedQueries[name]
 		s.mu.RUnlock()
 
-		if !exists {
+		if !exists || !canAccessOwned(r, query.Owner) {
 			http.Error(w, "Query not found", http.StatusNotFound)
 			return
 		}
@@ -1240,6 +1285,11 @@ func (s *Server) handleSavedQuery(w http.ResponseWriter, r *http.Request) {
 
 	case http.MethodDelete:
 		s.mu.Lock()
+		if q, exists := s.savedQueries[name]; exists && !canAccessOwned(r, q.Owner) {
+			s.mu.Unlock()
+			http.Error(w, "Query not found", http.StatusNotFound)
+			return
+		}
 		delete(s.savedQueries, name)
 		s.mu.Unlock()
 
@@ -1261,7 +1311,9 @@ func (s *Server) handleExportSavedQueries(w http.ResponseWriter, r *http.Request
 	s.mu.RLock()
 	queries := make([]SavedQuery, 0, len(s.savedQueries))
 	for _, q := range s.savedQueries {
-		queries = append(queries, q)
+		if canAccessOwned(r, q.Owner) {
+			queries = append(queries, q)
+		}
 	}
 	s.mu.RUnlock()
 
@@ -1309,6 +1361,7 @@ func (s *Server) handleImportSavedQueries(w http.ResponseWriter, r *http.Request
 			continue
 		}
 		q.CreatedAt = now
+		q.Owner = requestOwner(r)
 		if err := validateSavedQuery(q); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
@@ -1322,7 +1375,13 @@ func (s *Server) handleImportSavedQueries(w http.ResponseWriter, r *http.Request
 	}
 	newNames := make(map[string]struct{}, len(validated))
 	for _, q := range validated {
-		if _, exists := s.savedQueries[q.Name]; !exists {
+		existing, exists := s.savedQueries[q.Name]
+		if exists && !canAccessOwned(r, existing.Owner) {
+			s.mu.Unlock()
+			http.Error(w, "a saved query with this name belongs to another user", http.StatusForbidden)
+			return
+		}
+		if !exists {
 			newNames[q.Name] = struct{}{}
 		}
 	}

@@ -224,7 +224,7 @@ func TestCoverageWebUIHandlersGoldenAndErrors(t *testing.T) {
 		t.Fatal("duration formatting")
 	}
 	for i := 0; i < 102; i++ {
-		s.addToHistory("x", "1 ms", 1)
+		s.addToHistoryFor("", "x", "1 ms", 1)
 	}
 	if len(s.history) != 100 {
 		t.Fatal(len(s.history))

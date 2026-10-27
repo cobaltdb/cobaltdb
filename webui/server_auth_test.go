@@ -635,7 +635,7 @@ func TestHistoryConcurrentAccess(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			srv.addToHistory(fmt.Sprintf("SELECT %d", i), "1 ms", 1)
+			srv.addToHistoryFor("", fmt.Sprintf("SELECT %d", i), "1 ms", 1)
 		}(i)
 	}
 	for i := 0; i < 50; i++ {
