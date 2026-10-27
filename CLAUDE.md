@@ -251,13 +251,15 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   prevented** (uncommitted writes stay goroutine-local until commit) and
   **write-write conflicts abort one writer, so there are no lost updates** (a
   guarantee *stronger* than plain Read Committed, delivered by optimistic
-  read-set/version-shard validation at commit). **One remaining exception
-  (by design, per `refactor.md` §1.16):** `REPLACE` inserts on any table
-  bypass the pending-write buffer inside explicit transactions and mutate
-  the shared B-tree immediately — REPLACE requires immediate committed-data
-  mutation by design, so a concurrent SELECT in another transaction CAN
-  observe a REPLACE's intermediate effect. All other former direct-path
-  classes are fixed: vector-indexed tables, single- AND composite-PK
+  read-set/version-shard validation at commit). `REPLACE ... VALUES` inside
+  a transaction runs as a buffered DELETE of the rows conflicting on the
+  primary key or any UNIQUE constraint followed by a buffered INSERT
+  (`pkg/catalog/catalog_replace.go`), so it is invisible until COMMIT; it
+  used to mutate the shared B-tree immediately (pinned by
+  `TestReplaceInTransactionIsIsolatedUntilCommit`). **Remaining exception:**
+  `REPLACE ... SELECT` and `REPLACE ... RETURNING` still take the direct
+  path, so a concurrent reader can observe their effect before COMMIT.
+  All other former direct-path classes are fixed: vector-indexed tables, single- AND composite-PK
   `SET` changes (the composite extension, 2026-10-08, generalizes the
   Phase-2 deferred rekey to `buildCompositePK` over all PK columns — it
   also fixes an autocommit miskey where a composite-PK change updated the

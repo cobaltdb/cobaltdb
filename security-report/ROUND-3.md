@@ -76,6 +76,7 @@ Each fix's proof was turned into a regression test. Every test was checked to fa
 | F16 | **Closed** | A read-only transaction refuses every mutating statement when issued | `TestReadOnlyTransactionRefusesMutations` |
 | F17 | **Closed** | A Tx rebinds its catalog state to the calling goroutine on every call | `TestTxUsedFromAnotherGoroutineStaysInTransaction` |
 | F12 | **Closed** | CTE execution runs under the caller's RLS identity (`ExecuteCTEWithContext`) | `TestCTERespectsRowLevelSecurity` |
+| F03 | **Closed** (VALUES form) | REPLACE in a transaction runs as buffered DELETE of conflicting rows + buffered INSERT; `REPLACE ... SELECT` / `RETURNING` keep the direct path | `TestReplaceInTransactionIsIsolatedUntilCommit` |
 | Q8 | **Closed** | Out-of-range ORDER BY/GROUP BY positions, unknown ORDER BY columns and extra aggregate arguments are errors (single-table queries) | `TestInvalidSelectReferencesAreRejected` |
 
 **Remaining for T3:** there is still no per-query memory budget, and sorting, grouping and window evaluation do not poll the context.

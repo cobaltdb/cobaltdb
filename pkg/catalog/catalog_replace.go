@@ -1,0 +1,127 @@
+package catalog
+
+import (
+	"context"
+	"strings"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
+)
+
+// REPLACE inside a transaction.
+//
+// The REPLACE conflict handler deletes the conflicting row straight from the
+// shared B-tree, so inside an explicit transaction a concurrent reader saw
+// the replacement before COMMIT (and the old value again after ROLLBACK).
+// REPLACE is defined as "delete every row that conflicts on the primary key
+// or a UNIQUE constraint, then insert", so in buffered mode it is executed as
+// exactly that: a DELETE and a plain INSERT per row, both of which go
+// through the pending-write buffer and stay invisible until COMMIT.
+
+// replaceKeySets returns the column sets a REPLACE row can conflict on: the
+// primary key, each UNIQUE column, and each unique index. Callers hold c.mu.
+func (c *Catalog) replaceKeySetsLocked(table *TableDef) [][]string {
+	var sets [][]string
+	if len(table.PrimaryKey) > 0 {
+		sets = append(sets, table.PrimaryKey)
+	}
+	for _, col := range table.Columns {
+		if col.Unique || col.PrimaryKey {
+			sets = append(sets, []string{col.Name})
+		}
+	}
+	for _, idx := range c.indexes {
+		if idx != nil && idx.Unique && strings.EqualFold(idx.TableName, table.Name) && len(idx.Columns) > 0 {
+			sets = append(sets, idx.Columns)
+		}
+	}
+	return sets
+}
+
+// canBufferReplace reports whether stmt can run through insertReplaceBuffered.
+// INSERT ... SELECT and RETURNING keep the direct path.
+func canBufferReplace(stmt *query.InsertStmt) bool {
+	return stmt.ConflictAction == query.ConflictReplace && stmt.Select == nil &&
+		len(stmt.Values) > 0 && len(stmt.Returning) == 0 && stmt.OnConflict == nil
+}
+
+// insertReplaceBuffered runs a VALUES REPLACE row by row as a buffered DELETE
+// of the conflicting rows followed by a buffered INSERT. Row by row, so a later
+// row replaces an earlier row of the same statement, as in MySQL. The caller
+// must not hold c.mu. Returns (lastInsertID, rows inserted).
+func (c *Catalog) insertReplaceBuffered(ctx context.Context, stmt *query.InsertStmt, args []interface{}, table *TableDef, keySets [][]string) (int64, int64, error) {
+	columns := stmt.Columns
+	if len(columns) == 0 {
+		columns = make([]string, len(table.Columns))
+		for i, col := range table.Columns {
+			columns[i] = col.Name
+		}
+	}
+	pos := make(map[string]int, len(columns))
+	for i, name := range columns {
+		pos[strings.ToLower(name)] = i
+	}
+
+	var lastID, inserted int64
+	for _, row := range stmt.Values {
+		if where := replaceConflictPredicate(keySets, pos, row); where != nil {
+			if _, _, err := c.Delete(ctx, &query.DeleteStmt{Table: stmt.Table, Where: where}, args); err != nil {
+				return lastID, inserted, err
+			}
+		}
+		single := *stmt
+		single.ConflictAction = query.ConflictAbort
+		single.Values = [][]query.Expression{row}
+		id, n, err := c.Insert(ctx, &single, args)
+		if err != nil {
+			return lastID, inserted, err
+		}
+		if n > 0 {
+			lastID = id
+		}
+		inserted += n
+	}
+	return lastID, inserted, nil
+}
+
+// replaceConflictPredicate builds (k1 = v1 AND k2 = v2) OR ... over every key
+// set fully supplied by row with non-NULL values (NULL never conflicts). It
+// returns nil when no key set applies.
+func replaceConflictPredicate(keySets [][]string, pos map[string]int, row []query.Expression) query.Expression {
+	var disjuncts []query.Expression
+	for _, set := range keySets {
+		var conj query.Expression
+		applies := true
+		for _, col := range set {
+			i, ok := pos[strings.ToLower(col)]
+			if !ok || i >= len(row) {
+				applies = false
+				break
+			}
+			if _, isNull := row[i].(*query.NullLiteral); isNull {
+				applies = false
+				break
+			}
+			eq := &query.BinaryExpr{
+				Left:     &query.Identifier{Name: col},
+				Operator: query.TokenEq,
+				Right:    query.CloneExpression(row[i]),
+			}
+			if conj == nil {
+				conj = eq
+			} else {
+				conj = &query.BinaryExpr{Left: conj, Operator: query.TokenAnd, Right: eq}
+			}
+		}
+		if applies && conj != nil {
+			disjuncts = append(disjuncts, conj)
+		}
+	}
+	if len(disjuncts) == 0 {
+		return nil
+	}
+	where := disjuncts[0]
+	for _, d := range disjuncts[1:] {
+		where = &query.BinaryExpr{Left: where, Operator: query.TokenOr, Right: d}
+	}
+	return where
+}

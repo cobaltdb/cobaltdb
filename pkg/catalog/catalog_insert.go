@@ -1030,6 +1030,14 @@ func (c *Catalog) Insert(ctx context.Context, stmt *query.InsertStmt, args []int
 		return c.executeInsteadOfTrigger(ctx, trig, stmt, args)
 	}
 
+	// REPLACE in a transaction becomes buffered DELETE + INSERT so its effect
+	// stays invisible until COMMIT (see catalog_replace.go).
+	if table != nil && canBufferReplace(stmt) && c.isBufferedMode() {
+		keySets := c.replaceKeySetsLocked(table)
+		c.mu.RUnlock()
+		return c.insertReplaceBuffered(ctx, stmt, args, table, keySets)
+	}
+
 	// Determine buffered mode.  We can check enableBufferedWrites without the
 	// lock because it is set once at engine open and never changed afterwards.
 	useBuffer := c.isBufferedMode() && table != nil && stmt.ConflictAction != query.ConflictReplace
