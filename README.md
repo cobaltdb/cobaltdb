@@ -743,7 +743,7 @@ CALL transfer_funds(1, 2, 100.00);
                               │
 ┌─────────────────────────────▼───────────────────────────────┐
 │              TRANSACTION MANAGER (MVCC)                     │
-│         Snapshot Isolation · Conflict Detection             │
+│     Read Committed · Write-Conflict Detection               │
 └─────────────────────────────┬───────────────────────────────┘
                               │
 ┌─────────────────────────────▼───────────────────────────────┐
@@ -770,7 +770,7 @@ CALL transfer_funds(1, 2, 100.00);
 | **Storage** | B+Tree | Efficient range queries, ordered iteration |
 | **Buffer Pool** | LRU | Page caching, reduces disk I/O |
 | **WAL** | Write-Ahead Log | Durability, crash recovery |
-| **Transactions** | MVCC | Lock-free reads, snapshot isolation |
+| **Transactions** | Optimistic write validation | Read committed with lost-update prevention (no snapshot reads; Serializable is refused) |
 | **JSON** | Native Parser | Document storage without external deps |
 
 ---
@@ -951,7 +951,7 @@ go run cmd/demo/main.go
 
 ### ✅ v0.3.1 - Production Readiness Milestone (2026-03-31)
 
-- [x] **Deadlock Detection** - Wait-for graph with automatic cycle detection and resolution
+- [ ] **Deadlock Detection** - Wait-for graph detector exists in `pkg/txn` but is not wired into the execution path (writes are serialized by commit locks instead)
 - [x] **Transaction Timeout** - Configurable per-transaction and lock wait timeouts
 - [x] **Transaction Metrics** - Real-time monitoring of active, committed, aborted transactions
 - [x] **Chaos Engineering** - Comprehensive stress tests for production readiness
@@ -1002,7 +1002,7 @@ go run cmd/demo/main.go
 1. **🚀 Pure Go** - Zero CGO, single binary, cross-compile to any OS/architecture
 2. **📱 Embedded + Server** - Use as Go library OR deploy as standalone MySQL-compatible server
 3. **🔒 Security First** - AES-256-GCM encryption (data + WAL + audit), TLS 1.2+, RLS, Argon2id auth
-4. **🔄 ACID + MVCC** - Snapshot isolation, lock-free reads, WAL durability
+4. **🔄 ACID** - Read committed isolation with lost-update prevention, WAL durability
 5. **🗂️ SQL + JSON + Vector** - Relational queries, JSONPath, HNSW similarity search
 6. **⚡ Blazing Fast** - 15M+ point lookups/sec, 1.5M+ inserts/sec
 7. **🏭 Production-Oriented Core** - 7,100+ test functions, 86.3% package coverage, circuit breaker, rate limiter, and health checks

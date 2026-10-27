@@ -248,7 +248,7 @@
 | `ROLLBACK TO SAVEPOINT` | ✅ 100% | 82% | Rollback to savepoint |
 | Nested transactions | ✅ 100% | 75% | Nested transactions |
 | ACID compliance | ✅ 100% | 90% | Atomic, Consistent, Isolated, Durable |
-| MVCC | ✅ 100% | 85% | Multi-version concurrency control |
+| MVCC | ⚠️ Partial | 85% | Write-conflict validation only; reads see the latest committed data (read committed), not a snapshot |
 
 ### 13. Common Table Expressions (CTEs)
 
@@ -396,7 +396,7 @@
 
 | Feature | Status | Test Coverage | Notes |
 |---------|--------|---------------|-------|
-| Deadlock Detection | ✅ 100% | 90% | Wait-for graph with DFS cycle detection |
+| Deadlock Detection | ⚠️ Library only | 90% | Wait-for graph with DFS cycle detection exists but is not wired into the execution path |
 | Automatic Victim Selection | ✅ 100% | 85% | Aborts youngest transaction in cycle |
 | Lock Wait Timeout | ✅ 100% | 88% | Configurable timeout (default 5s) |
 | Transaction Timeout | ✅ 100% | 85% | Per-transaction timeout enforcement |

@@ -548,7 +548,8 @@ The following features are fully implemented and integrated in the engine:
 - **Encryption key rotation workflow** — Storage encryption exists, but operational key rotation is not yet exposed as a production workflow.
 - **WASM as primary execution engine** — WASM execution is functional for selected paths but should be treated as experimental.
 
-**Note:** Deadlock detection is now fully implemented in `pkg/txn/manager.go`.
+**Note:** The deadlock detector in `pkg/txn/manager.go` is implemented but not
+wired into the execution path (see Deadlock Detection above).
 Alert system is implemented in `pkg/metrics/alerting.go` (AlertManager with rules, handlers, severity levels).
 
 **Full-text search (FTS):** `MATCH ... AGAINST` evaluates against each row's *live*

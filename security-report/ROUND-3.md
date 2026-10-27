@@ -99,6 +99,7 @@ Each fix's proof was turned into a regression test. Every test was checked to fa
 | F05 | **Closed** | Web UI history and saved queries (list, get, delete, overwrite, export, import) are scoped to the owning principal; admins see all; auth-disabled single-user mode is unchanged | `TestHistoryAndSavedQueriesAreScopedToOwner` |
 | F14 | **Closed** | A canceled or timed-out query returns its cancellation instead of rows, and foreign-table materialization stops at cancellation | `TestCanceledForeignScanStops` |
 | Suspected (salt) | **Closed** | Failing to persist a new encrypted database's salt now fails `Open` instead of logging a warning | `TestOpenFailsWhenEncryptionSaltCannotBePersisted` |
+| O7 | **Closed** (docs) | README/FEATURES no longer claim snapshot isolation, lock-free MVCC reads or active deadlock detection; CHANGELOG lists this round's behavior changes and fixes; stale root reports moved to `docs/archive/` | — |
 | Q8 | **Closed** | Out-of-range ORDER BY/GROUP BY positions, unknown ORDER BY columns and extra aggregate arguments are errors (single-table queries) | `TestInvalidSelectReferencesAreRejected` |
 
 **Remaining for T3:** there is still no per-query memory budget, and sorting, grouping and window evaluation do not poll the context.

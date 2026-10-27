@@ -7,6 +7,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (behavior; may require application or configuration updates)
+
+- **Single-process ownership**: a database file is locked for the life of the
+  handle; a second open (another process, or the same process) fails.
+- **CSV foreign data wrapper is disabled by default**: allow directories with
+  `Options.Security.FDWAllowedDirs` / server flag `-fdw-allowed-dir`.
+- **Strict server config file**: unknown keys, unparsable values or a missing
+  `-config` file stop startup; `config/cobaltdb.conf` lists the supported keys.
+- **Column types enforced**: INTEGER/REAL columns reject non-numeric values and
+  out-of-range integers; fractions stored in INTEGER columns are rounded.
+- **Stricter SQL**: unknown columns in a single-table SELECT list, unknown or
+  out-of-range ORDER BY/GROUP BY references, extra aggregate arguments,
+  multi-column IN subqueries, ambiguous unqualified columns in base-table joins
+  and unknown date modifiers are errors.
+- **Transactions**: `BeginWith(Serializable)` is refused; read-only
+  transactions reject writes when issued; buffered writes per transaction are
+  capped (`ConnectionPool.MaxTransactionWriteBytes`, default 512 MiB).
+- **Hot backup** refuses schema DDL while the copy runs.
+- **cobaltdb-migrate** requires `-dsn` and defaults to `-driver mysql`.
+- **Docker image** runs as UID/GID 1000 directly; the default compose binds its
+  ports to 127.0.0.1 and requires `COBALTDB_ADMIN_TOKEN`.
+
+### Fixed (data loss and integrity)
+
+- Close truncated the WAL after a failed catalog save, losing every
+  acknowledged row of a table past ~4 MiB; checkpoint did not flush index
+  trees; a torn final WAL record made the database unopenable; a database
+  whose process died right after creation could never be opened again.
+- UNIQUE was not enforced across concurrent transactions or for disk-database
+  autocommit inserts; mixing autocommit and explicit transactions lost updates
+  on `:memory:`; REPLACE was visible before COMMIT; a `Tx` used from another
+  goroutine escaped its transaction.
+- Hot backups taken during DDL could not be opened; encrypted backups lacked
+  their key-derivation salt; a failure to save the salt is now fatal.
+- Replication: pending statements are buffered per transaction and the log
+  follows commit order.
+- SQL results: NULL handling in IN/BETWEEN, windows over aggregates,
+  `EXCLUDED.col` in ON CONFLICT, NULL ordering in set operations, date
+  modifiers and date casts.
+
+### Security
+
+- CTE queries honor row-level security; `CREATE FOREIGN TABLE` can no longer
+  read arbitrary server files; login lockout is per (user, client source);
+  Argon2 hashing is bounded; Web UI history and saved queries are per user;
+  `COM_RESET_CONNECTION` rolls back the open transaction; Go toolchain 1.26.10.
+
 ### Added
 
 - **INTERVAL expression**: `INTERVAL n UNIT` syntax for DATE_ADD/DATE_SUB and
