@@ -360,8 +360,11 @@ func Open(path string, opts *Options) (*DB, error) {
 			// Persist salt for future opens
 			if path != ":memory:" {
 				if salt := backend.(*storage.EncryptedBackend).GetSalt(); salt != nil {
+					// Without the salt the key cannot be re-derived on the next
+					// open, so everything written now would be unreadable after
+					// a restart. Refuse to open rather than only warn.
 					if perr := storage.PersistSalt(path, salt); perr != nil {
-						log.Warnf("failed to persist encryption salt: %v", perr)
+						return nil, errors.Join(fmt.Errorf("failed to persist encryption salt: %w", perr), backend.Close())
 					}
 				}
 			}
@@ -388,8 +391,11 @@ func Open(path string, opts *Options) (*DB, error) {
 			// Persist salt for future opens
 			if path != ":memory:" {
 				if salt := backend.(*storage.EncryptedBackend).GetSalt(); salt != nil {
+					// Without the salt the key cannot be re-derived on the next
+					// open, so everything written now would be unreadable after
+					// a restart. Refuse to open rather than only warn.
 					if perr := storage.PersistSalt(path, salt); perr != nil {
-						log.Warnf("failed to persist encryption salt: %v", perr)
+						return nil, errors.Join(fmt.Errorf("failed to persist encryption salt: %w", perr), backend.Close())
 					}
 				}
 			}
