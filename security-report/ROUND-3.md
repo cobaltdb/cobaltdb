@@ -92,6 +92,10 @@ Each fix's proof was turned into a regression test. Every test was checked to fa
 | F06 | **Closed** | `COM_RESET_CONNECTION` rolls back the connection's open transaction | `TestResetConnectionRollsBackOpenTransaction` |
 | F10 | **Closed** | `make release` cleans `dist/`, stops at the first failed build, builds with `-trimpath`, includes `cobaltdb-migrate`, and checks the 15-artifact matrix | failure injection (`BINARY_CLI=does-not-exist` → exit 2) and a full run |
 | F11 | **Closed** | `sdk/js/test.js` checks the exported API, the version and the missing-`mysql2` error offline | `npm --prefix sdk/js test` |
+| F07 | **Closed** | The image runs as UID/GID 1000 directly (no root entrypoint, no su-exec), and loading TLS files no longer fails when the key cannot be chmod-ed on a read-only mount. `docker-compose.prod.yml` (cap_drop ALL, read-only, `:ro` certs) starts healthy | Docker smoke test: running/healthy, `/ready` 200 |
+| F08 | **Closed** | Toolchain bumped to go1.26.10 in go.mod, Dockerfile and CI; `govulncheck` reports no reachable vulnerability (one unreached x/crypto advisory has no fix yet) | `govulncheck ./...` |
+| F09 | **Closed** | Default compose publishes its TLS-less listeners on host loopback only and opts into cleartext auth explicitly, as DOCKER.md described | Docker smoke test: healthy, Prometheus target up, ports on 127.0.0.1 |
+| New | **Closed** | A brand-new database is persisted (catalog tree + meta page, fsync) before `Open` returns. The root page lived only in the buffer pool, so a process that died right after creating a database (seen as a container restart loop) left it permanently unopenable ("read page 1: EOF") | `TestNewDatabaseSurvivesCrashRightAfterCreate` |
 | Q8 | **Closed** | Out-of-range ORDER BY/GROUP BY positions, unknown ORDER BY columns and extra aggregate arguments are errors (single-table queries) | `TestInvalidSelectReferencesAreRejected` |
 
 **Remaining for T3:** there is still no per-query memory budget, and sorting, grouping and window evaluation do not poll the context.

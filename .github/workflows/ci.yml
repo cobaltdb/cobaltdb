@@ -22,10 +22,10 @@ concurrency:
 
 env:
   # Pinned explicitly rather than go-version-file: go.mod. The `go` directive
-  # reads 1.26.0 while `toolchain` pins go1.26.9; go-version-file would install
+  # reads 1.26.0 while `toolchain` pins go1.26.10; go-version-file would install
   # 1.26.0 and make GOTOOLCHAIN download the real toolchain on every run. The
   # 10 stdlib advisories (GO-2026-6599..6617) are only fixed from go1.26.9.
-  GO_VERSION: "1.26.9"
+  GO_VERSION: "1.26.10"
 
 jobs:
   verify:
