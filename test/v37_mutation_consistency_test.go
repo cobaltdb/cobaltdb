@@ -215,20 +215,21 @@ func TestV37MutationConsistency(t *testing.T) {
 	check("U7 AVG score for platinum tier is 534",
 		`SELECT AVG(score) FROM v37_scores WHERE tier = 'platinum'`, 534)
 
-	// ---- Test U8: UPDATE bonus using score/100 (engine uses float division) ----
-	// Set each row's bonus to (score / 100) — engine performs float division.
+	// ---- Test U8: UPDATE bonus using score/100 ----
+	// score/100 is float division, but bonus is an INTEGER column, so each
+	// stored value is rounded half away from zero (MySQL INT semantics).
 	// Scores at this point (after U2 bronze+50, U3 silver*2+1, U4 tier CASE):
 	//   Alpha=150, Beta=401, Gamma=601, Delta=400, Epsilon=500
 	//   Zeta=200,  Eta=501,  Theta=350, Iota=450,  Kappa=100
 	// Float division results:
 	//   150/100=1.5, 401/100=4.01, 601/100=6.01, 400/100=4.0, 500/100=5.0
 	//   200/100=2.0, 501/100=5.01, 350/100=3.5,  450/100=4.5, 100/100=1.0
-	// Sum = 1.5+4.01+6.01+4.0+5.0+2.0+5.01+3.5+4.5+1.0 = 36.53
+	// Rounded for the INTEGER column: 2+4+6+4+5+2+5+4+5+1 = 38
 	checkNoError("U8 UPDATE bonus = score/100 for all rows",
 		`UPDATE v37_scores SET bonus = score / 100`)
 
-	check("U8b total bonus after score/100 update is 36.53 (float division)",
-		`SELECT SUM(bonus) FROM v37_scores`, 36.53)
+	check("U8b total bonus after score/100 update is 38 (rounded into INTEGER)",
+		`SELECT SUM(bonus) FROM v37_scores`, 38)
 
 	// ---- Test U9: UPDATE MAX score holder and verify aggregate shift ----
 	// Current max score = 601 (Gamma). UPDATE Gamma's score to 100.

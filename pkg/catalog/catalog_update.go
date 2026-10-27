@@ -1183,6 +1183,9 @@ func (c *Catalog) updateWithJoinLocked(ctx context.Context, stmt *query.UpdateSt
 				return 0, rowsAffected, fmt.Errorf("NOT NULL constraint failed: %s", col.Name)
 			}
 		}
+		if err := enforceColumnTypes(targetTable, updatedRow); err != nil {
+			return 0, rowsAffected, err
+		}
 
 		entries = append(entries, joinUpdateEntry{
 			key:    key,

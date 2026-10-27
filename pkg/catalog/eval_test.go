@@ -11598,11 +11598,10 @@ func TestUpdateWithExpression(t *testing.T) {
 	}
 	_, rows, _ := catalog.Select(selectStmt, nil)
 	if len(rows) > 0 && len(rows[0]) > 0 {
-		// 100 * 1.1 = 110 (allow for floating point precision)
+		// 100 * 1.1 = 110.00000000000001, stored in an INTEGER column as 110.
 		balance := rows[0][0]
-		balanceFloat, ok := balance.(float64)
-		if !ok || balanceFloat < 109.9 || balanceFloat > 110.1 {
-			t.Errorf("expected balance ~110, got %v (%T)", balance, balance)
+		if got, ok := balance.(int64); !ok || got != 110 {
+			t.Errorf("expected balance 110 (int64), got %v (%T)", balance, balance)
 		}
 	}
 }

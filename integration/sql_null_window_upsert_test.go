@@ -98,3 +98,35 @@ func TestInvalidSelectReferencesAreRejected(t *testing.T) {
 		{"count distinct pair", `SELECT COUNT(DISTINCT g, x) FROM a`, "3"},
 	})
 }
+
+// Q6/Q7: numeric column types were not enforced. An INTEGER column accepted
+// 'notanumber', kept 3.9 as 3.9, and stored the float 9.223372036854776e18
+// after UPDATE i = i + 1 overflowed BIGINT. Writes now follow MySQL strict
+// mode: numeric values are coerced (fractions rounded for INTEGER), and
+// non-numeric or out-of-range values are errors.
+func TestNumericColumnTypesAreEnforced(t *testing.T) {
+	db, ctx := p2db(t)
+	defer func() { _ = db.Close() }()
+
+	mustExec(t, db, ctx, `CREATE TABLE n (id INT PRIMARY KEY, i INTEGER, p REAL)`)
+	mustExec(t, db, ctx, `INSERT INTO n VALUES (1, 9223372036854775807, 0.1)`)
+
+	for _, sql := range []string{
+		`UPDATE n SET i = i + 1 WHERE id = 1`,
+		`INSERT INTO n VALUES (2, 'notanumber', 0.2)`,
+		`INSERT INTO n VALUES (3, 1, 'abc')`,
+		`INSERT INTO n VALUES (4, 1e30, 0.2)`,
+	} {
+		if _, err := db.Exec(ctx, sql); err == nil {
+			t.Errorf("%s succeeded, want a type error", sql)
+		}
+	}
+	mustExec(t, db, ctx, `INSERT INTO n VALUES (5, 3.9, '1.5')`)
+	mustExec(t, db, ctx, `INSERT INTO n VALUES (6, '42', 2)`)
+	if got := rowsToStr(t, db, ctx, `SELECT id, i FROM n ORDER BY id`); got != "1|9223372036854775807;5|4;6|42" {
+		t.Errorf("stored integers = %q", got)
+	}
+	if got := rowsToStr(t, db, ctx, `SELECT p FROM n WHERE id = 5`); got != "1.5" {
+		t.Errorf("stored real = %q, want 1.5", got)
+	}
+}

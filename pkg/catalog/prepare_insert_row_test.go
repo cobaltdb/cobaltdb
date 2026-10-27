@@ -60,8 +60,9 @@ func TestPrepareInsertRowAutoIncrement(t *testing.T) {
 		t.Fatalf("prepareInsertRow: rowValues len=%d, want %d", len(rowValues), len(table.Columns))
 	}
 	// The auto-increment value should be the first column (id).
-	if got, ok := rowValues[0].(float64); !ok || int64(got) != autoInc {
-		t.Fatalf("prepareInsertRow: rowValues[0]=%v, want float64(%d)", rowValues[0], autoInc)
+	// INTEGER columns are stored as int64 (enforceColumnTypes).
+	if got, ok := rowValues[0].(int64); !ok || got != autoInc {
+		t.Fatalf("prepareInsertRow: rowValues[0]=%v (%T), want int64(%d)", rowValues[0], rowValues[0], autoInc)
 	}
 }
 

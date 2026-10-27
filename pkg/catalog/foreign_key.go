@@ -973,6 +973,9 @@ func (fke *ForeignKeyEnforcer) validateActionRow(tableName, selfKey string, tabl
 			return fmt.Errorf("NOT NULL constraint failed: column '%s' cannot be null", col.Name)
 		}
 	}
+	if err := enforceColumnTypes(table, row); err != nil {
+		return err
+	}
 	if err := fke.catalog.checkRowConstraints(table, row, nil); err != nil {
 		return err
 	}

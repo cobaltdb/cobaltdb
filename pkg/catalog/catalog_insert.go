@@ -491,6 +491,9 @@ func (c *Catalog) validateInsertRowSnapshot(table *TableDef, tree btree.TreeStor
 			return key, false, fmt.Errorf("NOT NULL constraint failed: column '%s' cannot be null", col.Name)
 		}
 	}
+	if err := enforceColumnTypes(table, rowValues); err != nil {
+		return key, false, err
+	}
 	if compositePK {
 		compositeKey, ok := buildCompositePK(table, rowValues)
 		if !ok {
@@ -1306,6 +1309,9 @@ func (c *Catalog) validateInsertRow(table *TableDef, tree btree.TreeStore, stmt 
 		if col.NotNull && !col.AutoIncrement && rowValues[i] == nil {
 			return key, false, fmt.Errorf("NOT NULL constraint failed: column '%s' cannot be null", col.Name)
 		}
+	}
+	if err := enforceColumnTypes(table, rowValues); err != nil {
+		return key, false, err
 	}
 
 	// For composite primary keys, build the btree key from all PK column values
@@ -2378,6 +2384,9 @@ func (c *Catalog) validateRowAgainstConstraints(table *TableDef, rowValues []int
 			return fmt.Errorf("NOT NULL constraint failed: column '%s' cannot be null", col.Name)
 		}
 	}
+	if err := enforceColumnTypes(table, rowValues); err != nil {
+		return err
+	}
 	// CHECK — column-level + table-level (NULL passes, false fails).
 	if err := c.checkRowConstraints(table, rowValues, args); err != nil {
 		return err
@@ -2399,6 +2408,9 @@ func (c *Catalog) validateRowNonFKConstraints(table *TableDef, rowValues []inter
 		if col.NotNull && i < len(rowValues) && rowValues[i] == nil {
 			return fmt.Errorf("NOT NULL constraint failed: column '%s' cannot be null", col.Name)
 		}
+	}
+	if err := enforceColumnTypes(table, rowValues); err != nil {
+		return err
 	}
 	// CHECK — column-level + table-level.
 	return c.checkRowConstraints(table, rowValues, args)
