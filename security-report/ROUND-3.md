@@ -100,6 +100,8 @@ Each fix's proof was turned into a regression test. Every test was checked to fa
 | F14 | **Closed** | A canceled or timed-out query returns its cancellation instead of rows, and foreign-table materialization stops at cancellation | `TestCanceledForeignScanStops` |
 | Suspected (salt) | **Closed** | Failing to persist a new encrypted database's salt now fails `Open` instead of logging a warning | `TestOpenFailsWhenEncryptionSaltCannotBePersisted` |
 | O7 | **Closed** (docs) | README/FEATURES no longer claim snapshot isolation, lock-free MVCC reads or active deadlock detection; CHANGELOG lists this round's behavior changes and fixes; stale root reports moved to `docs/archive/` | — |
+| Suspected (SyncOff) | **Closed** | `SyncNormal` is now the zero value, so an explicitly selected `SyncOff` is no longer replaced by the default | `TestSyncModeSelectionIsPreserved` |
+| Suspected (MySQL limit) | **Closed** | `-max-connections` now also bounds the MySQL listener (`SetMaxConnections`) | `TestSetMaxConnections` |
 | Q8 | **Closed** | Out-of-range ORDER BY/GROUP BY positions, unknown ORDER BY columns and extra aggregate arguments are errors (single-table queries) | `TestInvalidSelectReferencesAreRejected` |
 
 **Remaining for T3:** there is still no per-query memory budget, and sorting, grouping and window evaluation do not poll the context.

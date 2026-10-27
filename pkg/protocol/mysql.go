@@ -281,6 +281,17 @@ func (s *MySQLServer) SetAdmissionController(controller AdmissionController) {
 // SetAllowCleartextAuth allows authenticated MySQL listeners on non-loopback
 // addresses. MySQL native password authentication is not transport encrypted,
 // so this should only be used for development or trusted private networks.
+// SetMaxConnections bounds concurrent MySQL connections; n <= 0 keeps the
+// default.
+func (s *MySQLServer) SetMaxConnections(n int) {
+	if n <= 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.maxConnections = n
+}
+
 func (s *MySQLServer) SetAllowCleartextAuth(allow bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

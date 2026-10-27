@@ -251,8 +251,11 @@ type Options struct {
 // SyncMode controls when data is synced to disk.
 type SyncMode int
 
+// SyncNormal is the zero value so an unset SyncMode means the default.
+// SyncOff used to be the zero value, which made it impossible to select:
+// option normalization treated 0 as "unset" and replaced it with SyncNormal.
 const (
-	SyncOff SyncMode = iota
-	SyncNormal
+	SyncNormal SyncMode = iota
 	SyncFull
+	SyncOff
 )

@@ -298,6 +298,8 @@ func main() {
 	if *enableMySQL {
 		mysqlSrv := protocol.NewMySQLServer(db, "5.7.0-CobaltDB")
 		mysqlSrv.SetAdmissionController(prodServer)
+		// -max-connections applied only to the wire protocol before.
+		mysqlSrv.SetMaxConnections(*maxConnections)
 		// Share the wire server's authenticator so both protocols use the same user store
 		if *authEnabled {
 			mysqlSrv.SetAuthenticator(srv.GetAuthenticator())
