@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/cobaltdb/cobaltdb/pkg/storage"
 )
@@ -404,5 +405,86 @@ func TestTreeChecksumDetectsFlippedBytes(t *testing.T) {
 				t.Fatalf("reopen after a flipped byte: got %v, want ErrTreeChecksum", err)
 			}
 		})
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Reads of evicted keys re-read the tree's pages. They did so without
+// flushMu, so a concurrent flush rewriting those pages in place could hand
+// them a mix of old and new pages: garbage before tree checksums, and a
+// spurious ErrTreeChecksum since. They now serialize with flushes.
+// ---------------------------------------------------------------------------
+
+func TestEvictedReadsDuringFlushesSeeConsistentPages(t *testing.T) {
+	tree, pool := newFixTestTree(t, 1024, 32*1024)
+	defer pool.Close()
+
+	const keys = 600
+	val := func(i, gen int) []byte { return []byte(fmt.Sprintf("v%04d-%d-%s", i, gen, strings.Repeat("x", 40))) }
+	put := func(key string, v []byte) error {
+		var err error
+		for attempt := 0; attempt < 1000; attempt++ {
+			if err = tree.PutString(key, v); err != ErrMemoryLimit {
+				return err
+			}
+			runtime.Gosched()
+		}
+		return err
+	}
+	for i := 0; i < keys; i++ {
+		if err := put(fmt.Sprintf("k%04d", i), val(i, 0)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	stop := make(chan struct{})
+	errCh := make(chan error, 4)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() { // churn: rewrites and flushes keep replacing the pages
+		defer wg.Done()
+		for gen := 1; ; gen++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			i := gen % keys
+			if err := put(fmt.Sprintf("k%04d", i), val(i, gen)); err != nil {
+				errCh <- fmt.Errorf("put: %w", err)
+				return
+			}
+			if gen%50 == 0 {
+				if err := tree.Flush(); err != nil {
+					errCh <- fmt.Errorf("flush: %w", err)
+					return
+				}
+			}
+		}
+	}()
+	for r := 0; r < 3; r++ {
+		wg.Add(1)
+		go func(r int) {
+			defer wg.Done()
+			for n := 0; ; n++ {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				key := fmt.Sprintf("k%04d", (n*7+r)%keys)
+				if _, err := tree.GetString(key); err != nil {
+					errCh <- fmt.Errorf("get %s: %w", key, err)
+					return
+				}
+			}
+		}(r)
+	}
+	time.Sleep(1500 * time.Millisecond)
+	close(stop)
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatal(err)
 	}
 }

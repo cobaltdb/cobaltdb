@@ -500,7 +500,17 @@ func (t *BTree) loadFromPages() error {
 	return nil
 }
 
-// readKVFromPages reads all key-value pairs from disk pages without modifying tree state.
+// readKVFromPagesForRead is readKVFromPages for the read paths (Get and Scan
+// of evicted keys). A flush rewrites the pages in place, so reading them
+// concurrently could mix old and new pages; serialize with flushes.
+func (t *BTree) readKVFromPagesForRead() (map[string][]byte, error) {
+	t.flushMu.Lock()
+	defer t.flushMu.Unlock()
+	return t.readKVFromPages()
+}
+
+// readKVFromPages reads all key-value pairs from disk pages without modifying
+// tree state. Callers hold flushMu (see readKVFromPagesForRead).
 func (t *BTree) readKVFromPages() (map[string][]byte, error) {
 	result := make(map[string][]byte)
 	totalCount, allData, _, _, err := t.readSerialized()
@@ -609,7 +619,7 @@ func (t *BTree) GetString(keyStr string) ([]byte, error) {
 
 	if sh.evicted[keyStr] {
 		sh.mu.RUnlock()
-		diskData, err := t.readKVFromPages()
+		diskData, err := t.readKVFromPagesForRead()
 		if err != nil {
 			return nil, err
 		}
@@ -1616,7 +1626,7 @@ func (t *BTree) Scan(startKey, endKey []byte) (TreeIterator, error) {
 	}
 
 	if hasEvicted {
-		diskData, err := t.readKVFromPages()
+		diskData, err := t.readKVFromPagesForRead()
 		if err != nil {
 			return nil, err
 		}

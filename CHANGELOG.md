@@ -31,6 +31,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- Reading a key that a large table had evicted from memory re-read the
+  tree's pages without waiting for a concurrent flush, which rewrites those
+  pages in place: the read could combine old and new pages (wrong data, or a
+  spurious checksum error). Such reads now wait for the flush.
 - Rows larger than ~64 KiB could not be written to a disk database (the WAL
   record length was a 16-bit field). WAL records now carry up to 16 MiB;
   existing WAL files are read unchanged.
