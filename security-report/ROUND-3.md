@@ -75,15 +75,17 @@ Each fix's proof was turned into a regression test. Every test was checked to fa
 | F04 | **Partial** | `Serializable` is refused with `ErrIsolationNotSupported`; `SnapshotIsolation` documented as read committed + lost-update prevention | `TestBeginWithRejectsUnsupportedSerializable` |
 | F16 | **Closed** | A read-only transaction refuses every mutating statement when issued | `TestReadOnlyTransactionRefusesMutations` |
 | F17 | **Closed** | A Tx rebinds its catalog state to the calling goroutine on every call | `TestTxUsedFromAnotherGoroutineStaysInTransaction` |
+| F12 | **Closed** | CTE execution runs under the caller's RLS identity (`ExecuteCTEWithContext`) | `TestCTERespectsRowLevelSecurity` |
+| Q8 | **Closed** | Out-of-range ORDER BY/GROUP BY positions, unknown ORDER BY columns and extra aggregate arguments are errors (single-table queries) | `TestInvalidSelectReferencesAreRejected` |
 
 **Remaining for T3:** there is still no per-query memory budget, and sorting, grouping and window evaluation do not poll the context.
 
 **Remaining for F04:** real snapshot reads (Phase 1/2).
 
-**Still open from this list:** Q5–Q8 and Q10–Q11, plus unqualified outer references in a subquery's SELECT list. These now fail with "column not found" instead of returning wrong results.
+**Still open from this list:** Q5–Q7 and Q10–Q11, plus unqualified outer references in a subquery's SELECT list. These now fail with "column not found" instead of returning wrong results.
 
 **Behavior changes:**
-- `SELECT unknown_col FROM t` (single table) now errors.
+- `SELECT unknown_col FROM t` (single table) now errors, as do `ORDER BY` on an unknown column or out-of-range position, `GROUP BY` out-of-range position, and `SUM(x, 1)`.
 - A multi-column IN subquery errors.
 - `BeginWith(Serializable)` errors.
 - Read-only transactions reject writes at statement time rather than at commit.
