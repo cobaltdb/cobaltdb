@@ -1568,9 +1568,24 @@ Benchmarking tool for performance testing:
 
 **Package:** `cmd/cobaltdb-migrate` — `main.go`
 
-Database migration tool:
-- Schema migration between versions
-- Data migration and transformation
+Versioned SQL migrations (`<timestamp>_<name>_up.sql` / `_down.sql` in `-dir`).
+
+```bash
+# Against a running server (MySQL protocol)
+cobaltdb-migrate -dsn 'admin:pass@tcp(127.0.0.1:3307)/cobaltdb' -dir ./migrations -cmd up
+# Against an embedded database file
+cobaltdb-migrate -driver cobaltdb -dsn 'database=/data/app.db' -dir ./migrations -cmd status
+cobaltdb-migrate -dir ./migrations -cmd create -name add_users -dsn ...
+```
+
+- `-dsn` is required; `-driver` is `mysql` (default) or `cobaltdb`. The embedded
+  driver refuses host/port settings instead of opening a local file.
+- A migration file may hold several statements; they run one by one inside a
+  single transaction together with the `schema_migrations` record, so a failed
+  statement rolls the whole migration back.
+- The version record is written first: a second migrator applying the same
+  version fails on its primary key and rolls back. An up migration with no
+  statements (an unedited template) is an error.
 
 ---
 

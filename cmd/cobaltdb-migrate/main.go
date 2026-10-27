@@ -13,6 +13,7 @@ import (
 	"time"
 
 	_ "github.com/cobaltdb/cobaltdb/sdk/go"
+	_ "github.com/go-sql-driver/mysql"
 )
 
 // Migration represents a single migration
@@ -33,7 +34,8 @@ type MigrationRecord struct {
 
 func main() {
 	var (
-		dsn     = flag.String("dsn", "host=localhost port=4200", "Database connection string")
+		driver  = flag.String("driver", "mysql", `Driver: "mysql" (a running server over the MySQL protocol) or "cobaltdb" (an embedded database file)`)
+		dsn     = flag.String("dsn", "", `Connection string (required). mysql: "user:pass@tcp(host:3307)/db"; cobaltdb: "database=/path/to/db"`)
 		dir     = flag.String("dir", "./migrations", "Migrations directory")
 		command = flag.String("cmd", "up", "Command: up, down, status, create")
 		version = flag.Int64("version", 0, "Target version for up/down")
@@ -41,7 +43,14 @@ func main() {
 	)
 	flag.Parse()
 
-	db, err := sql.Open("cobaltdb", *dsn)
+	// The old default ("host=localhost port=4200" with the embedded driver)
+	// never reached a server: the SDK driver ignores host/port and silently
+	// created ./cobaltdb in the working directory.
+	if err := validateConnectionFlags(*driver, *dsn); err != nil {
+		fmt.Fprintf(os.Stderr, "%v\n", err)
+		os.Exit(2)
+	}
+	db, err := sql.Open(*driver, *dsn)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to connect: %v\n", err)
 		os.Exit(1)
@@ -85,6 +94,116 @@ func closeSQLDBAndExit(db *sql.DB, code int) {
 		}
 	}
 	os.Exit(code)
+}
+
+// validateConnectionFlags rejects connection settings that cannot do what
+// they appear to: an empty DSN, an unknown driver, or host/port settings
+// handed to the embedded driver (which opens a local file instead).
+func validateConnectionFlags(driver, dsn string) error {
+	if strings.TrimSpace(dsn) == "" {
+		return fmt.Errorf("-dsn is required (mysql: \"user:pass@tcp(host:3307)/db\", cobaltdb: \"database=/path/to/db\")")
+	}
+	switch driver {
+	case "mysql":
+		return nil
+	case "cobaltdb":
+		lower := strings.ToLower(dsn)
+		if strings.Contains(lower, "host=") || strings.Contains(lower, "port=") || strings.HasPrefix(lower, "cobaltdb://") {
+			return fmt.Errorf("the cobaltdb driver opens an embedded database file and ignores host/port; use -driver mysql to reach a server")
+		}
+		return nil
+	}
+	return fmt.Errorf("unknown -driver %q (want mysql or cobaltdb)", driver)
+}
+
+// splitSQLStatements splits a migration script into statements on top-level
+// semicolons, ignoring semicolons inside quoted strings, quoted identifiers
+// and comments. Statements are executed one at a time: the engine (and the
+// MySQL protocol without multi-statements) rejects several statements in one
+// Exec, so multi-statement migration files used to fail with a parse error.
+func splitSQLStatements(script string) []string {
+	var (
+		stmts []string
+		cur   strings.Builder
+	)
+	flush := func() {
+		if s := strings.TrimSpace(cur.String()); s != "" && !onlyComments(s) {
+			stmts = append(stmts, s)
+		}
+		cur.Reset()
+	}
+	for i := 0; i < len(script); i++ {
+		c := script[i]
+		switch {
+		case c == '\'' || c == '"' || c == '`':
+			j := i + 1
+			for j < len(script) {
+				if script[j] == c {
+					if j+1 < len(script) && script[j+1] == c {
+						j += 2 // doubled quote escapes itself
+						continue
+					}
+					break
+				}
+				if script[j] == '\\' && c != '`' && j+1 < len(script) {
+					j += 2
+					continue
+				}
+				j++
+			}
+			end := j + 1
+			if end > len(script) {
+				end = len(script)
+			}
+			cur.WriteString(script[i:end])
+			i = end - 1
+		case c == '-' && i+1 < len(script) && script[i+1] == '-':
+			j := strings.IndexByte(script[i:], '\n')
+			if j < 0 {
+				j = len(script) - i
+			}
+			cur.WriteString(script[i : i+j])
+			i += j - 1
+		case c == '/' && i+1 < len(script) && script[i+1] == '*':
+			j := strings.Index(script[i+2:], "*/")
+			end := len(script)
+			if j >= 0 {
+				end = i + 2 + j + 2
+			}
+			cur.WriteString(script[i:end])
+			i = end - 1
+		case c == ';':
+			flush()
+		default:
+			cur.WriteByte(c)
+		}
+	}
+	flush()
+	return stmts
+}
+
+// onlyComments reports whether s consists solely of SQL comments.
+func onlyComments(s string) bool {
+	for _, line := range strings.Split(s, "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" && !strings.HasPrefix(line, "--") {
+			if strings.HasPrefix(line, "/*") && strings.HasSuffix(line, "*/") {
+				continue
+			}
+			return false
+		}
+	}
+	return true
+}
+
+// execScript runs every statement of a migration script inside tx.
+func execScript(tx *sql.Tx, script string) error {
+	for _, stmt := range splitSQLStatements(script) {
+		if _, err := tx.Exec(stmt); err != nil {
+			return fmt.Errorf("%w\n  in statement: %s", err, stmt)
+		}
+	}
+	return nil
 }
 
 func ensureMigrationsTable(db *sql.DB) error {
@@ -366,17 +485,24 @@ func applyMigration(db *sql.DB, m Migration) error {
 		_ = tx.Rollback()
 	}()
 
-	// Execute migration SQL
-	if _, err := tx.Exec(m.UpSQL); err != nil {
-		return err
+	// An up migration without statements is an unedited template or an
+	// empty file; recording it as applied would hide the mistake.
+	if len(splitSQLStatements(m.UpSQL)) == 0 {
+		return fmt.Errorf("migration %d has no SQL statements", m.Version)
 	}
 
-	// Record migration
+	// Record the version first, in the same transaction: a concurrent
+	// migrator applying the same version then fails on the primary key and
+	// rolls back its whole migration instead of applying it twice.
 	_, err = tx.Exec(
 		"INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
 		m.Version, m.Name, time.Now().Format("2006-01-02 15:04:05"),
 	)
 	if err != nil {
+		return fmt.Errorf("record version (already applied by another migrator?): %w", err)
+	}
+
+	if err := execScript(tx, m.UpSQL); err != nil {
 		return err
 	}
 
@@ -393,10 +519,8 @@ func revertMigration(db *sql.DB, m Migration) error {
 	}()
 
 	// Execute down SQL
-	if m.DownSQL != "" {
-		if _, err := tx.Exec(m.DownSQL); err != nil {
-			return err
-		}
+	if err := execScript(tx, m.DownSQL); err != nil {
+		return err
 	}
 
 	// Remove migration record

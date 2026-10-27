@@ -85,13 +85,15 @@ Each fix's proof was turned into a regression test. Every test was checked to fa
 | O5 | **Closed** | Bundled Prometheus sends the admin bearer token (file mounted by compose); compose requires `COBALTDB_ADMIN_TOKEN`, without which remote metrics refused to start | `promtool check config`, `docker compose config` |
 | S7 | **Closed** | Unsigned parameters that fit int64 are stored exactly; larger ones are rejected by column type enforcement instead of changing sign | `TestUnsignedParametersAreNotWrapped` |
 | Q5 | **Closed** (base-table joins) | An unqualified column present in more than one joined base table is an "ambiguous column name" error; USING columns and SELECT aliases (in GROUP BY/HAVING/ORDER BY) are allowed. Joins involving CTEs, views or derived tables are not checked | `TestAmbiguousJoinColumnsAreRejected` |
+| O3 | **Closed** | `cobaltdb-migrate` takes `-driver mysql` (default, reaches the server) or `cobaltdb` (embedded file) and a required `-dsn`; multi-statement files run statement by statement in one transaction; the version record is written first so concurrent migrators cannot apply a version twice. Verified end to end against a live server | `TestSplitSQLStatements`, `TestMultiStatementMigrationApplies`, `TestValidateConnectionFlags` |
+| Q10 | **Closed** | DATE/DATETIME/TIME apply SQLite modifiers (unknown ones error); CAST AS DATE/TIMESTAMP normalizes, invalid input is NULL | `TestDateModifiersAndCasts` |
 | Q8 | **Closed** | Out-of-range ORDER BY/GROUP BY positions, unknown ORDER BY columns and extra aggregate arguments are errors (single-table queries) | `TestInvalidSelectReferencesAreRejected` |
 
 **Remaining for T3:** there is still no per-query memory budget, and sorting, grouping and window evaluation do not poll the context.
 
 **Remaining for F04:** real snapshot reads (Phase 1/2).
 
-**Still open from this list:** Q10–Q11 and exact DECIMAL, plus unqualified outer references in a subquery's SELECT list. These now fail with "column not found" instead of returning wrong results.
+**Still open from this list:** Q11 and exact DECIMAL, plus unqualified outer references in a subquery's SELECT list. These now fail with "column not found" instead of returning wrong results.
 
 **Behavior changes:**
 - `SELECT unknown_col FROM t` (single table) now errors, as do `ORDER BY` on an unknown column or out-of-range position, `GROUP BY` out-of-range position, and `SUM(x, 1)`.
