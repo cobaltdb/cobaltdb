@@ -81,7 +81,9 @@ type report struct {
 // at that only observed value, so it had no headroom either. The headroom
 // trades one statement of regression detection for a gate that does not go
 // red at random. Lowering a floor is always safe in this direction; raising
-// one is the ratchet and is a deliberate act.
+// one is the ratchet and is a deliberate act. pkg/metrics later showed the
+// same noise (638-639 between identical runs, timing-dependent paths in the
+// alerting/slow-query tests) and got the same one statement of headroom.
 //
 // Only the statements metric is floored. The functions and branches totals
 // come from the AST-instrumented overlay, whose totals shift whenever the
@@ -124,7 +126,7 @@ var packageFloors = map[string]map[string]int{
 	"github.com/cobaltdb/cobaltdb/pkg/engine":            {"statements": 3274},
 	"github.com/cobaltdb/cobaltdb/pkg/fdw":               {"statements": 257},
 	"github.com/cobaltdb/cobaltdb/pkg/logger":            {"statements": 157},
-	"github.com/cobaltdb/cobaltdb/pkg/metrics":           {"statements": 639},
+	"github.com/cobaltdb/cobaltdb/pkg/metrics":           {"statements": 638},
 	"github.com/cobaltdb/cobaltdb/pkg/optimizer":         {"statements": 175},
 	"github.com/cobaltdb/cobaltdb/pkg/parallel":          {"statements": 109},
 	"github.com/cobaltdb/cobaltdb/pkg/pool":              {"statements": 266},
