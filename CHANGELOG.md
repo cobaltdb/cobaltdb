@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Go SDK (`sql.Open("cobaltdb", dsn)`): the DSN now always names the local
+  data file — a bare path, `file:PATH?cache=N`, or `database=PATH`. A bare
+  path and the documented `file:` form used to be ignored, silently opening
+  `./cobaltdb`. Host, port, user, password and TLS settings, which were
+  silently ignored, are now rejected with `ErrRemoteNotSupported`: the SDK
+  runs the database in-process; use a MySQL driver to reach a server.
 - **Single-process ownership**: a database file is locked for the life of the
   handle; a second open (another process, or the same process) fails.
 - **CSV foreign data wrapper is disabled by default**: allow directories with

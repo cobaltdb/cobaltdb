@@ -217,7 +217,9 @@ import (
 )
 
 func main() {
-    db, err := sql.Open("cobaltdb", "host=localhost port=4200 database=mydb")
+    // The cobaltdb driver runs the database in-process: the DSN names the
+    // data file. To talk to a running server, use a MySQL driver instead.
+    db, err := sql.Open("cobaltdb", "./data/mydb.cb")
     if err != nil {
         log.Fatal(err)
     }
@@ -426,16 +428,20 @@ cobaltdb-cli -path ./data/cobalt.cb backup create full
 
 ### Connection Strings
 
-```
-# Simple
-cobaltdb://localhost:4200/mydb
+The Go SDK (`sql.Open("cobaltdb", dsn)`) opens the database in-process; its
+DSN names the data file:
 
-# With auth
-cobaltdb://user:pass@localhost:4200/mydb
-
-# With options
-cobaltdb://localhost:4200/mydb?sslmode=require&timeout=30s
 ```
+./data/mydb.cb                    # a path
+file:./data/mydb.cb?cache=2048    # cache = buffer pool size in pages
+database=./data/mydb.cb query_timeout=30s
+:memory:
+```
+
+Host, port, user, password and TLS settings are rejected
+(`ErrRemoteNotSupported`). To connect to a running server, use any MySQL
+driver, e.g. `user:pass@tcp(host:3307)/db?tls=true` with
+`github.com/go-sql-driver/mysql`.
 
 ---
 

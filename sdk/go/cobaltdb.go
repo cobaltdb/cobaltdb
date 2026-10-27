@@ -186,6 +186,43 @@ func ParseDSN(dsn string) (*Config, error) {
 		return cfg, nil
 	}
 
+	// file:PATH[?cache=PAGES] names the database file. It used to be parsed
+	// as a key=value list, so the path was ignored and ./cobaltdb opened.
+	if strings.HasPrefix(dsn, "file:") {
+		rest := strings.TrimPrefix(strings.TrimPrefix(dsn, "file:"), "//")
+		path, query, _ := strings.Cut(rest, "?")
+		if path == "" {
+			return nil, fmt.Errorf("invalid DSN: file: needs a path")
+		}
+		cfg.Database = path
+		if query != "" {
+			q, err := url.ParseQuery(query)
+			if err != nil {
+				return nil, fmt.Errorf("invalid DSN: %w", err)
+			}
+			for key := range q {
+				if key != "cache" {
+					return nil, fmt.Errorf("invalid DSN: unknown file: option %q", key)
+				}
+			}
+			if v := q.Get("cache"); v != "" {
+				n, err := strconv.Atoi(v)
+				if err != nil || n <= 0 {
+					return nil, fmt.Errorf("invalid DSN: cache must be a positive page count")
+				}
+				cfg.CacheSize = n
+			}
+		}
+		return cfg, nil
+	}
+
+	// A bare DSN is the database path. It used to be ignored, so
+	// sql.Open("cobaltdb", "/data/app.db") silently opened ./cobaltdb.
+	if trimmed := strings.TrimSpace(dsn); trimmed != "" && !strings.Contains(dsn, "=") && !strings.HasPrefix(dsn, "cobaltdb://") {
+		cfg.Database = trimmed
+		return cfg, nil
+	}
+
 	// Handle key=value format
 	if strings.Contains(dsn, "=") {
 		pairs := strings.FieldsFunc(dsn, func(r rune) bool {
@@ -339,9 +376,49 @@ type DB struct {
 	closed bool
 }
 
+// ErrRemoteNotSupported reports a configuration that asks for a network
+// server or credentials. This SDK runs the database in-process: it opens
+// Config.Database as a local file and has no client for a remote server, so
+// such settings used to be silently ignored. Connect to a CobaltDB server
+// with a MySQL driver instead.
+var ErrRemoteNotSupported = errors.New("cobaltdb SDK: the database runs in-process; host, port, user, password and TLS settings are not supported (connect to a CobaltDB server with a MySQL driver)")
+
+// checkEmbeddedConfig rejects settings this in-process SDK cannot honor.
+// The defaults (localhost:4200, sslmode=prefer) are accepted.
+func checkEmbeddedConfig(cfg *Config) error {
+	var unsupported []string
+	if cfg.Host != "" && !strings.EqualFold(cfg.Host, "localhost") {
+		unsupported = append(unsupported, "host="+cfg.Host)
+	}
+	if cfg.Port != 0 && cfg.Port != DefaultConfig().Port {
+		unsupported = append(unsupported, "port="+strconv.Itoa(cfg.Port))
+	}
+	if cfg.Username != "" {
+		unsupported = append(unsupported, "user")
+	}
+	if cfg.Password != "" {
+		unsupported = append(unsupported, "password")
+	}
+	switch strings.ToLower(cfg.SSLMode) {
+	case "", "prefer", "disable", "allow":
+	default:
+		unsupported = append(unsupported, "sslmode="+cfg.SSLMode)
+	}
+	if cfg.SSLCert != "" || cfg.SSLKey != "" || cfg.SSLRootCert != "" {
+		unsupported = append(unsupported, "sslcert/sslkey/sslrootcert")
+	}
+	if len(unsupported) > 0 {
+		return fmt.Errorf("%w: %s", ErrRemoteNotSupported, strings.Join(unsupported, ", "))
+	}
+	return nil
+}
+
 // Open opens a database connection
 func Open(cfg *Config) (*DB, error) {
 	cfg = normalizeConfig(cfg)
+	if err := checkEmbeddedConfig(cfg); err != nil {
+		return nil, err
+	}
 
 	opts := &engine.Options{
 		CoreStorage: engine.CoreStorage{
