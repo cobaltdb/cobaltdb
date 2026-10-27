@@ -83,6 +83,7 @@ Each fix's proof was turned into a regression test. Every test was checked to fa
 | S6 | **Closed** (config file) | Unknown keys, unparsable values and a missing `-config` file stop startup; `sync_mode`, `encryption_key_file`, `rls_enabled`, audit log and slow query log are wired; shipped `config/cobaltdb.conf` lists only supported keys. Failed-login auditing is still not wired | `TestLoadConfigFileRejectsUnsupportedSettings`, `TestConfigEngineOptionsAreApplied` |
 | O6 | **Closed** | Unknown backup types are an error; `differential` now creates a differential backup | `TestCreateBackupTypeSelection` |
 | O5 | **Closed** | Bundled Prometheus sends the admin bearer token (file mounted by compose); compose requires `COBALTDB_ADMIN_TOKEN`, without which remote metrics refused to start | `promtool check config`, `docker compose config` |
+| S7 | **Closed** | Unsigned parameters that fit int64 are stored exactly; larger ones are rejected by column type enforcement instead of changing sign | `TestUnsignedParametersAreNotWrapped` |
 | Q8 | **Closed** | Out-of-range ORDER BY/GROUP BY positions, unknown ORDER BY columns and extra aggregate arguments are errors (single-table queries) | `TestInvalidSelectReferencesAreRejected` |
 
 **Remaining for T3:** there is still no per-query memory budget, and sorting, grouping and window evaluation do not poll the context.
