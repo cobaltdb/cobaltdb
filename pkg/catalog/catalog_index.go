@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -603,12 +604,8 @@ func (c *Catalog) rebuildTableIndexesLocked(tableName string) error {
 			continue
 		}
 
-		// Replace the index tree with a fresh one.
-		newTree, err := btree.NewBTree(c.pool)
-		if err != nil {
-			return fmt.Errorf("failed to create new index tree for %s: %w", idxName, err)
-		}
-
+		// Compute the index entries from the live rows.
+		var entries [][2][]byte
 		iter, err := tree.Scan(nil, nil)
 		if err != nil {
 			return fmt.Errorf("failed to scan table %s for index rebuild: %w", tableName, err)
@@ -631,24 +628,67 @@ func (c *Catalog) rebuildTableIndexesLocked(tableName string) error {
 			}
 			indexKey, ok := buildCompositeIndexKey(table, idxDef, row)
 			if ok {
+				rowKey := append([]byte(nil), key...)
 				if idxDef.Unique {
-					if err := newTree.Put([]byte(indexKey), key); err != nil {
-						iter.Close()
-						return fmt.Errorf("failed to write index %s during rebuild: %w", idxName, err)
-					}
+					entries = append(entries, [2][]byte{[]byte(indexKey), rowKey})
 				} else {
-					compoundKey := indexKey + "\x00" + string(key)
-					if err := newTree.Put([]byte(compoundKey), key); err != nil {
-						iter.Close()
-						return fmt.Errorf("failed to write index %s during rebuild: %w", idxName, err)
-					}
+					entries = append(entries, [2][]byte{[]byte(indexKey + "\x00" + string(key)), rowKey})
 				}
 			}
 		}
 		iter.Close()
 
-		c.indexTrees[idxName] = newTree
-		idxDef.RootPageID = newTree.RootPageID()
+		idxTree, ok := c.indexTrees[idxName]
+		if !ok || idxTree == nil {
+			continue
+		}
+		if err := c.replaceTreeContentsLocked(idxTree, entries); err != nil {
+			return fmt.Errorf("failed to rewrite index %s during rebuild: %w", idxName, err)
+		}
+	}
+	return nil
+}
+
+// replaceTreeContentsLocked makes tree hold exactly entries, in place. The
+// tree object is kept: replacing it with a new tree lost every write a
+// transaction holding the old one committed afterwards (it applies its COMMIT
+// to the tree it cached). All commit locks are held, so no COMMIT can apply
+// to the tree while it is rewritten. Callers hold c.mu.
+func (c *Catalog) replaceTreeContentsLocked(tree btree.TreeStore, entries [][2][]byte) error {
+	for i := range c.commitMu {
+		c.commitMu[i].Lock()
+	}
+	defer func() {
+		for i := len(c.commitMu) - 1; i >= 0; i-- {
+			c.commitMu[i].Unlock()
+		}
+	}()
+	iter, err := tree.Scan(nil, nil)
+	if err != nil {
+		return err
+	}
+	var existing [][]byte
+	for iter.HasNext() {
+		key, _, err := iter.Next()
+		if err != nil {
+			iter.Close()
+			return err
+		}
+		if key == nil {
+			break
+		}
+		existing = append(existing, append([]byte(nil), key...))
+	}
+	iter.Close()
+	for _, key := range existing {
+		if err := tree.Delete(key); err != nil && !errors.Is(err, btree.ErrKeyNotFound) {
+			return err
+		}
+	}
+	for _, e := range entries {
+		if err := tree.Put(e[0], e[1]); err != nil {
+			return err
+		}
 	}
 	return nil
 }
