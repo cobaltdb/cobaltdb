@@ -39,7 +39,7 @@ Each fix's proof was turned into a regression test. Every test was checked to fa
 
 | Finding | Status | Fix | Regression test |
 |---|---|---|---|
-| P1 | **Partial** | Close no longer truncates the WAL after a failed save; the server exits non-zero | `TestCloseKeepsWALWhenCatalogSaveFails` |
+| P1 | **Closed** | Close no longer truncates the WAL after a failed save; the server exits non-zero. Trees past the root page's overflow list are written in root format v2 (data pages listed in directory pages), so the per-tree ceiling is ~4 GiB instead of ~4 MiB | `TestCloseKeepsWALWhenCatalogSaveFails`, `TestLargeTablePersistsThroughCheckpointAndClose`, `TestFlushPersistsTreeBeyondRootOverflowList` |
 | P3 | **Closed** | Checkpoint also flushes index trees | `TestCheckpointFlushesIndexTreesBeforeTruncatingWAL` |
 | T1 | **Closed** | UNIQUE re-validated at commit, under commit locks | `TestUniqueHeldAcrossConcurrentTransactions`, `TestUniqueConstraintUnderConcurrencyOnDisk` |
 | T2 | **Closed** | Without a WAL, commit takes `autocommitWriteMu` | `TestNoLostUpdatesMixingAutocommitAndTransactions` |
@@ -51,7 +51,7 @@ Each fix's proof was turned into a regression test. Every test was checked to fa
 | S2 | **Closed** | Argon2 concurrency bounded to 4 | `TestPasswordHashingConcurrencyIsBounded` |
 | P5 | **Closed** | A torn tail in the last 4 MiB is truncated; damage followed by an intact record still fails | `TestWALRecoveryTornTail` |
 
-**Remaining for P1:** The ~4 MiB per-table limit remains. Data is now preserved in the WAL, but that WAL is never truncated, and checkpoint and COMMIT keep failing. The real fix is Phase 1 (storage engine).
+**Remaining after P1:** the ~4 MiB ceiling is gone (v2 root format, ~4 GiB per tree), but each flush still rewrites the whole tree and the tree must fit in RAM (P6); torn checkpoints (P2), page checksums (P4) and the free list (P7) still need the Phase 1 storage engine.
 
 **Behavior changes:**
 - The csv FDW no longer works unless a directory is explicitly allowed.

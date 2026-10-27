@@ -31,6 +31,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- A table or index tree larger than ~4 MiB could not be checkpointed,
+  committed or closed. Such trees are now written in root format v2 (the root
+  page lists directory pages that list the data pages), raising the per-tree
+  ceiling to ~4 GiB. Files written before this change still open (format v1).
 - Close truncated the WAL after a failed catalog save, losing every
   acknowledged row of a table past ~4 MiB; checkpoint did not flush index
   trees; a torn final WAL record made the database unopenable; a database

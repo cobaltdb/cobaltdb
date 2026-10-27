@@ -433,11 +433,14 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   second opener, in this or another process, fails with "database file is
   locked by another process". Tools must go through the running server rather
   than open its files.
-- **Table size limit (~4 MiB serialized per table/index tree)** — each tree is
-  persisted as one blob whose overflow-page list must fit in the root page
-  (`maxOverflowPages`, `pkg/btree/btree.go`). Past it, checkpoint/COMMIT/Close
-  fail (writes stay durable in the WAL, which is then never truncated). Lifting
-  this needs a real paged storage engine; see `security-report/ROUND-3.md` §7.
+- **Table size (~4 GiB serialized per table/index tree, RAM-bound)** — each
+  tree is persisted as one blob. Small trees list their data pages in the root
+  page (format v1, up to ~4 MiB); larger trees switch to root format v2, where
+  the root lists directory pages that list the data pages (`writeV2Locked`,
+  `readSerialized`, `pkg/btree/btree.go`). Every flush still rewrites the
+  whole tree and the tree lives in memory, so very large tables are slow to
+  checkpoint/COMMIT; a real paged storage engine is the long-term fix
+  (`security-report/ROUND-3.md` §7).
 - **Hot backup refuses schema DDL** — while a hot backup copies the file, DDL
   returns `ErrHotBackupInProgress` and explicit pool flushes return
   `storage.ErrFlushSuspended`, because persisting the schema mid-copy produced

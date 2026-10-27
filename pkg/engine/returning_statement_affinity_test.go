@@ -3,7 +3,6 @@ package engine
 import (
 	"context"
 	"fmt"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -20,10 +19,12 @@ import (
 //
 // Red-detection is statistical: the vulnerable window sits inside the
 // statement wrapper and cannot be steered externally. The canonical pre-fix
-// failure (2026-09-18 session log) was 2 cross-contamination events in this
-// exact 4x300000 hammer, both at local iteration ~1660. Expect ~86% detection
-// per run against a reintroduced regression; full scale needs ~3min, so
-// -short skips it.
+// failure (2026-09-18 session log) was 2 cross-contamination events in a
+// 4x300000 hammer, both at local iteration ~1660. That hammer only ever ran
+// until the table crossed the old ~4 MiB btree format cap (each goroutine
+// stopped at its first refused COMMIT); with the cap lifted, every COMMIT
+// rewrites the whole tree, so the hammer is bounded explicitly at a scale
+// well past the observed window. -short skips it.
 func TestReturningStatementAffinityUnderConcurrency(t *testing.T) {
 	if testing.Short() {
 		t.Skip("statistical 1.2M-statement hammer; skipped in -short")
@@ -39,7 +40,7 @@ func TestReturningStatementAffinityUnderConcurrency(t *testing.T) {
 
 	const (
 		goroutines = 4
-		iterations = 300000
+		iterations = 4000
 	)
 	var contaminated, infra atomic.Int64
 	var msgMu sync.Mutex
@@ -97,18 +98,7 @@ func TestReturningStatementAffinityUnderConcurrency(t *testing.T) {
 					record("cross-contaminated RETURNING: got (%d, %s), want (%d, %s)", gotID, gotTag, id, tag)
 				}
 				if _, err := db.Exec(ctx, "COMMIT"); err != nil {
-					// The btree flush refuses once the table crosses the
-					// overflow-page format cap ("only N fit in the root
-					// page"). Since the round-8 fix, a failed COMMIT rolls
-					// back instead of wedging, so continuing would re-attempt
-					// a full multi-MB tree flush on every remaining iteration
-					// — unbounded. The contamination window (local iteration
-					// ~1660) is far behind by then: stop this goroutine; the
-					// verdict is already decided.
 					infra.Add(1)
-					if strings.Contains(err.Error(), "fit in the root page") {
-						return
-					}
 				}
 			}
 		}(g)
@@ -118,5 +108,5 @@ func TestReturningStatementAffinityUnderConcurrency(t *testing.T) {
 	if n := contaminated.Load(); n > 0 {
 		t.Fatalf("RETURNING cross-contamination: %d of %d statements returned another statement's rows (first: %s); infra skips: %d", n, goroutines*iterations, firstMsg, infra.Load())
 	}
-	t.Logf("hammer clean: %d statements returned exactly their own rows; infra skips (known separate btree-overflow defect): %d", goroutines*iterations, infra.Load())
+	t.Logf("hammer clean: %d statements returned exactly their own rows; infra skips: %d", goroutines*iterations, infra.Load())
 }

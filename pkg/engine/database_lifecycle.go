@@ -800,6 +800,10 @@ func (db *DB) createNew() error {
 	return db.backend.Sync()
 }
 
+// closeCatalogSave saves the catalog during Close. Tests replace it to
+// exercise the failed-save path (the WAL must then be kept).
+var closeCatalogSave = func(db *DB) error { return db.catalog.Save() }
+
 // initializeCommonComponents sets up the subsystems shared by both createNew
 // and loadExisting: catalog with FDW registry, transaction manager, query
 // cache, optimizer, replication manager, backup manager, and slow-query log.
@@ -1160,7 +1164,7 @@ func (db *DB) Close() error {
 	// Save catalog metadata to B+Tree (if not in-memory)
 	saveFailed := false
 	if !db.options.CoreStorage.InMemory && db.path != ":memory:" {
-		if err := db.catalog.Save(); err != nil {
+		if err := closeCatalogSave(db); err != nil {
 			saveFailed = true
 			errs = append(errs, fmt.Errorf("save catalog: %w", err))
 		}
@@ -1353,3 +1357,7 @@ func (db *DB) runCheckpointJob() error {
 }
 
 // GetScheduler returns the job scheduler for advanced usage.
+
+// commitFlushTableTrees flushes table trees inside an explicit COMMIT's
+// commit window. Tests replace it to exercise the failed-commit rollback.
+var commitFlushTableTrees = func(db *DB) error { return db.catalog.FlushTableTrees() }

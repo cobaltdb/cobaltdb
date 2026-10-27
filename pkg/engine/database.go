@@ -530,7 +530,7 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 			// hook) still releases both locks, so a recovered panic cannot
 			// deadlock all later commits and checkpoints.
 			defer db.flushMu.RUnlock()
-			if err := db.catalog.FlushTableTrees(); err != nil {
+			if err := commitFlushTableTrees(db); err != nil {
 				return false, fmt.Errorf("failed to flush tables: %w", err)
 			}
 			// Hold the replication capture lock across commit+entry-append so a

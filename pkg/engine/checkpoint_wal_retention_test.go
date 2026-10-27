@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -102,52 +103,105 @@ func countQueryRows(t *testing.T, db *DB, query string) int {
 	return n
 }
 
-// When Close cannot save the catalog (here: a table too large for the
-// single-root-page tree format), it must keep the WAL instead of
+// When Close cannot save the catalog it must keep the WAL instead of
 // checkpointing it away, so every acknowledged write is replayed on reopen.
-// Previously Close truncated the WAL anyway and all rows were lost.
+// Previously Close truncated the WAL anyway: a table past the old ~4 MiB
+// tree limit lost every row this way.
 func TestCloseKeepsWALWhenCatalogSaveFails(t *testing.T) {
-	if testing.Short() {
-		t.Skip("writes ~5 MB")
-	}
 	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "big.db")
+	dbPath := filepath.Join(dir, "save-fails.db")
 	ctx := context.Background()
 
 	db, err := Open(dbPath, durabilityTestOptions())
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	if _, err := db.Exec(ctx, "CREATE TABLE t (id INTEGER PRIMARY KEY, pad TEXT)"); err != nil {
+	if _, err := db.Exec(ctx, "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)"); err != nil {
 		t.Fatalf("create table: %v", err)
 	}
-	const rows = 5000
-	pad := strings.Repeat("x", 1000)
-	for i := 0; i < rows; i += 50 {
-		var sb strings.Builder
-		sb.WriteString("INSERT INTO t VALUES ")
-		for j := i; j < i+50; j++ {
-			if j > i {
-				sb.WriteString(",")
-			}
-			fmt.Fprintf(&sb, "(%d, '%s')", j, pad)
-		}
-		if _, err := db.Exec(ctx, sb.String()); err != nil {
-			t.Fatalf("insert batch at %d: %v", i, err)
+	const rows = 200
+	for i := 0; i < rows; i++ {
+		if _, err := db.Exec(ctx, "INSERT INTO t VALUES (?, 'x')", i); err != nil {
+			t.Fatalf("insert %d: %v", i, err)
 		}
 	}
 
+	orig := closeCatalogSave
+	closeCatalogSave = func(*DB) error { return errors.New("injected catalog save failure") }
 	closeErr := db.Close()
+	closeCatalogSave = orig
 	if closeErr == nil {
-		// The tree format limit was lifted; the reopen check below still
-		// guards the durability contract.
-		t.Log("Close succeeded; table fit in the tree format")
+		t.Fatal("Close reported success although the catalog save failed")
+	}
+	st, err := os.Stat(dbPath + ".wal")
+	if err != nil {
+		t.Fatalf("WAL after failed save: %v", err)
+	}
+	if st.Size() <= 64 {
+		t.Fatalf("WAL truncated to %d bytes after a failed save; it must be kept for replay", st.Size())
 	}
 
 	recovered, err := Open(dbPath, durabilityTestOptions())
 	if err != nil {
-		t.Fatalf("reopen after Close (close err: %v): %v", closeErr, err)
+		t.Fatalf("reopen after failed save: %v", err)
 	}
 	defer recovered.Close()
 	assertScalar(t, recovered, "SELECT COUNT(*) FROM t", int64(rows))
+}
+
+// A table past ~4 MiB serialized could not be persisted at all: its tree's
+// overflow page list no longer fit in the root page, so checkpoint, COMMIT,
+// backup and Close failed (P1). Large trees now use the v2 root format.
+func TestLargeTablePersistsThroughCheckpointAndClose(t *testing.T) {
+	if testing.Short() {
+		t.Skip("writes ~6 MB")
+	}
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "large.db")
+	ctx := context.Background()
+	db, err := Open(dbPath, durabilityTestOptions())
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	if _, err := db.Exec(ctx, "CREATE TABLE t (id INTEGER PRIMARY KEY, pad TEXT)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "CREATE INDEX idx_pad ON t(pad)"); err != nil {
+		t.Fatal(err)
+	}
+	const rows = 6000
+	pad := strings.Repeat("x", 1000)
+	for i := 0; i < rows; i += 100 {
+		var sb strings.Builder
+		sb.WriteString("INSERT INTO t VALUES ")
+		for j := i; j < i+100; j++ {
+			if j > i {
+				sb.WriteString(",")
+			}
+			fmt.Fprintf(&sb, "(%d, '%s%d')", j, pad, j)
+		}
+		if _, err := db.Exec(ctx, sb.String()); err != nil {
+			t.Fatalf("insert at %d: %v", i, err)
+		}
+	}
+	if err := db.Checkpoint(); err != nil {
+		t.Fatalf("checkpoint of a large table: %v", err)
+	}
+	crashPath := filepath.Join(dir, "crash.db")
+	copyDBFilesForCrashImage(t, dbPath, crashPath)
+	if err := db.Close(); err != nil {
+		t.Fatalf("close of a large table: %v", err)
+	}
+
+	for _, path := range []string{dbPath, crashPath} {
+		reopened, err := Open(path, durabilityTestOptions())
+		if err != nil {
+			t.Fatalf("reopen %s: %v", filepath.Base(path), err)
+		}
+		assertScalar(t, reopened, "SELECT COUNT(*) FROM t", int64(rows))
+		if n := countQueryRows(t, reopened, fmt.Sprintf("SELECT id FROM t WHERE pad = '%s%d'", pad, rows-1)); n != 1 {
+			t.Errorf("%s: index lookup rows = %d, want 1", filepath.Base(path), n)
+		}
+		_ = reopened.Close()
+	}
 }

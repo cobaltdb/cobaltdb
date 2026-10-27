@@ -25,16 +25,17 @@ func newFixTestTree(t *testing.T, poolCap int, memLimit int64) (*BTree, *storage
 }
 
 // ---------------------------------------------------------------------------
-// Fix 2: flushInternal must refuse to persist a root whose overflow page ID
-// list does not fit, instead of silently truncating the list (which made the
-// tree unloadable — total data loss — on reopen).
+// Fix 2 (revised): a tree whose overflow page ID list does not fit in the root
+// page used to be refused at flush (it was once silently truncated, losing the
+// tree on reopen). A table past ~4 MiB therefore could never be persisted:
+// checkpoint, COMMIT and Close failed. Such trees are now written in the v2
+// root format (directory pages) and reload intact.
 // ---------------------------------------------------------------------------
 
-func TestFlushErrorsWhenOverflowListExceedsRootPage(t *testing.T) {
+func TestFlushPersistsTreeBeyondRootOverflowList(t *testing.T) {
 	tree, pool := newFixTestTree(t, 256, 0 /* unlimited memory */)
 	defer pool.Close()
 
-	// Establish a small, valid on-disk state first.
 	if err := tree.Put([]byte("k0"), []byte("v0")); err != nil {
 		t.Fatalf("Put small: %v", err)
 	}
@@ -42,38 +43,52 @@ func TestFlushErrorsWhenOverflowListExceedsRootPage(t *testing.T) {
 		t.Fatalf("Flush small: %v", err)
 	}
 
-	// Now grow the tree past the point where the overflow page ID list fits
-	// in the root page (maxOverflowPages pages ≈ 4.15MB serialized).
+	// Grow past the v1 limit (maxOverflowPages pages ≈ 4.15MB serialized).
 	bigVal := bytes.Repeat([]byte{'z'}, 100_000)
 	for i := 0; i < 45; i++ { // ~4.5MB serialized
 		if err := tree.Put([]byte(fmt.Sprintf("big%02d", i)), bigVal); err != nil {
 			t.Fatalf("Put big %d: %v", i, err)
 		}
 	}
-
-	err := tree.Flush()
-	if err == nil {
-		t.Fatal("Flush succeeded for a tree whose overflow list cannot fit in the root page")
+	if err := tree.Flush(); err != nil {
+		t.Fatalf("Flush of a tree past the v1 root limit: %v", err)
 	}
-	if !strings.Contains(err.Error(), "overflow") {
-		t.Fatalf("Flush error should mention the overflow list, got: %v", err)
+	if atomic.LoadInt32(&tree.dirty) != 0 {
+		t.Fatal("successful flush left the tree dirty")
 	}
 
-	// Fix 4 interplay: the failed flush must leave the tree marked dirty so
-	// the data is not considered persisted.
-	if atomic.LoadInt32(&tree.dirty) != 1 {
-		t.Fatal("failed flush cleared the dirty flag")
-	}
-
-	// The previously flushed (small) root must be untouched: a strict reopen
-	// still loads it and serves the old key.
 	reopened, err := OpenBTreeStrict(pool, tree.RootPageID())
 	if err != nil {
-		t.Fatalf("failed flush corrupted the existing root: %v", err)
+		t.Fatalf("reopen v2 tree: %v", err)
 	}
-	got, err := reopened.Get([]byte("k0"))
-	if err != nil || string(got) != "v0" {
-		t.Fatalf("Get(k0) after failed big flush = %q, %v; want v0", got, err)
+	if got, err := reopened.Get([]byte("k0")); err != nil || string(got) != "v0" {
+		t.Fatalf("Get(k0) = %q, %v; want v0", got, err)
+	}
+	for i := 0; i < 45; i++ {
+		got, err := reopened.Get([]byte(fmt.Sprintf("big%02d", i)))
+		if err != nil || !bytes.Equal(got, bigVal) {
+			t.Fatalf("Get(big%02d) after reopen: len %d, %v", i, len(got), err)
+		}
+	}
+
+	// Shrinking back below the limit returns to the v1 format and still reloads.
+	for i := 0; i < 45; i++ {
+		if err := reopened.Delete([]byte(fmt.Sprintf("big%02d", i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := reopened.Flush(); err != nil {
+		t.Fatalf("Flush after shrinking: %v", err)
+	}
+	again, err := OpenBTreeStrict(pool, tree.RootPageID())
+	if err != nil {
+		t.Fatalf("reopen after shrinking: %v", err)
+	}
+	if got, err := again.Get([]byte("k0")); err != nil || string(got) != "v0" {
+		t.Fatalf("Get(k0) after shrink = %q, %v", got, err)
+	}
+	if _, err := again.Get([]byte("big00")); err == nil {
+		t.Fatal("deleted key came back after shrink")
 	}
 }
 
