@@ -63,3 +63,38 @@ func TestOnConflictExcludedReadsProposedRow(t *testing.T) {
 		t.Errorf("after upsert got %q, want 1|51|7", got)
 	}
 }
+
+// Q8: invalid ORDER BY / GROUP BY references and aggregate arities used to be
+// accepted silently — ORDER BY 5 or ORDER BY typo was ignored (the requested
+// order was lost), GROUP BY 5 grouped by the constant and collapsed every row
+// into one, and SUM(x, 1) summed x. They are errors now; valid positional and
+// alias references keep working.
+func TestInvalidSelectReferencesAreRejected(t *testing.T) {
+	db, ctx := p2db(t)
+	defer func() { _ = db.Close() }()
+
+	mustExec(t, db, ctx, `CREATE TABLE a (id INT PRIMARY KEY, x INT, g TEXT)`)
+	mustExec(t, db, ctx, `INSERT INTO a VALUES (1, 3, 'p'), (2, 1, 'q'), (3, 2, 'p')`)
+
+	for _, sql := range []string{
+		`SELECT id FROM a ORDER BY nosuch`,
+		`SELECT id FROM a ORDER BY 5`,
+		`SELECT id FROM a ORDER BY 0`,
+		`SELECT g, COUNT(*) FROM a GROUP BY 5`,
+		`SELECT g, COUNT(*) FROM a GROUP BY g ORDER BY nosuch`,
+		`SELECT SUM(x, 1) FROM a`,
+		`SELECT COUNT(x, 1) FROM a`,
+	} {
+		if got := rowsToStr(t, db, ctx, sql); !strings.HasPrefix(got, "ERR:") {
+			t.Errorf("%s returned %q, want an error", sql, got)
+		}
+	}
+	runCases(t, db, ctx, []struct{ name, sql, want string }{
+		{"order by position", `SELECT id FROM a ORDER BY 1 DESC`, "3;2;1"},
+		{"order by alias", `SELECT id AS k FROM a ORDER BY k DESC`, "3;2;1"},
+		{"order by unselected column", `SELECT id FROM a ORDER BY x`, "2;3;1"},
+		{"star with positions", `SELECT * FROM a ORDER BY 3, 1`, "1|3|p;3|2|p;2|1|q"},
+		{"group by position", `SELECT g, COUNT(*) FROM a GROUP BY 1 ORDER BY 1`, "p|2;q|1"},
+		{"count distinct pair", `SELECT COUNT(DISTINCT g, x) FROM a`, "3"},
+	})
+}

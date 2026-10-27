@@ -396,6 +396,96 @@ func (cat *Catalog) buildSelectColumnInfo(
 	return selectCols, returnColumns, hasAggregates, nil
 }
 
+// validateSelectReferences rejects ORDER BY / GROUP BY references and
+// aggregate calls that used to be silently ignored or misread:
+//   - ORDER BY <n> / GROUP BY <n> outside 1..len(select list) (ORDER BY 5 was
+//     ignored; GROUP BY 5 grouped by the constant 5, collapsing every row);
+//   - ORDER BY <unknown column> (ignored, so the requested order was lost);
+//   - single-argument aggregates called with extra arguments (SUM(x, 1)).
+//
+// Only single-table queries are checked: JOIN paths resolve their columns
+// later, against sources not known here.
+func validateSelectReferences(stmt *query.SelectStmt, table *TableDef, selectCols []selectColInfo) error {
+	if len(stmt.Joins) > 0 || table == nil {
+		return nil
+	}
+	for _, col := range stmt.Columns {
+		if err := checkAggregateArity(col); err != nil {
+			return err
+		}
+	}
+	if err := checkAggregateArity(stmt.Having); err != nil {
+		return err
+	}
+	for _, g := range stmt.GroupBy {
+		if n, ok := ordinalLiteral(g); ok && (n < 1 || n > len(selectCols)) {
+			return fmt.Errorf("GROUP BY position %d is not in select list", n)
+		}
+	}
+	for _, ob := range stmt.OrderBy {
+		if ob == nil {
+			continue
+		}
+		if err := checkAggregateArity(ob.Expr); err != nil {
+			return err
+		}
+		if n, ok := ordinalLiteral(ob.Expr); ok {
+			if n < 1 || n > len(selectCols) {
+				return fmt.Errorf("ORDER BY position %d is not in select list", n)
+			}
+			continue
+		}
+		if id, ok := ob.Expr.(*query.Identifier); ok && !strings.Contains(id.Name, ".") {
+			if table.GetColumnIndex(id.Name) >= 0 {
+				continue
+			}
+			known := false
+			for _, sc := range selectCols {
+				if strings.EqualFold(sc.name, id.Name) {
+					known = true
+					break
+				}
+			}
+			if !known {
+				return fmt.Errorf("column not found in ORDER BY: %s", id.Name)
+			}
+		}
+	}
+	return nil
+}
+
+// ordinalLiteral returns n for an integer literal used as a positional
+// ORDER BY / GROUP BY reference.
+func ordinalLiteral(expr query.Expression) (int, bool) {
+	nl, ok := expr.(*query.NumberLiteral)
+	if !ok || nl.Value != float64(int(nl.Value)) {
+		return 0, false
+	}
+	return int(nl.Value), true
+}
+
+// checkAggregateArity rejects single-argument aggregates called with more
+// arguments, anywhere inside expr. COUNT(DISTINCT a, b), GROUP_CONCAT and the
+// multi-argument (scalar) MIN/MAX forms are valid and left alone.
+func checkAggregateArity(expr query.Expression) error {
+	var calls []*query.FunctionCall
+	collectAggregatesFromExpr(expr, &calls)
+	for _, fc := range calls {
+		switch toUpperFast(fc.Name) {
+		case "SUM", "AVG", "STD", "STDDEV", "STDDEV_POP", "STDDEV_SAMP",
+			"VARIANCE", "VAR_POP", "VAR_SAMP":
+			if len(fc.Args) != 1 {
+				return fmt.Errorf("%s takes exactly 1 argument, got %d", toUpperFast(fc.Name), len(fc.Args))
+			}
+		case "COUNT":
+			if !fc.Distinct && len(fc.Args) > 1 {
+				return fmt.Errorf("COUNT takes at most 1 argument, got %d", len(fc.Args))
+			}
+		}
+	}
+	return nil
+}
+
 func (cat *Catalog) resolveIdentifierColumn(
 	c *query.Identifier, aliasName string,
 	stmt *query.SelectStmt, table *TableDef, mainTableRef string,
