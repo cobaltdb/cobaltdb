@@ -130,3 +130,33 @@ func TestNumericColumnTypesAreEnforced(t *testing.T) {
 		t.Errorf("stored real = %q, want 1.5", got)
 	}
 }
+
+// Q5: an unqualified column present in more than one joined table used to
+// bind silently to one of them (SELECT x FROM a JOIN b returned a.x, WHERE x
+// filtered on it). It is now an "ambiguous column" error, as in MySQL/SQLite.
+func TestAmbiguousJoinColumnsAreRejected(t *testing.T) {
+	db, ctx := p2db(t)
+	defer func() { _ = db.Close() }()
+
+	mustExec(t, db, ctx, `CREATE TABLE a (id INT PRIMARY KEY, x INT)`)
+	mustExec(t, db, ctx, `CREATE TABLE b (id INT PRIMARY KEY, x INT, y INT)`)
+	mustExec(t, db, ctx, `INSERT INTO a VALUES (1, 10), (2, 20)`)
+	mustExec(t, db, ctx, `INSERT INTO b VALUES (1, 100, 7), (3, 300, 9)`)
+
+	for _, sql := range []string{
+		`SELECT id FROM a, b`,
+		`SELECT x FROM a JOIN b ON a.id = b.id`,
+		`SELECT a.id FROM a JOIN b ON a.id = b.id WHERE x = 10`,
+		`SELECT a.id FROM a JOIN b ON a.id = b.id ORDER BY x`,
+	} {
+		if got := rowsToStr(t, db, ctx, sql); !strings.HasPrefix(got, "ERR:") || !strings.Contains(got, "ambiguous") {
+			t.Errorf("%s returned %q, want an ambiguous column error", sql, got)
+		}
+	}
+	runCases(t, db, ctx, []struct{ name, sql, want string }{
+		{"column of one table", `SELECT y FROM a JOIN b ON a.id = b.id`, "7"},
+		{"qualified", `SELECT a.x, b.x FROM a JOIN b ON a.id = b.id`, "10|100"},
+		{"using column", `SELECT id FROM a JOIN b USING (id)`, "1"},
+		{"alias in order by", `SELECT a.x AS x FROM a JOIN b ON a.id = b.id ORDER BY x`, "10"},
+	})
+}

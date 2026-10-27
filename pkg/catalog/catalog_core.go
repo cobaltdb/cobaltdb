@@ -902,6 +902,9 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	if err := validateSelectReferences(stmt, table, selectCols); err != nil {
 		return nil, nil, err
 	}
+	if err := cat.checkAmbiguousColumns(stmt, table); err != nil {
+		return nil, nil, err
+	}
 
 	// An aggregate in HAVING (with no aggregate in the SELECT list and no GROUP
 	// BY) still requires the aggregate path — the whole table is one group and

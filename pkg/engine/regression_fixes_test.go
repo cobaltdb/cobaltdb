@@ -3255,7 +3255,8 @@ func TestRegression_UnqualifiedJoinColumn(t *testing.T) {
 	mustExec(t, db, "INSERT INTO b VALUES (1,'b1'),(2,'b2')")
 
 	// y is a column of b, referenced without a table prefix.
-	rows := queryRows(t, db, "SELECT id, x, y FROM a JOIN b ON a.id=b.id ORDER BY id")
+	// id is qualified: an unqualified id would be ambiguous (both tables have it).
+	rows := queryRows(t, db, "SELECT a.id, x, y FROM a JOIN b ON a.id=b.id ORDER BY a.id")
 	if len(rows) != 2 || len(rows[0]) != 3 {
 		t.Fatalf("unqualified join column produced %v (want 2 rows, 3 cols)", rows)
 	}

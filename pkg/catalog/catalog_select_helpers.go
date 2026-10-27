@@ -454,6 +454,174 @@ func validateSelectReferences(stmt *query.SelectStmt, table *TableDef, selectCol
 	return nil
 }
 
+// checkAmbiguousColumns rejects an unqualified column name that exists in more
+// than one table of a JOIN. Such a name used to bind silently to one of the
+// tables (SELECT x FROM a JOIN b returned a.x; WHERE x = 10 filtered on it),
+// where MySQL and SQLite report an ambiguous column. USING columns are merged
+// and therefore not ambiguous; SELECT-list aliases may be referenced in
+// GROUP BY, HAVING and ORDER BY. Subqueries are their own scope and are not
+// descended into. Only joins of base tables are checked: CTE, view and
+// derived-table expansion rewrites the statement with its own unqualified
+// names, and NATURAL joins merge columns by rules not modeled here.
+func (cat *Catalog) checkAmbiguousColumns(stmt *query.SelectStmt, table *TableDef) error {
+	if len(stmt.Joins) == 0 || table == nil || !cat.isBaseTableRef(stmt.From) {
+		return nil
+	}
+	sources := map[string]int{}
+	addSource := func(t *TableDef) {
+		seen := map[string]bool{}
+		for _, c := range t.Columns {
+			name := toLowerFast(c.Name)
+			if !seen[name] {
+				seen[name] = true
+				sources[name]++
+			}
+		}
+	}
+	addSource(table)
+	merged := map[string]bool{}
+	for _, j := range stmt.Joins {
+		if j == nil || j.Table == nil || j.Natural || !cat.isBaseTableRef(j.Table) {
+			return nil
+		}
+		jt, ok := cat.resolveJoinTableDef(j.Table)
+		if !ok || jt == nil {
+			return nil
+		}
+		addSource(jt)
+		for _, u := range j.Using {
+			merged[toLowerFast(u)] = true
+		}
+	}
+	aliases := map[string]bool{}
+	for _, col := range stmt.Columns {
+		if ae, ok := col.(*query.AliasExpr); ok && ae.Alias != "" {
+			aliases[toLowerFast(ae.Alias)] = true
+		}
+	}
+	check := func(expr query.Expression, allowAlias bool) error {
+		for _, name := range unqualifiedColumnNames(expr) {
+			lower := toLowerFast(name)
+			if sources[lower] > 1 && !merged[lower] && !(allowAlias && aliases[lower]) {
+				return fmt.Errorf("ambiguous column name: %s", name)
+			}
+		}
+		return nil
+	}
+	for _, col := range stmt.Columns {
+		if err := check(col, false); err != nil {
+			return err
+		}
+	}
+	if err := check(stmt.Where, false); err != nil {
+		return err
+	}
+	for _, j := range stmt.Joins {
+		if err := check(j.Condition, false); err != nil {
+			return err
+		}
+	}
+	for _, g := range stmt.GroupBy {
+		if err := check(g, true); err != nil {
+			return err
+		}
+	}
+	if err := check(stmt.Having, true); err != nil {
+		return err
+	}
+	for _, ob := range stmt.OrderBy {
+		if ob != nil {
+			if err := check(ob.Expr, true); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// isBaseTableRef reports whether ref names a stored table (not a CTE, view,
+// derived table or foreign table).
+func (cat *Catalog) isBaseTableRef(ref *query.TableRef) bool {
+	if ref == nil || ref.Subquery != nil || ref.SubqueryStmt != nil {
+		return false
+	}
+	if _, isCTE := cat.lookupCTEResult(ref.Name); isCTE {
+		return false
+	}
+	if _, isView := cat.views[ref.Name]; isView {
+		return false
+	}
+	_, ok := cat.tables[ref.Name]
+	return ok
+}
+
+// unqualifiedColumnNames returns the unqualified column identifiers in expr,
+// without descending into subqueries (they resolve names in their own scope).
+func unqualifiedColumnNames(expr query.Expression) []string {
+	var names []string
+	var walk func(e query.Expression)
+	walk = func(e query.Expression) {
+		switch x := e.(type) {
+		case nil:
+		case *query.Identifier:
+			if !strings.Contains(x.Name, ".") {
+				names = append(names, x.Name)
+			}
+		case *query.AliasExpr:
+			walk(x.Expr)
+		case *query.BinaryExpr:
+			walk(x.Left)
+			walk(x.Right)
+		case *query.UnaryExpr:
+			walk(x.Expr)
+		case *query.FunctionCall:
+			for _, a := range x.Args {
+				walk(a)
+			}
+			walk(x.Filter)
+		case *query.WindowExpr:
+			for _, a := range x.Args {
+				walk(a)
+			}
+			for _, p := range x.PartitionBy {
+				walk(p)
+			}
+			for _, ob := range x.OrderBy {
+				if ob != nil {
+					walk(ob.Expr)
+				}
+			}
+		case *query.InExpr:
+			walk(x.Expr)
+			if x.Subquery == nil {
+				for _, item := range x.List {
+					walk(item)
+				}
+			}
+		case *query.BetweenExpr:
+			walk(x.Expr)
+			walk(x.Lower)
+			walk(x.Upper)
+		case *query.LikeExpr:
+			walk(x.Expr)
+			walk(x.Pattern)
+		case *query.IsNullExpr:
+			walk(x.Expr)
+		case *query.CastExpr:
+			walk(x.Expr)
+		case *query.CaseExpr:
+			walk(x.Expr)
+			for _, w := range x.Whens {
+				walk(w.Condition)
+				walk(w.Result)
+			}
+			walk(x.Else)
+		}
+	}
+	walk(expr)
+	return names
+}
+
 // ordinalLiteral returns n for an integer literal used as a positional
 // ORDER BY / GROUP BY reference.
 func ordinalLiteral(expr query.Expression) (int, bool) {
