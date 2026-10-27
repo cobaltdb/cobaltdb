@@ -536,6 +536,10 @@ func (c *Catalog) CommitTransaction() error {
 				pw := ts.pendingWrites[0]
 				shard := c.commitLockIdx(pw.TreeName, pw.Key)
 				c.commitMu[shard].Lock()
+				// Validate and apply outside any FOR UPDATE statement (see
+				// forUpdateMu).
+				c.forUpdateMu.RLock()
+				defer c.forUpdateMu.RUnlock()
 
 				// Validate reads using cached tree references (no c.mu needed).
 				if len(ts.readValues) > 0 {
@@ -722,6 +726,10 @@ func (c *Catalog) applyCommittedBatchWrites(
 			c.commitMu[sortedShards[i]].Unlock()
 		}
 	}()
+	// Validate and apply outside any FOR UPDATE statement (see
+	// forUpdateMu). Taken after the shards, so released before them.
+	c.forUpdateMu.RLock()
+	defer c.forUpdateMu.RUnlock()
 
 	// Validate reads and commit through the Manager while holding locks.
 	if len(ts.readValues) > 0 {

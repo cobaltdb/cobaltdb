@@ -342,6 +342,21 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     update (verified by `TestAuditSelectForUpdatePreventsLostUpdate` and
     `TestAuditForUpdateBankTransferConserves`). `FOR UPDATE` is enforced for simple
     single-table queries; joins/aggregates/subqueries fall back to plain RC.
+    The read set is recorded in a pass separate from the result scan, so a FOR
+    UPDATE statement holds `Catalog.forUpdateMu` exclusively while writers
+    (direct autocommit statements, commit validate+apply) hold it shared;
+    otherwise a write between the two passes made it record a newer row than
+    it returned and the lost update passed validation
+    (`integration/read_atomicity_test.go`).
+  - **Statements are not atomic to readers (fractured reads, T4).** A commit
+    applies its rows one at a time and a plain SELECT releases the catalog lock
+    during its scan, so a concurrent SELECT can see part of another
+    transaction's (or multi-row autocommit statement's) writes — e.g. a SUM
+    over a table whose total never changes can return a wrong total. This is
+    weaker than PostgreSQL/MySQL Read Committed (statement-level snapshots).
+    Holding a reader lock for every SELECT fixes it but cut concurrent write
+    throughput ~150x under full-table scans, so it is not done; the fix is a
+    per-statement snapshot (MVCC), the same project as Snapshot Isolation.
 - **Coarse-grained locking** — Catalog uses a single `sync.RWMutex`; DDL blocks all DML.
   Reads are *not* fully serialized, despite older notes claiming otherwise: `Catalog.Select`
   takes a **read** lock, and `selectLockedInternal` releases it during the heavy table scan

@@ -21,6 +21,10 @@ type tableOffset struct {
 
 // Select executes a SELECT statement and returns column names and matching rows.
 func (cat *Catalog) Select(stmt *query.SelectStmt, args []interface{}) ([]string, [][]interface{}, error) {
+	if isForUpdate(stmt) {
+		cat.forUpdateMu.Lock()
+		defer cat.forUpdateMu.Unlock()
+	}
 	cat.mu.RLock()
 	defer cat.mu.RUnlock()
 
@@ -74,6 +78,11 @@ func (cat *Catalog) Select(stmt *query.SelectStmt, args []interface{}) ([]string
 	return cat.selectLockedInternal(stmt, args, true)
 }
 
+// isForUpdate reports a SELECT ... FOR UPDATE statement (see forUpdateMu).
+func isForUpdate(stmt *query.SelectStmt) bool {
+	return stmt != nil && stmt.Locking != nil && stmt.Locking.Mode == "UPDATE"
+}
+
 // SetRLSContext sets the context used for RLS user/role extraction in SELECT queries.
 //
 // The write is synchronized with cat.mu so it cannot race the readers of the
@@ -100,6 +109,10 @@ func (cat *Catalog) SetRLSContext(ctx context.Context) {
 // other's RLS identity (a cross-user data leak). Use only when RLS is enabled;
 // non-RLS reads should use the concurrent Select path.
 func (cat *Catalog) SelectWithContext(ctx context.Context, stmt *query.SelectStmt, args []interface{}) ([]string, [][]interface{}, error) {
+	if isForUpdate(stmt) {
+		cat.forUpdateMu.Lock()
+		defer cat.forUpdateMu.Unlock()
+	}
 	cat.mu.Lock()
 	defer cat.mu.Unlock()
 	prev := cat.rlsCtx

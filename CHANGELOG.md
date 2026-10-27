@@ -31,6 +31,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- `SELECT … FOR UPDATE` could let a lost update through: it recorded its
+  read set in a pass separate from the scan that returned the rows, so a
+  concurrent write in between made it record a newer value than the one the
+  application saw, and commit validation passed. FOR UPDATE statements now
+  exclude writers for their duration.
 - A crash while pages were being written (a checkpoint, the background
   flusher or a cache eviction) left trees mixing old and new pages, and the
   database could not be opened. The data file now has a rollback journal

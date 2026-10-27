@@ -453,6 +453,21 @@ type Catalog struct {
 	// trigger DML cannot self-deadlock.
 	autocommitWriteMu sync.Mutex
 
+	// forUpdateMu keeps writes out of a SELECT ... FOR UPDATE statement.
+	// FOR UPDATE records its read set in a pass separate from the scan that
+	// produces the returned rows; a write landing between the two let it
+	// record a newer value than the one it returned, so commit validation
+	// passed and the transaction overwrote that write (a lost update). The
+	// statement holds this lock exclusively; writers hold it shared — the
+	// direct autocommit write path for the whole statement, CommitTransaction
+	// while it validates and applies — so they still run in parallel with
+	// each other and with plain SELECTs.
+	//
+	// Lock ordering: autocommitWriteMu -> commitMu shards -> forUpdateMu ->
+	// c.mu. Internal reads inside a write (subqueries, triggers) use the
+	// *Locked helpers, never Select, so a writer never re-enters it.
+	forUpdateMu sync.RWMutex
+
 	// Dead tuple tracking for AutoVacuum
 	deadTuples map[string]int64 // table name -> count of soft-deleted rows
 	liveTuples map[string]int64 // table name -> count of live rows

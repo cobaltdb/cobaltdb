@@ -45,6 +45,9 @@ func (c *Catalog) Update(ctx context.Context, stmt *query.UpdateStmt, args []int
 	if c.getCurrentTxn() == nil {
 		c.autocommitWriteMu.Lock()
 		defer c.autocommitWriteMu.Unlock()
+		// The statement writes straight to the trees (see forUpdateMu).
+		c.forUpdateMu.RLock()
+		defer c.forUpdateMu.RUnlock()
 	}
 
 	// Fast path: resolve table metadata from schema cache without lock.
