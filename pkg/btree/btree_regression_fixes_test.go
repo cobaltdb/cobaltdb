@@ -3,6 +3,7 @@ package btree
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"runtime"
 	"strings"
@@ -350,5 +351,58 @@ func TestPutBatchKeepsLRUConsistent(t *testing.T) {
 		if err != nil || string(got) != string(vals[i]) {
 			t.Fatalf("Get %s = %q, %v; want %q", keys[i], got, err, vals[i])
 		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// P4: tree pages carried no checksum, so bytes flipped on disk came back as
+// silently changed rows. Every root format written now carries a CRC-32C of
+// the serialized entries, verified on load.
+// ---------------------------------------------------------------------------
+
+func TestTreeChecksumDetectsFlippedBytes(t *testing.T) {
+	flip := func(t *testing.T, pool *storage.BufferPool, pageID uint32, off int) {
+		t.Helper()
+		pg, err := pool.GetPage(pageID)
+		if err != nil {
+			t.Fatalf("GetPage(%d): %v", pageID, err)
+		}
+		pg.WithDataWrite(func(data []byte) { data[storage.PageHeaderSize+off] ^= 0x01 })
+		pg.SetDirty(true)
+		pool.Unpin(pg)
+	}
+	cases := []struct {
+		name    string
+		entries int
+		valSize int
+		page    func(tree *BTree) uint32
+		off     int
+	}{
+		{"v1c root data", 3, 10, func(tree *BTree) uint32 { return tree.RootPageID() }, rootV1CHeaderSize + 5},
+		{"v1c overflow page", 20, 1000, func(tree *BTree) uint32 { return tree.overflowPages[2] }, 100},
+		{"v1c entry count", 3, 10, func(tree *BTree) uint32 { return tree.RootPageID() }, 0},
+		{"v2 data page", 45, 100_000, func(tree *BTree) uint32 { return tree.overflowPages[500] }, 100},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tree, pool := newFixTestTree(t, 256, 0)
+			defer pool.Close()
+			val := bytes.Repeat([]byte{'v'}, tc.valSize)
+			for i := 0; i < tc.entries; i++ {
+				if err := tree.Put([]byte(fmt.Sprintf("key%03d", i)), val); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := tree.Flush(); err != nil {
+				t.Fatalf("Flush: %v", err)
+			}
+			if _, err := OpenBTreeStrict(pool, tree.RootPageID()); err != nil {
+				t.Fatalf("reopen before damage: %v", err)
+			}
+			flip(t, pool, tc.page(tree), tc.off)
+			if _, err := OpenBTreeStrict(pool, tree.RootPageID()); !errors.Is(err, ErrTreeChecksum) {
+				t.Fatalf("reopen after a flipped byte: got %v, want ErrTreeChecksum", err)
+			}
+		})
 	}
 }

@@ -51,7 +51,7 @@ Each fix's proof was turned into a regression test. Every test was checked to fa
 | S2 | **Closed** | Argon2 concurrency bounded to 4 | `TestPasswordHashingConcurrencyIsBounded` |
 | P5 | **Closed** | A torn tail in the last 4 MiB is truncated; damage followed by an intact record still fails | `TestWALRecoveryTornTail` |
 
-**Remaining after P1:** the ~4 MiB ceiling is gone (v2 root format, ~4 GiB per tree), but each flush still rewrites the whole tree and the tree must fit in RAM (P6); torn checkpoints (P2), page checksums (P4) and the free list (P7) still need the Phase 1 storage engine.
+**Remaining after P1:** the ~4 MiB ceiling is gone (v2 root format, ~4 GiB per tree), but each flush still rewrites the whole tree and the tree must fit in RAM (P6); torn checkpoints (P2) and the free list (P7) still need the Phase 1 storage engine.
 
 **Behavior changes:**
 - The csv FDW no longer works unless a directory is explicitly allowed.
@@ -105,6 +105,7 @@ Each fix's proof was turned into a regression test. Every test was checked to fa
 | Suspected (pre-auth slots) | **Closed** | The native protocol drops an unauthenticated connection after 10s idle (was the 300s idle timeout) | `TestUnauthenticatedIdleConnectionIsDropped` |
 | S5 | **Closed** | MySQL and native-protocol authorization is per table (`query.RequiredTableAccess`): table-scoped grants work, a global grant still covers every table, RLS policy/foreign-table/procedure/trigger/maintenance statements are admin-only, REPLACE also needs DELETE, EXPLAIN needs SELECT on every table of its statement, and table-less reads need a SELECT grant on some table | `TestTableScopedMySQLAuthorization`, `TestNativeTableScopedAuthorization` |
 | S4 | **Closed** | `CREATE USER`, `DROP USER`, `ALTER USER … IDENTIFIED BY`, `GRANT`/`REVOKE … ON table|*` work over both protocols (admin-only) and persist to `<data>/users.json` (0600, atomic, hashes only); the startup admin is created only when the store lacks it. Verified end to end with a restart | `TestParseUserStatement`, `TestUserStorePersistsUsersAndGrants` |
+| P4 | **Closed** | Every tree root written now carries a CRC-32C of the serialized entries (root formats v1c and v2), verified on every load; a flipped byte fails Open with `btree.ErrTreeChecksum` instead of returning a changed row. Legacy unchecksummed roots still open and gain a checksum on their next flush | `TestTreeChecksumDetectsFlippedBytes`, `TestOpenRejectsFlippedRowBytes` |
 | Q8 | **Closed** | Out-of-range ORDER BY/GROUP BY positions, unknown ORDER BY columns and extra aggregate arguments are errors (single-table queries) | `TestInvalidSelectReferencesAreRejected` |
 
 **Remaining for T3:** there is still no per-query memory budget, and sorting, grouping and window evaluation do not poll the context.

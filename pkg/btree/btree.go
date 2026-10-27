@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"hash/crc64"
 	"hash/maphash"
 	"slices"
@@ -169,32 +170,51 @@ type BTree struct {
 // usablePageSize is the space available for data in each page (after header)
 const usablePageSize = storage.PageSize - storage.PageHeaderSize
 
-// maxOverflowPages is the largest overflow-page ID list that fits in the root
-// page alongside the 8-byte count header. flushInternal refuses to persist a
-// tree that needs more, rather than writing a silently truncated list.
-const maxOverflowPages = (usablePageSize - 8) / 4
-
 // Root page formats.
 //
-// v1: [count u32][overflowCount u32][overflow page IDs u32...][data...]
-// with the serialized entries continuing across the overflow pages. The ID
-// list has to fit in the root page, which capped a tree at about 4 MiB
-// serialized: past it checkpoint, COMMIT and Close failed (P1).
+// legacy v1 (read only): [count u32][overflowCount u32][overflow page IDs
+// u32...][data...] with the serialized entries continuing across the
+// overflow pages. It carries no checksum, so flipped bits on disk came back
+// as silently changed rows (P4).
 //
-// v2 (written only when v1 cannot hold the ID list):
-// [count u32][rootFormatV2 u32][dirCount u32][dataLen u64][dir page IDs u32...]
-// Each directory page holds [n u32][data page IDs u32...]; the serialized
-// entries fill the data pages in order and dataLen bounds them. This lifts
-// the limit to about 4 GiB per tree. Older binaries reject a v2 root as
-// corrupt rather than misreading it.
+// v1c: [count u32][rootFormatV1C u32][overflowCount u32][dataLen u32]
+// [crc u32][overflow page IDs u32...][data...]. The ID list has to fit in the
+// root page, which limits v1c to about 4 MiB serialized.
+//
+// v2 (written only when v1c cannot hold the ID list):
+// [count u32][rootFormatV2 u32][dirCount u32][dataLen u64][crc u32]
+// [dir page IDs u32...]. Each directory page holds [n u32][data page IDs
+// u32...]; the serialized entries fill the data pages in order and dataLen
+// bounds them. This lifts the limit to about 4 GiB per tree.
+//
+// crc is CRC-32C over the entry count and the serialized entries, verified
+// on every read. The format markers sit where legacy v1 keeps its overflow
+// count; any value above maxLegacyOverflowPages is invalid there, so a
+// marker cannot be misread, and older binaries reject the new formats as
+// corrupt rather than misreading them.
 const (
-	// rootFormatV2 sits where v1 keeps its overflow count; any value above
-	// maxOverflowPages is invalid in v1, so the marker cannot be misread.
-	rootFormatV2     = 0x7C0B7002
-	rootV2HeaderSize = 20
+	rootFormatV1C          = 0x7C0B7001
+	rootFormatV2           = 0x7C0B7002
+	rootV1CHeaderSize      = 20
+	rootV2HeaderSize       = 24
+	maxLegacyOverflowPages = (usablePageSize - 8) / 4
+	// maxOverflowPages is the largest overflow-page ID list a v1c root holds.
+	maxOverflowPages = (usablePageSize - rootV1CHeaderSize) / 4
 	maxV2DirPages    = (usablePageSize - rootV2HeaderSize) / 4
 	idsPerDirPage    = (usablePageSize - 4) / 4
 )
+
+var castagnoli = crc32.MakeTable(crc32.Castagnoli)
+
+// ErrTreeChecksum reports a tree whose stored bytes do not match their
+// checksum: the data file was damaged after it was written.
+var ErrTreeChecksum = errors.New("btree checksum mismatch")
+
+func treeChecksum(count uint32, data []byte) uint32 {
+	var b [4]byte
+	binary.LittleEndian.PutUint32(b[:], count)
+	return crc32.Update(crc32.Checksum(b[:], castagnoli), castagnoli, data)
+}
 
 // readSerialized reads the tree's serialized entries from its root page in
 // either format, returning the entry count, the entry bytes, and the data
@@ -209,7 +229,9 @@ func (t *BTree) readSerialized() (count uint32, data []byte, dataPages, dirPages
 	pageData := root.Data()[storage.PageHeaderSize:]
 	count = binary.LittleEndian.Uint32(pageData[0:4])
 	format := binary.LittleEndian.Uint32(pageData[4:8])
-	if count == 0 {
+	// Checksummed roots are verified even when empty, so a damaged count
+	// cannot turn a populated tree into an empty one.
+	if count == 0 && format != rootFormatV1C && format != rootFormatV2 {
 		return 0, nil, nil, nil, nil
 	}
 	readPage := func(id uint32) ([]byte, error) {
@@ -219,6 +241,45 @@ func (t *BTree) readSerialized() (count uint32, data []byte, dataPages, dirPages
 		}
 		defer t.pool.Unpin(pg)
 		return append([]byte(nil), pg.Data()[storage.PageHeaderSize:]...), nil
+	}
+
+	verify := func(data []byte, stored uint32) error {
+		if treeChecksum(count, data) != stored {
+			return fmt.Errorf("%w: root page %d", ErrTreeChecksum, t.rootPageID)
+		}
+		return nil
+	}
+
+	if format == rootFormatV1C {
+		overflowCount := binary.LittleEndian.Uint32(pageData[8:12])
+		dataLen := binary.LittleEndian.Uint32(pageData[12:16])
+		stored := binary.LittleEndian.Uint32(pageData[16:20])
+		if overflowCount > maxOverflowPages {
+			return 0, nil, nil, nil, fmt.Errorf("corrupt root page %d: %d overflow pages exceed %d", t.rootPageID, overflowCount, maxOverflowPages)
+		}
+		headerSize := rootV1CHeaderSize + 4*int(overflowCount)
+		if uint64(dataLen) > uint64(len(pageData)-headerSize)+uint64(overflowCount)*usablePageSize {
+			return 0, nil, nil, nil, fmt.Errorf("corrupt root page %d: data length %d exceeds its pages", t.rootPageID, dataLen)
+		}
+		dataPages = make([]uint32, overflowCount)
+		for i := range dataPages {
+			off := rootV1CHeaderSize + 4*i
+			dataPages[i] = binary.LittleEndian.Uint32(pageData[off : off+4])
+		}
+		data = make([]byte, 0, dataLen)
+		data = append(data, pageData[headerSize:]...)
+		for _, id := range dataPages {
+			b, err := readPage(id)
+			if err != nil {
+				return 0, nil, nil, nil, fmt.Errorf("failed to load overflow page %d: %w", id, err)
+			}
+			data = append(data, b...)
+		}
+		data = data[:dataLen]
+		if err := verify(data, stored); err != nil {
+			return 0, nil, nil, nil, err
+		}
+		return count, data, dataPages, nil, nil
 	}
 
 	if format != rootFormatV2 {
@@ -244,6 +305,7 @@ func (t *BTree) readSerialized() (count uint32, data []byte, dataPages, dirPages
 
 	dirCount := binary.LittleEndian.Uint32(pageData[8:12])
 	dataLen := binary.LittleEndian.Uint64(pageData[12:20])
+	stored := binary.LittleEndian.Uint32(pageData[20:24])
 	if dirCount > maxV2DirPages {
 		return 0, nil, nil, nil, fmt.Errorf("corrupt root page %d: %d directory pages exceed %d", t.rootPageID, dirCount, maxV2DirPages)
 	}
@@ -280,7 +342,11 @@ func (t *BTree) readSerialized() (count uint32, data []byte, dataPages, dirPages
 	if uint64(len(data)) < dataLen {
 		return 0, nil, nil, nil, fmt.Errorf("corrupt root page %d: %d data bytes for declared length %d", t.rootPageID, len(data), dataLen)
 	}
-	return count, data[:dataLen], dataPages, dirPages, nil
+	data = data[:dataLen]
+	if err := verify(data, stored); err != nil {
+		return 0, nil, nil, nil, err
+	}
+	return count, data, dataPages, dirPages, nil
 }
 
 // NewBTree creates a new B+Tree with default memory limit
@@ -1179,14 +1245,14 @@ func (t *BTree) flushLocked() (err error) {
 
 	// Calculate overflow pages
 	overflowCount := uint32(0)
-	rootHeaderSize := 8
+	rootHeaderSize := rootV1CHeaderSize
 	rootDataSpace := usablePageSize - rootHeaderSize
 
 	if len(kvData) > rootDataSpace {
 		remaining := len(kvData) - rootDataSpace
 		overflowCount = uint32((remaining + usablePageSize - 1) / usablePageSize) // #nosec G115 -- bounded below
 		for {
-			rootHeaderSize = 8 + 4*int(overflowCount)
+			rootHeaderSize = rootV1CHeaderSize + 4*int(overflowCount)
 			rootDataSpace = usablePageSize - rootHeaderSize
 			if rootDataSpace < 0 {
 				rootDataSpace = 0
@@ -1201,16 +1267,19 @@ func (t *BTree) flushLocked() (err error) {
 		}
 	}
 
-	// A v1 root holds the overflow page ID list itself; past maxOverflowPages
-	// it cannot, so the tree is written in the v2 format (directory pages).
+	checksum := treeChecksum(count, kvData)
+
+	// A v1c root holds the overflow page ID list itself; past
+	// maxOverflowPages it cannot, so the tree is written in the v2 format
+	// (directory pages).
 	if int(overflowCount) > maxOverflowPages {
-		if err := t.writeV2Locked(kvData, count); err != nil {
+		if err := t.writeV2Locked(kvData, count, checksum); err != nil {
 			return err
 		}
 		atomic.StoreInt64(&t.lastFlushTS, flushStartTS)
 		return nil
 	}
-	t.dirPages = nil // back to v1: directory pages are no longer referenced
+	t.dirPages = nil // back to v1c: directory pages are no longer referenced
 
 	for len(t.overflowPages) > int(overflowCount) {
 		t.overflowPages = t.overflowPages[:len(t.overflowPages)-1]
@@ -1232,14 +1301,15 @@ func (t *BTree) flushLocked() (err error) {
 
 	// Root page hash. The header always fits: overflowCount was bounded by
 	// maxOverflowPages above.
-	rootHeaderSize = 8 + 4*int(overflowCount)
+	rootHeaderSize = rootV1CHeaderSize + 4*int(overflowCount)
 	rootDataSpace = usablePageSize - rootHeaderSize
+	dataLen := uint32(len(kvData)) // #nosec G115 -- at most maxOverflowPages+1 pages
 
 	h.Reset()
-	binary.LittleEndian.PutUint32(lenBuf[:4], count)
-	_, _ = h.Write(lenBuf[:4])
-	binary.LittleEndian.PutUint32(lenBuf[:4], overflowCount)
-	_, _ = h.Write(lenBuf[:4])
+	for _, v := range []uint32{count, rootFormatV1C, overflowCount, dataLen, checksum} {
+		binary.LittleEndian.PutUint32(lenBuf[:4], v)
+		_, _ = h.Write(lenBuf[:4])
+	}
 	for _, pgID := range t.overflowPages {
 		binary.LittleEndian.PutUint32(lenBuf[:4], pgID)
 		_, _ = h.Write(lenBuf[:4])
@@ -1289,9 +1359,12 @@ func (t *BTree) flushLocked() (err error) {
 				rootBuf[i] = 0
 			}
 			binary.LittleEndian.PutUint32(rootBuf[0:4], count)
-			binary.LittleEndian.PutUint32(rootBuf[4:8], overflowCount)
+			binary.LittleEndian.PutUint32(rootBuf[4:8], rootFormatV1C)
+			binary.LittleEndian.PutUint32(rootBuf[8:12], overflowCount)
+			binary.LittleEndian.PutUint32(rootBuf[12:16], dataLen)
+			binary.LittleEndian.PutUint32(rootBuf[16:20], checksum)
 			for i, pgID := range t.overflowPages {
-				off := 8 + 4*i
+				off := rootV1CHeaderSize + 4*i
 				binary.LittleEndian.PutUint32(rootBuf[off:off+4], pgID)
 			}
 			if rootDataWriteLen > 0 {
@@ -1339,7 +1412,7 @@ func (t *BTree) flushLocked() (err error) {
 
 // writeV2Locked writes kvData in the v2 root format: data pages, directory
 // pages listing them, then the root. Callers hold flushMu.
-func (t *BTree) writeV2Locked(kvData []byte, count uint32) error {
+func (t *BTree) writeV2Locked(kvData []byte, count, checksum uint32) error {
 	dataNeeded := (len(kvData) + usablePageSize - 1) / usablePageSize
 	dirNeeded := (dataNeeded + idsPerDirPage - 1) / idsPerDirPage
 	if dirNeeded > maxV2DirPages {
@@ -1414,6 +1487,7 @@ func (t *BTree) writeV2Locked(kvData []byte, count uint32) error {
 		binary.LittleEndian.PutUint32(buf[4:8], rootFormatV2)
 		binary.LittleEndian.PutUint32(buf[8:12], uint32(len(t.dirPages))) // #nosec G115 -- at most maxV2DirPages
 		binary.LittleEndian.PutUint64(buf[12:20], uint64(len(kvData)))
+		binary.LittleEndian.PutUint32(buf[20:24], checksum)
 		for i, pid := range t.dirPages {
 			off := rootV2HeaderSize + 4*i
 			binary.LittleEndian.PutUint32(buf[off:off+4], pid)

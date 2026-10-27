@@ -433,9 +433,15 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   second opener, in this or another process, fails with "database file is
   locked by another process". Tools must go through the running server rather
   than open its files.
+- **Tree checksums** — every table/index tree root carries a CRC-32C of the
+  tree's serialized entries (root formats v1c and v2, `treeChecksum`,
+  `pkg/btree/btree.go`), verified on every load, so damaged data pages fail
+  with `btree.ErrTreeChecksum` instead of returning changed rows. Roots
+  written before checksums (legacy v1) still open and are upgraded on their
+  next flush. The meta page and WAL records have their own CRCs.
 - **Table size (~4 GiB serialized per table/index tree, RAM-bound)** — each
   tree is persisted as one blob. Small trees list their data pages in the root
-  page (format v1, up to ~4 MiB); larger trees switch to root format v2, where
+  page (format v1c, up to ~4 MiB); larger trees switch to root format v2, where
   the root lists directory pages that list the data pages (`writeV2Locked`,
   `readSerialized`, `pkg/btree/btree.go`). Every flush still rewrites the
   whole tree and the tree lives in memory, so very large tables are slow to

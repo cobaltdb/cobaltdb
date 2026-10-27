@@ -31,6 +31,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- Data pages had no checksum, so bytes damaged on disk came back as
+  silently changed rows. Table and index trees now store a CRC-32C of their
+  contents and verify it on load; damage fails with `btree.ErrTreeChecksum`.
+  Existing files open unchanged and gain the checksum on their next write.
 - A table or index tree larger than ~4 MiB could not be checkpointed,
   committed or closed. Such trees are now written in root format v2 (the root
   page lists directory pages that list the data pages), raising the per-tree
