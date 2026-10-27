@@ -90,8 +90,10 @@ func (db *DB) replicateStatement(sqlText string, args []interface{}, buffered bo
 	}
 
 	if buffered {
+		txnID := db.catalog.CurrentTransactionID()
 		db.replMu.Lock()
-		db.replPending = append(db.replPending, payload)
+		buf := db.replTxnBufLocked(txnID, true)
+		buf.pending = append(buf.pending, payload)
 		db.replMu.Unlock()
 		return false, nil
 	}
@@ -135,18 +137,40 @@ func (db *DB) replicationSyncWait(mgr *replication.Manager) error {
 	return nil
 }
 
+// replTxnBuffer holds one transaction's replication statements until COMMIT.
+type replTxnBuffer struct {
+	pending    [][]byte
+	savepoints map[string]int
+}
+
+// replTxnBufLocked returns txnID's buffer, creating it when create is set.
+// Callers hold replMu.
+func (db *DB) replTxnBufLocked(txnID uint64, create bool) *replTxnBuffer {
+	if buf := db.replTxns[txnID]; buf != nil || !create {
+		return buf
+	}
+	if db.replTxns == nil {
+		db.replTxns = make(map[uint64]*replTxnBuffer)
+	}
+	buf := &replTxnBuffer{}
+	db.replTxns[txnID] = buf
+	return buf
+}
+
 // replTxnMarkSavepoint records the pending-buffer position of a savepoint so
 // ROLLBACK TO SAVEPOINT can truncate the replicated statement list.
 func (db *DB) replTxnMarkSavepoint(name string) {
 	if db.replicationMasterManager() == nil {
 		return
 	}
+	txnID := db.catalog.CurrentTransactionID()
 	db.replMu.Lock()
 	defer db.replMu.Unlock()
-	if db.replSavepoints == nil {
-		db.replSavepoints = make(map[string]int)
+	buf := db.replTxnBufLocked(txnID, true)
+	if buf.savepoints == nil {
+		buf.savepoints = make(map[string]int)
 	}
-	db.replSavepoints[name] = len(db.replPending)
+	buf.savepoints[name] = len(buf.pending)
 }
 
 // replTxnReleaseSavepoint forgets a savepoint mark (its statements remain
@@ -155,9 +179,12 @@ func (db *DB) replTxnReleaseSavepoint(name string) {
 	if db.replicationMasterManager() == nil {
 		return
 	}
+	txnID := db.catalog.CurrentTransactionID()
 	db.replMu.Lock()
 	defer db.replMu.Unlock()
-	delete(db.replSavepoints, name)
+	if buf := db.replTxnBufLocked(txnID, false); buf != nil {
+		delete(buf.savepoints, name)
+	}
 }
 
 // replTxnRollbackToSavepoint drops pending statements captured after the
@@ -166,48 +193,55 @@ func (db *DB) replTxnRollbackToSavepoint(name string) {
 	if db.replicationMasterManager() == nil {
 		return
 	}
+	txnID := db.catalog.CurrentTransactionID()
 	db.replMu.Lock()
 	defer db.replMu.Unlock()
-	mark, ok := db.replSavepoints[name]
-	if !ok || mark > len(db.replPending) {
+	buf := db.replTxnBufLocked(txnID, false)
+	if buf == nil {
 		return
 	}
-	for i := mark; i < len(db.replPending); i++ {
-		db.replPending[i] = nil
+	mark, ok := buf.savepoints[name]
+	if !ok || mark > len(buf.pending) {
+		return
 	}
-	db.replPending = db.replPending[:mark]
-	for other, pos := range db.replSavepoints {
+	for i := mark; i < len(buf.pending); i++ {
+		buf.pending[i] = nil
+	}
+	buf.pending = buf.pending[:mark]
+	for other, pos := range buf.savepoints {
 		if pos > mark {
-			delete(db.replSavepoints, other)
+			delete(buf.savepoints, other)
 		}
 	}
 }
 
-// replTxnDiscard drops all pending replication statements (transaction rolled
-// back or aborted).
-func (db *DB) replTxnDiscard() {
+// replTxnDiscard drops transaction txnID's pending replication statements
+// (rolled back or aborted). Other transactions' buffers are untouched.
+func (db *DB) replTxnDiscard(txnID uint64) {
 	if db.replicationMgr == nil {
 		return
 	}
 	db.replMu.Lock()
 	defer db.replMu.Unlock()
-	db.replPending = nil
-	db.replSavepoints = nil
+	delete(db.replTxns, txnID)
 }
 
-// replTxnFlush appends all pending replication statements to the stream after
-// a successful explicit-transaction commit. Like replicateStatement, it only
-// assigns LSNs; when it returns needSyncWait=true the caller must invoke
+// replTxnFlush appends transaction txnID's pending replication statements to
+// the stream after its commit. Like replicateStatement, it only assigns
+// LSNs; when it returns needSyncWait=true the caller must invoke
 // replicationSyncWait once for the batch AFTER releasing engine locks.
-func (db *DB) replTxnFlush() (needSyncWait bool, err error) {
+// Callers hold replOrderMu across the commit and this call.
+func (db *DB) replTxnFlush(txnID uint64) (needSyncWait bool, err error) {
 	mgr := db.replicationMasterManager()
 	if mgr == nil {
 		return false, nil
 	}
 	db.replMu.Lock()
-	pending := db.replPending
-	db.replPending = nil
-	db.replSavepoints = nil
+	var pending [][]byte
+	if buf := db.replTxns[txnID]; buf != nil {
+		pending = buf.pending
+	}
+	delete(db.replTxns, txnID)
 	db.replMu.Unlock()
 
 	if len(pending) == 0 {

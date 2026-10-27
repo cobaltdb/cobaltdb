@@ -536,8 +536,9 @@ func (db *DB) AbortConnTransaction() {
 		return
 	}
 	if db.catalog.IsTransactionActive() {
+		txnID := db.catalog.CurrentTransactionID()
 		_ = db.catalog.RollbackTransaction()
-		db.replTxnDiscard()
+		db.replTxnDiscard(txnID)
 	}
 }
 

@@ -105,13 +105,21 @@ type DB struct {
 	// snapshot's LSN label exactly matches its contents. Lock ordering:
 	// db.mu -> replCaptureMu -> flushMu.
 	replCaptureMu sync.RWMutex
-	// replMu guards the pending statement buffer used for explicit
-	// transactions (statements are replicated on COMMIT, discarded on
-	// ROLLBACK). A single buffer is sufficient under the engine's
-	// single-writer transaction model.
-	replMu         sync.Mutex
-	replPending    [][]byte
-	replSavepoints map[string]int
+	// replMu guards the per-transaction pending statement buffers used for
+	// explicit transactions (statements are replicated on COMMIT, discarded
+	// on ROLLBACK). Buffers are keyed by transaction ID: a single shared
+	// buffer let one transaction's BEGIN/ROLLBACK erase another concurrent
+	// transaction's pending statements, so a committed write never reached
+	// the replicas.
+	replMu   sync.Mutex
+	replTxns map[uint64]*replTxnBuffer
+	// replOrderMu makes "commit, then append to the replication log" atomic
+	// across writers while a replication master is running, so log order is
+	// commit order. Without it, writer A could commit, writer B commit and
+	// append, then A append — replicas applied the writes in the opposite
+	// order and diverged. Taken before replCaptureMu/flushMu, released
+	// before any sync-mode ACK wait.
+	replOrderMu sync.Mutex
 
 	// Backup Manager
 	backupMgr *backup.Manager
@@ -341,14 +349,18 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 	// its data (which would make the slave double-apply that write).
 	if sqlText != "" && isReplicatedWriteStmt(stmt) && db.replicationMasterManager() != nil {
 		inExplicitTxn := !autocommit && db.catalog.IsTransactionActive()
+		// Execution + commit + log append are one ordered unit across writers
+		// (see replOrderMu), so the log never records a later commit first.
+		db.replOrderMu.Lock()
 		db.replCaptureMu.RLock()
 		defer func() {
 			needWait, repErr := func() (needWait bool, repErr error) {
-				// Unlock via an inner defer registered before any fallible call:
+				// Unlock via inner defers registered before any fallible call:
 				// a panic inside the capture window (injected hook or
-				// replicateStatement) still releases the read lock, so a leaked
-				// RLock cannot deadlock the next replication snapshot and every
+				// replicateStatement) still releases both locks, so a leaked
+				// lock cannot deadlock the next replication snapshot and every
 				// later replicated write.
+				defer db.replOrderMu.Unlock()
 				defer db.replCaptureMu.RUnlock()
 				if replCapturePanicHook != nil {
 					replCapturePanicHook()
@@ -490,7 +502,7 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 		// Transaction and pinning MVCC pruneVersions' minActive so version-store
 		// memory could never be reclaimed.
 		db.catalog.BeginTransactionWithTxn(transaction.ID, transaction)
-		db.replTxnDiscard() // defensive: start with an empty replication buffer
+		db.replTxnDiscard(transaction.ID) // defensive: start with an empty replication buffer
 		return Result{}, nil
 	case *query.CommitStmt:
 		if !db.catalog.IsTransactionActive() {
@@ -505,6 +517,11 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 		// Tx.Commit path already holds flushMu.RLock.) Released right after the
 		// page-apply, BEFORE the sync-mode ACK wait, so a slow replica ACK does
 		// not block checkpoints.
+		// Capture the ID now: CommitTransaction unregisters the transaction.
+		txnID := db.catalog.CurrentTransactionID()
+		if db.replicationMasterManager() != nil {
+			db.replOrderMu.Lock()
+		}
 		db.flushMu.RLock()
 		needWait, commitErr := func() (needWait bool, commitErr error) {
 			// Both unlocks are inner defers registered before any fallible call:
@@ -528,12 +545,15 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 			if err := db.catalog.CommitTransaction(); err != nil {
 				return false, err
 			}
-			needWait, replErr := db.replTxnFlush()
+			needWait, replErr := db.replTxnFlush(txnID)
 			if replErr != nil {
 				return needWait, replErr
 			}
 			return needWait, nil
 		}()
+		if db.replicationMasterManager() != nil {
+			db.replOrderMu.Unlock()
+		}
 		if commitErr != nil {
 			// Mirror the autocommit path's failed-commit handling: a failed
 			// commit (flush refusal, commit conflict) returns before
@@ -550,7 +570,7 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 				if rbErr := db.catalog.RollbackTransaction(); rbErr != nil {
 					commitErr = fmt.Errorf("%w; rollback failed: %v", commitErr, rbErr)
 				}
-				db.replTxnDiscard()
+				db.replTxnDiscard(txnID)
 			}
 			return Result{}, commitErr
 		}
@@ -574,10 +594,11 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 			db.replTxnRollbackToSavepoint(s.ToSavepoint)
 			return Result{}, nil
 		}
+		txnID := db.catalog.CurrentTransactionID()
 		if err := db.catalog.RollbackTransaction(); err != nil {
 			return Result{}, err
 		}
-		db.replTxnDiscard()
+		db.replTxnDiscard(txnID)
 		return Result{}, nil
 	case *query.SavepointStmt:
 		if !db.catalog.IsTransactionActive() {

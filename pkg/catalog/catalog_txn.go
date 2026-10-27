@@ -417,6 +417,12 @@ func (c *Catalog) isCurrentTxnActive() bool {
 // getCurrentTxnID returns the ID of the current goroutine's active transaction,
 // or 0 if none is active.  Safe under concurrency because it resolves via the
 // goroutine-to-txn map instead of the legacy shared c.txnID field.
+// CurrentTransactionID returns the ID of the calling goroutine's active
+// transaction, or 0 when none is active.
+func (c *Catalog) CurrentTransactionID() uint64 {
+	return c.getCurrentTxnID()
+}
+
 func (c *Catalog) getCurrentTxnID() uint64 {
 	if ts := c.getCurrentTxn(); ts != nil {
 		return ts.txnID

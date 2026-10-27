@@ -77,6 +77,8 @@ Each fix's proof was turned into a regression test. Every test was checked to fa
 | F17 | **Closed** | A Tx rebinds its catalog state to the calling goroutine on every call | `TestTxUsedFromAnotherGoroutineStaysInTransaction` |
 | F12 | **Closed** | CTE execution runs under the caller's RLS identity (`ExecuteCTEWithContext`) | `TestCTERespectsRowLevelSecurity` |
 | F03 | **Closed** (VALUES form) | REPLACE in a transaction runs as buffered DELETE of conflicting rows + buffered INSERT; `REPLACE ... SELECT` / `RETURNING` keep the direct path | `TestReplaceInTransactionIsIsolatedUntilCommit` |
+| F13 | **Closed** | Pending replication statements are buffered per transaction ID | `TestReplicationPendingStatementsArePerTransaction` |
+| F15 | **Closed** | With a replication master running, commit + log append are one ordered unit (`replOrderMu`) | `TestReplicationLogFollowsCommitOrder` |
 | Q8 | **Closed** | Out-of-range ORDER BY/GROUP BY positions, unknown ORDER BY columns and extra aggregate arguments are errors (single-table queries) | `TestInvalidSelectReferencesAreRejected` |
 
 **Remaining for T3:** there is still no per-query memory budget, and sorting, grouping and window evaluation do not poll the context.

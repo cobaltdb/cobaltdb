@@ -612,6 +612,11 @@ func (tx *Tx) Commit() error {
 		return err
 	}
 	needWait, err := func() (bool, error) {
+		// Commit + replication append are one ordered unit (see replOrderMu).
+		if tx.db.replicationMasterManager() != nil {
+			tx.db.replOrderMu.Lock()
+			defer tx.db.replOrderMu.Unlock()
+		}
 		tx.db.replCaptureMu.RLock()
 		defer tx.db.replCaptureMu.RUnlock()
 
@@ -627,7 +632,7 @@ func (tx *Tx) Commit() error {
 			if rbErr := tx.db.catalog.RollbackTransaction(); rbErr != nil {
 				_ = rbErr
 			}
-			tx.db.replTxnDiscard()
+			tx.db.replTxnDiscard(tx.txn.ID)
 			return false, fmt.Errorf("commit transaction failed: %w", err)
 		}
 
@@ -637,7 +642,7 @@ func (tx *Tx) Commit() error {
 			}
 		}
 
-		return tx.db.replTxnFlush()
+		return tx.db.replTxnFlush(tx.txn.ID)
 	}()
 	if err != nil {
 		return err
@@ -669,7 +674,7 @@ func (tx *Tx) Rollback() error {
 	if err := tx.bindToCurrentGoroutine(); err != nil {
 		return err
 	}
-	tx.db.replTxnDiscard()
+	tx.db.replTxnDiscard(tx.txn.ID)
 
 	if err := tx.db.catalog.RollbackTransaction(); err != nil {
 		return fmt.Errorf("rollback transaction failed: %w", err)
