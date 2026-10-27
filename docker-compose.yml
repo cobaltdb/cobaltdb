@@ -1,10 +1,14 @@
 services:
   cobaltdb:
     build: .
+    # Local development only: the listeners have no TLS, so they are
+    # published on the host's loopback interface and cleartext auth is
+    # allowed explicitly (the server refuses it otherwise). Use
+    # docker-compose.prod.yml for anything reachable from a network.
     ports:
-      - "4200:4200"  # Wire protocol port
-      - "3307:3307"  # MySQL protocol port (connect with any MySQL client)
-      - "8420:8420"  # Health check / metrics port
+      - "127.0.0.1:4200:4200"  # Wire protocol port
+      - "127.0.0.1:3307:3307"  # MySQL protocol port (connect with any MySQL client)
+      - "127.0.0.1:8420:8420"  # Health check / metrics port
     volumes:
       - cobaltdb_data:/data/cobaltdb
     environment:
@@ -14,6 +18,7 @@ services:
       - COBALTDB_HEALTH_ADDR=:8420
       - COBALTDB_DATA_DIR=/data/cobaltdb
       - COBALTDB_AUTH_ENABLED=true
+      - COBALTDB_ALLOW_CLEARTEXT_AUTH=true
       - COBALTDB_REMOTE_METRICS_ENABLED=true
       # Remote metrics are refused without an admin token; Prometheus reads the
       # same token from monitoring/cobaltdb-admin-token (see DOCKER.md).

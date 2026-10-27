@@ -11,11 +11,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math/big"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -584,8 +586,12 @@ func readRegularTLSFile(path string, perm os.FileMode) ([]byte, error) {
 	if openedInfo.Size() > maxTLSFileBytes {
 		return nil, fmt.Errorf("TLS file too large: %s (%d bytes)", path, openedInfo.Size())
 	}
-	if perm != 0 {
-		if err := file.Chmod(perm); err != nil {
+	// Tighten an over-permissive private key when we can, but never refuse
+	// to start because we cannot: certificates mounted read-only
+	// (docker-compose.prod.yml mounts them :ro, as do Kubernetes secrets)
+	// made chmod fail, so a hardened deployment could not start at all.
+	if perm != 0 && openedInfo.Mode().Perm()&^perm != 0 {
+		if err := file.Chmod(perm); err != nil && !errors.Is(err, syscall.EROFS) && !errors.Is(err, fs.ErrPermission) {
 			return nil, err
 		}
 	}

@@ -118,6 +118,14 @@ docker compose exec backup ls -la /backups
 docker compose exec backup run-backup.sh
 ```
 
+## Image user and volumes
+
+The image runs as UID/GID 1000 (`cobaltdb`) from the start; there is no root
+entrypoint, so it works under `cap_drop: ALL` and `read_only: true`. A named
+volume inherits the ownership of `/data/cobaltdb` on first mount. A bind-mounted
+data directory must be owned by 1000:1000, and TLS files must be readable by
+that user (they may be mounted read-only).
+
 ## Monitoring
 
 - **Prometheus**: http://localhost:9090
@@ -193,7 +201,7 @@ docker compose -f docker-compose.prod.yml up -d --build
      - ./certs:/etc/cobaltdb/certs
    ```
 
-   The default compose file sets `COBALTDB_ALLOW_CLEARTEXT_AUTH=true` for local development because it exposes both wire and MySQL ports without TLS. Do not use that development override for production. MySQL protocol authentication is cleartext in this server, so bind MySQL to loopback, keep it on a private network, or disable it when exposing the service.
+   The default compose file sets `COBALTDB_ALLOW_CLEARTEXT_AUTH=true` for local development because it exposes both wire and MySQL ports without TLS; it publishes those ports on the host's loopback interface only. Do not use that development override for production. MySQL protocol authentication is cleartext in this server, so bind MySQL to loopback, keep it on a private network, or disable it when exposing the service.
 
 3. **Use external volumes**:
    ```yaml
