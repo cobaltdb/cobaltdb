@@ -20,5 +20,10 @@ scrape_configs:
     static_configs:
       - targets: ['cobaltdb:8420']
     metrics_path: '/metrics/prometheus'
+    # Remote metrics require the server's admin token (COBALTDB_ADMIN_TOKEN).
+    # docker-compose.yml mounts monitoring/cobaltdb-admin-token here; see DOCKER.md.
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/cobaltdb-admin-token
     scrape_interval: 10s
     scrape_timeout: 5s

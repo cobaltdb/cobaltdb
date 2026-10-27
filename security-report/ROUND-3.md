@@ -81,6 +81,8 @@ Each fix's proof was turned into a regression test. Every test was checked to fa
 | F15 | **Closed** | With a replication master running, commit + log append are one ordered unit (`replOrderMu`) | `TestReplicationLogFollowsCommitOrder` |
 | Q6/Q7 | **Closed** (INTEGER/REAL) | Writes coerce INTEGER/REAL columns like MySQL strict mode: fractions round for INTEGER; non-numeric, NaN/Inf and out-of-int64-range values are errors. DECIMAL is still float64 | `TestNumericColumnTypesAreEnforced` |
 | S6 | **Closed** (config file) | Unknown keys, unparsable values and a missing `-config` file stop startup; `sync_mode`, `encryption_key_file`, `rls_enabled`, audit log and slow query log are wired; shipped `config/cobaltdb.conf` lists only supported keys. Failed-login auditing is still not wired | `TestLoadConfigFileRejectsUnsupportedSettings`, `TestConfigEngineOptionsAreApplied` |
+| O6 | **Closed** | Unknown backup types are an error; `differential` now creates a differential backup | `TestCreateBackupTypeSelection` |
+| O5 | **Closed** | Bundled Prometheus sends the admin bearer token (file mounted by compose); compose requires `COBALTDB_ADMIN_TOKEN`, without which remote metrics refused to start | `promtool check config`, `docker compose config` |
 | Q8 | **Closed** | Out-of-range ORDER BY/GROUP BY positions, unknown ORDER BY columns and extra aggregate arguments are errors (single-table queries) | `TestInvalidSelectReferencesAreRejected` |
 
 **Remaining for T3:** there is still no per-query memory budget, and sorting, grouping and window evaluation do not poll the context.

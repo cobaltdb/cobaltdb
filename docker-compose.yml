@@ -15,6 +15,9 @@ services:
       - COBALTDB_DATA_DIR=/data/cobaltdb
       - COBALTDB_AUTH_ENABLED=true
       - COBALTDB_REMOTE_METRICS_ENABLED=true
+      # Remote metrics are refused without an admin token; Prometheus reads the
+      # same token from monitoring/cobaltdb-admin-token (see DOCKER.md).
+      - COBALTDB_ADMIN_TOKEN=${COBALTDB_ADMIN_TOKEN:?Set COBALTDB_ADMIN_TOKEN and write it to monitoring/cobaltdb-admin-token}
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1:8420/ready >/dev/null || exit 1"]
       interval: 30s
@@ -32,6 +35,7 @@ services:
       - "9090:9090"
     volumes:
       - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml
+      - ./monitoring/cobaltdb-admin-token:/etc/prometheus/cobaltdb-admin-token:ro
       - prometheus_data:/prometheus
     command:
       - '--config.file=/etc/prometheus/prometheus.yml'

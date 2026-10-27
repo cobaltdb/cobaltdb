@@ -89,3 +89,6 @@ dist/
 /.wrongstack/*
 !/.wrongstack/project.json
 .temp_files/
+
+# Prometheus bearer token for the bundled monitoring stack (see DOCKER.md)
+monitoring/cobaltdb-admin-token

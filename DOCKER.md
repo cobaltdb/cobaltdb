@@ -122,7 +122,18 @@ docker compose exec backup run-backup.sh
 
 - **Prometheus**: http://localhost:9090
 - **Grafana**: http://localhost:3000 (`admin` / `$GRAFANA_ADMIN_PASSWORD`)
-- **CobaltDB Metrics**: http://localhost:8420/metrics
+- **CobaltDB Metrics**: http://localhost:8420/metrics/prometheus (requires
+  `Authorization: Bearer $COBALTDB_ADMIN_TOKEN` from non-loopback clients)
+
+Prometheus authenticates with the same admin token, read from a file that is
+not committed:
+
+```bash
+export COBALTDB_ADMIN_TOKEN="$(openssl rand -hex 32)"
+printf '%s' "$COBALTDB_ADMIN_TOKEN" > monitoring/cobaltdb-admin-token
+chmod 600 monitoring/cobaltdb-admin-token
+docker compose up -d
+```
 
 ## Troubleshooting
 
