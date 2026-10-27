@@ -1621,17 +1621,14 @@ docker compose up -d
 
 ### 14.5 Configuration
 
-**File:** `config/cobaltdb.conf`
+**File:** `config/cobaltdb.conf`, loaded with `cobaltdb-server -config <path>`.
 
-Configuration via TOML config file or environment variables.
-
-**Key settings:**
-- Data directory, page size, cache size
-- WAL mode (enabled/disabled, sync mode)
-- MySQL protocol address, TLS settings
-- Authentication settings
-- Logging configuration
-- Metrics and monitoring
+The file is INI-style. Only the settings it lists are supported: server and
+MySQL addresses, connection limits and timeouts, TLS, data directory, cache
+size, sync mode, encryption key file, authentication, RLS, audit log, slow
+query log, health port and log format. An unknown key, a value that does not
+parse, or a missing file stops startup. Command-line flags override the file
+and `COBALTDB_*` environment variables override both.
 
 ---
 

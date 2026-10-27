@@ -95,11 +95,13 @@ func main() {
 	// Load optional config-file defaults without replacing explicitly supplied
 	// command-line values. Environment variables are applied afterward and
 	// therefore retain the documented highest precedence.
+	var fileCfg *configFileValues
 	if *configFile != "" {
 		cv, err := loadConfigFile(*configFile)
 		if err != nil {
 			log.Fatalf("Failed to load config file: %v", err)
 		}
+		fileCfg = cv
 		logFormat, err = resolveLogFormat(cv.LogFormat, os.Getenv("COBALTDB_LOG_FORMAT"))
 		if err != nil {
 			log.Fatalf("Invalid logging configuration: %v", err)
@@ -196,6 +198,9 @@ func main() {
 		Security: engine.Security{
 			FDWAllowedDirs: fdwAllowedDirs,
 		},
+	}
+	if err := applyConfigEngineOptions(fileCfg, opts); err != nil {
+		log.Fatalf("Invalid configuration: %v", err)
 	}
 
 	var dbPath string

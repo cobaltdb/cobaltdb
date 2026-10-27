@@ -2,12 +2,16 @@ package main
 
 import (
 	"bufio"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/cobaltdb/cobaltdb/pkg/audit"
+	"github.com/cobaltdb/cobaltdb/pkg/engine"
 )
 
 // configFileValues holds values parsed from the optional config file.
@@ -27,11 +31,37 @@ type configFileValues struct {
 	WriteTimeout int // seconds
 	HealthAddr   string
 	LogFormat    string
+
+	// Engine settings applied by applyConfigEngineOptions.
+	SyncMode           string
+	EncryptionKeyFile  string
+	RLSEnabled         *bool
+	AuditEnabled       *bool
+	AuditLogFile       string
+	AuditFormat        string
+	SlowQueryEnabled   *bool
+	SlowQueryThreshold time.Duration
+}
+
+// knownConfigKeys lists every key the server honors, per section. Any other
+// key is an error: unknown keys used to be skipped silently, so a shipped
+// config that set encryption_enabled or audit_enabled ran without encryption
+// or auditing while looking configured.
+var knownConfigKeys = map[string]map[string]bool{
+	"server": {"host": true, "port": true, "max_connections": true, "connection_timeout": true,
+		"query_timeout": true, "tls_enabled": true, "tls_cert_file": true, "tls_key_file": true},
+	"mysql":      {"mysql_enabled": true, "mysql_host": true, "mysql_port": true},
+	"storage":    {"data_dir": true, "cache_size": true, "sync_mode": true, "encryption_key_file": true},
+	"security":   {"auth_enabled": true, "rls_enabled": true, "audit_enabled": true, "audit_log_file": true, "audit_format": true},
+	"monitoring": {"metrics_port": true, "slow_query_enabled": true, "slow_query_threshold": true},
+	"logging":    {"log_format": true},
 }
 
 // loadConfigFile parses a CobaltDB configuration file (INI-style) and returns
-// the values found. A missing or empty file is not an error. Unknown keys are
-// silently skipped for forward compatibility.
+// the values found. An empty path means no config file. A path that does not
+// exist, an unknown section/key, or a value that does not parse is an error:
+// a misspelled or unsupported setting must stop startup rather than leave a
+// security feature silently off. An empty value ("key =") is treated as unset.
 //
 // The config format is:
 //
@@ -47,15 +77,13 @@ func loadConfigFile(path string) (*configFileValues, error) {
 	clean := filepath.Clean(path)
 	f, err := os.Open(clean)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return &configFileValues{}, nil // optional
-		}
 		return nil, fmt.Errorf("failed to open config file %s: %w", clean, err)
 	}
 	defer f.Close()
 
 	type entry struct{ section, key string }
 	vals := make(map[entry]string)
+	var unknown []string
 
 	section := ""
 	sc := bufio.NewScanner(f)
@@ -80,75 +108,115 @@ func loadConfigFile(path string) (*configFileValues, error) {
 		if k == "" {
 			continue
 		}
+		if !knownConfigKeys[section][k] {
+			unknown = append(unknown, "["+section+"] "+k)
+			continue
+		}
+		if v == "" || v == "'" || v == "\"" {
+			continue // treated as unset
+		}
 		vals[entry{section, k}] = v
 	}
 	if err := sc.Err(); err != nil {
 		return nil, fmt.Errorf("error reading config file %s: %w", clean, err)
 	}
+	if len(unknown) > 0 {
+		return nil, fmt.Errorf("config file %s: unknown or unsupported settings: %s", clean, strings.Join(unknown, ", "))
+	}
+	var parseErrs []string
+	badValue := func(section, key, value string, err error) {
+		parseErrs = append(parseErrs, fmt.Sprintf("[%s] %s = %q: %v", section, key, value, err))
+	}
+	parseBool := func(section, key string) *bool {
+		v, ok := vals[entry{section, key}]
+		if !ok {
+			return nil
+		}
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			badValue(section, key, v, err)
+			return nil
+		}
+		return &b
+	}
+	parseDuration := func(section, key string) (time.Duration, bool) {
+		v, ok := vals[entry{section, key}]
+		if !ok {
+			return 0, false
+		}
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			badValue(section, key, v, err)
+			return 0, false
+		}
+		return d, true
+	}
+	parsePositiveInt := func(section, key string) int {
+		v, ok := vals[entry{section, key}]
+		if !ok {
+			return 0
+		}
+		n, err := strconv.Atoi(v)
+		if err == nil && n <= 0 {
+			err = fmt.Errorf("must be positive")
+		}
+		if err != nil {
+			badValue(section, key, v, err)
+			return 0
+		}
+		return n
+	}
 
 	cv := &configFileValues{}
 
-	if v, ok := vals[entry{"server", "max_connections"}]; ok {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			cv.MaxConns = n
+	cv.MaxConns = parsePositiveInt("server", "max_connections")
+	if d, ok := parseDuration("server", "connection_timeout"); ok {
+		cv.ReadTimeout = int(d.Seconds())
+	}
+	if d, ok := parseDuration("server", "query_timeout"); ok {
+		cv.WriteTimeout = int(d.Seconds())
+	}
+	cv.TLSEnabled = parseBool("server", "tls_enabled")
+	cv.TLSCertFile = vals[entry{"server", "tls_cert_file"}]
+	cv.TLSKeyFile = vals[entry{"server", "tls_key_file"}]
+	cv.MySQLEnabled = parseBool("mysql", "mysql_enabled")
+	cv.DataDir = vals[entry{"storage", "data_dir"}]
+	cv.CacheSize = parsePositiveInt("storage", "cache_size")
+	cv.EncryptionKeyFile = vals[entry{"storage", "encryption_key_file"}]
+	if v, ok := vals[entry{"storage", "sync_mode"}]; ok {
+		switch strings.ToLower(v) {
+		case "full", "normal":
+			cv.SyncMode = strings.ToLower(v)
+		default:
+			badValue("storage", "sync_mode", v, fmt.Errorf(`must be "full" or "normal"`))
 		}
 	}
-	if v, ok := vals[entry{"server", "connection_timeout"}]; ok {
-		if d, err := time.ParseDuration(v); err == nil {
-			cv.ReadTimeout = int(d.Seconds())
+	cv.AuthEnabled = parseBool("security", "auth_enabled")
+	cv.RLSEnabled = parseBool("security", "rls_enabled")
+	cv.AuditEnabled = parseBool("security", "audit_enabled")
+	cv.AuditLogFile = vals[entry{"security", "audit_log_file"}]
+	if v, ok := vals[entry{"security", "audit_format"}]; ok {
+		switch v {
+		case "json", "text":
+			cv.AuditFormat = v
+		default:
+			badValue("security", "audit_format", v, fmt.Errorf(`must be "json" or "text"`))
 		}
 	}
-	if v, ok := vals[entry{"server", "query_timeout"}]; ok {
-		if d, err := time.ParseDuration(v); err == nil {
-			cv.WriteTimeout = int(d.Seconds())
-		}
-	}
-
-	// TLS
-	if v, ok := vals[entry{"server", "tls_enabled"}]; ok {
-		if b, err := strconv.ParseBool(v); err == nil {
-			cv.TLSEnabled = &b
-		}
-	}
-	if v, ok := vals[entry{"server", "tls_cert_file"}]; ok {
-		cv.TLSCertFile = v
-	}
-	if v, ok := vals[entry{"server", "tls_key_file"}]; ok {
-		cv.TLSKeyFile = v
-	}
-
-	// MySQL
-	if v, ok := vals[entry{"mysql", "mysql_enabled"}]; ok {
-		if b, err := strconv.ParseBool(v); err == nil {
-			cv.MySQLEnabled = &b
-		}
-	}
-
-	// Storage
-	if v, ok := vals[entry{"storage", "data_dir"}]; ok {
-		cv.DataDir = v
-	}
-	if v, ok := vals[entry{"storage", "cache_size"}]; ok {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			cv.CacheSize = n
-		}
-	}
-
-	// Security
-	if v, ok := vals[entry{"security", "auth_enabled"}]; ok {
-		if b, err := strconv.ParseBool(v); err == nil {
-			cv.AuthEnabled = &b
-		}
-	}
-
-	// Monitoring
 	if v, ok := vals[entry{"monitoring", "metrics_port"}]; ok {
-		cv.HealthAddr = "127.0.0.1:" + v
+		if _, err := strconv.ParseUint(v, 10, 16); err != nil {
+			badValue("monitoring", "metrics_port", v, err)
+		} else {
+			cv.HealthAddr = "127.0.0.1:" + v
+		}
 	}
-
-	// Logging
-	if v, ok := vals[entry{"logging", "log_format"}]; ok {
-		cv.LogFormat = v
+	cv.SlowQueryEnabled = parseBool("monitoring", "slow_query_enabled")
+	if d, ok := parseDuration("monitoring", "slow_query_threshold"); ok {
+		cv.SlowQueryThreshold = d
+	}
+	cv.LogFormat = vals[entry{"logging", "log_format"}]
+	if len(parseErrs) > 0 {
+		return nil, fmt.Errorf("config file %s: invalid values: %s", clean, strings.Join(parseErrs, "; "))
 	}
 
 	// Compose addresses from host+port
@@ -164,6 +232,69 @@ func loadConfigFile(path string) (*configFileValues, error) {
 	}
 
 	return cv, nil
+}
+
+// applyConfigEngineOptions applies the config file's engine settings (sync
+// mode, encryption key file, RLS, audit log, slow query log) to opts.
+func applyConfigEngineOptions(cv *configFileValues, opts *engine.Options) error {
+	if cv == nil {
+		return nil
+	}
+	switch cv.SyncMode {
+	case "full":
+		opts.CoreStorage.SyncMode = engine.SyncFull
+	case "normal":
+		opts.CoreStorage.SyncMode = engine.SyncNormal
+	}
+	if cv.EncryptionKeyFile != "" {
+		key, err := readEncryptionKeyFile(cv.EncryptionKeyFile)
+		if err != nil {
+			return err
+		}
+		opts.Security.EncryptionKey = key
+	}
+	if cv.RLSEnabled != nil {
+		opts.Security.EnableRLS = *cv.RLSEnabled
+	}
+	if cv.AuditEnabled != nil && *cv.AuditEnabled {
+		if cv.AuditLogFile == "" {
+			return fmt.Errorf("config: [security] audit_enabled requires audit_log_file")
+		}
+		ac := audit.DefaultConfig()
+		ac.Enabled = true
+		ac.LogFile = cv.AuditLogFile
+		if cv.AuditFormat != "" {
+			ac.LogFormat = cv.AuditFormat
+		}
+		ac.LogDDL = true
+		ac.LogFailedLogins = true
+		opts.Security.AuditConfig = ac
+	}
+	if cv.SlowQueryEnabled != nil {
+		opts.SlowQueryLog.EnableSlowQueryLog = *cv.SlowQueryEnabled
+	}
+	if cv.SlowQueryThreshold > 0 {
+		opts.SlowQueryLog.Threshold = cv.SlowQueryThreshold
+	}
+	return nil
+}
+
+// readEncryptionKeyFile reads a 32-byte AES-256 key stored either raw or as
+// 64 hexadecimal characters (surrounding whitespace ignored).
+func readEncryptionKeyFile(path string) ([]byte, error) {
+	data, err := os.ReadFile(filepath.Clean(path)) // #nosec G304 -- operator-configured key file path.
+	if err != nil {
+		return nil, fmt.Errorf("config: read encryption_key_file: %w", err)
+	}
+	if trimmed := strings.TrimSpace(string(data)); len(trimmed) == 64 {
+		if key, err := hex.DecodeString(trimmed); err == nil {
+			return key, nil
+		}
+	}
+	if len(data) != 32 {
+		return nil, fmt.Errorf("config: encryption_key_file must hold a 32-byte key (raw) or 64 hex characters, got %d bytes", len(data))
+	}
+	return data, nil
 }
 
 // netJoinHostPort joins host and port into "host:port", wrapping IPv6

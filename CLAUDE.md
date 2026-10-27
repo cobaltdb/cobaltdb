@@ -374,6 +374,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   verified 2026-09-28; MySQL supports multi-level correlation). Restructure such queries
   (e.g. join the intermediate table instead) until recursive outer-reference resolution
   is implemented.
+- **Numeric column types are enforced on write** (`enforceColumnTypes`,
+  `pkg/catalog/catalog_column_types.go`, called from every row validator):
+  INTEGER values are coerced to int64 (fractions round half away from zero),
+  REAL values to float64; non-numeric strings, NaN/Inf and values outside the
+  int64 range are errors, like MySQL strict mode. Integer arithmetic that
+  overflows still yields a float64 in expressions, but storing it into an
+  INTEGER column fails. DECIMAL is not exact (stored as REAL).
 - **Query cancellation** — the engine binds each SELECT's context to the
   executing goroutine (`Catalog.BindQueryContext`, `catalog_query_cancel.go`);
   table scans and both join implementations (`executeJoinPass`,
@@ -442,6 +449,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   disabled, like MySQL's `secure_file_priv`. `fdw.CSVWrapper{}` itself stays
   unrestricted for direct library use — register `fdw.NewRestrictedCSVWrapper`
   anywhere SQL can reach it.
+- Server config file (`-config`, `cmd/cobaltdb-server/config.go`) is strict:
+  `knownConfigKeys` lists every supported setting; an unknown key, an
+  unparsable value or a missing file stops startup. Engine settings from the
+  file (`sync_mode`, `encryption_key_file`, `rls_enabled`, audit log, slow
+  query log) are applied by `applyConfigEngineOptions`. Add a key to both
+  `knownConfigKeys` and `config/cobaltdb.conf` when wiring a new setting.
 - Login brute-force lockout is keyed by (user, client source), so a remote
   client cannot lock other clients out of an account; Argon2id hashing is
   limited to 4 concurrent computations to bound pre-auth memory.

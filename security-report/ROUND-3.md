@@ -79,13 +79,15 @@ Each fix's proof was turned into a regression test. Every test was checked to fa
 | F03 | **Closed** (VALUES form) | REPLACE in a transaction runs as buffered DELETE of conflicting rows + buffered INSERT; `REPLACE ... SELECT` / `RETURNING` keep the direct path | `TestReplaceInTransactionIsIsolatedUntilCommit` |
 | F13 | **Closed** | Pending replication statements are buffered per transaction ID | `TestReplicationPendingStatementsArePerTransaction` |
 | F15 | **Closed** | With a replication master running, commit + log append are one ordered unit (`replOrderMu`) | `TestReplicationLogFollowsCommitOrder` |
+| Q6/Q7 | **Closed** (INTEGER/REAL) | Writes coerce INTEGER/REAL columns like MySQL strict mode: fractions round for INTEGER; non-numeric, NaN/Inf and out-of-int64-range values are errors. DECIMAL is still float64 | `TestNumericColumnTypesAreEnforced` |
+| S6 | **Closed** (config file) | Unknown keys, unparsable values and a missing `-config` file stop startup; `sync_mode`, `encryption_key_file`, `rls_enabled`, audit log and slow query log are wired; shipped `config/cobaltdb.conf` lists only supported keys. Failed-login auditing is still not wired | `TestLoadConfigFileRejectsUnsupportedSettings`, `TestConfigEngineOptionsAreApplied` |
 | Q8 | **Closed** | Out-of-range ORDER BY/GROUP BY positions, unknown ORDER BY columns and extra aggregate arguments are errors (single-table queries) | `TestInvalidSelectReferencesAreRejected` |
 
 **Remaining for T3:** there is still no per-query memory budget, and sorting, grouping and window evaluation do not poll the context.
 
 **Remaining for F04:** real snapshot reads (Phase 1/2).
 
-**Still open from this list:** Q5–Q7 and Q10–Q11, plus unqualified outer references in a subquery's SELECT list. These now fail with "column not found" instead of returning wrong results.
+**Still open from this list:** Q5, Q10–Q11 and exact DECIMAL, plus unqualified outer references in a subquery's SELECT list. These now fail with "column not found" instead of returning wrong results.
 
 **Behavior changes:**
 - `SELECT unknown_col FROM t` (single table) now errors, as do `ORDER BY` on an unknown column or out-of-range position, `GROUP BY` out-of-range position, and `SUM(x, 1)`.

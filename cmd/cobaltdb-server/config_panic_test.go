@@ -19,8 +19,8 @@ func TestLoadConfigFileMalformedValueDoesNotPanic(t *testing.T) {
 	}{
 		{"missing value", "port ="},
 		{"empty value with spaces", "host =   "},
-		{"lone single quote", "log_format = '"},
-		{"lone double quote", "log_format = \""},
+		{"lone single quote", "[logging]\nlog_format = '"},
+		{"lone double quote", "[logging]\nlog_format = \""},
 	}
 	for _, tc := range cases {
 		tc := tc
