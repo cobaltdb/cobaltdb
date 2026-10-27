@@ -1,0 +1,7 @@
+[2026-10-23T05:50:14.767Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:14.767Z] WARN [engine] In-memory database: ALL DATA WILL BE LOST when the process exits. This mode is intended for development and testing only.
+isolation=1 first=10 second=11 commit=<nil>
+isolation=2 first=11 second=12 commit=<nil>
+isolation=3 first=12 second=13 commit=<nil>
+EXPECTED stable snapshot or serialization rejection; ACTUAL changing reads, successful commit; PROBLEM CONFIRMED
+exit status 1

@@ -1,0 +1,6 @@
+[2026-10-23T05:48:57.437Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:48:57.437Z] WARN [engine] In-memory database: ALL DATA WILL BE LOST when the process exits. This mode is intended for development and testing only.
+CONTROL buffered UPDATE EXPECTED: 10 ACTUAL: 10
+REPLACE before COMMIT EXPECTED: 10 ACTUAL: 30; after ROLLBACK: 10
+PROBLEM CONFIRMED
+exit status 1

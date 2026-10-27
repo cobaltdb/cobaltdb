@@ -281,7 +281,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   vector commit machinery matching partition tree names to their logical
   table (`logicalTreeName`). Remaining: `refactor.md` §1.16.
   Do not rely on
-  snapshot/repeatable-read/serializable semantics or phantom protection. True
+  snapshot/repeatable-read/serializable semantics or phantom protection.
+  `BeginWith` refuses `txn.Serializable` with `ErrIsolationNotSupported`
+  rather than silently running it as read committed. True
   Snapshot Isolation would require retaining old row versions on every UPDATE (MVCC
   version chains) and routing reads through them — a dedicated architectural
   project, not a config flag; it is deliberately not attempted piecemeal because a
@@ -307,6 +309,16 @@ The main mutex can become a bottleneck under high concurrency. Consider:
          landed. A duplicate **PRIMARY KEY** is caught regardless because the
          B-tree is keyed on it; **secondary UNIQUE columns were not**. Pinned by
          `integration/write_integrity_test.go`.
+
+      This serialization only covers the *direct* autocommit path, i.e.
+      databases without a WAL (`:memory:`). On a disk database the engine runs
+      every autocommit statement as an implicit transaction, so both
+      guarantees there come from commit-time validation: UNIQUE values
+      (columns and unique indexes) are re-validated at COMMIT under commit
+      locks (`pkg/catalog/catalog_unique_commit.go`), and without a WAL
+      `CommitTransaction` also takes `autocommitWriteMu` so a direct
+      autocommit write cannot land between a commit's validation and its
+      apply. Pinned by `integration/unique_commit_validation_test.go`.
     - **Inside an explicit transaction**, the read-set/version validation below
       applies and a conflicting writer is aborted at COMMIT, so the application
       must retry.
@@ -360,6 +372,17 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   verified 2026-09-28; MySQL supports multi-level correlation). Restructure such queries
   (e.g. join the intermediate table instead) until recursive outer-reference resolution
   is implemented.
+- **Query cancellation** — the engine binds each SELECT's context to the
+  executing goroutine (`Catalog.BindQueryContext`, `catalog_query_cancel.go`);
+  table scans and both join implementations (`executeJoinPass`,
+  `executeJoinChainForGroupBy`) poll it, and the engine never returns a
+  canceled query's partial result as success. Sorting, grouping and window
+  evaluation do not poll yet, and there is no per-query memory budget.
+- **Transaction handles and goroutines** — catalog transaction state is keyed
+  by goroutine; every `Tx` method rebinds it to the calling goroutine
+  (`Catalog.BindTransactionToCurrentGoroutine`), so a `Tx` may be handed
+  between goroutines (not used concurrently). A read-only `Tx` refuses
+  mutating statements when issued.
 - **WASM streaming** — Streaming results are only supported for SELECT queries.
 - **RLS locks the catalog exclusively** — Row-level security policies filter rows by the
   per-query user (the query context is propagated to the catalog via
@@ -382,6 +405,28 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `execute`), so a database that performs DDL+DML and then crashes before its first
   checkpoint is still recoverable; WAL logical replay is idempotent against already-flushed
   data pages (no double-apply). Schema-flush is skipped for `:memory:` databases.
+  Related invariants: `DB.Close` never checkpoints (truncates) the WAL after a
+  failed catalog save, so data that did not reach the data file is replayed on
+  the next open; `DB.Checkpoint` flushes index trees as well as table trees
+  before truncating; a checksum failure in the WAL's final append (a torn,
+  never-acknowledged record within the last 4 MiB, with no intact record after
+  it) is truncated on open, while damage followed by intact records still fails
+  recovery.
+- **Single-process ownership** — `storage.OpenDisk` takes an exclusive lock
+  (`flock` / `LockFileEx`) on the data file for the life of the handle; a
+  second opener, in this or another process, fails with "database file is
+  locked by another process". Tools must go through the running server rather
+  than open its files.
+- **Table size limit (~4 MiB serialized per table/index tree)** — each tree is
+  persisted as one blob whose overflow-page list must fit in the root page
+  (`maxOverflowPages`, `pkg/btree/btree.go`). Past it, checkpoint/COMMIT/Close
+  fail (writes stay durable in the WAL, which is then never truncated). Lifting
+  this needs a real paged storage engine; see `security-report/ROUND-3.md` §7.
+- **Hot backup refuses schema DDL** — while a hot backup copies the file, DDL
+  returns `ErrHotBackupInProgress` and explicit pool flushes return
+  `storage.ErrFlushSuspended`, because persisting the schema mid-copy produced
+  backups that verified but could not be opened. Encrypted backups carry the
+  KDF salt in their metadata and restore it alongside the data file.
 
 ## Security Features
 - TLS support for connections
@@ -390,6 +435,14 @@ The main mutex can become a bottleneck under high concurrency. Consider:
 - SQL injection protection via prepared statements
 - Encryption at rest
 - MySQL prepared statement protocol support (COM_STMT_PREPARE/EXECUTE/CLOSE/RESET)
+- csv foreign data wrapper confined to `Options.Security.FDWAllowedDirs`
+  (server flag `-fdw-allowed-dir`, repeatable); empty = csv file access
+  disabled, like MySQL's `secure_file_priv`. `fdw.CSVWrapper{}` itself stays
+  unrestricted for direct library use — register `fdw.NewRestrictedCSVWrapper`
+  anywhere SQL can reach it.
+- Login brute-force lockout is keyed by (user, client source), so a remote
+  client cannot lock other clients out of an account; Argon2id hashing is
+  limited to 4 concurrent computations to bound pre-auth memory.
 
 ## WebAssembly (WASM) System (2026-03-18)
 

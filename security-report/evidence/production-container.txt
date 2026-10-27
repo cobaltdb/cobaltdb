@@ -1,0 +1,5 @@
+CONTROL: image entrypoint with normal capabilities
+CobaltDB Server dev
+EXPECTED: production hardened invocation also prints version
+ACTUAL: su-exec: setgroups(1000): Operation not permitted
+PROBLEM CONFIRMED: production compose prevents entrypoint switching user

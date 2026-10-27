@@ -1,0 +1,8 @@
+[2026-10-23T05:51:12.373Z] INFO [engine] Opening database at /tmp/cb-process1590020554/test.db
+[2026-10-23T05:51:12.469Z] INFO [engine] Opening database at /tmp/cb-process1590020554/test.db
+CONTROL single handle reopen expected=1 actual= 1
+EXPECTED second process refused open; ACTUAL child opened successfully
+[2026-10-23T05:51:12.758Z] INFO [engine] Opening database at /tmp/cb-process1590020554/test.db
+EXPECTED 3 acknowledged rows survive both clean closes; ACTUAL 2
+PROBLEM CONFIRMED
+exit status 1

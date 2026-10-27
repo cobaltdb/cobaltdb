@@ -1,0 +1,1237 @@
+Running core verification...
+make[1]: Entering directory '/home/ersinkoc/Codebox/cobaltdb'
+Checking gofmt...
+gofmt clean.
+make[1]: Leaving directory '/home/ersinkoc/Codebox/cobaltdb'
+go: downloading github.com/petermattis/goid v0.0.0-20260625140558-4207c655779d
+go: downloading github.com/chzyer/readline v1.5.1
+go: downloading github.com/klauspost/compress v1.18.7
+go: downloading github.com/pierrec/lz4/v4 v4.1.27
+go: downloading golang.org/x/crypto v0.56.0
+go: downloading github.com/vmihailenco/msgpack/v5 v5.4.1
+go: downloading github.com/vmihailenco/tagparser/v2 v2.0.0
+go: downloading golang.org/x/sys v0.47.0
+ok  	github.com/cobaltdb/cobaltdb/cmd/cobaltdb-bench	0.147s
+ok  	github.com/cobaltdb/cobaltdb/cmd/cobaltdb-cli	1.551s
+ok  	github.com/cobaltdb/cobaltdb/cmd/cobaltdb-migrate	0.417s
+ok  	github.com/cobaltdb/cobaltdb/cmd/cobaltdb-server	16.831s
+ok  	github.com/cobaltdb/cobaltdb/cmd/demo	0.422s
+?   	github.com/cobaltdb/cobaltdb/examples/cli	[no test files]
+?   	github.com/cobaltdb/cobaltdb/examples/mysql-server	[no test files]
+ok  	github.com/cobaltdb/cobaltdb/examples/rest-api	0.203s
+?   	github.com/cobaltdb/cobaltdb/examples/webapp	[no test files]
+?   	github.com/cobaltdb/cobaltdb/examples/worker	[no test files]
+ok  	github.com/cobaltdb/cobaltdb/integration	68.973s
+ok  	github.com/cobaltdb/cobaltdb/pkg/advisor	0.040s
+ok  	github.com/cobaltdb/cobaltdb/pkg/audit	5.754s
+ok  	github.com/cobaltdb/cobaltdb/pkg/auth	119.464s
+ok  	github.com/cobaltdb/cobaltdb/pkg/backup	0.941s
+ok  	github.com/cobaltdb/cobaltdb/pkg/btree	63.178s
+ok  	github.com/cobaltdb/cobaltdb/pkg/cache	0.386s
+ok  	github.com/cobaltdb/cobaltdb/pkg/catalog	27.859s
+[2026-10-23T05:49:49.402Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:49:49.625Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:49:49.658Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:49:49.746Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:49:49.855Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:49:49.941Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:49:49.985Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:49:50.012Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:49:50.041Z] INFO [engine] Opening database at /tmp/TestCrashAudit_ConcurrentCheckpoint2580060065/001/concck.db
+[2026-10-23T05:49:50.116Z] INFO [engine] Opening database at /tmp/TestCrashAudit_ConcurrentCheckpoint2580060065/001/concck.db
+[2026-10-23T05:49:50.207Z] INFO [engine] Opening database at /tmp/TestCrashAudit_ConcurrentCheckpoint2580060065/001/concck.db
+[2026-10-23T05:49:50.251Z] INFO [engine] Opening database at /tmp/TestCrashAudit_ConcurrentCheckpoint2580060065/002/concck.db
+[2026-10-23T05:49:50.360Z] INFO [engine] Opening database at /tmp/TestCrashAudit_ConcurrentCheckpoint2580060065/002/concck.db
+[2026-10-23T05:49:50.407Z] INFO [engine] Opening database at /tmp/TestCrashAudit_ConcurrentCheckpoint2580060065/002/concck.db
+[2026-10-23T05:49:50.481Z] INFO [engine] Opening database at /tmp/TestCrashAudit_ConcurrentCheckpoint2580060065/003/concck.db
+[2026-10-23T05:49:50.558Z] INFO [engine] Opening database at /tmp/TestCrashAudit_ConcurrentCheckpoint2580060065/003/concck.db
+[2026-10-23T05:49:50.614Z] INFO [engine] Opening database at /tmp/TestCrashAudit_ConcurrentCheckpoint2580060065/003/concck.db
+[2026-10-23T05:49:50.679Z] INFO [engine] Opening database at /tmp/TestCrashAudit_ConcurrentCheckpoint2580060065/004/concck.db
+[2026-10-23T05:49:50.705Z] INFO [engine] Opening database at /tmp/TestCrashAudit_ConcurrentCheckpoint2580060065/004/concck.db
+[2026-10-23T05:49:50.770Z] INFO [engine] Opening database at /tmp/TestCrashAudit_ConcurrentCheckpoint2580060065/004/concck.db
+[2026-10-23T05:49:50.816Z] INFO [engine] Opening database at /tmp/TestCrashAudit_ConcurrentCheckpoint2580060065/005/concck.db
+[2026-10-23T05:49:50.916Z] INFO [engine] Opening database at /tmp/TestCrashAudit_ConcurrentCheckpoint2580060065/005/concck.db
+[2026-10-23T05:49:51.033Z] INFO [engine] Opening database at /tmp/TestCrashAudit_ConcurrentCheckpoint2580060065/005/concck.db
+[2026-10-23T05:49:51.051Z] INFO [engine] Opening database at /tmp/TestCrashAudit_ConcurrentCheckpoint2580060065/006/concck.db
+[2026-10-23T05:49:51.081Z] INFO [engine] Opening database at /tmp/TestCrashAudit_ConcurrentCheckpoint2580060065/006/concck.db
+[2026-10-23T05:49:51.176Z] INFO [engine] Opening database at /tmp/TestCrashAudit_ConcurrentCheckpoint2580060065/006/concck.db
+[2026-10-23T05:49:51.179Z] INFO [engine] Opening database at /tmp/TestCrashAudit_SQLTxnCommitCheckpointRace1018970160/001/a.db
+[2026-10-23T05:49:51.733Z] INFO [engine] Opening database at /tmp/TestCrashAudit_SQLTxnCommitCheckpointRace1018970160/001/a.db
+[2026-10-23T05:49:51.766Z] INFO [engine] Opening database at /tmp/TestCrashAudit_SQLTxnCommitCheckpointRace1018970160/002/a.db
+[2026-10-23T05:49:52.364Z] INFO [engine] Opening database at /tmp/TestCrashAudit_SQLTxnCommitCheckpointRace1018970160/002/a.db
+[2026-10-23T05:49:52.401Z] INFO [engine] Opening database at /tmp/TestCrashAudit_SQLTxnCommitCheckpointRace1018970160/003/a.db
+[2026-10-23T05:49:52.990Z] INFO [engine] Opening database at /tmp/TestCrashAudit_SQLTxnCommitCheckpointRace1018970160/003/a.db
+[2026-10-23T05:49:52.992Z] INFO [engine] Opening database at /tmp/TestCrashAudit_SQLTxnCommitCheckpointRace1018970160/004/a.db
+[2026-10-23T05:49:53.843Z] INFO [engine] Opening database at /tmp/TestCrashAudit_SQLTxnCommitCheckpointRace1018970160/004/a.db
+[2026-10-23T05:49:53.845Z] INFO [engine] Opening database at /tmp/TestCrashAudit_SQLTxnCommitCheckpointRace1018970160/005/a.db
+[2026-10-23T05:49:54.529Z] INFO [engine] Opening database at /tmp/TestCrashAudit_SQLTxnCommitCheckpointRace1018970160/005/a.db
+[2026-10-23T05:49:54.545Z] INFO [engine] Opening database at /tmp/TestCrashAudit_SQLTxnCommitCheckpointRace1018970160/006/a.db
+[2026-10-23T05:49:55.193Z] INFO [engine] Opening database at /tmp/TestCrashAudit_SQLTxnCommitCheckpointRace1018970160/006/a.db
+[2026-10-23T05:49:55.242Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:49:55.245Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:49:55.782Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:49:55.805Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:49:56.425Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:49:56.502Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:49:56.610Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:49:56.695Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:49:56.712Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:49:56.729Z] INFO [engine] Opening database at /tmp/TestFailedCommitIsAtomic151139678/001/atomic.db
+[2026-10-23T05:49:56.762Z] INFO [engine] Opening database at /tmp/TestFailedCommitIsAtomic151139678/001/atomic.db
+[2026-10-23T05:49:56.765Z] INFO [engine] Opening database at /tmp/TestInt64BoundaryLiteralPrecision987705877/001/int.db
+[2026-10-23T05:49:56.834Z] INFO [engine] Opening database at /tmp/TestInt64BoundaryLiteralPrecision987705877/001/int.db
+[2026-10-23T05:49:56.858Z] INFO [engine] Opening database at /tmp/TestFloatBoundaryRoundTrip1378767040/001/flt.db
+[2026-10-23T05:49:56.941Z] INFO [engine] Opening database at /tmp/TestFloatBoundaryRoundTrip1378767040/001/flt.db
+[2026-10-23T05:49:56.974Z] INFO [engine] Opening database at /tmp/TestLargeTextRoundTrip3796453775/001/txt.db
+[2026-10-23T05:49:57.062Z] INFO [engine] Opening database at /tmp/TestLargeTextRoundTrip3796453775/001/txt.db
+[2026-10-23T05:49:57.079Z] INFO [engine] Opening database at /tmp/TestCrashRecoverySyncModesnormal593350562/001/s.db
+[2026-10-23T05:49:57.608Z] INFO [engine] Opening database at /tmp/TestCrashRecoverySyncModesnormal593350562/001/s.db
+[2026-10-23T05:49:57.618Z] INFO [engine] Opening database at /tmp/TestCrashRecoverySyncModesoff1653433717/001/s.db
+[2026-10-23T05:49:57.911Z] INFO [engine] Opening database at /tmp/TestCrashRecoverySyncModesoff1653433717/001/s.db
+[2026-10-23T05:49:57.938Z] INFO [engine] Opening database at /tmp/TestEncryptionWrongKeyRejected2388384169/001/enc.db
+[2026-10-23T05:49:57.938Z] INFO [engine] Enabling encryption at rest
+[2026-10-23T05:49:58.856Z] INFO [engine] Opening database at /tmp/TestEncryptionWrongKeyRejected2388384169/001/enc.db
+[2026-10-23T05:49:58.856Z] INFO [engine] Enabling encryption at rest
+[2026-10-23T05:49:59.627Z] INFO [engine] Opening database at /tmp/TestEncryptionWrongKeyRejected2388384169/001/enc.db
+[2026-10-23T05:49:59.627Z] INFO [engine] Enabling encryption at rest
+[2026-10-23T05:50:00.340Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:18.484Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:18.497Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:19.057Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:19.079Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:19.087Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:19.103Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:19.110Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:19.124Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:19.129Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:19.135Z] INFO [engine] Opening database at /tmp/TestBLOBRowInt64Fidelity1216587628/001/blob-int64.db
+[2026-10-23T05:50:19.141Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:50:19.141Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:50:19.141Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:50:19.158Z] INFO Scheduler stopped
+[2026-10-23T05:50:19.158Z] INFO [engine] Opening database at /tmp/TestBlobRoundTripThroughEngine3835742532/001/blob.db
+[2026-10-23T05:50:19.181Z] INFO [engine] Opening database at /tmp/TestBlobRoundTripThroughEngine3835742532/001/blob.db
+[2026-10-23T05:50:19.219Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:19.228Z] INFO [engine] Opening database at /tmp/TestCatalogPersistenceRoundTrip738871025/001/roundtrip.db
+[2026-10-23T05:50:19.233Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:50:19.234Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:50:19.234Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:50:19.286Z] INFO Scheduler stopped
+[2026-10-23T05:50:19.286Z] INFO [engine] Opening database at /tmp/TestCatalogPersistenceRoundTrip738871025/001/roundtrip.db
+[2026-10-23T05:50:19.302Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:50:19.302Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:50:19.302Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:50:19.309Z] INFO Scheduler stopped
+[2026-10-23T05:50:19.310Z] INFO [engine] Opening database at /tmp/TestCheckConstraintsSurviveRoundTrip3297009176/001/testdb
+[2026-10-23T05:50:19.311Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:50:19.311Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:50:19.311Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:50:19.382Z] INFO Scheduler stopped
+[2026-10-23T05:50:19.383Z] INFO [engine] Opening database at /tmp/TestCheckConstraintsSurviveRoundTrip3297009176/001/testdb
+[2026-10-23T05:50:19.406Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:50:19.406Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:50:19.406Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:50:19.425Z] INFO Scheduler stopped
+[2026-10-23T05:50:19.543Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:19.545Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:19.562Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:19.564Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:19.582Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:20.559Z] INFO [engine] Opening database at /tmp/TestCloseDurabilityHammer1683122402/001/hammer.db
+[2026-10-23T05:50:20.586Z] INFO [engine] Opening database at /tmp/TestCloseDurabilityHammer1683122402/001/hammer.db
+[2026-10-23T05:50:20.629Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:20.981Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:20.984Z] ERROR PANIC in Exec: injected: commit window panic
+goroutine 4820 [running]:
+runtime/debug.Stack()
+	/home/ersinkoc/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.9.linux-amd64/src/runtime/debug/stack.go:26 +0x5e
+github.com/cobaltdb/cobaltdb/pkg/engine.(*DB).Exec.func1()
+	/home/ersinkoc/Codebox/cobaltdb/pkg/engine/database_query.go:399 +0x4c
+panic({0xad9000?, 0xc004c0?})
+	/home/ersinkoc/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.9.linux-amd64/src/runtime/panic.go:860 +0x13a
+github.com/cobaltdb/cobaltdb/pkg/engine.TestCommitWindowPanicDoesNotLeakLocks.func1()
+	/home/ersinkoc/Codebox/cobaltdb/pkg/engine/commit_window_panic_leak_test.go:52 +0x25
+github.com/cobaltdb/cobaltdb/pkg/engine.(*DB).execute.func17(0x5d4913ac5a0)
+	/home/ersinkoc/Codebox/cobaltdb/pkg/engine/database.go:513 +0x173
+github.com/cobaltdb/cobaltdb/pkg/engine.(*DB).execute(0x5d4913ac5a0, {0xc07288, 0x5d493688c40}, {0xb856ed, 0x6}, {0xc04f90, 0x13c0340}, {0x0, 0x0, 0x0})
+	/home/ersinkoc/Codebox/cobaltdb/pkg/engine/database.go:523 +0x19b3
+github.com/cobaltdb/cobaltdb/pkg/engine.(*DB).Exec(0x5d4913ac5a0, {0xc06b88?, 0x13c0340?}, {0xb856ed, 0x6}, {0x0, 0x0, 0x0})
+	/home/ersinkoc/Codebox/cobaltdb/pkg/engine/database_query.go:432 +0x23a
+github.com/cobaltdb/cobaltdb/pkg/engine.TestCommitWindowPanicDoesNotLeakLocks(0x5d4905bc488)
+	/home/ersinkoc/Codebox/cobaltdb/pkg/engine/commit_window_panic_leak_test.go:55 +0x3b7
+testing.tRunner(0x5d4905bc488, 0xbf84e8)
+	/home/ersinkoc/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.9.linux-amd64/src/testing/testing.go:2036 +0xea
+created by testing.(*T).Run in goroutine 1
+	/home/ersinkoc/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.9.linux-amd64/src/testing/testing.go:2101 +0x4c5
+
+[2026-10-23T05:50:20.984Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:20.987Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:20.989Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:20.992Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:20.996Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:21.023Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:21.030Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:21.036Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:21.724Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:21.737Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:21.752Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:21.753Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:21.754Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:21.769Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:21.770Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:21.786Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:21.787Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:21.789Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:21.843Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:21.848Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:21.886Z] INFO [engine] Opening database at /tmp/TestOpen_DiskWithEncryption2137777537/001/test.db
+[2026-10-23T05:50:21.886Z] INFO [engine] Enabling encryption at rest
+[2026-10-23T05:50:21.970Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:50:21.971Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:50:21.971Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:50:21.971Z] INFO Scheduler stopped
+[2026-10-23T05:50:21.971Z] INFO [engine] Opening database at /tmp/TestOpen_DiskWithCompression1155495425/001/test.db
+[2026-10-23T05:50:21.971Z] INFO [engine] Enabling page-level compression
+[2026-10-23T05:50:21.979Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:50:21.979Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:50:21.979Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:50:21.980Z] INFO Scheduler stopped
+[2026-10-23T05:50:21.982Z] INFO [engine] Opening database at /dev/null/impossible/path/test.db
+[2026-10-23T05:50:21.982Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:21.987Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:21.994Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.146Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.149Z] INFO AutoAnalyze completed for table analyze_test
+[2026-10-23T05:50:22.149Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.154Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.177Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.212Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.224Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.226Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.239Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.251Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.259Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.284Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.306Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.307Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.317Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.325Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.326Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.333Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.340Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.343Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.365Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.384Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.390Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.392Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.393Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.396Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.400Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.433Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.443Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.446Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.450Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.462Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.464Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.472Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.475Z] INFO [engine] Opening database at /tmp/TestValueToLiteralExprPreservesInt644126518052/001/testdb
+[2026-10-23T05:50:22.480Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:50:22.480Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:50:22.480Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:50:22.522Z] INFO Scheduler stopped
+[2026-10-23T05:50:22.523Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.533Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.541Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.545Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.547Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.548Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.555Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.560Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.562Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.563Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.568Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.580Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.599Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.605Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.607Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.618Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.619Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.629Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.632Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.635Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.639Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.659Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.662Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.670Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.678Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.681Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.688Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.694Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.696Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.701Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.705Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.716Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.726Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.746Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.752Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.753Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.755Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.772Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.773Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.775Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.787Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.805Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.833Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.844Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.846Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.852Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.869Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:22.872Z] INFO [engine] Opening database at /tmp/TestCreateNewDatabase1536481216/001/basic.db
+[2026-10-23T05:50:22.887Z] INFO [engine] Opening database at /tmp/TestCreateNewDatabase1536481216/001/wal.db
+[2026-10-23T05:50:22.910Z] INFO [engine] Opening database at /tmp/TestCreateNewDatabase1536481216/001/rls.db
+[2026-10-23T05:50:22.919Z] INFO [engine] Initializing row-level security
+[2026-10-23T05:50:22.925Z] INFO [engine] Opening database at /tmp/TestCreateNewDatabase1536481216/001/cache.db
+[2026-10-23T05:50:22.928Z] INFO [engine] Opening database at /tmp/TestCreateNewDatabase1536481216/001/encrypted.db
+[2026-10-23T05:50:22.928Z] INFO [engine] Enabling encryption at rest
+[2026-10-23T05:50:23.818Z] INFO [engine] Opening database at /tmp/TestCreateNewDatabase1536481216/001/all.db
+[2026-10-23T05:50:23.828Z] INFO [engine] Enabling encryption at rest
+[2026-10-23T05:50:24.724Z] INFO [engine] Initializing row-level security
+[2026-10-23T05:50:24.742Z] INFO [engine] Opening database at /tmp/TestCreateNewQueryCacheUsesConfiguredByteLimit2152285015/001/cache_limit.db
+[2026-10-23T05:50:24.744Z] INFO [engine] Opening database at /tmp/TestCreateNewPersistsMetaPageCountForRoot2742040787/001/meta-root.db
+[2026-10-23T05:50:24.763Z] INFO [engine] Opening database at /tmp/TestLoadExistingDatabase410603736/001/test.db
+[2026-10-23T05:50:24.819Z] INFO [engine] Opening database at /tmp/TestLoadExistingDatabase410603736/001/test.db
+[2026-10-23T05:50:24.826Z] INFO [engine] Opening database at /tmp/TestCreateNewWithCacheSizes4210037508/001/small_cache.db
+[2026-10-23T05:50:24.841Z] INFO [engine] Opening database at /tmp/TestCreateNewWithCacheSizes4210037508/001/medium_cache.db
+[2026-10-23T05:50:24.906Z] INFO [engine] Opening database at /tmp/TestCreateNewWithCacheSizes4210037508/001/large_cache.db
+[2026-10-23T05:50:24.908Z] INFO [engine] Opening database at /tmp/TestCreateNewWithCacheSizes4210037508/001/default_cache.db
+[2026-10-23T05:50:24.921Z] INFO [engine] Opening database at /tmp/TestCreateNewWithSyncModes3293938856/001/sync_full.db
+[2026-10-23T05:50:24.923Z] INFO [engine] Opening database at /tmp/TestCreateNewWithSyncModes3293938856/001/sync_normal.db
+[2026-10-23T05:50:24.925Z] INFO [engine] Opening database at /tmp/TestCreateNewWithSyncModes3293938856/001/sync_off.db
+[2026-10-23T05:50:24.967Z] INFO [engine] Opening database at /tmp/test4291700370.db
+[2026-10-23T05:50:24.967Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:24.989Z] INFO [engine] Opening database at /tmp/TestCatalogInitialization2702804368/001/catalog.db
+[2026-10-23T05:50:25.047Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:50:25.047Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:50:25.047Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:50:25.073Z] INFO Scheduler stopped
+[2026-10-23T05:50:25.086Z] INFO [engine] Opening database at /tmp/TestTransactionManagerInitialization2906660343/001/txn.db
+[2026-10-23T05:50:25.169Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:50:25.169Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:50:25.169Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:50:25.174Z] INFO Scheduler stopped
+[2026-10-23T05:50:25.174Z] INFO [engine] Opening database at /tmp/TestQueryPlanCacheInitialization1380513030/001/cache.db
+[2026-10-23T05:50:25.250Z] INFO [engine] Opening database at /tmp/TestDatabaseReopenWithData1448876577/001/persistent.db
+[2026-10-23T05:50:25.251Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:50:25.251Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:50:25.251Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:50:25.295Z] INFO Scheduler stopped
+[2026-10-23T05:50:25.295Z] INFO [engine] Opening database at /tmp/TestDatabaseReopenWithData1448876577/001/persistent.db
+[2026-10-23T05:50:25.321Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:50:25.321Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:50:25.321Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:50:25.322Z] INFO Scheduler stopped
+[2026-10-23T05:50:25.322Z] INFO [engine] Opening database at /tmp/TestOpenFailsClosedOnReplicationTLSMisconfiguration4249524614/001/replication_tls_fail.db
+[2026-10-23T05:50:25.333Z] INFO [engine] Opening database at /tmp/TestCreateNewWithReplicationOptions272600270/001/replication_master.db
+[2026-10-23T05:50:25.345Z] INFO [engine] Opening database at /tmp/TestCreateNewWithBackupOptions3245429380/001/backup.db
+[2026-10-23T05:50:25.365Z] INFO [engine] Opening database at one.db
+[2026-10-23T05:50:25.386Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:50:25.386Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:50:25.386Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:50:25.415Z] INFO Scheduler stopped
+[2026-10-23T05:50:25.415Z] INFO [engine] Opening database at two.db
+[2026-10-23T05:50:25.429Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:50:25.429Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:50:25.429Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:50:25.435Z] INFO Scheduler stopped
+[2026-10-23T05:50:25.439Z] INFO [engine] Opening database at /tmp/TestCreateNewWithAuditConfig3314434069/001/audit.db
+[2026-10-23T05:50:25.466Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:25.521Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:25.524Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:25.528Z] ERROR buffer pool: failed to flush page 1: failed to write page 1: backend is closed
+[2026-10-23T05:50:25.539Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:25.540Z] INFO [engine] Opening database at /tmp/TestOpenWithDirectoryCreation3756983841/001/subdir/test.db
+[2026-10-23T05:50:25.561Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:50:25.561Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:50:25.561Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:50:25.573Z] INFO Scheduler stopped
+[2026-10-23T05:50:25.574Z] INFO [engine] Opening database at /tmp/TestOpenSecuresDatabaseParentDirectory2199299580/001/data/test.db
+[2026-10-23T05:50:25.575Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:50:25.575Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:50:25.575Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:50:25.575Z] INFO Scheduler stopped
+[2026-10-23T05:50:25.576Z] INFO [engine] Opening database at /tmp/TestOpenRejectsSymlinkDatabaseParentDirectory3663396439/001/link/test.db
+[2026-10-23T05:50:25.579Z] INFO [engine] Opening database at /tmp/TestOpenRejectsSymlinkDatabaseParentComponent4033179451/001/link/nested/test.db
+[2026-10-23T05:50:25.579Z] INFO [engine] Opening database at /tmp/TestOpenRejectsFileDatabaseParentDirectory3325254204/001/not-a-dir/test.db
+[2026-10-23T05:50:25.581Z] INFO [engine] Opening database at /tmp/TestOpenWithInvalidDirectory499447645/001/not-a-directory/db
+[2026-10-23T05:50:25.581Z] INFO [engine] Opening database at /tmp/TestCloseWithWALCheckpoint2908879656/001/test.db
+[2026-10-23T05:50:25.633Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:25.635Z] INFO [engine] Opening database at /tmp/TestExecuteAutocommit1576407512/001/test.db
+[2026-10-23T05:50:25.690Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:25.692Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:25.712Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:25.739Z] ERROR buffer pool: failed to flush page 1: failed to write page 1: backend is closed
+[2026-10-23T05:50:25.806Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:25.850Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:25.917Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:25.939Z] ERROR buffer pool: failed to flush page 1: failed to write page 1: backend is closed
+[2026-10-23T05:50:25.939Z] ERROR buffer pool: halting flusher after 3 consecutive flush errors
+[2026-10-23T05:50:25.958Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:25.959Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:25.961Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:25.988Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:25.992Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:26.017Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:26.023Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:26.037Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:26.041Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:26.084Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:26.096Z] INFO [engine] Opening database at /tmp/testdb584731676/db
+[2026-10-23T05:50:26.104Z] INFO [engine] Opening database at /tmp/TestLoadExistingWithWALRecovery4151354059/001/test.db
+[2026-10-23T05:50:26.155Z] INFO [engine] Opening database at /tmp/TestLoadExistingWithWALRecovery4151354059/001/test.db
+[2026-10-23T05:50:26.211Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:26.307Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:26.331Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:26.336Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:26.438Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:26.540Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:26.642Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:26.744Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:26.845Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:26.950Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:27.053Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:27.155Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:27.297Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:27.399Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:27.404Z] INFO [engine] Opening database at /tmp/TestEmbeddedWindowOverJoinEvaluates3411069065/001/embedwin
+[2026-10-23T05:50:27.408Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:50:27.408Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:50:27.408Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:50:27.428Z] INFO Scheduler stopped
+[2026-10-23T05:50:27.429Z] INFO [engine] Opening database at /tmp/TestEmbeddedWindowJoinRunningFrameAndNoJoinControls2590033789/001/embedwin
+[2026-10-23T05:50:27.431Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:50:27.431Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:50:27.431Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:50:27.456Z] INFO Scheduler stopped
+[2026-10-23T05:50:27.457Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:27.485Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:27.533Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:27.572Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:27.592Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:27.601Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:27.605Z] INFO [engine] Opening database at /tmp/TestCoverage_Open_DiskBased1286617614/001/test.db
+[2026-10-23T05:50:27.627Z] INFO [engine] Opening database at /tmp/TestCoverage_Open_DiskBased1286617614/001/test.db
+[2026-10-23T05:50:27.656Z] INFO [engine] Opening database at /tmp/TestCoverage_Open_WithEncryptionKey3732959229/001/enc.db
+[2026-10-23T05:50:27.656Z] INFO [engine] Enabling encryption at rest
+[2026-10-23T05:50:28.238Z] INFO [engine] Opening database at /tmp/TestCoverage_Open_WithEncryptionConfig3938654596/001/enc2.db
+[2026-10-23T05:50:28.238Z] INFO [engine] Enabling encryption at rest
+[2026-10-23T05:50:28.934Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:28.934Z] INFO [engine] Initializing audit logging
+[2026-10-23T05:50:28.977Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:28.977Z] INFO [engine] Initializing row-level security
+[2026-10-23T05:50:29.006Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:29.023Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:29.089Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:29.102Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:29.115Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:29.139Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:29.142Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:29.149Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:29.160Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:29.161Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:29.185Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:29.301Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:29.361Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:29.363Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:29.385Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:29.417Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:29.458Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:29.473Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:29.488Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:29.510Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:29.522Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:29.530Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:29.546Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:29.552Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:29.606Z] INFO [engine] Opening database at /tmp/TestCoverage_Close_DiskBased1450534441/001/close_test.db
+[2026-10-23T05:50:29.700Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:29.719Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:29.719Z] INFO [engine] Initializing audit logging
+[2026-10-23T05:50:29.729Z] INFO [engine] Opening database at /tmp/TestCoverage_SaveAndLoadMetaPage1628973359/001/meta.db
+[2026-10-23T05:50:29.758Z] INFO [engine] Opening database at /tmp/TestCoverage_SaveAndLoadMetaPage1628973359/001/meta.db
+[2026-10-23T05:50:29.770Z] INFO [engine] Opening database at /tmp/TestCoverage_LoadExisting_WithWAL2867854141/001/wal_test.db
+[2026-10-23T05:50:29.783Z] INFO [engine] Opening database at /tmp/TestCoverage_LoadExisting_WithWAL2867854141/001/wal_test.db
+[2026-10-23T05:50:29.791Z] INFO [engine] Opening database at /tmp/TestCoverage_LoadExisting_CorruptMetaPage822780521/001/corrupt.db
+[2026-10-23T05:50:29.792Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:29.822Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:29.839Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:29.855Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:29.865Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:29.972Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:29.975Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:29.976Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:29.978Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:29.981Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:29.985Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:29.988Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:29.990Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:29.993Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:29.995Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.016Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.043Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.055Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.159Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.161Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.173Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.175Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.199Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.201Z] INFO [engine] Opening database at /tmp/TestCoverage_DiskDB_WithRLS2164674192/001/rls.db
+[2026-10-23T05:50:30.218Z] INFO [engine] Initializing row-level security
+[2026-10-23T05:50:30.232Z] INFO [engine] Opening database at /tmp/TestCoverage_DiskDB_WithRLS2164674192/001/rls.db
+[2026-10-23T05:50:30.232Z] INFO [engine] Initializing row-level security
+[2026-10-23T05:50:30.234Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.236Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.237Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.245Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.283Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.284Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.298Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.300Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.305Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.307Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.323Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.345Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.347Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.354Z] INFO [engine] Initializing row-level security
+[2026-10-23T05:50:30.366Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.366Z] INFO [engine] Initializing row-level security
+[2026-10-23T05:50:30.389Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.405Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.405Z] INFO [engine] Initializing row-level security
+[2026-10-23T05:50:30.407Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.458Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.490Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.493Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.516Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.532Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.559Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.603Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.610Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.659Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.690Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.723Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.733Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.757Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.776Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.785Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.805Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.818Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.835Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.838Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.851Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.853Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.856Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.858Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.860Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.861Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.888Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.898Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.933Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.940Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.943Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.954Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.957Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.965Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.986Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:30.986Z] INFO [engine] Initializing row-level security
+[2026-10-23T05:50:31.015Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:31.039Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:31.046Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:31.064Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:31.070Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:31.072Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:31.109Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:31.134Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:31.156Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:31.193Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:31.308Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:31.428Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:31.446Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:31.474Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:31.507Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:31.537Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:31.561Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:31.584Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:31.604Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:31.657Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:31.690Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:31.718Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:31.761Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:31.794Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:31.829Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:31.864Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:31.915Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:31.977Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:32.040Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:32.084Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:32.127Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:32.151Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:32.200Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:32.233Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:32.286Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:32.526Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:32.567Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:32.607Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:32.631Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:32.667Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:32.731Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:32.806Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:32.873Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:32.974Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.069Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.069Z] INFO [engine] Initializing row-level security
+[2026-10-23T05:50:33.149Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.285Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.342Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.423Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.439Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.484Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.486Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.487Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.489Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.500Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.504Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.508Z] INFO [engine] Opening database at /tmp/cobaltdb-backup-test-3641938857/testdb
+[2026-10-23T05:50:33.514Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.519Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.525Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.531Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.537Z] INFO AutoVacuum completed for table t
+[2026-10-23T05:50:33.537Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.538Z] INFO AutoCheckpoint completed
+[2026-10-23T05:50:33.539Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.544Z] INFO AutoVacuum completed for table t
+[2026-10-23T05:50:33.546Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.576Z] INFO AutoCheckpoint completed
+[2026-10-23T05:50:33.577Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.591Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.593Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.608Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.609Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.615Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.616Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.623Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.627Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.630Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.632Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.636Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.639Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.659Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.704Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.706Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.723Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.742Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.755Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.758Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.771Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.809Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.818Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.835Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.864Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.873Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.883Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.887Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.902Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.913Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:33.975Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:34.013Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:34.064Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:34.078Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:34.100Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:34.120Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:34.143Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:34.159Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:34.171Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:34.182Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:34.185Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:34.189Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:34.191Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:34.202Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:34.204Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:34.234Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:34.241Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:34.336Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:34.349Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:34.351Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:34.371Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:34.385Z] INFO [engine] Opening database at /tmp/TestOpenFileDatabase3615308549/001/test.db
+[2026-10-23T05:50:34.407Z] INFO [engine] Opening database at /tmp/TestOpenFileDatabaseWithWAL4178269542/001/test.db
+[2026-10-23T05:50:34.425Z] INFO [engine] Opening database at /tmp/TestOpenFileDatabaseWithWAL4178269542/001/test.db
+[2026-10-23T05:50:34.463Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:34.482Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:34.531Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:34.554Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:34.686Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:34.706Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:34.743Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:34.797Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:34.828Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:34.830Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:34.851Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:34.891Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:34.903Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:34.909Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:34.929Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:34.940Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:34.942Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:34.975Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:35.009Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:35.012Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:35.051Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:35.084Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:35.105Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:35.107Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:35.128Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:35.129Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:35.140Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:35.143Z] INFO [engine] Opening database at /tmp/TestOpenWithDirectoryPath4040760621/001/testdb
+[2026-10-23T05:50:35.167Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:50:35.167Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:50:35.167Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:50:35.175Z] INFO Scheduler stopped
+[2026-10-23T05:50:35.176Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:35.185Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:35.194Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:35.211Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:35.239Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:35.241Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:35.247Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:35.251Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:35.268Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:35.299Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:35.303Z] INFO [engine] Opening database at /tmp/TestOpenInvalidPath2271540415/001/not-a-directory/db
+[2026-10-23T05:50:35.304Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:35.306Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:35.307Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:35.320Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:35.329Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:35.379Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:35.407Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:35.421Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:35.435Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:35.437Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:35.463Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:35.465Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:35.488Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:35.524Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:35.593Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:35.611Z] INFO [engine] Opening database at /tmp/TestGroupByExpressionErrorPropagates1631956705/001/grpexpr
+[2026-10-23T05:50:35.629Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:50:35.629Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:50:35.629Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:50:35.639Z] INFO Scheduler stopped
+[2026-10-23T05:50:35.639Z] INFO [engine] Opening database at /tmp/TestGroupByExpressionValidProjects3811607046/001/okexpr
+[2026-10-23T05:50:35.641Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:50:35.641Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:50:35.641Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:50:35.653Z] INFO Scheduler stopped
+[2026-10-23T05:50:35.653Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:35.671Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:35.810Z] INFO [engine] Opening database at /tmp/TestGroupByWindowEvaluated2515441492/001/gbwin
+[2026-10-23T05:50:35.812Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:50:35.812Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:50:35.812Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:50:35.842Z] INFO Scheduler stopped
+[2026-10-23T05:50:35.843Z] INFO [engine] Opening database at /tmp/TestGroupByWindowSecondRowAndOrdering1855805743/001/gbwin
+[2026-10-23T05:50:35.844Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:50:35.844Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:50:35.844Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:50:35.867Z] INFO Scheduler stopped
+[2026-10-23T05:50:35.870Z] INFO [engine] Opening database at /tmp/TestGroupByWindowControls1261363746/001/gbwin
+[2026-10-23T05:50:35.872Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:50:35.872Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:50:35.872Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:50:35.899Z] INFO Scheduler stopped
+[2026-10-23T05:50:35.900Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:35.903Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:35.925Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:35.980Z] INFO [engine] Opening database at /tmp/TestHotBackupPointInTimeConsistentUnderWrites1742292435/001/hotbackup.db
+[2026-10-23T05:50:36.366Z] INFO [engine] Opening database at /tmp/TestHotBackupPointInTimeConsistentUnderWrites1742292435/001/restored.db
+[2026-10-23T05:50:36.410Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:50:36.410Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:50:36.410Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:50:36.421Z] INFO Scheduler stopped
+[2026-10-23T05:50:36.428Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:36.512Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:36.563Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:36.594Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:36.597Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:36.612Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:36.636Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:36.653Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:36.660Z] INFO [engine] Opening database at /tmp/TestJoinProjectionErrorPropagates2124970646/001/joinproj
+[2026-10-23T05:50:36.664Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:50:36.664Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:50:36.664Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:50:36.706Z] INFO Scheduler stopped
+[2026-10-23T05:50:36.707Z] INFO [engine] Opening database at /tmp/TestJoinProjectionValidShapesAndWindows726754423/001/joinproj
+[2026-10-23T05:50:36.730Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:50:36.730Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:50:36.730Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:50:36.822Z] INFO Scheduler stopped
+[2026-10-23T05:50:36.822Z] INFO [engine] Opening database at /tmp/TestUngroupedProjectionErrorUnchanged772742879/001/joinproj
+[2026-10-23T05:50:36.875Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:50:36.875Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:50:36.875Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:50:36.910Z] INFO Scheduler stopped
+[2026-10-23T05:50:36.911Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:36.948Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:37.077Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:37.100Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:37.103Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:37.124Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:37.139Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:37.169Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:37.171Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:37.176Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:37.208Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:37.285Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:37.363Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:37.379Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:37.400Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:37.402Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:37.434Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:37.447Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:37.481Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:37.483Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:37.514Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:37.554Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:37.655Z] INFO [engine] Opening database at /tmp/TestOpenStartsDeadlockDetectorAndCloseStopsIt1206511949/001/detector.db
+[2026-10-23T05:50:37.657Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:50:37.657Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:50:37.657Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:50:37.919Z] INFO Scheduler stopped
+[2026-10-23T05:50:37.920Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:37.938Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:37.957Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:37.960Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:37.967Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:37.990Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:38.026Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:38.172Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:38.203Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:38.227Z] INFO [engine] Opening database at /tmp/TestPartitionedTableSurvivesReopen935762319/001/part.db
+[2026-10-23T05:50:38.261Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:50:38.261Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:50:38.261Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:50:38.302Z] INFO Scheduler stopped
+[2026-10-23T05:50:38.302Z] INFO [engine] Opening database at /tmp/TestPartitionedTableSurvivesReopen935762319/001/part.db
+[2026-10-23T05:50:38.360Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:50:38.360Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:50:38.360Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:50:38.360Z] INFO Scheduler stopped
+[2026-10-23T05:50:38.361Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:38.484Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:38.522Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:38.578Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:38.668Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:38.748Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:38.766Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:38.781Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:39.045Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:39.071Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:39.074Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:39.101Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:39.205Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:39.257Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:39.290Z] INFO [engine] Opening database at /tmp/TestRegression_EncryptionRoundTrip2062565469/001/enc.db
+[2026-10-23T05:50:39.290Z] INFO [engine] Enabling encryption at rest
+[2026-10-23T05:50:39.639Z] INFO [engine] Opening database at /tmp/TestRegression_EncryptionRoundTrip2062565469/001/enc.db
+[2026-10-23T05:50:39.639Z] INFO [engine] Enabling encryption at rest
+[2026-10-23T05:50:39.802Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:39.818Z] INFO [engine] Opening database at /tmp/TestRegression_EncryptedCrashRecovery492901545/001/src.db
+[2026-10-23T05:50:39.818Z] INFO [engine] Enabling encryption at rest
+[2026-10-23T05:50:39.928Z] INFO [engine] Opening database at /tmp/TestRegression_EncryptedCrashRecovery492901545/001/snap.db
+[2026-10-23T05:50:39.928Z] INFO [engine] Enabling encryption at rest
+[2026-10-23T05:50:40.045Z] INFO [engine] Opening database at /tmp/TestRegression_CrashRecoveryBrandNewDB481971479/001/src.db
+[2026-10-23T05:50:40.073Z] INFO [engine] Opening database at /tmp/TestRegression_CrashRecoveryBrandNewDB481971479/001/snap.db
+[2026-10-23T05:50:40.088Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.100Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.128Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.139Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.142Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.150Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.161Z] INFO [engine] Opening database at /tmp/TestRegression_CreateViewColumnList3625523549/001/view_columns.db
+[2026-10-23T05:50:40.178Z] INFO [engine] Opening database at /tmp/TestRegression_CreateViewColumnList3625523549/001/view_columns.db
+[2026-10-23T05:50:40.180Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.191Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.204Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.254Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.267Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.275Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.281Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.291Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.292Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.300Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.305Z] INFO [engine] Opening database at /tmp/TestRegression_CreateTableColumnCollate641464277/001/column_collate.db
+[2026-10-23T05:50:40.318Z] INFO [engine] Opening database at /tmp/TestRegression_CreateTableColumnCollate641464277/001/column_collate.db
+[2026-10-23T05:50:40.323Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.337Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.343Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.350Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.354Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.369Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.376Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.386Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.396Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.398Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.412Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.421Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.423Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.429Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.435Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.440Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.446Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.449Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.474Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.484Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.491Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.512Z] INFO [engine] Opening database at /tmp/TestRegression_CreateTemporaryTable1885244541/001/temp_table.db
+[2026-10-23T05:50:40.537Z] INFO [engine] Opening database at /tmp/TestRegression_CreateTemporaryTable1885244541/001/temp_table.db
+[2026-10-23T05:50:40.540Z] INFO [engine] Opening database at /tmp/TestRegression_CreateTemporaryView217168147/001/temp_view.db
+[2026-10-23T05:50:40.573Z] INFO [engine] Opening database at /tmp/TestRegression_CreateTemporaryView217168147/001/temp_view.db
+[2026-10-23T05:50:40.584Z] INFO [engine] Opening database at /tmp/TestRegression_CreateDropCollection2795724019/001/collection.db
+[2026-10-23T05:50:40.605Z] INFO [engine] Opening database at /tmp/TestRegression_CreateDropCollection2795724019/001/collection.db
+[2026-10-23T05:50:40.637Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.667Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.696Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.710Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.723Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.732Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.741Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.744Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.751Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.761Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.778Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.834Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.928Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.954Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.972Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.975Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.977Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.979Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.982Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:40.987Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:41.026Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:41.037Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:41.075Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:41.097Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:41.117Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:41.143Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:41.166Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:41.197Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:41.227Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:41.293Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:41.317Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:41.326Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:41.362Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:41.384Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:41.408Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:41.438Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:41.538Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:41.608Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:41.643Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:41.674Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:41.733Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:41.762Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:41.847Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:41.862Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:41.876Z] INFO [engine] Opening database at /tmp/TestRegression_CreateTableNamedCheckConstraintPersists1679884335/001/named-check.db
+[2026-10-23T05:50:41.890Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:50:41.890Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:50:41.890Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:50:41.896Z] INFO Scheduler stopped
+[2026-10-23T05:50:41.896Z] INFO [engine] Opening database at /tmp/TestRegression_CreateTableNamedCheckConstraintPersists1679884335/001/named-check.db
+[2026-10-23T05:50:41.898Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:50:41.898Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:50:41.898Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:50:41.917Z] INFO Scheduler stopped
+[2026-10-23T05:50:41.917Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:41.931Z] INFO [engine] Opening database at /tmp/TestRegression_CreateTableColumnNamedCheckConstraintPersists3880405689/001/column-named-check.db
+[2026-10-23T05:50:41.955Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:50:41.955Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:50:41.955Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:50:41.967Z] INFO Scheduler stopped
+[2026-10-23T05:50:41.967Z] INFO [engine] Opening database at /tmp/TestRegression_CreateTableColumnNamedCheckConstraintPersists3880405689/001/column-named-check.db
+[2026-10-23T05:50:42.002Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:50:42.002Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:50:42.002Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:50:42.002Z] INFO Scheduler stopped
+[2026-10-23T05:50:42.002Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:42.028Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:42.089Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:42.181Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:42.280Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:42.395Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:42.447Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:42.466Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:42.495Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:42.513Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:42.550Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:42.568Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:42.590Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:42.610Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:42.629Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:42.661Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:42.681Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:42.690Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:42.703Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:42.710Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:42.727Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:42.744Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:42.755Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:42.763Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:42.777Z] INFO [engine] Opening database at /tmp/TestRegression_ForeignKeySetDefaultPersistsAndDumps1232480940/001/set-default-fk.db
+[2026-10-23T05:50:42.778Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:50:42.779Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:50:42.779Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:50:42.805Z] INFO Scheduler stopped
+[2026-10-23T05:50:42.805Z] INFO [engine] Opening database at /tmp/TestRegression_ForeignKeySetDefaultPersistsAndDumps1232480940/001/set-default-fk.db
+[2026-10-23T05:50:42.809Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:50:42.809Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:50:42.809Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:50:42.815Z] INFO Scheduler stopped
+[2026-10-23T05:50:42.815Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:42.818Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:42.829Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:42.842Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:42.874Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:42.889Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:42.896Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:42.925Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:42.953Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:42.980Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:43.014Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:43.028Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:43.042Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:43.055Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:43.100Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:43.114Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:43.132Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:43.157Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:43.175Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:43.182Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:43.187Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:43.202Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:43.216Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:43.237Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:43.260Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:43.280Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:43.284Z] INFO [engine] Initializing row-level security
+[2026-10-23T05:50:43.299Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:43.299Z] INFO [engine] Initializing row-level security
+[2026-10-23T05:50:43.324Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:43.324Z] INFO [engine] Initializing row-level security
+[2026-10-23T05:50:43.338Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:43.339Z] INFO [engine] Initializing row-level security
+[2026-10-23T05:50:43.354Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:43.354Z] INFO [engine] Initializing row-level security
+[2026-10-23T05:50:43.357Z] INFO [engine] Opening database at /tmp/TestRegression_RLSPolicyPersistsAcrossReopen3380932458/001/rls-persist.db
+[2026-10-23T05:50:43.386Z] INFO [engine] Opening database at /tmp/TestRegression_RLSPolicyPersistsAcrossReopen3380932458/001/rls-persist.db
+[2026-10-23T05:50:43.394Z] INFO [engine] Opening database at /tmp/TestRegression_RLSEnabledTableWithoutPoliciesPersistsAcrossReope1265170317/001/rls-no-policies.db
+[2026-10-23T05:50:43.460Z] INFO [engine] Opening database at /tmp/TestRegression_RLSEnabledTableWithoutPoliciesPersistsAcrossReope1265170317/001/rls-no-policies.db
+[2026-10-23T05:50:43.476Z] INFO [engine] Opening database at /tmp/TestRegression_DropTableRemovesPersistedRLSPolicy568942621/001/rls-drop-table.db
+[2026-10-23T05:50:43.514Z] INFO [engine] Opening database at /tmp/TestRegression_DropTableRemovesPersistedRLSPolicy568942621/001/rls-drop-table.db
+[2026-10-23T05:50:43.518Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:43.519Z] INFO [engine] Initializing row-level security
+[2026-10-23T05:50:43.527Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:43.527Z] INFO [engine] Initializing row-level security
+[2026-10-23T05:50:43.531Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:43.531Z] INFO [engine] Initializing row-level security
+[2026-10-23T05:50:43.559Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:43.639Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:43.642Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:43.661Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:43.684Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:43.700Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:43.720Z] ERROR PANIC in Exec: injected: capture window panic
+goroutine 9339 [running]:
+runtime/debug.Stack()
+	/home/ersinkoc/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.9.linux-amd64/src/runtime/debug/stack.go:26 +0x5e
+github.com/cobaltdb/cobaltdb/pkg/engine.(*DB).Exec.func1()
+	/home/ersinkoc/Codebox/cobaltdb/pkg/engine/database_query.go:399 +0x4c
+panic({0xad9000?, 0xc00350?})
+	/home/ersinkoc/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.9.linux-amd64/src/runtime/panic.go:860 +0x13a
+github.com/cobaltdb/cobaltdb/pkg/engine.TestReplicateStatementPanicDoesNotLeakCaptureLock.func1()
+	/home/ersinkoc/Codebox/cobaltdb/pkg/engine/repl_capture_panic_leak_test.go:44 +0x25
+github.com/cobaltdb/cobaltdb/pkg/engine.(*DB).execute.func2.1(0x5d490a10780, 0x5d494673900, {0xb957b9, 0x18}, {0x0, 0x0, 0x0}, 0x0)
+	/home/ersinkoc/Codebox/cobaltdb/pkg/engine/database.go:341 +0xb4
+github.com/cobaltdb/cobaltdb/pkg/engine.(*DB).execute.func2()
+	/home/ersinkoc/Codebox/cobaltdb/pkg/engine/database.go:347 +0x45
+github.com/cobaltdb/cobaltdb/pkg/engine.(*DB).execute(0x5d490a10780, {0xc07288, 0x5d491e5b960}, {0xb957b9, 0x18}, {0xc04b30, 0x5d491e5ba40}, {0x0, 0x0, 0x0})
+	/home/ersinkoc/Codebox/cobaltdb/pkg/engine/database.go:676 +0x1605
+github.com/cobaltdb/cobaltdb/pkg/engine.(*DB).Exec(0x5d490a10780, {0xc06b88?, 0x13c0340?}, {0xb957b9, 0x18}, {0x0, 0x0, 0x0})
+	/home/ersinkoc/Codebox/cobaltdb/pkg/engine/database_query.go:432 +0x23a
+github.com/cobaltdb/cobaltdb/pkg/engine.TestReplicateStatementPanicDoesNotLeakCaptureLock(0x5d4905bd688)
+	/home/ersinkoc/Codebox/cobaltdb/pkg/engine/repl_capture_panic_leak_test.go:47 +0x2b7
+testing.tRunner(0x5d4905bd688, 0xbf9a28)
+	/home/ersinkoc/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.9.linux-amd64/src/testing/testing.go:2036 +0xea
+created by testing.(*T).Run in goroutine 1
+	/home/ersinkoc/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.9.linux-amd64/src/testing/testing.go:2101 +0x4c5
+
+[2026-10-23T05:50:43.720Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:43.753Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:43.781Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:43.831Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:43.848Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:43.859Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:43.877Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:43.884Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:43.892Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:43.893Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:43.900Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:50:43.930Z] INFO [engine] Opening database at /tmp/TestConfigureReplicationCallbacksWiresEngineSnapshots3287660222/001/master.db
+[2026-10-23T05:50:44.168Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:57:59.705Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:57:59.705Z] INFO [engine] Initializing row-level security
+[2026-10-23T05:57:59.707Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:57:59.711Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:57:59.712Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:57:59.712Z] INFO [engine] Initializing row-level security
+[2026-10-23T05:57:59.714Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:57:59.715Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:57:59.716Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:57:59.718Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:57:59.719Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:57:59.721Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:57:59.723Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:57:59.727Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:57:59.731Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:57:59.732Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:57:59.746Z] INFO [engine] Opening database at /tmp/TestACID_RollbackConsistency3970945735/001/acid.db
+[2026-10-23T05:57:59.748Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:57:59.748Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:57:59.748Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:57:59.763Z] INFO Scheduler stopped
+[2026-10-23T05:57:59.763Z] INFO [engine] Opening database at /tmp/TestACID_CommitDurability865600449/001/durability.db
+[2026-10-23T05:57:59.764Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:57:59.764Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:57:59.764Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:57:59.775Z] INFO Scheduler stopped
+[2026-10-23T05:57:59.775Z] INFO [engine] Opening database at /tmp/TestACID_CommitDurability865600449/001/durability.db
+[2026-10-23T05:57:59.777Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:57:59.777Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:57:59.777Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:57:59.777Z] INFO Scheduler stopped
+[2026-10-23T05:57:59.777Z] INFO [engine] Opening database at /tmp/TestStress_ConcurrentReadsWrites2217868558/001/stress.db
+[2026-10-23T05:57:59.779Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:57:59.779Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:57:59.779Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:58:02.814Z] INFO Scheduler stopped
+[2026-10-23T05:58:02.815Z] INFO [engine] Opening database at /tmp/TestProductionSoakBoundedCheckpointBackupReopen3851178499/001/soak.db
+[2026-10-23T05:58:02.820Z] INFO [engine] Opening database at /tmp/TestProductionSoakBoundedCheckpointBackupReopen3851178499/001/soak.db
+[2026-10-23T05:58:02.823Z] INFO [engine] Opening database at /tmp/TestProductionSoakBoundedCheckpointBackupReopen3851178499/001/restore/soak-restored.db
+[2026-10-23T05:58:02.830Z] INFO [engine] Opening database at /tmp/TestStress_Extended3217989677/001/stress_ext.db
+[2026-10-23T05:58:02.832Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:58:02.832Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:58:02.832Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:58:12.866Z] INFO Scheduler stopped
+[2026-10-23T05:58:12.867Z] INFO [engine] Opening database at /tmp/TestDeadlockDetection1130078451/001/deadlock.db
+[2026-10-23T05:58:12.868Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:58:12.868Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:58:12.868Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:58:12.908Z] INFO Scheduler stopped
+[2026-10-23T05:58:12.908Z] INFO [engine] Opening database at /tmp/TestBackupRestoreRoundTrip2946615803/001/src.db
+[2026-10-23T05:58:12.909Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:58:12.909Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:58:12.909Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:58:12.921Z] INFO Scheduler stopped
+[2026-10-23T05:58:12.921Z] INFO [engine] Opening database at /tmp/TestBackupRestoreRoundTrip2946615803/001/restored.db
+[2026-10-23T05:58:12.923Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:58:12.923Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:58:12.923Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:58:12.923Z] INFO Scheduler stopped
+[2026-10-23T05:58:12.923Z] INFO [engine] Opening database at /tmp/TestStress_ConcurrentExplicitTransactions_MultiTable859731817/001/mvcc_multi.db
+[2026-10-23T05:58:12.926Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:58:12.926Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:58:12.926Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:58:13.100Z] INFO Scheduler stopped
+[2026-10-23T05:58:13.100Z] INFO [engine] Opening database at /tmp/TestStress_ConcurrentExplicitTransactions_Conflict2481329343/001/mvcc_conflict.db
+[2026-10-23T05:58:13.102Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:58:13.102Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:58:13.102Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:58:13.217Z] INFO Scheduler stopped
+[2026-10-23T05:58:13.217Z] INFO [engine] Opening database at /tmp/TestStress_ConcurrentExplicitTransactions_Insert3454063302/001/insert.db
+[2026-10-23T05:58:13.219Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:58:13.219Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:58:13.219Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:58:13.349Z] INFO Scheduler stopped
+[2026-10-23T05:58:13.350Z] INFO [engine] Opening database at /tmp/TestStress_ConcurrentExplicitTransactions_Delete3663311075/001/delete.db
+[2026-10-23T05:58:13.351Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:58:13.351Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:58:13.351Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:58:13.987Z] INFO Scheduler stopped
+[2026-10-23T05:58:13.988Z] INFO [engine] Opening database at /tmp/TestStress_ConcurrentExplicitTransactions_Mixed1655043424/001/mixed.db
+[2026-10-23T05:58:13.989Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:58:13.989Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:58:13.989Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:58:14.179Z] INFO Scheduler stopped
+[2026-10-23T05:58:14.179Z] INFO [engine] Opening database at /tmp/TestStress_ConcurrentExplicitTransactions_InsertConflict616011/001/insert_conflict.db
+[2026-10-23T05:58:14.182Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:58:14.182Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:58:14.182Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:58:14.246Z] INFO Scheduler stopped
+[2026-10-23T05:58:14.247Z] INFO [engine] Opening database at /tmp/TestStress_ConcurrentAutocommit_Insert3266411630/001/autocommit_insert.db
+[2026-10-23T05:58:14.250Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:58:14.250Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:58:14.250Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:58:14.385Z] INFO Scheduler stopped
+[2026-10-23T05:58:14.385Z] INFO [engine] Opening database at /tmp/TestStress_ConcurrentAutocommit_Mixed3177816729/001/autocommit_mixed.db
+[2026-10-23T05:58:14.389Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:58:14.389Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:58:14.389Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:58:14.443Z] INFO Scheduler stopped
+[2026-10-23T05:58:14.444Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:58:14.445Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:58:14.447Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:58:14.448Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:58:14.450Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:58:14.457Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:58:14.464Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:58:14.468Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:58:14.473Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:58:14.476Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:58:14.482Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:58:14.489Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:58:14.496Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:58:14.499Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:58:14.501Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:58:14.502Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:58:14.503Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:58:14.505Z] INFO [engine] Opening in-memory database
+[2026-10-23T05:58:14.506Z] INFO [engine] Opening database at /tmp/TestVectorIndexPersistsAcrossReopen486578412/001/vectors.db
+[2026-10-23T05:58:14.523Z] INFO [engine] Opening database at /tmp/TestVectorIndexPersistsAcrossReopen486578412/001/vectors.db
+[2026-10-23T05:58:14.525Z] INFO [engine] Opening database at /tmp/TestVectorIndexPersistsAcrossReopen486578412/001/vectors.db
+[2026-10-23T05:58:14.527Z] INFO [engine] Opening database at /tmp/TestVectorIndexLargeRebuildAndBackupRestore2324143993/001/vectors-large.db
+signal: terminated
+FAIL	github.com/cobaltdb/cobaltdb/pkg/engine	507.634s
+ok  	github.com/cobaltdb/cobaltdb/pkg/fdw	0.131s
+ok  	github.com/cobaltdb/cobaltdb/pkg/logger	0.348s
+ok  	github.com/cobaltdb/cobaltdb/pkg/metrics	1.117s
+ok  	github.com/cobaltdb/cobaltdb/pkg/optimizer	0.180s
+ok  	github.com/cobaltdb/cobaltdb/pkg/parallel	0.076s
+ok  	github.com/cobaltdb/cobaltdb/pkg/pool	0.377s
+ok  	github.com/cobaltdb/cobaltdb/pkg/protocol	8.489s
+ok  	github.com/cobaltdb/cobaltdb/pkg/query	39.240s
+ok  	github.com/cobaltdb/cobaltdb/pkg/replication	7.461s
+ok  	github.com/cobaltdb/cobaltdb/pkg/scheduler	1.308s
+ok  	github.com/cobaltdb/cobaltdb/pkg/security	0.332s
+ok  	github.com/cobaltdb/cobaltdb/pkg/server	42.282s
+ok  	github.com/cobaltdb/cobaltdb/pkg/storage	3.817s
+ok  	github.com/cobaltdb/cobaltdb/pkg/txn	2.404s
+ok  	github.com/cobaltdb/cobaltdb/pkg/util	0.020s
+ok  	github.com/cobaltdb/cobaltdb/pkg/wire	0.583s
+ok  	github.com/cobaltdb/cobaltdb/sdk/go	1.101s
+ok  	github.com/cobaltdb/cobaltdb/test	63.686s
+ok  	github.com/cobaltdb/cobaltdb/webui	0.954s
+FAIL
+make: *** [Makefile:117: verify] Error 1

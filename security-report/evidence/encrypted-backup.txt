@@ -1,0 +1,19 @@
+[2026-10-23T05:51:10.835Z] INFO [engine] Opening database at /tmp/cb-encrypted-backup3976098624/source.db
+[2026-10-23T05:51:10.835Z] INFO [engine] Enabling encryption at rest
+[2026-10-23T05:51:11.401Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:51:11.401Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:51:11.401Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:51:11.415Z] INFO Scheduler stopped
+[2026-10-23T05:51:11.415Z] INFO [engine] Opening database at /tmp/cb-encrypted-backup3976098624/source.db
+[2026-10-23T05:51:11.415Z] INFO [engine] Enabling encryption at rest
+[2026-10-23T05:51:12.237Z] INFO Registered job auto-vacuum (Auto Vacuum) interval=1m0s
+[2026-10-23T05:51:12.237Z] INFO Registered job auto-analyze (Auto Analyze) interval=1h0m0s
+[2026-10-23T05:51:12.237Z] INFO Registered job auto-checkpoint (Auto Checkpoint) interval=5m0s
+[2026-10-23T05:51:12.240Z] INFO Scheduler stopped
+CONTROL same encryption key reopens source count= 1
+RESTORED salt sidecar stat: stat /tmp/cb-encrypted-backup3976098624/restored.db.salt: no such file or directory
+[2026-10-23T05:51:12.246Z] INFO [engine] Opening database at /tmp/cb-encrypted-backup3976098624/restored.db
+[2026-10-23T05:51:12.248Z] INFO [engine] Enabling encryption at rest
+EXPECTED verified encrypted backup opens with original key; ACTUAL: failed to read meta page: decryption failed: cipher: message authentication failed
+PROBLEM CONFIRMED
+exit status 1

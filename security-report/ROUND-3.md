@@ -1,0 +1,405 @@
+# CobaltDB production review — Round 3 (whole project)
+
+**October 27, 2026 · Commit `e8bff15` · Read-only review; the product code was not changed during the review.**
+
+Scope: storage/WAL/B-tree, SQL semantic correctness, transactions/concurrency, server/protocol/authorization, and operations (backup, replication, migrate, observability, release, documentation). Five areas were audited in parallel. Every finding comes with a runnable proof. Most Critical/High findings were **independently re-run** in the main session (marked ✔).
+
+Baseline: `go build ./...`, `go vet ./...` and the full `go test ./...` **pass**. None of the defects below is caught by the existing test suite, so a green suite does not mean these guarantees hold.
+
+Proofs: `.temp_files/audit_20261026/{storage,sql,txn,server,ops}/` (gitignored). Earlier rounds' proofs: `.temp_files/production_audit_20261023/`, `.temp_files/production_round2/`.
+
+## Verdict
+
+**As it stands, CobaltDB cannot be used to hold data in production.** The problem is architectural more than a list of individual bugs: `pkg/btree` is not a real paged B-tree.
+- Each table and index is a Go map held in memory.
+- The whole tree is loaded on open.
+- Every flush rewrites it in place as a single serialized blob.
+
+Direct consequences:
+
+- A table larger than ~4 MiB **silently loses** every acknowledged write at close.
+- A crash during a checkpoint leaves the database **unopenable**.
+- The database cannot be larger than RAM, the file never shrinks, and every COMMIT rewrites whole tables.
+
+In addition:
+- UNIQUE is not enforced under concurrency (and, on disk, not even for autocommit).
+- There is no query timeout or memory limit once a query runs, so a single SELECT can OOM the server.
+- Server files can be read through SQL.
+
+| | Critical | High | Medium | Low | Total |
+|---|---|---|---|---|---|
+| New in this round | 3 | 13 | 15 | 5 | **36** |
+| Earlier rounds (F01–F17), still open | — | 12 | 4 | 1 | 17 |
+
+Of the 17 earlier findings, the 10 with proofs were re-run today and **all 10 still reproduce**: F01, F02, F03, F04, F12, F13, F14, F15, F16 and F17. Only coverage commits have landed since October 23.
+
+## Phase 0 status (October 27, 2026, branch `fix/phase0-data-loss`)
+
+Each fix's proof was turned into a regression test. Every test was checked to fail without the fix and pass with it.
+
+| Finding | Status | Fix | Regression test |
+|---|---|---|---|
+| P1 | **Partial** | Close no longer truncates the WAL after a failed save; the server exits non-zero | `TestCloseKeepsWALWhenCatalogSaveFails` |
+| P3 | **Closed** | Checkpoint also flushes index trees | `TestCheckpointFlushesIndexTreesBeforeTruncatingWAL` |
+| T1 | **Closed** | UNIQUE re-validated at commit, under commit locks | `TestUniqueHeldAcrossConcurrentTransactions`, `TestUniqueConstraintUnderConcurrencyOnDisk` |
+| T2 | **Closed** | Without a WAL, commit takes `autocommitWriteMu` | `TestNoLostUpdatesMixingAutocommitAndTransactions` |
+| F01 | **Closed** | Exclusive lock for the life of the process (`flock` / `LockFileEx`) | `TestOpenDiskRefusesSecondOwner` |
+| O2 | **Closed** | Schema DDL during a hot backup returns `ErrHotBackupInProgress`; explicit flushes return `ErrFlushSuspended` | `TestHotBackupRefusesSchemaDDLAndStaysRestorable` |
+| F02 | **Closed** | Salt stored in backup metadata and installed on restore | `TestEncryptedBackupRestoresWithoutSourceSalt` |
+| S3 | **Closed** | csv FDW only reads inside `Security.FDWAllowedDirs` (`-fdw-allowed-dir`); disabled by default | `TestRestrictedCSVWrapperConfinesPaths` |
+| S1 | **Closed** | Lockout keyed by (user, source IP) | `TestMySQLChallengeLockoutIsPerSource`, `TestPasswordLockoutIsPerSource` |
+| S2 | **Closed** | Argon2 concurrency bounded to 4 | `TestPasswordHashingConcurrencyIsBounded` |
+| P5 | **Closed** | A torn tail in the last 4 MiB is truncated; damage followed by an intact record still fails | `TestWALRecoveryTornTail` |
+
+**Remaining for P1:** The ~4 MiB per-table limit remains. Data is now preserved in the WAL, but that WAL is never truncated, and checkpoint and COMMIT keep failing. The real fix is Phase 1 (storage engine).
+
+**Behavior changes:**
+- The csv FDW no longer works unless a directory is explicitly allowed.
+- Opening the same database a second time, even in the same process, now fails.
+- Schema DDL is refused during a hot backup.
+- A lone corrupt final WAL record no longer prevents opening.
+
+**Known side effect:** eviction is paused during a hot backup, so writes with a small `CacheSize` can hit "buffer pool is full". This existed before.
+
+## Phase 2 status (non-storage items, same branch)
+
+| Finding | Status | Fix | Regression test |
+|---|---|---|---|
+| Q1 | **Closed** | `x [NOT] IN (empty set)` is FALSE/TRUE even for NULL `x` | `TestSQLSilentWrongResultRegressions` |
+| Q2 | **Closed** | BETWEEN evaluated as `(v >= lo AND v <= hi)` under three-valued logic | same |
+| Q3 | **Closed** | Windows over grouped rows read the group's aggregate (hidden aggregate columns added when needed) | same |
+| Q4 | **Closed** | `EXCLUDED.col` in ON CONFLICT DO UPDATE names the proposed row | `TestOnConflictExcludedReadsProposedRow` |
+| Q9 | **Closed** | Multi-column IN subquery is an error | `TestSQLSilentWrongResultRegressions` |
+| New | **Closed** | An unknown column in a single-table SELECT list is an error (it was silently dropped from the projection, so `SELECT id, typo FROM t` returned only `id`) | same |
+| T3 | **Partial** | Scan and both join implementations poll the query context; a canceled or timed-out query never returns its partial result as success | `TestQueryTimeoutStopsRunningJoin` |
+| F04 | **Partial** | `Serializable` is refused with `ErrIsolationNotSupported`; `SnapshotIsolation` documented as read committed + lost-update prevention | `TestBeginWithRejectsUnsupportedSerializable` |
+| F16 | **Closed** | A read-only transaction refuses every mutating statement when issued | `TestReadOnlyTransactionRefusesMutations` |
+| F17 | **Closed** | A Tx rebinds its catalog state to the calling goroutine on every call | `TestTxUsedFromAnotherGoroutineStaysInTransaction` |
+
+**Remaining for T3:** there is still no per-query memory budget, and sorting, grouping and window evaluation do not poll the context.
+
+**Remaining for F04:** real snapshot reads (Phase 1/2).
+
+**Still open from this list:** Q5–Q8 and Q10–Q11, plus unqualified outer references in a subquery's SELECT list. These now fail with "column not found" instead of returning wrong results.
+
+**Behavior changes:**
+- `SELECT unknown_col FROM t` (single table) now errors.
+- A multi-column IN subquery errors.
+- `BeginWith(Serializable)` errors.
+- Read-only transactions reject writes at statement time rather than at commit.
+- `engine.NewRows` was added for protocol adapters and tests.
+
+---
+
+## 1. Storage and durability (`pkg/storage`, `pkg/btree`, recovery)
+
+**P1 — Critical ✔ — Acknowledged rows vanish at close once a table exceeds ~4 MiB.**
+- **Where:** `pkg/btree/btree.go:174` (`maxOverflowPages`; the root page holds at most 1018 overflow IDs) and `:1156`; `pkg/engine/database_lifecycle.go:1136-1152`.
+- **What goes wrong:**
+  - Past the limit, autocommit INSERTs keep succeeding.
+  - Checkpoint, COMMIT, CreateBackup and Close then fail.
+  - Close ran `wal.Checkpoint` even when `catalog.Save` had failed, which truncated the WAL.
+  - On SIGTERM the server only logged a warning and exited 0.
+- **Proof:** `storage/p4_size_cap` → `rows after reopen: 0 of 5000 acknowledged`. `ops/table_cap` shows the same with 20,000 rows.
+- **Immediate mitigation:** never truncate the WAL after a failed save, and refuse writes near the limit.
+- **Real fix:** see §7.
+
+**P2 — Critical — A crash during a checkpoint or schema persist leaves the database unopenable.**
+- **Where:** `btree.go:1230-1281` (in-place rewrite), `wal.go:1018-1080`, `buffer_pool.go:426`.
+- **What goes wrong:** there is no shadow paging, no full-page images in the WAL, and no double-write. Recovery is logical and runs after `Catalog.Load`. If a page write is cut short, Load fails and the WAL is never replayed.
+- **Proof:** `storage/p2_torn_ckpt` → 20 of 20 trials fail with `corrupt root page` / `failed to load overflow page`.
+
+**P3 — High ✔ — Checkpoint does not flush index trees but still truncates the WAL.**
+- **Where:** `pkg/engine/database_api.go:156`. Only `FlushTableTrees` was called; the manual checkpoint and the 5-minute auto checkpoint behave the same.
+- **Proof:** `storage/p1_index_ckpt` → after a crash, `full scan rows = 50  index-lookup rows = 0`. Queries that read through the index silently return nothing.
+
+**P4 — High — Data pages have no checksum.**
+- **Where:** `buffer_pool.go:294`, `page.go:142`. Only the meta page has a CRC.
+- **Proof:** `storage/p7_bitrot`. Two bytes flipped on disk came back as a changed value (`owner="mlice-…"`) with no error.
+
+**P5 — Medium — A corrupt final WAL record makes the database unopenable.**
+- **Where:** `wal.go:311-313`. A CRC failure on the last record is treated as fatal.
+- **Proof:** `storage/p5_wal_tail`. Appending 64 zero bytes, or flipping the last byte, gives `WAL is corrupted`. There is no repair tool.
+
+**P6 — Medium — The database cannot exceed RAM, and every COMMIT costs O(table size).**
+- **Where:** `btree.go:252` (`loadFromPages`), `database.go:503` (`FlushTableTrees`).
+
+**P7 — Medium — There is no free list, so the file only grows.**
+- **Where:** `FreeListID` is never used; `btree.go:1162` leaks the pages of a tree that shrinks.
+- **Proof:** `storage/p6_growth`. CREATE/DROP cycles grew the file from 147 to 872 pages; VACUUM never shrinks it.
+
+**P8 — Low — Rows larger than ~64 KB cannot be written** (the WAL record length is a uint16). The error is clean, but there is no overflow support.
+
+**Suspected (not proven):**
+- A failure to persist the salt only logs a warning (`database_lifecycle.go:363,391`); open should fail instead.
+- Page AEAD binds only the file offset, so putting back an older ciphertext of the same page goes undetected (rollback).
+- `SyncOff` (=0) cannot be selected; it silently becomes `SyncNormal`.
+- A REPLACE's uncommitted effect can be made durable by a checkpoint.
+
+## 2. Transactions and concurrency
+
+**T1 — Critical ✔ — Secondary UNIQUE constraints are not enforced.**
+- **Where:** `pkg/catalog/catalog_insert.go:145`, `catalog_txn.go:456`.
+- **What goes wrong:**
+  - Unique index keys are not re-validated at commit.
+  - On a disk database the engine wraps every autocommit statement in an implicit transaction (`pkg/engine/database.go:321`), so `autocommitWriteMu` is skipped.
+  - `integration/write_integrity_test.go` only tests `:memory:`, so it never caught this.
+- **Proof:**
+  - `txn/interleave`: two transactions insert the same email and both commit → `rows_with_email=2`, on memory and disk. The PK equivalent correctly reports a conflict.
+  - `txn/uniqdisk`: 16 concurrent autocommit INSERTs on a disk database → `accepted=16 stored=16`, still 16 after reopen.
+
+**T2 — High ✔ — On `:memory:`, mixing autocommit with explicit transactions loses updates.**
+- **Where:** `catalog_update.go:46`. The autocommit path never joins commit validation, and `commitMu` and `autocommitWriteMu` are separate locks.
+- **Proof:** `txn/mixctr` → 906 of 3,090 successful increments lost. In the bank stress test the total ended at 18,972 instead of 20,000.
+
+**T3 — High — No timeout or cancellation once a SELECT starts, and no per-query memory limit.**
+- **Where:** `pkg/catalog` contains no `ctx.Done()` checks at all, and results are fully materialized.
+- **Proof:** `txn/timeout`. With a 200 ms context, `COUNT(*) FROM t a, t b` ran 2.8 s, peaked at 958 MB, and returned no error. A three-way join got the process OOM-killed (exit 137).
+
+**T4 — Medium — Commits are not atomic to readers (fractured reads).**
+- **Where:** `applyCommittedBatchWrites` (`catalog_txn.go:628`) applies rows one at a time, and SELECT releases `c.mu` during the scan.
+- **Proof:** the final total was correct (20,000), but 11,520 concurrent SUM queries saw a wrong total. This is weaker than PostgreSQL/MySQL Read Committed and is not documented in Known Limitations.
+
+**T5 — Low — The pending-write buffer is unbounded** (~850 B per row; a 200k-row UPDATE adds +170 MB). Rollback releases the memory correctly.
+
+**Fine:**
+- `-race -short` is clean on catalog, engine, txn, storage and btree.
+- No hangs, deadlocks or panics under stress.
+- Savepoint/RELEASE, FOR UPDATE, PK conflicts and AUTO_INCREMENT uniqueness are correct.
+
+## 3. SQL correctness (silent wrong results)
+
+Method: differential testing against sqlite3 3.46, hand-computed MySQL semantics, and indexed vs. unindexed comparison. Proof: `cd .temp_files/audit_20261026/sql && ./cob proofs.sql`.
+
+**Q1 — High ✔ — `NULL NOT IN (empty subquery)` returns NULL instead of TRUE.**
+- **Where:** `catalog_eval.go:680`, `:658`.
+- **Effect:** rows containing NULL are silently dropped.
+
+**Q2 — High ✔ — BETWEEN with a NULL bound is never FALSE.**
+- **Where:** `catalog_eval.go:704`.
+- **Example:** `5 BETWEEN NULL AND 3` → NULL; the correct result is 0. `NOT (…)` filters return the wrong set of rows.
+
+**Q3 — High ✔ — Window functions over an aggregate after GROUP BY are wrong.**
+- **Where:** `catalog_window.go:138-201`.
+- **Example:** `RANK() OVER (ORDER BY SUM(sal) DESC)` gives every row rank 1. `SUM(COUNT(*)) OVER ()` returns NULL.
+
+**Q4 — High ✔ — `ON CONFLICT … DO UPDATE SET v = excluded.v` reads the existing row, not the proposed one.**
+- **Where:** `pkg/engine/database_dml.go:194`.
+- **Example:** expected `1|51|7`, actual `1|65|0`.
+
+**Q5 — Medium — Ambiguous unqualified columns do not raise an error.** `SELECT x FROM a JOIN b …` silently binds to one of the tables.
+
+**Q6 — Medium ✔ — Integer overflow silently becomes a float and is stored as a float in an INTEGER column.**
+
+**Q7 — Medium ✔ — INTEGER/DECIMAL types are not enforced; DECIMAL is really float64.**
+- An INTEGER column accepts `'notanumber'`.
+- `p = 0.3 - 0.1` fails to match the `p = 0.2` row.
+
+**Q8 — Medium ✔ — Invalid `ORDER BY nosuch`, `ORDER BY 5`, `GROUP BY 5` and `SUM(x,1)` are accepted.** `GROUP BY 5` collapses the result to a single row.
+
+**Q9 — Medium — Multi-column IN subqueries are accepted, and only the first column is used** (`catalog_eval.go:690`).
+
+**Q10 — Low-Medium ✔ — Date handling is wrong.**
+- `DATE('2024-01-31','+1 month')` silently ignores the modifier.
+- `CAST('2024-1-2' AS DATE)` is not normalized and is compared as a string.
+
+**Q11 — Low — NULL ordering is inconsistent.** A plain ORDER BY puts NULLs last, UNION puts them first; MySQL puts them first in ASC.
+
+**Divergences (not bugs, but should be documented):**
+- ANY/ALL are unsupported (parse error).
+- `=` and `LIKE` are case-sensitive, whereas MySQL's default collation is case-insensitive. Applications written for MySQL may silently get fewer rows.
+- `1e308*10` → `+Inf`.
+
+**Fine:**
+- Three-valued logic; COUNT/SUM/AVG; all join types.
+- Correlated subqueries; set operations; window frames; CTEs.
+- Constraints; statement atomicity; read-your-writes inside a transaction.
+- Fast paths and parallel scans match sqlite exactly; across 31×60 fuzz queries, indexed and unindexed results were identical.
+
+## 4. Server, protocol and authorization
+
+**S1 — High ✔ — An unauthenticated attacker can lock out the only admin account.**
+- **Where:** `pkg/auth/auth.go:373-383`, `:529-556`. Lockout is keyed only by username: 5 failures → 5 minutes.
+- **Effect:** 5 attempts every 5 minutes keep the server unusable indefinitely. The error message is the same as for a wrong password, so operators cannot see why.
+
+**S2 — High — Pre-authentication memory DoS through Argon2id.**
+- **Where:** `auth.go:174-176`, `:454-462`; `pkg/server/server.go:660`.
+- **What goes wrong:** each attempt allocates 64 MiB and concurrency is unbounded.
+- **Proof:** `server/p2_argon` → 1.5 GiB after 24 attempts. With 1000 connections this reaches ~64 GiB.
+
+**S3 — High ✔ — `CREATE FOREIGN TABLE` reads any file the server process can read.**
+- **Where:** `pkg/fdw/csv.go:62-66`, `:220-224`. There is no directory allow-list.
+- **Proof:**
+  - `server/p3_fdw`: a 0600 "private key" file was read over MySQL.
+  - A user with only CREATE privilege created a foreign table on `/etc/passwd`.
+- **Extra impact:** statement replication runs the same statement against the replica's local filesystem.
+
+**S4 — Medium — The server has no user management.**
+- There is one admin account; no `CREATE USER`/`GRANT`.
+- With default startup the generated password is never shown.
+
+**S5 — Medium — MySQL authorization checks the first keyword only, and only globally.**
+- **Where:** `pkg/protocol/mysql.go:952-1004`.
+- **Effect:**
+  - Table-level GRANT does not work.
+  - A user with DROP+CREATE can drop another user's RLS policy and add `USING (1=1)`, bypassing RLS entirely.
+
+**S6 — Medium — Security settings in the server config are silently ignored.**
+- **Where:** `cmd/cobaltdb-server/config.go`.
+- **What goes wrong:**
+  - `encryption_enabled`, `audit_*`, `[replication]`, `rls_enabled`, `sync_mode` and `slow_query_*` are never read.
+  - A non-existent `-config` path is silently ignored.
+  - Failed logins are not written to the audit log.
+- **Result:** the standalone server cannot use encryption, auditing, replication or backup, although the README says otherwise.
+
+**S7 — Medium — `BIGINT UNSIGNED` parameters are stored with the wrong sign.**
+- **Where:** `mysql.go:1917-1922`.
+- **Example:** `2^64-1` → `-1`.
+
+**Suspected (not proven):**
+- The MySQL listener has no TLS; remote access requires `-allow-cleartext-auth`.
+- The native protocol waits 300 s before authentication with no separate limit.
+- `-max-connections` is not applied to the MySQL server.
+
+**Fine:**
+- ~6000 malformed packets and 300 pre-auth garbage connections: no panics or leaks.
+- Constant-time comparisons; `admin/admin` is rejected.
+- The health endpoint is on loopback; admin endpoints require a token.
+- No hardcoded secrets.
+
+## 5. Operations
+
+**O1 = P1** (once a table exceeds ~4 MiB, Checkpoint and CreateBackup also fail).
+
+**O2 — High ✔ — A hot backup taken during DDL reports success but cannot be opened.**
+- **Where:** `pkg/engine/database.go:250-257` (`persistSchema` → `FlushAll`), `buffer_pool.go:426`.
+- **What goes wrong:** `FlushDirty` ignores `flushSuspended`. Because the CRC is computed over the torn bytes, the checksum cannot catch it.
+- **Proof:** `MODE=ddl go run ./.temp_files/audit_20261026/ops/backup_ddl` → `corrupt root page 2`.
+
+**O3 — High — `cobaltdb-migrate` never connects to the server.**
+- **Where:** `cmd/cobaltdb-migrate/main.go:36,44`; `sdk/go/cobaltdb.go:343-369` (the SDK is embedded-only).
+- **What goes wrong:**
+  - host/port are ignored; it creates a `./cobaltdb` file in the working directory.
+  - A file with more than one statement fails with a parse error.
+  - There is no lock between concurrent migrators.
+
+**O4 = S6.**
+- In addition, the documented online backup (`cobaltdb-cli -path … backup`) opens the live file from a second process. This is the same data-loss scenario as F01.
+
+**O5 — Medium — The bundled Prometheus never collects any metrics.**
+- `monitoring/prometheus.yml` has no token.
+- The docs say `/metrics`; the real path is `/metrics/prometheus`.
+
+**O6 — Low — An unknown backup type (`differential` included) silently becomes a full backup** (`database_api.go:272-279`).
+
+**O7 — Low — Documentation and release process.**
+- The README claims snapshot isolation, lock-free MVCC and active deadlock detection; per CLAUDE.md none of these is true.
+- Release: no `-trimpath`, no signing, no release workflow; the migrate binary is not in the release.
+- CHANGELOG has no v0.6.1 section.
+- Stale `COBALTDB_*.md` reports remain at the repository root.
+
+**Suspected (not proven):**
+- `Dockerfile.backup` tars a live volume, which is not crash-consistent.
+- Replication has no divergence detection.
+- There is a format version, but no upgrade or migration path.
+
+**Fine:**
+- Full + incremental restore chains are correct.
+- On SIGTERM, committed data is preserved.
+- `/health` and `/ready` work.
+- The replication link requires TLS and a token.
+- CI runs the race, integration and coverage gates.
+
+---
+
+## 6. Still open from earlier rounds (F01–F17)
+
+**Re-verified today (all still reproduced):**
+
+| ID | Finding |
+|---|---|
+| F01 | Two processes can open the same database; data is lost (fixed in Phase 0) |
+| F02 | Encrypted backup lacks the salt (fixed in Phase 0) |
+| F03 | REPLACE dirty read |
+| F04 | Snapshot/Serializable options are not enforced |
+| F12 | CTE aggregates bypass RLS |
+| F13 | Replication queue is not owned by the transaction |
+| F14 | FDW query ignores cancellation |
+| F15 | Replication order diverges from commit order |
+| F16 | ReadOnly transaction can run DDL |
+| F17 | Tx.Exec from another goroutine escapes rollback |
+
+**Not re-run:** F05–F11 (Web UI, protocol reset, compose, toolchain, release, JS SDK). The code has not changed, so they are assumed still open.
+
+## 7. Roadmap
+
+### Phase 0 — Stop the data loss (days)
+
+The highest-value fixes that need no architectural change (status in the table above):
+
+1. **P1:** Close/Checkpoint must not truncate the WAL after a failed save or flush. Refuse writes near the table size limit. The server should exit non-zero when Close fails.
+2. **P3:** `DB.Checkpoint` must also flush index trees.
+3. **T1:** Validate unique index keys at commit. Serialize the disk autocommit path too. Add a disk variant to `write_integrity_test`.
+4. **T2:** Autocommit writes must join the commit validation/lock path.
+5. **F01:** Exclusive file lock for the life of the process. **O2:** Block DDL and FlushAll during a hot backup. **F02:** Include the salt in backups.
+6. **S3:** Make FDW admin-only with a `secure_file_priv`-style directory allow-list. **S1/S2:** Add a concurrency semaphore for Argon2 and per-IP rate limiting, and tie the lockout to the source rather than letting an attacker trigger it.
+7. **P5:** Treat a corrupt final WAL record as end-of-log.
+
+### Phase 1 — Storage engine (the real blocker; weeks to months)
+
+P1, P2, P4, P6 and P7 share one root cause: there is no persistent tree structure. Two options:
+
+- **(A) Recommended:** put a mature, pure-Go KV engine under the existing `btree.KVStore` interface.
+  - `cockroachdb/pebble`: LSM, CGO-free, CockroachDB's production engine.
+  - `go.etcd.io/bbolt`: B+tree, copy-on-write, single file.
+  - What this gives: checksums, crash-safe atomic commits, data larger than RAM, space reclamation, large values.
+  - The project drops its own WAL and buffer pool, and encryption moves from page level to value level.
+- **(B) Write our own engine:**
+  - A real paged B+tree (internal/leaf nodes, split/merge, overflow chains).
+  - A CRC32C or GCM tag per page.
+  - A free list.
+  - Copy-on-write with an atomic meta-page switch, or full-page images in the WAL.
+  - ARIES-style physical/logical recovery.
+  - This takes much longer and is much harder to verify.
+
+Either way:
+- A format version and an upgrade tool.
+- Crash-injection tests (in the style of `p2_torn_ckpt`) running continuously in CI.
+
+### Phase 2 — Query execution and isolation
+
+1. **T3:** Context checks in scan, join and sort loops. A per-query memory budget. Streaming results.
+2. **T4:** A consistent snapshot per statement. The Phase 1 engine (pebble/bbolt snapshots) provides this directly, and the same machinery also fixes F04.
+3. **F04:** Until real snapshots exist, **reject** the Snapshot/Serializable options.
+4. **F03, F16, F17:** Defer REPLACE to commit; reject every mutation in a ReadOnly transaction; bind Tx identity to the receiver.
+5. **F12:** Carry the RLS context through CTEs, views and fast paths.
+6. **SQL bugs:**
+   - Q1–Q4 (silent wrong results) first.
+   - Then Q5–Q11 and the type system: INTEGER coercion, overflow errors, a real DECIMAL.
+   - Turn `proofs.sql` into regression tests and add the sqlite differential fuzzer to CI.
+
+### Phase 3 — Server and security
+
+1. **S4/S5:**
+   - `CREATE USER`, `GRANT`, `REVOKE`.
+   - Table-level, AST-based privileges (not first-keyword based).
+   - Policy ownership.
+2. **MySQL TLS:** `CLIENT_SSL` and `caching_sha2_password`.
+3. **S6:** Either wire every config setting or make unknown keys an **error**. Write failed logins to the audit log.
+4. **S7:** Store unsigned types correctly. **F06:** Roll back on connection reset.
+
+### Phase 4 — Operations and reliability
+
+1. **F13/F15:** Fix replication transaction ownership and commit ordering. Longer term, move to row/WAL-based replication instead of statement-based (which removes non-deterministic function divergence at the root), and add replica divergence detection (checksums).
+2. **O3:** `cobaltdb-migrate` should connect over the protocol, support multi-statement files and take a migration lock.
+3. **O5:** Fix the Prometheus config and documented paths. **O6:** Make unknown backup types an error.
+4. **Documentation:** bring README/FEATURES in line with reality; archive stale reports; update CHANGELOG.
+5. **Release:** `-trimpath`, signing and SBOM; pinned govulncheck/gosec versions; a release workflow.
+6. **Soak and chaos testing:** SIGKILL loops, disk full, fsync failures.
+
+### Acceptance gate (criteria for going to production)
+
+- Every Critical/High finding in this report and in F01–F17 is closed, and each proof program has become a passing regression test.
+- A load test with more than 10 GB of data (larger than RAM) and a SIGKILL crash test pass with zero loss.
+- A 24-hour mixed-workload soak test shows no invariant violations (totals, UNIQUE, FK).
+- The documentation states only verified guarantees.

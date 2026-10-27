@@ -1,0 +1,17 @@
+=== RUN   TestProductionAuditHistoryIsolation
+[2026-10-23T05:50:35.734Z] INFO [engine] Opening in-memory database
+    production_audit_overlay_test.go:14: CONTROL direct restricted table: 403 (expected 403)
+    production_audit_overlay_test.go:16: EXPECTED: secret absent from restricted reader history; ACTUAL: status=200 body=[{"query":"INSERT INTO secret VALUES ('sensitive-api-key-123')","timestamp":"2026-10-23T08:50:35.792181209+03:00","duration":"197 μs","rows":1}]
+    production_audit_overlay_test.go:17: PROBLEM CONFIRMED: restricted reader obtains admin INSERT literal
+--- FAIL: TestProductionAuditHistoryIsolation (0.06s)
+FAIL
+FAIL	github.com/cobaltdb/cobaltdb/webui	0.292s
+=== RUN   TestProductionAuditResetRollsBackTransaction
+[2026-10-23T05:50:35.650Z] INFO [engine] Opening in-memory database
+    production_audit_overlay_test.go:9: EXPECTED: after COM_RESET_CONNECTION count=1; ACTUAL: count=2
+    production_audit_overlay_test.go:10: CONTROL explicit AbortConnTransaction count=1
+    production_audit_overlay_test.go:11: PROBLEM CONFIRMED: reset retains open transaction and uncommitted data
+--- FAIL: TestProductionAuditResetRollsBackTransaction (0.09s)
+FAIL
+FAIL	github.com/cobaltdb/cobaltdb/pkg/protocol	0.232s
+FAIL
