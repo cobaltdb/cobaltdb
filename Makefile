@@ -138,21 +138,23 @@ docker-run:
 
 release:
 	@echo "Building release binaries..."
-	@mkdir -p dist
-	@for goos in linux darwin windows; do \
+	@rm -rf dist && mkdir -p dist
+	@set -e; version=$$(git describe --tags --always); \
+	for goos in linux darwin windows; do \
 		for goarch in amd64 arm64; do \
 			if [ "$$goos" = "windows" ] && [ "$$goarch" = "arm64" ]; then continue; fi; \
 			ext=""; if [ "$$goos" = "windows" ]; then ext=".exe"; fi; \
-			CGO_ENABLED=0 GOOS=$$goos GOARCH=$$goarch go build \
-				-ldflags="-s -w -X main.version=$$(git describe --tags --always)" \
-				-o "dist/$(BINARY_SERVER)-$$goos-$$goarch$$ext" \
-				$(PKG)/cmd/$(BINARY_SERVER); \
-			CGO_ENABLED=0 GOOS=$$goos GOARCH=$$goarch go build \
-				-ldflags="-s -w -X main.version=$$(git describe --tags --always)" \
-				-o "dist/$(BINARY_CLI)-$$goos-$$goarch$$ext" \
-				$(PKG)/cmd/$(BINARY_CLI); \
-		done \
+			for bin in $(BINARY_SERVER) $(BINARY_CLI) cobaltdb-migrate; do \
+				echo "  $$bin $$goos/$$goarch"; \
+				CGO_ENABLED=0 GOOS=$$goos GOARCH=$$goarch go build -trimpath \
+					-ldflags="-s -w -X main.version=$$version" \
+					-o "dist/$$bin-$$goos-$$goarch$$ext" \
+					$(PKG)/cmd/$$bin; \
+			done; \
+		done; \
 	done
+	@# 5 platforms x 3 binaries: fail if any artifact is missing.
+	@test "$$(ls dist | wc -l)" -eq 15 || { echo "release: expected 15 artifacts, found $$(ls dist | wc -l)"; exit 1; }
 	@cd dist && sha256sum * > checksums.txt
 	@echo "Release artifacts built in dist/"
 	@echo "Checksums:"
