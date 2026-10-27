@@ -266,6 +266,11 @@ func main() {
 
 	finalAdminUser := *adminUser
 	finalAdminPass := *adminPass
+	// Users and grants managed over SQL persist next to the data files.
+	var userStorePath string
+	if dbPath != ":memory:" {
+		userStorePath = filepath.Join(filepath.Dir(dbPath), "users.json")
+	}
 
 	// Create wire protocol server
 	srv, err := server.New(prodServer, &server.Config{
@@ -277,6 +282,7 @@ func main() {
 		RequireAuth:        *authEnabled,
 		DefaultAdminUser:   finalAdminUser,
 		DefaultAdminPass:   finalAdminPass,
+		UserStorePath:      userStorePath,
 		TLS:                tlsConfig,
 		AllowCleartextAuth: *allowCleartextAuth,
 		Logger:             serverLogger,

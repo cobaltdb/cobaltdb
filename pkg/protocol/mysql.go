@@ -1042,6 +1042,27 @@ func (c *MySQLClient) authorizeStatement(sql string) error {
 	return nil
 }
 
+// handleUserStatement runs an admin-only user-management statement against
+// the shared authenticator (and its persistent store).
+func (c *MySQLClient) handleUserStatement(sql string) error {
+	authenticator, enabled := c.server.authSnapshot()
+	if !enabled {
+		return c.sendErrorPacket(1227, "user management requires authentication to be enabled")
+	}
+	user, err := authenticator.GetUser(c.username)
+	if err != nil || !user.IsAdmin {
+		return c.sendErrorPacket(1227, fmt.Sprintf("access denied for user '%s' (user management requires an administrator)", c.username))
+	}
+	st, err := auth.ParseUserStatement(sql)
+	if err != nil {
+		return c.sendErrorPacket(1064, err.Error())
+	}
+	if err := authenticator.ExecUserStatement(st); err != nil {
+		return c.sendErrorPacket(1396, err.Error())
+	}
+	return c.sendOKPacket(0, 0)
+}
+
 func actionOrStatement(action string) string {
 	if action == "" {
 		return "required"
@@ -1076,6 +1097,11 @@ func (c *MySQLClient) handleQuery(sql string) error {
 	if hasPrefixIgnoreCase(sql, "SELECT @@") || hasPrefixIgnoreCase(sql, "SELECT @") {
 		// MySQL clients query session variables like @@version_comment, @@max_allowed_packet
 		return c.handleSelectVariable(sql)
+	}
+
+	// CREATE/DROP/ALTER USER, GRANT and REVOKE change accounts, not tables.
+	if auth.IsUserStatement(sql) {
+		return c.handleUserStatement(sql)
 	}
 
 	// Per-statement authorization: without this check any authenticated MySQL

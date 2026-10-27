@@ -462,6 +462,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   all tables, and policy/foreign-table/procedure/trigger/maintenance
   statements are admin-only. Add new statement types there (unknown types
   are admin-only).
+- SQL user management (`pkg/auth/usersql.go`): `CREATE USER … IDENTIFIED BY
+  '…' [ADMIN]`, `DROP USER`, `ALTER USER … IDENTIFIED BY`, `GRANT/REVOKE
+  privs ON table|* TO|FROM user` are intercepted by both protocols before the
+  engine, are admin-only, and persist through `Authenticator.OpenUserStore`
+  (`<data>/users.json`, hashes only). The `-admin-user` account is created
+  only when the store does not already contain it.
 - Server config file (`-config`, `cmd/cobaltdb-server/config.go`) is strict:
   `knownConfigKeys` lists every supported setting; an unknown key, an
   unparsable value or a missing file stops startup. Engine settings from the

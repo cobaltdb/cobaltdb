@@ -93,6 +93,9 @@ type Authenticator struct {
 	failedAttempts        map[string]*loginAttempt
 	failedMu              sync.RWMutex
 	enforcePasswordPolicy bool
+	// storePath, when set, is the file users and grants persist to after
+	// every change (see store.go).
+	storePath string
 }
 
 // NewAuthenticator creates a new authenticator
@@ -332,7 +335,7 @@ func (a *Authenticator) CreateUser(username, password string, isAdmin bool) erro
 		Permissions:     make([]Permission, 0),
 	}
 
-	return nil
+	return a.persistLocked()
 }
 
 // ValidateCredentials checks if the username and password are valid without
@@ -765,7 +768,7 @@ func (a *Authenticator) ChangePassword(username, oldPassword, newPassword string
 		}
 	}
 
-	return nil
+	return a.persistLocked()
 }
 
 // DeleteUser deletes a user
@@ -786,7 +789,7 @@ func (a *Authenticator) DeleteUser(username string) error {
 		}
 	}
 
-	return nil
+	return a.persistLocked()
 }
 
 // GetUser returns a user by username
@@ -907,7 +910,7 @@ func (a *Authenticator) GrantPermission(username, database, table string, action
 			}
 			sort.Strings(merged)
 			user.Permissions[i].Actions = merged
-			return nil
+			return a.persistLocked()
 		}
 	}
 
@@ -921,7 +924,7 @@ func (a *Authenticator) GrantPermission(username, database, table string, action
 		Actions:  cloneStringSlice(actions),
 	})
 
-	return nil
+	return a.persistLocked()
 }
 
 // RevokePermission revokes a permission from a user
@@ -962,11 +965,11 @@ func (a *Authenticator) RevokePermission(username, database, table string, actio
 				sort.Strings(merged)
 				user.Permissions[i].Actions = merged
 			}
-			return nil
+			return a.persistLocked()
 		}
 	}
 
-	return nil
+	return a.persistLocked()
 }
 
 func cloneUser(user *User) *User {

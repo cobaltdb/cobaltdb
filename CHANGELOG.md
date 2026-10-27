@@ -47,6 +47,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `EXCLUDED.col` in ON CONFLICT, NULL ordering in set operations, date
   modifiers and date casts.
 
+### Added
+
+- **SQL user management**: `CREATE USER`, `DROP USER`, `ALTER USER`,
+  `GRANT`, `REVOKE` (admin-only) with users and grants persisted in
+  `<data>/users.json`; per-table authorization on both protocols.
+
 ### Security
 
 - CTE queries honor row-level security; `CREATE FOREIGN TABLE` can no longer

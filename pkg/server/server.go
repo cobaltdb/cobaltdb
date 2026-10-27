@@ -68,11 +68,16 @@ type Server struct {
 
 // Config contains server configuration
 type Config struct {
-	Address            string
-	AuthEnabled        bool
-	RequireAuth        bool
-	DefaultAdminUser   string
-	DefaultAdminPass   string
+	Address          string
+	AuthEnabled      bool
+	RequireAuth      bool
+	DefaultAdminUser string
+	DefaultAdminPass string
+	// UserStorePath, when set, persists users and grants (created over SQL
+	// with CREATE USER / GRANT) to this file. The default admin is created
+	// only if the store does not already hold it, so a password changed with
+	// ALTER USER survives restarts.
+	UserStorePath      string
 	MaxConnections     int        // Maximum concurrent connections (0 = production default)
 	ReadTimeout        int        // Read timeout in seconds (0 = 300s default)
 	WriteTimeout       int        // Write timeout in seconds (0 = 60s default)
@@ -142,8 +147,14 @@ func New(ps *ProductionServer, config *Config) (*Server, error) {
 	if authEnabled {
 		authenticator.Enable()
 
-		// Create default admin user if specified
-		if config.DefaultAdminUser != "" {
+		if config.UserStorePath != "" {
+			if _, err := authenticator.OpenUserStore(config.UserStorePath); err != nil {
+				return nil, fmt.Errorf("failed to open user store: %w", err)
+			}
+		}
+
+		// Create default admin user if specified (and not already stored)
+		if config.DefaultAdminUser != "" && !authenticator.UserExists(config.DefaultAdminUser) {
 			if config.DefaultAdminPass == "" {
 				return nil, fmt.Errorf("default admin password cannot be empty when authentication is enabled")
 			}
@@ -692,6 +703,26 @@ func (c *ClientConn) handleAuth(authMsg *wire.AuthMessage) interface{} {
 	return wire.NewAuthSuccessMessage(token)
 }
 
+// handleUserStatement runs an admin-only user-management statement against
+// the server's authenticator (and its persistent store).
+func (c *ClientConn) handleUserStatement(sql string) interface{} {
+	if !c.Server.auth.IsEnabled() {
+		return wire.NewErrorMessage(8, "user management requires authentication to be enabled")
+	}
+	user, err := c.Server.auth.GetUser(c.username)
+	if !c.authed || err != nil || !user.IsAdmin {
+		return wire.NewErrorMessage(8, "permission denied: user management requires an administrator")
+	}
+	st, err := auth.ParseUserStatement(sql)
+	if err != nil {
+		return wire.NewErrorMessage(10, err.Error())
+	}
+	if err := c.Server.auth.ExecUserStatement(st); err != nil {
+		return wire.NewErrorMessage(4, err.Error())
+	}
+	return wire.NewOKMessage(0, 0)
+}
+
 // checkPermission checks if the authenticated user has permission for the operation
 func (c *ClientConn) checkPermission(sql string) bool {
 	// If auth is disabled, allow all
@@ -784,6 +815,11 @@ func (c *ClientConn) handleQuery(ctx context.Context, query *wire.QueryMessage) 
 	}
 	if errMsg := validateWireParams(query.Params); errMsg != nil {
 		return errMsg
+	}
+
+	// CREATE/DROP/ALTER USER, GRANT and REVOKE change accounts, not tables.
+	if auth.IsUserStatement(query.SQL) {
+		return c.handleUserStatement(query.SQL)
 	}
 
 	// Check permissions
