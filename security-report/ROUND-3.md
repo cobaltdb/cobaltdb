@@ -287,7 +287,7 @@ Method: differential testing against sqlite3 3.46, hand-computed MySQL semantics
 - **What goes wrong:**
   - `encryption_enabled`, `audit_*`, `[replication]`, `rls_enabled`, `sync_mode` and `slow_query_*` are never read.
   - A non-existent `-config` path is silently ignored.
-  - Failed logins are not written to the audit log.
+  - ~~Failed logins are not written to the audit log.~~ **Closed:** every login attempt on both protocols (user, client address, mechanism, outcome) goes to the audit log through `Authenticator.SetAuthEventHook` → `DB.LogAuthEvent` (`TestAuthEventHookReportsEveryLoginAttempt`, `TestLogAuthEventWritesTheAuditLog`, verified end to end with the server binary).
 - **Result:** the standalone server cannot use encryption, auditing, replication or backup, although the README says otherwise.
 
 **S7 — Medium — `BIGINT UNSIGNED` parameters are stored with the wrong sign.**

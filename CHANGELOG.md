@@ -92,6 +92,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Login attempts, including failed ones, are written to the audit log for
+  both the native and the MySQL protocol (user, client address, mechanism
+  and outcome). Previously no login was audited.
+
 - The MySQL protocol listener now supports TLS. With `-tls` it advertises
   `CLIENT_SSL`, upgrades clients that request it and refuses plaintext
   clients unless `-allow-cleartext-auth` is set, so a remote MySQL listener

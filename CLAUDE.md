@@ -531,6 +531,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   file (`sync_mode`, `encryption_key_file`, `rls_enabled`, audit log, slow
   query log) are applied by `applyConfigEngineOptions`. Add a key to both
   `knownConfigKeys` and `config/cobaltdb.conf` when wiring a new setting.
+- Every login attempt on both protocols is reported through
+  `Authenticator.SetAuthEventHook`; cobaltdb-server forwards it to
+  `DB.LogAuthEvent`, which writes it to the audit log when one is configured
+  (`LOGIN <mechanism> [FAILED]`, with the client address).
 - Login brute-force lockout is keyed by (user, client source), so a remote
   client cannot lock other clients out of an account; Argon2id hashing is
   limited to 4 concurrent computations to bound pre-auth memory.

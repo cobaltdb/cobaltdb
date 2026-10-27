@@ -12,6 +12,7 @@ import (
 	"net"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/argon2"
@@ -96,6 +97,34 @@ type Authenticator struct {
 	// storePath, when set, is the file users and grants persist to after
 	// every change (see store.go).
 	storePath string
+	// authHook receives every login attempt (see SetAuthEventHook).
+	authHook atomic.Pointer[func(AuthEvent)]
+}
+
+// AuthEvent describes one login attempt, successful or not.
+type AuthEvent struct {
+	Username string
+	Source   string // client address the attempt came from, if known
+	Method   string // "password" or "mysql_native_password"
+	Success  bool
+	Err      error // why it failed (invalid credentials, lockout, ...)
+}
+
+// SetAuthEventHook registers hook to receive every login attempt made through
+// AuthenticateFrom and VerifyMySQLNativeChallengeFrom, e.g. to write them to
+// the audit log. A nil hook removes it.
+func (a *Authenticator) SetAuthEventHook(hook func(AuthEvent)) {
+	if hook == nil {
+		a.authHook.Store(nil)
+		return
+	}
+	a.authHook.Store(&hook)
+}
+
+func (a *Authenticator) reportAuth(method, username, source string, err error) {
+	if hook := a.authHook.Load(); hook != nil {
+		(*hook)(AuthEvent{Username: username, Source: source, Method: method, Success: err == nil, Err: err})
+	}
 }
 
 // NewAuthenticator creates a new authenticator
@@ -386,6 +415,12 @@ func (a *Authenticator) VerifyMySQLNativeChallenge(username string, scramble, re
 // VerifyMySQLNativeChallengeFrom is VerifyMySQLNativeChallenge with failure
 // accounting keyed by the client source (see failedAttemptKey).
 func (a *Authenticator) VerifyMySQLNativeChallengeFrom(username, source string, scramble, response []byte) error {
+	err := a.verifyMySQLNativeChallengeFrom(username, source, scramble, response)
+	a.reportAuth("mysql_native_password", username, source, err)
+	return err
+}
+
+func (a *Authenticator) verifyMySQLNativeChallengeFrom(username, source string, scramble, response []byte) error {
 	if username == "" || len(username) > maxUsernameBytes {
 		return ErrInvalidCredentials
 	}
@@ -471,6 +506,12 @@ func (a *Authenticator) Authenticate(username, password string) (string, error) 
 // AuthenticateFrom is Authenticate with failure accounting keyed by the client
 // source (see failedAttemptKey).
 func (a *Authenticator) AuthenticateFrom(username, password, source string) (string, error) {
+	token, err := a.authenticateFrom(username, password, source)
+	a.reportAuth("password", username, source, err)
+	return token, err
+}
+
+func (a *Authenticator) authenticateFrom(username, password, source string) (string, error) {
 	if err := validateCredentialInput(username, password); err != nil {
 		return "", err
 	}

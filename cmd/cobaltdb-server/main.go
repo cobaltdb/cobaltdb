@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cobaltdb/cobaltdb/pkg/auth"
 	"github.com/cobaltdb/cobaltdb/pkg/engine"
 	cblogger "github.com/cobaltdb/cobaltdb/pkg/logger"
 	"github.com/cobaltdb/cobaltdb/pkg/protocol"
@@ -290,6 +291,11 @@ func main() {
 	if err != nil {
 		log.Fatalf("Failed to create server: %v", err)
 	}
+	// Every login attempt on either protocol goes to the audit log (when
+	// one is configured); failed ones were not recorded anywhere before.
+	srv.GetAuthenticator().SetAuthEventHook(func(e auth.AuthEvent) {
+		db.LogAuthEvent(e.Username, e.Source, e.Method, e.Success, e.Err)
+	})
 
 	// Register wire server as a lifecycle component
 	wireComponent := &WireServerComponent{

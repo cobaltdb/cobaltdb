@@ -232,6 +232,22 @@ type stmtLRUList struct {
 // Transaction state is goroutine-local, so this must run on the connection's
 // own handler goroutine. Without it, the abandoned transaction kept its locks
 // (blocking the single writer) and pinned MVCC version pruning.
+// LogAuthEvent records a login attempt in the audit log, if one is
+// configured. method names the protocol mechanism (e.g. "password").
+func (db *DB) LogAuthEvent(user, source, method string, success bool, err error) {
+	if db == nil || db.auditLogger == nil {
+		return
+	}
+	action := "LOGIN"
+	if method != "" {
+		action += " " + method
+	}
+	if !success {
+		action += " FAILED"
+	}
+	db.auditLogger.LogAuth(user, action, success, source, err)
+}
+
 // auditUser extracts the username from context for audit logging.
 
 func auditUser(ctx context.Context) string {
