@@ -31,6 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- `REPLACE ... SELECT` and `REPLACE ... RETURNING` inside a transaction were
+  applied to the shared tables immediately, so other sessions saw them
+  before COMMIT. They are now buffered like every other write.
 - The first INSERT into an empty partition after a reopen created the
   partition's tree under the catalog read lock, racing concurrent queries
   (a concurrent map write can crash the process). Partition trees are now

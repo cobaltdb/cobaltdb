@@ -256,10 +256,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   primary key or any UNIQUE constraint followed by a buffered INSERT
   (`pkg/catalog/catalog_replace.go`), so it is invisible until COMMIT; it
   used to mutate the shared B-tree immediately (pinned by
-  `TestReplaceInTransactionIsIsolatedUntilCommit`). **Remaining exception:**
-  `REPLACE ... SELECT` and `REPLACE ... RETURNING` still take the direct
-  path, so a concurrent reader can observe their effect before COMMIT.
-  All other former direct-path classes are fixed: vector-indexed tables, single- AND composite-PK
+  `TestReplaceInTransactionIsIsolatedUntilCommit`). `REPLACE ... SELECT`
+  (the SELECT is evaluated once, up front) and `REPLACE ... RETURNING` (each
+  row's result collected into the statement's capture) take the same
+  buffered path. All former direct-path classes are fixed: vector-indexed tables, single- AND composite-PK
   `SET` changes (the composite extension, 2026-10-08, generalizes the
   Phase-2 deferred rekey to `buildCompositePK` over all PK columns — it
   also fixes an autocommit miskey where a composite-PK change updated the

@@ -1043,8 +1043,26 @@ func (c *Catalog) Insert(ctx context.Context, stmt *query.InsertStmt, args []int
 	// stays invisible until COMMIT (see catalog_replace.go).
 	if table != nil && canBufferReplace(stmt) && c.isBufferedMode() {
 		keySets := c.replaceKeySetsLocked(table)
+		replaceStmt := stmt
+		if stmt.Select != nil {
+			// Evaluate the SELECT once, up front, and replace its rows like a
+			// VALUES list.
+			numCols := len(stmt.Columns)
+			if numCols == 0 {
+				numCols = len(table.Columns)
+			}
+			rows, err := c.convertSelectToValueRows(stmt, numCols, args)
+			if err != nil {
+				c.mu.RUnlock()
+				return 0, 0, err
+			}
+			valuesStmt := *stmt
+			valuesStmt.Select = nil
+			valuesStmt.Values = rows
+			replaceStmt = &valuesStmt
+		}
 		c.mu.RUnlock()
-		return c.insertReplaceBuffered(ctx, stmt, args, table, keySets)
+		return c.insertReplaceBuffered(ctx, replaceStmt, args, table, keySets)
 	}
 
 	// Determine buffered mode.  We can check enableBufferedWrites without the

@@ -76,7 +76,7 @@ Each fix's proof was turned into a regression test. Every test was checked to fa
 | F16 | **Closed** | A read-only transaction refuses every mutating statement when issued | `TestReadOnlyTransactionRefusesMutations` |
 | F17 | **Closed** | A Tx rebinds its catalog state to the calling goroutine on every call | `TestTxUsedFromAnotherGoroutineStaysInTransaction` |
 | F12 | **Closed** | CTE execution runs under the caller's RLS identity (`ExecuteCTEWithContext`) | `TestCTERespectsRowLevelSecurity` |
-| F03 | **Closed** (VALUES form) | REPLACE in a transaction runs as buffered DELETE of conflicting rows + buffered INSERT; `REPLACE ... SELECT` / `RETURNING` keep the direct path | `TestReplaceInTransactionIsIsolatedUntilCommit` |
+| F03 | **Closed** | REPLACE in a transaction runs as buffered DELETE of conflicting rows + buffered INSERT, including `REPLACE ... SELECT` (evaluated up front) and `REPLACE ... RETURNING` | `TestReplaceInTransactionIsIsolatedUntilCommit` |
 | F13 | **Closed** | Pending replication statements are buffered per transaction ID | `TestReplicationPendingStatementsArePerTransaction` |
 | F15 | **Closed** | With a replication master running, commit + log append are one ordered unit (`replOrderMu`) | `TestReplicationLogFollowsCommitOrder` |
 | Q6/Q7 | **Closed** (INTEGER/REAL) | Writes coerce INTEGER/REAL columns like MySQL strict mode: fractions round for INTEGER; non-numeric, NaN/Inf and out-of-int64-range values are errors. DECIMAL is still float64 | `TestNumericColumnTypesAreEnforced` |
@@ -172,7 +172,7 @@ Each fix's proof was turned into a regression test. Every test was checked to fa
 - A failure to persist the salt only logs a warning (`database_lifecycle.go:363,391`); open should fail instead.
 - Page AEAD binds only the file offset, so putting back an older ciphertext of the same page goes undetected (rollback).
 - `SyncOff` (=0) cannot be selected; it silently becomes `SyncNormal`.
-- A REPLACE's uncommitted effect can be made durable by a checkpoint.
+- ~~A REPLACE's uncommitted effect can be made durable by a checkpoint.~~ No longer possible: every REPLACE form is buffered until COMMIT (F03).
 
 ## 2. Transactions and concurrency
 

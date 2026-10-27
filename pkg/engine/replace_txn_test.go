@@ -83,6 +83,54 @@ func TestReplaceInTransactionIsIsolatedUntilCommit(t *testing.T) {
 			assertScalar(t, db, "SELECT COUNT(*) FROM kv", int64(2))
 			assertScalar(t, db, "SELECT COUNT(*) FROM kv WHERE email = 'b@x'", int64(0))
 			assertScalar(t, db, "SELECT v FROM kv WHERE id = 3", int64(50))
+
+			// REPLACE ... SELECT and REPLACE ... RETURNING used to keep the
+			// direct path and were visible before COMMIT.
+			if _, err := db.Exec(ctx, "CREATE TABLE src (id INT PRIMARY KEY, email TEXT, v INT)"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(ctx, "INSERT INTO src VALUES (1, 'a@x', 70), (4, 'd@x', 80)"); err != nil {
+				t.Fatal(err)
+			}
+			tx, err = db.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin: %v", err)
+			}
+			if _, err := tx.Exec(ctx, "REPLACE INTO kv SELECT id, email, v FROM src"); err != nil {
+				t.Fatalf("replace select: %v", err)
+			}
+			rows, err = tx.Query(ctx, "REPLACE INTO kv VALUES (3, 'c@x', 90), (5, 'e@x', 95) RETURNING id, v")
+			if err != nil {
+				t.Fatalf("replace returning: %v", err)
+			}
+			var got [][2]int64
+			for rows.Next() {
+				var id, v int64
+				if err := rows.Scan(&id, &v); err != nil {
+					t.Fatal(err)
+				}
+				got = append(got, [2]int64{id, v})
+			}
+			rows.Close()
+			if len(got) != 2 || got[0] != [2]int64{3, 90} || got[1] != [2]int64{5, 95} {
+				t.Errorf("REPLACE ... RETURNING = %v, want [[3 90] [5 95]]", got)
+			}
+			if v := readOutside("SELECT v FROM kv WHERE id = 1"); v != 10 {
+				t.Errorf("concurrent reader saw uncommitted REPLACE ... SELECT: v = %d, want 10", v)
+			}
+			if n := readOutside("SELECT COUNT(*) FROM kv"); n != 2 {
+				t.Errorf("concurrent reader saw uncommitted REPLACE rows: COUNT = %d, want 2", n)
+			}
+			if v := readOutside("SELECT v FROM kv WHERE id = 3"); v != 50 {
+				t.Errorf("concurrent reader saw uncommitted REPLACE ... RETURNING: v = %d, want 50", v)
+			}
+			if err := tx.Commit(); err != nil {
+				t.Fatalf("commit: %v", err)
+			}
+			assertScalar(t, db, "SELECT v FROM kv WHERE id = 1", int64(70))
+			assertScalar(t, db, "SELECT v FROM kv WHERE id = 4", int64(80))
+			assertScalar(t, db, "SELECT v FROM kv WHERE id = 3", int64(90))
+			assertScalar(t, db, "SELECT COUNT(*) FROM kv", int64(4))
 		})
 	}
 }

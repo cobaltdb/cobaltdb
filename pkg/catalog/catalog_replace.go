@@ -37,11 +37,12 @@ func (c *Catalog) replaceKeySetsLocked(table *TableDef) [][]string {
 	return sets
 }
 
-// canBufferReplace reports whether stmt can run through insertReplaceBuffered.
-// INSERT ... SELECT and RETURNING keep the direct path.
+// canBufferReplace reports whether stmt can run through insertReplaceBuffered:
+// a VALUES or SELECT REPLACE, with or without RETURNING. (The SELECT form
+// and RETURNING used to keep the direct path, visible before COMMIT.)
 func canBufferReplace(stmt *query.InsertStmt) bool {
-	return stmt.ConflictAction == query.ConflictReplace && stmt.Select == nil &&
-		len(stmt.Values) > 0 && len(stmt.Returning) == 0 && stmt.OnConflict == nil
+	return stmt.ConflictAction == query.ConflictReplace && stmt.OnConflict == nil &&
+		(stmt.Select != nil || len(stmt.Values) > 0)
 }
 
 // insertReplaceBuffered runs a VALUES REPLACE row by row as a buffered DELETE
@@ -61,17 +62,23 @@ func (c *Catalog) insertReplaceBuffered(ctx context.Context, stmt *query.InsertS
 		pos[strings.ToLower(name)] = i
 	}
 
+	// Each row's DELETE and INSERT report into a private capture; the
+	// statement's RETURNING result is every inserted row's, stored once.
+	var returningRows [][]interface{}
+	var returningCols []string
 	var lastID, inserted int64
 	for _, row := range stmt.Values {
+		rowCapture := &ReturningCapture{}
+		rowCtx := WithReturningCapture(ctx, rowCapture)
 		if where := replaceConflictPredicate(keySets, pos, row); where != nil {
-			if _, _, err := c.Delete(ctx, &query.DeleteStmt{Table: stmt.Table, Where: where}, args); err != nil {
+			if _, _, err := c.Delete(rowCtx, &query.DeleteStmt{Table: stmt.Table, Where: where}, args); err != nil {
 				return lastID, inserted, err
 			}
 		}
 		single := *stmt
 		single.ConflictAction = query.ConflictAbort
 		single.Values = [][]query.Expression{row}
-		id, n, err := c.Insert(ctx, &single, args)
+		id, n, err := c.Insert(rowCtx, &single, args)
 		if err != nil {
 			return lastID, inserted, err
 		}
@@ -79,6 +86,16 @@ func (c *Catalog) insertReplaceBuffered(ctx context.Context, stmt *query.InsertS
 			lastID = id
 		}
 		inserted += n
+		if len(stmt.Returning) > 0 {
+			rows, cols := rowCapture.Results()
+			returningRows = append(returningRows, rows...)
+			if cols != nil {
+				returningCols = cols
+			}
+		}
+	}
+	if len(stmt.Returning) > 0 {
+		c.storeReturning(ctx, returningRows, returningCols)
 	}
 	return lastID, inserted, nil
 }
