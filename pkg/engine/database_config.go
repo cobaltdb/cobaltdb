@@ -23,6 +23,26 @@ type ConnectionPool struct {
 	MaxConnections    int           // Maximum concurrent connections (0 = unlimited)
 	ConnectionTimeout time.Duration // Timeout for acquiring a connection
 	QueryTimeout      time.Duration // Default query timeout (0 = no timeout)
+	// MaxTransactionWriteBytes bounds the writes one transaction may buffer
+	// before COMMIT (they are held in memory). 0 = default (512 MiB),
+	// negative = unlimited. Exceeding it fails the statement with
+	// catalog.ErrTransactionTooLarge.
+	MaxTransactionWriteBytes int64
+}
+
+// defaultMaxTransactionWriteBytes is the per-transaction buffered-write
+// limit used when ConnectionPool.MaxTransactionWriteBytes is 0.
+const defaultMaxTransactionWriteBytes = 512 << 20
+
+func (o *Options) maxTransactionWriteBytes() int64 {
+	switch n := o.ConnectionPool.MaxTransactionWriteBytes; {
+	case n == 0:
+		return defaultMaxTransactionWriteBytes
+	case n < 0:
+		return 0
+	default:
+		return n
+	}
 }
 
 // Security governs encryption, auditing, and access control settings.

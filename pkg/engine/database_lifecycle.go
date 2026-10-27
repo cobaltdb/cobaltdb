@@ -769,6 +769,7 @@ func (db *DB) createNew() error {
 	// Initialize catalog (shared init happens after this)
 	db.catalog = catalog.New(db.rootTree, db.pool, db.wal)
 	db.catalog.SetParallelOptions(db.options.ParallelQuery.Workers, db.options.ParallelQuery.Threshold)
+	db.catalog.SetMaxTransactionWriteBytes(db.options.maxTransactionWriteBytes())
 
 	// Initialize common subsystems: FDW, RLS, txnMgr, query cache,
 	// optimizer, replication, backup, and slow-query log.
@@ -985,6 +986,7 @@ func (db *DB) loadExisting() error {
 	// Load catalog - schema and data are now stored in the B+Tree pages
 	db.catalog = catalog.New(db.rootTree, db.pool, db.wal)
 	db.catalog.SetParallelOptions(db.options.ParallelQuery.Workers, db.options.ParallelQuery.Threshold)
+	db.catalog.SetMaxTransactionWriteBytes(db.options.maxTransactionWriteBytes())
 
 	// Load catalog metadata from the B+Tree
 	if err := db.catalog.Load(); err != nil {

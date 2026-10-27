@@ -340,6 +340,7 @@ type catalogTxnState struct {
 	rowBuf          [8]interface{}                     // reused per-transaction scratch buffer for INSERT
 	valueDataBuf    []byte                             // reused per-transaction buffer for encoded row values
 	treeCache       map[string]btree.TreeStore         // cached tree references to avoid c.mu in commit
+	pendingBytes    int64                              // approximate size of pendingWrites (see appendPendingWriteTs)
 }
 
 // getPendingWriteMap returns the pending-write map, building it lazily from
@@ -420,6 +421,7 @@ type Catalog struct {
 	stats                map[string]*StatsTableStats           // Table statistics for ANALYZE
 	cteResults           map[string]*cteResultSet              // Shared CTE results; written only under the exclusive lock (ExecuteCTE)
 	localCTE             cteOverlayStore                       // Per-query (per-goroutine) CTE/derived-table result overlay
+	maxPendingWriteBytes int64                                 // per-transaction pending-write limit; <= 0 = unlimited (SetMaxTransactionWriteBytes)
 	queryCtx             queryCtxStore                         // Per-query (per-goroutine) cancellation context; see catalog_query_cancel.go
 	keyCounter           int64                                 // For generating unique keys
 	undoLog              []undoEntry                           // Undo log for transaction rollback (legacy)

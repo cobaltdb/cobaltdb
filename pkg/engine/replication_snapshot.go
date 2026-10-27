@@ -322,6 +322,7 @@ func (db *DB) reloadSnapshotStateLocked() error {
 
 	db.catalog = catalog.New(db.rootTree, db.pool, db.wal)
 	db.catalog.SetParallelOptions(db.options.ParallelQuery.Workers, db.options.ParallelQuery.Threshold)
+	db.catalog.SetMaxTransactionWriteBytes(db.options.maxTransactionWriteBytes())
 
 	fdwRegistry := fdw.NewRegistry()
 	fdwRegistry.Register("csv", func() fdw.ForeignDataWrapper {

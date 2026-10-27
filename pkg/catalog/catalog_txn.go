@@ -371,6 +371,7 @@ func (c *Catalog) putTxnState(ts *catalogTxnState) {
 	ts.managerTxn = nil
 	ts.pendingWrites = ts.pendingWrites[:0]
 	ts.pendingWriteMap = nil
+	ts.pendingBytes = 0
 	for k := range ts.readValues {
 		delete(ts.readValues, k)
 	}
@@ -2254,11 +2255,39 @@ func (c *Catalog) EnableBufferedWrites() {
 	c.enableBufferedWrites = true
 }
 
-// appendPendingWriteTs is the ts-cached variant of appendPendingWrite.
-func (c *Catalog) appendPendingWriteTs(ts *catalogTxnState, pw PendingWrite) {
-	if ts == nil {
-		return
+// ErrTransactionTooLarge is returned when a transaction's buffered writes
+// exceed the configured limit (SetMaxTransactionWriteBytes).
+var ErrTransactionTooLarge = errors.New("transaction too large: buffered writes exceed the configured limit")
+
+// SetMaxTransactionWriteBytes bounds the approximate memory a single
+// transaction may buffer before COMMIT. Writes are held in memory until
+// commit, so an unbounded transaction (a 200k-row UPDATE buffered ~170 MB)
+// could exhaust the process. <= 0 disables the limit.
+func (c *Catalog) SetMaxTransactionWriteBytes(n int64) {
+	atomic.StoreInt64(&c.maxPendingWriteBytes, n)
+}
+
+// pendingWriteSize approximates the memory held by one buffered write.
+func pendingWriteSize(pw PendingWrite) int64 {
+	n := int64(len(pw.TreeName) + len(pw.Key) + len(pw.Value) + 64)
+	for _, u := range pw.IndexUpdates {
+		n += int64(len(u.IndexName) + len(u.Key) + len(u.Value) + 32)
 	}
+	return n
+}
+
+// appendPendingWriteTs is the ts-cached variant of appendPendingWrite. It
+// refuses the write with ErrTransactionTooLarge once the transaction's
+// buffered writes exceed the configured limit.
+func (c *Catalog) appendPendingWriteTs(ts *catalogTxnState, pw PendingWrite) error {
+	if ts == nil {
+		return nil
+	}
+	size := pendingWriteSize(pw)
+	if limit := atomic.LoadInt64(&c.maxPendingWriteBytes); limit > 0 && ts.pendingBytes+size > limit {
+		return fmt.Errorf("%w (%d bytes; limit %d)", ErrTransactionTooLarge, ts.pendingBytes+size, limit)
+	}
+	ts.pendingBytes += size
 	ts.pendingWrites = append(ts.pendingWrites, pw)
 	if len(ts.pendingWrites) > 1 {
 		if ts.pendingWriteMap == nil {
@@ -2280,11 +2309,16 @@ func (c *Catalog) appendPendingWriteTs(ts *catalogTxnState, pw PendingWrite) {
 			ts.treeCache[idx.IndexName] = c.indexTrees[idx.IndexName]
 		}
 	}
+	return nil
 }
 
 // rebuildPendingWriteMap rebuilds the map index from the pendingWrites slice.
 // Call this after rolling back or truncating pending writes.
 func rebuildPendingWriteMap(ts *catalogTxnState) {
+	ts.pendingBytes = 0
+	for _, pw := range ts.pendingWrites {
+		ts.pendingBytes += pendingWriteSize(pw)
+	}
 	if len(ts.pendingWrites) == 0 {
 		ts.pendingWriteMap = nil
 		return

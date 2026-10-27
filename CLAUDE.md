@@ -387,6 +387,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `executeJoinChainForGroupBy`) poll it, and the engine never returns a
   canceled query's partial result as success. Sorting, grouping and window
   evaluation do not poll yet, and there is no per-query memory budget.
+- **Transaction size limit** — a transaction's buffered writes live in memory
+  until COMMIT; `ConnectionPool.MaxTransactionWriteBytes` (default 512 MiB,
+  negative = unlimited) caps them, and a write past the cap fails with
+  `catalog.ErrTransactionTooLarge` (`appendPendingWriteTs`).
 - **Transaction handles and goroutines** — catalog transaction state is keyed
   by goroutine; every `Tx` method rebinds it to the calling goroutine
   (`Catalog.BindTransactionToCurrentGoroutine`), so a `Tx` may be handed

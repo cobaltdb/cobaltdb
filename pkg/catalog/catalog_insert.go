@@ -770,12 +770,15 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 			break
 		}
 
-		c.appendPendingWriteTs(ts, PendingWrite{
+		if bufErr := c.appendPendingWriteTs(ts, PendingWrite{
 			TreeName:     snap.treeName,
 			Key:          key,
 			Value:        valueData,
 			IndexUpdates: idxUpdates,
-		})
+		}); bufErr != nil {
+			insertErr = bufErr
+			break
+		}
 		if mt, ok := ts.managerTxn.(*txn.Transaction); ok && mt != nil {
 			mt.SetWrite(snap.treeName, key, valueData)
 		}
@@ -1860,12 +1863,14 @@ func (c *Catalog) applyInsertRowBuffered(
 	}
 
 	// Buffer the write for commit-time application.
-	c.appendPendingWriteTs(ts, PendingWrite{
+	if err := c.appendPendingWriteTs(ts, PendingWrite{
 		TreeName:     treeName,
 		Key:          key,
 		Value:        valueData,
 		IndexUpdates: idxUpdates,
-	})
+	}); err != nil {
+		return nil, false, err
+	}
 
 	// Also buffer in the Manager transaction's WriteSet for conflict detection.
 	if mt, ok := ts.managerTxn.(*txn.Transaction); ok && mt != nil {

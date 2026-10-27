@@ -983,12 +983,14 @@ func (c *Catalog) applyDeleteEntryBuffered(
 	}
 
 	// Buffer the write for commit-time application.
-	c.appendPendingWriteTs(ts, PendingWrite{
+	if err := c.appendPendingWriteTs(ts, PendingWrite{
 		TreeName:     entry.treeName,
 		Key:          string(key),
 		Value:        deletedValueData,
 		IndexUpdates: idxUpdates,
-	})
+	}); err != nil {
+		return err
+	}
 	// Also buffer in the Manager transaction's WriteSet for conflict detection.
 	if mt, ok := ts.managerTxn.(*txn.Transaction); ok && mt != nil {
 		mt.SetWrite(entry.treeName, string(key), deletedValueData)

@@ -2371,20 +2371,24 @@ func (c *Catalog) bufferUpdateEntry(table *TableDef, stmt *query.UpdateStmt, ent
 			if derr != nil {
 				return nil, nil, fmt.Errorf("failed to encode rekey tombstone: %w", derr)
 			}
-			c.appendPendingWriteTs(ts, PendingWrite{
+			if err := c.appendPendingWriteTs(ts, PendingWrite{
 				TreeName: entry.treeName,
 				Key:      string(entry.key),
 				Value:    deletedValueData,
-			})
+			}); err != nil {
+				return nil, nil, err
+			}
 			if mt, ok := ts.managerTxn.(*txn.Transaction); ok && mt != nil {
 				mt.SetWrite(entry.treeName, string(entry.key), deletedValueData)
 			}
-			c.appendPendingWriteTs(ts, PendingWrite{
+			if err := c.appendPendingWriteTs(ts, PendingWrite{
 				TreeName:     entry.treeName,
 				Key:          newKeyStr,
 				Value:        newValueData,
 				IndexUpdates: idxUpdates,
-			})
+			}); err != nil {
+				return nil, nil, err
+			}
 			if mt, ok := ts.managerTxn.(*txn.Transaction); ok && mt != nil {
 				mt.SetWrite(entry.treeName, newKeyStr, newValueData)
 			}
@@ -2392,12 +2396,14 @@ func (c *Catalog) bufferUpdateEntry(table *TableDef, stmt *query.UpdateStmt, ent
 		}
 	}
 
-	c.appendPendingWriteTs(ts, PendingWrite{
+	if err := c.appendPendingWriteTs(ts, PendingWrite{
 		TreeName:     entry.treeName,
 		Key:          string(entry.key),
 		Value:        newValueData,
 		IndexUpdates: idxUpdates,
-	})
+	}); err != nil {
+		return nil, nil, err
+	}
 	if ts != nil {
 		if mt, ok := ts.managerTxn.(*txn.Transaction); ok && mt != nil {
 			mt.SetWrite(entry.treeName, string(entry.key), newValueData)

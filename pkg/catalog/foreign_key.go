@@ -694,8 +694,7 @@ func (fke *ForeignKeyEnforcer) pendingDeleteRow(ctx context.Context, tableName s
 		})
 	}
 	idxUpdates := fke.pendingIndexDeletesForRow(table, tableName, match.key, match.row)
-	fke.appendPendingActionWrite(ts, tableName, match.key, valueData, idxUpdates)
-	return nil
+	return fke.appendPendingActionWrite(ts, tableName, match.key, valueData, idxUpdates)
 }
 
 func (fke *ForeignKeyEnforcer) pendingUpdateForeignKey(ctx context.Context, tableName string, match referencingRowMatch, columns []string, newValues []interface{}, validateLocalFK ...bool) error {
@@ -742,8 +741,7 @@ func (fke *ForeignKeyEnforcer) pendingUpdateForeignKey(ctx context.Context, tabl
 		return err
 	}
 	idxUpdates := fke.pendingIndexUpdatesForRowChange(table, tableName, match.key, match.row, newRow)
-	fke.appendPendingActionWrite(ts, tableName, match.key, valueData, idxUpdates)
-	return nil
+	return fke.appendPendingActionWrite(ts, tableName, match.key, valueData, idxUpdates)
 }
 
 func (fke *ForeignKeyEnforcer) pendingIndexDeletesForRow(table *TableDef, tableName, key string, oldRow []interface{}) []PendingIndexUpdate {
@@ -784,16 +782,19 @@ func (fke *ForeignKeyEnforcer) pendingIndexUpdatesForRowChange(table *TableDef, 
 	return updates
 }
 
-func (fke *ForeignKeyEnforcer) appendPendingActionWrite(ts *catalogTxnState, tableName, key string, value []byte, idxUpdates []PendingIndexUpdate) {
-	fke.catalog.appendPendingWriteTs(ts, PendingWrite{
+func (fke *ForeignKeyEnforcer) appendPendingActionWrite(ts *catalogTxnState, tableName, key string, value []byte, idxUpdates []PendingIndexUpdate) error {
+	if err := fke.catalog.appendPendingWriteTs(ts, PendingWrite{
 		TreeName:     tableName,
 		Key:          key,
 		Value:        value,
 		IndexUpdates: idxUpdates,
-	})
+	}); err != nil {
+		return err
+	}
 	if mt, ok := ts.managerTxn.(*txn.Transaction); ok && mt != nil {
 		mt.SetWrite(tableName, key, value)
 	}
+	return nil
 }
 
 // referencedRowExists checks if a row exists in the referenced table

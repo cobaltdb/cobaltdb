@@ -1223,8 +1223,7 @@ func normalizeRowKey(row []interface{}) string {
 	return sb.String()
 }
 
-// applyUnionOrderBy sorts union result rows
-
+// applyUnionOrderBy sorts union result rows.
 //
 // NULL placement follows the plain SELECT rule (last for ASC, first for DESC,
 // or NULLS FIRST/LAST when given); it used to treat NULL as the smallest
