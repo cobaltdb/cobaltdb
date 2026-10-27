@@ -2581,41 +2581,13 @@ func (c *Catalog) getInsertTargetTree(table *TableDef, stmt *query.InsertStmt, a
 		return nil, "", fmt.Errorf("no matching partition found for value %v", partitionVal)
 	}
 
-	// Get or create the partition tree
+	// CreateTable and Load create every partition tree and record its root,
+	// so the tree exists here. It must not be created on this path: the
+	// caller holds only the read lock, and adding it wrote the shared tree map
+	// and table definition while concurrent queries read them.
 	tree, exists := c.tableTrees[partitionTreeName]
-	if !exists {
-		c.partitionTreeMu.Lock()
-		// Double-check after acquiring lock
-		tree, exists = c.tableTrees[partitionTreeName]
-		if !exists {
-			// Partition tree doesn't exist yet - create it using the same method as CreateTable
-			newTree, err := btree.NewBTree(c.pool)
-			if err != nil {
-				c.partitionTreeMu.Unlock()
-				return nil, "", fmt.Errorf("failed to create partition tree: %w", err)
-			}
-			tree = newTree
-			c.tableTrees[partitionTreeName] = tree
-		}
-		c.partitionTreeMu.Unlock()
+	if !exists || tree == nil {
+		return nil, "", fmt.Errorf("partition tree %s not found", partitionTreeName)
 	}
-
-	// Persist the partition tree root: PartitionDef is the only persisted home
-	// for partition roots. CreateTable pre-creates partition trees without a
-	// persisted root and lazy creation assigns a fresh one — either way the
-	// PartitionDef must carry the root before rows are written, or a reopen
-	// loses every row routed to this partition.
-	for i := range table.Partition.Partitions {
-		if table.Name+":"+table.Partition.Partitions[i].Name == partitionTreeName {
-			if table.Partition.Partitions[i].RootPageID != tree.RootPageID() {
-				table.Partition.Partitions[i].RootPageID = tree.RootPageID()
-				if err := c.storeTableDef(table); err != nil {
-					return nil, "", fmt.Errorf("failed to persist partition tree root: %w", err)
-				}
-			}
-			break
-		}
-	}
-
 	return tree, partitionTreeName, nil
 }

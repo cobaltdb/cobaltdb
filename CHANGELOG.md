@@ -31,6 +31,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- The first INSERT into an empty partition after a reopen created the
+  partition's tree under the catalog read lock, racing concurrent queries
+  (a concurrent map write can crash the process). Partition trees are now
+  created with the table and on load.
 - VACUUM, which AutoVacuum runs in the background by default, rebuilt each
   table and index into a new tree. A transaction that had written before
   the rebuild committed into the old tree, so its rows and index entries

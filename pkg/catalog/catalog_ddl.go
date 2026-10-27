@@ -188,13 +188,17 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 
 		tableDef.Partition = partitionInfo
 
-		// Create partition trees immediately
-		for _, pd := range partitionInfo.Partitions {
+		// Create partition trees immediately, with their roots recorded in
+		// the table definition, so an INSERT never has to create one (it holds
+		// only the read lock; see getInsertTargetTree).
+		for i := range partitionInfo.Partitions {
+			pd := &partitionInfo.Partitions[i]
 			partTreeName := stmt.Table + ":" + pd.Name
 			partTree, err := btree.NewBTree(c.pool)
 			if err != nil {
 				return fmt.Errorf("failed to create partition tree for %s: %w", partTreeName, err)
 			}
+			pd.RootPageID = partTree.RootPageID()
 			c.tableTrees[partTreeName] = partTree
 		}
 	}

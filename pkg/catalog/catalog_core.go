@@ -403,7 +403,6 @@ type Catalog struct {
 	pool                 *storage.BufferPool
 	wal                  *storage.WAL
 	tableTrees           map[string]btree.TreeStore            // Each table has its own B+Tree
-	partitionTreeMu      sync.Mutex                            // protects lazy partition tree creation
 	fdwRegistry          *fdw.Registry                         // FDW registry for foreign data wrappers
 	views                map[string]*query.SelectStmt          // Views store their SELECT query
 	viewSQL              map[string]string                     // Original CREATE VIEW SQL for persistence

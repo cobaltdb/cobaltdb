@@ -413,15 +413,25 @@ func (c *Catalog) Load() error {
 
 	// Restore partition trees: their roots live in each table's Partition
 	// metadata (PartitionDef.RootPageID) — there is no per-partition TableDef,
-	// so the main-table load above cannot see them. Roots of 0 mean the
-	// partition tree was never created; it is lazily created on first insert.
+	// so the main-table load above cannot see them. A root of 0 (a partition
+	// that never held a row, written by an older version) gets its tree here,
+	// under exclusive access: creating it on first INSERT wrote the shared
+	// tree map and table definition under only the read lock.
 	for _, tableDef := range c.tables {
 		if tableDef.Partition == nil {
 			continue
 		}
+		created := false
 		for i := range tableDef.Partition.Partitions {
 			pd := &tableDef.Partition.Partitions[i]
 			if pd.RootPageID == 0 {
+				partTree, err := btree.NewBTree(c.pool)
+				if err != nil {
+					return fmt.Errorf("load catalog: failed to create partition %s:%s: %w", tableDef.Name, pd.Name, err)
+				}
+				pd.RootPageID = partTree.RootPageID()
+				c.tableTrees[tableDef.Name+":"+pd.Name] = partTree
+				created = true
 				continue
 			}
 			partTree, err := btree.OpenBTreeStrict(c.pool, pd.RootPageID)
@@ -429,6 +439,11 @@ func (c *Catalog) Load() error {
 				return fmt.Errorf("load catalog: failed to open partition %s:%s: %w", tableDef.Name, pd.Name, err)
 			}
 			c.tableTrees[tableDef.Name+":"+pd.Name] = partTree
+		}
+		if created {
+			if err := c.storeTableDef(tableDef); err != nil {
+				return fmt.Errorf("load catalog: failed to persist partition roots of %s: %w", tableDef.Name, err)
+			}
 		}
 	}
 
