@@ -1,0 +1,84 @@
+package query
+
+// TableAccess is one (table, permission action) pair a statement needs.
+type TableAccess struct {
+	Table, Action string
+}
+
+// RequiredTableAccess lists the per-table permissions a statement needs.
+// Protocol authorization used to look only at the first keyword and check a
+// global grant, so a table-scoped grant never worked and a global grant
+// reached every table (S5). Statements that change security or server state — RLS
+// policies, foreign tables (they read server files), procedures, triggers,
+// materialized views, maintenance — are admin-only. tableless reports a read
+// that touches no table; no checks with neither flag means "fall back to
+// the global check" (SHOW TABLES and other metadata statements).
+func RequiredTableAccess(stmt Statement) (checks []TableAccess, adminOnly, tableless bool) {
+	add := func(table, action string) {
+		if table != "" {
+			checks = append(checks, TableAccess{Table: table, Action: action})
+		}
+	}
+	reads := func(s Statement) {
+		for _, t := range TablesReadBy(s) {
+			add(t, "SELECT")
+		}
+	}
+	switch s := stmt.(type) {
+	case *SelectStmt, *UnionStmt, *SelectStmtWithCTE:
+		reads(s)
+		return checks, false, len(checks) == 0
+	case *ExplainStmt:
+		// EXPLAIN reads the plan of its statement: require read access to
+		// every table that statement touches, whatever its kind.
+		inner, innerAdmin, innerTableless := RequiredTableAccess(s.Statement)
+		for _, chk := range inner {
+			add(chk.Table, "SELECT")
+		}
+		return checks, innerAdmin, innerTableless
+	case *InsertStmt:
+		add(s.Table, "INSERT")
+		if s.ConflictAction == ConflictReplace || (s.OnConflict != nil && s.OnConflict.DoUpdate != nil) {
+			// REPLACE deletes conflicting rows; ON CONFLICT DO UPDATE rewrites them.
+			if s.ConflictAction == ConflictReplace {
+				add(s.Table, "DELETE")
+			} else {
+				add(s.Table, "UPDATE")
+			}
+		}
+		reads(s)
+	case *UpdateStmt:
+		add(s.Table, "UPDATE")
+		reads(s)
+	case *DeleteStmt:
+		add(s.Table, "DELETE")
+		reads(s)
+	case *CreateTableStmt:
+		add(s.Table, "CREATE")
+		reads(s)
+	case *CreateIndexStmt:
+		add(s.Table, "CREATE")
+	case *CreateViewStmt:
+		add(s.Name, "CREATE")
+		reads(s)
+	case *DropTableStmt:
+		add(s.Table, "DROP")
+	case *DropViewStmt:
+		add(s.Name, "DROP")
+	case *AlterTableStmt:
+		add(s.Table, "ALTER")
+	case *DescribeStmt:
+		add(s.Table, "SELECT")
+	case *ShowColumnsStmt:
+		add(s.Table, "SELECT")
+	case *ShowCreateTableStmt:
+		add(s.Table, "SELECT")
+	case *ShowIndexStmt:
+		add(s.Table, "SELECT")
+	case *DropIndexStmt, *ShowTablesStmt, *ShowDatabasesStmt:
+		// No single table to scope to: global grant (fallback).
+	default:
+		return nil, true, false
+	}
+	return checks, false, false
+}

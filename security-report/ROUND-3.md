@@ -103,6 +103,7 @@ Each fix's proof was turned into a regression test. Every test was checked to fa
 | Suspected (SyncOff) | **Closed** | `SyncNormal` is now the zero value, so an explicitly selected `SyncOff` is no longer replaced by the default | `TestSyncModeSelectionIsPreserved` |
 | Suspected (MySQL limit) | **Closed** | `-max-connections` now also bounds the MySQL listener (`SetMaxConnections`) | `TestSetMaxConnections` |
 | Suspected (pre-auth slots) | **Closed** | The native protocol drops an unauthenticated connection after 10s idle (was the 300s idle timeout) | `TestUnauthenticatedIdleConnectionIsDropped` |
+| S5 | **Closed** | MySQL and native-protocol authorization is per table (`query.RequiredTableAccess`): table-scoped grants work, a global grant still covers every table, RLS policy/foreign-table/procedure/trigger/maintenance statements are admin-only, REPLACE also needs DELETE, EXPLAIN needs SELECT on every table of its statement, and table-less reads need a SELECT grant on some table | `TestTableScopedMySQLAuthorization`, `TestNativeTableScopedAuthorization` |
 | Q8 | **Closed** | Out-of-range ORDER BY/GROUP BY positions, unknown ORDER BY columns and extra aggregate arguments are errors (single-table queries) | `TestInvalidSelectReferencesAreRejected` |
 
 **Remaining for T3:** there is still no per-query memory budget, and sorting, grouping and window evaluation do not poll the context.

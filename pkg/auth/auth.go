@@ -843,6 +843,33 @@ func (a *Authenticator) HasPermission(username, database, table, action string) 
 	return false
 }
 
+// HasActionOnAnyTable reports whether the user may perform action on at
+// least one table (a global grant or a table-scoped one). Protocol
+// authorization uses it for statements that read no table (SELECT 1): a
+// reader limited to one table may run them, a user with no grants may not.
+func (a *Authenticator) HasActionOnAnyTable(username, action string) bool {
+	if validateUsername(username) != nil || action == "" {
+		return false
+	}
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	user, exists := a.users[username]
+	if !exists {
+		return false
+	}
+	if user.IsAdmin {
+		return true
+	}
+	for _, perm := range user.Permissions {
+		for _, permAction := range perm.Actions {
+			if permAction == "*" || permAction == action {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // GrantPermission grants a permission to a user
 func (a *Authenticator) GrantPermission(username, database, table string, actions []string) error {
 	if err := validateUsername(username); err != nil {

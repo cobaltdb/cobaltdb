@@ -295,6 +295,66 @@ func ExtractTablesFromQuery(stmt *SelectStmt) []string {
 	return result
 }
 
+// TablesReadBy returns the tables a statement reads: FROM/JOIN sources,
+// subqueries in any clause, INSERT ... SELECT sources, UPDATE/DELETE FROM and
+// USING sources and the queries of CTAS and CREATE VIEW. The statement's own
+// write target is not included unless it is also read through a subquery, and
+// the names of its own CTEs are excluded (they are not tables).
+func TablesReadBy(stmt Statement) []string {
+	tables := make(map[string]bool)
+	cteNames := make(map[string]bool)
+	switch s := stmt.(type) {
+	case *InsertStmt:
+		collectTablesFromSelect(s.Select, tables)
+		for _, row := range s.Values {
+			for _, v := range row {
+				collectTablesFromExpr(v, tables)
+			}
+		}
+	case *UpdateStmt:
+		collectTablesFromTableRef(s.From, tables)
+		for _, j := range s.Joins {
+			if j != nil {
+				collectTablesFromTableRef(j.Table, tables)
+				collectTablesFromExpr(j.Condition, tables)
+			}
+		}
+		for _, set := range s.Set {
+			if set != nil {
+				collectTablesFromExpr(set.Value, tables)
+			}
+		}
+		collectTablesFromExpr(s.Where, tables)
+	case *DeleteStmt:
+		for _, ref := range s.Using {
+			collectTablesFromTableRef(ref, tables)
+		}
+		collectTablesFromExpr(s.Where, tables)
+	case *CreateTableStmt:
+		if s.AsSelect != nil {
+			collectTablesFromStatement(s.AsSelect, tables)
+		}
+	case *CreateViewStmt:
+		collectTablesFromSelect(s.Query, tables)
+	case *SelectStmtWithCTE:
+		for _, cte := range s.CTEs {
+			if cte != nil {
+				cteNames[strings.ToLower(cte.Name)] = true
+			}
+		}
+		collectTablesFromStatement(s, tables)
+	default:
+		collectTablesFromStatement(stmt, tables)
+	}
+	result := make([]string, 0, len(tables))
+	for tbl := range tables {
+		if !cteNames[strings.ToLower(tbl)] {
+			result = append(result, tbl)
+		}
+	}
+	return result
+}
+
 func collectTablesFromSelect(stmt *SelectStmt, tables map[string]bool) {
 	if stmt == nil {
 		return

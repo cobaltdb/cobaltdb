@@ -456,6 +456,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   disabled, like MySQL's `secure_file_priv`. `fdw.CSVWrapper{}` itself stays
   unrestricted for direct library use — register `fdw.NewRestrictedCSVWrapper`
   anywhere SQL can reach it.
+- Protocol authorization (MySQL `authorizeStatement`, native `checkPermission`)
+  parses each statement and checks every table it touches via
+  `query.RequiredTableAccess`: table-scoped grants work, global grants cover
+  all tables, and policy/foreign-table/procedure/trigger/maintenance
+  statements are admin-only. Add new statement types there (unknown types
+  are admin-only).
 - Server config file (`-config`, `cmd/cobaltdb-server/config.go`) is strict:
   `knownConfigKeys` lists every supported setting; an unknown key, an
   unparsable value or a missing file stops startup. Engine settings from the

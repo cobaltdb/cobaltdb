@@ -49,13 +49,22 @@ func TestCheckPermissionNormalizesStatementFamilies(t *testing.T) {
 
 	// Write aliases normalized to the INSERT permission class.
 	for _, sql := range []string{
-		"REPLACE INTO t VALUES (1)",
 		"UPSERT INTO t VALUES (1)",
 		"INSERT INTO t VALUES (1)",
 	} {
 		if !alice.checkPermission(sql) {
 			t.Errorf("checkPermission(%q) = false, want true (write alias)", sql)
 		}
+	}
+	// REPLACE deletes conflicting rows, so (as in MySQL) it also needs DELETE.
+	if alice.checkPermission("REPLACE INTO t VALUES (1)") {
+		t.Error("REPLACE allowed with INSERT only; it also requires DELETE")
+	}
+	if err := authn.GrantPermission("alice", "", "", []string{"DELETE"}); err != nil {
+		t.Fatalf("grant alice DELETE: %v", err)
+	}
+	if !alice.checkPermission("REPLACE INTO t VALUES (1)") {
+		t.Error("REPLACE denied with INSERT and DELETE")
 	}
 
 	// Deny-by-default preserved for keywords with no unambiguous action.

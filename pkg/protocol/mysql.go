@@ -1008,8 +1008,36 @@ func (c *MySQLClient) authorizeStatement(sql string) error {
 	if !needsCheck {
 		return nil
 	}
-	if action == "" || !authenticator.HasPermission(c.username, "", "", action) {
-		return fmt.Errorf("access denied for user '%s' (missing %s permission)", c.username, actionOrStatement(action))
+	globalCheck := func() error {
+		if action == "" || !authenticator.HasPermission(c.username, "", "", action) {
+			return fmt.Errorf("access denied for user '%s' (missing %s permission)", c.username, actionOrStatement(action))
+		}
+		return nil
+	}
+	stmt, err := query.Parse(sql)
+	if err != nil {
+		// Unparsable text fails at execution anyway; keep the global check.
+		return globalCheck()
+	}
+	checks, adminOnly, tableless := query.RequiredTableAccess(stmt)
+	if adminOnly {
+		return fmt.Errorf("access denied for user '%s' (statement requires an administrator)", c.username)
+	}
+	if tableless {
+		// Reads no table (SELECT 1, SELECT NOW()): drivers issue these while
+		// connecting, so any user who may read some table may run them.
+		if !authenticator.HasActionOnAnyTable(c.username, "SELECT") {
+			return fmt.Errorf("access denied for user '%s' (missing SELECT permission)", c.username)
+		}
+		return nil
+	}
+	if len(checks) == 0 {
+		return globalCheck()
+	}
+	for _, chk := range checks {
+		if !authenticator.HasPermission(c.username, "", chk.Table, chk.Action) {
+			return fmt.Errorf("access denied for user '%s' (missing %s permission on table '%s')", c.username, chk.Action, chk.Table)
+		}
 	}
 	return nil
 }

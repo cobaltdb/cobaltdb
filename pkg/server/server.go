@@ -749,8 +749,28 @@ func (c *ClientConn) checkPermission(sql string) bool {
 		return false // Unknown operations denied by default for safety
 	}
 
-	// Check permission (using empty database/table for now - would need proper parsing)
-	return c.Server.auth.HasPermission(c.username, "", "", action)
+	// Check per-table permissions; see query.RequiredTableAccess. A global
+	// check alone made table-scoped grants useless and let a user with
+	// CREATE/DROP rewrite RLS policies.
+	stmt, err := query.Parse(sql)
+	if err != nil {
+		return c.Server.auth.HasPermission(c.username, "", "", action)
+	}
+	checks, adminOnly, tableless := query.RequiredTableAccess(stmt)
+	switch {
+	case adminOnly:
+		return false
+	case tableless:
+		return c.Server.auth.HasActionOnAnyTable(c.username, "SELECT")
+	case len(checks) == 0:
+		return c.Server.auth.HasPermission(c.username, "", "", action)
+	}
+	for _, chk := range checks {
+		if !c.Server.auth.HasPermission(c.username, "", chk.Table, chk.Action) {
+			return false
+		}
+	}
+	return true
 }
 
 // handleQuery handles a query message
