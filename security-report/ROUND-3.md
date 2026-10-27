@@ -89,6 +89,7 @@ Each fix's proof was turned into a regression test. Every test was checked to fa
 | Q10 | **Closed** | DATE/DATETIME/TIME apply SQLite modifiers (unknown ones error); CAST AS DATE/TIMESTAMP normalizes, invalid input is NULL | `TestDateModifiersAndCasts` |
 | Q11 | **Closed** | UNION/INTERSECT/EXCEPT ORDER BY places NULLs like a plain ORDER BY (last ASC, first DESC, NULLS FIRST/LAST honored) and rejects unknown columns/positions | `TestSetOperationNullOrdering` |
 | T5 | **Closed** | Buffered writes per transaction are capped by `ConnectionPool.MaxTransactionWriteBytes` (default 512 MiB, negative = unlimited); exceeding it fails the statement with `ErrTransactionTooLarge` | `TestTransactionWriteLimit` |
+| F06 | **Closed** | `COM_RESET_CONNECTION` rolls back the connection's open transaction | `TestResetConnectionRollsBackOpenTransaction` |
 | Q8 | **Closed** | Out-of-range ORDER BY/GROUP BY positions, unknown ORDER BY columns and extra aggregate arguments are errors (single-table queries) | `TestInvalidSelectReferencesAreRejected` |
 
 **Remaining for T3:** there is still no per-query memory budget, and sorting, grouping and window evaluation do not poll the context.

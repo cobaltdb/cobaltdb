@@ -2630,7 +2630,14 @@ func (c *MySQLClient) handleProcessInfo() error {
 }
 
 // handleResetConnection handles COM_RESET_CONNECTION by clearing session state.
+// That includes rolling back an open transaction: connection pools reset a
+// connection before handing it to the next user, who otherwise inherited the
+// previous user's uncommitted transaction and could commit its writes.
+// Transaction state lives on the connection's goroutine, where this runs.
 func (c *MySQLClient) handleResetConnection() error {
+	if c.server != nil && c.server.db != nil {
+		c.server.db.AbortConnTransaction()
+	}
 	for _, stmt := range c.stmts {
 		stmt.closeCursor()
 		stmt.clearLongData()
