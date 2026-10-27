@@ -15,6 +15,8 @@ type DiskBackend struct {
 	filePath string
 	fileSize int64
 	mu       sync.RWMutex
+	// journal keeps the rollback journal (see journal.go); nil for test fakes.
+	journal *rollbackJournal
 }
 
 type diskFile interface {
@@ -97,17 +99,35 @@ func OpenDisk(path string) (*DiskBackend, error) {
 		_ = file.Close()
 		return nil, fmt.Errorf("failed to set database file permissions: %w", err)
 	}
+	journalPath := JournalPath(cleanPath)
 	if !preexisting {
+		// A journal left by a deleted database must not be applied to this one.
+		if err := os.Remove(journalPath); err != nil && !os.IsNotExist(err) {
+			_ = file.Close()
+			return nil, fmt.Errorf("failed to remove stale journal: %w", err)
+		}
 		if err := syncDiskParentDir(cleanPath); err != nil {
 			_ = file.Close()
 			return nil, fmt.Errorf("failed to sync database directory: %w", err)
 		}
+	} else if err := recoverJournal(file, journalPath); err != nil {
+		_ = file.Close()
+		return nil, fmt.Errorf("failed to roll back interrupted writes: %w", err)
+	}
+	if stat, err = file.Stat(); err != nil {
+		_ = file.Close()
+		return nil, fmt.Errorf("failed to stat file: %w", err)
 	}
 
 	return &DiskBackend{
 		file:     file,
 		filePath: cleanPath,
 		fileSize: stat.Size(),
+		journal: &rollbackJournal{
+			path:      journalPath,
+			epochSize: stat.Size(),
+			covered:   make(map[int64]int),
+		},
 	}, nil
 }
 
@@ -142,6 +162,20 @@ func (d *DiskBackend) ReadAt(buf []byte, offset int64) (int, error) {
 	}
 
 	d.mu.RLock()
+	if d.journal != nil && d.journal.overlapsPending(offset, len(buf)) {
+		// A held-back write covers this range: write it out first.
+		d.mu.RUnlock()
+		d.mu.Lock()
+		err := ErrBackendClosed
+		if d.file != nil {
+			err = d.flushPendingLocked()
+		}
+		d.mu.Unlock()
+		if err != nil {
+			return 0, err
+		}
+		d.mu.RLock()
+	}
 	defer d.mu.RUnlock()
 
 	if d.file == nil {
@@ -164,7 +198,31 @@ func (d *DiskBackend) WriteAt(buf []byte, offset int64) (int, error) {
 		return 0, ErrBackendClosed
 	}
 
+	if j := d.journal; j != nil {
+		if err := d.journalRange(offset, len(buf)); err != nil {
+			return 0, err
+		}
+		if j.unsynced || len(j.pending) > 0 {
+			// The original bytes are not durable in the journal yet, or an
+			// earlier write is held back: hold this one back too, in order.
+			j.pending = append(j.pending, pendingWrite{offset: offset, data: append([]byte(nil), buf...)})
+			j.pendBytes += len(buf)
+			if end := offset + int64(len(buf)); end > d.fileSize {
+				d.fileSize = end
+			}
+			if j.pendBytes >= pendingFlushBytes {
+				if err := d.flushPendingLocked(); err != nil {
+					return 0, err
+				}
+			}
+			return len(buf), nil
+		}
+	}
+
 	n, err := writeDiskFullAt(d.file, buf, offset)
+	if err == nil && DataWriteTestHook != nil {
+		DataWriteTestHook(d.filePath)
+	}
 
 	// Update file size if we wrote past the end
 	endOffset := offset + int64(n)
@@ -192,11 +250,14 @@ func writeDiskFullAt(writer diskAtWriter, buf []byte, offset int64) (int, error)
 
 // Sync ensures all data is written to disk
 func (d *DiskBackend) Sync() error {
-	d.mu.RLock()
-	defer d.mu.RUnlock()
+	d.mu.Lock()
+	defer d.mu.Unlock()
 
 	if d.file == nil {
 		return ErrBackendClosed
+	}
+	if err := d.flushPendingLocked(); err != nil {
+		return err
 	}
 
 	return d.file.Sync()
@@ -221,6 +282,14 @@ func (d *DiskBackend) Truncate(size int64) error {
 	if d.file == nil {
 		return ErrBackendClosed
 	}
+	if j := d.journal; j != nil && size < j.epochSize {
+		if err := d.journalRange(size, int(j.epochSize-size)); err != nil {
+			return err
+		}
+	}
+	if err := d.flushPendingLocked(); err != nil {
+		return err
+	}
 
 	if err := d.file.Truncate(size); err != nil {
 		return err
@@ -239,8 +308,13 @@ func (d *DiskBackend) Close() error {
 		return nil
 	}
 
+	pendErr := d.flushPendingLocked()
 	syncErr := d.file.Sync()
 	closeErr := d.file.Close()
 	d.file = nil
-	return errors.Join(syncErr, closeErr)
+	var journalErr error
+	if d.journal != nil {
+		journalErr = d.journal.close()
+	}
+	return errors.Join(pendErr, syncErr, closeErr, journalErr)
 }

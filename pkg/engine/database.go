@@ -265,15 +265,32 @@ func isSchemaDDL(stmt query.Statement) bool {
 // the background flusher) is lost on an unclean shutdown, leaving the database
 // unopenable and its WAL data un-replayable. It is best-effort: a flush error is
 // returned to the caller but does not roll back the already-committed DDL.
+//
+// DDL is not logged in the WAL, so the schema must also survive a rollback of
+// the storage journal: every tree is flushed under flushMu (no commit window
+// can be mid-flush) and the journal epoch ends on that consistent image.
 func (db *DB) persistSchema() error {
 	if db.path == ":memory:" || db.catalog == nil || db.pool == nil {
 		return nil
 	}
+	db.flushMu.Lock()
+	defer db.flushMu.Unlock()
 	if err := db.catalog.Save(); err != nil {
 		return err
 	}
-	return db.pool.FlushDirty()
+	if err := db.catalog.FlushTableAndIndexTrees(); err != nil {
+		return err
+	}
+	if err := db.pool.FlushDirty(); err != nil {
+		return err
+	}
+	return storage.CommitJournal(db.backend)
 }
+
+// schemaChangeKey marks a context whose statement runs nested inside another
+// (a procedure body). The outer statement may hold flushMu.RLock, so nested
+// DDL records the change here and the outermost execute persists it.
+type schemaChangeKey struct{}
 
 func (db *DB) dispatchDDL(ctx context.Context, action, table string, handler func() (Result, error), opts ...audit.LogOption) (Result, error) {
 	_ = table // retained for call-site clarity; replication now ships SQL text via execute()
@@ -309,12 +326,25 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 	// Flush the catalog schema to disk after a successful DDL so it survives an
 	// unclean shutdown before the first checkpoint. Registered before the
 	// autocommit defer below so it runs *after* the commit (defers are LIFO).
-	if isSchemaDDL(stmt) {
-		if db.hotBackupActive.Load() {
-			return Result{}, ErrHotBackupInProgress
+	if isSchemaDDL(stmt) && db.hotBackupActive.Load() {
+		return Result{}, ErrHotBackupInProgress
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if changed, nested := ctx.Value(schemaChangeKey{}).(*bool); nested {
+		if isSchemaDDL(stmt) {
+			defer func() {
+				if err == nil {
+					*changed = true
+				}
+			}()
 		}
+	} else {
+		changed := new(bool)
+		ctx = context.WithValue(ctx, schemaChangeKey{}, changed)
 		defer func() {
-			if err == nil {
+			if err == nil && (*changed || isSchemaDDL(stmt)) {
 				if ferr := db.persistSchema(); ferr != nil {
 					err = fmt.Errorf("persist schema: %w", ferr)
 				}

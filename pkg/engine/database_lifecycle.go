@@ -797,7 +797,11 @@ func (db *DB) createNew() error {
 		}
 	}
 
-	return db.backend.Sync()
+	if err := db.backend.Sync(); err != nil {
+		return err
+	}
+	// The new file is a consistent image: start journaling from it.
+	return storage.CommitJournal(db.backend)
 }
 
 // closeCatalogSave saves the catalog during Close. Tests replace it to
@@ -1180,15 +1184,26 @@ func (db *DB) Close() error {
 	// Never checkpoint after a failed save: the checkpoint truncates the WAL,
 	// which is then the only durable copy of the data that did not reach the
 	// data file. Keeping it lets the next Open replay every acknowledged write.
+	consistent := !saveFailed
 	if db.wal != nil && !saveFailed {
 		if err := db.wal.Checkpoint(db.pool); err != nil {
+			consistent = false
 			errs = append(errs, fmt.Errorf("checkpoint WAL: %w", err))
 		}
 	}
 
 	// Flush buffer pool (after checkpoint)
 	if err := db.pool.Close(); err != nil {
+		consistent = false
 		errs = append(errs, fmt.Errorf("close buffer pool: %w", err))
+	}
+	// End the rollback-journal epoch only on a clean close. Otherwise the
+	// journal is kept, and the next Open rolls the file back to its last
+	// consistent image and replays the WAL over it.
+	if consistent {
+		if err := storage.CommitJournal(db.backend); err != nil {
+			errs = append(errs, fmt.Errorf("commit rollback journal: %w", err))
+		}
 	}
 
 	db.flushMu.Unlock()

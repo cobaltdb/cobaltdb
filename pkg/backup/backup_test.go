@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/cobaltdb/cobaltdb/pkg/storage"
 )
 
 // MockDatabase implements Database interface for testing
@@ -1994,3 +1996,46 @@ func TestCompoundReadCloserClose(t *testing.T) {
 type closeFunc func() error
 
 func (f closeFunc) Close() error { return f() }
+
+// TestRestoreRemovesReplacedDatabaseJournal: a rollback journal left next to
+// the target belongs to the database being replaced; the next open would
+// apply it to the restored file and corrupt it.
+func TestRestoreRemovesReplacedDatabaseJournal(t *testing.T) {
+	tempDir := t.TempDir()
+	targetDir := t.TempDir()
+
+	config := DefaultConfig()
+	config.BackupDir = filepath.Join(tempDir, "backups")
+	if err := os.MkdirAll(config.BackupDir, backupDirPerm); err != nil {
+		t.Fatalf("Failed to create backup dir: %v", err)
+	}
+	backupPath := filepath.Join(config.BackupDir, "backup.db")
+	if err := os.WriteFile(backupPath, []byte("restored database"), backupFilePerm); err != nil {
+		t.Fatalf("Failed to create backup file: %v", err)
+	}
+	mgr := NewManager(config, &MockDatabase{dbPath: filepath.Join(tempDir, "source.db")})
+	mgr.metadata.Backups = append(mgr.metadata.Backups, &Backup{
+		ID:          "full",
+		Type:        TypeFull,
+		Destination: backupPath,
+		Size:        int64(len("restored database")),
+		Checksum:    crc32.ChecksumIEEE([]byte("restored database")),
+		CompletedAt: time.Now(),
+	})
+
+	targetPath := filepath.Join(targetDir, "restored.db")
+	if err := os.WriteFile(targetPath, []byte("old database"), backupFilePerm); err != nil {
+		t.Fatal(err)
+	}
+	journal := storage.JournalPath(targetPath)
+	if err := os.WriteFile(journal, []byte("old database journal"), backupFilePerm); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := mgr.Restore(context.Background(), "full", targetPath); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+	if _, err := os.Stat(journal); !os.IsNotExist(err) {
+		t.Fatalf("journal of the replaced database survived the restore: %v", err)
+	}
+}

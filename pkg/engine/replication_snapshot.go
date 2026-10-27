@@ -209,6 +209,9 @@ func (db *DB) applyReplicationSnapshot(data []byte, lsn uint64) error {
 	if err := db.backend.Sync(); err != nil {
 		return fmt.Errorf("failed to sync snapshot target: %w", err)
 	}
+	if err := storage.CommitJournal(db.backend); err != nil {
+		return fmt.Errorf("failed to commit snapshot journal: %w", err)
+	}
 
 	if err := db.reloadSnapshotStateLocked(); err != nil {
 		return err

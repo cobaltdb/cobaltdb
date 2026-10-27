@@ -872,6 +872,11 @@ func (m *Manager) Restore(ctx context.Context, backupID string, targetPath strin
 		}
 	}
 
+	// A rollback journal left by the database being replaced describes that
+	// file; applied to the restored one on the next open, it would corrupt it.
+	if err := os.Remove(storage.JournalPath(targetPath)); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("failed to remove the replaced database's journal: %w", err)
+	}
 	if err := os.Rename(tmpTargetPath, targetPath); err != nil {
 		return fmt.Errorf("failed to replace restored database: %w", err)
 	}

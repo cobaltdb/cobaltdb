@@ -31,6 +31,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- A crash while pages were being written (a checkpoint, the background
+  flusher or a cache eviction) left trees mixing old and new pages, and the
+  database could not be opened. The data file now has a rollback journal
+  (`<db>-journal`); on open, an interrupted set of page writes is rolled back
+  to the last consistent image and the WAL is replayed over it. Keep the
+  journal file with the database; backup restore removes a stale one.
 - Data pages had no checksum, so bytes damaged on disk came back as
   silently changed rows. Table and index trees now store a CRC-32C of their
   contents and verify it on load; damage fails with `btree.ErrTreeChecksum`.

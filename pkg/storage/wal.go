@@ -1113,6 +1113,12 @@ func (w *WAL) Checkpoint(bp *BufferPool) error {
 	if err := bp.FlushDirty(); err != nil {
 		return fmt.Errorf("failed to flush dirty pages: %w", err)
 	}
+	// The data file now holds a consistent image: end the rollback-journal
+	// epoch BEFORE truncating the WAL, so a crash in between rolls back to
+	// nothing older than what the WAL still covers.
+	if err := CommitJournal(bp.backend); err != nil {
+		return fmt.Errorf("failed to commit rollback journal: %w", err)
+	}
 
 	// 3. Truncate the WAL file and start clean with a fresh bufWriter at
 	// position 0. New writes after this point are blocked by w.mu and will go

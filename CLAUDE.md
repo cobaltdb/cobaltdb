@@ -428,6 +428,19 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   never-acknowledged record within the last 4 MiB, with no intact record after
   it) is truncated on open, while damage followed by intact records still fails
   recovery.
+  **Torn page writes:** pages are rewritten in place, so `storage.DiskBackend`
+  keeps a rollback journal (`<db>-journal`, `pkg/storage/journal.go`): before
+  an epoch's first write to a byte range that existed at the epoch start, the
+  original bytes are journaled and the journal is fsynced before the data
+  write reaches the file (writes are held back and batched until then). An
+  epoch ends (`storage.CommitJournal`) only on a consistent image — in
+  `WAL.Checkpoint` after the page flush and *before* the WAL is truncated, in
+  `persistSchema` (which therefore flushes every tree under `flushMu`; nested
+  DDL in a procedure body defers it to the outermost `execute` via
+  `schemaChangeKey`), after `createNew`, a clean `Close` and a replication
+  snapshot apply. `OpenDisk` rolls a non-empty journal back before anything
+  reads the file, then the WAL replays. Backup restore deletes the replaced
+  database's journal.
 - **Single-process ownership** — `storage.OpenDisk` takes an exclusive lock
   (`flock` / `LockFileEx`) on the data file for the life of the handle; a
   second opener, in this or another process, fails with "database file is

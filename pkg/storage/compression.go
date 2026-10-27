@@ -606,3 +606,6 @@ func (cb *CompressedBackend) getReadBuf() *[]byte {
 func (cb *CompressedBackend) putReadBuf(b *[]byte) {
 	cb.readBufPool.Put(b)
 }
+
+// CommitJournal implements JournalCommitter for the wrapped backend.
+func (cb *CompressedBackend) CommitJournal() error { return CommitJournal(cb.backend) }
