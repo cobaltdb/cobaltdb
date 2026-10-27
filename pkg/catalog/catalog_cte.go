@@ -1,7 +1,9 @@
 package catalog
 
 import (
+	"context"
 	"fmt"
+
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
@@ -24,11 +26,30 @@ func applyCTEColumnAliases(cols, cteColumns []string) []string {
 	return renamed
 }
 
+// ExecuteCTEWithContext executes a query with CTEs under the caller's
+// row-level security identity. ExecuteCTE took no context, so every CTE body
+// and the outer query ran with whatever rlsCtx was left on the catalog
+// (usually nil): an aggregate over a CTE then skipped RLS and summed other
+// users' rows. The context is installed for the whole statement under the
+// exclusive lock, exactly like SelectWithContext.
+func (c *Catalog) ExecuteCTEWithContext(ctx context.Context, stmt *query.SelectStmtWithCTE, args []interface{}) ([]string, [][]interface{}, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	prev := c.rlsCtx
+	c.rlsCtx = ctx
+	defer func() { c.rlsCtx = prev }()
+	return c.executeCTELocked(stmt, args)
+}
+
 // ExecuteCTE executes a query with CTEs.
 func (c *Catalog) ExecuteCTE(stmt *query.SelectStmtWithCTE, args []interface{}) ([]string, [][]interface{}, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.executeCTELocked(stmt, args)
+}
 
+// executeCTELocked is ExecuteCTE's body. Must be called with c.mu held.
+func (c *Catalog) executeCTELocked(stmt *query.SelectStmtWithCTE, args []interface{}) ([]string, [][]interface{}, error) {
 	// Store original views temporarily
 	originalViews := make(map[string]*query.SelectStmt)
 	seenCTENames := make(map[string]bool)

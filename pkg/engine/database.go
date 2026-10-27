@@ -1451,7 +1451,9 @@ func valueToStringForCompare(v interface{}) string {
 
 func (db *DB) executeSelectWithCTE(ctx context.Context, stmt *query.SelectStmtWithCTE, args []interface{}) (*Rows, error) {
 	defer db.catalog.BindQueryContext(ctx)()
-	columns, rows, err := db.catalog.ExecuteCTE(stmt, args)
+	// Always pass the caller's context: CTE bodies must be filtered by the
+	// caller's row-level security identity like a plain SELECT.
+	columns, rows, err := db.catalog.ExecuteCTEWithContext(ctx, stmt, args)
 	if err != nil {
 		return nil, err
 	}
