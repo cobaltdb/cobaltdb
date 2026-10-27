@@ -420,6 +420,7 @@ type Catalog struct {
 	stats                map[string]*StatsTableStats           // Table statistics for ANALYZE
 	cteResults           map[string]*cteResultSet              // Shared CTE results; written only under the exclusive lock (ExecuteCTE)
 	localCTE             cteOverlayStore                       // Per-query (per-goroutine) CTE/derived-table result overlay
+	queryCtx             queryCtxStore                         // Per-query (per-goroutine) cancellation context; see catalog_query_cancel.go
 	keyCounter           int64                                 // For generating unique keys
 	undoLog              []undoEntry                           // Undo log for transaction rollback (legacy)
 	txnManager           interface{}                           // *txn.Manager bridge for MVCC multi-writer (nil = legacy single-writer mode)
@@ -894,7 +895,10 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 		mainTableRef = stmt.From.Alias
 	}
 
-	selectCols, returnColumns, hasAggregates := cat.buildSelectColumnInfo(stmt, table, mainTableRef)
+	selectCols, returnColumns, hasAggregates, err := cat.buildSelectColumnInfo(stmt, table, mainTableRef)
+	if err != nil {
+		return nil, nil, err
+	}
 
 	// An aggregate in HAVING (with no aggregate in the SELECT list and no GROUP
 	// BY) still requires the aggregate path — the whole table is one group and
@@ -975,19 +979,13 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 		// Add hidden aggregates from HAVING and ORDER BY clauses that aren't in SELECT
 		augSelectCols, hiddenHavingCount := addHiddenHavingAggregates(stmt.Having, selectCols, mainTableRef)
 		augSelectCols, hiddenOrderByCount := addHiddenOrderByAggregates(stmt.OrderBy, augSelectCols, mainTableRef)
-		hiddenCount := hiddenHavingCount + hiddenOrderByCount
+		// Aggregates read by window functions (OVER (ORDER BY SUM(x))) but
+		// absent from the SELECT list are computed as hidden group columns.
+		augSelectCols, hiddenWindowCount := addHiddenOrderByAggregates(windowAggregateRefs(augSelectCols), augSelectCols, mainTableRef)
+		hiddenCount := hiddenHavingCount + hiddenOrderByCount + hiddenWindowCount
 		cols, rows, err := cat.computeAggregatesWithGroupBy(table, stmt, args, augSelectCols, returnColumns)
 		if err != nil {
 			return nil, nil, err
-		}
-		// Remove hidden columns from result rows
-		if hiddenCount > 0 {
-			visibleCount := len(augSelectCols) - hiddenCount
-			for i, row := range rows {
-				if len(row) > visibleCount {
-					rows[i] = row[:visibleCount]
-				}
-			}
 		}
 		// Window functions are evaluated on the GROUP BY branch too. This
 		// branch returns early, before the window-detection block further
@@ -1003,6 +1001,16 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 			}
 			rows = cat.evaluateWindowFunctions(rows, augSelectCols, nil, stmt, args, nil)
 			break
+		}
+		// Remove hidden columns only after window evaluation, which may read
+		// hidden aggregate columns.
+		if hiddenCount > 0 {
+			visibleCount := len(augSelectCols) - hiddenCount
+			for i, row := range rows {
+				if len(row) > visibleCount {
+					rows[i] = row[:visibleCount]
+				}
+			}
 		}
 		return cols, rows, nil
 	}
@@ -1100,6 +1108,7 @@ func (cat *Catalog) scanTableRowsWithSnapshot(snap TableSnapshot, stmt *query.Se
 
 // scanTableRows reads rows from the table using index lookup, materialized view data, or full scan.
 func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args []interface{}, selectCols []selectColInfo, hasWindowFuncs bool, queryTime time.Time, trees []btree.TreeStore, indexMatches []string, useIndex bool, mvRows [][]interface{}, isMV bool, parallelWorkers int, parallelThreshold int) ([][]interface{}, [][]interface{}, error) {
+	cc := cat.newCancelCheck()
 	var rows [][]interface{}
 	var windowFullRows [][]interface{}
 
@@ -1222,6 +1231,10 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 			stringIdx := 0
 
 			for iter.HasNext() {
+				if cc.canceled() {
+					iter.Close()
+					return nil, nil, cc.err()
+				}
 				_, valueData, err := iter.NextString()
 				if err != nil {
 					iter.Close()
@@ -1298,6 +1311,10 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 					return nil, nil, fmt.Errorf("select: failed to scan table %s: %w", table.Name, err)
 				}
 				for iter.HasNext() {
+					if cc.canceled() {
+						iter.Close()
+						return nil, nil, cc.err()
+					}
 					k, valueData, err := iter.NextString()
 					if err != nil {
 						iter.Close()
@@ -1425,6 +1442,7 @@ func (cat *Catalog) filterAndProjectRow(valueData []byte, table *TableDef, stmt 
 // versioned row data, merging committed B-tree data with pending buffered
 // writes for read-your-writes visibility.
 func (c *Catalog) getEffectiveTableData(table *TableDef) (map[string][]byte, error) {
+	cc := c.newCancelCheck()
 	result := make(map[string][]byte)
 	// Propagate tree-resolution failures (e.g. FDW open/scan errors for
 	// foreign tables) instead of silently reading an empty table: both
@@ -1441,6 +1459,10 @@ func (c *Catalog) getEffectiveTableData(table *TableDef) (map[string][]byte, err
 			return nil, fmt.Errorf("select: failed to scan join table %s: %w", table.Name, err)
 		}
 		for iter.HasNext() {
+			if cc.canceled() {
+				iter.Close()
+				return nil, cc.err()
+			}
 			k, valueData, err := iter.NextString()
 			if err != nil {
 				iter.Close()

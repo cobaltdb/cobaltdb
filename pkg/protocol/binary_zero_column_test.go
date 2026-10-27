@@ -9,9 +9,9 @@ package protocol
 //
 // sendBinaryResultSetFromRows (COM_STMT_EXECUTE path) had no such guard: the
 // same zero-column result produced a bare 0x00 column-count packet. The
-// construction is "SELECT missing_col FROM <existing table>", which the engine
-// answers with a zero-column result set (the same query the integration test
-// exercises over the text path).
+// result set is built directly with engine.NewRows: the original construction,
+// "SELECT missing_col FROM <existing table>", now fails with "column not found"
+// instead of silently returning zero columns.
 
 import (
 	"bufio"
@@ -36,17 +36,8 @@ func TestBinaryResultSetZeroColumnRespondsWithOK(t *testing.T) {
 		t.Fatalf("create table: %v", err)
 	}
 
-	// The construction: a read statement referencing a missing column yields a
-	// zero-column result set. If the engine ever changes to reject this, the
-	// test must be re-derived — do not silently pass.
-	rows, err := engineDB.Query(ctx, "SELECT missing_col FROM robust")
-	if err != nil {
-		t.Fatalf("construction changed: engine Query errors for missing column: %v", err)
-	}
+	rows := engine.NewRows(nil, [][]interface{}{{}})
 	defer rows.Close()
-	if got := len(rows.Columns()); got != 0 {
-		t.Fatalf("construction changed: expected zero columns, got %d", got)
-	}
 
 	srv := NewMySQLServer(engineDB, "5.7.0-CobaltDB-test")
 	conn := newMockConn()

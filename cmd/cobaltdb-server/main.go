@@ -85,7 +85,9 @@ func main() {
 		configFile           = flag.String("config", "", "path to configuration file (default: not loaded)")
 		shutdownTimeout      = flag.Duration("shutdown-timeout", 30*time.Second, "graceful shutdown timeout")
 		drainTimeout         = flag.Duration("drain-timeout", 10*time.Second, "connection drain timeout")
+		fdwAllowedDirs       stringListFlag
 	)
+	flag.Var(&fdwAllowedDirs, "fdw-allowed-dir", "directory the csv foreign data wrapper may read from (repeatable; default: csv FDW disabled)")
 	flag.Parse()
 	explicitFlags := make(map[string]bool)
 	flag.Visit(func(f *flag.Flag) { explicitFlags[f.Name] = true })
@@ -190,6 +192,9 @@ func main() {
 			MaxConnections:    *maxConnections,
 			ConnectionTimeout: *connectionTimeout,
 			QueryTimeout:      *queryTimeout,
+		},
+		Security: engine.Security{
+			FDWAllowedDirs: fdwAllowedDirs,
 		},
 	}
 
@@ -324,11 +329,26 @@ func main() {
 	prodServer.Wait()
 
 	// Close database engine (flushes WAL, checkpoints, releases resources)
+	// A close error means some state did not reach the data file (the WAL is
+	// kept for replay on the next start); exit non-zero so supervisors and
+	// operators notice instead of treating it as a clean shutdown.
 	if err := db.Close(); err != nil {
-		log.Printf("Warning: database close error: %v", err)
+		log.Printf("ERROR: database close error: %v", err)
+		log.Println("Server stopped with errors.")
+		os.Exit(1)
 	}
 
 	log.Println("Server stopped.")
+}
+
+// stringListFlag collects every occurrence of a repeatable string flag.
+type stringListFlag []string
+
+func (f *stringListFlag) String() string { return strings.Join(*f, ",") }
+
+func (f *stringListFlag) Set(v string) error {
+	*f = append(*f, v)
+	return nil
 }
 
 func resolveLogFormat(configValue, envValue string) (cblogger.Format, error) {

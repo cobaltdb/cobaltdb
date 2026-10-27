@@ -311,6 +311,49 @@ func (c *Catalog) getGoroutineTxnState() *catalogTxnState {
 	return ts
 }
 
+// ErrGoroutineHasTransaction is returned when a transaction cannot be bound
+// to the calling goroutine because that goroutine already runs another one.
+var ErrGoroutineHasTransaction = errors.New("goroutine already has a different active transaction")
+
+// BindTransactionToCurrentGoroutine makes the active transaction txnID the
+// calling goroutine's transaction. Transaction state is tracked per
+// goroutine, so a transaction handle used from another goroutine (one at a
+// time — handles are not safe for concurrent use, but database/sql and
+// ordinary Go code hand them between goroutines) must move its state along.
+// Without this, statements issued from the new goroutine ran outside the
+// transaction and a later rollback did not undo them. It is a no-op when the
+// transaction is already bound here, and returns false if no active
+// transaction has that ID.
+func (c *Catalog) BindTransactionToCurrentGoroutine(txnID uint64) (bool, error) {
+	if ts := c.getGoroutineTxnState(); ts != nil {
+		if ts.txnID == txnID {
+			return true, nil
+		}
+		return false, ErrGoroutineHasTransaction
+	}
+	var found *catalogTxnState
+	for i := range c.goroutineTxnShards {
+		shard := &c.goroutineTxnShards[i]
+		shard.mu.Lock()
+		for k, ts := range shard.m {
+			if ts != nil && ts.txnID == txnID {
+				found = ts
+				delete(shard.m, k)
+				break
+			}
+		}
+		shard.mu.Unlock()
+		if found != nil {
+			break
+		}
+	}
+	if found == nil {
+		return false, nil
+	}
+	c.registerGoroutineTxn(found)
+	return true, nil
+}
+
 // getTxnState acquires a catalogTxnState from the pool or allocates a new one.
 func (c *Catalog) getTxnState() *catalogTxnState {
 	if v := c.txnStatePool.Get(); v != nil {
@@ -456,6 +499,19 @@ type pendingIdxOp struct {
 func (c *Catalog) CommitTransaction() error {
 	ts := c.getCurrentTxn()
 
+	// Without a WAL, autocommit writes bypass the transaction machinery and
+	// apply directly to the trees under autocommitWriteMu (see Insert/Update/
+	// Delete). Take the same lock so a direct read-modify-write cannot slip
+	// between this commit's validation and its apply — otherwise mixing
+	// autocommit and explicit-transaction writers loses updates. With a WAL
+	// the engine runs autocommit statements as implicit transactions that
+	// validate here like any other, so the lock is not needed (and its
+	// callers may already be inside an implicit transaction).
+	if c.wal == nil {
+		c.autocommitWriteMu.Lock()
+		defer c.autocommitWriteMu.Unlock()
+	}
+
 	// When a txn.Manager bridge is active, commit through the Manager first.
 	// This performs conflict detection and updates the version store.
 	if ts != nil {
@@ -465,9 +521,11 @@ func (c *Catalog) CommitTransaction() error {
 			// per refactor.md §1.16) BEFORE acquiring commit shards: the
 			// snapshot takes Catalog.mu; the apply path must not.
 			vecSnap := c.snapshotVectorIndexesForCommit(ts.pendingWrites)
-			// Fast path: single-row transaction with no index updates.
+			uniqSnap := c.snapshotUniqueChecksForCommit(ts)
+			// Fast path: single-row transaction with no index updates and no
+			// UNIQUE constraint to re-validate.
 			// Bypass all batch-map allocations for the common case.
-			if len(ts.pendingWrites) == 1 && len(ts.pendingWrites[0].IndexUpdates) == 0 {
+			if len(ts.pendingWrites) == 1 && len(ts.pendingWrites[0].IndexUpdates) == 0 && uniqSnap == nil {
 				pw := ts.pendingWrites[0]
 				shard := c.commitLockIdx(pw.TreeName, pw.Key)
 				c.commitMu[shard].Lock()
@@ -561,6 +619,11 @@ func (c *Catalog) CommitTransaction() error {
 				for wk := range ts.readValues {
 					shardSet[c.commitLockIdx(wk.TreeName, wk.Key)] = struct{}{}
 				}
+				if uniqSnap != nil {
+					for _, lk := range uniqSnap.lockKeys {
+						shardSet[c.commitLockIdx(lk[0], lk[1])] = struct{}{}
+					}
+				}
 
 				// Use cached tree references (no c.mu needed).
 				tableTrees := make(map[string]btree.TreeStore, len(tableKeys))
@@ -583,7 +646,7 @@ func (c *Catalog) CommitTransaction() error {
 
 				// Lock all touched shards in sorted order, validate, commit through
 				// the Manager, apply writes, then unlock.
-				if err := c.applyCommittedBatchWrites(ts, mt, vecSnap, tableKeys, tableVals, idxPuts, idxPutVals, idxDels, tableTrees, indexTrees, shardSet); err != nil {
+				if err := c.applyCommittedBatchWrites(ts, mt, vecSnap, uniqSnap, tableKeys, tableVals, idxPuts, idxPutVals, idxDels, tableTrees, indexTrees, shardSet); err != nil {
 					return err
 				}
 			}
@@ -629,6 +692,7 @@ func (c *Catalog) applyCommittedBatchWrites(
 	ts *catalogTxnState,
 	mt *txn.Transaction,
 	vecSnap *vectorCommitSnapshot,
+	uniqSnap *uniqueCommitSnapshot,
 	tableKeys map[string][][]byte,
 	tableVals map[string][][]byte,
 	idxPuts map[string][][]byte,
@@ -683,6 +747,10 @@ func (c *Catalog) applyCommittedBatchWrites(
 		if _, exists := indexTrees[name]; !exists {
 			return fmt.Errorf("index tree %s not found", name)
 		}
+	}
+
+	if err := c.validateUniqueAtCommit(ts, uniqSnap, idxPuts, idxPutVals, indexTrees); err != nil {
+		return err
 	}
 
 	if err := mt.Commit(); err != nil {
@@ -887,6 +955,20 @@ func (c *Catalog) FlushTableTrees() error {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.flushTableTreesLocked()
+}
+
+// FlushTableAndIndexTrees flushes every table tree and every secondary-index
+// tree to their pages. A WAL checkpoint must use this rather than
+// FlushTableTrees: the checkpoint truncates the WAL afterwards, so any index
+// tree left unflushed would lose its committed entries on a crash while the
+// table rows survive — index lookups would then silently miss rows.
+func (c *Catalog) FlushTableAndIndexTrees() error {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if err := c.flushTableTreesLocked(); err != nil {
+		return err
+	}
+	return c.flushIndexTreesLocked()
 }
 
 // flushTableTreesLocked is the lock-free internal version. Must be called with mu held.

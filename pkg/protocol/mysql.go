@@ -575,7 +575,7 @@ func (s *MySQLServer) handleConnection(conn net.Conn) {
 	// Authenticate through the shared policy path so MySQL challenge failures
 	// contribute to the same brute-force lockout used by password logins.
 	if authenticator, enabled := s.authSnapshot(); enabled {
-		if err := authenticator.VerifyMySQLNativeChallenge(client.username, client.scramble, client.authResponse); err != nil {
+		if err := authenticator.VerifyMySQLNativeChallengeFrom(client.username, auth.SourceFromAddr(conn.RemoteAddr()), client.scramble, client.authResponse); err != nil {
 			if sendErr := client.sendErrorPacket(1045, fmt.Sprintf("Access denied for user '%s'", client.username)); sendErr != nil {
 				logger.GetGlobalLogger().Errorf("failed to send auth error to client: %v", sendErr)
 			}

@@ -12,9 +12,19 @@ import (
 	"github.com/cobaltdb/cobaltdb/pkg/engine"
 )
 
+// fdwTestOptions allows the csv wrapper to read the test's temp files: the
+// engine disables csv file access unless Security.FDWAllowedDirs names the
+// directory. Every t.TempDir() of a test shares one parent directory.
+func fdwTestOptions(t *testing.T) *engine.Options {
+	t.Helper()
+	opts := engine.DefaultOptions()
+	opts.Security.FDWAllowedDirs = []string{filepath.Dir(t.TempDir())}
+	return opts
+}
+
 func TestFDWCSVSelect(t *testing.T) {
 	ctx := context.Background()
-	db, err := engine.Open(":memory:", engine.DefaultOptions())
+	db, err := engine.Open(":memory:", fdwTestOptions(t))
 	if err != nil {
 		t.Fatalf("Failed to open database: %v", err)
 	}
@@ -75,7 +85,7 @@ func TestFDWCSVSelect(t *testing.T) {
 
 func TestFDWDrop(t *testing.T) {
 	ctx := context.Background()
-	db, err := engine.Open(":memory:", engine.DefaultOptions())
+	db, err := engine.Open(":memory:", fdwTestOptions(t))
 	if err != nil {
 		t.Fatalf("Failed to open database: %v", err)
 	}
@@ -107,7 +117,7 @@ func TestFDWDrop(t *testing.T) {
 
 func TestFDWJoinWithLocal(t *testing.T) {
 	ctx := context.Background()
-	db, err := engine.Open(":memory:", engine.DefaultOptions())
+	db, err := engine.Open(":memory:", fdwTestOptions(t))
 	if err != nil {
 		t.Fatalf("Failed to open database: %v", err)
 	}
@@ -169,7 +179,7 @@ func TestFDWJoinWithLocal(t *testing.T) {
 
 func TestFDWInsertRejection(t *testing.T) {
 	ctx := context.Background()
-	db, err := engine.Open(":memory:", engine.DefaultOptions())
+	db, err := engine.Open(":memory:", fdwTestOptions(t))
 	if err != nil {
 		t.Fatalf("Failed to open database: %v", err)
 	}
@@ -196,7 +206,7 @@ func TestFDWInsertRejection(t *testing.T) {
 
 func TestFDWCSVMaxRowsLimitViaSQL(t *testing.T) {
 	ctx := context.Background()
-	db, err := engine.Open(":memory:", engine.DefaultOptions())
+	db, err := engine.Open(":memory:", fdwTestOptions(t))
 	if err != nil {
 		t.Fatalf("Failed to open database: %v", err)
 	}
@@ -228,7 +238,7 @@ func TestFDWCSVMaxRowsLimitViaSQL(t *testing.T) {
 
 func TestFDWCSVProjectionPushdownViaSQL(t *testing.T) {
 	ctx := context.Background()
-	db, err := engine.Open(":memory:", engine.DefaultOptions())
+	db, err := engine.Open(":memory:", fdwTestOptions(t))
 	if err != nil {
 		t.Fatalf("Failed to open database: %v", err)
 	}
@@ -275,7 +285,7 @@ func TestFDWCSVProjectionPushdownViaSQL(t *testing.T) {
 // rows the engine would otherwise match.
 func TestFDWCSVNumericEqualityPushdown(t *testing.T) {
 	ctx := context.Background()
-	db, err := engine.Open(":memory:", engine.DefaultOptions())
+	db, err := engine.Open(":memory:", fdwTestOptions(t))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -329,7 +339,7 @@ func TestFDWCSVNumericEqualityPushdown(t *testing.T) {
 // tables are absent from, so COUNT/SUM/AVG/GROUP BY returned an empty result.
 func TestFDWAggregatesOverForeignTable(t *testing.T) {
 	ctx := context.Background()
-	db, err := engine.Open(":memory:", engine.DefaultOptions())
+	db, err := engine.Open(":memory:", fdwTestOptions(t))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -386,7 +396,7 @@ func TestFDWFreshMaterializationAlwaysVisible(t *testing.T) {
 		t.Fatalf("write: %v", err)
 	}
 	for i := 0; i < iterations; i++ {
-		db, err := engine.Open(":memory:", engine.DefaultOptions())
+		db, err := engine.Open(":memory:", fdwTestOptions(t))
 		if err != nil {
 			t.Fatalf("open: %v", err)
 		}

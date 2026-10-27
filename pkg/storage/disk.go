@@ -27,6 +27,10 @@ type diskFile interface {
 	Close() error
 }
 
+// errFileLocked reports that another open handle (normally another process)
+// already owns the database file.
+var errFileLocked = errors.New("database file is locked by another process")
+
 var diskOpenFile = func(path string, flag int, perm os.FileMode) (diskFile, error) {
 	return os.OpenFile(path, flag, perm) // #nosec G304 -- OS seam for the data file; OpenDisk cleans the operator-configured path and rejects symlink components before calling this.
 }
@@ -74,6 +78,20 @@ func OpenDisk(path string) (*DiskBackend, error) {
 	if preexisting && !storageFSOps.sameFile(info, stat) {
 		_ = file.Close()
 		return nil, fmt.Errorf("database file changed while opening: %s", cleanPath)
+	}
+	// Exclusive ownership for the life of this handle. Two processes that
+	// both open the file keep independent caches, catalogs and WALs and
+	// silently overwrite each other's acknowledged writes, so a second opener
+	// must be refused before it reads or writes anything. Test fakes without
+	// a file descriptor skip the lock.
+	if fdFile, ok := file.(interface{ Fd() uintptr }); ok {
+		if err := lockFileExclusive(fdFile.Fd()); err != nil {
+			_ = file.Close()
+			if errors.Is(err, errFileLocked) {
+				return nil, fmt.Errorf("%w: %s", errFileLocked, cleanPath)
+			}
+			return nil, fmt.Errorf("failed to lock database file: %w", err)
+		}
 	}
 	if err := file.Chmod(0600); err != nil {
 		_ = file.Close()

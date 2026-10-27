@@ -666,7 +666,11 @@ func (c *ClientConn) handleMessage(msgType wire.MsgType, payload []byte) interfa
 
 // handleAuth handles authentication
 func (c *ClientConn) handleAuth(authMsg *wire.AuthMessage) interface{} {
-	token, err := c.Server.auth.Authenticate(authMsg.Username, authMsg.Password)
+	var source string
+	if c.Conn != nil {
+		source = auth.SourceFromAddr(c.Conn.RemoteAddr())
+	}
+	token, err := c.Server.auth.AuthenticateFrom(authMsg.Username, authMsg.Password, source)
 	if err != nil {
 		return wire.NewErrorMessage(7, "invalid credentials")
 	}

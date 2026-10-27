@@ -33,6 +33,10 @@ type Security struct {
 	EnableRLS        bool                      // Enable Row-Level Security by default
 	MaxStmtCacheSize int                       // Maximum cached prepared statements (default: 1000)
 	StrictSQLParsing bool                      // Reject trailing tokens after a parsed statement
+	// FDWAllowedDirs lists the directories the built-in csv foreign data
+	// wrapper may read from (like MySQL's secure_file_priv). Empty disables
+	// csv file access, so SQL clients cannot read arbitrary server files.
+	FDWAllowedDirs []string
 }
 
 // QueryCacheConfig governs the query result cache.

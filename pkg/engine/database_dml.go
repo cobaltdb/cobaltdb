@@ -197,6 +197,19 @@ func substituteUpsertValuesExpr(expr query.Expression, colPos map[string]int, ro
 	}
 
 	switch e := expr.(type) {
+	case *query.QualifiedIdentifier:
+		// EXCLUDED.col (PostgreSQL/SQLite ON CONFLICT) names the row proposed
+		// for insertion, like MySQL's VALUES(col). Left alone it bound to the
+		// target table and silently read the existing row instead.
+		if strings.EqualFold(e.Table, "excluded") {
+			return upsertProposedValue(e.Column, colPos, row)
+		}
+		return query.CloneExpression(e), nil
+	case *query.ColumnRef:
+		if strings.EqualFold(e.Table, "excluded") {
+			return upsertProposedValue(e.Column, colPos, row)
+		}
+		return query.CloneExpression(e), nil
 	case *query.FunctionCall:
 		if strings.EqualFold(e.Name, "VALUES") {
 			if len(e.Args) != 1 {
@@ -372,6 +385,15 @@ func substituteUpsertValuesOrderBy(orderBy []*query.OrderByExpr, colPos map[stri
 		out[i] = &copied
 	}
 	return out, nil
+}
+
+// upsertProposedValue returns the inserted-row expression for column col.
+func upsertProposedValue(col string, colPos map[string]int, row []query.Expression) (query.Expression, error) {
+	pos, ok := colPos[strings.ToLower(col)]
+	if !ok || pos >= len(row) {
+		return nil, fmt.Errorf("EXCLUDED.%s column not present in inserted values", col)
+	}
+	return query.CloneExpression(row[pos]), nil
 }
 
 func upsertValuesColumnName(expr query.Expression) (string, bool) {

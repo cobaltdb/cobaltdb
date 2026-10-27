@@ -1,0 +1,65 @@
+package integration
+
+import (
+	"strings"
+	"testing"
+)
+
+// Regressions for silent wrong results found by differential testing against
+// sqlite (security-report/ROUND-3.md, Q1–Q4 and Q9).
+func TestSQLSilentWrongResultRegressions(t *testing.T) {
+	db, ctx := p2db(t)
+	defer func() { _ = db.Close() }()
+
+	mustExec(t, db, ctx, `CREATE TABLE a (id INT PRIMARY KEY, x INT, y INT)`)
+	mustExec(t, db, ctx, `INSERT INTO a VALUES (1, 5, NULL), (2, NULL, 1), (3, 5, 2)`)
+	mustExec(t, db, ctx, `CREATE TABLE b (id INT PRIMARY KEY, x INT)`)
+	mustExec(t, db, ctx, `CREATE TABLE e (id INT PRIMARY KEY, dept TEXT, sal INT)`)
+	mustExec(t, db, ctx, `INSERT INTO e VALUES (1,'a',100),(2,'a',200),(3,'b',50),(4,'c',300)`)
+
+	runCases(t, db, ctx, []struct{ name, sql, want string }{
+		// Q1: x NOT IN (empty set) is TRUE even for NULL x; IN is FALSE.
+		{"not in empty subquery", `SELECT id FROM a WHERE x NOT IN (SELECT x FROM b) ORDER BY id`, "1;2;3"},
+		{"in empty subquery", `SELECT COUNT(*) FROM a WHERE x IN (SELECT x FROM b)`, "0"},
+		// Q2: BETWEEN is (v >= lo AND v <= hi) under three-valued logic.
+		{"between null low bound", `SELECT id FROM a WHERE NOT (x BETWEEN y AND 3) ORDER BY id`, "1;3"},
+		{"between decided by other bound", `SELECT COUNT(*) FROM a WHERE 5 BETWEEN NULL AND 3`, "0"},
+		{"not between decided", `SELECT COUNT(*) FROM a WHERE NOT (5 BETWEEN NULL AND 3)`, "3"},
+		{"between undecided stays null", `SELECT COUNT(*) FROM a WHERE NOT (2 BETWEEN NULL AND 3)`, "0"},
+		// Q3: window functions over grouped rows read the group's aggregate.
+		{"rank over aggregate", `SELECT dept, SUM(sal), RANK() OVER (ORDER BY SUM(sal) DESC) FROM e GROUP BY dept ORDER BY dept`, "a|300|1;b|50|3;c|300|1"},
+		{"rank over hidden aggregate", `SELECT dept, RANK() OVER (ORDER BY SUM(sal) DESC) FROM e GROUP BY dept ORDER BY dept`, "a|1;b|3;c|1"},
+		{"sum of count over all", `SELECT dept, COUNT(*), SUM(COUNT(*)) OVER () FROM e GROUP BY dept ORDER BY dept`, "a|2|4;b|1|4;c|1|4"},
+	})
+
+	// Q9: a multi-column IN subquery is an error, not a silent first-column match.
+	if got := rowsToStr(t, db, ctx, `SELECT id FROM a WHERE x IN (SELECT id, sal FROM e)`); !strings.HasPrefix(got, "ERR:") {
+		t.Errorf("multi-column IN subquery returned %q, want an error", got)
+	}
+	// An unknown column in the SELECT list is an error. It used to be dropped
+	// from the projection, so a typo silently changed the result shape and an
+	// IN subquery compared against the wrong column.
+	for _, sql := range []string{
+		`SELECT id, nosuch FROM a`,
+		`SELECT a.nosuch FROM a`,
+		`SELECT id FROM a WHERE x IN (SELECT nosuch FROM e)`,
+	} {
+		if got := rowsToStr(t, db, ctx, sql); !strings.HasPrefix(got, "ERR:") {
+			t.Errorf("%s returned %q, want a column-not-found error", sql, got)
+		}
+	}
+}
+
+// Q4: EXCLUDED.col in ON CONFLICT DO UPDATE names the proposed row. It used
+// to bind to the target table and read the existing row.
+func TestOnConflictExcludedReadsProposedRow(t *testing.T) {
+	db, ctx := p2db(t)
+	defer func() { _ = db.Close() }()
+
+	mustExec(t, db, ctx, `CREATE TABLE u (id INT PRIMARY KEY, v INT, w INT)`)
+	mustExec(t, db, ctx, `INSERT INTO u VALUES (1, 15, 0)`)
+	mustExec(t, db, ctx, `INSERT INTO u VALUES (1, 1, 7) ON CONFLICT (id) DO UPDATE SET v = excluded.v + 50, w = EXCLUDED.w`)
+	if got := rowsToStr(t, db, ctx, `SELECT id, v, w FROM u`); got != "1|51|7" {
+		t.Errorf("after upsert got %q, want 1|51|7", got)
+	}
+}

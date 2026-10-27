@@ -786,7 +786,9 @@ func (db *DB) createNew() error {
 func (db *DB) initializeCommonComponents() error {
 	// Initialize FDW registry and register built-in wrappers
 	fdwRegistry := fdw.NewRegistry()
-	fdwRegistry.Register("csv", func() fdw.ForeignDataWrapper { return &fdw.CSVWrapper{} })
+	fdwRegistry.Register("csv", func() fdw.ForeignDataWrapper {
+		return fdw.NewRestrictedCSVWrapper(db.options.Security.FDWAllowedDirs)
+	})
 	db.catalog.SetFDWRegistry(fdwRegistry)
 
 	// Enable RLS if configured
@@ -1134,19 +1136,25 @@ func (db *DB) Close() error {
 	db.flushMu.Lock()
 
 	// Save catalog metadata to B+Tree (if not in-memory)
+	saveFailed := false
 	if !db.options.CoreStorage.InMemory && db.path != ":memory:" {
 		if err := db.catalog.Save(); err != nil {
+			saveFailed = true
 			errs = append(errs, fmt.Errorf("save catalog: %w", err))
 		}
 
 		// Update meta page with current root page ID
 		if err := db.saveMetaPage(); err != nil {
+			saveFailed = true
 			errs = append(errs, fmt.Errorf("save meta page: %w", err))
 		}
 	}
 
-	// Perform WAL checkpoint before closing pool (checkpoint needs pool access)
-	if db.wal != nil {
+	// Perform WAL checkpoint before closing pool (checkpoint needs pool access).
+	// Never checkpoint after a failed save: the checkpoint truncates the WAL,
+	// which is then the only durable copy of the data that did not reach the
+	// data file. Keeping it lets the next Open replay every acknowledged write.
+	if db.wal != nil && !saveFailed {
 		if err := db.wal.Checkpoint(db.pool); err != nil {
 			errs = append(errs, fmt.Errorf("checkpoint WAL: %w", err))
 		}

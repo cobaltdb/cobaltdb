@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"sort"
 	"sync"
 	"time"
@@ -170,8 +171,18 @@ func mysqlNativeHash(password string) []byte {
 	return h2[:]
 }
 
+// maxConcurrentPasswordHashes bounds simultaneous Argon2id computations. Each
+// one allocates 64 MiB and the login path runs it before the client is
+// authenticated (unknown users included), so without a bound a client opening
+// many connections can drive the process out of memory.
+const maxConcurrentPasswordHashes = 4
+
+var passwordHashSlots = make(chan struct{}, maxConcurrentPasswordHashes)
+
 // hashPassword hashes a password with salt using Argon2id (memory-hard, GPU-resistant)
 func hashPassword(password, salt string) string {
+	passwordHashSlots <- struct{}{}
+	defer func() { <-passwordHashSlots }()
 	hash := argon2.IDKey([]byte(password), []byte(salt), 3, 64*1024, 4, 32)
 	return hex.EncodeToString(hash)
 }
@@ -366,14 +377,21 @@ func (a *Authenticator) GetMySQLNativeHash(username string) ([]byte, error) {
 // password authentication. The response is SHA1(password) XOR
 // SHA1(scramble + SHA1(SHA1(password))).
 func (a *Authenticator) VerifyMySQLNativeChallenge(username string, scramble, response []byte) error {
+	return a.VerifyMySQLNativeChallengeFrom(username, "", scramble, response)
+}
+
+// VerifyMySQLNativeChallengeFrom is VerifyMySQLNativeChallenge with failure
+// accounting keyed by the client source (see failedAttemptKey).
+func (a *Authenticator) VerifyMySQLNativeChallengeFrom(username, source string, scramble, response []byte) error {
 	if username == "" || len(username) > maxUsernameBytes {
 		return ErrInvalidCredentials
 	}
+	key := failedAttemptKey(username, source)
 
 	now := time.Now()
 	a.failedMu.RLock()
 	locked := false
-	if attempt := a.failedAttempts[username]; attempt != nil {
+	if attempt := a.failedAttempts[key]; attempt != nil {
 		locked = now.Before(attempt.lockUntil)
 	}
 	a.failedMu.RUnlock()
@@ -394,7 +412,7 @@ func (a *Authenticator) VerifyMySQLNativeChallenge(username string, scramble, re
 
 	valid := verifyMySQLNativeChallenge(storedHash, scramble, response)
 	if !exists || !valid {
-		a.recordFailedAttempt(username)
+		a.recordFailedAttempt(key)
 		return ErrInvalidCredentials
 	}
 
@@ -404,14 +422,14 @@ func (a *Authenticator) VerifyMySQLNativeChallenge(username string, scramble, re
 	user, exists = a.users[username]
 	if !exists || subtle.ConstantTimeCompare(user.MySQLNativeHash, storedHash) != 1 {
 		a.mu.Unlock()
-		a.recordFailedAttempt(username)
+		a.recordFailedAttempt(key)
 		return ErrInvalidCredentials
 	}
 	user.LastLogin = now
 	a.mu.Unlock()
 
 	a.failedMu.Lock()
-	delete(a.failedAttempts, username)
+	delete(a.failedAttempts, key)
 	a.failedMu.Unlock()
 	return nil
 }
@@ -444,13 +462,20 @@ func (a *Authenticator) UserExists(username string) bool {
 
 // Authenticate authenticates a user and returns a session token
 func (a *Authenticator) Authenticate(username, password string) (string, error) {
+	return a.AuthenticateFrom(username, password, "")
+}
+
+// AuthenticateFrom is Authenticate with failure accounting keyed by the client
+// source (see failedAttemptKey).
+func (a *Authenticator) AuthenticateFrom(username, password, source string) (string, error) {
 	if err := validateCredentialInput(username, password); err != nil {
 		return "", err
 	}
+	key := failedAttemptKey(username, source)
 
 	// Check lockout before expensive password work.
 	a.failedMu.RLock()
-	if attempt, exists := a.failedAttempts[username]; exists && time.Now().Before(attempt.lockUntil) {
+	if attempt, exists := a.failedAttempts[key]; exists && time.Now().Before(attempt.lockUntil) {
 		a.failedMu.RUnlock()
 		return "", fmt.Errorf("account temporarily locked due to too many failed attempts")
 	}
@@ -464,7 +489,7 @@ func (a *Authenticator) Authenticate(username, password string) (string, error) 
 		// same as the wrong-password path below, preventing username
 		// enumeration via response timing.
 		_ = passwordHasher(password, authDecoySalt)
-		count := a.recordFailedAttempt(username)
+		count := a.recordFailedAttempt(key)
 		sleepFailedAttempt(count)
 		return "", ErrInvalidCredentials
 	}
@@ -474,7 +499,7 @@ func (a *Authenticator) Authenticate(username, password string) (string, error) 
 
 	passwordHash := passwordHasher(password, salt)
 	if subtle.ConstantTimeCompare([]byte(passwordHash), []byte(passwordHashStored)) != 1 {
-		count := a.recordFailedAttempt(username)
+		count := a.recordFailedAttempt(key)
 		sleepFailedAttempt(count)
 		return "", ErrInvalidCredentials
 	}
@@ -503,7 +528,7 @@ func (a *Authenticator) Authenticate(username, password string) (string, error) 
 
 	// Clear failed attempts on success
 	a.failedMu.Lock()
-	delete(a.failedAttempts, username)
+	delete(a.failedAttempts, key)
 	a.failedMu.Unlock()
 
 	// Update last login
@@ -518,6 +543,32 @@ func (a *Authenticator) Authenticate(username, password string) (string, error) 
 	a.sessions[sessionTokenKey(token)] = session
 	a.mu.Unlock()
 	return token, nil
+}
+
+// failedAttemptKey keys brute-force accounting by account AND client source.
+// Keyed by username alone, an unauthenticated client could lock the (often
+// only) admin account out for everyone by sending five bad logins every few
+// minutes. Per-source keys confine the lockout to the attacking source; an
+// empty source (callers without a network peer) keeps per-account keying.
+func failedAttemptKey(username, source string) string {
+	if source == "" {
+		return username
+	}
+	return username + "\x00" + source
+}
+
+// SourceFromAddr returns the client host (IP) of a network peer, for use as
+// the source argument of AuthenticateFrom/VerifyMySQLNativeChallengeFrom. It
+// returns "" when addr is nil or has no host part.
+func SourceFromAddr(addr net.Addr) string {
+	if addr == nil {
+		return ""
+	}
+	host, _, err := net.SplitHostPort(addr.String())
+	if err != nil {
+		return addr.String()
+	}
+	return host
 }
 
 func sleepFailedAttempt(count int) {

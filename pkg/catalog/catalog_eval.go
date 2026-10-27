@@ -657,6 +657,10 @@ func evalBooleanTestFunction(funcName string, args []interface{}) (interface{}, 
 }
 
 func (ctx *EvalContext) EvalIn(val interface{}, list []interface{}, not bool) (interface{}, error) {
+	// x IN () is FALSE (NOT IN () is TRUE) for every x, NULL included.
+	if len(list) == 0 {
+		return not, nil
+	}
 	if val == nil {
 		return nil, nil
 	}
@@ -677,13 +681,23 @@ func (ctx *EvalContext) EvalIn(val interface{}, list []interface{}, not bool) (i
 }
 
 func (ctx *EvalContext) EvalInSubquery(val interface{}, q *query.SelectStmt, not bool) (interface{}, error) {
-	if val == nil {
-		return nil, nil
-	}
 	subq := resolveOuterRefsInQuery(q, ctx.Row, ctx.Columns)
-	_, rows, err := ctx.Catalog.selectLocked(subq, ctx.Args)
+	cols, rows, err := ctx.Catalog.selectLocked(subq, ctx.Args)
 	if err != nil {
 		return false, err
+	}
+	// Only the first column would be compared; silently ignoring the rest
+	// returns rows the query does not ask for.
+	if len(cols) > 1 {
+		return false, fmt.Errorf("IN subquery must return exactly 1 column, got %d", len(cols))
+	}
+	// The subquery runs before the NULL check: x IN (empty set) is FALSE and
+	// x NOT IN (empty set) is TRUE even when x is NULL.
+	if len(rows) == 0 {
+		return not, nil
+	}
+	if val == nil {
+		return nil, nil
 	}
 	hasNull := false
 	for _, row := range rows {
@@ -704,17 +718,36 @@ func (ctx *EvalContext) EvalInSubquery(val interface{}, q *query.SelectStmt, not
 	return not, nil
 }
 
+// EvalBetween evaluates val BETWEEN lower AND upper as
+// (val >= lower AND val <= upper) under three-valued logic, so a NULL bound
+// does not make the whole predicate NULL when the other side already decides
+// it: 5 BETWEEN NULL AND 3 is FALSE, and NOT of it is TRUE.
 func (ctx *EvalContext) EvalBetween(val, lower, upper interface{}, not bool) (interface{}, error) {
-	if val == nil || lower == nil || upper == nil {
+	geLower := betweenSide(val, lower, func(c int) bool { return c >= 0 })
+	leUpper := betweenSide(val, upper, func(c int) bool { return c <= 0 })
+
+	var inRange interface{}
+	switch {
+	case geLower == false || leUpper == false:
+		inRange = false
+	case geLower == nil || leUpper == nil:
 		return nil, nil
+	default:
+		inRange = true
 	}
-	lowCmp := compareValues(val, lower)
-	highCmp := compareValues(val, upper)
-	inRange := lowCmp >= 0 && highCmp <= 0
 	if not {
-		return !inRange, nil
+		return !inRange.(bool), nil
 	}
 	return inRange, nil
+}
+
+// betweenSide compares one bound of a BETWEEN, returning nil (unknown) when
+// either operand is NULL.
+func betweenSide(val, bound interface{}, ok func(int) bool) interface{} {
+	if val == nil || bound == nil {
+		return nil
+	}
+	return ok(compareValues(val, bound))
 }
 
 func (ctx *EvalContext) EvalIsNull(val interface{}, not bool) (bool, error) {

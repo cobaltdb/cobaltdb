@@ -523,10 +523,13 @@ func TestCoverage100WALReadOpenAndRecovery(t *testing.T) {
 	})
 	t.Run("open rejects malformed WAL metadata", func(t *testing.T) {
 		cases := map[string][]byte{
+			// A bad CRC on the final record alone is a torn tail and is
+			// truncated (wal_torn_tail_test.go); damage followed by an intact
+			// record is corruption and must still be refused.
 			"bad crc": func() []byte {
 				b := coverageEncodedRecord(t, &WALRecord{LSN: 1, Type: WALInsert})
 				b[len(b)-1] ^= 1
-				return b
+				return append(b, coverageEncodedRecord(t, &WALRecord{LSN: 2, Type: WALInsert})...)
 			}(),
 			"unknown type": coverageEncodedRecord(t, &WALRecord{LSN: 1, Type: 0xff}),
 			"zero lsn":     coverageEncodedRecord(t, &WALRecord{Type: WALInsert}),

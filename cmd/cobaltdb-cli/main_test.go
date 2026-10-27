@@ -479,7 +479,10 @@ func TestDumpRestoreForeignTableDefinition(t *testing.T) {
 		t.Fatalf("write csv: %v", err)
 	}
 
-	src, err := engine.Open(":memory:", &engine.Options{CoreStorage: engine.CoreStorage{InMemory: true}})
+	src, err := engine.Open(":memory:", &engine.Options{
+		CoreStorage: engine.CoreStorage{InMemory: true},
+		Security:    engine.Security{FDWAllowedDirs: []string{dir}},
+	})
 	if err != nil {
 		t.Fatalf("open source db: %v", err)
 	}
@@ -497,7 +500,10 @@ func TestDumpRestoreForeignTableDefinition(t *testing.T) {
 		t.Fatalf("dump database: %v", err)
 	}
 
-	dst, err := engine.Open(":memory:", &engine.Options{CoreStorage: engine.CoreStorage{InMemory: true}})
+	dst, err := engine.Open(":memory:", &engine.Options{
+		CoreStorage: engine.CoreStorage{InMemory: true},
+		Security:    engine.Security{FDWAllowedDirs: []string{dir}},
+	})
 	if err != nil {
 		t.Fatalf("open restore db: %v", err)
 	}

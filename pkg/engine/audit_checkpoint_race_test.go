@@ -54,9 +54,13 @@ func concurrentCheckpointTrial(t *testing.T, dbPath string, n int) []int {
 		}
 	}()
 	wg.Wait()
-	// abandon db2 (no close): every committed insert is fsynced, so all must survive.
+	// abandon db2 (no close): every committed insert is fsynced, so all must
+	// survive. Recover from a crash image; db2 still holds the file lock.
+	crashPath := dbPath + ".crash"
+	copyDBFilesForCrashImage(t, dbPath, crashPath)
+	defer db2.Close()
 
-	db3, err := Open(dbPath, durabilityTestOptions())
+	db3, err := Open(crashPath, durabilityTestOptions())
 	if err != nil {
 		t.Fatalf("reopen after crash: %v", err)
 	}
@@ -158,8 +162,11 @@ func TestCrashAudit_SQLTxnCommitCheckpointRace(t *testing.T) {
 		close(stop)
 		wg.Wait()
 
-		// Abandon without Close (models a crash: dirty pages lost, WAL survives).
-		db2, err := Open(dbPath, &Options{})
+		// Abandon without Close (models a crash: dirty pages lost, WAL
+		// survives) by recovering from a crash image of the live files.
+		crashPath := dbPath + ".crash"
+		copyDBFilesForCrashImage(t, dbPath, crashPath)
+		db2, err := Open(crashPath, &Options{})
 		if err != nil {
 			t.Fatalf("reopen: %v", err)
 		}
@@ -170,6 +177,7 @@ func TestCrashAudit_SQLTxnCommitCheckpointRace(t *testing.T) {
 			r.Close()
 		}
 		db2.Close()
+		_ = db.Close()
 		if c != N {
 			t.Fatalf("trial %d: %d/%d committed rows survived after crash (SQL COMMIT/checkpoint race)", trial, c, N)
 		}

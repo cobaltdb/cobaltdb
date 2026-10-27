@@ -1205,6 +1205,9 @@ func materializedViewColumnNames(mv *MaterializedViewDef) []string {
 }
 
 func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows [][]interface{}, joinTableCols []ColumnDef, combinedColumns []ColumnDef, newCombinedColumns []ColumnDef, joinCondition query.Expression, args []interface{}, isLeftJoin, isRightJoin, isCrossJoin bool, joinAlias string) [][]interface{} {
+	// A canceled query stops joining; the engine turns the cancellation into
+	// an error, so the partial result is never returned.
+	cc := c.newCancelCheck()
 	var newIntermediate [][]interface{}
 
 	if isCrossJoin {
@@ -1217,9 +1220,15 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 			newIntermediate = make([][]interface{}, 0, totalEst)
 		}
 		for _, leftRow := range intermediateRows {
+			if cc.canceled() {
+				return nil
+			}
 			leftLen := len(leftRow)
 			rightLen := len(rightRows[0]) // assuming uniform right rows
 			for _, joinRow := range rightRows {
+				if cc.canceled() {
+					return nil
+				}
 				combined := make([]interface{}, leftLen+rightLen)
 				copy(combined, leftRow)
 				copy(combined[leftLen:], joinRow)
@@ -1244,6 +1253,9 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 		if canHashJoin && !isRightJoin {
 			hashMap := make(map[string][]int)
 			for ri, joinRow := range rightRows {
+				if cc.canceled() {
+					return nil
+				}
 				if rightColIdx < len(joinRow) && joinRow[rightColIdx] != nil {
 					key := hashJoinKey(joinRow[rightColIdx])
 					existing := hashMap[key]
@@ -1269,6 +1281,9 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 			}
 
 			for _, leftRow := range intermediateRows {
+				if cc.canceled() {
+					return nil
+				}
 				matched := false
 				if leftColIdx < len(leftRow) && leftRow[leftColIdx] != nil {
 					key := hashJoinKey(leftRow[leftColIdx])
@@ -1314,9 +1329,15 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 			rightMatched := make([]bool, len(rightRows))
 
 			for _, leftRow := range intermediateRows {
+				if cc.canceled() {
+					return nil
+				}
 				matched := false
 
 				for ri, joinRow := range rightRows {
+					if cc.canceled() {
+						return nil
+					}
 					combined := make([]interface{}, len(leftRow)+len(joinRow))
 					copy(combined, leftRow)
 					copy(combined[len(leftRow):], joinRow)
@@ -1341,6 +1362,9 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 
 			if isRightJoin {
 				for ri, joinRow := range rightRows {
+					if cc.canceled() {
+						return nil
+					}
 					if !rightMatched[ri] {
 						combined := make([]interface{}, len(combinedColumns)+len(joinTableCols))
 						copy(combined[len(combinedColumns):], joinRow)
@@ -1356,6 +1380,7 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 
 // executeJoinChainForGroupBy chains through JOINs for GROUP BY queries.
 func (c *Catalog) executeJoinChainForGroupBy(stmt *query.SelectStmt, args []interface{}, intermediateRows [][]interface{}, allColumns []ColumnDef, mainTableCols []ColumnDef) ([][]interface{}, []ColumnDef, error) {
+	cc := c.newCancelCheck()
 	for _, join := range stmt.Joins {
 		var joinTableCols []ColumnDef
 		var rightRows [][]interface{}
@@ -1456,7 +1481,13 @@ func (c *Catalog) executeJoinChainForGroupBy(stmt *query.SelectStmt, args []inte
 
 		if isCrossJoin {
 			for _, leftRow := range intermediateRows {
+				if cc.canceled() {
+					return nil, nil, cc.err()
+				}
 				for _, joinRow := range rightRows {
+					if cc.canceled() {
+						return nil, nil, cc.err()
+					}
 					combined := make([]interface{}, len(leftRow)+len(joinRow))
 					copy(combined, leftRow)
 					copy(combined[len(leftRow):], joinRow)
@@ -1475,6 +1506,9 @@ func (c *Catalog) executeJoinChainForGroupBy(stmt *query.SelectStmt, args []inte
 				if canHashJoin {
 					hashMap := make(map[string][]int)
 					for ri, joinRow := range rightRows {
+						if cc.canceled() {
+							return nil, nil, cc.err()
+						}
 						if rightColIdx < len(joinRow) && joinRow[rightColIdx] != nil {
 							key := hashJoinKey(joinRow[rightColIdx])
 							existing := hashMap[key]
@@ -1491,6 +1525,9 @@ func (c *Catalog) executeJoinChainForGroupBy(stmt *query.SelectStmt, args []inte
 					}
 
 					for _, leftRow := range intermediateRows {
+						if cc.canceled() {
+							return nil, nil, cc.err()
+						}
 						if leftColIdx < len(leftRow) && leftRow[leftColIdx] != nil {
 							key := hashJoinKey(leftRow[leftColIdx])
 							if indices, ok := hashMap[key]; ok {
@@ -1521,9 +1558,15 @@ func (c *Catalog) executeJoinChainForGroupBy(stmt *query.SelectStmt, args []inte
 			rightMatched := make([]bool, len(rightRows))
 
 			for _, leftRow := range intermediateRows {
+				if cc.canceled() {
+					return nil, nil, cc.err()
+				}
 				matched := false
 
 				for ri, joinRow := range rightRows {
+					if cc.canceled() {
+						return nil, nil, cc.err()
+					}
 					combined := make([]interface{}, len(leftRow)+len(joinRow))
 					copy(combined, leftRow)
 					copy(combined[len(leftRow):], joinRow)
@@ -1548,6 +1591,9 @@ func (c *Catalog) executeJoinChainForGroupBy(stmt *query.SelectStmt, args []inte
 
 			if isRightJoin {
 				for ri, joinRow := range rightRows {
+					if cc.canceled() {
+						return nil, nil, cc.err()
+					}
 					if !rightMatched[ri] {
 						combined := make([]interface{}, len(allColumns)+len(joinTableCols))
 						copy(combined[len(allColumns):], joinRow)

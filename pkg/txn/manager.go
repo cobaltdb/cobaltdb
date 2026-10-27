@@ -61,9 +61,14 @@ var walDataPool = sync.Pool{
 // IsolationLevel represents transaction isolation levels
 type IsolationLevel uint8
 
+// Despite its name, SnapshotIsolation does NOT give reads a snapshot: reads
+// see the latest committed data (non-repeatable reads are possible). What it
+// adds over ReadCommitted is commit-time write-conflict detection on the read
+// set, which prevents lost updates. Serializable is not implemented; the
+// engine refuses transactions that request it (engine.ErrIsolationNotSupported).
 const (
 	ReadCommitted     IsolationLevel = 0x01
-	SnapshotIsolation IsolationLevel = 0x02 // Default
+	SnapshotIsolation IsolationLevel = 0x02 // Default: read committed + lost-update prevention
 	Serializable      IsolationLevel = 0x03
 )
 

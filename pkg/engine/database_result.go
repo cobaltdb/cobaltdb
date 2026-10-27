@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/cobaltdb/cobaltdb/pkg/catalog"
+	"github.com/cobaltdb/cobaltdb/pkg/query"
 	"github.com/cobaltdb/cobaltdb/pkg/txn"
 )
 
@@ -25,6 +26,13 @@ type Rows struct {
 	rows    [][]interface{}
 	pos     int
 	closed  bool
+}
+
+// NewRows returns an in-memory result set, for protocol adapters and tests
+// that need to send a result the engine did not produce (for example a
+// zero-column result, which no valid query yields).
+func NewRows(columns []string, rows [][]interface{}) *Rows {
+	return &Rows{columns: columns, rows: rows}
 }
 
 // Next advances to the next row
@@ -501,9 +509,56 @@ func (tx *Tx) Exec(ctx context.Context, sql string, args ...interface{}) (Result
 	if err != nil {
 		return Result{}, fmt.Errorf("parse error: %w", err)
 	}
+	if err := tx.checkReadOnly(stmt); err != nil {
+		return Result{}, err
+	}
+	if err := tx.bindToCurrentGoroutine(); err != nil {
+		return Result{}, err
+	}
 
 	// Execute within transaction context
 	return tx.db.execute(ctx, sql, stmt, args)
+}
+
+// bindToCurrentGoroutine moves this transaction's catalog state to the
+// calling goroutine. The catalog tracks the active transaction per goroutine,
+// so without it a Tx used from a goroutine other than the one that began it
+// executed outside the transaction (and survived Rollback).
+func (tx *Tx) bindToCurrentGoroutine() error {
+	if tx.txn == nil {
+		return nil
+	}
+	if _, err := tx.db.catalog.BindTransactionToCurrentGoroutine(tx.txn.ID); err != nil {
+		return fmt.Errorf("transaction %d: %w", tx.txn.ID, err)
+	}
+	return nil
+}
+
+// checkReadOnly refuses statements a read-only transaction must not run. The
+// commit-time check only inspects the row write set, so DDL (DROP TABLE),
+// VACUUM or a procedure call used to execute — and commit — unchecked.
+func (tx *Tx) checkReadOnly(stmt query.Statement) error {
+	if tx.txn == nil || !tx.txn.ReadOnly || readOnlyTxnAllows(stmt) {
+		return nil
+	}
+	return fmt.Errorf("%w: %T", txn.ErrReadOnlyTxn, stmt)
+}
+
+// readOnlyTxnAllows reports whether stmt is permitted in a read-only
+// transaction: queries, metadata inspection and transaction control.
+func readOnlyTxnAllows(stmt query.Statement) bool {
+	switch s := stmt.(type) {
+	case *query.SelectStmt, *query.UnionStmt,
+		*query.DescribeStmt, *query.ShowColumnsStmt, *query.ShowCreateTableStmt,
+		*query.ShowDatabasesStmt, *query.ShowIndexStmt, *query.ShowTablesStmt,
+		*query.SetVarStmt, *query.UseStmt,
+		*query.BeginStmt, *query.CommitStmt, *query.RollbackStmt,
+		*query.SavepointStmt, *query.ReleaseSavepointStmt:
+		return true
+	case *query.ExplainStmt:
+		return readOnlyTxnAllows(s.Statement)
+	}
+	return false
 }
 
 // Query executes a query within the transaction.
@@ -522,6 +577,12 @@ func (tx *Tx) Query(ctx context.Context, sql string, args ...interface{}) (*Rows
 	stmt, err := tx.db.getPreparedStatement(sql, args...)
 	if err != nil {
 		return nil, fmt.Errorf("parse error: %w", err)
+	}
+	if err := tx.checkReadOnly(stmt); err != nil {
+		return nil, err
+	}
+	if err := tx.bindToCurrentGoroutine(); err != nil {
+		return nil, err
 	}
 
 	return tx.db.query(ctx, sql, stmt, args)
@@ -547,6 +608,9 @@ func (tx *Tx) Commit() error {
 	// concurrent replication snapshot cannot observe the committed data
 	// without the corresponding replication entries. The sync-mode ACK wait
 	// runs after all locks are released. Lock order: replCaptureMu -> flushMu.
+	if err := tx.bindToCurrentGoroutine(); err != nil {
+		return err
+	}
 	needWait, err := func() (bool, error) {
 		tx.db.replCaptureMu.RLock()
 		defer tx.db.replCaptureMu.RUnlock()
@@ -602,6 +666,9 @@ func (tx *Tx) Rollback() error {
 		}
 	}()
 
+	if err := tx.bindToCurrentGoroutine(); err != nil {
+		return err
+	}
 	tx.db.replTxnDiscard()
 
 	if err := tx.db.catalog.RollbackTransaction(); err != nil {

@@ -3,6 +3,7 @@ package integration
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -71,21 +72,35 @@ func TestProbeDurabilityNoClose(t *testing.T) {
 	path := filepath.Join(dir, "crash.db")
 	ctx := context.Background()
 
+	crashPath := filepath.Join(dir, "crash-image.db")
 	func() {
 		db, err := engine.Open(path, nil)
 		if err != nil {
 			t.Fatalf("open: %v", err)
 		}
+		// The live handle keeps its exclusive file lock until it is closed;
+		// close it only after the crash image is taken.
+		t.Cleanup(func() { _ = db.Close() })
 		mustExec(t, db, ctx, `CREATE TABLE c (id INT PRIMARY KEY, v TEXT)`)
 		for i := 1; i <= 20; i++ {
 			if _, err := db.Exec(ctx, `INSERT INTO c VALUES (?,?)`, i, fmt.Sprintf("v%d", i)); err != nil {
 				t.Fatalf("insert %d: %v", i, err)
 			}
 		}
-		// Deliberately no Close(): emulate an abrupt process exit.
+		// Deliberately no Close(): copy the files as an abrupt process exit
+		// would leave them.
+		for _, suffix := range []string{"", ".wal"} {
+			data, err := os.ReadFile(path + suffix)
+			if err != nil {
+				t.Fatalf("read %s: %v", path+suffix, err)
+			}
+			if err := os.WriteFile(crashPath+suffix, data, 0o600); err != nil {
+				t.Fatalf("write crash image: %v", err)
+			}
+		}
 	}()
 
-	db2, err := engine.Open(path, nil)
+	db2, err := engine.Open(crashPath, nil)
 	if err != nil {
 		t.Fatalf("reopen after unclean shutdown: %v", err)
 	}

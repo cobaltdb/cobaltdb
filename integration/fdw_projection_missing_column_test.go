@@ -25,7 +25,7 @@ import (
 // A projected column that is absent from the CSV header must read as NULL.
 func TestFDWCSVProjectedColumnAbsentFromHeader(t *testing.T) {
 	ctx := context.Background()
-	db, err := engine.Open(":memory:", engine.DefaultOptions())
+	db, err := engine.Open(":memory:", fdwTestOptions(t))
 	if err != nil {
 		t.Fatalf("Failed to open database: %v", err)
 	}

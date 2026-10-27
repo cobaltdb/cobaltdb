@@ -338,7 +338,7 @@ func (cat *Catalog) buildSelectColumnInfo(
 	stmt *query.SelectStmt,
 	table *TableDef,
 	mainTableRef string,
-) ([]selectColInfo, []string, bool) {
+) ([]selectColInfo, []string, bool, error) {
 	var selectCols []selectColInfo
 	var hasAggregates bool
 
@@ -349,11 +349,23 @@ func (cat *Catalog) buildSelectColumnInfo(
 			aliasName = ae.Alias
 			actualCol = ae.Expr
 		}
+		before := len(selectCols)
 		switch c := actualCol.(type) {
 		case *query.Identifier:
 			selectCols, _ = cat.resolveIdentifierColumn(c, aliasName, stmt, table, mainTableRef, selectCols)
+			// An unresolved column used to be dropped from the projection
+			// silently: SELECT id, typo FROM t returned only id, and an
+			// IN subquery then compared against the wrong column. Only a
+			// single-table query resolves authoritatively here; JOIN paths
+			// (CTE, view and self-join aliases) resolve their columns later.
+			if len(selectCols) == before && len(stmt.Joins) == 0 {
+				return nil, nil, false, fmt.Errorf("column not found: %s", c.Name)
+			}
 		case *query.QualifiedIdentifier:
 			selectCols = cat.resolveQualifiedColumn(c, aliasName, stmt, table, mainTableRef, selectCols)
+			if len(selectCols) == before && len(stmt.Joins) == 0 {
+				return nil, nil, false, fmt.Errorf("column not found: %s.%s", c.Table, c.Column)
+			}
 		case *query.StarExpr:
 			selectCols = cat.resolveStarColumns(c, stmt, table, mainTableRef, selectCols)
 		case *query.FunctionCall:
@@ -381,7 +393,7 @@ func (cat *Catalog) buildSelectColumnInfo(
 		returnColumns[i] = ci.name
 	}
 
-	return selectCols, returnColumns, hasAggregates
+	return selectCols, returnColumns, hasAggregates, nil
 }
 
 func (cat *Catalog) resolveIdentifierColumn(

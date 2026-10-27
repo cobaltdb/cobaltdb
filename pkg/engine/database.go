@@ -35,6 +35,15 @@ func toUpperFast(s string) string { return util.ToUpperFast(s) }
 var (
 	ErrDatabaseClosed = errors.New("database is closed")
 	ErrInvalidPath    = errors.New("invalid database path")
+	// ErrHotBackupInProgress is returned for schema DDL issued while a hot
+	// backup is copying the database file: persisting the schema would write
+	// pages into the file mid-copy and leave an unrestorable backup.
+	ErrHotBackupInProgress = errors.New("schema changes are not allowed while a hot backup is in progress")
+	// ErrIsolationNotSupported is returned when a transaction requests an
+	// isolation level the engine cannot provide. Serializable used to be
+	// accepted while behaving like read committed, so applications relying
+	// on it were silently exposed to anomalies.
+	ErrIsolationNotSupported = errors.New("isolation level not supported: the engine provides read committed with lost-update prevention")
 )
 
 // PanicRecovery records the most recent panic recovered from a public query API.
@@ -68,9 +77,10 @@ type DB struct {
 	// backupMu serializes hot backup against concurrent checkpoints. Acquiring
 	// backupMu in BeginHotBackup blocks both DB.Checkpoint and WAL auto-checkpoint.
 	backupMu sync.Mutex
-	// hotBackupActive (guarded by db.mu) records that BeginHotBackup holds
-	// backupMu, so EndHotBackup only releases when a backup is in progress.
-	hotBackupActive bool
+	// hotBackupActive records that BeginHotBackup holds backupMu, so
+	// EndHotBackup only releases when a backup is in progress. Written under
+	// db.mu; atomic so execute() can refuse schema DDL without taking db.mu.
+	hotBackupActive atomic.Bool
 	// Metrics collector
 	metrics *metrics.Collector
 	// Connection management
@@ -292,6 +302,9 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 	// unclean shutdown before the first checkpoint. Registered before the
 	// autocommit defer below so it runs *after* the commit (defers are LIFO).
 	if isSchemaDDL(stmt) {
+		if db.hotBackupActive.Load() {
+			return Result{}, ErrHotBackupInProgress
+		}
 		defer func() {
 			if err == nil {
 				if ferr := db.persistSchema(); ferr != nil {
@@ -889,6 +902,14 @@ func valueToLiteralExpr(v interface{}) query.Expression {
 // executeSelect executes SELECT
 // executeSelect executes SELECT
 
+// queryContextErr reports a canceled or timed-out query context as an error.
+func queryContextErr(ctx context.Context) error {
+	if ctx == nil || ctx.Err() == nil {
+		return nil
+	}
+	return fmt.Errorf("query canceled: %w", ctx.Err())
+}
+
 // rlsBypassRequested reports whether ctx carries an explicit privileged
 // row-level security bypass. Privileged operations (`cobaltdb-cli dump` and
 // `restore`) set it; ordinary application queries never do.
@@ -904,6 +925,8 @@ func (db *DB) executeSelect(ctx context.Context, stmt *query.SelectStmt, args []
 	var columns []string
 	var rows [][]interface{}
 	var err error
+	// Let catalog scan and join loops observe cancellation and timeouts.
+	defer db.catalog.BindQueryContext(ctx)()
 	// Propagate the query context to the catalog only when row-level security is
 	// enabled, so policies see the caller's user/roles. SelectWithContext holds
 	// the exclusive lock to keep the shared RLS context per-query-safe; non-RLS
@@ -919,6 +942,11 @@ func (db *DB) executeSelect(ctx context.Context, stmt *query.SelectStmt, args []
 		columns, rows, err = db.catalog.Select(stmt, args)
 	}
 	if err != nil {
+		return nil, err
+	}
+	// Loops that stop on cancellation return what they have; never publish
+	// that partial result as a successful query.
+	if err := queryContextErr(ctx); err != nil {
 		return nil, err
 	}
 	return &Rows{
@@ -1422,8 +1450,12 @@ func valueToStringForCompare(v interface{}) string {
 // executeSelectWithCTE executes SELECT with CTEs
 
 func (db *DB) executeSelectWithCTE(ctx context.Context, stmt *query.SelectStmtWithCTE, args []interface{}) (*Rows, error) {
+	defer db.catalog.BindQueryContext(ctx)()
 	columns, rows, err := db.catalog.ExecuteCTE(stmt, args)
 	if err != nil {
+		return nil, err
+	}
+	if err := queryContextErr(ctx); err != nil {
 		return nil, err
 	}
 	return &Rows{

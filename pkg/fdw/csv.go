@@ -25,8 +25,19 @@ const (
 	defaultCSVMaxColumns    = 4096
 )
 
+// ErrCSVPathNotAllowed is returned when a restricted csv wrapper is asked to
+// read a file outside its allowed directories.
+var ErrCSVPathNotAllowed = errors.New("csv FDW file is outside the allowed directories")
+
 // CSVWrapper is a ForeignDataWrapper that reads data from CSV files.
+//
+// The zero value reads any path its caller names; use it only when the caller
+// controls the path. Wrappers reachable from SQL must come from
+// NewRestrictedCSVWrapper, since CREATE FOREIGN TABLE otherwise lets any SQL
+// client read arbitrary files the process can read.
 type CSVWrapper struct {
+	restricted    bool
+	allowedDirs   []string
 	file          *os.File
 	maxRows       int
 	maxBytes      int64
@@ -52,6 +63,13 @@ type csvPredicate struct {
 	value    interface{}
 }
 
+// NewRestrictedCSVWrapper returns a csv wrapper that only opens files inside
+// one of allowedDirs (after resolving symlinks). With no allowed directories
+// every open is refused, mirroring MySQL's secure_file_priv.
+func NewRestrictedCSVWrapper(allowedDirs []string) *CSVWrapper {
+	return &CSVWrapper{restricted: true, allowedDirs: append([]string(nil), allowedDirs...)}
+}
+
 // Name returns the FDW identifier.
 func (c *CSVWrapper) Name() string {
 	return "csv"
@@ -66,6 +84,11 @@ func (c *CSVWrapper) Open(options map[string]string) error {
 	path, err := cleanCSVPath(path)
 	if err != nil {
 		return err
+	}
+	if c.restricted {
+		if err := checkCSVPathAllowed(path, c.allowedDirs); err != nil {
+			return err
+		}
 	}
 	maxRows, err := parsePositiveIntOption(options, "max_rows", defaultCSVMaxRows)
 	if err != nil {
@@ -222,6 +245,44 @@ func cleanCSVPath(path string) (string, error) {
 		return "", fmt.Errorf("csv file path cannot be empty")
 	}
 	return filepath.Clean(path), nil
+}
+
+// checkCSVPathAllowed reports whether path lies inside one of allowedDirs.
+// Directory symlinks are resolved on both sides so a link cannot escape the
+// allowed tree; a symlink as the final component is refused at open time.
+func checkCSVPathAllowed(path string, allowedDirs []string) error {
+	if len(allowedDirs) == 0 {
+		return fmt.Errorf("%w: csv FDW file access is disabled (no allowed directories configured)", ErrCSVPathNotAllowed)
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return fmt.Errorf("csv FDW: resolve path: %w", err)
+	}
+	parent, err := filepath.EvalSymlinks(filepath.Dir(abs))
+	if err != nil {
+		return fmt.Errorf("csv FDW: resolve directory: %w", err)
+	}
+	for _, dir := range allowedDirs {
+		if strings.TrimSpace(dir) == "" {
+			continue
+		}
+		absDir, err := filepath.Abs(dir)
+		if err != nil {
+			continue
+		}
+		root, err := filepath.EvalSymlinks(absDir)
+		if err != nil {
+			continue
+		}
+		rel, err := filepath.Rel(root, parent)
+		if err != nil {
+			continue
+		}
+		if rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))) {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: %s", ErrCSVPathNotAllowed, path)
 }
 
 func openCSVRegularFile(path string, maxBytes int64) (*os.File, error) {

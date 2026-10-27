@@ -19,6 +19,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/cobaltdb/cobaltdb/pkg/storage"
 )
 
 // Type defines the backup type
@@ -162,6 +164,11 @@ type Backup struct {
 	// WALPathIsFile is true when the source database exposes WAL as a single
 	// file instead of a directory of segment files.
 	WALPathIsFile bool
+	// EncryptionSalt is the key-derivation salt of an encrypted source
+	// database (its "<db>.salt" sidecar), nil for unencrypted databases.
+	// Without it a restored encrypted database cannot be opened with the
+	// original key. The salt is not secret; the key is never stored.
+	EncryptionSalt []byte `json:",omitempty"`
 }
 
 // Metadata stores backup metadata
@@ -373,6 +380,13 @@ func (m *Manager) CreateBackup(ctx context.Context, backupType Type) (backup *Ba
 			return nil, fmt.Errorf("failed to copy WAL files: %w", err)
 		}
 	}
+
+	// Record the encryption salt so the backup is restorable on its own.
+	salt, err := storage.LoadSalt(m.db.GetDatabasePath())
+	if err != nil {
+		return nil, fmt.Errorf("failed to read encryption salt: %w", err)
+	}
+	backup.EncryptionSalt = salt
 
 	backup.CompletedAt = time.Now()
 
@@ -849,6 +863,14 @@ func (m *Manager) Restore(ctx context.Context, backupID string, targetPath strin
 		return err
 	}
 	defer stagedWAL.cleanup()
+
+	// Install the encryption salt before the data file appears, so an
+	// encrypted restore is never visible without the salt that decrypts it.
+	if len(backup.EncryptionSalt) > 0 {
+		if err := storage.PersistSalt(targetPath, backup.EncryptionSalt); err != nil {
+			return fmt.Errorf("failed to restore encryption salt: %w", err)
+		}
+	}
 
 	if err := os.Rename(tmpTargetPath, targetPath); err != nil {
 		return fmt.Errorf("failed to replace restored database: %w", err)
@@ -1695,6 +1717,9 @@ func cloneBackup(backup *Backup) *Backup {
 	if backup.WALFiles != nil {
 		cloned.WALFiles = make([]string, len(backup.WALFiles))
 		copy(cloned.WALFiles, backup.WALFiles)
+	}
+	if backup.EncryptionSalt != nil {
+		cloned.EncryptionSalt = append([]byte(nil), backup.EncryptionSalt...)
 	}
 	return &cloned
 }

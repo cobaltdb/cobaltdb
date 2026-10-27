@@ -324,7 +324,22 @@ func (w *WAL) readLSN() error {
 		record, recordSize, err := w.readRecord(reader, headerBuf[:])
 		if err != nil {
 			if errors.Is(err, ErrWALCorrupted) {
-				return fmt.Errorf("WAL recovery failed at LSN %d: %w", lastLSN, ErrWALCorrupted)
+				torn, tornErr := w.isTornWALTail(offset, stat.Size(), lastLSN)
+				if tornErr != nil {
+					return fmt.Errorf("WAL recovery failed at LSN %d: %w", lastLSN, tornErr)
+				}
+				if !torn {
+					return fmt.Errorf("WAL recovery failed at LSN %d: %w", lastLSN, ErrWALCorrupted)
+				}
+				// A record torn by a crash mid-append was never acknowledged
+				// (its fsync did not complete); drop it like a short tail.
+				if err := w.file.Truncate(offset); err != nil {
+					return fmt.Errorf("failed to truncate torn WAL tail: %w", err)
+				}
+				if err := w.file.Sync(); err != nil {
+					return fmt.Errorf("failed to sync truncated WAL tail: %w", err)
+				}
+				break
 			}
 			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 				if stat.Size() > offset {
@@ -363,6 +378,49 @@ func (w *WAL) readLSN() error {
 	}
 
 	return nil
+}
+
+// maxTornWALTailBytes bounds how much of the WAL's end may be discarded as a
+// torn tail. A crash can only tear the final, not-yet-fsynced append batch
+// (the write buffer is 1 MiB), so corruption farther from the end is media
+// damage to acknowledged records and must fail recovery instead.
+const maxTornWALTailBytes = 4 << 20
+
+// isTornWALTail reports whether a checksum failure at offset is a torn final
+// append rather than corruption of acknowledged records: it must lie within
+// maxTornWALTailBytes of the end, and no intact record may follow it. A valid
+// record after the damage means records beyond it were written, so the
+// damaged bytes cannot simply be dropped.
+func (w *WAL) isTornWALTail(offset, size int64, lastLSN uint64) (bool, error) {
+	remaining := size - offset
+	if remaining <= 0 || remaining > maxTornWALTailBytes {
+		return false, nil
+	}
+	tail := make([]byte, remaining)
+	if _, err := w.file.Seek(offset, io.SeekStart); err != nil {
+		return false, fmt.Errorf("failed to seek WAL tail: %w", err)
+	}
+	if _, err := io.ReadFull(w.file, tail); err != nil {
+		return false, fmt.Errorf("failed to read WAL tail: %w", err)
+	}
+	// Every record is at least walHeaderSize+4 bytes, so a record following
+	// the damage cannot carry an LSN beyond this bound.
+	maxLSN := lastLSN + uint64(remaining/(walHeaderSize+4)) + 1
+	for i := 1; i+walHeaderSize+4 <= len(tail); i++ {
+		lsn := binary.LittleEndian.Uint64(tail[i : i+8])
+		if lsn <= lastLSN || lsn > maxLSN {
+			continue
+		}
+		dataLen := int(binary.LittleEndian.Uint16(tail[i+23 : i+25]))
+		end := i + walHeaderSize + dataLen
+		if end+4 > len(tail) {
+			continue
+		}
+		if crc32.ChecksumIEEE(tail[i:end]) == binary.LittleEndian.Uint32(tail[end:end+4]) {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // readRecord reads a single WAL record from the reader.

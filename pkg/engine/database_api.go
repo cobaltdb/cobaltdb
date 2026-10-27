@@ -152,9 +152,11 @@ func (db *DB) Checkpoint() error {
 	db.flushMu.Lock()
 	defer db.flushMu.Unlock()
 
+	// Index trees must be flushed too: the WAL truncation below would
+	// otherwise drop the only durable copy of their committed entries.
 	if db.catalog != nil {
-		if err := db.catalog.FlushTableTrees(); err != nil {
-			return fmt.Errorf("failed to flush table trees: %w", err)
+		if err := db.catalog.FlushTableAndIndexTrees(); err != nil {
+			return fmt.Errorf("failed to flush table and index trees: %w", err)
 		}
 	}
 
@@ -197,7 +199,7 @@ func (db *DB) BeginHotBackup() error {
 	// Freeze the database file: no dirty-page writes from the background
 	// flusher or eviction until EndHotBackup.
 	db.pool.PauseBackgroundFlusher()
-	db.hotBackupActive = true
+	db.hotBackupActive.Store(true)
 	return nil
 }
 
@@ -238,8 +240,8 @@ func (db *DB) EndHotBackup() error {
 	// the database was closed mid-backup, so checkpoints are never wedged
 	// permanently. Calling EndHotBackup without a matching BeginHotBackup is
 	// a no-op (aside from the closed check).
-	if db.hotBackupActive {
-		db.hotBackupActive = false
+	if db.hotBackupActive.Load() {
+		db.hotBackupActive.Store(false)
 		db.pool.ResumeBackgroundFlusher()
 		db.backupMu.Unlock()
 	}

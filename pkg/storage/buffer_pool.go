@@ -16,6 +16,11 @@ var (
 	ErrBufferFull       = errors.New("buffer pool is full")
 	ErrPageIDExhausted  = errors.New("page ID space exhausted")
 	ErrBufferPoolClosed = errors.New("buffer pool is closed")
+	// ErrFlushSuspended is returned by FlushAll/FlushDirty while dirty-page
+	// writes are suspended for a hot backup: writing pages then would tear
+	// the file being copied. Failing loudly lets callers keep the WAL rather
+	// than assume their pages reached disk.
+	ErrFlushSuspended = errors.New("page flushing is suspended for a hot backup")
 )
 
 // lruTouchThreshold controls how often LRU position is updated on cache hits.
@@ -407,6 +412,9 @@ func (bp *BufferPool) FlushAll() error {
 	if bp.closed {
 		return ErrBufferPoolClosed
 	}
+	if bp.flushSuspended.Load() {
+		return ErrFlushSuspended
+	}
 
 	for _, page := range bp.pages {
 		if err := bp.flushPage(page); err != nil {
@@ -428,6 +436,10 @@ func (bp *BufferPool) FlushDirty() error {
 	if bp.closed {
 		bp.mu.RUnlock()
 		return ErrBufferPoolClosed
+	}
+	if bp.flushSuspended.Load() {
+		bp.mu.RUnlock()
+		return ErrFlushSuspended
 	}
 	dirty := make([]*CachedPage, 0, len(bp.pages))
 	for _, page := range bp.pages {

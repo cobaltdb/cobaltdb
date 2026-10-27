@@ -864,10 +864,13 @@ func TestV106_AggCoverage(t *testing.T) {
 	})
 
 	t.Run("NOT_BETWEEN_NULL", func(t *testing.T) {
-		// NOT BETWEEN with NULL should not match either
+		// id NOT BETWEEN NULL AND 5 is NOT (id >= NULL AND id <= 5): unknown
+		// for id <= 5, but TRUE for id > 5 because the upper bound already
+		// decides it (SQL three-valued logic, as in PostgreSQL/MySQL/SQLite).
 		rows := afQuery(t, db, ctx, "SELECT id FROM v106a_items WHERE id NOT BETWEEN NULL AND 5")
-		if len(rows) != 0 {
-			t.Fatalf("expected 0 rows with NOT BETWEEN NULL, got %d", len(rows))
+		above := afQuery(t, db, ctx, "SELECT id FROM v106a_items WHERE id > 5")
+		if len(rows) != len(above) {
+			t.Fatalf("expected %d rows (id > 5) with NOT BETWEEN NULL AND 5, got %d", len(above), len(rows))
 		}
 	})
 

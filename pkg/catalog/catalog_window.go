@@ -181,6 +181,16 @@ func (c *Catalog) evalWindowExprOnRow(expr query.Expression, row []interface{}, 
 		return e.Value
 	case *query.StringLiteral:
 		return e.Value
+	case *query.FunctionCall:
+		// Over grouped rows an aggregate (RANK() OVER (ORDER BY SUM(x)),
+		// SUM(COUNT(*)) OVER ()) is not computable per row: it must read the
+		// group's already-computed aggregate column. Without this it fell
+		// through to evaluation with table=nil and became NULL for every row.
+		if isAggregateCall(e) {
+			if i := matchAggregateSelectCol(e, selectCols); i >= 0 && i < len(row) {
+				return row[i]
+			}
+		}
 	}
 
 	// Fallback: try evaluateExpression with full row if available
@@ -198,6 +208,66 @@ func (c *Catalog) evalWindowExprOnRow(expr query.Expression, row []interface{}, 
 		}
 	}
 	return nil
+}
+
+// matchAggregateSelectCol returns the index of the aggregate select column
+// computing the same aggregate as fc, or -1.
+func matchAggregateSelectCol(fc *query.FunctionCall, selectCols []selectColInfo) int {
+	funcName := toUpperFast(fc.Name)
+	colName := "*"
+	var argSQL string
+	if len(fc.Args) > 0 {
+		switch arg := fc.Args[0].(type) {
+		case *query.Identifier:
+			colName = arg.Name
+		case *query.QualifiedIdentifier:
+			colName = arg.Column
+		case *query.StarExpr:
+		default:
+			argSQL = exprToSQL(arg)
+		}
+	}
+	for i, sc := range selectCols {
+		if !sc.isAggregate || !strings.EqualFold(sc.aggregateType, funcName) || sc.isDistinct != fc.Distinct {
+			continue
+		}
+		if !strings.EqualFold(sc.aggregateCol, colName) || !aggregateFiltersMatch(sc.aggregateFilter, fc.Filter) {
+			continue
+		}
+		if argSQL != "" && (sc.aggregateExpr == nil || exprToSQL(sc.aggregateExpr) != argSQL) {
+			continue
+		}
+		return i
+	}
+	return -1
+}
+
+// windowAggregateRefs returns every expression a window function over grouped
+// rows reads — function arguments, PARTITION BY and ORDER BY — as ORDER BY
+// terms, so aggregates inside them can be added as hidden group columns.
+func windowAggregateRefs(selectCols []selectColInfo) []*query.OrderByExpr {
+	var refs []*query.OrderByExpr
+	add := func(we *query.WindowExpr) {
+		if we == nil {
+			return
+		}
+		for _, a := range we.Args {
+			refs = append(refs, &query.OrderByExpr{Expr: a})
+		}
+		for _, p := range we.PartitionBy {
+			refs = append(refs, &query.OrderByExpr{Expr: p})
+		}
+		refs = append(refs, we.OrderBy...)
+	}
+	for _, ci := range selectCols {
+		if ci.isWindow {
+			add(ci.windowExpr)
+		}
+		for _, we := range ci.embeddedWindows {
+			add(we)
+		}
+	}
+	return refs
 }
 
 func (c *Catalog) evalWindowPartitions(rows [][]interface{}, colIdx int, we *query.WindowExpr, partitions map[string][]windowPartEntry, partitionOrder []string, selectCols []selectColInfo, table *TableDef, args []interface{}) {

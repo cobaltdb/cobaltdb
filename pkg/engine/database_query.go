@@ -502,6 +502,9 @@ func (db *DB) Begin(ctx context.Context) (*Tx, error) {
 // BeginWith starts a new transaction with options
 
 func (db *DB) BeginWith(ctx context.Context, opts *txn.Options) (*Tx, error) {
+	if opts != nil && opts.Isolation == txn.Serializable {
+		return nil, fmt.Errorf("%w: SERIALIZABLE requested", ErrIsolationNotSupported)
+	}
 	// Acquire connection
 	if err := db.acquireConnection(ctx); err != nil {
 		return nil, err
