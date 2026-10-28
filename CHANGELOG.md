@@ -214,7 +214,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   common in mysqldump output and ORM schemas; it was a parse error). The
   column is refreshed when an UPDATE (including upserts and UPDATE ...
   FROM) changes the row without assigning it, and is shown by SHOW CREATE
-  TABLE and DESCRIBE. Trigger NEW rows do not reflect it.
+  TABLE and DESCRIBE; triggers see the new value in NEW.
 - `REINDEX [table | index]` rebuilds secondary indexes from the table rows
   (all tables without a name); admin-only, refused during a hot backup.
 - Correlated subqueries may reference an outer table two or more levels up

@@ -29,6 +29,8 @@ func TestOnUpdateCurrentTimestamp(t *testing.T) {
 	}
 	defer func() { _ = db.Close() }()
 	mustExec(t, db, ctx, `CREATE TABLE o (id INT PRIMARY KEY, uid INT)`)
+	mustExec(t, db, ctx, `CREATE TABLE seen (id INT PRIMARY KEY AUTO_INCREMENT, ts TEXT)`)
+	mustExec(t, db, ctx, `CREATE TRIGGER u_seen AFTER UPDATE ON u FOR EACH ROW BEGIN INSERT INTO seen (ts) VALUES (NEW.ts); END`)
 	mustExec(t, db, ctx, `INSERT INTO u VALUES (1, 1, '2000-01-01 00:00:00'), (2, 2, '2000-01-01 00:00:00'), (3, 3, '2000-01-01 00:00:00'), (4, 4, '2000-01-01 00:00:00'), (5, 5, '2000-01-01 00:00:00')`)
 	mustExec(t, db, ctx, `INSERT INTO o VALUES (1, 5)`)
 
@@ -44,6 +46,9 @@ func TestOnUpdateCurrentTimestamp(t *testing.T) {
 		{`SELECT ts FROM u WHERE id = 3`, "1999-09-09 09:09:09"},
 		{`SELECT v, ts > '2020' FROM u WHERE id = 4`, "40|true"},
 		{`SELECT v, ts > '2020' FROM u WHERE id = 5`, "50|true"},
+		// Triggers see the refreshed value in NEW: rows 1, 4 (upsert) and
+		// 5 (UPDATE ... FROM); row 2 did not change and row 3 was assigned.
+		{`SELECT COUNT(*), SUM(CASE WHEN ts > '2020' THEN 1 ELSE 0 END) FROM seen`, "5|3"},
 	} {
 		if got := rowsToStr(t, db, ctx, tc.sql); got != tc.want {
 			t.Errorf("%s = %q, want %q", tc.sql, got, tc.want)
