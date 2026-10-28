@@ -254,6 +254,7 @@ const (
 	undoAlterRenameColumn                        // Undo ALTER TABLE RENAME COLUMN
 	undoAlterForeignKeys                         // Undo ALTER TABLE ADD/DROP FOREIGN KEY constraint
 	undoAlterChecks                              // Undo ALTER TABLE ADD/DROP CHECK constraint
+	undoAlterModifyColumn                        // Undo ALTER TABLE MODIFY/ALTER COLUMN: columns, rows, indexes
 	undoAutoIncSeq                               // Undo AutoIncSeq change
 	undoCreateView                               // Undo CREATE VIEW by dropping the view
 	undoDropView                                 // Undo DROP VIEW by restoring the view

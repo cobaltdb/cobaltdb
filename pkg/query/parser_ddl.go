@@ -1498,7 +1498,9 @@ func (p *Parser) parseDropIndex() (*DropIndexStmt, error) {
 	return stmt, nil
 }
 
-// parseAlterTable parses ALTER TABLE ... ADD/DROP/RENAME ...
+// parseAlterTable parses ALTER TABLE name action [, action ...] with the
+// MySQL actions migrations emit (ADD/DROP INDEX, MODIFY, CHANGE, ALTER
+// COLUMN ... DEFAULT, FIRST/AFTER, table options).
 func (p *Parser) parseAlterTable() (*AlterTableStmt, error) {
 	p.advance() // consume ALTER
 
@@ -1514,124 +1516,328 @@ func (p *Parser) parseAlterTable() (*AlterTableStmt, error) {
 		return nil, fmt.Errorf("expected table name, got %s", tableName.Literal)
 	}
 
-	stmt := &AlterTableStmt{Table: tableName.Literal}
-
-	switch p.current().Type {
-	case TokenAdd:
-		// ADD COLUMN
-		p.advance()
-		if isKeywordIdentifier(p.current(), "CONSTRAINT") {
-			if err := p.parseAlterTableAddConstraint(stmt); err != nil {
-				return nil, err
-			}
-			break
-		}
-		p.match(TokenColumn) // COLUMN keyword is optional
-		stmt.Action = "ADD"
-		col, err := p.parseColumnDef()
-		if err != nil {
+	var first *AlterTableStmt
+	for {
+		stmt := &AlterTableStmt{Table: tableName.Literal}
+		if err := p.parseAlterTableAction(stmt); err != nil {
 			return nil, err
 		}
-		stmt.Column = *col
+		if first == nil {
+			first = stmt
+		} else {
+			first.More = append(first.More, stmt)
+		}
+		if !p.match(TokenComma) {
+			break
+		}
+	}
+	return first, nil
+}
+
+// alterName accepts an identifier or a keyword used as a name.
+func (p *Parser) alterName(what string) (string, error) {
+	tok := p.current()
+	if tok.Type == TokenIdentifier || (tok.Literal != "" && tok.Type != TokenEOF && tok.Type != TokenComma &&
+		tok.Type != TokenLParen && tok.Type != TokenSemicolon) {
+		p.advance()
+		return tok.Literal, nil
+	}
+	return "", fmt.Errorf("expected %s, got %s", what, tok.Literal)
+}
+
+// parseColumnPosition parses an optional FIRST or AFTER col.
+func (p *Parser) parseColumnPosition(stmt *AlterTableStmt) error {
+	switch {
+	case isKeywordIdentifier(p.current(), "FIRST"):
+		p.advance()
+		stmt.First = true
+	case isKeywordIdentifier(p.current(), "AFTER") || p.current().Type == TokenAfter:
+		p.advance()
+		col, err := p.alterName("column name after AFTER")
+		if err != nil {
+			return err
+		}
+		stmt.After = col
+	}
+	return nil
+}
+
+// parseIndexKeyword consumes INDEX or KEY, reporting whether one was there.
+func (p *Parser) parseIndexKeyword() bool {
+	if p.current().Type == TokenIndex || p.current().Type == TokenKey {
+		p.advance()
+		return true
+	}
+	return false
+}
+
+// parseAlterIndexDef parses [name] (col, ...) [index options] of ADD INDEX.
+func (p *Parser) parseAlterIndexDef(stmt *AlterTableStmt) error {
+	if p.current().Type != TokenLParen {
+		name, err := p.alterName("index name")
+		if err != nil {
+			return err
+		}
+		stmt.ConstraintName = name
+	}
+	// USING BTREE before the column list
+	if p.current().Type == TokenUsing {
+		p.advance()
+		p.advance()
+	}
+	cols, err := p.parseParenthesizedIndexColumns()
+	if err != nil {
+		return err
+	}
+	stmt.ConstraintColumns = cols
+	p.skipIndexOptions()
+	return nil
+}
+
+// parseParenthesizedIndexColumns parses (col [(len)] [ASC|DESC], ...).
+func (p *Parser) parseParenthesizedIndexColumns() ([]string, error) {
+	if _, err := p.expect(TokenLParen); err != nil {
+		return nil, err
+	}
+	cols, err := p.parseIndexColumnList()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := p.expect(TokenRParen); err != nil {
+		return nil, err
+	}
+	return cols, nil
+}
+
+func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
+	switch p.current().Type {
+	case TokenAdd:
+		p.advance()
+		switch {
+		case isKeywordIdentifier(p.current(), "CONSTRAINT"):
+			if err := p.parseAlterTableAddConstraint(stmt); err != nil {
+				return err
+			}
+		case p.current().Type == TokenForeign || p.current().Type == TokenCheck:
+			stmt.Action = "ADD_CONSTRAINT"
+			if err := p.parseAlterConstraintBody(stmt); err != nil {
+				return err
+			}
+		case p.current().Type == TokenUnique:
+			p.advance()
+			p.parseIndexKeyword()
+			stmt.Action = "ADD_INDEX"
+			stmt.ConstraintType = "UNIQUE"
+			return p.parseAlterIndexDef(stmt)
+		case p.current().Type == TokenIndex || p.current().Type == TokenKey:
+			p.advance()
+			stmt.Action = "ADD_INDEX"
+			stmt.ConstraintType = "INDEX"
+			return p.parseAlterIndexDef(stmt)
+		case isKeywordIdentifier(p.current(), "FULLTEXT") || isKeywordIdentifier(p.current(), "SPATIAL") ||
+			p.current().Type == TokenFulltext:
+			// Like FULLTEXT keys in CREATE TABLE: MATCH scans rows without one.
+			p.advance()
+			p.parseIndexKeyword()
+			stmt.Action = "KEYS_HINT"
+			return p.parseAlterIndexDef(stmt)
+		case p.current().Type == TokenPrimary:
+			p.advance()
+			if _, err := p.expect(TokenKey); err != nil {
+				return err
+			}
+			stmt.Action = "ADD_PRIMARY_KEY"
+			return p.parseAlterIndexDef(stmt)
+		default:
+			p.match(TokenColumn) // COLUMN keyword is optional
+			stmt.Action = "ADD"
+			col, err := p.parseColumnDef()
+			if err != nil {
+				return err
+			}
+			stmt.Column = *col
+			return p.parseColumnPosition(stmt)
+		}
 
 	case TokenDrop:
-		// DROP COLUMN
 		p.advance()
-		if isKeywordIdentifier(p.current(), "CONSTRAINT") {
+		switch {
+		case isKeywordIdentifier(p.current(), "CONSTRAINT") || p.current().Type == TokenCheck:
 			p.advance()
-			constraintName := p.current()
-			if constraintName.Type == TokenIdentifier || (constraintName.Literal != "" && constraintName.Type != TokenEOF) {
-				stmt.Action = "DROP_CONSTRAINT"
-				stmt.ConstraintName = constraintName.Literal
-				p.advance()
-				break
+			name, err := p.alterName("constraint name")
+			if err != nil {
+				return err
 			}
-			return nil, fmt.Errorf("expected constraint name, got %s", constraintName.Literal)
-		}
-		p.match(TokenColumn) // COLUMN keyword is optional
-		stmt.Action = "DROP"
-		colName := p.current()
-		if colName.Type == TokenIdentifier || (colName.Literal != "" && colName.Type != TokenEOF) {
-			stmt.NewName = colName.Literal // Store column name to drop in NewName
+			stmt.Action = "DROP_CONSTRAINT"
+			stmt.ConstraintName = name
+		case p.current().Type == TokenForeign:
 			p.advance()
-		} else {
-			return nil, fmt.Errorf("expected column name, got %s", colName.Literal)
+			if _, err := p.expect(TokenKey); err != nil {
+				return err
+			}
+			name, err := p.alterName("foreign key name")
+			if err != nil {
+				return err
+			}
+			stmt.Action = "DROP_CONSTRAINT"
+			stmt.ConstraintName = name
+		case p.current().Type == TokenIndex || p.current().Type == TokenKey:
+			p.advance()
+			name, err := p.alterName("index name")
+			if err != nil {
+				return err
+			}
+			stmt.Action = "DROP_INDEX"
+			stmt.ConstraintName = name
+		case p.current().Type == TokenPrimary:
+			return fmt.Errorf("ALTER TABLE DROP PRIMARY KEY is not supported")
+		default:
+			p.match(TokenColumn) // COLUMN keyword is optional
+			name, err := p.alterName("column name")
+			if err != nil {
+				return err
+			}
+			stmt.Action = "DROP"
+			stmt.NewName = name // the dropped column
 		}
 
 	case TokenRename:
-		// RENAME TO new_name  OR  RENAME COLUMN old TO new
+		// RENAME [TO|AS] new_name, RENAME COLUMN old TO new
 		p.advance()
-		if p.current().Type == TokenColumn {
-			// RENAME COLUMN old_name TO new_name
-			p.advance()
-			oldName := p.current()
-			if oldName.Type == TokenIdentifier || (oldName.Literal != "" && oldName.Type != TokenEOF) {
-				stmt.OldName = oldName.Literal
-				p.advance()
-			} else {
-				return nil, fmt.Errorf("expected old column name, got %s", oldName.Literal)
+		if p.match(TokenColumn) {
+			oldName, err := p.alterName("old column name")
+			if err != nil {
+				return err
 			}
 			if !strings.EqualFold(p.current().Literal, "TO") {
-				return nil, fmt.Errorf("expected TO, got %s", p.current().Literal)
+				return fmt.Errorf("expected TO, got %s", p.current().Literal)
 			}
 			p.advance()
-			newName := p.current()
-			if newName.Type == TokenIdentifier || (newName.Literal != "" && newName.Type != TokenEOF) {
-				stmt.NewName = newName.Literal
-				p.advance()
-			} else {
-				return nil, fmt.Errorf("expected new column name, got %s", newName.Literal)
+			newName, err := p.alterName("new column name")
+			if err != nil {
+				return err
 			}
 			stmt.Action = "RENAME_COLUMN"
-		} else if strings.EqualFold(p.current().Literal, "TO") {
-			// RENAME TO new_table_name
+			stmt.OldName, stmt.NewName = oldName, newName
+			return nil
+		}
+		if strings.EqualFold(p.current().Literal, "TO") || p.current().Type == TokenAs {
 			p.advance()
-			newTableName := p.current()
-			if newTableName.Type == TokenIdentifier || (newTableName.Literal != "" && newTableName.Type != TokenEOF) {
-				stmt.NewName = newTableName.Literal
-				p.advance()
-			} else {
-				return nil, fmt.Errorf("expected new table name, got %s", newTableName.Literal)
+		}
+		newName, err := p.alterName("new table name")
+		if err != nil {
+			return err
+		}
+		stmt.Action = "RENAME_TABLE"
+		stmt.NewName = newName
+
+	case TokenAlter:
+		// ALTER [COLUMN] col SET DEFAULT expr | DROP DEFAULT
+		p.advance()
+		p.match(TokenColumn)
+		name, err := p.alterName("column name")
+		if err != nil {
+			return err
+		}
+		stmt.OldName = name
+		switch {
+		case p.match(TokenSet):
+			if _, err := p.expect(TokenDefault); err != nil {
+				return err
 			}
-			stmt.Action = "RENAME_TABLE"
-		} else {
-			return nil, fmt.Errorf("expected TO or COLUMN after RENAME, got %s", p.current().Literal)
+			def, err := p.parseExpression()
+			if err != nil {
+				return err
+			}
+			stmt.Action = "SET_DEFAULT"
+			stmt.Column.Default = def
+		case p.match(TokenDrop):
+			if _, err := p.expect(TokenDefault); err != nil {
+				return err
+			}
+			stmt.Action = "DROP_DEFAULT"
+		default:
+			return fmt.Errorf("expected SET DEFAULT or DROP DEFAULT after ALTER COLUMN %s", name)
 		}
 
-	case TokenIdentifier:
-		if (strings.EqualFold(p.current().Literal, "ENABLE") || strings.EqualFold(p.current().Literal, "DISABLE")) &&
-			isKeywordIdentifier(p.peek(), "KEYS") {
+	case TokenIdentifier, TokenDefault:
+		word := strings.ToUpper(p.current().Literal)
+		switch {
+		case word == "MODIFY":
+			p.advance()
+			p.match(TokenColumn)
+			col, err := p.parseColumnDef()
+			if err != nil {
+				return err
+			}
+			stmt.Action = "MODIFY"
+			stmt.Column = *col
+			return p.parseColumnPosition(stmt)
+		case word == "CHANGE":
+			p.advance()
+			p.match(TokenColumn)
+			oldName, err := p.alterName("column name")
+			if err != nil {
+				return err
+			}
+			col, err := p.parseColumnDef()
+			if err != nil {
+				return err
+			}
+			stmt.Action = "CHANGE"
+			stmt.OldName = oldName
+			stmt.Column = *col
+			return p.parseColumnPosition(stmt)
+		case (word == "ENABLE" || word == "DISABLE") && isKeywordIdentifier(p.peek(), "KEYS"):
 			// MySQL's ALTER TABLE ... DISABLE|ENABLE KEYS (mysqldump wraps
 			// every INSERT block in them) only defers non-unique index
 			// maintenance; indexes here are always maintained.
 			p.advance()
 			p.advance()
 			stmt.Action = "KEYS_HINT"
-			return stmt, nil
+		case word == "ENABLE":
+			p.advance()
+			for _, want := range []string{"ROW", "LEVEL", "SECURITY"} {
+				if !strings.EqualFold(p.current().Literal, want) {
+					return fmt.Errorf("expected %s in ENABLE ROW LEVEL SECURITY, got %s", want, p.current().Literal)
+				}
+				p.advance()
+			}
+			stmt.Action = "ENABLE_RLS"
+		case word == "CONVERT":
+			// CONVERT TO CHARACTER SET x [COLLATE y]: text is UTF-8 already.
+			for p.current().Type != TokenComma && p.current().Type != TokenEOF && p.current().Type != TokenSemicolon {
+				p.advance()
+			}
+			stmt.Action = "KEYS_HINT"
+		case word == "ALGORITHM" || word == "LOCK" || word == "FORCE":
+			// Online DDL hints: ALGORITHM=INPLACE, LOCK=NONE, FORCE.
+			p.advance()
+			if p.match(TokenEq) {
+				p.advance()
+			}
+			stmt.Action = "KEYS_HINT"
+		default:
+			// Table options: ENGINE=..., AUTO_INCREMENT=n, COMMENT=...
+			opts := &CreateTableStmt{AutoIncrementStart: -1}
+			start := p.pos
+			if err := p.parseTableOptions(opts); err != nil {
+				return err
+			}
+			if p.pos == start {
+				return fmt.Errorf("unsupported ALTER TABLE action: %s", p.current().Literal)
+			}
+			stmt.Action = "KEYS_HINT"
+			if opts.AutoIncrementStart >= 0 {
+				stmt.Action = "AUTO_INCREMENT"
+				stmt.AutoIncrement = opts.AutoIncrementStart
+			}
 		}
-		if !strings.EqualFold(p.current().Literal, "ENABLE") {
-			return nil, fmt.Errorf("expected ADD, DROP, RENAME, or ENABLE, got %s", p.current().Literal)
-		}
-		p.advance()
-		if !strings.EqualFold(p.current().Literal, "ROW") {
-			return nil, fmt.Errorf("expected ROW after ENABLE, got %s", p.current().Literal)
-		}
-		p.advance()
-		if !strings.EqualFold(p.current().Literal, "LEVEL") {
-			return nil, fmt.Errorf("expected LEVEL after ENABLE ROW, got %s", p.current().Literal)
-		}
-		p.advance()
-		if !strings.EqualFold(p.current().Literal, "SECURITY") {
-			return nil, fmt.Errorf("expected SECURITY after ENABLE ROW LEVEL, got %s", p.current().Literal)
-		}
-		p.advance()
-		stmt.Action = "ENABLE_RLS"
 
 	default:
-		return nil, fmt.Errorf("expected ADD, DROP, RENAME, or ENABLE, got %s", p.current().Literal)
+		return fmt.Errorf("expected ADD, DROP, MODIFY, CHANGE, ALTER, RENAME or a table option, got %s", p.current().Literal)
 	}
-
-	return stmt, nil
+	return nil
 }
 
 func (p *Parser) parseAlterTableAddConstraint(stmt *AlterTableStmt) error {
@@ -1643,16 +1849,35 @@ func (p *Parser) parseAlterTableAddConstraint(stmt *AlterTableStmt) error {
 	stmt.Action = "ADD_CONSTRAINT"
 	stmt.ConstraintName = constraintName.Literal
 	p.advance()
+	return p.parseAlterConstraintBody(stmt)
+}
 
+// parseAlterConstraintBody parses UNIQUE (...), PRIMARY KEY (...), FOREIGN
+// KEY ... REFERENCES ... or CHECK (...) of ADD [CONSTRAINT name].
+func (p *Parser) parseAlterConstraintBody(stmt *AlterTableStmt) error {
 	switch p.current().Type {
+	case TokenPrimary:
+		p.advance()
+		if _, err := p.expect(TokenKey); err != nil {
+			return err
+		}
+		stmt.Action = "ADD_PRIMARY_KEY"
+		return p.parseAlterIndexDef(stmt)
 	case TokenUnique:
 		p.advance()
-		cols, err := p.parseParenthesizedIdentifierList()
+		p.parseIndexKeyword()
+		if p.current().Type != TokenLParen {
+			if _, err := p.alterName("index name"); err != nil {
+				return err
+			}
+		}
+		cols, err := p.parseParenthesizedIndexColumns()
 		if err != nil {
 			return err
 		}
 		stmt.ConstraintType = "UNIQUE"
 		stmt.ConstraintColumns = cols
+		p.skipIndexOptions()
 		return nil
 	case TokenForeign:
 		p.advance()
@@ -1683,27 +1908,6 @@ func (p *Parser) parseAlterTableAddConstraint(stmt *AlterTableStmt) error {
 	default:
 		return fmt.Errorf("unsupported ALTER TABLE ADD CONSTRAINT type: %s", p.current().Literal)
 	}
-}
-
-func (p *Parser) parseParenthesizedIdentifierList() ([]string, error) {
-	if _, err := p.expect(TokenLParen); err != nil {
-		return nil, err
-	}
-	var cols []string
-	for {
-		col, err := p.expect(TokenIdentifier)
-		if err != nil {
-			return nil, err
-		}
-		cols = append(cols, col.Literal)
-		if !p.match(TokenComma) {
-			break
-		}
-	}
-	if _, err := p.expect(TokenRParen); err != nil {
-		return nil, err
-	}
-	return cols, nil
 }
 
 // parseCall parses CALL procedure statement
@@ -2020,4 +2224,38 @@ func (p *Parser) parseCreatePolicy() (*CreatePolicyStmt, error) {
 	}
 
 	return stmt, nil
+}
+
+// parseRenameTable parses MySQL's RENAME TABLE a TO b [, c TO d ...] as
+// ALTER TABLE a RENAME TO b with the further renames in More.
+func (p *Parser) parseRenameTable() (*AlterTableStmt, error) {
+	p.advance() // consume RENAME
+	if p.current().Type != TokenTable && p.current().Type != TokenTables {
+		return nil, fmt.Errorf("expected TABLE after RENAME, got %s", p.current().Literal)
+	}
+	p.advance()
+	var first *AlterTableStmt
+	for {
+		from, err := p.alterName("table name")
+		if err != nil {
+			return nil, err
+		}
+		if !strings.EqualFold(p.current().Literal, "TO") {
+			return nil, fmt.Errorf("expected TO in RENAME TABLE, got %s", p.current().Literal)
+		}
+		p.advance()
+		to, err := p.alterName("new table name")
+		if err != nil {
+			return nil, err
+		}
+		stmt := &AlterTableStmt{Table: from, Action: "RENAME_TABLE", NewName: to}
+		if first == nil {
+			first = stmt
+		} else {
+			first.More = append(first.More, stmt)
+		}
+		if !p.match(TokenComma) {
+			return first, nil
+		}
+	}
 }

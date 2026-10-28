@@ -74,6 +74,9 @@ func RequiredTableAccess(stmt Statement) (checks []TableAccess, adminOnly, table
 		add(s.Name, "DROP")
 	case *AlterTableStmt:
 		add(s.Table, "ALTER")
+		for _, more := range s.More {
+			add(more.Table, "ALTER")
+		}
 	case *DescribeStmt:
 		add(s.Table, "SELECT")
 	case *ShowColumnsStmt:

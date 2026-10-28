@@ -1308,6 +1308,26 @@ func (c *Catalog) applyUndoEntry(entry undoEntry, errorPrefix string) error {
 				return fmt.Errorf("%s storing table def %s after add column undo: %w", errorPrefix, entry.tableName, err)
 			}
 		}
+	case undoAlterModifyColumn:
+		if tbl, exists := c.tables[entry.tableName]; exists {
+			tbl.Columns = entry.oldColumns
+			tbl.buildColumnIndexCache()
+			if t, e := c.tableTrees[entry.tableName]; e {
+				for _, rd := range entry.oldRowData {
+					if err := t.Put(rd.key, rd.val); err != nil {
+						return fmt.Errorf("%s restoring row data for %s after modify column undo: %w", errorPrefix, entry.tableName, err)
+					}
+				}
+			}
+			if len(entry.oldRowData) > 0 {
+				if err := c.rebuildTableIndexesLocked(entry.tableName); err != nil {
+					return fmt.Errorf("%s rebuilding indexes of %s after modify column undo: %w", errorPrefix, entry.tableName, err)
+				}
+			}
+			if err := c.storeTableDef(tbl); err != nil {
+				return fmt.Errorf("%s storing table def %s after modify column undo: %w", errorPrefix, entry.tableName, err)
+			}
+		}
 	case undoAlterDropColumn:
 		return c.undoAlterDropColumnEntry(entry, errorPrefix)
 	case undoAlterRename:
@@ -1823,6 +1843,7 @@ func isDDLUndo(a undoAction) bool {
 	case undoCreateTable, undoDropTable, undoCreateIndex, undoDropIndex,
 		undoCreateFTSIndex, undoDropFTSIndex, undoCreateVectorIndex, undoDropVectorIndex,
 		undoAlterAddColumn, undoAlterDropColumn, undoAlterRename, undoAlterRenameColumn, undoAlterForeignKeys, undoAlterChecks,
+		undoAlterModifyColumn,
 		undoCreateView, undoDropView, undoCreateTrigger, undoDropTrigger,
 		undoCreateProcedure, undoDropProcedure,
 		undoCreateMaterializedView, undoDropMaterializedView,

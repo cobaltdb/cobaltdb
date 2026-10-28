@@ -194,6 +194,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- MySQL ALTER TABLE forms used by migrations: several actions per
+  statement; `ADD [UNIQUE] INDEX|KEY [name] (cols)`, `ADD FOREIGN KEY` /
+  `ADD CHECK` without a constraint name, `DROP INDEX|KEY`,
+  `DROP FOREIGN KEY`, `DROP CHECK`; `MODIFY` and `CHANGE` (existing values
+  are converted and must satisfy the new type, NOT NULL, CHECK and UNIQUE);
+  `ALTER COLUMN ... SET DEFAULT | DROP DEFAULT`; `FIRST` / `AFTER col`
+  (rows are rewritten in the new column order); table options
+  (`AUTO_INCREMENT=n` sets the next id, `ENGINE=` etc. are accepted),
+  `CONVERT TO CHARACTER SET`, `ALGORITHM=`/`LOCK=`; `RENAME TABLE a TO b
+  [, ...]`. All of it rolls back with the transaction.
 - Schema-qualified names everywhere a table is named (`CREATE/ALTER/DROP/
   TRUNCATE TABLE app.t`, `INSERT INTO app.t`, `DELETE FROM app.t`,
   `CREATE INDEX ... ON app.t`, `REFERENCES app.t`, `app.t.col`); MySQL

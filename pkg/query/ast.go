@@ -1692,6 +1692,14 @@ type AlterTableStmt struct {
 	ConstraintColumns []string
 	ConstraintCheck   Expression
 	ForeignKey        *ForeignKeyDef
+	// Position of an added or modified column: First, or After a column
+	// (MySQL FIRST / AFTER col); neither keeps it where it is (added: last).
+	First bool
+	After string
+	// AutoIncrement is the next id for Action "AUTO_INCREMENT".
+	AutoIncrement int64
+	// More holds the further actions of ALTER TABLE t action, action, ...
+	More []*AlterTableStmt
 }
 
 func (s *AlterTableStmt) nodeType() string { return "AlterTableStmt" }

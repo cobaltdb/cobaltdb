@@ -409,6 +409,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   KEY definitions, table options, UNSIGNED/ENUM; see
   `integration/mysqldump_import_test.go`). Index names are catalog-wide, so a
   KEY name already used by another table is prefixed with the table name.
+- **ALTER TABLE** — `parseAlterTable` returns the first action with the
+  rest in `AlterTableStmt.More` (executed in order). MODIFY/CHANGE and
+  ALTER COLUMN DEFAULT go through `Catalog.AlterTableModifyColumn`
+  (`catalog_alter_modify.go`), FIRST/AFTER through `Catalog.MoveColumn`;
+  both rewrite rows (values are positional) and record
+  `undoAlterModifyColumn`, which restores columns, rows and indexes on
+  rollback. Changing primary key membership is not supported.
 - **information_schema** — `catalog_information_schema.go` builds the
   requested `information_schema.*` tables from the catalog when a SELECT
   names them (`registerInformationSchemaTables`, registered like derived

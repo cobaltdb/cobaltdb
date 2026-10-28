@@ -141,6 +141,8 @@ func (p *Parser) parseStatement() (Statement, error) {
 		return p.parseRefresh()
 	case TokenAlter:
 		return p.parseAlterTable()
+	case TokenRename:
+		return p.parseRenameTable()
 	case TokenShow:
 		return p.parseShow()
 	case TokenUse:
@@ -1141,6 +1143,9 @@ func tableNamePosition(prev []Token, stmtStart, depth int) bool {
 		return true
 	case last.Type == TokenFrom:
 		return depth == 0
+	case strings.EqualFold(last.Literal, "TO"):
+		// RENAME TABLE a TO b, ALTER TABLE a RENAME TO b
+		return prev[stmtStart].Type == TokenRename || prev[stmtStart].Type == TokenAlter
 	case last.Type == TokenExists:
 		// DROP TABLE IF EXISTS / CREATE TABLE IF NOT EXISTS
 		return n-2 >= stmtStart && (prev[n-2].Type == TokenIf || prev[n-2].Type == TokenNot)

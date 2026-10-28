@@ -403,7 +403,6 @@ func TestParserProductionEntryCoverage(t *testing.T) {
 		func(p *Parser) { _, _ = p.parseDrop() },
 		func(p *Parser) { _, _ = p.parseAlterTable() },
 		func(p *Parser) { _ = p.parseAlterTableAddConstraint(&AlterTableStmt{}) },
-		func(p *Parser) { _, _ = p.parseParenthesizedIdentifierList() },
 		func(p *Parser) { _, _ = p.parseCall() },
 		func(p *Parser) { _, _ = p.parseCallArg() },
 		func(p *Parser) { _, _ = p.parseCreateMaterializedView() },

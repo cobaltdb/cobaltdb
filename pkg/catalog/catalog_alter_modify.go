@@ -1,0 +1,337 @@
+package catalog
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
+)
+
+// AlterTableModifyColumn implements MySQL's ALTER TABLE ... MODIFY COLUMN
+// (stmt.Action "MODIFY": stmt.Column is the new definition of the column
+// named stmt.Column.Name) and ALTER COLUMN ... SET DEFAULT / DROP DEFAULT
+// (Action "SET_DEFAULT" / "DROP_DEFAULT", stmt.OldName names the column).
+//
+// Existing values are converted to the new type and must satisfy its NOT
+// NULL, CHECK and (newly added) UNIQUE constraints, else nothing changes.
+// The column keeps its primary key membership and its UNIQUE flag, as MySQL
+// keeps a column's keys across MODIFY; making a column part of the primary
+// key is not supported. Changed rows are rewritten and the table's indexes
+// rebuilt; rolling back a transaction restores columns, rows and indexes.
+func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	defer c.invalidateSchemaCache()
+
+	table, exists := c.tables[stmt.Table]
+	if !exists {
+		return ErrTableNotFound
+	}
+	name := stmt.Column.Name
+	if stmt.Action != "MODIFY" {
+		name = stmt.OldName
+	}
+	idx := -1
+	for i, col := range table.Columns {
+		if strings.EqualFold(col.Name, name) {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return fmt.Errorf("column %s not found in table %s", name, stmt.Table)
+	}
+	old := table.Columns[idx]
+
+	newCol := old
+	switch stmt.Action {
+	case "MODIFY":
+		if stmt.Column.PrimaryKey && !old.PrimaryKey && !containsFold(table.PrimaryKey, old.Name) {
+			return fmt.Errorf("ALTER TABLE MODIFY cannot add column %s to the primary key", old.Name)
+		}
+		newCol = ColumnDef{
+			Name:          old.Name,
+			Type:          tokenTypeToColumnType(stmt.Column.Type),
+			NotNull:       stmt.Column.NotNull,
+			Unique:        old.Unique || stmt.Column.Unique,
+			PrimaryKey:    old.PrimaryKey,
+			AutoIncrement: stmt.Column.AutoIncrement,
+			Default:       exprToSQL(stmt.Column.Default),
+			CheckStr:      exprToSQL(stmt.Column.Check),
+			CheckName:     stmt.Column.CheckName,
+			Check:         stmt.Column.Check,
+			defaultExpr:   stmt.Column.Default,
+			OnUpdate:      exprToSQL(stmt.Column.OnUpdate),
+			onUpdateExpr:  stmt.Column.OnUpdate,
+			Collation:     old.Collation,
+			Dimensions:    stmt.Column.Dimensions,
+		}
+		if newCol.PrimaryKey || containsFold(table.PrimaryKey, old.Name) {
+			newCol.NotNull = true
+		}
+	case "SET_DEFAULT":
+		newCol.Default = exprToSQL(stmt.Column.Default)
+		newCol.defaultExpr = stmt.Column.Default
+	case "DROP_DEFAULT":
+		newCol.Default = ""
+		newCol.defaultExpr = nil
+	default:
+		return fmt.Errorf("unsupported column change: %s", stmt.Action)
+	}
+
+	newColumns := make([]ColumnDef, len(table.Columns))
+	copy(newColumns, table.Columns)
+	newColumns[idx] = newCol
+	newTable := *table
+	newTable.Columns = newColumns
+	newTable.columnIndices = nil
+
+	type rowUpdate struct{ key, data, old []byte }
+	var updates []rowUpdate
+	if tree, ok := c.tableTrees[stmt.Table]; ok && stmt.Action == "MODIFY" {
+		newlyUnique := newCol.Unique && !old.Unique
+		seen := map[string]bool{}
+		iter, err := tree.Scan(nil, nil)
+		if err != nil {
+			return fmt.Errorf("failed to scan table for ALTER TABLE MODIFY: %w", err)
+		}
+		defer iter.Close()
+		for iter.HasNext() {
+			key, data, err := iter.Next()
+			if err != nil {
+				return fmt.Errorf("failed to read row during ALTER TABLE MODIFY: %w", err)
+			}
+			vrow, err := decodeVersionedRow(data, len(table.Columns))
+			if err != nil {
+				return fmt.Errorf("failed to decode row in table %s during ALTER TABLE MODIFY: %w", stmt.Table, err)
+			}
+			if vrow.Version.DeletedAt > 0 { // tombstones keep their old value
+				continue
+			}
+			values := vrow.Data
+			if idx >= len(values) {
+				continue
+			}
+			v, err := convertColumnValue(newCol, values[idx])
+			if err != nil {
+				return fmt.Errorf("column '%s': %w", newCol.Name, err)
+			}
+			if v == nil && newCol.NotNull {
+				return fmt.Errorf("column '%s' cannot be NOT NULL: a row holds NULL", newCol.Name)
+			}
+			if newlyUnique && v != nil {
+				k := ValueToStringKey(v)
+				if seen[k] {
+					return fmt.Errorf("column '%s' cannot be UNIQUE: duplicate value %s", newCol.Name, k)
+				}
+				seen[k] = true
+			}
+			if newCol.Check != nil {
+				row := append([]interface{}(nil), values...)
+				row[idx] = v
+				ok, err := evaluateWhere(c, row, newTable.Columns, newCol.Check, nil)
+				if err != nil {
+					return fmt.Errorf("column '%s': CHECK: %w", newCol.Name, err)
+				}
+				if !ok && !checkIsUnknown(c, row, newTable.Columns, newCol.Check) {
+					return fmt.Errorf("column '%s': an existing row violates its CHECK constraint", newCol.Name)
+				}
+			}
+			if !valuesIdentical(v, values[idx]) {
+				values[idx] = v
+				newData, err := encodeVersionedRowFull(values, vrow.Version)
+				if err != nil {
+					return fmt.Errorf("failed to encode row during ALTER TABLE MODIFY: %w", err)
+				}
+				updates = append(updates, rowUpdate{
+					key:  append([]byte(nil), key...),
+					data: newData,
+					old:  append([]byte(nil), data...),
+				})
+			}
+		}
+	}
+
+	if c.isCurrentTxnActive() {
+		oldCols := make([]ColumnDef, len(table.Columns))
+		copy(oldCols, table.Columns)
+		var oldRows []struct{ key, val []byte }
+		for _, u := range updates {
+			oldRows = append(oldRows, struct{ key, val []byte }{u.key, u.old})
+		}
+		c.appendUndoEntry(undoEntry{
+			action:     undoAlterModifyColumn,
+			tableName:  stmt.Table,
+			oldColumns: oldCols,
+			oldRowData: oldRows,
+		})
+	}
+
+	table.Columns = newColumns
+	table.buildColumnIndexCache()
+	if len(updates) > 0 {
+		tree := c.tableTrees[stmt.Table]
+		for _, u := range updates {
+			if err := tree.Put(u.key, u.data); err != nil {
+				return fmt.Errorf("failed to update row during ALTER TABLE MODIFY: %w", err)
+			}
+		}
+		if err := c.rebuildTableIndexesLocked(stmt.Table); err != nil {
+			return err
+		}
+	}
+	return c.storeTableDef(table)
+}
+
+// convertColumnValue converts an existing value to col's type, as a write
+// would (enforceColumnTypes); a TEXT column takes a number's text.
+func convertColumnValue(col ColumnDef, v interface{}) (interface{}, error) {
+	if v == nil {
+		return nil, nil
+	}
+	switch col.Type {
+	case "INTEGER":
+		return coerceIntegerColumnValue(v)
+	case "REAL":
+		return coerceRealColumnValue(v)
+	case "TEXT":
+		if _, isString := v.(string); !isString {
+			if _, isBool := v.(bool); !isBool {
+				return ValueToStringKey(v), nil
+			}
+		}
+	}
+	return v, nil
+}
+
+// checkIsUnknown reports whether a CHECK evaluated to NULL, which passes.
+func checkIsUnknown(c *Catalog, row []interface{}, columns []ColumnDef, check query.Expression) bool {
+	v, err := evaluateExpression(c, row, columns, check, nil)
+	return err == nil && v == nil
+}
+
+func valuesIdentical(a, b interface{}) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return fmt.Sprintf("%T:%v", a, a) == fmt.Sprintf("%T:%v", b, b)
+}
+
+// MoveColumn moves column name of table to the front (first) or after
+// column after (MySQL ADD/MODIFY ... FIRST | AFTER col). Rows store values
+// by position, so every row is rewritten; SELECT * and INSERT without a
+// column list follow the new order. Rolling back restores the old order.
+func (c *Catalog) MoveColumn(tableName, name string, first bool, after string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	defer c.invalidateSchemaCache()
+
+	table, exists := c.tables[tableName]
+	if !exists {
+		return ErrTableNotFound
+	}
+	from := -1
+	for i, col := range table.Columns {
+		if strings.EqualFold(col.Name, name) {
+			from = i
+		}
+	}
+	if from < 0 {
+		return fmt.Errorf("column %s not found in table %s", name, tableName)
+	}
+	// order[i] is the old position of the column that ends up at i.
+	order := make([]int, 0, len(table.Columns))
+	for i := range table.Columns {
+		if i != from {
+			order = append(order, i)
+		}
+	}
+	to := 0
+	if !first {
+		to = -1
+		for i, old := range order {
+			if strings.EqualFold(table.Columns[old].Name, after) {
+				to = i + 1
+				break
+			}
+		}
+		if to < 0 {
+			return fmt.Errorf("column %s not found in table %s", after, tableName)
+		}
+	}
+	order = append(order[:to], append([]int{from}, order[to:]...)...)
+	moved := false
+	for i, old := range order {
+		if i != old {
+			moved = true
+			break
+		}
+	}
+	if !moved {
+		return nil
+	}
+
+	newColumns := make([]ColumnDef, len(order))
+	for i, old := range order {
+		newColumns[i] = table.Columns[old]
+	}
+	type rowUpdate struct{ key, data, old []byte }
+	var updates []rowUpdate
+	if tree, ok := c.tableTrees[tableName]; ok {
+		iter, err := tree.Scan(nil, nil)
+		if err != nil {
+			return fmt.Errorf("failed to scan table to move column: %w", err)
+		}
+		defer iter.Close()
+		for iter.HasNext() {
+			key, data, err := iter.Next()
+			if err != nil {
+				return fmt.Errorf("failed to read row to move column: %w", err)
+			}
+			vrow, err := decodeVersionedRow(data, len(table.Columns))
+			if err != nil {
+				return fmt.Errorf("failed to decode row in table %s to move column: %w", tableName, err)
+			}
+			values := make([]interface{}, len(order))
+			for i, old := range order {
+				if old < len(vrow.Data) {
+					values[i] = vrow.Data[old]
+				}
+			}
+			newData, err := encodeVersionedRowFull(values, vrow.Version)
+			if err != nil {
+				return fmt.Errorf("failed to encode row to move column: %w", err)
+			}
+			updates = append(updates, rowUpdate{
+				key:  append([]byte(nil), key...),
+				data: newData,
+				old:  append([]byte(nil), data...),
+			})
+		}
+	}
+
+	if c.isCurrentTxnActive() {
+		oldCols := make([]ColumnDef, len(table.Columns))
+		copy(oldCols, table.Columns)
+		var oldRows []struct{ key, val []byte }
+		for _, u := range updates {
+			oldRows = append(oldRows, struct{ key, val []byte }{u.key, u.old})
+		}
+		c.appendUndoEntry(undoEntry{
+			action:     undoAlterModifyColumn,
+			tableName:  tableName,
+			oldColumns: oldCols,
+			oldRowData: oldRows,
+		})
+	}
+	table.Columns = newColumns
+	table.buildColumnIndexCache()
+	if tree, ok := c.tableTrees[tableName]; ok {
+		for _, u := range updates {
+			if err := tree.Put(u.key, u.data); err != nil {
+				return fmt.Errorf("failed to rewrite row to move column: %w", err)
+			}
+		}
+	}
+	return c.storeTableDef(table)
+}

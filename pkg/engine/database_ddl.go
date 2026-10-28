@@ -200,7 +200,75 @@ func (db *DB) executeCreateForeignTable(ctx context.Context, stmt *query.CreateF
 
 // executeAlterTable executes ALTER TABLE
 func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt) (Result, error) {
+	// ALTER TABLE t a, b, ...: the actions in order, stopping at the first
+	// failure (the ones before it stay applied, as in MySQL).
+	if len(stmt.More) > 0 {
+		head := *stmt
+		head.More = nil
+		for _, action := range append([]*query.AlterTableStmt{&head}, stmt.More...) {
+			if _, err := db.executeAlterTable(ctx, action); err != nil {
+				return Result{}, err
+			}
+		}
+		return Result{}, nil
+	}
 	switch stmt.Action {
+	case "ADD_INDEX":
+		name := stmt.ConstraintName
+		if name == "" && len(stmt.ConstraintColumns) > 0 {
+			name = stmt.ConstraintColumns[0] // MySQL names it after its first column
+		}
+		idx := &query.CreateIndexStmt{
+			Index:   db.tableIndexName(stmt.Table, name, stmt.ConstraintColumns),
+			Table:   stmt.Table,
+			Columns: stmt.ConstraintColumns,
+			Unique:  stmt.ConstraintType == "UNIQUE",
+		}
+		if err := db.catalog.CreateIndex(idx); err != nil {
+			return Result{}, err
+		}
+		return Result{}, nil
+	case "DROP_INDEX":
+		if err := db.catalog.DropIndex(db.indexNameOnTable(stmt.Table, stmt.ConstraintName)); err != nil {
+			return Result{}, err
+		}
+		return Result{}, nil
+	case "ADD_PRIMARY_KEY":
+		table, err := db.catalog.GetTable(stmt.Table)
+		if err != nil {
+			return Result{}, err
+		}
+		same := len(table.PrimaryKey) == len(stmt.ConstraintColumns)
+		for i := 0; same && i < len(table.PrimaryKey); i++ {
+			same = strings.EqualFold(table.PrimaryKey[i], stmt.ConstraintColumns[i])
+		}
+		if !same {
+			return Result{}, fmt.Errorf("changing the primary key of %s is not supported", stmt.Table)
+		}
+		return Result{}, nil
+	case "MODIFY", "CHANGE":
+		if stmt.Action == "CHANGE" && !strings.EqualFold(stmt.OldName, stmt.Column.Name) {
+			rename := &query.AlterTableStmt{Table: stmt.Table, Action: "RENAME_COLUMN", OldName: stmt.OldName, NewName: stmt.Column.Name}
+			if err := db.catalog.AlterTableRenameColumn(rename); err != nil {
+				return Result{}, err
+			}
+		}
+		modify := *stmt
+		modify.Action = "MODIFY"
+		if err := db.catalog.AlterTableModifyColumn(&modify); err != nil {
+			return Result{}, err
+		}
+		return db.moveAlteredColumn(stmt)
+	case "SET_DEFAULT", "DROP_DEFAULT":
+		if err := db.catalog.AlterTableModifyColumn(stmt); err != nil {
+			return Result{}, err
+		}
+		return Result{}, nil
+	case "AUTO_INCREMENT":
+		if err := db.catalog.SetAutoIncrementStart(stmt.Table, stmt.AutoIncrement); err != nil {
+			return Result{}, err
+		}
+		return Result{}, nil
 	case "ADD":
 		if err := db.catalog.AlterTableAddColumn(stmt); err != nil {
 			return Result{}, err
@@ -224,6 +292,7 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 				return Result{}, fmt.Errorf("creating unique constraint %s: %w", stmt.Column.UniqueName, err)
 			}
 		}
+		return db.moveAlteredColumn(stmt)
 	case "DROP":
 		if err := db.catalog.AlterTableDropColumn(stmt); err != nil {
 			return Result{}, err
@@ -277,6 +346,17 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 		return Result{}, fmt.Errorf("unsupported ALTER TABLE action: %s", stmt.Action)
 	}
 	return Result{RowsAffected: 0}, nil
+}
+
+// moveAlteredColumn applies FIRST / AFTER col of an added or modified column.
+func (db *DB) moveAlteredColumn(stmt *query.AlterTableStmt) (Result, error) {
+	if !stmt.First && stmt.After == "" {
+		return Result{}, nil
+	}
+	if err := db.catalog.MoveColumn(stmt.Table, stmt.Column.Name, stmt.First, stmt.After); err != nil {
+		return Result{}, err
+	}
+	return Result{}, nil
 }
 
 // executeDropTable executes DROP TABLE

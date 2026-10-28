@@ -673,7 +673,7 @@ func TestCoverage_AlterTable_UnsupportedAction(t *testing.T) {
 	// Directly call executeAlterTable with unsupported action
 	_, err := db.executeAlterTable(ctx, &query.AlterTableStmt{
 		Table:  "alt_unsup",
-		Action: "MODIFY",
+		Action: "BOGUS",
 	})
 	if err == nil {
 		t.Error("expected error for unsupported action")
