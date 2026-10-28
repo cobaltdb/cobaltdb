@@ -134,6 +134,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Correlated subqueries may reference an outer table two or more levels up
+  when the reference is qualified (`... EXISTS (SELECT ... WHERE l.amt >
+  c.lim)` nested inside a subquery of `c`).
 - Scheduled hot backups: `Options.Backup.Interval` (engine) and
   `-backup-dir` / `-backup-interval` / `-backup-keep` (server; env
   `COBALTDB_BACKUP_DIR`, `COBALTDB_BACKUP_INTERVAL`, `COBALTDB_BACKUP_KEEP`)

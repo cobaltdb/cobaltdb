@@ -1838,7 +1838,45 @@ func resolveOuterRefsInQueryScoped(subquery *query.SelectStmt, outerRow []interf
 	for name := range outerUnqualified {
 		innerTables[outerUnqualifiedKey+name] = true
 	}
+	return resolveOuterRefsInQueryWith(subquery, outerRow, outerColumns, innerTables)
+}
 
+// resolveOuterRefsInNestedQuery resolves, inside a subquery nested in the
+// subquery being resolved, the qualified references to the outer row: a
+// table the nested query (or any query between it and the outer one)
+// declares shadows the outer one. Unqualified names are left to the nested
+// query's own resolution. Without this, an innermost subquery that named
+// the outermost table two levels up failed with "column not found".
+func resolveOuterRefsInNestedQuery(nested *query.SelectStmt, outerRow []interface{}, outerColumns []ColumnDef, innerTables map[string]bool) *query.SelectStmt {
+	if nested == nil {
+		return nil
+	}
+	scope := make(map[string]bool, len(innerTables)+1+len(nested.Joins))
+	for name := range innerTables {
+		if !strings.HasPrefix(name, outerUnqualifiedKey) {
+			scope[name] = true
+		}
+	}
+	addRef := func(ref *query.TableRef) {
+		if ref == nil {
+			return
+		}
+		if ref.Alias != "" {
+			scope[toLowerFast(ref.Alias)] = true
+		} else {
+			scope[toLowerFast(ref.Name)] = true
+		}
+	}
+	addRef(nested.From)
+	for _, join := range nested.Joins {
+		if join != nil {
+			addRef(join.Table)
+		}
+	}
+	return resolveOuterRefsInQueryWith(nested, outerRow, outerColumns, scope)
+}
+
+func resolveOuterRefsInQueryWith(subquery *query.SelectStmt, outerRow []interface{}, outerColumns []ColumnDef, innerTables map[string]bool) *query.SelectStmt {
 	// Clone the subquery and resolve outer references
 	result := *subquery // shallow copy
 
@@ -1984,10 +2022,19 @@ func resolveOuterRefsInExpr(expr query.Expression, outerRow []interface{}, outer
 				changed = true
 			}
 		}
+		sub := e.Subquery
+		if sub != nil {
+			sub = resolveOuterRefsInNestedQuery(sub, outerRow, outerColumns, innerTables)
+			changed = true
+		}
 		if changed {
-			return &query.InExpr{Expr: left, List: newList, Not: e.Not, Subquery: e.Subquery}
+			return &query.InExpr{Expr: left, List: newList, Not: e.Not, Subquery: sub}
 		}
 		return e
+	case *query.SubqueryExpr:
+		return &query.SubqueryExpr{Query: resolveOuterRefsInNestedQuery(e.Query, outerRow, outerColumns, innerTables)}
+	case *query.ExistsExpr:
+		return &query.ExistsExpr{Subquery: resolveOuterRefsInNestedQuery(e.Subquery, outerRow, outerColumns, innerTables), Not: e.Not}
 	case *query.BetweenExpr:
 		expr := resolveOuterRefsInExpr(e.Expr, outerRow, outerColumns, innerTables)
 		lower := resolveOuterRefsInExpr(e.Lower, outerRow, outerColumns, innerTables)

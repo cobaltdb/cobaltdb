@@ -394,17 +394,16 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     parses as a column reference), so they need parser work rather than a handler. Use
     `CAST(x AS SIGNED)` instead of `CONVERT`. Everything else in the common MySQL scalar
     set is implemented — see `integration/mysql_compat_functions_test.go`.
-- **Two-level correlated subqueries fail closed** — one-level correlation (a subquery
+- **Multi-level correlated subqueries** — one-level correlation (a subquery
   referencing the outer query's columns, qualified or — when no table of the
   subquery has the name and exactly one outer column does — unqualified, see
-  `Catalog.outerUnqualifiedNames`) works, but an innermost subquery that references
-  the *outermost* table two levels up is never resolved: `resolveOuterRefsInExpr`
-  (`pkg/catalog/catalog_core.go`) has no `SubqueryExpr`/`ExistsExpr` case, so at the inner
-  level the reference is not among the inner query's columns and the query fails with a
-  clean `column not found: <table>.<column>` error — no silent wrong results (probed and
-  verified 2026-09-28; MySQL supports multi-level correlation). Restructure such queries
-  (e.g. join the intermediate table instead) until recursive outer-reference resolution
-  is implemented.
+  `Catalog.outerUnqualifiedNames`) works, and a subquery nested further down
+  may reference an outer table *qualified* (`l.amt > c.lim` two levels below
+  `c`): `resolveOuterRefsInExpr` substitutes the outer row into nested
+  `SubqueryExpr`/`ExistsExpr`/`IN (SELECT ...)` queries through
+  `resolveOuterRefsInNestedQuery`, where a table the nested query declares
+  shadows the outer one. An *unqualified* name two levels up is not resolved
+  and fails with a clean `column not found` error.
 - **Numeric column types are enforced on write** (`enforceColumnTypes`,
   `pkg/catalog/catalog_column_types.go`, called from every row validator):
   INTEGER values are coerced to int64 (fractions round half away from zero),
