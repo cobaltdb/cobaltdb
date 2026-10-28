@@ -767,7 +767,7 @@ func (cat *Catalog) resolveJoinTableDef(ref *query.TableRef) (*TableDef, bool) {
 	// Derived table (subquery): infer output column names from its SELECT list
 	// so JOINs against a subquery don't drop the subquery's columns.
 	if ref.Subquery != nil {
-		if names, ok := derivedSelectColumnNames(ref.Subquery); ok {
+		if names, ok := cat.derivedColumnNames(ref.Subquery); ok {
 			cols := make([]ColumnDef, len(names))
 			for i, n := range names {
 				cols[i] = ColumnDef{Name: n, Type: "TEXT"}
@@ -806,6 +806,79 @@ func (cat *Catalog) resolveJoinTableDef(ref *query.TableRef) (*TableDef, bool) {
 		return &TableDef{Name: name, Columns: cols}, true
 	}
 	return nil, false
+}
+
+// derivedColumnNames returns the output column names of a derived table's
+// query: derivedSelectColumnNames, with SELECT * and t.* expanded to the
+// columns of the query's sources (the FROM table followed by each joined
+// one, the order a join row has). Derived tables selecting * used to drop
+// all their columns from a JOIN's projection. Queries whose shape is not
+// modeled here (USING/NATURAL joins under a star, unnamed expressions) are
+// asked directly; that fails, and the columns stay unknown, only when the
+// query needs bound parameters.
+func (cat *Catalog) derivedColumnNames(sel *query.SelectStmt) ([]string, bool) {
+	if names, ok := derivedSelectColumnNames(sel); ok {
+		return names, true
+	}
+	if names, ok := cat.expandDerivedStars(sel); ok {
+		return names, true
+	}
+	cols, _, err := cat.selectLocked(sel, nil)
+	if err != nil {
+		return nil, false
+	}
+	return cols, true
+}
+
+func (cat *Catalog) expandDerivedStars(sel *query.SelectStmt) ([]string, bool) {
+	if sel.From == nil {
+		return nil, false
+	}
+	type source struct {
+		ref  *query.TableRef
+		cols []ColumnDef
+	}
+	var sources []source
+	refs := []*query.TableRef{sel.From}
+	for _, j := range sel.Joins {
+		if j == nil || j.Table == nil || j.Natural || len(j.Using) > 0 {
+			return nil, false
+		}
+		refs = append(refs, j.Table)
+	}
+	for _, r := range refs {
+		def, ok := cat.resolveJoinTableDef(r)
+		if !ok || def == nil {
+			return nil, false
+		}
+		sources = append(sources, source{ref: r, cols: def.Columns})
+	}
+	var names []string
+	for _, col := range sel.Columns {
+		star, isStar := col.(*query.StarExpr)
+		if !isStar {
+			one, ok := derivedSelectColumnNames(&query.SelectStmt{Columns: []query.Expression{col}})
+			if !ok {
+				return nil, false
+			}
+			names = append(names, one...)
+			continue
+		}
+		matched := false
+		for _, src := range sources {
+			if star.Table != "" && !strings.EqualFold(star.Table, src.ref.Alias) && !strings.EqualFold(star.Table, src.ref.Name) {
+				continue
+			}
+			matched = true
+			for _, c := range src.cols {
+				names = append(names, c.Name)
+			}
+		}
+		if !matched {
+			return nil, false
+		}
+	}
+	return names, true
 }
 
 // derivedSelectColumnNames infers the output column names of a derived-table

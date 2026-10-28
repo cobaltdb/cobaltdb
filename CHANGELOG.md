@@ -40,6 +40,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- A derived table selecting `*` (or `t.*`) in a JOIN lost all its columns:
+  `SELECT a.v, x.w FROM a JOIN (SELECT * FROM b) x ...` returned only `a.v`.
 - `SELECT owner, SUM(amt) FROM acc JOIN tx ...` with `amt` (unqualified) in a
   joined table returned NULL for SUM/MIN/MAX/AVG and 0 for COUNT: the
   aggregate's column was looked up only in the FROM table. The same happened
