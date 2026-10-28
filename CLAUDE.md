@@ -367,6 +367,20 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   older reports. The remaining serialization points are DDL, RLS-enabled reads (see below),
   and the single-writer commit path.
 - **HA / clustering** — No built-in sharding, Raft/Paxos, or automatic failover.
+- **ORDER BY resolution** — an ORDER BY item that is not a plain result
+  column gets a hidden result column that is stripped before returning:
+  `addHiddenOrderByCols` (single table, including window functions),
+  `resolveHiddenJoinOrderByCols` (JOINs, evaluated on the joined row) and
+  `addHiddenGroupOrderByExprs` (grouped queries, evaluated per group like a
+  SELECT expression with embedded aggregates). A resolver that cannot find a
+  column must never skip the item silently — that returned unsorted rows.
+  `resolvePositionalRefs` rewrites `ORDER BY n` to the n-th SELECT expression
+  and substitutes SELECT aliases inside ORDER BY expressions. NULLs sort last
+  ASC / first DESC (PostgreSQL order; MySQL sorts them first ASC).
+- **Window frames** — explicit ROWS and RANGE frames are resolved by
+  `windowFrameResolver` (`catalog_window.go`); RANGE uses peers for CURRENT
+  ROW and value distance for `n PRECEDING/FOLLOWING` (one numeric ORDER BY
+  item). Named windows (`WINDOW w AS (...)`) are not supported (parse error).
 - **MySQL expression-semantics divergences** — the wire protocol is MySQL-compatible, but a
   few expression semantics are not:
   - **Division by zero raises an error**; MySQL returns NULL for `1/0` and `1%0`. Note the

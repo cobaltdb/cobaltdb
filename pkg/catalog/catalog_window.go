@@ -428,19 +428,13 @@ func (c *Catalog) windowSamePeer(we *query.WindowExpr, e1, e2 windowPartEntry, s
 
 // evalWindowOffsetFunc handles LAG, LEAD, FIRST_VALUE, LAST_VALUE, NTILE, NTH_VALUE window functions.
 func (c *Catalog) evalWindowOffsetFunc(rows [][]interface{}, colIdx int, entries []windowPartEntry, we *query.WindowExpr, selectCols []selectColInfo, table *TableDef, args []interface{}) bool {
-	if we.Frame != nil && we.Frame.Mode == "ROWS" {
+	if we.Frame != nil {
 		switch we.Function {
 		case "FIRST_VALUE", "LAST_VALUE", "NTH_VALUE":
+			frame := newWindowFrameResolver(we, entries)
 			for i, entry := range entries {
 				rows[entry.originalIdx][colIdx] = nil
-				start := frameRowBound(we.Frame.Start, i, len(entries))
-				end := frameRowBound(we.Frame.End, i, len(entries))
-				if start < 0 {
-					start = 0
-				}
-				if end >= len(entries) {
-					end = len(entries) - 1
-				}
+				start, end := frame.bounds(i)
 				if start > end || len(we.Args) == 0 {
 					continue
 				}
@@ -889,9 +883,156 @@ func frameRowBound(b *query.WindowFrameBound, i, n int) int {
 	return i
 }
 
+// windowFrameResolver resolves an explicit frame (ROWS/RANGE BETWEEN ...) to
+// physical row positions within one sorted partition.
+//
+// ROWS bounds count rows. RANGE bounds are value based: CURRENT ROW extends
+// to the row's peers (equal ORDER BY values), and <n> PRECEDING/FOLLOWING
+// covers the rows whose ORDER BY value lies within n of the current row's
+// (the parser requires exactly one ORDER BY item for that form). Both used to
+// be treated as ROWS, so an explicit RANGE frame silently dropped peers or
+// counted rows instead of values. A row whose ORDER BY value is NULL, or a
+// partition whose values are not numeric, gets its peers as the offset
+// frame.
+type windowFrameResolver struct {
+	frame     *query.WindowFrame
+	n         int
+	peerStart []int // RANGE: first peer of each row
+	peerEnd   []int // RANGE: last peer of each row
+	keys      []float64
+	numeric   bool // RANGE offsets: every non-NULL key is numeric
+	nnStart   int  // RANGE offsets: non-NULL keys occupy [nnStart, nnEnd)
+	nnEnd     int
+	desc      bool
+}
+
+func newWindowFrameResolver(we *query.WindowExpr, entries []windowPartEntry) *windowFrameResolver {
+	r := &windowFrameResolver{frame: we.Frame, n: len(entries)}
+	if r.frame == nil || r.frame.Mode != "RANGE" {
+		return r
+	}
+	n := len(entries)
+	samePeer := func(a, b int) bool {
+		for k := range we.OrderBy {
+			if compareValues(entries[a].orderByVals[k], entries[b].orderByVals[k]) != 0 {
+				return false
+			}
+		}
+		return true
+	}
+	r.peerStart = make([]int, n)
+	r.peerEnd = make([]int, n)
+	for i := 0; i < n; {
+		j := i
+		for j+1 < n && samePeer(i, j+1) {
+			j++
+		}
+		for k := i; k <= j; k++ {
+			r.peerStart[k] = i
+			r.peerEnd[k] = j
+		}
+		i = j + 1
+	}
+	if len(we.OrderBy) != 1 {
+		return r
+	}
+	r.desc = we.OrderBy[0].Desc
+	r.keys = make([]float64, n)
+	r.numeric = true
+	r.nnStart, r.nnEnd = -1, -1
+	for i, e := range entries {
+		v := e.orderByVals[0]
+		if v == nil {
+			continue
+		}
+		if r.nnStart < 0 {
+			r.nnStart = i
+		} else if r.nnEnd != i {
+			r.numeric = false // NULLs are not at one end
+		}
+		r.nnEnd = i + 1
+		f, ok := toFloat64(v)
+		if !ok {
+			r.numeric = false
+		}
+		r.keys[i] = f
+	}
+	if r.nnStart < 0 {
+		r.numeric = false
+	}
+	return r
+}
+
+// bounds returns the inclusive frame [start, end] of row i, clamped to the
+// partition; start > end means an empty frame.
+func (r *windowFrameResolver) bounds(i int) (int, int) {
+	start := r.bound(r.frame.Start, i, true)
+	end := r.bound(r.frame.End, i, false)
+	if start < 0 {
+		start = 0
+	}
+	if end > r.n-1 {
+		end = r.n - 1
+	}
+	return start, end
+}
+
+func (r *windowFrameResolver) bound(b *query.WindowFrameBound, i int, isStart bool) int {
+	if r.frame.Mode != "RANGE" {
+		return frameRowBound(b, i, r.n)
+	}
+	typ := "CURRENT_ROW"
+	if b != nil {
+		typ = b.Type
+	}
+	switch typ {
+	case "UNBOUNDED_PRECEDING":
+		return 0
+	case "UNBOUNDED_FOLLOWING":
+		return r.n - 1
+	case "PRECEDING", "FOLLOWING":
+		if r.numeric && i >= r.nnStart && i < r.nnEnd {
+			return r.offsetBound(b, i, isStart)
+		}
+	}
+	if isStart {
+		return r.peerStart[i]
+	}
+	return r.peerEnd[i]
+}
+
+// offsetBound resolves a RANGE <n> PRECEDING/FOLLOWING bound by binary search
+// over the partition's sorted non-NULL keys.
+func (r *windowFrameResolver) offsetBound(b *query.WindowFrameBound, i int, isStart bool) int {
+	off := float64(b.Offset)
+	// PRECEDING moves toward the start of the sort order.
+	if (b.Type == "PRECEDING") != r.desc {
+		off = -off
+	}
+	target := r.keys[i] + off
+	keys := r.keys[r.nnStart:r.nnEnd]
+	// before(j) reports whether keys[j] sorts before target.
+	before := func(j int) bool {
+		if r.desc {
+			return keys[j] > target
+		}
+		return keys[j] < target
+	}
+	after := func(j int) bool {
+		if r.desc {
+			return keys[j] < target
+		}
+		return keys[j] > target
+	}
+	if isStart {
+		return r.nnStart + sort.Search(len(keys), func(j int) bool { return !before(j) })
+	}
+	return r.nnStart + sort.Search(len(keys), func(j int) bool { return after(j) }) - 1
+}
+
 // evalWindowAggFrame computes SUM/AVG/COUNT/MIN/MAX over an explicit window frame
-// (ROWS/RANGE BETWEEN ...). RANGE bounds are approximated with physical row
-// offsets. Returns false for functions it does not handle.
+// (ROWS/RANGE BETWEEN ..., see windowFrameResolver). Returns false for
+// functions it does not handle.
 func (c *Catalog) evalWindowAggFrame(rows [][]interface{}, colIdx int, entries []windowPartEntry, we *query.WindowExpr, selectCols []selectColInfo, table *TableDef, args []interface{}) bool {
 	switch we.Function {
 	case "COUNT", "SUM", "AVG", "MIN", "MAX":
@@ -923,18 +1064,12 @@ func (c *Catalog) evalWindowAggFrame(rows [][]interface{}, colIdx int, entries [
 	// running SUM over 20,000 rows ran 3.5x past a 200 ms deadline. Stop when
 	// the query is canceled; the engine discards the partial result.
 	cc := c.newCancelCheck()
+	frame := newWindowFrameResolver(we, entries)
 	for i, entry := range entries {
 		if cc.canceled() {
 			return true
 		}
-		start := frameRowBound(we.Frame.Start, i, n)
-		end := frameRowBound(we.Frame.End, i, n)
-		if start < 0 {
-			start = 0
-		}
-		if end > n-1 {
-			end = n - 1
-		}
+		start, end := frame.bounds(i)
 
 		var result interface{}
 		switch we.Function {

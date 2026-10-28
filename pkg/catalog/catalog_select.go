@@ -627,7 +627,7 @@ func (c *Catalog) executeSelectWithJoin(stmt *query.SelectStmt, args []interface
 func (c *Catalog) resolveHiddenJoinOrderByCols(stmt *query.SelectStmt, selectCols []selectColInfo, mainTableCols []ColumnDef, mainAlias string, combinedColumns []ColumnDef, tableOffsets []tableOffset) ([]selectColInfo, int) {
 	hiddenOrderByCols := 0
 	if len(stmt.OrderBy) > 0 {
-		for _, ob := range stmt.OrderBy {
+		for obIdx, ob := range stmt.OrderBy {
 			var colName, tblName string
 			switch expr := ob.Expr.(type) {
 			case *query.QualifiedIdentifier:
@@ -640,7 +640,23 @@ func (c *Catalog) resolveHiddenJoinOrderByCols(stmt *query.SelectStmt, selectCol
 				} else {
 					colName = expr.Name
 				}
+			case *query.NumberLiteral:
+				continue
 			default:
+				// An expression (ORDER BY b.x - a.x, or ORDER BY 1 on an
+				// expression column, which the parser rewrites to the
+				// expression) gets a hidden column evaluated on the joined
+				// row; without one applyOrderBy found no column and the
+				// ORDER BY item was silently ignored.
+				hidden := selectColInfo{name: "__orderby_" + strconv.Itoa(obIdx), index: -1, originalExpr: expr}
+				if we, ok := expr.(*query.WindowExpr); ok {
+					hidden.isWindow = true
+					hidden.windowExpr = we
+				} else {
+					query.CollectWindowExprs(expr, &hidden.embeddedWindows)
+				}
+				selectCols = append(selectCols, hidden)
+				hiddenOrderByCols++
 				continue
 			}
 			found := false
@@ -830,6 +846,19 @@ func (c *Catalog) projectJoinSelectCols(stmt *query.SelectStmt, intermediateRows
 						// LIMIT/OFFSET — contradicting the documented
 						// division-by-zero-raises contract (CLAUDE.md).
 						if ci.isWindow || len(ci.embeddedWindows) > 0 {
+							projected = append(projected, nil)
+							continue
+						}
+						return nil, err
+					}
+					projected = append(projected, val)
+					continue
+				}
+				if ci.originalExpr != nil && !ci.isWindow {
+					// Hidden ORDER BY expression (resolveHiddenJoinOrderByCols).
+					val, err := evaluateExpression(c, row, combinedColumns, ci.originalExpr, args)
+					if err != nil {
+						if len(ci.embeddedWindows) > 0 {
 							projected = append(projected, nil)
 							continue
 						}

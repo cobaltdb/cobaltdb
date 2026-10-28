@@ -462,7 +462,9 @@ func TestV45AdvancedFeaturesStress(t *testing.T) {
 		 SELECT v45_dept.name FROM v45_dept
 		 JOIN dept_costs ON v45_dept.id = dept_costs.dept_id
 		 ORDER BY (dept_costs.total_cost * 100 / v45_dept.budget) DESC LIMIT 1`,
-		"Engineering") // 325000/500000 = 65%
+		"Marketing") // Marketing 155000/200000 = 77.5%, Engineering 65%, Sales 53%
+	// (this used to expect Engineering, which only passed because the JOIN
+	// path ignored the ORDER BY expression and returned the first row)
 
 	t.Logf("\n=== V45 ADVANCED FEATURES STRESS: %d/%d tests passed ===", pass, total)
 	if pass < total {

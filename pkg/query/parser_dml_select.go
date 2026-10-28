@@ -620,6 +620,9 @@ func (p *Parser) parseWindowExpr(funcName string, args []Expression, filter Expr
 			return nil, err
 		}
 		windowExpr.Frame = frame
+		if frame.Mode == "RANGE" && len(windowExpr.OrderBy) != 1 && (frameHasOffset(frame.Start) || frameHasOffset(frame.End)) {
+			return nil, fmt.Errorf("RANGE frame with <n> PRECEDING/FOLLOWING requires exactly one ORDER BY expression")
+		}
 	}
 
 	if _, err := p.expect(TokenRParen); err != nil {
@@ -627,6 +630,10 @@ func (p *Parser) parseWindowExpr(funcName string, args []Expression, filter Expr
 	}
 
 	return windowExpr, nil
+}
+
+func frameHasOffset(b *WindowFrameBound) bool {
+	return b != nil && (b.Type == "PRECEDING" || b.Type == "FOLLOWING")
 }
 
 // parseWindowFrame parses ROWS|RANGE [BETWEEN] <bound> [AND <bound>].

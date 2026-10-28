@@ -1018,17 +1018,7 @@ func (c *Catalog) applyGroupByOrderBy(rows [][]interface{}, selectCols []selectC
 		return rows
 	}
 
-	// Build a map from column name to selectCols index
-	nameToIndex := make(map[string]int)
-	for i, ci := range selectCols {
-		nameToIndex[toUpperFast(ci.name)] = i
-		// For aggregates, also add the signature format
-		if ci.isAggregate {
-			sig := toUpperFast(ci.aggregateType + "(" + ci.aggregateCol + ")")
-			nameToIndex[sig] = i
-		}
-	}
-
+	nameToIndex := groupByResultNameIndex(selectCols)
 	sorted := make([][]interface{}, len(rows))
 	copy(sorted, rows)
 
@@ -1037,61 +1027,7 @@ func (c *Catalog) applyGroupByOrderBy(rows [][]interface{}, selectCols []selectC
 	// the comparator repeated that work O(n log n) times.
 	resolvedIdx := make([]int, len(orderBy))
 	for k, ob := range orderBy {
-		resolvedIdx[k] = -1
-		// Get the column name from the ORDER BY expression
-		var colName string
-		var exprArgMatch query.Expression // for expression-arg aggregates
-		if ident, ok := ob.Expr.(*query.Identifier); ok {
-			colName = ident.Name
-		} else if fn, ok := ob.Expr.(*query.FunctionCall); ok {
-			// Handle aggregate in ORDER BY
-			colName = fn.Name + "("
-			if len(fn.Args) > 0 {
-				switch arg := fn.Args[0].(type) {
-				case *query.Identifier:
-					colName += arg.Name + ")"
-				case *query.QualifiedIdentifier:
-					colName += arg.Column + ")"
-				case *query.StarExpr:
-					colName += "*)"
-				default:
-					// Expression argument (e.g., SUM(price * quantity))
-					// Use "*)" for name matching but also store for direct comparison
-					colName += "*)"
-					exprArgMatch = fn.Args[0]
-				}
-			} else {
-				colName += "*)"
-			}
-		} else if qi, ok := ob.Expr.(*query.QualifiedIdentifier); ok {
-			colName = qi.Column
-		} else if nl, ok := ob.Expr.(*query.NumberLiteral); ok {
-			// Positional ORDER BY (ORDER BY 1, 2, etc.)
-			pos := int(nl.Value) - 1 // 1-based to 0-based
-			if pos >= 0 && pos < len(selectCols) {
-				resolvedIdx[k] = pos
-			}
-			continue
-		}
-
-		idx, ok := nameToIndex[toUpperFast(colName)]
-		if !ok {
-			continue
-		}
-
-		// For expression-arg aggregates, verify we found the right one
-		// (multiple aggregates could share "SUM(*)" name but have different expressions)
-		if exprArgMatch != nil {
-			// Try to find exact match by aggregateExpr
-			for ci2Idx, ci := range selectCols {
-				if ci.isAggregate && ci.aggregateExpr == exprArgMatch {
-					idx = ci2Idx
-					break
-				}
-			}
-			// Fallback: use the name-matched index
-		}
-		resolvedIdx[k] = idx
+		resolvedIdx[k] = groupByOrderIndex(selectCols, nameToIndex, ob, k)
 	}
 
 	sort.Slice(sorted, func(i, j int) bool {
@@ -1113,6 +1049,120 @@ func (c *Catalog) applyGroupByOrderBy(rows [][]interface{}, selectCols []selectC
 	})
 
 	return sorted
+}
+
+// groupByResultNameIndex maps the names of a grouped query's result columns
+// (and, for aggregates, their "FUNC(col)" signatures) to their positions.
+func groupByResultNameIndex(selectCols []selectColInfo) map[string]int {
+	nameToIndex := make(map[string]int)
+	for i, ci := range selectCols {
+		nameToIndex[toUpperFast(ci.name)] = i
+		// For aggregates, also add the signature format
+		if ci.isAggregate {
+			sig := toUpperFast(ci.aggregateType + "(" + ci.aggregateCol + ")")
+			nameToIndex[sig] = i
+		}
+	}
+	return nameToIndex
+}
+
+// hiddenGroupOrderByName names the hidden result column that holds the value
+// of the k-th ORDER BY item of a grouped query.
+func hiddenGroupOrderByName(k int) string {
+	return "__group_orderby_" + strconv.Itoa(k)
+}
+
+// groupByOrderIndex resolves the k-th ORDER BY item of a grouped query to
+// the result column holding its value, or -1 when no column does.
+func groupByOrderIndex(selectCols []selectColInfo, nameToIndex map[string]int, ob *query.OrderByExpr, k int) int {
+	// Get the column name from the ORDER BY expression
+	var colName string
+	var exprArgMatch query.Expression // for expression-arg aggregates
+	switch e := ob.Expr.(type) {
+	case *query.Identifier:
+		colName = e.Name
+	case *query.FunctionCall:
+		// Handle aggregate in ORDER BY
+		colName = e.Name + "("
+		if len(e.Args) > 0 {
+			switch arg := e.Args[0].(type) {
+			case *query.Identifier:
+				colName += arg.Name + ")"
+			case *query.QualifiedIdentifier:
+				colName += arg.Column + ")"
+			case *query.StarExpr:
+				colName += "*)"
+			default:
+				// Expression argument (e.g., SUM(price * quantity))
+				// Use "*)" for name matching but also store for direct comparison
+				colName += "*)"
+				exprArgMatch = e.Args[0]
+			}
+		} else {
+			colName += "*)"
+		}
+	case *query.QualifiedIdentifier:
+		colName = e.Column
+	case *query.NumberLiteral:
+		// Positional ORDER BY (ORDER BY 1, 2, etc.)
+		if pos := int(e.Value) - 1; pos >= 0 && pos < len(selectCols) {
+			return pos
+		}
+		return -1
+	}
+
+	idx, ok := nameToIndex[toUpperFast(colName)]
+	if !ok || colName == "" {
+		// Any other expression (ORDER BY -x, SUM(x) * 2, a column not in
+		// the SELECT list) reads the hidden column computed per group.
+		if idx, ok := nameToIndex[toUpperFast(hiddenGroupOrderByName(k))]; ok {
+			return idx
+		}
+		return -1
+	}
+
+	// For expression-arg aggregates, verify we found the right one
+	// (multiple aggregates could share "SUM(*)" name but have different expressions)
+	if exprArgMatch != nil {
+		for ci2Idx, ci := range selectCols {
+			if ci.isAggregate && ci.aggregateExpr == exprArgMatch {
+				return ci2Idx
+			}
+		}
+	}
+	return idx
+}
+
+// addHiddenGroupOrderByExprs adds a hidden result column for every ORDER BY
+// item of a grouped query that no result column provides, evaluated per
+// group like a SELECT expression with embedded aggregates. Without it such
+// items (ORDER BY -x, ORDER BY SUM(v) * -1, ORDER BY 1 on an expression
+// column) were silently ignored and the groups came back unsorted.
+func addHiddenGroupOrderByExprs(orderBy []*query.OrderByExpr, selectCols []selectColInfo) ([]selectColInfo, int) {
+	if len(orderBy) == 0 {
+		return selectCols, 0
+	}
+	nameToIndex := groupByResultNameIndex(selectCols)
+	added := 0
+	for k, ob := range orderBy {
+		if ob == nil || ob.Expr == nil {
+			continue
+		}
+		if _, positional := ob.Expr.(*query.NumberLiteral); positional {
+			continue
+		}
+		if groupByOrderIndex(selectCols, nameToIndex, ob, k) >= 0 {
+			continue
+		}
+		selectCols = append(selectCols, selectColInfo{
+			name:           hiddenGroupOrderByName(k),
+			index:          -1,
+			hasEmbeddedAgg: true,
+			originalExpr:   ob.Expr,
+		})
+		added++
+	}
+	return selectCols, added
 }
 
 func addHiddenOrderByCols(orderBy []*query.OrderByExpr, selectCols []selectColInfo, table *TableDef) ([]selectColInfo, int) {
@@ -1147,10 +1197,25 @@ func addHiddenOrderByCols(orderBy []*query.OrderByExpr, selectCols []selectColIn
 			// Expression - add as hidden column to be evaluated per-row
 			// Use obIdx so applyOrderBy can match by ORDER BY position
 			exprName := "__orderby_" + strconv.Itoa(obIdx)
-			selectCols = append(selectCols, selectColInfo{
+			hidden := selectColInfo{
 				name:  exprName,
 				index: -1, // Will be evaluated per row
-			})
+			}
+			// A window function in ORDER BY is computed with the SELECT
+			// list's window columns; evaluated per row it was NULL and the
+			// ORDER BY item was silently a no-op.
+			if we, ok := expr.(*query.WindowExpr); ok {
+				hidden.isWindow = true
+				hidden.windowExpr = we
+			} else {
+				var ews []*query.WindowExpr
+				query.CollectWindowExprs(expr, &ews)
+				if len(ews) > 0 {
+					hidden.originalExpr = expr
+					hidden.embeddedWindows = ews
+				}
+			}
+			selectCols = append(selectCols, hidden)
 			added++
 		}
 	}

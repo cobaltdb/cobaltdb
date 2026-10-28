@@ -40,6 +40,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- ORDER BY items that were silently ignored now sort: expressions in
+  grouped queries (`ORDER BY -dept`, `ORDER BY SUM(v) * -1`), expressions in
+  JOINs (`ORDER BY b.x - a.x`, `ORDER BY 1` on an expression column) and
+  window functions (`ORDER BY ROW_NUMBER() OVER (...)`). SELECT aliases may be
+  used inside ORDER BY expressions (`ORDER BY total * -1`).
+- Explicit `RANGE` window frames were computed as `ROWS`: `RANGE BETWEEN
+  UNBOUNDED PRECEDING AND CURRENT ROW` left out the current row's peers and
+  `RANGE BETWEEN 2 PRECEDING AND 2 FOLLOWING` covered two rows instead of the
+  values within 2. A value-offset `RANGE` frame now requires exactly one
+  ORDER BY expression.
 - A correlated subquery could use an outer column only when qualified
   (`o.cust`); an unqualified name that only the outer query has failed with
   "column not found". It now resolves to the outer row, as in MySQL, when no

@@ -951,7 +951,11 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 			// Add hidden aggregates from HAVING and ORDER BY clauses that aren't in SELECT
 			augSelectCols, hiddenHavingCount := addHiddenHavingAggregates(stmt.Having, selectCols, mainTableRef)
 			augSelectCols, hiddenOrderByCount := addHiddenOrderByAggregates(stmt.OrderBy, augSelectCols, mainTableRef)
-			hiddenCount := hiddenHavingCount + hiddenOrderByCount
+			hiddenOrderExprCount := 0
+			if len(stmt.GroupBy) > 0 {
+				augSelectCols, hiddenOrderExprCount = addHiddenGroupOrderByExprs(stmt.OrderBy, augSelectCols)
+			}
+			hiddenCount := hiddenHavingCount + hiddenOrderByCount + hiddenOrderExprCount
 			cols, rows, err := cat.executeSelectWithJoinAndGroupBy(stmt, args, augSelectCols, returnColumns)
 			if err != nil {
 				return nil, nil, err
@@ -1004,7 +1008,11 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 		// Aggregates read by window functions (OVER (ORDER BY SUM(x))) but
 		// absent from the SELECT list are computed as hidden group columns.
 		augSelectCols, hiddenWindowCount := addHiddenOrderByAggregates(windowAggregateRefs(augSelectCols), augSelectCols, mainTableRef)
-		hiddenCount := hiddenHavingCount + hiddenOrderByCount + hiddenWindowCount
+		hiddenOrderExprCount := 0
+		if len(stmt.GroupBy) > 0 {
+			augSelectCols, hiddenOrderExprCount = addHiddenGroupOrderByExprs(stmt.OrderBy, augSelectCols)
+		}
+		hiddenCount := hiddenHavingCount + hiddenOrderByCount + hiddenWindowCount + hiddenOrderExprCount
 		cols, rows, err := cat.computeAggregatesWithGroupBy(table, stmt, args, augSelectCols, returnColumns)
 		if err != nil {
 			return nil, nil, err
@@ -1593,6 +1601,11 @@ func resolvePositionalRefs(stmt *query.SelectStmt) *query.SelectStmt {
 					}
 				}
 			}
+			if expr, changed := substituteSelectAliases(ob.Expr, selectAliases(stmt)); changed {
+				newOrderBy[i] = &query.OrderByExpr{Expr: expr, Desc: ob.Desc, NullsFirst: ob.NullsFirst, NullsSpecified: ob.NullsSpecified}
+				modified = true
+				continue
+			}
 			newOrderBy[i] = ob
 		}
 	}
@@ -1610,6 +1623,91 @@ func resolvePositionalRefs(stmt *query.SelectStmt) *query.SelectStmt {
 		result.OrderBy = newOrderBy
 	}
 	return &result
+}
+
+// selectAliases maps each lower-cased SELECT alias to its expression.
+func selectAliases(stmt *query.SelectStmt) map[string]query.Expression {
+	var aliases map[string]query.Expression
+	for _, col := range stmt.Columns {
+		if ae, ok := col.(*query.AliasExpr); ok && ae.Alias != "" {
+			if aliases == nil {
+				aliases = make(map[string]query.Expression)
+			}
+			aliases[toLowerFast(ae.Alias)] = ae.Expr
+		}
+	}
+	return aliases
+}
+
+// substituteSelectAliases replaces SELECT aliases inside an ORDER BY
+// expression (ORDER BY total * -1 with total aliasing SUM(v)) by the aliased
+// expressions, as MySQL resolves them. A bare alias is left alone: the
+// ORDER BY resolvers match it to its result column by name. Aggregate
+// arguments are not searched; unsupported node types are returned as is and
+// fail with "column not found".
+func substituteSelectAliases(expr query.Expression, aliases map[string]query.Expression) (query.Expression, bool) {
+	if len(aliases) == 0 {
+		return expr, false
+	}
+	if _, bare := expr.(*query.Identifier); bare {
+		return expr, false
+	}
+	out := substituteAliasesIn(expr, aliases)
+	return out, out != expr
+}
+
+func substituteAliasesIn(expr query.Expression, aliases map[string]query.Expression) query.Expression {
+	sub := func(e query.Expression) query.Expression { return substituteAliasesIn(e, aliases) }
+	switch e := expr.(type) {
+	case *query.Identifier:
+		if a, ok := aliases[toLowerFast(e.Name)]; ok {
+			return a
+		}
+	case *query.BinaryExpr:
+		l, r := sub(e.Left), sub(e.Right)
+		if l != e.Left || r != e.Right {
+			return &query.BinaryExpr{Left: l, Operator: e.Operator, Right: r}
+		}
+	case *query.UnaryExpr:
+		if in := sub(e.Expr); in != e.Expr {
+			return &query.UnaryExpr{Operator: e.Operator, Expr: in}
+		}
+	case *query.CastExpr:
+		if in := sub(e.Expr); in != e.Expr {
+			return &query.CastExpr{Expr: in, DataType: e.DataType}
+		}
+	case *query.IsNullExpr:
+		if in := sub(e.Expr); in != e.Expr {
+			return &query.IsNullExpr{Expr: in, Not: e.Not}
+		}
+	case *query.FunctionCall:
+		if isAggregateCall(e) {
+			return e
+		}
+		changed := false
+		args := make([]query.Expression, len(e.Args))
+		for i, a := range e.Args {
+			args[i] = sub(a)
+			changed = changed || args[i] != a
+		}
+		if changed {
+			cp := *e
+			cp.Args = args
+			return &cp
+		}
+	case *query.CaseExpr:
+		changed := false
+		cp := &query.CaseExpr{Expr: sub(e.Expr), Else: sub(e.Else), Whens: make([]*query.WhenClause, len(e.Whens))}
+		changed = cp.Expr != e.Expr || cp.Else != e.Else
+		for i, w := range e.Whens {
+			cp.Whens[i] = &query.WhenClause{Condition: sub(w.Condition), Result: sub(w.Result)}
+			changed = changed || cp.Whens[i].Condition != w.Condition || cp.Whens[i].Result != w.Result
+		}
+		if changed {
+			return cp
+		}
+	}
+	return expr
 }
 
 // outerUnqualifiedKey marks, in the innerTables map, an unqualified column
