@@ -232,3 +232,21 @@ func TestSetOperationNullOrdering(t *testing.T) {
 		}
 	}
 }
+
+// TestIntegerNegationAndAbsKeepPrecision: ABS went through float64, so
+// ABS(-9223372036854775807) lost its low digits, and negating MinInt64
+// wrapped to MinInt64 instead of overflowing to a float.
+func TestIntegerNegationAndAbsKeepPrecision(t *testing.T) {
+	db, ctx := p2db(t)
+	defer func() { _ = db.Close() }()
+
+	mustExec(t, db, ctx, `CREATE TABLE big (a INTEGER)`)
+	mustExec(t, db, ctx, `INSERT INTO big VALUES (-9223372036854775807)`)
+	runCases(t, db, ctx, []struct{ name, sql, want string }{
+		{"abs literal", `SELECT ABS(-9223372036854775807)`, "9223372036854775807"},
+		{"abs column", `SELECT ABS(a) FROM big`, "9223372036854775807"},
+		{"negate column", `SELECT -a FROM big`, "9223372036854775807"},
+		{"abs small", `SELECT ABS(-5), ABS(-2.5)`, "5|2.5"},
+		{"negate min int", `SELECT -(-9223372036854775808) > 0`, "true"},
+	})
+}

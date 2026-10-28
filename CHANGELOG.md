@@ -40,6 +40,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- `ABS` of an integer went through float64 (`ABS(-9223372036854775807)`
+  lost its low digits) and negating the smallest BIGINT wrapped to itself;
+  integers keep their precision and `-(-9223372036854775808)` overflows
+  to a float like other integer overflow.
 - `DATE`/`DATETIME`/`TIME` returned a value that is not a date unchanged
   (`DATE('2024-13-01')` was `'2024-13-01'`); it is NULL, as in MySQL.
 - Native protocol: connections had no session, so `SET FOREIGN_KEY_CHECKS`

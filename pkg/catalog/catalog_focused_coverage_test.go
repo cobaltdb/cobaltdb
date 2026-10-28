@@ -609,7 +609,7 @@ func TestEvaluateMathFunctionRaw(t *testing.T) {
 		// ABS
 		{"ABS nil", "ABS", []interface{}{nil}, nil, true, false},
 		{"ABS positive", "ABS", []interface{}{5.0}, 5.0, true, false},
-		{"ABS negative int", "ABS", []interface{}{int64(-5)}, 5.0, true, false},
+		{"ABS negative int", "ABS", []interface{}{int64(-5)}, int64(5), true, false},
 		{"ABS negative float", "ABS", []interface{}{-3.5}, 3.5, true, false},
 		{"ABS no args", "ABS", []interface{}{}, nil, true, true},
 

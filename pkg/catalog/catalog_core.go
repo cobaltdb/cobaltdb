@@ -2801,13 +2801,13 @@ func EvalExpression(expr query.Expression, args []interface{}) (interface{}, err
 			return nil, err
 		}
 		if e.Operator == query.TokenMinus {
-			if isIntegerType(val) {
-				if f, ok := toFloat64(val); ok {
-					return -int64(f), nil
-				}
+			// A whole float64 (numeric literals parse as float64) negates
+			// to an int64.
+			if f, isFloat := val.(float64); isFloat && isIntegerType(f) {
+				return -int64(f), nil
 			}
-			if f, ok := toFloat64(val); ok {
-				return -f, nil
+			if n, ok := negateNumber(val); ok {
+				return n, nil
 			}
 		}
 		if e.Operator == query.TokenNot {

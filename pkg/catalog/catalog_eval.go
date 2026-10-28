@@ -585,16 +585,8 @@ func (ctx *EvalContext) EvalUnaryExpr(val interface{}, op query.TokenType) (inte
 	case query.TokenMinus:
 		// Negate integers directly to preserve int64 precision; routing through
 		// float64 would corrupt values above 2^53.
-		switch v := val.(type) {
-		case int64:
-			return -v, nil
-		case int:
-			return -v, nil
-		case float64:
-			return -v, nil
-		}
-		if f, ok := toFloat64(val); ok {
-			return -f, nil
+		if n, ok := negateNumber(val); ok {
+			return n, nil
 		}
 		return nil, fmt.Errorf("cannot negate non-numeric value")
 	case query.TokenNot:
@@ -1390,11 +1382,8 @@ func evaluateMathFunctionRaw(funcName string, evalArgs []interface{}) (interface
 		if evalArgs[0] == nil {
 			return nil, true, nil
 		}
-		if f, ok := toFloat64(evalArgs[0]); ok {
-			if f < 0 {
-				return -f, true, nil
-			}
-			return f, true, nil
+		if n, ok := absNumber(evalArgs[0]); ok {
+			return n, true, nil
 		}
 		return evalArgs[0], true, nil
 
@@ -2285,11 +2274,8 @@ func evalFunctionCallValue(funcName string, evalArgs []interface{}) (interface{}
 		return nil, nil
 	case "ABS":
 		if len(evalArgs) == 1 {
-			if f, ok := toFloat64(evalArgs[0]); ok {
-				if f < 0 {
-					return -f, nil
-				}
-				return f, nil
+			if n, ok := absNumber(evalArgs[0]); ok {
+				return n, nil
 			}
 		}
 		return nil, nil
@@ -2796,4 +2782,51 @@ func castTypeToString(t query.TokenType) string {
 	default:
 		return "TEXT"
 	}
+}
+
+// negateNumber returns -v keeping integers in int64 (through float64 they
+// lose precision above 2^53). -MinInt64 does not fit and becomes a
+// float64, like other integer overflow; it used to wrap to MinInt64.
+func negateNumber(v interface{}) (interface{}, bool) {
+	switch x := v.(type) {
+	case int64:
+		if x == math.MinInt64 {
+			return -float64(x), true
+		}
+		return -x, true
+	case int:
+		if x == math.MinInt {
+			return -float64(x), true
+		}
+		return -x, true
+	case float64:
+		return -x, true
+	}
+	if isIntegerType(v) {
+		if n, ok := toInt64(v); ok {
+			return negateNumber(n)
+		}
+	}
+	if f, ok := toFloat64(v); ok {
+		return -f, true
+	}
+	return nil, false
+}
+
+// absNumber returns |v|, keeping integers in int64 like negateNumber.
+func absNumber(v interface{}) (interface{}, bool) {
+	if f, isFloat := v.(float64); isFloat {
+		return math.Abs(f), true
+	}
+	if f, ok := toFloat64(v); !ok {
+		return nil, false
+	} else if f >= 0 {
+		if isIntegerType(v) {
+			if n, ok := toInt64(v); ok {
+				return n, true
+			}
+		}
+		return f, true
+	}
+	return negateNumber(v)
 }
