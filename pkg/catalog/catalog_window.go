@@ -919,7 +919,14 @@ func (c *Catalog) evalWindowAggFrame(rows [][]interface{}, colIdx int, entries [
 		filtered[i] = c.windowEntryPassesFilter(we, entry, selectCols, table, args)
 	}
 
+	// Each row scans its whole frame, so this loop is O(rows x frame): a
+	// running SUM over 20,000 rows ran 3.5x past a 200 ms deadline. Stop when
+	// the query is canceled; the engine discards the partial result.
+	cc := c.newCancelCheck()
 	for i, entry := range entries {
+		if cc.canceled() {
+			return true
+		}
 		start := frameRowBound(we.Frame.Start, i, n)
 		end := frameRowBound(we.Frame.End, i, n)
 		if start < 0 {

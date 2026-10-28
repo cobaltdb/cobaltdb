@@ -37,6 +37,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- A window aggregate with an explicit frame (e.g. a running SUM) ignored the
+  query timeout while it scanned each row's frame, running several times
+  past the deadline. It now stops when the query is canceled.
 - `REPLACE ... SELECT` and `REPLACE ... RETURNING` inside a transaction were
   applied to the shared tables immediately, so other sessions saw them
   before COMMIT. They are now buffered like every other write.

@@ -71,7 +71,7 @@ Each fix's proof was turned into a regression test. Every test was checked to fa
 | Q4 | **Closed** | `EXCLUDED.col` in ON CONFLICT DO UPDATE names the proposed row | `TestOnConflictExcludedReadsProposedRow` |
 | Q9 | **Closed** | Multi-column IN subquery is an error | `TestSQLSilentWrongResultRegressions` |
 | New | **Closed** | An unknown column in a single-table SELECT list is an error (it was silently dropped from the projection, so `SELECT id, typo FROM t` returned only `id`) | same |
-| T3 | **Partial** | Scan and both join implementations poll the query context; a canceled or timed-out query never returns its partial result as success | `TestQueryTimeoutStopsRunningJoin` |
+| T3 | **Partial** | Scan, both join implementations and framed window aggregates poll the query context; a canceled or timed-out query never returns its partial result as success. No per-query memory budget yet | `TestQueryTimeoutStopsRunningJoin`, `TestQueryTimeoutStopsWindowFrameAggregate` |
 | F04 | **Partial** | `Serializable` is refused with `ErrIsolationNotSupported`; `SnapshotIsolation` documented as read committed + lost-update prevention | `TestBeginWithRejectsUnsupportedSerializable` |
 | F16 | **Closed** | A read-only transaction refuses every mutating statement when issued | `TestReadOnlyTransactionRefusesMutations` |
 | F17 | **Closed** | A Tx rebinds its catalog state to the calling goroutine on every call | `TestTxUsedFromAnotherGoroutineStaysInTransaction` |

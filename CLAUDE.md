@@ -400,8 +400,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   executing goroutine (`Catalog.BindQueryContext`, `catalog_query_cancel.go`);
   table scans and both join implementations (`executeJoinPass`,
   `executeJoinChainForGroupBy`) poll it, and the engine never returns a
-  canceled query's partial result as success. Sorting, grouping and window
-  evaluation do not poll yet, and there is no per-query memory budget.
+  canceled query's partial result as success. Framed window aggregates
+  (O(rows x frame), `evalWindowAggFrame`) poll too; sorting and grouping
+  (O(n log n) / O(n)) do not, and there is no per-query memory budget.
 - **Row size limit (16 MiB per WAL record)** — a row's WAL record (table
   name, key and encoded row) may be up to `storage.WALMaxRecordDataSize`
   (16 MiB, less the AEAD overhead when encrypted). Records past 64 KiB use

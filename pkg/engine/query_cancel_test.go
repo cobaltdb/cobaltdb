@@ -3,6 +3,8 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -59,5 +61,60 @@ func TestQueryTimeoutStopsRunningJoin(t *testing.T) {
 	}
 	if elapsed > full/2 {
 		t.Errorf("canceled join took %v of a %v full run; cancellation is not stopping work", elapsed, full)
+	}
+}
+
+// A window aggregate with an explicit frame scans the whole frame for every
+// row (O(rows x frame)) and never polled the query context, so a running SUM
+// over 20,000 rows ran several times past its deadline before failing.
+func TestQueryTimeoutStopsWindowFrameAggregate(t *testing.T) {
+	db, err := Open(":memory:", nil)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, "CREATE TABLE w (id INT PRIMARY KEY, v INT)"); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	const n = 20000
+	for i := 0; i < n; i += 500 {
+		var sb strings.Builder
+		sb.WriteString("INSERT INTO w VALUES ")
+		for j := 0; j < 500; j++ {
+			if j > 0 {
+				sb.WriteString(",")
+			}
+			fmt.Fprintf(&sb, "(%d,%d)", i+j, (i+j)%97)
+		}
+		if _, err := db.Exec(ctx, sb.String()); err != nil {
+			t.Fatalf("insert: %v", err)
+		}
+	}
+	const q = "SELECT id, SUM(v) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM w"
+
+	start := time.Now()
+	rows, err := db.Query(ctx, q)
+	if err != nil {
+		t.Fatalf("control query: %v", err)
+	}
+	rows.Close()
+	full := time.Since(start)
+
+	deadline := full / 8
+	qctx, cancel := context.WithTimeout(ctx, deadline)
+	defer cancel()
+	start = time.Now()
+	rows, err = db.Query(qctx, q)
+	elapsed := time.Since(start)
+	if err == nil {
+		rows.Close()
+		t.Fatal("a timed-out window query returned success")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("error = %v, want context.DeadlineExceeded", err)
+	}
+	if elapsed > full/2 {
+		t.Fatalf("canceled query ran %v of the %v the full query takes (deadline %v): the window loop ignored cancellation", elapsed, full, deadline)
 	}
 }
