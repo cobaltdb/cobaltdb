@@ -2438,6 +2438,11 @@ func evalFunctionCallValue(funcName string, evalArgs []interface{}) (interface{}
 		if val, handled, err := evaluateMathFunction(funcName, evalArgs); handled {
 			return val, err
 		}
+		// Context-free scalar functions (CURRENT_TIMESTAMP, NOW, ...) work
+		// in value expressions such as column defaults too.
+		if h, ok := scalarFunctionHandlers[funcName]; ok {
+			return h(evalArgs)
+		}
 		return nil, fmt.Errorf("unsupported function in value expression: %s", funcName)
 	}
 }

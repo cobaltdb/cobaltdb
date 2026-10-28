@@ -375,6 +375,16 @@ func (p *Parser) parseGlobExpr(left Expression, not bool) (Expression, error) {
 	return expr, nil
 }
 
+// niladicDateTimeFunctions maps the date/time keywords SQL allows without
+// parentheses to the function they call.
+var niladicDateTimeFunctions = map[string]string{
+	"CURRENT_DATE":      "CURRENT_DATE",
+	"CURRENT_TIME":      "CURRENT_TIME",
+	"CURRENT_TIMESTAMP": "CURRENT_TIMESTAMP",
+	"LOCALTIME":         "CURRENT_TIMESTAMP",
+	"LOCALTIMESTAMP":    "CURRENT_TIMESTAMP",
+}
+
 func isKeywordIdentifier(tok Token, keyword string) bool {
 	return tok.Type == TokenIdentifier && strings.EqualFold(tok.Literal, keyword)
 }
@@ -511,6 +521,13 @@ func (p *Parser) parsePrimary() (Expression, error) {
 		}
 		return nil, fmt.Errorf("unexpected token: %s", p.current().Literal)
 	case TokenIdentifier:
+		if fn, ok := niladicDateTimeFunctions[strings.ToUpper(p.current().Literal)]; ok &&
+			!p.current().Quoted && p.peek().Type != TokenLParen && p.peek().Type != TokenDot {
+			// SQL-standard niladic functions: CURRENT_DATE without
+			// parentheses used to resolve as a column and fail.
+			p.advance()
+			return &FunctionCall{Name: fn}, nil
+		}
 		return p.parseIdentifierOrFunction()
 	// JSON functions
 	case TokenJsonExtract, TokenJsonSet, TokenJsonRemove, TokenJsonArrayLength,

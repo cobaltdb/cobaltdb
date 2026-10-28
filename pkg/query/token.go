@@ -309,6 +309,9 @@ type Token struct {
 	Literal string
 	Line    int
 	Column  int
+	// Quoted marks an identifier written in backticks or double quotes,
+	// which never names a keyword-like function (`current_date` is a column).
+	Quoted bool
 }
 
 // keywords maps keyword strings to token types

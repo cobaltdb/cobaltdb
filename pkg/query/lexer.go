@@ -295,6 +295,7 @@ func (l *Lexer) NextToken() Token {
 			return Token{Type: TokenIllegal, Literal: "unterminated string literal", Line: startLine, Column: startCol}
 		}
 		tok.Type = TokenIdentifier
+		tok.Quoted = true
 		tok.Literal = lit
 		tok.Line = l.line
 		tok.Column = l.column
@@ -305,6 +306,7 @@ func (l *Lexer) NextToken() Token {
 			return Token{Type: TokenIllegal, Literal: "unterminated quoted identifier", Line: startLine, Column: startCol}
 		}
 		tok.Type = TokenIdentifier
+		tok.Quoted = true
 		tok.Literal = lit
 		tok.Line = l.line
 		tok.Column = l.column

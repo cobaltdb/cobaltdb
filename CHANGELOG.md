@@ -40,6 +40,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- A column `DEFAULT CURRENT_TIMESTAMP` (or `CURRENT_DATE`) stored the
+  literal text `'CURRENT_TIMESTAMP'` instead of the current time. Rows
+  inserted before this fix keep that text.
+- `CURRENT_DATE`, `CURRENT_TIME`, `CURRENT_TIMESTAMP`, `LOCALTIME` and
+  `LOCALTIMESTAMP` work without parentheses (they failed with "column not
+  found"); a backquoted `` `current_date` `` is still a column.
 - MySQL protocol: a result column whose rows held values of different types
   (`CASE WHEN ... THEN 1 ELSE 2.5 END`, `IIF(c, int_col, real_col)`, an
   integer product that overflowed into a float) was declared with the first
