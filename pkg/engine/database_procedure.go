@@ -415,10 +415,9 @@ func substituteParamsInExpr(expr query.Expression, paramMap map[string]interface
 			Not:  e.Not,
 		}
 	case *query.CastExpr:
-		return &query.CastExpr{
-			Expr:     substituteParamsInExpr(e.Expr, paramMap),
-			DataType: e.DataType,
-		}
+		cp := *e
+		cp.Expr = substituteParamsInExpr(e.Expr, paramMap)
+		return &cp
 	case *query.LikeExpr:
 		return &query.LikeExpr{
 			Expr:    substituteParamsInExpr(e.Expr, paramMap),

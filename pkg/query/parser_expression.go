@@ -584,8 +584,27 @@ func (p *Parser) parseUnary() (Expression, error) {
 		}
 		return &UnaryExpr{Operator: op, Expr: expr}, nil
 	}
-
-	return p.parsePrimary()
+	// MySQL BINARY x and x COLLATE name: string comparisons are already
+	// byte-wise (case-sensitive), so both leave the operand as it is.
+	if isKeywordIdentifier(p.current(), "BINARY") {
+		switch p.peek().Type {
+		case TokenString, TokenNumber, TokenIdentifier, TokenLParen, TokenQuestion:
+			p.advance()
+			return p.parseUnary()
+		}
+	}
+	expr, err := p.parsePrimary()
+	if err != nil {
+		return nil, err
+	}
+	for isKeywordIdentifier(p.current(), "COLLATE") {
+		p.advance()
+		if p.current().Type == TokenEOF {
+			return nil, fmt.Errorf("expected collation name after COLLATE")
+		}
+		p.advance()
+	}
+	return expr, nil
 }
 
 // parsePrimary parses primary expressions
@@ -887,33 +906,35 @@ func (p *Parser) parseCast() (Expression, error) {
 	p.advance() // consume AS
 
 	// Parse the target data type
-	dataType := p.current().Type
+	cast := &CastExpr{Expr: expr, DataType: p.current().Type, TypeName: toUpperFast(p.current().Literal), Length: -1, Scale: -1}
 	p.advance()
+	// SIGNED INTEGER, UNSIGNED INT
+	if (cast.TypeName == "SIGNED" || cast.TypeName == "UNSIGNED") &&
+		(p.current().Type == TokenInteger || isKeywordIdentifier(p.current(), "INT")) {
+		p.advance()
+	}
 
-	// Skip optional type parameters, e.g. DECIMAL(10,2), VARCHAR(255).
-	if p.current().Type == TokenLParen {
-		depth := 0
-		for {
-			switch p.current().Type {
-			case TokenLParen:
-				depth++
-			case TokenRParen:
-				depth--
-			case TokenEOF:
+	// Type parameters: DECIMAL(10, 2), VARCHAR(255).
+	if p.match(TokenLParen) {
+		params := []*int{&cast.Length, &cast.Scale}
+		for i := 0; p.current().Type != TokenRParen; i++ {
+			tok := p.current()
+			if tok.Type == TokenEOF {
 				return nil, fmt.Errorf("unterminated type parameters in CAST")
 			}
-			p.advance()
-			if depth == 0 {
-				break
+			if n, err := strconv.Atoi(tok.Literal); err == nil && i/2 < len(params) && i%2 == 0 {
+				*params[i/2] = n
 			}
+			p.advance()
 		}
+		p.advance() // consume )
 	}
 
 	if _, err := p.expect(TokenRParen); err != nil {
 		return nil, err
 	}
 
-	return &CastExpr{Expr: expr, DataType: dataType}, nil
+	return cast, nil
 }
 
 // parseIdentifierOrFunction parses an identifier or function call

@@ -40,6 +40,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- `CAST(x AS UNSIGNED|SIGNED)` returned x unchanged (a string stayed a
+  string, 3.7 stayed 3.7); it is an integer, rounding a fractional number
+  as MySQL does. `CAST(x AS DECIMAL(p, s))` rounds to s digits (0 without
+  a scale) and `CAST(x AS CHAR(n))` keeps n characters.
 - `SHOW VARIABLES`, `SHOW STATUS`, `SHOW WARNINGS` and `SHOW ERRORS`
   returned the table list.
 - Joins with USING/NATURAL: grouped and aggregate queries ran them as
@@ -190,6 +194,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- MySQL query syntax: `BINARY x`, `x COLLATE name`, index hints
+  (`USE|FORCE|IGNORE INDEX|KEY [FOR ...] (...)`, ignored), `STRAIGHT_JOIN`,
+  SELECT modifiers (`SQL_NO_CACHE`, `HIGH_PRIORITY`, `SQL_CALC_FOUND_ROWS`,
+  ...), `LOCK IN SHARE MODE`, and `STR_TO_DATE(str, format)`.
 - `information_schema`: TABLES, COLUMNS, STATISTICS, TABLE_CONSTRAINTS,
   KEY_COLUMN_USAGE, REFERENTIAL_CONSTRAINTS, CHECK_CONSTRAINTS, VIEWS,
   SCHEMATA, SESSION/GLOBAL_VARIABLES, ENGINES, COLLATIONS, CHARACTER_SETS

@@ -306,6 +306,13 @@ var mysqlCompatHandlers = map[string]functionHandler{
 		return applyMySQLDateFormat(ValueToStringKey(args[1]), t), nil
 	},
 
+	"STR_TO_DATE": func(args []interface{}) (interface{}, error) {
+		if len(args) < 2 || args[0] == nil || args[1] == nil {
+			return nil, nil
+		}
+		return mysqlStrToDate(ValueToStringKey(args[0]), ValueToStringKey(args[1])), nil
+	},
+
 	"LAST_DAY": func(args []interface{}) (interface{}, error) {
 		t, ok := mysqlCompatDateArg(args)
 		if !ok {
@@ -729,4 +736,171 @@ func stripBase64Whitespace(s string) string {
 		}
 	}
 	return b.String()
+}
+
+// mysqlStrToDate parses s with a DATE_FORMAT format, as MySQL's
+// STR_TO_DATE: the result is a date, a time or a datetime depending on
+// which parts the format has, and NULL when s does not match or names an
+// invalid date.
+func mysqlStrToDate(s, format string) interface{} {
+	year, month, day := 0, 1, 1
+	hour, minute, second, micro := 0, 0, 0, 0
+	pm, hasPM, hasDate, hasTime := false, false, false, false
+	pos := 0
+	num := func(maxDigits int) (int, bool) {
+		start := pos
+		for pos < len(s) && pos-start < maxDigits && s[pos] >= '0' && s[pos] <= '9' {
+			pos++
+		}
+		if pos == start {
+			return 0, false
+		}
+		n, err := strconv.Atoi(s[start:pos])
+		return n, err == nil
+	}
+	name := func(names []string, prefixLen int) (int, bool) {
+		for i, full := range names {
+			for _, cand := range []string{full, full[:prefixLen]} {
+				if len(s)-pos >= len(cand) && strings.EqualFold(s[pos:pos+len(cand)], cand) {
+					pos += len(cand)
+					return i, true
+				}
+			}
+		}
+		return 0, false
+	}
+	months := []string{"January", "February", "March", "April", "May", "June", "July",
+		"August", "September", "October", "November", "December"}
+	weekdays := []string{"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"}
+	for i := 0; i < len(format); i++ {
+		if format[i] != '%' || i+1 >= len(format) {
+			if pos >= len(s) || s[pos] != format[i] {
+				// MySQL lets any separator match a separator.
+				if pos < len(s) && !isASCIIAlnum(s[pos]) && !isASCIIAlnum(format[i]) {
+					pos++
+					continue
+				}
+				return nil
+			}
+			pos++
+			continue
+		}
+		i++
+		var ok bool
+		switch format[i] {
+		case 'Y':
+			year, ok = num(4)
+			hasDate = true
+		case 'y':
+			year, ok = num(2)
+			if year < 70 {
+				year += 2000
+			} else {
+				year += 1900
+			}
+			hasDate = true
+		case 'm', 'c':
+			month, ok = num(2)
+			hasDate = true
+		case 'd', 'e':
+			day, ok = num(2)
+			hasDate = true
+		case 'D':
+			day, ok = num(2)
+			for pos < len(s) && s[pos] >= 'a' && s[pos] <= 'z' {
+				pos++
+			}
+			hasDate = true
+		case 'M', 'b':
+			var m int
+			m, ok = name(months, 3)
+			month = m + 1
+			hasDate = true
+		case 'W', 'a':
+			_, ok = name(weekdays, 3)
+		case 'j':
+			var yd int
+			yd, ok = num(3)
+			month, day = 1, yd
+			hasDate = true
+		case 'H', 'k', 'h', 'I', 'l':
+			hour, ok = num(2)
+			hasTime = true
+		case 'i':
+			minute, ok = num(2)
+			hasTime = true
+		case 'S', 's':
+			second, ok = num(2)
+			hasTime = true
+		case 'f':
+			start := pos
+			micro, ok = num(6)
+			for d := pos - start; ok && d < 6; d++ {
+				micro *= 10
+			}
+			hasTime = true
+		case 'p':
+			switch {
+			case len(s)-pos >= 2 && strings.EqualFold(s[pos:pos+2], "PM"):
+				pm, hasPM, ok = true, true, true
+			case len(s)-pos >= 2 && strings.EqualFold(s[pos:pos+2], "AM"):
+				hasPM, ok = true, true
+			}
+			pos += 2
+		case 'T':
+			hour, ok = num(2)
+			if ok && pos < len(s) && s[pos] == ':' {
+				pos++
+				minute, ok = num(2)
+			}
+			if ok && pos < len(s) && s[pos] == ':' {
+				pos++
+				second, ok = num(2)
+			}
+			hasTime = true
+		case '%':
+			ok = pos < len(s) && s[pos] == '%'
+			pos++
+		default:
+			return nil
+		}
+		if !ok {
+			return nil
+		}
+	}
+	if hasPM {
+		if hour < 1 || hour > 12 {
+			return nil
+		}
+		hour %= 12
+		if pm {
+			hour += 12
+		}
+	}
+	if hour > 23 || minute > 59 || second > 59 {
+		return nil
+	}
+	if !hasDate {
+		if !hasTime {
+			return nil
+		}
+		return fmt.Sprintf("%02d:%02d:%02d", hour, minute, second)
+	}
+	t := time.Date(year, time.Month(month), day, hour, minute, second, micro*1000, time.UTC)
+	// An invalid date (February 30) is NULL; with %j the day counts from
+	// January 1 and normalizes on purpose.
+	if !strings.Contains(format, "%j") && (t.Year() != year || int(t.Month()) != month || t.Day() != day) {
+		return nil
+	}
+	if !hasTime {
+		return t.Format("2006-01-02")
+	}
+	if micro > 0 {
+		return t.Format("2006-01-02 15:04:05.000000")
+	}
+	return t.Format("2006-01-02 15:04:05")
+}
+
+func isASCIIAlnum(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 }

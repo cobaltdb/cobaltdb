@@ -374,7 +374,9 @@ func substituteUpsertValuesExpr(expr query.Expression, colPos map[string]int, ro
 		if err != nil {
 			return nil, err
 		}
-		return &query.CastExpr{Expr: ex, DataType: e.DataType}, nil
+		cp := *e
+		cp.Expr = ex
+		return &cp, nil
 	case *query.AliasExpr:
 		ex, err := substituteUpsertValuesExpr(e.Expr, colPos, row)
 		if err != nil {

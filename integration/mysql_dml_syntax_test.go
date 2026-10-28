@@ -59,3 +59,42 @@ func TestMySQLLimitSyntax(t *testing.T) {
 		{"limit placeholder", `SELECT SUM(v) FROM t WHERE g = 2`, "71"},
 	})
 }
+
+// TestMySQLCastTypes: CAST to SIGNED/UNSIGNED returned the value unchanged
+// ('12' stayed a string, 3.7 stayed 3.7), DECIMAL(p, s) did not round and
+// CHAR(n) did not truncate.
+func TestMySQLCastTypes(t *testing.T) {
+	db, ctx := p2db(t)
+	defer func() { _ = db.Close() }()
+	runCases(t, db, ctx, []struct{ name, sql, want string }{
+		{"unsigned from text", `SELECT CAST('12' AS UNSIGNED) + 1`, "13"},
+		{"signed rounds", `SELECT CAST(3.7 AS SIGNED), CAST(-3.5 AS SIGNED INTEGER)`, "4|-4"},
+		{"signed from text truncates", `SELECT CAST('3.7' AS SIGNED)`, "3"},
+		{"decimal scale", `SELECT CAST('1.256' AS DECIMAL(10,2)), CAST(1.5 AS DECIMAL)`, "1.26|2"},
+		{"char length", `SELECT CAST('hello' AS CHAR(3))`, "hel"},
+		{"integer still truncates", `SELECT CAST(3.9 AS INTEGER)`, "3"},
+	})
+}
+
+// TestMySQLQuerySyntax: MySQL query syntax that was a parse error: BINARY
+// and COLLATE, index hints, STRAIGHT_JOIN, SELECT modifiers, LOCK IN SHARE
+// MODE; and STR_TO_DATE was an unknown function.
+func TestMySQLQuerySyntax(t *testing.T) {
+	db, ctx := p2db(t)
+	defer func() { _ = db.Close() }()
+	mustExec(t, db, ctx, `CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, v INT)`)
+	mustExec(t, db, ctx, `CREATE INDEX t_v ON t (v)`)
+	mustExec(t, db, ctx, `INSERT INTO t VALUES (1,'a',1),(2,'B',2),(3,'b',3)`)
+	runCases(t, db, ctx, []struct{ name, sql, want string }{
+		{"binary", `SELECT id FROM t WHERE name = BINARY 'b'`, "3"},
+		{"collate", `SELECT id FROM t WHERE name COLLATE utf8mb4_bin = 'B'`, "2"},
+		{"use index", `SELECT id FROM t USE INDEX (t_v) WHERE v > 1 ORDER BY id`, "2;3"},
+		{"force index after alias", `SELECT x.id FROM t AS x FORCE INDEX FOR JOIN (t_v) WHERE x.v = 3`, "3"},
+		{"ignore key", `SELECT id FROM t IGNORE KEY (t_v) WHERE v < 2`, "1"},
+		{"straight_join", `SELECT a.id FROM t a STRAIGHT_JOIN t b ON a.id = b.id ORDER BY a.id`, "1;2;3"},
+		{"modifiers", `SELECT SQL_NO_CACHE DISTINCT HIGH_PRIORITY v FROM t ORDER BY v LIMIT 1`, "1"},
+		{"lock in share mode", `SELECT id FROM t WHERE id = 1 LOCK IN SHARE MODE`, "1"},
+		{"str_to_date", `SELECT STR_TO_DATE('31/01/2024', '%d/%m/%Y'), STR_TO_DATE('2024-02-30', '%Y-%m-%d')`, "2024-01-31|NULL"},
+		{"str_to_date time", `SELECT STR_TO_DATE('May 5, 2023 3:04 PM', '%M %e, %Y %l:%i %p')`, "2023-05-05 15:04:00"},
+	})
+}

@@ -2,6 +2,7 @@ package query
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -1252,6 +1253,12 @@ func (e *IsNullExpr) Evaluate(ev Evaluator) (interface{}, error) {
 type CastExpr struct {
 	Expr     Expression
 	DataType TokenType
+	// TypeName is the target type as written (SIGNED, UNSIGNED, DECIMAL,
+	// CHAR, ...), Length and Scale its parameters, -1 when absent:
+	// CAST(x AS DECIMAL(10, 2)) has Length 10 and Scale 2.
+	TypeName string
+	Length   int
+	Scale    int
 }
 
 func (e *CastExpr) nodeType() string { return "CastExpr" }
@@ -1261,7 +1268,48 @@ func (e *CastExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	return ev.EvalCast(val, e.DataType)
+	return e.Apply(val, ev.EvalCast)
+}
+
+// Apply casts val: base performs the cast to DataType, and the MySQL target
+// types refine it. SIGNED/UNSIGNED round a fractional number (half away
+// from zero) instead of truncating it, DECIMAL rounds to its scale (0 when
+// not given), and CHAR(n) keeps the first n characters. They used to return
+// the value unchanged (UNSIGNED, SIGNED) or unrounded (DECIMAL).
+func (e *CastExpr) Apply(val interface{}, base func(interface{}, TokenType) (interface{}, error)) (interface{}, error) {
+	if val == nil {
+		return nil, nil
+	}
+	switch e.TypeName {
+	case "SIGNED", "UNSIGNED":
+		if f, ok := val.(float64); ok && !math.IsNaN(f) && !math.IsInf(f, 0) {
+			val = math.Round(f)
+		}
+		return base(val, TokenInteger)
+	case "DECIMAL", "NUMERIC", "DEC", "FIXED":
+		v, err := base(val, TokenReal)
+		f, ok := v.(float64)
+		if err != nil || !ok {
+			return v, err
+		}
+		scale := e.Scale
+		if scale < 0 {
+			scale = 0
+		}
+		pow := math.Pow(10, float64(scale))
+		return math.Round(f*pow) / pow, nil
+	case "CHAR", "VARCHAR", "NCHAR":
+		v, err := base(val, TokenText)
+		s, ok := v.(string)
+		if err != nil || !ok || e.Length < 0 {
+			return v, err
+		}
+		if r := []rune(s); len(r) > e.Length {
+			return string(r[:e.Length]), nil
+		}
+		return s, nil
+	}
+	return base(val, e.DataType)
 }
 
 // CaseExpr represents a CASE expression

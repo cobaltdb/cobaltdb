@@ -12,12 +12,14 @@ func (p *Parser) parseSelect() (*SelectStmt, error) {
 	p.advance() // consume SELECT
 
 	// DISTINCT?
+	p.skipSelectModifiers()
 	if p.match(TokenDistinct) {
 		stmt.Distinct = true
 	} else {
 		// ALL is the default SELECT mode; consume it when present.
 		_ = p.match(TokenAll)
 	}
+	p.skipSelectModifiers()
 
 	// Column list
 	columns, err := p.parseSelectList()
@@ -120,9 +122,74 @@ func (p *Parser) parseSelect() (*SelectStmt, error) {
 			return nil, err
 		}
 		stmt.Locking = locking
+	} else if strings.EqualFold(p.current().Literal, "LOCK") && p.peek().Type == TokenIn {
+		// MySQL LOCK IN SHARE MODE, the old spelling of FOR SHARE.
+		p.advance()
+		p.advance()
+		if !strings.EqualFold(p.current().Literal, "SHARE") {
+			return nil, fmt.Errorf("expected SHARE MODE after LOCK IN")
+		}
+		p.advance()
+		if !strings.EqualFold(p.current().Literal, "MODE") {
+			return nil, fmt.Errorf("expected MODE after LOCK IN SHARE")
+		}
+		p.advance()
+		stmt.Locking = &SelectLockingClause{Mode: "SHARE"}
 	}
 
 	return stmt, nil
+}
+
+// skipSelectModifiers consumes MySQL SELECT modifiers that do not change
+// the result (SQL_NO_CACHE, HIGH_PRIORITY, STRAIGHT_JOIN, ...).
+// SQL_CALC_FOUND_ROWS is accepted too; FOUND_ROWS() is not supported.
+func (p *Parser) skipSelectModifiers() {
+	for p.current().Type == TokenIdentifier && p.peek().Type != TokenComma && p.peek().Type != TokenFrom {
+		switch toUpperFast(p.current().Literal) {
+		case "SQL_NO_CACHE", "SQL_CACHE", "HIGH_PRIORITY", "STRAIGHT_JOIN", "SQL_SMALL_RESULT",
+			"SQL_BIG_RESULT", "SQL_BUFFER_RESULT", "SQL_CALC_FOUND_ROWS":
+			p.advance()
+		default:
+			return
+		}
+	}
+}
+
+// skipIndexHints consumes MySQL index hints after a table reference:
+// {USE | FORCE | IGNORE} {INDEX | KEY} [FOR {JOIN | ORDER BY | GROUP BY}]
+// (names). The planner chooses indexes itself, so they are ignored.
+func (p *Parser) skipIndexHints() error {
+	for {
+		cur := p.current()
+		isHint := cur.Type == TokenUse || cur.Type == TokenIgnore || isKeywordIdentifier(cur, "FORCE")
+		if !isHint || (p.peek().Type != TokenIndex && p.peek().Type != TokenKey) {
+			return nil
+		}
+		p.advance()
+		p.advance()
+		if p.match(TokenFor) {
+			switch {
+			case p.match(TokenJoin):
+			case p.current().Type == TokenOrder || p.current().Type == TokenGroup:
+				p.advance()
+				if _, err := p.expect(TokenBy); err != nil {
+					return err
+				}
+			default:
+				return fmt.Errorf("expected JOIN, ORDER BY or GROUP BY in index hint")
+			}
+		}
+		if _, err := p.expect(TokenLParen); err != nil {
+			return err
+		}
+		for p.current().Type != TokenRParen {
+			if p.current().Type == TokenEOF {
+				return fmt.Errorf("unterminated index hint")
+			}
+			p.advance()
+		}
+		p.advance()
+	}
 }
 
 func (p *Parser) parseSelectLockingClause() (*SelectLockingClause, error) {
@@ -344,8 +411,12 @@ func (p *Parser) parseTableRef() (*TableRef, error) {
 		}
 	}
 
+	if err := p.skipIndexHints(); err != nil {
+		return nil, err
+	}
 	// Alias?
-	if p.current().Type == TokenIdentifier && !isTableIndexHintStart(p.current()) {
+	if p.current().Type == TokenIdentifier && !isTableIndexHintStart(p.current()) &&
+		!(isKeywordIdentifier(p.current(), "FORCE") && (p.peek().Type == TokenIndex || p.peek().Type == TokenKey)) {
 		ref.Alias = p.current().Literal
 		p.advance()
 	} else if p.current().Type == TokenAs {
@@ -365,6 +436,9 @@ func (p *Parser) parseTableRef() (*TableRef, error) {
 	}
 
 	if err := p.parseTableIndexHint(ref); err != nil {
+		return nil, err
+	}
+	if err := p.skipIndexHints(); err != nil {
 		return nil, err
 	}
 
@@ -423,6 +497,12 @@ func (p *Parser) parseJoin() (*JoinClause, error) {
 }
 
 func (p *Parser) parseJoinType(join *JoinClause) {
+	if isKeywordIdentifier(p.current(), "STRAIGHT_JOIN") {
+		// MySQL's join-order hint: an inner join.
+		join.Type = TokenInner
+		p.advance()
+		return
+	}
 	switch p.current().Type {
 	case TokenInner:
 		join.Type = TokenInner

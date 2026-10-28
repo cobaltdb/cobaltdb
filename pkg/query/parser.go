@@ -245,7 +245,7 @@ func (p *Parser) isJoin() bool {
 	case TokenJoin, TokenInner, TokenLeft, TokenRight, TokenOuter, TokenFull, TokenCross, TokenNatural:
 		return true
 	}
-	return false
+	return isKeywordIdentifier(p.current(), "STRAIGHT_JOIN")
 }
 
 // parseTemporalExpr parses AS OF temporal expression

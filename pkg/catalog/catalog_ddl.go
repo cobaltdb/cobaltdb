@@ -2369,10 +2369,9 @@ func (c *Catalog) resolveTriggerExpr(expr query.Expression, newRow []interface{}
 			Not:  e.Not,
 		}
 	case *query.CastExpr:
-		return &query.CastExpr{
-			Expr:     c.resolveTriggerExpr(e.Expr, newRow, oldRow, columns),
-			DataType: e.DataType,
-		}
+		cp := *e
+		cp.Expr = c.resolveTriggerExpr(e.Expr, newRow, oldRow, columns)
+		return &cp
 	case *query.LikeExpr:
 		return &query.LikeExpr{
 			Expr:    c.resolveTriggerExpr(e.Expr, newRow, oldRow, columns),

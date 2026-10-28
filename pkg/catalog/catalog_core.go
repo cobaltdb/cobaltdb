@@ -1690,7 +1690,9 @@ func substituteAliasesIn(expr query.Expression, aliases map[string]query.Express
 		}
 	case *query.CastExpr:
 		if in := sub(e.Expr); in != e.Expr {
-			return &query.CastExpr{Expr: in, DataType: e.DataType}
+			cp := *e
+			cp.Expr = in
+			return &cp
 		}
 	case *query.IsNullExpr:
 		if in := sub(e.Expr); in != e.Expr {
@@ -2902,34 +2904,7 @@ func EvalExpression(expr query.Expression, args []interface{}) (interface{}, err
 		if err != nil {
 			return nil, err
 		}
-		if val == nil {
-			return nil, nil
-		}
-		switch e.DataType {
-		case query.TokenInteger:
-			if f, ok := toFloat64(val); ok {
-				return int64(f), nil
-			}
-			if s, ok := toString(val); ok {
-				if i, err := strconv.ParseInt(s, 10, 64); err == nil {
-					return i, nil
-				}
-			}
-			return int64(0), nil
-		case query.TokenReal:
-			if f, ok := toFloat64(val); ok {
-				return f, nil
-			}
-			if s, ok := toString(val); ok {
-				if f, err := strconv.ParseFloat(s, 64); err == nil {
-					return f, nil
-				}
-			}
-			return float64(0), nil
-		case query.TokenText:
-			return ValueToStringKey(val), nil
-		}
-		return val, nil
+		return e.Apply(val, (&EvalContext{}).EvalCast)
 	case *query.FunctionCall:
 		evalArgs := make([]interface{}, len(e.Args))
 		for i, arg := range e.Args {
