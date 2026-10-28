@@ -188,6 +188,25 @@ func TestDateModifiersAndCasts(t *testing.T) {
 	}
 }
 
+// TestDateFunctionsRejectInvalidDates: DATE/DATETIME/TIME returned a value
+// that was not a date unchanged (DATE('2024-13-01') = '2024-13-01'), and
+// the unixepoch/utc/localtime/weekday modifiers and JULIANDAY were missing.
+func TestDateFunctionsRejectInvalidDates(t *testing.T) {
+	db, ctx := p2db(t)
+	defer func() { _ = db.Close() }()
+
+	runCases(t, db, ctx, []struct{ name, sql, want string }{
+		{"garbage", `SELECT DATE('bogus')`, "NULL"},
+		{"month 13", `SELECT DATE('2024-13-01')`, "NULL"},
+		{"day 30 of february", `SELECT DATETIME('2024-02-30 10:00:00')`, "NULL"},
+		{"unixepoch", `SELECT DATE(1710460800, 'unixepoch')`, "2024-03-15"},
+		{"weekday moves forward", `SELECT DATE('2024-03-15', 'weekday 0')`, "2024-03-17"},
+		{"weekday keeps the day", `SELECT DATE('2024-03-17', 'weekday 0')`, "2024-03-17"},
+		{"julianday difference", `SELECT JULIANDAY('2024-03-15') - JULIANDAY('2024-01-01')`, "74"},
+		{"julianday epoch", `SELECT JULIANDAY('1970-01-02 12:00:00') - 2440587`, "2"},
+	})
+}
+
 // Q11: UNION ... ORDER BY sorted NULL as the smallest value (first in ASC)
 // while a plain ORDER BY puts NULLs last in ASC and first in DESC. Set
 // operations now follow the same rule, honor NULLS FIRST/LAST, and reject an

@@ -140,7 +140,27 @@ var scalarFunctionHandlers = map[string]functionHandler{
 	"MAX": func(args []interface{}) (interface{}, error) {
 		return scalarMinMax(args, true), nil
 	},
-	"DATE":       dateTimeFunc("2006-01-02"),
+	"DATE": dateTimeFunc("2006-01-02"),
+	"JULIANDAY": func(args []interface{}) (interface{}, error) {
+		if len(args) < 1 || args[0] == nil {
+			return nil, nil
+		}
+		t, ok := parseFlexibleTime(ValueToStringKey(args[0]))
+		if !ok {
+			return nil, nil
+		}
+		for _, m := range args[1:] {
+			if m == nil {
+				return nil, nil
+			}
+			var err error
+			if t, err = applyDateModifier(t, ValueToStringKey(m)); err != nil {
+				return nil, err
+			}
+		}
+		// Julian day 2440587.5 is the unix epoch.
+		return float64(t.UnixNano())/float64(24*time.Hour) + 2440587.5, nil
+	},
 	"YEAR":       dateFieldFunc(func(t time.Time) int64 { return int64(t.Year()) }),
 	"MONTH":      dateFieldFunc(func(t time.Time) int64 { return int64(t.Month()) }),
 	"DAY":        dateFieldFunc(func(t time.Time) int64 { return int64(t.Day()) }),
@@ -371,12 +391,11 @@ func dateTimeFunc(layout string) func(args []interface{}) (interface{}, error) {
 		if len(args) < 1 || args[0] == nil {
 			return nil, nil
 		}
+		// A value that is not a date is NULL, as in MySQL and SQLite; it
+		// used to be returned unchanged, so DATE('2024-13-01') looked valid.
 		t, ok := parseFlexibleTime(ValueToStringKey(args[0]))
 		if !ok {
-			if len(args) > 1 {
-				return nil, nil
-			}
-			return args[0], nil
+			return nil, nil
 		}
 		for _, m := range args[1:] {
 			if m == nil {
@@ -404,8 +423,21 @@ func applyDateModifier(t time.Time, mod string) (time.Time, error) {
 		return time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, t.Location()), nil
 	case "start of year":
 		return time.Date(t.Year(), time.January, 1, 0, 0, 0, 0, t.Location()), nil
+	case "unixepoch", "utc":
+		// Numbers already parse as unix seconds and times are UTC.
+		return t, nil
+	case "localtime":
+		local := t.In(time.Local)
+		return time.Date(local.Year(), local.Month(), local.Day(), local.Hour(),
+			local.Minute(), local.Second(), local.Nanosecond(), time.UTC), nil
 	}
 	parts := strings.Fields(m)
+	if len(parts) == 2 && parts[0] == "weekday" {
+		// weekday N: the next day (or this one) that is weekday N, 0 = Sunday.
+		if n, err := strconv.Atoi(parts[1]); err == nil && n >= 0 && n <= 6 {
+			return t.AddDate(0, 0, (n-int(t.Weekday())+7)%7), nil
+		}
+	}
 	if len(parts) == 2 {
 		n, err := strconv.ParseFloat(parts[0], 64)
 		if err == nil && !math.IsNaN(n) && !math.IsInf(n, 0) {

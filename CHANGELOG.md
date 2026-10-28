@@ -40,6 +40,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- `DATE`/`DATETIME`/`TIME` returned a value that is not a date unchanged
+  (`DATE('2024-13-01')` was `'2024-13-01'`); it is NULL, as in MySQL.
 - Native protocol: connections had no session, so `SET FOREIGN_KEY_CHECKS`
   and user variables had no effect there.
 - MySQL protocol: `SELECT @...` queries were answered with a single
@@ -166,6 +168,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Date modifiers `unixepoch`, `utc`, `localtime` and `weekday N`, and
+  `JULIANDAY(value, modifier...)`.
 - MySQL session variables in statements: `SET @v = ...` values are seen by
   later statements of the same connection (`SELECT @v`, `WHERE id > @v`,
   `INSERT ... VALUES (@v)`); `@@session.x`/`@@global.x` resolve, and more
