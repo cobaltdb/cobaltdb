@@ -382,7 +382,7 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   ROW and value distance for `n PRECEDING/FOLLOWING` (one numeric ORDER BY
   item). Named windows (`WINDOW w AS (...)`) are not supported (parse error).
 - **MySQL sessions and dumps** — `engine.Session` (attached per MySQL
-  connection with `engine.WithSession`) holds `FOREIGN_KEY_CHECKS` and
+  and native-protocol connection with `engine.WithSession`) holds `FOREIGN_KEY_CHECKS` and
   user variables set by SET (`session.go`); `DB.execute` binds
   `Catalog.DisableForeignKeyChecks` to the statement's goroutine while the
   session has checks off, and the catalog's child checks

@@ -40,6 +40,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- Native protocol: connections had no session, so `SET FOREIGN_KEY_CHECKS`
+  and user variables had no effect there.
 - MySQL protocol: `SELECT @...` queries were answered with a single
   hard-coded column chosen by substring, so the multi-variable query MySQL
   Connector/J sends on connect got one column back and `SELECT @v` ignored

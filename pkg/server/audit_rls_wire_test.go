@@ -77,3 +77,33 @@ func toStr(v interface{}) string {
 		return fmt.Sprintf("%v", v)
 	}
 }
+
+// TestNativeConnectionSession: the native protocol attached no session, so
+// SET FOREIGN_KEY_CHECKS=0 and SET @v had no effect on that connection.
+func TestNativeConnectionSession(t *testing.T) {
+	db, err := engine.Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	srv, _ := New(NewProductionServer(db, DefaultProductionConfig()), &Config{AuthEnabled: false, RequireAuth: false})
+	client := &ClientConn{ID: 1, Server: srv, authed: true}
+	send := func(sql string) interface{} {
+		t.Helper()
+		payload, _ := wire.Encode(&wire.QueryMessage{SQL: sql})
+		resp := client.handleMessage(wire.MsgQuery, payload)
+		if e, ok := resp.(*wire.ErrorMessage); ok {
+			t.Fatalf("%s: %s", sql, e.Message)
+		}
+		return resp
+	}
+	send("CREATE TABLE p (id INTEGER PRIMARY KEY)")
+	send("CREATE TABLE c (id INTEGER PRIMARY KEY, pid INTEGER REFERENCES p(id))")
+	send("SET FOREIGN_KEY_CHECKS = 0")
+	send("INSERT INTO c VALUES (1, 9)") // parent comes later, as in a dump
+	send("SET @n = 41")
+	res, ok := send("SELECT @n + 1").(*wire.ResultMessage)
+	if !ok || len(res.Rows) != 1 || toStr(res.Rows[0][0]) != "42" {
+		t.Fatalf("SELECT @n + 1 = %#v, want 42", res)
+	}
+}

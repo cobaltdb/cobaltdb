@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/cobaltdb/cobaltdb/pkg/auth"
+	"github.com/cobaltdb/cobaltdb/pkg/engine"
 	"github.com/cobaltdb/cobaltdb/pkg/logger"
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 	"github.com/cobaltdb/cobaltdb/pkg/security"
@@ -543,6 +544,7 @@ type ClientConn struct {
 	preparedStmts map[uint32]*preparedStmt
 	nextStmtID    uint32
 	stmtMu        sync.Mutex
+	session       *engine.Session // SET FOREIGN_KEY_CHECKS, @variables
 }
 
 // Handle handles client requests
@@ -625,6 +627,12 @@ func (c *ClientConn) handleMessage(msgType wire.MsgType, payload []byte) interfa
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	// Session settings (SET FOREIGN_KEY_CHECKS, user variables) are per
+	// connection, as on the MySQL protocol.
+	if c.session == nil {
+		c.session = engine.NewSession()
+	}
+	ctx = engine.WithSession(ctx, c.session)
 	// Inject the authenticated user identity so row-level-security policies are
 	// enforced on the msgpack wire path, mirroring the MySQL server's
 	// queryContext(). Without this the engine sees an empty RLS user and fails
