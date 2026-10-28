@@ -148,6 +148,9 @@ func TestAmbiguousJoinColumnsAreRejected(t *testing.T) {
 		`SELECT x FROM a JOIN b ON a.id = b.id`,
 		`SELECT a.id FROM a JOIN b ON a.id = b.id WHERE x = 10`,
 		`SELECT a.id FROM a JOIN b ON a.id = b.id ORDER BY x`,
+		`SELECT x FROM (SELECT id, x FROM a) d JOIN b ON d.id = b.id`,
+		`SELECT y FROM a JOIN (SELECT id, x AS y FROM b) d ON a.id = d.id JOIN b ON b.id = a.id`,
+		`WITH c AS (SELECT id, x FROM a) SELECT x FROM c JOIN b ON c.id = b.id`,
 	} {
 		if got := rowsToStr(t, db, ctx, sql); !strings.HasPrefix(got, "ERR:") || !strings.Contains(got, "ambiguous") {
 			t.Errorf("%s returned %q, want an ambiguous column error", sql, got)
@@ -158,6 +161,8 @@ func TestAmbiguousJoinColumnsAreRejected(t *testing.T) {
 		{"qualified", `SELECT a.x, b.x FROM a JOIN b ON a.id = b.id`, "10|100"},
 		{"using column", `SELECT id FROM a JOIN b USING (id)`, "1"},
 		{"alias in order by", `SELECT a.x AS x FROM a JOIN b ON a.id = b.id ORDER BY x`, "10"},
+		{"derived table qualified", `SELECT d.x, b.x FROM (SELECT id, x FROM a) d JOIN b ON d.id = b.id`, "10|100"},
+		{"derived table own column", `SELECT y FROM (SELECT id, x FROM a) d JOIN b ON d.id = b.id`, "7"},
 	})
 }
 

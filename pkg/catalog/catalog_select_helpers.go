@@ -460,12 +460,22 @@ func validateSelectReferences(stmt *query.SelectStmt, table *TableDef, selectCol
 // where MySQL and SQLite report an ambiguous column. USING columns are merged
 // and therefore not ambiguous; SELECT-list aliases may be referenced in
 // GROUP BY, HAVING and ORDER BY. Subqueries are their own scope and are not
-// descended into. Only joins of base tables are checked: CTE, view and
-// derived-table expansion rewrites the statement with its own unqualified
-// names, and NATURAL joins merge columns by rules not modeled here.
+// descended into. Joins of base tables and derived tables (subqueries in
+// FROM, whose output columns come from their SELECT list) are checked here;
+// joins over CTEs and views are rejected by the CTE/view expansion path, and
+// NATURAL joins merge columns by rules not modeled here.
 func (cat *Catalog) checkAmbiguousColumns(stmt *query.SelectStmt, table *TableDef) error {
-	if len(stmt.Joins) == 0 || table == nil || !cat.isBaseTableRef(stmt.From) {
+	if len(stmt.Joins) == 0 || table == nil || !cat.isCheckableJoinRef(stmt.From) {
 		return nil
+	}
+	if stmt.From.Subquery != nil {
+		// table may describe the materialized subquery; use the column names
+		// its SELECT list produces, as for a joined derived table.
+		dt, ok := cat.resolveJoinTableDef(stmt.From)
+		if !ok || dt == nil {
+			return nil
+		}
+		table = dt
 	}
 	sources := map[string]int{}
 	addSource := func(t *TableDef) {
@@ -481,7 +491,7 @@ func (cat *Catalog) checkAmbiguousColumns(stmt *query.SelectStmt, table *TableDe
 	addSource(table)
 	merged := map[string]bool{}
 	for _, j := range stmt.Joins {
-		if j == nil || j.Table == nil || j.Natural || !cat.isBaseTableRef(j.Table) {
+		if j == nil || j.Table == nil || j.Natural || !cat.isCheckableJoinRef(j.Table) {
 			return nil
 		}
 		jt, ok := cat.resolveJoinTableDef(j.Table)
@@ -541,6 +551,15 @@ func (cat *Catalog) checkAmbiguousColumns(stmt *query.SelectStmt, table *TableDe
 
 // isBaseTableRef reports whether ref names a stored table (not a CTE, view,
 // derived table or foreign table).
+// isCheckableJoinRef reports a base table or a derived table (a FROM
+// subquery) — the join sources checkAmbiguousColumns resolves itself.
+func (cat *Catalog) isCheckableJoinRef(ref *query.TableRef) bool {
+	if ref != nil && ref.Subquery != nil {
+		return true
+	}
+	return cat.isBaseTableRef(ref)
+}
+
 func (cat *Catalog) isBaseTableRef(ref *query.TableRef) bool {
 	if ref == nil || ref.Subquery != nil || ref.SubqueryStmt != nil {
 		return false

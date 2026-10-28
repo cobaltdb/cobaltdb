@@ -40,6 +40,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- An unqualified column that exists in both a derived table (a subquery in
+  FROM) and another joined table bound silently to one of them; it is now an
+  "ambiguous column name" error, as it already was for base tables, CTEs and
+  views.
 - A window aggregate with an explicit frame (e.g. a running SUM) ignored the
   query timeout while it scanned each row's frame, running several times
   past the deadline. It now stops when the query is canceled.
