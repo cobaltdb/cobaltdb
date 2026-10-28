@@ -1102,6 +1102,13 @@ func groupByOrderIndex(selectCols []selectColInfo, nameToIndex map[string]int, o
 			colName += "*)"
 		}
 	case *query.QualifiedIdentifier:
+		// Same-named columns of different tables (t1.s, t2.s) share one
+		// name in nameToIndex; match the table first.
+		for i, ci := range selectCols {
+			if !ci.isAggregate && strings.EqualFold(ci.name, e.Column) && strings.EqualFold(ci.tableName, e.Table) {
+				return i
+			}
+		}
 		colName = e.Column
 	case *query.NumberLiteral:
 		// Positional ORDER BY (ORDER BY 1, 2, etc.)

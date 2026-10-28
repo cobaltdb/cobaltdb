@@ -11,8 +11,8 @@ func TestGroupByOrderByExpression(t *testing.T) {
 	db, ctx := p2db(t)
 	defer func() { _ = db.Close() }()
 
-	mustExec(t, db, ctx, `CREATE TABLE e (id INT PRIMARY KEY, dept INT, sal INT)`)
-	mustExec(t, db, ctx, `INSERT INTO e VALUES (1, 1, 100), (2, 1, 80), (3, 2, 90), (4, 2, 95), (5, 3, 70), (6, 3, 60)`)
+	mustExec(t, db, ctx, `CREATE TABLE e (id INT PRIMARY KEY, dept INT, sal INT, nm TEXT)`)
+	mustExec(t, db, ctx, `INSERT INTO e VALUES (1, 1, 100, 'q'), (2, 1, 80, 'q'), (3, 2, 90, 'p'), (4, 2, 95, 'q'), (5, 3, 70, 'p'), (6, 3, 60, 'p')`)
 	mustExec(t, db, ctx, `CREATE TABLE d (id INT PRIMARY KEY, nm TEXT, pos INT)`)
 	mustExec(t, db, ctx, `INSERT INTO d VALUES (1, 'c', 3), (2, 'a', 1), (3, 'b', 2)`)
 
@@ -27,6 +27,10 @@ func TestGroupByOrderByExpression(t *testing.T) {
 		{`SELECT dept, SUM(sal) FROM e GROUP BY dept ORDER BY -dept LIMIT 2 OFFSET 1`, "2|185;1|180"},
 		{`SELECT d.nm, SUM(e.sal) FROM e JOIN d ON e.dept = d.id GROUP BY d.nm ORDER BY -SUM(e.sal)`, "a|185;c|180;b|130"},
 		{`SELECT d.nm, SUM(e.sal) FROM e JOIN d ON e.dept = d.id GROUP BY d.nm, d.pos ORDER BY d.pos * -1`, "c|180;b|130;a|185"},
+		// Same-named grouping columns of two tables: ORDER BY 1 / t.col
+		// sorted by the other table's column.
+		{`SELECT e.nm, d.nm, COUNT(*) FROM e JOIN d ON e.dept = d.id GROUP BY e.nm, d.nm ORDER BY 1, 2`, "p|a|1;p|b|2;q|a|1;q|c|2"},
+		{`SELECT e.nm, d.nm, COUNT(*) FROM e JOIN d ON e.dept = d.id GROUP BY e.nm, d.nm ORDER BY e.nm DESC, d.nm`, "q|a|1;q|c|2;p|a|1;p|b|2"},
 	} {
 		if got := rowsToStr(t, db, ctx, tc.sql); got != tc.want {
 			t.Errorf("%s = %q, want %q", tc.sql, got, tc.want)

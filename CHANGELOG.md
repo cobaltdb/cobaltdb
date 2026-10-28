@@ -40,6 +40,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- In a grouped JOIN, `ORDER BY t1.s` (or `ORDER BY 1` naming it) sorted by
+  `t2.s` when both tables have a column `s`.
 - `DB.Close` could hang forever when it ran while a scheduled backup (or any
   scheduler job needing the database lock) was in progress.
 - `SELECT t.id FROM t ORDER BY t.s` ignored the ORDER BY item when the
