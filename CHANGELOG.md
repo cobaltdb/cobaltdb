@@ -40,6 +40,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- An UPDATE that changed a row's primary key on a disk database (or inside
+  any explicit transaction) dropped the row from the table's non-unique
+  secondary indexes: queries using the index, and UPDATE/DELETE with a
+  WHERE on the indexed column, silently skipped the row. Indexes on tables
+  whose primary keys were updated before this fix should be dropped and
+  recreated.
 - In a grouped JOIN, `ORDER BY t1.s` (or `ORDER BY 1` naming it) sorted by
   `t2.s` when both tables have a column `s`.
 - `DB.Close` could hang forever when it ran while a scheduled backup (or any

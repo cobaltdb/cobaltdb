@@ -2250,6 +2250,21 @@ func (c *Catalog) rollbackAppliedUpdateEntries(table *TableDef, tableName string
 	return c.rebuildTableIndexesLocked(tableName)
 }
 
+// rekeyedPrimaryKey returns the row's new primary key when the update changes
+// any primary-key column.
+func rekeyedPrimaryKey(table *TableDef, entry *updateEntry) (string, bool) {
+	for _, pkCol := range table.PrimaryKey {
+		pkIdx := table.GetColumnIndex(pkCol)
+		if pkIdx < 0 || pkIdx >= len(entry.newRow) || pkIdx >= len(entry.oldRow) {
+			continue
+		}
+		if compareValues(entry.oldRow[pkIdx], entry.newRow[pkIdx]) != 0 {
+			return buildCompositePK(table, entry.newRow)
+		}
+	}
+	return "", false
+}
+
 // bufferUpdateEntry is the per-row extraction of the buffered update path.
 // The caller handles FK enforcement; this helper owns: row encoding,
 // secondary-index update key building, pending-write recording, and
@@ -2263,6 +2278,17 @@ func (c *Catalog) bufferUpdateEntry(table *TableDef, stmt *query.UpdateStmt, ent
 	newValueData, err := encodeVersionedRow(entry.newRow, nil)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to encode updated row: %w", err)
+	}
+
+	// The new index entries must point at the row's key after the update:
+	// for a PK change (deferred rekey, below) that is the new key. They
+	// used to point at the old key, which the rekey tombstones, so after
+	// COMMIT the row was missing from every secondary index (index lookups
+	// silently skipped it; disk databases run each autocommit UPDATE this
+	// way).
+	newRowKey := string(entry.key)
+	if k, changed := rekeyedPrimaryKey(table, entry); changed {
+		newRowKey = k
 	}
 
 	var idxUpdates []PendingIndexUpdate
@@ -2304,12 +2330,12 @@ func (c *Catalog) bufferUpdateEntry(table *TableDef, stmt *query.UpdateStmt, ent
 			if idxDef.Unique {
 				newIdxStorageKey = []byte(newIndexKey)
 			} else {
-				newIdxStorageKey = []byte(newIndexKey + "\x00" + string(entry.key))
+				newIdxStorageKey = []byte(newIndexKey + "\x00" + newRowKey)
 			}
 			idxUpdates = append(idxUpdates, PendingIndexUpdate{
 				IndexName: idxName,
 				Key:       string(newIdxStorageKey),
-				Value:     []byte(entry.key),
+				Value:     []byte(newRowKey),
 			})
 		}
 	}
