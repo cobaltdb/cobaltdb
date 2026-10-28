@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/cobaltdb/cobaltdb/pkg/scheduler"
 )
 
 // TestScheduledBackupsRunAndArePruned: the only scheduled backup the Docker
@@ -53,5 +55,47 @@ func TestScheduledBackupsRunAndArePruned(t *testing.T) {
 	var n int
 	if err := r.QueryRow(context.Background(), "SELECT COUNT(*) FROM t").Scan(&n); err != nil || n != 1 {
 		t.Fatalf("restored backup: COUNT = %d, %v; want 1", n, err)
+	}
+}
+
+// TestCloseDuringScheduledBackup: Close held db.mu while it waited for the
+// scheduler's in-flight jobs, and a running scheduled backup needs db.mu to
+// begin and end the hot backup (EndHotBackup), so Close hung forever when
+// it raced a backup. The job here is held until Close has started.
+func TestCloseDuringScheduledBackup(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "sched.db"), &Options{
+		Scheduler: SchedulerConfig{TickInterval: 10 * time.Millisecond},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	if err := db.GetScheduler().Register(&scheduler.Job{
+		ID:       "backup-like",
+		Type:     scheduler.JobTypeCustom,
+		Interval: time.Hour,
+		Enabled:  true,
+		Fn: func(ctx context.Context) error {
+			close(started)
+			<-release
+			// What a hot backup does last.
+			_ = db.EndHotBackup()
+			return nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Trigger runs the job on the calling goroutine.
+	go func() { _ = db.GetScheduler().Trigger("backup-like") }()
+	<-started
+	done := make(chan error, 1)
+	go func() { done <- db.Close() }()
+	time.Sleep(100 * time.Millisecond) // let Close reach the scheduler stop
+	close(release)
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("Close hung while a scheduled backup was running")
 	}
 }

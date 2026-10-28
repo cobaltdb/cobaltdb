@@ -40,6 +40,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- `DB.Close` could hang forever when it ran while a scheduled backup (or any
+  scheduler job needing the database lock) was in progress.
 - `SELECT t.id FROM t ORDER BY t.s` ignored the ORDER BY item when the
   qualified column was not in the SELECT list.
 - A derived table selecting `*` (or `t.*`) in a JOIN lost all its columns:

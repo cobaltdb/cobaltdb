@@ -1153,6 +1153,15 @@ func (db *DB) Close() error {
 		replicationStopErr = db.replicationMgr.Stop()
 	}
 
+	// Stop the scheduler BEFORE acquiring db.mu as well: Stop waits for
+	// in-flight jobs, and a scheduled hot backup ends with EndHotBackup,
+	// which takes db.mu — holding it here deadlocked Close against a backup
+	// that was running (Scheduler.Stop is idempotent; the call below stays
+	// for callers that reach it otherwise).
+	if db.scheduler != nil {
+		db.scheduler.Stop()
+	}
+
 	db.mu.Lock()
 	defer db.mu.Unlock()
 
