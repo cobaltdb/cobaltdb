@@ -1,0 +1,500 @@
+package catalog
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
+)
+
+// information_schema: the tables MySQL clients, ORMs and migration tools
+// read to inspect a schema (TABLES, COLUMNS, STATISTICS, constraints,
+// variables, ...). They are built from the catalog when a query names one
+// and registered as per-query results (setLocalCTEResult), so filters,
+// joins and ordering work as on any table. The parser keeps the name as
+// "information_schema.<table>" (lowercase).
+
+const informationSchemaPrefix = "information_schema."
+
+// informationSchemaCatalog is TABLE_CATALOG / CONSTRAINT_CATALOG, as in MySQL.
+const informationSchemaCatalog = "def"
+
+// schemaNameStore maps goroutine ID -> the schema name the statement's
+// session sees (USE, the MySQL handshake database); the zero value is ready.
+type schemaNameStore struct {
+	m sync.Map
+}
+
+// BindSchemaName makes name the database name information_schema reports
+// for statements run on the calling goroutine until the returned function
+// is called. An empty name keeps DefaultSchemaName.
+func (c *Catalog) BindSchemaName(name string) func() {
+	if name == "" {
+		return func() {}
+	}
+	gid := goroutineID()
+	prev, had := c.schemaName.m.Load(gid)
+	c.schemaName.m.Store(gid, name)
+	return func() {
+		if had {
+			c.schemaName.m.Store(gid, prev)
+			return
+		}
+		c.schemaName.m.Delete(gid)
+	}
+}
+
+func (c *Catalog) currentSchemaName() string {
+	if v, ok := c.schemaName.m.Load(goroutineID()); ok {
+		return v.(string)
+	}
+	return DefaultSchemaName
+}
+
+// isInformationSchemaName reports whether a FROM/JOIN name is an
+// information_schema table.
+func isInformationSchemaName(name string) bool {
+	return len(name) > len(informationSchemaPrefix) &&
+		strings.EqualFold(name[:len(informationSchemaPrefix)], informationSchemaPrefix)
+}
+
+// registerInformationSchemaTables builds the information_schema tables stmt
+// reads in its FROM and JOIN clauses and registers them for the query; the
+// returned function unregisters them. Callers hold c.mu.
+func (c *Catalog) registerInformationSchemaTables(stmt *query.SelectStmt) (func(), error) {
+	if stmt == nil || stmt.From == nil {
+		return func() {}, nil
+	}
+	refs := []*query.TableRef{stmt.From}
+	for _, j := range stmt.Joins {
+		if j != nil {
+			refs = append(refs, j.Table)
+		}
+	}
+	var cleanups []func()
+	cleanup := func() {
+		for i := len(cleanups) - 1; i >= 0; i-- {
+			cleanups[i]()
+		}
+	}
+	for _, ref := range refs {
+		if ref == nil || !isInformationSchemaName(ref.Name) {
+			continue
+		}
+		rs, err := c.informationSchemaResult(toLowerFast(ref.Name[len(informationSchemaPrefix):]))
+		if err != nil {
+			cleanup()
+			return nil, err
+		}
+		cleanups = append(cleanups, c.setLocalCTEResult(ref.Name, rs))
+	}
+	return cleanup, nil
+}
+
+// informationSchemaTableNames lists the information_schema tables served.
+var informationSchemaTableNames = []string{
+	"character_sets", "check_constraints", "collations", "columns", "engines",
+	"events", "global_status", "global_variables", "key_column_usage",
+	"parameters", "partitions", "referential_constraints", "routines",
+	"schemata", "session_status", "session_variables", "statistics",
+	"table_constraints", "tables", "triggers", "views",
+}
+
+func (c *Catalog) informationSchemaResult(table string) (*cteResultSet, error) {
+	schema := c.currentSchemaName()
+	rs := &cteResultSet{}
+	add := func(row ...interface{}) { rs.rows = append(rs.rows, row) }
+	switch table {
+	case "schemata":
+		rs.columns = []string{"CATALOG_NAME", "SCHEMA_NAME", "DEFAULT_CHARACTER_SET_NAME", "DEFAULT_COLLATION_NAME", "SQL_PATH"}
+		add(informationSchemaCatalog, schema, "utf8mb4", "utf8mb4_general_ci", nil)
+		add(informationSchemaCatalog, "information_schema", "utf8mb3", "utf8mb3_general_ci", nil)
+	case "tables":
+		rs.columns = []string{"TABLE_CATALOG", "TABLE_SCHEMA", "TABLE_NAME", "TABLE_TYPE", "ENGINE", "VERSION",
+			"ROW_FORMAT", "TABLE_ROWS", "AVG_ROW_LENGTH", "DATA_LENGTH", "MAX_DATA_LENGTH", "INDEX_LENGTH",
+			"DATA_FREE", "AUTO_INCREMENT", "CREATE_TIME", "UPDATE_TIME", "CHECK_TIME", "TABLE_COLLATION",
+			"CHECKSUM", "CREATE_OPTIONS", "TABLE_COMMENT"}
+		for _, t := range c.sortedTables() {
+			var autoInc interface{}
+			for _, col := range t.Columns {
+				if col.AutoIncrement {
+					autoInc = atomic.LoadInt64(&t.AutoIncSeq) + 1
+					break
+				}
+			}
+			var created interface{}
+			if t.CreatedAt > 0 {
+				created = time.Unix(0, t.CreatedAt).UTC().Format("2006-01-02 15:04:05")
+			}
+			add(informationSchemaCatalog, schema, t.Name, "BASE TABLE", "InnoDB", int64(10), "Dynamic",
+				nil, nil, nil, nil, nil, nil, autoInc, created, nil, nil, "utf8mb4_general_ci", nil, "", "")
+		}
+		for _, name := range c.sortedViewNames() {
+			add(informationSchemaCatalog, schema, name, "VIEW", nil, nil, nil, nil, nil, nil, nil, nil, nil,
+				nil, nil, nil, nil, nil, nil, nil, "VIEW")
+		}
+		for _, name := range informationSchemaTableNames {
+			add(informationSchemaCatalog, "information_schema", strings.ToUpper(name), "SYSTEM VIEW", nil, int64(10),
+				nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "utf8mb3_general_ci", nil, "", "")
+		}
+	case "columns":
+		rs.columns = []string{"TABLE_CATALOG", "TABLE_SCHEMA", "TABLE_NAME", "COLUMN_NAME", "ORDINAL_POSITION",
+			"COLUMN_DEFAULT", "IS_NULLABLE", "DATA_TYPE", "CHARACTER_MAXIMUM_LENGTH", "CHARACTER_OCTET_LENGTH",
+			"NUMERIC_PRECISION", "NUMERIC_SCALE", "DATETIME_PRECISION", "CHARACTER_SET_NAME", "COLLATION_NAME",
+			"COLUMN_TYPE", "COLUMN_KEY", "EXTRA", "PRIVILEGES", "COLUMN_COMMENT", "GENERATION_EXPRESSION"}
+		for _, t := range c.sortedTables() {
+			for i, col := range t.Columns {
+				dataType, charLen, precision, scale := mysqlColumnType(col.Type)
+				nullable := "YES"
+				if col.NotNull || col.PrimaryKey || containsFold(t.PrimaryKey, col.Name) {
+					nullable = "NO"
+				}
+				var def interface{}
+				if col.Default != "" {
+					def = strings.Trim(col.Default, "'")
+				}
+				var charset, collation interface{}
+				if charLen != nil {
+					charset, collation = "utf8mb4", "utf8mb4_general_ci"
+					if col.Collation != "" {
+						collation = col.Collation
+					}
+				}
+				extra := ""
+				if col.AutoIncrement {
+					extra = "auto_increment"
+				}
+				if col.OnUpdate != "" {
+					extra = strings.TrimSpace(extra + " on update " + col.OnUpdate)
+				}
+				add(informationSchemaCatalog, schema, t.Name, col.Name, int64(i+1), def, nullable, dataType,
+					charLen, octetLength(charLen), precision, scale, nil, charset, collation, dataType,
+					c.columnKey(t, col), extra, "select,insert,update,references", "", "")
+			}
+		}
+		for _, name := range c.sortedViewNames() {
+			names, ok := derivedSelectColumnNames(c.views[name])
+			if !ok {
+				continue
+			}
+			for i, col := range names {
+				add(informationSchemaCatalog, schema, name, col, int64(i+1), nil, "YES", "text",
+					int64(65535), int64(262140), nil, nil, nil, "utf8mb4", "utf8mb4_general_ci", "text",
+					"", "", "select", "", "")
+			}
+		}
+	case "statistics":
+		rs.columns = []string{"TABLE_CATALOG", "TABLE_SCHEMA", "TABLE_NAME", "NON_UNIQUE", "INDEX_SCHEMA",
+			"INDEX_NAME", "SEQ_IN_INDEX", "COLUMN_NAME", "COLLATION", "CARDINALITY", "SUB_PART", "PACKED",
+			"NULLABLE", "INDEX_TYPE", "COMMENT", "INDEX_COMMENT", "IS_VISIBLE", "EXPRESSION"}
+		for _, t := range c.sortedTables() {
+			for _, idx := range c.tableKeys(t) {
+				nonUnique := int64(1)
+				if idx.unique {
+					nonUnique = 0
+				}
+				for i, colName := range idx.columns {
+					nullable := "YES"
+					if col := columnByName(t, colName); col != nil && (col.NotNull || col.PrimaryKey) || containsFold(t.PrimaryKey, colName) {
+						nullable = ""
+					}
+					add(informationSchemaCatalog, schema, t.Name, nonUnique, schema, idx.name, int64(i+1), colName,
+						"A", nil, nil, nil, nullable, "BTREE", "", "", "YES", nil)
+				}
+			}
+		}
+	case "table_constraints":
+		rs.columns = []string{"CONSTRAINT_CATALOG", "CONSTRAINT_SCHEMA", "CONSTRAINT_NAME", "TABLE_SCHEMA",
+			"TABLE_NAME", "CONSTRAINT_TYPE", "ENFORCED"}
+		for _, t := range c.sortedTables() {
+			for _, idx := range c.tableKeys(t) {
+				switch {
+				case idx.name == "PRIMARY":
+					add(informationSchemaCatalog, schema, idx.name, schema, t.Name, "PRIMARY KEY", "YES")
+				case idx.unique:
+					add(informationSchemaCatalog, schema, idx.name, schema, t.Name, "UNIQUE", "YES")
+				}
+			}
+			for i, fk := range t.ForeignKeys {
+				add(informationSchemaCatalog, schema, foreignKeyName(t, fk, i), schema, t.Name, "FOREIGN KEY", "YES")
+			}
+			for _, chk := range tableChecks(t) {
+				add(informationSchemaCatalog, schema, chk.name, schema, t.Name, "CHECK", "YES")
+			}
+		}
+	case "check_constraints":
+		rs.columns = []string{"CONSTRAINT_CATALOG", "CONSTRAINT_SCHEMA", "CONSTRAINT_NAME", "CHECK_CLAUSE"}
+		for _, t := range c.sortedTables() {
+			for _, chk := range tableChecks(t) {
+				add(informationSchemaCatalog, schema, chk.name, chk.clause)
+			}
+		}
+	case "key_column_usage":
+		rs.columns = []string{"CONSTRAINT_CATALOG", "CONSTRAINT_SCHEMA", "CONSTRAINT_NAME", "TABLE_CATALOG",
+			"TABLE_SCHEMA", "TABLE_NAME", "COLUMN_NAME", "ORDINAL_POSITION", "POSITION_IN_UNIQUE_CONSTRAINT",
+			"REFERENCED_TABLE_SCHEMA", "REFERENCED_TABLE_NAME", "REFERENCED_COLUMN_NAME"}
+		for _, t := range c.sortedTables() {
+			for _, idx := range c.tableKeys(t) {
+				if !idx.unique {
+					continue
+				}
+				for i, col := range idx.columns {
+					add(informationSchemaCatalog, schema, idx.name, informationSchemaCatalog, schema, t.Name, col,
+						int64(i+1), nil, nil, nil, nil)
+				}
+			}
+			for n, fk := range t.ForeignKeys {
+				for i, col := range fk.Columns {
+					var refCol interface{}
+					if i < len(fk.ReferencedColumns) {
+						refCol = fk.ReferencedColumns[i]
+					}
+					add(informationSchemaCatalog, schema, foreignKeyName(t, fk, n), informationSchemaCatalog, schema,
+						t.Name, col, int64(i+1), int64(i+1), schema, fk.ReferencedTable, refCol)
+				}
+			}
+		}
+	case "referential_constraints":
+		rs.columns = []string{"CONSTRAINT_CATALOG", "CONSTRAINT_SCHEMA", "CONSTRAINT_NAME",
+			"UNIQUE_CONSTRAINT_CATALOG", "UNIQUE_CONSTRAINT_SCHEMA", "UNIQUE_CONSTRAINT_NAME", "MATCH_OPTION",
+			"UPDATE_RULE", "DELETE_RULE", "TABLE_NAME", "REFERENCED_TABLE_NAME"}
+		for _, t := range c.sortedTables() {
+			for n, fk := range t.ForeignKeys {
+				add(informationSchemaCatalog, schema, foreignKeyName(t, fk, n), informationSchemaCatalog, schema,
+					"PRIMARY", "NONE", referentialRule(fk.OnUpdate), referentialRule(fk.OnDelete), t.Name, fk.ReferencedTable)
+			}
+		}
+	case "views":
+		rs.columns = []string{"TABLE_CATALOG", "TABLE_SCHEMA", "TABLE_NAME", "VIEW_DEFINITION", "CHECK_OPTION",
+			"IS_UPDATABLE", "DEFINER", "SECURITY_TYPE", "CHARACTER_SET_CLIENT", "COLLATION_CONNECTION"}
+		for _, name := range c.sortedViewNames() {
+			add(informationSchemaCatalog, schema, name, selectStmtToSQL(c.views[name]), "NONE", "NO",
+				"root@localhost", "DEFINER", "utf8mb4", "utf8mb4_general_ci")
+		}
+	case "session_variables", "global_variables":
+		rs.columns = []string{"VARIABLE_NAME", "VARIABLE_VALUE"}
+		for _, name := range knownSystemVariables {
+			v := systemVariableValue(name)
+			value := ""
+			if v != nil {
+				value = fmt.Sprint(v)
+			}
+			add(name, value)
+		}
+	case "engines":
+		rs.columns = []string{"ENGINE", "SUPPORT", "COMMENT", "TRANSACTIONS", "XA", "SAVEPOINTS"}
+		add("InnoDB", "DEFAULT", "CobaltDB storage engine: transactions, row-level checks and foreign keys", "YES", "NO", "YES")
+	case "collations":
+		rs.columns = []string{"COLLATION_NAME", "CHARACTER_SET_NAME", "ID", "IS_DEFAULT", "IS_COMPILED", "SORTLEN", "PAD_ATTRIBUTE"}
+		add("utf8mb4_general_ci", "utf8mb4", int64(45), "Yes", "Yes", int64(1), "PAD SPACE")
+		add("utf8mb4_bin", "utf8mb4", int64(46), "", "Yes", int64(1), "PAD SPACE")
+	case "character_sets":
+		rs.columns = []string{"CHARACTER_SET_NAME", "DEFAULT_COLLATE_NAME", "DESCRIPTION", "MAXLEN"}
+		add("utf8mb4", "utf8mb4_general_ci", "UTF-8 Unicode", int64(4))
+	case "session_status", "global_status":
+		rs.columns = []string{"VARIABLE_NAME", "VARIABLE_VALUE"}
+	case "routines":
+		rs.columns = []string{"SPECIFIC_NAME", "ROUTINE_CATALOG", "ROUTINE_SCHEMA", "ROUTINE_NAME", "ROUTINE_TYPE",
+			"DATA_TYPE", "ROUTINE_DEFINITION", "CREATED", "LAST_ALTERED", "ROUTINE_COMMENT", "DEFINER"}
+	case "triggers":
+		rs.columns = []string{"TRIGGER_CATALOG", "TRIGGER_SCHEMA", "TRIGGER_NAME", "EVENT_MANIPULATION",
+			"EVENT_OBJECT_SCHEMA", "EVENT_OBJECT_TABLE", "ACTION_STATEMENT", "ACTION_TIMING", "CREATED", "DEFINER"}
+	case "events":
+		rs.columns = []string{"EVENT_CATALOG", "EVENT_SCHEMA", "EVENT_NAME", "DEFINER", "EVENT_DEFINITION", "STATUS"}
+	case "parameters":
+		rs.columns = []string{"SPECIFIC_CATALOG", "SPECIFIC_SCHEMA", "SPECIFIC_NAME", "ORDINAL_POSITION",
+			"PARAMETER_MODE", "PARAMETER_NAME", "DATA_TYPE", "ROUTINE_TYPE"}
+	case "partitions":
+		rs.columns = []string{"TABLE_CATALOG", "TABLE_SCHEMA", "TABLE_NAME", "PARTITION_NAME", "PARTITION_METHOD",
+			"PARTITION_EXPRESSION", "TABLE_ROWS"}
+	default:
+		return nil, fmt.Errorf("table 'information_schema.%s' not found", table)
+	}
+	return rs, nil
+}
+
+// sortedTables returns the tables (and collections) by name. Callers hold
+// c.mu.
+func (c *Catalog) sortedTables() []*TableDef {
+	out := make([]*TableDef, 0, len(c.tables))
+	for _, t := range c.tables {
+		out = append(out, t)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// sortedViewNames returns the view names in order. Callers hold c.mu.
+func (c *Catalog) sortedViewNames() []string {
+	out := make([]string, 0, len(c.views))
+	for name := range c.views {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// tableKey is one key of a table: PRIMARY, a unique column or an index.
+type tableKey struct {
+	name    string
+	columns []string
+	unique  bool
+}
+
+// tableKeys lists t's keys as MySQL does: PRIMARY first, then indexes; a
+// column-level UNIQUE without an index of its own is a key named after
+// the column. Callers hold c.mu.
+func (c *Catalog) tableKeys(t *TableDef) []tableKey {
+	var keys []tableKey
+	if len(t.PrimaryKey) > 0 {
+		keys = append(keys, tableKey{name: "PRIMARY", columns: t.PrimaryKey, unique: true})
+	}
+	var indexes []*IndexDef
+	for _, idx := range c.indexes {
+		if strings.EqualFold(idx.TableName, t.Name) {
+			indexes = append(indexes, idx)
+		}
+	}
+	sort.Slice(indexes, func(i, j int) bool { return indexes[i].Name < indexes[j].Name })
+	covered := map[string]bool{}
+	for _, idx := range indexes {
+		keys = append(keys, tableKey{name: idx.Name, columns: idx.Columns, unique: idx.Unique})
+		if idx.Unique && len(idx.Columns) == 1 {
+			covered[toLowerFast(idx.Columns[0])] = true
+		}
+	}
+	for _, col := range t.Columns {
+		if col.Unique && !col.PrimaryKey && !covered[toLowerFast(col.Name)] {
+			keys = append(keys, tableKey{name: col.Name, columns: []string{col.Name}, unique: true})
+		}
+	}
+	return keys
+}
+
+// columnKey is COLUMN_KEY: PRI, UNI (first column of a unique key), MUL
+// (first column of a non-unique index) or "".
+func (c *Catalog) columnKey(t *TableDef, col ColumnDef) string {
+	if col.PrimaryKey || containsFold(t.PrimaryKey, col.Name) {
+		return "PRI"
+	}
+	key := ""
+	for _, k := range c.tableKeys(t) {
+		if len(k.columns) == 0 || !strings.EqualFold(k.columns[0], col.Name) {
+			continue
+		}
+		if k.unique {
+			return "UNI"
+		}
+		key = "MUL"
+	}
+	return key
+}
+
+type checkConstraint struct{ name, clause string }
+
+// tableChecks lists t's CHECK constraints (table and column level), with
+// MySQL-style generated names for unnamed ones.
+func tableChecks(t *TableDef) []checkConstraint {
+	var out []checkConstraint
+	n := 0
+	name := func(given string) string {
+		n++
+		if given != "" {
+			return given
+		}
+		return fmt.Sprintf("%s_chk_%d", t.Name, n)
+	}
+	for _, col := range t.Columns {
+		if col.CheckStr != "" {
+			out = append(out, checkConstraint{name(col.CheckName), col.CheckStr})
+		}
+	}
+	for _, chk := range t.Checks {
+		out = append(out, checkConstraint{name(chk.Name), chk.CheckStr})
+	}
+	return out
+}
+
+// foreignKeyName is the constraint name, or MySQL's generated one.
+func foreignKeyName(t *TableDef, fk ForeignKeyDef, i int) string {
+	if fk.Name != "" {
+		return fk.Name
+	}
+	return fmt.Sprintf("%s_ibfk_%d", t.Name, i+1)
+}
+
+func referentialRule(action string) string {
+	if action == "" {
+		return "NO ACTION"
+	}
+	return strings.ToUpper(action)
+}
+
+func columnByName(t *TableDef, name string) *ColumnDef {
+	for i := range t.Columns {
+		if strings.EqualFold(t.Columns[i].Name, name) {
+			return &t.Columns[i]
+		}
+	}
+	return nil
+}
+
+func containsFold(list []string, s string) bool {
+	for _, v := range list {
+		if strings.EqualFold(v, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// mysqlColumnType maps a column type to MySQL's DATA_TYPE with its
+// character length or numeric precision and scale.
+func mysqlColumnType(colType string) (dataType string, charLen, precision, scale interface{}) {
+	switch strings.ToUpper(colType) {
+	case "INTEGER", "INT", "BIGINT":
+		return "bigint", nil, int64(19), int64(0)
+	case "REAL", "FLOAT", "DOUBLE", "DECIMAL", "NUMERIC":
+		return "double", nil, int64(22), nil
+	case "BOOLEAN", "BOOL":
+		return "tinyint", nil, int64(3), int64(0)
+	case "BLOB":
+		return "blob", nil, nil, nil
+	case "JSON":
+		return "json", nil, nil, nil
+	case "DATE":
+		return "date", nil, nil, nil
+	case "DATETIME", "TIMESTAMP":
+		return strings.ToLower(colType), nil, nil, nil
+	case "TIME":
+		return "time", nil, nil, nil
+	}
+	return "text", int64(65535), nil, nil
+}
+
+func octetLength(charLen interface{}) interface{} {
+	if n, ok := charLen.(int64); ok {
+		return n * 4
+	}
+	return nil
+}
+
+// knownSystemVariables lists the server variables systemVariableValue
+// knows, for SHOW VARIABLES and information_schema.*_VARIABLES.
+var knownSystemVariables = []string{
+	"auto_increment_increment", "auto_increment_offset", "autocommit",
+	"character_set_client", "character_set_connection", "character_set_database",
+	"character_set_results", "character_set_server", "character_set_system",
+	"collation_connection", "collation_database", "collation_server",
+	"foreign_key_checks", "have_query_cache", "init_connect", "interactive_timeout",
+	"license", "lower_case_table_names", "max_allowed_packet", "max_connections",
+	"net_buffer_length", "net_read_timeout", "net_write_timeout", "performance_schema",
+	"query_cache_size", "query_cache_type", "read_only", "sql_mode", "sql_select_limit",
+	"system_time_zone", "time_zone", "transaction_isolation", "transaction_read_only",
+	"tx_isolation", "tx_read_only", "unique_checks", "version", "version_comment",
+	"wait_timeout",
+}

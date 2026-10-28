@@ -1648,7 +1648,24 @@ func (s *AlterTableStmt) nodeType() string { return "AlterTableStmt" }
 func (s *AlterTableStmt) statementNode()   {}
 
 // ShowTablesStmt represents SHOW TABLES
-type ShowTablesStmt struct{}
+type ShowTablesStmt struct {
+	Full  bool       // SHOW FULL TABLES adds Table_type
+	Like  Expression // SHOW TABLES LIKE 'pattern'
+	Where Expression // SHOW TABLES WHERE condition (on the result columns)
+}
+
+// ShowInfoStmt is a SHOW statement the engine answers from
+// information_schema: Kind is VARIABLES, STATUS, WARNINGS, ERRORS,
+// TABLE STATUS, ENGINES, COLLATION or CHARACTER SET. Like and Where filter
+// the rows as in MySQL.
+type ShowInfoStmt struct {
+	Kind  string
+	Like  Expression
+	Where Expression
+}
+
+func (s *ShowInfoStmt) nodeType() string { return "ShowInfoStmt" }
+func (s *ShowInfoStmt) statementNode()   {}
 
 func (s *ShowTablesStmt) nodeType() string { return "ShowTablesStmt" }
 func (s *ShowTablesStmt) statementNode()   {}
@@ -1664,6 +1681,9 @@ func (s *ShowCreateTableStmt) statementNode()   {}
 // ShowColumnsStmt represents SHOW COLUMNS FROM <table> / DESCRIBE <table>
 type ShowColumnsStmt struct {
 	Table string
+	Full  bool       // SHOW FULL COLUMNS adds Collation, Privileges, Comment
+	Like  Expression // SHOW COLUMNS ... LIKE 'pattern'
+	Where Expression // SHOW COLUMNS ... WHERE condition
 }
 
 func (s *ShowColumnsStmt) nodeType() string { return "ShowColumnsStmt" }

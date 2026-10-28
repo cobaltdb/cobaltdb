@@ -1,5 +1,7 @@
 package query
 
+import "strings"
+
 // TableAccess is one (table, permission action) pair a statement needs.
 type TableAccess struct {
 	Table, Action string
@@ -15,7 +17,9 @@ type TableAccess struct {
 // the global check" (SHOW TABLES and other metadata statements).
 func RequiredTableAccess(stmt Statement) (checks []TableAccess, adminOnly, tableless bool) {
 	add := func(table, action string) {
-		if table != "" {
+		// information_schema is readable like a table-less SELECT (it lists
+		// every table's metadata, not its rows).
+		if table != "" && !strings.HasPrefix(strings.ToLower(table), "information_schema.") {
 			checks = append(checks, TableAccess{Table: table, Action: action})
 		}
 	}
@@ -78,7 +82,7 @@ func RequiredTableAccess(stmt Statement) (checks []TableAccess, adminOnly, table
 	case *LockTablesStmt:
 		// A no-op (see LockTablesStmt): needs no table permission.
 		return nil, false, true
-	case *DropIndexStmt, *ShowTablesStmt, *ShowDatabasesStmt:
+	case *DropIndexStmt, *ShowTablesStmt, *ShowDatabasesStmt, *ShowInfoStmt:
 		// No single table to scope to: global grant (fallback).
 	default:
 		return nil, true, false

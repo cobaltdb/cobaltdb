@@ -19,7 +19,7 @@ func TestParseRejectsTrailingGarbage(t *testing.T) {
 		"SELECT id FROM t WHERE id = 1 BOGUS",
 		"INSERT INTO t VALUES (1) trailing",
 		"UPDATE t SET a = 1 WHERE id = 1 nonsense here",
-		"SELECT * FROM schema.table",
+		"SELECT * FROM db.t extra garbage",
 	}
 	for _, sql := range cases {
 		if _, err := Parse(sql); err == nil {

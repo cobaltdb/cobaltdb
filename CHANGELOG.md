@@ -40,6 +40,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- `SHOW VARIABLES`, `SHOW STATUS`, `SHOW WARNINGS` and `SHOW ERRORS`
+  returned the table list.
 - Joins with USING/NATURAL: grouped and aggregate queries ran them as
   cross joins (`COUNT(*) FROM a JOIN b USING (k)` counted every pair); an
   unqualified USING column of a RIGHT or FULL join read the left table
@@ -188,6 +190,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `information_schema`: TABLES, COLUMNS, STATISTICS, TABLE_CONSTRAINTS,
+  KEY_COLUMN_USAGE, REFERENTIAL_CONSTRAINTS, CHECK_CONSTRAINTS, VIEWS,
+  SCHEMATA, SESSION/GLOBAL_VARIABLES, ENGINES, COLLATIONS, CHARACTER_SETS
+  (and empty ROUTINES, TRIGGERS, EVENTS, PARAMETERS, PARTITIONS,
+  SESSION/GLOBAL_STATUS), built from the catalog per query, for ORM and
+  migration-tool introspection. Schema-qualified names (`db.table`) are
+  accepted; the qualifier is dropped (one database).
+- SHOW `[FULL] TABLES [LIKE | WHERE]`, `[FULL] COLUMNS|FIELDS ... [LIKE |
+  WHERE]`, `[SESSION|GLOBAL] VARIABLES|STATUS [LIKE | WHERE]`,
+  `TABLE STATUS`, `WARNINGS`, `ERRORS`, `ENGINES`, `COLLATION`,
+  `CHARACTER SET`; SHOW TABLES is sorted and names its column
+  `Tables_in_<database>`.
 - MySQL syntax: `LIMIT offset, count`, and single-table
   `UPDATE/DELETE ... ORDER BY ... LIMIT n` (the rows are picked by primary
   key; a table needs one).

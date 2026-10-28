@@ -330,6 +330,19 @@ func (p *Parser) parseTableRef() (*TableRef, error) {
 	}
 
 	ref := &TableRef{Name: tok.Literal}
+	// schema.table: the engine has one database, so a schema qualifier is
+	// dropped, except information_schema whose tables are served by name.
+	if p.current().Type == TokenDot && p.peek().Literal != "" && p.peek().Type != TokenEOF {
+		p.advance()
+		table := p.current()
+		p.advance()
+		if strings.EqualFold(tok.Literal, "information_schema") {
+			ref.Name = "information_schema." + strings.ToLower(table.Literal)
+			ref.Alias = strings.ToLower(table.Literal)
+		} else {
+			ref.Name = table.Literal
+		}
+	}
 
 	// Alias?
 	if p.current().Type == TokenIdentifier && !isTableIndexHintStart(p.current()) {
@@ -1560,10 +1573,24 @@ func (p *Parser) parseWithCTE() (*SelectStmtWithCTE, error) {
 func (p *Parser) parseShow() (Statement, error) {
 	p.advance() // consume SHOW
 
+	full := false
+	if p.current().Type == TokenFull || isKeywordIdentifier(p.current(), "FULL") {
+		full = true
+		p.advance()
+	}
+
 	switch p.current().Type {
 	case TokenTables:
 		p.advance()
-		return &ShowTablesStmt{}, nil
+		stmt := &ShowTablesStmt{Full: full}
+		// SHOW TABLES FROM db / IN db: one database, the name is ignored.
+		if p.current().Type == TokenFrom || p.current().Type == TokenIn {
+			p.advance()
+			p.advance()
+		}
+		var err error
+		stmt.Like, stmt.Where, err = p.parseShowFilter()
+		return stmt, err
 
 	case TokenDatabases:
 		p.advance()
@@ -1590,7 +1617,9 @@ func (p *Parser) parseShow() (Statement, error) {
 		if err != nil {
 			return nil, err
 		}
-		return &ShowColumnsStmt{Table: table}, nil
+		stmt := &ShowColumnsStmt{Table: table, Full: full}
+		stmt.Like, stmt.Where, err = p.parseShowFilter()
+		return stmt, err
 
 	case TokenIndex:
 		p.advance() // consume INDEX
@@ -1602,6 +1631,22 @@ func (p *Parser) parseShow() (Statement, error) {
 			return nil, err
 		}
 		return &ShowIndexStmt{Table: table}, nil
+
+	case TokenTable:
+		// SHOW TABLE STATUS [FROM db] [LIKE | WHERE]
+		p.advance()
+		if !isKeywordIdentifier(p.current(), "STATUS") {
+			return nil, fmt.Errorf("expected STATUS after SHOW TABLE")
+		}
+		p.advance()
+		if p.current().Type == TokenFrom || p.current().Type == TokenIn {
+			p.advance()
+			p.advance()
+		}
+		stmt := &ShowInfoStmt{Kind: "TABLE STATUS"}
+		var err error
+		stmt.Like, stmt.Where, err = p.parseShowFilter()
+		return stmt, err
 
 	case TokenIdentifier:
 		varName := p.current().Literal
@@ -1617,17 +1662,66 @@ func (p *Parser) parseShow() (Statement, error) {
 			}
 			return &ShowIndexStmt{Table: table}, nil
 		}
-		if upperVar == "STATUS" || upperVar == "VARIABLES" || upperVar == "WARNINGS" || upperVar == "ERRORS" {
+		if upperVar == "FIELDS" {
+			if err := p.expectShowFromOrIn("SHOW FIELDS"); err != nil {
+				return nil, err
+			}
+			table, err := p.expectShowTableName("SHOW FIELDS")
+			if err != nil {
+				return nil, err
+			}
+			stmt := &ShowColumnsStmt{Table: table, Full: full}
+			stmt.Like, stmt.Where, err = p.parseShowFilter()
+			return stmt, err
+		}
+		if upperVar == "SESSION" || upperVar == "GLOBAL" {
+			// SHOW SESSION|GLOBAL VARIABLES|STATUS
+			if p.current().Type != TokenIdentifier {
+				return nil, fmt.Errorf("unsupported SHOW %s", varName)
+			}
+			upperVar = toUpperFast(p.current().Literal)
+			p.advance()
+		}
+		switch upperVar {
+		case "VARIABLES", "STATUS", "WARNINGS", "ERRORS", "ENGINES", "COLLATION":
+		case "CHARACTER", "CHARSET":
+			if upperVar == "CHARACTER" {
+				if p.current().Type != TokenSet {
+					return nil, fmt.Errorf("expected SET after SHOW CHARACTER")
+				}
+				p.advance()
+			}
+			upperVar = "CHARACTER SET"
+		default:
+			return nil, fmt.Errorf("unsupported SHOW %s", varName)
+		}
+		stmt := &ShowInfoStmt{Kind: upperVar}
+		if upperVar == "WARNINGS" || upperVar == "ERRORS" {
+			// SHOW WARNINGS [LIMIT ...]: there are never any.
 			for p.current().Type != TokenSemicolon && p.current().Type != TokenEOF {
 				p.advance()
 			}
-			return &ShowTablesStmt{}, nil
+			return stmt, nil
 		}
-		return nil, fmt.Errorf("unsupported SHOW %s", varName)
+		var err error
+		stmt.Like, stmt.Where, err = p.parseShowFilter()
+		return stmt, err
 
 	default:
 		return nil, fmt.Errorf("expected TABLES, CREATE, DATABASES, or COLUMNS after SHOW, got %s", p.current().Literal)
 	}
+}
+
+// parseShowFilter parses the optional LIKE 'pattern' or WHERE condition of
+// a SHOW statement.
+func (p *Parser) parseShowFilter() (like, where Expression, err error) {
+	switch {
+	case p.match(TokenLike):
+		like, err = p.parseExpression()
+	case p.match(TokenWhere):
+		where, err = p.parseExpression()
+	}
+	return like, where, err
 }
 
 func (p *Parser) expectShowFromOrIn(context string) error {

@@ -341,8 +341,11 @@ var commitWindowPanicHook func()
 
 func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement, args []interface{}) (result Result, err error) {
 	start := time.Now()
-	if sess := sessionFrom(ctx); sess != nil && !sess.ForeignKeyChecks() {
-		defer db.catalog.DisableForeignKeyChecks()()
+	if sess := sessionFrom(ctx); sess != nil {
+		if !sess.ForeignKeyChecks() {
+			defer db.catalog.DisableForeignKeyChecks()()
+		}
+		defer db.catalog.BindSchemaName(sess.Database())()
 	}
 
 	// Flush the catalog schema to disk after a successful DDL so it survives an
@@ -764,7 +767,7 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 		}
 		return Result{}, nil
 	case *query.ShowTablesStmt, *query.ShowCreateTableStmt, *query.ShowColumnsStmt,
-		*query.ShowDatabasesStmt, *query.DescribeStmt:
+		*query.ShowDatabasesStmt, *query.DescribeStmt, *query.ShowInfoStmt:
 		// These are query-like statements that return rows — use Query() instead
 		return Result{}, errors.New("use Query() instead of Exec() for SELECT/SHOW statements")
 	case *query.DropIndexStmt:
@@ -806,6 +809,9 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 // executions pass "".
 
 func (db *DB) query(ctx context.Context, sqlText string, stmt query.Statement, args []interface{}) (*Rows, error) {
+	if sess := sessionFrom(ctx); sess != nil {
+		defer db.catalog.BindSchemaName(sess.Database())()
+	}
 	start := time.Now()
 
 	// Check for context cancellation
@@ -849,10 +855,15 @@ func (db *DB) query(ctx context.Context, sqlText string, stmt query.Statement, a
 		}
 		return rows, err
 	case *query.ShowTablesStmt:
-		return db.executeShowTablesQuery(ctx)
+		return db.executeShowTablesQuery(ctx, s)
+	case *query.ShowInfoStmt:
+		return db.executeShowInfoQuery(ctx, s)
 	case *query.ShowCreateTableStmt:
 		return db.executeShowCreateTableQuery(ctx, s)
 	case *query.ShowColumnsStmt:
+		if s.Full || s.Like != nil || s.Where != nil {
+			return db.executeShowColumnsFiltered(ctx, s)
+		}
 		return db.executeShowColumnsQuery(ctx, s)
 	case *query.ShowIndexStmt:
 		return db.executeShowIndexQuery(ctx, s)
@@ -1629,20 +1640,6 @@ func (db *DB) executeSelectWithCTE(ctx context.Context, stmt *query.SelectStmtWi
 // executeCreateFTSIndex executes CREATE FULLTEXT INDEX
 
 // executeCreateVectorIndex executes CREATE VECTOR INDEX
-
-// executeShowTablesQuery returns all table names as rows
-
-func (db *DB) executeShowTablesQuery(ctx context.Context) (*Rows, error) {
-	tables := db.catalog.ListTables()
-	rows := make([][]interface{}, 0, len(tables))
-	for _, t := range tables {
-		rows = append(rows, []interface{}{t})
-	}
-	return &Rows{
-		columns: []string{"Tables_in_database"},
-		rows:    rows,
-	}, nil
-}
 
 // executeShowCreateTableQuery returns the CREATE TABLE statement
 

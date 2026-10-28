@@ -425,6 +425,7 @@ type Catalog struct {
 	maxPendingWriteBytes int64                                 // per-transaction pending-write limit; <= 0 = unlimited (SetMaxTransactionWriteBytes)
 	queryCtx             queryCtxStore                         // Per-query (per-goroutine) cancellation context; see catalog_query_cancel.go
 	fkChecksOff          fkChecksOffStore                      // Goroutines with FOREIGN_KEY_CHECKS=0; see DisableForeignKeyChecks
+	schemaName           schemaNameStore                       // Session database names; see BindSchemaName
 	keyCounter           int64                                 // For generating unique keys
 	undoLog              []undoEntry                           // Undo log for transaction rollback (legacy)
 	txnManager           interface{}                           // *txn.Manager bridge for MVCC multi-writer (nil = legacy single-writer mode)
@@ -836,6 +837,11 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	// Resolve positional references in GROUP BY and ORDER BY (e.g., GROUP BY 1, ORDER BY 2)
 	stmt = resolvePositionalRefs(stmt)
 	stmt = cat.normalizeUsingJoins(stmt)
+	infoCleanup, err := cat.registerInformationSchemaTables(stmt)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer infoCleanup()
 
 	// Handle AS OF temporal queries
 	queryTime := time.Now()

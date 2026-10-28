@@ -62,14 +62,23 @@ func TestParseJoinTypes(t *testing.T) {
 	}
 }
 
-// TestParseTableRefWithSchema tests table references with schema.
-// Schema-qualified table names are not supported: previously the parser
-// silently truncated `FROM schema.table` to `FROM schema` (querying the wrong
-// table); with trailing-token validation this is now a parse error.
+// TestParseTableRefWithSchema: the parser used to truncate
+// `FROM schema.table` to `FROM schema` (querying the wrong table), then
+// rejected it. The engine has one database, so a schema qualifier is
+// dropped; information_schema tables keep their qualified name.
 func TestParseTableRefWithSchema(t *testing.T) {
-	sql := "SELECT * FROM schema.table"
-	if _, err := Parse(sql); err == nil {
-		t.Fatal("expected parse error for unsupported schema-qualified table name")
+	for sql, want := range map[string]string{
+		"SELECT * FROM mydb.orders":                 "orders",
+		"SELECT * FROM information_schema.TABLES":   "information_schema.tables",
+		"SELECT * FROM `mydb`.`orders` o WHERE 1=1": "orders",
+	} {
+		stmt, err := Parse(sql)
+		if err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+		if got := stmt.(*SelectStmt).From.Name; got != want {
+			t.Errorf("%s: FROM %q, want %q", sql, got, want)
+		}
 	}
 }
 

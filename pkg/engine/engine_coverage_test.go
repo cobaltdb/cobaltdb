@@ -874,7 +874,7 @@ func TestShowTables(t *testing.T) {
 	defer rows.Close()
 
 	cols := rows.Columns()
-	if len(cols) != 1 || cols[0] != "Tables_in_database" {
+	if len(cols) != 1 || cols[0] != "Tables_in_cobaltdb" {
 		t.Errorf("Unexpected columns: %v", cols)
 	}
 
