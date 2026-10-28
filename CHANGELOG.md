@@ -40,6 +40,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- Joins with USING/NATURAL: grouped and aggregate queries ran them as
+  cross joins (`COUNT(*) FROM a JOIN b USING (k)` counted every pair); an
+  unqualified USING column of a RIGHT or FULL join read the left table
+  (NULL for rows only the right table has); a second USING compared with
+  the table just before it instead of the joined column.
+- Grouped joins: a SELECT expression whose alias named a column returned
+  that column (`SELECT a.id + 10 AS id ... GROUP BY a.id + 10` gave a.id).
 - Authorization: tables read by subqueries in an upsert's update values
   (`ON CONFLICT DO UPDATE`, `ON DUPLICATE KEY UPDATE`) and in `RETURNING`
   were not checked, so a user allowed to write one table could read any

@@ -346,3 +346,33 @@ func TestRowValueComparisons(t *testing.T) {
 		}
 	}
 }
+
+// TestUsingAndNaturalJoins: grouped and aggregate joins ignored USING and
+// NATURAL (COUNT(*) FROM a JOIN b USING (k) counted every pair), an
+// unqualified USING column of a RIGHT/FULL join read the left table (NULL
+// for right-only rows), a chained USING compared against the previous
+// table instead of the merged column, and a grouped join expression whose
+// alias named a column returned that column.
+func TestUsingAndNaturalJoins(t *testing.T) {
+	db, ctx := p2db(t)
+	defer func() { _ = db.Close() }()
+
+	for _, s := range []string{
+		`CREATE TABLE a (id INTEGER PRIMARY KEY, k INTEGER, x INTEGER)`,
+		`CREATE TABLE b (bid INTEGER PRIMARY KEY, k INTEGER, x INTEGER)`,
+		`CREATE TABLE c (cid INTEGER PRIMARY KEY, k INTEGER)`,
+		`INSERT INTO a VALUES (1,1,1),(2,2,2),(3,NULL,3),(4,2,9)`,
+		`INSERT INTO b VALUES (5,2,2),(6,3,3),(7,NULL,NULL),(8,2,9)`,
+		`INSERT INTO c VALUES (10,1),(11,3)`,
+	} {
+		mustExec(t, db, ctx, s)
+	}
+	runCases(t, db, ctx, []struct{ name, sql, want string }{
+		{"count over USING", `SELECT COUNT(*) FROM a JOIN b USING (k)`, "4"},
+		{"full join merged key", `SELECT k, COUNT(*) FROM a FULL JOIN b USING (k) GROUP BY k ORDER BY k`, "1|1;2|4;3|1;NULL|2"},
+		{"right join merged key", `SELECT k, a.id, b.bid FROM a RIGHT JOIN b USING (k) ORDER BY b.bid, a.id`, "2|2|5;2|4|5;3|NULL|6;NULL|NULL|7;2|2|8;2|4|8"},
+		{"natural", `SELECT a.id, b.bid FROM a NATURAL JOIN b ORDER BY a.id`, "2|5;4|8"},
+		{"chained USING", `SELECT a.id, c.cid FROM a LEFT JOIN b USING (k) JOIN c USING (k) ORDER BY a.id`, "1|10"},
+		{"alias naming a column", `SELECT a.id + 10 AS id, COUNT(*) FROM a JOIN b ON a.k = b.k GROUP BY a.id + 10 ORDER BY 1`, "12|2;14|2"},
+	})
+}

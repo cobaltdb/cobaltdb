@@ -835,6 +835,7 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 
 	// Resolve positional references in GROUP BY and ORDER BY (e.g., GROUP BY 1, ORDER BY 2)
 	stmt = resolvePositionalRefs(stmt)
+	stmt = cat.normalizeUsingJoins(stmt)
 
 	// Handle AS OF temporal queries
 	queryTime := time.Now()
@@ -1703,6 +1704,27 @@ func substituteAliasesIn(expr query.Expression, aliases map[string]query.Express
 			cp := *e
 			cp.Args = args
 			return &cp
+		}
+	case *query.InExpr:
+		changed := false
+		cp := &query.InExpr{Expr: sub(e.Expr), Not: e.Not, Subquery: e.Subquery, List: make([]query.Expression, len(e.List))}
+		changed = cp.Expr != e.Expr
+		for i, item := range e.List {
+			cp.List[i] = sub(item)
+			changed = changed || cp.List[i] != item
+		}
+		if changed {
+			return cp
+		}
+	case *query.BetweenExpr:
+		cp := &query.BetweenExpr{Expr: sub(e.Expr), Lower: sub(e.Lower), Upper: sub(e.Upper), Not: e.Not}
+		if cp.Expr != e.Expr || cp.Lower != e.Lower || cp.Upper != e.Upper {
+			return cp
+		}
+	case *query.LikeExpr:
+		cp := &query.LikeExpr{Expr: sub(e.Expr), Pattern: sub(e.Pattern), Not: e.Not, Escape: e.Escape}
+		if cp.Expr != e.Expr || cp.Pattern != e.Pattern {
+			return cp
 		}
 	case *query.CaseExpr:
 		changed := false
@@ -3322,4 +3344,171 @@ func (cat *Catalog) processRowChunk(
 		}
 	}
 	return rows, windowFullRows, nil
+}
+
+// normalizeUsingJoins rewrites USING and NATURAL joins for execution:
+//
+//   - each gets an explicit ON condition (left.col = right.col for the
+//     USING columns; NATURAL takes the columns both tables have). Only the
+//     plain join pass built that condition, so grouped and aggregate joins
+//     ran USING/NATURAL joins as cross joins (COUNT(*) FROM a JOIN b
+//     USING (k) counted every pair);
+//   - an unqualified reference to a USING column of a RIGHT or FULL join
+//     reads the merged column: the right table's value for RIGHT JOIN and
+//     COALESCE(left, right) for FULL JOIN. It used to bind to the left
+//     table, which is NULL in rows only the right table has. The reference
+//     is rewritten in the SELECT list (keeping its column name), WHERE,
+//     GROUP BY, HAVING and ORDER BY; qualified references are left alone.
+//
+// The statement is copied, never changed in place.
+func (cat *Catalog) normalizeUsingJoins(stmt *query.SelectStmt) *query.SelectStmt {
+	if stmt == nil || stmt.From == nil {
+		return stmt
+	}
+	needed := false
+	for _, j := range stmt.Joins {
+		if j != nil && j.Condition == nil && (len(j.Using) > 0 || j.Natural) {
+			needed = true
+			break
+		}
+	}
+	if !needed {
+		return stmt
+	}
+	refName := func(ref *query.TableRef) string {
+		if ref.Alias != "" {
+			return ref.Alias
+		}
+		return ref.Name
+	}
+	joins := make([]*query.JoinClause, len(stmt.Joins))
+	copy(joins, stmt.Joins)
+	// merged maps a USING column to the expression of the joined column so
+	// far; a later USING (col) compares against it, not against the table
+	// just before the join (NULL in rows that table did not match).
+	merged := map[string]query.Expression{}
+	sources := []*query.TableRef{stmt.From}
+	leftColumn := func(col string) query.Expression {
+		if e, ok := merged[toLowerFast(col)]; ok {
+			return query.CloneExpression(e)
+		}
+		for i := len(sources) - 1; i >= 0; i-- {
+			if def, ok := cat.resolveJoinTableDef(sources[i]); ok && def != nil {
+				for _, c := range def.Columns {
+					if strings.EqualFold(c.Name, col) {
+						return &query.QualifiedIdentifier{Table: refName(sources[i]), Column: col}
+					}
+				}
+			}
+		}
+		return &query.QualifiedIdentifier{Table: refName(sources[len(sources)-1]), Column: col}
+	}
+	for i, j := range joins {
+		if j == nil || j.Table == nil {
+			break
+		}
+		using := j.Using
+		if j.Natural && len(using) == 0 && j.Condition == nil {
+			using = cat.naturalJoinColumns(sources[len(sources)-1], j.Table)
+		}
+		if j.Condition == nil && len(using) > 0 {
+			var cond query.Expression
+			for _, col := range using {
+				eq := &query.BinaryExpr{
+					Left:     leftColumn(col),
+					Operator: query.TokenEq,
+					Right:    &query.QualifiedIdentifier{Table: refName(j.Table), Column: col},
+				}
+				if cond == nil {
+					cond = eq
+				} else {
+					cond = &query.BinaryExpr{Left: cond, Operator: query.TokenAnd, Right: eq}
+				}
+			}
+			for _, col := range using {
+				right := &query.QualifiedIdentifier{Table: refName(j.Table), Column: col}
+				switch j.Type {
+				case query.TokenRight:
+					merged[toLowerFast(col)] = right
+				case query.TokenFull:
+					merged[toLowerFast(col)] = &query.FunctionCall{Name: "COALESCE", Args: []query.Expression{leftColumn(col), right}}
+				default:
+					merged[toLowerFast(col)] = leftColumn(col)
+				}
+			}
+			cp := *j
+			cp.Condition = cond
+			cp.Using = using
+			cp.Natural = false
+			joins[i] = &cp
+		}
+		sources = append(sources, j.Table)
+	}
+	out := *stmt
+	out.Joins = joins
+	stmt = &out
+	if len(merged) == 0 {
+		return stmt
+	}
+	sub := func(e query.Expression) query.Expression {
+		if e == nil {
+			return nil
+		}
+		return substituteAliasesIn(e, merged)
+	}
+	cp := *stmt
+	cp.Columns = make([]query.Expression, len(stmt.Columns))
+	for i, col := range stmt.Columns {
+		if id, ok := col.(*query.Identifier); ok {
+			if expr, ok := merged[toLowerFast(id.Name)]; ok {
+				cp.Columns[i] = &query.AliasExpr{Expr: expr, Alias: id.Name}
+				continue
+			}
+		}
+		if ae, ok := col.(*query.AliasExpr); ok {
+			cp.Columns[i] = &query.AliasExpr{Expr: sub(ae.Expr), Alias: ae.Alias}
+			continue
+		}
+		cp.Columns[i] = sub(col)
+	}
+	cp.Where = sub(stmt.Where)
+	cp.Having = sub(stmt.Having)
+	if len(stmt.GroupBy) > 0 {
+		cp.GroupBy = make([]query.Expression, len(stmt.GroupBy))
+		for i, g := range stmt.GroupBy {
+			cp.GroupBy[i] = sub(g)
+		}
+	}
+	if len(stmt.OrderBy) > 0 {
+		cp.OrderBy = make([]*query.OrderByExpr, len(stmt.OrderBy))
+		for i, ob := range stmt.OrderBy {
+			o := *ob
+			o.Expr = sub(ob.Expr)
+			cp.OrderBy[i] = &o
+		}
+	}
+	return &cp
+}
+
+// naturalJoinColumns returns the column names left and right have in
+// common, in left's order, or nil when either side's columns are unknown.
+func (cat *Catalog) naturalJoinColumns(left, right *query.TableRef) []string {
+	ldef, ok := cat.resolveJoinTableDef(left)
+	if !ok || ldef == nil {
+		return nil
+	}
+	rdef, ok := cat.resolveJoinTableDef(right)
+	if !ok || rdef == nil {
+		return nil
+	}
+	var common []string
+	for _, lc := range ldef.Columns {
+		for _, rc := range rdef.Columns {
+			if strings.EqualFold(lc.Name, rc.Name) {
+				common = append(common, lc.Name)
+				break
+			}
+		}
+	}
+	return common
 }

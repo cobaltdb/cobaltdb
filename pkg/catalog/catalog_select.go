@@ -2160,7 +2160,22 @@ func (c *Catalog) computeJoinGroupAggregates(stmt *query.SelectStmt, selectCols 
 				resultRow[i] = computeAggregateValue(c.selectColInfoWithGroupConcatSeparator(ci, aggregateRows, allColumns, args), values, aggregateRows)
 			} else {
 				colIdx := -1
-				if ci.tableName != "" {
+				// An expression's name is its alias; looking it up as a
+				// column returned that column's value instead when the
+				// alias matched one (SELECT a.id + 10 AS id ... GROUP BY).
+				lookupByName := true
+				if i < len(stmt.Columns) {
+					expr := stmt.Columns[i]
+					if ae, ok := expr.(*query.AliasExpr); ok {
+						expr = ae.Expr
+					}
+					switch expr.(type) {
+					case *query.Identifier, *query.QualifiedIdentifier, *query.ColumnRef:
+					default:
+						lookupByName = false
+					}
+				}
+				if ci.tableName != "" && lookupByName {
 					for j, col := range allColumns {
 						if strings.EqualFold(col.Name, ci.name) && strings.EqualFold(col.sourceTbl, ci.tableName) {
 							colIdx = j
@@ -2168,7 +2183,7 @@ func (c *Catalog) computeJoinGroupAggregates(stmt *query.SelectStmt, selectCols 
 						}
 					}
 				}
-				if colIdx < 0 {
+				if colIdx < 0 && lookupByName {
 					for j, col := range allColumns {
 						if col.Name == ci.name {
 							colIdx = j
