@@ -40,6 +40,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- A REAL value of magnitude 1e19 or more read back as a wrong integer
+  (1e20 as 7766279631452241920) when the same row held text that needed
+  escaping (a quote, backslash or tab); comparisons and aggregates used the
+  wrong value too. The stored data was correct; the row decoder wrapped
+  the 20-digit number into an int64.
 - An UPDATE that changed a row's primary key on a disk database (or inside
   any explicit transaction) dropped the row from the table's non-unique
   secondary indexes: queries using the index, and UPDATE/DELETE with a

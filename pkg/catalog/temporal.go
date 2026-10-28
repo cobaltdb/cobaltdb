@@ -61,18 +61,33 @@ func parseInt64Fast(b []byte) (int64, bool) {
 		neg = true
 		i++
 	}
-	var n int64
+	if i == len(b) {
+		return 0, false
+	}
+	// Accumulate in uint64 and reject values outside int64: without the
+	// check a 20-digit number wrapped silently, so a REAL value of 1e20
+	// stored as 100000000000000000000 decoded as 7766279631452241920. The
+	// callers fall back to float64 when this reports false.
+	limit := uint64(math.MaxInt64)
+	if neg {
+		limit++
+	}
+	var u uint64
 	for ; i < len(b); i++ {
 		c := b[i]
 		if c < '0' || c > '9' {
 			return 0, false
 		}
-		n = n*10 + int64(c-'0')
+		d := uint64(c - '0')
+		if u > (limit-d)/10 {
+			return 0, false
+		}
+		u = u*10 + d
 	}
 	if neg {
-		n = -n
+		return int64(-u), true //nolint:gosec // u <= 1<<63; -u wraps to MinInt64 exactly.
 	}
-	return n, true
+	return int64(u), true
 }
 
 // RowVersion stores temporal metadata for a row
