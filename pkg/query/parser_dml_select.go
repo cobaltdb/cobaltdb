@@ -234,9 +234,18 @@ func (p *Parser) parseSelectList() ([]Expression, error) {
 
 // parseSelectItem parses a single SELECT item
 func (p *Parser) parseSelectItem() (Expression, error) {
+	start := p.current()
+	startPos := p.pos
 	expr, err := p.parseExpression()
 	if err != nil {
 		return nil, err
+	}
+	// A substituted session variable keeps its name as the column name.
+	if p.variables != nil && p.pos == startPos+1 && strings.HasPrefix(start.Literal, "@") {
+		if _, isIdent := expr.(*Identifier); !isIdent && p.current().Type != TokenAs &&
+			p.current().Type != TokenIdentifier {
+			expr = &AliasExpr{Expr: expr, Alias: start.Literal}
+		}
 	}
 
 	// AS alias?

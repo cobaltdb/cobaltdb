@@ -1,0 +1,110 @@
+package integration
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/cobaltdb/cobaltdb/pkg/engine"
+	"github.com/cobaltdb/cobaltdb/pkg/protocol"
+	_ "github.com/go-sql-driver/mysql"
+)
+
+// TestMySQLSessionVariables: SELECT @... was answered by the protocol with
+// one hard-coded column picked by substring, so the multi-variable query
+// MySQL Connector/J sends on connect got one column back, @@session.x
+// failed in the engine, and SELECT @v ignored what SET @v stored.
+func TestMySQLSessionVariables(t *testing.T) {
+	edb, err := engine.Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer edb.Close()
+	srv := protocol.NewMySQLServer(edb, "8.0.0-CobaltDB-Test")
+	if err := srv.Listen("127.0.0.1:0"); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	db, err := sql.Open("mysql", fmt.Sprintf("admin@tcp(%s)/?timeout=3s", srv.Addr()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	query := func(c *sql.Conn, q string) string {
+		t.Helper()
+		rows, err := c.QueryContext(ctx, q)
+		if err != nil {
+			return "ERR: " + err.Error()
+		}
+		defer rows.Close()
+		cols, _ := rows.Columns()
+		out := []string{strings.Join(cols, ",")}
+		for rows.Next() {
+			vals := make([]sql.NullString, len(cols))
+			ptrs := make([]any, len(cols))
+			for i := range vals {
+				ptrs[i] = &vals[i]
+			}
+			if err := rows.Scan(ptrs...); err != nil {
+				return "SCANERR: " + err.Error()
+			}
+			var cells []string
+			for _, v := range vals {
+				if v.Valid {
+					cells = append(cells, v.String)
+				} else {
+					cells = append(cells, "NULL")
+				}
+			}
+			out = append(out, strings.Join(cells, "|"))
+		}
+		if err := rows.Err(); err != nil {
+			return "ROWSERR: " + err.Error()
+		}
+		return strings.Join(out, ";")
+	}
+
+	for _, stmt := range []string{
+		"CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)",
+		"INSERT INTO t VALUES (1, 'a'), (2, 'b'), (3, 'c')",
+		"SET @x = 2",
+		"SET @s = 'Hello World', @n = NULL, @f = 2.5",
+	} {
+		if _, err := conn.ExecContext(ctx, stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	for _, tc := range []struct{ sql, want string }{
+		{"SELECT @@session.auto_increment_increment AS auto_increment_increment, @@character_set_client, @@max_allowed_packet, @@version",
+			"auto_increment_increment,@@character_set_client,@@max_allowed_packet,@@version;1|utf8mb4|67108864|8.0.0-CobaltDB-Test"},
+		{"SELECT @@version_comment LIMIT 1", "@@version_comment;CobaltDB"},
+		{"SELECT @@GLOBAL.sql_mode, @@foreign_key_checks", "@@GLOBAL.sql_mode,@@foreign_key_checks;|1"},
+		{"SELECT @x, @x + 1, @s, @n, @f, @unset", "@x,column_1,@s,@n,@f,@unset;2|3|Hello World|NULL|2.5|NULL"},
+		{"SELECT id, name FROM t WHERE id > @x ORDER BY id", "id,name;3|c"},
+	} {
+		if got := query(conn, tc.sql); got != tc.want {
+			t.Errorf("%s\n got %q\nwant %q", tc.sql, got, tc.want)
+		}
+	}
+
+	// User variables belong to the connection.
+	other, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	if got, want := query(other, "SELECT @x"), "@x;NULL"; got != want {
+		t.Errorf("other connection: got %q, want %q", got, want)
+	}
+}

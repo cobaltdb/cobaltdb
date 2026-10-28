@@ -597,7 +597,9 @@ func (s *MySQLServer) handleConnection(conn net.Conn) {
 	client.ctx, client.cancel = context.WithCancel(context.Background())
 	// Session settings (SET FOREIGN_KEY_CHECKS, user variables) are per
 	// connection, as in MySQL.
-	client.ctx = engine.WithSession(client.ctx, engine.NewSession())
+	session := engine.NewSession()
+	session.SetSystemVariable("version", s.version)
+	client.ctx = engine.WithSession(client.ctx, session)
 
 	// Send handshake
 	if err := client.sendHandshake(); err != nil {
@@ -1166,13 +1168,6 @@ func (c *MySQLClient) handleQuery(sql string) error {
 	}
 	sql = strings.TrimSpace(sql)
 
-	// Handle MySQL client initialization queries that may not parse. These are
-	// answered synthetically (server constants), so they need no authorization.
-	if hasPrefixIgnoreCase(sql, "SELECT @@") || hasPrefixIgnoreCase(sql, "SELECT @") {
-		// MySQL clients query session variables like @@version_comment, @@max_allowed_packet
-		return c.handleSelectVariable(sql)
-	}
-
 	// CREATE/DROP/ALTER USER, GRANT and REVOKE change accounts, not tables.
 	if auth.IsUserStatement(sql) {
 		return c.handleUserStatement(sql)
@@ -1225,68 +1220,6 @@ func isReadStatement(sql string) bool {
 	return hasPrefixIgnoreCase(sql, "SELECT") || hasPrefixIgnoreCase(sql, "WITH") ||
 		hasPrefixIgnoreCase(sql, "SHOW") || hasPrefixIgnoreCase(sql, "DESCRIBE") ||
 		hasPrefixIgnoreCase(sql, "DESC ") || hasPrefixIgnoreCase(sql, "EXPLAIN")
-}
-
-// handleSelectVariable handles SELECT @@variable queries from MySQL clients
-func (c *MySQLClient) handleSelectVariable(sql string) error {
-	// Return sensible defaults for common MySQL session variables
-	seq := byte(1)
-
-	colName := ""
-	value := ""
-
-	switch {
-	case containsIgnoreCase(sql, "@@VERSION_COMMENT"):
-		colName = "@@version_comment"
-		value = "CobaltDB"
-	case containsIgnoreCase(sql, "@@VERSION"):
-		colName = "@@version"
-		value = c.server.version
-	case containsIgnoreCase(sql, "@@MAX_ALLOWED_PACKET"):
-		colName = "@@max_allowed_packet"
-		value = "67108864"
-	case containsIgnoreCase(sql, "@@CHARACTER_SET"):
-		colName = "@@character_set_client"
-		value = "utf8mb4"
-	case containsIgnoreCase(sql, "@@COLLATION"):
-		colName = "@@collation_connection"
-		value = "utf8mb4_general_ci"
-	case containsIgnoreCase(sql, "@@SESSION.AUTO_INCREMENT_INCREMENT"):
-		colName = "@@session.auto_increment_increment"
-		value = "1"
-	case containsIgnoreCase(sql, "@@AUTOCOMMIT"):
-		colName = "@@autocommit"
-		value = "1"
-	default:
-		colName = "@@unknown"
-		value = ""
-	}
-
-	// Send single column, single row result
-	countPkt := appendLenEncInt(nil, 1)
-	if err := c.writePacket(countPkt, seq); err != nil {
-		return err
-	}
-	seq++
-
-	colPkt := c.buildColumnDefPacket(colName)
-	if err := c.writePacket(colPkt, seq); err != nil {
-		return err
-	}
-	seq++
-
-	if err := c.sendEOFPacket(seq); err != nil {
-		return err
-	}
-	seq++
-
-	rowPkt := c.buildRowPacket([]interface{}{value})
-	if err := c.writePacket(rowPkt, seq); err != nil {
-		return err
-	}
-	seq++
-
-	return c.sendEOFPacket(seq)
 }
 
 // sendResultSetFromRows sends a MySQL result set from engine.Rows
@@ -1756,22 +1689,6 @@ func sanitizeMySQLError(err error) string {
 // hasPrefixIgnoreCase reports whether s starts with prefix, case-insensitively.
 func hasPrefixIgnoreCase(s, prefix string) bool {
 	return len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix)
-}
-
-// containsIgnoreCase reports whether s contains substr, case-insensitively.
-func containsIgnoreCase(s, substr string) bool {
-	if len(substr) == 0 {
-		return true
-	}
-	if len(substr) > len(s) {
-		return false
-	}
-	for i := 0; i <= len(s)-len(substr); i++ {
-		if strings.EqualFold(s[i:i+len(substr)], substr) {
-			return true
-		}
-	}
-	return false
 }
 
 // preparedStmt holds server-side prepared statement state.

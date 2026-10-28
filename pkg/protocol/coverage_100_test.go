@@ -270,7 +270,6 @@ func TestProtocolWriteAndHandlerFailures(t *testing.T) {
 
 	fc := &protocolFaultConn{writeErr: errors.New("x")}
 	c := protocolClient(fc)
-	_ = c.handleSelectVariable("SELECT @@VERSION")
 	_ = c.sendResultSetFromRows(nil)
 	_ = c.sendBinaryResultSetFromRows(nil)
 	_ = c.openStmtCursor(&preparedStmt{}, nil)

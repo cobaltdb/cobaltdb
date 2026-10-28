@@ -2,6 +2,7 @@ package query
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -636,7 +637,7 @@ func (p *Parser) parsePrimary() (Expression, error) {
 			if p.current().Type == TokenLParen {
 				return p.parseFunctionCall(tok.Literal)
 			}
-			return &Identifier{Name: tok.Literal}, nil
+			return p.identifierExpr(tok.Literal), nil
 		}
 		return nil, fmt.Errorf("unexpected token: %s", p.current().Literal)
 	}
@@ -872,7 +873,7 @@ func (p *Parser) parseIdentifierOrFunction() (Expression, error) {
 		}, nil
 	}
 
-	return &Identifier{Name: tok.Literal}, nil
+	return p.identifierExpr(tok.Literal), nil
 }
 
 // extractFieldToFunc maps an EXTRACT() field name to the equivalent scalar
@@ -1139,4 +1140,37 @@ func ParseExpression(expr string) (Expression, error) {
 		return nil, err
 	}
 	return parsed, nil
+}
+
+// identifierExpr returns the expression for a bare identifier. With a
+// variable lookup (ParseWithVariables) a session variable becomes its
+// value: an unset user variable is NULL, and a system variable the
+// session does not set stays an identifier (the server default).
+func (p *Parser) identifierExpr(name string) Expression {
+	if p.variables != nil && strings.HasPrefix(name, "@") {
+		v, ok := p.variables(name)
+		switch {
+		case ok:
+			return valueLiteral(v)
+		case !strings.HasPrefix(name, "@@"):
+			return &NullLiteral{}
+		}
+	}
+	return &Identifier{Name: name}
+}
+
+// valueLiteral returns a literal expression for a session variable value.
+func valueLiteral(v interface{}) Expression {
+	switch x := v.(type) {
+	case nil:
+		return &NullLiteral{}
+	case int64:
+		return &NumberLiteral{Value: float64(x), Raw: strconv.FormatInt(x, 10)}
+	case float64:
+		return &NumberLiteral{Value: x, Raw: strconv.FormatFloat(x, 'g', -1, 64)}
+	case bool:
+		return &BooleanLiteral{Value: x}
+	default:
+		return &StringLiteral{Value: fmt.Sprint(x)}
+	}
 }

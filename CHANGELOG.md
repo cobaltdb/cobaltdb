@@ -40,6 +40,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- MySQL protocol: `SELECT @...` queries were answered with a single
+  hard-coded column chosen by substring, so the multi-variable query MySQL
+  Connector/J sends on connect got one column back and `SELECT @v` ignored
+  `SET @v`. They now run in the engine.
 - A column `DEFAULT CURRENT_TIMESTAMP` (or `CURRENT_DATE`) stored the
   literal text `'CURRENT_TIMESTAMP'` instead of the current time. Rows
   inserted before this fix keep that text.
@@ -160,6 +164,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- MySQL session variables in statements: `SET @v = ...` values are seen by
+  later statements of the same connection (`SELECT @v`, `WHERE id > @v`,
+  `INSERT ... VALUES (@v)`); `@@session.x`/`@@global.x` resolve, and more
+  server variables have defaults (`auto_increment_increment`,
+  `system_time_zone`, `net_write_timeout`, `query_cache_size`, ...).
 - mysqldump files import through the MySQL protocol: executable comments
   (`/*!40101 ... */`) run their content; `LOCK TABLES`/`UNLOCK TABLES` and
   `ALTER TABLE ... DISABLE|ENABLE KEYS` are accepted as no-ops; CREATE

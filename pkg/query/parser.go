@@ -16,6 +16,7 @@ type Parser struct {
 	depth                  int
 	strict                 bool // When true, expect() errors instead of silently advancing on known-token mismatches
 	stopAtMatchAgainstMode bool
+	variables              func(name string) (interface{}, bool) // ParseWithVariables
 }
 
 // NewParser creates a new parser for the given tokens
@@ -797,6 +798,20 @@ func Parse(sql string) (Statement, error) {
 	}
 
 	parser := NewParser(tokens)
+	return parser.Parse()
+}
+
+// ParseWithVariables parses sql, replacing each @name and @@name reference
+// for which lookup reports a value with that value, as a MySQL session sees
+// its variables. An unknown @user variable is NULL; an unknown @@system
+// variable is left for evaluation (the server default).
+func ParseWithVariables(sql string, lookup func(name string) (interface{}, bool)) (Statement, error) {
+	tokens, err := Tokenize(sql)
+	if err != nil {
+		return nil, err
+	}
+	parser := NewParser(tokens)
+	parser.variables = lookup
 	return parser.Parse()
 }
 

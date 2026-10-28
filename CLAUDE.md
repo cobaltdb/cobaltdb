@@ -387,8 +387,14 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `Catalog.DisableForeignKeyChecks` to the statement's goroutine while the
   session has checks off, and the catalog's child checks
   (`enforcedForeignKeys`), the enforcer's parent actions and DROP TABLE's
-  reference check honor it. Without a session SET has no effect. User
-  variables are only used by SET itself (`SELECT @v` returns NULL). The
+  reference check honor it. Without a session SET has no effect. A
+  statement that mentions `@` in a session with variables is parsed again,
+  uncached, by `query.ParseWithVariables` (`runStatement`), which turns
+  `@v` into its value (unset: NULL) and session-set `@@v` (e.g. the MySQL
+  server's `@@version`) into theirs; other `@@v` (any `session.`/`global.`
+  scope) evaluate to the defaults in `systemVariableValue`. Only literal
+  values are stored (`SET @v = 1 + 1` keeps the text). `SELECT @...` is
+  executed by the engine, not answered by the protocol. The
   parser accepts mysqldump syntax (executable comments, LOCK TABLES, in-table
   KEY definitions, table options, UNSIGNED/ENUM; see
   `integration/mysqldump_import_test.go`). Index names are catalog-wide, so a

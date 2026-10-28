@@ -805,7 +805,8 @@ type Identifier struct {
 func (e *Identifier) nodeType() string { return "Identifier" }
 func (e *Identifier) expressionNode()  {}
 func (e *Identifier) Evaluate(ev Evaluator) (interface{}, error) {
-	if dotIdx := strings.IndexByte(e.Name, '.'); dotIdx > 0 && dotIdx < len(e.Name)-1 {
+	// @@session.name is a system variable, not table.column.
+	if dotIdx := strings.IndexByte(e.Name, '.'); dotIdx > 0 && dotIdx < len(e.Name)-1 && e.Name[0] != '@' {
 		return ev.EvalQualifiedIdentifier(e.Name[:dotIdx], e.Name[dotIdx+1:])
 	}
 	return ev.EvalIdentifier(e.Name)

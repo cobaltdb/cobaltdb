@@ -377,6 +377,13 @@ func (db *DB) runStatement(ctx context.Context, methodName, sql string, args ...
 		if parseErr != nil {
 			return fmt.Errorf("parse error: %w", parseErr)
 		}
+		// Session variables (@v, @@v) are substituted at parse time, so
+		// such a statement is parsed again for this session, uncached.
+		if sess := sessionFrom(ctx); sess != nil && strings.Contains(sql, "@") && sess.hasVariables() {
+			if stmt, parseErr = query.ParseWithVariables(sql, sess.variable); parseErr != nil {
+				return fmt.Errorf("parse error: %w", parseErr)
+			}
+		}
 		// Feed statement to index advisor for pattern analysis
 		if db.indexAdvisor != nil {
 			db.indexAdvisor.Analyze(stmt)

@@ -905,30 +905,6 @@ func TestValueToWireString(t *testing.T) {
 	}
 }
 
-func TestContainsIgnoreCase(t *testing.T) {
-	tests := []struct {
-		s, substr string
-		expected  bool
-	}{
-		{"Hello World", "world", true},
-		{"HELLO", "hello", true},
-		{"hello", "HELLO", true},
-		{"abcdef", "cde", true},
-		{"abcdef", "xyz", false},
-		{"", "test", false},
-		{"test", "", true},
-		{"short", "longer", false},
-		{"SELECT @@VERSION", "@@version", true},
-	}
-
-	for _, tt := range tests {
-		result := containsIgnoreCase(tt.s, tt.substr)
-		if result != tt.expected {
-			t.Errorf("containsIgnoreCase(%q, %q) = %v, want %v", tt.s, tt.substr, result, tt.expected)
-		}
-	}
-}
-
 func TestSendResultSetFromRows(t *testing.T) {
 	t.Run("NilRows", func(t *testing.T) {
 		client, conn := newTestClient(nil)

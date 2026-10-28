@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -13,7 +15,8 @@ import (
 type Session struct {
 	mu               sync.Mutex
 	foreignKeyChecks bool
-	userVars         map[string]string
+	userVars         map[string]interface{}
+	systemVars       map[string]interface{}
 }
 
 // NewSession returns a session with the default settings.
@@ -63,18 +66,18 @@ func (s *Session) applySet(variable, value string) {
 			continue
 		}
 		lhs = strings.ReplaceAll(lhs, " ", "")
-		rhs = s.resolveLocked(strings.TrimSpace(rhs))
+		val := s.resolveLocked(rhs)
 		if strings.HasPrefix(lhs, "@") && !strings.HasPrefix(lhs, "@@") {
 			if s.userVars == nil {
-				s.userVars = make(map[string]string)
+				s.userVars = make(map[string]interface{})
 			}
-			s.userVars[strings.ToUpper(lhs[1:])] = rhs
+			s.userVars[strings.ToUpper(lhs[1:])] = val
 			continue
 		}
 		if systemVarName(lhs) == "FOREIGN_KEY_CHECKS" {
 			// An unknown value (an unset user variable) restores the
 			// default rather than leaving checks off.
-			switch strings.ToUpper(rhs) {
+			switch strings.ToUpper(fmt.Sprint(val)) {
 			case "0", "OFF", "FALSE":
 				s.foreignKeyChecks = false
 			default:
@@ -85,28 +88,79 @@ func (s *Session) applySet(variable, value string) {
 }
 
 // resolveLocked evaluates the right side of an assignment: @@system and
-// @user variables, otherwise the literal with quotes removed.
-func (s *Session) resolveLocked(rhs string) string {
-	rhs = strings.ReplaceAll(rhs, " ", "")
+// @user variables, NULL, numbers, otherwise the text with quotes removed.
+func (s *Session) resolveLocked(text string) interface{} {
+	text = strings.TrimSpace(text)
+	rhs := strings.ReplaceAll(text, " ", "") // tokens are joined by spaces
 	switch {
 	case strings.HasPrefix(rhs, "@@"):
-		if systemVarName(rhs) == "FOREIGN_KEY_CHECKS" {
-			if s.foreignKeyChecks {
-				return "1"
-			}
-			return "0"
+		if v, ok := s.systemVariableLocked(rhs); ok {
+			return v
 		}
-		return ""
+		return nil
 	case strings.HasPrefix(rhs, "@"):
 		return s.userVars[strings.ToUpper(rhs[1:])]
+	case strings.EqualFold(rhs, "NULL"):
+		return nil
 	}
-	return strings.Trim(rhs, `'"`)
+	if n, err := strconv.ParseInt(rhs, 10, 64); err == nil {
+		return n
+	}
+	if f, err := strconv.ParseFloat(rhs, 64); err == nil {
+		return f
+	}
+	return strings.Trim(text, `'"`)
 }
 
-// systemVarName normalizes @@SESSION.x, SESSION x, @@x and x to X.
+// SetSystemVariable makes @@name (any scope prefix) return value in this
+// session, e.g. the server's version string.
+func (s *Session) SetSystemVariable(name string, value interface{}) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.systemVars == nil {
+		s.systemVars = make(map[string]interface{})
+	}
+	s.systemVars[systemVarName(name)] = value
+}
+
+func (s *Session) systemVariableLocked(name string) (interface{}, bool) {
+	n := systemVarName(name)
+	if n == "FOREIGN_KEY_CHECKS" {
+		if s.foreignKeyChecks {
+			return int64(1), true
+		}
+		return int64(0), true
+	}
+	v, ok := s.systemVars[n]
+	return v, ok
+}
+
+// hasVariables reports whether statements need the session's variables
+// substituted (parseWithSession).
+func (s *Session) hasVariables() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.userVars) > 0 || len(s.systemVars) > 0 || !s.foreignKeyChecks
+}
+
+// variable returns the value of @name or @@name in this session; an
+// unset user variable is NULL (ok), an unset system variable is not
+// known here (the server default applies).
+func (s *Session) variable(name string) (interface{}, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if strings.HasPrefix(name, "@@") {
+		return s.systemVariableLocked(name)
+	}
+	v, ok := s.userVars[strings.ToUpper(strings.TrimPrefix(name, "@"))]
+	return v, ok
+}
+
+// systemVarName normalizes @@SESSION.x, @@GLOBAL.x, SESSION x, @@x and x
+// to X.
 func systemVarName(name string) string {
 	n := strings.ToUpper(strings.TrimPrefix(name, "@@"))
-	for _, p := range []string{"SESSION.", "LOCAL.", "SESSION", "LOCAL"} {
+	for _, p := range []string{"SESSION.", "LOCAL.", "GLOBAL.", "SESSION", "LOCAL", "GLOBAL"} {
 		if strings.HasPrefix(n, p) && len(n) > len(p) {
 			n = n[len(p):]
 			break

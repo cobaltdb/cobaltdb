@@ -67,3 +67,49 @@ func TestSessionForeignKeyChecks(t *testing.T) {
 		}
 	}
 }
+
+// TestSessionUserVariablesInStatements: SET @v stored the value but every
+// other statement saw @v as NULL. Statements that reference a variable are
+// parsed per session, so the plan cache must not leak one session's value
+// into another's.
+func TestSessionUserVariablesInStatements(t *testing.T) {
+	db, err := Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, "CREATE TABLE t (id INT PRIMARY KEY, v INT)"); err != nil {
+		t.Fatal(err)
+	}
+	a := WithSession(ctx, NewSession())
+	b := WithSession(ctx, NewSession())
+	for ctx, set := range map[context.Context]string{a: "SET @lim = 1", b: "SET @lim = 2"} {
+		if _, err := db.Exec(ctx, set); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(a, "INSERT INTO t VALUES (@lim, @lim * 10)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(b, "INSERT INTO t VALUES (@lim, @lim * 10)"); err != nil {
+		t.Fatal(err)
+	}
+	count := func(ctx context.Context) (n int64) {
+		t.Helper()
+		if err := db.QueryRow(ctx, "SELECT COUNT(*) FROM t WHERE id <= @lim AND v > ?", 0).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if got := count(a); got != 1 {
+		t.Errorf("session a: %d rows, want 1", got)
+	}
+	if got := count(b); got != 2 {
+		t.Errorf("session b: %d rows, want 2", got)
+	}
+	// Without a session an unset variable is NULL, as before.
+	if got := count(ctx); got != 0 {
+		t.Errorf("no session: %d rows, want 0", got)
+	}
+}

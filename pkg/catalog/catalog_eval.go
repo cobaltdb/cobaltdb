@@ -599,7 +599,11 @@ func (ctx *EvalContext) EvalIdentifier(name string) (interface{}, error) {
 // systemVariableValue returns a value for a MySQL @@/@ variable reference.
 // Known server variables get sensible defaults; unknown ones return NULL.
 func systemVariableValue(name string) interface{} {
-	switch strings.ToLower(strings.TrimLeft(name, "@")) {
+	n := strings.ToLower(strings.TrimLeft(name, "@"))
+	for _, scope := range []string{"session.", "global.", "local."} {
+		n = strings.TrimPrefix(n, scope)
+	}
+	switch n {
 	case "version":
 		return "5.7.0-CobaltDB"
 	case "version_comment":
@@ -624,6 +628,36 @@ func systemVariableValue(name string) interface{} {
 		return int64(28800)
 	case "interactive_timeout":
 		return int64(28800)
+	case "auto_increment_increment", "auto_increment_offset":
+		return int64(1)
+	case "foreign_key_checks", "unique_checks":
+		return int64(1)
+	case "system_time_zone":
+		return "UTC"
+	case "net_write_timeout":
+		return int64(60)
+	case "net_read_timeout":
+		return int64(30)
+	case "net_buffer_length":
+		return int64(16384)
+	case "query_cache_size", "performance_schema":
+		return int64(0)
+	case "query_cache_type":
+		return "OFF"
+	case "have_query_cache":
+		return "NO"
+	case "init_connect":
+		return ""
+	case "license":
+		return "MIT"
+	case "transaction_read_only", "tx_read_only", "read_only":
+		return int64(0)
+	case "character_set_system":
+		return "utf8"
+	case "max_connections":
+		return int64(151)
+	case "sql_select_limit":
+		return int64(math.MaxInt64)
 	}
 	return nil
 }

@@ -226,10 +226,13 @@ func (l *Lexer) NextToken() Token {
 			startCol := l.column
 			pos := l.pos
 			l.readChar() // consume first '@'
-			if l.ch == '@' {
+			system := l.ch == '@'
+			if system {
 				l.readChar() // consume second '@'
 			}
-			for isLetter(l.ch) || isDigit(l.ch) || l.ch == '_' {
+			// A system variable may carry a scope: @@session.sql_mode.
+			for isLetter(l.ch) || isDigit(l.ch) || l.ch == '_' ||
+				(system && l.ch == '.' && isLetter(l.peekChar())) {
 				l.readChar()
 			}
 			tok = Token{Type: TokenIdentifier, Literal: l.input[pos:l.pos], Line: l.line, Column: startCol}
