@@ -2702,6 +2702,20 @@ func buildCompositeIndexKey(table *TableDef, idxDef *IndexDef, row []interface{}
 	return strings.Join(parts, "\x00"), true
 }
 
+// displayIndexKey renders an index key built by buildCompositeIndexKey for
+// an error message: the type tags are dropped and composite parts are
+// separated by ", ". The raw key put NUL separators and tags such as
+// 'S:b\x00I:1' into the UNIQUE violation sent to clients.
+func displayIndexKey(key string) string {
+	parts := strings.Split(key, "\x00")
+	for i, p := range parts {
+		if len(p) >= 2 && p[1] == ':' {
+			parts[i] = p[2:]
+		}
+	}
+	return strings.Join(parts, ", ")
+}
+
 func encodeRow(exprs []query.Expression, args []interface{}) ([]byte, error) {
 	values := make([]interface{}, 0, len(exprs))
 	argIdx := 0

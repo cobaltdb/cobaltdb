@@ -185,6 +185,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- UNIQUE violations no longer expose the internal index key (type tags and
+  NUL separators such as `'S:b\x00I:1'`) in the error message; composite
+  values read `'b, 1'`.
 - **FDW temporal visibility**: Foreign-table rows stamped with fixed early timestamp
   (eliminates ~1-in-2000 empty results when scan straddles Unix-second boundary).
 - **FDW aggregates**: COUNT/SUM/AVG/GROUP BY over foreign tables now work.

@@ -2127,7 +2127,7 @@ func (c *Catalog) applyUpdateEntryDirect(
 				idxStorageKey = []byte(newIndexKey)
 				if newIndexKey != oldIndexKey {
 					if _, err := idxTree.Get(idxStorageKey); err == nil {
-						return nil, fmt.Errorf("UNIQUE constraint failed: duplicate value '%v' in index %s", newIndexKey, idxName)
+						return nil, fmt.Errorf("UNIQUE constraint failed: duplicate value '%s' in index %s", displayIndexKey(newIndexKey), idxName)
 					}
 				}
 			} else {
@@ -2317,12 +2317,12 @@ func (c *Catalog) bufferUpdateEntry(table *TableDef, stmt *query.UpdateStmt, ent
 			if idxDef.Unique && newIndexKey != oldIndexKey {
 				if idxTree, exists := c.indexTrees[idxName]; exists {
 					if _, err := idxTree.Get([]byte(newIndexKey)); err == nil {
-						return nil, nil, fmt.Errorf("UNIQUE constraint failed: duplicate value '%v' in index %s", newIndexKey, idxName)
+						return nil, nil, fmt.Errorf("UNIQUE constraint failed: duplicate value '%s' in index %s", displayIndexKey(newIndexKey), idxName)
 					}
 					// Net pending effect (last op wins): a pending delete frees
 					// the slot for reuse, mirroring the INSERT-path checks.
 					if c.indexKeyPendingState(idxName, newIndexKey) > 0 {
-						return nil, nil, fmt.Errorf("UNIQUE constraint failed: duplicate value '%v' in index %s", newIndexKey, idxName)
+						return nil, nil, fmt.Errorf("UNIQUE constraint failed: duplicate value '%s' in index %s", displayIndexKey(newIndexKey), idxName)
 					}
 				}
 			}

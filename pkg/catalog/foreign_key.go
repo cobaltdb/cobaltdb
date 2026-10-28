@@ -1023,7 +1023,7 @@ func (fke *ForeignKeyEnforcer) validateActionUniqueConstraints(tableName, selfKe
 			return err
 		}
 		if conflict {
-			return fmt.Errorf("UNIQUE constraint failed: duplicate value '%v' in index %s", newIdxKey, idxName)
+			return fmt.Errorf("UNIQUE constraint failed: duplicate value '%s' in index %s", displayIndexKey(newIdxKey), idxName)
 		}
 	}
 

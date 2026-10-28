@@ -332,7 +332,7 @@ func (c *Catalog) buildBufferedInsertIndexesSnapshot(table *TableDef, stmt *quer
 				if stmt.ConflictAction == query.ConflictIgnore {
 					return nil, true, nil
 				}
-				return nil, false, fmt.Errorf("UNIQUE constraint failed: duplicate value '%v' in index %s", indexKey, idx.name)
+				return nil, false, fmt.Errorf("UNIQUE constraint failed: duplicate value '%s' in index %s", displayIndexKey(indexKey), idx.name)
 			}
 		}
 		var idxStorageKey string
@@ -2170,7 +2170,7 @@ func (c *Catalog) insertRowIndexes(tree btree.TreeStore, table *TableDef, stmt *
 						}
 					}
 				} else {
-					return idxChanges, skipRow, fmt.Errorf("UNIQUE constraint failed: duplicate value '%v' in index %s", indexKey, idxName)
+					return idxChanges, skipRow, fmt.Errorf("UNIQUE constraint failed: duplicate value '%s' in index %s", displayIndexKey(indexKey), idxName)
 				}
 			}
 		}
@@ -2220,7 +2220,7 @@ func (c *Catalog) buildBufferedInsertIndexes(table *TableDef, stmt *query.Insert
 				if stmt.ConflictAction == query.ConflictIgnore {
 					return nil, true, nil
 				}
-				return nil, false, fmt.Errorf("UNIQUE constraint failed: duplicate value '%v' in index %s", indexKey, idxName)
+				return nil, false, fmt.Errorf("UNIQUE constraint failed: duplicate value '%s' in index %s", displayIndexKey(indexKey), idxName)
 			}
 		}
 		var idxStorageKey string

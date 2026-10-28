@@ -149,7 +149,7 @@ func (c *Catalog) addIndexRowLocked(indexTree btree.TreeStore, indexDef *IndexDe
 	}
 	if indexDef.Unique {
 		if existingKey, err := indexTree.Get([]byte(indexKey)); err == nil && string(existingKey) != string(key) {
-			return fmt.Errorf("UNIQUE constraint failed: duplicate value '%v' in index %s", indexKey, indexDef.Name)
+			return fmt.Errorf("UNIQUE constraint failed: duplicate value '%s' in index %s", displayIndexKey(indexKey), indexDef.Name)
 		}
 		return indexTree.Put([]byte(indexKey), key)
 	}
@@ -185,7 +185,7 @@ func (c *Catalog) populateIndexLocked(indexTree btree.TreeStore, indexDef *Index
 		}
 		if indexDef.Unique {
 			if existingKey, err := indexTree.Get([]byte(indexKey)); err == nil && string(existingKey) != string(key) {
-				return fmt.Errorf("UNIQUE constraint failed: duplicate value '%v' in index %s", indexKey, indexDef.Name)
+				return fmt.Errorf("UNIQUE constraint failed: duplicate value '%s' in index %s", displayIndexKey(indexKey), indexDef.Name)
 			}
 			if err := indexTree.Put([]byte(indexKey), key); err != nil {
 				return err
