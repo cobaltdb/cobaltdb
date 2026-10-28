@@ -180,6 +180,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Named windows: `WINDOW w AS (...)`, `OVER w` and `OVER (w ROWS ...)`.
 - `INSERT ... ON CONFLICT ... DO UPDATE SET ... WHERE condition`: the
   condition sees the existing row and `excluded.*`; a conflicting row for
   which it is false is skipped.

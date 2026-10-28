@@ -3,6 +3,7 @@ package query
 import (
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/cobaltdb/cobaltdb/pkg/util"
 )
@@ -22,7 +23,7 @@ type Parser struct {
 // NewParser creates a new parser for the given tokens
 func NewParser(tokens []Token) *Parser {
 	return &Parser{
-		tokens: tokens,
+		tokens: expandNamedWindows(tokens),
 		pos:    0,
 	}
 }
@@ -944,4 +945,112 @@ func isStructuralKeyword(t TokenType) bool {
 		return true
 	}
 	return false
+}
+
+// expandNamedWindows rewrites named windows before parsing:
+// WINDOW w AS (spec) [, ...] clauses are removed, OVER w becomes
+// OVER (spec), and OVER (w ORDER BY ...) becomes OVER (spec ORDER BY ...).
+// Names are statement-wide; a name defined twice is left alone, so it
+// fails to parse instead of picking one of the definitions.
+func expandNamedWindows(tokens []Token) []Token {
+	isIdent := func(i int) bool {
+		return i < len(tokens) && tokens[i].Type == TokenIdentifier
+	}
+	isWindowKeyword := func(i int) bool {
+		return i < len(tokens) && tokens[i].Type == TokenWindow
+	}
+	// matchParen returns the index of the ')' closing the '(' at i.
+	matchParen := func(i int) int {
+		depth := 0
+		for j := i; j < len(tokens); j++ {
+			switch tokens[j].Type {
+			case TokenLParen:
+				depth++
+			case TokenRParen:
+				depth--
+				if depth == 0 {
+					return j
+				}
+			case TokenEOF:
+				return -1
+			}
+		}
+		return -1
+	}
+	defStart := func(i int) bool {
+		return isIdent(i) && i+2 < len(tokens) && tokens[i+1].Type == TokenAs && tokens[i+2].Type == TokenLParen
+	}
+	hasWindow := false
+	for i := range tokens {
+		if isWindowKeyword(i) && defStart(i+1) {
+			hasWindow = true
+			break
+		}
+	}
+	if !hasWindow {
+		return tokens
+	}
+
+	defs := make(map[string][]Token)
+	dup := make(map[string]bool)
+	var out []Token
+	for i := 0; i < len(tokens); i++ {
+		if !isWindowKeyword(i) || !defStart(i+1) {
+			out = append(out, tokens[i])
+			continue
+		}
+		j := i + 1
+		for {
+			end := matchParen(j + 2)
+			if end < 0 {
+				return tokens
+			}
+			name := strings.ToLower(tokens[j].Literal)
+			if _, seen := defs[name]; seen {
+				dup[name] = true
+			}
+			defs[name] = tokens[j+3 : end]
+			j = end + 1
+			if j < len(tokens) && tokens[j].Type == TokenComma && defStart(j+1) {
+				j++
+				continue
+			}
+			break
+		}
+		i = j - 1
+	}
+
+	lookup := func(i int) ([]Token, bool) {
+		if !isIdent(i) {
+			return nil, false
+		}
+		name := strings.ToLower(tokens[i].Literal)
+		spec, ok := defs[name]
+		return spec, ok && !dup[name]
+	}
+	tokens = out
+	out = make([]Token, 0, len(tokens))
+	for i := 0; i < len(tokens); i++ {
+		out = append(out, tokens[i])
+		if tokens[i].Type != TokenOver {
+			continue
+		}
+		if spec, ok := lookup(i + 1); ok {
+			// OVER w
+			out = append(out, Token{Type: TokenLParen, Literal: "("})
+			out = append(out, spec...)
+			out = append(out, Token{Type: TokenRParen, Literal: ")"})
+			i++
+			continue
+		}
+		if i+1 < len(tokens) && tokens[i+1].Type == TokenLParen {
+			if spec, ok := lookup(i + 2); ok {
+				// OVER (w ...): the named window extended in place.
+				out = append(out, tokens[i+1])
+				out = append(out, spec...)
+				i += 2
+			}
+		}
+	}
+	return out
 }

@@ -273,3 +273,33 @@ func TestUpsertDoUpdateWhere(t *testing.T) {
 		{"rows", `SELECT id, code, n, v FROM k ORDER BY id`, "1|a|1|99;2|b|2|20;3|c|103|107;4|d|4|40"},
 	})
 }
+
+// TestNamedWindows: WINDOW w AS (...) with OVER w, several named windows,
+// and OVER (w frame) extending one were parse errors.
+func TestNamedWindows(t *testing.T) {
+	db, ctx := p2db(t)
+	defer func() { _ = db.Close() }()
+
+	mustExec(t, db, ctx, `CREATE TABLE e (id INTEGER PRIMARY KEY, dept TEXT, sal INTEGER)`)
+	mustExec(t, db, ctx, `INSERT INTO e VALUES (1, 'a', 10), (2, 'a', 20), (3, 'b', 5), (4, 'b', 15), (5, 'b', 25)`)
+	runCases(t, db, ctx, []struct{ name, sql, want string }{
+		{"one window used twice",
+			`SELECT id, SUM(sal) OVER w, ROW_NUMBER() OVER w FROM e WINDOW w AS (PARTITION BY dept ORDER BY id) ORDER BY id`,
+			"1|10|1;2|30|2;3|5|1;4|20|2;5|45|3"},
+		{"two windows",
+			`SELECT id, SUM(sal) OVER w1, MAX(sal) OVER w2 FROM e WINDOW w1 AS (ORDER BY id), w2 AS (PARTITION BY dept) ORDER BY id`,
+			"1|10|20;2|30|20;3|35|25;4|50|25;5|75|25"},
+		{"extended with a frame",
+			`SELECT id, SUM(sal) OVER (w ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM e WINDOW w AS (PARTITION BY dept ORDER BY id) ORDER BY id`,
+			"1|10;2|30;3|5;4|20;5|40"},
+		{"after WHERE",
+			`SELECT id, RANK() OVER w FROM e WHERE sal > 5 WINDOW w AS (ORDER BY sal DESC) ORDER BY id`,
+			"1|4;2|2;4|3;5|1"},
+		{"after GROUP BY",
+			`SELECT dept, SUM(SUM(sal)) OVER w FROM e GROUP BY dept WINDOW w AS (ORDER BY dept) ORDER BY dept`,
+			"a|30;b|75"},
+		{"in a derived table",
+			`SELECT x.id, x.r FROM (SELECT id, ROW_NUMBER() OVER w AS r FROM e WINDOW w AS (ORDER BY sal)) x ORDER BY x.id`,
+			"1|2;2|4;3|1;4|3;5|5"},
+	})
+}
