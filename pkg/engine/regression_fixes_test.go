@@ -3315,7 +3315,7 @@ func TestRegression_MySQLSessionFunctions(t *testing.T) {
 	if got := scalar(t, db, "SELECT VERSION()"); got != "5.7.0-CobaltDB" {
 		t.Errorf("VERSION() = %s", got)
 	}
-	if got := scalar(t, db, "SELECT DATABASE()"); got != "database" {
+	if got := scalar(t, db, "SELECT DATABASE()"); got != "cobaltdb" {
 		t.Errorf("DATABASE() = %s", got)
 	}
 	if got := scalar(t, db, "SELECT USER()"); got != "root@localhost" {

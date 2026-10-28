@@ -595,11 +595,7 @@ func (s *MySQLServer) handleConnection(conn net.Conn) {
 		connectTime: time.Now(),
 	}
 	client.ctx, client.cancel = context.WithCancel(context.Background())
-	// Session settings (SET FOREIGN_KEY_CHECKS, user variables) are per
-	// connection, as in MySQL.
-	session := engine.NewSession()
-	session.SetSystemVariable("version", s.version)
-	client.ctx = engine.WithSession(client.ctx, session)
+	client.resetSession()
 
 	// Send handshake
 	if err := client.sendHandshake(); err != nil {
@@ -625,6 +621,8 @@ func (s *MySQLServer) handleConnection(conn net.Conn) {
 		}
 	}
 
+	client.useDatabase(client.database)
+
 	// Send OK packet
 	if err := client.sendOKPacket(0, 0); err != nil {
 		return
@@ -648,9 +646,11 @@ type MySQLClient struct {
 	cancel       context.CancelFunc
 	username     string
 	database     string
-	authResponse []byte // raw auth response from client handshake
-	scramble     []byte // 20-byte random challenge sent in handshake (FIX-004)
-	sequence     byte   // packet sequence number for proper protocol flow
+	session      *engine.Session
+	baseCtx      context.Context // ctx without the session
+	authResponse []byte          // raw auth response from client handshake
+	scramble     []byte          // 20-byte random challenge sent in handshake (FIX-004)
+	sequence     byte            // packet sequence number for proper protocol flow
 	connectTime  time.Time
 	stmts        map[uint32]*preparedStmt
 	nextStmtID   uint32
@@ -896,7 +896,7 @@ func (c *MySQLClient) handleCommand() error {
 		if len(data) > maxMySQLDatabaseBytes {
 			return c.sendErrorPacket(0, "database name too long")
 		}
-		c.database = string(data)
+		c.useDatabase(string(data))
 		return c.sendOKPacket(0, 0)
 
 	case MySQLComStmtPrepare:
@@ -2700,7 +2700,33 @@ func (c *MySQLClient) handleResetConnection() error {
 	}
 	c.longDataTotal = 0
 	c.database = ""
+	c.resetSession()
 	c.stmts = make(map[uint32]*preparedStmt)
 	c.nextStmtID = 0
 	return c.sendOKPacket(0, 0)
+}
+
+// resetSession gives the connection a fresh session (settings, user
+// variables, LAST_INSERT_ID), as on connect and COM_RESET_CONNECTION.
+func (c *MySQLClient) resetSession() {
+	c.session = engine.NewSession()
+	if c.server != nil {
+		c.session.SetSystemVariable("version", c.server.version)
+	}
+	if c.baseCtx == nil {
+		c.baseCtx = c.ctx
+		if c.baseCtx == nil {
+			c.baseCtx = context.Background()
+		}
+	}
+	c.ctx = engine.WithSession(c.baseCtx, c.session)
+}
+
+// useDatabase records the database the client selected (handshake or
+// COM_INIT_DB); DATABASE() and information_schema report it.
+func (c *MySQLClient) useDatabase(name string) {
+	c.database = name
+	if c.session != nil && name != "" {
+		c.session.SetSystemVariable("database", name)
+	}
 }

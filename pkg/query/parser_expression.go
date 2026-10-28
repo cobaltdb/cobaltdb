@@ -1092,7 +1092,38 @@ func (p *Parser) parseFunctionCall(name string) (Expression, error) {
 		return p.parseWindowExpr(toUpperFast(name), args, filter)
 	}
 
+	if p.variables != nil && len(args) == 0 && !distinct && filter == nil {
+		if v, ok := p.variables("@@" + sessionFunctionVariable(toUpperFast(name))); ok {
+			return valueLiteral(v), nil
+		}
+	}
 	return &FunctionCall{Name: toUpperFast(name), Args: args, Distinct: distinct, Filter: filter}, nil
+}
+
+// sessionFunctionVariable maps the niladic functions whose value belongs to
+// the session (ParseWithVariables) to the session variable holding it.
+func sessionFunctionVariable(name string) string {
+	switch name {
+	case "LAST_INSERT_ID":
+		return "last_insert_id"
+	case "ROW_COUNT":
+		return "row_count"
+	case "DATABASE", "SCHEMA":
+		return "database"
+	}
+	return "\x00" // matches no variable
+}
+
+// SessionDependent reports whether sql may reference session state that
+// ParseWithVariables substitutes: @variables or LAST_INSERT_ID(),
+// ROW_COUNT(), DATABASE(), SCHEMA().
+func SessionDependent(sql string) bool {
+	if strings.IndexByte(sql, '@') >= 0 {
+		return true
+	}
+	upper := strings.ToUpper(sql)
+	return strings.Contains(upper, "LAST_INSERT_ID") || strings.Contains(upper, "ROW_COUNT") ||
+		strings.Contains(upper, "DATABASE") || strings.Contains(upper, "SCHEMA")
 }
 
 func (p *Parser) parseGroupConcatCall(name string, distinct bool) (Expression, error) {

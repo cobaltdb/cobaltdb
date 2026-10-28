@@ -188,6 +188,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- MySQL syntax: `LIMIT offset, count`, and single-table
+  `UPDATE/DELETE ... ORDER BY ... LIMIT n` (the rows are picked by primary
+  key; a table needs one).
+- `LAST_INSERT_ID()` and `ROW_COUNT()` per connection; `DATABASE()` and
+  `SCHEMA()` return the database the client connected to or chose with
+  `USE` (default `cobaltdb`, which `SHOW DATABASES` also lists, now with
+  `information_schema`).
 - Row values: `(a, b) = | <> | < | <= | > | >= (x, y)` (lexicographic,
   e.g. keyset pagination with `(t, id) > (?, ?)`) and
   `(a, b) [NOT] IN ((1, 2), (3, 4))`. They are rewritten into scalar

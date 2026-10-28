@@ -178,11 +178,13 @@ var scalarFunctionHandlers = map[string]functionHandler{
 	"VERSION": func(args []interface{}) (interface{}, error) {
 		return "5.7.0-CobaltDB", nil
 	},
+	// The engine has one database; a session that selected a name (USE,
+	// the MySQL handshake) substitutes it at parse time.
 	"DATABASE": func(args []interface{}) (interface{}, error) {
-		return "database", nil
+		return DefaultSchemaName, nil
 	},
 	"SCHEMA": func(args []interface{}) (interface{}, error) {
-		return "database", nil
+		return DefaultSchemaName, nil
 	},
 	"CONNECTION_ID": func(args []interface{}) (interface{}, error) {
 		return int64(1), nil
@@ -619,6 +621,11 @@ func (ctx *EvalContext) EvalIdentifier(name string) (interface{}, error) {
 	}
 	return nil, fmt.Errorf("column not found: %s", name)
 }
+
+// DefaultSchemaName is the name DATABASE(), SHOW DATABASES and
+// information_schema use for the engine's single database when the session
+// did not choose one.
+const DefaultSchemaName = "cobaltdb"
 
 // systemVariableValue returns a value for a MySQL @@/@ variable reference.
 // Known server variables get sensible defaults; unknown ones return NULL.

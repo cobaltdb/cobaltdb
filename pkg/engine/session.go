@@ -221,3 +221,32 @@ func (s *Session) assign(name string, v interface{}) {
 		}
 	}
 }
+
+// recordResult keeps what LAST_INSERT_ID() and ROW_COUNT() report for the
+// session: the last generated id (unchanged by statements that generate
+// none, as in MySQL) and the rows changed by the last DML statement.
+func (s *Session) recordResult(stmt query.Statement, r Result) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.systemVars == nil {
+		s.systemVars = make(map[string]interface{})
+	}
+	switch stmt.(type) {
+	case *query.InsertStmt, *query.UpdateStmt, *query.DeleteStmt:
+		s.systemVars["ROW_COUNT"] = r.RowsAffected
+	default:
+		s.systemVars["ROW_COUNT"] = int64(-1)
+	}
+	if r.LastInsertID > 0 {
+		s.systemVars["LAST_INSERT_ID"] = r.LastInsertID
+	}
+}
+
+// Database returns the session's current database (USE, or the one the
+// client connected with); "" when none was chosen.
+func (s *Session) Database() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	name, _ := s.systemVars["DATABASE"].(string)
+	return name
+}

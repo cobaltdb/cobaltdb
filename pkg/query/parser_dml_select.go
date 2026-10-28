@@ -94,6 +94,14 @@ func (p *Parser) parseSelect() (*SelectStmt, error) {
 				return nil, err
 			}
 			stmt.Limit = limit
+			// MySQL LIMIT offset, count.
+			if p.match(TokenComma) {
+				count, err := p.parseExpression()
+				if err != nil {
+					return nil, err
+				}
+				stmt.Offset, stmt.Limit = limit, count
+			}
 		}
 	}
 
@@ -1108,6 +1116,12 @@ func (p *Parser) parseUpdate() (*UpdateStmt, error) {
 		}
 		stmt.Where = where
 	}
+	if stmt.From == nil && len(stmt.Joins) == 0 {
+		var err error
+		if stmt.OrderBy, stmt.Limit, err = p.parseDMLOrderLimit(); err != nil {
+			return nil, err
+		}
+	}
 
 	if p.current().Type == TokenReturning {
 		p.advance()
@@ -1365,6 +1379,12 @@ func (p *Parser) parseDelete() (*DeleteStmt, error) {
 		stmt.Where = combineDeleteWhere(joinWhere, where)
 	} else {
 		stmt.Where = joinWhere
+	}
+	if len(stmt.Using) == 0 {
+		var err error
+		if stmt.OrderBy, stmt.Limit, err = p.parseDMLOrderLimit(); err != nil {
+			return nil, err
+		}
 	}
 
 	// Parse optional RETURNING clause
@@ -1872,4 +1892,30 @@ func (p *Parser) foldSetOp(left Statement, right Statement, op SetOpType, all bo
 		}
 	}
 	return stmt
+}
+
+// parseDMLOrderLimit parses MySQL's optional ORDER BY ... LIMIT n tail of a
+// single-table UPDATE or DELETE.
+func (p *Parser) parseDMLOrderLimit() ([]*OrderByExpr, Expression, error) {
+	var orderBy []*OrderByExpr
+	if p.current().Type == TokenOrder {
+		p.advance()
+		if _, err := p.expect(TokenBy); err != nil {
+			return nil, nil, err
+		}
+		list, err := p.parseOrderByList()
+		if err != nil {
+			return nil, nil, err
+		}
+		orderBy = list
+	}
+	var limit Expression
+	if p.match(TokenLimit) {
+		expr, err := p.parseExpression()
+		if err != nil {
+			return nil, nil, err
+		}
+		limit = expr
+	}
+	return orderBy, limit, nil
 }

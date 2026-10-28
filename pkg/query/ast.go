@@ -412,6 +412,10 @@ type UpdateStmt struct {
 	Joins     []*JoinClause
 	Where     Expression
 	Returning []Expression // RETURNING clause expressions
+	// OrderBy and Limit (MySQL single-table UPDATE ... ORDER BY ... LIMIT n)
+	// pick which matching rows are changed.
+	OrderBy []*OrderByExpr
+	Limit   Expression
 }
 
 func (s *UpdateStmt) nodeType() string { return "UpdateStmt" }
@@ -430,6 +434,10 @@ type DeleteStmt struct {
 	Using     []*TableRef // USING clause for DELETE with JOIN
 	Where     Expression
 	Returning []Expression // RETURNING clause expressions
+	// OrderBy and Limit (MySQL single-table DELETE ... ORDER BY ... LIMIT n)
+	// pick which matching rows are deleted.
+	OrderBy []*OrderByExpr
+	Limit   Expression
 }
 
 func (s *DeleteStmt) nodeType() string { return "DeleteStmt" }

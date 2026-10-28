@@ -399,7 +399,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`SetVarStmt.Assignments`), user variables get the evaluated value
   (`DB.setAssignmentValue`, so subqueries and functions work); other SET
   forms keep the text path (`Session.applySet`). `SELECT @...` is
-  executed by the engine, not answered by the protocol. The
+  executed by the engine, not answered by the protocol.
+  `LAST_INSERT_ID()`, `ROW_COUNT()` and `DATABASE()`/`SCHEMA()` are
+  session values substituted the same way (`sessionFunctionVariable`,
+  `query.SessionDependent`, `Session.recordResult`); the engine has one
+  database, and USE or the handshake database only renames it for the
+  session (`catalog.DefaultSchemaName` otherwise). The
   parser accepts mysqldump syntax (executable comments, LOCK TABLES, in-table
   KEY definitions, table options, UNSIGNED/ENUM; see
   `integration/mysqldump_import_test.go`). Index names are catalog-wide, so a

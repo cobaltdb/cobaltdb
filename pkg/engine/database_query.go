@@ -379,7 +379,7 @@ func (db *DB) runStatement(ctx context.Context, methodName, sql string, args ...
 		}
 		// Session variables (@v, @@v) are substituted at parse time, so
 		// such a statement is parsed again for this session, uncached.
-		if sess := sessionFrom(ctx); sess != nil && strings.Contains(sql, "@") && sess.hasVariables() {
+		if sess := sessionFrom(ctx); sess != nil && query.SessionDependent(sql) && sess.hasVariables() {
 			if stmt, parseErr = query.ParseWithVariables(sql, sess.variable); parseErr != nil {
 				return fmt.Errorf("parse error: %w", parseErr)
 			}
@@ -436,7 +436,11 @@ func (db *DB) Exec(ctx context.Context, sql string, args ...interface{}) (result
 		}()
 	}
 
-	return db.execute(runCtx, sql, stmt, args)
+	result, err = db.execute(runCtx, sql, stmt, args)
+	if sess := sessionFrom(runCtx); sess != nil && err == nil {
+		sess.recordResult(stmt, result)
+	}
+	return result, err
 }
 
 // Query executes a SQL query and returns rows

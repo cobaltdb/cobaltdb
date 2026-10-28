@@ -501,12 +501,22 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 		}
 		return result, err
 	case *query.UpdateStmt:
+		limited, err := db.resolveDMLOrderLimit(ctx, s, args)
+		if err != nil {
+			return Result{}, err
+		}
+		s = limited.(*query.UpdateStmt)
 		result, err := db.executeUpdate(ctx, s, args)
 		if db.auditLogger != nil {
 			db.auditLogger.LogQuery(auditUser(ctx), "UPDATE", time.Since(start), result.RowsAffected, err)
 		}
 		return result, err
 	case *query.DeleteStmt:
+		limited, err := db.resolveDMLOrderLimit(ctx, s, args)
+		if err != nil {
+			return Result{}, err
+		}
+		s = limited.(*query.DeleteStmt)
 		result, err := db.executeDelete(ctx, s, args)
 		if db.auditLogger != nil {
 			db.auditLogger.LogQuery(auditUser(ctx), "DELETE", time.Since(start), result.RowsAffected, err)
@@ -747,7 +757,11 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 		}
 		return Result{}, nil
 	case *query.UseStmt:
-		// MySQL compatibility - accept USE commands silently (single-database)
+		// Single database: USE only renames what DATABASE() and
+		// information_schema report for the session.
+		if sess := sessionFrom(ctx); sess != nil {
+			sess.SetSystemVariable("database", s.Database)
+		}
 		return Result{}, nil
 	case *query.ShowTablesStmt, *query.ShowCreateTableStmt, *query.ShowColumnsStmt,
 		*query.ShowDatabasesStmt, *query.DescribeStmt:
@@ -858,14 +872,22 @@ func (db *DB) query(ctx context.Context, sqlText string, stmt query.Statement, a
 	case *query.UpdateStmt:
 		if len(s.Returning) > 0 {
 			return db.queryWriteWithReplication(sqlText, args, func() (*Rows, error) {
-				return db.executeUpdateReturning(ctx, s, args)
+				limited, err := db.resolveDMLOrderLimit(ctx, s, args)
+				if err != nil {
+					return nil, err
+				}
+				return db.executeUpdateReturning(ctx, limited.(*query.UpdateStmt), args)
 			})
 		}
 		return nil, fmt.Errorf("not a query statement: %T", stmt)
 	case *query.DeleteStmt:
 		if len(s.Returning) > 0 {
 			return db.queryWriteWithReplication(sqlText, args, func() (*Rows, error) {
-				return db.executeDeleteReturning(ctx, s, args)
+				limited, err := db.resolveDMLOrderLimit(ctx, s, args)
+				if err != nil {
+					return nil, err
+				}
+				return db.executeDeleteReturning(ctx, limited.(*query.DeleteStmt), args)
 			})
 		}
 		return nil, fmt.Errorf("not a query statement: %T", stmt)
@@ -1714,8 +1736,19 @@ func (db *DB) executeShowIndexQuery(ctx context.Context, stmt *query.ShowIndexSt
 func (db *DB) executeShowDatabasesQuery(ctx context.Context) (*Rows, error) {
 	return &Rows{
 		columns: []string{"Database"},
-		rows:    [][]interface{}{{"cobaltdb"}},
+		rows:    [][]interface{}{{schemaName(ctx)}, {"information_schema"}},
 	}, nil
+}
+
+// schemaName is the name of the engine's single database as the session
+// sees it: the database it selected, or catalog.DefaultSchemaName.
+func schemaName(ctx context.Context) string {
+	if sess := sessionFrom(ctx); sess != nil {
+		if name := sess.Database(); name != "" {
+			return name
+		}
+	}
+	return catalog.DefaultSchemaName
 }
 
 // executeDescribeQuery returns column info for a table (alias for SHOW COLUMNS)

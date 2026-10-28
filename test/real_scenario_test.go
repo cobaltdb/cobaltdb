@@ -516,7 +516,7 @@ func TestRealWorldScenario(t *testing.T) {
 		t.Logf("       %v %v (null=%v, key=%v, extra=%v)", row[0], row[1], row[2], row[3], row[5])
 	}
 
-	rows = queryExpectRows("SHOW DATABASES", 1)
+	rows = queryExpectRows("SHOW DATABASES", 2) // the database and information_schema
 	t.Logf("  [OK] SHOW DATABASES: %v", rows[0][0])
 
 	exec("SET NAMES utf8")

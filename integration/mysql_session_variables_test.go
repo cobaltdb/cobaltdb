@@ -108,3 +108,69 @@ func TestMySQLSessionVariables(t *testing.T) {
 		t.Errorf("other connection: got %q, want %q", got, want)
 	}
 }
+
+// TestMySQLSessionFunctions: LAST_INSERT_ID() and ROW_COUNT() were unknown
+// functions, and DATABASE() returned the constant "database" whatever the
+// client connected to or selected with USE.
+func TestMySQLSessionFunctions(t *testing.T) {
+	edb, err := engine.Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer edb.Close()
+	srv := protocol.NewMySQLServer(edb, "8.0.0-CobaltDB-Test")
+	if err := srv.Listen("127.0.0.1:0"); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	db, err := sql.Open("mysql", fmt.Sprintf("admin@tcp(%s)/myapp?timeout=3s", srv.Addr()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	scalar := func(q string) string {
+		t.Helper()
+		var v sql.NullString
+		if err := conn.QueryRowContext(ctx, q).Scan(&v); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+		if !v.Valid {
+			return "NULL"
+		}
+		return v.String
+	}
+	exec := func(q string) {
+		t.Helper()
+		if _, err := conn.ExecContext(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	if got := scalar("SELECT DATABASE()"); got != "myapp" {
+		t.Errorf("DATABASE() = %s, want myapp", got)
+	}
+	exec("CREATE TABLE t (id INTEGER PRIMARY KEY AUTO_INCREMENT, v INTEGER)")
+	exec("INSERT INTO t (v) VALUES (1), (2), (3)")
+	exec("INSERT INTO t (v) VALUES (4)")
+	if got := scalar("SELECT LAST_INSERT_ID()"); got != "4" {
+		t.Errorf("LAST_INSERT_ID() = %s, want 4", got)
+	}
+	exec("UPDATE t SET v = v + 1 WHERE id <= 2")
+	if got := scalar("SELECT ROW_COUNT()"); got != "2" {
+		t.Errorf("ROW_COUNT() = %s, want 2", got)
+	}
+	// A statement that generates no id leaves LAST_INSERT_ID() alone.
+	if got := scalar("SELECT LAST_INSERT_ID()"); got != "4" {
+		t.Errorf("LAST_INSERT_ID() after UPDATE = %s, want 4", got)
+	}
+	exec("USE other")
+	if got := scalar("SELECT SCHEMA()"); got != "other" {
+		t.Errorf("SCHEMA() after USE = %s, want other", got)
+	}
+}

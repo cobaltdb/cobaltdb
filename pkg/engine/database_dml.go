@@ -525,3 +525,95 @@ func (db *DB) executeDeleteReturning(ctx context.Context, stmt *query.DeleteStmt
 
 	return &Rows{rows: returningRows, columns: returningCols}, nil
 }
+
+// limitedDMLWhere implements MySQL's single-table UPDATE/DELETE ... ORDER BY
+// ... LIMIT n: it selects the primary keys of the rows the statement picks
+// and returns where narrowed to them. The original condition is kept, so a
+// row changed in between no longer matches.
+func (db *DB) limitedDMLWhere(ctx context.Context, table, alias string, where query.Expression, orderBy []*query.OrderByExpr, limit query.Expression, args []interface{}) (query.Expression, error) {
+	tdef, err := db.catalog.GetTable(table)
+	if err != nil {
+		return nil, err
+	}
+	if len(tdef.PrimaryKey) == 0 {
+		return nil, fmt.Errorf("ORDER BY/LIMIT in UPDATE or DELETE requires a primary key on table %s", table)
+	}
+	cols := make([]query.Expression, len(tdef.PrimaryKey))
+	for i, c := range tdef.PrimaryKey {
+		cols[i] = &query.Identifier{Name: c}
+	}
+	rows, err := db.query(ctx, "", &query.SelectStmt{
+		Columns: cols,
+		From:    &query.TableRef{Name: table, Alias: alias},
+		Where:   where,
+		OrderBy: orderBy,
+		Limit:   limit,
+	}, args)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var keys query.Expression
+	for rows.Next() {
+		vals := make([]interface{}, len(cols))
+		ptrs := make([]interface{}, len(cols))
+		for i := range vals {
+			ptrs[i] = &vals[i]
+		}
+		if err := rows.Scan(ptrs...); err != nil {
+			return nil, err
+		}
+		var match query.Expression
+		for i, c := range tdef.PrimaryKey {
+			eq := &query.BinaryExpr{Left: &query.Identifier{Name: c}, Operator: query.TokenEq, Right: valueToLiteralExpr(vals[i])}
+			if match == nil {
+				match = eq
+			} else {
+				match = &query.BinaryExpr{Left: match, Operator: query.TokenAnd, Right: eq}
+			}
+		}
+		if keys == nil {
+			keys = match
+		} else {
+			keys = &query.BinaryExpr{Left: keys, Operator: query.TokenOr, Right: match}
+		}
+	}
+	if keys == nil {
+		return &query.BooleanLiteral{Value: false}, nil
+	}
+	if where == nil {
+		return keys, nil
+	}
+	return &query.BinaryExpr{Left: where, Operator: query.TokenAnd, Right: keys}, nil
+}
+
+// resolveDMLOrderLimit rewrites an UPDATE or DELETE with ORDER BY/LIMIT
+// into one restricted to the picked rows; other statements are returned
+// unchanged. ORDER BY without LIMIT does not change which rows match.
+func (db *DB) resolveDMLOrderLimit(ctx context.Context, stmt query.Statement, args []interface{}) (query.Statement, error) {
+	switch s := stmt.(type) {
+	case *query.UpdateStmt:
+		if s.Limit == nil {
+			return stmt, nil
+		}
+		where, err := db.limitedDMLWhere(ctx, s.Table, s.Alias, s.Where, s.OrderBy, s.Limit, args)
+		if err != nil {
+			return nil, err
+		}
+		cp := *s
+		cp.Where, cp.OrderBy, cp.Limit = where, nil, nil
+		return &cp, nil
+	case *query.DeleteStmt:
+		if s.Limit == nil {
+			return stmt, nil
+		}
+		where, err := db.limitedDMLWhere(ctx, s.Table, s.Alias, s.Where, s.OrderBy, s.Limit, args)
+		if err != nil {
+			return nil, err
+		}
+		cp := *s
+		cp.Where, cp.OrderBy, cp.Limit = where, nil, nil
+		return &cp, nil
+	}
+	return stmt, nil
+}

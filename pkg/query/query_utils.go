@@ -342,6 +342,9 @@ func TablesReadBy(stmt Statement) []string {
 		for _, r := range s.Returning {
 			collectTablesFromExpr(r, tables)
 		}
+		for _, ob := range s.OrderBy {
+			collectTablesFromExpr(ob.Expr, tables)
+		}
 	case *DeleteStmt:
 		for _, ref := range s.Using {
 			collectTablesFromTableRef(ref, tables)
@@ -349,6 +352,9 @@ func TablesReadBy(stmt Statement) []string {
 		collectTablesFromExpr(s.Where, tables)
 		for _, r := range s.Returning {
 			collectTablesFromExpr(r, tables)
+		}
+		for _, ob := range s.OrderBy {
+			collectTablesFromExpr(ob.Expr, tables)
 		}
 	case *CreateTableStmt:
 		if s.AsSelect != nil {
