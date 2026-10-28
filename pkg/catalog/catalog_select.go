@@ -513,7 +513,11 @@ func (c *Catalog) executeSelectWithJoin(stmt *query.SelectStmt, args []interface
 		// joinRows is already populated above (from CTE result or B-tree scan)
 		rightRows := joinRows
 
-		newIntermediate = c.executeJoinPass(intermediateRows, rightRows, joinTableCols, combinedColumns, newCombinedColumns, joinCondition, args, isLeftJoin, isRightJoin, isCrossJoin, joinAlias)
+		var joinErr error
+		newIntermediate, joinErr = c.executeJoinPass(intermediateRows, rightRows, joinTableCols, combinedColumns, newCombinedColumns, joinCondition, args, isLeftJoin, isRightJoin, isCrossJoin, joinAlias)
+		if joinErr != nil {
+			return nil, nil, joinErr
+		}
 
 		intermediateRows = newIntermediate
 		combinedColumns = newCombinedColumns
@@ -529,7 +533,10 @@ func (c *Catalog) executeSelectWithJoin(stmt *query.SelectStmt, args []interface
 		var filteredRows [][]interface{}
 		for _, row := range intermediateRows {
 			matched, err := evaluateWhere(c, row, combinedColumns, stmt.Where, args)
-			if err != nil || !matched {
+			if err != nil {
+				return nil, nil, err
+			}
+			if !matched {
 				continue
 			}
 			filteredRows = append(filteredRows, row)
@@ -1217,7 +1224,7 @@ func materializedViewColumnNames(mv *MaterializedViewDef) []string {
 	return names
 }
 
-func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows [][]interface{}, joinTableCols []ColumnDef, combinedColumns []ColumnDef, newCombinedColumns []ColumnDef, joinCondition query.Expression, args []interface{}, isLeftJoin, isRightJoin, isCrossJoin bool, joinAlias string) [][]interface{} {
+func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows [][]interface{}, joinTableCols []ColumnDef, combinedColumns []ColumnDef, newCombinedColumns []ColumnDef, joinCondition query.Expression, args []interface{}, isLeftJoin, isRightJoin, isCrossJoin bool, joinAlias string) ([][]interface{}, error) {
 	// A canceled query stops joining; the engine turns the cancellation into
 	// an error, so the partial result is never returned.
 	cc := c.newCancelCheck()
@@ -1225,7 +1232,7 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 
 	if isCrossJoin {
 		if len(rightRows) == 0 {
-			return nil
+			return nil, nil
 		}
 		// Pre-calculate total capacity for cross join (leftRows * rightRows)
 		totalEst := len(intermediateRows) * len(rightRows)
@@ -1234,13 +1241,13 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 		}
 		for _, leftRow := range intermediateRows {
 			if cc.canceled() {
-				return nil
+				return nil, nil
 			}
 			leftLen := len(leftRow)
 			rightLen := len(rightRows[0]) // assuming uniform right rows
 			for _, joinRow := range rightRows {
 				if cc.canceled() {
-					return nil
+					return nil, nil
 				}
 				combined := make([]interface{}, leftLen+rightLen)
 				copy(combined, leftRow)
@@ -1248,7 +1255,10 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 
 				if joinCondition != nil {
 					ok, err := evaluateWhere(c, combined, newCombinedColumns, joinCondition, args)
-					if err != nil || !ok {
+					if err != nil {
+						return nil, err
+					}
+					if !ok {
 						continue
 					}
 				}
@@ -1267,7 +1277,7 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 			hashMap := make(map[string][]int)
 			for ri, joinRow := range rightRows {
 				if cc.canceled() {
-					return nil
+					return nil, nil
 				}
 				if rightColIdx < len(joinRow) && joinRow[rightColIdx] != nil {
 					key := hashJoinKey(joinRow[rightColIdx])
@@ -1279,9 +1289,9 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 			// Handle empty rightRows - skip join entirely
 			if len(rightRows) == 0 {
 				if isLeftJoin {
-					return intermediateRows
+					return intermediateRows, nil
 				}
-				return nil
+				return nil, nil
 			}
 
 			// Pre-allocate with estimated capacity for hash join
@@ -1295,7 +1305,7 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 
 			for _, leftRow := range intermediateRows {
 				if cc.canceled() {
-					return nil
+					return nil, nil
 				}
 				matched := false
 				if leftColIdx < len(leftRow) && leftRow[leftColIdx] != nil {
@@ -1329,9 +1339,9 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 			// Handle empty rightRows in nested loop join
 			if len(rightRows) == 0 {
 				if isLeftJoin {
-					return intermediateRows
+					return intermediateRows, nil
 				}
-				return nil
+				return nil, nil
 			}
 
 			// Nested loop join - pre-allocate with capacity estimate
@@ -1343,13 +1353,13 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 
 			for _, leftRow := range intermediateRows {
 				if cc.canceled() {
-					return nil
+					return nil, nil
 				}
 				matched := false
 
 				for ri, joinRow := range rightRows {
 					if cc.canceled() {
-						return nil
+						return nil, nil
 					}
 					combined := make([]interface{}, len(leftRow)+len(joinRow))
 					copy(combined, leftRow)
@@ -1357,7 +1367,10 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 
 					if joinCondition != nil {
 						ok, err := evaluateWhere(c, combined, newCombinedColumns, joinCondition, args)
-						if err != nil || !ok {
+						if err != nil {
+							return nil, err
+						}
+						if !ok {
 							continue
 						}
 					}
@@ -1376,7 +1389,7 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 			if isRightJoin {
 				for ri, joinRow := range rightRows {
 					if cc.canceled() {
-						return nil
+						return nil, nil
 					}
 					if !rightMatched[ri] {
 						combined := make([]interface{}, len(combinedColumns)+len(joinTableCols))
@@ -1388,7 +1401,7 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 		}
 	}
 
-	return newIntermediate
+	return newIntermediate, nil
 }
 
 // executeJoinChainForGroupBy chains through JOINs for GROUP BY queries.
@@ -1586,7 +1599,10 @@ func (c *Catalog) executeJoinChainForGroupBy(stmt *query.SelectStmt, args []inte
 
 					if join.Condition != nil {
 						ok, err := evaluateWhere(c, combined, newAllColumns, join.Condition, args)
-						if err != nil || !ok {
+						if err != nil {
+							return nil, nil, err
+						}
+						if !ok {
 							continue
 						}
 					}
