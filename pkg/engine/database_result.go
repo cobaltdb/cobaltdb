@@ -90,7 +90,13 @@ func (r *Rows) Columns() []string {
 	return columns
 }
 
-// ColumnTypeHints returns coarse SQL type names inferred from non-NULL row values.
+// ColumnTypeHints returns coarse SQL type names inferred from the non-NULL
+// values of every row: one type that represents all of them. The MySQL
+// protocol declares result columns with these types, and it used to take
+// the FIRST non-NULL value's type, so a later value of another type was
+// mangled — the binary protocol sent CASE ... THEN 1 ELSE 2.5 END's 2.5 as
+// 2 and 'x' as 0, and clients rejected text-protocol values that did not
+// parse as the declared integer.
 func (r *Rows) ColumnTypeHints() []string {
 	if r == nil || r.closed || len(r.columns) == 0 {
 		return nil
@@ -98,13 +104,49 @@ func (r *Rows) ColumnTypeHints() []string {
 	hints := make([]string, len(r.columns))
 	for _, row := range r.rows {
 		for i, val := range row {
-			if i >= len(hints) || hints[i] != "" {
+			if i >= len(hints) || hints[i] == "TEXT" {
 				continue
 			}
-			hints[i] = rowValueTypeHint(val)
+			hints[i] = unifyTypeHints(hints[i], rowValueTypeHint(val))
 		}
 	}
 	return hints
+}
+
+// unifyTypeHints returns a type hint that can carry values of both hints:
+// integers widen to BIGINT, integers and floats to DOUBLE, and anything
+// else that differs to TEXT.
+func unifyTypeHints(a, b string) string {
+	switch {
+	case a == "":
+		return b
+	case b == "" || a == b:
+		return a
+	}
+	rank := func(h string) int {
+		switch h {
+		case "BOOLEAN":
+			return 1
+		case "INTEGER":
+			return 2
+		case "BIGINT":
+			return 3
+		case "REAL":
+			return 4
+		case "DOUBLE":
+			return 5
+		}
+		return 0
+	}
+	ra, rb := rank(a), rank(b)
+	switch {
+	case ra == 0 || rb == 0:
+		return "TEXT"
+	case ra >= 4 || rb >= 4:
+		return "DOUBLE"
+	default:
+		return "BIGINT"
+	}
 }
 
 func rowValueTypeHint(val interface{}) string {

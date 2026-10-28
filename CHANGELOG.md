@@ -40,6 +40,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- MySQL protocol: a result column whose rows held values of different types
+  (`CASE WHEN ... THEN 1 ELSE 2.5 END`, `IIF(c, int_col, real_col)`, an
+  integer product that overflowed into a float) was declared with the first
+  row's type. Prepared statements then returned 2.5 as 2 and strings as 0,
+  and the text protocol failed on the second row. The declared type now
+  fits every row.
 - A REAL value of magnitude 1e19 or more read back as a wrong integer
   (1e20 as 7766279631452241920) when the same row held text that needed
   escaping (a quote, backslash or tab); comparisons and aggregates used the
