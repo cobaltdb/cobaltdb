@@ -1650,10 +1650,13 @@ func (p *Parser) parseExplain() (Statement, error) {
 // parseSetVar parses SET <variable> = <value> (for MySQL compatibility)
 func (p *Parser) parseSetVar() (Statement, error) {
 	p.advance() // consume SET
+	start := p.pos
+	assignments := p.parseSetAssignments()
+	p.pos = start
 
 	varParts := []string{}
 	for p.current().Type != TokenEq && p.current().Type != TokenEOF && p.current().Type != TokenSemicolon {
-		varParts = append(varParts, p.current().Literal)
+		varParts = append(varParts, setTokenText(p.current()))
 		p.advance()
 	}
 
@@ -1667,11 +1670,50 @@ func (p *Parser) parseSetVar() (Statement, error) {
 
 	valueParts := []string{}
 	for p.current().Type != TokenSemicolon && p.current().Type != TokenEOF {
-		valueParts = append(valueParts, p.current().Literal)
+		valueParts = append(valueParts, setTokenText(p.current()))
 		p.advance()
 	}
 
-	return &SetVarStmt{Variable: varName, Value: strings.Join(valueParts, " ")}, nil
+	return &SetVarStmt{Variable: varName, Value: strings.Join(valueParts, " "), Assignments: assignments}, nil
+}
+
+// setTokenText returns a token as SQL text; string literals keep their
+// quotes so the value text can be parsed again ('a b' stays a string).
+func setTokenText(tok Token) string {
+	if tok.Type == TokenString {
+		return "'" + strings.ReplaceAll(tok.Literal, "'", "''") + "'"
+	}
+	return tok.Literal
+}
+
+// parseSetAssignments parses `name = expression [, ...]` up to the end of
+// the statement, or returns nil when the SET has another form.
+func (p *Parser) parseSetAssignments() []*SetAssignment {
+	var out []*SetAssignment
+	for {
+		var name []string
+		for p.current().Type != TokenEq && p.current().Type != TokenComma &&
+			p.current().Type != TokenEOF && p.current().Type != TokenSemicolon {
+			name = append(name, p.current().Literal)
+			p.advance()
+		}
+		if len(name) == 0 || p.current().Type != TokenEq {
+			return nil
+		}
+		p.advance()
+		value, err := p.parseExpression()
+		if err != nil {
+			return nil
+		}
+		out = append(out, &SetAssignment{Name: strings.Join(name, " "), Value: value})
+		if !p.match(TokenComma) {
+			break
+		}
+	}
+	if p.current().Type != TokenEOF && p.current().Type != TokenSemicolon {
+		return nil
+	}
+	return out
 }
 
 // parseUnion parses UNION [ALL] SELECT ... chains (backward compat wrapper).

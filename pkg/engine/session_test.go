@@ -3,6 +3,8 @@ package engine
 import (
 	"context"
 	"testing"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
 func TestSessionForeignKeyChecks(t *testing.T) {
@@ -111,5 +113,59 @@ func TestSessionUserVariablesInStatements(t *testing.T) {
 	// Without a session an unset variable is NULL, as before.
 	if got := count(ctx); got != 0 {
 		t.Errorf("no session: %d rows, want 0", got)
+	}
+}
+
+// TestSetEvaluatesExpressions: SET kept the value as text with the quotes
+// of string literals removed, so SET @v = (SELECT ...), CONCAT(...) or a
+// string with a comma stored garbage, and a procedure's SET out = 'abc'
+// treated abc as a column name.
+func TestSetEvaluatesExpressions(t *testing.T) {
+	db, err := Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := WithSession(context.Background(), NewSession())
+	for _, s := range []string{
+		"CREATE TABLE t (id INT PRIMARY KEY, name TEXT)",
+		"INSERT INTO t VALUES (1, 'a'), (7, 'b')",
+		"SET @m = (SELECT MAX(id) FROM t), @s = 'x, y'",
+		"SET @c = CONCAT(@s, '-', @m + 1)",
+		"SET @n = (SELECT name FROM t WHERE id = @m)",
+	} {
+		if _, err := db.Exec(ctx, s); err != nil {
+			t.Fatalf("%s: %v", s, err)
+		}
+	}
+	var m int64
+	var str, c, n string
+	if err := db.QueryRow(ctx, "SELECT @m, @s, @c, @n").Scan(&m, &str, &c, &n); err != nil {
+		t.Fatal(err)
+	}
+	if m != 7 || str != "x, y" || c != "x, y-8" || n != "b" {
+		t.Errorf("got @m=%d @s=%q @c=%q @n=%q, want 7, \"x, y\", \"x, y-8\", \"b\"", m, str, c, n)
+	}
+	if _, err := db.Exec(ctx, "SET @bad = (SELECT nosuch FROM t)"); err == nil {
+		t.Error("SET with an invalid expression succeeded")
+	}
+
+	if _, err := db.Exec(ctx, `CREATE PROCEDURE greet(OUT msg TEXT)
+		BEGIN
+			SET msg = 'hello world';
+		END`); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := db.queryCallProcedure(ctx, &query.CallProcedureStmt{Name: "greet"}, []interface{}{nil})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var msg string
+	if !rows.Next() {
+		t.Fatal("CALL returned no row")
+	}
+	if err := rows.Scan(&msg); err != nil || msg != "hello world" {
+		t.Errorf("OUT msg = %q, %v; want \"hello world\"", msg, err)
 	}
 }

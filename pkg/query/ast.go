@@ -1678,6 +1678,17 @@ func (s *UseStmt) statementNode()   {}
 type SetVarStmt struct {
 	Variable string
 	Value    string
+	// Assignments holds `name = expression` pairs when every assignment
+	// parses that way (SET @a = 1, @b = CONCAT('x', @a)); nil for other
+	// SET forms (SET NAMES utf8mb4, SET autocommit = ON).
+	Assignments []*SetAssignment
+}
+
+// SetAssignment is one `name = expression` of a SET statement; Name keeps
+// its @ / @@ / scope prefix (@v, @@session.x, SESSION x).
+type SetAssignment struct {
+	Name  string
+	Value Expression
 }
 
 func (s *SetVarStmt) nodeType() string { return "SetVarStmt" }

@@ -733,7 +733,17 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 		// user variables) apply to the connection's Session; everything
 		// else, and SET without a session, is accepted and ignored.
 		if sess := sessionFrom(ctx); sess != nil {
-			sess.applySet(s.Variable, s.Value)
+			if len(s.Assignments) == 0 {
+				sess.applySet(s.Variable, s.Value)
+				return Result{}, nil
+			}
+			for _, a := range s.Assignments {
+				v, err := db.setAssignmentValue(ctx, a)
+				if err != nil {
+					return Result{}, err
+				}
+				sess.assign(a.Name, v)
+			}
 		}
 		return Result{}, nil
 	case *query.UseStmt:

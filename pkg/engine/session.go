@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
 // Session holds the per-connection settings that SET changes, like MySQL
@@ -167,4 +169,55 @@ func systemVarName(name string) string {
 		}
 	}
 	return n
+}
+
+// setAssignmentValue evaluates the right side of a SET assignment. A bare
+// word assigned to a system variable (SET autocommit = ON) is its text.
+func (db *DB) setAssignmentValue(ctx context.Context, a *query.SetAssignment) (interface{}, error) {
+	if id, ok := a.Value.(*query.Identifier); ok && !strings.HasPrefix(a.Name, "@") && !strings.HasPrefix(id.Name, "@") {
+		return id.Name, nil
+	}
+	if !isUserVariable(a.Name) && systemVarName(strings.ReplaceAll(a.Name, " ", "")) != "FOREIGN_KEY_CHECKS" {
+		return nil, nil // other system variables are accepted and ignored
+	}
+	rows, err := db.query(ctx, "", &query.SelectStmt{Columns: []query.Expression{a.Value}}, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var v interface{}
+	if rows.Next() {
+		if err := rows.Scan(&v); err != nil {
+			return nil, err
+		}
+	}
+	return v, nil
+}
+
+func isUserVariable(name string) bool {
+	return strings.HasPrefix(name, "@") && !strings.HasPrefix(name, "@@")
+}
+
+// assign stores the value of one SET assignment: a user variable, or
+// FOREIGN_KEY_CHECKS (other system variables are ignored).
+func (s *Session) assign(name string, v interface{}) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if isUserVariable(name) {
+		if s.userVars == nil {
+			s.userVars = make(map[string]interface{})
+		}
+		s.userVars[strings.ToUpper(name[1:])] = v
+		return
+	}
+	if systemVarName(strings.ReplaceAll(name, " ", "")) == "FOREIGN_KEY_CHECKS" {
+		// An unknown value (an unset user variable) restores the default
+		// rather than leaving checks off.
+		switch strings.ToUpper(fmt.Sprint(v)) {
+		case "0", "OFF", "FALSE":
+			s.foreignKeyChecks = false
+		default:
+			s.foreignKeyChecks = true
+		}
+	}
 }

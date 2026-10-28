@@ -392,8 +392,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   uncached, by `query.ParseWithVariables` (`runStatement`), which turns
   `@v` into its value (unset: NULL) and session-set `@@v` (e.g. the MySQL
   server's `@@version`) into theirs; other `@@v` (any `session.`/`global.`
-  scope) evaluate to the defaults in `systemVariableValue`. Only literal
-  values are stored (`SET @v = 1 + 1` keeps the text). `SELECT @...` is
+  scope) evaluate to the defaults in `systemVariableValue`. When every
+  assignment of a SET parses as `name = expression`
+  (`SetVarStmt.Assignments`), user variables get the evaluated value
+  (`DB.setAssignmentValue`, so subqueries and functions work); other SET
+  forms keep the text path (`Session.applySet`). `SELECT @...` is
   executed by the engine, not answered by the protocol. The
   parser accepts mysqldump syntax (executable comments, LOCK TABLES, in-table
   KEY definitions, table options, UNSIGNED/ENUM; see

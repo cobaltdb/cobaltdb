@@ -40,6 +40,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- SET dropped the quotes of string literals from its value text, so
+  `SET @v = 'a, b'`, `SET @v = CONCAT(...)` and `SET @v = (SELECT ...)`
+  stored garbage, and a procedure's `SET out_param = 'abc'` read `abc` as
+  a column. User variable assignments are evaluated as expressions.
 - `ABS` of an integer went through float64 (`ABS(-9223372036854775807)`
   lost its low digits) and negating the smallest BIGINT wrapped to itself;
   integers keep their precision and `-(-9223372036854775808)` overflows
