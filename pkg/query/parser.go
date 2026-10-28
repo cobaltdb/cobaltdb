@@ -1143,6 +1143,9 @@ func tableNamePosition(prev []Token, stmtStart, depth int) bool {
 		return true
 	case last.Type == TokenFrom:
 		return depth == 0
+	case last.Type == TokenLike:
+		// CREATE TABLE x LIKE db.y
+		return prev[stmtStart].Type == TokenCreate
 	case strings.EqualFold(last.Literal, "TO"):
 		// RENAME TABLE a TO b, ALTER TABLE a RENAME TO b
 		return prev[stmtStart].Type == TokenRename || prev[stmtStart].Type == TokenAlter

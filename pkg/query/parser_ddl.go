@@ -122,6 +122,23 @@ func (p *Parser) parseCreateTable() (*CreateTableStmt, error) {
 	}
 	stmt.Table = table.Literal
 
+	// CREATE TABLE name LIKE source, or (LIKE source)
+	if p.current().Type == TokenLike || (p.current().Type == TokenLParen && p.peek().Type == TokenLike) {
+		paren := p.match(TokenLParen)
+		p.advance() // consume LIKE
+		source, err := p.expect(TokenIdentifier)
+		if err != nil {
+			return nil, err
+		}
+		stmt.LikeTable = source.Literal
+		if paren {
+			if _, err := p.expect(TokenRParen); err != nil {
+				return nil, err
+			}
+		}
+		return stmt, nil
+	}
+
 	// CREATE TABLE name AS SELECT ... (CTAS). The AS keyword is optional.
 	if p.current().Type == TokenAs || p.current().Type == TokenSelect || p.current().Type == TokenWith {
 		p.match(TokenAs)
@@ -598,6 +615,20 @@ func (p *Parser) parseForeignKeyAction(kind string) (string, error) {
 	return "", fmt.Errorf("expected CASCADE, SET NULL, SET DEFAULT, RESTRICT, or NO ACTION after ON %s", kind)
 }
 
+// extraColumnTypes maps the MySQL (and a few PostgreSQL) column types the
+// lexer does not treat as keywords to the storage type; they stay usable as
+// names (a column called year or time).
+var extraColumnTypes = map[string]TokenType{
+	"MEDIUMINT": TokenInteger, "BIT": TokenInteger, "YEAR": TokenInteger, "SERIAL": TokenInteger,
+	"INT2": TokenInteger, "INT4": TokenInteger, "INT8": TokenInteger, "BIGSERIAL": TokenInteger,
+	"DEC": TokenReal, "FIXED": TokenReal, "FLOAT4": TokenReal, "FLOAT8": TokenReal,
+	"TINYTEXT": TokenText, "MEDIUMTEXT": TokenText, "LONGTEXT": TokenText,
+	"CHARACTER": TokenText, "UUID": TokenText, "CITEXT": TokenText,
+	"BINARY": TokenBlob, "VARBINARY": TokenBlob, "TINYBLOB": TokenBlob,
+	"MEDIUMBLOB": TokenBlob, "LONGBLOB": TokenBlob, "BYTEA": TokenBlob,
+	"JSONB": TokenJSON,
+}
+
 // parseColumnDef parses a column definition
 func (p *Parser) parseColumnDef() (*ColumnDef, error) {
 	// Allow keywords as column names (e.g., "key", "value", "text", "name")
@@ -619,6 +650,25 @@ func (p *Parser) parseColumnDef() (*ColumnDef, error) {
 		p.current().Type == TokenVector:
 		col.Type = p.current().Type
 		p.advance()
+		// DOUBLE PRECISION
+		if col.Type == TokenReal && isKeywordIdentifier(p.current(), "PRECISION") {
+			p.advance()
+		}
+	case p.current().Type == TokenTime:
+		// TIME values are kept as 'HH:MM:SS' text.
+		col.Type = TokenText
+		p.advance()
+	case p.current().Type == TokenIdentifier && extraColumnTypes[strings.ToUpper(p.current().Literal)] != 0:
+		word := strings.ToUpper(p.current().Literal)
+		col.Type = extraColumnTypes[word]
+		p.advance()
+		if word == "SERIAL" {
+			// SERIAL = BIGINT UNSIGNED NOT NULL AUTO_INCREMENT UNIQUE
+			col.NotNull, col.AutoIncrement, col.Unique = true, true, true
+		}
+		if word == "CHARACTER" && isKeywordIdentifier(p.current(), "VARYING") {
+			p.advance()
+		}
 	case isKeywordIdentifier(p.current(), "ENUM") || p.current().Type == TokenSet:
 		// MySQL ENUM('a','b') is stored as TEXT limited to its values by an
 		// implicit CHECK; SET('a','b') as unrestricted TEXT.

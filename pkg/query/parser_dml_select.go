@@ -1763,7 +1763,7 @@ func (p *Parser) parseShow() (Statement, error) {
 			p.advance()
 		}
 		switch upperVar {
-		case "VARIABLES", "STATUS", "WARNINGS", "ERRORS", "ENGINES", "COLLATION":
+		case "VARIABLES", "STATUS", "WARNINGS", "ERRORS", "ENGINES", "COLLATION", "PROCESSLIST":
 		case "CHARACTER", "CHARSET":
 			if upperVar == "CHARACTER" {
 				if p.current().Type != TokenSet {
@@ -1776,7 +1776,7 @@ func (p *Parser) parseShow() (Statement, error) {
 			return nil, fmt.Errorf("unsupported SHOW %s", varName)
 		}
 		stmt := &ShowInfoStmt{Kind: upperVar}
-		if upperVar == "WARNINGS" || upperVar == "ERRORS" {
+		if upperVar == "WARNINGS" || upperVar == "ERRORS" || upperVar == "PROCESSLIST" {
 			// SHOW WARNINGS [LIMIT ...]: there are never any.
 			for p.current().Type != TokenSemicolon && p.current().Type != TokenEOF {
 				p.advance()

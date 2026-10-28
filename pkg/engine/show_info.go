@@ -123,6 +123,9 @@ func (db *DB) executeShowInfoQuery(ctx context.Context, stmt *query.ShowInfoStmt
 	switch stmt.Kind {
 	case "WARNINGS", "ERRORS":
 		return &Rows{columns: []string{"Level", "Code", "Message"}}, nil
+	case "PROCESSLIST":
+		// Connections belong to the protocol servers; the engine lists none.
+		return &Rows{columns: []string{"Id", "User", "Host", "db", "Command", "Time", "State", "Info"}}, nil
 	case "VARIABLES":
 		q = showQuery{table: "session_variables", likeCol: "VARIABLE_NAME", orderBy: "VARIABLE_NAME",
 			columns: []showColumn{{"VARIABLE_NAME", "Variable_name"}, {"VARIABLE_VALUE", "Value"}}}

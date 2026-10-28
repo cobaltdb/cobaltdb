@@ -194,6 +194,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Column types `MEDIUMINT`, `BIT`, `YEAR`, `SERIAL`, `DOUBLE PRECISION`,
+  `DEC`, `FIXED`, `TIME`, `TINYTEXT`, `MEDIUMTEXT`, `LONGTEXT`,
+  `CHARACTER VARYING`, `BINARY`, `VARBINARY`, `TINYBLOB`, `MEDIUMBLOB`,
+  `LONGBLOB` (and PostgreSQL's `INT2/4/8`, `FLOAT4/8`, `UUID`, `BYTEA`,
+  `JSONB`); they remain usable as column names. `CREATE TABLE name LIKE
+  source` (columns, keys, checks and indexes; no rows, no foreign keys)
+  and `SHOW [FULL] PROCESSLIST` (empty).
 - MySQL ALTER TABLE forms used by migrations: several actions per
   statement; `ADD [UNIQUE] INDEX|KEY [name] (cols)`, `ADD FOREIGN KEY` /
   `ADD CHECK` without a constraint name, `DROP INDEX|KEY`,

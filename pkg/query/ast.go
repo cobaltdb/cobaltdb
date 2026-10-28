@@ -489,6 +489,8 @@ type CreateTableStmt struct {
 	Indexes []TableIndexDef
 	// AutoIncrementStart is the AUTO_INCREMENT=N table option (0 = unset).
 	AutoIncrementStart int64
+	// LikeTable is the source of CREATE TABLE name LIKE source.
+	LikeTable string
 }
 
 // TableIndexDef is a KEY/INDEX definition inside CREATE TABLE.
@@ -1714,7 +1716,7 @@ type ShowTablesStmt struct {
 
 // ShowInfoStmt is a SHOW statement the engine answers from
 // information_schema: Kind is VARIABLES, STATUS, WARNINGS, ERRORS,
-// TABLE STATUS, ENGINES, COLLATION or CHARACTER SET. Like and Where filter
+// TABLE STATUS, ENGINES, COLLATION, CHARACTER SET or PROCESSLIST. Like and Where filter
 // the rows as in MySQL.
 type ShowInfoStmt struct {
 	Kind  string

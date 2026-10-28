@@ -15,6 +15,9 @@ func (db *DB) executeCreateTable(ctx context.Context, stmt *query.CreateTableStm
 	if stmt.AsSelect != nil {
 		return db.executeCreateTableAsSelect(ctx, stmt)
 	}
+	if stmt.LikeTable != "" {
+		return db.executeCreateTableLike(ctx, stmt)
+	}
 	if stmt.IfNotExists {
 		if _, err := db.catalog.GetTable(stmt.Table); err == nil {
 			return Result{RowsAffected: 0}, nil
@@ -81,6 +84,50 @@ func (db *DB) tableIndexName(table, name string, cols []string) string {
 		return name
 	}
 	return table + "_" + name
+}
+
+// executeCreateTableLike implements CREATE TABLE name LIKE source as MySQL
+// does: the source's columns, keys, checks and indexes, but no rows and no
+// foreign keys.
+func (db *DB) executeCreateTableLike(ctx context.Context, stmt *query.CreateTableStmt) (Result, error) {
+	if _, err := db.catalog.GetTable(stmt.Table); err == nil && stmt.IfNotExists {
+		return Result{}, nil
+	}
+	schema, err := db.TableSchemaWithoutForeignKeys(stmt.LikeTable)
+	if err != nil {
+		return Result{}, err
+	}
+	body := schema[strings.IndexByte(schema, '('):]
+	parsed, err := query.Parse("CREATE TABLE " + schemaIdentifier(stmt.Table, true) + " " + body)
+	if err != nil {
+		return Result{}, fmt.Errorf("CREATE TABLE LIKE %s: %w", stmt.LikeTable, err)
+	}
+	create := parsed.(*query.CreateTableStmt)
+	create.Temporary = stmt.Temporary
+	if _, err := db.executeCreateTable(ctx, create); err != nil {
+		return Result{}, err
+	}
+	existing := map[string]bool{}
+	for _, idx := range db.catalog.GetTableIndexes(stmt.Table) {
+		existing[strings.ToLower(strings.Join(idx.Columns, ","))] = true
+	}
+	for _, idx := range db.catalog.GetTableIndexes(stmt.LikeTable) {
+		key := strings.ToLower(strings.Join(idx.Columns, ","))
+		if existing[key] {
+			continue
+		}
+		copyIdx := &query.CreateIndexStmt{
+			Index:   db.tableIndexName(stmt.Table, idx.Name, idx.Columns),
+			Table:   stmt.Table,
+			Columns: idx.Columns,
+			Unique:  idx.Unique,
+		}
+		if err := db.catalog.CreateIndex(copyIdx); err != nil {
+			return Result{}, err
+		}
+		existing[key] = true
+	}
+	return Result{}, nil
 }
 
 // indexNameOnTable resolves MySQL's DROP INDEX name ON table to the catalog

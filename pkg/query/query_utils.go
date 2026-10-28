@@ -360,6 +360,9 @@ func TablesReadBy(stmt Statement) []string {
 		if s.AsSelect != nil {
 			collectTablesFromStatement(s.AsSelect, tables)
 		}
+		if s.LikeTable != "" {
+			collectTablesFromTableRef(&TableRef{Name: s.LikeTable}, tables)
+		}
 	case *CreateViewStmt:
 		collectTablesFromSelect(s.Query, tables)
 	case *SelectStmtWithCTE:
