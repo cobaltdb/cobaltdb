@@ -395,6 +395,9 @@ type InsertStmt struct {
 type OnConflictClause struct {
 	Columns  []string // conflict target columns (optional)
 	DoUpdate []*SetClause
+	// Where limits DO UPDATE to conflicting rows it holds for; for the
+	// others the row is skipped, like DO NOTHING.
+	Where Expression
 }
 
 func (s *InsertStmt) nodeType() string { return "InsertStmt" }

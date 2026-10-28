@@ -126,7 +126,15 @@ func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []
 			if substErr != nil {
 				return Result{}, substErr
 			}
-			upd := &query.UpdateStmt{Table: stmt.Table, Set: updateSet, Where: where}
+			updWhere := where
+			if stmt.OnConflict.Where != nil {
+				cond, condErr := substituteUpsertValuesExpr(stmt.OnConflict.Where, colPos, row)
+				if condErr != nil {
+					return Result{}, condErr
+				}
+				updWhere = &query.BinaryExpr{Left: where, Operator: query.TokenAnd, Right: cond}
+			}
+			upd := &query.UpdateStmt{Table: stmt.Table, Set: updateSet, Where: updWhere}
 			_, n, updErr := db.catalog.Update(ctx, upd, args)
 			if updErr != nil {
 				return Result{}, updErr
@@ -136,12 +144,39 @@ func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []
 				updated = true
 				break
 			}
+			if stmt.OnConflict.Where != nil {
+				// The DO UPDATE ... WHERE condition is false for the
+				// conflicting row: the row is skipped, not an error.
+				exists, existsErr := db.rowExists(ctx, stmt.Table, where, args)
+				if existsErr != nil {
+					return Result{}, existsErr
+				}
+				if exists {
+					updated = true
+					break
+				}
+			}
 		}
 		if !updated {
 			return Result{}, insErr
 		}
 	}
 	return result, nil
+}
+
+// rowExists reports whether table has a row matching where.
+func (db *DB) rowExists(ctx context.Context, table string, where query.Expression, args []interface{}) (bool, error) {
+	rows, err := db.query(ctx, "", &query.SelectStmt{
+		Columns: []query.Expression{&query.NumberLiteral{Value: 1, Raw: "1"}},
+		From:    &query.TableRef{Name: table},
+		Where:   where,
+		Limit:   &query.NumberLiteral{Value: 1, Raw: "1"},
+	}, args)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	return rows.Next(), nil
 }
 
 func (db *DB) upsertConflictTargets(tableName string, table *catalog.TableDef) [][]string {

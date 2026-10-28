@@ -250,3 +250,26 @@ func TestIntegerNegationAndAbsKeepPrecision(t *testing.T) {
 		{"negate min int", `SELECT -(-9223372036854775808) > 0`, "true"},
 	})
 }
+
+// TestUpsertDoUpdateWhere: ON CONFLICT ... DO UPDATE SET ... WHERE was a
+// parse error. The condition sees the existing row (k.v, bare names) and
+// the proposed one (excluded.v); when it is false the row is skipped.
+func TestUpsertDoUpdateWhere(t *testing.T) {
+	db, ctx := p2db(t)
+	defer func() { _ = db.Close() }()
+
+	for _, s := range []string{
+		`CREATE TABLE k (id INTEGER PRIMARY KEY, code TEXT UNIQUE, n INTEGER, v INTEGER)`,
+		`INSERT INTO k VALUES (1, 'a', 1, 10), (2, 'b', 2, 20), (3, 'c', 3, 30)`,
+		`INSERT INTO k VALUES (1, 'z', 5, 99) ON CONFLICT (id) DO UPDATE SET v = excluded.v WHERE k.v < 15`,
+		`INSERT INTO k VALUES (2, 'y', 5, 99) ON CONFLICT (id) DO UPDATE SET v = excluded.v WHERE k.v < 15`,
+		`INSERT INTO k VALUES (9, 'c', 5, 77) ON CONFLICT (code) DO UPDATE SET v = excluded.v + k.v WHERE excluded.n > k.n`,
+		`INSERT INTO k VALUES (8, 'b', 1, 77) ON CONFLICT (code) DO UPDATE SET v = 0 WHERE excluded.n > k.n`,
+		`INSERT INTO k VALUES (4, 'd', 4, 40), (3, 'q', 0, 1) ON CONFLICT (id) DO UPDATE SET n = n + 100 WHERE v > 0`,
+	} {
+		mustExec(t, db, ctx, s)
+	}
+	runCases(t, db, ctx, []struct{ name, sql, want string }{
+		{"rows", `SELECT id, code, n, v FROM k ORDER BY id`, "1|a|1|99;2|b|2|20;3|c|103|107;4|d|4|40"},
+	})
+}

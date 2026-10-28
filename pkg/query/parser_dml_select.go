@@ -1025,6 +1025,11 @@ func (p *Parser) parseOnConflict() (*OnConflictClause, error) {
 		return nil, err
 	}
 	oc.DoUpdate = clauses
+	if p.match(TokenWhere) {
+		if oc.Where, err = p.parseExpression(); err != nil {
+			return nil, err
+		}
+	}
 	return oc, nil
 }
 
