@@ -733,7 +733,7 @@ func (ctx *EvalContext) EvalIn(val interface{}, list []interface{}, not bool) (i
 }
 
 func (ctx *EvalContext) EvalInSubquery(val interface{}, q *query.SelectStmt, not bool) (interface{}, error) {
-	subq := resolveOuterRefsInQuery(q, ctx.Row, ctx.Columns)
+	subq := ctx.Catalog.resolveOuterRefsForSubquery(q, ctx.Row, ctx.Columns)
 	cols, rows, err := ctx.Catalog.selectLocked(subq, ctx.Args)
 	if err != nil {
 		return false, err
@@ -936,7 +936,7 @@ func (ctx *EvalContext) EvalCast(val interface{}, dataType query.TokenType) (int
 }
 
 func (ctx *EvalContext) EvalSubquery(q *query.SelectStmt) (interface{}, error) {
-	subq := resolveOuterRefsInQuery(q, ctx.Row, ctx.Columns)
+	subq := ctx.Catalog.resolveOuterRefsForSubquery(q, ctx.Row, ctx.Columns)
 	cols, rows, err := ctx.Catalog.selectLocked(subq, ctx.Args)
 	if err != nil {
 		return nil, err
@@ -952,7 +952,7 @@ func (ctx *EvalContext) EvalSubquery(q *query.SelectStmt) (interface{}, error) {
 }
 
 func (ctx *EvalContext) EvalExists(q *query.SelectStmt, not bool) (bool, error) {
-	subq := resolveOuterRefsInQuery(q, ctx.Row, ctx.Columns)
+	subq := ctx.Catalog.resolveOuterRefsForSubquery(q, ctx.Row, ctx.Columns)
 	_, rows, err := ctx.Catalog.selectLocked(subq, ctx.Args)
 	if err != nil {
 		return false, err

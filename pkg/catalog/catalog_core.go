@@ -1612,7 +1612,101 @@ func resolvePositionalRefs(stmt *query.SelectStmt) *query.SelectStmt {
 	return &result
 }
 
-func resolveOuterRefsInQuery(subquery *query.SelectStmt, outerRow []interface{}, outerColumns []ColumnDef) *query.SelectStmt {
+// outerUnqualifiedKey marks, in the innerTables map, an unqualified column
+// name that resolves to the outer row (see outerUnqualifiedNames).
+const outerUnqualifiedKey = "\x00outer:"
+
+// resolveOuterRefsForSubquery resolves a correlated subquery's references to
+// the outer row: qualified ones (outer.col), and unqualified names that no
+// table of the subquery has but exactly one outer column does, as MySQL does.
+// Unqualified outer names used to fail with "column not found". Callers hold
+// c.mu.
+func (c *Catalog) resolveOuterRefsForSubquery(subquery *query.SelectStmt, outerRow []interface{}, outerColumns []ColumnDef) *query.SelectStmt {
+	return resolveOuterRefsInQueryScoped(subquery, outerRow, outerColumns, c.outerUnqualifiedNames(subquery, outerColumns))
+}
+
+// outerUnqualifiedNames returns the unqualified column names of subquery
+// (outside its own nested subqueries) that belong to the outer query: no
+// FROM/JOIN source of the subquery has the column, it is not one of the
+// subquery's SELECT aliases, and exactly one outer column has the name. It
+// returns nil when a source's columns cannot be determined, so nothing is
+// guessed.
+func (c *Catalog) outerUnqualifiedNames(subquery *query.SelectStmt, outerColumns []ColumnDef) map[string]bool {
+	if subquery == nil || subquery.From == nil || len(outerColumns) == 0 {
+		return nil
+	}
+	inner := map[string]bool{}
+	addSource := func(ref *query.TableRef) bool {
+		if ref == nil {
+			return false
+		}
+		if ref.Subquery == nil && ref.SubqueryStmt == nil {
+			if view, ok := c.views[ref.Name]; ok {
+				names, ok := derivedSelectColumnNames(view)
+				if !ok {
+					return false
+				}
+				for _, n := range names {
+					inner[toLowerFast(n)] = true
+				}
+				return true
+			}
+		}
+		def, ok := c.resolveJoinTableDef(ref)
+		if !ok || def == nil {
+			return false
+		}
+		for _, col := range def.Columns {
+			inner[toLowerFast(col.Name)] = true
+		}
+		return true
+	}
+	if !addSource(subquery.From) {
+		return nil
+	}
+	for _, j := range subquery.Joins {
+		if j == nil || !addSource(j.Table) {
+			return nil
+		}
+	}
+	for _, col := range subquery.Columns {
+		if ae, ok := col.(*query.AliasExpr); ok && ae.Alias != "" {
+			inner[toLowerFast(ae.Alias)] = true
+		}
+	}
+	outerCount := map[string]int{}
+	for _, col := range outerColumns {
+		outerCount[toLowerFast(col.Name)]++
+	}
+	var exprs []query.Expression
+	exprs = append(exprs, subquery.Columns...)
+	exprs = append(exprs, subquery.Where, subquery.Having)
+	exprs = append(exprs, subquery.GroupBy...)
+	for _, ob := range subquery.OrderBy {
+		if ob != nil {
+			exprs = append(exprs, ob.Expr)
+		}
+	}
+	for _, j := range subquery.Joins {
+		exprs = append(exprs, j.Condition)
+	}
+	var names map[string]bool
+	for _, e := range exprs {
+		for _, name := range unqualifiedColumnNames(e) {
+			lower := toLowerFast(name)
+			if inner[lower] || outerCount[lower] != 1 {
+				continue
+			}
+			if names == nil {
+				names = map[string]bool{}
+			}
+			names[lower] = true
+		}
+	}
+	return names
+}
+
+func resolveOuterRefsInQueryScoped(subquery *query.SelectStmt, outerRow []interface{}, outerColumns []ColumnDef, outerUnqualified map[string]bool) *query.SelectStmt {
 	if subquery == nil || outerRow == nil || len(outerColumns) == 0 {
 		return subquery
 	}
@@ -1636,6 +1730,9 @@ func resolveOuterRefsInQuery(subquery *query.SelectStmt, outerRow []interface{},
 				innerTables[toLowerFast(join.Table.Name)] = true
 			}
 		}
+	}
+	for name := range outerUnqualified {
+		innerTables[outerUnqualifiedKey+name] = true
 	}
 
 	// Clone the subquery and resolve outer references
@@ -1701,6 +1798,15 @@ func resolveOuterRefsInExpr(expr query.Expression, outerRow []interface{}, outer
 	}
 
 	switch e := expr.(type) {
+	case *query.Identifier:
+		if innerTables[outerUnqualifiedKey+toLowerFast(e.Name)] {
+			for i, col := range outerColumns {
+				if strings.EqualFold(col.Name, e.Name) && i < len(outerRow) {
+					return valueToExpr(outerRow[i])
+				}
+			}
+		}
+		return e
 	case *query.QualifiedIdentifier:
 		tableName := toLowerFast(e.Table)
 		// If this table is NOT in the inner query's tables, it's an outer reference

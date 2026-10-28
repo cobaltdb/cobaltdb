@@ -381,7 +381,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     `CAST(x AS SIGNED)` instead of `CONVERT`. Everything else in the common MySQL scalar
     set is implemented — see `integration/mysql_compat_functions_test.go`.
 - **Two-level correlated subqueries fail closed** — one-level correlation (a subquery
-  referencing the outer query's columns) works, but an innermost subquery that references
+  referencing the outer query's columns, qualified or — when no table of the
+  subquery has the name and exactly one outer column does — unqualified, see
+  `Catalog.outerUnqualifiedNames`) works, but an innermost subquery that references
   the *outermost* table two levels up is never resolved: `resolveOuterRefsInExpr`
   (`pkg/catalog/catalog_core.go`) has no `SubqueryExpr`/`ExistsExpr` case, so at the inner
   level the reference is not among the inner query's columns and the query fails with a

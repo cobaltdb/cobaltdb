@@ -2655,7 +2655,7 @@ func TestResolveOuterRefsInQuery(t *testing.T) {
 			},
 		}
 
-		result := resolveOuterRefsInQuery(subquery, outerRow, outerColumns)
+		result := resolveOuterRefsInQueryScoped(subquery, outerRow, outerColumns, nil)
 		if result == nil {
 			t.Fatal("expected non-nil result")
 		}
@@ -2675,20 +2675,20 @@ func TestResolveOuterRefsInQuery(t *testing.T) {
 
 	t.Run("nil_inputs", func(t *testing.T) {
 		// nil subquery
-		result := resolveOuterRefsInQuery(nil, outerRow, outerColumns)
+		result := resolveOuterRefsInQueryScoped(nil, outerRow, outerColumns, nil)
 		if result != nil {
 			t.Errorf("expected nil for nil subquery, got %T", result)
 		}
 
 		// nil outerRow
 		subquery := &query.SelectStmt{Columns: []query.Expression{&query.Identifier{Name: "id"}}}
-		result = resolveOuterRefsInQuery(subquery, nil, outerColumns)
+		result = resolveOuterRefsInQueryScoped(subquery, nil, outerColumns, nil)
 		if result != subquery {
 			t.Errorf("expected original subquery for nil outerRow, got different reference")
 		}
 
 		// empty outerColumns
-		result = resolveOuterRefsInQuery(subquery, outerRow, []ColumnDef{})
+		result = resolveOuterRefsInQueryScoped(subquery, outerRow, []ColumnDef{}, nil)
 		if result != subquery {
 			t.Errorf("expected original subquery for empty outerColumns, got different reference")
 		}

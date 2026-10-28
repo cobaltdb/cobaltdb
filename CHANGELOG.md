@@ -40,6 +40,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- A correlated subquery could use an outer column only when qualified
+  (`o.cust`); an unqualified name that only the outer query has failed with
+  "column not found". It now resolves to the outer row, as in MySQL, when no
+  table of the subquery has the column and exactly one outer column does.
 - In a JOIN, an error while evaluating the WHERE clause or an ON condition
   (an unknown column, division by zero, a failing subquery) was swallowed:
   the query returned no rows and no error. Such errors are now reported, as
