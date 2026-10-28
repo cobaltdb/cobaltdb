@@ -1,6 +1,7 @@
 package query
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -949,6 +950,19 @@ func (p *Parser) parseInsertTargetAndSource(stmt *InsertStmt, requireInto bool) 
 		}
 	}
 
+	// INSERT INTO ... WITH cte AS (...) SELECT ... (MySQL 8)
+	if p.current().Type == TokenWith {
+		with, err := p.parseWithCTE()
+		if err != nil {
+			return nil, err
+		}
+		stmt.WithSelect = with
+		if err := p.parseInsertTail(stmt); err != nil {
+			return nil, err
+		}
+		return stmt, nil
+	}
+
 	// INSERT INTO ... SELECT ...
 	if p.current().Type == TokenSelect {
 		selectStmt, err := p.parseSelect()
@@ -1572,6 +1586,48 @@ func combineDeleteWhere(left, right Expression) Expression {
 }
 
 // parseWithCTE parses a WITH clause (Common Table Expressions)
+// errCTEWithoutSelect reports CTE definitions not followed by SELECT;
+// parseWith continues with a data-changing statement.
+var errCTEWithoutSelect = fmt.Errorf("expected SELECT after CTE definitions")
+
+// parseWith parses WITH ... SELECT and WITH ... INSERT|REPLACE|UPDATE|DELETE.
+// For INSERT the CTEs travel with its SELECT (InsertStmt.WithSelect); for
+// UPDATE and DELETE they are inlined as derived tables (inlineCTEs), which
+// a recursive CTE cannot be.
+func (p *Parser) parseWith() (Statement, error) {
+	with, err := p.parseWithCTE()
+	if !errors.Is(err, errCTEWithoutSelect) {
+		return with, err
+	}
+	switch p.current().Type {
+	case TokenInsert, TokenReplace:
+		stmt, err := p.parseStatement()
+		if err != nil {
+			return nil, err
+		}
+		ins, ok := stmt.(*InsertStmt)
+		if !ok || ins.Select == nil {
+			return nil, fmt.Errorf("WITH ... INSERT needs INSERT ... SELECT")
+		}
+		with.Select, ins.Select = ins.Select, nil
+		ins.WithSelect = with
+		return ins, nil
+	case TokenUpdate, TokenDelete:
+		if with.IsRecursive {
+			return nil, fmt.Errorf("WITH RECURSIVE is not supported with %s", p.current().Literal)
+		}
+		stmt, err := p.parseStatement()
+		if err != nil {
+			return nil, err
+		}
+		if err := inlineCTEs(stmt, with.CTEs); err != nil {
+			return nil, err
+		}
+		return stmt, nil
+	}
+	return nil, err
+}
+
 func (p *Parser) parseWithCTE() (*SelectStmtWithCTE, error) {
 	stmt := &SelectStmtWithCTE{}
 	p.advance() // consume WITH
@@ -1637,7 +1693,7 @@ func (p *Parser) parseWithCTE() (*SelectStmtWithCTE, error) {
 
 	// Parse the main SELECT
 	if p.current().Type != TokenSelect {
-		return nil, fmt.Errorf("expected SELECT after CTE definitions")
+		return stmt, errCTEWithoutSelect
 	}
 
 	selectStmt, err := p.parseSelect()

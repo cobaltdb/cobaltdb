@@ -382,10 +382,13 @@ const (
 
 // InsertStmt represents an INSERT statement
 type InsertStmt struct {
-	Table          string
-	Columns        []string
-	Values         [][]Expression
-	Select         *SelectStmt       // For INSERT INTO ... SELECT ...
+	Table   string
+	Columns []string
+	Values  [][]Expression
+	Select  *SelectStmt // For INSERT INTO ... SELECT ...
+	// WithSelect is the source of INSERT ... WITH cte AS (...) SELECT and
+	// WITH cte AS (...) INSERT ... SELECT; the engine runs it first.
+	WithSelect     *SelectStmtWithCTE
 	ConflictAction ConflictAction    // OR REPLACE / OR IGNORE / OR ROLLBACK
 	OnConflict     *OnConflictClause // ON CONFLICT (...) DO NOTHING|UPDATE
 	Returning      []Expression      // RETURNING clause expressions

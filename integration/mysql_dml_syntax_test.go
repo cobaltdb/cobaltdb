@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/cobaltdb/cobaltdb/pkg/engine"
+	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
 // TestMySQLLimitSyntax: LIMIT offset, count and single-table
@@ -130,4 +131,30 @@ func TestSchemaQualifiedNames(t *testing.T) {
 	runCases(t, db, ctx, []struct{ name, sql, want string }{
 		{"dropped", `SHOW TABLES`, "p"},
 	})
+}
+
+// TestCTEWithDataChanges: WITH ... INSERT|UPDATE|DELETE and MySQL's
+// INSERT ... WITH ... SELECT were parse errors; servers routed any WITH
+// statement as a read.
+func TestCTEWithDataChanges(t *testing.T) {
+	db, ctx := p2db(t)
+	defer func() { _ = db.Close() }()
+	for _, s := range []string{
+		"CREATE TABLE t (id INTEGER PRIMARY KEY, v INT)",
+		"CREATE TABLE s (id INTEGER PRIMARY KEY, v INT)",
+		"INSERT INTO s VALUES (1, 10), (2, 20), (3, 30)",
+		"INSERT INTO t WITH x AS (SELECT id, v * 2 AS v FROM s WHERE id < 3) SELECT * FROM x",
+		"WITH RECURSIVE n(i) AS (SELECT 10 UNION ALL SELECT i + 1 FROM n WHERE i < 14) INSERT INTO t (id, v) SELECT i, i FROM n",
+		"WITH big AS (SELECT id FROM s WHERE v >= 20) UPDATE t SET v = -v WHERE id IN (SELECT id FROM big)",
+		"WITH a AS (SELECT 11 AS id), b(k) AS (SELECT id + 1 FROM a) DELETE FROM t WHERE id IN (SELECT k FROM b) OR id IN (SELECT id FROM a)",
+		"WITH e AS (SELECT id, v FROM s WHERE v > 100) INSERT INTO t SELECT id, v FROM e",
+	} {
+		mustExec(t, db, ctx, s)
+	}
+	runCases(t, db, ctx, []struct{ name, sql, want string }{
+		{"rows", `SELECT * FROM t ORDER BY id`, "1|20;2|-40;10|10;13|13;14|14"},
+	})
+	if got := query.WithStatementKind("WITH a AS (SELECT 1) DELETE FROM t WHERE id IN (SELECT * FROM a)"); got != "DELETE" {
+		t.Errorf("WithStatementKind = %s, want DELETE", got)
+	}
 }

@@ -1046,7 +1046,10 @@ func requiredMySQLPermission(sql string) (string, bool) {
 	switch action {
 	case "SELECT", "INSERT", "UPDATE", "DELETE", "CREATE", "DROP", "ALTER":
 		return action, true
-	case "WITH", "SHOW", "DESCRIBE", "DESC", "EXPLAIN", "VALUES", "TABLE":
+	case "WITH":
+		// WITH ... SELECT reads; WITH ... INSERT|UPDATE|DELETE writes.
+		return query.WithStatementKind(trimmed), true
+	case "SHOW", "DESCRIBE", "DESC", "EXPLAIN", "VALUES", "TABLE":
 		// Read statements require SELECT privilege.
 		return "SELECT", true
 	case "REPLACE":
@@ -1217,7 +1220,10 @@ func (c *MySQLClient) handleQuery(sql string) error {
 // isReadStatement reports whether sql begins with a read/query keyword, so a
 // failed Query should not be retried as an Exec.
 func isReadStatement(sql string) bool {
-	return hasPrefixIgnoreCase(sql, "SELECT") || hasPrefixIgnoreCase(sql, "WITH") ||
+	if hasPrefixIgnoreCase(sql, "WITH") {
+		return query.WithStatementKind(sql) == "SELECT"
+	}
+	return hasPrefixIgnoreCase(sql, "SELECT") ||
 		hasPrefixIgnoreCase(sql, "SHOW") || hasPrefixIgnoreCase(sql, "DESCRIBE") ||
 		hasPrefixIgnoreCase(sql, "DESC ") || hasPrefixIgnoreCase(sql, "EXPLAIN")
 }

@@ -518,7 +518,9 @@ func (ps *ProductionServer) circuitBreakerKey(sql string) string {
 		end++
 	}
 	switch strings.ToUpper(sql[i:end]) {
-	case "SELECT", "WITH", "SHOW", "DESCRIBE", "DESC", "EXPLAIN":
+	case "WITH":
+		return withStatementKind(sql[i:])
+	case "SELECT", "SHOW", "DESCRIBE", "DESC", "EXPLAIN":
 		return "SELECT"
 	case "INSERT", "REPLACE", "UPSERT":
 		return "INSERT"

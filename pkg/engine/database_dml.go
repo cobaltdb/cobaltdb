@@ -619,3 +619,42 @@ func (db *DB) resolveDMLOrderLimit(ctx context.Context, stmt query.Statement, ar
 	}
 	return stmt, nil
 }
+
+// resolveInsertCTE runs the WITH ... SELECT source of an INSERT (MySQL's
+// INSERT ... WITH and WITH ... INSERT) and returns the INSERT with its
+// rows as VALUES; nil when the query returned no rows. Other INSERTs are
+// returned unchanged.
+func (db *DB) resolveInsertCTE(ctx context.Context, stmt *query.InsertStmt, args []interface{}) (*query.InsertStmt, error) {
+	if stmt.WithSelect == nil {
+		return stmt, nil
+	}
+	rows, err := db.query(ctx, "", stmt.WithSelect, args)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	cols := rows.Columns()
+	var values [][]query.Expression
+	for rows.Next() {
+		vals := make([]interface{}, len(cols))
+		ptrs := make([]interface{}, len(cols))
+		for i := range vals {
+			ptrs[i] = &vals[i]
+		}
+		if err := rows.Scan(ptrs...); err != nil {
+			return nil, err
+		}
+		exprs := make([]query.Expression, len(vals))
+		for i, v := range vals {
+			exprs[i] = valueToLiteralExpr(v)
+		}
+		values = append(values, exprs)
+	}
+	if len(values) == 0 {
+		return nil, nil
+	}
+	cp := *stmt
+	cp.WithSelect = nil
+	cp.Values = values
+	return &cp, nil
+}

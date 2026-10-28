@@ -493,6 +493,13 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 		return db.dispatchDDL(ctx, "CREATE_COLLECTION", s.Name, func() (Result, error) { return db.executeCreateCollection(ctx, s) }, audit.WithTable(s.Name))
 	case *query.InsertStmt:
 		explicitTxnActive := db.catalog.IsTransactionActive() && !autocommit
+		s, err := db.resolveInsertCTE(ctx, s, args)
+		if err != nil {
+			return Result{}, err
+		}
+		if s == nil {
+			return Result{}, nil // the WITH query returned no rows
+		}
 		result, err := db.executeInsert(ctx, s, args)
 		if err != nil && s.ConflictAction == query.ConflictRollback && explicitTxnActive {
 			if rbErr := db.catalog.RollbackTransaction(); rbErr != nil {
@@ -892,7 +899,14 @@ func (db *DB) query(ctx context.Context, sqlText string, stmt query.Statement, a
 	case *query.InsertStmt:
 		if len(s.Returning) > 0 {
 			return db.queryWriteWithReplication(sqlText, args, func() (*Rows, error) {
-				return db.executeInsertReturning(ctx, s, args)
+				resolved, err := db.resolveInsertCTE(ctx, s, args)
+				if err != nil {
+					return nil, err
+				}
+				if resolved == nil {
+					return &Rows{}, nil // nothing inserted
+				}
+				return db.executeInsertReturning(ctx, resolved, args)
 			})
 		}
 		return nil, fmt.Errorf("not a query statement: %T", stmt)

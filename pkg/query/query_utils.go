@@ -306,6 +306,11 @@ func TablesReadBy(stmt Statement) []string {
 	switch s := stmt.(type) {
 	case *InsertStmt:
 		collectTablesFromSelect(s.Select, tables)
+		if s.WithSelect != nil {
+			for _, t := range TablesReadBy(s.WithSelect) {
+				tables[t] = true
+			}
+		}
 		for _, row := range s.Values {
 			for _, v := range row {
 				collectTablesFromExpr(v, tables)

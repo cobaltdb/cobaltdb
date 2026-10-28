@@ -147,4 +147,19 @@ func TestMySQLInformationSchema(t *testing.T) {
 	if got := query(rconn, "SELECT * FROM customers"); !strings.HasPrefix(got, "ERR:") {
 		t.Errorf("reader read customers: %q", got)
 	}
+
+	// WITH ... DELETE is a write: routed to Exec and authorized as DELETE.
+	if _, err := conn.ExecContext(ctx, "INSERT INTO customers VALUES (1, 'a@x'), (2, 'b@x')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rconn.ExecContext(ctx, "WITH gone AS (SELECT 1 AS id) DELETE FROM orders WHERE id IN (SELECT id FROM gone)"); err == nil {
+		t.Error("a SELECT-only user ran WITH ... DELETE")
+	}
+	res, err := conn.ExecContext(ctx, "WITH gone AS (SELECT id FROM customers WHERE email = 'b@x') DELETE FROM customers WHERE id IN (SELECT id FROM gone)")
+	if err != nil {
+		t.Fatalf("WITH ... DELETE: %v", err)
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		t.Errorf("WITH ... DELETE affected %d rows, want 1", n)
+	}
 }

@@ -194,6 +194,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- CTEs with data changes: `WITH ... INSERT|REPLACE ... SELECT` (recursive
+  CTEs included), MySQL's `INSERT INTO t WITH ... SELECT`, and non-recursive
+  `WITH ... UPDATE|DELETE` (the CTEs are inlined as derived tables). Both
+  protocol servers route a data-changing WITH as a write
+  (`query.WithStatementKind`); it used to be routed, authorized and
+  retried as a read.
 - Column types `MEDIUMINT`, `BIT`, `YEAR`, `SERIAL`, `DOUBLE PRECISION`,
   `DEC`, `FIXED`, `TIME`, `TINYTEXT`, `MEDIUMTEXT`, `LONGTEXT`,
   `CHARACTER VARYING`, `BINARY`, `VARBINARY`, `TINYBLOB`, `MEDIUMBLOB`,

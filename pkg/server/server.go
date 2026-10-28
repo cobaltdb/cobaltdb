@@ -775,7 +775,9 @@ func (c *ClientConn) checkPermission(sql string) bool {
 	// construct — because its first keyword differs. TRUNCATE stays denied:
 	// it has no unambiguous permission action and deny-by-default is safe.
 	switch action {
-	case "WITH", "EXPLAIN", "SHOW", "DESC", "DESCRIBE":
+	case "WITH":
+		action = withStatementKind(sql)
+	case "EXPLAIN", "SHOW", "DESC", "DESCRIBE":
 		action = "SELECT"
 	case "REPLACE", "UPSERT":
 		action = "INSERT"
@@ -853,7 +855,7 @@ func (c *ClientConn) handleQuery(ctx context.Context, query *wire.QueryMessage) 
 	}
 
 	isQuery := len(sqlTrimmed) >= 4 && ((len(sqlTrimmed) >= 6 && strings.EqualFold(sqlTrimmed[:6], "SELECT")) ||
-		strings.EqualFold(sqlTrimmed[:4], "WITH") ||
+		(strings.EqualFold(sqlTrimmed[:4], "WITH") && withStatementKind(sqlTrimmed) == "SELECT") ||
 		strings.EqualFold(sqlTrimmed[:4], "SHOW") ||
 		(len(sqlTrimmed) >= 7 && strings.EqualFold(sqlTrimmed[:7], "EXPLAIN")) ||
 		// "DESC" is MySQL's DESCRIBE shorthand and shares its first four
@@ -1110,4 +1112,10 @@ func sanitizeError(err error) string {
 		}
 	}
 	return msg
+}
+
+// withStatementKind classifies WITH ... statements (query.WithStatementKind);
+// handlers shadow the query package with their message variable.
+func withStatementKind(sql string) string {
+	return query.WithStatementKind(sql)
 }

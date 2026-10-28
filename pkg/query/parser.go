@@ -96,7 +96,7 @@ func (p *Parser) parseStatement() (Statement, error) {
 
 	switch p.current().Type {
 	case TokenWith:
-		return p.parseWithCTE()
+		return p.parseWith()
 	case TokenSelect:
 		stmt, err := p.parseSelect()
 		if err != nil {
