@@ -138,6 +138,8 @@ type ColumnDef struct {
 	CheckName     string           `json:"check_name,omitempty"` // Optional CHECK constraint name
 	Check         query.Expression `json:"-"`                    // Parsed CHECK expression (not persisted)
 	defaultExpr   query.Expression `json:"-"`                    // Parsed DEFAULT expression (not persisted)
+	OnUpdate      string           `json:"on_update,omitempty"`  // ON UPDATE expression as SQL text (persisted)
+	onUpdateExpr  query.Expression `json:"-"`                    // Parsed ON UPDATE expression (not persisted)
 	sourceTbl     string           `json:"-"`                    // Source table name for JOIN column disambiguation
 	Collation     string           `json:"collation,omitempty"`  // Optional column collation name
 	Dimensions    int              `json:"dimensions,omitempty"` // For VECTOR type: number of dimensions

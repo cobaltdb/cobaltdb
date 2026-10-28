@@ -271,6 +271,9 @@ func (c *Catalog) processUpdateRowDataSnapshot(ctx context.Context, table *Table
 			updatedRow[colIdx] = newVal
 		}
 	}
+	if err := applyOnUpdateColumns(table.Columns, row, updatedRow, setColumnIndices); err != nil {
+		return err
+	}
 	if allowed, rlsErr := c.checkRowCheckLocked(ctx, stmt.Table, table.Columns, updatedRow, security.PolicyUpdate); rlsErr != nil {
 		return fmt.Errorf("RLS WITH CHECK failed for UPDATE: %w", rlsErr)
 	} else if !allowed {
@@ -1167,6 +1170,9 @@ func (c *Catalog) updateWithJoinLocked(ctx context.Context, stmt *query.UpdateSt
 			}
 			updatedRow[colIdx] = newVal
 		}
+		if err := applyOnUpdateColumns(targetTable.Columns, row, updatedRow, setColumnIndices); err != nil {
+			return 0, rowsAffected, err
+		}
 
 		// Check RLS policy for UPDATE on this specific row
 		if allowed, rlsErr := c.checkRowAccessLocked(ctx, stmt.Table, targetTable.Columns, row, security.PolicyUpdate); rlsErr != nil {
@@ -1644,6 +1650,9 @@ func (c *Catalog) processUpdateRowData(ctx context.Context, table *TableDef, tre
 			}
 			updatedRow[colIdx] = newVal
 		}
+	}
+	if err := applyOnUpdateColumns(table.Columns, row, updatedRow, setColumnIndices); err != nil {
+		return err
 	}
 	if allowed, rlsErr := c.checkRowCheckLocked(ctx, stmt.Table, table.Columns, updatedRow, security.PolicyUpdate); rlsErr != nil {
 		return fmt.Errorf("RLS WITH CHECK failed for UPDATE: %w", rlsErr)
@@ -2248,6 +2257,54 @@ func (c *Catalog) rollbackAppliedUpdateEntries(table *TableDef, tableName string
 	}
 
 	return c.rebuildTableIndexesLocked(tableName)
+}
+
+// applyOnUpdateColumns sets the columns declared ON UPDATE <expr> (MySQL's
+// ON UPDATE CURRENT_TIMESTAMP) to their expression when the UPDATE changed
+// the row and did not assign the column itself, as MySQL does: an UPDATE
+// that leaves every value as it was keeps the old timestamp.
+func applyOnUpdateColumns(columns []ColumnDef, oldRow, newRow []interface{}, setColumnIndices []int) error {
+	var onUpdate []int
+	for i := range columns {
+		if columns[i].onUpdateExpr != nil && i < len(newRow) {
+			onUpdate = append(onUpdate, i)
+		}
+	}
+	if len(onUpdate) == 0 {
+		return nil
+	}
+	changed := false
+	for i := range newRow {
+		if i >= len(oldRow) {
+			break
+		}
+		a, b := oldRow[i], newRow[i]
+		if (a == nil) != (b == nil) || (a != nil && compareValues(a, b) != 0) {
+			changed = true
+			break
+		}
+	}
+	if !changed {
+		return nil
+	}
+	for _, i := range onUpdate {
+		assigned := false
+		for _, idx := range setColumnIndices {
+			if idx == i {
+				assigned = true
+				break
+			}
+		}
+		if assigned {
+			continue
+		}
+		val, err := EvalExpression(columns[i].onUpdateExpr, nil)
+		if err != nil {
+			return fmt.Errorf("failed to evaluate ON UPDATE for column '%s': %w", columns[i].Name, err)
+		}
+		newRow[i] = val
+	}
+	return nil
 }
 
 // rekeyedPrimaryKey returns the row's new primary key when the update changes

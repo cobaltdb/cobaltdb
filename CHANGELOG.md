@@ -160,6 +160,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- MySQL column attribute `ON UPDATE <expr>` (typically
+  `ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP`,
+  common in mysqldump output and ORM schemas; it was a parse error). The
+  column is refreshed when an UPDATE (including upserts and UPDATE ...
+  FROM) changes the row without assigning it, and is shown by SHOW CREATE
+  TABLE and DESCRIBE. Trigger NEW rows do not reflect it.
 - `REINDEX [table | index]` rebuilds secondary indexes from the table rows
   (all tables without a name); admin-only, refused during a hot backup.
 - Correlated subqueries may reference an outer table two or more levels up

@@ -360,6 +360,18 @@ func (c *Catalog) Load() error {
 				}
 				tableDef.Columns[i].defaultExpr = parsed
 			}
+			if tableDef.Columns[i].OnUpdate != "" && tableDef.Columns[i].onUpdateExpr == nil {
+				parsed, err := query.ParseExpression(tableDef.Columns[i].OnUpdate)
+				if err != nil {
+					return fmt.Errorf(
+						"load catalog: failed to parse ON UPDATE expression for table %s column %s: %w",
+						tableName,
+						tableDef.Columns[i].Name,
+						err,
+					)
+				}
+				tableDef.Columns[i].onUpdateExpr = parsed
+			}
 			if tableDef.Columns[i].CheckStr != "" && tableDef.Columns[i].Check == nil {
 				parsed, err := query.ParseExpression(tableDef.Columns[i].CheckStr)
 				if err != nil {
@@ -987,6 +999,18 @@ func (c *Catalog) LoadSchema(dir string) error {
 					)
 				}
 				tableDef.Columns[i].defaultExpr = parsed
+			}
+			if tableDef.Columns[i].OnUpdate != "" && tableDef.Columns[i].onUpdateExpr == nil {
+				parsed, parseErr := query.ParseExpression(tableDef.Columns[i].OnUpdate)
+				if parseErr != nil {
+					return fmt.Errorf(
+						"load schema: failed to parse ON UPDATE expression for table %s column %s: %w",
+						name,
+						tableDef.Columns[i].Name,
+						parseErr,
+					)
+				}
+				tableDef.Columns[i].onUpdateExpr = parsed
 			}
 			if tableDef.Columns[i].CheckStr != "" && tableDef.Columns[i].Check == nil {
 				parsed, parseErr := query.ParseExpression(tableDef.Columns[i].CheckStr)

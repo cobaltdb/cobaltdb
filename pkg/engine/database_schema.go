@@ -59,6 +59,9 @@ func (db *DB) tableSchema(name string, includeForeignKeys, quoteIdentifiers bool
 		if col.Default != "" {
 			line += fmt.Sprintf(" DEFAULT %s", col.Default)
 		}
+		if col.OnUpdate != "" {
+			line += fmt.Sprintf(" ON UPDATE %s", col.OnUpdate)
+		}
 		if col.CheckStr != "" {
 			line += " "
 			if col.CheckName != "" {
@@ -335,6 +338,9 @@ func foreignTableDDL(ft catalog.ForeignTableDef) string {
 		}
 		if col.Default != "" {
 			line += fmt.Sprintf(" DEFAULT %s", col.Default)
+		}
+		if col.OnUpdate != "" {
+			line += fmt.Sprintf(" ON UPDATE %s", col.OnUpdate)
 		}
 		if col.CheckStr != "" {
 			line += " "

@@ -721,6 +721,7 @@ type ColumnDef struct {
 	PrimaryKey    bool
 	AutoIncrement bool
 	Default       Expression
+	OnUpdate      Expression     // ON UPDATE <expr> (MySQL ON UPDATE CURRENT_TIMESTAMP)
 	Check         Expression     // CHECK (expression)
 	CheckName     string         // Optional CHECK constraint name
 	Collation     string         // Optional COLLATE name

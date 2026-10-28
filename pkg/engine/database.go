@@ -1642,6 +1642,9 @@ func (db *DB) executeShowColumnsQuery(ctx context.Context, stmt *query.ShowColum
 		if col.AutoIncrement {
 			extra = "auto_increment"
 		}
+		if col.OnUpdate != "" {
+			extra = strings.TrimSpace(extra + " on update " + col.OnUpdate)
+		}
 		rows = append(rows, []interface{}{col.Name, col.Type, nullable, key, defVal, extra})
 	}
 	return &Rows{

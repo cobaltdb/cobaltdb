@@ -677,6 +677,20 @@ func (p *Parser) parseColumnDef() (*ColumnDef, error) {
 			}
 			col.Default = val
 			pendingConstraintName = ""
+		case TokenOn:
+			// MySQL column attribute ON UPDATE <expr>, e.g.
+			// ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP.
+			if p.peek().Type != TokenUpdate {
+				return nil, fmt.Errorf("expected UPDATE after ON in column definition, got %s", p.peek().Literal)
+			}
+			p.advance()
+			p.advance()
+			val, err := p.parseExpression()
+			if err != nil {
+				return nil, err
+			}
+			col.OnUpdate = val
+			pendingConstraintName = ""
 		case TokenCheck:
 			p.advance()
 			if _, err := p.expect(TokenLParen); err != nil {

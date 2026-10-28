@@ -216,6 +216,8 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 			CheckName:     col.CheckName,
 			Check:         col.Check,
 			defaultExpr:   col.Default,
+			OnUpdate:      exprToSQL(col.OnUpdate),
+			onUpdateExpr:  col.OnUpdate,
 			Collation:     col.Collation,
 			Dimensions:    col.Dimensions,
 		}
@@ -1253,6 +1255,8 @@ func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) error {
 		CheckName:     stmt.Column.CheckName,
 		Check:         stmt.Column.Check,
 		defaultExpr:   stmt.Column.Default,
+		OnUpdate:      exprToSQL(stmt.Column.OnUpdate),
+		onUpdateExpr:  stmt.Column.OnUpdate,
 		Dimensions:    stmt.Column.Dimensions,
 	}
 
