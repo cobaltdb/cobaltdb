@@ -178,7 +178,9 @@ func (p *Parser) parseComparison() (Expression, error) {
 			if rerr != nil {
 				return nil, rerr
 			}
-			left = &BinaryExpr{Left: left, Operator: op, Right: right}
+			if left, err = comparisonExpr(left, op, right); err != nil {
+				return nil, err
+			}
 			continue
 		case TokenLike:
 			if left, err = p.parseLikeExpr(left, false); err != nil {
@@ -321,7 +323,97 @@ func (p *Parser) parseInExpr(left Expression, not bool) (Expression, error) {
 			return nil, err
 		}
 	}
+	if row, ok := left.(*RowExpr); ok {
+		return rowInList(row, list, subquery, not)
+	}
 	return &InExpr{Expr: left, List: list, Not: not, Subquery: subquery}, nil
+}
+
+// comparisonExpr builds left op right; a comparison of two rows becomes
+// scalar comparisons (rowComparison).
+func comparisonExpr(left Expression, op TokenType, right Expression) (Expression, error) {
+	lrow, lok := left.(*RowExpr)
+	rrow, rok := right.(*RowExpr)
+	if !lok && !rok {
+		return &BinaryExpr{Left: left, Operator: op, Right: right}, nil
+	}
+	if !lok || !rok {
+		return nil, fmt.Errorf("row value misused: a row can only be compared with another row")
+	}
+	return rowComparison(lrow.Items, op, rrow.Items)
+}
+
+// rowComparison rewrites a row comparison into scalar comparisons with the
+// standard semantics: = and <=> compare every pair, <> is true when any
+// pair differs, and <, <=, >, >= are decided by the first pair that is not
+// equal (lexicographic order). NULL pairs make the result NULL as usual.
+// Operands that appear twice are cloned.
+func rowComparison(l []Expression, op TokenType, r []Expression) (Expression, error) {
+	if len(l) != len(r) {
+		return nil, fmt.Errorf("row values have different sizes (%d and %d)", len(l), len(r))
+	}
+	pair := func(i int, op TokenType) Expression {
+		return &BinaryExpr{Left: CloneExpression(l[i]), Operator: op, Right: CloneExpression(r[i])}
+	}
+	combine := func(join TokenType, op TokenType) Expression {
+		expr := pair(0, op)
+		for i := 1; i < len(l); i++ {
+			expr = &BinaryExpr{Left: expr, Operator: join, Right: pair(i, op)}
+		}
+		return expr
+	}
+	switch op {
+	case TokenEq, TokenNullSafeEq:
+		return combine(TokenAnd, op), nil
+	case TokenNeq:
+		return combine(TokenOr, op), nil
+	case TokenLt, TokenLte, TokenGt, TokenGte:
+		strict := op
+		switch op {
+		case TokenLte:
+			strict = TokenLt
+		case TokenGte:
+			strict = TokenGt
+		}
+		// From the last pair back: l_i strict r_i OR (l_i = r_i AND rest).
+		expr := pair(len(l)-1, op)
+		for i := len(l) - 2; i >= 0; i-- {
+			expr = &BinaryExpr{
+				Left:     pair(i, strict),
+				Operator: TokenOr,
+				Right:    &BinaryExpr{Left: pair(i, TokenEq), Operator: TokenAnd, Right: expr},
+			}
+		}
+		return expr, nil
+	}
+	return nil, fmt.Errorf("unsupported row comparison operator")
+}
+
+// rowInList rewrites (a, b) [NOT] IN ((1, 2), (3, 4)) into row equalities.
+func rowInList(row *RowExpr, list []Expression, subquery *SelectStmt, not bool) (Expression, error) {
+	if subquery != nil || len(list) == 0 {
+		return nil, fmt.Errorf("row value IN requires a list of rows")
+	}
+	var expr Expression
+	for _, item := range list {
+		other, ok := item.(*RowExpr)
+		if !ok {
+			return nil, fmt.Errorf("row value misused: a row can only be compared with another row")
+		}
+		eq, err := rowComparison(row.Items, TokenEq, other.Items)
+		if err != nil {
+			return nil, err
+		}
+		if expr == nil {
+			expr = eq
+		} else {
+			expr = &BinaryExpr{Left: expr, Operator: TokenOr, Right: eq}
+		}
+	}
+	if not {
+		return &UnaryExpr{Operator: TokenNot, Expr: expr}, nil
+	}
+	return expr, nil
 }
 
 func (p *Parser) parseLikeExpr(left Expression, not bool) (Expression, error) {

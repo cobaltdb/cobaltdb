@@ -180,6 +180,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Row values: `(a, b) = | <> | < | <= | > | >= (x, y)` (lexicographic,
+  e.g. keyset pagination with `(t, id) > (?, ?)`) and
+  `(a, b) [NOT] IN ((1, 2), (3, 4))`. They are rewritten into scalar
+  comparisons while parsing; `(a, b) IN (SELECT ...)` is not supported.
 - Named windows: `WINDOW w AS (...)`, `OVER w` and `OVER (w ROWS ...)`.
 - `INSERT ... ON CONFLICT ... DO UPDATE SET ... WHERE condition`: the
   condition sees the existing row and `excluded.*`; a conflicting row for

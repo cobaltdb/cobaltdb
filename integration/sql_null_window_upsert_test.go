@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -302,4 +303,46 @@ func TestNamedWindows(t *testing.T) {
 			`SELECT x.id, x.r FROM (SELECT id, ROW_NUMBER() OVER w AS r FROM e WINDOW w AS (ORDER BY sal)) x ORDER BY x.id`,
 			"1|2;2|4;3|1;4|3;5|5"},
 	})
+}
+
+// TestRowValueComparisons: row values ((a, b) > (x, y), used for keyset
+// pagination, and (a, b) IN ((..), (..))) were parse errors.
+func TestRowValueComparisons(t *testing.T) {
+	db, ctx := p2db(t)
+	defer func() { _ = db.Close() }()
+
+	mustExec(t, db, ctx, `CREATE TABLE p (id INTEGER PRIMARY KEY, t INTEGER, n INTEGER)`)
+	mustExec(t, db, ctx, `INSERT INTO p VALUES (1, 5, 1), (2, 5, NULL), (3, 6, 2), (4, 7, 3)`)
+	runCases(t, db, ctx, []struct{ name, sql, want string }{
+		{"keyset page", `SELECT id FROM p WHERE (t, id) > (5, 1) ORDER BY t, id LIMIT 2`, "2;3"},
+		{"less or equal", `SELECT id FROM p WHERE (t, id) <= (6, 3) ORDER BY id`, "1;2;3"},
+		{"equal", `SELECT id FROM p WHERE (t, n) = (6, 2)`, "3"},
+		{"not equal skips NULL pairs", `SELECT id FROM p WHERE (t, n) <> (5, 1) ORDER BY id`, "3;4"},
+		{"in list", `SELECT id FROM p WHERE (t, n) IN ((5, 1), (7, 3)) ORDER BY id`, "1;4"},
+		{"not in list", `SELECT id FROM p WHERE (t, n) NOT IN ((5, 1), (7, 3)) ORDER BY id`, "3"},
+	})
+	rows, err := db.Query(ctx, `SELECT id FROM p WHERE (t, id) > (?, ?) ORDER BY t, id`, 5, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var got []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, id)
+	}
+	if fmt.Sprint(got) != "[3 4]" {
+		t.Errorf("placeholders: got %v, want [3 4]", got)
+	}
+	for _, sql := range []string{
+		`SELECT id FROM p WHERE (t, id) = 1`,
+		`SELECT id FROM p WHERE (t, id) = (1, 2, 3)`,
+	} {
+		if got := rowsToStr(t, db, ctx, sql); !strings.HasPrefix(got, "ERR:") {
+			t.Errorf("%s returned %q, want an error", sql, got)
+		}
+	}
 }

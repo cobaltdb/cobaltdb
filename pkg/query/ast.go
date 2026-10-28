@@ -1718,3 +1718,17 @@ type ExplainStmt struct {
 
 func (s *ExplainStmt) nodeType() string { return "ExplainStmt" }
 func (s *ExplainStmt) statementNode()   {}
+
+// RowExpr is a row value constructor, (a, b). The parser rewrites row
+// comparisons into scalar ones (rowComparison), so a RowExpr only survives
+// where a row is misused, and evaluating it is an error.
+type RowExpr struct {
+	Items []Expression
+}
+
+func (e *RowExpr) nodeType() string { return "RowExpr" }
+func (e *RowExpr) expressionNode()  {}
+func (e *RowExpr) Evaluate(Evaluator) (interface{}, error) {
+	return nil, fmt.Errorf("row value misused: a row can only be compared with another row")
+}
+func (e *RowExpr) AcceptVisitor(v ExpressionVisitor, ctx interface{}) interface{} { return e }

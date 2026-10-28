@@ -526,6 +526,21 @@ func (p *Parser) parseParenthesized() (Expression, error) {
 	if err != nil {
 		return nil, err
 	}
+	// (a, b, ...) is a row value, compared as a whole (rowComparison).
+	if p.current().Type == TokenComma {
+		row := &RowExpr{Items: []Expression{expr}}
+		for p.match(TokenComma) {
+			item, err := p.parseExpression()
+			if err != nil {
+				return nil, err
+			}
+			row.Items = append(row.Items, item)
+			if len(row.Items) > maxParserListItems {
+				return nil, fmt.Errorf("row value item count exceeds maximum (%d)", maxParserListItems)
+			}
+		}
+		expr = row
+	}
 
 	if _, err := p.expect(TokenRParen); err != nil {
 		return nil, err
