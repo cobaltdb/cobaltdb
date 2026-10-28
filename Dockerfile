@@ -47,8 +47,8 @@ RUN addgroup -g 1000 -S cobaltdb && \
     adduser -u 1000 -S cobaltdb -G cobaltdb
 
 # Create data and certs directories
-RUN mkdir -p /data/cobaltdb /etc/cobaltdb/certs && \
-    chown -R cobaltdb:cobaltdb /data/cobaltdb
+RUN mkdir -p /data/cobaltdb /backups /etc/cobaltdb/certs && \
+    chown -R cobaltdb:cobaltdb /data/cobaltdb /backups
 
 # Copy binaries from builder
 COPY --from=builder /build/cobaltdb-server /usr/local/bin/

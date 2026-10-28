@@ -11,8 +11,10 @@ services:
       - "127.0.0.1:8420:8420"  # Health check / metrics port
     volumes:
       - cobaltdb_data:/data/cobaltdb
+      - cobaltdb_backups:/backups
     environment:
       - COBALTDB_ADMIN_PASSWORD=${COBALTDB_ADMIN_PASSWORD:?Set COBALTDB_ADMIN_PASSWORD before starting CobaltDB}
+      - COBALTDB_BACKUP_DIR=/backups
       - COBALTDB_ADDR=:4200
       - COBALTDB_MYSQL_ADDR=:3307
       - COBALTDB_HEALTH_ADDR=:8420
@@ -72,26 +74,6 @@ services:
       prometheus:
         condition: service_started
 
-  # Backup service
-  backup:
-    profiles:
-      - backup
-    build:
-      context: .
-      dockerfile: Dockerfile.backup
-    volumes:
-      - cobaltdb_data:/data/source:ro
-      - ./backups:/backups
-    environment:
-      - BACKUP_SCHEDULE=0 2 * * *  # Daily at 2 AM
-      - BACKUP_INTERVAL_HOURS=24
-      - BACKUP_RETENTION_DAYS=7
-    depends_on:
-      cobaltdb:
-        condition: service_healthy
-    networks:
-      - cobaltdb_network
-
   # Real-world test service
   test:
     build:
@@ -112,6 +94,8 @@ services:
 
 volumes:
   cobaltdb_data:
+    driver: local
+  cobaltdb_backups:
     driver: local
   prometheus_data:
     driver: local

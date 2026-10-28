@@ -338,7 +338,7 @@ Method: differential testing against sqlite3 3.46, hand-computed MySQL semantics
 - Stale `COBALTDB_*.md` reports remain at the repository root.
 
 **Suspected (not proven):**
-- `Dockerfile.backup` tars a live volume, which is not crash-consistent.
+- ~~`Dockerfile.backup` tars a live volume, which is not crash-consistent.~~ **Closed:** the sidecar is removed; the server takes scheduled hot backups itself (`-backup-dir`, `-backup-interval`, `-backup-keep`; `Options.Backup.Interval`), enabled in both compose files (`TestScheduledBackupsRunAndArePruned`).
 - Replication has no divergence detection.
 - There is a format version, but no upgrade or migration path.
 

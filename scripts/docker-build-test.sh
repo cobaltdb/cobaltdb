@@ -40,19 +40,6 @@ else
     exit 1
 fi
 
-# Test backup Dockerfile
-echo ""
-echo "Testing Dockerfile.backup..."
-if docker build -t cobaltdb-backup:test -f Dockerfile.backup . > /tmp/docker-build-backup.log 2>&1; then
-    echo -e "${GREEN}✓ Dockerfile.backup builds successfully${NC}"
-    docker rmi cobaltdb-backup:test > /dev/null 2>&1
-else
-    echo -e "${RED}✗ Dockerfile.backup build failed${NC}"
-    echo "Build log:"
-    cat /tmp/docker-build-backup.log
-    exit 1
-fi
-
 # Test Docker Compose config
 echo ""
 echo "Testing Docker Compose configuration..."

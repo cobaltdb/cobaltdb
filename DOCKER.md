@@ -37,7 +37,6 @@ docker compose down -v
 | cobaltdb | 8420 | Health check / metrics API |
 | prometheus | 9090 | Metrics collection |
 | grafana | 3000 | Metrics visualization |
-| backup | - | Optional filesystem snapshot helper (`--profile backup`) |
 
 ## Connecting with MySQL Clients
 
@@ -80,7 +79,7 @@ volumes:
 ### Line Endings
 If you get "exec format" errors, the scripts may have Windows line endings. Convert them:
 ```bash
-docker run --rm -v "${PWD}:/code" alpine sh -c "cd /code && sed -i 's/\\r$//' Dockerfile Dockerfile.backup"
+docker run --rm -v "${PWD}:/code" alpine sh -c "cd /code && sed -i 's/\\r$//' Dockerfile"
 ```
 
 ### WSL2 Backend (Recommended)
@@ -96,26 +95,29 @@ For best performance on Windows 11:
 | cobaltdb_data | /data/cobaltdb | Database files |
 | prometheus_data | /prometheus | Metrics data |
 | grafana_data | /var/lib/grafana | Dashboards & settings |
-| ./backups | /backups | Backup files |
+| cobaltdb_backups | /backups | Scheduled backups |
 
-## Backup Service
+## Backups
 
-The backup service is opt-in because it creates a filesystem-level tar snapshot of the data volume. For online-consistent application backups, use CobaltDB's backup APIs/CLI against a controlled database process.
+The server takes scheduled **hot backups** itself: `COBALTDB_BACKUP_DIR`
+(`-backup-dir`) enables them, every `COBALTDB_BACKUP_INTERVAL` (default
+`24h`), keeping the newest `COBALTDB_BACKUP_KEEP` (default 7). Each backup
+is taken through the hot-backup protocol (checkpoint, flushes paused while
+the file is copied), so it is consistent and restorable. Both compose files
+write them to the `cobaltdb_backups` volume.
 
-When enabled, filesystem snapshots run automatically based on `BACKUP_INTERVAL_HOURS` (default: 24 hours). `BACKUP_SCHEDULE` is retained as descriptive metadata for operators.
+Do not copy the live data volume instead (with `tar`, `cp` or a sidecar):
+the data file, its WAL and its rollback journal change independently, so a
+copy taken while the server runs is not consistent. The former
+`Dockerfile.backup` sidecar did exactly that and has been removed.
 
 ```bash
-# Start the backup helper
-docker compose --profile backup up -d backup
+# List backups (backup_<id>.db files plus metadata.json)
+docker compose exec cobaltdb ls -la /backups
 
-# View backup logs
-docker compose logs -f backup
-
-# List backups
-docker compose exec backup ls -la /backups
-
-# Manual backup
-docker compose exec backup run-backup.sh
+# Copy them off the host volume
+docker run --rm -v cobaltdb_backups:/backups -v "$PWD:/out" alpine \
+  tar czf /out/cobaltdb-backups.tgz -C /backups .
 ```
 
 ## Image user and volumes
@@ -145,9 +147,6 @@ docker compose up -d
 
 ## Troubleshooting
 
-### "failed to solve: failed to read dockerfile"
-Ensure `Dockerfile.backup` exists in the same directory as `docker-compose.yml`.
-
 ### Port already in use
 Change ports in `docker-compose.yml`:
 ```yaml
@@ -158,7 +157,7 @@ ports:
 ### Permission denied on volumes
 On Windows, Docker handles permissions automatically. On Linux/Mac:
 ```bash
-sudo chown -R 1000:1000 ./backups
+sudo chown -R 1000:1000 <host directory you bind-mount>
 ```
 
 ### Build fails on Windows
@@ -252,18 +251,15 @@ docker compose -f docker-compose.prod.yml up -d --build
 ### Backup
 | Variable | Default | Description |
 |----------|---------|-------------|
-| BACKUP_SCHEDULE | 0 2 * * * | Cron schedule format, retained as operator metadata |
-| BACKUP_INTERVAL_HOURS | 24 | Backup interval in hours |
-| BACKUP_RETENTION_DAYS | 7 | Days to keep backups |
+| COBALTDB_BACKUP_DIR | unset (no scheduled backups) | Directory for scheduled hot backups |
+| COBALTDB_BACKUP_INTERVAL | 24h | Interval between backups (Go duration, at least 1m) |
+| COBALTDB_BACKUP_KEEP | 7 | Number of backups to keep |
 
 ## Building Individual Images
 
 ```bash
 # Main server
 docker build -t cobaltdb:latest .
-
-# Backup service
-docker build -t cobaltdb-backup:latest -f Dockerfile.backup .
 
 # Run development server
 docker run -d -p 4200:4200 -v cobaltdb_data:/data/cobaltdb \

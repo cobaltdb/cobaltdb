@@ -999,3 +999,39 @@ func TestServerAddressConfiguration(t *testing.T) {
 		})
 	}
 }
+
+func TestApplyBackupOptions(t *testing.T) {
+	opts := &engine.Options{}
+	if err := applyBackupOptions("", time.Hour, 7, false, opts); err != nil || opts.Backup.Interval != 0 {
+		t.Fatalf("no -backup-dir must leave backups off: %v, %+v", err, opts.Backup)
+	}
+	if err := applyBackupOptions("/backups", 6*time.Hour, 3, false, opts); err != nil {
+		t.Fatal(err)
+	}
+	if opts.Backup.Dir != "/backups" || opts.Backup.Interval != 6*time.Hour || opts.Backup.MaxBackups != 3 {
+		t.Fatalf("backup options not applied: %+v", opts.Backup)
+	}
+	for name, tc := range map[string]struct {
+		interval time.Duration
+		keep     int
+		inMemory bool
+	}{
+		"interval too short": {time.Second, 7, false},
+		"keep zero":          {time.Hour, 0, false},
+		"in-memory":          {time.Hour, 7, true},
+	} {
+		if err := applyBackupOptions("/backups", tc.interval, tc.keep, tc.inMemory, &engine.Options{}); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	t.Setenv("COBALTDB_BACKUP_DIR", "/env-backups")
+	t.Setenv("COBALTDB_BACKUP_INTERVAL", "2h")
+	t.Setenv("COBALTDB_BACKUP_KEEP", "4")
+	dir, interval, keep := "", 24*time.Hour, 7
+	if err := applyBackupEnv(&dir, &interval, &keep); err != nil {
+		t.Fatal(err)
+	}
+	if dir != "/env-backups" || interval != 2*time.Hour || keep != 4 {
+		t.Fatalf("env not applied: %q %v %d", dir, interval, keep)
+	}
+}

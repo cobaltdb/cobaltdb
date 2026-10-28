@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- `Dockerfile.backup` and the compose `backup` sidecar are removed: they
+  tarred the live data volume, which is not a consistent backup. Use the
+  server's scheduled hot backups (`COBALTDB_BACKUP_DIR`) instead.
 - Go SDK (`sql.Open("cobaltdb", dsn)`): the DSN now always names the local
   data file — a bare path, `file:PATH?cache=N`, or `database=PATH`. A bare
   path and the documented `file:` form used to be ignored, silently opening
@@ -97,6 +100,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   modifiers and date casts.
 
 ### Added
+
+- Scheduled hot backups: `Options.Backup.Interval` (engine) and
+  `-backup-dir` / `-backup-interval` / `-backup-keep` (server; env
+  `COBALTDB_BACKUP_DIR`, `COBALTDB_BACKUP_INTERVAL`, `COBALTDB_BACKUP_KEEP`)
+  take consistent backups through the hot-backup protocol and prune old
+  ones. Both compose files enable them into a `cobaltdb_backups` volume.
 
 - **SQL user management**: `CREATE USER`, `DROP USER`, `ALTER USER`,
   `GRANT`, `REVOKE` (admin-only) with users and grants persisted in

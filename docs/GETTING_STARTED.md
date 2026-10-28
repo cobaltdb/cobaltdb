@@ -275,7 +275,6 @@ docker compose down
 - **cobaltdb**: Database server (port 4200)
 - **prometheus**: Metrics collection (port 9090)
 - **grafana**: Visualization (port 3000)
-- **backup**: Optional filesystem snapshot helper (`docker compose --profile backup up -d backup`)
 
 ---
 
@@ -336,17 +335,12 @@ Pre-built dashboards:
 
 ### Automated Backups
 
-The Docker backup helper is opt-in and creates filesystem-level snapshots. Use it for controlled snapshot workflows, and use the CobaltDB backup APIs/CLI when you need online-consistent database backups.
-
-```bash
-# Start the optional filesystem snapshot helper
-docker compose --profile backup up -d backup
-
-# Run a manual filesystem snapshot
-docker compose exec backup run-backup.sh
-```
-
-Configure the Docker snapshot helper with `BACKUP_INTERVAL_HOURS` and `BACKUP_RETENTION_DAYS` in `docker-compose.yml` or your deployment environment.
+The server takes consistent hot backups on a schedule when
+`-backup-dir` / `COBALTDB_BACKUP_DIR` is set (both compose files set it to
+`/backups`). `-backup-interval` / `COBALTDB_BACKUP_INTERVAL` (default `24h`)
+and `-backup-keep` / `COBALTDB_BACKUP_KEEP` (default 7) control the schedule
+and retention. Do not copy the live data directory instead: a copy taken
+while the server runs is not consistent.
 
 ### Manual Backup
 

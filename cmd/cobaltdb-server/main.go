@@ -86,6 +86,9 @@ func main() {
 		configFile           = flag.String("config", "", "path to configuration file (default: not loaded)")
 		shutdownTimeout      = flag.Duration("shutdown-timeout", 30*time.Second, "graceful shutdown timeout")
 		drainTimeout         = flag.Duration("drain-timeout", 10*time.Second, "connection drain timeout")
+		backupDir            = flag.String("backup-dir", "", "directory for scheduled hot backups (default: no scheduled backups)")
+		backupInterval       = flag.Duration("backup-interval", 24*time.Hour, "interval between scheduled backups (with -backup-dir)")
+		backupKeep           = flag.Int("backup-keep", 7, "scheduled backups to keep (with -backup-dir)")
 		fdwAllowedDirs       stringListFlag
 	)
 	flag.Var(&fdwAllowedDirs, "fdw-allowed-dir", "directory the csv foreign data wrapper may read from (repeatable; default: csv FDW disabled)")
@@ -150,6 +153,9 @@ func main() {
 	); err != nil {
 		log.Fatalf("Invalid environment configuration: %v", err)
 	}
+	if err := applyBackupEnv(backupDir, backupInterval, backupKeep); err != nil {
+		log.Fatalf("Invalid environment configuration: %v", err)
+	}
 
 	// Override admin credentials from environment variables if set.
 	if envUser := os.Getenv("COBALTDB_ADMIN_USER"); envUser != "" {
@@ -199,6 +205,9 @@ func main() {
 		Security: engine.Security{
 			FDWAllowedDirs: fdwAllowedDirs,
 		},
+	}
+	if err := applyBackupOptions(*backupDir, *backupInterval, *backupKeep, *inMemory, opts); err != nil {
+		log.Fatalf("Invalid backup configuration: %v", err)
 	}
 	if err := applyConfigEngineOptions(fileCfg, opts); err != nil {
 		log.Fatalf("Invalid configuration: %v", err)
@@ -669,6 +678,37 @@ func isLoopbackListenAddress(address string) bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
+}
+
+// applyBackupEnv applies COBALTDB_BACKUP_DIR, COBALTDB_BACKUP_INTERVAL and
+// COBALTDB_BACKUP_KEEP over the backup flags.
+func applyBackupEnv(dir *string, interval *time.Duration, keep *int) error {
+	envString("COBALTDB_BACKUP_DIR", dir)
+	if err := envDuration("COBALTDB_BACKUP_INTERVAL", interval); err != nil {
+		return err
+	}
+	return envInt("COBALTDB_BACKUP_KEEP", keep)
+}
+
+// applyBackupOptions enables scheduled hot backups into dir. They replace
+// copying the live data files, which is not crash-consistent.
+func applyBackupOptions(dir string, interval time.Duration, keep int, inMemory bool, opts *engine.Options) error {
+	if dir == "" {
+		return nil
+	}
+	if inMemory {
+		return fmt.Errorf("-backup-dir requires a disk database")
+	}
+	if interval < time.Minute {
+		return fmt.Errorf("-backup-interval must be at least 1m, got %v", interval)
+	}
+	if keep < 1 {
+		return fmt.Errorf("-backup-keep must be at least 1, got %d", keep)
+	}
+	opts.Backup.Dir = dir
+	opts.Backup.Interval = interval
+	opts.Backup.MaxBackups = keep
+	return nil
 }
 
 func envString(name string, target *string) {

@@ -506,7 +506,7 @@ func Open(path string, opts *Options) (*DB, error) {
 	// Start scheduler for maintenance jobs if enabled.
 	// Auto-vacuum implies the scheduler must be active.
 	if !db.options.CoreStorage.InMemory && db.path != ":memory:" {
-		if db.options.Scheduler.EnableScheduler || db.options.Maintenance.EnableAutoVacuum {
+		if db.options.Scheduler.EnableScheduler || db.options.Maintenance.EnableAutoVacuum || db.options.Backup.Interval > 0 {
 			db.startScheduler()
 		}
 	}
@@ -1350,6 +1350,32 @@ func (db *DB) startScheduler() {
 		}
 		if err := db.scheduler.Register(checkpointJob); err != nil {
 			db.options.CoreStorage.Logger.Warnf("Failed to register auto-checkpoint job: %v", err)
+		}
+	}
+
+	// Scheduled hot backups: consistent copies taken through the backup
+	// manager's hot-backup protocol, unlike copying the live files.
+	if db.options.Backup.Interval > 0 && db.backupMgr != nil {
+		backupJob := &scheduler.Job{
+			ID:       "auto-backup",
+			Name:     "Scheduled Backup",
+			Type:     scheduler.JobTypeCustom,
+			Interval: db.options.Backup.Interval,
+			Timeout:  time.Hour,
+			Enabled:  true,
+			Fn: func(ctx context.Context) error {
+				b, err := db.CreateBackup(ctx, "full")
+				if err != nil {
+					return fmt.Errorf("scheduled backup: %w", err)
+				}
+				if l := db.options.CoreStorage.Logger; l != nil {
+					l.Infof("Scheduled backup %s completed (%d bytes)", b.ID, b.Size)
+				}
+				return nil
+			},
+		}
+		if err := db.scheduler.Register(backupJob); err != nil {
+			db.options.CoreStorage.Logger.Warnf("Failed to register scheduled backup job: %v", err)
 		}
 	}
 

@@ -95,6 +95,10 @@ type BackupConfig struct {
 	Retention        time.Duration // Backup retention period
 	MaxBackups       int           // Maximum number of backups to retain
 	CompressionLevel int           // Compression level (0-9, 0=disabled)
+	// Interval, when > 0, takes a full hot backup (CreateBackup) on this
+	// interval through the job scheduler; Retention and MaxBackups prune old
+	// ones. Disk databases only.
+	Interval time.Duration
 }
 
 // SlowQueryLogConfig governs slow query logging.
