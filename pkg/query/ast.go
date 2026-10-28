@@ -1518,6 +1518,15 @@ type AnalyzeStmt struct {
 func (s *AnalyzeStmt) nodeType() string { return "AnalyzeStmt" }
 func (s *AnalyzeStmt) statementNode()   {}
 
+// ReindexStmt represents REINDEX [table | index]: rebuild secondary indexes
+// from the table rows (all tables when Name is empty).
+type ReindexStmt struct {
+	Name string
+}
+
+func (s *ReindexStmt) nodeType() string { return "ReindexStmt" }
+func (s *ReindexStmt) statementNode()   {}
+
 // CreateFTSIndexStmt represents a CREATE FULLTEXT INDEX statement
 type CreateFTSIndexStmt struct {
 	IfNotExists bool

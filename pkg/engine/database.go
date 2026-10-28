@@ -270,7 +270,10 @@ func isSchemaDDL(stmt query.Statement) bool {
 	switch stmt.(type) {
 	case *query.CreateTableStmt, *query.CreateForeignTableStmt, *query.DropTableStmt,
 		*query.CreateIndexStmt, *query.DropIndexStmt, *query.AlterTableStmt,
-		*query.CreateViewStmt, *query.DropViewStmt:
+		*query.CreateViewStmt, *query.DropViewStmt,
+		// REINDEX rewrites index trees outside the WAL; persisting flushes
+		// them and ends the journal epoch on that image.
+		*query.ReindexStmt:
 		return true
 	}
 	return false
@@ -670,6 +673,14 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 			db.auditLogger.Log(audit.EventAdmin, auditUser(ctx), "VACUUM")
 		}
 		return result, err
+	case *query.ReindexStmt:
+		if err := db.catalog.Reindex(s.Name); err != nil {
+			return Result{}, err
+		}
+		if db.auditLogger != nil {
+			db.auditLogger.Log(audit.EventAdmin, auditUser(ctx), "REINDEX")
+		}
+		return Result{}, nil
 	case *query.AnalyzeStmt:
 		result, err := db.executeAnalyze(ctx, s)
 		if db.auditLogger != nil {

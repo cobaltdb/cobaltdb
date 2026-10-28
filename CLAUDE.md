@@ -476,6 +476,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   snapshot apply. `OpenDisk` rolls a non-empty journal back before anything
   reads the file, then the WAL replays. Backup restore deletes the replaced
   database's journal.
+- **REINDEX** — `REINDEX [table | index]` (`Catalog.Reindex`,
+  `rebuildTableIndexesLocked`) rewrites a table's secondary indexes in place
+  from its rows (every partition tree for a partitioned table) and persists
+  them like DDL (`isSchemaDDL`). Use it to repair indexes damaged before the
+  PK-update index fix (`ROUND-3.md` T9).
 - **Single-process ownership** — `storage.OpenDisk` takes an exclusive lock
   (`flock` / `LockFileEx`) on the data file for the life of the handle; a
   second opener, in this or another process, fails with "database file is

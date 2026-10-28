@@ -153,8 +153,23 @@ func (p *Parser) parseStatement() (Statement, error) {
 	case TokenSet:
 		return p.parseSetVar()
 	default:
+		if isKeywordIdentifier(p.current(), "REINDEX") {
+			return p.parseReindex()
+		}
 		return nil, fmt.Errorf("unexpected token: %s", p.current().Literal)
 	}
+}
+
+// parseReindex parses REINDEX [name]. REINDEX is not a reserved word, so a
+// table may still be called reindex.
+func (p *Parser) parseReindex() (*ReindexStmt, error) {
+	p.advance() // consume REINDEX
+	stmt := &ReindexStmt{}
+	if p.current().Type == TokenIdentifier {
+		stmt.Name = p.current().Literal
+		p.advance()
+	}
+	return stmt, nil
 }
 
 // current returns the current token

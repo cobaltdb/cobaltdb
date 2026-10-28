@@ -56,3 +56,34 @@ func TestPrimaryKeyUpdateKeepsSecondaryIndexes(t *testing.T) {
 		t.Errorf("rows after DELETE ... WHERE a = 3: %s, want 1", got)
 	}
 }
+
+// TestReindexStatement: REINDEX [table|index] rebuilds secondary indexes
+// through SQL and the rebuilt index survives a reopen.
+func TestReindexStatement(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "reindex.db")
+	db, err := engine.Open(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, db, ctx, `CREATE TABLE t (id INT PRIMARY KEY, a INT)`)
+	mustExec(t, db, ctx, `CREATE INDEX ia ON t (a)`)
+	mustExec(t, db, ctx, `INSERT INTO t VALUES (1, 3), (2, 4)`)
+	for _, s := range []string{`REINDEX`, `REINDEX t`, `REINDEX ia`} {
+		mustExec(t, db, ctx, s)
+	}
+	if _, err := db.Exec(ctx, `REINDEX nosuch`); err == nil {
+		t.Error("REINDEX of an unknown name succeeded")
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = engine.Open(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if got := rowsToStr(t, db, ctx, `SELECT id FROM t WHERE a = 4`); got != "2" {
+		t.Errorf("index lookup after REINDEX and reopen = %q, want 2", got)
+	}
+}

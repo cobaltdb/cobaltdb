@@ -43,9 +43,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An UPDATE that changed a row's primary key on a disk database (or inside
   any explicit transaction) dropped the row from the table's non-unique
   secondary indexes: queries using the index, and UPDATE/DELETE with a
-  WHERE on the indexed column, silently skipped the row. Indexes on tables
-  whose primary keys were updated before this fix should be dropped and
-  recreated.
+  WHERE on the indexed column, silently skipped the row. Run `REINDEX` on
+  databases whose primary keys were updated before this fix.
 - In a grouped JOIN, `ORDER BY t1.s` (or `ORDER BY 1` naming it) sorted by
   `t2.s` when both tables have a column `s`.
 - `DB.Close` could hang forever when it ran while a scheduled backup (or any
@@ -144,6 +143,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `REINDEX [table | index]` rebuilds secondary indexes from the table rows
+  (all tables without a name); admin-only, refused during a hot backup.
 - Correlated subqueries may reference an outer table two or more levels up
   when the reference is qualified (`... EXISTS (SELECT ... WHERE l.amt >
   c.lim)` nested inside a subquery of `c`).

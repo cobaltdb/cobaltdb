@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -594,8 +595,18 @@ func (c *Catalog) rebuildTableIndexesLocked(tableName string) error {
 		return nil
 	}
 
-	tree, exists := c.tableTrees[tableName]
-	if !exists {
+	// A partitioned table's rows live in its partition trees.
+	var trees []btree.TreeStore
+	if table.Partition != nil {
+		for _, name := range table.getPartitionTreeNames() {
+			if tree, ok := c.tableTrees[name]; ok {
+				trees = append(trees, tree)
+			}
+		}
+	} else if tree, ok := c.tableTrees[tableName]; ok {
+		trees = append(trees, tree)
+	}
+	if len(trees) == 0 {
 		return nil
 	}
 
@@ -606,37 +617,39 @@ func (c *Catalog) rebuildTableIndexesLocked(tableName string) error {
 
 		// Compute the index entries from the live rows.
 		var entries [][2][]byte
-		iter, err := tree.Scan(nil, nil)
-		if err != nil {
-			return fmt.Errorf("failed to scan table %s for index rebuild: %w", tableName, err)
-		}
-		for iter.HasNext() {
-			key, valueData, iterErr := iter.Next()
-			if iterErr != nil {
-				iter.Close()
-				return fmt.Errorf("failed to read row during index rebuild: %w", iterErr)
-			}
-			row, live, err := decodeLiveRow(valueData, len(table.Columns))
+		for _, tree := range trees {
+			iter, err := tree.Scan(nil, nil)
 			if err != nil {
-				iter.Close()
-				return fmt.Errorf("failed to decode row in table %s during index rebuild: %w", tableName, err)
+				return fmt.Errorf("failed to scan table %s for index rebuild: %w", tableName, err)
 			}
-			if !live {
-				// Skip MVCC tombstones: live indexes never carry entries for
-				// soft-deleted rows (DELETE removes them).
-				continue
-			}
-			indexKey, ok := buildCompositeIndexKey(table, idxDef, row)
-			if ok {
-				rowKey := append([]byte(nil), key...)
-				if idxDef.Unique {
-					entries = append(entries, [2][]byte{[]byte(indexKey), rowKey})
-				} else {
-					entries = append(entries, [2][]byte{[]byte(indexKey + "\x00" + string(key)), rowKey})
+			for iter.HasNext() {
+				key, valueData, iterErr := iter.Next()
+				if iterErr != nil {
+					iter.Close()
+					return fmt.Errorf("failed to read row during index rebuild: %w", iterErr)
+				}
+				row, live, err := decodeLiveRow(valueData, len(table.Columns))
+				if err != nil {
+					iter.Close()
+					return fmt.Errorf("failed to decode row in table %s during index rebuild: %w", tableName, err)
+				}
+				if !live {
+					// Skip MVCC tombstones: live indexes never carry entries for
+					// soft-deleted rows (DELETE removes them).
+					continue
+				}
+				indexKey, ok := buildCompositeIndexKey(table, idxDef, row)
+				if ok {
+					rowKey := append([]byte(nil), key...)
+					if idxDef.Unique {
+						entries = append(entries, [2][]byte{[]byte(indexKey), rowKey})
+					} else {
+						entries = append(entries, [2][]byte{[]byte(indexKey + "\x00" + string(key)), rowKey})
+					}
 				}
 			}
+			iter.Close()
 		}
-		iter.Close()
 
 		idxTree, ok := c.indexTrees[idxName]
 		if !ok || idxTree == nil {
@@ -647,6 +660,35 @@ func (c *Catalog) rebuildTableIndexesLocked(tableName string) error {
 		}
 	}
 	return nil
+}
+
+// Reindex rebuilds secondary indexes from the table rows: every index of
+// the named table, the named index's table, or (name empty) every table.
+// It repairs indexes that lost entries, e.g. through the pre-fix PK-update
+// bug that pointed new index entries at the tombstoned old key.
+func (c *Catalog) Reindex(name string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if name == "" {
+		tables := make([]string, 0, len(c.tables))
+		for t := range c.tables {
+			tables = append(tables, t)
+		}
+		sort.Strings(tables)
+		for _, t := range tables {
+			if err := c.rebuildTableIndexesLocked(t); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if _, ok := c.tables[name]; ok {
+		return c.rebuildTableIndexesLocked(name)
+	}
+	if idx, ok := c.indexes[name]; ok {
+		return c.rebuildTableIndexesLocked(idx.TableName)
+	}
+	return fmt.Errorf("REINDEX: no table or index named %s", name)
 }
 
 // replaceTreeContentsLocked makes tree hold exactly entries, in place. The
