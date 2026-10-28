@@ -24,6 +24,9 @@ func TestOrderByExpressionInJoinAndAlias(t *testing.T) {
 		{`SELECT x, SUM(id) AS s FROM b GROUP BY x ORDER BY s * -1`, "5|3;3|2;2|1"},
 		{`SELECT id, ROW_NUMBER() OVER (ORDER BY x) AS rn FROM b ORDER BY -rn`, "3|3;2|2;1|1"},
 		{`SELECT id, x AS k FROM b ORDER BY ABS(k - 3), id`, "2|3;1|2;3|5"},
+		// A qualified column that is not selected (single table).
+		{`SELECT b.id FROM b ORDER BY b.x DESC`, "3;2;1"},
+		{`SELECT id FROM b ORDER BY b.x % 2, b.id DESC`, "1;3;2"},
 	} {
 		if got := rowsToStr(t, db, ctx, tc.sql); got != tc.want {
 			t.Errorf("%s = %q, want %q", tc.sql, got, tc.want)

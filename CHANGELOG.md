@@ -40,6 +40,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- `SELECT t.id FROM t ORDER BY t.s` ignored the ORDER BY item when the
+  qualified column was not in the SELECT list.
 - A derived table selecting `*` (or `t.*`) in a JOIN lost all its columns:
   `SELECT a.v, x.w FROM a JOIN (SELECT * FROM b) x ...` returned only `a.v`.
 - `SELECT owner, SUM(amt) FROM acc JOIN tx ...` with `amt` (unqualified) in a

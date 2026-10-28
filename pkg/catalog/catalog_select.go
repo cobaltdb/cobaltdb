@@ -1772,14 +1772,17 @@ func resolveOrderByColumnIndex(expr query.Expression, obIdx int, selectCols []se
 		if pos, ok := toFloat64(e.Value); ok {
 			return int(pos) - 1 // 1-based to 0-based
 		}
-	default:
-		// Expression ORDER BY (e.g., ORDER BY price * quantity)
-		// Match to the correct hidden ORDER BY column by index
-		targetName := "__orderby_" + strconv.Itoa(obIdx)
-		for idx, ci := range selectCols {
-			if ci.name == targetName {
-				return idx
-			}
+	}
+	// Expression ORDER BY (e.g., ORDER BY price * quantity), and a column
+	// that is not in the SELECT list but was added as a hidden expression
+	// column (addHiddenOrderByCols treats t.col like an expression): match
+	// the hidden ORDER BY column by index. A qualified column used to stop
+	// at the name lookup above, so ORDER BY t.s with s not selected was
+	// silently ignored.
+	targetName := "__orderby_" + strconv.Itoa(obIdx)
+	for idx, ci := range selectCols {
+		if ci.name == targetName {
+			return idx
 		}
 	}
 	return colIdx
