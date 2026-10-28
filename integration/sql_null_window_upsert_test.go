@@ -374,5 +374,16 @@ func TestUsingAndNaturalJoins(t *testing.T) {
 		{"natural", `SELECT a.id, b.bid FROM a NATURAL JOIN b ORDER BY a.id`, "2|5;4|8"},
 		{"chained USING", `SELECT a.id, c.cid FROM a LEFT JOIN b USING (k) JOIN c USING (k) ORDER BY a.id`, "1|10"},
 		{"alias naming a column", `SELECT a.id + 10 AS id, COUNT(*) FROM a JOIN b ON a.k = b.k GROUP BY a.id + 10 ORDER BY 1`, "12|2;14|2"},
+		// SELECT * shows a USING column once, first (it listed both).
+		{"star over USING", `SELECT * FROM a JOIN b USING (k) ORDER BY a.id, b.bid`, "2|2|2|5|2;2|2|2|8|9;2|4|9|5|2;2|4|9|8|9"},
+		{"star over NATURAL", `SELECT * FROM a NATURAL JOIN b ORDER BY a.id`, "2|2|2|5;2|9|4|8"},
 	})
+	rows, err := db.Query(ctx, `SELECT * FROM a FULL JOIN b USING (k)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	if got := strings.Join(rows.Columns(), ","); got != "k,id,x,bid,x" {
+		t.Errorf("SELECT * columns = %s, want k,id,x,bid,x", got)
+	}
 }

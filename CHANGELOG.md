@@ -44,7 +44,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cross joins (`COUNT(*) FROM a JOIN b USING (k)` counted every pair); an
   unqualified USING column of a RIGHT or FULL join read the left table
   (NULL for rows only the right table has); a second USING compared with
-  the table just before it instead of the joined column.
+  the table just before it instead of the joined column; `SELECT *`
+  listed the joined column of both tables (it is shown once, first).
 - Grouped joins: a SELECT expression whose alias named a column returned
   that column (`SELECT a.id + 10 AS id ... GROUP BY a.id + 10` gave a.id).
 - Authorization: tables read by subqueries in an upsert's update values

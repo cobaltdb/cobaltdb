@@ -3403,6 +3403,15 @@ func (cat *Catalog) normalizeUsingJoins(stmt *query.SelectStmt) *query.SelectStm
 		}
 		return &query.QualifiedIdentifier{Table: refName(sources[len(sources)-1]), Column: col}
 	}
+	// hidden[table][col]: columns SELECT * shows once, as the merged column.
+	hidden := map[*query.TableRef]map[string]bool{}
+	var usingOrder []string
+	hide := func(ref *query.TableRef, col string) {
+		if hidden[ref] == nil {
+			hidden[ref] = map[string]bool{}
+		}
+		hidden[ref][toLowerFast(col)] = true
+	}
 	for i, j := range joins {
 		if j == nil || j.Table == nil {
 			break
@@ -3426,6 +3435,15 @@ func (cat *Catalog) normalizeUsingJoins(stmt *query.SelectStmt) *query.SelectStm
 				}
 			}
 			for _, col := range using {
+				if _, seen := merged[toLowerFast(col)]; !seen {
+					usingOrder = append(usingOrder, col)
+				}
+				for _, src := range sources {
+					if def, ok := cat.resolveJoinTableDef(src); ok && def != nil && def.GetColumnIndex(col) >= 0 {
+						hide(src, col)
+					}
+				}
+				hide(j.Table, col)
 				right := &query.QualifiedIdentifier{Table: refName(j.Table), Column: col}
 				switch j.Type {
 				case query.TokenRight:
@@ -3450,6 +3468,7 @@ func (cat *Catalog) normalizeUsingJoins(stmt *query.SelectStmt) *query.SelectStm
 	if len(merged) == 0 {
 		return stmt
 	}
+	stmt.Columns = cat.expandUsingStar(stmt.Columns, sources, hidden, usingOrder)
 	sub := func(e query.Expression) query.Expression {
 		if e == nil {
 			return nil
@@ -3511,4 +3530,45 @@ func (cat *Catalog) naturalJoinColumns(left, right *query.TableRef) []string {
 		}
 	}
 	return common
+}
+
+// expandUsingStar expands a bare SELECT * over USING/NATURAL joins the
+// standard way: each merged column once, first, then every table's other
+// columns. It used to list the joined column of both tables. A source whose
+// columns are unknown leaves the star alone.
+func (cat *Catalog) expandUsingStar(columns []query.Expression, sources []*query.TableRef, hidden map[*query.TableRef]map[string]bool, usingOrder []string) []query.Expression {
+	starAt := -1
+	for i, col := range columns {
+		if st, ok := col.(*query.StarExpr); ok && st.Table == "" {
+			starAt = i
+			break
+		}
+	}
+	if starAt < 0 {
+		return columns
+	}
+	var expanded []query.Expression
+	for _, col := range usingOrder {
+		expanded = append(expanded, &query.Identifier{Name: col})
+	}
+	for _, src := range sources {
+		def, ok := cat.resolveJoinTableDef(src)
+		if !ok || def == nil {
+			return columns
+		}
+		name := src.Name
+		if src.Alias != "" {
+			name = src.Alias
+		}
+		for _, c := range def.Columns {
+			if hidden[src][toLowerFast(c.Name)] {
+				continue
+			}
+			expanded = append(expanded, &query.QualifiedIdentifier{Table: name, Column: c.Name})
+		}
+	}
+	out := make([]query.Expression, 0, len(columns)-1+len(expanded))
+	out = append(out, columns[:starAt]...)
+	out = append(out, expanded...)
+	return append(out, columns[starAt+1:]...)
 }
