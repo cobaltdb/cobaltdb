@@ -83,6 +83,18 @@ func (db *DB) tableIndexName(table, name string, cols []string) string {
 	return table + "_" + name
 }
 
+// indexNameOnTable resolves MySQL's DROP INDEX name ON table to the catalog
+// name: name itself, or the table-prefixed name tableIndexName gave it.
+func (db *DB) indexNameOnTable(table, name string) string {
+	if idx, err := db.catalog.GetIndex(name); err == nil && strings.EqualFold(idx.TableName, table) {
+		return name
+	}
+	if idx, err := db.catalog.GetIndex(table + "_" + name); err == nil && strings.EqualFold(idx.TableName, table) {
+		return table + "_" + name
+	}
+	return name
+}
+
 func (db *DB) executeCreateCollection(ctx context.Context, stmt *query.CreateCollectionStmt) (Result, error) {
 	if err := db.catalog.CreateCollection(stmt); err != nil {
 		return Result{}, err

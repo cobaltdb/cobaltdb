@@ -23,7 +23,7 @@ type Parser struct {
 // NewParser creates a new parser for the given tokens
 func NewParser(tokens []Token) *Parser {
 	return &Parser{
-		tokens: expandNamedWindows(tokens),
+		tokens: stripSchemaQualifiers(expandNamedWindows(tokens)),
 		pos:    0,
 	}
 }
@@ -1068,4 +1068,95 @@ func expandNamedWindows(tokens []Token) []Token {
 		}
 	}
 	return out
+}
+
+// stripSchemaQualifiers drops database qualifiers the parser has no place
+// for: the engine has one database, so app.orders names orders. It strips
+// schema.table where a statement names a table (statement-initial UPDATE
+// and DESCRIBE/DESC, INTO, TABLE/TABLES, top-level FROM, INDEX name ON,
+// REFERENCES) and schema.table.column anywhere. FROM and JOIN table
+// references in queries are handled by parseTableRef, and
+// information_schema qualifiers are kept.
+func stripSchemaQualifiers(tokens []Token) []Token {
+	isName := func(i int) bool {
+		return i >= 0 && i < len(tokens) && (tokens[i].Type == TokenIdentifier || tokens[i].Quoted)
+	}
+	dotted := func(i int) bool { // tokens[i] . tokens[i+2]
+		return isName(i) && i+2 < len(tokens) && tokens[i+1].Type == TokenDot && tokens[i+2].Literal != "" &&
+			tokens[i+2].Type != TokenEOF && !strings.EqualFold(tokens[i].Literal, "information_schema")
+	}
+	found := false
+	for i := range tokens {
+		if dotted(i) {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return tokens
+	}
+	out := make([]Token, 0, len(tokens))
+	depth := 0
+	stmtStart := 0 // index in out where the current statement starts
+	for i := 0; i < len(tokens); i++ {
+		tok := tokens[i]
+		switch tok.Type {
+		case TokenLParen:
+			depth++
+		case TokenRParen:
+			depth--
+		case TokenSemicolon:
+			stmtStart = len(out) + 1
+		}
+		if dotted(i) {
+			// schema.table.column -> table.column
+			if dotted(i+2) && isName(i+2) {
+				i++ // drop schema and its dot
+				continue
+			}
+			if tableNamePosition(out, stmtStart, depth) {
+				i++
+				continue
+			}
+		}
+		out = append(out, tok)
+	}
+	return out
+}
+
+// tableNamePosition reports whether the next token of a statement (after
+// prev, which starts at stmtStart) names a table.
+func tableNamePosition(prev []Token, stmtStart, depth int) bool {
+	n := len(prev)
+	if n == 0 || n <= stmtStart {
+		return false
+	}
+	last := prev[n-1]
+	first := n-1 == stmtStart
+	switch {
+	case last.Type == TokenUpdate, strings.EqualFold(last.Literal, "DESCRIBE"), strings.EqualFold(last.Literal, "DESC"):
+		return first
+	case last.Type == TokenInto, last.Type == TokenTable, last.Type == TokenTables,
+		strings.EqualFold(last.Literal, "REFERENCES"), strings.EqualFold(last.Literal, "TRUNCATE"):
+		return true
+	case last.Type == TokenFrom:
+		return depth == 0
+	case last.Type == TokenExists:
+		// DROP TABLE IF EXISTS / CREATE TABLE IF NOT EXISTS
+		return n-2 >= stmtStart && (prev[n-2].Type == TokenIf || prev[n-2].Type == TokenNot)
+	case last.Type == TokenOn:
+		// CREATE [UNIQUE] INDEX name ON / DROP INDEX name ON
+		return n >= 3 && prev[n-3].Type == TokenIndex
+	case last.Type == TokenComma:
+		// DROP TABLE a.t, b.u
+		for i := n - 2; i >= stmtStart; i-- {
+			if prev[i].Type == TokenTable {
+				return true
+			}
+			if prev[i].Type != TokenComma && prev[i].Type != TokenIdentifier && !prev[i].Quoted {
+				return false
+			}
+		}
+	}
+	return false
 }

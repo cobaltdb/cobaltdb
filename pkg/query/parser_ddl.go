@@ -1455,6 +1455,17 @@ func (p *Parser) parseDropTable() (*DropTableStmt, error) {
 		return nil, err
 	}
 	stmt.Table = table.Literal
+	for p.match(TokenComma) {
+		more, err := p.expect(TokenIdentifier)
+		if err != nil {
+			return nil, err
+		}
+		stmt.More = append(stmt.More, more.Literal)
+	}
+	// MySQL's RESTRICT / CASCADE do nothing.
+	if isKeywordIdentifier(p.current(), "RESTRICT") || p.current().Type == TokenCascade {
+		p.advance()
+	}
 
 	return stmt, nil
 }
@@ -1476,6 +1487,13 @@ func (p *Parser) parseDropIndex() (*DropIndexStmt, error) {
 		return nil, err
 	}
 	stmt.Index = index.Literal
+	if p.match(TokenOn) {
+		table, err := p.expect(TokenIdentifier)
+		if err != nil {
+			return nil, err
+		}
+		stmt.Table = table.Literal
+	}
 
 	return stmt, nil
 }

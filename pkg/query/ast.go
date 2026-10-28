@@ -526,6 +526,7 @@ func (s *CreateForeignTableStmt) statementNode()   {}
 type DropTableStmt struct {
 	IfExists bool
 	Table    string
+	More     []string // DROP TABLE a, b, c: the tables after the first
 }
 
 func (s *DropTableStmt) nodeType() string { return "DropTableStmt" }
@@ -558,6 +559,7 @@ func (s *CreateVectorIndexStmt) statementNode()   {}
 type DropIndexStmt struct {
 	IfExists bool
 	Index    string
+	Table    string // MySQL DROP INDEX name ON table
 }
 
 func (s *DropIndexStmt) nodeType() string { return "DropIndexStmt" }

@@ -194,6 +194,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Schema-qualified names everywhere a table is named (`CREATE/ALTER/DROP/
+  TRUNCATE TABLE app.t`, `INSERT INTO app.t`, `DELETE FROM app.t`,
+  `CREATE INDEX ... ON app.t`, `REFERENCES app.t`, `app.t.col`); MySQL
+  `DROP INDEX name ON table` and `DROP TABLE a, b, ...`.
 - MySQL query syntax: `BINARY x`, `x COLLATE name`, index hints
   (`USE|FORCE|IGNORE INDEX|KEY [FOR ...] (...)`, ignored), `STRAIGHT_JOIN`,
   SELECT modifiers (`SQL_NO_CACHE`, `HIGH_PRIORITY`, `SQL_CALC_FOUND_ROWS`,

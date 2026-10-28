@@ -526,6 +526,19 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 		}
 		return result, err
 	case *query.DropTableStmt:
+		if len(s.More) > 0 {
+			// DROP TABLE a, b: one table at a time, stopping at the first
+			// failure as MySQL does.
+			var total Result
+			for _, name := range append([]string{s.Table}, s.More...) {
+				r, err := db.execute(ctx, "", &query.DropTableStmt{IfExists: s.IfExists, Table: name}, args)
+				if err != nil {
+					return total, err
+				}
+				total.RowsAffected += r.RowsAffected
+			}
+			return total, nil
+		}
 		return db.dispatchDDL(ctx, "DROP_TABLE", s.Table, func() (Result, error) { return db.executeDropTable(ctx, s) }, audit.WithTable(s.Table))
 	case *query.DropCollectionStmt:
 		return db.dispatchDDL(ctx, "DROP_COLLECTION", s.Name, func() (Result, error) { return db.executeDropCollection(ctx, s) }, audit.WithTable(s.Name))
@@ -771,6 +784,9 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 		// These are query-like statements that return rows — use Query() instead
 		return Result{}, errors.New("use Query() instead of Exec() for SELECT/SHOW statements")
 	case *query.DropIndexStmt:
+		if s.Table != "" {
+			s = &query.DropIndexStmt{IfExists: s.IfExists, Index: db.indexNameOnTable(s.Table, s.Index), Table: s.Table}
+		}
 		// Try FTS index first, then regular index
 		if _, err := db.catalog.GetFTSIndex(s.Index); err == nil {
 			if err := db.catalog.DropFTSIndex(s.Index); err != nil {

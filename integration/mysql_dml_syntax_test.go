@@ -98,3 +98,36 @@ func TestMySQLQuerySyntax(t *testing.T) {
 		{"str_to_date time", `SELECT STR_TO_DATE('May 5, 2023 3:04 PM', '%M %e, %Y %l:%i %p')`, "2023-05-05 15:04:00"},
 	})
 }
+
+// TestSchemaQualifiedNames: db.table was a parse error in DDL and DML
+// (CREATE/ALTER/DROP/TRUNCATE TABLE, INSERT INTO, DELETE FROM, CREATE
+// INDEX ... ON, REFERENCES, db.table.column), MySQL's DROP INDEX name ON
+// table and DROP TABLE a, b were parse errors.
+func TestSchemaQualifiedNames(t *testing.T) {
+	db, ctx := p2db(t)
+	defer func() { _ = db.Close() }()
+	for _, s := range []string{
+		"CREATE TABLE app.p (id INTEGER PRIMARY KEY)",
+		"CREATE TABLE IF NOT EXISTS `app`.`t` (id INTEGER PRIMARY KEY, pid INT REFERENCES app.p(id), v INT, KEY k (v))",
+		"CREATE TABLE u (id INTEGER PRIMARY KEY, v INT, KEY k (v))",
+		"INSERT INTO app.p VALUES (1)",
+		"INSERT INTO app.t (id, pid, v) VALUES (1, 1, 1), (2, 1, 2)",
+		"UPDATE app.t SET v = 5 WHERE id = 1",
+		"DELETE FROM app.t WHERE id = 2",
+		"ALTER TABLE app.t ADD COLUMN w INT",
+		"CREATE INDEX t_w ON app.t (w)",
+		"DROP INDEX k ON u", // u's k was named u_k (k is t's)
+		"DROP INDEX t_w ON app.t",
+	} {
+		mustExec(t, db, ctx, s)
+	}
+	runCases(t, db, ctx, []struct{ name, sql, want string }{
+		{"three-part column", `SELECT app.t.id, t.v FROM app.t`, "1|5"},
+		{"indexes left", `SELECT index_name FROM information_schema.statistics WHERE index_name <> 'PRIMARY' ORDER BY 1`, "k"},
+	})
+	mustExec(t, db, ctx, "TRUNCATE TABLE app.t")
+	mustExec(t, db, ctx, "DROP TABLE IF EXISTS app.t, u, nosuch")
+	runCases(t, db, ctx, []struct{ name, sql, want string }{
+		{"dropped", `SHOW TABLES`, "p"},
+	})
+}
