@@ -173,19 +173,36 @@ func (p *Parser) parseCreateTable() (*CreateTableStmt, error) {
 			if _, err := p.expect(TokenLParen); err != nil {
 				return nil, err
 			}
-			// Parse column names
-			for {
-				col, err := p.expect(TokenIdentifier)
-				if err != nil {
-					return nil, err
-				}
-				stmt.PrimaryKey = append(stmt.PrimaryKey, col.Literal)
-				if !p.match(TokenComma) {
-					break
-				}
+			cols, err := p.parseIndexColumnList()
+			if err != nil {
+				return nil, err
 			}
+			stmt.PrimaryKey = append(stmt.PrimaryKey, cols...)
 			if _, err := p.expect(TokenRParen); err != nil {
 				return nil, err
+			}
+			p.skipIndexOptions()
+			if !p.match(TokenComma) {
+				break
+			}
+			continue
+		}
+
+		// MySQL in-table index definitions: KEY|INDEX [name] (cols) and
+		// FULLTEXT|SPATIAL [KEY|INDEX] [name] (cols). FULLTEXT/SPATIAL are
+		// accepted and ignored (MATCH ... AGAINST does not use an index).
+		if p.isTableIndexDefinition() {
+			ignored := p.current().Type == TokenFulltext || isKeywordIdentifier(p.current(), "SPATIAL")
+			p.advance()
+			if ignored && (p.current().Type == TokenKey || p.current().Type == TokenIndex) {
+				p.advance()
+			}
+			name, cols, err := p.parseTableIndexBody()
+			if err != nil {
+				return nil, err
+			}
+			if !ignored {
+				stmt.Indexes = append(stmt.Indexes, TableIndexDef{Name: name, Columns: cols})
 			}
 			if !p.match(TokenComma) {
 				break
@@ -193,23 +210,19 @@ func (p *Parser) parseCreateTable() (*CreateTableStmt, error) {
 			continue
 		}
 
-		// Check for table-level UNIQUE (col, ...) constraint.
-		if p.current().Type == TokenUnique && p.peek().Type == TokenLParen {
+		// Check for table-level UNIQUE [KEY|INDEX] [name] (col, ...) constraint.
+		if p.current().Type == TokenUnique && (p.peek().Type == TokenLParen || p.peek().Type == TokenKey ||
+			p.peek().Type == TokenIndex || p.peek().Type == TokenIdentifier) {
 			p.advance() // consume UNIQUE
-			p.advance() // consume (
-			var cols []string
-			for {
-				col, err := p.expect(TokenIdentifier)
-				if err != nil {
-					return nil, err
-				}
-				cols = append(cols, col.Literal)
-				if !p.match(TokenComma) {
-					break
-				}
+			if p.current().Type == TokenKey || p.current().Type == TokenIndex {
+				p.advance()
 			}
-			if _, err := p.expect(TokenRParen); err != nil {
+			name, cols, err := p.parseTableIndexBody()
+			if err != nil {
 				return nil, err
+			}
+			if constraintName == "" {
+				constraintName = name
 			}
 			if constraintName != "" {
 				stmt.NamedUniqueConstraints = append(stmt.NamedUniqueConstraints, UniqueConstraintDef{Name: constraintName, Columns: cols})
@@ -256,6 +269,10 @@ func (p *Parser) parseCreateTable() (*CreateTableStmt, error) {
 	}
 
 	if _, err := p.expect(TokenRParen); err != nil {
+		return nil, err
+	}
+
+	if err := p.parseTableOptions(stmt); err != nil {
 		return nil, err
 	}
 
@@ -594,13 +611,42 @@ func (p *Parser) parseColumnDef() (*ColumnDef, error) {
 	col := &ColumnDef{Name: name.Literal}
 
 	// Data type
-	switch p.current().Type {
-	case TokenInteger, TokenText, TokenReal, TokenBlob, TokenBoolean, TokenJSON, TokenDate, TokenTimestamp, TokenDatetime, TokenVector:
+	var enumValues []Expression
+	switch {
+	case p.current().Type == TokenInteger, p.current().Type == TokenText, p.current().Type == TokenReal,
+		p.current().Type == TokenBlob, p.current().Type == TokenBoolean, p.current().Type == TokenJSON,
+		p.current().Type == TokenDate, p.current().Type == TokenTimestamp, p.current().Type == TokenDatetime,
+		p.current().Type == TokenVector:
 		col.Type = p.current().Type
 		p.advance()
+	case isKeywordIdentifier(p.current(), "ENUM") || p.current().Type == TokenSet:
+		// MySQL ENUM('a','b') is stored as TEXT limited to its values by an
+		// implicit CHECK; SET('a','b') as unrestricted TEXT.
+		isEnum := p.current().Type != TokenSet
+		col.Type = TokenText
+		p.advance()
+		if _, err := p.expect(TokenLParen); err != nil {
+			return nil, err
+		}
+		for {
+			tok, err := p.expect(TokenString)
+			if err != nil {
+				return nil, err
+			}
+			if isEnum {
+				enumValues = append(enumValues, &StringLiteral{Value: tok.Literal})
+			}
+			if !p.match(TokenComma) {
+				break
+			}
+		}
+		if _, err := p.expect(TokenRParen); err != nil {
+			return nil, err
+		}
 	default:
 		return nil, fmt.Errorf("expected data type, got %s", p.current().Literal)
 	}
+	unsigned := false
 
 	// Parse optional type parameters like VARCHAR(255), DECIMAL(10,2), CHAR(50), VECTOR(768)
 	if p.current().Type == TokenLParen {
@@ -632,7 +678,59 @@ func (p *Parser) parseColumnDef() (*ColumnDef, error) {
 
 	// Column constraints
 	pendingConstraintName := ""
+	defer func() {
+		// Fold the implicit ENUM and UNSIGNED checks into the column CHECK.
+		var implicit Expression
+		if len(enumValues) > 0 {
+			implicit = &InExpr{Expr: &Identifier{Name: col.Name}, List: enumValues}
+		}
+		if unsigned {
+			ge := &BinaryExpr{Left: &Identifier{Name: col.Name}, Operator: TokenGte, Right: &NumberLiteral{Value: 0, Raw: "0"}}
+			if implicit == nil {
+				implicit = ge
+			} else {
+				implicit = &BinaryExpr{Left: implicit, Operator: TokenAnd, Right: ge}
+			}
+		}
+		if implicit == nil {
+			return
+		}
+		if col.Check == nil {
+			col.Check = implicit
+		} else {
+			col.Check = &BinaryExpr{Left: col.Check, Operator: TokenAnd, Right: implicit}
+		}
+	}()
 	for {
+		switch {
+		case isKeywordIdentifier(p.current(), "UNSIGNED"):
+			// MySQL UNSIGNED: values below zero are rejected (implicit CHECK).
+			unsigned = true
+			p.advance()
+			continue
+		case isKeywordIdentifier(p.current(), "SIGNED"), isKeywordIdentifier(p.current(), "ZEROFILL"):
+			p.advance()
+			continue
+		case p.current().Type == TokenNull:
+			// Explicit NULL: the default.
+			p.advance()
+			continue
+		case isKeywordIdentifier(p.current(), "COMMENT"):
+			p.advance()
+			if _, err := p.expect(TokenString); err != nil {
+				return nil, err
+			}
+			continue
+		case isKeywordIdentifier(p.current(), "CHARSET"):
+			p.advance()
+			p.advance()
+			continue
+		case isKeywordIdentifier(p.current(), "CHARACTER") && (p.peek().Type == TokenSet || isKeywordIdentifier(p.peek(), "SET")):
+			p.advance()
+			p.advance()
+			p.advance()
+			continue
+		}
 		if isKeywordIdentifier(p.current(), "CONSTRAINT") {
 			p.advance()
 			nameTok, err := p.expect(TokenIdentifier)
@@ -798,6 +896,14 @@ func (p *Parser) parseIndexColumnList() ([]string, error) {
 func (p *Parser) consumeIndexColumnModifiers() error {
 	for {
 		switch {
+		case p.current().Type == TokenLParen && p.peek().Type == TokenNumber:
+			// MySQL key prefix length: `email`(191). The whole value is
+			// indexed.
+			p.advance()
+			p.advance()
+			if _, err := p.expect(TokenRParen); err != nil {
+				return err
+			}
 		case p.current().Type == TokenAsc || p.current().Type == TokenDesc:
 			p.advance()
 		case p.current().Type == TokenIdentifier && strings.EqualFold(p.current().Literal, "COLLATE"):
@@ -809,6 +915,138 @@ func (p *Parser) consumeIndexColumnModifiers() error {
 		default:
 			return nil
 		}
+	}
+}
+
+// isTableIndexDefinition reports whether CREATE TABLE's next element is a
+// MySQL index definition (KEY|INDEX [name] (...), FULLTEXT|SPATIAL ...)
+// rather than a column that happens to be named key or index
+// (key TEXT PRIMARY KEY).
+func (p *Parser) isTableIndexDefinition() bool {
+	tok := p.current()
+	if tok.Quoted {
+		return false
+	}
+	if tok.Type == TokenFulltext || isKeywordIdentifier(tok, "SPATIAL") {
+		next := p.peek()
+		return next.Type == TokenKey || next.Type == TokenIndex || next.Type == TokenLParen ||
+			(next.Type == TokenIdentifier && p.tokenAt(p.pos+2).Type == TokenLParen)
+	}
+	if tok.Type != TokenKey && tok.Type != TokenIndex {
+		return false
+	}
+	next := p.peek()
+	if next.Type == TokenLParen || next.Type == TokenUsing {
+		return true
+	}
+	if next.Type != TokenIdentifier || isKeywordIdentifier(next, "ENUM") {
+		return false
+	}
+	after := p.tokenAt(p.pos + 2)
+	return after.Type == TokenLParen || after.Type == TokenUsing
+}
+
+func (p *Parser) tokenAt(i int) Token {
+	if i < 0 || i >= len(p.tokens) {
+		return Token{Type: TokenEOF}
+	}
+	return p.tokens[i]
+}
+
+// parseTableIndexBody parses "[name] (col, ...)" and the trailing index
+// options of an index defined inside CREATE TABLE.
+func (p *Parser) parseTableIndexBody() (string, []string, error) {
+	name := ""
+	if p.current().Type == TokenIdentifier {
+		name = p.current().Literal
+		p.advance()
+	}
+	p.skipIndexOptions()
+	if _, err := p.expect(TokenLParen); err != nil {
+		return "", nil, err
+	}
+	cols, err := p.parseIndexColumnList()
+	if err != nil {
+		return "", nil, err
+	}
+	if _, err := p.expect(TokenRParen); err != nil {
+		return "", nil, err
+	}
+	p.skipIndexOptions()
+	return name, cols, nil
+}
+
+// skipIndexOptions skips MySQL index options that do not change semantics:
+// USING BTREE|HASH, COMMENT 'text', KEY_BLOCK_SIZE [=] n, VISIBLE,
+// INVISIBLE.
+func (p *Parser) skipIndexOptions() {
+	for {
+		switch {
+		case p.current().Type == TokenUsing:
+			p.advance()
+			p.advance()
+		case isKeywordIdentifier(p.current(), "COMMENT"):
+			p.advance()
+			p.advance()
+		case isKeywordIdentifier(p.current(), "KEY_BLOCK_SIZE"):
+			p.advance()
+			p.match(TokenEq)
+			p.advance()
+		case isKeywordIdentifier(p.current(), "VISIBLE"), isKeywordIdentifier(p.current(), "INVISIBLE"):
+			p.advance()
+		default:
+			return
+		}
+	}
+}
+
+// parseTableOptions consumes MySQL table options after CREATE TABLE's
+// column list (ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=... COMMENT=...
+// ROW_FORMAT=... AUTO_INCREMENT=n), as mysqldump writes them. Only
+// AUTO_INCREMENT is used; storage is not configurable per table.
+func (p *Parser) parseTableOptions(stmt *CreateTableStmt) error {
+	for {
+		tok := p.current()
+		if tok.Type == TokenEOF || tok.Type == TokenSemicolon || tok.Type == TokenPartition {
+			return nil
+		}
+		if tok.Type == TokenComma {
+			p.advance()
+			continue
+		}
+		name := strings.ToUpper(tok.Literal)
+		if tok.Type == TokenDefault {
+			// DEFAULT CHARSET=..., DEFAULT COLLATE=..., DEFAULT CHARACTER SET ...
+			p.advance()
+			name = strings.ToUpper(p.current().Literal)
+		}
+		switch name {
+		case "ENGINE", "CHARSET", "COLLATE", "COMMENT", "ROW_FORMAT", "KEY_BLOCK_SIZE",
+			"STATS_PERSISTENT", "STATS_AUTO_RECALC", "STATS_SAMPLE_PAGES", "PACK_KEYS",
+			"CHECKSUM", "DELAY_KEY_WRITE", "MAX_ROWS", "MIN_ROWS", "AVG_ROW_LENGTH",
+			"COMPRESSION", "ENCRYPTION", "INSERT_METHOD", "TABLESPACE", "AUTO_INCREMENT":
+			p.advance()
+		case "CHARACTER":
+			p.advance()
+			if !isKeywordIdentifier(p.current(), "SET") && p.current().Type != TokenSet {
+				return fmt.Errorf("expected SET after CHARACTER, got %s", p.current().Literal)
+			}
+			p.advance()
+		default:
+			return nil
+		}
+		p.match(TokenEq)
+		if p.current().Type == TokenEOF {
+			return fmt.Errorf("missing value for table option %s", name)
+		}
+		if name == "AUTO_INCREMENT" {
+			n, err := strconv.ParseInt(p.current().Literal, 10, 64)
+			if err != nil || n < 0 {
+				return fmt.Errorf("invalid AUTO_INCREMENT table option: %s", p.current().Literal)
+			}
+			stmt.AutoIncrementStart = n
+		}
+		p.advance()
 	}
 }
 
@@ -1343,6 +1581,16 @@ func (p *Parser) parseAlterTable() (*AlterTableStmt, error) {
 		}
 
 	case TokenIdentifier:
+		if (strings.EqualFold(p.current().Literal, "ENABLE") || strings.EqualFold(p.current().Literal, "DISABLE")) &&
+			isKeywordIdentifier(p.peek(), "KEYS") {
+			// MySQL's ALTER TABLE ... DISABLE|ENABLE KEYS (mysqldump wraps
+			// every INSERT block in them) only defers non-unique index
+			// maintenance; indexes here are always maintained.
+			p.advance()
+			p.advance()
+			stmt.Action = "KEYS_HINT"
+			return stmt, nil
+		}
 		if !strings.EqualFold(p.current().Literal, "ENABLE") {
 			return nil, fmt.Errorf("expected ADD, DROP, RENAME, or ENABLE, got %s", p.current().Literal)
 		}

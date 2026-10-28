@@ -156,6 +156,15 @@ func (p *Parser) parseStatement() (Statement, error) {
 		if isKeywordIdentifier(p.current(), "REINDEX") {
 			return p.parseReindex()
 		}
+		if (isKeywordIdentifier(p.current(), "LOCK") || isKeywordIdentifier(p.current(), "UNLOCK")) &&
+			(p.peek().Type == TokenTables || p.peek().Type == TokenTable) {
+			stmt := &LockTablesStmt{Unlock: isKeywordIdentifier(p.current(), "UNLOCK")}
+			// The table list and lock modes are not used.
+			for p.current().Type != TokenEOF && p.current().Type != TokenSemicolon {
+				p.advance()
+			}
+			return stmt, nil
+		}
 		return nil, fmt.Errorf("unexpected token: %s", p.current().Literal)
 	}
 }

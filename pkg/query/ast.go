@@ -472,6 +472,17 @@ type CreateTableStmt struct {
 	UniqueConstraints      [][]string
 	NamedUniqueConstraints []UniqueConstraintDef
 	CheckConstraints       []CheckConstraintDef
+	// Indexes are MySQL in-table KEY/INDEX definitions (non-unique; UNIQUE
+	// KEY becomes a unique constraint).
+	Indexes []TableIndexDef
+	// AutoIncrementStart is the AUTO_INCREMENT=N table option (0 = unset).
+	AutoIncrementStart int64
+}
+
+// TableIndexDef is a KEY/INDEX definition inside CREATE TABLE.
+type TableIndexDef struct {
+	Name    string
+	Columns []string
 }
 
 func (s *CreateTableStmt) nodeType() string { return "CreateTableStmt" }
@@ -1518,6 +1529,16 @@ type AnalyzeStmt struct {
 
 func (s *AnalyzeStmt) nodeType() string { return "AnalyzeStmt" }
 func (s *AnalyzeStmt) statementNode()   {}
+
+// LockTablesStmt is MySQL's LOCK TABLES ... / UNLOCK TABLES, accepted as a
+// no-op so mysqldump output imports: statements are already isolated by
+// the engine's own locking and transactions.
+type LockTablesStmt struct {
+	Unlock bool
+}
+
+func (s *LockTablesStmt) nodeType() string { return "LockTablesStmt" }
+func (s *LockTablesStmt) statementNode()   {}
 
 // ReindexStmt represents REINDEX [table | index]: rebuild secondary indexes
 // from the table rows (all tables when Name is empty).

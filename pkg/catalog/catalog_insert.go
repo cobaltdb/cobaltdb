@@ -85,7 +85,7 @@ func (c *Catalog) buildInsertSnapshot(table *TableDef, stmt *query.InsertStmt, a
 	// FK referenced tables.
 	if len(table.ForeignKeys) > 0 {
 		snap.fkRefs = make(map[string]fkSnapshot, len(table.ForeignKeys))
-		for _, fk := range table.ForeignKeys {
+		for _, fk := range c.enforcedForeignKeys(table) {
 			if _, ok := snap.fkRefs[fk.ReferencedTable]; ok {
 				continue
 			}
@@ -453,7 +453,7 @@ func referencedRowExistsSnapshot(refTable *TableDef, refTree btree.TreeStore, pe
 // checkForeignKeyConstraintsSnapshot is the lock-free variant that uses
 // pre-snapshot referenced tables instead of reading c.tables/c.tableTrees.
 func (c *Catalog) checkForeignKeyConstraintsSnapshot(table *TableDef, rowValues []interface{}, ts *catalogTxnState, fkRefs map[string]fkSnapshot) error {
-	for _, fk := range table.ForeignKeys {
+	for _, fk := range c.enforcedForeignKeys(table) {
 		fkValues, skip := foreignKeyValuesForRow(table, fk, rowValues)
 		if skip {
 			continue
@@ -2477,7 +2477,7 @@ func (c *Catalog) checkRowConstraints(table *TableDef, rowValues []interface{}, 
 // NULL values skip FK checking per SQL standard.
 func (c *Catalog) checkForeignKeyConstraints(table *TableDef, rowValues []interface{}, ts *catalogTxnState) error {
 	fke := NewForeignKeyEnforcer(c)
-	for _, fk := range table.ForeignKeys {
+	for _, fk := range c.enforcedForeignKeys(table) {
 		fkValues, skip := foreignKeyValuesForRow(table, fk, rowValues)
 		if skip {
 			continue

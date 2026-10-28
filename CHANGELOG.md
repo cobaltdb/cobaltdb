@@ -160,6 +160,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- mysqldump files import through the MySQL protocol: executable comments
+  (`/*!40101 ... */`) run their content; `LOCK TABLES`/`UNLOCK TABLES` and
+  `ALTER TABLE ... DISABLE|ENABLE KEYS` are accepted as no-ops; CREATE
+  TABLE takes `KEY`/`INDEX`/`UNIQUE KEY name (col(n), ...)` definitions
+  (FULLTEXT/SPATIAL keys are ignored), table options (`ENGINE=`, `CHARSET=`,
+  `COLLATE=`, `COMMENT=`, `AUTO_INCREMENT=n` sets the next id), column
+  `UNSIGNED` (enforced as `>= 0`), `ENUM(...)` (TEXT limited to its
+  values), `SET(...)`, an explicit `NULL`, `COMMENT` and `CHARACTER SET`.
+- `SET FOREIGN_KEY_CHECKS=0|1` per MySQL connection (`engine.Session`,
+  `engine.WithSession`), including mysqldump's
+  `SET @OLD_FOREIGN_KEY_CHECKS=@@FOREIGN_KEY_CHECKS` save/restore through
+  user variables. With checks off, child rows are not checked, parent
+  deletes/updates neither fail nor cascade, and a referenced table can be
+  dropped; nothing is re-checked when checks are turned back on.
 - MySQL column attribute `ON UPDATE <expr>` (typically
   `ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP`,
   common in mysqldump output and ORM schemas; it was a parse error). The

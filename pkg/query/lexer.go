@@ -18,6 +18,9 @@ type Lexer struct {
 	ch      byte
 	line    int
 	column  int
+	// inExecComment is set inside a MySQL executable comment
+	// (/*!40101 ... */), whose content is lexed as SQL.
+	inExecComment bool
 }
 
 // NewLexer creates a new lexer for the given input
@@ -64,6 +67,27 @@ func (l *Lexer) skipWhitespaceAndComments() bool {
 			for l.ch != '\n' && l.ch != 0 {
 				l.readChar()
 			}
+			continue
+		}
+		if l.inExecComment && l.ch == '*' && l.peekChar() == '/' {
+			l.readChar() // skip *
+			l.readChar() // skip /
+			l.inExecComment = false
+			continue
+		}
+		if l.ch == '/' && l.peekChar() == '*' && !l.inExecComment &&
+			l.readPos+1 < len(l.input) && l.input[l.readPos+1] == '!' {
+			// MySQL executable comment: /*!NNNNN stmt */ runs stmt on a
+			// server of version NNNNN or later, which mysqldump uses for
+			// its SET and ALTER TABLE ... DISABLE KEYS lines. Lex the
+			// content as SQL (the version is always satisfied).
+			l.readChar() // skip /
+			l.readChar() // skip *
+			l.readChar() // skip !
+			for i := 0; i < 6 && l.ch >= '0' && l.ch <= '9'; i++ {
+				l.readChar()
+			}
+			l.inExecComment = true
 			continue
 		}
 		if l.ch == '/' && l.peekChar() == '*' {

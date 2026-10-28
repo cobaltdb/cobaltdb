@@ -49,12 +49,38 @@ func (db *DB) executeCreateTable(ctx context.Context, stmt *query.CreateTableStm
 		}
 	}
 	for _, constraint := range stmt.NamedUniqueConstraints {
-		idx := &query.CreateIndexStmt{Index: constraint.Name, Table: stmt.Table, Columns: constraint.Columns, Unique: true}
+		idx := &query.CreateIndexStmt{Index: db.tableIndexName(stmt.Table, constraint.Name, constraint.Columns), Table: stmt.Table, Columns: constraint.Columns, Unique: true}
 		if err := db.catalog.CreateIndex(idx); err != nil {
 			return Result{}, cleanupOnError(fmt.Errorf("creating unique constraint %s: %w", constraint.Name, err))
 		}
 	}
+	// MySQL in-table KEY/INDEX definitions.
+	for _, def := range stmt.Indexes {
+		idx := &query.CreateIndexStmt{Index: db.tableIndexName(stmt.Table, def.Name, def.Columns), Table: stmt.Table, Columns: def.Columns}
+		if err := db.catalog.CreateIndex(idx); err != nil {
+			return Result{}, cleanupOnError(fmt.Errorf("creating index %s: %w", idx.Index, err))
+		}
+	}
+	if stmt.AutoIncrementStart > 1 {
+		if err := db.catalog.SetAutoIncrementStart(stmt.Table, stmt.AutoIncrementStart); err != nil {
+			return Result{}, cleanupOnError(err)
+		}
+	}
 	return Result{RowsAffected: 0}, nil
+}
+
+// tableIndexName picks the catalog name of an index defined inside CREATE
+// TABLE. Index names are catalog-wide here but per table in MySQL, where
+// dumps commonly reuse a name (KEY `user_id`) in several tables: a name
+// that is free is kept, otherwise it is prefixed with the table name.
+func (db *DB) tableIndexName(table, name string, cols []string) string {
+	if name == "" {
+		name = table + "_" + strings.Join(cols, "_") + "_idx"
+	}
+	if _, err := db.catalog.GetIndex(name); err != nil {
+		return name
+	}
+	return table + "_" + name
 }
 
 func (db *DB) executeCreateCollection(ctx context.Context, stmt *query.CreateCollectionStmt) (Result, error) {
@@ -229,6 +255,10 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 		}
 	case "ENABLE_RLS":
 		if err := db.catalog.EnableRLSTable(stmt.Table); err != nil {
+			return Result{}, err
+		}
+	case "KEYS_HINT":
+		if _, err := db.catalog.GetTable(stmt.Table); err != nil {
 			return Result{}, err
 		}
 	default:

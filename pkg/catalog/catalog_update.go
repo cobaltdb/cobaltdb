@@ -227,7 +227,7 @@ func (c *Catalog) buildUpdateSnapshot(snap *updateSnapshot, table *TableDef, stm
 		} else {
 			clear(snap.fkRefs)
 		}
-		for _, fk := range table.ForeignKeys {
+		for _, fk := range c.enforcedForeignKeys(table) {
 			if _, ok := snap.fkRefs[fk.ReferencedTable]; ok {
 				continue
 			}
@@ -431,7 +431,7 @@ func (c *Catalog) checkConstraintsForUpdate(table *TableDef, tree btree.TreeStor
 	}
 
 	// Check FOREIGN KEY constraints using the snapshot FK references
-	for _, fk := range table.ForeignKeys {
+	for _, fk := range c.enforcedForeignKeys(table) {
 		if !foreignKeyColumnsChanged(table, fk, oldRow, newRow) {
 			continue
 		}
@@ -1705,7 +1705,7 @@ func (c *Catalog) processUpdateRowData(ctx context.Context, table *TableDef, tre
 
 	// Check FOREIGN KEY constraints on updated columns
 	fke := NewForeignKeyEnforcer(c)
-	for _, fk := range table.ForeignKeys {
+	for _, fk := range c.enforcedForeignKeys(table) {
 		if !foreignKeyColumnsChanged(table, fk, row, updatedRow) {
 			continue
 		}

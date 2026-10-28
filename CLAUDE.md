@@ -381,6 +381,18 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `windowFrameResolver` (`catalog_window.go`); RANGE uses peers for CURRENT
   ROW and value distance for `n PRECEDING/FOLLOWING` (one numeric ORDER BY
   item). Named windows (`WINDOW w AS (...)`) are not supported (parse error).
+- **MySQL sessions and dumps** — `engine.Session` (attached per MySQL
+  connection with `engine.WithSession`) holds `FOREIGN_KEY_CHECKS` and
+  user variables set by SET (`session.go`); `DB.execute` binds
+  `Catalog.DisableForeignKeyChecks` to the statement's goroutine while the
+  session has checks off, and the catalog's child checks
+  (`enforcedForeignKeys`), the enforcer's parent actions and DROP TABLE's
+  reference check honor it. Without a session SET has no effect. User
+  variables are only used by SET itself (`SELECT @v` returns NULL). The
+  parser accepts mysqldump syntax (executable comments, LOCK TABLES, in-table
+  KEY definitions, table options, UNSIGNED/ENUM; see
+  `integration/mysqldump_import_test.go`). Index names are catalog-wide, so a
+  KEY name already used by another table is prefixed with the table name.
 - **MySQL expression-semantics divergences** — the wire protocol is MySQL-compatible, but a
   few expression semantics are not:
   - **Division by zero raises an error**; MySQL returns NULL for `1/0` and `1%0`. Note the

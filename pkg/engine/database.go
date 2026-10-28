@@ -341,6 +341,9 @@ var commitWindowPanicHook func()
 
 func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement, args []interface{}) (result Result, err error) {
 	start := time.Now()
+	if sess := sessionFrom(ctx); sess != nil && !sess.ForeignKeyChecks() {
+		defer db.catalog.DisableForeignKeyChecks()()
+	}
 
 	// Flush the catalog schema to disk after a successful DDL so it survives an
 	// unclean shutdown before the first checkpoint. Registered before the
@@ -673,6 +676,8 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 			db.auditLogger.Log(audit.EventAdmin, auditUser(ctx), "VACUUM")
 		}
 		return result, err
+	case *query.LockTablesStmt:
+		return Result{}, nil
 	case *query.ReindexStmt:
 		if err := db.catalog.Reindex(s.Name); err != nil {
 			return Result{}, err
@@ -724,7 +729,12 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 		}
 		return result, err
 	case *query.SetVarStmt:
-		// MySQL compatibility - accept SET commands silently
+		// MySQL compatibility: session settings (FOREIGN_KEY_CHECKS and
+		// user variables) apply to the connection's Session; everything
+		// else, and SET without a session, is accepted and ignored.
+		if sess := sessionFrom(ctx); sess != nil {
+			sess.applySet(s.Variable, s.Value)
+		}
 		return Result{}, nil
 	case *query.UseStmt:
 		// MySQL compatibility - accept USE commands silently (single-database)

@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/cobaltdb/cobaltdb/pkg/btree"
@@ -843,6 +844,11 @@ func (c *Catalog) DropTable(stmt *query.DropTableStmt) error {
 }
 
 func (c *Catalog) ensureTableNotReferencedByForeignKeyLocked(tableName string) error {
+	if c.foreignKeyChecksOff() {
+		// MySQL lets FOREIGN_KEY_CHECKS=0 drop a referenced table
+		// (mysqldump drops and recreates parents after their children).
+		return nil
+	}
 	for refTableName, table := range c.tables {
 		if strings.EqualFold(refTableName, tableName) {
 			continue
@@ -2718,4 +2724,19 @@ func (c *Catalog) executeInsteadOfDeleteTrigger(ctx context.Context, trigger *qu
 	}
 
 	return 0, rowsAffected, nil
+}
+
+// SetAutoIncrementStart makes the table's next generated AUTO_INCREMENT
+// value at least next (MySQL's AUTO_INCREMENT=n table option).
+func (c *Catalog) SetAutoIncrementStart(tableName string, next int64) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	table, ok := c.tables[tableName]
+	if !ok {
+		return ErrTableNotFound
+	}
+	if atomic.LoadInt64(&table.AutoIncSeq) < next-1 {
+		atomic.StoreInt64(&table.AutoIncSeq, next-1)
+	}
+	return nil
 }

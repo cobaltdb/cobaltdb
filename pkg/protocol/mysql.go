@@ -595,6 +595,9 @@ func (s *MySQLServer) handleConnection(conn net.Conn) {
 		connectTime: time.Now(),
 	}
 	client.ctx, client.cancel = context.WithCancel(context.Background())
+	// Session settings (SET FOREIGN_KEY_CHECKS, user variables) are per
+	// connection, as in MySQL.
+	client.ctx = engine.WithSession(client.ctx, engine.NewSession())
 
 	// Send handshake
 	if err := client.sendHandshake(); err != nil {

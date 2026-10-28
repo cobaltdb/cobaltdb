@@ -75,6 +75,9 @@ func RequiredTableAccess(stmt Statement) (checks []TableAccess, adminOnly, table
 		add(s.Table, "SELECT")
 	case *ShowIndexStmt:
 		add(s.Table, "SELECT")
+	case *LockTablesStmt:
+		// A no-op (see LockTablesStmt): needs no table permission.
+		return nil, false, true
 	case *DropIndexStmt, *ShowTablesStmt, *ShowDatabasesStmt:
 		// No single table to scope to: global grant (fallback).
 	default:

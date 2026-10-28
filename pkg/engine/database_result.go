@@ -593,7 +593,7 @@ func readOnlyTxnAllows(stmt query.Statement) bool {
 	case *query.SelectStmt, *query.UnionStmt,
 		*query.DescribeStmt, *query.ShowColumnsStmt, *query.ShowCreateTableStmt,
 		*query.ShowDatabasesStmt, *query.ShowIndexStmt, *query.ShowTablesStmt,
-		*query.SetVarStmt, *query.UseStmt,
+		*query.SetVarStmt, *query.UseStmt, *query.LockTablesStmt,
 		*query.BeginStmt, *query.CommitStmt, *query.RollbackStmt,
 		*query.SavepointStmt, *query.ReleaseSavepointStmt:
 		return true

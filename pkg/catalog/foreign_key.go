@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"reflect"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/cobaltdb/cobaltdb/pkg/btree"
@@ -49,6 +50,9 @@ type referenceChange struct {
 // OnDelete handles foreign key actions when a row is deleted from the referenced table.
 // pkValues accepts one value per primary key column (variadic for backward compatibility).
 func (fke *ForeignKeyEnforcer) OnDelete(ctx context.Context, tableName string, pkValues ...interface{}) error {
+	if fke.catalog.foreignKeyChecksOff() {
+		return nil // FOREIGN_KEY_CHECKS=0: no checks, no cascades (MySQL)
+	}
 	if len(pkValues) == 0 {
 		return nil
 	}
@@ -56,6 +60,9 @@ func (fke *ForeignKeyEnforcer) OnDelete(ctx context.Context, tableName string, p
 }
 
 func (fke *ForeignKeyEnforcer) OnDeleteRow(ctx context.Context, tableName string, oldRow []interface{}) error {
+	if fke.catalog.foreignKeyChecksOff() {
+		return nil // FOREIGN_KEY_CHECKS=0: no checks, no cascades (MySQL)
+	}
 	table, err := fke.catalog.getTableLocked(tableName)
 	if err != nil || table == nil {
 		return nil
@@ -155,6 +162,9 @@ func (fke *ForeignKeyEnforcer) applyDeleteAction(ctx context.Context, referencin
 // OnUpdate handles foreign key actions when a primary key is updated in the referenced table.
 // oldPkValues and newPkValues must contain one value per primary key column.
 func (fke *ForeignKeyEnforcer) OnUpdate(ctx context.Context, tableName string, oldPkValues []interface{}, newPkValues []interface{}) error {
+	if fke.catalog.foreignKeyChecksOff() {
+		return nil // FOREIGN_KEY_CHECKS=0: no checks, no cascades (MySQL)
+	}
 	if len(oldPkValues) == 0 || len(newPkValues) == 0 {
 		return nil
 	}
@@ -162,6 +172,9 @@ func (fke *ForeignKeyEnforcer) OnUpdate(ctx context.Context, tableName string, o
 }
 
 func (fke *ForeignKeyEnforcer) OnUpdateRow(ctx context.Context, tableName string, oldRow, newRow []interface{}) error {
+	if fke.catalog.foreignKeyChecksOff() {
+		return nil // FOREIGN_KEY_CHECKS=0: no checks, no cascades (MySQL)
+	}
 	table, err := fke.catalog.getTableLocked(tableName)
 	if err != nil || table == nil {
 		return nil
@@ -420,7 +433,7 @@ func (fke *ForeignKeyEnforcer) ValidateInsert(ctx context.Context, tableName str
 		return err
 	}
 
-	for _, fk := range table.ForeignKeys {
+	for _, fk := range fke.catalog.enforcedForeignKeys(table) {
 		// Get the foreign key column values from the row
 		fkValues := make([]interface{}, len(fk.Columns))
 		for i, col := range fk.Columns {
@@ -464,7 +477,7 @@ func (fke *ForeignKeyEnforcer) ValidateUpdate(ctx context.Context, tableName str
 		return err
 	}
 
-	for _, fk := range table.ForeignKeys {
+	for _, fk := range fke.catalog.enforcedForeignKeys(table) {
 		// Check if any foreign key column was changed
 		fkChanged := false
 		for _, col := range fk.Columns {
@@ -1703,4 +1716,44 @@ func (fke *ForeignKeyEnforcer) CheckForeignKeyConstraints(ctx context.Context, t
 	}
 
 	return nil
+}
+
+// fkChecksOffStore marks the goroutines running a statement with foreign
+// key checks disabled (MySQL SET FOREIGN_KEY_CHECKS=0); the zero value is
+// ready to use.
+type fkChecksOffStore struct {
+	m sync.Map // goroutine ID -> nesting depth
+}
+
+// DisableForeignKeyChecks turns foreign key enforcement off for statements
+// run on the calling goroutine until the returned function is called, as
+// MySQL's FOREIGN_KEY_CHECKS=0 does for a session: child rows are not
+// checked against their parent and parent deletes/updates neither fail nor
+// cascade. Rows written meanwhile are not re-checked later.
+func (c *Catalog) DisableForeignKeyChecks() func() {
+	gid := goroutineID()
+	depth, _ := c.fkChecksOff.m.Load(gid)
+	n, _ := depth.(int)
+	c.fkChecksOff.m.Store(gid, n+1)
+	return func() {
+		if n == 0 {
+			c.fkChecksOff.m.Delete(gid)
+			return
+		}
+		c.fkChecksOff.m.Store(gid, n)
+	}
+}
+
+func (c *Catalog) foreignKeyChecksOff() bool {
+	_, off := c.fkChecksOff.m.Load(goroutineID())
+	return off
+}
+
+// enforcedForeignKeys returns the foreign keys to check for a row of
+// table: all of them, or none while checks are disabled.
+func (c *Catalog) enforcedForeignKeys(table *TableDef) []ForeignKeyDef {
+	if c.foreignKeyChecksOff() {
+		return nil
+	}
+	return table.ForeignKeys
 }
