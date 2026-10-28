@@ -631,8 +631,14 @@ func (cat *Catalog) tryViewSelect(stmt *query.SelectStmt, args []interface{}) (b
 	// only the OUTER query's ORDER BY/LIMIT, so inlining would silently drop the
 	// view's own ordering and row limit (e.g. CREATE VIEW top3 AS ... ORDER BY x
 	// DESC LIMIT 3 would return every row).
+	//
+	// A view joined to other tables is not inlined either: merging its WHERE
+	// and joins into the outer query re-scopes its unqualified columns, so
+	// `CREATE VIEW v AS SELECT owner FROM acc WHERE bal > 10` joined to acc
+	// failed with "ambiguous column name: bal".
 	viewIsComplex := view.Distinct || len(view.GroupBy) > 0 || view.Having != nil ||
-		view.From == nil || len(view.OrderBy) > 0 || view.Limit != nil || view.Offset != nil
+		view.From == nil || len(view.OrderBy) > 0 || view.Limit != nil || view.Offset != nil ||
+		len(stmt.Joins) > 0
 	if !viewIsComplex {
 		for _, col := range view.Columns {
 			actual := col

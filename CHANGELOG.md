@@ -40,6 +40,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- `SELECT owner, SUM(amt) FROM acc JOIN tx ...` with `amt` (unqualified) in a
+  joined table returned NULL for SUM/MIN/MAX/AVG and 0 for COUNT: the
+  aggregate's column was looked up only in the FROM table. The same happened
+  through views and CTEs defined over a join.
+- A view used in a JOIN lost its columns (`SELECT t.a, v.b` returned only
+  `t.a`; `SELECT *` omitted the view's columns), and a simple view joined to
+  a table holding the same columns failed with "ambiguous column name".
 - ORDER BY items that were silently ignored now sort: expressions in
   grouped queries (`ORDER BY -dept`, `ORDER BY SUM(v) * -1`), expressions in
   JOINs (`ORDER BY b.x - a.x`, `ORDER BY 1` on an expression column) and

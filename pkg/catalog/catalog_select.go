@@ -2141,7 +2141,7 @@ func (c *Catalog) computeJoinGroupAggregates(stmt *query.SelectStmt, selectCols 
 							}
 							return v, err == nil
 						}
-						colIdx := c.resolveJoinAggregateColumn(ci, stmt, mainTableCols, len(row))
+						colIdx := resolveJoinAggregateColumn(ci, allColumns)
 						if colIdx >= 0 && colIdx < len(row) {
 							return row[colIdx], true
 						}
@@ -2201,47 +2201,31 @@ func (c *Catalog) computeJoinGroupAggregates(stmt *query.SelectStmt, selectCols 
 	return resultRows, nil
 }
 
-// resolveJoinAggregateColumn finds the column index for an aggregate column
-// across main and joined tables in a JOIN+GROUP BY query.
-func (c *Catalog) resolveJoinAggregateColumn(ci selectColInfo, stmt *query.SelectStmt, mainTableCols []ColumnDef, rowLen int) int {
-	colIdx := -1
-	targetTable := ci.tableName
-
-	mainAlias := stmt.From.Name
-	if stmt.From.Alias != "" {
-		mainAlias = stmt.From.Alias
-	}
-	if targetTable == "" || strings.EqualFold(targetTable, mainAlias) || strings.EqualFold(targetTable, stmt.From.Name) {
-		for j, col := range mainTableCols {
-			if strings.EqualFold(col.Name, ci.aggregateCol) {
-				colIdx = j
-				break
+// resolveJoinAggregateColumn finds the column index for an aggregate's column
+// argument among the joined row's columns (allColumns, tagged with each
+// source's alias) in a JOIN+GROUP BY query. A qualified argument matches its
+// source; otherwise, or when that finds nothing, the first column with the
+// name is used (ambiguous names are rejected before execution).
+//
+// It used to search only the FROM table unless the argument named another
+// source, so SUM(amt) with amt in a joined table aggregated nothing and
+// returned NULL (COUNT returned 0) with no error. The offsets it computed
+// from getTableLocked were also wrong after a joined view, CTE or derived
+// table.
+func resolveJoinAggregateColumn(ci selectColInfo, allColumns []ColumnDef) int {
+	if ci.tableName != "" {
+		for j, col := range allColumns {
+			if strings.EqualFold(col.Name, ci.aggregateCol) && strings.EqualFold(col.sourceTbl, ci.tableName) {
+				return j
 			}
 		}
-	} else {
-		offset := len(mainTableCols)
-		for _, join := range stmt.Joins {
-			joinTable, err := c.getTableLocked(join.Table.Name)
-			if err != nil {
-				continue
-			}
-			joinAlias := join.Table.Name
-			if join.Table.Alias != "" {
-				joinAlias = join.Table.Alias
-			}
-			if strings.EqualFold(joinAlias, targetTable) || strings.EqualFold(join.Table.Name, targetTable) {
-				for j, col := range joinTable.Columns {
-					if strings.EqualFold(col.Name, ci.aggregateCol) {
-						colIdx = offset + j
-						break
-					}
-				}
-				break
-			}
-			offset += len(joinTable.Columns)
+	}
+	for j, col := range allColumns {
+		if strings.EqualFold(col.Name, ci.aggregateCol) {
+			return j
 		}
 	}
-	return colIdx
+	return -1
 }
 
 // computeAggregateValue computes a single aggregate function result from collected values.

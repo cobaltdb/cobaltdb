@@ -461,16 +461,15 @@ func validateSelectReferences(stmt *query.SelectStmt, table *TableDef, selectCol
 // and therefore not ambiguous; SELECT-list aliases may be referenced in
 // GROUP BY, HAVING and ORDER BY. Subqueries are their own scope and are not
 // descended into. Joins of base tables and derived tables (subqueries in
-// FROM, whose output columns come from their SELECT list) are checked here;
-// joins over CTEs and views are rejected by the CTE/view expansion path, and
-// NATURAL joins merge columns by rules not modeled here.
+// FROM, whose output columns come from their SELECT list), CTEs and views are
+// checked here; NATURAL joins merge columns by rules not modeled here.
 func (cat *Catalog) checkAmbiguousColumns(stmt *query.SelectStmt, table *TableDef) error {
 	if len(stmt.Joins) == 0 || table == nil || !cat.isCheckableJoinRef(stmt.From) {
 		return nil
 	}
-	if stmt.From.Subquery != nil {
-		// table may describe the materialized subquery; use the column names
-		// its SELECT list produces, as for a joined derived table.
+	if !cat.isBaseTableRef(stmt.From) {
+		// table may describe the materialized subquery, CTE or view; use the
+		// column names it produces, as for a joined one.
 		dt, ok := cat.resolveJoinTableDef(stmt.From)
 		if !ok || dt == nil {
 			return nil
@@ -551,11 +550,23 @@ func (cat *Catalog) checkAmbiguousColumns(stmt *query.SelectStmt, table *TableDe
 
 // isBaseTableRef reports whether ref names a stored table (not a CTE, view,
 // derived table or foreign table).
-// isCheckableJoinRef reports a base table or a derived table (a FROM
-// subquery) — the join sources checkAmbiguousColumns resolves itself.
+// isCheckableJoinRef reports a base table, a derived table (a FROM
+// subquery), a CTE or a view — the join sources checkAmbiguousColumns
+// resolves itself (resolveJoinTableDef).
 func (cat *Catalog) isCheckableJoinRef(ref *query.TableRef) bool {
-	if ref != nil && ref.Subquery != nil {
+	if ref == nil {
+		return false
+	}
+	if ref.Subquery != nil {
 		return true
+	}
+	if ref.SubqueryStmt == nil {
+		if _, isCTE := cat.lookupCTEResult(ref.Name); isCTE {
+			return true
+		}
+		if _, isView := cat.views[ref.Name]; isView {
+			return true
+		}
 	}
 	return cat.isBaseTableRef(ref)
 }
@@ -774,6 +785,25 @@ func (cat *Catalog) resolveJoinTableDef(ref *query.TableRef) (*TableDef, bool) {
 	}
 	if t, err := cat.getTableLocked(name); err == nil {
 		return t, true
+	}
+	// A view: its columns are the view query's output columns. Without
+	// this, the view's columns were silently dropped from a JOIN's
+	// projection (SELECT t.a, v.b ... JOIN v returned only t.a).
+	if view, err := cat.getViewLocked(name); err == nil {
+		names, ok := derivedSelectColumnNames(view)
+		if !ok {
+			// SELECT * and other shapes: ask the view query itself.
+			viewCols, _, err := cat.selectLocked(view, nil)
+			if err != nil {
+				return nil, false
+			}
+			names = viewCols
+		}
+		cols := make([]ColumnDef, len(names))
+		for i, n := range names {
+			cols[i] = ColumnDef{Name: n, Type: "TEXT"}
+		}
+		return &TableDef{Name: name, Columns: cols}, true
 	}
 	return nil, false
 }
