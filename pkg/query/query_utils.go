@@ -311,6 +311,20 @@ func TablesReadBy(stmt Statement) []string {
 				collectTablesFromExpr(v, tables)
 			}
 		}
+		// Subqueries in the upsert assignments, its WHERE and RETURNING
+		// read too; they used to be skipped, so a user with INSERT and
+		// UPDATE on one table could read any table through them.
+		if s.OnConflict != nil {
+			for _, set := range s.OnConflict.DoUpdate {
+				if set != nil {
+					collectTablesFromExpr(set.Value, tables)
+				}
+			}
+			collectTablesFromExpr(s.OnConflict.Where, tables)
+		}
+		for _, r := range s.Returning {
+			collectTablesFromExpr(r, tables)
+		}
 	case *UpdateStmt:
 		collectTablesFromTableRef(s.From, tables)
 		for _, j := range s.Joins {
@@ -325,11 +339,17 @@ func TablesReadBy(stmt Statement) []string {
 			}
 		}
 		collectTablesFromExpr(s.Where, tables)
+		for _, r := range s.Returning {
+			collectTablesFromExpr(r, tables)
+		}
 	case *DeleteStmt:
 		for _, ref := range s.Using {
 			collectTablesFromTableRef(ref, tables)
 		}
 		collectTablesFromExpr(s.Where, tables)
+		for _, r := range s.Returning {
+			collectTablesFromExpr(r, tables)
+		}
 	case *CreateTableStmt:
 		if s.AsSelect != nil {
 			collectTablesFromStatement(s.AsSelect, tables)

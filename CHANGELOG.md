@@ -40,6 +40,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- Authorization: tables read by subqueries in an upsert's update values
+  (`ON CONFLICT DO UPDATE`, `ON DUPLICATE KEY UPDATE`) and in `RETURNING`
+  were not checked, so a user allowed to write one table could read any
+  table through them.
 - SET dropped the quotes of string literals from its value text, so
   `SET @v = 'a, b'`, `SET @v = CONCAT(...)` and `SET @v = (SELECT ...)`
   stored garbage, and a procedure's `SET out_param = 'abc'` read `abc` as
@@ -176,6 +180,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `INSERT ... ON CONFLICT ... DO UPDATE SET ... WHERE condition`: the
+  condition sees the existing row and `excluded.*`; a conflicting row for
+  which it is false is skipped.
 - Date modifiers `unixepoch`, `utc`, `localtime` and `weekday N`, and
   `JULIANDAY(value, modifier...)`.
 - MySQL session variables in statements: `SET @v = ...` values are seen by

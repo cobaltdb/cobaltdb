@@ -60,3 +60,40 @@ func TestTableScopedMySQLAuthorization(t *testing.T) {
 		}
 	}
 }
+
+// TestUpsertAndReturningSubqueriesNeedReadAccess: tables read by the
+// assignments, WHERE and RETURNING of an upsert (and RETURNING of UPDATE
+// and DELETE) were not checked, so a user allowed to write one table could
+// copy any other table into it.
+func TestUpsertAndReturningSubqueriesNeedReadAccess(t *testing.T) {
+	a := auth.NewAuthenticator()
+	defer a.Stop()
+	a.Enable()
+	if err := a.CreateUser("writer", "Str0ng-Pass-word!", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.GrantPermission("writer", "", "pub", []string{"SELECT", "INSERT", "UPDATE", "DELETE"}); err != nil {
+		t.Fatal(err)
+	}
+	srv := NewMySQLServer(nil, "test")
+	srv.SetAuthenticator(a)
+	c := &MySQLClient{server: srv, username: "writer"}
+	for _, tc := range []struct {
+		sql     string
+		allowed bool
+	}{
+		{"INSERT INTO pub VALUES (1, 2) ON CONFLICT (id) DO UPDATE SET v = excluded.v", true},
+		{"INSERT INTO pub VALUES (1, 2) ON CONFLICT (id) DO UPDATE SET v = (SELECT s FROM secret)", false},
+		{"INSERT INTO pub VALUES (1, 2) ON CONFLICT (id) DO UPDATE SET v = 1 WHERE EXISTS (SELECT 1 FROM secret)", false},
+		{"INSERT INTO pub VALUES (1, 2) ON DUPLICATE KEY UPDATE v = (SELECT s FROM secret)", false},
+		{"INSERT INTO pub VALUES (1, 2) RETURNING (SELECT s FROM secret)", false},
+		{"UPDATE pub SET v = 1 RETURNING (SELECT s FROM secret)", false},
+		{"DELETE FROM pub RETURNING (SELECT s FROM secret)", false},
+		{"DELETE FROM pub RETURNING id", true},
+	} {
+		err := c.authorizeStatement(tc.sql)
+		if (err == nil) != tc.allowed {
+			t.Errorf("%s: err = %v, want allowed=%v", tc.sql, err, tc.allowed)
+		}
+	}
+}
