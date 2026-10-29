@@ -127,6 +127,7 @@ const (
 	MySQLComStmtSendLongData byte = 0x18
 	MySQLComStmtClose        byte = 0x19
 	MySQLComStmtReset        byte = 0x1a
+	MySQLComSetOption        byte = 0x1b
 	MySQLComStmtFetch        byte = 0x1c
 	MySQLComResetConnection  byte = 0x1f
 
@@ -1080,6 +1081,25 @@ func (c *MySQLClient) handleCommand() error {
 	case MySQLComRefresh:
 		return c.sendOKPacket(0, 0)
 
+	case MySQLComSetOption:
+		// mysqli's multi_query and libmysqlclient's
+		// mysql_set_server_option turn multi-statements on and off here
+		// rather than at connect; it was an unsupported command.
+		if len(data) < 2 {
+			return c.sendErrorPacket(1047, "Malformed COM_SET_OPTION")
+		}
+		switch binary.LittleEndian.Uint16(data) {
+		case 0: // MYSQL_OPTION_MULTI_STATEMENTS_ON
+			c.capabilities |= mysqlClientMultiStatements
+		case 1: // MYSQL_OPTION_MULTI_STATEMENTS_OFF
+			c.capabilities &^= mysqlClientMultiStatements
+		default:
+			return c.sendErrorPacket(1047, "Unknown COM_SET_OPTION option")
+		}
+		seq := c.sequence + 1
+		c.sequence = seq
+		return c.sendEOFPacket(seq)
+
 	case MySQLComShutdown:
 		return c.sendErrorPacket(1047, "SHUTDOWN not supported")
 
@@ -1181,6 +1201,8 @@ func maxMySQLCommandPayloadFor(command byte, maxPacket int) int {
 		return 1
 	case MySQLComStmtClose, MySQLComStmtReset, MySQLComProcessKill:
 		return 5
+	case MySQLComSetOption:
+		return 3
 	case MySQLComStmtFetch:
 		return 9
 	default:
