@@ -8,7 +8,6 @@ import (
 	"hash/crc32"
 	"hash/crc64"
 	"hash/maphash"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -1699,11 +1698,12 @@ func (t *BTree) enableSortedKeys() {
 func (t *BTree) scanKeys(keys []string, endKey []byte) (TreeIterator, error) {
 	pairs := make([]kvPair, 0, len(keys))
 	needDisk := false
+	var arena valueArena
 	for _, k := range keys {
 		sh := &t.shards[shardIndex(k)]
 		sh.mu.RLock()
 		if v, ok := sh.data[k]; ok {
-			pairs = append(pairs, kvPair{k, cloneBytes(v)})
+			pairs = append(pairs, kvPair{k, arena.clone(v)})
 		} else if sh.evicted[k] {
 			pairs = append(pairs, kvPair{key: k})
 			needDisk = true
@@ -1722,7 +1722,7 @@ func (t *BTree) scanKeys(keys []string, endKey []byte) (TreeIterator, error) {
 				if !ok {
 					continue
 				}
-				p.value = cloneBytes(v)
+				p.value = arena.clone(v)
 			}
 			kept = append(kept, p)
 		}
@@ -1745,6 +1745,7 @@ func (t *BTree) scanShards(startKey, endKey []byte) (TreeIterator, error) {
 	var seen map[string]bool
 	var evicted map[string]bool
 	hasEvicted := false
+	var arena valueArena
 
 	startStr := ""
 	if startKey != nil {
@@ -1765,7 +1766,7 @@ func (t *BTree) scanShards(startKey, endKey []byte) (TreeIterator, error) {
 			if endKey != nil && strings.Compare(k, endStr) > 0 {
 				continue
 			}
-			pairs = append(pairs, kvPair{k, cloneBytes(v)})
+			pairs = append(pairs, kvPair{k, arena.clone(v)})
 			if hasEvicted {
 				seen[k] = true
 			}
@@ -1804,13 +1805,11 @@ func (t *BTree) scanShards(startKey, endKey []byte) (TreeIterator, error) {
 			if endKey != nil && strings.Compare(k, endStr) > 0 {
 				continue
 			}
-			pairs = append(pairs, kvPair{k, cloneBytes(v)})
+			pairs = append(pairs, kvPair{k, arena.clone(v)})
 		}
 	}
 
-	slices.SortFunc(pairs, func(a, b kvPair) int {
-		return strings.Compare(a.key, b.key)
-	})
+	sortPairs(pairs)
 
 	return &Iterator{
 		tree:      t,

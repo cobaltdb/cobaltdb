@@ -562,6 +562,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (and every scan of a tree without the set) walks all shards and sorts.
   A table tree builds it on its first primary-key range query
   (`BTree.KeysInRange`).
+  Scans copy values into shared 16 KiB blocks (`valueArena`, capacity ==
+  length per value so a caller's append cannot clobber a neighbor) and
+  sort large results in parallel runs (`sortPairs`,
+  `pkg/btree/scan_buffers.go`).
   Any new code path that adds or removes a key in a shard must update
   `sortedKeys` under the shard lock, or range scans miss rows.
 - **REINDEX** — `REINDEX [table | index]` (`Catalog.Reindex`,

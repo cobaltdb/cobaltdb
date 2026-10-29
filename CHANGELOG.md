@@ -85,6 +85,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   holds under a quarter of the table it is read from the table's sorted
   key set. A table queried this way keeps that set up to date on writes
   from then on (about 10-25% on its inserts, as for index trees).
+- A full table scan (every SELECT, COUNT(*) or aggregate without a usable
+  index) copied each row into its own allocation and sorted all rows on one
+  core: 110 ms of tree work at 200,000 rows. Values are copied into shared
+  16 KiB blocks and large scans sort in parallel runs that are then merged
+  (about 45 ms).
 
 - Lookups through a non-unique index (`WHERE col = ?` on an indexed
   column) visited every key of the index and sorted the matches, so they
