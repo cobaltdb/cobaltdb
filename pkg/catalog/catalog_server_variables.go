@@ -1,0 +1,107 @@
+package catalog
+
+import (
+	"crypto/rand"
+	"fmt"
+	"os"
+	"runtime"
+	"strings"
+	"sync"
+)
+
+// Server description variables MySQL tools read when they connect (MySQL
+// Shell stopped with "get_string(0): field is NULL" on @@hostname;
+// monitoring and replication tools read @@server_id, @@server_uuid,
+// @@gtid_mode, @@log_bin): they all evaluated to NULL. Values that belong
+// to a server (@@port, @@have_ssl) are set per session by the MySQL
+// protocol and take precedence over these.
+
+var serverUUIDOnce struct {
+	sync.Once
+	uuid string
+}
+
+// serverUUID is a random UUID for this process (MySQL keeps one per data
+// directory in auto.cnf).
+func serverUUID() string {
+	serverUUIDOnce.Do(func() {
+		var b [16]byte
+		_, _ = rand.Read(b[:])
+		b[6] = b[6]&0x0f | 0x40
+		b[8] = b[8]&0x3f | 0x80
+		serverUUIDOnce.uuid = fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+	})
+	return serverUUIDOnce.uuid
+}
+
+func serverInfoVariable(name string) (interface{}, bool) {
+	switch name {
+	case "hostname":
+		host, err := os.Hostname()
+		if err != nil {
+			host = "localhost"
+		}
+		return host, true
+	case "port":
+		return int64(3306), true
+	case "server_id":
+		return int64(1), true
+	case "server_uuid":
+		return serverUUID(), true
+	case "socket", "datadir", "basedir", "ssl_cipher":
+		return "", true // not disclosed / not used
+	case "version_compile_os":
+		return strings.ToUpper(runtime.GOOS[:1]) + runtime.GOOS[1:], true
+	case "version_compile_machine":
+		switch runtime.GOARCH {
+		case "amd64":
+			return "x86_64", true
+		case "arm64":
+			return "aarch64", true
+		}
+		return runtime.GOARCH, true
+	case "protocol_version":
+		return int64(10), true
+	case "innodb_version":
+		v, _, _ := strings.Cut(MySQLServerVersion, "-")
+		return v, true
+	case "have_ssl":
+		return "DISABLED", true
+	case "default_storage_engine", "default_tmp_storage_engine":
+		return "InnoDB", true
+	case "default_authentication_plugin":
+		return "mysql_native_password", true
+	case "gtid_mode", "enforce_gtid_consistency", "event_scheduler":
+		return "OFF", true
+	case "binlog_format":
+		return "ROW", true
+	case "log_bin", "super_read_only", "general_log", "slow_query_log", "sql_auto_is_null",
+		"sql_safe_updates", "max_execution_time", "max_user_connections", "default_week_format":
+		return int64(0), true
+	case "explicit_defaults_for_timestamp", "sql_quote_show_create":
+		return int64(1), true
+	case "div_precision_increment":
+		return int64(4), true
+	case "group_concat_max_len":
+		return int64(1024), true
+	case "long_query_time":
+		return float64(10), true
+	case "innodb_lock_wait_timeout":
+		return int64(50), true
+	case "lock_wait_timeout":
+		return int64(31536000), true
+	case "innodb_buffer_pool_size":
+		return int64(134217728), true
+	case "table_open_cache":
+		return int64(4000), true
+	case "session_track_system_variables":
+		return "time_zone,autocommit,character_set_client,character_set_results,character_set_connection", true
+	case "session_track_gtids", "session_track_transaction_info":
+		return "OFF", true
+	case "session_track_schema":
+		return int64(1), true
+	case "session_track_state_change":
+		return int64(0), true
+	}
+	return nil, false
+}

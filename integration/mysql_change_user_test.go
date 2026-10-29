@@ -51,3 +51,40 @@ func TestMySQLCurrentUser(t *testing.T) {
 		t.Errorf("CURRENT_USER() %q, USER() %q, CURRENT_USER %q", current, user, plain)
 	}
 }
+
+// Server description variables that MySQL Shell, monitoring and
+// replication tools read were NULL (MySQL Shell refused to connect:
+// "get_string(0): field is NULL" on session_track_system_variables).
+func TestServerDescriptionVariables(t *testing.T) {
+	db, ctx := p2db(t)
+	defer func() { _ = db.Close() }()
+	rows, err := db.Query(ctx, `SELECT @@hostname, @@port, @@server_id, @@server_uuid, @@version_compile_os,
+		@@protocol_version, @@default_storage_engine, @@innodb_version, @@gtid_mode, @@log_bin,
+		@@SESSION.session_track_system_variables, @@have_ssl`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	vals := make([]interface{}, 12)
+	ptrs := make([]interface{}, len(vals))
+	for i := range vals {
+		ptrs[i] = &vals[i]
+	}
+	if !rows.Next() || rows.Scan(ptrs...) != nil {
+		t.Fatal("no row")
+	}
+	for i, v := range vals {
+		if v == nil {
+			t.Errorf("variable %d is NULL", i)
+		}
+	}
+	if vals[1] != int64(3306) || vals[2] != int64(1) || vals[5] != int64(10) || vals[6] != "InnoDB" || vals[8] != "OFF" {
+		t.Errorf("values: %v", vals)
+	}
+	if uuid, _ := vals[3].(string); len(uuid) != 36 {
+		t.Errorf("server_uuid %q", uuid)
+	}
+	if got := rowsToStr(t, db, ctx, `SELECT COUNT(*) FROM information_schema.GLOBAL_VARIABLES WHERE VARIABLE_NAME IN ('server_uuid', 'hostname', 'gtid_mode')`); got != "3" {
+		t.Errorf("SHOW VARIABLES lists them: %s", got)
+	}
+}

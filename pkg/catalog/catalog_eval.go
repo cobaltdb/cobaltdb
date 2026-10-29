@@ -690,6 +690,9 @@ func systemVariableValue(name string) interface{} {
 	case "sql_select_limit":
 		return int64(math.MaxInt64)
 	}
+	if v, ok := serverInfoVariable(n); ok {
+		return v
+	}
 	return nil
 }
 

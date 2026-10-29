@@ -3117,6 +3117,16 @@ func (c *MySQLClient) resetSession() {
 	}
 	c.session.SetSystemVariable("connection_id", int64(c.connID))
 	c.session.SetSystemVariable("max_allowed_packet", int64(c.server.maxPacket()))
+	if c.server.listener != nil {
+		if _, port, err := net.SplitHostPort(c.server.listener.Addr().String()); err == nil {
+			if n, err := strconv.ParseInt(port, 10, 64); err == nil {
+				c.session.SetSystemVariable("port", n)
+			}
+		}
+	}
+	if c.server.tlsConfig != nil {
+		c.session.SetSystemVariable("have_ssl", "YES")
+	}
 	// MySQL reads "text" as a string unless sql_mode has ANSI_QUOTES.
 	c.session.SetDoubleQuotedStrings(true)
 	c.session.SetTableFilter(c.tableVisible)

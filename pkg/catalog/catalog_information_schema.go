@@ -717,4 +717,17 @@ var knownSystemVariables = []string{
 	"system_time_zone", "time_zone", "transaction_isolation", "transaction_read_only",
 	"tx_isolation", "tx_read_only", "unique_checks", "version", "version_comment",
 	"wait_timeout",
+	// serverInfoVariable
+	"basedir", "binlog_format", "datadir", "default_authentication_plugin",
+	"default_storage_engine", "default_tmp_storage_engine", "default_week_format",
+	"div_precision_increment", "enforce_gtid_consistency", "event_scheduler",
+	"explicit_defaults_for_timestamp", "general_log", "group_concat_max_len", "gtid_mode",
+	"have_ssl", "hostname", "innodb_buffer_pool_size", "innodb_lock_wait_timeout",
+	"innodb_version", "lock_wait_timeout", "log_bin", "long_query_time", "max_execution_time",
+	"max_user_connections", "port", "protocol_version", "server_id", "server_uuid",
+	"session_track_gtids", "session_track_schema", "session_track_state_change",
+	"session_track_system_variables", "session_track_transaction_info",
+	"slow_query_log", "socket", "sql_auto_is_null", "sql_quote_show_create", "sql_safe_updates",
+	"ssl_cipher", "super_read_only", "table_open_cache", "version_compile_machine",
+	"version_compile_os",
 }

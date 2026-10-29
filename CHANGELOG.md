@@ -364,6 +364,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Server description variables MySQL tools read at connect were NULL: `@@hostname`, `@@port` (the server's MySQL port), `@@server_id`, `@@server_uuid`, `@@version_compile_os/machine`, `@@protocol_version`, `@@have_ssl`, `@@default_storage_engine`, `@@innodb_version`, `@@gtid_mode`, `@@log_bin`, `@@session_track_*` and others now have MySQL's values (MySQL Shell refused to connect).
 - MySQL `COM_CHANGE_USER`: a connection logs in again as another user with a fresh session (Node mysql2 `changeUser`, PHP `mysqli::change_user`, pools that reuse connections across users); a failed login closes the connection. `CURRENT_USER()` / `CURRENT_USER` and `USER()` report the connection's account (`user@%`) and client (`user@host`); they were the constant `root@localhost`.
 - MySQL `COM_SET_OPTION` (multi-statements on/off), which PHP's mysqli `multi_query` and libmysqlclient's `mysql_set_server_option` send; it was an unsupported command. Verified with PHP 8.3 PDO (emulated and native prepares) and mysqli.
 - `DO expr, ...` (e.g. `DO GET_LOCK('m', 10)`, which takes the lock) and SQL-level prepared statements: `PREPARE name FROM 'text' | @var`, `EXECUTE name [USING @a, ...]`, `{DEALLOCATE | DROP} PREPARE name`, kept per session. EXECUTE is admin-only under authentication, since the statement it runs is not known when the server authorizes it.
