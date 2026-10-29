@@ -405,7 +405,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   BEGIN inside one commits it, and with `autocommit = 0` a write or
   `SELECT ... FOR UPDATE` begins a transaction (reads do not, so an idle
   connection holds none); turning autocommit on commits. The MySQL
-  protocol's status flags come from `MySQLClient.statusFlags`.
+  protocol's status flags come from `MySQLClient.statusFlags`. Named locks
+  (`GET_LOCK` family, `named_locks.go`) are evaluated by the engine as
+  top-level items of a SELECT without FROM (`evalNamedLockFunctions`) and
+  belong to the session; servers call `DB.ReleaseSessionLocks` when a
+  connection ends or is reset.
   `LAST_INSERT_ID()`, `ROW_COUNT()`, `FOUND_ROWS()` and
   `DATABASE()`/`SCHEMA()` are session values substituted the same way
   (`sessionFunctionVariable`, `query.SessionDependent`,

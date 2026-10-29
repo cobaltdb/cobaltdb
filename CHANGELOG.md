@@ -284,6 +284,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- MySQL named locks: `GET_LOCK(name, timeout)`, `RELEASE_LOCK`,
+  `IS_FREE_LOCK`, `IS_USED_LOCK` and `RELEASE_ALL_LOCKS`, owned by the
+  connection, re-entrant, waited for up to the timeout and released when
+  the connection ends or is reset. Migration tools that take an advisory
+  lock first (Rails, Flyway, golang-migrate) failed with "unknown function:
+  GET_LOCK". They are evaluated as top-level items of a SELECT without FROM.
+  `CONNECTION_ID()` returns the connection's id (it was 1 everywhere).
+
 - MySQL `caching_sha2_password` authentication (the MySQL 8 default and the
   only built-in plugin of MySQL 9 clients, which could not connect). The
   first login of a user after a restart sends the password over TLS or

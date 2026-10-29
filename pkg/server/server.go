@@ -557,6 +557,7 @@ func (c *ClientConn) Handle() {
 		// MVCC version pruning.
 		if c.Server.prodServer != nil {
 			c.Server.prodServer.DB().AbortConnTransaction()
+			c.Server.prodServer.DB().ReleaseSessionLocks(c.session)
 		}
 		c.cancel() // cancel any in-flight queries on disconnect
 		_ = c.Conn.Close()
@@ -642,6 +643,7 @@ func (c *ClientConn) handleMessage(msgType wire.MsgType, payload []byte) interfa
 	if c.session == nil {
 		c.session = engine.NewSession()
 		c.session.SetTableFilter(c.tableVisible)
+		c.session.SetSystemVariable("connection_id", int64(c.ID))
 	}
 	ctx = engine.WithSession(ctx, c.session)
 	// Inject the authenticated user identity so row-level-security policies are

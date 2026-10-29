@@ -603,6 +603,9 @@ func (s *MySQLServer) handleConnection(conn net.Conn) {
 		// that BEGINs and drops leaks locks and pins MVCC pruning.
 		if s.db != nil {
 			s.db.AbortConnTransaction()
+			if client != nil {
+				s.db.ReleaseSessionLocks(client.session)
+			}
 		}
 		if client != nil && client.cancel != nil {
 			client.cancel()
@@ -2777,6 +2780,7 @@ func (c *MySQLClient) handleProcessInfo() error {
 func (c *MySQLClient) handleResetConnection() error {
 	if c.server != nil && c.server.db != nil {
 		c.server.db.AbortConnTransaction()
+		c.server.db.ReleaseSessionLocks(c.session)
 	}
 	for _, stmt := range c.stmts {
 		stmt.closeCursor()
@@ -2797,6 +2801,7 @@ func (c *MySQLClient) resetSession() {
 	if c.server != nil {
 		c.session.SetSystemVariable("version", c.server.version)
 	}
+	c.session.SetSystemVariable("connection_id", int64(c.connID))
 	c.session.SetTableFilter(c.tableVisible)
 	if c.baseCtx == nil {
 		c.baseCtx = c.ctx

@@ -121,6 +121,9 @@ type DB struct {
 	// before any sync-mode ACK wait.
 	replOrderMu sync.Mutex
 
+	// namedLocks holds the MySQL named locks (GET_LOCK) of all sessions.
+	namedLocks namedLocks
+
 	// Backup Manager
 	backupMgr *backup.Manager
 
@@ -848,6 +851,12 @@ func (db *DB) query(ctx context.Context, sqlText string, stmt query.Statement, a
 
 	switch s := stmt.(type) {
 	case *query.SelectStmt:
+		if sess := sessionFrom(ctx); sess != nil {
+			var err error
+			if s, err = db.evalNamedLockFunctions(ctx, sess, s, args); err != nil {
+				return nil, err
+			}
+		}
 		rows, err := db.executeSelect(ctx, s, args)
 		if db.auditLogger != nil {
 			var rowCount int64

@@ -1178,13 +1178,15 @@ func sessionFunctionVariable(name string) string {
 		return "found_rows"
 	case "DATABASE", "SCHEMA":
 		return "database"
+	case "CONNECTION_ID":
+		return "connection_id"
 	}
 	return "\x00" // matches no variable
 }
 
 // SessionDependent reports whether sql may reference session state that
 // ParseWithVariables substitutes: @variables or LAST_INSERT_ID(),
-// ROW_COUNT(), FOUND_ROWS(), DATABASE(), SCHEMA().
+// ROW_COUNT(), FOUND_ROWS(), DATABASE(), SCHEMA(), CONNECTION_ID().
 func SessionDependent(sql string) bool {
 	if strings.IndexByte(sql, '@') >= 0 {
 		return true
@@ -1192,7 +1194,8 @@ func SessionDependent(sql string) bool {
 	upper := strings.ToUpper(sql)
 	return strings.Contains(upper, "LAST_INSERT_ID") || strings.Contains(upper, "ROW_COUNT") ||
 		strings.Contains(upper, "FOUND_ROWS") ||
-		strings.Contains(upper, "DATABASE") || strings.Contains(upper, "SCHEMA")
+		strings.Contains(upper, "DATABASE") || strings.Contains(upper, "SCHEMA") ||
+		strings.Contains(upper, "CONNECTION_ID")
 }
 
 func (p *Parser) parseGroupConcatCall(name string, distinct bool) (Expression, error) {
@@ -1352,6 +1355,10 @@ func (p *Parser) identifierExpr(name string) Expression {
 }
 
 // valueLiteral returns a literal expression for a session variable value.
+// ValueLiteral returns the literal expression for a Go value (nil, int64,
+// float64, bool, anything else as a string).
+func ValueLiteral(v interface{}) Expression { return valueLiteral(v) }
+
 func valueLiteral(v interface{}) Expression {
 	switch x := v.(type) {
 	case nil:
