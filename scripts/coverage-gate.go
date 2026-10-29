@@ -106,8 +106,10 @@ type report struct {
 // Raising a floor is a deliberate act: move it to the newly measured covered
 // count when the corresponding coverage work lands.
 var packageFloors = map[string]map[string]int{
-	"github.com/cobaltdb/cobaltdb/cmd/cobaltdb-bench":    {"statements": 7},
-	"github.com/cobaltdb/cobaltdb/cmd/cobaltdb-cli":      {"statements": 609},
+	"github.com/cobaltdb/cobaltdb/cmd/cobaltdb-bench": {"statements": 7},
+	// 609 until the CLI's statement splitter (74 covered statements) moved
+	// to pkg/query (query.SplitStatements), which the CLI calls.
+	"github.com/cobaltdb/cobaltdb/cmd/cobaltdb-cli":      {"statements": 535},
 	"github.com/cobaltdb/cobaltdb/cmd/cobaltdb-migrate":  {"statements": 135},
 	"github.com/cobaltdb/cobaltdb/cmd/cobaltdb-server":   {"statements": 229},
 	"github.com/cobaltdb/cobaltdb/cmd/demo":              {"statements": 0},
@@ -131,7 +133,7 @@ var packageFloors = map[string]map[string]int{
 	"github.com/cobaltdb/cobaltdb/pkg/parallel":          {"statements": 109},
 	"github.com/cobaltdb/cobaltdb/pkg/pool":              {"statements": 266},
 	"github.com/cobaltdb/cobaltdb/pkg/protocol":          {"statements": 1165},
-	"github.com/cobaltdb/cobaltdb/pkg/query":             {"statements": 4395},
+	"github.com/cobaltdb/cobaltdb/pkg/query":             {"statements": 4800},
 	"github.com/cobaltdb/cobaltdb/pkg/replication":       {"statements": 1228},
 	"github.com/cobaltdb/cobaltdb/pkg/scheduler":         {"statements": 221},
 	"github.com/cobaltdb/cobaltdb/pkg/security":          {"statements": 719},
