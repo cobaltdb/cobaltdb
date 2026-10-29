@@ -323,6 +323,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- MySQL's integer division operator `a DIV b` (truncates toward zero; a
+  zero divisor is an error, like `/`). `LIMIT ?` and `OFFSET ?` accept an
+  integer sent as a string, as Node's mysql2 sends every `execute()`
+  parameter.
+
 - MySQL JSON functions: `JSON_CONTAINS` (Laravel's `whereJsonContains`),
   `JSON_CONTAINS_PATH`, `JSON_OVERLAPS`, `value MEMBER OF (json_array)`,
   `JSON_SEARCH`, `JSON_LENGTH`, `JSON_DEPTH`, `JSON_VALUE`, `JSON_INSERT`,

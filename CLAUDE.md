@@ -457,7 +457,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     (e.g. `TestLazyCoalesceSkipsGuardedError`) use `1/0` as an *error guard* to prove
     COALESCE/CASE/IF evaluate lazily, and would silently lose their teeth if `/` returned
     NULL. Resolve the `%`/`MOD` inconsistency and the MySQL alignment together.
-  - **MySQL builtins that need the parser:** `CONVERT(x, type)` is parsed as
+  - **MySQL builtins that need the parser:** `a DIV b` is parsed as
+    `INTDIV(a, b)` (a zero divisor errors, like `/`). `CONVERT(x, type)` is parsed as
     `CAST(x AS type)` and `CONVERT(x USING cs)` as `x` (`parseConvert`);
     `INSERT(str, pos, len, new)` is parsed as a function when the INSERT
     keyword is followed by `(` in an expression. The common MySQL scalar set

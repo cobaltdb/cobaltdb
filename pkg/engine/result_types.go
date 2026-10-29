@@ -2,6 +2,7 @@ package engine
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 	"time"
 
@@ -174,4 +175,33 @@ func isClockText(s string) bool {
 	}
 	rest := s[8:]
 	return rest == "" || (rest[0] == '.' && allDigits(rest[1:]))
+}
+
+// limitArgsAsIntegers returns args with a LIMIT or OFFSET placeholder's
+// argument converted to an integer when it is an integer in text form.
+// Drivers that send every parameter as a string (Node's mysql2 execute)
+// failed with "LIMIT must be a non-negative integer". args is copied, not
+// changed.
+func limitArgsAsIntegers(stmt *query.SelectStmt, args []interface{}) []interface{} {
+	copied := false
+	for _, bound := range []query.Expression{stmt.Limit, stmt.Offset} {
+		ph, ok := bound.(*query.PlaceholderExpr)
+		if !ok || ph.Index < 0 || ph.Index >= len(args) {
+			continue
+		}
+		text, ok := args[ph.Index].(string)
+		if !ok {
+			continue
+		}
+		n, err := strconv.ParseInt(strings.TrimSpace(text), 10, 64)
+		if err != nil {
+			continue
+		}
+		if !copied {
+			args = append([]interface{}(nil), args...)
+			copied = true
+		}
+		args[ph.Index] = n
+	}
+	return args
 }

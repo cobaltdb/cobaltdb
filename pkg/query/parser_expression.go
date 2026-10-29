@@ -548,7 +548,8 @@ func (p *Parser) parseMultiplicative() (Expression, error) {
 	}
 	for {
 		op := p.current().Type
-		if op != TokenStar && op != TokenSlash && op != TokenPercent && !isModOperator(p.current()) {
+		intDiv := isKeywordIdentifier(p.current(), "DIV")
+		if op != TokenStar && op != TokenSlash && op != TokenPercent && !isModOperator(p.current()) && !intDiv {
 			break
 		}
 		if isModOperator(p.current()) {
@@ -558,6 +559,11 @@ func (p *Parser) parseMultiplicative() (Expression, error) {
 		right, err := p.parseBitXor()
 		if err != nil {
 			return nil, err
+		}
+		if intDiv {
+			// MySQL's integer division: a DIV b.
+			left = &FunctionCall{Name: "INTDIV", Args: []Expression{left, right}}
+			continue
 		}
 		left = &BinaryExpr{Left: left, Operator: op, Right: right}
 	}

@@ -866,6 +866,7 @@ func (db *DB) query(ctx context.Context, sqlText string, stmt query.Statement, a
 				return nil, err
 			}
 		}
+		args = limitArgsAsIntegers(s, args)
 		rows, err := db.executeSelect(ctx, s, args)
 		if db.auditLogger != nil {
 			var rowCount int64

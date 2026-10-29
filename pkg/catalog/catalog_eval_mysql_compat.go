@@ -308,6 +308,41 @@ var mysqlCompatHandlers = map[string]functionHandler{
 		return time.Now().Format("15:04:05"), nil
 	},
 
+	// a DIV b: integer division, truncated toward zero. A zero divisor is
+	// an error, like a / 0 (MySQL returns NULL; see CLAUDE.md).
+	"INTDIV": func(args []interface{}) (interface{}, error) {
+		if len(args) != 2 {
+			return nil, fmt.Errorf("DIV requires two operands")
+		}
+		if args[0] == nil || args[1] == nil {
+			return nil, nil
+		}
+		a, aInt := args[0].(int64)
+		b, bInt := args[1].(int64)
+		if aInt && bInt {
+			if b == 0 {
+				return nil, fmt.Errorf("division by zero")
+			}
+			if a == math.MinInt64 && b == -1 {
+				return nil, fmt.Errorf("BIGINT value is out of range in DIV")
+			}
+			return a / b, nil
+		}
+		x, okX := toFloat64(args[0])
+		y, okY := toFloat64(args[1])
+		if !okX || !okY {
+			return nil, fmt.Errorf("DIV requires numeric operands")
+		}
+		if y == 0 {
+			return nil, fmt.Errorf("division by zero")
+		}
+		q := math.Trunc(x / y)
+		if q >= 9.223372036854775807e18 || q < -9.223372036854775808e18 {
+			return nil, fmt.Errorf("BIGINT value is out of range in DIV")
+		}
+		return int64(q), nil
+	},
+
 	"UTC_TIMESTAMP": func(args []interface{}) (interface{}, error) {
 		return time.Now().UTC().Format("2006-01-02 15:04:05"), nil
 	},
