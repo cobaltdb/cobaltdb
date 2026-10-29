@@ -175,3 +175,25 @@ func TestDescribeColumns(t *testing.T) {
 		{"information_schema default", `SELECT COALESCE(column_default, 'none') FROM information_schema.columns WHERE table_name = 'd' AND column_name = 'c'`, "none"},
 	})
 }
+
+// TestMySQLConvertAndInsertFunction: CONVERT(x, type), CONVERT(x USING cs)
+// and the INSERT(str, pos, len, newstr) string function were parse errors.
+func TestMySQLConvertAndInsertFunction(t *testing.T) {
+	db, ctx := p2db(t)
+	defer func() { _ = db.Close() }()
+	mustExec(t, db, ctx, `CREATE TABLE t (id INTEGER PRIMARY KEY, s TEXT)`)
+	mustExec(t, db, ctx, `INSERT INTO t VALUES (1, '42'), (2, 'Quadratic')`)
+	runCases(t, db, ctx, []struct{ name, sql, want string }{
+		{"convert signed", `SELECT CONVERT('12', SIGNED) + 1, CONVERT(3.7, UNSIGNED INTEGER)`, "13|4"},
+		{"convert decimal", `SELECT CONVERT('1.256', DECIMAL(10, 2))`, "1.26"},
+		{"convert using", `SELECT CONVERT(s USING utf8mb4) FROM t WHERE id = 2`, "Quadratic"},
+		{"convert in where", `SELECT id FROM t WHERE CONVERT(s, SIGNED) = 42`, "1"},
+		{"insert", `SELECT INSERT('Quadratic', 3, 4, 'What'), INSERT(s, -1, 4, 'x') FROM t WHERE id = 2`, "QuWhattic|Quadratic"},
+		{"insert to end", `SELECT INSERT('Quadratic', 3, 100, 'What'), INSERT('abc', 2, 0, 'XY'), INSERT('abc', 1, 1, NULL)`, "QuWhat|aXYbc|NULL"},
+		{"insert statement still parses", `SELECT COUNT(*) FROM t`, "2"},
+	})
+	mustExec(t, db, ctx, `INSERT INTO t (id, s) VALUES (3, INSERT('abc', 2, 1, 'Z'))`)
+	runCases(t, db, ctx, []struct{ name, sql, want string }{
+		{"insert in values", `SELECT s FROM t WHERE id = 3`, "aZc"},
+	})
+}

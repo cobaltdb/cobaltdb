@@ -203,6 +203,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `CONVERT(expr, type)` (as `CAST(expr AS type)`), `CONVERT(expr USING
+  charset)` and the `INSERT(str, pos, len, newstr)` string function; all
+  three were parse errors.
+
 - `FOUND_ROWS()`: the row count of the session's previous SELECT, or with
   `SQL_CALC_FOUND_ROWS` the count without its LIMIT/OFFSET (the query
   runs a second time without them). It was an unknown function and

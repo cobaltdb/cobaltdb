@@ -439,11 +439,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     (e.g. `TestLazyCoalesceSkipsGuardedError`) use `1/0` as an *error guard* to prove
     COALESCE/CASE/IF evaluate lazily, and would silently lose their teeth if `/` returned
     NULL. Resolve the `%`/`MOD` inconsistency and the MySQL alignment together.
-  - **Still-missing MySQL builtins:** `INSERT(str,pos,len,new)` and `CONVERT(x, SIGNED)`
-    both fail at *parse* time (`INSERT` is a statement keyword; `CONVERT`'s type argument
-    parses as a column reference), so they need parser work rather than a handler. Use
-    `CAST(x AS SIGNED)` instead of `CONVERT`. Everything else in the common MySQL scalar
-    set is implemented — see `integration/mysql_compat_functions_test.go`.
+  - **MySQL builtins that need the parser:** `CONVERT(x, type)` is parsed as
+    `CAST(x AS type)` and `CONVERT(x USING cs)` as `x` (`parseConvert`);
+    `INSERT(str, pos, len, new)` is parsed as a function when the INSERT
+    keyword is followed by `(` in an expression. The common MySQL scalar set
+    is implemented — see `integration/mysql_compat_functions_test.go`.
 - **Multi-level correlated subqueries** — one-level correlation (a subquery
   referencing the outer query's columns, qualified or — when no table of the
   subquery has the name and exactly one outer column does — unqualified, see

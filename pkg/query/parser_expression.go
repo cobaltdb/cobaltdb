@@ -665,6 +665,12 @@ func (p *Parser) parsePrimary() (Expression, error) {
 		return p.parseIdentifierOrFunction()
 	case TokenTypecast:
 		return p.parseCast()
+	case TokenInsert:
+		// MySQL's INSERT(str, pos, len, newstr) string function.
+		if p.peek().Type == TokenLParen {
+			return p.parseIdentifierOrFunction()
+		}
+		return nil, fmt.Errorf("unexpected token in expression: %s", p.current().Literal)
 	case TokenLParen:
 		return p.parseParenthesized()
 	case TokenStar:
@@ -904,7 +910,20 @@ func (p *Parser) parseCast() (Expression, error) {
 		return nil, fmt.Errorf("expected AS in CAST, got %s", p.current().Literal)
 	}
 	p.advance() // consume AS
+	cast, err := p.parseCastTarget(expr)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := p.expect(TokenRParen); err != nil {
+		return nil, err
+	}
 
+	return cast, nil
+}
+
+// parseCastTarget parses the target type of CAST(expr AS type) and
+// CONVERT(expr, type): a type name with optional parameters.
+func (p *Parser) parseCastTarget(expr Expression) (*CastExpr, error) {
 	// Parse the target data type
 	cast := &CastExpr{Expr: expr, DataType: p.current().Type, TypeName: toUpperFast(p.current().Literal), Length: -1, Scale: -1}
 	p.advance()
@@ -930,11 +949,34 @@ func (p *Parser) parseCast() (Expression, error) {
 		p.advance() // consume )
 	}
 
+	return cast, nil
+}
+
+// parseConvert parses MySQL's CONVERT after its name: CONVERT(expr, type)
+// is CAST(expr AS type); CONVERT(expr USING charset) returns expr (text is
+// UTF-8 already).
+func (p *Parser) parseConvert() (Expression, error) {
+	p.advance() // consume (
+	expr, err := p.parseExpression()
+	if err != nil {
+		return nil, err
+	}
+	result := expr
+	switch {
+	case p.match(TokenComma):
+		if result, err = p.parseCastTarget(expr); err != nil {
+			return nil, err
+		}
+	case p.current().Type == TokenUsing:
+		p.advance()
+		p.advance() // charset name
+	default:
+		return nil, fmt.Errorf("expected , or USING in CONVERT, got %s", p.current().Literal)
+	}
 	if _, err := p.expect(TokenRParen); err != nil {
 		return nil, err
 	}
-
-	return cast, nil
+	return result, nil
 }
 
 // parseIdentifierOrFunction parses an identifier or function call
@@ -968,6 +1010,9 @@ func (p *Parser) parseIdentifierOrFunction() (Expression, error) {
 
 	// Check for function call
 	if p.current().Type == TokenLParen {
+		if strings.EqualFold(tok.Literal, "CONVERT") {
+			return p.parseConvert()
+		}
 		return p.parseFunctionCall(tok.Literal)
 	}
 

@@ -101,6 +101,34 @@ var mysqlCompatHandlers = map[string]functionHandler{
 	},
 
 	// ELT(N, str1, str2, ...) returns the N-th string (1-based).
+	// INSERT(str, pos, len, newstr): str with len characters from pos
+	// replaced by newstr; str unchanged when pos is out of range.
+	"INSERT": func(args []interface{}) (interface{}, error) {
+		if len(args) != 4 {
+			return nil, fmt.Errorf("INSERT requires 4 arguments")
+		}
+		for _, a := range args {
+			if a == nil {
+				return nil, nil
+			}
+		}
+		str := []rune(ValueToStringKey(args[0]))
+		pos, ok1 := toFloat64(args[1])
+		n, ok2 := toFloat64(args[2])
+		if !ok1 || !ok2 {
+			return nil, nil
+		}
+		start := int64(pos)
+		if start < 1 || start > int64(len(str)) {
+			return string(str), nil
+		}
+		end := int64(len(str))
+		if count := int64(n); count >= 0 && count < end-(start-1) {
+			end = start - 1 + count
+		}
+		return string(str[:start-1]) + ValueToStringKey(args[3]) + string(str[end:]), nil
+	},
+
 	"ELT": func(args []interface{}) (interface{}, error) {
 		if len(args) < 2 || args[0] == nil {
 			return nil, nil
