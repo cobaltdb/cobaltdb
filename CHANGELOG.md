@@ -71,6 +71,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- Concurrent autocommit writes to the same rows of a disk database failed
+  with "commit failed: transaction conflict": 8 connections each running
+  `UPDATE c SET n = n + 1` fifty times lost 283 of 400 updates (each
+  reported as an error). Autocommit statements run as implicit
+  transactions validated at commit; a conflicting INSERT, UPDATE or DELETE
+  is now re-run until it commits, as MySQL would make it wait. A conflict
+  inside an explicit transaction is still returned to the application.
+
 - MySQL TLS connections could hang for 10 seconds and fail: when the
   client's TLS ClientHello arrived in the same segment as its SSL request,
   the server had already buffered it and ran the TLS handshake on the raw

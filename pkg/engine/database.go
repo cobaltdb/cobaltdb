@@ -124,6 +124,10 @@ type DB struct {
 	// namedLocks holds the MySQL named locks (GET_LOCK) of all sessions.
 	namedLocks namedLocks
 
+	// autocommitRetryMu lets a re-run of a conflicting autocommit write
+	// (executeAutocommitWithRetry) run without new autocommit writes.
+	autocommitRetryMu sync.RWMutex
+
 	// Backup Manager
 	backupMgr *backup.Manager
 

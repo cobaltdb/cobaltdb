@@ -317,7 +317,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
 
       This serialization only covers the *direct* autocommit path, i.e.
       databases without a WAL (`:memory:`). On a disk database the engine runs
-      every autocommit statement as an implicit transaction, so both
+      every autocommit statement as an implicit transaction (a statement
+      that loses a commit-time conflict is re-run by
+      `executeAutocommitWithRetry`, `autocommit_retry.go`, so clients see no
+      conflict errors there either), so both
       guarantees there come from commit-time validation: UNIQUE values
       (columns and unique indexes) are re-validated at COMMIT under commit
       locks (`pkg/catalog/catalog_unique_commit.go`), and without a WAL

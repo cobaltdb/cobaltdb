@@ -444,7 +444,11 @@ func (db *DB) Exec(ctx context.Context, sql string, args ...interface{}) (result
 			return Result{}, err
 		}
 	}
-	result, err = db.execute(runCtx, sql, stmt, args)
+	if db.autocommitRetryable(stmt) {
+		result, err = db.executeAutocommitWithRetry(runCtx, sql, stmt, args)
+	} else {
+		result, err = db.execute(runCtx, sql, stmt, args)
+	}
 	if err == nil && after != nil {
 		err = after(runCtx)
 	}
