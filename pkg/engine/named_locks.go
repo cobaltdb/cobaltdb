@@ -171,9 +171,12 @@ func (db *DB) evalNamedLockFunctions(ctx context.Context, sess *Session, stmt *q
 		if call == nil || !isNamedLockFunction(call.Name) {
 			continue
 		}
-		v, err := db.callNamedLockFunction(ctx, sess, call, args)
-		if err != nil {
-			return nil, err
+		var v interface{}
+		if !isPrepareProbe(ctx) { // a prepare only learns the columns
+			var err error
+			if v, err = db.callNamedLockFunction(ctx, sess, call, args); err != nil {
+				return nil, err
+			}
 		}
 		if columns == nil {
 			columns = append([]query.Expression(nil), stmt.Columns...)

@@ -1171,6 +1171,17 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 		return nil, nil, nil
 	}
 
+	// LIMIT 0 returns no rows whatever else the query does (LIMIT applies
+	// after sorting, grouping and DISTINCT), so nothing is read. A MySQL
+	// COM_STMT_PREPARE learns a query's columns this way (DB.PrepareColumns).
+	if stmt.Limit != nil {
+		if v, err := evaluateExpression(cat, nil, nil, stmt.Limit, args); err == nil {
+			if n, ok := toInt(v); ok && n == 0 {
+				return nil, nil, nil
+			}
+		}
+	}
+
 	// Compute early termination limit for LIMIT/OFFSET without ORDER BY/DISTINCT/window.
 	earlyLimit := 0
 	if stmt.Limit != nil && len(stmt.OrderBy) == 0 && !stmt.Distinct && !hasWindowFuncs {

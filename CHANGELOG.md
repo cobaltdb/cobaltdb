@@ -97,6 +97,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- Server-side prepared statements with `LIMIT ?` failed at prepare with
+  "LIMIT must be a non-negative integer" (go-sql-driver prepares every
+  query with arguments, as do mysql2's `execute` and Connector/J server
+  prepared statements), so paginated queries failed. The prepare ran the
+  statement with NULL parameters to learn its columns, which also made
+  every prepared `WHERE id = ?` scan the whole table (as slow as a full
+  scan per query) and made preparing `SELECT GET_LOCK(...)` take the lock.
+  Prepares now run SELECTs with `LIMIT 0`, which reads no rows, and skip
+  lock functions.
+
 - Concurrent autocommit writes to the same rows of a disk database failed
   with "commit failed: transaction conflict": 8 connections each running
   `UPDATE c SET n = n + 1` fifty times lost 283 of 400 updates (each

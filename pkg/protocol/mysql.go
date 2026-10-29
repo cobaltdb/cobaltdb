@@ -2038,8 +2038,7 @@ func (c *MySQLClient) handleStmtPrepare(sql string) error {
 
 	var numColumns int
 	var columnDefs []mysqlColumnDefinition
-	placeholderArgs := make([]interface{}, numParams)
-	rows, err := c.server.db.Query(ctx, sql, placeholderArgs...)
+	rows, err := c.server.db.PrepareColumns(ctx, sql, numParams)
 	if err == nil {
 		columnDefs = c.buildBinaryColumnDefinitions(rows.Columns(), rows.ColumnTypeHints())
 		numColumns = len(columnDefs)

@@ -1,7 +1,10 @@
 package engine
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -204,4 +207,43 @@ func limitArgsAsIntegers(stmt *query.SelectStmt, args []interface{}) []interface
 		args[ph.Index] = n
 	}
 	return args
+}
+
+// PrepareColumns returns an empty result with the columns (and type hints)
+// sql would return, for a MySQL COM_STMT_PREPARE, whose parameters are not
+// known yet. The statement runs with NULL parameters and, for a SELECT,
+// with LIMIT 0 and no OFFSET, so a table scan reads nothing. It used to run
+// the query with NULL parameters as written: LIMIT ? failed ("LIMIT must
+// be a non-negative integer", so every prepared paginated query failed)
+// and WHERE id = ? scanned the whole table on every prepare.
+func (db *DB) PrepareColumns(ctx context.Context, sql string, numParams int) (rows *Rows, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("internal error in PrepareColumns: %v", r)
+			db.recordRecoveredPanic("PrepareColumns", r, debug.Stack())
+		}
+	}()
+	args := make([]interface{}, numParams)
+	ctx = context.WithValue(ctx, prepareProbeKey{}, true)
+	runCtx, stmt, _, release, err := db.runStatement(ctx, "Query", sql, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	if sel, ok := stmt.(*query.SelectStmt); ok && sel.Locking == nil {
+		probe := *sel
+		probe.Limit = &query.NumberLiteral{Value: 0, Raw: "0"}
+		probe.Offset = nil
+		stmt = &probe
+	}
+	return db.query(runCtx, sql, stmt, args)
+}
+
+// prepareProbeKey marks the context of a PrepareColumns probe: functions
+// with side effects (GET_LOCK) are not run.
+type prepareProbeKey struct{}
+
+func isPrepareProbe(ctx context.Context) bool {
+	v, _ := ctx.Value(prepareProbeKey{}).(bool)
+	return v
 }
