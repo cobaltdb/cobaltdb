@@ -48,6 +48,7 @@ var mysqlSQLStates = map[uint16]string{
 	1452: "23000", // ER_NO_REFERENCED_ROW_2
 	3024: "HY000", // ER_QUERY_TIMEOUT
 	3105: "HY000", // ER_NON_DEFAULT_VALUE_FOR_GENERATED_COLUMN
+	3140: "22032", // ER_INVALID_JSON_TEXT
 	3159: "HY000", // ER_SECURE_TRANSPORT_REQUIRED
 	3819: "HY000", // ER_CHECK_CONSTRAINT_VIOLATED
 }
@@ -116,6 +117,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1136
 	case has("value specified for generated column"):
 		return 3105
+	case has("invalid json text"):
+		return 3140
 	}
 	return mysqlErrUnknown
 }

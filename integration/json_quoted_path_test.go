@@ -1,6 +1,9 @@
 package integration
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // MySQL JSON paths may quote member names, $."key" (Django writes every
 // key lookup this way, so JSONField filters such as meta__vip=True matched
@@ -17,4 +20,25 @@ func TestJSONQuotedPathMembers(t *testing.T) {
 		{"set", `SELECT JSON_EXTRACT(JSON_SET('{}', '$."k"', 1), '$.k')`, "1"},
 		{"unclosed", `SELECT JSON_EXTRACT(meta, '$."vip') FROM c WHERE id = 1`, "ERR:invalid JSON path: unclosed string in JSON path"},
 	})
+}
+
+// A JSON column refuses text that is not a JSON document (MySQL error
+// 3140); it stored any string.
+func TestJSONColumnRejectsInvalidJSON(t *testing.T) {
+	db, ctx := p2db(t)
+	defer func() { _ = db.Close() }()
+	mustExec(t, db, ctx, `CREATE TABLE j (id INTEGER PRIMARY KEY, d JSON)`)
+	mustExec(t, db, ctx, `INSERT INTO j VALUES (1, '{"a": 1}'), (2, '"text"'), (3, 42), (4, NULL), (5, 'true')`)
+	for _, bad := range []string{
+		`INSERT INTO j VALUES (6, '{bad')`,
+		`INSERT INTO j VALUES (7, 'plain text')`,
+		`UPDATE j SET d = '[1,' WHERE id = 1`,
+	} {
+		if _, err := db.Exec(ctx, bad); err == nil || !strings.Contains(err.Error(), "invalid JSON text") {
+			t.Errorf("%s: %v, want invalid JSON text", bad, err)
+		}
+	}
+	if got := rowsToStr(t, db, ctx, `SELECT COUNT(*) FROM j`); got != "5" {
+		t.Errorf("rows: %s", got)
+	}
 }

@@ -37,6 +37,8 @@ func enforceColumnTypes(table *TableDef, row []interface{}) error {
 			v, err = coerceIntegerColumnValue(row[i])
 		case "REAL":
 			v, err = coerceRealColumnValue(row[i])
+		case "JSON":
+			v, err = checkJSONColumnValue(row[i])
 		default:
 			v = row[i]
 		}
@@ -49,6 +51,30 @@ func enforceColumnTypes(table *TableDef, row []interface{}) error {
 		row[i] = v
 	}
 	return nil
+}
+
+// checkJSONColumnValue refuses text that is not a JSON document, as MySQL
+// does (error 3140): JSON columns stored any string, so a typo ('{bad')
+// was kept and JSON functions failed on every later read. Numbers and
+// booleans are JSON scalars already.
+func checkJSONColumnValue(v interface{}) (interface{}, error) {
+	var text string
+	switch x := v.(type) {
+	case string:
+		text = x
+	case []byte:
+		text = string(x)
+	default:
+		return v, nil
+	}
+	if !json.Valid([]byte(text)) {
+		preview := text
+		if len(preview) > 40 {
+			preview = preview[:40] + "..."
+		}
+		return nil, fmt.Errorf("invalid JSON text: %q", preview)
+	}
+	return v, nil
 }
 
 // Declared sizes. A column created with its declared type recorded

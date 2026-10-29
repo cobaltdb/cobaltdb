@@ -121,7 +121,7 @@ func TestJSONLiteralRoundTripMaterialization(t *testing.T) {
 
 	// Call site 2 — INSERT..SELECT with a conflict clause.
 	jExec(`CREATE TABLE dst_conf (id INTEGER PRIMARY KEY, payload JSON)`)
-	jExec(`INSERT INTO dst_conf VALUES (1, 'starter')`)
+	jExec(`INSERT INTO dst_conf VALUES (1, '"starter"')`)
 	jExec(`INSERT INTO dst_conf SELECT id, payload FROM src WHERE id = 1 ON CONFLICT (id) DO UPDATE SET payload = VALUES(payload)`)
 	src := jScan(`SELECT payload FROM src WHERE id = 1`)
 	dst := jScan(`SELECT payload FROM dst_conf WHERE id = 1`)

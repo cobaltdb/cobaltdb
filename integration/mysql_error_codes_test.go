@@ -43,6 +43,7 @@ func TestMySQLErrorCodes(t *testing.T) {
 		"INSERT INTO p (id, email) VALUES (1, 'a/b')",
 		"INSERT INTO c VALUES (1, 1)",
 		"CREATE TABLE sized (id INT PRIMARY KEY, code VARCHAR(3), small TINYINT, twice INT AS (small * 2))",
+		"CREATE TABLE docs (id INT PRIMARY KEY, body JSON)",
 	} {
 		if _, err := db.ExecContext(ctx, s); err != nil {
 			t.Fatal(s, err)
@@ -72,6 +73,7 @@ func TestMySQLErrorCodes(t *testing.T) {
 		{"INSERT INTO sized (id, code) VALUES (1, 'abcd')", 1406, "22001", "too long"},
 		{"INSERT INTO sized (id, small) VALUES (2, 300)", 1264, "22003", "out of range"},
 		{"UPDATE sized SET twice = 1", 3105, "HY000", "generated column"},
+		{"INSERT INTO docs VALUES (1, '{bad')", 3140, "22032", "invalid JSON text"},
 	} {
 		_, err := db.ExecContext(ctx, c.sql)
 		var me *mysql.MySQLError
