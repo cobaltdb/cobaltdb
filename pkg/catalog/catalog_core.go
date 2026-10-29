@@ -828,6 +828,13 @@ func (cat *Catalog) selectUnlocked(snap TableSnapshot, stmt *query.SelectStmt, a
 // during the heavy table scan so concurrent writes can proceed. Recursive calls
 // (subqueries, JOIN resolution, views) must pass canReleaseLock=false.
 func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interface{}, canReleaseLock bool) ([]string, [][]interface{}, error) {
+	if hasJoinGroups(stmt) {
+		expanded, err := cat.expandJoinGroups(stmt)
+		if err != nil {
+			return nil, nil, err
+		}
+		stmt = expanded
+	}
 	if err := validateSelectBounds(cat, stmt, args); err != nil {
 		return nil, nil, err
 	}

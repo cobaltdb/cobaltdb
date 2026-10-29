@@ -30,29 +30,48 @@ func (db *DB) declaredResultTypes(stmt *query.SelectStmt, columns []string) []st
 		cols, types []string
 	}
 	var sources []source
-	addTable := func(ref *query.TableRef) bool {
-		if ref == nil || ref.Subquery != nil || ref.SubqueryStmt != nil || ref.Name == "" {
-			return false
+	// unknown is set when a source's columns are not known (a derived
+	// table): an unqualified name might be one of them, so only qualified
+	// references get a type then.
+	unknown := false
+	var addTable func(ref *query.TableRef)
+	addTable = func(ref *query.TableRef) {
+		if ref == nil {
+			return
+		}
+		if g := ref.JoinGroup; g != nil {
+			// A parenthesized join: its tables keep their aliases.
+			addTable(g.From)
+			for _, j := range g.Joins {
+				addTable(j.Table)
+			}
+			return
+		}
+		if ref.Subquery != nil || ref.SubqueryStmt != nil || ref.Name == "" {
+			unknown = true
+			return
 		}
 		names, types, ok := db.catalog.DeclaredColumnTypes(ref.Name)
 		if !ok {
-			return false
+			unknown = true
+			return
 		}
 		sources = append(sources, source{name: ref.Name, alias: ref.Alias, cols: names, types: types})
-		return true
 	}
-	if !addTable(stmt.From) {
-		return nil
-	}
+	addTable(stmt.From)
 	for _, j := range stmt.Joins {
-		if !addTable(j.Table) {
-			return nil
-		}
+		addTable(j.Table)
+	}
+	if len(sources) == 0 {
+		return nil
 	}
 	matches := func(s source, qualifier string) bool {
 		return qualifier == "" || strings.EqualFold(qualifier, s.alias) || (s.alias == "" && strings.EqualFold(qualifier, s.name))
 	}
 	lookup := func(qualifier, column string) string {
+		if qualifier == "" && unknown {
+			return ""
+		}
 		found, typ := 0, ""
 		for _, s := range sources {
 			if !matches(s, qualifier) {
@@ -110,6 +129,22 @@ func declaredHint(sqlType string) string {
 	switch hintBase(upper) {
 	case "DATE", "JSON":
 		return hintBase(upper)
+	case "DECIMAL", "NUMERIC", "DEC", "FIXED":
+		// Sent as NEWDECIMAL with the column's scale ("2.50"), as MySQL
+		// does; clients and ORMs read DECIMAL as exact strings.
+		p, s := int64(10), int64(0)
+		if open, end := strings.IndexByte(upper, '('), strings.IndexByte(upper, ')'); open > 0 && end > open {
+			parts := strings.Split(upper[open+1:end], ",")
+			if n, err := strconv.ParseInt(strings.TrimSpace(parts[0]), 10, 64); err == nil {
+				p = n
+			}
+			if len(parts) > 1 {
+				if n, err := strconv.ParseInt(strings.TrimSpace(parts[1]), 10, 64); err == nil {
+					s = n
+				}
+			}
+		}
+		return fmt.Sprintf("DECIMAL(%d,%d)", p, s)
 	case "DATETIME", "TIMESTAMP", "TIME":
 		return upper
 	}
@@ -127,6 +162,16 @@ func hintBase(hint string) string {
 // valueFitsHint reports whether a non-NULL value has the form of hint.
 func valueFitsHint(v interface{}, hint string) bool {
 	hint = hintBase(hint)
+	if hint == "DECIMAL" {
+		switch x := v.(type) {
+		case int64, float64:
+			return true
+		case string:
+			_, err := strconv.ParseFloat(x, 64)
+			return err == nil
+		}
+		return false
+	}
 	if _, ok := v.(time.Time); ok {
 		return hint != "TIME" && hint != "JSON"
 	}

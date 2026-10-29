@@ -516,6 +516,14 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   must copy those fields. Derived-table and CTE set operations apply their
   ORDER BY/LIMIT/OFFSET in `applySetOpOrderLimit` (`catalog_cte.go`);
   top-level ones go through `DB.executeUnion`.
+- **Parenthesized joins** — a group first in FROM is flattened by the
+  parser (left-nested groups join in order). A group elsewhere
+  (`JOIN (a JOIN b ON ...) ON ...`) is `TableRef.JoinGroup`; at the start
+  of `selectLockedInternal`, `expandJoinGroups` turns it into a derived
+  table whose columns are named `alias\x1fcolumn` and rewrites the
+  statement's `alias.column` references (reflection walk), so only
+  qualified references reach a group's columns. Groups may hold base
+  tables, views and nested groups, not derived tables.
 - **Multi-level correlated subqueries** — one-level correlation (a subquery
   referencing the outer query's columns, qualified or — when no table of the
   subquery has the name and exactly one outer column does — unqualified, see
@@ -731,6 +739,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   server's authenticated connections (`MySQLServer.sessions`,
   `clientActivity`); `queryContext` records each statement's cancel
   function. Non-admins see and kill only their own connections.
+- DECIMAL results: `declaredHint` maps DECIMAL(p,s) to a `DECIMAL(p,s)`
+  hint, the MySQL protocol declares NEWDECIMAL with scale s and
+  `formatDecimals` (`mysql_decimal.go`) writes each value with s digits,
+  in text and binary results (cursor scales in `stmtCursor.scales`).
 - Column types: `ColumnDef.Type` is the storage class (INTEGER, TEXT, REAL,
   ...); `ColumnDef.SQLType` keeps the declared type (DATETIME(6),
   VARCHAR(255)), empty for older tables. information_schema reports it

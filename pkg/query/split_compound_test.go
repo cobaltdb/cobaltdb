@@ -22,3 +22,26 @@ func TestSplitStatementsCompoundBodies(t *testing.T) {
 		}
 	}
 }
+
+// The tables inside a parenthesized join need SELECT like any other; the
+// group's generated name is not a table.
+func TestJoinGroupTablesAreAuthorized(t *testing.T) {
+	stmt, err := Parse("SELECT u.id FROM u LEFT JOIN (pt JOIN secret s ON s.id = pt.tid) ON pt.pid = u.id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checks, admin, tableless := RequiredTableAccess(stmt)
+	var got []string
+	for _, c := range checks {
+		got = append(got, c.Table+":"+c.Action)
+	}
+	want := map[string]bool{"u:SELECT": true, "pt:SELECT": true, "secret:SELECT": true}
+	if admin || tableless || len(got) != len(want) {
+		t.Fatalf("checks %v (admin %v, tableless %v)", got, admin, tableless)
+	}
+	for _, g := range got {
+		if !want[g] {
+			t.Errorf("unexpected check %s", g)
+		}
+	}
+}

@@ -793,6 +793,11 @@ type TableRef struct {
 	SubqueryStmt Statement   // non-nil for derived tables with UNION: FROM (SELECT ... UNION ...) AS alias
 	IndexHint    string      // hint for index usage (e.g., "auto", "primary", "idx_name")
 	NotIndexed   bool        // SQLite-style NOT INDEXED table hint
+	// JoinGroup is a parenthesized join used as one table,
+	// JOIN (a JOIN b ON ...) ON ...: its From and Joins (Columns is *).
+	// Name holds a generated name; the catalog runs the group as a derived
+	// table whose columns keep their table aliases (expandJoinGroups).
+	JoinGroup *SelectStmt
 }
 
 // JoinClause represents a JOIN clause

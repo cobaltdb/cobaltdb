@@ -443,7 +443,29 @@ func (p *Parser) parseTableRef() (*TableRef, error) {
 			}
 			return ref, nil
 		}
-		// Not a subquery - backtrack (this shouldn't happen in valid SQL)
+		// A parenthesized join, JOIN (a JOIN b ON ...) ON ..., as ORMs
+		// write nested includes (Sequelize belongsToMany).
+		if p.current().Type != TokenWith {
+			p.depth++
+			if p.depth > maxParserDepth {
+				return nil, fmt.Errorf("FROM clause nesting exceeds maximum depth (%d)", maxParserDepth)
+			}
+			group := &SelectStmt{Columns: []Expression{&StarExpr{}}}
+			err := p.parseFromAndJoins(group)
+			p.depth--
+			if err != nil {
+				return nil, err
+			}
+			if _, err := p.expect(TokenRParen); err != nil {
+				return nil, fmt.Errorf("expected ) after a parenthesized join")
+			}
+			name := p.nextDerivedTableAlias()
+			if len(group.Joins) == 0 {
+				// (t) or (t AS a): just the table.
+				return group.From, nil
+			}
+			return &TableRef{Name: name, Alias: name, JoinGroup: group}, nil
+		}
 		return nil, fmt.Errorf("expected SELECT after '(' in FROM clause")
 	}
 

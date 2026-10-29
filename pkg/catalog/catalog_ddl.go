@@ -474,6 +474,20 @@ func (c *Catalog) validateForeignKeyDefLocked(table *TableDef, fk *query.Foreign
 	return out, nil
 }
 
+// nextForeignKeyName is MySQL's name for an unnamed foreign key added to t:
+// t_ibfk_N with N one past the largest such number in use.
+func nextForeignKeyName(t *TableDef) string {
+	prefix := strings.ToLower(t.Name) + "_ibfk_"
+	max := 0
+	for i, fk := range t.ForeignKeys {
+		name := strings.ToLower(foreignKeyName(t, fk, i))
+		if n, err := strconv.Atoi(strings.TrimPrefix(name, prefix)); err == nil && strings.HasPrefix(name, prefix) && n > max {
+			max = n
+		}
+	}
+	return fmt.Sprintf("%s_ibfk_%d", t.Name, max+1)
+}
+
 func (c *Catalog) AlterTableAddForeignKeyConstraint(ctx context.Context, stmt *query.AlterTableStmt) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -486,19 +500,20 @@ func (c *Catalog) AlterTableAddForeignKeyConstraint(ctx context.Context, stmt *q
 	if stmt.ForeignKey == nil {
 		return fmt.Errorf("missing FOREIGN KEY definition")
 	}
-	if stmt.ConstraintName == "" {
-		return fmt.Errorf("foreign key constraint name is required")
+	name := stmt.ConstraintName
+	if name == "" {
+		name = nextForeignKeyName(table)
 	}
-	for _, existing := range table.ForeignKeys {
-		if strings.EqualFold(existing.Name, stmt.ConstraintName) {
-			return fmt.Errorf("constraint %s already exists", stmt.ConstraintName)
+	for i, existing := range table.ForeignKeys {
+		if strings.EqualFold(foreignKeyName(table, existing, i), name) {
+			return fmt.Errorf("constraint %s already exists", name)
 		}
 	}
 	normalizedFK, err := c.validateForeignKeyDefLocked(table, stmt.ForeignKey, false)
 	if err != nil {
 		return err
 	}
-	normalizedFK.Name = stmt.ConstraintName
+	normalizedFK.Name = name
 
 	oldFKs := cloneForeignKeys(table.ForeignKeys)
 	table.ForeignKeys = append(table.ForeignKeys, normalizedFK)
@@ -623,8 +638,17 @@ func (c *Catalog) DropTableConstraint(tableName, constraintName string) error {
 		return err
 	}
 	for i, fk := range table.ForeignKeys {
-		if strings.EqualFold(fk.Name, constraintName) {
+		// An unnamed foreign key is known by the name information_schema
+		// and SHOW CREATE TABLE give it (t_ibfk_N; Sequelize and other
+		// migration tools drop keys by it). The names are kept, so the
+		// remaining keys do not get renamed by the removal.
+		if strings.EqualFold(fk.Name, constraintName) || (fk.Name == "" && strings.EqualFold(foreignKeyName(table, fk, i), constraintName)) {
 			oldFKs := cloneForeignKeys(table.ForeignKeys)
+			for j := range table.ForeignKeys {
+				if table.ForeignKeys[j].Name == "" {
+					table.ForeignKeys[j].Name = foreignKeyName(table, table.ForeignKeys[j], j)
+				}
+			}
 			table.ForeignKeys = append(table.ForeignKeys[:i], table.ForeignKeys[i+1:]...)
 			if err := c.storeTableDef(table); err != nil {
 				table.ForeignKeys = oldFKs

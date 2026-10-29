@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- DECIMAL(p,s) result columns that name a table column go to MySQL clients as NEWDECIMAL with scale s and each value written with s decimals (`2.50`), as MySQL sends them; they went out as DOUBLE (`2.5`). Drivers return them as exact strings (mysql2, PyMySQL `Decimal`, Connector/J `BigDecimal`).
 - A JSON column refuses text that is not a JSON document (MySQL error 3140, SQLSTATE 22032); it stored any string. Store a JSON string as `'"text"'`.
 - The reported collation is `utf8mb4_bin` (information_schema, `SHOW CREATE TABLE`/`DATABASE`, `@@collation_*`, `COLLATION()`), which is how strings compare: case- and accent-sensitive, whatever a column declares. It claimed MySQL's case-insensitive `utf8mb4_general_ci`, so tools, and MySQL loading a dump, assumed other semantics. Case-insensitive collations are not implemented.
 - BEFORE INSERT triggers run before the row is checked and encoded (as in MySQL), so they can fill or correct a row: a NOT NULL column a trigger sets is accepted. They used to run after validation.
@@ -114,6 +115,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- A parenthesized join on the right of a join, `x LEFT JOIN (a INNER JOIN b ON ...) ON ...` (Sequelize's belongsToMany include), failed to parse; it now runs as a group (a derived table whose columns keep their table aliases), so x rows whose a has no b are kept, as in MySQL. `CHAR(n) BINARY` column attributes parse; an unnamed foreign key can be dropped by the name information_schema reports (`t_ibfk_N`), and `ALTER TABLE ... ADD FOREIGN KEY` without a name gets MySQL's next `t_ibfk_N` (it was refused). JSON (and other declared) result types are kept for joins with derived tables or join groups. Verified with Sequelize 6 (sync force/alter, includes, transactions, upserts) over mysql2.
 - Fully qualified information_schema columns (`information_schema.columns.table_name`, as SQLAlchemy's MySQL inspector writes them) failed to parse. Verified with SQLAlchemy 2.0 (create_all, inspection, ORM, upserts) and Django 5.1 (migrate, ORM) through PyMySQL.
 - JSON paths with quoted member names (`$."key"`, `$."a b"."c.d"`) read the quotes as part of the name and matched nothing. Django writes every JSONField key lookup this way, so `filter(meta__vip=True)` returned no rows.
 - `JSON_KEYS` returned a Go slice, printed as `[a b]`; it returns a JSON array in MySQL's key order.

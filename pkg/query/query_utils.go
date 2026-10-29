@@ -422,6 +422,10 @@ func collectTablesFromTableRef(ref *TableRef, tables map[string]bool) {
 	if ref == nil {
 		return
 	}
+	if ref.JoinGroup != nil {
+		collectTablesFromSelect(ref.JoinGroup, tables)
+		return
+	}
 	if ref.Subquery != nil {
 		collectTablesFromSelect(ref.Subquery, tables)
 		return

@@ -843,6 +843,12 @@ func (p *Parser) parseColumnDef() (*ColumnDef, error) {
 		case isKeywordIdentifier(p.current(), "SIGNED"), isKeywordIdentifier(p.current(), "ZEROFILL"):
 			p.advance()
 			continue
+		case isKeywordIdentifier(p.current(), "BINARY"),
+			isKeywordIdentifier(p.current(), "ASCII"), isKeywordIdentifier(p.current(), "UNICODE"):
+			// MySQL's CHAR(n) BINARY (binary collation; Sequelize writes it
+			// for UUIDs), ASCII and UNICODE: strings compare bytes already.
+			p.advance()
+			continue
 		case p.current().Type == TokenNull:
 			// Explicit NULL: the default.
 			p.advance()

@@ -1506,7 +1506,9 @@ func (c *MySQLClient) sendResultSetFromRows(rows *engine.Rows) error {
 	seq++
 
 	// 2. Send column definition packets
-	for _, def := range c.buildColumnDefinitionsForRows(columns, rows) {
+	defs := c.buildColumnDefinitionsForRows(columns, rows)
+	scales := decimalScales(defs)
+	for _, def := range defs {
 		pkt := c.buildColumnDefPacketWithDefinition(def)
 		if err := c.writePacket(pkt, seq); err != nil {
 			return err
@@ -1540,6 +1542,7 @@ func (c *MySQLClient) sendResultSetFromRows(rows *engine.Rows) error {
 			return c.sendErrorPacket(0, "result value too large")
 		}
 
+		formatDecimals(row, scales)
 		pkt := c.buildRowPacket(row)
 		if err := c.writePacket(pkt, seq); err != nil {
 			return err
@@ -1642,7 +1645,12 @@ func mysqlColumnTypeForSQL(sqlType string) (byte, uint16, uint32, byte, uint16) 
 	case "DOUBLE":
 		return MySQLTypeDouble, mysqlCharsetBinary, 22, 31, 0
 	case "DECIMAL", "NUMERIC":
-		return MySQLTypeNewDecimal, mysqlCharsetBinary, 65, 31, 0
+		precision, scale := decimalPrecisionScale(sqlType)
+		length := uint32(precision) + 1 // the sign
+		if scale > 0 {
+			length++ // the point
+		}
+		return MySQLTypeNewDecimal, mysqlCharsetBinary, length, byte(scale), 0
 	case "DATE":
 		return MySQLTypeDate, mysqlCharsetBinary, 10, 0, 0
 	case "DATETIME":
@@ -2027,6 +2035,7 @@ type preparedStmt struct {
 type stmtCursor struct {
 	rows     *engine.Rows
 	colTypes []byte
+	scales   []int // decimalScales of the columns
 	pending  []interface{}
 }
 
@@ -2530,6 +2539,7 @@ func (c *MySQLClient) sendBinaryResultSetFromRows(rows *engine.Rows) error {
 	}
 	defs := c.buildBinaryColumnDefinitions(columns, rows.ColumnTypeHints())
 	colTypes := columnDefTypes(defs)
+	scales := decimalScales(defs)
 	seq, err := c.sendBinaryResultSetMetadata(defs, c.statusFlags())
 	if err != nil {
 		return err
@@ -2550,6 +2560,7 @@ func (c *MySQLClient) sendBinaryResultSetFromRows(rows *engine.Rows) error {
 		if mysqlRowValueTooLarge(row) {
 			return c.sendErrorPacket(0, "result value too large")
 		}
+		formatDecimals(row, scales)
 		if err := c.writePacket(c.buildBinaryRowPacket(row, colTypes), seq); err != nil {
 			return err
 		}
@@ -2566,7 +2577,7 @@ func (c *MySQLClient) openStmtCursor(stmt *preparedStmt, rows *engine.Rows) erro
 	columns := rows.Columns()
 	defs := c.buildBinaryColumnDefinitions(columns, rows.ColumnTypeHints())
 	colTypes := columnDefTypes(defs)
-	stmt.cursor = &stmtCursor{rows: rows, colTypes: colTypes}
+	stmt.cursor = &stmtCursor{rows: rows, colTypes: colTypes, scales: decimalScales(defs)}
 	return c.sendBinaryResultSetMetadataOnly(defs, c.statusFlags()|MySQLServerStatusCursorExists)
 }
 
@@ -2895,6 +2906,7 @@ func (c *MySQLClient) handleStmtFetch(data []byte) error {
 			stmt.closeCursor()
 			return c.sendErrorPacket(0, "result value too large")
 		}
+		formatDecimals(row, stmt.cursor.scales)
 		if err := c.writePacket(c.buildBinaryRowPacket(row, stmt.cursor.colTypes), seq); err != nil {
 			return err
 		}
