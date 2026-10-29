@@ -48,6 +48,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- MySQL TLS connections could hang for 10 seconds and fail: when the
+  client's TLS ClientHello arrived in the same segment as its SSL request,
+  the server had already buffered it and ran the TLS handshake on the raw
+  connection without those bytes.
+
 - A MySQL client connecting without a database got the auth plugin name
   as its database: `DATABASE()` returned `mysql_native_password`.
 

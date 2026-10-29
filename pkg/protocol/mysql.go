@@ -779,6 +779,15 @@ const (
 // did not upgrade.
 var errMySQLInsecureTransport = errors.New("connections using insecure transport are prohibited")
 
+// bufferedConn is a connection whose reads first drain r, a reader over it
+// that may have buffered bytes past the last packet.
+type bufferedConn struct {
+	net.Conn
+	r *bufio.Reader
+}
+
+func (b *bufferedConn) Read(p []byte) (int, error) { return b.r.Read(p) }
+
 // readHandshakePacket reads one packet of the connection phase.
 func (c *MySQLClient) readHandshakePacket() ([]byte, error) {
 	header := make([]byte, 4)
@@ -816,7 +825,11 @@ func (c *MySQLClient) readHandshakeResponse() error {
 		if tlsConf == nil {
 			return errors.New("client requested TLS, which this server does not offer")
 		}
-		tlsConn := tls.Server(c.conn, tlsConf)
+		// The client sends its TLS ClientHello right after the SSL
+		// request, so the reader may already hold it; reading the TLS
+		// handshake from the raw connection lost those bytes and the
+		// connection hung until the handshake timeout.
+		tlsConn := tls.Server(&bufferedConn{Conn: c.conn, r: c.reader}, tlsConf)
 		if err := tlsConn.SetDeadline(time.Now().Add(mysqlHandshakeTimeout)); err != nil {
 			return err
 		}
