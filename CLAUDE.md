@@ -415,7 +415,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`GET_LOCK` family, `named_locks.go`) are evaluated by the engine as
   top-level items of a SELECT without FROM (`evalNamedLockFunctions`) and
   belong to the session; servers call `DB.ReleaseSessionLocks` when a
-  connection ends or is reset. `CREATE DATABASE` is a no-op
+  connection ends or is reset. MySQL sessions read `"text"` as a string
+  (`Session.SetDoubleQuotedStrings`, off again with sql_mode ANSI_QUOTES);
+  such statements, like those with session variables, are parsed per
+  session with `query.ParseWith`, uncached. With
+  `CLIENT_MULTI_STATEMENTS` the MySQL server splits a COM_QUERY with
+  `query.SplitStatements` (`handleQueryText`); result senders must
+  continue `c.sequence` rather than restart at 1. `CREATE DATABASE` is a no-op
   (`CreateDatabaseStmt`), and `START TRANSACTION WITH CONSISTENT SNAPSHOT`
   is accepted without providing a snapshot.
   `LAST_INSERT_ID()`, `ROW_COUNT()`, `FOUND_ROWS()` and

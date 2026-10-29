@@ -18,9 +18,13 @@ type Session struct {
 	mu               sync.Mutex
 	foreignKeyChecks bool
 	autocommitOff    bool // SET autocommit = 0
-	userVars         map[string]interface{}
-	systemVars       map[string]interface{}
-	tableFilter      func(table string) bool
+	// doubleQuotedStrings reads "text" as a string (MySQL's default
+	// sql_mode); SET sql_mode with ANSI_QUOTES makes it an identifier.
+	doubleQuotedStrings bool
+	ansiQuotes          bool // sql_mode has ANSI_QUOTES
+	userVars            map[string]interface{}
+	systemVars          map[string]interface{}
+	tableFilter         func(table string) bool
 }
 
 // NewSession returns a session with the default settings.
@@ -82,10 +86,46 @@ func (s *Session) applySet(variable, value string) {
 	}
 }
 
-// setSwitchLocked applies an assignment to FOREIGN_KEY_CHECKS or
-// AUTOCOMMIT; other names are ignored. An unknown value (an unset user
-// variable) restores the default (on) rather than turning either off.
+// SetDoubleQuotedStrings makes the session read "text" as a string
+// literal, as MySQL does unless sql_mode has ANSI_QUOTES. The MySQL
+// protocol server turns it on; the engine API reads "text" as an
+// identifier (SQL standard).
+func (s *Session) SetDoubleQuotedStrings(on bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.doubleQuotedStrings = on
+}
+
+// doubleQuotesAreStrings reports whether "text" is a string literal in
+// this session.
+func (s *Session) doubleQuotesAreStrings() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.doubleQuotedStrings && !s.ansiQuotes
+}
+
+// setSwitchLocked applies an assignment to FOREIGN_KEY_CHECKS, AUTOCOMMIT
+// or SQL_MODE; other names are ignored. An unknown value (an unset user
+// variable) restores the default (on) rather than turning either switch
+// off.
 func (s *Session) setSwitchLocked(name string, v interface{}) {
+	if name == "SQL_MODE" {
+		mode := ""
+		if v != nil {
+			mode = strings.ToUpper(fmt.Sprint(v))
+		}
+		s.ansiQuotes = false
+		for _, m := range strings.Split(mode, ",") {
+			if m = strings.TrimSpace(m); m == "ANSI_QUOTES" || m == "ANSI" {
+				s.ansiQuotes = true
+			}
+		}
+		if s.systemVars == nil {
+			s.systemVars = make(map[string]interface{})
+		}
+		s.systemVars["SQL_MODE"] = mode
+		return
+	}
 	off := false
 	switch strings.ToUpper(fmt.Sprint(v)) {
 	case "0", "OFF", "FALSE":
@@ -196,7 +236,7 @@ func (db *DB) setAssignmentValue(ctx context.Context, a *query.SetAssignment) (i
 	if id, ok := a.Value.(*query.Identifier); ok && !strings.HasPrefix(a.Name, "@") && !strings.HasPrefix(id.Name, "@") {
 		return id.Name, nil
 	}
-	if n := systemVarName(strings.ReplaceAll(a.Name, " ", "")); !isUserVariable(a.Name) && n != "FOREIGN_KEY_CHECKS" && n != "AUTOCOMMIT" {
+	if n := systemVarName(strings.ReplaceAll(a.Name, " ", "")); !isUserVariable(a.Name) && n != "FOREIGN_KEY_CHECKS" && n != "AUTOCOMMIT" && n != "SQL_MODE" {
 		return nil, nil // other system variables are accepted and ignored
 	}
 	rows, err := db.query(ctx, "", &query.SelectStmt{Columns: []query.Expression{a.Value}}, nil)

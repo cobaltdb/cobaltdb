@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Over the MySQL protocol, `"text"` is a string literal, as in MySQL's
+  default sql_mode (`WHERE name = "bob"` failed with "column not found:
+  bob"); `SET sql_mode` with `ANSI_QUOTES` or `ANSI` makes double quotes
+  identifiers again, and `@@sql_mode` reports the value set. The engine
+  API and the native protocol keep reading `"text"` as an identifier.
+
 - Columns keep their declared type (`ColumnDef.SQLType`). MySQL clients
   get DATETIME, TIMESTAMP, DATE, TIME and JSON result columns typed as such
   (a JavaScript `Date`, a `time.Time` with go-sql-driver's `parseTime`, a
@@ -322,6 +328,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   modifiers and date casts.
 
 ### Added
+
+- MySQL multi-statement queries (`CLIENT_MULTI_STATEMENTS`, e.g.
+  go-sql-driver's `multiStatements=true`, mysql2's `multipleStatements`):
+  each statement sends its own result, all but the last flagged
+  `SERVER_MORE_RESULTS_EXISTS`, and the first error ends the query. The
+  handshake advertised the capability but such queries failed to parse.
+  The splitter (`query.SplitStatements`, shared with the CLI) knows string
+  escapes, backtick identifiers, comments and procedure bodies.
 
 - MySQL's integer division operator `a DIV b` (truncates toward zero; a
   zero divisor is an error, like `/`). `LIMIT ?` and `OFFSET ?` accept an

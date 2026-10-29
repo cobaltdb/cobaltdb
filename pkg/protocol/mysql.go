@@ -720,6 +720,9 @@ type MySQLClient struct {
 	ctx          context.Context
 	cancel       context.CancelFunc
 	activity     clientActivity // the running statement, for KILL QUERY and SHOW PROCESSLIST
+	capabilities uint32         // capability flags the client sent
+	moreResults  bool           // more results of a multi-statement query follow
+	errorSent    bool           // the last statement was answered with an error
 	username     string
 	database     string
 	session      *engine.Session
@@ -821,6 +824,9 @@ const (
 	mysqlClientConnectWithDB = 0x00000008
 	mysqlClientSSL           = 0x00000800
 	mysqlClientPluginAuth    = 0x00080000
+	// mysqlClientMultiStatements: the client may send several ';'-separated
+	// statements in one COM_QUERY.
+	mysqlClientMultiStatements = 0x00010000
 )
 
 // errMySQLInsecureTransport is returned when TLS is required and the client
@@ -940,6 +946,8 @@ func (c *MySQLClient) readHandshakeResponse() error {
 		offset += authLen
 	}
 
+	c.capabilities = capFlags
+
 	// The database follows only with CLIENT_CONNECT_WITH_DB; otherwise the
 	// next string is the auth plugin name, which was taken for the
 	// database (DATABASE() returned 'mysql_native_password').
@@ -1000,13 +1008,7 @@ func (c *MySQLClient) handleCommand() error {
 	case MySQLComQuery:
 		c.activity.begin(string(data))
 		defer c.activity.end()
-		if isKillStatement(string(data)) {
-			return c.handleKill(string(data))
-		}
-		if ok, full := showProcesslist(string(data)); ok {
-			return c.processList(full)
-		}
-		return c.handleQuery(string(data))
+		return c.handleQueryText(string(data))
 
 	case MySQLComProcessKill:
 		if len(data) < 4 {
@@ -1310,6 +1312,50 @@ func (c *MySQLClient) queryContext() (context.Context, context.CancelFunc) {
 	}
 }
 
+// handleQueryText runs a COM_QUERY. With CLIENT_MULTI_STATEMENTS a query
+// may hold several ';'-separated statements: each sends its own result,
+// all but the last with SERVER_MORE_RESULTS_EXISTS, and the first error
+// ends the query, as in MySQL. They failed with a parse error, while the
+// handshake advertised the capability.
+func (c *MySQLClient) handleQueryText(sql string) error {
+	if c.capabilities&mysqlClientMultiStatements == 0 || !strings.Contains(sql, ";") {
+		return c.handleOneQuery(sql)
+	}
+	var stmts []string
+	for _, s := range query.SplitStatements(sql) {
+		s = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(s), ";"))
+		if s != "" {
+			stmts = append(stmts, s)
+		}
+	}
+	if len(stmts) <= 1 {
+		return c.handleOneQuery(sql)
+	}
+	defer func() { c.moreResults = false }()
+	for i, s := range stmts {
+		c.moreResults = i < len(stmts)-1
+		c.errorSent = false
+		if err := c.handleOneQuery(s); err != nil {
+			return err
+		}
+		if c.errorSent {
+			return nil
+		}
+	}
+	return nil
+}
+
+// handleOneQuery runs one statement of a COM_QUERY.
+func (c *MySQLClient) handleOneQuery(sql string) error {
+	if isKillStatement(sql) {
+		return c.handleKill(sql)
+	}
+	if ok, full := showProcesslist(sql); ok {
+		return c.processList(full)
+	}
+	return c.handleQuery(sql)
+}
+
 // handleQuery handles a SQL query
 func (c *MySQLClient) handleQuery(sql string) error {
 	if len(sql) > c.server.maxPacket() {
@@ -1386,13 +1432,17 @@ func (c *MySQLClient) sendResultSetFromRows(rows *engine.Rows) error {
 		// Respond with an OK packet instead.
 		return c.sendOKPacket(0, 0)
 	}
-	seq := byte(1)
+	// Continue the command's packet sequence (a multi-statement query
+	// sends several results) and keep c.sequence current, so an error
+	// packet after some rows still follows the last packet sent.
+	seq := c.sequence + 1
 
 	// 1. Send column count packet
 	countPkt := appendLenEncInt(nil, uint64(len(columns)))
 	if err := c.writePacket(countPkt, seq); err != nil {
 		return err
 	}
+	c.sequence = seq
 	seq++
 
 	// 2. Send column definition packets
@@ -1401,6 +1451,7 @@ func (c *MySQLClient) sendResultSetFromRows(rows *engine.Rows) error {
 		if err := c.writePacket(pkt, seq); err != nil {
 			return err
 		}
+		c.sequence = seq
 		seq++
 	}
 
@@ -1408,6 +1459,7 @@ func (c *MySQLClient) sendResultSetFromRows(rows *engine.Rows) error {
 	if err := c.sendEOFPacket(seq); err != nil {
 		return err
 	}
+	c.sequence = seq
 	seq++
 
 	// 4. Send row data packets
@@ -1432,10 +1484,12 @@ func (c *MySQLClient) sendResultSetFromRows(rows *engine.Rows) error {
 		if err := c.writePacket(pkt, seq); err != nil {
 			return err
 		}
+		c.sequence = seq
 		seq++
 	}
 
 	// 5. Send EOF packet (end of rows)
+	c.sequence = seq
 	return c.sendEOFPacket(seq)
 }
 
@@ -1704,6 +1758,9 @@ func (c *MySQLClient) statusFlags() uint16 {
 	if c.server != nil && c.server.db != nil && c.server.db.InTransaction() {
 		status |= MySQLServerStatusInTrans
 	}
+	if c.moreResults {
+		status |= MySQLServerStatusMoreResultsExists
+	}
 	return status
 }
 
@@ -1808,6 +1865,7 @@ func (c *MySQLClient) sendErrorPacket(code uint16, message string) error {
 	if code == 0 {
 		code = mysqlErrUnknown
 	}
+	c.errorSent = true
 	pkt := make([]byte, 0, 128)
 
 	// Header 0xff
@@ -2945,6 +3003,8 @@ func (c *MySQLClient) resetSession() {
 	}
 	c.session.SetSystemVariable("connection_id", int64(c.connID))
 	c.session.SetSystemVariable("max_allowed_packet", int64(c.server.maxPacket()))
+	// MySQL reads "text" as a string unless sql_mode has ANSI_QUOTES.
+	c.session.SetDoubleQuotedStrings(true)
 	c.session.SetTableFilter(c.tableVisible)
 	if c.baseCtx == nil {
 		c.baseCtx = c.ctx

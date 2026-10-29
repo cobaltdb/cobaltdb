@@ -312,6 +312,9 @@ type Token struct {
 	// Quoted marks an identifier written in backticks or double quotes,
 	// which never names a keyword-like function (`current_date` is a column).
 	Quoted bool
+	// DoubleQuoted marks a "double-quoted" token: an identifier here, a
+	// string in MySQL's default mode (ParseOptions.DoubleQuotedStrings).
+	DoubleQuoted bool
 }
 
 // keywords maps keyword strings to token types

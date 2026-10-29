@@ -17,6 +17,7 @@ import (
 
 	"github.com/chzyer/readline"
 	"github.com/cobaltdb/cobaltdb/pkg/engine"
+	"github.com/cobaltdb/cobaltdb/pkg/query"
 	"github.com/cobaltdb/cobaltdb/pkg/security"
 )
 
@@ -1958,122 +1959,10 @@ func stripSQLComments(sql string) string {
 	return result.String()
 }
 
-// splitSQLStatements splits a script into ';'-terminated statements while
-// respecting string literals and compound-statement bodies. A ';' inside a
-// trigger/procedure/function BEGIN...END block (including nested BEGIN and
-// CASE...END) is part of the body, not a statement terminator. A standalone
-// transaction "BEGIN;" still splits normally because it is not a compound
-// CREATE statement.
+// splitSQLStatements splits a script into ';'-terminated statements
+// (query.SplitStatements).
 func splitSQLStatements(sql string) []string {
-	var statements []string
-	var current strings.Builder
-	inString := false
-	var stringChar byte
-	inCompound := false     // inside a CREATE TRIGGER/PROCEDURE/FUNCTION body
-	blockDepth := 0         // BEGIN/CASE ... END nesting within the body
-	inLineComment := false  // inside a -- line comment
-	inBlockComment := false // inside a /* */ block comment
-
-	isWordByte := func(b byte) bool {
-		return b == '_' || (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
-	}
-	isLetter := func(b byte) bool {
-		return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
-	}
-
-	n := len(sql)
-	for i := 0; i < n; i++ {
-		ch := sql[i]
-		if inString {
-			current.WriteByte(ch)
-			if ch == stringChar {
-				inString = false
-			}
-			continue
-		}
-		if inLineComment {
-			current.WriteByte(ch)
-			if ch == '\n' {
-				inLineComment = false
-			}
-			continue
-		}
-		if inBlockComment {
-			current.WriteByte(ch)
-			if ch == '*' && i+1 < n && sql[i+1] == '/' {
-				current.WriteByte('/')
-				i++
-				inBlockComment = false
-			}
-			continue
-		}
-		if ch == '\'' || ch == '"' {
-			inString = true
-			stringChar = ch
-			current.WriteByte(ch)
-			continue
-		}
-		if ch == '-' && i+1 < n && sql[i+1] == '-' {
-			current.WriteString("--")
-			i++
-			inLineComment = true
-			continue
-		}
-		if ch == '/' && i+1 < n && sql[i+1] == '*' {
-			current.WriteString("/*")
-			i++
-			inBlockComment = true
-			continue
-		}
-
-		// Keyword detection on word boundaries.
-		if isLetter(ch) && (i == 0 || !isWordByte(sql[i-1])) {
-			j := i
-			for j < n && isWordByte(sql[j]) {
-				j++
-			}
-			word := sql[i:j]
-			current.WriteString(word)
-			switch strings.ToUpper(word) {
-			case "BEGIN":
-				if inCompound {
-					blockDepth++
-				} else {
-					up := strings.ToUpper(strings.TrimSpace(current.String()))
-					if strings.HasPrefix(up, "CREATE") &&
-						(strings.Contains(up, "TRIGGER") || strings.Contains(up, "PROCEDURE") || strings.Contains(up, "FUNCTION")) {
-						inCompound = true
-						blockDepth = 1
-					}
-				}
-			case "CASE":
-				if inCompound {
-					blockDepth++
-				}
-			case "END":
-				if inCompound {
-					blockDepth--
-					if blockDepth <= 0 {
-						inCompound = false
-						blockDepth = 0
-					}
-				}
-			}
-			i = j - 1
-			continue
-		}
-
-		current.WriteByte(ch)
-		if ch == ';' && !inCompound {
-			statements = append(statements, current.String())
-			current.Reset()
-		}
-	}
-
-	if current.Len() > 0 {
-		statements = append(statements, current.String())
-	}
-	return statements
+	return query.SplitStatements(sql)
 }
 
 func cleanCLIFilePath(path string) (string, error) {

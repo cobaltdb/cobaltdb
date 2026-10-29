@@ -371,18 +371,29 @@ func (db *DB) runStatement(ctx context.Context, methodName, sql string, args ...
 		if db.closed.Load() {
 			return ErrDatabaseClosed
 		}
-		// Try to use cached prepared statement
+		// Session variables (@v, @@v) are substituted at parse time, and
+		// a MySQL session reads "text" as a string, so such statements are
+		// parsed for the session, uncached.
+		sess := sessionFrom(ctx)
+		opts := query.ParseOptions{Strict: db.options.Security.StrictSQLParsing}
+		if sess != nil && strings.Contains(sql, `"`) && sess.doubleQuotesAreStrings() {
+			opts.DoubleQuotedStrings = true
+		}
+		if sess != nil && query.SessionDependent(sql) && sess.hasVariables() {
+			opts.Variables = sess.variable
+		}
 		var parseErr error
-		stmt, parseErr = db.getPreparedStatement(sql, args...)
+		if opts.DoubleQuotedStrings || opts.Variables != nil {
+			if n := query.CountPlaceholders(sql); n > len(args) {
+				return fmt.Errorf("parse error: statement has %d placeholder(s) but %d argument(s) were provided", n, len(args))
+			}
+			stmt, parseErr = query.ParseWith(sql, opts)
+		} else {
+			// Try to use cached prepared statement
+			stmt, parseErr = db.getPreparedStatement(sql, args...)
+		}
 		if parseErr != nil {
 			return fmt.Errorf("parse error: %w", parseErr)
-		}
-		// Session variables (@v, @@v) are substituted at parse time, so
-		// such a statement is parsed again for this session, uncached.
-		if sess := sessionFrom(ctx); sess != nil && query.SessionDependent(sql) && sess.hasVariables() {
-			if stmt, parseErr = query.ParseWithVariables(sql, sess.variable); parseErr != nil {
-				return fmt.Errorf("parse error: %w", parseErr)
-			}
 		}
 		// Feed statement to index advisor for pattern analysis
 		if db.indexAdvisor != nil {

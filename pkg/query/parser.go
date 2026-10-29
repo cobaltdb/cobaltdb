@@ -888,6 +888,39 @@ func ParseWithVariables(sql string, lookup func(name string) (interface{}, bool)
 	return parser.Parse()
 }
 
+// ParseOptions selects how ParseWith reads a statement.
+type ParseOptions struct {
+	// Variables substitutes @name and @@name references, as in
+	// ParseWithVariables; nil leaves them alone.
+	Variables func(name string) (interface{}, bool)
+	// DoubleQuotedStrings reads "text" as a string literal, as MySQL does
+	// unless sql_mode has ANSI_QUOTES; otherwise it is an identifier.
+	DoubleQuotedStrings bool
+	// Strict is ParseStrict's mode.
+	Strict bool
+}
+
+// ParseWith parses sql with opts.
+func ParseWith(sql string, opts ParseOptions) (Statement, error) {
+	tokens, err := Tokenize(sql)
+	if err != nil {
+		return nil, err
+	}
+	if opts.DoubleQuotedStrings {
+		for i := range tokens {
+			if tokens[i].DoubleQuoted {
+				tokens[i].Type, tokens[i].Quoted = TokenString, false
+			}
+		}
+	}
+	parser := NewParser(tokens)
+	if opts.Strict {
+		parser = NewParserStrict(tokens)
+	}
+	parser.variables = opts.Variables
+	return parser.Parse()
+}
+
 // CountPlaceholders returns the number of positional `?` placeholders in sql.
 // It tokenizes so that a `?` inside a string literal (part of a string token)
 // is not miscounted as a placeholder. On a tokenizer error it returns 0 — the

@@ -328,6 +328,7 @@ func (l *Lexer) NextToken() Token {
 		}
 		tok.Type = TokenIdentifier
 		tok.Quoted = true
+		tok.DoubleQuoted = true
 		tok.Literal = lit
 		tok.Line = l.line
 		tok.Column = l.column
