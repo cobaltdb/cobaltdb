@@ -734,6 +734,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`maxSQLInputBytes` 64 MiB, `maxSQLTokens` 4M, `maxParserListItems`
   1M). A result row must fit one 16 MiB packet: row writers number one
   packet per row (`mysqlRowValueTooLarge`).
+- `COM_CHANGE_USER` (`mysql_change_user.go`) re-runs `authenticate` with
+  the connection's original scramble, then resets the session like
+  COM_RESET_CONNECTION; `setSessionUser` gives the session `@@current_user`
+  and `@@session_user`, which `CURRENT_USER`/`USER()` read at parse time.
+  `COM_SET_OPTION` toggles the connection's multi-statement capability.
 - MySQL `KILL [QUERY | CONNECTION] id` and `SHOW [FULL] PROCESSLIST` are
   answered by the protocol (`pkg/protocol/mysql_kill.go`) from the
   server's authenticated connections (`MySQLServer.sessions`,

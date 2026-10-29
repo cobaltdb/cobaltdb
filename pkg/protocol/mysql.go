@@ -710,6 +710,7 @@ func (s *MySQLServer) handleConnection(conn net.Conn) {
 	}
 
 	client.useDatabase(client.database)
+	client.setSessionUser()
 
 	// Send OK packet
 	if err := client.sendOKPacket(0, 0); err != nil {
@@ -1077,6 +1078,9 @@ func (c *MySQLClient) handleCommand() error {
 
 	case MySQLComResetConnection:
 		return c.handleResetConnection()
+
+	case MySQLComChangeUser:
+		return c.handleChangeUser(data)
 
 	case MySQLComRefresh:
 		return c.sendOKPacket(0, 0)
@@ -3098,6 +3102,7 @@ func (c *MySQLClient) handleResetConnection() error {
 	c.longDataTotal = 0
 	c.database = ""
 	c.resetSession()
+	c.setSessionUser()
 	c.stmts = make(map[uint32]*preparedStmt)
 	c.nextStmtID = 0
 	return c.sendOKPacket(0, 0)

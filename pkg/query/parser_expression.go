@@ -534,6 +534,7 @@ var niladicDateTimeFunctions = map[string]string{
 	"UTC_TIMESTAMP":     "UTC_TIMESTAMP",
 	"UTC_DATE":          "UTC_DATE",
 	"UTC_TIME":          "UTC_TIME",
+	"CURRENT_USER":      "CURRENT_USER",
 }
 
 func isKeywordIdentifier(tok Token, keyword string) bool {
@@ -702,6 +703,11 @@ func (p *Parser) parsePrimary() (Expression, error) {
 			// SQL-standard niladic functions: CURRENT_DATE without
 			// parentheses used to resolve as a column and fail.
 			p.advance()
+			if p.variables != nil {
+				if v, ok := p.variables("@@" + sessionFunctionVariable(fn)); ok {
+					return valueLiteral(v), nil
+				}
+			}
 			return &FunctionCall{Name: fn}, nil
 		}
 		return p.parseIdentifierOrFunction()
@@ -1252,13 +1258,18 @@ func sessionFunctionVariable(name string) string {
 		return "database"
 	case "CONNECTION_ID":
 		return "connection_id"
+	case "CURRENT_USER":
+		return "current_user"
+	case "USER", "SESSION_USER", "SYSTEM_USER":
+		return "session_user"
 	}
 	return "\x00" // matches no variable
 }
 
 // SessionDependent reports whether sql may reference session state that
 // ParseWithVariables substitutes: @variables or LAST_INSERT_ID(),
-// ROW_COUNT(), FOUND_ROWS(), DATABASE(), SCHEMA(), CONNECTION_ID().
+// ROW_COUNT(), FOUND_ROWS(), DATABASE(), SCHEMA(), CONNECTION_ID(),
+// CURRENT_USER and USER().
 func SessionDependent(sql string) bool {
 	if strings.IndexByte(sql, '@') >= 0 {
 		return true
@@ -1267,7 +1278,8 @@ func SessionDependent(sql string) bool {
 	return strings.Contains(upper, "LAST_INSERT_ID") || strings.Contains(upper, "ROW_COUNT") ||
 		strings.Contains(upper, "FOUND_ROWS") ||
 		strings.Contains(upper, "DATABASE") || strings.Contains(upper, "SCHEMA") ||
-		strings.Contains(upper, "CONNECTION_ID")
+		strings.Contains(upper, "CONNECTION_ID") || strings.Contains(upper, "USER(") ||
+		strings.Contains(upper, "CURRENT_USER")
 }
 
 func (p *Parser) parseGroupConcatCall(name string, distinct bool) (Expression, error) {
