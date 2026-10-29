@@ -1119,6 +1119,11 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 			return nil, nil, err
 		}
 	}
+	if !useIndex && !isMV {
+		if keys, ok := cat.orderedPKCandidates(table, stmt, args, hasWindowFuncs); ok {
+			indexMatches, useIndex = keys, true
+		}
+	}
 	// For statements without subqueries, release the catalog lock during the
 	// heavy scan so writes can proceed. Subqueries would recursively call
 	// selectLocked, making lock release unsafe (non-reentrant RWMutex).

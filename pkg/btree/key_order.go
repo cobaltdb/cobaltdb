@@ -136,3 +136,63 @@ func (o *keyOrder) rangeKeys(start, end []byte, limit int) (keys []string, ok bo
 	}
 	return keys, true
 }
+
+// page returns up to n keys after (or, desc, before) the key from, in that
+// direction; from == "" starts at the first (or last) key.
+func (o *keyOrder) page(from string, n int, desc bool) []string {
+	o.mu.RLock()
+	defer o.mu.RUnlock()
+	out := make([]string, 0, n)
+	if len(o.chunks) == 0 || n <= 0 {
+		return out
+	}
+	if !desc {
+		ci, pos := 0, 0
+		if from != "" {
+			ci = o.chunkFor(from)
+			if ci == len(o.chunks) {
+				return out
+			}
+			pos = sort.SearchStrings(o.chunks[ci], from)
+			if pos < len(o.chunks[ci]) && o.chunks[ci][pos] == from {
+				pos++
+			}
+		}
+		for ; ci < len(o.chunks) && len(out) < n; ci, pos = ci+1, 0 {
+			for c := o.chunks[ci]; pos < len(c) && len(out) < n; pos++ {
+				out = append(out, c[pos])
+			}
+		}
+		return out
+	}
+	ci := len(o.chunks) - 1
+	pos := len(o.chunks[ci]) - 1
+	if from != "" {
+		ci = o.chunkFor(from)
+		if ci == len(o.chunks) {
+			ci = len(o.chunks) - 1
+			pos = len(o.chunks[ci]) - 1
+		} else {
+			pos = sort.SearchStrings(o.chunks[ci], from) - 1 // keys < from
+			if pos < 0 {
+				ci--
+				if ci >= 0 {
+					pos = len(o.chunks[ci]) - 1
+				}
+			}
+		}
+	}
+	for ; ci >= 0 && len(out) < n; ci-- {
+		c := o.chunks[ci]
+		if pos >= len(c) {
+			pos = len(c) - 1
+		}
+		for ; pos >= 0 && len(out) < n; pos-- {
+			out = append(out, c[pos])
+		}
+		if ci > 0 {
+			pos = len(o.chunks[ci-1]) - 1
+		}
+	}
+	return out
+}

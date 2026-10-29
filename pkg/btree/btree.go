@@ -1663,6 +1663,20 @@ func (t *BTree) KeysInRange(start, end []byte, limit int) ([]string, bool, error
 	return keys, ok, nil
 }
 
+// KeysPage returns up to n keys after the key from in sorted order (desc:
+// before it, in descending order); from == "" starts at the first (last)
+// key. Like KeysInRange, it builds the tree's sorted key set on first use.
+// A key deleted after the call is still listed: callers read each key.
+func (t *BTree) KeysPage(from string, n int, desc bool) ([]string, error) {
+	if t.loadErr != nil {
+		return nil, t.loadErr
+	}
+	if !t.sortedKeys.on.Load() {
+		t.enableSortedKeys()
+	}
+	return t.sortedKeys.page(from, n, desc), nil
+}
+
 // enableSortedKeys builds sortedKeys from every key (in memory or evicted)
 // and turns on its maintenance, with every shard locked so no write is
 // missed.

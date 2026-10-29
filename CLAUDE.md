@@ -660,6 +660,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   COMMIT); callers read candidates through the pending writes. A DELETE
   by key records a missing row as a nil read, so a concurrent insert of
   it fails the transaction (`txn.ErrConflict`), not with a duplicate key.
+  `ORDER BY <integer PK> [DESC] LIMIT n` (no GROUP BY, DISTINCT,
+  windows, aggregates, joins or RLS) walks the table tree's sorted keys
+  (`orderedPKCandidates`, `BTree.KeysPage`) until n+offset rows pass the
+  WHERE, unless a key is negative or the transaction has writes to it.
   Composite indexes are searched by prefix, unique ones too. AS OF queries
   never use indexes (they hold live rows only). Any change here should be
   run against `integration/index_differential_test.go`.
