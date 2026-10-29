@@ -292,6 +292,7 @@ func TestProtocolHandshakeMalformedFields(t *testing.T) {
 	p = append(p, 'u', 0, maxMySQLAuthResponseBytes+1)
 	cases = append(cases, makePacket(p))
 	p = make([]byte, 32)
+	p[0] = mysqlClientConnectWithDB
 	p = append(p, 'u', 0, 0)
 	p = append(p, bytes.Repeat([]byte{'d'}, maxMySQLDatabaseBytes+1)...)
 	cases = append(cases, makePacket(p))

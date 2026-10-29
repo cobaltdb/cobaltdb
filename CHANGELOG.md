@@ -48,6 +48,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- A MySQL client connecting without a database got the auth plugin name
+  as its database: `DATABASE()` returned `mysql_native_password`.
+
 - A WHERE on the first column of a composite index missed every row with
   NULL in one of the index's other columns (such rows are not in the
   index), so SELECT and COUNT(*) dropped them and UPDATE and DELETE
@@ -245,6 +248,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   modifiers and date casts.
 
 ### Added
+
+- MySQL `caching_sha2_password` authentication (the MySQL 8 default and the
+  only built-in plugin of MySQL 9 clients, which could not connect). The
+  first login of a user after a restart sends the password over TLS or
+  RSA-encrypted and is checked against the Argon2id hash; later logins use
+  an in-memory SHA-256 digest. `-mysql-auth-plugin` / `[mysql]
+  mysql_auth_plugin` selects the plugin the handshake announces (default
+  `mysql_native_password`); a client answering with an unsupported plugin
+  is switched to it.
 
 - `CONVERT(expr, type)` (as `CAST(expr AS type)`), `CONVERT(expr USING
   charset)` and the `INSERT(str, pos, len, newstr)` string function; all

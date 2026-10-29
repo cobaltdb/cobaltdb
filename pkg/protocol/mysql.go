@@ -44,7 +44,7 @@ const (
 	maxMySQLUsernameBytes         = 256
 	maxMySQLIdentifierBytes       = 256
 	maxMySQLDatabaseBytes         = 1024
-	maxMySQLAuthResponseBytes     = 20
+	maxMySQLAuthResponseBytes     = 32 // SHA-256 (caching_sha2_password); native answers are 20
 	maxMySQLResultValueBytes      = 1024 * 1024
 	maxMySQLServerVersionBytes    = 128
 	defaultMaxMySQLConnections    = 1000
@@ -215,6 +215,9 @@ type MySQLServer struct {
 	// not upgrade (MySQL's require_secure_transport).
 	tlsConfig  *tls.Config
 	requireTLS bool
+	// authPlugin is the authentication plugin announced in the handshake
+	// (SetAuthPlugin); "" means mysql_native_password.
+	authPlugin string
 	admission  AdmissionController
 	wg         sync.WaitGroup
 	stopChan   chan struct{}
@@ -312,6 +315,31 @@ func (s *MySQLServer) SetTLSConfig(config *tls.Config, require bool) {
 	defer s.mu.Unlock()
 	s.tlsConfig = config
 	s.requireTLS = require && config != nil
+}
+
+// SetAuthPlugin sets the authentication plugin the handshake announces:
+// mysql_native_password (the default) or caching_sha2_password. A client
+// may answer with either; one asking for another plugin is switched to the
+// announced one.
+func (s *MySQLServer) SetAuthPlugin(name string) error {
+	switch name {
+	case "", mysqlNativePassword, mysqlCachingSHA2Password:
+	default:
+		return fmt.Errorf("unsupported MySQL authentication plugin %q", name)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.authPlugin = name
+	return nil
+}
+
+func (s *MySQLServer) announcedAuthPlugin() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.authPlugin == "" {
+		return mysqlNativePassword
+	}
+	return s.authPlugin
 }
 
 func (s *MySQLServer) tlsSnapshot() (*tls.Config, bool) {
@@ -613,7 +641,7 @@ func (s *MySQLServer) handleConnection(conn net.Conn) {
 	// Authenticate through the shared policy path so MySQL challenge failures
 	// contribute to the same brute-force lockout used by password logins.
 	if authenticator, enabled := s.authSnapshot(); enabled {
-		if err := authenticator.VerifyMySQLNativeChallengeFrom(client.username, auth.SourceFromAddr(conn.RemoteAddr()), client.scramble, client.authResponse); err != nil {
+		if err := client.authenticate(authenticator, auth.SourceFromAddr(conn.RemoteAddr())); err != nil {
 			if sendErr := client.sendErrorPacket(1045, fmt.Sprintf("Access denied for user '%s'", client.username)); sendErr != nil {
 				logger.GetGlobalLogger().Errorf("failed to send auth error to client: %v", sendErr)
 			}
@@ -649,6 +677,7 @@ type MySQLClient struct {
 	session      *engine.Session
 	baseCtx      context.Context // ctx without the session
 	authResponse []byte          // raw auth response from client handshake
+	clientPlugin string          // auth plugin the client answered with ("" if not sent)
 	scramble     []byte          // 20-byte random challenge sent in handshake (FIX-004)
 	sequence     byte            // packet sequence number for proper protocol flow
 	connectTime  time.Time
@@ -732,15 +761,19 @@ func (c *MySQLClient) sendHandshake() error {
 	pkt = append(pkt, 0x00) // null terminator for auth data part 2
 
 	// Auth plugin name
-	pkt = append(pkt, []byte("mysql_native_password")...)
+	pkt = append(pkt, []byte(c.server.announcedAuthPlugin())...)
 	pkt = append(pkt, 0x00)
 
 	c.sequence = 0
 	return c.writePacket(pkt, 0)
 }
 
-// mysqlClientSSL is the CLIENT_SSL capability flag.
-const mysqlClientSSL = 0x0800
+// Capability flags of the handshake response.
+const (
+	mysqlClientConnectWithDB = 0x00000008
+	mysqlClientSSL           = 0x00000800
+	mysqlClientPluginAuth    = 0x00080000
+)
 
 // errMySQLInsecureTransport is returned when TLS is required and the client
 // did not upgrade.
@@ -808,6 +841,7 @@ func (c *MySQLClient) readHandshakeResponse() error {
 		return fmt.Errorf("handshake response too short: %d", len(payload))
 	}
 
+	capFlags := binary.LittleEndian.Uint32(payload[0:4])
 	offset := 4 + 4 + 1 + 23 // skip capFlags(4) + maxPacketSize(4) + charset(1) + reserved(23) = 32
 
 	// Read username (null-terminated)
@@ -826,10 +860,14 @@ func (c *MySQLClient) readHandshakeResponse() error {
 		offset = end + 1 // skip null terminator
 	}
 
-	// Read auth response (length-prefixed)
+	// Read auth response (length-prefixed; a length-encoded integer with
+	// CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA, the same byte when below 251)
 	if offset < len(payload) {
 		authLen := int(payload[offset])
 		offset++
+		if authLen >= 0xfb {
+			return fmt.Errorf("handshake auth response is too long")
+		}
 		if authLen > maxMySQLAuthResponseBytes {
 			return fmt.Errorf("handshake auth response is too long: %d bytes", authLen)
 		}
@@ -841,8 +879,10 @@ func (c *MySQLClient) readHandshakeResponse() error {
 		offset += authLen
 	}
 
-	// Read database if present
-	if offset < len(payload) {
+	// The database follows only with CLIENT_CONNECT_WITH_DB; otherwise the
+	// next string is the auth plugin name, which was taken for the
+	// database (DATABASE() returned 'mysql_native_password').
+	if capFlags&mysqlClientConnectWithDB != 0 && offset < len(payload) {
 		end := offset
 		for end < len(payload) && payload[end] != 0 {
 			end++
@@ -852,6 +892,16 @@ func (c *MySQLClient) readHandshakeResponse() error {
 				return fmt.Errorf("handshake database name is too long: %d bytes", end-offset)
 			}
 			c.database = string(payload[offset:end])
+		}
+		offset = end + 1
+	}
+	if capFlags&mysqlClientPluginAuth != 0 && offset < len(payload) {
+		end := offset
+		for end < len(payload) && payload[end] != 0 {
+			end++
+		}
+		if end-offset <= 64 {
+			c.clientPlugin = string(payload[offset:end])
 		}
 	}
 

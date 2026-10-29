@@ -30,6 +30,7 @@ func TestLoadConfigFileRejectsUnsupportedSettings(t *testing.T) {
 		"bad duration":      "[server]\nquery_timeout = soon\n",
 		"bad sync mode":     "[storage]\nsync_mode = off\n",
 		"non-positive size": "[storage]\ncache_size = 0\n",
+		"bad auth plugin":   "[mysql]\nmysql_auth_plugin = sha256_password\n",
 	}
 	for name, content := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -40,6 +41,18 @@ func TestLoadConfigFileRejectsUnsupportedSettings(t *testing.T) {
 	}
 	if _, err := loadConfigFile(filepath.Join(t.TempDir(), "missing.conf")); err == nil {
 		t.Fatal("loadConfigFile accepted a config path that does not exist")
+	}
+}
+
+func TestConfigMySQLAuthPlugin(t *testing.T) {
+	cv, err := loadConfigFile(writeConfig(t, "[mysql]\nmysql_auth_plugin = caching_sha2_password\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plugin := "mysql_native_password"
+	applyConfigDefaults(cv, map[string]bool{}, serverFlagValues{mysqlAuthPlugin: &plugin})
+	if plugin != "caching_sha2_password" {
+		t.Errorf("mysql_auth_plugin from the config file: %q", plugin)
 	}
 }
 

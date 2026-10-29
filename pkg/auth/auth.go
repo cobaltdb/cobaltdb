@@ -99,13 +99,17 @@ type Authenticator struct {
 	storePath string
 	// authHook receives every login attempt (see SetAuthEventHook).
 	authHook atomic.Pointer[func(AuthEvent)]
+	// sha2Cache holds SHA256(SHA256(password)) per user for
+	// caching_sha2_password fast authentication (caching_sha2.go), in
+	// memory only, guarded by mu.
+	sha2Cache map[string]sha2CacheEntry
 }
 
 // AuthEvent describes one login attempt, successful or not.
 type AuthEvent struct {
 	Username string
 	Source   string // client address the attempt came from, if known
-	Method   string // "password" or "mysql_native_password"
+	Method   string // "password", "mysql_native_password" or "caching_sha2_password"
 	Success  bool
 	Err      error // why it failed (invalid credentials, lockout, ...)
 }

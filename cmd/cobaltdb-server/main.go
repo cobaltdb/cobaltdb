@@ -62,6 +62,7 @@ func main() {
 		address           = flag.String("addr", "127.0.0.1:4200", "wire protocol address")
 		mysqlAddr         = flag.String("mysql-addr", "127.0.0.1:3307", "MySQL protocol address")
 		enableMySQL       = flag.Bool("mysql", true, "enable MySQL protocol")
+		mysqlAuthPlugin   = flag.String("mysql-auth-plugin", "mysql_native_password", "authentication plugin the MySQL handshake announces: mysql_native_password or caching_sha2_password (clients may answer with either)")
 		inMemory          = flag.Bool("memory", false, "use in-memory storage")
 		cacheSize         = flag.Int("cache", 1024, "cache size in pages")
 		maxConnections    = flag.Int("max-connections", 0, "maximum concurrent connections (0 = default)")
@@ -117,7 +118,7 @@ func main() {
 			connectionTimeout: connectionTimeout, queryTimeout: queryTimeout,
 			authEnabled: authEnabled, tlsEnabled: tlsEnabled,
 			tlsCert: tlsCert, tlsKey: tlsKey, enableMySQL: enableMySQL,
-			healthAddr: healthAddr,
+			mysqlAuthPlugin: mysqlAuthPlugin, healthAddr: healthAddr,
 		})
 	}
 
@@ -321,6 +322,9 @@ func main() {
 		mysqlSrv.SetAdmissionController(prodServer)
 		// -max-connections applied only to the wire protocol before.
 		mysqlSrv.SetMaxConnections(*maxConnections)
+		if err := mysqlSrv.SetAuthPlugin(*mysqlAuthPlugin); err != nil {
+			log.Fatalf("Invalid -mysql-auth-plugin: %v", err)
+		}
 		// Share the wire server's authenticator so both protocols use the same user store
 		if *authEnabled {
 			mysqlSrv.SetAuthenticator(srv.GetAuthenticator())
@@ -407,6 +411,7 @@ type serverFlagValues struct {
 	authEnabled, tlsEnabled         *bool
 	tlsCert, tlsKey                 *string
 	enableMySQL                     *bool
+	mysqlAuthPlugin                 *string
 	healthAddr                      *string
 }
 
@@ -449,6 +454,9 @@ func applyConfigDefaults(cv *configFileValues, explicit map[string]bool, values 
 	}
 	if !explicit["mysql"] && cv.MySQLEnabled != nil {
 		*values.enableMySQL = *cv.MySQLEnabled
+	}
+	if !explicit["mysql-auth-plugin"] && cv.MySQLAuthPlugin != "" && values.mysqlAuthPlugin != nil {
+		*values.mysqlAuthPlugin = cv.MySQLAuthPlugin
 	}
 	if !explicit["health-addr"] && cv.HealthAddr != "" {
 		*values.healthAddr = cv.HealthAddr

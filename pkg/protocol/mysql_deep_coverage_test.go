@@ -17,8 +17,8 @@ func TestReadHandshakeResponse_WithAuthAndDatabase(t *testing.T) {
 
 	// Build a complete handshake response with username, auth, and database
 	payload := make([]byte, 0, 128)
-	// capability flags (4 bytes)
-	payload = append(payload, 0x85, 0xa2, 0x1a, 0x00)
+	// capability flags (4 bytes), with CLIENT_CONNECT_WITH_DB
+	payload = append(payload, 0x8d, 0xa2, 0x1a, 0x00)
 	// max packet size (4 bytes)
 	payload = append(payload, 0x00, 0x00, 0x00, 0x01)
 	// charset (1 byte)

@@ -599,7 +599,17 @@ The main mutex can become a bottleneck under high concurrency. Consider:
 - TLS support for connections: the native wire protocol and the MySQL
   protocol (`MySQLServer.SetTLSConfig`; `CLIENT_SSL` upgrade in
   `readHandshakeResponse`). With `-tls`, MySQL clients must upgrade unless
-  `-allow-cleartext-auth` is set; only `mysql_native_password` is offered.
+  `-allow-cleartext-auth` is set.
+- MySQL authentication plugins (`pkg/protocol/mysql_auth.go`): clients may
+  answer with `mysql_native_password` or `caching_sha2_password` (MySQL 9
+  clients ship only the latter); another plugin gets an AuthSwitchRequest
+  for the announced one (`-mysql-auth-plugin` / `[mysql] mysql_auth_plugin`,
+  default native). caching_sha2's fast path checks a SHA256(SHA256(password))
+  digest the authenticator keeps in memory only, filled by a full
+  authentication (cleartext over TLS, else RSA-OAEP with a per-process
+  2048-bit key the client fetches) that is verified against the Argon2id
+  hash (`pkg/auth/caching_sha2.go`). The database name is read from the
+  handshake only with CLIENT_CONNECT_WITH_DB.
 - Row-Level Security (RLS) with policies
 - Audit logging for compliance
 - SQL injection protection via prepared statements

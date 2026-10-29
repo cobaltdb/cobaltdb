@@ -139,7 +139,7 @@ func TestMySQLClientReadHandshakeResponse(t *testing.T) {
 
 	baseHandshakePayload := func(username string) []byte {
 		payload := []byte{
-			0x85, 0xa2, 0x1a, 0x00, // capability flags
+			0x8d, 0xa2, 0x1a, 0x00, // capability flags (with CLIENT_CONNECT_WITH_DB)
 			0x00, 0x00, 0x00, 0x01, // max packet size
 			0x21, // character set (utf8mb4)
 		}
