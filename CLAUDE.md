@@ -532,9 +532,15 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   DELETE/UPDATE finds its children through an active index on exactly the
   FK columns (`ForeignKeyEnforcer.referencingKeysFromIndex`), otherwise by
   scanning the child table. Unlike MySQL, no index is created for a
-  foreign key automatically. Index range lookups still visit every key of
-  the index tree (`btree.Scan` walks hash shards), just without decoding
-  rows.
+  foreign key automatically.
+- **Tree range scans** — `btree.BTree` keeps its data in hash shards. A
+  `Scan` with a start key (index lookups) builds the tree's sorted key set
+  on first use (`keyOrder`, `pkg/btree/key_order.go`; every shard locked
+  while it is built) and every write keeps it current afterwards; a range
+  covering under a quarter of the tree reads only its keys, anything wider
+  (and every scan of a tree without the set) walks all shards and sorts.
+  Any new code path that adds or removes a key in a shard must update
+  `sortedKeys` under the shard lock, or range scans miss rows.
 - **REINDEX** — `REINDEX [table | index]` (`Catalog.Reindex`,
   `rebuildTableIndexesLocked`) rewrites a table's secondary indexes in place
   from its rows (every partition tree for a partitioned table) and persists

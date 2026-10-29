@@ -164,6 +164,9 @@ type BTree struct {
 	memoryLimit int64 // atomic
 	memoryUsed  int64 // atomic
 	keyCount    int64 // atomic: logical size (data + evicted)
+
+	// sortedKeys holds every key (data + evicted) sorted, for range scans.
+	sortedKeys  keyOrder
 	lastFlushTS int64 // atomic: lruTimestamp horizon covered by the last successful flush
 }
 
@@ -755,6 +758,9 @@ func (t *BTree) putStringInternal(keyCopy string, value []byte) error {
 			sh.lruMu.Unlock()
 		} else if !wasEvicted {
 			atomic.AddInt64(&t.keyCount, 1)
+			if t.sortedKeys.on.Load() {
+				t.sortedKeys.insert(keyCopy)
+			}
 		}
 		sh.data[keyCopy] = value
 		atomic.AddInt64(&t.memoryUsed, newSize)
@@ -892,6 +898,9 @@ func (t *BTree) PutBatch(keys [][]byte, values [][]byte) error {
 					}
 				} else if !wasEvicted {
 					atomic.AddInt64(&t.keyCount, 1)
+					if t.sortedKeys.on.Load() {
+						t.sortedKeys.insert(kc)
+					}
 				}
 				sh.data[kc] = vc
 				atomic.AddInt64(&t.memoryUsed, int64(len(kc)+len(vc)))
@@ -982,6 +991,9 @@ func (t *BTree) DeleteBatch(keys [][]byte) error {
 			if present {
 				atomic.AddInt64(&t.keyCount, -1)
 				atomic.StoreInt32(&t.dirty, 1)
+				if t.sortedKeys.on.Load() {
+					t.sortedKeys.remove(kc)
+				}
 			}
 		}
 		sh.lruMu.Unlock()
@@ -1574,6 +1586,9 @@ func (t *BTree) DeleteString(keyStr string) error {
 		delete(sh.data, keyStr)
 		atomic.AddInt64(&t.keyCount, -1)
 		atomic.StoreInt32(&t.dirty, 1)
+		if t.sortedKeys.on.Load() {
+			t.sortedKeys.remove(keyStr)
+		}
 
 		sh.lruMu.Lock()
 		if entry, ok := sh.lruMap[keyStr]; ok {
@@ -1589,6 +1604,9 @@ func (t *BTree) DeleteString(keyStr string) error {
 		delete(sh.evicted, keyStr)
 		atomic.AddInt64(&t.keyCount, -1)
 		atomic.StoreInt32(&t.dirty, 1)
+		if t.sortedKeys.on.Load() {
+			t.sortedKeys.remove(keyStr)
+		}
 		return nil
 	}
 
@@ -1616,16 +1634,99 @@ func (t *BTree) Scan(startKey, endKey []byte) (TreeIterator, error) {
 		// A tree that failed to load must not masquerade as an empty tree.
 		return nil, t.loadErr
 	}
-	// Pre-size slice to avoid reallocations; t.Size() is an upper bound. A
-	// bounded range (an index lookup: one value's entries) usually matches
-	// a few keys, so it starts small instead of allocating for the whole
-	// tree on every lookup.
-	approxSize := t.Size()
-	initialCap := approxSize
-	if startKey != nil && endKey != nil && initialCap > 64 {
-		initialCap = 64
+	// A range covering a small part of the tree (an index lookup: one
+	// value's entries) reads just its keys from sortedKeys; a scan of most
+	// of the tree is cheaper as one pass over the shards and a sort.
+	// The sorted key set is built on the first scan with a start key (full
+	// scans of table trees pass none).
+	if len(startKey) > 0 && !t.sortedKeys.on.Load() {
+		t.enableSortedKeys()
 	}
-	pairs := make([]kvPair, 0, initialCap)
+	if (startKey != nil || endKey != nil) && t.sortedKeys.on.Load() {
+		if keys, ok := t.sortedKeys.rangeKeys(startKey, endKey, t.Size()/4); ok {
+			return t.scanKeys(keys, endKey)
+		}
+	}
+	return t.scanShards(startKey, endKey)
+}
+
+// enableSortedKeys builds sortedKeys from every key (in memory or evicted)
+// and turns on its maintenance, with every shard locked so no write is
+// missed.
+func (t *BTree) enableSortedKeys() {
+	for i := range t.shards {
+		t.shards[i].mu.Lock()
+	}
+	defer func() {
+		for i := range t.shards {
+			t.shards[i].mu.Unlock()
+		}
+	}()
+	if t.sortedKeys.on.Load() {
+		return
+	}
+	keys := make([]string, 0, t.Size())
+	for i := range t.shards {
+		for k := range t.shards[i].data {
+			keys = append(keys, k)
+		}
+		for k := range t.shards[i].evicted {
+			if _, inMemory := t.shards[i].data[k]; !inMemory {
+				keys = append(keys, k)
+			}
+		}
+	}
+	t.sortedKeys.reset(keys)
+	t.sortedKeys.on.Store(true)
+}
+
+// scanKeys returns an iterator over keys (sorted) with their current
+// values; keys deleted since they were listed are skipped.
+func (t *BTree) scanKeys(keys []string, endKey []byte) (TreeIterator, error) {
+	pairs := make([]kvPair, 0, len(keys))
+	needDisk := false
+	for _, k := range keys {
+		sh := &t.shards[shardIndex(k)]
+		sh.mu.RLock()
+		if v, ok := sh.data[k]; ok {
+			pairs = append(pairs, kvPair{k, cloneBytes(v)})
+		} else if sh.evicted[k] {
+			pairs = append(pairs, kvPair{key: k})
+			needDisk = true
+		}
+		sh.mu.RUnlock()
+	}
+	if needDisk {
+		diskData, err := t.readKVFromPagesForRead()
+		if err != nil {
+			return nil, err
+		}
+		kept := pairs[:0]
+		for _, p := range pairs {
+			if p.value == nil {
+				v, ok := diskData[p.key]
+				if !ok {
+					continue
+				}
+				p.value = cloneBytes(v)
+			}
+			kept = append(kept, p)
+		}
+		pairs = kept
+	}
+	return &Iterator{
+		tree:      t,
+		pairs:     pairs,
+		endKey:    string(endKey),
+		hasEndKey: endKey != nil,
+	}, nil
+}
+
+// scanShards collects the range from every shard and sorts it.
+func (t *BTree) scanShards(startKey, endKey []byte) (TreeIterator, error) {
+	// Pre-size slice to avoid reallocations; t.Size() is an upper bound.
+	approxSize := t.Size()
+	pairs := make([]kvPair, 0, approxSize)
 
 	var seen map[string]bool
 	var evicted map[string]bool

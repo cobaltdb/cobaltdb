@@ -40,6 +40,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- Lookups through a non-unique index (`WHERE col = ?` on an indexed
+  column) visited every key of the index and sorted the matches, so they
+  grew linearly with the table: 10 ms per lookup at 200,000 rows, against
+  6 µs for primary-key and unique lookups. Index trees now keep a sorted
+  key set (built on their first lookup) and read only the keys in range:
+  64 µs at 200,000 rows. Writes to looked-up indexes cost about 10-25%
+  more.
+
 - Foreign key checks no longer scan whole tables. A child INSERT or an
   UPDATE of a foreign key looked for the parent row by decoding every row
   of the parent table, so bulk-loading children was quadratic (80,000
