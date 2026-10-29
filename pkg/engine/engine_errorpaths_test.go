@@ -146,7 +146,7 @@ func TestPublicQueryAPIsRejectOversizedSQL(t *testing.T) {
 	}
 	defer db.Close()
 
-	oversized := "SELECT '" + strings.Repeat("x", 1<<20) + "'"
+	oversized := "SELECT '" + strings.Repeat("x", 64<<20) + "'" // maxSQLInputBytes
 
 	if _, err := db.Exec(context.Background(), oversized); err == nil || !strings.Contains(err.Error(), "SQL input exceeds maximum size") {
 		t.Fatalf("Exec oversized SQL error = %v", err)

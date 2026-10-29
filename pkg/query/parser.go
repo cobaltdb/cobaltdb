@@ -40,7 +40,7 @@ func NewParserStrict(tokens []Token) *Parser {
 
 const (
 	maxParserDepth     = 200
-	maxParserListItems = 4096
+	maxParserListItems = 1 << 20 // IN lists and VALUES rows: ORMs send lists of many thousands
 )
 
 // toUpperFast is deprecated: use util.ToUpperFast.

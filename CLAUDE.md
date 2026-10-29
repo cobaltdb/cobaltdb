@@ -628,6 +628,18 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   protocol (`MySQLServer.SetTLSConfig`; `CLIENT_SSL` upgrade in
   `readHandshakeResponse`). With `-tls`, MySQL clients must upgrade unless
   `-allow-cleartext-auth` is set.
+- MySQL statement size: `MySQLServer.SetMaxAllowedPacket`
+  (`-mysql-max-allowed-packet`, `[mysql] max_allowed_packet`, default 64
+  MiB) bounds COM_QUERY/PREPARE/EXECUTE; a larger command is drained and
+  answered with error 1153. The parser has its own caps
+  (`maxSQLInputBytes` 64 MiB, `maxSQLTokens` 4M, `maxParserListItems`
+  1M). A result row must fit one 16 MiB packet: row writers number one
+  packet per row (`mysqlRowValueTooLarge`).
+- MySQL `KILL [QUERY | CONNECTION] id` and `SHOW [FULL] PROCESSLIST` are
+  answered by the protocol (`pkg/protocol/mysql_kill.go`) from the
+  server's authenticated connections (`MySQLServer.sessions`,
+  `clientActivity`); `queryContext` records each statement's cancel
+  function. Non-admins see and kill only their own connections.
 - MySQL authentication plugins (`pkg/protocol/mysql_auth.go`): clients may
   answer with `mysql_native_password` or `caching_sha2_password` (MySQL 9
   clients ship only the latter); another plugin gets an AuthSwitchRequest

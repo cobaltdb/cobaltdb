@@ -371,7 +371,7 @@ func TestMySQLClientHandleCommand(t *testing.T) {
 
 	t.Run("RejectsOversizedQueryPayloadBeforeRead", func(t *testing.T) {
 		conn := newMockConn()
-		length := maxMySQLCommandPayloadFor(MySQLComQuery) + 1
+		length := maxMySQLCommandPayloadFor(MySQLComQuery, 10000) + 1
 		conn.readBuf.Write([]byte{byte(length), byte(length >> 8), byte(length >> 16), 0})
 		conn.readBuf.WriteByte(MySQLComQuery)
 
@@ -379,6 +379,9 @@ func TestMySQLClientHandleCommand(t *testing.T) {
 			conn:   conn,
 			reader: bufio.NewReader(conn),
 			server: NewMySQLServer(&engine.DB{}, "5.7.0"),
+		}
+		if err := client.server.SetMaxAllowedPacket(10000); err != nil {
+			t.Fatal(err)
 		}
 
 		err := client.handleCommand()
@@ -444,13 +447,13 @@ func TestMySQLClientHandleCommand(t *testing.T) {
 }
 
 func TestMaxMySQLCommandPayloadFor(t *testing.T) {
-	if got := maxMySQLCommandPayloadFor(MySQLComQuery); got <= maxMySQLQueryBytes {
+	if got := maxMySQLCommandPayloadFor(MySQLComQuery, defaultMaxAllowedPacket); got <= defaultMaxAllowedPacket {
 		t.Fatalf("COM_QUERY max payload = %d, want room for command byte and error-path tolerance", got)
 	}
-	if got := maxMySQLCommandPayloadFor(MySQLComStmtSendLongData); got != maxMySQLPayloadSize {
+	if got := maxMySQLCommandPayloadFor(MySQLComStmtSendLongData, defaultMaxAllowedPacket); got != maxMySQLPayloadSize {
 		t.Fatalf("COM_STMT_SEND_LONG_DATA max payload = %d, want %d", got, maxMySQLPayloadSize)
 	}
-	if got := maxMySQLCommandPayloadFor(MySQLComPing); got != 1 {
+	if got := maxMySQLCommandPayloadFor(MySQLComPing, defaultMaxAllowedPacket); got != 1 {
 		t.Fatalf("COM_PING max payload = %d, want 1", got)
 	}
 }
@@ -995,7 +998,10 @@ func TestHandleQuery(t *testing.T) {
 			server: server,
 		}
 
-		if err := client.handleQuery(strings.Repeat("x", maxMySQLQueryBytes+1)); err != nil {
+		if err := server.SetMaxAllowedPacket(10000); err != nil {
+			t.Fatal(err)
+		}
+		if err := client.handleQuery(strings.Repeat("x", 10001)); err != nil {
 			t.Fatalf("handleQuery returned transport error: %v", err)
 		}
 		if !strings.Contains(conn.writeBuf.String(), "query too large") {

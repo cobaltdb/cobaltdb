@@ -264,7 +264,10 @@ func TestHandleStmtPrepare(t *testing.T) {
 	t.Run("RejectsOversizedPrepareSQL", func(t *testing.T) {
 		client, conn := newTestClient(db)
 
-		err := client.handleStmtPrepare(strings.Repeat("x", maxMySQLQueryBytes+1))
+		if err := client.server.SetMaxAllowedPacket(10000); err != nil {
+			t.Fatal(err)
+		}
+		err := client.handleStmtPrepare(strings.Repeat("x", 10001))
 		if err != nil {
 			t.Fatalf("handleStmtPrepare returned transport error: %v", err)
 		}

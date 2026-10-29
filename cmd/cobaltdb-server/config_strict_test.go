@@ -31,6 +31,7 @@ func TestLoadConfigFileRejectsUnsupportedSettings(t *testing.T) {
 		"bad sync mode":     "[storage]\nsync_mode = off\n",
 		"non-positive size": "[storage]\ncache_size = 0\n",
 		"bad auth plugin":   "[mysql]\nmysql_auth_plugin = sha256_password\n",
+		"bad packet size":   "[mysql]\nmax_allowed_packet = 64M\n",
 	}
 	for name, content := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -53,6 +54,18 @@ func TestConfigMySQLAuthPlugin(t *testing.T) {
 	applyConfigDefaults(cv, map[string]bool{}, serverFlagValues{mysqlAuthPlugin: &plugin})
 	if plugin != "caching_sha2_password" {
 		t.Errorf("mysql_auth_plugin from the config file: %q", plugin)
+	}
+}
+
+func TestConfigMySQLMaxAllowedPacket(t *testing.T) {
+	cv, err := loadConfigFile(writeConfig(t, "[mysql]\nmax_allowed_packet = 1048576\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 64 << 20
+	applyConfigDefaults(cv, map[string]bool{}, serverFlagValues{mysqlMaxPacket: &n})
+	if n != 1<<20 {
+		t.Errorf("max_allowed_packet from the config file: %d", n)
 	}
 }
 

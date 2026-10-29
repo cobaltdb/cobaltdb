@@ -249,7 +249,7 @@ func TestProtocolCommandDispatchAndReadErrors(t *testing.T) {
 		_, _, _ = c.readCommandPacket()
 	}
 	for _, cmd := range []byte{MySQLComQuery, MySQLComInitDB, MySQLComStmtSendLongData, MySQLComStmtExecute, MySQLComFieldList, MySQLComQuit, MySQLComStmtClose, MySQLComStmtFetch, 0xff} {
-		if maxMySQLCommandPayloadFor(cmd) <= 0 {
+		if maxMySQLCommandPayloadFor(cmd, defaultMaxAllowedPacket) <= 0 {
 			t.Fatal("bad max")
 		}
 	}

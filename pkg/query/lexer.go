@@ -5,9 +5,14 @@ import (
 	"strings"
 )
 
+// Statement size limits. They match the MySQL server's default
+// max_allowed_packet (64 MiB) rather than 1 MiB and 65,536 tokens, which
+// rejected a default mysqldump line (up to 1 MB of small rows) and ORM bulk
+// inserts. A token takes about 48 bytes, so 4M tokens bound a statement's
+// token slice near 200 MB.
 const (
-	maxSQLInputBytes = 1 << 20
-	maxSQLTokens     = 64 << 10
+	maxSQLInputBytes = 64 << 20
+	maxSQLTokens     = 4 << 20
 )
 
 // Lexer tokenizes SQL input
@@ -559,7 +564,7 @@ func Tokenize(input string) ([]Token, error) {
 		return nil, fmt.Errorf("SQL input exceeds maximum size (%d bytes)", maxSQLInputBytes)
 	}
 	l := NewLexer(input)
-	tokens := make([]Token, 0, len(input)/4+10)
+	tokens := make([]Token, 0, min(len(input)/4+10, 1<<16))
 
 	for {
 		tok := l.NextToken()

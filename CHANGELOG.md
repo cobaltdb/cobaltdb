@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- MySQL statement size follows `max_allowed_packet` (new
+  `-mysql-max-allowed-packet` flag and `[mysql] max_allowed_packet` config
+  key, default 64 MiB like MySQL 8). The server accepted statements of at
+  most 10,000 bytes, while reporting `@@max_allowed_packet` = 64 MiB, and
+  closed the connection on a larger one without an error, so any sizeable
+  bulk INSERT or mysqldump import failed with "invalid connection". A
+  statement over the limit now gets error 1153. The parser's limits rose
+  from 1 MiB, 65,536 tokens and 4,096 list items (IN lists, VALUES rows) to
+  64 MiB, 4M tokens and 1M items, and result values from 1 MiB to a full
+  16 MiB protocol packet per row.
+
 - MySQL connections follow MySQL's transaction rules. `SET autocommit = 0`
   (the default of Python's DB-API drivers such as PyMySQL and mysqlclient)
   was ignored: every write committed at once and a later ROLLBACK could not
@@ -283,6 +294,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   modifiers and date casts.
 
 ### Added
+
+- MySQL `KILL [QUERY | CONNECTION] id` (and COM_PROCESS_KILL) and a real
+  `SHOW [FULL] PROCESSLIST`: KILL QUERY cancels the connection's running
+  statement (Connector/J's query timeouts and `Statement.cancel()` send
+  it), KILL closes the connection, and the process list shows each
+  connection's user, host, command, time and statement. Without
+  authentication, or for an admin, every connection is visible; other
+  users see and kill only their own.
 
 - MySQL statements that migration tools, ORMs and mysqldump send:
   `CREATE DATABASE`/`CREATE SCHEMA [IF NOT EXISTS]` (accepted; the server

@@ -28,11 +28,13 @@ type configFileValues struct {
 	MySQLEnabled *bool
 	// MySQLAuthPlugin is [mysql] mysql_auth_plugin.
 	MySQLAuthPlugin string
-	MaxConns        int
-	ReadTimeout     int // seconds
-	WriteTimeout    int // seconds
-	HealthAddr      string
-	LogFormat       string
+	// MySQLMaxAllowedPacket is [mysql] max_allowed_packet, in bytes.
+	MySQLMaxAllowedPacket int
+	MaxConns              int
+	ReadTimeout           int // seconds
+	WriteTimeout          int // seconds
+	HealthAddr            string
+	LogFormat             string
 
 	// Engine settings applied by applyConfigEngineOptions.
 	SyncMode           string
@@ -52,7 +54,7 @@ type configFileValues struct {
 var knownConfigKeys = map[string]map[string]bool{
 	"server": {"host": true, "port": true, "max_connections": true, "connection_timeout": true,
 		"query_timeout": true, "tls_enabled": true, "tls_cert_file": true, "tls_key_file": true},
-	"mysql":      {"mysql_enabled": true, "mysql_host": true, "mysql_port": true, "mysql_auth_plugin": true},
+	"mysql":      {"mysql_enabled": true, "mysql_host": true, "mysql_port": true, "mysql_auth_plugin": true, "max_allowed_packet": true},
 	"storage":    {"data_dir": true, "cache_size": true, "sync_mode": true, "encryption_key_file": true},
 	"security":   {"auth_enabled": true, "rls_enabled": true, "audit_enabled": true, "audit_log_file": true, "audit_format": true},
 	"monitoring": {"metrics_port": true, "slow_query_enabled": true, "slow_query_threshold": true},
@@ -190,6 +192,7 @@ func loadConfigFile(path string) (*configFileValues, error) {
 			badValue("mysql", "mysql_auth_plugin", v, fmt.Errorf(`must be "mysql_native_password" or "caching_sha2_password"`))
 		}
 	}
+	cv.MySQLMaxAllowedPacket = parsePositiveInt("mysql", "max_allowed_packet")
 	cv.DataDir = vals[entry{"storage", "data_dir"}]
 	cv.CacheSize = parsePositiveInt("storage", "cache_size")
 	cv.EncryptionKeyFile = vals[entry{"storage", "encryption_key_file"}]

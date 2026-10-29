@@ -34,20 +34,28 @@ const (
 	// maxConnLongDataBytes caps the aggregate long-data buffered across all
 	// prepared statements on a single connection (defense against a client that
 	// streams long data to many parameters/statements without executing them).
-	maxConnLongDataBytes          = 256 * 1024 * 1024
-	maxMySQLStmtFetchRows         = 1024
-	maxMySQLPreparedStmts         = 1024
-	maxMySQLPreparedParams        = 1024
-	maxMySQLQueryBytes            = 10000
+	maxConnLongDataBytes   = 256 * 1024 * 1024
+	maxMySQLStmtFetchRows  = 1024
+	maxMySQLPreparedStmts  = 1024
+	maxMySQLPreparedParams = 1024
+	// defaultMaxAllowedPacket bounds a statement (COM_QUERY, COM_STMT_PREPARE,
+	// COM_STMT_EXECUTE) like MySQL's max_allowed_packet, whose MySQL 8
+	// default it matches (SetMaxAllowedPacket). It was a fixed 10,000
+	// bytes, so a bulk INSERT or a mysqldump import of any size failed.
+	defaultMaxAllowedPacket       = 64 << 20
+	minMaxAllowedPacket           = 1 << 10
+	maxMaxAllowedPacket           = 1 << 30
 	maxMySQLHandshakePayloadBytes = 64 * 1024
 	maxMySQLCommandPayloadBytes   = 1 * 1024 * 1024
 	maxMySQLUsernameBytes         = 256
 	maxMySQLIdentifierBytes       = 256
 	maxMySQLDatabaseBytes         = 1024
 	maxMySQLAuthResponseBytes     = 32 // SHA-256 (caching_sha2_password); native answers are 20
-	maxMySQLResultValueBytes      = 1024 * 1024
-	maxMySQLServerVersionBytes    = 128
-	defaultMaxMySQLConnections    = 1000
+	// A result row is sent as one packet (callers number packets one per
+	// row), so a row and each of its values must fit in one.
+	maxMySQLResultValueBytes   = maxMySQLPayloadSize - 64
+	maxMySQLServerVersionBytes = 128
+	defaultMaxMySQLConnections = 1000
 
 	mysqlHandshakeTimeout = 10 * time.Second
 	mysqlCommandTimeout   = 5 * time.Minute
@@ -207,6 +215,8 @@ type MySQLServer struct {
 	version            string
 	mu                 sync.Mutex
 	clients            map[uint32]net.Conn
+	sessions           map[uint32]*MySQLClient // for KILL and SHOW PROCESSLIST
+	maxAllowedPacket   atomic.Int64            // 0: defaultMaxAllowedPacket
 	nextID             uint32
 	auth               *auth.Authenticator
 	maxConnections     int
@@ -240,6 +250,7 @@ func NewMySQLServer(db *engine.DB, version string) *MySQLServer {
 		db:             db,
 		version:        sanitizeMySQLServerVersion(version),
 		clients:        make(map[uint32]net.Conn),
+		sessions:       make(map[uint32]*MySQLClient),
 		maxConnections: defaultMaxMySQLConnections,
 		stopChan:       make(chan struct{}),
 	}
@@ -268,6 +279,29 @@ func sanitizeMySQLServerVersion(version string) string {
 		b.WriteRune(r)
 	}
 	return b.String()
+}
+
+// SetMaxAllowedPacket sets the largest statement a client may send, in
+// bytes (MySQL's max_allowed_packet; default 64 MiB, at least 1 KiB and at
+// most 1 GiB). A larger command gets error 1153 and the connection is
+// closed, as in MySQL.
+func (s *MySQLServer) SetMaxAllowedPacket(n int) error {
+	if n < minMaxAllowedPacket || n > maxMaxAllowedPacket {
+		return fmt.Errorf("max_allowed_packet must be between %d and %d bytes, got %d", minMaxAllowedPacket, maxMaxAllowedPacket, n)
+	}
+	s.maxAllowedPacket.Store(int64(n))
+	return nil
+}
+
+// maxPacket returns the max_allowed_packet in effect.
+func (s *MySQLServer) maxPacket() int {
+	if s == nil {
+		return defaultMaxAllowedPacket
+	}
+	if n := s.maxAllowedPacket.Load(); n > 0 {
+		return int(n)
+	}
+	return defaultMaxAllowedPacket
 }
 
 // SetAuthenticator sets the authenticator for the MySQL server.
@@ -615,6 +649,7 @@ func (s *MySQLServer) handleConnection(conn net.Conn) {
 		}
 		s.mu.Lock()
 		delete(s.clients, connID)
+		delete(s.sessions, connID)
 		s.mu.Unlock()
 	}()
 
@@ -659,6 +694,15 @@ func (s *MySQLServer) handleConnection(conn net.Conn) {
 		return
 	}
 
+	// Authenticated: KILL and SHOW PROCESSLIST may now see the connection.
+	client.activity.register(client.username, conn.RemoteAddr().String())
+	s.mu.Lock()
+	if s.sessions == nil {
+		s.sessions = make(map[uint32]*MySQLClient)
+	}
+	s.sessions[connID] = client
+	s.mu.Unlock()
+
 	// Handle commands
 	for {
 		if err := client.handleCommand(); err != nil {
@@ -675,6 +719,7 @@ type MySQLClient struct {
 	connID       uint32
 	ctx          context.Context
 	cancel       context.CancelFunc
+	activity     clientActivity // the running statement, for KILL QUERY and SHOW PROCESSLIST
 	username     string
 	database     string
 	session      *engine.Session
@@ -953,7 +998,21 @@ func (c *MySQLClient) handleCommand() error {
 		return io.EOF
 
 	case MySQLComQuery:
+		c.activity.begin(string(data))
+		defer c.activity.end()
+		if isKillStatement(string(data)) {
+			return c.handleKill(string(data))
+		}
+		if ok, full := showProcesslist(string(data)); ok {
+			return c.processList(full)
+		}
 		return c.handleQuery(string(data))
+
+	case MySQLComProcessKill:
+		if len(data) < 4 {
+			return c.sendErrorPacket(1094, "Unknown thread id")
+		}
+		return c.kill(binary.LittleEndian.Uint32(data), false)
 
 	case MySQLComPing:
 		return c.sendOKPacket(0, 0)
@@ -1024,8 +1083,9 @@ func (c *MySQLClient) readCommandPacket() (byte, []byte, error) {
 		return 0, nil, err
 	}
 	command := commandBuf[0]
-	maxPayload := maxMySQLCommandPayloadFor(command)
+	maxPayload := maxMySQLCommandPayloadFor(command, c.server.maxPacket())
 	if length > maxPayload {
+		c.sendPacketTooLarge(length - 1)
 		return 0, nil, fmt.Errorf("command payload too large for 0x%02x: %d bytes exceeds %d", command, length, maxPayload)
 	}
 
@@ -1050,6 +1110,7 @@ func (c *MySQLClient) readCommandPacket() (byte, []byte, error) {
 			return 0, nil, fmt.Errorf("invalid command payload length: %d", length)
 		}
 		if totalPayload+length > maxPayload {
+			c.sendPacketTooLarge(length)
 			return 0, nil, fmt.Errorf("command payload too large for 0x%02x: %d bytes exceeds %d", command, totalPayload+length, maxPayload)
 		}
 		if length == 0 {
@@ -1066,22 +1127,36 @@ func (c *MySQLClient) readCommandPacket() (byte, []byte, error) {
 	return command, data, nil
 }
 
-func maxMySQLCommandPayloadFor(command byte) int {
+// sendPacketTooLarge reports ER_NET_PACKET_TOO_LARGE before the connection
+// is closed; the client used to see only a reset connection. The rest of
+// the oversized packet (unread bytes, at most one 16 MiB packet) is read
+// first: closing while the client still writes resets the connection
+// before the client reads the error.
+func (c *MySQLClient) sendPacketTooLarge(unread int) {
+	if _, err := io.CopyN(io.Discard, c.reader, int64(unread)); err != nil {
+		return
+	}
+	_ = c.sendErrorPacket(1153, "Got a packet bigger than 'max_allowed_packet' bytes")
+}
+
+// maxMySQLCommandPayloadFor returns the largest payload accepted for a
+// command; statements are bounded by maxPacket (max_allowed_packet).
+func maxMySQLCommandPayloadFor(command byte, maxPacket int) int {
 	switch command {
 	case MySQLComQuery, MySQLComStmtPrepare:
-		return 1 + maxMySQLQueryBytes + 1024
+		return 1 + maxPacket
 	case MySQLComInitDB:
 		return 1 + maxMySQLDatabaseBytes + 1024
 	case MySQLComStmtSendLongData:
 		return maxMySQLPayloadSize
 	case MySQLComStmtExecute:
-		return maxMySQLCommandPayloadBytes
+		return max(maxMySQLCommandPayloadBytes, 1+maxPacket)
 	case MySQLComFieldList:
 		return 1 + maxMySQLIdentifierBytes*2 + 1
 	case MySQLComQuit, MySQLComPing, MySQLComStatistics, MySQLComProcessInfo,
 		MySQLComResetConnection, MySQLComRefresh, MySQLComShutdown:
 		return 1
-	case MySQLComStmtClose, MySQLComStmtReset:
+	case MySQLComStmtClose, MySQLComStmtReset, MySQLComProcessKill:
 		return 5
 	case MySQLComStmtFetch:
 		return 9
@@ -1227,13 +1302,18 @@ func (c *MySQLClient) queryContext() (context.Context, context.CancelFunc) {
 	if c.username != "" {
 		baseCtx = context.WithValue(baseCtx, security.RLSUserKey, c.username)
 	}
-	return context.WithTimeout(baseCtx, 30*time.Second)
+	ctx, cancel := context.WithTimeout(baseCtx, 30*time.Second)
+	c.activity.setCancel(cancel)
+	return ctx, func() {
+		c.activity.setCancel(nil)
+		cancel()
+	}
 }
 
 // handleQuery handles a SQL query
 func (c *MySQLClient) handleQuery(sql string) error {
-	if len(sql) > maxMySQLQueryBytes {
-		return c.sendErrorPacket(0, "query too large")
+	if len(sql) > c.server.maxPacket() {
+		return c.sendErrorPacket(1153, "query too large: it exceeds max_allowed_packet")
 	}
 	sql = strings.TrimSpace(sql)
 
@@ -1847,8 +1927,8 @@ func countPreparedParams(sql string) int {
 }
 
 func (c *MySQLClient) handleStmtPrepare(sql string) error {
-	if len(sql) > maxMySQLQueryBytes {
-		return c.sendErrorPacket(0, "query too large")
+	if len(sql) > c.server.maxPacket() {
+		return c.sendErrorPacket(1153, "query too large: it exceeds max_allowed_packet")
 	}
 	sql = strings.TrimSpace(sql)
 	if _, err := query.ParseStrict(sql); err != nil {
@@ -2625,12 +2705,15 @@ func (sc *stmtCursor) nextRow() ([]interface{}, bool, error) {
 }
 
 func mysqlRowValueTooLarge(row []interface{}) bool {
+	total := 0
 	for _, val := range row {
-		if mysqlWireValueLen(val) > maxMySQLResultValueBytes {
+		n := mysqlWireValueLen(val)
+		if n > maxMySQLResultValueBytes {
 			return true
 		}
+		total += n + 9 // length prefix
 	}
-	return false
+	return total >= maxMySQLPayloadSize
 }
 
 func mysqlWireValueLen(v interface{}) int {
@@ -2716,62 +2799,6 @@ func (c *MySQLClient) handleFieldList(data []byte) error {
 	return c.sendEOFPacket(seq)
 }
 
-// handleProcessInfo handles COM_PROCESS_INFO by returning active connections.
-func (c *MySQLClient) handleProcessInfo() error {
-	columns := []string{"Id", "User", "Host", "db", "Command", "Time", "State", "Info"}
-	var resultRows [][]interface{}
-
-	c.server.mu.Lock()
-	for id := range c.server.clients {
-		resultRows = append(resultRows, []interface{}{
-			id,      // Id
-			"",      // User
-			"",      // Host
-			"",      // db
-			"Sleep", // Command
-			0,       // Time
-			"",      // State
-			"",      // Info
-		})
-	}
-	c.server.mu.Unlock()
-
-	seq := byte(1)
-
-	// Send column count
-	countPkt := appendLenEncInt(nil, uint64(len(columns)))
-	if err := c.writePacket(countPkt, seq); err != nil {
-		return err
-	}
-	seq++
-
-	// Send column definitions
-	for _, colName := range columns {
-		colPkt := c.buildColumnDefPacket(colName)
-		if err := c.writePacket(colPkt, seq); err != nil {
-			return err
-		}
-		seq++
-	}
-
-	// EOF after columns
-	if err := c.sendEOFPacket(seq); err != nil {
-		return err
-	}
-	seq++
-
-	// Send rows
-	for _, row := range resultRows {
-		rowPkt := c.buildRowPacket(row)
-		if err := c.writePacket(rowPkt, seq); err != nil {
-			return err
-		}
-		seq++
-	}
-
-	return c.sendEOFPacket(seq)
-}
-
 // handleResetConnection handles COM_RESET_CONNECTION by clearing session state.
 // That includes rolling back an open transaction: connection pools reset a
 // connection before handing it to the next user, who otherwise inherited the
@@ -2802,6 +2829,7 @@ func (c *MySQLClient) resetSession() {
 		c.session.SetSystemVariable("version", c.server.version)
 	}
 	c.session.SetSystemVariable("connection_id", int64(c.connID))
+	c.session.SetSystemVariable("max_allowed_packet", int64(c.server.maxPacket()))
 	c.session.SetTableFilter(c.tableVisible)
 	if c.baseCtx == nil {
 		c.baseCtx = c.ctx
