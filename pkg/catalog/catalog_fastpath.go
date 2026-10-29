@@ -58,6 +58,39 @@ func (cat *Catalog) tryCountStarFastPath(stmt *query.SelectStmt, args []interfac
 		}
 	}
 
+	colName := "COUNT(*)"
+	if ae, ok := stmt.Columns[0].(*query.AliasExpr); ok {
+		colName = ae.Alias
+	}
+
+	// An index on the WHERE condition (WHERE col = ?) gives the candidate
+	// rows; counting used to scan the whole table even when the same
+	// condition made SELECT * an index lookup. The index holds current
+	// values, so AS OF queries keep the scan.
+	if stmt.Where != nil && stmt.AsOf == nil {
+		keys, useIndex, err := cat.useIndexForQueryWithArgs(stmt.From.Name, stmt.Where, args)
+		if err != nil {
+			return nil, nil, true, err
+		}
+		if useIndex {
+			count := int64(0)
+			for _, key := range keys {
+				valueData, err := tree.Get([]byte(key))
+				if err != nil {
+					continue // listed by the index, gone from the table
+				}
+				matched, err := cat.countRowMatches(table, valueData, stmt.Where, args, queryTime)
+				if err != nil {
+					return nil, nil, true, err
+				}
+				if matched {
+					count++
+				}
+			}
+			return []string{colName}, [][]interface{}{{count}}, true, nil
+		}
+	}
+
 	// Count rows by iterating B-tree keys
 	iter, err := tree.Scan(nil, nil)
 	if err != nil {
@@ -100,23 +133,14 @@ func (cat *Catalog) tryCountStarFastPath(stmt *query.SelectStmt, args []interfac
 			}
 		} else if hasWhere {
 			// WHERE clause requires row data
-			vrow, err := decodeVersionedRow(valueData, len(table.Columns))
+			matched, err := cat.countRowMatches(table, valueData, stmt.Where, args, queryTime)
 			if err != nil {
 				iter.Close()
-				return nil, nil, true, fmt.Errorf("count fast path: failed to decode row in table %s: %w", table.Name, err)
+				return nil, nil, true, err
 			}
-			if !vrow.Version.isVisibleAt(queryTime) {
-				continue
+			if matched {
+				count++
 			}
-			matched, err := evaluateWhere(cat, vrow.Data, table.Columns, stmt.Where, args)
-			if err != nil {
-				iter.Close()
-				return nil, nil, true, fmt.Errorf("count fast path: failed to evaluate WHERE for table %s: %w", table.Name, err)
-			}
-			if !matched {
-				continue
-			}
-			count++
 		} else {
 			// AS OF temporal query — need version check
 			vrow, err := decodeVersionedRow(valueData, len(table.Columns))
@@ -132,12 +156,24 @@ func (cat *Catalog) tryCountStarFastPath(stmt *query.SelectStmt, args []interfac
 	}
 	iter.Close()
 
-	colName := "COUNT(*)"
-	if ae, ok := stmt.Columns[0].(*query.AliasExpr); ok {
-		colName = ae.Alias
-	}
-
 	return []string{colName}, [][]interface{}{{count}}, true, nil
+}
+
+// countRowMatches reports whether a stored row is visible at queryTime and
+// satisfies where.
+func (cat *Catalog) countRowMatches(table *TableDef, valueData []byte, where query.Expression, args []interface{}, queryTime time.Time) (bool, error) {
+	vrow, err := decodeVersionedRow(valueData, len(table.Columns))
+	if err != nil {
+		return false, fmt.Errorf("count fast path: failed to decode row in table %s: %w", table.Name, err)
+	}
+	if !vrow.Version.isVisibleAt(queryTime) {
+		return false, nil
+	}
+	matched, err := evaluateWhere(cat, vrow.Data, table.Columns, where, args)
+	if err != nil {
+		return false, fmt.Errorf("count fast path: failed to evaluate WHERE for table %s: %w", table.Name, err)
+	}
+	return matched, nil
 }
 
 // bytesContainDeletedAt quickly checks if JSON data has a non-zero deleted_at.

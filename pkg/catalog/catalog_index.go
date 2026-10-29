@@ -477,7 +477,13 @@ func (c *Catalog) useIndexForExactMatch(idxName string, searchVal interface{}) (
 	indexKey := typeTaggedKey(searchVal)
 	var result []string
 
-	if idxDef.Unique {
+	// A single-column unique index maps the value itself to the row. A
+	// composite index is searched by its first column only, so its keys
+	// ("value\x00rest" for unique indexes too) are scanned by prefix: a
+	// point lookup of the first value missed every row, and WHERE a = ?
+	// on a UNIQUE (a, b) index returned nothing (UPDATE/DELETE matched
+	// nothing).
+	if idxDef.Unique && len(idxDef.Columns) == 1 {
 		// For unique indexes, just do a point lookup
 		pkData, err := indexTree.Get([]byte(indexKey))
 		if err != nil {
@@ -487,7 +493,7 @@ func (c *Catalog) useIndexForExactMatch(idxName string, searchVal interface{}) (
 		return []string{string(pkData)}, true, nil
 	}
 
-	// For non-unique indexes, we need to scan the range for matching keys
+	// For non-unique and composite indexes, scan the range for matching keys
 	// Non-unique indexes store: "value\x00pk" -> "pk" to allow multiple rows per value
 	startKey := indexKey + "\x00"
 	endKey := indexKey + "\x00\xff"

@@ -48,6 +48,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- A WHERE on the first column of a composite UNIQUE index (`UNIQUE (a, b)`,
+  `WHERE a = ?`) found no rows: SELECT returned nothing, COUNT(*) returned
+  0, and UPDATE and DELETE succeeded with 0 rows affected. Composite
+  indexes are now searched by prefix.
+- An `AS OF` query with a WHERE on an indexed column missed rows deleted
+  after the AS OF time (indexes hold only live rows); AS OF queries scan
+  the table.
+- `SELECT COUNT(*) ... WHERE col = ?` scanned the whole table even when
+  `col` was indexed (130 ms at 160,000 rows); it counts through the index
+  (5 µs).
+
 - Lookups through a non-unique index (`WHERE col = ?` on an indexed
   column) visited every key of the index and sorted the matches, so they
   grew linearly with the table: 10 ms per lookup at 200,000 rows, against

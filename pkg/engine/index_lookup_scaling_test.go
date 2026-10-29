@@ -9,7 +9,7 @@ import (
 )
 
 // indexLookupTime builds a table of rows rows with a non-unique index on g
-// (40 rows per value) and times 300 lookups through it.
+// (40 rows per value) and times 300 lookups and counts through it.
 func indexLookupTime(t *testing.T, rows int) time.Duration {
 	t.Helper()
 	db, err := Open(":memory:", nil)
@@ -51,6 +51,10 @@ func indexLookupTime(t *testing.T, rows int) time.Duration {
 		if n != 40 {
 			t.Fatalf("g = %d returned %d rows, want 40", g, n)
 		}
+		var count int64
+		if err := db.QueryRow(ctx, "SELECT COUNT(*) FROM t WHERE g = ?", g).Scan(&count); err != nil || count != 40 {
+			t.Fatalf("COUNT(*) for g = %d: %d, %v; want 40", g, count, err)
+		}
 	}
 	lookup(0) // the first lookup builds the index's sorted key set
 	start := time.Now()
@@ -63,7 +67,9 @@ func indexLookupTime(t *testing.T, rows int) time.Duration {
 // A lookup through a non-unique index walked every key of the index tree
 // (hash shards) and sorted the matches, so it slowed down linearly with the
 // table: 10 ms per lookup at 200,000 rows. It now reads only the keys in
-// range: 40x more rows must not make it anywhere near 40x slower.
+// range. SELECT COUNT(*) with the same WHERE scanned the whole table (130
+// ms at 160,000 rows); it now counts the index's rows. 40x more rows must
+// not make either anywhere near 40x slower.
 func TestIndexLookupDoesNotScanIndex(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds a 160,000-row table")

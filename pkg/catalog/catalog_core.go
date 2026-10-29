@@ -1095,7 +1095,9 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	}
 	var indexMatches []string
 	var useIndex bool
-	if stmt.Where != nil {
+	// Indexes hold only live rows, so an AS OF query (which also sees rows
+	// deleted after its time) scans the table; with the index it missed them.
+	if stmt.Where != nil && stmt.AsOf == nil {
 		indexMatches, useIndex, err = cat.useIndexForQueryWithArgs(stmt.From.Name, stmt.Where, args)
 		if err != nil {
 			return nil, nil, err
