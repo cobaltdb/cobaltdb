@@ -246,13 +246,8 @@ func (c *Catalog) findUsableIndexWithArgs(tableName string, where query.Expressi
 			if ident, ok := expr.Left.(*query.Identifier); ok {
 				colName := ident.Name
 				// Check if there's an index on this column
-				for idxName, idxDef := range c.indexes {
-					if idxDef.Status == IndexActive && idxDef.TableName == tableName && len(idxDef.Columns) > 0 && idxDef.Columns[0] == colName {
-						// Get the value to search for
-						searchVal := c.extractLiteralValue(expr.Right, args)
-						if searchVal == nil {
-							continue
-						}
+				if idxName := c.lookupIndexFor(tableName, colName); idxName != "" {
+					if searchVal := c.extractLiteralValue(expr.Right, args); searchVal != nil {
 						return idxName, colName, searchVal
 					}
 				}
@@ -267,12 +262,8 @@ func (c *Catalog) findUsableIndexWithArgs(tableName string, where query.Expressi
 			// Also check right side: value = column
 			if ident, ok := expr.Right.(*query.Identifier); ok {
 				colName := ident.Name
-				for idxName, idxDef := range c.indexes {
-					if idxDef.Status == IndexActive && idxDef.TableName == tableName && len(idxDef.Columns) > 0 && idxDef.Columns[0] == colName {
-						searchVal := c.extractLiteralValue(expr.Left, args)
-						if searchVal == nil {
-							continue
-						}
+				if idxName := c.lookupIndexFor(tableName, colName); idxName != "" {
+					if searchVal := c.extractLiteralValue(expr.Left, args); searchVal != nil {
 						return idxName, colName, searchVal
 					}
 				}
@@ -287,6 +278,47 @@ func (c *Catalog) findUsableIndexWithArgs(tableName string, where query.Expressi
 		}
 	}
 	return "", "", nil
+}
+
+// lookupIndexFor returns an active index that can list every row whose
+// colName equals a value: a single-column index on it, or else a
+// composite index that starts with it and whose other columns are all NOT
+// NULL. A composite index has no entry for a row with NULL in any of its
+// columns, so a lookup through UNIQUE (b, d) missed rows where d is NULL.
+// "" when there is none.
+func (c *Catalog) lookupIndexFor(tableName, colName string) string {
+	table := c.tables[tableName]
+	best := ""
+	for idxName, idxDef := range c.indexes {
+		if idxDef.Status != IndexActive || idxDef.TableName != tableName || len(idxDef.Columns) == 0 || idxDef.Columns[0] != colName {
+			continue
+		}
+		if len(idxDef.Columns) == 1 {
+			if best == "" || len(c.indexes[best].Columns) > 1 || idxName < best {
+				best = idxName
+			}
+			continue
+		}
+		if table == nil || !columnsNotNull(table, idxDef.Columns[1:]) {
+			continue
+		}
+		if best == "" || (len(c.indexes[best].Columns) > 1 && idxName < best) {
+			best = idxName
+		}
+	}
+	return best
+}
+
+// columnsNotNull reports whether every named column is declared NOT NULL
+// or belongs to the primary key.
+func columnsNotNull(table *TableDef, names []string) bool {
+	for _, name := range names {
+		col := columnByName(table, name)
+		if col == nil || !(col.NotNull || col.PrimaryKey || containsFold(table.PrimaryKey, name)) {
+			return false
+		}
+	}
+	return true
 }
 
 func (c *Catalog) extractLiteralValue(expr query.Expression, args []interface{}) interface{} {

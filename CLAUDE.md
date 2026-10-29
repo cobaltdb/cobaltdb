@@ -537,6 +537,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   FK columns (`ForeignKeyEnforcer.referencingKeysFromIndex`), otherwise by
   scanning the child table. Unlike MySQL, no index is created for a
   foreign key automatically.
+- **Index selection** — `findUsableIndexWithArgs` serves one equality on a
+  column (`lookupIndexFor`): a single-column index, or a composite index
+  starting with the column whose other columns are all NOT NULL (rows with
+  a NULL in any indexed column have no entry in a composite index).
+  Composite indexes are searched by prefix, unique ones too. AS OF queries
+  never use indexes (they hold live rows only). Any change here should be
+  run against `integration/index_differential_test.go`.
 - **Tree range scans** — `btree.BTree` keeps its data in hash shards. A
   `Scan` with a start key (index lookups) builds the tree's sorted key set
   on first use (`keyOrder`, `pkg/btree/key_order.go`; every shard locked

@@ -48,6 +48,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- A WHERE on the first column of a composite index missed every row with
+  NULL in one of the index's other columns (such rows are not in the
+  index), so SELECT and COUNT(*) dropped them and UPDATE and DELETE
+  silently skipped them. A composite index now serves such lookups only
+  when its other columns are NOT NULL; a single-column index is preferred.
+
 - A WHERE on the first column of a composite UNIQUE index (`UNIQUE (a, b)`,
   `WHERE a = ?`) found no rows: SELECT returned nothing, COUNT(*) returned
   0, and UPDATE and DELETE succeeded with 0 rows affected. Composite

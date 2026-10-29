@@ -1,0 +1,214 @@
+package integration
+
+import (
+	"context"
+	"fmt"
+	"math/rand"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/cobaltdb/cobaltdb/pkg/engine"
+)
+
+func idxDiffRows(db *engine.DB, ctx context.Context, q string, args []interface{}) (string, error) {
+	rows, err := db.Query(ctx, q, args...)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	cols := rows.Columns()
+	var out []string
+	for rows.Next() {
+		v := make([]interface{}, len(cols))
+		p := make([]interface{}, len(v))
+		for i := range v {
+			p[i] = &v[i]
+		}
+		if err := rows.Scan(p...); err != nil {
+			return "", err
+		}
+		out = append(out, fmt.Sprint(v...))
+	}
+	sort.Strings(out)
+	return strings.Join(out, ";"), nil
+}
+
+// TestIndexDifferential runs random inserts, updates, deletes, transactions
+// and queries (equality, IN, AND/OR on indexed columns) against two
+// databases, one with single-column, composite, unique and non-unique
+// indexes and one without, and requires identical results. It found that a
+// composite index has no entry for a row with NULL in any of its columns,
+// so a lookup through UNIQUE (b, d) on b missed rows whose d was NULL.
+func TestIndexDifferential(t *testing.T) {
+	seeds := int64(40)
+	if testing.Short() {
+		seeds = 5
+	}
+	ctx := context.Background()
+	for seed := int64(1); seed <= seeds; seed++ {
+		rng := rand.New(rand.NewSource(seed))
+		openDB := func(name string) *engine.DB {
+			path := ":memory:"
+			if seed%10 == 0 { // disk: implicit transactions
+				path = t.TempDir() + "/" + name + ".db"
+			}
+			db, err := engine.Open(path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return db
+		}
+		plain, indexed := openDB("p"), openDB("i")
+		schema := "CREATE TABLE t (id INTEGER PRIMARY KEY, a INTEGER, b TEXT, c REAL, d INTEGER, e INTEGER NOT NULL DEFAULT 0, f TEXT NOT NULL DEFAULT '', g INTEGER)"
+		for _, db := range []*engine.DB{plain, indexed} {
+			if _, err := db.Exec(ctx, schema); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, s := range []string{
+			"CREATE INDEX t_a ON t (a)", "CREATE INDEX t_b ON t (b)", "CREATE INDEX t_c ON t (c)",
+			"CREATE UNIQUE INDEX t_d ON t (d)", "CREATE INDEX t_ab ON t (a, b)", "CREATE UNIQUE INDEX t_bd ON t (b, d)",
+			"CREATE INDEX t_fe ON t (f, e)", "CREATE INDEX t_gb ON t (g, b)", "CREATE INDEX t_ea ON t (e, a)",
+		} {
+			if _, err := indexed.Exec(ctx, s); err != nil {
+				t.Fatal(s, err)
+			}
+		}
+		val := func(col byte) interface{} {
+			if rng.Intn(8) == 0 {
+				return nil
+			}
+			switch col {
+			case 'a':
+				return rng.Intn(6) - 2
+			case 'b':
+				return []string{"x", "y", "z", "X", "", "1", "x y"}[rng.Intn(7)]
+			case 'c':
+				return []float64{0, 1.5, -2, 3, 1}[rng.Intn(5)]
+			case 'e', 'g':
+				return rng.Intn(4)
+			case 'f':
+				return []string{"p", "q", "r", ""}[rng.Intn(4)]
+			default:
+				return rng.Intn(40) * 7
+			}
+		}
+		lit := func(col byte) (string, interface{}) {
+			v := val(col)
+			if rng.Intn(2) == 0 {
+				return "?", v
+			}
+			switch x := v.(type) {
+			case nil:
+				return "NULL", nil
+			case string:
+				return "'" + x + "'", nil
+			default:
+				return fmt.Sprint(x), nil
+			}
+		}
+		cond := func() (string, []interface{}) {
+			cols := []byte("abcdefgabcdefg")
+			mk := func() (string, []interface{}) {
+				c := cols[rng.Intn(len(cols))]
+				s, arg := lit(c)
+				var args []interface{}
+				if s == "?" {
+					args = append(args, arg)
+				}
+				switch rng.Intn(5) {
+				case 0:
+					return fmt.Sprintf("%s = %c", s, c), args
+				case 1:
+					s2, arg2 := lit(c)
+					if s2 == "?" {
+						args = append(args, arg2)
+					}
+					return fmt.Sprintf("%c IN (%s, %s)", c, s, s2), args
+				default:
+					return fmt.Sprintf("%c = %s", c, s), args
+				}
+			}
+			s, args := mk()
+			for rng.Intn(3) == 0 {
+				s2, a2 := mk()
+				op := " AND "
+				if rng.Intn(3) == 0 {
+					op = " OR "
+				}
+				s = "(" + s + op + s2 + ")"
+				args = append(args, a2...)
+			}
+			return s, args
+		}
+		nextID := 1
+		for step := 0; step < 300; step++ {
+			var q string
+			var args []interface{}
+			isQuery := false
+			switch r := rng.Intn(10); {
+			case r < 3:
+				q = "INSERT INTO t VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+				var d interface{} = nextID * 7 // unique: unique indexes reject nothing
+				if rng.Intn(4) == 0 {
+					d = nil
+				}
+				e, f := val('e'), val('f')
+				if e == nil {
+					e = 0
+				}
+				if f == nil {
+					f = ""
+				}
+				args = []interface{}{nextID, val('a'), val('b'), val('c'), d, e, f, val('g')}
+				nextID++
+			case r < 4:
+				w, a := cond()
+				set := []string{"a = a + 1, b = b || 'u'", "e = e + 1, f = f || 'p'", "g = NULL", "b = NULL", "g = 2"}[rng.Intn(5)]
+				q, args = "UPDATE t SET "+set+" WHERE "+w, a
+			case r < 5:
+				if rng.Intn(4) == 0 {
+					q = []string{"BEGIN", "COMMIT", "ROLLBACK"}[rng.Intn(3)]
+					break
+				}
+				w, a := cond()
+				q, args = "DELETE FROM t WHERE "+w, a
+			case r < 6:
+				w, a := cond()
+				q, args, isQuery = "SELECT COUNT(*) FROM t WHERE "+w, a, true
+			default:
+				w, a := cond()
+				q, args, isQuery = "SELECT * FROM t WHERE "+w, a, true
+			}
+			if isQuery {
+				p, perr := idxDiffRows(plain, ctx, q, args)
+				ix, ierr := idxDiffRows(indexed, ctx, q, args)
+				if (perr == nil) != (ierr == nil) || p != ix {
+					t.Fatalf("seed %d step %d: %s %v\n plain:   %s %v\n indexed: %s %v", seed, step, q, args, p, perr, ix, ierr)
+				}
+				continue
+			}
+			pr, perr := plain.Exec(ctx, q, args...)
+			ir, ierr := indexed.Exec(ctx, q, args...)
+			if q == "BEGIN" || q == "COMMIT" || q == "ROLLBACK" {
+				continue // may fail alike outside/inside a transaction
+			}
+			if (perr == nil) != (ierr == nil) || pr.RowsAffected != ir.RowsAffected {
+				pa, _ := idxDiffRows(plain, ctx, "SELECT * FROM t", nil)
+				ia, _ := idxDiffRows(indexed, ctx, "SELECT * FROM t", nil)
+				t.Logf("after: plain   %s\nafter: indexed %s", pa, ia)
+				t.Fatalf("seed %d step %d: %s %v\n plain: %d %v\n indexed: %d %v", seed, step, q, args, pr.RowsAffected, perr, ir.RowsAffected, ierr)
+			}
+		}
+		_, _ = plain.Exec(ctx, "COMMIT")
+		_, _ = indexed.Exec(ctx, "COMMIT")
+		full, _ := idxDiffRows(plain, ctx, "SELECT * FROM t", nil)
+		full2, _ := idxDiffRows(indexed, ctx, "SELECT * FROM t", nil)
+		if full != full2 {
+			t.Fatalf("seed %d: final tables differ", seed)
+		}
+		plain.Close()
+		indexed.Close()
+	}
+}
