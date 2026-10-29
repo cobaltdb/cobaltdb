@@ -295,6 +295,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- MySQL JSON functions: `JSON_CONTAINS` (Laravel's `whereJsonContains`),
+  `JSON_CONTAINS_PATH`, `JSON_OVERLAPS`, `value MEMBER OF (json_array)`,
+  `JSON_SEARCH`, `JSON_LENGTH`, `JSON_DEPTH`, `JSON_VALUE`, `JSON_INSERT`,
+  `JSON_REPLACE`, `JSON_ARRAY_APPEND`, `JSON_ARRAY_INSERT`,
+  `JSON_MERGE_PATCH` and `JSON_MERGE_PRESERVE`
+  (`pkg/catalog/catalog_eval_json_mysql.go`). `JSON_UNQUOTE` returns a
+  value that is not a JSON string unchanged, as MySQL does, instead of
+  failing. As with `JSON_SET`, a string value that parses as JSON is stored
+  as that JSON (MySQL would store a string).
+
 - MySQL `KILL [QUERY | CONNECTION] id` (and COM_PROCESS_KILL) and a real
   `SHOW [FULL] PROCESSLIST`: KILL QUERY cancels the connection's running
   statement (Connector/J's query timeouts and `Statement.cancel()` send

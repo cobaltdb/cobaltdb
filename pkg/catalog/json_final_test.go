@@ -37,8 +37,9 @@ func TestJSONUnquoteEdgeCases(t *testing.T) {
 		{`"hello"`, "hello", false},
 		{`"hello world"`, "hello world", false},
 		{`"with\"quotes"`, `with"quotes`, false},
-		{`not a quoted string`, "", true},
-		{`invalid json`, "", true},
+		// Not a JSON string: returned unchanged, as MySQL does.
+		{`not a quoted string`, "not a quoted string", false},
+		{`[1, 2]`, "[1, 2]", false},
 		{`"`, "", true},
 	}
 

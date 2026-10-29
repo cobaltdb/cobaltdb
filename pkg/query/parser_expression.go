@@ -247,6 +247,23 @@ func (p *Parser) parseComparison() (Expression, error) {
 				}
 				continue
 			}
+			// MySQL: value MEMBER OF (json_array).
+			if isKeywordIdentifier(p.current(), "MEMBER") && p.peek().Type == TokenOf {
+				p.advance()
+				p.advance()
+				if _, err := p.expect(TokenLParen); err != nil {
+					return nil, err
+				}
+				array, err := p.parseExpression()
+				if err != nil {
+					return nil, err
+				}
+				if _, err := p.expect(TokenRParen); err != nil {
+					return nil, err
+				}
+				left = &FunctionCall{Name: "MEMBER_OF", Args: []Expression{left, array}}
+				continue
+			}
 			return left, nil
 		}
 	}

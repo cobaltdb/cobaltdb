@@ -850,6 +850,11 @@ func JSONUnquote(value string) (string, error) {
 	if value == "" {
 		return "", nil
 	}
+	// MySQL returns a value that is not a JSON string (an array, a number,
+	// text without quotes) unchanged.
+	if value[0] != '"' {
+		return value, nil
+	}
 
 	// Check if it's a quoted string
 	var result string

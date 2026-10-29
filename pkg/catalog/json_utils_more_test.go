@@ -331,7 +331,7 @@ func TestJSONUnquoteExtended(t *testing.T) {
 		{"with escaped quotes", `"say \"hello\""`, `say "hello"`, false},
 		{"with newline", `"line1\nline2"`, "line1\nline2", false},
 		{"with tab", `"col1\tcol2"`, "col1\tcol2", false},
-		{"not quoted", `hello`, "", true},
+		{"not quoted", `hello`, "hello", false}, // returned unchanged, as in MySQL
 		{"invalid escape", `"\q"`, "", true},
 		{"unterminated", `"hello`, "", true},
 	}
