@@ -85,6 +85,15 @@ func RequiredTableAccess(stmt Statement) (checks []TableAccess, adminOnly, table
 		add(s.Table, "SELECT")
 	case *ShowIndexStmt:
 		add(s.Table, "SELECT")
+	case *TableMaintenanceStmt:
+		// MySQL: CHECK and CHECKSUM need SELECT; ANALYZE, OPTIMIZE and
+		// REPAIR need SELECT and INSERT.
+		for _, t := range s.Tables {
+			add(t, "SELECT")
+			if s.Op != "CHECK" && s.Op != "CHECKSUM" {
+				add(t, "INSERT")
+			}
+		}
 	case *LockTablesStmt:
 		// A no-op (see LockTablesStmt): needs no table permission.
 		return nil, false, true

@@ -94,6 +94,10 @@ func (p *Parser) parseStatement() (Statement, error) {
 		return p.parseBegin()
 	}
 
+	if op, ok := p.tableMaintenanceOp(); ok {
+		return p.parseTableMaintenance(op)
+	}
+
 	switch p.current().Type {
 	case TokenWith:
 		return p.parseWith()
@@ -975,6 +979,70 @@ func (p *Parser) parseVacuum() (*VacuumStmt, error) {
 		p.advance()
 	}
 
+	return stmt, nil
+}
+
+// tableMaintenanceOp reports whether the statement is ANALYZE, OPTIMIZE,
+// CHECK, CHECKSUM or REPAIR [NO_WRITE_TO_BINLOG | LOCAL] TABLE.
+func (p *Parser) tableMaintenanceOp() (string, bool) {
+	tok := p.current()
+	op := ""
+	switch {
+	case tok.Type == TokenAnalyze:
+		op = "ANALYZE"
+	case tok.Type == TokenCheck:
+		op = "CHECK"
+	case isKeywordIdentifier(tok, "OPTIMIZE"), isKeywordIdentifier(tok, "CHECKSUM"), isKeywordIdentifier(tok, "REPAIR"):
+		op = toUpperFast(tok.Literal)
+	default:
+		return "", false
+	}
+	next := p.peek()
+	if next.Type == TokenTable || isKeywordIdentifier(next, "NO_WRITE_TO_BINLOG") || isKeywordIdentifier(next, "LOCAL") {
+		return op, true
+	}
+	return "", false
+}
+
+// parseTableMaintenance parses op [NO_WRITE_TO_BINLOG | LOCAL] TABLE t [, ...]
+// followed by the operation's options (QUICK, EXTENDED, ...), which are
+// accepted and ignored.
+func (p *Parser) parseTableMaintenance(op string) (Statement, error) {
+	p.advance() // op
+	if isKeywordIdentifier(p.current(), "NO_WRITE_TO_BINLOG") || isKeywordIdentifier(p.current(), "LOCAL") {
+		p.advance()
+	}
+	if _, err := p.expect(TokenTable); err != nil {
+		return nil, err
+	}
+	stmt := &TableMaintenanceStmt{Op: op}
+	for {
+		name, err := p.expect(TokenIdentifier)
+		if err != nil {
+			return nil, fmt.Errorf("expected table name after %s TABLE", op)
+		}
+		table := name.Literal
+		if p.current().Type == TokenDot { // db.table: one database
+			p.advance()
+			tok, err := p.expect(TokenIdentifier)
+			if err != nil {
+				return nil, err
+			}
+			table = tok.Literal
+		}
+		stmt.Tables = append(stmt.Tables, table)
+		if !p.match(TokenComma) {
+			break
+		}
+	}
+	for p.current().Type == TokenIdentifier || p.current().Type == TokenFor {
+		switch toUpperFast(p.current().Literal) {
+		case "QUICK", "FAST", "MEDIUM", "EXTENDED", "CHANGED", "USE_FRM", "FOR", "UPGRADE":
+			p.advance()
+		default:
+			return nil, fmt.Errorf("unexpected %s TABLE option %s", op, p.current().Literal)
+		}
+	}
 	return stmt, nil
 }
 

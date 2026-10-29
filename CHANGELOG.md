@@ -351,6 +351,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `ANALYZE`, `OPTIMIZE`, `CHECK`, `CHECKSUM` and `REPAIR TABLE t [, ...]` with MySQL's result sets. `CHECK TABLE` verifies that every row decodes and that every secondary index holds exactly the entries its rows call for; `REPAIR TABLE` rebuilds the indexes (REINDEX); `OPTIMIZE TABLE` vacuums and analyzes.
 - Generated columns: `col type [GENERATED ALWAYS] AS (expr) [VIRTUAL | STORED]` in CREATE TABLE. Both kinds are stored and recomputed on every write; giving one a value is MySQL error 3105. `SHOW CREATE TABLE`, information_schema (`EXTRA`, `GENERATION_EXPRESSION`) and the CLI dump (which leaves the columns out of its INSERTs) know them. ALTER TABLE cannot add or change a generated column.
 - MySQL `FROM DUAL` (including the `INSERT ... SELECT ... FROM DUAL WHERE NOT EXISTS (...)` conditional insert), `REGEXP_SUBSTR`, `REGEXP_INSTR` and `SET @v := expr`.
 - Subqueries in expressions may contain UNION/INTERSECT/EXCEPT (`WHERE x IN (SELECT ... UNION SELECT ...)`, scalar and EXISTS subqueries), and `x op ANY|SOME|ALL (SELECT ...)` comparisons are supported.

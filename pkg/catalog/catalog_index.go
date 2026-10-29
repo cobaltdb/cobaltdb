@@ -863,18 +863,7 @@ func (c *Catalog) rebuildTableIndexesLocked(tableName string) error {
 	if !exists {
 		return nil
 	}
-
-	// A partitioned table's rows live in its partition trees.
-	var trees []btree.TreeStore
-	if table.Partition != nil {
-		for _, name := range table.getPartitionTreeNames() {
-			if tree, ok := c.tableTrees[name]; ok {
-				trees = append(trees, tree)
-			}
-		}
-	} else if tree, ok := c.tableTrees[tableName]; ok {
-		trees = append(trees, tree)
-	}
+	trees := c.tableDataTreesLocked(table)
 	if len(trees) == 0 {
 		return nil
 	}
@@ -883,43 +872,10 @@ func (c *Catalog) rebuildTableIndexesLocked(tableName string) error {
 		if idxDef.TableName != tableName {
 			continue
 		}
-
-		// Compute the index entries from the live rows.
-		var entries [][2][]byte
-		for _, tree := range trees {
-			iter, err := tree.Scan(nil, nil)
-			if err != nil {
-				return fmt.Errorf("failed to scan table %s for index rebuild: %w", tableName, err)
-			}
-			for iter.HasNext() {
-				key, valueData, iterErr := iter.Next()
-				if iterErr != nil {
-					iter.Close()
-					return fmt.Errorf("failed to read row during index rebuild: %w", iterErr)
-				}
-				row, live, err := decodeLiveRow(valueData, len(table.Columns))
-				if err != nil {
-					iter.Close()
-					return fmt.Errorf("failed to decode row in table %s during index rebuild: %w", tableName, err)
-				}
-				if !live {
-					// Skip MVCC tombstones: live indexes never carry entries for
-					// soft-deleted rows (DELETE removes them).
-					continue
-				}
-				indexKey, ok := buildCompositeIndexKey(table, idxDef, row)
-				if ok {
-					rowKey := append([]byte(nil), key...)
-					if idxDef.Unique {
-						entries = append(entries, [2][]byte{[]byte(indexKey), rowKey})
-					} else {
-						entries = append(entries, [2][]byte{[]byte(indexKey + "\x00" + string(key)), rowKey})
-					}
-				}
-			}
-			iter.Close()
+		entries, err := expectedIndexEntries(table, idxDef, trees)
+		if err != nil {
+			return err
 		}
-
 		idxTree, ok := c.indexTrees[idxName]
 		if !ok || idxTree == nil {
 			continue
@@ -929,6 +885,62 @@ func (c *Catalog) rebuildTableIndexesLocked(tableName string) error {
 		}
 	}
 	return nil
+}
+
+// tableDataTreesLocked returns the trees holding a table's rows: its
+// partition trees for a partitioned table.
+func (c *Catalog) tableDataTreesLocked(table *TableDef) []btree.TreeStore {
+	var trees []btree.TreeStore
+	if table.Partition != nil {
+		for _, name := range table.getPartitionTreeNames() {
+			if tree, ok := c.tableTrees[name]; ok {
+				trees = append(trees, tree)
+			}
+		}
+	} else if tree, ok := c.tableTrees[table.Name]; ok {
+		trees = append(trees, tree)
+	}
+	return trees
+}
+
+// expectedIndexEntries computes an index's (key, row key) entries from the
+// live rows of the table's trees.
+func expectedIndexEntries(table *TableDef, idxDef *IndexDef, trees []btree.TreeStore) ([][2][]byte, error) {
+	var entries [][2][]byte
+	for _, tree := range trees {
+		iter, err := tree.Scan(nil, nil)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan table %s for index rebuild: %w", table.Name, err)
+		}
+		for iter.HasNext() {
+			key, valueData, iterErr := iter.Next()
+			if iterErr != nil {
+				iter.Close()
+				return nil, fmt.Errorf("failed to read row during index rebuild: %w", iterErr)
+			}
+			row, live, err := decodeLiveRow(valueData, len(table.Columns))
+			if err != nil {
+				iter.Close()
+				return nil, fmt.Errorf("failed to decode row in table %s during index rebuild: %w", table.Name, err)
+			}
+			if !live {
+				// Skip MVCC tombstones: live indexes never carry entries for
+				// soft-deleted rows (DELETE removes them).
+				continue
+			}
+			indexKey, ok := buildCompositeIndexKey(table, idxDef, row)
+			if ok {
+				rowKey := append([]byte(nil), key...)
+				if idxDef.Unique {
+					entries = append(entries, [2][]byte{[]byte(indexKey), rowKey})
+				} else {
+					entries = append(entries, [2][]byte{[]byte(indexKey + "\x00" + string(key)), rowKey})
+				}
+			}
+		}
+		iter.Close()
+	}
+	return entries, nil
 }
 
 // Reindex rebuilds secondary indexes from the table rows: every index of

@@ -726,6 +726,14 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 			db.auditLogger.Log(audit.EventAdmin, auditUser(ctx), "REINDEX")
 		}
 		return Result{}, nil
+	case *query.TableMaintenanceStmt:
+		// Exec of a statement that returns rows: run it, drop the rows.
+		rows, err := db.executeTableMaintenance(ctx, s)
+		if err != nil {
+			return Result{}, err
+		}
+		_ = rows.Close()
+		return Result{}, nil
 	case *query.AnalyzeStmt:
 		result, err := db.executeAnalyze(ctx, s)
 		if db.auditLogger != nil {
@@ -912,6 +920,8 @@ func (db *DB) query(ctx context.Context, sqlText string, stmt query.Statement, a
 		return db.executeDescribeQuery(ctx, s)
 	case *query.ExplainStmt:
 		return db.executeExplainQuery(ctx, s)
+	case *query.TableMaintenanceStmt:
+		return db.executeTableMaintenance(ctx, s)
 	case *query.InsertStmt:
 		if len(s.Returning) > 0 {
 			return db.queryWriteWithReplication(sqlText, args, func() (*Rows, error) {

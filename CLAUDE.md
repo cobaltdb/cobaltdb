@@ -628,6 +628,14 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   from its rows (every partition tree for a partitioned table) and persists
   them like DDL (`isSchemaDDL`). Use it to repair indexes damaged before the
   PK-update index fix (`ROUND-3.md` T9).
+- **Table maintenance statements** — `ANALYZE/OPTIMIZE/CHECK/CHECKSUM/
+  REPAIR TABLE` parse to `query.TableMaintenanceStmt` and run in
+  `executeTableMaintenance` (`pkg/engine/table_maintenance.go`), which
+  returns MySQL's result set (a missing table is reported in rows, not
+  as an error). `Catalog.CheckTable` (`catalog_check_table.go`) rebuilds
+  each index's expected entries (`expectedIndexEntries`, shared with
+  REINDEX) under the catalog and all commit locks and compares them with
+  the index tree; REPAIR goes through `execute` as REINDEX so it persists.
 - **Single-process ownership** — `storage.OpenDisk` takes an exclusive lock
   (`flock` / `LockFileEx`) on the data file for the life of the handle; a
   second opener, in this or another process, fails with "database file is

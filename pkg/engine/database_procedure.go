@@ -152,7 +152,8 @@ func isProcedureResultStatement(stmt query.Statement) bool {
 	switch stmt.(type) {
 	case *query.SelectStmt, *query.UnionStmt, *query.SelectStmtWithCTE,
 		*query.ShowTablesStmt, *query.ShowCreateTableStmt, *query.ShowColumnsStmt,
-		*query.ShowDatabasesStmt, *query.DescribeStmt, *query.ExplainStmt, *query.ShowInfoStmt:
+		*query.ShowDatabasesStmt, *query.DescribeStmt, *query.ExplainStmt, *query.ShowInfoStmt,
+		*query.TableMaintenanceStmt:
 		return true
 	default:
 		return false

@@ -621,6 +621,8 @@ func readOnlyTxnAllows(stmt query.Statement) bool {
 		return true
 	case *query.ExplainStmt:
 		return readOnlyTxnAllows(s.Statement)
+	case *query.TableMaintenanceStmt:
+		return s.Op == "CHECK" || s.Op == "CHECKSUM"
 	}
 	return false
 }

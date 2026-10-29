@@ -1618,6 +1618,16 @@ type VacuumStmt struct {
 func (s *VacuumStmt) nodeType() string { return "VacuumStmt" }
 func (s *VacuumStmt) statementNode()   {}
 
+// TableMaintenanceStmt is MySQL's ANALYZE, OPTIMIZE, CHECK, CHECKSUM or
+// REPAIR TABLE t [, ...]; it returns one result row per table.
+type TableMaintenanceStmt struct {
+	Op     string // ANALYZE, OPTIMIZE, CHECK, CHECKSUM, REPAIR
+	Tables []string
+}
+
+func (s *TableMaintenanceStmt) nodeType() string { return "TableMaintenanceStmt" }
+func (s *TableMaintenanceStmt) statementNode()   {}
+
 // AnalyzeStmt represents an ANALYZE statement
 type AnalyzeStmt struct {
 	Table string // Optional table name
