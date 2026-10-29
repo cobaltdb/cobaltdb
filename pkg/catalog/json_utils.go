@@ -125,6 +125,29 @@ func ParseJSONPath(path string) (*JSONPath, error) {
 			if len(remaining) == 0 {
 				break
 			}
+			if remaining[0] == '"' {
+				// MySQL's quoted member name: $."key" (Django quotes every
+				// key; the quotes were taken as part of the name).
+				end := 1
+				for end < len(remaining) && remaining[end] != '"' {
+					if remaining[end] == '\\' {
+						end++
+					}
+					end++
+				}
+				if end >= len(remaining) {
+					return nil, fmt.Errorf("unclosed string in JSON path")
+				}
+				var key string
+				if err := json.Unmarshal([]byte(remaining[:end+1]), &key); err != nil {
+					return nil, fmt.Errorf("invalid string in JSON path: %w", err)
+				}
+				if err := appendJSONPathSegment(&segments, key); err != nil {
+					return nil, err
+				}
+				remaining = remaining[end+1:]
+				continue
+			}
 			// Find the end of the key
 			end := 0
 			for end < len(remaining) {
