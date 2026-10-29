@@ -42,6 +42,7 @@ func TestMySQLErrorCodes(t *testing.T) {
 		"CREATE TABLE c (id INTEGER PRIMARY KEY, pid INTEGER REFERENCES p(id))",
 		"INSERT INTO p (id, email) VALUES (1, 'a/b')",
 		"INSERT INTO c VALUES (1, 1)",
+		"CREATE TABLE sized (id INT PRIMARY KEY, code VARCHAR(3), small TINYINT)",
 	} {
 		if _, err := db.ExecContext(ctx, s); err != nil {
 			t.Fatal(s, err)
@@ -68,6 +69,8 @@ func TestMySQLErrorCodes(t *testing.T) {
 		{"SELECT 1/0", 1365, "22012", "division by zero"},
 		{"INSERT INTO p (id, n) VALUES (6, 'abc')", 1366, "HY000", "abc"},
 		{"INSERT INTO p VALUES (7)", 1136, "21S01", "values"},
+		{"INSERT INTO sized (id, code) VALUES (1, 'abcd')", 1406, "22001", "too long"},
+		{"INSERT INTO sized (id, small) VALUES (2, 300)", 1264, "22003", "out of range"},
 	} {
 		_, err := db.ExecContext(ctx, c.sql)
 		var me *mysql.MySQLError

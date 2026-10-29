@@ -4,8 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"math/big"
 	"strconv"
 	"strings"
+	"sync"
+	"unicode/utf8"
 )
 
 // Declared-type enforcement for numeric columns.
@@ -35,7 +38,10 @@ func enforceColumnTypes(table *TableDef, row []interface{}) error {
 		case "REAL":
 			v, err = coerceRealColumnValue(row[i])
 		default:
-			continue
+			v = row[i]
+		}
+		if err == nil && col.SQLType != "" {
+			v, err = declaredLimitsFor(col.SQLType).apply(v)
 		}
 		if err != nil {
 			return fmt.Errorf("column '%s': %w", col.Name, err)
@@ -43,6 +49,146 @@ func enforceColumnTypes(table *TableDef, row []interface{}) error {
 		row[i] = v
 	}
 	return nil
+}
+
+// Declared sizes. A column created with its declared type recorded
+// (ColumnDef.SQLType) also gets the limits MySQL's strict mode applies to
+// it: CHAR(n)/VARCHAR(n) take at most n characters, TINYINT, SMALLINT and
+// MEDIUMINT (signed or UNSIGNED) their ranges, and DECIMAL(p,s)
+// values are rounded to s decimals (half away from zero, on the value's
+// shortest decimal form, so 1.005 becomes 1.01) and may have at most p-s
+// integer digits. Values that do not fit are errors ("Data too long",
+// "out of range"); they used to be stored as given.
+
+type declaredLimits struct {
+	maxChars       int   // CHAR/VARCHAR length; 0 = none
+	minInt, maxInt int64 // integer range when hasRange
+	hasRange       bool
+	scale          int     // DECIMAL scale when isDecimal
+	maxAbs         float64 // DECIMAL: |value| < maxAbs
+	isDecimal      bool
+	typeName       string
+}
+
+var declaredLimitsCache sync.Map // SQLType -> *declaredLimits
+
+func declaredLimitsFor(sqlType string) *declaredLimits {
+	if l, ok := declaredLimitsCache.Load(sqlType); ok {
+		return l.(*declaredLimits)
+	}
+	l := parseDeclaredLimits(sqlType)
+	declaredLimitsCache.Store(sqlType, l)
+	return l
+}
+
+func parseDeclaredLimits(sqlType string) *declaredLimits {
+	upper := strings.ToUpper(strings.TrimSpace(sqlType))
+	unsigned := strings.Contains(upper, "UNSIGNED")
+	base, args := upper, ""
+	if i := strings.IndexByte(upper, '('); i >= 0 {
+		base = strings.TrimSpace(upper[:i])
+		if j := strings.IndexByte(upper[i:], ')'); j > 0 {
+			args = upper[i+1 : i+j]
+		}
+	} else if i := strings.IndexByte(upper, ' '); i >= 0 {
+		base = upper[:i]
+	}
+	l := &declaredLimits{typeName: base}
+	argInt := func(k int) (int, bool) {
+		parts := strings.Split(args, ",")
+		if k >= len(parts) {
+			return 0, false
+		}
+		n, err := strconv.Atoi(strings.TrimSpace(parts[k]))
+		return n, err == nil
+	}
+	intRange := func(bits uint) {
+		l.hasRange = true
+		if unsigned {
+			l.minInt, l.maxInt = 0, int64(1)<<bits-1
+		} else {
+			l.minInt, l.maxInt = -(int64(1) << (bits - 1)), int64(1)<<(bits-1)-1
+		}
+	}
+	switch base {
+	case "CHAR", "VARCHAR", "NCHAR", "NVARCHAR", "CHARACTER", "VARCHAR2":
+		if n, ok := argInt(0); ok && n > 0 {
+			l.maxChars = n
+		} else if base == "CHAR" || base == "NCHAR" || base == "CHARACTER" {
+			l.maxChars = 1
+		}
+	case "TINYINT":
+		intRange(8)
+	case "SMALLINT":
+		intRange(16)
+	case "MEDIUMINT":
+		intRange(24)
+	// INT and INTEGER keep the full int64 range: INTEGER is this engine's
+	// 64-bit integer type (as in SQLite), and INT columns hold int64 values
+	// in existing databases.
+	case "DECIMAL", "NUMERIC", "DEC", "FIXED":
+		precision, scale := 10, 0
+		if p, ok := argInt(0); ok {
+			precision = p
+			if sc, ok := argInt(1); ok {
+				scale = sc
+			}
+		}
+		if precision > 0 && precision <= 65 && scale >= 0 && scale <= 30 && scale <= precision {
+			l.isDecimal, l.scale = true, scale
+			l.maxAbs = math.Pow(10, float64(precision-scale))
+		}
+	}
+	return l
+}
+
+// apply checks v against the limits and returns the value to store.
+func (l *declaredLimits) apply(v interface{}) (interface{}, error) {
+	switch x := v.(type) {
+	case int64:
+		if l.hasRange && (x < l.minInt || x > l.maxInt) {
+			return nil, fmt.Errorf("value %d is out of range for %s", x, l.typeName)
+		}
+	case float64:
+		if l.isDecimal {
+			r, err := roundDecimal(x, l.scale)
+			if err != nil {
+				return nil, err
+			}
+			if math.Abs(r) >= l.maxAbs {
+				return nil, fmt.Errorf("value %v is out of range for DECIMAL", x)
+			}
+			return r, nil
+		}
+	case string:
+		if l.maxChars > 0 && len(x) > l.maxChars && utf8.RuneCountInString(x) > l.maxChars {
+			return nil, fmt.Errorf("data too long: %d characters for %s(%d)", utf8.RuneCountInString(x), l.typeName, l.maxChars)
+		}
+	}
+	return v, nil
+}
+
+// roundDecimal rounds f to scale decimals, half away from zero, using the
+// shortest decimal form of f (1.005 is "1.005", not 1.00499999...).
+func roundDecimal(f float64, scale int) (float64, error) {
+	r, ok := new(big.Rat).SetString(strconv.FormatFloat(f, 'f', -1, 64))
+	if !ok {
+		return 0, fmt.Errorf("invalid DECIMAL value %v", f)
+	}
+	pow := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(scale)), nil)
+	r.Mul(r, new(big.Rat).SetInt(pow))
+	num, den := r.Num(), r.Denom()
+	q, m := new(big.Int).QuoRem(num, den, new(big.Int))
+	// Round half away from zero: compare 2*|remainder| with the divisor.
+	if m.Sign() != 0 && new(big.Int).Mul(new(big.Int).Abs(m), big.NewInt(2)).Cmp(den) >= 0 {
+		if num.Sign() < 0 {
+			q.Sub(q, big.NewInt(1))
+		} else {
+			q.Add(q, big.NewInt(1))
+		}
+	}
+	out, _ := new(big.Rat).SetFrac(q, pow).Float64()
+	return out, nil
 }
 
 // int64 bounds as float64: 2^63 is exactly representable, so a float f is in

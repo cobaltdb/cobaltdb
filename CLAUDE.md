@@ -488,7 +488,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   REAL values to float64; non-numeric strings, NaN/Inf and values outside the
   int64 range are errors, like MySQL strict mode. Integer arithmetic that
   overflows still yields a float64 in expressions, but storing it into an
-  INTEGER column fails. DECIMAL is not exact (stored as REAL).
+  INTEGER column fails. DECIMAL is not exact (stored as REAL). Columns with
+  a recorded declared type also get its size (`declaredLimits`):
+  CHAR/VARCHAR(n) characters, TINYINT/SMALLINT/MEDIUMINT ranges, and
+  DECIMAL(p,s) rounding and integer digits. INT and INTEGER are 64-bit
+  (INTEGER is the engine's int64 type, as in SQLite; do not give it a
+  32-bit range).
 - **Query cancellation** — the engine binds each SELECT's context to the
   executing goroutine (`Catalog.BindQueryContext`, `catalog_query_cancel.go`);
   table scans and both join implementations (`executeJoinPass`,

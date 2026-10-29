@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Writes respect declared sizes, as in MySQL's strict mode: a value longer
+  than `VARCHAR(n)`/`CHAR(n)` characters is rejected ("data too long",
+  MySQL error 1406), `TINYINT`, `SMALLINT` and `MEDIUMINT` (signed or
+  `UNSIGNED`) reject values outside their range (1264), and `DECIMAL(p,s)`
+  values are rounded to `s` decimals (half away from zero: 1.005 stores as
+  1.01) and rejected past `p-s` integer digits. Such values used to be
+  stored as given. `INT` and `INTEGER` keep the 64-bit range of the
+  engine's integer type, and information_schema reports `INTEGER` columns
+  as `bigint`. Only tables created after declared types were recorded are
+  affected.
+
 - Over the MySQL protocol, `"text"` is a string literal, as in MySQL's
   default sql_mode (`WHERE name = "bob"` failed with "column not found:
   bob"); `SET sql_mode` with `ANSI_QUOTES` or `ANSI` makes double quotes

@@ -556,7 +556,9 @@ func mysqlDeclaredColumnType(sqlType string) (declaredColumnType, bool) {
 	switch base {
 	case "TINYINT", "SMALLINT", "MEDIUMINT", "INT", "INTEGER", "BIGINT":
 		if base == "INTEGER" {
-			d.dataType = "int"
+			// INTEGER is the engine's 64-bit integer type (as in SQLite).
+			base = "BIGINT"
+			d.dataType, d.columnType = "bigint", strings.Replace(d.columnType, "integer", "bigint", 1)
 		}
 		digits := intDigits[base]
 		if base == "BIGINT" && unsigned {

@@ -42,6 +42,7 @@ var mysqlSQLStates = map[uint16]string{
 	1365: "22012", // ER_DIVISION_BY_ZERO
 	1366: "HY000", // ER_TRUNCATED_WRONG_VALUE_FOR_FIELD
 	1396: "HY000", // ER_CANNOT_USER
+	1406: "22001", // ER_DATA_TOO_LONG
 	1451: "23000", // ER_ROW_IS_REFERENCED_2
 	1452: "23000", // ER_NO_REFERENCED_ROW_2
 	3024: "HY000", // ER_QUERY_TIMEOUT
@@ -105,6 +106,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1365
 	case has("out of range"):
 		return 1264
+	case has("data too long"):
+		return 1406
 	case has("invalid integer value", "invalid real value", "incorrect integer value"):
 		return 1366
 	case has("columns but", "column count doesn't match"):
