@@ -17,6 +17,7 @@ import (
 type Session struct {
 	mu               sync.Mutex
 	foreignKeyChecks bool
+	autocommitOff    bool // SET autocommit = 0
 	userVars         map[string]interface{}
 	systemVars       map[string]interface{}
 	tableFilter      func(table string) bool
@@ -77,17 +78,34 @@ func (s *Session) applySet(variable, value string) {
 			s.userVars[strings.ToUpper(lhs[1:])] = val
 			continue
 		}
-		if systemVarName(lhs) == "FOREIGN_KEY_CHECKS" {
-			// An unknown value (an unset user variable) restores the
-			// default rather than leaving checks off.
-			switch strings.ToUpper(fmt.Sprint(val)) {
-			case "0", "OFF", "FALSE":
-				s.foreignKeyChecks = false
-			default:
-				s.foreignKeyChecks = true
-			}
-		}
+		s.setSwitchLocked(systemVarName(lhs), val)
 	}
+}
+
+// setSwitchLocked applies an assignment to FOREIGN_KEY_CHECKS or
+// AUTOCOMMIT; other names are ignored. An unknown value (an unset user
+// variable) restores the default (on) rather than turning either off.
+func (s *Session) setSwitchLocked(name string, v interface{}) {
+	off := false
+	switch strings.ToUpper(fmt.Sprint(v)) {
+	case "0", "OFF", "FALSE":
+		off = true
+	}
+	switch name {
+	case "FOREIGN_KEY_CHECKS":
+		s.foreignKeyChecks = !off
+	case "AUTOCOMMIT":
+		s.autocommitOff = off
+	}
+}
+
+// Autocommit reports whether each statement commits on its own (MySQL
+// autocommit, default on). With it off, a write starts a transaction that
+// lasts until COMMIT or ROLLBACK.
+func (s *Session) Autocommit() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.autocommitOff
 }
 
 // resolveLocked evaluates the right side of an assignment: @@system and
@@ -128,8 +146,8 @@ func (s *Session) SetSystemVariable(name string, value interface{}) {
 
 func (s *Session) systemVariableLocked(name string) (interface{}, bool) {
 	n := systemVarName(name)
-	if n == "FOREIGN_KEY_CHECKS" {
-		if s.foreignKeyChecks {
+	if n == "FOREIGN_KEY_CHECKS" || n == "AUTOCOMMIT" {
+		if (n == "FOREIGN_KEY_CHECKS" && s.foreignKeyChecks) || (n == "AUTOCOMMIT" && !s.autocommitOff) {
 			return int64(1), true
 		}
 		return int64(0), true
@@ -143,7 +161,7 @@ func (s *Session) systemVariableLocked(name string) (interface{}, bool) {
 func (s *Session) hasVariables() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return len(s.userVars) > 0 || len(s.systemVars) > 0 || !s.foreignKeyChecks
+	return len(s.userVars) > 0 || len(s.systemVars) > 0 || !s.foreignKeyChecks || s.autocommitOff
 }
 
 // variable returns the value of @name or @@name in this session; an
@@ -178,7 +196,7 @@ func (db *DB) setAssignmentValue(ctx context.Context, a *query.SetAssignment) (i
 	if id, ok := a.Value.(*query.Identifier); ok && !strings.HasPrefix(a.Name, "@") && !strings.HasPrefix(id.Name, "@") {
 		return id.Name, nil
 	}
-	if !isUserVariable(a.Name) && systemVarName(strings.ReplaceAll(a.Name, " ", "")) != "FOREIGN_KEY_CHECKS" {
+	if n := systemVarName(strings.ReplaceAll(a.Name, " ", "")); !isUserVariable(a.Name) && n != "FOREIGN_KEY_CHECKS" && n != "AUTOCOMMIT" {
 		return nil, nil // other system variables are accepted and ignored
 	}
 	rows, err := db.query(ctx, "", &query.SelectStmt{Columns: []query.Expression{a.Value}}, nil)
@@ -199,8 +217,8 @@ func isUserVariable(name string) bool {
 	return strings.HasPrefix(name, "@") && !strings.HasPrefix(name, "@@")
 }
 
-// assign stores the value of one SET assignment: a user variable, or
-// FOREIGN_KEY_CHECKS (other system variables are ignored).
+// assign stores the value of one SET assignment: a user variable,
+// FOREIGN_KEY_CHECKS or AUTOCOMMIT (other system variables are ignored).
 func (s *Session) assign(name string, v interface{}) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -211,16 +229,7 @@ func (s *Session) assign(name string, v interface{}) {
 		s.userVars[strings.ToUpper(name[1:])] = v
 		return
 	}
-	if systemVarName(strings.ReplaceAll(name, " ", "")) == "FOREIGN_KEY_CHECKS" {
-		// An unknown value (an unset user variable) restores the default
-		// rather than leaving checks off.
-		switch strings.ToUpper(fmt.Sprint(v)) {
-		case "0", "OFF", "FALSE":
-			s.foreignKeyChecks = false
-		default:
-			s.foreignKeyChecks = true
-		}
-	}
+	s.setSwitchLocked(systemVarName(strings.ReplaceAll(name, " ", "")), v)
 }
 
 // recordResult keeps what LAST_INSERT_ID() and ROW_COUNT() report for the

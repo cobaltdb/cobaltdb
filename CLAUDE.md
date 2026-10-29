@@ -400,6 +400,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`DB.setAssignmentValue`, so subqueries and functions work); other SET
   forms keep the text path (`Session.applySet`). `SELECT @...` is
   executed by the engine, not answered by the protocol.
+  Sessions follow MySQL's transaction rules (`sessionTxnPrologue`,
+  `session_txn.go`): COMMIT/ROLLBACK without a transaction are no-ops,
+  BEGIN inside one commits it, and with `autocommit = 0` a write or
+  `SELECT ... FOR UPDATE` begins a transaction (reads do not, so an idle
+  connection holds none); turning autocommit on commits. The MySQL
+  protocol's status flags come from `MySQLClient.statusFlags`.
   `LAST_INSERT_ID()`, `ROW_COUNT()`, `FOUND_ROWS()` and
   `DATABASE()`/`SCHEMA()` are session values substituted the same way
   (`sessionFunctionVariable`, `query.SessionDependent`,

@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- MySQL connections follow MySQL's transaction rules. `SET autocommit = 0`
+  (the default of Python's DB-API drivers such as PyMySQL and mysqlclient)
+  was ignored: every write committed at once and a later ROLLBACK could not
+  undo it. With autocommit off, a write or `SELECT ... FOR UPDATE` now
+  begins a transaction that lasts until COMMIT or ROLLBACK, and setting
+  autocommit back on commits it. COMMIT and ROLLBACK without a transaction
+  are no-ops (they failed with "no transaction in progress", and connection
+  pools that reset connections with ROLLBACK discarded them), and BEGIN
+  inside a transaction commits it first. OK and EOF packets report the
+  session's autocommit and in-transaction status instead of a constant.
+  The embedded API (`DB.Exec` without a session) is unchanged.
+
 - A join step that materializes more than `ConnectionPool.MaxIntermediateRows`
   rows (default 10,000,000; negative = unlimited) fails with
   `catalog.ErrQueryTooLarge`. Joined rows are held in memory, and a join

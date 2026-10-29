@@ -1571,7 +1571,22 @@ func valueToWireString(v interface{}) string {
 
 // sendEOFPacket sends an EOF packet
 func (c *MySQLClient) sendEOFPacket(seq byte) error {
-	return c.sendEOFPacketWithStatus(seq, MySQLServerStatusAutocommit)
+	return c.sendEOFPacketWithStatus(seq, c.statusFlags())
+}
+
+// statusFlags returns the connection's server status: autocommit as the
+// session has it, and whether a transaction is open. Clients read them
+// (PyMySQL's autocommit, Connector/J's local transaction state). Call it
+// on the connection's goroutine, which holds its transaction.
+func (c *MySQLClient) statusFlags() uint16 {
+	var status uint16
+	if c.session == nil || c.session.Autocommit() {
+		status |= MySQLServerStatusAutocommit
+	}
+	if c.server != nil && c.server.db != nil && c.server.db.InTransaction() {
+		status |= MySQLServerStatusInTrans
+	}
+	return status
 }
 
 func (c *MySQLClient) sendEOFPacketWithStatus(seq byte, status uint16) error {
@@ -1665,7 +1680,7 @@ func (c *MySQLClient) buildOKPacket(affectedRows, lastInsertID uint64) []byte {
 	pkt = append(pkt, 0x00)
 	pkt = appendLenEncInt(pkt, affectedRows)
 	pkt = appendLenEncInt(pkt, lastInsertID)
-	pkt = append(pkt, 0x02, 0x00) // status flags
+	pkt = appendUint16LE(pkt, c.statusFlags())
 	pkt = append(pkt, 0x00, 0x00) // warnings
 	return pkt
 }
@@ -2279,7 +2294,7 @@ func (c *MySQLClient) sendBinaryResultSetFromRows(rows *engine.Rows) error {
 	}
 	defs := c.buildBinaryColumnDefinitions(columns, rows.ColumnTypeHints())
 	colTypes := columnDefTypes(defs)
-	seq, err := c.sendBinaryResultSetMetadata(defs, MySQLServerStatusAutocommit)
+	seq, err := c.sendBinaryResultSetMetadata(defs, c.statusFlags())
 	if err != nil {
 		return err
 	}
@@ -2305,7 +2320,7 @@ func (c *MySQLClient) sendBinaryResultSetFromRows(rows *engine.Rows) error {
 		seq++
 	}
 
-	return c.sendEOFPacketWithStatus(seq, MySQLServerStatusAutocommit)
+	return c.sendEOFPacketWithStatus(seq, c.statusFlags())
 }
 
 func (c *MySQLClient) openStmtCursor(stmt *preparedStmt, rows *engine.Rows) error {
@@ -2316,7 +2331,7 @@ func (c *MySQLClient) openStmtCursor(stmt *preparedStmt, rows *engine.Rows) erro
 	defs := c.buildBinaryColumnDefinitions(columns, rows.ColumnTypeHints())
 	colTypes := columnDefTypes(defs)
 	stmt.cursor = &stmtCursor{rows: rows, colTypes: colTypes}
-	return c.sendBinaryResultSetMetadataOnly(defs, MySQLServerStatusAutocommit|MySQLServerStatusCursorExists)
+	return c.sendBinaryResultSetMetadataOnly(defs, c.statusFlags()|MySQLServerStatusCursorExists)
 }
 
 func (c *MySQLClient) sendBinaryResultSetMetadataOnly(defs []mysqlColumnDefinition, status uint16) error {
@@ -2575,9 +2590,9 @@ func (c *MySQLClient) handleStmtFetch(data []byte) error {
 		}
 	}
 
-	status := MySQLServerStatusAutocommit | MySQLServerStatusCursorExists
+	status := c.statusFlags() | MySQLServerStatusCursorExists
 	if exhausted {
-		status = MySQLServerStatusAutocommit | MySQLServerStatusLastRowSent
+		status = c.statusFlags() | MySQLServerStatusLastRowSent
 		stmt.closeCursor()
 	}
 	return c.sendEOFPacketWithStatus(seq, status)

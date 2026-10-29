@@ -1,0 +1,71 @@
+package engine
+
+import (
+	"context"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
+)
+
+// MySQL transaction rules for sessions (protocol connections).
+//
+// The engine API is strict: COMMIT or ROLLBACK without a transaction and
+// BEGIN inside one are errors. MySQL accepts both (COMMIT and ROLLBACK are
+// no-ops, BEGIN commits the open transaction first), and clients rely on
+// it: connection pools send ROLLBACK when a connection is returned, and an
+// error there discards the connection. MySQL's autocommit = 0, the default
+// of Python's DB-API drivers, was ignored: every write committed at once, so
+// a later ROLLBACK (which failed) did not undo it. With autocommit off a
+// write (or SELECT ... FOR UPDATE) now begins a transaction that lasts until
+// COMMIT or ROLLBACK, and turning autocommit back on commits it.
+//
+// Reads do not begin a transaction: reads see committed data either way
+// (read committed), and an idle connection then holds no transaction.
+
+// sessionTxnPrologue applies those rules before stmt runs on sess. done
+// reports that the statement has nothing left to do; after, when not nil,
+// must run once the statement has succeeded.
+func (db *DB) sessionTxnPrologue(ctx context.Context, sess *Session, stmt query.Statement) (done bool, after func(context.Context) error, err error) {
+	active := db.catalog.IsTransactionActive()
+	switch s := stmt.(type) {
+	case *query.CommitStmt:
+		return !active, nil, nil
+	case *query.RollbackStmt:
+		return !active && s.ToSavepoint == "", nil, nil
+	case *query.BeginStmt:
+		if active {
+			_, err = db.execute(ctx, "", &query.CommitStmt{}, nil)
+		}
+		return false, nil, err
+	case *query.SetVarStmt:
+		if sess.Autocommit() {
+			return false, nil, nil
+		}
+		return false, func(ctx context.Context) error {
+			if sess.Autocommit() && db.catalog.IsTransactionActive() {
+				_, err := db.execute(ctx, "", &query.CommitStmt{}, nil)
+				return err
+			}
+			return nil
+		}, nil
+	case *query.InsertStmt, *query.UpdateStmt, *query.DeleteStmt:
+	case *query.SelectStmt:
+		if s.Locking == nil {
+			return false, nil, nil
+		}
+	default:
+		return false, nil, nil
+	}
+	if !active && !sess.Autocommit() {
+		_, err = db.execute(ctx, "", &query.BeginStmt{}, nil)
+	}
+	return false, nil, err
+}
+
+// InTransaction reports whether the calling goroutine (a connection's
+// goroutine) has a transaction open, for the server status flags.
+func (db *DB) InTransaction() bool {
+	if db.closed.Load() || db.catalog == nil {
+		return false
+	}
+	return db.catalog.IsTransactionActive()
+}

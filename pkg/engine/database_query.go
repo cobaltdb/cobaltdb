@@ -436,8 +436,19 @@ func (db *DB) Exec(ctx context.Context, sql string, args ...interface{}) (result
 		}()
 	}
 
+	sess := sessionFrom(runCtx)
+	var after func(context.Context) error
+	if sess != nil {
+		var done bool
+		if done, after, err = db.sessionTxnPrologue(runCtx, sess, stmt); err != nil || done {
+			return Result{}, err
+		}
+	}
 	result, err = db.execute(runCtx, sql, stmt, args)
-	if sess := sessionFrom(runCtx); sess != nil && err == nil {
+	if err == nil && after != nil {
+		err = after(runCtx)
+	}
+	if sess != nil && err == nil {
 		sess.recordResult(stmt, result)
 	}
 	return result, err
@@ -481,6 +492,17 @@ func (db *DB) Query(ctx context.Context, sql string, args ...interface{}) (rows 
 		}()
 	}
 
+	if sess := sessionFrom(runCtx); sess != nil {
+		// The after step only concerns SET, which is not a query (callers
+		// fall back to Exec, which runs the prologue again).
+		done, _, perr := db.sessionTxnPrologue(runCtx, sess, stmt)
+		if perr != nil {
+			return nil, perr
+		}
+		if done {
+			return NewRows(nil, nil), nil
+		}
+	}
 	rows, err = db.query(runCtx, sql, stmt, args)
 	if err == nil {
 		if sess := sessionFrom(runCtx); sess != nil {
