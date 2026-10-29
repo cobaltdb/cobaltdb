@@ -44,6 +44,9 @@ func (db *DB) tableSchema(name string, includeForeignKeys, quoteIdentifiers bool
 		if col.Collation != "" {
 			line += fmt.Sprintf(" COLLATE %s", col.Collation)
 		}
+		if col.Generated != "" {
+			line += fmt.Sprintf(" GENERATED ALWAYS AS (%s) STORED", col.Generated)
+		}
 		if col.PrimaryKey && !compositePK {
 			line += " PRIMARY KEY"
 		}
@@ -471,4 +474,21 @@ func (db *DB) ProcedureDDL() []string {
 		ddl = append(ddl, sql)
 	}
 	return ddl
+}
+
+// TableStoredColumns returns the table's columns that take values on
+// INSERT, in table order: every column except generated ones. Dumps select
+// these, since a value for a generated column is refused on restore.
+func (db *DB) TableStoredColumns(name string) ([]string, error) {
+	table, err := db.catalog.GetTable(name)
+	if err != nil {
+		return nil, err
+	}
+	var cols []string
+	for _, col := range table.Columns {
+		if col.Generated == "" {
+			cols = append(cols, col.Name)
+		}
+	}
+	return cols, nil
 }

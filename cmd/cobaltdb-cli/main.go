@@ -1312,7 +1312,19 @@ func dumpDatabase(db *engine.DB, filePath string) (err error) {
 			return fmt.Errorf("write schema separator for %s: %w", table, err)
 		}
 
-		rows, err := db.Query(ctx, fmt.Sprintf("SELECT * FROM %s", quotedTable))
+		// Generated columns are left out: they are computed again on restore,
+		// which refuses explicit values for them.
+		storedCols, err := db.TableStoredColumns(table)
+		if err != nil {
+			return fmt.Errorf("columns of %s: %w", table, err)
+		}
+		selectList := make([]string, len(storedCols))
+		for i, col := range storedCols {
+			if selectList[i], err = quoteSQLIdentifier(col); err != nil {
+				return fmt.Errorf("invalid column name %q in %s: %w", col, table, err)
+			}
+		}
+		rows, err := db.Query(ctx, fmt.Sprintf("SELECT %s FROM %s", strings.Join(selectList, ", "), quotedTable))
 		if err != nil {
 			return fmt.Errorf("query %s: %w", table, err)
 		}

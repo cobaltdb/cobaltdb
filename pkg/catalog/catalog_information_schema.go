@@ -192,9 +192,12 @@ func (c *Catalog) informationSchemaResult(table string) (*cteResultSet, error) {
 				if col.OnUpdate != "" {
 					extra = strings.TrimSpace(extra + " on update " + col.OnUpdate)
 				}
+				if col.Generated != "" {
+					extra = "STORED GENERATED"
+				}
 				add(informationSchemaCatalog, schema, t.Name, col.Name, int64(i+1), def, nullable, dataType,
 					charLen, octetLength(charLen), precision, scale, datetimePrecision, charset, collation, columnType,
-					c.columnKey(t, col), extra, "select,insert,update,references", "", "")
+					c.columnKey(t, col), extra, "select,insert,update,references", "", col.Generated)
 			}
 		}
 		for _, name := range c.sortedViewNames() {

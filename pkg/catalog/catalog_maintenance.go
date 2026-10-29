@@ -360,6 +360,9 @@ func (c *Catalog) Load() error {
 				}
 				tableDef.Columns[i].defaultExpr = parsed
 			}
+			if err := loadGeneratedExpr(tableName, &tableDef.Columns[i]); err != nil {
+				return err
+			}
 			if tableDef.Columns[i].OnUpdate != "" && tableDef.Columns[i].onUpdateExpr == nil {
 				parsed, err := query.ParseExpression(tableDef.Columns[i].OnUpdate)
 				if err != nil {
@@ -999,6 +1002,9 @@ func (c *Catalog) LoadSchema(dir string) error {
 					)
 				}
 				tableDef.Columns[i].defaultExpr = parsed
+			}
+			if err := loadGeneratedExpr(name, &tableDef.Columns[i]); err != nil {
+				return err
 			}
 			if tableDef.Columns[i].OnUpdate != "" && tableDef.Columns[i].onUpdateExpr == nil {
 				parsed, parseErr := query.ParseExpression(tableDef.Columns[i].OnUpdate)

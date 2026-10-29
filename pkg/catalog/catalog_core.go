@@ -145,6 +145,8 @@ type ColumnDef struct {
 	defaultExpr   query.Expression `json:"-"`                    // Parsed DEFAULT expression (not persisted)
 	OnUpdate      string           `json:"on_update,omitempty"`  // ON UPDATE expression as SQL text (persisted)
 	onUpdateExpr  query.Expression `json:"-"`                    // Parsed ON UPDATE expression (not persisted)
+	Generated     string           `json:"generated,omitempty"`  // generated column expression as SQL text (persisted)
+	generatedExpr query.Expression `json:"-"`                    // Parsed generated column expression (not persisted)
 	sourceTbl     string           `json:"-"`                    // Source table name for JOIN column disambiguation
 	Collation     string           `json:"collation,omitempty"`  // Optional column collation name
 	Dimensions    int              `json:"dimensions,omitempty"` // For VECTOR type: number of dimensions

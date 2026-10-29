@@ -46,6 +46,7 @@ var mysqlSQLStates = map[uint16]string{
 	1451: "23000", // ER_ROW_IS_REFERENCED_2
 	1452: "23000", // ER_NO_REFERENCED_ROW_2
 	3024: "HY000", // ER_QUERY_TIMEOUT
+	3105: "HY000", // ER_NON_DEFAULT_VALUE_FOR_GENERATED_COLUMN
 	3159: "HY000", // ER_SECURE_TRANSPORT_REQUIRED
 	3819: "HY000", // ER_CHECK_CONSTRAINT_VIOLATED
 }
@@ -112,6 +113,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1366
 	case has("columns but", "column count doesn't match"):
 		return 1136
+	case has("value specified for generated column"):
+		return 3105
 	}
 	return mysqlErrUnknown
 }

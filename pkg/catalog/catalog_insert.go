@@ -532,6 +532,9 @@ func (c *Catalog) resolvePKConflictSnapshot(tree btree.TreeStore, table *TableDe
 
 // validateInsertRowSnapshot is the lock-free variant of validateInsertRow.
 func (c *Catalog) validateInsertRowSnapshot(table *TableDef, tree btree.TreeStore, stmt *query.InsertStmt, rowValues []interface{}, args []interface{}, compositePK bool, key string, ts *catalogTxnState, idxSnap []indexSnapshot, fkRefs map[string]fkSnapshot) (string, bool, error) {
+	if err := c.computeGeneratedColumns(table, rowValues); err != nil {
+		return key, false, err
+	}
 	for i, col := range table.Columns {
 		if col.NotNull && !col.AutoIncrement && rowValues[i] == nil {
 			return key, false, fmt.Errorf("NOT NULL constraint failed: column '%s' cannot be null", col.Name)
@@ -1308,6 +1311,12 @@ func (c *Catalog) buildInsertRow(table *TableDef, insertColIndices []int, insert
 		}
 	}
 
+	for i := range supplied {
+		if supplied[i] && table.Columns[i].generatedExpr != nil {
+			return errGeneratedColumnValue(table.Columns[i].Name, table.Name)
+		}
+	}
+
 	// Set defaults for all columns first.
 	for i, col := range table.Columns {
 		if col.AutoIncrement {
@@ -1374,6 +1383,9 @@ func (c *Catalog) buildInsertRow(table *TableDef, insertColIndices []int, insert
 // validateInsertRow checks NOT NULL, composite PK, UNIQUE, CHECK, and FK constraints.
 // Returns the (possibly updated) key, whether to skip the row, and any error.
 func (c *Catalog) validateInsertRow(table *TableDef, tree btree.TreeStore, stmt *query.InsertStmt, rowValues []interface{}, args []interface{}, compositePK bool, key string, ts *catalogTxnState) (string, bool, error) {
+	if err := c.computeGeneratedColumns(table, rowValues); err != nil {
+		return key, false, err
+	}
 	// Check NOT NULL constraints
 	for i, col := range table.Columns {
 		if col.NotNull && !col.AutoIncrement && rowValues[i] == nil {
@@ -2450,6 +2462,9 @@ func (c *Catalog) checkInsertConstraints(table *TableDef, rowValues []interface{
 // for evaluating CHECK expressions. Pass nil for the simple case where
 // the row has no parameter placeholders.
 func (c *Catalog) validateRowAgainstConstraints(table *TableDef, rowValues []interface{}, args []interface{}) error {
+	if err := c.computeGeneratedColumns(table, rowValues); err != nil {
+		return err
+	}
 	// NOT NULL — column-level.
 	for i, col := range table.Columns {
 		if col.NotNull && i < len(rowValues) && rowValues[i] == nil {
@@ -2475,6 +2490,9 @@ func (c *Catalog) validateRowAgainstConstraints(table *TableDef, rowValues []int
 // Avoids duplicate FK work and lets each caller choose the right
 // FK-validation strategy for its lock state.
 func (c *Catalog) validateRowNonFKConstraints(table *TableDef, rowValues []interface{}, args []interface{}) error {
+	if err := c.computeGeneratedColumns(table, rowValues); err != nil {
+		return err
+	}
 	// NOT NULL — column-level.
 	for i, col := range table.Columns {
 		if col.NotNull && i < len(rowValues) && rowValues[i] == nil {

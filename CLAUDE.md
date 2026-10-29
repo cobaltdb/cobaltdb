@@ -508,6 +508,14 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   DECIMAL(p,s) rounding and integer digits. INT and INTEGER are 64-bit
   (INTEGER is the engine's int64 type, as in SQLite; do not give it a
   32-bit range).
+- **Generated columns** — `AS (expr) [VIRTUAL | STORED]` columns are all
+  stored. `ColumnDef.Generated` keeps the expression as SQL text
+  (`generatedColumnSQL` checks it parses back), and
+  `Catalog.computeGeneratedColumns` (`catalog_generated.go`) fills them
+  in every row validator and in joined UPDATE and FK action rows; a new
+  write path must call it before NOT NULL/type checks. Values given for
+  them are refused (`buildInsertRow`, `checkSetGeneratedColumns`).
+  `DB.TableStoredColumns` lists the other columns (used by the CLI dump).
 - **Query cancellation** — the engine binds each SELECT's context to the
   executing goroutine (`Catalog.BindQueryContext`, `catalog_query_cancel.go`);
   table scans and both join implementations (`executeJoinPass`,

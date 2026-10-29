@@ -223,6 +223,9 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 			Collation:     col.Collation,
 			Dimensions:    col.Dimensions,
 		}
+		if tableDef.Columns[i].Generated, tableDef.Columns[i].generatedExpr, err = generatedColumnSQL(col); err != nil {
+			return err
+		}
 		if col.PrimaryKey {
 			tableDef.PrimaryKey = append(tableDef.PrimaryKey, col.Name)
 			tableDef.Columns[i].NotNull = true // PRIMARY KEY implies NOT NULL
@@ -1266,6 +1269,9 @@ func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) error {
 		OnUpdate:      exprToSQL(stmt.Column.OnUpdate),
 		onUpdateExpr:  stmt.Column.OnUpdate,
 		Dimensions:    stmt.Column.Dimensions,
+	}
+	if stmt.Column.Generated != nil {
+		return fmt.Errorf("ALTER TABLE cannot add generated column '%s'; declare it in CREATE TABLE", stmt.Column.Name)
 	}
 
 	// Backfill existing rows with the default value for the new column

@@ -765,6 +765,10 @@ type ColumnDef struct {
 	Collation     string         // Optional COLLATE name
 	Dimensions    int            // For VECTOR type: number of dimensions
 	ForeignKey    *ForeignKeyDef // inline column-level REFERENCES constraint
+	// Generated is the expression of a generated column,
+	// [GENERATED ALWAYS] AS (expr) [VIRTUAL | STORED]; both kinds are
+	// stored.
+	Generated Expression
 }
 
 // ForeignKeyDef represents a foreign key constraint

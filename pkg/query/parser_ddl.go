@@ -810,6 +810,34 @@ func (p *Parser) parseColumnDef() (*ColumnDef, error) {
 				return nil, err
 			}
 			continue
+		case isKeywordIdentifier(p.current(), "GENERATED") || (p.current().Type == TokenAs && p.peek().Type == TokenLParen):
+			// Generated column: [GENERATED ALWAYS] AS (expr) [VIRTUAL | STORED].
+			if p.current().Type != TokenAs {
+				p.advance() // GENERATED
+				if !isKeywordIdentifier(p.current(), "ALWAYS") && p.current().Type != TokenAll {
+					return nil, fmt.Errorf("expected ALWAYS after GENERATED")
+				}
+				p.advance()
+				if p.current().Type != TokenAs {
+					return nil, fmt.Errorf("expected AS after GENERATED ALWAYS")
+				}
+			}
+			p.advance() // AS
+			if _, err := p.expect(TokenLParen); err != nil {
+				return nil, err
+			}
+			expr, err := p.parseExpression()
+			if err != nil {
+				return nil, err
+			}
+			if _, err := p.expect(TokenRParen); err != nil {
+				return nil, err
+			}
+			col.Generated = expr
+			if isKeywordIdentifier(p.current(), "VIRTUAL") || isKeywordIdentifier(p.current(), "STORED") || isKeywordIdentifier(p.current(), "PERSISTENT") {
+				p.advance()
+			}
+			continue
 		case isKeywordIdentifier(p.current(), "CHARSET"):
 			p.advance()
 			p.advance()

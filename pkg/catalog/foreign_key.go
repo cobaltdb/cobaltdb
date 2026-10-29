@@ -1085,6 +1085,9 @@ func (fke *ForeignKeyEnforcer) updateForeignKey(ctx context.Context, tableName s
 }
 
 func (fke *ForeignKeyEnforcer) validateActionRow(tableName, selfKey string, table *TableDef, row []interface{}) error {
+	if err := fke.catalog.computeGeneratedColumns(table, row); err != nil {
+		return err
+	}
 	for i, col := range table.Columns {
 		if col.NotNull && i < len(row) && row[i] == nil {
 			return fmt.Errorf("NOT NULL constraint failed: column '%s' cannot be null", col.Name)

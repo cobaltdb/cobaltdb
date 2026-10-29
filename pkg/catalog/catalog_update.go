@@ -502,6 +502,9 @@ func (c *Catalog) scanUpdateEntries(ctx context.Context, stmt *query.UpdateStmt,
 			return nil, 0, fmt.Errorf("column '%s' not found in table '%s'", setClause.Column, stmt.Table)
 		}
 	}
+	if err := checkSetGeneratedColumns(table, setColumnIndices); err != nil {
+		return nil, 0, err
+	}
 
 	var entries []updateEntry
 	rowsAffected := int64(0)
@@ -677,6 +680,9 @@ func (c *Catalog) updateLocked(ctx context.Context, stmt *query.UpdateStmt, args
 		if setColumnIndices[i] < 0 {
 			return 0, 0, fmt.Errorf("column '%s' not found in table '%s'", setClause.Column, stmt.Table)
 		}
+	}
+	if err := checkSetGeneratedColumns(table, setColumnIndices); err != nil {
+		return 0, 0, err
 	}
 
 	// Check if we can use an index for the WHERE clause
@@ -1126,6 +1132,9 @@ func (c *Catalog) updateWithJoinLocked(ctx context.Context, stmt *query.UpdateSt
 			return 0, 0, fmt.Errorf("column '%s' not found in table '%s'", setClause.Column, stmt.Table)
 		}
 	}
+	if err := checkSetGeneratedColumns(targetTable, setColumnIndices); err != nil {
+		return 0, 0, err
+	}
 
 	// Iterate over keys to update (deterministic: iteration order of keyOrder
 	// mirrors match order, which matches existing behavior).
@@ -1186,6 +1195,9 @@ func (c *Catalog) updateWithJoinLocked(ctx context.Context, stmt *query.UpdateSt
 			continue
 		}
 
+		if err := c.computeGeneratedColumns(targetTable, updatedRow); err != nil {
+			return 0, rowsAffected, err
+		}
 		// Check constraints (simplified - full checks in actual implementation)
 		for i, col := range targetTable.Columns {
 			if col.NotNull && i < len(updatedRow) && updatedRow[i] == nil {

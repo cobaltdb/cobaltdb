@@ -67,6 +67,9 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) error {
 			Collation:     old.Collation,
 			Dimensions:    stmt.Column.Dimensions,
 		}
+		if stmt.Column.Generated != nil || old.generatedExpr != nil {
+			return fmt.Errorf("ALTER TABLE cannot change generated column '%s'", old.Name)
+		}
 		if newCol.PrimaryKey || containsFold(table.PrimaryKey, old.Name) {
 			newCol.NotNull = true
 		}
