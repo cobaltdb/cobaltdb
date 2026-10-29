@@ -7,7 +7,8 @@ import "strings"
 // inside string literals ('...' and "..." with doubled-quote and backslash
 // escapes, as the lexer reads them), `backtick` identifiers, comments
 // (--, # and /* */) or the BEGIN ... END body of a CREATE TRIGGER,
-// PROCEDURE or FUNCTION (nested BEGIN and CASE ... END included). A
+// PROCEDURE or FUNCTION (nested BEGIN and CASE ... END included; END IF,
+// END LOOP, END WHILE and END REPEAT do not close a block). A
 // transaction's "BEGIN;" still ends at its semicolon.
 func SplitStatements(sql string) []string {
 	var statements []string
@@ -97,6 +98,26 @@ func SplitStatements(sql string) []string {
 				}
 			case "END":
 				if inCompound {
+					// END IF/LOOP/WHILE/REPEAT close statements that were not
+					// counted; END CASE closes a counted CASE. The closing word
+					// is consumed so CASE is not counted again.
+					k := j
+					for k < n && (sql[k] == ' ' || sql[k] == '\t' || sql[k] == '\n' || sql[k] == '\r') {
+						k++
+					}
+					m := k
+					for m < n && isWordByte(sql[m]) {
+						m++
+					}
+					switch strings.ToUpper(sql[k:m]) {
+					case "IF", "LOOP", "WHILE", "REPEAT":
+						current.WriteString(sql[j:m])
+						i = m - 1
+						continue
+					case "CASE":
+						current.WriteString(sql[j:m])
+						j = m
+					}
 					blockDepth--
 					if blockDepth <= 0 {
 						inCompound = false

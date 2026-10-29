@@ -1384,32 +1384,20 @@ func (p *Parser) parseCreateTrigger() (*CreateTriggerStmt, error) {
 	// Parse BEGIN ... END block
 	if p.current().Type == TokenBegin {
 		p.advance() // consume BEGIN
-
-		for p.current().Type != TokenEnd && p.current().Type != TokenEOF {
-			// Skip semicolons between statements
-			if p.current().Type == TokenSemicolon {
-				p.advance()
-				continue
-			}
-			bodyStmt, err := p.parseStatement()
-			if err != nil {
-				return nil, fmt.Errorf("trigger body: %w", err)
-			}
-			stmt.Body = append(stmt.Body, bodyStmt)
-			// Skip optional semicolon after statement
-			if p.current().Type == TokenSemicolon {
-				p.advance()
-			}
+		body, err := p.parseTriggerStatementList()
+		if err != nil {
+			return nil, fmt.Errorf("trigger body: %w", err)
 		}
-
-		if p.current().Type == TokenEnd {
-			p.advance() // consume END
+		if p.current().Type != TokenEnd {
+			return nil, fmt.Errorf("trigger body: expected END, got %s", p.current().Literal)
 		}
+		p.advance() // consume END
+		stmt.Body = body
 	} else if p.current().Type != TokenEOF && p.current().Type != TokenSemicolon {
 		// Single-statement trigger body without BEGIN ... END (valid SQL).
 		// Without this, the body is left empty and the trigger silently never
 		// fires (executeTriggers skips a zero-length body).
-		bodyStmt, err := p.parseStatement()
+		bodyStmt, err := p.parseTriggerStatement()
 		if err != nil {
 			return nil, fmt.Errorf("trigger body: %w", err)
 		}

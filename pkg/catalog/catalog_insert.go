@@ -727,6 +727,16 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 			insertErr = buildErr
 			break
 		}
+		// BEFORE INSERT triggers run before the row is checked and encoded,
+		// as in MySQL, so SET NEW.col changes what is validated and stored.
+		if len(snap.triggers) > 0 {
+			// A trigger body's own INSERT reuses ts.rowBuf.
+			rowValues = append([]interface{}(nil), rowValues...)
+			if trigErr := c.executeTriggersList(ctx, snap.triggers, "INSERT", "BEFORE", rowValues, nil, table.Columns); trigErr != nil {
+				insertErr = fmt.Errorf("BEFORE INSERT trigger failed: %w", trigErr)
+				break
+			}
+		}
 
 		if allowed, rlsErr := c.checkRowCheckLocked(ctx, stmt.Table, table.Columns, rowValues, security.PolicyInsert); rlsErr != nil {
 			insertErr = fmt.Errorf("RLS policy check failed for INSERT: %w", rlsErr)
@@ -812,11 +822,6 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 		}
 		if skipRow {
 			continue
-		}
-
-		if trigErr := c.executeTriggersList(ctx, snap.triggers, "INSERT", "BEFORE", rowValues, nil, table.Columns); trigErr != nil {
-			insertErr = fmt.Errorf("BEFORE INSERT trigger failed: %w", trigErr)
-			break
 		}
 
 		if bufErr := c.appendPendingWriteTs(ts, PendingWrite{
@@ -1801,6 +1806,15 @@ func (c *Catalog) prepareInsertRow(
 	if buildErr := c.buildInsertRow(table, insertColIndices, insertColumns, valueRow, args, autoIncValue, rowValues); buildErr != nil {
 		return nil, "", 0, false, buildErr
 	}
+	// BEFORE INSERT triggers run before the row is checked and encoded, as
+	// in MySQL, so SET NEW.col changes what is validated and stored.
+	if len(c.getTriggersForTableLocked(stmt.Table, "INSERT")) > 0 {
+		// A trigger body's own INSERT reuses ts.rowBuf.
+		rowValues = append([]interface{}(nil), rowValues...)
+		if trigErr := c.executeTriggers(ctx, stmt.Table, "INSERT", "BEFORE", rowValues, nil, table.Columns); trigErr != nil {
+			return nil, "", 0, false, fmt.Errorf("BEFORE INSERT trigger failed: %w", trigErr)
+		}
+	}
 
 	// Apply Row-Level Security check for INSERT
 	if allowed, rlsErr := c.checkRowCheckLocked(ctx, stmt.Table, table.Columns, rowValues, security.PolicyInsert); rlsErr != nil {
@@ -2026,10 +2040,6 @@ func (c *Catalog) applyInsertRowDirect(
 		return nil, stmtInsertEntry{}, false, pkErr
 	} else if pkSkip {
 		return nil, stmtInsertEntry{}, true, nil
-	}
-
-	if trigErr := c.executeTriggers(ctx, stmt.Table, "INSERT", "BEFORE", rowValues, nil, table.Columns); trigErr != nil {
-		return nil, stmtInsertEntry{}, false, fmt.Errorf("BEFORE INSERT trigger failed: %w", trigErr)
 	}
 
 	// Store in B+Tree.

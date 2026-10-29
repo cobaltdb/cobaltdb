@@ -640,6 +640,16 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   from its rows (every partition tree for a partitioned table) and persists
   them like DDL (`isSchemaDDL`). Use it to repair indexes damaged before the
   PK-update index fix (`ROUND-3.md` T9).
+- **Trigger bodies** — besides INSERT/UPDATE/DELETE a body may hold
+  `SET NEW.col = expr`, `IF ... END IF` and `SIGNAL` (`parser_trigger_body.go`;
+  `executeTriggerStatements`, `catalog_trigger_body.go`), which resolve
+  NEW/OLD when each statement runs. BEFORE INSERT triggers run right
+  after `buildInsertRow`, before validation and encoding, on a copy of the
+  row (trigger bodies reuse `ts.rowBuf`); BEFORE UPDATE triggers run after
+  the scan, and `runBeforeUpdateTriggers` re-validates a row they changed
+  (UNIQUE only at COMMIT). SIGNAL returns `*catalog.SignalError`, which the
+  MySQL protocol sends with its own code and SQLSTATE. `CreateTriggerSQL`
+  rejects SET NEW outside BEFORE INSERT/UPDATE (`validateTriggerBody`).
 - **Table maintenance statements** — `ANALYZE/OPTIMIZE/CHECK/CHECKSUM/
   REPAIR TABLE` parse to `query.TableMaintenanceStmt` and run in
   `executeTableMaintenance` (`pkg/engine/table_maintenance.go`), which

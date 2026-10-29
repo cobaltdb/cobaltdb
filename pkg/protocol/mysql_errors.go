@@ -120,8 +120,13 @@ func mysqlErrorCode(err error) uint16 {
 	return mysqlErrUnknown
 }
 
-// sendEngineError sends err with its MySQL error code.
+// sendEngineError sends err with its MySQL error code. A SIGNAL from a
+// trigger is sent as its own error: code, SQLSTATE and message text only.
 func (c *MySQLClient) sendEngineError(err error) error {
+	var sig *catalog.SignalError
+	if errors.As(err, &sig) {
+		return c.sendErrorPacketState(sig.Errno, sig.SQLState, sig.Message)
+	}
 	return c.sendErrorPacket(mysqlErrorCode(err), sanitizeMySQLError(err))
 }
 

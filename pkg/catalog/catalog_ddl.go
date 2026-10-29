@@ -2061,6 +2061,9 @@ func (c *Catalog) CreateTriggerSQL(stmt *query.CreateTriggerStmt, sql string) er
 	if _, exists := c.triggers[stmt.Name]; exists {
 		return fmt.Errorf("trigger %s already exists", stmt.Name)
 	}
+	if err := validateTriggerBody(stmt); err != nil {
+		return err
+	}
 	if c.triggerSQL == nil {
 		c.triggerSQL = make(map[string]string)
 	}
@@ -2222,16 +2225,13 @@ func (c *Catalog) executeTriggerBody(ctx context.Context, triggerName string, bo
 		}
 	}
 
-	for _, bodyStmt := range body {
-		resolved := c.resolveTriggerRefs(bodyStmt, newRow, oldRow, columns)
-		if err := c.executeTriggerStatement(ctx, resolved); err != nil {
-			rollbackErr := c.rollbackTriggerBodyEffects(ts, undoStart, pendingStart)
-			finish()
-			if rollbackErr != nil {
-				return fmt.Errorf("trigger %s: %w; rollback failed: %v", triggerName, err, rollbackErr)
-			}
-			return fmt.Errorf("trigger %s: %w", triggerName, err)
+	if err := c.executeTriggerStatements(ctx, body, newRow, oldRow, columns); err != nil {
+		rollbackErr := c.rollbackTriggerBodyEffects(ts, undoStart, pendingStart)
+		finish()
+		if rollbackErr != nil {
+			return fmt.Errorf("trigger %s: %w; rollback failed: %v", triggerName, err, rollbackErr)
 		}
+		return fmt.Errorf("trigger %s: %w", triggerName, err)
 	}
 
 	if createdTxn {

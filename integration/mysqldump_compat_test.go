@@ -134,6 +134,8 @@ func TestMySQLDumpCompatibility(t *testing.T) {
 		"SHOW PROCEDURE STATUS WHERE Db = 'shop'":                   "Db,Name,Type,Definer,Modified,Created,Security_type,Comment,character_set_client,collation_connection,Database Collation",
 		"SHOW FUNCTION STATUS":                                      "Db,Name,Type,Definer,Modified,Created,Security_type,Comment,character_set_client,collation_connection,Database Collation",
 		"SHOW GRANTS":                                               "Grants for root@%\nGRANT ALL PRIVILEGES ON *.* TO `root`@`%` WITH GRANT OPTION",
+		// MySQL writes view joins in parentheses.
+		"SELECT `p`.`id` AS `id`,count(`lg`.`pid`) AS `n` from ((`p` left join `lg` on((`lg`.`pid` = `p`.`id`)))) group by `p`.`id`": "id,n\n1|0",
 		// Result columns are named after the expression text.
 		"SELECT HEX(name), COUNT(*), id+1, 1, 'x', name AS nm, p.id, id   +   2 FROM p GROUP BY id": "HEX(name),COUNT(*),id+1,1,x,nm,id,id   +   2\n61|1|2|1|x|a|1|3",
 	} {

@@ -137,7 +137,10 @@ func (c *Catalog) Update(ctx context.Context, stmt *query.UpdateStmt, args []int
 		pendingWriteStartPos = len(ts.pendingWrites)
 	}
 	for _, entry := range entries {
-		if trigErr := c.executeTriggersList(ctx, snap.triggers, "UPDATE", "BEFORE", entry.newRow, entry.oldRow, table.Columns); trigErr != nil {
+		trigErr := c.runBeforeUpdateTriggers(table, entry.newRow, args, len(snap.triggers) > 0, func() error {
+			return c.executeTriggersList(ctx, snap.triggers, "UPDATE", "BEFORE", entry.newRow, entry.oldRow, table.Columns)
+		})
+		if trigErr != nil {
 			if ts != nil {
 				ts.pendingWrites = ts.pendingWrites[:pendingWriteStartPos]
 				rebuildPendingWriteMap(ts)
@@ -920,8 +923,12 @@ func (c *Catalog) validateUpdateConstraints(
 	pendingWriteStartPos int,
 	args []interface{},
 ) ([][]interface{}, []string, error) {
+	hasTriggers := len(c.getTriggersForTableLocked(stmt.Table, "UPDATE")) > 0
 	for _, entry := range entries {
-		if trigErr := c.executeTriggers(ctx, stmt.Table, "UPDATE", "BEFORE", entry.newRow, entry.oldRow, table.Columns); trigErr != nil {
+		trigErr := c.runBeforeUpdateTriggers(table, entry.newRow, args, hasTriggers, func() error {
+			return c.executeTriggers(ctx, stmt.Table, "UPDATE", "BEFORE", entry.newRow, entry.oldRow, table.Columns)
+		})
+		if trigErr != nil {
 			if ts != nil {
 				ts.pendingWrites = ts.pendingWrites[:pendingWriteStartPos]
 				rebuildPendingWriteMap(ts)
@@ -1216,8 +1223,12 @@ func (c *Catalog) updateWithJoinLocked(ctx context.Context, stmt *query.UpdateSt
 		rowsAffected++
 	}
 
+	hasTriggers := len(c.getTriggersForTableLocked(stmt.Table, "UPDATE")) > 0
 	for _, entry := range entries {
-		if trigErr := c.executeTriggers(ctx, stmt.Table, "UPDATE", "BEFORE", entry.newRow, entry.oldRow, targetTable.Columns); trigErr != nil {
+		trigErr := c.runBeforeUpdateTriggers(targetTable, entry.newRow, args, hasTriggers, func() error {
+			return c.executeTriggers(ctx, stmt.Table, "UPDATE", "BEFORE", entry.newRow, entry.oldRow, targetTable.Columns)
+		})
+		if trigErr != nil {
 			return 0, rowsAffected, fmt.Errorf("BEFORE UPDATE trigger failed: %w", trigErr)
 		}
 	}

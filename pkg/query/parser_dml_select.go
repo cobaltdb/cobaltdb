@@ -706,11 +706,30 @@ func (p *Parser) parseJoinCondition(join *JoinClause) error {
 // parseFromAndJoins parses FROM table references, comma-separated cross joins,
 // and explicit JOIN clauses into stmt.From and stmt.Joins.
 func (p *Parser) parseFromAndJoins(stmt *SelectStmt) error {
-	table, err := p.parseTableRef()
-	if err != nil {
-		return err
+	if p.current().Type == TokenLParen && p.peek().Type != TokenSelect && p.peek().Type != TokenWith {
+		// A parenthesized join, FROM ((a JOIN b ON ...) LEFT JOIN c ON ...),
+		// as MySQL writes view definitions: the groups nest to the left,
+		// so they flatten into the join list in order.
+		p.depth++
+		if p.depth > maxParserDepth {
+			return fmt.Errorf("FROM clause nesting exceeds maximum depth (%d)", maxParserDepth)
+		}
+		p.advance()
+		err := p.parseFromAndJoins(stmt)
+		p.depth--
+		if err != nil {
+			return err
+		}
+		if _, err := p.expect(TokenRParen); err != nil {
+			return fmt.Errorf("expected ) after a parenthesized join")
+		}
+	} else {
+		table, err := p.parseTableRef()
+		if err != nil {
+			return err
+		}
+		stmt.From = table
 	}
-	stmt.From = table
 
 	for p.match(TokenComma) {
 		crossTable, err := p.parseTableRef()

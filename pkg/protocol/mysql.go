@@ -1901,8 +1901,17 @@ func (c *MySQLClient) buildOKPacket(affectedRows, lastInsertID uint64) []byte {
 
 // sendErrorPacket sends an error packet
 func (c *MySQLClient) sendErrorPacket(code uint16, message string) error {
+	return c.sendErrorPacketState(code, "", message)
+}
+
+// sendErrorPacketState sends an error with the given SQLSTATE ("" for the
+// code's own).
+func (c *MySQLClient) sendErrorPacketState(code uint16, sqlState, message string) error {
 	if code == 0 {
 		code = mysqlErrUnknown
+	}
+	if len(sqlState) != 5 {
+		sqlState = mysqlSQLState(code)
 	}
 	c.errorSent = true
 	pkt := make([]byte, 0, 128)
@@ -1917,7 +1926,7 @@ func (c *MySQLClient) sendErrorPacket(code uint16, message string) error {
 	pkt = append(pkt, '#')
 
 	// SQL state (5 bytes)
-	pkt = append(pkt, mysqlSQLState(code)...)
+	pkt = append(pkt, sqlState...)
 
 	// Error message
 	pkt = append(pkt, []byte(message)...)
