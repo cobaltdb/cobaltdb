@@ -9,8 +9,8 @@ import (
 )
 
 // multiLookupTime builds a table of rows rows with a non-unique index on g
-// (40 rows per value) and times 100 rounds of IN, OR and BETWEEN queries on
-// the primary key and the index, checking each result size.
+// (40 rows per value) and times 100 rounds of IN, OR, BETWEEN and range
+// queries on the primary key and the index, checking each result size.
 func multiLookupTime(t *testing.T, rows int) time.Duration {
 	t.Helper()
 	db, err := Open(":memory:", nil)
@@ -68,6 +68,10 @@ func multiLookupTime(t *testing.T, rows int) time.Duration {
 		count(orWant, "SELECT id FROM t WHERE id = ? OR g = ?", id, g)
 		count(10, "SELECT id FROM t WHERE id BETWEEN ? AND ?", id, id+9)
 		count(0, "SELECT id FROM t WHERE id BETWEEN ? AND ?", id+9, id)
+		count(10, "SELECT id FROM t WHERE id > ?", rows-11)
+		count(10, "SELECT id FROM t WHERE ? <= id AND g >= 0", rows-10)
+		from := (i * 13) % (rows - 500)
+		count(500, "SELECT id FROM t WHERE id BETWEEN ? AND ?", from, from+499)
 		var n int64
 		if err := db.QueryRow(ctx, "SELECT COUNT(*) FROM t WHERE g IN (?, ?) AND id >= 0", g, g+1).Scan(&n); err != nil || n != 80 {
 			t.Fatalf("COUNT(*) g IN (%d, %d) = %d, %v; want 80", g, g+1, n, err)
@@ -89,7 +93,8 @@ func multiLookupTime(t *testing.T, rows int) time.Duration {
 // INTEGER key scanned the whole table even with an index or primary key on
 // the column (200 ms per query at 200,000 rows, where col = ? took 30 µs);
 // ORMs emit IN lists for every eager load. They are now served by one
-// lookup per value. 40x more rows must not make them anywhere near 40x
+// lookup per value, and pk > ? / pk >= ? / wide BETWEEN on an INTEGER
+// primary key (keyset pagination) read the key range. 40x more rows must not make them anywhere near 40x
 // slower.
 func TestInOrBetweenUseIndexes(t *testing.T) {
 	if testing.Short() {
@@ -115,7 +120,7 @@ func TestInListLookupOrderAndDuplicates(t *testing.T) {
 	for _, s := range []string{
 		"CREATE TABLE t (id INTEGER PRIMARY KEY, g INTEGER)",
 		"CREATE INDEX t_g ON t (g)",
-		"INSERT INTO t VALUES (1, 5), (2, 6), (3, 5), (10, 7), (20, 6)",
+		"INSERT INTO t VALUES (1, 5), (2, 6), (3, 5), (10, 7), (20, 6), (-7, 5), (-1, 8)",
 	} {
 		if _, err := db.Exec(ctx, s); err != nil {
 			t.Fatal(err)
@@ -123,11 +128,23 @@ func TestInListLookupOrderAndDuplicates(t *testing.T) {
 	}
 	for q, want := range map[string]string{
 		"SELECT id FROM t WHERE id IN (20, 3, 1, 3, 99)":          "1,3,20",
-		"SELECT id FROM t WHERE g IN (7, 6, 5, 6)":                "1,2,3,10,20",
+		"SELECT id FROM t WHERE g IN (7, 6, 5, 6)":                "-7,1,2,3,10,20",
 		"SELECT id FROM t WHERE g = 6 OR id = 2 OR id IN (10, 2)": "2,10,20",
 		"SELECT id FROM t WHERE id IN (NULL, 3)":                  "3",
 		"SELECT id FROM t WHERE id IN ('3', 2.0)":                 "2,3",
 		"SELECT id FROM t WHERE id BETWEEN 2 AND 10 AND g <> 6":   "3,10",
+		// Ranges: negative keys do not sort numerically, so only lower
+		// bounds >= 0 read the key range.
+		"SELECT id FROM t WHERE id > 10":                   "20",
+		"SELECT id FROM t WHERE 10 < id":                   "20",
+		"SELECT id FROM t WHERE id >= 10 AND g = 6":        "20",
+		"SELECT id FROM t WHERE id > 2.5":                  "3,10,20",
+		"SELECT id FROM t WHERE id > -5":                   "-1,1,2,3,10,20",
+		"SELECT id FROM t WHERE id < 2":                    "-1,-7,1", // table (key) order
+		"SELECT id FROM t WHERE id BETWEEN -8 AND 5000":    "-1,-7,1,2,3,10,20",
+		"SELECT id FROM t WHERE id BETWEEN 3 AND 5000":     "3,10,20",
+		"SELECT id FROM t WHERE id > 9223372036854775807":  "",
+		"SELECT id FROM t WHERE id >= 9223372036854775807": "",
 	} {
 		rows, err := db.Query(ctx, q)
 		if err != nil {

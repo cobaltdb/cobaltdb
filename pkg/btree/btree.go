@@ -1650,6 +1650,20 @@ func (t *BTree) Scan(startKey, endKey []byte) (TreeIterator, error) {
 	return t.scanShards(startKey, endKey)
 }
 
+// KeysInRange returns the keys k with start <= k <= end in order (a nil
+// bound is open), or ok false when more than limit keys match. Like a Scan
+// with a start key, it builds the tree's sorted key set on first use.
+func (t *BTree) KeysInRange(start, end []byte, limit int) ([]string, bool, error) {
+	if t.loadErr != nil {
+		return nil, false, t.loadErr
+	}
+	if !t.sortedKeys.on.Load() {
+		t.enableSortedKeys()
+	}
+	keys, ok := t.sortedKeys.rangeKeys(start, end, limit)
+	return keys, ok, nil
+}
+
 // enableSortedKeys builds sortedKeys from every key (in memory or evicted)
 // and turns on its maintenance, with every shard locked so no write is
 // missed.

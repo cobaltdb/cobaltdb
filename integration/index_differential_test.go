@@ -35,7 +35,7 @@ func idxDiffRows(db *engine.DB, ctx context.Context, q string, args []interface{
 }
 
 // TestIndexDifferential runs random inserts, updates, deletes, transactions
-// and queries (equality, IN, BETWEEN, AND/OR on indexed columns) against two
+// and queries (equality, IN, BETWEEN, ranges, AND/OR on indexed columns) against two
 // databases, one with single-column, composite, unique and non-unique
 // indexes and one without, and requires identical results. It found that a
 // composite index has no entry for a row with NULL in any of its columns,
@@ -131,13 +131,19 @@ func TestIndexDifferential(t *testing.T) {
 					}
 					return s2
 				}
-				switch rng.Intn(6) {
+				switch rng.Intn(7) {
 				case 0:
 					return fmt.Sprintf("%s = %s", s, name), args
 				case 1:
 					return fmt.Sprintf("%s IN (%s, %s, %s)", name, s, second(), second()), args
 				case 2:
 					return fmt.Sprintf("%s BETWEEN %s AND %s", name, s, second()), args
+				case 3:
+					op := []string{">", ">=", "<", "<="}[rng.Intn(4)]
+					if rng.Intn(3) == 0 {
+						return fmt.Sprintf("%s %s %s", s, op, name), args
+					}
+					return fmt.Sprintf("%s %s %s", name, op, s), args
 				default:
 					return fmt.Sprintf("%s = %s", name, s), args
 				}

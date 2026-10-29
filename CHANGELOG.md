@@ -79,6 +79,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   load. They are now one lookup per value (SELECT, COUNT(*), UPDATE and
   DELETE), and rows found through several lookups come back once, in table
   order.
+- `pk > ?`, `pk >= ?` (also written `? < pk`) and a wider `BETWEEN` on a
+  single INTEGER primary key with a lower bound >= 0 (keyset pagination,
+  "rows after the last seen id") scanned the whole table; when the range
+  holds under a quarter of the table it is read from the table's sorted
+  key set. A table queried this way keeps that set up to date on writes
+  from then on (about 10-25% on its inserts, as for index trees).
 
 - Lookups through a non-unique index (`WHERE col = ?` on an indexed
   column) visited every key of the index and sorted the matches, so they

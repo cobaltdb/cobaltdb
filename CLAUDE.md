@@ -545,8 +545,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   every side is indexable, and `BETWEEN` on an INTEGER column spanning at
   most 1,024 values, as one lookup per value; the keys are deduplicated and
   sorted (table order). Callers re-evaluate the whole WHERE on each row, so
-  candidates only need to be a superset. Other ranges (`<`, `>`) scan:
-  index keys of integers are not order-preserving.
+  candidates only need to be a superset. On a single INTEGER primary key,
+  `>`/`>=`/wide `BETWEEN` with a lower bound >= 0 read the table tree's
+  sorted keys (`pkRangeKeys`; zero-padded integer keys sort numerically
+  only when non-negative) unless the range holds over a quarter of the
+  table. Other ranges scan: secondary index keys of integers ("I:10") are
+  not order-preserving.
   Composite indexes are searched by prefix, unique ones too. AS OF queries
   never use indexes (they hold live rows only). Any change here should be
   run against `integration/index_differential_test.go`.
@@ -556,6 +560,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   while it is built) and every write keeps it current afterwards; a range
   covering under a quarter of the tree reads only its keys, anything wider
   (and every scan of a tree without the set) walks all shards and sorts.
+  A table tree builds it on its first primary-key range query
+  (`BTree.KeysInRange`).
   Any new code path that adds or removes a key in a shard must update
   `sortedKeys` under the shard lock, or range scans miss rows.
 - **REINDEX** — `REINDEX [table | index]` (`Catalog.Reindex`,

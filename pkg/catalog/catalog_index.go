@@ -418,6 +418,8 @@ func (c *Catalog) indexCandidateKeys(tableName string, where query.Expression, a
 				return nil, false, nil
 			}
 			return c.indexLookupValues(tableName, colName, []interface{}{val})
+		case query.TokenGt, query.TokenGte, query.TokenLt, query.TokenLte:
+			return c.pkLowerBoundKeys(tableName, expr, args)
 		}
 	case *query.InExpr:
 		ident, ok := expr.Expr.(*query.Identifier)
@@ -458,6 +460,11 @@ func (c *Catalog) indexCandidateKeys(tableName string, where query.Expression, a
 			return []string{}, c.indexForColumn(tableName, ident.Name) != "", nil
 		}
 		if to-from >= maxIndexBetweenValues || to-from < 0 { // < 0: overflow
+			_, exactLo := exactIntLiteral(c.extractLiteralValue(expr.Lower, args))
+			_, exactHi := exactIntLiteral(c.extractLiteralValue(expr.Upper, args))
+			if exactLo && exactHi {
+				return c.pkRangeKeys(tableName, ident.Name, from, to)
+			}
 			return nil, false, nil
 		}
 		vals := make([]interface{}, 0, to-from+1)
@@ -470,6 +477,83 @@ func (c *Catalog) indexCandidateKeys(tableName string, where query.Expression, a
 		return c.indexLookupValues(tableName, ident.Name, vals)
 	}
 	return nil, false, nil
+}
+
+// exactIntLiteral returns v as an int64 when it is an integer, or a float
+// with an integral value. Strings are refused: a comparison with a string
+// may follow string order, which an integer key range does not cover.
+func exactIntLiteral(v interface{}) (int64, bool) {
+	switch x := v.(type) {
+	case int:
+		return int64(x), true
+	case int64:
+		return x, true
+	case int32:
+		return int64(x), true
+	case float64:
+		if x == math.Trunc(x) && x >= -9.007199254740992e15 && x <= 9.007199254740992e15 {
+			return int64(x), true
+		}
+	}
+	return 0, false
+}
+
+// pkLowerBoundKeys serves pk > v and pk >= v (or v < pk, v <= pk) with
+// v >= 0 on a single INTEGER primary key from the table's sorted keys.
+func (c *Catalog) pkLowerBoundKeys(tableName string, expr *query.BinaryExpr, args []interface{}) ([]string, bool, error) {
+	op := expr.Operator
+	ident, isIdent := expr.Left.(*query.Identifier)
+	valExpr := expr.Right
+	if !isIdent {
+		if ident, isIdent = expr.Right.(*query.Identifier); !isIdent {
+			return nil, false, nil
+		}
+		valExpr = expr.Left
+		op = map[query.TokenType]query.TokenType{query.TokenGt: query.TokenLt, query.TokenGte: query.TokenLte,
+			query.TokenLt: query.TokenGt, query.TokenLte: query.TokenGte}[op]
+	}
+	v, ok := exactIntLiteral(c.extractLiteralValue(valExpr, args))
+	if !ok {
+		return nil, false, nil
+	}
+	switch op {
+	case query.TokenGte:
+	case query.TokenGt:
+		if v == math.MaxInt64 {
+			return c.pkRangeKeys(tableName, ident.Name, 1, 0) // empty
+		}
+		v++
+	default: // an upper bound alone also covers negative keys
+		return nil, false, nil
+	}
+	return c.pkRangeKeys(tableName, ident.Name, v, math.MaxInt64)
+}
+
+// pkRangeKeys lists the keys of the rows whose single INTEGER primary key
+// colName lies in [from, to], read from the table tree's sorted key set.
+// Integer keys are zero-padded to 20 characters, so they sort numerically
+// only when not negative: from must be >= 0. ok is false when the range
+// holds more than a quarter of the table (a scan is cheaper), for a
+// partitioned table, or when the tree keeps no sorted keys.
+func (c *Catalog) pkRangeKeys(tableName, colName string, from, to int64) ([]string, bool, error) {
+	table := c.tables[tableName]
+	if table == nil || table.Partition != nil || from < 0 || len(table.PrimaryKey) != 1 || table.PrimaryKey[0] != colName {
+		return nil, false, nil
+	}
+	if col := columnByName(table, colName); col == nil || col.Type != "INTEGER" {
+		return nil, false, nil
+	}
+	tree, ok := c.tableTrees[tableName].(interface {
+		KeysInRange(start, end []byte, limit int) ([]string, bool, error)
+		Size() int
+	})
+	if !ok {
+		return nil, false, nil
+	}
+	if to < from {
+		return []string{}, true, nil
+	}
+	return tree.KeysInRange([]byte(formatKey(from)), []byte(formatKey(to)), tree.Size()/4)
 }
 
 // indexForColumn returns the index serving equality lookups on colName
