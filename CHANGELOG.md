@@ -40,6 +40,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- Foreign key checks no longer scan whole tables. A child INSERT or an
+  UPDATE of a foreign key looked for the parent row by decoding every row
+  of the parent table, so bulk-loading children was quadratic (80,000
+  children of 40,000 parents did not finish in five minutes; it now takes
+  well under a second); the parent is found by primary key. A parent
+  DELETE or key UPDATE decoded every row of the child table even when an
+  index covered the foreign key; an index on exactly the foreign key
+  columns is now used (about 30x faster on 80,000 children). As in MySQL,
+  index foreign key columns that parents are deleted or updated through.
+
 - `DESCRIBE` and plain `SHOW COLUMNS` reported internal type names
   (`INTEGER`, `TEXT`), a missing default as the string `"NULL"`, a string
   default with its quotes, and no `MUL` key or table-level PRIMARY KEY

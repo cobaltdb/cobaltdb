@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"reflect"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -627,6 +628,33 @@ func (fke *ForeignKeyEnforcer) findReferencingRows(tableName string, fk ForeignK
 		return result, nil // Table has no committed data
 	}
 
+	// An index on exactly the foreign key columns finds the referencing
+	// rows without scanning the table (every parent DELETE/UPDATE used to
+	// read the whole child table, index or not).
+	if keys, ok := fke.referencingKeysFromIndex(table, fk, pkValues); ok {
+		for _, key := range keys {
+			if _, overridden := pending[key]; overridden {
+				continue
+			}
+			value, err := tree.Get([]byte(key))
+			if err != nil {
+				continue // entry without a row: nothing references the parent
+			}
+			row, live, decErr := decodeLiveRow(value, len(table.Columns))
+			if decErr != nil {
+				return nil, decErr
+			}
+			if live && rowMatches(row) {
+				result = append(result, referencingRowMatch{
+					key:    key,
+					rowKey: fke.deserializeValue([]byte(key)),
+					row:    append([]interface{}(nil), row...),
+				})
+			}
+		}
+		return result, nil
+	}
+
 	// Fallback: full table scan, skipping rows superseded by a pending write
 	// (already accounted for above).
 	iter, err := tree.Scan([]byte{}, []byte{0xFF})
@@ -662,6 +690,78 @@ func (fke *ForeignKeyEnforcer) findReferencingRows(tableName string, fk ForeignK
 	}
 
 	return result, nil
+}
+
+// referencingKeysFromIndex returns the row keys an active index on exactly
+// fk's columns lists for values. ok is false when there is no such index
+// or a value cannot take the column's type (the caller scans the table,
+// which applies the engine's comparison rules). Callers hold the catalog
+// lock.
+func (fke *ForeignKeyEnforcer) referencingKeysFromIndex(table *TableDef, fk ForeignKeyDef, values []interface{}) ([]string, bool) {
+	if table.Partition != nil {
+		return nil, false // partitions keep their rows in separate trees
+	}
+	var idxDef *IndexDef
+	for _, idx := range fke.catalog.indexes {
+		if idx != nil && idx.Status == IndexActive && strings.EqualFold(idx.TableName, table.Name) &&
+			len(idx.Columns) == len(fk.Columns) && equalFoldAll(idx.Columns, fk.Columns) {
+			idxDef = idx
+			break
+		}
+	}
+	if idxDef == nil {
+		return nil, false
+	}
+	idxTree, ok := fke.catalog.indexTrees[idxDef.Name]
+	if !ok {
+		return nil, false
+	}
+	probe := make([]interface{}, len(table.Columns))
+	for i, col := range fk.Columns {
+		colIdx := table.GetColumnIndex(col)
+		if colIdx < 0 || values[i] == nil {
+			return nil, false
+		}
+		v, ok := coerceValueForColumnType(values[i], table.Columns[colIdx].Type)
+		if !ok {
+			return nil, false
+		}
+		probe[colIdx] = v
+	}
+	indexKey, ok := buildCompositeIndexKey(table, idxDef, probe)
+	if !ok {
+		return nil, false
+	}
+	if idxDef.Unique {
+		pk, err := idxTree.Get([]byte(indexKey))
+		if err != nil {
+			return nil, true
+		}
+		return []string{string(pk)}, true
+	}
+	iter, err := idxTree.Scan([]byte(indexKey+"\x00"), []byte(indexKey+"\x00\xff"))
+	if err != nil {
+		return nil, false
+	}
+	defer iter.Close()
+	var keys []string
+	for iter.HasNext() {
+		_, pk, err := iter.Next()
+		if err != nil {
+			return nil, false
+		}
+		keys = append(keys, string(pk))
+	}
+	return keys, true
+}
+
+func equalFoldAll(a, b []string) bool {
+	for i := range a {
+		if !strings.EqualFold(a[i], b[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 func (fke *ForeignKeyEnforcer) pendingDeleteRow(ctx context.Context, tableName string, match referencingRowMatch) error {
@@ -848,17 +948,20 @@ func (fke *ForeignKeyEnforcer) referencedRowExists(tableName string, columns []s
 	var pending map[string]PendingWrite
 	if ts := fke.catalog.getCurrentTxn(); ts != nil {
 		pending = ts.getPendingWriteMap()[tableName]
-		for _, pw := range pending {
-			pendingRow, live, decErr := decodeLiveRow(pw.Value, len(table.Columns))
-			if decErr != nil {
-				return false, decErr
-			}
-			if !live {
-				continue
-			}
-			if rowMatches(pendingRow) {
-				return true, nil
-			}
+	}
+	if referencedRowFoundByPK(table, tree, pending, columns, values) {
+		return true, nil
+	}
+	for _, pw := range pending {
+		pendingRow, live, decErr := decodeLiveRow(pw.Value, len(table.Columns))
+		if decErr != nil {
+			return false, decErr
+		}
+		if !live {
+			continue
+		}
+		if rowMatches(pendingRow) {
+			return true, nil
 		}
 	}
 

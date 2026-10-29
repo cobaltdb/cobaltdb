@@ -526,6 +526,15 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   snapshot apply. `OpenDisk` rolls a non-empty journal back before anything
   reads the file, then the WAL replays. Backup restore deletes the replaced
   database's journal.
+- **Foreign key lookups** — a child write finds its parent by a primary-key
+  point lookup (`referencedRowFoundByPK`; a miss falls back to scanning
+  the parent table, so only failing statements pay for it) and a parent
+  DELETE/UPDATE finds its children through an active index on exactly the
+  FK columns (`ForeignKeyEnforcer.referencingKeysFromIndex`), otherwise by
+  scanning the child table. Unlike MySQL, no index is created for a
+  foreign key automatically. Index range lookups still visit every key of
+  the index tree (`btree.Scan` walks hash shards), just without decoding
+  rows.
 - **REINDEX** — `REINDEX [table | index]` (`Catalog.Reindex`,
   `rebuildTableIndexesLocked`) rewrites a table's secondary indexes in place
   from its rows (every partition tree for a partitioned table) and persists

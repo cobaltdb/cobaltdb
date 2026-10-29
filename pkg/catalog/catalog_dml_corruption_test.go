@@ -204,7 +204,10 @@ func TestUpdateForeignKeyCheckReturnsCorruptReferencedRowError(t *testing.T) {
 	if _, err := c.ExecuteQuery("INSERT INTO upd_fk_corrupt_child (id, parent_id) VALUES (1, 1)"); err != nil {
 		t.Fatalf("insert child: %v", err)
 	}
-	corruptKey := fmt.Sprintf("%020d", 1)
+	// Corrupt the parent the update points at: its primary-key lookup
+	// cannot decode it, and the fallback scan reports the damage. (A
+	// damaged unrelated parent row is not read at all.)
+	corruptKey := fmt.Sprintf("%020d", 2)
 	if err := c.tableTrees["upd_fk_corrupt_parent"].Put([]byte(corruptKey), []byte("not json")); err != nil {
 		t.Fatalf("put corrupt parent row: %v", err)
 	}

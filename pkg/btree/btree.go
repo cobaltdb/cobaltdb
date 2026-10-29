@@ -1616,9 +1616,16 @@ func (t *BTree) Scan(startKey, endKey []byte) (TreeIterator, error) {
 		// A tree that failed to load must not masquerade as an empty tree.
 		return nil, t.loadErr
 	}
-	// Pre-size slice to avoid reallocations; t.Size() is an upper bound.
+	// Pre-size slice to avoid reallocations; t.Size() is an upper bound. A
+	// bounded range (an index lookup: one value's entries) usually matches
+	// a few keys, so it starts small instead of allocating for the whole
+	// tree on every lookup.
 	approxSize := t.Size()
-	pairs := make([]kvPair, 0, approxSize)
+	initialCap := approxSize
+	if startKey != nil && endKey != nil && initialCap > 64 {
+		initialCap = 64
+	}
+	pairs := make([]kvPair, 0, initialCap)
 
 	var seen map[string]bool
 	var evicted map[string]bool

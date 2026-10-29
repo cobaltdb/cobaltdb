@@ -401,6 +401,49 @@ func rowMatchesReferencedValues(refTable *TableDef, row []interface{}, refColumn
 	return true
 }
 
+// referencedRowFoundByPK reports whether the referenced row is found by a
+// point lookup when refColumns are the referenced table's primary key: in
+// the transaction's pending writes first, then in the tree. Every child
+// INSERT and FK-changing UPDATE used to scan the whole parent table. A
+// miss is not conclusive (a key written in an older format, a value of
+// another type): callers fall back to the scan, which only runs for
+// statements that are about to fail.
+func referencedRowFoundByPK(refTable *TableDef, refTree btree.TreeStore, pending map[string]PendingWrite, refColumns []string, values []interface{}) bool {
+	if refTable.Partition != nil || len(refColumns) != len(refTable.PrimaryKey) {
+		return false
+	}
+	probe := make([]interface{}, len(refTable.Columns))
+	for i, col := range refColumns {
+		if !containsFold(refTable.PrimaryKey, col) {
+			return false
+		}
+		colIdx := refTable.GetColumnIndex(col)
+		if colIdx < 0 || values[i] == nil {
+			return false
+		}
+		v, ok := coerceValueForColumnType(values[i], refTable.Columns[colIdx].Type)
+		if !ok {
+			return false
+		}
+		probe[colIdx] = v
+	}
+	key, ok := buildCompositePK(refTable, probe)
+	if !ok {
+		return false
+	}
+	var data []byte
+	if pw, isPending := pending[key]; isPending {
+		data = pw.Value
+	} else {
+		var err error
+		if data, err = refTree.Get([]byte(key)); err != nil {
+			return false
+		}
+	}
+	row, live, err := decodeLiveRow(data, len(refTable.Columns))
+	return err == nil && live && rowMatchesReferencedValues(refTable, row, refColumns, values)
+}
+
 func referencedRowExistsSnapshot(refTable *TableDef, refTree btree.TreeStore, pendingParents map[string]PendingWrite, refColumns []string, values []interface{}) (bool, error) {
 	if refTable == nil || refTree == nil {
 		return false, nil
@@ -410,6 +453,9 @@ func referencedRowExistsSnapshot(refTable *TableDef, refTree btree.TreeStore, pe
 	}
 	if len(refColumns) != len(values) {
 		return false, fmt.Errorf("referenced column count (%d) does not match value count (%d)", len(refColumns), len(values))
+	}
+	if referencedRowFoundByPK(refTable, refTree, pendingParents, refColumns, values) {
+		return true, nil
 	}
 	for _, pw := range pendingParents {
 		refRow, live, err := decodeLiveRow(pw.Value, len(refTable.Columns))
