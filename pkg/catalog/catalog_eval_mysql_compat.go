@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
 // This file implements MySQL scalar functions that are commonly emitted by
@@ -304,6 +306,52 @@ var mysqlCompatHandlers = map[string]functionHandler{
 	},
 	"CURTIME": func(args []interface{}) (interface{}, error) {
 		return time.Now().Format("15:04:05"), nil
+	},
+
+	"UTC_TIMESTAMP": func(args []interface{}) (interface{}, error) {
+		return time.Now().UTC().Format("2006-01-02 15:04:05"), nil
+	},
+	"UTC_DATE": func(args []interface{}) (interface{}, error) {
+		return time.Now().UTC().Format("2006-01-02"), nil
+	},
+	"UTC_TIME": func(args []interface{}) (interface{}, error) {
+		return time.Now().UTC().Format("15:04:05"), nil
+	},
+
+	// TIMESTAMPDIFF(unit, a, b): b - a in whole units, truncated toward
+	// zero; months (and quarters, years) count only completed months.
+	"TIMESTAMPDIFF": func(args []interface{}) (interface{}, error) {
+		if len(args) != 3 {
+			return nil, fmt.Errorf("TIMESTAMPDIFF requires 3 arguments")
+		}
+		if args[0] == nil || args[1] == nil || args[2] == nil {
+			return nil, nil
+		}
+		a, okA := parseFlexibleTime(ValueToStringKey(args[1]))
+		b, okB := parseFlexibleTime(ValueToStringKey(args[2]))
+		if !okA || !okB {
+			return nil, nil
+		}
+		return mysqlTimestampDiff(strings.ToUpper(ValueToStringKey(args[0])), a, b)
+	},
+
+	// TIMESTAMPADD(unit, n, t) is DATE_ADD(t, INTERVAL n unit).
+	"TIMESTAMPADD": func(args []interface{}) (interface{}, error) {
+		if len(args) != 3 {
+			return nil, fmt.Errorf("TIMESTAMPADD requires 3 arguments")
+		}
+		if args[0] == nil || args[1] == nil || args[2] == nil {
+			return nil, nil
+		}
+		n, ok := toFloat64(args[1])
+		if !ok {
+			return nil, nil
+		}
+		unit := strings.ToUpper(ValueToStringKey(args[0]))
+		if !mysqlIntervalUnits[unit] {
+			return nil, fmt.Errorf("TIMESTAMPADD: unknown unit %s", unit)
+		}
+		return dateAddDays(1)([]interface{}{args[2], query.IntervalValue{N: int64(n), Unit: unit}})
 	},
 
 	"UNIX_TIMESTAMP": func(args []interface{}) (interface{}, error) {
@@ -937,4 +985,49 @@ func mysqlStrToDate(s, format string) interface{} {
 
 func isASCIIAlnum(c byte) bool {
 	return c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+}
+
+var mysqlIntervalUnits = map[string]bool{
+	"MICROSECOND": true, "SECOND": true, "MINUTE": true, "HOUR": true, "DAY": true,
+	"WEEK": true, "MONTH": true, "QUARTER": true, "YEAR": true,
+}
+
+// mysqlTimestampDiff returns b - a in unit, truncated toward zero.
+func mysqlTimestampDiff(unit string, a, b time.Time) (interface{}, error) {
+	d := b.Sub(a)
+	switch unit {
+	case "MICROSECOND":
+		return d.Microseconds(), nil
+	case "SECOND":
+		return int64(d / time.Second), nil
+	case "MINUTE":
+		return int64(d / time.Minute), nil
+	case "HOUR":
+		return int64(d / time.Hour), nil
+	case "DAY":
+		return int64(d / (24 * time.Hour)), nil
+	case "WEEK":
+		return int64(d / (7 * 24 * time.Hour)), nil
+	case "MONTH", "QUARTER", "YEAR":
+		months := int64(b.Year()-a.Year())*12 + int64(b.Month()) - int64(a.Month())
+		// A month counts once b reaches a's day and time of day in it.
+		rest := func(t time.Time) time.Duration {
+			h, m, sec := t.Clock()
+			return time.Duration(t.Day())*24*time.Hour + time.Duration(h)*time.Hour +
+				time.Duration(m)*time.Minute + time.Duration(sec)*time.Second + time.Duration(t.Nanosecond())
+		}
+		if months > 0 && rest(b) < rest(a) {
+			months--
+		} else if months < 0 && rest(b) > rest(a) {
+			months++
+		}
+		switch unit {
+		case "QUARTER":
+			return months / 3, nil
+		case "YEAR":
+			return months / 12, nil
+		}
+		return months, nil
+	}
+	return nil, fmt.Errorf("TIMESTAMPDIFF: unknown unit %s", unit)
 }

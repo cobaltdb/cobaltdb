@@ -405,6 +405,10 @@ type OnConflictClause struct {
 	// Where limits DO UPDATE to conflicting rows it holds for; for the
 	// others the row is skipped, like DO NOTHING.
 	Where Expression
+	// RowAlias names the proposed row in DO UPDATE, like EXCLUDED: MySQL
+	// 8.0.19's INSERT ... VALUES (...) AS new ON DUPLICATE KEY UPDATE
+	// c = new.c.
+	RowAlias string
 }
 
 func (s *InsertStmt) nodeType() string { return "InsertStmt" }
@@ -1764,6 +1768,16 @@ func (s *ShowIndexStmt) nodeType() string { return "ShowIndexStmt" }
 func (s *ShowIndexStmt) statementNode()   {}
 
 // UseStmt represents USE <database>
+// CreateDatabaseStmt is CREATE DATABASE / CREATE SCHEMA. The engine has a
+// single database, so it creates nothing (see DB.execute).
+type CreateDatabaseStmt struct {
+	Name        string
+	IfNotExists bool
+}
+
+func (s *CreateDatabaseStmt) nodeType() string { return "CreateDatabaseStmt" }
+func (s *CreateDatabaseStmt) statementNode()   {}
+
 type UseStmt struct {
 	Database string
 }

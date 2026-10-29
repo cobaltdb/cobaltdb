@@ -946,11 +946,13 @@ func (p *Parser) parseInsertTargetAndSource(stmt *InsertStmt, requireInto bool) 
 		// Column list: (col1, col2, ...)
 		// Subquery after column list: (col1, col2) SELECT ...
 		p.advance()
-		columns, err := p.parseIdentifierList()
-		if err != nil {
-			return nil, err
+		if p.current().Type != TokenRParen { // () lists no columns (MySQL)
+			columns, err := p.parseIdentifierList()
+			if err != nil {
+				return nil, err
+			}
+			stmt.Columns = columns
 		}
-		stmt.Columns = columns
 		if _, err := p.expect(TokenRParen); err != nil {
 			return nil, err
 		}
@@ -1027,9 +1029,14 @@ func (p *Parser) parseInsertTargetAndSource(stmt *InsertStmt, requireInto bool) 
 			return nil, err
 		}
 
-		values, err := p.parseExpressionList()
-		if err != nil {
-			return nil, err
+		values := []Expression{} // VALUES (): every column takes its default
+		if p.current().Type != TokenRParen {
+			var err error
+			if values, err = p.parseExpressionList(); err != nil {
+				return nil, err
+			}
+		} else if len(stmt.Columns) > 0 {
+			return nil, fmt.Errorf("column count doesn't match value count")
 		}
 
 		stmt.Values = append(stmt.Values, values)
@@ -1042,8 +1049,29 @@ func (p *Parser) parseInsertTargetAndSource(stmt *InsertStmt, requireInto bool) 
 		}
 	}
 
+	// MySQL 8.0.19+: VALUES (...) AS alias, naming the new row for
+	// ON DUPLICATE KEY UPDATE.
+	rowAlias := ""
+	if p.current().Type == TokenAs {
+		p.advance()
+		tok, err := p.expect(TokenIdentifier)
+		if err != nil {
+			return nil, err
+		}
+		rowAlias = tok.Literal
+		if p.current().Type == TokenLParen {
+			return nil, fmt.Errorf("column aliases for the inserted row are not supported")
+		}
+	}
+
 	if err := p.parseInsertTail(stmt); err != nil {
 		return nil, err
+	}
+	if rowAlias != "" {
+		if stmt.OnConflict == nil {
+			return nil, fmt.Errorf("a row alias (AS %s) requires ON DUPLICATE KEY UPDATE", rowAlias)
+		}
+		stmt.OnConflict.RowAlias = rowAlias
 	}
 
 	return stmt, nil

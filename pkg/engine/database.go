@@ -782,6 +782,11 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 			}
 		}
 		return Result{}, nil
+	case *query.CreateDatabaseStmt:
+		// One database per server: USE only renames it for the session, and
+		// CREATE DATABASE (sent by migration tools and ORMs before they
+		// connect to it) has nothing to create.
+		return Result{}, nil
 	case *query.UseStmt:
 		// Single database: USE only renames what DATABASE() and
 		// information_schema report for the session.

@@ -409,7 +409,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`GET_LOCK` family, `named_locks.go`) are evaluated by the engine as
   top-level items of a SELECT without FROM (`evalNamedLockFunctions`) and
   belong to the session; servers call `DB.ReleaseSessionLocks` when a
-  connection ends or is reset.
+  connection ends or is reset. `CREATE DATABASE` is a no-op
+  (`CreateDatabaseStmt`), and `START TRANSACTION WITH CONSISTENT SNAPSHOT`
+  is accepted without providing a snapshot.
   `LAST_INSERT_ID()`, `ROW_COUNT()`, `FOUND_ROWS()` and
   `DATABASE()`/`SCHEMA()` are session values substituted the same way
   (`sessionFunctionVariable`, `query.SessionDependent`,

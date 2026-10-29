@@ -284,6 +284,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- MySQL statements that migration tools, ORMs and mysqldump send:
+  `CREATE DATABASE`/`CREATE SCHEMA [IF NOT EXISTS]` (accepted; the server
+  has one database), `START TRANSACTION WITH CONSISTENT SNAPSHOT` and
+  `READ WRITE` (accepted; reads stay read committed, so a
+  `mysqldump --single-transaction` of a database under concurrent writes
+  is not a snapshot), `BEGIN WORK`, `COMMIT`/`ROLLBACK WORK` and
+  `AND NO CHAIN`/`NO RELEASE` (`AND CHAIN` is refused), MySQL 8.0.19's
+  `INSERT ... VALUES (...) AS new ON DUPLICATE KEY UPDATE c = new.c`,
+  `INSERT INTO t () VALUES ()` / `VALUES ()`, `DROP TEMPORARY TABLE`,
+  `ALTER TABLE t AUTO_INCREMENT = n` (it was parsed only after another
+  table option), `TIMESTAMPDIFF`/`TIMESTAMPADD` with a bare unit (it
+  parsed as a column) and `UTC_TIMESTAMP`, `UTC_DATE`, `UTC_TIME`.
+
 - MySQL named locks: `GET_LOCK(name, timeout)`, `RELEASE_LOCK`,
   `IS_FREE_LOCK`, `IS_USED_LOCK` and `RELEASE_ALL_LOCKS`, owned by the
   connection, re-entrant, waited for up to the timeout and released when

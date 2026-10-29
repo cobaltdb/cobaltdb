@@ -476,6 +476,9 @@ var niladicDateTimeFunctions = map[string]string{
 	"CURRENT_TIMESTAMP": "CURRENT_TIMESTAMP",
 	"LOCALTIME":         "CURRENT_TIMESTAMP",
 	"LOCALTIMESTAMP":    "CURRENT_TIMESTAMP",
+	"UTC_TIMESTAMP":     "UTC_TIMESTAMP",
+	"UTC_DATE":          "UTC_DATE",
+	"UTC_TIME":          "UTC_TIME",
 }
 
 func isKeywordIdentifier(tok Token, keyword string) bool {
@@ -1156,6 +1159,14 @@ func (p *Parser) parseFunctionCall(name string) (Expression, error) {
 	// Check for OVER clause (window function)
 	if p.current().Type == TokenOver {
 		return p.parseWindowExpr(toUpperFast(name), args, filter)
+	}
+
+	// TIMESTAMPDIFF(unit, a, b) and TIMESTAMPADD(unit, n, t) take a bare
+	// unit keyword (DAY, SQL_TSI_DAY), which parsed as a column reference.
+	if fn := toUpperFast(name); (fn == "TIMESTAMPDIFF" || fn == "TIMESTAMPADD") && len(args) > 0 {
+		if id, ok := args[0].(*Identifier); ok {
+			args[0] = &StringLiteral{Value: strings.TrimPrefix(toUpperFast(id.Name), "SQL_TSI_")}
+		}
 	}
 
 	if p.variables != nil && len(args) == 0 && !distinct && filter == nil {

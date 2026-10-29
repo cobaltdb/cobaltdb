@@ -739,34 +739,87 @@ func (p *Parser) parseProcedureBody() ([]Statement, error) {
 }
 
 // parseBegin parses BEGIN TRANSACTION
+// parseBegin parses BEGIN [WORK | TRANSACTION] and START TRANSACTION
+// [characteristic, ...], where a characteristic is READ ONLY, READ WRITE
+// or WITH CONSISTENT SNAPSHOT (mysqldump --single-transaction sends it).
+// A consistent snapshot is accepted but not provided: reads are read
+// committed.
 func (p *Parser) parseBegin() (*BeginStmt, error) {
 	stmt := &BeginStmt{}
-	p.advance() // consume BEGIN
+	p.advance() // consume BEGIN / START
 
-	_ = p.match(TokenTransaction) // optional
-
-	if p.current().Type == TokenIdentifier && toUpperFast(p.current().Literal) == "READ" {
+	if !p.match(TokenTransaction) && isKeywordIdentifier(p.current(), "WORK") {
 		p.advance()
-		if p.current().Type == TokenIdentifier && toUpperFast(p.current().Literal) == "ONLY" {
-			p.advance()
-			stmt.ReadOnly = true
-		}
 	}
 
-	return stmt, nil
+	for {
+		switch {
+		case isKeywordIdentifier(p.current(), "READ"):
+			p.advance()
+			switch {
+			case isKeywordIdentifier(p.current(), "ONLY"):
+				stmt.ReadOnly = true
+			case isKeywordIdentifier(p.current(), "WRITE"):
+			default:
+				return nil, fmt.Errorf("expected ONLY or WRITE after READ, got %s", p.current().Literal)
+			}
+			p.advance()
+		case p.current().Type == TokenWith && isKeywordIdentifier(p.peek(), "CONSISTENT"):
+			p.advance()
+			p.advance()
+			if !isKeywordIdentifier(p.current(), "SNAPSHOT") {
+				return nil, fmt.Errorf("expected SNAPSHOT, got %s", p.current().Literal)
+			}
+			p.advance()
+		default:
+			return stmt, nil
+		}
+		if !p.match(TokenComma) {
+			return stmt, nil
+		}
+	}
+}
+
+// skipCompletionType skips WORK and AND NO CHAIN / NO RELEASE after
+// COMMIT or ROLLBACK. AND CHAIN and RELEASE are not supported.
+func (p *Parser) skipCompletionType() error {
+	if !p.match(TokenTransaction) && isKeywordIdentifier(p.current(), "WORK") {
+		p.advance()
+	}
+	if p.current().Type == TokenAnd {
+		p.advance()
+		if p.current().Type != TokenNo {
+			return fmt.Errorf("AND CHAIN is not supported")
+		}
+		p.advance()
+		if !isKeywordIdentifier(p.current(), "CHAIN") {
+			return fmt.Errorf("expected CHAIN, got %s", p.current().Literal)
+		}
+		p.advance()
+	}
+	if p.current().Type == TokenNo && p.peek().Type == TokenRelease {
+		p.advance()
+		p.advance()
+	}
+	return nil
 }
 
 // parseCommit parses COMMIT
 func (p *Parser) parseCommit() (*CommitStmt, error) {
 	p.advance() // consume COMMIT
-	p.match(TokenTransaction)
+	if err := p.skipCompletionType(); err != nil {
+		return nil, err
+	}
 	return &CommitStmt{}, nil
 }
 
 // parseRollback parses ROLLBACK
 func (p *Parser) parseRollback() (Statement, error) {
 	p.advance() // consume ROLLBACK
-	// Check for ROLLBACK TO [SAVEPOINT] name
+	if isKeywordIdentifier(p.current(), "WORK") && p.peek().Type == TokenTo {
+		p.advance()
+	}
+	// Check for ROLLBACK [WORK] TO [SAVEPOINT] name
 	if p.match(TokenTo) {
 		p.match(TokenSavepoint) // optional SAVEPOINT keyword
 		name, err := p.parseSavepointName()
@@ -775,7 +828,9 @@ func (p *Parser) parseRollback() (Statement, error) {
 		}
 		return &RollbackStmt{ToSavepoint: name}, nil
 	}
-	p.match(TokenTransaction)
+	if err := p.skipCompletionType(); err != nil {
+		return nil, err
+	}
 	return &RollbackStmt{}, nil
 }
 

@@ -122,13 +122,13 @@ func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []
 				continue
 			}
 
-			updateSet, substErr := substituteUpsertValuesInSetClauses(stmt.OnConflict.DoUpdate, colPos, row)
+			updateSet, substErr := substituteUpsertValuesInSetClauses(stmt.OnConflict.DoUpdate, colPos, row, stmt.OnConflict.RowAlias)
 			if substErr != nil {
 				return Result{}, substErr
 			}
 			updWhere := where
 			if stmt.OnConflict.Where != nil {
-				cond, condErr := substituteUpsertValuesExpr(stmt.OnConflict.Where, colPos, row)
+				cond, condErr := substituteUpsertValuesExpr(stmt.OnConflict.Where, colPos, row, stmt.OnConflict.RowAlias)
 				if condErr != nil {
 					return Result{}, condErr
 				}
@@ -212,11 +212,11 @@ func (db *DB) upsertConflictTargets(tableName string, table *catalog.TableDef) [
 	return targets
 }
 
-func substituteUpsertValuesInSetClauses(set []*query.SetClause, colPos map[string]int, row []query.Expression) ([]*query.SetClause, error) {
+func substituteUpsertValuesInSetClauses(set []*query.SetClause, colPos map[string]int, row []query.Expression, alias string) ([]*query.SetClause, error) {
 	result := make([]*query.SetClause, len(set))
 	for i, clause := range set {
 		newClause := *clause
-		value, err := substituteUpsertValuesExpr(clause.Value, colPos, row)
+		value, err := substituteUpsertValuesExpr(clause.Value, colPos, row, alias)
 		if err != nil {
 			return nil, err
 		}
@@ -226,7 +226,7 @@ func substituteUpsertValuesInSetClauses(set []*query.SetClause, colPos map[strin
 	return result, nil
 }
 
-func substituteUpsertValuesExpr(expr query.Expression, colPos map[string]int, row []query.Expression) (query.Expression, error) {
+func substituteUpsertValuesExpr(expr query.Expression, colPos map[string]int, row []query.Expression, alias string) (query.Expression, error) {
 	if expr == nil {
 		return nil, nil
 	}
@@ -236,12 +236,12 @@ func substituteUpsertValuesExpr(expr query.Expression, colPos map[string]int, ro
 		// EXCLUDED.col (PostgreSQL/SQLite ON CONFLICT) names the row proposed
 		// for insertion, like MySQL's VALUES(col). Left alone it bound to the
 		// target table and silently read the existing row instead.
-		if strings.EqualFold(e.Table, "excluded") {
+		if isUpsertRowRef(e.Table, alias) {
 			return upsertProposedValue(e.Column, colPos, row)
 		}
 		return query.CloneExpression(e), nil
 	case *query.ColumnRef:
-		if strings.EqualFold(e.Table, "excluded") {
+		if isUpsertRowRef(e.Table, alias) {
 			return upsertProposedValue(e.Column, colPos, row)
 		}
 		return query.CloneExpression(e), nil
@@ -262,33 +262,33 @@ func substituteUpsertValuesExpr(expr query.Expression, colPos map[string]int, ro
 		}
 		args := make([]query.Expression, len(e.Args))
 		for i, arg := range e.Args {
-			v, err := substituteUpsertValuesExpr(arg, colPos, row)
+			v, err := substituteUpsertValuesExpr(arg, colPos, row, alias)
 			if err != nil {
 				return nil, err
 			}
 			args[i] = v
 		}
-		orderBy, err := substituteUpsertValuesOrderBy(e.OrderBy, colPos, row)
+		orderBy, err := substituteUpsertValuesOrderBy(e.OrderBy, colPos, row, alias)
 		if err != nil {
 			return nil, err
 		}
-		filter, err := substituteUpsertValuesExpr(e.Filter, colPos, row)
+		filter, err := substituteUpsertValuesExpr(e.Filter, colPos, row, alias)
 		if err != nil {
 			return nil, err
 		}
 		return &query.FunctionCall{Name: e.Name, Args: args, Distinct: e.Distinct, OrderBy: orderBy, Filter: filter}, nil
 	case *query.BinaryExpr:
-		left, err := substituteUpsertValuesExpr(e.Left, colPos, row)
+		left, err := substituteUpsertValuesExpr(e.Left, colPos, row, alias)
 		if err != nil {
 			return nil, err
 		}
-		right, err := substituteUpsertValuesExpr(e.Right, colPos, row)
+		right, err := substituteUpsertValuesExpr(e.Right, colPos, row, alias)
 		if err != nil {
 			return nil, err
 		}
 		return &query.BinaryExpr{Left: left, Operator: e.Operator, Right: right}, nil
 	case *query.UnaryExpr:
-		v, err := substituteUpsertValuesExpr(e.Expr, colPos, row)
+		v, err := substituteUpsertValuesExpr(e.Expr, colPos, row, alias)
 		if err != nil {
 			return nil, err
 		}
@@ -297,52 +297,52 @@ func substituteUpsertValuesExpr(expr query.Expression, colPos map[string]int, ro
 		newCase := &query.CaseExpr{}
 		var err error
 		if e.Expr != nil {
-			newCase.Expr, err = substituteUpsertValuesExpr(e.Expr, colPos, row)
+			newCase.Expr, err = substituteUpsertValuesExpr(e.Expr, colPos, row, alias)
 			if err != nil {
 				return nil, err
 			}
 		}
 		newCase.Whens = make([]*query.WhenClause, len(e.Whens))
 		for i, when := range e.Whens {
-			cond, err := substituteUpsertValuesExpr(when.Condition, colPos, row)
+			cond, err := substituteUpsertValuesExpr(when.Condition, colPos, row, alias)
 			if err != nil {
 				return nil, err
 			}
-			res, err := substituteUpsertValuesExpr(when.Result, colPos, row)
+			res, err := substituteUpsertValuesExpr(when.Result, colPos, row, alias)
 			if err != nil {
 				return nil, err
 			}
 			newCase.Whens[i] = &query.WhenClause{Condition: cond, Result: res}
 		}
 		if e.Else != nil {
-			newCase.Else, err = substituteUpsertValuesExpr(e.Else, colPos, row)
+			newCase.Else, err = substituteUpsertValuesExpr(e.Else, colPos, row, alias)
 			if err != nil {
 				return nil, err
 			}
 		}
 		return newCase, nil
 	case *query.BetweenExpr:
-		ex, err := substituteUpsertValuesExpr(e.Expr, colPos, row)
+		ex, err := substituteUpsertValuesExpr(e.Expr, colPos, row, alias)
 		if err != nil {
 			return nil, err
 		}
-		lower, err := substituteUpsertValuesExpr(e.Lower, colPos, row)
+		lower, err := substituteUpsertValuesExpr(e.Lower, colPos, row, alias)
 		if err != nil {
 			return nil, err
 		}
-		upper, err := substituteUpsertValuesExpr(e.Upper, colPos, row)
+		upper, err := substituteUpsertValuesExpr(e.Upper, colPos, row, alias)
 		if err != nil {
 			return nil, err
 		}
 		return &query.BetweenExpr{Expr: ex, Lower: lower, Upper: upper, Not: e.Not}, nil
 	case *query.InExpr:
-		ex, err := substituteUpsertValuesExpr(e.Expr, colPos, row)
+		ex, err := substituteUpsertValuesExpr(e.Expr, colPos, row, alias)
 		if err != nil {
 			return nil, err
 		}
 		list := make([]query.Expression, len(e.List))
 		for i, item := range e.List {
-			v, err := substituteUpsertValuesExpr(item, colPos, row)
+			v, err := substituteUpsertValuesExpr(item, colPos, row, alias)
 			if err != nil {
 				return nil, err
 			}
@@ -350,27 +350,27 @@ func substituteUpsertValuesExpr(expr query.Expression, colPos map[string]int, ro
 		}
 		return &query.InExpr{Expr: ex, List: list, Not: e.Not, Subquery: e.Subquery}, nil
 	case *query.LikeExpr:
-		ex, err := substituteUpsertValuesExpr(e.Expr, colPos, row)
+		ex, err := substituteUpsertValuesExpr(e.Expr, colPos, row, alias)
 		if err != nil {
 			return nil, err
 		}
-		pattern, err := substituteUpsertValuesExpr(e.Pattern, colPos, row)
+		pattern, err := substituteUpsertValuesExpr(e.Pattern, colPos, row, alias)
 		if err != nil {
 			return nil, err
 		}
-		escape, err := substituteUpsertValuesExpr(e.Escape, colPos, row)
+		escape, err := substituteUpsertValuesExpr(e.Escape, colPos, row, alias)
 		if err != nil {
 			return nil, err
 		}
 		return &query.LikeExpr{Expr: ex, Pattern: pattern, Not: e.Not, Escape: escape}, nil
 	case *query.IsNullExpr:
-		ex, err := substituteUpsertValuesExpr(e.Expr, colPos, row)
+		ex, err := substituteUpsertValuesExpr(e.Expr, colPos, row, alias)
 		if err != nil {
 			return nil, err
 		}
 		return &query.IsNullExpr{Expr: ex, Not: e.Not}, nil
 	case *query.CastExpr:
-		ex, err := substituteUpsertValuesExpr(e.Expr, colPos, row)
+		ex, err := substituteUpsertValuesExpr(e.Expr, colPos, row, alias)
 		if err != nil {
 			return nil, err
 		}
@@ -378,23 +378,23 @@ func substituteUpsertValuesExpr(expr query.Expression, colPos map[string]int, ro
 		cp.Expr = ex
 		return &cp, nil
 	case *query.AliasExpr:
-		ex, err := substituteUpsertValuesExpr(e.Expr, colPos, row)
+		ex, err := substituteUpsertValuesExpr(e.Expr, colPos, row, alias)
 		if err != nil {
 			return nil, err
 		}
 		return &query.AliasExpr{Expr: ex, Alias: e.Alias}, nil
 	case *query.JSONPathExpr:
-		col, err := substituteUpsertValuesExpr(e.Column, colPos, row)
+		col, err := substituteUpsertValuesExpr(e.Column, colPos, row, alias)
 		if err != nil {
 			return nil, err
 		}
 		return &query.JSONPathExpr{Column: col, Path: e.Path, AsText: e.AsText}, nil
 	case *query.JSONContainsExpr:
-		col, err := substituteUpsertValuesExpr(e.Column, colPos, row)
+		col, err := substituteUpsertValuesExpr(e.Column, colPos, row, alias)
 		if err != nil {
 			return nil, err
 		}
-		val, err := substituteUpsertValuesExpr(e.Value, colPos, row)
+		val, err := substituteUpsertValuesExpr(e.Value, colPos, row, alias)
 		if err != nil {
 			return nil, err
 		}
@@ -404,7 +404,7 @@ func substituteUpsertValuesExpr(expr query.Expression, colPos map[string]int, ro
 	}
 }
 
-func substituteUpsertValuesOrderBy(orderBy []*query.OrderByExpr, colPos map[string]int, row []query.Expression) ([]*query.OrderByExpr, error) {
+func substituteUpsertValuesOrderBy(orderBy []*query.OrderByExpr, colPos map[string]int, row []query.Expression, alias string) ([]*query.OrderByExpr, error) {
 	if len(orderBy) == 0 {
 		return nil, nil
 	}
@@ -413,7 +413,7 @@ func substituteUpsertValuesOrderBy(orderBy []*query.OrderByExpr, colPos map[stri
 		if ob == nil {
 			continue
 		}
-		expr, err := substituteUpsertValuesExpr(ob.Expr, colPos, row)
+		expr, err := substituteUpsertValuesExpr(ob.Expr, colPos, row, alias)
 		if err != nil {
 			return nil, err
 		}
@@ -425,6 +425,12 @@ func substituteUpsertValuesOrderBy(orderBy []*query.OrderByExpr, colPos map[stri
 }
 
 // upsertProposedValue returns the inserted-row expression for column col.
+// isUpsertRowRef reports whether table names the row proposed for
+// insertion: EXCLUDED, or the INSERT's row alias (VALUES (...) AS alias).
+func isUpsertRowRef(table, alias string) bool {
+	return strings.EqualFold(table, "excluded") || (alias != "" && strings.EqualFold(table, alias))
+}
+
 func upsertProposedValue(col string, colPos map[string]int, row []query.Expression) (query.Expression, error) {
 	pos, ok := colPos[strings.ToLower(col)]
 	if !ok || pos >= len(row) {

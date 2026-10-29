@@ -19,6 +19,10 @@ func (p *Parser) parseCreate() (Statement, error) {
 		orReplace = true
 	}
 
+	if !orReplace && (isKeywordIdentifier(p.current(), "DATABASE") || isKeywordIdentifier(p.current(), "SCHEMA")) {
+		return p.parseCreateDatabase()
+	}
+
 	temporary := false
 	if isKeywordIdentifier(p.current(), "TEMP") || isKeywordIdentifier(p.current(), "TEMPORARY") {
 		temporary = true
@@ -1443,8 +1447,38 @@ func (p *Parser) parseDropPolicy() (*DropPolicyStmt, error) {
 }
 
 // parseDrop parses a DROP statement
+// parseCreateDatabase parses CREATE {DATABASE | SCHEMA} [IF NOT EXISTS]
+// name [options]; the options (character set, collation, ...) are skipped.
+func (p *Parser) parseCreateDatabase() (*CreateDatabaseStmt, error) {
+	p.advance() // consume DATABASE / SCHEMA
+	stmt := &CreateDatabaseStmt{}
+	if p.match(TokenIf) {
+		if _, err := p.expect(TokenNot); err != nil {
+			return nil, err
+		}
+		if _, err := p.expect(TokenExists); err != nil {
+			return nil, err
+		}
+		stmt.IfNotExists = true
+	}
+	name := p.current()
+	if name.Type != TokenIdentifier {
+		return nil, fmt.Errorf("expected database name, got %s", name.Literal)
+	}
+	stmt.Name = name.Literal
+	p.advance()
+	for p.current().Type != TokenEOF && p.current().Type != TokenSemicolon {
+		p.advance()
+	}
+	return stmt, nil
+}
+
 func (p *Parser) parseDrop() (Statement, error) {
 	p.advance() // consume DROP
+	// DROP TEMPORARY TABLE: temporary tables are dropped like others.
+	if isKeywordIdentifier(p.current(), "TEMPORARY") && p.peek().Type == TokenTable {
+		p.advance()
+	}
 
 	switch p.current().Type {
 	case TokenTable:
@@ -1810,7 +1844,7 @@ func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 			return fmt.Errorf("expected SET DEFAULT or DROP DEFAULT after ALTER COLUMN %s", name)
 		}
 
-	case TokenIdentifier, TokenDefault:
+	case TokenIdentifier, TokenDefault, TokenAutoIncrement:
 		word := strings.ToUpper(p.current().Literal)
 		switch {
 		case word == "MODIFY":
