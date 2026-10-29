@@ -351,6 +351,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- MySQL `FROM DUAL` (including the `INSERT ... SELECT ... FROM DUAL WHERE NOT EXISTS (...)` conditional insert), `REGEXP_SUBSTR`, `REGEXP_INSTR` and `SET @v := expr`.
 - Subqueries in expressions may contain UNION/INTERSECT/EXCEPT (`WHERE x IN (SELECT ... UNION SELECT ...)`, scalar and EXISTS subqueries), and `x op ANY|SOME|ALL (SELECT ...)` comparisons are supported.
 - MySQL multi-statement queries (`CLIENT_MULTI_STATEMENTS`, e.g.
   go-sql-driver's `multiStatements=true`, mysql2's `multipleStatements`):

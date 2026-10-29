@@ -301,6 +301,9 @@ const (
 
 	// TRUNCATE TABLE
 	TokenTruncate
+
+	// := (MySQL assignment, accepted in SET)
+	TokenAssign
 )
 
 // Token represents a lexical token
@@ -631,6 +634,8 @@ func TokenTypeString(t TokenType) string {
 		return ">="
 	case TokenFatArrow:
 		return "=>"
+	case TokenAssign:
+		return ":="
 	case TokenLParen:
 		return "("
 	case TokenRParen:

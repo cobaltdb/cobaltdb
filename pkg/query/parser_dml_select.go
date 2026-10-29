@@ -33,7 +33,12 @@ func (p *Parser) parseSelect() (*SelectStmt, error) {
 
 	// FROM
 	if p.match(TokenFrom) {
-		if err := p.parseFromAndJoins(stmt); err != nil {
+		// MySQL's FROM DUAL names no table: SELECT 1 FROM DUAL is SELECT 1
+		// (and INSERT ... SELECT ... FROM DUAL WHERE NOT EXISTS (...) is a
+		// common conditional insert).
+		if isKeywordIdentifier(p.current(), "DUAL") && !isDualContinuation(p.peek()) {
+			p.advance()
+		} else if err := p.parseFromAndJoins(stmt); err != nil {
 			return nil, err
 		}
 	}
@@ -450,6 +455,16 @@ func (p *Parser) parseTableRef() (*TableRef, error) {
 	}
 
 	return ref, nil
+}
+
+// isDualContinuation reports whether tok after FROM DUAL makes DUAL an
+// ordinary table reference (a join, alias or list).
+func isDualContinuation(tok Token) bool {
+	switch tok.Type {
+	case TokenComma, TokenDot, TokenJoin, TokenInner, TokenLeft, TokenRight, TokenCross, TokenAs, TokenIdentifier:
+		return true
+	}
+	return false
 }
 
 // parseSubquerySelect parses the SELECT of an expression subquery (scalar,
@@ -1963,6 +1978,13 @@ func (p *Parser) parseExplain() (Statement, error) {
 // parseSetVar parses SET <variable> = <value> (for MySQL compatibility)
 func (p *Parser) parseSetVar() (Statement, error) {
 	p.advance() // consume SET
+	// SET @v := expr is SET @v = expr.
+	for i := p.pos; i < len(p.tokens) && p.tokens[i].Type != TokenSemicolon; i++ {
+		if p.tokens[i].Type == TokenAssign {
+			p.tokens[i].Type = TokenEq
+			p.tokens[i].Literal = "="
+		}
+	}
 	start := p.pos
 	assignments := p.parseSetAssignments()
 	p.pos = start

@@ -137,6 +137,15 @@ func (l *Lexer) NextToken() Token {
 			tok = newToken(TokenEq, l.ch, l.line, l.column)
 			l.readChar()
 		}
+	case ':':
+		if l.peekChar() == '=' {
+			l.readChar()
+			tok = Token{Type: TokenAssign, Literal: ":=", Line: l.line, Column: l.column - 1}
+			l.readChar()
+		} else {
+			tok = newToken(TokenIllegal, l.ch, l.line, l.column)
+			l.readChar()
+		}
 	case '!':
 		if l.peekChar() == '=' {
 			ch := l.ch
