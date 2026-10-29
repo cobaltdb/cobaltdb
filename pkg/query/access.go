@@ -92,6 +92,11 @@ func RequiredTableAccess(stmt Statement) (checks []TableAccess, adminOnly, table
 		}
 	case *ShowIndexStmt:
 		add(s.Table, "SELECT")
+	case *DoStmt:
+		return RequiredTableAccess(&SelectStmt{Columns: s.Exprs})
+	case *PrepareStmt, *DeallocatePrepareStmt:
+		// Only names text in the session; EXECUTE runs it.
+		return nil, false, true
 	case *TableMaintenanceStmt:
 		// MySQL: CHECK and CHECKSUM need SELECT; ANALYZE, OPTIMIZE and
 		// REPAIR need SELECT and INSERT.

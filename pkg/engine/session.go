@@ -24,6 +24,7 @@ type Session struct {
 	ansiQuotes          bool // sql_mode has ANSI_QUOTES
 	userVars            map[string]interface{}
 	systemVars          map[string]interface{}
+	prepared            map[string]string // PREPARE name -> statement text
 	tableFilter         func(table string) bool
 }
 

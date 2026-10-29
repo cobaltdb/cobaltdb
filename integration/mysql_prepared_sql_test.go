@@ -1,0 +1,104 @@
+package integration
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/cobaltdb/cobaltdb/pkg/engine"
+	"github.com/cobaltdb/cobaltdb/pkg/protocol"
+	_ "github.com/go-sql-driver/mysql"
+)
+
+// DO and SQL-level prepared statements (PREPARE / EXECUTE ... USING /
+// DEALLOCATE PREPARE), used by migration scripts for dynamic SQL and by
+// DO GET_LOCK(...), failed to parse.
+func TestMySQLPreparedSQLAndDo(t *testing.T) {
+	edb, err := engine.Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer edb.Close()
+	srv := protocol.NewMySQLServer(edb, "8.0.36-CobaltDB")
+	if err := srv.Listen("127.0.0.1:0"); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	db, err := sql.Open("mysql", fmt.Sprintf("app@tcp(%s)/?timeout=3s&readTimeout=10s", srv.Addr()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	exec := func(stmts ...string) {
+		t.Helper()
+		for _, s := range stmts {
+			if _, err := conn.ExecContext(ctx, s); err != nil {
+				t.Fatalf("%s: %v", s, err)
+			}
+		}
+	}
+	exec(
+		"CREATE TABLE t (id INT PRIMARY KEY, v VARCHAR(10))",
+		"PREPARE ins FROM 'INSERT INTO t VALUES (?, ?)'",
+		"SET @id = 1, @v = 'one'",
+		"EXECUTE ins USING @id, @v",
+		"SET @id = 2, @v = 'two'",
+		"EXECUTE ins USING @id, @v",
+		// Dynamic SQL built in a variable, as migration scripts do.
+		"SET @ddl = CONCAT('ALTER TABLE t ADD COLUMN ', 'n', ' INT DEFAULT 7')",
+		"PREPARE ddl FROM @ddl",
+		"EXECUTE ddl",
+		"DEALLOCATE PREPARE ddl",
+		"PREPARE sel FROM 'SELECT v, n FROM t WHERE id > ? ORDER BY id'",
+		"SET @min = 0",
+		"DO GET_LOCK('migration', 5), 1 + 1",
+	)
+	rows, err := conn.QueryContext(ctx, "EXECUTE sel USING @min")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for rows.Next() {
+		var v string
+		var n int
+		if err := rows.Scan(&v, &n); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, fmt.Sprintf("%s:%d", v, n))
+	}
+	rows.Close()
+	if strings.Join(got, ",") != "one:7,two:7" {
+		t.Errorf("EXECUTE sel: %v", got)
+	}
+	// DO took the named lock for this session.
+	var holder sql.NullInt64
+	if err := db.QueryRowContext(ctx, "SELECT IS_USED_LOCK('migration')").Scan(&holder); err != nil || !holder.Valid {
+		t.Errorf("DO GET_LOCK: lock holder %v, %v", holder, err)
+	}
+	exec("DROP PREPARE sel")
+	for _, bad := range []struct{ sql, want string }{
+		{"EXECUTE sel USING @min", "unknown prepared statement"},
+		{"EXECUTE ins USING @id", "incorrect arguments to EXECUTE"},
+		{"DEALLOCATE PREPARE nope", "unknown prepared statement"},
+		{"PREPARE bad FROM 'SELEC 1'", "parse error"},
+		{"PREPARE bad FROM @nope", "does not hold statement text"},
+	} {
+		if _, err := conn.ExecContext(ctx, bad.sql); err == nil || !strings.Contains(err.Error(), bad.want) {
+			t.Errorf("%s: %v, want %q", bad.sql, err, bad.want)
+		}
+	}
+	// Prepared statements belong to their session.
+	if _, err := db.ExecContext(ctx, "EXECUTE ins USING @id, @v"); err == nil {
+		t.Error("another connection executed this session's prepared statement")
+	}
+}

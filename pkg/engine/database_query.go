@@ -165,6 +165,38 @@ func (db *DB) getPreparedStatement(sql string, args ...interface{}) (query.State
 	return parsedStmt, nil
 }
 
+// parseForSession parses sql as the context's session reads it: session
+// variables (@v, @@v) are substituted at parse time, and a MySQL session
+// reads "text" as a string, so such statements are parsed for the
+// session, uncached; others come from the statement cache.
+func (db *DB) parseForSession(ctx context.Context, sql string, args []interface{}) (query.Statement, error) {
+	sess := sessionFrom(ctx)
+	opts := query.ParseOptions{Strict: db.options.Security.StrictSQLParsing}
+	if sess != nil && strings.Contains(sql, `"`) && sess.doubleQuotesAreStrings() {
+		opts.DoubleQuotedStrings = true
+	}
+	if sess != nil && query.SessionDependent(sql) && sess.hasVariables() {
+		opts.Variables = sess.variable
+	}
+	var stmt query.Statement
+	var err error
+	if opts.DoubleQuotedStrings || opts.Variables != nil {
+		if n := query.CountPlaceholders(sql); n > len(args) {
+			return nil, fmt.Errorf("parse error: statement has %d placeholder(s) but %d argument(s) were provided", n, len(args))
+		}
+		stmt, err = query.ParseWith(sql, opts)
+		if err == nil {
+			annotateDDLRawSQL(stmt, sql)
+		}
+	} else {
+		stmt, err = db.getPreparedStatement(sql, args...)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("parse error: %w", err)
+	}
+	return stmt, nil
+}
+
 func annotateDDLRawSQL(stmt query.Statement, sql string) {
 	normalized := query.StripExecutableComments(strings.TrimSpace(sql))
 	switch s := stmt.(type) {
@@ -371,32 +403,9 @@ func (db *DB) runStatement(ctx context.Context, methodName, sql string, args ...
 		if db.closed.Load() {
 			return ErrDatabaseClosed
 		}
-		// Session variables (@v, @@v) are substituted at parse time, and
-		// a MySQL session reads "text" as a string, so such statements are
-		// parsed for the session, uncached.
-		sess := sessionFrom(ctx)
-		opts := query.ParseOptions{Strict: db.options.Security.StrictSQLParsing}
-		if sess != nil && strings.Contains(sql, `"`) && sess.doubleQuotesAreStrings() {
-			opts.DoubleQuotedStrings = true
-		}
-		if sess != nil && query.SessionDependent(sql) && sess.hasVariables() {
-			opts.Variables = sess.variable
-		}
 		var parseErr error
-		if opts.DoubleQuotedStrings || opts.Variables != nil {
-			if n := query.CountPlaceholders(sql); n > len(args) {
-				return fmt.Errorf("parse error: statement has %d placeholder(s) but %d argument(s) were provided", n, len(args))
-			}
-			stmt, parseErr = query.ParseWith(sql, opts)
-			if parseErr == nil {
-				annotateDDLRawSQL(stmt, sql)
-			}
-		} else {
-			// Try to use cached prepared statement
-			stmt, parseErr = db.getPreparedStatement(sql, args...)
-		}
-		if parseErr != nil {
-			return fmt.Errorf("parse error: %w", parseErr)
+		if stmt, parseErr = db.parseForSession(ctx, sql, args); parseErr != nil {
+			return parseErr
 		}
 		// Feed statement to index advisor for pattern analysis
 		if db.indexAdvisor != nil {

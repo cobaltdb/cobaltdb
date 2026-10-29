@@ -727,6 +727,25 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 			db.auditLogger.Log(audit.EventAdmin, auditUser(ctx), "REINDEX")
 		}
 		return Result{}, nil
+	case *query.DoStmt:
+		return Result{}, db.executeDo(ctx, sqlText, s, args)
+	case *query.PrepareStmt:
+		return Result{}, db.executePrepare(ctx, s)
+	case *query.DeallocatePrepareStmt:
+		return Result{}, db.executeDeallocatePrepare(ctx, s)
+	case *query.ExecutePreparedStmt:
+		text, inner, innerArgs, err := db.preparedExecution(ctx, s)
+		if err != nil {
+			return Result{}, err
+		}
+		if isProcedureResultStatement(inner) {
+			rows, err := db.query(ctx, text, inner, innerArgs)
+			if err != nil {
+				return Result{}, err
+			}
+			return Result{}, rows.Close()
+		}
+		return db.execute(ctx, text, inner, innerArgs)
 	case *query.TableMaintenanceStmt:
 		// Exec of a statement that returns rows: run it, drop the rows.
 		rows, err := db.executeTableMaintenance(ctx, s)
@@ -923,6 +942,12 @@ func (db *DB) query(ctx context.Context, sqlText string, stmt query.Statement, a
 		return db.executeExplainQuery(ctx, s)
 	case *query.TableMaintenanceStmt:
 		return db.executeTableMaintenance(ctx, s)
+	case *query.ExecutePreparedStmt:
+		text, inner, innerArgs, err := db.preparedExecution(ctx, s)
+		if err != nil {
+			return nil, err
+		}
+		return db.query(ctx, text, inner, innerArgs)
 	case *query.InsertStmt:
 		if len(s.Returning) > 0 {
 			return db.queryWriteWithReplication(sqlText, args, func() (*Rows, error) {

@@ -432,6 +432,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   continue `c.sequence` rather than restart at 1. `CREATE DATABASE` is a no-op
   (`CreateDatabaseStmt`), and `START TRANSACTION WITH CONSISTENT SNAPSHOT`
   is accepted without providing a snapshot.
+  SQL-level `PREPARE`/`EXECUTE`/`DEALLOCATE PREPARE` keep statement text
+  in the session (`Session.prepared`, `pkg/engine/prepared_sql.go`);
+  EXECUTE parses it again with `parseForSession` (the parse step of
+  `runStatement`) and binds the USING user variables to its placeholders.
+  `DO` runs its expressions as a SELECT without FROM (so named locks work).
   `LAST_INSERT_ID()`, `ROW_COUNT()`, `FOUND_ROWS()` and
   `DATABASE()`/`SCHEMA()` are session values substituted the same way
   (`sessionFunctionVariable`, `query.SessionDependent`,

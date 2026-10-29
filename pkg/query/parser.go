@@ -98,6 +98,9 @@ func (p *Parser) parseStatement() (Statement, error) {
 	if op, ok := p.tableMaintenanceOp(); ok {
 		return p.parseTableMaintenance(op)
 	}
+	if stmt, ok, err := p.parsePreparedSQLStatement(); ok {
+		return stmt, err
+	}
 
 	switch p.current().Type {
 	case TokenWith:
