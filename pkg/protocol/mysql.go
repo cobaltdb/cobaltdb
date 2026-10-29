@@ -234,6 +234,12 @@ type MySQLServer struct {
 	closed     bool
 
 	lastPanic atomic.Value
+
+	// Status counters (SHOW STATUS; mysql_status.go).
+	connections     atomic.Int64
+	abortedConnects atomic.Int64
+	maxUsed         atomic.Int64
+	removeStatus    func()
 }
 
 // MySQLPanicRecovery describes the last recovered client-handler panic.
@@ -246,7 +252,7 @@ type MySQLPanicRecovery struct {
 
 // NewMySQLServer creates a new MySQL-compatible server
 func NewMySQLServer(db *engine.DB, version string) *MySQLServer {
-	return &MySQLServer{
+	s := &MySQLServer{
 		db:             db,
 		version:        sanitizeMySQLServerVersion(version),
 		clients:        make(map[uint32]net.Conn),
@@ -254,6 +260,10 @@ func NewMySQLServer(db *engine.DB, version string) *MySQLServer {
 		maxConnections: defaultMaxMySQLConnections,
 		stopChan:       make(chan struct{}),
 	}
+	if db != nil {
+		s.removeStatus = db.AddStatusSource(s.statusVariables)
+	}
+	return s
 }
 
 func sanitizeMySQLServerVersion(version string) string {
@@ -506,6 +516,9 @@ func (s *MySQLServer) Close() error {
 		return nil
 	}
 	s.closed = true
+	if s.removeStatus != nil {
+		s.removeStatus()
+	}
 	// Signal accept loop to stop
 	close(s.stopChan)
 
@@ -624,7 +637,11 @@ func (s *MySQLServer) handleConnection(conn net.Conn) {
 	s.nextID++
 	connID := s.nextID
 	s.clients[connID] = conn
+	if n := int64(len(s.clients)); n > s.maxUsed.Load() {
+		s.maxUsed.Store(n)
+	}
 	s.mu.Unlock()
+	s.connections.Add(1)
 
 	var client *MySQLClient
 
@@ -665,14 +682,17 @@ func (s *MySQLServer) handleConnection(conn net.Conn) {
 
 	// Send handshake
 	if err := client.sendHandshake(); err != nil {
+		s.abortedConnects.Add(1)
 		return
 	}
 
 	// Read handshake response
 	if err := conn.SetReadDeadline(time.Now().Add(mysqlHandshakeTimeout)); err != nil {
+		s.abortedConnects.Add(1)
 		return
 	}
 	if err := client.readHandshakeResponse(); err != nil {
+		s.abortedConnects.Add(1)
 		return
 	}
 
@@ -680,6 +700,7 @@ func (s *MySQLServer) handleConnection(conn net.Conn) {
 	// contribute to the same brute-force lockout used by password logins.
 	if authenticator, enabled := s.authSnapshot(); enabled {
 		if err := client.authenticate(authenticator, auth.SourceFromAddr(conn.RemoteAddr())); err != nil {
+			s.abortedConnects.Add(1)
 			if sendErr := client.sendErrorPacket(1045, fmt.Sprintf("Access denied for user '%s'", client.username)); sendErr != nil {
 				logger.GetGlobalLogger().Errorf("failed to send auth error to client: %v", sendErr)
 			}
@@ -2959,11 +2980,18 @@ func (c *MySQLClient) handleStatistics() error {
 	threads := len(c.server.clients)
 	c.server.mu.Unlock()
 
-	stats := fmt.Sprintf("Uptime: %d  Threads: %d  Queries: %d",
-		int64(time.Since(c.connectTime).Seconds()),
-		threads,
-		0, // Query count not tracked per-server in this version
-	)
+	// MySQL's COM_STATISTICS text (mysqladmin status). Uptime was this
+	// connection's age and Questions always 0.
+	var vars map[string]int64
+	if c.server.db != nil {
+		vars = c.server.db.StatusVariables()
+	}
+	qps := 0.0
+	if up := vars["Uptime"]; up > 0 {
+		qps = float64(vars["Questions"]) / float64(up)
+	}
+	stats := fmt.Sprintf("Uptime: %d  Threads: %d  Questions: %d  Slow queries: %d  Opens: %d  Flush tables: 1  Open tables: %d  Queries per second avg: %.3f",
+		vars["Uptime"], threads, vars["Questions"], vars["Slow_queries"], vars["Opened_tables"], vars["Open_tables"], qps)
 	pkt := []byte(stats)
 	seq := c.sequence + 1
 	c.sequence = seq

@@ -435,6 +435,8 @@ func (db *DB) Exec(ctx context.Context, sql string, args ...interface{}) (result
 	}
 	defer release()
 
+	db.status.countStatement(stmt)
+	defer func() { db.status.observe(time.Since(start)) }()
 	// Metrics
 	if db.metrics != nil {
 		defer func() {
@@ -495,6 +497,7 @@ func (db *DB) Query(ctx context.Context, sql string, args ...interface{}) (rows 
 	}
 	defer release()
 
+	defer func() { db.status.observe(time.Since(start)) }()
 	// Metrics
 	if db.metrics != nil {
 		defer func() {
@@ -518,10 +521,15 @@ func (db *DB) Query(ctx context.Context, sql string, args ...interface{}) (rows 
 			return nil, perr
 		}
 		if done {
+			db.status.countStatement(stmt)
 			return NewRows(nil, nil), nil
 		}
 	}
 	rows, err = db.query(runCtx, sql, stmt, args)
+	if !errors.Is(err, errNotAQuery) {
+		// Not a query: the caller runs it again through Exec, which counts.
+		db.status.countStatement(stmt)
+	}
 	if err == nil {
 		if sess := sessionFrom(runCtx); sess != nil {
 			if err = db.recordFoundRows(runCtx, sess, stmt, args, rows); err != nil {

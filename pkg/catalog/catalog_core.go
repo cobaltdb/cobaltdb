@@ -404,6 +404,7 @@ type PendingIndexUpdate struct {
 
 // Catalog manages database schema metadata
 type Catalog struct {
+	statusProvider       atomic.Value // func() [][2]string, SetStatusProvider
 	mu                   sync.RWMutex
 	tree                 btree.TreeStore
 	tables               map[string]*TableDef

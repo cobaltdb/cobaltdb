@@ -722,6 +722,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   form, so the MySQL protocol declares those types (and packs temporal
   values in binary results). COM_FIELD_LIST still widens integer and float
   types to LONGLONG/DOUBLE because sizes are not enforced.
+- Status variables (`SHOW STATUS`, `information_schema.GLOBAL_STATUS`)
+  come from `DB.StatusVariables` (`pkg/engine/status.go`, wired into the
+  catalog with `SetStatusProvider`): `Exec` counts each statement, `Query`
+  counts unless it returns `errNotAQuery` (the caller falls back to Exec),
+  so a statement is counted once; protocol servers add their connection
+  counters with `DB.AddStatusSource` (`pkg/protocol/mysql_status.go`).
 - MySQL error codes: engine errors go out through `sendEngineError`, which
   maps them to MySQL codes (`mysqlErrorCode`, `mysql_errors.go`; e.g. 1062
   duplicate key, 1213/40001 commit conflict) with the SQLSTATE of the code

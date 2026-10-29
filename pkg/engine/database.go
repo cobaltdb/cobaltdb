@@ -150,6 +150,7 @@ type DB struct {
 
 	// IndexAdvisor analyzes queries and recommends missing indexes
 	indexAdvisor *advisor.IndexAdvisor
+	status       *serverStatus // SHOW STATUS counters (status.go)
 }
 
 // LastPanicRecovery returns the latest panic recovered from Exec or Query.
@@ -935,7 +936,7 @@ func (db *DB) query(ctx context.Context, sqlText string, stmt query.Statement, a
 				return db.executeInsertReturning(ctx, resolved, args)
 			})
 		}
-		return nil, fmt.Errorf("not a query statement: %T", stmt)
+		return nil, fmt.Errorf("%w: %T", errNotAQuery, stmt)
 	case *query.UpdateStmt:
 		if len(s.Returning) > 0 {
 			return db.queryWriteWithReplication(sqlText, args, func() (*Rows, error) {
@@ -946,7 +947,7 @@ func (db *DB) query(ctx context.Context, sqlText string, stmt query.Statement, a
 				return db.executeUpdateReturning(ctx, limited.(*query.UpdateStmt), args)
 			})
 		}
-		return nil, fmt.Errorf("not a query statement: %T", stmt)
+		return nil, fmt.Errorf("%w: %T", errNotAQuery, stmt)
 	case *query.DeleteStmt:
 		if len(s.Returning) > 0 {
 			return db.queryWriteWithReplication(sqlText, args, func() (*Rows, error) {
@@ -957,15 +958,18 @@ func (db *DB) query(ctx context.Context, sqlText string, stmt query.Statement, a
 				return db.executeDeleteReturning(ctx, limited.(*query.DeleteStmt), args)
 			})
 		}
-		return nil, fmt.Errorf("not a query statement: %T", stmt)
+		return nil, fmt.Errorf("%w: %T", errNotAQuery, stmt)
 	case *query.CallProcedureStmt:
 		return db.queryWriteWithReplication(sqlText, args, func() (*Rows, error) {
 			return db.queryCallProcedure(ctx, s, args)
 		})
 	default:
-		return nil, fmt.Errorf("not a query statement: %T", stmt)
+		return nil, fmt.Errorf("%w: %T", errNotAQuery, stmt)
 	}
 }
+
+// errNotAQuery is Query's error for a statement that returns no rows.
+var errNotAQuery = errors.New("not a query statement")
 
 // queryWriteWithReplication executes a write statement issued through the
 // query path (RETURNING clauses, CALL) and replicates it on success. When a

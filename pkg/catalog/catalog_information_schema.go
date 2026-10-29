@@ -114,6 +114,12 @@ func (c *Catalog) registerInformationSchemaTables(stmt *query.SelectStmt) (func(
 	return cleanup, nil
 }
 
+// SetStatusProvider sets the source of information_schema.GLOBAL_STATUS
+// and SESSION_STATUS (SHOW STATUS): name/value pairs, sorted by name.
+func (c *Catalog) SetStatusProvider(fn func() [][2]string) {
+	c.statusProvider.Store(fn)
+}
+
 // informationSchemaTableNames lists the information_schema tables served.
 var informationSchemaTableNames = []string{
 	"character_sets", "check_constraints", "collations", "column_statistics", "columns", "engines",
@@ -321,6 +327,11 @@ func (c *Catalog) informationSchemaResult(table string) (*cteResultSet, error) {
 		add("utf8mb4", "utf8mb4_general_ci", "UTF-8 Unicode", int64(4))
 	case "session_status", "global_status":
 		rs.columns = []string{"VARIABLE_NAME", "VARIABLE_VALUE"}
+		if fn, _ := c.statusProvider.Load().(func() [][2]string); fn != nil {
+			for _, kv := range fn() {
+				add(kv[0], kv[1])
+			}
+		}
 	case "routines":
 		rs.columns = []string{"SPECIFIC_NAME", "ROUTINE_CATALOG", "ROUTINE_SCHEMA", "ROUTINE_NAME", "ROUTINE_TYPE",
 			"DATA_TYPE", "ROUTINE_DEFINITION", "CREATED", "LAST_ALTERED", "ROUTINE_COMMENT", "DEFINER",
