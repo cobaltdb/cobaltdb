@@ -13,14 +13,16 @@ func (p *Parser) parseSelect() (*SelectStmt, error) {
 	p.advance() // consume SELECT
 
 	// DISTINCT?
-	p.skipSelectModifiers()
+	stmt.CalcFoundRows = p.skipSelectModifiers()
 	if p.match(TokenDistinct) {
 		stmt.Distinct = true
 	} else {
 		// ALL is the default SELECT mode; consume it when present.
 		_ = p.match(TokenAll)
 	}
-	p.skipSelectModifiers()
+	if p.skipSelectModifiers() {
+		stmt.CalcFoundRows = true
+	}
 
 	// Column list
 	columns, err := p.parseSelectList()
@@ -142,18 +144,22 @@ func (p *Parser) parseSelect() (*SelectStmt, error) {
 }
 
 // skipSelectModifiers consumes MySQL SELECT modifiers that do not change
-// the result (SQL_NO_CACHE, HIGH_PRIORITY, STRAIGHT_JOIN, ...).
-// SQL_CALC_FOUND_ROWS is accepted too; FOUND_ROWS() is not supported.
-func (p *Parser) skipSelectModifiers() {
+// the result (SQL_NO_CACHE, HIGH_PRIORITY, STRAIGHT_JOIN, ...) and reports
+// whether SQL_CALC_FOUND_ROWS was among them.
+func (p *Parser) skipSelectModifiers() (calcFoundRows bool) {
 	for p.current().Type == TokenIdentifier && p.peek().Type != TokenComma && p.peek().Type != TokenFrom {
 		switch toUpperFast(p.current().Literal) {
+		case "SQL_CALC_FOUND_ROWS":
+			calcFoundRows = true
+			p.advance()
 		case "SQL_NO_CACHE", "SQL_CACHE", "HIGH_PRIORITY", "STRAIGHT_JOIN", "SQL_SMALL_RESULT",
-			"SQL_BIG_RESULT", "SQL_BUFFER_RESULT", "SQL_CALC_FOUND_ROWS":
+			"SQL_BIG_RESULT", "SQL_BUFFER_RESULT":
 			p.advance()
 		default:
-			return
+			return calcFoundRows
 		}
 	}
+	return calcFoundRows
 }
 
 // skipIndexHints consumes MySQL index hints after a table reference:

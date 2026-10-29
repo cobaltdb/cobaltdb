@@ -481,7 +481,35 @@ func (db *DB) Query(ctx context.Context, sql string, args ...interface{}) (rows 
 		}()
 	}
 
-	return db.query(runCtx, sql, stmt, args)
+	rows, err = db.query(runCtx, sql, stmt, args)
+	if err == nil {
+		if sess := sessionFrom(runCtx); sess != nil {
+			if err = db.recordFoundRows(runCtx, sess, stmt, args, rows); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return rows, err
+}
+
+// recordFoundRows stores FOUND_ROWS() for the session: the number of rows
+// a SELECT returned or, with SQL_CALC_FOUND_ROWS and a LIMIT or OFFSET,
+// the number it would return without them (the query runs again without
+// them, as MySQL counts them).
+func (db *DB) recordFoundRows(ctx context.Context, sess *Session, stmt query.Statement, args []interface{}, rows *Rows) error {
+	n := int64(len(rows.rows))
+	if sel, ok := stmt.(*query.SelectStmt); ok && sel.CalcFoundRows && (sel.Limit != nil || sel.Offset != nil) {
+		all := *sel
+		all.Limit, all.Offset = nil, nil
+		full, err := db.query(ctx, "", &all, args)
+		if err != nil {
+			return err
+		}
+		n = int64(len(full.rows))
+		_ = full.Close()
+	}
+	sess.recordFoundRows(n)
+	return nil
 }
 
 // QueryRow executes a SQL query and returns a single row

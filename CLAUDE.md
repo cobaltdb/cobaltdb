@@ -400,9 +400,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`DB.setAssignmentValue`, so subqueries and functions work); other SET
   forms keep the text path (`Session.applySet`). `SELECT @...` is
   executed by the engine, not answered by the protocol.
-  `LAST_INSERT_ID()`, `ROW_COUNT()` and `DATABASE()`/`SCHEMA()` are
-  session values substituted the same way (`sessionFunctionVariable`,
-  `query.SessionDependent`, `Session.recordResult`); the engine has one
+  `LAST_INSERT_ID()`, `ROW_COUNT()`, `FOUND_ROWS()` and
+  `DATABASE()`/`SCHEMA()` are session values substituted the same way
+  (`sessionFunctionVariable`, `query.SessionDependent`,
+  `Session.recordResult`; `DB.recordFoundRows` reruns a
+  `SQL_CALC_FOUND_ROWS` SELECT without LIMIT/OFFSET to count); the engine has one
   database, and USE or the handshake database only renames it for the
   session (`catalog.DefaultSchemaName` otherwise). The
   parser accepts mysqldump syntax (executable comments, LOCK TABLES, in-table

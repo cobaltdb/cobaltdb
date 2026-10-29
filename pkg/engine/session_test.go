@@ -169,3 +169,39 @@ func TestSetEvaluatesExpressions(t *testing.T) {
 		t.Errorf("OUT msg = %q, %v; want \"hello world\"", msg, err)
 	}
 }
+
+// FOUND_ROWS() is 0 before any SELECT and, with SQL_CALC_FOUND_ROWS, counts
+// past LIMIT and OFFSET, including LIMIT placeholders.
+func TestSessionFoundRows(t *testing.T) {
+	db, err := Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := WithSession(context.Background(), NewSession())
+	foundRows := func() int64 {
+		t.Helper()
+		var n int64
+		if err := db.QueryRow(ctx, "SELECT FOUND_ROWS()").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := foundRows(); n != 0 {
+		t.Errorf("FOUND_ROWS() before any SELECT = %d, want 0", n)
+	}
+	if _, err := db.Exec(ctx, "CREATE TABLE t (id INTEGER PRIMARY KEY)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "INSERT INTO t VALUES (1), (2), (3), (4), (5)"); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := db.Query(ctx, "SELECT SQL_CALC_FOUND_ROWS id FROM t WHERE id > ? ORDER BY id LIMIT ? OFFSET ?", 1, 2, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = rows.Close()
+	if n := foundRows(); n != 4 {
+		t.Errorf("FOUND_ROWS() = %d, want 4", n)
+	}
+}

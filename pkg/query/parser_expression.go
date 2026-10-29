@@ -1129,6 +1129,8 @@ func sessionFunctionVariable(name string) string {
 		return "last_insert_id"
 	case "ROW_COUNT":
 		return "row_count"
+	case "FOUND_ROWS":
+		return "found_rows"
 	case "DATABASE", "SCHEMA":
 		return "database"
 	}
@@ -1137,13 +1139,14 @@ func sessionFunctionVariable(name string) string {
 
 // SessionDependent reports whether sql may reference session state that
 // ParseWithVariables substitutes: @variables or LAST_INSERT_ID(),
-// ROW_COUNT(), DATABASE(), SCHEMA().
+// ROW_COUNT(), FOUND_ROWS(), DATABASE(), SCHEMA().
 func SessionDependent(sql string) bool {
 	if strings.IndexByte(sql, '@') >= 0 {
 		return true
 	}
 	upper := strings.ToUpper(sql)
 	return strings.Contains(upper, "LAST_INSERT_ID") || strings.Contains(upper, "ROW_COUNT") ||
+		strings.Contains(upper, "FOUND_ROWS") ||
 		strings.Contains(upper, "DATABASE") || strings.Contains(upper, "SCHEMA")
 }
 

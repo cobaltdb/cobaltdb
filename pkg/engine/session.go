@@ -259,6 +259,17 @@ func (s *Session) tableVisibility() func(table string) bool {
 	return s.tableFilter
 }
 
+// recordFoundRows keeps what FOUND_ROWS() reports: the row count of the
+// last SELECT (without its LIMIT when it had SQL_CALC_FOUND_ROWS).
+func (s *Session) recordFoundRows(n int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.systemVars == nil {
+		s.systemVars = make(map[string]interface{})
+	}
+	s.systemVars["FOUND_ROWS"] = n
+}
+
 // Database returns the session's current database (USE, or the one the
 // client connected with); "" when none was chosen.
 func (s *Session) Database() string {

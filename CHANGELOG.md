@@ -203,6 +203,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `FOUND_ROWS()`: the row count of the session's previous SELECT, or with
+  `SQL_CALC_FOUND_ROWS` the count without its LIMIT/OFFSET (the query
+  runs a second time without them). It was an unknown function and
+  `SQL_CALC_FOUND_ROWS` was ignored.
+
 - CTEs with data changes: `WITH ... INSERT|REPLACE ... SELECT` (recursive
   CTEs included), MySQL's `INSERT INTO t WITH ... SELECT`, and non-recursive
   `WITH ... UPDATE|DELETE` (the CTEs are inlined as derived tables). Both

@@ -241,6 +241,12 @@ var mysqlCompatHandlers = map[string]functionHandler{
 		return float64(n.Int64()) / float64(precision), nil
 	},
 
+	// FOUND_ROWS() is a session value the engine substitutes at parse time
+	// (query.ParseWithVariables); this is its value before any SELECT ran.
+	"FOUND_ROWS": func(args []interface{}) (interface{}, error) {
+		return int64(0), nil
+	},
+
 	"UUID": func(args []interface{}) (interface{}, error) {
 		var b [16]byte
 		if _, err := rand.Read(b[:]); err != nil {

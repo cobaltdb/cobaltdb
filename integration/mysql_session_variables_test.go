@@ -173,4 +173,27 @@ func TestMySQLSessionFunctions(t *testing.T) {
 	if got := scalar("SELECT SCHEMA()"); got != "other" {
 		t.Errorf("SCHEMA() after USE = %s, want other", got)
 	}
+
+	// FOUND_ROWS() was an unknown function: it is the row count of the
+	// previous SELECT, ignoring LIMIT when that SELECT had
+	// SQL_CALC_FOUND_ROWS (the pagination pattern of WordPress and other
+	// older applications).
+	exec("INSERT INTO t (v) VALUES (10), (11), (12)")
+	if got := scalar("SELECT FOUND_ROWS()"); got != "1" { // SELECT SCHEMA() returned one row
+		t.Errorf("FOUND_ROWS() = %s, want 1", got)
+	}
+	if got := scalar("SELECT SQL_CALC_FOUND_ROWS id FROM t WHERE v > 1 ORDER BY id LIMIT 2"); got != "1" {
+		t.Errorf("first page = %s, want 1", got)
+	}
+	if got := scalar("SELECT FOUND_ROWS()"); got != "7" {
+		t.Errorf("FOUND_ROWS() after SQL_CALC_FOUND_ROWS = %s, want 7", got)
+	}
+	rows, err := conn.QueryContext(ctx, "SELECT id FROM t WHERE v >= 10 LIMIT 1, 5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = rows.Close()
+	if got := scalar("SELECT FOUND_ROWS()"); got != "2" {
+		t.Errorf("FOUND_ROWS() without SQL_CALC_FOUND_ROWS = %s, want 2", got)
+	}
 }

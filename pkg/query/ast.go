@@ -334,6 +334,9 @@ type SelectStmt struct {
 	Offset   Expression
 	AsOf     *TemporalExpr // AS OF clause for temporal queries
 	Locking  *SelectLockingClause
+	// CalcFoundRows is MySQL's SQL_CALC_FOUND_ROWS: FOUND_ROWS() then
+	// reports the row count without LIMIT/OFFSET.
+	CalcFoundRows bool
 }
 
 func (s *SelectStmt) nodeType() string { return "SelectStmt" }
