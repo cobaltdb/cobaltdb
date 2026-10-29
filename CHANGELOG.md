@@ -114,6 +114,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- Fully qualified information_schema columns (`information_schema.columns.table_name`, as SQLAlchemy's MySQL inspector writes them) failed to parse. Verified with SQLAlchemy 2.0 (create_all, inspection, ORM, upserts) and Django 5.1 (migrate, ORM) through PyMySQL.
 - JSON paths with quoted member names (`$."key"`, `$."a b"."c.d"`) read the quotes as part of the name and matched nothing. Django writes every JSONField key lookup this way, so `filter(meta__vip=True)` returned no rows.
 - `JSON_KEYS` returned a Go slice, printed as `[a b]`; it returns a JSON array in MySQL's key order.
 - A UNION/INTERSECT/EXCEPT in a derived table or CTE ignored its own ORDER BY, LIMIT and OFFSET and returned every row; INTERSECT ALL and EXCEPT ALL now count copies, and the two sides must have the same number of columns.

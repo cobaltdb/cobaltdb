@@ -1250,9 +1250,16 @@ func stripSchemaQualifiers(tokens []Token) []Token {
 		return isName(i) && i+2 < len(tokens) && tokens[i+1].Type == TokenDot && tokens[i+2].Literal != "" &&
 			tokens[i+2].Type != TokenEOF && !strings.EqualFold(tokens[i].Literal, "information_schema")
 	}
+	// information_schema.table.column (SQLAlchemy writes them): the column,
+	// since the table is the only information_schema table in such queries.
+	infoColumn := func(i int) bool {
+		return i+4 < len(tokens) && strings.EqualFold(tokens[i].Literal, "information_schema") &&
+			tokens[i+1].Type == TokenDot && tokens[i+3].Type == TokenDot && tokens[i+4].Literal != "" &&
+			tokens[i+4].Type != TokenEOF && tokens[i+4].Type != TokenStar
+	}
 	found := false
 	for i := range tokens {
-		if dotted(i) {
+		if dotted(i) || infoColumn(i) {
 			found = true
 			break
 		}
@@ -1272,6 +1279,13 @@ func stripSchemaQualifiers(tokens []Token) []Token {
 			depth--
 		case TokenSemicolon:
 			stmtStart = len(out) + 1
+		}
+		if infoColumn(i) {
+			col := tokens[i+4]
+			col.Type = TokenIdentifier
+			out = append(out, col)
+			i += 4
+			continue
 		}
 		if dotted(i) {
 			// schema.table.column -> table.column

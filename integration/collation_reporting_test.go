@@ -27,3 +27,18 @@ func TestCollationIsReportedAsBinary(t *testing.T) {
 		t.Errorf("SHOW CREATE TABLE: %s", got)
 	}
 }
+
+// SQLAlchemy's MySQL inspector qualifies information_schema columns fully
+// (information_schema.columns.table_name), which failed to parse
+// ("expected IDENTIFIER, got columns").
+func TestInformationSchemaThreePartColumns(t *testing.T) {
+	db, ctx := p2db(t)
+	defer func() { _ = db.Close() }()
+	mustExec(t, db, ctx, `CREATE TABLE sa (id INT PRIMARY KEY, name TEXT)`)
+	runCases(t, db, ctx, []struct{ name, sql, want string }{
+		{"columns", `SELECT information_schema.columns.column_name FROM information_schema.columns
+			WHERE information_schema.columns.table_name = 'sa' AND lower(information_schema.columns.column_name) IN ('id', 'name')
+			ORDER BY information_schema.columns.ordinal_position`, "id;name"},
+		{"tables", `SELECT information_schema.tables.table_name FROM information_schema.tables WHERE information_schema.tables.table_name = 'sa'`, "sa"},
+	})
+}
