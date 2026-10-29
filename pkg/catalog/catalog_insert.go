@@ -692,6 +692,9 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 					continue
 				}
 				hasPrimaryKey = true
+				if c.generatesAutoIncrement(table, pkColName, valueRow[valueIdx], args) {
+					continue // 0 or NULL: the next AUTO_INCREMENT value
+				}
 				if numLit, ok := valueRow[valueIdx].(*query.NumberLiteral); ok {
 					k, iv, whole := numberLiteralPKKey(numLit)
 					key = k
@@ -1244,6 +1247,15 @@ func (c *Catalog) resolvePKConflict(tree btree.TreeStore, table *TableDef, stmt 
 	if isDeleted {
 		return false, nil // Soft-deleted row can be replaced
 	}
+	// This transaction saw the key absent (a DELETE or UPDATE by primary
+	// key found no row) and a concurrent transaction has inserted it since:
+	// that is a write conflict, retryable, as MySQL's gap locks make it a
+	// deadlock (1213) rather than a duplicate key (1062).
+	if ts := c.getCurrentTxn(); ts != nil && ts.txnActive {
+		if seen, recorded := ts.readValues[txn.WriteKey{TreeName: stmt.Table, Key: key}]; recorded && seen == nil {
+			return false, fmt.Errorf("%w: primary key %q was inserted by a concurrent transaction", txn.ErrConflict, key)
+		}
+	}
 
 	if stmt.ConflictAction == query.ConflictIgnore {
 		return true, nil // Skip this row
@@ -1356,6 +1368,9 @@ func (c *Catalog) buildInsertRow(table *TableDef, insertColIndices []int, insert
 					continue
 				}
 				val, err := evaluateExpression(c, nil, nil, valueRow[colIdx], args)
+				if err == nil && autoIncValue > 0 && table.Columns[tableColIdx].AutoIncrement && c.autoIncrementPlaceholder(val) {
+					continue // keeps the generated value
+				}
 				if err != nil {
 					colName := ""
 					if insertColumns != nil {
@@ -1378,6 +1393,9 @@ func (c *Catalog) buildInsertRow(table *TableDef, insertColIndices []int, insert
 			val, err := evaluateExpression(c, nil, nil, valueRow[colIdx], args)
 			if err != nil {
 				return fmt.Errorf("failed to evaluate value for column '%s': %w", table.Columns[colIdx].Name, err)
+			}
+			if autoIncValue > 0 && table.Columns[colIdx].AutoIncrement && c.autoIncrementPlaceholder(val) {
+				continue // keeps the generated value
 			}
 			rowValues[colIdx] = val
 		}
@@ -1775,6 +1793,9 @@ func (c *Catalog) prepareInsertRow(
 				continue
 			}
 			hasPrimaryKey = true
+			if c.generatesAutoIncrement(table, pkColName, valueRow[valueIdx], args) {
+				continue // 0 or NULL: the next AUTO_INCREMENT value
+			}
 			if numLit, ok := valueRow[valueIdx].(*query.NumberLiteral); ok {
 				k, iv, whole := numberLiteralPKKey(numLit)
 				key = k
@@ -2694,4 +2715,59 @@ func (c *Catalog) getInsertTargetTree(table *TableDef, stmt *query.InsertStmt, a
 		return nil, "", fmt.Errorf("partition tree %s not found", partitionTreeName)
 	}
 	return tree, partitionTreeName, nil
+}
+
+// generatesAutoIncrement reports whether the value given for primary key
+// column pkCol asks for the next AUTO_INCREMENT value: NULL, or 0 unless
+// the session's sql_mode has NO_AUTO_VALUE_ON_ZERO, as in MySQL (sysbench
+// and applications insert 0; mysqldump turns the mode on to keep 0 ids).
+func (c *Catalog) generatesAutoIncrement(table *TableDef, pkCol string, expr query.Expression, args []interface{}) bool {
+	idx := table.GetColumnIndex(pkCol)
+	if idx < 0 || !table.Columns[idx].AutoIncrement {
+		return false
+	}
+	if n, ok := expr.(*query.NumberLiteral); ok {
+		return n.Value == 0 && !c.zeroAutoIncrementKept()
+	}
+	if _, ok := expr.(*query.NullLiteral); ok {
+		return false // handled as a missing key already
+	}
+	val, err := evaluateExpression(c, nil, nil, expr, args)
+	return err == nil && val != nil && c.autoIncrementPlaceholder(val)
+}
+
+// autoIncrementPlaceholder reports whether v given for an AUTO_INCREMENT
+// column means "generate": NULL, or a zero number without
+// NO_AUTO_VALUE_ON_ZERO.
+func (c *Catalog) autoIncrementPlaceholder(v interface{}) bool {
+	if v == nil {
+		return true
+	}
+	if _, isString := v.(string); isString {
+		return false
+	}
+	f, ok := toFloat64(v)
+	return ok && f == 0 && !c.zeroAutoIncrementKept()
+}
+
+// KeepZeroAutoIncrement makes the calling goroutine's INSERTs store 0 in an
+// AUTO_INCREMENT column as given (sql_mode NO_AUTO_VALUE_ON_ZERO) until
+// the returned function runs.
+func (c *Catalog) KeepZeroAutoIncrement() func() {
+	gid := goroutineID()
+	depth, _ := c.zeroAutoIncKept.m.Load(gid)
+	n, _ := depth.(int)
+	c.zeroAutoIncKept.m.Store(gid, n+1)
+	return func() {
+		if n == 0 {
+			c.zeroAutoIncKept.m.Delete(gid)
+			return
+		}
+		c.zeroAutoIncKept.m.Store(gid, n)
+	}
+}
+
+func (c *Catalog) zeroAutoIncrementKept() bool {
+	_, kept := c.zeroAutoIncKept.m.Load(goroutineID())
+	return kept
 }

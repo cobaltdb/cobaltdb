@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cobaltdb/cobaltdb/pkg/btree"
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
@@ -290,9 +291,24 @@ func (cat *Catalog) trySimpleAggregateFastPath(stmt *query.SelectStmt, args []in
 	}
 	states := make([]aggState, len(specs))
 
-	iter, err := tree.Scan(nil, nil)
-	if err != nil {
-		return nil, nil, true, fmt.Errorf("aggregate fast path: failed to scan table %s: %w", table.Name, err)
+	// An index or primary key range serving the WHERE gives the candidate
+	// rows (the WHERE is still applied to each); SUM(k) WHERE id BETWEEN
+	// ... used to read the whole table while COUNT(*) used the range.
+	var iter btree.TreeIterator
+	if stmt.Where != nil {
+		keys, useIndex, err := cat.useIndexForQueryWithArgs(stmt.From.Name, stmt.Where, args)
+		if err != nil {
+			return nil, nil, true, err
+		}
+		if useIndex {
+			iter = &keyListIterator{tree: tree, keys: keys}
+		}
+	}
+	if iter == nil {
+		var err error
+		if iter, err = tree.Scan(nil, nil); err != nil {
+			return nil, nil, true, fmt.Errorf("aggregate fast path: failed to scan table %s: %w", table.Name, err)
+		}
 	}
 
 	// Use byte-level fast path for AVG/COUNT without WHERE (skip full JSON decode).
@@ -499,3 +515,42 @@ func bytesContainDeletedAt(data []byte) bool {
 	// Non-zero value means row IS deleted
 	return true
 }
+
+// keyListIterator iterates a tree's rows for a list of keys (index or
+// primary key candidates); keys no longer in the tree are skipped.
+type keyListIterator struct {
+	tree      btree.TreeStore
+	keys      []string
+	pos       int
+	nextKey   []byte
+	nextValue []byte
+}
+
+func (it *keyListIterator) HasNext() bool {
+	for it.nextKey == nil && it.pos < len(it.keys) {
+		key := []byte(it.keys[it.pos])
+		it.pos++
+		if value, err := it.tree.Get(key); err == nil {
+			it.nextKey, it.nextValue = key, value
+		}
+	}
+	return it.nextKey != nil
+}
+
+func (it *keyListIterator) Next() ([]byte, []byte, error) {
+	if !it.HasNext() {
+		return nil, nil, nil
+	}
+	key, value := it.nextKey, it.nextValue
+	it.nextKey, it.nextValue = nil, nil
+	return key, value, nil
+}
+
+func (it *keyListIterator) NextString() (string, []byte, error) {
+	key, value, err := it.Next()
+	return string(key), value, err
+}
+
+func (it *keyListIterator) Close() error { return nil }
+func (it *keyListIterator) First() bool  { it.pos = 0; it.nextKey = nil; return it.HasNext() }
+func (it *keyListIterator) Valid() bool  { return it.HasNext() }

@@ -22,6 +22,7 @@ type Session struct {
 	// sql_mode); SET sql_mode with ANSI_QUOTES makes it an identifier.
 	doubleQuotedStrings bool
 	ansiQuotes          bool // sql_mode has ANSI_QUOTES
+	noAutoValueOnZero   bool // sql_mode has NO_AUTO_VALUE_ON_ZERO
 	userVars            map[string]interface{}
 	systemVars          map[string]interface{}
 	prepared            map[string]string // PREPARE name -> statement text
@@ -97,6 +98,14 @@ func (s *Session) SetDoubleQuotedStrings(on bool) {
 	s.doubleQuotedStrings = on
 }
 
+// keepsZeroAutoIncrement reports whether sql_mode has
+// NO_AUTO_VALUE_ON_ZERO.
+func (s *Session) keepsZeroAutoIncrement() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.noAutoValueOnZero
+}
+
 // doubleQuotesAreStrings reports whether "text" is a string literal in
 // this session.
 func (s *Session) doubleQuotesAreStrings() bool {
@@ -115,10 +124,13 @@ func (s *Session) setSwitchLocked(name string, v interface{}) {
 		if v != nil {
 			mode = strings.ToUpper(fmt.Sprint(v))
 		}
-		s.ansiQuotes = false
+		s.ansiQuotes, s.noAutoValueOnZero = false, false
 		for _, m := range strings.Split(mode, ",") {
-			if m = strings.TrimSpace(m); m == "ANSI_QUOTES" || m == "ANSI" {
+			switch m = strings.TrimSpace(m); m {
+			case "ANSI_QUOTES", "ANSI":
 				s.ansiQuotes = true
+			case "NO_AUTO_VALUE_ON_ZERO":
+				s.noAutoValueOnZero = true
 			}
 		}
 		if s.systemVars == nil {

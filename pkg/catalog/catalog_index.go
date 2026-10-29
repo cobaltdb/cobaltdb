@@ -348,14 +348,35 @@ func (c *Catalog) extractLiteralValue(expr query.Expression, args []interface{})
 }
 
 func (c *Catalog) useIndexForQueryWithArgs(tableName string, where query.Expression, args []interface{}) ([]string, bool, error) {
-	// If there are pending buffered writes for this table, the index tree may
-	// be stale (index updates are deferred to commit). Fall back to full scan
-	// so read-your-writes works correctly.
+	keys, ok, err := c.indexKeysForWhere(tableName, where, args)
+	if err != nil || !ok {
+		return keys, ok, err
+	}
+	// The transaction's buffered writes reach the index trees only at
+	// COMMIT, so the rows it wrote are added to the candidates; callers read
+	// every candidate through the pending writes and evaluate the WHERE on
+	// it. Without this, any statement after a transaction's first write to
+	// a table scanned the whole table (sysbench oltp_read_write ran at 21
+	// transactions per second on 100,000 rows).
 	if ts := c.getCurrentTxn(); ts != nil && len(ts.pendingWrites) > 0 {
-		if _, ok := ts.getPendingWriteMap()[tableName]; ok {
-			return nil, false, nil
+		if pending, has := ts.getPendingWriteMap()[tableName]; has {
+			if t := c.tables[tableName]; t == nil || t.Partition != nil {
+				return nil, false, nil // partition trees: scan, as before
+			}
+			merged := make([]string, 0, len(keys)+len(pending))
+			merged = append(merged, keys...) // keys may be shared: copy
+			for k := range pending {
+				merged = append(merged, k)
+			}
+			keys = sortedUniqueKeys(merged)
 		}
 	}
+	return keys, true, nil
+}
+
+// indexKeysForWhere lists the keys an index or the primary key gives for
+// where (committed state); ok is false when where has no usable shape.
+func (c *Catalog) indexKeysForWhere(tableName string, where query.Expression, args []interface{}) ([]string, bool, error) {
 
 	// Only use index for exact equality conditions
 	// Range scans are more complex and can have edge cases with composite keys

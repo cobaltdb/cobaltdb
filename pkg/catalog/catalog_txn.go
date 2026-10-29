@@ -603,10 +603,26 @@ func (c *Catalog) CommitTransaction() error {
 				// absent; the same key must not land in both idxPuts and idxDels.
 				idxNet := make(map[string]map[string]pendingIdxOp, numPW)
 				shardSet := make(map[int]struct{}, numPW*2)
+				// Row writes collapse the same way: a DELETE then INSERT of
+				// one key is applied as its final row only. Applying the
+				// tombstone first let a concurrent statement see the row
+				// missing for an instant (a DELETE that removed nothing, then
+				// an INSERT failing with a duplicate key).
+				rowPos := make(map[string]map[string]int, 4)
 				for _, pw := range ts.pendingWrites {
-					tableKeys[pw.TreeName] = append(tableKeys[pw.TreeName], []byte(pw.Key))
-					tableVals[pw.TreeName] = append(tableVals[pw.TreeName], pw.Value)
 					shardSet[c.commitLockIdx(pw.TreeName, pw.Key)] = struct{}{}
+					pos := rowPos[pw.TreeName]
+					if pos == nil {
+						pos = make(map[string]int)
+						rowPos[pw.TreeName] = pos
+					}
+					if i, seen := pos[pw.Key]; seen {
+						tableVals[pw.TreeName][i] = pw.Value
+					} else {
+						pos[pw.Key] = len(tableKeys[pw.TreeName])
+						tableKeys[pw.TreeName] = append(tableKeys[pw.TreeName], []byte(pw.Key))
+						tableVals[pw.TreeName] = append(tableVals[pw.TreeName], pw.Value)
+					}
 					for _, idx := range pw.IndexUpdates {
 						m := idxNet[idx.IndexName]
 						if m == nil {

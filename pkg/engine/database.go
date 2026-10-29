@@ -353,6 +353,9 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 		if !sess.ForeignKeyChecks() {
 			defer db.catalog.DisableForeignKeyChecks()()
 		}
+		if sess.keepsZeroAutoIncrement() {
+			defer db.catalog.KeepZeroAutoIncrement()()
+		}
 		defer db.catalog.BindSchemaView(sess.Database(), sess.tableVisibility())()
 	}
 
@@ -623,8 +626,10 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 			// hook) still releases both locks, so a recovered panic cannot
 			// deadlock all later commits and checkpoints.
 			defer db.flushMu.RUnlock()
-			if err := commitFlushTableTrees(db); err != nil {
-				return false, fmt.Errorf("failed to flush tables: %w", err)
+			if commitWindowHook != nil {
+				if err := commitWindowHook(db); err != nil {
+					return false, fmt.Errorf("failed to commit: %w", err)
+				}
 			}
 			// Hold the replication capture lock across commit+entry-append so a
 			// concurrent replication snapshot cannot observe the committed data

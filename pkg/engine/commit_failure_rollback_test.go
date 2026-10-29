@@ -7,7 +7,7 @@ import (
 )
 
 // TestExplicitCommitRollsBackOnFlushFailure pins the failed-COMMIT contract
-// for explicit transactions: when the commit window's FlushTableTrees fails,
+// for explicit transactions: when the commit window fails,
 // COMMIT must return the error AND roll the transaction back. Pre-fix, the
 // transaction stayed active — every later BEGIN failed "transaction already in
 // progress" (the wedge behind the 628,791-error cascade in the 2026-09-19
@@ -30,9 +30,8 @@ func TestExplicitCommitRollsBackOnFlushFailure(t *testing.T) {
 	mustExec(t, db, "COMMIT")
 
 	injected := errors.New("injected flush failure")
-	orig := commitFlushTableTrees
-	commitFlushTableTrees = func(*DB) error { return injected }
-	defer func() { commitFlushTableTrees = orig }()
+	commitWindowHook = func(*DB) error { return injected }
+	defer func() { commitWindowHook = nil }()
 
 	for _, probe := range []int{2, 3} {
 		mustExec(t, db, "BEGIN")
@@ -47,7 +46,7 @@ func TestExplicitCommitRollsBackOnFlushFailure(t *testing.T) {
 		}
 		mustExec(t, db, "ROLLBACK")
 	}
-	commitFlushTableTrees = orig
+	commitWindowHook = nil
 
 	// The rolled-back probe writes must be gone; the control row remains.
 	var n int

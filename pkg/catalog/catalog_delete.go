@@ -223,7 +223,10 @@ func (c *Catalog) scanDeleteEntries(ctx context.Context, stmt *query.DeleteStmt,
 				if pwValue, ok := pendingKeys[pkStr]; ok {
 					valueData = pwValue.Value
 					found = true
-				} else if found && useBuffer {
+				} else if useBuffer {
+					// A missing row is recorded too (as nil): if a concurrent
+					// transaction inserts it, COMMIT fails with a conflict
+					// rather than this transaction acting on a stale absence.
 					c.recordManagerReadTs(ts, treeName, pkStr, valueData)
 				}
 				if !found {

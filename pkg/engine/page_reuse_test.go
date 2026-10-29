@@ -152,7 +152,8 @@ func TestReusedPagesSurviveCrashes(t *testing.T) {
 	for step := 0; step < 10; step++ {
 		// Shrink a (VACUUM drops its deleted rows, and its tree frees the
 		// pages it no longer needs at the next flush), then grow b, which
-		// takes them, in an explicit transaction whose COMMIT flushes both.
+		// takes them, in an explicit transaction; a checkpoint after each
+		// step flushes both (COMMIT itself only writes the WAL).
 		for _, stmts := range [][]string{
 			{fmt.Sprintf("DELETE FROM a WHERE id > %d", aRows-100), "VACUUM"},
 			{"BEGIN", fmt.Sprintf("INSERT INTO b SELECT id + %d, '%s' FROM a WHERE id <= 100", bRows, pad), "COMMIT"},
@@ -167,6 +168,10 @@ func TestReusedPagesSurviveCrashes(t *testing.T) {
 				aRows -= 100
 			} else {
 				bRows += 100
+			}
+			if err := db.Checkpoint(); err != nil {
+				storage.DataWriteTestHook = nil
+				t.Fatalf("step %d checkpoint: %v", step, err)
 			}
 		}
 	}

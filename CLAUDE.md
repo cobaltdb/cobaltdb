@@ -332,7 +332,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
       `CommitTransaction` also takes `autocommitWriteMu` so a direct
       autocommit write cannot land between a commit's validation and its
       apply. Pinned by `integration/unique_commit_validation_test.go`.
-    - **Inside an explicit transaction**, the read-set/version validation below
+      COMMIT applies each key's final row only (a DELETE + INSERT of one key
+    is one write), and an SQL COMMIT does not flush trees: the WAL makes it
+    durable and checkpoints write pages (`commitWindowHook` is a test hook).
+  - **Inside an explicit transaction**, the read-set/version validation below
       applies and a conflicting writer is aborted at COMMIT, so the application
       must retry.
 
@@ -644,6 +647,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   only when non-negative) unless the range holds over a quarter of the
   table. Other ranges scan: secondary index keys of integers ("I:10") are
   not order-preserving.
+  While a transaction has buffered writes to the table, the candidates
+  also hold every key it wrote (the index trees learn them only at
+  COMMIT); callers read candidates through the pending writes. A DELETE
+  by key records a missing row as a nil read, so a concurrent insert of
+  it fails the transaction (`txn.ErrConflict`), not with a duplicate key.
   Composite indexes are searched by prefix, unique ones too. AS OF queries
   never use indexes (they hold live rows only). Any change here should be
   run against `integration/index_differential_test.go`.

@@ -1452,6 +1452,11 @@ func (db *DB) runCheckpointJob() error {
 
 // GetScheduler returns the job scheduler for advanced usage.
 
-// commitFlushTableTrees flushes table trees inside an explicit COMMIT's
-// commit window. Tests replace it to exercise the failed-commit rollback.
-var commitFlushTableTrees = func(db *DB) error { return db.catalog.FlushTableTrees() }
+// commitWindowHook, when set, runs in an SQL COMMIT's commit window before
+// the transaction is applied; tests use it to make COMMIT fail and check
+// the rollback. The window used to flush every table tree here, which
+// rewrote whole trees on every COMMIT (O(table size): sysbench
+// oltp_read_write ran at 21 transactions per second on 100,000 rows) and
+// was not needed: the WAL makes the commit durable and checkpoints flush.
+// Tx.Commit dropped the same flush earlier (72211ae).
+var commitWindowHook func(db *DB) error

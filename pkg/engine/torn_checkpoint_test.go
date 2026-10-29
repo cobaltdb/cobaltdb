@@ -173,6 +173,14 @@ func TestCrashDuringEvictionWritesIsRecoverable(t *testing.T) {
 			}
 		}
 		committed = i
+		// Pages reach the file at checkpoints (COMMIT only writes the WAL);
+		// with 16 cached pages a checkpoint evicts and rewrites many.
+		if i%10 == 0 {
+			if err := db.Checkpoint(); err != nil {
+				storage.DataWriteTestHook = nil
+				t.Fatalf("checkpoint after row %d: %v", i, err)
+			}
+		}
 	}
 	storage.DataWriteTestHook = nil
 	if err := db.Close(); err != nil {
