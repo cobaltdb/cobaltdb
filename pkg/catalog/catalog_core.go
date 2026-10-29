@@ -1515,6 +1515,51 @@ func (cat *Catalog) filterAndProjectRow(valueData []byte, table *TableDef, stmt 
 	return selectedRow, fullRow, true, nil
 }
 
+// effectiveTableDataForWhere is getEffectiveTableData restricted to the
+// rows an index or the primary key gives for stmt's WHERE (the WHERE is
+// still applied to each by the caller); ok is false when the WHERE has no
+// usable shape. GROUP BY and general aggregates read the whole table
+// otherwise: SELECT k % 10, COUNT(*) ... WHERE id BETWEEN ... took 270 ms
+// on 100,000 rows.
+func (c *Catalog) effectiveTableDataForWhere(table *TableDef, stmt *query.SelectStmt, args []interface{}) (map[string][]byte, bool, error) {
+	if stmt.Where == nil || stmt.AsOf != nil || table.Partition != nil || table.Type == "foreign" {
+		return nil, false, nil
+	}
+	tree, exists := c.tableTrees[table.Name]
+	if !exists {
+		return nil, false, nil
+	}
+	keys, useIndex, err := c.useIndexForQueryWithArgs(table.Name, stmt.Where, args)
+	if err != nil || !useIndex {
+		return nil, false, err
+	}
+	var pending map[string]PendingWrite
+	if ts := c.getCurrentTxn(); ts != nil && len(ts.pendingWrites) > 0 {
+		pending = ts.getPendingWriteMap()[table.Name]
+	}
+	result := make(map[string][]byte, len(keys))
+	for _, k := range keys {
+		value, err := tree.Get([]byte(k))
+		if pw, ok := pending[k]; ok {
+			value, err = pw.Value, nil
+		}
+		if err != nil || value == nil {
+			continue
+		}
+		if bytesContainDeletedAt(value) {
+			vrow, decErr := decodeVersionedRow(value, len(table.Columns))
+			if decErr != nil {
+				return nil, false, fmt.Errorf("select: failed to decode row in table %s: %w", table.Name, decErr)
+			}
+			if vrow.Version.DeletedAt > 0 {
+				continue
+			}
+		}
+		result[k] = value
+	}
+	return result, true, nil
+}
+
 // getEffectiveTableData returns all live rows for a table as a map of key to
 // versioned row data, merging committed B-tree data with pending buffered
 // writes for read-your-writes visibility.

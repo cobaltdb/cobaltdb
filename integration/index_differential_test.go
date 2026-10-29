@@ -193,7 +193,13 @@ func TestIndexDifferential(t *testing.T) {
 				q, args = "DELETE FROM t WHERE "+w, a
 			case r < 6:
 				w, a := cond()
-				q, args, isQuery = "SELECT COUNT(*) FROM t WHERE "+w, a, true
+				// COUNT(*), the aggregate fast path and the GROUP BY path
+				// read index candidates too.
+				agg := []string{"COUNT(*)", "SUM(e), MIN(a), MAX(b)", "a, COUNT(*), SUM(e)", "COUNT(DISTINCT a), AVG(e) + 1"}[rng.Intn(4)]
+				q, args, isQuery = "SELECT "+agg+" FROM t WHERE "+w, a, true
+				if strings.HasPrefix(agg, "a,") {
+					q += " GROUP BY a"
+				}
 			default:
 				w, a := cond()
 				q, args, isQuery = "SELECT * FROM t WHERE "+w, a, true
