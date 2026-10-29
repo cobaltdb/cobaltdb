@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A join step that materializes more than `ConnectionPool.MaxIntermediateRows`
+  rows (default 10,000,000; negative = unlimited) fails with
+  `catalog.ErrQueryTooLarge`. Joined rows are held in memory, and a join
+  without a usable condition grew until the process ran out of memory
+  (9 million rows took about 2 GB in 3 seconds, far inside the default 60 s
+  query timeout). A cross join also pre-allocated left x right result
+  slots before filtering; pre-allocation is now capped.
+
 - `Dockerfile.backup` and the compose `backup` sidecar are removed: they
   tarred the live data volume, which is not a consistent backup. Use the
   server's scheduled hot backups (`COBALTDB_BACKUP_DIR`) instead.

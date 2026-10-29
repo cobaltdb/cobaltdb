@@ -776,6 +776,7 @@ func (db *DB) createNew() error {
 	db.catalog = catalog.New(db.rootTree, db.pool, db.wal)
 	db.catalog.SetParallelOptions(db.options.ParallelQuery.Workers, db.options.ParallelQuery.Threshold)
 	db.catalog.SetMaxTransactionWriteBytes(db.options.maxTransactionWriteBytes())
+	db.catalog.SetMaxIntermediateRows(db.options.maxIntermediateRows())
 
 	// Initialize common subsystems: FDW, RLS, txnMgr, query cache,
 	// optimizer, replication, backup, and slow-query log.
@@ -1015,6 +1016,7 @@ func (db *DB) loadExisting() error {
 	db.catalog = catalog.New(db.rootTree, db.pool, db.wal)
 	db.catalog.SetParallelOptions(db.options.ParallelQuery.Workers, db.options.ParallelQuery.Threshold)
 	db.catalog.SetMaxTransactionWriteBytes(db.options.maxTransactionWriteBytes())
+	db.catalog.SetMaxIntermediateRows(db.options.maxIntermediateRows())
 
 	// Load catalog metadata from the B+Tree
 	if err := db.catalog.Load(); err != nil {

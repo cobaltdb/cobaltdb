@@ -424,6 +424,7 @@ type Catalog struct {
 	cteResults           map[string]*cteResultSet              // Shared CTE results; written only under the exclusive lock (ExecuteCTE)
 	localCTE             cteOverlayStore                       // Per-query (per-goroutine) CTE/derived-table result overlay
 	maxPendingWriteBytes int64                                 // per-transaction pending-write limit; <= 0 = unlimited (SetMaxTransactionWriteBytes)
+	maxIntermediateRows  int64                                 // atomic; rows one join step may materialize (0 = unlimited)
 	queryCtx             queryCtxStore                         // Per-query (per-goroutine) cancellation context; see catalog_query_cancel.go
 	fkChecksOff          fkChecksOffStore                      // Goroutines with FOREIGN_KEY_CHECKS=0; see DisableForeignKeyChecks
 	schemaName           schemaNameStore                       // Session database names and table filters; see BindSchemaView

@@ -1263,9 +1263,10 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 		if len(rightRows) == 0 {
 			return nil, nil
 		}
-		// Pre-calculate total capacity for cross join (leftRows * rightRows)
+		// Pre-size for the cross product, capped: a filtered or runaway
+		// product must not allocate (left x right) slots up front.
 		totalEst := len(intermediateRows) * len(rightRows)
-		if totalEst > 0 {
+		if totalEst > 0 && totalEst <= 1<<20 {
 			newIntermediate = make([][]interface{}, 0, totalEst)
 		}
 		for _, leftRow := range intermediateRows {
@@ -1290,6 +1291,9 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 					if !ok {
 						continue
 					}
+				}
+				if err := cc.addRow(); err != nil {
+					return nil, err
 				}
 				newIntermediate = append(newIntermediate, combined)
 			}
@@ -1328,7 +1332,7 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 			leftLen := len(intermediateRows)
 			rightLen := len(rightRows[0])
 			estimatedCombined := leftLen * rightLen
-			if estimatedCombined > 0 && estimatedCombined <= 10000000 { // cap at 10M
+			if estimatedCombined > 0 && estimatedCombined <= 1<<20 { // capped: the estimate is a worst case
 				newIntermediate = make([][]interface{}, 0, estimatedCombined)
 			}
 
@@ -1352,6 +1356,9 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 							combined := make([]interface{}, combinedLen)
 							copy(combined, leftRow)
 							copy(combined[len(leftRow):], rightRows[ri])
+							if err := cc.addRow(); err != nil {
+								return nil, err
+							}
 							newIntermediate = append(newIntermediate, combined)
 							matched = true
 						}
@@ -1361,6 +1368,9 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 				if isLeftJoin && !matched {
 					combined := make([]interface{}, len(leftRow)+len(joinTableCols))
 					copy(combined, leftRow)
+					if err := cc.addRow(); err != nil {
+						return nil, err
+					}
 					newIntermediate = append(newIntermediate, combined)
 				}
 			}
@@ -1375,7 +1385,7 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 
 			// Nested loop join - pre-allocate with capacity estimate
 			estimatedCombined := len(intermediateRows) * len(rightRows)
-			if estimatedCombined > 0 && estimatedCombined <= 10000000 {
+			if estimatedCombined > 0 && estimatedCombined <= 1<<20 {
 				newIntermediate = make([][]interface{}, 0, estimatedCombined)
 			}
 			rightMatched := make([]bool, len(rightRows))
@@ -1405,12 +1415,18 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 					}
 					matched = true
 					rightMatched[ri] = true
+					if err := cc.addRow(); err != nil {
+						return nil, err
+					}
 					newIntermediate = append(newIntermediate, combined)
 				}
 
 				if isLeftJoin && !matched {
 					combined := make([]interface{}, len(leftRow)+len(joinTableCols))
 					copy(combined, leftRow)
+					if err := cc.addRow(); err != nil {
+						return nil, err
+					}
 					newIntermediate = append(newIntermediate, combined)
 				}
 			}
@@ -1423,6 +1439,9 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 					if !rightMatched[ri] {
 						combined := make([]interface{}, len(combinedColumns)+len(joinTableCols))
 						copy(combined[len(combinedColumns):], joinRow)
+						if err := cc.addRow(); err != nil {
+							return nil, err
+						}
 						newIntermediate = append(newIntermediate, combined)
 					}
 				}
@@ -1546,6 +1565,9 @@ func (c *Catalog) executeJoinChainForGroupBy(stmt *query.SelectStmt, args []inte
 					combined := make([]interface{}, len(leftRow)+len(joinRow))
 					copy(combined, leftRow)
 					copy(combined[len(leftRow):], joinRow)
+					if err := cc.addRow(); err != nil {
+						return nil, nil, err
+					}
 					newIntermediate = append(newIntermediate, combined)
 				}
 			}
@@ -1574,7 +1596,7 @@ func (c *Catalog) executeJoinChainForGroupBy(stmt *query.SelectStmt, args []inte
 					if len(intermediateRows) > 0 && len(rightRows) > 0 {
 						rightLen := len(rightRows[0])
 						estimatedCombined := len(intermediateRows) * rightLen
-						if estimatedCombined > 0 && estimatedCombined <= 10000000 {
+						if estimatedCombined > 0 && estimatedCombined <= 1<<20 {
 							newIntermediate = make([][]interface{}, 0, estimatedCombined)
 						}
 					}
@@ -1597,6 +1619,9 @@ func (c *Catalog) executeJoinChainForGroupBy(stmt *query.SelectStmt, args []inte
 									combined := make([]interface{}, len(leftRow)+len(rightRows[ri]))
 									copy(combined, leftRow)
 									copy(combined[len(leftRow):], rightRows[ri])
+									if err := cc.addRow(); err != nil {
+										return nil, nil, err
+									}
 									newIntermediate = append(newIntermediate, combined)
 								}
 							}
@@ -1637,12 +1662,18 @@ func (c *Catalog) executeJoinChainForGroupBy(stmt *query.SelectStmt, args []inte
 					}
 					matched = true
 					rightMatched[ri] = true
+					if err := cc.addRow(); err != nil {
+						return nil, nil, err
+					}
 					newIntermediate = append(newIntermediate, combined)
 				}
 
 				if isLeftJoin && !matched {
 					combined := make([]interface{}, len(leftRow)+len(joinTableCols))
 					copy(combined, leftRow)
+					if err := cc.addRow(); err != nil {
+						return nil, nil, err
+					}
 					newIntermediate = append(newIntermediate, combined)
 				}
 			}
@@ -1655,6 +1686,9 @@ func (c *Catalog) executeJoinChainForGroupBy(stmt *query.SelectStmt, args []inte
 					if !rightMatched[ri] {
 						combined := make([]interface{}, len(allColumns)+len(joinTableCols))
 						copy(combined[len(allColumns):], joinRow)
+						if err := cc.addRow(); err != nil {
+							return nil, nil, err
+						}
 						newIntermediate = append(newIntermediate, combined)
 					}
 				}

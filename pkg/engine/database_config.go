@@ -28,6 +28,26 @@ type ConnectionPool struct {
 	// negative = unlimited. Exceeding it fails the statement with
 	// catalog.ErrTransactionTooLarge.
 	MaxTransactionWriteBytes int64
+	// MaxIntermediateRows bounds the rows one join step of a query may
+	// materialize (joined rows are held in memory; about 200 bytes each).
+	// 0 = default (10,000,000), negative = unlimited. Exceeding it fails
+	// the query with catalog.ErrQueryTooLarge.
+	MaxIntermediateRows int64
+}
+
+// defaultMaxIntermediateRows is the per-join-step row limit used when
+// ConnectionPool.MaxIntermediateRows is 0.
+const defaultMaxIntermediateRows = 10_000_000
+
+func (o *Options) maxIntermediateRows() int64 {
+	switch n := o.ConnectionPool.MaxIntermediateRows; {
+	case n == 0:
+		return defaultMaxIntermediateRows
+	case n < 0:
+		return 0
+	default:
+		return n
+	}
 }
 
 // defaultMaxTransactionWriteBytes is the per-transaction buffered-write

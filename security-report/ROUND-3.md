@@ -71,7 +71,7 @@ Each fix's proof was turned into a regression test. Every test was checked to fa
 | Q4 | **Closed** | `EXCLUDED.col` in ON CONFLICT DO UPDATE names the proposed row | `TestOnConflictExcludedReadsProposedRow` |
 | Q9 | **Closed** | Multi-column IN subquery is an error | `TestSQLSilentWrongResultRegressions` |
 | New | **Closed** | An unknown column in a single-table SELECT list is an error (it was silently dropped from the projection, so `SELECT id, typo FROM t` returned only `id`) | same |
-| T3 | **Partial** | Scan, both join implementations and framed window aggregates poll the query context; a canceled or timed-out query never returns its partial result as success. No per-query memory budget yet | `TestQueryTimeoutStopsRunningJoin`, `TestQueryTimeoutStopsWindowFrameAggregate` |
+| T3 | **Partial** | Scan, both join implementations and framed window aggregates poll the query context; a canceled or timed-out query never returns its partial result as success. A join step that materializes more than `ConnectionPool.MaxIntermediateRows` rows (default 10,000,000; 9 million joined rows took about 2 GB) fails with `catalog.ErrQueryTooLarge`, and join pre-allocation is capped at 2^20 slots (a cross join allocated left x right slots up front). Sorting and grouping a scan result are bounded by the table size, not limited | `TestJoinIntermediateRowLimit`, `TestQueryTimeoutStopsRunningJoin`, `TestQueryTimeoutStopsWindowFrameAggregate` |
 | F04 | **Partial** | `Serializable` is refused with `ErrIsolationNotSupported`; `SnapshotIsolation` documented as read committed + lost-update prevention | `TestBeginWithRejectsUnsupportedSerializable` |
 | F16 | **Closed** | A read-only transaction refuses every mutating statement when issued | `TestReadOnlyTransactionRefusesMutations` |
 | F17 | **Closed** | A Tx rebinds its catalog state to the calling goroutine on every call | `TestTxUsedFromAnotherGoroutineStaysInTransaction` |
@@ -134,7 +134,7 @@ Each fix's proof was turned into a regression test. Every test was checked to fa
 | P4 | **Closed** | Every tree root written now carries a CRC-32C of the serialized entries (root formats v1c and v2), verified on every load; a flipped byte fails Open with `btree.ErrTreeChecksum` instead of returning a changed row. Legacy unchecksummed roots still open and gain a checksum on their next flush | `TestTreeChecksumDetectsFlippedBytes`, `TestOpenRejectsFlippedRowBytes` |
 | Q8 | **Closed** | Out-of-range ORDER BY/GROUP BY positions, unknown ORDER BY columns and extra aggregate arguments are errors (single-table queries) | `TestInvalidSelectReferencesAreRejected` |
 
-**Remaining for T3:** there is still no per-query memory budget, and sorting, grouping and window evaluation do not poll the context.
+**Remaining for T3:** joins are row-limited but there is no byte-based memory budget (wide rows count like narrow ones), and sorting, grouping and window evaluation do not poll the context (measured: they run for 20-40% of a query's time after its deadline, bounded by the scan that fed them).
 
 **Remaining for F04:** real snapshot reads (Phase 1/2).
 

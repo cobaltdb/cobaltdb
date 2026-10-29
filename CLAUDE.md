@@ -467,7 +467,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `executeJoinChainForGroupBy`) poll it, and the engine never returns a
   canceled query's partial result as success. Framed window aggregates
   (O(rows x frame), `evalWindowAggFrame`) poll too; sorting and grouping
-  (O(n log n) / O(n)) do not, and there is no per-query memory budget.
+  (O(n log n) / O(n)) do not. Joined rows are held in memory, so each join
+  step counts the rows it materializes (`cancelCheck.addRow`) and fails
+  with `catalog.ErrQueryTooLarge` past `ConnectionPool.MaxIntermediateRows`
+  (default 10,000,000, about 2 GB; negative = unlimited). There is no
+  byte-based per-query memory budget.
 - **Row size limit (16 MiB per WAL record)** — a row's WAL record (table
   name, key and encoded row) may be up to `storage.WALMaxRecordDataSize`
   (16 MiB, less the AEAD overhead when encrypted). Records past 64 KiB use
