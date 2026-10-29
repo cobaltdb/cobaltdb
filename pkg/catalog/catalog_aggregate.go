@@ -1610,6 +1610,8 @@ func resolveAggregateInExpr(expr query.Expression, selectCols []selectColInfo, r
 			Expr:     resolveAggregateInExpr(e.Expr, selectCols, row),
 			Not:      e.Not,
 			Subquery: e.Subquery,
+			Compare:  e.Compare,
+			All:      e.All,
 		}
 		if len(e.List) > 0 {
 			resolved.List = make([]query.Expression, len(e.List))

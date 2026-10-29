@@ -1169,6 +1169,16 @@ type InExpr struct {
 	List     []Expression
 	Not      bool
 	Subquery *SelectStmt // For IN (SELECT ...)
+	// Compare and All describe a quantified comparison, expr Compare
+	// ANY|ALL (Subquery); Compare is 0 for IN. = ANY is parsed as IN and
+	// <> ALL as NOT IN.
+	Compare TokenType
+	All     bool
+}
+
+// QuantifiedEvaluator evaluates expr op ANY|ALL (subquery).
+type QuantifiedEvaluator interface {
+	EvalQuantifiedSubquery(val interface{}, q *SelectStmt, op TokenType, all bool) (interface{}, error)
 }
 
 func (e *InExpr) nodeType() string { return "InExpr" }
@@ -1177,6 +1187,13 @@ func (e *InExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	val, err := e.Expr.Evaluate(ev)
 	if err != nil {
 		return nil, err
+	}
+	if e.Subquery != nil && e.Compare != 0 {
+		qe, ok := ev.(QuantifiedEvaluator)
+		if !ok {
+			return nil, fmt.Errorf("ANY/ALL subqueries are not supported here")
+		}
+		return qe.EvalQuantifiedSubquery(val, e.Subquery, e.Compare, e.All)
 	}
 	if e.Subquery != nil {
 		return ev.EvalInSubquery(val, e.Subquery, e.Not)

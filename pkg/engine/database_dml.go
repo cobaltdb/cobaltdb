@@ -348,7 +348,7 @@ func substituteUpsertValuesExpr(expr query.Expression, colPos map[string]int, ro
 			}
 			list[i] = v
 		}
-		return &query.InExpr{Expr: ex, List: list, Not: e.Not, Subquery: e.Subquery}, nil
+		return &query.InExpr{Expr: ex, List: list, Not: e.Not, Subquery: e.Subquery, Compare: e.Compare, All: e.All}, nil
 	case *query.LikeExpr:
 		ex, err := substituteUpsertValuesExpr(e.Expr, colPos, row, alias)
 		if err != nil {

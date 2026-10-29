@@ -174,6 +174,12 @@ func (p *Parser) parseComparison() (Expression, error) {
 		case TokenEq, TokenNeq, TokenLt, TokenGt, TokenLte, TokenGte, TokenNullSafeEq:
 			op := p.current().Type
 			p.advance()
+			if op != TokenNullSafeEq && isQuantifier(p.current()) && p.peek().Type == TokenLParen {
+				if left, err = p.parseQuantifiedComparison(left, op); err != nil {
+					return nil, err
+				}
+				continue
+			}
 			right, rerr := p.parseBitOr()
 			if rerr != nil {
 				return nil, rerr
@@ -323,7 +329,7 @@ func (p *Parser) parseInExpr(left Expression, not bool) (Expression, error) {
 	var list []Expression
 	if p.current().Type == TokenSelect {
 		var err error
-		subquery, err = p.parseSelect()
+		subquery, err = p.parseSubquerySelect()
 		if err != nil {
 			return nil, err
 		}
@@ -348,6 +354,38 @@ func (p *Parser) parseInExpr(left Expression, not bool) (Expression, error) {
 
 // comparisonExpr builds left op right; a comparison of two rows becomes
 // scalar comparisons (rowComparison).
+func isQuantifier(tok Token) bool {
+	return tok.Type == TokenAll || isKeywordIdentifier(tok, "ANY") || isKeywordIdentifier(tok, "SOME")
+}
+
+// parseQuantifiedComparison parses ANY|SOME|ALL (SELECT ...) after the
+// comparison operator op. = ANY is IN and <> ALL is NOT IN.
+func (p *Parser) parseQuantifiedComparison(left Expression, op TokenType) (Expression, error) {
+	all := p.current().Type == TokenAll
+	p.advance() // ANY, SOME or ALL
+	p.advance() // (
+	if p.current().Type != TokenSelect {
+		return nil, fmt.Errorf("expected SELECT after %s (", map[bool]string{true: "ALL", false: "ANY"}[all])
+	}
+	if _, ok := left.(*RowExpr); ok {
+		return nil, fmt.Errorf("row values are not supported with ANY/ALL")
+	}
+	subquery, err := p.parseSubquerySelect()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := p.expect(TokenRParen); err != nil {
+		return nil, err
+	}
+	switch {
+	case op == TokenEq && !all:
+		return &InExpr{Expr: left, Subquery: subquery}, nil
+	case op == TokenNeq && all:
+		return &InExpr{Expr: left, Subquery: subquery, Not: true}, nil
+	}
+	return &InExpr{Expr: left, Subquery: subquery, Compare: op, All: all}, nil
+}
+
 func comparisonExpr(left Expression, op TokenType, right Expression) (Expression, error) {
 	lrow, lok := left.(*RowExpr)
 	rrow, rok := right.(*RowExpr)
@@ -836,7 +874,7 @@ func (p *Parser) parseExistsExpr(not bool) (Expression, error) {
 		return nil, fmt.Errorf("expected SELECT after EXISTS(")
 	}
 
-	subquery, err := p.parseSelect()
+	subquery, err := p.parseSubquerySelect()
 	if err != nil {
 		return nil, err
 	}

@@ -2381,6 +2381,8 @@ func (c *Catalog) resolveTriggerExpr(expr query.Expression, newRow []interface{}
 			List:     newList,
 			Not:      e.Not,
 			Subquery: e.Subquery,
+			Compare:  e.Compare,
+			All:      e.All,
 		}
 	case *query.IsNullExpr:
 		return &query.IsNullExpr{

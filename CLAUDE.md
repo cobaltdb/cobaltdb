@@ -472,6 +472,15 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     `INSERT(str, pos, len, new)` is parsed as a function when the INSERT
     keyword is followed by `(` in an expression. The common MySQL scalar set
     is implemented — see `integration/mysql_compat_functions_test.go`.
+- **Subqueries with set operations and ANY/ALL** — an expression
+  subquery containing UNION/INTERSECT/EXCEPT is parsed as `SELECT * FROM
+  (<set operation>)` (`parseSubquerySelect`), so every subquery stays a
+  `*query.SelectStmt`. `x op ANY|SOME|ALL (SELECT ...)` is an `InExpr`
+  with `Compare`/`All` set (`= ANY` is IN, `<> ALL` is NOT IN), evaluated
+  by `EvalContext.EvalQuantifiedSubquery`; code that copies an `InExpr`
+  must copy those fields. Derived-table and CTE set operations apply their
+  ORDER BY/LIMIT/OFFSET in `applySetOpOrderLimit` (`catalog_cte.go`);
+  top-level ones go through `DB.executeUnion`.
 - **Multi-level correlated subqueries** — one-level correlation (a subquery
   referencing the outer query's columns, qualified or — when no table of the
   subquery has the name and exactly one outer column does — unqualified, see

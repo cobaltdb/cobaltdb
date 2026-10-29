@@ -509,7 +509,7 @@ func (p *Parser) parseParenthesized() (Expression, error) {
 
 	// Check for subquery
 	if p.current().Type == TokenSelect {
-		stmt, err := p.parseSelect()
+		stmt, err := p.parseSubquerySelect()
 		if err != nil {
 			return nil, err
 		}

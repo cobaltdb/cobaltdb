@@ -3,6 +3,8 @@ package catalog
 import (
 	"context"
 	"fmt"
+	"sort"
+	"strings"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
@@ -224,42 +226,54 @@ func (c *Catalog) executeCTEUnion(stmt *query.UnionStmt, args []interface{}) ([]
 	if err != nil {
 		return nil, nil, err
 	}
-	_ = rightCols
+	if len(leftCols) != len(rightCols) {
+		return nil, nil, fmt.Errorf("each set operation query must have the same number of columns: left has %d, right has %d", len(leftCols), len(rightCols))
+	}
 
 	// Combine results based on set operation type
 	var allRows [][]interface{}
 
 	switch stmt.Op {
 	case query.SetOpIntersect:
-		// INTERSECT - only rows that appear in both sides
-		rightSet := make(map[string]bool)
+		// INTERSECT keeps the rows found on both sides; INTERSECT ALL keeps
+		// a row as often as the side with fewer copies has it.
+		rightCount := make(map[string]int)
 		for _, row := range rightRows {
-			rightSet[rowKeyForDedup(row)] = true
+			rightCount[rowKeyForDedup(row)]++
 		}
 		seen := make(map[string]bool)
 		for _, row := range leftRows {
 			key := rowKeyForDedup(row)
-			if rightSet[key] {
-				if stmt.All || !seen[key] {
-					seen[key] = true
-					allRows = append(allRows, row)
-				}
+			if rightCount[key] == 0 {
+				continue
+			}
+			if stmt.All {
+				rightCount[key]--
+				allRows = append(allRows, row)
+			} else if !seen[key] {
+				seen[key] = true
+				allRows = append(allRows, row)
 			}
 		}
 	case query.SetOpExcept:
-		// EXCEPT - rows in left but not in right
-		rightSet := make(map[string]bool)
+		// EXCEPT keeps the left rows absent on the right; EXCEPT ALL
+		// removes one left copy per right copy.
+		rightCount := make(map[string]int)
 		for _, row := range rightRows {
-			rightSet[rowKeyForDedup(row)] = true
+			rightCount[rowKeyForDedup(row)]++
 		}
 		seen := make(map[string]bool)
 		for _, row := range leftRows {
 			key := rowKeyForDedup(row)
-			if !rightSet[key] {
-				if stmt.All || !seen[key] {
-					seen[key] = true
+			if stmt.All {
+				if rightCount[key] > 0 {
+					rightCount[key]--
+				} else {
 					allRows = append(allRows, row)
 				}
+			} else if rightCount[key] == 0 && !seen[key] {
+				seen[key] = true
+				allRows = append(allRows, row)
 			}
 		}
 	default:
@@ -288,6 +302,13 @@ func (c *Catalog) executeCTEUnion(stmt *query.UnionStmt, args []interface{}) ([]
 		}
 	}
 
+	// The set operation's own ORDER BY / LIMIT / OFFSET (parsed onto the
+	// UnionStmt) were ignored here, so a derived table or CTE such as
+	// (SELECT ... UNION SELECT ... ORDER BY 1 LIMIT 1) returned every row.
+	allRows, err = applySetOpOrderLimit(allRows, leftCols, stmt, args)
+	if err != nil {
+		return nil, nil, err
+	}
 	return leftCols, allRows, nil
 }
 
@@ -405,4 +426,86 @@ func (c *Catalog) executeRecursiveCTE(name string, nameLower string, cteColumns 
 	}
 
 	return nil
+}
+
+// applySetOpOrderLimit sorts rows by a set operation's ORDER BY (result
+// column names or positions) and applies its OFFSET and LIMIT.
+func applySetOpOrderLimit(rows [][]interface{}, columns []string, stmt *query.UnionStmt, args []interface{}) ([][]interface{}, error) {
+	if len(stmt.OrderBy) > 0 {
+		idx := make([]int, len(stmt.OrderBy))
+		for n, ob := range stmt.OrderBy {
+			col := -1
+			switch e := ob.Expr.(type) {
+			case *query.Identifier:
+				for k, name := range columns {
+					if strings.EqualFold(name, e.Name) {
+						col = k
+						break
+					}
+				}
+				if col < 0 {
+					return nil, fmt.Errorf("column not found in ORDER BY of set operation: %s", e.Name)
+				}
+			case *query.NumberLiteral:
+				col = int(e.Value) - 1
+				if col < 0 || col >= len(columns) {
+					return nil, fmt.Errorf("ORDER BY position %v is not in select list", e.Value)
+				}
+			default:
+				return nil, fmt.Errorf("ORDER BY of a set operation must name a result column or position")
+			}
+			idx[n] = col
+		}
+		sort.SliceStable(rows, func(i, j int) bool {
+			for n, ob := range stmt.OrderBy {
+				a, b := rows[i][idx[n]], rows[j][idx[n]]
+				if a == nil || b == nil {
+					if a == nil && b == nil {
+						continue
+					}
+					nullsFirst := ob.Desc
+					if ob.NullsSpecified {
+						nullsFirst = ob.NullsFirst
+					}
+					return (a == nil) == nullsFirst
+				}
+				if cmp := compareValues(a, b); cmp != 0 {
+					return (cmp < 0) != ob.Desc
+				}
+			}
+			return false
+		})
+	}
+	count := func(e query.Expression, what string) (int, error) {
+		v, err := EvalExpression(e, args)
+		if err != nil {
+			return 0, err
+		}
+		n, ok := toInt(v)
+		if !ok || n < 0 {
+			return 0, fmt.Errorf("%s must be a non-negative integer", what)
+		}
+		return n, nil
+	}
+	if stmt.Offset != nil {
+		n, err := count(stmt.Offset, "OFFSET")
+		if err != nil {
+			return nil, err
+		}
+		if n >= len(rows) {
+			rows = nil
+		} else {
+			rows = rows[n:]
+		}
+	}
+	if stmt.Limit != nil {
+		n, err := count(stmt.Limit, "LIMIT")
+		if err != nil {
+			return nil, err
+		}
+		if n < len(rows) {
+			rows = rows[:n]
+		}
+	}
+	return rows, nil
 }

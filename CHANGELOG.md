@@ -108,6 +108,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- A UNION/INTERSECT/EXCEPT in a derived table or CTE ignored its own ORDER BY, LIMIT and OFFSET and returned every row; INTERSECT ALL and EXCEPT ALL now count copies, and the two sides must have the same number of columns.
 - Server-side prepared statements with `LIMIT ?` failed at prepare with
   "LIMIT must be a non-negative integer" (go-sql-driver prepares every
   query with arguments, as do mysql2's `execute` and Connector/J server
@@ -350,6 +351,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Subqueries in expressions may contain UNION/INTERSECT/EXCEPT (`WHERE x IN (SELECT ... UNION SELECT ...)`, scalar and EXISTS subqueries), and `x op ANY|SOME|ALL (SELECT ...)` comparisons are supported.
 - MySQL multi-statement queries (`CLIENT_MULTI_STATEMENTS`, e.g.
   go-sql-driver's `multiStatements=true`, mysql2's `multipleStatements`):
   each statement sends its own result, all but the last flagged

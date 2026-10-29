@@ -452,6 +452,30 @@ func (p *Parser) parseTableRef() (*TableRef, error) {
 	return ref, nil
 }
 
+// parseSubquerySelect parses the SELECT of an expression subquery (scalar,
+// IN, EXISTS, ANY/ALL). A set operation (UNION, INTERSECT, EXCEPT) becomes
+// SELECT * FROM (<set operation>), since subqueries are SelectStmts.
+func (p *Parser) parseSubquerySelect() (*SelectStmt, error) {
+	sel, err := p.parseSelect()
+	if err != nil {
+		return nil, err
+	}
+	switch p.current().Type {
+	case TokenUnion, TokenIntersect, TokenExcept:
+	default:
+		return sel, nil
+	}
+	setOp, err := p.parseSetOp(sel)
+	if err != nil {
+		return nil, err
+	}
+	alias := p.nextDerivedTableAlias()
+	return &SelectStmt{
+		Columns: []Expression{&StarExpr{}},
+		From:    &TableRef{Name: alias, Alias: alias, SubqueryStmt: setOp},
+	}, nil
+}
+
 func (p *Parser) nextDerivedTableAlias() string {
 	p.derivedAliasCount++
 	return fmt.Sprintf("__derived_%d", p.derivedAliasCount)

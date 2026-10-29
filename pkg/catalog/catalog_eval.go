@@ -835,6 +835,46 @@ func (ctx *EvalContext) EvalInSubquery(val interface{}, q *query.SelectStmt, not
 	return not, nil
 }
 
+// EvalQuantifiedSubquery evaluates val op ANY (q) and val op ALL (q) under
+// three-valued logic: ANY is TRUE when some comparison is TRUE, ALL is
+// FALSE when some comparison is FALSE; otherwise a NULL comparison makes
+// the result NULL. Over an empty set ANY is FALSE and ALL is TRUE.
+func (ctx *EvalContext) EvalQuantifiedSubquery(val interface{}, q *query.SelectStmt, op query.TokenType, all bool) (interface{}, error) {
+	subq := ctx.Catalog.resolveOuterRefsForSubquery(q, ctx.Row, ctx.Columns)
+	cols, rows, err := ctx.Catalog.selectLocked(subq, ctx.Args)
+	if err != nil {
+		return nil, err
+	}
+	if len(cols) > 1 {
+		return nil, fmt.Errorf("ANY/ALL subquery must return exactly 1 column, got %d", len(cols))
+	}
+	sawNull := false
+	for _, row := range rows {
+		if len(row) == 0 {
+			continue
+		}
+		if val == nil || row[0] == nil {
+			sawNull = true
+			continue
+		}
+		res, err := applyBinaryOp(val, row[0], op)
+		if err != nil {
+			return nil, err
+		}
+		if res == nil {
+			sawNull = true
+			continue
+		}
+		if toBool(res) != all {
+			return !all, nil
+		}
+	}
+	if sawNull {
+		return nil, nil
+	}
+	return all, nil
+}
+
 // EvalBetween evaluates val BETWEEN lower AND upper as
 // (val >= lower AND val <= upper) under three-valued logic, so a NULL bound
 // does not make the whole predicate NULL when the other side already decides

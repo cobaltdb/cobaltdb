@@ -1735,7 +1735,7 @@ func substituteAliasesIn(expr query.Expression, aliases map[string]query.Express
 		}
 	case *query.InExpr:
 		changed := false
-		cp := &query.InExpr{Expr: sub(e.Expr), Not: e.Not, Subquery: e.Subquery, List: make([]query.Expression, len(e.List))}
+		cp := &query.InExpr{Expr: sub(e.Expr), Not: e.Not, Subquery: e.Subquery, Compare: e.Compare, All: e.All, List: make([]query.Expression, len(e.List))}
 		changed = cp.Expr != e.Expr
 		for i, item := range e.List {
 			cp.List[i] = sub(item)
@@ -2081,7 +2081,7 @@ func resolveOuterRefsInExpr(expr query.Expression, outerRow []interface{}, outer
 			changed = true
 		}
 		if changed {
-			return &query.InExpr{Expr: left, List: newList, Not: e.Not, Subquery: sub}
+			return &query.InExpr{Expr: left, List: newList, Not: e.Not, Subquery: sub, Compare: e.Compare, All: e.All}
 		}
 		return e
 	case *query.SubqueryExpr:
