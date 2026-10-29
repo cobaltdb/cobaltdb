@@ -19,6 +19,7 @@ type Session struct {
 	foreignKeyChecks bool
 	userVars         map[string]interface{}
 	systemVars       map[string]interface{}
+	tableFilter      func(table string) bool
 }
 
 // NewSession returns a session with the default settings.
@@ -240,6 +241,22 @@ func (s *Session) recordResult(stmt query.Statement, r Result) {
 	if r.LastInsertID > 0 {
 		s.systemVars["LAST_INSERT_ID"] = r.LastInsertID
 	}
+}
+
+// SetTableFilter limits the tables and views information_schema (and so
+// SHOW TABLES, SHOW TABLE STATUS, ...) lists to those visible reports
+// true for; nil lists every table. Servers pass the connected user's
+// privileges.
+func (s *Session) SetTableFilter(visible func(table string) bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.tableFilter = visible
+}
+
+func (s *Session) tableVisibility() func(table string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.tableFilter
 }
 
 // Database returns the session's current database (USE, or the one the

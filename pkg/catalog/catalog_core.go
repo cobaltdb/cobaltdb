@@ -426,7 +426,7 @@ type Catalog struct {
 	maxPendingWriteBytes int64                                 // per-transaction pending-write limit; <= 0 = unlimited (SetMaxTransactionWriteBytes)
 	queryCtx             queryCtxStore                         // Per-query (per-goroutine) cancellation context; see catalog_query_cancel.go
 	fkChecksOff          fkChecksOffStore                      // Goroutines with FOREIGN_KEY_CHECKS=0; see DisableForeignKeyChecks
-	schemaName           schemaNameStore                       // Session database names; see BindSchemaName
+	schemaName           schemaNameStore                       // Session database names and table filters; see BindSchemaView
 	keyCounter           int64                                 // For generating unique keys
 	undoLog              []undoEntry                           // Undo log for transaction rollback (legacy)
 	txnManager           interface{}                           // *txn.Manager bridge for MVCC multi-writer (nil = legacy single-writer mode)

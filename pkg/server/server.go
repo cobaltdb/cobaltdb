@@ -621,6 +621,16 @@ func (c *ClientConn) Handle() {
 	}
 }
 
+// tableVisible reports whether information_schema and SHOW list table to
+// the connected user: with authentication on, only tables the user holds
+// some privilege on.
+func (c *ClientConn) tableVisible(table string) bool {
+	if c.Server == nil || c.Server.auth == nil || !c.Server.auth.IsEnabled() {
+		return true
+	}
+	return c.authed && c.Server.auth.HasAnyPrivilegeOnTable(c.username, table)
+}
+
 // handleMessage handles a single message
 func (c *ClientConn) handleMessage(msgType wire.MsgType, payload []byte) interface{} {
 	ctx := c.ctx
@@ -631,6 +641,7 @@ func (c *ClientConn) handleMessage(msgType wire.MsgType, payload []byte) interfa
 	// connection, as on the MySQL protocol.
 	if c.session == nil {
 		c.session = engine.NewSession()
+		c.session.SetTableFilter(c.tableVisible)
 	}
 	ctx = engine.WithSession(ctx, c.session)
 	// Inject the authenticated user identity so row-level-security policies are

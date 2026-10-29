@@ -296,6 +296,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- `information_schema` and the SHOW statements built on it (SHOW TABLES,
+  SHOW TABLE STATUS, SHOW FULL COLUMNS, ...) listed every table's and
+  view's columns, keys and definitions to any user with a grant on one
+  table. With authentication on, both protocols now list only the tables
+  and views the user holds some privilege on, as MySQL does. SHOW TABLES,
+  SHOW DATABASES and SHOW VARIABLES/STATUS no longer need a global grant.
+
 - Login attempts, including failed ones, are written to the audit log for
   both the native and the MySQL protocol (user, client address, mechanism
   and outcome). Previously no login was audited.

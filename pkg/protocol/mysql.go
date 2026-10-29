@@ -2719,6 +2719,7 @@ func (c *MySQLClient) resetSession() {
 	if c.server != nil {
 		c.session.SetSystemVariable("version", c.server.version)
 	}
+	c.session.SetTableFilter(c.tableVisible)
 	if c.baseCtx == nil {
 		c.baseCtx = c.ctx
 		if c.baseCtx == nil {
@@ -2726,6 +2727,17 @@ func (c *MySQLClient) resetSession() {
 		}
 	}
 	c.ctx = engine.WithSession(c.baseCtx, c.session)
+}
+
+// tableVisible reports whether information_schema and SHOW list table to
+// the connected user: with authentication on, only tables the user holds
+// some privilege on, as in MySQL.
+func (c *MySQLClient) tableVisible(table string) bool {
+	authenticator, enabled := c.server.authSnapshot()
+	if !enabled {
+		return true
+	}
+	return authenticator.HasAnyPrivilegeOnTable(c.username, table)
 }
 
 // useDatabase records the database the client selected (handshake or

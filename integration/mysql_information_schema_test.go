@@ -138,11 +138,30 @@ func TestMySQLInformationSchema(t *testing.T) {
 	}
 
 	// A user with a table-scoped grant reads information_schema like a
-	// table-less SELECT, but still not other tables.
+	// table-less SELECT, but still not other tables. information_schema and
+	// SHOW list only the tables the user holds a privilege on (they listed
+	// every table's columns, keys and view definitions; SHOW TABLES needed
+	// a global grant).
 	rconn, closeReader := open("reader")
 	defer closeReader()
-	if got := query(rconn, "SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'orders'"); got != "1" {
-		t.Errorf("reader information_schema: %q", got)
+	for _, tc := range []struct{ sql, want string }{
+		{"SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE() ORDER BY 1", "orders"},
+		{"SELECT COUNT(*) FROM information_schema.columns WHERE table_name <> 'orders'", "0"},
+		{"SELECT COUNT(*) FROM information_schema.statistics WHERE table_name <> 'orders'", "0"},
+		{"SELECT COUNT(*) FROM information_schema.views", "0"},
+		{"SELECT constraint_name FROM information_schema.table_constraints ORDER BY 1", "PRIMARY;orders_customer"},
+		{"SHOW TABLES", "orders"},
+		{"SHOW TABLE STATUS LIKE 'cust%'", ""},
+	} {
+		if got := query(rconn, tc.sql); got != tc.want {
+			t.Errorf("reader: %s\n got %q\nwant %q", tc.sql, got, tc.want)
+		}
+	}
+	if err := a.GrantPermission("reader", "", "customers", []string{"INSERT"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := query(rconn, "SHOW TABLES"); got != "customers;orders" {
+		t.Errorf("reader SHOW TABLES after GRANT INSERT ON customers: %q", got)
 	}
 	if got := query(rconn, "SELECT * FROM customers"); !strings.HasPrefix(got, "ERR:") {
 		t.Errorf("reader read customers: %q", got)

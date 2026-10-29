@@ -914,6 +914,30 @@ func (a *Authenticator) HasActionOnAnyTable(username, action string) bool {
 	return false
 }
 
+// HasAnyPrivilegeOnTable reports whether the user holds some privilege on
+// table (a global grant counts). information_schema lists only such tables,
+// as MySQL does.
+func (a *Authenticator) HasAnyPrivilegeOnTable(username, table string) bool {
+	if validateUsername(username) != nil || len(table) > maxPermissionTargetBytes {
+		return false
+	}
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	user, exists := a.users[username]
+	if !exists {
+		return false
+	}
+	if user.IsAdmin {
+		return true
+	}
+	for _, perm := range user.Permissions {
+		if (perm.Table == "" || perm.Table == table) && len(perm.Actions) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // GrantPermission grants a permission to a user
 func (a *Authenticator) GrantPermission(username, database, table string, actions []string) error {
 	if err := validateUsername(username); err != nil {

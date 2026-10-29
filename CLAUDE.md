@@ -421,12 +421,14 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   names them (`registerInformationSchemaTables`, registered like derived
   tables); the parser keeps `information_schema.<table>` lowercase and
   drops any other schema qualifier. TABLE_SCHEMA is the session database
-  (`Catalog.BindSchemaName`). SHOW statements other than CREATE TABLE,
+  (`Catalog.BindSchemaView`). SHOW statements other than CREATE TABLE,
   INDEX, DATABASES and plain COLUMNS run as SELECTs over it
   (`pkg/engine/show_info.go`). Authorization treats information_schema
-  like a table-less read: any user with a SELECT grant sees every table's
-  and column's metadata (MySQL filters it per privilege). ENGINE reads
-  `InnoDB` for compatibility.
+  (and SHOW TABLES/DATABASES/VARIABLES/...) like a table-less read, and
+  the session's table filter (`Session.SetTableFilter`, set by both
+  protocols from `Authenticator.HasAnyPrivilegeOnTable`) limits the
+  tables and views it lists to those the user holds some privilege on,
+  as in MySQL. ENGINE reads `InnoDB` for compatibility.
 - **MySQL expression-semantics divergences** — the wire protocol is MySQL-compatible, but a
   few expression semantics are not:
   - **Division by zero raises an error**; MySQL returns NULL for `1/0` and `1%0`. Note the

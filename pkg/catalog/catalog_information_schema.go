@@ -23,22 +23,36 @@ const informationSchemaPrefix = "information_schema."
 // informationSchemaCatalog is TABLE_CATALOG / CONSTRAINT_CATALOG, as in MySQL.
 const informationSchemaCatalog = "def"
 
-// schemaNameStore maps goroutine ID -> the schema name the statement's
-// session sees (USE, the MySQL handshake database); the zero value is ready.
+// schemaNameStore maps goroutine ID -> the schemaView of the statement's
+// session; the zero value is ready.
 type schemaNameStore struct {
 	m sync.Map
 }
 
-// BindSchemaName makes name the database name information_schema reports
-// for statements run on the calling goroutine until the returned function
-// is called. An empty name keeps DefaultSchemaName.
-func (c *Catalog) BindSchemaName(name string) func() {
-	if name == "" {
+// schemaView is what information_schema shows a session: the database name
+// it reports (USE, the MySQL handshake database) and which tables and views
+// it lists.
+type schemaView struct {
+	name    string
+	visible func(table string) bool // nil: every table
+}
+
+// BindSchemaView makes name the database name information_schema reports,
+// and visible the filter on the tables and views it lists, for statements
+// run on the calling goroutine until the returned function is called. An
+// empty name keeps DefaultSchemaName; a nil visible lists every table.
+// Servers pass the connected user's privileges, as MySQL lists only the
+// tables a user holds some privilege on.
+func (c *Catalog) BindSchemaView(name string, visible func(table string) bool) func() {
+	if name == "" && visible == nil {
 		return func() {}
+	}
+	if name == "" {
+		name = DefaultSchemaName
 	}
 	gid := goroutineID()
 	prev, had := c.schemaName.m.Load(gid)
-	c.schemaName.m.Store(gid, name)
+	c.schemaName.m.Store(gid, schemaView{name: name, visible: visible})
 	return func() {
 		if had {
 			c.schemaName.m.Store(gid, prev)
@@ -48,11 +62,15 @@ func (c *Catalog) BindSchemaName(name string) func() {
 	}
 }
 
-func (c *Catalog) currentSchemaName() string {
+func (c *Catalog) currentSchemaView() schemaView {
 	if v, ok := c.schemaName.m.Load(goroutineID()); ok {
-		return v.(string)
+		return v.(schemaView)
 	}
-	return DefaultSchemaName
+	return schemaView{name: DefaultSchemaName}
+}
+
+func (c *Catalog) currentSchemaName() string {
+	return c.currentSchemaView().name
 }
 
 // isInformationSchemaName reports whether a FROM/JOIN name is an
@@ -317,22 +335,29 @@ func (c *Catalog) informationSchemaResult(table string) (*cteResultSet, error) {
 	return rs, nil
 }
 
-// sortedTables returns the tables (and collections) by name. Callers hold
-// c.mu.
+// sortedTables returns the tables (and collections) the session may see,
+// by name. Callers hold c.mu.
 func (c *Catalog) sortedTables() []*TableDef {
+	visible := c.currentSchemaView().visible
 	out := make([]*TableDef, 0, len(c.tables))
 	for _, t := range c.tables {
-		out = append(out, t)
+		if visible == nil || visible(t.Name) {
+			out = append(out, t)
+		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
 }
 
-// sortedViewNames returns the view names in order. Callers hold c.mu.
+// sortedViewNames returns the names of the views the session may see, in
+// order. Callers hold c.mu.
 func (c *Catalog) sortedViewNames() []string {
+	visible := c.currentSchemaView().visible
 	out := make([]string, 0, len(c.views))
 	for name := range c.views {
-		out = append(out, name)
+		if visible == nil || visible(name) {
+			out = append(out, name)
+		}
 	}
 	sort.Strings(out)
 	return out

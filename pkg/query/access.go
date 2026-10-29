@@ -88,7 +88,12 @@ func RequiredTableAccess(stmt Statement) (checks []TableAccess, adminOnly, table
 	case *LockTablesStmt:
 		// A no-op (see LockTablesStmt): needs no table permission.
 		return nil, false, true
-	case *DropIndexStmt, *ShowTablesStmt, *ShowDatabasesStmt, *ShowInfoStmt:
+	case *ShowTablesStmt, *ShowDatabasesStmt, *ShowInfoStmt:
+		// Metadata reads served from information_schema, which servers
+		// filter to the tables the user holds a privilege on; like
+		// SELECT 1, any user who may read some table may run them.
+		return nil, false, true
+	case *DropIndexStmt:
 		// No single table to scope to: global grant (fallback).
 	default:
 		return nil, true, false

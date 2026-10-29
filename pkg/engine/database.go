@@ -345,7 +345,7 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 		if !sess.ForeignKeyChecks() {
 			defer db.catalog.DisableForeignKeyChecks()()
 		}
-		defer db.catalog.BindSchemaName(sess.Database())()
+		defer db.catalog.BindSchemaView(sess.Database(), sess.tableVisibility())()
 	}
 
 	// Flush the catalog schema to disk after a successful DDL so it survives an
@@ -833,7 +833,7 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 
 func (db *DB) query(ctx context.Context, sqlText string, stmt query.Statement, args []interface{}) (*Rows, error) {
 	if sess := sessionFrom(ctx); sess != nil {
-		defer db.catalog.BindSchemaName(sess.Database())()
+		defer db.catalog.BindSchemaView(sess.Database(), sess.tableVisibility())()
 	}
 	start := time.Now()
 
