@@ -136,7 +136,7 @@ func (c *Catalog) informationSchemaResult(table string) (*cteResultSet, error) {
 	switch table {
 	case "schemata":
 		rs.columns = []string{"CATALOG_NAME", "SCHEMA_NAME", "DEFAULT_CHARACTER_SET_NAME", "DEFAULT_COLLATION_NAME", "SQL_PATH"}
-		add(informationSchemaCatalog, schema, "utf8mb4", "utf8mb4_general_ci", nil)
+		add(informationSchemaCatalog, schema, "utf8mb4", DefaultCollation, nil)
 		add(informationSchemaCatalog, "information_schema", "utf8mb3", "utf8mb3_general_ci", nil)
 	case "tables":
 		rs.columns = []string{"TABLE_CATALOG", "TABLE_SCHEMA", "TABLE_NAME", "TABLE_TYPE", "ENGINE", "VERSION",
@@ -156,7 +156,7 @@ func (c *Catalog) informationSchemaResult(table string) (*cteResultSet, error) {
 				created = time.Unix(0, t.CreatedAt).UTC().Format("2006-01-02 15:04:05")
 			}
 			add(informationSchemaCatalog, schema, t.Name, "BASE TABLE", "InnoDB", int64(10), "Dynamic",
-				nil, nil, nil, nil, nil, nil, autoInc, created, nil, nil, "utf8mb4_general_ci", nil, "", "")
+				nil, nil, nil, nil, nil, nil, autoInc, created, nil, nil, DefaultCollation, nil, "", "")
 		}
 		for _, name := range c.sortedViewNames() {
 			add(informationSchemaCatalog, schema, name, "VIEW", nil, nil, nil, nil, nil, nil, nil, nil, nil,
@@ -186,7 +186,7 @@ func (c *Catalog) informationSchemaResult(table string) (*cteResultSet, error) {
 				def := columnDefaultValue(col.Default)
 				var charset, collation interface{}
 				if charLen != nil {
-					charset, collation = "utf8mb4", "utf8mb4_general_ci"
+					charset, collation = "utf8mb4", DefaultCollation
 					if col.Collation != "" {
 						collation = col.Collation
 					}
@@ -213,7 +213,7 @@ func (c *Catalog) informationSchemaResult(table string) (*cteResultSet, error) {
 			}
 			for i, col := range names {
 				add(informationSchemaCatalog, schema, name, col, int64(i+1), nil, "YES", "text",
-					int64(65535), int64(262140), nil, nil, nil, "utf8mb4", "utf8mb4_general_ci", "text",
+					int64(65535), int64(262140), nil, nil, nil, "utf8mb4", DefaultCollation, "text",
 					"", "", "select", "", "")
 			}
 		}
@@ -303,7 +303,7 @@ func (c *Catalog) informationSchemaResult(table string) (*cteResultSet, error) {
 			"IS_UPDATABLE", "DEFINER", "SECURITY_TYPE", "CHARACTER_SET_CLIENT", "COLLATION_CONNECTION"}
 		for _, name := range c.sortedViewNames() {
 			add(informationSchemaCatalog, schema, name, selectStmtToSQL(c.views[name]), "NONE", "NO",
-				"root@localhost", "DEFINER", "utf8mb4", "utf8mb4_general_ci")
+				"root@localhost", "DEFINER", "utf8mb4", DefaultCollation)
 		}
 	case "session_variables", "global_variables":
 		rs.columns = []string{"VARIABLE_NAME", "VARIABLE_VALUE"}
@@ -320,11 +320,11 @@ func (c *Catalog) informationSchemaResult(table string) (*cteResultSet, error) {
 		add("InnoDB", "DEFAULT", "CobaltDB storage engine: transactions, row-level checks and foreign keys", "YES", "NO", "YES")
 	case "collations":
 		rs.columns = []string{"COLLATION_NAME", "CHARACTER_SET_NAME", "ID", "IS_DEFAULT", "IS_COMPILED", "SORTLEN", "PAD_ATTRIBUTE"}
-		add("utf8mb4_general_ci", "utf8mb4", int64(45), "Yes", "Yes", int64(1), "PAD SPACE")
-		add("utf8mb4_bin", "utf8mb4", int64(46), "", "Yes", int64(1), "PAD SPACE")
+		add("utf8mb4_bin", "utf8mb4", int64(46), "Yes", "Yes", int64(1), "PAD SPACE")
+		add(DefaultCollation, "utf8mb4", int64(45), "", "Yes", int64(1), "PAD SPACE")
 	case "character_sets":
 		rs.columns = []string{"CHARACTER_SET_NAME", "DEFAULT_COLLATE_NAME", "DESCRIPTION", "MAXLEN"}
-		add("utf8mb4", "utf8mb4_general_ci", "UTF-8 Unicode", int64(4))
+		add("utf8mb4", DefaultCollation, "UTF-8 Unicode", int64(4))
 	case "session_status", "global_status":
 		rs.columns = []string{"VARIABLE_NAME", "VARIABLE_VALUE"}
 		if fn, _ := c.statusProvider.Load().(func() [][2]string); fn != nil {
@@ -338,7 +338,7 @@ func (c *Catalog) informationSchemaResult(table string) (*cteResultSet, error) {
 			"SECURITY_TYPE", "SQL_MODE", "CHARACTER_SET_CLIENT", "COLLATION_CONNECTION", "DATABASE_COLLATION"}
 		for _, r := range c.routineDefinitions() {
 			add(r.name, informationSchemaCatalog, schema, r.name, "PROCEDURE", "", r.body, catalogEpoch, catalogEpoch,
-				"", "root@localhost", "DEFINER", "", "utf8mb4", "utf8mb4_general_ci", "utf8mb4_general_ci")
+				"", "root@localhost", "DEFINER", "", "utf8mb4", DefaultCollation, DefaultCollation)
 		}
 	case "triggers":
 		rs.columns = []string{"TRIGGER_CATALOG", "TRIGGER_SCHEMA", "TRIGGER_NAME", "EVENT_MANIPULATION",
@@ -348,7 +348,7 @@ func (c *Catalog) informationSchemaResult(table string) (*cteResultSet, error) {
 		for i, tr := range c.triggerDefinitions() {
 			add(informationSchemaCatalog, schema, tr.name, tr.event, informationSchemaCatalog, schema, tr.table,
 				int64(i+1), nil, tr.body, "ROW", tr.timing, catalogEpoch, "", "root@localhost",
-				"utf8mb4", "utf8mb4_general_ci", "utf8mb4_general_ci")
+				"utf8mb4", DefaultCollation, DefaultCollation)
 		}
 	case "files":
 		// No tablespace files: mysqldump reads it (for NDB undo logs).

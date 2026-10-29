@@ -488,6 +488,14 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     (e.g. `TestLazyCoalesceSkipsGuardedError`) use `1/0` as an *error guard* to prove
     COALESCE/CASE/IF evaluate lazily, and would silently lose their teeth if `/` returned
     NULL. Resolve the `%`/`MOD` inconsistency and the MySQL alignment together.
+  - **String comparison is binary.** `=`, `<`, LIKE, ORDER BY, GROUP BY,
+    DISTINCT and UNIQUE compare bytes (case- and accent-sensitive, no
+    trailing-space padding) whatever COLLATE a column declares; MySQL's
+    default collations are case-insensitive, so `WHERE email = 'A@X.ORG'`
+    does not find 'a@x.org' and UNIQUE accepts both. The engine reports
+    this as `utf8mb4_bin` (`catalog.DefaultCollation`) everywhere a
+    collation is shown. Case-insensitive collations would need folded
+    index keys and comparisons throughout; not implemented.
   - **MySQL builtins that need the parser:** `a DIV b` is parsed as
     `INTDIV(a, b)` (a zero divisor errors, like `/`). `CONVERT(x, type)` is parsed as
     `CAST(x AS type)` and `CONVERT(x USING cs)` as `x` (`parseConvert`);

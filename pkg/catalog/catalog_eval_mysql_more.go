@@ -683,7 +683,7 @@ var mysqlMoreHandlers = map[string]functionHandler{
 				return "binary", nil
 			}
 		}
-		return "utf8mb4_general_ci", nil
+		return DefaultCollation, nil
 	},
 	// Session functions without a session value (no statement has set one
 	// yet, or no session): LAST_INSERT_ID(expr) returns expr.

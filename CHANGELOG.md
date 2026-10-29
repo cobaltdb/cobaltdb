@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- The reported collation is `utf8mb4_bin` (information_schema, `SHOW CREATE TABLE`/`DATABASE`, `@@collation_*`, `COLLATION()`), which is how strings compare: case- and accent-sensitive, whatever a column declares. It claimed MySQL's case-insensitive `utf8mb4_general_ci`, so tools, and MySQL loading a dump, assumed other semantics. Case-insensitive collations are not implemented.
 - BEFORE INSERT triggers run before the row is checked and encoded (as in MySQL), so they can fill or correct a row: a NOT NULL column a trigger sets is accepted. They used to run after validation.
 - `SHOW CREATE TABLE` returns MySQL's DDL: backquoted names, the declared column types (`decimal(10,2)`, `varchar(20)`), `AUTO_INCREMENT`, the table's `KEY`/`UNIQUE KEY` index clauses, constraints and `ENGINE=InnoDB`. It used to print the engine's dialect without secondary indexes, so a mysqldump of the server lost every index and could not be loaded into MySQL. The CLI `.schema`/dump keep the engine dialect.
 - Unaliased expression columns are named after their text in the query, as MySQL and SQLite name them (`COUNT(id)`, `a + 1`, `1`, and `'x'` as `x`), instead of `expr` or the bare function name (`HEX()`).

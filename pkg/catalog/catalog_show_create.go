@@ -22,6 +22,14 @@ import (
 // (window functions, CTEs, JSON_TABLE-free JSON functions, roles aside).
 const MySQLServerVersion = "8.0.36-CobaltDB"
 
+// DefaultCollation is the collation the engine reports for strings
+// (information_schema, SHOW CREATE TABLE, @@collation_*). String
+// comparisons, ordering, grouping and UNIQUE are binary (case- and
+// accent-sensitive) whatever COLLATE a column declares, so the engine
+// reports utf8mb4_bin, not MySQL's case-insensitive utf8mb4_general_ci it
+// used to claim; a dump loaded into MySQL then keeps the same semantics.
+const DefaultCollation = "utf8mb4_bin"
+
 // mysqlQuote backquotes an identifier.
 func mysqlQuote(name string) string {
 	return "`" + strings.ReplaceAll(name, "`", "``") + "`"
@@ -125,7 +133,7 @@ func (c *Catalog) MySQLCreateTable(name string) (string, error) {
 		lines = append(lines, "  CONSTRAINT "+mysqlQuote(chk.name)+" CHECK ("+chk.clause+")")
 	}
 	return "CREATE TABLE " + mysqlQuote(t.Name) + " (\n" + strings.Join(lines, ",\n") +
-		"\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci", nil
+		"\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=" + DefaultCollation, nil
 }
 
 // viewBodyPattern finds the SELECT of a stored CREATE VIEW statement.

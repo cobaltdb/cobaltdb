@@ -648,7 +648,7 @@ func systemVariableValue(name string) interface{} {
 	case "character_set_client", "character_set_connection", "character_set_results", "character_set_server", "character_set_database":
 		return "utf8mb4"
 	case "collation_connection", "collation_server", "collation_database":
-		return "utf8mb4_general_ci"
+		return DefaultCollation
 	case "time_zone":
 		return "SYSTEM"
 	case "tx_isolation", "transaction_isolation":

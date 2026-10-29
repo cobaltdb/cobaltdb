@@ -1758,13 +1758,13 @@ func (db *DB) executeSelectWithCTE(ctx context.Context, stmt *query.SelectStmtWi
 // TRIGGER/PROCEDURE with MySQL's result columns and DDL text, which
 // mysqldump copies into dumps (see Catalog.MySQLCreateTable).
 func (db *DB) executeShowCreateTableQuery(ctx context.Context, stmt *query.ShowCreateTableStmt) (*Rows, error) {
-	const charset, collation = "utf8mb4", "utf8mb4_general_ci"
+	const charset, collation = "utf8mb4", catalog.DefaultCollation
 	switch stmt.Kind {
 	case "DATABASE":
 		return &Rows{
 			columns: []string{"Database", "Create Database"},
 			rows: [][]interface{}{{stmt.Table, "CREATE DATABASE `" + strings.ReplaceAll(stmt.Table, "`", "``") +
-				"` /*!40100 DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci */ /*!80016 DEFAULT ENCRYPTION='N' */"}},
+				"` /*!40100 DEFAULT CHARACTER SET utf8mb4 COLLATE " + collation + " */ /*!80016 DEFAULT ENCRYPTION='N' */"}},
 		}, nil
 	case "TRIGGER":
 		sql, ok := db.catalog.TriggerCreateSQL(stmt.Table)
