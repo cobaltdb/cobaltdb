@@ -71,6 +71,11 @@ The Catalog is the central execution engine. It manages tables, indexes, and exe
   clients (CHAR_LENGTH, MD5/SHA1/SHA2, RAND, UUID, DATE_FORMAT, CURDATE, UNIX_TIMESTAMP,
   ELT/FIELD, BIN/OCT/UNHEX, base64, …). Registered into `scalarFunctionHandlers` from an
   `init()` so the large map literal in `catalog_eval.go` stays untouched. Note
+  More of them (date/time arithmetic, FORMAT, CONV, INET_*, UUID_*,
+  FIND_IN_SET, SOUNDEX, session-function fallbacks) are in
+  `catalog_eval_mysql_more.go`; TIME values are strings in MySQL's
+  ±838:59:59 range (`parseTimeValue`, `formatTimeValue`), and
+  `integration/mysql_more_functions_test.go` holds MySQL 8.4's results.
   `DATE_FORMAT` needs its own formatter (`applyMySQLDateFormat`): MySQL's specifiers
   differ from strftime's — `%i` is minutes and `%M` is the month name, whereas
   `applyStrftime` uses `%M` for minutes.

@@ -13162,12 +13162,8 @@ func TestEvaluateJSONFunction(t *testing.T) {
 		}},
 
 		// JSON_KEYS tests
-		{"json_keys_basic", "JSON_KEYS", []interface{}{`{"a":1,"b":2}`}, false, func(got interface{}) bool {
-			keys, ok := got.([]string)
-			if !ok {
-				return false
-			}
-			return len(keys) == 2 && containsStr(keys, "a") && containsStr(keys, "b")
+		{"json_keys_basic", "JSON_KEYS", []interface{}{`{"b":1,"a":2}`}, false, func(got interface{}) bool {
+			return got == `["a", "b"]` // a JSON array in MySQL's key order
 		}},
 		{"json_keys_nil", "JSON_KEYS", []interface{}{nil}, false, func(got interface{}) bool {
 			return got == nil

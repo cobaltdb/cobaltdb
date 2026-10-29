@@ -1,0 +1,761 @@
+package catalog
+
+import (
+	"encoding/binary"
+	"encoding/hex"
+	"fmt"
+	"math"
+	"math/big"
+	"math/bits"
+	"net"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+)
+
+// More MySQL scalar functions that applications and tools call and that
+// failed with "unknown function": date and time arithmetic (DAYNAME,
+// QUARTER, TIMEDIFF, TIME_TO_SEC, CONVERT_TZ, ...), FORMAT, string and set
+// helpers (FIND_IN_SET, STRCMP, SOUNDEX), network and UUID conversions, and
+// session-function fallbacks. TIME values are strings ("838:59:59" range).
+
+func init() {
+	for name, h := range mysqlMoreHandlers {
+		scalarFunctionHandlers[name] = h
+	}
+}
+
+// argTime parses a date/datetime argument; ok is false for NULL or junk.
+func argTime(args []interface{}, i int) (time.Time, bool) {
+	if i >= len(args) || args[i] == nil {
+		return time.Time{}, false
+	}
+	return parseFlexibleTime(ValueToStringKey(args[i]))
+}
+
+func argInt(args []interface{}, i int) (int64, bool) {
+	if i >= len(args) || args[i] == nil {
+		return 0, false
+	}
+	if n, ok := toInt64(args[i]); ok {
+		return n, true
+	}
+	if f, ok := toFloat64(args[i]); ok {
+		return int64(f), true
+	}
+	return 0, false
+}
+
+func anyNil(args []interface{}) bool {
+	for _, a := range args {
+		if a == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// parseTimeValue reads a MySQL TIME ('[-][D ]HH:MM:SS[.fraction]', 'HH:MM',
+// a datetime's time part, or seconds as a number) as a duration.
+func parseTimeValue(v interface{}) (time.Duration, bool) {
+	if v == nil {
+		return 0, false
+	}
+	switch n := v.(type) {
+	case int64:
+		return hhmmssNumber(float64(n))
+	case float64:
+		return hhmmssNumber(n)
+	}
+	s := strings.TrimSpace(ValueToStringKey(v))
+	if t, ok := parseFlexibleTime(s); ok && strings.ContainsAny(s, "-/") && len(s) >= 10 {
+		return time.Duration(t.Hour())*time.Hour + time.Duration(t.Minute())*time.Minute +
+			time.Duration(t.Second())*time.Second + time.Duration(t.Nanosecond()), true
+	}
+	neg := strings.HasPrefix(s, "-")
+	s = strings.TrimPrefix(s, "-")
+	var days int64
+	if i := strings.IndexByte(s, ' '); i > 0 {
+		d, err := strconv.ParseInt(s[:i], 10, 64)
+		if err != nil {
+			return 0, false
+		}
+		days, s = d, s[i+1:]
+	}
+	frac := 0.0
+	if i := strings.IndexByte(s, '.'); i >= 0 {
+		f, err := strconv.ParseFloat("0"+s[i:], 64)
+		if err != nil {
+			return 0, false
+		}
+		frac, s = f, s[:i]
+	}
+	parts := strings.Split(s, ":")
+	if len(parts) < 2 || len(parts) > 3 {
+		if len(parts) == 1 { // HHMMSS as a string
+			f, err := strconv.ParseFloat(s, 64)
+			if err != nil {
+				return 0, false
+			}
+			d, ok := hhmmssNumber(f + frac)
+			if neg {
+				d = -d
+			}
+			return d, ok
+		}
+		return 0, false
+	}
+	var hms [3]int64
+	for i, p := range parts {
+		n, err := strconv.ParseInt(p, 10, 64)
+		if err != nil || n < 0 {
+			return 0, false
+		}
+		hms[i] = n
+	}
+	d := time.Duration(days*24+hms[0])*time.Hour + time.Duration(hms[1])*time.Minute +
+		time.Duration(hms[2])*time.Second + time.Duration(frac*float64(time.Second))
+	if neg {
+		d = -d
+	}
+	return d, true
+}
+
+// hhmmssNumber reads a number as HHMMSS, as MySQL reads numeric TIMEs.
+func hhmmssNumber(f float64) (time.Duration, bool) {
+	neg := f < 0
+	f = math.Abs(f)
+	whole := int64(f)
+	sec, min, hour := whole%100, (whole/100)%100, whole/10000
+	if sec > 59 || min > 59 {
+		return 0, false
+	}
+	d := time.Duration(hour)*time.Hour + time.Duration(min)*time.Minute + time.Duration(sec)*time.Second +
+		time.Duration((f-float64(whole))*float64(time.Second))
+	if neg {
+		d = -d
+	}
+	return d, true
+}
+
+// formatTimeValue prints a duration as MySQL TIME, clamped to its
+// ±838:59:59 range; fractional seconds are kept when present.
+func formatTimeValue(d time.Duration) string {
+	const max = 838*time.Hour + 59*time.Minute + 59*time.Second
+	if d > max {
+		d = max
+	} else if d < -max {
+		d = -max
+	}
+	sign := ""
+	if d < 0 {
+		sign, d = "-", -d
+	}
+	h := int64(d / time.Hour)
+	m := int64(d/time.Minute) % 60
+	s := int64(d/time.Second) % 60
+	out := fmt.Sprintf("%s%02d:%02d:%02d", sign, h, m, s)
+	if ns := int64(d % time.Second); ns != 0 {
+		out += "." + strings.TrimRight(fmt.Sprintf("%06d", ns/1000), "0")
+	}
+	return out
+}
+
+// toDays is MySQL's day number (TO_DAYS): days since year 0, where
+// 1970-01-01 is day 719528. (time.Duration cannot span the years.)
+func toDays(t time.Time) int64 {
+	day := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
+	return floorDiv(day.Unix(), 86400) + 719528
+}
+
+func fromDays(n int64) (time.Time, bool) {
+	if n < 366 || n > 3652424 {
+		return time.Time{}, false
+	}
+	return time.Unix((n-719528)*86400, 0).UTC(), true
+}
+
+func floorDiv(a, b int64) int64 {
+	q := a / b
+	if (a%b != 0) && ((a < 0) != (b < 0)) {
+		q--
+	}
+	return q
+}
+
+// periodMonths converts a YYMM or YYYYMM period to a month count.
+func periodMonths(p int64) int64 {
+	year, month := p/100, p%100
+	if year < 70 {
+		year += 2000
+	} else if year < 100 {
+		year += 1900
+	}
+	return year*12 + month - 1
+}
+
+// tzLocation reads a CONVERT_TZ zone: '+hh:mm', 'SYSTEM' or a zone name.
+func tzLocation(s string) (*time.Location, bool) {
+	if strings.EqualFold(s, "SYSTEM") {
+		return time.Local, true
+	}
+	if len(s) >= 5 && (s[0] == '+' || s[0] == '-') {
+		parts := strings.SplitN(s[1:], ":", 2)
+		if len(parts) == 2 {
+			h, err1 := strconv.Atoi(parts[0])
+			m, err2 := strconv.Atoi(parts[1])
+			if err1 == nil && err2 == nil && h <= 14 && m < 60 {
+				off := h*3600 + m*60
+				if s[0] == '-' {
+					off = -off
+				}
+				return time.FixedZone(s, off), true
+			}
+		}
+		return nil, false
+	}
+	loc, err := time.LoadLocation(s)
+	return loc, err == nil
+}
+
+// mysqlFormatNumber is FORMAT(x, d): rounded to d decimals with thousands
+// separators.
+func mysqlFormatNumber(x float64, d int64) string {
+	if d < 0 {
+		d = 0
+	}
+	if d > 30 {
+		d = 30
+	}
+	// Half away from zero, as MySQL rounds (FormatFloat rounds half to even).
+	shift := math.Pow10(int(d))
+	s := strconv.FormatFloat(math.Round(math.Abs(x)*shift)/shift, 'f', int(d), 64)
+	intPart, frac := s, ""
+	if i := strings.IndexByte(s, '.'); i >= 0 {
+		intPart, frac = s[:i], s[i:]
+	}
+	var b strings.Builder
+	if x < 0 && strings.Trim(s, "0.") != "" {
+		b.WriteByte('-')
+	}
+	for i, c := range intPart {
+		if i > 0 && (len(intPart)-i)%3 == 0 {
+			b.WriteByte(',')
+		}
+		b.WriteRune(c)
+	}
+	b.WriteString(frac)
+	return b.String()
+}
+
+// soundex is MySQL's SOUNDEX (no 4-character cap).
+func soundex(s string) string {
+	codes := map[rune]byte{'B': '1', 'F': '1', 'P': '1', 'V': '1', 'C': '2', 'G': '2', 'J': '2', 'K': '2',
+		'Q': '2', 'S': '2', 'X': '2', 'Z': '2', 'D': '3', 'T': '3', 'L': '4', 'M': '5', 'N': '5', 'R': '6'}
+	var out []byte
+	var last byte
+	for _, r := range strings.ToUpper(s) {
+		if !unicode.IsLetter(r) {
+			continue
+		}
+		code, coded := codes[r]
+		if len(out) == 0 {
+			out = append(out, byte(r))
+			last = code
+			continue
+		}
+		// Uncoded letters (vowels, H, W, Y) are skipped without separating
+		// equal codes, as MySQL does: SOUNDEX('Tymczak') is T520.
+		if coded && code != last {
+			out = append(out, code)
+		}
+		if coded {
+			last = code
+		}
+	}
+	for len(out) > 0 && len(out) < 4 {
+		out = append(out, '0')
+	}
+	return string(out)
+}
+
+var mysqlMoreHandlers = map[string]functionHandler{
+	"DAYNAME": func(args []interface{}) (interface{}, error) {
+		if t, ok := argTime(args, 0); ok {
+			return t.Weekday().String(), nil
+		}
+		return nil, nil
+	},
+	"MONTHNAME": func(args []interface{}) (interface{}, error) {
+		if t, ok := argTime(args, 0); ok {
+			return t.Month().String(), nil
+		}
+		return nil, nil
+	},
+	"QUARTER": dateFieldFunc(func(t time.Time) int64 { return int64(t.Month()-1)/3 + 1 }),
+	"TO_DAYS": func(args []interface{}) (interface{}, error) {
+		if t, ok := argTime(args, 0); ok {
+			return toDays(t), nil
+		}
+		return nil, nil
+	},
+	"FROM_DAYS": func(args []interface{}) (interface{}, error) {
+		n, ok := argInt(args, 0)
+		if !ok {
+			return nil, nil
+		}
+		if t, ok := fromDays(n); ok {
+			return t.Format("2006-01-02"), nil
+		}
+		return "0000-00-00", nil
+	},
+	"MAKEDATE": func(args []interface{}) (interface{}, error) {
+		year, ok1 := argInt(args, 0)
+		day, ok2 := argInt(args, 1)
+		if !ok1 || !ok2 || day <= 0 {
+			return nil, nil
+		}
+		if year < 70 {
+			year += 2000
+		} else if year < 100 {
+			year += 1900
+		}
+		return time.Date(int(year), 1, 1, 0, 0, 0, 0, time.UTC).AddDate(0, 0, int(day-1)).Format("2006-01-02"), nil
+	},
+	"MAKETIME": func(args []interface{}) (interface{}, error) {
+		h, ok1 := argInt(args, 0)
+		m, ok2 := argInt(args, 1)
+		if !ok1 || !ok2 || len(args) < 3 || args[2] == nil || m < 0 || m > 59 {
+			return nil, nil
+		}
+		s, ok := toFloat64(args[2])
+		if !ok || s < 0 || s >= 60 {
+			return nil, nil
+		}
+		sign := time.Duration(1)
+		if h < 0 {
+			sign, h = -1, -h
+		}
+		return formatTimeValue(sign * (time.Duration(h)*time.Hour + time.Duration(m)*time.Minute + time.Duration(s*float64(time.Second)))), nil
+	},
+	"SEC_TO_TIME": func(args []interface{}) (interface{}, error) {
+		if len(args) < 1 || args[0] == nil {
+			return nil, nil
+		}
+		s, ok := toFloat64(args[0])
+		if !ok {
+			return nil, nil
+		}
+		return formatTimeValue(time.Duration(s * float64(time.Second))), nil
+	},
+	"TIME_TO_SEC": func(args []interface{}) (interface{}, error) {
+		if len(args) < 1 {
+			return nil, nil
+		}
+		d, ok := parseTimeValue(args[0])
+		if !ok {
+			return nil, nil
+		}
+		return int64(d / time.Second), nil
+	},
+	"TIMEDIFF": func(args []interface{}) (interface{}, error) {
+		if len(args) < 2 || anyNil(args) {
+			return nil, nil
+		}
+		a, b := ValueToStringKey(args[0]), ValueToStringKey(args[1])
+		if ta, ok := parseFlexibleTime(a); ok && len(a) >= 10 {
+			tb, ok := parseFlexibleTime(b)
+			if !ok || len(b) < 10 {
+				return nil, nil
+			}
+			return formatTimeValue(ta.Sub(tb)), nil
+		}
+		da, ok1 := parseTimeValue(args[0])
+		db, ok2 := parseTimeValue(args[1])
+		if !ok1 || !ok2 {
+			return nil, nil
+		}
+		return formatTimeValue(da - db), nil
+	},
+	"ADDTIME": addTimeHandler(1),
+	"SUBTIME": addTimeHandler(-1),
+	"TIME_FORMAT": func(args []interface{}) (interface{}, error) {
+		if len(args) < 2 || anyNil(args) {
+			return nil, nil
+		}
+		d, ok := parseTimeValue(args[0])
+		if !ok {
+			return nil, nil
+		}
+		neg := d < 0
+		if neg {
+			d = -d
+		}
+		h, m, s := int64(d/time.Hour), int64(d/time.Minute)%60, int64(d/time.Second)%60
+		format := ValueToStringKey(args[1])
+		var b strings.Builder
+		if neg {
+			b.WriteByte('-')
+		}
+		for i := 0; i < len(format); i++ {
+			if format[i] != '%' || i+1 >= len(format) {
+				b.WriteByte(format[i])
+				continue
+			}
+			i++
+			switch format[i] {
+			case 'H', 'k':
+				fmt.Fprintf(&b, "%02d", h)
+			case 'h', 'I', 'l':
+				h12 := h % 12
+				if h12 == 0 {
+					h12 = 12
+				}
+				fmt.Fprintf(&b, "%02d", h12)
+			case 'i':
+				fmt.Fprintf(&b, "%02d", m)
+			case 's', 'S':
+				fmt.Fprintf(&b, "%02d", s)
+			case 'f':
+				fmt.Fprintf(&b, "%06d", int64(d%time.Second)/1000)
+			case 'p':
+				if h%24 < 12 {
+					b.WriteString("AM")
+				} else {
+					b.WriteString("PM")
+				}
+			case 'T':
+				fmt.Fprintf(&b, "%02d:%02d:%02d", h, m, s)
+			case 'r':
+				h12 := h % 12
+				if h12 == 0 {
+					h12 = 12
+				}
+				ampm := "AM"
+				if h%24 >= 12 {
+					ampm = "PM"
+				}
+				fmt.Fprintf(&b, "%02d:%02d:%02d %s", h12, m, s, ampm)
+			case '%':
+				b.WriteByte('%')
+			default:
+				b.WriteByte(format[i])
+			}
+		}
+		return b.String(), nil
+	},
+	"PERIOD_ADD": func(args []interface{}) (interface{}, error) {
+		p, ok1 := argInt(args, 0)
+		n, ok2 := argInt(args, 1)
+		if !ok1 || !ok2 {
+			return nil, nil
+		}
+		months := periodMonths(p) + n
+		return (months/12)*100 + months%12 + 1, nil
+	},
+	"PERIOD_DIFF": func(args []interface{}) (interface{}, error) {
+		a, ok1 := argInt(args, 0)
+		b, ok2 := argInt(args, 1)
+		if !ok1 || !ok2 {
+			return nil, nil
+		}
+		return periodMonths(a) - periodMonths(b), nil
+	},
+	"CONVERT_TZ": func(args []interface{}) (interface{}, error) {
+		if len(args) < 3 || anyNil(args) {
+			return nil, nil
+		}
+		from, ok1 := tzLocation(ValueToStringKey(args[1]))
+		to, ok2 := tzLocation(ValueToStringKey(args[2]))
+		if !ok1 || !ok2 {
+			return nil, nil
+		}
+		t, ok := argTime(args, 0)
+		if !ok {
+			return nil, nil
+		}
+		local := time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), from)
+		out := local.In(to)
+		if out.Nanosecond() != 0 {
+			return out.Format("2006-01-02 15:04:05.999999"), nil
+		}
+		return out.Format("2006-01-02 15:04:05"), nil
+	},
+	"SYSDATE": func(args []interface{}) (interface{}, error) {
+		return time.Now().Format("2006-01-02 15:04:05"), nil
+	},
+	"FORMAT": func(args []interface{}) (interface{}, error) {
+		if len(args) < 2 || args[0] == nil || args[1] == nil {
+			return nil, nil
+		}
+		x, ok := toFloat64(args[0])
+		if !ok {
+			if f, err := strconv.ParseFloat(strings.TrimSpace(ValueToStringKey(args[0])), 64); err == nil {
+				x, ok = f, true
+			}
+		}
+		d, ok2 := argInt(args, 1)
+		if !ok || !ok2 {
+			return nil, nil
+		}
+		return mysqlFormatNumber(x, d), nil
+	},
+	"BIT_COUNT": func(args []interface{}) (interface{}, error) {
+		n, ok := argInt(args, 0)
+		if !ok {
+			return nil, nil
+		}
+		return int64(bits.OnesCount64(uint64(n))), nil
+	},
+	"CONV": func(args []interface{}) (interface{}, error) {
+		if len(args) < 3 || anyNil(args) {
+			return nil, nil
+		}
+		from, ok1 := argInt(args, 1)
+		to, ok2 := argInt(args, 2)
+		if !ok1 || !ok2 || from < -36 || from > 36 || to < -36 || to > 36 || abs64(from) < 2 || abs64(to) < 2 {
+			return nil, nil
+		}
+		s := strings.TrimSpace(ValueToStringKey(args[0]))
+		neg := strings.HasPrefix(s, "-")
+		s = strings.TrimPrefix(s, "-")
+		// MySQL reads the longest valid prefix.
+		end := 0
+		for end < len(s) {
+			if d, err := strconv.ParseInt(string(s[end]), int(abs64(from)), 64); err != nil || d < 0 {
+				break
+			}
+			end++
+		}
+		n := new(big.Int)
+		if end > 0 {
+			n.SetString(strings.ToLower(s[:end]), int(abs64(from)))
+		}
+		if neg {
+			n.Neg(n)
+			if to > 0 { // unsigned result: two's complement in 64 bits
+				n.Add(n, new(big.Int).Lsh(big.NewInt(1), 64))
+			}
+		}
+		return strings.ToUpper(n.Text(int(abs64(to)))), nil
+	},
+	"INET_ATON": func(args []interface{}) (interface{}, error) {
+		if len(args) < 1 || args[0] == nil {
+			return nil, nil
+		}
+		ip := net.ParseIP(strings.TrimSpace(ValueToStringKey(args[0]))).To4()
+		if ip == nil {
+			return nil, nil
+		}
+		return int64(binary.BigEndian.Uint32(ip)), nil
+	},
+	"INET_NTOA": func(args []interface{}) (interface{}, error) {
+		n, ok := argInt(args, 0)
+		if !ok || n < 0 || n > math.MaxUint32 {
+			return nil, nil
+		}
+		return net.IPv4(byte(n>>24), byte(n>>16), byte(n>>8), byte(n)).String(), nil
+	},
+	"IS_UUID": func(args []interface{}) (interface{}, error) {
+		if len(args) < 1 || args[0] == nil {
+			return nil, nil
+		}
+		_, ok := parseUUIDText(ValueToStringKey(args[0]))
+		return ok, nil
+	},
+	"UUID_TO_BIN": func(args []interface{}) (interface{}, error) {
+		if len(args) < 1 || args[0] == nil {
+			return nil, nil
+		}
+		b, ok := parseUUIDText(ValueToStringKey(args[0]))
+		if !ok {
+			return nil, fmt.Errorf("incorrect string value for function uuid_to_bin")
+		}
+		if swap, _ := argInt(args, 1); swap != 0 {
+			// time-high, time-mid, time-low: index-friendly order.
+			b = joinBytes(b[6:8], b[4:6], b[0:4], b[8:])
+		}
+		return string(b), nil
+	},
+	"BIN_TO_UUID": func(args []interface{}) (interface{}, error) {
+		if len(args) < 1 || args[0] == nil {
+			return nil, nil
+		}
+		b := []byte(ValueToStringKey(args[0]))
+		if len(b) != 16 {
+			return nil, fmt.Errorf("incorrect string value for function bin_to_uuid")
+		}
+		if swap, _ := argInt(args, 1); swap != 0 {
+			b = joinBytes(b[4:8], b[2:4], b[0:2], b[8:])
+		}
+		h := hex.EncodeToString(b)
+		return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:], nil
+	},
+	"STRCMP": func(args []interface{}) (interface{}, error) {
+		if len(args) < 2 || anyNil(args) {
+			return nil, nil
+		}
+		return int64(strings.Compare(ValueToStringKey(args[0]), ValueToStringKey(args[1]))), nil
+	},
+	"FIND_IN_SET": func(args []interface{}) (interface{}, error) {
+		if len(args) < 2 || anyNil(args) {
+			return nil, nil
+		}
+		needle := ValueToStringKey(args[0])
+		if strings.Contains(needle, ",") {
+			return int64(0), nil
+		}
+		list := ValueToStringKey(args[1])
+		if list == "" {
+			return int64(0), nil
+		}
+		for i, item := range strings.Split(list, ",") {
+			if item == needle {
+				return int64(i + 1), nil
+			}
+		}
+		return int64(0), nil
+	},
+	"MAKE_SET": func(args []interface{}) (interface{}, error) {
+		mask, ok := argInt(args, 0)
+		if !ok {
+			return nil, nil
+		}
+		var parts []string
+		for i := 1; i < len(args) && i <= 64; i++ {
+			if mask&(1<<(i-1)) != 0 && args[i] != nil {
+				parts = append(parts, ValueToStringKey(args[i]))
+			}
+		}
+		return strings.Join(parts, ","), nil
+	},
+	"EXPORT_SET": func(args []interface{}) (interface{}, error) {
+		if len(args) < 3 || anyNil(args) {
+			return nil, nil
+		}
+		mask, ok := argInt(args, 0)
+		if !ok {
+			return nil, nil
+		}
+		on, off, sep, n := ValueToStringKey(args[1]), ValueToStringKey(args[2]), ",", int64(64)
+		if len(args) > 3 {
+			sep = ValueToStringKey(args[3])
+		}
+		if len(args) > 4 {
+			if v, ok := argInt(args, 4); ok && v >= 0 && v <= 64 {
+				n = v
+			}
+		}
+		parts := make([]string, n)
+		for i := int64(0); i < n; i++ {
+			if uint64(mask)&(1<<uint(i)) != 0 {
+				parts[i] = on
+			} else {
+				parts[i] = off
+			}
+		}
+		return strings.Join(parts, sep), nil
+	},
+	"SOUNDEX": func(args []interface{}) (interface{}, error) {
+		if len(args) < 1 || args[0] == nil {
+			return nil, nil
+		}
+		return soundex(ValueToStringKey(args[0])), nil
+	},
+	"ANY_VALUE": func(args []interface{}) (interface{}, error) {
+		if len(args) != 1 {
+			return nil, fmt.Errorf("ANY_VALUE requires 1 argument")
+		}
+		return args[0], nil
+	},
+	"CHARSET": func(args []interface{}) (interface{}, error) {
+		if len(args) > 0 {
+			if _, isString := args[0].(string); !isString {
+				return "binary", nil
+			}
+		}
+		return "utf8mb4", nil
+	},
+	"COLLATION": func(args []interface{}) (interface{}, error) {
+		if len(args) > 0 && args[0] != nil {
+			if _, isString := args[0].(string); !isString {
+				return "binary", nil
+			}
+		}
+		return "utf8mb4_general_ci", nil
+	},
+	// Session functions without a session value (no statement has set one
+	// yet, or no session): LAST_INSERT_ID(expr) returns expr.
+	"LAST_INSERT_ID": func(args []interface{}) (interface{}, error) {
+		if len(args) > 0 {
+			return args[0], nil
+		}
+		return int64(0), nil
+	},
+	"ROW_COUNT": func(args []interface{}) (interface{}, error) {
+		return int64(-1), nil
+	},
+	"FOUND_ROWS": func(args []interface{}) (interface{}, error) {
+		return int64(0), nil
+	},
+}
+
+func joinBytes(parts ...[]byte) []byte {
+	var out []byte
+	for _, p := range parts {
+		out = append(out, p...)
+	}
+	return out
+}
+
+func abs64(n int64) int64 {
+	if n < 0 {
+		return -n
+	}
+	return n
+}
+
+// parseUUIDText reads a UUID in its hex forms (with or without dashes or
+// braces) as 16 bytes.
+func parseUUIDText(s string) ([]byte, bool) {
+	s = strings.TrimSuffix(strings.TrimPrefix(s, "{"), "}")
+	if len(s) == 36 {
+		if s[8] != '-' || s[13] != '-' || s[18] != '-' || s[23] != '-' {
+			return nil, false
+		}
+		s = strings.ReplaceAll(s, "-", "")
+	}
+	if len(s) != 32 {
+		return nil, false
+	}
+	b, err := hex.DecodeString(s)
+	return b, err == nil
+}
+
+// addTimeHandler is ADDTIME (sign 1) and SUBTIME (sign -1): a datetime or
+// time plus or minus a time.
+func addTimeHandler(sign time.Duration) functionHandler {
+	return func(args []interface{}) (interface{}, error) {
+		if len(args) < 2 || anyNil(args) {
+			return nil, nil
+		}
+		delta, ok := parseTimeValue(args[1])
+		if !ok {
+			return nil, nil
+		}
+		s := ValueToStringKey(args[0])
+		if t, ok := parseFlexibleTime(s); ok && len(s) >= 10 && strings.ContainsAny(s, "-/") {
+			out := t.Add(sign * delta)
+			if out.Nanosecond() != 0 {
+				return out.Format("2006-01-02 15:04:05.999999"), nil
+			}
+			return out.Format("2006-01-02 15:04:05"), nil
+		}
+		base, ok := parseTimeValue(args[0])
+		if !ok {
+			return nil, nil
+		}
+		return formatTimeValue(base + sign*delta), nil
+	}
+}

@@ -3,6 +3,7 @@ package catalog
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -202,7 +203,27 @@ func evaluateJSONFunction(funcName string, args []interface{}) (interface{}, err
 		if !ok {
 			return nil, nil
 		}
-		return JSONKeys(jsonData)
+		keys, err := JSONKeys(jsonData)
+		if err != nil || keys == nil {
+			return nil, err
+		}
+		// A JSON array, in MySQL's key order (shorter keys first); it was
+		// returned as a Go slice and printed as [a b].
+		sort.Slice(keys, func(i, j int) bool {
+			if len(keys[i]) != len(keys[j]) {
+				return len(keys[i]) < len(keys[j])
+			}
+			return keys[i] < keys[j]
+		})
+		quoted := make([]string, len(keys))
+		for i, k := range keys {
+			b, err := json.Marshal(k)
+			if err != nil {
+				return nil, err
+			}
+			quoted[i] = string(b)
+		}
+		return "[" + strings.Join(quoted, ", ") + "]", nil
 
 	case "JSON_PRETTY":
 		if len(args) < 1 {

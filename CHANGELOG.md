@@ -112,6 +112,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- `JSON_KEYS` returned a Go slice, printed as `[a b]`; it returns a JSON array in MySQL's key order.
 - A UNION/INTERSECT/EXCEPT in a derived table or CTE ignored its own ORDER BY, LIMIT and OFFSET and returned every row; INTERSECT ALL and EXCEPT ALL now count copies, and the two sides must have the same number of columns.
 - Server-side prepared statements with `LIMIT ?` failed at prepare with
   "LIMIT must be a non-negative integer" (go-sql-driver prepares every
@@ -355,6 +356,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- MySQL functions: `DAYNAME`, `MONTHNAME`, `QUARTER`, `TO_DAYS`, `FROM_DAYS`, `MAKEDATE`, `MAKETIME`, `SEC_TO_TIME`, `TIME_TO_SEC`, `TIMEDIFF`, `ADDTIME`, `SUBTIME`, `TIME_FORMAT`, `PERIOD_ADD`, `PERIOD_DIFF`, `CONVERT_TZ`, `SYSDATE`, `FORMAT`, `BIT_COUNT`, `CONV`, `INET_ATON`, `INET_NTOA`, `IS_UUID`, `UUID_TO_BIN`, `BIN_TO_UUID`, `STRCMP`, `FIND_IN_SET`, `MAKE_SET`, `EXPORT_SET`, `SOUNDEX`, `ANY_VALUE`, `CHARSET`, `COLLATION`, checked against MySQL 8.4's results. `LAST_INSERT_ID()`, `ROW_COUNT()` and `FOUND_ROWS()` return 0, -1 and 0 before a statement has set them (they were unknown functions on a new connection).
 - Server status variables: `SHOW [GLOBAL] STATUS` and `information_schema.GLOBAL_STATUS` report `Uptime`, `Questions`, `Slow_queries`, the `Com_*` statement counters, `Threads_connected`, `Threads_running`, `Connections`, `Aborted_connects` and `Max_used_connections` (they returned no rows), and `mysqladmin status` (COM_STATISTICS) prints MySQL's line with the server's uptime and question count instead of the connection's age and 0.
 - MySQL trigger bodies: `SET NEW.col = expr` (BEFORE INSERT/UPDATE; the row is re-checked when a BEFORE UPDATE trigger changes it), `IF ... THEN ... ELSEIF ... ELSE ... END IF` and `SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = ..., MYSQL_ERRNO = ...`, which MySQL clients receive as that error (1644 by default). A multi-statement query keeps a trigger body with `END IF` together. Parenthesized joins in FROM (`FROM ((a JOIN b ON ...) LEFT JOIN c ON ...)`, MySQL's view text) parse. With these, a MySQL 8.4 mysqldump of a schema with views and triggers loads, and dumping it back loads into MySQL with the same data.
 - mysqldump compatibility, verified with the MySQL 8.4 client tools in both directions (CobaltDB → MySQL, MySQL → CobaltDB) and a dump/load/dump round trip: `SHOW CREATE VIEW/TRIGGER/PROCEDURE/DATABASE`, `SHOW TRIGGERS`, `SHOW PROCEDURE|FUNCTION STATUS`, `SHOW EVENTS`, `SHOW GRANTS`, `SHOW FIELDS` of a view, `information_schema.FILES`/`COLUMN_STATISTICS`, filled `TRIGGERS` and `ROUTINES`; comment-only queries (the mysql 8.4 client sends a dump's header comments as queries) are answered with OK and an empty query with error 1065; `CREATE ALGORITHM=... DEFINER=`u`@`h` SQL SECURITY ... VIEW|TRIGGER`, character set introducers (`_utf8mb4'x'`, `_binary '...'`) and stored definitions without `/*!NNNNN */` markers.
