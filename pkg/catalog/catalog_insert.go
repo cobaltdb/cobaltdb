@@ -599,6 +599,10 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 
 	rowsAffected := int64(0)
 	autoIncValue := int64(0)
+	// firstAutoInc is the statement's LAST_INSERT_ID: MySQL reports the
+	// first AUTO_INCREMENT value a multi-row INSERT generated (clients
+	// such as GORM and Sequelize number the rows from it).
+	firstAutoInc := int64(0)
 	valueRows := stmt.Values
 	if stmt.Select != nil {
 		var err error
@@ -650,6 +654,7 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 	compositePK := len(table.PrimaryKey) > 1
 
 	for _, valueRow := range valueRows {
+		autoIncValue = 0
 		if len(valueRow) != numInsertCols {
 			// Only `INSERT ... DEFAULT VALUES` may omit values. A short value
 			// list without an explicit column list is rejected (as MySQL does):
@@ -842,6 +847,9 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 			copy(rowCopy, rowValues)
 			insertedRows = append(insertedRows, rowCopy)
 		}
+		if firstAutoInc == 0 {
+			firstAutoInc = autoIncValue
+		}
 		rowsAffected++
 	}
 
@@ -881,7 +889,7 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 		c.vacuumMu.Unlock()
 	}
 
-	return autoIncValue, rowsAffected, nil
+	return firstAutoInc, rowsAffected, nil
 }
 
 // zeroPadding is a lookup table for common zero-padding lengths (0-20).
@@ -1592,9 +1600,10 @@ func (c *Catalog) insertLocked(ctx context.Context, stmt *query.InsertStmt, args
 	// Skip allocating row copies when no triggers or RETURNING clause need them.
 	needsInsertedRows := len(stmt.Returning) > 0 || len(c.getTriggersForTableLocked(stmt.Table, "INSERT")) > 0
 
-	// Track the last generated auto-increment value so we can return it.
-	// (Multi-row INSERTs return the last generated id, matching MySQL semantics.)
-	var lastAutoIncValue int64
+	// The first AUTO_INCREMENT value the statement generated is its
+	// LAST_INSERT_ID, as in MySQL (a multi-row INSERT used to report the
+	// last one, so GORM and Sequelize gave rows the wrong ids).
+	var firstAutoInc int64
 
 	compositePK := len(table.PrimaryKey) > 1
 
@@ -1609,9 +1618,6 @@ func (c *Catalog) insertLocked(ctx context.Context, stmt *query.InsertStmt, args
 		}
 		if skipRow {
 			continue
-		}
-		if autoIncValue > 0 {
-			lastAutoIncValue = autoIncValue
 		}
 
 		// Encode row with temporal versioning.
@@ -1658,6 +1664,9 @@ func (c *Catalog) insertLocked(ctx context.Context, stmt *query.InsertStmt, args
 			if bufferedRow != nil {
 				insertedRows = append(insertedRows, bufferedRow)
 			}
+			if firstAutoInc == 0 {
+				firstAutoInc = autoIncValue
+			}
 			rowsAffected++
 			continue
 		}
@@ -1677,6 +1686,9 @@ func (c *Catalog) insertLocked(ctx context.Context, stmt *query.InsertStmt, args
 		if insertedRow != nil {
 			insertedRows = append(insertedRows, insertedRow)
 		}
+		if firstAutoInc == 0 {
+			firstAutoInc = autoIncValue
+		}
 		rowsAffected++
 	}
 
@@ -1693,7 +1705,7 @@ func (c *Catalog) insertLocked(ctx context.Context, stmt *query.InsertStmt, args
 		return rollbackInsertErr(err)
 	}
 
-	return lastAutoIncValue, rowsAffected, nil
+	return firstAutoInc, rowsAffected, nil
 }
 
 // prepareInsertRow is the per-row pre-flight for insertLocked. It performs

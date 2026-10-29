@@ -108,6 +108,9 @@ func evaluateJSONFunction(funcName string, args []interface{}) (interface{}, err
 		if len(args) < 2 {
 			return nil, fmt.Errorf("JSON_EXTRACT requires 2 arguments")
 		}
+		if args[0] == nil || args[1] == nil {
+			return nil, nil // MySQL: NULL for a NULL document or path
+		}
 		jsonData, _ := jsonDocArg(args, 0)
 		var path string
 

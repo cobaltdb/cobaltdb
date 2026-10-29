@@ -82,7 +82,7 @@ func (c *Catalog) insertReplaceBuffered(ctx context.Context, stmt *query.InsertS
 		if err != nil {
 			return lastID, inserted, err
 		}
-		if n > 0 {
+		if n > 0 && lastID == 0 { // the first generated id, as in MySQL
 			lastID = id
 		}
 		inserted += n

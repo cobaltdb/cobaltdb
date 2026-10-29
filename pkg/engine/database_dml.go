@@ -89,7 +89,9 @@ func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []
 		lastID, n, insErr := db.catalog.Insert(ctx, single, args)
 		if insErr == nil {
 			result.RowsAffected += n
-			result.LastInsertID = lastID
+			if result.LastInsertID == 0 { // the first generated id, as in MySQL
+				result.LastInsertID = lastID
+			}
 			continue
 		}
 		if !isUniqueConflictError(insErr) {

@@ -117,3 +117,44 @@ func TestORMDDLAndResultTypes(t *testing.T) {
 		t.Errorf("rounded negative zero: %q, %v", b, err)
 	}
 }
+
+// A prepared COUNT(*) whose WHERE calls a function on a parameter failed
+// at PREPARE: the prepare probe runs the statement with NULL parameters and
+// LIMIT 0, and the COUNT(*) fast path evaluated the WHERE anyway, where
+// JSON_EXTRACT(doc, NULL) was an error (MySQL returns NULL). GORM's
+// datatypes.JSONQuery(...).HasKey(...) count hit it.
+func TestPreparedCountWithFunctionOnParameter(t *testing.T) {
+	edb, err := engine.Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer edb.Close()
+	srv := protocol.NewMySQLServer(edb, "8.0.36-CobaltDB")
+	if err := srv.Listen("127.0.0.1:0"); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	db, err := sql.Open("mysql", fmt.Sprintf("app@tcp(%s)/?timeout=3s&readTimeout=10s", srv.Addr()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	for _, s := range []string{
+		"CREATE TABLE users (id INT PRIMARY KEY, meta JSON)",
+		`INSERT INTO users VALUES (1, '{"vip": true}'), (2, '{}'), (3, NULL)`,
+	} {
+		if _, err := db.ExecContext(ctx, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var n int
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM users WHERE JSON_EXTRACT(meta, ?) IS NOT NULL", "$.vip").Scan(&n); err != nil || n != 1 {
+		t.Errorf("prepared count: %d, %v", n, err)
+	}
+	var v sql.NullString
+	if err := db.QueryRowContext(ctx, "SELECT JSON_EXTRACT(meta, NULL) FROM users WHERE id = 1").Scan(&v); err != nil || v.Valid {
+		t.Errorf("JSON_EXTRACT with a NULL path: %v, %v", v, err)
+	}
+}

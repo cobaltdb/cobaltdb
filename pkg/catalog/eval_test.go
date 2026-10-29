@@ -5371,12 +5371,12 @@ func TestInsertSelect(t *testing.T) {
 			From: &query.TableRef{Name: "source_table"},
 		},
 	}
-	rowsAffected, _, err := catalog.Insert(ctx, insertSelectStmt, nil)
+	lastID, rowsAffected, err := catalog.Insert(ctx, insertSelectStmt, nil)
 	if err != nil {
 		t.Fatalf("INSERT...SELECT failed: %v", err)
 	}
-	if rowsAffected != 2 {
-		t.Errorf("expected 2 rows affected, got %d", rowsAffected)
+	if rowsAffected != 2 || lastID != 1 { // LAST_INSERT_ID is the first generated id
+		t.Errorf("expected 2 rows affected and id 1, got %d and %d", rowsAffected, lastID)
 	}
 
 	// Verify data was copied

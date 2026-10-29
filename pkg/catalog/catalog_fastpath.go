@@ -11,8 +11,11 @@ import (
 )
 
 func (cat *Catalog) tryCountStarFastPath(stmt *query.SelectStmt, args []interface{}, queryTime time.Time) ([]string, [][]interface{}, bool, error) {
-	// Only works for: single COUNT(*), single table, no JOINs, no GROUP BY, no subquery
-	if len(stmt.Columns) != 1 || len(stmt.Joins) > 0 || len(stmt.GroupBy) > 0 || stmt.Having != nil {
+	// Only works for: single COUNT(*), single table, no JOINs, no GROUP BY,
+	// no subquery, no LIMIT/OFFSET (a prepare probe runs the statement with
+	// LIMIT 0 and NULL parameters, which must not evaluate the WHERE).
+	if len(stmt.Columns) != 1 || len(stmt.Joins) > 0 || len(stmt.GroupBy) > 0 || stmt.Having != nil ||
+		stmt.Limit != nil || stmt.Offset != nil {
 		return nil, nil, false, nil
 	}
 	if stmt.From.Subquery != nil || stmt.From.SubqueryStmt != nil {
