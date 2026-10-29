@@ -646,6 +646,15 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   server's authenticated connections (`MySQLServer.sessions`,
   `clientActivity`); `queryContext` records each statement's cancel
   function. Non-admins see and kill only their own connections.
+- Column types: `ColumnDef.Type` is the storage class (INTEGER, TEXT, REAL,
+  ...); `ColumnDef.SQLType` keeps the declared type (DATETIME(6),
+  VARCHAR(255)), empty for older tables. information_schema reports it
+  (`mysqlDeclaredColumnType`), and `DB.declaredResultTypes` attaches it to
+  result columns that are plain column references; `Rows.ColumnTypeHints`
+  uses it for DATE/DATETIME/TIMESTAMP/TIME/JSON when every value has that
+  form, so the MySQL protocol declares those types (and packs temporal
+  values in binary results). COM_FIELD_LIST still widens integer and float
+  types to LONGLONG/DOUBLE because sizes are not enforced.
 - MySQL error codes: engine errors go out through `sendEngineError`, which
   maps them to MySQL codes (`mysqlErrorCode`, `mysql_errors.go`; e.g. 1062
   duplicate key, 1213/40001 commit conflict) with the SQLSTATE of the code

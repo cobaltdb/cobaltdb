@@ -127,7 +127,7 @@ func TestProtocolColumnAndBinaryTables(t *testing.T) {
 
 	c := protocolClient(newMockConn())
 	defs := c.buildBinaryColumnDefinitions([]string{"d", "plain"}, []string{"DATE"})
-	if defs[0].typ != MySQLTypeVarString || defs[1].typ != MySQLTypeVarString {
+	if defs[0].typ != MySQLTypeDate || defs[1].typ != MySQLTypeVarString {
 		t.Fatalf("bad defs: %+v", defs)
 	}
 	pkt := c.buildBinaryRowPacket([]interface{}{nil, "x"}, nil)

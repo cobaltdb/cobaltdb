@@ -1,0 +1,177 @@
+package engine
+
+import (
+	"encoding/json"
+	"strings"
+	"time"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
+)
+
+// Declared types of result columns. The MySQL protocol declared every
+// column by the Go types of its values, and dates and JSON are stored as
+// text, so a DATETIME column reached clients as a string column: Node's
+// mysql2 returned strings instead of Date objects, Connector/J's getObject
+// a String instead of a Timestamp. A result column that is a plain
+// reference to a table column now carries the column's declared type, and
+// ColumnTypeHints reports it for temporal and JSON columns whose values
+// all have that form.
+
+// declaredResultTypes returns the declared type of each result column of
+// stmt that names a table column ("" for others), or nil when the result
+// columns cannot be matched to the select list.
+func (db *DB) declaredResultTypes(stmt *query.SelectStmt, columns []string) []string {
+	type source struct {
+		name, alias string
+		cols, types []string
+	}
+	var sources []source
+	addTable := func(ref *query.TableRef) bool {
+		if ref == nil || ref.Subquery != nil || ref.SubqueryStmt != nil || ref.Name == "" {
+			return false
+		}
+		names, types, ok := db.catalog.DeclaredColumnTypes(ref.Name)
+		if !ok {
+			return false
+		}
+		sources = append(sources, source{name: ref.Name, alias: ref.Alias, cols: names, types: types})
+		return true
+	}
+	if !addTable(stmt.From) {
+		return nil
+	}
+	for _, j := range stmt.Joins {
+		if !addTable(j.Table) {
+			return nil
+		}
+	}
+	matches := func(s source, qualifier string) bool {
+		return qualifier == "" || strings.EqualFold(qualifier, s.alias) || (s.alias == "" && strings.EqualFold(qualifier, s.name))
+	}
+	lookup := func(qualifier, column string) string {
+		found, typ := 0, ""
+		for _, s := range sources {
+			if !matches(s, qualifier) {
+				continue
+			}
+			for i, c := range s.cols {
+				if strings.EqualFold(c, column) {
+					found++
+					typ = s.types[i]
+				}
+			}
+		}
+		if found != 1 {
+			return ""
+		}
+		return typ
+	}
+
+	var out []string
+	for _, expr := range stmt.Columns {
+		if a, ok := expr.(*query.AliasExpr); ok {
+			expr = a.Expr
+		}
+		switch e := expr.(type) {
+		case *query.StarExpr:
+			for _, s := range sources {
+				if matches(s, e.Table) {
+					out = append(out, s.types...)
+				}
+			}
+		case *query.Identifier:
+			out = append(out, lookup("", e.Name))
+		case *query.QualifiedIdentifier:
+			out = append(out, lookup(e.Table, e.Column))
+		case *query.ColumnRef:
+			if e.Column == "*" {
+				return nil
+			}
+			out = append(out, lookup(e.Table, e.Column))
+		default:
+			out = append(out, "")
+		}
+	}
+	if len(out) != len(columns) {
+		return nil
+	}
+	return out
+}
+
+// declaredHint returns the type hint for a declared type that values are
+// reported as (with its fractional-second precision, e.g. DATETIME(6)), or
+// "" when values keep the hint of their Go type.
+func declaredHint(sqlType string) string {
+	upper := strings.ToUpper(strings.TrimSpace(sqlType))
+	switch hintBase(upper) {
+	case "DATE", "JSON":
+		return hintBase(upper)
+	case "DATETIME", "TIMESTAMP", "TIME":
+		return upper
+	}
+	return ""
+}
+
+// hintBase strips a type's parameters: DATETIME(6) -> DATETIME.
+func hintBase(hint string) string {
+	if i := strings.IndexAny(hint, "( "); i >= 0 {
+		return hint[:i]
+	}
+	return hint
+}
+
+// valueFitsHint reports whether a non-NULL value has the form of hint.
+func valueFitsHint(v interface{}, hint string) bool {
+	hint = hintBase(hint)
+	if _, ok := v.(time.Time); ok {
+		return hint != "TIME" && hint != "JSON"
+	}
+	var s string
+	switch x := v.(type) {
+	case string:
+		s = x
+	case interface{ String() string }: // catalog.StringBox from scans
+		s = x.String()
+	default:
+		return false
+	}
+	switch hint {
+	case "DATE":
+		return isDateText(s)
+	case "DATETIME", "TIMESTAMP":
+		if isDateText(s) {
+			return true
+		}
+		return len(s) >= 19 && isDateText(s[:10]) && (s[10] == ' ' || s[10] == 'T') && isClockText(s[11:])
+	case "TIME":
+		s = strings.TrimPrefix(s, "-")
+		i := strings.IndexByte(s, ':')
+		return i >= 1 && i <= 3 && allDigits(s[:i]) && isClockText("00"+s[i:])
+	case "JSON":
+		return json.Valid([]byte(s))
+	}
+	return false
+}
+
+func allDigits(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return s != ""
+}
+
+// isDateText reports whether s is YYYY-MM-DD.
+func isDateText(s string) bool {
+	return len(s) == 10 && allDigits(s[:4]) && s[4] == '-' && allDigits(s[5:7]) && s[7] == '-' && allDigits(s[8:])
+}
+
+// isClockText reports whether s is HH:MM:SS with an optional fraction.
+func isClockText(s string) bool {
+	if len(s) < 8 || !allDigits(s[:2]) || s[2] != ':' || !allDigits(s[3:5]) || s[5] != ':' || !allDigits(s[6:8]) {
+		return false
+	}
+	rest := s[8:]
+	return rest == "" || (rest[0] == '.' && allDigits(rest[1:]))
+}

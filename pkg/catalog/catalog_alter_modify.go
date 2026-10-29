@@ -52,6 +52,7 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) error {
 		newCol = ColumnDef{
 			Name:          old.Name,
 			Type:          tokenTypeToColumnType(stmt.Column.Type),
+			SQLType:       stmt.Column.SQLType,
 			NotNull:       stmt.Column.NotNull,
 			Unique:        old.Unique || stmt.Column.Unique,
 			PrimaryKey:    old.PrimaryKey,

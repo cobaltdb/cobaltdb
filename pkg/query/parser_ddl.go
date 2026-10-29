@@ -634,6 +634,35 @@ var extraColumnTypes = map[string]TokenType{
 }
 
 // parseColumnDef parses a column definition
+// renderTypeTokens writes a column type's tokens back as text: words
+// upper-cased and separated by spaces, strings quoted, no spaces around
+// parentheses and commas (DECIMAL(10,2), ENUM('a','b')).
+func renderTypeTokens(toks []Token) string {
+	var b strings.Builder
+	prevWord := false
+	for _, t := range toks {
+		switch t.Type {
+		case TokenLParen, TokenRParen, TokenComma:
+			b.WriteString(t.Literal)
+			prevWord = false
+		case TokenString:
+			b.WriteString("'" + strings.ReplaceAll(t.Literal, "'", "''") + "'")
+			prevWord = false
+		default:
+			if prevWord {
+				b.WriteByte(' ')
+			}
+			if t.Type == TokenNumber {
+				b.WriteString(t.Literal)
+			} else {
+				b.WriteString(strings.ToUpper(t.Literal))
+			}
+			prevWord = true
+		}
+	}
+	return b.String()
+}
+
 func (p *Parser) parseColumnDef() (*ColumnDef, error) {
 	// Allow keywords as column names (e.g., "key", "value", "text", "name")
 	name := p.current()
@@ -646,6 +675,7 @@ func (p *Parser) parseColumnDef() (*ColumnDef, error) {
 	col := &ColumnDef{Name: name.Literal}
 
 	// Data type
+	typeStart := p.pos
 	var enumValues []Expression
 	switch {
 	case p.current().Type == TokenInteger, p.current().Type == TokenText, p.current().Type == TokenReal,
@@ -730,9 +760,14 @@ func (p *Parser) parseColumnDef() (*ColumnDef, error) {
 		}
 	}
 
+	col.SQLType = renderTypeTokens(p.tokens[typeStart:p.pos])
+
 	// Column constraints
 	pendingConstraintName := ""
 	defer func() {
+		if unsigned {
+			col.SQLType += " UNSIGNED"
+		}
 		// Fold the implicit ENUM and UNSIGNED checks into the column CHECK.
 		var implicit Expression
 		if len(enumValues) > 0 {

@@ -208,6 +208,7 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 		tableDef.Columns[i] = ColumnDef{
 			Name:          col.Name,
 			Type:          tokenTypeToColumnType(col.Type),
+			SQLType:       col.SQLType,
 			NotNull:       col.NotNull,
 			Unique:        col.Unique,
 			PrimaryKey:    col.PrimaryKey,
@@ -1252,6 +1253,7 @@ func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) error {
 	newCol := ColumnDef{
 		Name:          stmt.Column.Name,
 		Type:          tokenTypeToColumnType(stmt.Column.Type),
+		SQLType:       stmt.Column.SQLType,
 		NotNull:       stmt.Column.NotNull,
 		Unique:        stmt.Column.Unique,
 		PrimaryKey:    stmt.Column.PrimaryKey,
@@ -1779,6 +1781,23 @@ func (c *Catalog) GetTable(name string) (*TableDef, error) {
 		return nil, err
 	}
 	return cloneTableDef(table), nil
+}
+
+// DeclaredColumnTypes returns the names and declared types (SQLType, ""
+// when unknown) of a table's columns, for result metadata.
+func (c *Catalog) DeclaredColumnTypes(name string) (names, types []string, ok bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	table, err := c.getTableLocked(name)
+	if err != nil {
+		return nil, nil, false
+	}
+	names = make([]string, len(table.Columns))
+	types = make([]string, len(table.Columns))
+	for i, col := range table.Columns {
+		names[i], types[i] = col.Name, col.SQLType
+	}
+	return names, types, true
 }
 
 // GetTableIndexes returns copies of the secondary indexes defined on a table,

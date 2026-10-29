@@ -127,8 +127,13 @@ type ForeignKeyDef struct {
 
 // ColumnDef represents a column definition
 type ColumnDef struct {
-	Name          string           `json:"name"`
-	Type          string           `json:"type"` // INTEGER, TEXT, REAL, BLOB, JSON, BOOLEAN, VECTOR
+	Name string `json:"name"`
+	Type string `json:"type"` // INTEGER, TEXT, REAL, BLOB, JSON, BOOLEAN, VECTOR
+	// SQLType is the type as declared (DATETIME(6), VARCHAR(255)); empty
+	// for columns created before it was recorded. Type is how values are
+	// stored; SQLType is what clients are told (information_schema, result
+	// metadata).
+	SQLType       string           `json:"sql_type,omitempty"`
 	NotNull       bool             `json:"not_null"`
 	Unique        bool             `json:"unique"`
 	PrimaryKey    bool             `json:"primary_key"`

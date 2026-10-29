@@ -100,8 +100,9 @@ func TestBuildColumnDefPacketWithSQLMetadata(t *testing.T) {
 	if def.name != "id" || def.table != "users" {
 		t.Fatalf("unexpected identity metadata: %#v", def)
 	}
-	if def.typ != MySQLTypeLong {
-		t.Fatalf("type = 0x%02x, want INTEGER type 0x%02x", def.typ, MySQLTypeLong)
+	// Integer columns hold int64 whatever their declared size: LONGLONG.
+	if def.typ != MySQLTypeLongLong {
+		t.Fatalf("type = 0x%02x, want LONGLONG 0x%02x", def.typ, MySQLTypeLongLong)
 	}
 	if def.charset != mysqlCharsetBinary {
 		t.Fatalf("charset = %d, want binary charset %d", def.charset, mysqlCharsetBinary)

@@ -3,6 +3,7 @@ package catalog
 import (
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -167,6 +168,11 @@ func (c *Catalog) informationSchemaResult(table string) (*cteResultSet, error) {
 		for _, t := range c.sortedTables() {
 			for i, col := range t.Columns {
 				dataType, charLen, precision, scale := mysqlColumnType(col.Type)
+				columnType, datetimePrecision := dataType, interface{}(nil)
+				if d, ok := mysqlDeclaredColumnType(col.SQLType); ok {
+					dataType, columnType, charLen, precision, scale, datetimePrecision =
+						d.dataType, d.columnType, d.charLen, d.precision, d.scale, d.datetimePrecision
+				}
 				nullable := "YES"
 				if col.NotNull || col.PrimaryKey || containsFold(t.PrimaryKey, col.Name) {
 					nullable = "NO"
@@ -187,7 +193,7 @@ func (c *Catalog) informationSchemaResult(table string) (*cteResultSet, error) {
 					extra = strings.TrimSpace(extra + " on update " + col.OnUpdate)
 				}
 				add(informationSchemaCatalog, schema, t.Name, col.Name, int64(i+1), def, nullable, dataType,
-					charLen, octetLength(charLen), precision, scale, nil, charset, collation, dataType,
+					charLen, octetLength(charLen), precision, scale, datetimePrecision, charset, collation, columnType,
 					c.columnKey(t, col), extra, "select,insert,update,references", "", "")
 			}
 		}
@@ -509,6 +515,115 @@ func mysqlColumnType(colType string) (dataType string, charLen, precision, scale
 		return "time", nil, nil, nil
 	}
 	return "text", int64(65535), nil, nil
+}
+
+// declaredColumnType is a column's declared type as information_schema
+// describes it.
+type declaredColumnType struct {
+	dataType, columnType                         string
+	charLen, precision, scale, datetimePrecision interface{}
+}
+
+// mysqlDeclaredColumnType describes a declared type (ColumnDef.SQLType)
+// the way MySQL's information_schema does: DATA_TYPE "varchar",
+// COLUMN_TYPE "varchar(255)", CHARACTER_MAXIMUM_LENGTH 255. ok is false
+// for an empty type (columns created before it was recorded).
+func mysqlDeclaredColumnType(sqlType string) (declaredColumnType, bool) {
+	if sqlType == "" {
+		return declaredColumnType{}, false
+	}
+	base, args := sqlType, ""
+	if i := strings.IndexByte(sqlType, '('); i >= 0 {
+		base = sqlType[:i]
+		if j := strings.LastIndexByte(sqlType, ')'); j > i {
+			args = sqlType[i+1 : j]
+		}
+	}
+	unsigned := strings.Contains(strings.ToUpper(sqlType[len(base):]), "UNSIGNED") || strings.HasSuffix(strings.ToUpper(base), " UNSIGNED")
+	base = strings.TrimSpace(strings.TrimSuffix(strings.ToUpper(strings.TrimSpace(base)), " UNSIGNED"))
+	base = strings.TrimSpace(strings.TrimSuffix(base, " PRECISION")) // DOUBLE PRECISION
+	d := declaredColumnType{dataType: strings.ToLower(base), columnType: strings.ToLower(sqlType)}
+	argInt := func(i int) interface{} {
+		parts := strings.Split(args, ",")
+		if i < len(parts) {
+			if n, err := strconv.ParseInt(strings.TrimSpace(parts[i]), 10, 64); err == nil {
+				return n
+			}
+		}
+		return nil
+	}
+	intDigits := map[string]int64{"TINYINT": 3, "SMALLINT": 5, "MEDIUMINT": 7, "INT": 10, "INTEGER": 10, "BIGINT": 19}
+	switch base {
+	case "TINYINT", "SMALLINT", "MEDIUMINT", "INT", "INTEGER", "BIGINT":
+		if base == "INTEGER" {
+			d.dataType = "int"
+		}
+		digits := intDigits[base]
+		if base == "BIGINT" && unsigned {
+			digits = 20
+		}
+		d.precision, d.scale = digits, int64(0)
+	case "SERIAL":
+		d.dataType, d.columnType, d.precision, d.scale = "bigint", "bigint unsigned", int64(20), int64(0)
+	case "DECIMAL", "NUMERIC", "DEC", "FIXED":
+		d.dataType = "decimal"
+		d.precision, d.scale = int64(10), int64(0)
+		if p := argInt(0); p != nil {
+			d.precision = p
+		}
+		if sc := argInt(1); sc != nil {
+			d.scale = sc
+		}
+	case "FLOAT", "REAL":
+		d.dataType, d.precision = "float", int64(12)
+	case "DOUBLE":
+		d.dataType, d.precision = "double", int64(22)
+	case "BOOL", "BOOLEAN":
+		d.dataType, d.columnType, d.precision, d.scale = "tinyint", "tinyint(1)", int64(3), int64(0)
+	case "CHAR", "VARCHAR", "NCHAR", "NVARCHAR", "CHARACTER", "VARCHAR2":
+		if base != "CHAR" && base != "VARCHAR" {
+			d.dataType = "varchar"
+			if base == "NCHAR" || base == "CHARACTER" {
+				d.dataType = "char"
+			}
+			d.columnType = d.dataType
+			if args != "" {
+				d.columnType += "(" + args + ")"
+			}
+		}
+		d.charLen = int64(1)
+		if n := argInt(0); n != nil {
+			d.charLen = n
+		}
+	case "TINYTEXT":
+		d.charLen = int64(255)
+	case "TEXT":
+		d.charLen = int64(65535)
+	case "MEDIUMTEXT":
+		d.charLen = int64(16777215)
+	case "LONGTEXT", "CLOB", "STRING":
+		d.dataType, d.columnType, d.charLen = "longtext", "longtext", int64(4294967295)
+	case "ENUM", "SET":
+		longest := int64(0)
+		for _, v := range strings.Split(args, ",") {
+			if n := int64(len(strings.Trim(strings.TrimSpace(v), "'"))); n > longest {
+				longest = n
+			}
+		}
+		d.charLen = longest
+	case "DATETIME", "TIMESTAMP", "TIME":
+		d.datetimePrecision = int64(0)
+		if p := argInt(0); p != nil {
+			d.datetimePrecision = p
+		}
+	case "DATE", "YEAR", "JSON", "BLOB", "TINYBLOB", "MEDIUMBLOB", "LONGBLOB", "BINARY", "VARBINARY", "BIT":
+	default:
+		return declaredColumnType{}, false
+	}
+	if unsigned && !strings.HasSuffix(d.columnType, " unsigned") {
+		d.columnType = strings.TrimSuffix(d.columnType, " unsigned") + " unsigned"
+	}
+	return d, true
 }
 
 func octetLength(charLen interface{}) interface{} {

@@ -752,6 +752,7 @@ func (s *ReleaseSavepointStmt) statementNode()   {}
 type ColumnDef struct {
 	Name          string
 	Type          TokenType
+	SQLType       string // the type as declared, e.g. DATETIME(6), VARCHAR(255), INT UNSIGNED
 	NotNull       bool
 	Unique        bool
 	UniqueName    string

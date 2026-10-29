@@ -1126,9 +1126,10 @@ func (db *DB) executeSelect(ctx context.Context, stmt *query.SelectStmt, args []
 		return nil, err
 	}
 	return &Rows{
-		columns: columns,
-		rows:    rows,
-		pos:     0,
+		columns:   columns,
+		declTypes: db.declaredResultTypes(stmt, columns),
+		rows:      rows,
+		pos:       0,
 	}, nil
 }
 

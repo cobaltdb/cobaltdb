@@ -22,10 +22,11 @@ type Result struct {
 
 // Rows represents query results
 type Rows struct {
-	columns []string
-	rows    [][]interface{}
-	pos     int
-	closed  bool
+	columns   []string
+	declTypes []string // declared types of the result columns, when known
+	rows      [][]interface{}
+	pos       int
+	closed    bool
 }
 
 // NewRows returns an in-memory result set, for protocol adapters and tests
@@ -108,6 +109,27 @@ func (r *Rows) ColumnTypeHints() []string {
 				continue
 			}
 			hints[i] = unifyTypeHints(hints[i], rowValueTypeHint(val))
+		}
+	}
+	// A temporal or JSON column whose values all have that form is
+	// reported with its declared type (see result_types.go).
+	for i := range hints {
+		if i >= len(r.declTypes) {
+			break
+		}
+		h := declaredHint(r.declTypes[i])
+		if h == "" {
+			continue
+		}
+		fits := true
+		for _, row := range r.rows {
+			if i < len(row) && row[i] != nil && !valueFitsHint(row[i], h) {
+				fits = false
+				break
+			}
+		}
+		if fits {
+			hints[i] = h
 		}
 	}
 	return hints

@@ -1464,6 +1464,16 @@ func mysqlColumnDefinitionFromDescribe(tableName string, row []interface{}) mysq
 
 	sqlType := mysqlValueString(row, 1)
 	def.typ, def.charset, def.length, def.decimals, def.flags = mysqlColumnTypeForSQL(sqlType)
+	// Integer columns hold int64 and REAL ones float64 whatever their
+	// declared size (INT, FLOAT), so they are described as LONGLONG and
+	// DOUBLE: LONG and FLOAT truncate values past 32 bits / single
+	// precision.
+	switch def.typ {
+	case MySQLTypeShort, MySQLTypeInt24, MySQLTypeLong:
+		def.typ, def.length = MySQLTypeLongLong, 20
+	case MySQLTypeFloat:
+		def.typ, def.length = MySQLTypeDouble, 22
+	}
 
 	if strings.EqualFold(mysqlValueString(row, 2), "NO") {
 		def.flags |= mysqlColumnFlagNotNull
@@ -1522,11 +1532,14 @@ func mysqlColumnTypeForSQL(sqlType string) (byte, uint16, uint32, byte, uint16) 
 	case "DATE":
 		return MySQLTypeDate, mysqlCharsetBinary, 10, 0, 0
 	case "DATETIME":
-		return MySQLTypeDateTime, mysqlCharsetBinary, 19, 0, 0
+		fsp := temporalPrecision(sqlType)
+		return MySQLTypeDateTime, mysqlCharsetBinary, temporalLength(19, fsp), fsp, 0
 	case "TIMESTAMP":
-		return MySQLTypeTimestamp, mysqlCharsetBinary, 19, 0, 0
+		fsp := temporalPrecision(sqlType)
+		return MySQLTypeTimestamp, mysqlCharsetBinary, temporalLength(19, fsp), fsp, 0
 	case "TIME":
-		return MySQLTypeTime, mysqlCharsetBinary, 10, 0, 0
+		fsp := temporalPrecision(sqlType)
+		return MySQLTypeTime, mysqlCharsetBinary, temporalLength(10, fsp), fsp, 0
 	case "JSON":
 		return MySQLTypeJSON, mysqlCharsetUTF8GeneralCI, 4294967295, 0, 0
 	case "BLOB", "BYTEA", "BINARY", "VARBINARY":
@@ -1534,6 +1547,28 @@ func mysqlColumnTypeForSQL(sqlType string) (byte, uint16, uint32, byte, uint16) 
 	default:
 		return MySQLTypeVarString, mysqlCharsetUTF8GeneralCI, 65535, 0, 0
 	}
+}
+
+// temporalPrecision returns the fractional-second digits of a type such
+// as DATETIME(6), which clients use to format values.
+func temporalPrecision(sqlType string) byte {
+	_, args, ok := strings.Cut(sqlType, "(")
+	if !ok {
+		return 0
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(args), ")")))
+	if err != nil || n < 0 || n > 6 {
+		return 0
+	}
+	return byte(n)
+}
+
+// temporalLength is a temporal column's display length with fsp digits.
+func temporalLength(base uint32, fsp byte) uint32 {
+	if fsp == 0 {
+		return base
+	}
+	return base + 1 + uint32(fsp)
 }
 
 func mysqlValueString(row []interface{}, idx int) string {
@@ -2487,9 +2522,104 @@ func appendBinaryValue(dst []byte, val interface{}, typ byte) []byte {
 	case MySQLTypeDouble:
 		f, _ := binaryFloat64(val)
 		return binary.LittleEndian.AppendUint64(dst, math.Float64bits(f))
+	case MySQLTypeDate, MySQLTypeNewDate, MySQLTypeDateTime, MySQLTypeTimestamp:
+		return appendBinaryDateTime(dst, valueToWireString(val), typ)
+	case MySQLTypeTime:
+		return appendBinaryTime(dst, valueToWireString(val))
 	default:
 		return appendLenEncString(dst, valueToWireString(val))
 	}
+}
+
+// appendBinaryDateTime writes a date or datetime in the binary protocol's
+// packed form (length 0, 4, 7 or 11, then year, month, day, hour, minute,
+// second, microsecond). A value that does not parse is sent as the zero
+// date; result columns are only declared temporal when every value parses.
+func appendBinaryDateTime(dst []byte, s string, typ byte) []byte {
+	t, ok := parseWireDateTime(s)
+	if !ok {
+		return append(dst, 0)
+	}
+	micro := t.Nanosecond() / 1000
+	n := byte(4)
+	switch {
+	case typ == MySQLTypeDate || typ == MySQLTypeNewDate:
+	case micro != 0:
+		n = 11
+	case t.Hour() != 0 || t.Minute() != 0 || t.Second() != 0:
+		n = 7
+	}
+	dst = append(dst, n)
+	dst = binary.LittleEndian.AppendUint16(dst, uint16(t.Year())) // #nosec G115 -- parsed years have four digits
+	dst = append(dst, byte(t.Month()), byte(t.Day()))
+	if n >= 7 {
+		dst = append(dst, byte(t.Hour()), byte(t.Minute()), byte(t.Second()))
+	}
+	if n == 11 {
+		dst = binary.LittleEndian.AppendUint32(dst, uint32(micro)) // #nosec G115 -- 0..999999
+	}
+	return dst
+}
+
+// parseWireDateTime parses the date and datetime texts the engine stores.
+func parseWireDateTime(s string) (time.Time, bool) {
+	for _, layout := range []string{"2006-01-02 15:04:05.999999999", "2006-01-02T15:04:05.999999999Z07:00", "2006-01-02T15:04:05.999999999", "2006-01-02"} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t, true
+		}
+	}
+	return time.Time{}, false
+}
+
+// appendBinaryTime writes a TIME ([-]HHH:MM:SS[.ffffff]) in packed form:
+// length 0, 8 or 12, then sign, days, hours, minutes, seconds,
+// microseconds.
+func appendBinaryTime(dst []byte, s string) []byte {
+	neg, days, h, m, sec, micro, ok := parseWireTime(s)
+	if !ok || (days == 0 && h == 0 && m == 0 && sec == 0 && micro == 0) {
+		return append(dst, 0)
+	}
+	n := byte(8)
+	if micro != 0 {
+		n = 12
+	}
+	dst = append(dst, n)
+	if neg {
+		dst = append(dst, 1)
+	} else {
+		dst = append(dst, 0)
+	}
+	dst = binary.LittleEndian.AppendUint32(dst, uint32(days)) // #nosec G115 -- bounded by the parser
+	dst = append(dst, byte(h), byte(m), byte(sec))            // #nosec G115 -- 0..59 / 0..23
+	if n == 12 {
+		dst = binary.LittleEndian.AppendUint32(dst, uint32(micro)) // #nosec G115 -- 0..999999
+	}
+	return dst
+}
+
+// parseWireTime parses [-]H...H:MM:SS[.f...].
+func parseWireTime(s string) (neg bool, days, h, m, sec, micro int, ok bool) {
+	if strings.HasPrefix(s, "-") {
+		neg, s = true, s[1:]
+	}
+	parts := strings.Split(s, ":")
+	if len(parts) != 3 {
+		return false, 0, 0, 0, 0, 0, false
+	}
+	hours, err1 := strconv.Atoi(parts[0])
+	minutes, err2 := strconv.Atoi(parts[1])
+	secText, frac, _ := strings.Cut(parts[2], ".")
+	seconds, err3 := strconv.Atoi(secText)
+	if err1 != nil || err2 != nil || err3 != nil || hours < 0 || hours > 838 || minutes > 59 || seconds > 59 || minutes < 0 || seconds < 0 {
+		return false, 0, 0, 0, 0, 0, false
+	}
+	if frac != "" {
+		frac = (frac + "000000")[:6]
+		if micro, err1 = strconv.Atoi(frac); err1 != nil {
+			return false, 0, 0, 0, 0, 0, false
+		}
+	}
+	return neg, hours / 24, hours % 24, minutes, seconds, micro, true
 }
 
 func binaryInt64(v interface{}) (int64, bool) {
@@ -2548,21 +2678,14 @@ func binaryFloat64(v interface{}) (float64, bool) {
 }
 
 // buildBinaryColumnDefinitions builds column definitions for a binary result
-// set. It declares real numeric types (so prepared-statement clients see proper
-// metadata) but maps the packed temporal types to VarString, since
-// appendBinaryValue length-encodes those as strings rather than emitting the
-// MySQL packed date/time form.
+// set with real types, so prepared-statement clients see proper metadata;
+// appendBinaryValue writes temporal values in their packed form.
 func (c *MySQLClient) buildBinaryColumnDefinitions(columns []string, hints []string) []mysqlColumnDefinition {
 	defs := make([]mysqlColumnDefinition, len(columns))
 	for i, colName := range columns {
 		def := defaultMySQLColumnDefinition(colName)
 		if i < len(hints) && hints[i] != "" {
-			typ, charset, length, decimals, flags := mysqlColumnTypeForSQL(hints[i])
-			switch typ {
-			case MySQLTypeDate, MySQLTypeNewDate, MySQLTypeDateTime, MySQLTypeTimestamp, MySQLTypeTime:
-				typ, charset, length, decimals, flags = MySQLTypeVarString, mysqlCharsetUTF8GeneralCI, 65535, 0, 0
-			}
-			def.typ, def.charset, def.length, def.decimals, def.flags = typ, charset, length, decimals, flags
+			def.typ, def.charset, def.length, def.decimals, def.flags = mysqlColumnTypeForSQL(hints[i])
 		}
 		defs[i] = def
 	}

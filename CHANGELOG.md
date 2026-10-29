@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Columns keep their declared type (`ColumnDef.SQLType`). MySQL clients
+  get DATETIME, TIMESTAMP, DATE, TIME and JSON result columns typed as such
+  (a JavaScript `Date`, a `time.Time` with go-sql-driver's `parseTime`, a
+  parsed JSON object in mysql2) instead of strings, with temporal values in
+  the binary protocol's packed form; `information_schema.COLUMNS`,
+  DESCRIBE and SHOW COLUMNS report the declared type (`int`,
+  `varchar(255)`, `datetime(6)`, `decimal(10,2)`, `int unsigned`) instead
+  of `bigint`/`text`/`double`. Tables created before this keep the old
+  reports. Values are stored as before.
+
 - MySQL error packets carry MySQL's error codes and SQLSTATEs: duplicate
   key 1062 (23000), foreign key 1452/1451, NOT NULL 1048, CHECK 3819,
   unknown table 1146 (42S02), unknown column 1054 (42S22), syntax 1064,
