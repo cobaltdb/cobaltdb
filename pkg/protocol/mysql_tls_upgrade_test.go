@@ -79,7 +79,7 @@ func TestMySQLTLSUpgradeWithPipelinedClientHello(t *testing.T) {
 	conn := &coalescingConn{Conn: raw}
 	sslRequest := make([]byte, 32)
 	binary.LittleEndian.PutUint32(sslRequest, mysqlClientSSL|0x00008000|0x00000200)
-	writeTestPacket(t, conn, sslRequest, 1) // held back
+	writeTestPacket(t, conn, sslRequest, 1)                                                          // held back
 	tlsConn := tls.Client(conn, &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}) // #nosec G402 -- test certificate
 	start := time.Now()
 	if err := tlsConn.Handshake(); err != nil {

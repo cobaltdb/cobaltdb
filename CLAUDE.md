@@ -541,6 +541,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   column (`lookupIndexFor`): a single-column index, or a composite index
   starting with the column whose other columns are all NOT NULL (rows with
   a NULL in any indexed column have no entry in a composite index).
+  Otherwise `indexCandidateKeys` serves `col IN (literals)`, an OR whose
+  every side is indexable, and `BETWEEN` on an INTEGER column spanning at
+  most 1,024 values, as one lookup per value; the keys are deduplicated and
+  sorted (table order). Callers re-evaluate the whole WHERE on each row, so
+  candidates only need to be a superset. Other ranges (`<`, `>`) scan:
+  index keys of integers are not order-preserving.
   Composite indexes are searched by prefix, unique ones too. AS OF queries
   never use indexes (they hold live rows only). Any change here should be
   run against `integration/index_differential_test.go`.

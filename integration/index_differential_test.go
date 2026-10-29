@@ -35,7 +35,7 @@ func idxDiffRows(db *engine.DB, ctx context.Context, q string, args []interface{
 }
 
 // TestIndexDifferential runs random inserts, updates, deletes, transactions
-// and queries (equality, IN, AND/OR on indexed columns) against two
+// and queries (equality, IN, BETWEEN, AND/OR on indexed columns) against two
 // databases, one with single-column, composite, unique and non-unique
 // indexes and one without, and requires identical results. It found that a
 // composite index has no entry for a row with NULL in any of its columns,
@@ -75,6 +75,7 @@ func TestIndexDifferential(t *testing.T) {
 				t.Fatal(s, err)
 			}
 		}
+		nextID := 1
 		val := func(col byte) interface{} {
 			if rng.Intn(8) == 0 {
 				return nil
@@ -90,6 +91,8 @@ func TestIndexDifferential(t *testing.T) {
 				return rng.Intn(4)
 			case 'f':
 				return []string{"p", "q", "r", ""}[rng.Intn(4)]
+			case 'i':
+				return rng.Intn(nextID+2) - 1
 			default:
 				return rng.Intn(40) * 7
 			}
@@ -109,25 +112,34 @@ func TestIndexDifferential(t *testing.T) {
 			}
 		}
 		cond := func() (string, []interface{}) {
-			cols := []byte("abcdefgabcdefg")
+			cols := []byte("abcdefgiabcdefgi")
 			mk := func() (string, []interface{}) {
 				c := cols[rng.Intn(len(cols))]
+				name := string(c)
+				if c == 'i' {
+					name = "id"
+				}
 				s, arg := lit(c)
 				var args []interface{}
 				if s == "?" {
 					args = append(args, arg)
 				}
-				switch rng.Intn(5) {
-				case 0:
-					return fmt.Sprintf("%s = %c", s, c), args
-				case 1:
+				second := func() string {
 					s2, arg2 := lit(c)
 					if s2 == "?" {
 						args = append(args, arg2)
 					}
-					return fmt.Sprintf("%c IN (%s, %s)", c, s, s2), args
+					return s2
+				}
+				switch rng.Intn(6) {
+				case 0:
+					return fmt.Sprintf("%s = %s", s, name), args
+				case 1:
+					return fmt.Sprintf("%s IN (%s, %s, %s)", name, s, second(), second()), args
+				case 2:
+					return fmt.Sprintf("%s BETWEEN %s AND %s", name, s, second()), args
 				default:
-					return fmt.Sprintf("%c = %s", c, s), args
+					return fmt.Sprintf("%s = %s", name, s), args
 				}
 			}
 			s, args := mk()
@@ -142,7 +154,6 @@ func TestIndexDifferential(t *testing.T) {
 			}
 			return s, args
 		}
-		nextID := 1
 		for step := 0; step < 300; step++ {
 			var q string
 			var args []interface{}

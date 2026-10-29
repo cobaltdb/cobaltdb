@@ -72,6 +72,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `SELECT COUNT(*) ... WHERE col = ?` scanned the whole table even when
   `col` was indexed (130 ms at 160,000 rows); it counts through the index
   (5 µs).
+- `WHERE col IN (...)`, an `OR` of indexable equalities and a `BETWEEN`
+  on an INTEGER column (up to 1,024 values) scanned the whole table even
+  with a primary key or index on the column: 200 ms per query at 200,000
+  rows, against 30 µs for `col = ?`. ORMs emit IN lists for every eager
+  load. They are now one lookup per value (SELECT, COUNT(*), UPDATE and
+  DELETE), and rows found through several lookups come back once, in table
+  order.
 
 - Lookups through a non-unique index (`WHERE col = ?` on an indexed
   column) visited every key of the index and sorted the matches, so they

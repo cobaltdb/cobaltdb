@@ -374,7 +374,154 @@ func (c *Catalog) useIndexForQueryWithArgs(tableName string, where query.Express
 		return c.useIndexForExactMatch(idxName, coerced)
 	}
 
+	keys, ok, err := c.indexCandidateKeys(tableName, where, args)
+	if err != nil || !ok {
+		return nil, false, err
+	}
+	return sortedUniqueKeys(keys), true, nil
+}
+
+// maxIndexBetweenValues is the widest INTEGER BETWEEN range served as point
+// lookups (one per value) instead of a table scan.
+const maxIndexBetweenValues = 1024
+
+// indexCandidateKeys lists, through indexes and primary-key lookups, the
+// keys of every row that can satisfy where; ok is false when where has no
+// shape it can serve. It covers what findUsableIndexWithArgs does not:
+// col IN (literals), OR of indexable conditions (each side looked up) and
+// a narrow BETWEEN on an INTEGER column. These all scanned the table: an
+// ORM's WHERE id IN (...) on 200,000 rows took 200 ms instead of
+// microseconds. Callers evaluate where on every row they fetch, so the
+// keys only need to be a superset of the matches; they may repeat.
+func (c *Catalog) indexCandidateKeys(tableName string, where query.Expression, args []interface{}) ([]string, bool, error) {
+	switch expr := where.(type) {
+	case *query.BinaryExpr:
+		switch expr.Operator {
+		case query.TokenAnd:
+			if keys, ok, err := c.indexCandidateKeys(tableName, expr.Left, args); ok || err != nil {
+				return keys, ok, err
+			}
+			return c.indexCandidateKeys(tableName, expr.Right, args)
+		case query.TokenOr:
+			left, ok, err := c.indexCandidateKeys(tableName, expr.Left, args)
+			if !ok || err != nil {
+				return nil, false, err
+			}
+			right, ok, err := c.indexCandidateKeys(tableName, expr.Right, args)
+			if !ok || err != nil {
+				return nil, false, err
+			}
+			return append(left, right...), true, nil
+		case query.TokenEq:
+			idxName, colName, val := c.findUsableIndexWithArgs(tableName, expr, args)
+			if idxName == "" {
+				return nil, false, nil
+			}
+			return c.indexLookupValues(tableName, colName, []interface{}{val})
+		}
+	case *query.InExpr:
+		ident, ok := expr.Expr.(*query.Identifier)
+		if !ok || expr.Not || expr.Subquery != nil {
+			return nil, false, nil
+		}
+		vals := make([]interface{}, 0, len(expr.List))
+		for _, item := range expr.List {
+			if _, isNull := item.(*query.NullLiteral); isNull {
+				continue // NULL never equals anything
+			}
+			v := c.extractLiteralValue(item, args)
+			if v == nil {
+				return nil, false, nil
+			}
+			vals = append(vals, v)
+		}
+		return c.indexLookupValues(tableName, ident.Name, vals)
+	case *query.BetweenExpr:
+		ident, ok := expr.Expr.(*query.Identifier)
+		if !ok || expr.Not {
+			return nil, false, nil
+		}
+		table := c.tables[tableName]
+		if table == nil {
+			return nil, false, nil
+		}
+		if col := columnByName(table, ident.Name); col == nil || col.Type != "INTEGER" {
+			return nil, false, nil
+		}
+		lo, okLo := coerceValueForColumnType(c.extractLiteralValue(expr.Lower, args), "INTEGER")
+		hi, okHi := coerceValueForColumnType(c.extractLiteralValue(expr.Upper, args), "INTEGER")
+		if !okLo || !okHi {
+			return nil, false, nil
+		}
+		from, to := lo.(int64), hi.(int64)
+		if to < from {
+			return []string{}, c.indexForColumn(tableName, ident.Name) != "", nil
+		}
+		if to-from >= maxIndexBetweenValues || to-from < 0 { // < 0: overflow
+			return nil, false, nil
+		}
+		vals := make([]interface{}, 0, to-from+1)
+		for v := from; ; v++ {
+			vals = append(vals, v)
+			if v == to {
+				break
+			}
+		}
+		return c.indexLookupValues(tableName, ident.Name, vals)
+	}
 	return nil, false, nil
+}
+
+// indexForColumn returns the index serving equality lookups on colName
+// ("__PK__" for a single-column primary key), or "".
+func (c *Catalog) indexForColumn(tableName, colName string) string {
+	if idxName := c.lookupIndexFor(tableName, colName); idxName != "" {
+		return idxName
+	}
+	if table, exists := c.tables[tableName]; exists && len(table.PrimaryKey) == 1 && table.PrimaryKey[0] == colName {
+		return "__PK__"
+	}
+	return ""
+}
+
+// indexLookupValues returns the keys of the rows whose colName equals one
+// of vals, through the column's index; ok is false when there is no index
+// or a value cannot be converted to the column's type exactly.
+func (c *Catalog) indexLookupValues(tableName, colName string, vals []interface{}) ([]string, bool, error) {
+	idxName := c.indexForColumn(tableName, colName)
+	if idxName == "" {
+		return nil, false, nil
+	}
+	coerced := make([]interface{}, len(vals))
+	for i, v := range vals {
+		cv, ok := c.coerceIndexSearchValue(tableName, colName, v)
+		if !ok {
+			return nil, false, nil
+		}
+		coerced[i] = cv
+	}
+	keys := []string{}
+	for _, v := range coerced {
+		found, ok, err := c.useIndexForExactMatch(idxName, v)
+		if err != nil || !ok {
+			return nil, false, err
+		}
+		keys = append(keys, found...)
+	}
+	return keys, true, nil
+}
+
+// sortedUniqueKeys sorts keys and drops repeats, so rows fetched through
+// several lookups come back once and in table-scan order.
+func sortedUniqueKeys(keys []string) []string {
+	sort.Strings(keys)
+	out := keys[:0]
+	for _, k := range keys {
+		if len(out) == 0 || k != out[len(out)-1] {
+			out = append(out, k)
+		}
+	}
+	return out
 }
 
 // coerceIndexSearchValue converts searchVal to the Go type produced by the
