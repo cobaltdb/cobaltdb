@@ -166,7 +166,7 @@ func (db *DB) getPreparedStatement(sql string, args ...interface{}) (query.State
 }
 
 func annotateDDLRawSQL(stmt query.Statement, sql string) {
-	normalized := strings.TrimSpace(sql)
+	normalized := query.StripExecutableComments(strings.TrimSpace(sql))
 	switch s := stmt.(type) {
 	case *query.CreateViewStmt:
 		s.RawSQL = normalized
@@ -388,6 +388,9 @@ func (db *DB) runStatement(ctx context.Context, methodName, sql string, args ...
 				return fmt.Errorf("parse error: statement has %d placeholder(s) but %d argument(s) were provided", n, len(args))
 			}
 			stmt, parseErr = query.ParseWith(sql, opts)
+			if parseErr == nil {
+				annotateDDLRawSQL(stmt, sql)
+			}
 		} else {
 			// Try to use cached prepared statement
 			stmt, parseErr = db.getPreparedStatement(sql, args...)

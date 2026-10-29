@@ -312,6 +312,9 @@ type Token struct {
 	Literal string
 	Line    int
 	Column  int
+	// Pos and End are the token's byte offsets in the input (End
+	// exclusive); End is 0 for tokens the parser synthesizes.
+	Pos, End int
 	// Quoted marks an identifier written in backticks or double quotes,
 	// which never names a keyword-like function (`current_date` is a column).
 	Quoted bool

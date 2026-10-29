@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cobaltdb/cobaltdb/pkg/catalog"
 	"github.com/cobaltdb/cobaltdb/pkg/engine"
 )
 
@@ -70,7 +71,7 @@ func TestMySQLServerNew(t *testing.T) {
 			t.Fatal("Expected non-nil server")
 		}
 
-		if server.version != "5.7.0-CobaltDB" {
+		if server.version != catalog.MySQLServerVersion {
 			t.Errorf("Expected default version, got %s", server.version)
 		}
 	})

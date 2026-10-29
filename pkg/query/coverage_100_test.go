@@ -413,7 +413,7 @@ func TestParserProductionEntryCoverage(t *testing.T) {
 		func(p *Parser) { _, _ = p.parseSelectLockingClause() },
 		func(p *Parser) { _, _ = p.parseSelectLockingTargets() },
 		func(p *Parser) { _, _ = p.parseSelectLockingTarget() },
-		func(p *Parser) { _, _ = p.parseSelectList() },
+		func(p *Parser) { _, _, _ = p.parseSelectListWithText() },
 		func(p *Parser) { _, _ = p.parseSelectItem() },
 		func(p *Parser) { _, _ = p.parseTableRef() },
 		func(p *Parser) { _ = p.parseTableIndexHint(&TableRef{}) },

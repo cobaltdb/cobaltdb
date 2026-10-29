@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cobaltdb/cobaltdb/pkg/catalog"
 	"github.com/cobaltdb/cobaltdb/pkg/security"
 	"github.com/cobaltdb/cobaltdb/pkg/storage"
 )
@@ -3296,7 +3297,7 @@ func TestRegression_QualifiedStar(t *testing.T) {
 func TestRegression_SystemVariables(t *testing.T) {
 	db := openRegressionDB(t)
 	defer db.Close()
-	if got := scalar(t, db, "SELECT @@version"); got != "5.7.0-CobaltDB" {
+	if got := scalar(t, db, "SELECT @@version"); got != catalog.MySQLServerVersion {
 		t.Errorf("@@version = %s", got)
 	}
 	if got := scalar(t, db, "SELECT @@autocommit"); got != "1" {
@@ -3312,7 +3313,7 @@ func TestRegression_SystemVariables(t *testing.T) {
 func TestRegression_MySQLSessionFunctions(t *testing.T) {
 	db := openRegressionDB(t)
 	defer db.Close()
-	if got := scalar(t, db, "SELECT VERSION()"); got != "5.7.0-CobaltDB" {
+	if got := scalar(t, db, "SELECT VERSION()"); got != catalog.MySQLServerVersion {
 		t.Errorf("VERSION() = %s", got)
 	}
 	if got := scalar(t, db, "SELECT DATABASE()"); got != "cobaltdb" {

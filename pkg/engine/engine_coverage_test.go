@@ -944,7 +944,7 @@ func TestShowCreateTable(t *testing.T) {
 	if tblName != "widgets" {
 		t.Errorf("Expected table name 'widgets', got %q", tblName)
 	}
-	if !strings.Contains(createSQL, "CREATE TABLE widgets") {
+	if !strings.Contains(createSQL, "CREATE TABLE `widgets`") {
 		t.Errorf("CREATE TABLE statement doesn't contain expected text: %s", createSQL)
 	}
 	if !strings.Contains(createSQL, "PRIMARY KEY") {

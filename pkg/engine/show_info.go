@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
@@ -96,8 +97,11 @@ func (db *DB) executeShowTablesQuery(ctx context.Context, stmt *query.ShowTables
 // "NULL", a string default with its quotes, and neither MUL nor the
 // columns of a table-level PRIMARY KEY as keys.
 func (db *DB) executeShowColumnsInfo(ctx context.Context, stmt *query.ShowColumnsStmt) (*Rows, error) {
-	table, err := db.catalog.GetTable(stmt.Table)
-	if err != nil {
+	name := stmt.Table
+	if table, err := db.catalog.GetTable(stmt.Table); err == nil {
+		name = table.Name
+	} else if _, isView := db.catalog.MySQLCreateView(stmt.Table); !isView {
+		// Views have columns too (mysqldump reads them with SHOW FIELDS).
 		return nil, err
 	}
 	q := showQuery{
@@ -106,7 +110,7 @@ func (db *DB) executeShowColumnsInfo(ctx context.Context, stmt *query.ShowColumn
 		base: &query.BinaryExpr{
 			Left:     &query.Identifier{Name: "TABLE_NAME"},
 			Operator: query.TokenEq,
-			Right:    &query.StringLiteral{Value: table.Name},
+			Right:    &query.StringLiteral{Value: name},
 		},
 		likeCol: "COLUMN_NAME",
 		orderBy: "ORDINAL_POSITION",
@@ -158,6 +162,33 @@ func (db *DB) executeShowInfoQuery(ctx context.Context, stmt *query.ShowInfoStmt
 		q = showQuery{table: "character_sets", likeCol: "CHARACTER_SET_NAME", orderBy: "CHARACTER_SET_NAME",
 			columns: []showColumn{{"CHARACTER_SET_NAME", "Charset"}, {"DESCRIPTION", "Description"},
 				{"DEFAULT_COLLATE_NAME", "Default collation"}, {"MAXLEN", "Maxlen"}}}
+	case "TRIGGERS":
+		q = showQuery{table: "triggers", likeCol: "EVENT_OBJECT_TABLE",
+			columns: []showColumn{{"TRIGGER_NAME", "Trigger"}, {"EVENT_MANIPULATION", "Event"},
+				{"EVENT_OBJECT_TABLE", "Table"}, {"ACTION_STATEMENT", "Statement"}, {"ACTION_TIMING", "Timing"},
+				{"CREATED", "Created"}, {"SQL_MODE", "sql_mode"}, {"DEFINER", "Definer"},
+				{"CHARACTER_SET_CLIENT", "character_set_client"}, {"COLLATION_CONNECTION", "collation_connection"},
+				{"DATABASE_COLLATION", "Database Collation"}}}
+	case "PROCEDURE STATUS", "FUNCTION STATUS":
+		routineType := strings.TrimSuffix(stmt.Kind, " STATUS")
+		q = showQuery{table: "routines", likeCol: "ROUTINE_NAME", orderBy: "ROUTINE_NAME",
+			base: &query.BinaryExpr{Left: &query.Identifier{Name: "ROUTINE_TYPE"}, Operator: query.TokenEq,
+				Right: &query.StringLiteral{Value: routineType}},
+			columns: []showColumn{{"ROUTINE_SCHEMA", "Db"}, {"ROUTINE_NAME", "Name"}, {"ROUTINE_TYPE", "Type"},
+				{"DEFINER", "Definer"}, {"LAST_ALTERED", "Modified"}, {"CREATED", "Created"},
+				{"SECURITY_TYPE", "Security_type"}, {"ROUTINE_COMMENT", "Comment"},
+				{"CHARACTER_SET_CLIENT", "character_set_client"}, {"COLLATION_CONNECTION", "collation_connection"},
+				{"DATABASE_COLLATION", "Database Collation"}}}
+	case "EVENTS":
+		return &Rows{columns: []string{"Db", "Name", "Definer", "Time zone", "Type", "Execute at",
+			"Interval value", "Interval field", "Starts", "Ends", "Status", "Originator",
+			"character_set_client", "collation_connection", "Database Collation"}}, nil
+	case "GRANTS":
+		// Without accounts (the embedded engine) every session may do
+		// everything; servers with authentication answer SHOW GRANTS
+		// themselves.
+		return &Rows{columns: []string{"Grants for root@%"},
+			rows: [][]interface{}{{"GRANT ALL PRIVILEGES ON *.* TO `root`@`%` WITH GRANT OPTION"}}}, nil
 	default:
 		return nil, fmt.Errorf("unsupported SHOW %s", stmt.Kind)
 	}

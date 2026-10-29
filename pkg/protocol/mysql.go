@@ -258,7 +258,7 @@ func NewMySQLServer(db *engine.DB, version string) *MySQLServer {
 
 func sanitizeMySQLServerVersion(version string) string {
 	if version == "" {
-		return "5.7.0-CobaltDB"
+		return catalog.MySQLServerVersion
 	}
 	if len(version) > maxMySQLServerVersionBytes {
 		version = version[:maxMySQLServerVersionBytes]
@@ -1347,6 +1347,12 @@ func (c *MySQLClient) handleQueryText(sql string) error {
 
 // handleOneQuery runs one statement of a COM_QUERY.
 func (c *MySQLClient) handleOneQuery(sql string) error {
+	switch commentOnlyQuery(sql) {
+	case queryEmpty:
+		return c.sendErrorPacket(1065, "Query was empty")
+	case queryOnlyComments:
+		return c.sendOKPacket(0, 0)
+	}
 	if isKillStatement(sql) {
 		return c.handleKill(sql)
 	}
@@ -1407,6 +1413,39 @@ func (c *MySQLClient) handleQuery(sql string) error {
 	}
 
 	return c.sendOKPacket(rowsAffected, lastInsertID)
+}
+
+const (
+	queryHasStatement = iota
+	queryEmpty
+	queryOnlyComments
+)
+
+// commentOnlyQuery classifies a COM_QUERY that holds no statement: MySQL
+// answers an empty one with error 1065 and one of only comments with OK.
+// The mysql client of MySQL 8.4 keeps comments by default and sends the
+// "-- ..." header lines of a mysqldump file as their own query, so loading
+// a dump failed on its first line with "empty statement".
+func commentOnlyQuery(sql string) int {
+	trimmed := strings.TrimSpace(sql)
+	switch {
+	case trimmed == "" || trimmed == ";":
+		return queryEmpty
+	case strings.HasPrefix(trimmed, "--"), strings.HasPrefix(trimmed, "#"),
+		strings.HasPrefix(trimmed, "/*") && !strings.HasPrefix(trimmed, "/*!"):
+	default:
+		return queryHasStatement
+	}
+	tokens, err := query.Tokenize(trimmed)
+	if err != nil {
+		return queryHasStatement
+	}
+	for _, tok := range tokens {
+		if tok.Type != query.TokenEOF && tok.Type != query.TokenSemicolon {
+			return queryHasStatement
+		}
+	}
+	return queryOnlyComments
 }
 
 // isReadStatement reports whether sql begins with a read/query keyword, so a

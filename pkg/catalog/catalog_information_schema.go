@@ -116,8 +116,8 @@ func (c *Catalog) registerInformationSchemaTables(stmt *query.SelectStmt) (func(
 
 // informationSchemaTableNames lists the information_schema tables served.
 var informationSchemaTableNames = []string{
-	"character_sets", "check_constraints", "collations", "columns", "engines",
-	"events", "global_status", "global_variables", "key_column_usage",
+	"character_sets", "check_constraints", "collations", "column_statistics", "columns", "engines",
+	"events", "files", "global_status", "global_variables", "key_column_usage",
 	"parameters", "partitions", "referential_constraints", "routines",
 	"schemata", "session_status", "session_variables", "statistics",
 	"table_constraints", "tables", "triggers", "views",
@@ -323,10 +323,30 @@ func (c *Catalog) informationSchemaResult(table string) (*cteResultSet, error) {
 		rs.columns = []string{"VARIABLE_NAME", "VARIABLE_VALUE"}
 	case "routines":
 		rs.columns = []string{"SPECIFIC_NAME", "ROUTINE_CATALOG", "ROUTINE_SCHEMA", "ROUTINE_NAME", "ROUTINE_TYPE",
-			"DATA_TYPE", "ROUTINE_DEFINITION", "CREATED", "LAST_ALTERED", "ROUTINE_COMMENT", "DEFINER"}
+			"DATA_TYPE", "ROUTINE_DEFINITION", "CREATED", "LAST_ALTERED", "ROUTINE_COMMENT", "DEFINER",
+			"SECURITY_TYPE", "SQL_MODE", "CHARACTER_SET_CLIENT", "COLLATION_CONNECTION", "DATABASE_COLLATION"}
+		for _, r := range c.routineDefinitions() {
+			add(r.name, informationSchemaCatalog, schema, r.name, "PROCEDURE", "", r.body, catalogEpoch, catalogEpoch,
+				"", "root@localhost", "DEFINER", "", "utf8mb4", "utf8mb4_general_ci", "utf8mb4_general_ci")
+		}
 	case "triggers":
 		rs.columns = []string{"TRIGGER_CATALOG", "TRIGGER_SCHEMA", "TRIGGER_NAME", "EVENT_MANIPULATION",
-			"EVENT_OBJECT_SCHEMA", "EVENT_OBJECT_TABLE", "ACTION_STATEMENT", "ACTION_TIMING", "CREATED", "DEFINER"}
+			"EVENT_OBJECT_CATALOG", "EVENT_OBJECT_SCHEMA", "EVENT_OBJECT_TABLE", "ACTION_ORDER", "ACTION_CONDITION",
+			"ACTION_STATEMENT", "ACTION_ORIENTATION", "ACTION_TIMING", "CREATED", "SQL_MODE", "DEFINER",
+			"CHARACTER_SET_CLIENT", "COLLATION_CONNECTION", "DATABASE_COLLATION"}
+		for i, tr := range c.triggerDefinitions() {
+			add(informationSchemaCatalog, schema, tr.name, tr.event, informationSchemaCatalog, schema, tr.table,
+				int64(i+1), nil, tr.body, "ROW", tr.timing, catalogEpoch, "", "root@localhost",
+				"utf8mb4", "utf8mb4_general_ci", "utf8mb4_general_ci")
+		}
+	case "files":
+		// No tablespace files: mysqldump reads it (for NDB undo logs).
+		rs.columns = []string{"FILE_ID", "FILE_NAME", "FILE_TYPE", "TABLESPACE_NAME", "TABLE_CATALOG",
+			"TABLE_SCHEMA", "TABLE_NAME", "LOGFILE_GROUP_NAME", "LOGFILE_GROUP_NUMBER", "ENGINE",
+			"TOTAL_EXTENTS", "EXTENT_SIZE", "INITIAL_SIZE", "MAXIMUM_SIZE", "AUTOEXTEND_SIZE", "STATUS", "EXTRA"}
+	case "column_statistics":
+		// No histograms: mysqldump reads it unless --column-statistics=0.
+		rs.columns = []string{"SCHEMA_NAME", "TABLE_NAME", "COLUMN_NAME", "HISTOGRAM"}
 	case "events":
 		rs.columns = []string{"EVENT_CATALOG", "EVENT_SCHEMA", "EVENT_NAME", "DEFINER", "EVENT_DEFINITION", "STATUS"}
 	case "parameters":
@@ -453,14 +473,48 @@ func tableChecks(t *TableDef) []checkConstraint {
 		return fmt.Sprintf("%s_chk_%d", t.Name, n)
 	}
 	for _, col := range t.Columns {
-		if col.CheckStr != "" {
-			out = append(out, checkConstraint{name(col.CheckName), col.CheckStr})
+		if clause := declaredCheck(col); clause != "" {
+			out = append(out, checkConstraint{name(col.CheckName), clause})
 		}
 	}
 	for _, chk := range t.Checks {
 		out = append(out, checkConstraint{name(chk.Name), chk.CheckStr})
 	}
 	return out
+}
+
+// declaredCheck is a column's CHECK clause without the check its type
+// implies (UNSIGNED: col >= 0, ENUM: col IN (...)), which the parser folds
+// into the column CHECK; the type itself states that rule.
+func declaredCheck(col ColumnDef) string {
+	implicit := implicitTypeCheck(col)
+	switch {
+	case implicit == "":
+		return col.CheckStr
+	case col.CheckStr == implicit:
+		return ""
+	case strings.HasPrefix(col.CheckStr, "(") && strings.HasSuffix(col.CheckStr, " AND "+implicit+")"):
+		return col.CheckStr[1 : len(col.CheckStr)-len(" AND "+implicit+")")]
+	}
+	return col.CheckStr
+}
+
+// implicitTypeCheck renders the check a column's declared type implies, as
+// stored in CheckStr, or "" when it implies none.
+func implicitTypeCheck(col ColumnDef) string {
+	upper := strings.ToUpper(col.SQLType)
+	if !strings.Contains(upper, "UNSIGNED") && !strings.HasPrefix(upper, "ENUM") {
+		return ""
+	}
+	stmt, err := query.Parse("CREATE TABLE t (" + mysqlQuote(col.Name) + " " + col.SQLType + ")")
+	if err != nil {
+		return ""
+	}
+	create, ok := stmt.(*query.CreateTableStmt)
+	if !ok || len(create.Columns) != 1 || create.Columns[0].Check == nil {
+		return ""
+	}
+	return exprToSQL(create.Columns[0].Check)
 }
 
 // foreignKeyName is the constraint name, or MySQL's generated one.

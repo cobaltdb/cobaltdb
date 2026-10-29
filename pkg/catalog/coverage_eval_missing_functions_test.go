@@ -290,7 +290,7 @@ func TestSystemVariableValue(t *testing.T) {
 		name string
 		want interface{}
 	}{
-		{"@@version", "5.7.0-CobaltDB"},
+		{"@@version", MySQLServerVersion},
 		{"@@version_comment", "CobaltDB"},
 		{"@@autocommit", int64(1)},
 		{"@@sql_mode", ""},
@@ -310,7 +310,7 @@ func TestSystemVariableValue(t *testing.T) {
 		{"@@wait_timeout", int64(28800)},
 		{"@@interactive_timeout", int64(28800)},
 		// @ prefix (user variable vs system variable)
-		{"@version", "5.7.0-CobaltDB"},
+		{"@version", MySQLServerVersion},
 		{"@@nonexistent_var", nil},
 		{"@nonexistent", nil},
 	}

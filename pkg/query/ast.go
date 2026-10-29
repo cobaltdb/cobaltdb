@@ -337,6 +337,10 @@ type SelectStmt struct {
 	// CalcFoundRows is MySQL's SQL_CALC_FOUND_ROWS: FOUND_ROWS() then
 	// reports the row count without LIMIT/OFFSET.
 	CalcFoundRows bool
+	// ColumnText holds, per select item, the text MySQL names an unaliased
+	// expression's result column after (COUNT(id), a + 1, 'x' as x); ""
+	// for aliased items and column references. Nil when not recorded.
+	ColumnText []string
 }
 
 func (s *SelectStmt) nodeType() string { return "SelectStmt" }
@@ -1772,9 +1776,12 @@ func (s *ShowInfoStmt) statementNode()   {}
 func (s *ShowTablesStmt) nodeType() string { return "ShowTablesStmt" }
 func (s *ShowTablesStmt) statementNode()   {}
 
-// ShowCreateTableStmt represents SHOW CREATE TABLE <name>
+// ShowCreateTableStmt represents SHOW CREATE TABLE <name>, and with Kind
+// set SHOW CREATE VIEW, DATABASE, TRIGGER or PROCEDURE <name> (Table holds
+// the object's name).
 type ShowCreateTableStmt struct {
 	Table string
+	Kind  string // "" (TABLE), VIEW, DATABASE, TRIGGER, PROCEDURE
 }
 
 func (s *ShowCreateTableStmt) nodeType() string { return "ShowCreateTableStmt" }

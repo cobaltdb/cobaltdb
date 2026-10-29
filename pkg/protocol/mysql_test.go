@@ -3,6 +3,8 @@ package protocol
 import (
 	"strings"
 	"testing"
+
+	"github.com/cobaltdb/cobaltdb/pkg/catalog"
 )
 
 func TestNewMySQLServer(t *testing.T) {
@@ -11,7 +13,7 @@ func TestNewMySQLServer(t *testing.T) {
 		t.Fatal("Server is nil")
 	}
 
-	if server.version != "5.7.0-CobaltDB" {
+	if server.version != catalog.MySQLServerVersion {
 		t.Errorf("Expected default version, got %s", server.version)
 	}
 

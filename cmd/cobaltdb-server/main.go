@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/cobaltdb/cobaltdb/pkg/auth"
+	"github.com/cobaltdb/cobaltdb/pkg/catalog"
 	"github.com/cobaltdb/cobaltdb/pkg/engine"
 	cblogger "github.com/cobaltdb/cobaltdb/pkg/logger"
 	"github.com/cobaltdb/cobaltdb/pkg/protocol"
@@ -319,7 +320,7 @@ func main() {
 	// Start MySQL protocol server if enabled
 	var mysqlComponent *MySQLServerComponent
 	if *enableMySQL {
-		mysqlSrv := protocol.NewMySQLServer(db, "5.7.0-CobaltDB")
+		mysqlSrv := protocol.NewMySQLServer(db, catalog.MySQLServerVersion)
 		mysqlSrv.SetAdmissionController(prodServer)
 		// -max-connections applied only to the wire protocol before.
 		mysqlSrv.SetMaxConnections(*maxConnections)

@@ -7,6 +7,46 @@ import (
 )
 
 // parseCreate parses a CREATE statement
+// skipCreateObjectOptions skips MySQL's view and stored object options,
+// [ALGORITHM = {UNDEFINED | MERGE | TEMPTABLE}] [DEFINER = user]
+// [SQL SECURITY {DEFINER | INVOKER}], which mysqldump writes for views and
+// triggers. Objects run with the caller's privileges here.
+func (p *Parser) skipCreateObjectOptions() error {
+	for {
+		switch {
+		case isKeywordIdentifier(p.current(), "ALGORITHM") && p.peek().Type == TokenEq:
+			p.advance()
+			p.advance()
+			p.advance() // UNDEFINED, MERGE or TEMPTABLE
+		case isKeywordIdentifier(p.current(), "DEFINER") && p.peek().Type == TokenEq:
+			p.advance()
+			p.advance()
+			// user: name, 'name', `name` or CURRENT_USER[()], then @host as
+			// one token (@localhost) or as @ and the host.
+			p.advance()
+			if p.current().Type == TokenLParen && p.peek().Type == TokenRParen {
+				p.advance()
+				p.advance()
+			}
+			if lit := p.current().Literal; strings.HasPrefix(lit, "@") && p.current().Type == TokenIdentifier {
+				p.advance()
+				if lit == "@" {
+					p.advance() // the host
+				}
+			}
+		case isKeywordIdentifier(p.current(), "SQL") && isKeywordIdentifier(p.peek(), "SECURITY"):
+			p.advance()
+			p.advance()
+			p.advance() // DEFINER or INVOKER
+		default:
+			return nil
+		}
+		if p.current().Type == TokenEOF {
+			return fmt.Errorf("unexpected end of CREATE statement")
+		}
+	}
+}
+
 func (p *Parser) parseCreate() (Statement, error) {
 	p.advance() // consume CREATE
 
@@ -21,6 +61,9 @@ func (p *Parser) parseCreate() (Statement, error) {
 
 	if !orReplace && (isKeywordIdentifier(p.current(), "DATABASE") || isKeywordIdentifier(p.current(), "SCHEMA")) {
 		return p.parseCreateDatabase()
+	}
+	if err := p.skipCreateObjectOptions(); err != nil {
+		return nil, err
 	}
 
 	temporary := false

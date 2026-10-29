@@ -26,6 +26,7 @@ type Lexer struct {
 	// inExecComment is set inside a MySQL executable comment
 	// (/*!40101 ... */), whose content is lexed as SQL.
 	inExecComment bool
+	tokStart      int // offset of the token being read
 }
 
 // NewLexer creates a new lexer for the given input
@@ -115,12 +116,22 @@ func (l *Lexer) skipWhitespaceAndComments() bool {
 	}
 }
 
-// NextToken returns the next token from the input
+// NextToken returns the next token from the input, with its offsets.
 func (l *Lexer) NextToken() Token {
+	tok := l.nextToken()
+	tok.Pos, tok.End = l.tokStart, l.pos
+	if l.ch == 0 {
+		tok.End = len(l.input)
+	}
+	return tok
+}
+
+func (l *Lexer) nextToken() Token {
 	var tok Token
 	if !l.skipWhitespaceAndComments() {
 		return Token{Type: TokenIllegal, Literal: "unterminated block comment", Line: l.line, Column: l.column}
 	}
+	l.tokStart = l.pos
 
 	tok.Line = l.line
 	tok.Column = l.column
@@ -250,6 +261,10 @@ func (l *Lexer) NextToken() Token {
 				l.readChar()
 			}
 			tok = Token{Type: TokenIdentifier, Literal: l.input[pos:l.pos], Line: l.line, Column: startCol}
+		} else if pk == '`' || pk == '\'' || pk == '"' {
+			// The @ of user@host in DEFINER = `user`@`host`.
+			tok = Token{Type: TokenIdentifier, Literal: "@", Line: l.line, Column: l.column}
+			l.readChar()
 		} else {
 			tok = newToken(TokenIllegal, l.ch, l.line, l.column)
 			l.readChar()
@@ -368,6 +383,12 @@ func (l *Lexer) NextToken() Token {
 	default:
 		if isLetter(l.ch) {
 			literal := l.readIdentifier()
+			if literal[0] == '_' && isCharsetIntroducer(literal[1:]) && l.introducesLiteral() {
+				// _utf8mb4'text', _binary 'x', _latin1 0x41: the character
+				// set introducer is dropped (mysqldump writes them in
+				// generated column and view definitions and binary data).
+				return l.NextToken()
+			}
 			tok.Type = LookupKeyword(literal)
 			tok.Literal = literal
 			tok.Line = l.line
@@ -535,6 +556,40 @@ func (l *Lexer) readBacktickString() (string, bool) {
 }
 
 // isLetter checks if a character is a letter or underscore (ASCII only)
+// isCharsetIntroducer reports whether name (after its leading _) is a
+// character set usable as a MySQL string introducer.
+func isCharsetIntroducer(name string) bool {
+	switch strings.ToLower(name) {
+	case "binary", "utf8mb4", "utf8mb3", "utf8", "latin1", "ascii", "ucs2", "utf16", "utf16le", "utf32",
+		"latin2", "cp1250", "cp1251", "cp1256", "cp1257", "cp850", "greek", "hebrew", "koi8r", "gbk", "big5", "sjis", "euckr":
+		return true
+	}
+	return false
+}
+
+// introducesLiteral reports whether a string or hexadecimal literal comes
+// next, after optional spaces; the spaces are skipped when it does.
+func (l *Lexer) introducesLiteral() bool {
+	i := l.pos
+	for i < len(l.input) && (l.input[i] == ' ' || l.input[i] == '\t') {
+		i++
+	}
+	if i >= len(l.input) {
+		return false
+	}
+	switch c := l.input[i]; {
+	case c == '\'' || c == '"':
+	case (c == 'x' || c == 'X' || c == 'b' || c == 'B') && i+1 < len(l.input) && l.input[i+1] == '\'':
+	case c == '0' && i+1 < len(l.input) && (l.input[i+1] == 'x' || l.input[i+1] == 'b'):
+	default:
+		return false
+	}
+	for l.pos < i {
+		l.readChar()
+	}
+	return true
+}
+
 func isLetter(ch byte) bool {
 	return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_'
 }

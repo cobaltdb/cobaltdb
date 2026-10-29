@@ -82,7 +82,14 @@ func RequiredTableAccess(stmt Statement) (checks []TableAccess, adminOnly, table
 	case *ShowColumnsStmt:
 		add(s.Table, "SELECT")
 	case *ShowCreateTableStmt:
-		add(s.Table, "SELECT")
+		switch s.Kind {
+		case "", "VIEW":
+			add(s.Table, "SELECT")
+		case "DATABASE":
+			return nil, false, true
+		default: // TRIGGER, PROCEDURE: admin only
+			return nil, true, false
+		}
 	case *ShowIndexStmt:
 		add(s.Table, "SELECT")
 	case *TableMaintenanceStmt:

@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- `SHOW CREATE TABLE` returns MySQL's DDL: backquoted names, the declared column types (`decimal(10,2)`, `varchar(20)`), `AUTO_INCREMENT`, the table's `KEY`/`UNIQUE KEY` index clauses, constraints and `ENGINE=InnoDB`. It used to print the engine's dialect without secondary indexes, so a mysqldump of the server lost every index and could not be loaded into MySQL. The CLI `.schema`/dump keep the engine dialect.
+- Unaliased expression columns are named after their text in the query, as MySQL and SQLite name them (`COUNT(id)`, `a + 1`, `1`, and `'x'` as `x`), instead of `expr` or the bare function name (`HEX()`).
+- The server reports MySQL version `8.0.36-CobaltDB` (was `5.7.0-CobaltDB`, which clients requiring MySQL 8, such as Django, refused).
 - Writes respect declared sizes, as in MySQL's strict mode: a value longer
   than `VARCHAR(n)`/`CHAR(n)` characters is rejected ("data too long",
   MySQL error 1406), `TINYINT`, `SMALLINT` and `MEDIUMINT` (signed or
@@ -351,6 +354,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- mysqldump compatibility, verified with the MySQL 8.4 client tools in both directions (CobaltDB → MySQL, MySQL → CobaltDB) and a dump/load/dump round trip: `SHOW CREATE VIEW/TRIGGER/PROCEDURE/DATABASE`, `SHOW TRIGGERS`, `SHOW PROCEDURE|FUNCTION STATUS`, `SHOW EVENTS`, `SHOW GRANTS`, `SHOW FIELDS` of a view, `information_schema.FILES`/`COLUMN_STATISTICS`, filled `TRIGGERS` and `ROUTINES`; comment-only queries (the mysql 8.4 client sends a dump's header comments as queries) are answered with OK and an empty query with error 1065; `CREATE ALGORITHM=... DEFINER=`u`@`h` SQL SECURITY ... VIEW|TRIGGER`, character set introducers (`_utf8mb4'x'`, `_binary '...'`) and stored definitions without `/*!NNNNN */` markers.
 - `ANALYZE`, `OPTIMIZE`, `CHECK`, `CHECKSUM` and `REPAIR TABLE t [, ...]` with MySQL's result sets. `CHECK TABLE` verifies that every row decodes and that every secondary index holds exactly the entries its rows call for; `REPAIR TABLE` rebuilds the indexes (REINDEX); `OPTIMIZE TABLE` vacuums and analyzes.
 - Generated columns: `col type [GENERATED ALWAYS] AS (expr) [VIRTUAL | STORED]` in CREATE TABLE. Both kinds are stored and recomputed on every write; giving one a value is MySQL error 3105. `SHOW CREATE TABLE`, information_schema (`EXTRA`, `GENERATION_EXPRESSION`) and the CLI dump (which leaves the columns out of its INSERTs) know them. ALTER TABLE cannot add or change a generated column.
 - MySQL `FROM DUAL` (including the `INSERT ... SELECT ... FROM DUAL WHERE NOT EXISTS (...)` conditional insert), `REGEXP_SUBSTR`, `REGEXP_INSTR` and `SET @v := expr`.

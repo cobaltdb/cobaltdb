@@ -1281,7 +1281,7 @@ func TestMySQLShowCreateTable(t *testing.T) {
 	t.Logf("Table: %s", rows[0][0])
 	t.Logf("CREATE: %s", rows[0][1])
 
-	if !strings.Contains(rows[0][1], "CREATE TABLE products") {
+	if !strings.Contains(rows[0][1], "CREATE TABLE `products`") {
 		t.Fatalf("Expected CREATE TABLE statement, got: %s", rows[0][1])
 	}
 }

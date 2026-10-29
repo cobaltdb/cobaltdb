@@ -18,6 +18,7 @@ type Parser struct {
 	strict                 bool // When true, expect() errors instead of silently advancing on known-token mismatches
 	stopAtMatchAgainstMode bool
 	variables              func(name string) (interface{}, bool) // ParseWithVariables
+	input                  string                                // the SQL text, for result column names
 }
 
 // NewParser creates a new parser for the given tokens
@@ -875,6 +876,7 @@ func Parse(sql string) (Statement, error) {
 	}
 
 	parser := NewParser(tokens)
+	parser.input = sql
 	return parser.Parse()
 }
 
@@ -889,6 +891,7 @@ func ParseWithVariables(sql string, lookup func(name string) (interface{}, bool)
 	}
 	parser := NewParser(tokens)
 	parser.variables = lookup
+	parser.input = sql
 	return parser.Parse()
 }
 
@@ -922,6 +925,7 @@ func ParseWith(sql string, opts ParseOptions) (Statement, error) {
 		parser = NewParserStrict(tokens)
 	}
 	parser.variables = opts.Variables
+	parser.input = sql
 	return parser.Parse()
 }
 

@@ -90,7 +90,7 @@ func TestMySQLSessionVariables(t *testing.T) {
 			"auto_increment_increment,@@character_set_client,@@max_allowed_packet,@@version;1|utf8mb4|67108864|8.0.0-CobaltDB-Test"},
 		{"SELECT @@version_comment LIMIT 1", "@@version_comment;CobaltDB"},
 		{"SELECT @@GLOBAL.sql_mode, @@foreign_key_checks", "@@GLOBAL.sql_mode,@@foreign_key_checks;|1"},
-		{"SELECT @x, @x + 1, @s, @n, @f, @unset", "@x,column_1,@s,@n,@f,@unset;2|3|Hello World|NULL|2.5|NULL"},
+		{"SELECT @x, @x + 1, @s, @n, @f, @unset", "@x,@x + 1,@s,@n,@f,@unset;2|3|Hello World|NULL|2.5|NULL"},
 		{"SELECT id, name FROM t WHERE id > @x ORDER BY id", "id,name;3|c"},
 	} {
 		if got := query(conn, tc.sql); got != tc.want {

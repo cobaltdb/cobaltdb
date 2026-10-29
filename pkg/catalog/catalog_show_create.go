@@ -1,0 +1,247 @@
+package catalog
+
+import (
+	"fmt"
+	"regexp"
+	"sort"
+	"strings"
+)
+
+// SHOW CREATE TABLE / VIEW in MySQL's dialect. mysqldump copies this text
+// into its dumps, and MySQL's CREATE TABLE carries the table's indexes, so
+// the engine's own schema text (AUTOINCREMENT, storage classes such as REAL
+// for DECIMAL(10,2), no secondary indexes) made dumps that MySQL rejected
+// and that lost every index when loaded back. The text uses backquoted
+// identifiers, the declared column types and KEY clauses, and parses as a
+// CobaltDB statement as well.
+
+// MySQLServerVersion is the MySQL version the engine reports (VERSION(),
+// @@version, the MySQL protocol handshake). It was 5.7.0, which made
+// clients that require MySQL 8 (Django needs 8.0.11) refuse to connect and
+// others pick 5.7 code paths, although the engine speaks MySQL 8 SQL
+// (window functions, CTEs, JSON_TABLE-free JSON functions, roles aside).
+const MySQLServerVersion = "8.0.36-CobaltDB"
+
+// mysqlQuote backquotes an identifier.
+func mysqlQuote(name string) string {
+	return "`" + strings.ReplaceAll(name, "`", "``") + "`"
+}
+
+func mysqlQuoteList(names []string) string {
+	q := make([]string, len(names))
+	for i, n := range names {
+		q[i] = mysqlQuote(n)
+	}
+	return strings.Join(q, ",")
+}
+
+// mysqlColumnTypeText is the column's type as MySQL prints it.
+func mysqlColumnTypeText(col ColumnDef) string {
+	if d, ok := mysqlDeclaredColumnType(col.SQLType); ok {
+		return d.columnType
+	}
+	if strings.EqualFold(col.Type, "VECTOR") && col.Dimensions > 0 {
+		return fmt.Sprintf("vector(%d)", col.Dimensions)
+	}
+	dataType, _, _, _ := mysqlColumnType(col.Type)
+	return dataType
+}
+
+var mysqlLiteralDefault = regexp.MustCompile(`(?i)^('.*'|-?[0-9.]+([eE][-+]?[0-9]+)?|NULL|TRUE|FALSE|CURRENT_TIMESTAMP(\(\d*\))?|NOW\(\d*\)|LOCALTIME(STAMP)?(\(\d*\))?|CURRENT_DATE(\(\))?|CURRENT_TIME(\(\d*\))?)$`)
+
+// mysqlDefaultText is a DEFAULT clause's value: literals as they are, other
+// expressions in parentheses as MySQL 8 requires.
+func mysqlDefaultText(def string) string {
+	if mysqlLiteralDefault.MatchString(def) {
+		return def
+	}
+	return "(" + def + ")"
+}
+
+// mysqlNoDefaultType reports whether MySQL prints a nullable column of
+// this type without DEFAULT NULL (TEXT and BLOB types).
+func mysqlNoDefaultType(col ColumnDef) bool {
+	t := mysqlColumnTypeText(col)
+	return strings.HasSuffix(t, "text") || strings.HasSuffix(t, "blob")
+}
+
+// MySQLCreateTable returns SHOW CREATE TABLE's text for a table.
+func (c *Catalog) MySQLCreateTable(name string) (string, error) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	t, err := c.getTableLocked(name)
+	if err != nil {
+		return "", err
+	}
+	var lines []string
+	for _, col := range t.Columns {
+		line := "  " + mysqlQuote(col.Name) + " " + mysqlColumnTypeText(col)
+		if col.Collation != "" {
+			line += " COLLATE " + col.Collation
+		}
+		if col.Generated != "" {
+			line += " GENERATED ALWAYS AS (" + col.Generated + ") STORED"
+		}
+		if col.NotNull || col.PrimaryKey || containsFold(t.PrimaryKey, col.Name) {
+			line += " NOT NULL"
+		}
+		if col.AutoIncrement {
+			line += " AUTO_INCREMENT"
+		}
+		switch {
+		case col.Generated != "" || col.AutoIncrement:
+		case col.Default != "":
+			line += " DEFAULT " + mysqlDefaultText(col.Default)
+		case !col.NotNull && !col.PrimaryKey && !containsFold(t.PrimaryKey, col.Name) && !mysqlNoDefaultType(col):
+			line += " DEFAULT NULL"
+		}
+		if col.OnUpdate != "" {
+			line += " ON UPDATE " + col.OnUpdate
+		}
+		lines = append(lines, line)
+	}
+	for _, k := range c.tableKeys(t) {
+		switch {
+		case k.name == "PRIMARY":
+			lines = append(lines, "  PRIMARY KEY ("+mysqlQuoteList(k.columns)+")")
+		case k.unique:
+			lines = append(lines, "  UNIQUE KEY "+mysqlQuote(k.name)+" ("+mysqlQuoteList(k.columns)+")")
+		default:
+			lines = append(lines, "  KEY "+mysqlQuote(k.name)+" ("+mysqlQuoteList(k.columns)+")")
+		}
+	}
+	for i, fk := range t.ForeignKeys {
+		line := "  CONSTRAINT " + mysqlQuote(foreignKeyName(t, fk, i)) + " FOREIGN KEY (" + mysqlQuoteList(fk.Columns) +
+			") REFERENCES " + mysqlQuote(fk.ReferencedTable) + " (" + mysqlQuoteList(fk.ReferencedColumns) + ")"
+		if r := referentialRule(fk.OnDelete); r != "NO ACTION" && r != "RESTRICT" {
+			line += " ON DELETE " + r
+		}
+		if r := referentialRule(fk.OnUpdate); r != "NO ACTION" && r != "RESTRICT" {
+			line += " ON UPDATE " + r
+		}
+		lines = append(lines, line)
+	}
+	for _, chk := range tableChecks(t) {
+		lines = append(lines, "  CONSTRAINT "+mysqlQuote(chk.name)+" CHECK ("+chk.clause+")")
+	}
+	return "CREATE TABLE " + mysqlQuote(t.Name) + " (\n" + strings.Join(lines, ",\n") +
+		"\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci", nil
+}
+
+// viewBodyPattern finds the SELECT of a stored CREATE VIEW statement.
+var viewBodyPattern = regexp.MustCompile(`(?is)^\s*CREATE\s+(?:OR\s+REPLACE\s+)?(?:ALGORITHM\s*=\s*\w+\s+)?(?:DEFINER\s*=\s*\S+\s+)?(?:SQL\s+SECURITY\s+\w+\s+)?(?:TEMP(?:ORARY)?\s+)?VIEW\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:` + "`[^`]*`" + `|"[^"]*"|[^\s(]+)\s*(\([^)]*\))?\s*AS\s+(.*?)\s*;?\s*$`)
+
+// MySQLCreateView returns SHOW CREATE VIEW's text for a view, and false
+// when name is not a view.
+func (c *Catalog) MySQLCreateView(name string) (string, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	stmt, ok := c.views[name]
+	if !ok {
+		for n, s := range c.views {
+			if strings.EqualFold(n, name) {
+				name, stmt, ok = n, s, true
+				break
+			}
+		}
+	}
+	if !ok {
+		return "", false
+	}
+	columns, body := "", selectStmtToSQL(stmt)
+	if m := viewBodyPattern.FindStringSubmatch(c.viewSQL[name]); m != nil {
+		columns, body = m[1], m[2]
+	}
+	if columns != "" {
+		columns += " "
+	}
+	return "CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` SQL SECURITY DEFINER VIEW " +
+		mysqlQuote(name) + " " + columns + "AS " + body, true
+}
+
+// catalogEpoch stands in for creation times the catalog does not keep.
+const catalogEpoch = "1970-01-01 00:00:01"
+
+type triggerDefinition struct {
+	name, table, event, timing, body, sql string
+}
+
+// triggerBodyPattern finds the action of a CREATE TRIGGER statement.
+var triggerBodyPattern = regexp.MustCompile(`(?is)\bFOR\s+EACH\s+ROW\s+(.*?)\s*;?\s*$`)
+
+// triggerDefinitions lists the triggers on tables the session may see, by
+// table then name.
+func (c *Catalog) triggerDefinitions() []triggerDefinition {
+	visible := map[string]bool{}
+	for _, t := range c.sortedTables() {
+		visible[toLowerFast(t.Name)] = true
+	}
+	var out []triggerDefinition
+	for name, tr := range c.triggers {
+		if !visible[toLowerFast(tr.Table)] {
+			continue
+		}
+		sql := c.triggerSQL[name]
+		body := sql
+		if m := triggerBodyPattern.FindStringSubmatch(sql); m != nil {
+			body = m[1]
+		}
+		timing := strings.ToUpper(tr.Time)
+		if timing == "" {
+			timing = "BEFORE"
+		}
+		out = append(out, triggerDefinition{name: name, table: tr.Table, event: strings.ToUpper(tr.Event),
+			timing: timing, body: body, sql: sql})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].table != out[j].table {
+			return out[i].table < out[j].table
+		}
+		return out[i].name < out[j].name
+	})
+	return out
+}
+
+type routineDefinition struct{ name, body, sql string }
+
+// procedureBodyPattern finds the body of a CREATE PROCEDURE statement.
+var procedureBodyPattern = regexp.MustCompile(`(?is)^\s*CREATE\s+(?:DEFINER\s*=\s*\S+\s+)?PROCEDURE\s+(?:IF\s+NOT\s+EXISTS\s+)?\S+?\s*\(.*?\)\s*(.*?)\s*;?\s*$`)
+
+// routineDefinitions lists the stored procedures by name.
+func (c *Catalog) routineDefinitions() []routineDefinition {
+	var out []routineDefinition
+	for name := range c.procedures {
+		sql := c.procedureSQL[name]
+		body := sql
+		if m := procedureBodyPattern.FindStringSubmatch(sql); m != nil {
+			body = m[1]
+		}
+		out = append(out, routineDefinition{name: name, body: body, sql: sql})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].name < out[j].name })
+	return out
+}
+
+// TriggerCreateSQL returns a trigger's CREATE TRIGGER statement and table.
+func (c *Catalog) TriggerCreateSQL(name string) (sql string, ok bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	for _, tr := range c.triggerDefinitions() {
+		if strings.EqualFold(tr.name, name) {
+			return tr.sql, true
+		}
+	}
+	return "", false
+}
+
+// ProcedureCreateSQL returns a procedure's CREATE PROCEDURE statement.
+func (c *Catalog) ProcedureCreateSQL(name string) (string, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	for n := range c.procedures {
+		if strings.EqualFold(n, name) {
+			return c.procedureSQL[n], true
+		}
+	}
+	return "", false
+}

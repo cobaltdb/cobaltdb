@@ -176,7 +176,7 @@ var scalarFunctionHandlers = map[string]functionHandler{
 	"DATE_SUB":  dateAddDays(-1),
 	// MySQL session/metadata functions (commonly used by ORMs and clients).
 	"VERSION": func(args []interface{}) (interface{}, error) {
-		return "5.7.0-CobaltDB", nil
+		return MySQLServerVersion, nil
 	},
 	// The engine has one database; a session that selected a name (USE,
 	// the MySQL handshake) substitutes it at parse time.
@@ -636,7 +636,7 @@ func systemVariableValue(name string) interface{} {
 	}
 	switch n {
 	case "version":
-		return "5.7.0-CobaltDB"
+		return MySQLServerVersion
 	case "version_comment":
 		return "CobaltDB"
 	case "autocommit":

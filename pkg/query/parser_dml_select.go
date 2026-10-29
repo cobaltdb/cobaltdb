@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // parseSelect parses a SELECT statement
@@ -25,11 +26,12 @@ func (p *Parser) parseSelect() (*SelectStmt, error) {
 	}
 
 	// Column list
-	columns, err := p.parseSelectList()
+	columns, texts, err := p.parseSelectListWithText()
 	if err != nil {
 		return nil, err
 	}
 	stmt.Columns = columns
+	stmt.ColumnText = texts
 
 	// FROM
 	if p.match(TokenFrom) {
@@ -297,26 +299,68 @@ func isSelectLockingClauseBoundary(tok Token) bool {
 		isKeywordIdentifier(tok, "WAIT")
 }
 
-// parseSelectList parses the SELECT column list
-func (p *Parser) parseSelectList() ([]Expression, error) {
+// parseSelectListWithText parses the select list and the result column
+// name of each unaliased expression (see SelectStmt.ColumnText).
+func (p *Parser) parseSelectListWithText() ([]Expression, []string, error) {
 	var columns []Expression
-
+	var texts []string
+	recorded := false
 	for {
+		start := p.pos
 		expr, err := p.parseSelectItem()
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		columns = append(columns, expr)
+		text := p.selectItemText(expr, start, p.pos)
+		recorded = recorded || text != ""
+		texts = append(texts, text)
 		if len(columns) > maxParserListItems {
-			return nil, fmt.Errorf("SELECT column count exceeds maximum (%d)", maxParserListItems)
+			return nil, nil, fmt.Errorf("SELECT column count exceeds maximum (%d)", maxParserListItems)
 		}
-
 		if !p.match(TokenComma) {
 			break
 		}
 	}
+	if !recorded {
+		texts = nil
+	}
+	return columns, texts, nil
+}
 
-	return columns, nil
+// selectItemText is the column name MySQL gives the unaliased select item
+// expr parsed from tokens [from, to): its text as written (a string
+// literal's value), or "" when the item is aliased, a column reference or a
+// star, or its tokens do not map to the input.
+func (p *Parser) selectItemText(expr Expression, from, to int) string {
+	switch e := expr.(type) {
+	case *AliasExpr, *Identifier, *QualifiedIdentifier, *StarExpr:
+		return ""
+	case *StringLiteral:
+		if to == from+1 {
+			return e.Value
+		}
+	}
+	if p.input == "" || to <= from || to > len(p.tokens) {
+		return ""
+	}
+	prev := -1
+	for i := from; i < to; i++ {
+		t := p.tokens[i]
+		if t.End == 0 || t.Pos < prev || t.End > len(p.input) {
+			return ""
+		}
+		prev = t.End
+	}
+	text := strings.TrimSpace(p.input[p.tokens[from].Pos:p.tokens[to-1].End])
+	if len(text) > 256 { // MySQL's limit on a column name
+		cut := 256
+		for cut > 0 && !utf8.RuneStart(text[cut]) {
+			cut--
+		}
+		text = text[:cut]
+	}
+	return text
 }
 
 // parseSelectItem parses a single SELECT item
@@ -1807,15 +1851,36 @@ func (p *Parser) parseShow() (Statement, error) {
 
 	case TokenCreate:
 		p.advance() // consume CREATE
-		if _, err := p.expect(TokenTable); err != nil {
-			return nil, fmt.Errorf("expected TABLE after SHOW CREATE")
+		kind := ""
+		switch {
+		case p.current().Type == TokenTable:
+		case p.current().Type == TokenView:
+			kind = "VIEW"
+		case p.current().Type == TokenTrigger:
+			kind = "TRIGGER"
+		case p.current().Type == TokenProcedure:
+			kind = "PROCEDURE"
+		case isKeywordIdentifier(p.current(), "DATABASE") || isKeywordIdentifier(p.current(), "SCHEMA"):
+			kind = "DATABASE"
+		default:
+			return nil, fmt.Errorf("expected TABLE, VIEW, DATABASE, TRIGGER or PROCEDURE after SHOW CREATE")
+		}
+		p.advance()
+		if kind == "DATABASE" && p.current().Type == TokenIf {
+			p.parseIfNotExists()
 		}
 		tok := p.current()
 		if tok.Type != TokenEOF && tok.Type != TokenSemicolon {
 			p.advance()
-			return &ShowCreateTableStmt{Table: tok.Literal}, nil
+			name := tok.Literal
+			if p.current().Type == TokenDot && kind != "DATABASE" { // db.name: one database
+				p.advance()
+				name = p.current().Literal
+				p.advance()
+			}
+			return &ShowCreateTableStmt{Table: name, Kind: kind}, nil
 		}
-		return nil, fmt.Errorf("expected table name after SHOW CREATE TABLE")
+		return nil, fmt.Errorf("expected a name after SHOW CREATE")
 
 	case TokenColumns:
 		p.advance() // consume COLUMNS
@@ -1892,7 +1957,26 @@ func (p *Parser) parseShow() (Statement, error) {
 			p.advance()
 		}
 		switch upperVar {
-		case "VARIABLES", "STATUS", "WARNINGS", "ERRORS", "ENGINES", "COLLATION", "PROCESSLIST":
+		case "VARIABLES", "STATUS", "WARNINGS", "ERRORS", "ENGINES", "COLLATION", "PROCESSLIST", "EVENTS":
+		case "TRIGGERS":
+			// SHOW TRIGGERS [FROM db]: one database.
+			if p.current().Type == TokenFrom || p.current().Type == TokenIn {
+				p.advance()
+				p.advance()
+			}
+		case "FUNCTION":
+			if !isKeywordIdentifier(p.current(), "STATUS") {
+				return nil, fmt.Errorf("expected STATUS after SHOW %s", varName)
+			}
+			p.advance()
+			upperVar = "FUNCTION STATUS"
+		case "GRANTS":
+			// SHOW GRANTS [FOR user[@host]] is answered by the server, which
+			// knows the accounts; the engine reports full privileges.
+			for p.current().Type != TokenSemicolon && p.current().Type != TokenEOF {
+				p.advance()
+			}
+			return &ShowInfoStmt{Kind: "GRANTS"}, nil
 		case "CHARACTER", "CHARSET":
 			if upperVar == "CHARACTER" {
 				if p.current().Type != TokenSet {
@@ -1912,6 +1996,18 @@ func (p *Parser) parseShow() (Statement, error) {
 			}
 			return stmt, nil
 		}
+		var err error
+		stmt.Like, stmt.Where, err = p.parseShowFilter()
+		return stmt, err
+
+	case TokenProcedure:
+		// SHOW PROCEDURE STATUS [LIKE | WHERE]
+		p.advance()
+		if !isKeywordIdentifier(p.current(), "STATUS") {
+			return nil, fmt.Errorf("expected STATUS after SHOW PROCEDURE")
+		}
+		p.advance()
+		stmt := &ShowInfoStmt{Kind: "PROCEDURE STATUS"}
 		var err error
 		stmt.Like, stmt.Where, err = p.parseShowFilter()
 		return stmt, err

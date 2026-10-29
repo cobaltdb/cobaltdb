@@ -445,6 +445,18 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   both rewrite rows (values are positional) and record
   `undoAlterModifyColumn`, which restores columns, rows and indexes on
   rollback. Changing primary key membership is not supported.
+- **SHOW CREATE and mysqldump** — `SHOW CREATE TABLE` prints MySQL DDL
+  from `Catalog.MySQLCreateTable` (`catalog_show_create.go`: declared
+  types, KEY clauses from `tableKeys`, constraints; implicit UNSIGNED/ENUM
+  checks are left out via `declaredCheck`), and the text must stay
+  loadable by both MySQL and CobaltDB. A view answers SHOW CREATE TABLE
+  with MySQL's view columns (`MySQLCreateView`). `DB.TableSchema` (CLI,
+  CREATE TABLE LIKE) keeps the engine dialect. DDL raw text is stored
+  without `/*!NNNNN */` markers (`query.StripExecutableComments` in
+  `annotateDDLRawSQL`). `SelectStmt.ColumnText` (from token offsets,
+  `Token.Pos/End`, recorded only when the parser has the input text) names
+  unaliased expression columns after their text (`resultColumnNames`).
+  The MySQL version string is `catalog.MySQLServerVersion`.
 - **information_schema** — `catalog_information_schema.go` builds the
   requested `information_schema.*` tables from the catalog when a SELECT
   names them (`registerInformationSchemaTables`, registered like derived

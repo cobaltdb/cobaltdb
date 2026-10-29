@@ -310,7 +310,7 @@ func TestShowCreateTable(t *testing.T) {
 	if tableName != "users" {
 		t.Fatalf("Expected table name 'users', got '%s'", tableName)
 	}
-	if !strings.Contains(createSQL, "CREATE TABLE users") {
+	if !strings.Contains(createSQL, "CREATE TABLE `users`") {
 		t.Fatalf("Expected CREATE TABLE statement, got: %s", createSQL)
 	}
 	if !strings.Contains(createSQL, "NOT NULL") {

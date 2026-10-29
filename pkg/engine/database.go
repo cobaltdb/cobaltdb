@@ -1136,12 +1136,37 @@ func (db *DB) executeSelect(ctx context.Context, stmt *query.SelectStmt, args []
 	if err := queryContextErr(ctx); err != nil {
 		return nil, err
 	}
+	declTypes := db.declaredResultTypes(stmt, columns)
 	return &Rows{
-		columns:   columns,
-		declTypes: db.declaredResultTypes(stmt, columns),
+		columns:   resultColumnNames(stmt, columns),
+		declTypes: declTypes,
 		rows:      rows,
 		pos:       0,
 	}, nil
+}
+
+// resultColumnNames names each unaliased expression column after its text
+// in the query, as MySQL and SQLite do (COUNT(id), a + 1, 1); the catalog
+// names them "expr" or after the function ("HEX()"), so clients reading
+// row["COUNT(id)"] found nothing.
+func resultColumnNames(stmt *query.SelectStmt, columns []string) []string {
+	if len(stmt.ColumnText) != len(stmt.Columns) || len(columns) != len(stmt.Columns) {
+		return columns
+	}
+	var out []string
+	for i, text := range stmt.ColumnText {
+		if text == "" || text == columns[i] {
+			continue
+		}
+		if out == nil {
+			out = append([]string(nil), columns...)
+		}
+		out[i] = text
+	}
+	if out == nil {
+		return columns
+	}
+	return out
 }
 
 // executeUnion executes a UNION/INTERSECT/EXCEPT query by running both sides and combining results
@@ -1700,8 +1725,50 @@ func (db *DB) executeSelectWithCTE(ctx context.Context, stmt *query.SelectStmtWi
 
 // executeShowCreateTableQuery returns the CREATE TABLE statement
 
+// executeShowCreateTableQuery answers SHOW CREATE TABLE/VIEW/DATABASE/
+// TRIGGER/PROCEDURE with MySQL's result columns and DDL text, which
+// mysqldump copies into dumps (see Catalog.MySQLCreateTable).
 func (db *DB) executeShowCreateTableQuery(ctx context.Context, stmt *query.ShowCreateTableStmt) (*Rows, error) {
-	schema, err := db.TableSchema(stmt.Table)
+	const charset, collation = "utf8mb4", "utf8mb4_general_ci"
+	switch stmt.Kind {
+	case "DATABASE":
+		return &Rows{
+			columns: []string{"Database", "Create Database"},
+			rows: [][]interface{}{{stmt.Table, "CREATE DATABASE `" + strings.ReplaceAll(stmt.Table, "`", "``") +
+				"` /*!40100 DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci */ /*!80016 DEFAULT ENCRYPTION='N' */"}},
+		}, nil
+	case "TRIGGER":
+		sql, ok := db.catalog.TriggerCreateSQL(stmt.Table)
+		if !ok {
+			return nil, fmt.Errorf("trigger %s not found", stmt.Table)
+		}
+		return &Rows{
+			columns: []string{"Trigger", "sql_mode", "SQL Original Statement", "character_set_client",
+				"collation_connection", "Database Collation", "Created"},
+			rows: [][]interface{}{{stmt.Table, "", sql, charset, collation, collation, nil}},
+		}, nil
+	case "PROCEDURE":
+		sql, ok := db.catalog.ProcedureCreateSQL(stmt.Table)
+		if !ok {
+			return nil, fmt.Errorf("procedure %s not found", stmt.Table)
+		}
+		return &Rows{
+			columns: []string{"Procedure", "sql_mode", "Create Procedure", "character_set_client",
+				"collation_connection", "Database Collation"},
+			rows: [][]interface{}{{stmt.Table, "", sql, charset, collation, collation}},
+		}, nil
+	}
+	// A view, also for SHOW CREATE TABLE (as MySQL does; mysqldump relies on it).
+	if view, ok := db.catalog.MySQLCreateView(stmt.Table); ok {
+		return &Rows{
+			columns: []string{"View", "Create View", "character_set_client", "collation_connection"},
+			rows:    [][]interface{}{{stmt.Table, view, charset, collation}},
+		}, nil
+	}
+	if stmt.Kind == "VIEW" {
+		return nil, fmt.Errorf("view %s not found", stmt.Table)
+	}
+	schema, err := db.catalog.MySQLCreateTable(stmt.Table)
 	if err != nil {
 		return nil, err
 	}
