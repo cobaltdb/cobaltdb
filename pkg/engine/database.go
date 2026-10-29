@@ -884,10 +884,7 @@ func (db *DB) query(ctx context.Context, sqlText string, stmt query.Statement, a
 	case *query.ShowCreateTableStmt:
 		return db.executeShowCreateTableQuery(ctx, s)
 	case *query.ShowColumnsStmt:
-		if s.Full || s.Like != nil || s.Where != nil {
-			return db.executeShowColumnsFiltered(ctx, s)
-		}
-		return db.executeShowColumnsQuery(ctx, s)
+		return db.executeShowColumnsInfo(ctx, s)
 	case *query.ShowIndexStmt:
 		return db.executeShowIndexQuery(ctx, s)
 	case *query.ShowDatabasesStmt:
@@ -1684,44 +1681,6 @@ func (db *DB) executeShowCreateTableQuery(ctx context.Context, stmt *query.ShowC
 	}, nil
 }
 
-// executeShowColumnsQuery returns column information for a table
-
-func (db *DB) executeShowColumnsQuery(ctx context.Context, stmt *query.ShowColumnsStmt) (*Rows, error) {
-	table, err := db.catalog.GetTable(stmt.Table)
-	if err != nil {
-		return nil, err
-	}
-	rows := make([][]interface{}, 0, len(table.Columns))
-	for _, col := range table.Columns {
-		nullable := "YES"
-		if col.NotNull || col.PrimaryKey {
-			nullable = "NO"
-		}
-		key := ""
-		if col.PrimaryKey {
-			key = "PRI"
-		} else if col.Unique {
-			key = "UNI"
-		}
-		defVal := col.Default
-		if defVal == "" {
-			defVal = "NULL"
-		}
-		extra := ""
-		if col.AutoIncrement {
-			extra = "auto_increment"
-		}
-		if col.OnUpdate != "" {
-			extra = strings.TrimSpace(extra + " on update " + col.OnUpdate)
-		}
-		rows = append(rows, []interface{}{col.Name, col.Type, nullable, key, defVal, extra})
-	}
-	return &Rows{
-		columns: []string{"Field", "Type", "Null", "Key", "Default", "Extra"},
-		rows:    rows,
-	}, nil
-}
-
 // executeShowIndexQuery returns index information for a table (SHOW INDEX).
 func (db *DB) executeShowIndexQuery(ctx context.Context, stmt *query.ShowIndexStmt) (*Rows, error) {
 	table, err := db.catalog.GetTable(stmt.Table)
@@ -1781,7 +1740,7 @@ func schemaName(ctx context.Context) string {
 // executeDescribeQuery returns column info for a table (alias for SHOW COLUMNS)
 
 func (db *DB) executeDescribeQuery(ctx context.Context, stmt *query.DescribeStmt) (*Rows, error) {
-	return db.executeShowColumnsQuery(ctx, &query.ShowColumnsStmt{Table: stmt.Table})
+	return db.executeShowColumnsInfo(ctx, &query.ShowColumnsStmt{Table: stmt.Table})
 }
 
 // executeExplainQuery executes EXPLAIN and returns the query plan

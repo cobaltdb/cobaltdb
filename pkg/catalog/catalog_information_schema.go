@@ -171,10 +171,7 @@ func (c *Catalog) informationSchemaResult(table string) (*cteResultSet, error) {
 				if col.NotNull || col.PrimaryKey || containsFold(t.PrimaryKey, col.Name) {
 					nullable = "NO"
 				}
-				var def interface{}
-				if col.Default != "" {
-					def = strings.Trim(col.Default, "'")
-				}
+				def := columnDefaultValue(col.Default)
 				var charset, collation interface{}
 				if charLen != nil {
 					charset, collation = "utf8mb4", "utf8mb4_general_ci"
@@ -333,6 +330,19 @@ func (c *Catalog) informationSchemaResult(table string) (*cteResultSet, error) {
 		return nil, fmt.Errorf("table 'information_schema.%s' not found", table)
 	}
 	return rs, nil
+}
+
+// columnDefaultValue is COLUMN_DEFAULT for a column's DEFAULT text: NULL
+// without a default or for DEFAULT NULL, a string literal's value without
+// quotes, other expressions as written.
+func columnDefaultValue(def string) interface{} {
+	switch {
+	case def == "" || strings.EqualFold(def, "NULL"):
+		return nil
+	case len(def) >= 2 && def[0] == '\'' && def[len(def)-1] == '\'':
+		return strings.ReplaceAll(def[1:len(def)-1], "''", "'")
+	}
+	return def
 }
 
 // sortedTables returns the tables (and collections) the session may see,

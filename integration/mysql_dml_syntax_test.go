@@ -158,3 +158,20 @@ func TestCTEWithDataChanges(t *testing.T) {
 		t.Errorf("WithStatementKind = %s, want DELETE", got)
 	}
 }
+
+// TestDescribeColumns: DESCRIBE and plain SHOW COLUMNS reported internal
+// type names (INTEGER, TEXT), a missing default as the string "NULL", a
+// string default with its quotes, and no MUL key for indexed columns.
+func TestDescribeColumns(t *testing.T) {
+	db, ctx := p2db(t)
+	defer func() { _ = db.Close() }()
+	mustExec(t, db, ctx, `CREATE TABLE d (a INT, b VARCHAR(20) DEFAULT 'it''s', c INT DEFAULT NULL, `+
+		`e TEXT NOT NULL, f INT DEFAULT -1, PRIMARY KEY (a, b))`)
+	mustExec(t, db, ctx, `CREATE INDEX d_e ON d (e)`)
+	want := "a|bigint|NO|PRI|NULL|;b|text|NO|PRI|it's|;c|bigint|YES||NULL|;e|text|NO|MUL|NULL|;f|bigint|YES||-1|"
+	runCases(t, db, ctx, []struct{ name, sql, want string }{
+		{"describe", `DESCRIBE d`, want},
+		{"show columns", `SHOW COLUMNS FROM d`, want},
+		{"information_schema default", `SELECT COALESCE(column_default, 'none') FROM information_schema.columns WHERE table_name = 'd' AND column_name = 'c'`, "none"},
+	})
+}

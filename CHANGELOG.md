@@ -40,6 +40,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- `DESCRIBE` and plain `SHOW COLUMNS` reported internal type names
+  (`INTEGER`, `TEXT`), a missing default as the string `"NULL"`, a string
+  default with its quotes, and no `MUL` key or table-level PRIMARY KEY
+  columns; they now read information_schema like `SHOW FULL COLUMNS`
+  (`bigint`, `text`, a real NULL, `MUL`). `DEFAULT NULL` read as the
+  string `NULL` in `information_schema.COLUMNS`. COM_FIELD_LIST follows,
+  so INTEGER/REAL columns are sent as LONGLONG/DOUBLE instead of the
+  32-bit LONG and single-precision FLOAT.
+
 - `CAST(x AS UNSIGNED|SIGNED)` returned x unchanged (a string stayed a
   string, 3.7 stayed 3.7); it is an integer, rounding a fractional number
   as MySQL does. `CAST(x AS DECIMAL(p, s))` rounds to s digits (0 without

@@ -90,10 +90,14 @@ func (db *DB) executeShowTablesQuery(ctx context.Context, stmt *query.ShowTables
 	return db.runShowQuery(ctx, q, stmt.Like, stmt.Where)
 }
 
-// executeShowColumnsFiltered answers SHOW FULL COLUMNS and SHOW COLUMNS
-// with LIKE or WHERE.
-func (db *DB) executeShowColumnsFiltered(ctx context.Context, stmt *query.ShowColumnsStmt) (*Rows, error) {
-	if _, err := db.catalog.GetTable(stmt.Table); err != nil {
+// executeShowColumnsInfo answers SHOW [FULL] COLUMNS and DESCRIBE. Plain
+// SHOW COLUMNS and DESCRIBE used their own listing, which reported the
+// internal type names (INTEGER, TEXT), a NULL default as the string
+// "NULL", a string default with its quotes, and neither MUL nor the
+// columns of a table-level PRIMARY KEY as keys.
+func (db *DB) executeShowColumnsInfo(ctx context.Context, stmt *query.ShowColumnsStmt) (*Rows, error) {
+	table, err := db.catalog.GetTable(stmt.Table)
+	if err != nil {
 		return nil, err
 	}
 	q := showQuery{
@@ -102,7 +106,7 @@ func (db *DB) executeShowColumnsFiltered(ctx context.Context, stmt *query.ShowCo
 		base: &query.BinaryExpr{
 			Left:     &query.Identifier{Name: "TABLE_NAME"},
 			Operator: query.TokenEq,
-			Right:    &query.StringLiteral{Value: stmt.Table},
+			Right:    &query.StringLiteral{Value: table.Name},
 		},
 		likeCol: "COLUMN_NAME",
 		orderBy: "ORDINAL_POSITION",

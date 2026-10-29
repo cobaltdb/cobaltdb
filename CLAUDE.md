@@ -422,7 +422,7 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   tables); the parser keeps `information_schema.<table>` lowercase and
   drops any other schema qualifier. TABLE_SCHEMA is the session database
   (`Catalog.BindSchemaView`). SHOW statements other than CREATE TABLE,
-  INDEX, DATABASES and plain COLUMNS run as SELECTs over it
+  INDEX and DATABASES (DESCRIBE and SHOW COLUMNS included) run as SELECTs over it
   (`pkg/engine/show_info.go`). Authorization treats information_schema
   (and SHOW TABLES/DATABASES/VARIABLES/...) like a table-less read, and
   the session's table filter (`Session.SetTableFilter`, set by both

@@ -205,13 +205,16 @@ func TestHandleFieldListEmitsDescribeColumnMetadata(t *testing.T) {
 		}
 	}
 
-	if defs[0].name != "id" || defs[0].typ != MySQLTypeLong || defs[0].flags&mysqlColumnFlagPriKey == 0 {
+	// INTEGER holds int64 and REAL float64: DESCRIBE reports bigint and
+	// double, so clients get LONGLONG and DOUBLE (LONG and FLOAT truncated
+	// values past 32 bits / single precision).
+	if defs[0].name != "id" || defs[0].typ != MySQLTypeLongLong || defs[0].flags&mysqlColumnFlagPriKey == 0 {
 		t.Fatalf("id metadata mismatch: %#v", defs[0])
 	}
 	if defs[1].name != "name" || defs[1].typ != MySQLTypeVarString || defs[1].flags&mysqlColumnFlagNotNull == 0 {
 		t.Fatalf("name metadata mismatch: %#v", defs[1])
 	}
-	if defs[2].name != "score" || defs[2].typ != MySQLTypeFloat || defs[2].charset != mysqlCharsetBinary {
+	if defs[2].name != "score" || defs[2].typ != MySQLTypeDouble || defs[2].charset != mysqlCharsetBinary {
 		t.Fatalf("score metadata mismatch: %#v", defs[2])
 	}
 	if defs[3].name != "data" || defs[3].typ != MySQLTypeBlob || defs[3].flags&mysqlColumnFlagBlob == 0 {
