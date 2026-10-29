@@ -646,6 +646,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   server's authenticated connections (`MySQLServer.sessions`,
   `clientActivity`); `queryContext` records each statement's cancel
   function. Non-admins see and kill only their own connections.
+- MySQL error codes: engine errors go out through `sendEngineError`, which
+  maps them to MySQL codes (`mysqlErrorCode`, `mysql_errors.go`; e.g. 1062
+  duplicate key, 1213/40001 commit conflict) with the SQLSTATE of the code
+  (`mysqlSQLStates`). Add a case there when adding an error clients should
+  recognize; messages pass `sanitizeMySQLError`, which redacts paths only.
 - MySQL authentication plugins (`pkg/protocol/mysql_auth.go`): clients may
   answer with `mysql_native_password` or `caching_sha2_password` (MySQL 9
   clients ship only the latter); another plugin gets an AuthSwitchRequest

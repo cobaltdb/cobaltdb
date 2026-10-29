@@ -160,17 +160,24 @@ func TestSanitizeMySQLError(t *testing.T) {
 		{
 			name:     "unix path",
 			err:      errors.New("error opening /var/data/file.db: permission denied"),
-			expected: "error opening (internal error)",
+			expected: "error opening (path) permission denied",
 		},
 		{
 			name:     "windows C path",
 			err:      errors.New("error opening C:\\Users\\data\\file.db: permission denied"),
-			expected: "error opening (internal error)",
+			expected: "error opening (path) permission denied",
 		},
 		{
 			name:     "windows D path",
 			err:      errors.New("error at D:\\Codebox\\cobaltdb\\test"),
-			expected: "error at (internal error)",
+			expected: "error at (path)",
+		},
+		{
+			// Values and keywords containing a slash are not paths: the
+			// message used to be cut at the first "/".
+			name:     "slash in a value",
+			err:      errors.New("UNIQUE constraint failed: duplicate value 'a/b' in index u_url"),
+			expected: "UNIQUE constraint failed: duplicate value 'a/b' in index u_url",
 		},
 		{
 			name:     "empty error",

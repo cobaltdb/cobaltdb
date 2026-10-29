@@ -1342,13 +1342,13 @@ func (c *MySQLClient) handleQuery(sql string) error {
 	// (e.g. "table not found") instead of falling through to the Exec path,
 	// which would mask it with "unsupported statement type".
 	if isReadStatement(sql) {
-		return c.sendErrorPacket(1, sanitizeMySQLError(err))
+		return c.sendEngineError(err)
 	}
 
 	// Try to execute as exec (INSERT, UPDATE, DELETE, SET, USE, CREATE, etc.)
 	result, err := c.server.db.Exec(ctx, sql)
 	if err != nil {
-		return c.sendErrorPacket(1, sanitizeMySQLError(err))
+		return c.sendEngineError(err)
 	}
 
 	rowsAffected := uint64(0)
@@ -1422,7 +1422,7 @@ func (c *MySQLClient) sendResultSetFromRows(rows *engine.Rows) error {
 			// Surface the scan failure instead of silently dropping the row,
 			// which would return a "successful" result set with fewer rows
 			// than exist. Matches sendBinaryResultSetFromRows.
-			return c.sendErrorPacket(1, sanitizeMySQLError(err))
+			return c.sendEngineError(err)
 		}
 		if mysqlRowValueTooLarge(row) {
 			return c.sendErrorPacket(0, "result value too large")
@@ -1770,6 +1770,9 @@ func (c *MySQLClient) buildOKPacket(affectedRows, lastInsertID uint64) []byte {
 
 // sendErrorPacket sends an error packet
 func (c *MySQLClient) sendErrorPacket(code uint16, message string) error {
+	if code == 0 {
+		code = mysqlErrUnknown
+	}
 	pkt := make([]byte, 0, 128)
 
 	// Header 0xff
@@ -1782,7 +1785,7 @@ func (c *MySQLClient) sendErrorPacket(code uint16, message string) error {
 	pkt = append(pkt, '#')
 
 	// SQL state (5 bytes)
-	pkt = append(pkt, []byte("42000")...)
+	pkt = append(pkt, mysqlSQLState(code)...)
 
 	// Error message
 	pkt = append(pkt, []byte(message)...)
@@ -1840,17 +1843,6 @@ func appendLenEncInt(dst []byte, value uint64) []byte {
 		binary.LittleEndian.PutUint64(buf[1:], value)
 		return append(dst, buf...)
 	}
-}
-
-// sanitizeMySQLError strips internal details from errors before sending to MySQL clients.
-func sanitizeMySQLError(err error) string {
-	msg := err.Error()
-	for _, prefix := range []string{"/", "C:\\", "D:\\"} {
-		if idx := strings.Index(msg, prefix); idx >= 0 {
-			msg = msg[:idx] + "(internal error)"
-		}
-	}
-	return msg
 }
 
 // hasPrefixIgnoreCase reports whether s starts with prefix, case-insensitively.
@@ -1932,7 +1924,7 @@ func (c *MySQLClient) handleStmtPrepare(sql string) error {
 	}
 	sql = strings.TrimSpace(sql)
 	if _, err := query.ParseStrict(sql); err != nil {
-		return c.sendErrorPacket(0, sanitizeMySQLError(err))
+		return c.sendEngineError(err)
 	}
 	numParams := countPreparedParams(sql)
 	if numParams > maxMySQLPreparedParams {
@@ -1962,7 +1954,7 @@ func (c *MySQLClient) handleStmtPrepare(sql string) error {
 			return err
 		}
 	} else if isReadStatement(sql) {
-		return c.sendErrorPacket(1, sanitizeMySQLError(err))
+		return c.sendEngineError(err)
 	}
 
 	c.nextStmtID++
@@ -2316,7 +2308,7 @@ func (c *MySQLClient) handleStmtExecute(data []byte) error {
 
 	result, err := c.server.db.Exec(ctx, stmt.sql, args...)
 	if err != nil {
-		return c.sendErrorPacket(1, sanitizeMySQLError(err))
+		return c.sendEngineError(err)
 	}
 
 	rowsAffected := uint64(0)
@@ -2392,7 +2384,7 @@ func (c *MySQLClient) sendBinaryResultSetFromRows(rows *engine.Rows) error {
 			// Surface the scan failure instead of silently dropping the row
 			// (which would return a successful result set with fewer rows than
 			// exist). Matches the cursor/FETCH path's error handling.
-			return c.sendErrorPacket(1, sanitizeMySQLError(err))
+			return c.sendEngineError(err)
 		}
 		if mysqlRowValueTooLarge(row) {
 			return c.sendErrorPacket(0, "result value too large")
@@ -2640,7 +2632,7 @@ func (c *MySQLClient) handleStmtFetch(data []byte) error {
 		row, ok, err := stmt.cursor.nextRow()
 		if err != nil {
 			stmt.closeCursor()
-			return c.sendErrorPacket(1, sanitizeMySQLError(err))
+			return c.sendEngineError(err)
 		}
 		if !ok {
 			exhausted = true
@@ -2664,7 +2656,7 @@ func (c *MySQLClient) handleStmtFetch(data []byte) error {
 		row, ok, err := stmt.cursor.nextRow()
 		if err != nil {
 			stmt.closeCursor()
-			return c.sendErrorPacket(1, sanitizeMySQLError(err))
+			return c.sendEngineError(err)
 		}
 		if ok {
 			stmt.cursor.pending = row
@@ -2775,7 +2767,7 @@ func (c *MySQLClient) handleFieldList(data []byte) error {
 	// Use DESCRIBE to get column info
 	rows, err := c.server.db.Query(ctx, "DESCRIBE "+quotedTableName)
 	if err != nil {
-		return c.sendErrorPacket(1, sanitizeMySQLError(err))
+		return c.sendEngineError(err)
 	}
 	defer rows.Close()
 
@@ -2787,7 +2779,7 @@ func (c *MySQLClient) handleFieldList(data []byte) error {
 			dest[i] = &row[i]
 		}
 		if err := rows.Scan(dest...); err != nil {
-			return c.sendErrorPacket(1, sanitizeMySQLError(err))
+			return c.sendEngineError(err)
 		}
 		colPkt := c.buildColumnDefPacketWithDefinition(mysqlColumnDefinitionFromDescribe(tableName, row))
 		if err := c.writePacket(colPkt, seq); err != nil {

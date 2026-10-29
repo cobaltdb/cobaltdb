@@ -1,0 +1,133 @@
+package protocol
+
+import (
+	"context"
+	"errors"
+	"regexp"
+	"strings"
+
+	"github.com/cobaltdb/cobaltdb/pkg/catalog"
+	"github.com/cobaltdb/cobaltdb/pkg/txn"
+)
+
+// MySQL error codes and SQLSTATEs for engine errors. Every statement error
+// used to be sent as error 1 with SQLSTATE 42000, while drivers and ORMs
+// classify errors by code: a duplicate key (1062) becomes a unique
+// violation exception, 1451/1452 foreign key ones, and 1213 (SQLSTATE
+// 40001) tells frameworks to retry the transaction.
+
+// mysqlSQLStates maps the error codes the server sends to their SQLSTATE;
+// any other code is HY000.
+var mysqlSQLStates = map[uint16]string{
+	1040: "08004", // ER_CON_COUNT_ERROR
+	1045: "28000", // ER_ACCESS_DENIED_ERROR
+	1046: "3D000", // ER_NO_DB_ERROR
+	1047: "08S01", // ER_UNKNOWN_COM_ERROR
+	1048: "23000", // ER_BAD_NULL_ERROR
+	1050: "42S01", // ER_TABLE_EXISTS_ERROR
+	1051: "42S02", // ER_BAD_TABLE_ERROR
+	1054: "42S22", // ER_BAD_FIELD_ERROR
+	1061: "42000", // ER_DUP_KEYNAME
+	1062: "23000", // ER_DUP_ENTRY
+	1064: "42000", // ER_PARSE_ERROR
+	1091: "42000", // ER_CANT_DROP_FIELD_OR_KEY
+	1136: "21S01", // ER_WRONG_VALUE_COUNT_ON_ROW
+	1142: "42000", // ER_TABLEACCESS_DENIED_ERROR
+	1146: "42S02", // ER_NO_SUCH_TABLE
+	1153: "08S01", // ER_NET_PACKET_TOO_LARGE
+	1213: "40001", // ER_LOCK_DEADLOCK
+	1227: "42000", // ER_SPECIFIC_ACCESS_DENIED_ERROR
+	1264: "22003", // ER_WARN_DATA_OUT_OF_RANGE
+	1317: "70100", // ER_QUERY_INTERRUPTED
+	1365: "22012", // ER_DIVISION_BY_ZERO
+	1366: "HY000", // ER_TRUNCATED_WRONG_VALUE_FOR_FIELD
+	1396: "HY000", // ER_CANNOT_USER
+	1451: "23000", // ER_ROW_IS_REFERENCED_2
+	1452: "23000", // ER_NO_REFERENCED_ROW_2
+	3024: "HY000", // ER_QUERY_TIMEOUT
+	3159: "HY000", // ER_SECURE_TRANSPORT_REQUIRED
+	3819: "HY000", // ER_CHECK_CONSTRAINT_VIOLATED
+}
+
+const mysqlErrUnknown uint16 = 1105 // ER_UNKNOWN_ERROR
+
+func mysqlSQLState(code uint16) string {
+	if s, ok := mysqlSQLStates[code]; ok {
+		return s
+	}
+	return "HY000"
+}
+
+// mysqlErrorCode classifies an engine error by the MySQL error a client
+// expects for it.
+func mysqlErrorCode(err error) uint16 {
+	msg := strings.ToLower(err.Error())
+	has := func(parts ...string) bool {
+		for _, p := range parts {
+			if strings.Contains(msg, p) {
+				return true
+			}
+		}
+		return false
+	}
+	switch {
+	// A commit-time UNIQUE check wraps txn.ErrConflict: report the key.
+	case has("unique constraint failed", "duplicate entry", "duplicate key"):
+		return 1062
+	case errors.Is(err, txn.ErrConflict), errors.Is(err, txn.ErrDeadlockDetected):
+		return 1213
+	case errors.Is(err, catalog.ErrReferencedRowExists), has("referenced row exists"):
+		return 1451
+	case errors.Is(err, catalog.ErrForeignKeyViolation), has("foreign key constraint failed"):
+		return 1452
+	case has("not null constraint failed", "cannot be null"):
+		return 1048
+	case has("check constraint failed"):
+		return 3819
+	case errors.Is(err, context.DeadlineExceeded):
+		return 3024
+	case errors.Is(err, context.Canceled), has("query canceled"):
+		return 1317
+	case errors.Is(err, catalog.ErrTableExists):
+		return 1050
+	case errors.Is(err, catalog.ErrTableNotFound), has("table not found"),
+		strings.HasPrefix(msg, "table '") && strings.HasSuffix(msg, "' not found"):
+		return 1146
+	case errors.Is(err, catalog.ErrColumnNotFound), has("column not found", "does not exist in table"):
+		return 1054
+	case errors.Is(err, catalog.ErrIndexExists):
+		return 1061
+	case errors.Is(err, catalog.ErrIndexNotFound):
+		return 1091
+	case has("parse error", "syntax error"):
+		return 1064
+	case has("division by zero"):
+		return 1365
+	case has("out of range"):
+		return 1264
+	case has("invalid integer value", "invalid real value", "incorrect integer value"):
+		return 1366
+	case has("columns but", "column count doesn't match"):
+		return 1136
+	}
+	return mysqlErrUnknown
+}
+
+// sendEngineError sends err with its MySQL error code.
+func (c *MySQLClient) sendEngineError(err error) error {
+	return c.sendErrorPacket(mysqlErrorCode(err), sanitizeMySQLError(err))
+}
+
+// mysqlPathPattern matches a file system path in an error message: a
+// token starting with / or a drive letter, after the start of the message,
+// a space, a quote or a parenthesis.
+var mysqlPathPattern = regexp.MustCompile(`(^|[\s'"(=])(/[^\s'"()]*/[^\s'"()]*|[A-Za-z]:\\[^\s'"()]*)`)
+
+// sanitizeMySQLError returns err's message with file system paths (which
+// tell a client about the server's layout) replaced. Only path-like
+// tokens are replaced: everything after the first "/" used to be cut, so
+// "duplicate value 'a/b'" or "AND CHAIN" in "COMMIT/ROLLBACK" lost their
+// meaning.
+func sanitizeMySQLError(err error) string {
+	return mysqlPathPattern.ReplaceAllString(err.Error(), "${1}(path)")
+}

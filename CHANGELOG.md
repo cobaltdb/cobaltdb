@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- MySQL error packets carry MySQL's error codes and SQLSTATEs: duplicate
+  key 1062 (23000), foreign key 1452/1451, NOT NULL 1048, CHECK 3819,
+  unknown table 1146 (42S02), unknown column 1054 (42S22), syntax 1064,
+  table exists 1050, division by zero 1365, a commit conflict 1213 (40001,
+  "retry the transaction"), timeouts 3024 and so on; unclassified errors
+  are 1105 (HY000). Every statement error used to be error 1 with SQLSTATE
+  42000, so ORMs could not recognize unique violations or retryable
+  conflicts. Error messages keep slashes in values; only file system paths
+  are redacted (everything after the first "/" was cut).
+
 - MySQL statement size follows `max_allowed_packet` (new
   `-mysql-max-allowed-packet` flag and `[mysql] max_allowed_packet` config
   key, default 64 MiB like MySQL 8). The server accepted statements of at
