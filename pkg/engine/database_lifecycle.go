@@ -1365,6 +1365,21 @@ func (db *DB) startScheduler() {
 		if err := db.scheduler.Register(checkpointJob); err != nil {
 			db.options.CoreStorage.Logger.Warnf("Failed to register auto-checkpoint job: %v", err)
 		}
+		if limit := db.walCheckpointBytes(); limit > 0 {
+			walSizeJob := &scheduler.Job{
+				ID:       "wal-size-checkpoint",
+				Name:     "WAL Size Checkpoint",
+				Type:     scheduler.JobTypeCheckpoint,
+				Interval: 15 * time.Second,
+				Enabled:  true,
+				Fn: func(ctx context.Context) error {
+					return db.checkpointIfWALLarger(limit)
+				},
+			}
+			if err := db.scheduler.Register(walSizeJob); err != nil {
+				db.options.CoreStorage.Logger.Warnf("Failed to register WAL size checkpoint job: %v", err)
+			}
+		}
 	}
 
 	// Scheduled hot backups: consistent copies taken through the backup
@@ -1448,6 +1463,33 @@ func (db *DB) runCheckpointJob() error {
 		db.options.CoreStorage.Logger.Info("AutoCheckpoint completed")
 	}
 	return nil
+}
+
+// defaultCheckpointWALBytes is the WAL size past which a checkpoint runs
+// before its interval is due.
+const defaultCheckpointWALBytes = 256 << 20
+
+func (db *DB) walCheckpointBytes() int64 {
+	switch n := db.options.Maintenance.CheckpointWALBytes; {
+	case n < 0:
+		return 0
+	case n == 0:
+		return defaultCheckpointWALBytes
+	default:
+		return n
+	}
+}
+
+// checkpointIfWALLarger checkpoints when the WAL file is larger than limit.
+func (db *DB) checkpointIfWALLarger(limit int64) error {
+	if db.path == ":memory:" || db.wal == nil {
+		return nil
+	}
+	info, err := os.Stat(db.path + ".wal")
+	if err != nil || info.Size() <= limit {
+		return nil
+	}
+	return db.runCheckpointJob()
 }
 
 // GetScheduler returns the job scheduler for advanced usage.

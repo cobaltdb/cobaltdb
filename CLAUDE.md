@@ -597,6 +597,14 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     `integration/rls_projection_test.go`. An earlier version of this document claimed
     RLS was fail-closed and over-restrictive in this case; that is not the current
     behavior.
+- **Checkpoints** — the scheduler checkpoints every
+  `Maintenance.CheckpointInterval` (5 min) and whenever the WAL file passes
+  `Maintenance.CheckpointWALBytes` (256 MiB; job `wal-size-checkpoint`,
+  every 15 s). COMMIT never writes pages. Programs that build
+  `engine.Options` by hand must start from `engine.DefaultOptions()`:
+  the bool switches (scheduler, auto-checkpoint, auto-vacuum) are false
+  otherwise, which is how `cobaltdb-server` ran without checkpoints
+  (`serverEngineOptions`).
 - **Crash recovery** — Committed writes to a disk database survive an unclean shutdown and
   are replayed from the WAL on reopen (verified end-to-end, including brand-new databases).
   The catalog schema is flushed to disk after each DDL (`DB.persistSchema`, called from

@@ -193,22 +193,8 @@ func main() {
 		log.Printf("[SECURITY WARNING] Cleartext authentication was explicitly allowed. Use this only for local development or trusted private networks.")
 	}
 	// Open database
-	opts := &engine.Options{
-		CoreStorage: engine.CoreStorage{
-			CacheSize:  *cacheSize,
-			InMemory:   *inMemory,
-			WALEnabled: engine.BoolPtr(!*inMemory),
-			Logger:     serverLogger.WithComponent("engine"),
-		},
-		ConnectionPool: engine.ConnectionPool{
-			MaxConnections:    *maxConnections,
-			ConnectionTimeout: *connectionTimeout,
-			QueryTimeout:      *queryTimeout,
-		},
-		Security: engine.Security{
-			FDWAllowedDirs: fdwAllowedDirs,
-		},
-	}
+	opts := serverEngineOptions(*cacheSize, *inMemory, *maxConnections, *connectionTimeout, *queryTimeout, fdwAllowedDirs)
+	opts.CoreStorage.Logger = serverLogger.WithComponent("engine")
 	if err := applyBackupOptions(*backupDir, *backupInterval, *backupKeep, *inMemory, opts); err != nil {
 		log.Fatalf("Invalid backup configuration: %v", err)
 	}
@@ -868,4 +854,21 @@ func (m *MySQLServerComponent) Health() server.HealthStatus {
 		Healthy: true,
 		Message: "MySQL protocol server running",
 	}
+}
+
+// serverEngineOptions builds the engine options from the server's flags,
+// starting from the engine's defaults: building Options from scratch left
+// their switches false, so the server ran without the scheduler,
+// auto-checkpoint, auto-vacuum and auto-analyze, and its WAL grew until
+// shutdown (and was replayed in full on the next start).
+func serverEngineOptions(cacheSize int, inMemory bool, maxConnections int, connectionTimeout, queryTimeout time.Duration, fdwAllowedDirs []string) *engine.Options {
+	opts := engine.DefaultOptions()
+	opts.CoreStorage.CacheSize = cacheSize
+	opts.CoreStorage.InMemory = inMemory
+	opts.CoreStorage.WALEnabled = engine.BoolPtr(!inMemory)
+	opts.ConnectionPool.MaxConnections = maxConnections
+	opts.ConnectionPool.ConnectionTimeout = connectionTimeout
+	opts.ConnectionPool.QueryTimeout = queryTimeout
+	opts.Security.FDWAllowedDirs = fdwAllowedDirs
+	return opts
 }

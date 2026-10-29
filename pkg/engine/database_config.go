@@ -149,6 +149,10 @@ type MaintenanceConfig struct {
 	AutoVacuumRetention  time.Duration
 	EnableAutoCheckpoint bool          // Enable automatic WAL checkpoint (default: true for disk)
 	CheckpointInterval   time.Duration // Interval between checkpoints (default: 5m)
+	// CheckpointWALBytes also checkpoints when the WAL file grows past this
+	// size (checked every 15 seconds; default 256 MiB, negative disables),
+	// so heavy writes cannot grow it without bound between checkpoints.
+	CheckpointWALBytes int64
 }
 
 // SchedulerConfig governs the background job scheduler.
