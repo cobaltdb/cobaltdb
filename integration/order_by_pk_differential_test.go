@@ -9,8 +9,8 @@ import (
 	"github.com/cobaltdb/cobaltdb/pkg/engine"
 )
 
-// ORDER BY <integer primary key> [DESC] LIMIT n walks the table's sorted
-// keys instead of sorting the table. Each query is compared with the same
+// ORDER BY <integer primary key> [DESC] LIMIT n and MIN/MAX of the key
+// walk the table's sorted keys instead of reading the table. Each query is compared with the same
 // query ordered by id + 0, which the walk does not serve, across random
 // inserts, updates, deletes (tombstones stay in the tree), transactions
 // and a negative key.
@@ -49,6 +49,14 @@ func TestOrderByPrimaryKeyLimitDifferential(t *testing.T) {
 				}
 			case r == 4 && seed%4 == 0:
 				_, _ = db.Exec(ctx, "INSERT INTO t VALUES (-5, 1, 'neg')")
+			case r == 5:
+				// MIN/MAX of the key read the ends of the sorted keys.
+				fn := []string{"MIN", "MAX"}[rng.Intn(2)]
+				got := rowsToStr(t, db, ctx, "SELECT "+fn+"(id) FROM t")
+				want := rowsToStr(t, db, ctx, "SELECT "+fn+"(id + 0) FROM t")
+				if got != want {
+					t.Fatalf("seed %d step %d: %s(id) = %s, want %s", seed, step, fn, got, want)
+				}
 			default:
 				where := []string{"", " WHERE k = 3", " WHERE v > 'v2'", " WHERE k < 0"}[rng.Intn(4)]
 				dir := []string{"", " DESC"}[rng.Intn(2)]

@@ -281,6 +281,16 @@ func (cat *Catalog) trySimpleAggregateFastPath(stmt *query.SelectStmt, args []in
 		}
 	}
 
+	// MIN/MAX of an integer primary key without WHERE: the first live key
+	// from the matching end of the sorted keys (it scanned the table).
+	if len(specs) == 1 && stmt.Where == nil && (specs[0].funcName == "MIN" || specs[0].funcName == "MAX") &&
+		len(table.PrimaryKey) == 1 && strings.EqualFold(table.PrimaryKey[0], specs[0].colName) &&
+		table.Columns[specs[0].colIdx].Type == "INTEGER" {
+		if v, ok := cat.primaryKeyExtreme(table, tree, specs[0].colIdx, specs[0].funcName == "MAX"); ok {
+			return []string{specs[0].alias}, [][]interface{}{{v}}, true, nil
+		}
+	}
+
 	// Streaming aggregate state
 	type aggState struct {
 		count  int64
@@ -514,6 +524,48 @@ func bytesContainDeletedAt(data []byte) bool {
 	}
 	// Non-zero value means row IS deleted
 	return true
+}
+
+// primaryKeyExtreme returns the smallest (or, last, largest) value of an
+// integer primary key, read from the first live row at that end of the
+// tree's sorted keys; ok is false when a key is negative (they do not sort
+// numerically) or the tree cannot list keys in order. NULL for no rows.
+func (cat *Catalog) primaryKeyExtreme(table *TableDef, tree btree.TreeStore, colIdx int, last bool) (interface{}, bool) {
+	paged, ok := tree.(interface {
+		KeysPage(from string, n int, desc bool) ([]string, error)
+	})
+	if !ok {
+		return nil, false
+	}
+	if first, err := paged.KeysPage("", 1, false); err != nil || (len(first) == 1 && strings.Contains(first[0], "-")) {
+		return nil, false
+	}
+	from := ""
+	for scanned := 0; scanned < tree.Size()/2+64; {
+		keys, err := paged.KeysPage(from, 64, last)
+		if err != nil {
+			return nil, false
+		}
+		if len(keys) == 0 {
+			return nil, true // no live rows
+		}
+		for _, k := range keys {
+			scanned++
+			value, err := tree.Get([]byte(k))
+			if err != nil {
+				continue
+			}
+			row, live, err := decodeLiveRow(value, len(table.Columns))
+			if err != nil {
+				return nil, false
+			}
+			if live && colIdx < len(row) {
+				return row[colIdx], true
+			}
+		}
+		from = keys[len(keys)-1]
+	}
+	return nil, false
 }
 
 // keyListIterator iterates a tree's rows for a list of keys (index or
