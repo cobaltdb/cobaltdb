@@ -273,7 +273,7 @@ func (c *Catalog) processUpdateRowDataSnapshot(ctx context.Context, table *Table
 			if err != nil {
 				return fmt.Errorf("failed to evaluate SET expression for column '%s': %w", setClause.Column, err)
 			}
-			updatedRow[colIdx] = newVal
+			updatedRow[colIdx] = hexForColumn(setClause.Value, &table.Columns[colIdx], newVal)
 		}
 	}
 	if err := applyOnUpdateColumns(table.Columns, row, updatedRow, setColumnIndices); err != nil {
@@ -1289,7 +1289,7 @@ func (c *Catalog) processUpdateRowData(ctx context.Context, table *TableDef, tre
 			if err != nil {
 				return fmt.Errorf("failed to evaluate SET expression for column '%s': %w", setClause.Column, err)
 			}
-			updatedRow[colIdx] = newVal
+			updatedRow[colIdx] = hexForColumn(setClause.Value, &table.Columns[colIdx], newVal)
 		}
 	}
 	if err := applyOnUpdateColumns(table.Columns, row, updatedRow, setColumnIndices); err != nil {

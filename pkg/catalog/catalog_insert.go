@@ -703,6 +703,9 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 					}
 				} else {
 					val, err := evaluateExpression(c, nil, nil, valueRow[valueIdx], args)
+					if ci := table.GetColumnIndex(pkColName); ci >= 0 {
+						val = hexForColumn(valueRow[valueIdx], &table.Columns[ci], val)
+					}
 					if err == nil && val != nil {
 						if strVal, ok := toString(val); ok {
 							key = "S:" + strVal
@@ -1366,7 +1369,7 @@ func (c *Catalog) buildInsertRow(table *TableDef, insertColIndices []int, insert
 				// OF sites and the ALTER TABLE ADD COLUMN backfill).
 				return fmt.Errorf("failed to evaluate value for column '%s': %w", col.Name, err)
 			}
-			rowValues[i] = defVal
+			rowValues[i] = hexForColumn(col.defaultExpr, &table.Columns[i], defVal)
 		}
 	}
 
@@ -1391,7 +1394,7 @@ func (c *Catalog) buildInsertRow(table *TableDef, insertColIndices []int, insert
 					}
 					return fmt.Errorf("failed to evaluate value for column '%s': %w", colName, err)
 				}
-				rowValues[tableColIdx] = val
+				rowValues[tableColIdx] = hexForColumn(valueRow[colIdx], &table.Columns[tableColIdx], val)
 			}
 		}
 	} else {
@@ -1408,7 +1411,7 @@ func (c *Catalog) buildInsertRow(table *TableDef, insertColIndices []int, insert
 			if autoIncValue > 0 && table.Columns[colIdx].AutoIncrement && c.autoIncrementPlaceholder(val) {
 				continue // keeps the generated value
 			}
-			rowValues[colIdx] = val
+			rowValues[colIdx] = hexForColumn(valueRow[colIdx], &table.Columns[colIdx], val)
 		}
 	}
 
@@ -1825,6 +1828,9 @@ func (c *Catalog) prepareInsertRow(
 			} else {
 				// Non-numeric primary key (TEXT, etc.)
 				val, evErr := evaluateExpression(c, nil, nil, valueRow[valueIdx], args)
+				if ci := table.GetColumnIndex(pkColName); ci >= 0 {
+					val = hexForColumn(valueRow[valueIdx], &table.Columns[ci], val)
+				}
 				if evErr == nil && val != nil {
 					if strVal, ok := toString(val); ok {
 						key = "S:" + strVal // Prefix to distinguish from numeric keys

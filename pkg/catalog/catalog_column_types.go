@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"unicode/utf8"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
 // Declared-type enforcement for numeric columns.
@@ -318,4 +320,13 @@ func coerceRealColumnValue(v interface{}) (interface{}, error) {
 		return float64(i), nil
 	}
 	return nil, fmt.Errorf("invalid real value of type %T", v)
+}
+
+// hexForColumn gives a numeric column the number of a hex literal (0x10,
+// x'10'), which MySQL stores as 16 there; other columns keep its bytes.
+func hexForColumn(expr query.Expression, col *ColumnDef, val interface{}) interface{} {
+	if h, ok := query.IsHexLiteral(expr); ok && (col.Type == "INTEGER" || col.Type == "REAL") {
+		return h.HexNumber()
+	}
+	return val
 }

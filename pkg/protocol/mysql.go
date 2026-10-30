@@ -1691,7 +1691,7 @@ func mysqlColumnTypeForSQL(sqlType string) (byte, uint16, uint32, byte, uint16) 
 		return MySQLTypeTime, mysqlCharsetBinary, temporalLength(10, fsp), fsp, 0
 	case "JSON":
 		return MySQLTypeJSON, mysqlCharsetUTF8GeneralCI, 4294967295, 0, 0
-	case "BLOB", "BYTEA", "BINARY", "VARBINARY":
+	case "BLOB", "TINYBLOB", "MEDIUMBLOB", "LONGBLOB", "BYTEA", "BINARY", "VARBINARY":
 		return MySQLTypeBlob, mysqlCharsetBinary, 65535, 0, mysqlColumnFlagBlob
 	default:
 		return MySQLTypeVarString, mysqlCharsetUTF8GeneralCI, 65535, 0, 0

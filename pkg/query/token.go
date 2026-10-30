@@ -324,6 +324,9 @@ type Token struct {
 	// DoubleQuoted marks a "double-quoted" token: an identifier here, a
 	// string in MySQL's default mode (ParseOptions.DoubleQuotedStrings).
 	DoubleQuoted bool
+	// Hex marks a hexadecimal or bit-value literal (0x41, x'41', b'01'):
+	// a binary string, which numeric contexts read as a number.
+	Hex bool
 }
 
 // keywords maps keyword strings to token types

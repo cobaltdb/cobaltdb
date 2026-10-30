@@ -581,7 +581,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     `FROM DUAL` is dropped by the parser (`isDualContinuation` keeps a
     real table named dual usable in joins); `REGEXP_SUBSTR`/`REGEXP_INSTR`
     live in `catalog_eval_regexp_mysql.go` (character positions, match
-    types i/c/m/n). `:=` lexes as `TokenAssign` and is accepted only in SET;
+    types i/c/m/n). Hex and bit-value literals (`0x41`, `x'41'`,
+    `b'1'`) parse to a `*query.StringLiteral` with `Hex` set: a binary
+    string, read as an unsigned number (`HexNumber`) only by arithmetic and
+    numeric comparisons (`query.NumericHexOperands`), numeric columns
+    (`hexForColumn` on INSERT/UPDATE/DEFAULT/PK keys) and numeric CASTs
+    (`CastExpr.Operand`); serialized as `X'..'`. `:=` lexes as `TokenAssign` and is accepted only in SET;
     `SELECT @v := expr` is a parse error.
 - **Subqueries with set operations and ANY/ALL** — an expression
   subquery containing UNION/INTERSECT/EXCEPT is parsed as `SELECT * FROM

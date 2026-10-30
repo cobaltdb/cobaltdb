@@ -703,6 +703,9 @@ func exprToStringImpl(expr Expression, exported bool) string {
 	case *StarExpr:
 		return "*"
 	case *StringLiteral:
+		if e.Hex {
+			return fmt.Sprintf("X'%X'", e.Value)
+		}
 		return "'" + strings.ReplaceAll(e.Value, "'", "''") + "'"
 	case *NumberLiteral:
 		value, _ := e.Evaluate(nil)

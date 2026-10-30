@@ -939,7 +939,7 @@ func TestRemainingExpressionParserCoverage(t *testing.T) {
 
 func TestFinalReachableParserBranches(t *testing.T) {
 	p := &Parser{tokens: []Token{{Type: TokenNumber, Literal: "0xff"}, {Type: TokenEOF}}, strict: true}
-	if expr, err := p.parseNumber(); err != nil || expr.(*NumberLiteral).Raw != "255" {
+	if expr, err := p.parseNumber(); err != nil || expr.(*StringLiteral).Value != "\xff" || expr.(*StringLiteral).HexNumber() != int64(255) {
 		t.Fatalf("hex parse = %#v, %v", expr, err)
 	}
 	joinedSubquery := &SelectStmt{Joins: []*JoinClause{{Condition: &PlaceholderExpr{}}}}

@@ -637,7 +637,10 @@ func (p *Parser) parseUnary() (Expression, error) {
 			if err != nil {
 				return nil, err
 			}
-			nl := num.(*NumberLiteral) // parseNumber only returns *NumberLiteral on success
+			nl, ok := num.(*NumberLiteral)
+			if !ok { // a hex literal: -0x10 negates its number
+				return &UnaryExpr{Operator: op, Expr: num}, nil
+			}
 			if op == TokenMinus {
 				return &NumberLiteral{Value: -nl.Value, Raw: "-" + nl.Raw}, nil
 			}
@@ -688,6 +691,7 @@ func (p *Parser) parsePrimary() (Expression, error) {
 		// in MySQL and standard SQL.
 		for err == nil && p.current().Type == TokenString {
 			lit.(*StringLiteral).Value += p.current().Literal
+			lit.(*StringLiteral).Hex = false
 			p.advance()
 		}
 		return lit, err

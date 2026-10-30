@@ -130,6 +130,11 @@ func declaredHint(sqlType string) string {
 	switch hintBase(upper) {
 	case "DATE", "JSON":
 		return hintBase(upper)
+	case "BLOB", "TINYBLOB", "MEDIUMBLOB", "LONGBLOB", "BINARY", "VARBINARY":
+		// Binary strings: the protocol sends them with the binary
+		// character set, so drivers return bytes instead of decoding
+		// them as UTF-8, and mysqldump --hex-blob writes them as 0x...
+		return "BLOB"
 	case "DECIMAL", "NUMERIC", "DEC", "FIXED":
 		// Sent as NEWDECIMAL with the column's scale ("2.50"), as MySQL
 		// does; clients and ORMs read DECIMAL as exact strings.
@@ -193,6 +198,13 @@ func valueFitsHint(v interface{}, hint string) bool {
 		case int:
 			return int64(x) >= r[0] && int64(x) <= r[1]
 		case bool:
+			return true
+		}
+		return false
+	}
+	if hint == "BLOB" {
+		switch v.(type) {
+		case string, []byte, interface{ String() string }:
 			return true
 		}
 		return false

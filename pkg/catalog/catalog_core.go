@@ -2603,6 +2603,9 @@ func exprToSQL(expr query.Expression) string {
 	case *query.NumberLiteral:
 		return numberLiteralSQL(e)
 	case *query.StringLiteral:
+		if e.Hex {
+			return fmt.Sprintf("X'%X'", e.Value)
+		}
 		return fmt.Sprintf("'%s'", strings.ReplaceAll(e.Value, "'", "''"))
 	case *query.BooleanLiteral:
 		if e.Value {
@@ -2901,6 +2904,9 @@ func EvalExpression(expr query.Expression, args []interface{}) (interface{}, err
 		if err != nil {
 			return nil, err
 		}
+		if h, ok := query.IsHexLiteral(e.Expr); ok && e.Operator == query.TokenMinus {
+			val = h.HexNumber()
+		}
 		if e.Operator == query.TokenMinus {
 			// A whole float64 (numeric literals parse as float64) negates
 			// to an int64.
@@ -2929,6 +2935,7 @@ func EvalExpression(expr query.Expression, args []interface{}) (interface{}, err
 		if err != nil {
 			return nil, err
 		}
+		left, right = query.NumericHexOperands(e.Operator, e.Left, e.Right, left, right)
 		return evalBinaryExprValue(left, right, e.Operator)
 	case *query.CaseExpr:
 		if e.Expr != nil {
@@ -2975,7 +2982,7 @@ func EvalExpression(expr query.Expression, args []interface{}) (interface{}, err
 		if err != nil {
 			return nil, err
 		}
-		return e.Apply(val, (&EvalContext{}).EvalCast)
+		return e.Apply(e.Operand(val), (&EvalContext{}).EvalCast)
 	case *query.FunctionCall:
 		evalArgs := make([]interface{}, len(e.Args))
 		for i, arg := range e.Args {

@@ -388,7 +388,7 @@ func (l *Lexer) nextToken() Token {
 		// parameters of client-side prepared statements as x'...'.
 		if (l.ch == 'x' || l.ch == 'X' || l.ch == 'b' || l.ch == 'B') && l.peekChar() == '\'' {
 			if lit, ok := l.readBinaryLiteral(); ok {
-				return Token{Type: TokenString, Literal: lit, Line: l.line, Column: l.column}
+				return Token{Type: TokenString, Literal: lit, Line: l.line, Column: l.column, Hex: true}
 			}
 		}
 		if isLetter(l.ch) {

@@ -890,6 +890,74 @@ func (e *ColumnRef) Evaluate(ev Evaluator) (interface{}, error) {
 // StringLiteral represents a string literal
 type StringLiteral struct {
 	Value string
+	// Hex: written as a hexadecimal or bit-value literal (0x41, x'41',
+	// b'1'). It is a binary string, but arithmetic, comparisons with
+	// numbers and numeric columns read it as an unsigned number
+	// (HexNumber), as MySQL does.
+	Hex bool
+}
+
+// HexNumber is the unsigned big-endian number of a hex literal's bytes:
+// an int64 when it fits, else a float64.
+func (e *StringLiteral) HexNumber() interface{} {
+	var u uint64
+	b := []byte(e.Value)
+	if len(b) > 8 {
+		f := 0.0
+		for _, c := range b {
+			f = f*256 + float64(c)
+		}
+		return f
+	}
+	for _, c := range b {
+		u = u<<8 | uint64(c)
+	}
+	if u > math.MaxInt64 {
+		return float64(u)
+	}
+	return int64(u)
+}
+
+// IsHexLiteral reports whether e is a hexadecimal or bit-value literal.
+func IsHexLiteral(e Expression) (*StringLiteral, bool) {
+	s, ok := e.(*StringLiteral)
+	return s, ok && s.Hex
+}
+
+// NumericHexOperands converts a hex-literal operand of op to its number
+// where MySQL reads it as one: always for arithmetic and bit operators,
+// and for comparisons when the other operand is a number.
+func NumericHexOperands(op TokenType, le, re Expression, left, right interface{}) (interface{}, interface{}) {
+	lh, lok := IsHexLiteral(le)
+	rh, rok := IsHexLiteral(re)
+	if !lok && !rok {
+		return left, right
+	}
+	numeric := func(v interface{}) bool {
+		switch v.(type) {
+		case int64, float64, int, bool:
+			return true
+		}
+		return false
+	}
+	switch op {
+	case TokenPlus, TokenMinus, TokenStar, TokenSlash, TokenPercent,
+		TokenBitAnd, TokenBitOr, TokenBitXor, TokenShiftLeft, TokenShiftRight:
+		if lok {
+			left = lh.HexNumber()
+		}
+		if rok {
+			right = rh.HexNumber()
+		}
+	case TokenEq, TokenNeq, TokenLt, TokenGt, TokenLte, TokenGte, TokenNullSafeEq:
+		if lok && numeric(right) {
+			left = lh.HexNumber()
+		}
+		if rok && numeric(left) {
+			right = rh.HexNumber()
+		}
+	}
+	return left, right
 }
 
 func (e *StringLiteral) nodeType() string                        { return "StringLiteral" }
@@ -1026,6 +1094,7 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
+	left, right = NumericHexOperands(e.Operator, e.Left, e.Right, left, right)
 	if isCollatedComparison(e.Operator) {
 		if ce, ok := ev.(CollationEvaluator); ok && ce.ComparisonFolds(e.Left, e.Right) {
 			left, right = ce.FoldForComparison(left), ce.FoldForComparison(right)
@@ -1068,6 +1137,9 @@ func (e *UnaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	val, err := e.Expr.Evaluate(ev)
 	if err != nil {
 		return nil, err
+	}
+	if h, ok := IsHexLiteral(e.Expr); ok && (e.Operator == TokenMinus || e.Operator == TokenPlus || e.Operator == TokenBitNot) {
+		val = h.HexNumber()
 	}
 	return ev.EvalUnaryExpr(val, e.Operator)
 }
@@ -1368,7 +1440,21 @@ func (e *CastExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	return e.Apply(val, ev.EvalCast)
+	return e.Apply(e.Operand(val), ev.EvalCast)
+}
+
+// Operand is the value CAST converts: a hex literal cast to a number is
+// its number (CAST(0x41 AS UNSIGNED) is 65), otherwise val.
+func (e *CastExpr) Operand(val interface{}) interface{} {
+	h, ok := IsHexLiteral(e.Expr)
+	if !ok {
+		return val
+	}
+	switch strings.ToUpper(e.TypeName) {
+	case "SIGNED", "UNSIGNED", "INT", "INTEGER", "BIGINT", "DECIMAL", "NUMERIC", "DOUBLE", "FLOAT", "REAL":
+		return h.HexNumber()
+	}
+	return val
 }
 
 // Apply casts val: base performs the cast to DataType, and the MySQL target

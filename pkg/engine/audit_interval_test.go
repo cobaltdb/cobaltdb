@@ -56,9 +56,10 @@ func TestAuditIntervalSyntax(t *testing.T) {
 	}
 }
 
-// TestAuditHexLiteral verifies MySQL/SQLite hex literal support (0xFF = 255).
-// Previously the lexer split 0xFF into number 0 + identifier xFF, so `SELECT
-// 0xFF` silently returned 0 with an alias xFF.
+// TestAuditHexLiteral verifies MySQL hex literal support. Previously the
+// lexer split 0xFF into number 0 + identifier xFF, so `SELECT 0xFF` silently
+// returned 0 with an alias xFF. A hex literal is a binary string that numeric
+// contexts read as a number (0xFF + 0 = 255), as in MySQL.
 func TestAuditHexLiteral(t *testing.T) {
 	db := mustOpenMem(t)
 	defer db.Close()
@@ -75,9 +76,12 @@ func TestAuditHexLiteral(t *testing.T) {
 		{"0xFF", "255"}, {"0x10", "16"}, {"0x0", "0"}, {"0xff", "255"},
 		{"0x7FFFFFFFFFFFFFFF", "9223372036854775807"},
 	} {
-		if got := scalar(tc.expr); got != tc.want {
+		if got := scalar(tc.expr + " + 0"); got != tc.want {
 			t.Errorf("%s = %q, want %q", tc.expr, got, tc.want)
 		}
+	}
+	if got := scalar("HEX(0xFF)"); got != "FF" {
+		t.Errorf("HEX(0xFF) = %q, want FF (the byte, not the number)", got)
 	}
 	// Hex in a predicate matches.
 	if rows := queryRows(t, db, "SELECT id FROM t WHERE v = 0xFF"); len(rows) != 1 {

@@ -1,6 +1,7 @@
 package query
 
 import (
+	"encoding/hex"
 	"fmt"
 	"strconv"
 	"strings"
@@ -488,14 +489,19 @@ func (p *Parser) parseNumber() (Expression, error) {
 	tok := p.current()
 	p.advance()
 
-	// Hex literal (0x…): parse to an integer and normalize Raw to decimal so the
-	// int64-precision path in NumberLiteral.Evaluate (ParseInt base 10) applies.
+	// Hex literal (0x…): like x'…', a binary string that numeric contexts
+	// read as an unsigned number (HexNumber). mysqldump --hex-blob writes
+	// BLOB values this way, so reading it as a number corrupted them.
 	if len(tok.Literal) > 2 && tok.Literal[0] == '0' && (tok.Literal[1] == 'x' || tok.Literal[1] == 'X') {
-		iv, err := strconv.ParseInt(tok.Literal, 0, 64)
+		digits := tok.Literal[2:]
+		if len(digits)%2 != 0 {
+			digits = "0" + digits
+		}
+		b, err := hex.DecodeString(digits)
 		if err != nil {
 			return nil, fmt.Errorf("invalid hex number: %s", tok.Literal)
 		}
-		return &NumberLiteral{Value: float64(iv), Raw: strconv.FormatInt(iv, 10)}, nil
+		return &StringLiteral{Value: string(b), Hex: true}, nil
 	}
 
 	val, err := strconv.ParseFloat(tok.Literal, 64)
@@ -510,7 +516,7 @@ func (p *Parser) parseNumber() (Expression, error) {
 func (p *Parser) parseString() (Expression, error) {
 	tok := p.current()
 	p.advance()
-	return &StringLiteral{Value: tok.Literal}, nil
+	return &StringLiteral{Value: tok.Literal, Hex: tok.Hex}, nil
 }
 
 // parseParenthesized parses a parenthesized expression or subquery
