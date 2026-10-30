@@ -45,7 +45,7 @@ func (c *Catalog) CreateIndex(stmt *query.CreateIndexStmt) error {
 	indexDef := &IndexDef{
 		Name:       stmt.Index,
 		TableName:  stmt.Table,
-		Columns:    stmt.Columns,
+		Columns:    cloneStringSlice(stmt.Columns), // the statement may be cached and reused
 		Unique:     stmt.Unique,
 		RootPageID: indexTree.RootPageID(),
 		Status:     IndexBuilding,

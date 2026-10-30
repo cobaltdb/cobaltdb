@@ -1149,8 +1149,12 @@ func renameCheckColumnReferences(table *TableDef, oldName, newName string) bool 
 		if table.Columns[i].Check == nil {
 			continue
 		}
-		if renameExpressionColumnReferences(table.Columns[i].Check, oldName, newName) {
-			table.Columns[i].CheckStr = exprToSQL(table.Columns[i].Check)
+		// Rename in a copy: the expression may belong to a cached CREATE
+		// TABLE statement, which the same SQL text reuses (after DROP TABLE
+		// the new table's CHECK named the renamed column).
+		if chk := query.CloneExpression(table.Columns[i].Check); renameExpressionColumnReferences(chk, oldName, newName) {
+			table.Columns[i].Check = chk
+			table.Columns[i].CheckStr = exprToSQL(chk)
 			changed = true
 		}
 	}
@@ -1158,8 +1162,9 @@ func renameCheckColumnReferences(table *TableDef, oldName, newName string) bool 
 		if table.Checks[i].Check == nil {
 			continue
 		}
-		if renameExpressionColumnReferences(table.Checks[i].Check, oldName, newName) {
-			table.Checks[i].CheckStr = exprToSQL(table.Checks[i].Check)
+		if chk := query.CloneExpression(table.Checks[i].Check); renameExpressionColumnReferences(chk, oldName, newName) {
+			table.Checks[i].Check = chk
+			table.Checks[i].CheckStr = exprToSQL(chk)
 			changed = true
 		}
 	}
