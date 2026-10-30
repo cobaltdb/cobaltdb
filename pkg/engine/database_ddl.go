@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/cobaltdb/cobaltdb/pkg/catalog"
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 	"github.com/cobaltdb/cobaltdb/pkg/security"
 )
@@ -353,8 +354,31 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 		for i := 0; same && i < len(table.PrimaryKey); i++ {
 			same = strings.EqualFold(table.PrimaryKey[i], stmt.ConstraintColumns[i])
 		}
-		if !same {
-			return Result{}, fmt.Errorf("changing the primary key of %s is not supported", stmt.Table)
+		if same {
+			return Result{}, nil
+		}
+		if err := db.catalog.AlterTablePrimaryKey(stmt.Table, stmt.ConstraintColumns); err != nil {
+			return Result{}, err
+		}
+		// A case-insensitive key is enforced by a hidden folded index, as
+		// in CREATE TABLE.
+		if pk, folds := db.catalog.PrimaryKeyFolds(stmt.Table); folds {
+			idx := &query.CreateIndexStmt{Index: stmt.Table + "__pk_ci", Table: stmt.Table, Columns: pk, Unique: true, Hidden: true}
+			if err := db.catalog.CreateIndex(idx); err != nil {
+				err = fmt.Errorf("duplicate entry for key 'PRIMARY': %w", err)
+				if rbErr := db.catalog.AlterTablePrimaryKey(stmt.Table, nil); rbErr != nil {
+					err = fmt.Errorf("%w; restoring the table failed: %v", err, rbErr)
+				}
+				return Result{}, err
+			}
+		}
+		return Result{}, nil
+	case "DROP_PRIMARY_KEY":
+		if err := db.catalog.AlterTablePrimaryKey(stmt.Table, nil); err != nil {
+			return Result{}, err
+		}
+		if err := db.catalog.DropIndex(stmt.Table + "__pk_ci"); err != nil && !errors.Is(err, catalog.ErrIndexNotFound) {
+			return Result{}, err
 		}
 		return Result{}, nil
 	case "MODIFY", "CHANGE":

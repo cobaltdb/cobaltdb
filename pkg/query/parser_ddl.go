@@ -1951,7 +1951,11 @@ func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 			stmt.Action = "DROP_INDEX"
 			stmt.ConstraintName = name
 		case p.current().Type == TokenPrimary:
-			return fmt.Errorf("ALTER TABLE DROP PRIMARY KEY is not supported")
+			p.advance()
+			if _, err := p.expect(TokenKey); err != nil {
+				return err
+			}
+			stmt.Action = "DROP_PRIMARY_KEY"
 		default:
 			p.match(TokenColumn) // COLUMN keyword is optional
 			name, err := p.alterName("column name")

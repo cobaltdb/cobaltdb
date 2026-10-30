@@ -489,7 +489,15 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`catalog_alter_modify.go`), FIRST/AFTER through `Catalog.MoveColumn`;
   both rewrite rows (values are positional) and record
   `undoAlterModifyColumn`, which restores columns, rows and indexes on
-  rollback. Changing primary key membership is not supported.
+  rollback. `ADD PRIMARY KEY` / `DROP PRIMARY KEY` go through
+  `Catalog.AlterTablePrimaryKey` (`catalog_alter_pk.go`): rows are keyed by
+  the primary key (a keyless table by a row id from `AutoIncSeq`), so it
+  rewrites every row under its new key (tombstones too; one that collides
+  is dropped), rebuilds indexes and records `undoAlterPrimaryKey` (listed
+  in `isDDLUndo`, like every DDL undo action, or ROLLBACK skips it). It is
+  refused while any transaction has buffered writes to the table and for
+  partitioned tables; the engine adds/drops the hidden `<table>__pk_ci`
+  index. MODIFY still cannot add a column to the key.
 - **SHOW CREATE and mysqldump** — `SHOW CREATE TABLE` prints MySQL DDL
   from `Catalog.MySQLCreateTable` (`catalog_show_create.go`: declared
   types, KEY clauses from `tableKeys`, constraints; implicit UNSIGNED/ENUM

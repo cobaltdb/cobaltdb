@@ -1360,6 +1360,8 @@ func (c *Catalog) applyUndoEntry(entry undoEntry, errorPrefix string) error {
 		}
 	case undoAlterDropColumn:
 		return c.undoAlterDropColumnEntry(entry, errorPrefix)
+	case undoAlterPrimaryKey:
+		return c.undoAlterPrimaryKeyEntry(entry, errorPrefix)
 	case undoAlterRename:
 		return c.undoAlterRenameEntry(entry, errorPrefix)
 	case undoAlterRenameColumn:
@@ -1879,7 +1881,7 @@ func isDDLUndo(a undoAction) bool {
 	case undoCreateTable, undoDropTable, undoCreateIndex, undoDropIndex,
 		undoCreateFTSIndex, undoDropFTSIndex, undoCreateVectorIndex, undoDropVectorIndex,
 		undoAlterAddColumn, undoAlterDropColumn, undoAlterRename, undoAlterRenameColumn, undoAlterForeignKeys, undoAlterChecks,
-		undoAlterModifyColumn,
+		undoAlterModifyColumn, undoAlterPrimaryKey,
 		undoCreateView, undoDropView, undoCreateTrigger, undoDropTrigger,
 		undoCreateProcedure, undoDropProcedure,
 		undoCreateMaterializedView, undoDropMaterializedView,

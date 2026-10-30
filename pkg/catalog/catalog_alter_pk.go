@@ -1,0 +1,254 @@
+package catalog
+
+import (
+	"fmt"
+	"strings"
+	"sync/atomic"
+)
+
+// AlterTablePrimaryKey implements ALTER TABLE ... ADD PRIMARY KEY (cols) and,
+// with no columns, DROP PRIMARY KEY. Rows are keyed by their primary key
+// (a table without one by a row id from AutoIncSeq), so every row is
+// written again under its new key and the indexes, which point at row keys,
+// are rebuilt. As in MySQL, the new key's columns become NOT NULL and must
+// hold distinct, non-NULL values, and an AUTO_INCREMENT column must stay
+// the first column of the primary key or of an index. Rolling back a
+// transaction restores the definition and the old keys.
+func (c *Catalog) AlterTablePrimaryKey(tableName string, columns []string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	defer c.invalidateSchemaCache()
+
+	table, exists := c.tables[tableName]
+	if !exists {
+		return ErrTableNotFound
+	}
+	if table.Partition != nil {
+		return fmt.Errorf("changing the primary key of partitioned table %s is not supported", tableName)
+	}
+	if len(columns) == 0 && len(table.PrimaryKey) == 0 {
+		return fmt.Errorf("can't DROP 'PRIMARY'; check that column/key exists")
+	}
+	if len(columns) > 0 && len(table.PrimaryKey) > 0 {
+		return fmt.Errorf("multiple primary key defined")
+	}
+	// Buffered writes are keyed by the old key and would be committed under
+	// it.
+	if c.pendingWritesToTableLocked(tableName) {
+		return fmt.Errorf("cannot change the primary key of %s while a transaction has uncommitted writes to it", tableName)
+	}
+
+	newTable := *table
+	newTable.Columns = append([]ColumnDef(nil), table.Columns...)
+	newTable.PrimaryKey = nil
+	for i := range newTable.Columns {
+		newTable.Columns[i].PrimaryKey = false
+	}
+	for _, name := range columns {
+		idx := -1
+		for i, col := range newTable.Columns {
+			if strings.EqualFold(col.Name, name) {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			return fmt.Errorf("key column '%s' doesn't exist in table", name)
+		}
+		if newTable.Columns[idx].PrimaryKey {
+			return fmt.Errorf("duplicate column name '%s' in primary key", name)
+		}
+		newTable.Columns[idx].PrimaryKey = true
+		newTable.Columns[idx].NotNull = true
+		newTable.PrimaryKey = append(newTable.PrimaryKey, newTable.Columns[idx].Name)
+	}
+	newTable.columnIndices = nil
+	newTable.buildColumnIndexCache()
+	for _, col := range newTable.Columns {
+		if col.AutoIncrement && !c.autoIncrementIsKeyLocked(&newTable, col.Name) {
+			return fmt.Errorf("incorrect table definition; there can be only one auto column and it must be defined as a key")
+		}
+	}
+
+	type row = struct{ key, data []byte }
+	var oldRows []row
+	tree, hasTree := c.tableTrees[tableName]
+	if hasTree {
+		iter, err := tree.Scan(nil, nil)
+		if err != nil {
+			return fmt.Errorf("failed to scan table for ALTER TABLE: %w", err)
+		}
+		for iter.HasNext() {
+			key, data, err := iter.Next()
+			if err != nil {
+				iter.Close()
+				return fmt.Errorf("failed to read row during ALTER TABLE: %w", err)
+			}
+			oldRows = append(oldRows, row{append([]byte(nil), key...), append([]byte(nil), data...)})
+		}
+		iter.Close()
+	}
+
+	// New keys: live rows must be distinct; a tombstone (kept for AS OF
+	// queries) whose key a live row takes, or another tombstone took, is
+	// dropped.
+	oldSeq := atomic.LoadInt64(&table.AutoIncSeq)
+	seq := oldSeq
+	newRows := make([]row, 0, len(oldRows))
+	live := make(map[string]bool, len(oldRows))
+	type tomb struct {
+		key  string
+		data []byte
+	}
+	var tombs []tomb
+	for _, r := range oldRows {
+		vrow, err := decodeVersionedRow(r.data, len(table.Columns))
+		if err != nil {
+			return fmt.Errorf("failed to decode row in table %s during ALTER TABLE: %w", tableName, err)
+		}
+		deleted := vrow.Version.DeletedAt > 0
+		var key string
+		if len(newTable.PrimaryKey) == 0 {
+			seq++
+			key = formatKey(seq)
+		} else {
+			k, ok := buildCompositePK(&newTable, vrow.Data)
+			if !ok {
+				if deleted {
+					continue
+				}
+				return fmt.Errorf("invalid use of NULL value: a row holds NULL in a primary key column")
+			}
+			key = k
+		}
+		if deleted {
+			tombs = append(tombs, tomb{key, r.data})
+			continue
+		}
+		if live[key] {
+			return fmt.Errorf("duplicate entry '%s' for key 'PRIMARY'", strings.TrimPrefix(key, "S:"))
+		}
+		live[key] = true
+		newRows = append(newRows, row{[]byte(key), r.data})
+	}
+	for _, t := range tombs {
+		if !live[t.key] {
+			live[t.key] = true
+			newRows = append(newRows, row{[]byte(t.key), t.data})
+		}
+	}
+
+	if c.isCurrentTxnActive() {
+		oldData := make([]struct{ key, val []byte }, len(oldRows))
+		for i, r := range oldRows {
+			oldData[i] = struct{ key, val []byte }{r.key, r.data}
+		}
+		newKeys := make([][]byte, len(newRows))
+		for i, r := range newRows {
+			newKeys[i] = r.key
+		}
+		c.appendUndoEntry(undoEntry{
+			action:               undoAlterPrimaryKey,
+			tableName:            tableName,
+			oldColumns:           append([]ColumnDef(nil), table.Columns...),
+			oldPrimaryKeyColumns: append([]string(nil), table.PrimaryKey...),
+			oldRowData:           oldData,
+			newRowKeys:           newKeys,
+			oldAutoIncSeq:        oldSeq,
+		})
+	}
+
+	table.Columns = newTable.Columns
+	table.PrimaryKey = newTable.PrimaryKey
+	table.buildColumnIndexCache()
+	atomic.StoreInt64(&table.AutoIncSeq, seq)
+	if hasTree {
+		if err := c.rekeyTreeLocked(tableName, oldRows, newRows); err != nil {
+			return err
+		}
+	}
+	return c.storeTableDef(table)
+}
+
+// rekeyTreeLocked replaces a table tree's rows (from) by to and rebuilds
+// the table's indexes.
+func (c *Catalog) rekeyTreeLocked(tableName string, from, to []struct{ key, data []byte }) error {
+	tree := c.tableTrees[tableName]
+	for _, r := range from {
+		if err := tree.Delete(r.key); err != nil {
+			return fmt.Errorf("failed to remove row during ALTER TABLE: %w", err)
+		}
+	}
+	for _, r := range to {
+		if err := tree.Put(r.key, r.data); err != nil {
+			return fmt.Errorf("failed to write row during ALTER TABLE: %w", err)
+		}
+	}
+	return c.rebuildTableIndexesLocked(tableName)
+}
+
+// undoAlterPrimaryKeyEntry restores the definition and the row keys an
+// ALTER TABLE ADD/DROP PRIMARY KEY replaced.
+func (c *Catalog) undoAlterPrimaryKeyEntry(entry undoEntry, errorPrefix string) error {
+	tbl, exists := c.tables[entry.tableName]
+	if !exists {
+		return nil
+	}
+	tbl.Columns = entry.oldColumns
+	tbl.PrimaryKey = entry.oldPrimaryKeyColumns
+	tbl.buildColumnIndexCache()
+	atomic.StoreInt64(&tbl.AutoIncSeq, entry.oldAutoIncSeq)
+	if _, ok := c.tableTrees[entry.tableName]; ok {
+		from := make([]struct{ key, data []byte }, len(entry.newRowKeys))
+		for i, k := range entry.newRowKeys {
+			from[i].key = k
+		}
+		to := make([]struct{ key, data []byte }, len(entry.oldRowData))
+		for i, r := range entry.oldRowData {
+			to[i] = struct{ key, data []byte }{r.key, r.val}
+		}
+		if err := c.rekeyTreeLocked(entry.tableName, from, to); err != nil {
+			return fmt.Errorf("%s restoring rows of %s after primary key undo: %w", errorPrefix, entry.tableName, err)
+		}
+	}
+	if err := c.storeTableDef(tbl); err != nil {
+		return fmt.Errorf("%s storing table def %s after primary key undo: %w", errorPrefix, entry.tableName, err)
+	}
+	return nil
+}
+
+// autoIncrementIsKeyLocked reports whether column is the first column of
+// the table's primary key or of an index, which MySQL requires of an
+// AUTO_INCREMENT column.
+func (c *Catalog) autoIncrementIsKeyLocked(table *TableDef, column string) bool {
+	if len(table.PrimaryKey) > 0 && strings.EqualFold(table.PrimaryKey[0], column) {
+		return true
+	}
+	for _, idx := range c.indexes {
+		if strings.EqualFold(idx.TableName, table.Name) && len(idx.Columns) > 0 &&
+			strings.EqualFold(idx.Columns[0], column) {
+			return true
+		}
+	}
+	return false
+}
+
+// pendingWritesToTableLocked reports whether any open transaction has
+// buffered writes to tableName. Writers buffer under c.mu.RLock, so the
+// maps are stable while the caller holds c.mu exclusively.
+func (c *Catalog) pendingWritesToTableLocked(tableName string) bool {
+	for i := range c.goroutineTxnShards {
+		shard := &c.goroutineTxnShards[i]
+		shard.mu.RLock()
+		for _, ts := range shard.m {
+			for _, pw := range ts.pendingWrites {
+				if pw.TreeName == tableName {
+					shard.mu.RUnlock()
+					return true
+				}
+			}
+		}
+		shard.mu.RUnlock()
+	}
+	return false
+}

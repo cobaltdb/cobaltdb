@@ -286,6 +286,7 @@ const (
 	undoEnableRLSTable                           // Undo ALTER TABLE ENABLE ROW LEVEL SECURITY
 	undoCreateRLSPolicy                          // Undo CREATE POLICY by dropping the policy
 	undoDropRLSPolicy                            // Undo DROP POLICY by restoring the policy
+	undoAlterPrimaryKey                          // Undo ALTER TABLE ADD/DROP PRIMARY KEY: definition and row keys
 )
 
 // indexUndoEntry records an index modification for rollback
@@ -322,6 +323,7 @@ type undoEntry struct {
 	oldName              string                      // For undoAlterRename/undoAlterRenameColumn: original name
 	newName              string                      // For undoAlterRename/undoAlterRenameColumn: new name
 	oldRowData           []struct{ key, val []byte } // For undoAlterDropColumn: original row data
+	newRowKeys           [][]byte                    // For undoAlterPrimaryKey: the keys the rows were moved to
 	droppedIndexes       map[string]*IndexDef        // For undoAlterDropColumn: dropped indexes
 	droppedIdxTrees      map[string]btree.TreeStore  // For undoAlterDropColumn: dropped index trees
 	oldAutoIncSeq        int64                       // For undoAutoIncSeq: previous AutoIncSeq value
