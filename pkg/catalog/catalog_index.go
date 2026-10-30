@@ -462,6 +462,10 @@ func (c *Catalog) indexCandidateKeys(tableName string, where query.Expression, a
 	case *query.BinaryExpr:
 		switch expr.Operator {
 		case query.TokenAnd:
+			// col >= a AND col < b: one range.
+			if keys, ok, err := c.textRangePairKeys(tableName, expr.Left, expr.Right, args); ok || err != nil {
+				return keys, ok, err
+			}
 			if keys, ok, err := c.indexCandidateKeys(tableName, expr.Left, args); ok || err != nil {
 				return keys, ok, err
 			}
@@ -483,7 +487,16 @@ func (c *Catalog) indexCandidateKeys(tableName string, where query.Expression, a
 			}
 			return c.indexLookupValues(tableName, colName, []interface{}{val})
 		case query.TokenGt, query.TokenGte, query.TokenLt, query.TokenLte:
-			return c.pkLowerBoundKeys(tableName, expr, args)
+			if keys, ok, err := c.pkLowerBoundKeys(tableName, expr, args); ok || err != nil {
+				return keys, ok, err
+			}
+			if b, ok := c.textBound(tableName, expr, args); ok {
+				if b.lower {
+					return c.textRangeKeys(tableName, b.col, &b, nil)
+				}
+				return c.textRangeKeys(tableName, b.col, nil, &b)
+			}
+			return nil, false, nil
 		}
 	case *query.InExpr:
 		ident, ok := expr.Expr.(*query.Identifier)
@@ -515,7 +528,13 @@ func (c *Catalog) indexCandidateKeys(tableName string, where query.Expression, a
 			return nil, false, nil
 		}
 		if col := columnByName(table, ident.Name); col == nil || col.Type != "INTEGER" {
-			return nil, false, nil
+			lo, okLo := c.extractLiteralValue(expr.Lower, args).(string)
+			hi, okHi := c.extractLiteralValue(expr.Upper, args).(string)
+			if col == nil || !okLo || !okHi {
+				return nil, false, nil
+			}
+			return c.textRangeKeys(tableName, col.Name, &textRangeBound{col: col.Name, val: lo, inclusive: true, lower: true},
+				&textRangeBound{col: col.Name, val: hi, inclusive: true})
 		}
 		lo, okLo := coerceValueForColumnType(c.extractLiteralValue(expr.Lower, args), "INTEGER")
 		hi, okHi := coerceValueForColumnType(c.extractLiteralValue(expr.Upper, args), "INTEGER")

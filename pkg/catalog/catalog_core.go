@@ -1134,6 +1134,8 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	if !useIndex && !isMV {
 		if keys, ok := cat.orderedPKCandidates(table, stmt, args, hasWindowFuncs); ok {
 			indexMatches, useIndex = keys, true
+		} else if keys, ok := cat.orderedIndexCandidates(table, stmt, args, hasWindowFuncs); ok {
+			indexMatches, useIndex = keys, true
 		}
 	}
 	// For statements without subqueries, release the catalog lock during the

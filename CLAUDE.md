@@ -706,7 +706,14 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   correlation = `resolveOuterRefsForSubquery` changed something,
   `subqueryChanged`), and `col IN (SELECT ...)` is served by col's index
   (`inSubqueryIndexKeys`). `pkLowerBoundKeys` also serves `id < n`/`<= n`
-  when the smallest key is not negative. `Select_scan`/`Select_full_join`
+  when the smallest key is not negative. Text columns (storage class TEXT:
+  VARCHAR, DATETIME, ...) get index ranges from string bounds
+  (`textRangeKeys`, `catalog_index_range.go`: "S:" keys sort like the
+  values; every non-string key, which sorts before "S:", is a candidate)
+  and `ORDER BY <indexed text column> [DESC] LIMIT n` walks the index
+  (`orderedIndexCandidates`, sharing `orderedLimitShape` with the PK walk;
+  DESC only on NOT NULL columns, since NULLs have no index entry).
+  `Select_scan`/`Select_full_join`
   (`Catalog.ScanCounts`) count full reads; `integration/indexed_join_test.go`
   asserts ORM-shaped queries do none.
   Composite indexes are searched by prefix, unique ones too. AS OF queries
