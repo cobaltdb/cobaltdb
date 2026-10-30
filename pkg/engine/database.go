@@ -281,6 +281,16 @@ func isSchemaDDL(stmt query.Statement) bool {
 	case *query.CreateTableStmt, *query.CreateForeignTableStmt, *query.DropTableStmt,
 		*query.CreateIndexStmt, *query.DropIndexStmt, *query.AlterTableStmt,
 		*query.CreateViewStmt, *query.DropViewStmt,
+		// Every other object the catalog stores: without this a trigger,
+		// procedure, materialized view (and its refreshed rows), policy or
+		// full-text/vector index created since the last checkpoint was gone
+		// after a crash.
+		*query.CreateTriggerStmt, *query.DropTriggerStmt,
+		*query.CreateProcedureStmt, *query.DropProcedureStmt,
+		*query.CreateMaterializedViewStmt, *query.DropMaterializedViewStmt, *query.RefreshMaterializedViewStmt,
+		*query.CreatePolicyStmt, *query.DropPolicyStmt,
+		*query.CreateFTSIndexStmt, *query.CreateVectorIndexStmt,
+		*query.CreateCollectionStmt, *query.DropCollectionStmt,
 		// REINDEX rewrites index trees outside the WAL; persisting flushes
 		// them and ends the journal epoch on that image.
 		*query.ReindexStmt:
@@ -309,6 +319,13 @@ func (db *DB) persistSchema() error {
 	}
 	if err := db.catalog.FlushTableAndIndexTrees(); err != nil {
 		return err
+	}
+	// The flushed image is complete, so the WAL is truncated as in a
+	// checkpoint: replaying a record written before the DDL over rows the
+	// DDL rewrote (ALTER TABLE ... DROP COLUMN) stored it in the old
+	// column layout, and after a crash the row read back wrong.
+	if db.wal != nil {
+		return db.wal.Checkpoint(db.pool)
 	}
 	if err := db.pool.FlushDirty(); err != nil {
 		return err

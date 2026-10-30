@@ -9,6 +9,7 @@ import (
 	"math"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -2535,8 +2536,47 @@ func (c *Catalog) ReplayWALOps(ops []storage.WALReplayOp) error {
 		if err := c.rebuildTableIndexesLocked(tableName); err != nil {
 			return fmt.Errorf("failed to rebuild indexes for %s: %w", tableName, err)
 		}
+		c.raiseAutoIncrementToKeysLocked(tableName)
 	}
 	return nil
+}
+
+// raiseAutoIncrementToKeysLocked moves a table's AUTO_INCREMENT counter
+// past its largest integer key. The counter is saved with the catalog, so
+// after a crash it lagged the rows the WAL replayed, and the next INSERT
+// generated an id already in use (a duplicate key error). Deleted rows
+// keep their key as a tombstone, so their ids are not reused either.
+func (c *Catalog) raiseAutoIncrementToKeysLocked(tableName string) {
+	t := c.tables[tableName]
+	if t == nil || len(t.PrimaryKey) != 1 {
+		return
+	}
+	col := columnByName(t, t.PrimaryKey[0])
+	if col == nil || !col.AutoIncrement || col.Type != "INTEGER" {
+		return
+	}
+	for _, tree := range c.tableDataTreesLocked(t) {
+		pager, ok := tree.(interface {
+			KeysPage(from string, n int, desc bool) ([]string, error)
+		})
+		if !ok {
+			continue
+		}
+		last, err := pager.KeysPage("", 1, true)
+		if err != nil || len(last) == 0 {
+			continue
+		}
+		n, err := strconv.ParseInt(strings.TrimLeft(last[0], "0"), 10, 64)
+		if err != nil {
+			continue
+		}
+		for {
+			cur := atomic.LoadInt64(&t.AutoIncSeq)
+			if n <= cur || atomic.CompareAndSwapInt64(&t.AutoIncSeq, cur, n) {
+				break
+			}
+		}
+	}
 }
 
 func parseReplayWALKeyValue(data []byte) (string, []byte, error) {

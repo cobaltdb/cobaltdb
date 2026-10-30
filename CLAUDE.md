@@ -655,7 +655,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
 - **Crash recovery** — Committed writes to a disk database survive an unclean shutdown and
   are replayed from the WAL on reopen (verified end-to-end, including brand-new databases).
   The catalog schema is flushed to disk after each DDL (`DB.persistSchema`, called from
-  `execute`), so a database that performs DDL+DML and then crashes before its first
+  `execute`, for every statement `isSchemaDDL` lists - add new catalog objects there),
+  which then truncates the WAL like a checkpoint, so no record written before a DDL
+  is replayed over the rows it rewrote; replay raises AUTO_INCREMENT counters past the
+  largest key (`raiseAutoIncrementToKeysLocked`). `integration/crash_recovery_differential_test.go`
+  compares a crash with a clean reopen per scenario; extend it with new write paths, so a database that performs DDL+DML and then crashes before its first
   checkpoint is still recoverable; WAL logical replay is idempotent against already-flushed
   data pages (no double-apply). Schema-flush is skipped for `:memory:` databases.
   A brand-new database is fully persisted (catalog tree, meta page, fsync) before

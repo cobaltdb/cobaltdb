@@ -1,0 +1,173 @@
+package integration
+
+import (
+	"context"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/cobaltdb/cobaltdb/pkg/engine"
+)
+
+// TestCrashRecoveryMatchesCleanShutdown runs each scenario's statements
+// after a checkpoint, then opens the database once after a clean Close and
+// once from a copy of its files taken without closing (a crash, replayed
+// from the WAL), and requires the same results. It found that after a
+// crash the AUTO_INCREMENT counter lagged the replayed rows (the next
+// INSERT hit a duplicate key), a row written before ALTER TABLE ... DROP
+// COLUMN was replayed in the old column layout, the rows of a dropped
+// table came back in a new table of the same name, and materialized views
+// (like triggers, procedures, policies and full-text and vector indexes)
+// created since the last checkpoint were gone.
+func TestCrashRecoveryMatchesCleanShutdown(t *testing.T) {
+	scenarios := map[string]struct {
+		setup, after []string
+		checks       []string
+	}{
+		"autoinc": {
+			setup:  []string{"CREATE TABLE a (id INT PRIMARY KEY AUTO_INCREMENT, v TEXT)", "INSERT INTO a (v) VALUES ('x')"},
+			after:  []string{"INSERT INTO a (v) VALUES ('y'), ('z')", "DELETE FROM a WHERE v = 'z'"},
+			checks: []string{"SELECT id, v FROM a ORDER BY id", "INSERT INTO a (v) VALUES ('w')", "SELECT id, v FROM a ORDER BY id"},
+		},
+		"trigger": {
+			setup: []string{"CREATE TABLE t (id INT PRIMARY KEY, v INT)", "CREATE TABLE lg (id INT PRIMARY KEY AUTO_INCREMENT, m TEXT)",
+				"CREATE TRIGGER tr AFTER INSERT ON t FOR EACH ROW INSERT INTO lg (m) VALUES (CONCAT('i', NEW.id))"},
+			after:  []string{"INSERT INTO t VALUES (1, 1)", "BEGIN", "INSERT INTO t VALUES (2, 2)", "COMMIT"},
+			checks: []string{"SELECT id FROM t ORDER BY id", "SELECT m FROM lg ORDER BY id"},
+		},
+		"unique-index": {
+			setup:  []string{"CREATE TABLE u (id INT PRIMARY KEY, e VARCHAR(20) UNIQUE, k INT, KEY kk (k))", "INSERT INTO u VALUES (1, 'a', 1)"},
+			after:  []string{"UPDATE u SET e = 'b', k = 5 WHERE id = 1", "INSERT INTO u VALUES (2, 'a', 5)"},
+			checks: []string{"SELECT id FROM u WHERE e = 'a'", "SELECT id FROM u WHERE k = 5 ORDER BY id", "INSERT INTO u VALUES (3, 'b', 0)"},
+		},
+		"alter": {
+			setup:  []string{"CREATE TABLE al (id INT PRIMARY KEY, v INT)", "INSERT INTO al VALUES (1, 1)"},
+			after:  []string{"ALTER TABLE al ADD COLUMN w INT DEFAULT 7", "INSERT INTO al VALUES (2, 2, 3)", "ALTER TABLE al DROP COLUMN v"},
+			checks: []string{"SELECT * FROM al ORDER BY id"},
+		},
+		"replace-upsert": {
+			setup:  []string{"CREATE TABLE r (id INT PRIMARY KEY, v INT, u INT UNIQUE)", "INSERT INTO r VALUES (1, 1, 1), (2, 2, 2)"},
+			after:  []string{"REPLACE INTO r VALUES (3, 3, 1)", "INSERT INTO r VALUES (2, 9, 9) ON DUPLICATE KEY UPDATE v = v + 100"},
+			checks: []string{"SELECT id, v, u FROM r ORDER BY id"},
+		},
+		"vector": {
+			setup:  []string{"CREATE TABLE vv (id INT PRIMARY KEY, e VECTOR(2))", "CREATE VECTOR INDEX vi ON vv (e)", "INSERT INTO vv VALUES (1, '[1,0]')"},
+			after:  []string{"INSERT INTO vv VALUES (2, '[0,1]')", "DELETE FROM vv WHERE id = 1"},
+			checks: []string{"SELECT id FROM vv ORDER BY id"},
+		},
+		"savepoint": {
+			setup:  []string{"CREATE TABLE sp (id INT PRIMARY KEY, v INT)"},
+			after:  []string{"BEGIN", "INSERT INTO sp VALUES (1, 1)", "SAVEPOINT a", "INSERT INTO sp VALUES (2, 2)", "ROLLBACK TO SAVEPOINT a", "INSERT INTO sp VALUES (3, 3)", "COMMIT"},
+			checks: []string{"SELECT id FROM sp ORDER BY id"},
+		},
+		"pk-change": {
+			setup:  []string{"CREATE TABLE pk (id INT PRIMARY KEY, v INT, KEY kv (v))", "INSERT INTO pk VALUES (1, 1), (2, 2)"},
+			after:  []string{"UPDATE pk SET id = id + 10", "UPDATE pk SET v = 5 WHERE id = 11"},
+			checks: []string{"SELECT id, v FROM pk ORDER BY id", "SELECT id FROM pk WHERE v = 5", "SELECT id FROM pk WHERE id = 1"},
+		},
+		"index-ddl": {
+			setup:  []string{"CREATE TABLE ix (id INT PRIMARY KEY, v INT)", "INSERT INTO ix VALUES (1, 1)"},
+			after:  []string{"INSERT INTO ix VALUES (2, 1)", "CREATE INDEX iv ON ix (v)", "INSERT INTO ix VALUES (3, 1)", "UPDATE ix SET v = 2 WHERE id = 1"},
+			checks: []string{"SELECT id FROM ix WHERE v = 1 ORDER BY id", "SELECT id FROM ix WHERE v = 2"},
+		},
+		"drop-recreate": {
+			setup:  []string{"CREATE TABLE dr (id INT PRIMARY KEY, v INT)", "INSERT INTO dr VALUES (1, 1)"},
+			after:  []string{"INSERT INTO dr VALUES (2, 2)", "DROP TABLE dr", "CREATE TABLE dr (id INT PRIMARY KEY, w TEXT)", "INSERT INTO dr VALUES (5, 'x')"},
+			checks: []string{"SELECT * FROM dr ORDER BY id"},
+		},
+		"rename-truncate": {
+			setup:  []string{"CREATE TABLE rn (id INT PRIMARY KEY, v INT)", "INSERT INTO rn VALUES (1, 1)", "CREATE TABLE tr (id INT PRIMARY KEY)", "INSERT INTO tr VALUES (1), (2)"},
+			after:  []string{"INSERT INTO rn VALUES (2, 2)", "RENAME TABLE rn TO rn2", "INSERT INTO rn2 VALUES (3, 3)", "TRUNCATE TABLE tr", "INSERT INTO tr VALUES (9)"},
+			checks: []string{"SELECT id FROM rn2 ORDER BY id", "SELECT id FROM tr ORDER BY id"},
+		},
+		"generated-json": {
+			setup:  []string{"CREATE TABLE gj (id INT PRIMARY KEY, a INT, b INT AS (a * 2) STORED, j JSON)"},
+			after:  []string{"INSERT INTO gj (id, a, j) VALUES (1, 4, '{\"k\": [1, 2]}')", "UPDATE gj SET a = 5 WHERE id = 1"},
+			checks: []string{"SELECT id, a, b, JSON_EXTRACT(j, '$.k[1]') FROM gj"},
+		},
+		"fts-mv-proc": {
+			setup: []string{"CREATE TABLE doc (id INT PRIMARY KEY, body TEXT, FULLTEXT KEY fb (body))", "INSERT INTO doc VALUES (1, 'hello world')",
+				"CREATE PROCEDURE addd(i INT) BEGIN INSERT INTO doc VALUES (i, 'from proc'); END"},
+			after:  []string{"INSERT INTO doc VALUES (2, 'cobalt db')", "CALL addd(3)", "CREATE MATERIALIZED VIEW mv AS SELECT COUNT(*) AS n FROM doc"},
+			checks: []string{"SELECT id FROM doc WHERE MATCH(body) AGAINST ('cobalt')", "SELECT n FROM mv", "SELECT COUNT(*) FROM doc"},
+		},
+		"collation": {
+			setup:  []string{"CREATE TABLE ci (id INT PRIMARY KEY, e VARCHAR(20) COLLATE utf8mb4_general_ci UNIQUE)"},
+			after:  []string{"INSERT INTO ci VALUES (1, 'Ann')", "UPDATE ci SET e = 'Bob' WHERE id = 1", "INSERT INTO ci VALUES (2, 'ann')"},
+			checks: []string{"SELECT id FROM ci WHERE e = 'BOB'", "INSERT INTO ci VALUES (3, 'ANN')"},
+		},
+		"catalog-objects": {
+			setup: []string{"CREATE TABLE ob (id INT PRIMARY KEY, v INT, e VECTOR(2))", "INSERT INTO ob VALUES (1, 1, '[1,0]')"},
+			after: []string{"CREATE TRIGGER obt BEFORE INSERT ON ob FOR EACH ROW SET NEW.v = NEW.v * 10",
+				"CREATE PROCEDURE obp() BEGIN INSERT INTO ob VALUES (5, 5, '[0,1]'); END",
+				"CREATE FULLTEXT INDEX obf ON ob (v)", "CREATE VECTOR INDEX obv ON ob (e)", "CREATE VIEW obview AS SELECT id FROM ob"},
+			checks: []string{"CALL obp()", "SELECT id, v FROM ob ORDER BY id", "SELECT COUNT(*) FROM obview",
+				"SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_NAME = 'ob' ORDER BY INDEX_NAME"},
+		},
+		"txn-mixed": {
+			setup:  []string{"CREATE TABLE m (id INT PRIMARY KEY, v INT)", "INSERT INTO m VALUES (1, 1), (2, 2)"},
+			after:  []string{"BEGIN", "UPDATE m SET id = 10 WHERE id = 1", "DELETE FROM m WHERE id = 2", "INSERT INTO m VALUES (3, 3)", "COMMIT", "BEGIN", "INSERT INTO m VALUES (4, 4)", "ROLLBACK"},
+			checks: []string{"SELECT id, v FROM m ORDER BY id"},
+		},
+	}
+	ctx := context.Background()
+	for name, sc := range scenarios {
+		results := map[bool]string{}
+		for _, crash := range []bool{false, true} {
+			path := filepath.Join(t.TempDir(), "c.db")
+			db, err := engine.Open(path, &engine.Options{CoreStorage: engine.CoreStorage{SyncMode: engine.SyncFull}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, s := range sc.setup {
+				mustExec(t, db, ctx, s)
+			}
+			if err := db.Checkpoint(); err != nil {
+				t.Fatal(err)
+			}
+			for _, s := range sc.after {
+				if _, err := db.Exec(ctx, s); err != nil {
+					t.Fatalf("%s: %s: %v", name, s, err)
+				}
+			}
+			reopenPath := path
+			if crash {
+				reopenPath = copyForCrash(t, path)
+			} else {
+				_ = db.Close()
+			}
+			r, err := engine.Open(reopenPath, nil)
+			if err != nil {
+				t.Fatalf("%s crash=%v reopen: %v", name, crash, err)
+			}
+			var out []string
+			for _, q := range sc.checks {
+				if strings.HasPrefix(q, "SELECT") {
+					got, err := idxDiffRows(r, ctx, q, nil)
+					out = append(out, got+errStr(err))
+				} else {
+					_, err := r.Exec(ctx, q)
+					out = append(out, "exec:"+errStr(err))
+				}
+			}
+			results[crash] = strings.Join(out, " | ")
+			_ = r.Close()
+			if crash {
+				_ = db.Close()
+			}
+		}
+		if results[false] != results[true] {
+			t.Errorf("%s:\n clean: %s\n crash: %s", name, results[false], results[true])
+		} else {
+			t.Logf("%s ok: %s", name, results[false])
+		}
+	}
+}
+
+// errStr renders an error for comparison ("" for none).
+func errStr(err error) string {
+	if err != nil {
+		return "ERR(" + err.Error() + ")"
+	}
+	return ""
+}
