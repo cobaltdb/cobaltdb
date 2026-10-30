@@ -363,7 +363,7 @@ func (cat *Catalog) buildSelectColumnInfo(
 			}
 		case *query.QualifiedIdentifier:
 			selectCols = cat.resolveQualifiedColumn(c, aliasName, stmt, table, mainTableRef, selectCols)
-			if len(selectCols) == before && len(stmt.Joins) == 0 {
+			if len(selectCols) == before && (len(stmt.Joins) == 0 || cat.joinSourceLacksColumn(stmt, table, c)) {
 				return nil, nil, false, fmt.Errorf("column not found: %s.%s", c.Table, c.Column)
 			}
 		case *query.StarExpr:
@@ -766,8 +766,16 @@ func (cat *Catalog) resolveIdentifierColumn(
 func (cat *Catalog) resolveJoinTableDef(ref *query.TableRef) (*TableDef, bool) {
 	// Derived table (subquery): infer output column names from its SELECT list
 	// so JOINs against a subquery don't drop the subquery's columns.
-	if ref.Subquery != nil {
-		if names, ok := cat.derivedColumnNames(ref.Subquery); ok {
+	sub := ref.Subquery
+	if sub == nil && ref.SubqueryStmt != nil {
+		// A set operation's columns are named by its first SELECT. Without
+		// this a joined (SELECT ... UNION SELECT ...) d resolved no columns
+		// and d.col items vanished from the result (TypeORM's foreign-key
+		// introspection joins two such unions).
+		sub = leftmostSelect(ref.SubqueryStmt)
+	}
+	if sub != nil {
+		if names, ok := cat.derivedColumnNames(sub); ok {
 			cols := make([]ColumnDef, len(names))
 			for i, n := range names {
 				cols[i] = ColumnDef{Name: n, Type: "TEXT"}
@@ -1089,4 +1097,53 @@ func (cat *Catalog) resolveExpressionColumn(
 		originalExpr:    actualCol,
 		embeddedWindows: embeddedWindows,
 	}), len(embeddedAggs) > 0
+}
+
+// leftmostSelect returns the first SELECT of a set operation (or the
+// statement itself), which names the result's columns.
+func leftmostSelect(stmt query.Statement) *query.SelectStmt {
+	for {
+		switch s := stmt.(type) {
+		case *query.SelectStmt:
+			return s
+		case *query.UnionStmt:
+			stmt = s.Left
+		default:
+			return nil
+		}
+	}
+}
+
+// joinSourceLacksColumn reports whether the FROM or JOIN source c names
+// is known and has no column c.Column: such an item used to be dropped
+// from the result of a join, which then had fewer columns than selected
+// and values under the wrong names.
+func (cat *Catalog) joinSourceLacksColumn(stmt *query.SelectStmt, mainTable *TableDef, c *query.QualifiedIdentifier) bool {
+	refs := []*query.TableRef{stmt.From}
+	for _, j := range stmt.Joins {
+		if j != nil {
+			refs = append(refs, j.Table)
+		}
+	}
+	for i, ref := range refs {
+		if ref == nil {
+			continue
+		}
+		alias := ref.Alias
+		if alias == "" {
+			alias = ref.Name
+		}
+		if !strings.EqualFold(alias, c.Table) {
+			continue
+		}
+		def := mainTable
+		if i > 0 {
+			var ok bool
+			if def, ok = cat.resolveJoinTableDef(ref); !ok {
+				return false
+			}
+		}
+		return def != nil && len(def.Columns) > 0 && def.GetColumnIndex(c.Column) < 0
+	}
+	return false
 }

@@ -867,8 +867,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   VARCHAR(255)), empty for older tables. information_schema reports it
   (`mysqlDeclaredColumnType`), and `DB.declaredResultTypes` attaches it to
   result columns that are plain column references; `Rows.ColumnTypeHints`
-  uses it for DATE/DATETIME/TIMESTAMP/TIME/JSON when every value has that
-  form, so the MySQL protocol declares those types (and packs temporal
+  uses it for DATE/DATETIME/TIMESTAMP/TIME/JSON and INT/SMALLINT/TINYINT
+  (signed, every value in range) when every value has that form, so the MySQL protocol declares those types (and packs temporal
   values in binary results). COM_FIELD_LIST still widens integer and float
   types to LONGLONG/DOUBLE because sizes are not enforced.
 - Status variables (`SHOW STATUS`, `information_schema.GLOBAL_STATUS`)

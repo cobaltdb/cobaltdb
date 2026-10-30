@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -147,8 +148,31 @@ func declaredHint(sqlType string) string {
 		return fmt.Sprintf("DECIMAL(%d,%d)", p, s)
 	case "DATETIME", "TIMESTAMP", "TIME":
 		return upper
+	case "TINYINT", "BOOL", "BOOLEAN", "SMALLINT", "MEDIUMINT", "INT", "INTEGER":
+		// MySQL sends INT columns as LONG (and so on): with LONGLONG,
+		// clients that read BIGINT as strings (mysql2's bigNumberStrings,
+		// TypeORM's default) returned "20" for an INT column. Values keep
+		// the engine's 64-bit range, so the hint applies only when every
+		// value fits (valueFitsHint); UNSIGNED columns keep LONGLONG.
+		if strings.Contains(upper, "UNSIGNED") {
+			return ""
+		}
+		switch hintBase(upper) {
+		case "TINYINT", "BOOL", "BOOLEAN":
+			return "TINYINT"
+		case "SMALLINT":
+			return "SMALLINT"
+		}
+		return "INT"
 	}
 	return ""
+}
+
+// intHintRange is the range of the integer hints declaredHint returns.
+var intHintRange = map[string][2]int64{
+	"TINYINT":  {math.MinInt8, math.MaxInt8},
+	"SMALLINT": {math.MinInt16, math.MaxInt16},
+	"INT":      {math.MinInt32, math.MaxInt32},
 }
 
 // hintBase strips a type's parameters: DATETIME(6) -> DATETIME.
@@ -162,6 +186,17 @@ func hintBase(hint string) string {
 // valueFitsHint reports whether a non-NULL value has the form of hint.
 func valueFitsHint(v interface{}, hint string) bool {
 	hint = hintBase(hint)
+	if r, ok := intHintRange[hint]; ok {
+		switch x := v.(type) {
+		case int64:
+			return x >= r[0] && x <= r[1]
+		case int:
+			return int64(x) >= r[0] && int64(x) <= r[1]
+		case bool:
+			return true
+		}
+		return false
+	}
 	if hint == "DECIMAL" {
 		switch x := v.(type) {
 		case int64, float64:

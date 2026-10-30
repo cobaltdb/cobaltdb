@@ -127,7 +127,7 @@ func TestV47ComprehensiveRegression(t *testing.T) {
 
 	// DJ3: Derived table with aggregate joined with regular table
 	check("DJ3 derived aggregate JOIN",
-		`SELECT cs.name, cs.order_count FROM
+		`SELECT cs.name, co.order_count FROM
 		   (SELECT customer_id, COUNT(*) AS order_count FROM v47_orders GROUP BY customer_id) AS co
 		   JOIN v47_customers cs ON co.customer_id = cs.id
 		 ORDER BY co.order_count DESC LIMIT 1`,

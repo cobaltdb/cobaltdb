@@ -752,17 +752,20 @@ func (cat *Catalog) tryViewSelect(stmt *query.SelectStmt, args []interface{}) (b
 // (materialized views), the returned cleanup func is non-nil and must be
 // called once the query finishes.
 func (cat *Catalog) resolveFromTable(name string) (*TableDef, func(), error) {
-	table, err := cat.getTableLocked(name)
-	if err == nil {
-		return table, nil, nil
-	}
-
-	// Check if it's a CTE result (per-query overlay first, then shared map)
+	// A CTE or derived table of the query shadows a table of the same name,
+	// and the row loaders already read it first: resolving the table first
+	// matched result columns against the table's columns while the rows came
+	// from the derived table (FROM (SELECT ...) k with a table k: columns
+	// dropped or read from the wrong position).
 	if cteRes, ok := cat.lookupCTEResult(name); ok {
-		table = &TableDef{Name: name}
+		table := &TableDef{Name: name}
 		for _, colName := range cteRes.columns {
 			table.Columns = append(table.Columns, ColumnDef{Name: colName, Type: "TEXT"})
 		}
+		return table, nil, nil
+	}
+	table, err := cat.getTableLocked(name)
+	if err == nil {
 		return table, nil, nil
 	}
 
