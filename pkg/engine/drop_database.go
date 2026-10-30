@@ -1,0 +1,88 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/cobaltdb/cobaltdb/pkg/catalog"
+	"github.com/cobaltdb/cobaltdb/pkg/query"
+)
+
+// ErrDatabaseNotFound is returned by DROP DATABASE for a name no client
+// has used for the database (MySQL error 1008).
+var ErrDatabaseNotFound = fmt.Errorf("database doesn't exist")
+
+// NoteDatabaseName records a name a client used for the database: one it
+// connected with, selected with USE or created with CREATE DATABASE.
+func (db *DB) NoteDatabaseName(name string) {
+	db.databaseNames.Store(strings.ToLower(name), struct{}{})
+}
+
+// dropDatabase runs DROP DATABASE. The engine holds one database, which
+// sessions know by the name they selected (catalog.DefaultSchemaName
+// without one). Only such names exist - the session's, the default and
+// those clients used (NoteDatabaseName) - so dropping another one is an
+// error (a no-op with IF EXISTS) rather than a way to empty the database
+// by accident.
+// Dropping it drops every trigger, procedure, view and table, each as its
+// own DROP statement with foreign key checks off, the way MySQL removes a
+// schema's objects. The database itself stays usable, as after MySQL's
+// DROP DATABASE and CREATE DATABASE (ORMs' EnsureDeleted/EnsureCreated).
+func (db *DB) dropDatabase(ctx context.Context, stmt *query.DropDatabaseStmt) (Result, error) {
+	current := catalog.DefaultSchemaName
+	if sess := sessionFrom(ctx); sess != nil && sess.Database() != "" {
+		current = sess.Database()
+	}
+	_, used := db.databaseNames.Load(strings.ToLower(stmt.Name))
+	if !used && !strings.EqualFold(stmt.Name, current) && !strings.EqualFold(stmt.Name, catalog.DefaultSchemaName) {
+		if stmt.IfExists {
+			return Result{}, nil
+		}
+		return Result{}, fmt.Errorf("can't drop database '%s'; %w", stmt.Name, ErrDatabaseNotFound)
+	}
+	defer db.catalog.DisableForeignKeyChecks()()
+
+	var drops []string
+	add := func(kind string, names []string) {
+		sort.Strings(names)
+		for _, n := range names {
+			drops = append(drops, "DROP "+kind+" IF EXISTS `"+strings.ReplaceAll(n, "`", "``")+"`")
+		}
+	}
+	add("TRIGGER", mapKeys(db.catalog.ListTriggerSQL()))
+	add("PROCEDURE", mapKeys(db.catalog.ListProcedureSQL()))
+	add("VIEW", mapKeys(db.catalog.ListViewSQL()))
+	add("MATERIALIZED VIEW", db.catalog.ListMaterializedViews())
+	mvs := make(map[string]bool)
+	for _, n := range db.catalog.ListMaterializedViews() {
+		mvs[strings.ToLower(n)] = true
+	}
+	var tables []string
+	for _, n := range db.catalog.ListTables() {
+		if !mvs[strings.ToLower(n)] {
+			tables = append(tables, n)
+		}
+	}
+	add("TABLE", tables)
+
+	for _, sql := range drops {
+		drop, err := query.Parse(sql)
+		if err != nil {
+			return Result{}, fmt.Errorf("drop database: %w", err)
+		}
+		if _, err := db.execute(ctx, sql, drop, nil); err != nil {
+			return Result{}, fmt.Errorf("drop database: %w", err)
+		}
+	}
+	return Result{RowsAffected: int64(len(tables))}, nil
+}
+
+func mapKeys(m map[string]string) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
+}

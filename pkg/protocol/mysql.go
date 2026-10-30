@@ -3155,6 +3155,9 @@ func (c *MySQLClient) tableVisible(table string) bool {
 // COM_INIT_DB); DATABASE() and information_schema report it.
 func (c *MySQLClient) useDatabase(name string) {
 	c.database = name
+	if name != "" && c.server.db != nil {
+		c.server.db.NoteDatabaseName(name)
+	}
 	if c.session != nil && name != "" {
 		c.session.SetSystemVariable("database", name)
 	}

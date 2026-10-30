@@ -378,8 +378,9 @@ var mysqlMoreHandlers = map[string]functionHandler{
 		}
 		return formatTimeValue(da - db), nil
 	},
-	"ADDTIME": addTimeHandler(1),
-	"SUBTIME": addTimeHandler(-1),
+	"TIMESTAMP": timestampFunc,
+	"ADDTIME":   addTimeHandler(1),
+	"SUBTIME":   addTimeHandler(-1),
 	"TIME_FORMAT": func(args []interface{}) (interface{}, error) {
 		if len(args) < 2 || anyNil(args) {
 			return nil, nil
@@ -735,6 +736,55 @@ func parseUUIDText(s string) ([]byte, bool) {
 
 // addTimeHandler is ADDTIME (sign 1) and SUBTIME (sign -1): a datetime or
 // time plus or minus a time.
+// timestampFunc is MySQL's TIMESTAMP(expr [, time]): expr as a datetime,
+// plus time when given, with as many fractional digits as the arguments
+// have (EF Core writes DateTime parameters as TIMESTAMP('...')).
+func timestampFunc(args []interface{}) (interface{}, error) {
+	if len(args) == 0 || anyNil(args) {
+		return nil, nil
+	}
+	s := ValueToStringKey(args[0])
+	t, ok := parseFlexibleTime(s)
+	if !ok {
+		return nil, nil
+	}
+	fsp := fractionDigits(s)
+	if len(args) > 1 {
+		delta, ok := parseTimeValue(args[1])
+		if !ok {
+			return nil, nil
+		}
+		t = t.Add(delta)
+		if d := fractionDigits(ValueToStringKey(args[1])); d > fsp {
+			fsp = d
+		}
+	}
+	const layout = "2006-01-02 15:04:05.000000"
+	if fsp == 0 {
+		return t.Format(layout[:19]), nil
+	}
+	return t.Format(layout[:20+fsp]), nil
+}
+
+// fractionDigits counts the fractional-second digits of a time text.
+func fractionDigits(s string) int {
+	i := strings.LastIndexByte(s, '.')
+	if i < 0 || !strings.Contains(s[:i], ":") {
+		return 0
+	}
+	n := 0
+	for _, r := range s[i+1:] {
+		if r < '0' || r > '9' {
+			break
+		}
+		n++
+	}
+	if n > 6 {
+		n = 6
+	}
+	return n
+}
+
 func addTimeHandler(sign time.Duration) functionHandler {
 	return func(args []interface{}) (interface{}, error) {
 		if len(args) < 2 || anyNil(args) {

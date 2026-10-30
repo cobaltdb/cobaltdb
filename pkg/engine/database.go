@@ -81,6 +81,11 @@ type DB struct {
 	// EndHotBackup only releases when a backup is in progress. Written under
 	// db.mu; atomic so execute() can refuse schema DDL without taking db.mu.
 	hotBackupActive atomic.Bool
+
+	// databaseNames holds the (lowercased) names clients selected or
+	// created for the one database (NoteDatabaseName); DROP DATABASE
+	// accepts only these.
+	databaseNames sync.Map
 	// Metrics collector
 	metrics *metrics.Collector
 	// Connection management
@@ -854,10 +859,21 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 		// One database per server: USE only renames it for the session, and
 		// CREATE DATABASE (sent by migration tools and ORMs before they
 		// connect to it) has nothing to create.
+		db.NoteDatabaseName(s.Name)
 		return Result{}, nil
+	case *query.AlterDatabaseStmt:
+		// Character set and collation options of the schema: tables take
+		// their defaults from Options.DefaultCollation and their own
+		// options instead.
+		return Result{}, nil
+	case *query.DropDatabaseStmt:
+		// DB.Exec runs it (dropDatabase) as one DROP statement per object;
+		// it is never part of a transaction, procedure or prepared batch.
+		return Result{}, errors.New("DROP DATABASE cannot run here; run it on its own outside a transaction")
 	case *query.UseStmt:
 		// Single database: USE only renames what DATABASE() and
 		// information_schema report for the session.
+		db.NoteDatabaseName(s.Database)
 		if sess := sessionFrom(ctx); sess != nil {
 			sess.SetSystemVariable("database", s.Database)
 		}

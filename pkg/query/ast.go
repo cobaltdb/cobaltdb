@@ -1893,6 +1893,26 @@ type CreateDatabaseStmt struct {
 func (s *CreateDatabaseStmt) nodeType() string { return "CreateDatabaseStmt" }
 func (s *CreateDatabaseStmt) statementNode()   {}
 
+// AlterDatabaseStmt is ALTER DATABASE / ALTER SCHEMA. Its options set the
+// defaults of a MySQL schema; the engine keeps none, so it changes nothing.
+type AlterDatabaseStmt struct {
+	Name string
+}
+
+func (s *AlterDatabaseStmt) nodeType() string { return "AlterDatabaseStmt" }
+func (s *AlterDatabaseStmt) statementNode()   {}
+
+// DropDatabaseStmt is DROP DATABASE / DROP SCHEMA. The engine has a single
+// database, known to each session by the name it selected; dropping that
+// name drops every table, view and routine in it (see DB.dropDatabase).
+type DropDatabaseStmt struct {
+	Name     string
+	IfExists bool
+}
+
+func (s *DropDatabaseStmt) nodeType() string { return "DropDatabaseStmt" }
+func (s *DropDatabaseStmt) statementNode()   {}
+
 type UseStmt struct {
 	Database string
 }

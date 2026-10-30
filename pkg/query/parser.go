@@ -151,6 +151,9 @@ func (p *Parser) parseStatement() (Statement, error) {
 	case TokenRefresh:
 		return p.parseRefresh()
 	case TokenAlter:
+		if isKeywordIdentifier(p.peek(), "DATABASE") || isKeywordIdentifier(p.peek(), "SCHEMA") {
+			return p.parseAlterDatabase()
+		}
 		return p.parseAlterTable()
 	case TokenRename:
 		return p.parseRenameTable()

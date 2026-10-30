@@ -2432,18 +2432,13 @@ func (cat *Catalog) applyOuterQuery(stmt *query.SelectStmt, viewCols []string, v
 		columns[i] = ColumnDef{Name: name}
 	}
 
-	// Check if outer query has aggregates
-	hasAggregates := false
+	// Check if outer query has aggregates, also inside expressions
+	// (COALESCE(SUM(x), 0), MAX(x) * 2) and in HAVING.
+	hasAggregates := exprHasAggregate(stmt.Having)
 	for _, col := range stmt.Columns {
-		actual := col
-		if ae, ok := col.(*query.AliasExpr); ok {
-			actual = ae.Expr
-		}
-		if fc, ok := actual.(*query.FunctionCall); ok {
-			if isAggregateCall(fc) {
-				hasAggregates = true
-				break
-			}
+		if exprHasAggregate(col) {
+			hasAggregates = true
+			break
 		}
 	}
 
@@ -2550,6 +2545,7 @@ func (cat *Catalog) applyOuterQueryAggregates(stmt *query.SelectStmt, filteredRo
 
 	// Compute aggregates for each group
 	var resultRows [][]interface{}
+	var resultGroups [][][]interface{}
 	for _, group := range groups {
 		resultRow := make([]interface{}, len(stmt.Columns))
 		for i, col := range stmt.Columns {
@@ -2557,51 +2553,92 @@ func (cat *Catalog) applyOuterQueryAggregates(stmt *query.SelectStmt, filteredRo
 			if ae, ok := col.(*query.AliasExpr); ok {
 				actual = ae.Expr
 			}
-			if fc, ok := actual.(*query.FunctionCall); ok {
+			if fc, ok := actual.(*query.FunctionCall); ok && isAggregateCall(fc) {
 				fn := toUpperFast(fc.Name)
 				val, err := cat.computeViewAggregate(fn, fc, group.rows, columns, args)
 				if err != nil {
 					return nil, nil, err
 				}
 				resultRow[i] = val
-			} else {
+			} else if exprHasAggregate(actual) {
+				// Aggregates inside an expression: COALESCE(SUM(x), 0).
+				val, err := cat.evaluateExprWithGroupAggregatesJoin(actual, group.rows, columns, args)
+				if err != nil {
+					return nil, nil, err
+				}
+				resultRow[i] = val
+			} else if len(group.rows) > 0 {
 				// Non-aggregate column: use value from first row in group
-				if len(group.rows) > 0 {
-					val, err := evaluateExpression(cat, group.rows[0], columns, actual, args)
-					if err == nil {
-						resultRow[i] = val
-					}
+				val, err := evaluateExpression(cat, group.rows[0], columns, actual, args)
+				if err == nil {
+					resultRow[i] = val
 				}
 			}
 		}
 		resultRows = append(resultRows, resultRow)
+		resultGroups = append(resultGroups, group.rows)
 	}
 
-	// Build result columns for HAVING/ORDER BY evaluation
-	resultColumns := make([]ColumnDef, len(returnCols))
-	for i, name := range returnCols {
-		resultColumns[i] = ColumnDef{Name: name}
+	// HAVING and ORDER BY see the result columns (SELECT aliases) and the
+	// group's source columns, with their aggregates computed over the group
+	// (HAVING SUM(x) > 1 needs no SUM(x) in the SELECT list).
+	evalColumns := make([]ColumnDef, 0, len(returnCols)+len(columns))
+	for _, name := range returnCols {
+		evalColumns = append(evalColumns, ColumnDef{Name: name})
+	}
+	evalColumns = append(evalColumns, columns...)
+	groupExpr := func(expr query.Expression, idx int) (interface{}, error) {
+		row := append(append(make([]interface{}, 0, len(evalColumns)), resultRows[idx]...), make([]interface{}, len(columns))...)
+		if len(resultGroups[idx]) > 0 {
+			copy(row[len(returnCols):], resultGroups[idx][0])
+		}
+		if exprHasAggregate(expr) {
+			aggs, err := cat.computeAggregatesForExpr(expr, resultGroups[idx], columns, args)
+			if err != nil {
+				return nil, err
+			}
+			expr = replaceAggregatesInExpr(expr, aggs)
+		}
+		return evaluateExpression(cat, row, evalColumns, expr, args)
 	}
 
 	// Apply HAVING filter
 	if stmt.Having != nil {
 		var havingRows [][]interface{}
-		for _, row := range resultRows {
-			ok, err := evaluateWhere(cat, row, resultColumns, stmt.Having, args)
-			if err == nil && ok {
-				havingRows = append(havingRows, row)
+		var havingGroups [][][]interface{}
+		for i := range resultRows {
+			v, err := groupExpr(stmt.Having, i)
+			if err != nil {
+				return nil, nil, err
+			}
+			if toBool(v) {
+				havingRows = append(havingRows, resultRows[i])
+				havingGroups = append(havingGroups, resultGroups[i])
 			}
 		}
-		resultRows = havingRows
+		resultRows, resultGroups = havingRows, havingGroups
 	}
 
 	// Apply ORDER BY
 	if len(stmt.OrderBy) > 0 && len(resultRows) > 1 {
-		sort.SliceStable(resultRows, func(i, j int) bool {
-			for _, ob := range stmt.OrderBy {
-				vi, _ := evaluateExpression(cat, resultRows[i], resultColumns, ob.Expr, args)
-				vj, _ := evaluateExpression(cat, resultRows[j], resultColumns, ob.Expr, args)
-				cmp := compareValues(vi, vj)
+		keys := make([][]interface{}, len(resultRows))
+		for i := range resultRows {
+			keys[i] = make([]interface{}, len(stmt.OrderBy))
+			for k, ob := range stmt.OrderBy {
+				v, err := groupExpr(ob.Expr, i)
+				if err != nil {
+					return nil, nil, err
+				}
+				keys[i][k] = v
+			}
+		}
+		order := make([]int, len(resultRows))
+		for i := range order {
+			order[i] = i
+		}
+		sort.SliceStable(order, func(a, b int) bool {
+			for k, ob := range stmt.OrderBy {
+				cmp := compareValues(keys[order[a]][k], keys[order[b]][k])
 				if ob.Desc {
 					cmp = -cmp
 				}
@@ -2611,6 +2648,11 @@ func (cat *Catalog) applyOuterQueryAggregates(stmt *query.SelectStmt, filteredRo
 			}
 			return false
 		})
+		sorted := make([][]interface{}, len(resultRows))
+		for i, j := range order {
+			sorted[i] = resultRows[j]
+		}
+		resultRows = sorted
 	}
 
 	// Apply LIMIT/OFFSET

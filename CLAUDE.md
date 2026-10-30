@@ -389,6 +389,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   older reports. The remaining serialization points are DDL, RLS-enabled reads (see below),
   and the single-writer commit path.
 - **HA / clustering** — No built-in sharding, Raft/Paxos, or automatic failover.
+- **Outer queries over derived results** — a SELECT over a derived
+  table, a view evaluated as one, or a materialized CTE runs in
+  `applyOuterQuery` (`catalog_select.go`), not the table paths; its
+  grouped branch (`applyOuterQueryAggregates`) computes nested aggregates
+  with `evaluateExprWithGroupAggregatesJoin` and HAVING/ORDER BY over the
+  group's rows plus the result columns. Simple views and single CTEs are
+  inlined instead (`tryViewSelect`), so test both shapes.
 - **ORDER BY resolution** — an ORDER BY item that is not a plain result
   column gets a hidden result column that is stripped before returning:
   `addHiddenOrderByCols` (single table, including window functions),
@@ -440,8 +447,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   NULL parameters; GET_LOCK is not called). With
   `CLIENT_MULTI_STATEMENTS` the MySQL server splits a COM_QUERY with
   `query.SplitStatements` (`handleQueryText`); result senders must
-  continue `c.sequence` rather than restart at 1. `CREATE DATABASE` is a no-op
-  (`CreateDatabaseStmt`), and `START TRANSACTION WITH CONSISTENT SNAPSHOT`
+  continue `c.sequence` rather than restart at 1. `CREATE DATABASE` and `ALTER
+  DATABASE` are no-ops (`CreateDatabaseStmt`, `AlterDatabaseStmt`); `DROP
+  DATABASE` (`DB.dropDatabase`, `drop_database.go`, run from `DB.Exec`)
+  drops every object, one DROP statement each, but only for a name clients
+  used (session database, `DefaultSchemaName`, `DB.NoteDatabaseName` from
+  the handshake, USE and CREATE DATABASE); and `START TRANSACTION WITH CONSISTENT SNAPSHOT`
   is accepted without providing a snapshot, so `mysqldump
   --single-transaction` is not consistent across tables; its default mode
   is. Table locks (`pkg/engine/table_locks.go`): `LOCK TABLES t READ|WRITE`

@@ -1611,6 +1611,10 @@ func (p *Parser) parseDrop() (Statement, error) {
 		p.advance()
 	}
 
+	if isKeywordIdentifier(p.current(), "DATABASE") || isKeywordIdentifier(p.current(), "SCHEMA") {
+		return p.parseDropDatabase()
+	}
+
 	switch p.current().Type {
 	case TokenTable:
 		return p.parseDropTable()
@@ -1631,6 +1635,44 @@ func (p *Parser) parseDrop() (Statement, error) {
 	default:
 		return nil, fmt.Errorf("unexpected token after DROP: %s", p.current().Literal)
 	}
+}
+
+// parseAlterDatabase parses ALTER {DATABASE | SCHEMA} [name] options; the
+// options (character set, collation, ...) are skipped.
+func (p *Parser) parseAlterDatabase() (*AlterDatabaseStmt, error) {
+	p.advance() // consume ALTER
+	p.advance() // consume DATABASE / SCHEMA
+	stmt := &AlterDatabaseStmt{}
+	if cur := p.current(); cur.Type == TokenIdentifier {
+		switch strings.ToUpper(cur.Literal) {
+		case "CHARACTER", "CHARSET", "COLLATE", "DEFAULT", "READ", "ENCRYPTION":
+		default:
+			stmt.Name = cur.Literal
+			p.advance()
+		}
+	}
+	for p.current().Type != TokenEOF && p.current().Type != TokenSemicolon {
+		p.advance()
+	}
+	return stmt, nil
+}
+
+// parseDropDatabase parses DROP {DATABASE | SCHEMA} [IF EXISTS] name.
+func (p *Parser) parseDropDatabase() (*DropDatabaseStmt, error) {
+	p.advance() // consume DATABASE / SCHEMA
+	stmt := &DropDatabaseStmt{}
+	if p.match(TokenIf) {
+		if _, err := p.expect(TokenExists); err != nil {
+			return nil, err
+		}
+		stmt.IfExists = true
+	}
+	name, err := p.expect(TokenIdentifier)
+	if err != nil {
+		return nil, err
+	}
+	stmt.Name = name.Literal
+	return stmt, nil
 }
 
 // parseDropCollection parses DROP COLLECTION

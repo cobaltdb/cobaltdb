@@ -469,7 +469,9 @@ func (db *DB) Exec(ctx context.Context, sql string, args ...interface{}) (result
 			return Result{}, err
 		}
 	}
-	if db.autocommitRetryable(stmt) {
+	if drop, ok := stmt.(*query.DropDatabaseStmt); ok {
+		result, err = db.dropDatabase(runCtx, drop)
+	} else if db.autocommitRetryable(stmt) {
 		result, err = db.executeAutocommitWithRetry(runCtx, sql, stmt, args)
 	} else {
 		result, err = db.execute(runCtx, sql, stmt, args)

@@ -99,6 +99,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 3024
 	case errors.Is(err, context.Canceled), has("query canceled"):
 		return 1317
+	case errors.Is(err, engine.ErrDatabaseNotFound):
+		return 1008
 	case errors.Is(err, catalog.ErrTableExists):
 		return 1050
 	case errors.Is(err, catalog.ErrTableNotFound), has("table not found"),
