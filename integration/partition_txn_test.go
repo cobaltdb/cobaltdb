@@ -75,7 +75,7 @@ func copyForCrash(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	dst := filepath.Join(crash, filepath.Base(path))
-	for _, suffix := range []string{"", ".wal", "-journal"} {
+	for _, suffix := range []string{"", ".wal", "-journal", ".salt"} {
 		b, err := os.ReadFile(path + suffix)
 		if os.IsNotExist(err) {
 			continue

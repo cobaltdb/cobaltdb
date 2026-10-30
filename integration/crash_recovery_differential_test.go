@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/cobaltdb/cobaltdb/pkg/engine"
+	"github.com/cobaltdb/cobaltdb/pkg/storage"
 )
 
 // TestCrashRecoveryMatchesCleanShutdown runs each scenario's statements
@@ -20,10 +21,44 @@ import (
 // (like triggers, procedures, policies and full-text and vector indexes)
 // created since the last checkpoint were gone.
 func TestCrashRecoveryMatchesCleanShutdown(t *testing.T) {
-	scenarios := map[string]struct {
-		setup, after []string
-		checks       []string
-	}{
+	runCrashScenarios(t, func() *engine.Options {
+		return &engine.Options{CoreStorage: engine.CoreStorage{SyncMode: engine.SyncFull}}
+	})
+}
+
+// The same with encryption at rest and page compression: the WAL and pages
+// go through AEAD and zlib, so recovery takes other code paths.
+func TestCrashRecoveryEncryptedAndCompressed(t *testing.T) {
+	if testing.Short() {
+		t.Skip("slow: every scenario twice per storage mode")
+	}
+	key := make([]byte, 32)
+	for i := range key {
+		key[i] = byte(i)
+	}
+	t.Run("encrypted", func(t *testing.T) {
+		runCrashScenarios(t, func() *engine.Options {
+			o := &engine.Options{CoreStorage: engine.CoreStorage{SyncMode: engine.SyncFull}}
+			o.Security.EncryptionKey = key
+			return o
+		})
+	})
+	t.Run("compressed", func(t *testing.T) {
+		runCrashScenarios(t, func() *engine.Options {
+			o := &engine.Options{CoreStorage: engine.CoreStorage{SyncMode: engine.SyncFull}}
+			o.PageCompression.Config = storage.DefaultCompressionConfig()
+			return o
+		})
+	})
+}
+
+type crashScenario struct {
+	setup, after []string
+	checks       []string
+}
+
+func runCrashScenarios(t *testing.T, opts func() *engine.Options) {
+	scenarios := map[string]crashScenario{
 		"autoinc": {
 			setup:  []string{"CREATE TABLE a (id INT PRIMARY KEY AUTO_INCREMENT, v TEXT)", "INSERT INTO a (v) VALUES ('x')"},
 			after:  []string{"INSERT INTO a (v) VALUES ('y'), ('z')", "DELETE FROM a WHERE v = 'z'"},
@@ -115,7 +150,7 @@ func TestCrashRecoveryMatchesCleanShutdown(t *testing.T) {
 		results := map[bool]string{}
 		for _, crash := range []bool{false, true} {
 			path := filepath.Join(t.TempDir(), "c.db")
-			db, err := engine.Open(path, &engine.Options{CoreStorage: engine.CoreStorage{SyncMode: engine.SyncFull}})
+			db, err := engine.Open(path, opts())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -136,7 +171,7 @@ func TestCrashRecoveryMatchesCleanShutdown(t *testing.T) {
 			} else {
 				_ = db.Close()
 			}
-			r, err := engine.Open(reopenPath, nil)
+			r, err := engine.Open(reopenPath, opts())
 			if err != nil {
 				t.Fatalf("%s crash=%v reopen: %v", name, crash, err)
 			}
