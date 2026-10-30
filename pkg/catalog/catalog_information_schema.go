@@ -122,8 +122,9 @@ func (c *Catalog) SetStatusProvider(fn func() [][2]string) {
 
 // informationSchemaTableNames lists the information_schema tables served.
 var informationSchemaTableNames = []string{
-	"character_sets", "check_constraints", "collations", "column_statistics", "columns", "engines",
-	"events", "files", "global_status", "global_variables", "key_column_usage",
+	"character_sets", "check_constraints", "collation_character_set_applicability", "collations",
+	"column_statistics", "columns", "engines", "events", "files", "global_status", "global_variables",
+	"key_column_usage", "keywords",
 	"parameters", "partitions", "referential_constraints", "routines",
 	"schemata", "session_status", "session_variables", "statistics",
 	"table_constraints", "tables", "triggers", "views",
@@ -325,8 +326,27 @@ func (c *Catalog) informationSchemaResult(table string) (*cteResultSet, error) {
 		add("InnoDB", "DEFAULT", "CobaltDB storage engine: transactions, row-level checks and foreign keys", "YES", "NO", "YES")
 	case "collations":
 		rs.columns = []string{"COLLATION_NAME", "CHARACTER_SET_NAME", "ID", "IS_DEFAULT", "IS_COMPILED", "SORTLEN", "PAD_ATTRIBUTE"}
-		add("utf8mb4_bin", "utf8mb4", int64(46), "Yes", "Yes", int64(1), "PAD SPACE")
-		add(DefaultCollation, "utf8mb4", int64(45), "", "Yes", int64(1), "PAD SPACE")
+		for _, name := range c.reportedCollations() {
+			isDefault := ""
+			if name == DefaultCollation {
+				isDefault = "Yes"
+			}
+			pad := "NO PAD"
+			if !strings.Contains(name, "_0900_") {
+				pad = "PAD SPACE"
+			}
+			add(name, "utf8mb4", mysqlCollationIDs[name], isDefault, "Yes", int64(1), pad)
+		}
+	case "collation_character_set_applicability":
+		rs.columns = []string{"COLLATION_NAME", "CHARACTER_SET_NAME"}
+		for _, name := range c.reportedCollations() {
+			add(name, "utf8mb4")
+		}
+	case "keywords":
+		rs.columns = []string{"WORD", "RESERVED"}
+		for _, w := range query.Keywords() {
+			add(w, int64(1))
+		}
 	case "character_sets":
 		rs.columns = []string{"CHARACTER_SET_NAME", "DEFAULT_COLLATE_NAME", "DESCRIPTION", "MAXLEN"}
 		add("utf8mb4", DefaultCollation, "UTF-8 Unicode", int64(4))
@@ -760,4 +780,35 @@ var knownSystemVariables = []string{
 	"slow_query_log", "socket", "sql_auto_is_null", "sql_quote_show_create", "sql_safe_updates",
 	"ssl_cipher", "super_read_only", "table_open_cache", "version_compile_machine",
 	"version_compile_os",
+}
+
+// mysqlCollationIDs are MySQL's ids of the collations commonly declared.
+var mysqlCollationIDs = map[string]interface{}{
+	"utf8mb4_general_ci": int64(45), "utf8mb4_bin": int64(46), "utf8mb4_unicode_ci": int64(224),
+	"utf8mb4_unicode_520_ci": int64(246), "utf8mb4_0900_ai_ci": int64(255), "utf8mb4_0900_as_ci": int64(305),
+	"utf8mb4_0900_as_cs": int64(278), "utf8mb4_0900_bin": int64(309),
+}
+
+// reportedCollations lists the collations information_schema reports: the
+// common utf8mb4 ones and every collation a table or column declares, so
+// a join of TABLES or COLUMNS with COLLATIONS keeps every row.
+func (c *Catalog) reportedCollations() []string {
+	seen := make(map[string]bool)
+	for name := range mysqlCollationIDs {
+		seen[name] = true
+	}
+	for _, t := range c.sortedTables() {
+		seen[tableCollation(t)] = true
+		for _, col := range t.Columns {
+			if col.Collation != "" {
+				seen[col.Collation] = true
+			}
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for name := range seen {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
 }

@@ -1,6 +1,9 @@
 package query
 
-import "strings"
+import (
+	"sort"
+	"strings"
+)
 
 // TokenType represents the type of a token
 type TokenType int
@@ -574,6 +577,16 @@ var keywords = map[string]TokenType{
 }
 
 // LookupKeyword checks if an identifier is a keyword
+// Keywords returns the words the parser reserves, sorted.
+func Keywords() []string {
+	out := make([]string, 0, len(keywords))
+	for k := range keywords {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
 func LookupKeyword(ident string) TokenType {
 	if tok, ok := keywords[ident]; ok {
 		return tok

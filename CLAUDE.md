@@ -521,7 +521,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   the session's table filter (`Session.SetTableFilter`, set by both
   protocols from `Authenticator.HasAnyPrivilegeOnTable`) limits the
   tables and views it lists to those the user holds some privilege on,
-  as in MySQL. ENGINE reads `InnoDB` for compatibility.
+  as in MySQL. ENGINE reads `InnoDB` for compatibility. `COLLATIONS` and
+  `COLLATION_CHARACTER_SET_APPLICABILITY` list the common utf8mb4
+  collations plus every declared one (`reportedCollations`), so joins on
+  TABLE_COLLATION keep every table; `KEYWORDS` is `query.Keywords()`.
 - **MySQL expression-semantics divergences** — the wire protocol is MySQL-compatible, but a
   few expression semantics are not:
   - **Division by zero raises an error**; MySQL returns NULL for `1/0` and `1%0`. Note the

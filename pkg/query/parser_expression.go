@@ -1083,10 +1083,13 @@ func (p *Parser) parseIdentifierOrFunction() (Expression, error) {
 			p.advance()
 			return &StarExpr{Table: tok.Literal}, nil
 		}
-		col, err := p.expect(TokenIdentifier)
-		if err != nil {
-			return nil, err
+		// Any word may follow the dot, keywords included (t.AUTO_INCREMENT,
+		// t.KEY), as in MySQL.
+		col := p.current()
+		if col.Type != TokenIdentifier && !isWordToken(col) {
+			return nil, fmt.Errorf("expected IDENTIFIER, got %s", col.Literal)
 		}
+		p.advance()
 		return &QualifiedIdentifier{Table: tok.Literal, Column: col.Literal}, nil
 	}
 
@@ -1472,4 +1475,19 @@ func valueLiteral(v interface{}) Expression {
 
 func collateExpr(expr Expression, collation string) Expression {
 	return &FunctionCall{Name: CollateFunction, Args: []Expression{expr, &StringLiteral{Value: strings.ToLower(collation)}}}
+}
+
+// isWordToken reports whether tok is a keyword spelled as a word, which
+// MySQL accepts as a name after a qualifier's dot.
+func isWordToken(tok Token) bool {
+	if tok.Type == TokenEOF || tok.Type == TokenString || tok.Literal == "" {
+		return false
+	}
+	for i, r := range tok.Literal {
+		if r == '_' || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (i > 0 && r >= '0' && r <= '9') {
+			continue
+		}
+		return false
+	}
+	return LookupKeyword(tok.Literal) == tok.Type
 }
