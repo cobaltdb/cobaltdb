@@ -594,6 +594,18 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     `query.UserVariable` and `@v := e` `query.UserVarAssign`, evaluated per
     row. Such statements are never cached (the AST holds the store), and
     `hasSubqueriesInExpr` reports assignments so parallel scans stay off.
+    `CloneStatement` shares the store rather than copying it.
+  - **JSON_TABLE** (`query.JSONTable` on `TableRef.JSONTable`, parsed in
+    `json_table.go`; `catalog_json_table.go`) is expanded at the start of
+    `selectLockedInternal` (`expandJSONTables`): an uncorrelated one becomes
+    a per-query result set under its alias; a lateral one (its document
+    reads a column of a table earlier in FROM) is materialized together
+    with that table (each row followed by its JSON_TABLE rows; LEFT JOIN
+    supports only ON TRUE) into one result set that replaces the table, and
+    `alias.column` references to either are rewritten. A JSON_TABLE column
+    named like a column of that table is stored as `jtalias\x1fname`.
+    Column values convert like MySQL (wrong type or non-scalar: ON ERROR,
+    default NULL). `[INNER] JOIN` without ON is a cross join.
 - **Subqueries with set operations and ANY/ALL** — an expression
   subquery containing UNION/INTERSECT/EXCEPT is parsed as `SELECT * FROM
   (<set operation>)` (`parseSubquerySelect`), so every subquery stays a

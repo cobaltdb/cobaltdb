@@ -852,6 +852,14 @@ func (cat *Catalog) selectUnlocked(snap TableSnapshot, stmt *query.SelectStmt, a
 // during the heavy table scan so concurrent writes can proceed. Recursive calls
 // (subqueries, JOIN resolution, views) must pass canReleaseLock=false.
 func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interface{}, canReleaseLock bool) ([]string, [][]interface{}, error) {
+	if hasJSONTables(stmt) {
+		expanded, cleanup, err := cat.expandJSONTables(stmt, args)
+		if err != nil {
+			return nil, nil, err
+		}
+		defer cleanup()
+		stmt = expanded
+	}
 	if hasJoinGroups(stmt) {
 		expanded, err := cat.expandJoinGroups(stmt)
 		if err != nil {

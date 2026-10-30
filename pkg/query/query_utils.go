@@ -426,6 +426,11 @@ func collectTablesFromTableRef(ref *TableRef, tables map[string]bool) {
 		collectTablesFromSelect(ref.JoinGroup, tables)
 		return
 	}
+	if ref.JSONTable != nil {
+		// Not a table: its document may read one through a subquery.
+		collectTablesFromExpr(ref.JSONTable.Expr, tables)
+		return
+	}
 	if ref.Subquery != nil {
 		collectTablesFromSelect(ref.Subquery, tables)
 		return

@@ -26,8 +26,9 @@ type Parser struct {
 // NewParser creates a new parser for the given tokens
 func NewParser(tokens []Token) *Parser {
 	return &Parser{
-		tokens: stripSchemaQualifiers(expandNamedWindows(tokens)),
-		pos:    0,
+		tokens:   stripSchemaQualifiers(expandNamedWindows(tokens)),
+		pos:      0,
+		userVars: newUserVariablesFor(tokens),
 	}
 }
 
@@ -38,9 +39,10 @@ func NewParser(tokens []Token) *Parser {
 // names such as INSERT INTO `app`.`User` (every Prisma write).
 func NewParserStrict(tokens []Token) *Parser {
 	return &Parser{
-		tokens: stripSchemaQualifiers(expandNamedWindows(tokens)),
-		pos:    0,
-		strict: true,
+		tokens:   stripSchemaQualifiers(expandNamedWindows(tokens)),
+		pos:      0,
+		strict:   true,
+		userVars: newUserVariablesFor(tokens),
 	}
 }
 
@@ -890,9 +892,6 @@ func Parse(sql string) (Statement, error) {
 	}
 
 	parser := NewParser(tokens)
-	if tokensAssignInExpression(tokens) {
-		parser.userVars = &LocalUserVariables{}
-	}
 	parser.input = sql
 	return parser.Parse()
 }
@@ -946,11 +945,8 @@ func ParseWith(sql string, opts ParseOptions) (Statement, error) {
 		parser = NewParserStrict(tokens)
 	}
 	parser.variables = opts.Variables
-	if tokensAssignInExpression(tokens) {
+	if parser.userVars != nil && opts.UserVariables != nil {
 		parser.userVars = opts.UserVariables
-		if parser.userVars == nil {
-			parser.userVars = &LocalUserVariables{}
-		}
 	}
 	parser.input = sql
 	return parser.Parse()

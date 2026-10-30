@@ -93,6 +93,15 @@ func AssignsUserVariables(sql string) bool {
 	return tokensAssignInExpression(tokens)
 }
 
+// newUserVariablesFor gives a statement assigning user variables a store
+// of its own (ParseOptions.UserVariables replaces it).
+func newUserVariablesFor(tokens []Token) UserVariables {
+	if tokensAssignInExpression(tokens) {
+		return &LocalUserVariables{}
+	}
+	return nil
+}
+
 func tokensAssignInExpression(tokens []Token) bool {
 	// SET reads := as =, and stored bodies (CREATE TRIGGER/PROCEDURE with
 	// SET x := ...) keep their variables for when they run.

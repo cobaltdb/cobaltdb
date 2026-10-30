@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/cobaltdb/cobaltdb/pkg/engine"
+	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
 // SELECT @v := expr was a parse error, so legacy row-number and
@@ -221,5 +222,13 @@ func TestUserVariableAssignmentInCopiedStatements(t *testing.T) {
 	}
 	if got := rowsToStr(t, db, ctx, "SELECT @v1, @v2, @v3"); got != "2|2|2" {
 		t.Errorf("session variables after the statements: %q, want 2|2|2", got)
+	}
+}
+
+// The MySQL server checks COM_STMT_PREPARE statements with ParseStrict,
+// which rejected assignments, so mysql2's execute() failed.
+func TestUserVariableAssignmentParsesStrict(t *testing.T) {
+	if _, err := query.ParseStrict("SELECT @r := @r + 1 AS rn, id FROM t ORDER BY id"); err != nil {
+		t.Fatal(err)
 	}
 }

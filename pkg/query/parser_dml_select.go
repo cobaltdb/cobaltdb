@@ -484,6 +484,20 @@ func (p *Parser) parseTableRef() (*TableRef, error) {
 	if err != nil {
 		return nil, err
 	}
+	if strings.EqualFold(tok.Literal, "JSON_TABLE") && p.current().Type == TokenLParen {
+		jt, err := p.parseJSONTable()
+		if err != nil {
+			return nil, err
+		}
+		ref := &TableRef{Name: p.nextDerivedTableAlias(), JSONTable: jt}
+		p.match(TokenAs)
+		if p.current().Type != TokenIdentifier {
+			return nil, fmt.Errorf("every JSON_TABLE must have an alias")
+		}
+		ref.Alias = p.current().Literal
+		p.advance()
+		return ref, nil
+	}
 
 	ref := &TableRef{Name: tok.Literal}
 	// schema.table: the engine has one database, so a schema qualifier is
@@ -724,6 +738,11 @@ func (p *Parser) parseJoinCondition(join *JoinClause) error {
 			join.Condition = cond
 		}
 	default:
+		if (join.Type == TokenInner || join.Type == TokenJoin) && p.current().Type != TokenOn {
+			// MySQL: [INNER] JOIN without a condition is a cross join.
+			join.Type = TokenCross
+			return nil
+		}
 		if _, err := p.expect(TokenOn); err != nil {
 			return err
 		}

@@ -809,6 +809,8 @@ type TableRef struct {
 	// Name holds a generated name; the catalog runs the group as a derived
 	// table whose columns keep their table aliases (expandJoinGroups).
 	JoinGroup *SelectStmt
+	// JSONTable is JSON_TABLE(...) AS alias; Name holds a generated name.
+	JSONTable *JSONTable
 }
 
 // JoinClause represents a JOIN clause
