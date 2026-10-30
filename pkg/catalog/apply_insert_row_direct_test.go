@@ -33,7 +33,7 @@ func TestApplyInsertRowDirectBasic(t *testing.T) {
 	valueData := []byte("v-direct-10")
 
 	insertedRow, stmtInsert, skipRow, err := c.applyInsertRowDirect(
-		context.Background(), stmt, table, tree, nil, false,
+		context.Background(), stmt, table, tree, stmt.Table, nil, false,
 		rowValues, key, valueData, true,
 	)
 	if err != nil {
@@ -86,7 +86,7 @@ func TestApplyInsertRowDirectNoNeedsInsertedRows(t *testing.T) {
 	rowValues := []interface{}{int64(7)}
 
 	insertedRow, stmtInsert, skipRow, err := c.applyInsertRowDirect(
-		context.Background(), stmt, table, tree, nil, false,
+		context.Background(), stmt, table, tree, stmt.Table, nil, false,
 		rowValues, "00000000000000000007", []byte("v-7"), false,
 	)
 	if err != nil {
@@ -129,7 +129,7 @@ func TestApplyInsertRowDirectDuplicatePKReturnsError(t *testing.T) {
 	// an error, not a skip signal.
 	rowValues := []interface{}{int64(2)}
 	insertedRow, _, skipRow, err := c.applyInsertRowDirect(
-		context.Background(), stmt, table, tree, nil, false,
+		context.Background(), stmt, table, tree, stmt.Table, nil, false,
 		rowValues, "00000000000000000002", []byte("v-2-attempted"), true,
 	)
 	if err == nil {
@@ -168,7 +168,7 @@ func TestApplyInsertRowDirectDuplicatePKIgnoreSkip(t *testing.T) {
 
 	rowValues := []interface{}{int64(2)}
 	insertedRow, _, skipRow, err := c.applyInsertRowDirect(
-		context.Background(), stmt, table, tree, nil, false,
+		context.Background(), stmt, table, tree, stmt.Table, nil, false,
 		rowValues, "00000000000000000002", []byte("v-2-attempted"), true,
 	)
 	if err != nil {
@@ -210,7 +210,7 @@ func TestApplyInsertRowDirectNeedsInsertedRowsCopy(t *testing.T) {
 
 	rowValues := []interface{}{int64(99), int64(100)}
 	insertedRow, _, _, err := c.applyInsertRowDirect(
-		context.Background(), stmt, table, tree, nil, false,
+		context.Background(), stmt, table, tree, stmt.Table, nil, false,
 		rowValues, "00000000000000000099", []byte("v-99"), true,
 	)
 	if err != nil {

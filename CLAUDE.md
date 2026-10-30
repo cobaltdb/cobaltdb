@@ -289,7 +289,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `getInsertTargetTree`/`entry.treeName`; the read-your-writes overlays
   merge every partition's pending map — `pendingWriteMapsFor`), with the
   vector commit machinery matching partition tree names to their logical
-  table (`logicalTreeName`). Remaining: `refactor.md` §1.16.
+  table (`logicalTreeName`). Each row of an INSERT is routed to its own
+  partition (`partitionTreeForRow`); WAL records name the partition tree
+  ("table:partition:key") and replay resolves it (`replayTree`).
+  Partitioned DELETEs are applied directly with undo entries carrying the
+  row's tree. Any write applied before COMMIT must log through
+  `appendDirectWAL`, which makes COMMIT write a commit record for the
+  catalog txn ID (the manager commits under its own ID). Remaining: `refactor.md` §1.16.
   Do not rely on
   snapshot/repeatable-read/serializable semantics or phantom protection.
   `BeginWith` refuses `txn.Serializable` with `ErrIsolationNotSupported`

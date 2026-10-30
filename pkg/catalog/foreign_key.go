@@ -1349,7 +1349,7 @@ func (fke *ForeignKeyEnforcer) updateRowSlice(tableName string, rowKey interface
 			Type:  storage.WALUpdate,
 			Data:  walData,
 		}
-		if err := fke.catalog.wal.Append(record); err != nil {
+		if err := fke.catalog.appendDirectWAL(ts, record); err != nil {
 			return fmt.Errorf("failed to append WAL record: %w", err)
 		}
 	}
@@ -1497,7 +1497,7 @@ func (fke *ForeignKeyEnforcer) deleteRow(ctx context.Context, tableName string, 
 			Type:  storage.WALDelete,
 			Data:  walData,
 		}
-		if err := fke.catalog.wal.Append(record); err != nil {
+		if err := fke.catalog.appendDirectWAL(ts, record); err != nil {
 			return fmt.Errorf("failed to append WAL record: %w", err)
 		}
 	}

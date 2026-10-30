@@ -751,7 +751,7 @@ func (c *Catalog) applyDeleteEntryDirect(
 
 	// Log to WAL before applying change.
 	if c.wal != nil && txnActive {
-		walData, err := encodeLogicalWALData(stmt.Table, key, nil)
+		walData, err := encodeLogicalWALData(entry.treeName, key, nil) // the partition tree for a partitioned table
 		if err != nil {
 			return err
 		}
@@ -760,7 +760,7 @@ func (c *Catalog) applyDeleteEntryDirect(
 			Type:  storage.WALDelete,
 			Data:  walData,
 		}
-		if err := c.wal.Append(record); err != nil {
+		if err := c.appendDirectWAL(ts, record); err != nil {
 			return err
 		}
 	}
@@ -774,9 +774,13 @@ func (c *Catalog) applyDeleteEntryDirect(
 		copy(keyCopy2, key)
 		valueCopy2 := make([]byte, len(entry.value))
 		copy(valueCopy2, entry.value)
+		// The row's own tree: a partition tree for a partitioned table
+		// (the undo restored it into the table's unused main tree, so a
+		// rolled-back DELETE lost the row).
 		c.appendUndoEntry(undoEntry{
 			action:       undoDelete,
 			tableName:    stmt.Table,
+			tableTree:    c.tableTrees[entry.treeName],
 			key:          keyCopy2,
 			oldValue:     valueCopy2,
 			indexChanges: idxChanges,

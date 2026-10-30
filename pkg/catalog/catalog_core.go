@@ -345,6 +345,9 @@ type undoEntry struct {
 
 // catalogTxnState holds per-transaction state for multi-transaction support.
 type catalogTxnState struct {
+	// directWAL: a write applied to a tree before COMMIT logged a WAL record
+	// under txnID (appendDirectWAL), which then needs its own commit record.
+	directWAL       bool
 	txnID           uint64
 	txnActive       bool
 	undoLog         []undoEntry

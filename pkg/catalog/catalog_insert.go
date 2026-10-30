@@ -755,7 +755,17 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 		}
 
 		var skipRow bool
-		key, skipRow, insertErr = c.validateInsertRowSnapshot(table, tree, stmt, rowValues, args, compositePK, key, ts, snap.indexes, snap.fkRefs)
+		// Each row goes to its own partition: routing every row of a
+		// multi-row INSERT by the first row's value put rows into the
+		// wrong partition trees.
+		rowTree, rowTreeName := tree, snap.treeName
+		if table.Partition != nil {
+			var routeErr error
+			if rowTree, rowTreeName, routeErr = c.partitionTreeForRow(table, rowValues); routeErr != nil {
+				return rollbackInsertErr(routeErr)
+			}
+		}
+		key, skipRow, insertErr = c.validateInsertRowSnapshot(table, rowTree, stmt, rowValues, args, compositePK, key, ts, snap.indexes, snap.fkRefs)
 		if insertErr != nil {
 			break
 		}
@@ -789,13 +799,13 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 			}
 		}
 
-		if skip, err := c.resolvePKConflictSnapshot(tree, table, stmt, key, snap.pkTrees...); err != nil {
+		if skip, err := c.resolvePKConflictSnapshot(rowTree, table, stmt, key, snap.pkTrees...); err != nil {
 			insertErr = err
 			break
 		} else if skip {
 			continue
 		}
-		if c.keyInPendingWrites(snap.treeName, key) {
+		if c.keyInPendingWrites(rowTreeName, key) {
 			if stmt.ConflictAction == query.ConflictIgnore {
 				continue
 			}
@@ -815,12 +825,12 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 			}
 		} else {
 			var existingValue []byte
-			if bt, ok := tree.(*btree.BTree); ok {
+			if bt, ok := rowTree.(*btree.BTree); ok {
 				existingValue, _ = bt.GetString(key)
 			} else {
-				existingValue, _ = tree.Get([]byte(key))
+				existingValue, _ = rowTree.Get([]byte(key))
 			}
-			c.recordManagerReadTs(ts, snap.treeName, key, existingValue)
+			c.recordManagerReadTs(ts, rowTreeName, key, existingValue)
 		}
 
 		idxUpdates, skipRow, idxErr := c.buildBufferedInsertIndexesSnapshot(table, stmt, key, rowValues, ts, snap.indexes)
@@ -833,7 +843,7 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 		}
 
 		if bufErr := c.appendPendingWriteTs(ts, PendingWrite{
-			TreeName:     snap.treeName,
+			TreeName:     rowTreeName,
 			Key:          key,
 			Value:        valueData,
 			IndexUpdates: idxUpdates,
@@ -842,7 +852,7 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 			break
 		}
 		if mt, ok := ts.managerTxn.(*txn.Transaction); ok && mt != nil {
-			mt.SetWrite(snap.treeName, key, valueData)
+			mt.SetWrite(rowTreeName, key, valueData)
 		}
 
 		if needsInsertedRows {
@@ -1638,6 +1648,14 @@ func (c *Catalog) insertLocked(ctx context.Context, stmt *query.InsertStmt, args
 		if skipRow {
 			continue
 		}
+		// Each row goes to its own partition (see the buffered path).
+		rowTree, rowTreeName := tree, treeName
+		if table.Partition != nil {
+			if rowTree, rowTreeName, rowErr = c.partitionTreeForRow(table, rowValues); rowErr != nil {
+				insertErr = rowErr
+				break
+			}
+		}
 
 		// Encode row with temporal versioning.
 		// Reuse the per-transaction buffer to avoid a heap alloc per row.
@@ -1671,7 +1689,7 @@ func (c *Catalog) insertLocked(ctx context.Context, stmt *query.InsertStmt, args
 			// Buffered write path: defer B-tree mutation to commit time.
 			// Skip WAL — txn.Manager handles durability at commit.
 			bufferedRow, skipRow, bufferedErr := c.applyInsertRowBuffered(
-				stmt, table, tree, treeName, ts, rowValues, key, valueData, needsInsertedRows,
+				stmt, table, rowTree, rowTreeName, ts, rowValues, key, valueData, needsInsertedRows,
 			)
 			if bufferedErr != nil {
 				insertErr = bufferedErr
@@ -1692,7 +1710,7 @@ func (c *Catalog) insertLocked(ctx context.Context, stmt *query.InsertStmt, args
 
 		// Direct mutation path (legacy single-writer mode).
 		insertedRow, stmtInsert, skipRow, directErr := c.applyInsertRowDirect(
-			ctx, stmt, table, tree, ts, txnActive, rowValues, key, valueData, needsInsertedRows,
+			ctx, stmt, table, rowTree, rowTreeName, ts, txnActive, rowValues, key, valueData, needsInsertedRows,
 		)
 		if directErr != nil {
 			insertErr = directErr
@@ -1857,7 +1875,12 @@ func (c *Catalog) prepareInsertRow(
 		return nil, "", 0, false, fmt.Errorf("RLS policy denied INSERT on table '%s'", stmt.Table)
 	}
 
-	// Validate row constraints and resolve key
+	// Validate row constraints and resolve key (in the row's own partition)
+	if table.Partition != nil {
+		if tree, _, err = c.partitionTreeForRow(table, rowValues); err != nil {
+			return nil, "", 0, false, err
+		}
+	}
 	key, skipRow, err = c.validateInsertRow(table, tree, stmt, rowValues, args, compositePK, key, ts)
 	return rowValues, key, autoIncValue, skipRow, err
 }
@@ -2044,6 +2067,7 @@ func (c *Catalog) applyInsertRowDirect(
 	stmt *query.InsertStmt,
 	table *TableDef,
 	tree btree.TreeStore,
+	treeName string, // the partition tree for a partitioned table
 	ts *catalogTxnState,
 	txnActive bool,
 	rowValues []interface{},
@@ -2055,7 +2079,7 @@ func (c *Catalog) applyInsertRowDirect(
 	// skip-WAL rationale in reverse: here durability is per-statement,
 	// so a crash mid-loop is recoverable from the WAL).
 	if c.wal != nil && txnActive {
-		walData, walErr := encodeLogicalWALData(stmt.Table, []byte(key), valueData)
+		walData, walErr := encodeLogicalWALData(treeName, []byte(key), valueData)
 		if walErr != nil {
 			return nil, stmtInsertEntry{}, false, walErr
 		}
@@ -2064,7 +2088,7 @@ func (c *Catalog) applyInsertRowDirect(
 			Type:  storage.WALInsert,
 			Data:  walData,
 		}
-		if appendErr := c.wal.Append(record); appendErr != nil {
+		if appendErr := c.appendDirectWAL(ts, record); appendErr != nil {
 			return nil, stmtInsertEntry{}, false, appendErr
 		}
 	}
@@ -2135,7 +2159,7 @@ func (c *Catalog) applyInsertRowDirect(
 	// Build the per-statement tracker entry. The caller appends this to
 	// stmtInserts so rollbackStatementInserts can walk back the keys
 	// added by this statement on error.
-	si := stmtInsertEntry{key: []byte(key)}
+	si := stmtInsertEntry{key: []byte(key), tree: tree}
 	for _, ic := range idxChanges {
 		si.idxKeys = append(si.idxKeys, struct {
 			idxName string
@@ -2604,6 +2628,7 @@ func (c *Catalog) checkForeignKeyConstraints(table *TableDef, rowValues []interf
 // stmtInsertEntry is used to track successful row insertions for rollback.
 type stmtInsertEntry struct {
 	key     []byte
+	tree    btree.TreeStore // the row's tree (its partition's); nil: the statement's
 	idxKeys []stmtIndexKey
 }
 
@@ -2618,7 +2643,11 @@ func (c *Catalog) rollbackStatementInserts(tree btree.TreeStore, table *TableDef
 	var rollbackErr error
 	for i := len(stmtInserts) - 1; i >= 0; i-- {
 		si := stmtInserts[i]
-		if err := deleteRowKey(tree, si.key); err != nil && !errors.Is(err, btree.ErrKeyNotFound) && rollbackErr == nil {
+		rowTree := tree
+		if si.tree != nil {
+			rowTree = si.tree
+		}
+		if err := deleteRowKey(rowTree, si.key); err != nil && !errors.Is(err, btree.ErrKeyNotFound) && rollbackErr == nil {
 			rollbackErr = fmt.Errorf("delete inserted row %s: %w", string(si.key), err)
 		}
 		for _, ik := range si.idxKeys {
@@ -2639,6 +2668,24 @@ func (c *Catalog) rollbackStatementInserts(tree btree.TreeStore, table *TableDef
 	}
 	atomic.StoreInt64(&table.AutoIncSeq, savedAutoIncSeq)
 	return rollbackErr
+}
+
+// partitionTreeForRow returns the partition tree a row of a partitioned
+// table belongs to.
+func (c *Catalog) partitionTreeForRow(table *TableDef, row []interface{}) (btree.TreeStore, string, error) {
+	idx := table.GetColumnIndex(table.Partition.Column)
+	if idx < 0 || idx >= len(row) || row[idx] == nil {
+		return nil, "", fmt.Errorf("partition column '%s' value is NULL, cannot determine partition", table.Partition.Column)
+	}
+	name := table.getPartitionTreeName(row[idx])
+	if name == "" {
+		return nil, "", fmt.Errorf("no matching partition found for value %v", row[idx])
+	}
+	tree, ok := c.tableTrees[name]
+	if !ok || tree == nil {
+		return nil, "", fmt.Errorf("partition tree %s not found", name)
+	}
+	return tree, name, nil
 }
 
 // getInsertTargetTree returns the BTree for inserting a row

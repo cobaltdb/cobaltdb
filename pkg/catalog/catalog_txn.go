@@ -372,6 +372,7 @@ func (c *Catalog) putTxnState(ts *catalogTxnState) {
 	ts.pendingWrites = ts.pendingWrites[:0]
 	ts.pendingWriteMap = nil
 	ts.pendingBytes = 0
+	ts.directWAL = false
 	for k := range ts.readValues {
 		delete(ts.readValues, k)
 	}
@@ -687,7 +688,12 @@ func (c *Catalog) CommitTransaction() error {
 			managerHandledCommit = true
 		}
 	}
-	if c.wal != nil && ts != nil && ts.txnActive && !managerHandledCommit {
+	// Writes applied directly (partitioned DELETE, foreign-key actions, ...)
+	// logged their records under the catalog transaction ID, which in an
+	// autocommit statement differs from the ID the transaction manager
+	// commits under: without a commit record of their own, recovery dropped
+	// them and a committed write came back after a crash.
+	if c.wal != nil && ts != nil && ts.txnActive && (!managerHandledCommit || ts.directWAL) {
 		record := &storage.WALRecord{
 			TxnID: ts.txnID,
 			Type:  storage.WALCommit,
@@ -2494,7 +2500,7 @@ func (c *Catalog) ReplayWALOps(ops []storage.WALReplayOp) error {
 			if err != nil {
 				return fmt.Errorf("invalid WAL replay key for txn %d: %w", op.TxnID, err)
 			}
-			tree, exists := c.tableTrees[tableName]
+			tree, rowKey, exists := c.replayTree(tableName, rowKey)
 			if !exists {
 				continue
 			}
@@ -2512,7 +2518,7 @@ func (c *Catalog) ReplayWALOps(ops []storage.WALReplayOp) error {
 			if err != nil {
 				return fmt.Errorf("invalid WAL replay delete key for txn %d: %w", op.TxnID, err)
 			}
-			tree, exists := c.tableTrees[tableName]
+			tree, rowKey, exists := c.replayTree(tableName, rowKey)
 			if !exists {
 				continue
 			}
@@ -2548,6 +2554,18 @@ func parseReplayWALKeyValue(data []byte) (string, []byte, error) {
 
 const maxCatalogLogicalWALDataBytes = storage.WALMaxRecordDataSize
 
+// appendDirectWAL logs the WAL record of a write applied to its tree
+// before COMMIT; CommitTransaction then writes a commit record for ts.txnID.
+func (c *Catalog) appendDirectWAL(ts *catalogTxnState, record *storage.WALRecord) error {
+	if err := c.wal.Append(record); err != nil {
+		return err
+	}
+	if ts != nil {
+		ts.directWAL = true
+	}
+	return nil
+}
+
 func encodeLogicalWALData(treeName string, key []byte, value []byte) ([]byte, error) {
 	if treeName == "" {
 		return nil, fmt.Errorf("WAL tree name cannot be empty")
@@ -2571,6 +2589,24 @@ func encodeLogicalWALData(treeName string, key []byte, value []byte) ([]byte, er
 	copy(data[4+len(treeName)+1:], key)
 	copy(data[4+keyLen:], value)
 	return data, nil
+}
+
+// replayTree returns the tree a WAL record of tableName applies to. Rows
+// of a partitioned table live in its partition trees ("table:partition"),
+// whose records read "table:partition:rowKey"; parseReplayWALKey splits at
+// the first colon, so replay put them into the table's main tree, which
+// partitioned tables do not use, and every committed write to a
+// partitioned table was lost in a crash. Partition names hold no colon.
+func (c *Catalog) replayTree(tableName, rowKey string) (btree.TreeStore, string, bool) {
+	if t := c.tables[tableName]; t != nil && t.Partition != nil {
+		if i := strings.IndexByte(rowKey, ':'); i > 0 {
+			if tree, ok := c.tableTrees[tableName+":"+rowKey[:i]]; ok {
+				return tree, rowKey[i+1:], true
+			}
+		}
+	}
+	tree, ok := c.tableTrees[tableName]
+	return tree, rowKey, ok
 }
 
 func parseReplayWALKey(key string) (string, string, error) {

@@ -1682,7 +1682,7 @@ func (c *Catalog) applyUpdateEntryDirect(
 				Type:  storage.WALDelete,
 				Data:  deleteData,
 			}
-			if err := c.wal.Append(deleteRecord); err != nil {
+			if err := c.appendDirectWAL(ts, deleteRecord); err != nil {
 				return nil, err
 			}
 			walData, err := encodeLogicalWALData(entry.treeName, newKey, newValueData)
@@ -1694,7 +1694,7 @@ func (c *Catalog) applyUpdateEntryDirect(
 				Type:  storage.WALInsert,
 				Data:  walData,
 			}
-			if err := c.wal.Append(insertRecord); err != nil {
+			if err := c.appendDirectWAL(ts, insertRecord); err != nil {
 				return nil, err
 			}
 		} else {
@@ -1707,7 +1707,7 @@ func (c *Catalog) applyUpdateEntryDirect(
 				Type:  storage.WALUpdate,
 				Data:  walData,
 			}
-			if err := c.wal.Append(record); err != nil {
+			if err := c.appendDirectWAL(ts, record); err != nil {
 				return nil, err
 			}
 		}
