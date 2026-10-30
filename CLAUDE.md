@@ -599,7 +599,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   CHAR/VARCHAR(n) characters, TINYINT/SMALLINT/MEDIUMINT ranges, and
   DECIMAL(p,s) rounding and integer digits. INT and INTEGER are 64-bit
   (INTEGER is the engine's int64 type, as in SQLite; do not give it a
-  32-bit range).
+  32-bit range). information_schema nevertheless reports declared INTEGER
+  as `int`, MySQL's meaning, which ORMs (Prisma) compare against.
 - **Generated columns** — `AS (expr) [VIRTUAL | STORED]` columns are all
   stored. `ColumnDef.Generated` keeps the expression as SQL text
   (`generatedColumnSQL` checks it parses back), and

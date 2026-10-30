@@ -60,6 +60,12 @@ var mysqlLiteralDefault = regexp.MustCompile(`(?i)^('.*'|-?[0-9.]+([eE][-+]?[0-9
 // mysqlDefaultText is a DEFAULT clause's value: literals as they are, other
 // expressions in parentheses as MySQL 8 requires.
 func mysqlDefaultText(def string) string {
+	switch strings.ToUpper(def) { // MySQL stores BOOLEAN defaults as 1/0
+	case "TRUE":
+		return "'1'"
+	case "FALSE":
+		return "'0'"
+	}
 	if mysqlLiteralDefault.MatchString(def) {
 		return def
 	}

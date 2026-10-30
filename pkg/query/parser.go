@@ -31,9 +31,12 @@ func NewParser(tokens []Token) *Parser {
 
 // NewParserStrict creates a parser in strict mode that errors on malformed token sequences
 // rather than silently tolerating mismatches.
+// It preprocesses the tokens like NewParser: without that, the MySQL
+// server's COM_STMT_PREPARE check (which uses it) rejected schema-qualified
+// names such as INSERT INTO `app`.`User` (every Prisma write).
 func NewParserStrict(tokens []Token) *Parser {
 	return &Parser{
-		tokens: tokens,
+		tokens: stripSchemaQualifiers(expandNamedWindows(tokens)),
 		pos:    0,
 		strict: true,
 	}

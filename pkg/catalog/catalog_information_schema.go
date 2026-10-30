@@ -384,6 +384,10 @@ func columnDefaultValue(def string) interface{} {
 	switch {
 	case def == "" || strings.EqualFold(def, "NULL"):
 		return nil
+	case strings.EqualFold(def, "TRUE"): // MySQL stores BOOLEAN defaults as 1/0
+		return "1"
+	case strings.EqualFold(def, "FALSE"):
+		return "0"
 	case len(def) >= 2 && def[0] == '\'' && def[len(def)-1] == '\'':
 		return strings.ReplaceAll(def[1:len(def)-1], "''", "'")
 	}
@@ -648,9 +652,11 @@ func mysqlDeclaredColumnType(sqlType string) (declaredColumnType, bool) {
 	switch base {
 	case "TINYINT", "SMALLINT", "MEDIUMINT", "INT", "INTEGER", "BIGINT":
 		if base == "INTEGER" {
-			// INTEGER is the engine's 64-bit integer type (as in SQLite).
-			base = "BIGINT"
-			d.dataType, d.columnType = "bigint", strings.Replace(d.columnType, "integer", "bigint", 1)
+			// MySQL's INTEGER is INT. (Both keep the engine's 64-bit range
+			// on write; reporting INTEGER as bigint made ORMs that declare
+			// INTEGER columns - Prisma's Int - read them back as BigInt.)
+			base = "INT"
+			d.dataType, d.columnType = "int", strings.Replace(d.columnType, "integer", "int", 1)
 		}
 		digits := intDigits[base]
 		if base == "BIGINT" && unsigned {

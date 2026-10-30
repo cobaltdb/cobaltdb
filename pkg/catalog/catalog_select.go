@@ -2752,37 +2752,44 @@ func (cat *Catalog) applyOuterQueryProjection(stmt *query.SelectStmt, filteredRo
 		selectCols[i] = selectColInfo{name: m.name, index: i}
 	}
 
-	// Add hidden ORDER BY columns from view that aren't in the outer SELECT
+	// Add hidden ORDER BY columns for items that are not result columns:
+	// a column of the derived table or view, or any other expression
+	// (UPPER(x), BINARY x, d.col), evaluated on each row. Expressions used
+	// to be skipped silently, so ORDER BY BINARY table_name over
+	// information_schema (Prisma's introspection) returned unsorted rows.
 	hiddenViewOrderByCols := 0
-	if len(stmt.OrderBy) > 0 {
-		for _, ob := range stmt.OrderBy {
-			if ident, ok := ob.Expr.(*query.Identifier); ok {
-				// Check if this column is already in selectCols
-				found := false
-				for _, sc := range selectCols {
-					if strings.EqualFold(sc.name, ident.Name) {
-						found = true
-						break
-					}
-				}
-				if !found {
-					// Check if it's a view column
-					for j, vc := range viewCols {
-						if strings.EqualFold(vc, ident.Name) {
-							// Add as hidden column and append values from view rows
-							selectCols = append(selectCols, selectColInfo{name: vc, index: len(mappings) + hiddenViewOrderByCols})
-							for k := range resultRows {
-								if j < len(filteredRows[k]) {
-									resultRows[k] = append(resultRows[k], filteredRows[k][j])
-								}
-							}
-							hiddenViewOrderByCols++
-							break
+	for obIdx, ob := range stmt.OrderBy {
+		if resolveOrderByColumnIndex(ob.Expr, obIdx, selectCols) >= 0 {
+			continue
+		}
+		if ident, ok := ob.Expr.(*query.Identifier); ok {
+			added := false
+			for j, vc := range viewCols {
+				if strings.EqualFold(vc, ident.Name) {
+					selectCols = append(selectCols, selectColInfo{name: vc, index: len(mappings) + hiddenViewOrderByCols})
+					for k := range resultRows {
+						if j < len(filteredRows[k]) {
+							resultRows[k] = append(resultRows[k], filteredRows[k][j])
 						}
 					}
+					hiddenViewOrderByCols++
+					added = true
+					break
 				}
 			}
+			if added {
+				continue
+			}
 		}
+		selectCols = append(selectCols, selectColInfo{name: "__orderby_" + strconv.Itoa(obIdx), index: len(mappings) + hiddenViewOrderByCols})
+		for k := range resultRows {
+			val, err := evaluateExpression(cat, filteredRows[k], columns, ob.Expr, args)
+			if err != nil {
+				return nil, nil, fmt.Errorf("ORDER BY: %w", err)
+			}
+			resultRows[k] = append(resultRows[k], val)
+		}
+		hiddenViewOrderByCols++
 	}
 
 	// Apply ORDER BY
