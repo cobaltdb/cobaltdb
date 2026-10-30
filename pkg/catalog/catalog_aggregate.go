@@ -1457,6 +1457,8 @@ func collectAggregatesFromExpr(expr query.Expression, result *[]*query.FunctionC
 		collectAggregatesFromExpr(e.Expr, result)
 	case *query.AliasExpr:
 		collectAggregatesFromExpr(e.Expr, result)
+	case *query.UserVarAssign:
+		collectAggregatesFromExpr(e.Value, result)
 	case *query.BetweenExpr:
 		collectAggregatesFromExpr(e.Expr, result)
 		collectAggregatesFromExpr(e.Lower, result)
@@ -1652,6 +1654,8 @@ func resolveAggregateInExpr(expr query.Expression, selectCols []selectColInfo, r
 			Expr: resolveAggregateInExpr(e.Expr, selectCols, row),
 			Not:  e.Not,
 		}
+	case *query.UserVarAssign:
+		return &query.UserVarAssign{Name: e.Name, Value: resolveAggregateInExpr(e.Value, selectCols, row), Store: e.Store}
 	default:
 		return e
 	}
@@ -1732,6 +1736,8 @@ func replaceAggregatesInExpr(expr query.Expression, aggResults map[*query.Functi
 			Expr:  replaceAggregatesInExpr(e.Expr, aggResults),
 			Alias: e.Alias,
 		}
+	case *query.UserVarAssign:
+		return &query.UserVarAssign{Name: e.Name, Value: replaceAggregatesInExpr(e.Value, aggResults), Store: e.Store}
 	default:
 		return e
 	}

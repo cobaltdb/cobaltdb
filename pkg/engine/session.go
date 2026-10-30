@@ -230,6 +230,25 @@ func (s *Session) variable(name string) (interface{}, bool) {
 	return v, ok
 }
 
+// UserVariable returns user variable name (without the @), NULL when
+// unset; with SetUserVariable it is the query.UserVariables a statement
+// assigning variables (SELECT @n := ...) uses.
+func (s *Session) UserVariable(name string) interface{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.userVars[strings.ToUpper(name)]
+}
+
+// SetUserVariable sets user variable name (without the @).
+func (s *Session) SetUserVariable(name string, v interface{}) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.userVars == nil {
+		s.userVars = make(map[string]interface{})
+	}
+	s.userVars[strings.ToUpper(name)] = v
+}
+
 // systemVarName normalizes @@SESSION.x, @@GLOBAL.x, SESSION x, @@x and x
 // to X.
 func systemVarName(name string) string {

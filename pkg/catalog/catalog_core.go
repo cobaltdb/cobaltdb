@@ -2220,6 +2220,11 @@ func resolveOuterRefsInExpr(expr query.Expression, outerRow []interface{}, outer
 			return &query.AliasExpr{Expr: inner, Alias: e.Alias}
 		}
 		return e
+	case *query.UserVarAssign:
+		if v := resolveOuterRefsInExpr(e.Value, outerRow, outerColumns, innerTables); v != e.Value {
+			return &query.UserVarAssign{Name: e.Name, Value: v, Store: e.Store}
+		}
+		return e
 	default:
 		return e
 	}
@@ -2630,6 +2635,10 @@ func exprToSQL(expr query.Expression) string {
 		return "*"
 	case *query.AliasExpr:
 		return exprToSQL(e.Expr) + " AS " + e.Alias
+	case *query.UserVariable:
+		return "@" + e.Name
+	case *query.UserVarAssign:
+		return "@" + e.Name + " := " + exprToSQL(e.Value)
 	case *query.BinaryExpr:
 		left := exprToSQL(e.Left)
 		right := exprToSQL(e.Right)
@@ -3326,6 +3335,10 @@ func hasSubqueriesInExpr(expr query.Expression) bool {
 		return hasSubqueriesInExpr(e.Pattern)
 	case *query.AliasExpr:
 		return hasSubqueriesInExpr(e.Expr)
+	case *query.UserVarAssign:
+		// Assignments run in row order on the query's goroutine, like
+		// subqueries: the parallel paths would interleave them.
+		return true
 	default:
 		return false
 	}

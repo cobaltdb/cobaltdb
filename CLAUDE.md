@@ -586,8 +586,14 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     string, read as an unsigned number (`HexNumber`) only by arithmetic and
     numeric comparisons (`query.NumericHexOperands`), numeric columns
     (`hexForColumn` on INSERT/UPDATE/DEFAULT/PK keys) and numeric CASTs
-    (`CastExpr.Operand`); serialized as `X'..'`. `:=` lexes as `TokenAssign` and is accepted only in SET;
-    `SELECT @v := expr` is a parse error.
+    (`CastExpr.Operand`); serialized as `X'..'`. `:=` lexes as `TokenAssign`;
+    SET reads it as `=`. A statement assigning user variables in an
+    expression (`SELECT @r := @r + 1 ...`, `query.AssignsUserVariables`;
+    not CREATE bodies) is parsed with a `query.UserVariables` store (the
+    engine's `Session`, else a statement-local one): `@v` becomes
+    `query.UserVariable` and `@v := e` `query.UserVarAssign`, evaluated per
+    row. Such statements are never cached (the AST holds the store), and
+    `hasSubqueriesInExpr` reports assignments so parallel scans stay off.
 - **Subqueries with set operations and ANY/ALL** — an expression
   subquery containing UNION/INTERSECT/EXCEPT is parsed as `SELECT * FROM
   (<set operation>)` (`parseSubquerySelect`), so every subquery stays a

@@ -90,6 +90,11 @@ func (db *DB) getPreparedStatement(sql string, args ...interface{}) (query.State
 	if n := query.CountPlaceholders(sql); n > len(args) {
 		return nil, fmt.Errorf("statement has %d placeholder(s) but %d argument(s) were provided", n, len(args))
 	}
+	// The AST of a statement assigning user variables holds its own
+	// variable store; a cached one would carry values between executions.
+	if query.AssignsUserVariables(sql) {
+		return query.Parse(sql)
+	}
 
 	// First check plan cache if enabled (more sophisticated caching with size limits)
 	if db.planCache != nil {
@@ -178,9 +183,16 @@ func (db *DB) parseForSession(ctx context.Context, sql string, args []interface{
 	if sess != nil && query.SessionDependent(sql) && sess.hasVariables() {
 		opts.Variables = sess.variable
 	}
+	// A statement assigning user variables (SELECT @n := ...) reads and
+	// writes them while it runs; its AST holds the store, so it is never
+	// cached.
+	assigns := query.AssignsUserVariables(sql)
+	if assigns && sess != nil {
+		opts.UserVariables = sess
+	}
 	var stmt query.Statement
 	var err error
-	if opts.DoubleQuotedStrings || opts.Variables != nil {
+	if opts.DoubleQuotedStrings || opts.Variables != nil || assigns {
 		if n := query.CountPlaceholders(sql); n > len(args) {
 			return nil, fmt.Errorf("parse error: statement has %d placeholder(s) but %d argument(s) were provided", n, len(args))
 		}

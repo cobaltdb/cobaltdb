@@ -840,7 +840,7 @@ func (p *Parser) parsePrimary() (Expression, error) {
 			if p.current().Type == TokenLParen {
 				return p.parseFunctionCall(tok.Literal)
 			}
-			return p.identifierExpr(tok.Literal), nil
+			return p.userVariableExpr(tok.Literal)
 		}
 		return nil, fmt.Errorf("unexpected token: %s", p.current().Literal)
 	}
@@ -1120,7 +1120,7 @@ func (p *Parser) parseIdentifierOrFunction() (Expression, error) {
 		}, nil
 	}
 
-	return p.identifierExpr(tok.Literal), nil
+	return p.userVariableExpr(tok.Literal)
 }
 
 // extractFieldToFunc maps an EXTRACT() field name to the equivalent scalar

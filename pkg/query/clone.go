@@ -36,6 +36,11 @@ func cloneASTValue(v reflect.Value) reflect.Value {
 		if v.IsNil() {
 			return reflect.Zero(v.Type())
 		}
+		// A statement's user variable store is shared by its copies: the
+		// assignments of the copy that runs must reach it.
+		if _, ok := v.Interface().(UserVariables); ok {
+			return v
+		}
 		cloned := cloneASTValue(v.Elem())
 		out := reflect.New(v.Type()).Elem()
 		out.Set(cloned)

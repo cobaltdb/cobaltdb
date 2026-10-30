@@ -19,6 +19,7 @@ type Parser struct {
 	strict                 bool // When true, expect() errors instead of silently advancing on known-token mismatches
 	stopAtMatchAgainstMode bool
 	variables              func(name string) (interface{}, bool) // ParseWithVariables
+	userVars               UserVariables                         // ParseOptions.UserVariables
 	input                  string                                // the SQL text, for result column names
 }
 
@@ -889,6 +890,9 @@ func Parse(sql string) (Statement, error) {
 	}
 
 	parser := NewParser(tokens)
+	if tokensAssignInExpression(tokens) {
+		parser.userVars = &LocalUserVariables{}
+	}
 	parser.input = sql
 	return parser.Parse()
 }
@@ -918,6 +922,10 @@ type ParseOptions struct {
 	DoubleQuotedStrings bool
 	// Strict is ParseStrict's mode.
 	Strict bool
+	// UserVariables, when the statement assigns user variables in an
+	// expression (AssignsUserVariables), is where its @variables are read
+	// and written at evaluation time; nil gives it a store of its own.
+	UserVariables UserVariables
 }
 
 // ParseWith parses sql with opts.
@@ -938,6 +946,12 @@ func ParseWith(sql string, opts ParseOptions) (Statement, error) {
 		parser = NewParserStrict(tokens)
 	}
 	parser.variables = opts.Variables
+	if tokensAssignInExpression(tokens) {
+		parser.userVars = opts.UserVariables
+		if parser.userVars == nil {
+			parser.userVars = &LocalUserVariables{}
+		}
+	}
 	parser.input = sql
 	return parser.Parse()
 }

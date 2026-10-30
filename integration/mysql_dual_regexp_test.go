@@ -24,7 +24,7 @@ func TestMySQLDualRegexpAndSetAssign(t *testing.T) {
 		{"regexp_substr", `SELECT REGEXP_SUBSTR('abc def ghi', '[a-z]+', 1, 2), REGEXP_SUBSTR('abc', 'x'), REGEXP_SUBSTR(NULL, 'a'), REGEXP_SUBSTR('ABC', 'b', 1, 1, 'i')`, "def|NULL|NULL|B"},
 		{"regexp_instr", `SELECT REGEXP_INSTR('dog cat dog', 'dog'), REGEXP_INSTR('dog cat dog', 'dog', 2), REGEXP_INSTR('dog cat dog', 'dog', 1, 2, 1), REGEXP_INSTR('çay çay', 'ay', 3), REGEXP_INSTR('a', 'b')`, "1|9|12|6|0"},
 		{"regexp bad position", `SELECT REGEXP_INSTR('abc', 'a', 9)`, "ERR:index out of bounds in regular expression search"},
-		{"assign in select", `SELECT @x := 5`, "ERR:parse error: unexpected token after statement: :="},
+		{"assign in select", `SELECT @x := 5`, "5"},
 	})
 
 	sctx := engine.WithSession(ctx, engine.NewSession())
