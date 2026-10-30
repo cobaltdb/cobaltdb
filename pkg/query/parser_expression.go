@@ -683,7 +683,14 @@ func (p *Parser) parsePrimary() (Expression, error) {
 	case TokenNumber:
 		return p.parseNumber()
 	case TokenString:
-		return p.parseString()
+		lit, err := p.parseString()
+		// Adjacent string literals are one string ('a' 'b' is 'ab'), as
+		// in MySQL and standard SQL.
+		for err == nil && p.current().Type == TokenString {
+			lit.(*StringLiteral).Value += p.current().Literal
+			p.advance()
+		}
+		return lit, err
 	case TokenDefault:
 		// `DEFAULT` as a value (INSERT ... VALUES (..., DEFAULT)).
 		p.advance()

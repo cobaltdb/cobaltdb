@@ -380,11 +380,22 @@ func (p *Parser) parseSelectItem() (Expression, error) {
 	}
 
 	// AS alias?
+	// MySQL also takes a string as the alias (AS 'name', Rails writes it).
 	if p.match(TokenAs) {
+		if p.current().Type == TokenString {
+			alias := p.current()
+			p.advance()
+			return &AliasExpr{Expr: expr, Alias: alias.Literal}, nil
+		}
 		alias, err := p.expect(TokenIdentifier)
 		if err != nil {
 			return nil, err
 		}
+		expr = &AliasExpr{Expr: expr, Alias: alias.Literal}
+	} else if _, literal := expr.(*StringLiteral); p.current().Type == TokenString && !literal {
+		// SELECT 3 'three' (after a string literal, MySQL joins the two).
+		alias := p.current()
+		p.advance()
 		expr = &AliasExpr{Expr: expr, Alias: alias.Literal}
 	} else if p.current().Type == TokenIdentifier && !isStructuralKeyword(p.current().Type) {
 		// Implicit alias (no AS keyword): SELECT expr alias.
