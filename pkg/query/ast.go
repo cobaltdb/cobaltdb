@@ -1694,12 +1694,28 @@ type AnalyzeStmt struct {
 func (s *AnalyzeStmt) nodeType() string { return "AnalyzeStmt" }
 func (s *AnalyzeStmt) statementNode()   {}
 
-// LockTablesStmt is MySQL's LOCK TABLES ... / UNLOCK TABLES, accepted as a
-// no-op so mysqldump output imports: statements are already isolated by
-// the engine's own locking and transactions.
+// LockTablesStmt is MySQL's LOCK TABLES t READ|WRITE, ... / UNLOCK
+// TABLES, and FLUSH TABLES WITH READ LOCK (Global). The engine holds back
+// other sessions' writes to locked tables (pkg/engine/table_locks.go).
 type LockTablesStmt struct {
 	Unlock bool
+	Global bool
+	Tables []LockedTable
 }
+
+// LockedTable is one table of LOCK TABLES.
+type LockedTable struct {
+	Name  string
+	Write bool
+}
+
+// FlushStmt is a MySQL FLUSH statement other than FLUSH TABLES WITH READ
+// LOCK (FLUSH TABLES, PRIVILEGES, LOGS, STATUS, ...): accepted, nothing to
+// do (tables have no cache to close, grants apply at once).
+type FlushStmt struct{}
+
+func (s *FlushStmt) nodeType() string { return "FlushStmt" }
+func (s *FlushStmt) statementNode()   {}
 
 func (s *LockTablesStmt) nodeType() string { return "LockTablesStmt" }
 func (s *LockTablesStmt) statementNode()   {}

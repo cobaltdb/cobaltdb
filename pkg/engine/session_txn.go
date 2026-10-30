@@ -32,6 +32,10 @@ func (db *DB) sessionTxnPrologue(ctx context.Context, sess *Session, stmt query.
 	case *query.RollbackStmt:
 		return !active && s.ToSavepoint == "", nil, nil
 	case *query.BeginStmt:
+		// MySQL: starting a transaction releases the session's table locks.
+		if db.tableLocks != nil {
+			db.tableLocks.release(sess)
+		}
 		if active {
 			_, err = db.execute(ctx, "", &query.CommitStmt{}, nil)
 		}

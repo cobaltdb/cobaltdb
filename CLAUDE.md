@@ -434,7 +434,20 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `query.SplitStatements` (`handleQueryText`); result senders must
   continue `c.sequence` rather than restart at 1. `CREATE DATABASE` is a no-op
   (`CreateDatabaseStmt`), and `START TRANSACTION WITH CONSISTENT SNAPSHOT`
-  is accepted without providing a snapshot.
+  is accepted without providing a snapshot, so `mysqldump
+  --single-transaction` is not consistent across tables; its default mode
+  is. Table locks (`pkg/engine/table_locks.go`): `LOCK TABLES t READ|WRITE`
+  and `FLUSH TABLES WITH READ LOCK` belong to the session and hold back
+  other sessions' writes to the locked tables (any table for the global
+  lock) - statements in `DB.execute` (`enterTableWrite`, by
+  `query.RequiredTableAccess` non-SELECT actions) and COMMITs (by
+  `Catalog.PendingWriteTables`, also in `Tx.Commit`) - until UNLOCK
+  TABLES, another LOCK TABLES, BEGIN or `ReleaseSessionLocks`; reads are
+  never blocked, and a write to an own READ-locked table fails (1099).
+  Writers hold `tableLockManager.gate` shared while they check and write;
+  a new lock drains it, so no write straddles the lock. Waits end after
+  50 s (1205) or with the statement's context. Other FLUSH statements are
+  accepted (`FlushStmt`).
   SQL-level `PREPARE`/`EXECUTE`/`DEALLOCATE PREPARE` keep statement text
   in the session (`Session.prepared`, `pkg/engine/prepared_sql.go`);
   EXECUTE parses it again with `parseForSession` (the parse step of

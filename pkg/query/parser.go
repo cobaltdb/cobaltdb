@@ -170,12 +170,10 @@ func (p *Parser) parseStatement() (Statement, error) {
 		}
 		if (isKeywordIdentifier(p.current(), "LOCK") || isKeywordIdentifier(p.current(), "UNLOCK")) &&
 			(p.peek().Type == TokenTables || p.peek().Type == TokenTable) {
-			stmt := &LockTablesStmt{Unlock: isKeywordIdentifier(p.current(), "UNLOCK")}
-			// The table list and lock modes are not used.
-			for p.current().Type != TokenEOF && p.current().Type != TokenSemicolon {
-				p.advance()
-			}
-			return stmt, nil
+			return p.parseLockTables()
+		}
+		if isKeywordIdentifier(p.current(), "FLUSH") {
+			return p.parseFlush()
 		}
 		return nil, fmt.Errorf("unexpected token: %s", p.current().Literal)
 	}
@@ -1344,4 +1342,76 @@ func tableNamePosition(prev []Token, stmtStart, depth int) bool {
 		}
 	}
 	return false
+}
+
+// parseLockTables parses LOCK TABLES t [[AS] alias] {READ [LOCAL] |
+// [LOW_PRIORITY] WRITE}, ... and UNLOCK TABLES.
+func (p *Parser) parseLockTables() (Statement, error) {
+	if isKeywordIdentifier(p.current(), "UNLOCK") {
+		p.advance()
+		p.advance() // TABLES
+		return &LockTablesStmt{Unlock: true}, nil
+	}
+	p.advance()
+	p.advance() // TABLES
+	stmt := &LockTablesStmt{}
+	for {
+		name := p.current()
+		if name.Type == TokenEOF || name.Type == TokenSemicolon {
+			return nil, fmt.Errorf("expected a table name in LOCK TABLES")
+		}
+		p.advance()
+		if p.current().Type == TokenAs {
+			p.advance()
+			p.advance()
+		} else if p.current().Type == TokenIdentifier && !isKeywordIdentifier(p.current(), "READ") &&
+			!isKeywordIdentifier(p.current(), "WRITE") && !isKeywordIdentifier(p.current(), "LOW_PRIORITY") {
+			p.advance() // alias
+		}
+		write := false
+		switch {
+		case isKeywordIdentifier(p.current(), "READ"):
+			p.advance()
+			if isKeywordIdentifier(p.current(), "LOCAL") {
+				p.advance()
+			}
+		case isKeywordIdentifier(p.current(), "LOW_PRIORITY"), isKeywordIdentifier(p.current(), "WRITE"):
+			if isKeywordIdentifier(p.current(), "LOW_PRIORITY") {
+				p.advance()
+			}
+			if !isKeywordIdentifier(p.current(), "WRITE") {
+				return nil, fmt.Errorf("expected WRITE in LOCK TABLES, got %s", p.current().Literal)
+			}
+			p.advance()
+			write = true
+		default:
+			return nil, fmt.Errorf("expected READ or WRITE in LOCK TABLES, got %s", p.current().Literal)
+		}
+		stmt.Tables = append(stmt.Tables, LockedTable{Name: name.Literal, Write: write})
+		if !p.match(TokenComma) {
+			return stmt, nil
+		}
+	}
+}
+
+// parseFlush parses FLUSH [NO_WRITE_TO_BINLOG | LOCAL] options; FLUSH
+// TABLES [t, ...] WITH READ LOCK is a global read lock.
+func (p *Parser) parseFlush() (Statement, error) {
+	p.advance()
+	if isKeywordIdentifier(p.current(), "NO_WRITE_TO_BINLOG") || isKeywordIdentifier(p.current(), "LOCAL") {
+		p.advance()
+	}
+	if p.current().Type == TokenEOF || p.current().Type == TokenSemicolon {
+		return nil, fmt.Errorf("expected a FLUSH option")
+	}
+	var words []string
+	for p.current().Type != TokenEOF && p.current().Type != TokenSemicolon {
+		words = append(words, strings.ToUpper(p.current().Literal))
+		p.advance()
+	}
+	text := strings.Join(words, " ")
+	if (words[0] == "TABLES" || words[0] == "TABLE") && strings.HasSuffix(text, "WITH READ LOCK") {
+		return &LockTablesStmt{Global: true}, nil
+	}
+	return &FlushStmt{}, nil
 }

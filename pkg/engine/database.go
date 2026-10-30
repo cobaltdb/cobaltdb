@@ -123,6 +123,8 @@ type DB struct {
 
 	// namedLocks holds the MySQL named locks (GET_LOCK) of all sessions.
 	namedLocks namedLocks
+	// tableLocks holds LOCK TABLES / FLUSH TABLES WITH READ LOCK locks.
+	tableLocks *tableLockManager
 
 	// autocommitRetryMu lets a re-run of a conflicting autocommit write
 	// (executeAutocommitWithRetry) run without new autocommit writes.
@@ -395,6 +397,16 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 			return Result{}, fmt.Errorf("context cancelled: %w", ctx.Err())
 		default:
 		}
+	}
+
+	// Writes wait for other sessions' table locks (table_locks.go); the
+	// gate stays held through the autocommit COMMIT registered below.
+	if db.tableLocks != nil {
+		var exitWrite func()
+		if ctx, exitWrite, err = db.enterTableWrite(ctx, stmt); err != nil {
+			return Result{}, err
+		}
+		defer exitWrite()
 	}
 
 	// Handle autocommit mode for write operations when WAL is enabled
@@ -723,6 +735,8 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 		}
 		return result, err
 	case *query.LockTablesStmt:
+		return db.executeLockTables(ctx, s)
+	case *query.FlushStmt:
 		return Result{}, nil
 	case *query.ReindexStmt:
 		if err := db.catalog.Reindex(s.Name); err != nil {

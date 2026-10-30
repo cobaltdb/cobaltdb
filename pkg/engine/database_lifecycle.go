@@ -421,6 +421,7 @@ func Open(path string, opts *Options) (*DB, error) {
 		backend:      backend,
 		options:      opts,
 		stmtCache:    make(map[string]*cachedStmt),
+		tableLocks:   newTableLockManager(),
 		stmtLRU:      newStmtLRUList(),
 		metrics:      collector,
 		shutdownCh:   make(chan struct{}),

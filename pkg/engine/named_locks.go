@@ -141,6 +141,9 @@ func (l *namedLocks) owner(name string) (*Session, error) {
 func (db *DB) ReleaseSessionLocks(s *Session) {
 	if s != nil {
 		db.namedLocks.releaseAll(s)
+		if db.tableLocks != nil {
+			db.tableLocks.release(s)
+		}
 	}
 }
 

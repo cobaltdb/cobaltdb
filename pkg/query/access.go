@@ -107,8 +107,17 @@ func RequiredTableAccess(stmt Statement) (checks []TableAccess, adminOnly, table
 			}
 		}
 	case *LockTablesStmt:
-		// A no-op (see LockTablesStmt): needs no table permission.
-		return nil, false, true
+		// MySQL: LOCK TABLES needs SELECT on each table; FLUSH TABLES WITH
+		// READ LOCK (RELOAD) holds back every write and is admin-only.
+		if s.Global {
+			return nil, true, false
+		}
+		for _, t := range s.Tables {
+			add(t.Name, "SELECT")
+		}
+		return checks, false, len(checks) == 0
+	case *FlushStmt:
+		return nil, true, false
 	case *ShowTablesStmt, *ShowDatabasesStmt, *ShowInfoStmt:
 		// Metadata reads served from information_schema, which servers
 		// filter to the tables the user holds a privilege on; like

@@ -677,6 +677,15 @@ func (tx *Tx) Commit() error {
 	if err := tx.bindToCurrentGoroutine(); err != nil {
 		return err
 	}
+	// Wait for other sessions' table locks on the tables it writes.
+	if tx.db.tableLocks != nil {
+		_, exitWrite, err := tx.db.enterTableWrite(context.Background(), &query.CommitStmt{})
+		if err != nil {
+			_ = tx.db.catalog.RollbackTransaction()
+			return err
+		}
+		defer exitWrite()
+	}
 	needWait, err := func() (bool, error) {
 		// Commit + replication append are one ordered unit (see replOrderMu).
 		if tx.db.replicationMasterManager() != nil {

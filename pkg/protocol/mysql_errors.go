@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/cobaltdb/cobaltdb/pkg/catalog"
+	"github.com/cobaltdb/cobaltdb/pkg/engine"
 	"github.com/cobaltdb/cobaltdb/pkg/txn"
 )
 
@@ -32,10 +33,12 @@ var mysqlSQLStates = map[uint16]string{
 	1064: "42000", // ER_PARSE_ERROR
 	1065: "42000", // ER_EMPTY_QUERY
 	1091: "42000", // ER_CANT_DROP_FIELD_OR_KEY
+	1099: "HY000", // ER_TABLE_NOT_LOCKED_FOR_WRITE
 	1136: "21S01", // ER_WRONG_VALUE_COUNT_ON_ROW
 	1142: "42000", // ER_TABLEACCESS_DENIED_ERROR
 	1146: "42S02", // ER_NO_SUCH_TABLE
 	1153: "08S01", // ER_NET_PACKET_TOO_LARGE
+	1205: "HY000", // ER_LOCK_WAIT_TIMEOUT
 	1213: "40001", // ER_LOCK_DEADLOCK
 	1227: "42000", // ER_SPECIFIC_ACCESS_DENIED_ERROR
 	1264: "22003", // ER_WARN_DATA_OUT_OF_RANGE
@@ -80,6 +83,10 @@ func mysqlErrorCode(err error) uint16 {
 		return 1062
 	case errors.Is(err, txn.ErrConflict), errors.Is(err, txn.ErrDeadlockDetected):
 		return 1213
+	case errors.Is(err, engine.ErrTableLockWaitTimeout):
+		return 1205
+	case errors.As(err, new(*engine.ErrTableReadLocked)):
+		return 1099
 	case errors.Is(err, catalog.ErrReferencedRowExists), has("referenced row exists"):
 		return 1451
 	case errors.Is(err, catalog.ErrForeignKeyViolation), has("foreign key constraint failed"):

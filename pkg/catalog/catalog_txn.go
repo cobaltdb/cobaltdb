@@ -2000,6 +2000,30 @@ func (c *Catalog) IsTransactionActive() bool {
 	return c.isCurrentTxnActive()
 }
 
+// PendingWriteTables lists the tables the calling goroutine's transaction
+// has buffered writes for (its COMMIT writes them).
+func (c *Catalog) PendingWriteTables() []string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	ts := c.getCurrentTxn()
+	if ts == nil || len(ts.pendingWrites) == 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for tree := range ts.getPendingWriteMap() {
+		name := tree
+		if i := strings.IndexByte(name, ':'); i > 0 {
+			name = name[:i] // a partition tree: table:partition
+		}
+		if !seen[name] {
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
 func (c *Catalog) Savepoint(name string) error {
 	if !c.isCurrentTxnActive() {
 		return fmt.Errorf("SAVEPOINT can only be used within a transaction")
