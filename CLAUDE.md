@@ -765,6 +765,16 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (UNIQUE only at COMMIT). SIGNAL returns `*catalog.SignalError`, which the
   MySQL protocol sends with its own code and SQLSTATE. `CreateTriggerSQL`
   rejects SET NEW outside BEFORE INSERT/UPDATE (`validateTriggerBody`).
+- **Multi-table DELETE/UPDATE** — `DeleteStmt.Joins` keeps each JOIN's
+  type and ON condition (the joined tables are also in `Using`). The join
+  only finds the target rows: `joinedDeleteAsSingle` and
+  `updateWithJoinLocked` run it as a SELECT of the target's columns (plus
+  the sources' for SET), then hand a single-table DELETE/UPDATE to
+  `deleteLocked`/`updateLocked` whose WHERE (and SET values) are
+  `query.PredicateFunc`s matching rows by their full values
+  (`rowKeyForDedup`), with `pk IN (...)` added for a single-column PK.
+  Never write rows from a join path directly: the single-table paths own
+  buffering, undo, constraints, triggers and RLS.
 - **Table maintenance statements** — `ANALYZE/OPTIMIZE/CHECK/CHECKSUM/
   REPAIR TABLE` parse to `query.TableMaintenanceStmt` and run in
   `executeTableMaintenance` (`pkg/engine/table_maintenance.go`), which

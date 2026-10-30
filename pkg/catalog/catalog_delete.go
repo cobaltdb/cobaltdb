@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"github.com/cobaltdb/cobaltdb/pkg/security"
 	"sort"
@@ -105,7 +106,7 @@ func (c *Catalog) Delete(ctx context.Context, stmt *query.DeleteStmt, args []int
 	// Handle DELETE with USING/JOIN or target alias. The USING path models
 	// the target table as a SELECT source, which lets qualified alias
 	// references resolve in WHERE.
-	if stmt.Alias != "" || len(stmt.Using) > 0 {
+	if stmt.Alias != "" || len(stmt.Using) > 0 || len(stmt.Joins) > 0 {
 		defer c.mu.RUnlock()
 		return c.deleteWithUsingLocked(ctx, stmt, args)
 	}
@@ -362,7 +363,7 @@ func (c *Catalog) deleteLocked(ctx context.Context, stmt *query.DeleteStmt, args
 	// Handle DELETE with USING/JOIN or target alias. The USING path models
 	// the target table as a SELECT source, which lets qualified alias
 	// references resolve in WHERE.
-	if stmt.Alias != "" || len(stmt.Using) > 0 {
+	if stmt.Alias != "" || len(stmt.Using) > 0 || len(stmt.Joins) > 0 {
 		return c.deleteWithUsingLocked(ctx, stmt, args)
 	}
 
@@ -867,20 +868,26 @@ func (c *Catalog) rollbackAppliedDeleteEntries(tableName string, entries []delet
 	// and their vector deletions are not covered by rebuildTableIndexesLocked.
 	table := c.tables[tableName]
 	vectorErr := c.restoreVectorIndexesForDelete(table, entries)
+	// A row that cannot be restored is reported, but the other rows are
+	// still restored and the indexes still rebuilt from the rows: stopping
+	// at the first failure left the index entries of rows that were never
+	// deleted (their soft-delete write had failed) missing.
+	var restoreErr error
 	for i := len(entries) - 1; i >= 0; i-- {
 		entry := entries[i]
 		deleteTree, exists := c.tableTrees[entry.treeName]
 		if !exists {
-			return fmt.Errorf("partition tree %s not found", entry.treeName)
+			restoreErr = errors.Join(restoreErr, fmt.Errorf("partition tree %s not found", entry.treeName))
+			continue
 		}
 		if err := deleteTree.Put(entry.key, entry.value); err != nil {
-			return fmt.Errorf("restore deleted row: %w", err)
+			restoreErr = errors.Join(restoreErr, fmt.Errorf("restore deleted row: %w", err))
 		}
 	}
 	if err := c.rebuildTableIndexesLocked(tableName); err != nil {
-		return err
+		return errors.Join(restoreErr, err)
 	}
-	return vectorErr
+	return errors.Join(restoreErr, vectorErr)
 }
 
 // bufferDeleteEntries buffers soft-deleted rows and their index mutations for

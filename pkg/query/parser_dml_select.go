@@ -1627,11 +1627,10 @@ func (p *Parser) parseDelete() (*DeleteStmt, error) {
 			if err != nil {
 				return nil, err
 			}
-			// Add JOIN as additional table with condition in WHERE
+			// The JOIN keeps its type and condition: folding the ON
+			// condition into WHERE made a LEFT JOIN an inner one.
 			stmt.Using = append(stmt.Using, join.Table)
-			if join.Condition != nil {
-				joinWhere = combineDeleteWhere(joinWhere, join.Condition)
-			}
+			stmt.Joins = append(stmt.Joins, join)
 		}
 	}
 
@@ -1706,9 +1705,7 @@ func (p *Parser) parseMySQLTargetedDelete(stmt *DeleteStmt) (*DeleteStmt, error)
 			return nil, err
 		}
 		stmt.Using = append(stmt.Using, join.Table)
-		if join.Condition != nil {
-			joinWhere = combineDeleteWhere(joinWhere, join.Condition)
-		}
+		stmt.Joins = append(stmt.Joins, join)
 	}
 
 	if p.match(TokenWhere) {

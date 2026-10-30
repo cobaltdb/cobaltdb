@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/cobaltdb/cobaltdb/pkg/security"
 	"sort"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -1025,8 +1026,7 @@ func (c *Catalog) updateWithJoinLocked(ctx context.Context, stmt *query.UpdateSt
 		return 0, 0, err
 	}
 
-	targetTree, exists := c.tableTrees[stmt.Table]
-	if !exists {
+	if _, exists := c.tableTrees[stmt.Table]; !exists {
 		return 0, 0, ErrTableNotFound
 	}
 
@@ -1097,537 +1097,154 @@ func (c *Catalog) updateWithJoinLocked(ctx context.Context, stmt *query.UpdateSt
 		return 0, 0, fmt.Errorf("failed to execute UPDATE join: %w", err)
 	}
 
-	// Find primary key column index in the target table
-	pkColIdx := 0
-	if len(targetTable.PrimaryKey) > 0 {
-		pkColIdx = targetTable.GetColumnIndex(targetTable.PrimaryKey[0])
-		if pkColIdx < 0 {
-			pkColIdx = 0
-		}
-	}
-
-	// Map each target row's key to the first joined row that matched it, so
-	// SET expressions referencing source columns can still resolve. If two
-	// source rows match the same target row, SQL's UPDATE semantics allow
-	// picking either — we pick the first, matching most engines.
-	keyToJoinedRow := make(map[string][]interface{})
-	keyOrder := make([]string, 0)
+	// The target rows are identified by their values (the join reads them
+	// through the transaction's pending writes, as the UPDATE below does)
+	// and updated by the normal single-table path. This path used to read
+	// them from the table tree, missing rows the transaction had written,
+	// and serialized only the first primary-key column, so a composite key
+	// updated nothing; it also skipped UNIQUE, foreign-key and CHECK
+	// validation. Each SET expression is evaluated over the first joined
+	// row of its target row.
+	n := len(targetTable.Columns)
+	joinedByRow := make(map[string][]interface{}, len(resultRows))
 	for _, row := range resultRows {
-		if pkColIdx < len(row) && row[pkColIdx] != nil {
-			key := c.serializePK(row[pkColIdx], targetTree)
-			k := string(key)
-			if _, seen := keyToJoinedRow[k]; !seen {
-				keyToJoinedRow[k] = row
-				keyOrder = append(keyOrder, k)
-			}
-		}
-	}
-
-	if len(keyOrder) == 0 {
-		return 0, 0, nil // No rows to update
-	}
-
-	// Now update each row
-	rowsAffected := int64(0)
-
-	var entries []joinUpdateEntry
-
-	// Pre-calculate column indices for SET clauses
-	setColumnIndices := make([]int, len(stmt.Set))
-	for i, setClause := range stmt.Set {
-		setColumnIndices[i] = targetTable.GetColumnIndex(setClause.Column)
-		if setColumnIndices[i] < 0 {
-			return 0, 0, fmt.Errorf("column '%s' not found in table '%s'", setClause.Column, stmt.Table)
-		}
-	}
-	if err := checkSetGeneratedColumns(targetTable, setColumnIndices); err != nil {
-		return 0, 0, err
-	}
-
-	// Iterate over keys to update (deterministic: iteration order of keyOrder
-	// mirrors match order, which matches existing behavior).
-	for _, keyStr := range keyOrder {
-		key := []byte(keyStr)
-		valueData, err := targetTree.Get(key)
-		if err != nil {
-			continue // Row may have been deleted
-		}
-
-		row, err := decodeRow(valueData, len(targetTable.Columns))
-		if err != nil {
-			return 0, rowsAffected, fmt.Errorf("update join: failed to decode row in table %s: %w", targetTable.Name, err)
-		}
-
-		// Make a copy of the row to update
-		updatedRow := make([]interface{}, len(row))
-		copy(updatedRow, row)
-
-		// Use the joined row for SET evaluation so SET expressions can
-		// reference source-table columns. The target portion of the joined
-		// row may be stale (selectLocked may have projected through several
-		// layers), but it came from the same selectLocked snapshot we used
-		// to locate this key, so it's consistent with that snapshot. The
-		// authoritative target-column values for indexing/encoding come
-		// from `row` fetched above.
-		evalRow := keyToJoinedRow[keyStr]
-		evalCols := joinedColDefs
-		if len(evalRow) != len(evalCols) {
-			// Fallback to target-only evaluation if the shapes disagree
-			// (e.g. subquery projection rewrote the column list).
-			evalRow = row
-			evalCols = targetTable.Columns
-		}
-
-		// Apply SET clauses
-		for i, setClause := range stmt.Set {
-			colIdx := setColumnIndices[i]
-			newVal, err := evaluateExpression(c, evalRow, evalCols, setClause.Value, args)
-			if err != nil {
-				return 0, rowsAffected, fmt.Errorf("failed to evaluate SET expression: %w", err)
-			}
-			updatedRow[colIdx] = newVal
-		}
-		if err := applyOnUpdateColumns(targetTable.Columns, row, updatedRow, setColumnIndices); err != nil {
-			return 0, rowsAffected, err
-		}
-
-		// Check RLS policy for UPDATE on this specific row
-		if allowed, rlsErr := c.checkRowAccessLocked(ctx, stmt.Table, targetTable.Columns, row, security.PolicyUpdate); rlsErr != nil {
-			return 0, rowsAffected, fmt.Errorf("RLS check failed: %w", rlsErr)
-		} else if !allowed {
+		if len(row) < n {
 			continue
 		}
-		if allowed, rlsErr := c.checkRowCheckLocked(ctx, stmt.Table, targetTable.Columns, updatedRow, security.PolicyUpdate); rlsErr != nil {
-			return 0, rowsAffected, fmt.Errorf("RLS WITH CHECK failed for UPDATE: %w", rlsErr)
-		} else if !allowed {
-			continue
-		}
-
-		if err := c.computeGeneratedColumns(targetTable, updatedRow); err != nil {
-			return 0, rowsAffected, err
-		}
-		// Check constraints (simplified - full checks in actual implementation)
-		for i, col := range targetTable.Columns {
-			if col.NotNull && i < len(updatedRow) && updatedRow[i] == nil {
-				return 0, rowsAffected, fmt.Errorf("NOT NULL constraint failed: %s", col.Name)
-			}
-		}
-		if err := enforceColumnTypes(targetTable, updatedRow); err != nil {
-			return 0, rowsAffected, err
-		}
-
-		entries = append(entries, joinUpdateEntry{
-			key:    key,
-			oldRow: row,
-			newRow: updatedRow,
-		})
-		rowsAffected++
-	}
-
-	hasTriggers := len(c.getTriggersForTableLocked(stmt.Table, "UPDATE")) > 0
-	for _, entry := range entries {
-		trigErr := c.runBeforeUpdateTriggers(targetTable, entry.newRow, args, hasTriggers, func() error {
-			return c.executeTriggers(ctx, stmt.Table, "UPDATE", "BEFORE", entry.newRow, entry.oldRow, targetTable.Columns)
-		})
-		if trigErr != nil {
-			return 0, rowsAffected, fmt.Errorf("BEFORE UPDATE trigger failed: %w", trigErr)
+		fp := rowKeyForDedup(row[:n])
+		if _, seen := joinedByRow[fp]; !seen {
+			joinedByRow[fp] = row
 		}
 	}
-
-	var returningRows [][]interface{}
-	var returningCols []string
-	if len(stmt.Returning) > 0 && rowsAffected > 0 {
-		for _, entry := range entries {
-			returningRow, cols, err := c.evaluateReturning(stmt.Returning, entry.newRow, targetTable, args)
-			if err != nil {
-				return 0, rowsAffected, fmt.Errorf("RETURNING clause failed: %w", err)
-			}
-			returningRows = append(returningRows, returningRow)
-			if returningCols == nil {
-				returningCols = cols
-			}
+	joinedFor := func(ev query.Evaluator) ([]interface{}, error) {
+		ctx, ok := ev.(*EvalContext)
+		if !ok {
+			return nil, fmt.Errorf("UPDATE join: unexpected evaluator %T", ev)
 		}
+		return joinedByRow[rowKeyForDedup(ctx.Row)], nil
 	}
-
-	// Apply all updates
-	if err := c.applyJoinUpdateEntries(stmt.Table, targetTable, targetTree, entries); err != nil {
-		if rbErr := c.rollbackAppliedJoinUpdateEntries(stmt.Table, targetTable, targetTree, entries); rbErr != nil {
-			return 0, rowsAffected, fmt.Errorf("%w; rollback failed: %v", err, rbErr)
-		}
-		return 0, rowsAffected, err
+	single := &query.UpdateStmt{Table: stmt.Table, Returning: stmt.Returning}
+	for _, set := range stmt.Set {
+		expr := set.Value
+		single.Set = append(single.Set, &query.SetClause{Column: set.Column, Value: &query.PredicateFunc{Fn: func(ev query.Evaluator) (interface{}, error) {
+			joined, err := joinedFor(ev)
+			if err != nil || joined == nil {
+				return nil, err
+			}
+			evalRow, evalCols := joined, joinedColDefs
+			if len(evalRow) != len(evalCols) {
+				evalRow, evalCols = joined[:n], targetTable.Columns
+			}
+			return evaluateExpression(c, evalRow, evalCols, expr, args)
+		}}})
 	}
-
-	for _, entry := range entries {
-		if trigErr := c.executeTriggers(ctx, stmt.Table, "UPDATE", "AFTER", entry.newRow, entry.oldRow, targetTable.Columns); trigErr != nil {
-			if rbErr := c.rollbackAppliedJoinUpdateEntries(stmt.Table, targetTable, targetTree, entries); rbErr != nil {
-				return 0, rowsAffected, fmt.Errorf("AFTER UPDATE trigger failed: %w; rollback failed: %v", trigErr, rbErr)
+	var where query.Expression = &query.PredicateFunc{Fn: func(ev query.Evaluator) (interface{}, error) {
+		joined, err := joinedFor(ev)
+		return joined != nil, err
+	}}
+	if len(targetTable.PrimaryKey) == 1 && len(joinedByRow) <= maxIndexedInSubqueryValues {
+		pkIdx := targetTable.GetColumnIndex(targetTable.PrimaryKey[0])
+		list := []query.Expression{&query.NullLiteral{}}
+		for _, row := range joinedByRow {
+			if pkIdx >= 0 {
+				list = append(list, valueToExpr(row[pkIdx]))
 			}
-			return 0, rowsAffected, fmt.Errorf("AFTER UPDATE trigger failed: %w", trigErr)
 		}
+		where = &query.BinaryExpr{Left: &query.InExpr{Expr: &query.Identifier{Name: targetTable.PrimaryKey[0]}, List: list},
+			Operator: query.TokenAnd, Right: where}
 	}
-
-	// Store returning rows for retrieval
-	c.storeReturning(ctx, returningRows, returningCols)
-
-	return int64(len(entries)), rowsAffected, nil
-}
-
-// joinUpdateEntry is a local entry type used by updateWithJoinLocked to track
-// pending updates discovered through a JOIN.
-type joinUpdateEntry struct {
-	key    []byte
-	oldRow []interface{}
-	newRow []interface{}
-}
-
-// applyJoinUpdateEntries writes back updated rows, updates indexes, and records
-// undo log entries for a JOIN-based UPDATE.
-func (c *Catalog) applyJoinUpdateEntries(tableName string, table *TableDef, tree btree.TreeStore, entries []joinUpdateEntry) error {
-	ts := c.getCurrentTxn()
-	txnActive := ts != nil && ts.txnActive
-	for _, entry := range entries {
-		newValue, err := encodeRow(nil, entry.newRow)
-		if err != nil {
-			return err
-		}
-		if c.wal != nil && txnActive {
-			walData, err := encodeLogicalWALData(tableName, entry.key, newValue)
-			if err != nil {
-				return fmt.Errorf("failed to encode WAL update record: %w", err)
-			}
-			record := &storage.WALRecord{
-				TxnID: ts.txnID,
-				Type:  storage.WALUpdate,
-				Data:  walData,
-			}
-			if err := c.wal.Append(record); err != nil {
-				return fmt.Errorf("failed to append WAL record: %w", err)
-			}
-		}
-		if err := tree.Put(entry.key, newValue); err != nil {
-			return err
-		}
-
-		// Update indexes
-		var deletedIndexEntries []deletedIndexEntry
-		for idxName, idxDef := range c.indexes {
-			if idxDef.TableName != tableName || len(idxDef.Columns) == 0 {
-				continue
-			}
-			idxTree, exists := c.indexTrees[idxName]
-			if !exists {
-				continue
-			}
-			deletedEntry, err := deleteIndexEntryForRowTracked(idxName, table, idxDef, idxTree, entry.oldRow, entry.key)
-			if err != nil {
-				if restoreErr := restoreDeletedIndexEntries(deletedIndexEntries); restoreErr != nil {
-					return fmt.Errorf("failed to delete old index entry: %w; failed to restore deleted index entries: %v", err, restoreErr)
-				}
-				return fmt.Errorf("failed to delete old index entry: %w", err)
-			}
-			if deletedEntry != nil {
-				deletedIndexEntries = append(deletedIndexEntries, *deletedEntry)
-			}
-
-			newIdxKey, newOk := buildCompositeIndexKey(table, idxDef, entry.newRow)
-			if !newOk || newIdxKey == "" {
-				continue
-			}
-			var newStorageKey []byte
-			if idxDef.Unique {
-				newStorageKey = []byte(newIdxKey)
-			} else {
-				newStorageKey = []byte(newIdxKey + "\x00" + string(entry.key))
-			}
-			if err := idxTree.Put(newStorageKey, entry.key); err != nil {
-				if restoreErr := restoreDeletedIndexEntries(deletedIndexEntries); restoreErr != nil {
-					return fmt.Errorf("failed to insert new index entry: %w; failed to restore deleted index entries: %v", err, restoreErr)
-				}
-				return fmt.Errorf("failed to insert new index entry: %w", err)
-			}
-		}
-
-		// Record undo log for rollback
-		if txnActive {
-			oldValueData, marshalErr := json.Marshal(entry.oldRow)
-			if marshalErr == nil {
-				keyCopy := make([]byte, len(entry.key))
-				copy(keyCopy, entry.key)
-				c.appendUndoEntry(undoEntry{
-					action:    undoUpdate,
-					tableName: tableName,
-					key:       keyCopy,
-					oldValue:  oldValueData,
-				})
-			}
-		}
-	}
-	return nil
-}
-
-func (c *Catalog) rollbackAppliedJoinUpdateEntries(tableName string, table *TableDef, tree btree.TreeStore, entries []joinUpdateEntry) error {
-	for i := len(entries) - 1; i >= 0; i-- {
-		entry := entries[i]
-		oldValue, err := encodeRow(nil, entry.oldRow)
-		if err != nil {
-			return err
-		}
-		if err := tree.Put(entry.key, oldValue); err != nil {
-			return err
-		}
-	}
-	return c.rebuildTableIndexesLocked(tableName)
+	single.Where = where
+	return c.updateLocked(ctx, single, args)
 }
 
 func (c *Catalog) deleteWithUsingLocked(ctx context.Context, stmt *query.DeleteStmt, args []interface{}) (int64, int64, error) {
-	targetTable, err := c.getTableLocked(stmt.Table)
+	single, err := c.joinedDeleteAsSingle(stmt, args)
 	if err != nil {
 		return 0, 0, err
 	}
+	return c.deleteLocked(ctx, single, args)
+}
 
-	targetTree, exists := c.tableTrees[stmt.Table]
-	if !exists {
-		return 0, 0, ErrTableNotFound
+// joinedDeleteAsSingle turns a multi-table DELETE (or one with a target
+// alias) into a single-table DELETE of the rows its join finds. It used to
+// delete those rows itself: it read them from the table tree, missing the
+// transaction's own inserts and updates; deleted them there directly, so
+// ROLLBACK did not bring them back; serialized only the first primary-key
+// column, so composite keys deleted nothing; and the parser folded every
+// ON condition into WHERE, so a LEFT JOIN deleted nothing that had no
+// match (DELETE ... LEFT JOIN ... WHERE c.id IS NULL). The rows are now
+// identified by their full values and the normal DELETE path removes
+// them, with an IN list on a single-column primary key for its index.
+func (c *Catalog) joinedDeleteAsSingle(stmt *query.DeleteStmt, args []interface{}) (*query.DeleteStmt, error) {
+	targetTable, err := c.getTableLocked(stmt.Table)
+	if err != nil {
+		return nil, err
 	}
-
-	// Build a SELECT statement to execute the join
-	// Select all columns from target table to get the primary key
-	var columns []query.Expression
 	targetAlias := stmt.Table
 	if stmt.Alias != "" {
 		targetAlias = stmt.Alias
 	}
-	for _, col := range targetTable.Columns {
-		columns = append(columns, &query.QualifiedIdentifier{Table: targetAlias, Column: col.Name})
+	columns := make([]query.Expression, len(targetTable.Columns))
+	for i, col := range targetTable.Columns {
+		columns[i] = &query.QualifiedIdentifier{Table: targetAlias, Column: col.Name}
 	}
-
 	selectStmt := &query.SelectStmt{
 		Columns: columns,
 		From:    &query.TableRef{Name: stmt.Table, Alias: stmt.Alias},
 		Where:   stmt.Where,
 	}
-
-	// Add USING tables as joins
+	// The other tables: JOIN clauses as written (a LEFT JOIN must keep the
+	// target rows without a match), comma-listed USING tables as cross
+	// joins. In DELETE FROM t USING t ..., the USING t is the target.
+	joined := map[*query.TableRef]*query.JoinClause{}
+	for _, j := range stmt.Joins {
+		joined[j.Table] = j
+	}
 	for _, usingTable := range stmt.Using {
-		selectStmt.Joins = append(selectStmt.Joins, &query.JoinClause{
-			Type:  query.TokenJoin,
-			Table: usingTable,
-		})
+		if j, ok := joined[usingTable]; ok {
+			selectStmt.Joins = append(selectStmt.Joins, j)
+			continue
+		}
+		if usingTable.Subquery == nil && strings.EqualFold(usingTable.Name, stmt.Table) &&
+			strings.EqualFold(usingTable.Alias, stmt.Alias) {
+			continue
+		}
+		selectStmt.Joins = append(selectStmt.Joins, &query.JoinClause{Type: query.TokenJoin, Table: usingTable})
 	}
-
-	// Execute the join to find matching rows
-	_, resultRows, err := c.selectLocked(selectStmt, args)
+	_, rows, err := c.selectLocked(selectStmt, args)
 	if err != nil {
-		return 0, 0, fmt.Errorf("failed to execute DELETE USING: %w", err)
+		return nil, fmt.Errorf("failed to execute DELETE USING: %w", err)
 	}
-
-	// Find primary key column index
-	pkIdx := 0
-	if len(targetTable.PrimaryKey) > 0 {
-		pkIdx = targetTable.GetColumnIndex(targetTable.PrimaryKey[0])
-		if pkIdx < 0 {
-			pkIdx = 0
-		}
+	targets := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		targets[rowKeyForDedup(row)] = true
 	}
-
-	// Collect keys of rows to delete by serializing the PK value
-	keysToDelete := make(map[string]struct{})
-	for _, row := range resultRows {
-		if pkIdx < len(row) && row[pkIdx] != nil {
-			key := c.serializePK(row[pkIdx], targetTree)
-			keysToDelete[string(key)] = struct{}{}
+	var where query.Expression = &query.PredicateFunc{Fn: func(ev query.Evaluator) (interface{}, error) {
+		ctx, ok := ev.(*EvalContext)
+		if !ok {
+			return nil, fmt.Errorf("DELETE USING: unexpected evaluator %T", ev)
 		}
-	}
-
-	if len(keysToDelete) == 0 {
-		return 0, 0, nil // No rows to delete
-	}
-
-	// Now delete each row
-	rowsAffected := int64(0)
-	var entries []joinDelEntry
-
-	// Foreign key enforcer for CASCADE/RESTRICT actions
-	fke := NewForeignKeyEnforcer(c)
-
-	// Collect entries to delete
-	for keyStr := range keysToDelete {
-		key := []byte(keyStr)
-		valueData, err := targetTree.Get(key)
-		if err != nil {
-			continue // Row may have been deleted
-		}
-
-		row, version, live, err := decodeLiveRowFull(valueData, len(targetTable.Columns))
-		if err != nil {
-			return 0, rowsAffected, fmt.Errorf("delete using: failed to decode row in table %s: %w", targetTable.Name, err)
-		}
-		// Skip already deleted rows
-		if !live {
-			continue
-		}
-
-		// Check RLS policy for DELETE on this row
-		if allowed, rlsErr := c.checkRowAccessLocked(ctx, stmt.Table, targetTable.Columns, row, security.PolicyDelete); rlsErr != nil {
-			return 0, 0, fmt.Errorf("RLS check failed: %w", rlsErr)
-		} else if !allowed {
-			continue
-		}
-
-		// Enforce foreign key ON DELETE actions
-		if fkErr := fke.OnDeleteRow(ctx, stmt.Table, row); fkErr != nil {
-			return 0, 0, fmt.Errorf("foreign key constraint: %w", fkErr)
-		}
-
-		keyCopy := make([]byte, len(key))
-		copy(keyCopy, key)
-		valueCopy := make([]byte, len(valueData))
-		copy(valueCopy, valueData)
-
-		entries = append(entries, joinDelEntry{
-			key:     keyCopy,
-			value:   valueCopy,
-			row:     row,
-			version: version,
-		})
-		rowsAffected++
-	}
-
-	for _, entry := range entries {
-		if trigErr := c.executeTriggers(ctx, stmt.Table, "DELETE", "BEFORE", nil, entry.row, targetTable.Columns); trigErr != nil {
-			return 0, rowsAffected, fmt.Errorf("BEFORE DELETE trigger failed: %w", trigErr)
-		}
-	}
-
-	var returningRows [][]interface{}
-	var returningCols []string
-	if len(stmt.Returning) > 0 && rowsAffected > 0 {
-		for _, entry := range entries {
-			returningRow, cols, err := c.evaluateReturning(stmt.Returning, entry.row, targetTable, args)
-			if err != nil {
-				return 0, rowsAffected, fmt.Errorf("RETURNING clause failed: %w", err)
-			}
-			returningRows = append(returningRows, returningRow)
-			if returningCols == nil {
-				returningCols = cols
+		return targets[rowKeyForDedup(ctx.Row)], nil
+	}}
+	if len(targetTable.PrimaryKey) == 1 && len(rows) <= maxIndexedInSubqueryValues {
+		pkIdx := targetTable.GetColumnIndex(targetTable.PrimaryKey[0])
+		list := make([]query.Expression, 0, len(rows))
+		for _, row := range rows {
+			if pkIdx >= 0 && pkIdx < len(row) {
+				list = append(list, valueToExpr(row[pkIdx]))
 			}
 		}
-	}
-
-	// Soft delete collected entries
-	if err := c.softDeleteJoinEntries(stmt.Table, targetTable, targetTree, entries); err != nil {
-		if rbErr := c.rollbackAppliedJoinDeleteEntries(stmt.Table, targetTree, entries); rbErr != nil {
-			return 0, rowsAffected, fmt.Errorf("%w; rollback failed: %v", err, rbErr)
+		if len(list) == 0 {
+			list = append(list, &query.NullLiteral{})
 		}
-		return 0, rowsAffected, err
+		where = &query.BinaryExpr{Left: &query.InExpr{Expr: &query.Identifier{Name: targetTable.PrimaryKey[0]}, List: list},
+			Operator: query.TokenAnd, Right: where}
 	}
-
-	for _, entry := range entries {
-		if trigErr := c.executeTriggers(ctx, stmt.Table, "DELETE", "AFTER", nil, entry.row, targetTable.Columns); trigErr != nil {
-			if rbErr := c.rollbackAppliedJoinDeleteEntries(stmt.Table, targetTree, entries); rbErr != nil {
-				return 0, rowsAffected, fmt.Errorf("AFTER DELETE trigger failed: %w; rollback failed: %v", trigErr, rbErr)
-			}
-			return 0, rowsAffected, fmt.Errorf("AFTER DELETE trigger failed: %w", trigErr)
-		}
-	}
-
-	// Store returning rows for retrieval
-	c.storeReturning(ctx, returningRows, returningCols)
-
-	return int64(len(entries)), rowsAffected, nil
+	return &query.DeleteStmt{Table: stmt.Table, Where: where, Returning: stmt.Returning}, nil
 }
 
 // processUpdateRow processes a single row update from index lookup (valueData is raw bytes)
 
-// joinDelEntry is a local entry type used by deleteWithUsingLocked to track
-// pending deletions discovered through a JOIN.
-type joinDelEntry struct {
-	key     []byte
-	value   []byte
-	row     []interface{}
-	version RowVersion // captured at scan time; avoids re-decode in softDeleteJoinEntries
-}
-
-func (c *Catalog) rollbackAppliedJoinDeleteEntries(tableName string, tree btree.TreeStore, entries []joinDelEntry) error {
-	for i := len(entries) - 1; i >= 0; i-- {
-		entry := entries[i]
-		if err := tree.Put(entry.key, entry.value); err != nil {
-			return err
-		}
-	}
-	return c.rebuildTableIndexesLocked(tableName)
-}
-
-// softDeleteJoinEntries performs soft deletion of collected entries from a
-// USING-based DELETE: updates indexes, writes WAL records, and marks rows deleted.
-func (c *Catalog) softDeleteJoinEntries(tableName string, table *TableDef, tree btree.TreeStore, entries []joinDelEntry) error {
-	ts := c.getCurrentTxn()
-	txnActive := ts != nil && ts.txnActive
-	for _, entry := range entries {
-		// Remove from indexes first (before soft deleting the row), tracking
-		// for rollback. Uses entry.row which was decoded and visibility-checked
-		// during scan in deleteWithUsingLocked.
-		var deletedIndexEntries []deletedIndexEntry
-		for idxName, idxTree := range c.indexTrees {
-			idxDef := c.indexes[idxName]
-			if idxDef.TableName == tableName && len(idxDef.Columns) > 0 {
-				deletedEntry, err := deleteIndexEntryForRowTracked(idxName, table, idxDef, idxTree, entry.row, entry.key)
-				if err != nil {
-					if restoreErr := restoreDeletedIndexEntries(deletedIndexEntries); restoreErr != nil {
-						return fmt.Errorf("failed to delete index entry: %w; failed to restore deleted index entries: %v", err, restoreErr)
-					}
-					return fmt.Errorf("failed to delete index entry: %w", err)
-				}
-				if deletedEntry != nil {
-					deletedIndexEntries = append(deletedIndexEntries, *deletedEntry)
-				}
-			}
-		}
-
-		// Soft delete: use entry.version (captured at scan time) for re-encode.
-		ver := entry.version
-		ver.markDeleted(time.Now())
-
-		// Re-encode and store (binary-safe).
-		deletedValueData, err := encodeVersionedRowFull(entry.row, ver)
-		if err != nil {
-			if restoreErr := restoreDeletedIndexEntries(deletedIndexEntries); restoreErr != nil {
-				return fmt.Errorf("failed to encode deleted row: %w; failed to restore deleted index entries: %v", err, restoreErr)
-			}
-			return fmt.Errorf("failed to encode deleted row: %w", err)
-		}
-
-		// Log to WAL before applying change
-		if c.wal != nil && txnActive {
-			walData, err := encodeLogicalWALData(tableName, entry.key, nil)
-			if err != nil {
-				if restoreErr := restoreDeletedIndexEntries(deletedIndexEntries); restoreErr != nil {
-					return fmt.Errorf("failed to encode WAL delete record: %w; failed to restore deleted index entries: %v", err, restoreErr)
-				}
-				return fmt.Errorf("failed to encode WAL delete record: %w", err)
-			}
-			record := &storage.WALRecord{
-				TxnID: ts.txnID,
-				Type:  storage.WALDelete,
-				Data:  walData,
-			}
-			if err := c.wal.Append(record); err != nil {
-				if restoreErr := restoreDeletedIndexEntries(deletedIndexEntries); restoreErr != nil {
-					return fmt.Errorf("failed to append WAL record: %w; failed to restore deleted index entries: %v", err, restoreErr)
-				}
-				return fmt.Errorf("failed to append WAL record: %w", err)
-			}
-		}
-
-		if err := tree.Put(entry.key, deletedValueData); err != nil {
-			if restoreErr := restoreDeletedIndexEntries(deletedIndexEntries); restoreErr != nil {
-				return fmt.Errorf("failed to soft delete row: %w; failed to restore deleted index entries: %v", err, restoreErr)
-			}
-			return fmt.Errorf("failed to soft delete row: %w", err)
-		}
-	}
-	return nil
-}
 func (c *Catalog) processUpdateRow(ctx context.Context, table *TableDef, tree btree.TreeStore, treeName string, key []byte, valueData []byte,
 	stmt *query.UpdateStmt, args []interface{}, setColumnIndices []int, entries *[]updateEntry, rowsAffected *int64) error {
 	row, live, err := decodeLiveRow(valueData, len(table.Columns))

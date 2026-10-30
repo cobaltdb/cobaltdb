@@ -92,27 +92,10 @@ func TestJoinUpdateWritesLogicalWALBeforeCommit(t *testing.T) {
 	}
 	c.SetWAL(wal)
 
-	table := c.tables["wal_join_update"]
-	tree := c.tableTrees["wal_join_update"]
-	rowKey := []byte(formatKey(1))
-	valueData, err := tree.Get(rowKey)
-	if err != nil {
-		t.Fatalf("get existing row: %v", err)
-	}
-	oldVersioned, err := decodeVersionedRow(valueData, len(table.Columns))
-	if err != nil {
-		t.Fatalf("decode existing row: %v", err)
-	}
-	newRow := append([]interface{}(nil), oldVersioned.Data...)
-	newRow[1] = "new"
-
+	// UPDATE with a target alias takes the join path.
 	c.BeginTransaction(101)
-	if err := c.applyJoinUpdateEntries("wal_join_update", table, tree, []joinUpdateEntry{{
-		key:    rowKey,
-		oldRow: oldVersioned.Data,
-		newRow: newRow,
-	}}); err != nil {
-		t.Fatalf("applyJoinUpdateEntries: %v", err)
+	if _, err := c.ExecuteQuery("UPDATE wal_join_update AS t SET status = 'new' WHERE t.id = 1"); err != nil {
+		t.Fatalf("UPDATE: %v", err)
 	}
 	if err := c.CommitTransaction(); err != nil {
 		t.Fatalf("CommitTransaction: %v", err)
@@ -146,25 +129,10 @@ func TestDeleteUsingWritesLogicalWALBeforeSoftDelete(t *testing.T) {
 	}
 	c.SetWAL(wal)
 
-	table := c.tables["wal_delete_using"]
-	tree := c.tableTrees["wal_delete_using"]
-	rowKey := []byte(formatKey(1))
-	valueData, err := tree.Get(rowKey)
-	if err != nil {
-		t.Fatalf("get existing row: %v", err)
-	}
-	versioned, err := decodeVersionedRow(valueData, len(table.Columns))
-	if err != nil {
-		t.Fatalf("decode existing row: %v", err)
-	}
-
+	// DELETE with a target alias takes the USING path.
 	c.BeginTransaction(102)
-	if err := c.softDeleteJoinEntries("wal_delete_using", table, tree, []joinDelEntry{{
-		key:   rowKey,
-		value: append([]byte(nil), valueData...),
-		row:   versioned.Data,
-	}}); err != nil {
-		t.Fatalf("softDeleteJoinEntries: %v", err)
+	if _, err := c.ExecuteQuery("DELETE FROM wal_delete_using AS t WHERE t.id = 1"); err != nil {
+		t.Fatalf("DELETE: %v", err)
 	}
 	if err := c.CommitTransaction(); err != nil {
 		t.Fatalf("CommitTransaction: %v", err)

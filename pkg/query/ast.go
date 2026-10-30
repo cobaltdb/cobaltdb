@@ -444,9 +444,12 @@ type SetClause struct {
 
 // DeleteStmt represents a DELETE statement
 type DeleteStmt struct {
-	Table     string      // Target table to delete from
-	Alias     string      // Optional table alias
-	Using     []*TableRef // USING clause for DELETE with JOIN
+	Table string      // Target table to delete from
+	Alias string      // Optional table alias
+	Using []*TableRef // USING clause for DELETE with JOIN
+	// Joins are the JOIN clauses of a multi-table DELETE, with their type
+	// and ON condition; each Joins[i].Table is also listed in Using.
+	Joins     []*JoinClause
 	Where     Expression
 	Returning []Expression // RETURNING clause expressions
 	// OrderBy and Limit (MySQL single-table DELETE ... ORDER BY ... LIMIT n)
@@ -1949,3 +1952,17 @@ func (e *RowExpr) Evaluate(Evaluator) (interface{}, error) {
 	return nil, fmt.Errorf("row value misused: a row can only be compared with another row")
 }
 func (e *RowExpr) AcceptVisitor(v ExpressionVisitor, ctx interface{}) interface{} { return e }
+
+// PredicateFunc is an expression computed by Go code, for statements the
+// engine builds itself (never parsed or printed): a multi-table DELETE runs
+// as a single-table DELETE whose WHERE is the set of rows its join found.
+type PredicateFunc struct {
+	Fn func(Evaluator) (interface{}, error)
+}
+
+func (e *PredicateFunc) nodeType() string                           { return "PredicateFunc" }
+func (e *PredicateFunc) expressionNode()                            {}
+func (e *PredicateFunc) Evaluate(ev Evaluator) (interface{}, error) { return e.Fn(ev) }
+
+// AcceptVisitor returns the node itself: it has no children.
+func (e *PredicateFunc) AcceptVisitor(ExpressionVisitor, interface{}) interface{} { return e }

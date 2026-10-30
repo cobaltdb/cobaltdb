@@ -313,3 +313,34 @@ func TestDeleteUsingSoftDeleteFailureRollsBackRowAndIndex(t *testing.T) {
 		t.Fatalf("old non-unique index entry was not restored: pk=%q err=%v", string(pk), err)
 	}
 }
+
+// A plain DELETE whose soft-delete write fails leaves the row live; its
+// rollback stopped at the first row it could not write back and never
+// rebuilt the indexes, so the row's index entries stayed removed.
+func TestDeleteSoftDeleteFailureKeepsIndexEntries(t *testing.T) {
+	c, pool := newMetadataIsolationCatalog(t)
+	defer pool.Close()
+	for _, q := range []string{
+		"CREATE TABLE del_plain_restore (id INTEGER PRIMARY KEY, category TEXT)",
+		"CREATE INDEX idx_del_plain_category ON del_plain_restore(category)",
+		"INSERT INTO del_plain_restore (id, category) VALUES (1, 'old')",
+	} {
+		if _, err := c.ExecuteQuery(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	c.tableTrees["del_plain_restore"] = &putFailTree{
+		TreeStore: c.tableTrees["del_plain_restore"],
+		err:       errors.New("soft delete write failed"),
+	}
+	if _, err := c.ExecuteQuery("DELETE FROM del_plain_restore WHERE id = 1"); err == nil {
+		t.Fatal("DELETE succeeded although its write failed")
+	}
+	indexed, err := c.ExecuteQuery("SELECT id FROM del_plain_restore WHERE category = 'old'")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(indexed.Rows) != 1 {
+		t.Fatalf("index entry lost after the failed DELETE: %+v", indexed.Rows)
+	}
+}
