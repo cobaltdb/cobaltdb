@@ -141,6 +141,7 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 		ForeignKeys: make([]ForeignKeyDef, len(stmt.ForeignKeys)),
 		Checks:      make([]CheckDef, len(stmt.CheckConstraints)),
 		Temporary:   stmt.Temporary,
+		Collation:   stmt.Collation,
 	}
 
 	// Handle partitioning if specified
@@ -231,6 +232,8 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 			tableDef.Columns[i].NotNull = true // PRIMARY KEY implies NOT NULL
 		}
 	}
+	applyTableCollation(tableDef)
+	c.noteCollation(tableDef.Columns)
 
 	// Handle table-level PRIMARY KEY (for composite PK).
 	// Dedupe: a column may appear in both col.PrimaryKey and stmt.PrimaryKey
@@ -1298,11 +1301,17 @@ func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) error {
 		defaultExpr:   stmt.Column.Default,
 		OnUpdate:      exprToSQL(stmt.Column.OnUpdate),
 		onUpdateExpr:  stmt.Column.OnUpdate,
+		Collation:     stmt.Column.Collation,
 		Dimensions:    stmt.Column.Dimensions,
 	}
 	if stmt.Column.Generated != nil {
 		return fmt.Errorf("ALTER TABLE cannot add generated column '%s'; declare it in CREATE TABLE", stmt.Column.Name)
 	}
+	newCol.Collation = normalizeCollation(newCol.Collation)
+	if newCol.Collation == "" && table.Collation != "" && columnTakesCollation(&newCol) {
+		newCol.Collation = table.Collation
+	}
+	c.noteCollation([]ColumnDef{newCol})
 
 	// Backfill existing rows with the default value for the new column
 	tree, treeExists := c.tableTrees[stmt.Table]

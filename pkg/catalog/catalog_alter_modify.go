@@ -64,9 +64,16 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) error {
 			defaultExpr:   stmt.Column.Default,
 			OnUpdate:      exprToSQL(stmt.Column.OnUpdate),
 			onUpdateExpr:  stmt.Column.OnUpdate,
-			Collation:     old.Collation,
+			Collation:     stmt.Column.Collation,
 			Dimensions:    stmt.Column.Dimensions,
 		}
+		// MySQL: a MODIFY/CHANGE without COLLATE gives the column the
+		// table's default collation.
+		newCol.Collation = normalizeCollation(newCol.Collation)
+		if newCol.Collation == "" && table.Collation != "" && columnTakesCollation(&newCol) {
+			newCol.Collation = table.Collation
+		}
+		c.noteCollation([]ColumnDef{newCol})
 		if stmt.Column.Generated != nil || old.generatedExpr != nil {
 			return fmt.Errorf("ALTER TABLE cannot change generated column '%s'", old.Name)
 		}

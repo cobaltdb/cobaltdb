@@ -1064,10 +1064,10 @@ func (c *Catalog) executeSelectWithJoinAndGroupBy(stmt *query.SelectStmt, args [
 		for _, spec := range joinGroupBySpecs {
 			var part string
 			if spec.index >= 0 && spec.index < len(row) {
-				part = ValueToStringKey(row[spec.index])
+				part = ValueToStringKey(c.groupValue(groupBySpec(spec), allColumns, row[spec.index]))
 			} else if spec.expr != nil {
 				if val, err := evaluateExpression(c, row, allColumns, spec.expr, args); err == nil {
-					part = ValueToStringKey(val)
+					part = ValueToStringKey(c.groupValue(groupBySpec{index: -1, expr: spec.expr}, allColumns, val))
 				}
 			}
 			// Length-prefix each component: raw "|" concatenation was
@@ -1307,13 +1307,14 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 		}
 
 		if canHashJoin && !isRightJoin {
+			fold := joinColumnsFold(combinedColumns, leftColIdx, joinTableCols, rightColIdx)
 			hashMap := make(map[string][]int)
 			for ri, joinRow := range rightRows {
 				if cc.canceled() {
 					return nil, nil
 				}
 				if rightColIdx < len(joinRow) && joinRow[rightColIdx] != nil {
-					key := hashJoinKey(joinRow[rightColIdx])
+					key := hashJoinKey(joinFoldValue(fold, joinRow[rightColIdx]))
 					existing := hashMap[key]
 					hashMap[key] = append(existing, ri)
 				}
@@ -1342,7 +1343,7 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 				}
 				matched := false
 				if leftColIdx < len(leftRow) && leftRow[leftColIdx] != nil {
-					key := hashJoinKey(leftRow[leftColIdx])
+					key := hashJoinKey(joinFoldValue(fold, leftRow[leftColIdx]))
 					if indices, ok := hashMap[key]; ok {
 						combinedLen := len(leftRow) + rightLen
 						for _, ri := range indices {
@@ -1350,7 +1351,7 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 							// equality with compareValues semantics so
 							// canonical collisions between distinct values
 							// (e.g. '0123' vs '123' as TEXT) do not join.
-							if compareValues(leftRow[leftColIdx], rightRows[ri][rightColIdx]) != 0 {
+							if compareValues(joinFoldValue(fold, leftRow[leftColIdx]), joinFoldValue(fold, rightRows[ri][rightColIdx])) != 0 {
 								continue
 							}
 							combined := make([]interface{}, combinedLen)
@@ -1581,13 +1582,14 @@ func (c *Catalog) executeJoinChainForGroupBy(stmt *query.SelectStmt, args []inte
 				}
 
 				if canHashJoin {
+					fold := joinColumnsFold(allColumns, leftColIdx, joinTableCols, rightColIdx)
 					hashMap := make(map[string][]int)
 					for ri, joinRow := range rightRows {
 						if cc.canceled() {
 							return nil, nil, cc.err()
 						}
 						if rightColIdx < len(joinRow) && joinRow[rightColIdx] != nil {
-							key := hashJoinKey(joinRow[rightColIdx])
+							key := hashJoinKey(joinFoldValue(fold, joinRow[rightColIdx]))
 							existing := hashMap[key]
 							hashMap[key] = append(existing, ri)
 						}
@@ -1606,14 +1608,14 @@ func (c *Catalog) executeJoinChainForGroupBy(stmt *query.SelectStmt, args []inte
 							return nil, nil, cc.err()
 						}
 						if leftColIdx < len(leftRow) && leftRow[leftColIdx] != nil {
-							key := hashJoinKey(leftRow[leftColIdx])
+							key := hashJoinKey(joinFoldValue(fold, leftRow[leftColIdx]))
 							if indices, ok := hashMap[key]; ok {
 								for _, ri := range indices {
 									// Hash keys are canonical forms; confirm actual
 									// equality with compareValues semantics so
 									// canonical collisions between distinct values
 									// (e.g. '0123' vs '123' as TEXT) do not join.
-									if compareValues(leftRow[leftColIdx], rightRows[ri][rightColIdx]) != 0 {
+									if compareValues(joinFoldValue(fold, leftRow[leftColIdx]), joinFoldValue(fold, rightRows[ri][rightColIdx])) != 0 {
 										continue
 									}
 									combined := make([]interface{}, len(leftRow)+len(rightRows[ri]))
@@ -1711,8 +1713,10 @@ func (c *Catalog) applyOrderBy(rows [][]interface{}, selectCols []selectColInfo,
 	// Doing this inside the sort comparator repeated the (allocating)
 	// case-insensitive name resolution O(n log n) times.
 	colIdxs := make([]int, len(orderBy))
+	folds := make([]bool, len(orderBy))
 	for obIdx, ob := range orderBy {
 		colIdxs[obIdx] = resolveOrderByColumnIndex(ob.Expr, obIdx, selectCols)
+		folds[obIdx] = colIdxs[obIdx] >= 0 && colIdxs[obIdx] < len(selectCols) && selectCols[colIdxs[obIdx]].folds
 	}
 
 	// Build sort key function
@@ -1743,6 +1747,9 @@ func (c *Catalog) applyOrderBy(rows [][]interface{}, selectCols []selectColInfo,
 				return !nullsFirst // j is NULL: i (non-NULL) first iff !nullsFirst
 			}
 
+			if folds[obIdx] {
+				ai, aj = foldValue(ai), foldValue(aj)
+			}
 			cmp := compareValues(ai, aj)
 			if cmp != 0 {
 				if ob.Desc {
@@ -2562,7 +2569,7 @@ func (cat *Catalog) applyOuterQueryAggregates(stmt *query.SelectStmt, filteredRo
 			for _, gb := range stmt.GroupBy {
 				part := "<nil>"
 				if val, err := evaluateExpression(cat, row, columns, gb, args); err == nil {
-					part = ValueToStringKey(val)
+					part = ValueToStringKey(cat.groupValue(groupBySpec{index: -1, expr: gb}, columns, val))
 				}
 				// Length-prefix each component: raw "|" concatenation was
 				// ambiguous — ('x|y','z') and ('x','y|z') both keyed as

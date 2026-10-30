@@ -423,6 +423,8 @@ func (c *Catalog) Load() error {
 		// Build column index cache
 		tableDef.buildColumnIndexCache()
 		c.tables[tableName] = &tableDef
+		normalizeTableCollations(&tableDef)
+		c.noteCollation(tableDef.Columns)
 		c.tableTrees[tableName] = tableTree
 	}
 

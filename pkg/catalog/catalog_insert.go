@@ -155,7 +155,7 @@ func (c *Catalog) checkUniqueConstraintsSnapshot(tree btree.TreeStore, table *Ta
 				continue
 			}
 			if idx.tree != nil {
-				idxKey := typeTaggedKey(rowValues[i])
+				idxKey := indexColumnKey(idx.def, &table.Columns[i], rowValues[i])
 				if pkData, err := idx.tree.Get([]byte(idxKey)); err == nil {
 					duplicateKey = append([]byte(nil), pkData...)
 				}
@@ -180,7 +180,7 @@ func (c *Catalog) checkUniqueConstraintsSnapshot(tree btree.TreeStore, table *Ta
 				if !live {
 					continue
 				}
-				if len(existingRow) > i && compareValues(rowValues[i], existingRow[i]) == 0 {
+				if len(existingRow) > i && columnValuesEqual(&table.Columns[i], rowValues[i], existingRow[i]) {
 					if stmt.ConflictAction == query.ConflictIgnore {
 						return true, nil
 					}
@@ -208,7 +208,7 @@ func (c *Catalog) checkUniqueConstraintsSnapshot(tree btree.TreeStore, table *Ta
 				if !live {
 					continue
 				}
-				if len(existingRow) > i && compareValues(rowValues[i], existingRow[i]) == 0 {
+				if len(existingRow) > i && columnValuesEqual(&table.Columns[i], rowValues[i], existingRow[i]) {
 					duplicateKey = k
 					break
 				}
@@ -2353,7 +2353,7 @@ func (c *Catalog) checkUniqueConstraints(tree btree.TreeStore, table *TableDef, 
 		for idxName, idxDef := range c.indexes {
 			if idxDef.TableName == stmt.Table && idxDef.Unique && len(idxDef.Columns) == 1 && strings.ToLower(idxDef.Columns[0]) == colLower {
 				if idxTree, ok := c.indexTrees[idxName]; ok {
-					idxKey := typeTaggedKey(rowValues[i])
+					idxKey := indexColumnKey(idxDef, &table.Columns[i], rowValues[i])
 					if pkData, err := idxTree.Get([]byte(idxKey)); err == nil {
 						duplicateKey = append([]byte(nil), pkData...)
 					}
@@ -2376,7 +2376,7 @@ func (c *Catalog) checkUniqueConstraints(tree btree.TreeStore, table *TableDef, 
 						if !live {
 							continue
 						}
-						if len(existingRow) > i && compareValues(rowValues[i], existingRow[i]) == 0 {
+						if len(existingRow) > i && columnValuesEqual(&table.Columns[i], rowValues[i], existingRow[i]) {
 							if stmt.ConflictAction == query.ConflictIgnore {
 								return true, nil
 							}
@@ -2403,7 +2403,7 @@ func (c *Catalog) checkUniqueConstraints(tree btree.TreeStore, table *TableDef, 
 				if !live {
 					continue
 				}
-				if len(existingRow) > i && compareValues(rowValues[i], existingRow[i]) == 0 {
+				if len(existingRow) > i && columnValuesEqual(&table.Columns[i], rowValues[i], existingRow[i]) {
 					duplicateKey = k
 					break
 				}

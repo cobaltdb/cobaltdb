@@ -78,6 +78,7 @@ type TableDef struct {
 	Checks      []CheckDef      `json:"check_constraints,omitempty"`
 	AutoIncSeq  int64           `json:"auto_inc_seq"`        // Per-table auto-increment counter
 	Partition   *PartitionInfo  `json:"partition,omitempty"` // Table partitioning info
+	Collation   string          `json:"collation,omitempty"` // default collation of text columns (COLLATE= table option)
 	Temporary   bool            `json:"-"`                   // Session-local table, not persisted
 	// Performance: cache column indices (not persisted)
 	columnIndices map[string]int `json:"-"`
@@ -169,6 +170,10 @@ type IndexDef struct {
 	RootPageID uint32      `json:"root_page_id"`
 	Status     IndexStatus `json:"status"`
 	Temporary  bool        `json:"-"`
+	// Folded: the values of case-insensitive columns are stored folded
+	// (catalog_collation.go). Indexes from before collations were honored
+	// are not, until REINDEX.
+	Folded bool `json:"folded,omitempty"`
 }
 
 // selectColInfo holds information about selected columns in a query
@@ -187,6 +192,7 @@ type selectColInfo struct {
 	aggregateOrderBy []*query.OrderByExpr
 	aggregateFilter  query.Expression
 	isDistinct       bool              // for COUNT(DISTINCT col)
+	folds            bool              // a plain column with a case-insensitive collation (DISTINCT, ORDER BY)
 	isWindow         bool              // true for window functions
 	windowExpr       *query.WindowExpr // window function expression
 	hasEmbeddedAgg   bool              // true when expression (CASE, etc.) contains aggregate calls
@@ -405,6 +411,7 @@ type PendingIndexUpdate struct {
 // Catalog manages database schema metadata
 type Catalog struct {
 	statusProvider       atomic.Value // func() [][2]string, SetStatusProvider
+	foldingCollations    atomic.Bool  // some column has a case-insensitive collation (noteCollation)
 	mu                   sync.RWMutex
 	tree                 btree.TreeStore
 	tables               map[string]*TableDef
@@ -1084,6 +1091,7 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	if len(stmt.OrderBy) > 0 {
 		selectCols, hiddenOrderByCols = addHiddenOrderByCols(stmt.OrderBy, selectCols, table)
 	}
+	markFoldingSelectCols(selectCols, table)
 
 	// Detect window functions early so we can collect full rows for ORDER BY evaluation
 	hasWindowFuncs := false
@@ -2662,6 +2670,12 @@ func exprToSQL(expr query.Expression) string {
 		}
 		return val
 	case *query.FunctionCall:
+		if collation, ok := explicitCollation(e); ok {
+			if collation == "binary" {
+				return "BINARY " + exprToSQL(e.Args[0])
+			}
+			return exprToSQL(e.Args[0]) + " COLLATE " + collation
+		}
 		var args []string
 		for _, arg := range e.Args {
 			args = append(args, exprToSQL(arg))
@@ -2802,7 +2816,7 @@ func buildCompositeIndexKey(table *TableDef, idxDef *IndexDef, row []interface{}
 		if colIdx < 0 || colIdx >= len(row) || row[colIdx] == nil {
 			return "", false
 		}
-		return typeTaggedKey(row[colIdx]), true
+		return indexColumnKey(idxDef, &table.Columns[colIdx], row[colIdx]), true
 	}
 	// Composite key: concatenate all column values
 	var parts []string
@@ -2811,7 +2825,7 @@ func buildCompositeIndexKey(table *TableDef, idxDef *IndexDef, row []interface{}
 		if colIdx < 0 || colIdx >= len(row) || row[colIdx] == nil {
 			return "", false
 		}
-		parts = append(parts, typeTaggedKey(row[colIdx]))
+		parts = append(parts, indexColumnKey(idxDef, &table.Columns[colIdx], row[colIdx]))
 	}
 	return strings.Join(parts, "\x00"), true
 }

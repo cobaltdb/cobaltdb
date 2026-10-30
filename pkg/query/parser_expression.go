@@ -649,13 +649,17 @@ func (p *Parser) parseUnary() (Expression, error) {
 		}
 		return &UnaryExpr{Operator: op, Expr: expr}, nil
 	}
-	// MySQL BINARY x and x COLLATE name: string comparisons are already
-	// byte-wise (case-sensitive), so both leave the operand as it is.
+	// MySQL BINARY x and x COLLATE name set the collation the operand is
+	// compared under (CollateFunction); BINARY is the binary collation.
 	if isKeywordIdentifier(p.current(), "BINARY") {
 		switch p.peek().Type {
 		case TokenString, TokenNumber, TokenIdentifier, TokenLParen, TokenQuestion:
 			p.advance()
-			return p.parseUnary()
+			expr, err := p.parseUnary()
+			if err != nil {
+				return nil, err
+			}
+			return collateExpr(expr, "binary"), nil
 		}
 	}
 	expr, err := p.parsePrimary()
@@ -667,6 +671,7 @@ func (p *Parser) parseUnary() (Expression, error) {
 		if p.current().Type == TokenEOF {
 			return nil, fmt.Errorf("expected collation name after COLLATE")
 		}
+		expr = collateExpr(expr, p.current().Literal)
 		p.advance()
 	}
 	return expr, nil
@@ -1456,4 +1461,8 @@ func valueLiteral(v interface{}) Expression {
 	default:
 		return &StringLiteral{Value: fmt.Sprint(x)}
 	}
+}
+
+func collateExpr(expr Expression, collation string) Expression {
+	return &FunctionCall{Name: CollateFunction, Args: []Expression{expr, &StringLiteral{Value: strings.ToLower(collation)}}}
 }

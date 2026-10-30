@@ -1,0 +1,387 @@
+package catalog
+
+import (
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
+)
+
+// Collations. Strings compare byte-wise (utf8mb4_bin) unless a column has
+// a case-insensitive collation (any name ending in _ci, from its COLLATE
+// clause or its table's default), or an operand says `COLLATE name` /
+// `BINARY`. A comparison with such an operand compares folded values:
+// lowercased, with the accents of Latin letters removed, as MySQL's
+// utf8mb4_0900_ai_ci and utf8mb4_general_ci do for the common cases.
+// Trailing spaces are significant (NO PAD) and 'ß' stays distinct.
+//
+// Indexes on a folding column store folded keys (IndexDef.Folded), so
+// lookups and UNIQUE see 'A' and 'a' as one value. Indexes built before
+// collations were honored are not folded; they are not used for lookups on
+// a folding column until REINDEX rebuilds them, and their UNIQUE stays
+// binary.
+
+// collationFolds reports whether a collation compares case-insensitively.
+func collationFolds(name string) bool {
+	n := strings.ToLower(name)
+	return strings.HasSuffix(n, "_ci") || n == "nocase"
+}
+
+// columnFolds reports whether a column compares case-insensitively.
+func columnFolds(col *ColumnDef) bool {
+	return col != nil && col.Collation != "" && collationFolds(col.Collation)
+}
+
+// foldString is s as a case-insensitive collation compares it.
+func foldString(s string) string {
+	ascii := true
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			ascii = false
+			break
+		}
+	}
+	if ascii {
+		for i := 0; i < len(s); i++ {
+			if 'A' <= s[i] && s[i] <= 'Z' {
+				return strings.ToLower(s)
+			}
+		}
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if base, ok := accentBase[r]; ok {
+			r = base
+		} else {
+			r = unicode.ToLower(r)
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// foldValue folds string values; other values are returned as they are.
+func foldValue(v interface{}) interface{} {
+	if s, ok := toString(v); ok {
+		return foldString(s)
+	}
+	if b, ok := v.([]byte); ok {
+		return foldString(string(b))
+	}
+	return v
+}
+
+// explicitCollation returns the collation of a `x COLLATE name` or
+// `BINARY x` operand.
+func explicitCollation(fc *query.FunctionCall) (string, bool) {
+	if !strings.EqualFold(fc.Name, query.CollateFunction) || len(fc.Args) != 2 {
+		return "", false
+	}
+	lit, ok := fc.Args[1].(*query.StringLiteral)
+	if !ok {
+		return "", false
+	}
+	return lit.Value, true
+}
+
+func init() {
+	scalarFunctionHandlers[query.CollateFunction] = func(args []interface{}) (interface{}, error) {
+		if len(args) == 0 {
+			return nil, nil
+		}
+		return args[0], nil
+	}
+}
+
+// noteCollation records that a folding collation is in use, which turns on
+// the per-comparison collation checks (they cost nothing until then).
+func (c *Catalog) noteCollation(cols []ColumnDef) {
+	for i := range cols {
+		if columnFolds(&cols[i]) {
+			c.foldingCollations.Store(true)
+			return
+		}
+	}
+}
+
+// ComparisonFolds implements query.CollationEvaluator: a comparison folds
+// when an operand states a case-insensitive collation (`x COLLATE ..._ci`)
+// or, with no operand stating one, when either is a column of a folding
+// collation.
+func (ctx *EvalContext) ComparisonFolds(a, b query.Expression) bool {
+	explicitA, foldsA := ctx.operandCollation(a)
+	explicitB, foldsB := ctx.operandCollation(b)
+	switch {
+	case explicitA:
+		return foldsA
+	case explicitB:
+		return foldsB
+	}
+	return foldsA || foldsB
+}
+
+// FoldForComparison implements query.CollationEvaluator.
+func (ctx *EvalContext) FoldForComparison(v interface{}) interface{} {
+	return foldValue(v)
+}
+
+// operandCollation reports whether e names its collation explicitly and
+// whether its collation folds.
+func (ctx *EvalContext) operandCollation(e query.Expression) (explicit, folds bool) {
+	switch x := e.(type) {
+	case *query.FunctionCall:
+		if name, ok := explicitCollation(x); ok {
+			return true, collationFolds(name)
+		}
+	case *query.Identifier:
+		if ctx.Catalog != nil && ctx.Catalog.foldingCollations.Load() {
+			return false, columnFolds(ctx.columnNamed("", x.Name))
+		}
+	case *query.QualifiedIdentifier:
+		if ctx.Catalog != nil && ctx.Catalog.foldingCollations.Load() {
+			return false, columnFolds(ctx.columnNamed(x.Table, x.Column))
+		}
+	}
+	return false, false
+}
+
+// columnNamed resolves a column reference like EvalIdentifier and
+// EvalQualifiedIdentifier do.
+func (ctx *EvalContext) columnNamed(table, column string) *ColumnDef {
+	if table != "" {
+		for i := range ctx.Columns {
+			if strings.EqualFold(ctx.Columns[i].Name, column) && strings.EqualFold(ctx.Columns[i].sourceTbl, table) {
+				return &ctx.Columns[i]
+			}
+		}
+	}
+	for i := range ctx.Columns {
+		if strings.EqualFold(ctx.Columns[i].Name, column) {
+			return &ctx.Columns[i]
+		}
+	}
+	return nil
+}
+
+// columnTakesCollation reports whether a column holds text a collation
+// applies to (CHAR, VARCHAR, TEXT, ENUM, SET; not JSON or temporal types).
+func columnTakesCollation(col *ColumnDef) bool {
+	if col.SQLType == "" {
+		return strings.EqualFold(col.Type, "TEXT")
+	}
+	d, ok := mysqlDeclaredColumnType(col.SQLType)
+	return ok && d.charLen != nil
+}
+
+// applyTableCollation gives the text columns of a table without a
+// collation of their own the table's default collation.
+func applyTableCollation(t *TableDef) {
+	normalizeTableCollations(t)
+	if t.Collation == "" {
+		return
+	}
+	for i := range t.Columns {
+		if t.Columns[i].Collation == "" && columnTakesCollation(&t.Columns[i]) {
+			t.Columns[i].Collation = t.Collation
+		}
+	}
+}
+
+// indexFolds reports whether an index on cols of t should store folded
+// keys: some column has a case-insensitive collation.
+func indexFolds(t *TableDef, cols []string) bool {
+	for _, name := range cols {
+		if columnFolds(columnByName(t, name)) {
+			return true
+		}
+	}
+	return false
+}
+
+// indexColumnKey is the key part of one column's value in idx.
+func indexColumnKey(idx *IndexDef, col *ColumnDef, v interface{}) string {
+	if idx != nil && idx.Folded && columnFolds(col) {
+		v = foldValue(v)
+	}
+	return typeTaggedKey(v)
+}
+
+// indexServesColumn reports whether idx can look up values of column
+// colName: not when the column folds and the index is not folded (it
+// would miss the case variants the comparison matches).
+func indexServesColumn(t *TableDef, idx *IndexDef, colName string) bool {
+	return idx.Folded || t == nil || !columnFolds(columnByName(t, colName))
+}
+
+// pkServesColumn reports whether the primary key can look up values of
+// colName: table keys hold the values as given, so not for a folding
+// column.
+func pkServesColumn(t *TableDef, colName string) bool {
+	return t == nil || !columnFolds(columnByName(t, colName))
+}
+
+// columnValuesEqual compares two values of col under its collation.
+func columnValuesEqual(col *ColumnDef, a, b interface{}) bool {
+	if columnFolds(col) {
+		a, b = foldValue(a), foldValue(b)
+	}
+	return compareValues(a, b) == 0
+}
+
+// normalizeCollation maps a declared collation to the utf8mb4 collation
+// the engine stores and reports (text is always UTF-8): utf8mb3_x and
+// utf8_x become utf8mb4_x, other case-insensitive collations (latin1_
+// swedish_ci, NOCASE) utf8mb4_general_ci, and the rest utf8mb4_bin.
+func normalizeCollation(name string) string {
+	n := strings.ToLower(strings.TrimSpace(name))
+	switch {
+	case n == "":
+		return ""
+	case strings.HasPrefix(n, "utf8mb4_"):
+		return n
+	case strings.HasPrefix(n, "utf8mb3_") && collationFolds(n):
+		return "utf8mb4_" + strings.TrimPrefix(n, "utf8mb3_")
+	case strings.HasPrefix(n, "utf8_") && collationFolds(n):
+		return "utf8mb4_" + strings.TrimPrefix(n, "utf8_")
+	case collationFolds(n):
+		return "utf8mb4_general_ci"
+	}
+	return DefaultCollation
+}
+
+// tableCollation is the collation a table reports: its default, or the
+// engine's.
+func tableCollation(t *TableDef) string {
+	if t.Collation != "" {
+		return t.Collation
+	}
+	return DefaultCollation
+}
+
+// normalizeTableCollations normalizes the collations of a table and its
+// columns.
+func normalizeTableCollations(t *TableDef) {
+	t.Collation = normalizeCollation(t.Collation)
+	for i := range t.Columns {
+		t.Columns[i].Collation = normalizeCollation(t.Columns[i].Collation)
+	}
+}
+
+// joinColumnsFold reports whether a hash join on left[li] = right[ri]
+// compares under a case-insensitive collation.
+func joinColumnsFold(left []ColumnDef, li int, right []ColumnDef, ri int) bool {
+	return (li >= 0 && li < len(left) && columnFolds(&left[li])) ||
+		(ri >= 0 && ri < len(right) && columnFolds(&right[ri]))
+}
+
+func joinFoldValue(fold bool, v interface{}) interface{} {
+	if fold {
+		return foldValue(v)
+	}
+	return v
+}
+
+// exprFolds reports whether expr, evaluated over columns, compares under
+// a case-insensitive collation (a folding column or `x COLLATE ..._ci`).
+func (c *Catalog) exprFolds(expr query.Expression, columns []ColumnDef) bool {
+	if expr == nil {
+		return false
+	}
+	_, folds := (&EvalContext{Catalog: c, Columns: columns}).operandCollation(expr)
+	return folds
+}
+
+// groupValue is v as GROUP BY spec keys it: folded when the grouped
+// column or expression has a case-insensitive collation.
+func (c *Catalog) groupValue(spec groupBySpec, columns []ColumnDef, v interface{}) interface{} {
+	if spec.index >= 0 && spec.index < len(columns) {
+		if columnFolds(&columns[spec.index]) {
+			return foldValue(v)
+		}
+		return v
+	}
+	if c.exprFolds(spec.expr, columns) {
+		return foldValue(v)
+	}
+	return v
+}
+
+// markFoldingSelectCols marks the result columns of a single-table SELECT
+// that are plain columns with a case-insensitive collation, which DISTINCT
+// and ORDER BY compare folded.
+func markFoldingSelectCols(cols []selectColInfo, table *TableDef) {
+	if table == nil {
+		return
+	}
+	for i := range cols {
+		ci := &cols[i]
+		if ci.isAggregate || ci.isWindow || ci.hasEmbeddedAgg || ci.index < 0 || ci.index >= len(table.Columns) {
+			continue
+		}
+		if ci.originalExpr != nil {
+			if _, plain := ci.originalExpr.(*query.Identifier); !plain {
+				if _, qualified := ci.originalExpr.(*query.QualifiedIdentifier); !qualified {
+					continue
+				}
+			}
+		}
+		ci.folds = columnFolds(&table.Columns[ci.index])
+	}
+}
+
+// foldSelectedRow returns row with the values of folding result columns
+// folded, for DISTINCT keys.
+func foldSelectedRow(row []interface{}, cols []selectColInfo) []interface{} {
+	var out []interface{}
+	for i := range row {
+		if i < len(cols) && cols[i].folds {
+			if out == nil {
+				out = append([]interface{}(nil), row...)
+			}
+			out[i] = foldValue(row[i])
+		}
+	}
+	if out == nil {
+		return row
+	}
+	return out
+}
+
+var accentBase = map[rune]rune{
+	'À': 'a', 'Á': 'a', 'Â': 'a', 'Ã': 'a', 'Ä': 'a', 'Å': 'a', 'Ç': 'c', 'È': 'e',
+	'É': 'e', 'Ê': 'e', 'Ë': 'e', 'Ì': 'i', 'Í': 'i', 'Î': 'i', 'Ï': 'i', 'Ñ': 'n',
+	'Ò': 'o', 'Ó': 'o', 'Ô': 'o', 'Õ': 'o', 'Ö': 'o', 'Ø': 'o', 'Ù': 'u', 'Ú': 'u',
+	'Û': 'u', 'Ü': 'u', 'Ý': 'y', 'à': 'a', 'á': 'a', 'â': 'a', 'ã': 'a', 'ä': 'a',
+	'å': 'a', 'ç': 'c', 'è': 'e', 'é': 'e', 'ê': 'e', 'ë': 'e', 'ì': 'i', 'í': 'i',
+	'î': 'i', 'ï': 'i', 'ñ': 'n', 'ò': 'o', 'ó': 'o', 'ô': 'o', 'õ': 'o', 'ö': 'o',
+	'ø': 'o', 'ù': 'u', 'ú': 'u', 'û': 'u', 'ü': 'u', 'ý': 'y', 'ÿ': 'y', 'Ā': 'a',
+	'ā': 'a', 'Ă': 'a', 'ă': 'a', 'Ą': 'a', 'ą': 'a', 'Ć': 'c', 'ć': 'c', 'Ĉ': 'c',
+	'ĉ': 'c', 'Ċ': 'c', 'ċ': 'c', 'Č': 'c', 'č': 'c', 'Ď': 'd', 'ď': 'd', 'Đ': 'd',
+	'đ': 'd', 'Ē': 'e', 'ē': 'e', 'Ĕ': 'e', 'ĕ': 'e', 'Ė': 'e', 'ė': 'e', 'Ę': 'e',
+	'ę': 'e', 'Ě': 'e', 'ě': 'e', 'Ĝ': 'g', 'ĝ': 'g', 'Ğ': 'g', 'ğ': 'g', 'Ġ': 'g',
+	'ġ': 'g', 'Ģ': 'g', 'ģ': 'g', 'Ĥ': 'h', 'ĥ': 'h', 'Ħ': 'h', 'ħ': 'h', 'Ĩ': 'i',
+	'ĩ': 'i', 'Ī': 'i', 'ī': 'i', 'Ĭ': 'i', 'ĭ': 'i', 'Į': 'i', 'į': 'i', 'İ': 'i',
+	'ı': 'i', 'Ĵ': 'j', 'ĵ': 'j', 'Ķ': 'k', 'ķ': 'k', 'Ĺ': 'l', 'ĺ': 'l', 'Ļ': 'l',
+	'ļ': 'l', 'Ľ': 'l', 'ľ': 'l', 'Ŀ': 'l', 'ŀ': 'l', 'Ł': 'l', 'ł': 'l', 'Ń': 'n',
+	'ń': 'n', 'Ņ': 'n', 'ņ': 'n', 'Ň': 'n', 'ň': 'n', 'Ō': 'o', 'ō': 'o', 'Ŏ': 'o',
+	'ŏ': 'o', 'Ő': 'o', 'ő': 'o', 'Ŕ': 'r', 'ŕ': 'r', 'Ŗ': 'r', 'ŗ': 'r', 'Ř': 'r',
+	'ř': 'r', 'Ś': 's', 'ś': 's', 'Ŝ': 's', 'ŝ': 's', 'Ş': 's', 'ş': 's', 'Š': 's',
+	'š': 's', 'Ţ': 't', 'ţ': 't', 'Ť': 't', 'ť': 't', 'Ŧ': 't', 'ŧ': 't', 'Ũ': 'u',
+	'ũ': 'u', 'Ū': 'u', 'ū': 'u', 'Ŭ': 'u', 'ŭ': 'u', 'Ů': 'u', 'ů': 'u', 'Ű': 'u',
+	'ű': 'u', 'Ų': 'u', 'ų': 'u', 'Ŵ': 'w', 'ŵ': 'w', 'Ŷ': 'y', 'ŷ': 'y', 'Ÿ': 'y',
+	'Ź': 'z', 'ź': 'z', 'Ż': 'z', 'ż': 'z', 'Ž': 'z', 'ž': 'z', 'ſ': 's', 'Ơ': 'o',
+	'ơ': 'o', 'Ư': 'u', 'ư': 'u', 'Ǎ': 'a', 'ǎ': 'a', 'Ǐ': 'i', 'ǐ': 'i', 'Ǒ': 'o',
+	'ǒ': 'o', 'Ǔ': 'u', 'ǔ': 'u', 'Ǖ': 'u', 'ǖ': 'u', 'Ǘ': 'u', 'ǘ': 'u', 'Ǚ': 'u',
+	'ǚ': 'u', 'Ǜ': 'u', 'ǜ': 'u', 'Ǟ': 'a', 'ǟ': 'a', 'Ǡ': 'a', 'ǡ': 'a', 'Ǧ': 'g',
+	'ǧ': 'g', 'Ǩ': 'k', 'ǩ': 'k', 'Ǫ': 'o', 'ǫ': 'o', 'Ǭ': 'o', 'ǭ': 'o', 'ǰ': 'j',
+	'Ǵ': 'g', 'ǵ': 'g', 'Ǹ': 'n', 'ǹ': 'n', 'Ǻ': 'a', 'ǻ': 'a', 'Ȁ': 'a', 'ȁ': 'a',
+	'Ȃ': 'a', 'ȃ': 'a', 'Ȅ': 'e', 'ȅ': 'e', 'Ȇ': 'e', 'ȇ': 'e', 'Ȉ': 'i', 'ȉ': 'i',
+	'Ȋ': 'i', 'ȋ': 'i', 'Ȍ': 'o', 'ȍ': 'o', 'Ȏ': 'o', 'ȏ': 'o', 'Ȑ': 'r', 'ȑ': 'r',
+	'Ȓ': 'r', 'ȓ': 'r', 'Ȕ': 'u', 'ȕ': 'u', 'Ȗ': 'u', 'ȗ': 'u', 'Ș': 's', 'ș': 's',
+	'Ț': 't', 'ț': 't', 'Ȟ': 'h', 'ȟ': 'h', 'Ȧ': 'a', 'ȧ': 'a', 'Ȩ': 'e', 'ȩ': 'e',
+	'Ȫ': 'o', 'ȫ': 'o', 'Ȭ': 'o', 'ȭ': 'o', 'Ȯ': 'o', 'ȯ': 'o', 'Ȱ': 'o', 'ȱ': 'o',
+	'Ȳ': 'y', 'ȳ': 'y',
+}

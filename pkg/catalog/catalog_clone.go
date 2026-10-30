@@ -26,6 +26,7 @@ func cloneTableDef(table *TableDef) *TableDef {
 		AutoIncSeq:  atomic.LoadInt64(&table.AutoIncSeq),
 		Partition:   clonePartitionInfo(table.Partition),
 		Temporary:   table.Temporary,
+		Collation:   table.Collation,
 	}
 	cloned.buildColumnIndexCache()
 	return &cloned

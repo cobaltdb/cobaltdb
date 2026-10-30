@@ -1173,6 +1173,7 @@ func (p *Parser) skipIndexOptions() {
 // ROW_FORMAT=... AUTO_INCREMENT=n), as mysqldump writes them. Only
 // AUTO_INCREMENT is used; storage is not configurable per table.
 func (p *Parser) parseTableOptions(stmt *CreateTableStmt) error {
+	charsetCollationImplied := false // stmt.Collation came from CHARSET, not COLLATE
 	for {
 		tok := p.current()
 		if tok.Type == TokenEOF || tok.Type == TokenSemicolon || tok.Type == TokenPartition {
@@ -1207,14 +1208,42 @@ func (p *Parser) parseTableOptions(stmt *CreateTableStmt) error {
 		if p.current().Type == TokenEOF {
 			return fmt.Errorf("missing value for table option %s", name)
 		}
-		if name == "AUTO_INCREMENT" {
+		switch name {
+		case "AUTO_INCREMENT":
 			n, err := strconv.ParseInt(p.current().Literal, 10, 64)
 			if err != nil || n < 0 {
 				return fmt.Errorf("invalid AUTO_INCREMENT table option: %s", p.current().Literal)
 			}
 			stmt.AutoIncrementStart = n
+		case "COLLATE":
+			stmt.Collation = strings.ToLower(p.current().Literal)
+		case "CHARSET", "CHARACTER":
+			if collation := CharsetDefaultCollation(p.current().Literal); stmt.Collation == "" || charsetCollationImplied {
+				stmt.Collation = collation
+				charsetCollationImplied = true
+			}
+		}
+		if name == "COLLATE" {
+			charsetCollationImplied = false
 		}
 		p.advance()
+	}
+}
+
+// CharsetDefaultCollation is MySQL 8's default collation of a character
+// set, which a table declaring only DEFAULT CHARSET=x gets.
+func CharsetDefaultCollation(charset string) string {
+	switch cs := strings.ToLower(charset); cs {
+	case "utf8mb4":
+		return "utf8mb4_0900_ai_ci"
+	case "utf8", "utf8mb3":
+		return "utf8mb3_general_ci"
+	case "latin1":
+		return "latin1_swedish_ci"
+	case "binary":
+		return "binary"
+	default:
+		return cs + "_general_ci"
 	}
 }
 

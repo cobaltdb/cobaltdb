@@ -76,7 +76,7 @@ func (cat *Catalog) applySelectPostProcess(p applySelectPostProcessParams) ([]st
 			if visibleCols < len(row) {
 				visibleSlice = row[:visibleCols]
 			}
-			key := rowKeyForDedup(visibleSlice)
+			key := rowKeyForDedup(foldSelectedRow(visibleSlice, p.selectCols))
 			if !seen[key] {
 				seen[key] = true
 				distinctRows = append(distinctRows, row)

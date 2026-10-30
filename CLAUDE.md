@@ -498,14 +498,32 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     (e.g. `TestLazyCoalesceSkipsGuardedError`) use `1/0` as an *error guard* to prove
     COALESCE/CASE/IF evaluate lazily, and would silently lose their teeth if `/` returned
     NULL. Resolve the `%`/`MOD` inconsistency and the MySQL alignment together.
-  - **String comparison is binary.** `=`, `<`, LIKE, ORDER BY, GROUP BY,
-    DISTINCT and UNIQUE compare bytes (case- and accent-sensitive, no
-    trailing-space padding) whatever COLLATE a column declares; MySQL's
-    default collations are case-insensitive, so `WHERE email = 'A@X.ORG'`
-    does not find 'a@x.org' and UNIQUE accepts both. The engine reports
-    this as `utf8mb4_bin` (`catalog.DefaultCollation`) everywhere a
-    collation is shown. Case-insensitive collations would need folded
-    index keys and comparisons throughout; not implemented.
+  - **Collations** (`catalog_collation.go`). Strings compare byte-wise
+    (`utf8mb4_bin`, `catalog.DefaultCollation`) unless a column has a
+    case-insensitive collation (`*_ci`) from its COLLATE clause or its
+    table's default (`TableDef.Collation`: the COLLATE table option, or
+    the default collation of a CHARSET-only option; text columns without
+    their own collation take it at CREATE/ADD/MODIFY). Declared names are
+    normalized to utf8mb4 ones (`normalizeCollation`: NOCASE and
+    latin1_swedish_ci become utf8mb4_general_ci). A comparison folds
+    (lowercase, Latin accents stripped; NO PAD, 'ß' distinct) when an
+    operand is a folding column or says `COLLATE x_ci`; `BINARY x` and
+    `COLLATE utf8mb4_bin` force byte-wise. Both parse to the function
+    `query.CollateFunction`. Folding is applied by `BinaryExpr`, `InExpr`
+    (lists), `BetweenExpr` and `LikeExpr` through the optional
+    `query.CollationEvaluator` (implemented by `EvalContext`; the column
+    lookup runs only once some column folds, `Catalog.foldingCollations`),
+    and separately by hash joins (`joinColumnsFold`), GROUP BY keys
+    (`groupValue`), COUNT(DISTINCT), single-table DISTINCT and ORDER BY
+    (`selectColInfo.folds`) and UNIQUE scans (`columnValuesEqual`).
+    Indexes store folded keys when `IndexDef.Folded` (`indexColumnKey`);
+    an unfolded index on a folding column (built before this, or a
+    UNIQUE whose values collide once folded) is not used for lookups
+    (`indexServesColumn`), and REINDEX/MODIFY rebuilds set the flag
+    (`rebuiltIndexEntriesLocked`). Not folded: primary keys (table keys
+    hold values as given, so a ci PRIMARY KEY is unique byte-wise and its
+    lookups scan), `IN (SELECT ...)`, MIN/MAX, columns of derived tables
+    and views, and DISTINCT/ORDER BY of joins and grouped queries.
   - **MySQL builtins that need the parser:** `a DIV b` is parsed as
     `INTDIV(a, b)` (a zero divisor errors, like `/`). `CONVERT(x, type)` is parsed as
     `CAST(x AS type)` and `CONVERT(x USING cs)` as `x` (`parseConvert`);

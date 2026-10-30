@@ -50,6 +50,7 @@ func (c *Catalog) CreateIndex(stmt *query.CreateIndexStmt) error {
 		RootPageID: indexTree.RootPageID(),
 		Status:     IndexBuilding,
 		Temporary:  table.Temporary,
+		Folded:     indexFolds(table, stmt.Columns),
 	}
 
 	c.indexes[stmt.Index] = indexDef
@@ -252,7 +253,7 @@ func (c *Catalog) findUsableIndexWithArgs(tableName string, where query.Expressi
 					}
 				}
 				// Check if this is the PRIMARY KEY column
-				if table, exists := c.tables[tableName]; exists && len(table.PrimaryKey) == 1 && table.PrimaryKey[0] == colName {
+				if table, exists := c.tables[tableName]; exists && len(table.PrimaryKey) == 1 && table.PrimaryKey[0] == colName && pkServesColumn(table, colName) {
 					searchVal := c.extractLiteralValue(expr.Right, args)
 					if searchVal != nil {
 						return "__PK__", colName, searchVal
@@ -268,7 +269,7 @@ func (c *Catalog) findUsableIndexWithArgs(tableName string, where query.Expressi
 					}
 				}
 				// Check if this is the PRIMARY KEY column
-				if table, exists := c.tables[tableName]; exists && len(table.PrimaryKey) == 1 && table.PrimaryKey[0] == colName {
+				if table, exists := c.tables[tableName]; exists && len(table.PrimaryKey) == 1 && table.PrimaryKey[0] == colName && pkServesColumn(table, colName) {
 					searchVal := c.extractLiteralValue(expr.Left, args)
 					if searchVal != nil {
 						return "__PK__", colName, searchVal
@@ -291,6 +292,9 @@ func (c *Catalog) lookupIndexFor(tableName, colName string) string {
 	best := ""
 	for idxName, idxDef := range c.indexes {
 		if idxDef.Status != IndexActive || idxDef.TableName != tableName || len(idxDef.Columns) == 0 || idxDef.Columns[0] != colName {
+			continue
+		}
+		if !indexServesColumn(table, idxDef, colName) {
 			continue
 		}
 		if len(idxDef.Columns) == 1 {
@@ -583,7 +587,7 @@ func (c *Catalog) indexForColumn(tableName, colName string) string {
 	if idxName := c.lookupIndexFor(tableName, colName); idxName != "" {
 		return idxName
 	}
-	if table, exists := c.tables[tableName]; exists && len(table.PrimaryKey) == 1 && table.PrimaryKey[0] == colName {
+	if table, exists := c.tables[tableName]; exists && len(table.PrimaryKey) == 1 && table.PrimaryKey[0] == colName && pkServesColumn(table, colName) {
 		return "__PK__"
 	}
 	return ""
@@ -758,7 +762,11 @@ func (c *Catalog) useIndexForExactMatch(idxName string, searchVal interface{}) (
 		return nil, false, nil
 	}
 
-	indexKey := typeTaggedKey(searchVal)
+	var firstCol *ColumnDef
+	if t := c.tables[idxDef.TableName]; t != nil && len(idxDef.Columns) > 0 {
+		firstCol = columnByName(t, idxDef.Columns[0])
+	}
+	indexKey := indexColumnKey(idxDef, firstCol, searchVal)
 	var result []string
 
 	// A single-column unique index maps the value itself to the row. A
@@ -893,7 +901,7 @@ func (c *Catalog) rebuildTableIndexesLocked(tableName string) error {
 		if idxDef.TableName != tableName {
 			continue
 		}
-		entries, err := expectedIndexEntries(table, idxDef, trees)
+		entries, err := c.rebuiltIndexEntriesLocked(table, idxDef, trees)
 		if err != nil {
 			return err
 		}
@@ -906,6 +914,43 @@ func (c *Catalog) rebuildTableIndexesLocked(tableName string) error {
 		}
 	}
 	return nil
+}
+
+// rebuiltIndexEntriesLocked computes the entries of a rebuilt index. The
+// rebuild folds the keys of case-insensitive columns (or stops folding them
+// after a collation change); a unique index whose values collide once
+// folded keeps its binary keys, and stays unused for lookups on the
+// folding column.
+func (c *Catalog) rebuiltIndexEntriesLocked(table *TableDef, idxDef *IndexDef, trees []btree.TreeStore) ([][2][]byte, error) {
+	want := indexFolds(table, idxDef.Columns)
+	if want == idxDef.Folded {
+		return expectedIndexEntries(table, idxDef, trees)
+	}
+	was := idxDef.Folded
+	idxDef.Folded = want
+	entries, err := expectedIndexEntries(table, idxDef, trees)
+	if err == nil && idxDef.Unique && hasDuplicateIndexKeys(entries) {
+		idxDef.Folded = was
+		return expectedIndexEntries(table, idxDef, trees)
+	}
+	if err == nil {
+		err = c.storeIndexDef(idxDef)
+	}
+	if err != nil {
+		idxDef.Folded = was
+	}
+	return entries, err
+}
+
+func hasDuplicateIndexKeys(entries [][2][]byte) bool {
+	seen := make(map[string]struct{}, len(entries))
+	for _, e := range entries {
+		if _, dup := seen[string(e[0])]; dup {
+			return true
+		}
+		seen[string(e[0])] = struct{}{}
+	}
+	return false
 }
 
 // tableDataTreesLocked returns the trees holding a table's rows: its

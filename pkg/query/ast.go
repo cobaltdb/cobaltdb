@@ -505,6 +505,10 @@ type CreateTableStmt struct {
 	AutoIncrementStart int64
 	// LikeTable is the source of CREATE TABLE name LIKE source.
 	LikeTable string
+	// Collation is the table's default collation: the COLLATE table
+	// option, or the default collation of its CHARSET option (lowercased);
+	// "" when neither is given.
+	Collation string
 }
 
 // TableIndexDef is a KEY/INDEX definition inside CREATE TABLE.
@@ -1016,8 +1020,35 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
+	if isCollatedComparison(e.Operator) {
+		if ce, ok := ev.(CollationEvaluator); ok && ce.ComparisonFolds(e.Left, e.Right) {
+			left, right = ce.FoldForComparison(left), ce.FoldForComparison(right)
+		}
+	}
 	return ev.EvalBinaryExpr(left, right, e.Operator)
 }
+
+// CollationEvaluator is implemented by evaluators whose columns can have a
+// case-insensitive collation. A comparison (=, <, IN, BETWEEN, LIKE, ...)
+// of operands that ComparisonFolds reports compares the values
+// FoldForComparison returns instead of the values themselves.
+type CollationEvaluator interface {
+	ComparisonFolds(a, b Expression) bool
+	FoldForComparison(v interface{}) interface{}
+}
+
+func isCollatedComparison(op TokenType) bool {
+	switch op {
+	case TokenEq, TokenNeq, TokenLt, TokenGt, TokenLte, TokenGte, TokenNullSafeEq:
+		return true
+	}
+	return false
+}
+
+// CollateFunction is the function name `expr COLLATE name` and `BINARY
+// expr` (collation "binary") parse to: the value of its first argument,
+// compared under the collation named by the second.
+const CollateFunction = "COLLATE"
 
 // UnaryExpr represents a unary expression
 type UnaryExpr struct {
@@ -1213,12 +1244,23 @@ func (e *InExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		return ev.EvalInSubquery(val, e.Subquery, e.Not)
 	}
 	list := make([]interface{}, len(e.List))
+	ce, collated := ev.(CollationEvaluator)
+	fold := false
 	for i, item := range e.List {
 		v, err := item.Evaluate(ev)
 		if err != nil {
 			return nil, err
 		}
 		list[i] = v
+		if collated && !fold {
+			fold = ce.ComparisonFolds(e.Expr, item)
+		}
+	}
+	if fold {
+		val = ce.FoldForComparison(val)
+		for i := range list {
+			list[i] = ce.FoldForComparison(list[i])
+		}
 	}
 	return ev.EvalIn(val, list, e.Not)
 }
@@ -1245,6 +1287,9 @@ func (e *BetweenExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	upper, err := e.Upper.Evaluate(ev)
 	if err != nil {
 		return nil, err
+	}
+	if ce, ok := ev.(CollationEvaluator); ok && (ce.ComparisonFolds(e.Expr, e.Lower) || ce.ComparisonFolds(e.Expr, e.Upper)) {
+		val, lower, upper = ce.FoldForComparison(val), ce.FoldForComparison(lower), ce.FoldForComparison(upper)
 	}
 	return ev.EvalBetween(val, lower, upper, e.Not)
 }
@@ -1274,6 +1319,9 @@ func (e *LikeExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		if err != nil {
 			return nil, err
 		}
+	}
+	if ce, ok := ev.(CollationEvaluator); ok && ce.ComparisonFolds(e.Expr, e.Pattern) {
+		val, pattern = ce.FoldForComparison(val), ce.FoldForComparison(pattern)
 	}
 	return ev.EvalLike(val, pattern, escape, e.Not)
 }

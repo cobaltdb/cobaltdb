@@ -156,7 +156,7 @@ func (c *Catalog) informationSchemaResult(table string) (*cteResultSet, error) {
 				created = time.Unix(0, t.CreatedAt).UTC().Format("2006-01-02 15:04:05")
 			}
 			add(informationSchemaCatalog, schema, t.Name, "BASE TABLE", "InnoDB", int64(10), "Dynamic",
-				nil, nil, nil, nil, nil, nil, autoInc, created, nil, nil, DefaultCollation, nil, "", "")
+				nil, nil, nil, nil, nil, nil, autoInc, created, nil, nil, tableCollation(t), nil, "", "")
 		}
 		for _, name := range c.sortedViewNames() {
 			add(informationSchemaCatalog, schema, name, "VIEW", nil, nil, nil, nil, nil, nil, nil, nil, nil,
@@ -186,7 +186,7 @@ func (c *Catalog) informationSchemaResult(table string) (*cteResultSet, error) {
 				def := columnDefaultValue(col.Default)
 				var charset, collation interface{}
 				if charLen != nil {
-					charset, collation = "utf8mb4", DefaultCollation
+					charset, collation = "utf8mb4", tableCollation(t)
 					if col.Collation != "" {
 						collation = col.Collation
 					}

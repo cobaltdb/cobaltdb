@@ -110,7 +110,11 @@ func (db *DB) tableSchema(name string, includeForeignKeys, quoteIdentifiers bool
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("CREATE TABLE %s (\n", schemaIdentifier(table.Name, quoteIdentifiers)))
 	sb.WriteString(strings.Join(clauses, ",\n"))
-	sb.WriteString("\n);")
+	sb.WriteString("\n)")
+	if table.Collation != "" {
+		sb.WriteString(" COLLATE=" + table.Collation)
+	}
+	sb.WriteString(";")
 	return sb.String(), nil
 }
 

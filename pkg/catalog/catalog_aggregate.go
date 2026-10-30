@@ -386,7 +386,7 @@ func (c *Catalog) buildGroupByGroups(table *TableDef, stmt *query.SelectStmt, ar
 							groupKey.WriteString("\x00")
 						}
 						if spec.index >= 0 && spec.index < len(fullRow) {
-							groupKey.WriteString(typeTaggedKey(fullRow[spec.index]))
+							groupKey.WriteString(typeTaggedKey(c.groupValue(spec, table.Columns, fullRow[spec.index])))
 						} else if spec.expr != nil {
 							val, err := evaluateExpression(c, fullRow, table.Columns, spec.expr, args)
 							if err != nil {
@@ -397,7 +397,7 @@ func (c *Catalog) buildGroupByGroups(table *TableDef, stmt *query.SelectStmt, ar
 								rowErrMu.Unlock()
 								continue
 							}
-							groupKey.WriteString(typeTaggedKey(val))
+							groupKey.WriteString(typeTaggedKey(c.groupValue(spec, table.Columns, val)))
 						}
 					}
 					key := groupKey.String()
@@ -449,13 +449,13 @@ func (c *Catalog) buildGroupByGroups(table *TableDef, stmt *query.SelectStmt, ar
 					groupKey.WriteString("\x00")
 				}
 				if spec.index >= 0 && spec.index < len(fullRow) {
-					groupKey.WriteString(typeTaggedKey(fullRow[spec.index]))
+					groupKey.WriteString(typeTaggedKey(c.groupValue(spec, table.Columns, fullRow[spec.index])))
 				} else if spec.expr != nil {
 					val, err := evaluateExpression(c, fullRow, table.Columns, spec.expr, args)
 					if err != nil {
 						return nil, nil, fmt.Errorf("group by: failed to evaluate GROUP BY expression in table %s: %w", table.Name, err)
 					}
-					groupKey.WriteString(typeTaggedKey(val))
+					groupKey.WriteString(typeTaggedKey(c.groupValue(spec, table.Columns, val)))
 				}
 			}
 			key := groupKey.String()
@@ -489,13 +489,13 @@ func (c *Catalog) buildGroupByGroupsFromRows(table *TableDef, stmt *query.Select
 				groupKey.WriteString("\x00")
 			}
 			if spec.index >= 0 && spec.index < len(fullRow) {
-				groupKey.WriteString(typeTaggedKey(fullRow[spec.index]))
+				groupKey.WriteString(typeTaggedKey(c.groupValue(spec, table.Columns, fullRow[spec.index])))
 			} else if spec.expr != nil {
 				val, err := evaluateExpression(c, fullRow, table.Columns, spec.expr, args)
 				if err != nil {
 					return nil, nil, fmt.Errorf("group by: failed to evaluate GROUP BY expression in table %s: %w", table.Name, err)
 				}
-				groupKey.WriteString(typeTaggedKey(val))
+				groupKey.WriteString(typeTaggedKey(c.groupValue(spec, table.Columns, val)))
 			}
 		}
 		key := groupKey.String()
@@ -786,9 +786,17 @@ func (c *Catalog) collectAggregateInput(ci selectColInfo, row []interface{}, col
 				if i > 0 {
 					sb.WriteString("\x00")
 				}
+				if ci.isDistinct && c.exprFolds(a, columns) {
+					v = foldValue(v)
+				}
 				sb.WriteString(typeTaggedKey(v))
 			}
 			return sb.String(), true
+		}
+		// COUNT(DISTINCT x) counts case variants of a case-insensitive x once.
+		if ci.isDistinct && len(ci.aggregateArgs) == 1 && c.exprFolds(ci.aggregateArgs[0], columns) {
+			v, ok := fallback()
+			return foldValue(v), ok
 		}
 	case "JSON_OBJECTAGG":
 		if len(ci.aggregateArgs) < 2 {

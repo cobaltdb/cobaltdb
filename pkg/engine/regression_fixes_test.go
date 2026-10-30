@@ -724,7 +724,9 @@ func TestRegression_CreateTableColumnCollate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("TableSchema: %v", err)
 	}
-	for _, want := range []string{"name TEXT COLLATE NOCASE", "tag TEXT COLLATE BINARY"} {
+	// Collations are stored as their utf8mb4 equivalents (NOCASE is
+	// case-insensitive, BINARY byte-wise), which MySQL also accepts.
+	for _, want := range []string{"name TEXT COLLATE utf8mb4_general_ci", "tag TEXT COLLATE utf8mb4_bin"} {
 		if !strings.Contains(schema, want) {
 			t.Fatalf("schema %q missing %q", schema, want)
 		}
@@ -741,11 +743,14 @@ func TestRegression_CreateTableColumnCollate(t *testing.T) {
 	if got := scalar(t, db, "SELECT name FROM collated_people WHERE id = 1"); got != "Ada" {
 		t.Fatalf("reopened row = %s, want Ada", got)
 	}
+	if got := scalar(t, db, "SELECT COUNT(*) FROM collated_people WHERE name = 'ADA' AND tag = 'A'"); got != "1" {
+		t.Fatalf("NOCASE column compared case-sensitively: %s", got)
+	}
 	schema, err = db.TableSchema("collated_people")
 	if err != nil {
 		t.Fatalf("reopened TableSchema: %v", err)
 	}
-	if !strings.Contains(schema, "name TEXT COLLATE NOCASE") || !strings.Contains(schema, "tag TEXT COLLATE BINARY") {
+	if !strings.Contains(schema, "name TEXT COLLATE utf8mb4_general_ci") || !strings.Contains(schema, "tag TEXT COLLATE utf8mb4_bin") {
 		t.Fatalf("reopened schema lost collations: %q", schema)
 	}
 }

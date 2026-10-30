@@ -84,7 +84,7 @@ func (c *Catalog) MySQLCreateTable(name string) (string, error) {
 	var lines []string
 	for _, col := range t.Columns {
 		line := "  " + mysqlQuote(col.Name) + " " + mysqlColumnTypeText(col)
-		if col.Collation != "" {
+		if col.Collation != "" && col.Collation != tableCollation(t) {
 			line += " COLLATE " + col.Collation
 		}
 		if col.Generated != "" {
@@ -135,7 +135,7 @@ func (c *Catalog) MySQLCreateTable(name string) (string, error) {
 		lines = append(lines, "  CONSTRAINT "+mysqlQuote(chk.name)+" CHECK ("+chk.clause+")")
 	}
 	return "CREATE TABLE " + mysqlQuote(t.Name) + " (\n" + strings.Join(lines, ",\n") +
-		"\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=" + DefaultCollation, nil
+		"\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=" + tableCollation(t), nil
 }
 
 // viewBodyPattern finds the SELECT of a stored CREATE VIEW statement.
