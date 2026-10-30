@@ -724,7 +724,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   when the smallest key is not negative. Text columns (storage class TEXT:
   VARCHAR, DATETIME, ...) get index ranges from string bounds
   (`textRangeKeys`, `catalog_index_range.go`: "S:" keys sort like the
-  values; every non-string key, which sorts before "S:", is a candidate)
+  values; every non-string key, which sorts before "S:", is a candidate;
+  `LIKE 'prefix%'` is the range up to the folded prefix + "\xff",
+  `likePrefixKeys`)
   and `ORDER BY <indexed text column> [DESC] LIMIT n` walks the index
   (`orderedIndexCandidates`, sharing `orderedLimitShape` with the PK walk;
   DESC only on NOT NULL columns, since NULLs have no index entry).

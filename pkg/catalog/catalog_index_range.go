@@ -1,6 +1,8 @@
 package catalog
 
 import (
+	"strings"
+
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
@@ -18,6 +20,7 @@ type textRangeBound struct {
 	val       string
 	lower     bool
 	inclusive bool
+	prefix    bool // upper bound: every value starting with val
 }
 
 // textBound recognizes col op 'string' (either way round) on a TEXT-class
@@ -72,6 +75,38 @@ func (c *Catalog) textRangePairKeys(tableName string, l, r query.Expression, arg
 	return c.textRangeKeys(tableName, a.col, &a, &b)
 }
 
+// likePrefixKeys serves col LIKE 'prefix%...' (search boxes, autocomplete)
+// through col's index: the values starting with the prefix are the range
+// [prefix, prefix + "\xff"] (0xff never occurs in UTF-8; it is appended
+// after folding). A pattern with
+// an ESCAPE clause or starting with a wildcard is not served.
+func (c *Catalog) likePrefixKeys(tableName string, e *query.LikeExpr, args []interface{}) ([]string, bool, error) {
+	ident, ok := e.Expr.(*query.Identifier)
+	if !ok || e.Not || e.Escape != nil {
+		return nil, false, nil
+	}
+	pattern, ok := c.extractLiteralValue(e.Pattern, args).(string)
+	if !ok {
+		return nil, false, nil
+	}
+	end := strings.IndexAny(pattern, "%_\\")
+	if end <= 0 {
+		return nil, false, nil
+	}
+	table := c.tables[tableName]
+	if table == nil {
+		return nil, false, nil
+	}
+	col := columnByName(table, ident.Name)
+	if col == nil || col.Type != "TEXT" {
+		return nil, false, nil
+	}
+	prefix := pattern[:end]
+	return c.textRangeKeys(tableName, col.Name,
+		&textRangeBound{col: col.Name, val: prefix, lower: true, inclusive: true},
+		&textRangeBound{col: col.Name, val: prefix, inclusive: true, prefix: true})
+}
+
 // textRangeKeys returns the row keys an index on col lists for values
 // within [lo, hi] (nil: unbounded), or ok false when there is no usable
 // index or the range holds over a quarter of it.
@@ -99,6 +134,9 @@ func (c *Catalog) textRangeKeys(tableName, colName string, lo, hi *textRangeBoun
 	}
 	if hi != nil {
 		end = bound(hi.val) + "\x00\xff"
+		if hi.prefix {
+			end = bound(hi.val) + "\xff"
+		}
 	}
 	if start > end {
 		return []string{}, true, nil

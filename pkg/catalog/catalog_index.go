@@ -518,6 +518,8 @@ func (c *Catalog) indexCandidateKeys(tableName string, where query.Expression, a
 			vals = append(vals, v)
 		}
 		return c.indexLookupValues(tableName, ident.Name, vals)
+	case *query.LikeExpr:
+		return c.likePrefixKeys(tableName, expr, args)
 	case *query.BetweenExpr:
 		ident, ok := expr.Expr.(*query.Identifier)
 		if !ok || expr.Not {

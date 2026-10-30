@@ -10,7 +10,7 @@ import (
 	"github.com/cobaltdb/cobaltdb/pkg/engine"
 )
 
-// Text index ranges and ORDER BY ... LIMIT walks. String index keys sort
+// Text index ranges (also LIKE 'prefix%') and ORDER BY ... LIMIT walks. String index keys sort
 // like the values, so `created >= a AND created < b` and `ORDER BY created
 // DESC LIMIT n` on an indexed DATETIME/VARCHAR column read a slice of the
 // index instead of the whole table (63 ms and 100 ms on 100,000 rows
@@ -40,7 +40,7 @@ func TestTextIndexRangeAndOrderDifferential(t *testing.T) {
 			_, err := db.Exec(ctx, fmt.Sprintf(stmt, "u"))
 			return err
 		}
-		strs := []string{"a", "B", "b", "ab", "Abc", "z", "", "m", "é", "E"}
+		strs := []string{"a", "B", "b", "ab", "Abc", "z", "", "m", "é", "E", "😀", "é😀"}
 		day := func() string {
 			return fmt.Sprintf("2024-%02d-%02d %02d:00:00", 1+rng.Intn(3), 1+rng.Intn(28), rng.Intn(24))
 		}
@@ -92,7 +92,10 @@ func TestTextIndexRangeAndOrderDifferential(t *testing.T) {
 					bound = func() string { return str(false) }
 				}
 				var where string
-				switch rng.Intn(6) {
+				switch rng.Intn(7) {
+				case 6:
+					like := strs[rng.Intn(len(strs))] + []string{"%", "_%", "%b", ""}[rng.Intn(4)]
+					where = fmt.Sprintf(" WHERE %s LIKE '%s'", col, like)
 				case 0:
 					where = fmt.Sprintf(" WHERE %s >= %s AND %s < %s", col, bound(), col, bound())
 				case 1:
@@ -164,6 +167,7 @@ func TestTextIndexQueriesDoNotScan(t *testing.T) {
 		"SELECT created FROM p ORDER BY created DESC LIMIT 2":                                "2024-12-28 10:00:00;2024-12-28 10:00:00",
 		"SELECT title FROM p WHERE title > 't1995' ORDER BY title":                           "t1996;t1997;t1998;t1999",
 		"SELECT title FROM p ORDER BY title LIMIT 3 OFFSET 1":                                "t0001;t0002;t0003",
+		"SELECT COUNT(*) FROM p WHERE title LIKE 't199%'":                                    "10",
 	} {
 		before := db.StatusVariables()["Select_scan"]
 		if got := rowsToStr(t, db, ctx, q); got != want {
