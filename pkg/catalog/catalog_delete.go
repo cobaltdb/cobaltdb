@@ -111,7 +111,7 @@ func (c *Catalog) Delete(ctx context.Context, stmt *query.DeleteStmt, args []int
 		return c.deleteWithUsingLocked(ctx, stmt, args)
 	}
 
-	useBuffer := c.isBufferedMode() && table.Partition == nil
+	useBuffer := c.isBufferedMode()
 	ts := c.getCurrentTxn()
 
 	if !useBuffer {
@@ -204,7 +204,7 @@ func (c *Catalog) scanDeleteEntries(ctx context.Context, stmt *query.DeleteStmt,
 	treeNames := snap.treeNames
 	indexedRows := snap.indexedRows
 	useIndex := snap.useIndex
-	useBuffer := c.isBufferedMode() && table.Partition == nil
+	useBuffer := c.isBufferedMode()
 
 	var entries []deleteEntry
 	rowsAffected := int64(0)
@@ -368,7 +368,7 @@ func (c *Catalog) deleteLocked(ctx context.Context, stmt *query.DeleteStmt, args
 	}
 
 	// Determine if we can use buffered writes for this delete.
-	useBuffer := c.isBufferedMode() && table.Partition == nil
+	useBuffer := c.isBufferedMode()
 
 	// Cache transaction state to avoid repeated goroutine-shard lookups.
 	ts := c.getCurrentTxn()

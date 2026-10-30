@@ -171,3 +171,62 @@ func errStr(err error) string {
 	}
 	return ""
 }
+
+// A transaction's writes must not outlive it in a crash, even when a
+// checkpoint (scheduled every few minutes, or on WAL size) runs while it
+// is open. DELETE on a partitioned table was applied to the partition
+// trees at once (other writes are buffered until COMMIT), so a checkpoint
+// made an uncommitted delete durable: after a crash the row was gone.
+func TestUncommittedWritesDoNotSurviveCheckpointAndCrash(t *testing.T) {
+	ctx := context.Background()
+	for _, midCheckpoint := range []bool{false, true} {
+		path := filepath.Join(t.TempDir(), "u.db")
+		db, err := engine.Open(path, &engine.Options{CoreStorage: engine.CoreStorage{SyncMode: engine.SyncFull}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range []string{
+			"CREATE TABLE t (id INT PRIMARY KEY, v INT)",
+			"CREATE TABLE pt (id INT PRIMARY KEY, v INT) PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (10), PARTITION p1 VALUES LESS THAN (100))",
+			"CREATE TABLE par (id INT PRIMARY KEY)",
+			"CREATE TABLE ch (id INT PRIMARY KEY, pid INT, FOREIGN KEY (pid) REFERENCES par(id) ON DELETE CASCADE)",
+			"INSERT INTO t VALUES (1, 1)", "INSERT INTO pt VALUES (1, 1), (50, 1)",
+			"INSERT INTO par VALUES (1)", "INSERT INTO ch VALUES (10, 1)",
+		} {
+			mustExec(t, db, ctx, s)
+		}
+		if err := db.Checkpoint(); err != nil {
+			t.Fatal(err)
+		}
+		tx, err := db.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range []string{"UPDATE t SET v = 99", "INSERT INTO t VALUES (2, 2)", "DELETE FROM pt WHERE id = 50",
+			"UPDATE pt SET v = 99", "DELETE FROM par WHERE id = 1"} {
+			if _, err := tx.Exec(ctx, s); err != nil {
+				t.Fatalf("%s: %v", s, err)
+			}
+		}
+		if midCheckpoint {
+			if err := db.Checkpoint(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r, err := engine.Open(copyForCrash(t, path), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for q, want := range map[string]string{
+			"SELECT id, v FROM t ORDER BY id": "1|1", "SELECT id, v FROM pt ORDER BY id": "1|1;50|1",
+			"SELECT id FROM ch": "10", "SELECT id FROM par": "1",
+		} {
+			if got := rowsToStr(t, r, ctx, q); got != want {
+				t.Errorf("checkpoint=%v %s = %q, want %q", midCheckpoint, q, got, want)
+			}
+		}
+		_ = r.Close()
+		_ = tx.Rollback()
+		_ = db.Close()
+	}
+}

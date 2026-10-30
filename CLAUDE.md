@@ -292,8 +292,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   table (`logicalTreeName`). Each row of an INSERT is routed to its own
   partition (`partitionTreeForRow`); WAL records name the partition tree
   ("table:partition:key") and replay resolves it (`replayTree`).
-  Partitioned DELETEs are applied directly with undo entries carrying the
-  row's tree. Any write applied before COMMIT must log through
+  Partitioned DELETEs are buffered like the other writes (applied
+  directly, a checkpoint during the transaction made an uncommitted delete
+  durable); the direct path's undo entries carry the row's tree. Any write
+  applied before COMMIT must log through
   `appendDirectWAL`, which makes COMMIT write a commit record for the
   catalog txn ID (the manager commits under its own ID). Remaining: `refactor.md` §1.16.
   Do not rely on
