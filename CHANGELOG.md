@@ -373,6 +373,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `cobaltdb-server -default-collation` (`[storage] default_collation`, `engine.Options.DefaultCollation`): the collation of tables created without a COLLATE or CHARSET option. With `utf8mb4_0900_ai_ci` the tables ORMs create get MySQL's case-insensitive comparisons and UNIQUE (verified with Django's `iexact`/`icontains`/`contains` lookups); the default stays byte-wise `utf8mb4_bin`, and existing tables keep their collation.
 - Server description variables MySQL tools read at connect were NULL: `@@hostname`, `@@port` (the server's MySQL port), `@@server_id`, `@@server_uuid`, `@@version_compile_os/machine`, `@@protocol_version`, `@@have_ssl`, `@@default_storage_engine`, `@@innodb_version`, `@@gtid_mode`, `@@log_bin`, `@@session_track_*` and others now have MySQL's values (MySQL Shell refused to connect).
 - MySQL `COM_CHANGE_USER`: a connection logs in again as another user with a fresh session (Node mysql2 `changeUser`, PHP `mysqli::change_user`, pools that reuse connections across users); a failed login closes the connection. `CURRENT_USER()` / `CURRENT_USER` and `USER()` report the connection's account (`user@%`) and client (`user@host`); they were the constant `root@localhost`.
 - MySQL `COM_SET_OPTION` (multi-statements on/off), which PHP's mysqli `multi_query` and libmysqlclient's `mysql_set_server_option` send; it was an unsupported command. Verified with PHP 8.3 PDO (emulated and native prepares) and mysqli.

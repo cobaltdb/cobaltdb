@@ -524,6 +524,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     hold values as given, so a ci PRIMARY KEY is unique byte-wise and its
     lookups scan), `IN (SELECT ...)`, MIN/MAX, columns of derived tables
     and views, and DISTINCT/ORDER BY of joins and grouped queries.
+    `Options.DefaultCollation` (server `-default-collation`, `[storage]
+    default_collation`; `Catalog.SetDefaultCollation`) is the default of
+    tables created without COLLATE/CHARSET; "" keeps them byte-wise.
   - **MySQL builtins that need the parser:** `a DIV b` is parsed as
     `INTDIV(a, b)` (a zero divisor errors, like `/`). `CONVERT(x, type)` is parsed as
     `CAST(x AS type)` and `CONVERT(x USING cs)` as `x` (`parseConvert`);

@@ -168,3 +168,39 @@ func TestTableDefaultCollation(t *testing.T) {
 		t.Errorf("after MODIFY back to the table default (binary): %q", got)
 	}
 }
+
+// Options.DefaultCollation (cobaltdb-server -default-collation) gives tables
+// created without COLLATE/CHARSET MySQL's case-insensitive comparisons, as
+// ORMs that create tables without them expect; it does not touch tables
+// that state a collation or charset, and survives reopen with the table.
+func TestDefaultCollationOption(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dc.db")
+	db, err := engine.Open(path, &engine.Options{DefaultCollation: "utf8mb4_0900_ai_ci"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	mustExec(t, db, ctx, "CREATE TABLE users (id INT PRIMARY KEY, email VARCHAR(50) UNIQUE)")
+	mustExec(t, db, ctx, "CREATE TABLE codes (id INT PRIMARY KEY, code VARCHAR(10)) COLLATE=utf8mb4_bin")
+	mustExec(t, db, ctx, "INSERT INTO users VALUES (1, 'Ann@x.org')")
+	mustExec(t, db, ctx, "INSERT INTO codes VALUES (1, 'Ab')")
+	if _, err := db.Exec(ctx, "INSERT INTO users VALUES (2, 'ANN@X.ORG')"); err == nil {
+		t.Error("case variant accepted by a UNIQUE column under the default ci collation")
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if db, err = engine.Open(path, nil); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	for q, want := range map[string]string{
+		"SELECT id FROM users WHERE email = 'ann@x.org'": "1",
+		"SELECT id FROM codes WHERE code = 'ab'":         "",
+		"SELECT TABLE_NAME, TABLE_COLLATION FROM information_schema.TABLES WHERE TABLE_TYPE = 'BASE TABLE' ORDER BY TABLE_NAME": "codes|utf8mb4_bin;users|utf8mb4_0900_ai_ci",
+	} {
+		if got := rowsToStr(t, db, ctx, q); got != want {
+			t.Errorf("%s = %q, want %q", q, got, want)
+		}
+	}
+}

@@ -412,6 +412,7 @@ type PendingIndexUpdate struct {
 type Catalog struct {
 	statusProvider       atomic.Value // func() [][2]string, SetStatusProvider
 	foldingCollations    atomic.Bool  // some column has a case-insensitive collation (noteCollation)
+	defaultCollation     string       // collation of tables created without one (SetDefaultCollation)
 	mu                   sync.RWMutex
 	tree                 btree.TreeStore
 	tables               map[string]*TableDef

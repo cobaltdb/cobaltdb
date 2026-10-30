@@ -37,6 +37,7 @@ type configFileValues struct {
 	LogFormat             string
 
 	// Engine settings applied by applyConfigEngineOptions.
+	DefaultCollation   string
 	SyncMode           string
 	EncryptionKeyFile  string
 	RLSEnabled         *bool
@@ -55,7 +56,7 @@ var knownConfigKeys = map[string]map[string]bool{
 	"server": {"host": true, "port": true, "max_connections": true, "connection_timeout": true,
 		"query_timeout": true, "tls_enabled": true, "tls_cert_file": true, "tls_key_file": true},
 	"mysql":      {"mysql_enabled": true, "mysql_host": true, "mysql_port": true, "mysql_auth_plugin": true, "max_allowed_packet": true},
-	"storage":    {"data_dir": true, "cache_size": true, "sync_mode": true, "encryption_key_file": true},
+	"storage":    {"data_dir": true, "cache_size": true, "sync_mode": true, "encryption_key_file": true, "default_collation": true},
 	"security":   {"auth_enabled": true, "rls_enabled": true, "audit_enabled": true, "audit_log_file": true, "audit_format": true},
 	"monitoring": {"metrics_port": true, "slow_query_enabled": true, "slow_query_threshold": true},
 	"logging":    {"log_format": true},
@@ -196,6 +197,13 @@ func loadConfigFile(path string) (*configFileValues, error) {
 	cv.DataDir = vals[entry{"storage", "data_dir"}]
 	cv.CacheSize = parsePositiveInt("storage", "cache_size")
 	cv.EncryptionKeyFile = vals[entry{"storage", "encryption_key_file"}]
+	if v, ok := vals[entry{"storage", "default_collation"}]; ok {
+		if err := validateCollationName(v); err != nil {
+			badValue("storage", "default_collation", v, err)
+		} else {
+			cv.DefaultCollation = v
+		}
+	}
 	if v, ok := vals[entry{"storage", "sync_mode"}]; ok {
 		switch strings.ToLower(v) {
 		case "full", "normal":
@@ -252,6 +260,9 @@ func loadConfigFile(path string) (*configFileValues, error) {
 func applyConfigEngineOptions(cv *configFileValues, opts *engine.Options) error {
 	if cv == nil {
 		return nil
+	}
+	if cv.DefaultCollation != "" {
+		opts.DefaultCollation = cv.DefaultCollation
 	}
 	switch cv.SyncMode {
 	case "full":
@@ -319,4 +330,18 @@ func netJoinHostPort(host, port string) string {
 		host = "[" + host + "]"
 	}
 	return host + ":" + port
+}
+
+// validateCollationName accepts a MySQL collation name (utf8mb4_bin,
+// utf8mb4_0900_ai_ci, ...); names ending in _ci compare case-insensitively.
+func validateCollationName(name string) error {
+	if name == "" {
+		return fmt.Errorf("empty collation name")
+	}
+	for _, r := range name {
+		if !(r == '_' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z') {
+			return fmt.Errorf("invalid collation name %q", name)
+		}
+	}
+	return nil
 }

@@ -180,6 +180,12 @@ type Options struct {
 	ConnectionPool
 	Security
 
+	// DefaultCollation is the collation of tables created without a
+	// COLLATE or CHARSET option ("" = utf8mb4_bin, byte-wise). Set it to
+	// a case-insensitive one (utf8mb4_0900_ai_ci) for MySQL's default
+	// string comparison, e.g. for tables created by ORMs.
+	DefaultCollation string
+
 	// Deprecated: use CoreStorage.InMemory.
 	InMemory bool
 	// Deprecated: use CoreStorage.PageSize.

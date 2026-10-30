@@ -143,6 +143,9 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 		Temporary:   stmt.Temporary,
 		Collation:   stmt.Collation,
 	}
+	if tableDef.Collation == "" {
+		tableDef.Collation = c.defaultCollation
+	}
 
 	// Handle partitioning if specified
 	if stmt.Partition != nil {

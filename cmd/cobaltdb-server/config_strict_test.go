@@ -32,6 +32,7 @@ func TestLoadConfigFileRejectsUnsupportedSettings(t *testing.T) {
 		"non-positive size": "[storage]\ncache_size = 0\n",
 		"bad auth plugin":   "[mysql]\nmysql_auth_plugin = sha256_password\n",
 		"bad packet size":   "[mysql]\nmax_allowed_packet = 64M\n",
+		"bad collation":     "[storage]\ndefault_collation = utf8mb4 bin\n",
 	}
 	for name, content := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -66,6 +67,20 @@ func TestConfigMySQLMaxAllowedPacket(t *testing.T) {
 	applyConfigDefaults(cv, map[string]bool{}, serverFlagValues{mysqlMaxPacket: &n})
 	if n != 1<<20 {
 		t.Errorf("max_allowed_packet from the config file: %d", n)
+	}
+}
+
+func TestConfigDefaultCollation(t *testing.T) {
+	cv, err := loadConfigFile(writeConfig(t, "[storage]\ndefault_collation = utf8mb4_0900_ai_ci\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := serverEngineOptions(1024, true, 0, 0, 0, nil)
+	if err := applyConfigEngineOptions(cv, opts); err != nil {
+		t.Fatal(err)
+	}
+	if opts.DefaultCollation != "utf8mb4_0900_ai_ci" {
+		t.Errorf("default_collation from the config file: %q", opts.DefaultCollation)
 	}
 }
 

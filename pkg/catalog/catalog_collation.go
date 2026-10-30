@@ -350,6 +350,14 @@ func foldSelectedRow(row []interface{}, cols []selectColInfo) []interface{} {
 	return out
 }
 
+// SetDefaultCollation sets the collation of tables created without a
+// COLLATE or CHARSET option ("" keeps them byte-wise).
+func (c *Catalog) SetDefaultCollation(name string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.defaultCollation = normalizeCollation(name)
+}
+
 var accentBase = map[rune]rune{
 	'À': 'a', 'Á': 'a', 'Â': 'a', 'Ã': 'a', 'Ä': 'a', 'Å': 'a', 'Ç': 'c', 'È': 'e',
 	'É': 'e', 'Ê': 'e', 'Ë': 'e', 'Ì': 'i', 'Í': 'i', 'Î': 'i', 'Ï': 'i', 'Ñ': 'n',
