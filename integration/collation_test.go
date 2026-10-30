@@ -204,3 +204,44 @@ func TestDefaultCollationOption(t *testing.T) {
 		}
 	}
 }
+
+// A primary key with a case-insensitive column: table keys hold its values
+// as given, so 'Bob' and 'bob' were both accepted. A hidden unique index of
+// folded keys enforces it (and serves lookups on the key); it is not listed
+// anywhere a dump or a client reads indexes.
+func TestCaseInsensitivePrimaryKey(t *testing.T) {
+	db, ctx := p2db(t)
+	defer func() { _ = db.Close() }()
+	mustExec(t, db, ctx, "CREATE TABLE users (name VARCHAR(20) PRIMARY KEY, n INT) COLLATE=utf8mb4_0900_ai_ci")
+	mustExec(t, db, ctx, "INSERT INTO users VALUES ('Bob', 1)")
+	for _, dup := range []string{"INSERT INTO users VALUES ('bob', 2)", "INSERT INTO users VALUES ('BÖB', 3)"} {
+		if _, err := db.Exec(ctx, dup); err == nil {
+			t.Errorf("%s: accepted", dup)
+		}
+	}
+	mustExec(t, db, ctx, "INSERT INTO users VALUES ('alice', 4)")
+	if _, err := db.Exec(ctx, "UPDATE users SET name = 'ALICE ' WHERE name = 'bob'"); err != nil {
+		t.Fatal(err) // trailing space: a different value (NO PAD)
+	}
+	if _, err := db.Exec(ctx, "UPDATE users SET name = 'Alice' WHERE n = 1"); err == nil {
+		t.Error("UPDATE to a case variant of another key was accepted")
+	}
+	before := db.StatusVariables()["Select_scan"]
+	if got := rowsToStr(t, db, ctx, "SELECT n FROM users WHERE name = 'ALICE'"); got != "4" {
+		t.Errorf("lookup: %q", got)
+	}
+	if n := db.StatusVariables()["Select_scan"] - before; n != 0 {
+		t.Errorf("lookup on the key read the table %d times", n)
+	}
+	for q, want := range map[string]string{
+		"SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_NAME = 'users'": "1",
+		"SHOW INDEX FROM users": "users|0|PRIMARY|1|name||BTREE",
+	} {
+		if got := rowsToStr(t, db, ctx, q); !strings.HasPrefix(got, want) {
+			t.Errorf("%s = %q, want %q", q, got, want)
+		}
+	}
+	if show := rowsToStr(t, db, ctx, "SHOW CREATE TABLE users"); strings.Contains(show, "__pk_ci") {
+		t.Errorf("hidden index in SHOW CREATE TABLE:\n%s", show)
+	}
+}

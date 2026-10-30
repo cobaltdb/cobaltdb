@@ -436,7 +436,7 @@ func (c *Catalog) tableKeys(t *TableDef) []tableKey {
 	}
 	var indexes []*IndexDef
 	for _, idx := range c.indexes {
-		if strings.EqualFold(idx.TableName, t.Name) {
+		if !idx.Hidden && strings.EqualFold(idx.TableName, t.Name) {
 			indexes = append(indexes, idx)
 		}
 	}

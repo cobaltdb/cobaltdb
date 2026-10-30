@@ -1865,11 +1865,23 @@ func (c *Catalog) GetTableIndexes(table string) []IndexDef {
 	defer c.mu.RUnlock()
 	var out []IndexDef
 	for _, idx := range c.indexes {
-		if idx != nil && strings.EqualFold(idx.TableName, table) {
+		if idx != nil && !idx.Hidden && strings.EqualFold(idx.TableName, table) {
 			out = append(out, *idx)
 		}
 	}
 	return out
+}
+
+// PrimaryKeyFolds reports whether a table's primary key has a column with
+// a case-insensitive collation.
+func (c *Catalog) PrimaryKeyFolds(table string) ([]string, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	t := c.tables[table]
+	if t == nil || len(t.PrimaryKey) == 0 {
+		return nil, false
+	}
+	return append([]string(nil), t.PrimaryKey...), indexFolds(t, t.PrimaryKey)
 }
 
 func (c *Catalog) getTableLocked(name string) (*TableDef, error) {

@@ -174,6 +174,10 @@ type IndexDef struct {
 	// (catalog_collation.go). Indexes from before collations were honored
 	// are not, until REINDEX.
 	Folded bool `json:"folded,omitempty"`
+	// Hidden: kept by the engine for a constraint (the case-insensitive
+	// uniqueness of a primary key); not listed by SHOW INDEX, SHOW CREATE
+	// TABLE, information_schema or dumps.
+	Hidden bool `json:"hidden,omitempty"`
 }
 
 // selectColInfo holds information about selected columns in a query

@@ -32,6 +32,16 @@ func (db *DB) executeCreateTable(ctx context.Context, stmt *query.CreateTableStm
 	if err := db.catalog.CreateTable(stmt); err != nil {
 		return Result{}, err
 	}
+	// Table keys hold primary-key values as given, so a primary key with a
+	// case-insensitive column also gets a hidden unique index of folded
+	// keys: 'Bob' and 'bob' were both accepted, and lookups on the key
+	// scanned the table (they cannot use the table keys).
+	if pk, folds := db.catalog.PrimaryKeyFolds(stmt.Table); folds {
+		idx := &query.CreateIndexStmt{Index: stmt.Table + "__pk_ci", Table: stmt.Table, Columns: pk, Unique: true, Hidden: true}
+		if err := db.catalog.CreateIndex(idx); err != nil {
+			return Result{}, cleanupOnError(fmt.Errorf("creating the primary key's case-insensitive index: %w", err))
+		}
+	}
 	// Named column-level UNIQUE constraints are represented as unique indexes so
 	// ALTER TABLE ... DROP CONSTRAINT removes enforcement by dropping the index.
 	for _, col := range stmt.Columns {

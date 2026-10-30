@@ -541,9 +541,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     an unfolded index on a folding column (built before this, or a
     UNIQUE whose values collide once folded) is not used for lookups
     (`indexServesColumn`), and REINDEX/MODIFY rebuilds set the flag
-    (`rebuiltIndexEntriesLocked`). Not folded: primary keys (table keys
-    hold values as given, so a ci PRIMARY KEY is unique byte-wise and its
-    lookups scan), `IN (SELECT ...)`, MIN/MAX, columns of derived tables
+    (`rebuiltIndexEntriesLocked`). Table keys hold primary-key values as
+    given, so CREATE TABLE gives a primary key with a folding column a
+    hidden unique index `<table>__pk_ci` (`IndexDef.Hidden`, skipped by
+    `GetTableIndexes` and `tableKeys`) that enforces it and serves its
+    lookups. Not folded: `IN (SELECT ...)`, MIN/MAX, columns of derived tables
     and views, and DISTINCT/ORDER BY of joins and grouped queries.
     `Options.DefaultCollation` (server `-default-collation`, `[storage]
     default_collation`; `Catalog.SetDefaultCollation`) is the default of

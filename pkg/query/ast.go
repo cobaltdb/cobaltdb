@@ -563,6 +563,9 @@ type CreateIndexStmt struct {
 	Table       string
 	Columns     []string
 	Unique      bool
+	// Hidden is set by the engine only (never parsed): an index it keeps
+	// for a constraint, left out of SHOW INDEX, SHOW CREATE TABLE and dumps.
+	Hidden bool
 }
 
 func (s *CreateIndexStmt) nodeType() string { return "CreateIndexStmt" }
