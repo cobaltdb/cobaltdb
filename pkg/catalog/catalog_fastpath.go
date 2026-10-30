@@ -72,7 +72,7 @@ func (cat *Catalog) tryCountStarFastPath(stmt *query.SelectStmt, args []interfac
 	// condition made SELECT * an index lookup. The index holds current
 	// values, so AS OF queries keep the scan.
 	if stmt.Where != nil && stmt.AsOf == nil {
-		keys, useIndex, err := cat.useIndexForQueryWithArgs(stmt.From.Name, stmt.Where, args)
+		keys, useIndex, err := cat.useIndexForQueryWithArgs(stmt.From.Name, stmt.Where, args, stmt.From.Alias)
 		if err != nil {
 			return nil, nil, true, err
 		}
@@ -96,6 +96,7 @@ func (cat *Catalog) tryCountStarFastPath(stmt *query.SelectStmt, args []interfac
 	}
 
 	// Count rows by iterating B-tree keys
+	cat.selectScans.Add(1)
 	iter, err := tree.Scan(nil, nil)
 	if err != nil {
 		return nil, nil, true, fmt.Errorf("count fast path: failed to scan table %s: %w", table.Name, err)
@@ -306,7 +307,7 @@ func (cat *Catalog) trySimpleAggregateFastPath(stmt *query.SelectStmt, args []in
 	// ... used to read the whole table while COUNT(*) used the range.
 	var iter btree.TreeIterator
 	if stmt.Where != nil {
-		keys, useIndex, err := cat.useIndexForQueryWithArgs(stmt.From.Name, stmt.Where, args)
+		keys, useIndex, err := cat.useIndexForQueryWithArgs(stmt.From.Name, stmt.Where, args, stmt.From.Alias)
 		if err != nil {
 			return nil, nil, true, err
 		}
@@ -315,6 +316,7 @@ func (cat *Catalog) trySimpleAggregateFastPath(stmt *query.SelectStmt, args []in
 		}
 	}
 	if iter == nil {
+		cat.selectScans.Add(1)
 		var err error
 		if iter, err = tree.Scan(nil, nil); err != nil {
 			return nil, nil, true, fmt.Errorf("aggregate fast path: failed to scan table %s: %w", table.Name, err)

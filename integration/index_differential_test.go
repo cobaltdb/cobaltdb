@@ -65,7 +65,17 @@ func TestIndexDifferential(t *testing.T) {
 			if _, err := db.Exec(ctx, schema); err != nil {
 				t.Fatal(err)
 			}
+			if _, err := db.Exec(ctx, "CREATE TABLE u (id INTEGER PRIMARY KEY, ta INTEGER, tb TEXT, n INTEGER)"); err != nil {
+				t.Fatal(err)
+			}
 		}
+		if _, err := indexed.Exec(ctx, "CREATE INDEX u_ta ON u (ta)"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := indexed.Exec(ctx, "CREATE INDEX u_tb ON u (tb)"); err != nil {
+			t.Fatal(err)
+		}
+		nextU := 1
 		for _, s := range []string{
 			"CREATE INDEX t_a ON t (a)", "CREATE INDEX t_b ON t (b)", "CREATE INDEX t_c ON t (c)",
 			"CREATE UNIQUE INDEX t_d ON t (d)", "CREATE INDEX t_ab ON t (a, b)", "CREATE UNIQUE INDEX t_bd ON t (b, d)",
@@ -111,13 +121,14 @@ func TestIndexDifferential(t *testing.T) {
 				return fmt.Sprint(x), nil
 			}
 		}
+		var prefix string // qualifier of cond's columns
 		cond := func() (string, []interface{}) {
 			cols := []byte("abcdefgiabcdefgi")
 			mk := func() (string, []interface{}) {
 				c := cols[rng.Intn(len(cols))]
-				name := string(c)
+				name := prefix + string(c)
 				if c == 'i' {
-					name = "id"
+					name = prefix + "id"
 				}
 				s, arg := lit(c)
 				var args []interface{}
@@ -164,6 +175,51 @@ func TestIndexDifferential(t *testing.T) {
 			var q string
 			var args []interface{}
 			isQuery := false
+			// Joins and subqueries: the indexed side may read t and u
+			// through their indexes and primary keys; the plain side reads
+			// derived tables, which never use them.
+			if rng.Intn(4) == 0 {
+				if rng.Intn(3) == 0 {
+					q = "INSERT INTO u VALUES (?, ?, ?, ?)"
+					args = []interface{}{nextU, val('a'), val('b'), val('e')}
+					nextU++
+					pr, perr := plain.Exec(ctx, q, args...)
+					ir, ierr := indexed.Exec(ctx, q, args...)
+					if (perr == nil) != (ierr == nil) || pr.RowsAffected != ir.RowsAffected {
+						t.Fatalf("seed %d step %d: %s: %v / %v", seed, step, q, perr, ierr)
+					}
+					continue
+				}
+				prefix = "x."
+				w, a := cond()
+				prefix = ""
+				join := []string{"JOIN", "LEFT JOIN", "RIGHT JOIN", "INNER JOIN"}[rng.Intn(4)]
+				on := []string{"y.ta = x.a", "x.a = y.ta", "y.id = x.d", "y.tb = x.b", "y.ta = x.a AND y.n > 1", "y.id = x.g AND x.e = y.n"}[rng.Intn(6)]
+				shapes := []string{
+					"SELECT x.id, y.id, y.n FROM %[1]s x " + join + " %[2]s y ON " + on + " WHERE " + w,
+					"SELECT y.ta, COUNT(*), SUM(x.e) FROM %[1]s x " + join + " %[2]s y ON " + on + " WHERE " + w + " GROUP BY y.ta",
+					"SELECT x.id FROM %[1]s x WHERE " + w + " AND x.a IN (SELECT ta FROM %[2]s WHERE n > 0)",
+					"SELECT x.id FROM %[1]s x WHERE x.id IN (SELECT n FROM %[2]s)",
+					"SELECT x.id FROM %[1]s x WHERE " + w + " AND EXISTS (SELECT 1 FROM %[2]s y WHERE y.ta = x.a)",
+					"SELECT x.id, (SELECT MAX(y.n) FROM %[2]s y WHERE y.id = x.g) FROM %[1]s x WHERE " + w,
+					"SELECT x.id, y.id, z.id FROM %[1]s x JOIN %[2]s y ON " + on + " LEFT JOIN %[1]s z ON z.id = y.n WHERE " + w,
+				}
+				shape := shapes[rng.Intn(len(shapes))]
+				pq := fmt.Sprintf(shape, "(SELECT * FROM t)", "(SELECT * FROM u)")
+				iq := fmt.Sprintf(shape, "t", "u")
+				p, perr := idxDiffRows(plain, ctx, pq, a)
+				ix, ierr := idxDiffRows(indexed, ctx, iq, a)
+				if (perr == nil) != (ierr == nil) || p != ix {
+					pi, _ := idxDiffRows(plain, ctx, iq, a)
+					ip, _ := idxDiffRows(indexed, ctx, pq, a)
+					t.Logf("plain db, base tables: %s\nindexed db, derived tables: %s", pi, ip)
+					dt, _ := idxDiffRows(plain, ctx, "SELECT id, a, e FROM t", nil)
+					du, _ := idxDiffRows(plain, ctx, "SELECT id, ta FROM u", nil)
+					t.Logf("t: %s\nu: %s", dt, du)
+					t.Fatalf("seed %d step %d: %s %v\n plain:   %s %v\n indexed: %s %v", seed, step, iq, a, p, perr, ix, ierr)
+				}
+				continue
+			}
 			switch r := rng.Intn(10); {
 			case r < 3:
 				q = "INSERT INTO t VALUES (?, ?, ?, ?, ?, ?, ?, ?)"

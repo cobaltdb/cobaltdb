@@ -111,6 +111,7 @@ func (c *Catalog) computeAggregatesWithGroupBy(table *TableDef, stmt *query.Sele
 		var allValues [][]byte
 		effectiveData, indexed, err := c.effectiveTableDataForWhere(table, stmt, args)
 		if err == nil && !indexed {
+			c.selectScans.Add(1)
 			effectiveData, err = c.getEffectiveTableData(table)
 		}
 		if err != nil {

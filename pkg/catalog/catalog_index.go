@@ -351,7 +351,8 @@ func (c *Catalog) extractLiteralValue(expr query.Expression, args []interface{})
 	}
 }
 
-func (c *Catalog) useIndexForQueryWithArgs(tableName string, where query.Expression, args []interface{}) ([]string, bool, error) {
+func (c *Catalog) useIndexForQueryWithArgs(tableName string, where query.Expression, args []interface{}, aliases ...string) ([]string, bool, error) {
+	where = unqualifyIndexExpr(where, tableName, aliases)
 	keys, ok, err := c.indexKeysForWhere(tableName, where, args)
 	if err != nil || !ok {
 		return keys, ok, err
@@ -376,6 +377,44 @@ func (c *Catalog) useIndexForQueryWithArgs(tableName string, where query.Express
 		}
 	}
 	return keys, true, nil
+}
+
+// unqualifyIndexExpr returns where with the column references qualified by
+// the scanned table (its name or an alias) unqualified, in the shapes index
+// selection reads (comparisons, AND/OR, IN, BETWEEN). Index selection only
+// recognizes bare column names, so `WHERE t.id = 5` - every ORM qualifies
+// its columns - scanned the whole table. Copies only what it changes; the
+// statement's own WHERE is evaluated unchanged.
+func unqualifyIndexExpr(expr query.Expression, table string, aliases []string) query.Expression {
+	switch e := expr.(type) {
+	case *query.QualifiedIdentifier:
+		if strings.EqualFold(e.Table, table) {
+			return &query.Identifier{Name: e.Column}
+		}
+		for _, a := range aliases {
+			if a != "" && strings.EqualFold(e.Table, a) {
+				return &query.Identifier{Name: e.Column}
+			}
+		}
+	case *query.BinaryExpr:
+		l, r := unqualifyIndexExpr(e.Left, table, aliases), unqualifyIndexExpr(e.Right, table, aliases)
+		if l != e.Left || r != e.Right {
+			return &query.BinaryExpr{Left: l, Operator: e.Operator, Right: r}
+		}
+	case *query.InExpr:
+		if x := unqualifyIndexExpr(e.Expr, table, aliases); x != e.Expr {
+			cp := *e
+			cp.Expr = x
+			return &cp
+		}
+	case *query.BetweenExpr:
+		if x := unqualifyIndexExpr(e.Expr, table, aliases); x != e.Expr {
+			cp := *e
+			cp.Expr = x
+			return &cp
+		}
+	}
+	return expr
 }
 
 // indexKeysForWhere lists the keys an index or the primary key gives for
@@ -448,6 +487,9 @@ func (c *Catalog) indexCandidateKeys(tableName string, where query.Expression, a
 		}
 	case *query.InExpr:
 		ident, ok := expr.Expr.(*query.Identifier)
+		if ok && !expr.Not && expr.Subquery != nil && expr.Compare == 0 {
+			return c.inSubqueryIndexKeys(tableName, ident.Name, expr.Subquery, args)
+		}
 		if !ok || expr.Not || expr.Subquery != nil {
 			return nil, false, nil
 		}
@@ -548,7 +590,20 @@ func (c *Catalog) pkLowerBoundKeys(tableName string, expr *query.BinaryExpr, arg
 			return c.pkRangeKeys(tableName, ident.Name, 1, 0) // empty
 		}
 		v++
-	default: // an upper bound alone also covers negative keys
+	case query.TokenLt, query.TokenLte:
+		// An upper bound alone also covers negative keys, which do not sort
+		// numerically; served only when the smallest key is not negative.
+		if op == query.TokenLt {
+			if v == math.MinInt64 {
+				return c.pkRangeKeys(tableName, ident.Name, 1, 0) // empty
+			}
+			v--
+		}
+		if v < 0 || !c.pkKeysNonNegative(tableName) {
+			return nil, false, nil
+		}
+		return c.pkRangeKeys(tableName, ident.Name, 0, v)
+	default:
 		return nil, false, nil
 	}
 	return c.pkRangeKeys(tableName, ident.Name, v, math.MaxInt64)
@@ -560,6 +615,19 @@ func (c *Catalog) pkLowerBoundKeys(tableName string, expr *query.BinaryExpr, arg
 // only when not negative: from must be >= 0. ok is false when the range
 // holds more than a quarter of the table (a scan is cheaper), for a
 // partitioned table, or when the tree keeps no sorted keys.
+// pkKeysNonNegative reports whether the table tree's smallest key is a
+// non-negative integer key (a negative one sorts before every other).
+func (c *Catalog) pkKeysNonNegative(tableName string) bool {
+	tree, ok := c.tableTrees[tableName].(interface {
+		KeysPage(from string, n int, desc bool) ([]string, error)
+	})
+	if !ok {
+		return false
+	}
+	first, err := tree.KeysPage("", 1, false)
+	return err == nil && (len(first) == 0 || !strings.Contains(first[0], "-"))
+}
+
 func (c *Catalog) pkRangeKeys(tableName, colName string, from, to int64) ([]string, bool, error) {
 	table := c.tables[tableName]
 	if table == nil || table.Partition != nil || from < 0 || len(table.PrimaryKey) != 1 || table.PrimaryKey[0] != colName {

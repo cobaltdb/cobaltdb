@@ -21,6 +21,7 @@ type tableOffset struct {
 
 // Select executes a SELECT statement and returns column names and matching rows.
 func (cat *Catalog) Select(stmt *query.SelectStmt, args []interface{}) ([]string, [][]interface{}, error) {
+	defer cat.bindSubqueryCache()()
 	if isForUpdate(stmt) {
 		cat.forUpdateMu.Lock()
 		defer cat.forUpdateMu.Unlock()
@@ -109,6 +110,7 @@ func (cat *Catalog) SetRLSContext(ctx context.Context) {
 // other's RLS identity (a cross-user data leak). Use only when RLS is enabled;
 // non-RLS reads should use the concurrent Select path.
 func (cat *Catalog) SelectWithContext(ctx context.Context, stmt *query.SelectStmt, args []interface{}) ([]string, [][]interface{}, error) {
+	defer cat.bindSubqueryCache()()
 	if isForUpdate(stmt) {
 		cat.forUpdateMu.Lock()
 		defer cat.forUpdateMu.Unlock()
@@ -347,6 +349,7 @@ func (c *Catalog) loadMainTableRowsWithFDWOptions(from *query.TableRef, scanOpti
 	if err != nil {
 		return nil, nil, fmt.Errorf("table '%s' not found: %w", from.Name, err)
 	}
+	c.selectScans.Add(1)
 
 	// Get all trees for scanning (handles partitioned tables)
 	trees, err := c.getTableTreesForScanWithOptions(mainTable, scanOptions)
@@ -428,9 +431,15 @@ func (c *Catalog) executeSelectWithJoin(stmt *query.SelectStmt, args []interface
 	var intermediateRows [][]interface{}
 
 	// Check if main table is a CTE result
-	mainTableCols, intermediateRows, err := c.loadMainTableRowsWithFDWOptions(stmt.From, c.buildFDWScanOptions(stmt, args))
+	mainTableCols, intermediateRows, indexed, err := c.joinMainRowsByIndex(stmt, args)
 	if err != nil {
 		return nil, nil, err
+	}
+	if !indexed {
+		mainTableCols, intermediateRows, err = c.loadMainTableRowsWithFDWOptions(stmt.From, c.buildFDWScanOptions(stmt, args))
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 
 	// Track combined columns and table offsets for projection
@@ -453,9 +462,15 @@ func (c *Catalog) executeSelectWithJoin(stmt *query.SelectStmt, args []interface
 
 	// Chain through each JOIN
 	for _, join := range stmt.Joins {
-		joinTableCols, joinRows, err := c.resolveJoinTable(join, args)
+		joinTableCols, joinRows, indexed, err := c.joinRowsByIndex(join, intermediateRows, combinedColumns, args)
 		if err != nil {
 			return nil, nil, err
+		}
+		if !indexed {
+			joinTableCols, joinRows, err = c.resolveJoinTable(join, args)
+			if err != nil {
+				return nil, nil, err
+			}
 		}
 
 		isLeftJoin := join.Type == query.TokenLeft || join.Type == query.TokenFull
@@ -901,9 +916,15 @@ func (c *Catalog) executeSelectWithJoinAndGroupBy(stmt *query.SelectStmt, args [
 	var intermediateRows [][]interface{}
 
 	// Check if main table is a CTE result or derived table
-	mainTableCols, intermediateRows, err := c.loadMainTableRowsWithFDWOptions(stmt.From, c.buildFDWScanOptions(stmt, args))
+	mainTableCols, intermediateRows, indexed, err := c.joinMainRowsByIndex(stmt, args)
 	if err != nil {
 		return nil, nil, err
+	}
+	if !indexed {
+		mainTableCols, intermediateRows, err = c.loadMainTableRowsWithFDWOptions(stmt.From, c.buildFDWScanOptions(stmt, args))
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 
 	// Track combined columns from all tables
@@ -1184,6 +1205,7 @@ func (c *Catalog) resolveJoinTable(join *query.JoinClause, args []interface{}) (
 		}
 
 		joinTableCols = joinTable.Columns
+		c.selectFullJoins.Add(1)
 		effectiveData, err := c.getEffectiveTableData(joinTable)
 		if err != nil {
 			return nil, nil, err
@@ -1457,81 +1479,16 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 func (c *Catalog) executeJoinChainForGroupBy(stmt *query.SelectStmt, args []interface{}, intermediateRows [][]interface{}, allColumns []ColumnDef, mainTableCols []ColumnDef) ([][]interface{}, []ColumnDef, error) {
 	cc := c.newCancelCheck()
 	for _, join := range stmt.Joins {
-		var joinTableCols []ColumnDef
-		var rightRows [][]interface{}
-
-		if join.Table.Subquery != nil || join.Table.SubqueryStmt != nil {
-			subCols, subRows, err := c.executeDerivedTable(join.Table, args)
-			if err == nil {
-				joinTableCols = make([]ColumnDef, len(subCols))
-				for i, col := range subCols {
-					joinTableCols[i] = ColumnDef{Name: col, Type: "TEXT"}
-				}
-				rightRows = subRows
-			}
+		joinTableCols, rightRows, _, err := c.joinRowsByIndex(join, intermediateRows, allColumns, args)
+		if err != nil {
+			return nil, nil, err
 		}
 
+		// The joined table's rows, with the transaction's pending writes
+		// (reading its tree directly missed them: inside a transaction a
+		// grouped join saw rows as they were before it).
 		if joinTableCols == nil {
-			if cteRes, ok := c.lookupCTEResult(join.Table.Name); ok {
-				joinTableCols = make([]ColumnDef, len(cteRes.columns))
-				for i, col := range cteRes.columns {
-					joinTableCols[i] = ColumnDef{Name: col, Type: "TEXT"}
-				}
-				rightRows = cteRes.rows
-			}
-		}
-
-		if joinTableCols == nil {
-			if viewDef, viewErr := c.getViewLocked(join.Table.Name); viewErr == nil {
-				viewCols, viewRows, viewExecErr := c.selectLocked(viewDef, args)
-				if viewExecErr == nil {
-					joinTableCols = make([]ColumnDef, len(viewCols))
-					for i, col := range viewCols {
-						joinTableCols[i] = ColumnDef{Name: col, Type: "TEXT"}
-					}
-					rightRows = viewRows
-				}
-			}
-		}
-
-		if joinTableCols == nil {
-			if mv, mvErr := c.getMaterializedViewLocked(join.Table.Name); mvErr == nil {
-				joinTableCols, rightRows = materializedViewColumnsAndRows(mv)
-			}
-		}
-
-		if joinTableCols == nil {
-			joinTable, err := c.getTableLocked(join.Table.Name)
-			if err != nil {
-				continue
-			}
-			joinTree, exists := c.tableTrees[join.Table.Name]
-			if !exists {
-				continue
-			}
-			joinTableCols = joinTable.Columns
-
-			joinIter, err := joinTree.Scan(nil, nil)
-			if err != nil {
-				return nil, nil, fmt.Errorf("join group by: failed to scan table %s: %w", joinTable.Name, err)
-			}
-			defer joinIter.Close()
-			for joinIter.HasNext() {
-				_, data, err := joinIter.Next()
-				if err != nil {
-					return nil, nil, fmt.Errorf("join group by: failed to read row in table %s: %w", joinTable.Name, err)
-				}
-				rightRow, live, err := decodeLiveRow(data, len(joinTable.Columns))
-				if err != nil {
-					return nil, nil, fmt.Errorf("join group by: failed to decode row in table %s: %w", joinTable.Name, err)
-				}
-				if !live {
-					continue
-				}
-				rightRows = append(rightRows, rightRow)
-			}
-			// c.rlsCtx nil = fall back to catalog RLS ctx
-			rightRows, err = c.filterRowsForSelectRLSLocked(c.rlsCtx, joinTable.Name, joinTable.Columns, rightRows)
+			joinTableCols, rightRows, err = c.resolveJoinTable(join, args)
 			if err != nil {
 				return nil, nil, err
 			}

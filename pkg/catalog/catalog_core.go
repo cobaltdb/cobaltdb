@@ -441,6 +441,9 @@ type Catalog struct {
 	localCTE             cteOverlayStore                       // Per-query (per-goroutine) CTE/derived-table result overlay
 	maxPendingWriteBytes int64                                 // per-transaction pending-write limit; <= 0 = unlimited (SetMaxTransactionWriteBytes)
 	maxIntermediateRows  int64                                 // atomic; rows one join step may materialize (0 = unlimited)
+	selectScans          atomic.Int64                          // Select_scan: SELECTs that read their first table in full
+	selectFullJoins      atomic.Int64                          // Select_full_join: joins that read a base table in full
+	subqueryCaches       sync.Map                              // goroutine ID -> *subqueryCache (catalog_subquery_cache.go)
 	queryCtx             queryCtxStore                         // Per-query (per-goroutine) cancellation context; see catalog_query_cancel.go
 	fkChecksOff          fkChecksOffStore                      // Goroutines with FOREIGN_KEY_CHECKS=0; see DisableForeignKeyChecks
 	zeroAutoIncKept      fkChecksOffStore                      // Goroutines with NO_AUTO_VALUE_ON_ZERO; see KeepZeroAutoIncrement
@@ -1123,7 +1126,7 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	// Indexes hold only live rows, so an AS OF query (which also sees rows
 	// deleted after its time) scans the table; with the index it missed them.
 	if stmt.Where != nil && stmt.AsOf == nil {
-		indexMatches, useIndex, err = cat.useIndexForQueryWithArgs(stmt.From.Name, stmt.Where, args)
+		indexMatches, useIndex, err = cat.useIndexForQueryWithArgs(stmt.From.Name, stmt.Where, args, stmt.From.Alias)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -1151,6 +1154,9 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 			mvRows = cteRes.rows
 			isMV = true
 		}
+	}
+	if !useIndex && !isMV {
+		cat.selectScans.Add(1)
 	}
 	canUnlock := canReleaseLock && !hasSubqueries(stmt)
 	if canUnlock {
@@ -1543,7 +1549,11 @@ func (c *Catalog) effectiveTableDataForWhere(table *TableDef, stmt *query.Select
 	if !exists {
 		return nil, false, nil
 	}
-	keys, useIndex, err := c.useIndexForQueryWithArgs(table.Name, stmt.Where, args)
+	alias := ""
+	if stmt.From != nil {
+		alias = stmt.From.Alias
+	}
+	keys, useIndex, err := c.useIndexForQueryWithArgs(table.Name, stmt.Where, args, alias)
 	if err != nil || !useIndex {
 		return nil, false, err
 	}

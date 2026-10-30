@@ -41,6 +41,7 @@ type deleteSnapshot struct {
 }
 
 func (c *Catalog) Delete(ctx context.Context, stmt *query.DeleteStmt, args []interface{}) (int64, int64, error) {
+	defer c.bindSubqueryCache()()
 	// DELETE reads matching rows and then removes them under only c.mu.RLock(),
 	// so concurrent autocommit deletes (and deletes racing an autocommit UPDATE)
 	// can interleave between the read and the write. Serialize them on the same

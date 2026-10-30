@@ -38,6 +38,7 @@ type updateSnapshot struct {
 }
 
 func (c *Catalog) Update(ctx context.Context, stmt *query.UpdateStmt, args []interface{}) (int64, int64, error) {
+	defer c.bindSubqueryCache()()
 	// An autocommit UPDATE runs entirely under c.mu.RLock(), so concurrent
 	// updaters would overlap and lose increments in a read-modify-write such as
 	// `UPDATE t SET n = n + 1`. Serialize them. Inside an explicit transaction

@@ -195,6 +195,7 @@ func (db *DB) StatusVariables() map[string]int64 {
 		"Open_tables":               int64(len(db.catalog.ListTables())),
 		"Opened_tables":             int64(len(db.catalog.ListTables())),
 	}
+	vars["Select_scan"], vars["Select_full_join"] = db.catalog.ScanCounts()
 	for i, name := range comCounters {
 		vars[name] = s.com[i].Load()
 	}

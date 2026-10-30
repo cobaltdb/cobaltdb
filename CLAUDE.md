@@ -692,6 +692,23 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   windows, aggregates, joins or RLS) walks the table tree's sorted keys
   (`orderedPKCandidates`, `BTree.KeysPage`) until n+offset rows pass the
   WHERE, unless a key is negative or the transaction has writes to it.
+  `useIndexForQueryWithArgs` unqualifies references to the scanned table
+  (its name or the alias callers pass, `unqualifyIndexExpr`) before
+  selection, since the selectors match bare `*query.Identifier`s only.
+  Joins (`catalog_join_index.go`): the main table's rows come from its
+  indexes when the WHERE allows (`joinMainRowsByIndex`), and an INNER/LEFT
+  JOIN of a base table reads only the rows an ON equality
+  `alias.col = <left column or literal>` finds through the PK or an index
+  for the left rows' values (`joinRowsByIndex`, up to 20,000 left rows);
+  the join passes then run unchanged. RIGHT/FULL joins read the whole
+  table. Uncorrelated expression subqueries run once per top-level catalog
+  call (`runSubquery`, cache bound per goroutine by `bindSubqueryCache`;
+  correlation = `resolveOuterRefsForSubquery` changed something,
+  `subqueryChanged`), and `col IN (SELECT ...)` is served by col's index
+  (`inSubqueryIndexKeys`). `pkLowerBoundKeys` also serves `id < n`/`<= n`
+  when the smallest key is not negative. `Select_scan`/`Select_full_join`
+  (`Catalog.ScanCounts`) count full reads; `integration/indexed_join_test.go`
+  asserts ORM-shaped queries do none.
   Composite indexes are searched by prefix, unique ones too. AS OF queries
   never use indexes (they hold live rows only). Any change here should be
   run against `integration/index_differential_test.go`.

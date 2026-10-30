@@ -1054,6 +1054,7 @@ func buildCompositePK(table *TableDef, rowValues []interface{}) (string, bool) {
 }
 
 func (c *Catalog) Insert(ctx context.Context, stmt *query.InsertStmt, args []interface{}) (int64, int64, error) {
+	defer c.bindSubqueryCache()()
 	// A UNIQUE constraint is enforced by a check-then-insert, and the whole
 	// statement runs under only c.mu.RLock(). Without serialization two
 	// concurrent autocommit inserts of the same value both observe "no

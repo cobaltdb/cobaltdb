@@ -35,6 +35,7 @@ func applyCTEColumnAliases(cols, cteColumns []string) []string {
 // users' rows. The context is installed for the whole statement under the
 // exclusive lock, exactly like SelectWithContext.
 func (c *Catalog) ExecuteCTEWithContext(ctx context.Context, stmt *query.SelectStmtWithCTE, args []interface{}) ([]string, [][]interface{}, error) {
+	defer c.bindSubqueryCache()()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	prev := c.rlsCtx
@@ -45,6 +46,7 @@ func (c *Catalog) ExecuteCTEWithContext(ctx context.Context, stmt *query.SelectS
 
 // ExecuteCTE executes a query with CTEs.
 func (c *Catalog) ExecuteCTE(stmt *query.SelectStmtWithCTE, args []interface{}) ([]string, [][]interface{}, error) {
+	defer c.bindSubqueryCache()()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.executeCTELocked(stmt, args)

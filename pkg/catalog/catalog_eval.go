@@ -802,7 +802,7 @@ func (ctx *EvalContext) EvalIn(val interface{}, list []interface{}, not bool) (i
 
 func (ctx *EvalContext) EvalInSubquery(val interface{}, q *query.SelectStmt, not bool) (interface{}, error) {
 	subq := ctx.Catalog.resolveOuterRefsForSubquery(q, ctx.Row, ctx.Columns)
-	cols, rows, err := ctx.Catalog.selectLocked(subq, ctx.Args)
+	cols, rows, err := ctx.Catalog.runSubquery(q, subq, ctx.Args)
 	if err != nil {
 		return false, err
 	}
@@ -844,7 +844,7 @@ func (ctx *EvalContext) EvalInSubquery(val interface{}, q *query.SelectStmt, not
 // the result NULL. Over an empty set ANY is FALSE and ALL is TRUE.
 func (ctx *EvalContext) EvalQuantifiedSubquery(val interface{}, q *query.SelectStmt, op query.TokenType, all bool) (interface{}, error) {
 	subq := ctx.Catalog.resolveOuterRefsForSubquery(q, ctx.Row, ctx.Columns)
-	cols, rows, err := ctx.Catalog.selectLocked(subq, ctx.Args)
+	cols, rows, err := ctx.Catalog.runSubquery(q, subq, ctx.Args)
 	if err != nil {
 		return nil, err
 	}
@@ -1045,7 +1045,7 @@ func (ctx *EvalContext) EvalCast(val interface{}, dataType query.TokenType) (int
 
 func (ctx *EvalContext) EvalSubquery(q *query.SelectStmt) (interface{}, error) {
 	subq := ctx.Catalog.resolveOuterRefsForSubquery(q, ctx.Row, ctx.Columns)
-	cols, rows, err := ctx.Catalog.selectLocked(subq, ctx.Args)
+	cols, rows, err := ctx.Catalog.runSubquery(q, subq, ctx.Args)
 	if err != nil {
 		return nil, err
 	}
@@ -1061,7 +1061,7 @@ func (ctx *EvalContext) EvalSubquery(q *query.SelectStmt) (interface{}, error) {
 
 func (ctx *EvalContext) EvalExists(q *query.SelectStmt, not bool) (bool, error) {
 	subq := ctx.Catalog.resolveOuterRefsForSubquery(q, ctx.Row, ctx.Columns)
-	_, rows, err := ctx.Catalog.selectLocked(subq, ctx.Args)
+	_, rows, err := ctx.Catalog.runSubquery(q, subq, ctx.Args)
 	if err != nil {
 		return false, err
 	}
