@@ -1333,6 +1333,7 @@ func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) error {
 	// stale trailing default in storage and corrupt a subsequent re-add of the
 	// column. Mirrors how undoAlterDropColumn restores oldRowData.
 	var oldRowData []struct{ key, val []byte }
+	var autoNumber int64 // values given to existing rows of a new AUTO_INCREMENT column
 	txnActiveForUndo := c.isCurrentTxnActive()
 	if treeExists {
 		// The default is materialized lazily on the first row that actually
@@ -1376,9 +1377,23 @@ func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) error {
 					}
 					defaultVal = dv
 					defaultEvaluated = true
+				} else if !defaultEvaluated && newCol.NotNull {
+					// As MySQL: existing rows get the type's implicit
+					// default, and an AUTO_INCREMENT column numbers them.
+					defaultVal = implicitColumnDefault(&newCol)
+					defaultEvaluated = true
+				}
+				fill := defaultVal
+				if newCol.AutoIncrement && newCol.defaultExpr == nil {
+					// Live rows only; a deleted row's tombstone has none.
+					fill = nil
+					if vrow.Version.DeletedAt == 0 {
+						autoNumber++
+						fill = autoNumber
+					}
 				}
 				for len(values) < newColCount {
-					values = append(values, defaultVal)
+					values = append(values, fill)
 				}
 				// Update the VersionedRow and re-encode (binary-safe).
 				vrow.Data = values
@@ -1412,6 +1427,9 @@ func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) error {
 
 	table.Columns = append(table.Columns, newCol)
 	table.buildColumnIndexCache()
+	if newCol.AutoIncrement && autoNumber > atomic.LoadInt64(&table.AutoIncSeq) {
+		atomic.StoreInt64(&table.AutoIncSeq, autoNumber)
+	}
 
 	if treeExists {
 		// Apply updates
@@ -2834,4 +2852,33 @@ func (c *Catalog) SetAutoIncrementStart(tableName string, next int64) error {
 		atomic.StoreInt64(&table.AutoIncSeq, next-1)
 	}
 	return nil
+}
+
+// implicitColumnDefault is the value MySQL gives existing rows for a new
+// NOT NULL column without a DEFAULT: zero, the empty string, a zero date
+// or time, or JSON null.
+func implicitColumnDefault(col *ColumnDef) interface{} {
+	switch col.Type {
+	case "INTEGER":
+		return int64(0)
+	case "REAL":
+		return float64(0)
+	case "JSON":
+		return "null"
+	}
+	base := strings.ToUpper(col.SQLType)
+	if i := strings.IndexAny(base, "( "); i >= 0 {
+		base = base[:i]
+	}
+	switch base {
+	case "DATE":
+		return "0000-00-00"
+	case "DATETIME", "TIMESTAMP":
+		return "0000-00-00 00:00:00"
+	case "TIME":
+		return "00:00:00"
+	case "YEAR":
+		return int64(0)
+	}
+	return ""
 }

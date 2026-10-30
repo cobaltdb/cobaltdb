@@ -129,7 +129,13 @@ func (c *Catalog) AlterTablePrimaryKey(tableName string, columns []string) error
 			continue
 		}
 		if live[key] {
-			return fmt.Errorf("duplicate entry '%s' for key 'PRIMARY'", strings.TrimPrefix(key, "S:"))
+			shown := make([]string, len(newTable.PrimaryKey))
+			for i, name := range newTable.PrimaryKey {
+				if idx := newTable.GetColumnIndex(name); idx >= 0 && idx < len(vrow.Data) {
+					shown[i] = fmt.Sprint(vrow.Data[idx])
+				}
+			}
+			return fmt.Errorf("duplicate entry '%s' for key 'PRIMARY'", strings.Join(shown, "-"))
 		}
 		live[key] = true
 		newRows = append(newRows, row{[]byte(key), r.data})

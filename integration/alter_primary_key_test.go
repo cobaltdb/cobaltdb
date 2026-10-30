@@ -150,3 +150,55 @@ func TestDropPrimaryKeyNeededByForeignKey(t *testing.T) {
 	mustExec(t, db, ctx, "ALTER TABLE fkp2 DROP PRIMARY KEY")
 	mustExec(t, db, ctx, "ALTER TABLE fkc DROP PRIMARY KEY")
 }
+
+// ALTER TABLE ... MODIFY/CHANGE col ... PRIMARY KEY was refused, and ADD
+// COLUMN ... PRIMARY KEY added a column flagged as the key without making
+// it one; an added NOT NULL (or AUTO_INCREMENT) column held NULL in every
+// existing row. Expected values are MySQL 8.4's.
+func TestAlterColumnPrimaryKeyAndNotNullBackfill(t *testing.T) {
+	db, err := engine.Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	ctx := context.Background()
+	for _, sql := range []string{
+		"CREATE TABLE m (id INT, v TEXT)",
+		"INSERT INTO m VALUES (2,'b'),(1,'a')",
+		"ALTER TABLE m MODIFY id INT NOT NULL PRIMARY KEY",
+		"CREATE TABLE m3 (id INT, v INT)",
+		"INSERT INTO m3 VALUES (6,6),(7,7)",
+		"ALTER TABLE m3 ADD COLUMN k INT AUTO_INCREMENT PRIMARY KEY FIRST",
+		"ALTER TABLE m3 ADD COLUMN n INT NOT NULL, ADD COLUMN s VARCHAR(5) NOT NULL, ADD COLUMN j JSON NOT NULL, ADD COLUMN d DATE NOT NULL",
+		"CREATE TABLE m4 (id INT, v INT)",
+		"INSERT INTO m4 VALUES (1,1),(1,2)",
+	} {
+		mustExec(t, db, ctx, sql)
+	}
+	if _, err := db.Exec(ctx, "INSERT INTO m VALUES (1, 'x')"); err == nil {
+		t.Error("MODIFY ... PRIMARY KEY did not make id the key")
+	}
+	if got := rowsToStr(t, db, ctx, "SELECT * FROM m3 ORDER BY k"); got != "1|6|6|0||null|0000-00-00;2|7|7|0||null|0000-00-00" {
+		t.Errorf("m3 = %q", got)
+	}
+	if got := rowsToStr(t, db, ctx, "SELECT column_key FROM information_schema.columns WHERE table_name = 'm3' AND column_name = 'k'"); got != "PRI" {
+		t.Errorf("k column_key = %q, want PRI", got)
+	}
+	if _, err := db.Exec(ctx, "INSERT INTO m3 (k, id, v) VALUES (2, 9, 9)"); err == nil {
+		t.Error("k is not the primary key")
+	}
+	if _, err := db.Exec(ctx, "ALTER TABLE m3 CHANGE v w INT PRIMARY KEY"); err == nil ||
+		!strings.Contains(err.Error(), "multiple primary key") {
+		t.Errorf("second primary key: %v", err)
+	}
+	if _, err := db.Exec(ctx, "ALTER TABLE m4 MODIFY id INT PRIMARY KEY"); err == nil ||
+		!strings.Contains(err.Error(), "duplicate entry '1' for key 'PRIMARY'") {
+		t.Errorf("duplicate key values: %v", err)
+	}
+	if _, err := db.Exec(ctx, "ALTER TABLE m4 ADD COLUMN z INT PRIMARY KEY"); err == nil {
+		t.Error("a new column of zeros became the key of a 2-row table")
+	}
+	if got := rowsToStr(t, db, ctx, "SELECT COUNT(*) FROM information_schema.columns WHERE table_name = 'm4' AND column_name = 'z'"); got != "0" {
+		t.Errorf("failed ADD COLUMN ... PRIMARY KEY left the column behind: %s", got)
+	}
+}

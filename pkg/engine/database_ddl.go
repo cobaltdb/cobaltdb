@@ -346,33 +346,7 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 		}
 		return Result{}, nil
 	case "ADD_PRIMARY_KEY":
-		table, err := db.catalog.GetTable(stmt.Table)
-		if err != nil {
-			return Result{}, err
-		}
-		same := len(table.PrimaryKey) == len(stmt.ConstraintColumns)
-		for i := 0; same && i < len(table.PrimaryKey); i++ {
-			same = strings.EqualFold(table.PrimaryKey[i], stmt.ConstraintColumns[i])
-		}
-		if same {
-			return Result{}, nil
-		}
-		if err := db.catalog.AlterTablePrimaryKey(stmt.Table, stmt.ConstraintColumns); err != nil {
-			return Result{}, err
-		}
-		// A case-insensitive key is enforced by a hidden folded index, as
-		// in CREATE TABLE.
-		if pk, folds := db.catalog.PrimaryKeyFolds(stmt.Table); folds {
-			idx := &query.CreateIndexStmt{Index: stmt.Table + "__pk_ci", Table: stmt.Table, Columns: pk, Unique: true, Hidden: true}
-			if err := db.catalog.CreateIndex(idx); err != nil {
-				err = fmt.Errorf("duplicate entry for key 'PRIMARY': %w", err)
-				if rbErr := db.catalog.AlterTablePrimaryKey(stmt.Table, nil); rbErr != nil {
-					err = fmt.Errorf("%w; restoring the table failed: %v", err, rbErr)
-				}
-				return Result{}, err
-			}
-		}
-		return Result{}, nil
+		return Result{}, db.addPrimaryKey(stmt.Table, stmt.ConstraintColumns)
 	case "DROP_PRIMARY_KEY":
 		if err := db.catalog.AlterTablePrimaryKey(stmt.Table, nil); err != nil {
 			return Result{}, err
@@ -390,8 +364,18 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 		}
 		modify := *stmt
 		modify.Action = "MODIFY"
+		addKey, err := db.columnJoinsPrimaryKey(stmt.Table, &stmt.Column)
+		if err != nil {
+			return Result{}, err
+		}
+		modify.Column.PrimaryKey = modify.Column.PrimaryKey && !addKey
 		if err := db.catalog.AlterTableModifyColumn(&modify); err != nil {
 			return Result{}, err
+		}
+		if addKey {
+			if err := db.addPrimaryKey(stmt.Table, []string{stmt.Column.Name}); err != nil {
+				return Result{}, err
+			}
 		}
 		return db.moveAlteredColumn(stmt)
 	case "SET_DEFAULT", "DROP_DEFAULT":
@@ -405,7 +389,24 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 		}
 		return Result{}, nil
 	case "ADD":
-		if err := db.catalog.AlterTableAddColumn(stmt); err != nil {
+		addKey, err := db.columnJoinsPrimaryKey(stmt.Table, &stmt.Column)
+		if err != nil {
+			return Result{}, err
+		}
+		if addKey {
+			add := *stmt
+			add.Column.PrimaryKey = false
+			if err := db.catalog.AlterTableAddColumn(&add); err != nil {
+				return Result{}, err
+			}
+			if err := db.addPrimaryKey(stmt.Table, []string{add.Column.Name}); err != nil {
+				cleanup := &query.AlterTableStmt{Table: stmt.Table, Action: "DROP", Column: add.Column}
+				if cleanupErr := db.catalog.AlterTableDropColumn(cleanup); cleanupErr != nil {
+					return Result{}, fmt.Errorf("%w; cleanup failed: %v", err, cleanupErr)
+				}
+				return Result{}, err
+			}
+		} else if err := db.catalog.AlterTableAddColumn(stmt); err != nil {
 			return Result{}, err
 		}
 		if stmt.Column.UniqueName != "" {
@@ -1044,4 +1045,57 @@ func (db *DB) executeCreateVectorIndex(ctx context.Context, stmt *query.CreateVe
 		return Result{}, err
 	}
 	return Result{RowsAffected: 0}, nil
+}
+
+// addPrimaryKey gives a table a primary key (ALTER TABLE ADD PRIMARY KEY,
+// or a column added or modified with PRIMARY KEY); the key it already has
+// is accepted again.
+func (db *DB) addPrimaryKey(tableName string, columns []string) error {
+	table, err := db.catalog.GetTable(tableName)
+	if err != nil {
+		return err
+	}
+	same := len(table.PrimaryKey) == len(columns)
+	for i := 0; same && i < len(table.PrimaryKey); i++ {
+		same = strings.EqualFold(table.PrimaryKey[i], columns[i])
+	}
+	if same {
+		return nil
+	}
+	if err := db.catalog.AlterTablePrimaryKey(tableName, columns); err != nil {
+		return err
+	}
+	// A case-insensitive key is enforced by a hidden folded index, as in
+	// CREATE TABLE.
+	if pk, folds := db.catalog.PrimaryKeyFolds(tableName); folds {
+		idx := &query.CreateIndexStmt{Index: tableName + "__pk_ci", Table: tableName, Columns: pk, Unique: true, Hidden: true}
+		if err := db.catalog.CreateIndex(idx); err != nil {
+			err = fmt.Errorf("duplicate entry for key 'PRIMARY': %w", err)
+			if rbErr := db.catalog.AlterTablePrimaryKey(tableName, nil); rbErr != nil {
+				err = fmt.Errorf("%w; restoring the table failed: %v", err, rbErr)
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+// columnJoinsPrimaryKey reports whether an added or modified column
+// declared PRIMARY KEY becomes the table's key; a table that has another
+// key refuses it, as MySQL does.
+func (db *DB) columnJoinsPrimaryKey(tableName string, col *query.ColumnDef) (bool, error) {
+	if col == nil || !col.PrimaryKey {
+		return false, nil
+	}
+	table, err := db.catalog.GetTable(tableName)
+	if err != nil {
+		return false, err
+	}
+	if len(table.PrimaryKey) == 0 {
+		return true, nil
+	}
+	if len(table.PrimaryKey) == 1 && strings.EqualFold(table.PrimaryKey[0], col.Name) {
+		return false, nil
+	}
+	return false, fmt.Errorf("multiple primary key defined")
 }
