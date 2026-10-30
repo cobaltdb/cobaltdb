@@ -117,3 +117,36 @@ func TestAlterPrimaryKeyRefusedWithPendingWrites(t *testing.T) {
 		t.Fatalf("row after ALTER: %s", got)
 	}
 }
+
+// MySQL refuses DROP PRIMARY KEY while a foreign key needs the key as its
+// index (error 1553); it used to be dropped, leaving the constraint to
+// scan the parent table.
+func TestDropPrimaryKeyNeededByForeignKey(t *testing.T) {
+	db, err := engine.Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	ctx := context.Background()
+	for _, sql := range []string{
+		"CREATE TABLE fkp (id INT PRIMARY KEY)",
+		"CREATE TABLE fkc (id INT PRIMARY KEY, pid INT, FOREIGN KEY (pid) REFERENCES fkp(id))",
+		"CREATE TABLE fkq (id INT PRIMARY KEY)",
+		"CREATE TABLE fkd (id INT PRIMARY KEY, qid INT REFERENCES fkq)",
+		"CREATE TABLE own (pid INT PRIMARY KEY, FOREIGN KEY (pid) REFERENCES fkp(id))",
+		"CREATE TABLE fkp2 (id INT PRIMARY KEY)",
+		"CREATE UNIQUE INDEX fkp2_id ON fkp2 (id)",
+		"CREATE TABLE fkc2 (id INT PRIMARY KEY, pid INT, FOREIGN KEY (pid) REFERENCES fkp2(id))",
+	} {
+		mustExec(t, db, ctx, sql)
+	}
+	for _, table := range []string{"fkp", "fkq", "own"} {
+		if _, err := db.Exec(ctx, "ALTER TABLE "+table+" DROP PRIMARY KEY"); err == nil ||
+			!strings.Contains(err.Error(), "needed in a foreign key constraint") {
+			t.Errorf("DROP PRIMARY KEY of %s: %v", table, err)
+		}
+	}
+	// Another index serves the foreign key: allowed, as in MySQL.
+	mustExec(t, db, ctx, "ALTER TABLE fkp2 DROP PRIMARY KEY")
+	mustExec(t, db, ctx, "ALTER TABLE fkc DROP PRIMARY KEY")
+}

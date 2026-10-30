@@ -497,7 +497,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   in `isDDLUndo`, like every DDL undo action, or ROLLBACK skips it). It is
   refused while any transaction has buffered writes to the table and for
   partitioned tables; the engine adds/drops the hidden `<table>__pk_ci`
-  index. MODIFY still cannot add a column to the key.
+  index. DROP PRIMARY KEY is refused (MySQL 1553) while a foreign key on
+  or to the table needs the key as its index, i.e. its columns lead the
+  key and no other index or UNIQUE column starts with them
+  (`primaryKeyServesForeignKeyLocked`). MODIFY still cannot add a column to the key.
 - **SHOW CREATE and mysqldump** — `SHOW CREATE TABLE` prints MySQL DDL
   from `Catalog.MySQLCreateTable` (`catalog_show_create.go`: declared
   types, KEY clauses from `tableKeys`, constraints; implicit UNSIGNED/ENUM

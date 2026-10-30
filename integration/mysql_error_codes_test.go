@@ -61,6 +61,7 @@ func TestMySQLErrorCodes(t *testing.T) {
 		{"INSERT INTO p (id, email, n) VALUES (4, 'c', -1)", 3819, "HY000", "CHECK"},
 		{"INSERT INTO c VALUES (2, 99)", 1452, "23000", "FOREIGN KEY"},
 		{"DELETE FROM p WHERE id = 1", 1451, "23000", "referenced row"},
+		{"ALTER TABLE p DROP PRIMARY KEY", 1553, "HY000", "needed in a foreign key"},
 		{"SELECT * FROM nope", 1146, "42S02", "nope"},
 		{"SELECT nope FROM p", 1054, "42S22", "nope"},
 		{"INSERT INTO p (id, bogus) VALUES (5, 1)", 1054, "42S22", "bogus"},

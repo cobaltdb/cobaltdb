@@ -48,6 +48,7 @@ var mysqlSQLStates = map[uint16]string{
 	1396: "HY000", // ER_CANNOT_USER
 	1406: "22001", // ER_DATA_TOO_LONG
 	1451: "23000", // ER_ROW_IS_REFERENCED_2
+	1553: "HY000", // ER_DROP_INDEX_FK
 	1452: "23000", // ER_NO_REFERENCED_ROW_2
 	3024: "HY000", // ER_QUERY_TIMEOUT
 	3105: "HY000", // ER_NON_DEFAULT_VALUE_FOR_GENERATED_COLUMN
@@ -87,6 +88,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1205
 	case errors.As(err, new(*engine.ErrTableReadLocked)):
 		return 1099
+	case has("needed in a foreign key constraint"):
+		return 1553
 	case errors.Is(err, catalog.ErrReferencedRowExists), has("referenced row exists"):
 		return 1451
 	case errors.Is(err, catalog.ErrForeignKeyViolation), has("foreign key constraint failed"):

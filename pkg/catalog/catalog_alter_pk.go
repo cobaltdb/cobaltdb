@@ -32,6 +32,9 @@ func (c *Catalog) AlterTablePrimaryKey(tableName string, columns []string) error
 	if len(columns) > 0 && len(table.PrimaryKey) > 0 {
 		return fmt.Errorf("multiple primary key defined")
 	}
+	if len(columns) == 0 && c.primaryKeyServesForeignKeyLocked(table) {
+		return fmt.Errorf("cannot drop index 'PRIMARY': needed in a foreign key constraint")
+	}
 	// Buffered writes are keyed by the old key and would be committed under
 	// it.
 	if c.pendingWritesToTableLocked(tableName) {
@@ -249,6 +252,58 @@ func (c *Catalog) pendingWritesToTableLocked(tableName string) bool {
 			}
 		}
 		shard.mu.RUnlock()
+	}
+	return false
+}
+
+// primaryKeyServesForeignKeyLocked reports whether a foreign key needs the
+// table's primary key as its index, which MySQL requires to exist on both
+// sides: one referencing the table (or declared on it) whose columns lead
+// the primary key, with no other index starting with them.
+func (c *Catalog) primaryKeyServesForeignKeyLocked(table *TableDef) bool {
+	leads := func(key, cols []string) bool {
+		if len(cols) == 0 || len(cols) > len(key) {
+			return false
+		}
+		for i, col := range cols {
+			if !strings.EqualFold(key[i], col) {
+				return false
+			}
+		}
+		return true
+	}
+	needs := func(cols []string) bool {
+		if !leads(table.PrimaryKey, cols) {
+			return false
+		}
+		for _, idx := range c.indexes {
+			if !idx.Hidden && strings.EqualFold(idx.TableName, table.Name) && leads(idx.Columns, cols) {
+				return false
+			}
+		}
+		// A UNIQUE column is an index of its own.
+		for _, col := range table.Columns {
+			if col.Unique && strings.EqualFold(col.Name, cols[0]) && len(cols) == 1 {
+				return false
+			}
+		}
+		return true
+	}
+	for _, fk := range table.ForeignKeys {
+		if needs(fk.Columns) {
+			return true
+		}
+	}
+	for _, other := range c.tables {
+		for _, fk := range other.ForeignKeys {
+			ref := fk.ReferencedColumns
+			if len(ref) == 0 { // REFERENCES t: its primary key
+				ref = table.PrimaryKey
+			}
+			if strings.EqualFold(fk.ReferencedTable, table.Name) && needs(ref) {
+				return true
+			}
+		}
 	}
 	return false
 }
