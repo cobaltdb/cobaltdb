@@ -59,6 +59,13 @@ func (db *DB) executeCreateTable(ctx context.Context, stmt *query.CreateTableStm
 	}
 	// MySQL in-table KEY/INDEX definitions.
 	for _, def := range stmt.Indexes {
+		if def.FullText {
+			name := db.fullTextIndexName(stmt.Table, def.Name, def.Columns)
+			if err := db.catalog.CreateFTSIndex(name, stmt.Table, def.Columns); err != nil {
+				return Result{}, cleanupOnError(fmt.Errorf("creating full-text index %s: %w", name, err))
+			}
+			continue
+		}
 		idx := &query.CreateIndexStmt{Index: db.tableIndexName(stmt.Table, def.Name, def.Columns), Table: stmt.Table, Columns: def.Columns}
 		if err := db.catalog.CreateIndex(idx); err != nil {
 			return Result{}, cleanupOnError(fmt.Errorf("creating index %s: %w", idx.Index, err))
@@ -127,7 +134,42 @@ func (db *DB) executeCreateTableLike(ctx context.Context, stmt *query.CreateTabl
 		}
 		existing[key] = true
 	}
+	for _, idx := range db.catalog.ListFTSIndexDefs() {
+		if !strings.EqualFold(idx.TableName, stmt.LikeTable) {
+			continue
+		}
+		name := db.fullTextIndexName(stmt.Table, idx.Name, idx.Columns)
+		if err := db.catalog.CreateFTSIndex(name, stmt.Table, idx.Columns); err != nil {
+			return Result{}, err
+		}
+	}
 	return Result{}, nil
+}
+
+// fullTextIndexName names a FULLTEXT key of CREATE/ALTER TABLE like
+// tableIndexName: MySQL names an unnamed one after its first column, and a
+// name another index already uses is prefixed with the table name.
+func (db *DB) fullTextIndexName(table, name string, cols []string) string {
+	if name == "" && len(cols) > 0 {
+		name = cols[0]
+	}
+	_, ftsErr := db.catalog.GetFTSIndex(name)
+	_, idxErr := db.catalog.GetIndex(name)
+	if ftsErr != nil && idxErr != nil {
+		return name
+	}
+	return table + "_" + name
+}
+
+// fullTextIndexOnTable returns the catalog name of table's full-text index
+// called name (see fullTextIndexName), or "".
+func (db *DB) fullTextIndexOnTable(table, name string) string {
+	for _, candidate := range []string{name, table + "_" + name} {
+		if idx, err := db.catalog.GetFTSIndex(candidate); err == nil && strings.EqualFold(idx.TableName, table) {
+			return candidate
+		}
+	}
+	return ""
 }
 
 // indexNameOnTable resolves MySQL's DROP INDEX name ON table to the catalog
@@ -275,7 +317,19 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 			return Result{}, err
 		}
 		return Result{}, nil
+	case "ADD_FULLTEXT":
+		name := db.fullTextIndexName(stmt.Table, stmt.ConstraintName, stmt.ConstraintColumns)
+		if err := db.catalog.CreateFTSIndex(name, stmt.Table, stmt.ConstraintColumns); err != nil {
+			return Result{}, err
+		}
+		return Result{}, nil
 	case "DROP_INDEX":
+		if name := db.fullTextIndexOnTable(stmt.Table, stmt.ConstraintName); name != "" {
+			if err := db.catalog.DropFTSIndex(name); err != nil {
+				return Result{}, err
+			}
+			return Result{}, nil
+		}
 		if err := db.catalog.DropIndex(db.indexNameOnTable(stmt.Table, stmt.ConstraintName)); err != nil {
 			return Result{}, err
 		}

@@ -253,20 +253,22 @@ func (p *Parser) parseCreateTable() (*CreateTableStmt, error) {
 		}
 
 		// MySQL in-table index definitions: KEY|INDEX [name] (cols) and
-		// FULLTEXT|SPATIAL [KEY|INDEX] [name] (cols). FULLTEXT/SPATIAL are
-		// accepted and ignored (MATCH ... AGAINST does not use an index).
+		// FULLTEXT|SPATIAL [KEY|INDEX] [name] (cols). SPATIAL keys are
+		// accepted and ignored; FULLTEXT keys become full-text indexes
+		// (MATCH ... AGAINST scans rows either way, but dumps keep them).
 		if p.isTableIndexDefinition() {
-			ignored := p.current().Type == TokenFulltext || isKeywordIdentifier(p.current(), "SPATIAL")
+			fullText := p.current().Type == TokenFulltext
+			spatial := isKeywordIdentifier(p.current(), "SPATIAL")
 			p.advance()
-			if ignored && (p.current().Type == TokenKey || p.current().Type == TokenIndex) {
+			if (fullText || spatial) && (p.current().Type == TokenKey || p.current().Type == TokenIndex) {
 				p.advance()
 			}
 			name, cols, err := p.parseTableIndexBody()
 			if err != nil {
 				return nil, err
 			}
-			if !ignored {
-				stmt.Indexes = append(stmt.Indexes, TableIndexDef{Name: name, Columns: cols})
+			if !spatial {
+				stmt.Indexes = append(stmt.Indexes, TableIndexDef{Name: name, Columns: cols, FullText: fullText})
 			}
 			if !p.match(TokenComma) {
 				break
@@ -1818,9 +1820,13 @@ func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 			stmt.Action = "ADD_INDEX"
 			stmt.ConstraintType = "INDEX"
 			return p.parseAlterIndexDef(stmt)
-		case isKeywordIdentifier(p.current(), "FULLTEXT") || isKeywordIdentifier(p.current(), "SPATIAL") ||
-			p.current().Type == TokenFulltext:
-			// Like FULLTEXT keys in CREATE TABLE: MATCH scans rows without one.
+		case isKeywordIdentifier(p.current(), "FULLTEXT") || p.current().Type == TokenFulltext:
+			p.advance()
+			p.parseIndexKeyword()
+			stmt.Action = "ADD_FULLTEXT"
+			return p.parseAlterIndexDef(stmt)
+		case isKeywordIdentifier(p.current(), "SPATIAL"):
+			// Like SPATIAL keys in CREATE TABLE: accepted and ignored.
 			p.advance()
 			p.parseIndexKeyword()
 			stmt.Action = "KEYS_HINT"

@@ -821,6 +821,12 @@ func (c *Catalog) DropTable(stmt *query.DropTableStmt) error {
 		}
 	}
 
+	if exists {
+		if err := c.dropTableSearchIndexesLocked(stmt.Table); err != nil {
+			return err
+		}
+	}
+
 	// Record DDL undo entry for transaction rollback before deleting
 	if c.isCurrentTxnActive() && exists {
 		entry := undoEntry{
@@ -1593,6 +1599,9 @@ func (c *Catalog) AlterTableDropColumn(stmt *query.AlterTableStmt) error {
 		delete(c.indexes, idxName)
 		delete(c.indexTrees, idxName)
 	}
+	if err := c.dropColumnFTSIndexesLocked(stmt.Table, colName); err != nil {
+		return restoreDroppedIndexMetadata(err)
+	}
 
 	if err := c.storeTableDef(table); err != nil {
 		return restoreDroppedIndexMetadata(err)
@@ -1654,6 +1663,9 @@ func (c *Catalog) AlterTableRename(stmt *query.AlterTableStmt) error {
 			idxDef.TableName = stmt.NewName
 			changedIndexes = append(changedIndexes, idxDef)
 		}
+	}
+	if err := c.renameFTSTableLocked(stmt.Table, stmt.NewName); err != nil {
+		return err
 	}
 
 	changedFKTables := make(map[string]*TableDef)
@@ -1761,6 +1773,10 @@ func (c *Catalog) AlterTableRenameColumn(stmt *query.AlterTableStmt) error {
 
 	table.buildColumnIndexCache()
 	renameCheckColumnReferences(table, stmt.OldName, stmt.NewName)
+
+	if err := c.renameFTSColumnLocked(stmt.Table, stmt.OldName, stmt.NewName); err != nil {
+		return err
+	}
 
 	// Update index column references
 	var changedIndexes []*IndexDef

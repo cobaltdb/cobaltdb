@@ -470,6 +470,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `Token.Pos/End`, recorded only when the parser has the input text) names
   unaliased expression columns after their text (`resultColumnNames`).
   The MySQL version string is `catalog.MySQLServerVersion`.
+  FULLTEXT keys (CREATE TABLE, `ALTER TABLE ADD FULLTEXT`) are full-text
+  indexes (`TableIndexDef.FullText`, action `ADD_FULLTEXT`), listed last
+  by `tableKeys`. `DB.TableSchema` writes `ColumnDef.SQLType` (minus the
+  check it implies, `catalog.DeclaredCheck`), so dumps and CREATE TABLE
+  LIKE keep declared types. Full-text index definitions are deleted from
+  the catalog tree when dropped (Save only writes existing ones), and
+  DROP TABLE drops the table's full-text and vector indexes.
 - **information_schema** — `catalog_information_schema.go` builds the
   requested `information_schema.*` tables from the catalog when a SELECT
   names them (`registerInformationSchemaTables`, registered like derived

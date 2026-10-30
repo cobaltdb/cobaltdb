@@ -509,8 +509,9 @@ type CreateTableStmt struct {
 
 // TableIndexDef is a KEY/INDEX definition inside CREATE TABLE.
 type TableIndexDef struct {
-	Name    string
-	Columns []string
+	Name     string
+	Columns  []string
+	FullText bool // FULLTEXT KEY
 }
 
 func (s *CreateTableStmt) nodeType() string { return "CreateTableStmt" }

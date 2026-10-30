@@ -65,12 +65,12 @@ func (db *DB) tableSchema(name string, includeForeignKeys, quoteIdentifiers bool
 		if col.OnUpdate != "" {
 			line += fmt.Sprintf(" ON UPDATE %s", col.OnUpdate)
 		}
-		if col.CheckStr != "" {
+		if check := columnSchemaCheck(col); check != "" {
 			line += " "
 			if col.CheckName != "" {
 				line += fmt.Sprintf("CONSTRAINT %s ", schemaIdentifier(col.CheckName, quoteIdentifiers))
 			}
-			line += fmt.Sprintf("CHECK (%s)", schemaCheckExpr(col.CheckStr))
+			line += fmt.Sprintf("CHECK (%s)", schemaCheckExpr(check))
 		}
 		clauses = append(clauses, line)
 	}
@@ -114,11 +114,27 @@ func (db *DB) tableSchema(name string, includeForeignKeys, quoteIdentifiers bool
 	return sb.String(), nil
 }
 
+// schemaColumnType is the column's declared type (VARCHAR(100),
+// DECIMAL(10,2), DATETIME), which carries its size limits and result type;
+// the storage class alone (TEXT, REAL) lost them in dumps and CREATE TABLE
+// LIKE. Tables from before declared types were recorded use the class.
 func schemaColumnType(col catalog.ColumnDef) string {
 	if strings.EqualFold(col.Type, "VECTOR") && col.Dimensions > 0 {
 		return fmt.Sprintf("VECTOR(%d)", col.Dimensions)
 	}
+	if col.SQLType != "" {
+		return col.SQLType
+	}
 	return col.Type
+}
+
+// columnSchemaCheck is the column's CHECK clause without the one its
+// declared type implies (UNSIGNED, ENUM), which schemaColumnType states.
+func columnSchemaCheck(col catalog.ColumnDef) string {
+	if col.SQLType == "" {
+		return col.CheckStr
+	}
+	return catalog.DeclaredCheck(col)
 }
 
 func schemaIdentifier(name string, quote bool) string {

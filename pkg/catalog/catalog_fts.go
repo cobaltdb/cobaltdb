@@ -3,6 +3,7 @@ package catalog
 import (
 	"fmt"
 	"sort"
+	"strings"
 )
 
 func (c *Catalog) CreateFTSIndex(name, tableName string, columns []string) error {
@@ -127,6 +128,16 @@ func (c *Catalog) DropFTSIndex(name string) error {
 		return fmt.Errorf("FTS index %s not found", name)
 	}
 
+	return c.dropFTSIndexLocked(name, ftsIndex)
+}
+
+// dropFTSIndexLocked removes a full-text index and its persisted
+// definition (Save only writes the indexes that exist, so a definition left
+// in the catalog tree came back on the next open).
+func (c *Catalog) dropFTSIndexLocked(name string, ftsIndex *FTSIndexDef) error {
+	if err := c.deleteCatalogDef("fts:" + name); err != nil {
+		return fmt.Errorf("failed to delete full-text index %s metadata: %w", name, err)
+	}
 	if c.isCurrentTxnActive() {
 		c.appendUndoEntry(undoEntry{
 			action:      undoDropFTSIndex,
@@ -135,6 +146,82 @@ func (c *Catalog) DropFTSIndex(name string) error {
 		})
 	}
 	delete(c.ftsIndexes, name)
+	return nil
+}
+
+// renameFTSTableLocked points a renamed table's full-text indexes at its
+// new name (also run, reversed, by the rename's undo).
+func (c *Catalog) renameFTSTableLocked(oldName, newName string) error {
+	for _, idx := range c.ftsIndexes {
+		if idx != nil && idx.TableName == oldName {
+			idx.TableName = newName
+			if err := c.storeFTSIndexDef(idx); err != nil {
+				return fmt.Errorf("failed to store full-text index %s: %w", idx.Name, err)
+			}
+		}
+	}
+	return nil
+}
+
+// renameFTSColumnLocked renames a column in table's full-text indexes.
+func (c *Catalog) renameFTSColumnLocked(table, oldName, newName string) error {
+	for _, idx := range c.ftsIndexes {
+		if idx == nil || idx.TableName != table {
+			continue
+		}
+		changed := false
+		for i, col := range idx.Columns {
+			if strings.EqualFold(col, oldName) {
+				idx.Columns[i] = newName
+				changed = true
+			}
+		}
+		if changed {
+			if err := c.storeFTSIndexDef(idx); err != nil {
+				return fmt.Errorf("failed to store full-text index %s: %w", idx.Name, err)
+			}
+		}
+	}
+	return nil
+}
+
+// dropColumnFTSIndexesLocked drops table's full-text indexes on a dropped
+// column, as DROP COLUMN does with the other indexes on it.
+func (c *Catalog) dropColumnFTSIndexesLocked(table, column string) error {
+	for name, idx := range c.ftsIndexes {
+		if idx == nil || idx.TableName != table {
+			continue
+		}
+		for _, col := range idx.Columns {
+			if strings.EqualFold(col, column) {
+				if err := c.dropFTSIndexLocked(name, idx); err != nil {
+					return err
+				}
+				break
+			}
+		}
+	}
+	return nil
+}
+
+// dropTableSearchIndexesLocked drops the full-text and vector indexes of a
+// table being dropped; they stayed behind, so recreating the table with
+// the same index (loading a dump again) failed with "already exists".
+func (c *Catalog) dropTableSearchIndexesLocked(table string) error {
+	for name, idx := range c.ftsIndexes {
+		if idx != nil && idx.TableName == table {
+			if err := c.dropFTSIndexLocked(name, idx); err != nil {
+				return err
+			}
+		}
+	}
+	for name, idx := range c.vectorIndexes {
+		if idx != nil && idx.TableName == table {
+			if err := c.dropVectorIndexLocked(name, idx); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 

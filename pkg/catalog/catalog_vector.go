@@ -151,7 +151,10 @@ func (c *Catalog) DropVectorIndex(name string) error {
 	if !exists {
 		return fmt.Errorf("vector index %s not found", name)
 	}
+	return c.dropVectorIndexLocked(name, vectorIndex)
+}
 
+func (c *Catalog) dropVectorIndexLocked(name string, vectorIndex *VectorIndexDef) error {
 	if c.isCurrentTxnActive() {
 		c.appendUndoEntry(undoEntry{
 			action:         undoDropVectorIndex,

@@ -1281,9 +1281,16 @@ func (c *Catalog) applyUndoEntry(entry undoEntry, errorPrefix string) error {
 		return c.undoDropIndexEntry(entry, errorPrefix)
 	case undoCreateFTSIndex:
 		delete(c.ftsIndexes, entry.indexName)
+		if err := c.deleteCatalogDef("fts:" + entry.indexName); err != nil {
+			return fmt.Errorf("%s dropping full-text index %s: %w", errorPrefix, entry.indexName, err)
+		}
 	case undoDropFTSIndex:
 		if entry.ftsIndexDef != nil {
-			c.ftsIndexes[entry.indexName] = cloneFTSIndexDef(entry.ftsIndexDef)
+			cloned := cloneFTSIndexDef(entry.ftsIndexDef)
+			c.ftsIndexes[entry.indexName] = cloned
+			if err := c.storeFTSIndexDef(cloned); err != nil {
+				return fmt.Errorf("%s restoring full-text index def %s: %w", errorPrefix, entry.indexName, err)
+			}
 		}
 	case undoCreateVectorIndex:
 		delete(c.vectorIndexes, entry.indexName)
@@ -1569,6 +1576,9 @@ func (c *Catalog) undoAlterRenameEntry(entry undoEntry, errorPrefix string) erro
 			idxDef.TableName = entry.oldName
 		}
 	}
+	if err := c.renameFTSTableLocked(entry.newName, entry.oldName); err != nil {
+		return fmt.Errorf("%s %w", errorPrefix, err)
+	}
 	changedFKTables := make(map[string]*TableDef)
 	for tableName, tbl := range c.tables {
 		for i := range tbl.ForeignKeys {
@@ -1626,6 +1636,9 @@ func (c *Catalog) undoAlterRenameColumnEntry(entry undoEntry, errorPrefix string
 	}
 	tbl.buildColumnIndexCache()
 	renameCheckColumnReferences(tbl, entry.newName, entry.oldName)
+	if err := c.renameFTSColumnLocked(entry.tableName, entry.newName, entry.oldName); err != nil {
+		return fmt.Errorf("%s %w", errorPrefix, err)
+	}
 	for _, idxDef := range c.indexes {
 		if idxDef.TableName == entry.tableName {
 			for i, idxCol := range idxDef.Columns {

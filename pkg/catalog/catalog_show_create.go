@@ -114,6 +114,8 @@ func (c *Catalog) MySQLCreateTable(name string) (string, error) {
 			lines = append(lines, "  PRIMARY KEY ("+mysqlQuoteList(k.columns)+")")
 		case k.unique:
 			lines = append(lines, "  UNIQUE KEY "+mysqlQuote(k.name)+" ("+mysqlQuoteList(k.columns)+")")
+		case k.fullText:
+			lines = append(lines, "  FULLTEXT KEY "+mysqlQuote(k.name)+" ("+mysqlQuoteList(k.columns)+")")
 		default:
 			lines = append(lines, "  KEY "+mysqlQuote(k.name)+" ("+mysqlQuoteList(k.columns)+")")
 		}

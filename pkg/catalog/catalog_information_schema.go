@@ -232,8 +232,13 @@ func (c *Catalog) informationSchemaResult(table string) (*cteResultSet, error) {
 					if col := columnByName(t, colName); col != nil && (col.NotNull || col.PrimaryKey) || containsFold(t.PrimaryKey, colName) {
 						nullable = ""
 					}
+					var collation interface{} = "A"
+					indexType := "BTREE"
+					if idx.fullText {
+						collation, indexType = nil, "FULLTEXT"
+					}
 					add(informationSchemaCatalog, schema, t.Name, nonUnique, schema, idx.name, int64(i+1), colName,
-						"A", nil, nil, nil, nullable, "BTREE", "", "", "YES", nil)
+						collation, nil, nil, nil, nullable, indexType, "", "", "YES", nil)
 				}
 			}
 		}
@@ -415,9 +420,10 @@ func (c *Catalog) sortedViewNames() []string {
 
 // tableKey is one key of a table: PRIMARY, a unique column or an index.
 type tableKey struct {
-	name    string
-	columns []string
-	unique  bool
+	name     string
+	columns  []string
+	unique   bool
+	fullText bool
 }
 
 // tableKeys lists t's keys as MySQL does: PRIMARY first, then indexes; a
@@ -446,6 +452,17 @@ func (c *Catalog) tableKeys(t *TableDef) []tableKey {
 		if col.Unique && !col.PrimaryKey && !covered[toLowerFast(col.Name)] {
 			keys = append(keys, tableKey{name: col.Name, columns: []string{col.Name}, unique: true})
 		}
+	}
+	// FULLTEXT keys come last, as in MySQL's SHOW CREATE TABLE.
+	var fts []*FTSIndexDef
+	for _, idx := range c.ftsIndexes {
+		if idx != nil && strings.EqualFold(idx.TableName, t.Name) {
+			fts = append(fts, idx)
+		}
+	}
+	sort.Slice(fts, func(i, j int) bool { return fts[i].Name < fts[j].Name })
+	for _, idx := range fts {
+		keys = append(keys, tableKey{name: idx.Name, columns: idx.Columns, fullText: true})
 	}
 	return keys
 }
@@ -498,6 +515,13 @@ func tableChecks(t *TableDef) []checkConstraint {
 // implies (UNSIGNED: col >= 0, ENUM: col IN (...)), which the parser folds
 // into the column CHECK; the type itself states that rule.
 func declaredCheck(col ColumnDef) string {
+	return DeclaredCheck(col)
+}
+
+// DeclaredCheck is declaredCheck for schema writers outside the catalog,
+// which print a column's declared type (SQLType) and must not repeat the
+// check it implies.
+func DeclaredCheck(col ColumnDef) string {
 	implicit := implicitTypeCheck(col)
 	switch {
 	case implicit == "":
