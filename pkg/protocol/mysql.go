@@ -786,6 +786,7 @@ func (c *MySQLClient) sendHandshake() error {
 	if _, err := rand.Read(c.scramble); err != nil {
 		return fmt.Errorf("failed to generate auth scramble: %w", err)
 	}
+	mysqlSaltBytes(c.scramble)
 
 	pkt := make([]byte, 0, 128)
 
@@ -3156,5 +3157,18 @@ func (c *MySQLClient) useDatabase(name string) {
 	c.database = name
 	if c.session != nil && name != "" {
 		c.session.SetSystemVariable("database", name)
+	}
+}
+
+// mysqlSaltBytes makes a random scramble usable by every client: bytes
+// 1..127 without '$', as MySQL generates them. MySQL Connector/J reads the
+// scramble as an ASCII string, so bytes above 127 became '?' and every
+// login failed; a 0 byte ends the NUL-terminated second part early.
+func mysqlSaltBytes(b []byte) {
+	for i := range b {
+		b[i] &= 0x7f
+		if b[i] == 0 || b[i] == '$' {
+			b[i]++
+		}
 	}
 }

@@ -25,3 +25,19 @@ func TestStringColumnAliases(t *testing.T) {
 		t.Errorf("%s = %q", q, got)
 	}
 }
+
+// MySQL's hexadecimal and bit-value literals, x'0102ff' and b'0101', are
+// strings of those bytes; MySQL Connector/J sends BLOB parameters of
+// client-side prepared statements as x'...', which did not parse.
+func TestHexAndBitStringLiterals(t *testing.T) {
+	db, ctx := p2db(t)
+	defer func() { _ = db.Close() }()
+	mustExec(t, db, ctx, "CREATE TABLE bl (id INT PRIMARY KEY, data BLOB)")
+	mustExec(t, db, ctx, "INSERT INTO bl VALUES (1, x'0102ff00fe'), (2, X'4142'), (3, b'01000011')")
+	if got := rowsToStr(t, db, ctx, "SELECT id, HEX(data), LENGTH(data) FROM bl ORDER BY id"); got != "1|0102FF00FE|5;2|4142|2;3|43|1" {
+		t.Errorf("rows: %s", got)
+	}
+	if got := rowsToStr(t, db, ctx, "SELECT x'4142' = 'AB', b'1'"); got != "true|\x01" && got != "1|\x01" {
+		t.Errorf("literals: %q", got)
+	}
+}

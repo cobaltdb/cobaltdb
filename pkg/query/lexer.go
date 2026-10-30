@@ -1,7 +1,9 @@
 package query
 
 import (
+	"encoding/hex"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -381,6 +383,14 @@ func (l *Lexer) nextToken() Token {
 			tok.Column = l.column
 		}
 	default:
+		// x'4142' / X'4142' and b'0101' (MySQL hexadecimal and bit-value
+		// literals): a string of those bytes. MySQL Connector/J sends BLOB
+		// parameters of client-side prepared statements as x'...'.
+		if (l.ch == 'x' || l.ch == 'X' || l.ch == 'b' || l.ch == 'B') && l.peekChar() == '\'' {
+			if lit, ok := l.readBinaryLiteral(); ok {
+				return Token{Type: TokenString, Literal: lit, Line: l.line, Column: l.column}
+			}
+		}
 		if isLetter(l.ch) {
 			literal := l.readIdentifier()
 			if literal[0] == '_' && isCharsetIntroducer(literal[1:]) && l.introducesLiteral() {
@@ -646,4 +656,45 @@ func Tokenize(input string) ([]Token, error) {
 	}
 
 	return tokens, nil
+}
+
+// readBinaryLiteral reads x'hex' or b'bits' at the current position and
+// returns the bytes it denotes; ok is false (nothing consumed) when the
+// digits are not valid, so x'..' is then lexed as before.
+func (l *Lexer) readBinaryLiteral() (string, bool) {
+	kind := l.ch | 0x20 // lower case
+	end := strings.IndexByte(l.input[l.pos+2:], '\'')
+	if end < 0 {
+		return "", false
+	}
+	digits := l.input[l.pos+2 : l.pos+2+end]
+	var out []byte
+	switch kind {
+	case 'x':
+		if len(digits)%2 != 0 {
+			return "", false
+		}
+		b, err := hex.DecodeString(digits)
+		if err != nil {
+			return "", false
+		}
+		out = b
+	default: // 'b'
+		for _, c := range digits {
+			if c != '0' && c != '1' {
+				return "", false
+			}
+		}
+		for len(digits)%8 != 0 {
+			digits = "0" + digits
+		}
+		for i := 0; i < len(digits); i += 8 {
+			v, _ := strconv.ParseUint(digits[i:i+8], 2, 8)
+			out = append(out, byte(v))
+		}
+	}
+	for i := 0; i < end+3; i++ { // x ' digits '
+		l.readChar()
+	}
+	return string(out), true
 }
