@@ -718,7 +718,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   call (`runSubquery`, cache bound per goroutine by `bindSubqueryCache`;
   correlation = `resolveOuterRefsForSubquery` changed something,
   `subqueryChanged`), and `col IN (SELECT ...)` is served by col's index
-  (`inSubqueryIndexKeys`). `pkLowerBoundKeys` also serves `id < n`/`<= n`
+  (`inSubqueryIndexKeys`); otherwise a cached result of 32+ rows is
+  probed through `inValueSet` (keys "s:"/"n:"/"v:" cover every way
+  `compareValues` can find two values equal; candidates are confirmed). `pkLowerBoundKeys` also serves `id < n`/`<= n`
   when the smallest key is not negative. Text columns (storage class TEXT:
   VARCHAR, DATETIME, ...) get index ranges from string bounds
   (`textRangeKeys`, `catalog_index_range.go`: "S:" keys sort like the

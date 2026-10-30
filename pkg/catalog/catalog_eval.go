@@ -802,10 +802,11 @@ func (ctx *EvalContext) EvalIn(val interface{}, list []interface{}, not bool) (i
 
 func (ctx *EvalContext) EvalInSubquery(val interface{}, q *query.SelectStmt, not bool) (interface{}, error) {
 	subq := ctx.Catalog.resolveOuterRefsForSubquery(q, ctx.Row, ctx.Columns)
-	cols, rows, err := ctx.Catalog.runSubquery(q, subq, ctx.Args)
+	res, cached, err := ctx.Catalog.runSubqueryResult(q, subq, ctx.Args)
 	if err != nil {
 		return false, err
 	}
+	cols, rows := res.cols, res.rows
 	// Only the first column would be compared; silently ignoring the rest
 	// returns rows the query does not ask for.
 	if len(cols) > 1 {
@@ -818,6 +819,16 @@ func (ctx *EvalContext) EvalInSubquery(val interface{}, q *query.SelectStmt, not
 	}
 	if val == nil {
 		return nil, nil
+	}
+	if cached && len(rows) >= minInValueSetRows {
+		set := res.valueSet()
+		switch {
+		case set.contains(val):
+			return !not, nil
+		case set.hasNull:
+			return nil, nil
+		}
+		return not, nil
 	}
 	hasNull := false
 	for _, row := range rows {
