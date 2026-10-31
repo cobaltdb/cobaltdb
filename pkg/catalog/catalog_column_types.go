@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
@@ -105,6 +107,8 @@ type declaredLimits struct {
 	maxAbs         float64 // DECIMAL: |value| < maxAbs
 	isDecimal      bool
 	typeName       string
+	datetimeFSP    int // DATETIME/TIMESTAMP fractional digits when isDatetime
+	isDatetime     bool
 }
 
 var declaredLimitsCache sync.Map // SQLType -> *declaredLimits
@@ -163,6 +167,11 @@ func parseDeclaredLimits(sqlType string) *declaredLimits {
 	// INT and INTEGER keep the full int64 range: INTEGER is this engine's
 	// 64-bit integer type (as in SQLite), and INT columns hold int64 values
 	// in existing databases.
+	case "DATETIME", "TIMESTAMP":
+		l.isDatetime = true
+		if n, ok := argInt(0); ok && n >= 0 && n <= 6 {
+			l.datetimeFSP = n
+		}
 	case "DECIMAL", "NUMERIC", "DEC", "FIXED":
 		precision, scale := 10, 0
 		if p, ok := argInt(0); ok {
@@ -198,6 +207,9 @@ func (l *declaredLimits) apply(v interface{}) (interface{}, error) {
 			return r, nil
 		}
 	case string:
+		if l.isDatetime {
+			return normalizeDatetimeText(x, l.datetimeFSP), nil
+		}
 		if l.maxChars > 0 && len(x) > l.maxChars && utf8.RuneCountInString(x) > l.maxChars {
 			return nil, fmt.Errorf("data too long: %d characters for %s(%d)", utf8.RuneCountInString(x), l.typeName, l.maxChars)
 		}
@@ -338,4 +350,31 @@ func hexForColumn(expr query.Expression, col *ColumnDef, val interface{}) interf
 		return h.HexNumber()
 	}
 	return val
+}
+
+var datetimeTextPattern = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?$`)
+
+// normalizeDatetimeText stores a DATETIME(fsp)/TIMESTAMP(fsp) value as
+// MySQL does: 'YYYY-MM-DD hh:mm:ss' with exactly fsp fractional digits,
+// rounded ('...00.5' in a DATETIME(3) is '...00.500', in a DATETIME
+// '...01'). Text in another form is kept as given.
+func normalizeDatetimeText(text string, fsp int) string {
+	m := datetimeTextPattern.FindStringSubmatch(strings.TrimSpace(text))
+	if m == nil {
+		return text
+	}
+	t, err := time.Parse("2006-01-02 15:04:05", m[1]+" "+m[2])
+	if err != nil {
+		return text
+	}
+	if m[3] != "" {
+		frac := (m[3] + "000000000")[:9]
+		ns, _ := strconv.Atoi(frac)
+		t = t.Add(time.Duration(ns))
+	}
+	t = t.Round(time.Duration(math.Pow10(9 - fsp)))
+	if fsp == 0 {
+		return t.Format("2006-01-02 15:04:05")
+	}
+	return t.Format("2006-01-02 15:04:05." + strings.Repeat("0", fsp))
 }

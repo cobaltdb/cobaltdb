@@ -303,6 +303,39 @@ var mysqlMoreHandlers = map[string]functionHandler{
 		}
 		return s, nil
 	},
+	"MICROSECOND": func(args []interface{}) (interface{}, error) {
+		if len(args) < 1 || args[0] == nil {
+			return nil, nil
+		}
+		text := ValueToStringKey(args[0])
+		if t, ok := parseFlexibleTime(text); ok {
+			return int64(t.Nanosecond() / 1000), nil
+		}
+		// A TIME value: the digits after the point.
+		if i := strings.LastIndexByte(text, '.'); i >= 0 && strings.Contains(text, ":") {
+			frac := (text[i+1:] + "000000")[:6]
+			if n, err := strconv.ParseInt(frac, 10, 64); err == nil {
+				return n, nil
+			}
+		}
+		return int64(0), nil
+	},
+	// WEEKOFYEAR(d) is WEEK(d, 3): ISO weeks.
+	"WEEKOFYEAR": func(args []interface{}) (interface{}, error) {
+		t, ok := argTime(args, 0)
+		if !ok {
+			return nil, nil
+		}
+		_, week := t.ISOWeek()
+		return int64(week), nil
+	},
+	// OCTET_LENGTH is LENGTH: bytes.
+	"OCTET_LENGTH": func(args []interface{}) (interface{}, error) {
+		if len(args) < 1 || args[0] == nil {
+			return nil, nil
+		}
+		return int64(len(ValueToStringKey(args[0]))), nil
+	},
 	// ADDDATE(d, n) adds n days; ADDDATE(d, INTERVAL ...) is DATE_ADD.
 	"ADDDATE": dateAddDays(1),
 	"SUBDATE": dateAddDays(-1),

@@ -405,7 +405,9 @@ var mysqlCompatHandlers = map[string]functionHandler{
 		if !ok {
 			return nil, nil
 		}
-		t := time.Unix(int64(secs), 0)
+		// UTC, like UNIX_TIMESTAMP and the reported system_time_zone (it
+		// used the server's local zone, so the two did not round-trip).
+		t := time.Unix(int64(secs), 0).UTC()
 		if len(args) >= 2 && args[1] != nil {
 			return applyMySQLDateFormat(ValueToStringKey(args[1]), t), nil
 		}

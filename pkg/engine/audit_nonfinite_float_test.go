@@ -22,8 +22,9 @@ func TestAuditNonFiniteFloatRejected(t *testing.T) {
 	// Overflow to +Inf must be refused, not stored.
 	if _, err := db.Exec(ctx, "UPDATE f SET v = v * 100 WHERE id = 1"); err == nil {
 		t.Fatal("expected overflow UPDATE to be rejected, got nil error")
-	} else if !strings.Contains(err.Error(), "non-finite") {
-		t.Fatalf("expected a non-finite error, got: %v", err)
+	} else if !strings.Contains(err.Error(), "out of range") && !strings.Contains(err.Error(), "non-finite") {
+		// The overflow is now refused when evaluated (MySQL's error 1690).
+		t.Fatalf("expected an out-of-range error, got: %v", err)
 	}
 
 	// The row must remain readable with its original value (write was atomic).

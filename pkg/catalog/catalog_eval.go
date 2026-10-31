@@ -579,7 +579,15 @@ func (ctx *EvalContext) evaluate(expr query.Expression) (interface{}, error) {
 // --- Evaluator interface implementation ---
 
 func (ctx *EvalContext) EvalBinaryExpr(left, right interface{}, op query.TokenType) (interface{}, error) {
-	return applyBinaryOp(left, right, op)
+	v, err := applyBinaryOp(left, right, op)
+	if f, ok := v.(float64); ok && err == nil && (math.IsInf(f, 0) || math.IsNaN(f)) {
+		switch op {
+		case query.TokenPlus, query.TokenMinus, query.TokenStar, query.TokenSlash:
+			// MySQL error 1690 rather than an infinity no column can store.
+			return nil, fmt.Errorf("DOUBLE value is out of range")
+		}
+	}
+	return v, err
 }
 
 func (ctx *EvalContext) EvalUnaryExpr(val interface{}, op query.TokenType) (interface{}, error) {
