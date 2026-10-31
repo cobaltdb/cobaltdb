@@ -4,6 +4,7 @@ import (
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 	"sort"
 	"strings"
+	"time"
 )
 
 // windowPartEntry tracks a row within a window function partition.
@@ -937,6 +938,7 @@ func newWindowFrameResolver(we *query.WindowExpr, entries []windowPartEntry) *wi
 		return r
 	}
 	r.desc = we.OrderBy[0].Desc
+	temporal := (r.frame.Start != nil && r.frame.Start.Unit != "") || (r.frame.End != nil && r.frame.End.Unit != "")
 	r.keys = make([]float64, n)
 	r.numeric = true
 	r.nnStart, r.nnEnd = -1, -1
@@ -952,6 +954,13 @@ func newWindowFrameResolver(we *query.WindowExpr, entries []windowPartEntry) *wi
 		}
 		r.nnEnd = i + 1
 		f, ok := toFloat64(v)
+		if temporal {
+			// INTERVAL bounds: keys are times, as Unix seconds.
+			var t time.Time
+			if t, ok = parseFlexibleTime(ValueToStringKey(v)); ok {
+				f = float64(t.UnixNano()) / 1e9
+			}
+		}
 		if !ok {
 			r.numeric = false
 		}
@@ -1010,6 +1019,9 @@ func (r *windowFrameResolver) offsetBound(b *query.WindowFrameBound, i int, isSt
 		off = -off
 	}
 	target := r.keys[i] + off
+	if b.Unit != "" {
+		target = shiftUnixSeconds(r.keys[i], int(off), b.Unit)
+	}
 	keys := r.keys[r.nnStart:r.nnEnd]
 	// before(j) reports whether keys[j] sorts before target.
 	before := func(j int) bool {
@@ -1132,4 +1144,31 @@ func (c *Catalog) evalWindowAggFrame(rows [][]interface{}, colIdx int, entries [
 		rows[entry.originalIdx][colIdx] = result
 	}
 	return true
+}
+
+// shiftUnixSeconds moves a time (Unix seconds) by n units, months and
+// years by calendar as DATE_ADD does.
+func shiftUnixSeconds(sec float64, n int, unit string) float64 {
+	t := time.Unix(0, int64(sec*1e9)).UTC()
+	switch unit {
+	case "MICROSECOND":
+		t = t.Add(time.Duration(n) * time.Microsecond)
+	case "SECOND":
+		t = t.Add(time.Duration(n) * time.Second)
+	case "MINUTE":
+		t = t.Add(time.Duration(n) * time.Minute)
+	case "HOUR":
+		t = t.Add(time.Duration(n) * time.Hour)
+	case "DAY":
+		t = t.AddDate(0, 0, n)
+	case "WEEK":
+		t = t.AddDate(0, 0, 7*n)
+	case "MONTH":
+		t = addMonthsClamped(t, n)
+	case "QUARTER":
+		t = addMonthsClamped(t, 3*n)
+	case "YEAR":
+		t = addMonthsClamped(t, 12*n)
+	}
+	return float64(t.UnixNano()) / 1e9
 }

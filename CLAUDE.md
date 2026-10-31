@@ -418,7 +418,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
 - **Window frames** — explicit ROWS and RANGE frames are resolved by
   `windowFrameResolver` (`catalog_window.go`); RANGE uses peers for CURRENT
   ROW and value distance for `n PRECEDING/FOLLOWING` (one numeric ORDER BY
-  item). Named windows (`WINDOW w AS (...)`, `OVER w`, `OVER (w frame)`)
+  item) and for `INTERVAL n unit PRECEDING/FOLLOWING` (`WindowFrameBound.Unit`;
+  the key is a time, kept as Unix seconds, shifted by `shiftUnixSeconds`). Named windows (`WINDOW w AS (...)`, `OVER w`, `OVER (w frame)`)
   are expanded on the token stream before parsing (`expandNamedWindows`,
   `pkg/query/parser.go`); window names are statement-wide.
 - **MySQL sessions and dumps** — `engine.Session` (attached per MySQL

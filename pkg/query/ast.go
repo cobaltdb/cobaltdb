@@ -1628,6 +1628,9 @@ type WindowFrameBound struct {
 	// "FOLLOWING", "UNBOUNDED_FOLLOWING".
 	Type   string
 	Offset int // row offset for PRECEDING/FOLLOWING
+	// Unit is the unit of RANGE INTERVAL n unit PRECEDING/FOLLOWING (DAY,
+	// HOUR, MONTH, ...); "" for a plain offset.
+	Unit string
 }
 
 func (e *WindowExpr) nodeType() string { return "WindowExpr" }

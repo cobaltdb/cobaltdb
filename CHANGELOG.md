@@ -399,6 +399,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Window frames `RANGE BETWEEN INTERVAL n unit PRECEDING / FOLLOWING` over a date or datetime ORDER BY key (rolling time windows); MONTH/QUARTER/YEAR shift by calendar like DATE_ADD.
 - MySQL forms `TRIM([LEADING|TRAILING|BOTH] [remstr] FROM str)`, `SUBSTRING(str FROM pos [FOR len])`, `MID()`, `ADDDATE()` and `SUBDATE()` (parse errors or unknown functions before). `JSON_TYPE` returns MySQL's names (`ARRAY`, `OBJECT`, `INTEGER`, `DOUBLE`, `STRING`, `BOOLEAN`, `NULL`; NULL for SQL NULL) instead of lower-case ones.
 - `GROUP BY ... WITH ROLLUP` with `GROUPING()`: super-aggregate rows with NULL in the rolled-up columns, in MySQL's order (subtotals after their groups, the grand total last), with HAVING, ORDER BY and LIMIT. It was a parse error.
 - `CREATE VIEW ... AS SELECT ... UNION [ALL] / INTERSECT / EXCEPT SELECT ...` (with ORDER BY/LIMIT and a view column list); it was refused. The view is kept as `SELECT * FROM (<set operation>)` and persists.

@@ -978,6 +978,32 @@ func (p *Parser) parseWindowFrameBound() (*WindowFrameBound, error) {
 			return &WindowFrameBound{Type: "FOLLOWING", Offset: offset}, nil
 		}
 		return nil, fmt.Errorf("expected PRECEDING or FOLLOWING after frame offset")
+	case strings.EqualFold(p.current().Literal, "INTERVAL") && p.current().Type != TokenString:
+		// RANGE BETWEEN INTERVAL n unit PRECEDING ... over a temporal key.
+		p.advance()
+		lit := p.current()
+		if lit.Type != TokenNumber && lit.Type != TokenString {
+			return nil, fmt.Errorf("expected a number after INTERVAL in a window frame")
+		}
+		offset, err := strconv.Atoi(strings.TrimSpace(lit.Literal))
+		if err != nil || offset < 0 {
+			return nil, fmt.Errorf("invalid frame interval: %s", lit.Literal)
+		}
+		p.advance()
+		unit := strings.ToUpper(p.current().Literal)
+		switch unit {
+		case "MICROSECOND", "SECOND", "MINUTE", "HOUR", "DAY", "WEEK", "MONTH", "QUARTER", "YEAR":
+		default:
+			return nil, fmt.Errorf("unsupported window frame interval unit %s", p.current().Literal)
+		}
+		p.advance()
+		if p.match(TokenPreceding) {
+			return &WindowFrameBound{Type: "PRECEDING", Offset: offset, Unit: unit}, nil
+		}
+		if p.match(TokenFollowing) {
+			return &WindowFrameBound{Type: "FOLLOWING", Offset: offset, Unit: unit}, nil
+		}
+		return nil, fmt.Errorf("expected PRECEDING or FOLLOWING after frame interval")
 	}
 	return nil, fmt.Errorf("invalid window frame bound at %s", p.current().Literal)
 }
