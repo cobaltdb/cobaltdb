@@ -118,6 +118,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- `ROUND(x, d)` rounds the decimal value, as MySQL does for DECIMAL: `ROUND(1.005, 2)` returned 1 (the float 1.00499...), now 1.01; prices in DECIMAL columns were rounded down.
 - NULLs now sort first in ascending and last in descending order, as in MySQL (and SQLite); they sorted last ASC / first DESC (PostgreSQL's order), so MySQL clients paging with `ORDER BY col LIMIT n` got different rows than from MySQL. `NULLS FIRST` / `NULLS LAST` still override it.
 - Wrong results over derived results with case-insensitive columns: derived tables, grouped views, UNIONs and materialized CTEs lost the columns' collations, so `WHERE name = 'ALICE'` found no `'Alice'` there (it does on the base table and in MySQL), and DISTINCT / COUNT(DISTINCT) counted case variants separately. Result columns now keep the collation of the column (or COLLATE clause, or LOWER/CONCAT/COALESCE/... argument) they come from.
 - Booleans in string contexts are MySQL's `1`/`0`: `CONCAT(1=1)`, `CAST(TRUE AS CHAR)`, `GROUP_CONCAT(x > 1)`, `UPPER(1=1)` returned `true`/`false`, and a text column stored `TRUE` as a boolean (it now stores 1, like an inserted 1, so the two group together). JSON functions keep `true`.

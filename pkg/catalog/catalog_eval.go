@@ -1470,6 +1470,14 @@ func evaluateMathFunctionRaw(funcName string, evalArgs []interface{}) (interface
 		// precision, so ROUND(123.456, -1) wrongly returned 123 instead of 120.
 		divisor := math.Pow(10, float64(precision))
 		result := math.Round(f*divisor) / divisor
+		if precision >= 0 && precision <= 30 && !math.IsInf(f, 0) && !math.IsNaN(f) {
+			// Round the value's shortest decimal form, as MySQL rounds a
+			// DECIMAL: ROUND(1.005, 2) is 1.01 (1.005 is 1.00499... as a
+			// float, which f*100 rounds down).
+			if r, err := roundDecimal(f, precision); err == nil {
+				result = r
+			}
+		}
 		if precision == 0 {
 			return float64(int64(result)), true, nil
 		}
@@ -2445,6 +2453,11 @@ func evalFunctionCallValue(funcName string, evalArgs []interface{}) (interface{}
 			if len(evalArgs) >= 2 {
 				d, _ := toFloat64(evalArgs[1])
 				decimals = int(d)
+			}
+			if decimals >= 0 && decimals <= 30 && !math.IsInf(f, 0) && !math.IsNaN(f) {
+				if r, err := roundDecimal(f, decimals); err == nil {
+					return r, nil
+				}
 			}
 			pow := math.Pow(10, float64(decimals))
 			return math.Round(f*pow) / pow, nil
