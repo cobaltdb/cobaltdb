@@ -496,13 +496,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
 - **ALTER TABLE** — `parseAlterTable` returns the first action with the
   rest in `AlterTableStmt.More` (executed in order). MODIFY/CHANGE and
   ALTER COLUMN DEFAULT go through `Catalog.AlterTableModifyColumn`
-  (RENAME INDEX/KEY through `Catalog.RenameIndex`, refused while a
-  transaction has buffered writes to the table; buffered index updates
-  name their index),
   (`catalog_alter_modify.go`), FIRST/AFTER through `Catalog.MoveColumn`;
   both rewrite rows (values are positional) and record
   `undoAlterModifyColumn`, which restores columns, rows and indexes on
-  rollback. `ADD PRIMARY KEY` / `DROP PRIMARY KEY` go through
+  rollback. RENAME INDEX/KEY goes through `Catalog.RenameIndex`, refused
+  while a transaction has buffered writes to the table (buffered index
+  updates name their index). `ADD PRIMARY KEY` / `DROP PRIMARY KEY` go through
   `Catalog.AlterTablePrimaryKey` (`catalog_alter_pk.go`): rows are keyed by
   the primary key (a keyless table by a row id from `AutoIncSeq`), so it
   rewrites every row under its new key (tombstones too; one that collides
