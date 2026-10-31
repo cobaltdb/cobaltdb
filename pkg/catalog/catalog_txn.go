@@ -573,6 +573,8 @@ func (c *Catalog) CommitTransaction() error {
 					c.commitMu[shard].Unlock()
 					return fmt.Errorf("txn manager commit: %w", err)
 				}
+				// One row and no index update: a single tree write, which
+				// readers see whole without an apply guard.
 
 				tree, exists := ts.treeCache[pw.TreeName]
 				if !exists || tree == nil {
@@ -805,6 +807,9 @@ func (c *Catalog) applyCommittedBatchWrites(
 	if err := mt.Commit(); err != nil {
 		return fmt.Errorf("txn manager commit: %w", err)
 	}
+	// Readers see this commit whole (catalog_apply_guard.go): marked
+	// after the WAL write, for the tree writes only.
+	defer c.beginApplyPending(ts)()
 
 	// Apply writes while still holding locks.
 	for name, keys := range tableKeys {
@@ -2740,7 +2745,17 @@ func (c *Catalog) holdStatementLock(ctx context.Context) (context.Context, func(
 		return ctx, func() {}
 	}
 	c.forUpdateMu.RLock()
-	return context.WithValue(ctx, stmtLockKey{}, true), c.forUpdateMu.RUnlock
+	if c.isBufferedMode() {
+		return context.WithValue(ctx, stmtLockKey{}, true), c.forUpdateMu.RUnlock
+	}
+	// Not buffered: the statement writes straight to the trees, possibly to
+	// several tables (cascades, triggers), so readers see it whole through
+	// the "" guard (catalog_apply_guard.go).
+	endApply := c.beginApply([]string{""})
+	return context.WithValue(ctx, stmtLockKey{}, true), func() {
+		endApply()
+		c.forUpdateMu.RUnlock()
+	}
 }
 
 // noteSchemaChange records a change of table's schema that buffered writes

@@ -24,6 +24,8 @@ func (c *Catalog) AlterTablePrimaryKey(tableName string, columns []string) (err 
 			c.noteSchemaChange(tableName)
 		}
 	}()
+	// The rows are rewritten: readers see it whole.
+	defer c.beginApply([]string{tableName})()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defer c.invalidateSchemaCache()

@@ -249,7 +249,7 @@ Each fix's proof was turned into a regression test. Every test was checked to fa
 - **Where:** `pkg/catalog` contains no `ctx.Done()` checks at all, and results are fully materialized.
 - **Proof:** `txn/timeout`. With a 200 ms context, `COUNT(*) FROM t a, t b` ran 2.8 s, peaked at 958 MB, and returned no error. A three-way join got the process OOM-killed (exit 137).
 
-**T4 — Medium — Commits are not atomic to readers (fractured reads).**
+**T4 — Medium ✔ — Commits are not atomic to readers (fractured reads).**
 - **Where:** `applyCommittedBatchWrites` (`catalog_txn.go:628`) applies rows one at a time, and SELECT releases `c.mu` during the scan.
 - **Proof:** the final total was correct (20,000), but 11,520 concurrent SUM queries saw a wrong total. This is weaker than PostgreSQL/MySQL Read Committed and is not documented in Known Limitations.
 

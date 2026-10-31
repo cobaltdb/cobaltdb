@@ -383,15 +383,22 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     otherwise a write between the two passes made it record a newer row than
     it returned and the lost update passed validation
     (`integration/read_atomicity_test.go`).
-  - **Statements are not atomic to readers (fractured reads, T4).** A commit
-    applies its rows one at a time and a plain SELECT releases the catalog lock
-    during its scan, so a concurrent SELECT can see part of another
-    transaction's (or multi-row autocommit statement's) writes — e.g. a SUM
-    over a table whose total never changes can return a wrong total. This is
-    weaker than PostgreSQL/MySQL Read Committed (statement-level snapshots).
-    Holding a reader lock for every SELECT fixes it but cut concurrent write
-    throughput ~150x under full-table scans, so it is not done; the fix is a
-    per-statement snapshot (MVCC), the same project as Snapshot Isolation.
+  - **Each SELECT sees every commit whole (statement-level consistency;
+    fractured reads, T4, fixed).** Commits apply their rows one at a time and
+    a SELECT scans without the catalog lock, so it used to see part of a
+    commit (a SUM over a constant total came back wrong). Writers now mark
+    the tables they apply to (`catalog_apply_guard.go`: an applyGuard per
+    table, active while applying, version bumped after; batch commits mark
+    their tables after the WAL write, for the tree writes only; direct
+    non-buffered statements and REINDEX mark the "" guard every reader
+    checks; column DDL marks its table), and `DB.consistentRead`
+    (`pkg/engine/read_consistency.go`, around SELECT, CTE and UNION
+    execution) reruns a read whose tables were applied to meanwhile, and
+    after three tries runs it with writes excluded (`WithWritesExcluded`,
+    forUpdateMu held exclusively). A single-row write with no index update
+    is atomic and unmarked. This is a statement-level guarantee only:
+    there is no snapshot across statements (no repeatable read), and a
+    read waits out the commits applying to its tables.
 - **Coarse-grained locking** — Catalog uses a single `sync.RWMutex`; DDL blocks all DML.
   Reads are *not* fully serialized, despite older notes claiming otherwise: `Catalog.Select`
   takes a **read** lock, and `selectLockedInternal` releases it during the heavy table scan

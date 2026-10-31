@@ -1193,7 +1193,16 @@ func rlsBypassRequested(ctx context.Context) bool {
 	return bypass
 }
 
-func (db *DB) executeSelect(ctx context.Context, stmt *query.SelectStmt, args []interface{}) (*Rows, error) {
+func (db *DB) executeSelect(ctx context.Context, stmt *query.SelectStmt, args []interface{}) (rows *Rows, err error) {
+	err = db.consistentRead(ctx, stmt, func(ctx context.Context) error {
+		var e error
+		rows, e = db.executeSelectOnce(ctx, stmt, args)
+		return e
+	})
+	return rows, err
+}
+
+func (db *DB) executeSelectOnce(ctx context.Context, stmt *query.SelectStmt, args []interface{}) (*Rows, error) {
 	var columns []string
 	var rows [][]interface{}
 	var err error
@@ -1256,7 +1265,16 @@ func resultColumnNames(stmt *query.SelectStmt, columns []string) []string {
 
 // executeUnion executes a UNION/INTERSECT/EXCEPT query by running both sides and combining results
 
-func (db *DB) executeUnion(ctx context.Context, stmt *query.UnionStmt, args []interface{}) (*Rows, error) {
+func (db *DB) executeUnion(ctx context.Context, stmt *query.UnionStmt, args []interface{}) (rows *Rows, err error) {
+	err = db.consistentRead(ctx, stmt, func(ctx context.Context) error {
+		var e error
+		rows, e = db.executeUnionOnce(ctx, stmt, args)
+		return e
+	})
+	return rows, err
+}
+
+func (db *DB) executeUnionOnce(ctx context.Context, stmt *query.UnionStmt, args []interface{}) (*Rows, error) {
 	// Execute left side
 	var leftRows *Rows
 	var err error
@@ -1776,7 +1794,16 @@ func valueToStringForCompare(v interface{}) string {
 
 // executeSelectWithCTE executes SELECT with CTEs
 
-func (db *DB) executeSelectWithCTE(ctx context.Context, stmt *query.SelectStmtWithCTE, args []interface{}) (*Rows, error) {
+func (db *DB) executeSelectWithCTE(ctx context.Context, stmt *query.SelectStmtWithCTE, args []interface{}) (rows *Rows, err error) {
+	err = db.consistentRead(ctx, stmt, func(ctx context.Context) error {
+		var e error
+		rows, e = db.executeSelectWithCTEOnce(ctx, stmt, args)
+		return e
+	})
+	return rows, err
+}
+
+func (db *DB) executeSelectWithCTEOnce(ctx context.Context, stmt *query.SelectStmtWithCTE, args []interface{}) (*Rows, error) {
 	defer db.catalog.BindQueryContext(ctx)()
 	// Always pass the caller's context: CTE bodies must be filtered by the
 	// caller's row-level security identity like a plain SELECT.

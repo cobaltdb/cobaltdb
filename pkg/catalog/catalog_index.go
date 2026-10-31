@@ -1119,6 +1119,9 @@ func expectedIndexEntries(table *TableDef, idxDef *IndexDef, trees []btree.TreeS
 func (c *Catalog) Reindex(name string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	// Index trees are rebuilt in place: readers looking rows up through
+	// them meanwhile retry (catalog_apply_guard.go).
+	defer c.beginApply([]string{""})()
 	if name == "" {
 		tables := make([]string, 0, len(c.tables))
 		for t := range c.tables {

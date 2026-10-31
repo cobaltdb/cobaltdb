@@ -118,6 +118,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **A SELECT no longer sees part of a commit** (fractured reads, ROUND-3
+  T4). With transfers committing concurrently, 0.15% (disk) to 26%
+  (in-memory) of `SELECT SUM(bal)` queries over a constant total returned
+  a wrong total. Writers mark the tables they are applying to, and a read
+  whose tables were written meanwhile runs again (after three tries, with
+  writes excluded). Point-read throughput is unchanged within noise.
 - **Silent data loss when a column layout changed under an open
   transaction.** A row buffered as (id, b, c) and committed after another
   connection's `ALTER TABLE ... DROP COLUMN b` was stored in the old

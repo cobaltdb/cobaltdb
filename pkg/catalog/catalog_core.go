@@ -525,6 +525,10 @@ type Catalog struct {
 	schemaSeq       atomic.Uint64
 	schemaChangedAt sync.Map
 
+	// applyGuards maps a lower-case table name to its *applyGuard
+	// (catalog_apply_guard.go): statement-level read consistency.
+	applyGuards sync.Map
+
 	// Dead tuple tracking for AutoVacuum
 	deadTuples map[string]int64 // table name -> count of soft-deleted rows
 	liveTuples map[string]int64 // table name -> count of live rows

@@ -1303,6 +1303,8 @@ func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) (err error) {
 			c.noteSchemaChange(stmt.Table)
 		}
 	}()
+	// The rows are rewritten: readers see it whole.
+	defer c.beginApply([]string{stmt.Table})()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defer c.invalidateSchemaCache()
@@ -1489,6 +1491,8 @@ func (c *Catalog) AlterTableDropColumn(stmt *query.AlterTableStmt) (err error) {
 			c.noteSchemaChange(stmt.Table)
 		}
 	}()
+	// The rows are rewritten: readers see it whole.
+	defer c.beginApply([]string{stmt.Table})()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defer c.invalidateSchemaCache()

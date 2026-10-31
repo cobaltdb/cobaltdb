@@ -28,6 +28,8 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 			c.noteSchemaChange(stmt.Table)
 		}
 	}()
+	// The rows are rewritten: readers see it whole.
+	defer c.beginApply([]string{stmt.Table})()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defer c.invalidateSchemaCache()
@@ -256,6 +258,8 @@ func (c *Catalog) MoveColumn(tableName, name string, first bool, after string) (
 			c.noteSchemaChange(tableName)
 		}
 	}()
+	// The rows are rewritten: readers see it whole.
+	defer c.beginApply([]string{tableName})()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defer c.invalidateSchemaCache()
