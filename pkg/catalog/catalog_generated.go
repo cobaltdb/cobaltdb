@@ -32,7 +32,7 @@ func generatedColumnSQL(col *query.ColumnDef) (string, query.Expression, error) 
 // errGeneratedColumnValue is MySQL's error for a value given to a generated
 // column.
 func errGeneratedColumnValue(column, table string) error {
-	return fmt.Errorf("the value specified for generated column '%s' in table '%s' is not allowed", column, table)
+	return fmt.Errorf("The value specified for generated column '%s' in table '%s' is not allowed.", column, table) //nolint:staticcheck // MySQL's message (3105)
 }
 
 // hasGeneratedColumns reports whether the table has a generated column.

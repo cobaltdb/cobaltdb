@@ -1048,7 +1048,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `duplicateColumnError`/`duplicatePrimaryKeyError`). 1048 messages read
   `Column 'c' cannot be null` (`mysqlNotNullMessage`). Foreign key violations are
   `catalog.ForeignKeyError` (constraint, columns, tables), worded as
-  MySQL's 1451/1452 by `ForeignKeyError.MySQLMessage`. ON DUPLICATE KEY
+  MySQL's 1451/1452 by `ForeignKeyError.MySQLMessage`. CHECK violations are
+  `catalog.CheckError` (named like `tableChecks`), sent as 3819 "Check
+  constraint 'n' is violated." ON DUPLICATE KEY
   UPDATE (`OnConflictClause.DuplicateKey`) counts an updated row twice,
   REPLACE counts deleted plus inserted rows (`countReplaceEvictions` on the
   direct path); `GROUP_CONCAT(DISTINCT x)` gets an implicit `ORDER BY x`

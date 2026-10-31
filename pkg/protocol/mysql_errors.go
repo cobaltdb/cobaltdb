@@ -175,6 +175,11 @@ func (c *MySQLClient) sendEngineError(err error) error {
 		msg = mysqlDuplicateEntryMessage(msg)
 	case 1048:
 		msg = mysqlNotNullMessage(msg)
+	case 3819:
+		var chk *catalog.CheckError
+		if errors.As(err, &chk) && chk.Name != "" {
+			msg = "Check constraint '" + chk.Name + "' is violated."
+		}
 	case 1451, 1452:
 		// MySQL's wording names the constraint, its columns and the
 		// referenced table; ORMs read them (Prisma's P2003 field).

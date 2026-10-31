@@ -118,6 +118,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- CHECK violations reach MySQL clients as `Check constraint 'name' is
+  violated.` (3819, with the generated `t_chk_N` name SHOW CREATE TABLE
+  prints; `catalog.CheckError`), and a value given for a generated column
+  as MySQL's 3105 text.
 - Foreign key errors reach MySQL clients in MySQL's wording (1451/1452:
   "Cannot add or update a child row: a foreign key constraint fails
   (`db`.`child`, CONSTRAINT `fk` FOREIGN KEY (`col`) REFERENCES `parent`

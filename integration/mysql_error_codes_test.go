@@ -58,7 +58,7 @@ func TestMySQLErrorCodes(t *testing.T) {
 		{"INSERT INTO p (id, email) VALUES (1, 'x')", 1062, "23000", "Duplicate entry '1' for key 'PRIMARY'"},
 		{"INSERT INTO p (id, email) VALUES (2, 'a/b')", 1062, "23000", "Duplicate entry 'a/b' for key 'email'"},
 		{"INSERT INTO p (id, email, n) VALUES (3, 'n', NULL)", 1048, "23000", "cannot be null"},
-		{"INSERT INTO p (id, email, n) VALUES (4, 'c', -1)", 3819, "HY000", "CHECK"},
+		{"INSERT INTO p (id, email, n) VALUES (4, 'c', -1)", 3819, "HY000", "Check constraint 'p_chk_1' is violated."},
 		{"INSERT INTO c VALUES (2, 99)", 1452, "23000", "Cannot add or update a child row: a foreign key constraint fails"},
 		{"DELETE FROM p WHERE id = 1", 1451, "23000", "Cannot delete or update a parent row: a foreign key constraint fails"},
 		{"ALTER TABLE p DROP PRIMARY KEY", 1553, "HY000", "needed in a foreign key"},

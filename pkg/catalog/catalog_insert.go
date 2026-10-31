@@ -2658,10 +2658,14 @@ func (c *Catalog) checkRowConstraints(table *TableDef, rowValues []interface{}, 
 			return fmt.Errorf("CHECK constraint failed: %w", err)
 		}
 		if result != nil && !toBool(result) {
-			return columnCheckError(col)
+			err := columnCheckError(col)
+			if strings.HasPrefix(err.Error(), "CHECK constraint failed") {
+				return &CheckError{Name: checkConstraintName(table, col.Name, -1), msg: err.Error()}
+			}
+			return err
 		}
 	}
-	for _, check := range table.Checks {
+	for i, check := range table.Checks {
 		if check.Check == nil {
 			continue
 		}
@@ -2670,13 +2674,52 @@ func (c *Catalog) checkRowConstraints(table *TableDef, rowValues []interface{}, 
 			return fmt.Errorf("CHECK constraint failed: %w", err)
 		}
 		if result != nil && !toBool(result) {
+			msg := "CHECK constraint failed"
 			if check.Name != "" {
-				return fmt.Errorf("CHECK constraint failed: %s", check.Name)
+				msg += ": " + check.Name
 			}
-			return fmt.Errorf("CHECK constraint failed")
+			return &CheckError{Name: checkConstraintName(table, "", i), msg: msg}
 		}
 	}
 	return nil
+}
+
+// CheckError is a violated CHECK constraint; Name is its MySQL name (the
+// generated t_chk_N for an unnamed one, as SHOW CREATE TABLE prints it),
+// which the MySQL protocol reports as "Check constraint 'n' is violated."
+type CheckError struct {
+	Name string
+	msg  string
+}
+
+func (e *CheckError) Error() string { return e.msg }
+
+// checkConstraintName names the CHECK of column (or, with column "", the
+// i-th table CHECK) the way tableChecks numbers them.
+func checkConstraintName(t *TableDef, column string, i int) string {
+	n := 0
+	for _, col := range t.Columns {
+		if declaredCheck(col) == "" {
+			continue
+		}
+		n++
+		if column != "" && strings.EqualFold(col.Name, column) {
+			if col.CheckName != "" {
+				return col.CheckName
+			}
+			return fmt.Sprintf("%s_chk_%d", t.Name, n)
+		}
+	}
+	for j, chk := range t.Checks {
+		n++
+		if column == "" && j == i {
+			if chk.Name != "" {
+				return chk.Name
+			}
+			return fmt.Sprintf("%s_chk_%d", t.Name, n)
+		}
+	}
+	return ""
 }
 
 // checkForeignKeyConstraints validates FOREIGN KEY references for a row.
