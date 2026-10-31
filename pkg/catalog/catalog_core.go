@@ -583,8 +583,9 @@ type savepointEntry struct {
 
 // cteResultSet holds pre-computed results for recursive CTEs
 type cteResultSet struct {
-	columns []string
-	rows    [][]interface{}
+	columns    []string
+	rows       [][]interface{}
+	collations []string // per column, from resultCollations; nil = none
 }
 
 // Query cache uses *cache.Cache from pkg/cache; see catalog_txn.go for EnableQueryCache/DisableQueryCache.
@@ -696,15 +697,16 @@ func (cat *Catalog) tryViewSelect(stmt *query.SelectStmt, args []interface{}) (b
 		if err != nil {
 			return true, nil, nil, nil, err
 		}
+		viewColls := cat.resultCollations(view)
 		if len(stmt.Joins) == 0 {
-			cols, rows, err := cat.applyOuterQuery(stmt, viewCols, viewRows, args)
+			cols, rows, err := cat.applyOuterQuery(stmt, viewCols, viewRows, args, viewColls)
 			return true, cols, rows, nil, err
 		}
 		// View + JOIN: register the materialized view result in the per-query
 		// overlay so the JOIN execution can resolve it by name. This must NOT
 		// touch the shared cteResults map — that races under the read lock and
 		// leaks results across concurrent queries using the same view.
-		cleanup := cat.setLocalCTEResult(stmt.From.Name, &cteResultSet{columns: viewCols, rows: viewRows})
+		cleanup := cat.setLocalCTEResult(stmt.From.Name, &cteResultSet{columns: viewCols, rows: viewRows, collations: viewColls})
 		return false, nil, nil, cleanup, nil
 	}
 
@@ -760,10 +762,7 @@ func (cat *Catalog) resolveFromTable(name string) (*TableDef, func(), error) {
 	// from the derived table (FROM (SELECT ...) k with a table k: columns
 	// dropped or read from the wrong position).
 	if cteRes, ok := cat.lookupCTEResult(name); ok {
-		table := &TableDef{Name: name}
-		for _, colName := range cteRes.columns {
-			table.Columns = append(table.Columns, ColumnDef{Name: colName, Type: "TEXT"})
-		}
+		table := &TableDef{Name: name, Columns: columnsWithCollations(cteRes.columns, cteRes.collations)}
 		return table, nil, nil
 	}
 	table, err := cat.getTableLocked(name)
@@ -933,14 +932,15 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 		if err != nil {
 			return nil, nil, fmt.Errorf("error in derived table '%s': %w", stmt.From.Alias, err)
 		}
+		subColls := cat.refCollations(stmt.From)
 		if len(stmt.Joins) == 0 {
-			return cat.applyOuterQuery(stmt, subCols, subRows, args)
+			return cat.applyOuterQuery(stmt, subCols, subRows, args, subColls)
 		}
 		// Derived table with JOINs: register as a per-query result so
 		// executeSelectWithJoin can resolve it. The goroutine-local overlay
 		// keeps concurrent queries using the same alias isolated (the shared
 		// cteResults map raced under the read lock).
-		cleanup := cat.setLocalCTEResult(stmt.From.Alias, &cteResultSet{columns: subCols, rows: subRows})
+		cleanup := cat.setLocalCTEResult(stmt.From.Alias, &cteResultSet{columns: subCols, rows: subRows, collations: subColls})
 		defer cleanup()
 		// Fall through to normal JOIN handling
 	}

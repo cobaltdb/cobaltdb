@@ -335,10 +335,7 @@ func (c *Catalog) loadMainTableRows(from *query.TableRef) ([]ColumnDef, [][]inte
 func (c *Catalog) loadMainTableRowsWithFDWOptions(from *query.TableRef, scanOptions fdw.ScanOptions) ([]ColumnDef, [][]interface{}, error) {
 	// Check if main table is a CTE result (per-query overlay first)
 	if cteRes, ok := c.lookupCTEResult(from.Name); ok {
-		mainTableCols := make([]ColumnDef, len(cteRes.columns))
-		for i, col := range cteRes.columns {
-			mainTableCols[i] = ColumnDef{Name: col, Type: "TEXT"}
-		}
+		mainTableCols := columnsWithCollations(cteRes.columns, cteRes.collations)
 		intermediateRows := make([][]interface{}, len(cteRes.rows))
 		copy(intermediateRows, cteRes.rows)
 		return mainTableCols, intermediateRows, nil
@@ -1157,10 +1154,7 @@ func (c *Catalog) resolveJoinTable(join *query.JoinClause, args []interface{}) (
 	if join.Table.Subquery != nil || join.Table.SubqueryStmt != nil {
 		subCols, subRows, err := c.executeDerivedTable(join.Table, args)
 		if err == nil {
-			joinTableCols = make([]ColumnDef, len(subCols))
-			for i, col := range subCols {
-				joinTableCols[i] = ColumnDef{Name: col, Type: "TEXT"}
-			}
+			joinTableCols = columnsWithCollations(subCols, c.refCollations(join.Table))
 			joinRows = subRows
 		}
 	}
@@ -1168,10 +1162,7 @@ func (c *Catalog) resolveJoinTable(join *query.JoinClause, args []interface{}) (
 	// Check if join table is a CTE result (per-query overlay first)
 	if joinTableCols == nil {
 		if cteRes, ok := c.lookupCTEResult(join.Table.Name); ok {
-			joinTableCols = make([]ColumnDef, len(cteRes.columns))
-			for i, col := range cteRes.columns {
-				joinTableCols[i] = ColumnDef{Name: col, Type: "TEXT"}
-			}
+			joinTableCols = columnsWithCollations(cteRes.columns, cteRes.collations)
 			joinRows = cteRes.rows
 		}
 	}
@@ -1181,10 +1172,7 @@ func (c *Catalog) resolveJoinTable(join *query.JoinClause, args []interface{}) (
 		if viewDef, viewErr := c.getViewLocked(join.Table.Name); viewErr == nil {
 			viewCols, viewRows, viewExecErr := c.selectLocked(viewDef, args)
 			if viewExecErr == nil {
-				joinTableCols = make([]ColumnDef, len(viewCols))
-				for i, col := range viewCols {
-					joinTableCols[i] = ColumnDef{Name: col, Type: "TEXT"}
-				}
+				joinTableCols = columnsWithCollations(viewCols, c.resultCollations(viewDef))
 				joinRows = viewRows
 			}
 		}
@@ -2425,11 +2413,14 @@ func (cat *Catalog) projectSelectedRow(fullRow []interface{}, selectCols []selec
 	return selectedRow, nil
 }
 
-func (cat *Catalog) applyOuterQuery(stmt *query.SelectStmt, viewCols []string, viewRows [][]interface{}, args []interface{}) ([]string, [][]interface{}, error) {
+func (cat *Catalog) applyOuterQuery(stmt *query.SelectStmt, viewCols []string, viewRows [][]interface{}, args []interface{}, collations []string) ([]string, [][]interface{}, error) {
 	// Build column definitions from view result columns
 	columns := make([]ColumnDef, len(viewCols))
 	for i, name := range viewCols {
 		columns[i] = ColumnDef{Name: name}
+		if len(collations) == len(viewCols) {
+			columns[i].Collation = collations[i]
+		}
 	}
 
 	// Check if outer query has aggregates, also inside expressions
@@ -2849,9 +2840,9 @@ func (cat *Catalog) applyOuterQueryProjection(stmt *query.SelectStmt, filteredRo
 		}
 	}
 
-	// Apply DISTINCT
+	// Apply DISTINCT (case variants of case-insensitive columns are one value)
 	if stmt.Distinct {
-		resultRows = cat.applyDistinct(resultRows)
+		resultRows = cat.applyDistinctFolding(resultRows, outerColumnFolds(stmt, columns))
 	}
 
 	// Apply OFFSET
@@ -2892,9 +2883,14 @@ func (cat *Catalog) computeViewAggregate(fn string, fc *query.FunctionCall, rows
 	if fc.Distinct && len(fc.Args) > 0 {
 		if _, isStar := fc.Args[0].(*query.StarExpr); !isStar {
 			values := make([]interface{}, 0, len(aggregateRows))
+			// COUNT(DISTINCT x) counts case variants of a case-insensitive x once.
+			fold := fn == "COUNT" && cat.exprFolds(fc.Args[0], columns)
 			for _, row := range aggregateRows {
 				val, err := evaluateExpression(cat, row, columns, fc.Args[0], args)
 				if err == nil {
+					if fold {
+						val = foldValue(val)
+					}
 					values = append(values, val)
 				}
 			}

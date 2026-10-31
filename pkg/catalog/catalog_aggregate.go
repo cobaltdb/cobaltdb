@@ -17,15 +17,32 @@ import (
 )
 
 func (c *Catalog) applyDistinct(rows [][]interface{}) [][]interface{} {
+	return c.applyDistinctFolding(rows, nil)
+}
+
+// applyDistinctFolding removes duplicate rows, comparing the columns
+// marked in folds case-insensitively.
+func (c *Catalog) applyDistinctFolding(rows [][]interface{}, folds []bool) [][]interface{} {
 	if len(rows) == 0 {
 		return rows
 	}
 
 	seen := make(map[string]bool)
 	var result [][]interface{}
+	var keyRow []interface{}
 
 	for _, row := range rows {
-		key := rowKeyForDedup(row)
+		keyed := row
+		if len(folds) == len(row) {
+			keyRow = append(keyRow[:0], row...)
+			for i, f := range folds {
+				if f {
+					keyRow[i] = foldValue(keyRow[i])
+				}
+			}
+			keyed = keyRow
+		}
+		key := rowKeyForDedup(keyed)
 		if !seen[key] {
 			seen[key] = true
 			result = append(result, row)
@@ -529,6 +546,7 @@ func (c *Catalog) computeAggregatesForExpr(expr query.Expression, groupRows [][]
 			v, ok := c.collectAggregateInput(selectColInfo{
 				aggregateType: toUpperFast(fc.Name),
 				aggregateArgs: fc.Args,
+				isDistinct:    fc.Distinct,
 			}, row, exprColumns, args, func() (interface{}, bool) {
 				if isCountStar {
 					return int64(1), true

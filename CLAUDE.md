@@ -574,8 +574,15 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     given, so CREATE TABLE gives a primary key with a folding column a
     hidden unique index `<table>__pk_ci` (`IndexDef.Hidden`, skipped by
     `GetTableIndexes` and `tableKeys`) that enforces it and serves its
-    lookups. Not folded: `IN (SELECT ...)`, MIN/MAX, columns of derived tables
-    and views, and DISTINCT/ORDER BY of joins and grouped queries.
+    lookups. Derived results (derived tables, views evaluated as one, set
+    operations, materialized CTEs) carry per-column collations
+    (`cteResultSet.collations`, worked out from the statement by
+    `resultCollations`, `catalog_result_collation.go`: column references,
+    COLLATE and collation-keeping string functions) into the ColumnDefs
+    the outer query evaluates with (`columnsWithCollations`), and
+    `applyOuterQuery` folds DISTINCT / COUNT(DISTINCT) over them. Not
+    folded: `IN (SELECT ...)`, MIN/MAX, and DISTINCT/ORDER BY of joins and
+    grouped queries.
     `Options.DefaultCollation` (server `-default-collation`, `[storage]
     default_collation`; `Catalog.SetDefaultCollation`) is the default of
     tables created without COLLATE/CHARSET; "" keeps them byte-wise.

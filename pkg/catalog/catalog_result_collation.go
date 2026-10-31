@@ -1,0 +1,255 @@
+package catalog
+
+import (
+	"strings"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
+)
+
+// Collations of derived results. A derived table, a view evaluated as one,
+// a set operation or a materialized CTE hands its rows to the outer query
+// as name-only columns, so `name = 'ALICE'` over a case-insensitive column
+// compared byte-wise there and found nothing. resultCollations works out,
+// from the statement, the collation each result column carries: a column
+// reference keeps its column's, COLLATE names one, and the string
+// functions MySQL derives a collation for (LOWER, CONCAT, COALESCE, MIN,
+// ...) take their arguments'. Anything else has none ("").
+
+// resultCollations returns one collation per result column of stmt, or
+// nil when it cannot tell (callers then keep byte-wise comparison).
+func (c *Catalog) resultCollations(stmt query.Statement) []string {
+	cols := c.resultColumnCollations(stmt, 0)
+	if cols == nil {
+		return nil
+	}
+	out := make([]string, len(cols))
+	any := false
+	for i, col := range cols {
+		out[i] = col.collation
+		any = any || col.collation != ""
+	}
+	if !any {
+		return nil
+	}
+	return out
+}
+
+type namedCollation struct{ name, collation string }
+
+const maxCollationDepth = 32
+
+func (c *Catalog) resultColumnCollations(stmt query.Statement, depth int) []namedCollation {
+	if depth > maxCollationDepth {
+		return nil
+	}
+	switch s := stmt.(type) {
+	case *query.SelectStmt:
+		return c.selectColumnCollations(s, depth)
+	case *query.UnionStmt:
+		// The first branch names the columns; MySQL aggregates the
+		// collations, and a case-insensitive one wins over binary only
+		// when explicit, so the first branch's is a close approximation.
+		return c.resultColumnCollations(s.Left, depth+1)
+	case *query.SelectStmtWithCTE:
+		return c.selectColumnCollations(s.Select, depth)
+	}
+	return nil
+}
+
+type collationSource struct {
+	alias string
+	cols  []namedCollation
+}
+
+func (c *Catalog) refColumnCollations(ref *query.TableRef, depth int) []namedCollation {
+	switch {
+	case ref == nil:
+		return nil
+	case ref.JSONTable != nil:
+		names := ref.JSONTable.Names()
+		out := make([]namedCollation, len(names))
+		for i, n := range names {
+			out[i].name = n
+		}
+		return out
+	case ref.Subquery != nil:
+		return c.resultColumnCollations(ref.Subquery, depth+1)
+	case ref.SubqueryStmt != nil:
+		return c.resultColumnCollations(ref.SubqueryStmt, depth+1)
+	case ref.JoinGroup != nil:
+		return nil
+	}
+	if t, ok := c.tables[ref.Name]; ok {
+		out := make([]namedCollation, len(t.Columns))
+		for i, col := range t.Columns {
+			out[i] = namedCollation{col.Name, col.Collation}
+		}
+		return out
+	}
+	if v, ok := c.views[ref.Name]; ok {
+		return c.resultColumnCollations(v, depth+1)
+	}
+	if rs, ok := c.lookupCTEResult(ref.Name); ok {
+		out := make([]namedCollation, len(rs.columns))
+		for i, n := range rs.columns {
+			out[i].name = n
+			if i < len(rs.collations) {
+				out[i].collation = rs.collations[i]
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+func (c *Catalog) selectColumnCollations(s *query.SelectStmt, depth int) []namedCollation {
+	if s == nil {
+		return nil
+	}
+	var sources []collationSource
+	refs := []*query.TableRef{s.From}
+	for _, j := range s.Joins {
+		if j != nil {
+			refs = append(refs, j.Table)
+		}
+	}
+	for _, ref := range refs {
+		if ref == nil {
+			continue
+		}
+		alias := ref.Alias
+		if alias == "" {
+			alias = ref.Name
+		}
+		sources = append(sources, collationSource{alias, c.refColumnCollations(ref, depth)})
+	}
+	var out []namedCollation
+	for _, col := range s.Columns {
+		if star, ok := col.(*query.StarExpr); ok {
+			for _, src := range sources {
+				if star.Table != "" && !strings.EqualFold(star.Table, src.alias) {
+					continue
+				}
+				if src.cols == nil {
+					return nil
+				}
+				out = append(out, src.cols...)
+			}
+			continue
+		}
+		name := ""
+		switch e := col.(type) {
+		case *query.AliasExpr:
+			name = e.Alias
+		case *query.Identifier:
+			name = e.Name
+		case *query.QualifiedIdentifier:
+			name = e.Column
+		}
+		out = append(out, namedCollation{name, exprCollation(col, sources)})
+	}
+	return out
+}
+
+// collationKeepingFunctions return a string in their (first string)
+// argument's collation.
+var collationKeepingFunctions = map[string]bool{
+	"LOWER": true, "UPPER": true, "LCASE": true, "UCASE": true, "TRIM": true, "LTRIM": true, "RTRIM": true,
+	"SUBSTRING": true, "SUBSTR": true, "MID": true, "LEFT": true, "RIGHT": true, "CONCAT": true,
+	"CONCAT_WS": true, "COALESCE": true, "IFNULL": true, "NULLIF": true, "REPLACE": true, "MIN": true,
+	"MAX": true, "ANY_VALUE": true, "LPAD": true, "RPAD": true, "REVERSE": true,
+}
+
+func exprCollation(e query.Expression, sources []collationSource) string {
+	switch x := e.(type) {
+	case *query.AliasExpr:
+		return exprCollation(x.Expr, sources)
+	case *query.Identifier:
+		for _, src := range sources {
+			for _, col := range src.cols {
+				if strings.EqualFold(col.name, x.Name) {
+					return col.collation
+				}
+			}
+		}
+	case *query.QualifiedIdentifier:
+		for _, src := range sources {
+			if !strings.EqualFold(src.alias, x.Table) {
+				continue
+			}
+			for _, col := range src.cols {
+				if strings.EqualFold(col.name, x.Column) {
+					return col.collation
+				}
+			}
+		}
+	case *query.FunctionCall:
+		if name, ok := explicitCollation(x); ok {
+			return normalizeCollation(name)
+		}
+		if collationKeepingFunctions[strings.ToUpper(x.Name)] {
+			for _, arg := range x.Args {
+				if coll := exprCollation(arg, sources); coll != "" {
+					return coll
+				}
+			}
+		}
+	case *query.CaseExpr:
+		for _, w := range x.Whens {
+			if coll := exprCollation(w.Result, sources); coll != "" {
+				return coll
+			}
+		}
+		return exprCollation(x.Else, sources)
+	}
+	return ""
+}
+
+// columnsWithCollations returns name-only columns for a derived result,
+// with the collations resultCollations found.
+func columnsWithCollations(names, collations []string) []ColumnDef {
+	cols := make([]ColumnDef, len(names))
+	for i, n := range names {
+		cols[i] = ColumnDef{Name: n, Type: "TEXT"}
+		if i < len(collations) && len(collations) == len(names) {
+			cols[i].Collation = collations[i]
+		}
+	}
+	return cols
+}
+
+// refCollations returns the result collations of a derived table.
+func (c *Catalog) refCollations(ref *query.TableRef) []string {
+	switch {
+	case ref.Subquery != nil:
+		return c.resultCollations(ref.Subquery)
+	case ref.SubqueryStmt != nil:
+		return c.resultCollations(ref.SubqueryStmt)
+	}
+	return nil
+}
+
+// outerColumnFolds reports, per result column of a query over a derived
+// result with the given columns, whether it compares case-insensitively.
+func outerColumnFolds(stmt *query.SelectStmt, columns []ColumnDef) []bool {
+	src := collationSource{cols: make([]namedCollation, len(columns))}
+	any := false
+	for i, col := range columns {
+		src.cols[i] = namedCollation{col.Name, col.Collation}
+		any = any || collationFolds(col.Collation)
+	}
+	if !any {
+		return nil
+	}
+	var folds []bool
+	for _, col := range stmt.Columns {
+		if _, ok := col.(*query.StarExpr); ok {
+			for _, c := range src.cols {
+				folds = append(folds, collationFolds(c.collation))
+			}
+			continue
+		}
+		folds = append(folds, collationFolds(exprCollation(col, []collationSource{src})))
+	}
+	return folds
+}

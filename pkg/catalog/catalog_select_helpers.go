@@ -162,15 +162,12 @@ func (cat *Catalog) handleCTEResult(stmt *query.SelectStmt, args []interface{}, 
 		return cteResult{cols: cols, rows: rows, err: err}, true
 	}
 
-	cols, rows, err := cat.applyOuterQuery(stmt, cteRes.columns, cteRes.rows, args)
+	cols, rows, err := cat.applyOuterQuery(stmt, cteRes.columns, cteRes.rows, args, cteRes.collations)
 	return cteResult{cols: cols, rows: rows, err: err}, true
 }
 
 func (cat *Catalog) executeCTEWindowQuery(stmt *query.SelectStmt, args []interface{}, cteRes *cteResultSet) ([]string, [][]interface{}, error) {
-	syntheticCols := make([]ColumnDef, len(cteRes.columns))
-	for i, name := range cteRes.columns {
-		syntheticCols[i] = ColumnDef{Name: name, Type: "TEXT"}
-	}
+	syntheticCols := columnsWithCollations(cteRes.columns, cteRes.collations)
 	syntheticTable := &TableDef{
 		Name:    stmt.From.Name,
 		Columns: syntheticCols,
@@ -785,11 +782,7 @@ func (cat *Catalog) resolveJoinTableDef(ref *query.TableRef) (*TableDef, bool) {
 	}
 	name := ref.Name
 	if cteRes, ok := cat.lookupCTEResult(name); ok {
-		cols := make([]ColumnDef, len(cteRes.columns))
-		for i, col := range cteRes.columns {
-			cols[i] = ColumnDef{Name: col, Type: "TEXT"}
-		}
-		return &TableDef{Name: name, Columns: cols}, true
+		return &TableDef{Name: name, Columns: columnsWithCollations(cteRes.columns, cteRes.collations)}, true
 	}
 	if t, err := cat.getTableLocked(name); err == nil {
 		return t, true

@@ -156,7 +156,7 @@ func (c *Catalog) executeCTELocked(stmt *query.SelectStmtWithCTE, args []interfa
 					return nil, nil, fmt.Errorf("CTE %s: %w", cte.Name, err)
 				}
 				cols = applyCTEColumnAliases(cols, cte.Columns)
-				c.cteResults[cteName] = &cteResultSet{columns: cols, rows: rows}
+				c.cteResults[cteName] = &cteResultSet{columns: cols, rows: rows, collations: c.resultCollations(selectQuery)}
 				createdCTEResults = append(createdCTEResults, cteName)
 			}
 		} else if unionQuery, ok := cte.Query.(*query.UnionStmt); ok {
@@ -167,8 +167,9 @@ func (c *Catalog) executeCTELocked(stmt *query.SelectStmtWithCTE, args []interfa
 			}
 			cols = applyCTEColumnAliases(cols, cte.Columns)
 			c.cteResults[cteName] = &cteResultSet{
-				columns: cols,
-				rows:    rows,
+				columns:    cols,
+				rows:       rows,
+				collations: c.resultCollations(unionQuery),
 			}
 			createdCTEResults = append(createdCTEResults, cteName)
 		}

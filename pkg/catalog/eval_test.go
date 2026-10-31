@@ -4603,7 +4603,7 @@ func TestApplyOuterQuery(t *testing.T) {
 		},
 	}
 
-	resultCols, resultRows, err := catalog.applyOuterQuery(stmt, viewCols, viewRows, nil)
+	resultCols, resultRows, err := catalog.applyOuterQuery(stmt, viewCols, viewRows, nil, nil)
 	if err != nil {
 		t.Fatalf("applyOuterQuery failed: %v", err)
 	}
@@ -4638,7 +4638,7 @@ func TestApplyOuterQueryWithAggregate(t *testing.T) {
 		},
 	}
 
-	resultCols, resultRows, err := catalog.applyOuterQuery(stmt, viewCols, viewRows, nil)
+	resultCols, resultRows, err := catalog.applyOuterQuery(stmt, viewCols, viewRows, nil, nil)
 	if err != nil {
 		t.Fatalf("applyOuterQuery failed: %v", err)
 	}
