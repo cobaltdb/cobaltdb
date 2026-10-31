@@ -341,6 +341,10 @@ func applyPlaceholderOffset(expr Expression, offset int) {
 				applyPlaceholderOffset(ob.Expr, offset)
 			}
 		}
+	case *RowExpr:
+		for _, item := range e.Items {
+			applyPlaceholderOffset(item, offset)
+		}
 	case *InExpr:
 		applyPlaceholderOffset(e.Expr, offset)
 		for _, item := range e.List {
@@ -652,6 +656,10 @@ func collectPlaceholdersRecursive(expr Expression, placeholders *[]*PlaceholderE
 			if ob != nil {
 				collectPlaceholdersRecursive(ob.Expr, placeholders)
 			}
+		}
+	case *RowExpr:
+		for _, item := range e.Items {
+			collectPlaceholdersRecursive(item, placeholders)
 		}
 	case *InExpr:
 		collectPlaceholdersRecursive(e.Expr, placeholders)

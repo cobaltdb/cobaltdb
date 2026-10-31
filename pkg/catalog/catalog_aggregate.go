@@ -1497,6 +1497,10 @@ func collectAggregatesFromExpr(expr query.Expression, result *[]*query.FunctionC
 		collectAggregatesFromExpr(e.Expr, result)
 		collectAggregatesFromExpr(e.Lower, result)
 		collectAggregatesFromExpr(e.Upper, result)
+	case *query.RowExpr:
+		for _, item := range e.Items {
+			collectAggregatesFromExpr(item, result)
+		}
 	case *query.InExpr:
 		collectAggregatesFromExpr(e.Expr, result)
 		for _, v := range e.List {
@@ -1653,6 +1657,10 @@ func resolveAggregateInExpr(expr query.Expression, selectCols []selectColInfo, r
 			Upper: resolveAggregateInExpr(e.Upper, selectCols, row),
 			Not:   e.Not,
 		}
+	case *query.RowExpr:
+		return query.MapRow(e, func(x query.Expression) query.Expression {
+			return resolveAggregateInExpr(x, selectCols, row)
+		})
 	case *query.InExpr:
 		resolved := &query.InExpr{
 			Expr:     resolveAggregateInExpr(e.Expr, selectCols, row),

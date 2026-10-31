@@ -618,6 +618,10 @@ func unqualifiedColumnNames(expr query.Expression) []string {
 					walk(ob.Expr)
 				}
 			}
+		case *query.RowExpr:
+			for _, item := range x.Items {
+				walk(item)
+			}
 		case *query.InExpr:
 			walk(x.Expr)
 			if x.Subquery == nil {

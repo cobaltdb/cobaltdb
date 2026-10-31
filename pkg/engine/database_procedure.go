@@ -399,6 +399,10 @@ func substituteParamsInExpr(expr query.Expression, paramMap map[string]interface
 			Upper: substituteParamsInExpr(e.Upper, paramMap),
 			Not:   e.Not,
 		}
+	case *query.RowExpr:
+		return query.MapRow(e, func(x query.Expression) query.Expression {
+			return substituteParamsInExpr(x, paramMap)
+		})
 	case *query.InExpr:
 		newList := make([]query.Expression, len(e.List))
 		for i, item := range e.List {

@@ -2464,6 +2464,10 @@ func (c *Catalog) resolveTriggerExpr(expr query.Expression, newRow []interface{}
 			Upper: c.resolveTriggerExpr(e.Upper, newRow, oldRow, columns),
 			Not:   e.Not,
 		}
+	case *query.RowExpr:
+		return query.MapRow(e, func(x query.Expression) query.Expression {
+			return c.resolveTriggerExpr(x, newRow, oldRow, columns)
+		})
 	case *query.InExpr:
 		newList := make([]query.Expression, len(e.List))
 		for i, v := range e.List {

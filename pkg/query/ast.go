@@ -118,6 +118,10 @@ func walkChildren(expr interface{}, v ExpressionVisitor, ctx interface{}) {
 				Walk(ob.Expr, v, ctx)
 			}
 		}
+	case *RowExpr:
+		for _, item := range e.Items {
+			Walk(item, v, ctx)
+		}
 	case *InExpr:
 		Walk(e.Expr, v, ctx)
 		if e.Subquery == nil {
@@ -1324,6 +1328,21 @@ type QuantifiedEvaluator interface {
 func (e *InExpr) nodeType() string { return "InExpr" }
 func (e *InExpr) expressionNode()  {}
 func (e *InExpr) Evaluate(ev Evaluator) (interface{}, error) {
+	if row, ok := e.Expr.(*RowExpr); ok && e.Subquery != nil && e.Compare == 0 {
+		re, ok := ev.(RowInSubqueryEvaluator)
+		if !ok {
+			return nil, fmt.Errorf("row value IN subqueries are not supported here")
+		}
+		vals := make([]interface{}, len(row.Items))
+		for i, item := range row.Items {
+			v, err := item.Evaluate(ev)
+			if err != nil {
+				return nil, err
+			}
+			vals[i] = v
+		}
+		return re.EvalRowInSubquery(vals, e.Subquery, e.Not)
+	}
 	val, err := e.Expr.Evaluate(ev)
 	if err != nil {
 		return nil, err
@@ -2074,9 +2093,34 @@ type ExplainStmt struct {
 func (s *ExplainStmt) nodeType() string { return "ExplainStmt" }
 func (s *ExplainStmt) statementNode()   {}
 
+// RowInSubqueryEvaluator evaluates (a, b) [NOT] IN (SELECT x, y ...).
+type RowInSubqueryEvaluator interface {
+	EvalRowInSubquery(row []interface{}, q *SelectStmt, not bool) (interface{}, error)
+}
+
+// MapRow returns e with f applied to its items (e itself when f changes
+// none), for expression rewriters.
+func MapRow(e *RowExpr, f func(Expression) Expression) Expression {
+	var items []Expression
+	for i, item := range e.Items {
+		if x := f(item); x != item && items == nil {
+			items = append(make([]Expression, 0, len(e.Items)), e.Items[:i]...)
+			items = append(items, x)
+		} else if items != nil {
+			items = append(items, x)
+		}
+	}
+	if items == nil {
+		return e
+	}
+	return &RowExpr{Items: items}
+}
+
 // RowExpr is a row value constructor, (a, b). The parser rewrites row
 // comparisons into scalar ones (rowComparison), so a RowExpr only survives
-// where a row is misused, and evaluating it is an error.
+// as the left side of (a, b) IN (SELECT ...) (an InExpr with Subquery) and
+// where a row is misused; evaluating it alone is an error. Expression
+// walkers must descend into its items (MapRow).
 type RowExpr struct {
 	Items []Expression
 }

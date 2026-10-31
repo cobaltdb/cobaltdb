@@ -907,6 +907,53 @@ func (ctx *EvalContext) EvalInSubquery(val interface{}, q *query.SelectStmt, not
 	return not, nil
 }
 
+// EvalRowInSubquery evaluates (a, b) [NOT] IN (SELECT x, y ...)
+// (query.RowInSubqueryEvaluator) under three-valued logic: TRUE when a
+// subquery row equals the row, otherwise NULL when a row could equal it
+// but for NULLs, otherwise FALSE (over an empty result: FALSE).
+func (ctx *EvalContext) EvalRowInSubquery(row []interface{}, q *query.SelectStmt, not bool) (interface{}, error) {
+	subq := ctx.Catalog.resolveOuterRefsForSubquery(q, ctx.Row, ctx.Columns)
+	res, cached, err := ctx.Catalog.runSubqueryResult(q, subq, ctx.Args)
+	if err != nil {
+		return nil, err
+	}
+	if len(res.cols) != len(row) {
+		return nil, fmt.Errorf("Operand should contain %d column(s)", len(row)) //nolint:staticcheck // MySQL's message (1241)
+	}
+	if len(res.rows) == 0 {
+		return not, nil
+	}
+	rows := res.rows
+	if cached && len(rows) >= minInValueSetRows && len(row) > 0 && row[0] != nil {
+		rows = res.rowIndex().candidates(row[0])
+	}
+	unknown := false
+	for _, r := range rows {
+		match, null := true, false
+		for i, v := range row {
+			if i >= len(r) || v == nil || r[i] == nil {
+				null = true
+				continue
+			}
+			if compareValues(v, r[i]) != 0 {
+				match = false
+				break
+			}
+		}
+		switch {
+		case !match:
+		case null:
+			unknown = true
+		default:
+			return !not, nil
+		}
+	}
+	if unknown {
+		return nil, nil
+	}
+	return not, nil
+}
+
 // EvalQuantifiedSubquery evaluates val op ANY (q) and val op ALL (q) under
 // three-valued logic: ANY is TRUE when some comparison is TRUE, ALL is
 // FALSE when some comparison is FALSE; otherwise a NULL comparison makes

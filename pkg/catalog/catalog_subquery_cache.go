@@ -24,6 +24,9 @@ type subqueryResult struct {
 
 	setOnce sync.Once
 	set     *inValueSet
+
+	rowIdxOnce sync.Once
+	rowIdx     *rowInIndex
 }
 
 type subqueryCache struct {
@@ -214,4 +217,41 @@ func (c *Catalog) inSubqueryIndexKeys(tableName, colName string, q *query.Select
 		}
 	}
 	return c.indexLookupValues(tableName, colName, vals)
+}
+
+// rowInIndex finds the rows of a cached result whose first column can equal
+// a value (inValueKeys); rows with NULL there match any value.
+type rowInIndex struct {
+	byKey    map[string][][]interface{}
+	nullHead [][]interface{}
+}
+
+func (r *subqueryResult) rowIndex() *rowInIndex {
+	r.rowIdxOnce.Do(func() {
+		idx := &rowInIndex{byKey: make(map[string][][]interface{}, len(r.rows))}
+		for _, row := range r.rows {
+			if len(row) == 0 {
+				continue
+			}
+			if row[0] == nil {
+				idx.nullHead = append(idx.nullHead, row)
+				continue
+			}
+			for _, k := range inValueKeys(row[0]) {
+				idx.byKey[k] = append(idx.byKey[k], row)
+			}
+		}
+		r.rowIdx = idx
+	})
+	return r.rowIdx
+}
+
+// candidates returns the rows that may equal a row starting with v (a row
+// can be listed more than once).
+func (idx *rowInIndex) candidates(v interface{}) [][]interface{} {
+	out := idx.nullHead
+	for _, k := range inValueKeys(v) {
+		out = append(out[:len(out):len(out)], idx.byKey[k]...)
+	}
+	return out
 }

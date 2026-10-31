@@ -1839,6 +1839,8 @@ func substituteAliasesIn(expr query.Expression, aliases map[string]query.Express
 			cp.Args = args
 			return &cp
 		}
+	case *query.RowExpr:
+		return query.MapRow(e, sub)
 	case *query.InExpr:
 		changed := false
 		cp := &query.InExpr{Expr: sub(e.Expr), Not: e.Not, Subquery: e.Subquery, Compare: e.Compare, All: e.All, List: make([]query.Expression, len(e.List))}
@@ -2171,6 +2173,10 @@ func resolveOuterRefsInExpr(expr query.Expression, outerRow []interface{}, outer
 			return &query.FunctionCall{Name: e.Name, Args: newArgs, Distinct: e.Distinct, OrderBy: newOrderBy, Filter: newFilter}
 		}
 		return e
+	case *query.RowExpr:
+		return query.MapRow(e, func(x query.Expression) query.Expression {
+			return resolveOuterRefsInExpr(x, outerRow, outerColumns, innerTables)
+		})
 	case *query.InExpr:
 		left := resolveOuterRefsInExpr(e.Expr, outerRow, outerColumns, innerTables)
 		newList := make([]query.Expression, len(e.List))
@@ -2742,6 +2748,12 @@ func exprToSQL(expr query.Expression) string {
 			op = "NOT BETWEEN"
 		}
 		return fmt.Sprintf("(%s %s %s AND %s)", exprToSQL(e.Expr), op, exprToSQL(e.Lower), exprToSQL(e.Upper))
+	case *query.RowExpr:
+		items := make([]string, len(e.Items))
+		for i, item := range e.Items {
+			items[i] = exprToSQL(item)
+		}
+		return "(" + strings.Join(items, ", ") + ")"
 	case *query.InExpr:
 		if e.Subquery != nil {
 			// Subquery-bearing IN cannot be rendered faithfully (this package
@@ -3260,6 +3272,13 @@ func hasSubqueriesInExpr(expr query.Expression) bool {
 	switch e := expr.(type) {
 	case *query.SubqueryExpr, *query.ExistsExpr:
 		return true
+	case *query.RowExpr:
+		for _, item := range e.Items {
+			if hasSubqueriesInExpr(item) {
+				return true
+			}
+		}
+		return false
 	case *query.InExpr:
 		if e.Subquery != nil {
 			return true

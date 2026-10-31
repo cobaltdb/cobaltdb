@@ -445,8 +445,13 @@ func rowComparison(l []Expression, op TokenType, r []Expression) (Expression, er
 }
 
 // rowInList rewrites (a, b) [NOT] IN ((1, 2), (3, 4)) into row equalities.
+// (a, b) [NOT] IN (SELECT x, y ...) stays an InExpr whose Expr is the row
+// (EvalContext.EvalRowInSubquery).
 func rowInList(row *RowExpr, list []Expression, subquery *SelectStmt, not bool) (Expression, error) {
-	if subquery != nil || len(list) == 0 {
+	if subquery != nil {
+		return &InExpr{Expr: row, Subquery: subquery, Not: not}, nil
+	}
+	if len(list) == 0 {
 		return nil, fmt.Errorf("row value IN requires a list of rows")
 	}
 	var expr Expression

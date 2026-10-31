@@ -42,6 +42,7 @@ var mysqlSQLStates = map[uint16]string{
 	1205: "HY000", // ER_LOCK_WAIT_TIMEOUT
 	1213: "40001", // ER_LOCK_DEADLOCK
 	1227: "42000", // ER_SPECIFIC_ACCESS_DENIED_ERROR
+	1241: "21000", // ER_OPERAND_COLUMNS
 	1264: "22003", // ER_WARN_DATA_OUT_OF_RANGE
 	1265: "01000", // WARN_DATA_TRUNCATED (an error in strict mode)
 	1317: "70100", // ER_QUERY_INTERRUPTED
@@ -133,6 +134,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1406
 	case has("data truncated"):
 		return 1265
+	case has("operand should contain"):
+		return 1241
 	case has("invalid integer value", "invalid real value", "incorrect integer value"):
 		return 1366
 	case has("columns but", "column count doesn't match"):

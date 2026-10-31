@@ -243,6 +243,12 @@ func HasNonDeterministicFunction(expr Expression) bool {
 		return ContainsNonDeterministicFunctions(e.Query)
 	case *ExistsExpr:
 		return ContainsNonDeterministicFunctions(e.Subquery)
+	case *RowExpr:
+		for _, item := range e.Items {
+			if HasNonDeterministicFunction(item) {
+				return true
+			}
+		}
 	case *InExpr:
 		if HasNonDeterministicFunction(e.Expr) {
 			return true
@@ -500,6 +506,10 @@ func collectTablesFromExpr(expr Expression, tables map[string]bool) {
 		collectTablesFromSelect(e.Query, tables)
 	case *ExistsExpr:
 		collectTablesFromSelect(e.Subquery, tables)
+	case *RowExpr:
+		for _, item := range e.Items {
+			collectTablesFromExpr(item, tables)
+		}
 	case *InExpr:
 		collectTablesFromExpr(e.Expr, tables)
 		for _, item := range e.List {
@@ -758,6 +768,12 @@ func exprToStringImpl(expr Expression, exported bool) string {
 		return s
 	case *CastExpr:
 		return "CAST(" + exprToStringImpl(e.Expr, exported) + " AS " + fmt.Sprintf("%d", int(e.DataType)) + ")"
+	case *RowExpr:
+		items := make([]string, len(e.Items))
+		for i, item := range e.Items {
+			items[i] = exprToStringImpl(item, exported)
+		}
+		return "(" + strings.Join(items, ", ") + ")"
 	case *InExpr:
 		var sb strings.Builder
 		sb.WriteString(exprToStringImpl(e.Expr, exported))

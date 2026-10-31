@@ -33,6 +33,7 @@ func TestMySQLErrorCodesForTypeErrors(t *testing.T) {
 		{"BIGINT value is out of range in '(9223372036854775807 + 1)'", 1690, "22003"},
 		{"column 's': Data truncated for column 's'", 1265, "01000"},
 		{"Out of range value for column 'u'", 1264, "22003"},
+		{"Operand should contain 2 column(s)", 1241, "21000"},
 	} {
 		code := mysqlErrorCode(errors.New(tc.msg))
 		if code != tc.code || mysqlSQLState(code) != tc.state {
