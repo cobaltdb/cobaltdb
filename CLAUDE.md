@@ -994,6 +994,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   protocol (`MySQLServer.SetTLSConfig`; `CLIENT_SSL` upgrade in
   `readHandshakeResponse`). With `-tls`, MySQL clients must upgrade unless
   `-allow-cleartext-auth` is set.
+- Idle MySQL connections are closed after wait_timeout
+  (`MySQLServer.SetWaitTimeout`, `-mysql-wait-timeout`, default 8 hours like
+  MySQL; reported as `@@wait_timeout`). Pools keep idle connections, so do
+  not shorten the default.
 - `-pprof-addr` (`cmd/cobaltdb-server/pprof.go`) serves runtime profiles
   on a loopback address only; use it for heap profiles under load.
 - MySQL statement size: `MySQLServer.SetMaxAllowedPacket`

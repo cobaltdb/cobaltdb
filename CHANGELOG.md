@@ -118,6 +118,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- The MySQL server closed connections after 5 idle minutes while
+  `@@wait_timeout` reported 28800, so connections an application's pool kept
+  idle (Go's database/sql, HikariCP, mysql2) failed with "connection
+  closed" after a quiet period. The idle limit is now MySQL's wait_timeout,
+  8 hours by default (`-mysql-wait-timeout`, `[mysql] wait_timeout`,
+  `MySQLServer.SetWaitTimeout`), and `@@wait_timeout` /
+  `@@interactive_timeout` report the configured value.
 - Autovacuum never ran on disk databases, so deleted rows stayed in
   memory and in the data file for good (a table with 2,000 live rows held
   31,000 entries after 15 minutes of churn, and the server's memory grew

@@ -58,8 +58,14 @@ const (
 	defaultMaxMySQLConnections = 1000
 
 	mysqlHandshakeTimeout = 10 * time.Second
-	mysqlCommandTimeout   = 5 * time.Minute
-	mysqlWriteTimeout     = 30 * time.Second
+	// defaultMySQLWaitTimeout is how long a connection may sit idle between
+	// commands: MySQL's wait_timeout default. It was 5 minutes, so pooled
+	// connections (Go's database/sql, HikariCP, mysql2 pools keep idle ones)
+	// were closed under the application after a quiet period, while
+	// @@wait_timeout claimed 28800.
+	defaultMySQLWaitTimeout = 8 * time.Hour
+	maxMySQLWaitTimeout     = 365 * 24 * time.Hour
+	mysqlWriteTimeout       = 30 * time.Second
 )
 
 func mysqlByte(v uint64) byte {
@@ -219,6 +225,7 @@ type MySQLServer struct {
 	clients            map[uint32]net.Conn
 	sessions           map[uint32]*MySQLClient // for KILL and SHOW PROCESSLIST
 	maxAllowedPacket   atomic.Int64            // 0: defaultMaxAllowedPacket
+	waitTimeout        atomic.Int64            // nanoseconds; 0: defaultMySQLWaitTimeout
 	nextID             uint32
 	auth               *auth.Authenticator
 	maxConnections     int
@@ -303,6 +310,27 @@ func (s *MySQLServer) SetMaxAllowedPacket(n int) error {
 	}
 	s.maxAllowedPacket.Store(int64(n))
 	return nil
+}
+
+// SetWaitTimeout sets how long a connection may stay idle between commands
+// before the server closes it (MySQL's wait_timeout; default 8 hours,
+// between 1 second and 365 days).
+func (s *MySQLServer) SetWaitTimeout(d time.Duration) error {
+	if d < time.Second || d > maxMySQLWaitTimeout {
+		return fmt.Errorf("wait_timeout must be between 1s and %s, got %s", maxMySQLWaitTimeout, d)
+	}
+	s.waitTimeout.Store(int64(d))
+	return nil
+}
+
+// idleTimeout returns the wait_timeout in effect.
+func (s *MySQLServer) idleTimeout() time.Duration {
+	if s != nil {
+		if d := s.waitTimeout.Load(); d > 0 {
+			return time.Duration(d)
+		}
+	}
+	return defaultMySQLWaitTimeout
 }
 
 // maxPacket returns the max_allowed_packet in effect.
@@ -1011,7 +1039,7 @@ func (c *MySQLClient) readHandshakeResponse() error {
 // handleCommand handles a MySQL command
 func (c *MySQLClient) handleCommand() error {
 	if c.conn != nil {
-		if err := c.conn.SetReadDeadline(time.Now().Add(mysqlCommandTimeout)); err != nil {
+		if err := c.conn.SetReadDeadline(time.Now().Add(c.server.idleTimeout())); err != nil {
 			return err
 		}
 	}
@@ -3156,6 +3184,9 @@ func (c *MySQLClient) resetSession() {
 	}
 	c.session.SetSystemVariable("connection_id", int64(c.connID))
 	c.session.SetSystemVariable("max_allowed_packet", int64(c.server.maxPacket()))
+	waitSecs := int64(c.server.idleTimeout() / time.Second)
+	c.session.SetSystemVariable("wait_timeout", waitSecs)
+	c.session.SetSystemVariable("interactive_timeout", waitSecs)
 	if c.server.listener != nil {
 		if _, port, err := net.SplitHostPort(c.server.listener.Addr().String()); err == nil {
 			if n, err := strconv.ParseInt(port, 10, 64); err == nil {

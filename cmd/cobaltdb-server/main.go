@@ -63,6 +63,7 @@ func main() {
 		address           = flag.String("addr", "127.0.0.1:4200", "wire protocol address")
 		mysqlAddr         = flag.String("mysql-addr", "127.0.0.1:3307", "MySQL protocol address")
 		enableMySQL       = flag.Bool("mysql", true, "enable MySQL protocol")
+		mysqlWaitTimeout  = flag.Int("mysql-wait-timeout", 28800, "seconds a MySQL connection may stay idle before the server closes it (MySQL's wait_timeout)")
 		mysqlMaxPacket    = flag.Int("mysql-max-allowed-packet", 64<<20, "largest statement a MySQL client may send, in bytes (MySQL's max_allowed_packet; 1 KiB to 1 GiB)")
 		mysqlAuthPlugin   = flag.String("mysql-auth-plugin", "mysql_native_password", "authentication plugin the MySQL handshake announces: mysql_native_password or caching_sha2_password (clients may answer with either)")
 		inMemory          = flag.Bool("memory", false, "use in-memory storage")
@@ -122,7 +123,7 @@ func main() {
 			connectionTimeout: connectionTimeout, queryTimeout: queryTimeout,
 			authEnabled: authEnabled, tlsEnabled: tlsEnabled,
 			tlsCert: tlsCert, tlsKey: tlsKey, enableMySQL: enableMySQL,
-			mysqlAuthPlugin: mysqlAuthPlugin, mysqlMaxPacket: mysqlMaxPacket, healthAddr: healthAddr,
+			mysqlAuthPlugin: mysqlAuthPlugin, mysqlMaxPacket: mysqlMaxPacket, mysqlWaitTimeout: mysqlWaitTimeout, healthAddr: healthAddr,
 		})
 	}
 
@@ -324,6 +325,9 @@ func main() {
 		if err := mysqlSrv.SetMaxAllowedPacket(*mysqlMaxPacket); err != nil {
 			log.Fatalf("Invalid -mysql-max-allowed-packet: %v", err)
 		}
+		if err := mysqlSrv.SetWaitTimeout(time.Duration(*mysqlWaitTimeout) * time.Second); err != nil {
+			log.Fatalf("Invalid -mysql-wait-timeout: %v", err)
+		}
 		// Share the wire server's authenticator so both protocols use the same user store
 		if *authEnabled {
 			mysqlSrv.SetAuthenticator(srv.GetAuthenticator())
@@ -418,6 +422,7 @@ type serverFlagValues struct {
 	enableMySQL                     *bool
 	mysqlAuthPlugin                 *string
 	mysqlMaxPacket                  *int
+	mysqlWaitTimeout                *int
 	healthAddr                      *string
 }
 
@@ -466,6 +471,9 @@ func applyConfigDefaults(cv *configFileValues, explicit map[string]bool, values 
 	}
 	if !explicit["mysql-max-allowed-packet"] && cv.MySQLMaxAllowedPacket > 0 && values.mysqlMaxPacket != nil {
 		*values.mysqlMaxPacket = cv.MySQLMaxAllowedPacket
+	}
+	if !explicit["mysql-wait-timeout"] && cv.MySQLWaitTimeout > 0 && values.mysqlWaitTimeout != nil {
+		*values.mysqlWaitTimeout = cv.MySQLWaitTimeout
 	}
 	if !explicit["health-addr"] && cv.HealthAddr != "" {
 		*values.healthAddr = cv.HealthAddr
