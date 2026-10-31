@@ -165,6 +165,7 @@ type BTree struct {
 	dirPages       []uint32      // v2 format: directory pages listing overflowPages
 	lastPageHashes []uint64      // hashes of page content from last flush
 	flushBuf       *bytes.Buffer // reusable serialization buffer (protected by flushMu)
+	lastFlushLen   int           // size of the last serialization (protected by flushMu)
 
 	// Memory management
 	memoryLimit int64 // atomic
@@ -1225,55 +1226,77 @@ func (t *BTree) flushLocked() (err error) {
 		}
 	}()
 
-	// Snapshot each shard individually so writers to other shards can proceed
-	// while we serialize the flushed data.
+	// Shards are read one at a time, so writers to other shards proceed
+	// while this one is serialized.
 	if flushTestPanicHook != nil {
 		flushTestPanicHook()
 	}
-	dataSnap := make(map[string][]byte)
-	evictedSnap := make([]map[string]bool, numShards)
-	hasEvicted := false
-	memCount := 0
-	for i := 0; i < numShards; i++ {
-		t.shards[i].mu.RLock()
-		for k, v := range t.shards[i].data {
-			dataSnap[k] = v
-		}
-		if len(t.shards[i].evicted) > 0 {
-			hasEvicted = true
-			evictedSnap[i] = make(map[string]bool, len(t.shards[i].evicted))
-			for k := range t.shards[i].evicted {
-				evictedSnap[i][k] = true
-			}
-		}
-		memCount += len(t.shards[i].data)
-		t.shards[i].mu.RUnlock()
-	}
-
 	t.flushBuf.Reset()
 	var count uint32
 	var lenBuf [4]byte
+	writeEntry := func(k string, v []byte) error {
+		keyLen, err := checkedUint16Len(len(k), "key length")
+		if err != nil {
+			return err
+		}
+		// A []byte value cannot exceed uint32 on supported deployments; the
+		// process would exhaust its configured memory limit first.
+		valueLen := uint32(len(v)) // #nosec G115 -- bounded by memory
+		binary.LittleEndian.PutUint16(lenBuf[:2], keyLen)
+		t.flushBuf.Write(lenBuf[:2])
+		t.flushBuf.WriteString(k)
+		binary.LittleEndian.PutUint32(lenBuf[:4], valueLen)
+		t.flushBuf.Write(lenBuf[:4])
+		t.flushBuf.Write(v)
+		count++
+		return nil
+	}
+
+	// Evictions take flushMu, which this flush holds, so a tree without
+	// evicted keys now gets none until it is done.
+	hasEvicted := false
+	for i := 0; i < numShards && !hasEvicted; i++ {
+		t.shards[i].mu.RLock()
+		hasEvicted = len(t.shards[i].evicted) > 0
+		t.shards[i].mu.RUnlock()
+	}
 
 	if !hasEvicted {
-		// A live Go map cannot contain more than uint32 entries within the
-		// B-tree's addressable memory limits.
-		count = uint32(len(dataSnap)) // #nosec G115 -- bounded by memory
-		for k, v := range dataSnap {
-			keyLen, err := checkedUint16Len(len(k), "key length")
-			if err != nil {
-				return err
+		// Serialize each shard under its read lock. Copying every entry into
+		// one map first took most of a checkpoint (5 of 8 s at 2 million
+		// rows), while commits waited for it.
+		if t.lastFlushLen > t.flushBuf.Cap() {
+			t.flushBuf.Grow(t.lastFlushLen + t.lastFlushLen/8)
+		}
+		for i := 0; i < numShards; i++ {
+			sh := &t.shards[i]
+			sh.mu.RLock()
+			for k, v := range sh.data {
+				if err := writeEntry(k, v); err != nil {
+					sh.mu.RUnlock()
+					return err
+				}
 			}
-			// A []byte value cannot exceed uint32 on supported deployments; the
-			// process would exhaust its configured memory limit first.
-			valueLen := uint32(len(v)) // #nosec G115 -- bounded by memory
-			binary.LittleEndian.PutUint16(lenBuf[:2], keyLen)
-			t.flushBuf.Write(lenBuf[:2])
-			t.flushBuf.WriteString(k)
-			binary.LittleEndian.PutUint32(lenBuf[:4], valueLen)
-			t.flushBuf.Write(lenBuf[:4])
-			t.flushBuf.Write(v)
+			sh.mu.RUnlock()
 		}
 	} else {
+		dataSnap := make(map[string][]byte)
+		evictedSnap := make([]map[string]bool, numShards)
+		memCount := 0
+		for i := 0; i < numShards; i++ {
+			t.shards[i].mu.RLock()
+			for k, v := range t.shards[i].data {
+				dataSnap[k] = v
+			}
+			if len(t.shards[i].evicted) > 0 {
+				evictedSnap[i] = make(map[string]bool, len(t.shards[i].evicted))
+				for k := range t.shards[i].evicted {
+					evictedSnap[i][k] = true
+				}
+			}
+			memCount += len(t.shards[i].data)
+			t.shards[i].mu.RUnlock()
+		}
 		toSerialize := make(map[string][]byte, memCount)
 		diskData, err := t.readKVFromPages()
 		if err != nil {
@@ -1296,25 +1319,15 @@ func (t *BTree) flushLocked() (err error) {
 		for k, v := range dataSnap {
 			toSerialize[k] = v
 		}
-		count = uint32(len(toSerialize)) // #nosec G115 -- bounded by memory
 		for k, v := range toSerialize {
-			keyLen, err := checkedUint16Len(len(k), "key length")
-			if err != nil {
+			if err := writeEntry(k, v); err != nil {
 				return err
 			}
-			// A []byte value cannot exceed uint32 on supported deployments; the
-			// process would exhaust its configured memory limit first.
-			valueLen := uint32(len(v)) // #nosec G115 -- bounded by memory
-			binary.LittleEndian.PutUint16(lenBuf[:2], keyLen)
-			t.flushBuf.Write(lenBuf[:2])
-			t.flushBuf.WriteString(k)
-			binary.LittleEndian.PutUint32(lenBuf[:4], valueLen)
-			t.flushBuf.Write(lenBuf[:4])
-			t.flushBuf.Write(v)
 		}
 	}
 
 	kvData := t.flushBuf.Bytes()
+	t.lastFlushLen = len(kvData)
 
 	// Calculate overflow pages
 	overflowCount := uint32(0)
