@@ -118,6 +118,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- A database could become impossible to open: DROP TABLE (and DROP VIEW)
+  left the object's triggers in the catalog, and the next open failed with
+  "trigger ... references missing table or view". DROP now drops the
+  triggers, as MySQL does, and loading skips (with a warning) a trigger
+  whose table is missing, so databases already in that state open again.
+- RENAME TABLE left the table's triggers and row-level security under the
+  old name: triggers stopped firing (and the next open failed), and **every
+  user could read every row of the renamed table**. Both now follow the
+  rename (`renameTriggerTableLocked`, `renameRLSTableLocked`), and
+  ROLLBACK moves them back.
 - NOT NULL violations reach MySQL clients as `Column 'c' cannot be null`
   (error 1048, MySQL's wording; `mysqlNotNullMessage`).
 - A BEFORE UPDATE trigger runs before the row's NOT NULL, type and CHECK

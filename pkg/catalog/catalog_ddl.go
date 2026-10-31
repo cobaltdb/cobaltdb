@@ -715,10 +715,15 @@ func (c *Catalog) DropTableConstraint(tableName, constraintName string) error {
 	return nil
 }
 
-func (c *Catalog) DropTable(stmt *query.DropTableStmt) error {
+func (c *Catalog) DropTable(stmt *query.DropTableStmt) (err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defer c.invalidateSchemaCache()
+	defer func() {
+		if err == nil {
+			err = c.dropTriggersOnLocked(stmt.Table)
+		}
+	}()
 	if !stmt.IfExists {
 		if _, exists := c.tables[stmt.Table]; !exists {
 			if _, fexists := c.foreignTables[stmt.Table]; !fexists {
@@ -1737,8 +1742,102 @@ func (c *Catalog) AlterTableRename(stmt *query.AlterTableStmt) error {
 			return fmt.Errorf("failed to store foreign key metadata for table %s after renaming referenced table %s to %s: %w", tableName, stmt.Table, stmt.NewName, err)
 		}
 	}
+	if err := c.renameRLSTableLocked(stmt.Table, stmt.NewName); err != nil {
+		return err
+	}
+	return c.renameTriggerTableLocked(stmt.Table, stmt.NewName)
+}
 
+// renameRLSTableLocked moves a renamed table's row-level security (its
+// enabled flag and policies) to the new name, in the manager and in the
+// catalog. It stayed under the old name, so after RENAME TABLE every row
+// was visible to every user. The rename undo calls it in reverse.
+func (c *Catalog) renameRLSTableLocked(oldName, newName string) error {
+	if c.rlsManager == nil {
+		return nil
+	}
+	enabled := c.rlsManager.IsEnabled(oldName)
+	policies := c.rlsManager.GetTablePolicies(oldName)
+	for _, p := range policies {
+		if err := c.deleteCatalogDef("rlsp:" + strings.ToLower(oldName) + ":" + strings.ToLower(p.Name)); err != nil {
+			return fmt.Errorf("failed to move RLS policy %s of renamed table %s: %w", p.Name, oldName, err)
+		}
+		_ = c.rlsManager.DropPolicy(oldName, p.Name)
+		moved := *p
+		moved.TableName = newName
+		if err := c.rlsManager.CreatePolicy(&moved); err != nil {
+			return fmt.Errorf("failed to move RLS policy %s of renamed table %s: %w", p.Name, oldName, err)
+		}
+		if err := c.storeRLSPolicyDef(&moved); err != nil {
+			return fmt.Errorf("failed to store RLS policy %s of renamed table %s: %w", p.Name, oldName, err)
+		}
+	}
+	if enabled {
+		c.rlsManager.DisableTable(oldName)
+		c.rlsManager.EnableTable(newName)
+		if err := c.deleteCatalogDef("rlst:" + strings.ToLower(oldName)); err != nil {
+			return fmt.Errorf("failed to move RLS state of renamed table %s: %w", oldName, err)
+		}
+		if err := c.storeRLSEnabledTable(newName); err != nil {
+			return fmt.Errorf("failed to store RLS state of renamed table %s: %w", newName, err)
+		}
+	}
 	return nil
+}
+
+// renameTriggerTableLocked moves the triggers of a renamed table to its new
+// name, in the catalog and in their stored CREATE TRIGGER text. They kept
+// the old name: they stopped firing, and the next open failed (or, since
+// orphans are skipped, lost them). Each moved trigger is recorded like a
+// DROP TRIGGER + CREATE TRIGGER so ROLLBACK restores it.
+func (c *Catalog) renameTriggerTableLocked(oldName, newName string) error {
+	var names []string
+	for name, t := range c.triggers {
+		if strings.EqualFold(t.Table, oldName) {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		old := c.triggers[name]
+		oldSQL := c.triggerSQL[name]
+		moved := cloneCreateTriggerStmt(old)
+		moved.Table = newName
+		sql := renameTriggerTableSQL(oldSQL, newName)
+		if sql == "" {
+			sql = createTriggerSQL(moved)
+		}
+		moved.RawSQL = sql
+		if err := c.storeTriggerDef(name, sql); err != nil {
+			return fmt.Errorf("failed to store trigger metadata %s after renaming table %s to %s: %w", name, oldName, newName, err)
+		}
+		if c.isCurrentTxnActive() {
+			c.appendUndoEntry(undoEntry{action: undoDropTrigger, triggerName: name, triggerStmt: cloneCreateTriggerStmt(old), triggerSQL: oldSQL})
+		}
+		c.triggers[name] = moved
+		c.triggerSQL[name] = sql
+	}
+	return nil
+}
+
+// renameTriggerTableSQL replaces the table name after ON in CREATE TRIGGER
+// text, keeping the rest (the body) as written; "" when not found.
+func renameTriggerTableSQL(sql, newName string) string {
+	tokens, err := query.Tokenize(sql)
+	if err != nil {
+		return ""
+	}
+	for i := 0; i+1 < len(tokens); i++ {
+		if tokens[i].Type != query.TokenOn {
+			continue
+		}
+		t := tokens[i+1]
+		if t.End <= t.Pos || t.End > len(sql) {
+			return ""
+		}
+		return sql[:t.Pos] + "`" + strings.ReplaceAll(newName, "`", "``") + "`" + sql[t.End:]
+	}
+	return ""
 }
 
 func (c *Catalog) AlterTableRenameColumn(stmt *query.AlterTableStmt) error {
@@ -2094,10 +2193,15 @@ func (c *Catalog) getViewLocked(name string) (*query.SelectStmt, error) {
 	return view, nil
 }
 
-func (c *Catalog) DropView(name string) error {
+func (c *Catalog) DropView(name string) (err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defer c.invalidateSchemaCache()
+	defer func() {
+		if err == nil {
+			err = c.dropTriggersOnLocked(name)
+		}
+	}()
 	if _, exists := c.views[name]; !exists {
 		return ErrTableNotFound
 	}
@@ -2196,6 +2300,29 @@ func (c *Catalog) DropTrigger(name string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defer c.invalidateSchemaCache()
+	return c.dropTriggerLocked(name)
+}
+
+// dropTriggersOnLocked drops the triggers of a table or view being dropped,
+// as MySQL does. They used to stay in the catalog; the next open then failed
+// with "trigger ... references missing table or view".
+func (c *Catalog) dropTriggersOnLocked(table string) error {
+	var names []string
+	for name, t := range c.triggers {
+		if strings.EqualFold(t.Table, table) {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if err := c.dropTriggerLocked(name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *Catalog) dropTriggerLocked(name string) error {
 	if _, exists := c.triggers[name]; !exists {
 		return fmt.Errorf("trigger %s not found", name)
 	}

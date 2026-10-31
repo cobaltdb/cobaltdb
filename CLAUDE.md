@@ -891,6 +891,14 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `joinedDeleteFor`) before running any of them.
   Never write rows from a join path directly: the single-table paths own
   buffering, undo, constraints, triggers and RLS.
+- **Objects that depend on a table by name** — triggers, RLS state and
+  policies, indexes, full-text indexes and foreign keys name their table.
+  DROP TABLE/VIEW drops the triggers (`dropTriggersOnLocked`); RENAME
+  TABLE moves triggers (rewriting the name after ON in their stored text,
+  `renameTriggerTableSQL`) and RLS (`renameRLSTableLocked`, also called in
+  reverse by the rename undo). Loading skips a trigger whose table is
+  missing rather than failing the open. A new object keyed by table name
+  must be handled in all three places.
 - **Table maintenance statements** — `ANALYZE/OPTIMIZE/CHECK/CHECKSUM/
   REPAIR TABLE` parse to `query.TableMaintenanceStmt` and run in
   `executeTableMaintenance` (`pkg/engine/table_maintenance.go`), which

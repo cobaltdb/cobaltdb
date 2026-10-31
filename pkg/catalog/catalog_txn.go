@@ -1588,6 +1588,9 @@ func (c *Catalog) undoAlterRenameEntry(entry undoEntry, errorPrefix string) erro
 	if err := c.renameFTSTableLocked(entry.newName, entry.oldName); err != nil {
 		return fmt.Errorf("%s %w", errorPrefix, err)
 	}
+	if err := c.renameRLSTableLocked(entry.newName, entry.oldName); err != nil {
+		return fmt.Errorf("%s %w", errorPrefix, err)
+	}
 	changedFKTables := make(map[string]*TableDef)
 	for tableName, tbl := range c.tables {
 		for i := range tbl.ForeignKeys {

@@ -1,0 +1,109 @@
+package integration
+
+import (
+	"context"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/cobaltdb/cobaltdb/pkg/engine"
+	"github.com/cobaltdb/cobaltdb/pkg/security"
+)
+
+// DROP TABLE left the table's triggers in the catalog, and the next open
+// failed with "trigger ... references missing table or view", so the
+// database could not be opened at all. RENAME TABLE left triggers under the
+// old name (they stopped firing; reopening failed the same way) and left
+// row-level security under it too, so after a rename every user saw every
+// row.
+func TestDropAndRenameCarryTriggersAndRLS(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dr.db")
+	db, err := engine.Open(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	mustExec(t, db, ctx, "CREATE TABLE lg (msg TEXT)")
+	mustExec(t, db, ctx, "CREATE TABLE gone (id INT PRIMARY KEY)")
+	mustExec(t, db, ctx, "CREATE TRIGGER gone_ad AFTER DELETE ON gone FOR EACH ROW INSERT INTO lg VALUES ('x')")
+	mustExec(t, db, ctx, "CREATE VIEW gv AS SELECT id FROM gone")
+	mustExec(t, db, ctx, "DROP TABLE gone")
+
+	mustExec(t, db, ctx, "CREATE TABLE pa (id INT PRIMARY KEY)")
+	mustExec(t, db, ctx, "CREATE TRIGGER pa_ai AFTER INSERT ON pa FOR EACH ROW INSERT INTO lg VALUES (CONCAT('ins ', NEW.id))")
+	mustExec(t, db, ctx, "RENAME TABLE pa TO pb")
+	mustExec(t, db, ctx, "INSERT INTO pb VALUES (1)")
+	mustExec(t, db, ctx, "ALTER TABLE pb RENAME TO pc")
+	mustExec(t, db, ctx, "BEGIN")
+	mustExec(t, db, ctx, "RENAME TABLE pc TO pd")
+	mustExec(t, db, ctx, "ROLLBACK")
+	mustExec(t, db, ctx, "INSERT INTO pc VALUES (2)")
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err = engine.Open(path, nil)
+	if err != nil {
+		t.Fatalf("reopen after DROP/RENAME of tables with triggers: %v", err)
+	}
+	defer db.Close()
+	mustExec(t, db, ctx, "INSERT INTO pc VALUES (3)")
+	if got := rowsToStr(t, db, ctx, "SELECT msg FROM lg"); got != "ins 1;ins 2;ins 3" {
+		t.Errorf("trigger after renames: %q, want ins 1;ins 2;ins 3", got)
+	}
+	if got := rowsToStr(t, db, ctx, "SELECT TRIGGER_NAME, EVENT_OBJECT_TABLE FROM information_schema.TRIGGERS"); got != "pa_ai|pc" {
+		t.Errorf("triggers: %q, want pa_ai|pc", got)
+	}
+	// A dropped table's trigger name is free again.
+	mustExec(t, db, ctx, "CREATE TABLE gone (id INT PRIMARY KEY)")
+	mustExec(t, db, ctx, "CREATE TRIGGER gone_ad AFTER DELETE ON gone FOR EACH ROW INSERT INTO lg VALUES ('y')")
+}
+
+func TestRenameTableKeepsRowLevelSecurity(t *testing.T) {
+	db, aliceCtx := setupRLSDocs(t)
+	defer db.Close()
+	want := "a-one,a-two"
+	if got := strings.Join(queryTitles(t, db, aliceCtx, "SELECT title FROM docs ORDER BY id"), ","); got != want {
+		t.Fatalf("before rename: %s", got)
+	}
+	mustExec(t, db, aliceCtx, "RENAME TABLE docs TO docs2")
+	if got := strings.Join(queryTitles(t, db, aliceCtx, "SELECT title FROM docs2 ORDER BY id"), ","); got != want {
+		t.Errorf("after RENAME TABLE alice sees %s, want %s", got, want)
+	}
+	mustExec(t, db, aliceCtx, "BEGIN")
+	mustExec(t, db, aliceCtx, "ALTER TABLE docs2 RENAME TO docs3")
+	mustExec(t, db, aliceCtx, "ROLLBACK")
+	if got := strings.Join(queryTitles(t, db, aliceCtx, "SELECT title FROM docs2 ORDER BY id"), ","); got != want {
+		t.Errorf("after a rolled-back rename alice sees %s, want %s", got, want)
+	}
+	bobCtx := context.WithValue(context.Background(), security.RLSUserKey, "bob")
+	if got := strings.Join(queryTitles(t, db, bobCtx, "SELECT title FROM docs2 ORDER BY id"), ","); got != "b-one,b-two" {
+		t.Errorf("bob sees %s", got)
+	}
+}
+
+func TestRenameTableKeepsRowLevelSecurityAcrossReopen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rls.db")
+	db, err := engine.Open(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	mustExec(t, db, ctx, "CREATE TABLE docs (id INTEGER PRIMARY KEY, title TEXT, owner TEXT)")
+	mustExec(t, db, ctx, "INSERT INTO docs VALUES (1,'a-one','alice'),(2,'b-one','bob')")
+	mustExec(t, db, ctx, "ALTER TABLE docs ENABLE ROW LEVEL SECURITY")
+	mustExec(t, db, ctx, "CREATE POLICY docs_sel ON docs FOR SELECT USING (owner = CURRENT_USER)")
+	mustExec(t, db, ctx, "RENAME TABLE docs TO docs2")
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = engine.Open(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	aliceCtx := context.WithValue(ctx, security.RLSUserKey, "alice")
+	if got := strings.Join(queryTitles(t, db, aliceCtx, "SELECT title FROM docs2 ORDER BY id"), ","); got != "a-one" {
+		t.Errorf("after rename and reopen alice sees %s, want a-one", got)
+	}
+}

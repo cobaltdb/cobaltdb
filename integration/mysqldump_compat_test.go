@@ -114,8 +114,10 @@ func TestMySQLDumpCompatibility(t *testing.T) {
 	if got != "Table,Create Table\nc|"+wantCreate {
 		t.Errorf("SHOW CREATE TABLE c:\n%s\nwant\n%s", got, wantCreate)
 	}
-	// The text creates the same table again (indexes included).
-	exec("DROP TABLE c", wantCreate)
+	// The text creates the same table again (indexes included). DROP TABLE
+	// drops the table's triggers, as in MySQL; a dump creates them after
+	// the table.
+	exec("DROP TABLE c", wantCreate, "CREATE TRIGGER trg_c AFTER INSERT ON c FOR EACH ROW INSERT INTO lg VALUES (NEW.pid)")
 	if again := rows("SHOW CREATE TABLE c"); again != "Table,Create Table\nc|"+wantCreate {
 		t.Errorf("SHOW CREATE TABLE after recreating from its text:\n%s", again)
 	}

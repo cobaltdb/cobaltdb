@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/cobaltdb/cobaltdb/pkg/btree"
+	"github.com/cobaltdb/cobaltdb/pkg/logger"
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 	"github.com/cobaltdb/cobaltdb/pkg/security"
 	"os"
@@ -621,7 +622,10 @@ func (c *Catalog) Load() error {
 		}
 		if _, tableOK := c.tables[triggerStmt.Table]; !tableOK {
 			if _, viewOK := c.views[triggerStmt.Table]; !viewOK {
-				return fmt.Errorf("load catalog: trigger %s references missing table or view %s", triggerName, triggerStmt.Table)
+				// DROP TABLE used to leave the table's triggers behind; such
+				// a database must still open. The orphan is not loaded.
+				logger.Warnf("load catalog: skipping trigger %s: its table or view %s does not exist", triggerName, triggerStmt.Table)
+				continue
 			}
 		}
 		name := triggerStmt.Name
