@@ -701,7 +701,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   columns store TRUE as 1, like an inserted 1),
   REAL values to float64; non-numeric strings, NaN/Inf and values outside the
   int64 range are errors, like MySQL strict mode. Integer arithmetic on integer
-  operands that overflows BIGINT fails (1690, `bigintOverflow`); DOUBLE
+  operands that overflows BIGINT fails (1690, `bigintOverflow`); a string
+  operand that is not a number counts as its leading number
+  (`arithmeticOperand`; not date/time-shaped strings); DOUBLE
   operands overflow into floats. The checks ENUM and UNSIGNED imply fail
   with 1265/1264 (`columnCheckError`), not as CHECK constraints. DECIMAL is stored as REAL; `+ - *`, SUM
   and AVG make it exact where float64 can hold the result by rounding to
