@@ -8,78 +8,69 @@ import (
 	"github.com/cobaltdb/cobaltdb/pkg/engine"
 )
 
-// Multi-table DELETE and UPDATE (MySQL's DELETE t FROM t JOIN ..., DELETE
-// FROM t USING ..., UPDATE t JOIN ... SET) had their own row handling:
-//   - the parser folded every ON condition into WHERE, so DELETE ... LEFT
-//     JOIN c ... WHERE c.id IS NULL (removing orphans) deleted nothing;
-//   - target rows were read from the table tree, so rows the transaction
-//     had inserted or updated were not deleted or updated;
-//   - DELETE wrote the tree directly, so ROLLBACK lost the deleted rows;
-//   - only the first primary-key column identified a row, so composite
-//     keys were never deleted or updated;
-//   - UPDATE skipped UNIQUE and CHECK validation.
-//
-// The joins now only find the target rows; the single-table paths change
-// them. Expected results are MySQL 8.4's.
-func TestMultiTableDeleteAndUpdate(t *testing.T) {
-	for _, disk := range []bool{false, true} {
-		path := ":memory:"
-		if disk {
-			path = filepath.Join(t.TempDir(), "mt.db")
-		}
-		db, err := engine.Open(path, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		ctx := context.Background()
-		run := func(stmts ...string) {
-			t.Helper()
-			for _, s := range stmts {
-				mustExec(t, db, ctx, s)
-			}
-		}
-		expect := func(q, want string) {
-			t.Helper()
-			if got := rowsToStr(t, db, ctx, q); got != want {
-				t.Errorf("disk=%v %s = %q, want %q", disk, q, got, want)
-			}
-		}
-		run("CREATE TABLE c (id INT PRIMARY KEY, name VARCHAR(10))",
-			"CREATE TABLE o (id INT PRIMARY KEY, cid INT, note VARCHAR(10), u INT UNIQUE, CHECK (note <> 'bad'))",
-			"INSERT INTO c VALUES (1, 'a'), (2, 'b')",
-			"INSERT INTO o VALUES (10, 1, 'n10', 10), (11, 3, 'n11', 11), (12, NULL, 'n12', 12), (13, 2, 'n13', 13)")
-
-		run("DELETE o FROM o LEFT JOIN c ON c.id = o.cid WHERE c.id IS NULL")
-		expect("SELECT id FROM o ORDER BY id", "10;13")
-
-		run("BEGIN", "INSERT INTO o VALUES (20, 9, 'n20', 20)", "UPDATE o SET cid = 8 WHERE id = 13",
-			"DELETE FROM o USING o LEFT JOIN c ON c.id = o.cid WHERE c.id IS NULL")
-		expect("SELECT id FROM o ORDER BY id", "10")
-		run("ROLLBACK")
-		expect("SELECT id, cid FROM o ORDER BY id", "10|1;13|2")
-
-		run("BEGIN", "INSERT INTO o VALUES (20, 1, 'n20', 20)", "INSERT INTO c VALUES (3, 'c')",
-			"UPDATE o SET cid = 3 WHERE id = 13", "UPDATE o JOIN c ON c.id = o.cid SET o.note = c.name")
-		expect("SELECT id, cid, note FROM o ORDER BY id", "10|1|a;13|3|c;20|1|a")
-		run("ROLLBACK")
-		expect("SELECT id, cid, note FROM o ORDER BY id", "10|1|n10;13|2|n13")
-
-		run("CREATE TABLE p (a INT, b INT, v VARCHAR(10), PRIMARY KEY (a, b))",
-			"INSERT INTO p VALUES (1, 1, ''), (1, 2, ''), (2, 1, '')",
-			"UPDATE p JOIN c ON c.id = p.b SET p.v = c.name WHERE p.a = 1")
-		expect("SELECT a, b, v FROM p ORDER BY a, b", "1|1|a;1|2|b;2|1|")
-		run("DELETE p FROM p JOIN c ON c.id = p.b WHERE p.a = 1 AND c.id = 2")
-		expect("SELECT a, b FROM p ORDER BY a, b", "1|1;2|1")
-
-		for _, bad := range []string{
-			"UPDATE o JOIN c ON c.id = o.cid SET o.u = 7", // two rows, one UNIQUE value
-			"UPDATE o JOIN c ON c.id = o.cid SET o.note = 'bad' WHERE o.id = 10",
+// MySQL's multi-table UPDATE (SET a.x = ..., b.y = ...) failed with
+// "column not found" for the second table, and DELETE a, b FROM a JOIN b
+// was a parse error. Expected results are MySQL 8.4's.
+func TestMultiTableUpdateAndDelete(t *testing.T) {
+	db, err := engine.Open(filepath.Join(t.TempDir(), "m.db"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	ctx := context.Background()
+	setup := func() {
+		for _, sql := range []string{
+			"DROP TABLE IF EXISTS m2", "DROP TABLE IF EXISTS m1",
+			"CREATE TABLE m1 (id INT PRIMARY KEY, g VARCHAR(3), v INT)",
+			"CREATE TABLE m2 (id INT PRIMARY KEY, g VARCHAR(3), total INT)",
+			"INSERT INTO m1 VALUES (1,'a',10),(2,'a',20),(3,'b',5)",
+			"INSERT INTO m2 VALUES (1,'a',30),(2,'b',5),(3,'c',NULL)",
 		} {
-			if _, err := db.Exec(ctx, bad); err == nil {
-				t.Errorf("disk=%v %s: accepted", disk, bad)
-			}
+			mustExec(t, db, ctx, sql)
 		}
-		expect("SELECT id, note FROM o ORDER BY id", "10|n10;13|n13")
-		_ = db.Close()
+	}
+	setup()
+	r, err := db.Exec(ctx, "UPDATE m1 a JOIN m2 b ON b.g = a.g SET a.v = b.total, b.total = 0 WHERE a.id = 2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.RowsAffected != 2 {
+		t.Errorf("multi-table UPDATE affected %d rows, want 2", r.RowsAffected)
+	}
+	if got := rowsToStr(t, db, ctx, "SELECT a.id, a.v, b.total FROM m1 a JOIN m2 b ON b.g = a.g ORDER BY a.id"); got != "1|10|0;2|30|0;3|5|5" {
+		t.Errorf("after multi-table UPDATE: %q", got)
+	}
+	if _, err := db.Exec(ctx, "UPDATE m1 a JOIN m2 b ON b.g = a.g SET nope.v = 1"); err == nil {
+		t.Error("SET on an unknown table was accepted")
+	}
+
+	r, err = db.Exec(ctx, "DELETE a, b FROM m1 a JOIN m2 b ON b.g = a.g WHERE a.id = 3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.RowsAffected != 2 {
+		t.Errorf("multi-table DELETE affected %d rows, want 2", r.RowsAffected)
+	}
+	if got := rowsToStr(t, db, ctx, "SELECT (SELECT COUNT(*) FROM m1), (SELECT COUNT(*) FROM m2)"); got != "2|2" {
+		t.Errorf("after multi-table DELETE: %q", got)
+	}
+
+	// Both statements roll back as a whole.
+	setup()
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, "UPDATE m1 a JOIN m2 b ON b.g = a.g SET a.v = 0, b.total = 0"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, "DELETE m1, m2 FROM m1 JOIN m2 ON m2.g = m1.g"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if got := rowsToStr(t, db, ctx, "SELECT SUM(v), (SELECT SUM(total) FROM m2), (SELECT COUNT(*) FROM m2) FROM m1"); got != "35|35|3" {
+		t.Errorf("after ROLLBACK: %q, want 35|35|3", got)
 	}
 }

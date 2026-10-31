@@ -1059,6 +1059,13 @@ func (c *Catalog) updateWithJoinLocked(ctx context.Context, stmt *query.UpdateSt
 			sourceRefs = append(sourceRefs, j.Table)
 		}
 	}
+	// The tables a multi-table UPDATE may set columns of, by alias.
+	type joinedTable struct {
+		name   string
+		def    *TableDef
+		offset int
+	}
+	joinedTables := map[string]joinedTable{}
 	for _, tref := range sourceRefs {
 		srcTable, srcErr := c.getTableLocked(tref.Name)
 		if srcErr != nil {
@@ -1068,6 +1075,7 @@ func (c *Catalog) updateWithJoinLocked(ctx context.Context, stmt *query.UpdateSt
 		if tref.Alias != "" {
 			tableAlias = tref.Alias
 		}
+		joinedTables[strings.ToLower(tableAlias)] = joinedTable{name: tref.Name, def: srcTable, offset: len(selectColumns)}
 		for _, col := range srcTable.Columns {
 			selectColumns = append(selectColumns, &query.QualifiedIdentifier{Table: tableAlias, Column: col.Name})
 			cd := col
@@ -1099,21 +1107,63 @@ func (c *Catalog) updateWithJoinLocked(ctx context.Context, stmt *query.UpdateSt
 		return 0, 0, fmt.Errorf("failed to execute UPDATE join: %w", err)
 	}
 
-	// The target rows are identified by their values (the join reads them
-	// through the transaction's pending writes, as the UPDATE below does)
-	// and updated by the normal single-table path. This path used to read
-	// them from the table tree, missing rows the transaction had written,
-	// and serialized only the first primary-key column, so a composite key
-	// updated nothing; it also skipped UNIQUE, foreign-key and CHECK
-	// validation. Each SET expression is evaluated over the first joined
-	// row of its target row.
-	n := len(targetTable.Columns)
-	joinedByRow := make(map[string][]interface{}, len(resultRows))
-	for _, row := range resultRows {
-		if len(row) < n {
+	// SET t.col for another joined table updates that table too (MySQL's
+	// multi-table UPDATE): every table's new values come from the same
+	// joined rows, read before any of them is updated.
+	targetSets := []*query.SetClause{}
+	otherSets := map[string][]*query.SetClause{}
+	var otherOrder []string
+	for _, set := range stmt.Set {
+		q := strings.ToLower(set.Table)
+		if q == "" || strings.EqualFold(set.Table, targetAlias) || strings.EqualFold(set.Table, stmt.Table) {
+			targetSets = append(targetSets, set)
 			continue
 		}
-		fp := rowKeyForDedup(row[:n])
+		if _, ok := joinedTables[q]; !ok {
+			return 0, 0, fmt.Errorf("unknown table '%s' in UPDATE SET", set.Table)
+		}
+		if _, seen := otherSets[q]; !seen {
+			otherOrder = append(otherOrder, q)
+		}
+		otherSets[q] = append(otherSets[q], set)
+	}
+	var total int64
+	if len(targetSets) > 0 {
+		single := c.joinedUpdateAsSingle(stmt.Table, targetTable, 0, targetSets, stmt.Returning, resultRows, joinedColDefs, args)
+		_, n, err := c.updateLocked(ctx, single, args)
+		if err != nil {
+			return 0, total, err
+		}
+		total += n
+	}
+	for _, q := range otherOrder {
+		jt := joinedTables[q]
+		single := c.joinedUpdateAsSingle(jt.name, jt.def, jt.offset, otherSets[q], nil, resultRows, joinedColDefs, args)
+		_, n, err := c.updateLocked(ctx, single, args)
+		if err != nil {
+			return 0, total, err
+		}
+		total += n
+	}
+	return 0, total, nil
+}
+
+// joinedUpdateAsSingle is the single-table UPDATE of table (whose columns
+// sit at offset in the joined rows) that applies sets to the rows the
+// join found. The rows are identified by their values (the join reads
+// them through the transaction's pending writes, as the UPDATE does) and
+// updated by the normal single-table path, which owns buffering, undo and
+// UNIQUE, foreign-key and CHECK validation. Each SET expression is
+// evaluated over the first joined row of its target row.
+func (c *Catalog) joinedUpdateAsSingle(tableName string, table *TableDef, offset int, sets []*query.SetClause,
+	returning []query.Expression, resultRows [][]interface{}, joinedColDefs []ColumnDef, args []interface{}) *query.UpdateStmt {
+	n := len(table.Columns)
+	joinedByRow := make(map[string][]interface{}, len(resultRows))
+	for _, row := range resultRows {
+		if len(row) < offset+n {
+			continue
+		}
+		fp := rowKeyForDedup(row[offset : offset+n])
 		if _, seen := joinedByRow[fp]; !seen {
 			joinedByRow[fp] = row
 		}
@@ -1125,8 +1175,8 @@ func (c *Catalog) updateWithJoinLocked(ctx context.Context, stmt *query.UpdateSt
 		}
 		return joinedByRow[rowKeyForDedup(ctx.Row)], nil
 	}
-	single := &query.UpdateStmt{Table: stmt.Table, Returning: stmt.Returning}
-	for _, set := range stmt.Set {
+	single := &query.UpdateStmt{Table: tableName, Returning: returning}
+	for _, set := range sets {
 		expr := set.Value
 		single.Set = append(single.Set, &query.SetClause{Column: set.Column, Value: &query.PredicateFunc{Fn: func(ev query.Evaluator) (interface{}, error) {
 			joined, err := joinedFor(ev)
@@ -1135,7 +1185,7 @@ func (c *Catalog) updateWithJoinLocked(ctx context.Context, stmt *query.UpdateSt
 			}
 			evalRow, evalCols := joined, joinedColDefs
 			if len(evalRow) != len(evalCols) {
-				evalRow, evalCols = joined[:n], targetTable.Columns
+				evalRow, evalCols = joined[offset:offset+n], table.Columns
 			}
 			return evaluateExpression(c, evalRow, evalCols, expr, args)
 		}}})
@@ -1144,19 +1194,19 @@ func (c *Catalog) updateWithJoinLocked(ctx context.Context, stmt *query.UpdateSt
 		joined, err := joinedFor(ev)
 		return joined != nil, err
 	}}
-	if len(targetTable.PrimaryKey) == 1 && len(joinedByRow) <= maxIndexedInSubqueryValues {
-		pkIdx := targetTable.GetColumnIndex(targetTable.PrimaryKey[0])
+	if len(table.PrimaryKey) == 1 && len(joinedByRow) <= maxIndexedInSubqueryValues {
+		pkIdx := table.GetColumnIndex(table.PrimaryKey[0])
 		list := []query.Expression{&query.NullLiteral{}}
 		for _, row := range joinedByRow {
 			if pkIdx >= 0 {
-				list = append(list, valueToExpr(row[pkIdx]))
+				list = append(list, valueToExpr(row[offset+pkIdx]))
 			}
 		}
-		where = &query.BinaryExpr{Left: &query.InExpr{Expr: &query.Identifier{Name: targetTable.PrimaryKey[0]}, List: list},
+		where = &query.BinaryExpr{Left: &query.InExpr{Expr: &query.Identifier{Name: table.PrimaryKey[0]}, List: list},
 			Operator: query.TokenAnd, Right: where}
 	}
 	single.Where = where
-	return c.updateLocked(ctx, single, args)
+	return single
 }
 
 func (c *Catalog) deleteWithUsingLocked(ctx context.Context, stmt *query.DeleteStmt, args []interface{}) (int64, int64, error) {
@@ -1164,7 +1214,46 @@ func (c *Catalog) deleteWithUsingLocked(ctx context.Context, stmt *query.DeleteS
 	if err != nil {
 		return 0, 0, err
 	}
-	return c.deleteLocked(ctx, single, args)
+	if len(stmt.ExtraTargets) == 0 {
+		return c.deleteLocked(ctx, single, args)
+	}
+	// DELETE a, b FROM a JOIN b ...: every target's rows are found by the
+	// join before any of them is deleted.
+	singles := []*query.DeleteStmt{single}
+	for _, target := range stmt.ExtraTargets {
+		ref := deleteTargetRef(stmt, target)
+		if ref == nil {
+			return 0, 0, fmt.Errorf("unknown table '%s' in MULTI DELETE", target)
+		}
+		extra := *stmt
+		extra.Table, extra.Alias = ref.Name, ref.Alias
+		extra.Returning = nil
+		s, err := c.joinedDeleteFor(&extra, stmt, args)
+		if err != nil {
+			return 0, 0, err
+		}
+		singles = append(singles, s)
+	}
+	var total int64
+	for _, s := range singles {
+		_, n, err := c.deleteLocked(ctx, s, args)
+		if err != nil {
+			return 0, total, err
+		}
+		total += n
+	}
+	return 0, total, nil
+}
+
+// deleteTargetRef finds a DELETE target named by table or alias among the
+// statement's joined tables.
+func deleteTargetRef(stmt *query.DeleteStmt, name string) *query.TableRef {
+	for _, ref := range stmt.Using {
+		if ref != nil && ref.Subquery == nil && (strings.EqualFold(ref.Alias, name) || (ref.Alias == "" && strings.EqualFold(ref.Name, name))) {
+			return ref
+		}
+	}
+	return nil
 }
 
 // joinedDeleteAsSingle turns a multi-table DELETE (or one with a target
@@ -1178,13 +1267,20 @@ func (c *Catalog) deleteWithUsingLocked(ctx context.Context, stmt *query.DeleteS
 // identified by their full values and the normal DELETE path removes
 // them, with an IN list on a single-column primary key for its index.
 func (c *Catalog) joinedDeleteAsSingle(stmt *query.DeleteStmt, args []interface{}) (*query.DeleteStmt, error) {
-	targetTable, err := c.getTableLocked(stmt.Table)
+	return c.joinedDeleteFor(stmt, stmt, args)
+}
+
+// joinedDeleteFor is joinedDeleteAsSingle for the target target.Table /
+// target.Alias, with the join of from (the FROM table and its joins).
+func (c *Catalog) joinedDeleteFor(target, from *query.DeleteStmt, args []interface{}) (*query.DeleteStmt, error) {
+	stmt := from
+	targetTable, err := c.getTableLocked(target.Table)
 	if err != nil {
 		return nil, err
 	}
-	targetAlias := stmt.Table
-	if stmt.Alias != "" {
-		targetAlias = stmt.Alias
+	targetAlias := target.Table
+	if target.Alias != "" {
+		targetAlias = target.Alias
 	}
 	columns := make([]query.Expression, len(targetTable.Columns))
 	for i, col := range targetTable.Columns {
@@ -1242,7 +1338,7 @@ func (c *Catalog) joinedDeleteAsSingle(stmt *query.DeleteStmt, args []interface{
 		where = &query.BinaryExpr{Left: &query.InExpr{Expr: &query.Identifier{Name: targetTable.PrimaryKey[0]}, List: list},
 			Operator: query.TokenAnd, Right: where}
 	}
-	return &query.DeleteStmt{Table: stmt.Table, Where: where, Returning: stmt.Returning}, nil
+	return &query.DeleteStmt{Table: target.Table, Where: where, Returning: target.Returning}, nil
 }
 
 // processUpdateRow processes a single row update from index lookup (valueData is raw bytes)

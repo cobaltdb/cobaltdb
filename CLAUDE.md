@@ -864,6 +864,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `deleteLocked`/`updateLocked` whose WHERE (and SET values) are
   `query.PredicateFunc`s matching rows by their full values
   (`rowKeyForDedup`), with `pk IN (...)` added for a single-column PK.
+  A multi-table UPDATE (`SetClause.Table` names another joined table) and
+  DELETE (`DeleteStmt.ExtraTargets`) build one single-table statement per
+  table from the same join result (`joinedUpdateAsSingle`,
+  `joinedDeleteFor`) before running any of them.
   Never write rows from a join path directly: the single-table paths own
   buffering, undo, constraints, triggers and RLS.
 - **Table maintenance statements** — `ANALYZE/OPTIMIZE/CHECK/CHECKSUM/

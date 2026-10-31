@@ -403,6 +403,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- MySQL multi-table UPDATE and DELETE: `UPDATE a JOIN b ON ... SET a.x = ..., b.y = ...` updates both tables (the second table's columns were "not found"), and `DELETE a, b FROM a JOIN b ON ...` deletes from both (a parse error). Every table's rows and values come from one evaluation of the join; each table is changed by the single-table path, so constraints, triggers and ROLLBACK apply.
 - Statements admin tools and drivers send: `SHOW OPEN TABLES`, `SHOW PRIVILEGES`, `SHOW PLUGINS`, `SHOW MASTER STATUS` / `SHOW BINARY LOG STATUS` / `SHOW REPLICA STATUS` (empty, as MySQL without a binary log), `SHOW BINARY LOGS` (MySQL error 1381), `SHOW DATABASES LIKE/WHERE`, `performance_schema.session_variables` / `global_variables` / `session_status` / `global_status`, and `EXPLAIN [ANALYZE] FORMAT=...`.
 - Window frames `RANGE BETWEEN INTERVAL n unit PRECEDING / FOLLOWING` over a date or datetime ORDER BY key (rolling time windows); MONTH/QUARTER/YEAR shift by calendar like DATE_ADD.
 - MySQL forms `TRIM([LEADING|TRAILING|BOTH] [remstr] FROM str)`, `SUBSTRING(str FROM pos [FOR len])`, `MID()`, `ADDDATE()` and `SUBDATE()` (parse errors or unknown functions before). `JSON_TYPE` returns MySQL's names (`ARRAY`, `OBJECT`, `INTEGER`, `DOUBLE`, `STRING`, `BOOLEAN`, `NULL`; NULL for SQL NULL) instead of lower-case ones.

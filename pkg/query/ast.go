@@ -444,6 +444,9 @@ func (s *UpdateStmt) statementNode()   {}
 type SetClause struct {
 	Column string
 	Value  Expression
+	// Table is the qualifier of SET t.col = ...: in a multi-table UPDATE
+	// it names the table (or alias) the column belongs to.
+	Table string
 }
 
 // DeleteStmt represents a DELETE statement
@@ -463,6 +466,9 @@ type DeleteStmt struct {
 	// Truncate marks TRUNCATE [TABLE] t, run as a DELETE of every row
 	// that then restarts AUTO_INCREMENT.
 	Truncate bool
+	// ExtraTargets are the other tables (names or aliases) of a multi-table
+	// DELETE a, b FROM a JOIN b ...: their joined rows are deleted too.
+	ExtraTargets []string
 }
 
 func (s *DeleteStmt) nodeType() string { return "DeleteStmt" }

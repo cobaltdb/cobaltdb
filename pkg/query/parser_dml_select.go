@@ -1479,6 +1479,7 @@ func (p *Parser) parseSetClauses() ([]*SetClause, error) {
 
 		col := p.current()
 		colName := col.Literal
+		qualifier := ""
 		if col.Type == TokenIdentifier || (col.Literal != "" && col.Type != TokenEOF && col.Type != TokenEq) {
 			p.advance()
 		} else {
@@ -1489,6 +1490,7 @@ func (p *Parser) parseSetClauses() ([]*SetClause, error) {
 			if qualifiedCol.Literal == "" || qualifiedCol.Type == TokenEOF {
 				return nil, fmt.Errorf("expected column name after '.'")
 			}
+			qualifier = colName
 			colName = qualifiedCol.Literal
 			p.advance()
 		}
@@ -1502,7 +1504,7 @@ func (p *Parser) parseSetClauses() ([]*SetClause, error) {
 			return nil, err
 		}
 
-		clauses = append(clauses, &SetClause{Column: colName, Value: val})
+		clauses = append(clauses, &SetClause{Column: colName, Value: val, Table: qualifier})
 
 		if !p.match(TokenComma) {
 			break
@@ -1736,6 +1738,20 @@ func (p *Parser) parseMySQLTargetedDelete(stmt *DeleteStmt) (*DeleteStmt, error)
 		if _, err := p.expect(TokenStar); err != nil {
 			return nil, err
 		}
+	}
+	// DELETE a, b FROM a JOIN b ...: more tables to delete from.
+	for p.match(TokenComma) {
+		extra := p.current()
+		if extra.Type != TokenIdentifier || extra.Literal == "" {
+			return nil, fmt.Errorf("expected DELETE target table, got %s", extra.Literal)
+		}
+		p.advance()
+		if p.match(TokenDot) {
+			if _, err := p.expect(TokenStar); err != nil {
+				return nil, err
+			}
+		}
+		stmt.ExtraTargets = append(stmt.ExtraTargets, extra.Literal)
 	}
 
 	if _, err := p.expect(TokenFrom); err != nil {
