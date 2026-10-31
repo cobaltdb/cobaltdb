@@ -2503,13 +2503,14 @@ func (c *Catalog) executeTriggers(ctx context.Context, tableName string, event s
 func (c *Catalog) executeTriggerBody(ctx context.Context, triggerName string, body []query.Statement, newRow []interface{}, oldRow []interface{}, columns []ColumnDef) error {
 	// Bound recursion: a trigger body re-enters insert/update/deleteLocked,
 	// which fire triggers again. Without this, a self-referential or
-	// mutually-recursive trigger overflows the stack (fatal crash). Guarded by
-	// c.mu, which is held throughout trigger execution.
-	if c.triggerDepth >= maxTriggerRecursionDepth {
+	// mutually-recursive trigger overflows the stack (fatal crash). The depth
+	// travels in ctx: a counter on the catalog was shared by concurrent
+	// statements (a data race, and their triggers added up).
+	depth, _ := ctx.Value(triggerDepthKey{}).(int)
+	if depth >= maxTriggerRecursionDepth {
 		return fmt.Errorf("trigger recursion depth exceeded (%d) executing trigger %s", maxTriggerRecursionDepth, triggerName)
 	}
-	c.triggerDepth++
-	defer func() { c.triggerDepth-- }()
+	ctx = context.WithValue(ctx, triggerDepthKey{}, depth+1)
 
 	ts := c.getCurrentTxn()
 	createdTxn := false
@@ -3189,3 +3190,6 @@ func (c *Catalog) RenameIndex(table, oldName, newName string) error {
 	}
 	return nil
 }
+
+// triggerDepthKey carries the trigger recursion depth of a statement.
+type triggerDepthKey struct{}
