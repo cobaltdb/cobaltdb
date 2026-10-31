@@ -2288,20 +2288,17 @@ func computeAggregateValue(ci selectColInfo, values []interface{}, groupRows [][
 		if ci.isDistinct {
 			values = distinctAggregateValues(values)
 		}
-		var sum float64
+		var acc sumAccumulator
 		var count int64
 		for _, v := range values {
 			if v != nil {
-				if f, ok := toFloat64(v); ok {
-					sum += f
+				if _, ok := toFloat64(v); ok {
+					acc.add(v)
 					count++
 				}
 			}
 		}
-		if count > 0 {
-			return sum / float64(count)
-		}
-		return nil
+		return acc.average(count)
 	case "MIN":
 		var minVal interface{}
 		for _, v := range values {
@@ -2926,23 +2923,20 @@ func (cat *Catalog) computeViewAggregate(fn string, fc *query.FunctionCall, rows
 		}
 		return sacc.result(), nil
 	case "AVG":
-		sum := float64(0)
-		count := 0
+		var acc sumAccumulator
+		var count int64
 		for _, row := range aggregateRows {
 			if len(fc.Args) > 0 {
 				val, err := evaluateExpression(cat, row, columns, fc.Args[0], args)
 				if err == nil && val != nil {
-					if f, ok := toFloat64(val); ok {
-						sum += f
+					if _, ok := toFloat64(val); ok {
+						acc.add(val)
 						count++
 					}
 				}
 			}
 		}
-		if count > 0 {
-			return sum / float64(count), nil
-		}
-		return nil, nil
+		return acc.average(count), nil
 	case "MIN":
 		var minVal interface{}
 		for _, row := range aggregateRows {

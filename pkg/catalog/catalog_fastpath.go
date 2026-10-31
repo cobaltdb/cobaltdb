@@ -295,7 +295,6 @@ func (cat *Catalog) trySimpleAggregateFastPath(stmt *query.SelectStmt, args []in
 	// Streaming aggregate state
 	type aggState struct {
 		count  int64
-		sum    float64
 		hasVal bool
 		genVal interface{}    // for MIN/MAX on non-numeric types (strings)
 		sacc   sumAccumulator // int64-exact SUM accumulation (matches the GROUP BY path)
@@ -372,7 +371,9 @@ func (cat *Catalog) trySimpleAggregateFastPath(stmt *query.SelectStmt, args []in
 			if allOK {
 				for i := range specs {
 					states[i].count += rowCounts[i]
-					states[i].sum += rowSums[i]
+					if rowHasVals[i] {
+						states[i].sacc.add(rowSums[i])
+					}
 					if rowHasVals[i] {
 						states[i].hasVal = true
 					}
@@ -428,7 +429,7 @@ func (cat *Catalog) trySimpleAggregateFastPath(stmt *query.SelectStmt, args []in
 				// sumAccumulator.add → toFloat64 — the same converter here
 				// keeps AVG consistent with SUM across execution paths.
 				if fval, ok := toFloat64(val); ok {
-					states[i].sum += fval
+					states[i].sacc.add(fval)
 					states[i].count++
 					states[i].hasVal = true
 				}
@@ -462,8 +463,8 @@ func (cat *Catalog) trySimpleAggregateFastPath(stmt *query.SelectStmt, args []in
 		case "SUM":
 			resultRow[i] = states[i].sacc.result()
 		case "AVG":
-			if states[i].hasVal && states[i].count > 0 {
-				resultRow[i] = states[i].sum / float64(states[i].count)
+			if states[i].hasVal {
+				resultRow[i] = states[i].sacc.average(states[i].count)
 			}
 		case "MIN", "MAX":
 			if states[i].hasVal {

@@ -637,6 +637,8 @@ type sumAccumulator struct {
 	fsum    float64
 	isFloat bool
 	has     bool
+	scale   int  // most decimals of an added value (see decimalPlaces)
+	inexact bool // a value had more than maxExactDecimals decimals
 }
 
 // add folds one value into the sum. NULLs and non-numeric values are ignored,
@@ -662,12 +664,22 @@ func (a *sumAccumulator) add(v interface{}) {
 			a.isFloat = true
 			a.fsum = float64(a.isum) + f
 			a.has = true
+			a.noteDecimals(v)
 		}
 		return
 	}
 	if f, ok := toFloat64(v); ok {
 		a.fsum += f
 		a.has = true
+		a.noteDecimals(v)
+	}
+}
+
+func (a *sumAccumulator) noteDecimals(v interface{}) {
+	if d, ok := decimalPlaces(v); !ok {
+		a.inexact = true
+	} else if d > a.scale {
+		a.scale = d
 	}
 }
 
@@ -678,6 +690,10 @@ func (a *sumAccumulator) result() interface{} {
 		return nil
 	}
 	if a.isFloat {
+		if !a.inexact {
+			// The exact decimal sum, as for DECIMAL values in MySQL.
+			return roundToDecimals(a.fsum, a.scale)
+		}
 		return a.fsum
 	}
 	return a.isum
@@ -713,19 +729,19 @@ func reduceBasicAggregateWithSeparator(funcName string, values []interface{}, gr
 		}
 		return acc.result()
 	case "AVG":
-		var sum float64
+		var acc sumAccumulator
 		var count int64
 		for _, v := range values {
 			if v == nil {
 				continue
 			}
-			if f, ok := toFloat64(v); ok {
-				sum += f
+			if _, ok := toFloat64(v); ok {
+				acc.add(v)
 				count++
 			}
 		}
 		if count > 0 {
-			return sum / float64(count)
+			return acc.average(count)
 		}
 		return nil
 	case "MIN":

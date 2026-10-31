@@ -118,6 +118,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- DECIMAL arithmetic is exact for values float64 can hold: `0.1 + 0.2 = 0.3`
+  is true, `WHERE price * qty = total` finds its rows, and SUM/AVG of
+  3,000 prices of 0.10 are 300 and 0.1 (they were 299.99999999999... and
+  0.09999999999999991). `+`, `-`, `*` and SUM round a float result to the
+  decimals of their operands and AVG divides the sum in 10^-scale units
+  (`catalog_decimal_round.go`); values with more than 15 decimals (computed
+  DOUBLEs) are left alone.
 - Integer `+`, `-` and `*` whose result does not fit BIGINT fail with
   MySQL's error 1690 ("BIGINT value is out of range"); they returned an
   inexact float (`9223372036854775807 + 1` = 9223372036854776000). DOUBLE

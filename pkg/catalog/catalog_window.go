@@ -714,8 +714,8 @@ func (c *Catalog) evalWindowAggFunc(rows [][]interface{}, colIdx int, entries []
 	case "AVG":
 		if len(we.Args) > 0 && len(entries) > 0 {
 			if len(we.OrderBy) > 0 {
-				sum := 0.0
-				count := 0
+				var acc sumAccumulator
+				var count int64
 				i := 0
 				for i < len(entries) {
 					j := i
@@ -726,45 +726,36 @@ func (c *Catalog) evalWindowAggFunc(rows [][]interface{}, colIdx int, entries []
 						if c.windowEntryPassesFilter(we, entries[k], selectCols, table, args) {
 							val := c.evalWindowExprOnRow(we.Args[0], entries[k].row, selectCols, table, args, entries[k].fullRow)
 							if val != nil {
-								if v, ok := toFloat64(val); ok {
-									sum += v
+								if _, ok := toFloat64(val); ok {
+									acc.add(val)
 									count++
 								}
 							}
 						}
 					}
+					avg := acc.average(count)
 					for k := i; k <= j; k++ {
-						if count > 0 {
-							rows[entries[k].originalIdx][colIdx] = sum / float64(count)
-						} else {
-							rows[entries[k].originalIdx][colIdx] = nil
-						}
+						rows[entries[k].originalIdx][colIdx] = avg
 					}
 					i = j + 1
 				}
 			} else {
-				sum := 0.0
-				count := 0
+				var acc sumAccumulator
+				var count int64
 				for _, entry := range entries {
 					if c.windowEntryPassesFilter(we, entry, selectCols, table, args) {
 						val := c.evalWindowExprOnRow(we.Args[0], entry.row, selectCols, table, args, entry.fullRow)
 						if val != nil {
-							if v, ok := toFloat64(val); ok {
-								sum += v
+							if _, ok := toFloat64(val); ok {
+								acc.add(val)
 								count++
 							}
 						}
 					}
 				}
-				if count > 0 {
-					avg := sum / float64(count)
-					for _, entry := range entries {
-						rows[entry.originalIdx][colIdx] = avg
-					}
-				} else {
-					for _, entry := range entries {
-						rows[entry.originalIdx][colIdx] = nil
-					}
+				avg := acc.average(count)
+				for _, entry := range entries {
+					rows[entry.originalIdx][colIdx] = avg
 				}
 			}
 		}
@@ -1106,22 +1097,20 @@ func (c *Catalog) evalWindowAggFrame(rows [][]interface{}, colIdx int, entries [
 			}
 			result = acc.result()
 		case "AVG":
-			sum := 0.0
-			cnt := 0
+			var acc sumAccumulator
+			var cnt int64
 			for j := start; j <= end; j++ {
 				if !filtered[j] {
 					continue
 				}
 				if vals[j] != nil {
-					if f, ok := toFloat64(vals[j]); ok {
-						sum += f
+					if _, ok := toFloat64(vals[j]); ok {
+						acc.add(vals[j])
 						cnt++
 					}
 				}
 			}
-			if cnt > 0 {
-				result = sum / float64(cnt)
-			}
+			result = acc.average(cnt)
 		case "MIN":
 			for j := start; j <= end; j++ {
 				if !filtered[j] {

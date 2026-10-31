@@ -2670,7 +2670,7 @@ func addValues(a, b interface{}) (interface{}, error) {
 	if !aOk || !bOk {
 		return nil, fmt.Errorf("cannot add non-numeric values")
 	}
-	return aNum + bNum, nil
+	return decimalResult(aNum+bNum, a, b, '+'), nil
 }
 
 // bigintOverflow is MySQL's error 1690 for integer arithmetic whose result
@@ -2720,7 +2720,7 @@ func subtractValues(a, b interface{}) (interface{}, error) {
 	if !aOk || !bOk {
 		return nil, fmt.Errorf("cannot subtract non-numeric values")
 	}
-	return aNum - bNum, nil
+	return decimalResult(aNum-bNum, a, b, '-'), nil
 }
 
 // int64SubChecked returns ai-bi and true, or false when the true difference is
@@ -2793,7 +2793,7 @@ func multiplyValues(a, b interface{}) (interface{}, error) {
 	if !aOk || !bOk {
 		return nil, fmt.Errorf("cannot multiply non-numeric values")
 	}
-	return aNum * bNum, nil
+	return decimalResult(aNum*bNum, a, b, '*'), nil
 }
 
 func divideValues(a, b interface{}) (interface{}, error) {

@@ -128,8 +128,8 @@ func TestV70DataTypes(t *testing.T) {
 	// FO2: Float + Integer
 	check("FO2 float+int", "SELECT 1.5 + 2", "3.5")
 
-	// FO3: Float precision
-	check("FO3 precision", "SELECT 0.1 + 0.2", "0.30000000000000004")
+	// FO3: decimal literals add exactly, as in MySQL
+	check("FO3 precision", "SELECT 0.1 + 0.2", "0.3")
 
 	// ============================================================
 	// === STRING OPERATIONS ===

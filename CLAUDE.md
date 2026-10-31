@@ -671,7 +671,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   int64 range are errors, like MySQL strict mode. Integer arithmetic on integer
   operands that overflows BIGINT fails (1690, `bigintOverflow`); DOUBLE
   operands overflow into floats. The checks ENUM and UNSIGNED imply fail
-  with 1265/1264 (`columnCheckError`), not as CHECK constraints. DECIMAL is not exact (stored as REAL). Columns with
+  with 1265/1264 (`columnCheckError`), not as CHECK constraints. DECIMAL is stored as REAL; `+ - *`, SUM
+  and AVG make it exact where float64 can hold the result by rounding to
+  the operands' decimals (`decimalPlaces`, `decimalResult`,
+  `sumAccumulator.scale`/`average`, `catalog_decimal_round.go`; an AVG
+  path must use `sumAccumulator.average`). Values with more than 15
+  decimals count as DOUBLEs and are not rounded. Columns with
   a recorded declared type also get its size (`declaredLimits`):
   CHAR/VARCHAR(n) characters, TINYINT/SMALLINT/MEDIUMINT ranges, and
   DECIMAL(p,s) rounding and integer digits. INT and INTEGER are 64-bit
