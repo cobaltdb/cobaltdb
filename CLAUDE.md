@@ -578,7 +578,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   the session's table filter (`Session.SetTableFilter`, set by both
   protocols from `Authenticator.HasAnyPrivilegeOnTable`) limits the
   tables and views it lists to those the user holds some privilege on,
-  as in MySQL. ENGINE reads `InnoDB` for compatibility. `COLLATIONS` and
+  as in MySQL. ENGINE reads `InnoDB` for compatibility; TABLE_ROWS is
+  the tree's keys less dead tuples (`estimatedTableRows`). `COLLATIONS` and
   `COLLATION_CHARACTER_SET_APPLICABILITY` list the common utf8mb4
   collations plus every declared one (`reportedCollations`), so joins on
   TABLE_COLLATION keep every table; `KEYWORDS` is `query.Keywords()`.
@@ -878,6 +879,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `Select_scan`/`Select_full_join`
   (`Catalog.ScanCounts`) count full reads; `integration/indexed_join_test.go`
   asserts ORM-shaped queries do none.
+  EXPLAIN (`pkg/engine/explain.go`) reports these choices through
+  `Catalog.TableAccess`/`JoinAccess`; keep them in step with new paths.
   Composite indexes are searched by prefix, unique ones too. AS OF queries
   never use indexes (they hold live rows only). Any change here should be
   run against `integration/index_differential_test.go`.

@@ -1175,7 +1175,8 @@ func TestExplainSelect(t *testing.T) {
 		operations = append(operations, operation)
 	}
 
-	expectedOps := []string{"Seq Scan", "Filter", "Sort", "Limit"}
+	// id > 0 is a primary-key range the read path serves without a scan.
+	expectedOps := []string{"Index Scan", "Filter", "Sort", "Limit"}
 	if len(operations) != len(expectedOps) {
 		t.Errorf("Unexpected operation count: got %d, want %d. Operations: %v", len(operations), len(expectedOps), operations)
 	}

@@ -164,11 +164,28 @@ func (db *DB) buildSelectPlan(stmt *query.SelectStmt, pb *planBuilder, parentID 
 	return currentID
 }
 
-// buildTableScanPlan builds a plan node for a table scan
+// buildTableScanPlan builds the plan node of how a read of tableRef
+// filtered by where finds its rows. A base table reports the access path
+// the catalog's read paths take (catalog.TableAccess); views, derived
+// tables and CTEs fall back to the optimizer's estimate.
 func (db *DB) buildTableScanPlan(tableRef *query.TableRef, where query.Expression, pb *planBuilder, parentID int) int {
 	tableName := tableRef.Name
 	if tableRef.Alias != "" {
 		tableName = tableRef.Alias
+	}
+
+	if db.catalog != nil && tableRef.Subquery == nil && tableRef.SubqueryStmt == nil {
+		if _, err := db.catalog.GetTable(tableRef.Name); err == nil {
+			index, indexed, rows := db.catalog.TableAccess(tableRef.Name, tableRef.Alias, where)
+			if !indexed {
+				return pb.addNode(parentID, "Seq Scan", tableName, float64(rows), rows)
+			}
+			detail := tableName
+			if index != "" {
+				detail += " (index: " + index + ")"
+			}
+			return pb.addNode(parentID, "Index Scan", detail, float64(rows)*0.5, rows)
+		}
 	}
 
 	rows := db.estimateTableRows(tableRef.Name)
@@ -216,8 +233,22 @@ func (db *DB) buildJoinPlan(join *query.JoinClause, leftID int, pb *planBuilder,
 		joinTypeStr = "Natural " + joinTypeStr
 	}
 
-	// Build right side scan
-	rightID := db.buildTableScanPlan(join.Table, nil, pb, parentID)
+	// Build right side: lookups through an index for an ON equality
+	// (catalog.JoinAccess), else a scan
+	rightID := 0
+	if db.catalog != nil {
+		if idx := db.catalog.JoinAccess(join); idx != "" {
+			name := join.Table.Name
+			if join.Table.Alias != "" {
+				name = join.Table.Alias
+			}
+			leftRows := pb.getNodeRows(leftID)
+			rightID = pb.addNode(parentID, "Index Lookup", name+" (index: "+idx+")", float64(leftRows)*0.5, leftRows)
+		}
+	}
+	if rightID == 0 {
+		rightID = db.buildTableScanPlan(join.Table, nil, pb, parentID)
+	}
 
 	// Join condition detail
 	joinDetail := ""
@@ -405,6 +436,7 @@ func (db *DB) buildUpdatePlan(stmt *query.UpdateStmt) *QueryPlan {
 		detail += " SET " + strings.Join(sets, ", ")
 	}
 	pb.addNode(0, "Update", detail, cost, rows)
+	db.addWriteAccessNode(pb, stmt.Table, stmt.Where)
 	if stmt.Where != nil {
 		filterDetail := expressionToString(stmt.Where)
 		pb.addNode(1, "Filter", filterDetail, float64(rows)*0.5, rows)
@@ -429,11 +461,36 @@ func (db *DB) buildDeletePlan(stmt *query.DeleteStmt) *QueryPlan {
 		cost = float64(rows) * 3.0
 	}
 	pb.addNode(0, "Delete", tableName, cost, rows)
+	db.addWriteAccessNode(pb, stmt.Table, stmt.Where)
 	if stmt.Where != nil {
 		filterDetail := expressionToString(stmt.Where)
 		pb.addNode(1, "Filter", filterDetail, float64(rows)*0.5, rows)
 	}
 	return &QueryPlan{Nodes: pb.nodes}
+}
+
+// addWriteAccessNode adds, below an UPDATE/DELETE node, how the statement
+// finds its rows (catalog.TableAccess), and sets the statement's row
+// estimate to the candidates of an index lookup.
+func (db *DB) addWriteAccessNode(pb *planBuilder, tableName string, where query.Expression) {
+	if db.catalog == nil || len(pb.nodes) == 0 {
+		return
+	}
+	if _, err := db.catalog.GetTable(tableName); err != nil {
+		return
+	}
+	index, indexed, rows := db.catalog.TableAccess(tableName, "", where)
+	if !indexed {
+		pb.addNode(1, "Seq Scan", tableName, float64(rows), rows)
+		return
+	}
+	detail := tableName
+	if index != "" {
+		detail += " (index: " + index + ")"
+	}
+	pb.addNode(1, "Index Scan", detail, float64(rows)*0.5, rows)
+	pb.nodes[0].Rows = rows
+	pb.nodes[0].Cost = float64(rows) * 3.0
 }
 
 // max returns the maximum of two int64 values

@@ -157,7 +157,7 @@ func (c *Catalog) informationSchemaResult(table string) (*cteResultSet, error) {
 				created = time.Unix(0, t.CreatedAt).UTC().Format("2006-01-02 15:04:05")
 			}
 			add(informationSchemaCatalog, schema, t.Name, "BASE TABLE", "InnoDB", int64(10), "Dynamic",
-				nil, nil, nil, nil, nil, nil, autoInc, created, nil, nil, tableCollation(t), nil, "", "")
+				c.estimatedTableRows(t), nil, nil, nil, nil, nil, autoInc, created, nil, nil, tableCollation(t), nil, "", "")
 		}
 		for _, name := range c.sortedViewNames() {
 			add(informationSchemaCatalog, schema, name, "VIEW", nil, nil, nil, nil, nil, nil, nil, nil, nil,
@@ -857,4 +857,28 @@ func mysqlTemporalFunction(text string) string {
 		}
 	}
 	return text
+}
+
+// estimatedTableRows is TABLE_ROWS: the keys of the table's trees less
+// the tombstones autovacuum counts. Like InnoDB's, it is an estimate
+// (GUI clients show it as the table's size; NULL showed nothing).
+func (c *Catalog) estimatedTableRows(t *TableDef) int64 {
+	var n int64
+	if tree, ok := c.tableTrees[t.Name]; ok {
+		n = int64(tree.Size())
+	}
+	if t.Partition != nil {
+		for name, tree := range c.tableTrees {
+			if strings.HasPrefix(name, t.Name+":") {
+				n += int64(tree.Size())
+			}
+		}
+	}
+	c.vacuumMu.RLock()
+	n -= c.deadTuples[t.Name]
+	c.vacuumMu.RUnlock()
+	if n < 0 {
+		n = 0
+	}
+	return n
 }

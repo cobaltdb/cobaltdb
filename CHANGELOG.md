@@ -118,6 +118,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- EXPLAIN reports the access path the read paths take
+  (`Catalog.TableAccess`, `Catalog.JoinAccess`): an index or primary-key
+  lookup with its candidate count, a join's index lookups, or a scan with
+  the table's row count. It asked the optimizer package, which execution
+  does not use, and printed "Seq Scan" with a guessed 1,000 rows for
+  queries served by an index. `information_schema.TABLES.TABLE_ROWS` is
+  filled (an estimate, like InnoDB's) instead of NULL.
 - **Foreign keys could be violated by concurrent transactions.** A
   transaction inserting a child of a parent another transaction deleted
   committed a child row without its parent, whichever committed first.
