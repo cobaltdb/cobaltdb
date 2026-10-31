@@ -377,6 +377,8 @@ func (c *Catalog) putTxnState(ts *catalogTxnState) {
 	ts.directWAL = false
 	ts.writeSchemaSeq, ts.hasWriteSchemaSeq = 0, false
 	ts.writtenTrees.Store(nil)
+	ts.fkChildScans = ts.fkChildScans[:0]
+	ts.readOrder = ts.readOrder[:0]
 	for k := range ts.readValues {
 		delete(ts.readValues, k)
 	}
@@ -537,7 +539,7 @@ func (c *Catalog) CommitTransaction() error {
 			// Fast path: single-row transaction with no index updates and no
 			// UNIQUE constraint to re-validate.
 			// Bypass all batch-map allocations for the common case.
-			if len(ts.pendingWrites) == 1 && len(ts.pendingWrites[0].IndexUpdates) == 0 && uniqSnap == nil {
+			if len(ts.pendingWrites) == 1 && len(ts.pendingWrites[0].IndexUpdates) == 0 && uniqSnap == nil && c.readsInWriteShard(ts) {
 				pw := ts.pendingWrites[0]
 				shard := c.commitLockIdx(pw.TreeName, pw.Key)
 				c.commitMu[shard].Lock()
@@ -548,6 +550,10 @@ func (c *Catalog) CommitTransaction() error {
 				if c.schemaChangedSince(ts) {
 					c.commitMu[shard].Unlock()
 					return fmt.Errorf("%w: the schema of a table this transaction writes changed", txn.ErrConflict)
+				}
+				if c.fkChildrenAppeared(ts) {
+					c.commitMu[shard].Unlock()
+					return fmt.Errorf("%w: a row now references a row this transaction deletes or changes", txn.ErrConflict)
 				}
 
 				// Validate reads using cached tree references (no c.mu needed).
@@ -597,6 +603,7 @@ func (c *Catalog) CommitTransaction() error {
 						return fmt.Errorf("failed to apply vector index update for %s: %w", pw.TreeName, vecErr)
 					}
 				}
+				c.noteCommittedTables(ts)
 				c.commitMu[shard].Unlock()
 				ts.pendingWrites = ts.pendingWrites[:0]
 				ts.writtenTrees.Store(nil)
@@ -766,6 +773,9 @@ func (c *Catalog) applyCommittedBatchWrites(
 	if c.schemaChangedSince(ts) {
 		return fmt.Errorf("%w: the schema of a table this transaction writes changed", txn.ErrConflict)
 	}
+	if c.fkChildrenAppeared(ts) {
+		return fmt.Errorf("%w: a row now references a row this transaction deletes or changes", txn.ErrConflict)
+	}
 
 	// Validate reads and commit through the Manager while holding locks.
 	if len(ts.readValues) > 0 {
@@ -835,6 +845,7 @@ func (c *Catalog) applyCommittedBatchWrites(
 			return fmt.Errorf("failed to apply vector index updates: %w", vecErr)
 		}
 	}
+	c.noteCommittedTables(ts)
 	ts.pendingWrites = ts.pendingWrites[:0]
 	ts.writtenTrees.Store(nil)
 	ts.pendingWriteMap = nil
@@ -2060,14 +2071,16 @@ func (c *Catalog) Savepoint(name string) error {
 	if !c.isCurrentTxnActive() {
 		return fmt.Errorf("SAVEPOINT can only be used within a transaction")
 	}
-	pwPos := 0
+	pwPos, readPos := 0, 0
 	if ts := c.getCurrentTxn(); ts != nil {
 		pwPos = len(ts.pendingWrites)
+		readPos = len(ts.readOrder)
 	}
 	sps := append(c.getCurrentTxnSavepoints(), savepointEntry{
 		name:            name,
 		undoPos:         len(c.getCurrentTxnUndoLog()),
 		pendingWritePos: pwPos,
+		readPos:         readPos,
 	})
 	c.setCurrentTxnSavepoints(sps)
 	return nil
@@ -2149,7 +2162,7 @@ func (c *Catalog) RollbackToSavepoint(name string) error {
 					ts.pendingWrites = ts.pendingWrites[:pwPos]
 				}
 				rebuildPendingWriteMap(ts)
-				reconcileManagerWriteSetAfterSavepoint(ts, tail)
+				reconcileManagerWriteSetAfterSavepoint(ts, tail, sps[spIdx].readPos)
 			}
 			c.setCurrentTxnSavepoints(sps[:spIdx+1])
 			return rollbackErr
@@ -2168,7 +2181,7 @@ func (c *Catalog) RollbackToSavepoint(name string) error {
 			ts.pendingWrites = ts.pendingWrites[:pwPos]
 		}
 		rebuildPendingWriteMap(ts)
-		reconcileManagerWriteSetAfterSavepoint(ts, tail)
+		reconcileManagerWriteSetAfterSavepoint(ts, tail, sps[spIdx].readPos)
 	}
 	// Remove savepoints after this one (but keep the current savepoint)
 	c.setCurrentTxnSavepoints(sps[:spIdx+1])
@@ -2181,7 +2194,7 @@ func (c *Catalog) RollbackToSavepoint(name string) error {
 // removes the key entirely if it was only written after the savepoint. Without
 // this, a savepoint-rolled-back row stays in the manager WriteSet and is
 // WAL-logged / version-published at COMMIT, so it resurrects on crash recovery.
-func reconcileManagerWriteSetAfterSavepoint(ts *catalogTxnState, tail []PendingWrite) {
+func reconcileManagerWriteSetAfterSavepoint(ts *catalogTxnState, tail []PendingWrite, readPos int) {
 	if ts == nil || len(tail) == 0 {
 		return
 	}
@@ -2191,10 +2204,31 @@ func reconcileManagerWriteSetAfterSavepoint(ts *catalogTxnState, tail []PendingW
 	// *different* value than the read pre-image. Leaving the stale read in
 	// readValues makes the commit-time read-validation see current != read and
 	// raise a spurious ErrConflict. Drop read entries for rolled-back keys.
+	// Only reads made after the savepoint: a key read before it (and written
+	// by a statement the rollback keeps) still depends on that read. Dropping
+	// it lost updates: UPDATE c SET n = n + 1, SAVEPOINT, UPDATE c again,
+	// ROLLBACK TO SAVEPOINT left the first increment unvalidated.
 	if len(ts.readValues) > 0 {
-		for i := range tail {
-			delete(ts.readValues, txn.WriteKey{TreeName: tail[i].TreeName, Key: tail[i].Key})
+		if readPos < 0 || readPos > len(ts.readOrder) {
+			readPos = len(ts.readOrder)
 		}
+		later := make(map[txn.WriteKey]bool, len(ts.readOrder)-readPos)
+		for _, wk := range ts.readOrder[readPos:] {
+			later[wk] = true
+		}
+		for i := range tail {
+			wk := txn.WriteKey{TreeName: tail[i].TreeName, Key: tail[i].Key}
+			if later[wk] {
+				delete(ts.readValues, wk)
+			}
+		}
+		kept := ts.readOrder[:readPos]
+		for _, wk := range ts.readOrder[readPos:] {
+			if _, ok := ts.readValues[wk]; ok {
+				kept = append(kept, wk)
+			}
+		}
+		ts.readOrder = kept
 	}
 	mt, ok := ts.managerTxn.(*txn.Transaction)
 	if !ok || mt == nil {
@@ -2292,6 +2326,7 @@ func (c *Catalog) recordManagerRead(treeName string, key string, valueData []byt
 			return
 		}
 		ts.readValues[wk2] = valueData
+		ts.readOrder = append(ts.readOrder, wk2)
 		// Cache tree reference so CommitTransaction doesn't need c.mu.
 		if ts.treeCache == nil {
 			ts.treeCache = make(map[string]btree.TreeStore, 4)
@@ -2335,6 +2370,7 @@ func (c *Catalog) recordManagerReadTs(ts *catalogTxnState, treeName string, key 
 		return
 	}
 	ts.readValues[wk2] = valueData
+	ts.readOrder = append(ts.readOrder, wk2)
 	if ts.treeCache == nil {
 		ts.treeCache = make(map[string]btree.TreeStore, 4)
 	}

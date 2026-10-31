@@ -376,6 +376,12 @@ type catalogTxnState struct {
 	// pendingWrites itself is appended and cleared without c.mu. Cleared
 	// when the transaction ends; a rolled-back savepoint leaves it longer.
 	writtenTrees atomic.Pointer[[]string]
+	// fkChildScans are the parent-side foreign key checks COMMIT repeats
+	// when a child table was committed to meanwhile (catalog_fk_commit.go).
+	fkChildScans []fkChildScan
+	// readOrder lists readValues' keys in the order they were first read,
+	// so ROLLBACK TO SAVEPOINT can tell reads made after the savepoint.
+	readOrder []txn.WriteKey
 }
 
 // getPendingWriteMap returns the pending-write map, building it lazily from
@@ -606,6 +612,7 @@ type savepointEntry struct {
 	name            string
 	undoPos         int // Position in undoLog at time of savepoint creation
 	pendingWritePos int // Position in pendingWrites at time of savepoint creation (buffered mode)
+	readPos         int // Position in the transaction's readOrder at savepoint creation
 }
 
 // cteResultSet holds pre-computed results for recursive CTEs

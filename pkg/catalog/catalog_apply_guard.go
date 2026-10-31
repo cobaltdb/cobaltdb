@@ -23,6 +23,9 @@ import (
 type applyGuard struct {
 	active  atomic.Int64
 	version atomic.Uint64
+	// commits counts committed transactions that wrote the table
+	// (catalog_fk_commit.go).
+	commits atomic.Uint64
 }
 
 // applyGuardFor returns the guard of a lower-case logical table name.

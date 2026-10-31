@@ -110,6 +110,14 @@ The Catalog is the central execution engine. It manages tables, indexes, and exe
   first buffered write predates a schema change of its table fails with
   ErrConflict (`schemaChangedSince`): its rows and index updates were built
   for the old schema.
+- Foreign keys under concurrency (`catalog_fk_commit.go`): a buffered child
+  write puts its parent row in the read set (`lockParentRead`; the
+  single-row commit fast path is used only when all reads share the
+  write's lock shard, `readsInWriteShard`), and `findReferencingRows`
+  notes the child table's commit count (`noteFKChildScan`); COMMIT
+  re-scans a child table committed to meanwhile (`fkChildrenAppeared`).
+  ROLLBACK TO SAVEPOINT drops only reads made after the savepoint
+  (`readOrder`, `savepointEntry.readPos`).
 
 **Main Execution Paths:**
 - `selectLocked` - Simple SELECT execution (dispatches to helpers)

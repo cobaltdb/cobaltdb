@@ -627,6 +627,9 @@ func (fke *ForeignKeyEnforcer) findReferencingRows(tableName string, fk ForeignK
 	if !exists {
 		return result, nil // Table has no committed data
 	}
+	// A child committed by another transaction after this look would be
+	// missed: COMMIT looks again (catalog_fk_commit.go).
+	fke.catalog.noteFKChildScan(fke.catalog.getCurrentTxn(), table, tree, fkColIndices, pkValues)
 
 	// An index on exactly the foreign key columns finds the referencing
 	// rows without scanning the table (every parent DELETE/UPDATE used to

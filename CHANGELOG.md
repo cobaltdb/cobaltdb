@@ -118,6 +118,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **Foreign keys could be violated by concurrent transactions.** A
+  transaction inserting a child of a parent another transaction deleted
+  committed a child row without its parent, whichever committed first.
+  A buffered child write now adds its parent row to the read set, and a
+  parent delete or key change looks for new children at COMMIT; the losing
+  transaction fails with a conflict (`catalog_fk_commit.go`).
+- **ROLLBACK TO SAVEPOINT lost concurrent updates.** It dropped from the
+  read set every key a rolled-back statement wrote, also keys an earlier
+  statement had read and written, so `UPDATE c SET n = n + 1; SAVEPOINT s;
+  ...; ROLLBACK TO SAVEPOINT s; COMMIT` lost increments (153 of 240 in a
+  test). Only reads made after the savepoint are dropped now.
 - **Duplicate AUTO_INCREMENT keys under concurrent transactions.** A
   rollback (of a transaction, a savepoint or a failed statement) set the
   table's counter back, and values other transactions had taken meanwhile

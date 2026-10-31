@@ -471,6 +471,7 @@ func (c *Catalog) checkConstraintsForUpdate(table *TableDef, tree btree.TreeStor
 		if !found {
 			return childForeignKeyError(table, fk, fmt.Sprintf("FOREIGN KEY constraint failed: key %v not found in referenced table %s", fkValues, fk.ReferencedTable))
 		}
+		c.lockParentRead(ts, refSnap.table, refSnap.tree, pendingParents, refColumns, fkValues)
 	}
 
 	return nil
