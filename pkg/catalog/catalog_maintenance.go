@@ -1169,9 +1169,12 @@ func (c *Catalog) LoadData(dir string) error {
 	return nil
 }
 
+// Vacuum removes expired tombstones from every table tree. Like
+// VacuumTable it holds the catalog lock shared: rows are deleted in place,
+// each under its commit lock.
 func (c *Catalog) Vacuum(retentionHorizon time.Duration) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 
 	horizonSec := time.Now().Add(-retentionHorizon).Unix()
 	for name := range c.tableTrees {
@@ -1189,9 +1192,14 @@ func (c *Catalog) Vacuum(retentionHorizon time.Duration) error {
 
 // VacuumTable vacuums a specific table and its partitions. retentionHorizon specifies
 // the minimum age of a soft-deleted row before it is physically removed.
+//
+// It holds the catalog lock shared, so statements keep running while a
+// large table is scanned (autovacuum runs it in the background): the
+// tree is concurrent, and each row is removed under its commit lock only
+// if it still holds the scanned tombstone.
 func (c *Catalog) VacuumTable(tableName string, retentionHorizon time.Duration) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 
 	table, err := c.getTableLocked(tableName)
 	if err != nil {
@@ -1234,12 +1242,18 @@ func vacuumExtractDeletedAt(data []byte) (int64, bool) {
 //
 // A row is deleted only if it still holds the scanned tombstone, checked under
 // the row's commit lock, so a concurrent COMMIT that rewrote the key is kept.
-// Must be called with c.mu held (write lock).
+// Must be called with c.mu held (a read lock is enough).
 func (c *Catalog) vacuumTreeLocked(name string, horizonSec int64) error {
 	tree, exists := c.tableTrees[name]
 	if !exists {
 		return nil
 	}
+
+	// Commits go on during the scan; tombstones they write after this
+	// point are kept in the count.
+	c.vacuumMu.RLock()
+	deadBefore := c.deadTuples[name]
+	c.vacuumMu.RUnlock()
 
 	iter, err := tree.Scan(nil, nil)
 	if err != nil {
@@ -1251,7 +1265,7 @@ func (c *Catalog) vacuumTreeLocked(name string, horizonSec int64) error {
 		value []byte
 	}
 	var dead []entry
-	var liveCount int64
+	var liveCount, retained int64
 	for iter.HasNext() {
 		key, value, iterErr := iter.Next()
 		if iterErr != nil {
@@ -1268,6 +1282,9 @@ func (c *Catalog) vacuumTreeLocked(name string, horizonSec int64) error {
 			dead = append(dead, entry{key: append([]byte(nil), key...), value: append([]byte(nil), value...)})
 			continue
 		}
+		if ok && deletedAt > 0 {
+			retained++ // within the retention horizon
+		}
 		liveCount++
 	}
 	iter.Close()
@@ -1280,8 +1297,12 @@ func (c *Catalog) vacuumTreeLocked(name string, horizonSec int64) error {
 
 	c.ensureVacuumMaps()
 	c.vacuumMu.Lock()
-	c.deadTuples[name] = 0
-	c.liveTuples[name] = liveCount
+	newer := c.deadTuples[name] - deadBefore
+	if newer < 0 {
+		newer = 0
+	}
+	c.deadTuples[name] = retained + newer
+	c.liveTuples[name] = liveCount - retained
 	c.vacuumMu.Unlock()
 
 	return nil
@@ -1308,6 +1329,75 @@ func (c *Catalog) vacuumDeleteIfUnchanged(tree btree.TreeStore, treeName string,
 	return nil
 }
 
+// noteCommittedTombstones counts the soft-deleted rows a commit wrote as
+// dead tuples. Only the direct DELETE path counted them, and a disk
+// database commits every DELETE through a transaction, so autovacuum never
+// found a table to vacuum and deleted rows piled up in memory and on disk.
+// Only a key's last write counts (a DELETE then INSERT of it is live).
+func (c *Catalog) noteCommittedTombstones(ts *catalogTxnState) {
+	type treeKey struct{ tree, key string }
+	var last map[treeKey]int
+	if len(ts.pendingWrites) > 1 {
+		last = make(map[treeKey]int, len(ts.pendingWrites))
+		for i, pw := range ts.pendingWrites {
+			last[treeKey{pw.TreeName, pw.Key}] = i
+		}
+	}
+	var dead map[string]int64
+	for i, pw := range ts.pendingWrites {
+		if last != nil && last[treeKey{pw.TreeName, pw.Key}] != i {
+			continue
+		}
+		if bytesContainDeletedAt(pw.Value) {
+			if dead == nil {
+				dead = make(map[string]int64)
+			}
+			dead[pw.TreeName]++
+		}
+	}
+	if dead == nil {
+		return
+	}
+	c.vacuumMu.Lock()
+	for name, n := range dead {
+		c.deadTuples[name] += n
+	}
+	c.vacuumMu.Unlock()
+}
+
+// CountDeadTuples sets each table tree's dead-tuple count from its
+// soft-deleted rows. The counts are kept in memory only, so after an open
+// autovacuum saw no dead rows until new deletes passed its threshold.
+func (c *Catalog) CountDeadTuples() {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	counts := make(map[string]int64, len(c.tableTrees))
+	for name, tree := range c.tableTrees {
+		iter, err := tree.Scan(nil, nil)
+		if err != nil {
+			continue
+		}
+		var n int64
+		for iter.HasNext() {
+			key, value, err := iter.Next()
+			if err != nil || key == nil {
+				break
+			}
+			if bytesContainDeletedAt(value) {
+				n++
+			}
+		}
+		iter.Close()
+		counts[name] = n
+	}
+	c.ensureVacuumMaps()
+	c.vacuumMu.Lock()
+	for name, n := range counts {
+		c.deadTuples[name] = n
+	}
+	c.vacuumMu.Unlock()
+}
+
 // GetDeadTupleRatio returns the ratio of dead tuples to total tuples for a table.
 // A ratio of 0.0 means no dead tuples; 1.0 means all tuples are dead.
 func (c *Catalog) GetDeadTupleRatio(tableName string) float64 {
@@ -1329,14 +1419,27 @@ func (c *Catalog) deadTupleRatioLocked(tableName string) float64 {
 	}
 	c.vacuumMu.RLock()
 	defer c.vacuumMu.RUnlock()
-	var dead, live int64
+	// The trees' key counts are the total: live tuples are counted only by
+	// the direct INSERT path and vacuum, so dead/(dead+live) read 1.0 for
+	// any table written through transactions.
+	var dead, total int64
 	for _, name := range names {
 		dead += c.deadTuples[name]
-		live += c.liveTuples[name]
+		if tree, ok := c.tableTrees[name]; ok {
+			total += int64(tree.Size())
+		}
 	}
-	total := dead + live
 	if total == 0 {
+		total = dead
+		for _, name := range names {
+			total += c.liveTuples[name]
+		}
+	}
+	if total == 0 || dead == 0 {
 		return 0
+	}
+	if dead > total {
+		return 1
 	}
 	return float64(dead) / float64(total)
 }

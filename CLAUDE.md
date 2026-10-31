@@ -969,7 +969,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   the rollback journal restores the last consistent image.
 - **VACUUM deletes in place** — it removes expired tombstones from the
   existing tree (`vacuumTreeLocked`, each key under its commit lock and only
-  if unchanged). Never swap a table or index tree for a new one while
+  if unchanged), holding `c.mu` shared. Autovacuum picks tables by dead
+  tuples over the trees' key counts (`deadTupleRatioLocked`); commits count
+  the tombstones they write (`noteCommittedTombstones`), the direct DELETE
+  path counts its own, and `CountDeadTuples` recounts them on open. A new
+  path that writes tombstones must count them, or they are never vacuumed. Never swap a table or index tree for a new one while
   transactions may hold it: their COMMIT applies to the tree they cached.
 - **Table size (~4 GiB serialized per table/index tree, RAM-bound)** — each
   tree is persisted as one blob. Small trees list their data pages in the root

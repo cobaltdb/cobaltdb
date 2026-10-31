@@ -118,6 +118,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- Autovacuum never ran on disk databases, so deleted rows stayed in
+  memory and in the data file for good (a table with 2,000 live rows held
+  31,000 entries after 15 minutes of churn, and the server's memory grew
+  without bound). Only the direct DELETE path counted dead tuples, and a
+  disk database commits every DELETE through a transaction; commits now
+  count the tombstones they write (`noteCommittedTombstones`), an open
+  recounts them (`Catalog.CountDeadTuples`), and the dead-tuple ratio is
+  taken against the trees' key counts. VACUUM holds the catalog lock
+  shared, so statements keep running while a large table is vacuumed.
 - EXPLAIN reports the access path the read paths take
   (`Catalog.TableAccess`, `Catalog.JoinAccess`): an index or primary-key
   lookup with its candidate count, a join's index lookups, or a scan with

@@ -604,6 +604,7 @@ func (c *Catalog) CommitTransaction() error {
 					}
 				}
 				c.noteCommittedTables(ts)
+				c.noteCommittedTombstones(ts)
 				c.commitMu[shard].Unlock()
 				ts.pendingWrites = ts.pendingWrites[:0]
 				ts.writtenTrees.Store(nil)
@@ -846,6 +847,7 @@ func (c *Catalog) applyCommittedBatchWrites(
 		}
 	}
 	c.noteCommittedTables(ts)
+	c.noteCommittedTombstones(ts)
 	ts.pendingWrites = ts.pendingWrites[:0]
 	ts.writtenTrees.Store(nil)
 	ts.pendingWriteMap = nil
