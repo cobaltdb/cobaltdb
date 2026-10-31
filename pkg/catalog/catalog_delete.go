@@ -237,7 +237,7 @@ func (c *Catalog) scanDeleteEntries(ctx context.Context, stmt *query.DeleteStmt,
 					// A missing row is recorded too (as nil): if a concurrent
 					// transaction inserts it, COMMIT fails with a conflict
 					// rather than this transaction acting on a stale absence.
-					c.recordManagerReadTs(ts, treeName, pkStr, valueData)
+					c.recordManagerReadTs(ts, treeName, pkStr, valueData, tree)
 				}
 				if !found {
 					continue
@@ -292,7 +292,7 @@ func (c *Catalog) scanDeleteEntries(ctx context.Context, stmt *query.DeleteStmt,
 			}
 
 			if !fromPending && useBuffer {
-				c.recordManagerReadTs(ts, treeName, k, valueData)
+				c.recordManagerReadTs(ts, treeName, k, valueData, tree)
 			}
 
 			keyCopy := make([]byte, len(k))

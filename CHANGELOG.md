@@ -118,6 +118,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **Index corruption under concurrent CREATE INDEX.** A transaction's
+  buffered writes carry the index updates of the indexes that existed when
+  they were buffered; an index created before its COMMIT never got the
+  transaction's rows (CHECK TABLE: entries missing, entries without a
+  matching row), so lookups through it returned wrong rows. Such a COMMIT
+  now fails with a retryable conflict (autocommit statements retry), and
+  CREATE INDEX excludes commits while it builds (`indexCreatedSince`).
+- Three data races found with a race-enabled server under DML+DDL load:
+  a lock-free scan read the catalog's tree map while DDL wrote it (the
+  server died with "concurrent map read and map write"); the DDL guard
+  read other transactions' pending-write slices, which commits clear
+  without the catalog lock; DROP COLUMN shifted the column slice in place
+  under ANALYZE's lock-free scan (it now builds a new slice).
 - **The server could freeze for good.** The auto-vacuum job (every minute)
   read-locked the catalog twice (`ListTablesNeedingVacuum` ->
   `GetDeadTupleRatio` -> `GetTable`); a DDL statement queued for the write

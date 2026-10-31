@@ -366,6 +366,15 @@ type catalogTxnState struct {
 	valueDataBuf    []byte                             // reused per-transaction buffer for encoded row values
 	treeCache       map[string]btree.TreeStore         // cached tree references to avoid c.mu in commit
 	pendingBytes    int64                              // approximate size of pendingWrites (see appendPendingWriteTs)
+	// writeIndexSeq is Catalog.indexSeq at the first buffered write (valid
+	// when hasWriteIndexSeq); see indexCreatedSince.
+	writeIndexSeq    uint64
+	hasWriteIndexSeq bool
+	// writtenTrees lists the trees the transaction has buffered writes to,
+	// published atomically for other goroutines (pendingWritesToTableLocked):
+	// pendingWrites itself is appended and cleared without c.mu. Cleared
+	// when the transaction ends; a rolled-back savepoint leaves it longer.
+	writtenTrees atomic.Pointer[[]string]
 }
 
 // getPendingWriteMap returns the pending-write map, building it lazily from
@@ -502,6 +511,17 @@ type Catalog struct {
 	// c.mu. Internal reads inside a write (subqueries, triggers) use the
 	// *Locked helpers, never Select, so a writer never re-enters it.
 	forUpdateMu sync.RWMutex
+
+	// indexSeq numbers index creations; indexCreatedAt maps a lower-case
+	// table name to the number of its newest index. A transaction's
+	// buffered writes carry the index updates of the indexes that existed
+	// when they were buffered, so one that commits after an index on its
+	// table was created would leave that index without its rows: COMMIT
+	// fails with a conflict instead (indexCreatedSince). CreateIndex holds
+	// forUpdateMu exclusively, so its build cannot interleave with a
+	// commit's check and apply.
+	indexSeq       atomic.Uint64
+	indexCreatedAt sync.Map
 
 	// Dead tuple tracking for AutoVacuum
 	deadTuples map[string]int64 // table name -> count of soft-deleted rows
@@ -2443,7 +2463,7 @@ func (c *Catalog) recordForUpdateReads(table *TableDef, stmt *query.SelectStmt, 
 		if vrow.Version.CreatedAt > queryTime.Unix() {
 			return txn.ErrConflict
 		}
-		c.recordManagerRead(table.Name, string(key), valueData)
+		c.recordManagerRead(table.Name, string(key), valueData, tree)
 	}
 	return nil
 }

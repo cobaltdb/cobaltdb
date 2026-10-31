@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -70,5 +71,131 @@ func TestPrimaryKeyUpdatesDoNotDeadlockWithDDL(t *testing.T) {
 	}
 	if got := rowsToStr(t, db, ctx, "SELECT COUNT(*) FROM cpk"); got != "50" {
 		t.Errorf("rows: %s", got)
+	}
+}
+
+// A transaction's buffered writes carry the index updates of the indexes
+// that existed when they were buffered. An index created before its COMMIT
+// was left without the transaction's rows (CHECK TABLE: entries missing and
+// entries without a matching row). Such a COMMIT now fails with a conflict
+// (retryable), and the index stays consistent.
+func TestCommitAfterCreateIndexKeepsIndexConsistent(t *testing.T) {
+	db, err := engine.Open(filepath.Join(t.TempDir(), "ci.db"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	mustExec(t, db, ctx, "CREATE TABLE acct (id INT PRIMARY KEY, bal INT)")
+	mustExec(t, db, ctx, "INSERT INTO acct VALUES (1, 10), (2, 20)")
+
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, "UPDATE acct SET bal = 11 WHERE id = 1"); err != nil {
+		t.Fatal(err)
+	}
+	// Another connection (catalog transaction state is per goroutine).
+	done := make(chan error)
+	go func() {
+		_, err := db.Exec(ctx, "CREATE INDEX ix_bal ON acct (bal)")
+		done <- err
+	}()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err == nil || !strings.Contains(err.Error(), "conflict") {
+		t.Errorf("COMMIT after CREATE INDEX: %v, want a conflict", err)
+	}
+	if got := rowsToStr(t, db, ctx, "CHECK TABLE acct"); !strings.Contains(got, "OK") {
+		t.Errorf("CHECK TABLE: %s", got)
+	}
+	// Autocommit statements retry and succeed; a transaction begun after
+	// the index commits.
+	mustExec(t, db, ctx, "UPDATE acct SET bal = 12 WHERE id = 1")
+	tx, err = db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, "UPDATE acct SET bal = 21 WHERE id = 2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if got := rowsToStr(t, db, ctx, "SELECT id FROM acct WHERE bal = 21"); got != "2" {
+		t.Errorf("lookup through the index: %q", got)
+	}
+	if got := rowsToStr(t, db, ctx, "CHECK TABLE acct"); !strings.Contains(got, "OK") {
+		t.Errorf("CHECK TABLE: %s", got)
+	}
+}
+
+// Transfers in transactions while other goroutines create and drop indexes
+// on the table, add and drop columns, rename tables and run ANALYZE: the
+// total is conserved, every index matches its rows, and (under -race) no
+// unsynchronized access (DROP COLUMN shifted a column slice ANALYZE was
+// reading; the DDL guard read other transactions' pending writes; a
+// lock-free scan read the catalog's tree map while DDL wrote it, a fatal
+// concurrent map access).
+func TestTransfersWithConcurrentDDL(t *testing.T) {
+	db, err := engine.Open(filepath.Join(t.TempDir(), "tr.db"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	const n, start = 20, 1000
+	mustExec(t, db, ctx, "CREATE TABLE acct (id INT PRIMARY KEY, bal INT NOT NULL, note VARCHAR(20))")
+	for i := 1; i <= n; i++ {
+		mustExec(t, db, ctx, fmt.Sprintf("INSERT INTO acct VALUES (%d, %d, 'n')", i, start))
+	}
+	mustExec(t, db, ctx, "CREATE TABLE side (id INT PRIMARY KEY, v INT)")
+	mustExec(t, db, ctx, "CREATE TABLE ren_a (id INT PRIMARY KEY)")
+	var stop atomic.Bool
+	var wg sync.WaitGroup
+	for w := 0; w < 4; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			for k := 0; !stop.Load(); k++ {
+				x, y := 1+(w*7+k)%n, 1+(w*11+k*3)%n
+				if x == y {
+					continue
+				}
+				tx, err := db.Begin(ctx)
+				if err != nil {
+					continue
+				}
+				_, e1 := tx.Exec(ctx, fmt.Sprintf("UPDATE acct SET bal = bal - 1 WHERE id = %d", x))
+				_, e2 := tx.Exec(ctx, fmt.Sprintf("UPDATE acct SET bal = bal + 1 WHERE id = %d", y))
+				if e1 != nil || e2 != nil {
+					_ = tx.Rollback()
+					continue
+				}
+				_ = tx.Commit()
+			}
+		}(w)
+	}
+	ddl := func(stmts ...string) {
+		defer wg.Done()
+		for i := 0; !stop.Load(); i++ {
+			_, _ = db.Exec(ctx, stmts[i%len(stmts)])
+		}
+	}
+	wg.Add(3)
+	go ddl("CREATE INDEX ix_bal ON acct (bal)", "DROP INDEX ix_bal ON acct", "ALTER TABLE acct ADD INDEX ix_note (note)", "ALTER TABLE acct DROP INDEX ix_note")
+	go ddl("ALTER TABLE side ADD COLUMN extra INT", "ANALYZE TABLE side", "ALTER TABLE side DROP COLUMN extra", "ANALYZE TABLE acct")
+	go ddl("RENAME TABLE ren_a TO ren_b", "RENAME TABLE ren_b TO ren_a", "DELETE FROM side WHERE id < 0", "INSERT INTO side VALUES (1, 1)")
+	time.Sleep(3 * time.Second)
+	stop.Store(true)
+	wg.Wait()
+	if got := rowsToStr(t, db, ctx, "SELECT SUM(bal), COUNT(*) FROM acct"); got != fmt.Sprintf("%d|%d", n*start, n) {
+		t.Errorf("total: %s", got)
+	}
+	mustExec(t, db, ctx, "CREATE INDEX IF NOT EXISTS ix_final ON acct (bal)")
+	if got := rowsToStr(t, db, ctx, "CHECK TABLE acct"); !strings.Contains(got, "OK") {
+		t.Errorf("CHECK TABLE: %s", got)
 	}
 }

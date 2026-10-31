@@ -1645,8 +1645,12 @@ func (c *Catalog) AlterTableDropColumn(stmt *query.AlterTableStmt) error {
 		c.appendUndoEntry(*undo)
 	}
 
-	// Remove column from definition
-	table.Columns = append(table.Columns[:colIdx], table.Columns[colIdx+1:]...)
+	// Remove column from definition, in a new slice: lock-free readers
+	// (snapshots, ANALYZE's scan) may hold the old one, which an in-place
+	// append would shift under them.
+	remaining := make([]ColumnDef, 0, len(table.Columns)-1)
+	remaining = append(remaining, table.Columns[:colIdx]...)
+	table.Columns = append(remaining, table.Columns[colIdx+1:]...)
 	table.buildColumnIndexCache()
 
 	// Update all existing rows - remove the dropped column's data
@@ -2512,6 +2516,7 @@ func (c *Catalog) executeTriggerBody(ctx context.Context, triggerName string, bo
 	if createdTxn {
 		ts.undoLog = ts.undoLog[:0]
 		ts.pendingWrites = ts.pendingWrites[:0]
+		ts.writtenTrees.Store(nil)
 	}
 	finish()
 	return nil

@@ -374,6 +374,8 @@ func (c *Catalog) putTxnState(ts *catalogTxnState) {
 	ts.pendingWriteMap = nil
 	ts.pendingBytes = 0
 	ts.directWAL = false
+	ts.writeIndexSeq, ts.hasWriteIndexSeq = 0, false
+	ts.writtenTrees.Store(nil)
 	for k := range ts.readValues {
 		delete(ts.readValues, k)
 	}
@@ -542,6 +544,10 @@ func (c *Catalog) CommitTransaction() error {
 				// forUpdateMu).
 				c.forUpdateMu.RLock()
 				defer c.forUpdateMu.RUnlock()
+				if c.indexCreatedSince(ts) {
+					c.commitMu[shard].Unlock()
+					return fmt.Errorf("%w: an index was created on a table this transaction writes", txn.ErrConflict)
+				}
 
 				// Validate reads using cached tree references (no c.mu needed).
 				if len(ts.readValues) > 0 {
@@ -590,6 +596,7 @@ func (c *Catalog) CommitTransaction() error {
 				}
 				c.commitMu[shard].Unlock()
 				ts.pendingWrites = ts.pendingWrites[:0]
+				ts.writtenTrees.Store(nil)
 				ts.pendingWriteMap = nil
 			} else {
 				// General batch path for multi-row or index-updating transactions.
@@ -753,6 +760,9 @@ func (c *Catalog) applyCommittedBatchWrites(
 	// forUpdateMu). Taken after the shards, so released before them.
 	c.forUpdateMu.RLock()
 	defer c.forUpdateMu.RUnlock()
+	if c.indexCreatedSince(ts) {
+		return fmt.Errorf("%w: an index was created on a table this transaction writes", txn.ErrConflict)
+	}
 
 	// Validate reads and commit through the Manager while holding locks.
 	if len(ts.readValues) > 0 {
@@ -820,6 +830,7 @@ func (c *Catalog) applyCommittedBatchWrites(
 		}
 	}
 	ts.pendingWrites = ts.pendingWrites[:0]
+	ts.writtenTrees.Store(nil)
 	ts.pendingWriteMap = nil
 	return nil
 }
@@ -1092,6 +1103,7 @@ func (c *Catalog) RollbackTransaction() error {
 		}
 		// Discard buffered writes.
 		ts.pendingWrites = nil
+		ts.writtenTrees.Store(nil)
 	}
 
 	if c.wal != nil && ts != nil && ts.txnActive {
@@ -2251,7 +2263,11 @@ func (c *Catalog) getCurrentManagerTxn() interface{} {
 // recordManagerRead records a read version and value for the given key in the
 // current txn.Manager transaction's ReadSet. This enables conflict detection
 // for read-modify-write cycles under SnapshotIsolation.
-func (c *Catalog) recordManagerRead(treeName string, key string, valueData []byte) {
+//
+// tree is the tree the value was read from, cached for commit validation;
+// callers scanning without c.mu must not let it be looked up in
+// c.tableTrees, which DDL writes concurrently (a fatal concurrent map access).
+func (c *Catalog) recordManagerRead(treeName string, key string, valueData []byte, tree btree.TreeStore) {
 	// Snapshot the value we read for commit-time validation.
 	if ts := c.getCurrentTxn(); ts != nil {
 		if ts.readValues == nil {
@@ -2270,12 +2286,11 @@ func (c *Catalog) recordManagerRead(treeName string, key string, valueData []byt
 		}
 		ts.readValues[wk2] = valueData
 		// Cache tree reference so CommitTransaction doesn't need c.mu.
-		// Caller must hold c.mu for read.
 		if ts.treeCache == nil {
 			ts.treeCache = make(map[string]btree.TreeStore, 4)
 		}
-		if ts.treeCache[treeName] == nil {
-			ts.treeCache[treeName] = c.tableTrees[treeName]
+		if ts.treeCache[treeName] == nil && tree != nil {
+			ts.treeCache[treeName] = tree
 		}
 	}
 
@@ -2296,7 +2311,7 @@ func (c *Catalog) recordManagerRead(treeName string, key string, valueData []byt
 }
 
 // recordManagerReadTs is the ts-cached variant of recordManagerRead.
-func (c *Catalog) recordManagerReadTs(ts *catalogTxnState, treeName string, key string, valueData []byte) {
+func (c *Catalog) recordManagerReadTs(ts *catalogTxnState, treeName string, key string, valueData []byte, tree btree.TreeStore) {
 	if ts == nil {
 		return
 	}
@@ -2316,8 +2331,8 @@ func (c *Catalog) recordManagerReadTs(ts *catalogTxnState, treeName string, key 
 	if ts.treeCache == nil {
 		ts.treeCache = make(map[string]btree.TreeStore, 4)
 	}
-	if ts.treeCache[treeName] == nil {
-		ts.treeCache[treeName] = c.tableTrees[treeName]
+	if ts.treeCache[treeName] == nil && tree != nil {
+		ts.treeCache[treeName] = tree // not c.tableTrees: see recordManagerRead
 	}
 
 	if !c.enableBufferedWrites || c.txnManager == nil || ts.managerTxn == nil || !ts.txnActive {
@@ -2383,6 +2398,10 @@ func (c *Catalog) appendPendingWriteTs(ts *catalogTxnState, pw PendingWrite) err
 		return fmt.Errorf("%w (%d bytes; limit %d)", ErrTransactionTooLarge, ts.pendingBytes+size, limit)
 	}
 	ts.pendingBytes += size
+	if !ts.hasWriteIndexSeq {
+		ts.writeIndexSeq, ts.hasWriteIndexSeq = c.indexSeq.Load(), true
+	}
+	ts.noteWrittenTree(pw.TreeName)
 	ts.pendingWrites = append(ts.pendingWrites, pw)
 	if len(ts.pendingWrites) > 1 {
 		if ts.pendingWriteMap == nil {
@@ -2668,4 +2687,37 @@ func parseReplayWALKey(key string) (string, string, error) {
 		return "", "", fmt.Errorf("empty row key")
 	}
 	return parts[0], parts[1], nil
+}
+
+// indexCreatedSince reports whether an index was created on a table ts
+// wrote after its first buffered write: its index updates miss that index.
+// Callers hold forUpdateMu (shared), which CreateIndex holds exclusively.
+func (c *Catalog) indexCreatedSince(ts *catalogTxnState) bool {
+	if !ts.hasWriteIndexSeq || c.indexSeq.Load() <= ts.writeIndexSeq {
+		return false
+	}
+	for _, pw := range ts.pendingWrites {
+		if v, ok := c.indexCreatedAt.Load(strings.ToLower(logicalTreeName(pw.TreeName))); ok && v.(uint64) > ts.writeIndexSeq {
+			return true
+		}
+	}
+	return false
+}
+
+// noteWrittenTree adds tree to ts.writtenTrees (copy on write).
+func (ts *catalogTxnState) noteWrittenTree(tree string) {
+	cur := ts.writtenTrees.Load()
+	if cur != nil {
+		for _, t := range *cur {
+			if t == tree {
+				return
+			}
+		}
+	}
+	var next []string
+	if cur != nil {
+		next = append(next, *cur...)
+	}
+	next = append(next, tree)
+	ts.writtenTrees.Store(&next)
 }

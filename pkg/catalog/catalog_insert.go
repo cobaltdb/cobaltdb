@@ -325,7 +325,7 @@ func (c *Catalog) buildBufferedInsertIndexesSnapshot(table *TableDef, stmt *quer
 		}
 		if idx.def.Unique && idx.tree != nil {
 			idxVal, err := idx.tree.Get([]byte(indexKey))
-			c.recordManagerReadTs(ts, idx.name, indexKey, idxVal)
+			c.recordManagerReadTs(ts, idx.name, indexKey, idxVal, nil)
 			// A committed slot counts only if it was not freed by a pending delete
 			// in this txn; a pending insert always counts (read-your-writes).
 			netState := c.indexKeyPendingState(idx.name, indexKey)
@@ -589,6 +589,26 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 	tree := snap.tree
 	ts := c.getCurrentTxn()
 	txnActive := ts != nil && ts.txnActive
+	if ts != nil {
+		// This path runs without c.mu: give the transaction's tree cache the
+		// snapshot's trees so appendPendingWriteTs never reads c.tableTrees
+		// or c.indexTrees, which DDL writes concurrently.
+		if ts.treeCache == nil {
+			ts.treeCache = make(map[string]btree.TreeStore, 4)
+		}
+		cache := func(name string, tree btree.TreeStore) {
+			if tree != nil && ts.treeCache[name] == nil {
+				ts.treeCache[name] = tree
+			}
+		}
+		cache(snap.treeName, snap.tree)
+		for _, pt := range snap.pkTrees {
+			cache(pt.name, pt.tree)
+		}
+		for _, idx := range snap.indexes {
+			cache(idx.name, idx.tree)
+		}
+	}
 
 	numInsertCols := len(stmt.Columns)
 	if numInsertCols == 0 {
@@ -840,7 +860,7 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 				} else {
 					existingValue, _ = partitionTree.tree.Get([]byte(key))
 				}
-				c.recordManagerReadTs(ts, partitionTree.name, key, existingValue)
+				c.recordManagerReadTs(ts, partitionTree.name, key, existingValue, partitionTree.tree)
 			}
 		} else {
 			var existingValue []byte
@@ -849,7 +869,7 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 			} else {
 				existingValue, _ = rowTree.Get([]byte(key))
 			}
-			c.recordManagerReadTs(ts, rowTreeName, key, existingValue)
+			c.recordManagerReadTs(ts, rowTreeName, key, existingValue, rowTree)
 		}
 
 		idxUpdates, skipRow, idxErr := c.buildBufferedInsertIndexesSnapshot(table, stmt, key, rowValues, ts, snap.indexes)
@@ -2035,7 +2055,7 @@ func (c *Catalog) applyInsertRowBuffered(
 	} else {
 		existingValue, _ = tree.Get([]byte(key))
 	}
-	c.recordManagerReadTs(ts, treeName, key, existingValue)
+	c.recordManagerReadTs(ts, treeName, key, existingValue, tree)
 
 	// Build index updates for commit-time application.
 	idxUpdates, skipRow, idxErr := c.buildBufferedInsertIndexes(table, stmt, key, rowValues, ts)
@@ -2373,7 +2393,7 @@ func (c *Catalog) buildBufferedInsertIndexes(table *TableDef, stmt *query.Insert
 		// Enforce UNIQUE constraint against committed data and buffered writes
 		if idxDef.Unique {
 			idxVal, err := idxTree.Get([]byte(indexKey))
-			c.recordManagerReadTs(ts, idxName, indexKey, idxVal)
+			c.recordManagerReadTs(ts, idxName, indexKey, idxVal, nil)
 			// A committed slot counts only if it was not freed by a pending delete
 			// in this txn; a pending insert always counts (read-your-writes).
 			netState := c.indexKeyPendingState(idxName, indexKey)

@@ -243,17 +243,20 @@ func (c *Catalog) autoIncrementIsKeyLocked(table *TableDef, column string) bool 
 }
 
 // pendingWritesToTableLocked reports whether any open transaction has
-// buffered writes to tableName. Writers buffer under c.mu.RLock, so the
-// maps are stable while the caller holds c.mu exclusively.
+// buffered writes to tableName. It reads each transaction's writtenTrees:
+// its pendingWrites slice is appended (buffered INSERT) and cleared (COMMIT)
+// without c.mu, so reading it here was a data race.
 func (c *Catalog) pendingWritesToTableLocked(tableName string) bool {
 	for i := range c.goroutineTxnShards {
 		shard := &c.goroutineTxnShards[i]
 		shard.mu.RLock()
 		for _, ts := range shard.m {
-			for _, pw := range ts.pendingWrites {
-				if pw.TreeName == tableName {
-					shard.mu.RUnlock()
-					return true
+			if trees := ts.writtenTrees.Load(); trees != nil {
+				for _, t := range *trees {
+					if t == tableName {
+						shard.mu.RUnlock()
+						return true
+					}
 				}
 			}
 		}

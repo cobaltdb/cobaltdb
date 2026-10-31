@@ -536,7 +536,7 @@ func (c *Catalog) scanUpdateEntries(ctx context.Context, stmt *query.UpdateStmt,
 					valueData = pwValue.Value
 					found = true
 				} else if found && useBuffer {
-					c.recordManagerRead(treeName, pkStr, valueData)
+					c.recordManagerRead(treeName, pkStr, valueData, tree)
 				}
 				if !found {
 					continue
@@ -588,7 +588,7 @@ func (c *Catalog) scanUpdateEntries(ctx context.Context, stmt *query.UpdateStmt,
 			}
 
 			if !fromPending && useBuffer {
-				c.recordManagerRead(treeName, string(key), valueData)
+				c.recordManagerRead(treeName, string(key), valueData, tree)
 			}
 
 			if err := c.processUpdateRowDataSnapshot(ctx, table, tree, treeName, key, row, stmt, args, setColumnIndices, &entries, &rowsAffected, snap, ts); err != nil {
@@ -805,7 +805,7 @@ func (c *Catalog) resolveUpdateTargetRows(
 					valueData = pwValue.Value
 					found = true
 				} else if found && useBuffer {
-					c.recordManagerRead(treeName, pkStr, valueData)
+					c.recordManagerRead(treeName, pkStr, valueData, tree)
 				}
 				if !found {
 					continue
@@ -861,7 +861,7 @@ func (c *Catalog) resolveUpdateTargetRows(
 			}
 
 			if !fromPending && useBuffer {
-				c.recordManagerRead(treeName, string(key), valueData)
+				c.recordManagerRead(treeName, string(key), valueData, tree)
 			}
 
 			if err := c.processUpdateRowData(ctx, table, tree, treeName, key, row, stmt, args, setColumnIndices, &entries, &rowsAffected); err != nil {

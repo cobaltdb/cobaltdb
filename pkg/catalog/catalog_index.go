@@ -13,9 +13,24 @@ import (
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
-func (c *Catalog) CreateIndex(stmt *query.CreateIndexStmt) error {
+func (c *Catalog) CreateIndex(stmt *query.CreateIndexStmt) (err error) {
+	// Exclusive against commits validating and applying (see indexSeq);
+	// lock order forUpdateMu -> c.mu.
+	c.forUpdateMu.Lock()
+	defer c.forUpdateMu.Unlock()
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	defer func() {
+		if err == nil {
+			seq := c.indexSeq.Add(1)
+			c.indexCreatedAt.Store(strings.ToLower(stmt.Table), seq)
+			// Built inside a transaction, the index includes that
+			// transaction's own pending rows: its COMMIT is not stale.
+			if ts := c.getCurrentTxn(); ts != nil && ts.hasWriteIndexSeq {
+				ts.writeIndexSeq = seq
+			}
+		}
+	}()
 	defer c.invalidateSchemaCache()
 	if !stmt.IfNotExists {
 		if _, exists := c.indexes[stmt.Index]; exists {

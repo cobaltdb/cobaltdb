@@ -1385,7 +1385,9 @@ func (c *Catalog) Analyze(tableName string) error {
 		c.mu.Unlock()
 		return fmt.Errorf("table %s has no data", tableName)
 	}
-	columns := table.Columns
+	// A copy: ALTER TABLE may change the table's columns while the scan
+	// runs without the lock.
+	columns := append([]ColumnDef(nil), table.Columns...)
 	c.mu.Unlock()
 
 	// Phase 2: scan WITHOUT holding c.mu — allows concurrent DML.
@@ -1431,7 +1433,7 @@ func (c *Catalog) Analyze(tableName string) error {
 	}
 
 	// Analyze each column
-	for _, col := range table.Columns {
+	for _, col := range columns {
 		values := columnValues[col.Name]
 		colStats := &ColumnStats{
 			ColumnName: col.Name,
