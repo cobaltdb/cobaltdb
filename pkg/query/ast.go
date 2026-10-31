@@ -328,6 +328,7 @@ type SelectStmt struct {
 	Joins    []*JoinClause
 	Where    Expression
 	GroupBy  []Expression
+	Rollup   bool // GROUP BY ... WITH ROLLUP
 	Having   Expression
 	OrderBy  []*OrderByExpr
 	Limit    Expression

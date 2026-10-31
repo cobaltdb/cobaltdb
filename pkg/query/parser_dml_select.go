@@ -75,6 +75,11 @@ func (p *Parser) parseSelect() (*SelectStmt, error) {
 			return nil, err
 		}
 		stmt.GroupBy = groupBy
+		if p.current().Type == TokenWith && strings.EqualFold(p.peek().Literal, "ROLLUP") {
+			p.advance()
+			p.advance()
+			stmt.Rollup = true
+		}
 	}
 
 	// HAVING (can appear with or without GROUP BY)

@@ -409,6 +409,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   as the smallest value; NULLS FIRST/LAST override it). An ORDER BY
   <indexed text column> ASC walk therefore needs a column without NULLs
   (NOT NULL, or an index with an entry per row).
+- **WITH ROLLUP** — `SelectStmt.Rollup`; `selectRollup`
+  (`catalog_rollup.go`, called first in `selectLockedInternal`) runs the
+  SELECT once per GROUP BY prefix, rolled-up group expressions outside
+  aggregates read as NULL and `GROUPING(e)` as 1/0 (`rollupSubstitute`),
+  with the group values appended as hidden key columns to order the rows
+  as MySQL does; ORDER BY/LIMIT run over the merged result.
 - **Window frames** — explicit ROWS and RANGE frames are resolved by
   `windowFrameResolver` (`catalog_window.go`); RANGE uses peers for CURRENT
   ROW and value distance for `n PRECEDING/FOLLOWING` (one numeric ORDER BY
