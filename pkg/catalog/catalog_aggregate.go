@@ -825,14 +825,14 @@ func (c *Catalog) collectAggregateInput(ci selectColInfo, row []interface{}, col
 		if err != nil || key == nil {
 			return nil, false
 		}
-		val, err := evaluateExpression(c, row, columns, ci.aggregateArgs[1], args)
+		val, err := evaluateJSONValueArg(c, row, columns, ci.aggregateArgs[1], args)
 		if err != nil {
 			return nil, false
 		}
 		return jsonObjectAggPair{key: ValueToStringKey(key), value: val}, true
 	case "JSON_ARRAYAGG":
 		if len(ci.aggregateArgs) > 0 {
-			val, err := evaluateExpression(c, row, columns, ci.aggregateArgs[0], args)
+			val, err := evaluateJSONValueArg(c, row, columns, ci.aggregateArgs[0], args)
 			if err != nil {
 				return nil, false
 			}

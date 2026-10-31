@@ -1,0 +1,89 @@
+package query
+
+import (
+	"encoding/json"
+	"strings"
+)
+
+// MySQL embeds a JSON-typed argument of JSON_OBJECT and JSON_ARRAY as JSON
+// and any other string as a JSON string: JSON_OBJECT('a', JSON_ARRAY(1))
+// is {"a": [1]}, JSON_OBJECT('a', '[1]') is {"a": "[1]"}. The engine keeps
+// JSON as text, so the type comes from the argument's expression.
+
+// JSONText is a JSON document passed where JSON values stay JSON; it
+// marshals as the document (as a string when it is not valid JSON).
+type JSONText string
+
+// MarshalJSON writes the document itself.
+func (t JSONText) MarshalJSON() ([]byte, error) {
+	if json.Valid([]byte(t)) {
+		return []byte(t), nil
+	}
+	return json.Marshal(string(t))
+}
+
+// JSONColumnEvaluator is implemented by evaluators that know which column
+// references hold JSON columns.
+type JSONColumnEvaluator interface {
+	IsJSONColumn(table, column string) bool
+}
+
+// jsonTextFunctions return JSON documents as text. (JSON_EXTRACT and ->
+// return decoded values, which marshal as themselves.)
+var jsonTextFunctions = map[string]bool{
+	"JSON_OBJECT": true, "JSON_ARRAY": true, "JSON_SET": true, "JSON_INSERT": true,
+	"JSON_REPLACE": true, "JSON_REMOVE": true, "JSON_MERGE": true, "JSON_MERGE_PATCH": true,
+	"JSON_MERGE_PRESERVE": true, "JSON_ARRAY_APPEND": true, "JSON_ARRAY_INSERT": true,
+	"JSON_KEYS": true, "JSON_ARRAYAGG": true, "JSON_OBJECTAGG": true,
+}
+
+// jsonTypedExpr reports whether e has MySQL's JSON type.
+func jsonTypedExpr(e Expression, ev Evaluator) bool {
+	switch x := e.(type) {
+	case *FunctionCall:
+		return jsonTextFunctions[strings.ToUpper(x.Name)]
+	case *CastExpr:
+		return strings.EqualFold(x.TypeName, "JSON")
+	case *Identifier:
+		je, ok := ev.(JSONColumnEvaluator)
+		return ok && je.IsJSONColumn("", x.Name)
+	case *QualifiedIdentifier:
+		je, ok := ev.(JSONColumnEvaluator)
+		return ok && je.IsJSONColumn(x.Table, x.Column)
+	}
+	return false
+}
+
+// embedJSONArguments marks the JSON-typed values of a JSON_OBJECT (value
+// positions) or JSON_ARRAY call so they are embedded as JSON.
+func embedJSONArguments(name string, exprs []Expression, args []interface{}, ev Evaluator) {
+	var first, step int
+	switch strings.ToUpper(name) {
+	case "JSON_ARRAY":
+		first, step = 0, 1
+	case "JSON_OBJECT":
+		first, step = 1, 2
+	default:
+		return
+	}
+	for i := first; i < len(args) && i < len(exprs); i += step {
+		args[i] = JSONArgument(exprs[i], args[i], ev)
+	}
+}
+
+// JSONArgument returns v, the value of e, as a JSONText when e is
+// JSON-typed, so it is embedded as JSON (JSON_ARRAYAGG, JSON_OBJECTAGG).
+func JSONArgument(e Expression, v interface{}, ev Evaluator) interface{} {
+	if v == nil || !jsonTypedExpr(e, ev) {
+		return v
+	}
+	switch x := v.(type) {
+	case string:
+		return JSONText(x)
+	case []byte:
+		return JSONText(x)
+	case interface{ String() string }:
+		return JSONText(x.String())
+	}
+	return v
+}

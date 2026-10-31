@@ -118,6 +118,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- `JSON_OBJECT`, `JSON_ARRAY`, `JSON_ARRAYAGG` and `JSON_OBJECTAGG` wrote
+  `{}` in place of a text column's value whenever the row came from a table
+  scan (the scan's `StringBox` had no JSON encoding), so
+  `SELECT JSON_OBJECT('name', name) FROM t` lost every name. JSON-typed
+  arguments (JSON columns, nested JSON functions, `CAST(... AS JSON)`) are
+  now embedded as JSON rather than as strings, as in MySQL.
 - REPLACE reports MySQL's affected-row count: deleted plus inserted rows,
   so a replaced row counts 2 (it counted only the inserted row). The direct
   path counts the rows it evicts per goroutine (`countReplaceEvictions`).

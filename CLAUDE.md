@@ -960,6 +960,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   JSON and their values rewritten to MySQL's canonical text
   (`formatJSONValues`, `pkg/protocol/mysql_json.go`); the engine keeps JSON
   as stored, so the embedded API is unchanged.
+  JSON_OBJECT/JSON_ARRAY (`embedJSONArguments`) and JSON_ARRAYAGG/
+  JSON_OBJECTAGG (`evaluateJSONValueArg`) embed a JSON-typed argument
+  (`query.jsonTypedExpr`: JSON-text functions, CAST AS JSON, JSON columns
+  via `query.JSONColumnEvaluator`) as `query.JSONText`; other strings stay
+  JSON strings. Scanned text is `catalog.StringBox`, so anything passed to
+  json.Marshal must handle it (it has MarshalJSON).
 - Column types: `ColumnDef.Type` is the storage class (INTEGER, TEXT, REAL,
   ...); `ColumnDef.SQLType` keeps the declared type (DATETIME(6),
   VARCHAR(255)), empty for older tables. information_schema reports it

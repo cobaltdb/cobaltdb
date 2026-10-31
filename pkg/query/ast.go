@@ -1238,6 +1238,7 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 		}
 		args[i] = v
 	}
+	embedJSONArguments(e.Name, e.Args, args, ev)
 	return ev.EvalFunctionCall(e.Name, args, e.Distinct)
 }
 

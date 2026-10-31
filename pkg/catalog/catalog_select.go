@@ -2987,7 +2987,7 @@ func (cat *Catalog) computeViewAggregate(fn string, fc *query.FunctionCall, rows
 		values := make([]interface{}, 0, len(aggregateRows))
 		for _, row := range aggregateRows {
 			if len(fc.Args) > 0 {
-				val, err := evaluateExpression(cat, row, columns, fc.Args[0], args)
+				val, err := evaluateJSONValueArg(cat, row, columns, fc.Args[0], args)
 				if err == nil {
 					values = append(values, val)
 				}

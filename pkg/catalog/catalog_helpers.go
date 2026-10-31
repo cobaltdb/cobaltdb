@@ -2,6 +2,7 @@
 package catalog
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"strconv"
@@ -37,6 +38,16 @@ func (sb StringBox) String() string {
 		return "<nil>"
 	}
 	return *sb.ptr
+}
+
+// MarshalJSON writes the string. Without it json.Marshal wrote {} for a
+// scanned text value, so JSON_OBJECT('k', col), JSON_ARRAY(col) and
+// JSON_ARRAYAGG(col) lost the column's text.
+func (sb StringBox) MarshalJSON() ([]byte, error) {
+	if sb.ptr == nil {
+		return []byte("null"), nil
+	}
+	return json.Marshal(*sb.ptr)
 }
 
 // isAggregateFuncName reports whether name (already upper-cased) is one of the

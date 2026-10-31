@@ -1,6 +1,8 @@
 package catalog
 
 import (
+	"github.com/cobaltdb/cobaltdb/pkg/query"
+
 	"encoding/json"
 	"fmt"
 	"math"
@@ -403,4 +405,16 @@ func jsonNumberText(jsonData, path string) string {
 		return string(n)
 	}
 	return ""
+}
+
+// evaluateJSONValueArg evaluates expr as a value JSON_ARRAYAGG or
+// JSON_OBJECTAGG collects: a JSON-typed expression (JSON column, JSON
+// function) is embedded as JSON, other strings as JSON strings.
+func evaluateJSONValueArg(c *Catalog, row []interface{}, columns []ColumnDef, expr query.Expression, args []interface{}) (interface{}, error) {
+	ctx := NewEvalContext(c, row, columns, args)
+	v, err := ctx.evaluate(expr)
+	if err != nil {
+		return nil, err
+	}
+	return query.JSONArgument(expr, v, ctx), nil
 }

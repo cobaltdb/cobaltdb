@@ -718,6 +718,17 @@ func (ctx *EvalContext) EvalQualifiedIdentifier(table, column string) (interface
 	return nil, fmt.Errorf("column not found: %s.%s", table, column)
 }
 
+// IsJSONColumn reports whether the column reference names a JSON column
+// (query.JSONColumnEvaluator).
+func (ctx *EvalContext) IsJSONColumn(table, column string) bool {
+	for _, col := range ctx.Columns {
+		if strings.EqualFold(col.Name, column) && (table == "" || col.sourceTbl == "" || strings.EqualFold(col.sourceTbl, table)) {
+			return strings.EqualFold(col.Type, "JSON")
+		}
+	}
+	return false
+}
+
 func (ctx *EvalContext) EvalPlaceholder(index int) (interface{}, error) {
 	if index < len(ctx.Args) {
 		return ctx.Args[index], nil
