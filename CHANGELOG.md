@@ -118,6 +118,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- Result column types on the MySQL protocol: INT/SMALLINT/TINYINT UNSIGNED
+  columns are sent as LONG/SHORT/TINY with the UNSIGNED flag (as BIGINT,
+  mysql2 returned the INT UNSIGNED value 7 as the string "7"); MIN/MAX of a
+  column have the column's type and `CAST(x AS DATE|DATETIME|TIME)` its
+  target type (they reached clients as strings).
 - DROP TABLE of a missing table reports MySQL's error 1051 ("Unknown
   table"), not 1146; the error still matches `catalog.ErrTableNotFound`.
 - TRUNCATE of a table another table's foreign key references is refused

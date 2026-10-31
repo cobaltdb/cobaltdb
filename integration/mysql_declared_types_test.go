@@ -80,6 +80,41 @@ func TestMySQLDeclaredColumnTypes(t *testing.T) {
 		t.Error("result column types do not follow the declared types")
 	}
 
+	// INT UNSIGNED went as BIGINT (mysql2 returned "3"); MIN/MAX of a
+	// column and CAST AS DATE/DATETIME/TIME were untyped strings.
+	for _, proto := range []string{"text", "binary"} {
+		q := "SELECT qty, MAX(at), MIN(day), CAST('2024-02-03' AS DATE), CAST(label AS DATETIME), MAX(label) FROM ev"
+		var rows *sql.Rows
+		if proto == "binary" {
+			rows, err = db.QueryContext(ctx, q+" WHERE id = ?", 1)
+		} else {
+			rows, err = db.QueryContext(ctx, q)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		types, _ := rows.ColumnTypes()
+		var names []string
+		for _, ct := range types {
+			names = append(names, ct.DatabaseTypeName())
+		}
+		var qty uint64
+		var maxAt, minDay, castDay, castAt time.Time
+		var maxLabel string
+		if rows.Next() {
+			if err := rows.Scan(&qty, &maxAt, &minDay, &castDay, &castAt, &maxLabel); err != nil {
+				t.Errorf("%s: scan: %v", proto, err)
+			}
+		}
+		rows.Close()
+		if got := fmt.Sprint(names); got != "[UNSIGNED INT DATETIME DATE DATE DATETIME VARCHAR]" {
+			t.Errorf("%s protocol: column types %s", proto, got)
+		}
+		if qty != 3 || !maxAt.Equal(want) || !castDay.Equal(time.Date(2024, 2, 3, 0, 0, 0, 0, time.UTC)) {
+			t.Errorf("%s protocol: qty %d, max %v, cast %v", proto, qty, maxAt, castDay)
+		}
+	}
+
 	got := map[string]string{}
 	rows, err = db.QueryContext(ctx, "SELECT COLUMN_NAME, DATA_TYPE, COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_NAME = 'ev'")
 	if err != nil {

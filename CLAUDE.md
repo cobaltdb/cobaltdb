@@ -1006,9 +1006,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`mysqlDeclaredColumnType`), and `DB.declaredResultTypes` attaches it to
   result columns that are plain column references (also through derived
   tables and CTEs with plain SELECT bodies, typed by their own result
-  columns: `derivedResultSource`, `cteResultSources`); `Rows.ColumnTypeHints`
+  columns: `derivedResultSource`, `cteResultSources`), to MIN/MAX of
+  such a column (`minMaxColumnType`) and to CAST AS DATE/DATETIME/TIME; `Rows.ColumnTypeHints`
   uses it for DATE/DATETIME/TIMESTAMP/TIME/JSON and INT/SMALLINT/TINYINT
-  (signed, every value in range) when every value has that form, so the MySQL protocol declares those types (and packs temporal
+  (signed or UNSIGNED, with the UNSIGNED flag; every value in range) when every value has that form, so the MySQL protocol declares those types (and packs temporal
   values in binary results). COM_FIELD_LIST still widens integer and float
   types to LONGLONG/DOUBLE because sizes are not enforced.
 - Status variables (`SHOW STATUS`, `information_schema.GLOBAL_STATUS`)

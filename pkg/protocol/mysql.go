@@ -182,6 +182,7 @@ const (
 	mysqlColumnFlagPriKey        uint16 = 0x0002
 	mysqlColumnFlagUniqueKey     uint16 = 0x0004
 	mysqlColumnFlagBlob          uint16 = 0x0010
+	mysqlColumnFlagUnsigned      uint16 = 0x0020
 	mysqlColumnFlagAutoIncrement uint16 = 0x0200
 )
 
@@ -1664,15 +1665,19 @@ func mysqlColumnTypeForSQL(sqlType string) (byte, uint16, uint32, byte, uint16) 
 		normalized = normalized[:idx]
 	}
 
+	var unsigned uint16
+	if strings.Contains(strings.ToUpper(sqlType), "UNSIGNED") {
+		unsigned = mysqlColumnFlagUnsigned
+	}
 	switch normalized {
 	case "BOOL", "BOOLEAN":
 		return MySQLTypeTiny, mysqlCharsetBinary, 1, 0, 0
 	case "TINYINT":
-		return MySQLTypeTiny, mysqlCharsetBinary, 4, 0, 0
+		return MySQLTypeTiny, mysqlCharsetBinary, 4, 0, unsigned
 	case "SMALLINT":
-		return MySQLTypeShort, mysqlCharsetBinary, 6, 0, 0
+		return MySQLTypeShort, mysqlCharsetBinary, 6, 0, unsigned
 	case "INT", "INT4", "INTEGER", "SERIAL":
-		return MySQLTypeLong, mysqlCharsetBinary, 11, 0, 0
+		return MySQLTypeLong, mysqlCharsetBinary, 11, 0, unsigned
 	case "BIGINT", "INT8", "BIGSERIAL":
 		return MySQLTypeLongLong, mysqlCharsetBinary, 20, 0, 0
 	case "FLOAT", "REAL":

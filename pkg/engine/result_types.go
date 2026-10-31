@@ -154,10 +154,29 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 		case *query.FunctionCall:
 			if jsonResultFunctions[strings.ToUpper(e.Name)] {
 				out = append(out, "JSON")
+			} else if typ, ok := minMaxColumnType(e, lookup); ok {
+				// MIN/MAX of a column has the column's type (a DATETIME
+				// reached clients as a string).
+				out = append(out, typ)
 			} else if scale, ok := decimalScale(expr, lookup); ok {
 				out = append(out, fmt.Sprintf("DECIMAL(65,%d)", scale))
 			} else {
 				out = append(out, "")
+			}
+		case *query.CastExpr:
+			// CAST(x AS DATE|DATETIME|TIME) has that type.
+			switch t := strings.ToUpper(e.TypeName); t {
+			case "DATE", "DATETIME", "TIME":
+				if e.Length > 0 && t != "DATE" {
+					t = fmt.Sprintf("%s(%d)", t, e.Length)
+				}
+				out = append(out, t)
+			default:
+				if scale, ok := decimalScale(expr, lookup); ok {
+					out = append(out, fmt.Sprintf("DECIMAL(65,%d)", scale))
+				} else {
+					out = append(out, "")
+				}
 			}
 		default:
 			if scale, ok := decimalScale(expr, lookup); ok {
@@ -209,17 +228,20 @@ func declaredHint(sqlType string) string {
 		// clients that read BIGINT as strings (mysql2's bigNumberStrings,
 		// TypeORM's default) returned "20" for an INT column. Values keep
 		// the engine's 64-bit range, so the hint applies only when every
-		// value fits (valueFitsHint); UNSIGNED columns keep LONGLONG.
+		// value fits (valueFitsHint). UNSIGNED columns are sent with the
+		// UNSIGNED flag (they went as LONGLONG, so mysql2 returned an INT
+		// UNSIGNED value of 7 as the string "7").
+		unsigned := ""
 		if strings.Contains(upper, "UNSIGNED") {
-			return ""
+			unsigned = " UNSIGNED"
 		}
 		switch hintBase(upper) {
 		case "TINYINT", "BOOL", "BOOLEAN":
-			return "TINYINT"
+			return "TINYINT" + unsigned
 		case "SMALLINT":
-			return "SMALLINT"
+			return "SMALLINT" + unsigned
 		}
-		return "INT"
+		return "INT" + unsigned
 	}
 	return ""
 }
@@ -241,8 +263,12 @@ func hintBase(hint string) string {
 
 // valueFitsHint reports whether a non-NULL value has the form of hint.
 func valueFitsHint(v interface{}, hint string) bool {
+	unsigned := strings.HasSuffix(hint, " UNSIGNED")
 	hint = hintBase(hint)
 	if r, ok := intHintRange[hint]; ok {
+		if unsigned {
+			r = [2]int64{0, 2*r[1] + 1}
+		}
 		switch x := v.(type) {
 		case int64:
 			return x >= r[0] && x <= r[1]
@@ -625,4 +651,24 @@ func (db *DB) cteResultSources(stmt *query.SelectStmtWithCTE) map[string]resultS
 		ctes[strings.ToLower(cte.Name)] = src
 	}
 	return ctes
+}
+
+// minMaxColumnType returns the declared type of col in MIN(col) / MAX(col).
+func minMaxColumnType(fc *query.FunctionCall, lookup func(qualifier, column string) string) (string, bool) {
+	if len(fc.Args) != 1 || fc.Distinct || len(fc.OrderBy) > 0 {
+		return "", false
+	}
+	switch strings.ToUpper(fc.Name) {
+	case "MIN", "MAX":
+	default:
+		return "", false
+	}
+	var typ string
+	switch a := fc.Args[0].(type) {
+	case *query.Identifier:
+		typ = lookup("", a.Name)
+	case *query.QualifiedIdentifier:
+		typ = lookup(a.Table, a.Column)
+	}
+	return typ, typ != ""
 }
