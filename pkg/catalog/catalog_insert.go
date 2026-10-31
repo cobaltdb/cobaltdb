@@ -2589,6 +2589,22 @@ func (c *Catalog) validateRowNonFKConstraints(table *TableDef, rowValues []inter
 	return c.checkRowConstraints(table, rowValues, args)
 }
 
+// columnCheckError reports a failed column check. The check an ENUM or
+// UNSIGNED type implies fails with MySQL's error for the type (1265 data
+// truncated, 1264 out of range) rather than as a CHECK constraint (3819).
+func columnCheckError(col ColumnDef) error {
+	if col.CheckStr != "" && DeclaredCheck(col) == "" {
+		upper := strings.ToUpper(col.SQLType)
+		switch {
+		case strings.HasPrefix(upper, "ENUM"):
+			return fmt.Errorf("Data truncated for column '%s'", col.Name) //nolint:staticcheck // MySQL's message
+		case strings.Contains(upper, "UNSIGNED"):
+			return fmt.Errorf("Out of range value for column '%s'", col.Name) //nolint:staticcheck // MySQL's message
+		}
+	}
+	return fmt.Errorf("CHECK constraint failed for column: %s", col.Name)
+}
+
 func (c *Catalog) checkRowConstraints(table *TableDef, rowValues []interface{}, args []interface{}) error {
 	for _, col := range table.Columns {
 		if col.Check == nil {
@@ -2599,7 +2615,7 @@ func (c *Catalog) checkRowConstraints(table *TableDef, rowValues []interface{}, 
 			return fmt.Errorf("CHECK constraint failed: %w", err)
 		}
 		if result != nil && !toBool(result) {
-			return fmt.Errorf("CHECK constraint failed for column: %s", col.Name)
+			return columnCheckError(col)
 		}
 	}
 	for _, check := range table.Checks {

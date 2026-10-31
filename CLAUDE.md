@@ -668,9 +668,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   string contexts, `ValueToStringKey`, a bool is "1"/"0", and text
   columns store TRUE as 1, like an inserted 1),
   REAL values to float64; non-numeric strings, NaN/Inf and values outside the
-  int64 range are errors, like MySQL strict mode. Integer arithmetic that
-  overflows still yields a float64 in expressions, but storing it into an
-  INTEGER column fails. DECIMAL is not exact (stored as REAL). Columns with
+  int64 range are errors, like MySQL strict mode. Integer arithmetic on integer
+  operands that overflows BIGINT fails (1690, `bigintOverflow`); DOUBLE
+  operands overflow into floats. The checks ENUM and UNSIGNED imply fail
+  with 1265/1264 (`columnCheckError`), not as CHECK constraints. DECIMAL is not exact (stored as REAL). Columns with
   a recorded declared type also get its size (`declaredLimits`):
   CHAR/VARCHAR(n) characters, TINYINT/SMALLINT/MEDIUMINT ranges, and
   DECIMAL(p,s) rounding and integer digits. INT and INTEGER are 64-bit

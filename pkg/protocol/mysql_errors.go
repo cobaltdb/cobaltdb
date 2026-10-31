@@ -43,6 +43,7 @@ var mysqlSQLStates = map[uint16]string{
 	1213: "40001", // ER_LOCK_DEADLOCK
 	1227: "42000", // ER_SPECIFIC_ACCESS_DENIED_ERROR
 	1264: "22003", // ER_WARN_DATA_OUT_OF_RANGE
+	1265: "01000", // WARN_DATA_TRUNCATED (an error in strict mode)
 	1317: "70100", // ER_QUERY_INTERRUPTED
 	1365: "22012", // ER_DIVISION_BY_ZERO
 	1366: "HY000", // ER_TRUNCATED_WRONG_VALUE_FOR_FIELD
@@ -93,7 +94,7 @@ func mysqlErrorCode(err error) uint16 {
 		return 1099
 	case has("needed in a foreign key constraint"):
 		return 1553
-	case has("double value is out of range"):
+	case has("double value is out of range", "bigint value is out of range"):
 		return 1690
 	case errors.Is(err, engine.ErrNoBinaryLogging):
 		return 1381
@@ -130,6 +131,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1264
 	case has("data too long"):
 		return 1406
+	case has("data truncated"):
+		return 1265
 	case has("invalid integer value", "invalid real value", "incorrect integer value"):
 		return 1366
 	case has("columns but", "column count doesn't match"):

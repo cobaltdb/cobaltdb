@@ -118,6 +118,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- Integer `+`, `-` and `*` whose result does not fit BIGINT fail with
+  MySQL's error 1690 ("BIGINT value is out of range"); they returned an
+  inexact float (`9223372036854775807 + 1` = 9223372036854776000). DOUBLE
+  operands still overflow into floats. An invalid ENUM value now fails with
+  1265 ("Data truncated for column") and a negative UNSIGNED value with
+  1264, not as a CHECK constraint (3819).
 - `JSON_OBJECT`, `JSON_ARRAY`, `JSON_ARRAYAGG` and `JSON_OBJECTAGG` wrote
   `{}` in place of a text column's value whenever the row came from a table
   scan (the scan's `StringBox` had no JSON encoding), so

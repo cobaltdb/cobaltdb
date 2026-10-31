@@ -1,6 +1,9 @@
 package protocol
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 // Duplicate-key errors went out as "UNIQUE constraint failed: code";
 // clients read the key name from MySQL's wording (Prisma's P2002 target).
@@ -15,6 +18,25 @@ func TestMySQLDuplicateEntryMessage(t *testing.T) {
 	} {
 		if got := mysqlDuplicateEntryMessage(tc.in); got != tc.want {
 			t.Errorf("%q -> %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+// Errors the engine words like MySQL get MySQL's codes: integer overflow
+// (1690), an invalid ENUM value (1265), a negative UNSIGNED value (1264).
+func TestMySQLErrorCodesForTypeErrors(t *testing.T) {
+	for _, tc := range []struct {
+		msg   string
+		code  uint16
+		state string
+	}{
+		{"BIGINT value is out of range in '(9223372036854775807 + 1)'", 1690, "22003"},
+		{"column 's': Data truncated for column 's'", 1265, "01000"},
+		{"Out of range value for column 'u'", 1264, "22003"},
+	} {
+		code := mysqlErrorCode(errors.New(tc.msg))
+		if code != tc.code || mysqlSQLState(code) != tc.state {
+			t.Errorf("%q -> %d/%s, want %d/%s", tc.msg, code, mysqlSQLState(code), tc.code, tc.state)
 		}
 	}
 }

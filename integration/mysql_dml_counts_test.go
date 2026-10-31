@@ -3,6 +3,7 @@ package integration
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/cobaltdb/cobaltdb/pkg/engine"
@@ -120,5 +121,46 @@ func TestGroupConcatDistinctIsSorted(t *testing.T) {
 		if got := rowsToStr(t, db, ctx, tc.sql); got != tc.want {
 			t.Errorf("%s = %q, want %q", tc.sql, got, tc.want)
 		}
+	}
+}
+
+// Integer arithmetic past BIGINT became an inexact float64
+// (9223372036854775807 + 1 = 9223372036854776000); MySQL fails with 1690.
+// An invalid ENUM value and a negative UNSIGNED value failed as CHECK
+// constraints (3819); MySQL reports 1265 and 1264.
+func TestBigintOverflowAndTypeCheckErrors(t *testing.T) {
+	db, err := engine.Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	for _, q := range []string{
+		"SELECT 9223372036854775807 + 1",
+		"SELECT -9223372036854775807 - 2",
+		"SELECT 4611686018427387904 * 2",
+	} {
+		if _, err := db.Query(ctx, q); err == nil || !strings.Contains(err.Error(), "BIGINT value is out of range") {
+			t.Errorf("%s: err %v, want BIGINT out of range", q, err)
+		}
+	}
+	if got := rowsToStr(t, db, ctx, "SELECT 9223372036854775806 + 1, 1e15 * 1e15"); got != "9223372036854775807|1e+30" {
+		t.Errorf("in-range results: %q", got)
+	}
+
+	mustExec(t, db, ctx, "CREATE TABLE et (id INT PRIMARY KEY, s ENUM('a','b'), u INT UNSIGNED, c INT CHECK (c > 0), s2 ENUM('x','y') CHECK (s2 <> 'y'))")
+	for _, tc := range []struct{ sql, want string }{
+		{"INSERT INTO et VALUES (1, 'z', 1, 1, 'x')", "Data truncated for column 's'"},
+		{"INSERT INTO et VALUES (2, 'a', -1, 1, 'x')", "Out of range value for column 'u'"},
+		{"INSERT INTO et VALUES (3, 'a', 1, 0, 'x')", "CHECK constraint failed"},
+		{"INSERT INTO et VALUES (4, 'a', 1, 1, 'y')", "CHECK constraint failed"},
+	} {
+		if _, err := db.Exec(ctx, tc.sql); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err %v, want %q", tc.sql, err, tc.want)
+		}
+	}
+	mustExec(t, db, ctx, "INSERT INTO et VALUES (6, NULL, NULL, NULL, NULL)")
+	if _, err := db.Exec(ctx, "UPDATE et SET s = 'q'"); err == nil || !strings.Contains(err.Error(), "Data truncated for column 's'") {
+		t.Errorf("UPDATE to an invalid ENUM value: %v", err)
 	}
 }

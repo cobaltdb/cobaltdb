@@ -3,42 +3,38 @@ package catalog
 import (
 	"math"
 	"math/big"
+	"strings"
 	"testing"
 )
 
 // TestScalarIntArithmeticDoesNotWrapOnOverflow pins that addValues,
-// subtractValues and multiplyValues fall back to float64 on int64 overflow
-// instead of silently wrapping around.
-//
-// Contract basis: sumAccumulator (catalog_aggregate.go) is documented as
-// falling back to float64 "on ... int64 overflow, mirroring the addValues
-// pattern used by the + operator", and TestSumAccumulatorPrecision pins
-// "Overflow falls back to float64 rather than wrapping". The scalar operators
-// were the unpatched half of that stated pattern: they performed unguarded
-// int64 arithmetic, so MaxInt64 * 2 returned -2 and MinInt64 - 1 returned
-// MaxInt64 — sign-flipped, silently wrong results with no error.
+// subtractValues and multiplyValues never wrap around on int64 overflow:
+// they used to return MaxInt64 * 2 = -2 and MinInt64 - 1 = MaxInt64. Integer
+// operands now fail with MySQL's 1690 "BIGINT value is out of range" (they
+// fell back to an inexact float64 before); whole float64 operands (DOUBLE
+// values) still produce the float result.
 //
 // The int64 domain is kept for the non-overflowing case on purpose: float64
 // only represents integers exactly up to 2^53, so the controls below guard
 // against a fix that simply routes every operand through float64.
 func TestScalarIntArithmeticDoesNotWrapOnOverflow(t *testing.T) {
-	overflowCases := []struct {
+	for _, tc := range []struct {
 		name string
-		got  interface{}
-		want float64 // exact mathematical result, representable in float64
+		op   func(a, b interface{}) (interface{}, error)
+		a, b int64
 	}{
-		// MaxInt64 + 1 == 2^63 (wrapped to MinInt64 before the fix)
-		{"add_overflow", mustAdd(t, math.MaxInt64, 1), 9223372036854775808},
-		// MaxInt64 * 2 == 2^64 - 2 (wrapped to -2 before the fix)
-		{"mul_overflow", mustMul(t, math.MaxInt64, 2), 18446744073709551614},
-		// MinInt64 - 1 == -(2^63 + 1) (wrapped to MaxInt64 before the fix)
-		{"sub_overflow", mustSub(t, math.MinInt64, 1), -9223372036854775809},
-	}
-	for _, tc := range overflowCases {
-		if got, ok := toFloat64(tc.got); !ok || got != tc.want {
-			t.Errorf("%s = %v (%T), want %v (int64 wraparound must fall back to float64)",
-				tc.name, tc.got, tc.got, tc.want)
+		{"add_overflow", addValues, math.MaxInt64, 1},
+		{"mul_overflow", multiplyValues, math.MaxInt64, 2},
+		{"sub_overflow", subtractValues, math.MinInt64, 1},
+	} {
+		v, err := tc.op(tc.a, tc.b)
+		if err == nil || !strings.Contains(err.Error(), "BIGINT value is out of range") {
+			t.Errorf("%s = %v, %v; want a BIGINT out of range error", tc.name, v, err)
 		}
+	}
+	// Whole float64 operands overflow into the float result.
+	if v, err := multiplyValues(float64(1e15), float64(1e15)); err != nil || v != 1e30 {
+		t.Errorf("1e15 * 1e15 = %v, %v; want 1e+30", v, err)
 	}
 
 	// Controls: in-range integer arithmetic must stay EXACT int64, well above

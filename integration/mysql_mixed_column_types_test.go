@@ -49,7 +49,7 @@ func TestMySQLMixedTypeResultColumns(t *testing.T) {
 		{"SELECT CASE WHEN id = 1 THEN 1 ELSE 2.5 END FROM t ORDER BY id", "1;2.5"},
 		{"SELECT CASE WHEN id = 1 THEN 1 ELSE 'x' END FROM t ORDER BY id", "1;x"},
 		{"SELECT IIF(id = 1, i, r) FROM t ORDER BY id", "5;2.25"},
-		{"SELECT i * 2 FROM t ORDER BY id", "10;1.8446744073709552e+19"},
+		{"SELECT i * 2.5e0 FROM t ORDER BY id", "12.5;2.305843009213694e+19"},
 	} {
 		for _, prepared := range []bool{false, true} {
 			var rows *sql.Rows

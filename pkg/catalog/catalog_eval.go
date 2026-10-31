@@ -2659,6 +2659,9 @@ func addValues(a, b interface{}) (interface{}, error) {
 			if s, ok := int64AddChecked(ai, bi); ok {
 				return s, nil
 			}
+			if err := bigintOverflow(a, b, "+"); err != nil {
+				return nil, err
+			}
 			return float64(ai) + float64(bi), nil
 		}
 	}
@@ -2668,6 +2671,24 @@ func addValues(a, b interface{}) (interface{}, error) {
 		return nil, fmt.Errorf("cannot add non-numeric values")
 	}
 	return aNum + bNum, nil
+}
+
+// bigintOverflow is MySQL's error 1690 for integer arithmetic whose result
+// does not fit BIGINT; it used to become an inexact float64. Whole float64
+// operands (DOUBLE values) keep the float result.
+func bigintOverflow(a, b interface{}, op string) error {
+	if !isExactInteger(a) || !isExactInteger(b) {
+		return nil
+	}
+	return fmt.Errorf("BIGINT value is out of range in '(%s %s %s)'", ValueToStringKey(a), op, ValueToStringKey(b))
+}
+
+func isExactInteger(v interface{}) bool {
+	switch v.(type) {
+	case int, int8, int16, int32, int64, uint8, uint16, uint32:
+		return true
+	}
+	return false
 }
 
 // int64AddChecked returns ai+bi and true, or false when the true sum is not
@@ -2687,6 +2708,9 @@ func subtractValues(a, b interface{}) (interface{}, error) {
 		if bi, bok := wholeInt64(b); bok {
 			if d, ok := int64SubChecked(ai, bi); ok {
 				return d, nil
+			}
+			if err := bigintOverflow(a, b, "-"); err != nil {
+				return nil, err
 			}
 			return float64(ai) - float64(bi), nil
 		}
@@ -2757,6 +2781,9 @@ func multiplyValues(a, b interface{}) (interface{}, error) {
 		if bi, bok := wholeInt64(b); bok {
 			if p, ok := int64MulChecked(ai, bi); ok {
 				return p, nil
+			}
+			if err := bigintOverflow(a, b, "*"); err != nil {
+				return nil, err
 			}
 			return float64(ai) * float64(bi), nil
 		}
