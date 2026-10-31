@@ -1263,6 +1263,16 @@ func expandNamedWindows(tokens []Token) []Token {
 // references in queries are handled by parseTableRef, and
 // information_schema qualifiers are kept.
 func stripSchemaQualifiers(tokens []Token) []Token {
+	// performance_schema's variable and status tables are served as their
+	// information_schema twins (Connector/J and admin tools read them).
+	for i := 0; i+2 < len(tokens); i++ {
+		if strings.EqualFold(tokens[i].Literal, "performance_schema") && tokens[i+1].Type == TokenDot {
+			switch strings.ToLower(tokens[i+2].Literal) {
+			case "session_variables", "global_variables", "session_status", "global_status":
+				tokens[i].Literal = "information_schema"
+			}
+		}
+	}
 	isName := func(i int) bool {
 		return i >= 0 && i < len(tokens) && (tokens[i].Type == TokenIdentifier || tokens[i].Quoted)
 	}

@@ -1946,7 +1946,10 @@ func (p *Parser) parseShow() (Statement, error) {
 
 	case TokenDatabases:
 		p.advance()
-		return &ShowDatabasesStmt{}, nil
+		stmt := &ShowDatabasesStmt{}
+		var err error
+		stmt.Like, stmt.Where, err = p.parseShowFilter()
+		return stmt, err
 
 	case TokenCreate:
 		p.advance() // consume CREATE
@@ -2069,6 +2072,40 @@ func (p *Parser) parseShow() (Statement, error) {
 			}
 			p.advance()
 			upperVar = "FUNCTION STATUS"
+		case "OPEN":
+			// SHOW OPEN TABLES [FROM db] [LIKE | WHERE]
+			if p.current().Type != TokenTables {
+				return nil, fmt.Errorf("expected TABLES after SHOW OPEN")
+			}
+			p.advance()
+			if p.current().Type == TokenFrom || p.current().Type == TokenIn {
+				p.advance()
+				p.advance()
+			}
+			upperVar = "OPEN TABLES"
+		case "PRIVILEGES", "PLUGINS":
+		case "MASTER", "REPLICA", "SLAVE":
+			if !isKeywordIdentifier(p.current(), "STATUS") {
+				return nil, fmt.Errorf("expected STATUS after SHOW %s", varName)
+			}
+			p.advance()
+			upperVar += " STATUS"
+		case "BINARY":
+			// SHOW BINARY LOGS | SHOW BINARY LOG STATUS
+			switch {
+			case isKeywordIdentifier(p.current(), "LOGS"):
+				p.advance()
+				upperVar = "BINARY LOGS"
+			case isKeywordIdentifier(p.current(), "LOG"):
+				p.advance()
+				if !isKeywordIdentifier(p.current(), "STATUS") {
+					return nil, fmt.Errorf("expected STATUS after SHOW BINARY LOG")
+				}
+				p.advance()
+				upperVar = "MASTER STATUS"
+			default:
+				return nil, fmt.Errorf("expected LOGS or LOG STATUS after SHOW BINARY")
+			}
 		case "GRANTS":
 			// SHOW GRANTS [FOR user[@host]] is answered by the server, which
 			// knows the accounts; the engine reports full privileges.
@@ -2088,7 +2125,8 @@ func (p *Parser) parseShow() (Statement, error) {
 			return nil, fmt.Errorf("unsupported SHOW %s", varName)
 		}
 		stmt := &ShowInfoStmt{Kind: upperVar}
-		if upperVar == "WARNINGS" || upperVar == "ERRORS" || upperVar == "PROCESSLIST" {
+		switch upperVar {
+		case "WARNINGS", "ERRORS", "PROCESSLIST", "MASTER STATUS", "REPLICA STATUS", "SLAVE STATUS", "BINARY LOGS", "PRIVILEGES", "PLUGINS":
 			// SHOW WARNINGS [LIMIT ...]: there are never any.
 			for p.current().Type != TokenSemicolon && p.current().Type != TokenEOF {
 				p.advance()
@@ -2160,6 +2198,15 @@ func (p *Parser) parseDescribe() (Statement, error) {
 // parseExplain parses EXPLAIN <query>
 func (p *Parser) parseExplain() (Statement, error) {
 	p.advance() // consume EXPLAIN
+	// EXPLAIN [ANALYZE] [FORMAT = TRADITIONAL|JSON|TREE]: one plan format.
+	if isKeywordIdentifier(p.current(), "ANALYZE") && p.peek().Type == TokenSelect {
+		p.advance()
+	}
+	if isKeywordIdentifier(p.current(), "FORMAT") && p.peek().Type == TokenEq {
+		p.advance()
+		p.advance()
+		p.advance() // the format name
+	}
 
 	// Parse the inner statement (SELECT, INSERT, UPDATE, DELETE)
 	innerStmt, err := p.parseStatement()

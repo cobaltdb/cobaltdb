@@ -2039,7 +2039,9 @@ func (s *SetVarStmt) nodeType() string { return "SetVarStmt" }
 func (s *SetVarStmt) statementNode()   {}
 
 // ShowDatabasesStmt represents SHOW DATABASES
-type ShowDatabasesStmt struct{}
+type ShowDatabasesStmt struct {
+	Like, Where Expression // SHOW DATABASES LIKE 'p' | WHERE cond
+}
 
 func (s *ShowDatabasesStmt) nodeType() string { return "ShowDatabasesStmt" }
 func (s *ShowDatabasesStmt) statementNode()   {}

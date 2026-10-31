@@ -2,7 +2,9 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
@@ -33,7 +35,11 @@ type showQuery struct {
 func (db *DB) runShowQuery(ctx context.Context, q showQuery, like, where query.Expression) (*Rows, error) {
 	cols := make([]query.Expression, len(q.columns))
 	for i, c := range q.columns {
-		cols[i] = &query.AliasExpr{Expr: &query.Identifier{Name: c.source}, Alias: c.name}
+		var src query.Expression = &query.Identifier{Name: c.source}
+		if n, err := strconv.ParseInt(c.source, 10, 64); err == nil { // a constant column
+			src = &query.NumberLiteral{Value: float64(n), Raw: c.source}
+		}
+		cols[i] = &query.AliasExpr{Expr: src, Alias: c.name}
 	}
 	filter := q.base
 	if like != nil {
@@ -183,6 +189,32 @@ func (db *DB) executeShowInfoQuery(ctx context.Context, stmt *query.ShowInfoStmt
 		return &Rows{columns: []string{"Db", "Name", "Definer", "Time zone", "Type", "Execute at",
 			"Interval value", "Interval field", "Starts", "Ends", "Status", "Originator",
 			"character_set_client", "collation_connection", "Database Collation"}}, nil
+	case "OPEN TABLES":
+		q = showQuery{table: "tables", likeCol: "TABLE_NAME", orderBy: "TABLE_NAME",
+			base: &query.BinaryExpr{Left: &query.Identifier{Name: "TABLE_TYPE"}, Operator: query.TokenEq,
+				Right: &query.StringLiteral{Value: "BASE TABLE"}},
+			columns: []showColumn{{"TABLE_SCHEMA", "Database"}, {"TABLE_NAME", "Table"},
+				{"0", "In_use"}, {"0", "Name_locked"}}}
+	case "MASTER STATUS":
+		// No binary log: MySQL without one returns an empty set.
+		return &Rows{columns: []string{"File", "Position", "Binlog_Do_DB", "Binlog_Ignore_DB", "Executed_Gtid_Set"}}, nil
+	case "REPLICA STATUS", "SLAVE STATUS":
+		return &Rows{columns: []string{"Replica_IO_State", "Source_Host", "Source_User", "Source_Port"}}, nil
+	case "BINARY LOGS":
+		return nil, ErrNoBinaryLogging
+	case "PRIVILEGES":
+		rows := make([][]interface{}, 0, len(mysqlPrivileges))
+		for _, p := range mysqlPrivileges {
+			rows = append(rows, []interface{}{p[0], p[1], p[2]})
+		}
+		return &Rows{columns: []string{"Privilege", "Context", "Comment"}, rows: rows}, nil
+	case "PLUGINS":
+		return &Rows{columns: []string{"Name", "Status", "Type", "Library", "License"},
+			rows: [][]interface{}{
+				{"mysql_native_password", "ACTIVE", "AUTHENTICATION", nil, "GPL"},
+				{"caching_sha2_password", "ACTIVE", "AUTHENTICATION", nil, "GPL"},
+				{"InnoDB", "ACTIVE", "STORAGE ENGINE", nil, "GPL"},
+			}}, nil
 	case "GRANTS":
 		// Without accounts (the embedded engine) every session may do
 		// everything; servers with authentication answer SHOW GRANTS
@@ -207,4 +239,31 @@ func (db *DB) executeShowInfoQuery(ctx context.Context, stmt *query.ShowInfoStmt
 		}
 	}
 	return rows, nil
+}
+
+// ErrNoBinaryLogging answers SHOW BINARY LOGS (MySQL error 1381): the
+// engine keeps no binary log.
+var ErrNoBinaryLogging = errors.New("you are not using binary logging")
+
+// mysqlPrivileges is SHOW PRIVILEGES: privilege, context, comment.
+var mysqlPrivileges = [][3]string{
+	{"Alter", "Tables", "To alter the table"},
+	{"Alter routine", "Functions,Procedures", "To alter or drop stored functions/procedures"},
+	{"Create", "Databases,Tables,Indexes", "To create new databases and tables"},
+	{"Create routine", "Databases", "To use CREATE FUNCTION/PROCEDURE"},
+	{"Create user", "Server Admin", "To create new users"},
+	{"Create view", "Tables", "To create new views"},
+	{"Delete", "Tables", "To delete existing rows"},
+	{"Drop", "Databases,Tables", "To drop databases, tables, and views"},
+	{"Execute", "Functions,Procedures", "To execute stored routines"},
+	{"Grant option", "Databases,Tables,Functions,Procedures", "To give to other users those privileges you possess"},
+	{"Index", "Tables", "To create or drop indexes"},
+	{"Insert", "Tables", "To insert data into tables"},
+	{"Lock tables", "Databases", "To use LOCK TABLES (together with SELECT privilege)"},
+	{"References", "Databases,Tables", "To have references on tables"},
+	{"Select", "Tables", "To retrieve rows from table"},
+	{"Show view", "Tables", "To see views with SHOW CREATE VIEW"},
+	{"Trigger", "Tables", "To use triggers"},
+	{"Update", "Tables", "To update existing rows"},
+	{"Usage", "Server Admin", "No privileges - allow connect only"},
 }
