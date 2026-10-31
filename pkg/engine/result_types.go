@@ -63,7 +63,7 @@ func (db *DB) declaredResultTypes(stmt *query.SelectStmt, columns []string) []st
 	for _, j := range stmt.Joins {
 		addTable(j.Table)
 	}
-	if len(sources) == 0 {
+	if len(sources) == 0 && (stmt.From != nil || len(stmt.Joins) > 0) {
 		return nil
 	}
 	matches := func(s source, qualifier string) bool {
@@ -112,8 +112,21 @@ func (db *DB) declaredResultTypes(stmt *query.SelectStmt, columns []string) []st
 				return nil
 			}
 			out = append(out, lookup(e.Table, e.Column))
+		case *query.SubqueryExpr:
+			// A scalar subquery has its single column's type.
+			typ := ""
+			if e.Query != nil && len(e.Query.Columns) == 1 {
+				if inner := db.declaredResultTypes(e.Query, []string{""}); len(inner) == 1 {
+					typ = inner[0]
+				}
+			}
+			out = append(out, typ)
 		default:
-			out = append(out, "")
+			if scale, ok := decimalScale(expr, lookup); ok {
+				out = append(out, fmt.Sprintf("DECIMAL(65,%d)", scale))
+			} else {
+				out = append(out, "")
+			}
 		}
 	}
 	if len(out) != len(columns) {
@@ -338,4 +351,161 @@ type prepareProbeKey struct{}
 func isPrepareProbe(ctx context.Context) bool {
 	v, _ := ctx.Value(prepareProbeKey{}).(bool)
 	return v
+}
+
+// MySQL's DECIMAL arithmetic is exact and its results have a scale:
+// 0.1 + 0.2 is 0.3, SUM over a DECIMAL(10,2) column 30.50. Values are
+// floats here, so 0.1 + 0.2 printed 0.30000000000000004. decimalScale
+// derives the scale MySQL gives an expression with a DECIMAL operand (a
+// literal with a decimal point or a DECIMAL column), and the protocol then
+// sends it as NEWDECIMAL with that scale, which also drops the float
+// noise. Expressions of integers alone keep their types.
+func decimalScale(expr query.Expression, lookup func(qualifier, column string) string) (int, bool) {
+	scale, kind := scaleOf(expr, lookup, 0)
+	return scale, kind == scaleDecimal
+}
+
+type scaleKind int
+
+const (
+	scaleUnknown scaleKind = iota
+	scaleInteger
+	scaleDecimal
+)
+
+const maxDecimalScale = 30
+
+func scaleOf(expr query.Expression, lookup func(qualifier, column string) string, depth int) (int, scaleKind) {
+	if depth > 32 {
+		return 0, scaleUnknown
+	}
+	switch e := expr.(type) {
+	case *query.AliasExpr:
+		return scaleOf(e.Expr, lookup, depth+1)
+	case *query.NumberLiteral:
+		raw := e.Raw
+		if strings.ContainsAny(raw, "eE") {
+			return 0, scaleUnknown
+		}
+		if i := strings.IndexByte(raw, '.'); i >= 0 {
+			return len(raw) - i - 1, scaleDecimal
+		}
+		if raw != "" {
+			return 0, scaleInteger
+		}
+	case *query.Identifier:
+		return declaredScale(lookup("", e.Name))
+	case *query.QualifiedIdentifier:
+		return declaredScale(lookup(e.Table, e.Column))
+	case *query.UnaryExpr:
+		if e.Operator == query.TokenMinus || e.Operator == query.TokenPlus {
+			return scaleOf(e.Expr, lookup, depth+1)
+		}
+	case *query.BinaryExpr:
+		ls, lk := scaleOf(e.Left, lookup, depth+1)
+		rs, rk := scaleOf(e.Right, lookup, depth+1)
+		if lk == scaleUnknown || rk == scaleUnknown {
+			return 0, scaleUnknown
+		}
+		kind := scaleInteger
+		if lk == scaleDecimal || rk == scaleDecimal {
+			kind = scaleDecimal
+		}
+		switch e.Operator {
+		case query.TokenPlus, query.TokenMinus:
+			if rs > ls {
+				ls = rs
+			}
+			return ls, kind
+		case query.TokenStar:
+			return min(ls+rs, maxDecimalScale), kind
+		case query.TokenSlash:
+			// Division is DECIMAL even of integers (7 / 2 = 3.5000):
+			// the dividend's scale plus div_precision_increment (4).
+			return min(ls+4, maxDecimalScale), scaleDecimal
+		}
+	case *query.WindowExpr:
+		return scaleOf(&query.FunctionCall{Name: e.Function, Args: e.Args}, lookup, depth+1)
+	case *query.CastExpr:
+		if strings.EqualFold(e.TypeName, "DECIMAL") || strings.EqualFold(e.TypeName, "NUMERIC") {
+			if e.Scale >= 0 {
+				return e.Scale, scaleDecimal
+			}
+			return 0, scaleDecimal
+		}
+	case *query.FunctionCall:
+		name := strings.ToUpper(e.Name)
+		switch name {
+		case "SUM":
+			// SUM of integers or decimals is a DECIMAL (MySQL).
+			if len(e.Args) == 1 && !e.Distinct {
+				if s, k := scaleOf(e.Args[0], lookup, depth+1); k != scaleUnknown {
+					return s, scaleDecimal
+				}
+			}
+		case "MIN", "MAX", "ABS", "ANY_VALUE", "LAG", "LEAD", "FIRST_VALUE", "LAST_VALUE", "NTH_VALUE":
+			if len(e.Args) >= 1 && name != "MIN" && name != "MAX" && name != "ABS" && name != "ANY_VALUE" {
+				if s, k := scaleOf(e.Args[0], lookup, depth+1); k == scaleDecimal {
+					return s, k
+				}
+				break
+			}
+			if len(e.Args) == 1 {
+				if s, k := scaleOf(e.Args[0], lookup, depth+1); k == scaleDecimal {
+					return s, k
+				}
+			}
+		case "AVG":
+			if len(e.Args) == 1 {
+				if s, k := scaleOf(e.Args[0], lookup, depth+1); k != scaleUnknown {
+					return min(s+4, maxDecimalScale), scaleDecimal
+				}
+			}
+		case "ROUND", "TRUNCATE":
+			if len(e.Args) >= 1 {
+				if _, k := scaleOf(e.Args[0], lookup, depth+1); k == scaleDecimal {
+					if len(e.Args) == 1 {
+						return 0, k
+					}
+					if n, ok := e.Args[1].(*query.NumberLiteral); ok && n.Value >= 0 && n.Value == float64(int(n.Value)) {
+						return min(int(n.Value), maxDecimalScale), k
+					}
+				}
+			}
+		case "COUNT":
+			return 0, scaleInteger
+		case "COALESCE", "IFNULL":
+			// (MySQL prints an integer branch of IF/CASE without the
+			// decimals, so those are left alone.)
+			best, kind := 0, scaleUnknown
+			for _, a := range e.Args {
+				s, k := scaleOf(a, lookup, depth+1)
+				if k == scaleDecimal {
+					if s > best {
+						best = s
+					}
+					kind = scaleDecimal
+				}
+			}
+			return best, kind
+		}
+	}
+	return 0, scaleUnknown
+}
+
+// declaredScale is the scale kind of a column's declared type.
+func declaredScale(sqlType string) (int, scaleKind) {
+	hint := declaredHint(sqlType)
+	if strings.HasPrefix(hint, "DECIMAL(") {
+		if i := strings.IndexByte(hint, ','); i > 0 {
+			if n, err := strconv.Atoi(strings.TrimSuffix(hint[i+1:], ")")); err == nil {
+				return n, scaleDecimal
+			}
+		}
+	}
+	switch hintBase(strings.ToUpper(sqlType)) {
+	case "INT", "INTEGER", "BIGINT", "SMALLINT", "TINYINT", "MEDIUMINT":
+		return 0, scaleInteger
+	}
+	return 0, scaleUnknown
 }

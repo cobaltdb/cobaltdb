@@ -946,6 +946,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   hint, the MySQL protocol declares NEWDECIMAL with scale s and
   `formatDecimals` (`mysql_decimal.go`) writes each value with s digits,
   in text and binary results (cursor scales in `stmtCursor.scales`).
+  Expressions get a DECIMAL hint too (`decimalScale`, `result_types.go`):
+  MySQL's result scale for + - * / (division adds 4, even of integers),
+  SUM (also of integers), AVG (+4), MIN/MAX/ABS, ROUND(x, n), COALESCE,
+  window aggregates and scalar subqueries, when an operand is a DECIMAL
+  column or a literal with a decimal point; IF/CASE are left alone (MySQL
+  prints an integer branch without decimals).
 - Column types: `ColumnDef.Type` is the storage class (INTEGER, TEXT, REAL,
   ...); `ColumnDef.SQLType` keeps the declared type (DATETIME(6),
   VARCHAR(255)), empty for older tables. information_schema reports it
