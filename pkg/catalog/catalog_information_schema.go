@@ -184,7 +184,7 @@ func (c *Catalog) informationSchemaResult(table string) (*cteResultSet, error) {
 				if col.NotNull || col.PrimaryKey || containsFold(t.PrimaryKey, col.Name) {
 					nullable = "NO"
 				}
-				def := columnDefaultValue(col.Default)
+				def, generated := mysqlColumnDefault(&col)
 				var charset, collation interface{}
 				if charLen != nil {
 					charset, collation = "utf8mb4", tableCollation(t)
@@ -196,8 +196,11 @@ func (c *Catalog) informationSchemaResult(table string) (*cteResultSet, error) {
 				if col.AutoIncrement {
 					extra = "auto_increment"
 				}
+				if generated {
+					extra = "DEFAULT_GENERATED"
+				}
 				if col.OnUpdate != "" {
-					extra = strings.TrimSpace(extra + " on update " + col.OnUpdate)
+					extra = strings.TrimSpace(extra + " on update " + mysqlTemporalFunction(col.OnUpdate))
 				}
 				if col.Generated != "" {
 					extra = "STORED GENERATED"
@@ -811,4 +814,47 @@ func (c *Catalog) reportedCollations() []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// mysqlColumnDefault is a column's COLUMN_DEFAULT as MySQL 8 reports it:
+// CURRENT_TIMESTAMP (NOW(), CURRENT_TIMESTAMP()) as CURRENT_TIMESTAMP,
+// a DECIMAL(p,s) number with s decimals, and generated reports an
+// expression default (EXTRA DEFAULT_GENERATED).
+func mysqlColumnDefault(col *ColumnDef) (interface{}, bool) {
+	def := columnDefaultValue(col.Default)
+	text, ok := def.(string)
+	if !ok || col.Default == "" || (len(col.Default) >= 2 && col.Default[0] == '\'') {
+		return def, false
+	}
+	if ts := mysqlTemporalFunction(text); ts != text || strings.HasPrefix(strings.ToUpper(text), "CURRENT_") {
+		return ts, true
+	}
+	if f, err := strconv.ParseFloat(text, 64); err == nil {
+		if d, ok := mysqlDeclaredColumnType(col.SQLType); ok && d.dataType == "decimal" && d.scale != nil {
+			if s, ok := d.scale.(int64); ok {
+				return strconv.FormatFloat(f, 'f', int(s), 64), false
+			}
+		}
+		return text, false
+	}
+	switch strings.ToUpper(text) {
+	case "1", "0", "TRUE", "FALSE":
+		return def, false
+	}
+	return text, true
+}
+
+// mysqlTemporalFunction spells the current-time functions as MySQL lists
+// them in defaults and ON UPDATE: CURRENT_TIMESTAMP[(n)].
+func mysqlTemporalFunction(text string) string {
+	upper := strings.ToUpper(strings.TrimSpace(text))
+	for _, name := range []string{"CURRENT_TIMESTAMP", "NOW", "LOCALTIMESTAMP", "LOCALTIME"} {
+		if upper == name || upper == name+"()" {
+			return "CURRENT_TIMESTAMP"
+		}
+		if strings.HasPrefix(upper, name+"(") && strings.HasSuffix(upper, ")") {
+			return "CURRENT_TIMESTAMP" + upper[len(name):]
+		}
+	}
+	return text
 }

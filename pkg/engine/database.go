@@ -1865,7 +1865,9 @@ func (db *DB) executeShowIndexQuery(ctx context.Context, stmt *query.ShowIndexSt
 	if err != nil {
 		return nil, err
 	}
-	cols := []string{"Table", "Non_unique", "Key_name", "Seq_in_index", "Column_name", "Null", "Index_type"}
+	// MySQL 8's columns, which clients read by name or position.
+	cols := []string{"Table", "Non_unique", "Key_name", "Seq_in_index", "Column_name", "Collation", "Cardinality",
+		"Sub_part", "Packed", "Null", "Index_type", "Comment", "Index_comment", "Visible", "Expression"}
 	var rows [][]interface{}
 
 	addIndexRows := func(keyName string, columns []string, nonUnique int64) {
@@ -1876,7 +1878,8 @@ func (db *DB) executeShowIndexQuery(ctx context.Context, stmt *query.ShowIndexSt
 					nullable = ""
 				}
 			}
-			rows = append(rows, []interface{}{stmt.Table, nonUnique, keyName, int64(i + 1), c, nullable, "BTREE"})
+			rows = append(rows, []interface{}{stmt.Table, nonUnique, keyName, int64(i + 1), c, "A", int64(0),
+				nil, nil, nullable, "BTREE", "", "", "YES", nil})
 		}
 	}
 

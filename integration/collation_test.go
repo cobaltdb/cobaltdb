@@ -235,7 +235,7 @@ func TestCaseInsensitivePrimaryKey(t *testing.T) {
 	}
 	for q, want := range map[string]string{
 		"SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_NAME = 'users'": "1",
-		"SHOW INDEX FROM users": "users|0|PRIMARY|1|name||BTREE",
+		"SHOW INDEX FROM users": "users|0|PRIMARY|1|name|A|0|NULL|NULL||BTREE|||YES|NULL",
 	} {
 		if got := rowsToStr(t, db, ctx, q); !strings.HasPrefix(got, want) {
 			t.Errorf("%s = %q, want %q", q, got, want)
