@@ -2492,8 +2492,10 @@ func rebuildPendingWriteMap(ts *catalogTxnState) {
 }
 
 // keyInPendingWrites reports whether the given table/key already exists in the
-// current transaction's pending write buffer.
-func (c *Catalog) keyInPendingWrites(tableName string, key string) bool {
+// current transaction's pending write buffer. numCols is the table's column
+// count: the buffered INSERT calls it without c.mu, so it must not read
+// c.tables (a concurrent RENAME TABLE rewrites the map).
+func (c *Catalog) keyInPendingWrites(tableName string, key string, numCols int) bool {
 	ts := c.getCurrentTxn()
 	if ts == nil || len(ts.pendingWrites) == 0 {
 		return false
@@ -2501,10 +2503,6 @@ func (c *Catalog) keyInPendingWrites(tableName string, key string) bool {
 	// A pending soft-delete frees the key for re-insert, so it must not count as
 	// a live conflicting pending write.
 	pendingDeleted := func(value []byte) bool {
-		numCols := 0
-		if tbl := c.tables[tableName]; tbl != nil {
-			numCols = len(tbl.Columns)
-		}
 		vrow, err := decodeVersionedRow(value, numCols)
 		return err == nil && vrow.Version.DeletedAt > 0
 	}

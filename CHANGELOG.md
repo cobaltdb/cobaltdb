@@ -118,6 +118,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- A buffered INSERT (every INSERT on a disk database) ran its BEFORE/AFTER triggers without the catalog lock, so the trigger's statements read the catalog's table and tree maps while DDL rewrote them: RENAME TABLE of any table during an INSERT that fires a trigger was a concurrent map read and write, which crashes the server process. Trigger bodies now run under the catalog's shared lock, as the buffered UPDATE's already did (`executeTriggersListLocking`), and the duplicate-key check of buffered writes no longer reads the table map. Found with the DDL and trigger stress workloads running together under the race detector.
 - Checkpoints no longer stop writes while they flush. A checkpoint held the engine's flush lock for the whole tree flush, so every commit waited 4 to 9 s per 2 million rows, every few minutes (and whenever the WAL passed 256 MiB). The lock is now held only to mark the log's end (`WAL.Mark`); the trees are flushed while commits go on, and `WAL.CheckpointBefore` drops only the records before the mark, keeping the rest (written to `<wal>.tail`, synced and renamed over the log). Replay is idempotent, so records the flush already caught are harmless. Measured at 2M rows: 3,240 writes completed during a 4.7 s checkpoint, the longest waiting 255 ms.
 - A tree flush serializes each shard under its own read lock instead of first copying every entry into one map, halving checkpoint time (8.9 s to 4.6 s at 2M rows) and its peak memory.
 - Tables past about 256 MB stopped working: trees had a 256 MB default
@@ -582,6 +583,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `cobaltdb-server -checkpoint-interval` (config `[storage] checkpoint_interval`, default 5m) sets the time between automatic checkpoints; it was fixed at 5 minutes.
 - `cobaltdb-server -pprof-addr 127.0.0.1:PORT` serves Go's runtime
   profiles at `/debug/pprof/` (loopback addresses only; off by default),
   to diagnose memory growth or stalls in a running server.

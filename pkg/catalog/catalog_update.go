@@ -2185,7 +2185,7 @@ func (c *Catalog) bufferUpdateEntry(table *TableDef, stmt *query.UpdateStmt, ent
 					return nil, nil, fmt.Errorf("PRIMARY KEY constraint failed: duplicate key '%v'", pkVal)
 				}
 			}
-			if c.keyInPendingWrites(entry.treeName, newKeyStr) {
+			if c.keyInPendingWrites(entry.treeName, newKeyStr, len(table.Columns)) {
 				return nil, nil, fmt.Errorf("PRIMARY KEY constraint failed: duplicate key '%v'", pkVal)
 			}
 			// Keep the auto-increment sequence ahead of the new PK values.

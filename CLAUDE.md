@@ -102,7 +102,9 @@ The Catalog is the central execution engine. It manages tables, indexes, and exe
   server via the auto-vacuum job). Lock order: `c.mu` before `vacuumMu`.
 - Lock-free paths (buffered scans, buffered INSERT) must not read
   `c.tableTrees`/`c.indexTrees`: use the snapshot or pass the tree
-  (`recordManagerRead(..., tree)`); other goroutines see a transaction's
+  (`recordManagerRead(..., tree)`), and code they call that runs
+  `*Locked` statement paths (trigger bodies: `executeTriggersListLocking`)
+  must take `c.mu` shared first; other goroutines see a transaction's
   written trees only through `writtenTrees`. DML statements hold
   `forUpdateMu` shared (`holdStatementLock`; nested public DML passes the
   context marker instead of locking again); CREATE/DROP INDEX and column
@@ -781,7 +783,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     RLS was fail-closed and over-restrictive in this case; that is not the current
     behavior.
 - **Checkpoints** — the scheduler checkpoints every
-  `Maintenance.CheckpointInterval` (5 min) and whenever the WAL file passes
+  `Maintenance.CheckpointInterval` (5 min; server `-checkpoint-interval`,
+  `[storage] checkpoint_interval`) and whenever the WAL file passes
   `Maintenance.CheckpointWALBytes` (256 MiB; job `wal-size-checkpoint`,
   every 15 s). COMMIT never writes pages. A checkpoint is fuzzy
   (`DB.Checkpoint`): `flushMu` is held exclusively only around `WAL.Mark`,

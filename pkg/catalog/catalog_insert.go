@@ -140,6 +140,31 @@ func (c *Catalog) executeTriggersList(ctx context.Context, triggers []*query.Cre
 	return nil
 }
 
+// executeTriggersListLocking runs executeTriggersList under c.mu shared, for
+// the buffered INSERT, which runs without c.mu: trigger bodies run the
+// *Locked statement paths, which read the catalog's maps, and ran into
+// concurrent DDL (RENAME TABLE rewrote c.tables and c.tableTrees under
+// them). The caller must not hold c.mu.
+func (c *Catalog) executeTriggersListLocking(ctx context.Context, triggers []*query.CreateTriggerStmt, event string, timing string, newRow []interface{}, oldRow []interface{}, columns []ColumnDef) error {
+	if !triggersFire(triggers, timing) {
+		return nil
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.executeTriggersList(ctx, triggers, event, timing, newRow, oldRow, columns)
+}
+
+// triggersFire reports whether any trigger of the list has a body to run at
+// timing.
+func triggersFire(triggers []*query.CreateTriggerStmt, timing string) bool {
+	for _, trigger := range triggers {
+		if trigger.Time == timing && len(trigger.Body) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // checkUniqueConstraintsSnapshot is the lock-free variant that uses a
 // pre-snapshot index list instead of iterating c.indexes/c.indexTrees.
 func (c *Catalog) checkUniqueConstraintsSnapshot(tree btree.TreeStore, table *TableDef, stmt *query.InsertStmt, rowValues []interface{}, ts *catalogTxnState, idxSnap []indexSnapshot) (bool, error) {
@@ -780,7 +805,7 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 		if len(snap.triggers) > 0 {
 			// A trigger body's own INSERT reuses ts.rowBuf.
 			rowValues = append([]interface{}(nil), rowValues...)
-			if trigErr := c.executeTriggersList(ctx, snap.triggers, "INSERT", "BEFORE", rowValues, nil, table.Columns); trigErr != nil {
+			if trigErr := c.executeTriggersListLocking(ctx, snap.triggers, "INSERT", "BEFORE", rowValues, nil, table.Columns); trigErr != nil {
 				insertErr = fmt.Errorf("BEFORE INSERT trigger failed: %w", trigErr)
 				break
 			}
@@ -845,7 +870,7 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 		} else if skip {
 			continue
 		}
-		if c.keyInPendingWrites(rowTreeName, key) {
+		if c.keyInPendingWrites(rowTreeName, key, len(table.Columns)) {
 			if stmt.ConflictAction == query.ConflictIgnore {
 				continue
 			}
@@ -926,7 +951,7 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 	}
 
 	for _, insertedRow := range insertedRows {
-		if trigErr := c.executeTriggersList(ctx, snap.triggers, "INSERT", "AFTER", insertedRow, nil, table.Columns); trigErr != nil {
+		if trigErr := c.executeTriggersListLocking(ctx, snap.triggers, "INSERT", "AFTER", insertedRow, nil, table.Columns); trigErr != nil {
 			return rollbackInsertErr(fmt.Errorf("AFTER INSERT trigger failed: %w", trigErr))
 		}
 	}
@@ -2042,7 +2067,7 @@ func (c *Catalog) applyInsertRowBuffered(
 	} else if skip {
 		return nil, true, nil
 	}
-	if c.keyInPendingWrites(treeName, key) {
+	if c.keyInPendingWrites(treeName, key, len(table.Columns)) {
 		if stmt.ConflictAction == query.ConflictIgnore {
 			return nil, true, nil
 		}
