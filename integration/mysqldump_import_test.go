@@ -144,12 +144,14 @@ func TestMySQLDumpImports(t *testing.T) {
 			t.Errorf("%s succeeded, want a constraint error", bad)
 		}
 	}
-	// AUTO_INCREMENT=3 carries on after the dumped rows.
+	// AUTO_INCREMENT=3 carries on after the dumped rows. The failed inserts
+	// above may each have used a value (MySQL leaves such gaps too: 4 here),
+	// so the id is 3 or more.
 	if _, err := conn.ExecContext(ctx, "INSERT INTO comments (post_id, body) VALUES (10, 'third')"); err != nil {
 		t.Fatal(err)
 	}
-	if got := query("SELECT id FROM comments WHERE body = 'third'"); got != "3" {
-		t.Errorf("next AUTO_INCREMENT id = %q, want 3", got)
+	if got := query("SELECT id >= 3 FROM comments WHERE body = 'third'"); got != "1" && got != "true" {
+		t.Errorf("next AUTO_INCREMENT id >= 3: %q", got)
 	}
 	if _, err := conn.ExecContext(ctx, "DELETE FROM posts WHERE id = 10"); err != nil {
 		t.Fatal(err)

@@ -241,3 +241,62 @@ func TestCommitAfterDropColumnDoesNotShiftValues(t *testing.T) {
 		}
 	}
 }
+
+// A rollback (of a transaction, a savepoint or a failed statement) set the
+// table's AUTO_INCREMENT counter back to its value before the statement.
+// Other transactions had taken higher values meanwhile, so those were
+// handed out again: concurrent inserts failed with duplicate primary keys.
+// Values are no longer given back (MySQL leaves gaps too).
+func TestAutoIncrementNotReusedAfterConcurrentRollbacks(t *testing.T) {
+	db, err := engine.Open(filepath.Join(t.TempDir(), "ai.db"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	mustExec(t, db, ctx, "CREATE TABLE ai (id INT AUTO_INCREMENT PRIMARY KEY, w INT)")
+	var stop atomic.Bool
+	var dups, inserted atomic.Int64
+	var wg sync.WaitGroup
+	for w := 0; w < 6; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			for k := 0; !stop.Load(); k++ {
+				tx, err := db.Begin(ctx)
+				if err != nil {
+					continue
+				}
+				_, err = tx.Exec(ctx, fmt.Sprintf("INSERT INTO ai (w) VALUES (%d), (%d)", w, w))
+				if err != nil {
+					if strings.Contains(err.Error(), "uplicate") {
+						dups.Add(1)
+					}
+					_ = tx.Rollback()
+					continue
+				}
+				if k%2 == 0 {
+					_ = tx.Rollback()
+					continue
+				}
+				if err := tx.Commit(); err != nil {
+					if strings.Contains(err.Error(), "uplicate") {
+						dups.Add(1)
+					}
+					continue
+				}
+				inserted.Add(2)
+			}
+		}(w)
+	}
+	time.Sleep(2 * time.Second)
+	stop.Store(true)
+	wg.Wait()
+	if dups.Load() > 0 {
+		t.Errorf("%d inserts failed with a duplicate AUTO_INCREMENT key", dups.Load())
+	}
+	if got := rowsToStr(t, db, ctx, "SELECT COUNT(*) = COUNT(DISTINCT id) FROM ai"); got != "true" && got != "1" {
+		t.Errorf("ids are not unique: %s", got)
+	}
+	t.Logf("%d rows inserted", inserted.Load())
+}

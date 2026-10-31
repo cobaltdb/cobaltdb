@@ -1333,9 +1333,11 @@ func (c *Catalog) applyUndoEntry(entry undoEntry, errorPrefix string) error {
 			}
 		}
 	case undoAutoIncSeq:
-		if tbl, exists := c.tables[entry.tableName]; exists {
-			atomic.StoreInt64(&tbl.AutoIncSeq, entry.oldAutoIncSeq)
-		}
+		// AUTO_INCREMENT values are not given back (as in MySQL, a rollback
+		// leaves a gap): concurrent transactions may have taken higher
+		// values meanwhile, and lowering the counter handed those out again
+		// (duplicate primary keys).
+		_ = entry
 	case undoAlterAddColumn:
 		if tbl, exists := c.tables[entry.tableName]; exists {
 			tbl.Columns = entry.oldColumns
@@ -1997,9 +1999,8 @@ func (c *Catalog) applyDMLUndoEntry(entry undoEntry, tableTrees map[string]btree
 			}
 		}
 	case undoAutoIncSeq:
-		if tbl := tableDefs[entry.tableName]; tbl != nil {
-			atomic.StoreInt64(&tbl.AutoIncSeq, entry.oldAutoIncSeq)
-		}
+		// Not given back: see the other undoAutoIncSeq case.
+		_ = tableDefs
 	}
 	return nil
 }

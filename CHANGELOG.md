@@ -118,6 +118,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **Duplicate AUTO_INCREMENT keys under concurrent transactions.** A
+  rollback (of a transaction, a savepoint or a failed statement) set the
+  table's counter back, and values other transactions had taken meanwhile
+  were handed out again: inserts failed with duplicate primary keys
+  (thousands in a 15-second stress run). AUTO_INCREMENT values are no
+  longer given back; a rollback leaves a gap, as in MySQL.
+- The trigger recursion limit was one catalog-wide counter that
+  concurrent statements raced on (and whose triggers added up); the depth
+  now travels with each statement.
 - Arithmetic on a string that is not a number uses the number it starts
   with, as MySQL does (`'12abc' + 1` is 13, `'abc' + 0` is 0); it failed
   with "cannot add non-numeric values". Date- and time-shaped strings

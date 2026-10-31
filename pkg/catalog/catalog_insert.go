@@ -2783,7 +2783,9 @@ func (c *Catalog) rollbackStatementInserts(tree btree.TreeStore, table *TableDef
 			}
 		}
 	}
-	atomic.StoreInt64(&table.AutoIncSeq, savedAutoIncSeq)
+	// A failed statement keeps the AUTO_INCREMENT values it took (as in
+	// MySQL): other statements may have taken higher ones meanwhile.
+	_ = savedAutoIncSeq
 	return rollbackErr
 }
 
