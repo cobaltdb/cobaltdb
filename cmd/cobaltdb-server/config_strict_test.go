@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cobaltdb/cobaltdb/pkg/engine"
 )
@@ -33,6 +34,7 @@ func TestLoadConfigFileRejectsUnsupportedSettings(t *testing.T) {
 		"bad auth plugin":   "[mysql]\nmysql_auth_plugin = sha256_password\n",
 		"bad packet size":   "[mysql]\nmax_allowed_packet = 64M\n",
 		"bad collation":     "[storage]\ndefault_collation = utf8mb4 bin\n",
+		"bad checkpoint":    "[storage]\ncheckpoint_interval = 0s\n",
 	}
 	for name, content := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -96,7 +98,7 @@ func TestConfigEngineOptionsAreApplied(t *testing.T) {
 	if err := os.WriteFile(keyPath, []byte(strings.Repeat("ab", 32)+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	cv, err := loadConfigFile(writeConfig(t, "[storage]\nsync_mode = full\nencryption_key_file = "+keyPath+
+	cv, err := loadConfigFile(writeConfig(t, "[storage]\nsync_mode = full\ncheckpoint_interval = 30s\nencryption_key_file = "+keyPath+
 		"\n[security]\nrls_enabled = true\naudit_enabled = true\naudit_log_file = "+filepath.Join(dir, "audit.log")+
 		"\n[monitoring]\nslow_query_enabled = true\nslow_query_threshold = 250ms\n"))
 	if err != nil {
@@ -105,6 +107,9 @@ func TestConfigEngineOptionsAreApplied(t *testing.T) {
 	opts := &engine.Options{}
 	if err := applyConfigEngineOptions(cv, opts); err != nil {
 		t.Fatalf("applyConfigEngineOptions: %v", err)
+	}
+	if opts.Maintenance.CheckpointInterval != 30*time.Second {
+		t.Errorf("checkpoint interval = %v, want 30s", opts.Maintenance.CheckpointInterval)
 	}
 	if opts.CoreStorage.SyncMode != engine.SyncFull {
 		t.Errorf("sync mode = %v, want SyncFull", opts.CoreStorage.SyncMode)

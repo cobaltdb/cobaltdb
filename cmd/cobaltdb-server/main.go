@@ -95,6 +95,7 @@ func main() {
 		backupKeep           = flag.Int("backup-keep", 7, "scheduled backups to keep (with -backup-dir)")
 		fdwAllowedDirs       stringListFlag
 	)
+	checkpointInterval := flag.Duration("checkpoint-interval", 5*time.Minute, "time between checkpoints, which write committed changes to the data file and shorten the WAL (a checkpoint also runs whenever the WAL passes 256 MiB)")
 	pprofAddr := flag.String("pprof-addr", "", "loopback address serving Go runtime profiles at /debug/pprof/ (default: off)")
 	defaultCollation := flag.String("default-collation", "", "collation of tables created without COLLATE/CHARSET, e.g. utf8mb4_0900_ai_ci for MySQL's case-insensitive comparisons (default: utf8mb4_bin, byte-wise)")
 	flag.Var(&fdwAllowedDirs, "fdw-allowed-dir", "directory the csv foreign data wrapper may read from (repeatable; default: csv FDW disabled)")
@@ -203,6 +204,12 @@ func main() {
 	}
 	if err := applyConfigEngineOptions(fileCfg, opts); err != nil {
 		log.Fatalf("Invalid configuration: %v", err)
+	}
+	if explicitFlags["checkpoint-interval"] {
+		if *checkpointInterval <= 0 {
+			log.Fatalf("Invalid -checkpoint-interval: must be positive")
+		}
+		opts.Maintenance.CheckpointInterval = *checkpointInterval
 	}
 	if explicitFlags["default-collation"] {
 		if err := validateCollationName(*defaultCollation); err != nil {

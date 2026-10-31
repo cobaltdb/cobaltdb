@@ -39,7 +39,9 @@ type configFileValues struct {
 	LogFormat        string
 
 	// Engine settings applied by applyConfigEngineOptions.
-	DefaultCollation   string
+	DefaultCollation string
+	// CheckpointInterval is [storage] checkpoint_interval.
+	CheckpointInterval time.Duration
 	SyncMode           string
 	EncryptionKeyFile  string
 	RLSEnabled         *bool
@@ -58,7 +60,7 @@ var knownConfigKeys = map[string]map[string]bool{
 	"server": {"host": true, "port": true, "max_connections": true, "connection_timeout": true,
 		"query_timeout": true, "tls_enabled": true, "tls_cert_file": true, "tls_key_file": true},
 	"mysql":      {"mysql_enabled": true, "mysql_host": true, "mysql_port": true, "mysql_auth_plugin": true, "max_allowed_packet": true, "wait_timeout": true},
-	"storage":    {"data_dir": true, "cache_size": true, "sync_mode": true, "encryption_key_file": true, "default_collation": true},
+	"storage":    {"data_dir": true, "cache_size": true, "sync_mode": true, "encryption_key_file": true, "default_collation": true, "checkpoint_interval": true},
 	"security":   {"auth_enabled": true, "rls_enabled": true, "audit_enabled": true, "audit_log_file": true, "audit_format": true},
 	"monitoring": {"metrics_port": true, "slow_query_enabled": true, "slow_query_threshold": true},
 	"logging":    {"log_format": true},
@@ -200,6 +202,13 @@ func loadConfigFile(path string) (*configFileValues, error) {
 	cv.DataDir = vals[entry{"storage", "data_dir"}]
 	cv.CacheSize = parsePositiveInt("storage", "cache_size")
 	cv.EncryptionKeyFile = vals[entry{"storage", "encryption_key_file"}]
+	if d, ok := parseDuration("storage", "checkpoint_interval"); ok {
+		if d <= 0 {
+			badValue("storage", "checkpoint_interval", vals[entry{"storage", "checkpoint_interval"}], fmt.Errorf("must be positive"))
+		} else {
+			cv.CheckpointInterval = d
+		}
+	}
 	if v, ok := vals[entry{"storage", "default_collation"}]; ok {
 		if err := validateCollationName(v); err != nil {
 			badValue("storage", "default_collation", v, err)
@@ -266,6 +275,9 @@ func applyConfigEngineOptions(cv *configFileValues, opts *engine.Options) error 
 	}
 	if cv.DefaultCollation != "" {
 		opts.DefaultCollation = cv.DefaultCollation
+	}
+	if cv.CheckpointInterval > 0 {
+		opts.Maintenance.CheckpointInterval = cv.CheckpointInterval
 	}
 	switch cv.SyncMode {
 	case "full":
