@@ -2805,10 +2805,13 @@ func typeTaggedKey(v interface{}) string {
 	}
 	switch val := v.(type) {
 	case bool:
+		// TRUE is 1 (MySQL), so a TRUE literal finds the 1 a BOOLEAN
+		// (TINYINT(1)) column stores. Indexes built when such columns held
+		// Go bools ("B:1") need REINDEX.
 		if val {
-			return "B:1"
+			return "I:1"
 		}
-		return "B:0"
+		return "I:0"
 	case []byte:
 		// Convert []byte to string for consistent key generation
 		return "S:" + escapeNULs(string(val))

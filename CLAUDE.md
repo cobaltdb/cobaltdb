@@ -643,6 +643,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
 - **Numeric column types are enforced on write** (`enforceColumnTypes`,
   `pkg/catalog/catalog_column_types.go`, called from every row validator):
   INTEGER values are coerced to int64 (fractions round half away from zero),
+  BOOLEAN columns are MySQL's TINYINT(1) (TRUE stored as 1, range
+  -128..127; index keys of booleans are `I:1`/`I:0` like the integers, so
+  indexes built when BOOLEAN columns held Go bools need REINDEX),
   REAL values to float64; non-numeric strings, NaN/Inf and values outside the
   int64 range are errors, like MySQL strict mode. Integer arithmetic that
   overflows still yields a float64 in expressions, but storing it into an

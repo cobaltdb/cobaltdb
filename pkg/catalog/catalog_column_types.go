@@ -37,6 +37,10 @@ func enforceColumnTypes(table *TableDef, row []interface{}) error {
 		switch col.Type {
 		case "INTEGER":
 			v, err = coerceIntegerColumnValue(row[i])
+		case "BOOLEAN":
+			// MySQL's BOOLEAN is TINYINT(1): TRUE is stored as 1, so that
+			// TRUE and 1 are one value to GROUP BY, DISTINCT and indexes.
+			v, err = coerceIntegerColumnValue(row[i])
 		case "REAL":
 			v, err = coerceRealColumnValue(row[i])
 		case "JSON":
@@ -145,7 +149,7 @@ func parseDeclaredLimits(sqlType string) *declaredLimits {
 		} else if base == "CHAR" || base == "NCHAR" || base == "CHARACTER" {
 			l.maxChars = 1
 		}
-	case "TINYINT":
+	case "TINYINT", "BOOL", "BOOLEAN":
 		intRange(8)
 	case "SMALLINT":
 		intRange(16)

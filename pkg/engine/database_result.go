@@ -430,6 +430,15 @@ func scanValue(src interface{}, dest interface{}) error {
 					return nil
 				}
 			}
+			// BOOLEAN columns hold 1/0 (MySQL's TINYINT(1)).
+			switch n := src.(type) {
+			case int64:
+				*d = n != 0
+				return nil
+			case float64:
+				*d = n != 0
+				return nil
+			}
 			return fmt.Errorf("cannot scan %T into bool", src)
 		}
 		*d = v

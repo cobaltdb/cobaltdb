@@ -50,8 +50,9 @@ func TestGroupedOrderByPermutationInvariance(t *testing.T) {
 		}
 		rows.Close()
 		db.Close()
-		// (a) No value lost across insertion orders (fixed 5-value corpus).
-		if len(vals) != 5 {
+		// (a) Three groups whatever the insertion order: TRUE is 1 and
+		// FALSE is 0, as in MySQL (they used to be separate groups).
+		if len(vals) != 3 {
 			t.Fatalf("FAIL: %s lost values: %v", fx.label, vals)
 		}
 		// (b) The output must be non-decreasing across the comparator's three

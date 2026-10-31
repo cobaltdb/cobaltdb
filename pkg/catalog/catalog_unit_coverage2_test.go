@@ -931,8 +931,8 @@ func TestUnitTypeTaggedKey(t *testing.T) {
 		{"int64", int64(42), "I:42"},
 		{"float64 whole", float64(100), "I:100"},
 		{"float64 frac", 3.14, "F:3.14"},
-		{"bool true", true, "B:1"},
-		{"bool false", false, "B:0"},
+		{"bool true", true, "I:1"},
+		{"bool false", false, "I:0"},
 		{"string", "hello", "S:hello"},
 	}
 	for _, tc := range tests {
