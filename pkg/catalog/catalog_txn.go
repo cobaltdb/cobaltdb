@@ -1580,6 +1580,7 @@ func (c *Catalog) undoAlterRenameEntry(entry undoEntry, errorPrefix string) erro
 		delete(c.tableTrees, entry.newName)
 		c.tableTrees[entry.oldName] = tree
 	}
+	c.renamePartitionTreesLocked(tbl, entry.newName, entry.oldName)
 	for _, idxDef := range c.indexes {
 		if idxDef.TableName == entry.newName {
 			idxDef.TableName = entry.oldName

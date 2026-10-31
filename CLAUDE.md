@@ -895,8 +895,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   policies, indexes, full-text indexes and foreign keys name their table.
   DROP TABLE/VIEW drops the triggers (`dropTriggersOnLocked`); RENAME
   TABLE moves triggers (rewriting the name after ON in their stored text,
-  `renameTriggerTableSQL`) and RLS (`renameRLSTableLocked`, also called in
-  reverse by the rename undo). Loading skips a trigger whose table is
+  `renameTriggerTableSQL`), RLS (`renameRLSTableLocked`) and partition
+  trees and tuple counters (`renamePartitionTreesLocked`); the rename undo
+  calls the last two in reverse. Loading skips a trigger whose table is
   missing rather than failing the open. A new object keyed by table name
   must be handled in all three places.
 - **Table maintenance statements** — `ANALYZE/OPTIMIZE/CHECK/CHECKSUM/

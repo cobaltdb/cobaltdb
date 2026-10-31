@@ -1695,6 +1695,7 @@ func (c *Catalog) AlterTableRename(stmt *query.AlterTableStmt) error {
 		delete(c.tableTrees, stmt.Table)
 		c.tableTrees[stmt.NewName] = tree
 	}
+	c.renamePartitionTreesLocked(table, stmt.Table, stmt.NewName)
 
 	// Update index references
 	var changedIndexes []*IndexDef
@@ -1746,6 +1747,37 @@ func (c *Catalog) AlterTableRename(stmt *query.AlterTableStmt) error {
 		return err
 	}
 	return c.renameTriggerTableLocked(stmt.Table, stmt.NewName)
+}
+
+// renamePartitionTreesLocked moves the trees of a partitioned table's
+// partitions ("table:partition") to the table's new name, and the table's
+// and partitions' tuple counters (autovacuum). The trees stayed under the
+// old name, so a renamed partitioned table read as empty and INSERT failed
+// with "partition tree ... not found" until the next open.
+func (c *Catalog) renamePartitionTreesLocked(table *TableDef, oldName, newName string) {
+	moves := [][2]string{{oldName, newName}}
+	if table.Partition != nil {
+		for _, p := range table.Partition.Partitions {
+			from, to := oldName+":"+p.Name, newName+":"+p.Name
+			if tree, ok := c.tableTrees[from]; ok {
+				delete(c.tableTrees, from)
+				c.tableTrees[to] = tree
+			}
+			moves = append(moves, [2]string{from, to})
+		}
+	}
+	c.vacuumMu.Lock()
+	defer c.vacuumMu.Unlock()
+	for _, m := range moves {
+		if n, ok := c.deadTuples[m[0]]; ok {
+			delete(c.deadTuples, m[0])
+			c.deadTuples[m[1]] = n
+		}
+		if n, ok := c.liveTuples[m[0]]; ok {
+			delete(c.liveTuples, m[0])
+			c.liveTuples[m[1]] = n
+		}
+	}
 }
 
 // renameRLSTableLocked moves a renamed table's row-level security (its

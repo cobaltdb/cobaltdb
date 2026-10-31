@@ -118,6 +118,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- RENAME TABLE of a partitioned table left its partitions' trees under the
+  old name: the table read as empty and INSERT failed with "partition tree
+  ... not found" until the database was reopened
+  (`renamePartitionTreesLocked`, which also moves the autovacuum tuple
+  counters).
 - A database could become impossible to open: DROP TABLE (and DROP VIEW)
   left the object's triggers in the catalog, and the next open failed with
   "trigger ... references missing table or view". DROP now drops the

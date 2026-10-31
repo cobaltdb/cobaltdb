@@ -107,3 +107,33 @@ func TestRenameTableKeepsRowLevelSecurityAcrossReopen(t *testing.T) {
 		t.Errorf("after rename and reopen alice sees %s, want a-one", got)
 	}
 }
+
+// RENAME TABLE of a partitioned table left the partitions' trees under the
+// old name: the renamed table read as empty and INSERT failed with
+// "partition tree ... not found" until the database was reopened.
+func TestRenamePartitionedTable(t *testing.T) {
+	for _, path := range []string{":memory:", filepath.Join(t.TempDir(), "pt.db")} {
+		db, err := engine.Open(path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := context.Background()
+		mustExec(t, db, ctx, "CREATE TABLE pt (id INT PRIMARY KEY, v INT) PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (10), PARTITION p1 VALUES LESS THAN (100))")
+		mustExec(t, db, ctx, "INSERT INTO pt VALUES (1, 1), (50, 2)")
+		mustExec(t, db, ctx, "RENAME TABLE pt TO pt2")
+		if got := rowsToStr(t, db, ctx, "SELECT id, v FROM pt2 ORDER BY id"); got != "1|1;50|2" {
+			t.Errorf("%s: renamed partitioned table reads %q", path, got)
+		}
+		mustExec(t, db, ctx, "INSERT INTO pt2 VALUES (5, 3), (60, 4)")
+		mustExec(t, db, ctx, "BEGIN")
+		mustExec(t, db, ctx, "RENAME TABLE pt2 TO pt3")
+		mustExec(t, db, ctx, "INSERT INTO pt3 VALUES (7, 5)")
+		mustExec(t, db, ctx, "ROLLBACK")
+		mustExec(t, db, ctx, "UPDATE pt2 SET v = v + 10 WHERE id = 60")
+		mustExec(t, db, ctx, "DELETE FROM pt2 WHERE id = 1")
+		if got := rowsToStr(t, db, ctx, "SELECT id, v FROM pt2 ORDER BY id"); got != "5|3;50|2;60|14" {
+			t.Errorf("%s: after writes and a rolled-back rename: %q", path, got)
+		}
+		_ = db.Close()
+	}
+}
