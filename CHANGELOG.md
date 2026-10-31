@@ -118,6 +118,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- `HOUR`, `MINUTE` and `SECOND` read TIME values: `HOUR('-01:00:00')` is 1
+  and `HOUR('100:20:30')` is 100 (both were NULL).
 - A DECIMAL converted to text keeps its scale, as in MySQL:
   `CONCAT('v=', price)` for a DECIMAL(8,3) of 1.5 is `v=1.500` (was
   `v=1.5`), likewise `CONCAT_WS`, `CAST(... AS CHAR)` and `+ - * /` over

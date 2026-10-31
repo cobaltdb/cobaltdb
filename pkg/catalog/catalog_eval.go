@@ -165,9 +165,9 @@ var scalarFunctionHandlers = map[string]functionHandler{
 	"MONTH":      dateFieldFunc(func(t time.Time) int64 { return int64(t.Month()) }),
 	"DAY":        dateFieldFunc(func(t time.Time) int64 { return int64(t.Day()) }),
 	"DAYOFMONTH": dateFieldFunc(func(t time.Time) int64 { return int64(t.Day()) }),
-	"HOUR":       dateFieldFunc(func(t time.Time) int64 { return int64(t.Hour()) }),
-	"MINUTE":     dateFieldFunc(func(t time.Time) int64 { return int64(t.Minute()) }),
-	"SECOND":     dateFieldFunc(func(t time.Time) int64 { return int64(t.Second()) }),
+	"HOUR":       timeFieldFunc(time.Hour, 0, func(t time.Time) int64 { return int64(t.Hour()) }),
+	"MINUTE":     timeFieldFunc(time.Minute, 60, func(t time.Time) int64 { return int64(t.Minute()) }),
+	"SECOND":     timeFieldFunc(time.Second, 60, func(t time.Time) int64 { return int64(t.Second()) }),
 	"DAYOFYEAR":  dateFieldFunc(func(t time.Time) int64 { return int64(t.YearDay()) }),
 	// MySQL DAYOFWEEK: 1=Sunday..7=Saturday; WEEKDAY: 0=Monday..6=Sunday.
 	"DAYOFWEEK": dateFieldFunc(func(t time.Time) int64 { return int64(t.Weekday()) + 1 }),
@@ -331,6 +331,30 @@ func applyIntervalToValue(dateVal interface{}, iv query.IntervalValue, op query.
 
 // dateFieldFunc builds a scalar handler that parses arg0 as a date/time and
 // extracts an integer field. Returns NULL on a missing or unparseable argument.
+// timeFieldFunc is HOUR, MINUTE or SECOND: the field of a TIME value, which
+// may be negative or past 24 hours (HOUR('-01:00:00') is 1, HOUR('100:00:00')
+// is 100), or of a date/datetime. unit is the field's duration and modulo
+// the value it wraps at (0: never).
+func timeFieldFunc(unit time.Duration, modulo int64, fromDate func(t time.Time) int64) functionHandler {
+	byDate := dateFieldFunc(fromDate)
+	return func(args []interface{}) (interface{}, error) {
+		if len(args) < 1 || args[0] == nil {
+			return nil, nil
+		}
+		if d, ok := parseTimeValue(args[0]); ok {
+			if d < 0 {
+				d = -d
+			}
+			n := int64(d / unit)
+			if modulo > 0 {
+				n %= modulo
+			}
+			return n, nil
+		}
+		return byDate(args)
+	}
+}
+
 func dateFieldFunc(extract func(t time.Time) int64) functionHandler {
 	return func(args []interface{}) (interface{}, error) {
 		if len(args) < 1 || args[0] == nil {
