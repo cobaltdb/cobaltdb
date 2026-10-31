@@ -1659,9 +1659,13 @@ func (c *Catalog) applyOrderBy(rows [][]interface{}, selectCols []selectColInfo,
 	// case-insensitive name resolution O(n log n) times.
 	colIdxs := make([]int, len(orderBy))
 	folds := make([]bool, len(orderBy))
+	enums := make([][]string, len(orderBy))
 	for obIdx, ob := range orderBy {
 		colIdxs[obIdx] = resolveOrderByColumnIndex(ob.Expr, obIdx, selectCols)
-		folds[obIdx] = colIdxs[obIdx] >= 0 && colIdxs[obIdx] < len(selectCols) && selectCols[colIdxs[obIdx]].folds
+		if colIdxs[obIdx] >= 0 && colIdxs[obIdx] < len(selectCols) {
+			folds[obIdx] = selectCols[colIdxs[obIdx]].folds
+			enums[obIdx] = selectCols[colIdxs[obIdx]].enum
+		}
 	}
 
 	// Build sort key function
@@ -1692,7 +1696,9 @@ func (c *Catalog) applyOrderBy(rows [][]interface{}, selectCols []selectColInfo,
 				return !nullsFirst // j is NULL: i (non-NULL) first iff !nullsFirst
 			}
 
-			if folds[obIdx] {
+			if enums[obIdx] != nil {
+				ai, aj = enumOrdinal(enums[obIdx], ai), enumOrdinal(enums[obIdx], aj)
+			} else if folds[obIdx] {
 				ai, aj = foldValue(ai), foldValue(aj)
 			}
 			cmp := compareValues(ai, aj)

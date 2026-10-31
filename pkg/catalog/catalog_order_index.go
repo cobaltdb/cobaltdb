@@ -17,8 +17,8 @@ import (
 
 func (c *Catalog) orderedIndexCandidates(table *TableDef, stmt *query.SelectStmt, args []interface{}, hasWindowFuncs bool) ([]string, bool) {
 	col, desc, want, ok := c.orderedLimitShape(table, stmt, args, hasWindowFuncs)
-	if !ok || col.Type != "TEXT" || stmt.OrderBy[0].NullsSpecified {
-		return nil, false
+	if !ok || col.Type != "TEXT" || stmt.OrderBy[0].NullsSpecified || enumValues(col.SQLType) != nil {
+		return nil, false // (an ENUM sorts by position, not by its index keys)
 	}
 	notNull := col.NotNull || col.PrimaryKey || containsFold(table.PrimaryKey, col.Name)
 	idxName := c.lookupIndexFor(table.Name, col.Name)

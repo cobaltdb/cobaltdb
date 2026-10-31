@@ -329,6 +329,7 @@ func markFoldingSelectCols(cols []selectColInfo, table *TableDef) {
 			}
 		}
 		ci.folds = columnFolds(&table.Columns[ci.index])
+		ci.enum = enumValues(table.Columns[ci.index].SQLType)
 	}
 }
 

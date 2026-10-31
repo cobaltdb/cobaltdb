@@ -118,6 +118,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- ORDER BY an ENUM column sorts by the value's position in the declaration,
+  as in MySQL (`ENUM('pending','active','done')`: pending, active, done),
+  in single-table and grouped queries; it sorted alphabetically
+  (`catalog_enum.go`). Joins still sort ENUM values as strings.
 - CHECK violations reach MySQL clients as `Check constraint 'name' is
   violated.` (3819, with the generated `t_chk_N` name SHOW CREATE TABLE
   prints; `catalog.CheckError`), and a value given for a generated column
