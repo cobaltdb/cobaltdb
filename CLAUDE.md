@@ -630,6 +630,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     named like a column of that table is stored as `jtalias\x1fname`.
     Column values convert like MySQL (wrong type or non-scalar: ON ERROR,
     default NULL). `[INNER] JOIN` without ON is a cross join.
+    `LATERAL (SELECT ...) alias` (`TableRef.Lateral`) is expanded by the
+    same pass (`expandOneLateral`; `mergeLateral` is shared): the subquery
+    runs per row of the one earlier table it references, with that row's
+    values as outer references; one reading no earlier table (and not
+    first-after-the-first) is an ordinary derived table.
 - **Subqueries with set operations and ANY/ALL** — an expression
   subquery containing UNION/INTERSECT/EXCEPT is parsed as `SELECT * FROM
   (<set operation>)` (`parseSubquerySelect`), so every subquery stays a

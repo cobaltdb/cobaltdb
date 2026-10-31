@@ -438,6 +438,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `LATERAL` derived tables: `FROM t, LATERAL (SELECT ... WHERE x = t.col)
+  alias`, `[CROSS | LEFT] JOIN LATERAL (...) alias [ON TRUE]`. The subquery
+  runs once per row of the table it reads (`expandOneLateral`, sharing
+  `mergeLateral` with JSON_TABLE). A comma join may now follow an explicit
+  JOIN (`FROM a JOIN b ON ..., c`), which failed to parse.
 - Row-value IN subqueries: `(a, b) [NOT] IN (SELECT x, y ...)`, e.g. the
   greatest-n-per-group query `WHERE (dept, salary) IN (SELECT dept,
   MAX(salary) ... GROUP BY dept)`, with MySQL's NULL semantics and error

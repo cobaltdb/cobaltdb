@@ -416,6 +416,19 @@ func (p *Parser) parseSelectItem() (Expression, error) {
 
 // parseTableRef parses a table reference (table name or derived table subquery)
 func (p *Parser) parseTableRef() (*TableRef, error) {
+	// LATERAL (SELECT ...) [AS] alias
+	if p.current().Type == TokenIdentifier && strings.EqualFold(p.current().Literal, "LATERAL") && p.peek().Type == TokenLParen {
+		p.advance()
+		ref, err := p.parseTableRef()
+		if err != nil {
+			return nil, err
+		}
+		if ref.Subquery == nil {
+			return nil, fmt.Errorf("LATERAL requires a derived table (SELECT ...)")
+		}
+		ref.Lateral = true
+		return ref, nil
+	}
 	// Check for derived table: (SELECT ...) [AS] alias
 	if p.current().Type == TokenLParen {
 		p.advance() // consume '('
@@ -788,25 +801,29 @@ func (p *Parser) parseFromAndJoins(stmt *SelectStmt) error {
 		stmt.From = table
 	}
 
-	for p.match(TokenComma) {
-		crossTable, err := p.parseTableRef()
-		if err != nil {
-			return err
+	// Comma joins and JOINs in any order: FROM a JOIN b ON ..., c is
+	// (a JOIN b) CROSS JOIN c.
+	for {
+		switch {
+		case p.match(TokenComma):
+			crossTable, err := p.parseTableRef()
+			if err != nil {
+				return err
+			}
+			stmt.Joins = append(stmt.Joins, &JoinClause{
+				Type:  TokenCross,
+				Table: crossTable,
+			})
+		case p.isJoin():
+			join, err := p.parseJoin()
+			if err != nil {
+				return err
+			}
+			stmt.Joins = append(stmt.Joins, join)
+		default:
+			return nil
 		}
-		stmt.Joins = append(stmt.Joins, &JoinClause{
-			Type:  TokenCross,
-			Table: crossTable,
-		})
 	}
-
-	for p.isJoin() {
-		join, err := p.parseJoin()
-		if err != nil {
-			return err
-		}
-		stmt.Joins = append(stmt.Joins, join)
-	}
-	return nil
 }
 
 // parseWindowExpr parses the OVER (...) clause for window functions
@@ -1605,25 +1622,29 @@ func (p *Parser) parseUpdateFromJoin(stmt *UpdateStmt) error {
 	}
 	stmt.From = table
 
-	for p.match(TokenComma) {
-		crossTable, err := p.parseTableRef()
-		if err != nil {
-			return err
+	// Comma joins and JOINs in any order: FROM a JOIN b ON ..., c is
+	// (a JOIN b) CROSS JOIN c.
+	for {
+		switch {
+		case p.match(TokenComma):
+			crossTable, err := p.parseTableRef()
+			if err != nil {
+				return err
+			}
+			stmt.Joins = append(stmt.Joins, &JoinClause{
+				Type:  TokenCross,
+				Table: crossTable,
+			})
+		case p.isJoin():
+			join, err := p.parseJoin()
+			if err != nil {
+				return err
+			}
+			stmt.Joins = append(stmt.Joins, join)
+		default:
+			return nil
 		}
-		stmt.Joins = append(stmt.Joins, &JoinClause{
-			Type:  TokenCross,
-			Table: crossTable,
-		})
 	}
-
-	for p.isJoin() {
-		join, err := p.parseJoin()
-		if err != nil {
-			return err
-		}
-		stmt.Joins = append(stmt.Joins, join)
-	}
-	return nil
 }
 
 // parseDelete parses a DELETE statement

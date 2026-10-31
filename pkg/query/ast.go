@@ -828,6 +828,9 @@ type TableRef struct {
 	JoinGroup *SelectStmt
 	// JSONTable is JSON_TABLE(...) AS alias; Name holds a generated name.
 	JSONTable *JSONTable
+	// Lateral marks LATERAL (SELECT ...) alias: the subquery may read
+	// columns of the tables before it in FROM.
+	Lateral bool
 }
 
 // JoinClause represents a JOIN clause

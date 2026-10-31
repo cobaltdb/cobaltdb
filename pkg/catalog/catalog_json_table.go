@@ -21,15 +21,23 @@ import (
 // place in FROM, and references to either alias are rewritten to it.
 
 func hasJSONTables(stmt *query.SelectStmt) bool {
-	if stmt.From != nil && stmt.From.JSONTable != nil {
+	if needsLateralExpansion(stmt.From) {
 		return true
 	}
 	for _, j := range stmt.Joins {
-		if j != nil && j.Table != nil && j.Table.JSONTable != nil {
+		if j != nil && needsLateralExpansion(j.Table) {
 			return true
 		}
 	}
 	return false
+}
+
+// needsLateralExpansion reports whether ref is a JSON_TABLE or a LATERAL
+// derived table (LATERAL (SELECT ...) alias), which expandJSONTables
+// materializes the same way: the subquery runs once per row of the table it
+// reads, with that row's values for its outer references.
+func needsLateralExpansion(ref *query.TableRef) bool {
+	return ref != nil && (ref.JSONTable != nil || (ref.Lateral && ref.Subquery != nil))
 }
 
 // expandJSONTables returns stmt with its JSON_TABLEs replaced by result
@@ -47,11 +55,11 @@ func (c *Catalog) expandJSONTables(stmt *query.SelectStmt, args []interface{}) (
 	}
 	for {
 		k := -1 // position of the next JSON_TABLE: 0 = From, i = Joins[i-1]
-		if out.From != nil && out.From.JSONTable != nil {
+		if needsLateralExpansion(out.From) {
 			k = 0
 		} else {
 			for i, j := range out.Joins {
-				if j != nil && j.Table != nil && j.Table.JSONTable != nil {
+				if j != nil && needsLateralExpansion(j.Table) {
 					k = i + 1
 					break
 				}
@@ -60,7 +68,11 @@ func (c *Catalog) expandJSONTables(stmt *query.SelectStmt, args []interface{}) (
 		if k < 0 {
 			return out, cleanup, nil
 		}
-		done, err := c.expandOneJSONTable(out, k, args)
+		expand := c.expandOneJSONTable
+		if refAt(out, k).JSONTable == nil {
+			expand = c.expandOneLateral
+		}
+		done, err := expand(out, k, args)
 		if err != nil {
 			cleanup()
 			return nil, nil, err
@@ -108,21 +120,9 @@ func (c *Catalog) expandOneJSONTable(stmt *query.SelectStmt, k int, args []inter
 	if k == 0 {
 		return nil, fmt.Errorf("JSON_TABLE: unknown column in the document argument")
 	}
-	src := -1
-	for i := 0; i < k; i++ {
-		r := refAt(stmt, i)
-		if r == nil || r.JSONTable != nil {
-			continue
-		}
-		alias := refAlias(r)
-		for t := range tables {
-			if strings.EqualFold(t, alias) {
-				if src >= 0 && src != i {
-					return nil, fmt.Errorf("JSON_TABLE: a document reading more than one table is not supported")
-				}
-				src = i
-			}
-		}
+	src, err := lateralSource(stmt, k, tables, "JSON_TABLE: the document")
+	if err != nil {
+		return nil, err
 	}
 	if src < 0 {
 		if len(tables) > 0 {
@@ -133,6 +133,85 @@ func (c *Catalog) expandOneJSONTable(stmt *query.SelectStmt, k int, args []inter
 		}
 		src = 0
 	}
+	return c.mergeLateral(stmt, k, src, jtAlias, args, "JSON_TABLE", func(srcCols []string, evalCols []ColumnDef) ([]string, func([]interface{}) ([][]interface{}, error), error) {
+		return names, func(srow []interface{}) ([][]interface{}, error) {
+			doc, err := evaluateExpression(c, srow, evalCols, jt.Expr, args)
+			if err != nil {
+				return nil, fmt.Errorf("JSON_TABLE: %w", err)
+			}
+			return jsonTableDocRows(jt, doc)
+		}, nil
+	})
+}
+
+// expandOneLateral materializes LATERAL (SELECT ...) alias at position k
+// with the earlier table its subquery reads, like a lateral JSON_TABLE. A
+// LATERAL subquery that reads no earlier table is an ordinary derived
+// table.
+func (c *Catalog) expandOneLateral(stmt *query.SelectStmt, k int, args []interface{}) (func(), error) {
+	ref := refAt(stmt, k)
+	sub := ref.Subquery
+	alias := refAlias(ref)
+	tables, _ := jsonTableExprReferences(sub)
+	src := -1
+	if k > 0 {
+		var err error
+		if src, err = lateralSource(stmt, k, tables, "LATERAL: the subquery"); err != nil {
+			return nil, err
+		}
+		if src < 0 && k == 1 {
+			src = 0 // unqualified references to the only earlier table
+		}
+	}
+	if src < 0 {
+		ref.Lateral = false
+		return func() {}, nil
+	}
+	return c.mergeLateral(stmt, k, src, alias, args, "LATERAL", func(srcCols []string, evalCols []ColumnDef) ([]string, func([]interface{}) ([][]interface{}, error), error) {
+		run := func(srow []interface{}) ([]string, [][]interface{}, error) {
+			return c.selectLockedInternal(c.resolveOuterRefsForSubquery(sub, srow, evalCols), args, false)
+		}
+		// The subquery's columns, from a run over a row of NULLs.
+		names, _, err := run(make([]interface{}, len(srcCols)))
+		if err != nil {
+			return nil, nil, err
+		}
+		return names, func(srow []interface{}) ([][]interface{}, error) {
+			_, rows, err := run(srow)
+			return rows, err
+		}, nil
+	})
+}
+
+// lateralSource returns the position of the table before k in FROM whose
+// alias is among tables (-1 when none is); more than one is an error.
+func lateralSource(stmt *query.SelectStmt, k int, tables map[string]bool, what string) (int, error) {
+	src := -1
+	for i := 0; i < k; i++ {
+		r := refAt(stmt, i)
+		if r == nil || needsLateralExpansion(r) {
+			continue
+		}
+		alias := refAlias(r)
+		for t := range tables {
+			if strings.EqualFold(t, alias) {
+				if src >= 0 && src != i {
+					return -1, fmt.Errorf("%s reading more than one table is not supported", what)
+				}
+				src = i
+			}
+		}
+	}
+	return src, nil
+}
+
+// mergeLateral replaces the table at src and the lateral item at k (alias)
+// by one result set: each row of the table followed by each of the rows
+// prepare's function returns for it (a LEFT JOIN ... ON TRUE keeps a row
+// without any, with NULLs), and rewrites references to either alias.
+func (c *Catalog) mergeLateral(stmt *query.SelectStmt, k, src int, alias string, args []interface{}, what string,
+	prepare func(srcCols []string, evalCols []ColumnDef) ([]string, func([]interface{}) ([][]interface{}, error), error)) (func(), error) {
+	ref := refAt(stmt, k)
 	srcRef := refAt(stmt, src)
 	srcAlias := refAlias(srcRef)
 
@@ -141,10 +220,10 @@ func (c *Catalog) expandOneJSONTable(stmt *query.SelectStmt, k int, args []inter
 	switch join.Type {
 	case query.TokenLeft, query.TokenInner, query.TokenCross, query.TokenJoin, 0:
 	default:
-		return nil, fmt.Errorf("JSON_TABLE: unsupported join type")
+		return nil, fmt.Errorf("%s: unsupported join type", what)
 	}
 	if left && join.Condition != nil && !isConstantTrue(join.Condition) {
-		return nil, fmt.Errorf("JSON_TABLE: LEFT JOIN JSON_TABLE supports only ON TRUE")
+		return nil, fmt.Errorf("%s: LEFT JOIN %s supports only ON TRUE", what, what)
 	}
 
 	// The earlier table's rows.
@@ -159,38 +238,41 @@ func (c *Catalog) expandOneJSONTable(stmt *query.SelectStmt, k int, args []inter
 		evalCols[i] = ColumnDef{Name: n, sourceTbl: srcAlias}
 		taken[strings.ToLower(n)] = true
 	}
-	// JSON_TABLE columns named like a column of the table get a private name.
+	names, rowsFor, err := prepare(srcCols, evalCols)
+	if err != nil {
+		return nil, err
+	}
+	// Columns named like a column of the table get a private name.
 	merged := append([]string(nil), srcCols...)
-	jtNames := make(map[string]string, len(names))
+	latNames := make(map[string]string, len(names))
 	for _, n := range names {
 		m := n
 		if taken[strings.ToLower(n)] {
-			m = jtAlias + joinGroupSep + n
+			m = alias + joinGroupSep + n
 		}
-		jtNames[strings.ToLower(n)] = m
+		latNames[strings.ToLower(n)] = m
 		merged = append(merged, m)
 	}
 	var rows [][]interface{}
 	for _, srow := range srcRows {
-		doc, err := evaluateExpression(c, srow, evalCols, jt.Expr, args)
-		if err != nil {
-			return nil, fmt.Errorf("JSON_TABLE: %w", err)
-		}
-		jrows, err := jsonTableDocRows(jt, doc)
+		lrows, err := rowsFor(srow)
 		if err != nil {
 			return nil, err
 		}
-		if len(jrows) == 0 && left {
-			jrows = [][]interface{}{make([]interface{}, len(names))}
+		if len(lrows) == 0 && left {
+			lrows = [][]interface{}{make([]interface{}, len(names))}
 		}
-		for _, jr := range jrows {
+		for _, lr := range lrows {
 			row := make([]interface{}, 0, len(merged))
-			row = append(append(row, srow...), jr...)
+			row = append(append(row, srow...), lr...)
 			rows = append(rows, row)
 		}
 	}
 
 	name := ref.Name // generated, unique in the statement
+	if ref.JSONTable == nil {
+		name = "__lateral_" + strconv.Itoa(k) + "_" + alias
+	}
 	if !left && join.Condition != nil {
 		if stmt.Where == nil {
 			stmt.Where = join.Condition
@@ -210,15 +292,15 @@ func (c *Catalog) expandOneJSONTable(stmt *query.SelectStmt, k int, args []inter
 		switch {
 		case strings.EqualFold(table, srcAlias):
 			return column, true
-		case strings.EqualFold(table, jtAlias):
-			if m, ok := jtNames[strings.ToLower(column)]; ok {
+		case strings.EqualFold(table, alias):
+			if m, ok := latNames[strings.ToLower(column)]; ok {
 				return m, true
 			}
 			return column, true
 		}
 		return "", false
 	}
-	// Select-list items keep their names; t.* and jt.* list their columns.
+	// Select-list items keep their names; t.* and alias.* list their columns.
 	var cols []query.Expression
 	for _, col := range stmt.Columns {
 		switch e := col.(type) {
@@ -233,9 +315,9 @@ func (c *Catalog) expandOneJSONTable(stmt *query.SelectStmt, k int, args []inter
 					cols = append(cols, &query.AliasExpr{Expr: &query.QualifiedIdentifier{Table: srcAlias, Column: n}, Alias: n})
 				}
 				continue
-			case strings.EqualFold(e.Table, jtAlias):
+			case strings.EqualFold(e.Table, alias):
 				for _, n := range names {
-					cols = append(cols, &query.AliasExpr{Expr: &query.QualifiedIdentifier{Table: jtAlias, Column: n}, Alias: n})
+					cols = append(cols, &query.AliasExpr{Expr: &query.QualifiedIdentifier{Table: alias, Column: n}, Alias: n})
 				}
 				continue
 			}
@@ -289,8 +371,8 @@ func rewriteJSONTableReferences(v reflect.Value, name string, columnFor func(tab
 }
 
 // jsonTableExprReferences lists the tables and bare column names an
-// expression reads (subqueries included).
-func jsonTableExprReferences(expr query.Expression) (map[string]bool, map[string]bool) {
+// expression or statement reads (subqueries included).
+func jsonTableExprReferences(expr interface{}) (map[string]bool, map[string]bool) {
 	tables, idents := map[string]bool{}, map[string]bool{}
 	var walk func(v reflect.Value)
 	walk = func(v reflect.Value) {
