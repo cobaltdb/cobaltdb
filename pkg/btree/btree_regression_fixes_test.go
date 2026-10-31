@@ -160,7 +160,7 @@ func TestCorruptRootNonStrictOpenPropagatesLoadError(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestGetPreservesShardLRUIntegrity(t *testing.T) {
-	tree, pool := newFixTestTree(t, 64, 0)
+	tree, pool := newFixTestTree(t, 64, 1<<30) // a limit: only limited trees keep LRU lists
 	defer pool.Close()
 
 	const n = 300 // spread over 256 shards -> many shards get >= 2 entries
@@ -311,7 +311,7 @@ func TestFlushDirtyLifecycle(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestPutBatchKeepsLRUConsistent(t *testing.T) {
-	tree, pool := newFixTestTree(t, 64, 0)
+	tree, pool := newFixTestTree(t, 64, 1<<30) // a limit: only limited trees keep LRU lists
 	defer pool.Close()
 
 	const n = 128

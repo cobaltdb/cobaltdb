@@ -118,6 +118,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- Tables past about 256 MB stopped working: trees had a 256 MB default
+  memory limit, and past it every write evicted a value, which first
+  rewrote the whole tree, so each COMMIT flushed the table (inserts stalled
+  at about 1.2 million rows) and each read of an evicted row decoded the
+  whole tree from its pages. Eviction never bounded memory either, since
+  flushes load evicted values back. Trees now default to no limit
+  (`btree.DefaultMemoryLimit` 0) and keep LRU lists only when a limit is
+  set, which also cuts a loaded table's memory by about 28% (1M rows: 692
+  to 496 MB) and removes a lock from every read. 2 million rows insert in
+  40 s.
 - The MySQL server closed connections after 5 idle minutes while
   `@@wait_timeout` reported 28800, so connections an application's pool kept
   idle (Go's database/sql, HikariCP, mysql2) failed with "connection

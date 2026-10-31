@@ -982,7 +982,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `readSerialized`, `pkg/btree/btree.go`). Every flush still rewrites the
   whole tree and the tree lives in memory, so very large tables are slow to
   checkpoint/COMMIT; a real paged storage engine is the long-term fix
-  (`security-report/ROUND-3.md` §7).
+  (`security-report/ROUND-3.md` §7). Trees have no memory limit by
+  default (`btree.DefaultMemoryLimit` 0): eviction reloads the whole tree
+  to read or flush evicted keys, so a limit on a large tree is a
+  performance cliff, not a memory bound. LRU lists exist only on trees
+  with a limit (`BTree.lruOn`, `enableLRU`). Measured: 1M rows of ~150
+  bytes take ~500 MB of heap, 2M insert in 40 s, a checkpoint rewrites
+  each tree (~5 s at 2M rows).
 - **Hot backup refuses schema DDL** — while a hot backup copies the file, DDL
   returns `ErrHotBackupInProgress` and explicit pool flushes return
   `storage.ErrFlushSuspended`, because persisting the schema mid-copy produced

@@ -17,15 +17,22 @@ import (
 )
 
 var (
-	ErrKeyNotFound     = errors.New("key not found")
-	ErrKeyExists       = errors.New("key already exists")
-	ErrTreeFull        = errors.New("tree is full")
-	ErrInvalidKey      = errors.New("invalid key")
-	ErrInvalidValue    = errors.New("invalid value")
-	ErrKeyTooLong      = errors.New("key exceeds maximum length of 65535 bytes")
-	ErrMemoryLimit     = errors.New("memory limit exceeded")
-	DefaultMemoryLimit = int64(256 * 1024 * 1024) // 256MB default
-	MaxKeyLength       = 65535                    // uint16 max - serialization limit
+	ErrKeyNotFound  = errors.New("key not found")
+	ErrKeyExists    = errors.New("key already exists")
+	ErrTreeFull     = errors.New("tree is full")
+	ErrInvalidKey   = errors.New("invalid key")
+	ErrInvalidValue = errors.New("invalid value")
+	ErrKeyTooLong   = errors.New("key exceeds maximum length of 65535 bytes")
+	ErrMemoryLimit  = errors.New("memory limit exceeded")
+	// DefaultMemoryLimit is the memory limit of trees opened without one:
+	// none. Trees hold their data in memory; evicting a value did not bound
+	// memory (a flush and every read of an evicted key load the whole tree
+	// from its pages again) and made trees past the old 256 MB default
+	// unusable: each commit rewrote the whole tree to evict, so inserts
+	// stalled at about 1.2 million rows, and each read of an evicted row
+	// decoded the whole table.
+	DefaultMemoryLimit = int64(0)
+	MaxKeyLength       = 65535 // uint16 max - serialization limit
 )
 
 // lruTimestamp is a monotonic counter used for LRU ordering.
@@ -161,8 +168,12 @@ type BTree struct {
 
 	// Memory management
 	memoryLimit int64 // atomic
-	memoryUsed  int64 // atomic
-	keyCount    int64 // atomic: logical size (data + evicted)
+	// lruOn reports whether the shards' LRU lists track keys: only trees
+	// with a memory limit evict, and the lists cost about 200 bytes per
+	// key and a lock on every read.
+	lruOn      atomic.Bool
+	memoryUsed int64 // atomic
+	keyCount   int64 // atomic: logical size (data + evicted)
 
 	// sortedKeys holds every key (data + evicted) sorted, for range scans.
 	sortedKeys  keyOrder
@@ -372,6 +383,7 @@ func NewBTreeWithLimit(pool *storage.BufferPool, limit int64) (*BTree, error) {
 		flushBuf:   new(bytes.Buffer),
 	}
 	atomic.StoreInt64(&t.memoryLimit, limit)
+	t.lruOn.Store(limit > 0)
 	for i := range t.shards {
 		t.shards[i].data = make(map[string][]byte, 64)
 		t.shards[i].evicted = make(map[string]bool)
@@ -406,6 +418,7 @@ func OpenBTreeWithLimitStrict(pool *storage.BufferPool, rootPageID uint32, limit
 		flushBuf:   new(bytes.Buffer),
 	}
 	atomic.StoreInt64(&t.memoryLimit, limit)
+	t.lruOn.Store(limit > 0)
 	for i := range t.shards {
 		t.shards[i].data = make(map[string][]byte, 64)
 		t.shards[i].evicted = make(map[string]bool)
@@ -452,6 +465,7 @@ func (t *BTree) loadFromPages() error {
 
 	offset := 0
 	loadedCount := int64(0)
+	lru := t.lruOn.Load()
 	for i := uint32(0); i < totalCount; i++ {
 		if offset+2 > len(allData) {
 			return fmt.Errorf("corrupt root page %d: truncated key length for entry %d", t.rootPageID, i)
@@ -482,15 +496,18 @@ func (t *BTree) loadFromPages() error {
 		keyStr := string(key)
 		sh := &t.shards[shardIndex(keyStr)]
 		sh.data[keyStr] = val
-		entry := &lruEntry{
-			key:       keyStr,
-			size:      int64(len(keyStr) + len(val)),
-			timestamp: lruTimestamp.Add(1),
+		size := int64(len(keyStr) + len(val))
+		if lru {
+			entry := &lruEntry{
+				key:       keyStr,
+				size:      size,
+				timestamp: lruTimestamp.Add(1),
+			}
+			sh.lruList.PushFront(entry)
+			sh.lruMap[keyStr] = entry
 		}
-		sh.lruList.PushFront(entry)
-		sh.lruMap[keyStr] = entry
 		loadedCount++
-		atomic.AddInt64(&t.memoryUsed, entry.size)
+		atomic.AddInt64(&t.memoryUsed, size)
 	}
 	atomic.StoreInt64(&t.keyCount, loadedCount)
 	atomic.StoreInt64(&t.lastFlushTS, lruTimestamp.Load())
@@ -566,9 +583,34 @@ func (t *BTree) RootPageID() uint32 {
 	return t.rootPageID
 }
 
-// SetMemoryLimit sets the memory limit for the BTree (0 = unlimited)
+// SetMemoryLimit sets the memory limit for the BTree (0 = unlimited). The
+// first limit starts LRU tracking of the keys already in memory.
 func (t *BTree) SetMemoryLimit(limit int64) {
+	if limit > 0 && !t.lruOn.Load() {
+		t.enableLRU()
+	}
 	atomic.StoreInt64(&t.memoryLimit, limit)
+}
+
+// enableLRU starts LRU tracking. Writes see the flag under their shard
+// lock, so a key is either added here or by its write, never both.
+func (t *BTree) enableLRU() {
+	t.lruOn.Store(true)
+	for i := range t.shards {
+		sh := &t.shards[i]
+		sh.mu.Lock()
+		sh.lruMu.Lock()
+		for k, v := range sh.data {
+			if _, ok := sh.lruMap[k]; ok {
+				continue
+			}
+			entry := &lruEntry{key: k, size: int64(len(k) + len(v)), timestamp: lruTimestamp.Add(1)}
+			sh.lruList.PushFront(entry)
+			sh.lruMap[k] = entry
+		}
+		sh.lruMu.Unlock()
+		sh.mu.Unlock()
+	}
 }
 
 // MemoryLimit returns the current memory limit
@@ -608,14 +650,16 @@ func (t *BTree) GetString(keyStr string) ([]byte, error) {
 		copy(result, val)
 		sh.mu.RUnlock()
 
-		sh.lruMu.Lock()
-		if entry, ok := sh.lruMap[keyStr]; ok {
-			// MoveToFront removes the entry itself; an extra Remove first
-			// would run Remove twice on a detached node and reset the list's
-			// head/tail, orphaning every other entry in the shard.
-			sh.lruList.MoveToFront(entry)
+		if t.lruOn.Load() {
+			sh.lruMu.Lock()
+			if entry, ok := sh.lruMap[keyStr]; ok {
+				// MoveToFront removes the entry itself; an extra Remove first
+				// would run Remove twice on a detached node and reset the
+				// list's head/tail, orphaning every other entry in the shard.
+				sh.lruList.MoveToFront(entry)
+			}
+			sh.lruMu.Unlock()
 		}
-		sh.lruMu.Unlock()
 		return result, nil
 	}
 
@@ -764,6 +808,10 @@ func (t *BTree) putStringInternal(keyCopy string, value []byte) error {
 		sh.data[keyCopy] = value
 		atomic.AddInt64(&t.memoryUsed, newSize)
 		atomic.StoreInt32(&t.dirty, 1)
+		if !t.lruOn.Load() {
+			sh.mu.Unlock()
+			return nil
+		}
 
 		sh.lruMu.Lock()
 		var entry *lruEntry
@@ -878,6 +926,7 @@ func (t *BTree) PutBatch(keys [][]byte, values [][]byte) error {
 			continue
 		}
 
+		lru := t.lruOn.Load()
 		for _, si := range neededShards {
 			sh := &t.shards[si]
 			sh.lruMu.Lock()
@@ -904,6 +953,9 @@ func (t *BTree) PutBatch(keys [][]byte, values [][]byte) error {
 				sh.data[kc] = vc
 				atomic.AddInt64(&t.memoryUsed, int64(len(kc)+len(vc)))
 				atomic.StoreInt32(&t.dirty, 1)
+				if !lru {
+					continue
+				}
 
 				// Reuse the removed node when updating an existing key, mirroring
 				// the single-key path, to avoid an allocation per batch entry.
