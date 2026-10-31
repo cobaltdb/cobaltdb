@@ -1311,30 +1311,29 @@ func (c *Catalog) vacuumDeleteIfUnchanged(tree btree.TreeStore, treeName string,
 // GetDeadTupleRatio returns the ratio of dead tuples to total tuples for a table.
 // A ratio of 0.0 means no dead tuples; 1.0 means all tuples are dead.
 func (c *Catalog) GetDeadTupleRatio(tableName string) float64 {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.deadTupleRatioLocked(tableName)
+}
+
+// deadTupleRatioLocked is GetDeadTupleRatio for callers holding c.mu. Lock
+// order is c.mu -> vacuumMu, as in the write paths that count tuples.
+// GetDeadTupleRatio took vacuumMu and then c.mu through GetTable, and
+// ListTablesNeedingVacuum called it holding c.mu.RLock: a recursive read
+// lock, so a DDL statement queued between the two froze the catalog for
+// good (every later statement waited behind it).
+func (c *Catalog) deadTupleRatioLocked(tableName string) float64 {
+	names := []string{tableName}
+	if table, err := c.getTableLocked(tableName); err == nil {
+		names = table.getPartitionTreeNames()
+	}
 	c.vacuumMu.RLock()
 	defer c.vacuumMu.RUnlock()
-
-	dead := int64(0)
-	live := int64(0)
-
-	// Sum across main table and all partition trees
-	table, err := c.GetTable(tableName)
-	if err != nil {
-		// Fallback to exact tree name
-		dead = c.deadTuples[tableName]
-		live = c.liveTuples[tableName]
-		total := dead + live
-		if total == 0 {
-			return 0
-		}
-		return float64(dead) / float64(total)
-	}
-
-	for _, name := range table.getPartitionTreeNames() {
+	var dead, live int64
+	for _, name := range names {
 		dead += c.deadTuples[name]
 		live += c.liveTuples[name]
 	}
-
 	total := dead + live
 	if total == 0 {
 		return 0
@@ -1359,7 +1358,7 @@ func (c *Catalog) ListTablesNeedingVacuum(threshold float64) []string {
 			continue
 		}
 		seen[baseName] = true
-		if c.GetDeadTupleRatio(baseName) >= threshold {
+		if c.deadTupleRatioLocked(baseName) >= threshold {
 			result = append(result, baseName)
 		}
 	}

@@ -97,6 +97,9 @@ The Catalog is the central execution engine. It manages tables, indexes, and exe
 - Uses `sync.RWMutex` for concurrency control
 - Public methods acquire locks, internal `*Locked` methods are lock-free
 - The mutex is NOT reentrant - never call locked methods from locked methods
+  (Go's RWMutex blocks a second RLock once a writer waits, so a recursive
+  read lock is a deadlock as soon as DDL runs concurrently; this froze the
+  server via the auto-vacuum job). Lock order: `c.mu` before `vacuumMu`.
 
 **Main Execution Paths:**
 - `selectLocked` - Simple SELECT execution (dispatches to helpers)

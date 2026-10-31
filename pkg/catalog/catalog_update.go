@@ -2174,9 +2174,9 @@ func (c *Catalog) bufferUpdateEntry(table *TableDef, stmt *query.UpdateStmt, ent
 			}
 			// The new key must be free: not live in the committed tree and
 			// not live-pending (keyInPendingWrites ignores tombstones).
-			c.mu.RLock()
+			// Callers hold c.mu; read-locking it again here deadlocked the
+			// catalog once a DDL statement queued for the write lock.
 			tree, treeExists := c.tableTrees[entry.treeName]
-			c.mu.RUnlock()
 			if treeExists {
 				if existing, gerr := tree.Get([]byte(newKeyStr)); gerr == nil && existing != nil {
 					return nil, nil, fmt.Errorf("PRIMARY KEY constraint failed: duplicate key '%v'", pkVal)

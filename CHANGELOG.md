@@ -118,6 +118,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **The server could freeze for good.** The auto-vacuum job (every minute)
+  read-locked the catalog twice (`ListTablesNeedingVacuum` ->
+  `GetDeadTupleRatio` -> `GetTable`); a DDL statement queued for the write
+  lock in between made both wait forever, and every later statement queued
+  behind them. A primary-key change in a transaction's UPDATE had the same
+  recursive read lock (`bufferUpdateEntry`). Both are gone, and the vacuum
+  statistics take `c.mu` before `vacuumMu`, like the write paths.
 - Result column types on the MySQL protocol: INT/SMALLINT/TINYINT UNSIGNED
   columns are sent as LONG/SHORT/TINY with the UNSIGNED flag (as BIGINT,
   mysql2 returned the INT UNSIGNED value 7 as the string "7"); MIN/MAX of a
