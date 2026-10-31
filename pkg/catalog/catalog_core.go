@@ -366,10 +366,10 @@ type catalogTxnState struct {
 	valueDataBuf    []byte                             // reused per-transaction buffer for encoded row values
 	treeCache       map[string]btree.TreeStore         // cached tree references to avoid c.mu in commit
 	pendingBytes    int64                              // approximate size of pendingWrites (see appendPendingWriteTs)
-	// writeIndexSeq is Catalog.indexSeq at the first buffered write (valid
-	// when hasWriteIndexSeq); see indexCreatedSince.
-	writeIndexSeq    uint64
-	hasWriteIndexSeq bool
+	// writeSchemaSeq is Catalog.schemaSeq at the first buffered write (valid
+	// when hasWriteSchemaSeq); see schemaChangedSince.
+	writeSchemaSeq    uint64
+	hasWriteSchemaSeq bool
 	// writtenTrees lists the trees the transaction has buffered writes to,
 	// published atomically for other goroutines (pendingWritesToTableLocked):
 	// pendingWrites itself is appended and cleared without c.mu. Cleared
@@ -512,16 +512,18 @@ type Catalog struct {
 	// *Locked helpers, never Select, so a writer never re-enters it.
 	forUpdateMu sync.RWMutex
 
-	// indexSeq numbers index creations; indexCreatedAt maps a lower-case
-	// table name to the number of its newest index. A transaction's
-	// buffered writes carry the index updates of the indexes that existed
-	// when they were buffered, so one that commits after an index on its
-	// table was created would leave that index without its rows: COMMIT
-	// fails with a conflict instead (indexCreatedSince). CreateIndex holds
-	// forUpdateMu exclusively, so its build cannot interleave with a
-	// commit's check and apply.
-	indexSeq       atomic.Uint64
-	indexCreatedAt sync.Map
+	// schemaSeq numbers schema changes that buffered writes depend on
+	// (CREATE INDEX, column layout changes); schemaChangedAt maps a
+	// lower-case table name to the number of its latest one. A
+	// transaction's buffered writes carry rows in the column layout and the
+	// index updates of the indexes of the time they were buffered: committed
+	// after such a change, a row was stored in the old layout (DROP COLUMN
+	// shifted its values into the wrong columns) or an index missed it.
+	// Such a COMMIT fails with a conflict instead (schemaChangedSince). The
+	// changing DDL holds forUpdateMu exclusively, so it cannot interleave
+	// with a commit's check and apply or with a DML statement.
+	schemaSeq       atomic.Uint64
+	schemaChangedAt sync.Map
 
 	// Dead tuple tracking for AutoVacuum
 	deadTuples map[string]int64 // table name -> count of soft-deleted rows

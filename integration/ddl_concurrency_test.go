@@ -199,3 +199,45 @@ func TestTransfersWithConcurrentDDL(t *testing.T) {
 		t.Errorf("CHECK TABLE: %s", got)
 	}
 }
+
+// A transaction buffered INSERT INTO t (id, c) VALUES (2, 'c2') in the
+// layout (id, b, c); another connection dropped column b; the COMMIT stored
+// the old-layout row, which read back as id=2, c=NULL: 'c2' was lost. A
+// commit after a column-layout change of its table now fails with a
+// conflict.
+func TestCommitAfterDropColumnDoesNotShiftValues(t *testing.T) {
+	db, err := engine.Open(filepath.Join(t.TempDir(), "dc.db"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	mustExec(t, db, ctx, "CREATE TABLE t (id INT PRIMARY KEY, b TEXT, c TEXT)")
+	mustExec(t, db, ctx, "INSERT INTO t VALUES (1, 'b1', 'c1')")
+	for _, ddl := range []string{"ALTER TABLE t DROP COLUMN b", "ALTER TABLE t ADD COLUMN d TEXT FIRST", "ALTER TABLE t MODIFY c VARCHAR(10) FIRST"} {
+		tx, err := db.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, "INSERT INTO t (id, c) VALUES (2, 'c2')"); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error)
+		go func() { _, e := db.Exec(ctx, ddl); done <- e }()
+		if err := <-done; err != nil {
+			t.Fatal(ddl, err)
+		}
+		err = tx.Commit()
+		if err == nil {
+			if got := rowsToStr(t, db, ctx, "SELECT c FROM t WHERE id = 2"); got != "c2" {
+				t.Errorf("after %s the committed row reads c = %q, want c2", ddl, got)
+			}
+			mustExec(t, db, ctx, "DELETE FROM t WHERE id = 2")
+		} else if !strings.Contains(err.Error(), "conflict") {
+			t.Errorf("after %s: COMMIT %v, want success or a conflict", ddl, err)
+		}
+		if got := rowsToStr(t, db, ctx, "SELECT c FROM t WHERE id = 1"); got != "c1" {
+			t.Errorf("after %s row 1 reads c = %q", ddl, got)
+		}
+	}
+}

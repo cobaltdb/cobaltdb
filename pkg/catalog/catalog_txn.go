@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -374,7 +375,7 @@ func (c *Catalog) putTxnState(ts *catalogTxnState) {
 	ts.pendingWriteMap = nil
 	ts.pendingBytes = 0
 	ts.directWAL = false
-	ts.writeIndexSeq, ts.hasWriteIndexSeq = 0, false
+	ts.writeSchemaSeq, ts.hasWriteSchemaSeq = 0, false
 	ts.writtenTrees.Store(nil)
 	for k := range ts.readValues {
 		delete(ts.readValues, k)
@@ -544,9 +545,9 @@ func (c *Catalog) CommitTransaction() error {
 				// forUpdateMu).
 				c.forUpdateMu.RLock()
 				defer c.forUpdateMu.RUnlock()
-				if c.indexCreatedSince(ts) {
+				if c.schemaChangedSince(ts) {
 					c.commitMu[shard].Unlock()
-					return fmt.Errorf("%w: an index was created on a table this transaction writes", txn.ErrConflict)
+					return fmt.Errorf("%w: the schema of a table this transaction writes changed", txn.ErrConflict)
 				}
 
 				// Validate reads using cached tree references (no c.mu needed).
@@ -760,8 +761,8 @@ func (c *Catalog) applyCommittedBatchWrites(
 	// forUpdateMu). Taken after the shards, so released before them.
 	c.forUpdateMu.RLock()
 	defer c.forUpdateMu.RUnlock()
-	if c.indexCreatedSince(ts) {
-		return fmt.Errorf("%w: an index was created on a table this transaction writes", txn.ErrConflict)
+	if c.schemaChangedSince(ts) {
+		return fmt.Errorf("%w: the schema of a table this transaction writes changed", txn.ErrConflict)
 	}
 
 	// Validate reads and commit through the Manager while holding locks.
@@ -2398,8 +2399,8 @@ func (c *Catalog) appendPendingWriteTs(ts *catalogTxnState, pw PendingWrite) err
 		return fmt.Errorf("%w (%d bytes; limit %d)", ErrTransactionTooLarge, ts.pendingBytes+size, limit)
 	}
 	ts.pendingBytes += size
-	if !ts.hasWriteIndexSeq {
-		ts.writeIndexSeq, ts.hasWriteIndexSeq = c.indexSeq.Load(), true
+	if !ts.hasWriteSchemaSeq {
+		ts.writeSchemaSeq, ts.hasWriteSchemaSeq = c.schemaSeq.Load(), true
 	}
 	ts.noteWrittenTree(pw.TreeName)
 	ts.pendingWrites = append(ts.pendingWrites, pw)
@@ -2689,15 +2690,15 @@ func parseReplayWALKey(key string) (string, string, error) {
 	return parts[0], parts[1], nil
 }
 
-// indexCreatedSince reports whether an index was created on a table ts
+// schemaChangedSince reports whether an index was created on a table ts
 // wrote after its first buffered write: its index updates miss that index.
 // Callers hold forUpdateMu (shared), which CreateIndex holds exclusively.
-func (c *Catalog) indexCreatedSince(ts *catalogTxnState) bool {
-	if !ts.hasWriteIndexSeq || c.indexSeq.Load() <= ts.writeIndexSeq {
+func (c *Catalog) schemaChangedSince(ts *catalogTxnState) bool {
+	if !ts.hasWriteSchemaSeq || c.schemaSeq.Load() <= ts.writeSchemaSeq {
 		return false
 	}
 	for _, pw := range ts.pendingWrites {
-		if v, ok := c.indexCreatedAt.Load(strings.ToLower(logicalTreeName(pw.TreeName))); ok && v.(uint64) > ts.writeIndexSeq {
+		if v, ok := c.schemaChangedAt.Load(strings.ToLower(logicalTreeName(pw.TreeName))); ok && v.(uint64) > ts.writeSchemaSeq {
 			return true
 		}
 	}
@@ -2720,4 +2721,38 @@ func (ts *catalogTxnState) noteWrittenTree(tree string) {
 	}
 	next = append(next, tree)
 	ts.writtenTrees.Store(&next)
+}
+
+// stmtLockKey marks a context whose statement holds forUpdateMu shared
+// (holdStatementLock), so nested public DML (REPLACE's buffered DELETE and
+// INSERT) does not read-lock it again: a recursive read lock deadlocks as
+// soon as a writer (DDL, SELECT ... FOR UPDATE) waits.
+type stmtLockKey struct{}
+
+// holdStatementLock read-locks forUpdateMu for a DML statement unless ctx
+// says an enclosing statement holds it, and returns the context to pass on
+// and the release function.
+func (c *Catalog) holdStatementLock(ctx context.Context) (context.Context, func()) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Value(stmtLockKey{}) != nil {
+		return ctx, func() {}
+	}
+	c.forUpdateMu.RLock()
+	return context.WithValue(ctx, stmtLockKey{}, true), c.forUpdateMu.RUnlock
+}
+
+// noteSchemaChange records a change of table's schema that buffered writes
+// depend on (see schemaSeq). Callers hold
+// forUpdateMu exclusively.
+func (c *Catalog) noteSchemaChange(table string) {
+	seq := c.schemaSeq.Add(1)
+	c.schemaChangedAt.Store(strings.ToLower(table), seq)
+	// Made inside a transaction, the change covers that transaction's own
+	// pending writes (CREATE INDEX indexes them, ALTER TABLE rewrites them
+	// with the table): its COMMIT is not stale.
+	if ts := c.getCurrentTxn(); ts != nil && ts.hasWriteSchemaSeq {
+		ts.writeSchemaSeq = seq
+	}
 }

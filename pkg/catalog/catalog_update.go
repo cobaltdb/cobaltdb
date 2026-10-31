@@ -47,10 +47,12 @@ func (c *Catalog) Update(ctx context.Context, stmt *query.UpdateStmt, args []int
 	if c.getCurrentTxn() == nil {
 		c.autocommitWriteMu.Lock()
 		defer c.autocommitWriteMu.Unlock()
-		// The statement writes straight to the trees (see forUpdateMu).
-		c.forUpdateMu.RLock()
-		defer c.forUpdateMu.RUnlock()
 	}
+	// The statement writes straight to the trees (autocommit) or buffers
+	// writes built from table definitions that column DDL must not change
+	// meanwhile; held shared, see forUpdateMu.
+	ctx, release := c.holdStatementLock(ctx)
+	defer release()
 
 	// Fast path: resolve table metadata from schema cache without lock.
 	table, ver, cacheHit := c.getCachedTable(stmt.Table)

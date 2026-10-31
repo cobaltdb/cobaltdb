@@ -14,7 +14,16 @@ import (
 // hold distinct, non-NULL values, and an AUTO_INCREMENT column must stay
 // the first column of the primary key or of an index. Rolling back a
 // transaction restores the definition and the old keys.
-func (c *Catalog) AlterTablePrimaryKey(tableName string, columns []string) error {
+func (c *Catalog) AlterTablePrimaryKey(tableName string, columns []string) (err error) {
+	// Exclusive against DML statements and commits (see schemaSeq); lock
+	// order forUpdateMu -> c.mu.
+	c.forUpdateMu.Lock()
+	defer c.forUpdateMu.Unlock()
+	defer func() {
+		if err == nil {
+			c.noteSchemaChange(tableName)
+		}
+	}()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defer c.invalidateSchemaCache()

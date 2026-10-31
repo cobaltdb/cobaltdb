@@ -14,7 +14,7 @@ import (
 )
 
 func (c *Catalog) CreateIndex(stmt *query.CreateIndexStmt) (err error) {
-	// Exclusive against commits validating and applying (see indexSeq);
+	// Exclusive against commits validating and applying (see schemaSeq);
 	// lock order forUpdateMu -> c.mu.
 	c.forUpdateMu.Lock()
 	defer c.forUpdateMu.Unlock()
@@ -22,13 +22,7 @@ func (c *Catalog) CreateIndex(stmt *query.CreateIndexStmt) (err error) {
 	defer c.mu.Unlock()
 	defer func() {
 		if err == nil {
-			seq := c.indexSeq.Add(1)
-			c.indexCreatedAt.Store(strings.ToLower(stmt.Table), seq)
-			// Built inside a transaction, the index includes that
-			// transaction's own pending rows: its COMMIT is not stale.
-			if ts := c.getCurrentTxn(); ts != nil && ts.hasWriteIndexSeq {
-				ts.writeIndexSeq = seq
-			}
+			c.noteSchemaChange(stmt.Table)
 		}
 	}()
 	defer c.invalidateSchemaCache()
@@ -933,6 +927,10 @@ func (c *Catalog) ListIndexesByTable() map[string][][]string {
 }
 
 func (c *Catalog) DropIndex(name string) error {
+	// Exclusive against DML statements and commits (see schemaSeq); lock
+	// order forUpdateMu -> c.mu.
+	c.forUpdateMu.Lock()
+	defer c.forUpdateMu.Unlock()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defer c.invalidateSchemaCache()

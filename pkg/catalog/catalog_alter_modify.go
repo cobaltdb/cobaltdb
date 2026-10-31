@@ -18,7 +18,16 @@ import (
 // keeps a column's keys across MODIFY; making a column part of the primary
 // key is not supported. Changed rows are rewritten and the table's indexes
 // rebuilt; rolling back a transaction restores columns, rows and indexes.
-func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) error {
+func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error) {
+	// Exclusive against DML statements and commits (see schemaSeq); lock
+	// order forUpdateMu -> c.mu.
+	c.forUpdateMu.Lock()
+	defer c.forUpdateMu.Unlock()
+	defer func() {
+		if err == nil {
+			c.noteSchemaChange(stmt.Table)
+		}
+	}()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defer c.invalidateSchemaCache()
@@ -237,7 +246,16 @@ func valuesIdentical(a, b interface{}) bool {
 // column after (MySQL ADD/MODIFY ... FIRST | AFTER col). Rows store values
 // by position, so every row is rewritten; SELECT * and INSERT without a
 // column list follow the new order. Rolling back restores the old order.
-func (c *Catalog) MoveColumn(tableName, name string, first bool, after string) error {
+func (c *Catalog) MoveColumn(tableName, name string, first bool, after string) (err error) {
+	// Exclusive against DML statements and commits (see schemaSeq); lock
+	// order forUpdateMu -> c.mu.
+	c.forUpdateMu.Lock()
+	defer c.forUpdateMu.Unlock()
+	defer func() {
+		if err == nil {
+			c.noteSchemaChange(tableName)
+		}
+	}()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defer c.invalidateSchemaCache()

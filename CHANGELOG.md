@@ -118,13 +118,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **Silent data loss when a column layout changed under an open
+  transaction.** A row buffered as (id, b, c) and committed after another
+  connection's `ALTER TABLE ... DROP COLUMN b` was stored in the old
+  layout, so its later values shifted (`'c2'` read back as NULL). Column
+  DDL (ADD/DROP/MODIFY/CHANGE/MOVE, primary key changes) now counts as a
+  schema change like CREATE INDEX: such a COMMIT fails with a retryable
+  conflict. DML statements hold `forUpdateMu` shared and the DDL holds it
+  exclusively, which also ends the data races of statements reading table
+  definitions without the catalog lock.
 - **Index corruption under concurrent CREATE INDEX.** A transaction's
   buffered writes carry the index updates of the indexes that existed when
   they were buffered; an index created before its COMMIT never got the
   transaction's rows (CHECK TABLE: entries missing, entries without a
   matching row), so lookups through it returned wrong rows. Such a COMMIT
   now fails with a retryable conflict (autocommit statements retry), and
-  CREATE INDEX excludes commits while it builds (`indexCreatedSince`).
+  CREATE INDEX excludes commits while it builds (`schemaChangedSince`).
 - Three data races found with a race-enabled server under DML+DDL load:
   a lock-free scan read the catalog's tree map while DDL wrote it (the
   server died with "concurrent map read and map write"); the DDL guard

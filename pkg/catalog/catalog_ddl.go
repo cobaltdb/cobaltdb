@@ -1293,7 +1293,16 @@ func (c *Catalog) pruneFailedCreateTableUndoLocked(tableName string, indexNames 
 	adjustSavepoints(c.savepoints, removed)
 }
 
-func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) error {
+func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) (err error) {
+	// Exclusive against DML statements and commits (see schemaSeq); lock
+	// order forUpdateMu -> c.mu.
+	c.forUpdateMu.Lock()
+	defer c.forUpdateMu.Unlock()
+	defer func() {
+		if err == nil {
+			c.noteSchemaChange(stmt.Table)
+		}
+	}()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defer c.invalidateSchemaCache()
@@ -1470,7 +1479,16 @@ func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) error {
 	return c.storeTableDef(table)
 }
 
-func (c *Catalog) AlterTableDropColumn(stmt *query.AlterTableStmt) error {
+func (c *Catalog) AlterTableDropColumn(stmt *query.AlterTableStmt) (err error) {
+	// Exclusive against DML statements and commits (see schemaSeq); lock
+	// order forUpdateMu -> c.mu.
+	c.forUpdateMu.Lock()
+	defer c.forUpdateMu.Unlock()
+	defer func() {
+		if err == nil {
+			c.noteSchemaChange(stmt.Table)
+		}
+	}()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defer c.invalidateSchemaCache()
@@ -1901,6 +1919,10 @@ func renameTriggerTableSQL(sql, newName string) string {
 }
 
 func (c *Catalog) AlterTableRenameColumn(stmt *query.AlterTableStmt) error {
+	// Exclusive against DML statements and commits (see schemaSeq); lock
+	// order forUpdateMu -> c.mu.
+	c.forUpdateMu.Lock()
+	defer c.forUpdateMu.Unlock()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defer c.invalidateSchemaCache()
