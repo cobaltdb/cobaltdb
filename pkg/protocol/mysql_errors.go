@@ -157,8 +157,11 @@ func (c *MySQLClient) sendEngineError(err error) error {
 	}
 	code := mysqlErrorCode(err)
 	msg := sanitizeMySQLError(err)
-	if code == 1062 {
+	switch code {
+	case 1062:
 		msg = mysqlDuplicateEntryMessage(msg)
+	case 1048:
+		msg = mysqlNotNullMessage(msg)
 	}
 	return c.sendErrorPacket(code, msg)
 }
@@ -169,6 +172,18 @@ var (
 	dupPrimaryKey  = regexp.MustCompile(`duplicate primary key value(?: '(.*)')?`)
 	dupColumn      = regexp.MustCompile(`UNIQUE constraint failed: (?:index )?(\S+)$`)
 )
+
+var notNullColumn = regexp.MustCompile(`column '([^']*)' cannot be null`)
+
+// mysqlNotNullMessage words a NOT NULL violation as MySQL does, "Column 'c'
+// cannot be null" (it read "NOT NULL constraint failed: column 'c' cannot
+// be null"); drivers and ORMs read the column name from it.
+func mysqlNotNullMessage(msg string) string {
+	if m := notNullColumn.FindStringSubmatch(msg); m != nil {
+		return "Column '" + m[1] + "' cannot be null"
+	}
+	return msg
+}
 
 // mysqlDuplicateEntryMessage words a duplicate-key error as MySQL does,
 // "Duplicate entry 'v' for key 'k'": clients take the key name from it

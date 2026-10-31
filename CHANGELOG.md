@@ -118,6 +118,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- NOT NULL violations reach MySQL clients as `Column 'c' cannot be null`
+  (error 1048, MySQL's wording; `mysqlNotNullMessage`).
 - A BEFORE UPDATE trigger runs before the row's NOT NULL, type and CHECK
   constraints are checked, as in MySQL, so `SET NEW.qty = GREATEST(NEW.qty,
   0)` can repair a row; the UPDATE used to fail first. `INSERT IGNORE` skips

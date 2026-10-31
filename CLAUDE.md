@@ -1011,7 +1011,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   recognize; messages pass `sanitizeMySQLError`, which redacts paths only,
   and 1062 messages are reworded as MySQL's `Duplicate entry 'v' for key
   'k'` (`mysqlDuplicateEntryMessage`; engine errors carry the value via
-  `duplicateColumnError`/`duplicatePrimaryKeyError`). ON DUPLICATE KEY
+  `duplicateColumnError`/`duplicatePrimaryKeyError`). 1048 messages read
+  `Column 'c' cannot be null` (`mysqlNotNullMessage`). ON DUPLICATE KEY
   UPDATE (`OnConflictClause.DuplicateKey`) counts an updated row twice,
   REPLACE counts deleted plus inserted rows (`countReplaceEvictions` on the
   direct path); `GROUP_CONCAT(DISTINCT x)` gets an implicit `ORDER BY x`

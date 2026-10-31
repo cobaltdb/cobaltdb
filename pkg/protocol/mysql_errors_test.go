@@ -41,3 +41,18 @@ func TestMySQLErrorCodesForTypeErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestMySQLNotNullMessage(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"NOT NULL constraint failed: column 'qty' cannot be null", "Column 'qty' cannot be null"},
+		{"Column 'qty' cannot be null", "Column 'qty' cannot be null"},
+		{"NOT NULL constraint failed", "NOT NULL constraint failed"},
+	} {
+		if got := mysqlNotNullMessage(tc.in); got != tc.want {
+			t.Errorf("%q -> %q, want %q", tc.in, got, tc.want)
+		}
+	}
+	if code := mysqlErrorCode(errors.New("NOT NULL constraint failed: column 'qty' cannot be null")); code != 1048 {
+		t.Errorf("code %d, want 1048", code)
+	}
+}
