@@ -100,6 +100,16 @@ The Catalog is the central execution engine. It manages tables, indexes, and exe
   (Go's RWMutex blocks a second RLock once a writer waits, so a recursive
   read lock is a deadlock as soon as DDL runs concurrently; this froze the
   server via the auto-vacuum job). Lock order: `c.mu` before `vacuumMu`.
+- Lock-free paths (buffered scans, buffered INSERT) must not read
+  `c.tableTrees`/`c.indexTrees`: use the snapshot or pass the tree
+  (`recordManagerRead(..., tree)`); other goroutines see a transaction's
+  written trees only through `writtenTrees`. DML statements hold
+  `forUpdateMu` shared (`holdStatementLock`; nested public DML passes the
+  context marker instead of locking again); CREATE/DROP INDEX and column
+  DDL hold it exclusively and record `noteSchemaChange`, and a commit whose
+  first buffered write predates a schema change of its table fails with
+  ErrConflict (`schemaChangedSince`): its rows and index updates were built
+  for the old schema.
 
 **Main Execution Paths:**
 - `selectLocked` - Simple SELECT execution (dispatches to helpers)
