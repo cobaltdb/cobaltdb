@@ -94,6 +94,7 @@ func main() {
 		backupKeep           = flag.Int("backup-keep", 7, "scheduled backups to keep (with -backup-dir)")
 		fdwAllowedDirs       stringListFlag
 	)
+	pprofAddr := flag.String("pprof-addr", "", "loopback address serving Go runtime profiles at /debug/pprof/ (default: off)")
 	defaultCollation := flag.String("default-collation", "", "collation of tables created without COLLATE/CHARSET, e.g. utf8mb4_0900_ai_ci for MySQL's case-insensitive comparisons (default: utf8mb4_bin, byte-wise)")
 	flag.Var(&fdwAllowedDirs, "fdw-allowed-dir", "directory the csv foreign data wrapper may read from (repeatable; default: csv FDW disabled)")
 	flag.Parse()
@@ -337,6 +338,12 @@ func main() {
 			requireTLS: !*allowCleartextAuth,
 		}
 		prodServer.Lifecycle.RegisterComponent(mysqlComponent)
+	}
+
+	if *pprofAddr != "" {
+		if err := startPprofServer(*pprofAddr); err != nil {
+			log.Fatalf("Failed to start pprof server: %v", err)
+		}
 	}
 
 	// Start production server

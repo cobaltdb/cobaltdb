@@ -990,6 +990,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   protocol (`MySQLServer.SetTLSConfig`; `CLIENT_SSL` upgrade in
   `readHandshakeResponse`). With `-tls`, MySQL clients must upgrade unless
   `-allow-cleartext-auth` is set.
+- `-pprof-addr` (`cmd/cobaltdb-server/pprof.go`) serves runtime profiles
+  on a loopback address only; use it for heap profiles under load.
 - MySQL statement size: `MySQLServer.SetMaxAllowedPacket`
   (`-mysql-max-allowed-packet`, `[mysql] max_allowed_packet`, default 64
   MiB) bounds COM_QUERY/PREPARE/EXECUTE; a larger command is drained and

@@ -554,6 +554,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `cobaltdb-server -pprof-addr 127.0.0.1:PORT` serves Go's runtime
+  profiles at `/debug/pprof/` (loopback addresses only; off by default),
+  to diagnose memory growth or stalls in a running server.
 - `ALTER TABLE ... RENAME {INDEX | KEY} old TO new` (`Catalog.RenameIndex`;
   undone by ROLLBACK; errors 1061 and 1176 as in MySQL).
 - `LATERAL` derived tables: `FROM t, LATERAL (SELECT ... WHERE x = t.col)
