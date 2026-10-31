@@ -42,6 +42,11 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) error {
 		return fmt.Errorf("column %s not found in table %s", name, stmt.Table)
 	}
 	old := table.Columns[idx]
+	if stmt.Action != "MODIFY" && !strings.EqualFold(stmt.Column.Name, old.Name) {
+		if err := ensureColumnNotUsedByGenerated(table, old.Name); err != nil {
+			return err
+		}
+	}
 
 	newCol := old
 	switch stmt.Action {

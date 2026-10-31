@@ -137,3 +137,34 @@ func TestRenamePartitionedTable(t *testing.T) {
 		_ = db.Close()
 	}
 }
+
+// Dropping or renaming a column that a generated column reads succeeded and
+// left the expression naming a missing column: every later INSERT failed
+// with "generated column 'b': column not found: a". MySQL refuses (3108).
+func TestGeneratedColumnDependencyBlocksDropAndRename(t *testing.T) {
+	db, err := engine.Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	mustExec(t, db, ctx, "CREATE TABLE gd (id INT PRIMARY KEY, a INT, b INT AS (a * 2) STORED, c INT)")
+	for _, q := range []string{
+		"ALTER TABLE gd RENAME COLUMN a TO aa",
+		"ALTER TABLE gd CHANGE a a2 BIGINT",
+		"ALTER TABLE gd DROP COLUMN a",
+	} {
+		if _, err := db.Exec(ctx, q); err == nil || !strings.Contains(err.Error(), "Column 'a' has a generated column dependency") {
+			t.Errorf("%s: %v, want error 3108", q, err)
+		}
+	}
+	mustExec(t, db, ctx, "INSERT INTO gd (id, a, c) VALUES (1, 5, 0)")
+	mustExec(t, db, ctx, "ALTER TABLE gd CHANGE a a BIGINT")
+	mustExec(t, db, ctx, "ALTER TABLE gd RENAME COLUMN c TO cc")
+	mustExec(t, db, ctx, "ALTER TABLE gd DROP COLUMN b")
+	mustExec(t, db, ctx, "ALTER TABLE gd RENAME COLUMN a TO aa")
+	mustExec(t, db, ctx, "INSERT INTO gd (id, aa, cc) VALUES (2, 7, 1)")
+	if got := rowsToStr(t, db, ctx, "SELECT id, aa, cc FROM gd ORDER BY id"); got != "1|5|0;2|7|1" {
+		t.Errorf("rows: %q", got)
+	}
+}

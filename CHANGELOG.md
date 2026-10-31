@@ -118,6 +118,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- Dropping or renaming (RENAME COLUMN, CHANGE) a column that a generated
+  column reads is refused with MySQL's error 3108; it succeeded and left
+  the expression naming a missing column, so every later write to the
+  table failed (`ensureColumnNotUsedByGenerated`).
 - RENAME TABLE of a partitioned table left its partitions' trees under the
   old name: the table read as empty and INSERT failed with "partition tree
   ... not found" until the database was reopened

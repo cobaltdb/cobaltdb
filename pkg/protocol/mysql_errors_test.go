@@ -34,6 +34,7 @@ func TestMySQLErrorCodesForTypeErrors(t *testing.T) {
 		{"column 's': Data truncated for column 's'", 1265, "01000"},
 		{"Out of range value for column 'u'", 1264, "22003"},
 		{"Operand should contain 2 column(s)", 1241, "21000"},
+		{"Column 'a' has a generated column dependency.", 3108, "HY000"},
 	} {
 		code := mysqlErrorCode(errors.New(tc.msg))
 		if code != tc.code || mysqlSQLState(code) != tc.state {

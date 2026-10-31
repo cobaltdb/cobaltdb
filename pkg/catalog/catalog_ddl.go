@@ -1498,6 +1498,9 @@ func (c *Catalog) AlterTableDropColumn(stmt *query.AlterTableStmt) error {
 	if err := ensureColumnNotUsedByCheck(table, colName, colIdx); err != nil {
 		return err
 	}
+	if err := ensureColumnNotUsedByGenerated(table, colName); err != nil {
+		return err
+	}
 
 	dropIndexes := make(map[string]*IndexDef)
 	dropIdxTrees := make(map[string]btree.TreeStore)
@@ -1905,6 +1908,11 @@ func (c *Catalog) AlterTableRenameColumn(stmt *query.AlterTableStmt) error {
 	for _, col := range table.Columns {
 		if !strings.EqualFold(col.Name, stmt.OldName) && strings.EqualFold(col.Name, stmt.NewName) {
 			return fmt.Errorf("column %s already exists in table %s", stmt.NewName, stmt.Table)
+		}
+	}
+	if !strings.EqualFold(stmt.OldName, stmt.NewName) {
+		if err := ensureColumnNotUsedByGenerated(table, stmt.OldName); err != nil {
+			return err
 		}
 	}
 

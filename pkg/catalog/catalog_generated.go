@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
@@ -94,4 +95,62 @@ func loadGeneratedExpr(tableName string, col *ColumnDef) error {
 	}
 	col.generatedExpr = parsed
 	return nil
+}
+
+// ensureColumnNotUsedByGenerated refuses to drop or rename a column that a
+// generated column's expression reads, with MySQL's error 3108. Both used
+// to succeed and leave the expression naming a missing column, so every
+// later write to the table failed.
+func ensureColumnNotUsedByGenerated(table *TableDef, column string) error {
+	for i := range table.Columns {
+		col := &table.Columns[i]
+		if col.generatedExpr == nil || strings.EqualFold(col.Name, column) {
+			continue
+		}
+		if expressionReadsColumn(col.generatedExpr, column) {
+			return fmt.Errorf("Column '%s' has a generated column dependency.", column) //nolint:staticcheck // MySQL's message (3108)
+		}
+	}
+	return nil
+}
+
+// expressionReadsColumn reports whether expr references column (bare or
+// qualified).
+func expressionReadsColumn(expr query.Expression, column string) bool {
+	found := false
+	var walk func(v reflect.Value)
+	walk = func(v reflect.Value) {
+		if found {
+			return
+		}
+		switch v.Kind() {
+		case reflect.Interface, reflect.Pointer:
+			if v.IsNil() {
+				return
+			}
+			switch x := v.Interface().(type) {
+			case *query.Identifier:
+				found = strings.EqualFold(x.Name, column)
+				return
+			case *query.QualifiedIdentifier:
+				found = strings.EqualFold(x.Column, column)
+				return
+			case query.UserVariables:
+				return
+			}
+			walk(v.Elem())
+		case reflect.Struct:
+			for i := 0; i < v.NumField(); i++ {
+				if v.Type().Field(i).IsExported() {
+					walk(v.Field(i))
+				}
+			}
+		case reflect.Slice:
+			for i := 0; i < v.Len(); i++ {
+				walk(v.Index(i))
+			}
+		}
+	}
+	walk(reflect.ValueOf(expr))
+	return found
 }

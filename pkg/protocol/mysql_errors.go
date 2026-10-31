@@ -59,6 +59,7 @@ var mysqlSQLStates = map[uint16]string{
 	3105: "HY000", // ER_NON_DEFAULT_VALUE_FOR_GENERATED_COLUMN
 	3140: "22032", // ER_INVALID_JSON_TEXT
 	3159: "HY000", // ER_SECURE_TRANSPORT_REQUIRED
+	3108: "HY000", // ER_DEPENDENT_BY_GENERATED_COLUMN
 	3819: "HY000", // ER_CHECK_CONSTRAINT_VIOLATED
 }
 
@@ -136,6 +137,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1265
 	case has("operand should contain"):
 		return 1241
+	case has("has a generated column dependency"):
+		return 3108
 	case has("invalid integer value", "invalid real value", "incorrect integer value"):
 		return 1366
 	case has("columns but", "column count doesn't match"):
