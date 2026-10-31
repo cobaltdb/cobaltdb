@@ -120,6 +120,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1008
 	case errors.Is(err, catalog.ErrTableExists):
 		return 1050
+	case strings.HasPrefix(msg, "unknown table '"):
+		return 1051
 	case errors.Is(err, catalog.ErrTableNotFound), has("table not found"),
 		strings.HasPrefix(msg, "table '") && strings.HasSuffix(msg, "' not found"):
 		return 1146

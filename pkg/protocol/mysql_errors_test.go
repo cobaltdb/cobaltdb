@@ -36,6 +36,7 @@ func TestMySQLErrorCodesForTypeErrors(t *testing.T) {
 		{"Operand should contain 2 column(s)", 1241, "21000"},
 		{"Column 'a' has a generated column dependency.", 3108, "HY000"},
 		{"Duplicate key name 'uq'", 1061, "42000"},
+		{"Unknown table 'nope': table not found", 1051, "42S02"},
 		{"Key 'nope' doesn't exist in table 'ri'", 1176, "42000"},
 		{"Cannot truncate a table referenced in a foreign key constraint (`tc`, CONSTRAINT `fk`)", 1701, "42000"},
 	} {

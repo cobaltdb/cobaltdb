@@ -2,10 +2,12 @@ package integration
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/cobaltdb/cobaltdb/pkg/catalog"
 	"github.com/cobaltdb/cobaltdb/pkg/engine"
 	"github.com/cobaltdb/cobaltdb/pkg/security"
 )
@@ -216,5 +218,11 @@ func TestRenameIndexAndTruncateReferencedTable(t *testing.T) {
 	mustExec(t, db, ctx, "SET FOREIGN_KEY_CHECKS = 1")
 	if got := rowsToStr(t, db, ctx, "SELECT COUNT(*) FROM tp"); got != "0" {
 		t.Errorf("after TRUNCATE with checks off: %q", got)
+	}
+	// DROP TABLE of a missing table: MySQL's 1051 wording, still
+	// ErrTableNotFound for embedded callers.
+	_, err = db.Exec(ctx, "DROP TABLE nope")
+	if err == nil || !strings.HasPrefix(err.Error(), "Unknown table 'nope'") || !errors.Is(err, catalog.ErrTableNotFound) {
+		t.Errorf("DROP TABLE nope: %v", err)
 	}
 }

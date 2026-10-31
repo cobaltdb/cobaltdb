@@ -118,6 +118,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- DROP TABLE of a missing table reports MySQL's error 1051 ("Unknown
+  table"), not 1146; the error still matches `catalog.ErrTableNotFound`.
 - TRUNCATE of a table another table's foreign key references is refused
   with MySQL's error 1701 unless FOREIGN_KEY_CHECKS=0; it ran as a DELETE
   and went ahead whenever no child row existed.

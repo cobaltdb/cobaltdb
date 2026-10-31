@@ -513,6 +513,10 @@ func (db *DB) moveAlteredColumn(stmt *query.AlterTableStmt) (Result, error) {
 // executeDropTable executes DROP TABLE
 func (db *DB) executeDropTable(ctx context.Context, stmt *query.DropTableStmt) (Result, error) {
 	if err := db.catalog.DropTable(stmt); err != nil {
+		if errors.Is(err, catalog.ErrTableNotFound) {
+			// MySQL's error 1051; still errors.Is ErrTableNotFound.
+			return Result{}, fmt.Errorf("Unknown table '%s': %w", stmt.Table, err) //nolint:staticcheck // MySQL's message
+		}
 		return Result{}, err
 	}
 	return Result{RowsAffected: 0}, nil
