@@ -1200,6 +1200,22 @@ func (p *Parser) parseFunctionCall(name string) (Expression, error) {
 		return &FunctionCall{Name: "LOCATE", Args: args}, nil
 	}
 
+	// TRIM([LEADING | TRAILING | BOTH] [remstr] FROM str) and
+	// SUBSTRING(str FROM pos [FOR len]): MySQL's keyword forms.
+	if upperName == "TRIM" {
+		if call, ok, err := p.parseTrimFrom(); ok || err != nil {
+			return call, err
+		}
+	}
+	if upperName == "MID" { // MySQL's synonym
+		name, upperName = "SUBSTRING", "SUBSTRING"
+	}
+	if upperName == "SUBSTRING" || upperName == "SUBSTR" {
+		if call, ok, err := p.parseSubstringFrom(name); ok || err != nil {
+			return call, err
+		}
+	}
+
 	// Check for DISTINCT keyword (e.g., COUNT(DISTINCT col))
 	distinct := false
 	if p.current().Type == TokenDistinct {
@@ -1494,4 +1510,73 @@ func isWordToken(tok Token) bool {
 		return false
 	}
 	return LookupKeyword(tok.Literal) == tok.Type
+}
+
+// parseTrimFrom parses the keyword forms of TRIM after its "(": the
+// result is MYSQL_TRIM(str, remstr, mode). ok is false (nothing consumed)
+// for TRIM(str) and TRIM(str, chars).
+func (p *Parser) parseTrimFrom() (Expression, bool, error) {
+	start := p.pos
+	mode := ""
+	switch {
+	case isKeywordIdentifier(p.current(), "LEADING"), isKeywordIdentifier(p.current(), "TRAILING"), isKeywordIdentifier(p.current(), "BOTH"):
+		mode = strings.ToUpper(p.current().Literal)
+		p.advance()
+	}
+	var remstr Expression = &StringLiteral{Value: " "}
+	if p.current().Type != TokenFrom {
+		e, err := p.parseExpression()
+		if err != nil {
+			return nil, false, err
+		}
+		if p.current().Type != TokenFrom {
+			if mode != "" {
+				return nil, false, fmt.Errorf("expected FROM in TRIM, got %s", p.current().Literal)
+			}
+			p.pos = start
+			return nil, false, nil
+		}
+		remstr = e
+	}
+	p.advance() // FROM
+	str, err := p.parseExpression()
+	if err != nil {
+		return nil, false, err
+	}
+	if _, err := p.expect(TokenRParen); err != nil {
+		return nil, false, err
+	}
+	if mode == "" {
+		mode = "BOTH"
+	}
+	return &FunctionCall{Name: "MYSQL_TRIM", Args: []Expression{str, remstr, &StringLiteral{Value: mode}}}, true, nil
+}
+
+// parseSubstringFrom parses SUBSTRING(str FROM pos [FOR len]) after its
+// "("; ok is false (nothing consumed) for the comma form.
+func (p *Parser) parseSubstringFrom(name string) (Expression, bool, error) {
+	start := p.pos
+	str, err := p.parseExpression()
+	if err != nil || p.current().Type != TokenFrom {
+		p.pos = start
+		return nil, false, nil
+	}
+	p.advance() // FROM
+	pos, err := p.parseExpression()
+	if err != nil {
+		return nil, false, err
+	}
+	args := []Expression{str, pos}
+	if p.current().Type == TokenFor {
+		p.advance()
+		n, err := p.parseExpression()
+		if err != nil {
+			return nil, false, err
+		}
+		args = append(args, n)
+	}
+	if _, err := p.expect(TokenRParen); err != nil {
+		return nil, false, err
+	}
+	return &FunctionCall{Name: "SUBSTRING", Args: args}, true, nil
 }

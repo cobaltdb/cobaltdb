@@ -13146,19 +13146,19 @@ func TestEvaluateJSONFunction(t *testing.T) {
 
 		// JSON_TYPE tests
 		{"json_type_string", "JSON_TYPE", []interface{}{`"hello"`}, false, func(got interface{}) bool {
-			return got == "string"
+			return got == "STRING" // MySQL's names
 		}},
 		{"json_type_number", "JSON_TYPE", []interface{}{"123"}, false, func(got interface{}) bool {
-			return got == "integer" || got == "number"
+			return got == "INTEGER"
 		}},
 		{"json_type_object", "JSON_TYPE", []interface{}{`{"a":1}`}, false, func(got interface{}) bool {
-			return got == "object"
+			return got == "OBJECT"
 		}},
 		{"json_type_array", "JSON_TYPE", []interface{}{`[1,2,3]`}, false, func(got interface{}) bool {
-			return got == "array"
+			return got == "ARRAY"
 		}},
 		{"json_type_null", "JSON_TYPE", []interface{}{nil}, false, func(got interface{}) bool {
-			return got == "null"
+			return got == nil // SQL NULL in, NULL out (MySQL)
 		}},
 
 		// JSON_KEYS tests

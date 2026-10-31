@@ -1642,12 +1642,12 @@ func TestV85_JSONType(t *testing.T) {
 	db, ctx := af(t)
 	defer db.Close()
 
-	afExpectVal(t, db, ctx, `SELECT JSON_TYPE('{"a":1}')`, "object")
-	afExpectVal(t, db, ctx, `SELECT JSON_TYPE('[1,2,3]')`, "array")
-	afExpectVal(t, db, ctx, `SELECT JSON_TYPE('"hello"')`, "string")
-	afExpectVal(t, db, ctx, `SELECT JSON_TYPE('42')`, "number")
-	afExpectVal(t, db, ctx, `SELECT JSON_TYPE('true')`, "boolean")
-	afExpectVal(t, db, ctx, `SELECT JSON_TYPE('null')`, "null")
+	afExpectVal(t, db, ctx, `SELECT JSON_TYPE('{"a":1}')`, "OBJECT")
+	afExpectVal(t, db, ctx, `SELECT JSON_TYPE('[1,2,3]')`, "ARRAY")
+	afExpectVal(t, db, ctx, `SELECT JSON_TYPE('"hello"')`, "STRING")
+	afExpectVal(t, db, ctx, `SELECT JSON_TYPE('42')`, "INTEGER")
+	afExpectVal(t, db, ctx, `SELECT JSON_TYPE('true')`, "BOOLEAN")
+	afExpectVal(t, db, ctx, `SELECT JSON_TYPE('null')`, "NULL")
 }
 
 func TestV85_JSONArrayLength(t *testing.T) {

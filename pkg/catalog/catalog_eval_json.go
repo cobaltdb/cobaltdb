@@ -3,6 +3,7 @@ package catalog
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -183,7 +184,7 @@ func evaluateJSONFunction(funcName string, args []interface{}) (interface{}, err
 			return nil, fmt.Errorf("JSON_TYPE requires at least 1 argument")
 		}
 		if args[0] == nil {
-			return "null", nil
+			return nil, nil // MySQL: JSON_TYPE(NULL) is NULL
 		}
 		jsonData, ok := jsonDocArg(args, 0)
 		if !ok {
@@ -193,7 +194,7 @@ func evaluateJSONFunction(funcName string, args []interface{}) (interface{}, err
 		if len(args) > 1 {
 			path, _ = jsonArgString(args, 1)
 		}
-		return JSONType(jsonData, path)
+		return mysqlJSONType(jsonData, path)
 
 	case "JSON_KEYS":
 		if len(args) < 1 {
@@ -359,4 +360,47 @@ func evaluateJSONFunction(funcName string, args []interface{}) (interface{}, err
 	default:
 		return nil, fmt.Errorf("unknown function: %s", funcName)
 	}
+}
+
+// mysqlJSONType is JSON_TYPE's result: MySQL's upper-case type names,
+// with numbers split into INTEGER and DOUBLE.
+func mysqlJSONType(jsonData, path string) (interface{}, error) {
+	t, err := JSONType(jsonData, path)
+	if err != nil {
+		return nil, err
+	}
+	if t != "number" {
+		return strings.ToUpper(t), nil
+	}
+	var v interface{}
+	if err := unmarshalJSONInput(jsonData, &v); err == nil && path != "" {
+		if jp, err := ParseJSONPath(path); err == nil {
+			v, _ = jp.Get(v)
+		}
+	}
+	if f, ok := v.(float64); ok && f == math.Trunc(f) && !strings.ContainsAny(jsonNumberText(jsonData, path), ".eE") {
+		return "INTEGER", nil
+	}
+	return "DOUBLE", nil
+}
+
+// jsonNumberText returns the text of the number a document (at path)
+// holds, to tell 1 (INTEGER) from 1.0 (DOUBLE).
+func jsonNumberText(jsonData, path string) string {
+	if path == "" || path == "$" {
+		return strings.TrimSpace(jsonData)
+	}
+	dec := json.NewDecoder(strings.NewReader(jsonData))
+	dec.UseNumber()
+	var v interface{}
+	if err := dec.Decode(&v); err != nil {
+		return ""
+	}
+	if jp, err := ParseJSONPath(path); err == nil {
+		v, _ = jp.Get(v)
+	}
+	if n, ok := v.(json.Number); ok {
+		return string(n)
+	}
+	return ""
 }

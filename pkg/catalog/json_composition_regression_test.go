@@ -34,8 +34,8 @@ func TestJSONSetPreservesScalarTypes(t *testing.T) {
 	if got := jcScalar(t, c, `SELECT JSON_EXTRACT(JSON_SET(doc, '$.n', 31), '$.n') FROM js`); got != "31" {
 		t.Fatalf("JSON_SET numeric: $.n = %s, want 31", got)
 	}
-	if got := jcScalar(t, c, `SELECT JSON_TYPE(JSON_EXTRACT(JSON_SET(doc, '$.n', 31), '$.n')) FROM js`); got != "number" {
-		t.Fatalf("JSON_SET numeric type = %s, want number", got)
+	if got := jcScalar(t, c, `SELECT JSON_TYPE(JSON_EXTRACT(JSON_SET(doc, '$.n', 31), '$.n')) FROM js`); got != "INTEGER" {
+		t.Fatalf("JSON_SET numeric type = %s, want INTEGER", got)
 	}
 	if got := jcScalar(t, c, `SELECT JSON_EXTRACT(JSON_SET(doc, '$.b', true), '$.b') FROM js`); got != "true" {
 		t.Fatalf("JSON_SET bool: $.b = %s, want true", got)
@@ -56,14 +56,14 @@ func TestJSONComposedExtract(t *testing.T) {
 	if got := jcScalar(t, c, `SELECT JSON_ARRAY_LENGTH(JSON_EXTRACT(doc, '$.tags')) FROM jc`); got != "3" {
 		t.Fatalf("JSON_ARRAY_LENGTH(JSON_EXTRACT tags) = %s, want 3", got)
 	}
-	if got := jcScalar(t, c, `SELECT JSON_TYPE(JSON_EXTRACT(doc, '$.age')) FROM jc`); got != "number" {
-		t.Fatalf("JSON_TYPE(JSON_EXTRACT age) = %s, want number", got)
+	if got := jcScalar(t, c, `SELECT JSON_TYPE(JSON_EXTRACT(doc, '$.age')) FROM jc`); got != "INTEGER" {
+		t.Fatalf("JSON_TYPE(JSON_EXTRACT age) = %s, want INTEGER", got)
 	}
-	if got := jcScalar(t, c, `SELECT JSON_TYPE(JSON_EXTRACT(doc, '$.tags')) FROM jc`); got != "array" {
-		t.Fatalf("JSON_TYPE(JSON_EXTRACT tags) = %s, want array", got)
+	if got := jcScalar(t, c, `SELECT JSON_TYPE(JSON_EXTRACT(doc, '$.tags')) FROM jc`); got != "ARRAY" {
+		t.Fatalf("JSON_TYPE(JSON_EXTRACT tags) = %s, want ARRAY", got)
 	}
 	// Direct document type still works (not double-encoded).
-	if got := jcScalar(t, c, `SELECT JSON_TYPE(doc) FROM jc`); got != "object" {
-		t.Fatalf("JSON_TYPE(doc) = %s, want object", got)
+	if got := jcScalar(t, c, `SELECT JSON_TYPE(doc) FROM jc`); got != "OBJECT" {
+		t.Fatalf("JSON_TYPE(doc) = %s, want OBJECT", got)
 	}
 }

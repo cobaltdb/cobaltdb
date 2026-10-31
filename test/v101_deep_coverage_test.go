@@ -487,27 +487,27 @@ func TestV101DeepCoverage(t *testing.T) {
 		})
 
 		t.Run("JSON_TYPE_array", func(t *testing.T) {
-			afExpectVal(t, db, ctx, `SELECT JSON_TYPE('[1,2,3]')`, "array")
+			afExpectVal(t, db, ctx, `SELECT JSON_TYPE('[1,2,3]')`, "ARRAY")
 		})
 
 		t.Run("JSON_TYPE_object", func(t *testing.T) {
-			afExpectVal(t, db, ctx, `SELECT JSON_TYPE('{"k":"v"}')`, "object")
+			afExpectVal(t, db, ctx, `SELECT JSON_TYPE('{"k":"v"}')`, "OBJECT")
 		})
 
 		t.Run("JSON_TYPE_string", func(t *testing.T) {
-			afExpectVal(t, db, ctx, `SELECT JSON_TYPE('"hello"')`, "string")
+			afExpectVal(t, db, ctx, `SELECT JSON_TYPE('"hello"')`, "STRING")
 		})
 
 		t.Run("JSON_TYPE_number", func(t *testing.T) {
-			afExpectVal(t, db, ctx, "SELECT JSON_TYPE('42')", "number")
+			afExpectVal(t, db, ctx, "SELECT JSON_TYPE('42')", "INTEGER")
 		})
 
 		t.Run("JSON_TYPE_bool", func(t *testing.T) {
-			afExpectVal(t, db, ctx, "SELECT JSON_TYPE('true')", "boolean")
+			afExpectVal(t, db, ctx, "SELECT JSON_TYPE('true')", "BOOLEAN")
 		})
 
 		t.Run("JSON_TYPE_null_val", func(t *testing.T) {
-			afExpectVal(t, db, ctx, "SELECT JSON_TYPE('null')", "null")
+			afExpectVal(t, db, ctx, "SELECT JSON_TYPE('null')", "NULL")
 		})
 	})
 }

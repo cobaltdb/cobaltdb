@@ -812,7 +812,7 @@ func TestV80MatViewFTSCoverage(t *testing.T) {
 
 	// JSON_TYPE with path
 	check("JSON_TYPE with path",
-		`SELECT JSON_TYPE('{"a":42}', '$.a')`, "number")
+		`SELECT JSON_TYPE('{"a":42}', '$.a')`, "INTEGER")
 
 	// JSON_VALID edge cases
 	check("JSON_VALID null literal", `SELECT JSON_VALID('null')`, true)

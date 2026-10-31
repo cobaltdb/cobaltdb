@@ -397,6 +397,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- MySQL forms `TRIM([LEADING|TRAILING|BOTH] [remstr] FROM str)`, `SUBSTRING(str FROM pos [FOR len])`, `MID()`, `ADDDATE()` and `SUBDATE()` (parse errors or unknown functions before). `JSON_TYPE` returns MySQL's names (`ARRAY`, `OBJECT`, `INTEGER`, `DOUBLE`, `STRING`, `BOOLEAN`, `NULL`; NULL for SQL NULL) instead of lower-case ones.
 - `GROUP BY ... WITH ROLLUP` with `GROUPING()`: super-aggregate rows with NULL in the rolled-up columns, in MySQL's order (subtotals after their groups, the grand total last), with HAVING, ORDER BY and LIMIT. It was a parse error.
 - `CREATE VIEW ... AS SELECT ... UNION [ALL] / INTERSECT / EXCEPT SELECT ...` (with ORDER BY/LIMIT and a view column list); it was refused. The view is kept as `SELECT * FROM (<set operation>)` and persists.
 - `JSON_TABLE(doc, path COLUMNS (...)) AS alias` in FROM: `FOR ORDINALITY`, typed `PATH` columns with `DEFAULT/NULL/ERROR ON EMPTY/ON ERROR`, `EXISTS PATH` and sibling `NESTED PATH` clauses, with a literal or parameter document or a lateral one reading a column of an earlier table (`FROM t, JSON_TABLE(t.doc, '$.items[*]' ...)`, also `LEFT JOIN ... ON TRUE`). Results match MySQL 8.4.

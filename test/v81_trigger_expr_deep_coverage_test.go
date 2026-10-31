@@ -276,17 +276,17 @@ func TestV81TriggerExprDeepCoverage(t *testing.T) {
 
 	// JSON_TYPE with various paths
 	check("JSON_TYPE string path",
-		`SELECT JSON_TYPE('{"a":"hello"}', '$.a')`, "string")
+		`SELECT JSON_TYPE('{"a":"hello"}', '$.a')`, "STRING")
 	check("JSON_TYPE number path",
-		`SELECT JSON_TYPE('{"a":42}', '$.a')`, "number")
+		`SELECT JSON_TYPE('{"a":42}', '$.a')`, "INTEGER")
 	check("JSON_TYPE bool path",
-		`SELECT JSON_TYPE('{"a":true}', '$.a')`, "boolean")
+		`SELECT JSON_TYPE('{"a":true}', '$.a')`, "BOOLEAN")
 	check("JSON_TYPE null path",
-		`SELECT JSON_TYPE('{"a":null}', '$.a')`, "null")
+		`SELECT JSON_TYPE('{"a":null}', '$.a')`, "NULL")
 	check("JSON_TYPE array path",
-		`SELECT JSON_TYPE('{"a":[1,2]}', '$.a')`, "array")
+		`SELECT JSON_TYPE('{"a":[1,2]}', '$.a')`, "ARRAY")
 	check("JSON_TYPE object path",
-		`SELECT JSON_TYPE('{"a":{"b":1}}', '$.a')`, "object")
+		`SELECT JSON_TYPE('{"a":{"b":1}}', '$.a')`, "OBJECT")
 
 	// JSON on table column
 	afExec(t, db, ctx, "CREATE TABLE v81_json (id INTEGER PRIMARY KEY, data TEXT)")

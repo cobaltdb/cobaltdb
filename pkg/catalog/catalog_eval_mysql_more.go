@@ -281,6 +281,31 @@ func soundex(s string) string {
 }
 
 var mysqlMoreHandlers = map[string]functionHandler{
+	// MYSQL_TRIM(str, remstr, mode) is TRIM([LEADING|TRAILING|BOTH] remstr
+	// FROM str): remstr is removed as a whole string, repeatedly.
+	"MYSQL_TRIM": func(args []interface{}) (interface{}, error) {
+		if len(args) != 3 || args[0] == nil || args[1] == nil {
+			return nil, nil
+		}
+		s, rem, mode := ValueToStringKey(args[0]), ValueToStringKey(args[1]), ValueToStringKey(args[2])
+		if rem == "" {
+			return s, nil
+		}
+		if mode != "TRAILING" {
+			for strings.HasPrefix(s, rem) {
+				s = s[len(rem):]
+			}
+		}
+		if mode != "LEADING" {
+			for strings.HasSuffix(s, rem) {
+				s = s[:len(s)-len(rem)]
+			}
+		}
+		return s, nil
+	},
+	// ADDDATE(d, n) adds n days; ADDDATE(d, INTERVAL ...) is DATE_ADD.
+	"ADDDATE": dateAddDays(1),
+	"SUBDATE": dateAddDays(-1),
 	"DAYNAME": func(args []interface{}) (interface{}, error) {
 		if t, ok := argTime(args, 0); ok {
 			return t.Weekday().String(), nil

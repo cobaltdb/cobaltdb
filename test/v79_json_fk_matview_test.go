@@ -140,19 +140,19 @@ func TestV79JSONForeignKeyMatView(t *testing.T) {
 
 	// --- JSON_TYPE ---
 	check("JSON_TYPE object",
-		`SELECT JSON_TYPE('{"a":1}')`, "object")
+		`SELECT JSON_TYPE('{"a":1}')`, "OBJECT")
 	check("JSON_TYPE array",
-		`SELECT JSON_TYPE('[1,2]')`, "array")
+		`SELECT JSON_TYPE('[1,2]')`, "ARRAY")
 	check("JSON_TYPE string",
-		`SELECT JSON_TYPE('"hello"')`, "string")
+		`SELECT JSON_TYPE('"hello"')`, "STRING")
 	check("JSON_TYPE number",
-		`SELECT JSON_TYPE('42')`, "number")
+		`SELECT JSON_TYPE('42')`, "INTEGER")
 	check("JSON_TYPE boolean",
-		`SELECT JSON_TYPE('true')`, "boolean")
+		`SELECT JSON_TYPE('true')`, "BOOLEAN")
 	check("JSON_TYPE null val",
-		`SELECT JSON_TYPE('null')`, "null")
+		`SELECT JSON_TYPE('null')`, "NULL")
 	check("JSON_TYPE NULL input",
-		`SELECT JSON_TYPE(NULL)`, "null")
+		`SELECT JSON_TYPE(NULL)`, nil)
 
 	// --- JSON_KEYS ---
 	// JSON_KEYS returns a []string which formats as [a b c]

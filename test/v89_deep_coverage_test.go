@@ -227,11 +227,11 @@ func TestV89_JSONTypeVariants(t *testing.T) {
 	afExec(t, db, ctx, "INSERT INTO t VALUES (1)")
 
 	// Test various JSON_TYPE inputs
-	afExpectVal(t, db, ctx, `SELECT JSON_TYPE('null')`, "null")
-	afExpectVal(t, db, ctx, `SELECT JSON_TYPE('42')`, "number")
-	afExpectVal(t, db, ctx, `SELECT JSON_TYPE('"hello"')`, "string")
-	afExpectVal(t, db, ctx, `SELECT JSON_TYPE('[1,2]')`, "array")
-	afExpectVal(t, db, ctx, `SELECT JSON_TYPE('{"a":1}')`, "object")
+	afExpectVal(t, db, ctx, `SELECT JSON_TYPE('null')`, "NULL")
+	afExpectVal(t, db, ctx, `SELECT JSON_TYPE('42')`, "INTEGER")
+	afExpectVal(t, db, ctx, `SELECT JSON_TYPE('"hello"')`, "STRING")
+	afExpectVal(t, db, ctx, `SELECT JSON_TYPE('[1,2]')`, "ARRAY")
+	afExpectVal(t, db, ctx, `SELECT JSON_TYPE('{"a":1}')`, "OBJECT")
 }
 
 func TestV89_JSONMinify(t *testing.T) {
