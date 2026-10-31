@@ -980,7 +980,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   ...); `ColumnDef.SQLType` keeps the declared type (DATETIME(6),
   VARCHAR(255)), empty for older tables. information_schema reports it
   (`mysqlDeclaredColumnType`), and `DB.declaredResultTypes` attaches it to
-  result columns that are plain column references; `Rows.ColumnTypeHints`
+  result columns that are plain column references (also through derived
+  tables and CTEs with plain SELECT bodies, typed by their own result
+  columns: `derivedResultSource`, `cteResultSources`); `Rows.ColumnTypeHints`
   uses it for DATE/DATETIME/TIMESTAMP/TIME/JSON and INT/SMALLINT/TINYINT
   (signed, every value in range) when every value has that form, so the MySQL protocol declares those types (and packs temporal
   values in binary results). COM_FIELD_LIST still widens integer and float

@@ -1787,10 +1787,15 @@ func (db *DB) executeSelectWithCTE(ctx context.Context, stmt *query.SelectStmtWi
 	if err := queryContextErr(ctx); err != nil {
 		return nil, err
 	}
+	var declTypes []string
+	if stmt.Select != nil {
+		declTypes = db.declaredResultTypesWith(stmt.Select, columns, db.cteResultSources(stmt))
+	}
 	return &Rows{
-		columns: columns,
-		rows:    rows,
-		pos:     0,
+		columns:   columns,
+		declTypes: declTypes,
+		rows:      rows,
+		pos:       0,
 	}, nil
 }
 

@@ -81,6 +81,12 @@ func TestMySQLDecimalResultScale(t *testing.T) {
 		{"SELECT n / 2, SUM(n), AVG(n) FROM dm WHERE id = 1", "1.5000|3|3.0000"},
 		{"SELECT id, SUM(a) OVER (ORDER BY id) FROM dm ORDER BY id", "1|0.10;2|0.30;3|10.80"},
 		{"SELECT (SELECT MAX(a) FROM dm) m", "10.50"},
+		// Through derived tables and CTEs (they lost the scale: 10.8).
+		{"SELECT s, x.n FROM (SELECT SUM(a) s, MAX(n) n FROM dm) x", "10.80|5"},
+		{"SELECT d.a, d.t FROM (SELECT a, a * 2 t FROM dm WHERE id = 1) d", "0.10|0.20"},
+		{"WITH t AS (SELECT n, SUM(a) s FROM dm GROUP BY n) SELECT s FROM t ORDER BY n", "0.10;0.20;10.50"},
+		{"WITH t (k, s) AS (SELECT n, a FROM dm), u AS (SELECT s FROM t WHERE k = 5) SELECT u.s FROM u", "10.50"},
+		{"SELECT x.s + 1 FROM (SELECT SUM(a) s FROM dm) x", "11.80"},
 	} {
 		if got := row(tc.sql); got != tc.want {
 			t.Errorf("%s\n got  %q\n want %q", tc.sql, got, tc.want)

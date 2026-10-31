@@ -26,10 +26,22 @@ import (
 // stmt that names a table column ("" for others), or nil when the result
 // columns cannot be matched to the select list.
 func (db *DB) declaredResultTypes(stmt *query.SelectStmt, columns []string) []string {
-	type source struct {
-		name, alias string
-		cols, types []string
-	}
+	return db.declaredResultTypesWith(stmt, columns, nil)
+}
+
+// resultSource is a table, derived table or CTE a SELECT reads, with the
+// declared types of its columns.
+type resultSource struct {
+	name, alias string
+	cols, types []string
+}
+
+// declaredResultTypesWith is declaredResultTypes where ctes holds the
+// columns of the statement's CTEs (by lower-case name). Derived tables and
+// CTEs whose body is a plain SELECT are typed by their own result columns,
+// so SUM(price) read through them keeps its DECIMAL scale.
+func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, ctes map[string]resultSource) []string {
+	type source = resultSource
 	var sources []source
 	// unknown is set when a source's columns are not known (a derived
 	// table): an unqualified name might be one of them, so only qualified
@@ -48,8 +60,20 @@ func (db *DB) declaredResultTypes(stmt *query.SelectStmt, columns []string) []st
 			}
 			return
 		}
+		if ref.Subquery != nil && ref.SubqueryStmt == nil {
+			if src, ok := db.derivedResultSource(ref.Subquery, ctes); ok {
+				src.name, src.alias = ref.Alias, ref.Alias
+				sources = append(sources, src)
+				return
+			}
+		}
 		if ref.Subquery != nil || ref.SubqueryStmt != nil || ref.Name == "" {
 			unknown = true
+			return
+		}
+		if cte, ok := ctes[strings.ToLower(ref.Name)]; ok {
+			cte.alias = ref.Alias
+			sources = append(sources, cte)
 			return
 		}
 		names, types, ok := db.catalog.DeclaredColumnTypes(ref.Name)
@@ -543,4 +567,62 @@ var jsonResultFunctions = map[string]bool{
 	"JSON_REPLACE": true, "JSON_REMOVE": true, "JSON_MERGE": true, "JSON_MERGE_PATCH": true,
 	"JSON_MERGE_PRESERVE": true, "JSON_ARRAYAGG": true, "JSON_OBJECTAGG": true, "JSON_KEYS": true,
 	"JSON_ARRAY_APPEND": true, "JSON_ARRAY_INSERT": true, "JSON_SEARCH": true,
+}
+
+// derivedResultSource returns the columns of a derived table or CTE body
+// with their declared types; ok is false when its columns cannot be named
+// without running it (a * in its select list).
+func (db *DB) derivedResultSource(sel *query.SelectStmt, ctes map[string]resultSource) (resultSource, bool) {
+	names := make([]string, len(sel.Columns))
+	for i, expr := range sel.Columns {
+		switch e := expr.(type) {
+		case *query.AliasExpr:
+			names[i] = e.Alias
+		case *query.Identifier:
+			names[i] = e.Name
+		case *query.QualifiedIdentifier:
+			names[i] = e.Column
+		case *query.StarExpr:
+			return resultSource{}, false
+		case *query.ColumnRef:
+			if e.Column == "*" {
+				return resultSource{}, false
+			}
+			names[i] = e.Column
+		default:
+			if i < len(sel.ColumnText) {
+				names[i] = sel.ColumnText[i]
+			}
+		}
+	}
+	types := db.declaredResultTypesWith(sel, names, ctes)
+	if len(types) != len(names) {
+		return resultSource{}, false
+	}
+	return resultSource{cols: names, types: types}, true
+}
+
+// cteResultSources types the CTEs of stmt whose bodies are plain SELECTs,
+// each seeing the CTEs defined before it.
+func (db *DB) cteResultSources(stmt *query.SelectStmtWithCTE) map[string]resultSource {
+	ctes := map[string]resultSource{}
+	for _, cte := range stmt.CTEs {
+		sel, ok := cte.Query.(*query.SelectStmt)
+		if !ok || cte.IsRecursive {
+			continue
+		}
+		src, ok := db.derivedResultSource(sel, ctes)
+		if !ok {
+			continue
+		}
+		if len(cte.Columns) > 0 {
+			if len(cte.Columns) != len(src.cols) {
+				continue
+			}
+			src.cols = cte.Columns
+		}
+		src.name = cte.Name
+		ctes[strings.ToLower(cte.Name)] = src
+	}
+	return ctes
 }
