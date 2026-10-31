@@ -610,13 +610,11 @@ cobaltdb/
 ├── 📂 docs/                    # Documentation
 ├── 📂 scripts/                 # Utility scripts
 │
-├── 📂 sdk/                     # Multi-language SDKs
-│   ├── go/                     # Go SDK (database/sql driver)
-│   ├── python/                 # Python SDK (mysql-connector wrapper)
-│   ├── js/                     # Node.js SDK (mysql2 wrapper)
-│   └── java/                   # Java SDK (JDBC wrapper)
-│
-└── 📂 website/                 # Project website
+└── 📂 sdk/                     # Multi-language SDKs
+    ├── go/                     # Go SDK (database/sql driver)
+    ├── python/                 # Python SDK (mysql-connector wrapper)
+    ├── js/                     # Node.js SDK (mysql2 wrapper)
+    └── java/                   # Java SDK (JDBC wrapper)
 ```
 
 ### Module Organization
