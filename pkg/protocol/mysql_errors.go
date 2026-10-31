@@ -3,6 +3,7 @@ package protocol
 import (
 	"context"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 
@@ -142,7 +143,43 @@ func (c *MySQLClient) sendEngineError(err error) error {
 	if errors.As(err, &sig) {
 		return c.sendErrorPacketState(sig.Errno, sig.SQLState, sig.Message)
 	}
-	return c.sendErrorPacket(mysqlErrorCode(err), sanitizeMySQLError(err))
+	code := mysqlErrorCode(err)
+	msg := sanitizeMySQLError(err)
+	if code == 1062 {
+		msg = mysqlDuplicateEntryMessage(msg)
+	}
+	return c.sendErrorPacket(code, msg)
+}
+
+var (
+	dupIndexValue  = regexp.MustCompile(`duplicate value '(.*)' in index (\S+)`)
+	dupColumnValue = regexp.MustCompile(`UNIQUE constraint failed: (\S+) \(duplicate value '(.*)'\)`)
+	dupPrimaryKey  = regexp.MustCompile(`duplicate primary key value(?: '(.*)')?`)
+	dupColumn      = regexp.MustCompile(`UNIQUE constraint failed: (?:index )?(\S+)$`)
+)
+
+// mysqlDuplicateEntryMessage words a duplicate-key error as MySQL does,
+// "Duplicate entry 'v' for key 'k'": clients take the key name from it
+// (Prisma's P2002 target).
+func mysqlDuplicateEntryMessage(msg string) string {
+	if strings.Contains(msg, "Duplicate entry '") {
+		return msg
+	}
+	value, key := "", ""
+	if m := dupIndexValue.FindStringSubmatch(msg); m != nil {
+		value, key = m[1], m[2]
+	} else if m := dupColumnValue.FindStringSubmatch(msg); m != nil {
+		value, key = m[2], m[1]
+	} else if m := dupPrimaryKey.FindStringSubmatch(msg); m != nil {
+		value, key = m[1], "PRIMARY"
+	} else if m := dupColumn.FindStringSubmatch(msg); m != nil {
+		key = m[1]
+	} else if strings.HasPrefix(strings.ToLower(msg), "duplicate entry '") {
+		return "D" + msg[1:]
+	} else {
+		return msg
+	}
+	return fmt.Sprintf("Duplicate entry '%s' for key '%s'", value, key)
 }
 
 // mysqlPathPattern matches a file system path in an error message: a

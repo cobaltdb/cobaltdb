@@ -956,7 +956,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   maps them to MySQL codes (`mysqlErrorCode`, `mysql_errors.go`; e.g. 1062
   duplicate key, 1213/40001 commit conflict) with the SQLSTATE of the code
   (`mysqlSQLStates`). Add a case there when adding an error clients should
-  recognize; messages pass `sanitizeMySQLError`, which redacts paths only.
+  recognize; messages pass `sanitizeMySQLError`, which redacts paths only,
+  and 1062 messages are reworded as MySQL's `Duplicate entry 'v' for key
+  'k'` (`mysqlDuplicateEntryMessage`; engine errors carry the value via
+  `duplicateColumnError`/`duplicatePrimaryKeyError`). ON DUPLICATE KEY
+  UPDATE (`OnConflictClause.DuplicateKey`) counts an updated row twice;
+  TRUNCATE (`DeleteStmt.Truncate`) restarts AUTO_INCREMENT after an
+  autocommitted delete (`Catalog.RestartAutoIncrement`).
 - MySQL authentication plugins (`pkg/protocol/mysql_auth.go`): clients may
   answer with `mysql_native_password` or `caching_sha2_password` (MySQL 9
   clients ship only the latter); another plugin gets an AuthSwitchRequest

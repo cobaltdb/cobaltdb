@@ -2882,3 +2882,41 @@ func implicitColumnDefault(col *ColumnDef) interface{} {
 	}
 	return ""
 }
+
+// RestartAutoIncrement sets a table's AUTO_INCREMENT back to 1 after
+// TRUNCATE, when the table holds no live rows and no transaction has
+// buffered writes to it. A table without a primary key keeps its row ids
+// past the existing (deleted) rows' keys.
+func (c *Catalog) RestartAutoIncrement(tableName string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	table, ok := c.tables[tableName]
+	if !ok || c.pendingWritesToTableLocked(tableName) {
+		return
+	}
+	var maxRowID int64
+	for _, tree := range c.tableDataTreesLocked(table) {
+		iter, err := tree.Scan(nil, nil)
+		if err != nil {
+			return
+		}
+		for iter.HasNext() {
+			key, value, err := iter.Next()
+			if err != nil {
+				iter.Close()
+				return
+			}
+			if _, live, err := decodeLiveRow(value, len(table.Columns)); err != nil || live {
+				iter.Close()
+				return
+			}
+			if len(table.PrimaryKey) == 0 {
+				if n, err := strconv.ParseInt(strings.TrimLeft(string(key), "0"), 10, 64); err == nil && n > maxRowID {
+					maxRowID = n
+				}
+			}
+		}
+		iter.Close()
+	}
+	atomic.StoreInt64(&table.AutoIncSeq, maxRowID)
+}

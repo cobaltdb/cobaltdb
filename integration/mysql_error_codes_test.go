@@ -55,8 +55,8 @@ func TestMySQLErrorCodes(t *testing.T) {
 		state string
 		text  string // part of the message
 	}{
-		{"INSERT INTO p (id, email) VALUES (1, 'x')", 1062, "23000", "UNIQUE"},
-		{"INSERT INTO p (id, email) VALUES (2, 'a/b')", 1062, "23000", "UNIQUE"},
+		{"INSERT INTO p (id, email) VALUES (1, 'x')", 1062, "23000", "Duplicate entry '1' for key 'PRIMARY'"},
+		{"INSERT INTO p (id, email) VALUES (2, 'a/b')", 1062, "23000", "Duplicate entry 'a/b' for key 'email'"},
 		{"INSERT INTO p (id, email, n) VALUES (3, 'n', NULL)", 1048, "23000", "cannot be null"},
 		{"INSERT INTO p (id, email, n) VALUES (4, 'c', -1)", 3819, "HY000", "CHECK"},
 		{"INSERT INTO c VALUES (2, 99)", 1452, "23000", "FOREIGN KEY"},

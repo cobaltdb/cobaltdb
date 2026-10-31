@@ -186,7 +186,7 @@ func (c *Catalog) validateUniqueAtCommit(ts *catalogTxnState, snap *uniqueCommit
 			}
 			if _, dup := check.values[typeTaggedKey(row[check.colIdx])]; dup {
 				iter.Close()
-				return fmt.Errorf("%w: UNIQUE constraint failed: %s", txn.ErrConflict, check.colName)
+				return fmt.Errorf("%w: %w", txn.ErrConflict, duplicateColumnError(check.colName, row[check.colIdx]))
 			}
 		}
 		iter.Close()

@@ -184,7 +184,7 @@ func (c *Catalog) checkUniqueConstraintsSnapshot(tree btree.TreeStore, table *Ta
 					if stmt.ConflictAction == query.ConflictIgnore {
 						return true, nil
 					}
-					return false, fmt.Errorf("UNIQUE constraint failed: %s", col.Name)
+					return false, duplicateColumnError(col.Name, rowValues[i])
 				}
 			}
 			iter, err := tree.Scan(nil, nil)
@@ -252,7 +252,7 @@ func (c *Catalog) checkUniqueConstraintsSnapshot(tree btree.TreeStore, table *Ta
 				}
 				return false, nil
 			}
-			return false, fmt.Errorf("UNIQUE constraint failed: %s", col.Name)
+			return false, duplicateColumnError(col.Name, rowValues[i])
 		}
 	}
 	return false, nil
@@ -812,7 +812,7 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 			if stmt.ConflictAction == query.ConflictIgnore {
 				continue
 			}
-			insertErr = fmt.Errorf("UNIQUE constraint failed: duplicate primary key value")
+			insertErr = duplicatePrimaryKeyError(key)
 			break
 		}
 
@@ -1188,7 +1188,7 @@ func (c *Catalog) resolvePKConflict(tree btree.TreeStore, table *TableDef, stmt 
 				if stmt.ConflictAction == query.ConflictIgnore {
 					return true, nil
 				}
-				return false, fmt.Errorf("UNIQUE constraint failed: duplicate primary key value")
+				return false, duplicatePrimaryKeyError(key)
 			}
 		}
 	}
@@ -1324,7 +1324,7 @@ func (c *Catalog) resolvePKConflict(tree btree.TreeStore, table *TableDef, stmt 
 		}
 		return false, nil // Proceed with insert after cleanup
 	}
-	return false, fmt.Errorf("UNIQUE constraint failed: duplicate primary key value")
+	return false, duplicatePrimaryKeyError(key)
 }
 
 func (c *Catalog) buildInsertRow(table *TableDef, insertColIndices []int, insertColumns []string, valueRow []query.Expression, args []interface{}, autoIncValue int64, rowValues []interface{}) error {
@@ -1995,7 +1995,7 @@ func (c *Catalog) applyInsertRowBuffered(
 		if stmt.ConflictAction == query.ConflictIgnore {
 			return nil, true, nil
 		}
-		return nil, false, fmt.Errorf("UNIQUE constraint failed: duplicate primary key value")
+		return nil, false, duplicatePrimaryKeyError(key)
 	}
 
 	// Record the value we read (nil if absent, soft-deleted row if
@@ -2824,4 +2824,35 @@ func (c *Catalog) KeepZeroAutoIncrement() func() {
 func (c *Catalog) zeroAutoIncrementKept() bool {
 	_, kept := c.zeroAutoIncKept.m.Load(goroutineID())
 	return kept
+}
+
+// duplicatePrimaryKeyError reports a duplicate primary key with its value
+// (the MySQL protocol sends it as "Duplicate entry 'v' for key 'PRIMARY'").
+func duplicatePrimaryKeyError[K ~string | ~[]byte](key K) error {
+	return fmt.Errorf("UNIQUE constraint failed: duplicate primary key value '%s'", displayRowKey(string(key)))
+}
+
+// duplicateColumnError reports a duplicate value of a UNIQUE column.
+func duplicateColumnError(column string, value interface{}) error {
+	return fmt.Errorf("UNIQUE constraint failed: %s (duplicate value '%s')", column, ValueToStringKey(value))
+}
+
+// displayRowKey turns a row key back into the values it encodes: integers
+// lose their zero padding, strings their type tag, and the parts of a
+// composite key are joined with '-', as MySQL shows them.
+func displayRowKey(key string) string {
+	parts := strings.Split(key, "\x00")
+	for i, p := range parts {
+		switch {
+		case len(p) >= 2 && p[1] == ':':
+			parts[i] = p[2:]
+		case p != "" && strings.Trim(p, "0123456789") == "":
+			if t := strings.TrimLeft(p, "0"); t != "" {
+				parts[i] = t
+			} else {
+				parts[i] = "0"
+			}
+		}
+	}
+	return strings.Join(parts, "-")
 }

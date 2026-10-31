@@ -402,7 +402,7 @@ func (c *Catalog) checkConstraintsForUpdate(table *TableDef, tree btree.TreeStor
 				return err
 			}
 			if conflict {
-				return fmt.Errorf("UNIQUE constraint failed: %s", col.Name)
+				return duplicateColumnError(col.Name, newRow[i])
 			}
 		}
 	}
@@ -1313,7 +1313,7 @@ func (c *Catalog) processUpdateRowData(ctx context.Context, table *TableDef, tre
 				return err
 			}
 			if conflict {
-				return fmt.Errorf("UNIQUE constraint failed: %s", col.Name)
+				return duplicateColumnError(col.Name, updatedRow[i])
 			}
 		}
 	}

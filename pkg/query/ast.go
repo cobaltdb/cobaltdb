@@ -414,6 +414,9 @@ type OnConflictClause struct {
 	// 8.0.19's INSERT ... VALUES (...) AS new ON DUPLICATE KEY UPDATE
 	// c = new.c.
 	RowAlias string
+	// DuplicateKey marks MySQL's ON DUPLICATE KEY UPDATE, which reports
+	// 2 affected rows for a row it updates.
+	DuplicateKey bool
 }
 
 func (s *InsertStmt) nodeType() string { return "InsertStmt" }
@@ -457,6 +460,9 @@ type DeleteStmt struct {
 	// pick which matching rows are deleted.
 	OrderBy []*OrderByExpr
 	Limit   Expression
+	// Truncate marks TRUNCATE [TABLE] t, run as a DELETE of every row
+	// that then restarts AUTO_INCREMENT.
+	Truncate bool
 }
 
 func (s *DeleteStmt) nodeType() string { return "DeleteStmt" }

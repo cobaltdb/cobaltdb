@@ -1286,7 +1286,7 @@ func (p *Parser) parseOnDuplicateKeyUpdate() (*OnConflictClause, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &OnConflictClause{DoUpdate: clauses}, nil
+	return &OnConflictClause{DoUpdate: clauses, DuplicateKey: true}, nil
 }
 
 // parseOnConflict parses `ON CONFLICT [(col, ...)] DO NOTHING | DO UPDATE SET ...`.
@@ -1608,7 +1608,7 @@ func (p *Parser) parseTruncate() (Statement, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &DeleteStmt{Table: table.Literal}, nil
+	return &DeleteStmt{Table: table.Literal, Truncate: true}, nil
 }
 
 func (p *Parser) parseDelete() (*DeleteStmt, error) {

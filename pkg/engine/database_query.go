@@ -491,6 +491,11 @@ func (db *DB) Exec(ctx context.Context, sql string, args ...interface{}) (result
 	if err == nil && after != nil {
 		err = after(runCtx)
 	}
+	// TRUNCATE restarts AUTO_INCREMENT once its delete is committed (in an
+	// explicit transaction it is only a DELETE).
+	if del, ok := stmt.(*query.DeleteStmt); ok && err == nil && del.Truncate && !db.catalog.IsTransactionActive() {
+		db.catalog.RestartAutoIncrement(del.Table)
+	}
 	if sess != nil && err == nil {
 		sess.recordResult(stmt, result)
 	}

@@ -142,6 +142,11 @@ func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []
 				return Result{}, updErr
 			}
 			if n > 0 {
+				if stmt.OnConflict.DuplicateKey {
+					// MySQL reports an updated row as 2 affected rows, so
+					// clients tell an update from an insert.
+					n *= 2
+				}
 				result.RowsAffected += n
 				updated = true
 				break

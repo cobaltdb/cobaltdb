@@ -118,6 +118,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- `TRUNCATE TABLE` now restarts AUTO_INCREMENT (it continued from the old counter). `INSERT ... ON DUPLICATE KEY UPDATE` reports 2 affected rows for a row it updates, as MySQL does (ON CONFLICT keeps 1). Duplicate-key errors carry the value and are sent to MySQL clients as `Duplicate entry 'v' for key 'k'` (clients such as Prisma read the key from it).
 - `ROUND(x, d)` rounds the decimal value, as MySQL does for DECIMAL: `ROUND(1.005, 2)` returned 1 (the float 1.00499...), now 1.01; prices in DECIMAL columns were rounded down.
 - NULLs now sort first in ascending and last in descending order, as in MySQL (and SQLite); they sorted last ASC / first DESC (PostgreSQL's order), so MySQL clients paging with `ORDER BY col LIMIT n` got different rows than from MySQL. `NULLS FIRST` / `NULLS LAST` still override it.
 - Wrong results over derived results with case-insensitive columns: derived tables, grouped views, UNIONs and materialized CTEs lost the columns' collations, so `WHERE name = 'ALICE'` found no `'Alice'` there (it does on the base table and in MySQL), and DISTINCT / COUNT(DISTINCT) counted case variants separately. Result columns now keep the collation of the column (or COLLATE clause, or LOWER/CONCAT/COALESCE/... argument) they come from.
