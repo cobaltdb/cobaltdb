@@ -118,6 +118,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- Foreign key errors reach MySQL clients in MySQL's wording (1451/1452:
+  "Cannot add or update a child row: a foreign key constraint fails
+  (`db`.`child`, CONSTRAINT `fk` FOREIGN KEY (`col`) REFERENCES `parent`
+  (`id`) ON DELETE CASCADE)"), which ORMs parse for the field name; the
+  engine's errors carry it as `catalog.ForeignKeyError`.
 - **A SELECT no longer sees part of a commit** (fractured reads, ROUND-3
   T4). With transfers committing concurrently, 0.15% (disk) to 26%
   (in-memory) of `SELECT SUM(bal)` queries over a constant total returned

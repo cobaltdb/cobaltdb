@@ -469,7 +469,7 @@ func (c *Catalog) checkConstraintsForUpdate(table *TableDef, tree btree.TreeStor
 			}
 		}
 		if !found {
-			return fmt.Errorf("FOREIGN KEY constraint failed: key %v not found in referenced table %s", fkValues, fk.ReferencedTable)
+			return childForeignKeyError(table, fk, fmt.Sprintf("FOREIGN KEY constraint failed: key %v not found in referenced table %s", fkValues, fk.ReferencedTable))
 		}
 	}
 
@@ -1470,7 +1470,7 @@ func (c *Catalog) processUpdateRowData(ctx context.Context, table *TableDef, tre
 			}
 		}
 		if !found {
-			return fmt.Errorf("FOREIGN KEY constraint failed: key %v not found in referenced table %s", fkValues, fk.ReferencedTable)
+			return childForeignKeyError(table, fk, fmt.Sprintf("FOREIGN KEY constraint failed: key %v not found in referenced table %s", fkValues, fk.ReferencedTable))
 		}
 	}
 

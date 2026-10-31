@@ -150,11 +150,11 @@ func (fke *ForeignKeyEnforcer) applyDeleteAction(ctx context.Context, referencin
 		}
 	case "RESTRICT", "NO ACTION":
 		if len(rows) > 0 {
-			return ErrReferencedRowExists
+			return fke.catalog.parentForeignKeyError(referencingTable, fk)
 		}
 	default:
 		if len(rows) > 0 {
-			return ErrReferencedRowExists
+			return fke.catalog.parentForeignKeyError(referencingTable, fk)
 		}
 	}
 	return nil
@@ -265,11 +265,11 @@ func (fke *ForeignKeyEnforcer) applyUpdateAction(ctx context.Context, referencin
 		}
 	case "RESTRICT", "NO ACTION":
 		if len(rows) > 0 {
-			return ErrReferencedRowExists
+			return fke.catalog.parentForeignKeyError(referencingTable, fk)
 		}
 	default:
 		if len(rows) > 0 {
-			return ErrReferencedRowExists
+			return fke.catalog.parentForeignKeyError(referencingTable, fk)
 		}
 	}
 	return nil

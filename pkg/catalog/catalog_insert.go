@@ -519,7 +519,7 @@ func (c *Catalog) checkForeignKeyConstraintsSnapshot(table *TableDef, rowValues 
 			return fmt.Errorf("FOREIGN KEY constraint failed: failed to scan referenced table %s: %w", fk.ReferencedTable, err)
 		}
 		if !found {
-			return fmt.Errorf("FOREIGN KEY constraint failed: key %v not found in referenced table %s", fkValues, fk.ReferencedTable)
+			return childForeignKeyError(table, fk, fmt.Sprintf("FOREIGN KEY constraint failed: key %v not found in referenced table %s", fkValues, fk.ReferencedTable))
 		}
 	}
 	return nil
@@ -2693,7 +2693,7 @@ func (c *Catalog) checkForeignKeyConstraints(table *TableDef, rowValues []interf
 			return fmt.Errorf("FOREIGN KEY constraint failed: failed to decode referenced row in table %s: %w", fk.ReferencedTable, err)
 		}
 		if !found {
-			return fmt.Errorf("FOREIGN KEY constraint failed: key %v not found in referenced table %s", fkValues, fk.ReferencedTable)
+			return childForeignKeyError(table, fk, fmt.Sprintf("FOREIGN KEY constraint failed: key %v not found in referenced table %s", fkValues, fk.ReferencedTable))
 		}
 	}
 	return nil

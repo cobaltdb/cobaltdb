@@ -175,6 +175,17 @@ func (c *MySQLClient) sendEngineError(err error) error {
 		msg = mysqlDuplicateEntryMessage(msg)
 	case 1048:
 		msg = mysqlNotNullMessage(msg)
+	case 1451, 1452:
+		// MySQL's wording names the constraint, its columns and the
+		// referenced table; ORMs read them (Prisma's P2003 field).
+		var fkErr *catalog.ForeignKeyError
+		if errors.As(err, &fkErr) {
+			db := c.database
+			if db == "" {
+				db = catalog.DefaultSchemaName
+			}
+			msg = fkErr.MySQLMessage(db)
+		}
 	}
 	return c.sendErrorPacket(code, msg)
 }

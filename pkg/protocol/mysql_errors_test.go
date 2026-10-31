@@ -3,6 +3,8 @@ package protocol
 import (
 	"errors"
 	"testing"
+
+	"github.com/cobaltdb/cobaltdb/pkg/catalog"
 )
 
 // Duplicate-key errors went out as "UNIQUE constraint failed: code";
@@ -59,5 +61,21 @@ func TestMySQLNotNullMessage(t *testing.T) {
 	}
 	if code := mysqlErrorCode(errors.New("NOT NULL constraint failed: column 'qty' cannot be null")); code != 1048 {
 		t.Errorf("code %d, want 1048", code)
+	}
+}
+
+func TestMySQLForeignKeyMessages(t *testing.T) {
+	child := &catalog.ForeignKeyError{Table: "o1", Constraint: "o1_ibfk_1",
+		FK: catalog.ForeignKeyDef{Columns: []string{"cid"}, ReferencedTable: "c1", ReferencedColumns: []string{"id"}, OnDelete: "CASCADE", OnUpdate: "NO ACTION"}}
+	if got, want := child.MySQLMessage("t5"), "Cannot add or update a child row: a foreign key constraint fails (`t5`.`o1`, CONSTRAINT `o1_ibfk_1` FOREIGN KEY (`cid`) REFERENCES `c1` (`id`) ON DELETE CASCADE)"; got != want {
+		t.Errorf("child:\n got %s\nwant %s", got, want)
+	}
+	parent := &catalog.ForeignKeyError{Parent: true, Table: "o1", Constraint: "fk_k",
+		FK: catalog.ForeignKeyDef{Columns: []string{"a", "b"}, ReferencedTable: "p", ReferencedColumns: []string{"x", "y"}}}
+	if got, want := parent.MySQLMessage("app"), "Cannot delete or update a parent row: a foreign key constraint fails (`app`.`o1`, CONSTRAINT `fk_k` FOREIGN KEY (`a`, `b`) REFERENCES `p` (`x`, `y`))"; got != want {
+		t.Errorf("parent:\n got %s\nwant %s", got, want)
+	}
+	if mysqlErrorCode(parent) != 1451 || mysqlErrorCode(child) != 1452 {
+		t.Errorf("codes %d %d", mysqlErrorCode(parent), mysqlErrorCode(child))
 	}
 }
