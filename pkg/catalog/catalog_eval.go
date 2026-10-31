@@ -1344,15 +1344,15 @@ func wholeInt64(v interface{}) (int64, bool) {
 }
 
 func compareValues(a, b interface{}) int {
-	// Handle NULLs: NULLs sort last (after all non-NULL values)
+	// NULLs sort first (before all non-NULL values), as in MySQL and SQLite.
 	if a == nil && b == nil {
 		return 0
 	}
 	if a == nil {
-		return 1 // NULL sorts after non-NULL
+		return -1
 	}
 	if b == nil {
-		return -1 // non-NULL sorts before NULL
+		return 1
 	}
 
 	// Both operands are strings: compare as strings (SQL TEXT semantics).

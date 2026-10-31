@@ -10,9 +10,9 @@ import (
 // so orderedIndexCandidates walks the index from the matching end, reads
 // each row and applies the WHERE until it has n+offset rows; the normal
 // path then sorts and limits just those. Rows with a NULL in the column
-// have no index entry: DESC (NULLs first) needs a NOT NULL column, and an
-// ASC walk that runs out of entries falls back to the full read when the
-// column allows NULL. Columns holding non-string values (their keys sort
+// have no index entry: ASC (NULLs first, as in MySQL) needs a NOT NULL
+// column, and a DESC walk that runs out of entries falls back to the full
+// read when the column allows NULL. Columns holding non-string values (their keys sort
 // apart) are not served.
 
 func (c *Catalog) orderedIndexCandidates(table *TableDef, stmt *query.SelectStmt, args []interface{}, hasWindowFuncs bool) ([]string, bool) {
@@ -21,9 +21,6 @@ func (c *Catalog) orderedIndexCandidates(table *TableDef, stmt *query.SelectStmt
 		return nil, false
 	}
 	notNull := col.NotNull || col.PrimaryKey || containsFold(table.PrimaryKey, col.Name)
-	if desc && !notNull {
-		return nil, false
-	}
 	idxName := c.lookupIndexFor(table.Name, col.Name)
 	if idxName == "" {
 		return nil, false
@@ -39,6 +36,14 @@ func (c *Catalog) orderedIndexCandidates(table *TableDef, stmt *query.SelectStmt
 	}
 	tableTree, ok := c.tableTrees[table.Name]
 	if !ok {
+		return nil, false
+	}
+	// An index with an entry per table row (no NULLs, no tombstones)
+	// misses no row either.
+	if !notNull && idxTree.Size() >= int(tableTree.Size()) {
+		notNull = true
+	}
+	if !desc && !notNull {
 		return nil, false
 	}
 	if other, ok, err := idxTree.KeysInRange(nil, []byte("S:"), 1); err != nil || !ok || len(other) > 0 {
@@ -96,7 +101,7 @@ func (c *Catalog) orderedIndexCandidates(table *TableDef, stmt *query.SelectStmt
 		}
 	}
 	if len(out) < want && !notNull {
-		return nil, false // the rest may be NULLs, which come last
+		return nil, false // the rest may be NULLs, which come last in DESC
 	}
 	return out, true
 }

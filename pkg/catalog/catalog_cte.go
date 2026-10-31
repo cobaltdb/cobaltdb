@@ -466,7 +466,7 @@ func applySetOpOrderLimit(rows [][]interface{}, columns []string, stmt *query.Un
 					if a == nil && b == nil {
 						continue
 					}
-					nullsFirst := ob.Desc
+					nullsFirst := !ob.Desc // MySQL: NULLs first ASC, last DESC
 					if ob.NullsSpecified {
 						nullsFirst = ob.NullsFirst
 					}

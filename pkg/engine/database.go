@@ -1540,7 +1540,7 @@ func (db *DB) applyUnionOrderBy(rows [][]interface{}, columns []string, orderBy 
 				if a == nil && b == nil {
 					continue
 				}
-				nullsFirst := ob.Desc
+				nullsFirst := !ob.Desc // MySQL: NULLs first ASC, last DESC
 				if ob.NullsSpecified {
 					nullsFirst = ob.NullsFirst
 				}

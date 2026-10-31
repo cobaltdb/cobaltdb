@@ -277,17 +277,15 @@ func TestV38TrickyEdgeCases(t *testing.T) {
 	afExec(t, db, ctx, "INSERT INTO v38_order_test VALUES (5,  NULL,15, 'epsilon')")
 
 	// O1: ORDER BY with NULLs - determine where NULLs sort.
-	// This engine sorts NULLs LAST in ASC order (consistent with NULLS LAST default).
-	// ASC order of 'a': 1(alpha), 2(beta), 3(gamma), NULL(delta), NULL(epsilon).
-	// The first row has a=1 (id=2, 'alpha').
-	// The last position (OFFSET 4) has a NULL (one of the two NULL rows).
-	check("O1 ORDER BY a ASC: first non-null value is 1 (NULLs sort last in this engine)",
+	// NULLs sort first in ASC order, as in MySQL.
+	// ASC order of 'a': NULL(delta), NULL(epsilon), 1(alpha), 2(beta), 3(gamma).
+	check("O1 ORDER BY a ASC: first non-null value is 1",
 		`SELECT a FROM v38_order_test WHERE a IS NOT NULL ORDER BY a ASC LIMIT 1`, 1)
 
-	// O1b: Confirm NULLs appear at the end by checking count of NULLs at tail of ASC sort.
-	// If we skip the 3 non-null rows (OFFSET 3), both remaining rows have NULL a.
-	check("O1b ORDER BY a ASC OFFSET 3: NULL-keyed rows appear at the end",
-		`SELECT a FROM v38_order_test ORDER BY a ASC, id ASC LIMIT 1 OFFSET 3`, "<nil>")
+	// O1b: NULLs sort first in ASC (MySQL): after the two NULL rows
+	// (OFFSET 2) comes the smallest value, 1.
+	check("O1b ORDER BY a ASC OFFSET 2: NULL-keyed rows come first",
+		`SELECT a FROM v38_order_test ORDER BY a ASC, id ASC LIMIT 1 OFFSET 2`, 1)
 
 	// O2: ORDER BY expression (a + b).
 	// Values of a+b (NULLs yield NULL for the expression):
@@ -340,9 +338,9 @@ func TestV38TrickyEdgeCases(t *testing.T) {
 	check("O8 ORDER BY a DESC OFFSET 2: first non-null in DESC is a=3",
 		`SELECT a FROM v38_order_test WHERE a IS NOT NULL ORDER BY a DESC LIMIT 1`, 3)
 
-	// O8b: confirm NULLs appear first in DESC via LIMIT 1 returning NULL.
-	check("O8b ORDER BY a DESC LIMIT 1: NULL rows come first in DESC",
-		`SELECT a FROM v38_order_test ORDER BY a DESC LIMIT 1`, "<nil>")
+	// O8b: NULLs sort last in DESC (MySQL), so LIMIT 1 returns the largest value.
+	check("O8b ORDER BY a DESC LIMIT 1: NULL rows come last in DESC",
+		`SELECT a FROM v38_order_test ORDER BY a DESC LIMIT 1`, 3)
 
 	// ============================================================
 	// SECTION 5: GROUP BY EDGE CASES

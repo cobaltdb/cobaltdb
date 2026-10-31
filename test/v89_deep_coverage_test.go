@@ -298,14 +298,17 @@ func TestV89_OrderByNullsLast(t *testing.T) {
 	afExec(t, db, ctx, "INSERT INTO t VALUES (3, 5)")
 	afExec(t, db, ctx, "INSERT INTO t VALUES (4, NULL)")
 
-	// NULLs should sort last in ASC
-	rows := afQuery(t, db, ctx, "SELECT id, val FROM t ORDER BY val ASC")
+	// NULLs sort first in ASC (MySQL), so ASC NULLS LAST puts val=5 first
+	rows := afQuery(t, db, ctx, "SELECT id, val FROM t ORDER BY val ASC NULLS LAST")
 	if len(rows) != 4 {
 		t.Fatalf("expected 4 rows, got %d", len(rows))
 	}
 	// First row should be val=5 (id=3)
 	if fmt.Sprintf("%v", rows[0][0]) != "3" {
 		t.Fatalf("expected id=3 first (val=5), got %v", rows[0][0])
+	}
+	if rows = afQuery(t, db, ctx, "SELECT id FROM t ORDER BY val ASC, id"); fmt.Sprintf("%v", rows[0][0]) != "1" {
+		t.Fatalf("default ASC: expected NULL (id=1) first, got %v", rows[0][0])
 	}
 }
 
@@ -317,7 +320,7 @@ func TestV89_OrderByDescNulls(t *testing.T) {
 	afExec(t, db, ctx, "INSERT INTO t VALUES (2, 10)")
 	afExec(t, db, ctx, "INSERT INTO t VALUES (3, 20)")
 
-	// ORDER BY DESC - NULLs should sort first in DESC
+	// ORDER BY DESC - NULLs sort last in DESC (MySQL)
 	rows := afQuery(t, db, ctx, "SELECT id, val FROM t ORDER BY val DESC")
 	if len(rows) != 3 {
 		t.Fatalf("expected 3 rows, got %d", len(rows))

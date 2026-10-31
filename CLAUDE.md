@@ -196,7 +196,7 @@ go test ./pkg/query/ -bench=. -benchmem
 - **JSON encoding** - Write paths use `json.Marshal`, read paths use `decodeVersionedRow()`
 - **Reserved words** - `rank`, `key` are reserved SQL keywords
 - **Float precision** - Use `fmt.Sprintf("%.1f", val)` for comparisons
-- **NULL sorting** - NULLs sort last ASC / first DESC
+- **NULL sorting** - NULLs sort first ASC / last DESC (MySQL)
 - **CacheSize is PAGE COUNT not bytes** - `CacheSize: 1024` = 1024 pages = 4MB. Do NOT use `1024*1024` (that's 4GB!)
 - **MemoryBackend has 1GB default limit** - Use `NewMemoryWithLimit()` for custom limits
 - **fmt.Sprintf in hot paths** - Use `strconv.FormatInt/FormatFloat` instead (see `hashJoinKey`, `valueToString`)
@@ -404,8 +404,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   SELECT expression with embedded aggregates). A resolver that cannot find a
   column must never skip the item silently — that returned unsorted rows.
   `resolvePositionalRefs` rewrites `ORDER BY n` to the n-th SELECT expression
-  and substitutes SELECT aliases inside ORDER BY expressions. NULLs sort last
-  ASC / first DESC (PostgreSQL order; MySQL sorts them first ASC).
+  and substitutes SELECT aliases inside ORDER BY expressions. NULLs sort
+  first ASC / last DESC, as in MySQL and SQLite (`compareValues` treats NULL
+  as the smallest value; NULLS FIRST/LAST override it). An ORDER BY
+  <indexed text column> ASC walk therefore needs a column without NULLs
+  (NOT NULL, or an index with an entry per row).
 - **Window frames** — explicit ROWS and RANGE frames are resolved by
   `windowFrameResolver` (`catalog_window.go`); RANGE uses peers for CURRENT
   ROW and value distance for `n PRECEDING/FOLLOWING` (one numeric ORDER BY
@@ -810,7 +813,7 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `likePrefixKeys`)
   and `ORDER BY <indexed text column> [DESC] LIMIT n` walks the index
   (`orderedIndexCandidates`, sharing `orderedLimitShape` with the PK walk;
-  DESC only on NOT NULL columns, since NULLs have no index entry).
+  ASC only when the column has no NULLs, since NULLs have no index entry and sort first).
   `Select_scan`/`Select_full_join`
   (`Catalog.ScanCounts`) count full reads; `integration/indexed_join_test.go`
   asserts ORM-shaped queries do none.

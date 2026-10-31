@@ -79,13 +79,13 @@ func TestSQLSemantics_AggregateNull(t *testing.T) {
 	}
 }
 
-// NULLs sort last ASC, and DISTINCT collapses duplicate NULLs to one.
+// NULLs sort first ASC (MySQL), and DISTINCT collapses duplicate NULLs to one.
 func TestSQLSemantics_NullOrderingAndDistinct(t *testing.T) {
 	c, _ := createCatalogWithTxnManager(t)
 	ssExec(t, c, "CREATE TABLE n (id INTEGER PRIMARY KEY, v INTEGER)")
 	ssExec(t, c, "INSERT INTO n VALUES (1,3),(2,NULL),(3,1),(4,NULL),(5,3)")
 	asc := ssExec(t, c, "SELECT v FROM n ORDER BY v ASC")
-	want := []string{"1", "3", "3", "<nil>", "<nil>"}
+	want := []string{"<nil>", "<nil>", "1", "3", "3"}
 	if len(asc) != len(want) {
 		t.Fatalf("ORDER BY ASC row count want %d, got %d (%v)", len(want), len(asc), asc)
 	}

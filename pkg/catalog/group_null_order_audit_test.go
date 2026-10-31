@@ -16,8 +16,8 @@ func TestGroupedOrderByHonorsNullPlacement(t *testing.T) {
 		order string
 		want  []interface{}
 	}{
-		{"ASC", []interface{}{int64(1), int64(2), nil}},
-		{"DESC", []interface{}{nil, int64(2), int64(1)}},
+		{"ASC", []interface{}{nil, int64(1), int64(2)}},  // MySQL: NULLs first ASC
+		{"DESC", []interface{}{int64(2), int64(1), nil}}, // and last DESC
 		{"ASC NULLS FIRST", []interface{}{nil, int64(1), int64(2)}},
 		{"ASC NULLS LAST", []interface{}{int64(1), int64(2), nil}},
 		{"DESC NULLS FIRST", []interface{}{nil, int64(2), int64(1)}},

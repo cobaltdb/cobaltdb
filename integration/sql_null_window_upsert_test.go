@@ -210,8 +210,9 @@ func TestDateFunctionsRejectInvalidDates(t *testing.T) {
 
 // Q11: UNION ... ORDER BY sorted NULL as the smallest value (first in ASC)
 // while a plain ORDER BY puts NULLs last in ASC and first in DESC. Set
-// operations now follow the same rule, honor NULLS FIRST/LAST, and reject an
-// ORDER BY term that names no result column instead of skipping it.
+// operations now follow the same rule (since then MySQL's: NULLs first in
+// ASC, last in DESC), honor NULLS FIRST/LAST, and reject an ORDER BY term
+// that names no result column instead of skipping it.
 func TestSetOperationNullOrdering(t *testing.T) {
 	db, ctx := p2db(t)
 	defer func() { _ = db.Close() }()
@@ -219,9 +220,9 @@ func TestSetOperationNullOrdering(t *testing.T) {
 	mustExec(t, db, ctx, `CREATE TABLE a (id INT PRIMARY KEY, x INT)`)
 	mustExec(t, db, ctx, `INSERT INTO a VALUES (1, 2), (2, NULL), (3, 1)`)
 	runCases(t, db, ctx, []struct{ name, sql, want string }{
-		{"plain asc", `SELECT x FROM a ORDER BY x`, "1;2;NULL"},
-		{"union asc", `SELECT x FROM a UNION SELECT 5 ORDER BY 1`, "1;2;5;NULL"},
-		{"union desc", `SELECT x FROM a UNION ALL SELECT 5 ORDER BY 1 DESC`, "NULL;5;2;1"},
+		{"plain asc", `SELECT x FROM a ORDER BY x`, "NULL;1;2"},
+		{"union asc", `SELECT x FROM a UNION SELECT 5 ORDER BY 1`, "NULL;1;2;5"},
+		{"union desc", `SELECT x FROM a UNION ALL SELECT 5 ORDER BY 1 DESC`, "5;2;1;NULL"},
 		{"union nulls first", `SELECT x FROM a UNION SELECT 5 ORDER BY 1 NULLS FIRST`, "NULL;1;2;5"},
 	})
 	for _, sql := range []string{
@@ -369,7 +370,7 @@ func TestUsingAndNaturalJoins(t *testing.T) {
 	}
 	runCases(t, db, ctx, []struct{ name, sql, want string }{
 		{"count over USING", `SELECT COUNT(*) FROM a JOIN b USING (k)`, "4"},
-		{"full join merged key", `SELECT k, COUNT(*) FROM a FULL JOIN b USING (k) GROUP BY k ORDER BY k`, "1|1;2|4;3|1;NULL|2"},
+		{"full join merged key", `SELECT k, COUNT(*) FROM a FULL JOIN b USING (k) GROUP BY k ORDER BY k`, "NULL|2;1|1;2|4;3|1"},
 		{"right join merged key", `SELECT k, a.id, b.bid FROM a RIGHT JOIN b USING (k) ORDER BY b.bid, a.id`, "2|2|5;2|4|5;3|NULL|6;NULL|NULL|7;2|2|8;2|4|8"},
 		{"natural", `SELECT a.id, b.bid FROM a NATURAL JOIN b ORDER BY a.id`, "2|5;4|8"},
 		{"chained USING", `SELECT a.id, c.cid FROM a LEFT JOIN b USING (k) JOIN c USING (k) ORDER BY a.id`, "1|10"},

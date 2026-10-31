@@ -683,17 +683,16 @@ func TestV41SQLConformance(t *testing.T) {
 	// OB7: ORDER BY on NULL — add a row with NULL score, verify NULL position.
 	afExec(t, db, ctx, "INSERT INTO v41_scores VALUES (9, 'Zeta', NULL, 1)")
 
-	// This engine sorts NULLs LAST in ASC order (observed behaviour, consistent with NULLS LAST default).
-	// ORDER BY score ASC => 100(Heidi) first, NULL(Zeta) last.
-	check("OB7 ORDER BY ASC: Heidi(100) is first (NULLs sort LAST in this engine)",
-		"SELECT player FROM v41_scores ORDER BY score ASC, id ASC", "Heidi")
+	// NULLs sort first in ASC order, as in MySQL.
+	// ORDER BY score ASC => NULL(Zeta) first, then 100(Heidi), ..., 500(Grace) last.
+	check("OB7 ORDER BY ASC: Zeta(NULL) is first",
+		"SELECT player FROM v41_scores ORDER BY score ASC, id ASC", "Zeta")
 
-	// OB7b: Confirm Zeta (NULL score) appears LAST in ASC order.
-	check("OB7b ORDER BY ASC: Zeta(NULL) is last via OFFSET 8",
-		"SELECT player FROM v41_scores ORDER BY score ASC, id ASC LIMIT 1 OFFSET 8", "Zeta")
+	check("OB7b ORDER BY ASC: Grace(500, larger id) is last via OFFSET 8",
+		"SELECT player FROM v41_scores ORDER BY score ASC, id ASC LIMIT 1 OFFSET 8", "Grace")
 
-	// OB8: ORDER BY DESC with NULL — NULLs sort FIRST in DESC order (opposite of ASC).
-	// ORDER BY score DESC => NULL(Zeta) first, then 500, 500, 300, 300, 200, 150, 150, 100.
+	// OB8: ORDER BY DESC with NULL — NULLs sort LAST in DESC order (MySQL).
+	// ORDER BY score DESC => 500(Dave), 500, 300, 300, 200, 150, 150, 100, NULL(Zeta).
 	total++
 	{
 		rows := afQuery(t, db, ctx,
@@ -701,11 +700,11 @@ func TestV41SQLConformance(t *testing.T) {
 		if len(rows) != 9 {
 			t.Errorf("[FAIL] OB8 ORDER BY DESC NULL position: expected 9 rows, got %d", len(rows))
 		} else {
-			// Zeta (NULL) sorts first in DESC, Heidi (100) sorts last.
+			// Dave (500, smaller id) sorts first in DESC, Zeta (NULL) last.
 			first := fmt.Sprintf("%v", rows[0][0])
 			last := fmt.Sprintf("%v", rows[8][0])
-			if first != "Zeta" || last != "Heidi" {
-				t.Errorf("[FAIL] OB8 ORDER BY DESC: NULL should be first (got %s), 100 should be last (got %s)",
+			if first != "Dave" || last != "Zeta" {
+				t.Errorf("[FAIL] OB8 ORDER BY DESC: 500 should be first (got %s), NULL should be last (got %s)",
 					first, last)
 			} else {
 				pass++
@@ -716,12 +715,12 @@ func TestV41SQLConformance(t *testing.T) {
 	// OB9: ORDER BY expression — order by score * level.
 	// Scores: Alice(300*2=600), Bob(150*1=150), Carol(300*3=900), Dave(500*1=500),
 	//         Eve(150*2=300), Frank(200*2=400), Grace(500*3=1500), Heidi(100*1=100), Zeta(NULL*1=NULL).
-	// ASC, id tiebreak (NULLs last): Heidi(100), Bob(150), Eve(300), Frank(400), Dave(500), Alice(600), Carol(900), Grace(1500), Zeta(NULL).
-	check("OB9 ORDER BY expression (score*level ASC): Heidi first (100), NULLs last",
-		"SELECT player FROM v41_scores ORDER BY score * level ASC, id ASC", "Heidi")
+	// ASC, id tiebreak (NULLs first): Zeta(NULL), Heidi(100), Bob(150), Eve(300), Frank(400), Dave(500), Alice(600), Carol(900), Grace(1500).
+	check("OB9 ORDER BY expression (score*level ASC): NULL product first",
+		"SELECT player FROM v41_scores ORDER BY score * level ASC, id ASC", "Zeta")
 
-	check("OB9b ORDER BY expression (score*level ASC): Zeta last (NULL product at OFFSET 8)",
-		"SELECT player FROM v41_scores ORDER BY score * level ASC, id ASC LIMIT 1 OFFSET 8", "Zeta")
+	check("OB9b ORDER BY expression (score*level ASC): Grace last (1500 at OFFSET 8)",
+		"SELECT player FROM v41_scores ORDER BY score * level ASC, id ASC LIMIT 1 OFFSET 8", "Grace")
 
 	// OB10: ORDER BY with WHERE — filtered ORDER BY should only sort matching rows.
 	// Players with score >= 300 (non-NULL): Alice(300), Carol(300), Dave(500), Grace(500).

@@ -508,9 +508,9 @@ func TestV80MatViewFTSCoverage(t *testing.T) {
 	check("ORDER BY multi-col",
 		"SELECT name FROM v80_sort WHERE score IS NOT NULL ORDER BY score DESC, name ASC LIMIT 1", "Alice")
 
-	// ORDER BY with NULLs (NULLs sort last in ASC)
-	check("ORDER BY NULL last ASC",
-		"SELECT name FROM v80_sort ORDER BY score ASC LIMIT 1", "Diana")
+	// ORDER BY with NULLs (NULLs sort first in ASC, as in MySQL)
+	check("ORDER BY NULL first ASC",
+		"SELECT name FROM v80_sort ORDER BY score ASC LIMIT 1", "Eve")
 
 	// ORDER BY expression
 	check("ORDER BY expression",

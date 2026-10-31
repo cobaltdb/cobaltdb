@@ -277,9 +277,9 @@ func TestV69StressExtreme(t *testing.T) {
 	afExec(t, db, ctx, "INSERT INTO v69_nullord VALUES (3, 10)")
 	afExec(t, db, ctx, "INSERT INTO v69_nullord VALUES (4, 20)")
 
-	// OE3: ORDER BY DESC LIMIT - NULL sorts first in DESC (NULL is "largest")
+	// OE3: ORDER BY DESC LIMIT - NULL sorts last in DESC (MySQL: NULL is "smallest")
 	check("OE3 ORDER DESC LIMIT",
-		"SELECT val FROM v69_nullord ORDER BY val DESC LIMIT 1", nil)
+		"SELECT val FROM v69_nullord ORDER BY val DESC LIMIT 1", 30)
 
 	// ============================================================
 	// === UNION/INTERSECT/EXCEPT WITH LARGE DATA ===

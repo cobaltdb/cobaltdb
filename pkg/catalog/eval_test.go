@@ -2336,8 +2336,8 @@ func TestCompareValues(t *testing.T) {
 		{"equal_string", "hello", "hello", 0},
 		{"less_string", "abc", "xyz", -1},
 		{"nil_equal", nil, nil, 0},
-		{"nil_less", nil, int64(5), 1},     // NULL sorts after non-NULL (considered greater)
-		{"nil_greater", int64(5), nil, -1}, // non-NULL sorts before NULL (considered less)
+		{"nil_less", nil, int64(5), -1},   // NULL sorts before non-NULL (MySQL)
+		{"nil_greater", int64(5), nil, 1}, // non-NULL sorts after NULL
 	}
 
 	for _, tt := range tests {

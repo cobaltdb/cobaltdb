@@ -84,8 +84,8 @@ func TestOrderByNullsPlacementGeneral(t *testing.T) {
 		{"NullsFirst", "SELECT v FROM w ORDER BY v NULLS FIRST", []interface{}{nil, int64(10), int64(20)}},
 		{"NullsLast", "SELECT v FROM w ORDER BY v NULLS LAST", []interface{}{int64(10), int64(20), nil}},
 		{"DescNullsFirst", "SELECT v FROM w ORDER BY v DESC NULLS FIRST", []interface{}{nil, int64(20), int64(10)}},
-		{"AscDefault", "SELECT v FROM w ORDER BY v", []interface{}{int64(10), int64(20), nil}},
-		{"DescDefault", "SELECT v FROM w ORDER BY v DESC", []interface{}{nil, int64(20), int64(10)}},
+		{"AscDefault", "SELECT v FROM w ORDER BY v", []interface{}{nil, int64(10), int64(20)}}, // MySQL order
+		{"DescDefault", "SELECT v FROM w ORDER BY v DESC", []interface{}{int64(20), int64(10), nil}},
 	}
 	for _, tc := range orders {
 		t.Run(tc.name, func(t *testing.T) {

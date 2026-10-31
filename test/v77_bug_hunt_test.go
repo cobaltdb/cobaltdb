@@ -533,13 +533,13 @@ func TestV77BugHunt(t *testing.T) {
 	afExec(t, db, ctx, "INSERT INTO v77_ord_null VALUES (4, NULL)")
 	afExec(t, db, ctx, "INSERT INTO v77_ord_null VALUES (5, 5)")
 
-	// ORDER BY ASC: NULLs sort last in CobaltDB
+	// ORDER BY ASC: NULLs sort first (MySQL)
 	check("ORD-NULL: ASC third val",
-		"SELECT val FROM v77_ord_null ORDER BY val ASC LIMIT 1 OFFSET 2", 20)
+		"SELECT val FROM v77_ord_null ORDER BY val ASC LIMIT 1 OFFSET 2", 5)
 
-	// ORDER BY DESC: NULLs first
-	checkNull("ORD-NULL: DESC first is null",
-		"SELECT val FROM v77_ord_null ORDER BY val DESC LIMIT 1")
+	// ORDER BY DESC: NULLs last
+	check("ORD-NULL: DESC first is the largest",
+		"SELECT val FROM v77_ord_null ORDER BY val DESC LIMIT 1", 20)
 
 	// ============================================================
 	// === COMPLEX UNION WITH CTE ===

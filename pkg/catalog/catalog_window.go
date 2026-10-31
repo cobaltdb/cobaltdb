@@ -287,7 +287,7 @@ func (c *Catalog) evalWindowPartitions(rows [][]interface{}, colIdx int, we *que
 						}
 						// Default NULL placement: last for ASC, first for DESC.
 						// NULLS FIRST/LAST overrides when explicitly specified.
-						nullsFirst := ob.Desc
+						nullsFirst := !ob.Desc // MySQL: NULLs first ASC, last DESC
 						if ob.NullsSpecified {
 							nullsFirst = ob.NullsFirst
 						}

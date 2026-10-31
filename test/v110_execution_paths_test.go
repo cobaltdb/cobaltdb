@@ -655,14 +655,9 @@ func TestV110ExecutionPaths(t *testing.T) {
 		if len(rows) != 7 {
 			t.Errorf("expected 7 rows, got %d", len(rows))
 		}
-		// NULLs sort last in ASC
-		lastRow := rows[len(rows)-1]
-		if lastRow[1] != nil {
-			// Could be second-to-last if there are 2 NULLs
-			secondLast := rows[len(rows)-2]
-			if secondLast[1] != nil {
-				t.Errorf("NULL bonus should sort last in ASC, but last two are not nil")
-			}
+		// NULLs sort first in ASC (MySQL)
+		if rows[0][1] != nil {
+			t.Errorf("NULL bonus should sort first in ASC, got %v", rows[0][1])
 		}
 	})
 
@@ -675,12 +670,9 @@ func TestV110ExecutionPaths(t *testing.T) {
 		if len(rows) != 7 {
 			t.Errorf("expected 7 rows, got %d", len(rows))
 		}
-		// NULLs sort first in DESC
-		if rows[0][1] != nil {
-			// May be second row
-			if rows[1][1] != nil {
-				t.Errorf("NULL bonus should sort first in DESC")
-			}
+		// NULLs sort last in DESC (MySQL)
+		if rows[len(rows)-1][1] != nil {
+			t.Errorf("NULL bonus should sort last in DESC, got %v", rows[len(rows)-1][1])
 		}
 	})
 
