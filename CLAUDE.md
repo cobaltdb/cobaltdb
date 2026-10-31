@@ -952,6 +952,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   window aggregates and scalar subqueries, when an operand is a DECIMAL
   column or a literal with a decimal point; IF/CASE are left alone (MySQL
   prints an integer branch without decimals).
+  JSON results (JSON columns, JSON-returning functions, `->`) are typed
+  JSON and their values rewritten to MySQL's canonical text
+  (`formatJSONValues`, `pkg/protocol/mysql_json.go`); the engine keeps JSON
+  as stored, so the embedded API is unchanged.
 - Column types: `ColumnDef.Type` is the storage class (INTEGER, TEXT, REAL,
   ...); `ColumnDef.SQLType` keeps the declared type (DATETIME(6),
   VARCHAR(255)), empty for older tables. information_schema reports it

@@ -121,6 +121,20 @@ func (db *DB) declaredResultTypes(stmt *query.SelectStmt, columns []string) []st
 				}
 			}
 			out = append(out, typ)
+		case *query.JSONPathExpr:
+			if e.AsText {
+				out = append(out, "")
+			} else {
+				out = append(out, "JSON")
+			}
+		case *query.FunctionCall:
+			if jsonResultFunctions[strings.ToUpper(e.Name)] {
+				out = append(out, "JSON")
+			} else if scale, ok := decimalScale(expr, lookup); ok {
+				out = append(out, fmt.Sprintf("DECIMAL(65,%d)", scale))
+			} else {
+				out = append(out, "")
+			}
 		default:
 			if scale, ok := decimalScale(expr, lookup); ok {
 				out = append(out, fmt.Sprintf("DECIMAL(65,%d)", scale))
@@ -232,8 +246,21 @@ func valueFitsHint(v interface{}, hint string) bool {
 		}
 		return false
 	}
+	if hint == "JSON" {
+		// JSON columns hold JSON text; JSON functions also return
+		// documents, arrays and scalars as Go values.
+		switch x := v.(type) {
+		case map[string]interface{}, []interface{}, int64, float64, bool:
+			return true
+		case string:
+			return true
+		case interface{ String() string }:
+			return json.Valid([]byte(x.String()))
+		}
+		return false
+	}
 	if _, ok := v.(time.Time); ok {
-		return hint != "TIME" && hint != "JSON"
+		return hint != "TIME"
 	}
 	var s string
 	switch x := v.(type) {
@@ -508,4 +535,12 @@ func declaredScale(sqlType string) (int, scaleKind) {
 		return 0, scaleInteger
 	}
 	return 0, scaleUnknown
+}
+
+// jsonResultFunctions return JSON values (MySQL types their results JSON).
+var jsonResultFunctions = map[string]bool{
+	"JSON_OBJECT": true, "JSON_ARRAY": true, "JSON_EXTRACT": true, "JSON_SET": true, "JSON_INSERT": true,
+	"JSON_REPLACE": true, "JSON_REMOVE": true, "JSON_MERGE": true, "JSON_MERGE_PATCH": true,
+	"JSON_MERGE_PRESERVE": true, "JSON_ARRAYAGG": true, "JSON_OBJECTAGG": true, "JSON_KEYS": true,
+	"JSON_ARRAY_APPEND": true, "JSON_ARRAY_INSERT": true, "JSON_SEARCH": true,
 }
