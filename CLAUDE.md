@@ -676,7 +676,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   the operands' decimals (`decimalPlaces`, `decimalResult`,
   `sumAccumulator.scale`/`average`, `catalog_decimal_round.go`; an AVG
   path must use `sumAccumulator.average`). Values with more than 15
-  decimals count as DOUBLEs and are not rounded. Columns with
+  decimals count as DOUBLEs and are not rounded.
+  CONCAT/CONCAT_WS and CAST AS CHAR write DECIMAL operands with their
+  scale (`query.DecimalText`; the scale comes from the expression:
+  DECIMAL columns via `query.DecimalColumnEvaluator`, decimal literals,
+  and MySQL's + - * / scale rules). Columns with
   a recorded declared type also get its size (`declaredLimits`):
   CHAR/VARCHAR(n) characters, TINYINT/SMALLINT/MEDIUMINT ranges, and
   DECIMAL(p,s) rounding and integer digits. INT and INTEGER are 64-bit

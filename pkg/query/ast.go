@@ -1239,6 +1239,7 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 		args[i] = v
 	}
 	embedJSONArguments(e.Name, e.Args, args, ev)
+	textOfDecimalArguments(e.Name, e.Args, args, ev)
 	return ev.EvalFunctionCall(e.Name, args, e.Distinct)
 }
 
@@ -1455,6 +1456,10 @@ func (e *CastExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	val, err := e.Expr.Evaluate(ev)
 	if err != nil {
 		return nil, err
+	}
+	switch strings.ToUpper(e.TypeName) {
+	case "CHAR", "VARCHAR", "TEXT", "NCHAR":
+		val = DecimalText(e.Expr, val, ev) // CAST(price AS CHAR) is '1.500'
 	}
 	return e.Apply(e.Operand(val), ev.EvalCast)
 }

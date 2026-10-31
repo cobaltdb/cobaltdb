@@ -1,0 +1,108 @@
+package query
+
+import (
+	"strconv"
+	"strings"
+)
+
+// MySQL writes a DECIMAL as text with its scale: CONCAT('v=', price) for a
+// DECIMAL(8,3) price of 1.5 is 'v=1.500', and CONCAT(1, 2.50) is '12.50'.
+// The engine holds DECIMAL values as numbers without their scale, so it
+// comes from the argument's expression: a DECIMAL column (through
+// DecimalColumnEvaluator) or a literal with a decimal point.
+
+// DecimalColumnEvaluator is implemented by evaluators that know the scale of
+// DECIMAL columns.
+type DecimalColumnEvaluator interface {
+	ColumnDecimalScale(table, column string) (int, bool)
+}
+
+// decimalScaleOf returns the DECIMAL scale of e, when e is a DECIMAL column
+// or a decimal literal.
+func decimalScaleOf(e Expression, ev Evaluator) (int, bool) {
+	switch x := e.(type) {
+	case *NumberLiteral:
+		raw := x.Raw
+		dot := strings.IndexByte(raw, '.')
+		if dot < 0 || strings.ContainsAny(raw, "eExX") {
+			return 0, false
+		}
+		return len(raw) - dot - 1, true
+	case *BinaryExpr:
+		// MySQL's result scale: the larger for + and -, the sum for *, the
+		// dividend's plus 4 for /. An
+		// integer literal has scale 0; at least one side must be DECIMAL.
+		ls, lok := decimalScaleOf(x.Left, ev)
+		rs, rok := decimalScaleOf(x.Right, ev)
+		if !lok && isIntegerLiteral(x.Left) && rok {
+			ls, lok = 0, true
+		}
+		if !rok && isIntegerLiteral(x.Right) && lok {
+			rs, rok = 0, true
+		}
+		if !lok || !rok {
+			return 0, false
+		}
+		switch x.Operator {
+		case TokenPlus, TokenMinus:
+			return max(ls, rs), true
+		case TokenStar:
+			return ls + rs, true
+		case TokenSlash:
+			return ls + 4, true // div_precision_increment
+		}
+		return 0, false
+	case *Identifier:
+		if de, ok := ev.(DecimalColumnEvaluator); ok {
+			return de.ColumnDecimalScale("", x.Name)
+		}
+	case *QualifiedIdentifier:
+		if de, ok := ev.(DecimalColumnEvaluator); ok {
+			return de.ColumnDecimalScale(x.Table, x.Column)
+		}
+	}
+	return 0, false
+}
+
+// DecimalText returns v, the value of e, as MySQL's text of a DECIMAL when e
+// is DECIMAL-typed; other values are returned unchanged.
+func DecimalText(e Expression, v interface{}, ev Evaluator) interface{} {
+	var f float64
+	switch x := v.(type) {
+	case float64:
+		f = x
+	case int64:
+		f = float64(x)
+	case int:
+		f = float64(x)
+	default:
+		return v
+	}
+	scale, ok := decimalScaleOf(e, ev)
+	if !ok || scale > 30 {
+		return v
+	}
+	text := strconv.FormatFloat(f, 'f', scale, 64)
+	if strings.HasPrefix(text, "-") && strings.Trim(text, "-0.") == "" {
+		text = text[1:] // -0.000
+	}
+	return text
+}
+
+// textOfDecimalArguments writes the DECIMAL arguments of CONCAT and
+// CONCAT_WS with their scale.
+func textOfDecimalArguments(name string, exprs []Expression, args []interface{}, ev Evaluator) {
+	switch strings.ToUpper(name) {
+	case "CONCAT", "CONCAT_WS":
+	default:
+		return
+	}
+	for i := 0; i < len(args) && i < len(exprs); i++ {
+		args[i] = DecimalText(exprs[i], args[i], ev)
+	}
+}
+
+func isIntegerLiteral(e Expression) bool {
+	n, ok := e.(*NumberLiteral)
+	return ok && n.Raw != "" && !strings.ContainsAny(n.Raw, ".eExX")
+}

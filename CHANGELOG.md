@@ -118,6 +118,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- A DECIMAL converted to text keeps its scale, as in MySQL:
+  `CONCAT('v=', price)` for a DECIMAL(8,3) of 1.5 is `v=1.500` (was
+  `v=1.5`), likewise `CONCAT_WS`, `CAST(... AS CHAR)` and `+ - * /` over
+  DECIMAL operands (`query.DecimalText`). `CEILING`/`FLOOR` no longer
+  return `-0`.
 - DECIMAL arithmetic is exact for values float64 can hold: `0.1 + 0.2 = 0.3`
   is true, `WHERE price * qty = total` finds its rows, and SUM/AVG of
   3,000 prices of 0.10 are 300 and 0.1 (they were 299.99999999999... and

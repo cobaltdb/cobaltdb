@@ -729,6 +729,21 @@ func (ctx *EvalContext) IsJSONColumn(table, column string) bool {
 	return false
 }
 
+// ColumnDecimalScale returns the scale of a DECIMAL column reference
+// (query.DecimalColumnEvaluator).
+func (ctx *EvalContext) ColumnDecimalScale(table, column string) (int, bool) {
+	for _, col := range ctx.Columns {
+		if strings.EqualFold(col.Name, column) && (table == "" || col.sourceTbl == "" || strings.EqualFold(col.sourceTbl, table)) {
+			if col.SQLType == "" {
+				return 0, false
+			}
+			l := declaredLimitsFor(col.SQLType)
+			return l.scale, l.isDecimal
+		}
+	}
+	return 0, false
+}
+
 func (ctx *EvalContext) EvalPlaceholder(index int) (interface{}, error) {
 	if index < len(ctx.Args) {
 		return ctx.Args[index], nil
@@ -1510,7 +1525,7 @@ func evaluateMathFunctionRaw(funcName string, evalArgs []interface{}) (interface
 			return nil, true, nil
 		}
 		if f, ok := toFloat64(evalArgs[0]); ok {
-			return math.Floor(f), true, nil
+			return math.Floor(f) + 0, true, nil // + 0: no -0
 		}
 		return evalArgs[0], true, nil
 
@@ -1522,7 +1537,7 @@ func evaluateMathFunctionRaw(funcName string, evalArgs []interface{}) (interface
 			return nil, true, nil
 		}
 		if f, ok := toFloat64(evalArgs[0]); ok {
-			return math.Ceil(f), true, nil
+			return math.Ceil(f) + 0, true, nil // CEIL(-0.5) is 0, not -0
 		}
 		return evalArgs[0], true, nil
 
@@ -2485,14 +2500,14 @@ func evalFunctionCallValue(funcName string, evalArgs []interface{}) (interface{}
 	case "FLOOR":
 		if len(evalArgs) >= 1 && evalArgs[0] != nil {
 			if f, ok := toFloat64(evalArgs[0]); ok {
-				return math.Floor(f), nil
+				return math.Floor(f) + 0, nil
 			}
 		}
 		return nil, nil
 	case "CEIL", "CEILING":
 		if len(evalArgs) >= 1 && evalArgs[0] != nil {
 			if f, ok := toFloat64(evalArgs[0]); ok {
-				return math.Ceil(f), nil
+				return math.Ceil(f) + 0, nil // CEIL(-0.5) is 0, not -0
 			}
 		}
 		return nil, nil
