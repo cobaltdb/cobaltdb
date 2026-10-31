@@ -870,8 +870,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   NEW/OLD when each statement runs. BEFORE INSERT triggers run right
   after `buildInsertRow`, before validation and encoding, on a copy of the
   row (trigger bodies reuse `ts.rowBuf`); BEFORE UPDATE triggers run after
-  the scan, and `runBeforeUpdateTriggers` re-validates a row they changed
-  (UNIQUE only at COMMIT). SIGNAL returns `*catalog.SignalError`, which the
+  the scan, which then skips the row's NOT NULL/type/CHECK checks
+  (`hasBeforeTrigger`); `runBeforeUpdateTriggers` makes them after the
+  trigger, with foreign keys too when it changed the row (UNIQUE only at
+  COMMIT). INSERT IGNORE skips rows failing CHECK or FOREIGN KEY
+  (`ignoresViolations`). SIGNAL returns `*catalog.SignalError`, which the
   MySQL protocol sends with its own code and SQLSTATE. `CreateTriggerSQL`
   rejects SET NEW outside BEFORE INSERT/UPDATE (`validateTriggerBody`).
 - **Multi-table DELETE/UPDATE** — `DeleteStmt.Joins` keeps each JOIN's

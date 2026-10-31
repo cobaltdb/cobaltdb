@@ -559,12 +559,27 @@ func (c *Catalog) validateInsertRowSnapshot(table *TableDef, tree btree.TreeStor
 		return key, true, nil
 	}
 	if err := c.checkInsertConstraints(table, rowValues, nil); err != nil {
-		return key, false, err
+		return key, ignoresViolations(stmt), ignorableViolation(stmt, err)
 	}
 	if err := c.checkForeignKeyConstraintsSnapshot(table, rowValues, ts, fkRefs); err != nil {
-		return key, false, err
+		return key, ignoresViolations(stmt), ignorableViolation(stmt, err)
 	}
 	return key, false, nil
+}
+
+// ignoresViolations reports whether stmt is INSERT IGNORE, which skips a
+// row that fails a CHECK or FOREIGN KEY constraint (MySQL makes the error
+// a warning) as it skips one with a duplicate key.
+func ignoresViolations(stmt *query.InsertStmt) bool {
+	return stmt.ConflictAction == query.ConflictIgnore
+}
+
+// ignorableViolation is err, or nil under INSERT IGNORE.
+func ignorableViolation(stmt *query.InsertStmt, err error) error {
+	if ignoresViolations(stmt) {
+		return nil
+	}
+	return err
 }
 
 // insertBufferedLocked executes the buffered INSERT path without holding Catalog.mu.
@@ -1489,6 +1504,12 @@ func (c *Catalog) checkConstraintsForInsert(table *TableDef, tree btree.TreeStor
 	// validateRowAgainstConstraints also covers NOT NULL, but
 	// buildInsertRow + validateInsertRow already enforced NOT NULL before
 	// this point, so the additional check is a no-op.
+	if ignoresViolations(stmt) {
+		// INSERT IGNORE skips a row failing CHECK or FOREIGN KEY.
+		if c.checkInsertConstraints(table, rowValues, nil) != nil || c.checkForeignKeyConstraints(table, rowValues, ts) != nil {
+			return nil, true
+		}
+	}
 	if err := c.validateRowAgainstConstraints(table, rowValues, nil); err != nil {
 		return err, false
 	}

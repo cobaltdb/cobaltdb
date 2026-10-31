@@ -137,12 +137,14 @@ func rowChanged(before, after []interface{}) bool {
 	return false
 }
 
-// runBeforeUpdateTriggers runs a row's BEFORE UPDATE triggers. The row was
-// checked before they ran; when SET NEW changed it, its generated columns
-// and constraints (NOT NULL, types, CHECK, foreign keys) are checked again.
-// UNIQUE is re-checked only at COMMIT (buffered writes).
-func (c *Catalog) runBeforeUpdateTriggers(table *TableDef, newRow, args []interface{}, hasTriggers bool, run func() error) error {
-	if !hasTriggers {
+// runBeforeUpdateTriggers runs a row's BEFORE UPDATE triggers. As in
+// MySQL, the row's NOT NULL, type and CHECK constraints (and generated
+// columns) are checked after they ran, so SET NEW can repair a row; the
+// update paths skip that check when hasBefore. When SET NEW changed the
+// row, its foreign keys are checked again too. UNIQUE is re-checked only
+// at COMMIT (buffered writes).
+func (c *Catalog) runBeforeUpdateTriggers(table *TableDef, newRow, args []interface{}, hasBefore bool, run func() error) error {
+	if !hasBefore {
 		return run()
 	}
 	before := append([]interface{}(nil), newRow...)
@@ -150,7 +152,28 @@ func (c *Catalog) runBeforeUpdateTriggers(table *TableDef, newRow, args []interf
 		return err
 	}
 	if !rowChanged(before, newRow) {
-		return nil
+		return c.validateRowNonFKConstraints(table, newRow, args)
 	}
 	return c.validateRowAgainstConstraints(table, newRow, args)
+}
+
+// hasBeforeTrigger reports whether triggers holds a BEFORE trigger.
+func hasBeforeTrigger(triggers []*query.CreateTriggerStmt) bool {
+	for _, t := range triggers {
+		if strings.EqualFold(t.Time, "BEFORE") {
+			return true
+		}
+	}
+	return false
+}
+
+// hasBeforeTriggerLocked reports whether table has a BEFORE trigger for
+// event. Callers hold c.mu.
+func (c *Catalog) hasBeforeTriggerLocked(table, event string) bool {
+	for _, t := range c.triggers {
+		if t.Table == table && t.Event == event && strings.EqualFold(t.Time, "BEFORE") {
+			return true
+		}
+	}
+	return false
 }

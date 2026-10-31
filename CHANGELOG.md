@@ -118,6 +118,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- A BEFORE UPDATE trigger runs before the row's NOT NULL, type and CHECK
+  constraints are checked, as in MySQL, so `SET NEW.qty = GREATEST(NEW.qty,
+  0)` can repair a row; the UPDATE used to fail first. `INSERT IGNORE` skips
+  a row that fails a CHECK or FOREIGN KEY constraint (it failed the
+  statement), as it skips duplicate keys.
 - Columns read through a derived table or a CTE keep their declared types
   on the MySQL protocol: `SELECT s FROM (SELECT SUM(price) s FROM t) x`
   sends `30.50`, not `30.5`, and dates and JSON keep their types

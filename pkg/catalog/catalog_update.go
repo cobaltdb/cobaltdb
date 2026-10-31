@@ -139,7 +139,7 @@ func (c *Catalog) Update(ctx context.Context, stmt *query.UpdateStmt, args []int
 		pendingWriteStartPos = len(ts.pendingWrites)
 	}
 	for _, entry := range entries {
-		trigErr := c.runBeforeUpdateTriggers(table, entry.newRow, args, len(snap.triggers) > 0, func() error {
+		trigErr := c.runBeforeUpdateTriggers(table, entry.newRow, args, hasBeforeTrigger(snap.triggers), func() error {
 			return c.executeTriggersList(ctx, snap.triggers, "UPDATE", "BEFORE", entry.newRow, entry.oldRow, table.Columns)
 		})
 		if trigErr != nil {
@@ -431,9 +431,13 @@ func (c *Catalog) checkConstraintsForUpdate(table *TableDef, tree btree.TreeStor
 	// Check NOT NULL + CHECK via the shared non-FK validator. The FK check
 	// below uses snap.fkRefs (snapshot-aware, lock-free); the shared
 	// validateRowAgainstConstraints uses the lock-based live FK table, so
-	// we can't reuse it here.
-	if err := c.validateRowNonFKConstraints(table, newRow, args); err != nil {
-		return err
+	// we can't reuse it here. With a BEFORE UPDATE trigger the row is
+	// validated after the trigger ran (runBeforeUpdateTriggers), as in
+	// MySQL: the trigger may repair it.
+	if !hasBeforeTrigger(snap.triggers) {
+		if err := c.validateRowNonFKConstraints(table, newRow, args); err != nil {
+			return err
+		}
 	}
 
 	// Check FOREIGN KEY constraints using the snapshot FK references
@@ -927,9 +931,9 @@ func (c *Catalog) validateUpdateConstraints(
 	pendingWriteStartPos int,
 	args []interface{},
 ) ([][]interface{}, []string, error) {
-	hasTriggers := len(c.getTriggersForTableLocked(stmt.Table, "UPDATE")) > 0
+	hasBefore := c.hasBeforeTriggerLocked(stmt.Table, "UPDATE")
 	for _, entry := range entries {
-		trigErr := c.runBeforeUpdateTriggers(table, entry.newRow, args, hasTriggers, func() error {
+		trigErr := c.runBeforeUpdateTriggers(table, entry.newRow, args, hasBefore, func() error {
 			return c.executeTriggers(ctx, stmt.Table, "UPDATE", "BEFORE", entry.newRow, entry.oldRow, table.Columns)
 		})
 		if trigErr != nil {
@@ -1437,9 +1441,12 @@ func (c *Catalog) processUpdateRowData(ctx context.Context, table *TableDef, tre
 
 	// Check NOT NULL + CHECK constraints before updating. The FK check
 	// below uses the ForeignKeyEnforcer (which can short-circuit on
-	// unchanged columns), so we use the non-FK variant here.
-	if err := c.validateRowNonFKConstraints(table, updatedRow, args); err != nil {
-		return err
+	// unchanged columns), so we use the non-FK variant here. A BEFORE
+	// UPDATE trigger runs first (runBeforeUpdateTriggers validates).
+	if !c.hasBeforeTriggerLocked(table.Name, "UPDATE") {
+		if err := c.validateRowNonFKConstraints(table, updatedRow, args); err != nil {
+			return err
+		}
 	}
 
 	// Check FOREIGN KEY constraints on updated columns
