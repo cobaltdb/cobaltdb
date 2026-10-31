@@ -123,36 +123,52 @@ func (db *DB) GetWALPath() string {
 
 // Checkpoint performs a database checkpoint (implements backup.Database).
 //
-// Checkpoint takes flushMu exclusively (both the WAL and no-WAL paths). A commit
-// makes its WAL records durable (WAL.Append fsync) BEFORE it applies the row's
-// page mutations to the buffer pool (catalog applyCommittedBatchWrites: mt.Commit
-// then tree.PutBatch). WAL.Checkpoint flushes dirty pages and then TRUNCATES the
-// WAL. If a checkpoint ran concurrently with a committing writer it could
-// truncate a WAL record whose page mutation has not yet been applied to (or
-// flushed from) the buffer pool — the page effect then lives only in memory and
-// is lost on a crash, silently dropping an acknowledged committed write.
-// Serializing checkpoint (Lock) against every commit path (flushMu.RLock — see
-// Tx.Commit and the autocommit block in execute()) closes that window: checkpoint
-// observes either the whole transaction (WAL + flushed pages) or none of it.
-// w.mu alone is NOT sufficient because the page-apply step runs outside w.mu.
-
+// A commit makes its WAL records durable before it applies them to the trees
+// (catalog applyCommittedBatchWrites: mt.Commit, then tree.PutBatch), so a
+// checkpoint must not drop a record whose tree change it did not flush.
+// Commits hold flushMu shared from their WAL write through the apply
+// (Tx.Commit and the autocommit block in execute()).
+//
+// With a WAL the checkpoint is fuzzy: it takes flushMu exclusively only to
+// mark the log's end (WAL.Mark), so every record before the mark is applied
+// to the trees, then flushes the trees while commits go on and drops only
+// the records before the mark (WAL.CheckpointBefore). The records after it
+// stay, and replay is idempotent for the ones the flush already caught.
+// Holding flushMu for the whole flush stopped every write for 4 to 9 s per
+// 2 million rows, every few minutes. Without a WAL it flushes under flushMu.
 func (db *DB) Checkpoint() error {
 	if db.closed.Load() {
 		return ErrDatabaseClosed
 	}
 
 	// Skip checkpoint if a hot backup is active — backup holds backupMu exclusively
-	// to ensure the file copy is point-in-time consistent.
+	// to ensure the file copy is point-in-time consistent. backupMu also
+	// serializes checkpoints.
 	if !db.backupMu.TryLock() {
 		return nil // backup in progress, skip this checkpoint
 	}
 	defer db.backupMu.Unlock()
 
-	// Exclusive: block all in-flight commits (which hold flushMu.RLock) so no WAL
-	// record is truncated before its page mutation is applied and flushed.
-	db.flushMu.Lock()
-	defer db.flushMu.Unlock()
+	if db.wal == nil {
+		db.flushMu.Lock()
+		defer db.flushMu.Unlock()
+		if db.catalog != nil {
+			if err := db.catalog.FlushTableAndIndexTrees(); err != nil {
+				return fmt.Errorf("failed to flush table and index trees: %w", err)
+			}
+		}
+		return db.pool.FlushDirty()
+	}
 
+	db.flushMu.Lock()
+	mark, err := db.wal.Mark()
+	db.flushMu.Unlock()
+	if err != nil {
+		return err
+	}
+	if checkpointHook != nil {
+		checkpointHook("marked")
+	}
 	// Index trees must be flushed too: the WAL truncation below would
 	// otherwise drop the only durable copy of their committed entries.
 	if db.catalog != nil {
@@ -160,12 +176,15 @@ func (db *DB) Checkpoint() error {
 			return fmt.Errorf("failed to flush table and index trees: %w", err)
 		}
 	}
-
-	if db.wal != nil {
-		return db.wal.Checkpoint(db.pool)
+	if checkpointHook != nil {
+		checkpointHook("flushed")
 	}
-	return db.pool.FlushDirty()
+	return db.wal.CheckpointBefore(db.pool, mark)
 }
+
+// checkpointHook, set by tests only, runs at the fuzzy checkpoint's steps
+// ("marked", "flushed") while commits may proceed.
+var checkpointHook func(step string)
 
 // BeginHotBackup starts a hot backup (implements backup.Database).
 //

@@ -783,7 +783,14 @@ The main mutex can become a bottleneck under high concurrency. Consider:
 - **Checkpoints** — the scheduler checkpoints every
   `Maintenance.CheckpointInterval` (5 min) and whenever the WAL file passes
   `Maintenance.CheckpointWALBytes` (256 MiB; job `wal-size-checkpoint`,
-  every 15 s). COMMIT never writes pages. Programs that build
+  every 15 s). COMMIT never writes pages. A checkpoint is fuzzy
+  (`DB.Checkpoint`): `flushMu` is held exclusively only around `WAL.Mark`,
+  the trees flush while commits continue, and `WAL.CheckpointBefore`
+  keeps the log's records after the mark (tail file renamed over the
+  log; skipped if the log was truncated since the mark, e.g. by a DDL's
+  `persistSchema`). This relies on WAL replay being idempotent: a new
+  record type must replay safely over a data file that already holds it.
+  Programs that build
   `engine.Options` by hand must start from `engine.DefaultOptions()`:
   the bool switches (scheduler, auto-checkpoint, auto-vacuum) are false
   otherwise, which is how `cobaltdb-server` ran without checkpoints
@@ -988,7 +995,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   performance cliff, not a memory bound. LRU lists exist only on trees
   with a limit (`BTree.lruOn`, `enableLRU`). Measured: 1M rows of ~150
   bytes take ~500 MB of heap, 2M insert in 40 s, a checkpoint rewrites
-  each tree (~5 s at 2M rows).
+  each tree (~5 s at 2M rows, without stopping writes). A flush
+  serializes shard by shard under each shard's read lock (`flushLocked`).
 - **Hot backup refuses schema DDL** — while a hot backup copies the file, DDL
   returns `ErrHotBackupInProgress` and explicit pool flushes return
   `storage.ErrFlushSuspended`, because persisting the schema mid-copy produced

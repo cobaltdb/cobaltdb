@@ -138,8 +138,11 @@ type WAL struct {
 	bufWriter  *bufio.Writer
 	lsn        uint64 // Log Sequence Number (monotonic)
 	checkpoint uint64 // last checkpoint LSN
-	path       string
-	cipher     cipher.AEAD // optional encryption cipher for WAL data
+	// truncations counts the times the log was cut (Checkpoint,
+	// CheckpointBefore), so a WALMark taken before one is not applied.
+	truncations uint64
+	path        string
+	cipher      cipher.AEAD // optional encryption cipher for WAL data
 
 	// Recovered logical operations (PageID/Offset == 0) that the engine must
 	// replay through the catalog after catalog initialization.
@@ -1195,7 +1198,137 @@ func (w *WAL) Checkpoint(bp *BufferPool) error {
 		return err
 	}
 	w.checkpoint = checkpointRecord.LSN
+	w.truncations++
 
+	return nil
+}
+
+// WALMark is a position in the log: the records written before it end at
+// Offset.
+type WALMark struct {
+	Offset      int64
+	truncations uint64
+}
+
+// Mark returns the log's current end. Callers make sure no write is half
+// logged (the engine holds its flush lock exclusively).
+func (w *WAL) Mark() (WALMark, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.file == nil {
+		return WALMark{}, ErrWALClosed
+	}
+	if err := w.bufWriter.Flush(); err != nil {
+		return WALMark{}, fmt.Errorf("WAL flush: %w", err)
+	}
+	off, err := w.file.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return WALMark{}, err
+	}
+	return WALMark{Offset: off, truncations: w.truncations}, nil
+}
+
+// CheckpointBefore is a checkpoint that keeps the records written after
+// mark. The caller flushed every tree after taking mark while commits went
+// on, so the data file holds every record before mark and possibly some
+// after it; replay is idempotent, so the records after mark stay in the
+// log. Checkpoint, which drops the whole log, needs commits held back for
+// the whole flush (4 to 9 s per 2 million rows, every few minutes).
+//
+// It flushes and syncs the log, writes the dirty pages, ends the rollback
+// journal's epoch, and only then replaces the log with its tail (written
+// to a temporary file, synced and renamed over the log), so a crash at any
+// point leaves a data file and a log that recover every commit. If the log
+// was cut since mark it only makes the data file durable.
+func (w *WAL) CheckpointBefore(bp *BufferPool, mark WALMark) error {
+	if bp == nil {
+		return ErrInvalidWALRecoveryTarget
+	}
+	if err := w.flushPendingLocked(); err != nil {
+		return err
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.file == nil {
+		return ErrWALClosed
+	}
+	if err := w.bufWriter.Flush(); err != nil {
+		return fmt.Errorf("WAL pre-checkpoint flush: %w", err)
+	}
+	if err := w.file.Sync(); err != nil {
+		return fmt.Errorf("WAL pre-checkpoint sync: %w", err)
+	}
+	if err := bp.FlushDirty(); err != nil {
+		return fmt.Errorf("failed to flush dirty pages: %w", err)
+	}
+	if err := CommitJournal(bp.backend); err != nil {
+		return fmt.Errorf("failed to commit rollback journal: %w", err)
+	}
+	if mark.truncations != w.truncations || mark.Offset <= 0 {
+		return nil
+	}
+	end, err := w.file.Seek(0, io.SeekEnd)
+	if err != nil {
+		return err
+	}
+	if mark.Offset > end {
+		return fmt.Errorf("WAL mark %d past the log's end %d", mark.Offset, end)
+	}
+
+	tmpPath := w.path + ".tail"
+	// #nosec G304 -- derived from the validated WAL path.
+	tmp, err := walOpenFile(tmpPath, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0600)
+	if err != nil {
+		return fmt.Errorf("create WAL tail: %w", err)
+	}
+	fail := func(err error) error {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if _, err := w.file.Seek(mark.Offset, io.SeekStart); err != nil {
+		return fail(err)
+	}
+	if _, err := io.CopyN(tmp, w.file, end-mark.Offset); err != nil {
+		_, _ = w.file.Seek(0, io.SeekEnd)
+		return fail(fmt.Errorf("copy WAL tail: %w", err))
+	}
+	if _, err := w.file.Seek(0, io.SeekEnd); err != nil {
+		return fail(err)
+	}
+	if err := tmp.Sync(); err != nil {
+		return fail(fmt.Errorf("sync WAL tail: %w", err))
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("close WAL tail: %w", err)
+	}
+	// Both files are closed for the rename (Windows refuses to replace an
+	// open file), and the log is reopened afterwards: the tail if the rename
+	// happened, else the untouched log.
+	_ = w.file.Close()
+	w.file = nil
+	renameErr := os.Rename(tmpPath, w.path)
+	if renameErr == nil {
+		w.truncations++
+		renameErr = syncDir(filepath.Dir(w.path))
+	} else {
+		_ = os.Remove(tmpPath)
+	}
+	// #nosec G304 -- the validated WAL path.
+	f, err := walOpenFile(w.path, os.O_RDWR, 0600)
+	if err != nil {
+		return errors.Join(renameErr, fmt.Errorf("reopen WAL: %w", err))
+	}
+	if _, err := f.Seek(0, io.SeekEnd); err != nil {
+		_ = f.Close()
+		return errors.Join(renameErr, fmt.Errorf("reopen WAL: %w", err))
+	}
+	w.file = f
+	w.bufWriter = bufio.NewWriterSize(f, 1024*1024)
+	if renameErr != nil {
+		return fmt.Errorf("replace WAL with its tail: %w", renameErr)
+	}
 	return nil
 }
 
