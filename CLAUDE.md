@@ -645,7 +645,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   INTEGER values are coerced to int64 (fractions round half away from zero),
   BOOLEAN columns are MySQL's TINYINT(1) (TRUE stored as 1, range
   -128..127; index keys of booleans are `I:1`/`I:0` like the integers, so
-  indexes built when BOOLEAN columns held Go bools need REINDEX),
+  indexes built when BOOLEAN columns held Go bools need REINDEX; in
+  string contexts, `ValueToStringKey`, a bool is "1"/"0", and text
+  columns store TRUE as 1, like an inserted 1),
   REAL values to float64; non-numeric strings, NaN/Inf and values outside the
   int64 range are errors, like MySQL strict mode. Integer arithmetic that
   overflows still yields a float64 in expressions, but storing it into an

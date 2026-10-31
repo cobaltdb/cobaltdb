@@ -45,6 +45,11 @@ func enforceColumnTypes(table *TableDef, row []interface{}) error {
 			v, err = coerceRealColumnValue(row[i])
 		case "JSON":
 			v, err = checkJSONColumnValue(row[i])
+		case "TEXT":
+			v = row[i]
+			if b, ok := v.(bool); ok { // MySQL's TRUE is 1, stored like an inserted 1
+				v = boolInt(b)
+			}
 		default:
 			v = row[i]
 		}

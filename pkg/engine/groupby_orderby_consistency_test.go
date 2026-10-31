@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"testing"
 )
 
@@ -9,9 +10,8 @@ import (
 // grouped-ORDER-BY path (catalog_aggregate.go applyGroupByOrderBy): for the
 // mixed-type key corpus, ORDER BY k ASC must emit the keys in the
 // comparator's documented ascending order (0 < 1 ≡ true < "false" < "n") and
-// ORDER BY k DESC in the descending order. Tied keys (int64 1 and bool true
-// compare equal) may appear in either relative order, so each direction
-// accepts both permutations of the tied pair.
+// ORDER BY k DESC in the descending order. int64 1 and bool true are one
+// group, as in MySQL, so there are four keys.
 //
 // Recorded observation (SAGE, not fixed — unprovable observable): the
 // comparator carries a latent transitivity violation (0 ≡ false ≡ "false"
@@ -56,36 +56,18 @@ func TestGroupByOrderByDirectionCorrectness(t *testing.T) {
 			}
 			keys = append(keys, k)
 		}
-		if len(keys) != 5 {
-			t.Fatalf("%s: got %d groups (%v), want 5", dir, len(keys), keys)
+		if len(keys) != 4 {
+			t.Fatalf("%s: got %d groups (%v), want 4", dir, len(keys), keys)
 		}
 		return keys
 	}
 
-	// tiedPair reports whether x and y are {int64(1), true} in either order.
-	tiedPair := func(x, y interface{}) bool {
-		return (x == int64(1) && y == true) || (x == true && y == int64(1))
+	// true and 1 are one key (MySQL's TRUE is 1): 0 < 1 < "false" < "n".
+	seq := func(keys []interface{}) string { return fmt.Sprint(keys...) }
+	if got := seq(keySeq(false)); got != fmt.Sprint(int64(0), int64(1), "false", "n") && got != fmt.Sprint(int64(0), true, "false", "n") {
+		t.Fatalf("ASC: %s", got)
 	}
-
-	asc := keySeq(false)
-	if asc[0] != int64(0) {
-		t.Fatalf("ASC: first key %v, want 0 (seq %v)", asc[0], asc)
-	}
-	if !tiedPair(asc[1], asc[2]) {
-		t.Fatalf("ASC: middle pair (%v, %v) is not the tied {1, true} (seq %v)", asc[1], asc[2], asc)
-	}
-	if asc[3] != "false" || asc[4] != "n" {
-		t.Fatalf("ASC: tail keys %v, %v — want \"false\", \"n\" (seq %v)", asc[3], asc[4], asc)
-	}
-
-	desc := keySeq(true)
-	if desc[0] != "n" || desc[1] != "false" {
-		t.Fatalf("DESC: head keys %v, %v — want \"n\", \"false\" (seq %v)", desc[0], desc[1], desc)
-	}
-	if !tiedPair(desc[2], desc[3]) {
-		t.Fatalf("DESC: middle pair (%v, %v) is not the tied {1, true} (seq %v)", desc[2], desc[3], desc)
-	}
-	if desc[4] != int64(0) {
-		t.Fatalf("DESC: last key %v, want 0 (seq %v)", desc[4], desc)
+	if got := seq(keySeq(true)); got != fmt.Sprint("n", "false", int64(1), int64(0)) && got != fmt.Sprint("n", "false", true, int64(0)) {
+		t.Fatalf("DESC: %s", got)
 	}
 }

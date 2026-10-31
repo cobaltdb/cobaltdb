@@ -404,8 +404,8 @@ func TestEvaluateCastExpr(t *testing.T) {
 	if err != nil {
 		t.Errorf("evaluateCastExpr(bool to text) error = %v", err)
 	}
-	if result4 != "true" {
-		t.Errorf("expected 'true' for CAST TRUE to TEXT, got %v", result4)
+	if result4 != "1" { // MySQL: CAST(TRUE AS CHAR) is '1'
+		t.Errorf("expected '1' for CAST TRUE to TEXT, got %v", result4)
 	}
 
 	// Test CAST string to BOOLEAN - true cases
@@ -3623,7 +3623,7 @@ func TestEvalExpression_CastExpr(t *testing.T) {
 		{"cast_bool_to_text", &query.CastExpr{
 			Expr:     &query.BooleanLiteral{Value: true},
 			DataType: query.TokenText,
-		}, nil, "true", false},
+		}, nil, "1", false},
 		{"cast_null_to_text", &query.CastExpr{
 			Expr:     &query.NullLiteral{},
 			DataType: query.TokenText,

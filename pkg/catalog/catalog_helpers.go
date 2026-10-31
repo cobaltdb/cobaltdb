@@ -208,10 +208,11 @@ func ValueToStringKey(v interface{}) string {
 	case float64:
 		return strconv.FormatFloat(val, 'f', -1, 64)
 	case bool:
+		// MySQL's TRUE is 1: CONCAT(1=1) is '1'.
 		if val {
-			return "true"
+			return "1"
 		}
-		return "false"
+		return "0"
 	case int32:
 		return strconv.FormatInt(int64(val), 10)
 	case int16:

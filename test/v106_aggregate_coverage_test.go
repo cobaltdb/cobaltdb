@@ -795,8 +795,8 @@ func TestV106_AggCoverage(t *testing.T) {
 		if len(rows) != 1 {
 			t.Fatalf("expected 1 row, got %d", len(rows))
 		}
-		if fmt.Sprintf("%v", rows[0][0]) != "true" {
-			t.Fatalf("expected 'true', got %v", rows[0][0])
+		if fmt.Sprintf("%v", rows[0][0]) != "1" { // MySQL: TRUE is 1
+			t.Fatalf("expected '1', got %v", rows[0][0])
 		}
 	})
 
