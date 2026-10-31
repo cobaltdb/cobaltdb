@@ -2367,9 +2367,7 @@ func evalBinaryExprValue(left, right interface{}, operator query.TokenType) (int
 	// Handle arithmetic in value expressions. Delegate to the shared helpers
 	// so integer operands stay in the int64 domain (routing through float64
 	// silently corrupts values above 2^53).
-	_, lok := toFloat64(left)
-	_, rok := toFloat64(right)
-	if lok && rok {
+	{
 		switch operator {
 		case query.TokenPlus:
 			return addValues(left, right)
@@ -2736,6 +2734,7 @@ func isIntegerType(v interface{}) bool {
 }
 
 func addValues(a, b interface{}) (interface{}, error) {
+	a, b = arithmeticOperand(a), arithmeticOperand(b)
 	// Integer operands are added in the int64 domain to avoid float64 precision
 	// loss above 2^53 (mirrors the parallel evalBinaryExprValue path). On int64
 	// overflow fall back to float64 rather than wrapping (same contract as
@@ -2790,6 +2789,7 @@ func int64AddChecked(ai, bi int64) (int64, bool) {
 }
 
 func subtractValues(a, b interface{}) (interface{}, error) {
+	a, b = arithmeticOperand(a), arithmeticOperand(b)
 	if ai, aok := wholeInt64(a); aok {
 		if bi, bok := wholeInt64(b); bok {
 			if d, ok := int64SubChecked(ai, bi); ok {
@@ -2863,6 +2863,7 @@ func int64MulChecked(ai, bi int64) (int64, bool) {
 }
 
 func multiplyValues(a, b interface{}) (interface{}, error) {
+	a, b = arithmeticOperand(a), arithmeticOperand(b)
 	if ai, aok := wholeInt64(a); aok {
 		if bi, bok := wholeInt64(b); bok {
 			if p, ok := int64MulChecked(ai, bi); ok {
@@ -2883,6 +2884,7 @@ func multiplyValues(a, b interface{}) (interface{}, error) {
 }
 
 func divideValues(a, b interface{}) (interface{}, error) {
+	a, b = arithmeticOperand(a), arithmeticOperand(b)
 	aNum, aOk := toFloat64(a)
 	bNum, bOk := toFloat64(b)
 	if !aOk || !bOk {
@@ -2895,6 +2897,7 @@ func divideValues(a, b interface{}) (interface{}, error) {
 }
 
 func moduloValues(a, b interface{}) (interface{}, error) {
+	a, b = arithmeticOperand(a), arithmeticOperand(b)
 	aNum, aOk := toFloat64(a)
 	bNum, bOk := toFloat64(b)
 	if !aOk || !bOk {

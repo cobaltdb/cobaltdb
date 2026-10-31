@@ -164,3 +164,28 @@ func TestBigintOverflowAndTypeCheckErrors(t *testing.T) {
 		t.Errorf("UPDATE to an invalid ENUM value: %v", err)
 	}
 }
+
+// Arithmetic on a string that is not a number failed ("cannot add
+// non-numeric values"); MySQL uses the number the string starts with
+// ('12abc' + 1 is 13, 'abc' + 0 is 0). Expected values are MySQL 8.4's.
+func TestArithmeticOnNumericPrefixStrings(t *testing.T) {
+	db, err := engine.Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	got := rowsToStr(t, db, ctx, "SELECT 'abc' + 0, '12abc' + 1, '  7' + 1, '1e2' + 0, '3.5x' * 2, '-4' - 1, 'x' * 3, 10 / '4abc', 'z' % 3, '.5' + 1, 7 % '3x'")
+	if got != "0|13|8|100|7|-5|0|2.5|0|1.5|1" {
+		t.Errorf("got %s", got)
+	}
+	mustExec(t, db, ctx, "CREATE TABLE ns (id INT PRIMARY KEY, code VARCHAR(10), n INT)")
+	mustExec(t, db, ctx, "INSERT INTO ns VALUES (1, '42kg', 1), (2, 'none', 2)")
+	if got := rowsToStr(t, db, ctx, "SELECT id, code + 0 FROM ns ORDER BY id"); got != "1|42;2|0" {
+		t.Errorf("column arithmetic: %s", got)
+	}
+	// Storing a non-number into an INTEGER column still fails (strict mode).
+	if _, err := db.Exec(ctx, "INSERT INTO ns VALUES (3, 'x', 'abc')"); err == nil {
+		t.Error("INSERT of 'abc' into an INTEGER column succeeded")
+	}
+}

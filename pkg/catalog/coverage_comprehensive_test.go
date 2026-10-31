@@ -1026,19 +1026,20 @@ func TestComprehensive_WindowPaths(t *testing.T) {
 
 // ── catalog_core.go arithmetic helpers ──
 func TestComprehensive_ArithmeticPaths(t *testing.T) {
-	// addValues with []byte
-	if _, err := addValues([]byte("a"), []byte("b")); err == nil {
-		t.Error("Expected error adding []byte values")
+	// Non-numeric strings count as their leading number, as in MySQL:
+	// 'a' + 'b' is 0, '12a' * '2' is 24.
+	if v, err := addValues([]byte("a"), []byte("b")); err != nil || v != int64(0) {
+		t.Errorf("'a' + 'b' = %v, %v; want 0", v, err)
 	}
-
-	// subtractValues with []byte
-	if _, err := subtractValues([]byte("a"), []byte("b")); err == nil {
-		t.Error("Expected error subtracting []byte values")
+	if v, err := multiplyValues([]byte("12a"), "2"); err != nil || fmt.Sprint(v) != "24" {
+		t.Errorf("'12a' * '2' = %v, %v; want 24", v, err)
 	}
-
-	// multiplyValues with []byte
-	if _, err := multiplyValues([]byte("a"), []byte("b")); err == nil {
-		t.Error("Expected error multiplying []byte values")
+	// Values that are not numbers or strings still fail.
+	if _, err := subtractValues([]interface{}{1}, 1); err == nil {
+		t.Error("Expected error subtracting a list")
+	}
+	if _, err := addValues("2024-01-02", 1); err == nil {
+		t.Error("Expected error adding to a date string")
 	}
 
 	// divideValues by zero

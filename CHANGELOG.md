@@ -118,6 +118,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- Arithmetic on a string that is not a number uses the number it starts
+  with, as MySQL does (`'12abc' + 1` is 13, `'abc' + 0` is 0); it failed
+  with "cannot add non-numeric values". Date- and time-shaped strings
+  still fail (MySQL's result depends on whether the value is a DATE
+  column), and INTEGER columns still refuse non-numbers.
 - ORDER BY an ENUM column sorts by the value's position in the declaration,
   as in MySQL (`ENUM('pending','active','done')`: pending, active, done),
   in single-table and grouped queries; it sorted alphabetically
