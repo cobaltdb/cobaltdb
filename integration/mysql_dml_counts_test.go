@@ -52,3 +52,73 @@ func TestTruncateAndUpsertCounts(t *testing.T) {
 		_ = db.Close()
 	}
 }
+
+// REPLACE reported only the rows it inserted; MySQL reports deleted plus
+// inserted rows, so a replaced row counts 2 (and a row conflicting with
+// two existing rows counts 3). Expected values are MySQL 8.4's.
+func TestReplaceAffectedRows(t *testing.T) {
+	for _, path := range []string{":memory:", filepath.Join(t.TempDir(), "r.db")} {
+		for _, inTxn := range []bool{false, true} {
+			db, err := engine.Open(path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := context.Background()
+			mustExec(t, db, ctx, "DROP TABLE IF EXISTS r")
+			mustExec(t, db, ctx, "CREATE TABLE r (id INT PRIMARY KEY, code VARCHAR(5) UNIQUE, qty INT)")
+			mustExec(t, db, ctx, "INSERT INTO r VALUES (1, 'a', 1), (2, 'b', 2)")
+			if inTxn {
+				mustExec(t, db, ctx, "BEGIN")
+			}
+			for _, tc := range []struct {
+				sql  string
+				want int64
+			}{
+				{"REPLACE INTO r VALUES (3, 'c', 3)", 1},
+				{"REPLACE INTO r VALUES (1, 'aa', 5)", 2},
+				{"REPLACE INTO r VALUES (9, 'b', 6)", 2},
+				{"REPLACE INTO r VALUES (1, 'c', 7)", 3},
+			} {
+				r, err := db.Exec(ctx, tc.sql)
+				if err != nil {
+					t.Fatalf("%s: %v", tc.sql, err)
+				}
+				if r.RowsAffected != tc.want {
+					t.Errorf("%s (txn=%v): %s affected %d rows, want %d", path, inTxn, tc.sql, r.RowsAffected, tc.want)
+				}
+			}
+			if inTxn {
+				mustExec(t, db, ctx, "COMMIT")
+			}
+			if got := rowsToStr(t, db, ctx, "SELECT id, code, qty FROM r ORDER BY id"); got != "1|c|7;9|b|6" {
+				t.Errorf("%s (txn=%v): rows %q", path, inTxn, got)
+			}
+			_ = db.Close()
+		}
+	}
+}
+
+// GROUP_CONCAT(DISTINCT x) listed the values in scan order; MySQL collects
+// them in a sorted set.
+func TestGroupConcatDistinctIsSorted(t *testing.T) {
+	db, err := engine.Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	mustExec(t, db, ctx, "CREATE TABLE gc (id INT PRIMARY KEY, g INT, n INT, v TEXT)")
+	mustExec(t, db, ctx, "INSERT INTO gc VALUES (1, 1, 6, 'z'), (2, 1, 0, 'a'), (3, 2, 10, 'm'), (4, 1, 4, 'z'), (5, 2, 9, 'm')")
+	for _, tc := range []struct{ sql, want string }{
+		{"SELECT GROUP_CONCAT(DISTINCT n) FROM gc", "0,4,6,9,10"},
+		{"SELECT g, GROUP_CONCAT(DISTINCT v) FROM gc GROUP BY g ORDER BY g", "1|a,z;2|m"},
+		{"SELECT GROUP_CONCAT(DISTINCT v SEPARATOR '|') FROM gc", "a|m|z"},
+		{"SELECT GROUP_CONCAT(DISTINCT v ORDER BY v DESC) FROM gc", "z,m,a"},
+		{"SELECT GROUP_CONCAT(v) FROM gc", "z,a,m,z,m"},
+		{"SELECT GROUP_CONCAT(DISTINCT n) FROM (SELECT n FROM gc) d", "0,4,6,9,10"},
+	} {
+		if got := rowsToStr(t, db, ctx, tc.sql); got != tc.want {
+			t.Errorf("%s = %q, want %q", tc.sql, got, tc.want)
+		}
+	}
+}

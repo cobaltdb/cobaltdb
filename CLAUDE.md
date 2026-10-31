@@ -983,7 +983,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   and 1062 messages are reworded as MySQL's `Duplicate entry 'v' for key
   'k'` (`mysqlDuplicateEntryMessage`; engine errors carry the value via
   `duplicateColumnError`/`duplicatePrimaryKeyError`). ON DUPLICATE KEY
-  UPDATE (`OnConflictClause.DuplicateKey`) counts an updated row twice;
+  UPDATE (`OnConflictClause.DuplicateKey`) counts an updated row twice,
+  REPLACE counts deleted plus inserted rows (`countReplaceEvictions` on the
+  direct path); `GROUP_CONCAT(DISTINCT x)` gets an implicit `ORDER BY x`
+  from the parser, since MySQL returns the values sorted;
   TRUNCATE (`DeleteStmt.Truncate`) restarts AUTO_INCREMENT after an
   autocommitted delete (`Catalog.RestartAutoIncrement`).
 - MySQL authentication plugins (`pkg/protocol/mysql_auth.go`): clients may

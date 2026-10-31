@@ -455,6 +455,7 @@ type Catalog struct {
 	subqueryCaches       sync.Map                              // goroutine ID -> *subqueryCache (catalog_subquery_cache.go)
 	queryCtx             queryCtxStore                         // Per-query (per-goroutine) cancellation context; see catalog_query_cancel.go
 	fkChecksOff          fkChecksOffStore                      // Goroutines with FOREIGN_KEY_CHECKS=0; see DisableForeignKeyChecks
+	replaceEvictions     sync.Map                              // goroutine ID -> *int64 rows a running REPLACE removed; see countReplaceEvictions
 	zeroAutoIncKept      fkChecksOffStore                      // Goroutines with NO_AUTO_VALUE_ON_ZERO; see KeepZeroAutoIncrement
 	schemaName           schemaNameStore                       // Session database names and table filters; see BindSchemaView
 	keyCounter           int64                                 // For generating unique keys

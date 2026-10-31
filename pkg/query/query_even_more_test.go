@@ -1533,7 +1533,8 @@ func TestParseGroupConcatSeparatorSyntax(t *testing.T) {
 		orderBy  int
 	}{
 		{"SELECT GROUP_CONCAT(v SEPARATOR '|') FROM t", false, "|", 0},
-		{"SELECT GROUP_CONCAT(DISTINCT v SEPARATOR '') FROM t", true, "", 0},
+		// DISTINCT without ORDER BY sorts its values ascending, as in MySQL.
+		{"SELECT GROUP_CONCAT(DISTINCT v SEPARATOR '') FROM t", true, "", 1},
 		{"SELECT GROUP_CONCAT(v, ':') FROM t", false, ":", 0},
 		{"SELECT GROUP_CONCAT(v ORDER BY id DESC, v ASC SEPARATOR '|') FROM t", false, "|", 2},
 	}
@@ -1568,7 +1569,7 @@ func TestParseGroupConcatSeparatorSyntax(t *testing.T) {
 			if len(fn.OrderBy) != tc.orderBy {
 				t.Fatalf("orderBy = %d, want %d", len(fn.OrderBy), tc.orderBy)
 			}
-			if tc.orderBy > 0 && !fn.OrderBy[0].Desc {
+			if tc.orderBy > 0 && fn.OrderBy[0].Desc == tc.distinct {
 				t.Fatal("first ORDER BY should be DESC")
 			}
 		})

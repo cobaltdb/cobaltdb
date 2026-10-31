@@ -250,6 +250,7 @@ func (c *Catalog) checkUniqueConstraintsSnapshot(tree btree.TreeStore, table *Ta
 					}
 					return false, fmt.Errorf("failed to delete duplicate row: %w", err)
 				}
+				c.noteReplaceEviction()
 				return false, nil
 			}
 			return false, duplicateColumnError(col.Name, rowValues[i])
@@ -1161,6 +1162,11 @@ func (c *Catalog) Insert(ctx context.Context, stmt *query.InsertStmt, args []int
 
 	// Direct mutation path (legacy single-writer or REPLACE).  Keep the lock.
 	defer c.mu.RUnlock()
+	if stmt.ConflictAction == query.ConflictReplace {
+		evicted := c.countReplaceEvictions()
+		id, n, err := c.insertLocked(ctx, stmt, args, table)
+		return id, n + evicted(), err
+	}
 	return c.insertLocked(ctx, stmt, args, table)
 }
 
@@ -1299,6 +1305,7 @@ func (c *Catalog) resolvePKConflict(tree btree.TreeStore, table *TableDef, stmt 
 			}
 			return false, fmt.Errorf("failed to delete row for REPLACE: %w", err)
 		}
+		c.noteReplaceEviction()
 		// Record an undo entry so a transaction ROLLBACK restores the row this
 		// REPLACE evicted (PK conflict) and its index entries. Without it the
 		// evicted, previously committed row was permanently lost when the txn
@@ -2287,6 +2294,7 @@ func (c *Catalog) insertRowIndexes(tree btree.TreeStore, table *TableDef, stmt *
 						if err := tree.Delete([]byte(oldPK)); err != nil {
 							return idxChanges, skipRow, fmt.Errorf("failed to delete old row for index REPLACE: %w", err)
 						}
+						c.noteReplaceEviction()
 						// Record an undo entry so a transaction ROLLBACK restores the
 						// row this REPLACE evicted (via a UNIQUE secondary index) and
 						// its index entries. Without it the evicted, previously
@@ -2474,6 +2482,7 @@ func (c *Catalog) checkUniqueConstraints(tree btree.TreeStore, table *TableDef, 
 					}
 					return false, fmt.Errorf("failed to delete duplicate row: %w", delErr)
 				}
+				c.noteReplaceEviction()
 				// Record an undo entry so a transaction ROLLBACK restores the row
 				// this REPLACE evicted (declared-UNIQUE column conflict) and its
 				// index entries. Mirrors insertRowIndexes' REPLACE eviction undo.

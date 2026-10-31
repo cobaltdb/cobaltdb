@@ -118,6 +118,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- REPLACE reports MySQL's affected-row count: deleted plus inserted rows,
+  so a replaced row counts 2 (it counted only the inserted row). The direct
+  path counts the rows it evicts per goroutine (`countReplaceEvictions`).
+- `GROUP_CONCAT(DISTINCT x)` without ORDER BY lists its values in ascending
+  order, as MySQL's sorted set does (it used scan order).
 - DATETIME(n)/TIMESTAMP(n) values are stored with exactly n fractional digits, rounded, as MySQL stores them (`'00.5'` in a DATETIME(3) reads `00.500`; a DATETIME rounds the fraction away). `FROM_UNIXTIME` uses UTC like `UNIX_TIMESTAMP` and `@@system_time_zone` (it used the host's local zone, so the two did not round-trip). Float arithmetic that overflows is MySQL's error 1690 instead of an infinity. Added `MICROSECOND()`, `WEEKOFYEAR()`, `OCTET_LENGTH()`.
 - JSON over the MySQL protocol is printed in MySQL's canonical form: `{"a": [1, 2], "zz": 1}` (separators with spaces, keys ordered by length then bytes, unicode and `/` unescaped). JSON columns went out as stored and JSON function results as Go printed them; `JSON_EXTRACT`/`->` results are typed JSON, so a string comes out quoted (`"x"`), as from MySQL.
 - DECIMAL results over the MySQL protocol: expressions with a DECIMAL operand (a column or a literal such as `0.1`), division, `SUM`, `AVG`, `MIN`/`MAX`, `ROUND(x, n)`, `COALESCE`, window aggregates and scalar subqueries are sent as DECIMAL with MySQL's scale, so `0.1 + 0.2` is `0.3` (it was `0.30000000000000004`), `SUM(price)` `30.50`, `7 / 2` `3.5000`. Values are still floats internally (DECIMAL is not exact arithmetic); the scale removes the float noise from what clients receive.

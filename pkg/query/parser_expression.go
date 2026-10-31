@@ -1373,6 +1373,12 @@ func (p *Parser) parseGroupConcatCall(name string, distinct bool) (Expression, e
 		return p.parseWindowExpr(toUpperFast(name), args, filter)
 	}
 
+	if distinct && orderBy == nil && len(args) > 0 {
+		// MySQL collects GROUP_CONCAT(DISTINCT x) in a sorted set, so the
+		// values come out in ascending order.
+		orderBy = []*OrderByExpr{{Expr: args[0]}}
+	}
+
 	return &FunctionCall{Name: toUpperFast(name), Args: args, Distinct: distinct, OrderBy: orderBy, Filter: filter}, nil
 }
 

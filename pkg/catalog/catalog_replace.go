@@ -48,7 +48,8 @@ func canBufferReplace(stmt *query.InsertStmt) bool {
 // insertReplaceBuffered runs a VALUES REPLACE row by row as a buffered DELETE
 // of the conflicting rows followed by a buffered INSERT. Row by row, so a later
 // row replaces an earlier row of the same statement, as in MySQL. The caller
-// must not hold c.mu. Returns (lastInsertID, rows inserted).
+// must not hold c.mu. Returns (lastInsertID, rows affected): deleted plus
+// inserted rows, as MySQL counts a REPLACE.
 func (c *Catalog) insertReplaceBuffered(ctx context.Context, stmt *query.InsertStmt, args []interface{}, table *TableDef, keySets [][]string) (int64, int64, error) {
 	columns := stmt.Columns
 	if len(columns) == 0 {
@@ -71,9 +72,11 @@ func (c *Catalog) insertReplaceBuffered(ctx context.Context, stmt *query.InsertS
 		rowCapture := &ReturningCapture{}
 		rowCtx := WithReturningCapture(ctx, rowCapture)
 		if where := replaceConflictPredicate(keySets, pos, row); where != nil {
-			if _, _, err := c.Delete(rowCtx, &query.DeleteStmt{Table: stmt.Table, Where: where}, args); err != nil {
+			_, deleted, err := c.Delete(rowCtx, &query.DeleteStmt{Table: stmt.Table, Where: where}, args)
+			if err != nil {
 				return lastID, inserted, err
 			}
+			inserted += deleted
 		}
 		single := *stmt
 		single.ConflictAction = query.ConflictAbort
@@ -141,4 +144,29 @@ func replaceConflictPredicate(keySets [][]string, pos map[string]int, row []quer
 		where = &query.BinaryExpr{Left: where, Operator: query.TokenOr, Right: d}
 	}
 	return where
+}
+
+// countReplaceEvictions starts counting the rows the direct-path REPLACE on
+// this goroutine removes (noteReplaceEviction); the returned function stops
+// and returns the count. MySQL reports a REPLACE's affected rows as deleted
+// plus inserted, so a replaced row counts twice.
+func (c *Catalog) countReplaceEvictions() func() int64 {
+	gid := goroutineID()
+	n := new(int64)
+	prev, hadPrev := c.replaceEvictions.Load(gid)
+	c.replaceEvictions.Store(gid, n)
+	return func() int64 {
+		if hadPrev {
+			c.replaceEvictions.Store(gid, prev)
+		} else {
+			c.replaceEvictions.Delete(gid)
+		}
+		return *n
+	}
+}
+
+func (c *Catalog) noteReplaceEviction() {
+	if p, ok := c.replaceEvictions.Load(goroutineID()); ok {
+		*(p.(*int64))++
+	}
 }
