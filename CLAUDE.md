@@ -626,7 +626,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `*query.SelectStmt`. `x op ANY|SOME|ALL (SELECT ...)` is an `InExpr`
   with `Compare`/`All` set (`= ANY` is IN, `<> ALL` is NOT IN), evaluated
   by `EvalContext.EvalQuantifiedSubquery`; code that copies an `InExpr`
-  must copy those fields. Derived-table and CTE set operations apply their
+  must copy those fields. A view over a set operation is stored the same
+  way (`parseCreateView`; its column list names the first branch's
+  columns). Derived-table and CTE set operations apply their
   ORDER BY/LIMIT/OFFSET in `applySetOpOrderLimit` (`catalog_cte.go`);
   top-level ones go through `DB.executeUnion`.
 - **Parenthesized joins** — a group first in FROM is flattened by the

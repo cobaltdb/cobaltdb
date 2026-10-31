@@ -390,19 +390,30 @@ func TestApplyOuterQueryWithUnionView(t *testing.T) {
 		t.Fatalf("Failed to insert pending: %v", err)
 	}
 
-	// Views cannot represent set operations: the parser used to silently drop
-	// the UNION tail, so this view contained ONLY the active_users branch and
-	// returned wrong data with no error. CREATE VIEW with UNION is now
-	// rejected with a clear error.
+	// The view holds both branches (the UNION tail used to be dropped
+	// silently, then refused).
 	_, err = db.Exec(ctx, `CREATE VIEW all_users AS
 		SELECT id, name, status FROM active_users
 		UNION ALL
 		SELECT id, name, status FROM pending_users`)
-	if err == nil {
-		t.Fatal("expected CREATE VIEW with UNION to be rejected (views cannot represent set operations)")
+	if err != nil {
+		t.Fatalf("CREATE VIEW with UNION: %v", err)
 	}
-	if !strings.Contains(strings.ToUpper(err.Error()), "UNION") {
-		t.Fatalf("expected UNION-specific error, got: %v", err)
+	rows, err := db.Query(ctx, "SELECT name FROM all_users WHERE status = 'pending' ORDER BY id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var names []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		names = append(names, n)
+	}
+	if strings.Join(names, ",") != "Carol,Dave" {
+		t.Fatalf("pending users through the view: %v", names)
 	}
 }
 

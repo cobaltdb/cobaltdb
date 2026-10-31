@@ -395,6 +395,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `CREATE VIEW ... AS SELECT ... UNION [ALL] / INTERSECT / EXCEPT SELECT ...` (with ORDER BY/LIMIT and a view column list); it was refused. The view is kept as `SELECT * FROM (<set operation>)` and persists.
 - `JSON_TABLE(doc, path COLUMNS (...)) AS alias` in FROM: `FOR ORDINALITY`, typed `PATH` columns with `DEFAULT/NULL/ERROR ON EMPTY/ON ERROR`, `EXISTS PATH` and sibling `NESTED PATH` clauses, with a literal or parameter document or a lateral one reading a column of an earlier table (`FROM t, JSON_TABLE(t.doc, '$.items[*]' ...)`, also `LEFT JOIN ... ON TRUE`). Results match MySQL 8.4.
 - `[INNER] JOIN t` without `ON` is accepted as a cross join, as in MySQL (it was a parse error).
 - User variable assignment in expressions: `SELECT @r := @r + 1 AS rn ... FROM t, (SELECT @r := 0) init`, running totals and `SELECT @m := MAX(id) FROM t` now work as in MySQL (they were parse errors). Assignments are evaluated row by row against the session's variables, so later statements see the values; such statements bypass the statement cache and the parallel scan. Prepared statements (COM_STMT_PREPARE) accept them too.

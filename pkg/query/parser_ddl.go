@@ -1295,16 +1295,26 @@ func (p *Parser) parseCreateView() (*CreateViewStmt, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse view query: %w", err)
 	}
-	// Views store a single SelectStmt; set operations cannot be represented.
-	// Previously the UNION/INTERSECT/EXCEPT tail was silently dropped and the
-	// view contained only the first SELECT branch — wrong data with no error.
+	// Views store a single SelectStmt: a set operation is kept as
+	// SELECT * FROM (<set operation>), like an expression subquery; its
+	// first branch names the columns. (The UNION tail used to be dropped
+	// silently, then refused.)
+	first := stmt.Query
 	if p.current().Type == TokenUnion || p.current().Type == TokenIntersect || p.current().Type == TokenExcept {
-		return nil, fmt.Errorf("%s is not supported in CREATE VIEW", p.current().Literal)
+		setOp, err := p.parseSetOp(stmt.Query)
+		if err != nil {
+			return nil, fmt.Errorf("failed to parse view query: %w", err)
+		}
+		alias := p.nextDerivedTableAlias()
+		stmt.Query = &SelectStmt{
+			Columns: []Expression{&StarExpr{}},
+			From:    &TableRef{Name: alias, Alias: alias, SubqueryStmt: setOp},
+		}
 	}
-	if len(stmt.Columns) > 0 && len(stmt.Columns) != len(stmt.Query.Columns) {
-		return nil, fmt.Errorf("view column list has %d columns but query returns %d columns", len(stmt.Columns), len(stmt.Query.Columns))
+	if len(stmt.Columns) > 0 && len(stmt.Columns) != len(first.Columns) {
+		return nil, fmt.Errorf("view column list has %d columns but query returns %d columns", len(stmt.Columns), len(first.Columns))
 	}
-	applyViewColumnAliases(stmt.Query, stmt.Columns)
+	applyViewColumnAliases(first, stmt.Columns)
 
 	return stmt, nil
 }

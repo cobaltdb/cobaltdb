@@ -560,6 +560,12 @@ func applyCreateViewColumnList(stmt *query.CreateViewStmt) (*query.SelectStmt, e
 	if stmt.Query == nil {
 		return nil, fmt.Errorf("CREATE VIEW %s has no query", stmt.Name)
 	}
+	if f := stmt.Query.From; len(stmt.Query.Columns) == 1 && f != nil && f.SubqueryStmt != nil {
+		if _, star := stmt.Query.Columns[0].(*query.StarExpr); star {
+			// A set operation: the parser named its first branch's columns.
+			return stmt.Query, nil
+		}
+	}
 	if len(stmt.Columns) != len(stmt.Query.Columns) {
 		return nil, fmt.Errorf("view column list has %d columns but query returns %d columns", len(stmt.Columns), len(stmt.Query.Columns))
 	}

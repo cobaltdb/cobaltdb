@@ -115,9 +115,56 @@ func statementToSQL(stmt query.Statement) string {
 		return updateStmtToSQL(s)
 	case *query.DeleteStmt:
 		return deleteStmtToSQL(s)
+	case *query.UnionStmt:
+		return setOpToSQL(s)
 	default:
 		return ""
 	}
+}
+
+// setOpToSQL writes a UNION/INTERSECT/EXCEPT (views keep one as
+// SELECT * FROM (<set operation>)).
+func setOpToSQL(s *query.UnionStmt) string {
+	op := " UNION "
+	switch s.Op {
+	case query.SetOpIntersect:
+		op = " INTERSECT "
+	case query.SetOpExcept:
+		op = " EXCEPT "
+	}
+	if s.All {
+		op += "ALL "
+	}
+	sql := statementToSQL(s.Left) + op + statementToSQL(s.Right)
+	return sql + orderLimitSQL(s.OrderBy, s.Limit, s.Offset)
+}
+
+func orderLimitSQL(orderBy []*query.OrderByExpr, limit, offset query.Expression) string {
+	var parts []string
+	if len(orderBy) > 0 {
+		order := make([]string, 0, len(orderBy))
+		for _, ob := range orderBy {
+			if ob == nil {
+				continue
+			}
+			item := exprToSQL(ob.Expr)
+			if ob.Desc {
+				item += " DESC"
+			}
+			order = append(order, item)
+		}
+		parts = append(parts, "ORDER BY", strings.Join(order, ", "))
+	}
+	if limit != nil {
+		parts = append(parts, "LIMIT", exprToSQL(limit))
+	}
+	if offset != nil {
+		parts = append(parts, "OFFSET", exprToSQL(offset))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return " " + strings.Join(parts, " ")
 }
 
 func selectStmtToSQL(stmt *query.SelectStmt) string {
@@ -145,27 +192,7 @@ func selectStmtToSQL(stmt *query.SelectStmt) string {
 	if stmt.Having != nil {
 		parts = append(parts, "HAVING", exprToSQL(stmt.Having))
 	}
-	if len(stmt.OrderBy) > 0 {
-		order := make([]string, 0, len(stmt.OrderBy))
-		for _, ob := range stmt.OrderBy {
-			if ob == nil {
-				continue
-			}
-			item := exprToSQL(ob.Expr)
-			if ob.Desc {
-				item += " DESC"
-			}
-			order = append(order, item)
-		}
-		parts = append(parts, "ORDER BY", strings.Join(order, ", "))
-	}
-	if stmt.Limit != nil {
-		parts = append(parts, "LIMIT", exprToSQL(stmt.Limit))
-	}
-	if stmt.Offset != nil {
-		parts = append(parts, "OFFSET", exprToSQL(stmt.Offset))
-	}
-	return strings.Join(parts, " ")
+	return strings.Join(parts, " ") + orderLimitSQL(stmt.OrderBy, stmt.Limit, stmt.Offset)
 }
 
 func insertStmtToSQL(stmt *query.InsertStmt) string {
