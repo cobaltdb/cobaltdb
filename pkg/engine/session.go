@@ -27,6 +27,18 @@ type Session struct {
 	systemVars          map[string]interface{}
 	prepared            map[string]string // PREPARE name -> statement text
 	tableFilter         func(table string) bool
+	// changedRows: ROW_COUNT() reports an UPDATE's changed rows, not its
+	// matched rows (a MySQL client without CLIENT_FOUND_ROWS).
+	changedRows bool
+}
+
+// SetReportChangedRows makes ROW_COUNT() report the rows an UPDATE
+// changed instead of the rows it matched, as MySQL does for clients that
+// do not set CLIENT_FOUND_ROWS.
+func (s *Session) SetReportChangedRows(on bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.changedRows = on
 }
 
 // NewSession returns a session with the default settings.
@@ -316,6 +328,9 @@ func (s *Session) recordResult(stmt query.Statement, r Result) {
 	switch stmt.(type) {
 	case *query.InsertStmt, *query.UpdateStmt, *query.DeleteStmt:
 		s.systemVars["ROW_COUNT"] = r.RowsAffected
+		if s.changedRows {
+			s.systemVars["ROW_COUNT"] = r.ChangedRows()
+		}
 	default:
 		s.systemVars["ROW_COUNT"] = int64(-1)
 	}

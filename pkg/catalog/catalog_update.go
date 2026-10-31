@@ -191,6 +191,7 @@ func (c *Catalog) Update(ctx context.Context, stmt *query.UpdateStmt, args []int
 	c.invalidateQueryCache(stmt.Table)
 
 	c.storeReturning(ctx, returningRows, returningCols)
+	addChangedRows(ctx, entries)
 
 	return 0, rowsAffected, nil
 }
@@ -742,6 +743,7 @@ func (c *Catalog) updateLocked(ctx context.Context, stmt *query.UpdateStmt, args
 	); err != nil {
 		return 0, rowsAffected, err
 	}
+	addChangedRows(ctx, entries)
 
 	return 0, rowsAffected, nil
 }
@@ -2155,4 +2157,43 @@ func (c *Catalog) bufferUpdateEntries(table *TableDef, stmt *query.UpdateStmt, e
 		}
 	}
 	return nil
+}
+
+// UPDATE reports matched rows; MySQL clients that do not ask for found
+// rows (CLIENT_FOUND_ROWS) get the rows whose values changed instead. A
+// caller that wants that count passes a counter in the context.
+
+type changedRowsKey struct{}
+
+// WithChangedRowsCounter returns ctx with a counter that UPDATE statements
+// run with it add their changed rows to.
+func WithChangedRowsCounter(ctx context.Context, n *int64) context.Context {
+	return context.WithValue(ctx, changedRowsKey{}, n)
+}
+
+func addChangedRows(ctx context.Context, entries []updateEntry) {
+	if ctx == nil {
+		return
+	}
+	n, _ := ctx.Value(changedRowsKey{}).(*int64)
+	if n == nil {
+		return
+	}
+	for _, e := range entries {
+		if rowValuesChanged(e.oldRow, e.newRow) {
+			*n++
+		}
+	}
+}
+
+func rowValuesChanged(old, updated []interface{}) bool {
+	if len(old) != len(updated) {
+		return true
+	}
+	for i := range old {
+		if (old[i] == nil) != (updated[i] == nil) || compareValues(old[i], updated[i]) != 0 {
+			return true
+		}
+	}
+	return false
 }

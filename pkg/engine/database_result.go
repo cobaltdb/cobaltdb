@@ -18,6 +18,25 @@ import (
 type Result struct {
 	LastInsertID int64
 	RowsAffected int64
+	// For an UPDATE, RowsAffected counts matched rows and rowsChanged the
+	// rows whose values changed (changedKnown); see ChangedRows.
+	rowsChanged  int64
+	changedKnown bool
+}
+
+// IsUpdate reports whether the result is an UPDATE's (it has a changed-row
+// count).
+func (r Result) IsUpdate() bool { return r.changedKnown }
+
+// ChangedRows is the affected-row count MySQL reports to clients that do
+// not set CLIENT_FOUND_ROWS: for an UPDATE the rows whose values changed
+// (an UPDATE setting a column to its current value changes none),
+// otherwise RowsAffected.
+func (r Result) ChangedRows() int64 {
+	if r.changedKnown {
+		return r.rowsChanged
+	}
+	return r.RowsAffected
 }
 
 // Rows represents query results

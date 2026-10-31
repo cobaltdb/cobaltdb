@@ -845,6 +845,9 @@ func (c *MySQLClient) sendHandshake() error {
 
 // Capability flags of the handshake response.
 const (
+	// mysqlClientFoundRows: affected rows of an UPDATE count matched rows;
+	// without it, changed rows (Result.ChangedRows).
+	mysqlClientFoundRows     = 0x00000002
 	mysqlClientConnectWithDB = 0x00000008
 	mysqlClientSSL           = 0x00000800
 	mysqlClientPluginAuth    = 0x00080000
@@ -971,6 +974,9 @@ func (c *MySQLClient) readHandshakeResponse() error {
 	}
 
 	c.capabilities = capFlags
+	if c.session != nil {
+		c.session.SetReportChangedRows(capFlags&mysqlClientFoundRows == 0)
+	}
 
 	// The database follows only with CLIENT_CONNECT_WITH_DB; otherwise the
 	// next string is the auth plugin name, which was taken for the
@@ -1452,15 +1458,15 @@ func (c *MySQLClient) handleQuery(sql string) error {
 	}
 
 	rowsAffected := uint64(0)
-	if result.RowsAffected > 0 {
-		rowsAffected = uint64(result.RowsAffected)
+	if n := c.affectedRows(result); n > 0 {
+		rowsAffected = uint64(n)
 	}
 	lastInsertID := uint64(0)
 	if result.LastInsertID > 0 {
 		lastInsertID = uint64(result.LastInsertID)
 	}
 
-	return c.sendOKPacket(rowsAffected, lastInsertID)
+	return c.sendOKPacketInfo(rowsAffected, lastInsertID, updateInfo(result))
 }
 
 const (
@@ -1939,10 +1945,30 @@ func writeMySQLFull(writer io.Writer, data []byte) (int, error) {
 
 // sendOKPacket sends an OK packet
 func (c *MySQLClient) sendOKPacket(affectedRows, lastInsertID uint64) error {
+	return c.sendOKPacketInfo(affectedRows, lastInsertID, "")
+}
+
+// sendOKPacketInfo sends an OK packet with an info message, which MySQL
+// gives an UPDATE ("Rows matched: 2  Changed: 1  Warnings: 0"; mysql2 reads
+// changedRows from it).
+func (c *MySQLClient) sendOKPacketInfo(affectedRows, lastInsertID uint64, info string) error {
 	pkt := c.buildOKPacket(affectedRows, lastInsertID)
+	if info != "" {
+		// MySQL's net_send_ok writes the info as a length-encoded string
+		// with or without CLIENT_SESSION_TRACK (Connector/J reads it so).
+		pkt = appendLenEncString(pkt, info)
+	}
 	seq := c.sequence + 1
 	c.sequence = seq
 	return c.writePacket(pkt, seq)
+}
+
+// updateInfo is the OK packet info of an UPDATE result.
+func updateInfo(result engine.Result) string {
+	if !result.IsUpdate() {
+		return ""
+	}
+	return fmt.Sprintf("Rows matched: %d  Changed: %d  Warnings: 0", result.RowsAffected, result.ChangedRows())
 }
 
 func (c *MySQLClient) buildOKPacket(affectedRows, lastInsertID uint64) []byte {
@@ -2509,15 +2535,15 @@ func (c *MySQLClient) handleStmtExecute(data []byte) error {
 	}
 
 	rowsAffected := uint64(0)
-	if result.RowsAffected > 0 {
-		rowsAffected = uint64(result.RowsAffected)
+	if n := c.affectedRows(result); n > 0 {
+		rowsAffected = uint64(n)
 	}
 	lastInsertID := uint64(0)
 	if result.LastInsertID > 0 {
 		lastInsertID = uint64(result.LastInsertID)
 	}
 
-	return c.sendOKPacket(rowsAffected, lastInsertID)
+	return c.sendOKPacketInfo(rowsAffected, lastInsertID, updateInfo(result))
 }
 
 func (c *MySQLClient) handleStmtSendLongData(data []byte) error {
@@ -3113,6 +3139,7 @@ func (c *MySQLClient) handleResetConnection() error {
 // variables, LAST_INSERT_ID), as on connect and COM_RESET_CONNECTION.
 func (c *MySQLClient) resetSession() {
 	c.session = engine.NewSession()
+	c.session.SetReportChangedRows(c.capabilities&mysqlClientFoundRows == 0)
 	if c.server != nil {
 		c.session.SetSystemVariable("version", c.server.version)
 	}
@@ -3174,4 +3201,13 @@ func mysqlSaltBytes(b []byte) {
 			b[i]++
 		}
 	}
+}
+
+// affectedRows is the count an OK packet reports for result: matched rows
+// with CLIENT_FOUND_ROWS, changed rows without it (MySQL's rule).
+func (c *MySQLClient) affectedRows(result engine.Result) int64 {
+	if c.capabilities&mysqlClientFoundRows != 0 {
+		return result.RowsAffected
+	}
+	return result.ChangedRows()
 }

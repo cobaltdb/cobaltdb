@@ -929,6 +929,14 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   COM_RESET_CONNECTION; `setSessionUser` gives the session `@@current_user`
   and `@@session_user`, which `CURRENT_USER`/`USER()` read at parse time.
   `COM_SET_OPTION` toggles the connection's multi-statement capability.
+- Affected rows: `Result.RowsAffected` of an UPDATE counts matched rows;
+  the catalog adds changed rows to a counter passed with
+  `catalog.WithChangedRowsCounter` (`Result.ChangedRows()`). The MySQL
+  protocol sends changed rows to clients without CLIENT_FOUND_ROWS
+  (`affectedRows`; `Session.SetReportChangedRows` for ROW_COUNT()) and the
+  UPDATE info "Rows matched: m  Changed: c  Warnings: 0", always as a
+  length-encoded string (MySQL's net_send_ok; Connector/J fails on an EOF
+  string).
 - MySQL `KILL [QUERY | CONNECTION] id` and `SHOW [FULL] PROCESSLIST` are
   answered by the protocol (`pkg/protocol/mysql_kill.go`) from the
   server's authenticated connections (`MySQLServer.sessions`,

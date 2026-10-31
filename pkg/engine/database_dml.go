@@ -471,11 +471,12 @@ func isUniqueConflictError(err error) bool {
 
 // executeUpdate executes UPDATE
 func (db *DB) executeUpdate(ctx context.Context, stmt *query.UpdateStmt, args []interface{}) (Result, error) {
-	lastInsertID, rowsAffected, err := db.catalog.Update(ctx, stmt, args)
+	var changed int64
+	lastInsertID, rowsAffected, err := db.catalog.Update(catalog.WithChangedRowsCounter(ctx, &changed), stmt, args)
 	if err != nil {
 		return Result{}, err
 	}
-	return Result{LastInsertID: lastInsertID, RowsAffected: rowsAffected}, nil
+	return Result{LastInsertID: lastInsertID, RowsAffected: rowsAffected, rowsChanged: changed, changedKnown: true}, nil
 }
 
 // executeDelete executes DELETE
