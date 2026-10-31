@@ -118,6 +118,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- TRUNCATE of a table another table's foreign key references is refused
+  with MySQL's error 1701 unless FOREIGN_KEY_CHECKS=0; it ran as a DELETE
+  and went ahead whenever no child row existed.
 - Dropping or renaming (RENAME COLUMN, CHANGE) a column that a generated
   column reads is refused with MySQL's error 3108; it succeeded and left
   the expression naming a missing column, so every later write to the
@@ -464,6 +467,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `ALTER TABLE ... RENAME {INDEX | KEY} old TO new` (`Catalog.RenameIndex`;
+  undone by ROLLBACK; errors 1061 and 1176 as in MySQL).
 - `LATERAL` derived tables: `FROM t, LATERAL (SELECT ... WHERE x = t.col)
   alias`, `[CROSS | LEFT] JOIN LATERAL (...) alias [ON TRUE]`. The subquery
   runs once per row of the table it reads (`expandOneLateral`, sharing

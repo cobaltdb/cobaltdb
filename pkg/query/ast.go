@@ -1939,7 +1939,7 @@ func (s *RefreshMaterializedViewStmt) statementNode()   {}
 // AlterTableStmt represents ALTER TABLE ADD/DROP/RENAME
 type AlterTableStmt struct {
 	Table             string
-	Action            string // "ADD", "DROP", "RENAME_TABLE", "RENAME_COLUMN", "ADD_CONSTRAINT", "DROP_CONSTRAINT"
+	Action            string // "ADD", "DROP", "RENAME_TABLE", "RENAME_COLUMN", "RENAME_INDEX", "ADD_CONSTRAINT", "DROP_CONSTRAINT"
 	Column            ColumnDef
 	OldName           string // For RENAME COLUMN: old column name
 	NewName           string // For RENAME TABLE/COLUMN or DROP COLUMN: new name / dropped column name

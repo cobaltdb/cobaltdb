@@ -496,6 +496,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
 - **ALTER TABLE** — `parseAlterTable` returns the first action with the
   rest in `AlterTableStmt.More` (executed in order). MODIFY/CHANGE and
   ALTER COLUMN DEFAULT go through `Catalog.AlterTableModifyColumn`
+  (RENAME INDEX/KEY through `Catalog.RenameIndex`, refused while a
+  transaction has buffered writes to the table; buffered index updates
+  name their index),
   (`catalog_alter_modify.go`), FIRST/AFTER through `Catalog.MoveColumn`;
   both rewrite rows (values are positional) and record
   `undoAlterModifyColumn`, which restores columns, rows and indexes on
@@ -1029,7 +1032,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   direct path); `GROUP_CONCAT(DISTINCT x)` gets an implicit `ORDER BY x`
   from the parser, since MySQL returns the values sorted;
   TRUNCATE (`DeleteStmt.Truncate`) restarts AUTO_INCREMENT after an
-  autocommitted delete (`Catalog.RestartAutoIncrement`).
+  autocommitted delete (`Catalog.RestartAutoIncrement`) and is refused
+  (1701) for a table another table's foreign key references, unless
+  FOREIGN_KEY_CHECKS=0 (`ensureTruncatableLocked`).
 - MySQL authentication plugins (`pkg/protocol/mysql_auth.go`): clients may
   answer with `mysql_native_password` or `caching_sha2_password` (MySQL 9
   clients ship only the latter); another plugin gets an AuthSwitchRequest

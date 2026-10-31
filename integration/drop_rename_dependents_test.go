@@ -168,3 +168,53 @@ func TestGeneratedColumnDependencyBlocksDropAndRename(t *testing.T) {
 		t.Errorf("rows: %q", got)
 	}
 }
+
+// ALTER TABLE ... RENAME INDEX failed to parse. TRUNCATE of a table another
+// table's foreign key references ran as a DELETE, which went ahead when no
+// child row existed; MySQL refuses it (1701) unless FOREIGN_KEY_CHECKS=0.
+func TestRenameIndexAndTruncateReferencedTable(t *testing.T) {
+	db, err := engine.Open(filepath.Join(t.TempDir(), "ri.db"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := engine.WithSession(context.Background(), engine.NewSession())
+	mustExec(t, db, ctx, "CREATE TABLE ri (id INT PRIMARY KEY, x INT, y INT, KEY ix_x (x), UNIQUE KEY uq_y (y))")
+	mustExec(t, db, ctx, "INSERT INTO ri VALUES (1, 1, 1), (2, 2, 2)")
+	mustExec(t, db, ctx, "ALTER TABLE ri RENAME INDEX ix_x TO ix_x2")
+	mustExec(t, db, ctx, "ALTER TABLE ri RENAME KEY uq_y TO uq_y2")
+	for q, want := range map[string]string{
+		"ALTER TABLE ri RENAME INDEX nope TO a":      "Key 'nope' doesn't exist in table 'ri'",
+		"ALTER TABLE ri RENAME INDEX ix_x2 TO uq_y2": "Duplicate key name 'uq_y2'",
+		"INSERT INTO ri VALUES (3, 3, 2)":            "uq_y2",
+	} {
+		if _, err := db.Exec(ctx, q); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", q, err, want)
+		}
+	}
+	mustExec(t, db, ctx, "BEGIN")
+	mustExec(t, db, ctx, "ALTER TABLE ri RENAME INDEX uq_y2 TO uq_y3")
+	mustExec(t, db, ctx, "ROLLBACK")
+	const names = "SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_NAME = 'ri' ORDER BY INDEX_NAME"
+	if got := rowsToStr(t, db, ctx, names); got != "PRIMARY;ix_x2;uq_y2" {
+		t.Errorf("indexes: %q", got)
+	}
+	if got := rowsToStr(t, db, ctx, "SELECT id FROM ri WHERE x = 2"); got != "2" {
+		t.Errorf("lookup through the renamed index: %q", got)
+	}
+	mustExec(t, db, ctx, "ALTER TABLE ri DROP INDEX ix_x2")
+
+	mustExec(t, db, ctx, "CREATE TABLE tp (id INT PRIMARY KEY)")
+	mustExec(t, db, ctx, "CREATE TABLE tc (id INT PRIMARY KEY, p INT, CONSTRAINT fk_tc FOREIGN KEY (p) REFERENCES tp(id))")
+	mustExec(t, db, ctx, "INSERT INTO tp VALUES (1)")
+	if _, err := db.Exec(ctx, "TRUNCATE TABLE tp"); err == nil || !strings.Contains(err.Error(), "Cannot truncate a table referenced in a foreign key constraint (`tc`, CONSTRAINT `fk_tc`)") {
+		t.Errorf("TRUNCATE of a referenced table: %v", err)
+	}
+	mustExec(t, db, ctx, "TRUNCATE TABLE tc")
+	mustExec(t, db, ctx, "SET FOREIGN_KEY_CHECKS = 0")
+	mustExec(t, db, ctx, "TRUNCATE TABLE tp")
+	mustExec(t, db, ctx, "SET FOREIGN_KEY_CHECKS = 1")
+	if got := rowsToStr(t, db, ctx, "SELECT COUNT(*) FROM tp"); got != "0" {
+		t.Errorf("after TRUNCATE with checks off: %q", got)
+	}
+}

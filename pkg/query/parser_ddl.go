@@ -1996,6 +1996,25 @@ func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 			stmt.OldName, stmt.NewName = oldName, newName
 			return nil
 		}
+		if p.current().Type == TokenIndex || p.current().Type == TokenKey {
+			// RENAME {INDEX | KEY} old TO new
+			p.advance()
+			oldName, err := p.alterName("old index name")
+			if err != nil {
+				return err
+			}
+			if !strings.EqualFold(p.current().Literal, "TO") {
+				return fmt.Errorf("expected TO, got %s", p.current().Literal)
+			}
+			p.advance()
+			newName, err := p.alterName("new index name")
+			if err != nil {
+				return err
+			}
+			stmt.Action = "RENAME_INDEX"
+			stmt.OldName, stmt.NewName = oldName, newName
+			return nil
+		}
 		if strings.EqualFold(p.current().Literal, "TO") || p.current().Type == TokenAs {
 			p.advance()
 		}

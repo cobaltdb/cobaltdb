@@ -35,6 +35,9 @@ func TestMySQLErrorCodesForTypeErrors(t *testing.T) {
 		{"Out of range value for column 'u'", 1264, "22003"},
 		{"Operand should contain 2 column(s)", 1241, "21000"},
 		{"Column 'a' has a generated column dependency.", 3108, "HY000"},
+		{"Duplicate key name 'uq'", 1061, "42000"},
+		{"Key 'nope' doesn't exist in table 'ri'", 1176, "42000"},
+		{"Cannot truncate a table referenced in a foreign key constraint (`tc`, CONSTRAINT `fk`)", 1701, "42000"},
 	} {
 		code := mysqlErrorCode(errors.New(tc.msg))
 		if code != tc.code || mysqlSQLState(code) != tc.state {

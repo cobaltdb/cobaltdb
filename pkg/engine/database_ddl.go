@@ -441,6 +441,21 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 		if err := db.catalog.AlterTableRenameColumn(stmt); err != nil {
 			return Result{}, err
 		}
+	case "RENAME_INDEX":
+		// Index names are catalog-wide: the new name is kept when free and
+		// prefixed with the table name otherwise, as for CREATE INDEX.
+		if strings.EqualFold(db.indexNameOnTable(stmt.Table, stmt.NewName), db.indexNameOnTable(stmt.Table, stmt.OldName)) {
+			if strings.EqualFold(stmt.OldName, stmt.NewName) {
+				break
+			}
+		}
+		if idx, err := db.catalog.GetIndex(db.indexNameOnTable(stmt.Table, stmt.NewName)); err == nil && strings.EqualFold(idx.TableName, stmt.Table) {
+			return Result{}, fmt.Errorf("Duplicate key name '%s'", stmt.NewName) //nolint:staticcheck // MySQL's message (1061)
+		}
+		oldName := db.indexNameOnTable(stmt.Table, stmt.OldName)
+		if err := db.catalog.RenameIndex(stmt.Table, oldName, db.tableIndexName(stmt.Table, stmt.NewName, nil)); err != nil {
+			return Result{}, err
+		}
 	case "ADD_CONSTRAINT":
 		if strings.EqualFold(stmt.ConstraintType, "FOREIGN KEY") {
 			if err := db.catalog.AlterTableAddForeignKeyConstraint(ctx, stmt); err != nil {

@@ -43,6 +43,8 @@ var mysqlSQLStates = map[uint16]string{
 	1213: "40001", // ER_LOCK_DEADLOCK
 	1227: "42000", // ER_SPECIFIC_ACCESS_DENIED_ERROR
 	1241: "21000", // ER_OPERAND_COLUMNS
+	1176: "42000", // ER_KEY_DOES_NOT_EXITS
+	1701: "42000", // ER_TRUNCATE_ILLEGAL_FK
 	1264: "22003", // ER_WARN_DATA_OUT_OF_RANGE
 	1265: "01000", // WARN_DATA_TRUNCATED (an error in strict mode)
 	1317: "70100", // ER_QUERY_INTERRUPTED
@@ -85,6 +87,8 @@ func mysqlErrorCode(err error) uint16 {
 		return false
 	}
 	switch {
+	case has("duplicate key name"): // an index name, not a row
+		return 1061
 	// A commit-time UNIQUE check wraps txn.ErrConflict: report the key.
 	case has("unique constraint failed", "duplicate entry", "duplicate key"):
 		return 1062
@@ -139,6 +143,10 @@ func mysqlErrorCode(err error) uint16 {
 		return 1241
 	case has("has a generated column dependency"):
 		return 3108
+	case has("doesn't exist in table"):
+		return 1176
+	case has("cannot truncate a table referenced"):
+		return 1701
 	case has("invalid integer value", "invalid real value", "incorrect integer value"):
 		return 1366
 	case has("columns but", "column count doesn't match"):

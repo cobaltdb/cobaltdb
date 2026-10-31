@@ -911,6 +911,27 @@ func (c *Catalog) ensureTableNotReferencedByForeignKeyLocked(tableName string) e
 	return nil
 }
 
+// ensureTruncatableLocked refuses TRUNCATE of a table another table's
+// foreign key references, as MySQL does (1701) unless FOREIGN_KEY_CHECKS=0:
+// it ran as a DELETE, so it was refused only while children existed and
+// otherwise went ahead.
+func (c *Catalog) ensureTruncatableLocked(tableName string) error {
+	if c.foreignKeyChecksOff() {
+		return nil
+	}
+	for refTableName, table := range c.tables {
+		if strings.EqualFold(refTableName, tableName) {
+			continue
+		}
+		for _, fk := range table.ForeignKeys {
+			if strings.EqualFold(fk.ReferencedTable, tableName) {
+				return fmt.Errorf("Cannot truncate a table referenced in a foreign key constraint (`%s`, CONSTRAINT `%s`)", refTableName, fk.Name) //nolint:staticcheck // MySQL's message (1701)
+			}
+		}
+	}
+	return nil
+}
+
 func (c *Catalog) ensureColumnNotUsedByForeignKeyLocked(tableName, colName string) error {
 	table, exists := c.tables[tableName]
 	if !exists {
@@ -3090,4 +3111,50 @@ func (c *Catalog) RestartAutoIncrement(tableName string) {
 		iter.Close()
 	}
 	atomic.StoreInt64(&table.AutoIncSeq, maxRowID)
+}
+
+// RenameIndex renames table's index oldName to newName (ALTER TABLE ...
+// RENAME INDEX), in the catalog and its stored definition; ROLLBACK
+// restores the old name. Buffered writes name the indexes they update, so
+// it is refused while a transaction has buffered writes to the table.
+func (c *Catalog) RenameIndex(table, oldName, newName string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	defer c.invalidateSchemaCache()
+	def, ok := c.indexes[oldName]
+	if !ok || !strings.EqualFold(def.TableName, table) || def.Hidden {
+		return fmt.Errorf("Key '%s' doesn't exist in table '%s'", oldName, table) //nolint:staticcheck // MySQL's message (1176)
+	}
+	if oldName == newName {
+		return nil
+	}
+	if _, taken := c.indexes[newName]; taken {
+		return fmt.Errorf("Duplicate key name '%s'", newName) //nolint:staticcheck // MySQL's message (1061)
+	}
+	if c.pendingWritesToTableLocked(def.TableName) {
+		return fmt.Errorf("cannot rename index %s: a transaction has uncommitted writes to table %s", oldName, table)
+	}
+	tree := c.indexTrees[oldName]
+	before := *def
+	if err := c.deleteCatalogDef("idx:" + oldName); err != nil {
+		return fmt.Errorf("failed to rename index %s: %w", oldName, err)
+	}
+	def.Name = newName
+	if err := c.storeIndexDef(def); err != nil {
+		def.Name = oldName
+		_ = c.storeIndexDef(def)
+		return fmt.Errorf("failed to rename index %s: %w", oldName, err)
+	}
+	delete(c.indexes, oldName)
+	c.indexes[newName] = def
+	if tree != nil {
+		delete(c.indexTrees, oldName)
+		c.indexTrees[newName] = tree
+	}
+	if c.isCurrentTxnActive() {
+		// Undone in reverse: the new name goes, the old one comes back.
+		c.appendUndoEntry(undoEntry{action: undoDropIndex, indexName: oldName, indexDef: &before, indexTree: tree})
+		c.appendUndoEntry(undoEntry{action: undoCreateIndex, indexName: newName})
+	}
+	return nil
 }
