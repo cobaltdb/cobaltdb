@@ -424,7 +424,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   SELECT expression with embedded aggregates). A resolver that cannot find a
   column must never skip the item silently — that returned unsorted rows.
   `resolvePositionalRefs` rewrites `ORDER BY n` to the n-th SELECT expression
-  and substitutes SELECT aliases inside ORDER BY expressions. NULLs sort
+  and substitutes SELECT aliases inside ORDER BY expressions. An ENUM
+  column sorts by declaration position (`selectColInfo.enum`,
+  `catalog_enum.go`; single-table and grouped queries, not joins). NULLs sort
   first ASC / last DESC, as in MySQL and SQLite (`compareValues` treats NULL
   as the smallest value; NULLS FIRST/LAST override it). An ORDER BY
   <indexed text column> ASC walk therefore needs a column without NULLs
