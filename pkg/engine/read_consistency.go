@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"sync/atomic"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
@@ -27,20 +28,36 @@ func (db *DB) consistentRead(ctx context.Context, stmt query.Statement, read fun
 	}
 	ctx = context.WithValue(ctx, consistentReadKey{}, true)
 	tables := db.catalog.ReadTables(stmt)
+	atomicOK := db.catalog.AtomicScanEligible(stmt, tables)
 	for try := 0; try < consistentReadTries; try++ {
 		versions, ok := db.catalog.ReadVersions(tables)
 		if !ok {
 			continue
 		}
-		if err := read(ctx); err != nil {
+		// A read of one table copies the table's rows atomically and works
+		// on the copy (catalog_atomic_scan.go), so a long read of a busy
+		// table is not rerun and does not stop every write. Reads that do
+		// not copy (index lookups) are checked as before.
+		var endAtomic func() bool
+		if atomicOK {
+			endAtomic = db.catalog.BeginAtomicScan()
+		}
+		err := read(ctx)
+		atomic := endAtomic != nil && endAtomic()
+		if err != nil {
 			return err
 		}
-		if db.catalog.ReadVersionsUnchanged(tables, versions) {
+		if atomic || db.catalog.ReadVersionsUnchanged(tables, versions) {
 			return nil
 		}
 	}
+	readsWithWritesExcluded.Add(1)
 	return db.catalog.WithWritesExcluded(func() error { return read(ctx) })
 }
+
+// readsWithWritesExcluded counts reads that ran with every write excluded
+// (tests check that long single-table reads no longer do).
+var readsWithWritesExcluded atomic.Int64
 
 func isForUpdateStatement(stmt query.Statement) bool {
 	s, ok := stmt.(*query.SelectStmt)

@@ -21,7 +21,7 @@ func (c *Catalog) orderedPKCandidates(table *TableDef, stmt *query.SelectStmt, a
 	if !ok || len(table.PrimaryKey) != 1 || col.Type != "INTEGER" || !strings.EqualFold(col.Name, table.PrimaryKey[0]) {
 		return nil, false
 	}
-	tree, ok := c.tableTrees[table.Name].(interface {
+	tree, ok := c.tableTreeForRead(table.Name, c.tableTrees[table.Name]).(interface {
 		KeysPage(from string, n int, desc bool) ([]string, error)
 		Get(key []byte) ([]byte, error)
 		Size() int

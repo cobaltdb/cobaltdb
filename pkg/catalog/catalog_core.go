@@ -534,6 +534,9 @@ type Catalog struct {
 	// applyGuards maps a lower-case table name to its *applyGuard
 	// (catalog_apply_guard.go): statement-level read consistency.
 	applyGuards sync.Map
+	// atomicScans maps a goroutine ID to its *atomicScanState while its
+	// read runs in atomic-scan mode (catalog_atomic_scan.go).
+	atomicScans sync.Map
 
 	// Dead tuple tracking for AutoVacuum
 	deadTuples map[string]int64 // table name -> count of soft-deleted rows
@@ -1608,6 +1611,7 @@ func (c *Catalog) effectiveTableDataForWhere(table *TableDef, stmt *query.Select
 	if !exists {
 		return nil, false, nil
 	}
+	tree = c.tableTreeForRead(table.Name, tree)
 	alias := ""
 	if stmt.From != nil {
 		alias = stmt.From.Alias
@@ -2606,7 +2610,7 @@ func (c *Catalog) getTableTreesForScanWithOptions(table *TableDef, scanOptions f
 		if !exists {
 			return nil, ErrTableNotFound
 		}
-		return []btree.TreeStore{tree}, nil
+		return []btree.TreeStore{c.tableTreeForRead(table.Name, tree)}, nil
 	}
 
 	// Partitioned table - collect all partition trees
@@ -2614,7 +2618,7 @@ func (c *Catalog) getTableTreesForScanWithOptions(table *TableDef, scanOptions f
 	trees := make([]btree.TreeStore, 0, len(treeNames))
 	for _, name := range treeNames {
 		if tree, exists := c.tableTrees[name]; exists {
-			trees = append(trees, tree)
+			trees = append(trees, c.tableTreeForRead(name, tree))
 		}
 	}
 	return trees, nil

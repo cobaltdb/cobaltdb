@@ -649,7 +649,7 @@ func (c *Catalog) pkLowerBoundKeys(tableName string, expr *query.BinaryExpr, arg
 // pkKeysNonNegative reports whether the table tree's smallest key is a
 // non-negative integer key (a negative one sorts before every other).
 func (c *Catalog) pkKeysNonNegative(tableName string) bool {
-	tree, ok := c.tableTrees[tableName].(interface {
+	tree, ok := c.tableTreeForRead(tableName, c.tableTrees[tableName]).(interface {
 		KeysPage(from string, n int, desc bool) ([]string, error)
 	})
 	if !ok {
@@ -667,7 +667,7 @@ func (c *Catalog) pkRangeKeys(tableName, colName string, from, to int64) ([]stri
 	if col := columnByName(table, colName); col == nil || col.Type != "INTEGER" {
 		return nil, false, nil
 	}
-	tree, ok := c.tableTrees[tableName].(interface {
+	tree, ok := c.tableTreeForRead(tableName, c.tableTrees[tableName]).(interface {
 		KeysInRange(start, end []byte, limit int) ([]string, bool, error)
 		Size() int
 	})

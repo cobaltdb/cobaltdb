@@ -406,7 +406,15 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     (`pkg/engine/read_consistency.go`, around SELECT, CTE and UNION
     execution) reruns a read whose tables were applied to meanwhile, and
     after three tries runs it with writes excluded (`WithWritesExcluded`,
-    forUpdateMu held exclusively). A single-row write with no index update
+    forUpdateMu held exclusively). A SELECT of one base table without
+    joins or subqueries runs in atomic-scan mode instead
+    (`catalog_atomic_scan.go`, `AtomicScanEligible`): its table tree is
+    wrapped (`tableTreeForRead`; every select-path read of a table tree
+    must go through it) so a scan copies the whole tree while registered
+    as a reader of the table's applyGuard (`holdForCopy`; `beginApply`
+    waits for readers), the query works on that copy while writes go on,
+    and no version check is needed; a read that does not copy (`Get`,
+    index lookups) marks the run raw and is checked as before. A single-row write with no index update
     is atomic and unmarked. This is a statement-level guarantee only:
     there is no snapshot across statements (no repeatable read), and a
     read waits out the commits applying to its tables.

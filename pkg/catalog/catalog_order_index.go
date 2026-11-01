@@ -38,6 +38,7 @@ func (c *Catalog) orderedIndexCandidates(table *TableDef, stmt *query.SelectStmt
 	if !ok {
 		return nil, false
 	}
+	tableTree = c.tableTreeForRead(table.Name, tableTree)
 	// An index with an entry per table row (no NULLs, no tombstones)
 	// misses no row either.
 	if !notNull && idxTree.Size() >= int(tableTree.Size()) {

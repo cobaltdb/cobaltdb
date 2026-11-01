@@ -72,12 +72,18 @@ func TestSelectSeesWholeCommits(t *testing.T) {
 					}
 				}(w)
 			}
+			// Single-table reads run on atomic copies of the table
+			// (catalog_atomic_scan.go); index lookups are checked by
+			// version.
 			queries := []string{
 				"SELECT SUM(bal) FROM acct",
 				"SELECT SUM(bal) FROM acct WHERE id > 0",
 				"SELECT SUM(a.bal) + SUM(o.bal) FROM acct a JOIN other o ON o.id = a.id",
+				"SELECT SUM(bal) FROM acct WHERE bal > -1000000",
+				"SELECT SUM(bal) FROM acct GROUP BY id > 1000",
+				"SELECT SUM(bal) FROM acct WHERE id IN (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40)",
 			}
-			want := []int64{n * start, n * start, 2 * n * start}
+			want := []int64{n * start, n * start, 2 * n * start, n * start, n * start, n * start}
 			for r := 0; r < 4; r++ {
 				wg.Add(1)
 				go func(r int) {

@@ -51,6 +51,7 @@ func (cat *Catalog) tryCountStarFastPath(stmt *query.SelectStmt, args []interfac
 	if !exists {
 		return nil, nil, false, nil
 	}
+	tree = cat.tableTreeForRead(stmt.From.Name, tree)
 
 	// If there are pending buffered writes for this table, the fast path
 	// will miss uncommitted INSERT/UPDATE/DELETE. Fall back to normal scan
@@ -268,6 +269,7 @@ func (cat *Catalog) trySimpleAggregateFastPath(stmt *query.SelectStmt, args []in
 	if !exists {
 		return nil, nil, false, nil
 	}
+	tree = cat.tableTreeForRead(stmt.From.Name, tree)
 
 	// If there are pending buffered writes for this table, the fast path
 	// will miss uncommitted INSERT/UPDATE/DELETE. Fall back to normal scan

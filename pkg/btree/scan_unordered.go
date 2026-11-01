@@ -51,6 +51,40 @@ func (t *BTree) ScanUnordered() (TreeIterator, error) {
 	return &unorderedIterator{tree: t}, nil
 }
 
+// CopyUnordered returns an iterator over a copy of every entry of the tree,
+// made in one pass over the shards, in no particular order (ScanUnordered
+// copies lazily, a shard at a time). A tree with evicted keys gets an
+// ordered Scan.
+func (t *BTree) CopyUnordered() (TreeIterator, error) {
+	if t.loadErr != nil {
+		return nil, t.loadErr
+	}
+	pairs := make([]kvPair, 0, t.Size())
+	var arena valueArena
+	for i := 0; i < numShards; i++ {
+		sh := &t.shards[i]
+		sh.mu.RLock()
+		if len(sh.evicted) > 0 {
+			sh.mu.RUnlock()
+			return t.scanShards(nil, nil)
+		}
+		for k, v := range sh.data {
+			pairs = append(pairs, kvPair{k, arena.clone(v)})
+		}
+		sh.mu.RUnlock()
+	}
+	return &Iterator{tree: t, pairs: pairs}, nil
+}
+
+// SortIterator puts an iterator returned by CopyUnordered into key order
+// (callers copy under a lock and sort after releasing it).
+func SortIterator(it TreeIterator) {
+	if i, ok := it.(*Iterator); ok {
+		sortPairs(i.pairs)
+		i.idx = 0
+	}
+}
+
 type unorderedIterator struct {
 	tree  *BTree
 	shard int // next shard to copy

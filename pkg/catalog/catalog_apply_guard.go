@@ -26,6 +26,9 @@ type applyGuard struct {
 	// commits counts committed transactions that wrote the table
 	// (catalog_fk_commit.go).
 	commits atomic.Uint64
+	// readers counts atomic table copies in progress
+	// (catalog_atomic_scan.go); applies wait for them to end.
+	readers atomic.Int64
 }
 
 // applyGuardFor returns the guard of a lower-case logical table name.
@@ -53,6 +56,11 @@ func (c *Catalog) beginApply(trees []string) func() {
 		g := c.applyGuardFor(name)
 		g.active.Add(1)
 		guards = append(guards, g)
+	}
+	// A copy that started before the mark finishes first; none starts
+	// after it.
+	for _, g := range guards {
+		g.waitForReaders()
 	}
 	return func() {
 		for _, g := range guards {
