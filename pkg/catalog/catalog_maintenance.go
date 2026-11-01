@@ -1170,15 +1170,19 @@ func (c *Catalog) LoadData(dir string) error {
 }
 
 // Vacuum removes expired tombstones from every table tree. Like
-// VacuumTable it holds the catalog lock shared: rows are deleted in place,
-// each under its commit lock.
+// VacuumTable it reads the trees under the catalog lock and vacuums them
+// without it: rows are deleted in place, each under its commit lock.
 func (c *Catalog) Vacuum(retentionHorizon time.Duration) error {
 	c.mu.RLock()
-	defer c.mu.RUnlock()
+	trees := make(map[string]btree.TreeStore, len(c.tableTrees))
+	for name, tree := range c.tableTrees {
+		trees[name] = tree
+	}
+	c.mu.RUnlock()
 
 	horizonSec := time.Now().Add(-retentionHorizon).Unix()
-	for name := range c.tableTrees {
-		if err := c.vacuumTreeLocked(name, horizonSec); err != nil {
+	for name, tree := range trees {
+		if err := c.vacuumTree(name, tree, horizonSec); err != nil {
 			return err
 		}
 	}
@@ -1193,23 +1197,33 @@ func (c *Catalog) Vacuum(retentionHorizon time.Duration) error {
 // VacuumTable vacuums a specific table and its partitions. retentionHorizon specifies
 // the minimum age of a soft-deleted row before it is physically removed.
 //
-// It holds the catalog lock shared, so statements keep running while a
-// large table is scanned (autovacuum runs it in the background): the
-// tree is concurrent, and each row is removed under its commit lock only
-// if it still holds the scanned tombstone.
+// It looks the trees up under the catalog lock and vacuums them without
+// it, so statements keep running while a large table is scanned
+// (autovacuum runs it in the background): the tree is concurrent, and each
+// row is removed under its commit lock only if it still holds the scanned
+// tombstone. Holding c.mu while taking commit locks deadlocked the server:
+// a commit holds its commit locks and waits for forUpdateMu, which column
+// DDL holds while it waits for c.mu.
 func (c *Catalog) VacuumTable(tableName string, retentionHorizon time.Duration) error {
 	c.mu.RLock()
-	defer c.mu.RUnlock()
-
 	table, err := c.getTableLocked(tableName)
 	if err != nil {
+		c.mu.RUnlock()
 		return err
 	}
+	treeNames := table.getPartitionTreeNames()
+	trees := make([]btree.TreeStore, len(treeNames))
+	for i, name := range treeNames {
+		trees[i] = c.tableTrees[name]
+	}
+	c.mu.RUnlock()
 
 	horizonSec := time.Now().Add(-retentionHorizon).Unix()
-	treeNames := table.getPartitionTreeNames()
-	for _, name := range treeNames {
-		if err := c.vacuumTreeLocked(name, horizonSec); err != nil {
+	for i, name := range treeNames {
+		if trees[i] == nil {
+			continue
+		}
+		if err := c.vacuumTree(name, trees[i], horizonSec); err != nil {
 			return err
 		}
 	}
@@ -1228,7 +1242,7 @@ func vacuumExtractDeletedAt(data []byte) (int64, bool) {
 	return vrow.Version.DeletedAt, true
 }
 
-// vacuumTreeLocked removes, in place, the soft-deleted rows of one table tree
+// vacuumTree removes, in place, the soft-deleted rows of one table tree
 // whose deleted_at timestamp is at or before horizonSec. Rows deleted more
 // recently are retained for AS OF SYSTEM TIME temporal history.
 //
@@ -1242,12 +1256,9 @@ func vacuumExtractDeletedAt(data []byte) (int64, bool) {
 //
 // A row is deleted only if it still holds the scanned tombstone, checked under
 // the row's commit lock, so a concurrent COMMIT that rewrote the key is kept.
-// Must be called with c.mu held (a read lock is enough).
-func (c *Catalog) vacuumTreeLocked(name string, horizonSec int64) error {
-	tree, exists := c.tableTrees[name]
-	if !exists {
-		return nil
-	}
+// Must be called without c.mu: it takes commit locks (lock order: commit
+// locks, forUpdateMu, c.mu). A tree dropped meanwhile only loses tombstones.
+func (c *Catalog) vacuumTree(name string, tree btree.TreeStore, horizonSec int64) error {
 
 	// Commits go on during the scan; tombstones they write after this
 	// point are kept in the count.

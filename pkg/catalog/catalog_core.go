@@ -516,8 +516,10 @@ type Catalog struct {
 	// while it validates and applies — so they still run in parallel with
 	// each other and with plain SELECTs.
 	//
-	// Lock ordering: autocommitWriteMu -> commitMu shards -> forUpdateMu ->
-	// c.mu. Internal reads inside a write (subqueries, triggers) use the
+	// Lock ordering: autocommitWriteMu -> forUpdateMu -> c.mu -> commitMu
+	// shards (a commit takes forUpdateMu shared first and holds no c.mu
+	// with its commit locks; VACUUM, CHECK TABLE and REINDEX take commit
+	// locks under c.mu). Internal reads inside a write (subqueries, triggers) use the
 	// *Locked helpers, never Select, so a writer never re-enters it.
 	forUpdateMu sync.RWMutex
 

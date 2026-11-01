@@ -8,7 +8,7 @@ import (
 
 // Partition tree roots were never persisted: getInsertTargetTree creates
 // partition btrees lazily in memory (c.tableTrees[name]), PartitionDef carries
-// no root page id, and neither Save/Load nor vacuumTreeLocked persists them.
+// no root page id, and neither Save/Load nor vacuumTree persists them.
 // A file-backed partitioned table therefore lost ALL partitioned rows on
 // reopen — the table metadata survived (TableDef is persisted) but COUNT(*)
 // dropped to 0.

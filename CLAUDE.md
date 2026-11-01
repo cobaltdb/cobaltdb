@@ -99,7 +99,11 @@ The Catalog is the central execution engine. It manages tables, indexes, and exe
 - The mutex is NOT reentrant - never call locked methods from locked methods
   (Go's RWMutex blocks a second RLock once a writer waits, so a recursive
   read lock is a deadlock as soon as DDL runs concurrently; this froze the
-  server via the auto-vacuum job). Lock order: `c.mu` before `vacuumMu`.
+  server via the auto-vacuum job). Lock order: `autocommitWriteMu`,
+  `forUpdateMu`, `c.mu`, commit locks (`commitMu`), `vacuumMu`; a
+  commit takes `forUpdateMu` shared before its commit locks and never
+  holds `c.mu` with them (VACUUM, CHECK TABLE and REINDEX take commit
+  locks under `c.mu`; the opposite order froze the server).
 - Lock-free paths (buffered scans, buffered INSERT) must not read
   `c.tableTrees`/`c.indexTrees`: use the snapshot or pass the tree
   (`recordManagerRead(..., tree)`), and code they call that runs
@@ -1001,7 +1005,7 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   shrinks. Reusing a page before the next checkpoint is crash-safe because
   the rollback journal restores the last consistent image.
 - **VACUUM deletes in place** — it removes expired tombstones from the
-  existing tree (`vacuumTreeLocked`, each key under its commit lock and only
+  existing tree (`vacuumTree`, each key under its commit lock and only
   if unchanged), holding `c.mu` shared. Autovacuum picks tables by dead
   tuples over the trees' key counts (`deadTupleRatioLocked`); commits count
   the tombstones they write (`noteCommittedTombstones`), the direct DELETE

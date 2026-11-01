@@ -15,7 +15,7 @@ import (
 // AutoVacuum physically removes it", database_config.go:96-100): a retention
 // horizon far longer than the age of a tombstone must RETAIN it.
 //
-// vacuumTreeLocked (catalog_maintenance.go) computes
+// vacuumTree (catalog_maintenance.go) computes
 //
 //	horizonSec := time.Now().Add(-retentionHorizon).Unix()
 //
@@ -84,7 +84,7 @@ func TestVacuumLongRetentionRetainsTombstones(t *testing.T) {
 	}
 	if n := physicalKeyCount(t, c, "vac_neg"); n != 2 {
 		t.Fatalf("FAIL: retention=100y must RETAIN a just-deleted tombstone "+
-			"(horizonSec = now-100y is negative, so vacuumTreeLocked took the "+
+			"(horizonSec = now-100y is negative, so vacuumTree took the "+
 			"legacy purge-all branch): %d keys, want 2", n)
 	}
 	if !rowLive(t, c, "vac_neg", 1) {

@@ -531,6 +531,15 @@ func (c *Catalog) CommitTransaction() error {
 		defer c.autocommitWriteMu.Unlock()
 	}
 
+	// Validate and apply outside any FOR UPDATE statement and column DDL
+	// (see forUpdateMu). Taken before the commit locks: commits used to
+	// take it after them, while VACUUM, CHECK TABLE and REINDEX take commit
+	// locks under c.mu and column DDL takes c.mu under forUpdateMu, and the
+	// three deadlocked (lock order: autocommitWriteMu, forUpdateMu, c.mu,
+	// commit locks).
+	c.forUpdateMu.RLock()
+	defer c.forUpdateMu.RUnlock()
+
 	// When a txn.Manager bridge is active, commit through the Manager first.
 	// This performs conflict detection and updates the version store.
 	if ts != nil {
@@ -548,10 +557,6 @@ func (c *Catalog) CommitTransaction() error {
 				pw := ts.pendingWrites[0]
 				shard := c.commitLockIdx(pw.TreeName, pw.Key)
 				c.commitMu[shard].Lock()
-				// Validate and apply outside any FOR UPDATE statement (see
-				// forUpdateMu).
-				c.forUpdateMu.RLock()
-				defer c.forUpdateMu.RUnlock()
 				if c.schemaChangedSince(ts) {
 					c.commitMu[shard].Unlock()
 					return fmt.Errorf("%w: the schema of a table this transaction writes changed", txn.ErrConflict)
@@ -772,10 +777,7 @@ func (c *Catalog) applyCommittedBatchWrites(
 			c.commitMu[sortedShards[i]].Unlock()
 		}
 	}()
-	// Validate and apply outside any FOR UPDATE statement (see
-	// forUpdateMu). Taken after the shards, so released before them.
-	c.forUpdateMu.RLock()
-	defer c.forUpdateMu.RUnlock()
+	// The caller (CommitTransaction) holds forUpdateMu shared.
 	if c.schemaChangedSince(ts) {
 		return fmt.Errorf("%w: the schema of a table this transaction writes changed", txn.ErrConflict)
 	}
