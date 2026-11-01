@@ -300,8 +300,13 @@ func (c *Catalog) unregisterGoroutineTxn() {
 	key := goroutineTxnKey(goroutineID())
 	shard := &c.goroutineTxnShards[goroutineTxnShardIdx(key)]
 	shard.mu.Lock()
+	ts := shard.m[key]
 	delete(shard.m, key)
 	shard.mu.Unlock()
+	if ts != nil && ts.readSnapshot != nil {
+		ts.readSnapshot.Release()
+		ts.readSnapshot = nil
+	}
 }
 
 func (c *Catalog) getGoroutineTxnState() *catalogTxnState {

@@ -104,30 +104,12 @@ func (c *Catalog) tableTreeForRead(name string, tree btree.TreeStore) btree.Tree
 // for. It returns the guards' versions and the release function, or false
 // after atomicCopyWait.
 func (c *Catalog) holdForCopy(table string) ([2]uint64, func(), bool) {
-	guards := [2]*applyGuard{c.applyGuardFor(table), c.applyGuardFor("")}
-	deadline := time.Now().Add(atomicCopyWait)
-	for spin := 0; ; spin++ {
-		if guards[0].active.Load() == 0 && guards[1].active.Load() == 0 {
-			guards[0].readers.Add(1)
-			guards[1].readers.Add(1)
-			if guards[0].active.Load() == 0 && guards[1].active.Load() == 0 {
-				v := [2]uint64{guards[0].version.Load(), guards[1].version.Load()}
-				return v, func() {
-					guards[0].readers.Add(-1)
-					guards[1].readers.Add(-1)
-				}, true
-			}
-			guards[0].readers.Add(-1)
-			guards[1].readers.Add(-1)
-		}
-		if time.Now().After(deadline) {
-			return [2]uint64{}, nil, false
-		}
-		if spin < 50 {
-			continue
-		}
-		time.Sleep(20 * time.Microsecond)
+	release, ok := c.holdGuards([]string{table, ""}, atomicCopyWait)
+	if !ok {
+		return [2]uint64{}, nil, false
 	}
+	v := [2]uint64{c.applyGuardFor(table).version.Load(), c.applyGuardFor("").version.Load()}
+	return v, release, true
 }
 
 // waitForReaders returns once no atomic copy holds g. Applies call it

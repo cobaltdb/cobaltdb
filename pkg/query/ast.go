@@ -745,6 +745,9 @@ type CallArg struct {
 // BeginStmt represents a BEGIN TRANSACTION statement
 type BeginStmt struct {
 	ReadOnly bool
+	// ConsistentSnapshot: START TRANSACTION WITH CONSISTENT SNAPSHOT; the
+	// transaction's SELECTs read the database as of its start.
+	ConsistentSnapshot bool
 }
 
 func (s *BeginStmt) nodeType() string { return "BeginStmt" }

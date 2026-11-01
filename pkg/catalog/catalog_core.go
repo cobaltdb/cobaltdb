@@ -382,6 +382,9 @@ type catalogTxnState struct {
 	// readOrder lists readValues' keys in the order they were first read,
 	// so ROLLBACK TO SAVEPOINT can tell reads made after the savepoint.
 	readOrder []txn.WriteKey
+	// readSnapshot, when set, is what the transaction's SELECTs read
+	// (catalog_read_snapshot.go); released when the transaction ends.
+	readSnapshot *ReadSnapshot
 }
 
 // getPendingWriteMap returns the pending-write map, building it lazily from

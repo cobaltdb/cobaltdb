@@ -323,13 +323,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `appendDirectWAL`, which makes COMMIT write a commit record for the
   catalog txn ID (the manager commits under its own ID). Remaining: `refactor.md` §1.16.
   Do not rely on
-  snapshot/repeatable-read/serializable semantics or phantom protection.
-  `BeginWith` refuses `txn.Serializable` with `ErrIsolationNotSupported`
-  rather than silently running it as read committed. True
-  Snapshot Isolation would require retaining old row versions on every UPDATE (MVCC
-  version chains) and routing reads through them — a dedicated architectural
-  project, not a config flag; it is deliberately not attempted piecemeal because a
-  partial implementation would risk read-your-writes/visibility regressions.
+  snapshot/repeatable-read/serializable semantics or phantom protection,
+  except for transactions started `WITH CONSISTENT SNAPSHOT`, whose plain
+  SELECTs read one snapshot (see MySQL sessions below; the tree-level
+  version history is `pkg/btree/snapshot.go`). Other transactions are read
+  committed. `BeginWith` refuses `txn.Serializable` with
+  `ErrIsolationNotSupported` rather than silently running it as read
+  committed.
   - **Lost-update nuance (important).** Two *different* mechanisms deliver the
     no-lost-update guarantee, depending on whether a statement runs in an
     explicit transaction:
@@ -406,7 +406,17 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     (`pkg/engine/read_consistency.go`, around SELECT, CTE and UNION
     execution) reruns a read whose tables were applied to meanwhile, and
     after three tries runs it with writes excluded (`WithWritesExcluded`,
-    forUpdateMu held exclusively). A SELECT of one base table without
+    forUpdateMu held exclusively). A read disturbed on its first try now
+    runs once more on a read snapshot of its tables instead
+    (`Catalog.BeginReadSnapshot`, `catalog_read_snapshot.go`): the trees
+    of the tables and their indexes are snapshotted while no apply runs
+    (`holdGuards`) and bound to the goroutine. Tree snapshots
+    (`pkg/btree/snapshot.go`) copy nothing: while one is open, every write
+    records the value it replaces with the tree's epoch (`recordHistLocked`,
+    under the shard lock; a new write path into a shard must call it), and
+    the tree's read methods on a bound goroutine resolve each key as of the
+    snapshot's epoch. Trees with a memory limit cannot be snapshotted.
+    A SELECT of one base table without
     joins or subqueries runs in atomic-scan mode instead
     (`catalog_atomic_scan.go`, `AtomicScanEligible`): its table tree is
     wrapped (`tableTreeForRead`; every select-path read of a table tree
@@ -503,10 +513,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   DATABASE` (`DB.dropDatabase`, `drop_database.go`, run from `DB.Exec`)
   drops every object, one DROP statement each, but only for a name clients
   used (session database, `DefaultSchemaName`, `DB.NoteDatabaseName` from
-  the handshake, USE and CREATE DATABASE); and `START TRANSACTION WITH CONSISTENT SNAPSHOT`
-  is accepted without providing a snapshot, so `mysqldump
-  --single-transaction` is not consistent across tables; its default mode
-  is. Table locks (`pkg/engine/table_locks.go`): `LOCK TABLES t READ|WRITE`
+  the handshake, USE and CREATE DATABASE); and `START TRANSACTION WITH
+  CONSISTENT SNAPSHOT` (`BeginStmt.ConsistentSnapshot`) gives the
+  transaction a read snapshot of every table (`Catalog.BeginReadSnapshot`,
+  `SetTransactionSnapshot`, released by `unregisterGoroutineTxn`): its
+  SELECTs read the database as of its start, while DML, locking reads and
+  COMMIT validation read current rows (InnoDB's behavior), so `mysqldump
+  --single-transaction` is consistent across tables. Table locks (`pkg/engine/table_locks.go`): `LOCK TABLES t READ|WRITE`
   and `FLUSH TABLES WITH READ LOCK` belong to the session and hold back
   other sessions' writes to the locked tables (any table for the global
   lock) - statements in `DB.execute` (`enterTableWrite`, by

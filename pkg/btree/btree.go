@@ -131,6 +131,9 @@ type btreeShard struct {
 	lruMu   sync.Mutex
 	lruList lruList
 	lruMap  map[string]*lruEntry
+	// hist holds the values writes replaced while a snapshot was open
+	// (snapshot.go).
+	hist map[string][]histEntry
 }
 
 // BTree represents a disk-based B+Tree index using a hybrid approach:
@@ -177,7 +180,9 @@ type BTree struct {
 	keyCount   int64 // atomic: logical size (data + evicted)
 
 	// sortedKeys holds every key (data + evicted) sorted, for range scans.
-	sortedKeys  keyOrder
+	sortedKeys keyOrder
+	// mvcc tracks open snapshots (snapshot.go).
+	mvcc        mvccState
 	lastFlushTS int64 // atomic: lruTimestamp horizon covered by the last successful flush
 }
 
@@ -642,6 +647,9 @@ func (t *BTree) GetString(keyStr string) ([]byte, error) {
 		// A tree that failed to load must not masquerade as an empty tree.
 		return nil, t.loadErr
 	}
+	if s := t.boundSnapshot(); s != nil {
+		return s.get(keyStr)
+	}
 
 	sh := &t.shards[shardIndex(keyStr)]
 	sh.mu.RLock()
@@ -791,6 +799,9 @@ func (t *BTree) putStringInternal(keyCopy string, value []byte) error {
 		wasEvicted := sh.evicted[keyCopy]
 		delete(sh.evicted, keyCopy)
 		var oldEntry *lruEntry
+		if oldVal, exists := sh.data[keyCopy]; t.mvcc.active.Load() != 0 || sh.hist != nil {
+			t.recordHistLocked(sh, keyCopy, oldVal, exists)
+		}
 		if oldVal, exists := sh.data[keyCopy]; exists {
 			atomic.AddInt64(&t.memoryUsed, -int64(len(keyCopy)+len(oldVal)))
 			sh.lruMu.Lock()
@@ -938,6 +949,9 @@ func (t *BTree) PutBatch(keys [][]byte, values [][]byte) error {
 				wasEvicted := sh.evicted[kc]
 				delete(sh.evicted, kc)
 				var oldEntry *lruEntry
+				if oldVal, exists := sh.data[kc]; t.mvcc.active.Load() != 0 || sh.hist != nil {
+					t.recordHistLocked(sh, kc, oldVal, exists)
+				}
 				if oldVal, exists := sh.data[kc]; exists {
 					atomic.AddInt64(&t.memoryUsed, -int64(len(kc)+len(oldVal)))
 					if entry, ok := sh.lruMap[kc]; ok {
@@ -1027,6 +1041,9 @@ func (t *BTree) DeleteBatch(keys [][]byte) error {
 		for _, kc := range shardWorks[si] {
 			present := false
 			if val, exists := sh.data[kc]; exists {
+				if t.mvcc.active.Load() != 0 || sh.hist != nil {
+					t.recordHistLocked(sh, kc, val, true)
+				}
 				delete(sh.data, kc)
 				atomic.AddInt64(&t.memoryUsed, -int64(len(kc)+len(val)))
 				present = true
@@ -1646,6 +1663,9 @@ func (t *BTree) DeleteString(keyStr string) error {
 	defer sh.mu.Unlock()
 
 	if val, ok := sh.data[keyStr]; ok {
+		if t.mvcc.active.Load() != 0 || sh.hist != nil {
+			t.recordHistLocked(sh, keyStr, val, true)
+		}
 		atomic.AddInt64(&t.memoryUsed, -int64(len(keyStr)+len(val)))
 		delete(sh.data, keyStr)
 		atomic.AddInt64(&t.keyCount, -1)
@@ -1698,6 +1718,12 @@ func (t *BTree) Scan(startKey, endKey []byte) (TreeIterator, error) {
 		// A tree that failed to load must not masquerade as an empty tree.
 		return nil, t.loadErr
 	}
+	if s := t.boundSnapshot(); s != nil {
+		if len(startKey) > 0 && !t.sortedKeys.on.Load() {
+			t.enableSortedKeys()
+		}
+		return s.scan(startKey, endKey)
+	}
 	// A range covering a small part of the tree (an index lookup: one
 	// value's entries) reads just its keys from sortedKeys; a scan of most
 	// of the tree is cheaper as one pass over the shards and a sort.
@@ -1730,6 +1756,10 @@ func (t *BTree) KeysInRange(start, end []byte, limit int) ([]string, bool, error
 	if !t.sortedKeys.on.Load() {
 		t.enableSortedKeys()
 	}
+	if s := t.boundSnapshot(); s != nil {
+		keys, ok := s.keysInRange(start, end, limit)
+		return keys, ok, nil
+	}
 	keys, ok := t.sortedKeys.rangeKeys(start, end, limit)
 	return keys, ok, nil
 }
@@ -1744,6 +1774,9 @@ func (t *BTree) KeysPage(from string, n int, desc bool) ([]string, error) {
 	}
 	if !t.sortedKeys.on.Load() {
 		t.enableSortedKeys()
+	}
+	if s := t.boundSnapshot(); s != nil {
+		return s.keysPage(from, n, desc), nil
 	}
 	return t.sortedKeys.page(from, n, desc), nil
 }

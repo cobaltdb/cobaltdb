@@ -26,6 +26,13 @@ func (db *DB) consistentRead(ctx context.Context, stmt query.Statement, read fun
 	if ctx.Value(consistentReadKey{}) != nil || isForUpdateStatement(stmt) {
 		return read(ctx)
 	}
+	// A transaction with a consistent snapshot reads it: one moment for
+	// every statement, so nothing to check.
+	if snap := db.catalog.TransactionSnapshot(); snap != nil {
+		unbind := snap.Bind()
+		defer unbind()
+		return read(context.WithValue(ctx, consistentReadKey{}, true))
+	}
 	ctx = context.WithValue(ctx, consistentReadKey{}, true)
 	tables := db.catalog.ReadTables(stmt)
 	atomicOK := db.catalog.AtomicScanEligible(stmt, tables)
@@ -47,13 +54,28 @@ func (db *DB) consistentRead(ctx context.Context, stmt query.Statement, read fun
 		if err != nil {
 			return err
 		}
+		if consistentReadTryHook != nil {
+			consistentReadTryHook()
+		}
 		if atomic || db.catalog.ReadVersionsUnchanged(tables, versions) {
 			return nil
+		}
+		// Disturbed: read again from a snapshot of the tables, which
+		// commits cannot disturb (catalog_read_snapshot.go).
+		if snap, ok := db.catalog.BeginReadSnapshot(tables); ok {
+			unbind := snap.Bind()
+			err := read(ctx)
+			unbind()
+			snap.Release()
+			return err
 		}
 	}
 	readsWithWritesExcluded.Add(1)
 	return db.catalog.WithWritesExcluded(func() error { return read(ctx) })
 }
+
+// consistentReadTryHook, set by tests only, runs after each try's read.
+var consistentReadTryHook func()
 
 // readsWithWritesExcluded counts reads that ran with every write excluded
 // (tests check that long single-table reads no longer do).

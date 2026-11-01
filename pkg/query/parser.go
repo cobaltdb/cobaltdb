@@ -771,8 +771,6 @@ func (p *Parser) parseProcedureBody() ([]Statement, error) {
 // parseBegin parses BEGIN [WORK | TRANSACTION] and START TRANSACTION
 // [characteristic, ...], where a characteristic is READ ONLY, READ WRITE
 // or WITH CONSISTENT SNAPSHOT (mysqldump --single-transaction sends it).
-// A consistent snapshot is accepted but not provided: reads are read
-// committed.
 func (p *Parser) parseBegin() (*BeginStmt, error) {
 	stmt := &BeginStmt{}
 	p.advance() // consume BEGIN / START
@@ -800,6 +798,7 @@ func (p *Parser) parseBegin() (*BeginStmt, error) {
 				return nil, fmt.Errorf("expected SNAPSHOT, got %s", p.current().Literal)
 			}
 			p.advance()
+			stmt.ConsistentSnapshot = true
 		default:
 			return stmt, nil
 		}
