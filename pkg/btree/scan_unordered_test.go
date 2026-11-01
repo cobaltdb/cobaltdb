@@ -75,3 +75,58 @@ func TestUnorderedScansSeeEveryEntryOnce(t *testing.T) {
 		}
 	}
 }
+
+// Once a tree keeps its sorted key set, a full Scan reads keys from it
+// instead of sorting a copy of the tree; it must still see every write.
+func TestFullScanFromSortedKeys(t *testing.T) {
+	pool := storage.NewBufferPool(1024, storage.NewMemory())
+	tree, err := NewBTree(pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3000; i++ {
+		if err := tree.PutString(fmt.Sprintf("k%05d", i), []byte("v")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := tree.Scan([]byte("k01000"), []byte("k01001")); err != nil { // builds the key set
+		t.Fatal(err)
+	}
+	if !tree.sortedKeys.on.Load() {
+		t.Fatal("sorted key set not built")
+	}
+	for i := 0; i < 3000; i += 3 {
+		if err := tree.DeleteString(fmt.Sprintf("k%05d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tree.PutString("a-first", []byte("v")); err != nil {
+		t.Fatal(err)
+	}
+	if err := tree.PutString("z-last", []byte("v")); err != nil {
+		t.Fatal(err)
+	}
+	it, err := tree.Scan(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keys []string
+	for it.HasNext() {
+		k, _, err := it.NextString()
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys = append(keys, k)
+	}
+	if want := 2000 + 2; len(keys) != want {
+		t.Fatalf("full scan returned %d keys, want %d", len(keys), want)
+	}
+	if keys[0] != "a-first" || keys[len(keys)-1] != "z-last" {
+		t.Fatalf("ends %q..%q", keys[0], keys[len(keys)-1])
+	}
+	for i := 1; i < len(keys); i++ {
+		if keys[i-1] >= keys[i] {
+			t.Fatalf("keys out of order at %d: %q >= %q", i, keys[i-1], keys[i])
+		}
+	}
+}

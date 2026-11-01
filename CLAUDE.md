@@ -899,8 +899,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `Scan` with a start key (index lookups) builds the tree's sorted key set
   on first use (`keyOrder`, `pkg/btree/key_order.go`; every shard locked
   while it is built) and every write keeps it current afterwards; a range
-  covering under a quarter of the tree reads only its keys, anything wider
-  (and every scan of a tree without the set) walks all shards and sorts.
+  covering under a quarter of the tree reads only its keys, a full scan
+  reads them all in order, anything else (and every scan of a tree
+  without the set) walks all shards and sorts.
   A table tree builds it on its first primary-key range query
   (`BTree.KeysInRange`).
   Scans copy values into shared 16 KiB blocks (`valueArena`, capacity ==

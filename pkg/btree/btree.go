@@ -1706,8 +1706,14 @@ func (t *BTree) Scan(startKey, endKey []byte) (TreeIterator, error) {
 	if len(startKey) > 0 && !t.sortedKeys.on.Load() {
 		t.enableSortedKeys()
 	}
-	if (startKey != nil || endKey != nil) && t.sortedKeys.on.Load() {
-		if keys, ok := t.sortedKeys.rangeKeys(startKey, endKey, t.Size()/4); ok {
+	if t.sortedKeys.on.Load() {
+		// A full scan reads the keys in order rather than sorting a copy
+		// of the tree (over half of a full scan's time).
+		limit := t.Size() / 4
+		if startKey == nil && endKey == nil {
+			limit = -1
+		}
+		if keys, ok := t.sortedKeys.rangeKeys(startKey, endKey, limit); ok {
 			return t.scanKeys(keys, endKey)
 		}
 	}
