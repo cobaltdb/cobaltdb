@@ -2,7 +2,6 @@ package catalog
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -97,7 +96,15 @@ func (cat *Catalog) tryCountStarFastPath(stmt *query.SelectStmt, args []interfac
 
 	// Count rows by iterating B-tree keys
 	cat.selectScans.Add(1)
-	iter, err := tree.Scan(nil, nil)
+	if stmt.Where == nil && stmt.AsOf == nil {
+		if count, ok, err := countLiveRowsLocked(tree); err != nil {
+			return nil, nil, true, fmt.Errorf("count fast path: failed to scan table %s: %w", table.Name, err)
+		} else if ok {
+			return []string{colName}, [][]interface{}{{count}}, true, nil
+		}
+	}
+	// A count does not depend on row order.
+	iter, err := scanUnordered(tree)
 	if err != nil {
 		return nil, nil, true, fmt.Errorf("count fast path: failed to scan table %s: %w", table.Name, err)
 	}
@@ -120,12 +127,11 @@ func (cat *Catalog) tryCountStarFastPath(stmt *query.SelectStmt, args []interfac
 			// Fast path: no WHERE, no AS OF — skip all decoding, just count keys
 			// Soft-deleted rows still have B-tree entries, so we need a minimal check
 			// But for non-temporal queries, all live rows are visible
-			if len(valueData) > 0 && valueData[0] == '{' && json.Valid(valueData) {
-				// Check if row has non-zero DeletedAt via quick byte scan
-				if !bytesContainDeletedAt(valueData) {
+			if live, ok := rowLiveFast(valueData); ok {
+				if live {
 					count++
-					continue
 				}
+				continue
 			}
 			// Fallback to full decode for edge cases
 			_, live, err := decodeLiveRow(valueData, len(table.Columns))
@@ -284,11 +290,30 @@ func (cat *Catalog) trySimpleAggregateFastPath(stmt *query.SelectStmt, args []in
 
 	// MIN/MAX of an integer primary key without WHERE: the first live key
 	// from the matching end of the sorted keys (it scanned the table).
-	if len(specs) == 1 && stmt.Where == nil && (specs[0].funcName == "MIN" || specs[0].funcName == "MAX") &&
-		len(table.PrimaryKey) == 1 && strings.EqualFold(table.PrimaryKey[0], specs[0].colName) &&
-		table.Columns[specs[0].colIdx].Type == "INTEGER" {
-		if v, ok := cat.primaryKeyExtreme(table, tree, specs[0].colIdx, specs[0].funcName == "MAX"); ok {
-			return []string{specs[0].alias}, [][]interface{}{{v}}, true, nil
+	// Every item must be one (SELECT MIN(id), MAX(id) scanned too).
+	if stmt.Where == nil && len(table.PrimaryKey) == 1 {
+		pkExtremes := true
+		for _, spec := range specs {
+			if (spec.funcName != "MIN" && spec.funcName != "MAX") ||
+				!strings.EqualFold(table.PrimaryKey[0], spec.colName) || table.Columns[spec.colIdx].Type != "INTEGER" {
+				pkExtremes = false
+				break
+			}
+		}
+		if pkExtremes {
+			colNames := make([]string, len(specs))
+			resultRow := make([]interface{}, len(specs))
+			for i, spec := range specs {
+				v, ok := cat.primaryKeyExtreme(table, tree, spec.colIdx, spec.funcName == "MAX")
+				if !ok {
+					pkExtremes = false
+					break
+				}
+				colNames[i], resultRow[i] = spec.alias, v
+			}
+			if pkExtremes {
+				return colNames, [][]interface{}{resultRow}, true, nil
+			}
 		}
 	}
 
@@ -317,7 +342,21 @@ func (cat *Catalog) trySimpleAggregateFastPath(stmt *query.SelectStmt, args []in
 	if iter == nil {
 		cat.selectScans.Add(1)
 		var err error
-		if iter, err = tree.Scan(nil, nil); err != nil {
+		// COUNT, MIN and MAX, and SUM/AVG of integers, do not depend on
+		// the order of the rows; float sums do (in their last bits), so they
+		// keep the table order and stay reproducible.
+		orderFree := true
+		for _, spec := range specs {
+			if (spec.funcName == "SUM" || spec.funcName == "AVG") && table.Columns[spec.colIdx].Type != "INTEGER" {
+				orderFree = false
+			}
+		}
+		if orderFree {
+			iter, err = scanUnordered(tree)
+		} else {
+			iter, err = tree.Scan(nil, nil)
+		}
+		if err != nil {
 			return nil, nil, true, fmt.Errorf("aggregate fast path: failed to scan table %s: %w", table.Name, err)
 		}
 	}
@@ -343,8 +382,8 @@ func (cat *Catalog) trySimpleAggregateFastPath(stmt *query.SelectStmt, args []in
 			return nil, nil, true, fmt.Errorf("aggregate fast path: failed to read row in table %s: %w", table.Name, err)
 		}
 
-		if canUseByteFastPath && len(valueData) > 0 && valueData[0] == '{' && json.Valid(valueData) {
-			if bytesContainDeletedAt(valueData) {
+		if live, ok := rowLiveFast(valueData); canUseByteFastPath && ok {
+			if !live {
 				continue
 			}
 			// Try byte-level extraction; fall back to full decode on failure
@@ -508,6 +547,70 @@ func toFloat64Safe(v interface{}) (float64, bool) {
 // resurrecting a tombstone whose JSON column contains a zero "deleted_at"
 // (COUNT(*)/aggregates kept it). Inner quotes inside a JSON string value are
 // escaped, so text columns cannot produce a spurious match.
+// rowLiveFast reads whether a stored row is live without decoding it: ok is
+// false unless the row has the JSON row format, whose version object comes
+// last ({"data":[...],"version":{...,"deleted_at":N}}). Text values cannot
+// contain the key, since their quotes are escaped. Rows of other shapes
+// (binary rows, older formats) need decodeLiveRow.
+func rowLiveFast(data []byte) (live, ok bool) {
+	if len(data) < 2 || data[0] != '{' || data[len(data)-1] != '}' || data[len(data)-2] != '}' {
+		return false, false
+	}
+	idx := bytes.LastIndex(data, deletedAtKey)
+	if idx < 0 {
+		return false, false
+	}
+	pos := idx + len(deletedAtKey)
+	end := pos
+	for end < len(data) && data[end] >= '0' && data[end] <= '9' {
+		end++
+	}
+	if end == pos || end != len(data)-2 {
+		return false, false
+	}
+	// deleted_at 0 is a live row.
+	return end == pos+1 && data[pos] == '0', true
+}
+
+// countLiveRowsLocked counts a table tree's live rows without copying them
+// (ok false when the tree cannot be visited in place).
+func countLiveRowsLocked(tree btree.TreeStore) (count int64, ok bool, err error) {
+	v, isVisitor := tree.(interface {
+		ForEachLocked(fn func(key string, value []byte) bool) (bool, error)
+	})
+	if !isVisitor {
+		return 0, false, nil
+	}
+	allFast := true
+	ok, err = v.ForEachLocked(func(_ string, value []byte) bool {
+		live, fast := rowLiveFast(value)
+		if !fast {
+			allFast = false
+			return false
+		}
+		if live {
+			count++
+		}
+		return true
+	})
+	if err != nil || !ok || !allFast {
+		return 0, false, err
+	}
+	return count, true, nil
+}
+
+// scanUnordered returns an iterator over every entry of tree in any order:
+// cheaper than Scan(nil, nil), which sorts, for results that do not depend
+// on row order.
+func scanUnordered(tree btree.TreeStore) (btree.TreeIterator, error) {
+	if u, ok := tree.(interface {
+		ScanUnordered() (btree.TreeIterator, error)
+	}); ok {
+		return u.ScanUnordered()
+	}
+	return tree.Scan(nil, nil)
+}
+
 func bytesContainDeletedAt(data []byte) bool {
 	needle := deletedAtKey
 	idx := bytes.LastIndex(data, needle)
