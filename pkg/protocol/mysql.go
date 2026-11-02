@@ -767,6 +767,8 @@ func (s *MySQLServer) handleConnection(conn net.Conn) {
 type MySQLClient struct {
 	conn         net.Conn
 	reader       *bufio.Reader
+	batchWrites  bool   // collect response packets in out (handleCommand)
+	out          []byte // response packets not yet written
 	server       *MySQLServer
 	connID       uint32
 	ctx          context.Context
@@ -900,6 +902,11 @@ func (b *bufferedConn) Read(p []byte) (int, error) { return b.r.Read(p) }
 
 // readHandshakePacket reads one packet of the connection phase.
 func (c *MySQLClient) readHandshakePacket() ([]byte, error) {
+	// An authentication exchange inside a command (COM_CHANGE_USER) waits
+	// for the client's answer to what was batched.
+	if err := c.flushOutput(); err != nil {
+		return nil, err
+	}
 	header := make([]byte, 4)
 	if _, err := io.ReadFull(c.reader, header); err != nil {
 		return nil, err
@@ -1036,8 +1043,20 @@ func (c *MySQLClient) readHandshakeResponse() error {
 	return nil
 }
 
-// handleCommand handles a MySQL command
+// handleCommand handles a MySQL command. Its response packets are
+// collected and sent with one write (a result set used to cost two write
+// syscalls per row, 80% of a 100-row range query's time).
 func (c *MySQLClient) handleCommand() error {
+	c.batchWrites = true
+	err := c.handleCommandPacket()
+	c.batchWrites = false
+	if ferr := c.flushOutput(); err == nil {
+		err = ferr
+	}
+	return err
+}
+
+func (c *MySQLClient) handleCommandPacket() error {
 	if c.conn != nil {
 		if err := c.conn.SetReadDeadline(time.Now().Add(c.server.idleTimeout())); err != nil {
 			return err
@@ -1916,9 +1935,36 @@ func appendLenEncString(dst []byte, s string) []byte {
 }
 
 // writePacket writes a MySQL protocol packet
+// mysqlOutputFlushBytes is the size at which batched response packets are
+// written out before the command ends.
+const mysqlOutputFlushBytes = 64 << 10
+
+// flushOutput writes the batched response packets.
+func (c *MySQLClient) flushOutput() error {
+	if len(c.out) == 0 {
+		return nil
+	}
+	out := c.out
+	c.out = c.out[:0]
+	if cap(c.out) > 4*mysqlOutputFlushBytes {
+		c.out = nil // do not keep a large result's buffer per connection
+	}
+	if c.conn == nil {
+		return errors.New("mysql client connection is nil")
+	}
+	if err := c.conn.SetWriteDeadline(time.Now().Add(mysqlWriteTimeout)); err != nil {
+		return err
+	}
+	_, err := writeMySQLFull(c.conn, out)
+	return err
+}
+
 func (c *MySQLClient) writePacket(data []byte, sequence byte) error {
 	if c.conn == nil {
 		return errors.New("mysql client connection is nil")
+	}
+	if c.batchWrites {
+		return c.batchPacket(data, sequence)
 	}
 	if err := c.conn.SetWriteDeadline(time.Now().Add(mysqlWriteTimeout)); err != nil {
 		return err
@@ -1960,9 +2006,41 @@ func (c *MySQLClient) writePacket(data []byte, sequence byte) error {
 	}
 }
 
+// batchPacket appends a packet (split like writePacket) to the output
+// batch, writing the batch out once it is large.
+func (c *MySQLClient) batchPacket(data []byte, sequence byte) error {
+	offset := 0
+	seq := sequence
+	for {
+		chunkLen := min(len(data)-offset, maxMySQLPayloadSize)
+		var header [4]byte
+		binary.LittleEndian.PutUint32(header[:], mysqlPacketLength(chunkLen))
+		header[3] = seq
+		c.out = append(c.out, header[:]...)
+		c.out = append(c.out, data[offset:offset+chunkLen]...)
+		if len(c.out) >= mysqlOutputFlushBytes {
+			if err := c.flushOutput(); err != nil {
+				return err
+			}
+		}
+		offset += chunkLen
+		if offset >= len(data) {
+			if chunkLen == maxMySQLPayloadSize {
+				return c.writeEmptyPacket(seq + 1)
+			}
+			return nil
+		}
+		seq++
+	}
+}
+
 func (c *MySQLClient) writeEmptyPacket(sequence byte) error {
 	var header [4]byte
 	header[3] = sequence
+	if c.batchWrites {
+		c.out = append(c.out, header[:]...)
+		return nil
+	}
 	_, err := writeMySQLFull(c.conn, header[:])
 	return err
 }
