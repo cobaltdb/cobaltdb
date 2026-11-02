@@ -98,4 +98,26 @@ func TestMySQLResultSetIsWrittenInOneBatch(t *testing.T) {
 			t.Errorf("binary=%v: %d writes for a 200-row result, want one per command", interpolate, got)
 		}
 	}
+
+	// A result past the 64 KiB batch is written in parts and arrives whole.
+	var total, n int
+	rows, err := conn.QueryContext(ctx, "SELECT REPEAT(c, 400) FROM r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		total += len(v)
+		n++
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	rows.Close()
+	if n != 200 || total != 200*7*400 {
+		t.Fatalf("large result: %d rows, %d bytes", n, total)
+	}
 }
