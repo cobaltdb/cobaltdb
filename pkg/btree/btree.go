@@ -1202,6 +1202,10 @@ func (t *BTree) flushInternal() error {
 // flushLocked is the body of flushInternal; the caller must hold t.flushMu.
 // evictToMakeSpace calls it directly while already holding flushMu for its
 // safe-to-evict check.
+// maxRetainedFlushBuf is the largest serialization buffer a tree keeps
+// for its next flush.
+const maxRetainedFlushBuf = 256 << 10
+
 func (t *BTree) flushLocked() (err error) {
 	if t.loadErr != nil {
 		return t.loadErr
@@ -1249,6 +1253,14 @@ func (t *BTree) flushLocked() (err error) {
 		flushTestPanicHook()
 	}
 	t.flushBuf.Reset()
+	// The buffer holds the whole serialized tree; keeping it between
+	// flushes doubled the memory of every flushed tree (384 MB of a 1M-row
+	// sysbench database). lastFlushLen still sizes the next one at once.
+	defer func() {
+		if t.flushBuf.Cap() > maxRetainedFlushBuf {
+			t.flushBuf = new(bytes.Buffer)
+		}
+	}()
 	var count uint32
 	var lenBuf [4]byte
 	writeEntry := func(k string, v []byte) error {

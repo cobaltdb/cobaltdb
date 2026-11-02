@@ -883,6 +883,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   COMMIT); callers read candidates through the pending writes. A DELETE
   by key records a missing row as a nil read, so a concurrent insert of
   it fails the transaction (`txn.ErrConflict`), not with a duplicate key.
+  LIMIT 0 reads no table (`limitIsZero`: `scanTableRows`, the
+  aggregate path and `joinMainRowsByIndex`; a COM_STMT_PREPARE probe runs
+  with NULL parameters, so no index applies), and `joinRowsByIndex`
+  answers an INNER/LEFT join of no left rows without reading the table.
   `ORDER BY <integer PK> [DESC] LIMIT n` (no GROUP BY, DISTINCT,
   windows, aggregates, joins or RLS) walks the table tree's sorted keys
   (`orderedPKCandidates`, `BTree.KeysPage`) until n+offset rows pass the
@@ -929,6 +933,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   without the set) walks all shards and sorts.
   A table tree builds it on its first primary-key range query
   (`BTree.KeysInRange`).
+  A flush serializes the whole tree into `flushBuf`, which is dropped
+  afterwards when over 256 KiB (`maxRetainedFlushBuf`; `lastFlushLen`
+  sizes the next one), or every tree held a second copy of itself.
+  Statements longer than 32 KiB (`maxCachedStatementBytes`, bulk INSERTs)
+  bypass the statement and plan caches.
   Scans copy values into shared 16 KiB blocks (`valueArena`, capacity ==
   length per value so a caller's append cannot clobber a neighbor) and
   sort large results in parallel runs (`sortPairs`,

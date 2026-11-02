@@ -124,9 +124,19 @@ func (c *Catalog) computeAggregatesWithGroupBy(table *TableDef, stmt *query.Sele
 	// returned an empty result.
 	if hasPhysicalTree || table.Type == "foreign" {
 		// Materialize all raw values first, merging committed data with pending
-		// buffered writes for read-your-writes visibility.
+		// buffered writes for read-your-writes visibility. LIMIT 0 (a MySQL
+		// COM_STMT_PREPARE probe, run with NULL parameters so no index
+		// applies) groups no rows: reading the table copied all of it for
+		// every connection that prepared an aggregate.
 		var allValues [][]byte
-		effectiveData, indexed, err := c.effectiveTableDataForWhere(table, stmt, args)
+		var effectiveData map[string][]byte
+		var indexed bool
+		var err error
+		if c.limitIsZero(stmt, args) {
+			indexed = true
+		} else {
+			effectiveData, indexed, err = c.effectiveTableDataForWhere(table, stmt, args)
+		}
 		if err == nil && !indexed {
 			c.selectScans.Add(1)
 			effectiveData, err = c.getEffectiveTableData(table)

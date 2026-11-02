@@ -63,7 +63,17 @@ func (c *Catalog) joinBaseTable(ref *query.TableRef) *TableDef {
 // give for stmt's WHERE (RLS applied); ok is false when the WHERE has no
 // usable shape for it.
 func (c *Catalog) joinMainRowsByIndex(stmt *query.SelectStmt, args []interface{}) ([]ColumnDef, [][]interface{}, bool, error) {
-	if stmt.Where == nil || stmt.AsOf != nil {
+	if stmt.AsOf != nil {
+		return nil, nil, false, nil
+	}
+	// LIMIT 0 (a COM_STMT_PREPARE probe) needs the columns only; with no
+	// main rows, INNER and LEFT joins read nothing either.
+	if c.limitIsZero(stmt, args) {
+		if table := c.joinBaseTable(stmt.From); table != nil {
+			return table.Columns, nil, true, nil
+		}
+	}
+	if stmt.Where == nil {
 		return nil, nil, false, nil
 	}
 	table := c.joinBaseTable(stmt.From)
@@ -93,6 +103,9 @@ func (c *Catalog) joinRowsByIndex(join *query.JoinClause, left [][]interface{}, 
 	table := c.joinBaseTable(join.Table)
 	if table == nil {
 		return nil, nil, false, nil
+	}
+	if len(left) == 0 { // an INNER or LEFT join of no rows matches nothing
+		return table.Columns, nil, true, nil
 	}
 	alias := join.Table.Name
 	if join.Table.Alias != "" {

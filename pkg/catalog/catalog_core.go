@@ -1222,7 +1222,7 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 			isMV = true
 		}
 	}
-	if !useIndex && !isMV {
+	if !useIndex && !isMV && !cat.limitIsZero(stmt, args) {
 		cat.selectScans.Add(1)
 	}
 	canUnlock := canReleaseLock && !hasSubqueries(stmt)
@@ -1259,6 +1259,21 @@ func (cat *Catalog) scanTableRowsWithSnapshot(snap TableSnapshot, stmt *query.Se
 	return cat.scanTableRows(snap.Def, stmt, args, snap.Columns, hasWindowFuncs, queryTime, trees, snap.IndexMatches, snap.UseIndex, mvRows, isMV, parallelWorkers, parallelThreshold)
 }
 
+// limitIsZero reports a SELECT with LIMIT 0, which returns no rows
+// whatever else it does (LIMIT applies after grouping, sorting and
+// DISTINCT), so its paths need not read the table.
+func (cat *Catalog) limitIsZero(stmt *query.SelectStmt, args []interface{}) bool {
+	if stmt.Limit == nil {
+		return false
+	}
+	v, err := evaluateExpression(cat, nil, nil, stmt.Limit, args)
+	if err != nil {
+		return false
+	}
+	n, ok := toInt(v)
+	return ok && n == 0
+}
+
 // scanTableRows reads rows from the table using index lookup, materialized view data, or full scan.
 func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args []interface{}, selectCols []selectColInfo, hasWindowFuncs bool, queryTime time.Time, trees []btree.TreeStore, indexMatches []string, useIndex bool, mvRows [][]interface{}, isMV bool, parallelWorkers int, parallelThreshold int) ([][]interface{}, [][]interface{}, error) {
 	cc := cat.newCancelCheck()
@@ -1272,12 +1287,8 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 	// LIMIT 0 returns no rows whatever else the query does (LIMIT applies
 	// after sorting, grouping and DISTINCT), so nothing is read. A MySQL
 	// COM_STMT_PREPARE learns a query's columns this way (DB.PrepareColumns).
-	if stmt.Limit != nil {
-		if v, err := evaluateExpression(cat, nil, nil, stmt.Limit, args); err == nil {
-			if n, ok := toInt(v); ok && n == 0 {
-				return nil, nil, nil
-			}
-		}
+	if cat.limitIsZero(stmt, args) {
+		return nil, nil, nil
 	}
 
 	// Compute early termination limit for LIMIT/OFFSET without ORDER BY/DISTINCT/window.

@@ -81,6 +81,24 @@ func (db *DB) RegisterFDW(name string, factory func() fdw.ForeignDataWrapper) {
 
 // getPreparedStatement returns a cached prepared statement or parses and caches it
 
+// maxCachedStatementBytes is the longest statement text the statement and
+// plan caches keep.
+const maxCachedStatementBytes = 32 << 10
+
+// parseUncached parses sql with the database's parser options.
+func (db *DB) parseUncached(sql string) (query.Statement, error) {
+	parse := query.Parse
+	if db.options.Security.StrictSQLParsing {
+		parse = query.ParseStrict
+	}
+	stmt, err := parse(sql)
+	if err != nil {
+		return nil, err
+	}
+	annotateDDLRawSQL(stmt, sql)
+	return stmt, nil
+}
+
 func (db *DB) getPreparedStatement(sql string, args ...interface{}) (query.Statement, error) {
 	// Reject a query with fewer bind arguments than positional `?` placeholders.
 	// Without this, an unbound placeholder evaluates to a fail-closed NULL and the
@@ -94,6 +112,12 @@ func (db *DB) getPreparedStatement(sql string, args ...interface{}) (query.State
 	// variable store; a cached one would carry values between executions.
 	if query.AssignsUserVariables(sql) {
 		return query.Parse(sql)
+	}
+	// A long statement (a bulk INSERT with its values inline) is hardly ever
+	// run again with the same text, and its AST is several times its size:
+	// caching them kept about 600 MB of a sysbench data load alive.
+	if len(sql) > maxCachedStatementBytes {
+		return db.parseUncached(sql)
 	}
 
 	// First check plan cache if enabled (more sophisticated caching with size limits)
@@ -122,15 +146,10 @@ func (db *DB) getPreparedStatement(sql string, args ...interface{}) (query.State
 	}
 
 	// Parse and cache
-	parse := query.Parse
-	if db.options.Security.StrictSQLParsing {
-		parse = query.ParseStrict
-	}
-	parsedStmt, err := parse(sql)
+	parsedStmt, err := db.parseUncached(sql)
 	if err != nil {
 		return nil, err
 	}
-	annotateDDLRawSQL(parsedStmt, sql)
 
 	// Cache in plan cache if enabled
 	if db.planCache != nil {
