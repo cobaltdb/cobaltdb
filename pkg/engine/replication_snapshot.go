@@ -265,7 +265,7 @@ func (db *DB) resetWALForSnapshotLocked() error {
 	}
 	switch db.options.CoreStorage.SyncMode {
 	case SyncNormal:
-		wal.EnableGroupCommit(0, 5*time.Millisecond)
+		wal.EnableAdaptiveGroupCommit()
 	case SyncOff:
 		wal.EnableGroupCommit(0, 0)
 	}

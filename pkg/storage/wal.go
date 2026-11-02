@@ -159,6 +159,11 @@ type WAL struct {
 	batchSize          int
 	syncInterval       time.Duration
 	stopGC             chan struct{}
+	// adaptiveSync selects leader-based group commit
+	// (EnableAdaptiveGroupCommit); syncLeader is set while a goroutine
+	// runs sync rounds for the registered waiters.
+	adaptiveSync bool
+	syncLeader   bool
 }
 
 type walFile interface {
@@ -674,13 +679,14 @@ func (w *WAL) finishBatchSync() error {
 		w.groupCommitMu.Unlock()
 		return w.Sync()
 	}
-	if w.syncInterval <= 0 && w.batchSize <= 0 {
+	if w.syncInterval <= 0 && w.batchSize <= 0 && !w.adaptiveSync {
 		w.groupCommitMu.Unlock()
 		return nil // SyncOff: do not wait for a background sync
 	}
 
 	done := make(chan error, 1)
 	w.pendingSyncs = append(w.pendingSyncs, done)
+	w.startSyncLeaderLocked()
 	if w.batchSize > 0 && len(w.pendingSyncs) >= w.batchSize {
 		w.groupCommitMu.Unlock()
 		_ = w.flushPendingLocked()
@@ -919,12 +925,17 @@ func (w *WAL) Sync() error {
 // sync. If batchSize <= 0, only the ticker (or explicit Sync/close) triggers
 // a sync.
 func (w *WAL) EnableGroupCommit(batchSize int, interval time.Duration) {
+	w.enableGroupCommit(batchSize, interval, false)
+}
+
+func (w *WAL) enableGroupCommit(batchSize int, interval time.Duration, adaptive bool) {
 	w.groupCommitMu.Lock()
 	defer w.groupCommitMu.Unlock()
 	if w.stopGC != nil {
 		close(w.stopGC)
 		w.stopGC = nil
 	}
+	w.adaptiveSync = adaptive
 	w.groupCommitEnabled = true
 	w.batchSize = batchSize
 	w.syncInterval = interval
@@ -955,6 +966,7 @@ func (w *WAL) DisableGroupCommit() {
 		return
 	}
 	w.groupCommitEnabled = false
+	w.adaptiveSync = false
 	// flushPendingLocked acquires groupCommitMu itself, so release first.
 	w.groupCommitMu.Unlock()
 	_ = w.flushPendingLocked()
@@ -986,13 +998,14 @@ func (w *WAL) groupCommitAppend(record *WALRecord) error {
 	}
 
 	// SyncOff mode: don't wait for background sync
-	if w.syncInterval <= 0 && w.batchSize <= 0 {
+	if w.syncInterval <= 0 && w.batchSize <= 0 && !w.adaptiveSync {
 		w.groupCommitMu.Unlock()
 		return nil
 	}
 
 	done := make(chan error, 1)
 	w.pendingSyncs = append(w.pendingSyncs, done)
+	w.startSyncLeaderLocked()
 
 	// Trigger immediate sync if batch is full
 	if w.batchSize > 0 && len(w.pendingSyncs) >= w.batchSize {
@@ -1055,6 +1068,49 @@ func (w *WAL) popPendingSyncs() []chan error {
 func signalPendingSyncs(pending []chan error, syncErr error) {
 	for _, done := range pending {
 		done <- syncErr
+	}
+}
+
+// EnableAdaptiveGroupCommit turns on leader-based group commit: an Append
+// that finds no sync running starts one at once, and Appends arriving while
+// it runs wait for the next sync, which covers all of them. Every Append
+// still returns only after its record is fsynced, but a lone writer does
+// not wait for a timer (the ticker mode, EnableGroupCommit with an
+// interval, made every autocommit write wait for it: 5 ms each), and
+// concurrent writers share fsyncs.
+func (w *WAL) EnableAdaptiveGroupCommit() {
+	w.enableGroupCommit(0, 0, true)
+}
+
+// AdaptiveGroupCommit reports whether leader-based group commit is on.
+func (w *WAL) AdaptiveGroupCommit() bool {
+	w.groupCommitMu.Lock()
+	defer w.groupCommitMu.Unlock()
+	return w.adaptiveSync
+}
+
+// startSyncLeaderLocked starts a sync goroutine unless one is running.
+// Called with groupCommitMu held after registering a waiter.
+func (w *WAL) startSyncLeaderLocked() {
+	if !w.adaptiveSync || w.syncLeader {
+		return
+	}
+	w.syncLeader = true
+	go w.syncRounds()
+}
+
+// syncRounds syncs the WAL until no waiter is left: each round covers the
+// records of every waiter registered before it started.
+func (w *WAL) syncRounds() {
+	for {
+		_ = w.flushPendingLocked()
+		w.groupCommitMu.Lock()
+		if len(w.pendingSyncs) == 0 {
+			w.syncLeader = false
+			w.groupCommitMu.Unlock()
+			return
+		}
+		w.groupCommitMu.Unlock()
 	}
 }
 

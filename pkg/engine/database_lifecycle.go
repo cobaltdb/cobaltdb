@@ -768,7 +768,7 @@ func (db *DB) createNew() error {
 
 		switch db.options.CoreStorage.SyncMode {
 		case SyncNormal:
-			wal.EnableGroupCommit(0, 5*time.Millisecond)
+			wal.EnableAdaptiveGroupCommit()
 		case SyncOff:
 			wal.EnableGroupCommit(0, 0)
 		}
@@ -994,7 +994,7 @@ func (db *DB) loadExisting() error {
 		// Enable group commit based on SyncMode
 		switch db.options.CoreStorage.SyncMode {
 		case SyncNormal:
-			wal.EnableGroupCommit(0, 5*time.Millisecond)
+			wal.EnableAdaptiveGroupCommit()
 		case SyncOff:
 			wal.EnableGroupCommit(0, 0)
 		default: // SyncFull

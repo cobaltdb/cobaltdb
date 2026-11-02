@@ -964,7 +964,7 @@ go run cmd/demo/main.go
 - [x] **8 Security Fixes** - Password logging, crypto/rand, SQL injection, TLS hardening
 - [x] **MVCC Multi-Writer** - Concurrent transaction support with adaptive commit locking
 - [x] **Catalog Optimizations** - Reduced lock contention, batch operations, faster scans
-- [x] **WAL Improvements** - 64KB→1MB buffer, 5ms group commit, reduced allocations
+- [x] **WAL Improvements** - 64KB→1MB buffer, leader-based group commit, reduced allocations
 - [x] **BTree Optimizations** - LRU improvements, parallel flush, incremental checkpoint
 - [x] **Go 1.24+ Compatibility** - t.Context() updates, sync.Pool optimizations
 - [x] **7,100+ Test Functions** - `pkg/...` coverage currently measures 86.3% overall
