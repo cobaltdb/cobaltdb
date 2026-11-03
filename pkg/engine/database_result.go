@@ -732,8 +732,10 @@ func (tx *Tx) Commit() error {
 
 		// Commit in catalog (conflict detection, WAL write, apply buffered writes)
 		if err := tx.db.catalog.CommitTransaction(); err != nil {
-			if rbErr := tx.db.catalog.RollbackTransaction(); rbErr != nil {
-				_ = rbErr
+			// A commit applied but not made durable has finished; only a
+			// commit that failed before applying leaves state to discard.
+			if tx.db.catalog.IsTransactionActive() {
+				_ = tx.db.catalog.RollbackTransaction()
 			}
 			tx.db.replTxnDiscard(tx.txn.ID)
 			return false, fmt.Errorf("commit transaction failed: %w", err)

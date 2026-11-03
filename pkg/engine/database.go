@@ -516,9 +516,14 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 					// failed statement's writes still buffered. Without this
 					// rollback the next statement on the same connection would see
 					// phantom uncommitted rows and run inside a leaked implicit
-					// transaction. Roll back to restore atomicity.
-					if rbErr := db.catalog.RollbackTransaction(); rbErr != nil {
-						err = fmt.Errorf("%w; rollback after failed commit failed: %v", err, rbErr)
+					// transaction. Roll back to restore atomicity. A commit
+					// that was applied but not made durable
+					// (catalog.ErrCommitNotDurable) has finished: nothing is
+					// left to roll back.
+					if db.catalog.IsTransactionActive() {
+						if rbErr := db.catalog.RollbackTransaction(); rbErr != nil {
+							err = fmt.Errorf("%w; rollback after failed commit failed: %v", err, rbErr)
+						}
 					}
 				}
 			}
@@ -712,6 +717,8 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 				if rbErr := db.catalog.RollbackTransaction(); rbErr != nil {
 					commitErr = fmt.Errorf("%w; rollback failed: %v", commitErr, rbErr)
 				}
+				db.replTxnDiscard(txnID)
+			} else if errors.Is(commitErr, catalog.ErrCommitNotDurable) {
 				db.replTxnDiscard(txnID)
 			}
 			return Result{}, commitErr

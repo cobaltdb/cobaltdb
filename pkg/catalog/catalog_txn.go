@@ -515,7 +515,38 @@ type pendingIdxOp struct {
 	value    []byte
 }
 
+// CommitTransaction validates, logs and applies the current transaction.
 func (c *Catalog) CommitTransaction() error {
+	var durable func() error
+	if err := c.commitTransaction(&durable); err != nil {
+		return err
+	}
+	// The commit is applied and its locks (commit shards, forUpdateMu) are
+	// released: wait for its WAL records here, so commits touching the
+	// same rows or shards do not queue behind each other's fsync. Other
+	// sessions may read the rows before they are durable, as in InnoDB;
+	// a commit that read them is logged after them, and a failed sync
+	// fails the WAL for good (storage.ErrWALFailed), so it is never
+	// durable without them.
+	if durable != nil {
+		if err := durable(); err != nil {
+			return fmt.Errorf("%w: %w", ErrCommitNotDurable, err)
+		}
+	}
+	return nil
+}
+
+// ErrCommitNotDurable is returned by CommitTransaction when the commit was
+// applied but its WAL records could not be made durable. The WAL has
+// failed (storage.ErrWALFailed) and refuses further writes; the database
+// must be reopened, after which the commit may or may not be present.
+// The transaction is finished either way: do not roll it back.
+var ErrCommitNotDurable = errors.New("commit applied but not durable")
+
+// commitTransaction validates and applies the transaction; *durable
+// receives the wait for its WAL records, called once all locks are
+// released.
+func (c *Catalog) commitTransaction(durable *func() error) error {
 	ts := c.getCurrentTxn()
 
 	// Without a WAL, autocommit writes bypass the transaction machinery and
@@ -585,10 +616,12 @@ func (c *Catalog) CommitTransaction() error {
 					}
 				}
 
-				if err := mt.Commit(); err != nil {
+				wait, err := mt.CommitDeferred()
+				if err != nil {
 					c.commitMu[shard].Unlock()
 					return fmt.Errorf("txn manager commit: %w", err)
 				}
+				*durable = wait
 				// One row and no index update: a single tree write, which
 				// readers see whole without an apply guard.
 
@@ -703,7 +736,7 @@ func (c *Catalog) CommitTransaction() error {
 
 				// Lock all touched shards in sorted order, validate, commit through
 				// the Manager, apply writes, then unlock.
-				if err := c.applyCommittedBatchWrites(ts, mt, vecSnap, uniqSnap, tableKeys, tableVals, idxPuts, idxPutVals, idxDels, tableTrees, indexTrees, shardSet); err != nil {
+				if err := c.applyCommittedBatchWrites(ts, mt, durable, vecSnap, uniqSnap, tableKeys, tableVals, idxPuts, idxPutVals, idxDels, tableTrees, indexTrees, shardSet); err != nil {
 					return err
 				}
 			}
@@ -753,6 +786,7 @@ func (c *Catalog) CommitTransaction() error {
 func (c *Catalog) applyCommittedBatchWrites(
 	ts *catalogTxnState,
 	mt *txn.Transaction,
+	durable *func() error,
 	vecSnap *vectorCommitSnapshot,
 	uniqSnap *uniqueCommitSnapshot,
 	tableKeys map[string][][]byte,
@@ -822,9 +856,12 @@ func (c *Catalog) applyCommittedBatchWrites(
 		return err
 	}
 
-	if err := mt.Commit(); err != nil {
+	wait, err := mt.CommitDeferred()
+	if err != nil {
 		return fmt.Errorf("txn manager commit: %w", err)
 	}
+	// The caller waits for durability after the locks are released.
+	*durable = wait
 	// Readers see this commit whole (catalog_apply_guard.go): marked
 	// after the WAL write, for the tree writes only.
 	defer c.beginApplyPending(ts)()
@@ -1132,14 +1169,18 @@ func (c *Catalog) RollbackTransaction() error {
 		ts.writtenTrees.Store(nil)
 	}
 
+	// The rollback record is advisory (recovery drops a transaction
+	// without a commit record), so failing to log it must not stop the
+	// rollback: returning early left the transaction open on the
+	// goroutine, and every later BEGIN on the connection failed with
+	// "transaction already in progress" (a failed WAL refuses appends).
+	var walErr error
 	if c.wal != nil && ts != nil && ts.txnActive {
 		record := &storage.WALRecord{
 			TxnID: ts.txnID,
 			Type:  storage.WALRollback,
 		}
-		if err := c.wal.Append(record); err != nil {
-			return err
-		}
+		walErr = c.wal.Append(record)
 	}
 
 	undoLog := c.getCurrentTxnUndoLog()
@@ -1201,7 +1242,7 @@ func (c *Catalog) RollbackTransaction() error {
 			if ts != nil {
 				c.putTxnState(ts)
 			}
-			return rollbackErr
+			return errors.Join(rollbackErr, walErr)
 		}
 	}
 
@@ -1220,7 +1261,7 @@ func (c *Catalog) RollbackTransaction() error {
 	if ts != nil {
 		c.putTxnState(ts)
 	}
-	return nil
+	return walErr
 }
 
 // replayUndoLog replays undo log entries in reverse from startIdx down to endIdx (inclusive).

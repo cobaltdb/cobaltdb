@@ -20,6 +20,11 @@ var (
 	ErrWALClosed                = errors.New("WAL is closed")
 	ErrInvalidWALRecord         = errors.New("invalid WAL record")
 	ErrInvalidWALRecoveryTarget = errors.New("invalid WAL recovery target")
+	// ErrWALFailed reports that a write or fsync of the log failed earlier.
+	// The log refuses every later append, sync and checkpoint (see
+	// WAL.failure); the database has to be reopened, which recovers from
+	// the data file and the log as they are on disk.
+	ErrWALFailed = errors.New("WAL failed; reopen the database")
 )
 
 // walBatchBufPool provides 2 KB reusable buffers for WAL AppendBatch fast path.
@@ -164,6 +169,15 @@ type WAL struct {
 	// runs sync rounds for the registered waiters.
 	adaptiveSync bool
 	syncLeader   bool
+
+	// failure is set, under mu, by the first failed flush or fsync and
+	// returned by every later append, sync and checkpoint. After a failed
+	// fsync the kernel may have dropped the dirty pages and report the
+	// next fsync as successful, so retrying would acknowledge commits
+	// whose records are lost ("fsyncgate"); and commits apply their rows
+	// before their records are synced (AppendBatchDeferred), so a later
+	// commit that read such a row must not become durable without it.
+	failure error
 }
 
 type walFile interface {
@@ -179,6 +193,22 @@ type walFile interface {
 
 var walOpenFile = func(path string, flag int, perm os.FileMode) (walFile, error) {
 	return os.OpenFile(path, flag, perm) // #nosec G304 -- OS seam for the WAL file; path is the operator-configured database path, validated (Clean + symlink rejection) by the caller.
+}
+
+// failLocked records err as the log's failure (the first one wins) and
+// returns the failure. Callers hold w.mu.
+func (w *WAL) failLocked(err error) error {
+	if w.failure == nil {
+		w.failure = fmt.Errorf("%w: %w", ErrWALFailed, err)
+	}
+	return w.failure
+}
+
+// Failure returns the error that failed the log, or nil.
+func (w *WAL) Failure() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.failure
 }
 
 func writeWALFull(writer io.Writer, data []byte) error {
@@ -572,9 +602,25 @@ func (w *WAL) AppendBatchWithoutSync(records []*WALRecord) error {
 // by ~2-3x for the common two-record transaction compared with calling
 // appendInternal repeatedly inside the lock.
 func (w *WAL) AppendBatch(records []*WALRecord) error {
+	wait, err := w.AppendBatchDeferred(records)
+	if err != nil {
+		return err
+	}
+	return wait()
+}
+
+// AppendBatchDeferred writes records like AppendBatch but returns before
+// they are durable: wait blocks until they are (what AppendBatch would
+// have waited for) and must be called before the commit is acknowledged.
+// A commit appends under its locks and waits after releasing them, so
+// commits touching the same rows do not queue behind each other's fsync.
+// The log keeps records in append order and a failed sync fails it for
+// good (failure), so a commit that saw another's rows is durable only if
+// that one is.
+func (w *WAL) AppendBatchDeferred(records []*WALRecord) (wait func() error, err error) {
 	for _, r := range records {
 		if err := validateRecordSize(r); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	w.mu.Lock()
@@ -604,10 +650,14 @@ func (w *WAL) AppendBatch(records []*WALRecord) error {
 		}
 		// batchRecordsFitPooledBuffer already proved totalSize fits batchBuf.
 		w.mu.Lock()
-		if w.file == nil {
+		if w.file == nil || w.failure != nil {
+			err := w.failure
+			if w.file == nil {
+				err = ErrWALClosed
+			}
 			w.mu.Unlock()
 			walBatchBufPool.Put(bp)
-			return ErrWALClosed
+			return nil, err
 		}
 		lsn := w.lsn
 		for i := range records {
@@ -621,25 +671,30 @@ func (w *WAL) AppendBatch(records []*WALRecord) error {
 			binary.LittleEndian.PutUint32(batchBuf[crcOff:], crcHash)
 		}
 		if err := writeWALFull(w.bufWriter, batchBuf[:totalSize]); err != nil {
+			err = w.failLocked(err)
 			w.mu.Unlock()
 			walBatchBufPool.Put(bp)
-			return err
+			return nil, err
 		}
 		w.lsn = lsn
 		w.mu.Unlock()
 		walBatchBufPool.Put(bp)
-		return w.finishBatchSync()
+		return w.batchDurability(), nil
 	}
 
 	formatted, lsnOffsets, err := w.formatBatch(records, cipherSnapshot)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	w.mu.Lock()
-	if w.file == nil {
+	if w.file == nil || w.failure != nil {
+		err := w.failure
+		if w.file == nil {
+			err = ErrWALClosed
+		}
 		w.mu.Unlock()
-		return ErrWALClosed
+		return nil, err
 	}
 	lsn := w.lsn
 	for _, off := range lsnOffsets {
@@ -657,31 +712,32 @@ func (w *WAL) AppendBatch(records []*WALRecord) error {
 		off = crcOff + 4
 	}
 	if err := writeWALFull(w.bufWriter, formatted); err != nil {
+		err = w.failLocked(err)
 		w.mu.Unlock()
-		return err
+		return nil, err
 	}
 	w.lsn = lsn
 	w.mu.Unlock()
-	return w.finishBatchSync()
+	return w.batchDurability(), nil
 }
 
-// finishBatchSync applies AppendBatch's post-write durability semantics. It
-// mirrors groupCommitAppend so the batch commit path (used by the txn manager
-// for WALCommit/WALUpdateCommit) is as durable as the single-record path:
-// without group commit it fsyncs immediately; with group commit it registers
-// for the batch fsync and blocks until that fsync completes, instead of
-// returning before the commit record is durable. SyncOff (no interval, no batch
-// size) returns immediately. Must be called AFTER w.mu is released and the
-// records are already in w.bufWriter.
-func (w *WAL) finishBatchSync() error {
+// batchDurability returns the wait for AppendBatch's post-write durability.
+// It mirrors groupCommitAppend so the batch commit path (used by the txn
+// manager for WALCommit/WALUpdateCommit) is as durable as the single-record
+// path: without group commit the wait fsyncs; with group commit it registers
+// for the batch fsync now (a leader sync may start at once) and the wait
+// blocks until that fsync completes. SyncOff (no interval, no batch size)
+// waits for nothing. Must be called AFTER w.mu is released and the records
+// are already in w.bufWriter.
+func (w *WAL) batchDurability() func() error {
 	w.groupCommitMu.Lock()
 	if !w.groupCommitEnabled {
 		w.groupCommitMu.Unlock()
-		return w.Sync()
+		return w.Sync
 	}
 	if w.syncInterval <= 0 && w.batchSize <= 0 && !w.adaptiveSync {
 		w.groupCommitMu.Unlock()
-		return nil // SyncOff: do not wait for a background sync
+		return noDurabilityWait // SyncOff: do not wait for a background sync
 	}
 
 	done := make(chan error, 1)
@@ -694,11 +750,15 @@ func (w *WAL) finishBatchSync() error {
 		w.groupCommitMu.Unlock()
 	}
 
-	if err := <-done; err != nil {
-		return fmt.Errorf("group commit failed: %w", err)
+	return func() error {
+		if err := <-done; err != nil {
+			return fmt.Errorf("group commit failed: %w", err)
+		}
+		return nil
 	}
-	return nil
 }
+
+func noDurabilityWait() error { return nil }
 
 // formatBatch serialises records into a contiguous byte slice.  LSN and CRC
 // fields are left as zeroes; the caller must patch the LSNs and then compute
@@ -821,6 +881,9 @@ func (w *WAL) appendInternal(record *WALRecord, sync bool) error {
 	if w.file == nil {
 		return ErrWALClosed
 	}
+	if w.failure != nil {
+		return w.failure
+	}
 	if err := validateEncryptedRecordSize(record, w.cipher); err != nil {
 		return err
 	}
@@ -886,9 +949,11 @@ func (w *WAL) appendInternal(record *WALRecord, sync bool) error {
 	// Sync if requested (for commit records or explicit sync)
 	if sync {
 		if err := w.bufWriter.Flush(); err != nil {
-			return err
+			return w.failLocked(err)
 		}
-		return w.file.Sync()
+		if err := w.file.Sync(); err != nil {
+			return w.failLocked(err)
+		}
 	}
 
 	return nil
@@ -902,10 +967,12 @@ func (w *WAL) Sync() error {
 	var syncErr error
 	if w.file == nil {
 		syncErr = ErrWALClosed
+	} else if w.failure != nil {
+		syncErr = w.failure
 	} else if err := w.bufWriter.Flush(); err != nil {
-		syncErr = err
+		syncErr = w.failLocked(err)
 	} else if err := w.file.Sync(); err != nil {
-		syncErr = err
+		syncErr = w.failLocked(err)
 	}
 	w.mu.Unlock()
 
@@ -1035,20 +1102,25 @@ func (w *WAL) flushPendingLocked() error {
 	var flushErr error
 	var file walFile
 	w.mu.Lock()
-	if w.file != nil {
+	switch {
+	case w.file == nil:
+		flushErr = ErrWALClosed
+	case w.failure != nil:
+		flushErr = w.failure
+	default:
 		if err := w.bufWriter.Flush(); err != nil {
-			flushErr = fmt.Errorf("WAL flush: %w", err)
+			flushErr = w.failLocked(fmt.Errorf("WAL flush: %w", err))
 		} else {
 			file = w.file
 		}
-	} else {
-		flushErr = ErrWALClosed
 	}
 	w.mu.Unlock()
 
 	if file != nil && flushErr == nil {
 		if err := file.Sync(); err != nil {
-			flushErr = fmt.Errorf("WAL sync: %w", err)
+			w.mu.Lock()
+			flushErr = w.failLocked(fmt.Errorf("WAL sync: %w", err))
+			w.mu.Unlock()
 		}
 	}
 
@@ -1210,11 +1282,14 @@ func (w *WAL) Checkpoint(bp *BufferPool) error {
 	// stream. New appends are blocked by w.mu for the whole checkpoint.
 	// Flush again under the final lock to include appends made during the
 	// initial sync, and keep the buffer stable through truncation.
+	if w.failure != nil {
+		return w.failure
+	}
 	if err := w.bufWriter.Flush(); err != nil {
-		return fmt.Errorf("WAL pre-checkpoint flush: %w", err)
+		return w.failLocked(fmt.Errorf("WAL pre-checkpoint flush: %w", err))
 	}
 	if err := w.file.Sync(); err != nil {
-		return fmt.Errorf("WAL pre-checkpoint sync: %w", err)
+		return w.failLocked(fmt.Errorf("WAL pre-checkpoint sync: %w", err))
 	}
 
 	// 2. Flush dirty pages from buffer pool (incremental — skips clean pages
@@ -1274,8 +1349,11 @@ func (w *WAL) Mark() (WALMark, error) {
 	if w.file == nil {
 		return WALMark{}, ErrWALClosed
 	}
+	if w.failure != nil {
+		return WALMark{}, w.failure
+	}
 	if err := w.bufWriter.Flush(); err != nil {
-		return WALMark{}, fmt.Errorf("WAL flush: %w", err)
+		return WALMark{}, w.failLocked(fmt.Errorf("WAL flush: %w", err))
 	}
 	off, err := w.file.Seek(0, io.SeekCurrent)
 	if err != nil {
@@ -1308,11 +1386,14 @@ func (w *WAL) CheckpointBefore(bp *BufferPool, mark WALMark) error {
 	if w.file == nil {
 		return ErrWALClosed
 	}
+	if w.failure != nil {
+		return w.failure
+	}
 	if err := w.bufWriter.Flush(); err != nil {
-		return fmt.Errorf("WAL pre-checkpoint flush: %w", err)
+		return w.failLocked(fmt.Errorf("WAL pre-checkpoint flush: %w", err))
 	}
 	if err := w.file.Sync(); err != nil {
-		return fmt.Errorf("WAL pre-checkpoint sync: %w", err)
+		return w.failLocked(fmt.Errorf("WAL pre-checkpoint sync: %w", err))
 	}
 	if err := bp.FlushDirty(); err != nil {
 		return fmt.Errorf("failed to flush dirty pages: %w", err)
@@ -1570,10 +1651,12 @@ func (w *WAL) Close() error {
 	}
 
 	var errs []error
-	if err := w.bufWriter.Flush(); err != nil {
-		errs = append(errs, err)
+	if w.failure != nil {
+		errs = append(errs, w.failure)
+	} else if err := w.bufWriter.Flush(); err != nil {
+		errs = append(errs, w.failLocked(err))
 	} else if err := w.file.Sync(); err != nil {
-		errs = append(errs, err)
+		errs = append(errs, w.failLocked(err))
 	}
 
 	if err := w.file.Close(); err != nil {

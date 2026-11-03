@@ -1499,7 +1499,7 @@ func TestCoverage100LastWALPaths(t *testing.T) {
 	t.Run("finish batch error", func(t *testing.T) {
 		f := &coverageFile{syncErr: errCoverage}
 		w := &WAL{file: f, bufWriter: bufio.NewWriter(f), groupCommitEnabled: true, batchSize: 1}
-		if err := w.finishBatchSync(); !errors.Is(err, errCoverage) {
+		if err := w.batchDurability()(); !errors.Is(err, errCoverage) {
 			t.Fatalf("got %v", err)
 		}
 	})

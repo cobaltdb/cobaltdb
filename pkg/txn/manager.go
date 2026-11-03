@@ -285,14 +285,37 @@ func (t *Transaction) activeStateErrorForID(expectID uint64) error {
 
 // Commit commits the transaction
 func (t *Transaction) Commit() error {
+	wait, err := t.CommitDeferred()
+	if err != nil {
+		return err
+	}
+	return wait()
+}
+
+// CommitDeferred commits like Commit but returns once the commit records
+// are in the WAL, before they are durable: wait blocks until they are and
+// reports a failed sync. Callers hold their commit locks across
+// CommitDeferred and the apply, and call wait after releasing them, so a
+// commit does not hold locks through an fsync. wait is never nil.
+func (t *Transaction) CommitDeferred() (wait func() error, err error) {
+	wait, err = t.commit()
+	if wait == nil {
+		wait = noWait
+	}
+	return wait, err
+}
+
+func noWait() error { return nil }
+
+func (t *Transaction) commit() (func() error, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
 	if t.State == TxnCommitted {
-		return ErrTxnCommitted
+		return nil, ErrTxnCommitted
 	}
 	if t.State == TxnAborted {
-		return ErrTxnAborted
+		return nil, ErrTxnAborted
 	}
 
 	// Check for timeout / cancellation. Deadline expiry is a timeout; explicit
@@ -303,9 +326,9 @@ func (t *Transaction) Commit() error {
 			_ = t.rollbackLocked()
 			if errors.Is(ctxErr, context.DeadlineExceeded) {
 				metrics.GetTransactionMetrics().RecordTxnTimeout()
-				return ErrTxnTimeout
+				return nil, ErrTxnTimeout
 			}
-			return ErrTxnCancelled
+			return nil, ErrTxnCancelled
 		}
 	}
 
@@ -313,11 +336,12 @@ func (t *Transaction) Commit() error {
 
 	// Apply writes atomically with conflict detection so no transaction
 	// can sneak in between the read-check and the write.
-	if err := t.manager.commitWithConflictDetection(t); err != nil {
+	wait, err := t.manager.commitWithConflictDetection(t)
+	if err != nil {
 		// The transaction is active here, so rollbackLocked cannot fail: its only
 		// error case is an already-committed transaction, rejected above.
 		_ = t.rollbackLocked()
-		return err
+		return nil, err
 	}
 
 	t.State = TxnCommitted
@@ -352,7 +376,7 @@ func (t *Transaction) Commit() error {
 		t.manager.pruneVersions()
 	}
 
-	return nil
+	return wait, nil
 }
 
 func recordTxnCommitMetrics(duration time.Duration) {
@@ -1172,9 +1196,12 @@ func (m *Manager) BeginWithContext(ctx context.Context, opts *Options) *Transact
 // commitWithConflictDetection atomically checks for conflicts, durably writes
 // the WAL, then publishes version state. WAL must succeed before versions are
 // visible; otherwise a failed commit can leave stale conflict state behind.
-func (m *Manager) commitWithConflictDetection(txn *Transaction) error {
+// commitWithConflictDetection validates and logs txn under its version
+// shard locks. The returned wait (nil when there is no WAL) blocks until
+// the log records are durable; it is called after the locks are released.
+func (m *Manager) commitWithConflictDetection(txn *Transaction) (func() error, error) {
 	if txn.ReadOnly && len(txn.WriteSet) > 0 {
-		return ErrReadOnlyTxn
+		return nil, ErrReadOnlyTxn
 	}
 
 	// Fast path: single-shard transaction (the common case for single-row
@@ -1189,14 +1216,15 @@ func (m *Manager) commitWithConflictDetection(txn *Transaction) error {
 
 		if len(txn.ReadSet) == 0 {
 			m.versionShards[shard].mu.Lock()
-			if err := m.writeWALForCommit(txn); err != nil {
+			wait, err := m.writeWALForCommit(txn)
+			if err != nil {
 				m.versionShards[shard].mu.Unlock()
-				return err
+				return nil, err
 			}
 			seq := atomic.AddUint64(&m.commitSeq, 1)
 			m.versionShards[shard].versions[writeWk] = seq
 			m.versionShards[shard].mu.Unlock()
-			return nil
+			return wait, nil
 		}
 
 		if len(txn.ReadSet) == 1 {
@@ -1212,17 +1240,18 @@ func (m *Manager) commitWithConflictDetection(txn *Transaction) error {
 					currentVersion, exists := m.versionShards[shard].versions[readWk]
 					if exists && currentVersion > readVersion {
 						m.versionShards[shard].mu.Unlock()
-						return ErrConflict
+						return nil, ErrConflict
 					}
 				}
-				if err := m.writeWALForCommit(txn); err != nil {
+				wait, err := m.writeWALForCommit(txn)
+				if err != nil {
 					m.versionShards[shard].mu.Unlock()
-					return err
+					return nil, err
 				}
 				seq := atomic.AddUint64(&m.commitSeq, 1)
 				m.versionShards[shard].versions[writeWk] = seq
 				m.versionShards[shard].mu.Unlock()
-				return nil
+				return wait, nil
 			}
 		}
 	}
@@ -1283,18 +1312,19 @@ func (m *Manager) commitWithConflictDetection(txn *Transaction) error {
 				for i := len(sorted) - 1; i >= 0; i-- {
 					m.versionShards[sorted[i]].mu.Unlock()
 				}
-				return ErrConflict
+				return nil, ErrConflict
 			}
 		}
 	}
 
 	// 4. WAL durability. Keep version locks held until WAL succeeds so failed
 	// commits cannot publish transient versions into conflict detection state.
-	if err := m.writeWALForCommit(txn); err != nil {
+	wait, err := m.writeWALForCommit(txn)
+	if err != nil {
 		for i := len(sorted) - 1; i >= 0; i-- {
 			m.versionShards[sorted[i]].mu.Unlock()
 		}
-		return err
+		return nil, err
 	}
 
 	// 5. Update versions. VersionStore is write-only in production (no callers
@@ -1309,20 +1339,21 @@ func (m *Manager) commitWithConflictDetection(txn *Transaction) error {
 		m.versionShards[sorted[i]].mu.Unlock()
 	}
 
-	return nil
+	return wait, nil
 }
 
 // writeWALForCommit writes WAL records for a committed transaction.
 // It is extracted so that both the single-shard fast path and the general
 // path can share the same WAL logic without a goto.
-func (m *Manager) writeWALForCommit(txn *Transaction) error {
+func (m *Manager) writeWALForCommit(txn *Transaction) (func() error, error) {
 	if m.wal == nil {
-		return nil
+		return nil, nil
 	}
 	wal, ok := m.wal.(*storage.WAL)
 	if !ok || wal == nil {
-		return nil
+		return nil, nil
 	}
+	var wait func() error
 	// Fast path: single-write transaction with stack-allocated records.
 	// This avoids two heap-allocated WALRecord structs for the common case.
 	if len(txn.WriteSet) == 1 {
@@ -1335,7 +1366,7 @@ func (m *Manager) writeWALForCommit(txn *Transaction) error {
 			totalKeyLen := tnLen + 1 + kLen
 			need, err := txnWALRecordDataLen(totalKeyLen, len(value))
 			if err != nil {
-				return err
+				return nil, err
 			}
 			var data []byte
 			if need <= 256 {
@@ -1362,12 +1393,14 @@ func (m *Manager) writeWALForCommit(txn *Transaction) error {
 			}
 			records[0] = &recArr[0]
 		}
-		if err := wal.AppendBatch(records[:1]); err != nil {
+		w, err := wal.AppendBatchDeferred(records[:1])
+		if err != nil {
 			if walDataBuf != nil {
 				walDataPool.Put(walDataBuf)
 			}
-			return fmt.Errorf("failed to append WAL records: %w", err)
+			return nil, fmt.Errorf("failed to append WAL records: %w", err)
 		}
+		wait = w
 		if walDataBuf != nil {
 			walDataPool.Put(walDataBuf)
 		}
@@ -1379,7 +1412,7 @@ func (m *Manager) writeWALForCommit(txn *Transaction) error {
 			totalKeyLen := tnLen + 1 + kLen
 			need, err := txnWALRecordDataLen(totalKeyLen, len(value))
 			if err != nil {
-				return err
+				return nil, err
 			}
 			data := make([]byte, need)
 			binary.LittleEndian.PutUint32(data[0:4], uint32(totalKeyLen)) // #nosec G115 -- txnWALRecordDataLen above bounds totalKeyLen to <= 65531.
@@ -1398,11 +1431,13 @@ func (m *Manager) writeWALForCommit(txn *Transaction) error {
 			TxnID: txn.ID,
 			Type:  storage.WALCommit,
 		})
-		if err := wal.AppendBatch(records); err != nil {
-			return fmt.Errorf("failed to append WAL records: %w", err)
+		w, err := wal.AppendBatchDeferred(records)
+		if err != nil {
+			return nil, fmt.Errorf("failed to append WAL records: %w", err)
 		}
+		wait = w
 	}
-	return nil
+	return wait, nil
 }
 
 // pruneVersions removes version entries that are no longer needed by any

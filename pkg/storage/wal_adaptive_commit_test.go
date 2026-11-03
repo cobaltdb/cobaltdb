@@ -1,8 +1,8 @@
 package storage
 
 import (
+	"errors"
 	"path/filepath"
-
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -101,5 +101,57 @@ func TestWALAdaptiveGroupCommitBatchesWaiters(t *testing.T) {
 	}
 	if got := gate.syncs.Load(); got != 2 {
 		t.Fatalf("%d syncs for 9 appends, want 2 (one running, one for the 8 that waited)", got)
+	}
+}
+
+// failSyncOnceFile fails its first Sync and succeeds afterwards, like a
+// kernel that drops the dirty pages of a failed fsync and reports the next
+// one clean.
+type failSyncOnceFile struct {
+	walFile
+	failed atomic.Bool
+}
+
+func (f *failSyncOnceFile) Sync() error {
+	if f.failed.CompareAndSwap(false, true) {
+		return errors.New("injected EIO")
+	}
+	return f.walFile.Sync()
+}
+
+// A failed fsync fails the log for good. It used to leave the records in
+// the log and let the next sync "succeed", acknowledging later commits
+// whose earlier records (and those of the failed commit) may be gone.
+func TestWALSyncFailureIsSticky(t *testing.T) {
+	for _, mode := range []string{"full", "adaptive"} {
+		t.Run(mode, func(t *testing.T) {
+			wal, err := OpenWAL(filepath.Join(t.TempDir(), "sticky.wal"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer wal.Close()
+			if mode == "adaptive" {
+				wal.EnableAdaptiveGroupCommit()
+			}
+			wal.mu.Lock()
+			wal.file = &failSyncOnceFile{walFile: wal.file}
+			wal.mu.Unlock()
+
+			if err := wal.AppendBatch([]*WALRecord{{TxnID: 1, Type: WALCommit}}); err == nil {
+				t.Fatal("append with a failing fsync succeeded")
+			}
+			if err := wal.AppendBatch([]*WALRecord{{TxnID: 2, Type: WALCommit}}); !errors.Is(err, ErrWALFailed) {
+				t.Fatalf("append after a failed fsync: %v, want ErrWALFailed", err)
+			}
+			if err := wal.Append(&WALRecord{TxnID: 3, Type: WALCommit}); !errors.Is(err, ErrWALFailed) {
+				t.Fatalf("Append after a failed fsync: %v, want ErrWALFailed", err)
+			}
+			if err := wal.Sync(); !errors.Is(err, ErrWALFailed) {
+				t.Fatalf("Sync after a failed fsync: %v, want ErrWALFailed", err)
+			}
+			if _, err := wal.Mark(); !errors.Is(err, ErrWALFailed) {
+				t.Fatalf("Mark after a failed fsync: %v, want ErrWALFailed", err)
+			}
+		})
 	}
 }

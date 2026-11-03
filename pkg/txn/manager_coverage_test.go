@@ -145,7 +145,7 @@ func TestApplyWritesSingleKey(t *testing.T) {
 	txn := mgr.Begin(nil)
 	txn.SetWrite("", "testkey", []byte("testvalue"))
 
-	err := mgr.commitWithConflictDetection(txn)
+	_, err := mgr.commitWithConflictDetection(txn)
 	if err != nil {
 		t.Fatalf("commitWithConflictDetection failed: %v", err)
 	}
@@ -164,7 +164,7 @@ func TestCommitWithConflictDetectionMultipleKeys(t *testing.T) {
 	txn.SetWrite("", "key2", []byte("val2"))
 	txn.SetWrite("", "key3", []byte("val3"))
 
-	err := mgr.commitWithConflictDetection(txn)
+	_, err := mgr.commitWithConflictDetection(txn)
 	if err != nil {
 		t.Fatalf("commitWithConflictDetection failed: %v", err)
 	}
@@ -183,7 +183,7 @@ func TestCommitWithConflictDetectionEmptyWriteSet(t *testing.T) {
 	txn := mgr.Begin(nil)
 	// No writes
 
-	err := mgr.commitWithConflictDetection(txn)
+	_, err := mgr.commitWithConflictDetection(txn)
 	if err != nil {
 		t.Fatalf("commitWithConflictDetection with empty write set should succeed: %v", err)
 	}
@@ -195,13 +195,13 @@ func TestCommitWithConflictDetectionOverwritesVersion(t *testing.T) {
 	// First transaction writes key1
 	txn1 := mgr.Begin(nil)
 	txn1.SetWrite("", "key1", []byte("val1"))
-	mgr.commitWithConflictDetection(txn1)
+	_, _ = mgr.commitWithConflictDetection(txn1)
 	v1 := mgr.GetCurrentVersion("", "key1")
 
 	// Second transaction overwrites key1
 	txn2 := mgr.Begin(nil)
 	txn2.SetWrite("", "key1", []byte("val2"))
-	mgr.commitWithConflictDetection(txn2)
+	_, _ = mgr.commitWithConflictDetection(txn2)
 	v2 := mgr.GetCurrentVersion("", "key1")
 
 	if v2 <= v1 {
