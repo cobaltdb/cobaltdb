@@ -874,7 +874,7 @@ func (fke *ForeignKeyEnforcer) pendingIndexDeletesForRow(table *TableDef, tableN
 		if !idxDef.Unique {
 			idxStorageKey = oldIdxKey + "\x00" + key
 		}
-		updates = append(updates, PendingIndexUpdate{IndexName: idxName, Key: idxStorageKey, IsDelete: true})
+		updates = append(updates, PendingIndexUpdate{IndexName: idxName, Key: idxStorageKey, IsDelete: true, Unique: idxDef.Unique})
 	}
 	return updates
 }
@@ -893,7 +893,7 @@ func (fke *ForeignKeyEnforcer) pendingIndexUpdatesForRowChange(table *TableDef, 
 		if !idxDef.Unique {
 			idxStorageKey = newIdxKey + "\x00" + key
 		}
-		updates = append(updates, PendingIndexUpdate{IndexName: idxName, Key: idxStorageKey, Value: []byte(key)})
+		updates = append(updates, PendingIndexUpdate{IndexName: idxName, Key: idxStorageKey, Value: []byte(key), Unique: idxDef.Unique})
 	}
 	return updates
 }

@@ -1007,6 +1007,7 @@ func (c *Catalog) applyDeleteEntryBuffered(
 			IndexName: idxName,
 			Key:       string(idxStorageKey),
 			IsDelete:  true,
+			Unique:    idxDef.Unique,
 		})
 	}
 

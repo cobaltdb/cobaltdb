@@ -172,6 +172,9 @@ func (c *Catalog) checkUniqueConstraintsSnapshot(tree btree.TreeStore, table *Ta
 		if !col.Unique || rowValues[i] == nil {
 			continue
 		}
+		if err := c.lockUniqueColumnValue(ts, table.Name, col.Name, rowValues[i]); err != nil {
+			return false, err
+		}
 		var duplicateKey []byte
 		colLower := strings.ToLower(col.Name)
 		found := false
@@ -371,6 +374,7 @@ func (c *Catalog) buildBufferedInsertIndexesSnapshot(table *TableDef, stmt *quer
 			IndexName: idx.name,
 			Key:       idxStorageKey,
 			Value:     []byte(key),
+			Unique:    idx.def.Unique,
 		})
 	}
 	return idxUpdates, false, nil
@@ -2442,6 +2446,7 @@ func (c *Catalog) buildBufferedInsertIndexes(table *TableDef, stmt *query.Insert
 			IndexName: idxName,
 			Key:       idxStorageKey,
 			Value:     []byte(key),
+			Unique:    idxDef.Unique,
 		})
 	}
 	return idxUpdates, false, nil
@@ -2451,6 +2456,9 @@ func (c *Catalog) checkUniqueConstraints(tree btree.TreeStore, table *TableDef, 
 	for i, col := range table.Columns {
 		if !col.Unique || rowValues[i] == nil {
 			continue
+		}
+		if err := c.lockUniqueColumnValue(ts, table.Name, col.Name, rowValues[i]); err != nil {
+			return false, err
 		}
 
 		var duplicateKey []byte

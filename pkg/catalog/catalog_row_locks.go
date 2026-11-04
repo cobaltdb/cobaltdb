@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -99,7 +100,7 @@ func (w *RowLockWait) Error() string {
 	if w.owner == 0 {
 		return fmt.Sprintf("row of %s changed after it was read; statement must be re-run", w.table)
 	}
-	return fmt.Sprintf("row of %s is locked by another transaction", w.table)
+	return fmt.Sprintf("%s is locked by another transaction", w.table)
 }
 
 var closedDone = func() chan struct{} {
@@ -190,7 +191,7 @@ func (c *Catalog) lockRow(ts *catalogTxnState, tree, key string) (acquired bool,
 		if l.owner == ts.lockOwner { // not in rowLockSet: should not happen
 			return false, nil
 		}
-		return false, &RowLockWait{owner: l.owner, waiter: ts.lockOwner, done: l.done, table: logicalTreeName(tree)}
+		return false, &RowLockWait{owner: l.owner, waiter: ts.lockOwner, done: l.done, table: lockSpaceName(tree)}
 	}
 	if sh.locks == nil {
 		sh.locks = make(map[string]*rowLock)
@@ -208,6 +209,16 @@ func (c *Catalog) lockRow(ts *catalogTxnState, tree, key string) (acquired bool,
 // lockRowForWrite takes the row lock of a buffered write. See the file
 // comment.
 func (c *Catalog) lockRowForWrite(ts *catalogTxnState, pw *PendingWrite) error {
+	// UNIQUE index values: a concurrent writer of the same value waits for
+	// this transaction and, re-run, sees its committed row as a duplicate
+	// (1062 at the statement, not a conflict at COMMIT).
+	for i := range pw.IndexUpdates {
+		if u := &pw.IndexUpdates[i]; u.Unique {
+			if _, err := c.lockRow(ts, uniqueIndexLockTree(u.IndexName), u.Key); err != nil {
+				return err
+			}
+		}
+	}
 	acquired, err := c.lockRow(ts, pw.TreeName, pw.Key)
 	if err != nil || !acquired {
 		return err
@@ -235,6 +246,36 @@ func (c *Catalog) lockRowForWrite(ts *catalogTxnState, pw *PendingWrite) error {
 		return nil // an earlier statement's read: COMMIT reports the conflict
 	}
 	return &RowLockWait{done: closedDone, table: logicalTreeName(pw.TreeName)}
+}
+
+// lockSpaceName names a lock space in messages: a table, or the unique
+// index or column whose values it locks.
+func lockSpaceName(tree string) string {
+	switch {
+	case strings.HasPrefix(tree, "\x01uidx:"):
+		return "unique index " + strings.TrimPrefix(tree, "\x01uidx:")
+	case strings.HasPrefix(tree, "\x00unique:"):
+		return "unique column " + strings.TrimPrefix(tree, "\x00unique:")
+	}
+	return logicalTreeName(tree)
+}
+
+// uniqueIndexLockTree names the lock space of a UNIQUE index's values.
+func uniqueIndexLockTree(index string) string {
+	return "\x01uidx:" + index
+}
+
+// lockUniqueColumnValue locks the value a row claims in a UNIQUE column
+// (without a unique index), before the statement checks it for duplicates:
+// a concurrent transaction claiming the same value has then either
+// committed (and the check sees its row) or holds the lock (and this
+// statement waits for it). The key is the one COMMIT validation locks.
+func (c *Catalog) lockUniqueColumnValue(ts *catalogTxnState, table, column string, v interface{}) error {
+	if ts == nil || !ts.stmt.active {
+		return nil
+	}
+	_, err := c.lockRow(ts, uniqueColumnLockTree(logicalTreeName(table), column), typeTaggedKey(v))
+	return err
 }
 
 // readInCurrentStatement reports whether wk was first read after the
@@ -376,7 +417,7 @@ func (c *Catalog) WaitRowLock(ctx context.Context, w *RowLockWait) error {
 	case <-w.done:
 		return nil
 	case <-timer.C:
-		return fmt.Errorf("%w (table %s)", ErrLockWaitTimeout, w.table)
+		return fmt.Errorf("%w (%s)", ErrLockWaitTimeout, w.table)
 	case <-ctx.Done():
 		return ctx.Err()
 	}

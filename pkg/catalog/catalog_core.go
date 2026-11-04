@@ -441,6 +441,10 @@ type PendingIndexUpdate struct {
 	Key       string
 	Value     []byte // nil for delete
 	IsDelete  bool
+	// Unique marks a UNIQUE index, whose key is the value alone: the
+	// transaction locks it (lockRowForWrite) so a concurrent writer of the
+	// same value waits. Other index keys end with the row key.
+	Unique bool
 }
 
 // Catalog manages database schema metadata

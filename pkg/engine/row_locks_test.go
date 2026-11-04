@@ -419,3 +419,78 @@ func TestRowLockWriteWaitsForSelectForUpdate(t *testing.T) {
 		t.Fatalf("v = %d, want 50 (the waiting UPDATE runs last)", v)
 	}
 }
+
+// Two transactions claiming one UNIQUE value: the second used to succeed
+// at the statement and fail at COMMIT (Django's get_or_create expects the
+// IntegrityError at the INSERT, inside its savepoint). Its INSERT now
+// waits for the first transaction; after a commit it fails there with a
+// duplicate error, after a rollback it succeeds.
+func TestRowLockUniqueValueWaits(t *testing.T) {
+	for _, tc := range []struct{ name, ddl string }{
+		{"column", "CREATE TABLE usr (id INTEGER PRIMARY KEY, email VARCHAR(50) UNIQUE)"},
+		{"index", "CREATE TABLE usr (id INTEGER PRIMARY KEY, email VARCHAR(50)); CREATE UNIQUE INDEX usr_email ON usr (email)"},
+	} {
+		for _, commit := range []bool{true, false} {
+			name := tc.name + map[bool]string{true: "/commit", false: "/rollback"}[commit]
+			t.Run(name, func(t *testing.T) {
+				db, err := Open(filepath.Join(t.TempDir(), "uniq.db"), DefaultOptions())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer db.Close()
+				ctx := context.Background()
+				for _, q := range strings.Split(tc.ddl, "; ") {
+					if _, err := db.Exec(ctx, q); err != nil {
+						t.Fatalf("%s: %v", q, err)
+					}
+				}
+				tx1, err := db.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := tx1.Exec(ctx, "INSERT INTO usr VALUES (1, 'a@x.io')"); err != nil {
+					t.Fatal(err)
+				}
+				insert := make(chan error, 1)
+				result := make(chan error, 1)
+				go func() {
+					tx2, err := db.Begin(ctx)
+					if err != nil {
+						insert <- err
+						return
+					}
+					_, err = tx2.Exec(ctx, "INSERT INTO usr VALUES (2, 'a@x.io')")
+					insert <- err
+					if err != nil {
+						_ = tx2.Rollback()
+						result <- nil
+						return
+					}
+					result <- tx2.Commit()
+				}()
+				if !stillBlocked(insert) {
+					t.Fatal("the second INSERT of the value did not wait")
+				}
+				if commit {
+					err = tx1.Commit()
+				} else {
+					err = tx1.Rollback()
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = waitResult(t, insert)
+				if commit {
+					if err == nil || errors.Is(err, txn.ErrConflict) || !strings.Contains(strings.ToUpper(err.Error()), "UNIQUE") {
+						t.Fatalf("second INSERT after the commit: %v, want a UNIQUE error at the statement", err)
+					}
+				} else if err != nil {
+					t.Fatalf("second INSERT after the rollback: %v", err)
+				}
+				if err := waitResult(t, result); err != nil {
+					t.Fatalf("second transaction: %v", err)
+				}
+			})
+		}
+	}
+}

@@ -400,6 +400,9 @@ func (c *Catalog) checkConstraintsForUpdate(table *TableDef, tree btree.TreeStor
 	}
 	for i, col := range table.Columns {
 		if col.Unique && newRow[i] != nil {
+			if err := c.lockUniqueColumnValue(ts, table.Name, col.Name, newRow[i]); err != nil {
+				return err
+			}
 			conflict, err := c.hasUpdateUniqueConflict(tree, table, i, newRow[i], string(key), pendingKeys, collected)
 			if err != nil {
 				return err
@@ -2116,6 +2119,7 @@ func (c *Catalog) bufferUpdateEntry(table *TableDef, stmt *query.UpdateStmt, ent
 				IndexName: idxName,
 				Key:       string(oldIdxStorageKey),
 				IsDelete:  true,
+				Unique:    idxDef.Unique,
 			})
 		}
 
@@ -2142,6 +2146,7 @@ func (c *Catalog) bufferUpdateEntry(table *TableDef, stmt *query.UpdateStmt, ent
 				IndexName: idxName,
 				Key:       string(newIdxStorageKey),
 				Value:     []byte(newRowKey),
+				Unique:    idxDef.Unique,
 			})
 		}
 	}

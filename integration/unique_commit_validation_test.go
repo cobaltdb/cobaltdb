@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/cobaltdb/cobaltdb/pkg/engine"
 )
@@ -56,7 +57,9 @@ func (w *txnWorker) do(op func() error) error {
 }
 
 // TestUniqueHeldAcrossConcurrentTransactions interleaves two explicit
-// transactions that each insert the same unique value, then commits both.
+// transactions that each insert the same unique value. The second waits
+// for the first's lock on the value and fails at its INSERT once the
+// first commits; COMMIT validation (the original fix) stays as backstop.
 //
 // Regression: the UNIQUE check ran only at statement time against committed
 // data plus the transaction's own writes, and commit re-validated only the
@@ -89,20 +92,25 @@ func TestUniqueHeldAcrossConcurrentTransactions(t *testing.T) {
 				if err := a.do(func() error { _, err := txA.Exec(ctx, `INSERT INTO u VALUES (1, 'x@y')`); return err }); err != nil {
 					t.Fatalf("insert A: %v", err)
 				}
-				if err := b.do(func() error { _, err := txB.Exec(ctx, `INSERT INTO u VALUES (2, 'x@y')`); return err }); err != nil {
-					t.Fatalf("insert B: %v", err)
+				// B's INSERT of the same value waits for A's lock (as in
+				// InnoDB) and, once A commits, fails at the statement.
+				insertB := make(chan error, 1)
+				go func() {
+					insertB <- b.do(func() error { _, err := txB.Exec(ctx, `INSERT INTO u VALUES (2, 'x@y')`); return err })
+				}()
+				select {
+				case err := <-insertB:
+					t.Fatalf("insert B did not wait for A's uncommitted value: %v", err)
+				case <-time.After(150 * time.Millisecond):
 				}
 				if err := a.do(txA.Commit); err != nil {
 					t.Fatalf("commit A: %v", err)
 				}
-				// The loser may be rejected as a UNIQUE violation or, when the
-				// index-key write itself is a tracked read, as a plain
-				// transaction conflict; either way it must not commit.
-				errB := b.do(txB.Commit)
-				if errB == nil {
-					t.Errorf("second commit of a duplicate unique value succeeded")
-				} else if !strings.Contains(errB.Error(), "UNIQUE") && !strings.Contains(errB.Error(), "conflict") {
-					t.Errorf("second commit failed with %v, want a UNIQUE or conflict error", errB)
+				if err := <-insertB; err == nil || !strings.Contains(err.Error(), "UNIQUE") {
+					t.Errorf("insert B after A committed: %v, want a UNIQUE error", err)
+				}
+				if err := b.do(txB.Rollback); err != nil {
+					t.Fatalf("rollback B: %v", err)
 				}
 
 				var stored int
