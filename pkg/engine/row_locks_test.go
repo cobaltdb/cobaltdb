@@ -332,3 +332,90 @@ func TestRowLockMultiRowStatementRestarts(t *testing.T) {
 		t.Fatalf("rows = %d, %d; want 1, 101", a, b)
 	}
 }
+
+// SELECT ... FOR UPDATE locks the rows it returns. The read-modify-write
+// pattern (SELECT v FOR UPDATE; UPDATE v = <read + 1>; COMMIT) used to let
+// every concurrent transaction read the same v and all but one fail at
+// COMMIT with a conflict; now each waits for the previous one and reads
+// its committed value, and none fails.
+func TestRowLockSelectForUpdateSerializesReadModifyWrite(t *testing.T) {
+	db := openRowLockDB(t)
+	ctx := context.Background()
+	const workers, rounds = 8, 10
+	errs := make(chan error, workers)
+	for w := 0; w < workers; w++ {
+		go func() {
+			for r := 0; r < rounds; r++ {
+				err := func() error {
+					tx, err := db.Begin(ctx)
+					if err != nil {
+						return err
+					}
+					rows, err := tx.Query(ctx, "SELECT v FROM acct WHERE id = 1 FOR UPDATE")
+					if err != nil {
+						_ = tx.Rollback()
+						return err
+					}
+					var v int64
+					if rows.Next() {
+						_ = rows.Scan(&v)
+					}
+					rows.Close()
+					if _, err := tx.Exec(ctx, "UPDATE acct SET v = ? WHERE id = 1", v+1); err != nil {
+						_ = tx.Rollback()
+						return err
+					}
+					return tx.Commit()
+				}()
+				if err != nil {
+					errs <- err
+					return
+				}
+			}
+			errs <- nil
+		}()
+	}
+	for w := 0; w < workers; w++ {
+		if err := <-errs; err != nil {
+			t.Fatalf("read-modify-write transaction: %v (want none to fail)", err)
+		}
+	}
+	if v := rowValue(t, db, 1); v != workers*rounds {
+		t.Fatalf("v = %d, want %d", v, workers*rounds)
+	}
+}
+
+// A write to a row another transaction read FOR UPDATE waits for it.
+func TestRowLockWriteWaitsForSelectForUpdate(t *testing.T) {
+	db := openRowLockDB(t)
+	ctx := context.Background()
+	tx1, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := tx1.Query(ctx, "SELECT v FROM acct WHERE id = 1 FOR UPDATE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows.Close()
+	done := make(chan error, 1)
+	go func() {
+		_, err := db.Exec(ctx, "UPDATE acct SET v = 50 WHERE id = 1")
+		done <- err
+	}()
+	if !stillBlocked(done) {
+		t.Fatal("the UPDATE did not wait for the FOR UPDATE lock")
+	}
+	if _, err := tx1.Exec(ctx, "UPDATE acct SET v = 7 WHERE id = 1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx1.Commit(); err != nil {
+		t.Fatalf("tx1 commit: %v (the locked row must not have changed)", err)
+	}
+	if err := waitResult(t, done); err != nil {
+		t.Fatal(err)
+	}
+	if v := rowValue(t, db, 1); v != 50 {
+		t.Fatalf("v = %d, want 50 (the waiting UPDATE runs last)", v)
+	}
+}

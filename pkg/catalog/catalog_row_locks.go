@@ -168,27 +168,29 @@ func (c *Catalog) EndStatement() {
 	}
 }
 
-// lockRowForWrite takes the row lock of a buffered write. See the file
-// comment.
-func (c *Catalog) lockRowForWrite(ts *catalogTxnState, pw *PendingWrite) error {
-	if !ts.stmt.active || !ts.txnActive {
-		return nil
+// lockRow takes the lock of row key of tree for the statement's
+// transaction. acquired reports a lock taken now (not already held, and
+// the statement takes locks); a lock held by another transaction returns
+// a *RowLockWait.
+func (c *Catalog) lockRow(ts *catalogTxnState, tree, key string) (acquired bool, err error) {
+	if ts == nil || !ts.stmt.active || !ts.txnActive {
+		return false, nil
 	}
 	if ts.lockOwner == 0 {
 		ts.lockOwner = c.rowLocks.ownerSeq.Add(1)
 	}
-	k := rowLockKey(pw.TreeName, pw.Key)
+	k := rowLockKey(tree, key)
 	if _, held := ts.rowLockSet[k]; held {
-		return nil
+		return false, nil
 	}
 	sh := c.rowLocks.shard(k)
 	sh.mu.Lock()
 	if l := sh.locks[k]; l != nil {
 		sh.mu.Unlock()
 		if l.owner == ts.lockOwner { // not in rowLockSet: should not happen
-			return nil
+			return false, nil
 		}
-		return &RowLockWait{owner: l.owner, waiter: ts.lockOwner, done: l.done, table: logicalTreeName(pw.TreeName)}
+		return false, &RowLockWait{owner: l.owner, waiter: ts.lockOwner, done: l.done, table: logicalTreeName(tree)}
 	}
 	if sh.locks == nil {
 		sh.locks = make(map[string]*rowLock)
@@ -200,6 +202,16 @@ func (c *Catalog) lockRowForWrite(ts *catalogTxnState, pw *PendingWrite) error {
 	}
 	ts.rowLockSet[k] = struct{}{}
 	ts.rowLocks = append(ts.rowLocks, k)
+	return true, nil
+}
+
+// lockRowForWrite takes the row lock of a buffered write. See the file
+// comment.
+func (c *Catalog) lockRowForWrite(ts *catalogTxnState, pw *PendingWrite) error {
+	acquired, err := c.lockRow(ts, pw.TreeName, pw.Key)
+	if err != nil || !acquired {
+		return err
+	}
 
 	// Was the row read by this statement before another transaction
 	// committed a newer version (and released its lock)?

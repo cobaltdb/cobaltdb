@@ -967,7 +967,18 @@ func (db *DB) query(ctx context.Context, sqlText string, stmt query.Statement, a
 			}
 		}
 		args = limitArgsAsIntegers(s, args)
-		rows, err := db.executeSelect(ctx, s, args)
+		var rows *Rows
+		var err error
+		if isForUpdateStatement(s) && db.catalog.IsTransactionActive() {
+			// SELECT ... FOR UPDATE locks the rows it returns (as InnoDB
+			// does) and waits for rows other transactions hold.
+			err = db.withRowLocks(ctx, func() (err error) {
+				rows, err = db.executeSelect(ctx, s, args)
+				return err
+			})
+		} else {
+			rows, err = db.executeSelect(ctx, s, args)
+		}
 		if db.auditLogger != nil {
 			var rowCount int64
 			if rows != nil {

@@ -102,23 +102,35 @@ func (db *DB) executeInTransaction(ctx context.Context, sqlText string, stmt que
 	if !rowLockingStatement(stmt) || !db.catalog.IsTransactionActive() {
 		return db.execute(ctx, sqlText, stmt, args)
 	}
+	var result Result
+	err := db.withRowLocks(ctx, func() (err error) {
+		result, err = db.execute(ctx, sqlText, stmt, args)
+		return err
+	})
+	return result, err
+}
+
+// withRowLocks runs a statement of the calling goroutine's transaction
+// that takes row locks (see executeInTransaction), re-running it after
+// each lock wait.
+func (db *DB) withRowLocks(ctx context.Context, run func() error) error {
 	for restarts := 0; ; restarts++ {
 		mark := db.catalog.MarkStatement()
-		result, err := db.execute(ctx, sqlText, stmt, args)
+		err := run()
 		db.catalog.EndStatement()
 		if err == nil {
-			return result, nil
+			return nil
 		}
 		var wait *catalog.RowLockWait
 		if !errors.As(err, &wait) {
 			db.catalog.FailedStatement()
-			return result, err
+			return err
 		}
 		if rbErr := db.catalog.RollbackStatement(mark); rbErr != nil {
-			return Result{}, errors.Join(err, rbErr)
+			return errors.Join(err, rbErr)
 		}
 		if restarts >= catalog.MaxStatementRestarts() {
-			return Result{}, catalog.RowLockRestartsExhausted(wait)
+			return catalog.RowLockRestartsExhausted(wait)
 		}
 		if werr := db.catalog.WaitRowLock(ctx, wait); werr != nil {
 			if errors.Is(werr, catalog.ErrDeadlock) {
@@ -126,11 +138,11 @@ func (db *DB) executeInTransaction(ctx context.Context, sqlText string, stmt que
 				// other transaction gets its locks at once.
 				txnID := db.catalog.CurrentTransactionID()
 				if rbErr := db.catalog.RollbackTransaction(); rbErr != nil {
-					return Result{}, errors.Join(werr, rbErr)
+					return errors.Join(werr, rbErr)
 				}
 				db.replTxnDiscard(txnID)
 			}
-			return Result{}, werr
+			return werr
 		}
 	}
 }

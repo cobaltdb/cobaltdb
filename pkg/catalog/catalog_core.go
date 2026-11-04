@@ -2505,6 +2505,16 @@ func (c *Catalog) recordForUpdateReads(table *TableDef, stmt *query.SelectStmt, 
 		if vrow.Version.CreatedAt > queryTime.Unix() {
 			return txn.ErrConflict
 		}
+		// Lock the row (catalog_row_locks.go) when the engine marked the
+		// statement: another transaction's write to it then waits for this
+		// one, as in InnoDB, instead of failing this transaction at COMMIT.
+		// A row locked by another transaction returns a *RowLockWait; the
+		// engine re-runs the SELECT once it is free. Writers are held off
+		// (forUpdateMu) for the whole SELECT, so the row read above is
+		// still current.
+		if _, err := c.lockRow(c.getCurrentTxn(), table.Name, string(key)); err != nil {
+			return err
+		}
 		c.recordManagerRead(table.Name, string(key), valueData, tree)
 	}
 	return nil

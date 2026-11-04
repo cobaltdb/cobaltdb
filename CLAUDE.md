@@ -277,8 +277,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   transaction is gone returns `ErrTxRolledBack`); waits end after 50 s
   (`ErrLockWaitTimeout`, 1205; `SetRowLockWaitTimeout`). Owners are
   identified by `lockOwner`, not the transaction ID: Tx and autocommit IDs
-  come from different counters and overlap. SELECT ... FOR UPDATE and
-  unique-index values are not locked (still validated at COMMIT).
+  come from different counters and overlap. `SELECT ... FOR UPDATE` of a
+  simple single-table query in a transaction locks every row it returns
+  (`recordForUpdateReads`; the engine's `query` runs it through
+  `withRowLocks`); unique-index values are not locked (validated at
+  COMMIT).
 - A wait-for-graph deadlock detector with DFS cycle detection and youngest-victim
   abort exists in `pkg/txn/manager.go` and runs every 100ms in the background.
 - **Not on the production write path (verified):** `Manager.AcquireLock`/
@@ -397,7 +400,7 @@ The main mutex can become a bottleneck under high concurrency. Consider:
       Detection): a second writer of a row waits for the first transaction
       and then reads its committed row, as in InnoDB, instead of failing at
       COMMIT. The read-set/version validation below still applies to what
-      locks do not cover (plain reads recorded by FOR UPDATE, unique values),
+      locks do not cover (FOR UPDATE of joins and aggregates, unique values),
       and a conflicting writer there is aborted at COMMIT, so the
       application must retry. A statement that fails inside a transaction
       leaves the manager WriteSet as before it (`FailedStatement`): its
