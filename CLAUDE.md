@@ -257,6 +257,28 @@ The main mutex can become a bottleneck under high concurrency. Consider:
 - `BufferPool.evict()` recycles page data via `putPageData()`
 
 ### Deadlock Detection
+- **Row locks (active, `pkg/catalog/catalog_row_locks.go`):** a buffered
+  write to a table row takes an exclusive lock on (tree, key) in
+  `appendPendingWriteTs`, held until COMMIT (after the apply) or ROLLBACK
+  (`putTxnState` releases). Only statements the engine marked take them
+  (`MarkStatement`: `executeInTransaction` for INSERT/UPDATE/DELETE of an
+  explicit transaction, the implicit transaction of
+  `executeAutocommitWithRetry`). A locked row is not waited for inside the
+  statement (it holds c.mu and forUpdateMu shared; a queued DDL would then
+  block the owner's COMMIT): the statement returns `*catalog.RowLockWait`,
+  the engine rolls it back to its mark (`RollbackStatement`, keeping its
+  locks; it also drops the reads the statement recorded first and rebuilds
+  the manager WriteSet, `syncManagerWrites`), waits with no catalog lock
+  held (`WaitRowLock`) and runs it again. A row this statement read before
+  locking it and that changed meanwhile restarts the statement the same way.
+  The wait graph (`waitsFor`, one edge per waiting transaction) fails a wait
+  that closes a cycle with `catalog.ErrDeadlock` (1213), and the engine then
+  rolls the victim's whole transaction back as InnoDB does (a `Tx` whose
+  transaction is gone returns `ErrTxRolledBack`); waits end after 50 s
+  (`ErrLockWaitTimeout`, 1205; `SetRowLockWaitTimeout`). Owners are
+  identified by `lockOwner`, not the transaction ID: Tx and autocommit IDs
+  come from different counters and overlap. SELECT ... FOR UPDATE and
+  unique-index values are not locked (still validated at COMMIT).
 - A wait-for-graph deadlock detector with DFS cycle detection and youngest-victim
   abort exists in `pkg/txn/manager.go` and runs every 100ms in the background.
 - **Not on the production write path (verified):** `Manager.AcquireLock`/
@@ -371,9 +393,15 @@ The main mutex can become a bottleneck under high concurrency. Consider:
       COMMIT applies each key's final row only (a DELETE + INSERT of one key
     is one write), and an SQL COMMIT does not flush trees: the WAL makes it
     durable and checkpoints write pages (`commitWindowHook` is a test hook).
-  - **Inside an explicit transaction**, the read-set/version validation below
-      applies and a conflicting writer is aborted at COMMIT, so the application
-      must retry.
+  - **Inside an explicit transaction**, writes take row locks (see Deadlock
+      Detection): a second writer of a row waits for the first transaction
+      and then reads its committed row, as in InnoDB, instead of failing at
+      COMMIT. The read-set/version validation below still applies to what
+      locks do not cover (plain reads recorded by FOR UPDATE, unique values),
+      and a conflicting writer there is aborted at COMMIT, so the
+      application must retry. A statement that fails inside a transaction
+      leaves the manager WriteSet as before it (`FailedStatement`): its
+      buffered rows used to stay there and were replayed after a crash.
 
     The write-conflict guarantee (explicit transactions) is: a
     read-modify-write whose read is in the transaction's *read set* aborts at

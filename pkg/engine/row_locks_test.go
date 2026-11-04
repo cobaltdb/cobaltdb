@@ -1,0 +1,334 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/cobaltdb/cobaltdb/pkg/catalog"
+	"github.com/cobaltdb/cobaltdb/pkg/txn"
+)
+
+func openRowLockDB(t *testing.T) *DB {
+	t.Helper()
+	db, err := Open(filepath.Join(t.TempDir(), "row_locks.db"), DefaultOptions())
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	for _, q := range []string{
+		"CREATE TABLE acct (id INTEGER PRIMARY KEY, v INTEGER)",
+		"INSERT INTO acct VALUES (1, 0), (2, 0)",
+	} {
+		if _, err := db.Exec(context.Background(), q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	return db
+}
+
+func rowValue(t *testing.T, db *DB, id int) int64 {
+	t.Helper()
+	rows, err := db.Query(context.Background(), "SELECT v FROM acct WHERE id = ?", id)
+	if err != nil {
+		t.Fatalf("select: %v", err)
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		t.Fatalf("row %d missing", id)
+	}
+	var v int64
+	if err := rows.Scan(&v); err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	return v
+}
+
+// stillBlocked reports whether nothing arrived on ch for a moment.
+func stillBlocked(ch <-chan error) bool {
+	select {
+	case <-ch:
+		return false
+	case <-time.After(150 * time.Millisecond):
+		return true
+	}
+}
+
+func waitResult(t *testing.T, ch <-chan error) error {
+	t.Helper()
+	select {
+	case err := <-ch:
+		return err
+	case <-time.After(10 * time.Second):
+		t.Fatal("the waiting statement never finished")
+		return nil
+	}
+}
+
+// Two transactions updating one row: the second used to run on and fail
+// at COMMIT with a conflict (MySQL 1213; sysbench oltp_read_write saw 30
+// a second). Its UPDATE now waits for the first transaction's row lock,
+// then reads the committed row, and both commits succeed.
+func TestRowLockUpdateWaitsForOwner(t *testing.T) {
+	db := openRowLockDB(t)
+	ctx := context.Background()
+
+	tx1, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx1.Exec(ctx, "UPDATE acct SET v = v + 1 WHERE id = 1"); err != nil {
+		t.Fatalf("tx1 update: %v", err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		tx2, err := db.Begin(ctx)
+		if err != nil {
+			done <- err
+			return
+		}
+		if _, err := tx2.Exec(ctx, "UPDATE acct SET v = v + 10 WHERE id = 1"); err != nil {
+			_ = tx2.Rollback()
+			done <- err
+			return
+		}
+		done <- tx2.Commit()
+	}()
+	if !stillBlocked(done) {
+		t.Fatal("the second UPDATE did not wait for the first transaction's row lock")
+	}
+	if err := tx1.Commit(); err != nil {
+		t.Fatalf("tx1 commit: %v", err)
+	}
+	if err := waitResult(t, done); err != nil {
+		t.Fatalf("second transaction: %v (want it to wait, then commit)", err)
+	}
+	if v := rowValue(t, db, 1); v != 11 {
+		t.Fatalf("v = %d, want 11", v)
+	}
+}
+
+// An autocommit UPDATE waits for an open transaction's row lock too.
+func TestRowLockAutocommitWaits(t *testing.T) {
+	db := openRowLockDB(t)
+	ctx := context.Background()
+
+	tx1, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx1.Exec(ctx, "UPDATE acct SET v = 100 WHERE id = 1"); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := db.Exec(ctx, "UPDATE acct SET v = v + 1 WHERE id = 1")
+		done <- err
+	}()
+	if !stillBlocked(done) {
+		t.Fatal("the autocommit UPDATE did not wait for the row lock")
+	}
+	if err := tx1.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitResult(t, done); err != nil {
+		t.Fatalf("autocommit update: %v", err)
+	}
+	if v := rowValue(t, db, 1); v != 101 {
+		t.Fatalf("v = %d, want 101", v)
+	}
+}
+
+// Inserting a primary key another transaction inserted but has not
+// committed waits, then fails as a duplicate key (MySQL behavior).
+func TestRowLockInsertSameKeyWaitsThenDuplicates(t *testing.T) {
+	db := openRowLockDB(t)
+	ctx := context.Background()
+
+	tx1, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx1.Exec(ctx, "INSERT INTO acct VALUES (5, 1)"); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := db.Exec(ctx, "INSERT INTO acct VALUES (5, 2)")
+		done <- err
+	}()
+	if !stillBlocked(done) {
+		t.Fatal("the second INSERT of the key did not wait")
+	}
+	if err := tx1.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	err = waitResult(t, done)
+	if err == nil || errors.Is(err, txn.ErrConflict) || !strings.Contains(strings.ToLower(err.Error()), "duplicate") {
+		t.Fatalf("second insert: %v, want a duplicate key error", err)
+	}
+	if v := rowValue(t, db, 5); v != 1 {
+		t.Fatalf("v = %d, want 1", v)
+	}
+}
+
+// txWorker runs a transaction's calls on one goroutine (a Tx is bound to
+// the goroutine that uses it).
+type txWorker struct {
+	calls chan func()
+}
+
+func newTxWorker(t *testing.T) *txWorker {
+	w := &txWorker{calls: make(chan func())}
+	go func() {
+		for f := range w.calls {
+			f()
+		}
+	}()
+	t.Cleanup(func() { close(w.calls) })
+	return w
+}
+
+// run starts f on the worker and returns a channel with its error.
+func (w *txWorker) run(f func() error) <-chan error {
+	ch := make(chan error, 1)
+	w.calls <- func() { ch <- f() }
+	return ch
+}
+
+// A lock cycle fails one transaction with ErrDeadlock and rolls it back,
+// so the other gets the lock at once instead of waiting for the timeout.
+func TestRowLockDeadlockRollsBackVictim(t *testing.T) {
+	db := openRowLockDB(t)
+	ctx := context.Background()
+	w1, w2 := newTxWorker(t), newTxWorker(t)
+	var tx1, tx2 *Tx
+
+	if err := <-w1.run(func() (err error) {
+		if tx1, err = db.Begin(ctx); err != nil {
+			return err
+		}
+		_, err = tx1.Exec(ctx, "UPDATE acct SET v = 1 WHERE id = 1")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-w2.run(func() (err error) {
+		if tx2, err = db.Begin(ctx); err != nil {
+			return err
+		}
+		_, err = tx2.Exec(ctx, "UPDATE acct SET v = 2 WHERE id = 2")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	done := w1.run(func() error {
+		_, err := tx1.Exec(ctx, "UPDATE acct SET v = 1 WHERE id = 2")
+		return err
+	})
+	if !stillBlocked(done) {
+		t.Fatal("tx1 did not wait for tx2's lock")
+	}
+	start := time.Now()
+	err := <-w2.run(func() error {
+		_, err := tx2.Exec(ctx, "UPDATE acct SET v = 2 WHERE id = 1")
+		return err
+	})
+	if !errors.Is(err, catalog.ErrDeadlock) || !errors.Is(err, txn.ErrConflict) {
+		t.Fatalf("closing the cycle: %v, want ErrDeadlock", err)
+	}
+	if err := waitResult(t, done); err != nil {
+		t.Fatalf("tx1 after the victim's rollback: %v", err)
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Fatal("tx1 waited for the lock timeout, not for the victim's rollback")
+	}
+	// The victim's later statements must fail, not run as autocommit
+	// statements outside any transaction; its Rollback succeeds.
+	if err := <-w2.run(func() error {
+		_, err := tx2.Exec(ctx, "UPDATE acct SET v = 99 WHERE id = 2")
+		return err
+	}); !errors.Is(err, ErrTxRolledBack) {
+		t.Fatalf("statement of the rolled-back victim: %v, want ErrTxRolledBack", err)
+	}
+	if err := <-w2.run(func() error { return tx2.Rollback() }); err != nil {
+		t.Fatalf("rollback of the victim: %v", err)
+	}
+	if err := <-w1.run(func() error { return tx1.Commit() }); err != nil {
+		t.Fatalf("tx1 commit: %v", err)
+	}
+	if a, b := rowValue(t, db, 1), rowValue(t, db, 2); a != 1 || b != 1 {
+		t.Fatalf("rows = %d, %d; want 1, 1 (only tx1's writes)", a, b)
+	}
+}
+
+// A row held longer than the lock wait timeout fails the waiter with
+// ErrLockWaitTimeout (MySQL 1205).
+func TestRowLockWaitTimeout(t *testing.T) {
+	db := openRowLockDB(t)
+	db.catalog.SetRowLockWaitTimeout(200 * time.Millisecond)
+	ctx := context.Background()
+	w1 := newTxWorker(t)
+	var tx1 *Tx
+	if err := <-w1.run(func() (err error) {
+		if tx1, err = db.Begin(ctx); err != nil {
+			return err
+		}
+		_, err = tx1.Exec(ctx, "UPDATE acct SET v = 1 WHERE id = 1")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { <-w1.run(func() error { return tx1.Rollback() }) }()
+
+	_, err := db.Exec(ctx, "UPDATE acct SET v = 9 WHERE id = 1")
+	if !errors.Is(err, catalog.ErrLockWaitTimeout) {
+		t.Fatalf("update of a locked row: %v, want ErrLockWaitTimeout", err)
+	}
+}
+
+// A multi-row statement that stops at a locked row is rolled back to its
+// start and run again once the lock is free: no row is updated twice,
+// and its first rows are not logged twice.
+func TestRowLockMultiRowStatementRestarts(t *testing.T) {
+	db := openRowLockDB(t)
+	ctx := context.Background()
+
+	tx1, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx1.Exec(ctx, "UPDATE acct SET v = v + 100 WHERE id = 2"); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		tx2, err := db.Begin(ctx)
+		if err != nil {
+			done <- err
+			return
+		}
+		if _, err := tx2.Exec(ctx, "UPDATE acct SET v = v + 1"); err != nil {
+			_ = tx2.Rollback()
+			done <- err
+			return
+		}
+		done <- tx2.Commit()
+	}()
+	if !stillBlocked(done) {
+		t.Fatal("the multi-row UPDATE did not wait")
+	}
+	if err := tx1.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitResult(t, done); err != nil {
+		t.Fatalf("multi-row update: %v", err)
+	}
+	if a, b := rowValue(t, db, 1), rowValue(t, db, 2); a != 1 || b != 101 {
+		t.Fatalf("rows = %d, %d; want 1, 101", a, b)
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/cobaltdb/cobaltdb/pkg/txn"
 )
@@ -82,8 +83,8 @@ func TestDiskAutocommitConflictsAreRetried(t *testing.T) {
 		}
 	}
 
-	// Inside an explicit transaction the conflict still reaches the
-	// application, which must repeat the whole transaction.
+	// An autocommit write to a row an open transaction changed waits for
+	// its row lock (as in InnoDB) and then applies on top of its commit.
 	tx1, err := db.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -91,18 +92,23 @@ func TestDiskAutocommitConflictsAreRetried(t *testing.T) {
 	if _, err := tx1.Exec(ctx, "UPDATE c SET n = n + 1 WHERE id = 1"); err != nil {
 		t.Fatal(err)
 	}
-	other := make(chan error)
+	other := make(chan error, 1)
 	go func() { // another connection (transactions belong to goroutines)
 		_, err := db.Exec(ctx, "UPDATE c SET n = n + 10 WHERE id = 1")
 		other <- err
 	}()
+	select {
+	case err := <-other:
+		t.Fatalf("the autocommit UPDATE did not wait for the row lock: %v", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	if err := tx1.Commit(); err != nil {
+		t.Fatalf("explicit transaction commit: %v", err)
+	}
 	if err := <-other; err != nil {
 		t.Fatal(err)
 	}
-	if err := tx1.Commit(); err == nil || !errors.Is(err, txn.ErrConflict) {
-		t.Fatalf("explicit transaction commit after a concurrent change: %v, want a conflict", err)
-	}
-	if err := db.QueryRow(ctx, "SELECT n FROM c WHERE id = 1").Scan(&n); err != nil || n != 170 {
-		t.Fatalf("n = %d, %v; want 170", n, err)
+	if err := db.QueryRow(ctx, "SELECT n FROM c WHERE id = 1").Scan(&n); err != nil || n != 171 {
+		t.Fatalf("n = %d, %v; want 171", n, err)
 	}
 }

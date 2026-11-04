@@ -502,6 +502,9 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 
 		// Start a transaction for this operation
 		db.catalog.BeginTransaction(db.nextTxnID.Add(1))
+		if takesRowLocks(ctx) {
+			db.catalog.MarkStatement() // executeAutocommitWithRetry handles the waits
+		}
 		defer func() {
 			if err != nil {
 				if rbErr := db.catalog.RollbackTransaction(); rbErr != nil {

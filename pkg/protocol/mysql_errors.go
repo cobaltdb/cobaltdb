@@ -94,7 +94,7 @@ func mysqlErrorCode(err error) uint16 {
 		return 1062
 	case errors.Is(err, txn.ErrConflict), errors.Is(err, txn.ErrDeadlockDetected):
 		return 1213
-	case errors.Is(err, engine.ErrTableLockWaitTimeout):
+	case errors.Is(err, engine.ErrTableLockWaitTimeout), errors.Is(err, catalog.ErrLockWaitTimeout):
 		return 1205
 	case errors.As(err, new(*engine.ErrTableReadLocked)):
 		return 1099

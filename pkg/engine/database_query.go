@@ -505,7 +505,7 @@ func (db *DB) Exec(ctx context.Context, sql string, args ...interface{}) (result
 	} else if db.autocommitRetryable(stmt) {
 		result, err = db.executeAutocommitWithRetry(runCtx, sql, stmt, args)
 	} else {
-		result, err = db.execute(runCtx, sql, stmt, args)
+		result, err = db.executeInTransaction(runCtx, sql, stmt, args)
 	}
 	if err == nil && after != nil {
 		err = after(runCtx)

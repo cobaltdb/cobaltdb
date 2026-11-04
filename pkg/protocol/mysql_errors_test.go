@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/cobaltdb/cobaltdb/pkg/catalog"
@@ -77,5 +78,17 @@ func TestMySQLForeignKeyMessages(t *testing.T) {
 	}
 	if mysqlErrorCode(parent) != 1451 || mysqlErrorCode(child) != 1452 {
 		t.Errorf("codes %d %d", mysqlErrorCode(parent), mysqlErrorCode(child))
+	}
+}
+
+// Row lock waits report InnoDB's codes: a deadlock is 1213 and a lock
+// wait timeout 1205 (also when wrapped by the statement path).
+func TestMySQLErrorCodesForRowLocks(t *testing.T) {
+	if code := mysqlErrorCode(catalog.ErrDeadlock); code != 1213 {
+		t.Errorf("deadlock -> %d, want 1213", code)
+	}
+	wrapped := fmt.Errorf("update: %w", catalog.ErrLockWaitTimeout)
+	if code := mysqlErrorCode(wrapped); code != 1205 || mysqlSQLState(code) != "HY000" {
+		t.Errorf("lock wait timeout -> %d/%s, want 1205/HY000", code, mysqlSQLState(code))
 	}
 }

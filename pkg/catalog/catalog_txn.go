@@ -371,6 +371,9 @@ func (c *Catalog) getTxnState() *catalogTxnState {
 
 // putTxnState resets and returns a catalogTxnState to the pool for reuse.
 func (c *Catalog) putTxnState(ts *catalogTxnState) {
+	c.releaseRowLocks(ts)
+	ts.stmt = statementMark{}
+	ts.lockOwner = 0
 	ts.txnID = 0
 	ts.txnActive = false
 	ts.undoLog = ts.undoLog[:0]
@@ -2154,8 +2157,17 @@ func (c *Catalog) RollbackToSavepoint(name string) error {
 		return fmt.Errorf("savepoint '%s' does not exist", name)
 	}
 
-	undoPos := sps[spIdx].undoPos
-	pwPos := sps[spIdx].pendingWritePos
+	sp := sps[spIdx]
+	err := c.rollbackToPositions(c.getCurrentTxn(), sp.undoPos, sp.pendingWritePos, sp.readPos, "rollback to savepoint")
+	// Remove savepoints after this one (but keep the current savepoint)
+	c.setCurrentTxnSavepoints(sps[:spIdx+1])
+	return err
+}
+
+// rollbackToPositions undoes the transaction's undo entries from undoPos
+// and its buffered writes from pwPos (ROLLBACK TO SAVEPOINT and
+// RollbackStatement); readPos is the read position at the same moment.
+func (c *Catalog) rollbackToPositions(ts *catalogTxnState, undoPos, pwPos, readPos int, what string) error {
 
 	undoLog := c.getCurrentTxnUndoLog()
 	if undoPos >= 0 && undoPos < len(undoLog) {
@@ -2192,29 +2204,28 @@ func (c *Catalog) RollbackToSavepoint(name string) error {
 
 			for i := len(undoLog) - 1; i >= undoPos; i-- {
 				entry := undoLog[i]
-				if err := c.applyDMLUndoEntry(entry, tableTrees, tableDefs, "rollback to savepoint"); err != nil && rollbackErr == nil {
+				if err := c.applyDMLUndoEntry(entry, tableTrees, tableDefs, what); err != nil && rollbackErr == nil {
 					rollbackErr = err
 				}
-				rollbackErr = reverseIndexChangesWithMaps(entry, indexTrees, "rollback to savepoint", rollbackErr)
+				rollbackErr = reverseIndexChangesWithMaps(entry, indexTrees, what, rollbackErr)
 			}
 		} else {
 			c.mu.Lock()
-			rollbackErr = c.replayUndoLog(len(undoLog)-1, undoPos, "rollback to savepoint")
+			rollbackErr = c.replayUndoLog(len(undoLog)-1, undoPos, what)
 			c.mu.Unlock()
 		}
 
 		if rollbackErr != nil {
 			c.truncateUndoLog(undoPos)
-			if ts := c.getCurrentTxn(); ts != nil {
+			if ts != nil {
 				var tail []PendingWrite
 				if pwPos >= 0 && pwPos <= len(ts.pendingWrites) {
 					tail = append(tail, ts.pendingWrites[pwPos:]...)
 					ts.pendingWrites = ts.pendingWrites[:pwPos]
 				}
 				rebuildPendingWriteMap(ts)
-				reconcileManagerWriteSetAfterSavepoint(ts, tail, sps[spIdx].readPos)
+				reconcileManagerWriteSetAfterSavepoint(ts, tail, readPos)
 			}
-			c.setCurrentTxnSavepoints(sps[:spIdx+1])
 			return rollbackErr
 		}
 	}
@@ -2224,17 +2235,15 @@ func (c *Catalog) RollbackToSavepoint(name string) error {
 	// Truncate pending writes to savepoint position (buffered mode) and
 	// reconcile the manager transaction's WriteSet so rolled-back rows are not
 	// WAL-logged / version-published at commit.
-	if ts := c.getCurrentTxn(); ts != nil {
+	if ts != nil {
 		var tail []PendingWrite
 		if pwPos >= 0 && pwPos <= len(ts.pendingWrites) {
 			tail = append(tail, ts.pendingWrites[pwPos:]...)
 			ts.pendingWrites = ts.pendingWrites[:pwPos]
 		}
 		rebuildPendingWriteMap(ts)
-		reconcileManagerWriteSetAfterSavepoint(ts, tail, sps[spIdx].readPos)
+		reconcileManagerWriteSetAfterSavepoint(ts, tail, readPos)
 	}
-	// Remove savepoints after this one (but keep the current savepoint)
-	c.setCurrentTxnSavepoints(sps[:spIdx+1])
 	return nil
 }
 
@@ -2485,6 +2494,9 @@ func pendingWriteSize(pw PendingWrite) int64 {
 func (c *Catalog) appendPendingWriteTs(ts *catalogTxnState, pw PendingWrite) error {
 	if ts == nil {
 		return nil
+	}
+	if err := c.lockRowForWrite(ts, &pw); err != nil {
+		return err
 	}
 	size := pendingWriteSize(pw)
 	if limit := atomic.LoadInt64(&c.maxPendingWriteBytes); limit > 0 && ts.pendingBytes+size > limit {

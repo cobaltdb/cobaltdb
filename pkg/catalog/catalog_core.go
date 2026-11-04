@@ -385,6 +385,13 @@ type catalogTxnState struct {
 	// readSnapshot, when set, is what the transaction's SELECTs read
 	// (catalog_read_snapshot.go); released when the transaction ends.
 	readSnapshot *ReadSnapshot
+	// stmt marks the statement running (MarkStatement); rowLocks and
+	// rowLockSet are the row locks the transaction holds
+	// (catalog_row_locks.go), released by putTxnState.
+	stmt       statementMark
+	rowLocks   []string
+	rowLockSet map[string]struct{}
+	lockOwner  uint64 // row lock owner ID, assigned at the first lock
 }
 
 // getPendingWriteMap returns the pending-write map, building it lazily from
@@ -571,6 +578,8 @@ type Catalog struct {
 	// commitMu shards the commit critical section by (table,key) hash so that
 	// transactions touching disjoint rows can validate and write in parallel.
 	commitMu [256]sync.Mutex
+	// rowLocks holds transactions' row locks (catalog_row_locks.go).
+	rowLocks rowLockTable
 
 	// txnStatePool recycles per-transaction state structs to reduce GC pressure
 	// from high-frequency Begin/Commit cycles.

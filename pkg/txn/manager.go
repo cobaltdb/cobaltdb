@@ -471,6 +471,14 @@ func (t *Transaction) SetReadVersion(treeName, key string, version uint64) {
 	t.ReadSet[wk] = version
 }
 
+// DropRead forgets the read version of a key (a statement that read it
+// was rolled back; a re-run records it again).
+func (t *Transaction) DropRead(treeName, key string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	delete(t.ReadSet, WriteKey{TreeName: treeName, Key: key})
+}
+
 // GetWrite returns the buffered write for a key
 func (t *Transaction) GetWrite(treeName, key string) ([]byte, bool) {
 	t.mu.Lock()
@@ -495,6 +503,18 @@ func (t *Transaction) SetWrite(treeName, key string, value []byte) {
 	wk.TreeName = treeName
 	wk.Key = key
 	t.WriteSet[wk] = cloneBytes(value)
+}
+
+// ReplaceWrites makes writes (key -> last value) the transaction's whole
+// WriteSet; the values are cloned.
+func (t *Transaction) ReplaceWrites(writes map[WriteKey][]byte) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	ws := make(map[WriteKey][]byte, len(writes))
+	for wk, v := range writes {
+		ws[wk] = cloneBytes(v)
+	}
+	t.WriteSet = ws
 }
 
 // RemoveWrite drops a buffered write from the WriteSet. Used by savepoint

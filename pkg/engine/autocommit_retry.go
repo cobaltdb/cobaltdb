@@ -6,6 +6,7 @@ import (
 	"math/rand/v2"
 	"time"
 
+	"github.com/cobaltdb/cobaltdb/pkg/catalog"
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 	"github.com/cobaltdb/cobaltdb/pkg/txn"
 )
@@ -29,19 +30,109 @@ const maxAutocommitRetries = 100
 // re-runs hold it exclusively: a pending re-run keeps new statements from
 // starting, so it cannot be starved by them (with only the random delays,
 // one statement of 400 still failed after 100 re-runs).
+//
+// The statement takes row locks (catalog_row_locks.go): one that finds a
+// row locked by another transaction has been rolled back, waits for the
+// lock and runs again, outside the conflict retry count.
 func (db *DB) executeAutocommitWithRetry(ctx context.Context, sqlText string, stmt query.Statement, args []interface{}) (Result, error) {
+	ctx = withRowLocks(ctx)
 	db.autocommitRetryMu.RLock()
 	result, err := db.execute(ctx, sqlText, stmt, args)
 	db.autocommitRetryMu.RUnlock()
-	for attempt := 1; err != nil && errors.Is(err, txn.ErrConflict) && attempt <= maxAutocommitRetries; attempt++ {
-		if !sleepContext(ctx, autocommitRetryDelay(attempt)) {
-			break
+	attempt, restarts := 1, 0
+	for err != nil {
+		var wait *catalog.RowLockWait
+		switch {
+		case errors.As(err, &wait):
+			if restarts++; restarts > catalog.MaxStatementRestarts() {
+				return Result{}, catalog.RowLockRestartsExhausted(wait)
+			}
+			if werr := db.catalog.WaitRowLock(ctx, wait); werr != nil {
+				return Result{}, werr
+			}
+			db.autocommitRetryMu.RLock()
+			result, err = db.execute(ctx, sqlText, stmt, args)
+			db.autocommitRetryMu.RUnlock()
+		case errors.Is(err, txn.ErrConflict) && attempt <= maxAutocommitRetries:
+			if !sleepContext(ctx, autocommitRetryDelay(attempt)) {
+				return result, err
+			}
+			attempt++
+			db.autocommitRetryMu.Lock()
+			result, err = db.execute(ctx, sqlText, stmt, args)
+			db.autocommitRetryMu.Unlock()
+		default:
+			return result, err
 		}
-		db.autocommitRetryMu.Lock()
-		result, err = db.execute(ctx, sqlText, stmt, args)
-		db.autocommitRetryMu.Unlock()
 	}
 	return result, err
+}
+
+// rowLocksKey marks a context whose implicit transaction takes row locks.
+type rowLocksKey struct{}
+
+func withRowLocks(ctx context.Context) context.Context {
+	return context.WithValue(ctx, rowLocksKey{}, true)
+}
+
+func takesRowLocks(ctx context.Context) bool {
+	v, _ := ctx.Value(rowLocksKey{}).(bool)
+	return v
+}
+
+// rowLockingStatement reports whether stmt takes row locks in a
+// transaction: the writes MySQL locks rows for.
+func rowLockingStatement(stmt query.Statement) bool {
+	switch stmt.(type) {
+	case *query.InsertStmt, *query.UpdateStmt, *query.DeleteStmt:
+		return true
+	}
+	return false
+}
+
+// executeInTransaction runs a statement of an explicit transaction. A
+// write takes row locks: when one finds a row locked by another
+// transaction, the statement is rolled back to its start (keeping the
+// locks it took), waits for the lock with no catalog lock held and runs
+// again, as an InnoDB statement waits for a row lock. A wait that would
+// deadlock rolls the whole transaction back (ErrDeadlock, MySQL 1213).
+// Any other failure of the write leaves the transaction's write set as it
+// was before the statement.
+func (db *DB) executeInTransaction(ctx context.Context, sqlText string, stmt query.Statement, args []interface{}) (Result, error) {
+	if !rowLockingStatement(stmt) || !db.catalog.IsTransactionActive() {
+		return db.execute(ctx, sqlText, stmt, args)
+	}
+	for restarts := 0; ; restarts++ {
+		mark := db.catalog.MarkStatement()
+		result, err := db.execute(ctx, sqlText, stmt, args)
+		db.catalog.EndStatement()
+		if err == nil {
+			return result, nil
+		}
+		var wait *catalog.RowLockWait
+		if !errors.As(err, &wait) {
+			db.catalog.FailedStatement()
+			return result, err
+		}
+		if rbErr := db.catalog.RollbackStatement(mark); rbErr != nil {
+			return Result{}, errors.Join(err, rbErr)
+		}
+		if restarts >= catalog.MaxStatementRestarts() {
+			return Result{}, catalog.RowLockRestartsExhausted(wait)
+		}
+		if werr := db.catalog.WaitRowLock(ctx, wait); werr != nil {
+			if errors.Is(werr, catalog.ErrDeadlock) {
+				// InnoDB rolls the victim's whole transaction back, so the
+				// other transaction gets its locks at once.
+				txnID := db.catalog.CurrentTransactionID()
+				if rbErr := db.catalog.RollbackTransaction(); rbErr != nil {
+					return Result{}, errors.Join(werr, rbErr)
+				}
+				db.replTxnDiscard(txnID)
+			}
+			return Result{}, werr
+		}
+	}
 }
 
 // autocommitRetryable reports whether stmt, about to run on the calling

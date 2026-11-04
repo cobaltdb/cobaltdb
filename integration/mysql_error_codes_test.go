@@ -88,24 +88,44 @@ func TestMySQLErrorCodes(t *testing.T) {
 		}
 	}
 
-	// A conflict at COMMIT of an explicit transaction is a deadlock (1213,
-	// SQLSTATE 40001): the error ORMs retry.
+	// A deadlock is 1213 with SQLSTATE 40001: the error ORMs retry. (A
+	// concurrent write to a locked row waits for the lock, as in InnoDB.)
+	if _, err := db.ExecContext(ctx, "INSERT INTO p (id, email) VALUES (100, 'd')"); err != nil {
+		t.Fatal(err)
+	}
 	c1, err := db.Conn(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer c1.Close()
-	for _, s := range []string{"BEGIN", "UPDATE p SET n = n + 1 WHERE id = 1"} {
-		if _, err := c1.ExecContext(ctx, s); err != nil {
-			t.Fatal(s, err)
-		}
-	}
-	if _, err := db.ExecContext(ctx, "UPDATE p SET n = n + 10 WHERE id = 1"); err != nil {
+	c2, err := db.Conn(ctx)
+	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = c1.ExecContext(ctx, "COMMIT")
+	defer c2.Close()
+	for _, step := range []struct {
+		c *sql.Conn
+		s string
+	}{{c1, "BEGIN"}, {c1, "UPDATE p SET n = n + 1 WHERE id = 1"}, {c2, "BEGIN"}, {c2, "UPDATE p SET n = n + 1 WHERE id = 100"}} {
+		if _, err := step.c.ExecContext(ctx, step.s); err != nil {
+			t.Fatal(step.s, err)
+		}
+	}
+	waiting := make(chan error, 1)
+	go func() {
+		_, err := c1.ExecContext(ctx, "UPDATE p SET n = n + 1 WHERE id = 100")
+		waiting <- err
+	}()
+	time.Sleep(200 * time.Millisecond) // c1 waits for c2's row lock
+	_, err = c2.ExecContext(ctx, "UPDATE p SET n = n + 1 WHERE id = 1")
 	var me *mysql.MySQLError
 	if !errors.As(err, &me) || me.Number != 1213 || string(me.SQLState[:]) != "40001" {
-		t.Fatalf("conflicting COMMIT: %v, want error 1213 (40001)", err)
+		t.Fatalf("closing a lock cycle: %v, want error 1213 (40001)", err)
+	}
+	if err := <-waiting; err != nil {
+		t.Fatalf("the surviving transaction: %v", err)
+	}
+	if _, err := c1.ExecContext(ctx, "COMMIT"); err != nil {
+		t.Fatal(err)
 	}
 }

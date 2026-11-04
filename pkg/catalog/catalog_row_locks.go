@@ -1,0 +1,380 @@
+package catalog
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/cobaltdb/cobaltdb/pkg/txn"
+)
+
+// Row locks: writers wait instead of failing at COMMIT.
+//
+// Transactions buffer their writes and validate them at COMMIT, so two
+// transactions updating one row both ran to COMMIT and the second failed
+// with a conflict (MySQL 1213); sysbench oltp_read_write at 16 threads
+// saw 30 such errors a second. MySQL makes the second UPDATE wait for the
+// first transaction's row lock and then read the row it committed.
+//
+// A buffered write to a table row (appendPendingWriteTs) now takes an
+// exclusive lock on the row's (tree, key), held until the transaction
+// commits (after its rows are applied) or rolls back. Statements take
+// locks only while the engine has marked them (MarkStatement), because a
+// statement that finds a row locked by another transaction does not wait
+// where it is: it returns a *RowLockWait, the engine rolls the statement
+// back to its mark (RollbackStatement, keeping the locks it holds), waits
+// for the owner with no catalog lock held (WaitRowLock) and runs the
+// statement again. Waiting inside the statement would hold c.mu and
+// forUpdateMu shared; a DDL queued for them then blocks the owner's COMMIT
+// and nothing moves until the wait times out.
+//
+// A statement that read a row before locking it may have read a version
+// another transaction committed over in between; COMMIT validation would
+// fail it. When the lock is taken and the row differs from what this
+// statement read, the statement is re-run the same way, without waiting.
+//
+// Waits form a graph (waitsFor: waiter -> owner, one edge per waiting
+// transaction); a wait that would close a cycle fails with ErrDeadlock,
+// and a wait longer than the lock wait timeout with ErrLockWaitTimeout.
+
+// ErrDeadlock is returned when waiting for a row lock would deadlock. It
+// wraps txn.ErrConflict, so clients see MySQL error 1213; the statement
+// is rolled back and the transaction should be retried.
+var ErrDeadlock = fmt.Errorf("%w: deadlock found when trying to get lock; try restarting transaction", txn.ErrConflict)
+
+// ErrLockWaitTimeout is returned when a row stays locked by another
+// transaction longer than the lock wait timeout (MySQL error 1205).
+var ErrLockWaitTimeout = errors.New("lock wait timeout exceeded; try restarting transaction")
+
+// DefaultRowLockWaitTimeout is MySQL's innodb_lock_wait_timeout default.
+const DefaultRowLockWaitTimeout = 50 * time.Second
+
+// maxStatementRestarts bounds how often one statement is re-run for row
+// locks. Every re-run follows a finished owner or a newer committed row.
+const maxStatementRestarts = 1000
+
+const rowLockShardCount = 64
+
+type rowLock struct {
+	owner uint64        // lock owner ID of the transaction (lockOwnerID)
+	done  chan struct{} // closed when the owner releases the lock
+}
+
+type rowLockShard struct {
+	mu    sync.Mutex
+	locks map[string]*rowLock
+}
+
+// rowLockTable is the catalog's row lock state.
+type rowLockTable struct {
+	shards [rowLockShardCount]rowLockShard
+
+	graphMu  sync.Mutex
+	waitsFor map[uint64]uint64
+
+	// ownerSeq numbers transactions that take row locks. Catalog
+	// transaction IDs cannot identify owners: Tx uses the transaction
+	// manager's IDs and autocommit statements the engine's, and the two
+	// overlap.
+	ownerSeq atomic.Uint64
+
+	timeoutNanos int64 // accessed under graphMu; 0 = default
+}
+
+// RowLockWait is returned by a statement that must wait for (or, with a
+// nil owner, simply re-read) a row before it can write it. The engine
+// handles it: RollbackStatement, WaitRowLock, run the statement again.
+type RowLockWait struct {
+	owner  uint64
+	waiter uint64
+	done   <-chan struct{}
+	table  string
+}
+
+func (w *RowLockWait) Error() string {
+	if w.owner == 0 {
+		return fmt.Sprintf("row of %s changed after it was read; statement must be re-run", w.table)
+	}
+	return fmt.Sprintf("row of %s is locked by another transaction", w.table)
+}
+
+var closedDone = func() chan struct{} {
+	ch := make(chan struct{})
+	close(ch)
+	return ch
+}()
+
+// statementMark is the transaction's state when the engine started the
+// current statement.
+type statementMark struct {
+	active  bool
+	undoPos int
+	pwPos   int
+	readPos int
+}
+
+// StatementMark identifies the start of a statement for RollbackStatement.
+type StatementMark struct {
+	statementMark
+	ok bool
+}
+
+func rowLockKey(tree, key string) string {
+	return tree + "\x00" + key
+}
+
+func (t *rowLockTable) shard(k string) *rowLockShard {
+	var h uint32 = 2166136261
+	for i := 0; i < len(k); i++ {
+		h ^= uint32(k[i])
+		h *= 16777619
+	}
+	return &t.shards[h%rowLockShardCount]
+}
+
+// SetRowLockWaitTimeout sets how long a statement waits for a row lock;
+// <= 0 restores DefaultRowLockWaitTimeout.
+func (c *Catalog) SetRowLockWaitTimeout(d time.Duration) {
+	c.rowLocks.graphMu.Lock()
+	c.rowLocks.timeoutNanos = int64(d)
+	c.rowLocks.graphMu.Unlock()
+}
+
+// MarkStatement starts a statement of the calling goroutine's transaction
+// that takes row locks; EndStatement ends it. With no active transaction
+// the mark is empty and RollbackStatement does nothing.
+func (c *Catalog) MarkStatement() StatementMark {
+	ts := c.getCurrentTxn()
+	if ts == nil || !ts.txnActive {
+		return StatementMark{}
+	}
+	ts.stmt = statementMark{
+		active:  true,
+		undoPos: len(ts.undoLog),
+		pwPos:   len(ts.pendingWrites),
+		readPos: len(ts.readOrder),
+	}
+	return StatementMark{statementMark: ts.stmt, ok: true}
+}
+
+// EndStatement ends the statement MarkStatement started.
+func (c *Catalog) EndStatement() {
+	if ts := c.getCurrentTxn(); ts != nil {
+		ts.stmt.active = false
+	}
+}
+
+// lockRowForWrite takes the row lock of a buffered write. See the file
+// comment.
+func (c *Catalog) lockRowForWrite(ts *catalogTxnState, pw *PendingWrite) error {
+	if !ts.stmt.active || !ts.txnActive {
+		return nil
+	}
+	if ts.lockOwner == 0 {
+		ts.lockOwner = c.rowLocks.ownerSeq.Add(1)
+	}
+	k := rowLockKey(pw.TreeName, pw.Key)
+	if _, held := ts.rowLockSet[k]; held {
+		return nil
+	}
+	sh := c.rowLocks.shard(k)
+	sh.mu.Lock()
+	if l := sh.locks[k]; l != nil {
+		sh.mu.Unlock()
+		if l.owner == ts.lockOwner { // not in rowLockSet: should not happen
+			return nil
+		}
+		return &RowLockWait{owner: l.owner, waiter: ts.lockOwner, done: l.done, table: logicalTreeName(pw.TreeName)}
+	}
+	if sh.locks == nil {
+		sh.locks = make(map[string]*rowLock)
+	}
+	sh.locks[k] = &rowLock{owner: ts.lockOwner, done: make(chan struct{})}
+	sh.mu.Unlock()
+	if ts.rowLockSet == nil {
+		ts.rowLockSet = make(map[string]struct{})
+	}
+	ts.rowLockSet[k] = struct{}{}
+	ts.rowLocks = append(ts.rowLocks, k)
+
+	// Was the row read by this statement before another transaction
+	// committed a newer version (and released its lock)?
+	wk := txn.WriteKey{TreeName: pw.TreeName, Key: pw.Key}
+	read, wasRead := ts.readValues[wk]
+	if !wasRead {
+		return nil
+	}
+	tree := ts.treeCache[pw.TreeName]
+	if tree == nil {
+		tree = c.tableTrees[pw.TreeName]
+	}
+	if tree == nil {
+		return nil
+	}
+	current, err := readCommitValidationValue(tree, pw.TreeName, pw.Key)
+	if err != nil || bytes.Equal(read, current) {
+		return nil
+	}
+	if !readInCurrentStatement(ts, wk) {
+		return nil // an earlier statement's read: COMMIT reports the conflict
+	}
+	return &RowLockWait{done: closedDone, table: logicalTreeName(pw.TreeName)}
+}
+
+// readInCurrentStatement reports whether wk was first read after the
+// statement mark. Only called for a stale read, which is rare.
+func readInCurrentStatement(ts *catalogTxnState, wk txn.WriteKey) bool {
+	pos := ts.stmt.readPos
+	if pos < 0 || pos > len(ts.readOrder) {
+		return false
+	}
+	for i := len(ts.readOrder) - 1; i >= pos; i-- {
+		if ts.readOrder[i] == wk {
+			return true
+		}
+	}
+	return false
+}
+
+// releaseRowLocks releases every row lock ts holds and wakes the waiters.
+func (c *Catalog) releaseRowLocks(ts *catalogTxnState) {
+	if len(ts.rowLocks) == 0 {
+		return
+	}
+	for _, k := range ts.rowLocks {
+		sh := c.rowLocks.shard(k)
+		sh.mu.Lock()
+		if l := sh.locks[k]; l != nil && l.owner == ts.lockOwner {
+			delete(sh.locks, k)
+			close(l.done)
+		}
+		sh.mu.Unlock()
+	}
+	ts.rowLocks = ts.rowLocks[:0]
+	clear(ts.rowLockSet)
+}
+
+// RollbackStatement undoes what the current statement did since mark:
+// its buffered writes, undo entries and the reads it recorded first. Row
+// locks it took are kept, as MySQL keeps the locks of a rolled-back
+// statement.
+func (c *Catalog) RollbackStatement(m StatementMark) error {
+	if !m.ok {
+		return nil
+	}
+	ts := c.getCurrentTxn()
+	if ts == nil || !ts.txnActive {
+		return nil
+	}
+	if err := c.rollbackToPositions(ts, m.undoPos, m.pwPos, m.readPos, "rollback statement"); err != nil {
+		return err
+	}
+	// Reads first made by the statement: its re-run reads the rows again,
+	// and a stale value kept here (first read wins) would fail COMMIT.
+	if m.readPos < len(ts.readOrder) {
+		mt, _ := ts.managerTxn.(*txn.Transaction)
+		for _, wk := range ts.readOrder[m.readPos:] {
+			delete(ts.readValues, wk)
+			if mt != nil {
+				mt.DropRead(wk.TreeName, wk.Key)
+			}
+		}
+		ts.readOrder = ts.readOrder[:m.readPos]
+	}
+	syncManagerWrites(ts)
+	ts.stmt = m.statementMark
+	return nil
+}
+
+// FailedStatement is called by the engine when a statement it marked
+// failed inside a transaction. The statement paths drop their own
+// buffered writes on error (truncating pendingWrites) but not the copies
+// in the manager transaction's WriteSet, which COMMIT logs to the WAL: a
+// row of the failed statement was replayed after a crash. This rebuilds
+// the WriteSet from the writes that remain.
+func (c *Catalog) FailedStatement() {
+	if ts := c.getCurrentTxn(); ts != nil && ts.txnActive {
+		syncManagerWrites(ts)
+	}
+}
+
+// syncManagerWrites makes the manager transaction's WriteSet the last
+// value of every buffered write (SetWrite mirrors appendPendingWriteTs).
+func syncManagerWrites(ts *catalogTxnState) {
+	mt, ok := ts.managerTxn.(*txn.Transaction)
+	if !ok || mt == nil {
+		return
+	}
+	writes := make(map[txn.WriteKey][]byte, len(ts.pendingWrites))
+	for i := range ts.pendingWrites {
+		pw := &ts.pendingWrites[i]
+		writes[txn.WriteKey{TreeName: pw.TreeName, Key: pw.Key}] = pw.Value
+	}
+	mt.ReplaceWrites(writes)
+}
+
+// WaitRowLock waits until the lock w reported is released, the statement's
+// context ends, the wait would deadlock (ErrDeadlock) or it times out
+// (ErrLockWaitTimeout). Call it with no catalog lock held.
+func (c *Catalog) WaitRowLock(ctx context.Context, w *RowLockWait) error {
+	t := &c.rowLocks
+	t.graphMu.Lock()
+	timeout := time.Duration(t.timeoutNanos)
+	if timeout <= 0 {
+		timeout = DefaultRowLockWaitTimeout
+	}
+	if w.owner != 0 && w.waiter != 0 {
+		// Each waiting transaction waits for one owner, so the graph from
+		// the owner is a chain; reaching the waiter closes a cycle.
+		for cur, steps := w.owner, 0; steps <= len(t.waitsFor); steps++ {
+			next, waiting := t.waitsFor[cur]
+			if !waiting {
+				break
+			}
+			if next == w.waiter {
+				t.graphMu.Unlock()
+				return ErrDeadlock
+			}
+			cur = next
+		}
+		if t.waitsFor == nil {
+			t.waitsFor = make(map[uint64]uint64)
+		}
+		t.waitsFor[w.waiter] = w.owner
+		defer func() {
+			t.graphMu.Lock()
+			delete(t.waitsFor, w.waiter)
+			t.graphMu.Unlock()
+		}()
+	}
+	t.graphMu.Unlock()
+
+	select {
+	case <-w.done:
+		return nil
+	default:
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-w.done:
+		return nil
+	case <-timer.C:
+		return fmt.Errorf("%w (table %s)", ErrLockWaitTimeout, w.table)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// RowLockRestartsExhausted is returned when a statement was re-run for
+// row locks maxStatementRestarts times.
+func RowLockRestartsExhausted(w *RowLockWait) error {
+	return fmt.Errorf("%w: statement re-run %d times for row locks on %s", txn.ErrConflict, maxStatementRestarts, w.table)
+}
+
+// MaxStatementRestarts is the bound callers of WaitRowLock use.
+func MaxStatementRestarts() int { return maxStatementRestarts }

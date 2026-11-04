@@ -609,7 +609,7 @@ func (tx *Tx) Exec(ctx context.Context, sql string, args ...interface{}) (Result
 	}
 
 	// Execute within transaction context
-	return tx.db.execute(ctx, sql, stmt, args)
+	return tx.db.executeInTransaction(ctx, sql, stmt, args)
 }
 
 // bindToCurrentGoroutine moves this transaction's catalog state to the
@@ -620,11 +620,23 @@ func (tx *Tx) bindToCurrentGoroutine() error {
 	if tx.txn == nil {
 		return nil
 	}
-	if _, err := tx.db.catalog.BindTransactionToCurrentGoroutine(tx.txn.ID); err != nil {
+	bound, err := tx.db.catalog.BindTransactionToCurrentGoroutine(tx.txn.ID)
+	if err != nil {
 		return fmt.Errorf("transaction %d: %w", tx.txn.ID, err)
+	}
+	if !bound {
+		// The catalog transaction ended without Commit or Rollback: it lost
+		// a deadlock (catalog.ErrDeadlock rolls the victim back). Running
+		// the statement anyway ran it outside any transaction, as an
+		// autocommit statement.
+		return fmt.Errorf("transaction %d: %w", tx.txn.ID, ErrTxRolledBack)
 	}
 	return nil
 }
+
+// ErrTxRolledBack is returned by a Tx whose transaction was rolled back by
+// the engine (it lost a deadlock); Rollback still succeeds.
+var ErrTxRolledBack = errors.New("transaction was rolled back (deadlock); start a new one")
 
 // checkReadOnly refuses statements a read-only transaction must not run. The
 // commit-time check only inspects the row write set, so DDL (DROP TABLE),
@@ -777,6 +789,10 @@ func (tx *Tx) Rollback() error {
 	}()
 
 	if err := tx.bindToCurrentGoroutine(); err != nil {
+		if errors.Is(err, ErrTxRolledBack) {
+			tx.db.replTxnDiscard(tx.txn.ID)
+			return nil
+		}
 		return err
 	}
 	tx.db.replTxnDiscard(tx.txn.ID)
