@@ -363,9 +363,28 @@ func (c *Catalog) extractLiteralValue(expr query.Expression, args []interface{})
 
 func (c *Catalog) useIndexForQueryWithArgs(tableName string, where query.Expression, args []interface{}, aliases ...string) ([]string, bool, error) {
 	where = unqualifyIndexExpr(where, tableName, aliases)
-	keys, ok, err := c.indexKeysForWhere(tableName, where, args)
+	keys, ok, complete, err := c.indexKeysForWhereFrom(tableName, where, args)
 	if err != nil || !ok {
 		return keys, ok, err
+	}
+	// Point lookups already hold every key a matching row can have: the
+	// primary key names it, and index lookups add the transaction's pending
+	// rows for the value (pendingIndexRows). Adding every written key made
+	// each statement of a transaction cost O(rows written): 20,000
+	// `UPDATE ... WHERE id = ?` in one transaction took 139 s.
+	ts := c.getCurrentTxn()
+	if ts == nil || len(ts.pendingWrites) == 0 {
+		return keys, true, nil
+	}
+	pending, has := ts.getPendingWriteMap()[tableName]
+	if !has {
+		return keys, true, nil
+	}
+	if t := c.tables[tableName]; t == nil || t.Partition != nil {
+		return nil, false, nil // partition trees: scan, as before
+	}
+	if complete {
+		return keys, true, nil
 	}
 	// The transaction's buffered writes reach the index trees only at
 	// COMMIT, so the rows it wrote are added to the candidates; callers read
@@ -373,20 +392,12 @@ func (c *Catalog) useIndexForQueryWithArgs(tableName string, where query.Express
 	// it. Without this, any statement after a transaction's first write to
 	// a table scanned the whole table (sysbench oltp_read_write ran at 21
 	// transactions per second on 100,000 rows).
-	if ts := c.getCurrentTxn(); ts != nil && len(ts.pendingWrites) > 0 {
-		if pending, has := ts.getPendingWriteMap()[tableName]; has {
-			if t := c.tables[tableName]; t == nil || t.Partition != nil {
-				return nil, false, nil // partition trees: scan, as before
-			}
-			merged := make([]string, 0, len(keys)+len(pending))
-			merged = append(merged, keys...) // keys may be shared: copy
-			for k := range pending {
-				merged = append(merged, k)
-			}
-			keys = sortedUniqueKeys(merged)
-		}
+	merged := make([]string, 0, len(keys)+len(pending))
+	merged = append(merged, keys...) // keys may be shared: copy
+	for k := range pending {
+		merged = append(merged, k)
 	}
-	return keys, true, nil
+	return sortedUniqueKeys(merged), true, nil
 }
 
 // unqualifyIndexExpr returns where with the column references qualified by
@@ -430,6 +441,15 @@ func unqualifyIndexExpr(expr query.Expression, table string, aliases []string) q
 // indexKeysForWhere lists the keys an index or the primary key gives for
 // where (committed state); ok is false when where has no usable shape.
 func (c *Catalog) indexKeysForWhere(tableName string, where query.Expression, args []interface{}) ([]string, bool, error) {
+	keys, ok, _, err := c.indexKeysForWhereFrom(tableName, where, args)
+	return keys, ok, err
+}
+
+// indexKeysForWhereFrom is indexKeysForWhere that also reports whether the
+// keys are complete: they come from point lookups (primary key, or an
+// index whose lookup includes the transaction's pending rows), so they
+// hold every row that can match, whatever the transaction has written.
+func (c *Catalog) indexKeysForWhereFrom(tableName string, where query.Expression, args []interface{}) ([]string, bool, bool, error) {
 
 	// Only use index for exact equality conditions
 	// Range scans are more complex and can have edge cases with composite keys
@@ -443,16 +463,17 @@ func (c *Catalog) indexKeysForWhere(tableName string, where query.Expression, ar
 		// than returning an empty result.
 		coerced, ok := c.coerceIndexSearchValue(tableName, colName, searchVal)
 		if !ok {
-			return nil, false, nil
+			return nil, false, false, nil
 		}
-		return c.useIndexForExactMatch(idxName, coerced)
+		keys, ok, err := c.useIndexForExactMatch(idxName, coerced)
+		return keys, ok, ok, err
 	}
 
-	keys, ok, err := c.indexCandidateKeys(tableName, where, args)
+	keys, ok, complete, err := c.indexCandidateKeys(tableName, where, args)
 	if err != nil || !ok {
-		return nil, false, err
+		return nil, false, false, err
 	}
-	return sortedUniqueKeys(keys), true, nil
+	return sortedUniqueKeys(keys), true, complete, nil
 }
 
 // maxIndexBetweenValues is the widest INTEGER BETWEEN range served as point
@@ -467,54 +488,54 @@ const maxIndexBetweenValues = 1024
 // ORM's WHERE id IN (...) on 200,000 rows took 200 ms instead of
 // microseconds. Callers evaluate where on every row they fetch, so the
 // keys only need to be a superset of the matches; they may repeat.
-func (c *Catalog) indexCandidateKeys(tableName string, where query.Expression, args []interface{}) ([]string, bool, error) {
+func (c *Catalog) indexCandidateKeys(tableName string, where query.Expression, args []interface{}) ([]string, bool, bool, error) {
 	switch expr := where.(type) {
 	case *query.BinaryExpr:
 		switch expr.Operator {
 		case query.TokenAnd:
 			// col >= a AND col < b: one range.
 			if keys, ok, err := c.textRangePairKeys(tableName, expr.Left, expr.Right, args); ok || err != nil {
-				return keys, ok, err
+				return keys, ok, false, err
 			}
-			if keys, ok, err := c.indexCandidateKeys(tableName, expr.Left, args); ok || err != nil {
-				return keys, ok, err
+			if keys, ok, complete, err := c.indexCandidateKeys(tableName, expr.Left, args); ok || err != nil {
+				return keys, ok, complete, err
 			}
 			return c.indexCandidateKeys(tableName, expr.Right, args)
 		case query.TokenOr:
-			left, ok, err := c.indexCandidateKeys(tableName, expr.Left, args)
+			left, ok, lComplete, err := c.indexCandidateKeys(tableName, expr.Left, args)
 			if !ok || err != nil {
-				return nil, false, err
+				return nil, false, false, err
 			}
-			right, ok, err := c.indexCandidateKeys(tableName, expr.Right, args)
+			right, ok, rComplete, err := c.indexCandidateKeys(tableName, expr.Right, args)
 			if !ok || err != nil {
-				return nil, false, err
+				return nil, false, false, err
 			}
-			return append(left, right...), true, nil
+			return append(left, right...), true, lComplete && rComplete, nil
 		case query.TokenEq:
 			idxName, colName, val := c.findUsableIndexWithArgs(tableName, expr, args)
 			if idxName == "" {
-				return nil, false, nil
+				return nil, false, false, nil
 			}
-			return c.indexLookupValues(tableName, colName, []interface{}{val})
+			return c.exactLookupValues(tableName, colName, []interface{}{val})
 		case query.TokenGt, query.TokenGte, query.TokenLt, query.TokenLte:
 			if keys, ok, err := c.pkLowerBoundKeys(tableName, expr, args); ok || err != nil {
-				return keys, ok, err
+				return keys, ok, false, err
 			}
 			if b, ok := c.textBound(tableName, expr, args); ok {
 				if b.lower {
-					return c.textRangeKeys(tableName, b.col, &b, nil)
+					return incomplete(c.textRangeKeys(tableName, b.col, &b, nil))
 				}
-				return c.textRangeKeys(tableName, b.col, nil, &b)
+				return incomplete(c.textRangeKeys(tableName, b.col, nil, &b))
 			}
-			return nil, false, nil
+			return nil, false, false, nil
 		}
 	case *query.InExpr:
 		ident, ok := expr.Expr.(*query.Identifier)
 		if ok && !expr.Not && expr.Subquery != nil && expr.Compare == 0 {
-			return c.inSubqueryIndexKeys(tableName, ident.Name, expr.Subquery, args)
+			return incomplete(c.inSubqueryIndexKeys(tableName, ident.Name, expr.Subquery, args))
 		}
 		if !ok || expr.Not || expr.Subquery != nil {
-			return nil, false, nil
+			return nil, false, false, nil
 		}
 		vals := make([]interface{}, 0, len(expr.List))
 		for _, item := range expr.List {
@@ -523,47 +544,47 @@ func (c *Catalog) indexCandidateKeys(tableName string, where query.Expression, a
 			}
 			v := c.extractLiteralValue(item, args)
 			if v == nil {
-				return nil, false, nil
+				return nil, false, false, nil
 			}
 			vals = append(vals, v)
 		}
-		return c.indexLookupValues(tableName, ident.Name, vals)
+		return c.exactLookupValues(tableName, ident.Name, vals)
 	case *query.LikeExpr:
-		return c.likePrefixKeys(tableName, expr, args)
+		return incomplete(c.likePrefixKeys(tableName, expr, args))
 	case *query.BetweenExpr:
 		ident, ok := expr.Expr.(*query.Identifier)
 		if !ok || expr.Not {
-			return nil, false, nil
+			return nil, false, false, nil
 		}
 		table := c.tables[tableName]
 		if table == nil {
-			return nil, false, nil
+			return nil, false, false, nil
 		}
 		if col := columnByName(table, ident.Name); col == nil || col.Type != "INTEGER" {
 			lo, okLo := c.extractLiteralValue(expr.Lower, args).(string)
 			hi, okHi := c.extractLiteralValue(expr.Upper, args).(string)
 			if col == nil || !okLo || !okHi {
-				return nil, false, nil
+				return nil, false, false, nil
 			}
-			return c.textRangeKeys(tableName, col.Name, &textRangeBound{col: col.Name, val: lo, inclusive: true, lower: true},
-				&textRangeBound{col: col.Name, val: hi, inclusive: true})
+			return incomplete(c.textRangeKeys(tableName, col.Name, &textRangeBound{col: col.Name, val: lo, inclusive: true, lower: true},
+				&textRangeBound{col: col.Name, val: hi, inclusive: true}))
 		}
 		lo, okLo := coerceValueForColumnType(c.extractLiteralValue(expr.Lower, args), "INTEGER")
 		hi, okHi := coerceValueForColumnType(c.extractLiteralValue(expr.Upper, args), "INTEGER")
 		if !okLo || !okHi {
-			return nil, false, nil
+			return nil, false, false, nil
 		}
 		from, to := lo.(int64), hi.(int64)
 		if to < from {
-			return []string{}, c.indexForColumn(tableName, ident.Name) != "", nil
+			return []string{}, c.indexForColumn(tableName, ident.Name) != "", true, nil
 		}
 		if to-from >= maxIndexBetweenValues || to-from < 0 { // < 0: overflow
 			_, exactLo := exactIntLiteral(c.extractLiteralValue(expr.Lower, args))
 			_, exactHi := exactIntLiteral(c.extractLiteralValue(expr.Upper, args))
 			if exactLo && exactHi {
-				return c.pkRangeKeys(tableName, ident.Name, from, to)
+				return incomplete(c.pkRangeKeys(tableName, ident.Name, from, to))
 			}
-			return nil, false, nil
+			return nil, false, false, nil
 		}
 		vals := make([]interface{}, 0, to-from+1)
 		for v := from; ; v++ {
@@ -572,9 +593,24 @@ func (c *Catalog) indexCandidateKeys(tableName string, where query.Expression, a
 				break
 			}
 		}
-		return c.indexLookupValues(tableName, ident.Name, vals)
+		return c.exactLookupValues(tableName, ident.Name, vals)
 	}
-	return nil, false, nil
+	return nil, false, false, nil
+}
+
+// incomplete marks candidate keys from a range or subquery lookup: they do
+// not include rows the transaction wrote (useIndexForQueryWithArgs adds
+// those).
+func incomplete(keys []string, ok bool, err error) ([]string, bool, bool, error) {
+	return keys, ok, false, err
+}
+
+// exactLookupValues is indexLookupValues for candidate keys: point lookups
+// include the transaction's own rows (useIndexForExactMatch reads the
+// pending index overlay), so they are complete.
+func (c *Catalog) exactLookupValues(tableName, colName string, vals []interface{}) ([]string, bool, bool, error) {
+	keys, ok, err := c.indexLookupValues(tableName, colName, vals)
+	return keys, ok, ok, err
 }
 
 // exactIntLiteral returns v as an int64 when it is an integer, or a float
@@ -832,7 +868,7 @@ func coerceValueForColumnType(val interface{}, colType string) (interface{}, boo
 	}
 }
 
-func (c *Catalog) useIndexForExactMatch(idxName string, searchVal interface{}) ([]string, bool, error) {
+func (c *Catalog) useIndexForExactMatch(idxName string, searchVal interface{}) (result []string, ok bool, err error) {
 	// Special case: PRIMARY KEY lookup
 	if idxName == "__PK__" {
 		// Use serializePK format for consistency with table storage. Float
@@ -866,7 +902,15 @@ func (c *Catalog) useIndexForExactMatch(idxName string, searchVal interface{}) (
 		firstCol = columnByName(t, idxDef.Columns[0])
 	}
 	indexKey := indexColumnKey(idxDef, firstCol, searchVal)
-	var result []string
+	// The index tree learns the transaction's own rows only at COMMIT. The
+	// overlay may repeat a row or name one the tree also has, so the keys
+	// are deduplicated (a repeated key returned its row twice).
+	if ts := c.getCurrentTxn(); ts != nil && len(ts.pendingWrites) > 0 {
+		if own := ts.pendingIndexRows(idxName, indexKey); len(own) > 0 {
+			result = append(result, own...)
+			defer func() { result = sortedUniqueKeys(result) }()
+		}
+	}
 
 	// A single-column unique index maps the value itself to the row. A
 	// composite index is searched by its first column only, so its keys
@@ -881,7 +925,7 @@ func (c *Catalog) useIndexForExactMatch(idxName string, searchVal interface{}) (
 			// No matching rows
 			return result, true, nil
 		}
-		return []string{string(pkData)}, true, nil
+		return append(result, string(pkData)), true, nil
 	}
 
 	// For non-unique and composite indexes, scan the range for matching keys

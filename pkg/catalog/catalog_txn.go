@@ -381,6 +381,7 @@ func (c *Catalog) putTxnState(ts *catalogTxnState) {
 	ts.managerTxn = nil
 	ts.pendingWrites = ts.pendingWrites[:0]
 	ts.pendingWriteMap = nil
+	ts.resetPendingIndexOverlay()
 	ts.pendingBytes = 0
 	ts.directWAL = false
 	ts.writeSchemaSeq, ts.hasWriteSchemaSeq = 0, false
@@ -661,6 +662,7 @@ func (c *Catalog) commitTransaction(durable *func() error) error {
 				ts.pendingWrites = ts.pendingWrites[:0]
 				ts.writtenTrees.Store(nil)
 				ts.pendingWriteMap = nil
+				ts.resetPendingIndexOverlay()
 			} else {
 				// General batch path for multi-row or index-updating transactions.
 				numPW := len(ts.pendingWrites)
@@ -904,6 +906,7 @@ func (c *Catalog) applyCommittedBatchWrites(
 	ts.pendingWrites = ts.pendingWrites[:0]
 	ts.writtenTrees.Store(nil)
 	ts.pendingWriteMap = nil
+	ts.resetPendingIndexOverlay()
 	return nil
 }
 
@@ -1175,6 +1178,8 @@ func (c *Catalog) RollbackTransaction() error {
 		}
 		// Discard buffered writes.
 		ts.pendingWrites = nil
+		ts.pendingWriteMap = nil
+		ts.resetPendingIndexOverlay()
 		ts.writtenTrees.Store(nil)
 	}
 
@@ -2540,12 +2545,14 @@ func (c *Catalog) appendPendingWriteTs(ts *catalogTxnState, pw PendingWrite) err
 // rebuildPendingWriteMap rebuilds the map index from the pendingWrites slice.
 // Call this after rolling back or truncating pending writes.
 func rebuildPendingWriteMap(ts *catalogTxnState) {
+	ts.resetPendingIndexOverlay()
 	ts.pendingBytes = 0
 	for _, pw := range ts.pendingWrites {
 		ts.pendingBytes += pendingWriteSize(pw)
 	}
 	if len(ts.pendingWrites) == 0 {
 		ts.pendingWriteMap = nil
+		ts.resetPendingIndexOverlay()
 		return
 	}
 	ts.pendingWriteMap = make(map[string]map[string]PendingWrite, len(ts.pendingWrites))

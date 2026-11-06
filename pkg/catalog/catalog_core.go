@@ -365,6 +365,7 @@ type catalogTxnState struct {
 	readValues      map[txn.WriteKey][]byte            // key -> value at time of read (for MVCC validation)
 	rowBuf          [8]interface{}                     // reused per-transaction scratch buffer for INSERT
 	valueDataBuf    []byte                             // reused per-transaction buffer for encoded row values
+	pendingIdx      pendingIndexOverlay                // index entries of pendingWrites (catalog_pending_index.go)
 	treeCache       map[string]btree.TreeStore         // cached tree references to avoid c.mu in commit
 	pendingBytes    int64                              // approximate size of pendingWrites (see appendPendingWriteTs)
 	// writeSchemaSeq is Catalog.schemaSeq at the first buffered write (valid

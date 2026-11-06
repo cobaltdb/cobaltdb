@@ -928,9 +928,16 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   only when non-negative) unless the range holds over a quarter of the
   table. Other ranges scan: secondary index keys of integers ("I:10") are
   not order-preserving.
-  While a transaction has buffered writes to the table, the candidates
-  also hold every key it wrote (the index trees learn them only at
-  COMMIT); callers read candidates through the pending writes. A DELETE
+  While a transaction has buffered writes to the table, index trees do
+  not hold its rows (they learn them at COMMIT): a primary-key point
+  lookup needs none of them, an index point lookup adds the
+  transaction's rows for the value from `pendingIndexRows`
+  (`catalog_pending_index.go`, built from `ts.pendingWrites`' index
+  updates and reset wherever the pending-write map is rebuilt or
+  dropped; a new truncation site must do the same), and other shapes
+  (ranges, LIKE, IN subqueries; `indexCandidateKeys` reports
+  completeness per shape) add every key the transaction wrote. Callers
+  read candidates through the pending writes. A DELETE
   by key records a missing row as a nil read, so a concurrent insert of
   it fails the transaction (`txn.ErrConflict`), not with a duplicate key.
   LIMIT 0 reads no table (`limitIsZero`: `scanTableRows`, the

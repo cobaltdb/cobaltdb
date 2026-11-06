@@ -2543,6 +2543,8 @@ func (c *Catalog) executeTriggerBody(ctx context.Context, triggerName string, bo
 	if createdTxn {
 		ts.undoLog = ts.undoLog[:0]
 		ts.pendingWrites = ts.pendingWrites[:0]
+		ts.pendingWriteMap = nil
+		ts.resetPendingIndexOverlay()
 		ts.writtenTrees.Store(nil)
 	}
 	finish()

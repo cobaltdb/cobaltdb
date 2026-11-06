@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Statements inside a transaction no longer slow down with every row
+  it wrote.** Index trees learn a transaction's rows only at COMMIT, so
+  once a transaction had written to a table every index lookup added
+  every key it had written and evaluated the WHERE on each: 20,000
+  `UPDATE ... WHERE id = ?` in one transaction took 139 s, and lookups by
+  a secondary or UNIQUE index or `IN (...)` grew the same way. Point
+  lookups now name only their rows: a primary key lookup its key, an
+  index lookup the index's rows plus the transaction's own rows for the
+  value (a per-transaction overlay of its buffered index updates). Those
+  20,000 UPDATEs take 0.3 s. Range lookups still add every written key.
+
 - **`SELECT ... FOR UPDATE` over joins, aggregates and subqueries locks
   rows.** Only single-table queries locked their rows; a joined FOR
   UPDATE (Django's `select_for_update().select_related()`, Rails' `lock`
