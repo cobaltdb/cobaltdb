@@ -124,7 +124,8 @@ func TestSchemaQualifiedNames(t *testing.T) {
 	}
 	runCases(t, db, ctx, []struct{ name, sql, want string }{
 		{"three-part column", `SELECT app.t.id, t.v FROM app.t`, "1|5"},
-		{"indexes left", `SELECT index_name FROM information_schema.statistics WHERE index_name <> 'PRIMARY' ORDER BY 1`, "k"},
+		// pid: the index the foreign key on t.pid gets, as in InnoDB.
+		{"indexes left", `SELECT index_name FROM information_schema.statistics WHERE index_name <> 'PRIMARY' ORDER BY 1`, "k;pid"},
 	})
 	mustExec(t, db, ctx, "TRUNCATE TABLE app.t")
 	mustExec(t, db, ctx, "DROP TABLE IF EXISTS app.t, u, nosuch")

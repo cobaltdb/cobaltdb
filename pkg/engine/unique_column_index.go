@@ -24,7 +24,7 @@ func (db *DB) indexUniqueColumns(table string) (bool, error) {
 			Columns: []string{col},
 			Unique:  true,
 		}
-		if err := db.catalog.CreateIndex(idx); err != nil {
+		if err := db.createUserIndex(idx); err != nil {
 			return changed, fmt.Errorf("creating the unique index of column %s: %w", col, err)
 		}
 		if err := db.catalog.ClearColumnUnique(table, col); err != nil {
@@ -35,11 +35,12 @@ func (db *DB) indexUniqueColumns(table string) (bool, error) {
 	return changed, nil
 }
 
-// indexAllUniqueColumns runs indexUniqueColumns over every table of a
-// database opened from disk, so databases created before column UNIQUE
-// became an index get theirs, and persists the schema if it changed. A
-// table whose index cannot be built (its rows already hold a duplicate)
-// keeps the column check and is reported in the log.
+// indexAllUniqueColumns runs indexUniqueColumns and indexForeignKeys over
+// every table of a database opened from disk, so databases created before
+// column UNIQUE and foreign keys got indexes get theirs, and persists the
+// schema if it changed. A table whose unique index cannot be built (its
+// rows already hold a duplicate) keeps the column check and is reported in
+// the log.
 func (db *DB) indexAllUniqueColumns() error {
 	changed := false
 	for _, table := range db.catalog.ListTables() {
@@ -48,6 +49,14 @@ func (db *DB) indexAllUniqueColumns() error {
 		if err != nil {
 			if l := db.options.CoreStorage.Logger; l != nil {
 				l.Warnf("table %s: %v; its UNIQUE column is checked without an index", table, err)
+			}
+		}
+		// Foreign keys created before they got an index, as in InnoDB.
+		c, err = db.indexForeignKeys(table)
+		changed = changed || c
+		if err != nil {
+			if l := db.options.CoreStorage.Logger; l != nil {
+				l.Warnf("table %s: %v; the foreign key is checked without an index", table, err)
 			}
 		}
 	}

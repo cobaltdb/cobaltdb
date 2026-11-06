@@ -9,6 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Foreign keys get an index, as in InnoDB.** A foreign key whose
+  columns no index or primary key starts with now gets one, named after
+  the constraint or, for an unnamed key, after its first column (MySQL
+  8.4's names; prefixed with the table when another table uses the name).
+  Without it every parent DELETE/UPDATE read the whole child table and
+  `WHERE parent_id = ?` scanned it, and ORMs written for MySQL (Prisma,
+  Laravel's `foreignId()->constrained()`, TypeORM, Sequelize) do not
+  declare the index. CREATE TABLE and ALTER TABLE ADD FOREIGN KEY create
+  it; existing databases get theirs on open. Dropping an index a foreign
+  key needs is refused with MySQL's error 1553; the implicit index gives
+  way to a user's index of the same name (dumps write it as a CREATE
+  INDEX after the table) or one that serves the key. 100 cascading parent
+  deletes over 40,000 child rows: 2.5 s -> 0.7 s, independent of the
+  child table's size.
+- **Self-referencing and cyclic ON DELETE CASCADE work with an index on
+  the key.** The cascade reached the row being deleted and deleted it
+  first; the statement then failed with "failed to delete from index
+  ...: key not found" (direct path). A row the cascade already deleted is
+  now skipped.
+
 - **A column-level UNIQUE is a unique index, as in MySQL.** An unnamed
   `email VARCHAR(255) UNIQUE` (what every ORM emits) had no index: each
   INSERT, UPDATE and COMMIT checked it by reading and decoding the whole

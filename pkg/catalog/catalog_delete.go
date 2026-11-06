@@ -555,6 +555,11 @@ func (c *Catalog) deleteRowLocked(ctx context.Context, tableName string, pkValue
 		if fkErr := fke.OnDeleteRow(ctx, tableName, oldRow); fkErr != nil {
 			return fmt.Errorf("cascade delete: %w", fkErr)
 		}
+		// The cascade reached this row (a self-referencing or cyclic key)
+		// and deleted it already.
+		if len(fke.appliedDeletes) > 0 && c.rowDeletedLocked(table, tableName, key) {
+			return nil
+		}
 	}
 
 	// Clean up index entries
@@ -664,8 +669,16 @@ func (c *Catalog) applyDeleteEntries(ctx context.Context, table *TableDef, stmt 
 
 		// Run FK ON DELETE before any side effect. The
 		// per-row mutation helper takes it from here.
+		cascaded := len(fke.appliedDeletes)
 		if fkErr := fke.OnDeleteRow(ctx, stmt.Table, entry.row); fkErr != nil {
 			return rowsAffected, rollbackFKActions(fmt.Errorf("foreign key constraint: %w", fkErr))
+		}
+		// A self-referencing or cyclic ON DELETE CASCADE can reach this
+		// row and delete it first; removing its index entries again failed
+		// with "key not found" once the key had an index.
+		if len(fke.appliedDeletes) > cascaded && c.rowDeletedLocked(table, entry.treeName, entry.key) {
+			rowsAffected++
+			continue
 		}
 
 		if err := c.applyDeleteEntryDirect(ctx, table, stmt, entry, ts, txnActive); err != nil {
@@ -1031,4 +1044,22 @@ func (c *Catalog) applyDeleteEntryBuffered(
 	}
 
 	return nil
+}
+
+// rowDeletedLocked reports whether the row under key is gone from its tree
+// or soft-deleted (a cascade deleted it during the statement).
+func (c *Catalog) rowDeletedLocked(table *TableDef, treeName string, key []byte) bool {
+	if treeName == "" {
+		treeName = table.Name
+	}
+	tree, ok := c.tableTrees[treeName]
+	if !ok {
+		return false
+	}
+	data, err := tree.Get(key)
+	if err != nil || data == nil {
+		return true
+	}
+	_, live, err := decodeLiveRow(data, len(table.Columns))
+	return err == nil && !live
 }

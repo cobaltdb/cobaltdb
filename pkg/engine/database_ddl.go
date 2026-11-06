@@ -86,6 +86,11 @@ func (db *DB) executeCreateTable(ctx context.Context, stmt *query.CreateTableStm
 			return Result{}, cleanupOnError(fmt.Errorf("creating index %s: %w", idx.Index, err))
 		}
 	}
+	// Foreign keys no index serves get one, as in InnoDB (after the
+	// table's own keys, which may serve them).
+	if _, err := db.indexForeignKeys(stmt.Table); err != nil {
+		return Result{}, cleanupOnError(err)
+	}
 	if stmt.AutoIncrementStart > 1 {
 		if err := db.catalog.SetAutoIncrementStart(stmt.Table, stmt.AutoIncrementStart); err != nil {
 			return Result{}, cleanupOnError(err)
@@ -104,6 +109,9 @@ func (db *DB) tableIndexName(table, name string, cols []string) string {
 	}
 	if _, err := db.catalog.GetIndex(name); err != nil {
 		return name
+	}
+	if db.catalog.IsImplicitIndexOf(name, table) {
+		return name // createUserIndex replaces it
 	}
 	return table + "_" + name
 }
@@ -328,7 +336,7 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 			Columns: stmt.ConstraintColumns,
 			Unique:  stmt.ConstraintType == "UNIQUE",
 		}
-		if err := db.catalog.CreateIndex(idx); err != nil {
+		if err := db.createUserIndex(idx); err != nil {
 			return Result{}, err
 		}
 		return Result{}, nil
@@ -344,6 +352,9 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 				return Result{}, err
 			}
 			return Result{}, nil
+		}
+		if err := db.refuseForeignKeyIndexDrop(db.indexNameOnTable(stmt.Table, stmt.ConstraintName)); err != nil {
+			return Result{}, err
 		}
 		if err := db.catalog.DropIndex(db.indexNameOnTable(stmt.Table, stmt.ConstraintName)); err != nil {
 			return Result{}, err
@@ -435,6 +446,9 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 				return Result{}, fmt.Errorf("creating unique constraint %s: %w", stmt.Column.UniqueName, err)
 			}
 		}
+		if _, err := db.indexForeignKeys(stmt.Table); err != nil {
+			return Result{}, err
+		}
 		if _, err := db.indexUniqueColumns(stmt.Table); err != nil {
 			// The column's values collide (a DEFAULT on existing rows):
 			// MySQL refuses the ADD the same way.
@@ -477,6 +491,9 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 			if err := db.catalog.AlterTableAddForeignKeyConstraint(ctx, stmt); err != nil {
 				return Result{}, err
 			}
+			if _, err := db.indexForeignKeys(stmt.Table); err != nil {
+				return Result{}, err
+			}
 			break
 		}
 		if strings.EqualFold(stmt.ConstraintType, "CHECK") {
@@ -494,7 +511,7 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 			Columns: stmt.ConstraintColumns,
 			Unique:  true,
 		}
-		if err := db.catalog.CreateIndex(idx); err != nil {
+		if err := db.createUserIndex(idx); err != nil {
 			return Result{}, err
 		}
 	case "DROP_CONSTRAINT":
@@ -547,7 +564,7 @@ func (db *DB) executeDropCollection(ctx context.Context, stmt *query.DropCollect
 
 // executeCreateIndex executes CREATE INDEX
 func (db *DB) executeCreateIndex(ctx context.Context, stmt *query.CreateIndexStmt) (Result, error) {
-	if err := db.catalog.CreateIndex(stmt); err != nil {
+	if err := db.createUserIndex(stmt); err != nil {
 		return Result{}, err
 	}
 	return Result{RowsAffected: 0}, nil

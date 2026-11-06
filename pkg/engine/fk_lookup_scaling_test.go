@@ -28,7 +28,11 @@ func fkScalingTimes(t *testing.T, parents, children int, indexed bool) (insert, 
 	exec("CREATE TABLE p (id INTEGER PRIMARY KEY)")
 	exec("CREATE TABLE c (id INTEGER PRIMARY KEY, pid INTEGER REFERENCES p(id) ON DELETE CASCADE)")
 	if indexed {
-		exec("CREATE INDEX c_pid ON c (pid)")
+		exec("CREATE INDEX c_pid ON c (pid)") // replaces the key's implicit index
+	} else if err := db.catalog.DropIndex("pid"); err != nil {
+		// The foreign key gets an index as in InnoDB; the scanned case drops
+		// it in the catalog (DROP INDEX refuses to).
+		t.Fatal(err)
 	}
 	bulk := func(table string, n int, row func(i int) string) {
 		for i := 0; i < n; i += 1000 {

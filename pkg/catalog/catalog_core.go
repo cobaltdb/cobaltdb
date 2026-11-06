@@ -178,6 +178,10 @@ type IndexDef struct {
 	// uniqueness of a primary key); not listed by SHOW INDEX, SHOW CREATE
 	// TABLE, information_schema or dumps.
 	Hidden bool `json:"hidden,omitempty"`
+	// Implicit: created by the engine for a foreign key no index served,
+	// as InnoDB does; dropped silently when an index the user creates
+	// takes its place (DB.dropImplicitIndexes).
+	Implicit bool `json:"implicit,omitempty"`
 }
 
 // selectColInfo holds information about selected columns in a query

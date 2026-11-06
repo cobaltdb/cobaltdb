@@ -61,6 +61,7 @@ func (c *Catalog) CreateIndex(stmt *query.CreateIndexStmt) (err error) {
 		Temporary:  table.Temporary,
 		Folded:     indexFolds(table, stmt.Columns),
 		Hidden:     stmt.Hidden,
+		Implicit:   stmt.Implicit,
 	}
 
 	c.indexes[stmt.Index] = indexDef

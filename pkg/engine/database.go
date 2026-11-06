@@ -926,6 +926,9 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 			return Result{RowsAffected: 0}, nil
 		}
 		// Try regular index
+		if err := db.refuseForeignKeyIndexDrop(s.Index); err != nil {
+			return Result{}, err
+		}
 		if err := db.catalog.DropIndex(s.Index); err != nil {
 			return Result{}, err
 		}

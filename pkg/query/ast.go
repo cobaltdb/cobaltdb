@@ -583,6 +583,9 @@ type CreateIndexStmt struct {
 	// Hidden is set by the engine only (never parsed): an index it keeps
 	// for a constraint, left out of SHOW INDEX, SHOW CREATE TABLE and dumps.
 	Hidden bool
+	// Implicit is set by the engine only: the index of a foreign key that
+	// no index served (catalog.IndexDef.Implicit).
+	Implicit bool
 }
 
 func (s *CreateIndexStmt) nodeType() string { return "CreateIndexStmt" }

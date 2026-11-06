@@ -924,8 +924,16 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   the parent table, so only failing statements pay for it) and a parent
   DELETE/UPDATE finds its children through an active index on exactly the
   FK columns (`ForeignKeyEnforcer.referencingKeysFromIndex`), otherwise by
-  scanning the child table. Unlike MySQL, no index is created for a
-  foreign key automatically.
+  scanning the child table. As in InnoDB, a foreign key no index or
+  primary key starts with gets an index (`DB.indexForeignKeys`,
+  `pkg/engine/foreign_key_index.go`, `Catalog.ForeignKeysWithoutIndex`;
+  named after the constraint or the first column of an unnamed key; on
+  CREATE TABLE, ADD FOREIGN KEY, ADD COLUMN and on open; marked
+  `IndexDef.Implicit`), and DROP INDEX of one a key needs fails with 1553
+  (`Catalog.IndexNeededByForeignKey`). Statement-created indexes go
+  through `DB.createUserIndex`, which replaces an implicit index of the
+  same name and drops implicit ones the new index makes redundant (as
+  MySQL does; CLI dumps write the implicit index as a CREATE INDEX).
 - **Index selection** — `findUsableIndexWithArgs` serves one equality on a
   column (`lookupIndexFor`): a single-column index, or a composite index
   starting with the column whose other columns are all NOT NULL (rows with

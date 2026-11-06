@@ -109,7 +109,7 @@ func TestMySQLInformationSchema(t *testing.T) {
 			"customers;orders"},
 		{"SELECT column_name, is_nullable, data_type, column_key, extra, column_default FROM information_schema.columns " +
 			"WHERE table_schema = DATABASE() AND table_name = 'orders' ORDER BY ordinal_position",
-			"id|NO|int|PRI|auto_increment|NULL;customer_id|YES|int|||NULL;total|YES|int|MUL||0"},
+			"id|NO|int|PRI|auto_increment|NULL;customer_id|YES|int|MUL||NULL;total|YES|int|MUL||0"}, // MUL: the foreign key's index, as in MySQL 8.4
 		{"SELECT index_name, column_name, non_unique FROM information_schema.statistics WHERE table_name = 'customers' ORDER BY index_name",
 			"PRIMARY|id|0;email|email|0"},
 		{"SELECT kcu.column_name, kcu.referenced_table_name, kcu.referenced_column_name, rc.delete_rule " +
@@ -121,7 +121,7 @@ func TestMySQLInformationSchema(t *testing.T) {
 		{"SHOW FULL TABLES WHERE Table_type = 'VIEW'", "big_orders|VIEW"},
 		{"SHOW VARIABLES LIKE 'version'", "version|8.0.0-CobaltDB-Test"},
 		{"SHOW WARNINGS", ""},
-		{"SHOW COLUMNS FROM orders LIKE 'cust%'", "customer_id|int|YES||NULL|"},
+		{"SHOW COLUMNS FROM orders LIKE 'cust%'", "customer_id|int|YES|MUL|NULL|"},
 	} {
 		if got := query(conn, tc.sql); got != tc.want {
 			t.Errorf("%s\n got %q\nwant %q", tc.sql, got, tc.want)
