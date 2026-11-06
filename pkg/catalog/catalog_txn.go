@@ -2604,19 +2604,7 @@ func (c *Catalog) indexKeyPendingState(indexName string, key string) int {
 	if ts == nil || len(ts.pendingWrites) == 0 {
 		return 0
 	}
-	state := 0
-	for _, pw := range ts.pendingWrites {
-		for _, idx := range pw.IndexUpdates {
-			if idx.IndexName == indexName && idx.Key == key {
-				if idx.IsDelete {
-					state = -1
-				} else {
-					state = 1
-				}
-			}
-		}
-	}
-	return state
+	return ts.pendingIndexKeyState(indexName, key)
 }
 
 // ReplayWALOps replays logical WAL operations (from txn.Manager commit) into

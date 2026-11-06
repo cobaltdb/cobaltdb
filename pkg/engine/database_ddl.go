@@ -54,6 +54,10 @@ func (db *DB) executeCreateTable(ctx context.Context, stmt *query.CreateTableStm
 			return Result{}, cleanupOnError(fmt.Errorf("creating unique constraint %s: %w", col.UniqueName, err))
 		}
 	}
+	// Unnamed column-level UNIQUE: a unique index named after the column.
+	if _, err := db.indexUniqueColumns(stmt.Table); err != nil {
+		return Result{}, cleanupOnError(err)
+	}
 	// Table-level UNIQUE (col, ...) constraints are enforced via unique indexes.
 	for i, cols := range stmt.UniqueConstraints {
 		idxName := fmt.Sprintf("%s_uniq_%d", stmt.Table, i)
@@ -372,6 +376,9 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 		if err := db.catalog.AlterTableModifyColumn(&modify); err != nil {
 			return Result{}, err
 		}
+		if _, err := db.indexUniqueColumns(stmt.Table); err != nil {
+			return Result{}, err
+		}
 		if addKey {
 			if err := db.addPrimaryKey(stmt.Table, []string{stmt.Column.Name}); err != nil {
 				return Result{}, err
@@ -427,6 +434,15 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 				}
 				return Result{}, fmt.Errorf("creating unique constraint %s: %w", stmt.Column.UniqueName, err)
 			}
+		}
+		if _, err := db.indexUniqueColumns(stmt.Table); err != nil {
+			// The column's values collide (a DEFAULT on existing rows):
+			// MySQL refuses the ADD the same way.
+			cleanup := &query.AlterTableStmt{Table: stmt.Table, Action: "DROP", Column: stmt.Column}
+			if cleanupErr := db.catalog.AlterTableDropColumn(cleanup); cleanupErr != nil {
+				return Result{}, fmt.Errorf("%w; cleanup failed: %v", err, cleanupErr)
+			}
+			return Result{}, err
 		}
 		return db.moveAlteredColumn(stmt)
 	case "DROP":

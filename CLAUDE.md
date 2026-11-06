@@ -804,6 +804,18 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (INTEGER is the engine's int64 type, as in SQLite; do not give it a
   32-bit range). information_schema nevertheless reports declared INTEGER
   as `int`, MySQL's meaning, which ORMs (Prisma) compare against.
+- **Column-level UNIQUE is an index** — an unnamed column UNIQUE becomes
+  a unique index named after the column (`DB.indexUniqueColumns`,
+  `pkg/engine/unique_column_index.go`, from CREATE TABLE, ADD COLUMN,
+  MODIFY/CHANGE and on open for older databases) and
+  `ColumnDef.Unique` is cleared (`Catalog.ClearColumnUnique`), so the
+  index is the constraint and DROP INDEX removes it, as in MySQL. A
+  column still flagged (index creation failed on duplicate rows) is
+  checked by a full table read on every write and COMMIT
+  (`checkUniqueConstraintsSnapshot`, `snapshotUniqueChecksForCommit`);
+  `Catalog.UniqueColumnsWithoutIndex` lists them. A transaction's unique
+  index checks read the net pending effect per key from the pending
+  index overlay (`pendingIndexKeyState`), not a scan of its writes.
 - **Generated columns** — `AS (expr) [VIRTUAL | STORED]` columns are all
   stored. `ColumnDef.Generated` keeps the expression as SQL text
   (`generatedColumnSQL` checks it parses back), and

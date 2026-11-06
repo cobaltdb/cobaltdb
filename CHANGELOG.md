@@ -9,6 +9,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **A column-level UNIQUE is a unique index, as in MySQL.** An unnamed
+  `email VARCHAR(255) UNIQUE` (what every ORM emits) had no index: each
+  INSERT, UPDATE and COMMIT checked it by reading and decoding the whole
+  table, and `WHERE email = ?` scanned it. Loading 40,000 rows into such
+  a table took 7 min 24 s and each later INSERT 46 ms (growing with the
+  table); they now take 0.8 s and a constant few ms, and the lookup went
+  from 19.5 ms to 13 us. The index is named after the column (prefixed
+  with the table name when another table already uses the name), so
+  `ALTER TABLE t DROP INDEX email` - which ORMs emit to drop such a
+  constraint and which failed with "index not found" - now removes it,
+  and SHOW INDEX lists it. CREATE TABLE, ADD COLUMN and MODIFY/CHANGE
+  create it; databases created before get theirs when opened (a table
+  whose rows already hold a duplicate keeps the old check and is logged).
+  Dumps write the constraint as `CREATE UNIQUE INDEX` after the table.
+  An INSERT inside a transaction no longer rescans the transaction's
+  buffered writes for each unique index (80,000 INSERTs: 37.8 s -> 1.1 s).
+- **ON UPDATE CASCADE of a self-referencing key with a unique index
+  works.** The cascade reached the row being updated, and the update then
+  failed with "failed to delete from index ...: key not found" (direct)
+  or a duplicate of the row's own new value (buffered). The update now
+  applies over the row as the cascade left it.
+
 - **Statements inside a transaction no longer slow down with every row
   it wrote.** Index trees learn a transaction's rows only at COMMIT, so
   once a transaction had written to a table every index lookup added
@@ -162,6 +184,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ports to 127.0.0.1 and requires `COBALTDB_ADMIN_TOKEN`.
 
 ### Fixed (data loss and integrity)
+
+- **A row refused by a unique index no longer leaves another index's
+  entry behind.** On the direct write path (in-memory databases) an
+  INSERT refused by its second unique index kept the entry it had
+  already put in the first, because entries were tracked for cleanup
+  only inside transactions; that value was then refused for good. INSERT
+  IGNORE skipping such a row leaked the same way.
 
 - **A transaction's INSERTs no longer use quadratic memory.** Buffered
   rows are encoded into a per-transaction arena; when it was full it was

@@ -2,26 +2,42 @@ package catalog
 
 import "strings"
 
-// pendingIndexOverlay maps, for the transaction's buffered writes, each
-// index name and value key to the row keys whose buffered index updates
-// put that value. Index trees learn a transaction's rows only at COMMIT,
-// so a point lookup inside the transaction adds these keys
-// (useIndexForExactMatch) instead of every key the transaction wrote.
+// pendingIndexOverlay indexes the index updates of the transaction's
+// buffered writes. Index trees learn a transaction's rows only at COMMIT,
+// so a point lookup inside the transaction adds the rows it put under the
+// value (useIndexForExactMatch) instead of every key the transaction
+// wrote, and a unique check reads the net effect on a key
+// (indexKeyPendingState) instead of scanning every buffered write.
 //
 // It is built incrementally from ts.pendingWrites, which only grows by
 // append between truncations; every truncation rebuilds the pending-write
 // map (rebuildPendingWriteMap) or drops it, and both reset the overlay.
-// Entries are never removed when a later write changes a row: a stale key
-// only makes the candidates a larger superset, and callers evaluate the
-// WHERE on every candidate read through the pending writes.
+// Row entries are never removed when a later write changes a row: a stale
+// key only makes the candidates a larger superset, and callers evaluate
+// the WHERE on every candidate read through the pending writes.
 type pendingIndexOverlay struct {
-	rows map[string]map[string][]string // index -> value key -> row keys
-	upTo int                            // ts.pendingWrites[:upTo] are indexed
+	rows  map[string]map[string][]string // index -> value key -> row keys
+	state map[string]map[string]int8     // index -> exact key -> last op: 1 put, -1 delete
+	upTo  int                            // ts.pendingWrites[:upTo] are indexed
 }
 
 // pendingIndexRows returns the row keys the transaction's buffered writes
 // put under valueKey in index idxName.
 func (ts *catalogTxnState) pendingIndexRows(idxName, valueKey string) []string {
+	return ts.syncPendingIndexOverlay().rows[idxName][valueKey]
+}
+
+// pendingIndexKeyState is the net effect of the transaction's buffered
+// writes on one index key: 1 put last, -1 deleted last, 0 untouched. It
+// replaced a scan of every buffered write per call, which made each
+// INSERT into a table with a unique index cost O(rows written).
+func (ts *catalogTxnState) pendingIndexKeyState(idxName, key string) int {
+	return int(ts.syncPendingIndexOverlay().state[idxName][key])
+}
+
+// syncPendingIndexOverlay brings the overlay up to date with
+// ts.pendingWrites and returns it.
+func (ts *catalogTxnState) syncPendingIndexOverlay() *pendingIndexOverlay {
 	o := &ts.pendingIdx
 	if o.upTo > len(ts.pendingWrites) {
 		*o = pendingIndexOverlay{} // truncated without a reset
@@ -29,12 +45,20 @@ func (ts *catalogTxnState) pendingIndexRows(idxName, valueKey string) []string {
 	for ; o.upTo < len(ts.pendingWrites); o.upTo++ {
 		pw := ts.pendingWrites[o.upTo]
 		for _, u := range pw.IndexUpdates {
-			if u.IsDelete {
-				continue
-			}
-			if o.rows == nil {
+			if o.state == nil {
+				o.state = make(map[string]map[string]int8)
 				o.rows = make(map[string]map[string][]string)
 			}
+			st := o.state[u.IndexName]
+			if st == nil {
+				st = make(map[string]int8)
+				o.state[u.IndexName] = st
+			}
+			if u.IsDelete {
+				st[u.Key] = -1
+				continue
+			}
+			st[u.Key] = 1
 			m := o.rows[u.IndexName]
 			if m == nil {
 				m = make(map[string][]string)
@@ -56,7 +80,7 @@ func (ts *catalogTxnState) pendingIndexRows(idxName, valueKey string) []string {
 			}
 		}
 	}
-	return o.rows[idxName][valueKey]
+	return o
 }
 
 // resetPendingIndexOverlay drops the overlay; the next lookup rebuilds it.

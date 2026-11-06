@@ -2287,7 +2287,12 @@ func (c *Catalog) convertSelectToValueRows(stmt *query.InsertStmt, numCols int, 
 // UNIQUE constraint violations with INSERT OR IGNORE/REPLACE conflict resolution.
 // Returns index undo entries, whether the row should be skipped, and any error.
 func (c *Catalog) insertRowIndexes(tree btree.TreeStore, table *TableDef, stmt *query.InsertStmt, key string, rowValues []interface{}, ts *catalogTxnState) ([]indexUndoEntry, bool, error) {
-	var idxChanges []indexUndoEntry
+	// added holds every entry this call put, in or out of a transaction:
+	// a later unique index that fails must take them out again. Outside a
+	// transaction they were not recorded, so a row refused by its second
+	// UNIQUE index left its first index's entry behind, and the value was
+	// refused for good (direct path: in-memory databases).
+	var added []indexUndoEntry
 	skipRow := false
 	txnActive := ts != nil && ts.txnActive
 	for idxName, idxTree := range c.indexTrees {
@@ -2305,20 +2310,20 @@ func (c *Catalog) insertRowIndexes(tree btree.TreeStore, table *TableDef, stmt *
 				if stmt.ConflictAction == query.ConflictIgnore {
 					// Delete the already-stored row from the main table
 					if err := deleteRowKey(tree, []byte(key)); err != nil {
-						return idxChanges, skipRow, fmt.Errorf("failed to delete ignored row: %w", err)
+						return added, skipRow, fmt.Errorf("failed to delete ignored row: %w", err)
 					}
 					// Undo any index entries already added in this loop iteration
-					for _, undo := range idxChanges {
+					for _, undo := range added {
 						if undo.wasAdded {
 							if idxTree2, ok := c.indexTrees[undo.indexName]; ok {
 								if err := idxTree2.Delete(undo.key); err != nil {
-									return idxChanges, skipRow, fmt.Errorf("failed to rollback index %s for ignored row: %w", undo.indexName, err)
+									return added, skipRow, fmt.Errorf("failed to rollback index %s for ignored row: %w", undo.indexName, err)
 								}
 							}
 						}
 					}
 					skipRow = true
-					return idxChanges, skipRow, nil
+					return added, skipRow, nil
 				} else if stmt.ConflictAction == query.ConflictReplace {
 					oldPK := string(oldPKData)
 					if oldPK != key {
@@ -2332,7 +2337,7 @@ func (c *Catalog) insertRowIndexes(tree btree.TreeStore, table *TableDef, stmt *
 									if otherIdxDef.TableName == stmt.Table && len(otherIdxDef.Columns) > 0 {
 										del, derr := deleteIndexEntryForRowTracked(otherIdxName, table, otherIdxDef, otherIdxTree, oldRow, []byte(oldPK))
 										if derr != nil {
-											return idxChanges, skipRow, fmt.Errorf("failed to delete from index %s for REPLACE: %w", otherIdxName, derr)
+											return added, skipRow, fmt.Errorf("failed to delete from index %s for REPLACE: %w", otherIdxName, derr)
 										}
 										if del != nil {
 											evictedIdxUndo = append(evictedIdxUndo, indexUndoEntry{
@@ -2347,7 +2352,7 @@ func (c *Catalog) insertRowIndexes(tree btree.TreeStore, table *TableDef, stmt *
 							}
 						}
 						if err := tree.Delete([]byte(oldPK)); err != nil {
-							return idxChanges, skipRow, fmt.Errorf("failed to delete old row for index REPLACE: %w", err)
+							return added, skipRow, fmt.Errorf("failed to delete old row for index REPLACE: %w", err)
 						}
 						c.noteReplaceEviction()
 						// Record an undo entry so a transaction ROLLBACK restores the
@@ -2365,7 +2370,7 @@ func (c *Catalog) insertRowIndexes(tree btree.TreeStore, table *TableDef, stmt *
 						}
 					}
 				} else {
-					return idxChanges, skipRow, duplicateIndexError(table.Name, idxDef, idxName, indexKey)
+					return added, skipRow, duplicateIndexError(table.Name, idxDef, idxName, indexKey)
 				}
 			}
 		}
@@ -2377,17 +2382,18 @@ func (c *Catalog) insertRowIndexes(tree btree.TreeStore, table *TableDef, stmt *
 			idxStorageKey = []byte(indexKey + "\x00" + key)
 		}
 		if err := idxTree.Put(idxStorageKey, []byte(key)); err != nil {
-			return idxChanges, skipRow, fmt.Errorf("failed to update index %s: %w", idxName, err)
+			return added, skipRow, fmt.Errorf("failed to update index %s: %w", idxName, err)
 		}
-		if txnActive {
-			idxChanges = append(idxChanges, indexUndoEntry{
-				indexName: idxName,
-				key:       idxStorageKey,
-				wasAdded:  true,
-			})
-		}
+		added = append(added, indexUndoEntry{
+			indexName: idxName,
+			key:       idxStorageKey,
+			wasAdded:  true,
+		})
 	}
-	return idxChanges, skipRow, nil
+	if !txnActive {
+		return nil, skipRow, nil // no undo log to record them in
+	}
+	return added, skipRow, nil
 }
 
 // buildBufferedInsertIndexes constructs PendingIndexUpdate entries for a buffered

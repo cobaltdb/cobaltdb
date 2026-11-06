@@ -1706,8 +1706,21 @@ func (c *Catalog) applyUpdateEntries(ctx context.Context, table *TableDef, stmt 
 
 		// Enforce foreign key ON UPDATE actions for any referenced column, not
 		// only primary-key columns.
+		cascaded := len(fke.appliedUpdates)
 		if fkErr := fke.OnUpdateRow(ctx, stmt.Table, entry.oldRow, entry.newRow); fkErr != nil {
 			return rollbackApplied(fmt.Errorf("foreign key constraint: %w", fkErr), nil)
+		}
+		// A cascade can reach the row being updated (a self-referencing
+		// key): the row then no longer holds entry.oldRow, and removing
+		// the old index entries failed with "key not found" (ON UPDATE
+		// CASCADE of a self-referencing UNIQUE column always failed). The
+		// update applies over the row as the cascade left it.
+		if len(fke.appliedUpdates) > cascaded {
+			if cur, gerr := updateTree.Get(oldKey); gerr == nil {
+				if row, live, derr := decodeLiveRow(cur, len(table.Columns)); derr == nil && live {
+					entry.oldRow = row
+				}
+			}
 		}
 
 		idxChanges, directErr := c.applyUpdateEntryDirect(
@@ -2256,8 +2269,20 @@ func (c *Catalog) bufferUpdateEntries(table *TableDef, stmt *query.UpdateStmt, e
 	untrackReferenceRows := fke.trackUpdatingReferenceRows(stmt.Table, entries)
 	defer untrackReferenceRows()
 	for _, entry := range entries {
+		written := len(ts.pendingWrites)
 		if fkErr := fke.OnUpdateRow(context.Background(), stmt.Table, entry.oldRow, entry.newRow); fkErr != nil {
 			return fmt.Errorf("foreign key constraint: %w", fkErr)
+		}
+		// A cascade that reached this row (a self-referencing key) buffered
+		// it already: update the row as the cascade left it, or its index
+		// entries are stale and the new value counts as its own duplicate
+		// (applyUpdateEntries does the same on the direct path).
+		if len(ts.pendingWrites) > written {
+			if pw, ok := ts.getPendingWriteMap()[entry.treeName][string(entry.key)]; ok {
+				if row, live, err := decodeLiveRow(pw.Value, len(table.Columns)); err == nil && live {
+					entry.oldRow = row
+				}
+			}
 		}
 		if _, _, err := c.bufferUpdateEntry(table, stmt, &entry, ts); err != nil {
 			return err

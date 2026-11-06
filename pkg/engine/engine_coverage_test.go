@@ -1492,8 +1492,10 @@ func TestTableSchema(t *testing.T) {
 	if !strings.Contains(schema, "NOT NULL") {
 		t.Errorf("Schema missing NOT NULL: %s", schema)
 	}
-	if !strings.Contains(schema, "UNIQUE") {
-		t.Errorf("Schema missing UNIQUE: %s", schema)
+	// A column-level UNIQUE is a unique index named after the column, as in
+	// MySQL; dumps write it with the table's index DDL.
+	if ddl := strings.Join(db.TableIndexDDL("schema_test"), "\n"); !strings.Contains(ddl, `CREATE UNIQUE INDEX "name" ON "schema_test" ("name")`) {
+		t.Errorf("index DDL missing the UNIQUE column's index: %s", ddl)
 	}
 }
 

@@ -1,0 +1,58 @@
+package engine
+
+import (
+	"fmt"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
+)
+
+// indexUniqueColumns gives every column of table declared UNIQUE at column
+// level without a unique index of its own (`email VARCHAR(255) UNIQUE`,
+// the shape every ORM emits) a unique index named after the column, as
+// MySQL does, and drops the column flag so the index is the constraint.
+// Such a column was checked by reading and decoding the whole table on
+// every INSERT, UPDATE and COMMIT, and `WHERE email = ?` scanned it:
+// loading 40,000 rows took 7 minutes, and each INSERT took 46 ms. `ALTER
+// TABLE ... DROP INDEX email`, which ORMs emit to drop such a constraint,
+// failed with "index not found". It reports whether it changed the schema.
+func (db *DB) indexUniqueColumns(table string) (bool, error) {
+	changed := false
+	for _, col := range db.catalog.UniqueColumnsWithoutIndex(table) {
+		idx := &query.CreateIndexStmt{
+			Index:   db.tableIndexName(table, col, []string{col}),
+			Table:   table,
+			Columns: []string{col},
+			Unique:  true,
+		}
+		if err := db.catalog.CreateIndex(idx); err != nil {
+			return changed, fmt.Errorf("creating the unique index of column %s: %w", col, err)
+		}
+		if err := db.catalog.ClearColumnUnique(table, col); err != nil {
+			return true, err
+		}
+		changed = true
+	}
+	return changed, nil
+}
+
+// indexAllUniqueColumns runs indexUniqueColumns over every table of a
+// database opened from disk, so databases created before column UNIQUE
+// became an index get theirs, and persists the schema if it changed. A
+// table whose index cannot be built (its rows already hold a duplicate)
+// keeps the column check and is reported in the log.
+func (db *DB) indexAllUniqueColumns() error {
+	changed := false
+	for _, table := range db.catalog.ListTables() {
+		c, err := db.indexUniqueColumns(table)
+		changed = changed || c
+		if err != nil {
+			if l := db.options.CoreStorage.Logger; l != nil {
+				l.Warnf("table %s: %v; its UNIQUE column is checked without an index", table, err)
+			}
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return db.persistSchema()
+}

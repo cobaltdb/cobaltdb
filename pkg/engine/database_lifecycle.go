@@ -1045,6 +1045,11 @@ func (db *DB) loadExisting() error {
 	// Tombstone counts live in memory; recount them so autovacuum sees
 	// rows deleted before this open.
 	db.catalog.CountDeadTuples()
+	// Column-level UNIQUE is a unique index since this version; older
+	// databases get theirs on open.
+	if err := db.indexAllUniqueColumns(); err != nil {
+		return fmt.Errorf("indexing UNIQUE columns: %w", err)
+	}
 
 	// Initialize common subsystems: FDW, RLS, txnMgr, query cache, optimizer,
 	// replication, backup, and slow-query log.
