@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **`SELECT ... FOR UPDATE` over joins, aggregates and subqueries locks
+  rows.** Only single-table queries locked their rows; a joined FOR
+  UPDATE (Django's `select_for_update().select_related()`, Rails' `lock`
+  with joins) locked nothing, so concurrent read-modify-writes through it
+  failed at COMMIT or could lose updates. The rows of every joined base
+  table are now locked, as in InnoDB, through each table's primary key;
+  `FOR UPDATE OF t` limits the tables, `ORDER BY ... LIMIT n` locks the
+  first n results' rows only, and a NULL-extended LEFT JOIN side locks
+  nothing. Tables without a primary key, views, derived and partitioned
+  tables are not locked. Statements of this shape now wait for other
+  transactions' locks where they used to run on.
+
 - **`SELECT ... FOR UPDATE` locks through indexes.** The pass that locks
   and records the returned rows read and sorted the whole table even for
   `WHERE id = ?`: on 20,000 rows such a transaction took 12.9 ms against

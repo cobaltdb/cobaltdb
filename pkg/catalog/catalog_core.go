@@ -1066,6 +1066,12 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 		if err := cat.recordForUpdateReads(table, stmt, args, queryTime); err != nil {
 			return nil, nil, err
 		}
+	} else if stmt.Locking != nil && stmt.Locking.Mode == "UPDATE" {
+		// Joins, aggregates, GROUP BY, subqueries: lock each base table's
+		// rows through its primary key (catalog_for_update_join.go).
+		if err := cat.recordForUpdateJoinReads(stmt, args, queryTime, hasAggregates); err != nil {
+			return nil, nil, err
+		}
 	}
 
 	// Handle JOINs if present

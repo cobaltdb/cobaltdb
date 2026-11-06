@@ -282,7 +282,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`recordForUpdateReads`, reading the index/PK candidates of the WHERE
   like the SELECT does, `useIndexForQueryWithArgs`, and the whole table
   only without them; the engine's `query` runs it through
-  `withRowLocks`). UNIQUE values are locked too: a UNIQUE column's value
+  `withRowLocks`). Other FOR UPDATE shapes (joins, aggregates, GROUP BY,
+  subqueries) lock every base table's rows behind the result
+  (`recordForUpdateJoinReads`, `catalog_for_update_join.go`: the FROM,
+  JOINs and WHERE run again as a nested `selectLocked` returning each
+  table's primary key; FOR UPDATE OF filters tables, ORDER BY/LIMIT kept
+  when nothing groups rows; keyless tables, views and derived and
+  partitioned tables are not locked). UNIQUE values are locked too: a UNIQUE column's value
   before the statement's duplicate check (`lockUniqueColumnValue`, the
   key COMMIT validation uses), a UNIQUE index key with the row's write
   (`PendingIndexUpdate.Unique`, set wherever index updates are built), so
@@ -407,7 +413,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
       Detection): a second writer of a row waits for the first transaction
       and then reads its committed row, as in InnoDB, instead of failing at
       COMMIT. The read-set/version validation below still applies to what
-      locks do not cover (FOR UPDATE of joins and aggregates),
+      locks do not cover (FOR UPDATE of keyless tables, views and derived
+      tables),
       and a conflicting writer there is aborted at COMMIT, so the
       application must retry. A statement that fails inside a transaction
       leaves the manager WriteSet as before it (`FailedStatement`): its
@@ -428,8 +435,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     row locking via first-read-wins read tracking), so a concurrent modification
     makes the COMMIT fail with a conflict and the application retries — no lost
     update (verified by `TestAuditSelectForUpdatePreventsLostUpdate` and
-    `TestAuditForUpdateBankTransferConserves`). `FOR UPDATE` is enforced for simple
-    single-table queries; joins/aggregates/subqueries fall back to plain RC.
+    `TestAuditForUpdateBankTransferConserves`). `FOR UPDATE` locks the rows of
+    single-table queries and of joins/aggregates/subqueries over base tables
+    with a primary key (see Deadlock Detection).
     The read set is recorded in a pass separate from the result scan, so a FOR
     UPDATE statement holds `Catalog.forUpdateMu` exclusively while writers
     (direct autocommit statements, commit validate+apply) hold it shared;
