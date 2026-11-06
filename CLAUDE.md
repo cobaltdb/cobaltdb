@@ -972,7 +972,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (its name or the alias callers pass, `unqualifyIndexExpr`) before
   selection, since the selectors match bare `*query.Identifier`s only.
   Joins (`catalog_join_index.go`): the main table's rows come from its
-  indexes when the WHERE allows (`joinMainRowsByIndex`), and an INNER/LEFT
+  indexes when the WHERE allows (`joinMainRowsByIndex`), or, in a
+  statement of inner joins only, through an inner-joined table the WHERE
+  narrows with conditions qualified by its alias alone, looked up by its
+  rows' ON-equality values in the main column's index
+  (`joinMainKeysThroughJoined`; EXPLAIN: `JoinMainAccess`), and an INNER/LEFT
   JOIN of a base table reads only the rows an ON equality
   `alias.col = <left column or literal>` finds through the PK or an index
   for the left rows' values (`joinRowsByIndex`, up to 20,000 left rows);

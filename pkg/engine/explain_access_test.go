@@ -21,6 +21,7 @@ func TestExplainReportsActualAccessPath(t *testing.T) {
 		"CREATE TABLE ea (id INTEGER PRIMARY KEY, email TEXT, n INTEGER)",
 		"CREATE INDEX ea_email ON ea(email)",
 		"CREATE TABLE eb (id INTEGER PRIMARY KEY, a_id INTEGER, x INTEGER)",
+		"CREATE INDEX eb_a ON eb(a_id)",
 	} {
 		if _, err := db.Exec(ctx, s); err != nil {
 			t.Fatal(err)
@@ -57,6 +58,9 @@ func TestExplainReportsActualAccessPath(t *testing.T) {
 		{"SELECT * FROM ea WHERE n = 2", "Seq Scan[ea]=50"},
 		{"SELECT * FROM ea", "Seq Scan[ea]=50"},
 		{"SELECT * FROM eb JOIN ea ON ea.id = eb.a_id WHERE eb.x = 4", "Index Lookup[ea (index: PRIMARY)]"},
+		// The WHERE narrows the joined table only: eb is read through its
+		// ON column's index for the ea rows found.
+		{"SELECT * FROM eb JOIN ea ON ea.id = eb.a_id WHERE ea.email = 'u7@x'", "Index Scan[eb (index: eb_a)]=1"},
 		{"DELETE FROM ea WHERE email = 'u9@x'", "Index Scan[ea (index: ea_email)]=1"},
 		{"UPDATE ea SET n = 0 WHERE n = 1", "Seq Scan[ea]=50"},
 	} {

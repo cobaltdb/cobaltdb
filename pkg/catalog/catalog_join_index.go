@@ -81,14 +81,147 @@ func (c *Catalog) joinMainRowsByIndex(stmt *query.SelectStmt, args []interface{}
 		return nil, nil, false, nil
 	}
 	keys, ok, err := c.useIndexForQueryWithArgs(table.Name, stmt.Where, args, stmt.From.Alias)
-	if err != nil || !ok {
+	if err != nil {
 		return nil, nil, false, err
+	}
+	if !ok {
+		if keys, _, ok, err = c.joinMainKeysThroughJoined(stmt, table, args); err != nil || !ok {
+			return nil, nil, false, err
+		}
 	}
 	rows, err := c.liveRowsByKeys(table, keys)
 	if err != nil {
 		return nil, nil, false, err
 	}
 	return table.Columns, rows, true, nil
+}
+
+// joinMainKeysThroughJoined finds the main table's rows through an INNER
+// JOIN whose table the WHERE narrows: `FROM posts p JOIN users u ON u.id
+// = p.user_id WHERE u.email = ?` read every post, as the WHERE gives the
+// main table nothing to look up. It looks up the joined table's rows
+// through the WHERE conjuncts that name only that table (qualified by its
+// alias), takes their values of the ON equality's column, and looks the
+// main table's rows up by them through the main column's index or
+// primary key. For an INNER JOIN every result row pairs a main row with a
+// joined row that passes those conjuncts and the ON equality, so the keys
+// are a superset of the result's main rows; the join pass evaluates ON
+// and WHERE on every row as before.
+func (c *Catalog) joinMainKeysThroughJoined(stmt *query.SelectStmt, main *TableDef, args []interface{}) ([]string, string, bool, error) {
+	mainAlias := stmt.From.Name
+	if stmt.From.Alias != "" {
+		mainAlias = stmt.From.Alias
+	}
+	// Outer joins return rows a narrowed main table would turn into
+	// NULL-extended ones: inner joins only.
+	for _, j := range stmt.Joins {
+		if j.Type != query.TokenInner && j.Type != query.TokenJoin {
+			return nil, "", false, nil
+		}
+	}
+	for _, j := range stmt.Joins {
+		if (j.Type != query.TokenInner && j.Type != query.TokenJoin) || j.Condition == nil || j.Natural || len(j.Using) > 0 {
+			continue
+		}
+		joined := c.joinBaseTable(j.Table)
+		if joined == nil {
+			continue
+		}
+		alias := j.Table.Name
+		if j.Table.Alias != "" {
+			alias = j.Table.Alias
+		}
+		var own []query.Expression
+		for _, conj := range andConjuncts(stmt.Where) {
+			if onlyColumnsOf(conj, alias) {
+				own = append(own, conj)
+			}
+		}
+		if len(own) == 0 {
+			continue
+		}
+		where := own[0]
+		for _, e := range own[1:] {
+			where = &query.BinaryExpr{Left: where, Operator: query.TokenAnd, Right: e}
+		}
+		joinedKeys, ok, err := c.useIndexForQueryWithArgs(joined.Name, where, args, alias)
+		if err != nil {
+			return nil, "", false, err
+		}
+		if !ok || len(joinedKeys) > maxIndexedJoinLeftRows {
+			continue
+		}
+		for _, conj := range andConjuncts(j.Condition) {
+			mainCol, other, found := joinEquality(conj, mainAlias, main)
+			q, isCol := other.(*query.QualifiedIdentifier)
+			if !found || !isCol || !strings.EqualFold(q.Table, alias) || c.indexForColumn(main.Name, mainCol) == "" {
+				continue
+			}
+			colIdx := joined.GetColumnIndex(q.Column)
+			if colIdx < 0 {
+				continue
+			}
+			joinedRows, err := c.liveRowsByKeys(joined, joinedKeys)
+			if err != nil {
+				return nil, "", false, err
+			}
+			seen := map[string]bool{}
+			vals := []interface{}{}
+			for _, row := range joinedRows {
+				if colIdx >= len(row) || row[colIdx] == nil {
+					continue
+				}
+				if k := typeTaggedKey(row[colIdx]); !seen[k] {
+					seen[k] = true
+					vals = append(vals, row[colIdx])
+				}
+			}
+			keys, ok, err := c.indexLookupValues(main.Name, mainCol, vals)
+			if err != nil {
+				return nil, "", false, err
+			}
+			if ok {
+				return keys, mainCol, true, nil
+			}
+		}
+	}
+	return nil, "", false, nil
+}
+
+// onlyColumnsOf reports whether e references columns only through alias
+// (qualified) and otherwise holds literals, placeholders and operators: a
+// condition on that table alone. An unqualified column could belong to
+// another table, so it disqualifies e.
+func onlyColumnsOf(e query.Expression, alias string) bool {
+	found := false
+	var walk func(query.Expression) bool
+	walk = func(x query.Expression) bool {
+		switch v := x.(type) {
+		case *query.QualifiedIdentifier:
+			found = true
+			return strings.EqualFold(v.Table, alias)
+		case *query.NumberLiteral, *query.StringLiteral, *query.PlaceholderExpr, *query.NullLiteral, *query.BooleanLiteral:
+			return true
+		case *query.BinaryExpr:
+			return walk(v.Left) && walk(v.Right)
+		case *query.InExpr:
+			if v.Subquery != nil {
+				return false
+			}
+			for _, it := range v.List {
+				if !walk(it) {
+					return false
+				}
+			}
+			return walk(v.Expr)
+		case *query.BetweenExpr:
+			return walk(v.Expr) && walk(v.Lower) && walk(v.Upper)
+		case *query.LikeExpr:
+			return walk(v.Expr) && walk(v.Pattern)
+		}
+		return false
+	}
+	return walk(e) && found
 }
 
 // joinRowsByIndex returns the rows of join's table that can match a left
@@ -221,4 +354,30 @@ func leftSideOnly(e query.Expression, alias string) bool {
 		return true
 	}
 	return false
+}
+
+// JoinMainAccess reports, for EXPLAIN, how a join's main table is read
+// when its own WHERE gives no lookup but an inner-joined table's does
+// (joinMainKeysThroughJoined): the main column's index (or
+// PrimaryKeyAccess) and the candidate count. ok is false when the main
+// table is scanned.
+func (c *Catalog) JoinMainAccess(stmt *query.SelectStmt) (index string, rows int64, ok bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if stmt == nil || stmt.From == nil || stmt.Where == nil || len(stmt.Joins) == 0 {
+		return "", 0, false
+	}
+	table := c.joinBaseTable(stmt.From)
+	if table == nil {
+		return "", 0, false
+	}
+	keys, col, ok, err := c.joinMainKeysThroughJoined(stmt, table, nil)
+	if err != nil || !ok {
+		return "", 0, false
+	}
+	index = c.indexForColumn(table.Name, col)
+	if index == "__PK__" {
+		index = PrimaryKeyAccess
+	}
+	return index, int64(len(keys)), true
 }

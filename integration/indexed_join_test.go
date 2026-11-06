@@ -84,6 +84,14 @@ func TestOrmShapedQueriesUseIndexes(t *testing.T) {
 	check(db, "SELECT c.name, COUNT(*) FROM c JOIN o ON o.cid = c.id WHERE c.id = 42 GROUP BY c.name", "n42|20", 0, 0)
 	check(db, "SELECT COUNT(*) FROM o WHERE o.cid IN (SELECT id FROM c WHERE id < 3)", "60", 0, 0)
 	check(db, "SELECT o.id FROM o WHERE o.id < 300 AND EXISTS (SELECT 1 FROM c WHERE c.id = o.cid AND c.id = 3) ORDER BY o.id", "3;103;203", 0, 0)
+	// The WHERE narrows only the joined table (Django's
+	// filter(customer__id=...), Rails' joins(:customer).where(...)): the
+	// main table's rows are found through the joined rows' ON values.
+	check(db, "SELECT COUNT(*) FROM o JOIN c ON c.id = o.cid WHERE c.id = 42", "20", 0, 0)
+	check(db, "SELECT COUNT(*) FROM o INNER JOIN c ON o.cid = c.id WHERE c.id IN (1, 2) AND o.total = 3", "6", 0, 0)
+	// An unqualified condition could name the main table's column: the
+	// main table is still read in full.
+	check(db, "SELECT COUNT(*) FROM o JOIN c ON c.id = o.cid WHERE name = 'n42'", "20", 1, 0)
 	// An uncorrelated subquery on an unindexed column runs once: one scan
 	// for the outer table and one for the subquery.
 	check(db, "SELECT COUNT(*) FROM o WHERE o.total IN (SELECT id FROM c WHERE name = 'n2')", "286", 2, 0)
@@ -108,4 +116,5 @@ func TestOrmShapedQueriesUseIndexes(t *testing.T) {
 	}
 	check(tx, "SELECT o.id, c.name FROM o JOIN c ON c.id = o.cid WHERE o.id IN (5000, 177, 377) ORDER BY o.id", "177|changed;5000|new", 0, 0)
 	check(tx, "SELECT c.name, COUNT(*) FROM o JOIN c ON c.id = o.cid WHERE o.cid = 77 GROUP BY c.name", "changed|19", 0, 0)
+	check(tx, "SELECT o.id, c.name FROM o JOIN c ON c.id = o.cid WHERE c.id = 5000", "5000|new", 0, 0)
 }

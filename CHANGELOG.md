@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **A join whose WHERE narrows only the joined table no longer reads the
+  whole main table.** `SELECT ... FROM posts p JOIN users u ON u.id =
+  p.user_id WHERE u.email = ?` (Django's `filter(user__email=...)`,
+  Rails' `joins(:user).where(users: {...})`) gave the main table nothing
+  to look up, so every post was read: 207 ms on 200,000 posts. When only
+  inner joins are involved, the joined table's rows are now found through
+  the WHERE conditions that name only it, and the main table's rows
+  through the ON column's index for their values (40 us). EXPLAIN
+  reports it.
+
 - **Foreign keys get an index, as in InnoDB.** A foreign key whose
   columns no index or primary key starts with now gets one, named after
   the constraint or, for an unnamed key, after its first column (MySQL
