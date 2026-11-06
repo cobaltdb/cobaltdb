@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"math"
 	"strings"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
@@ -144,4 +145,92 @@ func (c *Catalog) orderedLimitShape(table *TableDef, stmt *query.SelectStmt, arg
 		}
 	}
 	return col, ob.Desc, want, true
+}
+
+// preferOrderedWalk reports whether an ORDER BY ... LIMIT walk should
+// replace an index lookup's candidates: the walk reads about
+// want * rows / candidates rows before it has want matches, the lookup
+// reads and sorts all candidates. Both give the same rows (the walk
+// evaluates the WHERE on each), so this only chooses the cheaper one.
+func (c *Catalog) preferOrderedWalk(table *TableDef, stmt *query.SelectStmt, args []interface{}, hasWindowFuncs bool, candidates int) bool {
+	if candidates < 1024 || stmt.Limit == nil || len(stmt.OrderBy) != 1 {
+		return false
+	}
+	_, _, want, ok := c.orderedLimitShape(table, stmt, args, hasWindowFuncs)
+	if !ok {
+		return false
+	}
+	tree, ok := c.tableTrees[table.Name]
+	if !ok {
+		return false
+	}
+	return int64(candidates)*int64(candidates) > int64(want)*int64(tree.Size())*4
+}
+
+// orderedWalkBeforeLookup serves `WHERE col = v ORDER BY o LIMIT n` by an
+// ordered walk when col's index holds so many entries for v that walking
+// is cheaper (preferOrderedWalk's estimate), counting the entries only up
+// to the number that decides it: listing them all cost most of the time
+// (66,000 matches of 200,000 rows: 33 ms of a 33 ms query).
+func (c *Catalog) orderedWalkBeforeLookup(table *TableDef, stmt *query.SelectStmt, args []interface{}, hasWindowFuncs bool) ([]string, bool) {
+	if stmt.Limit == nil || len(stmt.OrderBy) != 1 {
+		return nil, false
+	}
+	_, _, want, ok := c.orderedLimitShape(table, stmt, args, hasWindowFuncs)
+	if !ok {
+		return nil, false
+	}
+	tree, ok := c.tableTrees[table.Name]
+	if !ok {
+		return nil, false
+	}
+	where := unqualifyIndexExpr(stmt.Where, table.Name, []string{stmt.From.Alias})
+	idxName, colName, val := c.findUsableIndexWithArgs(table.Name, where, args)
+	if idxName == "" || idxName == "__PK__" || val == nil {
+		return nil, false
+	}
+	coerced, ok := c.coerceIndexSearchValue(table.Name, colName, val)
+	if !ok {
+		return nil, false
+	}
+	need := int(math.Sqrt(float64(want)*float64(tree.Size())*4)) + 1
+	if need < 1024 {
+		need = 1024
+	}
+	if !c.indexValueHasAtLeast(idxName, coerced, need) {
+		return nil, false
+	}
+	if keys, ok := c.orderedPKCandidates(table, stmt, args, hasWindowFuncs); ok {
+		return keys, true
+	}
+	return c.orderedIndexCandidates(table, stmt, args, hasWindowFuncs)
+}
+
+// indexValueHasAtLeast reports whether index idxName holds n or more
+// entries for the value, reading at most n of them.
+func (c *Catalog) indexValueHasAtLeast(idxName string, value interface{}, n int) bool {
+	idxDef, ok := c.indexes[idxName]
+	if !ok || (idxDef.Unique && len(idxDef.Columns) == 1) {
+		return false // one row at most
+	}
+	idxTree, ok := c.indexTrees[idxName]
+	if !ok {
+		return false
+	}
+	var firstCol *ColumnDef
+	if t := c.tables[idxDef.TableName]; t != nil && len(idxDef.Columns) > 0 {
+		firstCol = columnByName(t, idxDef.Columns[0])
+	}
+	indexKey := indexColumnKey(idxDef, firstCol, value)
+	// The sorted key set lists n keys without copying and sorting the
+	// value's whole range (Scan does both).
+	ranged, ok := idxTree.(interface {
+		KeysInRange(start, end []byte, limit int) ([]string, bool, error)
+	})
+	if !ok {
+		return false
+	}
+	// ok is false when the range holds more than n keys.
+	keys, ok, err := ranged.KeysInRange([]byte(indexKey+"\x00"), []byte(indexKey+"\x00\xff"), n)
+	return err == nil && (!ok || len(keys) >= n)
 }

@@ -964,6 +964,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   aggregate path and `joinMainRowsByIndex`; a COM_STMT_PREPARE probe runs
   with NULL parameters, so no index applies), and `joinRowsByIndex`
   answers an INNER/LEFT join of no left rows without reading the table.
+  An equality lookup on a single-column non-unique index takes its row
+  keys from the index's sorted key set (the key is `value\x00rowKey`;
+  `useIndexForExactMatch`), not a copying, sorting `Scan`. When such an
+  equality has at least sqrt(4 * LIMIT * rows) entries under an ORDER BY
+  ... LIMIT the ordered walks below serve the query instead
+  (`orderedWalkBeforeLookup`, counting entries with `KeysInRange` up to
+  that bound; `preferOrderedWalk` after other lookups).
   `ORDER BY <integer PK> [DESC] LIMIT n` (no GROUP BY, DISTINCT,
   windows, aggregates, joins or RLS) walks the table tree's sorted keys
   (`orderedPKCandidates`, `BTree.KeysPage`) until n+offset rows pass the

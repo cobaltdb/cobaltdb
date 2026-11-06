@@ -1215,7 +1215,13 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	var useIndex bool
 	// Indexes hold only live rows, so an AS OF query (which also sees rows
 	// deleted after its time) scans the table; with the index it missed them.
-	if stmt.Where != nil && stmt.AsOf == nil {
+	if stmt.Where != nil && stmt.AsOf == nil && !isMV {
+		// An equality matching much of the table under ORDER BY ... LIMIT
+		// is cheaper walked in order (decided before the lookup lists
+		// every match; preferOrderedWalk).
+		indexMatches, useIndex = cat.orderedWalkBeforeLookup(table, stmt, args, hasWindowFuncs)
+	}
+	if !useIndex && stmt.Where != nil && stmt.AsOf == nil {
 		indexMatches, useIndex, err = cat.useIndexForQueryWithArgs(stmt.From.Name, stmt.Where, args, stmt.From.Alias)
 		if err != nil {
 			return nil, nil, err
@@ -1226,6 +1232,16 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 			indexMatches, useIndex = keys, true
 		} else if keys, ok := cat.orderedIndexCandidates(table, stmt, args, hasWindowFuncs); ok {
 			indexMatches, useIndex = keys, true
+		}
+	} else if useIndex && !isMV && cat.preferOrderedWalk(table, stmt, args, hasWindowFuncs, len(indexMatches)) {
+		// `WHERE status = ? ORDER BY created_at DESC LIMIT 20`: an equality
+		// that matches much of the table gave every match to sort (93 ms
+		// on 200,000 rows); walking the ORDER BY column's order and
+		// stopping at LIMIT reads a few rows.
+		if keys, ok := cat.orderedPKCandidates(table, stmt, args, hasWindowFuncs); ok {
+			indexMatches = keys
+		} else if keys, ok := cat.orderedIndexCandidates(table, stmt, args, hasWindowFuncs); ok {
+			indexMatches = keys
 		}
 	}
 	// For statements without subqueries, release the catalog lock during the

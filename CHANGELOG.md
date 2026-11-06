@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Broad index lookups are cheaper, and ORDER BY ... LIMIT over them
+  walks in order.** A lookup by a single-column non-unique index listed
+  its matches through a range scan that copied and sorted the value's
+  whole range; it now reads the row keys from the index's sorted key set
+  (`COUNT(*) WHERE status = ?` on a third of 200,000 rows: 78 -> 55 ms;
+  a correlated EXISTS over 10,000 users: 386 -> 288 ms). `WHERE status =
+  ? ORDER BY created_at DESC LIMIT 20` sorted every match: when the value
+  has enough index entries that walking the ORDER BY column's order is
+  cheaper (decided by counting entries only up to that point), the walk
+  is used: 93 -> 2 ms.
+
 - **A join whose WHERE narrows only the joined table no longer reads the
   whole main table.** `SELECT ... FROM posts p JOIN users u ON u.id =
   p.user_id WHERE u.email = ?` (Django's `filter(user__email=...)`,

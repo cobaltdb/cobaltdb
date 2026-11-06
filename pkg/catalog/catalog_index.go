@@ -934,6 +934,24 @@ func (c *Catalog) useIndexForExactMatch(idxName string, searchVal interface{}) (
 	startKey := indexKey + "\x00"
 	endKey := indexKey + "\x00\xff"
 
+	// A single-column non-unique index's key ends with the row key, so the
+	// tree's sorted key set gives the rows without reading values: Scan
+	// copied and sorted the value's whole range (a value matching a third
+	// of 200,000 rows took 30 ms to list).
+	if !idxDef.Unique && len(idxDef.Columns) == 1 {
+		if ranged, ok := indexTree.(interface {
+			KeysInRange(start, end []byte, limit int) ([]string, bool, error)
+		}); ok {
+			keys, complete, err := ranged.KeysInRange([]byte(startKey), []byte(endKey), -1)
+			if err == nil && complete {
+				for _, k := range keys {
+					result = append(result, k[len(startKey):])
+				}
+				return result, true, nil
+			}
+		}
+	}
+
 	iter, err := indexTree.Scan([]byte(startKey), []byte(endKey))
 	if err != nil {
 		return nil, false, fmt.Errorf("failed to scan index %s: %w", idxName, err)
