@@ -481,6 +481,7 @@ type Catalog struct {
 	maxIntermediateRows  int64                                 // atomic; rows one join step may materialize (0 = unlimited)
 	selectScans          atomic.Int64                          // Select_scan: SELECTs that read their first table in full
 	selectFullJoins      atomic.Int64                          // Select_full_join: joins that read a base table in full
+	forUpdateFullScans   atomic.Int64                          // FOR UPDATE row locking that read its table in full
 	subqueryCaches       sync.Map                              // goroutine ID -> *subqueryCache (catalog_subquery_cache.go)
 	queryCtx             queryCtxStore                         // Per-query (per-goroutine) cancellation context; see catalog_query_cancel.go
 	fkChecksOff          fkChecksOffStore                      // Goroutines with FOREIGN_KEY_CHECKS=0; see DisableForeignKeyChecks
@@ -2477,6 +2478,34 @@ func (c *Catalog) recordForUpdateReads(table *TableDef, stmt *query.SelectStmt, 
 	if !ok {
 		return nil
 	}
+	alias := ""
+	if stmt.From != nil {
+		alias = stmt.From.Alias
+	}
+	// Read only the rows an index or the primary key finds for the WHERE
+	// (a superset of the matching rows; the WHERE is evaluated on each).
+	// Every FOR UPDATE used to read and sort the whole table, which made
+	// `SELECT ... WHERE id = ? FOR UPDATE` cost 150 times a plain SELECT on
+	// 20,000 rows.
+	if stmt.Where != nil {
+		keys, useIndex, err := c.useIndexForQueryWithArgs(table.Name, stmt.Where, args, alias)
+		if err != nil {
+			return err
+		}
+		if useIndex {
+			for _, k := range keys {
+				valueData, gerr := tree.Get([]byte(k))
+				if gerr != nil || valueData == nil {
+					continue // not committed: no row to lock (or the transaction's own)
+				}
+				if err := c.lockForUpdateRow(table, stmt, args, queryTime, tree, []byte(k), valueData); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}
+	c.forUpdateFullScans.Add(1)
 	iter, err := tree.Scan(nil, nil)
 	if err != nil {
 		return err
@@ -2487,40 +2516,49 @@ func (c *Catalog) recordForUpdateReads(table *TableDef, stmt *query.SelectStmt, 
 		if err != nil {
 			return err
 		}
-		vrow, err := decodeVersionedRow(valueData, len(table.Columns))
-		if err != nil {
+		if err := c.lockForUpdateRow(table, stmt, args, queryTime, tree, key, valueData); err != nil {
 			return err
 		}
-		if vrow.Version.DeletedAt != 0 {
-			continue
-		}
-		if stmt.Where != nil {
-			match, werr := evaluateWhere(c, vrow.Data, table.Columns, stmt.Where, args)
-			if werr != nil {
-				return werr
-			}
-			if !match {
-				continue
-			}
-		}
-		// A commit can cross a second boundary after SELECT captures queryTime.
-		// Recording that newer value would validate at commit even though the
-		// result scan hides it, allowing a caller to overwrite an unseen row.
-		if vrow.Version.CreatedAt > queryTime.Unix() {
-			return txn.ErrConflict
-		}
-		// Lock the row (catalog_row_locks.go) when the engine marked the
-		// statement: another transaction's write to it then waits for this
-		// one, as in InnoDB, instead of failing this transaction at COMMIT.
-		// A row locked by another transaction returns a *RowLockWait; the
-		// engine re-runs the SELECT once it is free. Writers are held off
-		// (forUpdateMu) for the whole SELECT, so the row read above is
-		// still current.
-		if _, err := c.lockRow(c.getCurrentTxn(), table.Name, string(key)); err != nil {
-			return err
-		}
-		c.recordManagerRead(table.Name, string(key), valueData, tree)
 	}
+	return nil
+}
+
+// lockForUpdateRow locks and records one row read by SELECT ... FOR UPDATE
+// when it is live and matches the WHERE.
+func (c *Catalog) lockForUpdateRow(table *TableDef, stmt *query.SelectStmt, args []interface{}, queryTime time.Time, tree btree.TreeStore, key, valueData []byte) error {
+	vrow, err := decodeVersionedRow(valueData, len(table.Columns))
+	if err != nil {
+		return err
+	}
+	if vrow.Version.DeletedAt != 0 {
+		return nil
+	}
+	if stmt.Where != nil {
+		match, werr := evaluateWhere(c, vrow.Data, table.Columns, stmt.Where, args)
+		if werr != nil {
+			return werr
+		}
+		if !match {
+			return nil
+		}
+	}
+	// A commit can cross a second boundary after SELECT captures queryTime.
+	// Recording that newer value would validate at commit even though the
+	// result scan hides it, allowing a caller to overwrite an unseen row.
+	if vrow.Version.CreatedAt > queryTime.Unix() {
+		return txn.ErrConflict
+	}
+	// Lock the row (catalog_row_locks.go) when the engine marked the
+	// statement: another transaction's write to it then waits for this
+	// one, as in InnoDB, instead of failing this transaction at COMMIT.
+	// A row locked by another transaction returns a *RowLockWait; the
+	// engine re-runs the SELECT once it is free. Writers are held off
+	// (forUpdateMu) for the whole SELECT, so the row read above is
+	// still current.
+	if _, err := c.lockRow(c.getCurrentTxn(), table.Name, string(key)); err != nil {
+		return err
+	}
+	c.recordManagerRead(table.Name, string(key), valueData, tree)
 	return nil
 }
 

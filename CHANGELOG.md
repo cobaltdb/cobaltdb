@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **`SELECT ... FOR UPDATE` locks through indexes.** The pass that locks
+  and records the returned rows read and sorted the whole table even for
+  `WHERE id = ?`: on 20,000 rows such a transaction took 12.9 ms against
+  85 us without FOR UPDATE. It now reads only the rows the primary key or
+  an index finds for the WHERE (the same candidates the SELECT itself
+  uses), so both cost the same.
+
 - **Duplicate-key errors (1062) read as MySQL 8's.** The message names
   the key with its table and joins composite values with '-':
   `Duplicate entry '1-1' for key 'u.ab'` (was `'1, 1' for key 'ab'`), and

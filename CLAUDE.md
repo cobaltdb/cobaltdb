@@ -279,7 +279,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   identified by `lockOwner`, not the transaction ID: Tx and autocommit IDs
   come from different counters and overlap. `SELECT ... FOR UPDATE` of a
   simple single-table query in a transaction locks every row it returns
-  (`recordForUpdateReads`; the engine's `query` runs it through
+  (`recordForUpdateReads`, reading the index/PK candidates of the WHERE
+  like the SELECT does, `useIndexForQueryWithArgs`, and the whole table
+  only without them; the engine's `query` runs it through
   `withRowLocks`). UNIQUE values are locked too: a UNIQUE column's value
   before the statement's duplicate check (`lockUniqueColumnValue`, the
   key COMMIT validation uses), a UNIQUE index key with the row's write
