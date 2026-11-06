@@ -844,20 +844,11 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 
 		var valueData []byte
 		if ts != nil {
-			start := len(ts.valueDataBuf)
-			buf, ok := encodeVersionedRowFast(rowValues, time.Now().Unix(), ts.valueDataBuf)
-			if ok {
-				ts.valueDataBuf = buf
-				valueData = ts.valueDataBuf[start:]
-			} else {
-				ts.valueDataBuf = ts.valueDataBuf[:start]
-				data, err := encodeVersionedRow(rowValues, nil)
-				if err != nil {
-					insertErr = err
-					break
-				}
-				ts.valueDataBuf = append(ts.valueDataBuf, data...)
-				valueData = ts.valueDataBuf[start:]
+			var err error
+			valueData, err = ts.encodeRowInArena(rowValues, time.Now().Unix())
+			if err != nil {
+				insertErr = err
+				break
 			}
 		} else {
 			var err error
@@ -1744,20 +1735,11 @@ func (c *Catalog) insertLocked(ctx context.Context, stmt *query.InsertStmt, args
 		// Reuse the per-transaction buffer to avoid a heap alloc per row.
 		var valueData []byte
 		if ts != nil {
-			start := len(ts.valueDataBuf)
-			buf, ok := encodeVersionedRowFast(rowValues, time.Now().Unix(), ts.valueDataBuf)
-			if ok {
-				ts.valueDataBuf = buf
-				valueData = ts.valueDataBuf[start:]
-			} else {
-				ts.valueDataBuf = ts.valueDataBuf[:start]
-				data, err := encodeVersionedRow(rowValues, nil)
-				if err != nil {
-					insertErr = err
-					break
-				}
-				ts.valueDataBuf = append(ts.valueDataBuf, data...)
-				valueData = ts.valueDataBuf[start:]
+			var err error
+			valueData, err = ts.encodeRowInArena(rowValues, time.Now().Unix())
+			if err != nil {
+				insertErr = err
+				break
 			}
 		} else {
 			var err error
@@ -2991,4 +2973,28 @@ func displayRowKey(key string) string {
 		}
 	}
 	return strings.Join(parts, "-")
+}
+
+// rowArenaBlock is the size of the blocks a transaction encodes its buffered
+// rows into (catalogTxnState.valueDataBuf).
+const rowArenaBlock = 64 << 10
+
+// encodeRowInArena encodes a row into the transaction's arena and returns
+// it as a slice whose capacity ends at its length, so an append by a reader
+// cannot overwrite the next row. A full block is replaced by a new one, not
+// grown: the arena used to be copied whole, with room for one more row, on
+// almost every row, and every buffered row kept its copy alive, so a
+// transaction of n INSERTs held O(n^2) bytes (20,000 rows ran a 3 GB
+// process out of memory).
+func (ts *catalogTxnState) encodeRowInArena(rowValues []interface{}, createdAt int64) ([]byte, error) {
+	if cap(ts.valueDataBuf)-len(ts.valueDataBuf) < 64+len(rowValues)*16 {
+		ts.valueDataBuf = make([]byte, 0, rowArenaBlock)
+	}
+	start := len(ts.valueDataBuf)
+	buf, ok := encodeVersionedRowFast(rowValues, createdAt, ts.valueDataBuf)
+	if !ok {
+		return encodeVersionedRow(rowValues, nil)
+	}
+	ts.valueDataBuf = buf
+	return buf[start:len(buf):len(buf)], nil
 }

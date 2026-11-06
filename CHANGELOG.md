@@ -133,6 +133,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **A transaction's INSERTs no longer use quadratic memory.** Buffered
+  rows are encoded into a per-transaction arena; when it was full it was
+  copied whole into a new buffer with room for one more row, and every
+  buffered row kept its copy alive. n INSERTs in one transaction (or one
+  multi-row `INSERT ... VALUES`, as mysqldump and ORM bulk inserts send)
+  therefore held O(n^2) bytes: 5,000 small rows allocated 969 MB and
+  20,000 ran a 3 GB process out of memory. The arena now grows in 64 KiB
+  blocks (5,000 rows: 33 MB), each row's slice is capped at its length,
+  and the pooled transaction state no longer keeps an oversized arena.
+
 - A statement that failed inside a transaction (a trigger error on its second row, a constraint) dropped its rows from the transaction but left them in the transaction manager's write set, which COMMIT writes to the WAL: after a crash, recovery replayed the rows of the failed statement (an `UPDATE f SET v = 10` refused by its AFTER trigger came back as `v = 10` for every row). The write set now matches the transaction's buffered writes after a failed statement.
 - A `Tx` whose transaction had ended without Commit or Rollback ran its later statements outside any transaction, each committed on its own.
 - A failed WAL fsync now fails the log for good (`storage.ErrWALFailed`): every later append, sync, checkpoint and clean close refuses, and the database has to be reopened, which recovers from what is on disk. The records used to stay in the buffer and the next fsync could "succeed" after the kernel had dropped the failed pages, acknowledging commits whose log was lost. A commit whose fsync fails after it was applied returns `catalog.ErrCommitNotDurable` and is not rolled back. A rollback no longer stops when its WAL rollback record cannot be written (the record is advisory); it returned early and left the transaction open, so every later BEGIN on the connection failed with "transaction already in progress".

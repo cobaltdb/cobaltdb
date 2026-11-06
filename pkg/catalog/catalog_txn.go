@@ -393,7 +393,13 @@ func (c *Catalog) putTxnState(ts *catalogTxnState) {
 	for i := range ts.rowBuf {
 		ts.rowBuf[i] = nil
 	}
-	ts.valueDataBuf = ts.valueDataBuf[:0]
+	// Keep one arena block for the next transaction; a block that grew past
+	// it (a large row) is dropped rather than held by the pool.
+	if cap(ts.valueDataBuf) > rowArenaBlock {
+		ts.valueDataBuf = nil
+	} else {
+		ts.valueDataBuf = ts.valueDataBuf[:0]
+	}
 	for k := range ts.treeCache {
 		delete(ts.treeCache, k)
 	}

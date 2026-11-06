@@ -822,7 +822,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
 - **Transaction size limit** — a transaction's buffered writes live in memory
   until COMMIT; `ConnectionPool.MaxTransactionWriteBytes` (default 512 MiB,
   negative = unlimited) caps them, and a write past the cap fails with
-  `catalog.ErrTransactionTooLarge` (`appendPendingWriteTs`).
+  `catalog.ErrTransactionTooLarge` (`appendPendingWriteTs`). INSERT
+  encodes buffered rows into 64 KiB arena blocks
+  (`catalogTxnState.encodeRowInArena`): a full block is replaced, never
+  copied and grown, since buffered rows keep slices of it (growing it by
+  copy held O(n^2) bytes; `TestTransactionInsertMemoryIsLinear`).
 - **Transaction handles and goroutines** — catalog transaction state is keyed
   by goroutine; every `Tx` method rebinds it to the calling goroutine
   (`Catalog.BindTransactionToCurrentGoroutine`), so a `Tx` may be handed
