@@ -1157,9 +1157,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   duplicate key, 1213/40001 commit conflict) with the SQLSTATE of the code
   (`mysqlSQLStates`). Add a case there when adding an error clients should
   recognize; messages pass `sanitizeMySQLError`, which redacts paths only,
-  and 1062 messages are reworded as MySQL's `Duplicate entry 'v' for key
-  'k'` (`mysqlDuplicateEntryMessage`; engine errors carry the value via
-  `duplicateColumnError`/`duplicatePrimaryKeyError`). 1048 messages read
+  and 1062 messages are MySQL 8's `Duplicate entry 'v' for key 't.k'`
+  (composite values joined with '-'): engine duplicate errors are
+  `*catalog.DuplicateKeyError` (`catalog_duplicate_key.go`; build them
+  with `duplicatePrimaryKeyError`/`duplicateColumnError`/
+  `duplicateIndexError`, never with fmt.Errorf), and
+  `mysqlDuplicateEntryMessage` rewords other texts. 1048 messages read
   `Column 'c' cannot be null` (`mysqlNotNullMessage`). Foreign key violations are
   `catalog.ForeignKeyError` (constraint, columns, tables), worded as
   MySQL's 1451/1452 by `ForeignKeyError.MySQLMessage`. CHECK violations are

@@ -408,7 +408,7 @@ func (c *Catalog) checkConstraintsForUpdate(table *TableDef, tree btree.TreeStor
 				return err
 			}
 			if conflict {
-				return duplicateColumnError(col.Name, newRow[i])
+				return duplicateColumnError(table.Name, col.Name, newRow[i])
 			}
 		}
 	}
@@ -428,7 +428,7 @@ func (c *Catalog) checkConstraintsForUpdate(table *TableDef, tree btree.TreeStor
 		}
 		if idx.tree != nil {
 			if _, err := idx.tree.Get([]byte(newIdxKey)); err == nil {
-				return fmt.Errorf("UNIQUE constraint failed: duplicate value in index %s", idx.name)
+				return duplicateIndexError(table.Name, idx.def, idx.name, newIdxKey)
 			}
 		}
 	}
@@ -1421,7 +1421,7 @@ func (c *Catalog) processUpdateRowData(ctx context.Context, table *TableDef, tre
 				return err
 			}
 			if conflict {
-				return duplicateColumnError(col.Name, updatedRow[i])
+				return duplicateColumnError(table.Name, col.Name, updatedRow[i])
 			}
 		}
 	}
@@ -1439,7 +1439,7 @@ func (c *Catalog) processUpdateRowData(ctx context.Context, table *TableDef, tre
 			}
 			if idxTree, exists := c.indexTrees[idxName]; exists {
 				if _, err := idxTree.Get([]byte(newIdxKey)); err == nil {
-					return fmt.Errorf("UNIQUE constraint failed: duplicate value in index %s", idxName)
+					return duplicateIndexError(table.Name, idxDef, idxName, newIdxKey)
 				}
 			}
 		}
@@ -1680,7 +1680,6 @@ func (c *Catalog) applyUpdateEntries(ctx context.Context, table *TableDef, stmt 
 		// to the legacy derivation.
 		newKey := oldKey
 		pkChanged := false
-		pkVal := interface{}(nil)
 		for _, pkCol := range table.PrimaryKey {
 			pkIdx := table.GetColumnIndex(pkCol)
 			if pkIdx < 0 || pkIdx >= len(entry.newRow) || pkIdx >= len(entry.oldRow) {
@@ -1688,7 +1687,6 @@ func (c *Catalog) applyUpdateEntries(ctx context.Context, table *TableDef, stmt 
 			}
 			if compareValues(entry.oldRow[pkIdx], entry.newRow[pkIdx]) != 0 {
 				pkChanged = true
-				pkVal = entry.newRow[pkIdx]
 				break
 			}
 		}
@@ -1702,7 +1700,7 @@ func (c *Catalog) applyUpdateEntries(ctx context.Context, table *TableDef, stmt 
 			// formatKeyComponent) instead of truncating to the integer key.
 			newKey = []byte(newKeyStr)
 			if existingData, err := updateTree.Get(newKey); err == nil && existingData != nil {
-				return rollbackApplied(fmt.Errorf("PRIMARY KEY constraint failed: duplicate key '%v'", pkVal), nil)
+				return rollbackApplied(duplicatePrimaryKeyError(table.Name, newKey), nil)
 			}
 		}
 
@@ -1888,7 +1886,7 @@ func (c *Catalog) applyUpdateEntryDirect(
 				idxStorageKey = []byte(newIndexKey)
 				if newIndexKey != oldIndexKey {
 					if _, err := idxTree.Get(idxStorageKey); err == nil {
-						return nil, fmt.Errorf("UNIQUE constraint failed: duplicate value '%s' in index %s", displayIndexKey(newIndexKey), idxName)
+						return nil, duplicateIndexError(table.Name, idxDef, idxName, newIndexKey)
 					}
 				}
 			} else {
@@ -2127,12 +2125,12 @@ func (c *Catalog) bufferUpdateEntry(table *TableDef, stmt *query.UpdateStmt, ent
 			if idxDef.Unique && newIndexKey != oldIndexKey {
 				if idxTree, exists := c.indexTrees[idxName]; exists {
 					if _, err := idxTree.Get([]byte(newIndexKey)); err == nil {
-						return nil, nil, fmt.Errorf("UNIQUE constraint failed: duplicate value '%s' in index %s", displayIndexKey(newIndexKey), idxName)
+						return nil, nil, duplicateIndexError(table.Name, idxDef, idxName, newIndexKey)
 					}
 					// Net pending effect (last op wins): a pending delete frees
 					// the slot for reuse, mirroring the INSERT-path checks.
 					if c.indexKeyPendingState(idxName, newIndexKey) > 0 {
-						return nil, nil, fmt.Errorf("UNIQUE constraint failed: duplicate value '%s' in index %s", displayIndexKey(newIndexKey), idxName)
+						return nil, nil, duplicateIndexError(table.Name, idxDef, idxName, newIndexKey)
 					}
 				}
 			}
@@ -2163,7 +2161,6 @@ func (c *Catalog) bufferUpdateEntry(table *TableDef, stmt *query.UpdateStmt, ent
 	// path's recipe; byte-identical to the legacy form for single-column PKs).
 	if len(table.PrimaryKey) > 0 {
 		pkChanged := false
-		pkVal := interface{}(nil)
 		for _, pkCol := range table.PrimaryKey {
 			pkIdx := table.GetColumnIndex(pkCol)
 			if pkIdx < 0 || pkIdx >= len(entry.newRow) || pkIdx >= len(entry.oldRow) {
@@ -2171,7 +2168,6 @@ func (c *Catalog) bufferUpdateEntry(table *TableDef, stmt *query.UpdateStmt, ent
 			}
 			if compareValues(entry.oldRow[pkIdx], entry.newRow[pkIdx]) != 0 {
 				pkChanged = true
-				pkVal = entry.newRow[pkIdx]
 				break
 			}
 		}
@@ -2187,11 +2183,11 @@ func (c *Catalog) bufferUpdateEntry(table *TableDef, stmt *query.UpdateStmt, ent
 			tree, treeExists := c.tableTrees[entry.treeName]
 			if treeExists {
 				if existing, gerr := tree.Get([]byte(newKeyStr)); gerr == nil && existing != nil {
-					return nil, nil, fmt.Errorf("PRIMARY KEY constraint failed: duplicate key '%v'", pkVal)
+					return nil, nil, duplicatePrimaryKeyError(table.Name, newKeyStr)
 				}
 			}
 			if c.keyInPendingWrites(entry.treeName, newKeyStr, len(table.Columns)) {
-				return nil, nil, fmt.Errorf("PRIMARY KEY constraint failed: duplicate key '%v'", pkVal)
+				return nil, nil, duplicatePrimaryKeyError(table.Name, newKeyStr)
 			}
 			// Keep the auto-increment sequence ahead of the new PK values.
 			for _, pkCol := range table.PrimaryKey {

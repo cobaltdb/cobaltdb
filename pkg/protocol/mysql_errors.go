@@ -172,7 +172,14 @@ func (c *MySQLClient) sendEngineError(err error) error {
 	msg := sanitizeMySQLError(err)
 	switch code {
 	case 1062:
-		msg = mysqlDuplicateEntryMessage(msg)
+		// MySQL 8 names the key with its table ('users.email') and
+		// joins composite values with '-'.
+		var dup *catalog.DuplicateKeyError
+		if errors.As(err, &dup) {
+			msg = dup.MySQLMessage()
+		} else {
+			msg = mysqlDuplicateEntryMessage(msg)
+		}
 	case 1048:
 		msg = mysqlNotNullMessage(msg)
 	case 3819:
