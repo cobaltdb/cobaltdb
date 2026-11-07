@@ -1374,12 +1374,24 @@ func (p *Parser) parseGroupConcatCall(name string, distinct bool) (Expression, e
 	var args []Expression
 	var orderBy []*OrderByExpr
 	if p.current().Type != TokenRParen {
-		arg, err := p.parseExpression()
-		if err != nil {
-			return nil, err
+		// MySQL's GROUP_CONCAT(expr [, expr ...] [ORDER BY ...]
+		// [SEPARATOR s]) concatenates the expressions of each row; the
+		// two-argument form without ORDER BY or SEPARATOR keeps SQLite's
+		// GROUP_CONCAT(x, separator).
+		for {
+			arg, err := p.parseExpression()
+			if err != nil {
+				return nil, err
+			}
+			args = append(args, arg)
+			if len(args) > maxParserListItems {
+				return nil, fmt.Errorf("function argument count exceeds maximum (%d)", maxParserListItems)
+			}
+			if !p.match(TokenComma) {
+				break
+			}
 		}
-		args = append(args, arg)
-
+		clauses := false
 		if p.current().Type == TokenOrder {
 			p.advance()
 			if _, err := p.expect(TokenBy); err != nil {
@@ -1390,26 +1402,24 @@ func (p *Parser) parseGroupConcatCall(name string, distinct bool) (Expression, e
 				return nil, err
 			}
 			orderBy = parsedOrderBy
+			clauses = true
 		}
-
+		var sep Expression
 		if p.current().Type == TokenIdentifier && strings.EqualFold(p.current().Literal, "SEPARATOR") {
 			p.advance()
-			sep, err := p.parseExpression()
-			if err != nil {
+			var err error
+			if sep, err = p.parseExpression(); err != nil {
 				return nil, err
 			}
+			clauses = true
+		}
+		if len(args) >= 3 || (len(args) == 2 && clauses) {
+			// Several expressions: each row contributes their CONCAT
+			// (NULL when one is NULL, so the row is skipped, as in MySQL).
+			args = []Expression{&FunctionCall{Name: "CONCAT", Args: args}}
+		}
+		if sep != nil {
 			args = append(args, sep)
-		} else {
-			for p.match(TokenComma) {
-				arg, err := p.parseExpression()
-				if err != nil {
-					return nil, err
-				}
-				args = append(args, arg)
-				if len(args) > maxParserListItems {
-					return nil, fmt.Errorf("function argument count exceeds maximum (%d)", maxParserListItems)
-				}
-			}
 		}
 	}
 

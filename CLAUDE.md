@@ -1382,7 +1382,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   UPDATE (`OnConflictClause.DuplicateKey`) counts an updated row twice,
   REPLACE counts deleted plus inserted rows (`countReplaceEvictions` on the
   direct path); `GROUP_CONCAT(DISTINCT x)` gets an implicit `ORDER BY x`
-  from the parser, since MySQL returns the values sorted;
+  from the parser, since MySQL returns the values sorted; several
+  expressions before ORDER BY/SEPARATOR (or three or more) are wrapped in
+  CONCAT (`parseGroupConcatCall`), while `GROUP_CONCAT(x, sep)` alone keeps
+  SQLite's separator meaning;
   TRUNCATE (`DeleteStmt.Truncate`) restarts AUTO_INCREMENT after an
   autocommitted delete (`Catalog.RestartAutoIncrement`) and is refused
   (1701) for a table another table's foreign key references, unless

@@ -28,7 +28,7 @@ type pendingIndexOverlay struct {
 	// write made a lookup's candidates grow with the number of updates
 	// (an UPDATE loop in one transaction went quadratic sorting them).
 	listed map[string]map[string]struct{}
-	upTo  int                            // ts.pendingWrites[:upTo] are indexed
+	upTo   int // ts.pendingWrites[:upTo] are indexed
 }
 
 // pendingIndexRows returns the row keys the transaction's buffered writes

@@ -375,6 +375,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **GROUP_CONCAT with several expressions.** MySQL's
+  `GROUP_CONCAT(id, ':', name ORDER BY id SEPARATOR ';')` failed to parse
+  ("expected ), got ORDER"). The expressions are now concatenated per row,
+  and a row with a NULL among them is skipped, as in MySQL. The
+  two-argument form without ORDER BY or SEPARATOR keeps its SQLite meaning
+  (`GROUP_CONCAT(x, separator)`).
 - **Quadratic `IN (SELECT ...)` and repeated UPDATEs inside a
   transaction.** Inside a transaction, `col IN (SELECT ...)` added every
   key the transaction had written to its candidates, so a statement cost
