@@ -417,8 +417,48 @@ func (c *Catalog) informationSchemaResult(table string) (*cteResultSet, error) {
 	case "events":
 		rs.columns = []string{"EVENT_CATALOG", "EVENT_SCHEMA", "EVENT_NAME", "DEFINER", "EVENT_DEFINITION", "STATUS"}
 	case "parameters":
+		// Procedure and function parameters (a function's return value is
+		// position 0 without mode or name), as MySQL lists them.
 		rs.columns = []string{"SPECIFIC_CATALOG", "SPECIFIC_SCHEMA", "SPECIFIC_NAME", "ORDINAL_POSITION",
-			"PARAMETER_MODE", "PARAMETER_NAME", "DATA_TYPE", "ROUTINE_TYPE"}
+			"PARAMETER_MODE", "PARAMETER_NAME", "DATA_TYPE", "CHARACTER_MAXIMUM_LENGTH", "CHARACTER_OCTET_LENGTH",
+			"NUMERIC_PRECISION", "NUMERIC_SCALE", "DATETIME_PRECISION", "CHARACTER_SET_NAME", "COLLATION_NAME",
+			"DTD_IDENTIFIER", "ROUTINE_TYPE"}
+		addParam := func(routine, kind string, pos int64, mode, name interface{}, typeText string) {
+			d, ok := mysqlDeclaredColumnType(typeText)
+			if !ok {
+				d = declaredColumnType{dataType: strings.ToLower(typeText), columnType: strings.ToLower(typeText)}
+			}
+			var charset, collation interface{}
+			if d.charLen != nil {
+				charset, collation = "utf8mb4", DefaultCollation
+			}
+			add(informationSchemaCatalog, schema, routine, pos, mode, name, d.dataType, d.charLen, octetLength(d.charLen),
+				d.precision, d.scale, d.datetimePrecision, charset, collation, d.columnType, kind)
+		}
+		for _, stmt := range c.sortedRoutines() {
+			kind := "PROCEDURE"
+			if stmt.IsFunction {
+				kind = "FUNCTION"
+				addParam(stmt.Name, kind, 0, nil, nil, stmt.ReturnType)
+			}
+			for i, prm := range stmt.Params {
+				if prm == nil {
+					continue
+				}
+				var mode interface{} = "IN"
+				switch {
+				case prm.Mode == query.TokenOut:
+					mode = "OUT"
+				case prm.Mode == query.TokenInout:
+					mode = "INOUT"
+				}
+				typeText := prm.TypeText
+				if typeText == "" {
+					typeText = procedureParamTypeSQL(prm.Type)
+				}
+				addParam(stmt.Name, kind, int64(i+1), mode, prm.Name, typeText)
+			}
+		}
 	case "partitions":
 		rs.columns = []string{"TABLE_CATALOG", "TABLE_SCHEMA", "TABLE_NAME", "PARTITION_NAME", "PARTITION_METHOD",
 			"PARTITION_EXPRESSION", "TABLE_ROWS"}

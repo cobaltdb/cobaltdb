@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
 // SHOW CREATE TABLE / VIEW in MySQL's dialect. mysqldump copies this text
@@ -320,4 +322,20 @@ func (c *Catalog) ProcedureCreateSQL(name string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// sortedRoutines lists the stored procedures and functions by name.
+func (c *Catalog) sortedRoutines() []*query.CreateProcedureStmt {
+	keys := make([]string, 0, len(c.procedures))
+	for k, stmt := range c.procedures {
+		if stmt != nil {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	out := make([]*query.CreateProcedureStmt, len(keys))
+	for i, k := range keys {
+		out[i] = c.procedures[k]
+	}
+	return out
 }

@@ -1580,7 +1580,9 @@ func (p *Parser) parseCreateProcedure() (*CreateProcedureStmt, error) {
 
 			// Type, with its size and attributes (VARCHAR(10), INT UNSIGNED)
 			param.Type = p.current().Type
+			typeStart := p.pos
 			p.skipTypeText()
+			param.TypeText = p.typeTextFrom(typeStart)
 
 			stmt.Params = append(stmt.Params, param)
 
@@ -2750,7 +2752,9 @@ func (p *Parser) parseCreateFunction() (*CreateProcedureStmt, error) {
 		}
 		p.advance()
 		param := &ParamDef{Mode: TokenIn, Name: paramName.Literal, Type: p.current().Type}
+		typeStart := p.pos
 		p.skipTypeText()
+		param.TypeText = p.typeTextFrom(typeStart)
 		stmt.Params = append(stmt.Params, param)
 		if !p.match(TokenComma) {
 			break
@@ -2765,12 +2769,7 @@ func (p *Parser) parseCreateFunction() (*CreateProcedureStmt, error) {
 	p.advance()
 	start := p.pos
 	p.skipTypeText()
-	parts := make([]string, 0, p.pos-start)
-	for _, tok := range p.tokens[start:p.pos] {
-		parts = append(parts, tok.Literal)
-	}
-	stmt.ReturnType = strings.ReplaceAll(strings.ReplaceAll(strings.Join(parts, " "), "( ", "("), " )", ")")
-	stmt.ReturnType = strings.ReplaceAll(stmt.ReturnType, " , ", ",")
+	stmt.ReturnType = p.typeTextFrom(start)
 	p.skipRoutineCharacteristics()
 	// The body: RETURN expr, or a compound statement (BEGIN ... END with
 	// DECLARE, SET, IF, loops, SELECT ... INTO and RETURN). A body that is
@@ -2795,6 +2794,16 @@ func (p *Parser) parseCreateFunction() (*CreateProcedureStmt, error) {
 	}
 	stmt.Body = body
 	return stmt, nil
+}
+
+// typeTextFrom joins the tokens of a type read from start as written.
+func (p *Parser) typeTextFrom(start int) string {
+	parts := make([]string, 0, p.pos-start)
+	for _, tok := range p.tokens[start:p.pos] {
+		parts = append(parts, tok.Literal)
+	}
+	text := strings.ReplaceAll(strings.ReplaceAll(strings.Join(parts, " "), "( ", "("), " )", ")")
+	return strings.ReplaceAll(strings.ReplaceAll(text, " , ", ","), " (", "(")
 }
 
 // skipTypeText consumes a column type: its name, a parenthesized size and

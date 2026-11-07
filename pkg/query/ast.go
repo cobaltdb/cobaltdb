@@ -743,6 +743,8 @@ type ParamDef struct {
 	Name string
 	Type TokenType
 	Mode TokenType // TokenIn (default), TokenOut, or TokenInout
+	// TypeText is the declared type as written (VARCHAR(10), INT UNSIGNED).
+	TypeText string
 }
 
 // CallProcedureStmt represents a CALL statement

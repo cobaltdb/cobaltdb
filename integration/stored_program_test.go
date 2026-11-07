@@ -217,3 +217,30 @@ func TestRecursiveProcedureCallIsRefused(t *testing.T) {
 		t.Errorf("hits = %s", got)
 	}
 }
+
+// information_schema.PARAMETERS was empty, so tools (DBeaver, Workbench)
+// showed routines without parameters. Expected rows are MySQL 8.4's.
+func TestInformationSchemaParameters(t *testing.T) {
+	db, ctx := p2db(t)
+	defer func() { _ = db.Close() }()
+	for _, q := range []string{
+		"CREATE PROCEDURE pr(IN a INT, OUT b VARCHAR(10), INOUT c DECIMAL(8,2), d DATETIME(3)) BEGIN SET b = 'x'; END",
+		"CREATE FUNCTION fx(x BIGINT UNSIGNED, y TEXT) RETURNS VARCHAR(20) DETERMINISTIC RETURN CONCAT(x, y)",
+	} {
+		if _, err := db.Exec(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	want := "fx|0|NULL|NULL|varchar|20|varchar(20)|FUNCTION;" +
+		"fx|1|IN|x|bigint|NULL|bigint unsigned|FUNCTION;" +
+		"fx|2|IN|y|text|65535|text|FUNCTION;" +
+		"pr|1|IN|a|int|NULL|int|PROCEDURE;" +
+		"pr|2|OUT|b|varchar|10|varchar(10)|PROCEDURE;" +
+		"pr|3|INOUT|c|decimal|NULL|decimal(8,2)|PROCEDURE;" +
+		"pr|4|IN|d|datetime|NULL|datetime(3)|PROCEDURE"
+	got := rowsToStr(t, db, ctx, "SELECT SPECIFIC_NAME, ORDINAL_POSITION, PARAMETER_MODE, PARAMETER_NAME, DATA_TYPE, "+
+		"CHARACTER_MAXIMUM_LENGTH, DTD_IDENTIFIER, ROUTINE_TYPE FROM information_schema.PARAMETERS ORDER BY SPECIFIC_NAME, ORDINAL_POSITION")
+	if got != want {
+		t.Errorf("PARAMETERS:\n got %s\nwant %s", got, want)
+	}
+}

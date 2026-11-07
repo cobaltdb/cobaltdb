@@ -1292,7 +1292,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   body (`runFunctionBody`, `catalog_routine_function.go`: variables are
   columns of a one-row context, SELECT ... INTO runs as a subquery; no
   writes), fits the result to RETURNS and caps nesting (`maxRoutineDepth`).
-  Trigger bodies run in a `triggerFrame` (`catalog_trigger_body.go`) with
+  information_schema.PARAMETERS lists routine parameters from
+  `ParamDef.TypeText` (a function's RETURNS at position 0). Trigger bodies run in a `triggerFrame` (`catalog_trigger_body.go`) with
   local variables too. `SELECT ... INTO @v` outside a program is
   `selectIntoUserVariables`. Loops stop after 10M iterations; a CALL of a
   procedure already running (the context's `procedureCallStackKey`) fails

@@ -1140,6 +1140,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **information_schema.PARAMETERS lists routine parameters** (mode, name,
+  type with length, precision and scale; a function's return type at
+  position 0), so database tools show procedure and function signatures;
+  it was empty. Parameter and RETURNS types keep their text as declared
+  (`ParamDef.TypeText`; RETURNS read "VARCHAR (20)").
+
 - **BIT_AND, BIT_OR and BIT_XOR aggregates** (grouped, joined, without
   FROM and as window functions; over no rows BIT_AND is all ones and the
   others 0, as in MySQL).
