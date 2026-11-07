@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **REGEXP follows the collation of its arguments.** On a
+  case-insensitive column (or literals under a `_ci` default collation)
+  `s REGEXP '^ap'`, REGEXP_LIKE, REGEXP_INSTR, REGEXP_SUBSTR and
+  REGEXP_REPLACE ignore case, as in MySQL; they always matched
+  case-sensitively, so such filters silently missed rows. A `utf8mb4_bin`
+  operand, `COLLATE utf8mb4_bin` or match_type 'c' keeps it case-sensitive.
+
 - **DATE, DATETIME and TIMESTAMP columns check and normalize their
   values, as MySQL's strict mode does.** They stored any value as given:
   '2024-02-30', '2024-01-01 25:00:00', 'abc' and the number 20240315 sat

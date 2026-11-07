@@ -1334,7 +1334,51 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	embedJSONArguments(e.Name, e.Args, args, ev)
 	textOfDecimalArguments(e.Name, e.Args, args, ev)
 	foldCollatedArguments(e.Name, e.Args, args, ev)
+	caseInsensitiveRegexp(e.Name, e.Args, args, ev)
 	return ev.EvalFunctionCall(e.Name, args, e.Distinct)
+}
+
+// regexpMatchTypeArg is the position of the match_type argument of
+// MySQL's regular expression functions.
+var regexpMatchTypeArg = map[string]int{
+	"REGEXP_LIKE": 2, "REGEXP_INSTR": 5, "REGEXP_SUBSTR": 4, "REGEXP_REPLACE": 5,
+}
+
+// caseInsensitiveRegexp makes a regular expression match ignore case when
+// its subject and pattern compare case-insensitively (a _ci column, or
+// literals under a _ci default collation), as MySQL decides by collation
+// (`name REGEXP '^ap'` matches 'Apple'). It matched case-sensitively
+// always. A match_type with 'c' keeps it case-sensitive.
+func caseInsensitiveRegexp(name string, exprs []Expression, args []interface{}, ev Evaluator) {
+	mt, ok := regexpMatchTypeArg[strings.ToUpper(name)]
+	if !ok || len(exprs) < 2 || len(exprs) != len(args) {
+		return
+	}
+	if mt < len(args) {
+		if s, isString := textArgument(args[mt]); !isString || strings.Contains(s, "c") {
+			return
+		}
+	}
+	pattern, isString := textArgument(args[1])
+	if !isString {
+		return
+	}
+	ce, ok := ev.(CollationEvaluator)
+	if !ok || !ce.ComparisonFolds(exprs[0], exprs[1]) {
+		return
+	}
+	args[1] = "(?i)" + pattern
+}
+
+// textArgument is an evaluated argument as text when it is a string.
+func textArgument(v interface{}) (string, bool) {
+	switch x := v.(type) {
+	case string:
+		return x, true
+	case fmt.Stringer:
+		return x.String(), true
+	}
+	return "", false
 }
 
 // foldCollatedArguments folds the string arguments of the functions that
