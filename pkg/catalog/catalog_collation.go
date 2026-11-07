@@ -122,12 +122,30 @@ func (ctx *EvalContext) ComparisonFolds(a, b query.Expression) bool {
 	case explicitB:
 		return foldsB
 	}
+	if !foldsA && !foldsB && ctx.Catalog != nil && ctx.Catalog.literalsFold.Load() && isLiteralOperand(a) && isLiteralOperand(b) {
+		// Two literals (or bound values) compare under the default
+		// collation, MySQL's connection collation: 'a' = 'A' is true
+		// under utf8mb4_0900_ai_ci.
+		return true
+	}
 	if foldsA != foldsB && (ctx.declaredBinaryColumn(a) || ctx.declaredBinaryColumn(b)) {
 		// Two column collations: a declared binary one (utf8mb4_bin) wins
 		// over a case-insensitive one, as in MySQL.
 		return false
 	}
 	return foldsA || foldsB
+}
+
+// isLiteralOperand reports whether e is a string literal (not a hex or
+// bit literal) or a placeholder.
+func isLiteralOperand(e query.Expression) bool {
+	switch x := e.(type) {
+	case *query.StringLiteral:
+		return !x.Hex
+	case *query.PlaceholderExpr:
+		return true
+	}
+	return false
 }
 
 // declaredBinaryColumn reports whether e is a column whose declared
@@ -449,6 +467,7 @@ func (c *Catalog) SetDefaultCollation(name string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.defaultCollation = normalizeCollation(name)
+	c.literalsFold.Store(collationFolds(c.defaultCollation))
 }
 
 var accentBase = map[rune]rune{

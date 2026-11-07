@@ -375,6 +375,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **String literals compare under the default collation.** With a
+  case-insensitive default collation (`-default-collation`), `'a' = 'A'`
+  and `'abc' LIKE 'ABC'` were false because literals compared byte-wise.
+  As with MySQL's connection collation, two literals or bound values now
+  compare under the default. A column involved still decides.
 - **ENUM values in number contexts, and binary collations in mixed
   comparisons.** An ENUM value in arithmetic or compared with a number
   used its text: `st + 0` was 0 and `st = 2` matched nothing. Writing a

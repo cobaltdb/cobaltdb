@@ -460,6 +460,7 @@ type Catalog struct {
 	statusProvider       atomic.Value // func() [][2]string, SetStatusProvider
 	foldingCollations    atomic.Bool  // some column has a case-insensitive collation (noteCollation)
 	enumColumns          atomic.Bool  // some column is an ENUM (noteCollation; EnumOrdinal)
+	literalsFold         atomic.Bool  // the default collation folds: literal-only comparisons fold (ComparisonFolds)
 	defaultCollation     string       // collation of tables created without one (SetDefaultCollation)
 	mu                   sync.RWMutex
 	tree                 btree.TreeStore
