@@ -748,8 +748,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     Window PARTITION BY keys, window ORDER BY (sort and peers) and window
     MIN/MAX fold too (`windowExprFolds`, flags computed once per window;
     joins mark their result columns first, `markJoinWindowFolds`).
-    Not folded: `IN (SELECT ...)`, GROUP_CONCAT(DISTINCT) and DISTINCT of
-    joins and grouped queries.
+    `x IN (SELECT y ...)` folds through `query.FoldingInSubqueryEvaluator`
+    (`InSubqueryFolds`: an explicit COLLATE on x decides, else y's declared
+    collation, so a `_bin` column wins as in MySQL, else x's; value-set
+    results use `foldedValueSet`). Not folded: GROUP_CONCAT(DISTINCT) and
+    DISTINCT of joins and grouped queries; plain comparisons of a `_ci`
+    and a `_bin` column fold (MySQL compares them byte-wise).
     `Options.DefaultCollation` (server `-default-collation`, `[storage]
     default_collation`; `Catalog.SetDefaultCollation`) is the default of
     tables created without COLLATE/CHARSET; "" keeps them byte-wise.

@@ -26,6 +26,9 @@ type subqueryResult struct {
 	setOnce sync.Once
 	set     *inValueSet
 
+	foldedOnce sync.Once
+	folded     *inValueSet // set of folded values, for case-insensitive IN
+
 	rowIdxOnce sync.Once
 	rowIdx     *rowInIndex
 }
@@ -171,6 +174,29 @@ func (r *subqueryResult) valueSet() *inValueSet {
 		r.set = s
 	})
 	return r.set
+}
+
+// foldedValueSet is valueSet over folded values (the caller folds the
+// value it looks up).
+func (r *subqueryResult) foldedValueSet() *inValueSet {
+	r.foldedOnce.Do(func() {
+		s := &inValueSet{byKey: make(map[string][]interface{}, len(r.rows))}
+		for _, row := range r.rows {
+			if len(row) == 0 {
+				continue
+			}
+			if row[0] == nil {
+				s.hasNull = true
+				continue
+			}
+			v := foldValue(row[0])
+			for _, k := range inValueKeys(v) {
+				s.byKey[k] = append(s.byKey[k], v)
+			}
+		}
+		r.folded = s
+	})
+	return r.folded
 }
 
 // contains reports whether some value equals v under compareValues.

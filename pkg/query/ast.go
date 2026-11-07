@@ -1374,6 +1374,15 @@ type InExpr struct {
 	All     bool
 }
 
+// FoldingInSubqueryEvaluator evaluates `x IN (SELECT ...)` under a
+// case-insensitive collation: InSubqueryFolds reports whether x or the
+// subquery's column folds, and EvalInSubqueryFolded then compares folded
+// values.
+type FoldingInSubqueryEvaluator interface {
+	InSubqueryFolds(left Expression, q *SelectStmt) bool
+	EvalInSubqueryFolded(val interface{}, q *SelectStmt, not bool) (interface{}, error)
+}
+
 // QuantifiedEvaluator evaluates expr op ANY|ALL (subquery).
 type QuantifiedEvaluator interface {
 	EvalQuantifiedSubquery(val interface{}, q *SelectStmt, op TokenType, all bool) (interface{}, error)
@@ -1409,6 +1418,9 @@ func (e *InExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		return qe.EvalQuantifiedSubquery(val, e.Subquery, e.Compare, e.All)
 	}
 	if e.Subquery != nil {
+		if fe, ok := ev.(FoldingInSubqueryEvaluator); ok && fe.InSubqueryFolds(e.Expr, e.Subquery) {
+			return fe.EvalInSubqueryFolded(val, e.Subquery, e.Not)
+		}
 		return ev.EvalInSubquery(val, e.Subquery, e.Not)
 	}
 	if len(e.List) >= MinInListSetItems {

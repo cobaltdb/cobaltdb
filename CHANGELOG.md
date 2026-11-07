@@ -361,6 +361,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **`x IN (SELECT ...)` compares under the collation.** Over a
+  case-insensitive column `s IN (SELECT 'A')` missed 'a' and `NOT IN`
+  kept it. Values now compare folded when the collations call for it, as
+  in MySQL: an explicit COLLATE decides; otherwise a declared binary
+  subquery column wins, and else the column's collation applies.
 - **Window functions compare under the columns' collation.** Over
   case-insensitive columns, PARTITION BY split 'x' from 'X', a window ORDER
   BY made 'a' and 'A' different RANK/DENSE_RANK steps, and MIN/MAX OVER
