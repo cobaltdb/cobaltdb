@@ -305,6 +305,9 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 			return "Out of range value for column '" + m[1] + "' at row 1"
 		}
 	case 1265:
+		if i := strings.Index(msg, "Data truncated for column '"); i > 0 && strings.HasPrefix(msg, "column '") {
+			msg = msg[i:] // "column 's': Data truncated ..." from a column check
+		}
 		if strings.HasPrefix(msg, "Data truncated for column '") && !strings.Contains(msg, " at row ") {
 			return msg + " at row 1"
 		}

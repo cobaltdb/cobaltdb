@@ -96,6 +96,9 @@ func TestMySQLErrorCodesForRowLocks(t *testing.T) {
 
 // A DATE/DATETIME value a column refuses is MySQL's 1292 with its wording.
 func TestMySQLIncorrectTemporalMessage(t *testing.T) {
+	if got := mysqlStandardMessage(1265, "column 's': Data truncated for column 's'", "db"); got != "Data truncated for column 's' at row 1" {
+		t.Errorf("1265 message = %q", got)
+	}
 	for _, tc := range []struct{ in, want string }{
 		{"column 'd': incorrect date value: '2024-02-30'", "Incorrect date value: '2024-02-30' for column 'd' at row 1"},
 		{"column 'b': incorrect datetime value: '2024-01-01 25:00:00'", "Incorrect datetime value: '2024-01-01 25:00:00' for column 'b' at row 1"},

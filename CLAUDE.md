@@ -520,8 +520,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   number context an ENUM is its position (`query.EnumEvaluator`,
   `EvalContext.EnumOrdinal`: arithmetic, comparisons with numbers, IN
   lists of number literals; not SUM/AVG), and a number written to it
-  stores the value at that position (`enumValueForNumber`); the checks run
-  only once a table has an ENUM column (`Catalog.enumColumns`). NULLs sort
+  stores the value at that position (`enumValueForNumber`); A SET
+  value in the same contexts is its bit mask (`setBitmask`), and a number
+  written to a SET names members by bits (`setValueForNumber`); the checks
+  run only once a table has an ENUM or SET column (`Catalog.enumColumns`). NULLs sort
   first ASC / last DESC, as in MySQL and SQLite (`compareValues` treats NULL
   as the smallest value; NULLS FIRST/LAST override it). An ORDER BY
   <indexed text column> ASC walk therefore needs a column without NULLs

@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **SET columns in number contexts are bit masks**, as in MySQL: member k
+  is bit k-1, so `s + 0`, `s & 2`, `s = 5` and `s > 3` read 'x,z' of
+  SET('x','y','z') as 5 (they read it as text, 0), and a number written
+  to a SET column names members by its bits (5 stores 'x,z'; a number with
+  bits past the members fails with 1265).
+
 - **REGEXP follows the collation of its arguments.** On a
   case-insensitive column (or literals under a `_ci` default collation)
   `s REGEXP '^ap'`, REGEXP_LIKE, REGEXP_INSTR, REGEXP_SUBSTR and

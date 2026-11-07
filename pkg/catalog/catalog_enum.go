@@ -19,6 +19,22 @@ func enumValues(sqlType string) []string {
 	if !strings.HasPrefix(strings.ToUpper(strings.TrimSpace(sqlType)), "ENUM") {
 		return nil
 	}
+	return listTypeValues(sqlType)
+}
+
+// setValues returns the members of a SET(...) declared type, nil for other
+// types.
+func setValues(sqlType string) []string {
+	t := strings.ToUpper(strings.TrimSpace(sqlType))
+	if !strings.HasPrefix(t, "SET") || !strings.HasPrefix(strings.TrimSpace(t[3:]), "(") {
+		return nil
+	}
+	return listTypeValues(sqlType)
+}
+
+// listTypeValues returns the quoted values of an ENUM(...) or SET(...)
+// declared type.
+func listTypeValues(sqlType string) []string {
 	if v, ok := enumValuesCache.Load(sqlType); ok {
 		return v.([]string)
 	}
@@ -96,12 +112,72 @@ func (ctx *EvalContext) EnumOrdinal(e query.Expression, v interface{}) (interfac
 	}
 	values := enumValues(col.SQLType)
 	if values == nil {
-		return v, false
+		// A SET value in a number context is its bit mask: member k
+		// (1-based) is bit k-1 ('x,z' of SET('x','y','z') is 5).
+		members := setValues(col.SQLType)
+		if members == nil {
+			return v, false
+		}
+		if v == nil {
+			return nil, true
+		}
+		return setBitmask(members, v), true
 	}
 	if v == nil {
 		return nil, true
 	}
 	return enumOrdinal(values, v), true
+}
+
+// setBitmask is the bit mask of a SET column's value.
+func setBitmask(members []string, v interface{}) int64 {
+	s, ok := toString(v)
+	if !ok {
+		s = ValueToStringKey(v)
+	}
+	var mask int64
+	if s == "" {
+		return 0
+	}
+	for _, part := range strings.Split(s, ",") {
+		for i, m := range members {
+			if strings.EqualFold(m, part) && i < 63 {
+				mask |= 1 << i
+				break
+			}
+		}
+	}
+	return mask
+}
+
+// setValueForNumber is the SET value a whole number stands for (its bits
+// name the members, as MySQL writes 5 to SET('x','y','z') as 'x,z'); ok
+// false when v is not such a number.
+func setValueForNumber(members []string, v interface{}) (interface{}, bool) {
+	var n int64
+	switch x := v.(type) {
+	case int64:
+		n = x
+	case int:
+		n = int64(x)
+	case float64:
+		if x != float64(int64(x)) {
+			return v, false
+		}
+		n = int64(x)
+	default:
+		return v, false
+	}
+	if n < 0 || (len(members) < 63 && n >= int64(1)<<len(members)) {
+		return v, false
+	}
+	var parts []string
+	for i, m := range members {
+		if i < 63 && n&(1<<i) != 0 {
+			parts = append(parts, m)
+		}
+	}
+	return strings.Join(parts, ","), true
 }
 
 // enumValueForNumber is the ENUM value at position v when v is a whole

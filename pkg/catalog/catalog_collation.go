@@ -103,7 +103,7 @@ func (c *Catalog) noteCollation(cols []ColumnDef) {
 		if columnFolds(&cols[i]) {
 			c.foldingCollations.Store(true)
 		}
-		if enumValues(cols[i].SQLType) != nil {
+		if enumValues(cols[i].SQLType) != nil || setValues(cols[i].SQLType) != nil {
 			c.enumColumns.Store(true)
 		}
 	}
