@@ -203,7 +203,7 @@ func (r *subqueryResult) foldedValueSet() *inValueSet {
 func (s *inValueSet) contains(v interface{}) bool {
 	for _, k := range inValueKeys(v) {
 		for _, cand := range s.byKey[k] {
-			if compareValues(v, cand) == 0 {
+			if predicateCompare(v, cand) == 0 {
 				return true
 			}
 		}
@@ -221,9 +221,19 @@ func inValueKeys(v interface{}) []string {
 			v = int64(1)
 		}
 	}
-	keys := make([]string, 0, 3)
+	keys := make([]string, 0, 4)
 	if s, ok := toString(v); ok {
 		keys = append(keys, "s:"+s)
+		// A non-numeric string equals a number as its leading number
+		// (predicateCompare): 'abc' is found by 0.
+		if _, isNum := toFloat64(v); !isNum {
+			if n, ok := toFloat64(arithmeticOperand(v)); ok {
+				if n == 0 {
+					n = 0 // -0
+				}
+				keys = append(keys, "n:"+strconv.FormatFloat(n, 'g', -1, 64))
+			}
+		}
 	}
 	if f, ok := toFloat64(v); ok {
 		if f == 0 {

@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **A number compared with a string uses the string's leading number.**
+  A number and a string that is not a number were compared as text, so
+  `0 = 'abc'`, `1 = '1abc'` and `WHERE n = 'x'` (for n = 0) were false.
+  Comparisons, IN, BETWEEN and IN subqueries now read the string as its
+  leading number (0 when it has none), as MySQL does: `WHERE id =
+  '5abc'` finds id 5. Sorting and grouping are unchanged.
 - **Date functions read integers as MySQL date numbers only.** An
   integer that is not a valid date number used to be read as Unix seconds:
   DATE(1) was 1970-01-01, DATE_ADD(0, INTERVAL 1 DAY) was 1970-01-02 and

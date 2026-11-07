@@ -942,7 +942,7 @@ func (ctx *EvalContext) EvalIn(val interface{}, list []interface{}, not bool) (i
 			hasNull = true
 			continue
 		}
-		if compareValues(val, item) == 0 {
+		if predicateCompare(val, item) == 0 {
 			return !not, nil
 		}
 	}
@@ -1031,7 +1031,7 @@ func (ctx *EvalContext) evalInSubquery(val interface{}, q *query.SelectStmt, not
 		if fold {
 			item = foldValue(item)
 		}
-		if compareValues(val, item) == 0 {
+		if predicateCompare(val, item) == 0 {
 			return !not, nil
 		}
 	}
@@ -1157,7 +1157,7 @@ func betweenSide(val, bound interface{}, ok func(int) bool) interface{} {
 	if val == nil || bound == nil {
 		return nil
 	}
-	return ok(compareValues(val, bound))
+	return ok(predicateCompare(val, bound))
 }
 
 func (ctx *EvalContext) EvalIsNull(val interface{}, not bool) (bool, error) {
@@ -1523,7 +1523,7 @@ func applyBinaryOp(left, right interface{}, op query.TokenType) (interface{}, er
 		if left == nil || right == nil {
 			return false, nil
 		}
-		return compareValues(left, right) == 0, nil
+		return predicateCompare(left, right) == 0, nil
 	}
 
 	// Handle NULL comparisons (for non-logical operators)
@@ -1577,17 +1577,17 @@ func applyBinaryOp(left, right interface{}, op query.TokenType) (interface{}, er
 	// Comparison operators
 	switch op {
 	case query.TokenEq:
-		return compareValues(left, right) == 0, nil
+		return predicateCompare(left, right) == 0, nil
 	case query.TokenNeq:
-		return compareValues(left, right) != 0, nil
+		return predicateCompare(left, right) != 0, nil
 	case query.TokenLt:
-		return compareValues(left, right) < 0, nil
+		return predicateCompare(left, right) < 0, nil
 	case query.TokenGt:
-		return compareValues(left, right) > 0, nil
+		return predicateCompare(left, right) > 0, nil
 	case query.TokenLte:
-		return compareValues(left, right) <= 0, nil
+		return predicateCompare(left, right) <= 0, nil
 	case query.TokenGte:
-		return compareValues(left, right) >= 0, nil
+		return predicateCompare(left, right) >= 0, nil
 	default:
 		return false, fmt.Errorf("unsupported operator: %v", op)
 	}

@@ -53,3 +53,36 @@ func arithmeticOperand(v interface{}) interface{} {
 	}
 	return f
 }
+
+// Comparisons convert the same way: MySQL compares a number with a string
+// as two doubles, so 0 = 'abc', 1 = '1abc' and 5 > '4x' are true. A
+// string that was not a number was compared with the number's text
+// ("0" vs "abc"), which made all three false. Only comparison operators,
+// IN and BETWEEN use this (predicateCompare); sorting keeps
+// compareValues, where values of one column share a type.
+
+// isNumberValue reports whether v is a Go number or boolean.
+func isNumberValue(v interface{}) bool {
+	switch v.(type) {
+	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64, bool:
+		return true
+	}
+	return false
+}
+
+// predicateCompare is compareValues with a non-numeric string compared
+// with a number as its leading number (arithmeticOperand).
+func predicateCompare(a, b interface{}) int {
+	if a != nil && b != nil {
+		if isNumberValue(a) {
+			if _, isStr := toString(b); isStr {
+				b = arithmeticOperand(b)
+			}
+		} else if isNumberValue(b) {
+			if _, isStr := toString(a); isStr {
+				a = arithmeticOperand(a)
+			}
+		}
+	}
+	return compareValues(a, b)
+}

@@ -682,6 +682,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   number; a string counts by the number at its start (`stringTruthy`:
   '0', 'abc' and '' are false), as in MySQL; `toBool` and `evaluateWhere`
   apply it.
+- **Number vs string comparisons** — comparison operators, `<=>`, IN
+  lists (value sets too: `inValueKeys` gives a non-numeric string an
+  "n:" key), IN subqueries and BETWEEN compare a number with a
+  non-numeric string as its leading number (`predicateCompare`, with
+  `arithmeticOperand`; 0 = 'abc' and 1 = '1abc' are true), as MySQL
+  does. Sorting, MIN/MAX and grouping keep `compareValues`.
 - **MySQL expression-semantics divergences** — the wire protocol is MySQL-compatible, but a
   few expression semantics are not:
   - **Division by zero raises an error**; MySQL returns NULL for `1/0` and `1%0`. Note the
