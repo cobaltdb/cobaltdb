@@ -1082,6 +1082,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`ALTER TABLE ... ALTER INDEX i VISIBLE | INVISIBLE`** (MySQL 8, used
+  by migration tools) is accepted for an existing index; a missing one
+  fails with 1176. Visibility only steers MySQL's optimizer, so every index
+  stays in use.
+- **CTAS with column definitions**: `CREATE TABLE t (id INT PRIMARY KEY,
+  note VARCHAR(5) DEFAULT 'n') [AS] SELECT ...` (it failed to parse). As
+  in MySQL, declared columns the query does not return come first, then
+  the query's columns in its order, declared ones with their definition,
+  keys and constraints. A CTAS query may be a set operation (UNION).
+
 - **Stored functions.** `CREATE FUNCTION f(x INT) RETURNS INT
   [DETERMINISTIC ...] RETURN expr` (or `BEGIN RETURN expr; END`), `DROP
   FUNCTION [IF EXISTS]` and `SHOW CREATE FUNCTION` now work. Functions are

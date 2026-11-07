@@ -639,7 +639,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`catalog_alter_modify.go`), FIRST/AFTER through `Catalog.MoveColumn`;
   both rewrite rows (values are positional) and record
   `undoAlterModifyColumn`, which restores columns, rows and indexes on
-  rollback. RENAME INDEX/KEY goes through `Catalog.RenameIndex`, refused
+  rollback. ALTER INDEX i
+  VISIBLE/INVISIBLE (action INDEX_VISIBILITY) only checks the index
+  exists. RENAME INDEX/KEY goes through `Catalog.RenameIndex`, refused
   while a transaction has buffered writes to the table (buffered index
   updates name their index). `ADD PRIMARY KEY` / `DROP PRIMARY KEY` go through
   `Catalog.AlterTablePrimaryKey` (`catalog_alter_pk.go`): rows are keyed by
@@ -851,6 +853,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     runs per row of the one earlier table it references, with that row's
     values as outer references; one reading no earlier table (and not
     first-after-the-first) is an ordinary derived table.
+- **CREATE TABLE ... AS SELECT** — `executeCreateTableAsSelect`
+  (`pkg/engine/database_ddl.go`) types the query's columns from their
+  values; with declared columns (`CREATE TABLE t (defs) SELECT ...`) it
+  runs `executeCreateTable` with MySQL's column order (declared columns the
+  query lacks first, then the query's) and inserts by column name.
 - **Table value constructors and derived column lists** — `TABLE t`
   parses to `SELECT * FROM t` and `VALUES ROW(...), ...` to `SELECT *
   FROM (<rows joined by UNION ALL, columns column_0, ...>) AS __derived_n`

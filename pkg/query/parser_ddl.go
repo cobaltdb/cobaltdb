@@ -192,7 +192,7 @@ func (p *Parser) parseCreateTable() (*CreateTableStmt, error) {
 	// CREATE TABLE name AS SELECT ... (CTAS). The AS keyword is optional.
 	if p.current().Type == TokenAs || p.current().Type == TokenSelect || p.current().Type == TokenWith {
 		p.match(TokenAs)
-		sel, err := p.parseSelect()
+		sel, err := p.parseSubquerySelect() // a set operation is wrapped
 		if err != nil {
 			return nil, err
 		}
@@ -356,6 +356,18 @@ func (p *Parser) parseCreateTable() (*CreateTableStmt, error) {
 			return nil, err
 		}
 		stmt.Partition = partitionDef
+	}
+
+	// CREATE TABLE t (column definitions) [AS] SELECT ...: MySQL's CTAS
+	// with declared columns (the query's other columns are added after
+	// them).
+	if p.current().Type == TokenAs || p.current().Type == TokenSelect || p.current().Type == TokenWith {
+		p.match(TokenAs)
+		sel, err := p.parseSubquerySelect() // a set operation is wrapped
+		if err != nil {
+			return nil, err
+		}
+		stmt.AsSelect = sel
 	}
 
 	return stmt, nil
@@ -2100,6 +2112,23 @@ func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 	case TokenAlter:
 		// ALTER [COLUMN] col SET DEFAULT expr | DROP DEFAULT
 		p.advance()
+		if p.match(TokenIndex) {
+			// ALTER INDEX idx VISIBLE | INVISIBLE (MySQL 8): index
+			// visibility is an optimizer hint; the index is checked to
+			// exist and kept as it is.
+			name, err := p.alterName("index name")
+			if err != nil {
+				return err
+			}
+			word := strings.ToUpper(p.current().Literal)
+			if word != "VISIBLE" && word != "INVISIBLE" {
+				return fmt.Errorf("expected VISIBLE or INVISIBLE after ALTER INDEX %s", name)
+			}
+			p.advance()
+			stmt.Action = "INDEX_VISIBILITY"
+			stmt.OldName = name
+			return nil
+		}
 		p.match(TokenColumn)
 		name, err := p.alterName("column name")
 		if err != nil {

@@ -249,13 +249,48 @@ func (db *DB) executeCreateTableAsSelect(ctx context.Context, stmt *query.Create
 		return Result{}, err
 	}
 
-	colDefs := make([]*query.ColumnDef, len(cols))
-	for i, name := range cols {
-		colDefs[i] = &query.ColumnDef{Name: name, Type: inferCTASColumnType(data, i)}
-	}
-	createStmt := &query.CreateTableStmt{Table: stmt.Table, IfNotExists: stmt.IfNotExists, Columns: colDefs}
-	if err := db.catalog.CreateTable(createStmt); err != nil {
-		return Result{}, err
+	var insertColumns []string
+	if len(stmt.Columns) > 0 {
+		// As in MySQL, declared columns the query does not return come
+		// first, then the query's columns in its order: declared ones with
+		// their definition, the others typed from the values as in a
+		// plain CTAS. Rows are inserted by column name.
+		declared := make(map[string]*query.ColumnDef, len(stmt.Columns))
+		for _, c := range stmt.Columns {
+			declared[strings.ToLower(c.Name)] = c
+		}
+		selected := make(map[string]bool, len(cols))
+		for _, name := range cols {
+			selected[strings.ToLower(name)] = true
+		}
+		create := *stmt
+		create.AsSelect = nil
+		create.Columns = nil
+		for _, c := range stmt.Columns {
+			if !selected[strings.ToLower(c.Name)] {
+				create.Columns = append(create.Columns, c)
+			}
+		}
+		for i, name := range cols {
+			if c, ok := declared[strings.ToLower(name)]; ok {
+				create.Columns = append(create.Columns, c)
+			} else {
+				create.Columns = append(create.Columns, &query.ColumnDef{Name: name, Type: inferCTASColumnType(data, i)})
+			}
+		}
+		if _, err := db.executeCreateTable(ctx, &create); err != nil {
+			return Result{}, err
+		}
+		insertColumns = cols
+	} else {
+		colDefs := make([]*query.ColumnDef, len(cols))
+		for i, name := range cols {
+			colDefs[i] = &query.ColumnDef{Name: name, Type: inferCTASColumnType(data, i)}
+		}
+		createStmt := &query.CreateTableStmt{Table: stmt.Table, IfNotExists: stmt.IfNotExists, Columns: colDefs}
+		if err := db.catalog.CreateTable(createStmt); err != nil {
+			return Result{}, err
+		}
 	}
 
 	inserted := int64(0)
@@ -264,7 +299,7 @@ func (db *DB) executeCreateTableAsSelect(ctx context.Context, stmt *query.Create
 		for j, v := range row {
 			valExprs[j] = valueToLiteralExpr(v)
 		}
-		ins := &query.InsertStmt{Table: stmt.Table, Values: [][]query.Expression{valExprs}}
+		ins := &query.InsertStmt{Table: stmt.Table, Columns: insertColumns, Values: [][]query.Expression{valExprs}}
 		if _, n, err := db.catalog.Insert(ctx, ins, nil); err != nil {
 			return Result{}, fmt.Errorf("CTAS insert: %w", err)
 		} else {
@@ -470,6 +505,14 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 	case "RENAME_COLUMN":
 		if err := db.catalog.AlterTableRenameColumn(stmt); err != nil {
 			return Result{}, err
+		}
+	case "INDEX_VISIBILITY":
+		// ALTER INDEX ... VISIBLE/INVISIBLE: accepted for an existing
+		// index (MySQL's 1176 otherwise); visibility only steers MySQL's
+		// optimizer, and every index stays usable here.
+		name := db.indexNameOnTable(stmt.Table, stmt.OldName)
+		if idx, err := db.catalog.GetIndex(name); err != nil || !strings.EqualFold(idx.TableName, stmt.Table) || idx.Hidden {
+			return Result{}, fmt.Errorf("Key '%s' doesn't exist in table '%s'", stmt.OldName, stmt.Table) //nolint:staticcheck // MySQL's message (1176)
 		}
 	case "RENAME_INDEX":
 		// Index names are catalog-wide: the new name is kept when free and
