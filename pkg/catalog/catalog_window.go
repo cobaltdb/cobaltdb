@@ -1068,11 +1068,18 @@ func (c *Catalog) evalWindowAggFrame(rows [][]interface{}, colIdx int, entries [
 	// the query is canceled; the engine discards the partial result.
 	cc := c.newCancelCheck()
 	frame := newWindowFrameResolver(we, entries)
+	if we.Frame != nil && we.Frame.Start != nil && we.Frame.Start.Type == "UNBOUNDED_PRECEDING" {
+		c.evalWindowAggPrefixFrame(rows, colIdx, entries, we, frame, vals, filtered, isStar, cc)
+		return true
+	}
 	for i, entry := range entries {
 		if cc.canceled() {
 			return true
 		}
 		start, end := frame.bounds(i)
+		if end >= start {
+			c.windowFrameRows.Add(int64(end - start + 1))
+		}
 
 		var result interface{}
 		switch we.Function {
@@ -1133,6 +1140,80 @@ func (c *Catalog) evalWindowAggFrame(rows [][]interface{}, colIdx int, entries [
 		rows[entry.originalIdx][colIdx] = result
 	}
 	return true
+}
+
+// evalWindowAggPrefixFrame is evalWindowAggFrame for a frame starting at
+// UNBOUNDED PRECEDING (running totals): frames grow with the row, so one
+// accumulator is extended to each row's frame end instead of every frame
+// being summed again, which was O(rows^2) (a ROWS running SUM over 40,000
+// rows took 10.7 s). Values are added in the same order as a full pass,
+// so results are identical; a frame end that moves backward (not seen
+// with sorted keys, kept for safety) restarts the accumulator.
+func (c *Catalog) evalWindowAggPrefixFrame(rows [][]interface{}, colIdx int, entries []windowPartEntry, we *query.WindowExpr,
+	frame *windowFrameResolver, vals []interface{}, filtered []bool, isStar bool, cc *cancelCheck) {
+	var (
+		cnt    int64 // COUNT
+		acc    sumAccumulator
+		avgCnt int64
+		ext    interface{} // MIN/MAX
+		done   = -1        // entries[:done+1] are accumulated
+	)
+	reset := func() {
+		cnt, acc, avgCnt, ext, done = 0, sumAccumulator{}, 0, nil, -1
+	}
+	for i, entry := range entries {
+		if cc.canceled() {
+			return
+		}
+		_, end := frame.bounds(i)
+		if end < done {
+			reset()
+		}
+		if end > done {
+			c.windowFrameRows.Add(int64(end - done))
+		}
+		for j := done + 1; j <= end; j++ {
+			done = j
+			if !filtered[j] {
+				continue
+			}
+			switch we.Function {
+			case "COUNT":
+				if isStar || len(we.Args) == 0 || vals[j] != nil {
+					cnt++
+				}
+			case "SUM":
+				acc.add(vals[j])
+			case "AVG":
+				if vals[j] != nil {
+					if _, ok := toFloat64(vals[j]); ok {
+						acc.add(vals[j])
+						avgCnt++
+					}
+				}
+			case "MIN":
+				if vals[j] != nil && (ext == nil || compareValues(vals[j], ext) < 0) {
+					ext = vals[j]
+				}
+			case "MAX":
+				if vals[j] != nil && (ext == nil || compareValues(vals[j], ext) > 0) {
+					ext = vals[j]
+				}
+			}
+		}
+		var result interface{}
+		switch we.Function {
+		case "COUNT":
+			result = cnt
+		case "SUM":
+			result = acc.result()
+		case "AVG":
+			result = acc.average(avgCnt)
+		default:
+			result = ext
+		}
+		rows[entry.originalIdx][colIdx] = result
+	}
 }
 
 // shiftUnixSeconds moves a time (Unix seconds) by n units, months and

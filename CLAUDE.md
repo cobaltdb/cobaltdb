@@ -517,7 +517,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   with the group values appended as hidden key columns to order the rows
   as MySQL does; ORDER BY/LIMIT run over the merged result.
 - **Window frames** — explicit ROWS and RANGE frames are resolved by
-  `windowFrameResolver` (`catalog_window.go`); RANGE uses peers for CURRENT
+  `windowFrameResolver` (`catalog_window.go`); a frame starting at
+  UNBOUNDED PRECEDING extends one accumulator from row to row
+  (`evalWindowAggPrefixFrame`, adding values in the same order as a full
+  pass), others sum each frame (`windowFrameRows` counts the rows
+  visited); RANGE uses peers for CURRENT
   ROW and value distance for `n PRECEDING/FOLLOWING` (one numeric ORDER BY
   item) and for `INTERVAL n unit PRECEDING/FOLLOWING` (`WindowFrameBound.Unit`;
   the key is a time, kept as Unix seconds, shifted by `shiftUnixSeconds`). Named windows (`WINDOW w AS (...)`, `OVER w`, `OVER (w frame)`)

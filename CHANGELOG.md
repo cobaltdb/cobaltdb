@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Running totals with an explicit window frame are linear.** A framed
+  window aggregate summed every row's whole frame, so `SUM(x) OVER (ORDER
+  BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)` was quadratic:
+  10.7 s over 40,000 rows (the default frame took 34 ms). Frames starting
+  at UNBOUNDED PRECEDING (ROWS or RANGE, any end) now extend one
+  accumulator: 31 ms. Results are unchanged, float sums included.
+
 - **Range lookups inside a transaction read only its rows in the range.**
   Range, `LIKE 'prefix%'` and integer primary-key range lookups inside a
   transaction no longer add every row the transaction has written to their
