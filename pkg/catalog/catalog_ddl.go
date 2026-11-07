@@ -2826,7 +2826,11 @@ func (c *Catalog) CreateProcedureSQL(stmt *query.CreateProcedureStmt, sql string
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defer c.invalidateSchemaCache()
-	if _, exists := c.procedures[stmt.Name]; exists {
+	key := RoutineKey(stmt.Name, stmt.IsFunction)
+	if _, exists := c.procedures[key]; exists {
+		if stmt.IsFunction {
+			return fmt.Errorf("FUNCTION %s already exists", stmt.Name)
+		}
 		return fmt.Errorf("procedure %s already exists", stmt.Name)
 	}
 	if c.procedureSQL == nil {
@@ -2836,16 +2840,50 @@ func (c *Catalog) CreateProcedureSQL(stmt *query.CreateProcedureStmt, sql string
 		sql = createProcedureSQL(stmt)
 	}
 	stmt.RawSQL = strings.TrimSpace(sql)
-	c.procedures[stmt.Name] = stmt
-	c.procedureSQL[stmt.Name] = stmt.RawSQL
+	c.procedures[key] = stmt
+	c.procedureSQL[key] = stmt.RawSQL
+	c.refreshStoredFunctions()
 	if c.isCurrentTxnActive() {
 		c.appendUndoEntry(undoEntry{
 			action:        undoCreateProcedure,
-			procedureName: stmt.Name,
+			procedureName: key,
 			procedureSQL:  stmt.RawSQL,
 		})
 	}
 	return nil
+}
+
+// RoutineKey is the key of a procedure (its name) or a stored function
+// ("function:" and its lower-case name, as function names are
+// case-insensitive and live apart from procedures) in the catalog's
+// routine maps and persisted definitions ("proc:" + key).
+func RoutineKey(name string, isFunction bool) string {
+	if isFunction {
+		return "function:" + strings.ToLower(name)
+	}
+	return name
+}
+
+// refreshStoredFunctions republishes the stored functions for lock-free
+// lookups from expression evaluation (storedFunction). Callers hold c.mu
+// exclusively.
+func (c *Catalog) refreshStoredFunctions() {
+	fns := make(map[string]*query.CreateProcedureStmt)
+	for key, stmt := range c.procedures {
+		if stmt != nil && stmt.IsFunction {
+			fns[strings.TrimPrefix(key, "function:")] = stmt
+		}
+	}
+	c.storedFunctions.Store(&fns)
+}
+
+// storedFunction returns the stored function named name, or nil.
+func (c *Catalog) storedFunction(name string) *query.CreateProcedureStmt {
+	m := c.storedFunctions.Load()
+	if m == nil {
+		return nil
+	}
+	return (*m)[strings.ToLower(name)]
 }
 
 func (c *Catalog) GetProcedure(name string) (*query.CreateProcedureStmt, error) {
@@ -2875,8 +2913,12 @@ func (c *Catalog) DropProcedure(name string) error {
 	defer c.mu.Unlock()
 	defer c.invalidateSchemaCache()
 	if _, exists := c.procedures[name]; !exists {
+		if fn, ok := strings.CutPrefix(name, "function:"); ok {
+			return fmt.Errorf("FUNCTION %s does not exist", fn)
+		}
 		return fmt.Errorf("procedure %s not found", name)
 	}
+	defer c.refreshStoredFunctions()
 	if err := c.deleteCatalogDef("proc:" + name); err != nil {
 		return fmt.Errorf("failed to delete procedure metadata %s: %w", name, err)
 	}

@@ -669,14 +669,15 @@ func (c *Catalog) Load() error {
 		if !ok {
 			return fmt.Errorf("load catalog: invalid procedure metadata %s", procedureName)
 		}
-		name := procedureStmt.Name
-		if name == "" {
+		name := RoutineKey(procedureStmt.Name, procedureStmt.IsFunction)
+		if procedureStmt.Name == "" {
 			name = def.Name
 		}
 		procedureStmt.RawSQL = strings.TrimSpace(def.SQL)
 		c.procedures[name] = procedureStmt
 		c.procedureSQL[name] = procedureStmt.RawSQL
 	}
+	c.refreshStoredFunctions()
 
 	materializedViewIter, err := c.tree.Scan([]byte("mv:"), []byte("mv;"))
 	if err != nil {

@@ -260,7 +260,7 @@ func (c *Catalog) triggerDefinitions() []triggerDefinition {
 	return out
 }
 
-type routineDefinition struct{ name, body, sql string }
+type routineDefinition struct{ name, body, sql, kind, returns string }
 
 // procedureBodyPattern finds the body of a CREATE PROCEDURE statement.
 var procedureBodyPattern = regexp.MustCompile(`(?is)^\s*CREATE\s+(?:DEFINER\s*=\s*\S+\s+)?PROCEDURE\s+(?:IF\s+NOT\s+EXISTS\s+)?\S+?\s*\(.*?\)\s*(.*?)\s*;?\s*$`)
@@ -268,13 +268,18 @@ var procedureBodyPattern = regexp.MustCompile(`(?is)^\s*CREATE\s+(?:DEFINER\s*=\
 // routineDefinitions lists the stored procedures by name.
 func (c *Catalog) routineDefinitions() []routineDefinition {
 	var out []routineDefinition
-	for name := range c.procedures {
+	for name, stmt := range c.procedures {
 		sql := c.procedureSQL[name]
 		body := sql
+		if stmt != nil && stmt.IsFunction {
+			out = append(out, routineDefinition{name: stmt.Name, body: "RETURN " + exprToSQL(stmt.Return), sql: sql,
+				kind: "FUNCTION", returns: strings.ToLower(stmt.ReturnType)})
+			continue
+		}
 		if m := procedureBodyPattern.FindStringSubmatch(sql); m != nil {
 			body = m[1]
 		}
-		out = append(out, routineDefinition{name: name, body: body, sql: sql})
+		out = append(out, routineDefinition{name: name, body: body, sql: sql, kind: "PROCEDURE"})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].name < out[j].name })
 	return out

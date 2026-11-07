@@ -152,6 +152,9 @@ func (p *Parser) parseCreate() (Statement, error) {
 		}
 		return p.parseCreatePolicy()
 	default:
+		if routineWord(p.current(), "FUNCTION") && !temporary {
+			return p.parseCreateFunction()
+		}
 		return nil, fmt.Errorf("unexpected token after CREATE: %s", p.current().Literal)
 	}
 }
@@ -1700,6 +1703,14 @@ func (p *Parser) parseDrop() (Statement, error) {
 	case TokenPolicy:
 		return p.parseDropPolicy()
 	default:
+		if routineWord(p.current(), "FUNCTION") {
+			stmt, err := p.parseDropProcedure() // consumes FUNCTION like PROCEDURE
+			if err != nil {
+				return nil, err
+			}
+			stmt.IsFunction = true
+			return stmt, nil
+		}
 		return nil, fmt.Errorf("unexpected token after DROP: %s", p.current().Literal)
 	}
 }
@@ -2611,6 +2622,112 @@ func (p *Parser) parseRenameTable() (*AlterTableStmt, error) {
 		}
 		if !p.match(TokenComma) {
 			return first, nil
+		}
+	}
+}
+
+// parseCreateFunction parses MySQL's CREATE FUNCTION name (param type, ...)
+// RETURNS type [characteristic ...] {RETURN expr | BEGIN RETURN expr; END}.
+// A body is one RETURN expression; parameters are read as columns of it.
+func (p *Parser) parseCreateFunction() (*CreateProcedureStmt, error) {
+	stmt := &CreateProcedureStmt{IsFunction: true}
+	p.advance() // consume FUNCTION
+	stmt.IfNotExists = p.parseIfNotExists()
+	name := p.current()
+	if name.Literal == "" || name.Type == TokenEOF || name.Type == TokenLParen {
+		return nil, fmt.Errorf("expected a function name")
+	}
+	p.advance()
+	stmt.Name = name.Literal
+	if _, err := p.expect(TokenLParen); err != nil {
+		return nil, err
+	}
+	for p.current().Type != TokenRParen {
+		paramName := p.current()
+		if paramName.Literal == "" || paramName.Type == TokenEOF {
+			return nil, fmt.Errorf("expected a parameter name")
+		}
+		p.advance()
+		param := &ParamDef{Mode: TokenIn, Name: paramName.Literal, Type: p.current().Type}
+		p.skipTypeText()
+		stmt.Params = append(stmt.Params, param)
+		if !p.match(TokenComma) {
+			break
+		}
+	}
+	if _, err := p.expect(TokenRParen); err != nil {
+		return nil, err
+	}
+	if !routineWord(p.current(), "RETURNS") {
+		return nil, fmt.Errorf("expected RETURNS after the parameters of function %s", stmt.Name)
+	}
+	p.advance()
+	start := p.pos
+	p.skipTypeText()
+	parts := make([]string, 0, p.pos-start)
+	for _, tok := range p.tokens[start:p.pos] {
+		parts = append(parts, tok.Literal)
+	}
+	stmt.ReturnType = strings.ReplaceAll(strings.ReplaceAll(strings.Join(parts, " "), "( ", "("), " )", ")")
+	stmt.ReturnType = strings.ReplaceAll(stmt.ReturnType, " , ", ",")
+	p.skipRoutineCharacteristics()
+	begin := p.match(TokenBegin)
+	if !routineWord(p.current(), "RETURN") {
+		return nil, fmt.Errorf("function %s: only a RETURN expression body is supported", stmt.Name)
+	}
+	p.advance()
+	expr, err := p.parseExpression()
+	if err != nil {
+		return nil, err
+	}
+	stmt.Return = expr
+	if begin {
+		p.match(TokenSemicolon)
+		if !routineWord(p.current(), "END") {
+			return nil, fmt.Errorf("function %s: only a RETURN expression body is supported", stmt.Name)
+		}
+		p.advance()
+	}
+	return stmt, nil
+}
+
+// skipTypeText consumes a column type: its name, a parenthesized size and
+// following words such as UNSIGNED or CHARSET x, stopping at a comma or
+// parenthesis that closes the list, or at what follows a function's
+// RETURNS type (RETURN, BEGIN, a characteristic).
+func (p *Parser) skipTypeText() {
+	first := true
+	for {
+		tok := p.current()
+		if tok.Type == TokenEOF || tok.Type == TokenComma || tok.Type == TokenRParen || tok.Type == TokenSemicolon || tok.Type == TokenBegin {
+			return
+		}
+		if !first {
+			for _, w := range []string{"RETURN", "DETERMINISTIC", "NOT", "COMMENT", "LANGUAGE", "CONTAINS", "NO", "READS", "MODIFIES", "SQL"} {
+				if routineWord(tok, w) {
+					return
+				}
+			}
+		}
+		first = false
+		p.advance()
+		if tok.Type != TokenLParen && p.current().Type == TokenLParen {
+			depth := 0
+			for {
+				t := p.current()
+				if t.Type == TokenEOF {
+					return
+				}
+				p.advance()
+				if t.Type == TokenLParen {
+					depth++
+				} else if t.Type == TokenRParen {
+					depth--
+					if depth == 0 {
+						break
+					}
+				}
+			}
 		}
 	}
 }

@@ -689,6 +689,12 @@ type CreateProcedureStmt struct {
 	Params      []*ParamDef
 	Body        []Statement
 	RawSQL      string
+	// IsFunction marks CREATE FUNCTION: a stored function returning
+	// Return (its RETURN expression, the parameters read as columns),
+	// fitted to ReturnType (the declared type's text).
+	IsFunction bool
+	ReturnType string
+	Return     Expression
 }
 
 func (s *CreateProcedureStmt) nodeType() string { return "CreateProcedureStmt" }
@@ -696,8 +702,9 @@ func (s *CreateProcedureStmt) statementNode()   {}
 
 // DropProcedureStmt represents a DROP PROCEDURE statement
 type DropProcedureStmt struct {
-	IfExists bool
-	Name     string
+	IfExists   bool
+	Name       string
+	IsFunction bool // DROP FUNCTION
 }
 
 func (s *DropProcedureStmt) nodeType() string { return "DropProcedureStmt" }

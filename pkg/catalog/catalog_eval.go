@@ -644,6 +644,9 @@ type EvalContext struct {
 	// windowValues supplies precomputed per-row results for window functions
 	// nested inside a projected expression (e.g. SUM(x) OVER () + 1).
 	windowValues map[*query.WindowExpr]interface{}
+	// routineDepth counts the stored function calls this evaluation is
+	// nested in (callStoredFunction).
+	routineDepth int
 }
 
 func scalarMinMax(args []interface{}, max bool) interface{} {
@@ -1256,8 +1259,66 @@ func (ctx *EvalContext) EvalFunctionCall(name string, args []interface{}, distin
 		return handler(args)
 	}
 
+	// A stored function (CREATE FUNCTION) of the catalog.
+	if ctx.Catalog != nil {
+		if fn := ctx.Catalog.storedFunction(funcName); fn != nil {
+			return ctx.callStoredFunction(fn, args)
+		}
+	}
+
 	// Check for JSON functions
 	return evaluateJSONFunction(funcName, args)
+}
+
+// storageClassOf is the storage class of a declared type's text (INT ->
+// INTEGER, DECIMAL(10,2) -> REAL, VARCHAR(20) -> TEXT, ...).
+func storageClassOf(sqlType string) string {
+	base := strings.ToUpper(strings.TrimSpace(sqlType))
+	if i := strings.IndexAny(base, "( "); i >= 0 {
+		base = base[:i]
+	}
+	switch base {
+	case "INT", "INTEGER", "TINYINT", "SMALLINT", "MEDIUMINT", "BIGINT", "SERIAL":
+		return "INTEGER"
+	case "BOOL", "BOOLEAN":
+		return "BOOLEAN"
+	case "DECIMAL", "NUMERIC", "DEC", "FIXED", "FLOAT", "DOUBLE", "REAL":
+		return "REAL"
+	case "JSON":
+		return "JSON"
+	}
+	return "TEXT"
+}
+
+// maxRoutineDepth bounds stored function calls nested in each other (a
+// function calling itself).
+const maxRoutineDepth = 64
+
+// callStoredFunction evaluates a stored function's RETURN expression with
+// its parameters bound as columns, and fits the result to the declared
+// return type, as an INSERT into such a column would.
+func (ctx *EvalContext) callStoredFunction(fn *query.CreateProcedureStmt, args []interface{}) (interface{}, error) {
+	if len(args) != len(fn.Params) {
+		return nil, fmt.Errorf("Incorrect number of arguments for FUNCTION %s; expected %d, got %d", fn.Name, len(fn.Params), len(args)) //nolint:staticcheck // MySQL's message (1318)
+	}
+	if ctx.routineDepth >= maxRoutineDepth {
+		return nil, fmt.Errorf("recursive stored function call too deep: %s", fn.Name)
+	}
+	cols := make([]ColumnDef, len(fn.Params))
+	for i, p := range fn.Params {
+		cols[i] = ColumnDef{Name: p.Name}
+	}
+	sub := &EvalContext{Catalog: ctx.Catalog, Row: append([]interface{}(nil), args...), Columns: cols, routineDepth: ctx.routineDepth + 1}
+	v, err := sub.evaluate(fn.Return)
+	if err != nil || v == nil || fn.ReturnType == "" {
+		return v, err
+	}
+	ret := &TableDef{Name: fn.Name, Columns: []ColumnDef{{Name: "return", Type: storageClassOf(fn.ReturnType), SQLType: fn.ReturnType}}}
+	row := []interface{}{v}
+	if err := enforceColumnTypes(ret, row); err != nil {
+		return nil, err
+	}
+	return row[0], nil
 }
 
 func (ctx *EvalContext) EvalAlias(inner interface{}) (interface{}, error) {

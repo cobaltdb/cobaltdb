@@ -1902,6 +1902,16 @@ func (db *DB) executeShowCreateTableQuery(ctx context.Context, stmt *query.ShowC
 				"collation_connection", "Database Collation", "Created"},
 			rows: [][]interface{}{{stmt.Table, "", sql, charset, collation, collation, nil}},
 		}, nil
+	case "FUNCTION":
+		sql, ok := db.catalog.ProcedureCreateSQL(catalog.RoutineKey(stmt.Table, true))
+		if !ok {
+			return nil, fmt.Errorf("FUNCTION %s does not exist", stmt.Table)
+		}
+		return &Rows{
+			columns: []string{"Function", "sql_mode", "Create Function", "character_set_client",
+				"collation_connection", "Database Collation"},
+			rows: [][]interface{}{{stmt.Table, "", sql, charset, collation, collation}},
+		}, nil
 	case "PROCEDURE":
 		sql, ok := db.catalog.ProcedureCreateSQL(stmt.Table)
 		if !ok {

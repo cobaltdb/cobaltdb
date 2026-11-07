@@ -162,6 +162,9 @@ func mysqlErrorCode(err error) uint16 {
 		return 3959
 	case unknownProcedure.MatchString(msg):
 		return 1305
+	case strings.HasPrefix(msg, "function ") && strings.HasSuffix(msg, " does not exist"),
+		strings.HasPrefix(msg, "unknown function: "):
+		return 1305
 	case has("is not found in the table"):
 		return 3821
 	case strings.HasPrefix(strings.ToLower(msg), "constraint '") && strings.HasSuffix(msg, "' does not exist."):
@@ -244,6 +247,7 @@ var (
 	unknownColumn    = regexp.MustCompile(`column not found: (\S+)`)
 	unknownTable     = regexp.MustCompile(`table '([^']*)' not found`)
 	unknownIndex     = regexp.MustCompile(`index '([^']*)' not found`)
+	unknownFunction  = regexp.MustCompile(`^FUNCTION (\S+) does not exist$`)
 	unknownProcedure = regexp.MustCompile(`^procedure (\S+) not found$`)
 	columnNamed      = regexp.MustCompile(`column '([^']*)'`)
 	indexExistsMsg   = regexp.MustCompile(`index already exists: (\S+)`)
@@ -270,6 +274,12 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 	case 1305:
 		if m := unknownProcedure.FindStringSubmatch(msg); m != nil {
 			return "PROCEDURE " + db + "." + m[1] + " does not exist"
+		}
+		if m := unknownFunction.FindStringSubmatch(msg); m != nil {
+			return "FUNCTION " + db + "." + m[1] + " does not exist"
+		}
+		if name, ok := strings.CutPrefix(msg, "unknown function: "); ok {
+			return "FUNCTION " + db + "." + strings.ToLower(name) + " does not exist"
 		}
 	case 1091:
 		if m := unknownIndex.FindStringSubmatch(msg); m != nil {

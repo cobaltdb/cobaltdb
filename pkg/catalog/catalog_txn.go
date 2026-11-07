@@ -1857,6 +1857,7 @@ func (c *Catalog) undoDropTriggerEntry(entry undoEntry, errorPrefix string) erro
 }
 
 func (c *Catalog) undoCreateProcedureEntry(entry undoEntry, errorPrefix string) error {
+	defer c.refreshStoredFunctions()
 	delete(c.procedures, entry.procedureName)
 	delete(c.procedureSQL, entry.procedureName)
 	if c.tree != nil {
@@ -1868,6 +1869,7 @@ func (c *Catalog) undoCreateProcedureEntry(entry undoEntry, errorPrefix string) 
 }
 
 func (c *Catalog) undoDropProcedureEntry(entry undoEntry, errorPrefix string) error {
+	defer c.refreshStoredFunctions()
 	if c.procedures == nil {
 		c.procedures = make(map[string]*query.CreateProcedureStmt)
 	}

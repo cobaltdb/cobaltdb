@@ -59,6 +59,15 @@ func createProcedureSQL(stmt *query.CreateProcedureStmt) string {
 		}
 		params = append(params, procedureParamModeSQL(param.Mode)+" "+param.Name+" "+procedureParamTypeSQL(param.Type))
 	}
+	if stmt.IsFunction {
+		fparams := make([]string, 0, len(stmt.Params))
+		for _, param := range stmt.Params {
+			if param != nil {
+				fparams = append(fparams, param.Name+" "+procedureParamTypeSQL(param.Type))
+			}
+		}
+		return "CREATE FUNCTION " + stmt.Name + "(" + strings.Join(fparams, ", ") + ") RETURNS " + stmt.ReturnType + " RETURN " + exprToSQL(stmt.Return)
+	}
 	body := make([]string, 0, len(stmt.Body))
 	for _, bodyStmt := range stmt.Body {
 		sql := statementToSQL(bodyStmt)

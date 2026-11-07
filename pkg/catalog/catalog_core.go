@@ -470,51 +470,52 @@ type Catalog struct {
 	indexTrees           map[string]btree.TreeStore // B+Trees for indexes
 	pool                 *storage.BufferPool
 	wal                  *storage.WAL
-	tableTrees           map[string]btree.TreeStore            // Each table has its own B+Tree
-	fdwRegistry          *fdw.Registry                         // FDW registry for foreign data wrappers
-	views                map[string]*query.SelectStmt          // Views store their SELECT query
-	viewSQL              map[string]string                     // Original CREATE VIEW SQL for persistence
-	viewTemporary        map[string]bool                       // Session-local views, not persisted
-	triggers             map[string]*query.CreateTriggerStmt   // Triggers store their definition
-	triggerSQL           map[string]string                     // Original CREATE TRIGGER SQL for persistence
-	procedures           map[string]*query.CreateProcedureStmt // Procedures store their definition
-	procedureSQL         map[string]string                     // Original CREATE PROCEDURE SQL for persistence
-	materializedViews    map[string]*MaterializedViewDef       // Materialized views
-	materializedViewSQL  map[string]string                     // Original CREATE MATERIALIZED VIEW SQL for persistence
-	ftsIndexes           map[string]*FTSIndexDef               // Full-text search indexes
-	jsonIndexes          map[string]*JSONIndexDef              // JSON indexes for fast JSON queries
-	vectorIndexes        map[string]*VectorIndexDef            // Vector (HNSW) indexes for similarity search
-	stats                map[string]*StatsTableStats           // Table statistics for ANALYZE
-	cteResults           map[string]*cteResultSet              // Shared CTE results; written only under the exclusive lock (ExecuteCTE)
-	localCTE             cteOverlayStore                       // Per-query (per-goroutine) CTE/derived-table result overlay
-	maxPendingWriteBytes int64                                 // per-transaction pending-write limit; <= 0 = unlimited (SetMaxTransactionWriteBytes)
-	maxIntermediateRows  int64                                 // atomic; rows one join step may materialize (0 = unlimited)
-	selectScans          atomic.Int64                          // Select_scan: SELECTs that read their first table in full
-	selectFullJoins      atomic.Int64                          // Select_full_join: joins that read a base table in full
-	forUpdateFullScans   atomic.Int64                          // FOR UPDATE row locking that read its table in full
-	nestedJoinPairs      atomic.Int64                          // row pairs nested-loop joins evaluated an ON for
-	windowFrameRows      atomic.Int64                          // frame rows framed window aggregates visited
-	inListSetsBuilt      atomic.Int64                          // IN list value sets built (EvalInList)
-	adhocIndexesBuilt    atomic.Int64                          // statement indexes built (adhocIndexKeys)
-	subqueryCaches       sync.Map                              // goroutine ID -> *subqueryCache (catalog_subquery_cache.go)
-	queryCtx             queryCtxStore                         // Per-query (per-goroutine) cancellation context; see catalog_query_cancel.go
-	fkChecksOff          fkChecksOffStore                      // Goroutines with FOREIGN_KEY_CHECKS=0; see DisableForeignKeyChecks
-	replaceEvictions     sync.Map                              // goroutine ID -> *int64 rows a running REPLACE removed; see countReplaceEvictions
-	zeroAutoIncKept      fkChecksOffStore                      // Goroutines with NO_AUTO_VALUE_ON_ZERO; see KeepZeroAutoIncrement
-	schemaName           schemaNameStore                       // Session database names and table filters; see BindSchemaView
-	keyCounter           int64                                 // For generating unique keys
-	undoLog              []undoEntry                           // Undo log for transaction rollback (legacy)
-	txnManager           interface{}                           // *txn.Manager bridge for MVCC multi-writer (nil = legacy single-writer mode)
-	enableBufferedWrites bool                                  // Enable buffered DML (MVCC multi-writer mode; enabled unconditionally at database init)
-	savepoints           []savepointEntry                      // Stack of savepoints (legacy)
-	rlsManager           *security.Manager                     // Row-level security manager
-	enableRLS            bool                                  // Enable row-level security
-	rlsPolicies          map[string]*security.Policy           // RLS policies: key = "table:policyName"
-	queryCache           atomic.Pointer[cache.Cache]           // Query result cache (owned by pkg/cache); atomic: Close() disables it while in-flight statements read it
-	rlsCtx               context.Context                       // Context for RLS user/role extraction in SELECT
-	lastReturningRows    [][]interface{}                       // Last RETURNING clause results
-	lastReturningColumns []string                              // Column names for RETURNING results
-	returningMu          sync.Mutex                            // protects lastReturningRows/lastReturningColumns
+	tableTrees           map[string]btree.TreeStore                            // Each table has its own B+Tree
+	fdwRegistry          *fdw.Registry                                         // FDW registry for foreign data wrappers
+	views                map[string]*query.SelectStmt                          // Views store their SELECT query
+	viewSQL              map[string]string                                     // Original CREATE VIEW SQL for persistence
+	viewTemporary        map[string]bool                                       // Session-local views, not persisted
+	triggers             map[string]*query.CreateTriggerStmt                   // Triggers store their definition
+	triggerSQL           map[string]string                                     // Original CREATE TRIGGER SQL for persistence
+	procedures           map[string]*query.CreateProcedureStmt                 // Procedures store their definition
+	storedFunctions      atomic.Pointer[map[string]*query.CreateProcedureStmt] // functions among procedures, for evaluation (refreshStoredFunctions)
+	procedureSQL         map[string]string                                     // Original CREATE PROCEDURE SQL for persistence
+	materializedViews    map[string]*MaterializedViewDef                       // Materialized views
+	materializedViewSQL  map[string]string                                     // Original CREATE MATERIALIZED VIEW SQL for persistence
+	ftsIndexes           map[string]*FTSIndexDef                               // Full-text search indexes
+	jsonIndexes          map[string]*JSONIndexDef                              // JSON indexes for fast JSON queries
+	vectorIndexes        map[string]*VectorIndexDef                            // Vector (HNSW) indexes for similarity search
+	stats                map[string]*StatsTableStats                           // Table statistics for ANALYZE
+	cteResults           map[string]*cteResultSet                              // Shared CTE results; written only under the exclusive lock (ExecuteCTE)
+	localCTE             cteOverlayStore                                       // Per-query (per-goroutine) CTE/derived-table result overlay
+	maxPendingWriteBytes int64                                                 // per-transaction pending-write limit; <= 0 = unlimited (SetMaxTransactionWriteBytes)
+	maxIntermediateRows  int64                                                 // atomic; rows one join step may materialize (0 = unlimited)
+	selectScans          atomic.Int64                                          // Select_scan: SELECTs that read their first table in full
+	selectFullJoins      atomic.Int64                                          // Select_full_join: joins that read a base table in full
+	forUpdateFullScans   atomic.Int64                                          // FOR UPDATE row locking that read its table in full
+	nestedJoinPairs      atomic.Int64                                          // row pairs nested-loop joins evaluated an ON for
+	windowFrameRows      atomic.Int64                                          // frame rows framed window aggregates visited
+	inListSetsBuilt      atomic.Int64                                          // IN list value sets built (EvalInList)
+	adhocIndexesBuilt    atomic.Int64                                          // statement indexes built (adhocIndexKeys)
+	subqueryCaches       sync.Map                                              // goroutine ID -> *subqueryCache (catalog_subquery_cache.go)
+	queryCtx             queryCtxStore                                         // Per-query (per-goroutine) cancellation context; see catalog_query_cancel.go
+	fkChecksOff          fkChecksOffStore                                      // Goroutines with FOREIGN_KEY_CHECKS=0; see DisableForeignKeyChecks
+	replaceEvictions     sync.Map                                              // goroutine ID -> *int64 rows a running REPLACE removed; see countReplaceEvictions
+	zeroAutoIncKept      fkChecksOffStore                                      // Goroutines with NO_AUTO_VALUE_ON_ZERO; see KeepZeroAutoIncrement
+	schemaName           schemaNameStore                                       // Session database names and table filters; see BindSchemaView
+	keyCounter           int64                                                 // For generating unique keys
+	undoLog              []undoEntry                                           // Undo log for transaction rollback (legacy)
+	txnManager           interface{}                                           // *txn.Manager bridge for MVCC multi-writer (nil = legacy single-writer mode)
+	enableBufferedWrites bool                                                  // Enable buffered DML (MVCC multi-writer mode; enabled unconditionally at database init)
+	savepoints           []savepointEntry                                      // Stack of savepoints (legacy)
+	rlsManager           *security.Manager                                     // Row-level security manager
+	enableRLS            bool                                                  // Enable row-level security
+	rlsPolicies          map[string]*security.Policy                           // RLS policies: key = "table:policyName"
+	queryCache           atomic.Pointer[cache.Cache]                           // Query result cache (owned by pkg/cache); atomic: Close() disables it while in-flight statements read it
+	rlsCtx               context.Context                                       // Context for RLS user/role extraction in SELECT
+	lastReturningRows    [][]interface{}                                       // Last RETURNING clause results
+	lastReturningColumns []string                                              // Column names for RETURNING results
+	returningMu          sync.Mutex                                            // protects lastReturningRows/lastReturningColumns
 
 	// autocommitWriteMu serializes autocommit (no explicit transaction) UPDATE
 	// and DELETE statements so a single statement's read-modify-write — e.g.

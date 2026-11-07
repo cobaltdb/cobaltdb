@@ -680,7 +680,7 @@ func (db *DB) executeCreateProcedure(ctx context.Context, stmt *query.CreateProc
 
 // executeDropProcedure executes DROP PROCEDURE
 func (db *DB) executeDropProcedure(ctx context.Context, stmt *query.DropProcedureStmt) (Result, error) {
-	if err := db.catalog.DropProcedure(stmt.Name); err != nil {
+	if err := db.catalog.DropProcedure(catalog.RoutineKey(stmt.Name, stmt.IsFunction)); err != nil {
 		if stmt.IfExists {
 			return Result{}, nil // Silently succeed
 		}

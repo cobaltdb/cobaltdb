@@ -374,7 +374,11 @@ func (c *Catalog) informationSchemaResult(table string) (*cteResultSet, error) {
 			"DATA_TYPE", "ROUTINE_DEFINITION", "CREATED", "LAST_ALTERED", "ROUTINE_COMMENT", "DEFINER",
 			"SECURITY_TYPE", "SQL_MODE", "CHARACTER_SET_CLIENT", "COLLATION_CONNECTION", "DATABASE_COLLATION"}
 		for _, r := range c.routineDefinitions() {
-			add(r.name, informationSchemaCatalog, schema, r.name, "PROCEDURE", "", r.body, catalogEpoch, catalogEpoch,
+			dataType := r.returns
+			if i := strings.IndexAny(dataType, "( "); i >= 0 {
+				dataType = dataType[:i]
+			}
+			add(r.name, informationSchemaCatalog, schema, r.name, r.kind, dataType, r.body, catalogEpoch, catalogEpoch,
 				"", "root@localhost", "DEFINER", "", "utf8mb4", DefaultCollation, DefaultCollation)
 		}
 	case "triggers":

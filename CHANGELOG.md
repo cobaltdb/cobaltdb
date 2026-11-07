@@ -1030,6 +1030,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Stored functions.** `CREATE FUNCTION f(x INT) RETURNS INT
+  [DETERMINISTIC ...] RETURN expr` (or `BEGIN RETURN expr; END`), `DROP
+  FUNCTION [IF EXISTS]` and `SHOW CREATE FUNCTION` now work. Functions are
+  callable anywhere an expression is, persist, roll back with their
+  transaction, and are listed by information_schema.ROUTINES and SHOW
+  FUNCTION STATUS. CREATE FUNCTION used to fail to parse. Bodies with more
+  than one RETURN expression are not supported yet. An unknown function is
+  now reported as MySQL's 1305.
 - **ALTER TABLE ... ADD COLUMN of a generated column.** It was refused
   ("declare it in CREATE TABLE"), so a migration adding one failed. The
   column is now computed for the existing rows and kept current by later

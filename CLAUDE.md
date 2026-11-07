@@ -1207,6 +1207,16 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`ignoresViolations`). SIGNAL returns `*catalog.SignalError`, which the
   MySQL protocol sends with its own code and SQLSTATE. `CreateTriggerSQL`
   rejects SET NEW outside BEFORE INSERT/UPDATE (`validateTriggerBody`).
+- **Stored functions** — `CREATE FUNCTION f(p type, ...) RETURNS type
+  [characteristics] RETURN expr` (or `BEGIN RETURN expr; END`) is a
+  `CreateProcedureStmt` with `IsFunction`, kept among the procedures under
+  `RoutineKey` ("function:" + lower-case name, persisted as "proc:" + key)
+  and published for evaluation by `refreshStoredFunctions` (call it after
+  every change to `c.procedures`). `EvalFunctionCall` falls back to
+  `callStoredFunction`: the parameters are the columns of a one-row
+  evaluation, the result is fitted to RETURNS by `enforceColumnTypes`,
+  nesting is capped (`maxRoutineDepth`). Bodies other than one RETURN are
+  refused.
 - **Stored procedures** — a body is BEGIN ... END or one statement, after
   optional characteristics (`skipRoutineCharacteristics`). `CALL` runs each body statement with the
   parameters and variables substituted as literals
