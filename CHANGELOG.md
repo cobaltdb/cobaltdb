@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **CAST to temporal types follows MySQL.** `CAST(x AS DATETIME)` and
+  `CAST(x AS TIME)` returned the value as given ('2024-01-01' without its
+  time, '12:30' without seconds, '2024-01-01 5:6:7' unpadded), ignored the
+  precision of DATETIME(n)/TIME(n), and `CAST(20240101 AS DATE)` read the
+  number as Unix seconds (1970-08-23). They are now normalized, rounded to
+  the precision, and numbers are read as YYYYMMDD[hhmmss] (or YYMMDD...);
+  an invalid value is NULL.
+
 - **Recursive CTEs read only the rows they reach.** Each step of a
   recursive CTE (`FROM cat c JOIN t ON c.parent = t.id`) read the whole
   table, so walking 11 ancestors in a 40,000-row tree took 260 ms and a

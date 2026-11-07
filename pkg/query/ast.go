@@ -1537,8 +1537,18 @@ func (e *CastExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	switch strings.ToUpper(e.TypeName) {
 	case "CHAR", "VARCHAR", "TEXT", "NCHAR":
 		val = DecimalText(e.Expr, val, ev) // CAST(price AS CHAR) is '1.500'
+	case "DATE", "DATETIME", "TIMESTAMP", "TIME":
+		if te, ok := ev.(TemporalCastEvaluator); ok {
+			return te.EvalTemporalCast(e.Operand(val), strings.ToUpper(e.TypeName), e.Length)
+		}
 	}
 	return e.Apply(e.Operand(val), ev.EvalCast)
+}
+
+// TemporalCastEvaluator converts a value for CAST(x AS DATE | DATETIME[(fsp)]
+// | TIMESTAMP | TIME[(fsp)]) as MySQL does; fsp is -1 when not given.
+type TemporalCastEvaluator interface {
+	EvalTemporalCast(val interface{}, typeName string, fsp int) (interface{}, error)
 }
 
 // Operand is the value CAST converts: a hex literal cast to a number is

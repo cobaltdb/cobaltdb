@@ -8,6 +8,7 @@ import (
 	"math"
 	"math/big"
 	"math/bits"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -1175,6 +1176,103 @@ func (ctx *EvalContext) EvalCast(val interface{}, dataType query.TokenType) (int
 		return t.Format("2006-01-02 15:04:05"), nil
 	}
 	return val, nil
+}
+
+// EvalTemporalCast is CAST(x AS DATE | DATETIME(fsp) | TIMESTAMP |
+// TIME(fsp)) as MySQL computes it: DATETIME and TIME were returned as
+// given ('2024-01-01' stayed without its time, '12:30' without seconds),
+// fractional seconds were neither rounded to the precision nor padded,
+// and a number such as 20240101 was read as Unix seconds (1970-08-23)
+// instead of YYYYMMDD. An unparsable value is NULL.
+func (ctx *EvalContext) EvalTemporalCast(val interface{}, typeName string, fsp int) (interface{}, error) {
+	if val == nil {
+		return nil, nil
+	}
+	if fsp < 0 {
+		fsp = 0
+	}
+	if fsp > 6 {
+		fsp = 6
+	}
+	if typeName == "TIME" {
+		d, ok := parseTimeValue(val)
+		if !ok {
+			return nil, nil
+		}
+		unit := time.Duration(math.Pow10(9 - fsp))
+		d = d.Round(unit)
+		out := formatTimeValue(d.Truncate(time.Second))
+		if fsp > 0 {
+			frac := (d - d.Truncate(time.Second)) / unit
+			if frac < 0 {
+				frac = -frac
+			}
+			out += fmt.Sprintf(".%0*d", fsp, int64(frac))
+		}
+		return out, nil
+	}
+	text := ValueToStringKey(val)
+	switch v := val.(type) {
+	case int64, int, float64:
+		// MySQL reads a number as [YY]YYMMDD or [YY]YYMMDDhhmmss.
+		n, _ := toFloat64(v)
+		digits := strconv.FormatInt(int64(n), 10)
+		if len(digits) == 6 || len(digits) == 12 {
+			// YYMMDD[hhmmss]: years 70-99 are 19xx, 00-69 20xx.
+			century := "20"
+			if digits[:2] >= "70" {
+				century = "19"
+			}
+			digits = century + digits
+		}
+		switch len(digits) {
+		case 8:
+			text = digits[:4] + "-" + digits[4:6] + "-" + digits[6:]
+		case 14:
+			text = digits[:4] + "-" + digits[4:6] + "-" + digits[6:8] + " " + digits[8:10] + ":" + digits[10:12] + ":" + digits[12:]
+		default:
+			return nil, nil
+		}
+	}
+	t, ok := parseFlexibleTime(padLooseDatetime(text))
+	if !ok {
+		return nil, nil
+	}
+	if typeName == "DATE" {
+		return t.Format("2006-01-02"), nil
+	}
+	t = t.Round(time.Duration(math.Pow10(9 - fsp)))
+	layout := "2006-01-02 15:04:05"
+	if fsp > 0 {
+		layout += "." + strings.Repeat("0", fsp)
+	}
+	return t.Format(layout), nil
+}
+
+var looseDatetime = regexp.MustCompile(`^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?(\.\d+)?)?$`)
+
+// padLooseDatetime zero-pads the parts of '2024-1-2 5:6:7', which MySQL
+// accepts as a DATETIME; other text is returned as is.
+func padLooseDatetime(s string) string {
+	m := looseDatetime.FindStringSubmatch(strings.TrimSpace(s))
+	if m == nil {
+		return s
+	}
+	pad := func(p string) string {
+		if len(p) == 1 {
+			return "0" + p
+		}
+		return p
+	}
+	out := m[1] + "-" + pad(m[2]) + "-" + pad(m[3])
+	if m[4] != "" {
+		sec := m[6]
+		if sec == "" {
+			sec = "0"
+		}
+		out += " " + pad(m[4]) + ":" + pad(m[5]) + ":" + pad(sec) + m[7]
+	}
+	return out
 }
 
 func (ctx *EvalContext) EvalSubquery(q *query.SelectStmt) (interface{}, error) {
