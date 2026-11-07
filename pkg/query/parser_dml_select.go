@@ -1182,7 +1182,7 @@ func (p *Parser) parseInsertTargetAndSource(stmt *InsertStmt, requireInto bool) 
 			values[i] = clause.Value
 		}
 		stmt.Values = append(stmt.Values, values)
-		if err := p.parseInsertTail(stmt); err != nil {
+		if err := p.parseInsertRowAliasAndTail(stmt); err != nil {
 			return nil, err
 		}
 		return stmt, nil
@@ -1225,30 +1225,54 @@ func (p *Parser) parseInsertTargetAndSource(stmt *InsertStmt, requireInto bool) 
 
 	// MySQL 8.0.19+: VALUES (...) AS alias, naming the new row for
 	// ON DUPLICATE KEY UPDATE.
+	if err := p.parseInsertRowAliasAndTail(stmt); err != nil {
+		return nil, err
+	}
+	return stmt, nil
+}
+
+// parseInsertRowAliasAndTail parses MySQL 8.0.19's row alias after VALUES
+// or SET, `AS alias [(col, ...)]`, then the INSERT's tail; the alias names
+// the proposed row (and its columns, by position) in ON DUPLICATE KEY
+// UPDATE.
+func (p *Parser) parseInsertRowAliasAndTail(stmt *InsertStmt) error {
 	rowAlias := ""
+	var rowColumns []string
 	if p.current().Type == TokenAs {
 		p.advance()
 		tok, err := p.expect(TokenIdentifier)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		rowAlias = tok.Literal
-		if p.current().Type == TokenLParen {
-			return nil, fmt.Errorf("column aliases for the inserted row are not supported")
+		if p.match(TokenLParen) {
+			for {
+				col := p.current()
+				if col.Literal == "" || col.Type == TokenEOF || col.Type == TokenRParen {
+					return fmt.Errorf("expected a column alias")
+				}
+				p.advance()
+				rowColumns = append(rowColumns, col.Literal)
+				if !p.match(TokenComma) {
+					break
+				}
+			}
+			if _, err := p.expect(TokenRParen); err != nil {
+				return err
+			}
 		}
 	}
-
 	if err := p.parseInsertTail(stmt); err != nil {
-		return nil, err
+		return err
 	}
 	if rowAlias != "" {
 		if stmt.OnConflict == nil {
-			return nil, fmt.Errorf("a row alias (AS %s) requires ON DUPLICATE KEY UPDATE", rowAlias)
+			return fmt.Errorf("a row alias (AS %s) requires ON DUPLICATE KEY UPDATE", rowAlias)
 		}
 		stmt.OnConflict.RowAlias = rowAlias
+		stmt.OnConflict.RowColumns = rowColumns
 	}
-
-	return stmt, nil
+	return nil
 }
 
 // parseInsertTail parses the optional ON CONFLICT and RETURNING clauses that may

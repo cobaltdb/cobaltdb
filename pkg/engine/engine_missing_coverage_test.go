@@ -448,11 +448,11 @@ func TestSubstituteParamsInSelectStmt(t *testing.T) {
 
 func TestSubstituteUpsertValuesOrderBy(t *testing.T) {
 	t.Run("empty returns nil", func(t *testing.T) {
-		res, err := substituteUpsertValuesOrderBy(nil, nil, nil, "")
+		res, err := substituteUpsertValuesOrderBy(nil, nil, nil, upsertAlias{})
 		if err != nil || res != nil {
 			t.Fatalf("expected (nil, nil), got (%v, %v)", res, err)
 		}
-		res, err = substituteUpsertValuesOrderBy([]*query.OrderByExpr{}, nil, nil, "")
+		res, err = substituteUpsertValuesOrderBy([]*query.OrderByExpr{}, nil, nil, upsertAlias{})
 		if err != nil || res != nil {
 			t.Fatalf("expected (nil, nil) for empty, got (%v, %v)", res, err)
 		}
@@ -464,7 +464,7 @@ func TestSubstituteUpsertValuesOrderBy(t *testing.T) {
 		}
 		colPos := map[string]int{"col1": 0}
 		row := []query.Expression{&query.NumberLiteral{Value: 100}}
-		result, err := substituteUpsertValuesOrderBy(orderBy, colPos, row, "")
+		result, err := substituteUpsertValuesOrderBy(orderBy, colPos, row, upsertAlias{})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -482,7 +482,7 @@ func TestSubstituteUpsertValuesOrderBy(t *testing.T) {
 		}
 		colPos := map[string]int{"col1": 0}
 		row := []query.Expression{&query.NumberLiteral{Value: 100}}
-		result, err := substituteUpsertValuesOrderBy(orderBy, colPos, row, "")
+		result, err := substituteUpsertValuesOrderBy(orderBy, colPos, row, upsertAlias{})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -496,7 +496,7 @@ func TestSubstituteUpsertValuesOrderBy(t *testing.T) {
 
 	t.Run("handles nil orderby entries", func(t *testing.T) {
 		orderBy := []*query.OrderByExpr{nil, {Expr: &query.Identifier{Name: "a"}}}
-		result, err := substituteUpsertValuesOrderBy(orderBy, nil, nil, "")
+		result, err := substituteUpsertValuesOrderBy(orderBy, nil, nil, upsertAlias{})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}

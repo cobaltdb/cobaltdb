@@ -418,6 +418,9 @@ type OnConflictClause struct {
 	// 8.0.19's INSERT ... VALUES (...) AS new ON DUPLICATE KEY UPDATE
 	// c = new.c.
 	RowAlias string
+	// RowColumns renames the proposed row's columns, by position:
+	// VALUES (...) AS new(a, b) ... UPDATE c = b (MySQL 8.0.19).
+	RowColumns []string
 	// DuplicateKey marks MySQL's ON DUPLICATE KEY UPDATE, which reports
 	// 2 affected rows for a row it updates.
 	DuplicateKey bool

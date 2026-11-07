@@ -124,13 +124,13 @@ func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []
 				continue
 			}
 
-			updateSet, substErr := substituteUpsertValuesInSetClauses(stmt.OnConflict.DoUpdate, colPos, row, stmt.OnConflict.RowAlias)
+			updateSet, substErr := substituteUpsertValuesInSetClauses(stmt.OnConflict.DoUpdate, colPos, row, newUpsertAlias(stmt.OnConflict))
 			if substErr != nil {
 				return Result{}, substErr
 			}
 			updWhere := where
 			if stmt.OnConflict.Where != nil {
-				cond, condErr := substituteUpsertValuesExpr(stmt.OnConflict.Where, colPos, row, stmt.OnConflict.RowAlias)
+				cond, condErr := substituteUpsertValuesExpr(stmt.OnConflict.Where, colPos, row, newUpsertAlias(stmt.OnConflict))
 				if condErr != nil {
 					return Result{}, condErr
 				}
@@ -219,7 +219,7 @@ func (db *DB) upsertConflictTargets(tableName string, table *catalog.TableDef) [
 	return targets
 }
 
-func substituteUpsertValuesInSetClauses(set []*query.SetClause, colPos map[string]int, row []query.Expression, alias string) ([]*query.SetClause, error) {
+func substituteUpsertValuesInSetClauses(set []*query.SetClause, colPos map[string]int, row []query.Expression, alias upsertAlias) ([]*query.SetClause, error) {
 	result := make([]*query.SetClause, len(set))
 	for i, clause := range set {
 		newClause := *clause
@@ -233,7 +233,7 @@ func substituteUpsertValuesInSetClauses(set []*query.SetClause, colPos map[strin
 	return result, nil
 }
 
-func substituteUpsertValuesExpr(expr query.Expression, colPos map[string]int, row []query.Expression, alias string) (query.Expression, error) {
+func substituteUpsertValuesExpr(expr query.Expression, colPos map[string]int, row []query.Expression, alias upsertAlias) (query.Expression, error) {
 	if expr == nil {
 		return nil, nil
 	}
@@ -244,7 +244,17 @@ func substituteUpsertValuesExpr(expr query.Expression, colPos map[string]int, ro
 		// for insertion, like MySQL's VALUES(col). Left alone it bound to the
 		// target table and silently read the existing row instead.
 		if isUpsertRowRef(e.Table, alias) {
+			if v, ok := alias.aliasColumnValue(e.Column, row); ok && alias.name != "" && strings.EqualFold(e.Table, alias.name) {
+				return v, nil
+			}
 			return upsertProposedValue(e.Column, colPos, row)
+		}
+		return query.CloneExpression(e), nil
+	case *query.Identifier:
+		// A column alias of the row alias, AS new(a, b), names the
+		// proposed value at its position.
+		if v, ok := alias.aliasColumnValue(e.Name, row); ok {
+			return v, nil
 		}
 		return query.CloneExpression(e), nil
 	case *query.ColumnRef:
@@ -411,7 +421,7 @@ func substituteUpsertValuesExpr(expr query.Expression, colPos map[string]int, ro
 	}
 }
 
-func substituteUpsertValuesOrderBy(orderBy []*query.OrderByExpr, colPos map[string]int, row []query.Expression, alias string) ([]*query.OrderByExpr, error) {
+func substituteUpsertValuesOrderBy(orderBy []*query.OrderByExpr, colPos map[string]int, row []query.Expression, alias upsertAlias) ([]*query.OrderByExpr, error) {
 	if len(orderBy) == 0 {
 		return nil, nil
 	}
@@ -434,8 +444,36 @@ func substituteUpsertValuesOrderBy(orderBy []*query.OrderByExpr, colPos map[stri
 // upsertProposedValue returns the inserted-row expression for column col.
 // isUpsertRowRef reports whether table names the row proposed for
 // insertion: EXCLUDED, or the INSERT's row alias (VALUES (...) AS alias).
-func isUpsertRowRef(table, alias string) bool {
-	return strings.EqualFold(table, "excluded") || (alias != "" && strings.EqualFold(table, alias))
+func isUpsertRowRef(table string, alias upsertAlias) bool {
+	return strings.EqualFold(table, "excluded") || (alias.name != "" && strings.EqualFold(table, alias.name))
+}
+
+// upsertAlias is the INSERT's row alias and its column aliases (lower
+// case, to their position in the inserted row).
+type upsertAlias struct {
+	name string
+	cols map[string]int
+}
+
+func newUpsertAlias(oc *query.OnConflictClause) upsertAlias {
+	a := upsertAlias{name: oc.RowAlias}
+	if len(oc.RowColumns) > 0 {
+		a.cols = make(map[string]int, len(oc.RowColumns))
+		for i, c := range oc.RowColumns {
+			a.cols[strings.ToLower(c)] = i
+		}
+	}
+	return a
+}
+
+// aliasColumnValue is the proposed value a column alias names, ok false
+// when name is not one.
+func (a upsertAlias) aliasColumnValue(name string, row []query.Expression) (query.Expression, bool) {
+	pos, ok := a.cols[strings.ToLower(name)]
+	if !ok || pos >= len(row) {
+		return nil, false
+	}
+	return query.CloneExpression(row[pos]), true
 }
 
 func upsertProposedValue(col string, colPos map[string]int, row []query.Expression) (query.Expression, error) {

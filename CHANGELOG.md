@@ -375,6 +375,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **Upsert row aliases with column names, and after INSERT ... SET.**
+  MySQL 8.0.19's `INSERT ... VALUES (...) AS x(kk, vv) ON DUPLICATE KEY
+  UPDATE v = vv` and `INSERT ... SET ... AS z ON DUPLICATE KEY UPDATE
+  v = z.v` failed to parse. Both now work as in MySQL.
 - **`FOR UPDATE SKIP LOCKED`, `NOWAIT` and `LIMIT` work for job queues.**
   A single-table `SELECT ... ORDER BY id LIMIT 1 FOR UPDATE` locked every
   row its WHERE matched, so the first worker locked every pending job.

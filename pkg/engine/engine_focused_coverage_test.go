@@ -526,7 +526,7 @@ func TestSubstituteUpsertValuesExpr(t *testing.T) {
 	}
 
 	t.Run("nil expr", func(t *testing.T) {
-		got, err := substituteUpsertValuesExpr(nil, colPos, row, "")
+		got, err := substituteUpsertValuesExpr(nil, colPos, row, upsertAlias{})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -540,7 +540,7 @@ func TestSubstituteUpsertValuesExpr(t *testing.T) {
 			Name: "VALUES",
 			Args: []query.Expression{&query.Identifier{Name: "a"}},
 		}
-		got, err := substituteUpsertValuesExpr(expr, colPos, row, "")
+		got, err := substituteUpsertValuesExpr(expr, colPos, row, upsertAlias{})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -551,7 +551,7 @@ func TestSubstituteUpsertValuesExpr(t *testing.T) {
 
 	t.Run("VALUES() error -- wrong arg count", func(t *testing.T) {
 		expr := &query.FunctionCall{Name: "VALUES", Args: nil}
-		_, err := substituteUpsertValuesExpr(expr, colPos, row, "")
+		_, err := substituteUpsertValuesExpr(expr, colPos, row, upsertAlias{})
 		if err == nil {
 			t.Error("expected error for VALUES() without args")
 		}
@@ -559,7 +559,7 @@ func TestSubstituteUpsertValuesExpr(t *testing.T) {
 
 	t.Run("VALUES() error -- not a column", func(t *testing.T) {
 		expr := &query.FunctionCall{Name: "VALUES", Args: []query.Expression{&query.NumberLiteral{Value: 1}}}
-		_, err := substituteUpsertValuesExpr(expr, colPos, row, "")
+		_, err := substituteUpsertValuesExpr(expr, colPos, row, upsertAlias{})
 		if err == nil {
 			t.Error("expected error for VALUES() with non-column arg")
 		}
@@ -567,7 +567,7 @@ func TestSubstituteUpsertValuesExpr(t *testing.T) {
 
 	t.Run("VALUES() error -- column not present", func(t *testing.T) {
 		expr := &query.FunctionCall{Name: "VALUES", Args: []query.Expression{&query.Identifier{Name: "missing"}}}
-		_, err := substituteUpsertValuesExpr(expr, colPos, row, "")
+		_, err := substituteUpsertValuesExpr(expr, colPos, row, upsertAlias{})
 		if err == nil {
 			t.Error("expected error for VALUES() with missing column")
 		}
@@ -580,7 +580,7 @@ func TestSubstituteUpsertValuesExpr(t *testing.T) {
 				&query.FunctionCall{Name: "VALUES", Args: []query.Expression{&query.Identifier{Name: "a"}}},
 			},
 		}
-		got, err := substituteUpsertValuesExpr(expr, colPos, row, "")
+		got, err := substituteUpsertValuesExpr(expr, colPos, row, upsertAlias{})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -599,7 +599,7 @@ func TestSubstituteUpsertValuesExpr(t *testing.T) {
 			Operator: query.TokenPlus,
 			Right:    &query.NumberLiteral{Value: 5},
 		}
-		got, err := substituteUpsertValuesExpr(expr, colPos, row, "")
+		got, err := substituteUpsertValuesExpr(expr, colPos, row, upsertAlias{})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -617,7 +617,7 @@ func TestSubstituteUpsertValuesExpr(t *testing.T) {
 			Operator: query.TokenMinus,
 			Expr:     &query.FunctionCall{Name: "VALUES", Args: []query.Expression{&query.Identifier{Name: "a"}}},
 		}
-		got, err := substituteUpsertValuesExpr(expr, colPos, row, "")
+		got, err := substituteUpsertValuesExpr(expr, colPos, row, upsertAlias{})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -634,7 +634,7 @@ func TestSubstituteUpsertValuesExpr(t *testing.T) {
 			},
 			Else: &query.NumberLiteral{Value: 0},
 		}
-		got, err := substituteUpsertValuesExpr(expr, colPos, row, "")
+		got, err := substituteUpsertValuesExpr(expr, colPos, row, upsertAlias{})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -649,7 +649,7 @@ func TestSubstituteUpsertValuesExpr(t *testing.T) {
 			Lower: &query.NumberLiteral{Value: 0},
 			Upper: &query.NumberLiteral{Value: 100},
 		}
-		got, err := substituteUpsertValuesExpr(expr, colPos, row, "")
+		got, err := substituteUpsertValuesExpr(expr, colPos, row, upsertAlias{})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -663,7 +663,7 @@ func TestSubstituteUpsertValuesExpr(t *testing.T) {
 			Expr: &query.FunctionCall{Name: "VALUES", Args: []query.Expression{&query.Identifier{Name: "a"}}},
 			List: []query.Expression{&query.NumberLiteral{Value: 1}, &query.NumberLiteral{Value: 2}},
 		}
-		got, err := substituteUpsertValuesExpr(expr, colPos, row, "")
+		got, err := substituteUpsertValuesExpr(expr, colPos, row, upsertAlias{})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -677,7 +677,7 @@ func TestSubstituteUpsertValuesExpr(t *testing.T) {
 			Expr:    &query.FunctionCall{Name: "VALUES", Args: []query.Expression{&query.Identifier{Name: "b"}}},
 			Pattern: &query.StringLiteral{Value: "%test%"},
 		}
-		got, err := substituteUpsertValuesExpr(expr, colPos, row, "")
+		got, err := substituteUpsertValuesExpr(expr, colPos, row, upsertAlias{})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -691,7 +691,7 @@ func TestSubstituteUpsertValuesExpr(t *testing.T) {
 			Expr: &query.FunctionCall{Name: "VALUES", Args: []query.Expression{&query.Identifier{Name: "a"}}},
 			Not:  false,
 		}
-		got, err := substituteUpsertValuesExpr(expr, colPos, row, "")
+		got, err := substituteUpsertValuesExpr(expr, colPos, row, upsertAlias{})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -705,7 +705,7 @@ func TestSubstituteUpsertValuesExpr(t *testing.T) {
 			Expr:     &query.FunctionCall{Name: "VALUES", Args: []query.Expression{&query.Identifier{Name: "a"}}},
 			DataType: query.TokenText,
 		}
-		got, err := substituteUpsertValuesExpr(expr, colPos, row, "")
+		got, err := substituteUpsertValuesExpr(expr, colPos, row, upsertAlias{})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -719,7 +719,7 @@ func TestSubstituteUpsertValuesExpr(t *testing.T) {
 			Expr:  &query.FunctionCall{Name: "VALUES", Args: []query.Expression{&query.Identifier{Name: "a"}}},
 			Alias: "val_a",
 		}
-		got, err := substituteUpsertValuesExpr(expr, colPos, row, "")
+		got, err := substituteUpsertValuesExpr(expr, colPos, row, upsertAlias{})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}

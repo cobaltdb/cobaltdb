@@ -1387,7 +1387,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   MySQL's 1451/1452 by `ForeignKeyError.MySQLMessage`. CHECK violations are
   `catalog.CheckError` (named like `tableChecks`), sent as 3819 "Check
   constraint 'n' is violated." ON DUPLICATE KEY
-  UPDATE (`OnConflictClause.DuplicateKey`) counts an updated row twice,
+  UPDATE (`OnConflictClause.DuplicateKey`; the row alias `AS new[(a, b)]`
+  after VALUES or SET is `RowAlias`/`RowColumns`, substituted by
+  `upsertAlias` in `database_dml.go`) counts an updated row twice,
   REPLACE counts deleted plus inserted rows (`countReplaceEvictions` on the
   direct path); `GROUP_CONCAT(DISTINCT x)` gets an implicit `ORDER BY x`
   from the parser, since MySQL returns the values sorted; several
