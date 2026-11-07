@@ -368,7 +368,13 @@ var datetimeTextPattern = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{
 // rounded ('...00.5' in a DATETIME(3) is '...00.500', in a DATETIME
 // '...01'). Text in another form is kept as given.
 func normalizeDatetimeText(text string, fsp int) string {
-	m := datetimeTextPattern.FindStringSubmatch(strings.TrimSpace(text))
+	// A date alone, or loose parts ('2024-1-2 5:6:7'), is a DATETIME too:
+	// MySQL stores '2024-01-31' as '2024-01-31 00:00:00'.
+	trimmed := padLooseDatetime(strings.TrimSpace(text))
+	if len(trimmed) == 10 && isDateText(trimmed) {
+		trimmed += " 00:00:00"
+	}
+	m := datetimeTextPattern.FindStringSubmatch(trimmed)
 	if m == nil {
 		return text
 	}

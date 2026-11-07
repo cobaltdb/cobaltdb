@@ -866,7 +866,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   CHAR/VARCHAR(n) characters (CHAR values lose their trailing spaces on
   write, `declaredLimits.isChar`: MySQL strips them when reading CHAR),
   TINYINT/SMALLINT/MEDIUMINT ranges, and
-  DECIMAL(p,s) rounding and integer digits. INT and INTEGER are 64-bit
+  DECIMAL(p,s) rounding and integer digits. DATETIME/TIMESTAMP values are
+  normalized on write (`normalizeDatetimeText`: a date gets 00:00:00,
+  loose parts are padded, fractions rounded to the precision); a string
+  date compares equal to the midnight date-time (`padDateAgainstDatetime`
+  in `compareValues`), and index lookups and range bounds on such columns
+  normalize their value (`datetimeSearchValue`), hash-join keys too
+  (`canonicalJoinString`). INT and INTEGER are 64-bit
   (INTEGER is the engine's int64 type, as in SQLite; do not give it a
   32-bit range). information_schema nevertheless reports declared INTEGER
   as `int`, MySQL's meaning, which ORMs (Prisma) compare against.

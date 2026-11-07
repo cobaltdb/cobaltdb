@@ -361,6 +361,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **DATETIME columns store and compare dates as MySQL does.** A date
+  written to a DATETIME or TIMESTAMP column was stored as given
+  (`'2024-01-31'`, `'2024-2-1 5:6:7'`); MySQL stores `'2024-01-31
+  00:00:00'`. Values are now normalized on write, and comparing a date with
+  a date-time treats the date as midnight (`d = '2024-01-31'`, `d <=
+  '2024-01-31'`, DATETIME = DATE joins), through index lookups and ranges
+  too, so rows match whether written as a date or a date-time, including
+  rows stored before this change.
+
 - **Column and table comments are kept.** `COMMENT 'text'` on a column
   and the `COMMENT='text'` table option were parsed and dropped, so
   SHOW CREATE TABLE, SHOW FULL COLUMNS, information_schema and every dump

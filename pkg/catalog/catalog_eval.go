@@ -1601,6 +1601,38 @@ func wholeInt64(v interface{}) (int64, bool) {
 	return 0, false
 }
 
+// padDateAgainstDatetime compares a date with a date-time as MySQL does,
+// the date being midnight: '2024-01-31' = '2024-01-31 00:00:00'. When one
+// string is a date (YYYY-MM-DD) and the other a date-time of that shape
+// (YYYY-MM-DD hh:mm:ss[.f]), it returns them with the date padded to the
+// other's length; ok is false otherwise.
+func padDateAgainstDatetime(a, b string) (string, string, bool) {
+	const pad = " 00:00:00.000000"
+	switch {
+	case len(a) == 10 && len(b) >= 19 && len(b) <= 10+len(pad) && isDateText(a) && isDatetimeText(b):
+		return a + pad[:len(b)-10], b, true
+	case len(b) == 10 && len(a) >= 19 && len(a) <= 10+len(pad) && isDateText(b) && isDatetimeText(a):
+		return a, b + pad[:len(a)-10], true
+	}
+	return "", "", false
+}
+
+func isDateText(s string) bool {
+	if len(s) < 10 || s[4] != '-' || s[7] != '-' {
+		return false
+	}
+	for _, i := range [...]int{0, 1, 2, 3, 5, 6, 8, 9} {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isDatetimeText(s string) bool {
+	return len(s) >= 19 && isDateText(s) && s[10] == ' ' && s[13] == ':' && s[16] == ':'
+}
+
 func compareValues(a, b interface{}) int {
 	// NULLs sort first (before all non-NULL values), as in MySQL and SQLite.
 	if a == nil && b == nil {
@@ -1620,6 +1652,11 @@ func compareValues(a, b interface{}) int {
 	aStr, aIsStr := toString(a)
 	bStr, bIsStr := toString(b)
 	if aIsStr && bIsStr {
+		if len(aStr) != len(bStr) {
+			if pa, pb, ok := padDateAgainstDatetime(aStr, bStr); ok {
+				return strings.Compare(pa, pb)
+			}
+		}
 		return strings.Compare(aStr, bStr)
 	}
 

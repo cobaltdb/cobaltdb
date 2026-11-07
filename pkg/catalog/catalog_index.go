@@ -817,7 +817,21 @@ func (c *Catalog) coerceIndexSearchValue(tableName, colName string, searchVal in
 	if colIdx < 0 {
 		return searchVal, true
 	}
-	return coerceValueForColumnType(searchVal, table.Columns[colIdx].Type)
+	return coerceValueForColumnType(datetimeSearchValue(&table.Columns[colIdx], searchVal), table.Columns[colIdx].Type)
+}
+
+// datetimeSearchValue normalizes a string looked up in a DATETIME or
+// TIMESTAMP column as writes store it ('2024-01-31' -> '2024-01-31
+// 00:00:00'), so an index lookup finds the rows a comparison matches.
+func datetimeSearchValue(col *ColumnDef, v interface{}) interface{} {
+	s, ok := v.(string)
+	if !ok || col.SQLType == "" {
+		return v
+	}
+	if l := declaredLimitsFor(col.SQLType); l.isDatetime {
+		return normalizeDatetimeText(s, l.datetimeFSP)
+	}
+	return v
 }
 
 // coerceValueForColumnType coerces val to the canonical Go representation for

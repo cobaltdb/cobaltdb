@@ -2027,6 +2027,11 @@ func canonicalJoinString(s string) string {
 	if f, err := strconv.ParseFloat(s, 64); err == nil {
 		return strconv.FormatFloat(f, 'g', -1, 64)
 	}
+	// A midnight date-time keys like its date, which compareValues finds
+	// equal (padDateAgainstDatetime): DATETIME = DATE joins.
+	if len(s) >= 19 && isDatetimeText(s) && strings.TrimRight(s[10:], "0:. ") == "" {
+		return s[:10]
+	}
 	return s
 }
 

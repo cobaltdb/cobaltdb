@@ -127,6 +127,11 @@ func (c *Catalog) textRangeKeys(tableName, colName string, lo, hi *textRangeBoun
 	}
 	col := columnByName(c.tables[tableName], colName)
 	bound := func(v string) string {
+		if col != nil {
+			if n, ok := datetimeSearchValue(col, v).(string); ok {
+				v = n // a date bound on a DATETIME column is midnight
+			}
+		}
 		return indexColumnKey(idx, col, v)
 	}
 	start, end := "S:", "S;" // every string key
