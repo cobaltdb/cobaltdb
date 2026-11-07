@@ -13202,7 +13202,7 @@ func TestEvaluateJSONFunction(t *testing.T) {
 			return got == `"hello"`
 		}},
 		{"json_quote_nil", "JSON_QUOTE", []interface{}{nil}, false, func(got interface{}) bool {
-			return got == "null"
+			return got == nil // MySQL: NULL
 		}},
 
 		// JSON_UNQUOTE tests
@@ -13210,7 +13210,7 @@ func TestEvaluateJSONFunction(t *testing.T) {
 			return got == "hello"
 		}},
 		{"json_unquote_nil", "JSON_UNQUOTE", []interface{}{nil}, false, func(got interface{}) bool {
-			return got == ""
+			return got == nil // MySQL: NULL
 		}},
 
 		// REGEXP_MATCH tests

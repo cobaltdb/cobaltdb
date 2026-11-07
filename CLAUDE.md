@@ -526,6 +526,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   as the smallest value; NULLS FIRST/LAST override it). An ORDER BY
   <indexed text column> ASC walk therefore needs a column without NULLs
   (NOT NULL, or an index with an entry per row).
+- **HAVING without grouping** — a query with HAVING but no GROUP BY and
+  no aggregate filters rows: `havingAsRowFilter` (`catalog_having_filter.go`,
+  at the start of `selectLockedInternal`) moves the condition, SELECT
+  aliases substituted, into WHERE; only the grouped paths read HAVING.
 - **Aggregates over no rows** — an aggregate query without GROUP BY
   returns one row for empty input; its non-aggregate items are evaluated
   on an all-NULL row (`fillEmptyAggregateConstants` for single-table and

@@ -105,7 +105,7 @@ var scalarFunctionHandlers = map[string]functionHandler{
 			return "text", nil
 		}
 	},
-	"TIME":     dateTimeFunc("15:04:05"),
+	"TIME":     timeFunc,
 	"DATETIME": dateTimeFunc("2006-01-02 15:04:05"),
 	"NOW": func(args []interface{}) (interface{}, error) {
 		return time.Now().Format("2006-01-02 15:04:05"), nil

@@ -270,7 +270,7 @@ func evaluateJSONFunction(funcName string, args []interface{}) (interface{}, err
 			return nil, fmt.Errorf("JSON_QUOTE requires 1 argument")
 		}
 		if args[0] == nil {
-			return "null", nil
+			return nil, nil // MySQL: JSON_QUOTE(NULL) is NULL
 		}
 		str, ok := jsonArgString(args, 0)
 		if !ok {
@@ -283,7 +283,9 @@ func evaluateJSONFunction(funcName string, args []interface{}) (interface{}, err
 			return nil, fmt.Errorf("JSON_UNQUOTE requires 1 argument")
 		}
 		if args[0] == nil {
-			return "", nil
+			// MySQL: NULL, so JSON_UNQUOTE(JSON_EXTRACT(doc, missing path))
+			// stays NULL (Laravel's -> queries read JSON this way).
+			return nil, nil
 		}
 		str, ok := jsonArgString(args, 0)
 		if !ok {

@@ -18,6 +18,18 @@ func TestMySQLMoreFunctions(t *testing.T) {
 		{"MAKETIME(10,20,30)", "10:20:30"},
 		{"SEC_TO_TIME(3661)", "01:01:01"},
 		{"SEC_TO_TIME(-90000)", "-25:00:00"},
+		// TIME(x) keeps x's fractional digits (TIME of a DATETIME(3)
+		// value) and reads TIME values past 23 hours or negative (the
+		// fraction was dropped and '25:00:00' was NULL).
+		{"TIME('2024-01-02 03:04:05.123')", "03:04:05.123"},
+		{"TIME('2024-01-02 03:04:05.120000')", "03:04:05.120000"},
+		{"TIME('03:04:05.5')", "03:04:05.5"},
+		{"TIME('25:00:00')", "25:00:00"},
+		{"TIME('-01:02:03.5')", "-01:02:03.5"},
+		{"TIME(123456)", "12:34:56"},
+		{"TIME('12:30')", "12:30:00"},
+		{"TIME('2024-01-02 03:04:05')", "03:04:05"},
+		{"TIME('abc')", "NULL"},
 		{"TIME_TO_SEC('01:01:01')", "3661"},
 		{"TIME_TO_SEC('-25:00:00')", "-90000"},
 		// HOUR/MINUTE/SECOND of TIME values: negative and past 24 hours

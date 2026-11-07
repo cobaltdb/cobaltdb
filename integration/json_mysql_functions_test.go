@@ -35,6 +35,11 @@ func TestMySQLJSONFunctions(t *testing.T) {
 		{"JSON_CONTAINS(" + doc + `, '{"d": 4}', '$.c')`, "1"},
 		{"JSON_CONTAINS('[1, [2, 3]]', '[3, 1]')", "1"},
 		{"JSON_CONTAINS(" + doc + ", '1', '$.zz')", "NULL"},
+		// NULL in, NULL out: JSON_UNQUOTE(JSON_EXTRACT(doc, missing path))
+		// returned '' (Laravel reads JSON columns this way).
+		{"JSON_UNQUOTE(JSON_EXTRACT(" + doc + ", '$.zz'))", "NULL"},
+		{"JSON_UNQUOTE(NULL)", "NULL"},
+		{"JSON_QUOTE(NULL)", "NULL"},
 		{"JSON_CONTAINS_PATH(" + doc + ", 'one', '$.a', '$.e')", "1"},
 		{"JSON_CONTAINS_PATH(" + doc + ", 'all', '$.a', '$.e')", "0"},
 		{"JSON_CONTAINS_PATH(" + doc + ", 'one', '$.c.d')", "1"},

@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **JSON_UNQUOTE(NULL) and JSON_QUOTE(NULL) are NULL**, as in MySQL. They
+  returned '' and 'null', so `JSON_UNQUOTE(JSON_EXTRACT(doc, '$.missing'))`
+  (how Laravel reads `col->path`) gave an empty string instead of NULL and
+  `IS NULL` tests on it failed.
+- **TIME(x) follows MySQL.** It keeps the fractional digits of its argument
+  (TIME of a DATETIME(3) value has three; they were dropped) and reads TIME
+  values past 23 hours, negative times and HHMMSS numbers (`TIME('25:00:00')`
+  was NULL).
+
 - **`@@sql_mode` reports the modes the engine follows.** It read "". It
   is now `STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION`:
   writes of bad values fail and division by zero errors. Tools that check
@@ -379,6 +388,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ports to 127.0.0.1 and requires `COBALTDB_ADMIN_TOKEN`.
 
 ### Fixed (data loss and integrity)
+
+- **HAVING without GROUP BY or aggregates was ignored.** `SELECT s,
+  CHAR_LENGTH(s) l FROM t HAVING l > 2` returned every row; MySQL filters
+  the rows. Such a HAVING (aliases resolved to their expressions) now joins
+  the WHERE (`havingAsRowFilter`, `catalog_having_filter.go`), for single
+  tables, joins, derived tables and SELECTs without FROM.
 
 - **Single-statement procedure bodies and routine characteristics.**
   `CREATE PROCEDURE p(x INT) UPDATE t SET v = v + x` (a body without

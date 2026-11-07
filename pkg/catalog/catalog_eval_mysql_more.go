@@ -122,6 +122,38 @@ func parseTimeValue(v interface{}) (time.Duration, bool) {
 	return d, true
 }
 
+// timeFunc is TIME(x): MySQL's TIME value of x, with x's fractional
+// digits ('25:00:00', '-01:02:03.5' and TIME of a DATETIME(3) value with
+// three digits; a date-time layout dropped the fraction and turned hours
+// past 23 into NULL). With SQLite modifiers it is SQLite's time().
+func timeFunc(args []interface{}) (interface{}, error) {
+	if len(args) != 1 {
+		return dateTimeFunc("15:04:05")(args)
+	}
+	if args[0] == nil {
+		return nil, nil
+	}
+	if _, isTime := args[0].(time.Time); isTime {
+		return dateTimeFunc("15:04:05")(args)
+	}
+	d, ok := parseTimeValue(args[0])
+	if !ok {
+		return nil, nil
+	}
+	text := strings.TrimSpace(ValueToStringKey(args[0]))
+	n := fractionDigits(text)
+	if n == 0 {
+		return formatTimeValue(d), nil
+	}
+	whole := d.Truncate(time.Second)
+	out := formatTimeValue(whole)
+	if d < 0 && whole == 0 {
+		out = "-" + out
+	}
+	digits := text[strings.LastIndexByte(text, '.')+1:]
+	return out + "." + digits[:n], nil
+}
+
 // hhmmssNumber reads a number as HHMMSS, as MySQL reads numeric TIMEs.
 func hhmmssNumber(f float64) (time.Duration, bool) {
 	neg := f < 0
