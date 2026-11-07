@@ -12,7 +12,9 @@ import (
 // joins only, so an outer join evaluated its ON for every pair of rows:
 // the anti-join `SELECT COUNT(*) FROM c LEFT JOIN o ON o.cid = c.id WHERE
 // o.id IS NULL` took 10 s at 25,000 orders. They now share
-// executeJoinPass, whose hash join serves LEFT, RIGHT and FULL joins.
+// executeJoinPass, whose hash join serves LEFT, RIGHT and FULL joins,
+// and an ON of an equality AND other conditions (soft deletes, filtered
+// relations), which also fell to the nested loop: 49 s at 40,000 orders.
 // Results match MySQL 8.4 (FULL JOIN: the LEFT and RIGHT counts combined).
 func TestGroupedOuterJoinsUseHashJoin(t *testing.T) {
 	cat, _ := createCatalogWithTxnManager(t)
@@ -73,6 +75,16 @@ func TestGroupedOuterJoinsUseHashJoin(t *testing.T) {
 		{"SELECT COUNT(*), COUNT(e.id), MAX(e.x) FROM c LEFT JOIN e ON e.cid = c.id", "200 0 <nil>"},
 		{"SELECT c.id, e.x FROM c LEFT JOIN e ON e.cid = c.id WHERE c.id <= 2 ORDER BY c.id", "1 <nil>|2 <nil>"},
 		{"SELECT c.id, e.x, e.id FROM c LEFT JOIN e ON e.cid = c.id ORDER BY c.id DESC LIMIT 1", "200 <nil> <nil>"},
+		// ON an equality AND more: hashed on the equality, the whole ON
+		// evaluated on each pair it finds.
+		{"SELECT COUNT(*) FROM c LEFT JOIN o ON o.cid = c.id AND o.amount > 3", "285"},
+		{"SELECT COUNT(*), COUNT(o.id) FROM c LEFT JOIN o ON o.cid = c.id AND o.amount > 3 WHERE c.region = 'r1'", "96 69"},
+		{"SELECT c.id, o.id FROM c JOIN o ON c.id = o.cid AND o.amount = 6 AND c.region = 'r0' ORDER BY o.id LIMIT 3", "42 41|63 62|84 83"},
+		{"SELECT COUNT(*), COUNT(c.id) FROM c RIGHT JOIN o ON o.cid = c.id AND c.region = 'r2'", "600 160"},
+		{"SELECT COUNT(*), COUNT(o.id) FROM c LEFT JOIN o ON c.region = 'r0' AND o.cid = c.id", "320 160"},
+		{"SELECT COUNT(*), COUNT(o.id) FROM c LEFT JOIN o ON o.cid = c.id AND o.amount IS NULL", "200 0"},
+		{"SELECT c.region, COUNT(o.id), SUM(o.amount) FROM c LEFT JOIN o ON o.cid = c.id AND o.amount BETWEEN 2 AND 4 GROUP BY c.region ORDER BY c.region",
+			"r070 211|r168 203|r269 207"},
 	} {
 		if got := rows(c.sql); got != c.want {
 			t.Errorf("%s\n got %q\nwant %q", c.sql, got, c.want)

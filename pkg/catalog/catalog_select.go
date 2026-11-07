@@ -1315,6 +1315,23 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 		if !canHashJoin {
 			leftColIdx, rightColIdx, canHashJoin = detectEqualityJoinUnique(joinCondition, combinedColumns, joinTableCols)
 		}
+		// ON a = b AND <more>: hash on an equality conjunct, then evaluate
+		// the whole condition on each pair it finds. Soft deletes and
+		// filtered relations (`ON o.cid = c.id AND o.deleted_at IS NULL`)
+		// fell to the nested loop: 49 s for 4,000 x 40,000 rows.
+		var residual query.Expression
+		if !canHashJoin {
+			for _, conj := range andConjuncts(joinCondition) {
+				leftColIdx, rightColIdx, canHashJoin = detectEqualityJoinQualified(conj, combinedColumns, joinTableCols, nil, joinAlias)
+				if !canHashJoin {
+					leftColIdx, rightColIdx, canHashJoin = detectEqualityJoinUnique(conj, combinedColumns, joinTableCols)
+				}
+				if canHashJoin {
+					residual = joinCondition
+					break
+				}
+			}
+		}
 
 		if canHashJoin {
 			fold := joinColumnsFold(combinedColumns, leftColIdx, joinTableCols, rightColIdx)
@@ -1371,6 +1388,15 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 							combined := make([]interface{}, combinedLen)
 							copy(combined, leftRow)
 							copy(combined[len(leftRow):], rightRows[ri])
+							if residual != nil {
+								ok, err := evaluateWhere(c, combined, newCombinedColumns, residual, args)
+								if err != nil {
+									return nil, err
+								}
+								if !ok {
+									continue
+								}
+							}
 							if err := cc.addRow(); err != nil {
 								return nil, err
 							}
