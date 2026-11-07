@@ -34,6 +34,7 @@ var mysqlSQLStates = map[uint16]string{
 	1061: "42000", // ER_DUP_KEYNAME
 	1062: "23000", // ER_DUP_ENTRY
 	1064: "42000", // ER_PARSE_ERROR
+	1353: "HY000", // ER_VIEW_WRONG_LIST
 	1065: "42000", // ER_EMPTY_QUERY
 	1091: "42000", // ER_CANT_DROP_FIELD_OR_KEY
 	1099: "HY000", // ER_TABLE_NOT_LOCKED_FOR_WRITE
@@ -137,6 +138,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1061
 	case errors.Is(err, catalog.ErrIndexNotFound):
 		return 1091
+	case has("select list and column names list have different column counts"):
+		return 1353
 	case has("parse error", "syntax error"):
 		return 1064
 	case has("division by zero"):
@@ -250,6 +253,8 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 		if m := unknownTable.FindStringSubmatch(msg); m != nil {
 			return "Table '" + db + "." + m[1] + "' doesn't exist"
 		}
+	case 1353:
+		return "In definition of view, derived table or common table expression, SELECT list and column names list have different column counts"
 	case 1136:
 		return "Column count doesn't match value count at row 1"
 	case 1406:

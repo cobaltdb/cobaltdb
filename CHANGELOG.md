@@ -1003,6 +1003,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **MySQL 8.0 table value constructors and derived column lists.** `TABLE
+  t`, `VALUES ROW(1, 'x'), ROW(2, 'y')` (columns `column_0`, ...),
+  derived tables with column lists (`(SELECT ...) AS t (a, b)`,
+  `(VALUES ROW(...)) AS t (a, b)`), and `INSERT INTO t TABLE s` /
+  `INSERT INTO t VALUES ROW(...)` now parse and run as in MySQL. A column
+  list of the wrong length fails with 1353.
 - `cobaltdb-server -checkpoint-interval` (config `[storage] checkpoint_interval`, default 5m) sets the time between automatic checkpoints; it was fixed at 5 minutes.
 - `cobaltdb-server -pprof-addr 127.0.0.1:PORT` serves Go's runtime
   profiles at `/debug/pprof/` (loopback addresses only; off by default),

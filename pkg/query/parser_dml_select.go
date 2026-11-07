@@ -396,14 +396,20 @@ func (p *Parser) parseTableRef() (*TableRef, error) {
 	// Check for derived table: (SELECT ...) [AS] alias
 	if p.current().Type == TokenLParen {
 		p.advance() // consume '('
-		if p.current().Type == TokenSelect || p.isParenthesizedQuery() {
+		if p.current().Type == TokenSelect || p.isParenthesizedQuery() ||
+			p.current().Type == TokenValues || p.current().Type == TokenTable {
 			// Parse the subquery; FROM ((SELECT ...) UNION (SELECT ...)) t
 			// starts with a parenthesized query.
 			var subSelect *SelectStmt
 			var err error
-			if p.current().Type == TokenSelect {
+			switch {
+			case p.current().Type == TokenValues:
+				subSelect, err = p.parseValuesStatement()
+			case p.current().Type == TokenTable:
+				subSelect, err = p.parseTableStatement()
+			case p.current().Type == TokenSelect:
 				subSelect, err = p.parseSelect()
-			} else {
+			default:
 				subSelect, err = p.parseParenthesizedQuery()
 			}
 			if err != nil {
@@ -440,6 +446,21 @@ func (p *Parser) parseTableRef() (*TableRef, error) {
 			} else {
 				ref.Alias = p.nextDerivedTableAlias()
 				ref.Name = ref.Alias
+			}
+			// A derived column list, (SELECT ...) AS t (a, b), names the
+			// derived table's columns (MySQL 8.0, standard SQL).
+			if p.current().Type == TokenLParen && ref.Alias != "" {
+				names, err := p.parseColumnNameList()
+				if err != nil {
+					return nil, err
+				}
+				var q Statement = ref.Subquery
+				if ref.SubqueryStmt != nil {
+					q = ref.SubqueryStmt
+				}
+				if err := renameQueryColumns(q, names); err != nil {
+					return nil, err
+				}
 			}
 			return ref, nil
 		}
@@ -1139,6 +1160,26 @@ func (p *Parser) parseInsertTargetAndSource(stmt *InsertStmt, requireInto bool) 
 			return nil, err
 		}
 		stmt.WithSelect = with
+		if err := p.parseInsertTail(stmt); err != nil {
+			return nil, err
+		}
+		return stmt, nil
+	}
+
+	// INSERT INTO ... TABLE t / VALUES ROW(...) (MySQL 8.0's table value
+	// constructors as the source query).
+	if p.current().Type == TokenTable || (p.current().Type == TokenValues && p.peek().Type == TokenRow) {
+		var src *SelectStmt
+		var err error
+		if p.current().Type == TokenTable {
+			src, err = p.parseTableStatement()
+		} else {
+			src, err = p.parseValuesStatement()
+		}
+		if err != nil {
+			return nil, err
+		}
+		stmt.Select = src
 		if err := p.parseInsertTail(stmt); err != nil {
 			return nil, err
 		}
@@ -2587,7 +2628,7 @@ func (p *Parser) derivedQueryAhead() bool {
 		return false
 	}
 	p.pos++
-	ok := p.isParenthesizedQuery()
+	ok := p.isParenthesizedQuery() || p.current().Type == TokenValues || p.current().Type == TokenTable
 	p.pos--
 	return ok
 }
@@ -2671,6 +2712,157 @@ func (p *Parser) showIndexFilter(table string) (Statement, error) {
 			return nil, err
 		}
 		stmt.Where = where
+	}
+	return stmt, nil
+}
+
+// parseColumnNameList parses (name, ...).
+func (p *Parser) parseColumnNameList() ([]string, error) {
+	if _, err := p.expect(TokenLParen); err != nil {
+		return nil, err
+	}
+	var names []string
+	for {
+		tok := p.current()
+		if tok.Literal == "" || tok.Type == TokenEOF || tok.Type == TokenRParen || tok.Type == TokenComma {
+			return nil, fmt.Errorf("expected a column name")
+		}
+		p.advance()
+		names = append(names, tok.Literal)
+		if !p.match(TokenComma) {
+			break
+		}
+	}
+	if _, err := p.expect(TokenRParen); err != nil {
+		return nil, err
+	}
+	return names, nil
+}
+
+// errColumnListCount is MySQL's 1353.
+var errColumnListCount = fmt.Errorf("In definition of view, derived table or common table expression, SELECT list and column names list have different column counts") //nolint:staticcheck // MySQL's message
+
+// renameQueryColumns gives the result columns of q the names of a derived
+// column list, as aliases on its select list (the first branch of a set
+// operation, which names the result; the inner query of a parenthesized
+// one). A select list with * is refused: its columns are not known here.
+func renameQueryColumns(q Statement, names []string) error {
+	switch s := q.(type) {
+	case *UnionStmt:
+		return renameQueryColumns(s.Left, names)
+	case *SelectStmt:
+		if len(s.Columns) == 1 && s.From != nil && strings.HasPrefix(s.From.Alias, "__derived_") {
+			if _, star := s.Columns[0].(*StarExpr); star {
+				// SELECT * FROM (query) AS __derived_n: a parenthesized query.
+				if s.From.SubqueryStmt != nil {
+					return renameQueryColumns(s.From.SubqueryStmt, names)
+				}
+				if s.From.Subquery != nil {
+					return renameQueryColumns(s.From.Subquery, names)
+				}
+			}
+		}
+		for _, c := range s.Columns {
+			if _, star := c.(*StarExpr); star {
+				return fmt.Errorf("a derived column list needs a select list without *")
+			}
+		}
+		if len(s.Columns) != len(names) {
+			return errColumnListCount
+		}
+		for i, c := range s.Columns {
+			if a, ok := c.(*AliasExpr); ok {
+				c = a.Expr
+			}
+			s.Columns[i] = &AliasExpr{Expr: c, Alias: names[i]}
+		}
+		return nil
+	}
+	return fmt.Errorf("a derived column list is not supported for this query")
+}
+
+// MySQL 8.0's table value constructors. `VALUES ROW(1, 'x'), ROW(2, 'y')`
+// is a query whose columns are named column_0, column_1, ...; `TABLE t`
+// is SELECT * FROM t. Both may take ORDER BY and LIMIT and stand as a
+// derived table, (VALUES ROW(1, 2)) AS t (a, b). They are parsed into
+// SELECT * FROM (<rows as SELECTs joined by UNION ALL>) AS __derived_n
+// and SELECT * FROM t.
+
+// parseValuesStatement parses VALUES ROW(...) [, ROW(...)] ... [ORDER BY]
+// [LIMIT].
+func (p *Parser) parseValuesStatement() (*SelectStmt, error) {
+	if _, err := p.expect(TokenValues); err != nil {
+		return nil, err
+	}
+	var body Statement
+	width := -1
+	for {
+		if p.current().Type == TokenRow {
+			p.advance()
+		}
+		if _, err := p.expect(TokenLParen); err != nil {
+			return nil, err
+		}
+		values, err := p.parseExpressionList()
+		if err != nil {
+			return nil, err
+		}
+		if _, err := p.expect(TokenRParen); err != nil {
+			return nil, err
+		}
+		if width >= 0 && len(values) != width {
+			return nil, fmt.Errorf("Column count doesn't match value count at row 2") //nolint:staticcheck // MySQL's message (1136)
+		}
+		width = len(values)
+		row := &SelectStmt{Columns: values}
+		if body == nil {
+			cols := make([]Expression, len(values))
+			for i, v := range values {
+				cols[i] = &AliasExpr{Expr: v, Alias: fmt.Sprintf("column_%d", i)}
+			}
+			row.Columns = cols
+			body = row
+		} else {
+			body = &UnionStmt{Left: body, Right: row, All: true, Op: SetOpUnion}
+		}
+		if !p.match(TokenComma) {
+			break
+		}
+	}
+	ref := &TableRef{}
+	switch b := body.(type) {
+	case *SelectStmt:
+		ref.Subquery = b
+	default:
+		ref.SubqueryStmt = b
+	}
+	ref.Alias = p.nextDerivedTableAlias()
+	ref.Name = ref.Alias
+	wrapper := &SelectStmt{Columns: []Expression{&StarExpr{}}, From: ref}
+	if err := p.parseOrderLimitOffset(wrapper); err != nil {
+		return nil, err
+	}
+	return wrapper, nil
+}
+
+// parseTableStatement parses TABLE t [ORDER BY] [LIMIT].
+func (p *Parser) parseTableStatement() (*SelectStmt, error) {
+	if _, err := p.expect(TokenTable); err != nil {
+		return nil, err
+	}
+	name := p.current()
+	if name.Literal == "" || name.Type == TokenEOF {
+		return nil, fmt.Errorf("expected a table name after TABLE")
+	}
+	p.advance()
+	stmt := &SelectStmt{Columns: []Expression{&StarExpr{}}, From: &TableRef{Name: name.Literal}}
+	if p.match(TokenDot) { // schema.table: the engine has one database
+		tbl := p.current()
+		p.advance()
+		stmt.From.Name = tbl.Literal
+	}
+	if err := p.parseOrderLimitOffset(stmt); err != nil {
+		return nil, err
 	}
 	return stmt, nil
 }

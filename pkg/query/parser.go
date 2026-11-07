@@ -134,6 +134,10 @@ func (p *Parser) parseStatement() (Statement, error) {
 			return stmt, nil
 		}
 		return nil, fmt.Errorf("unexpected token: %s", p.current().Literal)
+	case TokenValues:
+		return p.parseValuesStatement()
+	case TokenTable:
+		return p.parseTableStatement()
 	case TokenInsert:
 		return p.parseInsert()
 	case TokenReplace:

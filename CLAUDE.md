@@ -837,6 +837,15 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     runs per row of the one earlier table it references, with that row's
     values as outer references; one reading no earlier table (and not
     first-after-the-first) is an ordinary derived table.
+- **Table value constructors and derived column lists** — `TABLE t`
+  parses to `SELECT * FROM t` and `VALUES ROW(...), ...` to `SELECT *
+  FROM (<rows joined by UNION ALL, columns column_0, ...>) AS __derived_n`
+  (`parseTableStatement`, `parseValuesStatement`), as statements, derived
+  tables and INSERT sources. A derived column list, `(query) AS t (a, b)`,
+  is applied at parse time as aliases on the query's select list
+  (`renameQueryColumns`: a set operation's first branch, a parenthesized
+  query's inner one; a select list with `*` is refused, and a count
+  mismatch is MySQL's 1353).
 - **Parenthesized queries** — `( query )` at the start of a statement, as
   a set operation's operand or as a derived table's body is parsed as
   `SELECT * FROM (query) AS __derived_n` (`parseParenthesizedQuery`,
