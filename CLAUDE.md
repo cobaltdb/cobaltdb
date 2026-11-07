@@ -1062,7 +1062,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
 - **Trigger bodies** — besides INSERT/UPDATE/DELETE a body may hold
   `SET NEW.col = expr`, `IF ... END IF` and `SIGNAL` (`parser_trigger_body.go`;
   `executeTriggerStatements`, `catalog_trigger_body.go`), which resolve
-  NEW/OLD when each statement runs. BEFORE INSERT triggers run right
+  NEW/OLD when each statement runs (`resolveTriggerRefs`; inside
+  subqueries and INSERT ... SELECT through `resolveTriggerQuery`, which
+  substitutes qualified NEW.x/OLD.x only, as MySQL scopes them). BEFORE INSERT triggers run right
   after `buildInsertRow`, before validation and encoding, on a copy of the
   row (trigger bodies reuse `ts.rowBuf`); BEFORE UPDATE triggers run after
   the scan, which then skips the row's NOT NULL/type/CHECK checks

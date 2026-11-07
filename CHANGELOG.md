@@ -260,6 +260,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **Trigger subqueries read NEW and OLD.** `NEW.col`/`OLD.col` inside a
+  subquery of a trigger statement (scalar, EXISTS, IN, INSERT ... SELECT)
+  were not replaced by the row's values; they matched the subquery's own
+  column of that name, so `(SELECT COUNT(*) FROM o WHERE o.cid = NEW.cid)`
+  counted every row of `o`, and triggers maintaining counters or totals
+  wrote wrong values. They now read the triggering row, as in MySQL.
+
 - **A row refused by a unique index no longer leaves another index's
   entry behind.** On the direct write path (in-memory databases) an
   INSERT refused by its second unique index kept the entry it had

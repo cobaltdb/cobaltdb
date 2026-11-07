@@ -2593,6 +2593,9 @@ func (c *Catalog) resolveTriggerRefs(stmt query.Statement, newRow []interface{},
 				resolved.Values[i][j] = c.resolveTriggerExpr(expr, newRow, oldRow, columns)
 			}
 		}
+		if s.Select != nil {
+			resolved.Select = c.resolveTriggerQuery(s.Select, newRow, oldRow, columns)
+		}
 		return &resolved
 	case *query.UpdateStmt:
 		resolved := *s
@@ -2614,6 +2617,37 @@ func (c *Catalog) resolveTriggerRefs(stmt query.Statement, newRow []interface{},
 		return &resolved
 	}
 	return stmt
+}
+
+// resolveTriggerQuery substitutes NEW.col and OLD.col in a subquery of a
+// trigger statement (and in its nested subqueries) with the row's values.
+// They were left as column references, which then matched the subquery's
+// own column of that name: `(SELECT COUNT(*) FROM o WHERE o.cid =
+// NEW.cid)` compared o.cid with itself and counted every row. Unqualified
+// names stay the subquery's, as in MySQL.
+func (c *Catalog) resolveTriggerQuery(q *query.SelectStmt, newRow []interface{}, oldRow []interface{}, columns []ColumnDef) *query.SelectStmt {
+	if q == nil || (newRow == nil && oldRow == nil) {
+		return q
+	}
+	var row []interface{}
+	var cols []ColumnDef
+	for _, side := range []struct {
+		name string
+		vals []interface{}
+	}{{"NEW", newRow}, {"OLD", oldRow}} {
+		if side.vals == nil {
+			continue
+		}
+		for i, col := range columns {
+			if i >= len(side.vals) {
+				break
+			}
+			col.sourceTbl = side.name
+			cols = append(cols, col)
+			row = append(row, side.vals[i])
+		}
+	}
+	return resolveOuterRefsInQueryScoped(q, row, cols, nil)
 }
 
 func (c *Catalog) resolveTriggerExpr(expr query.Expression, newRow []interface{}, oldRow []interface{}, columns []ColumnDef) query.Expression {
@@ -2699,10 +2733,14 @@ func (c *Catalog) resolveTriggerExpr(expr query.Expression, newRow []interface{}
 			Expr:     c.resolveTriggerExpr(e.Expr, newRow, oldRow, columns),
 			List:     newList,
 			Not:      e.Not,
-			Subquery: e.Subquery,
+			Subquery: c.resolveTriggerQuery(e.Subquery, newRow, oldRow, columns),
 			Compare:  e.Compare,
 			All:      e.All,
 		}
+	case *query.SubqueryExpr:
+		return &query.SubqueryExpr{Query: c.resolveTriggerQuery(e.Query, newRow, oldRow, columns)}
+	case *query.ExistsExpr:
+		return &query.ExistsExpr{Subquery: c.resolveTriggerQuery(e.Subquery, newRow, oldRow, columns), Not: e.Not}
 	case *query.IsNullExpr:
 		return &query.IsNullExpr{
 			Expr: c.resolveTriggerExpr(e.Expr, newRow, oldRow, columns),
