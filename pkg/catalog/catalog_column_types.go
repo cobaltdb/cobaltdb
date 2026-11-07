@@ -101,6 +101,7 @@ func checkJSONColumnValue(v interface{}) (interface{}, error) {
 
 type declaredLimits struct {
 	maxChars       int   // CHAR/VARCHAR length; 0 = none
+	isChar         bool  // CHAR: trailing spaces are not kept (MySQL strips them on retrieval)
 	minInt, maxInt int64 // integer range when hasRange
 	hasRange       bool
 	scale          int     // DECIMAL scale when isDecimal
@@ -158,6 +159,7 @@ func parseDeclaredLimits(sqlType string) *declaredLimits {
 		} else if base == "CHAR" || base == "NCHAR" || base == "CHARACTER" {
 			l.maxChars = 1
 		}
+		l.isChar = base == "CHAR" || base == "NCHAR" || base == "CHARACTER"
 	case "TINYINT", "BOOL", "BOOLEAN":
 		intRange(8)
 	case "SMALLINT":
@@ -209,6 +211,13 @@ func (l *declaredLimits) apply(v interface{}) (interface{}, error) {
 	case string:
 		if l.isDatetime {
 			return normalizeDatetimeText(x, l.datetimeFSP), nil
+		}
+		if l.isChar {
+			// MySQL pads CHAR values to their length and strips trailing
+			// spaces when reading them, so 'ab  ' reads as 'ab' (length 2,
+			// equal to 'ab'), and spaces past the length are no error.
+			x = strings.TrimRight(x, " ")
+			v = x
 		}
 		if l.maxChars > 0 && len(x) > l.maxChars && utf8.RuneCountInString(x) > l.maxChars {
 			return nil, fmt.Errorf("data too long: %d characters for %s(%d)", utf8.RuneCountInString(x), l.typeName, l.maxChars)

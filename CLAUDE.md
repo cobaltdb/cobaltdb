@@ -819,7 +819,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   DECIMAL columns via `query.DecimalColumnEvaluator`, decimal literals,
   and MySQL's + - * / scale rules). Columns with
   a recorded declared type also get its size (`declaredLimits`):
-  CHAR/VARCHAR(n) characters, TINYINT/SMALLINT/MEDIUMINT ranges, and
+  CHAR/VARCHAR(n) characters (CHAR values lose their trailing spaces on
+  write, `declaredLimits.isChar`: MySQL strips them when reading CHAR),
+  TINYINT/SMALLINT/MEDIUMINT ranges, and
   DECIMAL(p,s) rounding and integer digits. INT and INTEGER are 64-bit
   (INTEGER is the engine's int64 type, as in SQLite; do not give it a
   32-bit range). information_schema nevertheless reports declared INTEGER

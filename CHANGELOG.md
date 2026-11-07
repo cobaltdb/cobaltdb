@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **CHAR values drop trailing spaces.** MySQL pads CHAR(n) values and
+  strips trailing spaces when reading them, so `'ab  '` reads back as
+  `'ab'` (length 2, equal to `'ab'`), extra trailing spaces are no "Data
+  too long" error, and a UNIQUE CHAR column treats `'y  '` and `'y'` as
+  one value. CHAR columns now store values without trailing spaces; rows
+  written before keep theirs. VARCHAR keeps trailing spaces, as in MySQL.
+
 - **Parenthesized queries.** `(SELECT ... ORDER BY ... LIMIT 2) UNION
   (SELECT ... LIMIT 1) ORDER BY ...` - what ORMs build for unions of
   sliced querysets - and `(SELECT ...) ORDER BY ...`, `((SELECT ...) UNION
