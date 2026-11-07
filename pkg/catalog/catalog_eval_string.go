@@ -891,11 +891,17 @@ func evalStringQuote(evalArgs []interface{}) funcResult {
 	if evalArgs[0] == nil {
 		return funcResult{"NULL", nil}
 	}
-	if s, ok := toString(evalArgs[0]); ok {
-		return funcResult{"'" + strings.ReplaceAll(s, "'", "''") + "'", nil}
+	s, ok := toString(evalArgs[0])
+	if !ok {
+		s = ValueToStringKey(evalArgs[0]) // MySQL quotes numbers too: QUOTE(5) is '5'
 	}
-	return funcResult{ValueToStringKey(evalArgs[0]), nil}
+	return funcResult{"'" + mysqlQuoteReplacer.Replace(s) + "'", nil}
 }
+
+// mysqlQuoteReplacer escapes as MySQL's QUOTE does: backslash, single
+// quote, NUL and Ctrl-Z get a backslash. QUOTE doubled quotes (SQLite's
+// form), which MySQL clients do not read back as the same string.
+var mysqlQuoteReplacer = strings.NewReplacer(`\`, `\\`, "'", `\'`, "\x00", `\0`, "\x1a", `\Z`)
 
 // globRegexCache caches compiled GLOB patterns so repeated evaluations of the
 // same pattern do not pay a regexp compile per row. Bounded: once full, new

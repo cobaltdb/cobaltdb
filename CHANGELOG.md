@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **MySQL function semantics.** Found by running the same statements on
+  MySQL 8.4 and on the server:
+  - INSTR, LOCATE, POSITION, FIELD, STRCMP and FIND_IN_SET compare under
+    the arguments' collation: on a case-insensitive column, INSTR(name,
+    'g') finds 'G', FIELD(name, 'WIDGET') matches 'Widget'.
+  - A JSON null at a path is a JSON value, not SQL NULL: `j->'$.w' IS
+    NULL` is false for `{"w": null}`, `j->>'$.w'` is 'null' and
+    JSON_TYPE is 'NULL'. A missing path is still SQL NULL.
+  - QUOTE escapes quotes, backslashes, NUL and Ctrl-Z with a backslash and
+    quotes numbers, as MySQL does (it doubled quotes, SQLite's form).
+
 - **AFTER INSERT and AFTER UPDATE triggers fire row by row.** A
   multi-row INSERT or UPDATE fired its AFTER triggers once all its rows
   were written, so a trigger that reads the table (a running count, a log

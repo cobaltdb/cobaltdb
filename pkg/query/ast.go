@@ -1266,7 +1266,36 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	}
 	embedJSONArguments(e.Name, e.Args, args, ev)
 	textOfDecimalArguments(e.Name, e.Args, args, ev)
+	foldCollatedArguments(e.Name, e.Args, args, ev)
 	return ev.EvalFunctionCall(e.Name, args, e.Distinct)
+}
+
+// foldCollatedArguments folds the string arguments of the functions that
+// compare strings under their arguments' collation in MySQL (INSTR,
+// LOCATE, POSITION, FIELD, STRCMP, FIND_IN_SET) when the first argument
+// and another compare case-insensitively, as `=` decides it
+// (CollationEvaluator.ComparisonFolds): INSTR(name, 'g') on a _ci column
+// found no 'G'. REPLACE stays case-sensitive, as in MySQL.
+func foldCollatedArguments(name string, exprs []Expression, args []interface{}, ev Evaluator) {
+	switch strings.ToUpper(name) {
+	case "INSTR", "LOCATE", "POSITION", "FIELD", "STRCMP", "FIND_IN_SET":
+	default:
+		return
+	}
+	ce, ok := ev.(CollationEvaluator)
+	if !ok || len(exprs) < 2 || len(exprs) != len(args) {
+		return
+	}
+	folds := false
+	for i := 1; i < len(exprs) && !folds; i++ {
+		folds = ce.ComparisonFolds(exprs[0], exprs[i])
+	}
+	if !folds {
+		return
+	}
+	for i := range args {
+		args[i] = ce.FoldForComparison(args[i])
+	}
 }
 
 // StarExpr represents * in SELECT *

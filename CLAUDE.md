@@ -706,7 +706,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     `resultCollations`, `catalog_result_collation.go`: column references,
     COLLATE and collation-keeping string functions) into the ColumnDefs
     the outer query evaluates with (`columnsWithCollations`), and
-    `applyOuterQuery` folds DISTINCT / COUNT(DISTINCT) over them. Not
+    `applyOuterQuery` folds DISTINCT / COUNT(DISTINCT) over them. INSTR,
+    LOCATE, POSITION, FIELD, STRCMP and FIND_IN_SET fold their arguments
+    when the first and another compare folded (`foldCollatedArguments`,
+    `pkg/query/ast.go`); REPLACE stays case-sensitive, as in MySQL. Not
     folded: `IN (SELECT ...)`, MIN/MAX, and DISTINCT/ORDER BY of joins and
     grouped queries.
     `Options.DefaultCollation` (server `-default-collation`, `[storage]

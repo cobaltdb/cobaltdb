@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/cobaltdb/cobaltdb/pkg/query"
 	"regexp"
 	"strconv"
 	"strings"
@@ -412,7 +413,44 @@ func JSONExtract(jsonData, path string) (interface{}, error) {
 		// errors now propagated, the missing-path case must be NULL here.
 		return nil, nil //nolint:nilerr // missing path => SQL NULL by design
 	}
+	if val == nil && jp.holdsNull(data) {
+		// A JSON null at the path is a JSON value, not SQL NULL: in MySQL
+		// JSON_EXTRACT('{"w":null}', '$.w') IS NULL is false and ->> gives
+		// 'null'. Only a missing path is SQL NULL.
+		return query.JSONText("null"), nil
+	}
 	return val, nil
+}
+
+// holdsNull reports whether the path, made of object keys and array
+// indexes only, exists in data and holds a JSON null (Get returns nil for
+// that and for several kinds of missing path alike).
+func (jp *JSONPath) holdsNull(data interface{}) bool {
+	current := data
+	for _, segment := range jp.Segments {
+		if strings.HasPrefix(segment, "[") && strings.HasSuffix(segment, "]") {
+			idx, err := strconv.Atoi(segment[1 : len(segment)-1])
+			arr, ok := current.([]interface{})
+			if err != nil || !ok || idx < 0 || idx >= len(arr) {
+				return false
+			}
+			current = arr[idx]
+			continue
+		}
+		if segment == "*" {
+			return false
+		}
+		obj, ok := current.(map[string]interface{})
+		if !ok {
+			return false
+		}
+		val, exists := obj[segment]
+		if !exists {
+			return false
+		}
+		current = val
+	}
+	return current == nil
 }
 
 // JSONSet sets a value in JSON using a path

@@ -219,7 +219,7 @@ func TestV103FinalCoverage(t *testing.T) {
 			}
 		})
 		t.Run("QUOTE_NULL", func(t *testing.T) { afExpectVal(t, db, ctx, "SELECT QUOTE(NULL)", "NULL") })
-		t.Run("QUOTE_Number", func(t *testing.T) { afExpectVal(t, db, ctx, "SELECT QUOTE(42)", 42) })
+		t.Run("QUOTE_Number", func(t *testing.T) { afExpectVal(t, db, ctx, "SELECT QUOTE(42)", "'42'") }) // MySQL quotes numbers
 		t.Run("GLOB_Match", func(t *testing.T) { afExpectVal(t, db, ctx, "SELECT GLOB('*.txt', 'file.txt')", true) })
 		t.Run("GLOB_NoMatch", func(t *testing.T) { afExpectVal(t, db, ctx, "SELECT GLOB('*.txt', 'file.csv')", false) })
 		t.Run("UNICODE", func(t *testing.T) { afExpectVal(t, db, ctx, "SELECT UNICODE('A')", 65) })
