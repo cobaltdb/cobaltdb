@@ -3,10 +3,11 @@ package protocol
 import (
 	"bytes"
 	"encoding/json"
-	"sort"
+	"fmt"
 	"strconv"
 	"strings"
-	"unicode/utf8"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
 // JSON result columns. MySQL prints JSON in a canonical form: ", " and
@@ -32,15 +33,40 @@ func jsonColumns(defs []mysqlColumnDefinition) []bool {
 }
 
 // formatJSONValues writes the JSON values of row in MySQL's form.
-func formatJSONValues(row []interface{}, cols []bool) {
+func formatJSONValues(row []interface{}, cols, stringCols []bool) {
 	for i, isJSON := range cols {
 		if !isJSON || i >= len(row) || row[i] == nil {
 			continue
+		}
+		if i < len(stringCols) && stringCols[i] {
+			// An extracted JSON string: its Go text is the string itself,
+			// even when it reads as JSON ("10", "true").
+			if s, ok := extractedJSONString(row[i]); ok {
+				var buf bytes.Buffer
+				if writeMySQLJSON(&buf, s, 0) {
+					row[i] = buf.String()
+				}
+				continue
+			}
 		}
 		if text, ok := mysqlJSONText(row[i]); ok {
 			row[i] = text
 		}
 	}
+}
+
+// extractedJSONString returns v's text when it is a plain string value
+// (a string or scanned text), not JSON text built by a JSON function.
+func extractedJSONString(v interface{}) (string, bool) {
+	switch x := v.(type) {
+	case string:
+		return x, true
+	case query.JSONText:
+		return "", false
+	case fmt.Stringer:
+		return x.String(), true
+	}
+	return "", false
 }
 
 // mysqlJSONText returns v as MySQL prints a JSON value. A string that is
@@ -73,91 +99,5 @@ func mysqlJSONText(v interface{}) (string, bool) {
 }
 
 func writeMySQLJSON(buf *bytes.Buffer, v interface{}, depth int) bool {
-	if depth > 1000 {
-		return false
-	}
-	switch x := v.(type) {
-	case nil:
-		buf.WriteString("null")
-	case bool:
-		buf.WriteString(strconv.FormatBool(x))
-	case json.Number:
-		buf.WriteString(string(x))
-	case float64:
-		buf.WriteString(strconv.FormatFloat(x, 'g', -1, 64))
-	case int64:
-		buf.WriteString(strconv.FormatInt(x, 10))
-	case int:
-		buf.WriteString(strconv.Itoa(x))
-	case string:
-		writeMySQLJSONString(buf, x)
-	case []interface{}:
-		buf.WriteByte('[')
-		for i, e := range x {
-			if i > 0 {
-				buf.WriteString(", ")
-			}
-			if !writeMySQLJSON(buf, e, depth+1) {
-				return false
-			}
-		}
-		buf.WriteByte(']')
-	case map[string]interface{}:
-		keys := make([]string, 0, len(x))
-		for k := range x {
-			keys = append(keys, k)
-		}
-		sort.Slice(keys, func(i, j int) bool {
-			if len(keys[i]) != len(keys[j]) {
-				return len(keys[i]) < len(keys[j])
-			}
-			return keys[i] < keys[j]
-		})
-		buf.WriteByte('{')
-		for i, k := range keys {
-			if i > 0 {
-				buf.WriteString(", ")
-			}
-			writeMySQLJSONString(buf, k)
-			buf.WriteString(": ")
-			if !writeMySQLJSON(buf, x[k], depth+1) {
-				return false
-			}
-		}
-		buf.WriteByte('}')
-	default:
-		return false
-	}
-	return true
-}
-
-func writeMySQLJSONString(buf *bytes.Buffer, s string) {
-	buf.WriteByte('"')
-	for i := 0; i < len(s); {
-		r, size := utf8.DecodeRuneInString(s[i:])
-		switch {
-		case r == '"':
-			buf.WriteString(`\"`)
-		case r == '\\':
-			buf.WriteString(`\\`)
-		case r == '\n':
-			buf.WriteString(`\n`)
-		case r == '\r':
-			buf.WriteString(`\r`)
-		case r == '\t':
-			buf.WriteString(`\t`)
-		case r == '\b':
-			buf.WriteString(`\b`)
-		case r == '\f':
-			buf.WriteString(`\f`)
-		case r < 0x20:
-			buf.WriteString(`\u00`)
-			buf.WriteByte("0123456789abcdef"[r>>4])
-			buf.WriteByte("0123456789abcdef"[r&0xf])
-		default:
-			buf.WriteString(s[i : i+size])
-		}
-		i += size
-	}
-	buf.WriteByte('"')
+	return query.WriteMySQLJSON(buf, v, depth)
 }

@@ -1,0 +1,112 @@
+package query
+
+import (
+	"bytes"
+	"encoding/json"
+	"sort"
+	"strconv"
+	"unicode/utf8"
+)
+
+// WriteMySQLJSON writes v (a decoded JSON value) as MySQL prints JSON:
+// ", " and ": " separators, object keys ordered by length and then by
+// bytes. It reports false for a value that is not JSON.
+func WriteMySQLJSON(buf *bytes.Buffer, v interface{}, depth int) bool {
+	if depth > 1000 {
+		return false
+	}
+	switch x := v.(type) {
+	case nil:
+		buf.WriteString("null")
+	case bool:
+		buf.WriteString(strconv.FormatBool(x))
+	case json.Number:
+		buf.WriteString(string(x))
+	case float64:
+		buf.WriteString(strconv.FormatFloat(x, 'g', -1, 64))
+	case int64:
+		buf.WriteString(strconv.FormatInt(x, 10))
+	case int:
+		buf.WriteString(strconv.Itoa(x))
+	case string:
+		writeMySQLJSONString(buf, x)
+	case []interface{}:
+		buf.WriteByte('[')
+		for i, e := range x {
+			if i > 0 {
+				buf.WriteString(", ")
+			}
+			if !WriteMySQLJSON(buf, e, depth+1) {
+				return false
+			}
+		}
+		buf.WriteByte(']')
+	case map[string]interface{}:
+		keys := make([]string, 0, len(x))
+		for k := range x {
+			keys = append(keys, k)
+		}
+		sort.Slice(keys, func(i, j int) bool {
+			if len(keys[i]) != len(keys[j]) {
+				return len(keys[i]) < len(keys[j])
+			}
+			return keys[i] < keys[j]
+		})
+		buf.WriteByte('{')
+		for i, k := range keys {
+			if i > 0 {
+				buf.WriteString(", ")
+			}
+			writeMySQLJSONString(buf, k)
+			buf.WriteString(": ")
+			if !WriteMySQLJSON(buf, x[k], depth+1) {
+				return false
+			}
+		}
+		buf.WriteByte('}')
+	default:
+		return false
+	}
+	return true
+}
+
+func writeMySQLJSONString(buf *bytes.Buffer, s string) {
+	buf.WriteByte('"')
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		switch {
+		case r == '"':
+			buf.WriteString(`\"`)
+		case r == '\\':
+			buf.WriteString(`\\`)
+		case r == '\n':
+			buf.WriteString(`\n`)
+		case r == '\r':
+			buf.WriteString(`\r`)
+		case r == '\t':
+			buf.WriteString(`\t`)
+		case r == '\b':
+			buf.WriteString(`\b`)
+		case r == '\f':
+			buf.WriteString(`\f`)
+		case r < 0x20:
+			buf.WriteString(`\u00`)
+			buf.WriteByte("0123456789abcdef"[r>>4])
+			buf.WriteByte("0123456789abcdef"[r&0xf])
+		default:
+			buf.WriteString(s[i : i+size])
+		}
+		i += size
+	}
+	buf.WriteByte('"')
+}
+
+// MySQLJSONText is v as MySQL prints it (ok false when v is not a JSON
+// value).
+func MySQLJSONText(v interface{}) (string, bool) {
+	var buf bytes.Buffer
+	if !WriteMySQLJSON(&buf, v, 0) {
+		return "", false
+	}
+	return buf.String(), true
+}

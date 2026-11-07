@@ -155,10 +155,12 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 			if e.AsText {
 				out = append(out, "")
 			} else {
-				out = append(out, "JSON")
+				out = append(out, jsonExtractDecl)
 			}
 		case *query.FunctionCall:
-			if jsonResultFunctions[strings.ToUpper(e.Name)] {
+			if strings.EqualFold(e.Name, "JSON_EXTRACT") {
+				out = append(out, jsonExtractDecl)
+			} else if jsonResultFunctions[strings.ToUpper(e.Name)] {
 				out = append(out, "JSON")
 			} else if typ, ok := minMaxColumnType(e, lookup); ok {
 				// MIN/MAX of a column has the column's type (a DATETIME
@@ -310,7 +312,7 @@ func valueFitsHint(v interface{}, hint string) bool {
 		// JSON columns hold JSON text; JSON functions also return
 		// documents, arrays and scalars as Go values.
 		switch x := v.(type) {
-		case map[string]interface{}, []interface{}, int64, float64, bool:
+		case map[string]interface{}, []interface{}, int64, float64, bool, query.JSONText:
 			return true
 		case string:
 			return true
@@ -736,6 +738,13 @@ func minMaxColumnType(fc *query.FunctionCall, lookup func(qualifier, column stri
 // (temporalHint), keeping the plain hint when they have mixed forms.
 
 const temporalDecl = "\x00TEMPORAL"
+
+// jsonExtractDecl is the declared type of a JSON extraction (col->'$.k',
+// JSON_EXTRACT): JSON whose string values are JSON strings. The engine
+// returns an extracted string as its Go text ('v' for "v"), which the
+// MySQL protocol could not tell from JSON text ("10" read as the number
+// 10); Rows.JSONStringColumns marks these columns so it quotes them.
+const jsonExtractDecl = "JSON EXTRACT"
 
 var temporalResultFunctions = map[string]bool{
 	"DATE": true, "CURDATE": true, "CURRENT_DATE": true, "UTC_DATE": true,

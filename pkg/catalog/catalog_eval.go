@@ -1539,8 +1539,16 @@ func (ctx *EvalContext) EvalJSONPath(jsonVal interface{}, path string, asText bo
 		return nil, nil
 	}
 	if asText {
+		// ->> is JSON_UNQUOTE(JSON_EXTRACT()): a string unquoted, any
+		// other value as MySQL prints its JSON (true, {"x": "1"}).
 		if s, ok := result.(string); ok {
 			return s, nil
+		}
+		if t, ok := result.(query.JSONText); ok {
+			return string(t), nil
+		}
+		if text, ok := query.MySQLJSONText(result); ok {
+			return text, nil
 		}
 		return ValueToStringKey(result), nil
 	}

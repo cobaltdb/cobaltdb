@@ -1597,6 +1597,7 @@ func (c *MySQLClient) sendResultSetFromRows(rows *engine.Rows) error {
 	defs := c.buildColumnDefinitionsForRows(columns, rows)
 	scales := decimalScales(defs)
 	jsonCols := jsonColumns(defs)
+	jsonStringCols := rows.JSONStringColumns()
 	for _, def := range defs {
 		pkt := c.buildColumnDefPacketWithDefinition(def)
 		if err := c.writePacket(pkt, seq); err != nil {
@@ -1632,7 +1633,7 @@ func (c *MySQLClient) sendResultSetFromRows(rows *engine.Rows) error {
 		}
 
 		formatDecimals(row, scales)
-		formatJSONValues(row, jsonCols)
+		formatJSONValues(row, jsonCols, jsonStringCols)
 		pkt := c.buildRowPacket(row)
 		if err := c.writePacket(pkt, seq); err != nil {
 			return err
@@ -2210,7 +2211,9 @@ type stmtCursor struct {
 	colTypes []byte
 	scales   []int  // decimalScales of the columns
 	jsonCols []bool // jsonColumns of the columns
-	pending  []interface{}
+	// jsonStringCols are the JSON extraction columns (Rows.JSONStringColumns).
+	jsonStringCols []bool
+	pending        []interface{}
 }
 
 func (c *MySQLClient) getStmtMap() map[uint32]*preparedStmt {
@@ -2715,6 +2718,7 @@ func (c *MySQLClient) sendBinaryResultSetFromRows(rows *engine.Rows) error {
 	colTypes := columnDefTypes(defs)
 	scales := decimalScales(defs)
 	jsonCols := jsonColumns(defs)
+	jsonStringCols := rows.JSONStringColumns()
 	seq, err := c.sendBinaryResultSetMetadata(defs, c.statusFlags())
 	if err != nil {
 		return err
@@ -2736,7 +2740,7 @@ func (c *MySQLClient) sendBinaryResultSetFromRows(rows *engine.Rows) error {
 			return c.sendErrorPacket(0, "result value too large")
 		}
 		formatDecimals(row, scales)
-		formatJSONValues(row, jsonCols)
+		formatJSONValues(row, jsonCols, jsonStringCols)
 		if err := c.writePacket(c.buildBinaryRowPacket(row, colTypes), seq); err != nil {
 			return err
 		}
@@ -2753,7 +2757,8 @@ func (c *MySQLClient) openStmtCursor(stmt *preparedStmt, rows *engine.Rows) erro
 	columns := rows.Columns()
 	defs := c.buildBinaryColumnDefinitions(columns, rows.ColumnTypeHints())
 	colTypes := columnDefTypes(defs)
-	stmt.cursor = &stmtCursor{rows: rows, colTypes: colTypes, scales: decimalScales(defs), jsonCols: jsonColumns(defs)}
+	stmt.cursor = &stmtCursor{rows: rows, colTypes: colTypes, scales: decimalScales(defs), jsonCols: jsonColumns(defs),
+		jsonStringCols: rows.JSONStringColumns()}
 	return c.sendBinaryResultSetMetadataOnly(defs, c.statusFlags()|MySQLServerStatusCursorExists)
 }
 
@@ -3083,7 +3088,7 @@ func (c *MySQLClient) handleStmtFetch(data []byte) error {
 			return c.sendErrorPacket(0, "result value too large")
 		}
 		formatDecimals(row, stmt.cursor.scales)
-		formatJSONValues(row, stmt.cursor.jsonCols)
+		formatJSONValues(row, stmt.cursor.jsonCols, stmt.cursor.jsonStringCols)
 		if err := c.writePacket(c.buildBinaryRowPacket(row, stmt.cursor.colTypes), seq); err != nil {
 			return err
 		}

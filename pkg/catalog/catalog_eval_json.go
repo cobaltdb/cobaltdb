@@ -132,7 +132,32 @@ func evaluateJSONFunction(funcName string, args []interface{}) (interface{}, err
 			}
 		}
 
-		return JSONExtract(jsonData, path)
+		if len(args) == 2 {
+			return JSONExtract(jsonData, path)
+		}
+		// Several paths: an array of the values found, in path order
+		// (NULL when none is found), as in MySQL.
+		var found []interface{}
+		for _, p := range args[1:] {
+			if p == nil {
+				return nil, nil
+			}
+			v, err := JSONExtract(jsonData, ValueToStringKey(p))
+			if err != nil {
+				return nil, err
+			}
+			if v == nil {
+				continue
+			}
+			if t, ok := v.(query.JSONText); ok && t == "null" {
+				v = nil // a JSON null inside the array
+			}
+			found = append(found, v)
+		}
+		if found == nil {
+			return nil, nil
+		}
+		return found, nil
 
 	case "JSON_SET":
 		if len(args) < 3 {
@@ -286,6 +311,16 @@ func evaluateJSONFunction(funcName string, args []interface{}) (interface{}, err
 			// MySQL: NULL, so JSON_UNQUOTE(JSON_EXTRACT(doc, missing path))
 			// stays NULL (Laravel's -> queries read JSON this way).
 			return nil, nil
+		}
+		switch v := args[0].(type) {
+		case query.JSONText:
+			return JSONUnquote(string(v))
+		case bool, float64, int64, map[string]interface{}, []interface{}:
+			// A JSON value from JSON_EXTRACT that is not a string: its
+			// JSON text, as MySQL prints it (true, {"x": "1"}).
+			if text, ok := query.MySQLJSONText(v); ok {
+				return text, nil
+			}
 		}
 		str, ok := jsonArgString(args, 0)
 		if !ok {

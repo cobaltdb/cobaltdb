@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **JSON extraction results match MySQL's text.** Over the MySQL
+  protocol a JSON string extracted with `->` or JSON_EXTRACT is sent
+  quoted even when it reads as JSON (`"10"`, `"[1]"`, `"null"`; they came
+  as the number 10, an array, null), a column holding a JSON null keeps its
+  JSON type (its strings came unquoted), and UNION keeps a type both sides
+  declare. JSON_EXTRACT with several paths returns an array of the values
+  found (it returned the first). `->>` and `JSON_UNQUOTE(JSON_EXTRACT())`
+  of a non-string give its JSON text (`true`, `{"x": "1"}`; they gave 1,
+  NULL or Go text). The embedded API still returns extracted strings
+  unquoted.
+
 - **Predicate precedence and hex literals in conditions follow MySQL.**
   IN, BETWEEN, LIKE, REGEXP and MEMBER OF bind tighter than the
   comparison operators, so `a = b IN (0)` is `a = (b IN (0))`; it was

@@ -322,6 +322,10 @@ func (db *DB) executeCreateTableAsSelect(ctx context.Context, stmt *query.Create
 // otherwise with a type inferred from the values (VARCHAR columns became
 // TEXT and DECIMAL ones REAL).
 func ctasColumnDef(name string, declTypes []string, data [][]interface{}, i int) *query.ColumnDef {
+	if i < len(declTypes) && declTypes[i] == jsonExtractDecl {
+		declTypes = append([]string(nil), declTypes...)
+		declTypes[i] = "JSON"
+	}
 	if i < len(declTypes) && declTypes[i] != "" && !strings.ContainsRune(declTypes[i], 0) {
 		// Parsed under its own name: ENUM and UNSIGNED imply checks that
 		// name the column.

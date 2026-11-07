@@ -1522,10 +1522,22 @@ func (db *DB) executeUnionOnce(ctx context.Context, stmt *query.UnionStmt, args 
 		}
 	}
 
+	// A column keeps the declared type both sides agree on (a JSON
+	// extraction stays one, so its strings are sent quoted).
+	var declTypes []string
+	for i := range columns {
+		if i < len(leftRows.declTypes) && i < len(rightRows.declTypes) && leftRows.declTypes[i] == rightRows.declTypes[i] {
+			if declTypes == nil {
+				declTypes = make([]string, len(columns))
+			}
+			declTypes[i] = leftRows.declTypes[i]
+		}
+	}
 	return &Rows{
-		columns: columns,
-		rows:    combined,
-		pos:     0,
+		columns:   columns,
+		declTypes: declTypes,
+		rows:      combined,
+		pos:       0,
 	}, nil
 }
 

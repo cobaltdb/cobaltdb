@@ -117,6 +117,25 @@ func (r *Rows) Columns() []string {
 // mangled — the binary protocol sent CASE ... THEN 1 ELSE 2.5 END's 2.5 as
 // 2 and 'x' as 0, and clients rejected text-protocol values that did not
 // parse as the declared integer.
+// JSONStringColumns reports the columns that are JSON extractions
+// (col->'$.k', JSON_EXTRACT), whose string values are JSON strings: the
+// MySQL protocol sends them quoted ("v"), as MySQL does.
+func (r *Rows) JSONStringColumns() []bool {
+	if r == nil {
+		return nil
+	}
+	var out []bool
+	for i, t := range r.declTypes {
+		if t == jsonExtractDecl {
+			if out == nil {
+				out = make([]bool, len(r.declTypes))
+			}
+			out[i] = true
+		}
+	}
+	return out
+}
+
 func (r *Rows) ColumnTypeHints() []string {
 	if r == nil || r.closed || len(r.columns) == 0 {
 		return nil
