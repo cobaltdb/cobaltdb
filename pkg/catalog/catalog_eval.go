@@ -404,7 +404,39 @@ func parseFlexibleTime(s string) (time.Time, bool) {
 		}
 	}
 	if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+		// MySQL reads a number of 6, 8, 12 or 14 digits as [YY]YYMMDD
+		// [hhmmss] (DATE_ADD(20240101, INTERVAL 1 DAY) is 2024-01-02);
+		// it was read as Unix seconds (1970-08-23). Other numbers keep
+		// that reading.
+		if t, ok := mysqlDateNumber(s); ok {
+			return t, true
+		}
 		return time.Unix(n, 0).UTC(), true
+	}
+	return time.Time{}, false
+}
+
+// mysqlDateNumber parses the digits of a MySQL date number: YYMMDD,
+// YYYYMMDD, YYMMDDhhmmss or YYYYMMDDhhmmss (two-digit years 70-99 are
+// 19xx, 00-69 20xx). ok is false for another length or an invalid date.
+func mysqlDateNumber(digits string) (time.Time, bool) {
+	if strings.HasPrefix(digits, "-") || strings.HasPrefix(digits, "+") {
+		return time.Time{}, false
+	}
+	if len(digits) == 6 || len(digits) == 12 {
+		century := "20"
+		if digits[:2] >= "70" {
+			century = "19"
+		}
+		digits = century + digits
+	}
+	switch len(digits) {
+	case 8:
+		t, err := time.Parse("20060102", digits)
+		return t, err == nil
+	case 14:
+		t, err := time.Parse("20060102150405", digits)
+		return t, err == nil
 	}
 	return time.Time{}, false
 }

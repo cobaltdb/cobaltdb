@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Date functions read date numbers as MySQL does.** A number passed to
+  a date function was read as Unix seconds: `DATE_ADD(20240101, INTERVAL 1
+  DAY)` gave 1970-08-24, `YEAR(20231231)` 1970. A number of 6, 8, 12 or 14
+  digits is now [YY]YYMMDD[hhmmss], as in MySQL; other numbers keep the old
+  reading.
+
 - **Strings in a boolean context follow MySQL.** A string tested as a
   condition (`WHERE f`, NOT, AND/OR, IF, CASE WHEN, CHECK) was true when not
   empty; MySQL takes the number at its start, so `'0'`, `'abc'`, `'0.0'`
