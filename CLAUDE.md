@@ -1392,7 +1392,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   1146, 1264, 1265, 1406 and 3730 (DROP TABLE of a referenced table) get
   MySQL 8's wording from `mysqlStandardMessage` (bare "table/index not
   found" errors get the statement's name, `nameMissingObject`), which keeps the engine's
-  text when it has an unexpected shape. Foreign key violations are
+  text when it has an unexpected shape. Unnamed CHECKs are t_chk_N
+  among unnamed ones only (`tableChecks`); DROP CHECK finds them by that
+  name (`unnamedTableCheck`) and freezes the others' names
+  (`freezeCheckNames`). Foreign key violations are
   `catalog.ForeignKeyError` (constraint, columns, tables), worded as
   MySQL's 1451/1452 by `ForeignKeyError.MySQLMessage`. CHECK violations are
   `catalog.CheckError` (named like `tableChecks`), sent as 3819 "Check

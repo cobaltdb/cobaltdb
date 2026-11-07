@@ -529,12 +529,31 @@ type checkConstraint struct{ name, clause string }
 func tableChecks(t *TableDef) []checkConstraint {
 	var out []checkConstraint
 	n := 0
+	taken := map[string]bool{}
+	for _, col := range t.Columns {
+		if col.CheckName != "" {
+			taken[strings.ToLower(col.CheckName)] = true
+		}
+	}
+	for _, chk := range t.Checks {
+		if chk.Name != "" {
+			taken[strings.ToLower(chk.Name)] = true
+		}
+	}
 	name := func(given string) string {
-		n++
+		// Only unnamed constraints take a number, as in MySQL
+		// (CHECK (a), CONSTRAINT x CHECK (b), CHECK (c) -> t_chk_1, x,
+		// t_chk_2).
 		if given != "" {
 			return given
 		}
-		return fmt.Sprintf("%s_chk_%d", t.Name, n)
+		for {
+			n++
+			// A frozen or user-given name takes its number (freezeCheckNames).
+			if generated := fmt.Sprintf("%s_chk_%d", t.Name, n); !taken[strings.ToLower(generated)] {
+				return generated
+			}
+		}
 	}
 	for _, col := range t.Columns {
 		if clause := declaredCheck(col); clause != "" {

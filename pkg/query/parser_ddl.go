@@ -1938,6 +1938,7 @@ func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 		p.advance()
 		switch {
 		case isKeywordIdentifier(p.current(), "CONSTRAINT") || p.current().Type == TokenCheck:
+			isCheck := p.current().Type == TokenCheck
 			p.advance()
 			name, err := p.alterName("constraint name")
 			if err != nil {
@@ -1945,6 +1946,9 @@ func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 			}
 			stmt.Action = "DROP_CONSTRAINT"
 			stmt.ConstraintName = name
+			if isCheck {
+				stmt.ConstraintType = "CHECK"
+			}
 		case p.current().Type == TokenForeign:
 			p.advance()
 			if _, err := p.expect(TokenKey); err != nil {

@@ -375,6 +375,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **DROP CHECK by generated name; MySQL numbering of unnamed CHECKs.**
+  Unnamed CHECK constraints are shown as t_chk_1, t_chk_2, ..., but
+  `ALTER TABLE t DROP CHECK t_chk_1` did not find them. Named constraints
+  also consumed a number, and dropping one renumbered the rest. Unnamed
+  constraints are now numbered among themselves, can be dropped by those
+  names, and keep their names when another is dropped, as in MySQL.
+  Dropping a column a CHECK reads, and dropping a missing CHECK or
+  constraint, now fail with MySQL's 3959, 3821 and 3940.
 - **Expression defaults with JSON and string functions, and named
   missing-object errors.** `DEFAULT (JSON_ARRAY())`, the only way to give
   a MySQL 8 JSON column a default, made every INSERT relying on it fail

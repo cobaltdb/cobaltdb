@@ -65,6 +65,9 @@ var mysqlSQLStates = map[uint16]string{
 	3140: "22032", // ER_INVALID_JSON_TEXT
 	3159: "HY000", // ER_SECURE_TRANSPORT_REQUIRED
 	3108: "HY000", // ER_DEPENDENT_BY_GENERATED_COLUMN
+	3959: "HY000", // ER_DEPENDENT_BY_CHECK_CONSTRAINT
+	3821: "HY000", // ER_CHECK_CONSTRAINT_NOT_FOUND
+	3940: "HY000", // ER_CONSTRAINT_NOT_FOUND
 	3819: "HY000", // ER_CHECK_CONSTRAINT_VIOLATED
 }
 
@@ -154,6 +157,12 @@ func mysqlErrorCode(err error) uint16 {
 		return 1241
 	case has("has a generated column dependency"):
 		return 3108
+	case has("hence column cannot be dropped or renamed"):
+		return 3959
+	case has("is not found in the table"):
+		return 3821
+	case strings.HasPrefix(strings.ToLower(msg), "constraint '") && strings.HasSuffix(msg, "' does not exist."):
+		return 3940
 	case has("doesn't exist in table"):
 		return 1176
 	case has("cannot truncate a table referenced"):

@@ -672,6 +672,27 @@ func (c *Catalog) DropTableConstraint(tableName, constraintName string) error {
 			return nil
 		}
 	}
+	// Unnamed CHECK constraints are known by the names SHOW CREATE TABLE
+	// and information_schema give them (t_chk_N, tableChecks); DROP CHECK
+	// t_chk_1 found none of them. The remaining ones keep their names, as
+	// in MySQL, where the names are fixed when the constraint is created.
+	if target, ok := unnamedTableCheck(table, constraintName); ok {
+		oldChecks := cloneCheckDefs(table.Checks)
+		freezeCheckNames(table)
+		table.Checks = append(table.Checks[:target], table.Checks[target+1:]...)
+		if err := c.storeTableDef(table); err != nil {
+			table.Checks = oldChecks
+			return err
+		}
+		if c.isCurrentTxnActive() {
+			c.appendUndoEntry(undoEntry{
+				action:    undoAlterChecks,
+				tableName: tableName,
+				oldChecks: oldChecks,
+			})
+		}
+		return nil
+	}
 	for i, check := range table.Checks {
 		if strings.EqualFold(check.Name, constraintName) {
 			oldChecks := cloneCheckDefs(table.Checks)
@@ -1144,31 +1165,46 @@ func renameExpressionColumnReferences(expr query.Expression, oldName, newName st
 	return visitor.changed
 }
 
-func checkConstraintLabel(name string, fallback string) string {
-	if name != "" {
-		return name
-	}
-	return fallback
-}
-
+// ensureColumnNotUsedByCheck refuses to drop a column another column's
+// CHECK or a table-level CHECK reads, with MySQL's 3959 message naming
+// the constraint as SHOW CREATE TABLE does (tableChecks).
 func ensureColumnNotUsedByCheck(table *TableDef, colName string, dropColIdx int) error {
+	names := tableChecks(table)
+	k := 0
+	name := func() string {
+		n := ""
+		if k < len(names) {
+			n = names[k].name
+		}
+		k++
+		return n
+	}
 	for i, col := range table.Columns {
+		if declaredCheck(col) == "" {
+			continue
+		}
+		n := name()
 		if i == dropColIdx || col.Check == nil {
 			continue
 		}
 		if checkExpressionReferencesColumn(col.Check, colName) {
-			return fmt.Errorf("cannot drop column %s.%s: referenced by CHECK constraint %s", table.Name, colName, checkConstraintLabel(col.CheckName, col.Name))
+			return checkUsesColumnError(n, colName)
 		}
 	}
-	for i, check := range table.Checks {
+	for _, check := range table.Checks {
+		n := name()
 		if check.Check == nil {
 			continue
 		}
 		if checkExpressionReferencesColumn(check.Check, colName) {
-			return fmt.Errorf("cannot drop column %s.%s: referenced by CHECK constraint %s", table.Name, colName, checkConstraintLabel(check.Name, fmt.Sprintf("#%d", i+1)))
+			return checkUsesColumnError(n, colName)
 		}
 	}
 	return nil
+}
+
+func checkUsesColumnError(name, column string) error {
+	return fmt.Errorf("Check constraint '%s' uses column '%s', hence column cannot be dropped or renamed.", name, column) //nolint:staticcheck // MySQL's message (3959)
 }
 
 func renameCheckColumnReferences(table *TableDef, oldName, newName string) bool {
@@ -3236,3 +3272,42 @@ func (c *Catalog) RenameIndex(table, oldName, newName string) error {
 
 // triggerDepthKey carries the trigger recursion depth of a statement.
 type triggerDepthKey struct{}
+
+// unnamedTableCheck returns the position in t.Checks of the unnamed
+// table-level CHECK that tableChecks names name.
+func unnamedTableCheck(t *TableDef, name string) (int, bool) {
+	names := tableChecks(t)
+	k := 0
+	for _, col := range t.Columns {
+		if declaredCheck(col) != "" {
+			k++
+		}
+	}
+	for j, chk := range t.Checks {
+		if k+j < len(names) && chk.Name == "" && strings.EqualFold(names[k+j].name, name) {
+			return j, true
+		}
+	}
+	return 0, false
+}
+
+// freezeCheckNames gives every unnamed CHECK of t the name tableChecks
+// gives it now, so removing one does not renumber the others.
+func freezeCheckNames(t *TableDef) {
+	names := tableChecks(t)
+	k := 0
+	for i := range t.Columns {
+		if declaredCheck(t.Columns[i]) != "" {
+			if t.Columns[i].CheckName == "" && k < len(names) {
+				t.Columns[i].CheckName = names[k].name
+			}
+			k++
+		}
+	}
+	for j := range t.Checks {
+		if t.Checks[j].Name == "" && k < len(names) {
+			t.Checks[j].Name = names[k].name
+		}
+		k++
+	}
+}

@@ -516,6 +516,13 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 		}
 	case "DROP_CONSTRAINT":
 		if err := db.catalog.DropTableConstraint(stmt.Table, stmt.ConstraintName); err != nil {
+			if errors.Is(err, catalog.ErrIndexNotFound) {
+				// MySQL's 3821 (DROP CHECK) and 3940 (DROP CONSTRAINT).
+				if stmt.ConstraintType == "CHECK" {
+					return Result{}, fmt.Errorf("Check constraint '%s' is not found in the table.", stmt.ConstraintName) //nolint:staticcheck // MySQL's message
+				}
+				return Result{}, fmt.Errorf("Constraint '%s' does not exist.", stmt.ConstraintName) //nolint:staticcheck // MySQL's message
+			}
 			return Result{}, err
 		}
 	case "ENABLE_RLS":
