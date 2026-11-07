@@ -1192,6 +1192,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **FORMAT locales; LCASE/UCASE.** `FORMAT(x, d, locale)` uses the
+  locale's decimal point, thousands separator and grouping (MySQL 8.4's
+  table: de_DE `1.234.567,89`, fr_FR `1234567,89`, ru_RU `1 234 567,89`,
+  en_IN `1,23,45,67,890.5`, ...; unknown locales format as en_US); the
+  locale was ignored. LCASE and UCASE are LOWER and UPPER.
+
 - **GET_FORMAT and STR_TO_DATE %r.** `GET_FORMAT({DATE | TIME | DATETIME |
   TIMESTAMP}, 'USA' | 'JIS' | 'ISO' | 'EUR' | 'INTERNAL')` returns MySQL's
   standard formats (it failed to parse), and STR_TO_DATE reads `%r`

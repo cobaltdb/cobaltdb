@@ -300,6 +300,123 @@ func mysqlFormatNumber(x float64, d int64) string {
 	return b.String()
 }
 
+// numberLocale is how FORMAT(x, d, locale) writes a number: its decimal
+// point, thousands separator (MySQL's bg_BG has a NUL byte, others none)
+// and whether digits group as in India (last three, then pairs).
+type numberLocale struct {
+	decimal   byte
+	thousands string
+	indian    bool
+}
+
+// apply rewrites FORMAT's en_US text ("-1,234.5") for the locale.
+func (l numberLocale) apply(s string) string {
+	neg := strings.HasPrefix(s, "-")
+	s = strings.TrimPrefix(s, "-")
+	intPart, frac := s, ""
+	if i := strings.IndexByte(s, '.'); i >= 0 {
+		intPart, frac = s[:i], s[i+1:]
+	}
+	digits := strings.ReplaceAll(intPart, ",", "")
+	var groups []string
+	for size := 3; len(digits) > size; {
+		groups = append([]string{digits[len(digits)-size:]}, groups...)
+		digits = digits[:len(digits)-size]
+		if l.indian {
+			size = 2
+		}
+	}
+	groups = append([]string{digits}, groups...)
+	var b strings.Builder
+	if neg {
+		b.WriteByte('-')
+	}
+	b.WriteString(strings.Join(groups, l.thousands))
+	if frac != "" {
+		b.WriteByte(l.decimal)
+		b.WriteString(frac)
+	}
+	return b.String()
+}
+
+// mysqlNumberLocales are the locales whose FORMAT output differs from
+// en_US (MySQL 8.4's results); an unknown locale formats as en_US.
+var mysqlNumberLocales = map[string]numberLocale{
+	// ca_ES de_AT el_GR eu_ES fr_BE fr_CA fr_CH fr_FR fr_LU gl_ES hr_HR it_IT nl_BE nl_NL pl_PL pt_BR pt_PT sl_SI
+	"ca_es": {decimal: ',', thousands: "", indian: false},
+	"de_at": {decimal: ',', thousands: "", indian: false},
+	"el_gr": {decimal: ',', thousands: "", indian: false},
+	"eu_es": {decimal: ',', thousands: "", indian: false},
+	"fr_be": {decimal: ',', thousands: "", indian: false},
+	"fr_ca": {decimal: ',', thousands: "", indian: false},
+	"fr_ch": {decimal: ',', thousands: "", indian: false},
+	"fr_fr": {decimal: ',', thousands: "", indian: false},
+	"fr_lu": {decimal: ',', thousands: "", indian: false},
+	"gl_es": {decimal: ',', thousands: "", indian: false},
+	"hr_hr": {decimal: ',', thousands: "", indian: false},
+	"it_it": {decimal: ',', thousands: "", indian: false},
+	"nl_be": {decimal: ',', thousands: "", indian: false},
+	"nl_nl": {decimal: ',', thousands: "", indian: false},
+	"pl_pl": {decimal: ',', thousands: "", indian: false},
+	"pt_br": {decimal: ',', thousands: "", indian: false},
+	"pt_pt": {decimal: ',', thousands: "", indian: false},
+	"sl_si": {decimal: ',', thousands: "", indian: false},
+	// bg_BG
+	"bg_bg": {decimal: ',', thousands: "\x00", indian: false},
+	// cs_CZ es_CR et_EE fi_FI lv_LV mk_MK ru_RU sk_SK sv_FI sv_SE
+	"cs_cz": {decimal: ',', thousands: " ", indian: false},
+	"es_cr": {decimal: ',', thousands: " ", indian: false},
+	"et_ee": {decimal: ',', thousands: " ", indian: false},
+	"fi_fi": {decimal: ',', thousands: " ", indian: false},
+	"lv_lv": {decimal: ',', thousands: " ", indian: false},
+	"mk_mk": {decimal: ',', thousands: " ", indian: false},
+	"ru_ru": {decimal: ',', thousands: " ", indian: false},
+	"sk_sk": {decimal: ',', thousands: " ", indian: false},
+	"sv_fi": {decimal: ',', thousands: " ", indian: false},
+	"sv_se": {decimal: ',', thousands: " ", indian: false},
+	// it_CH rm_CH
+	"it_ch": {decimal: ',', thousands: "'", indian: false},
+	"rm_ch": {decimal: ',', thousands: "'", indian: false},
+	// be_BY da_DK de_BE de_DE de_LU es_AR es_BO es_CL es_CO es_EC es_ES es_PY es_UY es_VE fo_FO hu_HU id_ID is_IS lt_LT mn_MN nb_NO no_NO ro_RO ru_UA sq_AL tr_TR uk_UA vi_VN
+	"be_by": {decimal: ',', thousands: ".", indian: false},
+	"da_dk": {decimal: ',', thousands: ".", indian: false},
+	"de_be": {decimal: ',', thousands: ".", indian: false},
+	"de_de": {decimal: ',', thousands: ".", indian: false},
+	"de_lu": {decimal: ',', thousands: ".", indian: false},
+	"es_ar": {decimal: ',', thousands: ".", indian: false},
+	"es_bo": {decimal: ',', thousands: ".", indian: false},
+	"es_cl": {decimal: ',', thousands: ".", indian: false},
+	"es_co": {decimal: ',', thousands: ".", indian: false},
+	"es_ec": {decimal: ',', thousands: ".", indian: false},
+	"es_es": {decimal: ',', thousands: ".", indian: false},
+	"es_py": {decimal: ',', thousands: ".", indian: false},
+	"es_uy": {decimal: ',', thousands: ".", indian: false},
+	"es_ve": {decimal: ',', thousands: ".", indian: false},
+	"fo_fo": {decimal: ',', thousands: ".", indian: false},
+	"hu_hu": {decimal: ',', thousands: ".", indian: false},
+	"id_id": {decimal: ',', thousands: ".", indian: false},
+	"is_is": {decimal: ',', thousands: ".", indian: false},
+	"lt_lt": {decimal: ',', thousands: ".", indian: false},
+	"mn_mn": {decimal: ',', thousands: ".", indian: false},
+	"nb_no": {decimal: ',', thousands: ".", indian: false},
+	"no_no": {decimal: ',', thousands: ".", indian: false},
+	"ro_ro": {decimal: ',', thousands: ".", indian: false},
+	"ru_ua": {decimal: ',', thousands: ".", indian: false},
+	"sq_al": {decimal: ',', thousands: ".", indian: false},
+	"tr_tr": {decimal: ',', thousands: ".", indian: false},
+	"uk_ua": {decimal: ',', thousands: ".", indian: false},
+	"vi_vn": {decimal: ',', thousands: ".", indian: false},
+	// ar_SA sr_RS
+	"ar_sa": {decimal: '.', thousands: "", indian: false},
+	"sr_rs": {decimal: '.', thousands: "", indian: false},
+	// de_CH
+	"de_ch": {decimal: '.', thousands: "'", indian: false},
+	// en_IN ta_IN te_IN
+	"en_in": {decimal: '.', thousands: ",", indian: true},
+	"ta_in": {decimal: '.', thousands: ",", indian: true},
+	"te_in": {decimal: '.', thousands: ",", indian: true},
+}
+
 // soundex is MySQL's SOUNDEX (no 4-character cap).
 func soundex(s string) string {
 	codes := map[rune]byte{'B': '1', 'F': '1', 'P': '1', 'V': '1', 'C': '2', 'G': '2', 'J': '2', 'K': '2',
@@ -636,7 +753,13 @@ var mysqlMoreHandlers = map[string]functionHandler{
 		if !ok || !ok2 {
 			return nil, nil
 		}
-		return mysqlFormatNumber(x, d), nil
+		out := mysqlFormatNumber(x, d)
+		if len(args) >= 3 && args[2] != nil {
+			if loc, ok := mysqlNumberLocales[strings.ToLower(ValueToStringKey(args[2]))]; ok {
+				out = loc.apply(out)
+			}
+		}
+		return out, nil
 	},
 	"BIT_COUNT": func(args []interface{}) (interface{}, error) {
 		n, ok := argInt(args, 0)

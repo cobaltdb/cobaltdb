@@ -34,9 +34,9 @@ func evaluateStringFunction(funcName string, evalArgs []interface{}) (funcResult
 	switch funcName {
 	case "LENGTH", "LEN":
 		return evalStringLen(evalArgs), true
-	case "UPPER":
+	case "UPPER", "UCASE":
 		return evalStringUpper(evalArgs), true
-	case "LOWER":
+	case "LOWER", "LCASE":
 		return evalStringLower(evalArgs), true
 	case "TRIM", "LTRIM", "RTRIM":
 		return evalStringTrim(funcName, evalArgs), true

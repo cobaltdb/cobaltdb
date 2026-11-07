@@ -2827,12 +2827,12 @@ func evalFunctionCallValue(funcName string, evalArgs []interface{}) (interface{}
 			}
 		}
 		return nil, nil
-	case "UPPER":
+	case "UPPER", "UCASE":
 		if len(evalArgs) == 1 && evalArgs[0] != nil {
 			return toUpperFast(ValueToStringKey(evalArgs[0])), nil
 		}
 		return nil, nil
-	case "LOWER":
+	case "LOWER", "LCASE":
 		if len(evalArgs) == 1 && evalArgs[0] != nil {
 			return toLowerFast(ValueToStringKey(evalArgs[0])), nil
 		}
