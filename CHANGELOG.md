@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **XOR, WITH ... UNION and string negation.** The logical XOR operator
+  was not parsed; `WITH c AS (...) SELECT ... UNION SELECT ...` was a
+  parse error; and unary minus of a string failed where MySQL negates its
+  leading number (`-'3abc'` is -3, `-'x'` is 0). Found by running random
+  SQL against the engine. Date-shaped strings still fail in a numeric
+  context (`-'2024-01-31'`), as in arithmetic.
+
 - **SHOW INDEX ... WHERE.** `SHOW INDEX|INDEXES|KEYS FROM t WHERE
   Key_name = 'x'` (which schema tools use) was a parse error; the condition
   now filters the rows by their columns, as in MySQL.

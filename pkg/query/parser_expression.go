@@ -126,7 +126,25 @@ func (p *Parser) parseBinaryOpLevel(next func() (Expression, error), ops ...Toke
 
 // parseOr parses OR expressions
 func (p *Parser) parseOr() (Expression, error) {
-	return p.parseBinaryOpLevel(p.parseAnd, TokenOr)
+	return p.parseBinaryOpLevel(p.parseXor, TokenOr)
+}
+
+// parseXor parses MySQL's logical XOR, which binds tighter than OR and
+// looser than AND; it becomes the function XOR(a, b).
+func (p *Parser) parseXor() (Expression, error) {
+	left, err := p.parseAnd()
+	if err != nil {
+		return nil, err
+	}
+	for isKeywordIdentifier(p.current(), "XOR") {
+		p.advance()
+		right, err := p.parseAnd()
+		if err != nil {
+			return nil, err
+		}
+		left = &FunctionCall{Name: "XOR", Args: []Expression{left, right}}
+	}
+	return left, nil
 }
 
 // parseAnd parses AND expressions

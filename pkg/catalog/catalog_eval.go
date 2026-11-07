@@ -626,6 +626,11 @@ func (ctx *EvalContext) EvalUnaryExpr(val interface{}, op query.TokenType) (inte
 		if n, ok := negateNumber(val); ok {
 			return n, nil
 		}
+		// A string negates as its leading number, as in arithmetic:
+		// -'3abc' is -3, -'x' is -0 (MySQL; it was an error).
+		if n, ok := negateNumber(arithmeticOperand(val)); ok {
+			return n, nil
+		}
 		return nil, fmt.Errorf("cannot negate non-numeric value")
 	case query.TokenNot:
 		if val == nil {

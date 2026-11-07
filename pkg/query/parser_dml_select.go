@@ -1925,6 +1925,26 @@ func (p *Parser) parseWithCTE() (*SelectStmtWithCTE, error) {
 	if err != nil {
 		return nil, err
 	}
+	switch p.current().Type {
+	case TokenUnion, TokenIntersect, TokenExcept:
+		// WITH c AS (...) SELECT ... UNION SELECT ...: the set operation is
+		// the main query, as SELECT * FROM (<set operation>), whose
+		// branches read the CTEs.
+		setOp, err := p.parseSetOp(selectStmt)
+		if err != nil {
+			return nil, err
+		}
+		alias := p.nextDerivedTableAlias()
+		selectStmt = &SelectStmt{
+			Columns: []Expression{&StarExpr{}},
+			From:    &TableRef{Name: alias, Alias: alias, SubqueryStmt: setOp},
+		}
+		if u, ok := setOp.(*UnionStmt); ok {
+			// The set operation's ORDER BY / LIMIT belong to the whole.
+			selectStmt.OrderBy, selectStmt.Limit, selectStmt.Offset = u.OrderBy, u.Limit, u.Offset
+			u.OrderBy, u.Limit, u.Offset = nil, nil, nil
+		}
+	}
 	stmt.Select = selectStmt
 
 	return stmt, nil

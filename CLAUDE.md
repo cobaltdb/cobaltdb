@@ -756,7 +756,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     `INSERT(str, pos, len, new)` is parsed as a function when the INSERT
     keyword is followed by `(` in an expression. The common MySQL scalar set
     is implemented — see `integration/mysql_compat_functions_test.go`.
-    `FROM DUAL` is dropped by the parser (`isDualContinuation` keeps a
+    Logical `a XOR b` parses (between OR and AND,
+    `parseXor`) to the function XOR. A CTE's main query may be a set
+    operation (`WITH c AS (...) SELECT ... UNION ...`, wrapped as SELECT * FROM
+    (set operation) in `parseWithCTE`). `FROM DUAL` is dropped by the parser (`isDualContinuation` keeps a
     real table named dual usable in joins); `REGEXP_SUBSTR`/`REGEXP_INSTR`
     live in `catalog_eval_regexp_mysql.go` (character positions, match
     types i/c/m/n). Hex and bit-value literals (`0x41`, `x'41'`,

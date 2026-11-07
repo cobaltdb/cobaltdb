@@ -289,6 +289,20 @@ var mysqlCompatHandlers = map[string]functionHandler{
 
 	// ---- NULL handling ----
 
+	// XOR(a, b) is the logical XOR operator (parseXor): NULL when either
+	// side is NULL, else whether exactly one side is true.
+	"XOR": func(args []interface{}) (interface{}, error) {
+		if len(args) != 2 {
+			return nil, fmt.Errorf("XOR requires 2 arguments")
+		}
+		if args[0] == nil || args[1] == nil {
+			return nil, nil
+		}
+		if toBool(args[0]) != toBool(args[1]) {
+			return int64(1), nil
+		}
+		return int64(0), nil
+	},
 	"ISNULL": func(args []interface{}) (interface{}, error) {
 		if len(args) < 1 {
 			return nil, fmt.Errorf("ISNULL requires 1 argument")
