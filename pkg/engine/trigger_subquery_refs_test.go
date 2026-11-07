@@ -99,3 +99,58 @@ func testTriggerSubqueries(t *testing.T, disk, multiRow bool) {
 		}
 	}
 }
+
+// Row triggers fire as each row is written, as in MySQL: a trigger
+// reading the table sees the rows the statement wrote before it. AFTER
+// UPDATE triggers of a multi-row UPDATE used to run after every row was
+// written. The log is MySQL 8.4's. (BEFORE UPDATE triggers still all run
+// before the first row is written.)
+func TestRowTriggersFireRowByRow(t *testing.T) {
+	for _, disk := range []bool{false, true} {
+		t.Run(fmt.Sprintf("disk=%v", disk), func(t *testing.T) {
+			ctx := context.Background()
+			path := ":memory:"
+			if disk {
+				path = filepath.Join(t.TempDir(), "t.db")
+			}
+			db, err := Open(path, DefaultOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			for _, q := range []string{
+				"CREATE TABLE o (id INT PRIMARY KEY, cid INT, amt INT)",
+				"CREATE TABLE lg (id INT PRIMARY KEY AUTO_INCREMENT, ev VARCHAR(10), k INT, n INT, s INT)",
+				"INSERT INTO o VALUES (1, 7, 10), (2, 7, 20), (3, 7, 5), (4, 8, 1), (5, 7, 30), (6, 8, 3)",
+				"CREATE TRIGGER o_au AFTER UPDATE ON o FOR EACH ROW INSERT INTO lg (ev, k, n, s) VALUES ('au', NEW.id, (SELECT COUNT(*) FROM o WHERE o.amt > 100), (SELECT SUM(amt) FROM o))",
+				"CREATE TRIGGER o_bd BEFORE DELETE ON o FOR EACH ROW INSERT INTO lg (ev, k, n, s) VALUES ('bd', OLD.id, (SELECT COUNT(*) FROM o), (SELECT SUM(amt) FROM o))",
+				"CREATE TRIGGER o_ad AFTER DELETE ON o FOR EACH ROW INSERT INTO lg (ev, k, n, s) VALUES ('ad', OLD.id, (SELECT COUNT(*) FROM o), (SELECT SUM(amt) FROM o))",
+				"CREATE TRIGGER o_bi BEFORE INSERT ON o FOR EACH ROW INSERT INTO lg (ev, k, n, s) VALUES ('bi', NEW.id, (SELECT COUNT(*) FROM o), (SELECT SUM(amt) FROM o))",
+				"UPDATE o SET amt = amt + 100 WHERE cid = 7",
+				"DELETE FROM o WHERE cid = 8",
+				"INSERT INTO o VALUES (10, 9, 1), (11, 9, 2)",
+			} {
+				if _, err := db.Exec(ctx, q); err != nil {
+					t.Fatal(q, err)
+				}
+			}
+			rows, err := db.Query(ctx, "SELECT ev, k, n, s FROM lg ORDER BY id")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out []string
+			for rows.Next() {
+				var a, b, c, d interface{}
+				if err := rows.Scan(&a, &b, &c, &d); err != nil {
+					t.Fatal(err)
+				}
+				out = append(out, fmt.Sprintf("%v:%v:%v:%v", a, b, c, d))
+			}
+			rows.Close()
+			want := "au:1:1:169 au:2:2:269 au:3:3:369 au:5:4:469 bd:4:6:469 ad:4:5:468 bd:6:5:468 ad:6:4:465 bi:10:4:465 bi:11:5:466"
+			if got := strings.Join(out, " "); got != want {
+				t.Errorf("trigger log\n got %s\nwant %s", got, want)
+			}
+		})
+	}
+}

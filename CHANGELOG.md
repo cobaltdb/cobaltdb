@@ -9,12 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
-- **AFTER INSERT triggers fire row by row.** A multi-row INSERT fired its
-  AFTER INSERT triggers once all its rows were inserted, so a trigger that
-  reads the table (a running count, a log of totals) saw the whole
-  statement's rows at every firing. They now fire right after each row is
-  inserted, as in MySQL. RETURNING is evaluated after them; an error in
-  either still rolls the whole statement back.
+- **AFTER INSERT and AFTER UPDATE triggers fire row by row.** A
+  multi-row INSERT or UPDATE fired its AFTER triggers once all its rows
+  were written, so a trigger that reads the table (a running count, a log
+  of totals) saw the whole statement's rows at every firing. They now fire
+  right after each row is written, as in MySQL. RETURNING is evaluated
+  after them; an error in either still rolls the whole statement back.
+  BEFORE UPDATE triggers still all run before the first row is written.
 
 - **Correlated subqueries on unindexed columns no longer rescan the inner
   table per row.** `UPDATE c SET total = (SELECT SUM(amount) FROM o WHERE

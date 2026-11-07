@@ -1067,7 +1067,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   substitutes qualified NEW.x/OLD.x only, as MySQL scopes them). Row
   triggers fire per row as in MySQL: AFTER INSERT runs right after each
   row of a multi-row INSERT (in the insert loops; `fireAfterInsertTriggers`
-  on the direct path), not once all rows are in. BEFORE INSERT triggers run right
+  on the direct path), AFTER UPDATE right after each row's write (the
+  `after` hook of `bufferUpdateEntries`/`applyUpdateEntries`), DELETE
+  triggers around each row. Unlike MySQL, every BEFORE UPDATE trigger
+  of a statement runs before its first row is written (the rows are
+  validated after their triggers, before any write). BEFORE INSERT triggers run right
   after `buildInsertRow`, before validation and encoding, on a copy of the
   row (trigger bodies reuse `ts.rowBuf`); BEFORE UPDATE triggers run after
   the scan, which then skips the row's NOT NULL/type/CHECK checks

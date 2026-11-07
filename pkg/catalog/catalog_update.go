@@ -172,22 +172,21 @@ func (c *Catalog) Update(ctx context.Context, stmt *query.UpdateStmt, args []int
 		}
 	}
 
-	if err := c.bufferUpdateEntries(table, stmt, entries, ts); err != nil {
+	var afterRow func(*updateEntry) error
+	if len(snap.triggers) > 0 {
+		afterRow = func(e *updateEntry) error {
+			if trigErr := c.executeTriggersList(ctx, snap.triggers, "UPDATE", "AFTER", e.newRow, e.oldRow, table.Columns); trigErr != nil {
+				return fmt.Errorf("AFTER UPDATE trigger failed: %w", trigErr)
+			}
+			return nil
+		}
+	}
+	if err := c.bufferUpdateEntries(table, stmt, entries, ts, afterRow); err != nil {
 		if ts != nil {
 			ts.pendingWrites = ts.pendingWrites[:pendingWriteStartPos]
 			rebuildPendingWriteMap(ts)
 		}
 		return 0, rowsAffected, err
-	}
-	// Execute AFTER UPDATE triggers (per-row)
-	for _, entry := range entries {
-		if trigErr := c.executeTriggersList(ctx, snap.triggers, "UPDATE", "AFTER", entry.newRow, entry.oldRow, table.Columns); trigErr != nil {
-			if ts != nil {
-				ts.pendingWrites = ts.pendingWrites[:pendingWriteStartPos]
-				rebuildPendingWriteMap(ts)
-			}
-			return 0, rowsAffected, fmt.Errorf("AFTER UPDATE trigger failed: %w", trigErr)
-		}
 	}
 
 	c.invalidateQueryCache(stmt.Table)
@@ -994,9 +993,20 @@ func (c *Catalog) applyUpdateIndexes(
 	returningRows [][]interface{},
 	returningCols []string,
 ) error {
-	// Apply collected updates
+	// Apply collected updates; each row's AFTER UPDATE triggers run right
+	// after its write. A trigger error rolls the statement back like any
+	// write error (pending writes truncated, or applyUpdateEntries' undo).
+	var afterRow func(*updateEntry) error
+	if len(c.getTriggersForTableLocked(stmt.Table, "UPDATE")) > 0 {
+		afterRow = func(e *updateEntry) error {
+			if trigErr := c.executeTriggers(ctx, stmt.Table, "UPDATE", "AFTER", e.newRow, e.oldRow, table.Columns); trigErr != nil {
+				return fmt.Errorf("AFTER UPDATE trigger failed: %w", trigErr)
+			}
+			return nil
+		}
+	}
 	if useBuffer {
-		if err := c.bufferUpdateEntries(table, stmt, entries, ts); err != nil {
+		if err := c.bufferUpdateEntries(table, stmt, entries, ts, afterRow); err != nil {
 			if ts != nil {
 				ts.pendingWrites = ts.pendingWrites[:pendingWriteStartPos]
 				rebuildPendingWriteMap(ts)
@@ -1004,22 +1014,8 @@ func (c *Catalog) applyUpdateIndexes(
 			return err
 		}
 	} else {
-		if err := c.applyUpdateEntries(ctx, table, stmt, entries, ts, txnActive); err != nil {
+		if err := c.applyUpdateEntries(ctx, table, stmt, entries, ts, txnActive, afterRow); err != nil {
 			return err
-		}
-	}
-	// Execute AFTER UPDATE triggers (per-row)
-	for _, entry := range entries {
-		if trigErr := c.executeTriggers(ctx, stmt.Table, "UPDATE", "AFTER", entry.newRow, entry.oldRow, table.Columns); trigErr != nil {
-			if useBuffer {
-				if ts != nil {
-					ts.pendingWrites = ts.pendingWrites[:pendingWriteStartPos]
-					rebuildPendingWriteMap(ts)
-				}
-			} else if rbErr := c.rollbackAppliedUpdateEntries(table, stmt.Table, entries); rbErr != nil {
-				return fmt.Errorf("AFTER UPDATE trigger failed: %w; rollback failed: %v", trigErr, rbErr)
-			}
-			return fmt.Errorf("AFTER UPDATE trigger failed: %w", trigErr)
 		}
 	}
 
@@ -1610,7 +1606,7 @@ func (c *Catalog) updateRowLocked(tableName string, pkValue interface{}, row map
 // applyUpdateEntries applies collected update entries: re-encodes rows, handles
 // PK changes, enforces FK constraints, logs to WAL, updates indexes, and records
 // undo log entries.
-func (c *Catalog) applyUpdateEntries(ctx context.Context, table *TableDef, stmt *query.UpdateStmt, entries []updateEntry, ts *catalogTxnState, txnActive bool) error {
+func (c *Catalog) applyUpdateEntries(ctx context.Context, table *TableDef, stmt *query.UpdateStmt, entries []updateEntry, ts *catalogTxnState, txnActive bool, after func(*updateEntry) error) error {
 	pkColIdx := -1
 	if len(table.PrimaryKey) > 0 {
 		pkColIdx = table.GetColumnIndex(table.PrimaryKey[0])
@@ -1757,6 +1753,11 @@ func (c *Catalog) applyUpdateEntries(ctx context.Context, table *TableDef, stmt 
 			})
 		}
 		appliedEntries = append(appliedEntries, *entry)
+		if after != nil {
+			if err := after(entry); err != nil {
+				return rollbackApplied(err, nil)
+			}
+		}
 	}
 	return nil
 }
@@ -2264,7 +2265,11 @@ func (c *Catalog) bufferUpdateEntry(table *TableDef, stmt *query.UpdateStmt, ent
 
 // bufferUpdateEntries buffers updated rows and their index mutations for
 // commit-time application in MVCC buffered mode.
-func (c *Catalog) bufferUpdateEntries(table *TableDef, stmt *query.UpdateStmt, entries []updateEntry, ts *catalogTxnState) error {
+// bufferUpdateEntries buffers each entry's write; after, when not nil,
+// runs right after each row's write (AFTER UPDATE triggers fire row by
+// row, as in MySQL, so a trigger reading the table sees the rows updated
+// so far).
+func (c *Catalog) bufferUpdateEntries(table *TableDef, stmt *query.UpdateStmt, entries []updateEntry, ts *catalogTxnState, after func(*updateEntry) error) error {
 	fke := NewForeignKeyEnforcer(c)
 	untrackReferenceRows := fke.trackUpdatingReferenceRows(stmt.Table, entries)
 	defer untrackReferenceRows()
@@ -2286,6 +2291,11 @@ func (c *Catalog) bufferUpdateEntries(table *TableDef, stmt *query.UpdateStmt, e
 		}
 		if _, _, err := c.bufferUpdateEntry(table, stmt, &entry, ts); err != nil {
 			return err
+		}
+		if after != nil {
+			if err := after(&entry); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
