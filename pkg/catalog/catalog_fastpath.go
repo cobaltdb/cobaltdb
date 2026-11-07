@@ -478,14 +478,14 @@ func (cat *Catalog) trySimpleAggregateFastPath(stmt *query.SelectStmt, args []in
 				if !states[i].hasVal {
 					states[i].genVal = val
 					states[i].hasVal = true
-				} else if compareValues(val, states[i].genVal) < 0 {
+				} else if minMaxCompare(columnFolds(&table.Columns[spec.colIdx]), val, states[i].genVal) < 0 {
 					states[i].genVal = val
 				}
 			case "MAX":
 				if !states[i].hasVal {
 					states[i].genVal = val
 					states[i].hasVal = true
-				} else if compareValues(val, states[i].genVal) > 0 {
+				} else if minMaxCompare(columnFolds(&table.Columns[spec.colIdx]), val, states[i].genVal) > 0 {
 					states[i].genVal = val
 				}
 			}

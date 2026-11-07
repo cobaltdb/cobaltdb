@@ -2130,7 +2130,7 @@ func (c *Catalog) computeJoinGroupAggregates(stmt *query.SelectStmt, selectCols 
 				if firstAggErr != nil {
 					return nil, firstAggErr
 				}
-				resultRow[i] = computeAggregateValue(c.selectColInfoWithGroupConcatSeparator(ci, aggregateRows, allColumns, args), values, aggregateRows)
+				resultRow[i] = computeAggregateValue(c.withMinMaxFold(c.selectColInfoWithGroupConcatSeparator(ci, aggregateRows, allColumns, args), allColumns), values, aggregateRows)
 			} else {
 				colIdx := -1
 				// An expression's name is its alias; looking it up as a
@@ -2290,7 +2290,7 @@ func computeAggregateValue(ci selectColInfo, values []interface{}, groupRows [][
 		var minVal interface{}
 		for _, v := range values {
 			if v != nil {
-				if minVal == nil || compareValues(v, minVal) < 0 {
+				if minVal == nil || minMaxCompare(ci.folds, v, minVal) < 0 {
 					minVal = v
 				}
 			}
@@ -2300,7 +2300,7 @@ func computeAggregateValue(ci selectColInfo, values []interface{}, groupRows [][
 		var maxVal interface{}
 		for _, v := range values {
 			if v != nil {
-				if maxVal == nil || compareValues(v, maxVal) > 0 {
+				if maxVal == nil || minMaxCompare(ci.folds, v, maxVal) > 0 {
 					maxVal = v
 				}
 			}
@@ -2933,11 +2933,12 @@ func (cat *Catalog) computeViewAggregate(fn string, fc *query.FunctionCall, rows
 		return acc.average(count), nil
 	case "MIN":
 		var minVal interface{}
+		folds := cat.argFolds(fc, columns)
 		for _, row := range aggregateRows {
 			if len(fc.Args) > 0 {
 				val, err := evaluateExpression(cat, row, columns, fc.Args[0], args)
 				if err == nil && val != nil {
-					if minVal == nil || compareValues(val, minVal) < 0 {
+					if minVal == nil || minMaxCompare(folds, val, minVal) < 0 {
 						minVal = val
 					}
 				}
@@ -2946,11 +2947,12 @@ func (cat *Catalog) computeViewAggregate(fn string, fc *query.FunctionCall, rows
 		return minVal, nil
 	case "MAX":
 		var maxVal interface{}
+		folds := cat.argFolds(fc, columns)
 		for _, row := range aggregateRows {
 			if len(fc.Args) > 0 {
 				val, err := evaluateExpression(cat, row, columns, fc.Args[0], args)
 				if err == nil && val != nil {
-					if maxVal == nil || compareValues(val, maxVal) > 0 {
+					if maxVal == nil || minMaxCompare(folds, val, maxVal) > 0 {
 						maxVal = val
 					}
 				}

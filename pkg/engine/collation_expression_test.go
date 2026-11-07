@@ -147,3 +147,59 @@ func TestGroupedPositionalOrderByFolds(t *testing.T) {
 		t.Errorf("groups\n got %s\nwant %s", got, want)
 	}
 }
+
+// MIN and MAX of a case-insensitive argument compare under its collation
+// in MySQL: MAX over 'apple' and 'Banana' is 'Banana' and MIN over
+// 'apple' and 'äpfel' is 'äpfel'; byte-wise CobaltDB returned 'apple'.
+// Single-table (fast path), grouped, joined and derived aggregates;
+// a _bin column stays byte-wise. Results are MySQL 8.4's.
+func TestMinMaxFoldCaseInsensitive(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, q := range []string{
+		"CREATE TABLE f (id INT PRIMARY KEY, g INT, s VARCHAR(20) COLLATE utf8mb4_0900_ai_ci, b VARCHAR(20) COLLATE utf8mb4_bin)",
+		"INSERT INTO f VALUES (1,1,'apple','apple'),(2,1,'Banana','Banana'),(3,2,'cherry','cherry'),(4,2,'Apricot','Apricot'),(5,2,'äpfel','äpfel')",
+	} {
+		if _, err := db.Exec(ctx, q); err != nil {
+			t.Fatal(q, err)
+		}
+	}
+	for _, c := range []struct{ sql, want string }{
+		{"SELECT MIN(s), MAX(s), MIN(b), MAX(b) FROM f", "äpfel cherry Apricot äpfel"},
+		{"SELECT g, MIN(s), MAX(s) FROM f GROUP BY g ORDER BY g", "1 apple Banana|2 äpfel cherry"},
+		{"SELECT MAX(UPPER(s)), MIN(LOWER(s)) FROM f", "CHERRY äpfel"},
+		{"SELECT f2.g, MAX(f.s) FROM f JOIN f f2 ON f2.id = f.id GROUP BY f2.g ORDER BY f2.g", "1 Banana|2 cherry"},
+		{"SELECT MAX(t.s), MIN(t.s) FROM (SELECT s FROM f) t", "cherry äpfel"},
+		{"SELECT MAX(s) FROM f WHERE g = 1", "Banana"},
+	} {
+		rows, err := db.Query(ctx, c.sql)
+		if err != nil {
+			t.Fatal(c.sql, err)
+		}
+		cols := rows.Columns()
+		var out []string
+		for rows.Next() {
+			vals := make([]interface{}, len(cols))
+			ptrs := make([]interface{}, len(cols))
+			for i := range vals {
+				ptrs[i] = &vals[i]
+			}
+			if err := rows.Scan(ptrs...); err != nil {
+				t.Fatal(err)
+			}
+			parts := make([]string, len(vals))
+			for i, v := range vals {
+				parts[i] = fmt.Sprint(v)
+			}
+			out = append(out, strings.Join(parts, " "))
+		}
+		rows.Close()
+		if got := strings.Join(out, "|"); got != c.want {
+			t.Errorf("%s\n got %s\nwant %s", c.sql, got, c.want)
+		}
+	}
+}

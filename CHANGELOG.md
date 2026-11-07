@@ -22,9 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   'apple'` matches, DISTINCT of such an expression folds, and ORDER BY of
   joined, grouped (ORDER BY 1 included) and derived results (derived tables, views,
   information_schema, whose columns are case-insensitive as in MySQL)
-  sorts case-insensitively, as in MySQL. IN
-  (SELECT ...), MIN/MAX, UNION and GROUP_CONCAT(DISTINCT) still compare
-  byte-wise.
+  sorts case-insensitively, as in MySQL. MIN and MAX compare under the argument's collation too (MAX over
+  'apple' and 'Banana' is 'Banana'). IN (SELECT ...), window MIN/MAX, UNION
+  and GROUP_CONCAT(DISTINCT) still compare byte-wise.
 
 - **LIKE escapes with a backslash, as in MySQL.** LIKE had no default
   escape character and the lexer read `'\%'` as `'%'`, so `LIKE '%\%%'`

@@ -725,9 +725,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     (`applyOuterQueryProjection`) folds a case-insensitive sort key
     (`markOrderByFolds`; information_schema columns are utf8mb4_general_ci,
     as MySQL's are, while some table folds), and single-table DISTINCT/ORDER BY folds
-    expression columns too (`markFoldingSelectColsExprs`). Not folded:
-    `IN (SELECT ...)`, MIN/MAX, UNION de-duplication, GROUP_CONCAT(DISTINCT)
-    and DISTINCT of joins and grouped queries.
+    expression columns too (`markFoldingSelectColsExprs`). MIN/MAX of a case-insensitive argument compare folded and return
+    the value found (`minMaxCompare`; single-table fast path, grouped,
+    joined and derived aggregates). Not folded: `IN (SELECT ...)`, window
+    MIN/MAX, UNION de-duplication, GROUP_CONCAT(DISTINCT) and DISTINCT of
+    joins and grouped queries.
     `Options.DefaultCollation` (server `-default-collation`, `[storage]
     default_collation`; `Catalog.SetDefaultCollation`) is the default of
     tables created without COLLATE/CHARSET; "" keeps them byte-wise.

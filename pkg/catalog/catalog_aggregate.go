@@ -305,7 +305,7 @@ func (c *Catalog) computeGroupResultRows(groups map[string][][]interface{}, grou
 				if firstAggErr != nil {
 					return nil, firstAggErr
 				}
-				resultRow[i] = computeAggregateValue(c.selectColInfoWithGroupConcatSeparator(ci, aggregateRows, table.Columns, args), values, aggregateRows)
+				resultRow[i] = computeAggregateValue(c.withMinMaxFold(c.selectColInfoWithGroupConcatSeparator(ci, aggregateRows, table.Columns, args), table.Columns), values, aggregateRows)
 				if ci.aggregateType == "GROUP_CONCAT" && resultRow[i] != nil {
 					if joined, ok := resultRow[i].(string); ok && len(joined) > maxStringResultLen {
 						resultRow[i] = joined[:maxStringResultLen]
@@ -609,6 +609,10 @@ func (c *Catalog) computeAggregatesForExpr(expr query.Expression, groupRows [][]
 		}
 		if firstAggErr != nil {
 			return nil, firstAggErr
+		}
+		if fn := toUpperFast(fc.Name); (fn == "MIN" || fn == "MAX") && c.argFolds(fc, exprColumns) {
+			aggResults[fc] = minMaxFolded(fn, values)
+			continue
 		}
 		aggResults[fc] = reduceBasicAggregateWithSeparator(toUpperFast(fc.Name), values, len(aggregateRows), isCountStar, fc.Distinct, c.groupConcatSeparatorForRows(fc, aggregateRows, exprColumns, args))
 	}
@@ -1866,4 +1870,60 @@ func replaceAggregatesInExpr(expr query.Expression, aggResults map[*query.Functi
 	default:
 		return e
 	}
+}
+
+// MIN and MAX of a case-insensitive argument compare folded values and
+// return the value found, as MySQL does: MAX(name) over 'apple' and
+// 'Banana' is 'Banana', where a byte-wise comparison gave 'apple'.
+
+// minMaxCompare is compareValues, on folded values when fold is set.
+func minMaxCompare(fold bool, a, b interface{}) int {
+	if fold {
+		return compareValues(foldValue(a), foldValue(b))
+	}
+	return compareValues(a, b)
+}
+
+// minMaxFolded reduces values to their MIN or MAX under folding.
+func minMaxFolded(fn string, values []interface{}) interface{} {
+	var best interface{}
+	for _, v := range values {
+		if v == nil {
+			continue
+		}
+		cmp := 0
+		if best != nil {
+			cmp = minMaxCompare(true, v, best)
+		}
+		if best == nil || (fn == "MIN" && cmp < 0) || (fn == "MAX" && cmp > 0) {
+			best = v
+		}
+	}
+	return best
+}
+
+// argFolds reports whether fc's first argument compares case-insensitively
+// over columns.
+func (c *Catalog) argFolds(fc *query.FunctionCall, columns []ColumnDef) bool {
+	if fc == nil || len(fc.Args) == 0 || !c.foldingCollations.Load() {
+		return false
+	}
+	_, folds := (&EvalContext{Catalog: c, Columns: columns}).operandCollation(fc.Args[0])
+	return folds
+}
+
+// withMinMaxFold marks a MIN/MAX aggregate column folding when its
+// argument has a case-insensitive collation (computeAggregateValue).
+func (c *Catalog) withMinMaxFold(ci selectColInfo, columns []ColumnDef) selectColInfo {
+	if (ci.aggregateType != "MIN" && ci.aggregateType != "MAX") || !c.foldingCollations.Load() {
+		return ci
+	}
+	expr := ci.aggregateExpr
+	if expr == nil && ci.aggregateCol != "" && ci.aggregateCol != "*" {
+		expr = &query.Identifier{Name: ci.aggregateCol}
+	}
+	if expr != nil {
+		_, ci.folds = (&EvalContext{Catalog: c, Columns: columns}).operandCollation(expr)
+	}
+	return ci
 }
