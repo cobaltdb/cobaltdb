@@ -690,7 +690,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     latin1_swedish_ci become utf8mb4_general_ci). A comparison folds
     (lowercase, Latin accents stripped; NO PAD, 'ß' distinct, dotless 'ı'
     folded to 'i' while MySQL's 0900_ai_ci keeps it a letter of its own
-    after 'i': one folding serves every _ci collation) when an
+    after 'i': one folding serves every _ci collation). Every collation
+    compares NO PAD (trailing spaces count: 'a' <> 'a '), as MySQL 8's
+    0900 collations do; MySQL's utf8mb4_bin and utf8mb4_general_ci are PAD
+    SPACE ('a' = 'a ', and a UNIQUE index rejects 'a ' next to 'a'), which
+    CobaltDB does not emulate when an
     operand is a folding column or says `COLLATE x_ci`; `BINARY x` and
     `COLLATE utf8mb4_bin` force byte-wise. Both parse to the function
     `query.CollateFunction`. Folding is applied by `BinaryExpr`, `InExpr`
