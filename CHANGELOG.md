@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **JSON values compare and sort as JSON.** A comparison or IN list with
+  a JSON operand (`col->'$.k'`, JSON_EXTRACT, JSON-returning functions,
+  `CAST(... AS JSON)`) converts the other operand to JSON and orders
+  different JSON types as MySQL does (BOOLEAN > ARRAY > OBJECT > STRING >
+  numbers > null): JSON `true = 1` is false, `"v" > 0` is true, `1 = '1'`
+  is false and `true = TRUE` is true; they compared the Go values. Such a
+  value used as a condition (WHERE, AND, OR, NOT, IS TRUE) is true unless
+  it is the number 0, and ORDER BY of one uses the JSON order. A plain JSON
+  column reference and MIN/MAX are compared as before.
+
 - **JSON extraction results match MySQL's text.** Over the MySQL
   protocol a JSON string extracted with `->` or JSON_EXTRACT is sent
   quoted even when it reads as JSON (`"10"`, `"[1]"`, `"null"`; they came

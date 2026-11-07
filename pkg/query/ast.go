@@ -1159,6 +1159,19 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
+	if isCollatedComparison(e.Operator) {
+		if v, ok := jsonComparison(e.Operator, e.Left, e.Right, left, right); ok {
+			return v, nil
+		}
+	}
+	if e.Operator == TokenAnd || e.Operator == TokenOr {
+		if t, ok := JSONConditionValue(e.Left, left); ok {
+			left = t
+		}
+		if t, ok := JSONConditionValue(e.Right, right); ok {
+			right = t
+		}
+	}
 	left, right = NumericHexOperands(e.Operator, e.Left, e.Right, left, right)
 	if ee, ok := ev.(EnumEvaluator); ok {
 		left, right = numericEnumOperands(ee, e.Operator, e.Left, e.Right, left, right)
@@ -1273,6 +1286,11 @@ func (e *UnaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	if h, ok := IsHexLiteral(e.Expr); ok && (e.Operator == TokenMinus || e.Operator == TokenPlus || e.Operator == TokenBitNot || e.Operator == TokenNot) {
 		val = h.HexNumber()
 	}
+	if e.Operator == TokenNot {
+		if t, ok := JSONConditionValue(e.Expr, val); ok {
+			val = t
+		}
+	}
 	return ev.EvalUnaryExpr(val, e.Operator)
 }
 
@@ -1366,6 +1384,11 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	}
 	embedJSONArguments(e.Name, e.Args, args, ev)
 	textOfDecimalArguments(e.Name, e.Args, args, ev)
+	if up := strings.ToUpper(e.Name); (up == "IS_TRUE" || up == "IS_FALSE") && len(args) == 1 && len(e.Args) == 1 {
+		if t, ok := JSONConditionValue(e.Args[0], args[0]); ok {
+			args[0] = t
+		}
+	}
 	if strings.EqualFold(e.Name, "XOR") {
 		for i, a := range e.Args {
 			if h, ok := IsHexLiteral(a); ok && i < len(args) {
@@ -1596,6 +1619,38 @@ func (e *InExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	val, err := e.Expr.Evaluate(ev)
 	if err != nil {
 		return nil, err
+	}
+	if e.Subquery == nil && jsonOperandKind(e.Expr) != 0 {
+		// A JSON value IN (list): JSON equality with each item.
+		if val == nil {
+			return nil, nil
+		}
+		sawNull := false
+		for _, item := range e.List {
+			iv, err := item.Evaluate(ev)
+			if err != nil {
+				return nil, err
+			}
+			eq, ok := jsonComparison(TokenEq, e.Expr, item, val, iv)
+			if !ok {
+				eq, err = ev.EvalBinaryExpr(val, iv, TokenEq)
+				if err != nil {
+					return nil, err
+				}
+			}
+			switch b := eq.(type) {
+			case nil:
+				sawNull = true
+			case bool:
+				if b {
+					return !e.Not, nil
+				}
+			}
+		}
+		if sawNull {
+			return nil, nil
+		}
+		return e.Not, nil
 	}
 	if e.Subquery != nil && e.Compare != 0 {
 		qe, ok := ev.(QuantifiedEvaluator)

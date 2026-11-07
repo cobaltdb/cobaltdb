@@ -1487,8 +1487,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   JSON extractions (`->`, JSON_EXTRACT) are declared `jsonExtractDecl`:
   their Go string values are JSON strings, which the protocol quotes
   (`Rows.JSONStringColumns`, `formatJSONValues`); the canonical writer is
-  `query.WriteMySQLJSON`. JSON comparisons and sorting do not yet follow
-  MySQL's JSON type order.
+  `query.WriteMySQLJSON`. Comparisons, IN lists, conditions and ORDER BY
+  of JSON operands the syntax shows (`->`, JSON_EXTRACT, JSON functions,
+  CAST AS JSON; `query.JSONOperandKind`, `pkg/query/json_compare.go`)
+  follow MySQL's JSON order; plain JSON columns and MIN/MAX do not.
   JSON_OBJECT/JSON_ARRAY (`embedJSONArguments`) and JSON_ARRAYAGG/
   JSON_OBJECTAGG (`evaluateJSONValueArg`) embed a JSON-typed argument
   (`query.jsonTypedExpr`: JSON-text functions, CAST AS JSON, JSON columns

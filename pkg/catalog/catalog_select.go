@@ -1652,11 +1652,16 @@ func (c *Catalog) applyOrderBy(rows [][]interface{}, selectCols []selectColInfo,
 	colIdxs := make([]int, len(orderBy))
 	folds := make([]bool, len(orderBy))
 	enums := make([][]string, len(orderBy))
+	jsonKinds := make([]int, len(orderBy)) // JSON values sort in MySQL's JSON order
 	for obIdx, ob := range orderBy {
 		colIdxs[obIdx] = resolveOrderByColumnIndex(ob.Expr, obIdx, selectCols)
+		jsonKinds[obIdx] = query.JSONOperandKind(ob.Expr)
 		if colIdxs[obIdx] >= 0 && colIdxs[obIdx] < len(selectCols) {
 			folds[obIdx] = selectCols[colIdxs[obIdx]].folds
 			enums[obIdx] = selectCols[colIdxs[obIdx]].enum
+			if jsonKinds[obIdx] == 0 && selectCols[colIdxs[obIdx]].originalExpr != nil {
+				jsonKinds[obIdx] = query.JSONOperandKind(selectCols[colIdxs[obIdx]].originalExpr)
+			}
 		}
 	}
 
@@ -1688,6 +1693,17 @@ func (c *Catalog) applyOrderBy(rows [][]interface{}, selectCols []selectColInfo,
 				return !nullsFirst // j is NULL: i (non-NULL) first iff !nullsFirst
 			}
 
+			if jsonKinds[obIdx] != 0 {
+				if cmp, ok := query.CompareJSONOperands(ai, aj, jsonKinds[obIdx]); ok {
+					if cmp != 0 {
+						if ob.Desc {
+							return cmp > 0
+						}
+						return cmp < 0
+					}
+					continue
+				}
+			}
 			if enums[obIdx] != nil {
 				ai, aj = enumOrdinal(enums[obIdx], ai), enumOrdinal(enums[obIdx], aj)
 			} else if folds[obIdx] {

@@ -1,0 +1,246 @@
+package query
+
+import (
+	"encoding/json"
+	"fmt"
+	"reflect"
+	"strings"
+	"time"
+)
+
+// MySQL compares a JSON value with another value as JSON: the other
+// operand becomes a JSON value (a string a JSON string, a number a JSON
+// number, TRUE/FALSE JSON booleans) and values of different JSON types
+// order by type - BOOLEAN > ARRAY > OBJECT > STRING > numbers > null - so
+// JSON 'true' = 1 is false and JSON "v" > 0 is true. Values of one type
+// compare naturally (strings by bytes, arrays element by element).
+//
+// The JSON operands recognized here are those whose type the syntax
+// shows: col->'$.p', JSON_EXTRACT, the JSON-returning functions and
+// CAST(... AS JSON). A plain JSON column reference is compared as before.
+
+// jsonOperandKind: 0 not JSON, 1 JSON text (a document), 2 an extracted
+// value (a Go string is a JSON string).
+func jsonOperandKind(e Expression) int {
+	switch x := e.(type) {
+	case *JSONPathExpr:
+		if !x.AsText {
+			return 2
+		}
+	case *FunctionCall:
+		name := strings.ToUpper(x.Name)
+		if name == "JSON_EXTRACT" {
+			return 2
+		}
+		if jsonTextFunctions[name] {
+			return 1
+		}
+	case *CastExpr:
+		if strings.EqualFold(x.TypeName, "JSON") {
+			return 1
+		}
+	}
+	return 0
+}
+
+// jsonComparison evaluates left op right as a JSON comparison when an
+// operand is JSON; handled is false otherwise.
+func jsonComparison(op TokenType, le, re Expression, left, right interface{}) (result interface{}, handled bool) {
+	lk, rk := jsonOperandKind(le), jsonOperandKind(re)
+	if lk == 0 && rk == 0 {
+		return nil, false
+	}
+	if left == nil || right == nil {
+		if op == TokenNullSafeEq {
+			return left == nil && right == nil, true
+		}
+		return nil, true
+	}
+	a, ok := toJSONValue(left, lk)
+	if !ok {
+		return nil, false
+	}
+	b, ok := toJSONValue(right, rk)
+	if !ok {
+		return nil, false
+	}
+	c, ordered := compareJSONValues(a, b)
+	switch op {
+	case TokenEq, TokenNullSafeEq:
+		return ordered && c == 0, true
+	case TokenNeq:
+		return !ordered || c != 0, true
+	case TokenLt:
+		return ordered && c < 0, true
+	case TokenLte:
+		return ordered && c <= 0, true
+	case TokenGt:
+		return ordered && c > 0, true
+	case TokenGte:
+		return ordered && c >= 0, true
+	}
+	return nil, false
+}
+
+// toJSONValue converts an operand's value to a decoded JSON value.
+func toJSONValue(v interface{}, kind int) (interface{}, bool) {
+	if t, ok := v.(JSONText); ok {
+		return decodeJSONText(string(t))
+	}
+	switch x := v.(type) {
+	case bool, float64, map[string]interface{}, []interface{}:
+		return x, true
+	case int64:
+		return float64(x), true
+	case int:
+		return float64(x), true
+	case time.Time:
+		return x.Format("2006-01-02 15:04:05"), true
+	}
+	var s string
+	switch x := v.(type) {
+	case string:
+		s = x
+	case []byte:
+		s = string(x)
+	case fmt.Stringer:
+		s = x.String()
+	default:
+		return nil, false
+	}
+	if kind == 1 {
+		return decodeJSONText(s)
+	}
+	return s, true // a SQL string, or an extracted JSON string
+}
+
+func decodeJSONText(s string) (interface{}, bool) {
+	var v interface{}
+	if err := json.Unmarshal([]byte(s), &v); err != nil {
+		return nil, false
+	}
+	if v == nil {
+		return jsonNull{}, true
+	}
+	return v, true
+}
+
+// jsonNull is a JSON null value (distinct from SQL NULL).
+type jsonNull struct{}
+
+// jsonTypeRank orders JSON types as MySQL does.
+func jsonTypeRank(v interface{}) int {
+	switch v.(type) {
+	case nil, jsonNull:
+		return 0
+	case float64:
+		return 1
+	case string:
+		return 2
+	case map[string]interface{}:
+		return 3
+	case []interface{}:
+		return 4
+	case bool:
+		return 5
+	}
+	return -1
+}
+
+// compareJSONValues compares two decoded JSON values; ordered is false
+// for two different objects, which MySQL does not order.
+func compareJSONValues(a, b interface{}) (int, bool) {
+	ra, rb := jsonTypeRank(a), jsonTypeRank(b)
+	if ra != rb {
+		if ra < rb {
+			return -1, true
+		}
+		return 1, true
+	}
+	switch x := a.(type) {
+	case float64:
+		y := b.(float64)
+		switch {
+		case x < y:
+			return -1, true
+		case x > y:
+			return 1, true
+		}
+		return 0, true
+	case string:
+		return strings.Compare(x, b.(string)), true
+	case bool:
+		y := b.(bool)
+		switch {
+		case x == y:
+			return 0, true
+		case !x:
+			return -1, true
+		}
+		return 1, true
+	case []interface{}:
+		y := b.([]interface{})
+		for i := 0; i < len(x) && i < len(y); i++ {
+			c, ok := compareJSONValues(x[i], y[i])
+			if !ok || c != 0 {
+				return c, ok
+			}
+		}
+		return compareInts(len(x), len(y)), true
+	case map[string]interface{}:
+		if reflect.DeepEqual(x, b) {
+			return 0, true
+		}
+		return 0, false
+	}
+	return 0, true // two nulls
+}
+
+func compareInts(a, b int) int {
+	switch {
+	case a < b:
+		return -1
+	case a > b:
+		return 1
+	}
+	return 0
+}
+
+// JSONConditionValue is the truth value of a JSON operand used as a
+// condition (WHERE, AND, OR, NOT): MySQL counts every JSON value true
+// except the number 0, so JSON false, "", "0" and null are true. ok is
+// false when e is not a JSON operand or v is SQL NULL.
+func JSONConditionValue(e Expression, v interface{}) (int64, bool) {
+	kind := jsonOperandKind(e)
+	if kind == 0 || v == nil {
+		return 0, false
+	}
+	j, ok := toJSONValue(v, kind)
+	if !ok {
+		return 0, false
+	}
+	if f, isNumber := j.(float64); isNumber && f == 0 {
+		return 0, true
+	}
+	return 1, true
+}
+
+// JSONOperandKind reports whether e is a JSON operand (see
+// jsonOperandKind): 0 no, 1 JSON text, 2 an extracted value.
+func JSONOperandKind(e Expression) int { return jsonOperandKind(e) }
+
+// CompareJSONOperands orders two non-NULL values of a JSON operand of
+// the given kind by MySQL's JSON order (ORDER BY j->'$.k'); ok is false
+// when they are not JSON values.
+func CompareJSONOperands(a, b interface{}, kind int) (int, bool) {
+	ja, ok := toJSONValue(a, kind)
+	if !ok {
+		return 0, false
+	}
+	jb, ok := toJSONValue(b, kind)
+	if !ok {
+		return 0, false
+	}
+	c, _ := compareJSONValues(ja, jb)
+	return c, true
+}
