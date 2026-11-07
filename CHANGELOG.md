@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **SHOW INDEX ... WHERE.** `SHOW INDEX|INDEXES|KEYS FROM t WHERE
+  Key_name = 'x'` (which schema tools use) was a parse error; the condition
+  now filters the rows by their columns, as in MySQL.
+
 - **CAST to temporal types follows MySQL.** `CAST(x AS DATETIME)` and
   `CAST(x AS TIME)` returned the value as given ('2024-01-01' without its
   time, '12:30' without seconds, '2024-01-01 5:6:7' unpadded), ignored the

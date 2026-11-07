@@ -2077,6 +2077,7 @@ func (s *ShowColumnsStmt) statementNode()   {}
 // ShowIndexStmt represents SHOW INDEX|INDEXES|KEYS FROM table.
 type ShowIndexStmt struct {
 	Table string
+	Where Expression // SHOW INDEX ... WHERE condition (on the result columns)
 }
 
 func (s *ShowIndexStmt) nodeType() string { return "ShowIndexStmt" }

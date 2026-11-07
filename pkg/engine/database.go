@@ -1964,6 +1964,35 @@ func (db *DB) executeShowIndexQuery(ctx context.Context, stmt *query.ShowIndexSt
 		}
 		addIndexRows(idx.Name, idx.Columns, nonUnique)
 	}
+	if stmt.Where != nil {
+		// Each row's columns, by name, stand in for the identifiers of
+		// the condition (substituteParamsInExpr) before it is evaluated.
+		kept := rows[:0]
+		for _, row := range rows {
+			vals := make(map[string]interface{}, len(cols))
+			for i, c := range cols {
+				vals[c] = row[i]
+			}
+			cond := &query.SelectStmt{Columns: []query.Expression{substituteParamsInExpr(stmt.Where, vals)}}
+			_, res, err := db.catalog.Select(cond, nil)
+			if err != nil {
+				return nil, err
+			}
+			if len(res) == 1 && len(res[0]) == 1 {
+				switch v := res[0][0].(type) {
+				case bool:
+					if v {
+						kept = append(kept, row)
+					}
+				case int64:
+					if v != 0 {
+						kept = append(kept, row)
+					}
+				}
+			}
+		}
+		rows = kept
+	}
 
 	return &Rows{columns: cols, rows: rows}, nil
 }

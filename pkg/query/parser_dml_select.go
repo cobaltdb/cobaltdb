@@ -2015,7 +2015,7 @@ func (p *Parser) parseShow() (Statement, error) {
 		if err != nil {
 			return nil, err
 		}
-		return &ShowIndexStmt{Table: table}, nil
+		return p.showIndexFilter(table)
 
 	case TokenTable:
 		// SHOW TABLE STATUS [FROM db] [LIKE | WHERE]
@@ -2045,7 +2045,7 @@ func (p *Parser) parseShow() (Statement, error) {
 			if err != nil {
 				return nil, err
 			}
-			return &ShowIndexStmt{Table: table}, nil
+			return p.showIndexFilter(table)
 		}
 		if upperVar == "FIELDS" {
 			if err := p.expectShowFromOrIn("SHOW FIELDS"); err != nil {
@@ -2614,4 +2614,19 @@ func (p *Parser) parseParenthesizedQuery() (*SelectStmt, error) {
 		return nil, err
 	}
 	return wrapper, nil
+}
+
+// showIndexFilter finishes SHOW INDEX|INDEXES|KEYS FROM t with its
+// optional WHERE condition on the result columns (Key_name, ...), which
+// MySQL accepts and schema tools use.
+func (p *Parser) showIndexFilter(table string) (Statement, error) {
+	stmt := &ShowIndexStmt{Table: table}
+	if p.current().Type == TokenWhere {
+		_, where, err := p.parseShowFilter()
+		if err != nil {
+			return nil, err
+		}
+		stmt.Where = where
+	}
+	return stmt, nil
 }

@@ -63,6 +63,9 @@ func TestShowCreateTableDetailsAndComments(t *testing.T) {
 		{"SHOW CREATE TABLE acct", "acct CREATE TABLE `acct` (\n  `id` int NOT NULL,\n  `email` varchar(50) NOT NULL COMMENT 'login',\n  `note` text COMMENT 'it''s a note',\n  PRIMARY KEY (`id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='accounts'"},
 		{"SELECT COLUMN_NAME, COLUMN_COMMENT FROM information_schema.COLUMNS WHERE TABLE_NAME = 'acct' AND COLUMN_COMMENT <> '' ORDER BY ORDINAL_POSITION", "email login|note it's a note"},
 		{"SELECT TABLE_COMMENT FROM information_schema.TABLES WHERE TABLE_NAME = 'acct'", "accounts"},
+		// SHOW INDEX/KEYS ... WHERE was a parse error.
+		{"SHOW KEYS FROM acct WHERE Non_unique = 0", "acct 0 PRIMARY 1 id A 0 <nil> <nil>  BTREE   YES <nil>"},
+		{"SHOW INDEX FROM r WHERE Key_name LIKE 'r\\_%' AND Seq_in_index = 1", "r 1 r_fk 1 pid A 0 <nil> <nil> YES BTREE   YES <nil>"},
 	} {
 		if got := query(c.sql); got != c.want {
 			t.Errorf("%s\n got %q\nwant %q", c.sql, got, c.want)
