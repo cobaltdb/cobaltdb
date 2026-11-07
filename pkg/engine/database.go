@@ -535,6 +535,11 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 	}
 
 	switch s := stmt.(type) {
+	case *query.SelectStmt:
+		if len(s.Into) > 0 {
+			return db.selectIntoUserVariables(ctx, s, args)
+		}
+		return Result{}, fmt.Errorf("unsupported statement type: %T", stmt)
 	case *query.CreateTableStmt:
 		return db.dispatchDDL(ctx, "CREATE_TABLE", s.Table, func() (Result, error) { return db.executeCreateTable(ctx, s) }, audit.WithTable(s.Table))
 	case *query.CreateForeignTableStmt:
@@ -976,6 +981,13 @@ func (db *DB) query(ctx context.Context, sqlText string, stmt query.Statement, a
 
 	switch s := stmt.(type) {
 	case *query.SelectStmt:
+		if len(s.Into) > 0 {
+			// SELECT ... INTO @v sets variables and returns no result set.
+			if _, err := db.selectIntoUserVariables(ctx, s, args); err != nil {
+				return nil, err
+			}
+			return &Rows{columns: []string{}, rows: [][]interface{}{}}, nil
+		}
 		if sess := sessionFrom(ctx); sess != nil {
 			var err error
 			if s, err = db.evalNamedLockFunctions(ctx, sess, s, args); err != nil {

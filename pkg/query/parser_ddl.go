@@ -1530,9 +1530,9 @@ func (p *Parser) parseCreateProcedure() (*CreateProcedureStmt, error) {
 			}
 			param.Name = paramName.Literal
 
-			// Type
+			// Type, with its size and attributes (VARCHAR(10), INT UNSIGNED)
 			param.Type = p.current().Type
-			p.advance()
+			p.skipTypeText()
 
 			stmt.Params = append(stmt.Params, param)
 
@@ -1545,14 +1545,14 @@ func (p *Parser) parseCreateProcedure() (*CreateProcedureStmt, error) {
 	p.skipRoutineCharacteristics()
 
 	// Parse procedure body: BEGIN ... END, or (MySQL) a single statement.
-	if p.current().Type == TokenBegin {
+	if p.current().Type == TokenBegin || p.isRoutineLabel() {
 		body, err := p.parseProcedureBody()
 		if err != nil {
 			return nil, err
 		}
 		stmt.Body = body
 	} else if p.current().Type != TokenEOF && p.current().Type != TokenSemicolon {
-		body, err := p.parseStatement()
+		body, err := p.parseTriggerStatement() // one statement, compound ones too
 		if err != nil {
 			return nil, err
 		}
@@ -2359,11 +2359,16 @@ func (p *Parser) parseCallArg() (CallArg, error) {
 		return CallArg{Name: name, Expr: expr}, nil
 	}
 
+	userVar := ""
+	if cur := p.current(); cur.Type == TokenIdentifier && strings.HasPrefix(cur.Literal, "@") &&
+		!strings.HasPrefix(cur.Literal, "@@") && (p.peek().Type == TokenComma || p.peek().Type == TokenRParen) {
+		userVar = cur.Literal
+	}
 	expr, err := p.parseExpression()
 	if err != nil {
 		return CallArg{}, err
 	}
-	return CallArg{Expr: expr}, nil
+	return CallArg{Expr: expr, Var: userVar}, nil
 }
 
 // parseCreateMaterializedView parses CREATE MATERIALIZED VIEW
@@ -2706,23 +2711,28 @@ func (p *Parser) parseCreateFunction() (*CreateProcedureStmt, error) {
 	stmt.ReturnType = strings.ReplaceAll(strings.ReplaceAll(strings.Join(parts, " "), "( ", "("), " )", ")")
 	stmt.ReturnType = strings.ReplaceAll(stmt.ReturnType, " , ", ",")
 	p.skipRoutineCharacteristics()
-	begin := p.match(TokenBegin)
-	if !routineWord(p.current(), "RETURN") {
-		return nil, fmt.Errorf("function %s: only a RETURN expression body is supported", stmt.Name)
+	// The body: RETURN expr, or a compound statement (BEGIN ... END with
+	// DECLARE, SET, IF, loops, SELECT ... INTO and RETURN). A body that is
+	// one RETURN keeps it as Return, evaluated directly.
+	var body []Statement
+	var err error
+	if p.current().Type == TokenBegin || p.isRoutineLabel() {
+		body, err = p.parseProcedureBody()
+	} else {
+		var one Statement
+		one, err = p.parseTriggerStatement()
+		body = []Statement{one}
 	}
-	p.advance()
-	expr, err := p.parseExpression()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("function %s: %w", stmt.Name, err)
 	}
-	stmt.Return = expr
-	if begin {
-		p.match(TokenSemicolon)
-		if !routineWord(p.current(), "END") {
-			return nil, fmt.Errorf("function %s: only a RETURN expression body is supported", stmt.Name)
+	if len(body) == 1 {
+		if ret, ok := body[0].(*ReturnStmt); ok {
+			stmt.Return = ret.Value
+			return stmt, nil
 		}
-		p.advance()
 	}
+	stmt.Body = body
 	return stmt, nil
 }
 

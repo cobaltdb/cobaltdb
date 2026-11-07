@@ -747,32 +747,22 @@ func collectPlaceholdersRecursive(expr Expression, placeholders *[]*PlaceholderE
 
 // parseProcedureBody parses BEGIN ... END block
 func (p *Parser) parseProcedureBody() ([]Statement, error) {
+	if p.isRoutineLabel() {
+		// label: BEGIN ... END [label]: a labeled block LEAVE can exit.
+		stmt, _, err := p.parseRoutineStatement()
+		if err != nil {
+			return nil, fmt.Errorf("error parsing procedure body: %w", err)
+		}
+		return []Statement{stmt}, nil
+	}
 	if _, err := p.expect(TokenBegin); err != nil {
 		return nil, err
 	}
 
-	var statements []Statement
-
-	for p.current().Type != TokenEnd && p.current().Type != TokenEOF {
-		// Skip optional semicolons between statements
-		if p.current().Type == TokenSemicolon {
-			p.advance()
-			continue
-		}
-
-		// Parse individual statements in the body
-		stmt, err := p.parseStatement()
-		if err != nil {
-			return nil, fmt.Errorf("error parsing procedure body: %w", err)
-		}
-		if stmt != nil {
-			statements = append(statements, stmt)
-		}
-
-		// After each statement, expect semicolon or END
-		if p.current().Type == TokenSemicolon {
-			p.advance()
-		}
+	// Compound statements (DECLARE, IF, WHILE, ...) as in trigger bodies.
+	statements, err := p.parseTriggerStatementList()
+	if err != nil {
+		return nil, fmt.Errorf("error parsing procedure body: %w", err)
 	}
 
 	if p.current().Type != TokenEnd {

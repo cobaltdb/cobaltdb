@@ -346,6 +346,9 @@ type SelectStmt struct {
 	// expression's result column after (COUNT(id), a + 1, 'x' as x); ""
 	// for aliased items and column references. Nil when not recorded.
 	ColumnText []string
+	// Into lists the variables of SELECT ... INTO v[, v] (stored program
+	// variables or @user variables).
+	Into []string
 }
 
 func (s *SelectStmt) nodeType() string { return "SelectStmt" }
@@ -756,6 +759,9 @@ func (s *CallProcedureStmt) statementNode()   {}
 type CallArg struct {
 	Name string
 	Expr Expression
+	// Var names the user variable (@v) given for the argument, which an
+	// OUT or INOUT parameter writes back.
+	Var string
 }
 
 // BeginStmt represents a BEGIN TRANSACTION statement

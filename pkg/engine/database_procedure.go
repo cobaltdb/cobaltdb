@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"reflect"
-	"strconv"
 	"strings"
 
 	"github.com/cobaltdb/cobaltdb/pkg/catalog"
@@ -26,7 +24,10 @@ func (db *DB) queryCallProcedure(ctx context.Context, stmt *query.CallProcedureS
 	if resultRows != nil {
 		return resultRows, nil
 	}
-	if len(columns) == 0 {
+	// A MySQL session reads OUT parameters through the user variables
+	// given for them; MySQL's CALL returns no result set for them. The
+	// embedded API (no session) gets them as one row.
+	if len(columns) == 0 || sessionFrom(ctx) != nil {
 		return &Rows{columns: []string{}, rows: [][]interface{}{}}, nil
 	}
 	return &Rows{columns: columns, rows: [][]interface{}{values}}, nil
@@ -49,38 +50,42 @@ func (db *DB) runCallProcedure(ctx context.Context, stmt *query.CallProcedureStm
 		return Result{}, nil, nil, nil, err
 	}
 
-	var totalRowsAffected int64
-	var resultRows *Rows
-	for _, bodyStmt := range proc.Body {
-		if setStmt, ok := bodyStmt.(*query.SetVarStmt); ok && isProcedureOutputParam(setStmt.Variable, paramDefs) {
-			val, err := evalProcedureSetValue(setStmt.Value, paramMap)
-			if err != nil {
-				return Result{}, nil, nil, nil, fmt.Errorf("setting OUT parameter %s: %w", setStmt.Variable, err)
-			}
-			paramMap[strings.TrimSpace(setStmt.Variable)] = val
-			continue
-		}
-		if captureResultRows && isProcedureResultStatement(bodyStmt) {
-			substitutedStmt := substituteParamsInStatement(bodyStmt, paramMap)
-			rows, err := db.query(ctx, "", substitutedStmt, nil)
-			if err != nil {
-				return Result{}, nil, nil, nil, err
-			}
-			if resultRows != nil {
-				_ = resultRows.Close()
-			}
-			resultRows = rows
-			continue
-		}
-		result, err := db.executeWithParams(ctx, bodyStmt, paramMap)
-		if err != nil {
-			if resultRows != nil {
-				_ = resultRows.Close()
-			}
-			return Result{}, nil, nil, nil, err
-		}
-		totalRowsAffected += result.RowsAffected
+	// The body runs in a routine executor (routine_exec.go) whose outer
+	// scope holds the parameters.
+	exec := &routineExec{db: db, ctx: ctx, capture: captureResultRows}
+	params := &routineScope{vars: map[string]*routineVar{}, cursors: map[string]*routineCursor{}}
+	for name, v := range paramMap {
+		params.vars[strings.ToLower(name)] = &routineVar{value: v}
 	}
+	exec.scopes = []*routineScope{params}
+	err = exec.runBlock(proc.Body, "")
+	if err != nil {
+		if exec.rows != nil {
+			_ = exec.rows.Close()
+		}
+		var ret *routineReturn
+		if errors.As(err, &ret) {
+			err = fmt.Errorf("RETURN is only allowed in a FUNCTION")
+		}
+		return Result{}, nil, nil, nil, err
+	}
+	for name := range paramMap {
+		paramMap[name] = params.vars[strings.ToLower(name)].value
+	}
+	// OUT and INOUT parameters write back to the user variables given for
+	// them (CALL p(1, @r); SELECT @r).
+	if sess := sessionFrom(ctx); sess != nil {
+		for i, param := range proc.Params {
+			if param == nil || (param.Mode != query.TokenOut && param.Mode != query.TokenInout) || i >= len(stmt.Args) {
+				continue
+			}
+			if v := stmt.Args[i].Var; v != "" && stmt.Args[i].Name == "" {
+				sess.SetUserVariable(v[1:], paramMap[param.Name])
+			}
+		}
+	}
+	totalRowsAffected, resultRows := exec.affected, exec.rows
+	_ = paramDefs
 
 	outColumns, outValues := procedureOutputValues(proc.Params, paramMap)
 	return Result{RowsAffected: totalRowsAffected}, resultRows, outColumns, outValues, nil
@@ -162,13 +167,6 @@ func isProcedureResultStatement(stmt query.Statement) bool {
 	}
 }
 
-func isProcedureOutputParam(name string, params map[string]*query.ParamDef) bool {
-	param := params[strings.TrimSpace(name)]
-	if param == nil {
-		return false
-	}
-	return param.Mode == query.TokenOut || param.Mode == query.TokenInout
-}
 
 func procedureOutputValues(params []*query.ParamDef, paramMap map[string]interface{}) ([]string, []interface{}) {
 	var columns []string
@@ -183,31 +181,7 @@ func procedureOutputValues(params []*query.ParamDef, paramMap map[string]interfa
 	return columns, values
 }
 
-func evalProcedureSetValue(valueSQL string, paramMap map[string]interface{}) (interface{}, error) {
-	valueSQL = strings.TrimSpace(valueSQL)
-	if valueSQL == "" {
-		return nil, errors.New("empty SET value")
-	}
-	stmt, err := query.Parse("SELECT " + valueSQL)
-	if err != nil {
-		return nil, err
-	}
-	selectStmt, ok := stmt.(*query.SelectStmt)
-	if !ok || len(selectStmt.Columns) == 0 {
-		return nil, fmt.Errorf("SET value did not parse as a scalar expression")
-	}
-	expr := substituteParamsInExpr(selectStmt.Columns[0], paramMap)
-	return catalog.EvalExpression(expr, nil)
-}
 
-// executeWithParams executes a statement with parameter substitution
-func (db *DB) executeWithParams(ctx context.Context, stmt query.Statement, paramMap map[string]interface{}) (Result, error) {
-	// Substitute parameters in the statement
-	substitutedStmt := substituteParamsInStatement(stmt, paramMap)
-
-	// Execute the statement (with no additional args since params are substituted)
-	return db.execute(ctx, "", substitutedStmt, nil)
-}
 
 // substituteParamsInStatement returns a copy of stmt with every unqualified
 // reference to a procedure parameter or variable replaced by its value,
@@ -218,17 +192,7 @@ func (db *DB) executeWithParams(ctx context.Context, stmt query.Statement, param
 // parameter takes precedence over a column of the same name; qualified
 // references (o.cid) stay columns.
 func substituteParamsInStatement(stmt query.Statement, paramMap map[string]interface{}) query.Statement {
-	if stmt == nil || len(paramMap) == 0 {
-		return stmt
-	}
-	cloned := query.CloneStatement(stmt)
-	if cloned == nil {
-		return stmt
-	}
-	if !replaceParamIdentifiers(reflect.ValueOf(cloned), lowerParamMap(paramMap)) {
-		return stmt // nothing to substitute: keep the (cacheable) original
-	}
-	return cloned
+	return catalog.BindRoutineVariables(stmt, lowerParamMap(paramMap))
 }
 
 // lowerParamMap keys paramMap by lower-case name: parameter and variable
@@ -241,75 +205,13 @@ func lowerParamMap(paramMap map[string]interface{}) map[string]interface{} {
 	return out
 }
 
-var expressionType = reflect.TypeOf((*query.Expression)(nil)).Elem()
-
-// replaceParamIdentifiers replaces, in place, every *query.Identifier held
-// in an Expression-typed field or slice element whose name is a parameter
-// with the parameter's value as a literal, reporting whether it replaced
-// any.
-func replaceParamIdentifiers(v reflect.Value, params map[string]interface{}) bool {
-	changed := false
-	switch v.Kind() {
-	case reflect.Interface:
-		if v.IsNil() {
-			return false
-		}
-		if id, ok := v.Interface().(*query.Identifier); ok {
-			if val, isParam := params[strings.ToLower(id.Name)]; isParam && v.CanSet() && v.Type() == expressionType {
-				v.Set(reflect.ValueOf(paramLiteral(val)))
-				return true
-			}
-			return false
-		}
-		return replaceParamIdentifiers(v.Elem(), params)
-	case reflect.Pointer:
-		if !v.IsNil() {
-			return replaceParamIdentifiers(v.Elem(), params)
-		}
-	case reflect.Struct:
-		for i := 0; i < v.NumField(); i++ {
-			if v.Type().Field(i).IsExported() && replaceParamIdentifiers(v.Field(i), params) {
-				changed = true
-			}
-		}
-	case reflect.Slice:
-		for i := 0; i < v.Len(); i++ {
-			if replaceParamIdentifiers(v.Index(i), params) {
-				changed = true
-			}
-		}
-	}
-	return changed
-}
-
-// paramLiteral is a parameter value as a literal expression; integers keep
-// their digits (Raw) so values past 2^53 are not rounded through float64.
+// paramLiteral is a parameter value as a literal expression.
 func paramLiteral(val interface{}) query.Expression {
-	switch v := val.(type) {
-	case string:
-		return &query.StringLiteral{Value: v}
-	case int:
-		return &query.NumberLiteral{Value: float64(v), Raw: strconv.Itoa(v)}
-	case int64:
-		return &query.NumberLiteral{Value: float64(v), Raw: strconv.FormatInt(v, 10)}
-	case float64:
-		return &query.NumberLiteral{Value: v}
-	case bool:
-		return &query.BooleanLiteral{Value: v}
-	case nil:
-		return &query.NullLiteral{}
-	default:
-		return &query.StringLiteral{Value: catalog.ValueToStringKey(v)}
-	}
+	return catalog.RoutineValueLiteral(val)
 }
 
 // substituteParamsInExpr returns a copy of expr with parameter references
 // replaced by their values (see substituteParamsInStatement).
 func substituteParamsInExpr(expr query.Expression, paramMap map[string]interface{}) query.Expression {
-	if expr == nil {
-		return nil
-	}
-	holder := struct{ E query.Expression }{query.CloneExpression(expr)}
-	replaceParamIdentifiers(reflect.ValueOf(&holder).Elem(), lowerParamMap(paramMap))
-	return holder.E
+	return catalog.BindRoutineExpression(expr, lowerParamMap(paramMap))
 }

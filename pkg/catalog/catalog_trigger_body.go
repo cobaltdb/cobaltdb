@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -22,75 +23,288 @@ func (e *SignalError) Error() string { return e.Message }
 // executeTriggerStatements runs trigger body statements in order. NEW and
 // OLD references are resolved when each statement runs, so a statement sees
 // the NEW values earlier SET NEW statements assigned; SET NEW writes into
-// newRow, the row a BEFORE trigger's statement is about to store.
+// newRow, the row a BEFORE trigger's statement is about to store. Bodies
+// may declare local variables and use SET, SELECT ... INTO, IF, CASE,
+// WHILE, REPEAT, LOOP/LEAVE/ITERATE and nested blocks, as in MySQL.
 func (c *Catalog) executeTriggerStatements(ctx context.Context, body []query.Statement, newRow, oldRow []interface{}, columns []ColumnDef) error {
-	eval := func(expr query.Expression) (interface{}, error) {
-		return evaluateExpression(c, nil, nil, c.resolveTriggerExpr(expr, newRow, oldRow, columns), nil)
+	f := &triggerFrame{c: c, ctx: ctx, newRow: newRow, oldRow: oldRow, columns: columns}
+	return f.block(body, "")
+}
+
+// triggerFrame is a running trigger body: its row and local variables.
+type triggerFrame struct {
+	c              *Catalog
+	ctx            context.Context
+	newRow, oldRow []interface{}
+	columns        []ColumnDef
+	names, types   []string
+	values         []interface{}
+}
+
+func (f *triggerFrame) vars() map[string]interface{} {
+	out := make(map[string]interface{}, len(f.names))
+	for i, n := range f.names {
+		out[strings.ToLower(n)] = f.values[i]
 	}
+	return out
+}
+
+func (f *triggerFrame) find(name string) int {
+	for i := len(f.names) - 1; i >= 0; i-- {
+		if strings.EqualFold(f.names[i], name) {
+			return i
+		}
+	}
+	return -1
+}
+
+func (f *triggerFrame) eval(expr query.Expression) (interface{}, error) {
+	if expr == nil {
+		return nil, nil
+	}
+	resolved := f.c.resolveTriggerExpr(expr, f.newRow, f.oldRow, f.columns)
+	return evaluateExpression(f.c, nil, nil, BindRoutineExpression(resolved, f.vars()), nil)
+}
+
+func (f *triggerFrame) cond(expr query.Expression) (bool, error) {
+	v, err := f.eval(expr)
+	if err != nil {
+		return false, err
+	}
+	return v != nil && toBool(v), nil
+}
+
+func (f *triggerFrame) assign(name string, v interface{}) error {
+	i := f.find(name)
+	if i < 0 {
+		return fmt.Errorf("Undeclared variable: %s", name) //nolint:staticcheck // MySQL's message (1327)
+	}
+	if f.types[i] != "" && v != nil {
+		fitted, err := FitToDeclaredType(v, f.types[i])
+		if err != nil {
+			return err
+		}
+		v = fitted
+	}
+	f.values[i] = v
+	return nil
+}
+
+func (f *triggerFrame) block(body []query.Statement, label string) error {
+	start := len(f.names)
+	defer func() {
+		f.names, f.types, f.values = f.names[:start], f.types[:start], f.values[:start]
+	}()
+	err := f.list(body)
+	var leave *fnLeave
+	if errors.As(err, &leave) && label != "" && strings.EqualFold(leave.label, label) {
+		return nil
+	}
+	return err
+}
+
+func (f *triggerFrame) list(body []query.Statement) error {
 	for _, stmt := range body {
-		switch s := stmt.(type) {
-		case *query.SetNewStmt:
-			if newRow == nil {
-				return fmt.Errorf("there is no NEW row in this trigger")
-			}
-			for i, name := range s.Columns {
-				idx := -1
-				for j := range columns {
-					if strings.EqualFold(columns[j].Name, name) {
-						idx = j
-						break
-					}
-				}
-				if idx < 0 || idx >= len(newRow) {
-					return fmt.Errorf("unknown column '%s' in NEW", name)
-				}
-				v, err := eval(s.Values[i])
-				if err != nil {
-					return err
-				}
-				newRow[idx] = v
-			}
-		case *query.IfStmt:
-			branch := s.Else
-			for i, cond := range s.Conds {
-				v, err := eval(cond)
-				if err != nil {
-					return err
-				}
-				if v != nil && toBool(v) {
-					branch = s.Bodies[i]
-					break
-				}
-			}
-			if err := c.executeTriggerStatements(ctx, branch, newRow, oldRow, columns); err != nil {
-				return err
-			}
-		case *query.SignalStmt:
-			sig := &SignalError{SQLState: s.SQLState, Errno: 1644, Message: "Unhandled user-defined exception condition"}
-			if s.Message != nil {
-				v, err := eval(s.Message)
-				if err != nil {
-					return err
-				}
-				sig.Message = ValueToStringKey(v)
-			}
-			if s.Errno != nil {
-				v, err := eval(s.Errno)
-				if err != nil {
-					return err
-				}
-				if n, ok := toInt(v); ok && n > 0 && n < 65536 {
-					sig.Errno = uint16(n)
-				}
-			}
-			return sig
-		default:
-			if err := c.executeTriggerStatement(ctx, c.resolveTriggerRefs(stmt, newRow, oldRow, columns)); err != nil {
-				return err
-			}
+		if err := f.run(stmt); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+func (f *triggerFrame) run(stmt query.Statement) error {
+	switch s := stmt.(type) {
+	case *query.SetNewStmt:
+		if f.newRow == nil {
+			return fmt.Errorf("there is no NEW row in this trigger")
+		}
+		for i, name := range s.Columns {
+			idx := -1
+			for j := range f.columns {
+				if strings.EqualFold(f.columns[j].Name, name) {
+					idx = j
+					break
+				}
+			}
+			if idx < 0 || idx >= len(f.newRow) {
+				return fmt.Errorf("unknown column '%s' in NEW", name)
+			}
+			v, err := f.eval(s.Values[i])
+			if err != nil {
+				return err
+			}
+			f.newRow[idx] = v
+		}
+		return nil
+	case *query.DeclareVarStmt:
+		def, err := f.eval(s.Default)
+		if err != nil {
+			return err
+		}
+		for _, name := range s.Names {
+			v := def
+			if v != nil {
+				if v, err = FitToDeclaredType(v, s.Type); err != nil {
+					return err
+				}
+			}
+			f.names, f.types, f.values = append(f.names, name), append(f.types, s.Type), append(f.values, v)
+		}
+		return nil
+	case *query.SetVarStmt:
+		local := false
+		for _, a := range s.Assignments {
+			if f.find(a.Name) >= 0 {
+				local = true
+			}
+		}
+		if !local {
+			break
+		}
+		for _, a := range s.Assignments {
+			v, err := f.eval(a.Value)
+			if err != nil {
+				return err
+			}
+			if err := f.assign(a.Name, v); err != nil {
+				return err
+			}
+		}
+		return nil
+	case *query.IfStmt:
+		for i, cond := range s.Conds {
+			ok, err := f.cond(cond)
+			if err != nil {
+				return err
+			}
+			if ok {
+				return f.list(s.Bodies[i])
+			}
+		}
+		return f.list(s.Else)
+	case *query.CaseStmt:
+		for i, w := range s.Whens {
+			cond := w
+			if s.Value != nil {
+				cond = &query.BinaryExpr{Left: s.Value, Operator: query.TokenEq, Right: w}
+			}
+			ok, err := f.cond(cond)
+			if err != nil {
+				return err
+			}
+			if ok {
+				return f.list(s.Bodies[i])
+			}
+		}
+		if !s.HasElse {
+			return fmt.Errorf("Case not found for CASE statement") //nolint:staticcheck // MySQL's message (1339)
+		}
+		return f.list(s.Else)
+	case *query.BlockStmt:
+		return f.block(s.Body, s.Label)
+	case *query.WhileStmt:
+		return f.loop(s.Label, s.Cond, s.Body, nil)
+	case *query.RepeatStmt:
+		return f.loop(s.Label, nil, s.Body, s.Until)
+	case *query.LoopStmt:
+		return f.loop(s.Label, nil, s.Body, nil)
+	case *query.LeaveStmt:
+		return &fnLeave{label: s.Label}
+	case *query.IterateStmt:
+		return &fnIterate{label: s.Label}
+	case *query.SignalStmt:
+		sig := &SignalError{SQLState: s.SQLState, Errno: 1644, Message: "Unhandled user-defined exception condition"}
+		if s.Message != nil {
+			v, err := f.eval(s.Message)
+			if err != nil {
+				return err
+			}
+			sig.Message = ValueToStringKey(v)
+		}
+		if s.Errno != nil {
+			v, err := f.eval(s.Errno)
+			if err != nil {
+				return err
+			}
+			if n, ok := toInt(v); ok && n > 0 && n < 65536 {
+				sig.Errno = uint16(n)
+			}
+		}
+		return sig
+	case *query.SelectStmt:
+		if len(s.Into) > 0 {
+			return f.selectInto(s)
+		}
+	}
+	resolved := f.c.resolveTriggerRefs(stmt, f.newRow, f.oldRow, f.columns)
+	return f.c.executeTriggerStatement(f.ctx, BindRoutineVariables(resolved, f.vars()))
+}
+
+func (f *triggerFrame) loop(label string, before query.Expression, body []query.Statement, until query.Expression) error {
+	for i := 0; ; i++ {
+		if i >= maxFunctionLoopIterations {
+			return fmt.Errorf("loop %s ran more than %d times", label, maxFunctionLoopIterations)
+		}
+		if before != nil {
+			ok, err := f.cond(before)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return nil
+			}
+		}
+		err := f.block(body, "")
+		var leave *fnLeave
+		var iterate *fnIterate
+		switch {
+		case errors.As(err, &leave) && label != "" && strings.EqualFold(leave.label, label):
+			return nil
+		case errors.As(err, &iterate) && label != "" && strings.EqualFold(iterate.label, label):
+		case err != nil:
+			return err
+		}
+		if until != nil {
+			done, err := f.cond(until)
+			if err != nil {
+				return err
+			}
+			if done {
+				return nil
+			}
+		}
+	}
+}
+
+// selectInto runs SELECT ... INTO in a trigger: one row assigns, none
+// leaves the variables, more is MySQL's 1172.
+func (f *triggerFrame) selectInto(s *query.SelectStmt) error {
+	q := *s
+	q.Into = nil
+	resolved := f.c.resolveTriggerQuery(&q, f.newRow, f.oldRow, f.columns)
+	bound, ok := BindRoutineVariables(resolved, f.vars()).(*query.SelectStmt)
+	if !ok {
+		return fmt.Errorf("SELECT ... INTO: unexpected statement")
+	}
+	_, rows, err := f.c.selectLocked(bound, nil)
+	if err != nil {
+		return err
+	}
+	switch len(rows) {
+	case 0:
+		return nil
+	case 1:
+		if len(rows[0]) != len(s.Into) {
+			return fmt.Errorf("The used SELECT statements have a different number of columns") //nolint:staticcheck // MySQL's message (1222)
+		}
+		for i, name := range s.Into {
+			if err := f.assign(name, rows[0][i]); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return fmt.Errorf("Result consisted of more than one row") //nolint:staticcheck // MySQL's message (1172)
 }
 
 // validateTriggerBody rejects SET NEW where MySQL does: outside BEFORE

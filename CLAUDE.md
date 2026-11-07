@@ -1244,22 +1244,34 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   CREATE and error messages show the given name. `query.CloneStatement`
   keeps shared nodes shared (`astCloner`): a multi-table DELETE pairs its
   JOIN tables and USING list by pointer.
-- **Stored functions** — `CREATE FUNCTION f(p type, ...) RETURNS type
-  [characteristics] RETURN expr` (or `BEGIN RETURN expr; END`) is a
-  `CreateProcedureStmt` with `IsFunction`, kept among the procedures under
-  `RoutineKey` ("function:" + lower-case name, persisted as "proc:" + key)
-  and published for evaluation by `refreshStoredFunctions` (call it after
-  every change to `c.procedures`). `EvalFunctionCall` falls back to
-  `callStoredFunction`: the parameters are the columns of a one-row
-  evaluation, the result is fitted to RETURNS by `enforceColumnTypes`,
-  nesting is capped (`maxRoutineDepth`). Bodies other than one RETURN are
-  refused.
+- **Stored programs** — compound statements (`pkg/query/routine.go`:
+  DeclareVar/Cursor/Handler, Open/Fetch/Close, Block, While, Repeat, Loop,
+  Leave, Iterate, Return, the CASE statement; `SelectStmt.Into`; labels
+  lex as `TokenColon`) parse in every body through
+  `parseTriggerStatement`/`parseTriggerStatementList`. Procedures run in
+  the engine (`routineExec`, `pkg/engine/routine_exec.go`): scopes of
+  variables (parameters outermost), handlers per block (EXIT leaves the
+  declaring block, `routineExitTo`), cursors materialized at OPEN;
+  expressions are evaluated as a SELECT of the expression and other
+  statements run through `DB.execute`/`DB.query` with the variables bound
+  as literals (`catalog.BindRoutineVariables`). OUT/INOUT parameters write
+  to the `@var` given in CALL (`CallArg.Var`); a session's CALL returns no
+  OUT row. Stored functions (`CREATE FUNCTION ... RETURNS type ...`) are a
+  `CreateProcedureStmt` with `IsFunction`, kept under `RoutineKey`
+  ("function:" + lower name) and published by `refreshStoredFunctions`
+  (call it after every change to `c.procedures`); `EvalFunctionCall` falls
+  back to `callStoredFunction`, which evaluates `Return` or runs a compound
+  body (`runFunctionBody`, `catalog_routine_function.go`: variables are
+  columns of a one-row context, SELECT ... INTO runs as a subquery; no
+  writes), fits the result to RETURNS and caps nesting (`maxRoutineDepth`).
+  Trigger bodies run in a `triggerFrame` (`catalog_trigger_body.go`) with
+  local variables too. `SELECT ... INTO @v` outside a program is
+  `selectIntoUserVariables`. Loops stop after 10M iterations.
 - **Stored procedures** — a body is BEGIN ... END or one statement, after
-  optional characteristics (`skipRoutineCharacteristics`). `CALL` runs each body statement with the
-  parameters and variables substituted as literals
-  (`substituteParamsInStatement`, `pkg/engine/database_procedure.go`): a
-  deep copy of the statement in which every unqualified Identifier in an
-  Expression slot naming a parameter is replaced (reflection walk), so
+  optional characteristics (`skipRoutineCharacteristics`). Parameters and
+  variables are substituted as literals into a deep copy of each
+  statement (`catalog.BindRoutineVariables`: every unqualified Identifier
+  in an Expression slot naming one is replaced, reflection walk), so
   subqueries, derived tables, JOIN conditions and INSERT ... SELECT see
   them too. Names are case-insensitive and win over same-named columns,
   as in MySQL; qualified references stay columns.

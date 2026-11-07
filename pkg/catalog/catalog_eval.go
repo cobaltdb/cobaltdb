@@ -1308,8 +1308,14 @@ func (ctx *EvalContext) callStoredFunction(fn *query.CreateProcedureStmt, args [
 	for i, p := range fn.Params {
 		cols[i] = ColumnDef{Name: p.Name}
 	}
-	sub := &EvalContext{Catalog: ctx.Catalog, Row: append([]interface{}(nil), args...), Columns: cols, routineDepth: ctx.routineDepth + 1}
-	v, err := sub.evaluate(fn.Return)
+	sub := &EvalContext{Catalog: ctx.Catalog, Row: append([]interface{}(nil), args...), Columns: cols, routineDepth: ctx.routineDepth + 1, Args: ctx.Args}
+	var v interface{}
+	var err error
+	if fn.Return == nil && len(fn.Body) > 0 {
+		v, err = sub.runFunctionBody(fn) // catalog_routine_function.go
+	} else {
+		v, err = sub.evaluate(fn.Return)
+	}
 	if err != nil || v == nil || fn.ReturnType == "" {
 		return v, err
 	}

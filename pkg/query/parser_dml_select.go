@@ -33,6 +33,16 @@ func (p *Parser) parseSelect() (*SelectStmt, error) {
 	stmt.Columns = columns
 	stmt.ColumnText = texts
 
+	// SELECT ... INTO v[, v] (before FROM or at the end, as in MySQL).
+	if p.current().Type == TokenInto {
+		p.advance()
+		into, err := p.parseIntoTargets()
+		if err != nil {
+			return nil, err
+		}
+		stmt.Into = into
+	}
+
 	// FROM
 	if p.match(TokenFrom) {
 		// MySQL's FROM DUAL names no table: SELECT 1 FROM DUAL is SELECT 1
@@ -114,6 +124,14 @@ func (p *Parser) parseSelect() (*SelectStmt, error) {
 		}
 		p.advance()
 		stmt.Locking = &SelectLockingClause{Mode: "SHARE"}
+	}
+	if p.current().Type == TokenInto && stmt.Into == nil {
+		p.advance()
+		into, err := p.parseIntoTargets()
+		if err != nil {
+			return nil, err
+		}
+		stmt.Into = into
 	}
 
 	return stmt, nil

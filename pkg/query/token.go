@@ -307,6 +307,9 @@ const (
 
 	// := (MySQL assignment, accepted in SET)
 	TokenAssign
+
+	// : after a stored program label (label: LOOP ...)
+	TokenColon
 )
 
 // Token represents a lexical token
@@ -655,6 +658,8 @@ func TokenTypeString(t TokenType) string {
 		return "=>"
 	case TokenAssign:
 		return ":="
+	case TokenColon:
+		return ":"
 	case TokenLParen:
 		return "("
 	case TokenRParen:

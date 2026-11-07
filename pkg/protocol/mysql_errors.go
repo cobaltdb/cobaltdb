@@ -56,6 +56,12 @@ var mysqlSQLStates = map[uint16]string{
 	1366: "HY000", // ER_TRUNCATED_WRONG_VALUE_FOR_FIELD
 	1396: "HY000", // ER_CANNOT_USER
 	1406: "22001", // ER_DATA_TOO_LONG
+	1172: "42000", // ER_TOO_MANY_ROWS
+	1222: "21000", // ER_WRONG_NUMBER_OF_COLUMNS_IN_SELECT
+	1321: "2F005", // ER_SP_NORETURNEND
+	1327: "42000", // ER_SP_UNDECLARED_VAR
+	1329: "02000", // ER_SP_FETCH_NO_DATA
+	1339: "20000", // ER_SP_CASE_NOT_FOUND
 	1451: "23000", // ER_ROW_IS_REFERENCED_2
 	1381: "HY000", // ER_NO_BINARY_LOGGING
 	1553: "HY000", // ER_DROP_INDEX_FK
@@ -186,6 +192,19 @@ func mysqlErrorCode(err error) uint16 {
 		return 3105
 	case has("invalid json text"):
 		return 3140
+	// Stored program errors (pkg/engine/routine_exec.go).
+	case has("result consisted of more than one row"):
+		return 1172
+	case strings.HasPrefix(msg, "undeclared variable: "):
+		return 1327
+	case has("no data - zero rows fetched"):
+		return 1329
+	case has("case not found for case statement"):
+		return 1339
+	case strings.HasPrefix(msg, "no return found in function "):
+		return 1321
+	case has("the used select statements have a different number of columns"):
+		return 1222
 	}
 	return mysqlErrUnknown
 }

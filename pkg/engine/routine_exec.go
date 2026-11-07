@@ -1,0 +1,613 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/cobaltdb/cobaltdb/pkg/catalog"
+	"github.com/cobaltdb/cobaltdb/pkg/query"
+)
+
+// Stored program execution. A procedure body runs statement by statement
+// in a routineExec: compound statements (DECLARE, SET of a local
+// variable, IF, CASE, WHILE, REPEAT, LOOP, LEAVE, ITERATE, nested
+// blocks, cursors, handlers, SELECT ... INTO) are interpreted here; other
+// statements run through DB.execute/DB.query with the parameters and
+// variables in scope substituted as literals (substituteParamsInStatement).
+// Expressions (conditions, SET values, DEFAULT) are evaluated as a SELECT
+// of the expression, so they may hold subqueries.
+
+// maxRoutineLoopIterations bounds one loop statement, so a loop whose exit
+// condition never holds fails instead of running forever.
+const maxRoutineLoopIterations = 10_000_000
+
+type routineVar struct {
+	value interface{}
+	typ   string // declared type, "" for parameters
+}
+
+type routineScope struct {
+	vars     map[string]*routineVar // lower-case name
+	cursors  map[string]*routineCursor
+	handlers []*query.DeclareHandlerStmt
+}
+
+type routineCursor struct {
+	query query.Statement
+	rows  [][]interface{}
+	pos   int
+	open  bool
+}
+
+type routineExec struct {
+	db      *DB
+	ctx     context.Context
+	scopes  []*routineScope
+	capture bool
+	rows    *Rows // last result set (CALL from a query)
+	// affected sums the rows the body's statements changed.
+	affected int64
+}
+
+// Control flow, carried as errors through the statement lists.
+type routineLeave struct{ label string }
+
+func (e *routineLeave) Error() string { return "LEAVE " + e.label + " outside its block" }
+
+type routineIterate struct{ label string }
+
+func (e *routineIterate) Error() string { return "ITERATE " + e.label + " outside its loop" }
+
+type routineReturn struct{ value interface{} }
+
+func (e *routineReturn) Error() string { return "RETURN outside a function" }
+
+// errRoutineNotFound is MySQL's NOT FOUND condition (1329).
+var errRoutineNotFound = errors.New("No data - zero rows fetched, selected, or processed") //nolint:staticcheck // MySQL's message
+
+func (r *routineExec) lookup(name string) *routineVar {
+	lower := strings.ToLower(name)
+	for i := len(r.scopes) - 1; i >= 0; i-- {
+		if v, ok := r.scopes[i].vars[lower]; ok {
+			return v
+		}
+	}
+	return nil
+}
+
+// values flattens the variables in scope, inner ones winning.
+func (r *routineExec) values() map[string]interface{} {
+	out := make(map[string]interface{})
+	for _, s := range r.scopes {
+		for k, v := range s.vars {
+			out[k] = v.value
+		}
+	}
+	return out
+}
+
+func (r *routineExec) cursor(name string) (*routineCursor, error) {
+	lower := strings.ToLower(name)
+	for i := len(r.scopes) - 1; i >= 0; i-- {
+		if c, ok := r.scopes[i].cursors[lower]; ok {
+			return c, nil
+		}
+	}
+	return nil, fmt.Errorf("Undeclared cursor: %s", name) //nolint:staticcheck // MySQL's message (1324)
+}
+
+// assign sets a variable in scope, fitted to its declared type.
+func (r *routineExec) assign(name string, value interface{}) error {
+	if strings.HasPrefix(name, "@") && !strings.HasPrefix(name, "@@") {
+		if sess := sessionFrom(r.ctx); sess != nil {
+			sess.SetUserVariable(name[1:], value)
+		}
+		return nil
+	}
+	v := r.lookup(name)
+	if v == nil {
+		return fmt.Errorf("Undeclared variable: %s", name) //nolint:staticcheck // MySQL's message (1327)
+	}
+	fitted, err := fitRoutineValue(value, v.typ)
+	if err != nil {
+		return err
+	}
+	v.value = fitted
+	return nil
+}
+
+// fitRoutineValue converts value to a declared variable type, as a column
+// of that type would store it.
+func fitRoutineValue(value interface{}, typ string) (interface{}, error) {
+	if typ == "" || value == nil {
+		return value, nil
+	}
+	return catalog.FitToDeclaredType(value, typ)
+}
+
+// eval evaluates an expression with the variables in scope.
+func (r *routineExec) eval(e query.Expression) (interface{}, error) {
+	if e == nil {
+		return nil, nil
+	}
+	sel := &query.SelectStmt{Columns: []query.Expression{e}}
+	stmt := substituteParamsInStatement(sel, r.values())
+	rows, err := r.db.query(r.ctx, "", stmt, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	if len(rows.rows) == 0 || len(rows.rows[0]) == 0 {
+		return nil, nil
+	}
+	return rows.rows[0][0], nil
+}
+
+func (r *routineExec) cond(e query.Expression) (bool, error) {
+	v, err := r.eval(e)
+	if err != nil {
+		return false, err
+	}
+	return catalog.Truthy(v), nil
+}
+
+// runBlock runs a statement list as a block with its own scope.
+func (r *routineExec) runBlock(body []query.Statement, label string) error {
+	r.scopes = append(r.scopes, &routineScope{vars: map[string]*routineVar{}, cursors: map[string]*routineCursor{}})
+	defer func() { r.scopes = r.scopes[:len(r.scopes)-1] }()
+	scope := r.scopes[len(r.scopes)-1]
+	err := r.runList(body)
+	var leave *routineLeave
+	if errors.As(err, &leave) && label != "" && strings.EqualFold(leave.label, label) {
+		return nil
+	}
+	var exit *routineExitTo
+	if errors.As(err, &exit) && exit.scope == scope {
+		return nil // an EXIT handler declared in this block ran
+	}
+	return err
+}
+
+// runList runs statements in the current scope, handing errors to the
+// scope's handlers.
+func (r *routineExec) runList(body []query.Statement) error {
+	scope := r.scopes[len(r.scopes)-1]
+	for _, stmt := range body {
+		err := r.run(stmt)
+		if err == nil || isRoutineControl(err) {
+			if err != nil {
+				return err
+			}
+			continue
+		}
+		h := r.handlerFor(err)
+		if h == nil {
+			return err
+		}
+		if herr := r.runHandler(h); herr != nil {
+			return herr
+		}
+		if h.Exit {
+			// An EXIT handler leaves the block that declared it.
+			if h.declaredIn == scope {
+				return nil
+			}
+			return &routineExitTo{scope: h.declaredIn}
+		}
+	}
+	return nil
+}
+
+// routineExitTo unwinds to the block whose EXIT handler ran.
+type routineExitTo struct{ scope *routineScope }
+
+func (e *routineExitTo) Error() string { return "EXIT handler" }
+
+func isRoutineControl(err error) bool {
+	switch err.(type) {
+	case *routineLeave, *routineIterate, *routineReturn:
+		return true
+	case *routineExitTo:
+		return true
+	}
+	return false
+}
+
+type activeHandler struct {
+	*query.DeclareHandlerStmt
+	declaredIn *routineScope
+}
+
+// handlerFor finds the innermost handler for err's condition.
+func (r *routineExec) handlerFor(err error) *activeHandler {
+	for i := len(r.scopes) - 1; i >= 0; i-- {
+		for _, h := range r.scopes[i].handlers {
+			if handlerMatches(h, err) {
+				return &activeHandler{DeclareHandlerStmt: h, declaredIn: r.scopes[i]}
+			}
+		}
+	}
+	return nil
+}
+
+func handlerMatches(h *query.DeclareHandlerStmt, err error) bool {
+	notFound := errors.Is(err, errRoutineNotFound)
+	errno, state := routineErrorCode(err)
+	for _, c := range h.Conditions {
+		switch {
+		case c == "NOT FOUND":
+			if notFound {
+				return true
+			}
+		case c == "SQLEXCEPTION":
+			if !notFound {
+				return true
+			}
+		case strings.HasPrefix(c, "SQLSTATE:"):
+			if state != "" && state == c[len("SQLSTATE:"):] {
+				return true
+			}
+			if notFound && c[len("SQLSTATE:"):] == "02000" {
+				return true
+			}
+		case strings.HasPrefix(c, "ERRNO:"):
+			if n, convErr := strconv.Atoi(c[len("ERRNO:"):]); convErr == nil && errno != 0 && n == errno {
+				return true
+			}
+			if notFound && c == "ERRNO:1329" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// routineErrorCode is the MySQL error number and SQLSTATE of the errors
+// handlers commonly name.
+func routineErrorCode(err error) (int, string) {
+	var sig *catalog.SignalError
+	if errors.As(err, &sig) {
+		return int(sig.Errno), sig.SQLState
+	}
+	var dup *catalog.DuplicateKeyError
+	if errors.As(err, &dup) {
+		return 1062, "23000"
+	}
+	var fk *catalog.ForeignKeyError
+	if errors.As(err, &fk) {
+		return 1452, "23000"
+	}
+	return 0, ""
+}
+
+func (r *routineExec) runHandler(h *activeHandler) error {
+	// The handler body runs in the scope it was declared in.
+	return r.run(h.Body)
+}
+
+// run executes one statement.
+func (r *routineExec) run(stmt query.Statement) error {
+	switch s := stmt.(type) {
+	case *query.DeclareVarStmt:
+		def, err := r.eval(s.Default)
+		if err != nil {
+			return err
+		}
+		scope := r.scopes[len(r.scopes)-1]
+		for _, name := range s.Names {
+			fitted, err := fitRoutineValue(def, s.Type)
+			if err != nil {
+				return err
+			}
+			scope.vars[strings.ToLower(name)] = &routineVar{value: fitted, typ: s.Type}
+		}
+		return nil
+	case *query.DeclareCursorStmt:
+		r.scopes[len(r.scopes)-1].cursors[strings.ToLower(s.Name)] = &routineCursor{query: s.Query}
+		return nil
+	case *query.DeclareHandlerStmt:
+		scope := r.scopes[len(r.scopes)-1]
+		scope.handlers = append(scope.handlers, s)
+		return nil
+	case *query.OpenCursorStmt:
+		c, err := r.cursor(s.Name)
+		if err != nil {
+			return err
+		}
+		if c.open {
+			return fmt.Errorf("Cursor is already open") //nolint:staticcheck // MySQL's message (1325)
+		}
+		rows, err := r.db.query(r.ctx, "", substituteParamsInStatement(c.query, r.values()), nil)
+		if err != nil {
+			return err
+		}
+		c.rows, c.pos, c.open = rows.rows, 0, true
+		_ = rows.Close()
+		return nil
+	case *query.FetchCursorStmt:
+		c, err := r.cursor(s.Name)
+		if err != nil {
+			return err
+		}
+		if !c.open {
+			return fmt.Errorf("Cursor is not open") //nolint:staticcheck // MySQL's message (1326)
+		}
+		if c.pos >= len(c.rows) {
+			return errRoutineNotFound
+		}
+		row := c.rows[c.pos]
+		c.pos++
+		return r.assignRow(s.Into, row)
+	case *query.CloseCursorStmt:
+		c, err := r.cursor(s.Name)
+		if err != nil {
+			return err
+		}
+		if !c.open {
+			return fmt.Errorf("Cursor is not open") //nolint:staticcheck // MySQL's message (1326)
+		}
+		c.rows, c.open = nil, false
+		return nil
+	case *query.BlockStmt:
+		return r.runBlock(s.Body, s.Label)
+	case *query.IfStmt:
+		for i, c := range s.Conds {
+			ok, err := r.cond(c)
+			if err != nil {
+				return err
+			}
+			if ok {
+				return r.runList(s.Bodies[i])
+			}
+		}
+		return r.runList(s.Else)
+	case *query.CaseStmt:
+		var value interface{}
+		if s.Value != nil {
+			v, err := r.eval(s.Value)
+			if err != nil {
+				return err
+			}
+			value = v
+		}
+		for i, w := range s.Whens {
+			var match bool
+			if s.Value != nil {
+				eq := &query.BinaryExpr{Left: routineLiteral(value), Operator: query.TokenEq, Right: w}
+				ok, err := r.cond(eq)
+				if err != nil {
+					return err
+				}
+				match = ok
+			} else {
+				ok, err := r.cond(w)
+				if err != nil {
+					return err
+				}
+				match = ok
+			}
+			if match {
+				return r.runList(s.Bodies[i])
+			}
+		}
+		if !s.HasElse {
+			return fmt.Errorf("Case not found for CASE statement") //nolint:staticcheck // MySQL's message (1339)
+		}
+		return r.runList(s.Else)
+	case *query.WhileStmt:
+		return r.loop(s.Label, func() (bool, error) { return r.cond(s.Cond) }, s.Body, nil)
+	case *query.RepeatStmt:
+		return r.loop(s.Label, nil, s.Body, s.Until)
+	case *query.LoopStmt:
+		return r.loop(s.Label, nil, s.Body, nil)
+	case *query.LeaveStmt:
+		return &routineLeave{label: s.Label}
+	case *query.IterateStmt:
+		return &routineIterate{label: s.Label}
+	case *query.ReturnStmt:
+		v, err := r.eval(s.Value)
+		if err != nil {
+			return err
+		}
+		return &routineReturn{value: v}
+	case *query.SignalStmt:
+		return r.signal(s)
+	case *query.SetVarStmt:
+		return r.set(s)
+	case *query.SelectStmt:
+		if len(s.Into) > 0 {
+			return r.selectInto(s)
+		}
+	}
+	return r.statement(stmt)
+}
+
+// loop runs a WHILE (before), REPEAT (until) or LOOP body.
+func (r *routineExec) loop(label string, before func() (bool, error), body []query.Statement, until query.Expression) error {
+	for i := 0; ; i++ {
+		if i >= maxRoutineLoopIterations {
+			return fmt.Errorf("loop %s ran more than %d times", label, maxRoutineLoopIterations)
+		}
+		if err := r.ctx.Err(); err != nil {
+			return err
+		}
+		if before != nil {
+			ok, err := before()
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return nil
+			}
+		}
+		err := r.runList(body)
+		var leave *routineLeave
+		var iterate *routineIterate
+		switch {
+		case errors.As(err, &leave) && label != "" && strings.EqualFold(leave.label, label):
+			return nil
+		case errors.As(err, &iterate) && label != "" && strings.EqualFold(iterate.label, label):
+			// next iteration
+		case err != nil:
+			return err
+		}
+		if until != nil {
+			done, err := r.cond(until)
+			if err != nil {
+				return err
+			}
+			if done {
+				return nil
+			}
+		}
+	}
+}
+
+func (r *routineExec) signal(s *query.SignalStmt) error {
+	sig := &catalog.SignalError{SQLState: s.SQLState, Errno: 1644, Message: "Unhandled user-defined exception condition"}
+	if s.Message != nil {
+		v, err := r.eval(s.Message)
+		if err != nil {
+			return err
+		}
+		sig.Message = fmt.Sprint(v)
+	}
+	if s.Errno != nil {
+		v, err := r.eval(s.Errno)
+		if err != nil {
+			return err
+		}
+		if n, ok := v.(int64); ok && n > 0 && n < 65536 {
+			sig.Errno = uint16(n)
+		}
+	}
+	return sig
+}
+
+// set runs SET: assignments to variables in scope are interpreted, the
+// others (user and system variables) run as a SET statement.
+func (r *routineExec) set(s *query.SetVarStmt) error {
+	local := false
+	for _, a := range s.Assignments {
+		if r.lookup(a.Name) != nil {
+			local = true
+		}
+	}
+	if !local {
+		return r.statement(s)
+	}
+	for _, a := range s.Assignments {
+		v, err := r.eval(a.Value)
+		if err != nil {
+			return err
+		}
+		if r.lookup(a.Name) == nil && !strings.HasPrefix(a.Name, "@") {
+			return fmt.Errorf("Unknown system variable '%s'", a.Name) //nolint:staticcheck // MySQL's message (1193)
+		}
+		if err := r.assign(a.Name, v); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// selectInto runs SELECT ... INTO: one row assigns the variables, none is
+// NOT FOUND (vars unchanged unless a handler takes it), more is 1172.
+func (r *routineExec) selectInto(s *query.SelectStmt) error {
+	cp := *s
+	cp.Into = nil
+	rows, err := r.db.query(r.ctx, "", substituteParamsInStatement(&cp, r.values()), nil)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	switch len(rows.rows) {
+	case 0:
+		if r.handlerFor(errRoutineNotFound) != nil {
+			return errRoutineNotFound
+		}
+		return nil
+	case 1:
+		return r.assignRow(s.Into, rows.rows[0])
+	}
+	return fmt.Errorf("Result consisted of more than one row") //nolint:staticcheck // MySQL's message (1172)
+}
+
+func (r *routineExec) assignRow(into []string, row []interface{}) error {
+	if len(into) != len(row) {
+		return fmt.Errorf("The used SELECT statements have a different number of columns") //nolint:staticcheck // MySQL's message (1222)
+	}
+	for i, name := range into {
+		if err := r.assign(name, row[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// statement runs a plain SQL statement with the variables substituted.
+func (r *routineExec) statement(stmt query.Statement) error {
+	sub := substituteParamsInStatement(stmt, r.values())
+	if r.capture && isProcedureResultStatement(stmt) {
+		rows, err := r.db.query(r.ctx, "", sub, nil)
+		if err != nil {
+			return err
+		}
+		if r.rows != nil {
+			_ = r.rows.Close()
+		}
+		r.rows = rows
+		return nil
+	}
+	res, err := r.db.execute(r.ctx, "", sub, nil)
+	if err != nil {
+		return err
+	}
+	r.affected += res.RowsAffected
+	return nil
+}
+
+// routineLiteral is a value as an expression.
+func routineLiteral(v interface{}) query.Expression {
+	return paramLiteral(v)
+}
+
+// selectIntoUserVariables runs SELECT ... INTO @v[, @w] outside a stored
+// program: one row sets the session's user variables, none leaves them,
+// more is MySQL's 1172.
+func (db *DB) selectIntoUserVariables(ctx context.Context, s *query.SelectStmt, args []interface{}) (Result, error) {
+	for _, name := range s.Into {
+		if !strings.HasPrefix(name, "@") || strings.HasPrefix(name, "@@") {
+			return Result{}, fmt.Errorf("Undeclared variable: %s", name) //nolint:staticcheck // MySQL's message (1327)
+		}
+	}
+	cp := *s
+	cp.Into = nil
+	rows, err := db.query(ctx, "", &cp, args)
+	if err != nil {
+		return Result{}, err
+	}
+	defer rows.Close()
+	switch len(rows.rows) {
+	case 0:
+		return Result{}, nil
+	case 1:
+	default:
+		return Result{}, fmt.Errorf("Result consisted of more than one row") //nolint:staticcheck // MySQL's message (1172)
+	}
+	row := rows.rows[0]
+	if len(row) != len(s.Into) {
+		return Result{}, fmt.Errorf("The used SELECT statements have a different number of columns") //nolint:staticcheck // MySQL's message (1222)
+	}
+	sess := sessionFrom(ctx)
+	if sess == nil {
+		return Result{}, fmt.Errorf("SELECT ... INTO @variable needs a session")
+	}
+	for i, name := range s.Into {
+		sess.SetUserVariable(name[1:], row[i])
+	}
+	return Result{RowsAffected: 1}, nil
+}

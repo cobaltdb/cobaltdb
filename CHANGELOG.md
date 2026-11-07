@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **CALL returns no result set for OUT parameters over the MySQL
+  protocol**, as in MySQL; clients read them through the `@variable` given
+  for them. The embedded API (no session) still returns them as one row.
+- **Procedure parameters accept sized types** (`OUT g VARCHAR(10)`, `INT
+  UNSIGNED`); the size failed to parse.
+
 - **Temporary tables belong to their session**, as in MySQL. They were
   ordinary catalog tables shared by every connection and kept until
   restart, so a second connection's `CREATE TEMPORARY TABLE t` failed, a
@@ -1107,6 +1113,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   modifiers and date casts.
 
 ### Added
+
+- **Stored program compound statements.** Procedure, function and
+  trigger bodies may declare local variables (`DECLARE x INT DEFAULT 0`),
+  assign them (`SET`, `SELECT ... INTO`), branch (`IF`/`ELSEIF`, the CASE
+  statement), loop (`WHILE`, `REPEAT ... UNTIL`, labeled `LOOP` with
+  `LEAVE`/`ITERATE`), nest `BEGIN ... END` blocks, read cursors
+  (`DECLARE ... CURSOR FOR`, `OPEN`, `FETCH ... INTO`, `CLOSE`) and handle
+  conditions (`DECLARE CONTINUE|EXIT HANDLER FOR NOT FOUND | SQLEXCEPTION
+  | SQLSTATE '...' | errno`); they failed with "unexpected token:
+  DECLARE". Stored functions may have such a body ending in `RETURN`.
+  OUT/INOUT parameters write back to the `@variable` given for them
+  (`CALL p(1, @r); SELECT @r`), and `SELECT ... INTO @v` works outside
+  stored programs. Errors use MySQL's codes (1172, 1327, 1329, 1339).
 
 - **`ALTER TABLE ... ALTER INDEX i VISIBLE | INVISIBLE`** (MySQL 8, used
   by migration tools) is accepted for an existing index; a missing one

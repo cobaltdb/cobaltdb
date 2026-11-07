@@ -3,8 +3,6 @@ package engine
 import (
 	"context"
 	"testing"
-
-	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
 func TestSessionForeignKeyChecks(t *testing.T) {
@@ -156,16 +154,13 @@ func TestSetEvaluatesExpressions(t *testing.T) {
 		END`); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := db.queryCallProcedure(ctx, &query.CallProcedureStmt{Name: "greet"}, []interface{}{nil})
-	if err != nil {
+	// In a session an OUT parameter is read through the user variable
+	// given for it, as in MySQL (CALL returns no result set for it).
+	if _, err := db.Exec(ctx, "CALL greet(@greeting)"); err != nil {
 		t.Fatal(err)
 	}
-	defer rows.Close()
 	var msg string
-	if !rows.Next() {
-		t.Fatal("CALL returned no row")
-	}
-	if err := rows.Scan(&msg); err != nil || msg != "hello world" {
+	if err := db.QueryRow(ctx, "SELECT @greeting").Scan(&msg); err != nil || msg != "hello world" {
 		t.Errorf("OUT msg = %q, %v; want \"hello world\"", msg, err)
 	}
 }

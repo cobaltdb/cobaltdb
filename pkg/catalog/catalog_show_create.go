@@ -272,7 +272,14 @@ func (c *Catalog) routineDefinitions() []routineDefinition {
 		sql := c.procedureSQL[name]
 		body := sql
 		if stmt != nil && stmt.IsFunction {
-			out = append(out, routineDefinition{name: stmt.Name, body: "RETURN " + exprToSQL(stmt.Return), sql: sql,
+			fbody := "RETURN " + exprToSQL(stmt.Return)
+			if stmt.Return == nil {
+				fbody = sql
+				if i := strings.Index(strings.ToUpper(sql), "BEGIN"); i >= 0 {
+					fbody = strings.TrimRight(strings.TrimSpace(sql[i:]), ";")
+				}
+			}
+			out = append(out, routineDefinition{name: stmt.Name, body: fbody, sql: sql,
 				kind: "FUNCTION", returns: strings.ToLower(stmt.ReturnType)})
 			continue
 		}

@@ -43,6 +43,9 @@ func (s *SignalStmt) statementNode()   {}
 
 // parseTriggerStatement parses one statement of a trigger body.
 func (p *Parser) parseTriggerStatement() (Statement, error) {
+	if stmt, ok, err := p.parseRoutineStatement(); ok || err != nil {
+		return stmt, err
+	}
 	switch {
 	case p.current().Type == TokenSet && isKeywordIdentifier(p.peek(), "NEW") &&
 		p.pos+2 < len(p.tokens) && p.tokens[p.pos+2].Type == TokenDot:
@@ -64,7 +67,8 @@ func (p *Parser) parseTriggerStatementList() ([]Statement, error) {
 		}
 		switch {
 		case p.current().Type == TokenEOF, p.current().Type == TokenEnd, p.current().Type == TokenElse,
-			isKeywordIdentifier(p.current(), "ELSEIF"):
+			isKeywordIdentifier(p.current(), "ELSEIF"), p.current().Type == TokenWhen,
+			routineWord(p.current(), "UNTIL"):
 			return out, nil
 		}
 		stmt, err := p.parseTriggerStatement()
