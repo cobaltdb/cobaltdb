@@ -947,6 +947,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   write path must call it before NOT NULL/type checks. Values given for
   them are refused (`buildInsertRow`, `checkSetGeneratedColumns`).
   `DB.TableStoredColumns` lists the other columns (used by the CLI dump).
+  ALTER TABLE ADD COLUMN of a generated column computes it for the existing
+  rows in the ADD COLUMN backfill.
   A column a generated column reads cannot be dropped or renamed (3108,
   `ensureColumnNotUsedByGenerated`).
 - **Query cancellation** — the engine binds each SELECT's context to the

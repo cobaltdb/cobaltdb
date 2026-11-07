@@ -1389,7 +1389,13 @@ func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) (err error) {
 		Dimensions:    stmt.Column.Dimensions,
 	}
 	if stmt.Column.Generated != nil {
-		return fmt.Errorf("ALTER TABLE cannot add generated column '%s'; declare it in CREATE TABLE", stmt.Column.Name)
+		// A generated column added to a table is computed for every
+		// existing row (below), as MySQL does; it used to be refused.
+		gen, genExpr, gerr := generatedColumnSQL(&stmt.Column)
+		if gerr != nil {
+			return gerr
+		}
+		newCol.Generated, newCol.generatedExpr = gen, genExpr
 	}
 	newCol.Collation = normalizeCollation(newCol.Collation)
 	if newCol.Collation == "" && table.Collation != "" && columnTakesCollation(&newCol) {
@@ -1460,6 +1466,19 @@ func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) (err error) {
 					defaultEvaluated = true
 				}
 				fill := defaultVal
+				if newCol.generatedExpr != nil {
+					// Computed from the row itself.
+					v, gerr := evaluateExpression(c, values, table.Columns, newCol.generatedExpr, nil)
+					if gerr != nil {
+						return fmt.Errorf("generated column '%s': %w", newCol.Name, gerr)
+					}
+					fill = v
+					if newCol.SQLType != "" && v != nil {
+						if fill, gerr = declaredLimitsFor(newCol.SQLType).apply(v); gerr != nil {
+							return fmt.Errorf("generated column '%s': %w", newCol.Name, gerr)
+						}
+					}
+				}
 				if newCol.AutoIncrement && newCol.defaultExpr == nil {
 					// Live rows only; a deleted row's tombstone has none.
 					fill = nil

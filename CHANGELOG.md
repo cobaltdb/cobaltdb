@@ -1019,6 +1019,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **ALTER TABLE ... ADD COLUMN of a generated column.** It was refused
+  ("declare it in CREATE TABLE"), so a migration adding one failed. The
+  column is now computed for the existing rows and kept current by later
+  writes, as in MySQL.
 - **MySQL 8.0 table value constructors and derived column lists.** `TABLE
   t`, `VALUES ROW(1, 'x'), ROW(2, 'y')` (columns `column_0`, ...),
   derived tables with column lists (`(SELECT ...) AS t (a, b)`,

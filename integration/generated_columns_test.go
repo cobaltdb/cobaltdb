@@ -37,7 +37,6 @@ func TestGeneratedColumns(t *testing.T) {
 		{`INSERT INTO g VALUES (3, 1, 2, 'x2')`, "value specified for generated column 'b'"},
 		{`UPDATE g SET c = 'y' WHERE id = 1`, "value specified for generated column 'c'"},
 		{`INSERT INTO g (id, a) VALUES (3, NULL)`, "NOT NULL constraint failed: column 'c'"},
-		{`ALTER TABLE g ADD COLUMN d INTEGER AS (a + 1)`, "cannot add generated column"},
 	} {
 		if _, err := db.Exec(ctx, bad.sql); err == nil || !strings.Contains(err.Error(), bad.want) {
 			t.Errorf("%s: %v, want %q", bad.sql, err, bad.want)
