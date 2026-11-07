@@ -34,6 +34,9 @@ type subqueryCache struct {
 	mu      sync.Mutex
 	results map[*query.SelectStmt]*subqueryResult
 	inLists map[*query.InExpr]*inListSet
+	adhoc   map[string]*adhocProbe // statement indexes (catalog_adhoc_index.go)
+	// readOnly: the call is a SELECT, which writes no tree.
+	readOnly bool
 }
 
 // inListSet is the value set of an IN list of constants, built for the
@@ -72,6 +75,28 @@ func (c *Catalog) lendSubqueryCache() func() func() {
 		}
 		return func() { c.subqueryCaches.Delete(gid) }
 	}
+}
+
+// bindReadOnlySubqueryCache is bindSubqueryCache for a SELECT call: its
+// cache is marked read-only, which lets statement indexes serve it without
+// a transaction (adhocIndexKeys). A nested call keeps the outer cache.
+func (c *Catalog) bindReadOnlySubqueryCache() func() {
+	gid := goroutineID()
+	if _, ok := c.subqueryCaches.Load(gid); ok {
+		return func() {}
+	}
+	c.subqueryCaches.Store(gid, &subqueryCache{results: map[*query.SelectStmt]*subqueryResult{}, readOnly: true})
+	return func() { c.subqueryCaches.Delete(gid) }
+}
+
+// bindSelectSubqueryCache binds the cache of a Select call: read-only
+// unless the statement locks rows (FOR UPDATE records reads, not writes,
+// but stays conservative).
+func (c *Catalog) bindSelectSubqueryCache(stmt *query.SelectStmt) func() {
+	if isForUpdate(stmt) {
+		return c.bindSubqueryCache()
+	}
+	return c.bindReadOnlySubqueryCache()
 }
 
 // runSubquery executes an expression subquery for the outer row (row,

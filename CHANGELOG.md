@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Correlated subqueries on unindexed columns no longer rescan the inner
+  table per row.** `UPDATE c SET total = (SELECT SUM(amount) FROM o WHERE
+  o.cid = c.id)` and `DELETE FROM c WHERE NOT EXISTS (SELECT 1 FROM o
+  WHERE o.cid = c.id ...)` read all of `o` once per row of `c` when
+  `o.cid` had no index: 2.5 and 2 minutes for 4,000 x 40,000 rows. A
+  column looked up by equality 16 or more times in one statement now gets
+  a hash index for the rest of the statement: 0.7 s and 0.6 s; a
+  correlated EXISTS in a SELECT went from 6.4 s (10,000 rows) to 0.1 s.
+
 - **Long IN lists are hash lookups.** `x IN (v1, ..., vN)` evaluated and
   compared every item for every row, so the IN lists ORMs build for
   prefetching cost O(rows x items) when no index serves them: 2,000 items

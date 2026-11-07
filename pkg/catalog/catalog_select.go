@@ -21,7 +21,7 @@ type tableOffset struct {
 
 // Select executes a SELECT statement and returns column names and matching rows.
 func (cat *Catalog) Select(stmt *query.SelectStmt, args []interface{}) ([]string, [][]interface{}, error) {
-	defer cat.bindSubqueryCache()()
+	defer cat.bindSelectSubqueryCache(stmt)()
 	if isForUpdate(stmt) {
 		cat.forUpdateMu.Lock()
 		defer cat.forUpdateMu.Unlock()
@@ -110,7 +110,7 @@ func (cat *Catalog) SetRLSContext(ctx context.Context) {
 // other's RLS identity (a cross-user data leak). Use only when RLS is enabled;
 // non-RLS reads should use the concurrent Select path.
 func (cat *Catalog) SelectWithContext(ctx context.Context, stmt *query.SelectStmt, args []interface{}) ([]string, [][]interface{}, error) {
-	defer cat.bindSubqueryCache()()
+	defer cat.bindSelectSubqueryCache(stmt)()
 	if isForUpdate(stmt) {
 		cat.forUpdateMu.Lock()
 		defer cat.forUpdateMu.Unlock()

@@ -365,7 +365,16 @@ func (c *Catalog) extractLiteralValue(expr query.Expression, args []interface{})
 func (c *Catalog) useIndexForQueryWithArgs(tableName string, where query.Expression, args []interface{}, aliases ...string) ([]string, bool, error) {
 	where = unqualifyIndexExpr(where, tableName, aliases)
 	keys, ok, complete, err := c.indexKeysForWhereFrom(tableName, where, args)
-	if err != nil || !ok {
+	if err != nil {
+		return keys, ok, err
+	}
+	if !ok {
+		// A column looked up again and again in one statement (a
+		// correlated subquery) gets a statement index; its keys include
+		// the transaction's rows.
+		if adhoc, served := c.adhocIndexKeys(tableName, where, args); served {
+			return adhoc, true, nil
+		}
 		return keys, ok, err
 	}
 	// Point lookups already hold every key a matching row can have: the

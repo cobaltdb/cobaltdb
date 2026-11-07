@@ -985,6 +985,18 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `useIndexForQueryWithArgs` unqualifies references to the scanned table
   (its name or the alias callers pass, `unqualifyIndexExpr`) before
   selection, since the selectors match bare `*query.Identifier`s only.
+  A column without an index that one top-level catalog call looks up by
+  equality 16+ times (a correlated subquery: `UPDATE c SET total =
+  (SELECT SUM(..) FROM o WHERE o.cid = c.id)`, `NOT EXISTS (...)`) gets a
+  statement index (`adhocIndexKeys`, `catalog_adhoc_index.go`, kept in
+  the goroutine's subquery cache): a hash of the column's `inValueKeys` to
+  row keys, built from what the transaction sees and synced with the
+  writes it buffers afterwards. It is used only in a buffering
+  transaction (`isBufferedMode`'s condition: a trigger body outside a
+  transaction writes trees directly) or a read-only call
+  (`bindReadOnlySubqueryCache`, SELECT), and dropped when the
+  transaction, its undo log (direct writes) or a savepoint rollback
+  changes what it describes (`adhocIndex.current`).
   Joins (`catalog_join_index.go`): the main table's rows come from its
   indexes when the WHERE allows (`joinMainRowsByIndex`), or, in a
   statement of inner joins only, through an inner-joined table the WHERE
