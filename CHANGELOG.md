@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Aggregates of CASE/IF keep DECIMAL scale.** `SUM(CASE WHEN ... THEN
+  amt ELSE 0 END)` over a DECIMAL(10,2) column is sent with two decimals
+  (400.00) as by MySQL; it was sent as 400. The widest branch decides,
+  NULL branches aside (`aggregateArgScale`).
+
 - **SET columns in number contexts are bit masks**, as in MySQL: member k
   is bit k-1, so `s + 0`, `s & 2`, `s = 5` and `s > 3` read 'x,z' of
   SET('x','y','z') as 5 (they read it as text, 0), and a number written

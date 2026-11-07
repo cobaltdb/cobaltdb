@@ -520,7 +520,7 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 		case "SUM":
 			// SUM of integers or decimals is a DECIMAL (MySQL).
 			if len(e.Args) == 1 && !e.Distinct {
-				if s, k := scaleOf(e.Args[0], lookup, depth+1); k != scaleUnknown {
+				if s, k := aggregateArgScale(e.Args[0], lookup, depth+1); k != scaleUnknown {
 					return s, scaleDecimal
 				}
 			}
@@ -532,13 +532,13 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 				break
 			}
 			if len(e.Args) == 1 {
-				if s, k := scaleOf(e.Args[0], lookup, depth+1); k == scaleDecimal {
+				if s, k := aggregateArgScale(e.Args[0], lookup, depth+1); k == scaleDecimal {
 					return s, k
 				}
 			}
 		case "AVG":
 			if len(e.Args) == 1 {
-				if s, k := scaleOf(e.Args[0], lookup, depth+1); k != scaleUnknown {
+				if s, k := aggregateArgScale(e.Args[0], lookup, depth+1); k != scaleUnknown {
 					return min(s+4, maxDecimalScale), scaleDecimal
 				}
 			}
@@ -572,6 +572,50 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 		}
 	}
 	return 0, scaleUnknown
+}
+
+// aggregateArgScale is scaleOf for an aggregate's argument, where a CASE
+// or IF has the scale of its widest branch: SUM(CASE WHEN ... THEN amt
+// ELSE 0 END) of a DECIMAL(10,2) amt is DECIMAL with scale 2 in MySQL
+// (400.00; it printed 400). A row-level CASE/IF is left alone (MySQL
+// prints each row's branch as it is). NULL branches do not count.
+func aggregateArgScale(expr query.Expression, lookup func(qualifier, column string) string, depth int) (int, scaleKind) {
+	var branches []query.Expression
+	switch e := expr.(type) {
+	case *query.CaseExpr:
+		for _, w := range e.Whens {
+			branches = append(branches, w.Result)
+		}
+		if e.Else != nil {
+			branches = append(branches, e.Else)
+		}
+	case *query.FunctionCall:
+		if strings.EqualFold(e.Name, "IF") && len(e.Args) == 3 {
+			branches = e.Args[1:]
+		}
+	}
+	if branches == nil {
+		return scaleOf(expr, lookup, depth)
+	}
+	best, kind := 0, scaleUnknown
+	for _, b := range branches {
+		if _, isNull := b.(*query.NullLiteral); isNull {
+			continue
+		}
+		sc, k := scaleOf(b, lookup, depth+1)
+		switch {
+		case k == scaleUnknown:
+			return 0, scaleUnknown
+		case k == scaleDecimal:
+			if sc > best {
+				best = sc
+			}
+			kind = scaleDecimal
+		case kind == scaleUnknown:
+			kind = scaleInteger
+		}
+	}
+	return best, kind
 }
 
 // declaredScale is the scale kind of a column's declared type.

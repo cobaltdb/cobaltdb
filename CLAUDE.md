@@ -1376,7 +1376,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   SUM (also of integers), AVG (+4), MIN/MAX/ABS, ROUND(x, n), COALESCE,
   window aggregates and scalar subqueries, when an operand is a DECIMAL
   column or a literal with a decimal point; IF/CASE are left alone (MySQL
-  prints an integer branch without decimals).
+  prints an integer branch without decimals), except as the argument of
+  SUM/AVG/MIN/MAX, where the widest branch gives the scale
+  (`aggregateArgScale`).
   JSON results (JSON columns, JSON-returning functions, `->`) are typed
   JSON and their values rewritten to MySQL's canonical text
   (`formatJSONValues`, `pkg/protocol/mysql_json.go`); the engine keeps JSON

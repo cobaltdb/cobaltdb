@@ -78,6 +78,10 @@ func TestMySQLDecimalResultScale(t *testing.T) {
 		{"SELECT a + b, a * b, a * n, a / n, a - 0.05 FROM dm ORDER BY id",
 			"1.105|0.10050|0.30|0.033333|0.05;2.700|0.50000|0.80|0.050000|0.15;NULL|NULL|52.50|2.100000|10.45"},
 		{"SELECT SUM(a), AVG(a), MIN(b), MAX(a), SUM(b), SUM(a * n) FROM dm", "10.80|3.600000|1.005|10.50|3.505|53.60"},
+		// A CASE/IF inside an aggregate has its widest branch's scale
+		// (SUM(CASE ... THEN a ELSE 0 END) printed 10.6).
+		{"SELECT SUM(CASE WHEN n > 3 THEN a ELSE 0 END), SUM(IF(n = 3, a, 0)), MAX(CASE WHEN n = 3 THEN a END), SUM(IF(n = 3, 1.5, 2)), SUM(CASE WHEN n > 3 THEN n ELSE 0 END) FROM dm",
+			"10.70|0.10|0.10|5.5|9"},
 		{"SELECT n / 2, SUM(n), AVG(n) FROM dm WHERE id = 1", "1.5000|3|3.0000"},
 		{"SELECT id, SUM(a) OVER (ORDER BY id) FROM dm ORDER BY id", "1|0.10;2|0.30;3|10.80"},
 		{"SELECT (SELECT MAX(a) FROM dm) m", "10.50"},
