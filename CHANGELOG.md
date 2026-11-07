@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Temporary tables belong to their session**, as in MySQL. They were
+  ordinary catalog tables shared by every connection and kept until
+  restart, so a second connection's `CREATE TEMPORARY TABLE t` failed, a
+  temporary table could not take the name of a permanent one, and other
+  connections saw it. A session's temporary table now shadows a permanent
+  table of its name in that session only, other sessions may have their
+  own, and it is dropped when the connection ends or is reset. SHOW TABLES
+  and information_schema.TABLES list no temporary table. Without a session
+  (the embedded API) a temporary table is still one catalog table that is
+  not persisted.
+
 - **Aggregates of CASE/IF keep DECIMAL scale.** `SUM(CASE WHEN ... THEN
   amt ELSE 0 END)` over a DECIMAL(10,2) column is sent with two decimals
   (400.00) as by MySQL; it was sent as 400. The widest branch decides,
@@ -423,6 +434,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ports to 127.0.0.1 and requires `COBALTDB_ADMIN_TOKEN`.
 
 ### Fixed (data loss and integrity)
+
+- **DROP TEMPORARY TABLE dropped permanent tables.** `DROP TEMPORARY
+  TABLE t` dropped the permanent table t; it now drops temporary tables
+  only and fails with 1051 otherwise.
+- **Statement copies lost the JOIN of a multi-table DELETE.** A copied
+  AST (every CALL runs copies of its procedure's statements) duplicated
+  nodes the original shared; the catalog pairs a DELETE's JOIN tables with
+  its USING list by pointer, so in a procedure `DELETE p FROM p JOIN w ON
+  w.id = p.id WHERE w.n > x` deleted every row of p. `query.CloneStatement`
+  now copies a shared node once.
 
 - **Window functions in grouped queries.** ORDER BY, DISTINCT, OFFSET and
   LIMIT of a GROUP BY/aggregate query ran before its window functions, so

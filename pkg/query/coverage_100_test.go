@@ -1103,11 +1103,11 @@ func TestCloneAllValueKindsCoverage(t *testing.T) {
 	if stmt.Options["k"] != "v" || stmt.Columns[1].Name != "a" {
 		t.Fatal("deep clone shared map or slice members")
 	}
-	if got := cloneASTValue(reflect.Value{}); got.IsValid() {
+	if got := (&astCloner{}).clone(reflect.Value{}); got.IsValid() {
 		t.Fatal("invalid reflect value became valid")
 	}
 	var nilMap map[string]string
-	if got := cloneASTValue(reflect.ValueOf(nilMap)); !got.IsNil() {
+	if got := (&astCloner{}).clone(reflect.ValueOf(nilMap)); !got.IsNil() {
 		t.Fatal("nil map did not remain nil")
 	}
 }

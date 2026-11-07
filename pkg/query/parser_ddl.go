@@ -1688,9 +1688,11 @@ func (p *Parser) parseCreateDatabase() (*CreateDatabaseStmt, error) {
 
 func (p *Parser) parseDrop() (Statement, error) {
 	p.advance() // consume DROP
-	// DROP TEMPORARY TABLE: temporary tables are dropped like others.
+	// DROP TEMPORARY TABLE drops temporary tables only.
+	temporary := false
 	if isKeywordIdentifier(p.current(), "TEMPORARY") && p.peek().Type == TokenTable {
 		p.advance()
+		temporary = true
 	}
 
 	if isKeywordIdentifier(p.current(), "DATABASE") || isKeywordIdentifier(p.current(), "SCHEMA") {
@@ -1699,7 +1701,11 @@ func (p *Parser) parseDrop() (Statement, error) {
 
 	switch p.current().Type {
 	case TokenTable:
-		return p.parseDropTable()
+		stmt, err := p.parseDropTable()
+		if err == nil {
+			stmt.Temporary = temporary
+		}
+		return stmt, err
 	case TokenIndex:
 		return p.parseDropIndex()
 	case TokenView:

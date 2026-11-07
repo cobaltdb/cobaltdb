@@ -96,6 +96,12 @@ func TestMySQLErrorCodesForRowLocks(t *testing.T) {
 
 // A DATE/DATETIME value a column refuses is MySQL's 1292 with its wording.
 func TestMySQLIncorrectTemporalMessage(t *testing.T) {
+	if got := sanitizeMySQLError(fmt.Errorf("Duplicate entry '1' for key '__tmp3__tt.PRIMARY'")); got != "Duplicate entry '1' for key 'tt.PRIMARY'" {
+		t.Errorf("temporary table name in message = %q", got)
+	}
+	if got := mysqlStandardMessage(1051, "Unknown table 'a'", "db"); got != "Unknown table 'db.a'" {
+		t.Errorf("1051 message = %q", got)
+	}
 	if got := mysqlStandardMessage(1265, "column 's': Data truncated for column 's'", "db"); got != "Data truncated for column 's' at row 1" {
 		t.Errorf("1265 message = %q", got)
 	}

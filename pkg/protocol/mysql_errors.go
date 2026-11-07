@@ -292,6 +292,10 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 		return "In definition of view, derived table or common table expression, SELECT list and column names list have different column counts"
 	case 1136:
 		return "Column count doesn't match value count at row 1"
+	case 1051:
+		if m := unknownTableBare.FindStringSubmatch(msg); m != nil {
+			return "Unknown table '" + db + "." + m[1] + "'"
+		}
 	case 1292:
 		if m := incorrectTemporalValue.FindStringSubmatch(msg); m != nil {
 			return "Incorrect " + m[2] + " value: '" + m[3] + "' for column '" + m[1] + "' at row 1"
@@ -368,9 +372,20 @@ var mysqlPathPattern = regexp.MustCompile(`(^|[\s'"(=])(/[^\s'"()]*/[^\s'"()]*|[
 // "duplicate value 'a/b'" or "AND CHAIN" in "COMMIT/ROLLBACK" lost their
 // meaning.
 func sanitizeMySQLError(err error) string {
-	return mysqlPathPattern.ReplaceAllString(err.Error(), "${1}(path)")
+	msg := mysqlPathPattern.ReplaceAllString(err.Error(), "${1}(path)")
+	// A session's temporary table is named by the name it was given
+	// (engine temp_tables.go: catalog names are __tmp<session>__<name>).
+	if strings.Contains(msg, "__tmp") {
+		msg = tempTablePrefix.ReplaceAllString(msg, "")
+	}
+	return msg
 }
+
+var tempTablePrefix = regexp.MustCompile(`__tmp\d+__`)
 
 // incorrectTemporalValue is the engine's text of a DATE/DATETIME value a
 // column refused: "column 'd': incorrect date value: '2024-02-30'".
 var incorrectTemporalValue = regexp.MustCompile(`column '([^']+)': incorrect (date|datetime) value: '(.*)'$`)
+
+// unknownTableBare is the engine's 1051 text without a schema.
+var unknownTableBare = regexp.MustCompile(`^Unknown table '([^'.]+)'$`)

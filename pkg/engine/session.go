@@ -30,6 +30,10 @@ type Session struct {
 	// changedRows: ROW_COUNT() reports an UPDATE's changed rows, not its
 	// matched rows (a MySQL client without CLIENT_FOUND_ROWS).
 	changedRows bool
+	// id names the session's temporary tables (temp_tables.go); assigned
+	// with the first one.
+	id         uint64
+	tempTables map[string]string // lower-case name -> catalog name
 }
 
 // SetReportChangedRows makes ROW_COUNT() report the rows an UPDATE

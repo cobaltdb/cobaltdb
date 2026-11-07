@@ -438,6 +438,9 @@ func (db *DB) runStatement(ctx context.Context, methodName, sql string, args ...
 		if stmt, parseErr = db.parseForSession(ctx, sql, args); parseErr != nil {
 			return parseErr
 		}
+		if stmt, parseErr = db.bindTemporaryTables(ctx, stmt); parseErr != nil {
+			return parseErr
+		}
 		// Feed statement to index advisor for pattern analysis
 		if db.indexAdvisor != nil {
 			db.indexAdvisor.Analyze(stmt)

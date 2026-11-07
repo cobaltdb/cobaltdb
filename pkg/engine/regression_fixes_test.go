@@ -1185,8 +1185,9 @@ func TestRegression_CreateTemporaryTable(t *testing.T) {
 	if got := scalar(t, db, "SELECT name FROM session_items WHERE id = 1"); got != "one" {
 		t.Fatalf("temporary table scalar = %s, want one", got)
 	}
-	if rows := queryRows(t, db, "SHOW TABLES"); len(rows) != 1 || fmt.Sprintf("%v", rows[0][0]) != "session_items" {
-		t.Fatalf("SHOW TABLES while open = %v, want session_items", rows)
+	// MySQL lists no temporary table in SHOW TABLES.
+	if rows := queryRows(t, db, "SHOW TABLES"); len(rows) != 0 {
+		t.Fatalf("SHOW TABLES while open = %v, want no rows", rows)
 	}
 	if err := db.Close(); err != nil {
 		t.Fatalf("close: %v", err)

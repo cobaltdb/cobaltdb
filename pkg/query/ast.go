@@ -570,9 +570,10 @@ func (s *CreateForeignTableStmt) statementNode()   {}
 
 // DropTableStmt represents a DROP TABLE statement
 type DropTableStmt struct {
-	IfExists bool
-	Table    string
-	More     []string // DROP TABLE a, b, c: the tables after the first
+	IfExists  bool
+	Table     string
+	More      []string // DROP TABLE a, b, c: the tables after the first
+	Temporary bool     // DROP TEMPORARY TABLE: temporary tables only
 }
 
 func (s *DropTableStmt) nodeType() string { return "DropTableStmt" }

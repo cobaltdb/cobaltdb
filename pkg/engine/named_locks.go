@@ -144,6 +144,9 @@ func (db *DB) ReleaseSessionLocks(s *Session) {
 		if db.tableLocks != nil {
 			db.tableLocks.release(s)
 		}
+		// MySQL drops a session's temporary tables when it ends or is
+		// reset (temp_tables.go).
+		db.dropSessionTempTables(s)
 	}
 }
 

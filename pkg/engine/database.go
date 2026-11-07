@@ -587,12 +587,24 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 		}
 		return result, err
 	case *query.DropTableStmt:
+		if s.Temporary && s.Table == "" {
+			return Result{}, nil // DROP TEMPORARY TABLE IF EXISTS of none
+		}
+		if s.Temporary {
+			// DROP TEMPORARY TABLE drops temporary tables only; it dropped
+			// a permanent table of the name.
+			for _, name := range append([]string{s.Table}, s.More...) {
+				if t, err := db.catalog.GetTable(name); err == nil && !t.Temporary {
+					return Result{}, fmt.Errorf("Unknown table '%s'", name) //nolint:staticcheck // MySQL's message (1051)
+				}
+			}
+		}
 		if len(s.More) > 0 {
 			// DROP TABLE a, b: one table at a time, stopping at the first
 			// failure as MySQL does.
 			var total Result
 			for _, name := range append([]string{s.Table}, s.More...) {
-				r, err := db.execute(ctx, "", &query.DropTableStmt{IfExists: s.IfExists, Table: name}, args)
+				r, err := db.execute(ctx, "", &query.DropTableStmt{IfExists: s.IfExists, Table: name, Temporary: s.Temporary}, args)
 				if err != nil {
 					return total, err
 				}
@@ -1937,10 +1949,21 @@ func (db *DB) executeShowCreateTableQuery(ctx context.Context, stmt *query.ShowC
 	if err != nil {
 		return nil, err
 	}
+	name := stmt.Table
+	if user, ok := temporaryTableUserName(name); ok {
+		// A session's temporary table is shown under its own name.
+		schema = "CREATE TEMPORARY TABLE " + quoteMySQLIdent(user) +
+			strings.TrimPrefix(schema, "CREATE TABLE "+quoteMySQLIdent(name))
+		name = user
+	}
 	return &Rows{
 		columns: []string{"Table", "Create Table"},
-		rows:    [][]interface{}{{stmt.Table, schema}},
+		rows:    [][]interface{}{{name, schema}},
 	}, nil
+}
+
+func quoteMySQLIdent(name string) string {
+	return "`" + strings.ReplaceAll(name, "`", "``") + "`"
 }
 
 // executeShowIndexQuery returns index information for a table (SHOW INDEX).

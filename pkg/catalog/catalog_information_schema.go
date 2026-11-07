@@ -154,6 +154,9 @@ func (c *Catalog) informationSchemaResult(table string) (*cteResultSet, error) {
 			"DATA_FREE", "AUTO_INCREMENT", "CREATE_TIME", "UPDATE_TIME", "CHECK_TIME", "TABLE_COLLATION",
 			"CHECKSUM", "CREATE_OPTIONS", "TABLE_COMMENT"}
 		for _, t := range c.sortedTables() {
+			if t.Temporary {
+				continue // MySQL lists no temporary table in TABLES (SHOW TABLES)
+			}
 			var autoInc interface{}
 			for _, col := range t.Columns {
 				if col.AutoIncrement {

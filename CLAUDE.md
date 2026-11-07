@@ -1232,6 +1232,18 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`ignoresViolations`). SIGNAL returns `*catalog.SignalError`, which the
   MySQL protocol sends with its own code and SQLSTATE. `CreateTriggerSQL`
   rejects SET NEW outside BEFORE INSERT/UPDATE (`validateTriggerBody`).
+- **Temporary tables** (`pkg/engine/temp_tables.go`) — in a session,
+  CREATE TEMPORARY TABLE t creates the catalog table
+  `__tmp<session id>__t` (`TableDef.Temporary`, not persisted) and
+  `bindTemporaryTables` (after `parseForSession` in `runStatement`) binds
+  the session's statements to it on a copy of the AST: table references
+  (aliased by their old name), DML/DDL/SHOW targets (`visitTableNames`;
+  add new statement kinds there), CTE names shadowing. DROP TEMPORARY TABLE
+  drops temporary tables only (`DropTableStmt.Temporary`);
+  `ReleaseSessionLocks` drops the session's temporary tables. SHOW
+  CREATE and error messages show the given name. `query.CloneStatement`
+  keeps shared nodes shared (`astCloner`): a multi-table DELETE pairs its
+  JOIN tables and USING list by pointer.
 - **Stored functions** — `CREATE FUNCTION f(p type, ...) RETURNS type
   [characteristics] RETURN expr` (or `BEGIN RETURN expr; END`) is a
   `CreateProcedureStmt` with `IsFunction`, kept among the procedures under

@@ -288,7 +288,7 @@ func (db *DB) executeCreateTableAsSelect(ctx context.Context, stmt *query.Create
 		for i, name := range cols {
 			colDefs[i] = ctasColumnDef(name, declTypes, data, i)
 		}
-		createStmt := &query.CreateTableStmt{Table: stmt.Table, IfNotExists: stmt.IfNotExists, Columns: colDefs}
+		createStmt := &query.CreateTableStmt{Table: stmt.Table, IfNotExists: stmt.IfNotExists, Temporary: stmt.Temporary, Columns: colDefs}
 		if err := db.catalog.CreateTable(createStmt); err != nil {
 			return Result{}, err
 		}
