@@ -1881,7 +1881,9 @@ func TestToBool(t *testing.T) {
 		{"int64_zero", int64(0), false},
 		{"float64_nonzero", float64(3.14), true},
 		{"float64_zero", float64(0), false},
-		{"string_nonempty", string("hello"), true},
+		{"string_nonempty", string("hello"), false}, // MySQL: a string's leading number ('hello' is 0)
+		{"string_numeric", string("12abc"), true},
+		{"string_zero", string("0"), false},
 		{"string_empty", string(""), false},
 		{"unknown_type", []int{1, 2, 3}, false},
 	}
@@ -1909,7 +1911,8 @@ func TestToBoolNullable(t *testing.T) {
 		{"bool_false", false, false, false},
 		{"int_nonzero", int(42), true, false},
 		{"int_zero", int(0), false, false},
-		{"string_nonempty", "test", true, false},
+		{"string_nonempty", "test", false, false}, // MySQL: 'test' is 0
+		{"string_numeric", "7", true, false},
 		{"string_empty", "", false, false},
 	}
 

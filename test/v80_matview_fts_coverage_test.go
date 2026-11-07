@@ -453,7 +453,7 @@ func TestV80MatViewFTSCoverage(t *testing.T) {
 
 	// WHERE with string truthy
 	checkRowCount("WHERE string truthy",
-		"SELECT * FROM v80_where WHERE b", 3) // 'hello', 'world', 'foo'
+		"SELECT * FROM v80_where WHERE b", 0) // MySQL: a string is its leading number; 'hello' is 0
 
 	// WHERE with complex boolean
 	checkRowCount("WHERE complex AND OR",

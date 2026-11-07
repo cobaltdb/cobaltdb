@@ -2830,12 +2830,8 @@ func evaluateWhere(c *Catalog, row []interface{}, columns []ColumnDef, where que
 		case float64:
 			return n != 0, nil
 		}
-	case string:
-		return v != "", nil
-	case *string:
-		return v != nil && *v != "", nil
-	case StringBox:
-		return v.String() != "", nil
+	case string, *string, StringBox, []byte:
+		return toBool(v), nil // by the leading number, as MySQL (stringTruthy)
 	}
 
 	return false, nil

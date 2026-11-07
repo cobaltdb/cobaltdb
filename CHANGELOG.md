@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Strings in a boolean context follow MySQL.** A string tested as a
+  condition (`WHERE f`, NOT, AND/OR, IF, CASE WHEN, CHECK) was true when not
+  empty; MySQL takes the number at its start, so `'0'`, `'abc'`, `'0.0'`
+  and `'true'` are false and `'2x'` is true. A query filtering on a VARCHAR
+  flag holding '0' kept the row.
+
 - **XOR, WITH ... UNION and string negation.** The logical XOR operator
   was not parsed; `WITH c AS (...) SELECT ... UNION SELECT ...` was a
   parse error; and unary minus of a string failed where MySQL negates its

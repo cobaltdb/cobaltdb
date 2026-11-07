@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 	"github.com/cobaltdb/cobaltdb/pkg/util"
@@ -126,14 +127,29 @@ func toBool(v interface{}) bool {
 	case float64:
 		return val != 0
 	case string:
-		return val != ""
+		return stringTruthy(val)
 	case *string:
-		return val != nil && *val != ""
+		return val != nil && stringTruthy(*val)
 	case StringBox:
-		return val.String() != ""
+		return stringTruthy(val.String())
+	case []byte:
+		return stringTruthy(string(val))
 	default:
 		return false
 	}
+}
+
+// stringTruthy is a string's truth value in MySQL: the number at its start
+// is not zero. 'abc', ” and '0' are false, '1abc' and '2024-01-31' (2024)
+// are true. Any non-empty string used to be true, so `WHERE flag` on a
+// VARCHAR holding '0' kept the row, and NOT 'x' was false.
+func stringTruthy(s string) bool {
+	prefix := numericPrefixRe.FindString(strings.TrimLeft(s, " \t\n\r"))
+	if prefix == "" {
+		return false
+	}
+	f, err := strconv.ParseFloat(prefix, 64)
+	return err == nil && f != 0
 }
 
 func toBoolNullable(v interface{}) (bool, bool) {

@@ -678,6 +678,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `COLLATION_CHARACTER_SET_APPLICABILITY` list the common utf8mb4
   collations plus every declared one (`reportedCollations`), so joins on
   TABLE_COLLATION keep every table; `KEYWORDS` is `query.Keywords()`.
+- **Truth values** — a condition's value is true when it is a non-zero
+  number; a string counts by the number at its start (`stringTruthy`:
+  '0', 'abc' and '' are false), as in MySQL; `toBool` and `evaluateWhere`
+  apply it.
 - **MySQL expression-semantics divergences** — the wire protocol is MySQL-compatible, but a
   few expression semantics are not:
   - **Division by zero raises an error**; MySQL returns NULL for `1/0` and `1%0`. Note the
