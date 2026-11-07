@@ -344,16 +344,95 @@ func joinEquality(e query.Expression, alias string, table *TableDef) (string, qu
 	return "", nil, false
 }
 
-// leftSideOnly reports whether e is a column of another table, a literal
-// or a placeholder: something each left row gives a value for.
+// leftSideOnly reports whether e is something each left row gives a
+// value for: a column of another table, a literal or a placeholder, or
+// arithmetic, a CAST or a deterministic string function of those
+// (`o2.id = o.id + 1`, `u.email = LOWER(i.email)`).
 func leftSideOnly(e query.Expression, alias string) bool {
 	switch x := e.(type) {
 	case *query.QualifiedIdentifier:
 		return !strings.EqualFold(x.Table, alias)
 	case *query.NumberLiteral, *query.StringLiteral, *query.PlaceholderExpr:
 		return true
+	case *query.BinaryExpr:
+		switch x.Operator {
+		case query.TokenPlus, query.TokenMinus, query.TokenStar, query.TokenSlash, query.TokenPercent, query.TokenConcat:
+			return leftSideOnly(x.Left, alias) && leftSideOnly(x.Right, alias)
+		}
+	case *query.UnaryExpr:
+		return x.Operator == query.TokenMinus && leftSideOnly(x.Expr, alias)
+	case *query.CastExpr:
+		return leftSideOnly(x.Expr, alias)
+	case *query.FunctionCall:
+		switch strings.ToUpper(x.Name) {
+		case "LOWER", "UPPER", "LCASE", "UCASE", "TRIM", "LTRIM", "RTRIM", "CONCAT", "COALESCE", "IFNULL", "ABS":
+			if x.Distinct || x.Filter != nil || len(x.OrderBy) > 0 || len(x.Args) == 0 {
+				return false
+			}
+			for _, a := range x.Args {
+				if !leftSideOnly(a, alias) {
+					return false
+				}
+			}
+			return true
+		}
 	}
 	return false
+}
+
+// leftColumnsResolve reports whether every column e references is one of
+// cols (by its table alias and name), so e can be evaluated on a left row.
+func leftColumnsResolve(e query.Expression, cols []ColumnDef) bool {
+	switch x := e.(type) {
+	case *query.QualifiedIdentifier:
+		for i := range cols {
+			if strings.EqualFold(cols[i].Name, x.Column) && strings.EqualFold(cols[i].sourceTbl, x.Table) {
+				return true
+			}
+		}
+		return false
+	case *query.BinaryExpr:
+		return leftColumnsResolve(x.Left, cols) && leftColumnsResolve(x.Right, cols)
+	case *query.UnaryExpr:
+		return leftColumnsResolve(x.Expr, cols)
+	case *query.CastExpr:
+		return leftColumnsResolve(x.Expr, cols)
+	case *query.FunctionCall:
+		for _, a := range x.Args {
+			if !leftColumnsResolve(a, cols) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// detectExprEqualityJoin recognizes `alias.col = <expression of the left
+// tables>` (either way round) for a hash join keyed by the expression's
+// value on each left row: the column's index in rightCols and the
+// expression.
+func detectExprEqualityJoin(cond query.Expression, leftCols, rightCols []ColumnDef, alias string) (query.Expression, int, bool) {
+	b, ok := cond.(*query.BinaryExpr)
+	if !ok || b.Operator != query.TokenEq {
+		return nil, 0, false
+	}
+	for _, pair := range [2][2]query.Expression{{b.Left, b.Right}, {b.Right, b.Left}} {
+		q, ok := pair[0].(*query.QualifiedIdentifier)
+		if !ok || !strings.EqualFold(q.Table, alias) {
+			continue
+		}
+		ri := -1
+		for i := range rightCols {
+			if strings.EqualFold(rightCols[i].Name, q.Column) {
+				ri = i
+				break
+			}
+		}
+		if ri >= 0 && leftSideOnly(pair[1], alias) && leftColumnsResolve(pair[1], leftCols) {
+			return pair[1], ri, true
+		}
+	}
+	return nil, 0, false
 }
 
 // JoinMainAccess reports, for EXPLAIN, how a join's main table is read

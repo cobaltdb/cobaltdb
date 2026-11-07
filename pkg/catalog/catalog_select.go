@@ -1332,9 +1332,24 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 				}
 			}
 		}
+		// alias.col = <expression of the left tables>: hashed by the
+		// expression's value per left row (`o2.id = o.id + 1` ran the
+		// nested loop: 27 s for 10,000 x 10,000 rows).
+		var leftExpr query.Expression
+		if !canHashJoin {
+			for _, conj := range andConjuncts(joinCondition) {
+				if leftExpr, rightColIdx, canHashJoin = detectExprEqualityJoin(conj, combinedColumns, joinTableCols, joinAlias); canHashJoin {
+					residual, leftColIdx = joinCondition, -1
+					break
+				}
+			}
+		}
 
 		if canHashJoin {
 			fold := joinColumnsFold(combinedColumns, leftColIdx, joinTableCols, rightColIdx)
+			if leftExpr != nil {
+				fold = fold || c.exprFolds(leftExpr, combinedColumns)
+			}
 			hashMap := make(map[string][]int)
 			for ri, joinRow := range rightRows {
 				if cc.canceled() {
@@ -1373,8 +1388,18 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 					return nil, nil
 				}
 				matched := false
-				if leftColIdx < len(leftRow) && leftRow[leftColIdx] != nil {
-					key := hashJoinKey(joinFoldValue(fold, leftRow[leftColIdx]))
+				var leftVal interface{}
+				if leftExpr != nil {
+					v, err := evaluateExpression(c, leftRow, combinedColumns, leftExpr, args)
+					if err != nil {
+						return nil, err
+					}
+					leftVal = v
+				} else if leftColIdx < len(leftRow) {
+					leftVal = leftRow[leftColIdx]
+				}
+				if leftVal != nil {
+					key := hashJoinKey(joinFoldValue(fold, leftVal))
 					if indices, ok := hashMap[key]; ok {
 						combinedLen := len(leftRow) + rightLen
 						for _, ri := range indices {
@@ -1382,7 +1407,7 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 							// equality with compareValues semantics so
 							// canonical collisions between distinct values
 							// (e.g. '0123' vs '123' as TEXT) do not join.
-							if compareValues(joinFoldValue(fold, leftRow[leftColIdx]), joinFoldValue(fold, rightRows[ri][rightColIdx])) != 0 {
+							if compareValues(joinFoldValue(fold, leftVal), joinFoldValue(fold, rightRows[ri][rightColIdx])) != 0 {
 								continue
 							}
 							combined := make([]interface{}, combinedLen)

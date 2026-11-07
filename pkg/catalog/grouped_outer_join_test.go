@@ -14,7 +14,9 @@ import (
 // o.id IS NULL` took 10 s at 25,000 orders. They now share
 // executeJoinPass, whose hash join serves LEFT, RIGHT and FULL joins,
 // and an ON of an equality AND other conditions (soft deletes, filtered
-// relations), which also fell to the nested loop: 49 s at 40,000 orders.
+// relations), which also fell to the nested loop: 49 s at 40,000 orders,
+// and `alias.col = <expression of the left tables>` (`o2.id = o.id + 1`:
+// 27 s at 10,000).
 // Results match MySQL 8.4 (FULL JOIN: the LEFT and RIGHT counts combined).
 func TestGroupedOuterJoinsUseHashJoin(t *testing.T) {
 	cat, _ := createCatalogWithTxnManager(t)
@@ -85,6 +87,16 @@ func TestGroupedOuterJoinsUseHashJoin(t *testing.T) {
 		{"SELECT COUNT(*), COUNT(o.id) FROM c LEFT JOIN o ON o.cid = c.id AND o.amount IS NULL", "200 0"},
 		{"SELECT c.region, COUNT(o.id), SUM(o.amount) FROM c LEFT JOIN o ON o.cid = c.id AND o.amount BETWEEN 2 AND 4 GROUP BY c.region ORDER BY c.region",
 			"r070 211|r168 203|r269 207"},
+		// alias.col = <expression of the left tables>: hashed by the
+		// expression's value per left row.
+		{"SELECT COUNT(*) FROM o JOIN o o2 ON o2.id = o.id + 1", "599"},
+		{"SELECT COUNT(*), COUNT(o2.id) FROM o LEFT JOIN o o2 ON o2.id = o.id * 2", "600 300"},
+		{"SELECT COUNT(*) FROM o JOIN c ON c.region = CONCAT('r', o.amount)", "17134"},
+		{"SELECT COUNT(*), COUNT(o.id) FROM o RIGHT JOIN c ON c.id = o.cid + 100", "440 320"},
+		{"SELECT COUNT(*) FROM o JOIN o o2 ON o2.id = -o.id", "0"},
+		{"SELECT SUM(o2.amount) FROM o JOIN o o2 ON o2.id = o.id + 1 AND o2.amount > o.amount", "1799"},
+		{"SELECT c.region, COUNT(o2.id) FROM c JOIN o ON o.cid = c.id LEFT JOIN o o2 ON o2.id = o.id + 300 GROUP BY c.region ORDER BY c.region",
+			"r080|r180|r280"},
 	} {
 		if got := rows(c.sql); got != c.want {
 			t.Errorf("%s\n got %q\nwant %q", c.sql, got, c.want)
