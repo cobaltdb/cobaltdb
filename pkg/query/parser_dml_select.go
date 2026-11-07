@@ -91,44 +91,8 @@ func (p *Parser) parseSelect() (*SelectStmt, error) {
 		stmt.Having = having
 	}
 
-	// ORDER BY
-	if p.match(TokenOrder) {
-		if _, err := p.expect(TokenBy); err != nil {
-			return nil, err
-		}
-		orderBy, err := p.parseOrderByList()
-		if err != nil {
-			return nil, err
-		}
-		stmt.OrderBy = orderBy
-	}
-
-	// LIMIT
-	if p.match(TokenLimit) {
-		if !p.match(TokenAll) {
-			limit, err := p.parseExpression()
-			if err != nil {
-				return nil, err
-			}
-			stmt.Limit = limit
-			// MySQL LIMIT offset, count.
-			if p.match(TokenComma) {
-				count, err := p.parseExpression()
-				if err != nil {
-					return nil, err
-				}
-				stmt.Offset, stmt.Limit = limit, count
-			}
-		}
-	}
-
-	// OFFSET
-	if p.match(TokenOffset) {
-		offset, err := p.parseExpression()
-		if err != nil {
-			return nil, err
-		}
-		stmt.Offset = offset
+	if err := p.parseOrderLimitOffset(stmt); err != nil {
+		return nil, err
 	}
 
 	if p.current().Type == TokenFor {
@@ -432,9 +396,16 @@ func (p *Parser) parseTableRef() (*TableRef, error) {
 	// Check for derived table: (SELECT ...) [AS] alias
 	if p.current().Type == TokenLParen {
 		p.advance() // consume '('
-		if p.current().Type == TokenSelect {
-			// Parse the subquery
-			subSelect, err := p.parseSelect()
+		if p.current().Type == TokenSelect || p.isParenthesizedQuery() {
+			// Parse the subquery; FROM ((SELECT ...) UNION (SELECT ...)) t
+			// starts with a parenthesized query.
+			var subSelect *SelectStmt
+			var err error
+			if p.current().Type == TokenSelect {
+				subSelect, err = p.parseSelect()
+			} else {
+				subSelect, err = p.parseParenthesizedQuery()
+			}
 			if err != nil {
 				return nil, fmt.Errorf("error parsing derived table subquery: %w", err)
 			}
@@ -776,7 +747,8 @@ func (p *Parser) parseJoinCondition(join *JoinClause) error {
 // parseFromAndJoins parses FROM table references, comma-separated cross joins,
 // and explicit JOIN clauses into stmt.From and stmt.Joins.
 func (p *Parser) parseFromAndJoins(stmt *SelectStmt) error {
-	if p.current().Type == TokenLParen && p.peek().Type != TokenSelect && p.peek().Type != TokenWith {
+	if p.current().Type == TokenLParen && p.peek().Type != TokenSelect && p.peek().Type != TokenWith &&
+		!p.derivedQueryAhead() {
 		// A parenthesized join, FROM ((a JOIN b ON ...) LEFT JOIN c ON ...),
 		// as MySQL writes view definitions: the groups nest to the left,
 		// so they flatten into the join list in order.
@@ -2381,11 +2353,16 @@ func (p *Parser) parseSetOp(left Statement) (Statement, error) {
 				p.advance() // consume ALL
 			}
 
-			if p.current().Type != TokenSelect {
+			var rsel *SelectStmt
+			var err error
+			switch {
+			case p.isParenthesizedQuery():
+				rsel, err = p.parseParenthesizedQuery()
+			case p.current().Type == TokenSelect:
+				rsel, err = p.parseSelect()
+			default:
 				return nil, fmt.Errorf("expected SELECT after %s", opName)
 			}
-
-			rsel, err := p.parseSelect()
 			if err != nil {
 				return nil, err
 			}
@@ -2429,11 +2406,16 @@ func (p *Parser) foldIntersect(left Statement) (Statement, error) {
 		p.advance() // consume ALL
 	}
 
-	if p.current().Type != TokenSelect {
+	var right *SelectStmt
+	var err error
+	switch {
+	case p.isParenthesizedQuery():
+		right, err = p.parseParenthesizedQuery()
+	case p.current().Type == TokenSelect:
+		right, err = p.parseSelect()
+	default:
 		return nil, fmt.Errorf("expected SELECT after INTERSECT")
 	}
-
-	right, err := p.parseSelect()
 	if err != nil {
 		return nil, err
 	}
@@ -2507,4 +2489,129 @@ func (p *Parser) parseDMLOrderLimit() ([]*OrderByExpr, Expression, error) {
 		limit = expr
 	}
 	return orderBy, limit, nil
+}
+
+// parseOrderLimitOffset parses ORDER BY, LIMIT (MySQL's `LIMIT offset,
+// count` too) and OFFSET into stmt.
+func (p *Parser) parseOrderLimitOffset(stmt *SelectStmt) error {
+	// ORDER BY
+	if p.match(TokenOrder) {
+		if _, err := p.expect(TokenBy); err != nil {
+			return err
+		}
+		orderBy, err := p.parseOrderByList()
+		if err != nil {
+			return err
+		}
+		stmt.OrderBy = orderBy
+	}
+
+	// LIMIT
+	if p.match(TokenLimit) {
+		if !p.match(TokenAll) {
+			limit, err := p.parseExpression()
+			if err != nil {
+				return err
+			}
+			stmt.Limit = limit
+			// MySQL LIMIT offset, count.
+			if p.match(TokenComma) {
+				count, err := p.parseExpression()
+				if err != nil {
+					return err
+				}
+				stmt.Offset, stmt.Limit = limit, count
+			}
+		}
+	}
+
+	// OFFSET
+	if p.match(TokenOffset) {
+		offset, err := p.parseExpression()
+		if err != nil {
+			return err
+		}
+		stmt.Offset = offset
+	}
+	return nil
+}
+
+// derivedQueryAhead reports whether `(` opens a derived table whose query
+// starts with a parenthesized query: FROM ((SELECT ...) UNION (SELECT ...)) t.
+func (p *Parser) derivedQueryAhead() bool {
+	if p.current().Type != TokenLParen {
+		return false
+	}
+	p.pos++
+	ok := p.isParenthesizedQuery()
+	p.pos--
+	return ok
+}
+
+// isParenthesizedQuery reports whether the parser is at `(` opening a
+// query: one or more `(` followed by SELECT or WITH.
+func (p *Parser) isParenthesizedQuery() bool {
+	i := p.pos
+	for i < len(p.tokens) && p.tokens[i].Type == TokenLParen {
+		i++
+	}
+	return i > p.pos && i < len(p.tokens) && (p.tokens[i].Type == TokenSelect || p.tokens[i].Type == TokenWith)
+}
+
+// parseParenthesizedQuery parses `( query )`, where query is a SELECT, a
+// set operation or another parenthesized query, as SELECT * FROM (query)
+// AS __derived_n: the inner ORDER BY and LIMIT stay with it, as MySQL
+// scopes them in `(SELECT ... LIMIT 2) UNION (SELECT ... LIMIT 1)`, which
+// ORMs build for unions of sliced querysets (it was a parse error). An
+// ORDER BY / LIMIT after the closing parenthesis is parsed into the
+// wrapper, so a set operation takes it as its own (foldSetOp).
+func (p *Parser) parseParenthesizedQuery() (*SelectStmt, error) {
+	if _, err := p.expect(TokenLParen); err != nil {
+		return nil, err
+	}
+	var inner Statement
+	switch {
+	case p.isParenthesizedQuery():
+		sel, err := p.parseParenthesizedQuery()
+		if err != nil {
+			return nil, err
+		}
+		inner = sel
+	case p.current().Type == TokenSelect:
+		sel, err := p.parseSelect()
+		if err != nil {
+			return nil, err
+		}
+		inner = sel
+	case p.current().Type == TokenWith:
+		st, err := p.parseWith()
+		if err != nil {
+			return nil, err
+		}
+		inner = st
+	default:
+		return nil, fmt.Errorf("expected SELECT after (")
+	}
+	switch p.current().Type {
+	case TokenUnion, TokenIntersect, TokenExcept:
+		st, err := p.parseSetOp(inner)
+		if err != nil {
+			return nil, err
+		}
+		inner = st
+	}
+	if _, err := p.expect(TokenRParen); err != nil {
+		return nil, err
+	}
+	alias := p.nextDerivedTableAlias()
+	wrapper := &SelectStmt{Columns: []Expression{&StarExpr{}}}
+	if sel, ok := inner.(*SelectStmt); ok {
+		wrapper.From = &TableRef{Name: alias, Alias: alias, Subquery: sel}
+	} else {
+		wrapper.From = &TableRef{Name: alias, Alias: alias, SubqueryStmt: inner}
+	}
+	if err := p.parseOrderLimitOffset(wrapper); err != nil {
+		return nil, err
+	}
+	return wrapper, nil
 }

@@ -122,6 +122,18 @@ func (p *Parser) parseStatement() (Statement, error) {
 			return p.parseSetOp(stmt)
 		}
 		return stmt, nil
+	case TokenLParen:
+		if p.isParenthesizedQuery() {
+			stmt, err := p.parseParenthesizedQuery()
+			if err != nil {
+				return nil, err
+			}
+			if p.current().Type == TokenUnion || p.current().Type == TokenIntersect || p.current().Type == TokenExcept {
+				return p.parseSetOp(stmt)
+			}
+			return stmt, nil
+		}
+		return nil, fmt.Errorf("unexpected token: %s", p.current().Literal)
 	case TokenInsert:
 		return p.parseInsert()
 	case TokenReplace:

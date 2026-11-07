@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Parenthesized queries.** `(SELECT ... ORDER BY ... LIMIT 2) UNION
+  (SELECT ... LIMIT 1) ORDER BY ...` - what ORMs build for unions of
+  sliced querysets - and `(SELECT ...) ORDER BY ...`, `((SELECT ...) UNION
+  (SELECT ...))` and `FROM ((SELECT ...) UNION ALL (SELECT ...)) t` were
+  parse errors. Each parenthesized query keeps its own ORDER BY and LIMIT,
+  and an ORDER BY/LIMIT after the last parenthesis applies to the whole
+  result, as in MySQL.
+
 - **MySQL error codes and messages.** DROP TABLE of a table another
   table's foreign key references fails with 3730 (it was 1105), and
   1054, 1061, 1136, 1146, 1264, 1265 and 1406 carry MySQL 8's wording

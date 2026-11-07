@@ -754,6 +754,14 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     runs per row of the one earlier table it references, with that row's
     values as outer references; one reading no earlier table (and not
     first-after-the-first) is an ordinary derived table.
+- **Parenthesized queries** — `( query )` at the start of a statement, as
+  a set operation's operand or as a derived table's body is parsed as
+  `SELECT * FROM (query) AS __derived_n` (`parseParenthesizedQuery`,
+  `parser_dml_select.go`), so its own ORDER BY/LIMIT stay with it; an
+  ORDER BY/LIMIT after the closing parenthesis goes into the wrapper and
+  `foldSetOp` moves it to the set operation, like an unparenthesized last
+  operand's. `parseFromAndJoins` leaves `((SELECT` to the derived-table
+  path (`derivedQueryAhead`).
 - **Subqueries with set operations and ANY/ALL** — an expression
   subquery containing UNION/INTERSECT/EXCEPT is parsed as `SELECT * FROM
   (<set operation>)` (`parseSubquerySelect`), so every subquery stays a
