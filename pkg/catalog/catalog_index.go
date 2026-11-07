@@ -542,7 +542,13 @@ func (c *Catalog) indexCandidateKeys(tableName string, where query.Expression, a
 	case *query.InExpr:
 		ident, ok := expr.Expr.(*query.Identifier)
 		if ok && !expr.Not && expr.Subquery != nil && expr.Compare == 0 {
-			return incomplete(c.inSubqueryIndexKeys(tableName, ident.Name, expr.Subquery, args))
+			// Point lookups of the subquery's values, like an IN list: the
+			// transaction's own rows for each value come from the pending
+			// index overlay, so the candidates are complete. They used to
+			// be marked incomplete, adding every key the transaction wrote
+			// to each such statement (O(writes) per statement).
+			keys, ok, err := c.inSubqueryIndexKeys(tableName, ident.Name, expr.Subquery, args)
+			return keys, ok, ok, err
 		}
 		if !ok || expr.Not || expr.Subquery != nil {
 			return nil, false, false, nil
@@ -606,13 +612,6 @@ func (c *Catalog) indexCandidateKeys(tableName string, where query.Expression, a
 		return c.exactLookupValues(tableName, ident.Name, vals)
 	}
 	return nil, false, false, nil
-}
-
-// incomplete marks candidate keys from a range or subquery lookup: they do
-// not include rows the transaction wrote (useIndexForQueryWithArgs adds
-// those).
-func incomplete(keys []string, ok bool, err error) ([]string, bool, bool, error) {
-	return keys, ok, false, err
 }
 
 // withOwnRows marks candidate keys from a text range, LIKE prefix or

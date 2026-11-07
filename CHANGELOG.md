@@ -375,6 +375,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **Quadratic `IN (SELECT ...)` and repeated UPDATEs inside a
+  transaction.** Inside a transaction, `col IN (SELECT ...)` added every
+  key the transaction had written to its candidates, so a statement cost
+  O(rows written). It now looks up the subquery's values like an IN list.
+  A row updated again also re-listed its index entry, so lookups' candidate
+  lists grew with the number of updates. Measured on 800 IN-subquery
+  statements while writing 8,000 rows in one transaction: SELECTs went
+  from 4.8 s to 0.16 s, UPDATEs from 15 s to 1.8 s.
 - **String literals compare under the default collation.** With a
   case-insensitive default collation (`-default-collation`), `'a' = 'A'`
   and `'abc' LIKE 'ABC'` were false because literals compared byte-wise.

@@ -1066,9 +1066,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   dropped; a new truncation site must do the same). Text ranges, LIKE
   prefixes and integer primary-key ranges add the transaction's rows in
   the range from the overlay's sorted keys (`pendingIndexRangeRows`,
-  `pendingTreeRangeKeys`, `pendingKeySet`), and other shapes (IN
-  subqueries; `indexCandidateKeys` reports completeness per shape) add
-  every key the transaction wrote. Callers
+  `pendingTreeRangeKeys`, `pendingKeySet`), an uncorrelated `col IN
+  (SELECT ...)` looks its values up like an IN list, and other shapes
+  (`indexCandidateKeys` reports completeness per shape) add every key the
+  transaction wrote. The overlay lists each (index key, row) pair once
+  (`pendingIndexOverlay.listed`), however often the row is rewritten. Callers
   read candidates through the pending writes. A DELETE
   by key records a missing row as a nil read, so a concurrent insert of
   it fails the transaction (`txn.ErrConflict`), not with a duplicate key.

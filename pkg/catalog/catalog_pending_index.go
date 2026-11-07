@@ -23,6 +23,11 @@ type pendingIndexOverlay struct {
 	state map[string]map[string]int8     // index -> exact key -> last op: 1 put, -1 delete
 	keys  map[string]*pendingKeySet      // index -> exact keys put, sorted (range lookups)
 	trees map[string]*pendingKeySet      // tree -> row keys written, sorted (primary-key ranges)
+	// listed records the (index key, row key) pairs already in rows: a row
+	// updated again re-emits its index entry, and listing it once per
+	// write made a lookup's candidates grow with the number of updates
+	// (an UPDATE loop in one transaction went quadratic sorting them).
+	listed map[string]map[string]struct{}
 	upTo  int                            // ts.pendingWrites[:upTo] are indexed
 }
 
@@ -112,6 +117,19 @@ func (ts *catalogTxnState) syncPendingIndexOverlay() *pendingIndexOverlay {
 				set.insert(u.Key)
 			}
 			st[u.Key] = 1
+			if o.listed == nil {
+				o.listed = make(map[string]map[string]struct{})
+			}
+			seen := o.listed[u.IndexName]
+			if seen == nil {
+				seen = make(map[string]struct{})
+				o.listed[u.IndexName] = seen
+			}
+			pair := u.Key + "\xff\xff" + pw.Key
+			if _, dup := seen[pair]; dup {
+				continue
+			}
+			seen[pair] = struct{}{}
 			m := o.rows[u.IndexName]
 			if m == nil {
 				m = make(map[string][]string)
