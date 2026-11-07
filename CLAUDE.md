@@ -868,6 +868,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`renameQueryColumns`: a set operation's first branch, a parenthesized
   query's inner one; a select list with `*` is refused, and a count
   mismatch is MySQL's 1353).
+- **View cycles** — CREATE [OR REPLACE] VIEW refuses a definition that
+  reads the view itself, directly or through other views
+  (`DB.viewReadsItself`, `query.TablesReadBy` over view bodies); a cycle
+  overflowed the Go stack at the first SELECT.
 - **Parenthesized queries** — `( query )` at the start of a statement, as
   a set operation's operand or as a derived table's body is parsed as
   `SELECT * FROM (query) AS __derived_n` (`parseParenthesizedQuery`,
@@ -1266,7 +1270,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   writes), fits the result to RETURNS and caps nesting (`maxRoutineDepth`).
   Trigger bodies run in a `triggerFrame` (`catalog_trigger_body.go`) with
   local variables too. `SELECT ... INTO @v` outside a program is
-  `selectIntoUserVariables`. Loops stop after 10M iterations.
+  `selectIntoUserVariables`. Loops stop after 10M iterations; a CALL of a
+  procedure already running (the context's `procedureCallStackKey`) fails
+  with 1456, and calls nest at most 64 deep (unbounded recursion overflowed
+  the Go stack and killed the process).
 - **Stored procedures** — a body is BEGIN ... END or one statement, after
   optional characteristics (`skipRoutineCharacteristics`). Parameters and
   variables are substituted as literals into a deep copy of each

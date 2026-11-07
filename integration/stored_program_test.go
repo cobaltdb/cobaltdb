@@ -183,3 +183,37 @@ func TestStoredProgramBodiesPersist(t *testing.T) {
 		t.Errorf("after reopen: %s", got)
 	}
 }
+
+// A procedure calling itself (directly or through another) recursed until
+// the Go stack overflowed, which killed the server process. MySQL refuses
+// recursive calls by default (max_sp_recursion_depth = 0, error 1456).
+func TestRecursiveProcedureCallIsRefused(t *testing.T) {
+	db, ctx := p2db(t)
+	defer func() { _ = db.Close() }()
+	for _, q := range []string{
+		"CREATE TABLE hits (n INT)",
+		"CREATE PROCEDURE self() BEGIN CALL self(); END",
+		"CREATE PROCEDURE pa(IN k INT) BEGIN INSERT INTO hits VALUES (k); CALL pb(k + 1); END",
+		"CREATE PROCEDURE pb(IN k INT) BEGIN CALL pa(k + 1); END",
+		"CREATE PROCEDURE leaf(IN k INT) BEGIN INSERT INTO hits VALUES (k); END",
+		"CREATE PROCEDURE outer2() BEGIN CALL leaf(1); CALL leaf(2); END",
+	} {
+		if _, err := db.Exec(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	for _, q := range []string{"CALL self()", "CALL pa(1)"} {
+		if _, err := db.Exec(ctx, q); err == nil || !strings.Contains(err.Error(), "Recursive limit 0") {
+			t.Errorf("%s: err = %v, want the recursion limit error", q, err)
+		}
+	}
+	// Calling another procedure (twice, not recursively) still works.
+	if _, err := db.Exec(ctx, "CALL outer2()"); err != nil {
+		t.Fatal(err)
+	}
+	// pa's INSERT before its failing CALL stays, as in MySQL (each
+	// statement of a procedure autocommits): 1 from pa, 1 and 2 from leaf.
+	if got := rowsToStr(t, db, ctx, "SELECT n FROM hits ORDER BY n"); got != "1;1;2" {
+		t.Errorf("hits = %s", got)
+	}
+}

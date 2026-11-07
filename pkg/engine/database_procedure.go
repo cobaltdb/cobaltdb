@@ -33,12 +33,31 @@ func (db *DB) queryCallProcedure(ctx context.Context, stmt *query.CallProcedureS
 	return &Rows{columns: columns, rows: [][]interface{}{values}}, nil
 }
 
+// procedureCallStackKey holds the names of the procedures a CALL runs in.
+type procedureCallStackKey struct{}
+
+// maxProcedureCallDepth bounds procedures calling other procedures.
+const maxProcedureCallDepth = 64
+
 func (db *DB) runCallProcedure(ctx context.Context, stmt *query.CallProcedureStmt, args []interface{}, captureResultRows bool) (Result, *Rows, []string, []interface{}, error) {
 	// Get the procedure from catalog
 	proc, err := db.catalog.GetProcedure(stmt.Name)
 	if err != nil {
 		return Result{}, nil, nil, nil, err
 	}
+	// MySQL refuses recursive procedure calls by default
+	// (max_sp_recursion_depth = 0); a procedure calling itself overflowed
+	// the Go stack and killed the server.
+	callers, _ := ctx.Value(procedureCallStackKey{}).([]string)
+	for _, name := range callers {
+		if strings.EqualFold(name, proc.Name) {
+			return Result{}, nil, nil, nil, fmt.Errorf("Recursive limit 0 (as set by the max_sp_recursion_depth variable) was exceeded for routine %s", proc.Name) //nolint:staticcheck // MySQL's message (1456)
+		}
+	}
+	if len(callers) >= maxProcedureCallDepth {
+		return Result{}, nil, nil, nil, fmt.Errorf("procedure calls nested deeper than %d", maxProcedureCallDepth)
+	}
+	ctx = context.WithValue(ctx, procedureCallStackKey{}, append(append([]string(nil), callers...), proc.Name))
 
 	// Map procedure parameters to call arguments
 	paramMap := make(map[string]interface{})
@@ -167,7 +186,6 @@ func isProcedureResultStatement(stmt query.Statement) bool {
 	}
 }
 
-
 func procedureOutputValues(params []*query.ParamDef, paramMap map[string]interface{}) ([]string, []interface{}) {
 	var columns []string
 	var values []interface{}
@@ -180,8 +198,6 @@ func procedureOutputValues(params []*query.ParamDef, paramMap map[string]interfa
 	}
 	return columns, values
 }
-
-
 
 // substituteParamsInStatement returns a copy of stmt with every unqualified
 // reference to a procedure parameter or variable replaced by its value,

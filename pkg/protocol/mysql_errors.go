@@ -57,6 +57,7 @@ var mysqlSQLStates = map[uint16]string{
 	1396: "HY000", // ER_CANNOT_USER
 	1406: "22001", // ER_DATA_TOO_LONG
 	1172: "42000", // ER_TOO_MANY_ROWS
+	1456: "HY000", // ER_SP_RECURSION_LIMIT
 	1222: "21000", // ER_WRONG_NUMBER_OF_COLUMNS_IN_SELECT
 	1321: "2F005", // ER_SP_NORETURNEND
 	1327: "42000", // ER_SP_UNDECLARED_VAR
@@ -195,6 +196,8 @@ func mysqlErrorCode(err error) uint16 {
 	// Stored program errors (pkg/engine/routine_exec.go).
 	case has("result consisted of more than one row"):
 		return 1172
+	case strings.HasPrefix(msg, "recursive limit 0 (as set by the max_sp_recursion_depth"):
+		return 1456
 	case strings.HasPrefix(msg, "undeclared variable: "):
 		return 1327
 	case has("no data - zero rows fetched"):

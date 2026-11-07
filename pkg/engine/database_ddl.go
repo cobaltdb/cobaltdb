@@ -647,6 +647,11 @@ func (db *DB) executeCreateView(ctx context.Context, stmt *query.CreateViewStmt)
 	if err != nil {
 		return Result{}, err
 	}
+	if db.viewReadsItself(stmt.Name, viewQuery) {
+		// As MySQL does: while it is (re)defined the view does not exist.
+		// A cycle of views overflowed the Go stack at the first SELECT.
+		return Result{}, fmt.Errorf("table '%s' not found", stmt.Name)
+	}
 	if stmt.OrReplace {
 		var err error
 		if stmt.Temporary {
@@ -1227,4 +1232,31 @@ func (db *DB) columnJoinsPrimaryKey(tableName string, col *query.ColumnDef) (boo
 		return false, nil
 	}
 	return false, fmt.Errorf("multiple primary key defined")
+}
+
+// viewReadsItself reports whether a view definition reads the view name,
+// directly or through other views.
+func (db *DB) viewReadsItself(name string, q *query.SelectStmt) bool {
+	seen := map[string]bool{}
+	var reads func(stmt query.Statement, depth int) bool
+	reads = func(stmt query.Statement, depth int) bool {
+		if depth > 256 {
+			return true
+		}
+		for _, t := range query.TablesReadBy(stmt) {
+			lower := strings.ToLower(t)
+			if strings.EqualFold(t, name) {
+				return true
+			}
+			if seen[lower] {
+				continue
+			}
+			seen[lower] = true
+			if v, err := db.catalog.GetView(t); err == nil && v != nil && reads(v, depth+1) {
+				return true
+			}
+		}
+		return false
+	}
+	return reads(q, 0)
 }

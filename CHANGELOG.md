@@ -441,6 +441,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **A cyclic view crashed the server.** `CREATE OR REPLACE VIEW va AS
+  SELECT ... FROM vb` where vb reads va (or a view reading itself) was
+  accepted, and the first SELECT recursed until the Go stack overflowed.
+  As in MySQL, a view definition that reads the view, directly or through
+  other views, now fails with 1146 (`viewReadsItself`).
+
+- **A recursive procedure crashed the server.** A procedure calling
+  itself, directly or through another, recursed until the Go stack
+  overflowed and the process died. Recursive calls now fail with MySQL's
+  1456 (max_sp_recursion_depth is 0 by default), and procedure calls nest
+  at most 64 deep.
+
 - **DROP TEMPORARY TABLE dropped permanent tables.** `DROP TEMPORARY
   TABLE t` dropped the permanent table t; it now drops temporary tables
   only and fails with 1051 otherwise.
