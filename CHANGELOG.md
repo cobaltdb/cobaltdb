@@ -338,6 +338,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **Column and table comments are kept.** `COMMENT 'text'` on a column
+  and the `COMMENT='text'` table option were parsed and dropped, so
+  SHOW CREATE TABLE, SHOW FULL COLUMNS, information_schema and every dump
+  lost them. They are now stored (also through ADD COLUMN and
+  MODIFY/CHANGE) and reported. SHOW CREATE TABLE also matches MySQL in
+  quoting numeric defaults (`DEFAULT '0'`, DECIMAL ones at their scale),
+  writing CURRENT_TIMESTAMP without parentheses, spelling out `NULL` for a
+  nullable TIMESTAMP and keeping an explicit `ON UPDATE RESTRICT`.
+
 - **Views over joins resolve their columns.** A query on a simple view
   over a join (`CREATE VIEW v_item AS SELECT i.id, i.price, c.name FROM
   item i JOIN cat c ON ...`) failed with "ambiguous column name: id" when

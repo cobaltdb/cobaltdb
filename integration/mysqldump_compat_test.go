@@ -101,7 +101,7 @@ func TestMySQLDumpCompatibility(t *testing.T) {
 	wantCreate := "CREATE TABLE `c` (\n" +
 		"  `id` int NOT NULL AUTO_INCREMENT,\n" +
 		"  `pid` int DEFAULT NULL,\n" +
-		"  `amount` decimal(10,2) NOT NULL DEFAULT 0,\n" +
+		"  `amount` decimal(10,2) NOT NULL DEFAULT '0.00',\n" + // MySQL quotes and scales numeric defaults
 		"  `n` int unsigned DEFAULT NULL,\n" +
 		"  `e` enum('a','b') DEFAULT 'a',\n" +
 		"  `note` text,\n" +

@@ -70,7 +70,8 @@ type PartitionDef struct {
 // TableDef holds the schema definition for a table or collection.
 type TableDef struct {
 	Name        string          `json:"name"`
-	Type        string          `json:"type"` // "table" or "collection"
+	Comment     string          `json:"comment,omitempty"` // COMMENT='text' table option
+	Type        string          `json:"type"`              // "table" or "collection"
 	Columns     []ColumnDef     `json:"columns"`
 	PrimaryKey  []string        `json:"primary_key"` // Supports composite PK
 	CreatedAt   int64           `json:"created_at"`
@@ -151,6 +152,7 @@ type ColumnDef struct {
 	generatedExpr query.Expression `json:"-"`                    // Parsed generated column expression (not persisted)
 	sourceTbl     string           `json:"-"`                    // Source table name for JOIN column disambiguation
 	Collation     string           `json:"collation,omitempty"`  // Optional column collation name
+	Comment       string           `json:"comment,omitempty"`    // COMMENT 'text'
 	Dimensions    int              `json:"dimensions,omitempty"` // For VECTOR type: number of dimensions
 }
 

@@ -529,6 +529,8 @@ type CreateTableStmt struct {
 	// option, or the default collation of its CHARSET option (lowercased);
 	// "" when neither is given.
 	Collation string
+	// Comment is the COMMENT='text' table option.
+	Comment string
 }
 
 // TableIndexDef is a KEY/INDEX definition inside CREATE TABLE.
@@ -801,6 +803,7 @@ type ColumnDef struct {
 	Check         Expression     // CHECK (expression)
 	CheckName     string         // Optional CHECK constraint name
 	Collation     string         // Optional COLLATE name
+	Comment       string         // COMMENT 'text'
 	Dimensions    int            // For VECTOR type: number of dimensions
 	ForeignKey    *ForeignKeyDef // inline column-level REFERENCES constraint
 	// Generated is the expression of a generated column,

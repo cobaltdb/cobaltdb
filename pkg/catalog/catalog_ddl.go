@@ -142,6 +142,7 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 		Checks:      make([]CheckDef, len(stmt.CheckConstraints)),
 		Temporary:   stmt.Temporary,
 		Collation:   stmt.Collation,
+		Comment:     stmt.Comment,
 	}
 	if tableDef.Collation == "" {
 		tableDef.Collation = c.defaultCollation
@@ -225,6 +226,7 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 			OnUpdate:      exprToSQL(col.OnUpdate),
 			onUpdateExpr:  col.OnUpdate,
 			Collation:     col.Collation,
+			Comment:       col.Comment,
 			Dimensions:    col.Dimensions,
 		}
 		if tableDef.Columns[i].Generated, tableDef.Columns[i].generatedExpr, err = generatedColumnSQL(col); err != nil {
@@ -1335,6 +1337,7 @@ func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) (err error) {
 		Name:          stmt.Column.Name,
 		Type:          tokenTypeToColumnType(stmt.Column.Type),
 		SQLType:       stmt.Column.SQLType,
+		Comment:       stmt.Column.Comment,
 		NotNull:       stmt.Column.NotNull,
 		Unique:        stmt.Column.Unique,
 		PrimaryKey:    stmt.Column.PrimaryKey,

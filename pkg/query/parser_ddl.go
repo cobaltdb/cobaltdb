@@ -857,9 +857,11 @@ func (p *Parser) parseColumnDef() (*ColumnDef, error) {
 			continue
 		case isKeywordIdentifier(p.current(), "COMMENT"):
 			p.advance()
-			if _, err := p.expect(TokenString); err != nil {
+			tok, err := p.expect(TokenString)
+			if err != nil {
 				return nil, err
 			}
+			col.Comment = tok.Literal
 			continue
 		case isKeywordIdentifier(p.current(), "GENERATED") || (p.current().Type == TokenAs && p.peek().Type == TokenLParen):
 			// Generated column: [GENERATED ALWAYS] AS (expr) [VIRTUAL | STORED].
@@ -1217,6 +1219,8 @@ func (p *Parser) parseTableOptions(stmt *CreateTableStmt) error {
 			stmt.AutoIncrementStart = n
 		case "COLLATE":
 			stmt.Collation = strings.ToLower(p.current().Literal)
+		case "COMMENT":
+			stmt.Comment = p.current().Literal
 		case "CHARSET", "CHARACTER":
 			if collation := CharsetDefaultCollation(p.current().Literal); stmt.Collation == "" || charsetCollationImplied {
 				stmt.Collation = collation

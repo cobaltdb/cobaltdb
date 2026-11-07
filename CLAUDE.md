@@ -638,7 +638,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`implicitColumnDefault`) and numbers an AUTO_INCREMENT one.
 - **SHOW CREATE and mysqldump** — `SHOW CREATE TABLE` prints MySQL DDL
   from `Catalog.MySQLCreateTable` (`catalog_show_create.go`: declared
-  types, KEY clauses from `tableKeys`, constraints; implicit UNSIGNED/ENUM
+  types, numeric defaults quoted and DECIMAL ones at their scale,
+  CURRENT_TIMESTAMP without parentheses, `NULL` on a nullable TIMESTAMP,
+  RESTRICT referential actions, column and table COMMENTs
+  (`ColumnDef.Comment`, `TableDef.Comment`, also in information_schema),
+  KEY clauses from `tableKeys`, constraints; implicit UNSIGNED/ENUM
   checks are left out via `declaredCheck`), and the text must stay
   loadable by both MySQL and CobaltDB. A view answers SHOW CREATE TABLE
   with MySQL's view columns (`MySQLCreateView`). `DB.TableSchema` (CLI,

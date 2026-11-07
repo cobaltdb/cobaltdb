@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -67,9 +68,29 @@ func mysqlDefaultText(def string) string {
 		return "'0'"
 	}
 	if mysqlLiteralDefault.MatchString(def) {
-		return def
+		if mysqlNumericDefault.MatchString(def) {
+			return "'" + def + "'" // MySQL quotes numeric defaults: DEFAULT '0'
+		}
+		return mysqlTemporalFunction(def) // CURRENT_TIMESTAMP, not CURRENT_TIMESTAMP() or NOW()
 	}
 	return "(" + def + ")"
+}
+
+var mysqlNumericDefault = regexp.MustCompile(`^-?[0-9.]+([eE][-+]?[0-9]+)?$`)
+
+// mysqlColumnDefaultText is mysqlDefaultText with a DECIMAL(p,s) column's
+// numeric default written to its scale ('1.50'), as MySQL stores it.
+func mysqlColumnDefaultText(col ColumnDef) string {
+	if mysqlNumericDefault.MatchString(col.Default) {
+		if d, ok := mysqlDeclaredColumnType(col.SQLType); ok && d.dataType == "decimal" && d.scale != nil {
+			if f, err := strconv.ParseFloat(col.Default, 64); err == nil {
+				if s, ok := d.scale.(int64); ok {
+					return "'" + strconv.FormatFloat(f, 'f', int(s), 64) + "'"
+				}
+			}
+		}
+	}
+	return mysqlDefaultText(col.Default)
 }
 
 // mysqlNoDefaultType reports whether MySQL prints a nullable column of
@@ -105,12 +126,21 @@ func (c *Catalog) MySQLCreateTable(name string) (string, error) {
 		switch {
 		case col.Generated != "" || col.AutoIncrement:
 		case col.Default != "":
-			line += " DEFAULT " + mysqlDefaultText(col.Default)
+			if strings.EqualFold(col.Default, "NULL") && strings.HasPrefix(mysqlColumnTypeText(col), "timestamp") {
+				line += " NULL" // MySQL spells out a nullable TIMESTAMP
+			}
+			line += " DEFAULT " + mysqlColumnDefaultText(col)
 		case !col.NotNull && !col.PrimaryKey && !containsFold(t.PrimaryKey, col.Name) && !mysqlNoDefaultType(col):
+			if strings.HasPrefix(mysqlColumnTypeText(col), "timestamp") {
+				line += " NULL" // MySQL spells out a nullable TIMESTAMP
+			}
 			line += " DEFAULT NULL"
 		}
 		if col.OnUpdate != "" {
 			line += " ON UPDATE " + col.OnUpdate
+		}
+		if col.Comment != "" {
+			line += " COMMENT " + mysqlCommentLiteral(col.Comment)
 		}
 		lines = append(lines, line)
 	}
@@ -129,10 +159,12 @@ func (c *Catalog) MySQLCreateTable(name string) (string, error) {
 	for i, fk := range t.ForeignKeys {
 		line := "  CONSTRAINT " + mysqlQuote(foreignKeyName(t, fk, i)) + " FOREIGN KEY (" + mysqlQuoteList(fk.Columns) +
 			") REFERENCES " + mysqlQuote(fk.ReferencedTable) + " (" + mysqlQuoteList(fk.ReferencedColumns) + ")"
-		if r := referentialRule(fk.OnDelete); r != "NO ACTION" && r != "RESTRICT" {
+		// MySQL omits NO ACTION (and an unspecified action) but prints
+		// RESTRICT.
+		if r := referentialRule(fk.OnDelete); r != "NO ACTION" {
 			line += " ON DELETE " + r
 		}
-		if r := referentialRule(fk.OnUpdate); r != "NO ACTION" && r != "RESTRICT" {
+		if r := referentialRule(fk.OnUpdate); r != "NO ACTION" {
 			line += " ON UPDATE " + r
 		}
 		lines = append(lines, line)
@@ -140,8 +172,18 @@ func (c *Catalog) MySQLCreateTable(name string) (string, error) {
 	for _, chk := range tableChecks(t) {
 		lines = append(lines, "  CONSTRAINT "+mysqlQuote(chk.name)+" CHECK ("+chk.clause+")")
 	}
-	return "CREATE TABLE " + mysqlQuote(t.Name) + " (\n" + strings.Join(lines, ",\n") +
-		"\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=" + tableCollation(t), nil
+	out := "CREATE TABLE " + mysqlQuote(t.Name) + " (\n" + strings.Join(lines, ",\n") +
+		"\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=" + tableCollation(t)
+	if t.Comment != "" {
+		out += " COMMENT=" + mysqlCommentLiteral(t.Comment)
+	}
+	return out, nil
+}
+
+// mysqlCommentLiteral quotes a comment as SHOW CREATE TABLE writes it:
+// single quotes doubled, backslashes escaped.
+func mysqlCommentLiteral(s string) string {
+	return "'" + strings.NewReplacer(`\`, `\\`, "'", "''").Replace(s) + "'"
 }
 
 // viewBodyPattern finds the SELECT of a stored CREATE VIEW statement.

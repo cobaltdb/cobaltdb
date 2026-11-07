@@ -166,7 +166,7 @@ func (c *Catalog) informationSchemaResult(table string) (*cteResultSet, error) {
 				created = time.Unix(0, t.CreatedAt).UTC().Format("2006-01-02 15:04:05")
 			}
 			add(informationSchemaCatalog, schema, t.Name, "BASE TABLE", "InnoDB", int64(10), "Dynamic",
-				c.estimatedTableRows(t), nil, nil, nil, nil, nil, autoInc, created, nil, nil, tableCollation(t), nil, "", "")
+				c.estimatedTableRows(t), nil, nil, nil, nil, nil, autoInc, created, nil, nil, tableCollation(t), nil, "", t.Comment)
 		}
 		for _, name := range c.sortedViewNames() {
 			add(informationSchemaCatalog, schema, name, "VIEW", nil, nil, nil, nil, nil, nil, nil, nil, nil,
@@ -216,7 +216,7 @@ func (c *Catalog) informationSchemaResult(table string) (*cteResultSet, error) {
 				}
 				add(informationSchemaCatalog, schema, t.Name, col.Name, int64(i+1), def, nullable, dataType,
 					charLen, octetLength(charLen), precision, scale, datetimePrecision, charset, collation, columnType,
-					c.columnKey(t, col), extra, "select,insert,update,references", "", col.Generated)
+					c.columnKey(t, col), extra, "select,insert,update,references", col.Comment, col.Generated)
 			}
 		}
 		for _, name := range c.sortedViewNames() {
