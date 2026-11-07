@@ -375,6 +375,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **Missing NOT NULL values report MySQL's 1364, and refused rows keep
+  AUTO_INCREMENT ids.** An INSERT that left out a NOT NULL column without
+  a default failed with 1048 "Column 'c' cannot be null"; MySQL reports
+  1364 "Field 'c' doesn't have a default value", which clients and ORMs
+  tell apart. A row refused by NOT NULL, type, size or CHECK validation
+  also consumed an AUTO_INCREMENT value, so the next row skipped an id.
+  The value is now given back. Duplicate keys and foreign key failures
+  still consume it, as in InnoDB.
 - **SUM/AVG of strings and arithmetic on JSON values follow MySQL.**
   SUM and AVG skipped strings that are not numbers and booleans, so
   SUM('3x') was 0 and AVG divided by too few rows. They now read the

@@ -1355,7 +1355,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `mysqlDuplicateEntryMessage` rewords other texts; a folded
   (case-insensitive) index reports the value written, not its key
   (`duplicateIndexRowError`). 1048 messages read
-  `Column 'c' cannot be null` (`mysqlNotNullMessage`); 1054, 1061, 1136,
+  `Column 'c' cannot be null` (`mysqlNotNullMessage`); a NOT NULL column
+  without a default that an INSERT leaves out is 1364
+  (`catalog.ErrNoDefaultValue`, checked in `buildInsertRow` when the table
+  has no INSERT triggers), and a row refused by its column checks gives its
+  AUTO_INCREMENT value back (`releaseAutoIncrementOnCheck`; duplicate keys
+  and foreign keys keep it, as in InnoDB); 1054, 1061, 1136,
   1146, 1264, 1265, 1406 and 3730 (DROP TABLE of a referenced table) get
   MySQL 8's wording from `mysqlStandardMessage`, which keeps the engine's
   text when it has an unexpected shape. Foreign key violations are

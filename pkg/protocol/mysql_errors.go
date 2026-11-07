@@ -26,6 +26,7 @@ var mysqlSQLStates = map[uint16]string{
 	1046: "3D000", // ER_NO_DB_ERROR
 	1047: "08S01", // ER_UNKNOWN_COM_ERROR
 	1048: "23000", // ER_BAD_NULL_ERROR
+	1364: "HY000", // ER_NO_DEFAULT_FOR_FIELD
 	1050: "42S01", // ER_TABLE_EXISTS_ERROR
 	1051: "42S02", // ER_BAD_TABLE_ERROR
 	1054: "42S22", // ER_BAD_FIELD_ERROR
@@ -108,6 +109,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1451
 	case errors.Is(err, catalog.ErrForeignKeyViolation), has("foreign key constraint failed"):
 		return 1452
+	case has("doesn't have a default value"):
+		return 1364
 	case has("not null constraint failed", "cannot be null"):
 		return 1048
 	case has("check constraint failed"):

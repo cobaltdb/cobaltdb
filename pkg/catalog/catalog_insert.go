@@ -802,7 +802,8 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 		} else {
 			rowValues = make([]interface{}, n)
 		}
-		if buildErr := c.buildInsertRow(table, insertColIndices, insertColumns, valueRow, args, autoIncValue, rowValues); buildErr != nil {
+		if buildErr := c.buildInsertRow(table, insertColIndices, insertColumns, valueRow, args, autoIncValue, rowValues, len(snap.triggers) == 0); buildErr != nil {
+			c.releaseAutoIncrement(table, autoIncValue)
 			insertErr = buildErr
 			break
 		}
@@ -838,6 +839,7 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 		}
 		key, skipRow, insertErr = c.validateInsertRowSnapshot(table, rowTree, stmt, rowValues, args, compositePK, key, ts, snap.indexes, snap.fkRefs)
 		if insertErr != nil {
+			c.releaseAutoIncrementOnCheck(table, autoIncValue, insertErr)
 			break
 		}
 		if skipRow {
@@ -1431,7 +1433,38 @@ func (c *Catalog) resolvePKConflict(tree btree.TreeStore, table *TableDef, stmt 
 	return false, duplicatePrimaryKeyError(table.Name, key)
 }
 
-func (c *Catalog) buildInsertRow(table *TableDef, insertColIndices []int, insertColumns []string, valueRow []query.Expression, args []interface{}, autoIncValue int64, rowValues []interface{}) error {
+// ErrNoDefaultValue reports a NOT NULL column without a default that an
+// INSERT left out (MySQL 1364, "Field 'c' doesn't have a default value").
+type ErrNoDefaultValue struct{ Column string }
+
+func (e *ErrNoDefaultValue) Error() string {
+	return "Field '" + e.Column + "' doesn't have a default value"
+}
+
+// releaseAutoIncrement gives back an AUTO_INCREMENT value taken for a row
+// that failed before it was written, when no later value was taken: MySQL
+// does not consume ids for rows refused by their column checks. A
+// concurrent insert that took the next value keeps the gap.
+func (c *Catalog) releaseAutoIncrement(table *TableDef, v int64) {
+	if v > 0 {
+		atomic.CompareAndSwapInt64(&table.AutoIncSeq, v, v-1)
+	}
+}
+
+// releaseAutoIncrementOnCheck is releaseAutoIncrement for a row refused by
+// its column checks (NOT NULL, types, sizes, CHECK). Duplicate keys and
+// foreign key violations keep the value, as InnoDB consumes it when the
+// write itself fails.
+func (c *Catalog) releaseAutoIncrementOnCheck(table *TableDef, v int64, err error) {
+	var dup *DuplicateKeyError
+	var fk *ForeignKeyError
+	if errors.As(err, &dup) || errors.As(err, &fk) {
+		return
+	}
+	c.releaseAutoIncrement(table, v)
+}
+
+func (c *Catalog) buildInsertRow(table *TableDef, insertColIndices []int, insertColumns []string, valueRow []query.Expression, args []interface{}, autoIncValue int64, rowValues []interface{}, checkDefaults bool) error {
 	// A column is "supplied" when the overlay below will write an explicit
 	// value into it (a DEFAULT keyword in the value list requests the column
 	// default, so it does not count as supplied). Supplied columns skip
@@ -1457,6 +1490,19 @@ func (c *Catalog) buildInsertRow(table *TableDef, insertColIndices []int, insert
 	for i := range supplied {
 		if supplied[i] && table.Columns[i].generatedExpr != nil {
 			return errGeneratedColumnValue(table.Columns[i].Name, table.Name)
+		}
+	}
+
+	// A NOT NULL column without a default that the INSERT leaves out is
+	// MySQL's 1364, not the 1048 an explicit NULL gets. With INSERT
+	// triggers the check is left to row validation: SET NEW.col may give
+	// the column its value. A primary key column is left out too: an
+	// omitted INTEGER PRIMARY KEY gets a generated key, as in SQLite.
+	if checkDefaults {
+		for i, col := range table.Columns {
+			if !supplied[i] && col.NotNull && !col.AutoIncrement && !col.PrimaryKey && col.defaultExpr == nil && col.generatedExpr == nil {
+				return &ErrNoDefaultValue{Column: col.Name}
+			}
 		}
 	}
 
@@ -1972,7 +2018,8 @@ func (c *Catalog) prepareInsertRow(
 	} else {
 		rowValues = make([]interface{}, n)
 	}
-	if buildErr := c.buildInsertRow(table, insertColIndices, insertColumns, valueRow, args, autoIncValue, rowValues); buildErr != nil {
+	if buildErr := c.buildInsertRow(table, insertColIndices, insertColumns, valueRow, args, autoIncValue, rowValues, len(c.getTriggersForTableLocked(stmt.Table, "INSERT")) == 0); buildErr != nil {
+		c.releaseAutoIncrement(table, autoIncValue)
 		return nil, "", 0, false, buildErr
 	}
 	// BEFORE INSERT triggers run before the row is checked and encoded, as
@@ -1999,6 +2046,9 @@ func (c *Catalog) prepareInsertRow(
 		}
 	}
 	key, skipRow, err = c.validateInsertRow(table, tree, stmt, rowValues, args, compositePK, key, ts)
+	if err != nil {
+		c.releaseAutoIncrementOnCheck(table, autoIncValue, err)
+	}
 	return rowValues, key, autoIncValue, skipRow, err
 }
 
