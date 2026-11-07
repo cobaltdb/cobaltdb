@@ -844,7 +844,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     keyword is followed by `(` in an expression. The common MySQL scalar set
     is implemented — see `integration/mysql_compat_functions_test.go`.
     Logical `a XOR b` parses (between OR and AND,
-    `parseXor`) to the function XOR. A CTE's main query may be a set
+    `parseXor`) to the function XOR. Predicates (IN, BETWEEN, LIKE, REGEXP, MEMBER OF;
+    `parsePredicate`) bind tighter than comparisons: `a = b IN (0)` is
+    `a = (b IN (0))`. A hex literal as a condition is its number
+    (`evalConditionOperand`). A CTE's main query may be a set
     operation (`WITH c AS (...) SELECT ... UNION ...`, wrapped as SELECT * FROM
     (set operation) in `parseWithCTE`). `FROM DUAL` is dropped by the parser (`isDualContinuation` keeps a
     real table named dual usable in joins); `REGEXP_SUBSTR`/`REGEXP_INSTR`

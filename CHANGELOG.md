@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Predicate precedence and hex literals in conditions follow MySQL.**
+  IN, BETWEEN, LIKE, REGEXP and MEMBER OF bind tighter than the
+  comparison operators, so `a = b IN (0)` is `a = (b IN (0))`; it was
+  parsed as `(a = b) IN (0)` and selected other rows. A hex or bit
+  literal used as a condition (`CASE WHEN 0x41`, `IF(0x00, ...)`,
+  `NOT b'1'`, AND/OR/XOR operands) is its number, not its text.
+
 - **SUM/AVG of ENUM and SET columns; GREATEST/LEAST follow the
   collation.** SUM, AVG, STD and VARIANCE (grouped, joined, windowed)
   read an ENUM value as its position and a SET value as its bit mask, as

@@ -182,7 +182,7 @@ func (p *Parser) parseNot() (Expression, error) {
 // folds the prior result into the new left operand; the loop ends when the next
 // token is not a comparison/postfix operator.
 func (p *Parser) parseComparison() (Expression, error) {
-	left, err := p.parseBitOr()
+	left, err := p.parsePredicate()
 	if err != nil {
 		return nil, err
 	}
@@ -198,64 +198,14 @@ func (p *Parser) parseComparison() (Expression, error) {
 				}
 				continue
 			}
-			right, rerr := p.parseBitOr()
+			// The right operand is a predicate: IN, BETWEEN, LIKE and
+			// REGEXP bind tighter than comparisons, as in MySQL, so
+			// a = b IN (0) is a = (b IN (0)).
+			right, rerr := p.parsePredicate()
 			if rerr != nil {
 				return nil, rerr
 			}
 			if left, err = comparisonExpr(left, op, right); err != nil {
-				return nil, err
-			}
-			continue
-		case TokenLike:
-			if left, err = p.parseLikeExpr(left, false); err != nil {
-				return nil, err
-			}
-			continue
-		case TokenNot:
-			var next Expression
-			matched := true
-			switch {
-			case p.peek().Type == TokenIn:
-				p.advance()
-				next, err = p.parseInExpr(left, true)
-			case p.peek().Type == TokenLike:
-				p.advance()
-				next, err = p.parseLikeExpr(left, true)
-			case p.peek().Type == TokenRegexp:
-				p.advance()
-				next, err = p.parseRegexpExpr(left, true)
-			case isKeywordIdentifier(p.peek(), "GLOB"):
-				p.advance()
-				next, err = p.parseGlobExpr(left, true)
-			case p.peek().Type == TokenBetween:
-				p.advance()
-				next, err = p.parseBetweenExpr(left, true)
-			default:
-				matched = false
-			}
-			if !matched {
-				return left, nil
-			}
-			if err != nil {
-				return nil, err
-			}
-			left = next
-			continue
-		case TokenIn:
-			if p.stopAtMatchAgainstMode && (p.peek().Type == TokenBoolean || p.peek().Type == TokenNatural) {
-				return left, nil
-			}
-			if left, err = p.parseInExpr(left, false); err != nil {
-				return nil, err
-			}
-			continue
-		case TokenRegexp:
-			if left, err = p.parseRegexpExpr(left, false); err != nil {
-				return nil, err
-			}
-			continue
-		case TokenBetween:
-			if left, err = p.parseBetweenExpr(left, false); err != nil {
 				return nil, err
 			}
 			continue
@@ -264,33 +214,102 @@ func (p *Parser) parseComparison() (Expression, error) {
 				return nil, err
 			}
 			continue
-		default:
-			if isKeywordIdentifier(p.current(), "GLOB") {
-				if left, err = p.parseGlobExpr(left, false); err != nil {
-					return nil, err
-				}
-				continue
-			}
-			// MySQL: value MEMBER OF (json_array).
-			if isKeywordIdentifier(p.current(), "MEMBER") && p.peek().Type == TokenOf {
-				p.advance()
-				p.advance()
-				if _, err := p.expect(TokenLParen); err != nil {
-					return nil, err
-				}
-				array, err := p.parseExpression()
-				if err != nil {
-					return nil, err
-				}
-				if _, err := p.expect(TokenRParen); err != nil {
-					return nil, err
-				}
-				left = &FunctionCall{Name: "MEMBER_OF", Args: []Expression{left, array}}
-				continue
-			}
+		}
+		next, matched, err := p.parsePredicateTail(left)
+		if err != nil {
+			return nil, err
+		}
+		if !matched {
 			return left, nil
 		}
+		left = next
 	}
+}
+
+// parsePredicate parses a bit expression followed by [NOT] IN, BETWEEN,
+// LIKE, REGEXP, GLOB or MEMBER OF (MySQL's predicate level, below the
+// comparison operators).
+func (p *Parser) parsePredicate() (Expression, error) {
+	left, err := p.parseBitOr()
+	if err != nil {
+		return nil, err
+	}
+	for {
+		next, matched, err := p.parsePredicateTail(left)
+		if err != nil {
+			return nil, err
+		}
+		if !matched {
+			return left, nil
+		}
+		left = next
+	}
+}
+
+// parsePredicateTail applies one predicate operator to left; matched is
+// false when the current token starts none.
+func (p *Parser) parsePredicateTail(left Expression) (Expression, bool, error) {
+	var next Expression
+	var err error
+	switch p.current().Type {
+	case TokenLike:
+		next, err = p.parseLikeExpr(left, false)
+	case TokenNot:
+		switch {
+		case p.peek().Type == TokenIn:
+			p.advance()
+			next, err = p.parseInExpr(left, true)
+		case p.peek().Type == TokenLike:
+			p.advance()
+			next, err = p.parseLikeExpr(left, true)
+		case p.peek().Type == TokenRegexp:
+			p.advance()
+			next, err = p.parseRegexpExpr(left, true)
+		case isKeywordIdentifier(p.peek(), "GLOB"):
+			p.advance()
+			next, err = p.parseGlobExpr(left, true)
+		case p.peek().Type == TokenBetween:
+			p.advance()
+			next, err = p.parseBetweenExpr(left, true)
+		default:
+			return left, false, nil
+		}
+	case TokenIn:
+		if p.stopAtMatchAgainstMode && (p.peek().Type == TokenBoolean || p.peek().Type == TokenNatural) {
+			return left, false, nil
+		}
+		next, err = p.parseInExpr(left, false)
+	case TokenRegexp:
+		next, err = p.parseRegexpExpr(left, false)
+	case TokenBetween:
+		next, err = p.parseBetweenExpr(left, false)
+	default:
+		switch {
+		case isKeywordIdentifier(p.current(), "GLOB"):
+			next, err = p.parseGlobExpr(left, false)
+		case isKeywordIdentifier(p.current(), "MEMBER") && p.peek().Type == TokenOf:
+			// MySQL: value MEMBER OF (json_array).
+			p.advance()
+			p.advance()
+			if _, err := p.expect(TokenLParen); err != nil {
+				return nil, false, err
+			}
+			array, err := p.parseExpression()
+			if err != nil {
+				return nil, false, err
+			}
+			if _, err := p.expect(TokenRParen); err != nil {
+				return nil, false, err
+			}
+			next = &FunctionCall{Name: "MEMBER_OF", Args: []Expression{left, array}}
+		default:
+			return left, false, nil
+		}
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return next, true, nil
 }
 
 // parseIsTail parses the tail of an `IS [NOT] {NULL | TRUE | FALSE | UNKNOWN |

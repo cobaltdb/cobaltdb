@@ -1006,7 +1006,8 @@ func NumericHexOperands(op TokenType, le, re Expression, left, right interface{}
 	}
 	switch op {
 	case TokenPlus, TokenMinus, TokenStar, TokenSlash, TokenPercent,
-		TokenBitAnd, TokenBitOr, TokenBitXor, TokenShiftLeft, TokenShiftRight:
+		TokenBitAnd, TokenBitOr, TokenBitXor, TokenShiftLeft, TokenShiftRight,
+		TokenAnd, TokenOr: // a condition reads a hex literal as its number
 		if lok {
 			left = lh.HexNumber()
 		}
@@ -1269,7 +1270,7 @@ func (e *UnaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	if h, ok := IsHexLiteral(e.Expr); ok && (e.Operator == TokenMinus || e.Operator == TokenPlus || e.Operator == TokenBitNot) {
+	if h, ok := IsHexLiteral(e.Expr); ok && (e.Operator == TokenMinus || e.Operator == TokenPlus || e.Operator == TokenBitNot || e.Operator == TokenNot) {
 		val = h.HexNumber()
 	}
 	return ev.EvalUnaryExpr(val, e.Operator)
@@ -1296,6 +1297,15 @@ type BoolEvaluator interface {
 
 // evalConditionTruthy reports whether an evaluated condition value counts as
 // true. It defers to the evaluator's own coercion rules when available.
+// evalConditionOperand evaluates a condition; a hex or bit literal is its
+// number there, as in MySQL (CASE WHEN 0x41 is true: 'A' as text is not).
+func evalConditionOperand(ev Evaluator, e Expression) (interface{}, error) {
+	if h, ok := IsHexLiteral(e); ok {
+		return h.HexNumber(), nil
+	}
+	return e.Evaluate(ev)
+}
+
 func evalConditionTruthy(ev Evaluator, v interface{}) bool {
 	if v == nil {
 		return false
@@ -1336,7 +1346,7 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 		return nil, nil
 	case "IIF", "IF":
 		if len(e.Args) == 3 {
-			cond, err := e.Args[0].Evaluate(ev)
+			cond, err := evalConditionOperand(ev, e.Args[0])
 			if err != nil {
 				return nil, err
 			}
@@ -1356,6 +1366,13 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	}
 	embedJSONArguments(e.Name, e.Args, args, ev)
 	textOfDecimalArguments(e.Name, e.Args, args, ev)
+	if strings.EqualFold(e.Name, "XOR") {
+		for i, a := range e.Args {
+			if h, ok := IsHexLiteral(a); ok && i < len(args) {
+				args[i] = h.HexNumber() // a condition reads a hex literal as its number
+			}
+		}
+	}
 	if v, ok := foldedExtreme(e.Name, e.Args, args, ev); ok {
 		return v, nil
 	}
@@ -1856,7 +1873,7 @@ func (e *CaseExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	} else {
 		// Searched CASE: evaluate conditions in order until one is true.
 		for _, w := range e.Whens {
-			cond, err := w.Condition.Evaluate(ev)
+			cond, err := evalConditionOperand(ev, w.Condition)
 			if err != nil {
 				return nil, err
 			}
