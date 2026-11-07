@@ -389,6 +389,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **Window functions in grouped queries.** ORDER BY, DISTINCT, OFFSET and
+  LIMIT of a GROUP BY/aggregate query ran before its window functions, so
+  `ORDER BY <window alias>` sorted NULLs and LIMIT cut the rows the
+  windows saw (ROW_NUMBER over the groups numbered only the kept ones);
+  with a JOIN, window functions of a grouped query were never computed and
+  read NULL. Windows now run over all groups first, as in MySQL.
+
 - **HAVING without GROUP BY or aggregates was ignored.** `SELECT s,
   CHAR_LENGTH(s) l FROM t HAVING l > 2` returned every row; MySQL filters
   the rows. Such a HAVING (aliases resolved to their expressions) now joins

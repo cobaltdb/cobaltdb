@@ -1297,14 +1297,25 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 			// Add hidden aggregates from HAVING and ORDER BY clauses that aren't in SELECT
 			augSelectCols, hiddenHavingCount := addHiddenHavingAggregates(stmt.Having, selectCols, mainTableRef)
 			augSelectCols, hiddenOrderByCount := addHiddenOrderByAggregates(stmt.OrderBy, augSelectCols, mainTableRef)
+			// Aggregates read only by window functions are hidden group
+			// columns, as on the single-table path.
+			augSelectCols, hiddenWindowCount := addHiddenOrderByAggregates(windowAggregateRefs(augSelectCols), augSelectCols, mainTableRef)
 			hiddenOrderExprCount := 0
 			if len(stmt.GroupBy) > 0 {
 				augSelectCols, hiddenOrderExprCount = addHiddenGroupOrderByExprs(stmt.OrderBy, augSelectCols)
 			}
-			hiddenCount := hiddenHavingCount + hiddenOrderByCount + hiddenOrderExprCount
+			hiddenCount := hiddenHavingCount + hiddenOrderByCount + hiddenWindowCount + hiddenOrderExprCount
 			cols, rows, err := cat.executeSelectWithJoinAndGroupBy(stmt, args, augSelectCols, returnColumns)
 			if err != nil {
 				return nil, nil, err
+			}
+			// Window functions over the groups (they were left NULL here),
+			// before ORDER BY, OFFSET and LIMIT.
+			for _, ci := range augSelectCols {
+				if ci.isWindow || len(ci.embeddedWindows) > 0 {
+					rows = cat.evaluateWindowFunctions(rows, augSelectCols, nil, stmt, args, nil)
+					break
+				}
 			}
 			// Apply ORDER BY for JOIN+GROUP BY results
 			if len(stmt.OrderBy) > 0 {
@@ -1359,7 +1370,24 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 			augSelectCols, hiddenOrderExprCount = addHiddenGroupOrderByExprs(stmt.OrderBy, augSelectCols)
 		}
 		hiddenCount := hiddenHavingCount + hiddenOrderByCount + hiddenWindowCount + hiddenOrderExprCount
-		cols, rows, err := cat.computeAggregatesWithGroupBy(table, stmt, args, augSelectCols, returnColumns)
+		groupedWindows := false
+		for _, ci := range augSelectCols {
+			if ci.isWindow || len(ci.embeddedWindows) > 0 {
+				groupedWindows = true
+				break
+			}
+		}
+		// With window functions, ORDER BY, DISTINCT, OFFSET and LIMIT run
+		// after the windows (MySQL's order): sorting first left ORDER BY
+		// <window alias> reading NULLs, and LIMIT cut the rows the windows
+		// see.
+		groupStmt := stmt
+		if groupedWindows {
+			cp := *stmt
+			cp.OrderBy, cp.Distinct, cp.Offset, cp.Limit = nil, false, nil, nil
+			groupStmt = &cp
+		}
+		cols, rows, err := cat.computeAggregatesWithGroupBy(table, groupStmt, args, augSelectCols, returnColumns)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -1377,6 +1405,13 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 			}
 			rows = cat.evaluateWindowFunctions(rows, augSelectCols, nil, stmt, args, nil)
 			break
+		}
+		if groupedWindows {
+			cat.markGroupOrderByFolds(stmt, augSelectCols, table.Columns)
+			if stmt.Distinct {
+				cat.markResultColumnFolds(stmt, augSelectCols, table.Columns)
+			}
+			rows = cat.applyGroupByPostProcessing(rows, stmt, augSelectCols, args)
 		}
 		// Remove hidden columns only after window evaluation, which may read
 		// hidden aggregate columns.
