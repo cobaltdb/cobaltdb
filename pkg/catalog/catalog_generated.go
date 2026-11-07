@@ -108,6 +108,9 @@ func ensureColumnNotUsedByGenerated(table *TableDef, column string) error {
 			continue
 		}
 		if expressionReadsColumn(col.generatedExpr, column) {
+			if col.Hidden {
+				return fmt.Errorf("Column '%s' has a functional index dependency and cannot be dropped or renamed.", column) //nolint:staticcheck // MySQL's message (3837)
+			}
 			return fmt.Errorf("Column '%s' has a generated column dependency.", column) //nolint:staticcheck // MySQL's message (3108)
 		}
 	}

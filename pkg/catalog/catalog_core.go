@@ -154,6 +154,11 @@ type ColumnDef struct {
 	Collation     string           `json:"collation,omitempty"`  // Optional column collation name
 	Comment       string           `json:"comment,omitempty"`    // COMMENT 'text'
 	Dimensions    int              `json:"dimensions,omitempty"` // For VECTOR type: number of dimensions
+	// Invisible: MySQL's INVISIBLE column (catalog_invisible.go). Hidden
+	// columns hold functional index parts; they are invisible and absent
+	// from every metadata view.
+	Invisible bool `json:"invisible,omitempty"`
+	Hidden    bool `json:"hidden,omitempty"`
 }
 
 // IndexDef represents an index definition
@@ -460,6 +465,7 @@ type Catalog struct {
 	statusProvider       atomic.Value // func() [][2]string, SetStatusProvider
 	foldingCollations    atomic.Bool  // some column has a case-insensitive collation (noteCollation)
 	enumColumns          atomic.Bool  // some column is an ENUM (noteCollation; EnumOrdinal)
+	invisibleColumns     atomic.Bool  // some column is INVISIBLE (noteCollation; catalog_invisible.go)
 	literalsFold         atomic.Bool  // the default collation folds: literal-only comparisons fold (ComparisonFolds)
 	defaultCollation     string       // collation of tables created without one (SetDefaultCollation)
 	mu                   sync.RWMutex
@@ -1136,6 +1142,7 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 		return nil, nil, err
 	}
 	stmt = havingAsRowFilter(stmt)
+	stmt = cat.expandInvisibleStars(stmt)
 
 	// Apply query optimization only when the query has something to optimize.
 	// Skip the expensive allocator for simple SELECTs without WHERE/JOINs/etc.
@@ -3160,7 +3167,26 @@ func exprToSQL(expr query.Expression) string {
 		}
 		return fmt.Sprintf("(%s %s (%s))", exprToSQL(e.Expr), op, strings.Join(items, ", "))
 	case *query.CastExpr:
+		// The type as written: CAST(x AS UNSIGNED) was persisted as
+		// CAST(x AS TEXT) (the storage class), which changes what a stored
+		// CHECK, DEFAULT or generated column computes.
+		if e.TypeName != "" {
+			typ := e.TypeName
+			switch {
+			case e.Length >= 0 && e.Scale >= 0:
+				typ += fmt.Sprintf("(%d, %d)", e.Length, e.Scale)
+			case e.Length >= 0:
+				typ += fmt.Sprintf("(%d)", e.Length)
+			}
+			return fmt.Sprintf("CAST(%s AS %s)", exprToSQL(e.Expr), typ)
+		}
 		return fmt.Sprintf("CAST(%s AS %s)", exprToSQL(e.Expr), tokenTypeToColumnType(e.DataType))
+	case *query.JSONPathExpr:
+		op := "->"
+		if e.AsText {
+			op = "->>"
+		}
+		return exprToSQL(e.Column) + op + "'" + strings.ReplaceAll(e.Path, "'", "''") + "'"
 	case *query.IsNullExpr:
 		// Without this case an IS NULL / IS NOT NULL in a persisted CHECK or
 		// DEFAULT fell through to the %v default and was written as a Go

@@ -110,6 +110,9 @@ func (c *Catalog) MySQLCreateTable(name string) (string, error) {
 	}
 	var lines []string
 	for _, col := range t.Columns {
+		if col.Hidden {
+			continue // a functional index part, shown as its key
+		}
 		line := "  " + mysqlQuote(col.Name) + " " + mysqlColumnTypeText(col)
 		if col.Collation != "" && col.Collation != tableCollation(t) {
 			line += " COLLATE " + col.Collation
@@ -142,6 +145,9 @@ func (c *Catalog) MySQLCreateTable(name string) (string, error) {
 		if col.Comment != "" {
 			line += " COMMENT " + mysqlCommentLiteral(col.Comment)
 		}
+		if col.Invisible {
+			line += " /*!80023 INVISIBLE */"
+		}
 		lines = append(lines, line)
 	}
 	for _, k := range c.tableKeys(t) {
@@ -149,11 +155,11 @@ func (c *Catalog) MySQLCreateTable(name string) (string, error) {
 		case k.name == "PRIMARY":
 			lines = append(lines, "  PRIMARY KEY ("+mysqlQuoteList(k.columns)+")")
 		case k.unique:
-			lines = append(lines, "  UNIQUE KEY "+mysqlQuote(k.name)+" ("+mysqlQuoteList(k.columns)+")")
+			lines = append(lines, "  UNIQUE KEY "+mysqlQuote(k.name)+" ("+keyPartsSQL(t, k.columns)+")")
 		case k.fullText:
 			lines = append(lines, "  FULLTEXT KEY "+mysqlQuote(k.name)+" ("+mysqlQuoteList(k.columns)+")")
 		default:
-			lines = append(lines, "  KEY "+mysqlQuote(k.name)+" ("+mysqlQuoteList(k.columns)+")")
+			lines = append(lines, "  KEY "+mysqlQuote(k.name)+" ("+keyPartsSQL(t, k.columns)+")")
 		}
 	}
 	for i, fk := range t.ForeignKeys {

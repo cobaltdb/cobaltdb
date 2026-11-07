@@ -61,14 +61,17 @@ func (db *DB) executeCreateTable(ctx context.Context, stmt *query.CreateTableStm
 	// Table-level UNIQUE (col, ...) constraints are enforced via unique indexes.
 	for i, cols := range stmt.UniqueConstraints {
 		idxName := fmt.Sprintf("%s_uniq_%d", stmt.Table, i)
+		if len(cols) > 0 && query.IsFunctionalKeyPart(cols[0]) {
+			idxName = db.tableIndexName(stmt.Table, "", cols) // functional_index
+		}
 		idx := &query.CreateIndexStmt{Index: idxName, Table: stmt.Table, Columns: cols, Unique: true, IfNotExists: true}
-		if err := db.catalog.CreateIndex(idx); err != nil {
+		if err := db.createIndexWithFunctionalParts(idx, db.catalog.CreateIndex); err != nil {
 			return Result{}, cleanupOnError(fmt.Errorf("creating unique constraint index: %w", err))
 		}
 	}
 	for _, constraint := range stmt.NamedUniqueConstraints {
 		idx := &query.CreateIndexStmt{Index: db.tableIndexName(stmt.Table, constraint.Name, constraint.Columns), Table: stmt.Table, Columns: constraint.Columns, Unique: true}
-		if err := db.catalog.CreateIndex(idx); err != nil {
+		if err := db.createIndexWithFunctionalParts(idx, db.catalog.CreateIndex); err != nil {
 			return Result{}, cleanupOnError(fmt.Errorf("creating unique constraint %s: %w", constraint.Name, err))
 		}
 	}
@@ -82,7 +85,7 @@ func (db *DB) executeCreateTable(ctx context.Context, stmt *query.CreateTableStm
 			continue
 		}
 		idx := &query.CreateIndexStmt{Index: db.tableIndexName(stmt.Table, def.Name, def.Columns), Table: stmt.Table, Columns: def.Columns}
-		if err := db.catalog.CreateIndex(idx); err != nil {
+		if err := db.createIndexWithFunctionalParts(idx, db.catalog.CreateIndex); err != nil {
 			return Result{}, cleanupOnError(fmt.Errorf("creating index %s: %w", idx.Index, err))
 		}
 	}
@@ -104,6 +107,9 @@ func (db *DB) executeCreateTable(ctx context.Context, stmt *query.CreateTableStm
 // dumps commonly reuse a name (KEY `user_id`) in several tables: a name
 // that is free is kept, otherwise it is prefixed with the table name.
 func (db *DB) tableIndexName(table, name string, cols []string) string {
+	if name == "" && len(cols) > 0 && query.IsFunctionalKeyPart(cols[0]) {
+		name = "functional_index" // MySQL's name for an unnamed one
+	}
 	if name == "" {
 		name = table + "_" + strings.Join(cols, "_") + "_idx"
 	}
@@ -149,10 +155,10 @@ func (db *DB) executeCreateTableLike(ctx context.Context, stmt *query.CreateTabl
 		copyIdx := &query.CreateIndexStmt{
 			Index:   db.tableIndexName(stmt.Table, idx.Name, idx.Columns),
 			Table:   stmt.Table,
-			Columns: idx.Columns,
+			Columns: db.functionalKeyParts(stmt.LikeTable, idx.Columns),
 			Unique:  idx.Unique,
 		}
-		if err := db.catalog.CreateIndex(copyIdx); err != nil {
+		if err := db.createIndexWithFunctionalParts(copyIdx, db.catalog.CreateIndex); err != nil {
 			return Result{}, err
 		}
 		existing[key] = true
@@ -385,6 +391,9 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 		name := stmt.ConstraintName
 		if name == "" && len(stmt.ConstraintColumns) > 0 {
 			name = stmt.ConstraintColumns[0] // MySQL names it after its first column
+			if query.IsFunctionalKeyPart(name) {
+				name = "functional_index"
+			}
 		}
 		idx := &query.CreateIndexStmt{
 			Index:   db.tableIndexName(stmt.Table, name, stmt.ConstraintColumns),
@@ -415,6 +424,7 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 		if err := db.catalog.DropIndex(db.indexNameOnTable(stmt.Table, stmt.ConstraintName)); err != nil {
 			return Result{}, err
 		}
+		db.dropFunctionalColumns(stmt.Table, db.indexNameOnTable(stmt.Table, stmt.ConstraintName))
 		return Result{}, nil
 	case "ADD_PRIMARY_KEY":
 		return Result{}, db.addPrimaryKey(stmt.Table, stmt.ConstraintColumns)
@@ -452,7 +462,7 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 			}
 		}
 		return db.moveAlteredColumn(stmt)
-	case "SET_DEFAULT", "DROP_DEFAULT":
+	case "SET_DEFAULT", "DROP_DEFAULT", "SET_VISIBILITY":
 		if err := db.catalog.AlterTableModifyColumn(stmt); err != nil {
 			return Result{}, err
 		}

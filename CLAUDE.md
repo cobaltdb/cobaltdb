@@ -968,6 +968,23 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `Catalog.UniqueColumnsWithoutIndex` lists them. A transaction's unique
   index checks read the net pending effect per key from the pending
   index overlay (`pendingIndexKeyState`), not a scan of its writes.
+- **Invisible columns and functional indexes** — `ColumnDef.Invisible`
+  (INVISIBLE) and `ColumnDef.Hidden` (functional key parts) are honored by
+  `catalog_invisible.go` once a table has one (`Catalog.invisibleColumns`):
+  `expandInvisibleStars` (start of `selectLockedInternal`) replaces `*` by
+  the visible columns (not with USING/NATURAL joins), and
+  `insertWithVisibleColumns` gives a column-less INSERT the visible columns;
+  engine result typing skips them too (`DeclaredColumnTypes`' invisible
+  flags). A functional key part parses to the index column "(expr text)"
+  (`query.IsFunctionalKeyPart`); `bindFunctionalKeyParts`
+  (`pkg/engine/functional_index.go`, from `createUserIndex` and the CREATE
+  TABLE index loops) adds a hidden generated column `__fidx_<index>_<k>`
+  of storage class `ANY` (values kept as computed) and indexes it;
+  `functionalIndexWhere` maps a WHERE repeating the expression to it for
+  index selection (`useIndexForQueryWithArgs`, `TableAccess`). Hidden
+  columns are skipped by information_schema COLUMNS, SHOW CREATE TABLE
+  (`keyPartsSQL` prints the expression), `TableSchema`; DROP INDEX drops
+  them (`dropFunctionalColumns`).
 - **Generated columns** — `AS (expr) [VIRTUAL | STORED]` columns are all
   stored. `ColumnDef.Generated` keeps the expression as SQL text
   (`generatedColumnSQL` checks it parses back), and

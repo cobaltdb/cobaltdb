@@ -364,6 +364,10 @@ func (c *Catalog) extractLiteralValue(expr query.Expression, args []interface{})
 
 func (c *Catalog) useIndexForQueryWithArgs(tableName string, where query.Expression, args []interface{}, aliases ...string) ([]string, bool, error) {
 	where = unqualifyIndexExpr(where, tableName, aliases)
+	if c.invisibleColumns.Load() {
+		// LOWER(email) = ? served by a functional index (catalog_invisible.go)
+		where = functionalIndexWhere(c.tables[tableName], where, append([]string{tableName}, aliases...))
+	}
 	keys, ok, complete, err := c.indexKeysForWhereFrom(tableName, where, args)
 	if err != nil {
 		return keys, ok, err

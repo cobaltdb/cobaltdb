@@ -640,6 +640,7 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 		}
 	}
 
+	stmt = c.insertWithVisibleColumns(stmt, table)
 	numInsertCols := len(stmt.Columns)
 	if numInsertCols == 0 {
 		numInsertCols = len(table.Columns)
@@ -1673,6 +1674,7 @@ func (c *Catalog) insertLocked(ctx context.Context, stmt *query.InsertStmt, args
 
 	// Determine column mapping.
 	// When no columns are specified, all table columns are inserted in order.
+	stmt = c.insertWithVisibleColumns(stmt, table)
 	numInsertCols := len(stmt.Columns)
 	if numInsertCols == 0 {
 		numInsertCols = len(table.Columns)

@@ -870,6 +870,14 @@ func (p *Parser) parseColumnDef() (*ColumnDef, error) {
 			// Explicit NULL: the default.
 			p.advance()
 			continue
+		case isKeywordIdentifier(p.current(), "INVISIBLE"):
+			col.Invisible = true
+			p.advance()
+			continue
+		case isKeywordIdentifier(p.current(), "VISIBLE"):
+			col.Invisible = false
+			p.advance()
+			continue
 		case isKeywordIdentifier(p.current(), "COMMENT"):
 			p.advance()
 			tok, err := p.expect(TokenString)
@@ -1060,6 +1068,22 @@ func (p *Parser) parseCreateIndex() (*CreateIndexStmt, error) {
 func (p *Parser) parseIndexColumnList() ([]string, error) {
 	var columns []string
 	for {
+		if p.current().Type == TokenLParen {
+			// A functional key part, ((expr)): kept as "(expr text)";
+			// the engine gives it a hidden generated column.
+			part, err := p.parseFunctionalKeyPart()
+			if err != nil {
+				return nil, err
+			}
+			columns = append(columns, part)
+			if err := p.consumeIndexColumnModifiers(); err != nil {
+				return nil, err
+			}
+			if !p.match(TokenComma) {
+				break
+			}
+			continue
+		}
 		tok := p.current()
 		if tok.Type != TokenIdentifier && !(tok.Literal != "" && tok.Type != TokenEOF && tok.Type != TokenRParen && tok.Type != TokenComma) {
 			return nil, fmt.Errorf("expected IDENTIFIER, got %s", tok.Literal)
@@ -1076,6 +1100,30 @@ func (p *Parser) parseIndexColumnList() ([]string, error) {
 		}
 	}
 	return columns, nil
+}
+
+// IsFunctionalKeyPart reports whether an index column is a functional key
+// part, "(expr)".
+func IsFunctionalKeyPart(col string) bool {
+	return strings.HasPrefix(col, "(") && strings.HasSuffix(col, ")")
+}
+
+// parseFunctionalKeyPart reads (expr) and returns it as written.
+func (p *Parser) parseFunctionalKeyPart() (string, error) {
+	p.advance() // (
+	start := p.pos
+	if _, err := p.parseExpression(); err != nil {
+		return "", err
+	}
+	end := p.pos
+	if _, err := p.expect(TokenRParen); err != nil {
+		return "", err
+	}
+	if p.input == "" || end <= start || end > len(p.tokens) {
+		return "", fmt.Errorf("functional key part needs the statement text")
+	}
+	text := strings.TrimSpace(p.input[p.tokens[start].Pos:p.tokens[end-1].End])
+	return "(" + text + ")", nil
 }
 
 func (p *Parser) consumeIndexColumnModifiers() error {
@@ -2143,6 +2191,13 @@ func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 		stmt.OldName = name
 		switch {
 		case p.match(TokenSet):
+			if isKeywordIdentifier(p.current(), "VISIBLE") || isKeywordIdentifier(p.current(), "INVISIBLE") {
+				// ALTER COLUMN c SET VISIBLE | INVISIBLE (MySQL 8.0.23)
+				stmt.Action = "SET_VISIBILITY"
+				stmt.Column.Invisible = isKeywordIdentifier(p.current(), "INVISIBLE")
+				p.advance()
+				break
+			}
 			if _, err := p.expect(TokenDefault); err != nil {
 				return err
 			}
@@ -2157,6 +2212,12 @@ func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 				return err
 			}
 			stmt.Action = "DROP_DEFAULT"
+		case isKeywordIdentifier(p.current(), "VISIBLE"), isKeywordIdentifier(p.current(), "INVISIBLE"):
+			// ALTER COLUMN c SET VISIBLE | INVISIBLE is read above as SET;
+			// this is the bare MySQL 8 form without SET.
+			stmt.Action = "SET_VISIBILITY"
+			stmt.Column.Invisible = isKeywordIdentifier(p.current(), "INVISIBLE")
+			p.advance()
 		default:
 			return fmt.Errorf("expected SET DEFAULT or DROP DEFAULT after ALTER COLUMN %s", name)
 		}

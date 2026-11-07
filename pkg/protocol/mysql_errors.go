@@ -57,6 +57,9 @@ var mysqlSQLStates = map[uint16]string{
 	1396: "HY000", // ER_CANNOT_USER
 	1406: "22001", // ER_DATA_TOO_LONG
 	1172: "42000", // ER_TOO_MANY_ROWS
+	4028: "HY000", // ER_TABLE_MUST_HAVE_A_VISIBLE_COLUMN
+	3762: "HY000", // ER_FUNCTIONAL_INDEX_ON_FIELD
+	3837: "HY000", // ER_CANNOT_DROP_COLUMN_FUNCTIONAL_INDEX
 	1456: "HY000", // ER_SP_RECURSION_LIMIT
 	1222: "21000", // ER_WRONG_NUMBER_OF_COLUMNS_IN_SELECT
 	1321: "2F005", // ER_SP_NORETURNEND
@@ -196,6 +199,12 @@ func mysqlErrorCode(err error) uint16 {
 	// Stored program errors (pkg/engine/routine_exec.go).
 	case has("result consisted of more than one row"):
 		return 1172
+	case has("a table must have at least one visible column"):
+		return 4028
+	case has("has a functional index dependency"):
+		return 3837
+	case has("functional index on a column is not supported"):
+		return 3762
 	case strings.HasPrefix(msg, "recursive limit 0 (as set by the max_sp_recursion_depth"):
 		return 1456
 	case strings.HasPrefix(msg, "undeclared variable: "):

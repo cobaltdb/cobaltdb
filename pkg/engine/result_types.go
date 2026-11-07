@@ -34,6 +34,7 @@ func (db *DB) declaredResultTypes(stmt *query.SelectStmt, columns []string) []st
 type resultSource struct {
 	name, alias string
 	cols, types []string
+	invisible   []bool // INVISIBLE columns, left out of *
 }
 
 // declaredResultTypesWith is declaredResultTypes where ctes holds the
@@ -76,12 +77,12 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 			sources = append(sources, cte)
 			return
 		}
-		names, types, ok := db.catalog.DeclaredColumnTypes(ref.Name)
+		names, types, invisible, ok := db.catalog.DeclaredColumnTypes(ref.Name)
 		if !ok {
 			unknown = true
 			return
 		}
-		sources = append(sources, source{name: ref.Name, alias: ref.Alias, cols: names, types: types})
+		sources = append(sources, source{name: ref.Name, alias: ref.Alias, cols: names, types: types, invisible: invisible})
 	}
 	addTable(stmt.From)
 	for _, j := range stmt.Joins {
@@ -124,7 +125,12 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 		case *query.StarExpr:
 			for _, s := range sources {
 				if matches(s, e.Table) {
-					out = append(out, s.types...)
+					for i, typ := range s.types {
+						if i < len(s.invisible) && s.invisible[i] {
+							continue // not in SELECT * (INVISIBLE)
+						}
+						out = append(out, typ)
+					}
 				}
 			}
 		case *query.Identifier:

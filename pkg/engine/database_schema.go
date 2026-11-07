@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	"github.com/cobaltdb/cobaltdb/pkg/query"
 	"sort"
 	"strings"
 
@@ -40,6 +41,9 @@ func (db *DB) tableSchema(name string, includeForeignKeys, quoteIdentifiers bool
 
 	var clauses []string
 	for _, col := range table.Columns {
+		if col.Hidden {
+			continue // a functional index part, recreated with its index
+		}
 		line := fmt.Sprintf("  %s %s", schemaIdentifier(col.Name, quoteIdentifiers), schemaColumnType(col))
 		if col.Collation != "" {
 			line += fmt.Sprintf(" COLLATE %s", col.Collation)
@@ -64,6 +68,9 @@ func (db *DB) tableSchema(name string, includeForeignKeys, quoteIdentifiers bool
 		}
 		if col.OnUpdate != "" {
 			line += fmt.Sprintf(" ON UPDATE %s", col.OnUpdate)
+		}
+		if col.Invisible {
+			line += " INVISIBLE"
 		}
 		if check := columnSchemaCheck(col); check != "" {
 			line += " "
@@ -244,11 +251,17 @@ func (db *DB) TableIndexDDL(name string) []string {
 		if idx.Unique {
 			unique = "UNIQUE "
 		}
+		parts := db.functionalKeyParts(name, idx.Columns)
+		for i, p := range parts {
+			if !query.IsFunctionalKeyPart(p) {
+				parts[i] = schemaIdentifier(p, true)
+			}
+		}
 		ddl = append(ddl, fmt.Sprintf("CREATE %sINDEX %s ON %s (%s);",
 			unique,
 			schemaIdentifier(idx.Name, true),
 			schemaIdentifier(name, true),
-			strings.Join(schemaIdentifierList(idx.Columns, true), ", ")))
+			strings.Join(parts, ", ")))
 	}
 	return ddl
 }

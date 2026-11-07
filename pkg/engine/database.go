@@ -947,8 +947,15 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 		if err := db.refuseForeignKeyIndexDrop(s.Index); err != nil {
 			return Result{}, err
 		}
+		indexTable := ""
+		if def, err := db.catalog.GetIndex(s.Index); err == nil {
+			indexTable = def.TableName
+		}
 		if err := db.catalog.DropIndex(s.Index); err != nil {
 			return Result{}, err
+		}
+		if indexTable != "" {
+			db.dropFunctionalColumns(indexTable, s.Index)
 		}
 		if db.auditLogger != nil {
 			db.auditLogger.Log(audit.EventDDL, auditUser(ctx), "DROP_INDEX")
@@ -1997,8 +2004,14 @@ func (db *DB) executeShowIndexQuery(ctx context.Context, stmt *query.ShowIndexSt
 					nullable = ""
 				}
 			}
-			rows = append(rows, []interface{}{stmt.Table, nonUnique, keyName, int64(i + 1), c, "A", int64(0),
-				nil, nil, nullable, "BTREE", "", "", "YES", nil})
+			var column, expression interface{} = c, nil
+			for _, tc := range table.Columns {
+				if tc.Hidden && strings.EqualFold(tc.Name, c) {
+					column, expression = nil, tc.Generated // a functional key part
+				}
+			}
+			rows = append(rows, []interface{}{stmt.Table, nonUnique, keyName, int64(i + 1), column, "A", int64(0),
+				nil, nil, nullable, "BTREE", "", "", "YES", expression})
 		}
 	}
 

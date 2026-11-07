@@ -46,6 +46,18 @@ func (db *DB) refuseForeignKeyIndexDrop(index string) error {
 // with "index already exists"), and ones the new index makes unnecessary
 // are dropped.
 func (db *DB) createUserIndex(idx *query.CreateIndexStmt) error {
+	drop, err := db.bindFunctionalKeyParts(idx) // functional_index.go
+	if err != nil {
+		return err
+	}
+	if err := db.createBoundUserIndex(idx); err != nil {
+		drop()
+		return err
+	}
+	return nil
+}
+
+func (db *DB) createBoundUserIndex(idx *query.CreateIndexStmt) error {
 	if db.catalog.IsImplicitIndexOf(idx.Index, idx.Table) {
 		if err := db.catalog.DropIndex(idx.Index); err != nil {
 			return err

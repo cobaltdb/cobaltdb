@@ -807,8 +807,13 @@ func (s *ReleaseSavepointStmt) statementNode()   {}
 
 // ColumnDef represents a column definition in CREATE TABLE
 type ColumnDef struct {
-	Name          string
-	Type          TokenType
+	Name string
+	Type TokenType
+	// Invisible is MySQL's INVISIBLE column: left out of SELECT * and of
+	// an INSERT without a column list. Hidden columns (functional index
+	// parts) are invisible and not shown by any metadata.
+	Invisible     bool
+	Hidden        bool
 	SQLType       string // the type as declared, e.g. DATETIME(6), VARCHAR(255), INT UNSIGNED
 	NotNull       bool
 	Unique        bool

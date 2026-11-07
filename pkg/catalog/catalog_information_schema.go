@@ -185,7 +185,12 @@ func (c *Catalog) informationSchemaResult(table string) (*cteResultSet, error) {
 			"NUMERIC_PRECISION", "NUMERIC_SCALE", "DATETIME_PRECISION", "CHARACTER_SET_NAME", "COLLATION_NAME",
 			"COLUMN_TYPE", "COLUMN_KEY", "EXTRA", "PRIVILEGES", "COLUMN_COMMENT", "GENERATION_EXPRESSION"}
 		for _, t := range c.sortedTables() {
-			for i, col := range t.Columns {
+			position := int64(0)
+			for _, col := range t.Columns {
+				if col.Hidden {
+					continue // a functional index part
+				}
+				position++
 				dataType, charLen, precision, scale := mysqlColumnType(col.Type)
 				columnType, datetimePrecision := dataType, interface{}(nil)
 				if d, ok := mysqlDeclaredColumnType(col.SQLType); ok {
@@ -217,7 +222,10 @@ func (c *Catalog) informationSchemaResult(table string) (*cteResultSet, error) {
 				if col.Generated != "" {
 					extra = "STORED GENERATED"
 				}
-				add(informationSchemaCatalog, schema, t.Name, col.Name, int64(i+1), def, nullable, dataType,
+				if col.Invisible {
+					extra = strings.TrimSpace(extra + " INVISIBLE")
+				}
+				add(informationSchemaCatalog, schema, t.Name, col.Name, position, def, nullable, dataType,
 					charLen, octetLength(charLen), precision, scale, datetimePrecision, charset, collation, columnType,
 					c.columnKey(t, col), extra, "select,insert,update,references", col.Comment, col.Generated)
 			}
@@ -253,8 +261,12 @@ func (c *Catalog) informationSchemaResult(table string) (*cteResultSet, error) {
 					if idx.fullText {
 						collation, indexType = nil, "FULLTEXT"
 					}
-					add(informationSchemaCatalog, schema, t.Name, nonUnique, schema, idx.name, int64(i+1), colName,
-						collation, nil, nil, nil, nullable, indexType, "", "", "YES", nil)
+					var column, expression interface{} = colName, nil
+					if col := columnByName(t, colName); col != nil && col.Hidden {
+						column, expression = nil, col.Generated // a functional key part
+					}
+					add(informationSchemaCatalog, schema, t.Name, nonUnique, schema, idx.name, int64(i+1), column,
+						collation, nil, nil, nil, nullable, indexType, "", "", "YES", expression)
 				}
 			}
 		}

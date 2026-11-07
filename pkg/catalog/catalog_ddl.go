@@ -126,6 +126,17 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 		return ErrTableExists
 	}
 
+	if len(stmt.Columns) > 0 {
+		visible := false
+		for _, col := range stmt.Columns {
+			if !col.Invisible && !col.Hidden {
+				visible = true
+			}
+		}
+		if !visible {
+			return fmt.Errorf("A table must have at least one visible column.") //nolint:staticcheck // MySQL's message (4028)
+		}
+	}
 	// Create new B+Tree for the table's data
 	tree, err := btree.NewBTree(c.pool)
 	if err != nil {
@@ -228,6 +239,11 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 			Collation:     col.Collation,
 			Comment:       col.Comment,
 			Dimensions:    col.Dimensions,
+			Invisible:     col.Invisible || col.Hidden,
+			Hidden:        col.Hidden,
+		}
+		if col.Hidden {
+			tableDef.Columns[i].Type = hiddenColumnType
 		}
 		if tableDef.Columns[i].Generated, tableDef.Columns[i].generatedExpr, err = generatedColumnSQL(col); err != nil {
 			return err
@@ -1387,6 +1403,11 @@ func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) (err error) {
 		onUpdateExpr:  stmt.Column.OnUpdate,
 		Collation:     stmt.Column.Collation,
 		Dimensions:    stmt.Column.Dimensions,
+		Invisible:     stmt.Column.Invisible || stmt.Column.Hidden,
+		Hidden:        stmt.Column.Hidden,
+	}
+	if newCol.Hidden {
+		newCol.Type = hiddenColumnType
 	}
 	if stmt.Column.Generated != nil {
 		// A generated column added to a table is computed for every
@@ -2114,19 +2135,20 @@ func (c *Catalog) GetTable(name string) (*TableDef, error) {
 
 // DeclaredColumnTypes returns the names and declared types (SQLType, ""
 // when unknown) of a table's columns, for result metadata.
-func (c *Catalog) DeclaredColumnTypes(name string) (names, types []string, ok bool) {
+func (c *Catalog) DeclaredColumnTypes(name string) (names, types []string, invisible []bool, ok bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	table, err := c.getTableLocked(name)
 	if err != nil {
-		return nil, nil, false
+		return nil, nil, nil, false
 	}
 	names = make([]string, len(table.Columns))
 	types = make([]string, len(table.Columns))
+	invisible = make([]bool, len(table.Columns))
 	for i, col := range table.Columns {
-		names[i], types[i] = col.Name, col.SQLType
+		names[i], types[i], invisible[i] = col.Name, col.SQLType, col.Invisible
 	}
-	return names, types, true
+	return names, types, invisible, true
 }
 
 // GetTableIndexes returns copies of the secondary indexes defined on a table,

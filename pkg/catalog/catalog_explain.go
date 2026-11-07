@@ -33,6 +33,9 @@ func (c *Catalog) TableAccess(tableName, alias string, where query.Expression) (
 		return "", false, rows
 	}
 	unqualified := unqualifyIndexExpr(where, table.Name, []string{alias})
+	if c.invisibleColumns.Load() {
+		unqualified = functionalIndexWhere(table, unqualified, []string{table.Name, alias})
+	}
 	keys, ok, err := c.indexKeysForWhere(table.Name, unqualified, nil)
 	if err != nil || !ok {
 		return "", false, rows

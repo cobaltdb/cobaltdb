@@ -83,6 +83,7 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 			onUpdateExpr:  stmt.Column.OnUpdate,
 			Collation:     stmt.Column.Collation,
 			Dimensions:    stmt.Column.Dimensions,
+			Invisible:     stmt.Column.Invisible,
 		}
 		// MySQL: a MODIFY/CHANGE without COLLATE gives the column the
 		// table's default collation.
@@ -103,6 +104,23 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 	case "DROP_DEFAULT":
 		newCol.Default = ""
 		newCol.defaultExpr = nil
+	case "SET_VISIBILITY":
+		if old.Hidden {
+			return fmt.Errorf("column '%s' not found", old.Name)
+		}
+		newCol.Invisible = stmt.Column.Invisible
+		if newCol.Invisible {
+			c.invisibleColumns.Store(true)
+			visible := 0
+			for i := range table.Columns {
+				if i != idx && !table.Columns[i].Invisible {
+					visible++
+				}
+			}
+			if visible == 0 {
+				return fmt.Errorf("A table must have at least one visible column.") //nolint:staticcheck // MySQL's message (4028)
+			}
+		}
 	default:
 		return fmt.Errorf("unsupported column change: %s", stmt.Action)
 	}

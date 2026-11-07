@@ -441,6 +441,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **Persisted CAST and JSON path expressions changed meaning.** A stored
+  CHECK, DEFAULT or generated column wrote `CAST(x AS UNSIGNED)` as
+  `CAST(x AS TEXT)` (the storage class of the type) and `col->>'$.k'` as a
+  Go value dump that could not be parsed back. `exprToSQL` now writes the
+  CAST type as declared (with its length and scale) and `->`/`->>`.
+
 - **A cyclic view crashed the server.** `CREATE OR REPLACE VIEW va AS
   SELECT ... FROM vb` where vb reads va (or a view reading itself) was
   accepted, and the first SELECT recursed until the Go stack overflowed.
@@ -1125,6 +1131,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   modifiers and date casts.
 
 ### Added
+
+- **INVISIBLE columns** (MySQL 8.0.23): `c INT INVISIBLE`, `ALTER TABLE t
+  ALTER COLUMN c SET VISIBLE | INVISIBLE`, `MODIFY ... INVISIBLE`. They
+  are left out of `SELECT *` and of an INSERT without a column list, read
+  and written when named, shown with EXTRA `INVISIBLE` and in SHOW CREATE
+  TABLE; a table keeps at least one visible column (4028).
+- **Functional indexes** (MySQL 8.0.13): key parts written `(expr)` in
+  CREATE INDEX, ALTER TABLE ADD INDEX/UNIQUE and CREATE TABLE KEY/UNIQUE
+  KEY (`UNIQUE ((LOWER(email)))`) are stored, as in MySQL, in hidden
+  generated columns the index covers: uniqueness holds on the expression,
+  a WHERE repeating the expression uses the index, SHOW CREATE TABLE, SHOW
+  INDEX and STATISTICS show the expression, DROP INDEX removes the hidden
+  columns, dropping a column the expression reads fails with 3837, and an
+  index on a bare column in parentheses fails with 3762. CREATE TABLE LIKE
+  and CLI dumps recreate them. ON DUPLICATE KEY UPDATE does not detect a
+  conflict on a functional unique key (the INSERT fails with 1062).
 
 - **Stored program compound statements.** Procedure, function and
   trigger bodies may declare local variables (`DECLARE x INT DEFAULT 0`),
