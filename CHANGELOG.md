@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **`@@sql_mode` reports the modes the engine follows.** It read "". It
+  is now `STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION`:
+  writes of bad values fail and division by zero errors. Tools that check
+  for strict mode (Django warns without it) now see it. A session's
+  `SET sql_mode` still overrides it.
 - **A number compared with a string uses the string's leading number.**
   A number and a string that is not a number were compared as text, so
   `0 = 'abc'`, `1 = '1abc'` and `WHERE n = 'x'` (for n = 0) were false.
@@ -375,6 +380,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **Single-statement procedure bodies and routine characteristics.**
+  `CREATE PROCEDURE p(x INT) UPDATE t SET v = v + x` (a body without
+  BEGIN ... END) and characteristics such as DETERMINISTIC, COMMENT,
+  SQL SECURITY, READS SQL DATA and LANGUAGE SQL failed to parse or
+  created an empty procedure. CALL of a missing procedure now reports
+  MySQL's 1305 "PROCEDURE db.p does not exist".
 - **DROP CHECK by generated name; MySQL numbering of unnamed CHECKs.**
   Unnamed CHECK constraints are shown as t_chk_1, t_chk_2, ..., but
   `ALTER TABLE t DROP CHECK t_chk_1` did not find them. Named constraints

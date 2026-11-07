@@ -1207,7 +1207,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`ignoresViolations`). SIGNAL returns `*catalog.SignalError`, which the
   MySQL protocol sends with its own code and SQLSTATE. `CreateTriggerSQL`
   rejects SET NEW outside BEFORE INSERT/UPDATE (`validateTriggerBody`).
-- **Stored procedures** — `CALL` runs each body statement with the
+- **Stored procedures** — a body is BEGIN ... END or one statement, after
+  optional characteristics (`skipRoutineCharacteristics`). `CALL` runs each body statement with the
   parameters and variables substituted as literals
   (`substituteParamsInStatement`, `pkg/engine/database_procedure.go`): a
   deep copy of the statement in which every unqualified Identifier in an

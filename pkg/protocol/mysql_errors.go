@@ -66,6 +66,7 @@ var mysqlSQLStates = map[uint16]string{
 	3159: "HY000", // ER_SECURE_TRANSPORT_REQUIRED
 	3108: "HY000", // ER_DEPENDENT_BY_GENERATED_COLUMN
 	3959: "HY000", // ER_DEPENDENT_BY_CHECK_CONSTRAINT
+	1305: "42000", // ER_SP_DOES_NOT_EXIST
 	3821: "HY000", // ER_CHECK_CONSTRAINT_NOT_FOUND
 	3940: "HY000", // ER_CONSTRAINT_NOT_FOUND
 	3819: "HY000", // ER_CHECK_CONSTRAINT_VIOLATED
@@ -159,6 +160,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 3108
 	case has("hence column cannot be dropped or renamed"):
 		return 3959
+	case unknownProcedure.MatchString(msg):
+		return 1305
 	case has("is not found in the table"):
 		return 3821
 	case strings.HasPrefix(strings.ToLower(msg), "constraint '") && strings.HasSuffix(msg, "' does not exist."):
@@ -238,12 +241,13 @@ var (
 var notNullColumn = regexp.MustCompile(`column '([^']*)' cannot be null`)
 
 var (
-	unknownColumn  = regexp.MustCompile(`column not found: (\S+)`)
-	unknownTable   = regexp.MustCompile(`table '([^']*)' not found`)
-	unknownIndex   = regexp.MustCompile(`index '([^']*)' not found`)
-	columnNamed    = regexp.MustCompile(`column '([^']*)'`)
-	indexExistsMsg = regexp.MustCompile(`index already exists: (\S+)`)
-	dropReferenced = regexp.MustCompile(`cannot drop table (\S+): referenced by foreign key (\S+) on table (\S+)`)
+	unknownColumn    = regexp.MustCompile(`column not found: (\S+)`)
+	unknownTable     = regexp.MustCompile(`table '([^']*)' not found`)
+	unknownIndex     = regexp.MustCompile(`index '([^']*)' not found`)
+	unknownProcedure = regexp.MustCompile(`^procedure (\S+) not found$`)
+	columnNamed      = regexp.MustCompile(`column '([^']*)'`)
+	indexExistsMsg   = regexp.MustCompile(`index already exists: (\S+)`)
+	dropReferenced   = regexp.MustCompile(`cannot drop table (\S+): referenced by foreign key (\S+) on table (\S+)`)
 )
 
 // mysqlStandardMessage words common errors as MySQL 8 does, keeping the
@@ -262,6 +266,10 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 	case 1146:
 		if m := unknownTable.FindStringSubmatch(msg); m != nil {
 			return "Table '" + db + "." + m[1] + "' doesn't exist"
+		}
+	case 1305:
+		if m := unknownProcedure.FindStringSubmatch(msg); m != nil {
+			return "PROCEDURE " + db + "." + m[1] + " does not exist"
 		}
 	case 1091:
 		if m := unknownIndex.FindStringSubmatch(msg); m != nil {

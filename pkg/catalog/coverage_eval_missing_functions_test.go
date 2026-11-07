@@ -293,7 +293,7 @@ func TestSystemVariableValue(t *testing.T) {
 		{"@@version", MySQLServerVersion},
 		{"@@version_comment", "CobaltDB"},
 		{"@@autocommit", int64(1)},
-		{"@@sql_mode", ""},
+		{"@@sql_mode", DefaultSQLMode},
 		{"@@max_allowed_packet", int64(67108864)},
 		{"@@character_set_client", "utf8mb4"},
 		{"@@character_set_connection", "utf8mb4"},

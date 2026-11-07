@@ -1527,16 +1527,69 @@ func (p *Parser) parseCreateProcedure() (*CreateProcedureStmt, error) {
 		}
 	}
 
-	// Parse procedure body: BEGIN ... END
+	p.skipRoutineCharacteristics()
+
+	// Parse procedure body: BEGIN ... END, or (MySQL) a single statement.
 	if p.current().Type == TokenBegin {
 		body, err := p.parseProcedureBody()
 		if err != nil {
 			return nil, err
 		}
 		stmt.Body = body
+	} else if p.current().Type != TokenEOF && p.current().Type != TokenSemicolon {
+		body, err := p.parseStatement()
+		if err != nil {
+			return nil, err
+		}
+		stmt.Body = []Statement{body}
 	}
 
 	return stmt, nil
+}
+
+// routineWord reports whether tok spells word, whatever token type the
+// lexer gave it (LANGUAGE, SQL and NO are keywords).
+func routineWord(tok Token, word string) bool {
+	return strings.EqualFold(tok.Literal, word)
+}
+
+// skipRoutineCharacteristics skips the characteristics MySQL allows
+// between a routine's parameter list and its body: COMMENT 'text',
+// LANGUAGE SQL, [NOT] DETERMINISTIC, CONTAINS SQL, NO SQL, READS SQL
+// DATA, MODIFIES SQL DATA and SQL SECURITY {DEFINER | INVOKER}. They do
+// not change how CobaltDB runs the routine.
+func (p *Parser) skipRoutineCharacteristics() {
+	for {
+		tok := p.current()
+		switch {
+		case routineWord(tok, "COMMENT"):
+			p.advance()
+			if p.current().Type == TokenString {
+				p.advance()
+			}
+		case routineWord(tok, "LANGUAGE"):
+			p.advance()
+			p.advance() // SQL
+		case tok.Type == TokenNot && routineWord(p.peek(), "DETERMINISTIC"):
+			p.advance()
+			p.advance()
+		case routineWord(tok, "DETERMINISTIC"):
+			p.advance()
+		case routineWord(tok, "CONTAINS"), routineWord(tok, "NO"):
+			p.advance()
+			p.advance() // SQL
+		case routineWord(tok, "READS"), routineWord(tok, "MODIFIES"):
+			p.advance()
+			p.advance() // SQL
+			p.advance() // DATA
+		case routineWord(tok, "SQL") && routineWord(p.peek(), "SECURITY"):
+			p.advance()
+			p.advance()
+			p.advance() // DEFINER | INVOKER
+		default:
+			return
+		}
+	}
 }
 
 // parseDropProcedure parses DROP PROCEDURE

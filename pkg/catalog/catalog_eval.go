@@ -767,6 +767,9 @@ func (ctx *EvalContext) EvalIdentifier(name string) (interface{}, error) {
 const DefaultSchemaName = "cobaltdb"
 
 // systemVariableValue returns a value for a MySQL @@/@ variable reference.
+// DefaultSQLMode is @@sql_mode until a session sets it.
+const DefaultSQLMode = "STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION"
+
 // Known server variables get sensible defaults; unknown ones return NULL.
 func systemVariableValue(name string) interface{} {
 	n := strings.ToLower(strings.TrimLeft(name, "@"))
@@ -781,7 +784,10 @@ func systemVariableValue(name string) interface{} {
 	case "autocommit":
 		return int64(1)
 	case "sql_mode":
-		return ""
+		// The modes the engine follows: strict writes (bad values fail),
+		// division by zero errors. Tools test for STRICT_TRANS_TABLES
+		// (Django warns without it); it was "".
+		return DefaultSQLMode
 	case "max_allowed_packet":
 		return int64(67108864)
 	case "character_set_client", "character_set_connection", "character_set_results", "character_set_server", "character_set_database":
