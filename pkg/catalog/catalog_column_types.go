@@ -52,6 +52,9 @@ func enforceColumnTypes(table *TableDef, row []interface{}) error {
 			if b, ok := v.(bool); ok { // MySQL's TRUE is 1, stored like an inserted 1
 				v = boolInt(b)
 			}
+			if columnStoresText(&table.Columns[i]) {
+				v = numberAsColumnText(v)
+			}
 		default:
 			v = row[i]
 		}
@@ -64,6 +67,32 @@ func enforceColumnTypes(table *TableDef, row []interface{}) error {
 		row[i] = v
 	}
 	return nil
+}
+
+// A number written to a CHAR, VARCHAR or TEXT column is stored as its
+// text, as MySQL converts it: the column held the number itself, so
+// `s = '01'` matched a stored 1 (numbers and numeric strings compare as
+// numbers) and ORDER BY s sorted such rows numerically. Rows written
+// before this keep their stored numbers.
+
+// columnStoresText reports whether col holds character strings (CHAR,
+// VARCHAR, TEXT; not ENUM/SET, where a number is a position, nor
+// temporal or JSON types).
+func columnStoresText(col *ColumnDef) bool {
+	if !columnTakesCollation(col) {
+		return false
+	}
+	t := strings.ToUpper(strings.TrimSpace(col.SQLType))
+	return !strings.HasPrefix(t, "ENUM") && !strings.HasPrefix(t, "SET")
+}
+
+// numberAsColumnText is v as text when it is a number, else v.
+func numberAsColumnText(v interface{}) interface{} {
+	switch v.(type) {
+	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
+		return ValueToStringKey(v)
+	}
+	return v
 }
 
 // checkJSONColumnValue refuses text that is not a JSON document, as MySQL

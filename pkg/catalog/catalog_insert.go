@@ -761,7 +761,9 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 				if c.generatesAutoIncrement(table, pkColName, valueRow[valueIdx], args) {
 					continue // 0 or NULL: the next AUTO_INCREMENT value
 				}
-				if numLit, ok := valueRow[valueIdx].(*query.NumberLiteral); ok {
+				if k, ok := c.textPrimaryKey(table, pkColName, valueRow[valueIdx], args); ok {
+					key = k
+				} else if numLit, ok := valueRow[valueIdx].(*query.NumberLiteral); ok {
 					k, iv, whole := numberLiteralPKKey(numLit)
 					key = k
 					if whole && iv > atomic.LoadInt64(&table.AutoIncSeq) {
@@ -1063,6 +1065,39 @@ const compositeKeySep = "\x00"
 // formatKeyComponent formats a single value as a key component. Must be
 // consistent with formatKey for int types so single-column PKs keep their
 // existing on-disk representation.
+// textPrimaryKey is the key of a number written to a single text primary
+// key column (CHAR/VARCHAR/TEXT): the row stores the number's text
+// (numberAsColumnText), so the key is that text, as a string key; ok is
+// false for other columns and non-numeric values, whose keys are built as
+// before.
+func (c *Catalog) textPrimaryKey(table *TableDef, pkColName string, expr query.Expression, args []interface{}) (string, bool) {
+	ci := table.GetColumnIndex(pkColName)
+	if ci < 0 || !columnStoresText(&table.Columns[ci]) {
+		return "", false
+	}
+	switch expr.(type) {
+	case *query.NumberLiteral, *query.PlaceholderExpr, *query.UnaryExpr, *query.BooleanLiteral:
+	default:
+		return "", false
+	}
+	val, err := evaluateExpression(c, nil, nil, expr, args)
+	if err != nil || val == nil {
+		return "", false
+	}
+	val = hexForColumn(expr, &table.Columns[ci], val)
+	if b, isBool := val.(bool); isBool {
+		val = boolInt(b)
+	}
+	text, isText := numberAsColumnText(val).(string)
+	if !isText {
+		return "", false
+	}
+	if _, wasString := val.(string); wasString {
+		return "", false
+	}
+	return "S:" + text, true
+}
+
 func formatKeyComponent(val interface{}) (string, bool) {
 	switch v := val.(type) {
 	case int:
@@ -1892,7 +1927,9 @@ func (c *Catalog) prepareInsertRow(
 			if c.generatesAutoIncrement(table, pkColName, valueRow[valueIdx], args) {
 				continue // 0 or NULL: the next AUTO_INCREMENT value
 			}
-			if numLit, ok := valueRow[valueIdx].(*query.NumberLiteral); ok {
+			if k, ok := c.textPrimaryKey(table, pkColName, valueRow[valueIdx], args); ok {
+				key = k
+			} else if numLit, ok := valueRow[valueIdx].(*query.NumberLiteral); ok {
 				k, iv, whole := numberLiteralPKKey(numLit)
 				key = k
 				// Keep auto-inc counter ahead of explicit (integer) values.

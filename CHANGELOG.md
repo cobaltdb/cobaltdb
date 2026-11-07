@@ -369,6 +369,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **Numbers written to CHAR/VARCHAR/TEXT columns are stored as text.** The
+  column kept the number itself. Since numbers and numeric strings compare
+  as numbers, `s = '01'` matched a stored 1, ORDER BY s sorted those rows
+  numerically, MIN/MAX compared them as numbers, and VARCHAR(n) did not
+  count their characters. The value is now stored as its text, as in MySQL
+  (primary keys included, so `code = '1'` finds a row inserted as 1). Rows
+  written before this change keep their stored numbers.
 - **DISTINCT of joins and grouped queries, and GROUP_CONCAT, fold
   case-insensitive values.** Over case-insensitive columns SELECT DISTINCT
   kept 'X' and 'x' apart when the query had a join or GROUP BY,

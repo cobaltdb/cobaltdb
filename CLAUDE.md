@@ -860,7 +860,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   -128..127; index keys of booleans are `I:1`/`I:0` like the integers, so
   indexes built when BOOLEAN columns held Go bools need REINDEX; in
   string contexts, `ValueToStringKey`, a bool is "1"/"0", and text
-  columns store TRUE as 1, like an inserted 1),
+  columns store TRUE as '1': a number written to a CHAR/VARCHAR/TEXT
+  column is stored as its text, `columnStoresText`/`numberAsColumnText`,
+  with single text primary keys keyed the same way, `textPrimaryKey`;
+  rows written before keep their numbers),
   REAL values to float64; non-numeric strings, NaN/Inf and values outside the
   int64 range are errors, like MySQL strict mode. Integer arithmetic on integer
   operands that overflows BIGINT fails (1690, `bigintOverflow`); a string
