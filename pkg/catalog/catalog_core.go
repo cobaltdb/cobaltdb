@@ -1144,6 +1144,7 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	}
 	stmt = havingAsRowFilter(stmt)
 	stmt = cat.expandInvisibleStars(stmt)
+	stmt = cat.enumAggregatesAsNumbers(stmt)
 
 	// Apply query optimization only when the query has something to optimize.
 	// Skip the expensive allocator for simple SELECTs without WHERE/JOINs/etc.

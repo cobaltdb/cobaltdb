@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **SUM/AVG of ENUM and SET columns; GREATEST/LEAST follow the
+  collation.** SUM, AVG, STD and VARIANCE (grouped, joined, windowed)
+  read an ENUM value as its position and a SET value as its bit mask, as
+  MySQL does; they read the text and returned 0. GREATEST and LEAST of
+  strings compare case-insensitively under a `_ci` column or default
+  collation (`LEAST('a', 'B')` is 'a') and return the argument as given;
+  they compared bytes.
+
 - **Division by zero follows MySQL.** `x / 0`, `x % 0`, `MOD(x, 0)` and
   `x DIV 0` now return NULL in queries (SELECT, SET, views, CTEs) instead
   of failing the statement, and fail with MySQL error 1365 (SQLSTATE

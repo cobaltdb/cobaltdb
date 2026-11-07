@@ -1347,9 +1347,48 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	}
 	embedJSONArguments(e.Name, e.Args, args, ev)
 	textOfDecimalArguments(e.Name, e.Args, args, ev)
+	if v, ok := foldedExtreme(e.Name, e.Args, args, ev); ok {
+		return v, nil
+	}
 	foldCollatedArguments(e.Name, e.Args, args, ev)
 	caseInsensitiveRegexp(e.Name, e.Args, args, ev)
 	return ev.EvalFunctionCall(e.Name, args, e.Distinct)
+}
+
+// foldedExtreme answers GREATEST/LEAST of strings that compare
+// case-insensitively (a _ci column, or literals under a _ci default
+// collation) by their folded values, returning the argument as given:
+// MySQL's LEAST('a', 'B') is 'a' under utf8mb4_0900_ai_ci. Other
+// argument shapes go to the function as before.
+func foldedExtreme(name string, exprs []Expression, args []interface{}, ev Evaluator) (interface{}, bool) {
+	upper := strings.ToUpper(name)
+	if (upper != "GREATEST" && upper != "LEAST") || len(args) < 2 || len(exprs) != len(args) {
+		return nil, false
+	}
+	ce, ok := ev.(CollationEvaluator)
+	if !ok {
+		return nil, false
+	}
+	for _, a := range args {
+		if _, isString := textArgument(a); !isString {
+			return nil, false
+		}
+	}
+	folds := false
+	for i := 1; i < len(exprs) && !folds; i++ {
+		folds = ce.ComparisonFolds(exprs[0], exprs[i])
+	}
+	if !folds {
+		return nil, false
+	}
+	best, bestKey := args[0], fmt.Sprint(ce.FoldForComparison(args[0]))
+	for _, a := range args[1:] {
+		key := fmt.Sprint(ce.FoldForComparison(a))
+		if (upper == "GREATEST" && key > bestKey) || (upper == "LEAST" && key < bestKey) {
+			best, bestKey = a, key
+		}
+	}
+	return best, true
 }
 
 // regexpMatchTypeArg is the position of the match_type argument of

@@ -519,7 +519,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `catalog_enum.go`; single-table and grouped queries, not joins). In a
   number context an ENUM is its position (`query.EnumEvaluator`,
   `EvalContext.EnumOrdinal`: arithmetic, comparisons with numbers, IN
-  lists of number literals; not SUM/AVG), and a number written to it
+  lists of number literals; SUM/AVG/STD/VARIANCE arguments are rewritten to
+  `col + 0` by `enumAggregatesAsNumbers`, `catalog_enum_aggregate.go`), and a number written to it
   stores the value at that position (`enumValueForNumber`); A SET
   value in the same contexts is its bit mask (`setBitmask`), and a number
   written to a SET names members by bits (`setValueForNumber`); the checks
@@ -785,7 +786,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     `applyOuterQuery` folds DISTINCT / COUNT(DISTINCT) over them. INSTR,
     LOCATE, POSITION, FIELD, STRCMP and FIND_IN_SET fold their arguments
     when the first and another compare folded (`foldCollatedArguments`,
-    `pkg/query/ast.go`); REPLACE stays case-sensitive, as in MySQL. Regular expression functions
+    `pkg/query/ast.go`); REPLACE stays case-sensitive, as in MySQL. GREATEST/LEAST of strings
+    compare folded and return the argument as given (`foldedExtreme`). Regular expression functions
     (REGEXP/RLIKE, REGEXP_LIKE/INSTR/SUBSTR/REPLACE) get a `(?i)` pattern
     prefix when subject and pattern compare folded and match_type has no
     'c' (`caseInsensitiveRegexp`, `pkg/query/ast.go`). ORDER BY
