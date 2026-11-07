@@ -1316,7 +1316,7 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 			leftColIdx, rightColIdx, canHashJoin = detectEqualityJoinUnique(joinCondition, combinedColumns, joinTableCols)
 		}
 
-		if canHashJoin && !isRightJoin {
+		if canHashJoin {
 			fold := joinColumnsFold(combinedColumns, leftColIdx, joinTableCols, rightColIdx)
 			hashMap := make(map[string][]int)
 			for ri, joinRow := range rightRows {
@@ -1333,7 +1333,7 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 			// Handle empty rightRows - skip join entirely
 			if len(rightRows) == 0 {
 				if isLeftJoin {
-					return intermediateRows, nil
+					return padJoinRows(intermediateRows, len(joinTableCols)), nil
 				}
 				return nil, nil
 			}
@@ -1347,6 +1347,10 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 				newIntermediate = make([][]interface{}, 0, estimatedCombined)
 			}
 
+			var rightMatched []bool
+			if isRightJoin {
+				rightMatched = make([]bool, len(rightRows))
+			}
 			for _, leftRow := range intermediateRows {
 				if cc.canceled() {
 					return nil, nil
@@ -1372,6 +1376,9 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 							}
 							newIntermediate = append(newIntermediate, combined)
 							matched = true
+							if rightMatched != nil {
+								rightMatched[ri] = true
+							}
 						}
 					}
 				}
@@ -1385,16 +1392,33 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 					newIntermediate = append(newIntermediate, combined)
 				}
 			}
+			for ri, joinRow := range rightRows {
+				if rightMatched == nil {
+					break
+				}
+				if cc.canceled() {
+					return nil, nil
+				}
+				if !rightMatched[ri] { // RIGHT/FULL: unmatched right rows, NULL on the left
+					combined := make([]interface{}, len(combinedColumns)+len(joinTableCols))
+					copy(combined[len(combinedColumns):], joinRow)
+					if err := cc.addRow(); err != nil {
+						return nil, err
+					}
+					newIntermediate = append(newIntermediate, combined)
+				}
+			}
 		} else {
 			// Handle empty rightRows in nested loop join
 			if len(rightRows) == 0 {
 				if isLeftJoin {
-					return intermediateRows, nil
+					return padJoinRows(intermediateRows, len(joinTableCols)), nil
 				}
 				return nil, nil
 			}
 
 			// Nested loop join - pre-allocate with capacity estimate
+			c.nestedJoinPairs.Add(int64(len(intermediateRows)) * int64(len(rightRows)))
 			estimatedCombined := len(intermediateRows) * len(rightRows)
 			if estimatedCombined > 0 && estimatedCombined <= 1<<20 {
 				newIntermediate = make([][]interface{}, 0, estimatedCombined)
@@ -1463,6 +1487,19 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 	return newIntermediate, nil
 }
 
+// padJoinRows returns rows each extended by n NULLs: the left rows of an
+// outer join with no right rows, as wide as the joined columns (they were
+// returned unextended, relying on every reader's bounds checks).
+func padJoinRows(rows [][]interface{}, n int) [][]interface{} {
+	out := make([][]interface{}, len(rows))
+	for i, r := range rows {
+		p := make([]interface{}, len(r)+n)
+		copy(p, r)
+		out[i] = p
+	}
+	return out
+}
+
 // executeJoinChainForGroupBy chains through JOINs for GROUP BY queries.
 func (c *Catalog) executeJoinChainForGroupBy(stmt *query.SelectStmt, args []interface{}, intermediateRows [][]interface{}, allColumns []ColumnDef, mainTableCols []ColumnDef) ([][]interface{}, []ColumnDef, error) {
 	cc := c.newCancelCheck()
@@ -1518,127 +1555,18 @@ func (c *Catalog) executeJoinChainForGroupBy(stmt *query.SelectStmt, args []inte
 				}
 			}
 		} else {
-			// Try hash join first for INNER joins
-			if !isLeftJoin && !isRightJoin && len(rightRows) > 0 {
-				// Detect if we can use hash join
-				leftColIdx, rightColIdx, canHashJoin := detectEqualityJoinQualified(join.Condition, allColumns, joinTableCols, nil, joinAlias)
-				if !canHashJoin {
-					leftColIdx, rightColIdx, canHashJoin = detectEqualityJoinUnique(join.Condition, allColumns, joinTableCols)
-				}
-
-				if canHashJoin {
-					fold := joinColumnsFold(allColumns, leftColIdx, joinTableCols, rightColIdx)
-					hashMap := make(map[string][]int)
-					for ri, joinRow := range rightRows {
-						if cc.canceled() {
-							return nil, nil, cc.err()
-						}
-						if rightColIdx < len(joinRow) && joinRow[rightColIdx] != nil {
-							key := hashJoinKey(joinFoldValue(fold, joinRow[rightColIdx]))
-							existing := hashMap[key]
-							hashMap[key] = append(existing, ri)
-						}
-					}
-
-					if len(intermediateRows) > 0 && len(rightRows) > 0 {
-						rightLen := len(rightRows[0])
-						estimatedCombined := len(intermediateRows) * rightLen
-						if estimatedCombined > 0 && estimatedCombined <= 1<<20 {
-							newIntermediate = make([][]interface{}, 0, estimatedCombined)
-						}
-					}
-
-					for _, leftRow := range intermediateRows {
-						if cc.canceled() {
-							return nil, nil, cc.err()
-						}
-						if leftColIdx < len(leftRow) && leftRow[leftColIdx] != nil {
-							key := hashJoinKey(joinFoldValue(fold, leftRow[leftColIdx]))
-							if indices, ok := hashMap[key]; ok {
-								for _, ri := range indices {
-									// Hash keys are canonical forms; confirm actual
-									// equality with compareValues semantics so
-									// canonical collisions between distinct values
-									// (e.g. '0123' vs '123' as TEXT) do not join.
-									if compareValues(joinFoldValue(fold, leftRow[leftColIdx]), joinFoldValue(fold, rightRows[ri][rightColIdx])) != 0 {
-										continue
-									}
-									combined := make([]interface{}, len(leftRow)+len(rightRows[ri]))
-									copy(combined, leftRow)
-									copy(combined[len(leftRow):], rightRows[ri])
-									if err := cc.addRow(); err != nil {
-										return nil, nil, err
-									}
-									newIntermediate = append(newIntermediate, combined)
-								}
-							}
-						}
-					}
-
-					intermediateRows = newIntermediate
-					allColumns = newAllColumns
-					continue
-				}
+			// The same pass as non-grouped joins: a hash join for an
+			// equality ON of any join type. Grouped queries had their own
+			// copy, hashing INNER joins only, so the common anti-join
+			// `COUNT(*) ... LEFT JOIN o ON o.cid = c.id WHERE o.id IS NULL`
+			// evaluated the ON for every pair of rows (10 s at 25,000).
+			newIntermediate, err = c.executeJoinPass(intermediateRows, rightRows, joinTableCols, allColumns, newAllColumns,
+				join.Condition, args, isLeftJoin, isRightJoin, false, joinAlias)
+			if err != nil {
+				return nil, nil, err
 			}
-
-			// Fall back to nested loop join for OUTER joins or non-equality joins
-			rightMatched := make([]bool, len(rightRows))
-
-			for _, leftRow := range intermediateRows {
-				if cc.canceled() {
-					return nil, nil, cc.err()
-				}
-				matched := false
-
-				for ri, joinRow := range rightRows {
-					if cc.canceled() {
-						return nil, nil, cc.err()
-					}
-					combined := make([]interface{}, len(leftRow)+len(joinRow))
-					copy(combined, leftRow)
-					copy(combined[len(leftRow):], joinRow)
-
-					if join.Condition != nil {
-						ok, err := evaluateWhere(c, combined, newAllColumns, join.Condition, args)
-						if err != nil {
-							return nil, nil, err
-						}
-						if !ok {
-							continue
-						}
-					}
-					matched = true
-					rightMatched[ri] = true
-					if err := cc.addRow(); err != nil {
-						return nil, nil, err
-					}
-					newIntermediate = append(newIntermediate, combined)
-				}
-
-				if isLeftJoin && !matched {
-					combined := make([]interface{}, len(leftRow)+len(joinTableCols))
-					copy(combined, leftRow)
-					if err := cc.addRow(); err != nil {
-						return nil, nil, err
-					}
-					newIntermediate = append(newIntermediate, combined)
-				}
-			}
-
-			if isRightJoin {
-				for ri, joinRow := range rightRows {
-					if cc.canceled() {
-						return nil, nil, cc.err()
-					}
-					if !rightMatched[ri] {
-						combined := make([]interface{}, len(allColumns)+len(joinTableCols))
-						copy(combined[len(allColumns):], joinRow)
-						if err := cc.addRow(); err != nil {
-							return nil, nil, err
-						}
-						newIntermediate = append(newIntermediate, combined)
-					}
-				}
+			if err := cc.err(); err != nil {
+				return nil, nil, err
 			}
 		}
 

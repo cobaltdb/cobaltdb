@@ -487,6 +487,7 @@ type Catalog struct {
 	selectScans          atomic.Int64                          // Select_scan: SELECTs that read their first table in full
 	selectFullJoins      atomic.Int64                          // Select_full_join: joins that read a base table in full
 	forUpdateFullScans   atomic.Int64                          // FOR UPDATE row locking that read its table in full
+	nestedJoinPairs      atomic.Int64                          // row pairs nested-loop joins evaluated an ON for
 	subqueryCaches       sync.Map                              // goroutine ID -> *subqueryCache (catalog_subquery_cache.go)
 	queryCtx             queryCtxStore                         // Per-query (per-goroutine) cancellation context; see catalog_query_cancel.go
 	fkChecksOff          fkChecksOffStore                      // Goroutines with FOREIGN_KEY_CHECKS=0; see DisableForeignKeyChecks
