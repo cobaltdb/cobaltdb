@@ -361,6 +361,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **Window functions compare under the columns' collation.** Over
+  case-insensitive columns, PARTITION BY split 'x' from 'X', a window ORDER
+  BY made 'a' and 'A' different RANK/DENSE_RANK steps, and MIN/MAX OVER
+  returned the byte-wise extreme. Window functions now fold these values
+  as MySQL does, in single-table, grouped and joined queries.
 - **UNION, INTERSECT and EXCEPT compare under the columns' collation.**
   Over case-insensitive columns 'Apple' and 'APPLE' were distinct rows,
   so UNION returned both, INTERSECT missed matches, EXCEPT kept rows the

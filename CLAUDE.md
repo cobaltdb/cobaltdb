@@ -745,8 +745,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     `DB.executeUnion` and derived `executeCTEUnion`) compare and sort the
     columns that fold folded (`setOpFolds`, from the first branch's
     `resultCollations`; `FoldRowForCompare`), keeping the first row met.
-    Not folded: `IN (SELECT ...)`, window
-    MIN/MAX, GROUP_CONCAT(DISTINCT) and DISTINCT of
+    Window PARTITION BY keys, window ORDER BY (sort and peers) and window
+    MIN/MAX fold too (`windowExprFolds`, flags computed once per window;
+    joins mark their result columns first, `markJoinWindowFolds`).
+    Not folded: `IN (SELECT ...)`, GROUP_CONCAT(DISTINCT) and DISTINCT of
     joins and grouped queries.
     `Options.DefaultCollation` (server `-default-collation`, `[storage]
     default_collation`; `Catalog.SetDefaultCollation`) is the default of

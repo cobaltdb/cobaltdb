@@ -583,6 +583,7 @@ func (c *Catalog) executeSelectWithJoin(stmt *query.SelectStmt, args []interface
 		}
 	}
 	if hasWindowFuncs {
+		c.markJoinWindowFolds(stmt, selectCols, combinedColumns)
 		resultRows = c.evaluateWindowFunctions(resultRows, selectCols, nil, stmt, args, nil)
 	}
 

@@ -30,6 +30,7 @@ func (c *Catalog) evaluateWindowFunctions(rows [][]interface{}, selectCols []sel
 		// Build partition groups
 		partitions := make(map[string][]windowPartEntry)
 		partitionOrder := []string{} // preserve order of first appearance
+		pFolds := c.windowExprsFold(we.PartitionBy, selectCols, table)
 
 		for i, row := range rows {
 			var fRow []interface{}
@@ -42,8 +43,8 @@ func (c *Catalog) evaluateWindowFunctions(rows [][]interface{}, selectCols []sel
 			partKey := ""
 			if len(we.PartitionBy) > 0 {
 				keyVals := make([]interface{}, 0, len(we.PartitionBy))
-				for _, pExpr := range we.PartitionBy {
-					keyVals = append(keyVals, c.evalWindowExprOnRow(pExpr, row, selectCols, table, args, fRow))
+				for pi, pExpr := range we.PartitionBy {
+					keyVals = append(keyVals, foldAt(pFolds, pi, c.evalWindowExprOnRow(pExpr, row, selectCols, table, args, fRow)))
 				}
 				partKey = rowKeyForDedup(keyVals)
 			}
@@ -104,6 +105,7 @@ func (c *Catalog) evaluateWindowFunctions(rows [][]interface{}, selectCols []sel
 func (c *Catalog) computeWindowExprColumn(we *query.WindowExpr, rows, fullRows [][]interface{}, selectCols []selectColInfo, table *TableDef, args []interface{}) []interface{} {
 	partitions := make(map[string][]windowPartEntry)
 	partitionOrder := []string{}
+	pFolds := c.windowExprsFold(we.PartitionBy, selectCols, table)
 	for i, row := range rows {
 		var fRow []interface{}
 		if i < len(fullRows) {
@@ -113,8 +115,8 @@ func (c *Catalog) computeWindowExprColumn(we *query.WindowExpr, rows, fullRows [
 		if len(we.PartitionBy) > 0 {
 			// Collision-safe partition key (see evaluateWindowFunctions).
 			keyVals := make([]interface{}, 0, len(we.PartitionBy))
-			for _, pExpr := range we.PartitionBy {
-				keyVals = append(keyVals, c.evalWindowExprOnRow(pExpr, row, selectCols, table, args, fRow))
+			for pi, pExpr := range we.PartitionBy {
+				keyVals = append(keyVals, foldAt(pFolds, pi, c.evalWindowExprOnRow(pExpr, row, selectCols, table, args, fRow)))
 			}
 			partKey = rowKeyForDedup(keyVals)
 		}
@@ -272,6 +274,7 @@ func windowAggregateRefs(selectCols []selectColInfo) []*query.OrderByExpr {
 }
 
 func (c *Catalog) evalWindowPartitions(rows [][]interface{}, colIdx int, we *query.WindowExpr, partitions map[string][]windowPartEntry, partitionOrder []string, selectCols []selectColInfo, table *TableDef, args []interface{}) {
+	obFolds := c.windowOrderFolds(we, selectCols, table)
 	// Process each partition
 	for _, pk := range partitionOrder {
 		entries := partitions[pk]
@@ -279,9 +282,9 @@ func (c *Catalog) evalWindowPartitions(rows [][]interface{}, colIdx int, we *que
 		// Sort within partition by window ORDER BY
 		if len(we.OrderBy) > 0 {
 			sort.SliceStable(entries, func(a, b int) bool {
-				for _, ob := range we.OrderBy {
-					va := c.evalWindowExprOnRow(ob.Expr, entries[a].row, selectCols, table, args, entries[a].fullRow)
-					vb := c.evalWindowExprOnRow(ob.Expr, entries[b].row, selectCols, table, args, entries[b].fullRow)
+				for k, ob := range we.OrderBy {
+					va := foldAt(obFolds, k, c.evalWindowExprOnRow(ob.Expr, entries[a].row, selectCols, table, args, entries[a].fullRow))
+					vb := foldAt(obFolds, k, c.evalWindowExprOnRow(ob.Expr, entries[b].row, selectCols, table, args, entries[b].fullRow))
 					if va == nil || vb == nil {
 						if va == nil && vb == nil {
 							continue // tie on this key; move to next
@@ -314,7 +317,7 @@ func (c *Catalog) evalWindowPartitions(rows [][]interface{}, colIdx int, we *que
 			for i := range entries {
 				entries[i].orderByVals = make([]interface{}, len(we.OrderBy))
 				for j, ob := range we.OrderBy {
-					entries[i].orderByVals[j] = c.evalWindowExprOnRow(ob.Expr, entries[i].row, selectCols, table, args, entries[i].fullRow)
+					entries[i].orderByVals[j] = foldAt(obFolds, j, c.evalWindowExprOnRow(ob.Expr, entries[i].row, selectCols, table, args, entries[i].fullRow))
 				}
 			}
 		}
@@ -763,6 +766,7 @@ func (c *Catalog) evalWindowAggFunc(rows [][]interface{}, colIdx int, entries []
 
 	case "MIN":
 		if len(we.Args) > 0 && len(entries) > 0 {
+			argFold := c.windowExprFolds(we.Args[0], selectCols, table)
 			if len(we.OrderBy) > 0 {
 				var minVal interface{}
 				i := 0
@@ -774,7 +778,7 @@ func (c *Catalog) evalWindowAggFunc(rows [][]interface{}, colIdx int, entries []
 					for k := i; k <= j; k++ {
 						if c.windowEntryPassesFilter(we, entries[k], selectCols, table, args) {
 							val := c.evalWindowExprOnRow(we.Args[0], entries[k].row, selectCols, table, args, entries[k].fullRow)
-							if val != nil && (minVal == nil || compareValues(val, minVal) < 0) {
+							if val != nil && (minVal == nil || minMaxCompare(argFold, val, minVal) < 0) {
 								minVal = val
 							}
 						}
@@ -791,7 +795,7 @@ func (c *Catalog) evalWindowAggFunc(rows [][]interface{}, colIdx int, entries []
 						continue
 					}
 					val := c.evalWindowExprOnRow(we.Args[0], entry.row, selectCols, table, args, entry.fullRow)
-					if val != nil && (minVal == nil || compareValues(val, minVal) < 0) {
+					if val != nil && (minVal == nil || minMaxCompare(argFold, val, minVal) < 0) {
 						minVal = val
 					}
 				}
@@ -804,6 +808,7 @@ func (c *Catalog) evalWindowAggFunc(rows [][]interface{}, colIdx int, entries []
 
 	case "MAX":
 		if len(we.Args) > 0 && len(entries) > 0 {
+			argFold := c.windowExprFolds(we.Args[0], selectCols, table)
 			if len(we.OrderBy) > 0 {
 				var maxVal interface{}
 				i := 0
@@ -815,7 +820,7 @@ func (c *Catalog) evalWindowAggFunc(rows [][]interface{}, colIdx int, entries []
 					for k := i; k <= j; k++ {
 						if c.windowEntryPassesFilter(we, entries[k], selectCols, table, args) {
 							val := c.evalWindowExprOnRow(we.Args[0], entries[k].row, selectCols, table, args, entries[k].fullRow)
-							if val != nil && (maxVal == nil || compareValues(val, maxVal) > 0) {
+							if val != nil && (maxVal == nil || minMaxCompare(argFold, val, maxVal) > 0) {
 								maxVal = val
 							}
 						}
@@ -832,7 +837,7 @@ func (c *Catalog) evalWindowAggFunc(rows [][]interface{}, colIdx int, entries []
 						continue
 					}
 					val := c.evalWindowExprOnRow(we.Args[0], entry.row, selectCols, table, args, entry.fullRow)
-					if val != nil && (maxVal == nil || compareValues(val, maxVal) > 0) {
+					if val != nil && (maxVal == nil || minMaxCompare(argFold, val, maxVal) > 0) {
 						maxVal = val
 					}
 				}
@@ -1068,8 +1073,9 @@ func (c *Catalog) evalWindowAggFrame(rows [][]interface{}, colIdx int, entries [
 	// the query is canceled; the engine discards the partial result.
 	cc := c.newCancelCheck()
 	frame := newWindowFrameResolver(we, entries)
+	argFold := len(we.Args) > 0 && !isStar && c.windowExprFolds(we.Args[0], selectCols, table)
 	if we.Frame != nil && we.Frame.Start != nil && we.Frame.Start.Type == "UNBOUNDED_PRECEDING" {
-		c.evalWindowAggPrefixFrame(rows, colIdx, entries, we, frame, vals, filtered, isStar, cc)
+		c.evalWindowAggPrefixFrame(rows, colIdx, entries, we, frame, vals, filtered, isStar, argFold, cc)
 		return true
 	}
 	for i, entry := range entries {
@@ -1123,7 +1129,7 @@ func (c *Catalog) evalWindowAggFrame(rows [][]interface{}, colIdx int, entries [
 				if !filtered[j] {
 					continue
 				}
-				if vals[j] != nil && (result == nil || compareValues(vals[j], result) < 0) {
+				if vals[j] != nil && (result == nil || minMaxCompare(argFold, vals[j], result) < 0) {
 					result = vals[j]
 				}
 			}
@@ -1132,7 +1138,7 @@ func (c *Catalog) evalWindowAggFrame(rows [][]interface{}, colIdx int, entries [
 				if !filtered[j] {
 					continue
 				}
-				if vals[j] != nil && (result == nil || compareValues(vals[j], result) > 0) {
+				if vals[j] != nil && (result == nil || minMaxCompare(argFold, vals[j], result) > 0) {
 					result = vals[j]
 				}
 			}
@@ -1150,7 +1156,7 @@ func (c *Catalog) evalWindowAggFrame(rows [][]interface{}, colIdx int, entries [
 // so results are identical; a frame end that moves backward (not seen
 // with sorted keys, kept for safety) restarts the accumulator.
 func (c *Catalog) evalWindowAggPrefixFrame(rows [][]interface{}, colIdx int, entries []windowPartEntry, we *query.WindowExpr,
-	frame *windowFrameResolver, vals []interface{}, filtered []bool, isStar bool, cc *cancelCheck) {
+	frame *windowFrameResolver, vals []interface{}, filtered []bool, isStar, argFold bool, cc *cancelCheck) {
 	var (
 		cnt    int64 // COUNT
 		acc    sumAccumulator
@@ -1192,11 +1198,11 @@ func (c *Catalog) evalWindowAggPrefixFrame(rows [][]interface{}, colIdx int, ent
 					}
 				}
 			case "MIN":
-				if vals[j] != nil && (ext == nil || compareValues(vals[j], ext) < 0) {
+				if vals[j] != nil && (ext == nil || minMaxCompare(argFold, vals[j], ext) < 0) {
 					ext = vals[j]
 				}
 			case "MAX":
-				if vals[j] != nil && (ext == nil || compareValues(vals[j], ext) > 0) {
+				if vals[j] != nil && (ext == nil || minMaxCompare(argFold, vals[j], ext) > 0) {
 					ext = vals[j]
 				}
 			}
@@ -1241,4 +1247,106 @@ func shiftUnixSeconds(sec float64, n int, unit string) float64 {
 		t = addMonthsClamped(t, 12*n)
 	}
 	return float64(t.UnixNano()) / 1e9
+}
+
+// Window functions compare under collations as MySQL does: over a
+// case-insensitive column PARTITION BY puts 'x' and 'X' in one partition,
+// ORDER BY sorts folded (so 'a' and 'A' are RANK peers) and MIN/MAX
+// compare folded, returning the value found. They used to compare
+// byte-wise.
+
+// windowExprFolds reports whether a window's PARTITION BY, ORDER BY or
+// MIN/MAX argument compares case-insensitively. With the table's columns
+// it asks operandCollation; join and grouped paths (no table) go by the
+// matching result column's folds flag.
+func (c *Catalog) windowExprFolds(expr query.Expression, selectCols []selectColInfo, table *TableDef) bool {
+	if expr == nil || !c.foldingCollations.Load() {
+		return false
+	}
+	if table != nil {
+		return c.exprFolds(expr, table.Columns)
+	}
+	var name, tbl string
+	switch e := expr.(type) {
+	case *query.Identifier:
+		name = e.Name
+	case *query.QualifiedIdentifier:
+		name, tbl = e.Column, e.Table
+	default:
+		return false
+	}
+	for _, ci := range selectCols {
+		if strings.EqualFold(ci.name, name) && (tbl == "" || ci.tableName == "" || strings.EqualFold(ci.tableName, tbl)) {
+			return ci.folds
+		}
+	}
+	return false
+}
+
+// windowExprsFold is windowExprFolds of each expression, nil when none
+// folds.
+func (c *Catalog) windowExprsFold(exprs []query.Expression, selectCols []selectColInfo, table *TableDef) []bool {
+	var out []bool
+	for i, e := range exprs {
+		if c.windowExprFolds(e, selectCols, table) {
+			if out == nil {
+				out = make([]bool, len(exprs))
+			}
+			out[i] = true
+		}
+	}
+	return out
+}
+
+// windowOrderFolds is windowExprsFold of a window's ORDER BY items.
+func (c *Catalog) windowOrderFolds(we *query.WindowExpr, selectCols []selectColInfo, table *TableDef) []bool {
+	exprs := make([]query.Expression, len(we.OrderBy))
+	for i, ob := range we.OrderBy {
+		exprs[i] = ob.Expr
+	}
+	return c.windowExprsFold(exprs, selectCols, table)
+}
+
+// foldAt is v folded when folds[i] is set (folds may be nil).
+func foldAt(folds []bool, i int, v interface{}) interface{} {
+	if i < len(folds) && folds[i] && v != nil {
+		return foldValue(v)
+	}
+	return v
+}
+
+// markJoinWindowFolds marks the result columns of a join (visible ones and
+// the hidden ones its windows read) whose collation folds, so the window
+// code, which has no table there, compares PARTITION BY, ORDER BY and
+// MIN/MAX over them folded (windowExprFolds).
+func (c *Catalog) markJoinWindowFolds(stmt *query.SelectStmt, selectCols []selectColInfo, columns []ColumnDef) {
+	if !c.foldingCollations.Load() || stmt == nil {
+		return
+	}
+	exprs := stmt.Columns
+	for _, e := range exprs {
+		if _, star := e.(*query.StarExpr); star {
+			exprs = nil
+			break
+		}
+	}
+	ctx := &EvalContext{Catalog: c, Columns: columns}
+	for i := range selectCols {
+		ci := &selectCols[i]
+		if ci.folds || ci.isAggregate || ci.isWindow || ci.hasEmbeddedAgg || len(ci.embeddedWindows) > 0 {
+			continue
+		}
+		var expr query.Expression
+		switch {
+		case i < len(exprs):
+			expr = exprs[i]
+		case ci.tableName != "":
+			expr = &query.QualifiedIdentifier{Table: ci.tableName, Column: ci.name}
+		default:
+			expr = &query.Identifier{Name: ci.name}
+		}
+		if _, folds := ctx.operandCollation(expr); folds {
+			ci.folds = true
+		}
+	}
 }
