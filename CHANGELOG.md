@@ -375,6 +375,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **Expression defaults with JSON and string functions, and named
+  missing-object errors.** `DEFAULT (JSON_ARRAY())`, the only way to give
+  a MySQL 8 JSON column a default, made every INSERT relying on it fail
+  with "unsupported function in value expression". Defaults now evaluate
+  with every function a query can use without a row. UPDATE, DELETE and
+  INSERT of a missing table now report MySQL's "Table 'db.t' doesn't
+  exist" (1146), and DROP INDEX of a missing index "Can't DROP 'i'; check
+  that column/key exists" (1091), naming the object as MySQL does.
 - **Upsert row aliases with column names, and after INSERT ... SET.**
   MySQL 8.0.19's `INSERT ... VALUES (...) AS x(kk, vv) ON DUPLICATE KEY
   UPDATE v = vv` and `INSERT ... SET ... AS z ON DUPLICATE KEY UPDATE

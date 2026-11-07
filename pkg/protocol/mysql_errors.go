@@ -231,6 +231,7 @@ var notNullColumn = regexp.MustCompile(`column '([^']*)' cannot be null`)
 var (
 	unknownColumn  = regexp.MustCompile(`column not found: (\S+)`)
 	unknownTable   = regexp.MustCompile(`table '([^']*)' not found`)
+	unknownIndex   = regexp.MustCompile(`index '([^']*)' not found`)
 	columnNamed    = regexp.MustCompile(`column '([^']*)'`)
 	indexExistsMsg = regexp.MustCompile(`index already exists: (\S+)`)
 	dropReferenced = regexp.MustCompile(`cannot drop table (\S+): referenced by foreign key (\S+) on table (\S+)`)
@@ -252,6 +253,10 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 	case 1146:
 		if m := unknownTable.FindStringSubmatch(msg); m != nil {
 			return "Table '" + db + "." + m[1] + "' doesn't exist"
+		}
+	case 1091:
+		if m := unknownIndex.FindStringSubmatch(msg); m != nil {
+			return "Can't DROP '" + m[1] + "'; check that column/key exists"
 		}
 	case 1353:
 		return "In definition of view, derived table or common table expression, SELECT list and column names list have different column counts"

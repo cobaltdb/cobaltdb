@@ -1390,7 +1390,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   AUTO_INCREMENT value back (`releaseAutoIncrementOnCheck`; duplicate keys
   and foreign keys keep it, as in InnoDB); 1054, 1061, 1136,
   1146, 1264, 1265, 1406 and 3730 (DROP TABLE of a referenced table) get
-  MySQL 8's wording from `mysqlStandardMessage`, which keeps the engine's
+  MySQL 8's wording from `mysqlStandardMessage` (bare "table/index not
+  found" errors get the statement's name, `nameMissingObject`), which keeps the engine's
   text when it has an unexpected shape. Foreign key violations are
   `catalog.ForeignKeyError` (constraint, columns, tables), worded as
   MySQL's 1451/1452 by `ForeignKeyError.MySQLMessage`. CHECK violations are

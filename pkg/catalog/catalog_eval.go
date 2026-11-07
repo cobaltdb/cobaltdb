@@ -2968,6 +2968,13 @@ func evalFunctionCallValue(funcName string, evalArgs []interface{}) (interface{}
 		if h, ok := scalarFunctionHandlers[funcName]; ok {
 			return h(evalArgs)
 		}
+		// Everything else a query evaluates without a row: string and
+		// JSON functions, so DEFAULT (JSON_ARRAY()) and similar
+		// expression defaults work (they failed with "unsupported
+		// function in value expression").
+		if val, err := (&EvalContext{}).EvalFunctionCall(funcName, evalArgs, false); err == nil {
+			return val, nil
+		}
 		return nil, fmt.Errorf("unsupported function in value expression: %s", funcName)
 	}
 }

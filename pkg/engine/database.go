@@ -373,6 +373,7 @@ var commitWindowPanicHook func()
 
 func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement, args []interface{}) (result Result, err error) {
 	start := time.Now()
+	defer func() { err = nameMissingObject(stmt, err) }()
 	if sess := sessionFrom(ctx); sess != nil {
 		if !sess.ForeignKeyChecks() {
 			defer db.catalog.DisableForeignKeyChecks()()
@@ -2059,3 +2060,33 @@ func (db *DB) executeExplainQuery(ctx context.Context, stmt *query.ExplainStmt) 
 }
 
 // Result represents the result of an Exec operation
+
+// nameMissingObject adds the statement's table or index name to a bare
+// "table not found" / "index not found", so clients get MySQL's
+// "Table 'db.t' doesn't exist" (1146) and "Can't DROP 'i'; check that
+// column/key exists" (1091) instead of a message without the name.
+func nameMissingObject(stmt query.Statement, err error) error {
+	if err == nil {
+		return nil
+	}
+	switch {
+	case err == catalog.ErrTableNotFound:
+		name := ""
+		switch s := stmt.(type) {
+		case *query.InsertStmt:
+			name = s.Table
+		case *query.UpdateStmt:
+			name = s.Table
+		case *query.DeleteStmt:
+			name = s.Table
+		}
+		if name != "" {
+			return fmt.Errorf("table '%s' not found: %w", name, err)
+		}
+	case err == catalog.ErrIndexNotFound:
+		if s, ok := stmt.(*query.DropIndexStmt); ok {
+			return fmt.Errorf("index '%s' not found: %w", s.Index, err)
+		}
+	}
+	return err
+}
