@@ -998,7 +998,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   table. Uncorrelated expression subqueries run once per top-level catalog
   call (`runSubquery`, cache bound per goroutine by `bindSubqueryCache`;
   correlation = `resolveOuterRefsForSubquery` changed something,
-  `subqueryChanged`), and `col IN (SELECT ...)` is served by col's index
+  `subqueryChanged`; parallel workers borrow the cache,
+  `lendSubqueryCache`), an IN list of 32+ literals/placeholders is a value
+  set built once per call (`EvalInList` through `query.InListEvaluator`,
+  keyed by the InExpr and the args slice), and `col IN (SELECT ...)` is served by col's index
   (`inSubqueryIndexKeys`); otherwise a cached result of 32+ rows is
   probed through `inValueSet` (keys "s:"/"n:"/"v:" cover every way
   `compareValues` can find two values equal; candidates are confirmed). `pkLowerBoundKeys` also serves `id < n`/`<= n`

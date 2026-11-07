@@ -16,7 +16,8 @@ import (
 // top-level catalog call (Select, Insert, Update, Delete, CTE queries;
 // bindSubqueryCache), keyed by the subquery's AST node. Each call, and so
 // each autocommit retry, starts with an empty cache. Workers of a parallel
-// scan run on other goroutines and execute the subquery themselves.
+// scan or grouping run on other goroutines; they borrow the statement's
+// cache for their chunk (lendSubqueryCache).
 
 type subqueryResult struct {
 	cols []string
@@ -32,6 +33,15 @@ type subqueryResult struct {
 type subqueryCache struct {
 	mu      sync.Mutex
 	results map[*query.SelectStmt]*subqueryResult
+	inLists map[*query.InExpr]*inListSet
+}
+
+// inListSet is the value set of an IN list of constants, built for the
+// statement's arguments (args, compared by identity).
+type inListSet struct {
+	args []interface{}
+	fold bool
+	set  *inValueSet
 }
 
 // bindSubqueryCache gives the calling goroutine a subquery cache until the
@@ -43,6 +53,25 @@ func (c *Catalog) bindSubqueryCache() func() {
 	}
 	c.subqueryCaches.Store(gid, &subqueryCache{results: map[*query.SelectStmt]*subqueryResult{}})
 	return func() { c.subqueryCaches.Delete(gid) }
+}
+
+// lendSubqueryCache returns a function that gives the calling goroutine
+// (a parallel worker) the current goroutine's subquery cache until the
+// function it returns runs, so workers share the statement's cached
+// results and IN list sets (EvalInList) instead of evaluating every IN
+// list item for each row. A goroutine that has a cache keeps it.
+func (c *Catalog) lendSubqueryCache() func() func() {
+	v, ok := c.subqueryCaches.Load(goroutineID())
+	if !ok {
+		return func() func() { return func() {} }
+	}
+	return func() func() {
+		gid := goroutineID()
+		if _, has := c.subqueryCaches.LoadOrStore(gid, v); has {
+			return func() {}
+		}
+		return func() { c.subqueryCaches.Delete(gid) }
+	}
 }
 
 // runSubquery executes an expression subquery for the outer row (row,
@@ -254,4 +283,95 @@ func (idx *rowInIndex) candidates(v interface{}) [][]interface{} {
 		out = append(out[:len(out):len(out)], idx.byKey[k]...)
 	}
 	return out
+}
+
+// EvalInList answers `x IN (constants)` from a value set built once per
+// top-level catalog call (the goroutine's subquery cache), so each row is
+// a hash lookup instead of evaluating and comparing every item (2,000
+// items over 40,000 rows took 2.7 s). Items must be literals, NULL or
+// placeholders; hex literals, whose comparisons depend on the other
+// operand's type, are left to the item-by-item path, as is a call with no
+// bound cache. Matches are confirmed with compareValues (inValueSet), so
+// the result is EvalIn's.
+func (ctx *EvalContext) EvalInList(e *query.InExpr, val interface{}) (interface{}, bool, error) {
+	v, ok := ctx.Catalog.subqueryCaches.Load(goroutineID())
+	if !ok {
+		return nil, false, nil
+	}
+	cache := v.(*subqueryCache)
+	cache.mu.Lock()
+	ls := cache.inLists[e]
+	cache.mu.Unlock()
+	if ls == nil || !sameArgs(ls.args, ctx.Args) {
+		ls = ctx.buildInListSet(e)
+		if ls == nil {
+			return nil, false, nil
+		}
+		cache.mu.Lock()
+		if cache.inLists == nil {
+			cache.inLists = map[*query.InExpr]*inListSet{}
+		}
+		cache.inLists[e] = ls
+		cache.mu.Unlock()
+	}
+	if val == nil {
+		return nil, true, nil // the list is not empty
+	}
+	if ls.fold {
+		val = ctx.FoldForComparison(val)
+	}
+	if ls.set.contains(val) {
+		return !e.Not, true, nil
+	}
+	if ls.set.hasNull {
+		return nil, true, nil
+	}
+	return e.Not, true, nil
+}
+
+// buildInListSet evaluates e's items into a value set, or returns nil when
+// an item is not a constant this path serves.
+func (ctx *EvalContext) buildInListSet(e *query.InExpr) *inListSet {
+	fold := false
+	for _, item := range e.List {
+		switch it := item.(type) {
+		case *query.NumberLiteral, *query.NullLiteral, *query.BooleanLiteral, *query.PlaceholderExpr:
+		case *query.StringLiteral:
+			if it.Hex {
+				return nil
+			}
+		default:
+			return nil
+		}
+		if !fold {
+			fold = ctx.ComparisonFolds(e.Expr, item)
+		}
+	}
+	set := &inValueSet{byKey: make(map[string][]interface{}, len(e.List))}
+	for _, item := range e.List {
+		v, err := item.Evaluate(ctx)
+		if err != nil {
+			return nil // the item-by-item path reports it
+		}
+		if v == nil {
+			set.hasNull = true
+			continue
+		}
+		if fold {
+			v = ctx.FoldForComparison(v)
+		}
+		for _, k := range inValueKeys(v) {
+			set.byKey[k] = append(set.byKey[k], v)
+		}
+	}
+	ctx.Catalog.inListSetsBuilt.Add(1)
+	return &inListSet{args: ctx.Args, fold: fold, set: set}
+}
+
+// sameArgs reports whether a and b are the same argument slice.
+func sameArgs(a, b []interface{}) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	return len(a) == 0 || &a[0] == &b[0]
 }

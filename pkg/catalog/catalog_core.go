@@ -489,6 +489,7 @@ type Catalog struct {
 	forUpdateFullScans   atomic.Int64                          // FOR UPDATE row locking that read its table in full
 	nestedJoinPairs      atomic.Int64                          // row pairs nested-loop joins evaluated an ON for
 	windowFrameRows      atomic.Int64                          // frame rows framed window aggregates visited
+	inListSetsBuilt      atomic.Int64                          // IN list value sets built (EvalInList)
 	subqueryCaches       sync.Map                              // goroutine ID -> *subqueryCache (catalog_subquery_cache.go)
 	queryCtx             queryCtxStore                         // Per-query (per-goroutine) cancellation context; see catalog_query_cancel.go
 	fkChecksOff          fkChecksOffStore                      // Goroutines with FOREIGN_KEY_CHECKS=0; see DisableForeignKeyChecks
@@ -1571,8 +1572,10 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 				// instead of being silently dropped.
 				var workerErrMu sync.Mutex
 				var workerErr error
+				lend := cat.lendSubqueryCache()
 				results := parallel.ParallelSelectRows(values, parallelWorkers, parallelThreshold,
 					func(chunk [][]byte) [][]interface{} {
+						defer lend()()
 						chunkRows, _, err := cat.processRowChunk(chunk, table, selectCols, stmt, args, queryTime, false)
 						if err != nil {
 							workerErrMu.Lock()

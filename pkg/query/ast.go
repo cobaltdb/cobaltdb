@@ -1135,6 +1135,19 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 // case-insensitive collation. A comparison (=, <, IN, BETWEEN, LIKE, ...)
 // of operands that ComparisonFolds reports compares the values
 // FoldForComparison returns instead of the values themselves.
+// InListEvaluator is implemented by evaluators that can answer `x IN
+// (list)` for a list of constants without comparing x with every item:
+// an ORM's IN list of thousands of values was evaluated and compared item
+// by item for every row. handled false means the evaluator declined and
+// the list is evaluated as usual.
+type InListEvaluator interface {
+	EvalInList(e *InExpr, val interface{}) (result interface{}, handled bool, err error)
+}
+
+// MinInListSetItems is the IN list length from which InListEvaluator is
+// consulted.
+const MinInListSetItems = 32
+
 type CollationEvaluator interface {
 	ComparisonFolds(a, b Expression) bool
 	FoldForComparison(v interface{}) interface{}
@@ -1365,6 +1378,13 @@ func (e *InExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	}
 	if e.Subquery != nil {
 		return ev.EvalInSubquery(val, e.Subquery, e.Not)
+	}
+	if len(e.List) >= MinInListSetItems {
+		if le, ok := ev.(InListEvaluator); ok {
+			if res, handled, err := le.EvalInList(e, val); handled || err != nil {
+				return res, err
+			}
+		}
 	}
 	list := make([]interface{}, len(e.List))
 	ce, collated := ev.(CollationEvaluator)

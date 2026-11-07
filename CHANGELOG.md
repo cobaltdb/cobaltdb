@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Long IN lists are hash lookups.** `x IN (v1, ..., vN)` evaluated and
+  compared every item for every row, so the IN lists ORMs build for
+  prefetching cost O(rows x items) when no index serves them: 2,000 items
+  over 40,000 rows took 2.7 s, now 30 ms. A list of 32 or more literals or
+  placeholders is turned into a value set once per statement (shared with
+  parallel workers, which now also share the statement's cached subquery
+  results); matches are confirmed with the usual comparison, so mixed
+  types, NULL items and case-insensitive collations behave as before.
+
 - **Running totals with an explicit window frame are linear.** A framed
   window aggregate summed every row's whole frame, so `SUM(x) OVER (ORDER
   BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)` was quadratic:

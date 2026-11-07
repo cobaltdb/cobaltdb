@@ -380,8 +380,10 @@ func (c *Catalog) buildGroupByGroups(table *TableDef, stmt *query.SelectStmt, ar
 		// grouping completes.
 		var firstRowErr error
 		var rowErrMu sync.Mutex
+		lend := c.lendSubqueryCache()
 		groups = parallel.ParallelGroupBy(allValues, c.parallelWorkers, c.parallelThreshold,
 			func(chunk [][]byte) map[string][][]interface{} {
+				defer lend()()
 				localGroups := make(map[string][][]interface{})
 				for _, valueData := range chunk {
 					fullRow, live, _ := decodeLiveRow(valueData, len(table.Columns)) // prevalidated before parallel grouping
