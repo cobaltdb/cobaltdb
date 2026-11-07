@@ -250,8 +250,36 @@ func dateAddDays(sign int) functionHandler {
 		if len(s) <= 10 && !timeUnit {
 			return res.Format("2006-01-02"), nil
 		}
+		// Fractional seconds survive, as in MySQL: a DATETIME(6) value
+		// plus one second keeps its microseconds (they were dropped).
+		frac := 0
+		if dot := strings.LastIndexByte(s, '.'); dot > 10 && allDigitsString(s[dot+1:]) {
+			frac = len(s) - dot - 1
+		}
+		if iv, isInterval := args[1].(query.IntervalValue); isInterval && strings.Contains(iv.Unit, "MICROSECOND") {
+			frac = 6
+		}
+		if frac > 6 {
+			frac = 6
+		}
+		if frac > 0 {
+			return res.Format("2006-01-02 15:04:05." + strings.Repeat("0", frac)), nil
+		}
 		return res.Format("2006-01-02 15:04:05"), nil
 	}
+}
+
+// allDigitsString reports whether s is a non-empty run of digits.
+func allDigitsString(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // applyInterval offsets t by an INTERVAL value; sign is +1 for ADD, -1 for SUB.

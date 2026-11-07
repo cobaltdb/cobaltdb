@@ -375,6 +375,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **Date and time expressions are typed as dates over the MySQL protocol,
+  and DATE_ADD keeps fractional seconds.** DATE(), DATE_ADD/DATE_SUB,
+  `d + INTERVAL n unit`, NOW(), TIMESTAMP(), LAST_DAY(), STR_TO_DATE(),
+  TIME(), SEC_TO_TIME() and COALESCE/IFNULL/CASE over temporal values were
+  declared VARCHAR. Go's driver with parseTime, Python's mysqlclient and
+  similar clients therefore returned strings where MySQL returns dates.
+  They are now declared DATE, DATETIME(fsp) or TIME(fsp), following the
+  form of their values. DATE_ADD of a DATETIME(6) value also dropped its
+  microseconds.
 - **GROUP_CONCAT with several expressions.** MySQL's
   `GROUP_CONCAT(id, ':', name ORDER BY id SEPARATOR ';')` failed to parse
   ("expected ), got ORDER"). The expressions are now concatenated per row,

@@ -136,6 +136,12 @@ func (r *Rows) ColumnTypeHints() []string {
 		if i >= len(r.declTypes) {
 			break
 		}
+		if r.declTypes[i] == temporalDecl {
+			if h := temporalHint(r.rows, i); h != "" {
+				hints[i] = h
+			}
+			continue
+		}
 		h := declaredHint(r.declTypes[i])
 		if h == "" {
 			continue

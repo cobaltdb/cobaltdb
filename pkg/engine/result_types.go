@@ -158,6 +158,8 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 				// MIN/MAX of a column has the column's type (a DATETIME
 				// reached clients as a string).
 				out = append(out, typ)
+			} else if temporalExpr(expr, lookup) {
+				out = append(out, temporalDecl)
 			} else if scale, ok := decimalScale(expr, lookup); ok {
 				out = append(out, fmt.Sprintf("DECIMAL(65,%d)", scale))
 			} else {
@@ -179,7 +181,9 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 				}
 			}
 		default:
-			if scale, ok := decimalScale(expr, lookup); ok {
+			if temporalExpr(expr, lookup) {
+				out = append(out, temporalDecl)
+			} else if scale, ok := decimalScale(expr, lookup); ok {
 				out = append(out, fmt.Sprintf("DECIMAL(65,%d)", scale))
 			} else {
 				out = append(out, "")
@@ -671,4 +675,143 @@ func minMaxColumnType(fc *query.FunctionCall, lookup func(qualifier, column stri
 		typ = lookup(a.Table, a.Column)
 	}
 	return typ, typ != ""
+}
+
+// Temporal expressions. DATE(dt), DATE_ADD(d, INTERVAL 1 DAY), d + INTERVAL
+// 1 MONTH, NOW(), TIME(dt) and friends return dates and times, but their
+// values are text, so the MySQL protocol declared them VARCHAR: Go's
+// driver (parseTime) and Python's mysqlclient returned strings where MySQL
+// gives dates. Such a result column is declared temporalDecl, and
+// ColumnTypeHints picks DATE, DATETIME(fsp) or TIME(fsp) from its values
+// (temporalHint), keeping the plain hint when they have mixed forms.
+
+const temporalDecl = "\x00TEMPORAL"
+
+var temporalResultFunctions = map[string]bool{
+	"DATE": true, "CURDATE": true, "CURRENT_DATE": true, "UTC_DATE": true,
+	"LAST_DAY": true, "MAKEDATE": true, "FROM_DAYS": true, "STR_TO_DATE": true,
+	"DATE_ADD": true, "DATE_SUB": true, "ADDDATE": true, "SUBDATE": true,
+	"NOW": true, "CURRENT_TIMESTAMP": true, "LOCALTIME": true, "LOCALTIMESTAMP": true,
+	"SYSDATE": true, "UTC_TIMESTAMP": true, "TIMESTAMP": true, "TIMESTAMPADD": true,
+	"FROM_UNIXTIME": true, "CONVERT_TZ": true,
+	"TIME": true, "CURTIME": true, "CURRENT_TIME": true, "UTC_TIME": true,
+	"SEC_TO_TIME": true, "MAKETIME": true, "TIMEDIFF": true, "ADDTIME": true, "SUBTIME": true,
+}
+
+// temporalExpr reports whether e returns a date or time: a temporal
+// function, a date +/- INTERVAL, a temporal column, or COALESCE/IFNULL/
+// IF/CASE whose results all are (NULL aside).
+func temporalExpr(e query.Expression, lookup func(qualifier, column string) string) bool {
+	if a, ok := e.(*query.AliasExpr); ok {
+		e = a.Expr
+	}
+	switch x := e.(type) {
+	case *query.FunctionCall:
+		name := strings.ToUpper(x.Name)
+		if name == "FROM_UNIXTIME" && len(x.Args) > 1 {
+			return false // FROM_UNIXTIME(n, format) is text
+		}
+		if temporalResultFunctions[name] {
+			return true
+		}
+		switch name {
+		case "COALESCE", "IFNULL":
+			return allTemporal(x.Args, lookup)
+		case "IF":
+			return len(x.Args) == 3 && allTemporal(x.Args[1:], lookup)
+		}
+	case *query.BinaryExpr:
+		if x.Operator == query.TokenPlus || x.Operator == query.TokenMinus {
+			_, li := x.Left.(*query.IntervalExpr)
+			_, ri := x.Right.(*query.IntervalExpr)
+			return li != ri
+		}
+	case *query.CaseExpr:
+		results := make([]query.Expression, 0, len(x.Whens)+1)
+		for _, w := range x.Whens {
+			results = append(results, w.Result)
+		}
+		if x.Else != nil {
+			results = append(results, x.Else)
+		}
+		return allTemporal(results, lookup)
+	case *query.Identifier:
+		return temporalType(lookup("", x.Name))
+	case *query.QualifiedIdentifier:
+		return temporalType(lookup(x.Table, x.Column))
+	}
+	return false
+}
+
+func allTemporal(exprs []query.Expression, lookup func(qualifier, column string) string) bool {
+	any := false
+	for _, e := range exprs {
+		if _, null := e.(*query.NullLiteral); null {
+			continue
+		}
+		if !temporalExpr(e, lookup) {
+			return false
+		}
+		any = true
+	}
+	return any
+}
+
+func temporalType(declared string) bool {
+	if declared == temporalDecl {
+		return true // a temporal column of a derived table or CTE
+	}
+	switch hintBase(strings.ToUpper(strings.TrimSpace(declared))) {
+	case "DATE", "DATETIME", "TIMESTAMP", "TIME":
+		return true
+	}
+	return false
+}
+
+// temporalHint is the hint for column i of rows, all of whose non-NULL
+// values are dates, date-times or times: DATE, DATETIME(fsp) or TIME(fsp)
+// with the longest fraction seen; "" for mixed or other values.
+func temporalHint(rows [][]interface{}, i int) string {
+	kind, fsp, seen := "", 0, false
+	for _, row := range rows {
+		if i >= len(row) || row[i] == nil {
+			continue
+		}
+		var s string
+		switch x := row[i].(type) {
+		case string:
+			s = x
+		case interface{ String() string }:
+			s = x.String()
+		default:
+			return ""
+		}
+		k := ""
+		switch {
+		case valueFitsHint(s, "DATE"):
+			k = "DATE"
+		case valueFitsHint(s, "DATETIME"):
+			k = "DATETIME"
+		case valueFitsHint(s, "TIME"):
+			k = "TIME"
+		default:
+			return ""
+		}
+		if seen && k != kind {
+			return ""
+		}
+		kind, seen = k, true
+		if dot := strings.LastIndexByte(s, '.'); dot >= 0 && k != "DATE" {
+			if n := len(s) - dot - 1; n > fsp && n <= 6 {
+				fsp = n
+			}
+		}
+	}
+	if !seen {
+		return ""
+	}
+	if fsp > 0 && kind != "DATE" {
+		return fmt.Sprintf("%s(%d)", kind, fsp)
+	}
+	return kind
 }
