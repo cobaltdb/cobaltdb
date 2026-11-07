@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
+	"strconv"
 	"strings"
 
 	"github.com/cobaltdb/cobaltdb/pkg/catalog"
@@ -207,237 +209,107 @@ func (db *DB) executeWithParams(ctx context.Context, stmt query.Statement, param
 	return db.execute(ctx, "", substitutedStmt, nil)
 }
 
-// substituteParamsInStatement replaces parameter references with literal values
+// substituteParamsInStatement returns a copy of stmt with every unqualified
+// reference to a procedure parameter or variable replaced by its value,
+// anywhere in the statement: subqueries, JOIN conditions, INSERT ... SELECT,
+// derived tables. A hand-written walk of WHERE/SET/VALUES left parameters
+// inside subqueries as column references (`(SELECT COUNT(*) FROM o WHERE
+// o.amt > lim)` failed with "column not found: lim"). As in MySQL, a
+// parameter takes precedence over a column of the same name; qualified
+// references (o.cid) stay columns.
 func substituteParamsInStatement(stmt query.Statement, paramMap map[string]interface{}) query.Statement {
-	switch s := stmt.(type) {
-	case *query.InsertStmt:
-		newStmt := *s
-		newStmt.Values = substituteParamsInValues(s.Values, paramMap)
-		return &newStmt
-	case *query.UpdateStmt:
-		newStmt := *s
-		newStmt.Set = substituteParamsInSetClauses(s.Set, paramMap)
-		if s.Where != nil {
-			newStmt.Where = substituteParamsInExpr(s.Where, paramMap)
-		}
-		return &newStmt
-	case *query.DeleteStmt:
-		newStmt := *s
-		if s.Where != nil {
-			newStmt.Where = substituteParamsInExpr(s.Where, paramMap)
-		}
-		return &newStmt
-	case *query.SelectStmt:
-		return substituteParamsInSelectStmt(s, paramMap)
-	default:
+	if stmt == nil || len(paramMap) == 0 {
 		return stmt
 	}
+	cloned := query.CloneStatement(stmt)
+	if cloned == nil {
+		return stmt
+	}
+	if !replaceParamIdentifiers(reflect.ValueOf(cloned), lowerParamMap(paramMap)) {
+		return stmt // nothing to substitute: keep the (cacheable) original
+	}
+	return cloned
 }
 
-func substituteParamsInSelectStmt(stmt *query.SelectStmt, paramMap map[string]interface{}) *query.SelectStmt {
-	if stmt == nil {
-		return nil
+// lowerParamMap keys paramMap by lower-case name: parameter and variable
+// names are case-insensitive, as in MySQL.
+func lowerParamMap(paramMap map[string]interface{}) map[string]interface{} {
+	out := make(map[string]interface{}, len(paramMap))
+	for k, v := range paramMap {
+		out[strings.ToLower(k)] = v
 	}
-	newStmt := *stmt
-	newStmt.Columns = substituteParamsInExprs(stmt.Columns, paramMap)
-	newStmt.Where = substituteParamsInExpr(stmt.Where, paramMap)
-	newStmt.GroupBy = substituteParamsInExprs(stmt.GroupBy, paramMap)
-	newStmt.Having = substituteParamsInExpr(stmt.Having, paramMap)
-	newStmt.Limit = substituteParamsInExpr(stmt.Limit, paramMap)
-	newStmt.Offset = substituteParamsInExpr(stmt.Offset, paramMap)
-	if stmt.OrderBy != nil {
-		newStmt.OrderBy = make([]*query.OrderByExpr, len(stmt.OrderBy))
-		for i, order := range stmt.OrderBy {
-			if order == nil {
-				continue
+	return out
+}
+
+var expressionType = reflect.TypeOf((*query.Expression)(nil)).Elem()
+
+// replaceParamIdentifiers replaces, in place, every *query.Identifier held
+// in an Expression-typed field or slice element whose name is a parameter
+// with the parameter's value as a literal, reporting whether it replaced
+// any.
+func replaceParamIdentifiers(v reflect.Value, params map[string]interface{}) bool {
+	changed := false
+	switch v.Kind() {
+	case reflect.Interface:
+		if v.IsNil() {
+			return false
+		}
+		if id, ok := v.Interface().(*query.Identifier); ok {
+			if val, isParam := params[strings.ToLower(id.Name)]; isParam && v.CanSet() && v.Type() == expressionType {
+				v.Set(reflect.ValueOf(paramLiteral(val)))
+				return true
 			}
-			copied := *order
-			copied.Expr = substituteParamsInExpr(order.Expr, paramMap)
-			newStmt.OrderBy[i] = &copied
+			return false
+		}
+		return replaceParamIdentifiers(v.Elem(), params)
+	case reflect.Pointer:
+		if !v.IsNil() {
+			return replaceParamIdentifiers(v.Elem(), params)
+		}
+	case reflect.Struct:
+		for i := 0; i < v.NumField(); i++ {
+			if v.Type().Field(i).IsExported() && replaceParamIdentifiers(v.Field(i), params) {
+				changed = true
+			}
+		}
+	case reflect.Slice:
+		for i := 0; i < v.Len(); i++ {
+			if replaceParamIdentifiers(v.Index(i), params) {
+				changed = true
+			}
 		}
 	}
-	return &newStmt
+	return changed
 }
 
-func substituteParamsInExprs(exprs []query.Expression, paramMap map[string]interface{}) []query.Expression {
-	if exprs == nil {
-		return nil
+// paramLiteral is a parameter value as a literal expression; integers keep
+// their digits (Raw) so values past 2^53 are not rounded through float64.
+func paramLiteral(val interface{}) query.Expression {
+	switch v := val.(type) {
+	case string:
+		return &query.StringLiteral{Value: v}
+	case int:
+		return &query.NumberLiteral{Value: float64(v), Raw: strconv.Itoa(v)}
+	case int64:
+		return &query.NumberLiteral{Value: float64(v), Raw: strconv.FormatInt(v, 10)}
+	case float64:
+		return &query.NumberLiteral{Value: v}
+	case bool:
+		return &query.BooleanLiteral{Value: v}
+	case nil:
+		return &query.NullLiteral{}
+	default:
+		return &query.StringLiteral{Value: catalog.ValueToStringKey(v)}
 	}
-	result := make([]query.Expression, len(exprs))
-	for i, expr := range exprs {
-		result[i] = substituteParamsInExpr(expr, paramMap)
-	}
-	return result
 }
 
-func substituteParamsInOrderBy(orderBy []*query.OrderByExpr, paramMap map[string]interface{}) []*query.OrderByExpr {
-	if len(orderBy) == 0 {
-		return nil
-	}
-	result := make([]*query.OrderByExpr, len(orderBy))
-	for i, ob := range orderBy {
-		if ob == nil {
-			continue
-		}
-		copied := *ob
-		copied.Expr = substituteParamsInExpr(ob.Expr, paramMap)
-		result[i] = &copied
-	}
-	return result
-}
-
-// substituteParamsInValues replaces params in VALUES clause
-func substituteParamsInValues(values [][]query.Expression, paramMap map[string]interface{}) [][]query.Expression {
-	result := make([][]query.Expression, len(values))
-	for i, row := range values {
-		result[i] = make([]query.Expression, len(row))
-		for j, expr := range row {
-			result[i][j] = substituteParamsInExpr(expr, paramMap)
-		}
-	}
-	return result
-}
-
-// substituteParamsInSetClauses replaces params in SET clause
-func substituteParamsInSetClauses(set []*query.SetClause, paramMap map[string]interface{}) []*query.SetClause {
-	result := make([]*query.SetClause, len(set))
-	for i, clause := range set {
-		newClause := *clause
-		newClause.Value = substituteParamsInExpr(clause.Value, paramMap)
-		result[i] = &newClause
-	}
-	return result
-}
-
-// substituteParamsInExpr replaces parameter identifiers with literal values
+// substituteParamsInExpr returns a copy of expr with parameter references
+// replaced by their values (see substituteParamsInStatement).
 func substituteParamsInExpr(expr query.Expression, paramMap map[string]interface{}) query.Expression {
 	if expr == nil {
 		return nil
 	}
-
-	switch e := expr.(type) {
-	case *query.Identifier:
-		if val, ok := paramMap[e.Name]; ok {
-			switch v := val.(type) {
-			case string:
-				return &query.StringLiteral{Value: v}
-			case int:
-				return &query.NumberLiteral{Value: float64(v)}
-			case int64:
-				return &query.NumberLiteral{Value: float64(v)}
-			case float64:
-				return &query.NumberLiteral{Value: v}
-			case bool:
-				return &query.BooleanLiteral{Value: v}
-			case nil:
-				return &query.NullLiteral{}
-			default:
-				return &query.StringLiteral{Value: catalog.ValueToStringKey(v)}
-			}
-		}
-		return expr
-	case *query.BinaryExpr:
-		return &query.BinaryExpr{
-			Left:     substituteParamsInExpr(e.Left, paramMap),
-			Operator: e.Operator,
-			Right:    substituteParamsInExpr(e.Right, paramMap),
-		}
-	case *query.UnaryExpr:
-		return &query.UnaryExpr{
-			Operator: e.Operator,
-			Expr:     substituteParamsInExpr(e.Expr, paramMap),
-		}
-	case *query.FunctionCall:
-		newArgs := make([]query.Expression, len(e.Args))
-		for i, arg := range e.Args {
-			newArgs[i] = substituteParamsInExpr(arg, paramMap)
-		}
-		return &query.FunctionCall{
-			Name:     e.Name,
-			Args:     newArgs,
-			Distinct: e.Distinct,
-			OrderBy:  substituteParamsInOrderBy(e.OrderBy, paramMap),
-			Filter:   substituteParamsInExpr(e.Filter, paramMap),
-		}
-	case *query.WindowExpr:
-		newArgs := make([]query.Expression, len(e.Args))
-		for i, arg := range e.Args {
-			newArgs[i] = substituteParamsInExpr(arg, paramMap)
-		}
-		partitionBy := make([]query.Expression, len(e.PartitionBy))
-		for i, expr := range e.PartitionBy {
-			partitionBy[i] = substituteParamsInExpr(expr, paramMap)
-		}
-		return &query.WindowExpr{
-			Function:    e.Function,
-			Args:        newArgs,
-			Filter:      substituteParamsInExpr(e.Filter, paramMap),
-			PartitionBy: partitionBy,
-			OrderBy:     substituteParamsInOrderBy(e.OrderBy, paramMap),
-			Frame:       e.Frame,
-		}
-	case *query.CaseExpr:
-		newCase := &query.CaseExpr{}
-		if e.Expr != nil {
-			newCase.Expr = substituteParamsInExpr(e.Expr, paramMap)
-		}
-		newCase.Whens = make([]*query.WhenClause, len(e.Whens))
-		for i, when := range e.Whens {
-			newCase.Whens[i] = &query.WhenClause{
-				Condition: substituteParamsInExpr(when.Condition, paramMap),
-				Result:    substituteParamsInExpr(when.Result, paramMap),
-			}
-		}
-		if e.Else != nil {
-			newCase.Else = substituteParamsInExpr(e.Else, paramMap)
-		}
-		return newCase
-	case *query.BetweenExpr:
-		return &query.BetweenExpr{
-			Expr:  substituteParamsInExpr(e.Expr, paramMap),
-			Lower: substituteParamsInExpr(e.Lower, paramMap),
-			Upper: substituteParamsInExpr(e.Upper, paramMap),
-			Not:   e.Not,
-		}
-	case *query.RowExpr:
-		return query.MapRow(e, func(x query.Expression) query.Expression {
-			return substituteParamsInExpr(x, paramMap)
-		})
-	case *query.InExpr:
-		newList := make([]query.Expression, len(e.List))
-		for i, item := range e.List {
-			newList[i] = substituteParamsInExpr(item, paramMap)
-		}
-		return &query.InExpr{
-			Expr:     substituteParamsInExpr(e.Expr, paramMap),
-			List:     newList,
-			Not:      e.Not,
-			Subquery: e.Subquery,
-			Compare:  e.Compare,
-			All:      e.All,
-		}
-	case *query.IsNullExpr:
-		return &query.IsNullExpr{
-			Expr: substituteParamsInExpr(e.Expr, paramMap),
-			Not:  e.Not,
-		}
-	case *query.CastExpr:
-		cp := *e
-		cp.Expr = substituteParamsInExpr(e.Expr, paramMap)
-		return &cp
-	case *query.LikeExpr:
-		return &query.LikeExpr{
-			Expr:    substituteParamsInExpr(e.Expr, paramMap),
-			Pattern: substituteParamsInExpr(e.Pattern, paramMap),
-			Not:     e.Not,
-			Escape:  substituteParamsInExpr(e.Escape, paramMap),
-		}
-	case *query.AliasExpr:
-		return &query.AliasExpr{
-			Expr:  substituteParamsInExpr(e.Expr, paramMap),
-			Alias: e.Alias,
-		}
-	default:
-		return expr
-	}
+	holder := struct{ E query.Expression }{query.CloneExpression(expr)}
+	replaceParamIdentifiers(reflect.ValueOf(&holder).Elem(), lowerParamMap(paramMap))
+	return holder.E
 }

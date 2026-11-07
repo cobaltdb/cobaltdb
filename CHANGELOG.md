@@ -268,6 +268,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **Procedure parameters work inside subqueries.** A stored procedure's
+  parameters and variables were substituted only in the top-level WHERE,
+  SET and VALUES of its statements; inside a subquery, a derived table, a
+  JOIN condition or an INSERT ... SELECT they stayed column references, so
+  `CALL` failed with "column not found" (or, where a column had the same
+  name, read the column). They are now substituted everywhere, are
+  case-insensitive, and take precedence over a column of the same name, as
+  in MySQL. Integer values keep full precision.
+
 - **Trigger subqueries read NEW and OLD.** `NEW.col`/`OLD.col` inside a
   subquery of a trigger statement (scalar, EXISTS, IN, INSERT ... SELECT)
   were not replaced by the row's values; they matched the subquery's own

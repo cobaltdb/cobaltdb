@@ -1081,6 +1081,14 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`ignoresViolations`). SIGNAL returns `*catalog.SignalError`, which the
   MySQL protocol sends with its own code and SQLSTATE. `CreateTriggerSQL`
   rejects SET NEW outside BEFORE INSERT/UPDATE (`validateTriggerBody`).
+- **Stored procedures** — `CALL` runs each body statement with the
+  parameters and variables substituted as literals
+  (`substituteParamsInStatement`, `pkg/engine/database_procedure.go`): a
+  deep copy of the statement in which every unqualified Identifier in an
+  Expression slot naming a parameter is replaced (reflection walk), so
+  subqueries, derived tables, JOIN conditions and INSERT ... SELECT see
+  them too. Names are case-insensitive and win over same-named columns,
+  as in MySQL; qualified references stay columns.
 - **Multi-table DELETE/UPDATE** — `DeleteStmt.Joins` keeps each JOIN's
   type and ON condition (the joined tables are also in `Using`). The join
   only finds the target rows: `joinedDeleteAsSingle` and

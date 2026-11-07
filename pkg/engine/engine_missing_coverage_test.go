@@ -309,12 +309,36 @@ func TestEvalProcedureSetValue(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// substituteParamsInSelectStmt
+// substituteParamsInStatement on SELECTs
 // ---------------------------------------------------------------------------
 
 func TestSubstituteParamsInSelectStmt(t *testing.T) {
+	t.Run("parameter inside a subquery", func(t *testing.T) {
+		stmt := &query.SelectStmt{
+			Columns: []query.Expression{&query.SubqueryExpr{Query: &query.SelectStmt{
+				Columns: []query.Expression{&query.Identifier{Name: "x"}},
+				Where:   &query.BinaryExpr{Left: &query.QualifiedIdentifier{Table: "t", Column: "lim"}, Operator: query.TokenGt, Right: &query.Identifier{Name: "LIM"}},
+			}}},
+		}
+		result := substituteParamsInStatement(stmt, map[string]interface{}{"lim": int64(9007199254740993)}).(*query.SelectStmt)
+		sub := result.Columns[0].(*query.SubqueryExpr).Query
+		where := sub.Where.(*query.BinaryExpr)
+		if num, ok := where.Right.(*query.NumberLiteral); !ok || num.Raw != "9007199254740993" {
+			t.Errorf("subquery parameter: got %T %v, want the literal 9007199254740993", where.Right, where.Right)
+		}
+		if _, ok := where.Left.(*query.QualifiedIdentifier); !ok {
+			t.Errorf("a qualified column must stay a column, got %T", where.Left)
+		}
+		if _, ok := sub.Columns[0].(*query.Identifier); !ok {
+			t.Errorf("a non-parameter name must stay a column, got %T", sub.Columns[0])
+		}
+		if _, ok := stmt.Columns[0].(*query.SubqueryExpr).Query.Where.(*query.BinaryExpr).Right.(*query.Identifier); !ok {
+			t.Error("the procedure's statement was modified in place")
+		}
+	})
+
 	t.Run("nil stmt returns nil", func(t *testing.T) {
-		result := substituteParamsInSelectStmt(nil, nil)
+		result := substituteParamsInStatement(nil, nil)
 		if result != nil {
 			t.Fatal("expected nil for nil input")
 		}
@@ -333,7 +357,7 @@ func TestSubstituteParamsInSelectStmt(t *testing.T) {
 				{Expr: &query.Identifier{Name: "p1"}, Desc: true},
 			},
 		}
-		result := substituteParamsInSelectStmt(stmt, paramMap)
+		result := substituteParamsInStatement(stmt, paramMap).(*query.SelectStmt)
 		if result == stmt {
 			t.Fatal("expected a new stmt, not the same pointer")
 		}
@@ -394,7 +418,7 @@ func TestSubstituteParamsInSelectStmt(t *testing.T) {
 			},
 		}
 		// paramMap doesn't have "a", so it stays as Identifier
-		result := substituteParamsInSelectStmt(stmt, map[string]interface{}{"x": int64(1)})
+		result := substituteParamsInStatement(stmt, map[string]interface{}{"x": int64(1)}).(*query.SelectStmt)
 		if _, ok := result.Columns[0].(*query.Identifier); !ok {
 			t.Error("expected identifier to be preserved when no param match")
 		}
@@ -408,149 +432,12 @@ func TestSubstituteParamsInSelectStmt(t *testing.T) {
 			Columns: []query.Expression{&query.Identifier{Name: "a"}},
 			OrderBy: []*query.OrderByExpr{nil, {Expr: &query.Identifier{Name: "a"}}},
 		}
-		result := substituteParamsInSelectStmt(stmt, nil)
+		result := substituteParamsInStatement(stmt, nil).(*query.SelectStmt)
 		if len(result.OrderBy) != 2 {
 			t.Fatalf("expected 2 orderby entries, got %d", len(result.OrderBy))
 		}
 		if result.OrderBy[0] != nil {
 			t.Error("expected first orderby to be nil")
-		}
-	})
-}
-
-// ---------------------------------------------------------------------------
-// substituteParamsInExprs
-// ---------------------------------------------------------------------------
-
-func TestSubstituteParamsInExprs(t *testing.T) {
-	t.Run("nil returns nil", func(t *testing.T) {
-		result := substituteParamsInExprs(nil, nil)
-		if result != nil {
-			t.Fatal("expected nil for nil input")
-		}
-	})
-
-	t.Run("empty slice returns empty", func(t *testing.T) {
-		result := substituteParamsInExprs([]query.Expression{}, nil)
-		if len(result) != 0 {
-			t.Fatal("expected empty slice")
-		}
-	})
-
-	t.Run("substitutes params in expressions", func(t *testing.T) {
-		exprs := []query.Expression{
-			&query.Identifier{Name: "a"},
-			&query.Identifier{Name: "b"},
-			&query.NumberLiteral{Value: 3.14},
-		}
-		paramMap := map[string]interface{}{
-			"a": int64(100),
-			"b": "hello",
-		}
-		result := substituteParamsInExprs(exprs, paramMap)
-		if len(result) != 3 {
-			t.Fatalf("expected 3 results, got %d", len(result))
-		}
-		// a becomes NumberLiteral(100)
-		if num, ok := result[0].(*query.NumberLiteral); !ok || num.Value != 100 {
-			t.Errorf("result[0]: expected NumberLiteral(100), got %T %v", result[0], result[0])
-		}
-		// b becomes StringLiteral("hello")
-		if str, ok := result[1].(*query.StringLiteral); !ok || str.Value != "hello" {
-			t.Errorf("result[1]: expected StringLiteral('hello'), got %T %v", result[1], result[1])
-		}
-		// 3.14 unchanged
-		if num, ok := result[2].(*query.NumberLiteral); !ok || num.Value != 3.14 {
-			t.Errorf("result[2]: expected NumberLiteral(3.14), got %T %v", result[2], result[2])
-		}
-	})
-}
-
-// ---------------------------------------------------------------------------
-// substituteParamsInOrderBy
-// ---------------------------------------------------------------------------
-
-func TestSubstituteParamsInOrderBy(t *testing.T) {
-	t.Run("empty orderby returns nil", func(t *testing.T) {
-		result := substituteParamsInOrderBy(nil, nil)
-		if result != nil {
-			t.Fatal("expected nil")
-		}
-		result = substituteParamsInOrderBy([]*query.OrderByExpr{}, nil)
-		if result != nil {
-			t.Fatal("expected nil for empty slice")
-		}
-	})
-
-	t.Run("substitutes params in orderby", func(t *testing.T) {
-		orderBy := []*query.OrderByExpr{
-			{Expr: &query.Identifier{Name: "p"}, Desc: true},
-			{Expr: &query.Identifier{Name: "q"}, Desc: false},
-		}
-		paramMap := map[string]interface{}{"p": int64(99), "q": "text"}
-		result := substituteParamsInOrderBy(orderBy, paramMap)
-		if len(result) != 2 {
-			t.Fatalf("expected 2, got %d", len(result))
-		}
-		if num, ok := result[0].Expr.(*query.NumberLiteral); !ok || num.Value != 99 {
-			t.Errorf("result[0]: expected NumberLiteral(99), got %T %v", result[0].Expr, result[0].Expr)
-		}
-		if !result[0].Desc {
-			t.Error("result[0].Desc should be true")
-		}
-		if str, ok := result[1].Expr.(*query.StringLiteral); !ok || str.Value != "text" {
-			t.Errorf("result[1]: expected StringLiteral('text'), got %T %v", result[1].Expr, result[1].Expr)
-		}
-	})
-
-	t.Run("nil orderby entry", func(t *testing.T) {
-		orderBy := []*query.OrderByExpr{nil, {Expr: &query.Identifier{Name: "a"}}}
-		result := substituteParamsInOrderBy(orderBy, nil)
-		if len(result) != 2 {
-			t.Fatalf("expected 2, got %d", len(result))
-		}
-		if result[0] != nil {
-			t.Error("expected first entry nil")
-		}
-	})
-}
-
-// ---------------------------------------------------------------------------
-// substituteParamsInSetClauses
-// ---------------------------------------------------------------------------
-
-func TestSubstituteParamsInSetClauses(t *testing.T) {
-	t.Run("substitutes params in set clauses", func(t *testing.T) {
-		set := []*query.SetClause{
-			{Column: "col1", Value: &query.Identifier{Name: "p1"}},
-			{Column: "col2", Value: &query.Identifier{Name: "p2"}},
-		}
-		paramMap := map[string]interface{}{"p1": int64(77), "p2": "hello"}
-		result := substituteParamsInSetClauses(set, paramMap)
-		if len(result) != 2 {
-			t.Fatalf("expected 2, got %d", len(result))
-		}
-		if result[0].Column != "col1" {
-			t.Errorf("expected column 'col1', got %q", result[0].Column)
-		}
-		if num, ok := result[0].Value.(*query.NumberLiteral); !ok || num.Value != 77 {
-			t.Errorf("result[0].Value: expected NumberLiteral(77), got %T %v", result[0].Value, result[0].Value)
-		}
-		if result[1].Column != "col2" {
-			t.Errorf("expected column 'col2', got %q", result[1].Column)
-		}
-		if str, ok := result[1].Value.(*query.StringLiteral); !ok || str.Value != "hello" {
-			t.Errorf("result[1].Value: expected StringLiteral('hello'), got %T %v", result[1].Value, result[1].Value)
-		}
-	})
-
-	t.Run("preserves nil value for unmatched param", func(t *testing.T) {
-		set := []*query.SetClause{
-			{Column: "col1", Value: &query.Identifier{Name: "not_in_map"}},
-		}
-		result := substituteParamsInSetClauses(set, map[string]interface{}{})
-		if id, ok := result[0].Value.(*query.Identifier); !ok || id.Name != "not_in_map" {
-			t.Errorf("expected Identifier preserved, got %T %v", result[0].Value, result[0].Value)
 		}
 	})
 }
@@ -960,40 +847,6 @@ func TestEvalProcedureSetValueBoolExpression(t *testing.T) {
 	}
 	if val != true {
 		t.Errorf("expected true, got %v (%T)", val, val)
-	}
-}
-
-// ---------------------------------------------------------------------------
-// substituteParamsInExprs with nil param map
-// ---------------------------------------------------------------------------
-
-func TestSubstituteParamsInExprsNilParamMap(t *testing.T) {
-	exprs := []query.Expression{&query.Identifier{Name: "a"}}
-	result := substituteParamsInExprs(exprs, nil)
-	if len(result) != 1 {
-		t.Fatalf("expected 1, got %d", len(result))
-	}
-	// With nil paramMap, identifier should remain unchanged
-	if _, ok := result[0].(*query.Identifier); !ok {
-		t.Errorf("expected Identifier, got %T", result[0])
-	}
-}
-
-// ---------------------------------------------------------------------------
-// substituteParamsInSetClauses with nil param map
-// ---------------------------------------------------------------------------
-
-func TestSubstituteParamsInSetClausesNilParamMap(t *testing.T) {
-	set := []*query.SetClause{
-		{Column: "c1", Value: &query.Identifier{Name: "p1"}},
-	}
-	result := substituteParamsInSetClauses(set, nil)
-	if len(result) != 1 {
-		t.Fatalf("expected 1, got %d", len(result))
-	}
-	// With nil paramMap, identifier should remain unchanged
-	if _, ok := result[0].Value.(*query.Identifier); !ok {
-		t.Errorf("expected Identifier, got %T", result[0].Value)
 	}
 }
 
