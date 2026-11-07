@@ -274,7 +274,7 @@ func (p *Parser) parseCreateTable() (*CreateTableStmt, error) {
 				return nil, err
 			}
 			if !spatial {
-				stmt.Indexes = append(stmt.Indexes, TableIndexDef{Name: name, Columns: cols, FullText: fullText})
+				stmt.Indexes = append(stmt.Indexes, TableIndexDef{Name: name, Columns: cols, FullText: fullText, ColumnOptions: p.indexColumnOptions})
 			}
 			if !p.match(TokenComma) {
 				break
@@ -297,7 +297,7 @@ func (p *Parser) parseCreateTable() (*CreateTableStmt, error) {
 				constraintName = name
 			}
 			if constraintName != "" {
-				stmt.NamedUniqueConstraints = append(stmt.NamedUniqueConstraints, UniqueConstraintDef{Name: constraintName, Columns: cols})
+				stmt.NamedUniqueConstraints = append(stmt.NamedUniqueConstraints, UniqueConstraintDef{Name: constraintName, Columns: cols, ColumnOptions: p.indexColumnOptions})
 			} else {
 				stmt.UniqueConstraints = append(stmt.UniqueConstraints, cols)
 			}
@@ -1060,6 +1060,7 @@ func (p *Parser) parseCreateIndex() (*CreateIndexStmt, error) {
 		return nil, err
 	}
 	stmt.Columns = columns
+	stmt.ColumnOptions = p.indexColumnOptions
 
 	if _, err := p.expect(TokenRParen); err != nil {
 		return nil, err
@@ -1069,7 +1070,14 @@ func (p *Parser) parseCreateIndex() (*CreateIndexStmt, error) {
 }
 
 func (p *Parser) parseIndexColumnList() ([]string, error) {
-	var columns []string
+	var columns, options []string
+	hasOptions := false
+	defer func() {
+		p.indexColumnOptions = nil
+		if hasOptions {
+			p.indexColumnOptions = options
+		}
+	}()
 	for {
 		if p.current().Type == TokenLParen {
 			// A functional key part, ((expr)): kept as "(expr text)";
@@ -1079,9 +1087,12 @@ func (p *Parser) parseIndexColumnList() ([]string, error) {
 				return nil, err
 			}
 			columns = append(columns, part)
-			if err := p.consumeIndexColumnModifiers(); err != nil {
+			opt, err := p.consumeIndexColumnModifiers()
+			if err != nil {
 				return nil, err
 			}
+			options = append(options, opt)
+			hasOptions = hasOptions || opt != ""
 			if !p.match(TokenComma) {
 				break
 			}
@@ -1094,9 +1105,12 @@ func (p *Parser) parseIndexColumnList() ([]string, error) {
 		columns = append(columns, tok.Literal)
 		p.advance()
 
-		if err := p.consumeIndexColumnModifiers(); err != nil {
+		opt, err := p.consumeIndexColumnModifiers()
+		if err != nil {
 			return nil, err
 		}
+		options = append(options, opt)
+		hasOptions = hasOptions || opt != ""
 
 		if !p.match(TokenComma) {
 			break
@@ -1129,27 +1143,35 @@ func (p *Parser) parseFunctionalKeyPart() (string, error) {
 	return "(" + text + ")", nil
 }
 
-func (p *Parser) consumeIndexColumnModifiers() error {
+func (p *Parser) consumeIndexColumnModifiers() (string, error) {
+	// The options are returned as MySQL prints them after the column:
+	// "(10)", " DESC" or "(10) DESC" ("" for none).
+	prefix, desc := "", false
 	for {
 		switch {
 		case p.current().Type == TokenLParen && p.peek().Type == TokenNumber:
 			// MySQL key prefix length: `email`(191). The whole value is
-			// indexed.
+			// indexed; the length is kept for SHOW CREATE TABLE and dumps.
 			p.advance()
+			prefix = "(" + p.current().Literal + ")"
 			p.advance()
 			if _, err := p.expect(TokenRParen); err != nil {
-				return err
+				return "", err
 			}
 		case p.current().Type == TokenAsc || p.current().Type == TokenDesc:
+			desc = p.current().Type == TokenDesc
 			p.advance()
 		case p.current().Type == TokenIdentifier && strings.EqualFold(p.current().Literal, "COLLATE"):
 			p.advance()
 			if p.current().Type == TokenRParen || p.current().Type == TokenComma || p.current().Type == TokenEOF {
-				return fmt.Errorf("expected collation name after COLLATE")
+				return "", fmt.Errorf("expected collation name after COLLATE")
 			}
 			p.advance()
 		default:
-			return nil
+			if desc {
+				return prefix + " DESC", nil
+			}
+			return prefix, nil
 		}
 	}
 }
@@ -1999,6 +2021,7 @@ func (p *Parser) parseAlterIndexDef(stmt *AlterTableStmt) error {
 		return err
 	}
 	stmt.ConstraintColumns = cols
+	stmt.ConstraintColumnOptions = p.indexColumnOptions
 	p.skipIndexOptions()
 	return nil
 }
@@ -2347,6 +2370,7 @@ func (p *Parser) parseAlterConstraintBody(stmt *AlterTableStmt) error {
 		}
 		stmt.ConstraintType = "UNIQUE"
 		stmt.ConstraintColumns = cols
+		stmt.ConstraintColumnOptions = p.indexColumnOptions
 		p.skipIndexOptions()
 		return nil
 	case TokenForeign:

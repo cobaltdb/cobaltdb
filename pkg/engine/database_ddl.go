@@ -70,7 +70,7 @@ func (db *DB) executeCreateTable(ctx context.Context, stmt *query.CreateTableStm
 		}
 	}
 	for _, constraint := range stmt.NamedUniqueConstraints {
-		idx := &query.CreateIndexStmt{Index: db.tableIndexName(stmt.Table, constraint.Name, constraint.Columns), Table: stmt.Table, Columns: constraint.Columns, Unique: true}
+		idx := &query.CreateIndexStmt{Index: db.tableIndexName(stmt.Table, constraint.Name, constraint.Columns), Table: stmt.Table, Columns: constraint.Columns, ColumnOptions: constraint.ColumnOptions, Unique: true}
 		if err := db.createIndexWithFunctionalParts(idx, db.catalog.CreateIndex); err != nil {
 			return Result{}, cleanupOnError(fmt.Errorf("creating unique constraint %s: %w", constraint.Name, err))
 		}
@@ -84,7 +84,7 @@ func (db *DB) executeCreateTable(ctx context.Context, stmt *query.CreateTableStm
 			}
 			continue
 		}
-		idx := &query.CreateIndexStmt{Index: db.tableIndexName(stmt.Table, def.Name, def.Columns), Table: stmt.Table, Columns: def.Columns}
+		idx := &query.CreateIndexStmt{Index: db.tableIndexName(stmt.Table, def.Name, def.Columns), Table: stmt.Table, Columns: def.Columns, ColumnOptions: def.ColumnOptions}
 		if err := db.createIndexWithFunctionalParts(idx, db.catalog.CreateIndex); err != nil {
 			return Result{}, cleanupOnError(fmt.Errorf("creating index %s: %w", idx.Index, err))
 		}
@@ -396,10 +396,11 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 			}
 		}
 		idx := &query.CreateIndexStmt{
-			Index:   db.tableIndexName(stmt.Table, name, stmt.ConstraintColumns),
-			Table:   stmt.Table,
-			Columns: stmt.ConstraintColumns,
-			Unique:  stmt.ConstraintType == "UNIQUE",
+			Index:         db.tableIndexName(stmt.Table, name, stmt.ConstraintColumns),
+			Table:         stmt.Table,
+			Columns:       stmt.ConstraintColumns,
+			ColumnOptions: stmt.ConstraintColumnOptions,
+			Unique:        stmt.ConstraintType == "UNIQUE",
 		}
 		if err := db.createUserIndex(idx); err != nil {
 			return Result{}, err
@@ -580,10 +581,11 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 			return Result{}, fmt.Errorf("unsupported ALTER TABLE constraint type: %s", stmt.ConstraintType)
 		}
 		idx := &query.CreateIndexStmt{
-			Index:   stmt.ConstraintName,
-			Table:   stmt.Table,
-			Columns: stmt.ConstraintColumns,
-			Unique:  true,
+			Index:         stmt.ConstraintName,
+			Table:         stmt.Table,
+			Columns:       stmt.ConstraintColumns,
+			ColumnOptions: stmt.ConstraintColumnOptions,
+			Unique:        true,
 		}
 		if err := db.createUserIndex(idx); err != nil {
 			return Result{}, err

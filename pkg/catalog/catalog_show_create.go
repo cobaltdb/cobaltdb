@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
@@ -157,11 +158,11 @@ func (c *Catalog) MySQLCreateTable(name string) (string, error) {
 		case k.name == "PRIMARY":
 			lines = append(lines, "  PRIMARY KEY ("+mysqlQuoteList(k.columns)+")")
 		case k.unique:
-			lines = append(lines, "  UNIQUE KEY "+mysqlQuote(k.name)+" ("+keyPartsSQL(t, k.columns)+")")
+			lines = append(lines, "  UNIQUE KEY "+mysqlQuote(k.name)+" ("+keyPartsSQL(t, k.columns, k.options)+")")
 		case k.fullText:
 			lines = append(lines, "  FULLTEXT KEY "+mysqlQuote(k.name)+" ("+mysqlQuoteList(k.columns)+")")
 		default:
-			lines = append(lines, "  KEY "+mysqlQuote(k.name)+" ("+keyPartsSQL(t, k.columns)+")")
+			lines = append(lines, "  KEY "+mysqlQuote(k.name)+" ("+keyPartsSQL(t, k.columns, k.options)+")")
 		}
 	}
 	for i, fk := range t.ForeignKeys {
@@ -180,8 +181,19 @@ func (c *Catalog) MySQLCreateTable(name string) (string, error) {
 	for _, chk := range tableChecks(t) {
 		lines = append(lines, "  CONSTRAINT "+mysqlQuote(chk.name)+" CHECK ("+chk.clause+")")
 	}
+	// AUTO_INCREMENT=n is the next value, once rows took one (MySQL; a
+	// dump restores the counter with it).
+	autoInc := ""
+	for _, col := range t.Columns {
+		if col.AutoIncrement {
+			if next := atomic.LoadInt64(&t.AutoIncSeq) + 1; next > 1 {
+				autoInc = " AUTO_INCREMENT=" + strconv.FormatInt(next, 10)
+			}
+			break
+		}
+	}
 	out := "CREATE TABLE " + mysqlQuote(t.Name) + " (\n" + strings.Join(lines, ",\n") +
-		"\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=" + tableCollation(t)
+		"\n) ENGINE=InnoDB" + autoInc + " DEFAULT CHARSET=utf8mb4 COLLATE=" + tableCollation(t)
 	if t.Comment != "" {
 		out += " COMMENT=" + mysqlCommentLiteral(t.Comment)
 	}

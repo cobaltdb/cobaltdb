@@ -21,6 +21,9 @@ type Parser struct {
 	variables              func(name string) (interface{}, bool) // ParseWithVariables
 	userVars               UserVariables                         // ParseOptions.UserVariables
 	input                  string                                // the SQL text, for result column names
+	// indexColumnOptions are the key part options of the last index
+	// column list parsed (parseIndexColumnList), nil when it had none.
+	indexColumnOptions []string
 }
 
 // NewParser creates a new parser for the given tokens

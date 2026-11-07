@@ -166,12 +166,15 @@ const hiddenColumnType = "ANY"
 // keyPartsSQL prints an index's columns for SHOW CREATE TABLE: a hidden
 // column as its expression in parentheses, as MySQL prints a functional
 // key part.
-func keyPartsSQL(t *TableDef, cols []string) string {
+func keyPartsSQL(t *TableDef, cols, options []string) string {
 	parts := make([]string, len(cols))
 	for i, name := range cols {
 		parts[i] = mysqlQuote(name)
 		if idx := t.GetColumnIndex(name); idx >= 0 && t.Columns[idx].Hidden {
 			parts[i] = "(" + t.Columns[idx].Generated + ")"
+		}
+		if i < len(options) {
+			parts[i] += options[i] // "(10)", " DESC"
 		}
 	}
 	return strings.Join(parts, ",")

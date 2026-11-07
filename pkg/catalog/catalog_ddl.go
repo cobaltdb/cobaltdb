@@ -2156,11 +2156,18 @@ func (c *Catalog) DeclaredColumnTypes(name string) (names, types []string, invis
 func (c *Catalog) GetTableIndexes(table string) []IndexDef {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	var out []IndexDef
+	var sorted []*IndexDef
 	for _, idx := range c.indexes {
 		if idx != nil && !idx.Hidden && strings.EqualFold(idx.TableName, table) {
-			out = append(out, *idx)
+			sorted = append(sorted, idx)
 		}
+	}
+	if t := c.tables[table]; t != nil {
+		sortTableIndexes(t, sorted) // MySQL's order (SHOW INDEX, dumps)
+	}
+	out := make([]IndexDef, len(sorted))
+	for i, idx := range sorted {
+		out[i] = *idx
 	}
 	return out
 }

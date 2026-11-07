@@ -474,6 +474,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **Dumps keep index prefix lengths, DESC and the AUTO_INCREMENT
+  counter.** Key part options (`KEY k (body(20))`, `(created DESC)`) were
+  parsed and dropped, so SHOW CREATE TABLE, SHOW INDEX and mysqldump wrote
+  `body` without its length - MySQL refuses a TEXT/BLOB key part without
+  one, so such a dump did not load into MySQL. They are now kept
+  (`IndexDef.ColumnOptions`, persisted) and printed in SHOW CREATE TABLE,
+  SHOW INDEX / information_schema.STATISTICS (`Sub_part`, `Collation`
+  'D') and CLI dumps. SHOW CREATE TABLE now writes `AUTO_INCREMENT=n`
+  once rows took a value, so a restore continues the counter instead of
+  reusing the ids of deleted rows. Keys are listed in MySQL's order
+  (PRIMARY, UNIQUE keys over NOT NULL columns, other UNIQUE keys, other
+  keys, each in creation order, FULLTEXT last; `IndexDef.Seq`) instead of
+  by name, and SHOW INDEX lists FULLTEXT keys. The whole value is still
+  indexed in ascending order, so a UNIQUE key with a prefix enforces
+  uniqueness of whole values (MySQL: of the prefixes).
+
 - **Aggregates inside predicates of the select list failed.** `SELECT
   COUNT(*) BETWEEN 2 AND 6`, `SUM(x) IS NULL`, `COUNT(*) IN (1, 2)` and
   `MAX(s) LIKE 'a%'` failed with "invalid use of star expression" (the

@@ -673,7 +673,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   CURRENT_TIMESTAMP without parentheses, `NULL` on a nullable TIMESTAMP,
   RESTRICT referential actions, column and table COMMENTs
   (`ColumnDef.Comment`, `TableDef.Comment`, also in information_schema),
-  KEY clauses from `tableKeys`, constraints; implicit UNSIGNED/ENUM
+  KEY clauses from `tableKeys` (MySQL's key order, `sortTableIndexes`;
+  key part options such as `(10)` and ` DESC`, `IndexDef.ColumnOptions`,
+  are display-only: whole values are indexed ascending), `AUTO_INCREMENT=n`,
+  constraints; implicit UNSIGNED/ENUM
   checks are left out via `declaredCheck`), and the text must stay
   loadable by both MySQL and CobaltDB. A view answers SHOW CREATE TABLE
   with MySQL's view columns (`MySQLCreateView`). `DB.TableSchema` (CLI,

@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"github.com/cobaltdb/cobaltdb/pkg/btree"
 	"github.com/cobaltdb/cobaltdb/pkg/query"
@@ -62,6 +64,10 @@ func (c *Catalog) CreateIndex(stmt *query.CreateIndexStmt) (err error) {
 		Folded:     indexFolds(table, stmt.Columns),
 		Hidden:     stmt.Hidden,
 		Implicit:   stmt.Implicit,
+		Seq:        nextIndexSeq(),
+	}
+	if len(stmt.ColumnOptions) == len(stmt.Columns) {
+		indexDef.ColumnOptions = cloneStringSlice(stmt.ColumnOptions)
 	}
 
 	c.indexes[stmt.Index] = indexDef
@@ -1308,4 +1314,21 @@ func (c *Catalog) replaceTreeContentsLocked(tree btree.TreeStore, entries [][2][
 		}
 	}
 	return nil
+}
+
+// indexSeqClock gives indexes increasing creation numbers (IndexDef.Seq):
+// the wall clock in nanoseconds, kept increasing within the process.
+var indexSeqClock atomic.Int64
+
+func nextIndexSeq() int64 {
+	for {
+		last := indexSeqClock.Load()
+		next := time.Now().UnixNano()
+		if next <= last {
+			next = last + 1
+		}
+		if indexSeqClock.CompareAndSwap(last, next) {
+			return next
+		}
+	}
 }

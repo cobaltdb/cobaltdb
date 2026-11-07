@@ -256,7 +256,8 @@ func (c *Catalog) informationSchemaResult(table string) (*cteResultSet, error) {
 					if col := columnByName(t, colName); col != nil && (col.NotNull || col.PrimaryKey) || containsFold(t.PrimaryKey, colName) {
 						nullable = ""
 					}
-					var collation interface{} = "A"
+					subPart, order := keyPartOption(idx.options, i)
+					var collation interface{} = order
 					indexType := "BTREE"
 					if idx.fullText {
 						collation, indexType = nil, "FULLTEXT"
@@ -266,7 +267,7 @@ func (c *Catalog) informationSchemaResult(table string) (*cteResultSet, error) {
 						column, expression = nil, col.Generated // a functional key part
 					}
 					add(informationSchemaCatalog, schema, t.Name, nonUnique, schema, idx.name, int64(i+1), column,
-						collation, nil, nil, nil, nullable, indexType, "", "", "YES", expression)
+						collation, nil, subPart, nil, nullable, indexType, "", "", "YES", expression)
 				}
 			}
 		}
@@ -545,8 +546,63 @@ func (c *Catalog) sortedViewNames() []string {
 type tableKey struct {
 	name     string
 	columns  []string
+	options  []string // IndexDef.ColumnOptions
 	unique   bool
 	fullText bool
+}
+
+// KeyPartOption is keyPartOption for SHOW INDEX.
+func KeyPartOption(options []string, i int) (subPart interface{}, collation string) {
+	return keyPartOption(options, i)
+}
+
+// keyPartOption splits a key part's option text ("(10) DESC") into its
+// prefix length (nil without one) and MySQL's COLLATION ("A" or "D").
+func keyPartOption(options []string, i int) (subPart interface{}, collation string) {
+	collation = "A"
+	if i >= len(options) {
+		return nil, collation
+	}
+	opt := options[i]
+	if strings.HasSuffix(opt, " DESC") {
+		collation = "D"
+		opt = strings.TrimSuffix(opt, " DESC")
+	}
+	if strings.HasPrefix(opt, "(") && strings.HasSuffix(opt, ")") {
+		if n, err := strconv.ParseInt(opt[1:len(opt)-1], 10, 64); err == nil {
+			subPart = n
+		}
+	}
+	return subPart, collation
+}
+
+// sortTableIndexes orders a table's indexes as MySQL lists them: UNIQUE
+// keys whose columns are all NOT NULL, other UNIQUE keys, then the rest,
+// each group in creation order (IndexDef.Seq; by name for indexes from
+// before it was recorded).
+func sortTableIndexes(t *TableDef, indexes []*IndexDef) {
+	group := func(idx *IndexDef) int {
+		if !idx.Unique {
+			return 2
+		}
+		for _, name := range idx.Columns {
+			col := columnByName(t, name)
+			if col == nil || !(col.NotNull || col.PrimaryKey || containsFold(t.PrimaryKey, name)) {
+				return 1
+			}
+		}
+		return 0
+	}
+	sort.SliceStable(indexes, func(i, j int) bool {
+		a, b := indexes[i], indexes[j]
+		if ga, gb := group(a), group(b); ga != gb {
+			return ga < gb
+		}
+		if a.Seq != b.Seq {
+			return a.Seq < b.Seq
+		}
+		return a.Name < b.Name
+	})
 }
 
 // tableKeys lists t's keys as MySQL does: PRIMARY first, then indexes; a
@@ -563,10 +619,10 @@ func (c *Catalog) tableKeys(t *TableDef) []tableKey {
 			indexes = append(indexes, idx)
 		}
 	}
-	sort.Slice(indexes, func(i, j int) bool { return indexes[i].Name < indexes[j].Name })
+	sortTableIndexes(t, indexes)
 	covered := map[string]bool{}
 	for _, idx := range indexes {
-		keys = append(keys, tableKey{name: idx.Name, columns: idx.Columns, unique: idx.Unique})
+		keys = append(keys, tableKey{name: idx.Name, columns: idx.Columns, options: idx.ColumnOptions, unique: idx.Unique})
 		if idx.Unique && len(idx.Columns) == 1 {
 			covered[toLowerFast(idx.Columns[0])] = true
 		}

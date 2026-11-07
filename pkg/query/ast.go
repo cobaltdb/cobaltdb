@@ -544,14 +544,18 @@ type TableIndexDef struct {
 	Name     string
 	Columns  []string
 	FullText bool // FULLTEXT KEY
+	// ColumnOptions are the key part options per column ("(10)", " DESC";
+	// nil when none), kept for SHOW CREATE TABLE.
+	ColumnOptions []string
 }
 
 func (s *CreateTableStmt) nodeType() string { return "CreateTableStmt" }
 func (s *CreateTableStmt) statementNode()   {}
 
 type UniqueConstraintDef struct {
-	Name    string
-	Columns []string
+	Name          string
+	Columns       []string
+	ColumnOptions []string // as TableIndexDef.ColumnOptions
 }
 
 type CheckConstraintDef struct {
@@ -589,6 +593,11 @@ type CreateIndexStmt struct {
 	Table       string
 	Columns     []string
 	Unique      bool
+	// ColumnOptions are the key part options per column ("(10)",
+	// " DESC", "(10) DESC"; nil when none): the whole value is indexed in
+	// ascending order, and the options are kept for SHOW CREATE TABLE,
+	// SHOW INDEX and dumps.
+	ColumnOptions []string
 	// Hidden is set by the engine only (never parsed): an index it keeps
 	// for a constraint, left out of SHOW INDEX, SHOW CREATE TABLE and dumps.
 	Hidden bool
@@ -2193,8 +2202,11 @@ type AlterTableStmt struct {
 	ConstraintName    string
 	ConstraintType    string
 	ConstraintColumns []string
-	ConstraintCheck   Expression
-	ForeignKey        *ForeignKeyDef
+	// ConstraintColumnOptions are the key part options of
+	// ConstraintColumns (CreateIndexStmt.ColumnOptions).
+	ConstraintColumnOptions []string
+	ConstraintCheck         Expression
+	ForeignKey              *ForeignKeyDef
 	// Position of an added or modified column: First, or After a column
 	// (MySQL FIRST / AFTER col); neither keeps it where it is (added: last).
 	First bool

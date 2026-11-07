@@ -256,6 +256,9 @@ func (db *DB) TableIndexDDL(name string) []string {
 			if !query.IsFunctionalKeyPart(p) {
 				parts[i] = schemaIdentifier(p, true)
 			}
+			if i < len(idx.ColumnOptions) {
+				parts[i] += idx.ColumnOptions[i] // "(10)", " DESC"
+			}
 		}
 		ddl = append(ddl, fmt.Sprintf("CREATE %sINDEX %s ON %s (%s);",
 			unique,
