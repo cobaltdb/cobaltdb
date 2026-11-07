@@ -457,6 +457,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **Aggregates inside predicates of the select list failed.** `SELECT
+  COUNT(*) BETWEEN 2 AND 6`, `SUM(x) IS NULL`, `COUNT(*) IN (1, 2)` and
+  `MAX(s) LIKE 'a%'` failed with "invalid use of star expression" (the
+  aggregate was evaluated per row); comparisons and CASE worked.
+- **Statement splitting broke dumped trigger bodies.** With
+  CLIENT_MULTI_STATEMENTS the server split mysqldump's `/*!50003 CREATE*/
+  ... TRIGGER ... BEGIN ...; ...; END` at its semicolons (the version
+  comment hid the CREATE), and every CREATE/ALTER EVENT body.
+
 - **A string written to a numeric primary key made the row unreachable.**
   `INSERT INTO t (id, ...) VALUES ('7', ...)` (how PHP's PDO and other
   drivers often send values) keyed the row as the text "S:7" while it held
@@ -1165,6 +1174,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   modifiers and date casts.
 
 ### Added
+
+- **Scheduled events** (MySQL's event scheduler): `CREATE EVENT [IF NOT
+  EXISTS] e ON SCHEDULE {AT t | EVERY n unit [STARTS t] [ENDS t]} [ON
+  COMPLETION [NOT] PRESERVE] [ENABLE | DISABLE] [COMMENT 's'] DO body`
+  (one statement or BEGIN ... END with the stored program statements),
+  `ALTER EVENT` (schedule, completion, RENAME TO, ENABLE/DISABLE, COMMENT,
+  DO), `DROP EVENT [IF EXISTS]`, `SHOW EVENTS`, `SHOW CREATE EVENT` and
+  information_schema.EVENTS; dumps made with `mysqldump --events` load.
+  Events run with the job scheduler, checked every second, in a session of
+  the creator's time zone; a one-time event is dropped after its run (or
+  disabled with PRESERVE). Errors in a body are logged.
+- **SLEEP(n)** (a killed query interrupts it and returns 1).
 
 - **LOAD DATA [LOCAL] INFILE.** With LOCAL over the MySQL protocol the
   server asks the client for the file (clients must allow local files, as

@@ -1321,6 +1321,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   procedure already running (the context's `procedureCallStackKey`) fails
   with 1456, and calls nest at most 64 deep (unbounded recursion overflowed
   the Go stack and killed the process).
+- **Events** — `pkg/query/event.go` parses CREATE/ALTER/DROP EVENT; the
+  catalog stores `EventDef` (times resolved to UTC at creation, body text)
+  under "event:" (`catalog_events.go`, saved/loaded with the catalog); the
+  engine's `eventScheduler` (`pkg/engine/events.go`, started with the job
+  scheduler, stopped in Close before db.mu) runs due bodies every second
+  like a procedure body in a session of the creator's zone
+  (`eventDue`, `latestEventSlot`); last runs persist with the next save.
 - **Stored procedures** — a body is BEGIN ... END or one statement, after
   optional characteristics (`skipRoutineCharacteristics`). Parameters and
   variables are substituted as literals into a deep copy of each

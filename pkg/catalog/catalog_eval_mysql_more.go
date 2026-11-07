@@ -573,6 +573,17 @@ var mysqlMoreHandlers = map[string]functionHandler{
 		}
 		return out.Format("2006-01-02 15:04:05"), nil
 	},
+	// SLEEP(n) inside expressions (top-level SELECT/DO SLEEP runs in the
+	// engine, where a killed query interrupts it).
+	"SLEEP": func(args []interface{}) (interface{}, error) {
+		if len(args) != 1 || args[0] == nil {
+			return nil, nil
+		}
+		if secs, ok := toFloat64(args[0]); ok && secs > 0 {
+			time.Sleep(time.Duration(secs * float64(time.Second)))
+		}
+		return int64(0), nil
+	},
 	"SYSDATE": func(args []interface{}) (interface{}, error) {
 		return time.Now().In(clockLocation()).Format("2006-01-02 15:04:05"), nil
 	},

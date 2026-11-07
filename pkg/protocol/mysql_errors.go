@@ -57,6 +57,8 @@ var mysqlSQLStates = map[uint16]string{
 	1396: "HY000", // ER_CANNOT_USER
 	1406: "22001", // ER_DATA_TOO_LONG
 	1172: "42000", // ER_TOO_MANY_ROWS
+	1537: "HY000", // ER_EVENT_ALREADY_EXISTS
+	1539: "HY000", // ER_EVENT_DOES_NOT_EXIST
 	1298: "HY000", // ER_UNKNOWN_TIME_ZONE
 	1290: "HY000", // ER_OPTION_PREVENTS_STATEMENT
 	4028: "HY000", // ER_TABLE_MUST_HAVE_A_VISIBLE_COLUMN
@@ -204,6 +206,10 @@ func mysqlErrorCode(err error) uint16 {
 	// Stored program errors (pkg/engine/routine_exec.go).
 	case has("result consisted of more than one row"):
 		return 1172
+	case strings.HasPrefix(msg, "event '") && strings.HasSuffix(msg, "' already exists"):
+		return 1537
+	case strings.HasPrefix(msg, "unknown event '"):
+		return 1539
 	case has("unknown or incorrect time zone"):
 		return 1298
 	case has("running with the --secure-file-priv option"):

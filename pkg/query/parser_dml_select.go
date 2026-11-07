@@ -2076,6 +2076,8 @@ func (p *Parser) parseShow() (Statement, error) {
 			kind = "PROCEDURE"
 		case isKeywordIdentifier(p.current(), "FUNCTION"):
 			kind = "FUNCTION"
+		case isKeywordIdentifier(p.current(), "EVENT"):
+			kind = "EVENT"
 		case isKeywordIdentifier(p.current(), "DATABASE") || isKeywordIdentifier(p.current(), "SCHEMA"):
 			kind = "DATABASE"
 		default:

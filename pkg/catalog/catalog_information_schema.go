@@ -415,7 +415,35 @@ func (c *Catalog) informationSchemaResult(table string) (*cteResultSet, error) {
 		// No histograms: mysqldump reads it unless --column-statistics=0.
 		rs.columns = []string{"SCHEMA_NAME", "TABLE_NAME", "COLUMN_NAME", "HISTOGRAM"}
 	case "events":
-		rs.columns = []string{"EVENT_CATALOG", "EVENT_SCHEMA", "EVENT_NAME", "DEFINER", "EVENT_DEFINITION", "STATUS"}
+		rs.columns = []string{"EVENT_CATALOG", "EVENT_SCHEMA", "EVENT_NAME", "DEFINER", "TIME_ZONE", "EVENT_BODY",
+			"EVENT_DEFINITION", "EVENT_TYPE", "EXECUTE_AT", "INTERVAL_VALUE", "INTERVAL_FIELD", "SQL_MODE", "STARTS",
+			"ENDS", "STATUS", "ON_COMPLETION", "CREATED", "LAST_ALTERED", "LAST_EXECUTED", "EVENT_COMMENT",
+			"ORIGINATOR", "CHARACTER_SET_CLIENT", "COLLATION_CONNECTION", "DATABASE_COLLATION"}
+		for _, ev := range c.eventsLocked() {
+			eventType, status, completion := "RECURRING", "ENABLED", "NOT PRESERVE"
+			var executeAt, intervalValue, intervalField, starts, ends, lastExecuted interface{}
+			if ev.At != "" {
+				eventType, executeAt = "ONE TIME", ev.At
+			} else {
+				intervalValue, intervalField = strconv.FormatInt(ev.Every, 10), ev.Unit
+				starts = ev.Starts
+				if ev.Ends != "" {
+					ends = ev.Ends
+				}
+			}
+			if ev.Disabled {
+				status = "DISABLED"
+			}
+			if ev.Preserve {
+				completion = "PRESERVE"
+			}
+			if ev.LastExecuted != "" {
+				lastExecuted = ev.LastExecuted
+			}
+			add(informationSchemaCatalog, schema, ev.Name, "root@localhost", ev.TimeZone, "SQL", ev.Body, eventType,
+				executeAt, intervalValue, intervalField, DefaultSQLMode, starts, ends, status, completion, ev.Created,
+				ev.Altered, lastExecuted, ev.Comment, int64(1), "utf8mb4", DefaultCollation, DefaultCollation)
+		}
 	case "parameters":
 		// Procedure and function parameters (a function's return value is
 		// position 0 without mode or name), as MySQL lists them.

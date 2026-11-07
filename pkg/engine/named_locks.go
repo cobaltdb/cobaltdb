@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -153,7 +154,7 @@ func (db *DB) ReleaseSessionLocks(s *Session) {
 // isNamedLockFunction reports whether name is one of the lock functions.
 func isNamedLockFunction(name string) bool {
 	switch name {
-	case "GET_LOCK", "RELEASE_LOCK", "IS_FREE_LOCK", "IS_USED_LOCK", "RELEASE_ALL_LOCKS":
+	case "GET_LOCK", "RELEASE_LOCK", "IS_FREE_LOCK", "IS_USED_LOCK", "RELEASE_ALL_LOCKS", "SLEEP":
 		return true
 	}
 	return false
@@ -234,6 +235,10 @@ func (db *DB) callNamedLockFunction(ctx context.Context, sess *Session, call *qu
 	vals, err := db.evalConstantExpressions(ctx, call.Args, args)
 	if err != nil {
 		return nil, err
+	}
+	if call.Name == "SLEEP" {
+		// SLEEP(n): 0, or 1 when the query is killed meanwhile (MySQL).
+		return sleepSeconds(ctx, vals[0]), nil
 	}
 	if vals[0] == nil {
 		return nil, nil
@@ -318,4 +323,23 @@ func toFloat64(v interface{}) (float64, bool) {
 		return f, err == nil
 	}
 	return 0, false
+}
+
+// sleepSeconds sleeps n seconds unless ctx ends first (then 1, else 0).
+func sleepSeconds(ctx context.Context, n interface{}) interface{} {
+	if n == nil {
+		return nil
+	}
+	secs, err := strconv.ParseFloat(strings.TrimSpace(fmt.Sprint(n)), 64)
+	if err != nil || secs <= 0 {
+		return int64(0)
+	}
+	timer := time.NewTimer(time.Duration(secs * float64(time.Second)))
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return int64(0)
+	case <-ctx.Done():
+		return int64(1)
+	}
 }

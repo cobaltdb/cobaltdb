@@ -7,7 +7,7 @@ import "strings"
 // inside string literals ('...' and "..." with doubled-quote and backslash
 // escapes, as the lexer reads them), `backtick` identifiers, comments
 // (--, # and /* */) or the BEGIN ... END body of a CREATE TRIGGER,
-// PROCEDURE or FUNCTION (nested BEGIN and CASE ... END included; END IF,
+// PROCEDURE, FUNCTION or EVENT (and ALTER EVENT) (nested BEGIN and CASE ... END included; END IF,
 // END LOOP, END WHILE and END REPEAT do not close a block). A
 // transaction's "BEGIN;" still ends at its semicolon.
 func SplitStatements(sql string) []string {
@@ -85,9 +85,10 @@ func SplitStatements(sql string) []string {
 				if inCompound {
 					blockDepth++
 				} else {
-					up := strings.ToUpper(strings.TrimSpace(current.String()))
-					if strings.HasPrefix(up, "CREATE") &&
-						(strings.Contains(up, "TRIGGER") || strings.Contains(up, "PROCEDURE") || strings.Contains(up, "FUNCTION")) {
+					up := strings.ToUpper(strings.TrimSpace(StripExecutableComments(current.String())))
+					if (strings.HasPrefix(up, "CREATE") || strings.HasPrefix(up, "ALTER EVENT")) &&
+						(strings.Contains(up, "TRIGGER") || strings.Contains(up, "PROCEDURE") || strings.Contains(up, "FUNCTION") ||
+							strings.Contains(up, "EVENT")) {
 						inCompound = true
 						blockDepth = 1
 					}

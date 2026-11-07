@@ -85,6 +85,10 @@ func (c *Catalog) Save() error {
 		}
 	}
 
+	if err := c.saveEventsLocked(); err != nil {
+		return err
+	}
+
 	for materializedViewName, materializedView := range c.materializedViews {
 		sql := c.materializedViewSQL[materializedViewName]
 		if strings.TrimSpace(sql) == "" {
@@ -635,6 +639,10 @@ func (c *Catalog) Load() error {
 		triggerStmt.RawSQL = strings.TrimSpace(def.SQL)
 		c.triggers[name] = triggerStmt
 		c.triggerSQL[name] = triggerStmt.RawSQL
+	}
+
+	if err := c.loadEventsLocked(); err != nil {
+		return err
 	}
 
 	procedureIter, err := c.tree.Scan([]byte("proc:"), []byte("proc;"))

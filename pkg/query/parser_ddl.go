@@ -155,6 +155,9 @@ func (p *Parser) parseCreate() (Statement, error) {
 		if routineWord(p.current(), "FUNCTION") && !temporary {
 			return p.parseCreateFunction()
 		}
+		if routineWord(p.current(), "EVENT") && !temporary && !orReplace {
+			return p.parseCreateEvent() // event.go
+		}
 		return nil, fmt.Errorf("unexpected token after CREATE: %s", p.current().Literal)
 	}
 }
@@ -1771,6 +1774,9 @@ func (p *Parser) parseDrop() (Statement, error) {
 	case TokenPolicy:
 		return p.parseDropPolicy()
 	default:
+		if routineWord(p.current(), "EVENT") {
+			return p.parseDropEvent()
+		}
 		if routineWord(p.current(), "FUNCTION") {
 			stmt, err := p.parseDropProcedure() // consumes FUNCTION like PROCEDURE
 			if err != nil {

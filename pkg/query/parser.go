@@ -177,6 +177,10 @@ func (p *Parser) parseStatement() (Statement, error) {
 		if isKeywordIdentifier(p.peek(), "DATABASE") || isKeywordIdentifier(p.peek(), "SCHEMA") {
 			return p.parseAlterDatabase()
 		}
+		if routineWord(p.peek(), "EVENT") {
+			p.advance() // ALTER
+			return p.parseAlterEvent()
+		}
 		return p.parseAlterTable()
 	case TokenRename:
 		return p.parseRenameTable()

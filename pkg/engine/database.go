@@ -56,7 +56,8 @@ type PanicRecovery struct {
 
 // DB represents a CobaltDB database instance
 type DB struct {
-	systemTZ *time.Location // the zone of time_zone SYSTEM (time_zone.go)
+	systemTZ *time.Location  // the zone of time_zone SYSTEM (time_zone.go)
+	events   *eventScheduler // runs CREATE EVENT bodies (events.go)
 	path     string
 	backend  storage.Backend
 	pool     *storage.BufferPool
@@ -293,6 +294,7 @@ func isSchemaDDL(stmt query.Statement) bool {
 		// after a crash.
 		*query.CreateTriggerStmt, *query.DropTriggerStmt,
 		*query.CreateProcedureStmt, *query.DropProcedureStmt,
+		*query.CreateEventStmt, *query.AlterEventStmt, *query.DropEventStmt,
 		*query.CreateMaterializedViewStmt, *query.DropMaterializedViewStmt, *query.RefreshMaterializedViewStmt,
 		*query.CreatePolicyStmt, *query.DropPolicyStmt,
 		*query.CreateFTSIndexStmt, *query.CreateVectorIndexStmt,
@@ -544,6 +546,12 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 		return Result{}, fmt.Errorf("unsupported statement type: %T", stmt)
 	case *query.LoadDataStmt:
 		return db.executeLoadData(ctx, s) // load_data.go
+	case *query.CreateEventStmt:
+		return db.executeCreateEvent(ctx, s) // events.go
+	case *query.AlterEventStmt:
+		return db.executeAlterEvent(ctx, s)
+	case *query.DropEventStmt:
+		return Result{}, db.catalog.DropEvent(s.Name, s.IfExists)
 	case *query.CreateTableStmt:
 		return db.dispatchDDL(ctx, "CREATE_TABLE", s.Table, func() (Result, error) { return db.executeCreateTable(ctx, s) }, audit.WithTable(s.Table))
 	case *query.CreateForeignTableStmt:
@@ -1953,6 +1961,8 @@ func (db *DB) executeShowCreateTableQuery(ctx context.Context, stmt *query.ShowC
 				"collation_connection", "Database Collation"},
 			rows: [][]interface{}{{stmt.Table, "", sql, charset, collation, collation}},
 		}, nil
+	case "EVENT":
+		return db.showCreateEvent(stmt.Table)
 	case "PROCEDURE":
 		sql, ok := db.catalog.ProcedureCreateSQL(stmt.Table)
 		if !ok {

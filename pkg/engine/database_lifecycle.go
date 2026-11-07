@@ -1183,6 +1183,7 @@ func (db *DB) Close() error {
 	if db.scheduler != nil {
 		db.scheduler.Stop()
 	}
+	db.stopEventScheduler() // before db.mu: a running event takes it
 
 	db.mu.Lock()
 	defer db.mu.Unlock()
@@ -1426,6 +1427,7 @@ func (db *DB) startScheduler() {
 	}
 
 	db.scheduler.Start()
+	db.startEventScheduler() // CREATE EVENT bodies (events.go)
 }
 
 // runAutoVacuumJob checks all tables and vacuums those exceeding the dead-tuple threshold.

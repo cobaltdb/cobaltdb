@@ -1887,6 +1887,31 @@ func replaceAggregatesInExpr(expr query.Expression, aggResults map[*query.Functi
 		}
 	case *query.UserVarAssign:
 		return &query.UserVarAssign{Name: e.Name, Value: replaceAggregatesInExpr(e.Value, aggResults), Store: e.Store}
+	// Predicates over aggregates (COUNT(*) BETWEEN 2 AND 6, SUM(x) IS NULL,
+	// COUNT(*) IN (1, 2), MAX(s) LIKE 'a%') failed with "invalid use of
+	// star expression": the aggregate inside them was evaluated per row.
+	case *query.BetweenExpr:
+		return &query.BetweenExpr{Expr: replaceAggregatesInExpr(e.Expr, aggResults),
+			Lower: replaceAggregatesInExpr(e.Lower, aggResults), Upper: replaceAggregatesInExpr(e.Upper, aggResults), Not: e.Not}
+	case *query.IsNullExpr:
+		return &query.IsNullExpr{Expr: replaceAggregatesInExpr(e.Expr, aggResults), Not: e.Not}
+	case *query.LikeExpr:
+		return &query.LikeExpr{Expr: replaceAggregatesInExpr(e.Expr, aggResults),
+			Pattern: replaceAggregatesInExpr(e.Pattern, aggResults), Not: e.Not, Escape: e.Escape}
+	case *query.InExpr:
+		cp := *e
+		cp.Expr = replaceAggregatesInExpr(e.Expr, aggResults)
+		cp.List = make([]query.Expression, len(e.List))
+		for i, item := range e.List {
+			cp.List[i] = replaceAggregatesInExpr(item, aggResults)
+		}
+		return &cp
+	case *query.CastExpr:
+		cp := *e
+		cp.Expr = replaceAggregatesInExpr(e.Expr, aggResults)
+		return &cp
+	case *query.RowExpr:
+		return query.MapRow(e, func(x query.Expression) query.Expression { return replaceAggregatesInExpr(x, aggResults) })
 	default:
 		return e
 	}

@@ -186,9 +186,13 @@ func (db *DB) executeShowInfoQuery(ctx context.Context, stmt *query.ShowInfoStmt
 				{"CHARACTER_SET_CLIENT", "character_set_client"}, {"COLLATION_CONNECTION", "collation_connection"},
 				{"DATABASE_COLLATION", "Database Collation"}}}
 	case "EVENTS":
-		return &Rows{columns: []string{"Db", "Name", "Definer", "Time zone", "Type", "Execute at",
-			"Interval value", "Interval field", "Starts", "Ends", "Status", "Originator",
-			"character_set_client", "collation_connection", "Database Collation"}}, nil
+		q = showQuery{table: "events", likeCol: "EVENT_NAME", orderBy: "EVENT_NAME",
+			columns: []showColumn{{"EVENT_SCHEMA", "Db"}, {"EVENT_NAME", "Name"}, {"DEFINER", "Definer"},
+				{"TIME_ZONE", "Time zone"}, {"EVENT_TYPE", "Type"}, {"EXECUTE_AT", "Execute at"},
+				{"INTERVAL_VALUE", "Interval value"}, {"INTERVAL_FIELD", "Interval field"},
+				{"STARTS", "Starts"}, {"ENDS", "Ends"}, {"STATUS", "Status"}, {"ORIGINATOR", "Originator"},
+				{"CHARACTER_SET_CLIENT", "character_set_client"}, {"COLLATION_CONNECTION", "collation_connection"},
+				{"DATABASE_COLLATION", "Database Collation"}}}
 	case "OPEN TABLES":
 		q = showQuery{table: "tables", likeCol: "TABLE_NAME", orderBy: "TABLE_NAME",
 			base: &query.BinaryExpr{Left: &query.Identifier{Name: "TABLE_TYPE"}, Operator: query.TokenEq,
