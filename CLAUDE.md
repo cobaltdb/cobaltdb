@@ -854,8 +854,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     values as outer references; one reading no earlier table (and not
     first-after-the-first) is an ordinary derived table.
 - **CREATE TABLE ... AS SELECT** — `executeCreateTableAsSelect`
-  (`pkg/engine/database_ddl.go`) types the query's columns from their
-  values; with declared columns (`CREATE TABLE t (defs) SELECT ...`) it
+  (`pkg/engine/database_ddl.go`) gives the query's columns their declared
+  result types (`Rows.declTypes`, parsed back into a column definition by
+  `ctasColumnDef`), else types inferred from the values; with declared columns (`CREATE TABLE t (defs) SELECT ...`) it
   runs `executeCreateTable` with MySQL's column order (declared columns the
   query lacks first, then the query's) and inserts by column name.
 - **Table value constructors and derived column lists** — `TABLE t`

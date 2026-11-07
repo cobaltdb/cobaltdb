@@ -1091,6 +1091,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in MySQL, declared columns the query does not return come first, then
   the query's columns in its order, declared ones with their definition,
   keys and constraints. A CTAS query may be a set operation (UNION).
+- **CTAS keeps declared column types.** A column the query reads from a
+  table column (or MIN/MAX of one, SUM/AVG of a DECIMAL) gets that type
+  (VARCHAR(10), DECIMAL(6,2), DATETIME(3), ENUM(...), INT UNSIGNED), as in
+  MySQL; it got a type inferred from the values, so VARCHAR became TEXT,
+  DECIMAL became REAL and ENUM checks were lost.
 
 - **Stored functions.** `CREATE FUNCTION f(x INT) RETURNS INT
   [DETERMINISTIC ...] RETURN expr` (or `BEGIN RETURN expr; END`), `DROP

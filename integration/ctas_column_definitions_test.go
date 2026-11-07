@@ -65,3 +65,30 @@ func TestCTASWithColumnDefinitions(t *testing.T) {
 		t.Error("x5 exists after its CTAS failed")
 	}
 }
+
+// CTAS columns took a type inferred from the values: VARCHAR(10) became
+// TEXT, DECIMAL(6,2) REAL, ENUM text, DATETIME(3) text. A column read from
+// a table column keeps the column's declared type, as in MySQL.
+func TestCTASKeepsDeclaredTypes(t *testing.T) {
+	db, ctx := p2db(t)
+	defer func() { _ = db.Close() }()
+	for _, q := range []string{
+		"CREATE TABLE src (id INT PRIMARY KEY, name VARCHAR(10), amt DECIMAL(6,2), d DATETIME(3), e ENUM('a','b'), u INT UNSIGNED)",
+		"INSERT INTO src VALUES (1,'a',1.5,'2024-01-01 00:00:00.5','a',3),(2,'b',NULL,NULL,'b',4)",
+		"CREATE TABLE c1 AS SELECT id, name, amt, d, e, u FROM src",
+	} {
+		if _, err := db.Exec(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	want := "id|int;name|varchar(10);amt|decimal(6,2);d|datetime(3);e|enum('a','b');u|int unsigned"
+	if got := rowsToStr(t, db, ctx, "SELECT COLUMN_NAME, COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_NAME = 'c1' ORDER BY ORDINAL_POSITION"); got != want {
+		t.Errorf("column types:\n got %s\nwant %s", got, want)
+	}
+	if _, err := db.Exec(ctx, "INSERT INTO c1 (id, e) VALUES (3, 'z')"); err == nil {
+		t.Error("c1.e accepted a value outside its ENUM")
+	}
+	if got := rowsToStr(t, db, ctx, "SELECT id, name, amt, d, e, u FROM c1 ORDER BY id"); got != "1|a|1.5|2024-01-01 00:00:00.500|a|3;2|b|NULL|NULL|b|4" {
+		t.Errorf("rows = %s", got)
+	}
+}

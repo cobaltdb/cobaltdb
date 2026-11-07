@@ -232,6 +232,7 @@ func (db *DB) executeCreateTableAsSelect(ctx context.Context, stmt *query.Create
 		return Result{}, err
 	}
 	cols := rows.Columns()
+	declTypes := rows.declTypes
 	var data [][]interface{}
 	for rows.Next() {
 		vals := make([]interface{}, len(cols))
@@ -275,7 +276,7 @@ func (db *DB) executeCreateTableAsSelect(ctx context.Context, stmt *query.Create
 			if c, ok := declared[strings.ToLower(name)]; ok {
 				create.Columns = append(create.Columns, c)
 			} else {
-				create.Columns = append(create.Columns, &query.ColumnDef{Name: name, Type: inferCTASColumnType(data, i)})
+				create.Columns = append(create.Columns, ctasColumnDef(name, declTypes, data, i))
 			}
 		}
 		if _, err := db.executeCreateTable(ctx, &create); err != nil {
@@ -285,7 +286,7 @@ func (db *DB) executeCreateTableAsSelect(ctx context.Context, stmt *query.Create
 	} else {
 		colDefs := make([]*query.ColumnDef, len(cols))
 		for i, name := range cols {
-			colDefs[i] = &query.ColumnDef{Name: name, Type: inferCTASColumnType(data, i)}
+			colDefs[i] = ctasColumnDef(name, declTypes, data, i)
 		}
 		createStmt := &query.CreateTableStmt{Table: stmt.Table, IfNotExists: stmt.IfNotExists, Columns: colDefs}
 		if err := db.catalog.CreateTable(createStmt); err != nil {
@@ -307,6 +308,26 @@ func (db *DB) executeCreateTableAsSelect(ctx context.Context, stmt *query.Create
 		}
 	}
 	return Result{RowsAffected: inserted}, nil
+}
+
+// ctasColumnDef defines CTAS result column i: with the declared type of
+// the column it reads (a plain column reference, MIN/MAX of one, SUM/AVG
+// of a DECIMAL: VARCHAR(10), DECIMAL(32,2), ENUM(...)), as MySQL does, and
+// otherwise with a type inferred from the values (VARCHAR columns became
+// TEXT and DECIMAL ones REAL).
+func ctasColumnDef(name string, declTypes []string, data [][]interface{}, i int) *query.ColumnDef {
+	if i < len(declTypes) && declTypes[i] != "" && !strings.ContainsRune(declTypes[i], 0) {
+		// Parsed under its own name: ENUM and UNSIGNED imply checks that
+		// name the column.
+		quoted := "`" + strings.ReplaceAll(name, "`", "``") + "`"
+		if stmt, err := query.Parse("CREATE TABLE ctas_probe (" + quoted + " " + declTypes[i] + ")"); err == nil {
+			if ct, ok := stmt.(*query.CreateTableStmt); ok && len(ct.Columns) == 1 && ct.Columns[0].SQLType != "" &&
+				strings.EqualFold(ct.Columns[0].Name, name) {
+				return ct.Columns[0]
+			}
+		}
+	}
+	return &query.ColumnDef{Name: name, Type: inferCTASColumnType(data, i)}
 }
 
 // inferCTASColumnType picks a column type for CTAS from the materialized values.
