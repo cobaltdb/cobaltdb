@@ -700,6 +700,9 @@ func (a *sumAccumulator) add(v interface{}) {
 	if v == nil {
 		return
 	}
+	// A string is summed as its leading number and TRUE as 1, like
+	// arithmetic (MySQL: SUM('3x') is 3); they used to be skipped.
+	v = arithmeticOperand(v)
 	if !a.isFloat {
 		if i, ok := compareAsInt64(v); ok {
 			s := a.isum + i
@@ -788,7 +791,7 @@ func reduceBasicAggregateWithSeparator(funcName string, values []interface{}, gr
 			if v == nil {
 				continue
 			}
-			if _, ok := toFloat64(v); ok {
+			if _, ok := toFloat64(arithmeticOperand(v)); ok {
 				acc.add(v)
 				count++
 			}

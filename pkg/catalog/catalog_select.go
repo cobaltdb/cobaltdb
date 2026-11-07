@@ -2295,7 +2295,7 @@ func computeAggregateValue(ci selectColInfo, values []interface{}, groupRows [][
 		var count int64
 		for _, v := range values {
 			if v != nil {
-				if _, ok := toFloat64(v); ok {
+				if _, ok := toFloat64(arithmeticOperand(v)); ok {
 					acc.add(v)
 					count++
 				}
@@ -2939,7 +2939,7 @@ func (cat *Catalog) computeViewAggregate(fn string, fc *query.FunctionCall, rows
 			if len(fc.Args) > 0 {
 				val, err := evaluateExpression(cat, row, columns, fc.Args[0], args)
 				if err == nil && val != nil {
-					if _, ok := toFloat64(val); ok {
+					if _, ok := toFloat64(arithmeticOperand(val)); ok {
 						acc.add(val)
 						count++
 					}

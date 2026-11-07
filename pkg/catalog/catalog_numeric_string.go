@@ -4,6 +4,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
 // MySQL converts a string operand of arithmetic to the number at its start:
@@ -31,6 +33,16 @@ func arithmeticOperand(v interface{}) interface{} {
 		s = string(x)
 	case StringBox:
 		s = x.String()
+	case bool:
+		// A JSON true/false (j->'$.flag' + 0) is 1/0, as in MySQL.
+		return boolInt(x)
+	case []interface{}, map[string]interface{}:
+		// A JSON array or object in a number context is 0 (MySQL warns).
+		return int64(0)
+	case query.JSONText:
+		// JSON null, arrays and objects from a JSON function: their text
+		// has no leading number, so they count as 0.
+		s = string(x)
 	default:
 		return v
 	}

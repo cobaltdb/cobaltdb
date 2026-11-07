@@ -469,7 +469,7 @@ func (cat *Catalog) trySimpleAggregateFastPath(stmt *query.SelectStmt, args []in
 				// strings, and the GROUP BY path accumulates through
 				// sumAccumulator.add → toFloat64 — the same converter here
 				// keeps AVG consistent with SUM across execution paths.
-				if fval, ok := toFloat64(val); ok {
+				if fval, ok := toFloat64(arithmeticOperand(val)); ok {
 					states[i].sacc.add(fval)
 					states[i].count++
 					states[i].hasVal = true

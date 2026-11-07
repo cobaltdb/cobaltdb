@@ -729,7 +729,7 @@ func (c *Catalog) evalWindowAggFunc(rows [][]interface{}, colIdx int, entries []
 						if c.windowEntryPassesFilter(we, entries[k], selectCols, table, args) {
 							val := c.evalWindowExprOnRow(we.Args[0], entries[k].row, selectCols, table, args, entries[k].fullRow)
 							if val != nil {
-								if _, ok := toFloat64(val); ok {
+								if _, ok := toFloat64(arithmeticOperand(val)); ok {
 									acc.add(val)
 									count++
 								}
@@ -749,7 +749,7 @@ func (c *Catalog) evalWindowAggFunc(rows [][]interface{}, colIdx int, entries []
 					if c.windowEntryPassesFilter(we, entry, selectCols, table, args) {
 						val := c.evalWindowExprOnRow(we.Args[0], entry.row, selectCols, table, args, entry.fullRow)
 						if val != nil {
-							if _, ok := toFloat64(val); ok {
+							if _, ok := toFloat64(arithmeticOperand(val)); ok {
 								acc.add(val)
 								count++
 							}
@@ -1117,7 +1117,7 @@ func (c *Catalog) evalWindowAggFrame(rows [][]interface{}, colIdx int, entries [
 					continue
 				}
 				if vals[j] != nil {
-					if _, ok := toFloat64(vals[j]); ok {
+					if _, ok := toFloat64(arithmeticOperand(vals[j])); ok {
 						acc.add(vals[j])
 						cnt++
 					}
@@ -1192,7 +1192,7 @@ func (c *Catalog) evalWindowAggPrefixFrame(rows [][]interface{}, colIdx int, ent
 				acc.add(vals[j])
 			case "AVG":
 				if vals[j] != nil {
-					if _, ok := toFloat64(vals[j]); ok {
+					if _, ok := toFloat64(arithmeticOperand(vals[j])); ok {
 						acc.add(vals[j])
 						avgCnt++
 					}

@@ -375,6 +375,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **SUM/AVG of strings and arithmetic on JSON values follow MySQL.**
+  SUM and AVG skipped strings that are not numbers and booleans, so
+  SUM('3x') was 0 and AVG divided by too few rows. They now read the
+  string's leading number (0 when there is none) and TRUE as 1, as MySQL
+  does. `j->'$.flag' + 0` failed with "cannot add non-numeric values" for
+  JSON true/false, null, arrays and objects; these values are now 1, 0
+  and 0.
 - **Numbers written to CHAR/VARCHAR/TEXT columns are stored as text.** The
   column kept the number itself. Since numbers and numeric strings compare
   as numbers, `s = '01'` matched a stored 1, ORDER BY s sorted those rows

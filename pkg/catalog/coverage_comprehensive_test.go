@@ -1034,9 +1034,9 @@ func TestComprehensive_ArithmeticPaths(t *testing.T) {
 	if v, err := multiplyValues([]byte("12a"), "2"); err != nil || fmt.Sprint(v) != "24" {
 		t.Errorf("'12a' * '2' = %v, %v; want 24", v, err)
 	}
-	// Values that are not numbers or strings still fail.
-	if _, err := subtractValues([]interface{}{1}, 1); err == nil {
-		t.Error("Expected error subtracting a list")
+	// A JSON array in a number context is 0, as in MySQL.
+	if v, err := subtractValues([]interface{}{1}, 1); err != nil || fmt.Sprint(v) != "-1" {
+		t.Errorf("[1] - 1 = %v, %v; want -1", v, err)
 	}
 	if _, err := addValues("2024-01-02", 1); err == nil {
 		t.Error("Expected error adding to a date string")
