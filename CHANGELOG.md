@@ -14,7 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   keep their argument's collation. On a case-insensitive column, GROUP BY
   LEFT(s, 3) now puts 'App', 'app' and 'APP' in one group, `UPPER(s) =
   'apple'` matches, DISTINCT of such an expression folds, and ORDER BY of
-  joined and grouped results sorts case-insensitively, as in MySQL. IN
+  joined, grouped and derived results (derived tables, views,
+  information_schema, whose columns are case-insensitive as in MySQL)
+  sorts case-insensitively, as in MySQL. IN
   (SELECT ...), MIN/MAX, UNION and GROUP_CONCAT(DISTINCT) still compare
   byte-wise.
 

@@ -69,3 +69,45 @@ func TestCollationThroughExpressions(t *testing.T) {
 		}
 	}
 }
+
+// ORDER BY over a derived result (a derived table, information_schema)
+// sorted byte-wise even when the column is case-insensitive: 'B2' before
+// 'a2', and PRIMARY before every lower-case index name, which MySQL's
+// case-insensitive information_schema columns sort among them.
+func TestDerivedOrderByFolds(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, q := range []string{
+		"CREATE TABLE f (id INT PRIMARY KEY, s VARCHAR(20) COLLATE utf8mb4_0900_ai_ci, UNIQUE KEY m_s (s), KEY a_id_s (id, s))",
+		"INSERT INTO f VALUES (1,'b'),(2,'A'),(3,'a2'),(4,'B2')",
+	} {
+		if _, err := db.Exec(ctx, q); err != nil {
+			t.Fatal(q, err)
+		}
+	}
+	for _, c := range []struct{ sql, want string }{
+		{"SELECT s FROM (SELECT s FROM f) t ORDER BY s", "A|a2|b|B2"},
+		{"SELECT DISTINCT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_NAME = 'f' ORDER BY INDEX_NAME", "a_id_s|m_s|PRIMARY"},
+	} {
+		rows, err := db.Query(ctx, c.sql)
+		if err != nil {
+			t.Fatal(c.sql, err)
+		}
+		var out []string
+		for rows.Next() {
+			var v interface{}
+			if err := rows.Scan(&v); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, fmt.Sprint(v))
+		}
+		rows.Close()
+		if got := strings.Join(out, "|"); got != c.want {
+			t.Errorf("%s\n got %s\nwant %s", c.sql, got, c.want)
+		}
+	}
+}

@@ -711,8 +711,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     `applyOuterQuery` folds DISTINCT / COUNT(DISTINCT) over them. INSTR,
     LOCATE, POSITION, FIELD, STRCMP and FIND_IN_SET fold their arguments
     when the first and another compare folded (`foldCollatedArguments`,
-    `pkg/query/ast.go`); REPLACE stays case-sensitive, as in MySQL. ORDER BY of joins and grouped queries folds a case-insensitive sort
-    key (`markOrderByFolds`), and single-table DISTINCT/ORDER BY folds
+    `pkg/query/ast.go`); REPLACE stays case-sensitive, as in MySQL. ORDER BY of joins, grouped queries and derived results
+    (`applyOuterQueryProjection`) folds a case-insensitive sort key
+    (`markOrderByFolds`; information_schema columns are utf8mb4_general_ci,
+    as MySQL's are, while some table folds), and single-table DISTINCT/ORDER BY folds
     expression columns too (`markFoldingSelectColsExprs`). Not folded:
     `IN (SELECT ...)`, MIN/MAX, UNION de-duplication, GROUP_CONCAT(DISTINCT)
     and DISTINCT of joins and grouped queries.

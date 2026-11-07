@@ -109,6 +109,15 @@ func (c *Catalog) registerInformationSchemaTables(stmt *query.SelectStmt) (func(
 			cleanup()
 			return nil, err
 		}
+		// MySQL's information_schema columns are case-insensitive
+		// (utf8mb3_general_ci): `ORDER BY CONSTRAINT_NAME` sorts PRIMARY
+		// between other names, not before every lower-case one.
+		if rs.collations == nil {
+			rs.collations = make([]string, len(rs.columns))
+			for i := range rs.collations {
+				rs.collations[i] = "utf8mb4_general_ci"
+			}
+		}
 		cleanups = append(cleanups, c.setLocalCTEResult(ref.Name, rs))
 	}
 	return cleanup, nil

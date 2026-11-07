@@ -2815,8 +2815,9 @@ func (cat *Catalog) applyOuterQueryProjection(stmt *query.SelectStmt, filteredRo
 		hiddenViewOrderByCols++
 	}
 
-	// Apply ORDER BY
+	// Apply ORDER BY (a case-insensitive derived column sorts folded)
 	if len(stmt.OrderBy) > 0 {
+		cat.markOrderByFolds(stmt, selectCols, columns)
 		resultRows = cat.applyOrderBy(resultRows, selectCols, stmt.OrderBy)
 	}
 
