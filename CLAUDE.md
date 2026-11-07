@@ -510,6 +510,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   as the smallest value; NULLS FIRST/LAST override it). An ORDER BY
   <indexed text column> ASC walk therefore needs a column without NULLs
   (NOT NULL, or an index with an entry per row).
+- **Aggregates over no rows** — an aggregate query without GROUP BY
+  returns one row for empty input; its non-aggregate items are evaluated
+  on an all-NULL row (`fillEmptyAggregateConstants` for single-table and
+  join queries, the empty group of `applyOuterQueryAggregates`), so
+  constants keep their value as in MySQL.
 - **WITH ROLLUP** — `SelectStmt.Rollup`; `selectRollup`
   (`catalog_rollup.go`, called first in `selectLockedInternal`) runs the
   SELECT once per GROUP BY prefix, rolled-up group expressions outside

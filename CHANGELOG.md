@@ -268,6 +268,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **Aggregates over no rows keep their constant columns.** An aggregate
+  query without GROUP BY returns one row even when nothing matches, but its
+  non-aggregate items were NULL there, constants included: `SELECT 'q', 8,
+  COUNT(*) FROM o WHERE ...` returned NULL, NULL, 0, and an INSERT ...
+  SELECT of it stored the NULLs. They are now evaluated with every column
+  NULL, as in MySQL ('q', 8, 0; a column reference stays NULL), for
+  single-table, joined and derived-table queries.
+
 - **Procedure parameters work inside subqueries.** A stored procedure's
   parameters and variables were substituted only in the top-level WHERE,
   SET and VALUES of its statements; inside a subquery, a derived table, a

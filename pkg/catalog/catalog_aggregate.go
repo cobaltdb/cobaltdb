@@ -187,6 +187,37 @@ func (c *Catalog) computeAggregatesWithGroupBy(table *TableDef, stmt *query.Sele
 	return returnColumns, resultRows, nil
 }
 
+// fillEmptyAggregateConstants sets the non-aggregate items of the one row
+// an aggregate query without GROUP BY returns for no input rows: MySQL
+// evaluates them with every column NULL, so `SELECT 'q', 8, COUNT(*) ...`
+// gives 'q', 8, 0 and a column reference gives NULL. They were all NULL,
+// and INSERT ... SELECT wrote NULL constants. Items are matched to
+// stmt.Columns by position (not with a * in the list); an item that fails
+// to evaluate stays NULL.
+func fillEmptyAggregateConstants(c *Catalog, stmt *query.SelectStmt, selectCols []selectColInfo, row []interface{}, cols []ColumnDef, args []interface{}) {
+	for _, e := range stmt.Columns {
+		if _, star := e.(*query.StarExpr); star {
+			return
+		}
+	}
+	nullRow := make([]interface{}, len(cols))
+	for i, ci := range selectCols {
+		if i >= len(stmt.Columns) || i >= len(row) {
+			return
+		}
+		if ci.isAggregate || ci.hasEmbeddedAgg || ci.isWindow || row[i] != nil {
+			continue
+		}
+		expr := stmt.Columns[i]
+		if a, ok := expr.(*query.AliasExpr); ok {
+			expr = a.Expr
+		}
+		if v, err := evaluateExpression(c, nullRow, cols, expr, args); err == nil {
+			row[i] = v
+		}
+	}
+}
+
 // computeEmptyGroupResult returns a single result row for aggregate queries on empty tables.
 func (c *Catalog) computeEmptyGroupResult(groups map[string][][]interface{}, stmt *query.SelectStmt, selectCols []selectColInfo, table *TableDef, args []interface{}) ([][]interface{}, error) {
 	if len(groups) > 0 || len(stmt.GroupBy) > 0 || len(selectCols) == 0 {
@@ -215,6 +246,7 @@ func (c *Catalog) computeEmptyGroupResult(groups map[string][][]interface{}, stm
 	if !hasAggregate {
 		return nil, nil
 	}
+	fillEmptyAggregateConstants(c, stmt, selectCols, resultRow, table.Columns, args)
 	if stmt.Having != nil {
 		havingMatched, err := evaluateHaving(c, resultRow, selectCols, table.Columns, stmt.Having, args)
 		if err != nil {

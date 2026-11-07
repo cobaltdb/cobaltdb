@@ -1121,6 +1121,7 @@ func (c *Catalog) executeSelectWithJoinAndGroupBy(stmt *query.SelectStmt, args [
 			}
 		}
 		if hasAggregate {
+			fillEmptyAggregateConstants(c, stmt, selectCols, emptyRow, allColumns, args)
 			resultRows = [][]interface{}{emptyRow}
 		}
 	}
@@ -2540,9 +2541,15 @@ func (cat *Catalog) applyOuterQueryAggregates(stmt *query.SelectStmt, filteredRo
 					return nil, nil, err
 				}
 				resultRow[i] = val
-			} else if len(group.rows) > 0 {
-				// Non-aggregate column: use value from first row in group
-				val, err := evaluateExpression(cat, group.rows[0], columns, actual, args)
+			} else {
+				// Non-aggregate column: its value in the group's first row;
+				// with no rows (an aggregate over nothing), every column is
+				// NULL and constants keep their value, as in MySQL.
+				src := make([]interface{}, len(columns))
+				if len(group.rows) > 0 {
+					src = group.rows[0]
+				}
+				val, err := evaluateExpression(cat, src, columns, actual, args)
 				if err == nil {
 					resultRow[i] = val
 				}
