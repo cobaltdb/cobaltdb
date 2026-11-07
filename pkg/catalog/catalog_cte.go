@@ -233,7 +233,9 @@ func (c *Catalog) executeCTEUnion(stmt *query.UnionStmt, args []interface{}) ([]
 		return nil, nil, fmt.Errorf("each set operation query must have the same number of columns: left has %d, right has %d", len(leftCols), len(rightCols))
 	}
 
-	// Combine results based on set operation type
+	// Combine results based on set operation type, comparing rows under
+	// their columns' collations.
+	folds := c.setOpFolds(stmt)
 	var allRows [][]interface{}
 
 	switch stmt.Op {
@@ -242,11 +244,11 @@ func (c *Catalog) executeCTEUnion(stmt *query.UnionStmt, args []interface{}) ([]
 		// a row as often as the side with fewer copies has it.
 		rightCount := make(map[string]int)
 		for _, row := range rightRows {
-			rightCount[rowKeyForDedup(row)]++
+			rightCount[rowKeyForDedup(FoldRowForCompare(row, folds))]++
 		}
 		seen := make(map[string]bool)
 		for _, row := range leftRows {
-			key := rowKeyForDedup(row)
+			key := rowKeyForDedup(FoldRowForCompare(row, folds))
 			if rightCount[key] == 0 {
 				continue
 			}
@@ -263,11 +265,11 @@ func (c *Catalog) executeCTEUnion(stmt *query.UnionStmt, args []interface{}) ([]
 		// removes one left copy per right copy.
 		rightCount := make(map[string]int)
 		for _, row := range rightRows {
-			rightCount[rowKeyForDedup(row)]++
+			rightCount[rowKeyForDedup(FoldRowForCompare(row, folds))]++
 		}
 		seen := make(map[string]bool)
 		for _, row := range leftRows {
-			key := rowKeyForDedup(row)
+			key := rowKeyForDedup(FoldRowForCompare(row, folds))
 			if stmt.All {
 				if rightCount[key] > 0 {
 					rightCount[key]--
@@ -289,14 +291,14 @@ func (c *Catalog) executeCTEUnion(stmt *query.UnionStmt, args []interface{}) ([]
 			seen := make(map[string]bool)
 			allRows = make([][]interface{}, 0, len(leftRows)+len(rightRows))
 			for _, row := range leftRows {
-				key := rowKeyForDedup(row)
+				key := rowKeyForDedup(FoldRowForCompare(row, folds))
 				if !seen[key] {
 					seen[key] = true
 					allRows = append(allRows, row)
 				}
 			}
 			for _, row := range rightRows {
-				key := rowKeyForDedup(row)
+				key := rowKeyForDedup(FoldRowForCompare(row, folds))
 				if !seen[key] {
 					seen[key] = true
 					allRows = append(allRows, row)
@@ -308,7 +310,7 @@ func (c *Catalog) executeCTEUnion(stmt *query.UnionStmt, args []interface{}) ([]
 	// The set operation's own ORDER BY / LIMIT / OFFSET (parsed onto the
 	// UnionStmt) were ignored here, so a derived table or CTE such as
 	// (SELECT ... UNION SELECT ... ORDER BY 1 LIMIT 1) returned every row.
-	allRows, err = applySetOpOrderLimit(allRows, leftCols, stmt, args)
+	allRows, err = applySetOpOrderLimit(allRows, leftCols, stmt, args, folds)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -433,7 +435,7 @@ func (c *Catalog) executeRecursiveCTE(name string, nameLower string, cteColumns 
 
 // applySetOpOrderLimit sorts rows by a set operation's ORDER BY (result
 // column names or positions) and applies its OFFSET and LIMIT.
-func applySetOpOrderLimit(rows [][]interface{}, columns []string, stmt *query.UnionStmt, args []interface{}) ([][]interface{}, error) {
+func applySetOpOrderLimit(rows [][]interface{}, columns []string, stmt *query.UnionStmt, args []interface{}, folds []bool) ([][]interface{}, error) {
 	if len(stmt.OrderBy) > 0 {
 		idx := make([]int, len(stmt.OrderBy))
 		for n, ob := range stmt.OrderBy {
@@ -472,7 +474,7 @@ func applySetOpOrderLimit(rows [][]interface{}, columns []string, stmt *query.Un
 					}
 					return (a == nil) == nullsFirst
 				}
-				if cmp := compareValues(a, b); cmp != 0 {
+				if cmp := compareValues(FoldValueForCompare(a, idx[n], folds), FoldValueForCompare(b, idx[n], folds)); cmp != 0 {
 					return (cmp < 0) != ob.Desc
 				}
 			}

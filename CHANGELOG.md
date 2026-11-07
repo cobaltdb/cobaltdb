@@ -361,6 +361,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **UNION, INTERSECT and EXCEPT compare under the columns' collation.**
+  Over case-insensitive columns 'Apple' and 'APPLE' were distinct rows,
+  so UNION returned both, INTERSECT missed matches, EXCEPT kept rows the
+  other side had, and the set operation's ORDER BY sorted upper case
+  first. Rows now compare and sort folded, as in MySQL (the first row met
+  is kept), at the top level and in derived tables and CTEs.
 - **DATETIME columns store and compare dates as MySQL does.** A date
   written to a DATETIME or TIMESTAMP column was stored as given
   (`'2024-01-31'`, `'2024-2-1 5:6:7'`); MySQL stores `'2024-01-31

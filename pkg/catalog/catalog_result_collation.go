@@ -253,3 +253,68 @@ func outerColumnFolds(stmt *query.SelectStmt, columns []ColumnDef) []bool {
 	}
 	return folds
 }
+
+// Set operations compare rows under their columns' collations: MySQL's
+// UNION, INTERSECT and EXCEPT see 'Apple' and 'APPLE' of case-insensitive
+// columns as one row (keeping the first one met), and their ORDER BY sorts
+// them folded. The rows used to be compared byte-wise.
+
+// setOpFolds reports, per result column of a set operation, whether its
+// collation folds; nil when none does.
+func (c *Catalog) setOpFolds(stmt query.Statement) []bool {
+	colls := c.resultCollations(stmt)
+	var folds []bool
+	for i, coll := range colls {
+		if collationFolds(coll) {
+			if folds == nil {
+				folds = make([]bool, len(colls))
+			}
+			folds[i] = true
+		}
+	}
+	return folds
+}
+
+// SetOperationFolds is setOpFolds for the engine's top-level set
+// operations.
+func (c *Catalog) SetOperationFolds(stmt query.Statement) []bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.setOpFolds(stmt)
+}
+
+// FoldRowForCompare returns row with the string values of folding columns
+// folded, for a set operation's de-duplication key and sort comparisons;
+// row itself when no column folds.
+func FoldRowForCompare(row []interface{}, folds []bool) []interface{} {
+	if folds == nil {
+		return row
+	}
+	out := make([]interface{}, len(row))
+	copy(out, row)
+	for i := range out {
+		if i < len(folds) && folds[i] && out[i] != nil {
+			if ps, isPtr := out[i].(*string); isPtr && ps == nil {
+				continue
+			}
+			if s, ok := toString(out[i]); ok {
+				out[i] = foldString(s)
+			}
+		}
+	}
+	return out
+}
+
+// FoldValueForCompare folds v when column i of a set operation folds.
+func FoldValueForCompare(v interface{}, i int, folds []bool) interface{} {
+	if v == nil || i >= len(folds) || !folds[i] {
+		return v
+	}
+	if ps, isPtr := v.(*string); isPtr && ps == nil {
+		return v
+	}
+	if s, ok := toString(v); ok {
+		return foldString(s)
+	}
+	return v
+}

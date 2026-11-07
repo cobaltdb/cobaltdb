@@ -1347,6 +1347,9 @@ func (db *DB) executeUnionOnce(ctx context.Context, stmt *query.UnionStmt, args 
 			"set operation", len(leftRows.columns), len(rightRows.columns))
 	}
 
+	// Rows compare under their columns' collations (case-insensitive
+	// columns de-duplicate and sort folded, as in MySQL).
+	folds := db.catalog.SetOperationFolds(stmt)
 	var combined [][]interface{}
 
 	switch stmt.Op {
@@ -1361,7 +1364,7 @@ func (db *DB) executeUnionOnce(ctx context.Context, stmt *query.UnionStmt, args 
 			seen := make(map[string]bool)
 			var unique [][]interface{}
 			for _, row := range combined {
-				key := normalizeRowKey(row)
+				key := normalizeRowKey(catalog.FoldRowForCompare(row, folds))
 				if !seen[key] {
 					seen[key] = true
 					unique = append(unique, row)
@@ -1374,7 +1377,7 @@ func (db *DB) executeUnionOnce(ctx context.Context, stmt *query.UnionStmt, args 
 		// INTERSECT: only rows that appear in both sides
 		rightSet := make(map[string]int)
 		for _, row := range rightRows.rows {
-			key := normalizeRowKey(row)
+			key := normalizeRowKey(catalog.FoldRowForCompare(row, folds))
 			rightSet[key]++
 		}
 
@@ -1383,7 +1386,7 @@ func (db *DB) executeUnionOnce(ctx context.Context, stmt *query.UnionStmt, args 
 			leftCount := make(map[string]int)
 			leftByKey := make(map[string][][]interface{})
 			for _, row := range leftRows.rows {
-				key := normalizeRowKey(row)
+				key := normalizeRowKey(catalog.FoldRowForCompare(row, folds))
 				leftCount[key]++
 				leftByKey[key] = append(leftByKey[key], row)
 			}
@@ -1403,7 +1406,7 @@ func (db *DB) executeUnionOnce(ctx context.Context, stmt *query.UnionStmt, args 
 			// INTERSECT: deduplicated intersection
 			seen := make(map[string]bool)
 			for _, row := range leftRows.rows {
-				key := normalizeRowKey(row)
+				key := normalizeRowKey(catalog.FoldRowForCompare(row, folds))
 				if rightSet[key] > 0 && !seen[key] {
 					seen[key] = true
 					combined = append(combined, row)
@@ -1415,14 +1418,14 @@ func (db *DB) executeUnionOnce(ctx context.Context, stmt *query.UnionStmt, args 
 		// EXCEPT: rows in left that are NOT in right
 		rightSet := make(map[string]int)
 		for _, row := range rightRows.rows {
-			key := normalizeRowKey(row)
+			key := normalizeRowKey(catalog.FoldRowForCompare(row, folds))
 			rightSet[key]++
 		}
 
 		if stmt.All {
 			// EXCEPT ALL: subtract right counts from left
 			for _, row := range leftRows.rows {
-				key := normalizeRowKey(row)
+				key := normalizeRowKey(catalog.FoldRowForCompare(row, folds))
 				if rightSet[key] > 0 {
 					rightSet[key]--
 				} else {
@@ -1433,7 +1436,7 @@ func (db *DB) executeUnionOnce(ctx context.Context, stmt *query.UnionStmt, args 
 			// EXCEPT: deduplicated difference
 			seen := make(map[string]bool)
 			for _, row := range leftRows.rows {
-				key := normalizeRowKey(row)
+				key := normalizeRowKey(catalog.FoldRowForCompare(row, folds))
 				if rightSet[key] == 0 && !seen[key] {
 					seen[key] = true
 					combined = append(combined, row)
@@ -1444,7 +1447,7 @@ func (db *DB) executeUnionOnce(ctx context.Context, stmt *query.UnionStmt, args 
 
 	// Apply ORDER BY if present
 	if len(stmt.OrderBy) > 0 {
-		if err := db.applyUnionOrderBy(combined, columns, stmt.OrderBy); err != nil {
+		if err := db.applyUnionOrderBy(combined, columns, stmt.OrderBy, folds); err != nil {
 			return nil, err
 		}
 	}
@@ -1559,7 +1562,7 @@ func normalizeRowKey(row []interface{}) string {
 // value, so UNION ... ORDER BY put NULLs first in ascending order. An ORDER BY
 // term that names no result column, or a position outside the result, is an
 // error instead of being skipped.
-func (db *DB) applyUnionOrderBy(rows [][]interface{}, columns []string, orderBy []*query.OrderByExpr) error {
+func (db *DB) applyUnionOrderBy(rows [][]interface{}, columns []string, orderBy []*query.OrderByExpr, folds []bool) error {
 	idx := make([]int, len(orderBy))
 	for n, ob := range orderBy {
 		colIdx := -1
@@ -1602,7 +1605,7 @@ func (db *DB) applyUnionOrderBy(rows [][]interface{}, columns []string, orderBy 
 				}
 				return (a == nil) == nullsFirst
 			}
-			cmp := db.compareUnionValues(a, b)
+			cmp := db.compareUnionValues(catalog.FoldValueForCompare(a, colIdx, folds), catalog.FoldValueForCompare(b, colIdx, folds))
 			if cmp != 0 {
 				if ob.Desc {
 					return cmp > 0

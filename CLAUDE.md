@@ -741,8 +741,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     as MySQL's are, while some table folds), and single-table DISTINCT/ORDER BY folds
     expression columns too (`markFoldingSelectColsExprs`). MIN/MAX of a case-insensitive argument compare folded and return
     the value found (`minMaxCompare`; single-table fast path, grouped,
-    joined and derived aggregates). Not folded: `IN (SELECT ...)`, window
-    MIN/MAX, UNION de-duplication, GROUP_CONCAT(DISTINCT) and DISTINCT of
+    joined and derived aggregates). Set operations (UNION/INTERSECT/EXCEPT and their ORDER BY, top-level
+    `DB.executeUnion` and derived `executeCTEUnion`) compare and sort the
+    columns that fold folded (`setOpFolds`, from the first branch's
+    `resultCollations`; `FoldRowForCompare`), keeping the first row met.
+    Not folded: `IN (SELECT ...)`, window
+    MIN/MAX, GROUP_CONCAT(DISTINCT) and DISTINCT of
     joins and grouped queries.
     `Options.DefaultCollation` (server `-default-collation`, `[storage]
     default_collation`; `Catalog.SetDefaultCollation`) is the default of
