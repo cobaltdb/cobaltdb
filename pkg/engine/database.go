@@ -56,6 +56,7 @@ type PanicRecovery struct {
 
 // DB represents a CobaltDB database instance
 type DB struct {
+	systemTZ *time.Location // the zone of time_zone SYSTEM (time_zone.go)
 	path     string
 	backend  storage.Backend
 	pool     *storage.BufferPool
@@ -374,6 +375,7 @@ var commitWindowPanicHook func()
 func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement, args []interface{}) (result Result, err error) {
 	start := time.Now()
 	defer func() { err = nameMissingObject(stmt, err) }()
+	defer db.bindStatementClock(ctx)() // NOW() in the session's zone (time_zone.go)
 	if sess := sessionFrom(ctx); sess != nil {
 		if !sess.ForeignKeyChecks() {
 			defer db.catalog.DisableForeignKeyChecks()()
@@ -891,6 +893,11 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 				if err != nil {
 					return Result{}, err
 				}
+				if systemVarName(strings.ReplaceAll(a.Name, " ", "")) == "TIME_ZONE" {
+					if _, err := ParseTimeZone(fmt.Sprint(v), db.systemLocation()); err != nil || v == nil {
+						return Result{}, fmt.Errorf("Unknown or incorrect time zone: '%v'", v) //nolint:staticcheck // MySQL's message (1298)
+					}
+				}
 				sess.assign(a.Name, v)
 			}
 		}
@@ -974,6 +981,7 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 // executions pass "".
 
 func (db *DB) query(ctx context.Context, sqlText string, stmt query.Statement, args []interface{}) (*Rows, error) {
+	defer db.bindStatementClock(ctx)() // NOW() in the session's zone (time_zone.go)
 	if sess := sessionFrom(ctx); sess != nil {
 		defer db.catalog.BindSchemaView(sess.Database(), sess.tableVisibility())()
 	}

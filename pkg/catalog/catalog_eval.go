@@ -108,16 +108,16 @@ var scalarFunctionHandlers = map[string]functionHandler{
 	"TIME":     timeFunc,
 	"DATETIME": dateTimeFunc("2006-01-02 15:04:05"),
 	"NOW": func(args []interface{}) (interface{}, error) {
-		return time.Now().Format("2006-01-02 15:04:05"), nil
+		return clockNow().Format("2006-01-02 15:04:05"), nil
 	},
 	"CURRENT_TIMESTAMP": func(args []interface{}) (interface{}, error) {
-		return time.Now().Format("2006-01-02 15:04:05"), nil
+		return clockNow().Format("2006-01-02 15:04:05"), nil
 	},
 	"CURRENT_TIME": func(args []interface{}) (interface{}, error) {
-		return time.Now().Format("15:04:05"), nil
+		return clockNow().Format("15:04:05"), nil
 	},
 	"CURRENT_DATE": func(args []interface{}) (interface{}, error) {
-		return time.Now().Format("2006-01-02"), nil
+		return clockNow().Format("2006-01-02"), nil
 	},
 	"STRFTIME": func(args []interface{}) (interface{}, error) {
 		if len(args) < 2 || args[0] == nil || args[1] == nil {

@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Session time zones; NOW() follows time_zone (UTC by default).**
+  `SET time_zone` was accepted and ignored (`@@time_zone` stayed SYSTEM),
+  and NOW()/CURRENT_TIMESTAMP/CURDATE()/CURTIME() read the host's local
+  time while UNIX_TIMESTAMP, FROM_UNIXTIME and the reported
+  system_time_zone were UTC, so on a host outside UTC the two disagreed
+  and frameworks that set the session zone (Laravel sends `SET
+  time_zone='+00:00'`) stored shifted timestamps. Now `SET time_zone =
+  '+03:00' | 'Europe/Istanbul' | 'SYSTEM'` is validated (1298) and gives
+  the session's NOW(), CURRENT_TIMESTAMP defaults, SYSDATE(),
+  UNIX_TIMESTAMP(datetime) and FROM_UNIXTIME its zone; NOW() is the
+  statement's start time. SYSTEM is UTC unless `Options.DefaultTimeZone`
+  (server `-default-time-zone`, `[storage] default_time_zone`) says
+  otherwise: **on a host outside UTC, NOW() now returns UTC by default**
+  (set `-default-time-zone` to the local zone for the previous behavior).
+  TIMESTAMP columns are not converted between zones.
+
 - **CALL returns no result set for OUT parameters over the MySQL
   protocol**, as in MySQL; clients read them through the `@variable` given
   for them. The embedded API (no session) still returns them as one row.

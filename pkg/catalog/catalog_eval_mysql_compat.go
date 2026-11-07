@@ -43,7 +43,7 @@ func mysqlCompatDateArg(args []interface{}) (time.Time, bool) {
 		if len(args) > 0 {
 			return time.Time{}, false
 		}
-		return time.Now(), true
+		return clockNow(), true
 	}
 	t, ok := parseFlexibleTime(ValueToStringKey(args[0]))
 	if !ok {
@@ -316,10 +316,10 @@ var mysqlCompatHandlers = map[string]functionHandler{
 	// ---- date / time ----
 
 	"CURDATE": func(args []interface{}) (interface{}, error) {
-		return time.Now().Format("2006-01-02"), nil
+		return clockNow().Format("2006-01-02"), nil
 	},
 	"CURTIME": func(args []interface{}) (interface{}, error) {
-		return time.Now().Format("15:04:05"), nil
+		return clockNow().Format("15:04:05"), nil
 	},
 
 	// a DIV b: integer division, truncated toward zero. A zero divisor is
@@ -408,6 +408,10 @@ var mysqlCompatHandlers = map[string]functionHandler{
 		if !ok {
 			return nil, nil
 		}
+		if len(args) > 0 {
+			// A date-time is read in the session's time zone.
+			t = time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), clockLocation())
+		}
 		return t.Unix(), nil
 	},
 
@@ -419,9 +423,9 @@ var mysqlCompatHandlers = map[string]functionHandler{
 		if !ok {
 			return nil, nil
 		}
-		// UTC, like UNIX_TIMESTAMP and the reported system_time_zone (it
-		// used the server's local zone, so the two did not round-trip).
-		t := time.Unix(int64(secs), 0).UTC()
+		// In the session's time zone (UTC unless SET time_zone), like
+		// UNIX_TIMESTAMP, so the two round-trip.
+		t := time.Unix(int64(secs), 0).In(clockLocation())
 		if len(args) >= 2 && args[1] != nil {
 			return applyMySQLDateFormat(ValueToStringKey(args[1]), t), nil
 		}

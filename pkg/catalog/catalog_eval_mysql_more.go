@@ -574,7 +574,7 @@ var mysqlMoreHandlers = map[string]functionHandler{
 		return out.Format("2006-01-02 15:04:05"), nil
 	},
 	"SYSDATE": func(args []interface{}) (interface{}, error) {
-		return time.Now().Format("2006-01-02 15:04:05"), nil
+		return time.Now().In(clockLocation()).Format("2006-01-02 15:04:05"), nil
 	},
 	"FORMAT": func(args []interface{}) (interface{}, error) {
 		if len(args) < 2 || args[0] == nil || args[1] == nil {

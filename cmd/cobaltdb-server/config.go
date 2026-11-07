@@ -40,6 +40,7 @@ type configFileValues struct {
 
 	// Engine settings applied by applyConfigEngineOptions.
 	DefaultCollation string
+	DefaultTimeZone  string
 	// CheckpointInterval is [storage] checkpoint_interval.
 	CheckpointInterval time.Duration
 	SyncMode           string
@@ -60,7 +61,7 @@ var knownConfigKeys = map[string]map[string]bool{
 	"server": {"host": true, "port": true, "max_connections": true, "connection_timeout": true,
 		"query_timeout": true, "tls_enabled": true, "tls_cert_file": true, "tls_key_file": true},
 	"mysql":      {"mysql_enabled": true, "mysql_host": true, "mysql_port": true, "mysql_auth_plugin": true, "max_allowed_packet": true, "wait_timeout": true},
-	"storage":    {"data_dir": true, "cache_size": true, "sync_mode": true, "encryption_key_file": true, "default_collation": true, "checkpoint_interval": true},
+	"storage":    {"data_dir": true, "cache_size": true, "sync_mode": true, "encryption_key_file": true, "default_collation": true, "default_time_zone": true, "checkpoint_interval": true},
 	"security":   {"auth_enabled": true, "rls_enabled": true, "audit_enabled": true, "audit_log_file": true, "audit_format": true},
 	"monitoring": {"metrics_port": true, "slow_query_enabled": true, "slow_query_threshold": true},
 	"logging":    {"log_format": true},
@@ -216,6 +217,13 @@ func loadConfigFile(path string) (*configFileValues, error) {
 			cv.DefaultCollation = v
 		}
 	}
+	if v, ok := vals[entry{"storage", "default_time_zone"}]; ok {
+		if _, err := engine.ParseTimeZone(v, nil); err != nil {
+			badValue("storage", "default_time_zone", v, err)
+		} else {
+			cv.DefaultTimeZone = v
+		}
+	}
 	if v, ok := vals[entry{"storage", "sync_mode"}]; ok {
 		switch strings.ToLower(v) {
 		case "full", "normal":
@@ -275,6 +283,9 @@ func applyConfigEngineOptions(cv *configFileValues, opts *engine.Options) error 
 	}
 	if cv.DefaultCollation != "" {
 		opts.DefaultCollation = cv.DefaultCollation
+	}
+	if cv.DefaultTimeZone != "" {
+		opts.DefaultTimeZone = cv.DefaultTimeZone
 	}
 	if cv.CheckpointInterval > 0 {
 		opts.Maintenance.CheckpointInterval = cv.CheckpointInterval

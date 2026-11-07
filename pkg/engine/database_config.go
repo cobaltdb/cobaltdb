@@ -186,6 +186,11 @@ type Options struct {
 	// string comparison, e.g. for tables created by ORMs.
 	DefaultCollation string
 
+	// DefaultTimeZone is the zone a session's time_zone SYSTEM stands for
+	// (MySQL's --default-time-zone): "" or "UTC", an offset ("+03:00") or a
+	// zone name ("Europe/Istanbul"). NOW() and CURRENT_TIMESTAMP read it.
+	DefaultTimeZone string
+
 	// Deprecated: use CoreStorage.InMemory.
 	InMemory bool
 	// Deprecated: use CoreStorage.PageSize.

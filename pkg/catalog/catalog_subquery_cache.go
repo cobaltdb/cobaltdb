@@ -67,16 +67,21 @@ func (c *Catalog) bindSubqueryCache() func() {
 // results and IN list sets (EvalInList) instead of evaluating every IN
 // list item for each row. A goroutine that has a cache keeps it.
 func (c *Catalog) lendSubqueryCache() func() func() {
+	clock := lendClock() // the statement clock goes along (catalog_clock.go)
 	v, ok := c.subqueryCaches.Load(goroutineID())
 	if !ok {
-		return func() func() { return func() {} }
+		return clock
 	}
 	return func() func() {
+		releaseClock := clock()
 		gid := goroutineID()
 		if _, has := c.subqueryCaches.LoadOrStore(gid, v); has {
-			return func() {}
+			return releaseClock
 		}
-		return func() { c.subqueryCaches.Delete(gid) }
+		return func() {
+			c.subqueryCaches.Delete(gid)
+			releaseClock()
+		}
 	}
 }
 

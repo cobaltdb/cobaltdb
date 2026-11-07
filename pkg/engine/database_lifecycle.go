@@ -416,7 +416,9 @@ func Open(path string, opts *Options) (*DB, error) {
 	// Initialize metrics collector
 	collector := metrics.NewCollector(0) // Use default interval
 
+	systemTZ, _ := ParseTimeZone(opts.DefaultTimeZone, time.UTC) // validated above
 	db := &DB{
+		systemTZ:     systemTZ,
 		path:         path,
 		backend:      backend,
 		options:      opts,
@@ -518,6 +520,10 @@ func Open(path string, opts *Options) (*DB, error) {
 
 func validateOptions(opts *Options) error {
 	const maxEngineConnections = 100000
+
+	if _, err := ParseTimeZone(opts.DefaultTimeZone, time.UTC); err != nil {
+		return fmt.Errorf("default time zone: %w", err)
+	}
 
 	if opts.CoreStorage.CacheSize <= 0 {
 		return fmt.Errorf("cache size must be positive: %d", opts.CoreStorage.CacheSize)

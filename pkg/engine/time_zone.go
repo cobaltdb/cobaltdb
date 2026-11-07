@@ -1,0 +1,91 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+	_ "time/tzdata" // named zones (Europe/Istanbul) without system tzdata
+
+	"github.com/cobaltdb/cobaltdb/pkg/catalog"
+)
+
+// Session time zones (MySQL's time_zone). SET time_zone = '+03:00' |
+// 'Europe/Istanbul' | 'SYSTEM' gives the session's NOW(), CURDATE(),
+// CURRENT_TIMESTAMP defaults, UNIX_TIMESTAMP(datetime) and FROM_UNIXTIME
+// that zone (catalog.BindClock, bound per statement in DB.execute and
+// DB.query). SYSTEM is Options.DefaultTimeZone, UTC by default - the
+// system_time_zone the server reports. TIMESTAMP columns are stored and
+// returned as written, not converted between zones.
+
+// ParseTimeZone reads a MySQL time zone: SYSTEM (system, nil for UTC),
+// an offset [+-]HH:MM, or a zone name.
+func ParseTimeZone(name string, system *time.Location) (*time.Location, error) {
+	n := strings.TrimSpace(name)
+	if system == nil {
+		system = time.UTC
+	}
+	switch {
+	case n == "" || strings.EqualFold(n, "SYSTEM"):
+		return system, nil
+	case strings.EqualFold(n, "UTC"):
+		return time.UTC, nil
+	case (n[0] == '+' || n[0] == '-') && strings.Contains(n, ":"):
+		parts := strings.SplitN(n[1:], ":", 2)
+		h, err1 := strconv.Atoi(parts[0])
+		m, err2 := strconv.Atoi(parts[1])
+		if err1 != nil || err2 != nil || h > 14 || m > 59 || (h == 14 && m > 0) {
+			break
+		}
+		secs := h*3600 + m*60
+		if n[0] == '-' {
+			if h > 13 || (h == 13 && m > 59) {
+				break
+			}
+			secs = -secs
+		}
+		return time.FixedZone(n, secs), nil
+	default:
+		if loc, err := time.LoadLocation(n); err == nil {
+			return loc, nil
+		}
+	}
+	return nil, fmt.Errorf("Unknown or incorrect time zone: '%s'", name) //nolint:staticcheck // MySQL's message (1298)
+}
+
+// systemLocation is the zone SYSTEM stands for.
+func (db *DB) systemLocation() *time.Location {
+	if db.systemTZ != nil {
+		return db.systemTZ
+	}
+	return time.UTC
+}
+
+// statementLocation is the time zone of ctx's session.
+func (db *DB) statementLocation(ctx context.Context) *time.Location {
+	if sess := sessionFrom(ctx); sess != nil {
+		if name, ok := sess.timeZone(); ok {
+			if loc, err := ParseTimeZone(name, db.systemLocation()); err == nil {
+				return loc
+			}
+		}
+	}
+	return db.systemLocation()
+}
+
+// bindStatementClock binds the statement clock for ctx's session.
+func (db *DB) bindStatementClock(ctx context.Context) func() {
+	return catalog.BindClock(db.statementLocation(ctx))
+}
+
+// timeZone is the session's SET time_zone value.
+func (s *Session) timeZone() (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v, ok := s.systemVars["TIME_ZONE"]
+	if !ok || v == nil {
+		return "", false
+	}
+	return fmt.Sprint(v), true
+}

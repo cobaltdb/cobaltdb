@@ -135,6 +135,13 @@ func (s *Session) doubleQuotesAreStrings() bool {
 // variable) restores the default (on) rather than turning either switch
 // off.
 func (s *Session) setSwitchLocked(name string, v interface{}) {
+	if name == "TIME_ZONE" {
+		if s.systemVars == nil {
+			s.systemVars = make(map[string]interface{})
+		}
+		s.systemVars["TIME_ZONE"] = fmt.Sprint(v)
+		return
+	}
 	if name == "SQL_MODE" {
 		mode := ""
 		if v != nil {
@@ -284,7 +291,7 @@ func (db *DB) setAssignmentValue(ctx context.Context, a *query.SetAssignment) (i
 	if id, ok := a.Value.(*query.Identifier); ok && !strings.HasPrefix(a.Name, "@") && !strings.HasPrefix(id.Name, "@") {
 		return id.Name, nil
 	}
-	if n := systemVarName(strings.ReplaceAll(a.Name, " ", "")); !isUserVariable(a.Name) && n != "FOREIGN_KEY_CHECKS" && n != "AUTOCOMMIT" && n != "SQL_MODE" {
+	if n := systemVarName(strings.ReplaceAll(a.Name, " ", "")); !isUserVariable(a.Name) && n != "FOREIGN_KEY_CHECKS" && n != "AUTOCOMMIT" && n != "SQL_MODE" && n != "TIME_ZONE" {
 		return nil, nil // other system variables are accepted and ignored
 	}
 	rows, err := db.query(ctx, "", &query.SelectStmt{Columns: []query.Expression{a.Value}}, nil)

@@ -706,6 +706,14 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `COLLATION_CHARACTER_SET_APPLICABILITY` list the common utf8mb4
   collations plus every declared one (`reportedCollations`), so joins on
   TABLE_COLLATION keep every table; `KEYWORDS` is `query.Keywords()`.
+- **Time zones** — the statement clock (`catalog.BindClock`,
+  `catalog_clock.go`, bound in `DB.execute`/`DB.query` by
+  `bindStatementClock`, lent to parallel workers with the subquery cache)
+  gives NOW()-family functions the statement's start time in the session's
+  zone (`SET time_zone`, `Session.timeZone`, `engine.ParseTimeZone`;
+  SYSTEM is `Options.DefaultTimeZone`, UTC by default), and
+  UNIX_TIMESTAMP/FROM_UNIXTIME read date-times in it. Unbound code uses
+  UTC. TIMESTAMP columns are stored and returned as written.
 - **Truth values** — a condition's value is true when it is a non-zero
   number; a string counts by the number at its start (`stringTruthy`:
   '0', 'abc' and '' are false), as in MySQL; `toBool` and `evaluateWhere`
