@@ -361,6 +361,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **DISTINCT of joins and grouped queries, and GROUP_CONCAT, fold
+  case-insensitive values.** Over case-insensitive columns SELECT DISTINCT
+  kept 'X' and 'x' apart when the query had a join or GROUP BY,
+  GROUP_CONCAT(DISTINCT s) listed both 'A' and 'a', and GROUP_CONCAT's
+  ORDER BY sorted upper case first. These now compare folded, keeping the
+  first value met, as in MySQL.
 - **`x IN (SELECT ...)` compares under the collation.** Over a
   case-insensitive column `s IN (SELECT 'A')` missed 'a' and `NOT IN`
   kept it. Values now compare folded when the collations call for it, as

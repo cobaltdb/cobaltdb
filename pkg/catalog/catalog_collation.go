@@ -456,3 +456,62 @@ var accentBase = map[rune]rune{
 	'Ȫ': 'o', 'ȫ': 'o', 'Ȭ': 'o', 'ȭ': 'o', 'Ȯ': 'o', 'ȯ': 'o', 'Ȱ': 'o', 'ȱ': 'o',
 	'Ȳ': 'y', 'ȳ': 'y',
 }
+
+// markResultColumnFolds marks the result columns (visible ones and hidden
+// ones appended after them) whose collation folds over columns: plain
+// columns and expressions by operandCollation, MIN/MAX by their argument.
+// The window code of joins, which has no table there, reads the flags
+// (windowExprFolds), and so do DISTINCT of joins and grouped queries
+// (selectColFolds), which compared byte-wise.
+func (c *Catalog) markResultColumnFolds(stmt *query.SelectStmt, selectCols []selectColInfo, columns []ColumnDef) {
+	if !c.foldingCollations.Load() || stmt == nil {
+		return
+	}
+	exprs := stmt.Columns
+	for _, e := range exprs {
+		if _, star := e.(*query.StarExpr); star {
+			exprs = nil
+			break
+		}
+	}
+	ctx := &EvalContext{Catalog: c, Columns: columns}
+	for i := range selectCols {
+		ci := &selectCols[i]
+		if ci.folds || ci.isWindow || ci.hasEmbeddedAgg || len(ci.embeddedWindows) > 0 {
+			continue
+		}
+		if ci.isAggregate {
+			if (ci.aggregateType == "MIN" || ci.aggregateType == "MAX") && len(ci.aggregateArgs) > 0 {
+				_, ci.folds = ctx.operandCollation(ci.aggregateArgs[0])
+			}
+			continue
+		}
+		var expr query.Expression
+		switch {
+		case i < len(exprs):
+			expr = exprs[i]
+		case ci.tableName != "":
+			expr = &query.QualifiedIdentifier{Table: ci.tableName, Column: ci.name}
+		default:
+			expr = &query.Identifier{Name: ci.name}
+		}
+		if _, folds := ctx.operandCollation(expr); folds {
+			ci.folds = true
+		}
+	}
+}
+
+// selectColFolds lists the folds flags of the first n result columns, nil
+// when none folds.
+func selectColFolds(selectCols []selectColInfo, n int) []bool {
+	var out []bool
+	for i := 0; i < n && i < len(selectCols); i++ {
+		if selectCols[i].folds {
+			if out == nil {
+				out = make([]bool, n)
+			}
+			out[i] = true
+		}
+	}
+	return out
+}

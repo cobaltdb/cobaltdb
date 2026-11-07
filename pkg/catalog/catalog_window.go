@@ -1314,39 +1314,3 @@ func foldAt(folds []bool, i int, v interface{}) interface{} {
 	}
 	return v
 }
-
-// markJoinWindowFolds marks the result columns of a join (visible ones and
-// the hidden ones its windows read) whose collation folds, so the window
-// code, which has no table there, compares PARTITION BY, ORDER BY and
-// MIN/MAX over them folded (windowExprFolds).
-func (c *Catalog) markJoinWindowFolds(stmt *query.SelectStmt, selectCols []selectColInfo, columns []ColumnDef) {
-	if !c.foldingCollations.Load() || stmt == nil {
-		return
-	}
-	exprs := stmt.Columns
-	for _, e := range exprs {
-		if _, star := e.(*query.StarExpr); star {
-			exprs = nil
-			break
-		}
-	}
-	ctx := &EvalContext{Catalog: c, Columns: columns}
-	for i := range selectCols {
-		ci := &selectCols[i]
-		if ci.folds || ci.isAggregate || ci.isWindow || ci.hasEmbeddedAgg || len(ci.embeddedWindows) > 0 {
-			continue
-		}
-		var expr query.Expression
-		switch {
-		case i < len(exprs):
-			expr = exprs[i]
-		case ci.tableName != "":
-			expr = &query.QualifiedIdentifier{Table: ci.tableName, Column: ci.name}
-		default:
-			expr = &query.Identifier{Name: ci.name}
-		}
-		if _, folds := ctx.operandCollation(expr); folds {
-			ci.folds = true
-		}
-	}
-}

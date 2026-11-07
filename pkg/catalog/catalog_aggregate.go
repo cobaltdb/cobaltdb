@@ -33,10 +33,10 @@ func (c *Catalog) applyDistinctFolding(rows [][]interface{}, folds []bool) [][]i
 
 	for _, row := range rows {
 		keyed := row
-		if len(folds) == len(row) {
+		if len(folds) > 0 {
 			keyRow = append(keyRow[:0], row...)
 			for i, f := range folds {
-				if f {
+				if f && i < len(keyRow) {
 					keyRow[i] = foldValue(keyRow[i])
 				}
 			}
@@ -183,6 +183,9 @@ func (c *Catalog) computeAggregatesWithGroupBy(table *TableDef, stmt *query.Sele
 	// Apply ORDER BY (an ENUM column by position), DISTINCT, OFFSET, LIMIT
 	markEnumSelectCols(selectCols, table)
 	c.markGroupOrderByFolds(stmt, selectCols, table.Columns)
+	if stmt.Distinct {
+		c.markResultColumnFolds(stmt, selectCols, table.Columns)
+	}
 	resultRows = c.applyGroupByPostProcessing(resultRows, stmt, selectCols, args)
 
 	return returnColumns, resultRows, nil
@@ -361,7 +364,7 @@ func (c *Catalog) applyGroupByPostProcessing(resultRows [][]interface{}, stmt *q
 		resultRows = c.applyGroupByOrderBy(resultRows, selectCols, stmt.OrderBy)
 	}
 	if stmt.Distinct {
-		resultRows = c.applyDistinct(resultRows)
+		resultRows = c.applyDistinctFolding(resultRows, selectColFolds(selectCols, len(selectCols)))
 	}
 	if stmt.Offset != nil {
 		offsetVal, err := evaluateExpression(c, nil, nil, stmt.Offset, args)
@@ -962,8 +965,13 @@ func (c *Catalog) groupConcatOrderedRows(orderBy []*query.OrderByExpr, rows [][]
 		return rows
 	}
 	ordered := append([][]interface{}(nil), rows...)
+	// A case-insensitive ORDER BY item sorts folded, as in MySQL.
+	folds := make([]bool, len(orderBy))
+	for k, ob := range orderBy {
+		folds[k] = ob != nil && c.foldingCollations.Load() && c.exprFolds(ob.Expr, columns)
+	}
 	sort.SliceStable(ordered, func(i, j int) bool {
-		for _, ob := range orderBy {
+		for k, ob := range orderBy {
 			if ob == nil {
 				continue
 			}
@@ -971,6 +979,9 @@ func (c *Catalog) groupConcatOrderedRows(orderBy []*query.OrderByExpr, rows [][]
 			right, rightErr := evaluateExpression(c, ordered[j], columns, ob.Expr, args)
 			if leftErr != nil || rightErr != nil {
 				continue
+			}
+			if folds[k] {
+				left, right = foldValue(left), foldValue(right)
 			}
 			cmp := compareOrderByValues(left, right, ob)
 			if cmp == 0 {
@@ -1912,10 +1923,17 @@ func (c *Catalog) argFolds(fc *query.FunctionCall, columns []ColumnDef) bool {
 	return folds
 }
 
-// withMinMaxFold marks a MIN/MAX aggregate column folding when its
-// argument has a case-insensitive collation (computeAggregateValue).
+// withMinMaxFold marks a MIN/MAX or GROUP_CONCAT(DISTINCT) aggregate
+// column folding when its argument has a case-insensitive collation
+// (computeAggregateValue): GROUP_CONCAT(DISTINCT s) lists 'A' and 'a'
+// once, keeping the first met.
 func (c *Catalog) withMinMaxFold(ci selectColInfo, columns []ColumnDef) selectColInfo {
-	if (ci.aggregateType != "MIN" && ci.aggregateType != "MAX") || !c.foldingCollations.Load() {
+	groupConcatDistinct := ci.aggregateType == "GROUP_CONCAT" && ci.isDistinct
+	if (ci.aggregateType != "MIN" && ci.aggregateType != "MAX" && !groupConcatDistinct) || !c.foldingCollations.Load() {
+		return ci
+	}
+	if groupConcatDistinct && len(ci.aggregateArgs) > 0 {
+		_, ci.folds = (&EvalContext{Catalog: c, Columns: columns}).operandCollation(ci.aggregateArgs[0])
 		return ci
 	}
 	expr := ci.aggregateExpr

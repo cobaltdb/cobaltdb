@@ -583,7 +583,7 @@ func (c *Catalog) executeSelectWithJoin(stmt *query.SelectStmt, args []interface
 		}
 	}
 	if hasWindowFuncs {
-		c.markJoinWindowFolds(stmt, selectCols, combinedColumns)
+		c.markResultColumnFolds(stmt, selectCols, combinedColumns)
 		resultRows = c.evaluateWindowFunctions(resultRows, selectCols, nil, stmt, args, nil)
 	}
 
@@ -605,9 +605,10 @@ func (c *Catalog) executeSelectWithJoin(stmt *query.SelectStmt, args []interface
 		resultRows = stripHiddenCols(resultRows, len(selectCols), hiddenOrderByCols)
 	}
 
-	// Apply DISTINCT
+	// Apply DISTINCT (case-insensitive columns compare folded)
 	if stmt.Distinct {
-		resultRows = c.applyDistinct(resultRows)
+		c.markResultColumnFolds(stmt, selectCols, combinedColumns)
+		resultRows = c.applyDistinctFolding(resultRows, selectColFolds(selectCols, visibleCols))
 	}
 
 	// Apply OFFSET
@@ -2230,6 +2231,12 @@ func resolveJoinAggregateColumn(ci selectColInfo, allColumns []ColumnDef) int {
 // the same canonical string form COUNT(DISTINCT ...) uses. NULLs are dropped.
 // Used by SUM(DISTINCT)/AVG(DISTINCT) to dedup before accumulation.
 func distinctAggregateValues(values []interface{}) []interface{} {
+	return distinctAggregateValuesFold(values, false)
+}
+
+// distinctAggregateValuesFold is distinctAggregateValues comparing folded
+// values when fold is set (the first value met is kept).
+func distinctAggregateValuesFold(values []interface{}, fold bool) []interface{} {
 	seen := make(map[string]bool, len(values))
 	out := make([]interface{}, 0, len(values))
 	for _, v := range values {
@@ -2237,6 +2244,9 @@ func distinctAggregateValues(values []interface{}) []interface{} {
 			continue
 		}
 		k := ValueToStringKey(v)
+		if fold {
+			k = ValueToStringKey(foldValue(v))
+		}
 		if seen[k] {
 			continue
 		}
@@ -2314,7 +2324,7 @@ func computeAggregateValue(ci selectColInfo, values []interface{}, groupRows [][
 		return maxVal
 	case "GROUP_CONCAT":
 		if ci.isDistinct {
-			values = distinctAggregateValues(values)
+			values = distinctAggregateValuesFold(values, ci.folds)
 		}
 		var parts []string
 		for _, v := range values {
