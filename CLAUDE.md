@@ -1064,7 +1064,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `executeTriggerStatements`, `catalog_trigger_body.go`), which resolve
   NEW/OLD when each statement runs (`resolveTriggerRefs`; inside
   subqueries and INSERT ... SELECT through `resolveTriggerQuery`, which
-  substitutes qualified NEW.x/OLD.x only, as MySQL scopes them). BEFORE INSERT triggers run right
+  substitutes qualified NEW.x/OLD.x only, as MySQL scopes them). Row
+  triggers fire per row as in MySQL: AFTER INSERT runs right after each
+  row of a multi-row INSERT (in the insert loops; `fireAfterInsertTriggers`
+  on the direct path), not once all rows are in. BEFORE INSERT triggers run right
   after `buildInsertRow`, before validation and encoding, on a copy of the
   row (trigger bodies reuse `ts.rowBuf`); BEFORE UPDATE triggers run after
   the scan, which then skips the row's NOT NULL/type/CHECK checks

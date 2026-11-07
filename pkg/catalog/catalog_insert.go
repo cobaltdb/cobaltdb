@@ -915,8 +915,9 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 			mt.SetWrite(rowTreeName, key, valueData)
 		}
 
+		var rowCopy []interface{}
 		if needsInsertedRows {
-			rowCopy := make([]interface{}, len(rowValues))
+			rowCopy = make([]interface{}, len(rowValues))
 			copy(rowCopy, rowValues)
 			insertedRows = append(insertedRows, rowCopy)
 		}
@@ -924,6 +925,15 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 			firstAutoInc = autoIncValue
 		}
 		rowsAffected++
+		// AFTER INSERT triggers fire for each row once it is inserted, as
+		// in MySQL, so a trigger reading the table sees the rows inserted
+		// so far, not the whole statement's.
+		if len(snap.triggers) > 0 {
+			if trigErr := c.executeTriggersListLocking(ctx, snap.triggers, "INSERT", "AFTER", rowCopy, nil, table.Columns); trigErr != nil {
+				insertErr = fmt.Errorf("AFTER INSERT trigger failed: %w", trigErr)
+				break
+			}
+		}
 	}
 
 	if insertErr != nil {
@@ -942,12 +952,6 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 			if returningCols == nil {
 				returningCols = cols
 			}
-		}
-	}
-
-	for _, insertedRow := range insertedRows {
-		if trigErr := c.executeTriggersListLocking(ctx, snap.triggers, "INSERT", "AFTER", insertedRow, nil, table.Columns); trigErr != nil {
-			return rollbackInsertErr(fmt.Errorf("AFTER INSERT trigger failed: %w", trigErr))
 		}
 	}
 
@@ -1770,6 +1774,10 @@ func (c *Catalog) insertLocked(ctx context.Context, stmt *query.InsertStmt, args
 				firstAutoInc = autoIncValue
 			}
 			rowsAffected++
+			if trigErr := c.fireAfterInsertTriggers(ctx, stmt, table, bufferedRow); trigErr != nil {
+				insertErr = trigErr
+				break
+			}
 			continue
 		}
 
@@ -1792,6 +1800,10 @@ func (c *Catalog) insertLocked(ctx context.Context, stmt *query.InsertStmt, args
 			firstAutoInc = autoIncValue
 		}
 		rowsAffected++
+		if trigErr := c.fireAfterInsertTriggers(ctx, stmt, table, insertedRow); trigErr != nil {
+			insertErr = trigErr
+			break
+		}
 	}
 
 	// Statement-level atomicity: undo all inserts on error
@@ -1953,21 +1965,26 @@ func (c *Catalog) prepareInsertRow(
 	return rowValues, key, autoIncValue, skipRow, err
 }
 
+// fireAfterInsertTriggers runs the AFTER INSERT triggers of one row right
+// after it is inserted (insertLocked), as MySQL fires row triggers.
+func (c *Catalog) fireAfterInsertTriggers(ctx context.Context, stmt *query.InsertStmt, table *TableDef, row []interface{}) error {
+	if row == nil {
+		return nil // no triggers (needsInsertedRows was false)
+	}
+	if err := c.executeTriggers(ctx, stmt.Table, "INSERT", "AFTER", row, nil, table.Columns); err != nil {
+		return fmt.Errorf("AFTER INSERT trigger failed: %w", err)
+	}
+	return nil
+}
+
 // finalizeInsert runs the post-apply bookkeeping for a successful INSERT
-// statement: evaluate RETURNING, fire AFTER triggers, invalidate the
-// query cache, store the RETURNING rows, and update the AutoVacuum live
-// tuple counter. Any error returned here is a statement-level error —
-// the caller is expected to roll back the entire statement so a
-// RETURNING/trigger failure does not leave the B-tree in a partially
-// applied state.
-//
-// Order matters:
-//  1. RETURNING runs *before* AFTER triggers so a RETURNING error can
-//     abort the statement without leaving trigger side effects behind.
-//  2. AFTER triggers run before setLastReturning so the caller's next
-//     call (which reads LastReturning) sees a consistent view.
-//  3. Cache invalidation + setLastReturning + vacuum counter are
-//     bookkeeping that only runs on a clean apply.
+// statement: evaluate RETURNING, invalidate the query cache, store the
+// RETURNING rows, and update the AutoVacuum live tuple counter. AFTER
+// INSERT triggers have already run, one row at a time in the insert loop
+// (fireAfterInsertTriggers). Any error returned here is a statement-level
+// error - the caller is expected to roll back the entire statement so a
+// RETURNING failure does not leave the B-tree (or trigger side effects)
+// in a partially applied state.
 func (c *Catalog) finalizeInsert(
 	ctx context.Context,
 	stmt *query.InsertStmt,
@@ -1976,8 +1993,8 @@ func (c *Catalog) finalizeInsert(
 	args []interface{},
 	rowsAffected int64,
 ) error {
-	// Handle RETURNING clause before AFTER triggers so RETURNING errors can
-	// abort the statement without leaving trigger side effects behind.
+	// RETURNING (a RETURNING error rolls the whole statement back,
+	// trigger side effects included).
 	var returningRows [][]interface{}
 	var returningCols []string
 	if len(stmt.Returning) > 0 && rowsAffected > 0 {
@@ -1990,13 +2007,6 @@ func (c *Catalog) finalizeInsert(
 			if returningCols == nil {
 				returningCols = cols
 			}
-		}
-	}
-
-	// Execute AFTER INSERT triggers for each inserted row
-	for _, insertedRow := range insertedRows {
-		if trigErr := c.executeTriggers(ctx, stmt.Table, "INSERT", "AFTER", insertedRow, nil, table.Columns); trigErr != nil {
-			return fmt.Errorf("AFTER INSERT trigger failed: %w", trigErr)
 		}
 	}
 
