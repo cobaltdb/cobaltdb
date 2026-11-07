@@ -496,7 +496,7 @@ func (c *Catalog) indexCandidateKeys(tableName string, where query.Expression, a
 		case query.TokenAnd:
 			// col >= a AND col < b: one range.
 			if keys, ok, err := c.textRangePairKeys(tableName, expr.Left, expr.Right, args); ok || err != nil {
-				return keys, ok, false, err
+				return keys, ok, ok, err
 			}
 			if keys, ok, complete, err := c.indexCandidateKeys(tableName, expr.Left, args); ok || err != nil {
 				return keys, ok, complete, err
@@ -520,13 +520,13 @@ func (c *Catalog) indexCandidateKeys(tableName string, where query.Expression, a
 			return c.exactLookupValues(tableName, colName, []interface{}{val})
 		case query.TokenGt, query.TokenGte, query.TokenLt, query.TokenLte:
 			if keys, ok, err := c.pkLowerBoundKeys(tableName, expr, args); ok || err != nil {
-				return keys, ok, false, err
+				return keys, ok, ok, err
 			}
 			if b, ok := c.textBound(tableName, expr, args); ok {
 				if b.lower {
-					return incomplete(c.textRangeKeys(tableName, b.col, &b, nil))
+					return withOwnRows(c.textRangeKeys(tableName, b.col, &b, nil))
 				}
-				return incomplete(c.textRangeKeys(tableName, b.col, nil, &b))
+				return withOwnRows(c.textRangeKeys(tableName, b.col, nil, &b))
 			}
 			return nil, false, false, nil
 		}
@@ -551,7 +551,7 @@ func (c *Catalog) indexCandidateKeys(tableName string, where query.Expression, a
 		}
 		return c.exactLookupValues(tableName, ident.Name, vals)
 	case *query.LikeExpr:
-		return incomplete(c.likePrefixKeys(tableName, expr, args))
+		return withOwnRows(c.likePrefixKeys(tableName, expr, args))
 	case *query.BetweenExpr:
 		ident, ok := expr.Expr.(*query.Identifier)
 		if !ok || expr.Not {
@@ -567,7 +567,7 @@ func (c *Catalog) indexCandidateKeys(tableName string, where query.Expression, a
 			if col == nil || !okLo || !okHi {
 				return nil, false, false, nil
 			}
-			return incomplete(c.textRangeKeys(tableName, col.Name, &textRangeBound{col: col.Name, val: lo, inclusive: true, lower: true},
+			return withOwnRows(c.textRangeKeys(tableName, col.Name, &textRangeBound{col: col.Name, val: lo, inclusive: true, lower: true},
 				&textRangeBound{col: col.Name, val: hi, inclusive: true}))
 		}
 		lo, okLo := coerceValueForColumnType(c.extractLiteralValue(expr.Lower, args), "INTEGER")
@@ -583,7 +583,7 @@ func (c *Catalog) indexCandidateKeys(tableName string, where query.Expression, a
 			_, exactLo := exactIntLiteral(c.extractLiteralValue(expr.Lower, args))
 			_, exactHi := exactIntLiteral(c.extractLiteralValue(expr.Upper, args))
 			if exactLo && exactHi {
-				return incomplete(c.pkRangeKeys(tableName, ident.Name, from, to))
+				return withOwnRows(c.pkRangeKeys(tableName, ident.Name, from, to))
 			}
 			return nil, false, false, nil
 		}
@@ -604,6 +604,14 @@ func (c *Catalog) indexCandidateKeys(tableName string, where query.Expression, a
 // those).
 func incomplete(keys []string, ok bool, err error) ([]string, bool, bool, error) {
 	return keys, ok, false, err
+}
+
+// withOwnRows marks candidate keys from a text range, LIKE prefix or
+// primary-key range lookup, which add the transaction's rows in the range
+// from the pending index overlay (textRangeKeys, pkRangeKeys): they are
+// complete.
+func withOwnRows(keys []string, ok bool, err error) ([]string, bool, bool, error) {
+	return keys, ok, ok, err
 }
 
 // exactLookupValues is indexLookupValues for candidate keys: point lookups
@@ -714,7 +722,24 @@ func (c *Catalog) pkRangeKeys(tableName, colName string, from, to int64) ([]stri
 	if to < from {
 		return []string{}, true, nil
 	}
-	return tree.KeysInRange([]byte(formatKey(from)), []byte(formatKey(to)), tree.Size()/4)
+	keys, ok, err := tree.KeysInRange([]byte(formatKey(from)), []byte(formatKey(to)), tree.Size()/4)
+	if !ok || err != nil {
+		return keys, ok, err
+	}
+	// The transaction's own rows in the range: the table tree learns them
+	// at COMMIT. Negative keys sort before formatKey(0) ("000...-5"), so a
+	// range from 0 takes every pending key below its end; they cannot
+	// match from > 0.
+	if ts := c.getCurrentTxn(); ts != nil && len(ts.pendingWrites) > 0 {
+		var start []byte
+		if from > 0 {
+			start = []byte(formatKey(from))
+		}
+		if own := ts.pendingTreeRangeKeys(tableName, start, []byte(formatKey(to))); len(own) > 0 {
+			keys = append(append([]string(nil), keys...), own...)
+		}
+	}
+	return keys, true, nil
 }
 
 // indexForColumn returns the index serving equality lookups on colName

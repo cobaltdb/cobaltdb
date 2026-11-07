@@ -108,7 +108,8 @@ func (c *Catalog) likePrefixKeys(tableName string, e *query.LikeExpr, args []int
 }
 
 // textRangeKeys returns the row keys an index on col lists for values
-// within [lo, hi] (nil: unbounded), or ok false when there is no usable
+// within [lo, hi] (nil: unbounded), the transaction's own rows in the
+// range included (they may repeat), or ok false when there is no usable
 // index or the range holds over a quarter of it.
 func (c *Catalog) textRangeKeys(tableName, colName string, lo, hi *textRangeBound) ([]string, bool, error) {
 	idxName := c.lookupIndexFor(tableName, colName)
@@ -159,6 +160,13 @@ func (c *Catalog) textRangeKeys(tableName, colName string, lo, hi *textRangeBoun
 			}
 			keys = append(keys, string(rowKey))
 		}
+	}
+	// The index tree learns the transaction's own rows at COMMIT; the
+	// pending index overlay names those in the range, so the keys are
+	// complete (indexCandidateKeys reports them so).
+	if ts := c.getCurrentTxn(); ts != nil && len(ts.pendingWrites) > 0 {
+		keys = append(keys, ts.pendingIndexRangeRows(idxName, nil, []byte("S:"))...)
+		keys = append(keys, ts.pendingIndexRangeRows(idxName, []byte(start), []byte(end))...)
 	}
 	return keys, true, nil
 }

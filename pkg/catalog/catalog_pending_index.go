@@ -1,6 +1,9 @@
 package catalog
 
-import "strings"
+import (
+	"sort"
+	"strings"
+)
 
 // pendingIndexOverlay indexes the index updates of the transaction's
 // buffered writes. Index trees learn a transaction's rows only at COMMIT,
@@ -18,6 +21,8 @@ import "strings"
 type pendingIndexOverlay struct {
 	rows  map[string]map[string][]string // index -> value key -> row keys
 	state map[string]map[string]int8     // index -> exact key -> last op: 1 put, -1 delete
+	keys  map[string]*pendingKeySet      // index -> exact keys put, sorted (range lookups)
+	trees map[string]*pendingKeySet      // tree -> row keys written, sorted (primary-key ranges)
 	upTo  int                            // ts.pendingWrites[:upTo] are indexed
 }
 
@@ -25,6 +30,36 @@ type pendingIndexOverlay struct {
 // put under valueKey in index idxName.
 func (ts *catalogTxnState) pendingIndexRows(idxName, valueKey string) []string {
 	return ts.syncPendingIndexOverlay().rows[idxName][valueKey]
+}
+
+// pendingIndexRangeRows returns the row keys the transaction's buffered
+// writes put under an index key k with start <= k <= end (nil: open), so
+// a range or LIKE lookup inside a transaction adds the rows it wrote in
+// that range instead of every row it wrote: a transaction that ran one
+// range lookup per INSERT cost O(rows written) per lookup.
+func (ts *catalogTxnState) pendingIndexRangeRows(idxName string, start, end []byte) []string {
+	o := ts.syncPendingIndexOverlay()
+	set := o.keys[idxName]
+	if set == nil {
+		return nil
+	}
+	var out []string
+	set.forRange(start, end, func(k string) {
+		out = append(out, o.rows[idxName][k]...)
+	})
+	return out
+}
+
+// pendingTreeRangeKeys returns the keys k with start <= k <= end (nil:
+// open) the transaction's buffered writes wrote to tree.
+func (ts *catalogTxnState) pendingTreeRangeKeys(tree string, start, end []byte) []string {
+	set := ts.syncPendingIndexOverlay().trees[tree]
+	if set == nil {
+		return nil
+	}
+	var out []string
+	set.forRange(start, end, func(k string) { out = append(out, k) })
+	return out
 }
 
 // pendingIndexKeyState is the net effect of the transaction's buffered
@@ -44,10 +79,20 @@ func (ts *catalogTxnState) syncPendingIndexOverlay() *pendingIndexOverlay {
 	}
 	for ; o.upTo < len(ts.pendingWrites); o.upTo++ {
 		pw := ts.pendingWrites[o.upTo]
+		if o.trees == nil {
+			o.trees = make(map[string]*pendingKeySet)
+		}
+		set := o.trees[pw.TreeName]
+		if set == nil {
+			set = &pendingKeySet{}
+			o.trees[pw.TreeName] = set
+		}
+		set.insert(pw.Key)
 		for _, u := range pw.IndexUpdates {
 			if o.state == nil {
 				o.state = make(map[string]map[string]int8)
 				o.rows = make(map[string]map[string][]string)
+				o.keys = make(map[string]*pendingKeySet)
 			}
 			st := o.state[u.IndexName]
 			if st == nil {
@@ -57,6 +102,14 @@ func (ts *catalogTxnState) syncPendingIndexOverlay() *pendingIndexOverlay {
 			if u.IsDelete {
 				st[u.Key] = -1
 				continue
+			}
+			if st[u.Key] != 1 {
+				set := o.keys[u.IndexName]
+				if set == nil {
+					set = &pendingKeySet{}
+					o.keys[u.IndexName] = set
+				}
+				set.insert(u.Key)
 			}
 			st[u.Key] = 1
 			m := o.rows[u.IndexName]
@@ -86,4 +139,74 @@ func (ts *catalogTxnState) syncPendingIndexOverlay() *pendingIndexOverlay {
 // resetPendingIndexOverlay drops the overlay; the next lookup rebuilds it.
 func (ts *catalogTxnState) resetPendingIndexOverlay() {
 	ts.pendingIdx = pendingIndexOverlay{}
+}
+
+// pendingKeySet is an insert-only sorted set of strings held in sorted
+// chunks of at most 2*pendingKeyChunk keys (as btree's keyOrder), so an
+// insert costs O(chunk) whatever the set's size.
+type pendingKeySet struct {
+	chunks [][]string
+}
+
+const pendingKeyChunk = 256
+
+// chunkFor returns the first chunk whose last key is >= key, or
+// len(s.chunks).
+func (s *pendingKeySet) chunkFor(key string) int {
+	return sort.Search(len(s.chunks), func(i int) bool {
+		c := s.chunks[i]
+		return c[len(c)-1] >= key
+	})
+}
+
+func (s *pendingKeySet) insert(key string) {
+	if len(s.chunks) == 0 {
+		s.chunks = [][]string{{key}}
+		return
+	}
+	ci := s.chunkFor(key)
+	if ci == len(s.chunks) {
+		ci--
+	}
+	c := s.chunks[ci]
+	pos := sort.SearchStrings(c, key)
+	if pos < len(c) && c[pos] == key {
+		return
+	}
+	c = append(c, "")
+	copy(c[pos+1:], c[pos:])
+	c[pos] = key
+	if len(c) <= 2*pendingKeyChunk {
+		s.chunks[ci] = c
+		return
+	}
+	left := append([]string(nil), c[:pendingKeyChunk]...)
+	right := append([]string(nil), c[pendingKeyChunk:]...)
+	s.chunks = append(s.chunks, nil)
+	copy(s.chunks[ci+2:], s.chunks[ci+1:])
+	s.chunks[ci] = left
+	s.chunks[ci+1] = right
+}
+
+// forRange calls fn for each key k with start <= k <= end in order; a nil
+// bound is open.
+func (s *pendingKeySet) forRange(start, end []byte, fn func(string)) {
+	ci, pos := 0, 0
+	if start != nil {
+		st := string(start)
+		ci = s.chunkFor(st)
+		if ci < len(s.chunks) {
+			pos = sort.SearchStrings(s.chunks[ci], st)
+		}
+	}
+	endStr := string(end)
+	for ; ci < len(s.chunks); ci++ {
+		for _, k := range s.chunks[ci][pos:] {
+			if end != nil && k > endStr {
+				return
+			}
+			fn(k)
+		}
+		pos = 0
+	}
 }

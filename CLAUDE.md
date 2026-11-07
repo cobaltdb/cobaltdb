@@ -954,9 +954,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   transaction's rows for the value from `pendingIndexRows`
   (`catalog_pending_index.go`, built from `ts.pendingWrites`' index
   updates and reset wherever the pending-write map is rebuilt or
-  dropped; a new truncation site must do the same), and other shapes
-  (ranges, LIKE, IN subqueries; `indexCandidateKeys` reports
-  completeness per shape) add every key the transaction wrote. Callers
+  dropped; a new truncation site must do the same). Text ranges, LIKE
+  prefixes and integer primary-key ranges add the transaction's rows in
+  the range from the overlay's sorted keys (`pendingIndexRangeRows`,
+  `pendingTreeRangeKeys`, `pendingKeySet`), and other shapes (IN
+  subqueries; `indexCandidateKeys` reports completeness per shape) add
+  every key the transaction wrote. Callers
   read candidates through the pending writes. A DELETE
   by key records a missing row as a nil read, so a concurrent insert of
   it fails the transaction (`txn.ErrConflict`), not with a duplicate key.

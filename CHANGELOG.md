@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Range lookups inside a transaction read only its rows in the range.**
+  Range, `LIKE 'prefix%'` and integer primary-key range lookups inside a
+  transaction no longer add every row the transaction has written to their
+  candidates; they add only its rows inside the range, from sorted keys kept
+  with the pending index overlay. A transaction running one such lookup per
+  INSERT was quadratic: 8,000 INSERTs each followed by a `ts BETWEEN` range
+  read took 21 s, now 0.3 s; deleting in small ranges went from 1.8 s to
+  0.1 s.
+
 - **Broad index lookups are cheaper, and ORDER BY ... LIMIT over them
   walks in order.** A lookup by a single-column non-unique index listed
   its matches through a range scan that copied and sorted the value's

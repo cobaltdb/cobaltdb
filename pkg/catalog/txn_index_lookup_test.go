@@ -130,8 +130,8 @@ func TestTransactionIndexLookupsSeeOwnRowsOnly(t *testing.T) {
 	if got := ids("u = 'u501'"); got != "501" {
 		t.Errorf("row written after the rollback: u = 'u501' ids %q, want 501", got)
 	}
-	// A range lookup still adds every written key: ranges are not
-	// complete for the transaction's rows.
+	// A primary-key range adds the transaction's keys in the range
+	// (TestTransactionRangeLookupsSeeOwnRowsInRange).
 	if got := ids("id >= 150 AND id < 152"); got != "150,151" {
 		t.Errorf("range: ids %q", got)
 	}
