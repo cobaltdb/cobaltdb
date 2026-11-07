@@ -69,7 +69,9 @@ func TestMySQLErrorCodes(t *testing.T) {
 		{"CREATE TABLE p (id INT)", 1050, "42S01", "exists"},
 		{"DROP TABLE nope", 1051, "42S02", "Unknown table 'nope'"},
 		{"SELECT * FROM nope", 1146, "42S02", "doesn't exist"},
-		{"SELECT 1/0", 1365, "22012", "division by zero"},
+		// A division by zero fails in a data change (strict mode with
+		// ERROR_FOR_DIVISION_BY_ZERO); in a query it is NULL.
+		{"INSERT INTO p (id, email, n) VALUES (8, 'z', 1/0)", 1365, "22012", "Division by 0"},
 		{"INSERT INTO p (id, n) VALUES (6, 'abc')", 1366, "HY000", "abc"},
 		{"INSERT INTO p VALUES (7)", 1136, "21S01", "doesn't match value count"},
 		{"INSERT INTO sized (id, code) VALUES (1, 'abcd')", 1406, "22001", "too long"},

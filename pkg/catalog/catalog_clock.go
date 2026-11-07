@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"fmt"
 	"sync"
 	"time"
 )
@@ -63,14 +64,58 @@ func clockLocation() *time.Location {
 // goroutine (a parallel worker) and returns its release.
 func lendClock() func() func() {
 	c, ok := currentClock()
-	if !ok {
-		return func() func() { return func() {} }
-	}
+	strict, hasStrict := strictDivisions.Load(goroutineID())
 	return func() func() {
 		gid := goroutineID()
-		if _, has := statementClocks.LoadOrStore(gid, c); has {
-			return func() {}
+		var release []func()
+		if ok {
+			if _, has := statementClocks.LoadOrStore(gid, c); !has {
+				release = append(release, func() { statementClocks.Delete(gid) })
+			}
 		}
-		return func() { statementClocks.Delete(gid) }
+		if hasStrict {
+			if _, has := strictDivisions.LoadOrStore(gid, strict); !has {
+				release = append(release, func() { strictDivisions.Delete(gid) })
+			}
+		}
+		return func() {
+			for _, r := range release {
+				r()
+			}
+		}
 	}
 }
+
+// Division by zero follows MySQL's strict mode with
+// ERROR_FOR_DIVISION_BY_ZERO: NULL in queries (SELECT, SET, DO), error
+// 1365 in data-change statements (INSERT/UPDATE/DELETE, their WHERE and
+// INSERT ... SELECT, DDL computing values) unless IGNORE. The engine binds
+// the statement's kind (BindStrictDivision); unbound evaluation is strict.
+
+var strictDivisions sync.Map // goroutine id -> bool
+
+// BindStrictDivision binds whether division by zero fails on the calling
+// goroutine; the returned function restores the outer binding.
+func BindStrictDivision(strict bool) func() {
+	gid := goroutineID()
+	prev, had := strictDivisions.Load(gid)
+	strictDivisions.Store(gid, strict)
+	return func() {
+		if had {
+			strictDivisions.Store(gid, prev)
+			return
+		}
+		strictDivisions.Delete(gid)
+	}
+}
+
+// divisionByZero is the result of a division by zero: NULL, or MySQL's
+// 1365 where the statement is strict.
+func divisionByZero() (interface{}, error) {
+	if v, ok := strictDivisions.Load(goroutineID()); ok && !v.(bool) {
+		return nil, nil
+	}
+	return nil, errDivisionByZero
+}
+
+var errDivisionByZero = fmt.Errorf("division by zero") // MySQL 1365 (the protocol words it "Division by 0")

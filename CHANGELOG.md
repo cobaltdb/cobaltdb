@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Division by zero follows MySQL.** `x / 0`, `x % 0`, `MOD(x, 0)` and
+  `x DIV 0` now return NULL in queries (SELECT, SET, views, CTEs) instead
+  of failing the statement, and fail with MySQL error 1365 (SQLSTATE
+  22012, "Division by 0") in data changes - INSERT, UPDATE, DELETE
+  (including their WHERE), LOAD DATA and CREATE/ALTER TABLE defaults -
+  except INSERT IGNORE and LOAD DATA IGNORE/LOCAL, which store NULL, as
+  MySQL's default strict mode with ERROR_FOR_DIVISION_BY_ZERO does.
+  `MOD(x, 0)` and `x % 0` were inconsistent before (NULL vs. error).
+
 - **Session time zones; NOW() follows time_zone (UTC by default).**
   `SET time_zone` was accepted and ignored (`@@time_zone` stayed SYSTEM),
   and NOW()/CURRENT_TIMESTAMP/CURDATE()/CURTIME() read the host's local

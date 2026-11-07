@@ -378,6 +378,7 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 	start := time.Now()
 	defer func() { err = nameMissingObject(stmt, err) }()
 	defer db.bindStatementClock(ctx)() // NOW() in the session's zone (time_zone.go)
+	defer catalog.BindStrictDivision(strictDivisionStatement(stmt))()
 	if sess := sessionFrom(ctx); sess != nil {
 		if !sess.ForeignKeyChecks() {
 			defer db.catalog.DisableForeignKeyChecks()()
@@ -990,6 +991,7 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 
 func (db *DB) query(ctx context.Context, sqlText string, stmt query.Statement, args []interface{}) (*Rows, error) {
 	defer db.bindStatementClock(ctx)() // NOW() in the session's zone (time_zone.go)
+	defer catalog.BindStrictDivision(strictDivisionStatement(stmt))()
 	if sess := sessionFrom(ctx); sess != nil {
 		defer db.catalog.BindSchemaView(sess.Database(), sess.tableVisibility())()
 	}
@@ -2167,4 +2169,22 @@ func nameMissingObject(stmt query.Statement, err error) error {
 		}
 	}
 	return err
+}
+
+// strictDivisionStatement reports whether a division by zero fails in
+// stmt (MySQL's strict mode with ERROR_FOR_DIVISION_BY_ZERO): data changes
+// and DDL computing values, but not queries, SET, DO or IGNORE writes,
+// where it is NULL.
+func strictDivisionStatement(stmt query.Statement) bool {
+	switch s := stmt.(type) {
+	case *query.InsertStmt:
+		return s.ConflictAction != query.ConflictIgnore
+	case *query.UpdateStmt, *query.DeleteStmt:
+		return true
+	case *query.LoadDataStmt:
+		return !s.Ignore && !s.Local
+	case *query.AlterTableStmt, *query.CreateTableStmt:
+		return true
+	}
+	return false
 }

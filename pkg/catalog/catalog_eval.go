@@ -2000,8 +2000,9 @@ func evaluateMathFunctionRaw(funcName string, evalArgs []interface{}) (interface
 			return nil, true, fmt.Errorf("MOD requires numeric arguments")
 		}
 		if b == 0 {
-			// SQL MOD by zero yields NULL rather than an error.
-			return nil, true, nil
+			// Like %: NULL in a query, 1365 in a strict data change.
+			v, err := divisionByZero()
+			return v, true, err
 		}
 		r := math.Mod(a, b)
 		// Preserve integer-valued results as int64 to match the % operator.
@@ -3269,7 +3270,7 @@ func divideValues(a, b interface{}) (interface{}, error) {
 		return nil, fmt.Errorf("cannot divide non-numeric values")
 	}
 	if bNum == 0 {
-		return nil, fmt.Errorf("division by zero")
+		return divisionByZero()
 	}
 	return aNum / bNum, nil
 }
@@ -3282,13 +3283,13 @@ func moduloValues(a, b interface{}) (interface{}, error) {
 		return nil, fmt.Errorf("cannot compute modulo of non-numeric values")
 	}
 	if bNum == 0 {
-		return nil, fmt.Errorf("division by zero")
+		return divisionByZero()
 	}
 	// Use integer modulo directly (no float64 round-trip) when both are ints.
 	if ai, aok := wholeInt64(a); aok {
 		if bi, bok := wholeInt64(b); bok {
 			if bi == 0 {
-				return nil, fmt.Errorf("division by zero")
+				return divisionByZero()
 			}
 			return ai % bi, nil
 		}

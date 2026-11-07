@@ -94,12 +94,12 @@ func TestConstraintsAndEdgeCases(t *testing.T) {
 	// Division by zero: projection evaluation errors are no longer silently
 	// converted to NULL, so this must surface as a query error (and not crash).
 	total++
-	if divRows, divErr := db.Query(ctx, "SELECT a / b FROM nums WHERE id = 3"); divErr != nil {
+	// A query divides by zero to NULL (MySQL); a data change fails (1365).
+	if _, divErr := db.Exec(ctx, "UPDATE nums SET a = a / b WHERE id = 3"); divErr != nil {
 		t.Logf("Div by zero: correctly rejected: %v", divErr)
 		pass++
 	} else {
-		divRows.Close()
-		t.Errorf("[FAIL] Div by zero: expected error, got success")
+		t.Errorf("[FAIL] Div by zero in UPDATE: expected error, got success")
 	}
 
 	// === String operations ===

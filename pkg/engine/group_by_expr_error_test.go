@@ -1,5 +1,9 @@
 package engine
 
+// The probes below use CAST(... AS JSON) of invalid text, an expression
+// that fails wherever it is evaluated: a division by zero is NULL in a
+// query, as in MySQL.
+
 import (
 	"context"
 	"strings"
@@ -8,7 +12,7 @@ import (
 
 // The non-grouped projection path propagates SELECT-expression evaluation
 // errors (projectSelectedRow returns err; filterAndProjectRow propagates it),
-// so `SELECT dept/0 FROM g` fails. The GROUP BY clause's own expression must
+// so `SELECT CAST(CONCAT('x', dept) AS JSON) FROM g` fails. The GROUP BY clause's own expression must
 // follow the same contract: buildGroupByGroups' group-key construction
 // instead swallowed evaluateExpression errors (`if err == nil { write key }`),
 // silently collapsing every erroring row into one group.
@@ -26,7 +30,7 @@ func TestGroupByExpressionErrorFailsQuery(t *testing.T) {
 
 	// Consistency gate: the non-grouped projection of the SAME erroring
 	// expression must fail (the established projection contract).
-	if _, err = db.Query(ctx, `SELECT dept/0 FROM g`); err == nil {
+	if _, err = db.Query(ctx, `SELECT CAST(CONCAT('x', dept) AS JSON) FROM g`); err == nil {
 		t.Fatalf("gate: non-grouped projection of an erroring expression did not fail — behavior would be consistent with the GROUP BY swallow")
 	}
 
@@ -39,7 +43,7 @@ func TestGroupByExpressionErrorFailsQuery(t *testing.T) {
 
 	// The probe: an erroring GROUP BY expression must FAIL the query, not
 	// silently collapse every row into one group.
-	if _, err = db.Query(ctx, `SELECT COUNT(*) FROM g GROUP BY dept/0`); err == nil {
+	if _, err = db.Query(ctx, `SELECT COUNT(*) FROM g GROUP BY CAST(CONCAT('x', dept) AS JSON)`); err == nil {
 		t.Fatalf("FAIL: grouped query silently swallowed the GROUP BY expression error")
 	}
 }
@@ -75,7 +79,7 @@ func TestGroupByExpressionErrorFailsQueryParallel(t *testing.T) {
 
 	// The probe: the erroring GROUP BY expression must fail through the
 	// parallel branch too.
-	if _, err = db.Query(ctx, `SELECT COUNT(*) FROM gp GROUP BY dept/0`); err == nil {
+	if _, err = db.Query(ctx, `SELECT COUNT(*) FROM gp GROUP BY CAST(CONCAT('x', dept) AS JSON)`); err == nil {
 		t.Fatalf("FAIL: parallel grouped query silently swallowed the GROUP BY expression error")
 	}
 }

@@ -1,5 +1,9 @@
 package engine
 
+// The probes below use CAST(... AS JSON) of invalid text, an expression
+// that fails wherever it is evaluated: a division by zero is NULL in a
+// query, as in MySQL.
+
 import (
 	"context"
 	"path/filepath"
@@ -20,7 +24,7 @@ import (
 //	SELECT a.id, a.v/0 FROM a JOIN b ON a.id=b.id
 //	  -> [1, NULL] [2, NULL]      (no error)
 //
-// while the identical expression raised "division by zero" ungrouped, in
+// while the identical expression raised "Invalid JSON text" ungrouped, in
 // WHERE, in a derived table and in LIMIT/OFFSET. That contradicts the
 // documented contract in CLAUDE.md ("Division by zero raises an error") and the
 // contract the WHERE, group-key, value-collection, ORDER-BY and GROUP BY
@@ -34,7 +38,7 @@ func TestJoinProjectionErrorPropagates(t *testing.T) {
 	defer db.Close()
 
 	if rows, err := db.Query(context.Background(),
-		"SELECT a.id, a.v/0 FROM a JOIN b ON a.id=b.id"); err == nil {
+		"SELECT a.id, CAST(CONCAT('x', a.v) AS JSON) FROM a JOIN b ON a.id=b.id"); err == nil {
 		got := ""
 		for rows.Next() {
 			var id, val interface{}
@@ -50,7 +54,7 @@ func TestJoinProjectionErrorPropagates(t *testing.T) {
 
 	// Boundary: the same expression on the other side of the join.
 	if rows, err := db.Query(context.Background(),
-		"SELECT a.id, b.w/0 FROM a JOIN b ON a.id=b.id"); err == nil {
+		"SELECT a.id, CAST(CONCAT('x', b.w) AS JSON) FROM a JOIN b ON a.id=b.id"); err == nil {
 		rows.Close()
 		t.Errorf("JOIN projection of the joined table's expression still swallowed the error")
 	}
@@ -112,9 +116,9 @@ func TestJoinProjectionValidShapesAndWindows(t *testing.T) {
 func TestUngroupedProjectionErrorUnchanged(t *testing.T) {
 	db := setupJoinProjectionFixture(t)
 	defer db.Close()
-	if rows, err := db.Query(context.Background(), "SELECT a.v/0 FROM a"); err == nil {
+	if rows, err := db.Query(context.Background(), "SELECT CAST(CONCAT('x', a.v) AS JSON) FROM a"); err == nil {
 		rows.Close()
-		t.Fatal("CONTROL FAILED: ungrouped SELECT a.v/0 no longer errors; the documented " +
+		t.Fatal("CONTROL FAILED: ungrouped SELECT CAST(CONCAT('x', a.v) AS JSON) no longer errors; the documented " +
 			"division-by-zero contract this fix relies on has changed")
 	}
 }

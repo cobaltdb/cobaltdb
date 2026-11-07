@@ -38,8 +38,10 @@ func TestDivOperatorAndTextLimitArgs(t *testing.T) {
 			t.Errorf("%s = %v, want %s", q, got, want)
 		}
 	}
-	if err := db.QueryRow(ctx, "SELECT 1 DIV 0").Scan(new(interface{})); err == nil || !strings.Contains(err.Error(), "division by zero") {
-		t.Errorf("1 DIV 0: %v, want division by zero", err)
+	// A query divides by zero to NULL, as MySQL does; a data change fails.
+	var div interface{}
+	if err := db.QueryRow(ctx, "SELECT 1 DIV 0").Scan(&div); err != nil || div != nil {
+		t.Errorf("SELECT 1 DIV 0: %v, %v; want NULL", div, err)
 	}
 
 	for _, s := range []string{

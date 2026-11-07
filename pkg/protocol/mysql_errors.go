@@ -162,7 +162,7 @@ func mysqlErrorCode(err error) uint16 {
 		return 1353
 	case has("parse error", "syntax error"):
 		return 1064
-	case has("division by zero"):
+	case has("division by zero", "division by 0"):
 		return 1365
 	case has("out of range"):
 		return 1264
@@ -338,6 +338,8 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 		return "In definition of view, derived table or common table expression, SELECT list and column names list have different column counts"
 	case 1136:
 		return "Column count doesn't match value count at row 1"
+	case 1365:
+		return "Division by 0"
 	case 1051:
 		if m := unknownTableBare.FindStringSubmatch(msg); m != nil {
 			return "Unknown table '" + db + "." + m[1] + "'"

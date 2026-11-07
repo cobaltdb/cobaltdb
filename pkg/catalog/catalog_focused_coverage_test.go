@@ -638,7 +638,7 @@ func TestEvaluateMathFunctionRaw(t *testing.T) {
 		{"MOD nil arg1", "MOD", []interface{}{10.0, nil}, nil, true, false},
 		{"MOD basic", "MOD", []interface{}{10.0, 3.0}, int64(1), true, false},
 		{"MOD divisible", "MOD", []interface{}{12.0, 4.0}, int64(0), true, false},
-		{"MOD by zero", "MOD", []interface{}{5.0, 0.0}, nil, true, false},
+		{"MOD by zero", "MOD", []interface{}{5.0, 0.0}, nil, true, true}, // strict outside a query (MySQL 1365)
 		{"MOD no args", "MOD", []interface{}{}, nil, true, true},
 
 		// POWER

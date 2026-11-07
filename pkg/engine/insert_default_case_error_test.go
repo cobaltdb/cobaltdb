@@ -1,5 +1,9 @@
 package engine
 
+// The probes below use CAST(... AS JSON) of invalid text, an expression
+// that fails wherever it is evaluated: a division by zero is NULL in a
+// query, as in MySQL.
+
 import (
 	"context"
 	"strings"
@@ -14,7 +18,7 @@ import (
 // WHEN-condition evaluation errors (`continue`) in both the searched and
 // simple forms, so an INSERT omitting a column whose DEFAULT contained an
 // erroring CASE (e.g. DEFAULT (CASE WHEN 1/0 = 1 THEN 1 ELSE 0 END)) silently
-// inserted the ELSE value (0) instead of reporting "division by zero" — while
+// inserted the ELSE value (0) instead of reporting "Invalid JSON text" — while
 // the same expression errors in a query context. The fix propagates
 // WHEN-condition errors like every other construct in that evaluator.
 func TestInsertDefaultCaseErrorPropagates(t *testing.T) {
@@ -32,11 +36,11 @@ func TestInsertDefaultCaseErrorPropagates(t *testing.T) {
 		}
 	}
 
-	mustExec("CREATE TABLE t (id INTEGER, v INTEGER DEFAULT (CASE WHEN 1/0 = 1 THEN 1 ELSE 0 END))")
+	mustExec("CREATE TABLE t (id INTEGER, v INTEGER DEFAULT (CASE WHEN CAST(CONCAT('x', 1) AS JSON) = 1 THEN 1 ELSE 0 END))")
 
 	// Control: the same CASE expression errors in a query context (the
 	// constant evaluator propagates).
-	if _, err := db.Query(ctx, "SELECT CASE WHEN 1/0 = 1 THEN 1 ELSE 0 END"); err == nil {
+	if _, err := db.Query(ctx, "SELECT CASE WHEN CAST(CONCAT('x', 1) AS JSON) = 1 THEN 1 ELSE 0 END"); err == nil {
 		t.Fatal("the same CASE expression in a query context returned no error — control broken")
 	}
 
@@ -46,7 +50,7 @@ func TestInsertDefaultCaseErrorPropagates(t *testing.T) {
 	if insErr == nil {
 		t.Fatal("INSERT with an erroring CASE DEFAULT succeeded silently — the default-evaluation error was swallowed")
 	}
-	if !strings.Contains(insErr.Error(), "division by zero") {
-		t.Fatalf("INSERT propagated %q, want the division-by-zero error", insErr.Error())
+	if !strings.Contains(insErr.Error(), "Invalid JSON text") {
+		t.Fatalf("INSERT propagated %q, want the invalid JSON error", insErr.Error())
 	}
 }

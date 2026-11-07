@@ -730,12 +730,18 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   objects as 0.
 - **MySQL expression-semantics divergences** — the wire protocol is MySQL-compatible, but a
   few expression semantics are not:
-  - **Division by zero raises an error**; MySQL returns NULL for `1/0` and `1%0`. Note the
-    engine is internally inconsistent here: `MOD(1,0)` returns NULL while `1%0` errors.
-    Changing this is a deliberate open decision, not an oversight — three existing tests
-    (e.g. `TestLazyCoalesceSkipsGuardedError`) use `1/0` as an *error guard* to prove
-    COALESCE/CASE/IF evaluate lazily, and would silently lose their teeth if `/` returned
-    NULL. Resolve the `%`/`MOD` inconsistency and the MySQL alignment together.
+  - **Division by zero** (`/`, `%`, MOD, DIV) follows MySQL's strict
+    mode with ERROR_FOR_DIVISION_BY_ZERO: NULL in queries (SELECT, SET,
+    CTEs, views), error 1365 "Division by 0" in data changes (INSERT,
+    UPDATE, DELETE and their WHERE, LOAD DATA, CREATE/ALTER TABLE) except
+    INSERT IGNORE and LOAD DATA IGNORE/LOCAL, which store NULL. The engine
+    binds the mode per statement (`strictDivisionStatement` in
+    `DB.execute`/`DB.query`, `catalog.BindStrictDivision`; lent to
+    parallel workers with the clock); evaluation outside a bound statement
+    (catalog-level calls) is strict, so catalog tests may still use `1/0`
+    as an error guard for lazy COALESCE/CASE/IF. Engine-level tests that
+    need an erroring expression in a query use `CAST(CONCAT('x', e) AS
+    JSON)` ("Invalid JSON text").
   - **Collations** (`catalog_collation.go`). Strings compare byte-wise
     (`utf8mb4_bin`, `catalog.DefaultCollation`) unless a column has a
     case-insensitive collation (`*_ci`) from its COLLATE clause or its

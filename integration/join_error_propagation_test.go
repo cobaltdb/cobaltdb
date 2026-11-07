@@ -6,7 +6,7 @@ import (
 )
 
 // TestJoinErrorsAreReported: in a JOIN, an error while evaluating the WHERE
-// clause or an ON condition (an unknown column, division by zero, a failing
+// clause or an ON condition (an unknown column, invalid JSON, a failing
 // subquery) was swallowed: the row was skipped, so the query returned no
 // rows and no error, where the same predicate on one table fails.
 func TestJoinErrorsAreReported(t *testing.T) {
@@ -23,10 +23,10 @@ func TestJoinErrorsAreReported(t *testing.T) {
 	for _, tc := range []struct{ sql, want string }{
 		{`SELECT o.oid FROM o JOIN l ON l.oid = o.oid WHERE nosuch = 1`, "nosuch"},
 		{`SELECT o.oid FROM o JOIN l ON l.oid = o.oid WHERE EXISTS (SELECT 1 FROM p WHERE nosuch = 1)`, "nosuch"},
-		{`SELECT o.oid FROM o JOIN l ON l.oid = o.oid WHERE (SELECT 1/0 FROM p) = 1`, "division by zero"},
-		{`SELECT o.oid FROM o JOIN l ON l.oid = o.oid / 0`, "division by zero"},
+		{`SELECT o.oid FROM o JOIN l ON l.oid = o.oid WHERE (SELECT CAST('x' AS JSON) FROM p) = 1`, "Invalid JSON text"},
+		{`SELECT o.oid FROM o JOIN l ON l.oid = CAST(CONCAT('x', o.oid) AS JSON)`, "Invalid JSON text"},
 		{`SELECT o.oid FROM o LEFT JOIN l ON l.nosuch = o.oid`, "nosuch"},
-		{`SELECT o.oid, COUNT(*) FROM o JOIN l ON l.oid = o.oid / 0 GROUP BY o.oid`, "division by zero"},
+		{`SELECT o.oid, COUNT(*) FROM o JOIN l ON l.oid = CAST(CONCAT('x', o.oid) AS JSON) GROUP BY o.oid`, "Invalid JSON text"},
 	} {
 		got := rowsToStr(t, db, ctx, tc.sql)
 		if !strings.HasPrefix(got, "ERR:") || !strings.Contains(got, tc.want) {

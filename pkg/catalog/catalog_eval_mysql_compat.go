@@ -335,7 +335,7 @@ var mysqlCompatHandlers = map[string]functionHandler{
 		b, bInt := args[1].(int64)
 		if aInt && bInt {
 			if b == 0 {
-				return nil, fmt.Errorf("division by zero")
+				return divisionByZero()
 			}
 			if a == math.MinInt64 && b == -1 {
 				return nil, fmt.Errorf("BIGINT value is out of range in DIV")
@@ -348,7 +348,7 @@ var mysqlCompatHandlers = map[string]functionHandler{
 			return nil, fmt.Errorf("DIV requires numeric operands")
 		}
 		if y == 0 {
-			return nil, fmt.Errorf("division by zero")
+			return divisionByZero()
 		}
 		q := math.Trunc(x / y)
 		if q >= 9.223372036854775807e18 || q < -9.223372036854775808e18 {

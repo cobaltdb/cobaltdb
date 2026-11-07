@@ -1,5 +1,9 @@
 package engine
 
+// The probes below use CAST(... AS JSON) of invalid text, an expression
+// that fails wherever it is evaluated: a division by zero is NULL in a
+// query, as in MySQL.
+
 import (
 	"context"
 	"strings"
@@ -12,8 +16,8 @@ import (
 // grouped-aggregate row filter (buildGroupByGroups /
 // buildGroupByGroupsFromRows) instead swallowed them — treating an error as
 // "row doesn't match" — so the same erroring WHERE failed
-// `SELECT COUNT(*) FROM g WHERE 1/0=1` but silently returned an empty result
-// for `SELECT dept, COUNT(*) FROM g WHERE 1/0=1 GROUP BY dept`.
+// `SELECT COUNT(*) FROM g WHERE CAST(CONCAT('x', 1) AS JSON)=1` but silently returned an empty result
+// for `SELECT dept, COUNT(*) FROM g WHERE CAST(CONCAT('x', 1) AS JSON)=1 GROUP BY dept`.
 
 func TestGroupedWhereErrorFailsQuerySerial(t *testing.T) {
 	db, err := Open(":memory:", nil)
@@ -41,13 +45,13 @@ func TestGroupedWhereErrorFailsQuerySerial(t *testing.T) {
 	}
 
 	// Non-grouped control (the established contract): must fail.
-	if _, err = db.Query(ctx, `SELECT COUNT(*) FROM g WHERE 1/0=1`); err == nil {
+	if _, err = db.Query(ctx, `SELECT COUNT(*) FROM g WHERE CAST(CONCAT('x', 1) AS JSON)=1`); err == nil {
 		t.Fatalf("FAIL: non-grouped WHERE error unexpectedly swallowed")
 	}
 
 	// The probe: the SAME erroring WHERE on the grouped path must also fail,
 	// not silently return an empty result.
-	if _, err = db.Query(ctx, `SELECT dept, COUNT(*) FROM g WHERE 1/0=1 GROUP BY dept`); err == nil {
+	if _, err = db.Query(ctx, `SELECT dept, COUNT(*) FROM g WHERE CAST(CONCAT('x', 1) AS JSON)=1 GROUP BY dept`); err == nil {
 		t.Fatalf("FAIL: grouped query silently swallowed the WHERE evaluation error")
 	}
 }
@@ -83,7 +87,7 @@ func TestGroupedWhereErrorFailsQueryParallel(t *testing.T) {
 
 	// The probe: the erroring WHERE must propagate through the parallel
 	// branch too.
-	if _, err = db.Query(ctx, `SELECT dept, COUNT(*) FROM gp WHERE 1/0=1 GROUP BY dept`); err == nil {
+	if _, err = db.Query(ctx, `SELECT dept, COUNT(*) FROM gp WHERE CAST(CONCAT('x', 1) AS JSON)=1 GROUP BY dept`); err == nil {
 		t.Fatalf("FAIL: parallel grouped query silently swallowed the WHERE evaluation error")
 	}
 }

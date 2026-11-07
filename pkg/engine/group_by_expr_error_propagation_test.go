@@ -1,5 +1,9 @@
 package engine
 
+// The probes below use CAST(... AS JSON) of invalid text, an expression
+// that fails wherever it is evaluated: a division by zero is NULL in a
+// query, as in MySQL.
+
 import (
 	"context"
 	"path/filepath"
@@ -16,7 +20,7 @@ import (
 //
 //	SELECT g, x/0 FROM t GROUP BY g   -> [g=a, v=NULL]   (no error)
 //
-// while the identical expression raised "division by zero" in the ungrouped
+// while the identical expression raised "Invalid JSON text" in the ungrouped
 // projection path and in WHERE. That contradicts the documented contract in
 // CLAUDE.md ("Division by zero raises an error") and the contract the WHERE,
 // group-key, value-collection and ORDER-BY sites already honor — an error
@@ -35,7 +39,7 @@ func TestGroupByExpressionErrorPropagates(t *testing.T) {
 	mustExec(t, db, "INSERT INTO t (g,x) VALUES ('a',1),('a',2)")
 
 	// The candidate: an erroring expression as a grouped non-aggregate column.
-	if rows, err := db.Query(context.Background(), "SELECT g, x/0 FROM t GROUP BY g"); err == nil {
+	if rows, err := db.Query(context.Background(), "SELECT g, CAST(CONCAT('x', x) AS JSON) FROM t GROUP BY g"); err == nil {
 		got := ""
 		for rows.Next() {
 			var a, b interface{}
@@ -50,7 +54,7 @@ func TestGroupByExpressionErrorPropagates(t *testing.T) {
 	}
 
 	// Boundary: the same expression behind HAVING (still a grouped projection).
-	if rows, err := db.Query(context.Background(), "SELECT g, x/0 FROM t GROUP BY g HAVING 1=1"); err == nil {
+	if rows, err := db.Query(context.Background(), "SELECT g, CAST(CONCAT('x', x) AS JSON) FROM t GROUP BY g HAVING 1=1"); err == nil {
 		rows.Close()
 		t.Errorf("grouped expression with HAVING still swallowed the error")
 	}
