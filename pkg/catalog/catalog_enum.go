@@ -52,7 +52,7 @@ func enumOrdinal(values []string, v interface{}) int64 {
 }
 
 // markEnumSelectCols records the values of result columns that are plain
-// ENUM columns of table (grouped queries; markFoldingSelectCols does it
+// ENUM columns of table (grouped queries; markFoldingSelectColsExprs does it
 // for the others).
 func markEnumSelectCols(cols []selectColInfo, table *TableDef) {
 	if table == nil {

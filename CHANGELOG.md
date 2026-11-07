@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Case-insensitive collations reach expressions and sorted joins.** In
+  MySQL, LEFT(s, 3), UPPER(s), CONCAT(s, ...) and other string functions
+  keep their argument's collation. On a case-insensitive column, GROUP BY
+  LEFT(s, 3) now puts 'App', 'app' and 'APP' in one group, `UPPER(s) =
+  'apple'` matches, DISTINCT of such an expression folds, and ORDER BY of
+  joined and grouped results sorts case-insensitively, as in MySQL. IN
+  (SELECT ...), MIN/MAX, UNION and GROUP_CONCAT(DISTINCT) still compare
+  byte-wise.
+
 - **LIKE escapes with a backslash, as in MySQL.** LIKE had no default
   escape character and the lexer read `'\%'` as `'%'`, so `LIKE '%\%%'`
   matched every row and bound patterns that ORMs escape (Django sends

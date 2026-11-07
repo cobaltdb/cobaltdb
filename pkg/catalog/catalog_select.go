@@ -595,6 +595,7 @@ func (c *Catalog) executeSelectWithJoin(stmt *query.SelectStmt, args []interface
 
 	// Apply ORDER BY to projected rows
 	if len(stmt.OrderBy) > 0 {
+		c.markOrderByFolds(stmt, selectCols, combinedColumns)
 		resultRows = c.applyOrderBy(resultRows, selectCols, stmt.OrderBy)
 	}
 

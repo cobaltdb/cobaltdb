@@ -136,6 +136,18 @@ func (ctx *EvalContext) operandCollation(e query.Expression) (explicit, folds bo
 		if name, ok := explicitCollation(x); ok {
 			return true, collationFolds(name)
 		}
+		// LEFT(s, 3), UPPER(s), CONCAT(s, ...) keep their string argument's
+		// collation (MySQL's derivation): grouping or comparing them on a
+		// case-insensitive column folds too.
+		if collationKeepingFunctions[strings.ToUpper(x.Name)] {
+			for _, arg := range x.Args {
+				if explicit, folds := ctx.operandCollation(arg); explicit || folds {
+					return explicit, folds
+				}
+			}
+		}
+	case *query.AliasExpr:
+		return ctx.operandCollation(x.Expr)
 	case *query.Identifier:
 		if ctx.Catalog != nil && ctx.Catalog.foldingCollations.Load() {
 			return false, columnFolds(ctx.columnNamed("", x.Name))
@@ -309,27 +321,77 @@ func (c *Catalog) groupValue(spec groupBySpec, columns []ColumnDef, v interface{
 	return v
 }
 
-// markFoldingSelectCols marks the result columns of a single-table SELECT
-// that are plain columns with a case-insensitive collation, which DISTINCT
-// and ORDER BY compare folded.
-func markFoldingSelectCols(cols []selectColInfo, table *TableDef) {
+// markFoldingSelectColsExprs marks the result columns of a single-table
+// SELECT that DISTINCT and ORDER BY compare folded: plain columns with a
+// case-insensitive collation, and expression columns whose collation folds
+// (LEFT(s, 2), UPPER(s) over such a column; operandCollation), given the
+// statement's select list (exprs, nil when it has a *): DISTINCT LEFT(s,
+// 2) kept 'Ap' and 'AP' apart.
+func markFoldingSelectColsExprs(c *Catalog, cols []selectColInfo, table *TableDef, exprs []query.Expression) {
 	if table == nil {
 		return
 	}
+	for _, e := range exprs {
+		if _, star := e.(*query.StarExpr); star {
+			exprs = nil
+			break
+		}
+	}
 	for i := range cols {
 		ci := &cols[i]
-		if ci.isAggregate || ci.isWindow || ci.hasEmbeddedAgg || ci.index < 0 || ci.index >= len(table.Columns) {
+		if ci.isAggregate || ci.isWindow || ci.hasEmbeddedAgg {
 			continue
 		}
-		if ci.originalExpr != nil {
-			if _, plain := ci.originalExpr.(*query.Identifier); !plain {
-				if _, qualified := ci.originalExpr.(*query.QualifiedIdentifier); !qualified {
-					continue
-				}
+		plain := ci.index >= 0 && ci.index < len(table.Columns)
+		if plain && ci.originalExpr != nil {
+			_, id := ci.originalExpr.(*query.Identifier)
+			_, qid := ci.originalExpr.(*query.QualifiedIdentifier)
+			plain = id || qid
+		}
+		if !plain {
+			if c != nil && i < len(exprs) {
+				_, ci.folds = (&EvalContext{Catalog: c, Columns: table.Columns}).operandCollation(exprs[i])
 			}
+			continue
 		}
 		ci.folds = columnFolds(&table.Columns[ci.index])
 		ci.enum = enumValues(table.Columns[ci.index].SQLType)
+	}
+}
+
+// markOrderByFolds marks the result columns ORDER BY items sort on as
+// folding when their expression (the select-list item, or the ORDER BY
+// expression for a hidden column) has a case-insensitive collation over
+// columns, so a join or derived result sorts 'apple' next to 'Apple' as
+// MySQL does under a _ci collation.
+func (c *Catalog) markOrderByFolds(stmt *query.SelectStmt, selectCols []selectColInfo, columns []ColumnDef) {
+	if c == nil || !c.foldingCollations.Load() || stmt == nil {
+		return
+	}
+	exprs := stmt.Columns
+	for _, e := range exprs {
+		if _, star := e.(*query.StarExpr); star {
+			exprs = nil
+			break
+		}
+	}
+	ctx := &EvalContext{Catalog: c, Columns: columns}
+	for obIdx, ob := range stmt.OrderBy {
+		idx := resolveOrderByColumnIndex(ob.Expr, obIdx, selectCols)
+		if idx < 0 || idx >= len(selectCols) {
+			continue
+		}
+		ci := &selectCols[idx]
+		if ci.folds || ci.isAggregate || ci.isWindow {
+			continue
+		}
+		expr := ob.Expr
+		if idx < len(exprs) {
+			expr = exprs[idx]
+		}
+		if _, folds := ctx.operandCollation(expr); folds {
+			ci.folds = true
+		}
 	}
 }
 

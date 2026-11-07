@@ -690,7 +690,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     `query.CollationEvaluator` (implemented by `EvalContext`; the column
     lookup runs only once some column folds, `Catalog.foldingCollations`),
     and separately by hash joins (`joinColumnsFold`), GROUP BY keys
-    (`groupValue`), COUNT(DISTINCT), single-table DISTINCT and ORDER BY
+    (`groupValue`; an expression takes the collation of a collation-keeping
+    function's argument, `operandCollation` with `collationKeepingFunctions`,
+    so GROUP BY LEFT(s, 3) folds), COUNT(DISTINCT), single-table DISTINCT and ORDER BY
     (`selectColInfo.folds`) and UNIQUE scans (`columnValuesEqual`).
     Indexes store folded keys when `IndexDef.Folded` (`indexColumnKey`);
     an unfolded index on a folding column (built before this, or a
@@ -709,9 +711,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     `applyOuterQuery` folds DISTINCT / COUNT(DISTINCT) over them. INSTR,
     LOCATE, POSITION, FIELD, STRCMP and FIND_IN_SET fold their arguments
     when the first and another compare folded (`foldCollatedArguments`,
-    `pkg/query/ast.go`); REPLACE stays case-sensitive, as in MySQL. Not
-    folded: `IN (SELECT ...)`, MIN/MAX, and DISTINCT/ORDER BY of joins and
-    grouped queries.
+    `pkg/query/ast.go`); REPLACE stays case-sensitive, as in MySQL. ORDER BY of joins and grouped queries folds a case-insensitive sort
+    key (`markOrderByFolds`), and single-table DISTINCT/ORDER BY folds
+    expression columns too (`markFoldingSelectColsExprs`). Not folded:
+    `IN (SELECT ...)`, MIN/MAX, UNION de-duplication, GROUP_CONCAT(DISTINCT)
+    and DISTINCT of joins and grouped queries.
     `Options.DefaultCollation` (server `-default-collation`, `[storage]
     default_collation`; `Catalog.SetDefaultCollation`) is the default of
     tables created without COLLATE/CHARSET; "" keeps them byte-wise.

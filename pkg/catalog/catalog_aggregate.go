@@ -182,6 +182,7 @@ func (c *Catalog) computeAggregatesWithGroupBy(table *TableDef, stmt *query.Sele
 
 	// Apply ORDER BY (an ENUM column by position), DISTINCT, OFFSET, LIMIT
 	markEnumSelectCols(selectCols, table)
+	c.markOrderByFolds(stmt, selectCols, table.Columns)
 	resultRows = c.applyGroupByPostProcessing(resultRows, stmt, selectCols, args)
 
 	return returnColumns, resultRows, nil
@@ -1133,6 +1134,8 @@ func (c *Catalog) applyGroupByOrderBy(rows [][]interface{}, selectCols []selectC
 			vj := sorted[j][idx]
 			if e := selectCols[idx].enum; idx < len(selectCols) && e != nil && vi != nil && vj != nil {
 				vi, vj = enumOrdinal(e, vi), enumOrdinal(e, vj)
+			} else if idx < len(selectCols) && selectCols[idx].folds {
+				vi, vj = foldValue(vi), foldValue(vj) // a case-insensitive column (markOrderByFolds)
 			}
 
 			if cmp := compareOrderByValues(vi, vj, ob); cmp != 0 {

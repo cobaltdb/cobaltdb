@@ -1,0 +1,71 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+)
+
+// String functions keep their argument's collation in MySQL, so LEFT(s,
+// 3), UPPER(s) and CONCAT(s, ”) over a case-insensitive column group,
+// compare and sort case-insensitively. CobaltDB only knew a column's or an
+// explicit COLLATE's collation: GROUP BY LEFT(s, 3) kept 'App', 'app' and
+// 'APP' apart, and DISTINCT of such an expression, ORDER BY of joined
+// results and ORDER BY of grouped results sorted byte-wise. A _bin column
+// stays byte-wise. Results are MySQL 8.4's.
+func TestCollationThroughExpressions(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, q := range []string{
+		"CREATE TABLE f (id INT PRIMARY KEY, s VARCHAR(20) COLLATE utf8mb4_0900_ai_ci, b VARCHAR(20) COLLATE utf8mb4_bin)",
+		"CREATE TABLE g (id INT PRIMARY KEY, s VARCHAR(20) COLLATE utf8mb4_0900_ai_ci)",
+		"INSERT INTO f VALUES (1,'Apple','Apple'),(2,'apple','apple'),(3,'APPLE pie','APPLE pie'),(4,'Berry','Berry'),(5,'berry','berry'),(6,'cherry','cherry')",
+		"INSERT INTO g VALUES (1,'APPLE'),(2,'BERRY'),(3,'kiwi')",
+	} {
+		if _, err := db.Exec(ctx, q); err != nil {
+			t.Fatal(q, err)
+		}
+	}
+	for _, c := range []struct{ sql, want string }{
+		{"SELECT LEFT(s, 3) p, COUNT(*) FROM f GROUP BY p ORDER BY p", "App 3|Ber 2|che 1"},
+		{"SELECT UPPER(s) u, COUNT(*) FROM f GROUP BY u ORDER BY u", "APPLE 2|APPLE PIE 1|BERRY 2|CHERRY 1"},
+		{"SELECT s, COUNT(*) FROM f GROUP BY s ORDER BY s", "Apple 2|APPLE pie 1|Berry 2|cherry 1"},
+		{"SELECT COUNT(DISTINCT LEFT(s, 3)), COUNT(DISTINCT LEFT(b, 3)) FROM f", "3 6"},
+		{"SELECT COUNT(*) FROM (SELECT DISTINCT LEFT(s, 2) FROM f) t", "3"},
+		{"SELECT f.s, g.s FROM f JOIN g ON g.id = f.id ORDER BY f.s", "Apple APPLE|apple BERRY|APPLE pie kiwi"},
+		{"SELECT id FROM f WHERE UPPER(s) = 'apple' ORDER BY id", "1|2"},
+		{"SELECT id FROM f WHERE CONCAT(b, '') = 'apple' ORDER BY id", "2"},
+		{"SELECT LEFT(b, 3) p, COUNT(*) FROM f GROUP BY p ORDER BY p", "APP 1|App 1|Ber 1|app 1|ber 1|che 1"},
+	} {
+		rows, err := db.Query(ctx, c.sql)
+		if err != nil {
+			t.Fatal(c.sql, err)
+		}
+		cols := rows.Columns()
+		var out []string
+		for rows.Next() {
+			vals := make([]interface{}, len(cols))
+			ptrs := make([]interface{}, len(cols))
+			for i := range vals {
+				ptrs[i] = &vals[i]
+			}
+			if err := rows.Scan(ptrs...); err != nil {
+				t.Fatal(err)
+			}
+			parts := make([]string, len(vals))
+			for i, v := range vals {
+				parts[i] = fmt.Sprint(v)
+			}
+			out = append(out, strings.Join(parts, " "))
+		}
+		rows.Close()
+		if got := strings.Join(out, "|"); got != c.want {
+			t.Errorf("%s\n got %s\nwant %s", c.sql, got, c.want)
+		}
+	}
+}
