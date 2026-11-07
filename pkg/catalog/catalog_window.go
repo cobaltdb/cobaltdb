@@ -848,6 +848,11 @@ func (c *Catalog) evalWindowAggFunc(rows [][]interface{}, colIdx int, entries []
 		}
 		return true
 	}
+	switch we.Function {
+	case "STDDEV", "STDDEV_POP", "STDDEV_SAMP", "STD", "VARIANCE", "VAR_POP", "VAR_SAMP", "BIT_AND", "BIT_OR", "BIT_XOR":
+		c.evalWindowStatAgg(rows, colIdx, entries, we, selectCols, table, args)
+		return true
+	}
 	return false
 }
 
@@ -1313,4 +1318,48 @@ func foldAt(folds []bool, i int, v interface{}) interface{} {
 		return foldValue(v)
 	}
 	return v
+}
+
+// evalWindowStatAgg computes STDDEV/VARIANCE and BIT_AND/OR/XOR over each
+// row's window frame: the explicit frame, else the partition up to the
+// row's last peer (with ORDER BY) or the whole partition. They read NULL
+// as window functions before.
+func (c *Catalog) evalWindowStatAgg(rows [][]interface{}, colIdx int, entries []windowPartEntry, we *query.WindowExpr, selectCols []selectColInfo, table *TableDef, args []interface{}) {
+	n := len(entries)
+	vals := make([]interface{}, n)
+	for i, entry := range entries {
+		if len(we.Args) > 0 && c.windowEntryPassesFilter(we, entry, selectCols, table, args) {
+			vals[i] = c.evalWindowExprOnRow(we.Args[0], entry.row, selectCols, table, args, entry.fullRow)
+		}
+	}
+	var frame *windowFrameResolver
+	if we.Frame != nil {
+		frame = newWindowFrameResolver(we, entries)
+	}
+	cc := c.newCancelCheck()
+	peerEnd := -1
+	for i, entry := range entries {
+		if cc.canceled() {
+			return
+		}
+		start, end := 0, n-1
+		switch {
+		case frame != nil:
+			start, end = frame.bounds(i)
+		case len(we.OrderBy) > 0:
+			if i > peerEnd {
+				peerEnd = i
+				for peerEnd+1 < n && c.windowSamePeer(we, entries[i], entries[peerEnd+1], selectCols, table, args) {
+					peerEnd++
+				}
+			}
+			end = peerEnd
+		}
+		var frameVals []interface{}
+		if end >= start {
+			frameVals = vals[start : end+1]
+			c.windowFrameRows.Add(int64(end - start + 1))
+		}
+		rows[entry.originalIdx][colIdx] = computeStdevVar(frameVals, we.Function)
+	}
 }

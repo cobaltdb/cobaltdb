@@ -58,7 +58,8 @@ func isAggregateFuncName(name string) bool {
 	case "COUNT", "SUM", "AVG", "MIN", "MAX", "GROUP_CONCAT",
 		"JSON_ARRAYAGG", "JSON_OBJECTAGG",
 		"STDDEV", "STDDEV_POP", "STDDEV_SAMP", "STD",
-		"VARIANCE", "VAR_POP", "VAR_SAMP":
+		"VARIANCE", "VAR_POP", "VAR_SAMP",
+		"BIT_AND", "BIT_OR", "BIT_XOR":
 		return true
 	}
 	return false

@@ -282,6 +282,15 @@ func (c *Catalog) executeScalarAggregate(stmt *query.SelectStmt, args []interfac
 					}
 				}
 			}
+		case "BIT_AND", "BIT_OR", "BIT_XOR":
+			colName = funcName
+			var vals []interface{}
+			if len(fc.Args) > 0 {
+				if val, err := evaluateExpression(c, nil, nil, fc.Args[0], args); err == nil {
+					vals = append(vals, val)
+				}
+			}
+			result = computeBitAggregate(vals, funcName)
 		case "AVG":
 			colName = "AVG"
 			if len(fc.Args) > 0 {
@@ -2084,8 +2093,11 @@ func emptyJoinAggregateRow(selectCols []selectColInfo) ([]interface{}, bool) {
 			continue
 		}
 		hasAggregate = true
-		if ci.aggregateType == "COUNT" {
+		switch ci.aggregateType {
+		case "COUNT":
 			row[i] = int64(0)
+		case "BIT_AND", "BIT_OR", "BIT_XOR":
+			row[i] = computeBitAggregate(nil, ci.aggregateType)
 		}
 	}
 	return row, hasAggregate
@@ -2338,7 +2350,7 @@ func computeAggregateValue(ci selectColInfo, values []interface{}, groupRows [][
 		return nil
 	case "JSON_ARRAYAGG", "JSON_OBJECTAGG":
 		return reduceBasicAggregate(ci.aggregateType, values, len(groupRows), false, ci.isDistinct)
-	case "STDDEV", "STDDEV_POP", "STDDEV_SAMP", "STD", "VARIANCE", "VAR_POP", "VAR_SAMP":
+	case "STDDEV", "STDDEV_POP", "STDDEV_SAMP", "STD", "VARIANCE", "VAR_POP", "VAR_SAMP", "BIT_AND", "BIT_OR", "BIT_XOR":
 		if ci.isDistinct {
 			values = distinctAggregateValues(values)
 		}
@@ -3014,7 +3026,7 @@ func (cat *Catalog) computeViewAggregate(fn string, fc *query.FunctionCall, rows
 			}
 		}
 		return reduceBasicAggregate(fn, values, len(aggregateRows), false, false), nil
-	case "STDDEV", "STDDEV_POP", "STDDEV_SAMP", "STD", "VARIANCE", "VAR_POP", "VAR_SAMP":
+	case "STDDEV", "STDDEV_POP", "STDDEV_SAMP", "STD", "VARIANCE", "VAR_POP", "VAR_SAMP", "BIT_AND", "BIT_OR", "BIT_XOR":
 		var values []interface{}
 		for _, row := range aggregateRows {
 			if len(fc.Args) > 0 {

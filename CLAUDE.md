@@ -548,6 +548,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   aggregates read as NULL and `GROUPING(e)` as 1/0 (`rollupSubstitute`),
   with the group values appended as hidden key columns to order the rows
   as MySQL does; ORDER BY/LIMIT run over the merged result.
+- **Statistical window aggregates** — STDDEV/VARIANCE and BIT_AND/OR/XOR
+  OVER (...) are computed by `evalWindowStatAgg` (explicit frame, else up
+  to the last peer with ORDER BY, else the partition); BIT_* aggregates
+  share `computeStdevVar`'s dispatch (`computeBitAggregate`, unsigned
+  64-bit, empty input: all ones / 0).
 - **Window frames** — explicit ROWS and RANGE frames are resolved by
   `windowFrameResolver` (`catalog_window.go`); a frame starting at
   UNBOUNDED PRECEDING extends one accumulator from row to row

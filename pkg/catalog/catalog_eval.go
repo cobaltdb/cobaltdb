@@ -1390,6 +1390,12 @@ func (ctx *EvalContext) EvalCast(val interface{}, dataType query.TokenType) (int
 			return t.Format("2006-01-02"), nil
 		}
 		return t.Format("2006-01-02 15:04:05"), nil
+	case query.TokenJSON:
+		// Text must be a JSON document (MySQL's 3141); it was returned as
+		// given, so CAST('x' AS JSON) stored invalid JSON.
+		if s, ok := toString(val); ok && val != nil && !json.Valid([]byte(s)) {
+			return nil, fmt.Errorf("Invalid JSON text in argument 1 to function cast_as_json: %q", s) //nolint:staticcheck // MySQL's message (3141)
+		}
 	}
 	return val, nil
 }

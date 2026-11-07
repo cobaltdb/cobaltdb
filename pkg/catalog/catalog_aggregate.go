@@ -235,6 +235,8 @@ func (c *Catalog) computeEmptyGroupResult(groups map[string][][]interface{}, stm
 			switch ci.aggregateType {
 			case "COUNT":
 				resultRow[i] = int64(0)
+			case "BIT_AND", "BIT_OR", "BIT_XOR":
+				resultRow[i] = computeBitAggregate(nil, ci.aggregateType)
 			case "SUM", "AVG", "MIN", "MAX":
 				resultRow[i] = nil
 			}
@@ -626,6 +628,10 @@ func (c *Catalog) computeAggregatesForExpr(expr query.Expression, groupRows [][]
 // _POP/default use the population formula; _SAMP use the sample formula.
 // Returns nil (SQL NULL) when there are too few numeric values.
 func computeStdevVar(values []interface{}, funcName string) interface{} {
+	switch funcName {
+	case "BIT_AND", "BIT_OR", "BIT_XOR":
+		return computeBitAggregate(values, funcName)
+	}
 	nums := make([]float64, 0, len(values))
 	for _, v := range values {
 		if v == nil {
@@ -853,7 +859,7 @@ func reduceBasicAggregateWithSeparator(funcName string, values []interface{}, gr
 			return nil
 		}
 		return string(out)
-	case "STDDEV", "STDDEV_POP", "STDDEV_SAMP", "STD", "VARIANCE", "VAR_POP", "VAR_SAMP":
+	case "STDDEV", "STDDEV_POP", "STDDEV_SAMP", "STD", "VARIANCE", "VAR_POP", "VAR_SAMP", "BIT_AND", "BIT_OR", "BIT_XOR":
 		return computeStdevVar(values, funcName)
 	}
 	return nil
@@ -1947,4 +1953,41 @@ func (c *Catalog) withMinMaxFold(ci selectColInfo, columns []ColumnDef) selectCo
 		_, ci.folds = (&EvalContext{Catalog: c, Columns: columns}).operandCollation(expr)
 	}
 	return ci
+}
+
+// computeBitAggregate is MySQL's BIT_AND, BIT_OR and BIT_XOR: the values
+// (NULLs skipped, strings by their leading number) as unsigned 64-bit
+// integers; with no value BIT_AND is all ones and the others 0.
+func computeBitAggregate(values []interface{}, funcName string) interface{} {
+	var acc uint64
+	if funcName == "BIT_AND" {
+		acc = math.MaxUint64
+	}
+	for _, v := range values {
+		if v == nil {
+			continue
+		}
+		f, ok := toFloat64(arithmeticOperand(v))
+		if !ok {
+			continue
+		}
+		var u uint64
+		if f < 0 {
+			u = uint64(int64(math.Round(f)))
+		} else {
+			u = uint64(math.Round(f))
+		}
+		switch funcName {
+		case "BIT_AND":
+			acc &= u
+		case "BIT_OR":
+			acc |= u
+		default:
+			acc ^= u
+		}
+	}
+	if acc <= math.MaxInt64 {
+		return int64(acc)
+	}
+	return acc
 }

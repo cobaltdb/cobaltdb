@@ -441,6 +441,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **STDDEV/VARIANCE window functions read NULL.** `STDDEV_POP(n) OVER
+  (...)`, `VAR_SAMP(n) OVER (ORDER BY ...)` and the other statistical
+  aggregates returned NULL for every row as window functions; they are
+  computed over each row's frame (`evalWindowStatAgg`).
+- **CAST(text AS JSON) accepted invalid JSON** and returned the text,
+  which then went into JSON columns unchecked by the cast; it fails with
+  MySQL's 3141.
+
 - **Persisted CAST and JSON path expressions changed meaning.** A stored
   CHECK, DEFAULT or generated column wrote `CAST(x AS UNSIGNED)` as
   `CAST(x AS TEXT)` (the storage class of the type) and `col->>'$.k'` as a
@@ -1131,6 +1139,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   modifiers and date casts.
 
 ### Added
+
+- **BIT_AND, BIT_OR and BIT_XOR aggregates** (grouped, joined, without
+  FROM and as window functions; over no rows BIT_AND is all ones and the
+  others 0, as in MySQL).
 
 - **INVISIBLE columns** (MySQL 8.0.23): `c INT INVISIBLE`, `ALTER TABLE t
   ALTER COLUMN c SET VISIBLE | INVISIBLE`, `MODIFY ... INVISIBLE`. They

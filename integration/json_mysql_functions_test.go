@@ -123,3 +123,31 @@ func TestMySQLJSONFunctions(t *testing.T) {
 		}
 	}
 }
+
+// CAST(text AS JSON) returned invalid text as given; MySQL refuses it
+// (3141). Valid documents and JSON values still convert.
+func TestCastAsJSONValidates(t *testing.T) {
+	db, err := engine.Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if _, err := db.Query(ctx, "SELECT CAST('x' AS JSON)"); err == nil {
+		t.Error("CAST('x' AS JSON) succeeded")
+	}
+	if _, err := db.Exec(ctx, "CREATE TABLE cj (s VARCHAR(20), j JSON)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO cj VALUES ('{"a": 1}', NULL), ('oops', NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "UPDATE cj SET j = CAST(s AS JSON)"); err == nil {
+		t.Error("CAST of a column holding invalid JSON succeeded")
+	}
+	rows, err := db.Query(ctx, `SELECT CAST('{"a": 1}' AS JSON), CAST('[1, 2]' AS JSON) IS NOT NULL, CAST(NULL AS JSON)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows.Close()
+}
