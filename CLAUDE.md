@@ -926,9 +926,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   CHAR/VARCHAR(n) characters (CHAR values lose their trailing spaces on
   write, `declaredLimits.isChar`: MySQL strips them when reading CHAR),
   TINYINT/SMALLINT/MEDIUMINT ranges, and
-  DECIMAL(p,s) rounding and integer digits. DATETIME/TIMESTAMP values are
-  normalized on write (`normalizeDatetimeText`: a date gets 00:00:00,
-  loose parts are padded, fractions rounded to the precision); a string
+  DECIMAL(p,s) rounding and integer digits. DATE/DATETIME/TIMESTAMP values are
+  read in MySQL's input forms and stored canonically, impossible ones
+  refused with 1292 (`normalizeTemporalValue`,
+  `catalog_temporal_write.go`, through `declaredLimits.temporal`; zero
+  dates are accepted; `normalizeDatetimeText` rounds fractions to the
+  precision; YEAR maps two-digit years, `yearColumnValue`); a string
   date compares equal to the midnight date-time (`padDateAgainstDatetime`
   in `compareValues`), and index lookups and range bounds on such columns
   normalize their value (`datetimeSearchValue`), hash-join keys too

@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **DATE, DATETIME and TIMESTAMP columns check and normalize their
+  values, as MySQL's strict mode does.** They stored any value as given:
+  '2024-02-30', '2024-01-01 25:00:00', 'abc' and the number 20240315 sat
+  in DATE/DATETIME columns, and '2024/03/15' or '24-3-5' were kept in that
+  form. Values are now read in MySQL's forms (any punctuation between
+  parts, two-digit years, 'T', digit strings and numbers such as YYYYMMDD
+  and YYYYMMDDhhmmss) and stored canonically ('YYYY-MM-DD', 'YYYY-MM-DD
+  hh:mm:ss[.f]'); a date-time written to a DATE keeps its date. Impossible
+  values, other text and TIMESTAMPs outside 1970-01-01 00:00:01 ..
+  2038-01-19 03:14:07 fail with MySQL's 1292 ("Incorrect date value: 'v'
+  for column 'c' at row 1"). Zero dates ('0000-00-00') are still accepted
+  (MySQL refuses them by default but loads dumps holding them with a
+  relaxed sql_mode). Rows written before keep their values.
+- **YEAR columns map two-digit years** (24 is 2024, 99 is 1999) and refuse
+  values outside 1901-2155 (1264); **VARCHAR(n) cuts trailing spaces past
+  n** instead of failing with 1406, as MySQL does.
+
 - **JSON_UNQUOTE(NULL) and JSON_QUOTE(NULL) are NULL**, as in MySQL. They
   returned '' and 'null', so `JSON_UNQUOTE(JSON_EXTRACT(doc, '$.missing'))`
   (how Laravel reads `col->path`) gave an empty string instead of NULL and

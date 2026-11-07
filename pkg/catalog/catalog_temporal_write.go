@@ -1,0 +1,185 @@
+package catalog
+
+import (
+	"fmt"
+	"math"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Temporal columns on write. DATE, DATETIME and TIMESTAMP values are read
+// the way MySQL reads them (strict mode) and stored in their canonical
+// text: a date 'YYYY-MM-DD', a date-time 'YYYY-MM-DD hh:mm:ss[.f]' rounded
+// to the column's precision. Accepted forms are MySQL's: any punctuation
+// between the parts ('2024/03/15', '2024.03.15'), two-digit years (00-69
+// are 20xx), loose one-digit parts, 'T' before the time, digit strings and
+// numbers (YYMMDD, YYYYMMDD, YYYYMMDDhhmmss, ...), and a date-time written
+// to a DATE loses its time. Anything else, an impossible calendar value
+// ('2024-02-30', hour 25, month 0) or a TIMESTAMP outside 1970-01-01
+// 00:00:01 .. 2038-01-19 03:14:07 is an error (MySQL's 1292). These used to
+// be stored as given, so '2024-02-30' and 20240315 (a number) sat in DATE
+// columns. Zero dates ('0000-00-00') stay accepted: MySQL refuses them by
+// default, but dumps of databases holding them load with a relaxed
+// sql_mode, which the engine does not model.
+
+// temporalKind is the declared temporal type of a column.
+type temporalKind uint8
+
+const (
+	temporalNone temporalKind = iota
+	temporalDate
+	temporalDatetime
+	temporalTimestamp
+)
+
+var delimitedTemporal = regexp.MustCompile(`^(\d{2}|\d{4})[[:punct:]](\d{1,2})[[:punct:]](\d{1,2})` +
+	`(?:(?:[ T]|\s+)(\d{1,2})[[:punct:]](\d{1,2})(?:[[:punct:]](\d{1,2}))?(?:\.(\d*))?)?$`)
+
+// temporalParts is a value read by parseMySQLTemporal.
+type temporalParts struct {
+	year, month, day, hour, min, sec int
+	frac                             string // fractional-second digits, as written
+	hasTime                          bool
+}
+
+func (p temporalParts) zero() bool {
+	return p.year == 0 && p.month == 0 && p.day == 0
+}
+
+// valid reports whether p is a real calendar value (or the zero date).
+func (p temporalParts) valid() bool {
+	if p.hour > 23 || p.min > 59 || p.sec > 59 {
+		return false
+	}
+	if p.zero() {
+		return true
+	}
+	if p.month < 1 || p.month > 12 || p.day < 1 {
+		return false
+	}
+	return p.day <= daysIn(p.year, time.Month(p.month))
+}
+
+func daysIn(year int, m time.Month) int {
+	return time.Date(year, m+1, 0, 0, 0, 0, 0, time.UTC).Day()
+}
+
+func twoDigitYear(y int) int {
+	if y < 70 {
+		return 2000 + y
+	}
+	return 1900 + y
+}
+
+// parseMySQLTemporal reads a date or date-time written as text.
+func parseMySQLTemporal(s string) (temporalParts, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return temporalParts{}, false
+	}
+	digits, frac, hasFrac := strings.Cut(s, ".")
+	if allDigitsString(digits) && (!hasFrac || allDigitsString(frac) || frac == "") {
+		return temporalFromDigits(digits, frac)
+	}
+	m := delimitedTemporal.FindStringSubmatch(s)
+	if m == nil {
+		return temporalParts{}, false
+	}
+	atoi := func(x string) int { n, _ := strconv.Atoi(x); return n }
+	p := temporalParts{year: atoi(m[1]), month: atoi(m[2]), day: atoi(m[3])}
+	if len(m[1]) == 2 {
+		p.year = twoDigitYear(p.year)
+	}
+	if m[4] != "" {
+		p.hasTime = true
+		p.hour, p.min, p.sec, p.frac = atoi(m[4]), atoi(m[5]), atoi(m[6]), m[7]
+	}
+	return p, true
+}
+
+// temporalFromDigits reads a digit string as MySQL does: YYMMDD,
+// YYYYMMDD, YYMMDDhhmmss or YYYYMMDDhhmmss (shorter forms are padded on
+// the left, as numbers are), with optional fraction digits.
+func temporalFromDigits(digits, frac string) (temporalParts, bool) {
+	n, err := strconv.ParseInt(digits, 10, 64)
+	if err != nil {
+		return temporalParts{}, false
+	}
+	if n == 0 {
+		return temporalParts{}, true // the zero date
+	}
+	t, ok := mysqlDateNumber(strconv.FormatInt(n, 10))
+	if !ok {
+		return temporalParts{}, false
+	}
+	p := temporalParts{year: t.Year(), month: int(t.Month()), day: t.Day(),
+		hour: t.Hour(), min: t.Minute(), sec: t.Second(), frac: frac}
+	p.hasTime = len(digits) > 8
+	return p, true
+}
+
+// normalizeTemporalValue returns the text to store for v in a column of
+// kind k with fsp fractional digits, or an error naming the value.
+func normalizeTemporalValue(v interface{}, k temporalKind, fsp int) (interface{}, error) {
+	var text string
+	switch x := v.(type) {
+	case string:
+		text = x
+	case int64:
+		text = strconv.FormatInt(x, 10)
+	case float64:
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			return nil, incorrectTemporal(k, fmt.Sprint(x))
+		}
+		text = strconv.FormatFloat(x, 'f', -1, 64)
+	case time.Time:
+		text = x.Format("2006-01-02 15:04:05.999999999")
+	default:
+		return v, nil
+	}
+	p, ok := parseMySQLTemporal(text)
+	if !ok || !p.valid() {
+		return nil, incorrectTemporal(k, text)
+	}
+	if k == temporalDate {
+		return fmt.Sprintf("%04d-%02d-%02d", p.year, p.month, p.day), nil
+	}
+	out := fmt.Sprintf("%04d-%02d-%02d %02d:%02d:%02d", p.year, p.month, p.day, p.hour, p.min, p.sec)
+	if p.frac != "" {
+		out += "." + p.frac
+	}
+	if !p.zero() {
+		out = normalizeDatetimeText(out, fsp) // rounds to the precision
+	} else if fsp > 0 {
+		out += "." + strings.Repeat("0", fsp)
+	}
+	if k == temporalTimestamp && !p.zero() {
+		if out < "1970-01-01 00:00:01" || out >= "2038-01-19 03:14:08" {
+			return nil, incorrectTemporal(k, text)
+		}
+	}
+	return out, nil
+}
+
+func incorrectTemporal(k temporalKind, text string) error {
+	if k == temporalDate {
+		return fmt.Errorf("incorrect date value: '%s'", text)
+	}
+	return fmt.Errorf("incorrect datetime value: '%s'", text)
+}
+
+// yearColumnValue fits n into a YEAR column: 1-69 are 2001-2069, 70-99
+// are 1970-1999, 0 and 1901-2155 are kept; other values are out of range.
+func yearColumnValue(n int64) (int64, error) {
+	switch {
+	case n == 0 || (n >= 1901 && n <= 2155):
+		return n, nil
+	case n >= 1 && n <= 69:
+		return 2000 + n, nil
+	case n >= 70 && n <= 99:
+		return 1900 + n, nil
+	}
+	return 0, fmt.Errorf("value %d is out of range for YEAR", n)
+}

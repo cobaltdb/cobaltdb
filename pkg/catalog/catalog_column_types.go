@@ -143,6 +143,8 @@ type declaredLimits struct {
 	typeName       string
 	datetimeFSP    int // DATETIME/TIMESTAMP fractional digits when isDatetime
 	isDatetime     bool
+	temporal       temporalKind // DATE/DATETIME/TIMESTAMP: values checked and normalized (catalog_temporal_write.go)
+	isYear         bool
 }
 
 var declaredLimitsCache sync.Map // SQLType -> *declaredLimits
@@ -207,6 +209,14 @@ func parseDeclaredLimits(sqlType string) *declaredLimits {
 		if n, ok := argInt(0); ok && n >= 0 && n <= 6 {
 			l.datetimeFSP = n
 		}
+		l.temporal = temporalDatetime
+		if base == "TIMESTAMP" {
+			l.temporal = temporalTimestamp
+		}
+	case "DATE":
+		l.temporal = temporalDate
+	case "YEAR":
+		l.isYear = true
 	case "DECIMAL", "NUMERIC", "DEC", "FIXED":
 		precision, scale := 10, 0
 		if p, ok := argInt(0); ok {
@@ -225,8 +235,14 @@ func parseDeclaredLimits(sqlType string) *declaredLimits {
 
 // apply checks v against the limits and returns the value to store.
 func (l *declaredLimits) apply(v interface{}) (interface{}, error) {
+	if l.temporal != temporalNone {
+		return normalizeTemporalValue(v, l.temporal, l.datetimeFSP)
+	}
 	switch x := v.(type) {
 	case int64:
+		if l.isYear {
+			return yearColumnValue(x)
+		}
 		if l.hasRange && (x < l.minInt || x > l.maxInt) {
 			return nil, fmt.Errorf("value %d is out of range for %s", x, l.typeName)
 		}
@@ -253,6 +269,11 @@ func (l *declaredLimits) apply(v interface{}) (interface{}, error) {
 			v = x
 		}
 		if l.maxChars > 0 && len(x) > l.maxChars && utf8.RuneCountInString(x) > l.maxChars {
+			// Trailing spaces past the length are cut, as MySQL does
+			// (a note, not an error).
+			if trimmed := strings.TrimRight(x, " "); utf8.RuneCountInString(trimmed) <= l.maxChars {
+				return string([]rune(x)[:l.maxChars]), nil
+			}
 			return nil, fmt.Errorf("data too long: %d characters for %s(%d)", utf8.RuneCountInString(x), l.typeName, l.maxChars)
 		}
 	}

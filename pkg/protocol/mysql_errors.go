@@ -50,6 +50,7 @@ var mysqlSQLStates = map[uint16]string{
 	1701: "42000", // ER_TRUNCATE_ILLEGAL_FK
 	1264: "22003", // ER_WARN_DATA_OUT_OF_RANGE
 	1265: "01000", // WARN_DATA_TRUNCATED (an error in strict mode)
+	1292: "22007", // ER_TRUNCATED_WRONG_VALUE (incorrect date/datetime value)
 	1317: "70100", // ER_QUERY_INTERRUPTED
 	1365: "22012", // ER_DIVISION_BY_ZERO
 	1366: "HY000", // ER_TRUNCATED_WRONG_VALUE_FOR_FIELD
@@ -152,6 +153,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1264
 	case has("data too long"):
 		return 1406
+	case has("incorrect date value", "incorrect datetime value"):
+		return 1292
 	case has("data truncated"):
 		return 1265
 	case has("operand should contain"):
@@ -289,6 +292,10 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 		return "In definition of view, derived table or common table expression, SELECT list and column names list have different column counts"
 	case 1136:
 		return "Column count doesn't match value count at row 1"
+	case 1292:
+		if m := incorrectTemporalValue.FindStringSubmatch(msg); m != nil {
+			return "Incorrect " + m[2] + " value: '" + m[3] + "' for column '" + m[1] + "' at row 1"
+		}
 	case 1406:
 		if m := columnNamed.FindStringSubmatch(msg); m != nil {
 			return "Data too long for column '" + m[1] + "' at row 1"
@@ -360,3 +367,7 @@ var mysqlPathPattern = regexp.MustCompile(`(^|[\s'"(=])(/[^\s'"()]*/[^\s'"()]*|[
 func sanitizeMySQLError(err error) string {
 	return mysqlPathPattern.ReplaceAllString(err.Error(), "${1}(path)")
 }
+
+// incorrectTemporalValue is the engine's text of a DATE/DATETIME value a
+// column refused: "column 'd': incorrect date value: '2024-02-30'".
+var incorrectTemporalValue = regexp.MustCompile(`column '([^']+)': incorrect (date|datetime) value: '(.*)'$`)

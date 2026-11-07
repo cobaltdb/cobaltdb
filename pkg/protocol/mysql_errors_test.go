@@ -37,6 +37,7 @@ func TestMySQLErrorCodesForTypeErrors(t *testing.T) {
 		{"column 's': Data truncated for column 's'", 1265, "01000"},
 		{"Out of range value for column 'u'", 1264, "22003"},
 		{"Operand should contain 2 column(s)", 1241, "21000"},
+		{"column 'd': incorrect date value: '2024-02-30'", 1292, "22007"},
 		{"Column 'a' has a generated column dependency.", 3108, "HY000"},
 		{"Duplicate key name 'uq'", 1061, "42000"},
 		{"Unknown table 'nope': table not found", 1051, "42S02"},
@@ -90,5 +91,17 @@ func TestMySQLErrorCodesForRowLocks(t *testing.T) {
 	wrapped := fmt.Errorf("update: %w", catalog.ErrLockWaitTimeout)
 	if code := mysqlErrorCode(wrapped); code != 1205 || mysqlSQLState(code) != "HY000" {
 		t.Errorf("lock wait timeout -> %d/%s, want 1205/HY000", code, mysqlSQLState(code))
+	}
+}
+
+// A DATE/DATETIME value a column refuses is MySQL's 1292 with its wording.
+func TestMySQLIncorrectTemporalMessage(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"column 'd': incorrect date value: '2024-02-30'", "Incorrect date value: '2024-02-30' for column 'd' at row 1"},
+		{"column 'b': incorrect datetime value: '2024-01-01 25:00:00'", "Incorrect datetime value: '2024-01-01 25:00:00' for column 'b' at row 1"},
+	} {
+		if got := mysqlStandardMessage(1292, tc.in, "db"); got != tc.want {
+			t.Errorf("%q -> %q, want %q", tc.in, got, tc.want)
+		}
 	}
 }
