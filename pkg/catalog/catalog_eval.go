@@ -146,7 +146,7 @@ var scalarFunctionHandlers = map[string]functionHandler{
 		if len(args) < 1 || args[0] == nil {
 			return nil, nil
 		}
-		t, ok := parseFlexibleTime(ValueToStringKey(args[0]))
+		t, ok := parseModifiedTimeValue(args[0], args[1:])
 		if !ok {
 			return nil, nil
 		}
@@ -393,8 +393,8 @@ func parseFlexibleTime(s string) (time.Time, bool) {
 		"2006-1-2",
 		"2006/01/02 15:04:05",
 		"2006/01/02",
-		"2006-01",
-		"2006",
+		// No "2006" or "2006-01": MySQL reads '2024' and '2024-01' as no
+		// date, and the integer 1231 as the date number 2000-12-31.
 		"15:04:05",
 		time.RFC3339,
 	}
@@ -403,42 +403,80 @@ func parseFlexibleTime(s string) (time.Time, bool) {
 			return t, true
 		}
 	}
-	if n, err := strconv.ParseInt(s, 10, 64); err == nil {
-		// MySQL reads a number of 6, 8, 12 or 14 digits as [YY]YYMMDD
-		// [hhmmss] (DATE_ADD(20240101, INTERVAL 1 DAY) is 2024-01-02);
-		// it was read as Unix seconds (1970-08-23). Other numbers keep
-		// that reading.
-		if t, ok := mysqlDateNumber(s); ok {
-			return t, true
-		}
-		return time.Unix(n, 0).UTC(), true
+	if _, err := strconv.ParseInt(s, 10, 64); err == nil {
+		// MySQL reads an integer as a date number, [YY]YYMMDD[hhmmss]
+		// (DATE_ADD(20240101, INTERVAL 1 DAY) is 2024-01-02, DATE(101) is
+		// 2000-01-01) and anything else (DATE(1), DATE_ADD(0, ...)) as no
+		// date. Integers used to be read as Unix seconds (1970-01-01);
+		// SQLite's 'unixepoch' modifier keeps that reading
+		// (parseModifiedTimeValue).
+		return mysqlDateNumber(s)
 	}
 	return time.Time{}, false
 }
 
-// mysqlDateNumber parses the digits of a MySQL date number: YYMMDD,
-// YYYYMMDD, YYMMDDhhmmss or YYYYMMDDhhmmss (two-digit years 70-99 are
-// 19xx, 00-69 20xx). ok is false for another length or an invalid date.
+// parseModifiedTimeValue parses the value of DATE/DATETIME/TIME/JULIANDAY
+// (v, modifiers...): with SQLite's 'unixepoch' modifier a number is Unix
+// seconds; otherwise as parseFlexibleTime.
+func parseModifiedTimeValue(v interface{}, mods []interface{}) (time.Time, bool) {
+	for _, m := range mods {
+		if m != nil && strings.EqualFold(strings.TrimSpace(ValueToStringKey(m)), "unixepoch") {
+			f, ok := toFloat64(v)
+			if !ok {
+				if s, isStr := toString(v); isStr {
+					parsed, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+					if err != nil {
+						return time.Time{}, false
+					}
+					f = parsed
+				} else {
+					return time.Time{}, false
+				}
+			}
+			sec := math.Floor(f)
+			return time.Unix(int64(sec), int64((f-sec)*1e9)).UTC(), true
+		}
+	}
+	return parseFlexibleTime(ValueToStringKey(v))
+}
+
+// mysqlDateNumber parses an integer as MySQL's number_to_datetime does:
+// YYMMDD (two-digit years 70-99 are 19xx, 00-69 20xx; shorter numbers
+// are YYMMDD with leading zeros, so 101 is 2000-01-01), YYYYMMDD,
+// YYMMDDhhmmss or YYYYMMDDhhmmss. ok is false for a number in none of
+// those ranges (0, 1, 100, negatives) or an invalid date.
 func mysqlDateNumber(digits string) (time.Time, bool) {
 	if strings.HasPrefix(digits, "-") || strings.HasPrefix(digits, "+") {
 		return time.Time{}, false
 	}
-	if len(digits) == 6 || len(digits) == 12 {
-		century := "20"
-		if digits[:2] >= "70" {
-			century = "19"
-		}
-		digits = century + digits
+	n, err := strconv.ParseInt(digits, 10, 64)
+	if err != nil || n < 101 {
+		return time.Time{}, false
 	}
-	switch len(digits) {
-	case 8:
-		t, err := time.Parse("20060102", digits)
-		return t, err == nil
-	case 14:
-		t, err := time.Parse("20060102150405", digits)
-		return t, err == nil
+	switch {
+	case n <= 691231:
+		n = (n + 20000000) * 1000000
+	case n < 700101:
+		return time.Time{}, false
+	case n <= 991231:
+		n = (n + 19000000) * 1000000
+	case n < 10000101:
+		return time.Time{}, false
+	case n <= 99991231:
+		n *= 1000000
+	case n < 101000000:
+		return time.Time{}, false
+	case n <= 691231235959:
+		n += 20000000000000
+	case n < 700101000000:
+		return time.Time{}, false
+	case n <= 991231235959:
+		n += 19000000000000
+	case n > 99991231235959:
+		return time.Time{}, false
 	}
-	return time.Time{}, false
+	t, err := time.Parse("20060102150405", fmt.Sprintf("%014d", n))
+	return t, err == nil
 }
 
 // dateTimeFunc builds DATE/DATETIME/TIME(value, modifier...): the value is
@@ -452,7 +490,7 @@ func dateTimeFunc(layout string) func(args []interface{}) (interface{}, error) {
 		}
 		// A value that is not a date is NULL, as in MySQL and SQLite; it
 		// used to be returned unchanged, so DATE('2024-13-01') looked valid.
-		t, ok := parseFlexibleTime(ValueToStringKey(args[0]))
+		t, ok := parseModifiedTimeValue(args[0], args[1:])
 		if !ok {
 			return nil, nil
 		}

@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Date functions read integers as MySQL date numbers only.** An
+  integer that is not a valid date number used to be read as Unix seconds:
+  DATE(1) was 1970-01-01, DATE_ADD(0, INTERVAL 1 DAY) was 1970-01-02 and
+  YEAR(5) was 1970. Every integer now follows MySQL's number_to_datetime
+  ranges: 101 is 2000-01-01, 1231 is 2000-12-31, and 0, 1, 100 and
+  negatives are no date (NULL). The year-only strings '2024' and '2024-01'
+  are no date, as in MySQL. Use FROM_UNIXTIME(n), or SQLite's
+  DATE(n, 'unixepoch'), for Unix seconds.
 - **Date functions read date numbers as MySQL does.** A number passed to
   a date function was read as Unix seconds: `DATE_ADD(20240101, INTERVAL 1
   DAY)` gave 1970-08-24, `YEAR(20231231)` 1970. A number of 6, 8, 12 or 14
