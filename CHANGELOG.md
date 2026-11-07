@@ -375,6 +375,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **`FOR UPDATE SKIP LOCKED`, `NOWAIT` and `LIMIT` work for job queues.**
+  A single-table `SELECT ... ORDER BY id LIMIT 1 FOR UPDATE` locked every
+  row its WHERE matched, so the first worker locked every pending job.
+  SKIP LOCKED and NOWAIT were parsed and ignored, so other workers waited
+  instead of taking the next job or failing at once. As in InnoDB, LIMIT
+  now bounds the rows locked, SKIP LOCKED returns the next rows nobody
+  holds, and NOWAIT fails with MySQL error 3572.
 - **Date and time expressions are typed as dates over the MySQL protocol,
   and DATE_ADD keeps fractional seconds.** DATE(), DATE_ADD/DATE_SUB,
   `d + INTERVAL n unit`, NOW(), TIMESTAMP(), LAST_DAY(), STR_TO_DATE(),

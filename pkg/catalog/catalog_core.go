@@ -1269,7 +1269,15 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	if stmt.Locking != nil && stmt.Locking.Mode == "UPDATE" && table != nil &&
 		table.Partition == nil && len(stmt.Joins) == 0 && !hasAggregates &&
 		len(stmt.GroupBy) == 0 && !hasSubqueries(stmt) {
-		if err := cat.recordForUpdateReads(table, stmt, args, queryTime); err != nil {
+		if forUpdateOrderedEligible(table, stmt) {
+			// LIMIT, SKIP LOCKED, NOWAIT (catalog_for_update_skip.go): the
+			// result is read from the rows locked here.
+			restricted, err := cat.lockForUpdateOrdered(table, stmt, args, queryTime)
+			if err != nil {
+				return nil, nil, err
+			}
+			stmt = restricted
+		} else if err := cat.recordForUpdateReads(table, stmt, args, queryTime); err != nil {
 			return nil, nil, err
 		}
 	} else if stmt.Locking != nil && stmt.Locking.Mode == "UPDATE" {

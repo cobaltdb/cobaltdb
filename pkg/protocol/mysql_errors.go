@@ -27,6 +27,7 @@ var mysqlSQLStates = map[uint16]string{
 	1047: "08S01", // ER_UNKNOWN_COM_ERROR
 	1048: "23000", // ER_BAD_NULL_ERROR
 	1364: "HY000", // ER_NO_DEFAULT_FOR_FIELD
+	3572: "HY000", // ER_LOCK_NOWAIT
 	1050: "42S01", // ER_TABLE_EXISTS_ERROR
 	1051: "42S02", // ER_BAD_TABLE_ERROR
 	1054: "42S22", // ER_BAD_FIELD_ERROR
@@ -95,6 +96,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1062
 	case errors.Is(err, txn.ErrConflict), errors.Is(err, txn.ErrDeadlockDetected):
 		return 1213
+	case errors.Is(err, catalog.ErrLockNowait):
+		return 3572
 	case errors.Is(err, engine.ErrTableLockWaitTimeout), errors.Is(err, catalog.ErrLockWaitTimeout):
 		return 1205
 	case errors.As(err, new(*engine.ErrTableReadLocked)):

@@ -282,7 +282,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`recordForUpdateReads`, reading the index/PK candidates of the WHERE
   like the SELECT does, `useIndexForQueryWithArgs`, and the whole table
   only without them; the engine's `query` runs it through
-  `withRowLocks`). Other FOR UPDATE shapes (joins, aggregates, GROUP BY,
+  `withRowLocks`). With LIMIT, SKIP LOCKED or NOWAIT on a table with a
+  primary key it locks in ORDER BY order instead
+  (`lockForUpdateOrdered`, `catalog_for_update_skip.go`): LIMIT + OFFSET
+  rows, skipping rows another transaction holds (SKIP LOCKED) or failing
+  with `ErrLockNowait` (3572, NOWAIT), and the SELECT reads only the rows
+  it locked (a key predicate added to its WHERE). Other FOR UPDATE shapes (joins, aggregates, GROUP BY,
   subqueries) lock every base table's rows behind the result
   (`recordForUpdateJoinReads`, `catalog_for_update_join.go`: the FROM,
   JOINs and WHERE run again as a nested `selectLocked` returning each
