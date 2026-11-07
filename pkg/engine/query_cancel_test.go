@@ -65,7 +65,7 @@ func TestQueryTimeoutStopsRunningJoin(t *testing.T) {
 }
 
 // A window aggregate with an explicit frame scans the whole frame for every
-// row (O(rows x frame)) and never polled the query context, so a running SUM
+// row (O(rows x frame)) and never polled the query context, so a framed SUM
 // over 20,000 rows ran several times past its deadline before failing.
 func TestQueryTimeoutStopsWindowFrameAggregate(t *testing.T) {
 	db, err := Open(":memory:", nil)
@@ -91,7 +91,10 @@ func TestQueryTimeoutStopsWindowFrameAggregate(t *testing.T) {
 			t.Fatalf("insert: %v", err)
 		}
 	}
-	const q = "SELECT id, SUM(v) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM w"
+	// A frame not starting at UNBOUNDED PRECEDING: running totals extend
+	// one accumulator now (evalWindowAggPrefixFrame) and finish too fast
+	// for a deadline to land inside them.
+	const q = "SELECT id, SUM(v) OVER (ORDER BY id ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) FROM w"
 
 	start := time.Now()
 	rows, err := db.Query(ctx, q)
