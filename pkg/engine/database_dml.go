@@ -105,12 +105,18 @@ func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []
 			var where query.Expression
 			missingTarget := ""
 			for _, cc := range conflictCols {
-				pos, ok := colPos[strings.ToLower(cc)]
-				if !ok || pos >= len(row) {
+				var value query.Expression
+				if pos, ok := colPos[strings.ToLower(cc)]; ok && pos < len(row) {
+					value = row[pos]
+				} else if v, ok := upsertFunctionalKeyValue(table, cc, colPos, row); ok {
+					// A functional unique key part: its expression over the
+					// row's values (functional_index.go).
+					value = v
+				} else {
 					missingTarget = cc
 					break
 				}
-				eq := &query.BinaryExpr{Left: &query.Identifier{Name: cc}, Operator: query.TokenEq, Right: row[pos]}
+				eq := &query.BinaryExpr{Left: &query.Identifier{Name: cc}, Operator: query.TokenEq, Right: value}
 				if where == nil {
 					where = eq
 				} else {

@@ -1157,8 +1157,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   INDEX and STATISTICS show the expression, DROP INDEX removes the hidden
   columns, dropping a column the expression reads fails with 3837, and an
   index on a bare column in parentheses fails with 3762. CREATE TABLE LIKE
-  and CLI dumps recreate them. ON DUPLICATE KEY UPDATE does not detect a
-  conflict on a functional unique key (the INSERT fails with 1062).
+  and CLI dumps recreate them. ON DUPLICATE KEY UPDATE finds the row a
+  functional unique key conflicts with (`upsertFunctionalKeyValue`).
 
 - **Stored program compound statements.** Procedure, function and
   trigger bodies may declare local variables (`DECLARE x INT DEFAULT 0`),

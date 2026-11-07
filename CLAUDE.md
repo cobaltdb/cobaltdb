@@ -989,7 +989,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   index selection (`useIndexForQueryWithArgs`, `TableAccess`). Hidden
   columns are skipped by information_schema COLUMNS, SHOW CREATE TABLE
   (`keyPartsSQL` prints the expression), `TableSchema`; DROP INDEX drops
-  them (`dropFunctionalColumns`).
+  them (`dropFunctionalColumns`). ON DUPLICATE KEY UPDATE matches a
+  functional unique key by its expression over the inserted values
+  (`upsertFunctionalKeyValue`, `catalog.SubstituteIdentifiers`).
 - **Generated columns** — `AS (expr) [VIRTUAL | STORED]` columns are all
   stored. `ColumnDef.Generated` keeps the expression as SQL text
   (`generatedColumnSQL` checks it parses back), and

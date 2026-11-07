@@ -96,3 +96,45 @@ func RoutineValueLiteral(val interface{}) query.Expression {
 		return &query.StringLiteral{Value: ValueToStringKey(v)}
 	}
 }
+
+// SubstituteIdentifiers returns a copy of expr with each unqualified
+// identifier named in exprs (lower-case keys) replaced by its expression,
+// and ok false when expr reads a column exprs does not hold.
+func SubstituteIdentifiers(expr query.Expression, exprs map[string]query.Expression) (query.Expression, bool) {
+	holder := struct{ E query.Expression }{query.CloneExpression(expr)}
+	complete := true
+	var walk func(v reflect.Value)
+	walk = func(v reflect.Value) {
+		switch v.Kind() {
+		case reflect.Interface:
+			if v.IsNil() {
+				return
+			}
+			if id, ok := v.Interface().(*query.Identifier); ok {
+				if e, found := exprs[strings.ToLower(id.Name)]; found && v.CanSet() && v.Type() == expressionInterfaceType {
+					v.Set(reflect.ValueOf(query.CloneExpression(e)))
+				} else {
+					complete = false
+				}
+				return
+			}
+			walk(v.Elem())
+		case reflect.Pointer:
+			if !v.IsNil() {
+				walk(v.Elem())
+			}
+		case reflect.Struct:
+			for i := 0; i < v.NumField(); i++ {
+				if v.Type().Field(i).IsExported() {
+					walk(v.Field(i))
+				}
+			}
+		case reflect.Slice:
+			for i := 0; i < v.Len(); i++ {
+				walk(v.Index(i))
+			}
+		}
+	}
+	walk(reflect.ValueOf(&holder).Elem())
+	return holder.E, complete
+}

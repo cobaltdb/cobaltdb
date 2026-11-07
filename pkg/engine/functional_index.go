@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/cobaltdb/cobaltdb/pkg/catalog"
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
@@ -127,4 +128,32 @@ func (db *DB) functionalKeyParts(table string, cols []string) []string {
 		}
 	}
 	return out
+}
+
+// upsertFunctionalKeyValue is, for ON DUPLICATE KEY UPDATE, the value a
+// hidden functional key column takes for an inserted row: its expression
+// with the row's value expressions for the columns it reads; ok false
+// when it reads a column the INSERT does not give.
+func upsertFunctionalKeyValue(table *catalog.TableDef, column string, colPos map[string]int, row []query.Expression) (query.Expression, bool) {
+	if table == nil {
+		return nil, false
+	}
+	for _, col := range table.Columns {
+		if !col.Hidden || !strings.EqualFold(col.Name, column) {
+			continue
+		}
+		parsed, err := query.Parse("SELECT " + col.Generated)
+		sel, ok := parsed.(*query.SelectStmt)
+		if err != nil || !ok || len(sel.Columns) != 1 {
+			return nil, false
+		}
+		values := make(map[string]query.Expression, len(colPos))
+		for name, pos := range colPos {
+			if pos < len(row) {
+				values[name] = row[pos]
+			}
+		}
+		return catalog.SubstituteIdentifiers(sel.Columns[0], values)
+	}
+	return nil, false
 }

@@ -143,3 +143,25 @@ func TestFunctionalIndexes(t *testing.T) {
 		t.Error("UNIQUE ((name + 0)) accepted a second 7")
 	}
 }
+
+// ON DUPLICATE KEY UPDATE did not find the conflicting row of a
+// functional unique key (the INSERT failed with 1062): the conflict
+// lookup now computes the key's expression over the inserted values.
+func TestUpsertOnFunctionalUniqueKey(t *testing.T) {
+	db, ctx := p2db(t)
+	defer func() { _ = db.Close() }()
+	for _, q := range []string{
+		"CREATE TABLE u (id INT AUTO_INCREMENT PRIMARY KEY, email VARCHAR(100), hits INT DEFAULT 0, UNIQUE KEY ue ((LOWER(email))))",
+		"INSERT INTO u (email) VALUES ('A@x.com')",
+		"INSERT INTO u (email, hits) VALUES ('a@X.COM', 1) ON DUPLICATE KEY UPDATE hits = hits + 1",
+		"INSERT INTO u (email, hits) VALUES ('b@x.com', 5) ON DUPLICATE KEY UPDATE hits = hits + 1",
+		"INSERT INTO u (email, hits) VALUES ('B@x.com', 5), ('c@x.com', 1) AS nw ON DUPLICATE KEY UPDATE hits = u.hits + nw.hits",
+	} {
+		if _, err := db.Exec(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	if got := rowsToStr(t, db, ctx, "SELECT email, hits FROM u ORDER BY email"); got != "A@x.com|1;b@x.com|10;c@x.com|1" {
+		t.Errorf("rows = %s", got)
+	}
+}
