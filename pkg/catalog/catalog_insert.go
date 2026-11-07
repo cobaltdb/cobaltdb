@@ -361,7 +361,7 @@ func (c *Catalog) buildBufferedInsertIndexesSnapshot(table *TableDef, stmt *quer
 				if stmt.ConflictAction == query.ConflictIgnore {
 					return nil, true, nil
 				}
-				return nil, false, duplicateIndexError(table.Name, idx.def, idx.name, indexKey)
+				return nil, false, duplicateIndexRowError(table, idx.def, idx.name, indexKey, rowValues)
 			}
 		}
 		var idxStorageKey string
@@ -2380,7 +2380,7 @@ func (c *Catalog) insertRowIndexes(tree btree.TreeStore, table *TableDef, stmt *
 						}
 					}
 				} else {
-					return added, skipRow, duplicateIndexError(table.Name, idxDef, idxName, indexKey)
+					return added, skipRow, duplicateIndexRowError(table, idxDef, idxName, indexKey, rowValues)
 				}
 			}
 		}
@@ -2431,7 +2431,7 @@ func (c *Catalog) buildBufferedInsertIndexes(table *TableDef, stmt *query.Insert
 				if stmt.ConflictAction == query.ConflictIgnore {
 					return nil, true, nil
 				}
-				return nil, false, duplicateIndexError(table.Name, idxDef, idxName, indexKey)
+				return nil, false, duplicateIndexRowError(table, idxDef, idxName, indexKey, rowValues)
 			}
 		}
 		var idxStorageKey string

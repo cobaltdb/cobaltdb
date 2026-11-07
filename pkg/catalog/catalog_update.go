@@ -427,7 +427,7 @@ func (c *Catalog) checkConstraintsForUpdate(table *TableDef, tree btree.TreeStor
 		}
 		if idx.tree != nil {
 			if _, err := idx.tree.Get([]byte(newIdxKey)); err == nil {
-				return duplicateIndexError(table.Name, idx.def, idx.name, newIdxKey)
+				return duplicateIndexRowError(table, idx.def, idx.name, newIdxKey, newRow)
 			}
 		}
 	}
@@ -1435,7 +1435,7 @@ func (c *Catalog) processUpdateRowData(ctx context.Context, table *TableDef, tre
 			}
 			if idxTree, exists := c.indexTrees[idxName]; exists {
 				if _, err := idxTree.Get([]byte(newIdxKey)); err == nil {
-					return duplicateIndexError(table.Name, idxDef, idxName, newIdxKey)
+					return duplicateIndexRowError(table, idxDef, idxName, newIdxKey, updatedRow)
 				}
 			}
 		}
@@ -1900,7 +1900,7 @@ func (c *Catalog) applyUpdateEntryDirect(
 				idxStorageKey = []byte(newIndexKey)
 				if newIndexKey != oldIndexKey {
 					if _, err := idxTree.Get(idxStorageKey); err == nil {
-						return nil, duplicateIndexError(table.Name, idxDef, idxName, newIndexKey)
+						return nil, duplicateIndexRowError(table, idxDef, idxName, newIndexKey, entry.newRow)
 					}
 				}
 			} else {
@@ -2139,7 +2139,7 @@ func (c *Catalog) bufferUpdateEntry(table *TableDef, stmt *query.UpdateStmt, ent
 			if idxDef.Unique && newIndexKey != oldIndexKey {
 				if idxTree, exists := c.indexTrees[idxName]; exists {
 					if _, err := idxTree.Get([]byte(newIndexKey)); err == nil {
-						return nil, nil, duplicateIndexError(table.Name, idxDef, idxName, newIndexKey)
+						return nil, nil, duplicateIndexRowError(table, idxDef, idxName, newIndexKey, entry.newRow)
 					}
 					// Net pending effect (last op wins): a pending delete frees
 					// the slot for reuse, mirroring the INSERT-path checks.

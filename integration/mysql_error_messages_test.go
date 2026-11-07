@@ -1,0 +1,77 @@
+package integration
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/cobaltdb/cobaltdb/pkg/engine"
+	"github.com/cobaltdb/cobaltdb/pkg/protocol"
+	"github.com/go-sql-driver/mysql"
+)
+
+// Common errors reached clients with the right code but the engine's own
+// wording ("column not found: nope", "index already exists"), DROP TABLE
+// of a referenced table as 1105, and a duplicate on a case-insensitive
+// UNIQUE column named the folded index key ('a' for an inserted 'A').
+// The expected codes and messages are MySQL 8.4's.
+func TestMySQLErrorMessages(t *testing.T) {
+	edb, err := engine.Open(t.TempDir()+"/errs.db", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer edb.Close()
+	srv := protocol.NewMySQLServer(edb, "8.0.36-CobaltDB")
+	if err := srv.Listen("127.0.0.1:0"); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	db, err := sql.Open("mysql", fmt.Sprintf("app@tcp(%s)/shop?timeout=3s&readTimeout=10s", srv.Addr()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	for _, s := range []string{
+		"CREATE TABLE par (id INT PRIMARY KEY, code VARCHAR(5) COLLATE utf8mb4_0900_ai_ci NOT NULL UNIQUE)",
+		"CREATE TABLE chi (id INT PRIMARY KEY, pid INT, note VARCHAR(3), CONSTRAINT fk_p FOREIGN KEY (pid) REFERENCES par(id))",
+		"CREATE TABLE t2 (a TINYINT, e ENUM('x','y'))",
+		"CREATE INDEX ix_q ON chi (note)",
+		"INSERT INTO par VALUES (1, 'A')",
+	} {
+		if _, err := db.ExecContext(ctx, s); err != nil {
+			t.Fatal(s, err)
+		}
+	}
+	for _, c := range []struct {
+		sql  string
+		code uint16
+		want string
+	}{
+		{"INSERT INTO par VALUES (2, 'A')", 1062, "Duplicate entry 'A' for key 'par.code'"},
+		{"INSERT INTO par VALUES (3, 'a')", 1062, "Duplicate entry 'a' for key 'par.code'"},
+		{"DROP TABLE par", 3730, "Cannot drop table 'par' referenced by a foreign key constraint 'fk_p' on table 'chi'."},
+		{"INSERT INTO chi VALUES (1, 1, 'toolong')", 1406, "Data too long for column 'note' at row 1"},
+		{"CREATE INDEX ix_q ON chi (pid)", 1061, "Duplicate key name 'ix_q'"},
+		{"INSERT INTO t2 VALUES (128, 'x')", 1264, "Out of range value for column 'a' at row 1"},
+		{"INSERT INTO t2 VALUES (1, 'z')", 1265, "Data truncated for column 'e' at row 1"},
+		{"SELECT nope FROM t2", 1054, "Unknown column 'nope' in 'field list'"},
+		{"SELECT * FROM missing_table", 1146, "Table 'shop.missing_table' doesn't exist"},
+		{"INSERT INTO t2 (a) VALUES (1, 2)", 1136, "Column count doesn't match value count at row 1"},
+	} {
+		_, err := db.ExecContext(ctx, c.sql)
+		var me *mysql.MySQLError
+		if !errors.As(err, &me) {
+			t.Errorf("%s: error %v, want MySQL error %d", c.sql, err, c.code)
+			continue
+		}
+		if me.Number != c.code || me.Message != c.want {
+			t.Errorf("%s:\n got %d %q\nwant %d %q", c.sql, me.Number, me.Message, c.code, c.want)
+		}
+	}
+}

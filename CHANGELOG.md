@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **MySQL error codes and messages.** DROP TABLE of a table another
+  table's foreign key references fails with 3730 (it was 1105), and
+  1054, 1061, 1136, 1146, 1264, 1265 and 1406 carry MySQL 8's wording
+  ("Unknown column 'x' in 'field list'", "Table 'db.t' doesn't exist",
+  "Duplicate key name 'ix'", "Data too long for column 'c' at row 1", ...)
+  instead of the engine's. A duplicate on a case-insensitive UNIQUE column
+  reports the value written ('A'), not the lower-cased index key.
+
 - **MySQL function semantics.** Found by running the same statements on
   MySQL 8.4 and on the server:
   - INSTR, LOCATE, POSITION, FIELD, STRCMP and FIND_IN_SET compare under

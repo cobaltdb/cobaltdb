@@ -1261,8 +1261,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `*catalog.DuplicateKeyError` (`catalog_duplicate_key.go`; build them
   with `duplicatePrimaryKeyError`/`duplicateColumnError`/
   `duplicateIndexError`, never with fmt.Errorf), and
-  `mysqlDuplicateEntryMessage` rewords other texts. 1048 messages read
-  `Column 'c' cannot be null` (`mysqlNotNullMessage`). Foreign key violations are
+  `mysqlDuplicateEntryMessage` rewords other texts; a folded
+  (case-insensitive) index reports the value written, not its key
+  (`duplicateIndexRowError`). 1048 messages read
+  `Column 'c' cannot be null` (`mysqlNotNullMessage`); 1054, 1061, 1136,
+  1146, 1264, 1265, 1406 and 3730 (DROP TABLE of a referenced table) get
+  MySQL 8's wording from `mysqlStandardMessage`, which keeps the engine's
+  text when it has an unexpected shape. Foreign key violations are
   `catalog.ForeignKeyError` (constraint, columns, tables), worded as
   MySQL's 1451/1452 by `ForeignKeyError.MySQLMessage`. CHECK violations are
   `catalog.CheckError` (named like `tableChecks`), sent as 3819 "Check

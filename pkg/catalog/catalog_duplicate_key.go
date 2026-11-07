@@ -59,6 +59,31 @@ func duplicateIndexError(table string, index *IndexDef, indexName, indexKey stri
 	}
 }
 
+// duplicateIndexRowError is duplicateIndexError for a row being written:
+// a case-insensitive (folded) index keeps lower-cased values, so the value
+// MySQL reports - the one written, 'A', not the key 'a' - is taken from
+// the row.
+func duplicateIndexRowError(table *TableDef, index *IndexDef, indexName, indexKey string, row []interface{}) error {
+	err := duplicateIndexError(table.Name, index, indexName, indexKey)
+	if index == nil || !index.Folded || row == nil {
+		return err
+	}
+	parts := make([]string, 0, len(index.Columns))
+	for _, col := range index.Columns {
+		i := table.GetColumnIndex(col)
+		if i < 0 || i >= len(row) {
+			return err
+		}
+		if row[i] == nil {
+			parts = append(parts, "NULL")
+		} else {
+			parts = append(parts, ValueToStringKey(row[i]))
+		}
+	}
+	err.(*DuplicateKeyError).Value = strings.Join(parts, "-")
+	return err
+}
+
 // mysqlIndexKeyValue shows an index key as MySQL does: the values without
 // their type tags, composite parts joined with '-'.
 func mysqlIndexKeyValue(key string) string {

@@ -149,6 +149,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1176
 	case has("cannot truncate a table referenced"):
 		return 1701
+	case strings.HasPrefix(msg, "cannot drop table") && has("referenced by foreign key"):
+		return 3730
 	case has("invalid integer value", "invalid real value", "incorrect integer value"):
 		return 1366
 	case has("columns but", "column count doesn't match"):
@@ -198,6 +200,12 @@ func (c *MySQLClient) sendEngineError(err error) error {
 			}
 			msg = fkErr.MySQLMessage(db)
 		}
+	default:
+		db := c.database
+		if db == "" {
+			db = catalog.DefaultSchemaName
+		}
+		msg = mysqlStandardMessage(code, msg, db)
 	}
 	return c.sendErrorPacket(code, msg)
 }
@@ -210,6 +218,57 @@ var (
 )
 
 var notNullColumn = regexp.MustCompile(`column '([^']*)' cannot be null`)
+
+var (
+	unknownColumn  = regexp.MustCompile(`column not found: (\S+)`)
+	unknownTable   = regexp.MustCompile(`table '([^']*)' not found`)
+	columnNamed    = regexp.MustCompile(`column '([^']*)'`)
+	indexExistsMsg = regexp.MustCompile(`index already exists: (\S+)`)
+	dropReferenced = regexp.MustCompile(`cannot drop table (\S+): referenced by foreign key (\S+) on table (\S+)`)
+)
+
+// mysqlStandardMessage words common errors as MySQL 8 does, keeping the
+// engine's text when it does not have the expected shape. Tools and
+// people search for MySQL's wording; drivers read the code.
+func mysqlStandardMessage(code uint16, msg, db string) string {
+	switch code {
+	case 1054:
+		if m := unknownColumn.FindStringSubmatch(msg); m != nil {
+			col := m[1]
+			if i := strings.LastIndexByte(col, '.'); i >= 0 {
+				col = col[i+1:]
+			}
+			return "Unknown column '" + col + "' in 'field list'"
+		}
+	case 1146:
+		if m := unknownTable.FindStringSubmatch(msg); m != nil {
+			return "Table '" + db + "." + m[1] + "' doesn't exist"
+		}
+	case 1136:
+		return "Column count doesn't match value count at row 1"
+	case 1406:
+		if m := columnNamed.FindStringSubmatch(msg); m != nil {
+			return "Data too long for column '" + m[1] + "' at row 1"
+		}
+	case 1264:
+		if m := columnNamed.FindStringSubmatch(msg); m != nil {
+			return "Out of range value for column '" + m[1] + "' at row 1"
+		}
+	case 1265:
+		if strings.HasPrefix(msg, "Data truncated for column '") && !strings.Contains(msg, " at row ") {
+			return msg + " at row 1"
+		}
+	case 1061:
+		if m := indexExistsMsg.FindStringSubmatch(msg); m != nil {
+			return "Duplicate key name '" + m[1] + "'"
+		}
+	case 3730:
+		if m := dropReferenced.FindStringSubmatch(msg); m != nil {
+			return "Cannot drop table '" + m[1] + "' referenced by a foreign key constraint '" + m[2] + "' on table '" + m[3] + "'."
+		}
+	}
+	return msg
+}
 
 // mysqlNotNullMessage words a NOT NULL violation as MySQL does, "Column 'c'
 // cannot be null" (it read "NOT NULL constraint failed: column 'c' cannot

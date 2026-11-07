@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -4817,7 +4818,7 @@ func TestCreateIndex(t *testing.T) {
 
 	// Test creating duplicate index (without IF NOT EXISTS)
 	err = catalog.CreateIndex(createIdxStmt)
-	if err != ErrIndexExists {
+	if !errors.Is(err, ErrIndexExists) {
 		t.Errorf("expected ErrIndexExists for duplicate index, got %v", err)
 	}
 

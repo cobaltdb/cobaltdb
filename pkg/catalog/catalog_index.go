@@ -28,7 +28,7 @@ func (c *Catalog) CreateIndex(stmt *query.CreateIndexStmt) (err error) {
 	defer c.invalidateSchemaCache()
 	if !stmt.IfNotExists {
 		if _, exists := c.indexes[stmt.Index]; exists {
-			return ErrIndexExists
+			return fmt.Errorf("%w: %s", ErrIndexExists, stmt.Index) // name for MySQL's 1061 message
 		}
 	}
 
@@ -161,7 +161,7 @@ func (c *Catalog) addIndexRowLocked(indexTree btree.TreeStore, indexDef *IndexDe
 	}
 	if indexDef.Unique {
 		if existingKey, err := indexTree.Get([]byte(indexKey)); err == nil && string(existingKey) != string(key) {
-			return duplicateIndexError(table.Name, indexDef, indexDef.Name, indexKey)
+			return duplicateIndexRowError(table, indexDef, indexDef.Name, indexKey, row)
 		}
 		return indexTree.Put([]byte(indexKey), key)
 	}
@@ -197,7 +197,7 @@ func (c *Catalog) populateIndexLocked(indexTree btree.TreeStore, indexDef *Index
 		}
 		if indexDef.Unique {
 			if existingKey, err := indexTree.Get([]byte(indexKey)); err == nil && string(existingKey) != string(key) {
-				return duplicateIndexError(table.Name, indexDef, indexDef.Name, indexKey)
+				return duplicateIndexRowError(table, indexDef, indexDef.Name, indexKey, row)
 			}
 			if err := indexTree.Put([]byte(indexKey), key); err != nil {
 				return err

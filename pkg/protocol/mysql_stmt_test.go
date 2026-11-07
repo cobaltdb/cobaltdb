@@ -220,8 +220,7 @@ func TestHandleStmtPrepare(t *testing.T) {
 		if len(client.stmts) != 0 {
 			t.Fatalf("missing table SELECT registered prepared statements: %d", len(client.stmts))
 		}
-		if !strings.Contains(conn.writeBuf.String(), "not found") &&
-			!strings.Contains(conn.writeBuf.String(), "does not exist") {
+		if !strings.Contains(conn.writeBuf.String(), "doesn't exist") {
 			t.Fatalf("expected missing table error response, got %q", conn.writeBuf.String())
 		}
 	})
