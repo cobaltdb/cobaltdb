@@ -76,6 +76,8 @@ The Catalog is the central execution engine. It manages tables, indexes, and exe
   `catalog_eval_mysql_more.go`; TIME values are strings in MySQL's
   ±838:59:59 range (`parseTimeValue`, `formatTimeValue`), and
   `integration/mysql_more_functions_test.go` holds MySQL 8.4's results.
+  `GET_FORMAT`'s type keyword is parsed into a string argument
+  (`parseFunctionCall`).
   `DATE_FORMAT` needs its own formatter (`applyMySQLDateFormat`): MySQL's specifiers
   differ from strftime's — `%i` is minutes and `%M` is the month name, whereas
   `applyStrftime` uses `%M` for minutes.

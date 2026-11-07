@@ -26,6 +26,25 @@ func init() {
 	}
 }
 
+// mysqlStandardFormats are GET_FORMAT's results.
+var mysqlStandardFormats = map[string]string{
+	"DATE USA":          "%m.%d.%Y",
+	"DATE JIS":          "%Y-%m-%d",
+	"DATE ISO":          "%Y-%m-%d",
+	"DATE EUR":          "%d.%m.%Y",
+	"DATE INTERNAL":     "%Y%m%d",
+	"DATETIME USA":      "%Y-%m-%d %H.%i.%s",
+	"DATETIME JIS":      "%Y-%m-%d %H:%i:%s",
+	"DATETIME ISO":      "%Y-%m-%d %H:%i:%s",
+	"DATETIME EUR":      "%Y-%m-%d %H.%i.%s",
+	"DATETIME INTERNAL": "%Y%m%d%H%i%s",
+	"TIME USA":          "%h:%i:%s %p",
+	"TIME JIS":          "%H:%i:%s",
+	"TIME ISO":          "%H:%i:%s",
+	"TIME EUR":          "%H.%i.%s",
+	"TIME INTERNAL":     "%H%i%s",
+}
+
 // argTime parses a date/datetime argument; ok is false for NULL or junk.
 func argTime(args []interface{}, i int) (time.Time, bool) {
 	if i >= len(args) || args[i] == nil {
@@ -313,6 +332,22 @@ func soundex(s string) string {
 }
 
 var mysqlMoreHandlers = map[string]functionHandler{
+	// GET_FORMAT(type, standard) is the DATE_FORMAT format of a standard
+	// (the parser passes the type keyword as a string).
+	"GET_FORMAT": func(args []interface{}) (interface{}, error) {
+		if len(args) != 2 || args[0] == nil || args[1] == nil {
+			return nil, nil
+		}
+		kind := strings.ToUpper(ValueToStringKey(args[0]))
+		if kind == "TIMESTAMP" {
+			kind = "DATETIME"
+		}
+		f, ok := mysqlStandardFormats[kind+" "+strings.ToUpper(ValueToStringKey(args[1]))]
+		if !ok {
+			return nil, nil
+		}
+		return f, nil
+	},
 	// MYSQL_TRIM(str, remstr, mode) is TRIM([LEADING|TRAILING|BOTH] remstr
 	// FROM str): remstr is removed as a whole string, repeatedly.
 	"MYSQL_TRIM": func(args []interface{}) (interface{}, error) {

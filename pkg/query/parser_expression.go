@@ -1217,6 +1217,29 @@ func (p *Parser) parseFunctionCall(name string) (Expression, error) {
 		return &FunctionCall{Name: extractFieldToFunc(field), Args: []Expression{source}}, nil
 	}
 
+	// GET_FORMAT({DATE | TIME | DATETIME | TIMESTAMP}, 'EUR'): the type
+	// is a keyword, passed on as a string.
+	if upperName == "GET_FORMAT" {
+		kind := strings.ToUpper(p.current().Literal)
+		switch kind {
+		case "DATE", "TIME", "DATETIME", "TIMESTAMP":
+		default:
+			return nil, fmt.Errorf("expected DATE, TIME, DATETIME or TIMESTAMP in GET_FORMAT, got %s", p.current().Literal)
+		}
+		p.advance()
+		if _, err := p.expect(TokenComma); err != nil {
+			return nil, err
+		}
+		standard, err := p.parseExpression()
+		if err != nil {
+			return nil, err
+		}
+		if _, err := p.expect(TokenRParen); err != nil {
+			return nil, err
+		}
+		return &FunctionCall{Name: "GET_FORMAT", Args: []Expression{&StringLiteral{Value: kind}, standard}}, nil
+	}
+
 	// POSITION(substr IN str) -> LOCATE(substr, str). Parse substr below the
 	// comparison level so the IN keyword is not consumed as an IN-list operator.
 	if upperName == "POSITION" {

@@ -984,6 +984,27 @@ func mysqlStrToDate(s, format string) interface{} {
 				hasPM, ok = true, true
 			}
 			pos += 2
+		case 'r': // hh:mm:ss AM|PM
+			hour, ok = num(2)
+			for _, dst := range []*int{&minute, &second} {
+				if ok && pos < len(s) && s[pos] == ':' {
+					pos++
+					*dst, ok = num(2)
+				}
+			}
+			for pos < len(s) && s[pos] == ' ' {
+				pos++
+			}
+			switch {
+			case !ok:
+			case len(s)-pos >= 2 && strings.EqualFold(s[pos:pos+2], "PM"):
+				pm, hasPM = true, true
+				pos += 2
+			case len(s)-pos >= 2 && strings.EqualFold(s[pos:pos+2], "AM"):
+				hasPM = true
+				pos += 2
+			}
+			hasTime = true
 		case 'T':
 			hour, ok = num(2)
 			if ok && pos < len(s) && s[pos] == ':' {

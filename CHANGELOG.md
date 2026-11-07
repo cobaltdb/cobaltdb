@@ -1192,6 +1192,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **GET_FORMAT and STR_TO_DATE %r.** `GET_FORMAT({DATE | TIME | DATETIME |
+  TIMESTAMP}, 'USA' | 'JIS' | 'ISO' | 'EUR' | 'INTERNAL')` returns MySQL's
+  standard formats (it failed to parse), and STR_TO_DATE reads `%r`
+  (`hh:mm:ss AM|PM`; it returned NULL).
+
 - **Scheduled events** (MySQL's event scheduler): `CREATE EVENT [IF NOT
   EXISTS] e ON SCHEDULE {AT t | EVERY n unit [STARTS t] [ENDS t]} [ON
   COMPLETION [NOT] PRESERVE] [ENABLE | DISABLE] [COMMENT 's'] DO body`
