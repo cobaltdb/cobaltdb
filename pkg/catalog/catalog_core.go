@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"sync"
 
 	"github.com/cobaltdb/cobaltdb/pkg/btree"
@@ -757,6 +758,18 @@ func (cat *Catalog) tryViewSelect(stmt *query.SelectStmt, args []interface{}) (b
 		}
 	}
 
+	// A view over a join is inlined only when its outer references can be
+	// rewritten to the view's own column expressions: an unqualified `id`
+	// in the outer WHERE or ORDER BY is ambiguous in the view's join (both
+	// tables have one) and failed with "ambiguous column name".
+	var viewRefs map[string]query.Expression
+	if !viewIsComplex && len(view.Joins) > 0 {
+		var ok bool
+		if viewRefs, ok = viewColumnExprs(view); !ok || statementHasSubquery(stmt) {
+			viewIsComplex = true
+		}
+	}
+
 	if viewIsComplex {
 		viewCols, viewRows, err := cat.selectLocked(view, args)
 		if err != nil {
@@ -811,8 +824,188 @@ func (cat *Catalog) tryViewSelect(stmt *query.SelectStmt, args []interface{}) (b
 			mergedStmt.Columns = view.Columns
 		}
 	}
+	if viewRefs != nil {
+		// The outer references are rewritten to the view's expressions, so
+		// the view's tables keep their own aliases (i.id must still name
+		// the view's i, not the outer query's alias of the view).
+		mergedFrom.Alias = view.From.Alias
+		if mergedFrom.Alias == "" {
+			mergedFrom.Alias = view.From.Name
+		}
+		qualifiers := []string{stmt.From.Name, stmt.From.Alias}
+		mergedStmt.Columns = rewriteViewRefsList(mergedStmt.Columns, viewRefs, qualifiers, true)
+		mergedStmt.Where = rewriteViewRefs(stmt.Where, viewRefs, qualifiers)
+		if view.Where != nil {
+			if mergedStmt.Where != nil {
+				mergedStmt.Where = &query.BinaryExpr{Left: view.Where, Operator: query.TokenAnd, Right: mergedStmt.Where}
+			} else {
+				mergedStmt.Where = view.Where
+			}
+		}
+		mergedStmt.GroupBy = rewriteViewRefsList(stmt.GroupBy, viewRefs, qualifiers, false)
+		mergedStmt.Having = rewriteViewRefs(stmt.Having, viewRefs, qualifiers)
+		if len(stmt.OrderBy) > 0 {
+			mergedStmt.OrderBy = make([]*query.OrderByExpr, len(stmt.OrderBy))
+			for i, ob := range stmt.OrderBy {
+				cp := *ob
+				cp.Expr = rewriteViewRefs(ob.Expr, viewRefs, qualifiers)
+				mergedStmt.OrderBy[i] = &cp
+			}
+		}
+	}
 	cols, rows, err := cat.selectLocked(mergedStmt, args)
 	return true, cols, rows, nil, err
+}
+
+// expressionType is the reflect type of query.Expression, for rewrites
+// that replace nodes in Expression slots.
+var expressionType = reflect.TypeOf((*query.Expression)(nil)).Elem()
+
+// viewColumnExprs maps each column name of a view to its select
+// expression, when every column is a plain (qualified) column reference;
+// ok is false otherwise.
+func viewColumnExprs(view *query.SelectStmt) (map[string]query.Expression, bool) {
+	out := make(map[string]query.Expression, len(view.Columns))
+	for _, col := range view.Columns {
+		switch x := col.(type) {
+		case *query.Identifier:
+			out[strings.ToLower(x.Name)] = x
+		case *query.QualifiedIdentifier:
+			out[strings.ToLower(x.Column)] = x
+		default:
+			return nil, false
+		}
+	}
+	return out, true
+}
+
+// statementHasSubquery reports whether stmt's expressions hold a subquery.
+func statementHasSubquery(stmt *query.SelectStmt) bool {
+	found := false
+	var walk func(v reflect.Value)
+	walk = func(v reflect.Value) {
+		if found {
+			return
+		}
+		switch v.Kind() {
+		case reflect.Interface, reflect.Pointer:
+			if v.IsNil() {
+				return
+			}
+			switch v.Interface().(type) {
+			case *query.SubqueryExpr, *query.ExistsExpr:
+				found = true
+				return
+			case *query.InExpr:
+				if v.Interface().(*query.InExpr).Subquery != nil {
+					found = true
+					return
+				}
+			}
+			walk(v.Elem())
+		case reflect.Struct:
+			for i := 0; i < v.NumField(); i++ {
+				if v.Type().Field(i).IsExported() {
+					walk(v.Field(i))
+				}
+			}
+		case reflect.Slice:
+			for i := 0; i < v.Len(); i++ {
+				walk(v.Index(i))
+			}
+		}
+	}
+	for _, e := range stmt.Columns {
+		walk(reflect.ValueOf(&e).Elem())
+	}
+	for _, e := range []query.Expression{stmt.Where, stmt.Having} {
+		walk(reflect.ValueOf(&e).Elem())
+	}
+	for _, e := range stmt.GroupBy {
+		walk(reflect.ValueOf(&e).Elem())
+	}
+	for _, ob := range stmt.OrderBy {
+		if ob != nil {
+			walk(reflect.ValueOf(&ob.Expr).Elem())
+		}
+	}
+	return found
+}
+
+// rewriteViewRefsList rewrites a list of expressions; keepNames wraps a
+// rewritten bare column in an alias, so a result column keeps the name
+// the outer query used.
+func rewriteViewRefsList(list []query.Expression, refs map[string]query.Expression, qualifiers []string, keepNames bool) []query.Expression {
+	if list == nil {
+		return nil
+	}
+	out := make([]query.Expression, len(list))
+	for i, e := range list {
+		out[i] = rewriteViewRefs(e, refs, qualifiers)
+		if !keepNames || out[i] == e {
+			continue
+		}
+		switch x := e.(type) {
+		case *query.Identifier:
+			out[i] = &query.AliasExpr{Expr: out[i], Alias: x.Name}
+		case *query.QualifiedIdentifier:
+			out[i] = &query.AliasExpr{Expr: out[i], Alias: x.Column}
+		}
+	}
+	return out
+}
+
+// rewriteViewRefs returns a copy of e in which references to the view's
+// columns - unqualified, or qualified by the view's name or alias - are
+// the view's column expressions.
+func rewriteViewRefs(e query.Expression, refs map[string]query.Expression, qualifiers []string) query.Expression {
+	if e == nil {
+		return nil
+	}
+	holder := struct{ E query.Expression }{query.CloneExpression(e)}
+	var walk func(v reflect.Value)
+	walk = func(v reflect.Value) {
+		switch v.Kind() {
+		case reflect.Interface:
+			if v.IsNil() {
+				return
+			}
+			switch x := v.Interface().(type) {
+			case *query.Identifier:
+				if r, ok := refs[strings.ToLower(x.Name)]; ok && v.CanSet() && v.Type() == expressionType {
+					v.Set(reflect.ValueOf(query.CloneExpression(r)))
+				}
+				return
+			case *query.QualifiedIdentifier:
+				for _, q := range qualifiers {
+					if q != "" && strings.EqualFold(q, x.Table) {
+						if r, ok := refs[strings.ToLower(x.Column)]; ok && v.CanSet() && v.Type() == expressionType {
+							v.Set(reflect.ValueOf(query.CloneExpression(r)))
+						}
+						return
+					}
+				}
+				return
+			}
+			walk(v.Elem())
+		case reflect.Pointer:
+			if !v.IsNil() {
+				walk(v.Elem())
+			}
+		case reflect.Struct:
+			for i := 0; i < v.NumField(); i++ {
+				if v.Type().Field(i).IsExported() {
+					walk(v.Field(i))
+				}
+			}
+		case reflect.Slice:
+			for i := 0; i < v.Len(); i++ {
+				walk(v.Index(i))
+			}
+		}
+	}
+	walk(reflect.ValueOf(&holder).Elem())
+	return holder.E
 }
 
 // resolveFromTable resolves the FROM clause table name to a TableDef by

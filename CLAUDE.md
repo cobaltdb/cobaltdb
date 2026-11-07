@@ -494,7 +494,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   grouped branch (`applyOuterQueryAggregates`) computes nested aggregates
   with `evaluateExprWithGroupAggregatesJoin` and HAVING/ORDER BY over the
   group's rows plus the result columns. Simple views and single CTEs are
-  inlined instead (`tryViewSelect`), so test both shapes.
+  inlined instead (`tryViewSelect`), so test both shapes. Inlining a view
+  over a join rewrites the outer query's references to its columns
+  (unqualified, or qualified by the view's name or alias) to the view's
+  column expressions and keeps the view's own table aliases
+  (`rewriteViewRefs`); a view whose columns are not plain column
+  references, or an outer query with a subquery, is evaluated as a derived
+  table instead.
 - **ORDER BY resolution** — an ORDER BY item that is not a plain result
   column gets a hidden result column that is stripped before returning:
   `addHiddenOrderByCols` (single table, including window functions),

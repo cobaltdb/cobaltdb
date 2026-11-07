@@ -324,6 +324,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **Views over joins resolve their columns.** A query on a simple view
+  over a join (`CREATE VIEW v_item AS SELECT i.id, i.price, c.name FROM
+  item i JOIN cat c ON ...`) failed with "ambiguous column name: id" when
+  its WHERE or ORDER BY named `id`, and `FROM v_item v ... v.id` returned
+  no rows. The outer query's references to the view's columns are now
+  rewritten to the view's own column expressions.
+
 - **Aggregates over no rows keep their constant columns.** An aggregate
   query without GROUP BY returns one row even when nothing matches, but its
   non-aggregate items were NULL there, constants included: `SELECT 'q', 8,
