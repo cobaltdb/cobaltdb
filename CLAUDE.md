@@ -1036,7 +1036,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   statement of inner joins only, through an inner-joined table the WHERE
   narrows with conditions qualified by its alias alone, looked up by its
   rows' ON-equality values in the main column's index
-  (`joinMainKeysThroughJoined`; EXPLAIN: `JoinMainAccess`), and an INNER/LEFT
+  (`joinMainKeysThroughJoined`; EXPLAIN: `JoinMainAccess`) - or through
+  an inner-joined CTE or derived result of up to 20,000 rows held in memory,
+  with or without a WHERE (`joinMainKeysThroughResult`: a recursive CTE's
+  step reads only the rows it reaches), and an INNER/LEFT
   JOIN of a base table reads only the rows an ON equality
   `alias.col = <left column or literal>` finds through the PK or an index
   for the left rows' values (`joinRowsByIndex`, up to 20,000 left rows);

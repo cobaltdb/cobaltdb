@@ -73,16 +73,17 @@ func (c *Catalog) joinMainRowsByIndex(stmt *query.SelectStmt, args []interface{}
 			return table.Columns, nil, true, nil
 		}
 	}
-	if stmt.Where == nil {
-		return nil, nil, false, nil
-	}
 	table := c.joinBaseTable(stmt.From)
 	if table == nil {
 		return nil, nil, false, nil
 	}
-	keys, ok, err := c.useIndexForQueryWithArgs(table.Name, stmt.Where, args, stmt.From.Alias)
-	if err != nil {
-		return nil, nil, false, err
+	var keys []string
+	var ok bool
+	var err error
+	if stmt.Where != nil {
+		if keys, ok, err = c.useIndexForQueryWithArgs(table.Name, stmt.Where, args, stmt.From.Alias); err != nil {
+			return nil, nil, false, err
+		}
 	}
 	if !ok {
 		if keys, _, ok, err = c.joinMainKeysThroughJoined(stmt, table, args); err != nil || !ok {
@@ -123,13 +124,20 @@ func (c *Catalog) joinMainKeysThroughJoined(stmt *query.SelectStmt, main *TableD
 		if (j.Type != query.TokenInner && j.Type != query.TokenJoin) || j.Condition == nil || j.Natural || len(j.Using) > 0 {
 			continue
 		}
-		joined := c.joinBaseTable(j.Table)
-		if joined == nil {
-			continue
-		}
 		alias := j.Table.Name
 		if j.Table.Alias != "" {
 			alias = j.Table.Alias
+		}
+		joined := c.joinBaseTable(j.Table)
+		if joined == nil {
+			// A CTE or derived result already in memory (a recursive CTE's
+			// working set: FROM cat c JOIN t ON c.parent = t.id): its rows'
+			// values look the main table up, so each recursion step reads
+			// the rows it reaches, not the whole table.
+			if keys, col, ok, err := c.joinMainKeysThroughResult(j, alias, mainAlias, main); ok || err != nil {
+				return keys, col, ok, err
+			}
+			continue
 		}
 		var own []query.Expression
 		for _, conj := range andConjuncts(stmt.Where) {
@@ -183,6 +191,53 @@ func (c *Catalog) joinMainKeysThroughJoined(stmt *query.SelectStmt, main *TableD
 			if ok {
 				return keys, mainCol, true, nil
 			}
+		}
+	}
+	return nil, "", false, nil
+}
+
+// joinMainKeysThroughResult serves joinMainKeysThroughJoined for a joined
+// CTE or derived result of at most maxIndexedJoinLeftRows rows: the main
+// table's keys are those whose column the ON equality names holds a value
+// of the result's column. An inner join keeps no other main row.
+func (c *Catalog) joinMainKeysThroughResult(j *query.JoinClause, alias, mainAlias string, main *TableDef) ([]string, string, bool, error) {
+	if j.Table == nil || j.Table.Subquery != nil || j.Table.SubqueryStmt != nil {
+		return nil, "", false, nil
+	}
+	rs, ok := c.lookupCTEResult(j.Table.Name)
+	if !ok || len(rs.rows) > maxIndexedJoinLeftRows {
+		return nil, "", false, nil
+	}
+	for _, conj := range andConjuncts(j.Condition) {
+		mainCol, other, found := joinEquality(conj, mainAlias, main)
+		q, isCol := other.(*query.QualifiedIdentifier)
+		if !found || !isCol || !strings.EqualFold(q.Table, alias) || c.indexForColumn(main.Name, mainCol) == "" {
+			continue
+		}
+		colIdx := -1
+		for i, name := range rs.columns {
+			if strings.EqualFold(name, q.Column) {
+				colIdx = i
+				break
+			}
+		}
+		if colIdx < 0 {
+			continue
+		}
+		seen := map[string]bool{}
+		vals := []interface{}{}
+		for _, row := range rs.rows {
+			if colIdx >= len(row) || row[colIdx] == nil {
+				continue
+			}
+			if k := typeTaggedKey(row[colIdx]); !seen[k] {
+				seen[k] = true
+				vals = append(vals, row[colIdx])
+			}
+		}
+		keys, ok, err := c.indexLookupValues(main.Name, mainCol, vals)
+		if err != nil || ok {
+			return keys, mainCol, ok, err
 		}
 	}
 	return nil, "", false, nil

@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Recursive CTEs read only the rows they reach.** Each step of a
+  recursive CTE (`FROM cat c JOIN t ON c.parent = t.id`) read the whole
+  table, so walking 11 ancestors in a 40,000-row tree took 260 ms and a
+  subtree 202 ms. A join to a CTE or derived result held in memory now
+  looks the table's rows up by the result's values: under 1 ms and 16 ms.
+
 - **Case-insensitive collations reach expressions and sorted joins.** In
   MySQL, LEFT(s, 3), UPPER(s), CONCAT(s, ...) and other string functions
   keep their argument's collation. On a case-insensitive column, GROUP BY
