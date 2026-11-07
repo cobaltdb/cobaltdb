@@ -111,3 +111,39 @@ func TestDerivedOrderByFolds(t *testing.T) {
 		}
 	}
 }
+
+// GROUP BY LOWER(s) ORDER BY 1 sorted its groups byte-wise: the ORDER BY
+// item names a hidden column of the grouped result, which the folding
+// marks missed, so the 'ç' group came after 'd'. MySQL 8.4's order.
+func TestGroupedPositionalOrderByFolds(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, q := range []string{
+		"CREATE TABLE u (id INT PRIMARY KEY, s VARCHAR(30) COLLATE utf8mb4_0900_ai_ci)",
+		"INSERT INTO u VALUES (1,'ç'),(2,'b'),(3,'C'),(4,'a'),(5,'d')",
+	} {
+		if _, err := db.Exec(ctx, q); err != nil {
+			t.Fatal(q, err)
+		}
+	}
+	rows, err := db.Query(ctx, "SELECT LOWER(s), COUNT(*) FROM u GROUP BY LOWER(s) ORDER BY 1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for rows.Next() {
+		var s, n interface{}
+		if err := rows.Scan(&s, &n); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, fmt.Sprint(s, " ", n))
+	}
+	rows.Close()
+	if got, want := strings.Join(out, "|"), "a 1|b 1|ç 2|d 1"; got != want {
+		t.Errorf("groups\n got %s\nwant %s", got, want)
+	}
+}

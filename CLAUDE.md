@@ -688,7 +688,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     their own collation take it at CREATE/ADD/MODIFY). Declared names are
     normalized to utf8mb4 ones (`normalizeCollation`: NOCASE and
     latin1_swedish_ci become utf8mb4_general_ci). A comparison folds
-    (lowercase, Latin accents stripped; NO PAD, 'ß' distinct) when an
+    (lowercase, Latin accents stripped; NO PAD, 'ß' distinct, dotless 'ı'
+    folded to 'i' while MySQL's 0900_ai_ci keeps it a letter of its own
+    after 'i': one folding serves every _ci collation) when an
     operand is a folding column or says `COLLATE x_ci`; `BINARY x` and
     `COLLATE utf8mb4_bin` force byte-wise. Both parse to the function
     `query.CollateFunction`. Folding is applied by `BinaryExpr`, `InExpr`
@@ -717,7 +719,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     `applyOuterQuery` folds DISTINCT / COUNT(DISTINCT) over them. INSTR,
     LOCATE, POSITION, FIELD, STRCMP and FIND_IN_SET fold their arguments
     when the first and another compare folded (`foldCollatedArguments`,
-    `pkg/query/ast.go`); REPLACE stays case-sensitive, as in MySQL. ORDER BY of joins, grouped queries and derived results
+    `pkg/query/ast.go`); REPLACE stays case-sensitive, as in MySQL. ORDER BY
+    of joins, grouped queries (`markGroupOrderByFolds`, through the grouped
+    resolver, so ORDER BY 1 counts) and derived results
     (`applyOuterQueryProjection`) folds a case-insensitive sort key
     (`markOrderByFolds`; information_schema columns are utf8mb4_general_ci,
     as MySQL's are, while some table folds), and single-table DISTINCT/ORDER BY folds

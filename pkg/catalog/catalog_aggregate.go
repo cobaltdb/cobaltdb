@@ -182,7 +182,7 @@ func (c *Catalog) computeAggregatesWithGroupBy(table *TableDef, stmt *query.Sele
 
 	// Apply ORDER BY (an ENUM column by position), DISTINCT, OFFSET, LIMIT
 	markEnumSelectCols(selectCols, table)
-	c.markOrderByFolds(stmt, selectCols, table.Columns)
+	c.markGroupOrderByFolds(stmt, selectCols, table.Columns)
 	resultRows = c.applyGroupByPostProcessing(resultRows, stmt, selectCols, args)
 
 	return returnColumns, resultRows, nil
@@ -1146,6 +1146,38 @@ func (c *Catalog) applyGroupByOrderBy(rows [][]interface{}, selectCols []selectC
 	})
 
 	return sorted
+}
+
+// markGroupOrderByFolds is markOrderByFolds for a grouped result: the
+// sort column of each ORDER BY item is found as applyGroupByOrderBy finds
+// it (groupByOrderIndex; ORDER BY 1 or an expression may name a hidden
+// column), so GROUP BY LOWER(s) ORDER BY 1 sorts 'çiğdem' among the c's.
+func (c *Catalog) markGroupOrderByFolds(stmt *query.SelectStmt, selectCols []selectColInfo, columns []ColumnDef) {
+	if !c.foldingCollations.Load() || len(stmt.OrderBy) == 0 {
+		return
+	}
+	exprs := stmt.Columns
+	for _, e := range exprs {
+		if _, star := e.(*query.StarExpr); star {
+			exprs = nil
+			break
+		}
+	}
+	nameToIndex := groupByResultNameIndex(selectCols)
+	ctx := &EvalContext{Catalog: c, Columns: columns}
+	for k, ob := range stmt.OrderBy {
+		idx := groupByOrderIndex(selectCols, nameToIndex, ob, k)
+		if idx < 0 || idx >= len(selectCols) || selectCols[idx].isAggregate || selectCols[idx].isWindow {
+			continue
+		}
+		expr := ob.Expr
+		if idx < len(exprs) {
+			expr = exprs[idx]
+		}
+		if _, folds := ctx.operandCollation(expr); folds {
+			selectCols[idx].folds = true
+		}
+	}
 }
 
 // groupByResultNameIndex maps the names of a grouped query's result columns
