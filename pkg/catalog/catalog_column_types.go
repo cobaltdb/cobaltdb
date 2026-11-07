@@ -55,6 +55,10 @@ func enforceColumnTypes(table *TableDef, row []interface{}) error {
 			if columnStoresText(&table.Columns[i]) {
 				v = numberAsColumnText(v)
 			}
+			if values := enumValues(col.SQLType); values != nil {
+				// A number written to an ENUM column is a position.
+				v, _ = enumValueForNumber(values, v)
+			}
 		default:
 			v = row[i]
 		}

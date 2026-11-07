@@ -102,7 +102,9 @@ func (c *Catalog) noteCollation(cols []ColumnDef) {
 	for i := range cols {
 		if columnFolds(&cols[i]) {
 			c.foldingCollations.Store(true)
-			return
+		}
+		if enumValues(cols[i].SQLType) != nil {
+			c.enumColumns.Store(true)
 		}
 	}
 }
@@ -120,7 +122,25 @@ func (ctx *EvalContext) ComparisonFolds(a, b query.Expression) bool {
 	case explicitB:
 		return foldsB
 	}
+	if foldsA != foldsB && (ctx.declaredBinaryColumn(a) || ctx.declaredBinaryColumn(b)) {
+		// Two column collations: a declared binary one (utf8mb4_bin) wins
+		// over a case-insensitive one, as in MySQL.
+		return false
+	}
 	return foldsA || foldsB
+}
+
+// declaredBinaryColumn reports whether e is a column whose declared
+// collation compares byte-wise (utf8mb4_bin, binary).
+func (ctx *EvalContext) declaredBinaryColumn(e query.Expression) bool {
+	var col *ColumnDef
+	switch x := e.(type) {
+	case *query.Identifier:
+		col = ctx.columnNamed("", x.Name)
+	case *query.QualifiedIdentifier:
+		col = ctx.columnNamed(x.Table, x.Column)
+	}
+	return col != nil && col.Collation != "" && !collationFolds(col.Collation)
 }
 
 // FoldForComparison implements query.CollationEvaluator.
@@ -285,8 +305,18 @@ func normalizeTableCollations(t *TableDef) {
 // joinColumnsFold reports whether a hash join on left[li] = right[ri]
 // compares under a case-insensitive collation.
 func joinColumnsFold(left []ColumnDef, li int, right []ColumnDef, ri int) bool {
-	return (li >= 0 && li < len(left) && columnFolds(&left[li])) ||
-		(ri >= 0 && ri < len(right) && columnFolds(&right[ri]))
+	var l, r *ColumnDef
+	if li >= 0 && li < len(left) {
+		l = &left[li]
+	}
+	if ri >= 0 && ri < len(right) {
+		r = &right[ri]
+	}
+	binary := func(c *ColumnDef) bool { return c != nil && c.Collation != "" && !collationFolds(c.Collation) }
+	if binary(l) || binary(r) {
+		return false // a declared binary collation wins (ComparisonFolds)
+	}
+	return columnFolds(l) || columnFolds(r)
 }
 
 func joinFoldValue(fold bool, v interface{}) interface{} {

@@ -511,7 +511,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `resolvePositionalRefs` rewrites `ORDER BY n` to the n-th SELECT expression
   and substitutes SELECT aliases inside ORDER BY expressions. An ENUM
   column sorts by declaration position (`selectColInfo.enum`,
-  `catalog_enum.go`; single-table and grouped queries, not joins). NULLs sort
+  `catalog_enum.go`; single-table and grouped queries, not joins). In a
+  number context an ENUM is its position (`query.EnumEvaluator`,
+  `EvalContext.EnumOrdinal`: arithmetic, comparisons with numbers, IN
+  lists of number literals; not SUM/AVG), and a number written to it
+  stores the value at that position (`enumValueForNumber`); the checks run
+  only once a table has an ENUM column (`Catalog.enumColumns`). NULLs sort
   first ASC / last DESC, as in MySQL and SQLite (`compareValues` treats NULL
   as the smallest value; NULLS FIRST/LAST override it). An ORDER BY
   <indexed text column> ASC walk therefore needs a column without NULLs
@@ -765,8 +770,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     folds through `markResultColumnFolds`/`selectColFolds`, and
     GROUP_CONCAT folds its DISTINCT (`withMinMaxFold`,
     `distinctAggregateValuesFold`) and its ORDER BY
-    (`groupConcatOrderedRows`). Still not folded: plain comparisons of a
-    `_ci` and a `_bin` column fold, where MySQL compares them byte-wise.
+    (`groupConcatOrderedRows`). A comparison of a declared binary column
+    (utf8mb4_bin) with a folding one compares byte-wise, as in MySQL
+    (`declaredBinaryColumn` in `ComparisonFolds`, and `joinColumnsFold`).
     `Options.DefaultCollation` (server `-default-collation`, `[storage]
     default_collation`; `Catalog.SetDefaultCollation`) is the default of
     tables created without COLLATE/CHARSET; "" keeps them byte-wise.

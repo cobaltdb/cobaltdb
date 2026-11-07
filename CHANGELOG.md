@@ -375,6 +375,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **ENUM values in number contexts, and binary collations in mixed
+  comparisons.** An ENUM value in arithmetic or compared with a number
+  used its text: `st + 0` was 0 and `st = 2` matched nothing. Writing a
+  number to an ENUM column was refused. As in MySQL, the value is now its
+  position, and a number written to the column stores the value at that
+  position. A comparison of a utf8mb4_bin column with a case-insensitive
+  column folded; the binary collation now wins, in WHERE and in joins.
 - **Missing NOT NULL values report MySQL's 1364, and refused rows keep
   AUTO_INCREMENT ids.** An INSERT that left out a NOT NULL column without
   a default failed with 1048 "Column 'c' cannot be null"; MySQL reports

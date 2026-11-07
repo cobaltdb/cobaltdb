@@ -69,3 +69,60 @@ func markEnumSelectCols(cols []selectColInfo, table *TableDef) {
 		}
 	}
 }
+
+// In a number context an ENUM value is its position, as in MySQL: st + 0
+// is 2 for the second value, st = 2 and st IN (1, 3) compare positions,
+// and a number written to an ENUM column stores the value at that
+// position. The value was used as its text, so st + 0 was 0 and st = 2
+// matched nothing.
+
+// EnumOrdinal implements query.EnumEvaluator: v as its position when e
+// is a reference to an ENUM column (ok false otherwise).
+func (ctx *EvalContext) EnumOrdinal(e query.Expression, v interface{}) (interface{}, bool) {
+	if ctx.Catalog == nil || !ctx.Catalog.enumColumns.Load() {
+		return v, false
+	}
+	var col *ColumnDef
+	switch x := e.(type) {
+	case *query.Identifier:
+		col = ctx.columnNamed("", x.Name)
+	case *query.QualifiedIdentifier:
+		col = ctx.columnNamed(x.Table, x.Column)
+	default:
+		return v, false
+	}
+	if col == nil {
+		return v, false
+	}
+	values := enumValues(col.SQLType)
+	if values == nil {
+		return v, false
+	}
+	if v == nil {
+		return nil, true
+	}
+	return enumOrdinal(values, v), true
+}
+
+// enumValueForNumber is the ENUM value at position v when v is a whole
+// number (1-based), for writes; ok false for anything else.
+func enumValueForNumber(values []string, v interface{}) (interface{}, bool) {
+	var n int64
+	switch x := v.(type) {
+	case int64:
+		n = x
+	case int:
+		n = int64(x)
+	case float64:
+		if x != float64(int64(x)) {
+			return v, false
+		}
+		n = int64(x)
+	default:
+		return v, false
+	}
+	if n >= 1 && n <= int64(len(values)) {
+		return values[n-1], true
+	}
+	return v, false
+}

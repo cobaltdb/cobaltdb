@@ -1126,12 +1126,66 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		return nil, err
 	}
 	left, right = NumericHexOperands(e.Operator, e.Left, e.Right, left, right)
+	if ee, ok := ev.(EnumEvaluator); ok {
+		left, right = numericEnumOperands(ee, e.Operator, e.Left, e.Right, left, right)
+	}
 	if isCollatedComparison(e.Operator) {
 		if ce, ok := ev.(CollationEvaluator); ok && ce.ComparisonFolds(e.Left, e.Right) {
 			left, right = ce.FoldForComparison(left), ce.FoldForComparison(right)
 		}
 	}
 	return ev.EvalBinaryExpr(left, right, e.Operator)
+}
+
+// EnumEvaluator converts the value of an ENUM column reference to its
+// position (1-based), which MySQL uses in number contexts.
+type EnumEvaluator interface {
+	EnumOrdinal(e Expression, v interface{}) (interface{}, bool)
+}
+
+// isGoNumber reports whether v is a number (or boolean) value.
+func isGoNumber(v interface{}) bool {
+	switch v.(type) {
+	case int, int64, int32, float64, float32, bool, uint64:
+		return true
+	}
+	return false
+}
+
+// allNumberLiterals reports whether every item is a number literal.
+func allNumberLiterals(items []Expression) bool {
+	for _, it := range items {
+		if _, ok := it.(*NumberLiteral); !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// numericEnumOperands reads ENUM operands as positions: always for
+// arithmetic and bit operators, and for comparisons with a number.
+func numericEnumOperands(ee EnumEvaluator, op TokenType, le, re Expression, left, right interface{}) (interface{}, interface{}) {
+	switch op {
+	case TokenPlus, TokenMinus, TokenStar, TokenSlash, TokenPercent,
+		TokenBitAnd, TokenBitOr, TokenBitXor, TokenShiftLeft, TokenShiftRight:
+		if v, ok := ee.EnumOrdinal(le, left); ok {
+			left = v
+		}
+		if v, ok := ee.EnumOrdinal(re, right); ok {
+			right = v
+		}
+	case TokenEq, TokenNeq, TokenLt, TokenGt, TokenLte, TokenGte, TokenNullSafeEq:
+		if isGoNumber(right) {
+			if v, ok := ee.EnumOrdinal(le, left); ok {
+				left = v
+			}
+		} else if isGoNumber(left) {
+			if v, ok := ee.EnumOrdinal(re, right); ok {
+				right = v
+			}
+		}
+	}
+	return left, right
 }
 
 // CollationEvaluator is implemented by evaluators whose columns can have a
@@ -1422,6 +1476,12 @@ func (e *InExpr) Evaluate(ev Evaluator) (interface{}, error) {
 			return fe.EvalInSubqueryFolded(val, e.Subquery, e.Not)
 		}
 		return ev.EvalInSubquery(val, e.Subquery, e.Not)
+	}
+	if ee, ok := ev.(EnumEvaluator); ok && len(e.List) > 0 && allNumberLiterals(e.List) {
+		// st IN (1, 3) compares an ENUM's position.
+		if v, isEnum := ee.EnumOrdinal(e.Expr, val); isEnum {
+			val = v
+		}
 	}
 	if len(e.List) >= MinInListSetItems {
 		if le, ok := ev.(InListEvaluator); ok {
