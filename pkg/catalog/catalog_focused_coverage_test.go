@@ -691,7 +691,7 @@ func TestEvalUnaryExpr(t *testing.T) {
 		{"negate int", int(10), query.TokenMinus, int(-10), false},
 		{"negate float64", 3.14, query.TokenMinus, -3.14, false},
 		{"negate string not numeric", "hello", query.TokenMinus, nil, true},
-		{"negate nil", nil, query.TokenMinus, nil, true},
+		{"negate nil", nil, query.TokenMinus, nil, false}, // -NULL is NULL, as in MySQL
 
 		// TokenNot
 		{"not true", true, query.TokenNot, false, false},

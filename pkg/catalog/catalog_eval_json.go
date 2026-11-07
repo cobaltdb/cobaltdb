@@ -306,6 +306,9 @@ func evaluateJSONFunction(funcName string, args []interface{}) (interface{}, err
 		if len(args) < 3 {
 			return nil, fmt.Errorf("REGEXP_REPLACE requires 3 arguments")
 		}
+		if args[0] == nil || args[1] == nil || args[2] == nil {
+			return nil, nil // MySQL: NULL for any NULL argument
+		}
 		str, _ := jsonArgString(args, 0)
 		pattern, _ := jsonArgString(args, 1)
 		replacement, _ := jsonArgString(args, 2)

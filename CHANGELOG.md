@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **LIKE escapes with a backslash, as in MySQL.** LIKE had no default
+  escape character and the lexer read `'\%'` as `'%'`, so `LIKE '%\%%'`
+  matched every row and bound patterns that ORMs escape (Django sends
+  `%\%%` for `contains('%')`) matched too much. The backslash is now the
+  default escape (ESCAPE '' turns it off) and string literals keep `\%`
+  and `\_`, as MySQL does. Also: `-NULL` is NULL (it was an error),
+  REGEXP_LIKE honors its match type (`'i'`, `'c'`, ...), REGEXP_REPLACE of
+  NULL is NULL (it was ''), and EXTRACT accepts the composite units
+  YEAR_MONTH, DAY_HOUR, DAY_MINUTE, DAY_SECOND, HOUR_MINUTE, HOUR_SECOND
+  and MINUTE_SECOND.
+
 - **CHAR values drop trailing spaces.** MySQL pads CHAR(n) values and
   strips trailing spaces when reading them, so `'ab  '` reads back as
   `'ab'` (length 2, equal to `'ab'`), extra trailing spaces are no "Data

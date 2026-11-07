@@ -1143,6 +1143,33 @@ func extractFieldToFunc(field string) string {
 	}
 }
 
+// extractCompositeParts lists the fields of MySQL's composite EXTRACT
+// units, each taking two digits: EXTRACT(YEAR_MONTH FROM '2024-07-04') is
+// 202407, EXTRACT(DAY_MINUTE FROM ...) DDHHMM.
+var extractCompositeParts = map[string][]string{
+	"YEAR_MONTH":    {"YEAR", "MONTH"},
+	"DAY_HOUR":      {"DAY", "HOUR"},
+	"DAY_MINUTE":    {"DAY", "HOUR", "MINUTE"},
+	"DAY_SECOND":    {"DAY", "HOUR", "MINUTE", "SECOND"},
+	"HOUR_MINUTE":   {"HOUR", "MINUTE"},
+	"HOUR_SECOND":   {"HOUR", "MINUTE", "SECOND"},
+	"MINUTE_SECOND": {"MINUTE", "SECOND"},
+}
+
+// extractComposite builds ((f1 * 100) + f2) * 100 + ... over the date
+// functions of parts.
+func extractComposite(parts []string, source Expression) Expression {
+	var e Expression = &FunctionCall{Name: parts[0], Args: []Expression{source}}
+	for _, part := range parts[1:] {
+		e = &BinaryExpr{
+			Left:     &BinaryExpr{Left: e, Operator: TokenStar, Right: &NumberLiteral{Value: 100, Raw: "100"}},
+			Operator: TokenPlus,
+			Right:    &FunctionCall{Name: part, Args: []Expression{source}},
+		}
+	}
+	return e
+}
+
 // parseFunctionCall parses a function call
 func (p *Parser) parseFunctionCall(name string) (Expression, error) {
 	if _, err := p.expect(TokenLParen); err != nil {
@@ -1165,6 +1192,9 @@ func (p *Parser) parseFunctionCall(name string) (Expression, error) {
 		}
 		if _, err := p.expect(TokenRParen); err != nil {
 			return nil, err
+		}
+		if parts := extractCompositeParts[field]; parts != nil {
+			return extractComposite(parts, source), nil
 		}
 		return &FunctionCall{Name: extractFieldToFunc(field), Args: []Expression{source}}, nil
 	}

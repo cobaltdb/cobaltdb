@@ -619,6 +619,9 @@ func (ctx *EvalContext) EvalUnaryExpr(val interface{}, op query.TokenType) (inte
 	case query.TokenMinus:
 		// Negate integers directly to preserve int64 precision; routing through
 		// float64 would corrupt values above 2^53.
+		if val == nil {
+			return nil, nil // -NULL is NULL
+		}
 		if n, ok := negateNumber(val); ok {
 			return n, nil
 		}
@@ -781,9 +784,13 @@ func (ctx *EvalContext) EvalLike(val, pattern, escape interface{}, not bool) (in
 	}
 	leftStr := ValueToStringKey(val)
 	patternStr := ValueToStringKey(pattern)
-	escapeChar := byte(0)
+	// MySQL's default escape character is the backslash (LIKE 'a\_b',
+	// and the \% that ORMs write to match a literal %); ESCAPE '' turns
+	// escaping off.
+	escapeChar := byte('\\')
 	if escape != nil {
 		escStr := ValueToStringKey(escape)
+		escapeChar = 0
 		if len(escStr) == 1 {
 			escapeChar = escStr[0]
 		}
@@ -804,8 +811,19 @@ func evalRegexpLikeValue(args []interface{}) (interface{}, error) {
 	if len(args) < 2 {
 		return nil, fmt.Errorf("REGEXP_LIKE requires 2 arguments")
 	}
-	if args[0] == nil || args[1] == nil {
-		return nil, nil
+	for _, a := range args {
+		if a == nil {
+			return nil, nil
+		}
+	}
+	if len(args) > 2 {
+		// REGEXP_LIKE(expr, pat, match_type): c, i, m, n as in
+		// REGEXP_SUBSTR (the third argument was ignored).
+		_, _, ok, err := regexpMatchAt(ValueToStringKey(args[0]), ValueToStringKey(args[1]), 1, 1, ValueToStringKey(args[2]))
+		if err != nil {
+			return nil, err
+		}
+		return ok, nil
 	}
 	return RegexMatch(ValueToStringKey(args[0]), ValueToStringKey(args[1]))
 }

@@ -515,6 +515,16 @@ func (l *Lexer) readString(quote byte) (string, bool) {
 				result.WriteByte('\r')
 			case '0':
 				result.WriteByte(0)
+			case 'b':
+				result.WriteByte('\b')
+			case 'Z':
+				result.WriteByte(0x1a)
+			case '%', '_':
+				// MySQL keeps \% and \_ as two characters, so LIKE (whose
+				// default escape is \) matches a literal % or _; elsewhere
+				// they read as \% and \_.
+				result.WriteByte('\\')
+				result.WriteByte(l.ch)
 			default:
 				result.WriteByte(l.ch)
 			}
