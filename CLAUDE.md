@@ -1233,6 +1233,20 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `pkg/btree/scan_buffers.go`).
   Any new code path that adds or removes a key in a shard must update
   `sortedKeys` under the shard lock, or range scans miss rows.
+- **LOAD DATA** (`pkg/engine/load_data.go`, parsed in
+  `pkg/query/load_data.go`) — the content comes from the client for LOCAL
+  over the MySQL protocol (`handleLoadDataLocal`, 0xFB request,
+  `engine.WithLoadDataContent`), from the local file for LOCAL through the
+  embedded API, else from a file inside `Security.FDWAllowedDirs` (1290
+  otherwise); rows are parsed by `loadDataReader` and inserted in batches
+  of `loadDataBatchRows` through `DB.execute` inside the statement's
+  implicit transaction (atomic on a WAL database). Refused on a
+  replication master. The SET clause parses with session variable
+  substitution off (`@v` are the row's fields).
+- **Numeric primary key values** — a single INTEGER/REAL primary key is
+  keyed by the value the column stores (`numericPrimaryKeyValue` in both
+  INSERT paths); text keys of numeric values from earlier versions are
+  reported by CHECK TABLE and moved by REINDEX (`catalog_pk_rekey.go`).
 - **REINDEX** — `REINDEX [table | index]` (`Catalog.Reindex`,
   `rebuildTableIndexesLocked`) rewrites a table's secondary indexes in place
   from its rows (every partition tree for a partitioned table) and persists

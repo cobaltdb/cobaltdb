@@ -1461,6 +1461,13 @@ func (c *MySQLClient) handleOneQuery(sql string) error {
 	if ok, full := showProcesslist(sql); ok {
 		return c.processList(full)
 	}
+	if hasPrefixIgnoreCase(strings.TrimSpace(sql), "LOAD") {
+		if stmt, err := query.Parse(sql); err == nil {
+			if ld, ok := stmt.(*query.LoadDataStmt); ok && ld.Local {
+				return c.handleLoadDataLocal(sql, ld) // mysql_load_data.go
+			}
+		}
+	}
 	return c.handleQuery(sql)
 }
 

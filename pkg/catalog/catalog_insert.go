@@ -774,6 +774,7 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 					val, err := evaluateExpression(c, nil, nil, valueRow[valueIdx], args)
 					if ci := table.GetColumnIndex(pkColName); ci >= 0 {
 						val = hexForColumn(valueRow[valueIdx], &table.Columns[ci], val)
+						val = numericPrimaryKeyValue(&table.Columns[ci], val)
 					}
 					if err == nil && val != nil {
 						if strVal, ok := toString(val); ok {
@@ -1068,6 +1069,30 @@ const compositeKeySep = "\x00"
 // formatKeyComponent formats a single value as a key component. Must be
 // consistent with formatKey for int types so single-column PKs keep their
 // existing on-disk representation.
+// numericPrimaryKeyValue is the value a numeric primary key column stores
+// for v (the string '7' is 7 in an INTEGER column), so the row's key is
+// the number's key. A string written to an INTEGER primary key was keyed
+// as text ("S:7") while the row held 7: lookups by the key (WHERE id = 7
+// or '7') missed the row, UPDATE and DELETE left it alone, and 7 and '7'
+// could both be inserted. A value the column refuses is returned as is
+// (the row's type check reports it).
+func numericPrimaryKeyValue(col *ColumnDef, v interface{}) interface{} {
+	if v == nil {
+		return v
+	}
+	switch col.Type {
+	case "INTEGER", "BOOLEAN":
+		if n, err := coerceIntegerColumnValue(v); err == nil {
+			return n
+		}
+	case "REAL":
+		if f, err := coerceRealColumnValue(v); err == nil {
+			return f
+		}
+	}
+	return v
+}
+
 // textPrimaryKey is the key of a number written to a single text primary
 // key column (CHAR/VARCHAR/TEXT): the row stores the number's text
 // (numberAsColumnText), so the key is that text, as a string key; ok is
@@ -1989,6 +2014,7 @@ func (c *Catalog) prepareInsertRow(
 				val, evErr := evaluateExpression(c, nil, nil, valueRow[valueIdx], args)
 				if ci := table.GetColumnIndex(pkColName); ci >= 0 {
 					val = hexForColumn(valueRow[valueIdx], &table.Columns[ci], val)
+					val = numericPrimaryKeyValue(&table.Columns[ci], val)
 				}
 				if evErr == nil && val != nil {
 					if strVal, ok := toString(val); ok {

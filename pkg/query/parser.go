@@ -108,6 +108,9 @@ func (p *Parser) parseStatement() (Statement, error) {
 	if stmt, ok, err := p.parsePreparedSQLStatement(); ok {
 		return stmt, err
 	}
+	if isKeywordIdentifier(p.current(), "LOAD") && (isKeywordIdentifier(p.peek(), "DATA") || p.peek().Literal != "" && strings.EqualFold(p.peek().Literal, "DATA")) {
+		return p.parseLoadData()
+	}
 
 	switch p.current().Type {
 	case TokenWith:

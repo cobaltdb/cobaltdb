@@ -540,6 +540,8 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 			return db.selectIntoUserVariables(ctx, s, args)
 		}
 		return Result{}, fmt.Errorf("unsupported statement type: %T", stmt)
+	case *query.LoadDataStmt:
+		return db.executeLoadData(ctx, s) // load_data.go
 	case *query.CreateTableStmt:
 		return db.dispatchDDL(ctx, "CREATE_TABLE", s.Table, func() (Result, error) { return db.executeCreateTable(ctx, s) }, audit.WithTable(s.Table))
 	case *query.CreateForeignTableStmt:

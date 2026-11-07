@@ -441,6 +441,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **A string written to a numeric primary key made the row unreachable.**
+  `INSERT INTO t (id, ...) VALUES ('7', ...)` (how PHP's PDO and other
+  drivers often send values) keyed the row as the text "S:7" while it held
+  7: UPDATE and DELETE by the key (`WHERE id = 7` or `'7'`) changed
+  nothing, REPLACE failed with a duplicate key, and 7 and '7' could both
+  be inserted under one primary key. The key is now built from the value
+  the column stores (`numericPrimaryKeyValue`). Rows written so before are
+  reported by CHECK TABLE and moved to their key by REINDEX / REPAIR
+  TABLE (`catalog_pk_rekey.go`).
+
 - **STDDEV/VARIANCE window functions read NULL.** `STDDEV_POP(n) OVER
   (...)`, `VAR_SAMP(n) OVER (ORDER BY ...)` and the other statistical
   aggregates returned NULL for every row as window functions; they are
@@ -1139,6 +1149,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   modifiers and date casts.
 
 ### Added
+
+- **LOAD DATA [LOCAL] INFILE.** With LOCAL over the MySQL protocol the
+  server asks the client for the file (clients must allow local files, as
+  for MySQL); a server file is read only inside the directories of
+  `Security.FDWAllowedDirs` (`-fdw-allowed-dir`; MySQL's secure_file_priv,
+  error 1290 otherwise). Field and line terminators, (OPTIONALLY) ENCLOSED
+  BY with doubled enclosures, ESCAPED BY with `\N` for NULL, LINES
+  STARTING BY, IGNORE n LINES, a column list with `@variables` and SET,
+  REPLACE and IGNORE are read as MySQL reads them; LOCAL skips duplicate
+  keys unless REPLACE. Rows go through ordinary INSERTs (constraints,
+  defaults and triggers apply) in the statement's transaction, so a
+  failing row loads nothing. Refused on a replication master (it is not
+  replicated).
 
 - **information_schema.PARAMETERS lists routine parameters** (mode, name,
   type with length, precision and scale; a function's return type at

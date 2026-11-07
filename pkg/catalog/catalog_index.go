@@ -1113,6 +1113,14 @@ func (c *Catalog) rebuildTableIndexesLocked(tableName string) error {
 	if len(trees) == 0 {
 		return nil
 	}
+	// Rows keyed as text under a numeric primary key move to their
+	// number's key first (catalog_pk_rekey.go), so the indexes point at
+	// them there.
+	for _, tree := range trees {
+		if _, err := c.rekeyNumericPrimaryKeysLocked(table, tree); err != nil {
+			return fmt.Errorf("REINDEX %s: %w", tableName, err)
+		}
+	}
 
 	for idxName, idxDef := range c.indexes {
 		if idxDef.TableName != tableName {

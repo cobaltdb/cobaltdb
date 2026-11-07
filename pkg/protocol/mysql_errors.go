@@ -57,6 +57,7 @@ var mysqlSQLStates = map[uint16]string{
 	1396: "HY000", // ER_CANNOT_USER
 	1406: "22001", // ER_DATA_TOO_LONG
 	1172: "42000", // ER_TOO_MANY_ROWS
+	1290: "HY000", // ER_OPTION_PREVENTS_STATEMENT
 	4028: "HY000", // ER_TABLE_MUST_HAVE_A_VISIBLE_COLUMN
 	3141: "22032", // ER_INVALID_JSON_TEXT_IN_PARAM
 	3762: "HY000", // ER_FUNCTIONAL_INDEX_ON_FIELD
@@ -202,6 +203,8 @@ func mysqlErrorCode(err error) uint16 {
 	// Stored program errors (pkg/engine/routine_exec.go).
 	case has("result consisted of more than one row"):
 		return 1172
+	case has("running with the --secure-file-priv option"):
+		return 1290
 	case has("a table must have at least one visible column"):
 		return 4028
 	case has("has a functional index dependency"):

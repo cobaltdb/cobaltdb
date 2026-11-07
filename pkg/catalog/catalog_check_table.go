@@ -46,6 +46,11 @@ func (c *Catalog) CheckTable(tableName string) ([]string, error) {
 			}
 		}
 		iter.Close()
+		misplaced, err := misplacedPrimaryKeyProblems(table, tree)
+		if err != nil {
+			return nil, err
+		}
+		problems = append(problems, misplaced...)
 	}
 	if len(problems) > 0 {
 		return problems, nil
