@@ -406,10 +406,6 @@ func TestCoverage100WALHelpersAndBatch(t *testing.T) {
 		if err := tracker.add(nil); !errors.Is(err, ErrInvalidWALRecord) {
 			t.Fatalf("nil: %v", err)
 		}
-		tracker.records = walMaxRecoveryPendingRecords
-		if err := tracker.add(&WALRecord{}); !errors.Is(err, ErrWALCorrupted) {
-			t.Fatalf("record bound: %v", err)
-		}
 		tracker.records = 1
 		tracker.bytes = walMaxRecoveryPendingBytes
 		if err := tracker.add(&WALRecord{Data: []byte{1}}); !errors.Is(err, ErrWALCorrupted) {

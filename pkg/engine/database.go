@@ -299,6 +299,8 @@ func isSchemaDDL(stmt query.Statement) bool {
 		*query.CreatePolicyStmt, *query.DropPolicyStmt,
 		*query.CreateFTSIndexStmt, *query.CreateVectorIndexStmt,
 		*query.CreateCollectionStmt, *query.DropCollectionStmt,
+		// The name CREATE DATABASE records (catalog_schema_names.go).
+		*query.CreateDatabaseStmt,
 		// REINDEX rewrites index trees outside the WAL; persisting flushes
 		// them and ends the journal epoch on that image.
 		*query.ReindexStmt:
@@ -2114,10 +2116,12 @@ func (db *DB) executeShowIndexQuery(ctx context.Context, stmt *query.ShowIndexSt
 // executeShowDatabasesQuery returns available databases
 
 func (db *DB) executeShowDatabasesQuery(ctx context.Context) (*Rows, error) {
-	return &Rows{
-		columns: []string{"Database"},
-		rows:    [][]interface{}{{schemaName(ctx)}, {"information_schema"}},
-	}, nil
+	names := db.catalog.DatabaseNames(schemaName(ctx))
+	rows := make([][]interface{}, len(names))
+	for i, name := range names {
+		rows[i] = []interface{}{name}
+	}
+	return &Rows{columns: []string{"Database"}, rows: rows}, nil
 }
 
 // schemaName is the name of the engine's single database as the session

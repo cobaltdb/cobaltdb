@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- SHOW DATABASES and `information_schema.SCHEMATA` list every name the
+  database has been given (CREATE DATABASE, USE, the handshake), not only
+  the session's. An information_schema query with `<x>_SCHEMA = 'name'`
+  (TABLE_SCHEMA, CONSTRAINT_SCHEMA, ...) for one of those names reports its
+  rows under that name. Zabbix's container checked `SCHEMATA` and
+  `information_schema.tables WHERE table_schema = 'zabbix'` from a session
+  without a database, found nothing, and loaded its schema again on every
+  start ("table already exists").
+
 - SHOW CREATE TABLE writes column collations as MySQL 8 does: `CHARACTER
   SET cs COLLATE c` for a collation the column declared
   (`ColumnDef.ExplicitCollation`), and `COLLATE c` for an inherited one
@@ -674,6 +683,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ports to 127.0.0.1 and requires `COBALTDB_ADMIN_TOKEN`.
 
 ### Fixed (data loss and integrity)
+
+- **A crash after a transaction of more than 100,000 rows made the
+  database unopenable.** WAL recovery buffers a transaction's records until
+  its commit record. Past 100,000 pending records (or 256 MiB) it declared
+  the log corrupt ("pending WAL recovery record count exceeds maximum
+  100000"), so after an unclean shutdown every committed row of the
+  database was out of reach. Zabbix's installer loads ~286,000 rows in one
+  transaction. Records are capped at 16 MiB each and are read from the log,
+  so the buffer cannot outgrow the WAL file: the record count limit is
+  gone, and the byte budget is the WAL file's size (at least 256 MiB).
+- `CREATE DATABASE` recorded the name only in memory until the next DDL or
+  checkpoint, so a crash right after it lost the name (DROP DATABASE and
+  SHOW DATABASES no longer knew it). It is now persisted like DDL.
 
 - **Grafana 11's migrations failed.** `ALTER TABLE t DEFAULT CHARACTER SET
   x COLLATE y, MODIFY ...` (a table option followed by another action)

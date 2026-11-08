@@ -100,11 +100,15 @@ func (c *Catalog) registerInformationSchemaTables(stmt *query.SelectStmt) (func(
 			cleanups[i]()
 		}
 	}
+	schema := c.currentSchemaName()
+	if named := c.informationSchemaNamedSchema(stmt); named != "" {
+		schema = named
+	}
 	for _, ref := range refs {
 		if ref == nil || !isInformationSchemaName(ref.Name) {
 			continue
 		}
-		rs, err := c.informationSchemaResult(toLowerFast(ref.Name[len(informationSchemaPrefix):]), informationSchemaTableFilter(stmt, ref, len(refs)))
+		rs, err := c.informationSchemaResult(toLowerFast(ref.Name[len(informationSchemaPrefix):]), schema, informationSchemaTableFilter(stmt, ref, len(refs)))
 		if err != nil {
 			cleanup()
 			return nil, err
@@ -143,8 +147,7 @@ var informationSchemaTableNames = []string{
 	"table_constraints", "tables", "triggers", "views",
 }
 
-func (c *Catalog) informationSchemaResult(table string, only map[string]bool) (*cteResultSet, error) {
-	schema := c.currentSchemaName()
+func (c *Catalog) informationSchemaResult(table, schema string, only map[string]bool) (*cteResultSet, error) {
 	// The tables to list: all, or for a query that names its TABLE_NAME
 	// (only, informationSchemaTableFilter) just those. Building every
 	// table's rows for each `WHERE table_name = 'x'` made a schema check
@@ -174,8 +177,13 @@ func (c *Catalog) informationSchemaResult(table string, only map[string]bool) (*
 	switch table {
 	case "schemata":
 		rs.columns = []string{"CATALOG_NAME", "SCHEMA_NAME", "DEFAULT_CHARACTER_SET_NAME", "DEFAULT_COLLATION_NAME", "SQL_PATH"}
-		add(informationSchemaCatalog, schema, "utf8mb4", DefaultCollation, nil)
-		add(informationSchemaCatalog, "information_schema", "utf8mb3", "utf8mb3_general_ci", nil)
+		for _, name := range c.databaseNamesLocked(schema) {
+			if name == "information_schema" {
+				add(informationSchemaCatalog, name, "utf8mb3", "utf8mb3_general_ci", nil)
+			} else {
+				add(informationSchemaCatalog, name, "utf8mb4", DefaultCollation, nil)
+			}
+		}
 	case "tables":
 		rs.columns = []string{"TABLE_CATALOG", "TABLE_SCHEMA", "TABLE_NAME", "TABLE_TYPE", "ENGINE", "VERSION",
 			"ROW_FORMAT", "TABLE_ROWS", "AVG_ROW_LENGTH", "DATA_LENGTH", "MAX_DATA_LENGTH", "INDEX_LENGTH",
@@ -1192,18 +1200,7 @@ func informationSchemaTableFilter(stmt *query.SelectStmt, ref *query.TableRef, r
 		}
 		return false
 	}
-	var conjuncts []query.Expression
-	var walk func(e query.Expression)
-	walk = func(e query.Expression) {
-		if b, ok := e.(*query.BinaryExpr); ok && b.Operator == query.TokenAnd {
-			walk(b.Left)
-			walk(b.Right)
-			return
-		}
-		conjuncts = append(conjuncts, e)
-	}
-	walk(stmt.Where)
-	for _, e := range conjuncts {
+	for _, e := range whereConjuncts(stmt.Where) {
 		switch x := e.(type) {
 		case *query.BinaryExpr:
 			if x.Operator != query.TokenEq {
@@ -1235,4 +1232,66 @@ func informationSchemaTableFilter(stmt *query.SelectStmt, ref *query.TableRef, r
 		}
 	}
 	return nil
+}
+
+// whereConjuncts splits a condition into its top-level AND operands.
+func whereConjuncts(where query.Expression) []query.Expression {
+	var conjuncts []query.Expression
+	var walk func(e query.Expression)
+	walk = func(e query.Expression) {
+		if b, ok := e.(*query.BinaryExpr); ok && b.Operator == query.TokenAnd {
+			walk(b.Left)
+			walk(b.Right)
+			return
+		}
+		if e != nil {
+			conjuncts = append(conjuncts, e)
+		}
+	}
+	walk(where)
+	return conjuncts
+}
+
+// informationSchemaNamedSchema returns the database name an
+// information_schema query asks for with a top-level `<x>_SCHEMA = 'name'`
+// (TABLE_SCHEMA, CONSTRAINT_SCHEMA, ...) when name is one of the
+// database's recorded names (CREATE DATABASE, USE, the handshake), so the
+// rows report that name. The engine holds one database that clients know
+// by several names: a client connected without one asked for
+// `table_schema = 'zabbix'` and found no tables (Zabbix's container then
+// loaded its schema again on every start). Callers hold c.mu.
+func (c *Catalog) informationSchemaNamedSchema(stmt *query.SelectStmt) string {
+	if stmt == nil || stmt.Where == nil {
+		return ""
+	}
+	isSchemaColumn := func(e query.Expression) bool {
+		name := ""
+		switch x := e.(type) {
+		case *query.Identifier:
+			name = x.Name
+		case *query.QualifiedIdentifier:
+			name = x.Column
+		}
+		return len(name) > len("_SCHEMA") && strings.EqualFold(name[len(name)-len("_SCHEMA"):], "_SCHEMA")
+	}
+	for _, e := range whereConjuncts(stmt.Where) {
+		b, ok := e.(*query.BinaryExpr)
+		if !ok || b.Operator != query.TokenEq {
+			continue
+		}
+		l, r := b.Left, b.Right
+		if !isSchemaColumn(l) {
+			l, r = r, l
+		}
+		lit, ok := r.(*query.StringLiteral)
+		if !ok || lit.Hex || !isSchemaColumn(l) {
+			continue
+		}
+		for _, name := range c.schemaNamesLocked() {
+			if strings.EqualFold(name, lit.Value) {
+				return lit.Value
+			}
+		}
+	}
+	return ""
 }

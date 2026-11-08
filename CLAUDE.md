@@ -630,7 +630,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   drops every object, one DROP statement each, but only for a name clients
   used (session database, `DefaultSchemaName`, `DB.NoteDatabaseName` from
   the handshake, USE and CREATE DATABASE; kept in the catalog tree as
-  "schema:<name>", `catalog_schema_names.go`, and loaded on open); and
+  "schema:<name>", `catalog_schema_names.go`, loaded on open and listed by
+  SHOW DATABASES and SCHEMATA, `Catalog.DatabaseNames`; CREATE DATABASE is
+  in `isSchemaDDL` so the name is persisted; an information_schema query
+  with `<x>_SCHEMA = 'name'` for a recorded name reports its rows under
+  that name, `informationSchemaNamedSchema`); and
   `START TRANSACTION WITH
   CONSISTENT SNAPSHOT` (`BeginStmt.ConsistentSnapshot`) gives the
   transaction a read snapshot of every table (`Catalog.BeginReadSnapshot`,
@@ -1172,7 +1176,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   before truncating; a checksum failure in the WAL's final append (a torn,
   never-acknowledged record within the last 4 MiB, with no intact record after
   it) is truncated on open, while damage followed by intact records still fails
-  recovery.
+  recovery. Recovery buffers each transaction's records until its commit
+  with no record count limit and a byte budget of the WAL file's size
+  (`walRecoveryBufferTracker`): a fixed 100,000-record cap made a database
+  that crashed after a large committed transaction unopenable.
   **Torn page writes:** pages are rewritten in place, so `storage.DiskBackend`
   keeps a rollback journal (`<db>-journal`, `pkg/storage/journal.go`): before
   an epoch's first write to a byte range that existed at the epoch start, the

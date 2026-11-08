@@ -1,6 +1,9 @@
 package catalog
 
-import "strings"
+import (
+	"sort"
+	"strings"
+)
 
 // Schema names. The engine holds one database, which clients know by the
 // names they connect with, USE or CREATE DATABASE; DROP DATABASE acts
@@ -33,6 +36,35 @@ func (c *Catalog) NoteSchemaName(name string) error {
 func (c *Catalog) SchemaNames() []string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+	return c.schemaNamesLocked()
+}
+
+// DatabaseNames lists the database's names as SHOW DATABASES and
+// information_schema.SCHEMATA report them: current (the session's) and the
+// recorded ones, with information_schema, sorted. MySQL lists every
+// database created; listing only the session's made installers that check
+// SCHEMATA before CREATE DATABASE (Zabbix) create their schema again on
+// every start ("table already exists").
+func (c *Catalog) DatabaseNames(current string) []string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.databaseNamesLocked(current)
+}
+
+func (c *Catalog) databaseNamesLocked(current string) []string {
+	names := []string{"information_schema"}
+	seen := map[string]bool{"information_schema": true}
+	for _, name := range append([]string{current}, c.schemaNamesLocked()...) {
+		if lower := strings.ToLower(name); name != "" && !seen[lower] {
+			seen[lower] = true
+			names = append(names, name)
+		}
+	}
+	sort.Slice(names, func(i, j int) bool { return strings.ToLower(names[i]) < strings.ToLower(names[j]) })
+	return names
+}
+
+func (c *Catalog) schemaNamesLocked() []string {
 	if c.tree == nil {
 		return nil
 	}

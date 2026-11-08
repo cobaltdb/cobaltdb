@@ -761,16 +761,24 @@ func TestWALApplyRecordRejectsNilInputs(t *testing.T) {
 	}
 }
 
-func TestWALRecoveryBufferTrackerLimitsPendingRecords(t *testing.T) {
-	tracker := walRecoveryBufferTracker{records: walMaxRecoveryPendingRecords - 1}
-
+// A committed transaction may hold any number of records: a fixed count
+// (100,000) made a database that crashed after a large transaction
+// unopenable.
+func TestWALRecoveryBufferTrackerHasNoRecordLimit(t *testing.T) {
+	tracker := walRecoveryBufferTracker{records: 10_000_000}
 	if err := tracker.add(&WALRecord{Type: WALInsert, Data: []byte("ok")}); err != nil {
-		t.Fatalf("add at record limit: %v", err)
+		t.Fatalf("add after ten million records: %v", err)
 	}
+}
 
-	err := tracker.add(&WALRecord{Type: WALInsert})
-	if !errors.Is(err, ErrWALCorrupted) {
-		t.Fatalf("expected WAL corruption at pending record limit, got %v", err)
+// The byte budget is the WAL file's size when that is larger.
+func TestWALRecoveryBufferTrackerBudgetIsTheFileSize(t *testing.T) {
+	tracker := walRecoveryBufferTracker{bytes: walMaxRecoveryPendingBytes, maxBytes: walMaxRecoveryPendingBytes + 10}
+	if err := tracker.add(&WALRecord{Type: WALInsert, Data: []byte("0123456789")}); err != nil {
+		t.Fatalf("add within the file size: %v", err)
+	}
+	if err := tracker.add(&WALRecord{Type: WALInsert, Data: []byte("x")}); !errors.Is(err, ErrWALCorrupted) {
+		t.Fatalf("expected WAL corruption past the file size, got %v", err)
 	}
 }
 

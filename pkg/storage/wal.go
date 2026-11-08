@@ -67,11 +67,13 @@ const (
 	walShortLengthMax    = 1<<16 - 1
 	walLongRecordFlag    = 0x80
 	walBatchBufferSize   = 2048
-	// Recovery buffers uncommitted transaction records until a matching commit is
-	// seen. These limits keep a corrupt WAL from turning recovery into unbounded
-	// heap growth before the file is rejected.
-	walMaxRecoveryPendingRecords       = 100000
-	walMaxRecoveryPendingBytes   int64 = 256 << 20 // 256 MiB
+	// Recovery buffers a transaction's records until its commit is seen.
+	// Every buffered record was read from the log and a record holds at
+	// most walMaxRecordDataSize bytes, so the buffer cannot outgrow the WAL
+	// file: the budget is the file's size (at least this much). A fixed
+	// record count (100,000) rejected any committed transaction larger than
+	// that as a corrupt log, and the database could not be opened.
+	walMaxRecoveryPendingBytes int64 = 256 << 20 // 256 MiB
 )
 
 // walTestMaxPendingBytes overrides walMaxRecoveryPendingBytes when > 0 (tests only).
@@ -99,22 +101,25 @@ type WALReplayOp struct {
 type walRecoveryBufferTracker struct {
 	records int
 	bytes   int64
+	// maxBytes is the byte budget (the WAL file's size, at least
+	// walMaxRecoveryPendingBytes); 0 means walMaxRecoveryPendingBytes.
+	maxBytes int64
 }
 
 func (t *walRecoveryBufferTracker) add(record *WALRecord) error {
 	if record == nil {
 		return ErrInvalidWALRecord
 	}
-	if t.records >= walMaxRecoveryPendingRecords {
-		return fmt.Errorf("%w: pending WAL recovery record count exceeds maximum %d", ErrWALCorrupted, walMaxRecoveryPendingRecords)
-	}
 	recordBytes := int64(len(record.Data))
-	var maxBytes = int64(walMaxRecoveryPendingBytes)
+	maxBytes := t.maxBytes
+	if maxBytes < walMaxRecoveryPendingBytes {
+		maxBytes = walMaxRecoveryPendingBytes
+	}
 	if walTestMaxPendingBytes > 0 {
 		maxBytes = walTestMaxPendingBytes
 	}
 	if recordBytes > maxBytes-t.bytes {
-		return fmt.Errorf("%w: pending WAL recovery data exceeds maximum %d bytes", ErrWALCorrupted, walMaxRecoveryPendingBytes)
+		return fmt.Errorf("%w: pending WAL recovery data exceeds maximum %d bytes", ErrWALCorrupted, maxBytes)
 	}
 	t.records++
 	t.bytes += recordBytes
@@ -1499,6 +1504,9 @@ func (w *WAL) Recover(bp *BufferPool) (recoveryErr error) {
 	reader := bufio.NewReader(w.file)
 	var pendingTxns = make(map[uint64][]*WALRecord)
 	var pendingTracker walRecoveryBufferTracker
+	if info, err := w.file.Stat(); err == nil && info != nil {
+		pendingTracker.maxBytes = info.Size()
+	}
 	var headerBuf [walHeaderSize]byte // reusable header buffer across readRecord calls
 
 	// Read all records
