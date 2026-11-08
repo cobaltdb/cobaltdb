@@ -3122,14 +3122,21 @@ func exprToSQL(expr query.Expression) string {
 	case *query.NullLiteral:
 		return "NULL"
 	case *query.Identifier:
-		return e.Name
+		// A column named like a keyword (`order`) or starting with a digit
+		// is quoted, or the stored text (a CHECK, DEFAULT, generated
+		// column) does not parse back: a table with an UNSIGNED `order`
+		// column made its database fail to open.
+		if strings.HasPrefix(e.Name, "@") || strings.Contains(e.Name, ".") {
+			return e.Name
+		}
+		return query.QuoteIdentifier(e.Name)
 	case *query.QualifiedIdentifier:
-		return e.Table + "." + e.Column
+		return query.QuoteIdentifier(e.Table) + "." + query.QuoteIdentifier(e.Column)
 	case *query.ColumnRef:
 		if e.Table != "" {
-			return e.Table + "." + e.Column
+			return query.QuoteIdentifier(e.Table) + "." + query.QuoteIdentifier(e.Column)
 		}
-		return e.Column
+		return query.QuoteIdentifier(e.Column)
 	case *query.StarExpr:
 		if e.Table != "" {
 			return e.Table + ".*"

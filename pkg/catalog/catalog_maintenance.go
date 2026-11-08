@@ -10,6 +10,7 @@ import (
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 	"github.com/cobaltdb/cobaltdb/pkg/security"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -354,7 +355,7 @@ func (c *Catalog) Load() error {
 		// Restore DEFAULT and CHECK expressions from persisted strings
 		for i := range tableDef.Columns {
 			if tableDef.Columns[i].Default != "" && tableDef.Columns[i].defaultExpr == nil {
-				parsed, err := query.ParseExpression(tableDef.Columns[i].Default)
+				parsed, err := parseStoredExpression(tableDef.Columns[i].Default, tableDef.Columns)
 				if err != nil {
 					return fmt.Errorf(
 						"load catalog: failed to parse default expression for table %s column %s: %w",
@@ -369,7 +370,7 @@ func (c *Catalog) Load() error {
 				return err
 			}
 			if tableDef.Columns[i].OnUpdate != "" && tableDef.Columns[i].onUpdateExpr == nil {
-				parsed, err := query.ParseExpression(tableDef.Columns[i].OnUpdate)
+				parsed, err := parseStoredExpression(tableDef.Columns[i].OnUpdate, tableDef.Columns)
 				if err != nil {
 					return fmt.Errorf(
 						"load catalog: failed to parse ON UPDATE expression for table %s column %s: %w",
@@ -381,7 +382,7 @@ func (c *Catalog) Load() error {
 				tableDef.Columns[i].onUpdateExpr = parsed
 			}
 			if tableDef.Columns[i].CheckStr != "" && tableDef.Columns[i].Check == nil {
-				parsed, err := query.ParseExpression(tableDef.Columns[i].CheckStr)
+				parsed, err := parseStoredExpression(tableDef.Columns[i].CheckStr, tableDef.Columns)
 				if err != nil {
 					return fmt.Errorf(
 						"load catalog: failed to parse check expression for table %s column %s: %w",
@@ -395,7 +396,7 @@ func (c *Catalog) Load() error {
 		}
 		for i := range tableDef.Checks {
 			if tableDef.Checks[i].CheckStr != "" && tableDef.Checks[i].Check == nil {
-				parsed, err := query.ParseExpression(tableDef.Checks[i].CheckStr)
+				parsed, err := parseStoredExpression(tableDef.Checks[i].CheckStr, tableDef.Columns)
 				if err != nil {
 					return fmt.Errorf(
 						"load catalog: failed to parse check constraint for table %s constraint %s: %w",
@@ -1007,7 +1008,7 @@ func (c *Catalog) LoadSchema(dir string) error {
 		// Restore DEFAULT and CHECK expressions from persisted strings
 		for i := range tableDef.Columns {
 			if tableDef.Columns[i].Default != "" && tableDef.Columns[i].defaultExpr == nil {
-				parsed, parseErr := query.ParseExpression(tableDef.Columns[i].Default)
+				parsed, parseErr := parseStoredExpression(tableDef.Columns[i].Default, tableDef.Columns)
 				if parseErr != nil {
 					return fmt.Errorf(
 						"load schema: failed to parse default expression for table %s column %s: %w",
@@ -1022,7 +1023,7 @@ func (c *Catalog) LoadSchema(dir string) error {
 				return err
 			}
 			if tableDef.Columns[i].OnUpdate != "" && tableDef.Columns[i].onUpdateExpr == nil {
-				parsed, parseErr := query.ParseExpression(tableDef.Columns[i].OnUpdate)
+				parsed, parseErr := parseStoredExpression(tableDef.Columns[i].OnUpdate, tableDef.Columns)
 				if parseErr != nil {
 					return fmt.Errorf(
 						"load schema: failed to parse ON UPDATE expression for table %s column %s: %w",
@@ -1034,7 +1035,7 @@ func (c *Catalog) LoadSchema(dir string) error {
 				tableDef.Columns[i].onUpdateExpr = parsed
 			}
 			if tableDef.Columns[i].CheckStr != "" && tableDef.Columns[i].Check == nil {
-				parsed, parseErr := query.ParseExpression(tableDef.Columns[i].CheckStr)
+				parsed, parseErr := parseStoredExpression(tableDef.Columns[i].CheckStr, tableDef.Columns)
 				if parseErr != nil {
 					return fmt.Errorf(
 						"load schema: failed to parse check expression for table %s column %s: %w",
@@ -1048,7 +1049,7 @@ func (c *Catalog) LoadSchema(dir string) error {
 		}
 		for i := range tableDef.Checks {
 			if tableDef.Checks[i].CheckStr != "" && tableDef.Checks[i].Check == nil {
-				parsed, parseErr := query.ParseExpression(tableDef.Checks[i].CheckStr)
+				parsed, parseErr := parseStoredExpression(tableDef.Checks[i].CheckStr, tableDef.Columns)
 				if parseErr != nil {
 					return fmt.Errorf(
 						"load schema: failed to parse check constraint for table %s constraint %s: %w",
@@ -1633,4 +1634,37 @@ func (c *Catalog) ReferencedPages() ([]uint32, error) {
 		pages = append(pages, bt.PageIDs()...)
 	}
 	return pages, nil
+}
+
+// parseStoredExpression parses a stored DEFAULT, ON UPDATE or CHECK text.
+// Texts written before identifiers were quoted (exprToSQL) can name a
+// column after a keyword without backticks (`order >= 0`, the check of an
+// UNSIGNED column named order), which no longer parses: the database
+// failed to open. Such names are quoted and the text parsed again.
+func parseStoredExpression(text string, cols []ColumnDef) (query.Expression, error) {
+	parsed, err := query.ParseExpression(text)
+	if err == nil {
+		return parsed, nil
+	}
+	repaired := text
+	for _, col := range cols {
+		if !query.NeedsQuoting(col.Name) {
+			continue
+		}
+		re, reErr := regexp.Compile("(?i)(^|[^`\\w.])(" + regexp.QuoteMeta(col.Name) + ")([^`\\w]|$)")
+		if reErr != nil {
+			continue
+		}
+		// Twice: adjacent matches share a boundary character.
+		for i := 0; i < 2; i++ {
+			repaired = re.ReplaceAllString(repaired, "${1}`${2}`${3}")
+		}
+	}
+	if repaired == text {
+		return nil, err
+	}
+	if parsed, err2 := query.ParseExpression(repaired); err2 == nil {
+		return parsed, nil
+	}
+	return nil, err
 }

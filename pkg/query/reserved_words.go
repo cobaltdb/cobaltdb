@@ -40,3 +40,27 @@ WINDOW WITH WRITE XOR YEAR_MONTH ZEROFILL`
 func nonReservedKeyword(tok Token) bool {
 	return tok.Type != TokenIdentifier && isWordToken(tok) && !mysqlReservedWords[strings.ToUpper(tok.Literal)]
 }
+
+// NeedsQuoting reports whether name must be written in backticks to read
+// back as one identifier: a keyword the parser does not take as a name
+// there (`order`, `key`), a name starting with a digit, or one with other
+// characters.
+func NeedsQuoting(name string) bool {
+	if name == "" {
+		return false
+	}
+	l := NewLexer(name)
+	tok := l.NextToken()
+	if tok.Type != TokenIdentifier || tok.Literal != name {
+		return true
+	}
+	return l.NextToken().Type != TokenEOF
+}
+
+// QuoteIdentifier returns name, in backticks when NeedsQuoting.
+func QuoteIdentifier(name string) string {
+	if !NeedsQuoting(name) {
+		return name
+	}
+	return "`" + strings.ReplaceAll(name, "`", "``") + "`"
+}

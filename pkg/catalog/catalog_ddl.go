@@ -17,10 +17,11 @@ import (
 	"github.com/cobaltdb/cobaltdb/pkg/security"
 )
 
-// validIdentifierName checks if a table or column name is valid
-// Names must start with a letter or underscore, contain only alphanumeric characters and underscores,
-// and not exceed 64 characters (SQL standard limit)
-var validIdentifierName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]{0,63}$`)
+// validIdentifierName checks if a table or column name is valid: letters,
+// digits, underscores and $, at most 64 characters (MySQL's limit). MySQL
+// also takes names starting with a digit, such as Firefly III's
+// `2fa_tokens`, and `$`.
+var validIdentifierName = regexp.MustCompile(`^[a-zA-Z0-9_$]{1,64}$`)
 
 // stripQuotes removes surrounding double quotes, backticks, or square brackets from an identifier
 func stripQuotes(name string) string {
@@ -41,7 +42,7 @@ func validateTableName(name string) error {
 	}
 	stripped := stripQuotes(name)
 	if !validIdentifierName.MatchString(stripped) {
-		return fmt.Errorf("invalid table name %q: must start with letter or underscore, contain only alphanumeric characters and underscores, and be 1-64 characters", stripped)
+		return fmt.Errorf("invalid table name %q: must contain only letters, digits, underscores and $ and be 1-64 characters", stripped)
 	}
 	return nil
 }
@@ -53,7 +54,7 @@ func validateColumnName(name string) error {
 	}
 	stripped := stripQuotes(name)
 	if !validIdentifierName.MatchString(stripped) {
-		return fmt.Errorf("invalid column name %q: must start with letter or underscore, contain only alphanumeric characters and underscores, and be 1-64 characters", stripped)
+		return fmt.Errorf("invalid column name %q: must contain only letters, digits, underscores and $ and be 1-64 characters", stripped)
 	}
 	return nil
 }

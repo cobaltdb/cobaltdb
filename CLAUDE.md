@@ -223,6 +223,11 @@ go test ./pkg/query/ -bench=. -benchmem
 ### Common Pitfalls
 - **CRLF line endings** - Use Go scripts for text replacements, Edit tool may fail
 - **JSON encoding** - Write paths use `json.Marshal`, read paths use `decodeVersionedRow()`
+- **Stored expressions** - `exprToSQL` quotes identifiers that do not read
+  back as names (`query.QuoteIdentifier`: keywords such as `order`, names
+  starting with a digit); loading parses stored CHECK/DEFAULT/ON UPDATE
+  text through `parseStoredExpression`, which repairs older unquoted
+  texts. A text that does not parse fails the open, so keep them parseable
 - **Reserved words** - only MySQL's reserved words (`mysqlReservedWords`,
   `pkg/query/reserved_words.go`) need quoting: `expect(TokenIdentifier)`
   accepts any other keyword, and END/OFFSET/VIEW/BEGIN/COMMIT stand as

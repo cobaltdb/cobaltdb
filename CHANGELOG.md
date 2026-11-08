@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Firefly III's migrations give MySQL's schema** (apart from an index
+  on a TEXT column MySQL refuses and CobaltDB keeps): table and column
+  names may start with a digit or contain `$` (`2fa_tokens`); the first
+  column of a composite UNIQUE key reports COLUMN_KEY MUL, as in MySQL
+  (UNI is for single-column unique keys); a quoted DECIMAL default
+  (`DEFAULT '0'`) reads with the column's scale in information_schema and
+  SHOW CREATE TABLE.
+
 - **Rows a transaction inserted come back in key order.** Inside a
   transaction an unordered SELECT (plain, derived, joined) returned the
   transaction's own new rows in map order (4,1,2,3) instead of primary
@@ -638,6 +646,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ports to 127.0.0.1 and requires `COBALTDB_ADMIN_TOKEN`.
 
 ### Fixed (data loss and integrity)
+
+- **A database with a keyword-named UNSIGNED column could not be opened
+  again.** The implicit check of an UNSIGNED column named like a keyword
+  (`order`, in Firefly III's accounts table) was stored as `order >= 0`,
+  which does not parse, so the next open failed with "failed to parse
+  check expression" and the data was out of reach. Stored expressions
+  (CHECK, DEFAULT, ON UPDATE, generated columns) now quote such names
+  (`query.QuoteIdentifier` in `exprToSQL`), and loading repairs texts
+  written before (`parseStoredExpression`).
 
 - **REPLACE deleted unrelated rows of tables with a composite primary
   key.** Each column of a composite key was taken as a key of its own, so

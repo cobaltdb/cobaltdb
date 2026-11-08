@@ -91,9 +91,13 @@ func mysqlColumnDefaultText(col ColumnDef) string {
 		!strings.EqualFold(col.Default, "NULL") && !strings.HasPrefix(col.Default, "(") {
 		return "(" + col.Default + ")"
 	}
-	if mysqlNumericDefault.MatchString(col.Default) {
+	def := col.Default
+	if len(def) >= 2 && def[0] == '\'' && def[len(def)-1] == '\'' && mysqlNumericDefault.MatchString(def[1:len(def)-1]) {
+		def = def[1 : len(def)-1] // DEFAULT '0' of a DECIMAL is its number
+	}
+	if mysqlNumericDefault.MatchString(def) {
 		if d, ok := mysqlDeclaredColumnType(col.SQLType); ok && d.dataType == "decimal" && d.scale != nil {
-			if f, err := strconv.ParseFloat(col.Default, 64); err == nil {
+			if f, err := strconv.ParseFloat(def, 64); err == nil {
 				if s, ok := d.scale.(int64); ok {
 					return "'" + strconv.FormatFloat(f, 'f', int(s), 64) + "'"
 				}

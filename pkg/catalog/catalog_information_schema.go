@@ -687,7 +687,7 @@ func (c *Catalog) columnKey(t *TableDef, col ColumnDef) string {
 		if len(k.columns) == 0 || !strings.EqualFold(k.columns[0], col.Name) {
 			continue
 		}
-		if k.unique {
+		if k.unique && len(k.columns) == 1 {
 			return "UNI"
 		}
 		key = "MUL"
@@ -762,13 +762,17 @@ func declaredCheck(col ColumnDef) string {
 // check it implies.
 func DeclaredCheck(col ColumnDef) string {
 	implicit := implicitTypeCheck(col)
+	// Checks stored before identifiers were quoted lack the backticks.
+	stored, bare := col.CheckStr, strings.ReplaceAll(implicit, "`", "")
 	switch {
 	case implicit == "":
 		return col.CheckStr
-	case col.CheckStr == implicit:
+	case stored == implicit || stored == bare:
 		return ""
-	case strings.HasPrefix(col.CheckStr, "(") && strings.HasSuffix(col.CheckStr, " AND "+implicit+")"):
-		return col.CheckStr[1 : len(col.CheckStr)-len(" AND "+implicit+")")]
+	case strings.HasPrefix(stored, "(") && strings.HasSuffix(stored, " AND "+implicit+")"):
+		return stored[1 : len(stored)-len(" AND "+implicit+")")]
+	case strings.HasPrefix(stored, "(") && strings.HasSuffix(stored, " AND "+bare+")"):
+		return stored[1 : len(stored)-len(" AND "+bare+")")]
 	}
 	return col.CheckStr
 }
@@ -1040,7 +1044,19 @@ func (c *Catalog) reportedCollations() []string {
 func mysqlColumnDefault(col *ColumnDef) (interface{}, bool) {
 	def := columnDefaultValue(col.Default)
 	text, ok := def.(string)
-	if !ok || col.Default == "" || (len(col.Default) >= 2 && col.Default[0] == '\'') {
+	if ok && len(col.Default) >= 2 && col.Default[0] == '\'' {
+		// A quoted number is stored in the column's type: DECIMAL(32,12)
+		// DEFAULT '0' reads 0.000000000000 (Laravel quotes its defaults).
+		if f, err := strconv.ParseFloat(text, 64); err == nil {
+			if d, ok := mysqlDeclaredColumnType(col.SQLType); ok && d.dataType == "decimal" && d.scale != nil {
+				if s, ok := d.scale.(int64); ok {
+					return strconv.FormatFloat(f, 'f', int(s), 64), false
+				}
+			}
+		}
+		return def, false
+	}
+	if !ok || col.Default == "" {
 		return def, false
 	}
 	if ts := mysqlTemporalFunction(text); ts != text || strings.HasPrefix(strings.ToUpper(text), "CURRENT_") {

@@ -15,7 +15,7 @@ func TestValidateTableName(t *testing.T) {
 		{"valid_with_numbers", "table1", false},
 		{"valid_starts_underscore", "_temp", false},
 		{"empty_name", "", true},
-		{"starts_with_number", "1table", true},
+		{"starts_with_number", "1table", false}, // MySQL allows it (`2fa_tokens`)
 		{"contains_space", "user name", true},
 		{"contains_dash", "user-name", true},
 		// Reserved words reach the catalog only quoted (the parser refuses
@@ -49,7 +49,7 @@ func TestValidateColumnName(t *testing.T) {
 		{"valid_with_numbers", "col1", false},
 		{"valid_starts_underscore", "_temp", false},
 		{"empty_name", "", true},
-		{"starts_with_number", "1col", true},
+		{"starts_with_number", "1col", false}, // MySQL allows it
 		{"contains_space", "col name", true},
 		{"contains_dash", "col-name", true},
 		// Reserved words reach the catalog only quoted (the parser refuses
