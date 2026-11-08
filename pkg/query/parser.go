@@ -252,6 +252,14 @@ func (p *Parser) advance() {
 
 // expect checks if the current token is of the expected type and advances
 func (p *Parser) expect(t TokenType) (Token, error) {
+	if t == TokenIdentifier && nonReservedKeyword(p.current()) {
+		// A keyword MySQL does not reserve names things (a table
+		// `action`, an alias `AS timestamp`).
+		tok := p.current()
+		tok.Type = TokenIdentifier
+		p.advance()
+		return tok, nil
+	}
 	if p.current().Type != t {
 		return Token{}, fmt.Errorf("expected %s, got %s", TokenTypeString(t), p.current().Literal)
 	}

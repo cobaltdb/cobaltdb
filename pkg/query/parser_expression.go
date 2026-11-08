@@ -857,9 +857,12 @@ func (p *Parser) parsePrimary() (Expression, error) {
 		// e.g., a column named "text", "date", "key", "status", etc.
 		// But exclude SQL structural keywords that should never be identifiers in expression context.
 		if p.current().Literal != "" && p.current().Type != TokenEOF &&
-			!isStructuralKeyword(p.current().Type) {
+			(!isStructuralKeyword(p.current().Type) || operandKeyword(p.current())) {
 			tok := p.current()
 			p.advance()
+			if lit, ok := p.typedLiteral(tok); ok {
+				return lit, nil
+			}
 			// INTERVAL <value> <unit> (e.g. INTERVAL 5 DAY) — a temporal literal
 			// used in DATE_ADD/DATE_SUB and date +/- arithmetic. Only when it is
 			// NOT `interval.col` or `interval(...)`; a shape that isn't a real
@@ -1113,6 +1116,9 @@ func (p *Parser) parseConvert() (Expression, error) {
 func (p *Parser) parseIdentifierOrFunction() (Expression, error) {
 	tok := p.current()
 	p.advance()
+	if lit, ok := p.typedLiteral(tok); ok {
+		return lit, nil
+	}
 
 	// INTERVAL <value> <unit> (e.g. INTERVAL 5 DAY) — a temporal literal used in
 	// DATE_ADD/DATE_SUB and `date +/- INTERVAL ...` arithmetic. Skip when it is
@@ -1692,4 +1698,50 @@ func (p *Parser) parseSubstringFrom(name string) (Expression, bool, error) {
 		return nil, false, err
 	}
 	return &FunctionCall{Name: "SUBSTRING", Args: args}, true, nil
+}
+
+// operandKeyword reports whether a structural keyword may stand as a
+// column name where an operand is expected: MySQL does not reserve END,
+// OFFSET, VIEW, BEGIN, COMMIT, ROLLBACK, SAVEPOINT or ESCAPE, and schemas
+// name columns so (SELECT start, end FROM ranges).
+func operandKeyword(tok Token) bool {
+	switch tok.Type {
+	case TokenEnd, TokenOffset, TokenView, TokenBegin, TokenCommit, TokenRollback, TokenSavepoint, TokenEscape:
+		return true
+	}
+	return false
+}
+
+// typedLiteral parses the string after DATE, TIME or TIMESTAMP as a typed
+// literal (DATE '2024-01-01', TIME '10:00:00', TIMESTAMP '2024-01-01
+// 10:00:00'; standard SQL and MySQL), tok being the keyword just consumed.
+func (p *Parser) typedLiteral(tok Token) (Expression, bool) {
+	kind := strings.ToUpper(tok.Literal)
+	if (kind != "DATE" && kind != "TIME" && kind != "TIMESTAMP") || tok.Quoted || p.current().Type != TokenString {
+		return nil, false
+	}
+	lit := p.current().Literal
+	p.advance()
+	if kind == "TIMESTAMP" {
+		kind = "DATETIME"
+	}
+	// The literal's fractional digits are its precision (MySQL keeps
+	// TIMESTAMP '... 10:00:00.5' as 10:00:00.5).
+	fsp := -1
+	if kind != "DATE" {
+		if i := strings.LastIndexByte(lit, '.'); i >= 0 {
+			n := 0
+			for _, r := range lit[i+1:] {
+				if r < '0' || r > '9' {
+					break
+				}
+				n++
+			}
+			if n > 6 {
+				n = 6
+			}
+			fsp = n
+		}
+	}
+	return &CastExpr{Expr: &StringLiteral{Value: lit}, TypeName: kind, Length: fsp, Scale: -1}, true
 }

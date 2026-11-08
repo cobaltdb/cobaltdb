@@ -1262,6 +1262,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Non-reserved keywords as names; typed temporal literals.** Keywords
+  MySQL does not reserve name tables, columns and aliases unquoted, as in
+  MySQL: Gitea's table `action` and its heatmap query (`... AS timestamp
+  ... GROUP BY timestamp`) failed with "expected IDENTIFIER", and columns
+  named `end`, `offset`, `view`, `begin` or `commit` failed in
+  expressions. `DATE '2024-01-01'`, `TIME '10:00:00'` and `TIMESTAMP
+  '2024-01-01 10:00:00.5'` (precision from the literal) parse.
+
 - **Optional TLS on the MySQL protocol by default.** Without `-tls`,
   cobaltdb-server offers TLS to MySQL clients with a self-signed
   certificate it keeps in the data directory (`mysql-server-cert.pem`,

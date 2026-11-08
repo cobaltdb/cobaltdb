@@ -223,7 +223,10 @@ go test ./pkg/query/ -bench=. -benchmem
 ### Common Pitfalls
 - **CRLF line endings** - Use Go scripts for text replacements, Edit tool may fail
 - **JSON encoding** - Write paths use `json.Marshal`, read paths use `decodeVersionedRow()`
-- **Reserved words** - `rank`, `key` are reserved SQL keywords
+- **Reserved words** - only MySQL's reserved words (`mysqlReservedWords`,
+  `pkg/query/reserved_words.go`) need quoting: `expect(TokenIdentifier)`
+  accepts any other keyword, and END/OFFSET/VIEW/BEGIN/COMMIT stand as
+  columns in expressions (`operandKeyword`); `rank` and `key` are reserved
 - **Float precision** - Use `fmt.Sprintf("%.1f", val)` for comparisons
 - **NULL sorting** - NULLs sort first ASC / last DESC (MySQL)
 - **CacheSize is PAGE COUNT not bytes** - `CacheSize: 1024` = 1024 pages = 4MB. Do NOT use `1024*1024` (that's 4GB!)
