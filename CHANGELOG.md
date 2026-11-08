@@ -1262,6 +1262,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Optional TLS on the MySQL protocol by default.** Without `-tls`,
+  cobaltdb-server offers TLS to MySQL clients with a self-signed
+  certificate it keeps in the data directory (`mysql-server-cert.pem`,
+  `mysql-server-key.pem`; regenerated once expired), as MySQL does with
+  `auto_generate_certs`, so clients that require TLS (`--ssl-mode=REQUIRED`,
+  cloud-style connection strings) can connect; plaintext clients still
+  can. `-mysql-auto-tls=false` / `[mysql] auto_tls = false` turns it off.
+
 - **FORMAT locales; LCASE/UCASE.** `FORMAT(x, d, locale)` uses the
   locale's decimal point, thousands separator and grouping (MySQL 8.4's
   table: de_DE `1.234.567,89`, fr_FR `1234567,89`, ru_RU `1 234 567,89`,

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"flag"
 	"fmt"
 	"io"
@@ -65,6 +66,7 @@ func main() {
 		enableMySQL       = flag.Bool("mysql", true, "enable MySQL protocol")
 		mysqlWaitTimeout  = flag.Int("mysql-wait-timeout", 28800, "seconds a MySQL connection may stay idle before the server closes it (MySQL's wait_timeout)")
 		mysqlMaxPacket    = flag.Int("mysql-max-allowed-packet", 64<<20, "largest statement a MySQL client may send, in bytes (MySQL's max_allowed_packet; 1 KiB to 1 GiB)")
+		mysqlAutoTLS      = flag.Bool("mysql-auto-tls", true, "without -tls, offer optional TLS on the MySQL protocol with a self-signed certificate kept in the data directory (MySQL's auto_generate_certs; clients that require TLS, such as MariaDB 11.4+ tools, need it)")
 		mysqlAuthPlugin   = flag.String("mysql-auth-plugin", "mysql_native_password", "authentication plugin the MySQL handshake announces: mysql_native_password or caching_sha2_password (clients may answer with either)")
 		inMemory          = flag.Bool("memory", false, "use in-memory storage")
 		cacheSize         = flag.Int("cache", 1024, "cache size in pages")
@@ -125,7 +127,7 @@ func main() {
 			connectionTimeout: connectionTimeout, queryTimeout: queryTimeout,
 			authEnabled: authEnabled, tlsEnabled: tlsEnabled,
 			tlsCert: tlsCert, tlsKey: tlsKey, enableMySQL: enableMySQL,
-			mysqlAuthPlugin: mysqlAuthPlugin, mysqlMaxPacket: mysqlMaxPacket, mysqlWaitTimeout: mysqlWaitTimeout, healthAddr: healthAddr,
+			mysqlAuthPlugin: mysqlAuthPlugin, mysqlMaxPacket: mysqlMaxPacket, mysqlWaitTimeout: mysqlWaitTimeout, mysqlAutoTLS: mysqlAutoTLS, healthAddr: healthAddr,
 		})
 	}
 
@@ -355,6 +357,13 @@ func main() {
 			// -allow-cleartext-auth explicitly permits plaintext.
 			requireTLS: !*allowCleartextAuth,
 		}
+		if *mysqlAutoTLS && (tlsConfig == nil || !tlsConfig.Enabled) {
+			mysqlComponent.autoTLSDir = *dataDir
+			if *inMemory {
+				mysqlComponent.autoTLSDir = ""
+			}
+			mysqlComponent.autoTLS = true
+		}
 		prodServer.Lifecycle.RegisterComponent(mysqlComponent)
 	}
 
@@ -437,6 +446,7 @@ type serverFlagValues struct {
 	mysqlAuthPlugin                 *string
 	mysqlMaxPacket                  *int
 	mysqlWaitTimeout                *int
+	mysqlAutoTLS                    *bool
 	healthAddr                      *string
 }
 
@@ -488,6 +498,9 @@ func applyConfigDefaults(cv *configFileValues, explicit map[string]bool, values 
 	}
 	if !explicit["mysql-wait-timeout"] && cv.MySQLWaitTimeout > 0 && values.mysqlWaitTimeout != nil {
 		*values.mysqlWaitTimeout = cv.MySQLWaitTimeout
+	}
+	if !explicit["mysql-auto-tls"] && cv.MySQLAutoTLS != nil && values.mysqlAutoTLS != nil {
+		*values.mysqlAutoTLS = *cv.MySQLAutoTLS
 	}
 	if !explicit["health-addr"] && cv.HealthAddr != "" {
 		*values.healthAddr = cv.HealthAddr
@@ -861,6 +874,33 @@ type MySQLServerComponent struct {
 	addr       string
 	tls        *server.TLSConfig
 	requireTLS bool
+	// autoTLS offers optional TLS with a self-signed certificate when no
+	// TLS is configured, as MySQL does (auto_generate_certs): clients that
+	// insist on TLS (MariaDB 11.4+ tools) could not connect. The
+	// certificate is kept in autoTLSDir (a temporary directory for an
+	// in-memory server).
+	autoTLS    bool
+	autoTLSDir string
+}
+
+// autoTLSConfig creates or reuses the self-signed certificate of autoTLS.
+func (m *MySQLServerComponent) autoTLSConfig() (*tls.Config, error) {
+	dir := m.autoTLSDir
+	if dir == "" {
+		tmp, err := os.MkdirTemp("", "cobaltdb-mysql-tls-")
+		if err != nil {
+			return nil, err
+		}
+		dir = tmp
+	}
+	return server.LoadTLSConfig(&server.TLSConfig{
+		Enabled:             true,
+		GenerateSelfSigned:  true,
+		CertFile:            filepath.Join(dir, "mysql-server-cert.pem"),
+		KeyFile:             filepath.Join(dir, "mysql-server-key.pem"),
+		SelfSignedOrg:       "CobaltDB Auto-Generated Server Certificate",
+		SelfSignedValidDays: 365, // regenerated at startup once expired (verifyCertificate)
+	})
 }
 
 func (m *MySQLServerComponent) Name() string {
@@ -874,6 +914,14 @@ func (m *MySQLServerComponent) Start(ctx context.Context) error {
 			return fmt.Errorf("failed to load TLS config for MySQL: %w", err)
 		}
 		m.server.SetTLSConfig(tlsConf, m.requireTLS)
+	} else if m.autoTLS {
+		tlsConf, err := m.autoTLSConfig()
+		if err != nil {
+			// Optional TLS: the server still serves plaintext clients.
+			log.Printf("WARNING: MySQL auto TLS disabled: %v", err)
+		} else {
+			m.server.SetTLSConfig(tlsConf, false)
+		}
 	}
 	if err := m.server.Listen(m.addr); err != nil {
 		return err

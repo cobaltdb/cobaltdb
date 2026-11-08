@@ -1436,7 +1436,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
 - TLS support for connections: the native wire protocol and the MySQL
   protocol (`MySQLServer.SetTLSConfig`; `CLIENT_SSL` upgrade in
   `readHandshakeResponse`). With `-tls`, MySQL clients must upgrade unless
-  `-allow-cleartext-auth` is set.
+  `-allow-cleartext-auth` is set. Without `-tls` the MySQL protocol offers optional TLS
+  with a self-signed certificate in the data directory
+  (`-mysql-auto-tls`, `MySQLServerComponent.autoTLSConfig`), like MySQL's
+  auto_generate_certs.
 - Idle MySQL connections are closed after wait_timeout
   (`MySQLServer.SetWaitTimeout`, `-mysql-wait-timeout`, default 8 hours like
   MySQL; reported as `@@wait_timeout`). Pools keep idle connections, so do
