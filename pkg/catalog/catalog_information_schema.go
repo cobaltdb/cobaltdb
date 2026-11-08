@@ -668,8 +668,22 @@ func (c *Catalog) columnKey(t *TableDef, col ColumnDef) string {
 	if col.PrimaryKey || containsFold(t.PrimaryKey, col.Name) {
 		return "PRI"
 	}
+	keys := c.tableKeys(t)
+	if len(t.PrimaryKey) == 0 {
+		// Without a primary key InnoDB takes the first UNIQUE key whose
+		// columns are all NOT NULL as one, and MySQL reports its columns
+		// as PRI (Laravel's cache and sessions tables).
+		for _, k := range keys {
+			if k.unique && !k.fullText && keyColumnsNotNull(t, k.columns) {
+				if containsFold(k.columns, col.Name) {
+					return "PRI"
+				}
+				break
+			}
+		}
+	}
 	key := ""
-	for _, k := range c.tableKeys(t) {
+	for _, k := range keys {
 		if len(k.columns) == 0 || !strings.EqualFold(k.columns[0], col.Name) {
 			continue
 		}
@@ -679,6 +693,17 @@ func (c *Catalog) columnKey(t *TableDef, col ColumnDef) string {
 		key = "MUL"
 	}
 	return key
+}
+
+// keyColumnsNotNull reports whether every column of a key is NOT NULL.
+func keyColumnsNotNull(t *TableDef, cols []string) bool {
+	for _, name := range cols {
+		col := columnByName(t, name)
+		if col == nil || !col.NotNull {
+			return false
+		}
+	}
+	return len(cols) > 0
 }
 
 type checkConstraint struct{ name, clause string }

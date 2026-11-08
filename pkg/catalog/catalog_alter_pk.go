@@ -15,6 +15,32 @@ import (
 // the first column of the primary key or of an index. Rolling back a
 // transaction restores the definition and the old keys.
 func (c *Catalog) AlterTablePrimaryKey(tableName string, columns []string) (err error) {
+	return c.alterTablePrimaryKey(tableName, columns, "")
+}
+
+// RemovePrimaryKeyColumn takes column out of tableName's primary key ahead
+// of ALTER TABLE ... DROP column, as MySQL does: the key keeps its other
+// columns (rows that then collide fail with a duplicate key), and a key of
+// that column alone is dropped, AUTO_INCREMENT or not (the column goes).
+func (c *Catalog) RemovePrimaryKeyColumn(tableName, column string) error {
+	c.mu.RLock()
+	table, exists := c.tables[tableName]
+	var remaining []string
+	if exists {
+		for _, pk := range table.PrimaryKey {
+			if !strings.EqualFold(pk, column) {
+				remaining = append(remaining, pk)
+			}
+		}
+	}
+	c.mu.RUnlock()
+	if !exists {
+		return ErrTableNotFound
+	}
+	return c.alterTablePrimaryKey(tableName, remaining, column)
+}
+
+func (c *Catalog) alterTablePrimaryKey(tableName string, columns []string, dropping string) (err error) {
 	// Exclusive against DML statements and commits (see schemaSeq); lock
 	// order forUpdateMu -> c.mu.
 	c.forUpdateMu.Lock()
@@ -40,7 +66,7 @@ func (c *Catalog) AlterTablePrimaryKey(tableName string, columns []string) (err 
 	if len(columns) == 0 && len(table.PrimaryKey) == 0 {
 		return fmt.Errorf("can't DROP 'PRIMARY'; check that column/key exists")
 	}
-	if len(columns) > 0 && len(table.PrimaryKey) > 0 {
+	if len(columns) > 0 && len(table.PrimaryKey) > 0 && dropping == "" {
 		return fmt.Errorf("multiple primary key defined")
 	}
 	if len(columns) == 0 && c.primaryKeyServesForeignKeyLocked(table) {
@@ -79,7 +105,7 @@ func (c *Catalog) AlterTablePrimaryKey(tableName string, columns []string) (err 
 	newTable.columnIndices = nil
 	newTable.buildColumnIndexCache()
 	for _, col := range newTable.Columns {
-		if col.AutoIncrement && !c.autoIncrementIsKeyLocked(&newTable, col.Name) {
+		if col.AutoIncrement && !strings.EqualFold(col.Name, dropping) && !c.autoIncrementIsKeyLocked(&newTable, col.Name) {
 			return fmt.Errorf("incorrect table definition; there can be only one auto column and it must be defined as a key")
 		}
 	}
@@ -146,7 +172,9 @@ func (c *Catalog) AlterTablePrimaryKey(tableName string, columns []string) (err 
 					shown[i] = fmt.Sprint(vrow.Data[idx])
 				}
 			}
-			return fmt.Errorf("duplicate entry '%s' for key 'PRIMARY'", strings.Join(shown, "-"))
+			v := strings.Join(shown, "-")
+			return &DuplicateKeyError{Table: tableName, Key: "PRIMARY", Value: v,
+				msg: fmt.Sprintf("duplicate entry '%s' for key 'PRIMARY'", v)}
 		}
 		live[key] = true
 		newRows = append(newRows, row{[]byte(key), r.data})

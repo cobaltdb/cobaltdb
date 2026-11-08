@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **BookStack's Laravel migrations give MySQL's schema** (compared column
+  by column and key by key with the same migrations on MySQL 8.4):
+  ALTER TABLE ... DROP of a primary key column takes it out of the key
+  first, as MySQL does (a single-column key is dropped, a composite key
+  keeps its other columns, collisions are 1062); it failed with "cannot
+  drop PRIMARY KEY column". A literal DEFAULT of a TEXT/BLOB column from a
+  non-strict session is ignored, as in MySQL, and SHOW CREATE TABLE writes
+  TEXT/BLOB/JSON defaults as `DEFAULT (expr)` (a dump with `longtext
+  DEFAULT ''` did not load into MySQL) and a nullable TEXT without
+  `DEFAULT NULL`. Without a primary key, the first UNIQUE key whose
+  columns are NOT NULL reports its columns as PRI in information_schema,
+  as InnoDB's implicit key does.
+- **DROP DATABASE works after a restart.** The names clients used for the
+  database are kept in the catalog; `DROP DATABASE IF EXISTS app; CREATE
+  DATABASE app` after a restart dropped nothing, and the next CREATE TABLE
+  failed with "table already exists".
+
 - **Index names are per table, as in MySQL.** An index whose name another
   table already uses keeps that name within its table (`IndexDef.KeyName`;
   the catalog stores it as `<table>_<name>`), and SHOW CREATE TABLE, SHOW

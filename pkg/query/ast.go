@@ -845,13 +845,16 @@ type ColumnDef struct {
 	PrimaryKey    bool
 	AutoIncrement bool
 	Default       Expression
-	OnUpdate      Expression     // ON UPDATE <expr> (MySQL ON UPDATE CURRENT_TIMESTAMP)
-	Check         Expression     // CHECK (expression)
-	CheckName     string         // Optional CHECK constraint name
-	Collation     string         // Optional COLLATE name
-	Comment       string         // COMMENT 'text'
-	Dimensions    int            // For VECTOR type: number of dimensions
-	ForeignKey    *ForeignKeyDef // inline column-level REFERENCES constraint
+	// DefaultParenthesized: the DEFAULT was written as an expression in
+	// parentheses (MySQL 8's DEFAULT (expr)), not as a literal.
+	DefaultParenthesized bool
+	OnUpdate             Expression     // ON UPDATE <expr> (MySQL ON UPDATE CURRENT_TIMESTAMP)
+	Check                Expression     // CHECK (expression)
+	CheckName            string         // Optional CHECK constraint name
+	Collation            string         // Optional COLLATE name
+	Comment              string         // COMMENT 'text'
+	Dimensions           int            // For VECTOR type: number of dimensions
+	ForeignKey           *ForeignKeyDef // inline column-level REFERENCES constraint
 	// Generated is the expression of a generated column,
 	// [GENERATED ALWAYS] AS (expr) [VIRTUAL | STORED]; both kinds are
 	// stored.

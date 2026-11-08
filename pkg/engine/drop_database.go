@@ -17,7 +17,18 @@ var ErrDatabaseNotFound = fmt.Errorf("database doesn't exist")
 // NoteDatabaseName records a name a client used for the database: one it
 // connected with, selected with USE or created with CREATE DATABASE.
 func (db *DB) NoteDatabaseName(name string) {
-	db.databaseNames.Store(strings.ToLower(name), struct{}{})
+	if _, known := db.databaseNames.LoadOrStore(strings.ToLower(name), struct{}{}); !known && db.catalog != nil {
+		// Kept in the catalog, so DROP DATABASE knows the name after a
+		// restart (catalog_schema_names.go).
+		_ = db.catalog.NoteSchemaName(name)
+	}
+}
+
+// loadDatabaseNames restores the names clients used before a restart.
+func (db *DB) loadDatabaseNames() {
+	for _, name := range db.catalog.SchemaNames() {
+		db.databaseNames.Store(name, struct{}{})
+	}
 }
 
 // dropDatabase runs DROP DATABASE. The engine holds one database, which

@@ -389,8 +389,9 @@ func TestV76DeepCoverage(t *testing.T) {
 		"INSERT INTO v76_drop VALUES (4, 'Dave', 'Boston')")
 	check("DROP-COL: verify insert", "SELECT city FROM v76_drop WHERE id = 4", "Boston")
 
-	// Can't drop PK
-	checkError("DROP-COL: pk error", "ALTER TABLE v76_drop DROP COLUMN id")
+	// Dropping a PK column drops the key, as in MySQL (another table)
+	afExec(t, db, ctx, "CREATE TABLE v76_drop_pk (id INTEGER PRIMARY KEY, x INTEGER)")
+	checkNoError("DROP-COL: pk column", "ALTER TABLE v76_drop_pk DROP COLUMN id")
 
 	// Can't drop non-existent column
 	checkError("DROP-COL: nonexistent", "ALTER TABLE v76_drop DROP COLUMN age") // already dropped

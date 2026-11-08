@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync"
 	"unicode/utf8"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
 // Non-strict writes. Without STRICT_TRANS_TABLES/STRICT_ALL_TABLES in
@@ -200,4 +202,35 @@ func lenientImpliedCheck(table *TableDef, row []interface{}, col ColumnDef) bool
 		return false
 	}
 	return true
+}
+
+// columnDefault is the DEFAULT a column definition gets: MySQL ignores a
+// literal DEFAULT of a TEXT or BLOB column without strict mode (with a
+// warning; strict mode refuses it, 1101), so `longtext NOT NULL DEFAULT
+// ”` from a non-strict session (BookStack's migrations) has no default,
+// as in MySQL. DEFAULT (expr) is kept.
+func columnDefault(col *query.ColumnDef) query.Expression {
+	if col.Default == nil || col.DefaultParenthesized {
+		return col.Default
+	}
+	if _, isNull := col.Default.(*query.NullLiteral); isNull {
+		return col.Default
+	}
+	if lenient, _ := lenientWrite(); lenient && textOrBlobType(col.SQLType) {
+		return nil
+	}
+	return col.Default
+}
+
+// textOrBlobType reports whether a declared type is a TEXT or BLOB type.
+func textOrBlobType(sqlType string) bool {
+	base := strings.ToUpper(strings.TrimSpace(sqlType))
+	if i := strings.IndexAny(base, "( "); i >= 0 {
+		base = base[:i]
+	}
+	switch base {
+	case "TEXT", "TINYTEXT", "MEDIUMTEXT", "LONGTEXT", "BLOB", "TINYBLOB", "MEDIUMBLOB", "LONGBLOB":
+		return true
+	}
+	return false
 }

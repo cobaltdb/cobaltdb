@@ -495,6 +495,9 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 		}
 		return db.moveAlteredColumn(stmt)
 	case "DROP":
+		if err := db.dropPrimaryKeyColumn(stmt); err != nil {
+			return Result{}, err
+		}
 		if err := db.catalog.AlterTableDropColumn(stmt); err != nil {
 			return Result{}, err
 		}
@@ -1211,6 +1214,49 @@ func (db *DB) addPrimaryKey(tableName string, columns []string) error {
 				err = fmt.Errorf("%w; restoring the table failed: %v", err, rbErr)
 			}
 			return err
+		}
+	}
+	return nil
+}
+
+// dropPrimaryKeyColumn takes a column ALTER TABLE ... DROP removes out of
+// the primary key first, as MySQL does: the key keeps its other columns
+// (rows that then collide fail the statement with a duplicate key), and a
+// key of that column alone is dropped. The column could not be dropped
+// ("cannot drop PRIMARY KEY column"; Laravel migrations of BookStack drop
+// an increments() id).
+func (db *DB) dropPrimaryKeyColumn(stmt *query.AlterTableStmt) error {
+	name := stmt.Column.Name
+	if name == "" {
+		name = stmt.NewName
+	}
+	table, err := db.catalog.GetTable(stmt.Table)
+	if err != nil || name == "" {
+		return nil
+	}
+	var remaining []string
+	inKey := false
+	for _, pk := range table.PrimaryKey {
+		if strings.EqualFold(pk, name) {
+			inKey = true
+			continue
+		}
+		remaining = append(remaining, pk)
+	}
+	if !inKey {
+		return nil
+	}
+	if err := db.catalog.DropIndex(stmt.Table + "__pk_ci"); err != nil && !errors.Is(err, catalog.ErrIndexNotFound) {
+		return err
+	}
+	if err := db.catalog.RemovePrimaryKeyColumn(stmt.Table, name); err != nil {
+		return err
+	}
+	// A case-insensitive key is enforced by a hidden folded index.
+	if pk, folds := db.catalog.PrimaryKeyFolds(stmt.Table); folds && len(remaining) > 0 {
+		idx := &query.CreateIndexStmt{Index: stmt.Table + "__pk_ci", Table: stmt.Table, Columns: pk, Unique: true, Hidden: true}
+		if err := db.catalog.CreateIndex(idx); err != nil {
+			return fmt.Errorf("duplicate entry for key 'PRIMARY': %w", err)
 		}
 	}
 	return nil

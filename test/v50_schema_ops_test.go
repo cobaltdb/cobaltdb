@@ -112,8 +112,9 @@ func TestV50SchemaOps(t *testing.T) {
 	// DC3: Other columns still work
 	check("DC3 remaining cols", "SELECT b FROM v50_drop_test WHERE id = 1", 42)
 
-	// DC4: Cannot drop PRIMARY KEY
-	checkError("DC4 drop PK", "ALTER TABLE v50_drop_test DROP COLUMN id")
+	// DC4: Dropping the PRIMARY KEY column drops the key, as in MySQL
+	afExec(t, db, ctx, "CREATE TABLE v50_drop_pk (id INTEGER PRIMARY KEY, x INTEGER)")
+	checkNoError("DC4 drop PK column", "ALTER TABLE v50_drop_pk DROP COLUMN id")
 
 	// ============================================================
 	// === ALTER TABLE RENAME COLUMN ===

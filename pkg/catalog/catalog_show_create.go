@@ -84,6 +84,13 @@ var mysqlNumericDefault = regexp.MustCompile(`^-?[0-9.]+([eE][-+]?[0-9]+)?$`)
 // mysqlColumnDefaultText is mysqlDefaultText with a DECIMAL(p,s) column's
 // numeric default written to its scale ('1.50'), as MySQL stores it.
 func mysqlColumnDefaultText(col ColumnDef) string {
+	// MySQL 8 takes a TEXT, BLOB or JSON default only as an expression:
+	// a literal one (`longtext NOT NULL DEFAULT ''`) made a dump that
+	// MySQL refused to load (1101).
+	if t := mysqlColumnTypeText(col); (strings.HasSuffix(t, "text") || strings.HasSuffix(t, "blob") || t == "json") &&
+		!strings.EqualFold(col.Default, "NULL") && !strings.HasPrefix(col.Default, "(") {
+		return "(" + col.Default + ")"
+	}
 	if mysqlNumericDefault.MatchString(col.Default) {
 		if d, ok := mysqlDeclaredColumnType(col.SQLType); ok && d.dataType == "decimal" && d.scale != nil {
 			if f, err := strconv.ParseFloat(col.Default, 64); err == nil {
@@ -131,6 +138,8 @@ func (c *Catalog) MySQLCreateTable(name string) (string, error) {
 		}
 		switch {
 		case col.Generated != "" || col.AutoIncrement:
+		case strings.EqualFold(col.Default, "NULL") && mysqlNoDefaultType(col):
+			// MySQL prints a nullable TEXT/BLOB without DEFAULT NULL.
 		case col.Default != "":
 			if strings.EqualFold(col.Default, "NULL") && strings.HasPrefix(mysqlColumnTypeText(col), "timestamp") {
 				line += " NULL" // MySQL spells out a nullable TIMESTAMP

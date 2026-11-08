@@ -982,6 +982,7 @@ func (p *Parser) parseColumnDef() (*ColumnDef, error) {
 			pendingConstraintName = ""
 		case TokenDefault:
 			p.advance()
+			col.DefaultParenthesized = p.current().Type == TokenLParen
 			val, err := p.parseExpression()
 			if err != nil {
 				return nil, err

@@ -619,7 +619,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   DATABASE` (`DB.dropDatabase`, `drop_database.go`, run from `DB.Exec`)
   drops every object, one DROP statement each, but only for a name clients
   used (session database, `DefaultSchemaName`, `DB.NoteDatabaseName` from
-  the handshake, USE and CREATE DATABASE); and `START TRANSACTION WITH
+  the handshake, USE and CREATE DATABASE; kept in the catalog tree as
+  "schema:<name>", `catalog_schema_names.go`, and loaded on open); and
+  `START TRANSACTION WITH
   CONSISTENT SNAPSHOT` (`BeginStmt.ConsistentSnapshot`) gives the
   transaction a read snapshot of every table (`Catalog.BeginReadSnapshot`,
   `SetTransactionSnapshot`, released by `unregisterGoroutineTxn`): its
@@ -682,7 +684,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   second key). DROP PRIMARY KEY is refused (MySQL 1553) while a foreign key on
   or to the table needs the key as its index, i.e. its columns lead the
   key and no other index or UNIQUE column starts with them
-  (`primaryKeyServesForeignKeyLocked`). ADD COLUMN backfills a NOT NULL
+  (`primaryKeyServesForeignKeyLocked`). DROP of a primary key column
+  takes it out of the key first (`dropPrimaryKeyColumn`,
+  `Catalog.RemovePrimaryKeyColumn`). A literal TEXT/BLOB DEFAULT is
+  ignored in non-strict sessions (`columnDefault`;
+  `ColumnDef.DefaultParenthesized` marks DEFAULT (expr)), and SHOW CREATE
+  TABLE writes such defaults as expressions. ADD COLUMN backfills a NOT NULL
   column without DEFAULT with the type's implicit default
   (`implicitColumnDefault`) and numbers an AUTO_INCREMENT one.
 - **SHOW CREATE and mysqldump** — `SHOW CREATE TABLE` prints MySQL DDL

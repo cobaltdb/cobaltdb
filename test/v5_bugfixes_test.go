@@ -103,8 +103,9 @@ func TestV5UpdatePrimaryKey(t *testing.T) {
 	check("After DROP COLUMN: email still works", "SELECT email FROM alter_test WHERE id = 1", "alice@test.com")
 	checkFail("After DROP COLUMN: dropped col fails", "SELECT age FROM alter_test WHERE id = 1")
 
-	// Cannot drop PRIMARY KEY
-	checkFail("Cannot drop PK column", "ALTER TABLE alter_test DROP COLUMN id")
+	// Dropping the PRIMARY KEY column drops the key, as in MySQL
+	afExec(t, db, ctx, "CREATE TABLE alter_pk_test (id INTEGER PRIMARY KEY, x INTEGER)")
+	afExec(t, db, ctx, "ALTER TABLE alter_pk_test DROP COLUMN id")
 
 	// === ALTER TABLE RENAME TO ===
 	afExec(t, db, ctx, "CREATE TABLE old_name (id INTEGER PRIMARY KEY, val TEXT)")

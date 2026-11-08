@@ -1056,6 +1056,7 @@ func (db *DB) loadExisting() error {
 	if err := db.indexAllUniqueColumns(); err != nil {
 		return fmt.Errorf("indexing UNIQUE columns: %w", err)
 	}
+	db.loadDatabaseNames()
 
 	// Initialize common subsystems: FDW, RLS, txnMgr, query cache, optimizer,
 	// replication, backup, and slow-query log.
