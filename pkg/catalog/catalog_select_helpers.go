@@ -21,6 +21,7 @@ type applySelectPostProcessParams struct {
 	hasWindowFuncs    bool
 	windowFullRows    [][]interface{}
 	table             *TableDef
+	backwardTies      bool // reverse the key-ordered rows before a DESC sort
 }
 
 func (cat *Catalog) applySelectPostProcess(p applySelectPostProcessParams) ([]string, [][]interface{}) {
@@ -61,6 +62,13 @@ func (cat *Catalog) applySelectPostProcess(p applySelectPostProcessParams) ([]st
 	}
 
 	if len(p.stmt.OrderBy) > 0 {
+		if p.backwardTies && !p.hasWindowFuncs {
+			// The rows are in key order and the sort is stable: reversed
+			// first, tied rows come out in descending key order.
+			for i, j := 0, len(rows)-1; i < j; i, j = i+1, j-1 {
+				rows[i], rows[j] = rows[j], rows[i]
+			}
+		}
 		rows = cat.applyOrderBy(rows, p.selectCols, p.stmt.OrderBy)
 	}
 

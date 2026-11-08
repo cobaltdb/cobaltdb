@@ -584,6 +584,7 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 			// (MySQL prints an integer branch of IF/CASE without the
 			// decimals, so those are left alone.)
 			best, kind := 0, scaleUnknown
+			allInteger := len(e.Args) > 0
 			for _, a := range e.Args {
 				s, k := scaleOf(a, lookup, depth+1)
 				if k == scaleDecimal {
@@ -592,6 +593,15 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 					}
 					kind = scaleDecimal
 				}
+				if k != scaleInteger {
+					allInteger = false
+				}
+			}
+			if kind == scaleUnknown && allInteger {
+				// IFNULL(int_col, 0) is an integer: SUM(IFNULL(x, 0)) / 1000
+				// is then DECIMAL with scale 4, as in MySQL (Matomo's
+				// sum_time_* metrics read 0 for 0.0000).
+				return 0, scaleInteger
 			}
 			return best, kind
 		}
@@ -732,6 +742,17 @@ func (db *DB) derivedResultSource(sel *query.SelectStmt, ctes map[string]resultS
 	types := db.declaredResultTypesWith(sel, names, ctes)
 	if len(types) != len(names) {
 		return resultSource{}, false
+	}
+	// A COUNT column is an integer to the outer query: SUM over it is a
+	// DECIMAL in MySQL (Matomo's archived counts were integers where MySQL
+	// gives PHP strings).
+	for i, expr := range sel.Columns {
+		if a, ok := expr.(*query.AliasExpr); ok {
+			expr = a.Expr
+		}
+		if fc, ok := expr.(*query.FunctionCall); ok && types[i] == "" && strings.EqualFold(fc.Name, "COUNT") {
+			types[i] = "BIGINT"
+		}
 	}
 	return resultSource{cols: names, types: types}, true
 }

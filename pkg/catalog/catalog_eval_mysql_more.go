@@ -949,6 +949,7 @@ var mysqlMoreHandlers = map[string]functionHandler{
 	// yet, or no session): LAST_INSERT_ID(expr) returns expr.
 	"LAST_INSERT_ID": func(args []interface{}) (interface{}, error) {
 		if len(args) > 0 {
+			noteExplicitLastInsertID(args[0])
 			return args[0], nil
 		}
 		return int64(0), nil

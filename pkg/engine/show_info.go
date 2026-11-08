@@ -33,7 +33,7 @@ type showQuery struct {
 
 // runShowQuery runs q with the statement's LIKE pattern or WHERE condition
 // (on the result column names).
-func (db *DB) runShowQuery(ctx context.Context, q showQuery, like, where query.Expression) (*Rows, error) {
+func (db *DB) runShowQuery(ctx context.Context, q showQuery, like, where query.Expression, args []interface{}) (*Rows, error) {
 	cols := make([]query.Expression, len(q.columns))
 	for i, c := range q.columns {
 		var src query.Expression = &query.Identifier{Name: c.source}
@@ -66,7 +66,9 @@ func (db *DB) runShowQuery(ctx context.Context, q showQuery, like, where query.E
 			Where:   where,
 		}
 	}
-	return db.query(ctx, "", stmt, nil)
+	// args: a prepared SHOW ... LIKE ? / WHERE ... = ? (Matomo's PDO
+	// statements failed with "placeholder index out of range").
+	return db.query(ctx, "", stmt, args)
 }
 
 func andExpr(a, b query.Expression) query.Expression {
@@ -84,7 +86,7 @@ var userTablesOnly = &query.BinaryExpr{
 	Right:    &query.StringLiteral{Value: "information_schema"},
 }
 
-func (db *DB) executeShowTablesQuery(ctx context.Context, stmt *query.ShowTablesStmt) (*Rows, error) {
+func (db *DB) executeShowTablesQuery(ctx context.Context, stmt *query.ShowTablesStmt, args []interface{}) (*Rows, error) {
 	q := showQuery{
 		table:   "tables",
 		columns: []showColumn{{"TABLE_NAME", "Tables_in_" + schemaName(ctx)}},
@@ -95,7 +97,7 @@ func (db *DB) executeShowTablesQuery(ctx context.Context, stmt *query.ShowTables
 	if stmt.Full {
 		q.columns = append(q.columns, showColumn{"TABLE_TYPE", "Table_type"})
 	}
-	return db.runShowQuery(ctx, q, stmt.Like, stmt.Where)
+	return db.runShowQuery(ctx, q, stmt.Like, stmt.Where, args)
 }
 
 // executeShowColumnsInfo answers SHOW [FULL] COLUMNS and DESCRIBE. Plain
@@ -103,7 +105,7 @@ func (db *DB) executeShowTablesQuery(ctx context.Context, stmt *query.ShowTables
 // internal type names (INTEGER, TEXT), a NULL default as the string
 // "NULL", a string default with its quotes, and neither MUL nor the
 // columns of a table-level PRIMARY KEY as keys.
-func (db *DB) executeShowColumnsInfo(ctx context.Context, stmt *query.ShowColumnsStmt) (*Rows, error) {
+func (db *DB) executeShowColumnsInfo(ctx context.Context, stmt *query.ShowColumnsStmt, args []interface{}) (*Rows, error) {
 	name := stmt.Table
 	if table, err := db.catalog.GetTable(stmt.Table); err == nil {
 		name = table.Name
@@ -130,10 +132,10 @@ func (db *DB) executeShowColumnsInfo(ctx context.Context, stmt *query.ShowColumn
 	if stmt.Full {
 		q.columns = append(q.columns, showColumn{"PRIVILEGES", "Privileges"}, showColumn{"COLUMN_COMMENT", "Comment"})
 	}
-	return db.runShowQuery(ctx, q, stmt.Like, stmt.Where)
+	return db.runShowQuery(ctx, q, stmt.Like, stmt.Where, args)
 }
 
-func (db *DB) executeShowInfoQuery(ctx context.Context, stmt *query.ShowInfoStmt) (*Rows, error) {
+func (db *DB) executeShowInfoQuery(ctx context.Context, stmt *query.ShowInfoStmt, args []interface{}) (*Rows, error) {
 	var q showQuery
 	switch stmt.Kind {
 	case "WARNINGS", "ERRORS":
@@ -229,7 +231,7 @@ func (db *DB) executeShowInfoQuery(ctx context.Context, stmt *query.ShowInfoStmt
 	default:
 		return nil, fmt.Errorf("unsupported SHOW %s", stmt.Kind)
 	}
-	rows, err := db.runShowQuery(ctx, q, stmt.Like, stmt.Where)
+	rows, err := db.runShowQuery(ctx, q, stmt.Like, stmt.Where, args)
 	if err != nil || stmt.Kind != "VARIABLES" {
 		return rows, err
 	}

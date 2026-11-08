@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/cobaltdb/cobaltdb/pkg/catalog"
 	"runtime/debug"
 	"strings"
 	"time"
@@ -503,6 +504,10 @@ func (db *DB) Exec(ctx context.Context, sql string, args ...interface{}) (result
 			return Result{}, err
 		}
 	}
+	// LAST_INSERT_ID(expr) in the statement sets the last insert id
+	// (catalog_last_insert_id.go).
+	explicitID, endExplicitID := catalog.BindExplicitLastInsertID()
+	defer endExplicitID()
 	if drop, ok := stmt.(*query.DropDatabaseStmt); ok {
 		result, err = db.dropDatabase(runCtx, drop)
 	} else if db.autocommitRetryable(stmt) {
@@ -517,6 +522,9 @@ func (db *DB) Exec(ctx context.Context, sql string, args ...interface{}) (result
 	// explicit transaction it is only a DELETE).
 	if del, ok := stmt.(*query.DeleteStmt); ok && err == nil && del.Truncate && !db.catalog.IsTransactionActive() {
 		db.catalog.RestartAutoIncrement(del.Table)
+	}
+	if id, ok := explicitID(); ok && err == nil {
+		result.LastInsertID = id
 	}
 	if sess != nil && err == nil {
 		sess.recordResult(stmt, result)

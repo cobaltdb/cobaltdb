@@ -525,8 +525,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   SELECT expression with embedded aggregates). A resolver that cannot find a
   column must never skip the item silently — that returned unsorted rows.
   `resolvePositionalRefs` rewrites `ORDER BY n` to the n-th SELECT expression
-  (and, in joins, an unqualified GROUP BY name to the select list's
-  column of that name, `selectColumnNamed`, as MySQL resolves it)
+  (and, in joins, an unqualified GROUP BY or ORDER BY name to the select
+  list's column of that name, `selectColumnNamed`, as MySQL resolves it).
+  A single-table `ORDER BY <cols> DESC LIMIT n` whose columns end an index
+  (other index columns fixed by WHERE equalities) returns tied rows in
+  descending key order, as MySQL's backward index scan does
+  (`indexBackwardTies`, `TableSnapshot.BackwardTies`: the key-ordered rows
+  are reversed before the stable sort)
   and substitutes SELECT aliases inside ORDER BY expressions. An ENUM
   column sorts by declaration position (`selectColInfo.enum`,
   `catalog_enum.go`; single-table and grouped queries, not joins). In a
@@ -649,6 +654,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   EXECUTE parses it again with `parseForSession` (the parse step of
   `runStatement`) and binds the USING user variables to its placeholders.
   `DO` runs its expressions as a SELECT without FROM (so named locks work).
+  `LAST_INSERT_ID(expr)` records expr as the statement's insert id
+  (`catalog.BindExplicitLastInsertID`, bound in `DB.Exec`).
   `LAST_INSERT_ID()`, `ROW_COUNT()`, `FOUND_ROWS()` and
   `DATABASE()`/`SCHEMA()` are session values substituted the same way
   (`sessionFunctionVariable`, `query.SessionDependent`,

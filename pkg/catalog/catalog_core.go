@@ -254,6 +254,10 @@ type TableSnapshot struct {
 	IndexMatches []string        // row keys matching WHERE index lookup
 	UseIndex     bool            // whether index lookup was used
 	SchemaVer    uint64          // schema version at capture time (for cache invalidation)
+	// BackwardTies: the ORDER BY is one MySQL serves by scanning an index
+	// backward, so rows that tie come in descending key order
+	// (indexBackwardTies).
+	BackwardTies bool
 }
 
 // MaterializedViewDef represents a materialized view definition
@@ -1139,6 +1143,7 @@ func (cat *Catalog) selectUnlocked(snap TableSnapshot, stmt *query.SelectStmt, a
 		hasWindowFuncs:    hasWindowFuncs,
 		windowFullRows:    windowFullRows,
 		table:             snap.Def,
+		backwardTies:      snap.BackwardTies,
 	})
 
 	if canUnlock && postProcessUnlocked {
@@ -1546,6 +1551,7 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 		IndexMatches: indexMatches,
 		UseIndex:     useIndex,
 		SchemaVer:    cat.schemaVersion.Load(),
+		BackwardTies: cat.indexBackwardTies(table, stmt),
 	}
 	if !isMV && len(trees) == 0 {
 		if cteRes, ok := cat.lookupCTEResult(stmt.From.Name); ok {
@@ -2151,6 +2157,17 @@ func resolvePositionalRefs(stmt *query.SelectStmt) *query.SelectStmt {
 				modified = true
 				continue
 			}
+			// MySQL finds an ORDER BY name among the select items first:
+			// `SELECT a.name ... FROM t a LEFT JOIN t b ... ORDER BY name`
+			// sorts by a.name, though b has a name too (Matomo's action
+			// reports failed with "Column 'name' is ambiguous").
+			if len(stmt.Joins) > 0 {
+				if col := selectColumnNamed(stmt, ob.Expr); col != nil {
+					newOrderBy[i] = &query.OrderByExpr{Expr: col, Desc: ob.Desc, NullsFirst: ob.NullsFirst, NullsSpecified: ob.NullsSpecified}
+					modified = true
+					continue
+				}
+			}
 			newOrderBy[i] = ob
 		}
 	}
@@ -2171,7 +2188,8 @@ func resolvePositionalRefs(stmt *query.SelectStmt) *query.SelectStmt {
 }
 
 // selectColumnNamed returns the qualified column reference of the SELECT
-// list that an unqualified GROUP BY name in a join means, or nil. MySQL
+// list that an unqualified GROUP BY or ORDER BY name in a join means, or
+// nil. MySQL
 // finds a GROUP BY name among the select items too, so `SELECT ag.id ...
 // FROM pa JOIN ag ... GROUP BY id` groups by ag.id although both tables
 // have an id column (PrestaShop's product page); the engine failed with

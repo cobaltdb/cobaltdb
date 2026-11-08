@@ -1070,19 +1070,19 @@ func (db *DB) query(ctx context.Context, sqlText string, stmt query.Statement, a
 		}
 		return rows, err
 	case *query.ShowTablesStmt:
-		return db.executeShowTablesQuery(ctx, s)
+		return db.executeShowTablesQuery(ctx, s, args)
 	case *query.ShowInfoStmt:
-		return db.executeShowInfoQuery(ctx, s)
+		return db.executeShowInfoQuery(ctx, s, args)
 	case *query.ShowCreateTableStmt:
 		return db.executeShowCreateTableQuery(ctx, s)
 	case *query.ShowColumnsStmt:
-		return db.executeShowColumnsInfo(ctx, s)
+		return db.executeShowColumnsInfo(ctx, s, args)
 	case *query.ShowIndexStmt:
-		return db.executeShowIndexQuery(ctx, s)
+		return db.executeShowIndexQuery(ctx, s, args)
 	case *query.ShowDatabasesStmt:
 		if s.Like != nil || s.Where != nil {
 			return db.runShowQuery(ctx, showQuery{table: "schemata", likeCol: "SCHEMA_NAME", orderBy: "SCHEMA_NAME",
-				columns: []showColumn{{"SCHEMA_NAME", "Database"}}}, s.Like, s.Where)
+				columns: []showColumn{{"SCHEMA_NAME", "Database"}}}, s.Like, s.Where, args)
 		}
 		return db.executeShowDatabasesQuery(ctx)
 	case *query.DescribeStmt:
@@ -2027,7 +2027,7 @@ func quoteMySQLIdent(name string) string {
 }
 
 // executeShowIndexQuery returns index information for a table (SHOW INDEX).
-func (db *DB) executeShowIndexQuery(ctx context.Context, stmt *query.ShowIndexStmt) (*Rows, error) {
+func (db *DB) executeShowIndexQuery(ctx context.Context, stmt *query.ShowIndexStmt, args []interface{}) (*Rows, error) {
 	table, err := db.catalog.GetTable(stmt.Table)
 	if err != nil {
 		return nil, err
@@ -2088,7 +2088,7 @@ func (db *DB) executeShowIndexQuery(ctx context.Context, stmt *query.ShowIndexSt
 				vals[c] = row[i]
 			}
 			cond := &query.SelectStmt{Columns: []query.Expression{substituteParamsInExpr(stmt.Where, vals)}}
-			_, res, err := db.catalog.Select(cond, nil)
+			_, res, err := db.catalog.Select(cond, args) // SHOW INDEX ... WHERE Key_name = ? (Matomo)
 			if err != nil {
 				return nil, err
 			}
@@ -2134,7 +2134,7 @@ func schemaName(ctx context.Context) string {
 // executeDescribeQuery returns column info for a table (alias for SHOW COLUMNS)
 
 func (db *DB) executeDescribeQuery(ctx context.Context, stmt *query.DescribeStmt) (*Rows, error) {
-	return db.executeShowColumnsInfo(ctx, &query.ShowColumnsStmt{Table: stmt.Table})
+	return db.executeShowColumnsInfo(ctx, &query.ShowColumnsStmt{Table: stmt.Table}, nil)
 }
 
 // executeExplainQuery executes EXPLAIN and returns the query plan

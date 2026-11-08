@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Matomo installs, tracks and archives** like on MySQL 8.4 (the same
+  hits give the same visits, numeric archives and report blobs apart
+  from timing-dependent values): prepared `SHOW ... LIKE ?` / `WHERE ...
+  = ?` and `SHOW INDEX ... WHERE Key_name = ?` bind their parameters (they
+  failed with "placeholder index out of range"); an ORDER BY name two
+  joined tables share resolves to the selected column (MySQL's select
+  list first; it was "ambiguous"); `SUM(IFNULL(int, 0)) / 1000` is DECIMAL
+  with scale 4 and SUM over a derived table's COUNT column is DECIMAL, as
+  in MySQL.
+
 - **The server reports MySQL 8.4** (`8.4.6-CobaltDB`, VERSION(),
   @@version and the handshake; was 8.0.36): the engine follows MySQL 8.4,
   the LTS its behavior is compared with, and Moodle 5 refuses an older
@@ -657,6 +667,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ports to 127.0.0.1 and requires `COBALTDB_ADMIN_TOKEN`.
 
 ### Fixed (data loss and integrity)
+
+- **`ORDER BY x DESC LIMIT 1` returned the oldest of tied rows.** MySQL
+  serves such a query through an index ending in x by scanning it
+  backward, so rows tied on x come newest (highest key) first; the engine
+  returned the oldest. Applications read "the latest row" this way:
+  Matomo attached a visitor's actions to an older visit when two visits
+  had the same second, corrupting its reports. With LIMIT, all-DESC
+  ORDER BY columns that end an index and an equality on the index's
+  other columns, ties now come in descending key order
+  (`indexBackwardTies`); other sorts keep key order, as MySQL's filesort.
+- **`LAST_INSERT_ID(expr)` did not set the last insert id.** `UPDATE seq
+  SET value = LAST_INSERT_ID(value + 1)` (MySQL's sequence idiom) left the
+  statement's insert id and the session's LAST_INSERT_ID() at 0, so
+  Matomo gave every archive id 0. The value is now recorded per statement
+  (`catalog.BindExplicitLastInsertID`).
 
 - **A database with a keyword-named UNSIGNED column could not be opened
   again.** The implicit check of an UNSIGNED column named like a keyword
