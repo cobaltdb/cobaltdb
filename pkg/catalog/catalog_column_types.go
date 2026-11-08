@@ -127,7 +127,59 @@ func checkJSONColumnValue(v interface{}) (interface{}, error) {
 		}
 		return nil, fmt.Errorf("invalid JSON text: %q", preview)
 	}
-	return v, nil
+	return canonicalJSONText(text), nil
+}
+
+// canonicalJSONText is a JSON document as MySQL stores and prints it:
+// ", " and ": " separators, object keys ordered by length then bytes, the
+// last of duplicate keys kept, escapes decoded. MySQL normalizes JSON on
+// write, so equal documents written differently ({"b":1,"a":2} and
+// {"a": 2, "b": 1}) read, group and compare alike; CobaltDB kept the text
+// as written.
+func canonicalJSONText(text string) string {
+	dec := json.NewDecoder(strings.NewReader(text))
+	dec.UseNumber()
+	var doc interface{}
+	if err := dec.Decode(&doc); err != nil {
+		return text
+	}
+	if out, ok := query.MySQLJSONText(normalizeJSONNumbers(doc)); ok {
+		return out
+	}
+	return text
+}
+
+// normalizeJSONNumbers rewrites the numbers of a decoded document as
+// MySQL stores them: integers as integers (-0 is 0), others as doubles
+// printed shortest with a ".0" when integral (1e2 is 100.0, 1.50 is 1.5).
+func normalizeJSONNumbers(v interface{}) interface{} {
+	switch x := v.(type) {
+	case json.Number:
+		s := string(x)
+		if !strings.ContainsAny(s, ".eE") {
+			if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+				return json.Number(strconv.FormatInt(n, 10))
+			}
+		}
+		f, err := strconv.ParseFloat(s, 64)
+		if err != nil || math.IsInf(f, 0) {
+			return x
+		}
+		out := strings.Replace(strconv.FormatFloat(f, 'g', -1, 64), "e+", "e", 1)
+		if !strings.ContainsAny(out, ".e") {
+			out += ".0"
+		}
+		return json.Number(out)
+	case []interface{}:
+		for i := range x {
+			x[i] = normalizeJSONNumbers(x[i])
+		}
+	case map[string]interface{}:
+		for k, e := range x {
+			x[k] = normalizeJSONNumbers(e)
+		}
+	}
+	return v
 }
 
 // Declared sizes. A column created with its declared type recorded

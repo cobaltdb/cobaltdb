@@ -3080,6 +3080,9 @@ func evaluateWhere(c *Catalog, row []interface{}, columns []ColumnDef, where que
 	if t, ok := query.JSONConditionValue(where, result); ok {
 		return t != 0, nil // WHERE j->'$.k': true unless the number 0
 	}
+	if h, ok := query.IsHexLiteral(where); ok {
+		result = h.HexNumber() // WHERE 0x41: the literal's number
+	}
 
 	// Convert result to boolean
 	// Note: result can be nil for IS NULL expressions - this is handled below

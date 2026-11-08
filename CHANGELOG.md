@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **JSON columns store MySQL's canonical form.** A value written to a
+  JSON column is normalized as MySQL normalizes it: object keys ordered
+  by length then bytes, the last of duplicate keys kept, `", "`/`": "`
+  separators, escapes decoded, numbers normalized (`1e2` is `100.0`,
+  `1.50` is `1.5`, `-0` is `0`). The text was kept as written, so equal
+  documents written differently grouped and compared apart and came back
+  as written (also through the embedded API). A JSON column is a JSON
+  value under NOT/AND/OR and next to another JSON operand
+  (`j = CAST('{...}' AS JSON)`), `WHERE 0x41` reads the literal's number,
+  and BETWEEN's upper bound is a predicate (`x BETWEEN a AND b IN (...)`
+  is `x BETWEEN a AND (b IN (...))`).
+
 - **JSON values compare and sort as JSON.** A comparison or IN list with
   a JSON operand (`col->'$.k'`, JSON_EXTRACT, JSON-returning functions,
   `CAST(... AS JSON)`) converts the other operand to JSON and orders

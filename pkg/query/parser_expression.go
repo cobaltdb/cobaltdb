@@ -595,7 +595,9 @@ func (p *Parser) parseBetweenExpr(left Expression, not bool) (Expression, error)
 	if _, err := p.expect(TokenAnd); err != nil {
 		return nil, err
 	}
-	upper, err := p.parseAdditive()
+	// MySQL: bit_expr BETWEEN bit_expr AND predicate, so the upper bound
+	// takes a trailing IN/LIKE/BETWEEN (x BETWEEN a AND b IN (...)).
+	upper, err := p.parsePredicate()
 	if err != nil {
 		return nil, err
 	}

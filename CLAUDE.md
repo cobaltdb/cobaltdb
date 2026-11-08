@@ -1484,13 +1484,16 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   JSON and their values rewritten to MySQL's canonical text
   (`formatJSONValues`, `pkg/protocol/mysql_json.go`); the engine keeps JSON
   as stored, so the embedded API is unchanged.
+  JSON column values are stored in MySQL's canonical form
+  (`canonicalJSONText`, `normalizeJSONNumbers`, in `checkJSONColumnValue`).
   JSON extractions (`->`, JSON_EXTRACT) are declared `jsonExtractDecl`:
   their Go string values are JSON strings, which the protocol quotes
   (`Rows.JSONStringColumns`, `formatJSONValues`); the canonical writer is
   `query.WriteMySQLJSON`. Comparisons, IN lists, conditions and ORDER BY
   of JSON operands the syntax shows (`->`, JSON_EXTRACT, JSON functions,
   CAST AS JSON; `query.JSONOperandKind`, `pkg/query/json_compare.go`)
-  follow MySQL's JSON order; plain JSON columns and MIN/MAX do not.
+  follow MySQL's JSON order; a JSON column counts next to another JSON
+  operand and under NOT/AND/OR (`jsonColumnKind`); MIN/MAX do not.
   JSON_OBJECT/JSON_ARRAY (`embedJSONArguments`) and JSON_ARRAYAGG/
   JSON_OBJECTAGG (`evaluateJSONValueArg`) embed a JSON-typed argument
   (`query.jsonTypedExpr`: JSON-text functions, CAST AS JSON, JSON columns

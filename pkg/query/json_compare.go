@@ -45,10 +45,16 @@ func jsonOperandKind(e Expression) int {
 
 // jsonComparison evaluates left op right as a JSON comparison when an
 // operand is JSON; handled is false otherwise.
-func jsonComparison(op TokenType, le, re Expression, left, right interface{}) (result interface{}, handled bool) {
+func jsonComparison(ev Evaluator, op TokenType, le, re Expression, left, right interface{}) (result interface{}, handled bool) {
 	lk, rk := jsonOperandKind(le), jsonOperandKind(re)
 	if lk == 0 && rk == 0 {
 		return nil, false
+	}
+	// The other side may be a JSON column (j = CAST('{...}' AS JSON)).
+	if lk == 0 {
+		lk = jsonColumnKind(ev, le)
+	} else if rk == 0 {
+		rk = jsonColumnKind(ev, re)
 	}
 	if left == nil || right == nil {
 		if op == TokenNullSafeEq {
@@ -211,7 +217,40 @@ func compareInts(a, b int) int {
 // except the number 0, so JSON false, "", "0" and null are true. ok is
 // false when e is not a JSON operand or v is SQL NULL.
 func JSONConditionValue(e Expression, v interface{}) (int64, bool) {
+	return jsonConditionValueKind(jsonOperandKind(e), v)
+}
+
+// jsonColumnKind is 1 when e references a JSON column, else 0.
+func jsonColumnKind(ev Evaluator, e Expression) int {
+	je, ok := ev.(JSONColumnEvaluator)
+	if !ok {
+		return 0
+	}
+	switch x := e.(type) {
+	case *Identifier:
+		if je.IsJSONColumn("", x.Name) {
+			return 1
+		}
+	case *QualifiedIdentifier:
+		if je.IsJSONColumn(x.Table, x.Column) {
+			return 1
+		}
+	}
+	return 0
+}
+
+// jsonLogicalOperand is JSONConditionValue for an operand of NOT, AND or
+// OR, where a JSON column reference counts too (looked up only for a bare
+// column operand, which logical operators rarely have).
+func jsonLogicalOperand(ev Evaluator, e Expression, v interface{}) (int64, bool) {
 	kind := jsonOperandKind(e)
+	if kind == 0 && v != nil {
+		kind = jsonColumnKind(ev, e)
+	}
+	return jsonConditionValueKind(kind, v)
+}
+
+func jsonConditionValueKind(kind int, v interface{}) (int64, bool) {
 	if kind == 0 || v == nil {
 		return 0, false
 	}

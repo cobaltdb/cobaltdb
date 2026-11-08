@@ -1160,15 +1160,15 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		return nil, err
 	}
 	if isCollatedComparison(e.Operator) {
-		if v, ok := jsonComparison(e.Operator, e.Left, e.Right, left, right); ok {
+		if v, ok := jsonComparison(ev, e.Operator, e.Left, e.Right, left, right); ok {
 			return v, nil
 		}
 	}
 	if e.Operator == TokenAnd || e.Operator == TokenOr {
-		if t, ok := JSONConditionValue(e.Left, left); ok {
+		if t, ok := jsonLogicalOperand(ev, e.Left, left); ok {
 			left = t
 		}
-		if t, ok := JSONConditionValue(e.Right, right); ok {
+		if t, ok := jsonLogicalOperand(ev, e.Right, right); ok {
 			right = t
 		}
 	}
@@ -1287,7 +1287,7 @@ func (e *UnaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		val = h.HexNumber()
 	}
 	if e.Operator == TokenNot {
-		if t, ok := JSONConditionValue(e.Expr, val); ok {
+		if t, ok := jsonLogicalOperand(ev, e.Expr, val); ok {
 			val = t
 		}
 	}
@@ -1631,7 +1631,7 @@ func (e *InExpr) Evaluate(ev Evaluator) (interface{}, error) {
 			if err != nil {
 				return nil, err
 			}
-			eq, ok := jsonComparison(TokenEq, e.Expr, item, val, iv)
+			eq, ok := jsonComparison(ev, TokenEq, e.Expr, item, val, iv)
 			if !ok {
 				eq, err = ev.EvalBinaryExpr(val, iv, TokenEq)
 				if err != nil {
