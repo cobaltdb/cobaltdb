@@ -27,7 +27,11 @@ import (
 // must run once the statement has succeeded.
 func (db *DB) sessionTxnPrologue(ctx context.Context, sess *Session, stmt query.Statement) (done bool, after func(context.Context) error, err error) {
 	active := db.catalog.IsTransactionActive()
-	if active && causesImplicitCommit(stmt) {
+	commits := causesImplicitCommit(stmt)
+	if lt, ok := stmt.(*query.LockTablesStmt); ok && lt.Unlock {
+		commits = db.tableLocks.holdsTableLocks(sess)
+	}
+	if active && commits {
 		// MySQL commits the open transaction before DDL and the other
 		// statements of its implicit-commit list, and the statement then
 		// runs outside it. Here DDL joined the transaction, so a ROLLBACK
@@ -118,8 +122,15 @@ func causesImplicitCommit(stmt query.Statement) bool {
 		*query.CreateEventStmt, *query.AlterEventStmt, *query.DropEventStmt,
 		*query.CreateDatabaseStmt, *query.AlterDatabaseStmt, *query.DropDatabaseStmt,
 		*query.CreateFTSIndexStmt, *query.CreateVectorIndexStmt, *query.CreateMaterializedViewStmt,
-		*query.DropMaterializedViewStmt, *query.LockTablesStmt, *query.TableMaintenanceStmt:
+		*query.DropMaterializedViewStmt, *query.TableMaintenanceStmt:
 		return true
+	case *query.LockTablesStmt:
+		// UNLOCK TABLES commits only when LOCK TABLES locked tables
+		// (sessionTxnPrologue): mysqldump --single-transaction sends it
+		// right after START TRANSACTION WITH CONSISTENT SNAPSHOT, and
+		// committing there ended its snapshot (ROLLBACK TO SAVEPOINT sp then
+		// failed with 1305).
+		return !s.Unlock
 	case *query.DeleteStmt:
 		return s.Truncate
 	}

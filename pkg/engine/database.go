@@ -378,7 +378,14 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 	start := time.Now()
 	defer func() { err = nameMissingObject(stmt, err) }()
 	defer db.bindStatementClock(ctx)() // NOW() in the session's zone (time_zone.go)
-	defer catalog.BindStrictDivision(strictDivisionStatement(stmt))()
+	strictMode := true
+	if sess := sessionFrom(ctx); sess != nil {
+		strictMode = sess.strictWrites()
+	}
+	defer catalog.BindStrictDivision(strictMode && strictDivisionStatement(stmt))()
+	if lenient, nullsToDefault := lenientStatement(stmt, strictMode); lenient {
+		defer catalog.BindLenientWrites(nullsToDefault)()
+	}
 	if sess := sessionFrom(ctx); sess != nil {
 		if !sess.ForeignKeyChecks() {
 			defer db.catalog.DisableForeignKeyChecks()()
@@ -2198,6 +2205,29 @@ func nameMissingObject(stmt query.Statement, err error) error {
 // stmt (MySQL's strict mode with ERROR_FOR_DIVISION_BY_ZERO): data changes
 // and DDL computing values, but not queries, SET, DO or IGNORE writes,
 // where it is NULL.
+// lenientStatement reports whether stmt writes the way MySQL does without
+// strict mode (strict false) or with IGNORE: values a column cannot hold
+// are stored as the nearest value it can. nullsToDefault: NULL written to
+// a NOT NULL column is its implicit default (IGNORE, and without strict
+// mode UPDATE, multi-row INSERT, INSERT ... SELECT and LOAD DATA).
+func lenientStatement(stmt query.Statement, strict bool) (lenient, nullsToDefault bool) {
+	switch s := stmt.(type) {
+	case *query.InsertStmt:
+		if s.ConflictAction == query.ConflictIgnore {
+			return true, true
+		}
+		return !strict, !strict && (len(s.Values) > 1 || s.Select != nil || s.WithSelect != nil)
+	case *query.UpdateStmt:
+		if s.Ignore {
+			return true, true
+		}
+		return !strict, !strict
+	case *query.LoadDataStmt:
+		return !strict, !strict
+	}
+	return !strict, false
+}
+
 func strictDivisionStatement(stmt query.Statement) bool {
 	switch s := stmt.(type) {
 	case *query.InsertStmt:

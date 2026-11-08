@@ -23,6 +23,7 @@ type Session struct {
 	doubleQuotedStrings bool
 	ansiQuotes          bool // sql_mode has ANSI_QUOTES
 	noAutoValueOnZero   bool // sql_mode has NO_AUTO_VALUE_ON_ZERO
+	nonStrict           bool // sql_mode was set without STRICT_TRANS_TABLES/STRICT_ALL_TABLES
 	userVars            map[string]interface{}
 	systemVars          map[string]interface{}
 	prepared            map[string]string // PREPARE name -> statement text
@@ -122,6 +123,14 @@ func (s *Session) keepsZeroAutoIncrement() bool {
 	return s.noAutoValueOnZero
 }
 
+// strictWrites reports whether sql_mode makes writes strict (the default,
+// STRICT_TRANS_TABLES); see catalog.BindLenientWrites.
+func (s *Session) strictWrites() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.nonStrict
+}
+
 // doubleQuotesAreStrings reports whether "text" is a string literal in
 // this session.
 func (s *Session) doubleQuotesAreStrings() bool {
@@ -148,14 +157,18 @@ func (s *Session) setSwitchLocked(name string, v interface{}) {
 			mode = strings.ToUpper(fmt.Sprint(v))
 		}
 		s.ansiQuotes, s.noAutoValueOnZero = false, false
+		strict := false
 		for _, m := range strings.Split(mode, ",") {
 			switch m = strings.TrimSpace(m); m {
 			case "ANSI_QUOTES", "ANSI":
 				s.ansiQuotes = true
 			case "NO_AUTO_VALUE_ON_ZERO":
 				s.noAutoValueOnZero = true
+			case "STRICT_TRANS_TABLES", "STRICT_ALL_TABLES", "TRADITIONAL":
+				strict = true
 			}
 		}
+		s.nonStrict = !strict
 		if s.systemVars == nil {
 			s.systemVars = make(map[string]interface{})
 		}

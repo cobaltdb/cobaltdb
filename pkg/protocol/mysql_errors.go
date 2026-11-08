@@ -31,6 +31,7 @@ var mysqlSQLStates = map[uint16]string{
 	1050: "42S01", // ER_TABLE_EXISTS_ERROR
 	1051: "42S02", // ER_BAD_TABLE_ERROR
 	1054: "42S22", // ER_BAD_FIELD_ERROR
+	1052: "23000", // ER_NON_UNIQ_ERROR
 	1061: "42000", // ER_DUP_KEYNAME
 	1062: "23000", // ER_DUP_ENTRY
 	1064: "42000", // ER_PARSE_ERROR
@@ -197,6 +198,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 3730
 	case has("invalid integer value", "invalid real value", "incorrect integer value"):
 		return 1366
+	case has("ambiguous column name: "):
+		return 1052
 	case has("columns but", "column count doesn't match"):
 		return 1136
 	case has("value specified for generated column"):
@@ -354,6 +357,22 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 		if m := incorrectTemporalValue.FindStringSubmatch(msg); m != nil {
 			return "Incorrect " + m[2] + " value: '" + m[3] + "' for column '" + m[1] + "' at row 1"
 		}
+	case 1052:
+		if i := strings.Index(msg, "ambiguous column name: "); i >= 0 {
+			col := msg[i+len("ambiguous column name: "):]
+			if j := strings.IndexAny(col, " ,;"); j >= 0 {
+				col = col[:j]
+			}
+			return "Column '" + col + "' in field list is ambiguous"
+		}
+	case 1366:
+		if m := invalidNumberValue.FindStringSubmatch(msg); m != nil {
+			kind := "integer"
+			if m[2] == "real" {
+				kind = "double"
+			}
+			return "Incorrect " + kind + " value: '" + strings.ReplaceAll(m[3], `\"`, `"`) + "' for column '" + m[1] + "' at row 1"
+		}
 	case 1406:
 		if m := columnNamed.FindStringSubmatch(msg); m != nil {
 			return "Data too long for column '" + m[1] + "' at row 1"
@@ -439,6 +458,9 @@ var tempTablePrefix = regexp.MustCompile(`__tmp\d+__`)
 
 // incorrectTemporalValue is the engine's text of a DATE/DATETIME value a
 // column refused: "column 'd': incorrect date value: '2024-02-30'".
+// invalidNumberValue matches enforceColumnTypes' "column 'c': invalid integer value \"x\"".
+var invalidNumberValue = regexp.MustCompile(`column '([^']+)': invalid (integer|real) value "(.*)"$`)
+
 var incorrectTemporalValue = regexp.MustCompile(`column '([^']+)': incorrect (date|datetime) value: '(.*)'$`)
 
 // unknownTableBare is the engine's 1051 text without a schema.

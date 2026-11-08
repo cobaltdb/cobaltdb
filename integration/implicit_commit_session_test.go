@@ -19,7 +19,9 @@ import (
 // transaction MySQL clients knew had ended - PHP's PDO then refused the
 // next beginTransaction ("There is already an active transaction"),
 // failing Drupal's install. A temporary table is not undone by ROLLBACK
-// (the undo failed: "rollback removing table tt"). Expected values are
+// (the undo failed: "rollback removing table tt"). UNLOCK TABLES committed
+// even without LOCK TABLES, which broke mysqldump --single-transaction
+// (ROLLBACK TO SAVEPOINT sp: 1305). Expected values are
 // MySQL 8.4's.
 func TestSessionImplicitCommitBeforeDDL(t *testing.T) {
 	edb, err := engine.Open(t.TempDir()+"/ic.db", nil)
@@ -52,6 +54,10 @@ func TestSessionImplicitCommitBeforeDDL(t *testing.T) {
 		"BEGIN", "INSERT INTO a (id) VALUES (4)", "CREATE TEMPORARY TABLE tt (id INT)", "ROLLBACK",
 		"SET autocommit = 1",
 		"BEGIN", "INSERT INTO a (id) VALUES (5)", "TRUNCATE TABLE b", "ROLLBACK",
+		// UNLOCK TABLES without LOCK TABLES commits nothing (mysqldump
+		// --single-transaction sends it inside its snapshot transaction).
+		"START TRANSACTION WITH CONSISTENT SNAPSHOT", "INSERT INTO a (id) VALUES (6)", "UNLOCK TABLES",
+		"SAVEPOINT sp", "ROLLBACK TO SAVEPOINT sp", "ROLLBACK",
 	} {
 		if _, err := conn.ExecContext(ctx, q); err != nil {
 			t.Fatalf("%s: %v", q, err)

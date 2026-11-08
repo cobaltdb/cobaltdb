@@ -519,6 +519,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   SELECT expression with embedded aggregates). A resolver that cannot find a
   column must never skip the item silently — that returned unsorted rows.
   `resolvePositionalRefs` rewrites `ORDER BY n` to the n-th SELECT expression
+  (and, in joins, an unqualified GROUP BY name to the select list's
+  column of that name, `selectColumnNamed`, as MySQL resolves it)
   and substitutes SELECT aliases inside ORDER BY expressions. An ENUM
   column sorts by declaration position (`selectColInfo.enum`,
   `catalog_enum.go`; single-table and grouped queries, not joins). In a
@@ -592,7 +594,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   BEGIN inside one commits it,
   DDL and the rest of MySQL's implicit-commit list commit an open
   transaction first (`causesImplicitCommit`; temporary tables exempt and
-  never undone by ROLLBACK), while the embedded API keeps DDL
+  never undone by ROLLBACK; UNLOCK TABLES only after LOCK TABLES,
+  `holdsTableLocks`, or mysqldump --single-transaction loses its snapshot), while the embedded API keeps DDL
   transactional. With `autocommit = 0` a write,
   `SELECT ... FOR UPDATE` or SAVEPOINT begins a transaction (reads do not,
   so an idle connection holds none; SAVEPOINT without a transaction under
@@ -756,6 +759,18 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     as an error guard for lazy COALESCE/CASE/IF. Engine-level tests that
     need an erroring expression in a query use `CAST(CONCAT('x', e) AS
     JSON)` ("Invalid JSON text").
+  - **Strict mode** — sessions are strict (STRICT_TRANS_TABLES) until
+    they set sql_mode; without STRICT_TRANS_TABLES/STRICT_ALL_TABLES/
+    TRADITIONAL (`Session.strictWrites`), and for INSERT/UPDATE IGNORE,
+    the engine binds lenient writes per statement (`lenientStatement` in
+    `DB.execute`, `catalog.BindLenientWrites`, `catalog_sql_mode.go`):
+    type and size errors store the nearest value (`lenientColumnValue`,
+    `declaredLimits.lenient`), implied ENUM/UNSIGNED checks repair the
+    value (`lenientImpliedCheck`), omitted NOT NULL columns get implicit
+    defaults, and NULLs into NOT NULL columns become defaults for UPDATE,
+    multi-row INSERT and INSERT ... SELECT (`nullToImplicitDefault`, at
+    every NOT NULL check: a new check site must call it). Division by zero
+    is then NULL everywhere.
   - **Collations** (`catalog_collation.go`). Strings compare byte-wise
     (`utf8mb4_bin`, `catalog.DefaultCollation`) unless a column has a
     case-insensitive collation (`*_ci`) from its COLLATE clause or its
@@ -912,7 +927,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`DB.viewReadsItself`, `query.TablesReadBy` over view bodies); a cycle
   overflowed the Go stack at the first SELECT.
 - **Parenthesized queries** — `( query )` at the start of a statement, as
-  a set operation's operand or as a derived table's body is parsed as
+  a set operation's operand, as an INSERT source (`INSERT INTO t (a)
+  (SELECT ...)`; a set operation after an INSERT source is wrapped by
+  `wrapSetOpSource`) or as a derived table's body is parsed as
   `SELECT * FROM (query) AS __derived_n` (`parseParenthesizedQuery`,
   `parser_dml_select.go`), so its own ORDER BY/LIMIT stay with it; an
   ORDER BY/LIMIT after the closing parenthesis goes into the wrapper and
@@ -1104,7 +1121,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `execute`, for every statement `isSchemaDDL` lists - add new catalog objects there),
   which then truncates the WAL like a checkpoint, so no record written before a DDL
   is replayed over the rows it rewrote; replay raises AUTO_INCREMENT counters past the
-  largest key (`raiseAutoIncrementToKeysLocked`). `integration/crash_recovery_differential_test.go`
+  largest key (`raiseAutoIncrementToKeysLocked`; keyless tables' row ids
+  and omitted INTEGER primary keys use the same counter). `integration/crash_recovery_differential_test.go`
   compares a crash with a clean reopen per scenario; extend it with new write paths, so a database that performs DDL+DML and then crashes before its first
   checkpoint is still recoverable; WAL logical replay is idempotent against already-flushed
   data pages (no double-apply). Schema-flush is skipped for `:memory:` databases.

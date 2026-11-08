@@ -73,6 +73,14 @@ func enforceColumnTypes(table *TableDef, row []interface{}) error {
 			v, err = declaredLimitsFor(col.SQLType).apply(v)
 		}
 		if err != nil {
+			// A non-strict write stores the nearest value instead
+			// (catalog_sql_mode.go).
+			if lenient, _ := lenientWrite(); lenient {
+				if fixed, ok := lenientColumnValue(&table.Columns[i], row[i]); ok {
+					row[i] = fixed
+					continue
+				}
+			}
 			return fmt.Errorf("column '%s': %w", col.Name, err)
 		}
 		row[i] = v

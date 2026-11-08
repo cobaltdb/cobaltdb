@@ -240,6 +240,17 @@ func (p *Parser) parseCreateTable() (*CreateTableStmt, error) {
 			if _, err := p.expect(TokenKey); err != nil {
 				return nil, err
 			}
+			// MySQL accepts (and ignores) an index name and an index type
+			// before the column list: PRIMARY KEY `name` USING BTREE (id).
+			if p.current().Type != TokenLParen && p.current().Type != TokenUsing {
+				if _, err := p.expect(TokenIdentifier); err != nil {
+					return nil, err
+				}
+			}
+			if p.current().Type == TokenUsing {
+				p.advance()
+				p.advance()
+			}
 			if _, err := p.expect(TokenLParen); err != nil {
 				return nil, err
 			}

@@ -2679,12 +2679,18 @@ func (c *Catalog) ReplayWALOps(ops []storage.WALReplayOp) error {
 // keep their key as a tombstone, so their ids are not reused either.
 func (c *Catalog) raiseAutoIncrementToKeysLocked(tableName string) {
 	t := c.tables[tableName]
-	if t == nil || len(t.PrimaryKey) != 1 {
+	if t == nil || len(t.PrimaryKey) > 1 {
 		return
 	}
-	col := columnByName(t, t.PrimaryKey[0])
-	if col == nil || !col.AutoIncrement || col.Type != "INTEGER" {
-		return
+	// A table without a primary key keys its rows by row ids from the
+	// same counter, and so does an omitted INTEGER PRIMARY KEY: after a
+	// crash the next INSERT into a keyless table failed with a duplicate
+	// key until the counter passed the replayed rows.
+	if len(t.PrimaryKey) == 1 {
+		col := columnByName(t, t.PrimaryKey[0])
+		if col == nil || col.Type != "INTEGER" {
+			return
+		}
 	}
 	for _, tree := range c.tableDataTreesLocked(t) {
 		pager, ok := tree.(interface {

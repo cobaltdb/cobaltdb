@@ -82,6 +82,18 @@ func (m *tableLockManager) lock(sess *Session, stmt *query.LockTablesStmt) {
 	m.gate.Unlock() //nolint:staticcheck // the empty critical section drains the writers
 }
 
+// holdsTableLocks reports whether sess holds locks taken by LOCK TABLES
+// (not FLUSH TABLES WITH READ LOCK).
+func (m *tableLockManager) holdsTableLocks(sess *Session) bool {
+	if sess == nil || m.count.Load() == 0 {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	l, ok := m.held[sess]
+	return ok && !l.global
+}
+
 // release drops sess's table locks.
 func (m *tableLockManager) release(sess *Session) {
 	if sess == nil || m.count.Load() == 0 {

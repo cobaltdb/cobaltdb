@@ -9,6 +9,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **sql_mode without strict mode is honored.** A session that sets
+  sql_mode without STRICT_TRANS_TABLES/STRICT_ALL_TABLES/TRADITIONAL
+  (PrestaShop and WordPress run `SET sql_mode = ''`), and INSERT/UPDATE
+  IGNORE in any mode, now write as MySQL does: a NOT NULL column without a
+  default that an INSERT leaves out gets the implicit default (0, '', a
+  zero date) instead of error 1364; a non-numeric string for a number
+  column is its leading number ('' is 0); out-of-range numbers are
+  clipped, long strings cut, impossible dates stored as the zero date,
+  values outside an ENUM as ''; NULL written to a NOT NULL column by
+  UPDATE, multi-row INSERT or INSERT ... SELECT is the implicit default (a
+  single-row INSERT still fails with 1048); division by zero in data
+  changes is NULL. '' or 'abc' for an AUTO_INCREMENT column (non-strict)
+  and '0' (any mode) generate the next id. Sessions are strict until they
+  set sql_mode, as before (`catalog.BindLenientWrites`,
+  `catalog_sql_mode.go`).
+- **GROUP BY names in joins resolve through the select list.**
+  `SELECT ag.id ... FROM a JOIN ag ... GROUP BY id` groups by `ag.id`, as
+  MySQL does, instead of failing with "ambiguous column name"
+  (PrestaShop's product page). Ambiguous columns are MySQL's error 1052;
+  1366 messages use MySQL's wording.
+
 - **MediaWiki installs and runs.** A quoted table or column name that is
   a keyword (`` CREATE TABLE `text` ``, `` `json` ``, `` `select` ``) was
   refused by a catalog-level reserved word list; reserved words are now
@@ -573,6 +594,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ports to 127.0.0.1 and requires `COBALTDB_ADMIN_TOKEN`.
 
 ### Fixed (data loss and integrity)
+
+- **A table without a primary key refused inserts after a crash.** Its
+  rows are keyed by row ids from the AUTO_INCREMENT counter, which WAL
+  replay raised only for AUTO_INCREMENT primary keys: after an unclean
+  shutdown every INSERT into such a table failed with "Duplicate entry
+  '1' for key 'PRIMARY'" until the counter caught up with the replayed
+  rows. Replay now raises it for keyless tables and INTEGER primary keys
+  too (`raiseAutoIncrementToKeysLocked`).
+- **mysqldump --single-transaction failed.** UNLOCK TABLES committed the
+  open transaction even when the session held no LOCK TABLES locks;
+  mysqldump sends it right after START TRANSACTION WITH CONSISTENT
+  SNAPSHOT, so its snapshot ended and `ROLLBACK TO SAVEPOINT sp` failed
+  with 1305. UNLOCK TABLES now commits only after LOCK TABLES, as in MySQL.
 
 - **INSERT in an explicit transaction stored stale values in omitted
   columns.** Rows are built in a per-transaction scratch buffer; a column
@@ -1325,6 +1359,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   modifiers and date casts.
 
 ### Added
+
+- **PrestaShop installs and runs.** `PRIMARY KEY name (cols)` and
+  `PRIMARY KEY USING BTREE (cols)` parse (the name is ignored, as in
+  MySQL); an INSERT source may be a parenthesized query, `INSERT INTO t
+  (a, b) (SELECT ...)`, and either form may be followed by UNION.
 
 - **Non-reserved keywords as names; typed temporal literals.** Keywords
   MySQL does not reserve name tables, columns and aliases unquoted, as in

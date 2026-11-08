@@ -1,0 +1,203 @@
+package catalog
+
+import (
+	"math"
+	"strconv"
+	"strings"
+	"sync"
+	"unicode/utf8"
+)
+
+// Non-strict writes. Without STRICT_TRANS_TABLES/STRICT_ALL_TABLES in
+// sql_mode (PrestaShop and WordPress clear it, `SET sql_mode = ''`), and
+// for INSERT/UPDATE IGNORE, MySQL stores the "best possible value" for a
+// value its column cannot hold, with a warning, instead of failing the
+// statement:
+//   - a NOT NULL column without a default that an INSERT leaves out gets
+//     the type's implicit default (0, '', a zero date) instead of 1364;
+//   - a non-numeric string bound for a number column is its leading number
+//     ('' and 'abc' are 0), a value out of range is clipped to the range,
+//     too long a string is cut, an impossible date is the zero date and a
+//     value outside an ENUM is '';
+//   - NULL written to a NOT NULL column by UPDATE, a multi-row INSERT or
+//     INSERT ... SELECT is the implicit default (a single-row INSERT still
+//     fails with 1048, as in MySQL).
+// The engine binds the mode per statement (BindLenientWrites); unbound
+// writes are strict.
+
+type lenientMode struct {
+	nullsToDefault bool
+}
+
+var lenientWrites sync.Map // goroutine id -> lenientMode
+
+// BindLenientWrites makes the calling goroutine's writes non-strict until
+// the returned function runs. nullsToDefault also turns NULL written to a
+// NOT NULL column into the column's implicit default.
+func BindLenientWrites(nullsToDefault bool) func() {
+	gid := goroutineID()
+	prev, had := lenientWrites.Load(gid)
+	lenientWrites.Store(gid, lenientMode{nullsToDefault: nullsToDefault})
+	return func() {
+		if had {
+			lenientWrites.Store(gid, prev)
+			return
+		}
+		lenientWrites.Delete(gid)
+	}
+}
+
+// lenientWrite reports whether the calling goroutine's writes are
+// non-strict, and whether NULLs in NOT NULL columns become defaults.
+func lenientWrite() (lenient, nullsToDefault bool) {
+	v, ok := lenientWrites.Load(goroutineID())
+	if !ok {
+		return false, false
+	}
+	return true, v.(lenientMode).nullsToDefault
+}
+
+// nullToImplicitDefault gives row[i] (a NULL in NOT NULL column i) the
+// column's implicit default when the statement turns such NULLs into
+// defaults, reporting whether it did; otherwise the NULL is an error.
+func nullToImplicitDefault(table *TableDef, row []interface{}, i int) bool {
+	if _, toDefault := lenientWrite(); !toDefault {
+		return false
+	}
+	row[i] = lenientImplicitDefault(&table.Columns[i])
+	return true
+}
+
+// lenientImplicitDefault is implicitColumnDefault, with an ENUM's first
+// member (MySQL's implicit default of a NOT NULL ENUM).
+func lenientImplicitDefault(col *ColumnDef) interface{} {
+	if values := enumValues(col.SQLType); len(values) > 0 {
+		return values[0]
+	}
+	return implicitColumnDefault(col)
+}
+
+// lenientNumber is the number MySQL takes from v for a number column: v
+// itself when it is one, else the number a string starts with (0 when it
+// starts with none).
+func lenientNumber(v interface{}) float64 {
+	if f, ok := toFloat64(v); ok {
+		return f
+	}
+	s, _ := toString(v)
+	prefix := numericPrefixRe.FindString(strings.TrimLeft(s, " \t\n\r"))
+	f, _ := strconv.ParseFloat(prefix, 64)
+	return f
+}
+
+// clipInt64 rounds f half away from zero into the int64 range.
+func clipInt64(f float64) int64 {
+	switch {
+	case math.IsNaN(f):
+		return 0
+	case f <= minInt64Float:
+		return math.MinInt64
+	case f >= maxInt64Bound:
+		return math.MaxInt64
+	}
+	return int64(math.Round(f))
+}
+
+// lenientColumnValue is the value a non-strict write stores in col for v,
+// which failed the column's type check; ok is false when MySQL fails
+// even then (invalid JSON).
+func lenientColumnValue(col *ColumnDef, v interface{}) (interface{}, bool) {
+	switch col.Type {
+	case "INTEGER", "BOOLEAN":
+		v = clipInt64(lenientNumber(v))
+	case "REAL":
+		f := lenientNumber(v)
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			f = 0
+		}
+		v = f
+	case "JSON":
+		return nil, false
+	case "TEXT":
+		if members := setValues(col.SQLType); members != nil && isNumberValue(v) {
+			// Bits past the members are dropped.
+			n := clipInt64(lenientNumber(v)) & (int64(1)<<uint(len(members)) - 1)
+			v, _ = setValueForNumber(members, n)
+		}
+	}
+	if col.SQLType == "" {
+		return v, true
+	}
+	out, err := declaredLimitsFor(col.SQLType).apply(v)
+	if err == nil {
+		return out, true
+	}
+	return declaredLimitsFor(col.SQLType).lenient(v), true
+}
+
+// lenient is the value nearest to v that the limits accept: the range's
+// end, the DECIMAL's largest value, the first maxChars characters, or a
+// zero date.
+func (l *declaredLimits) lenient(v interface{}) interface{} {
+	switch {
+	case l.temporal == temporalDate:
+		return "0000-00-00"
+	case l.temporal != temporalNone:
+		return "0000-00-00 00:00:00"
+	case l.isYear:
+		if n := clipInt64(lenientNumber(v)); n > 2155 {
+			return int64(2155)
+		}
+		return int64(0)
+	case l.hasRange:
+		n := clipInt64(lenientNumber(v))
+		if n < l.minInt {
+			n = l.minInt
+		} else if n > l.maxInt {
+			n = l.maxInt
+		}
+		return n
+	case l.isDecimal:
+		limit := l.maxAbs - math.Pow(10, -float64(l.scale))
+		f := lenientNumber(v)
+		if f > limit {
+			return limit
+		}
+		if f < -limit {
+			return -limit
+		}
+		r, err := roundDecimal(f, l.scale)
+		if err != nil {
+			return float64(0)
+		}
+		return r
+	case l.maxChars > 0:
+		if s, ok := v.(string); ok && utf8.RuneCountInString(s) > l.maxChars {
+			return string([]rune(s)[:l.maxChars])
+		}
+	}
+	return v
+}
+
+// lenientImpliedCheck repairs a value that fails only the check its type
+// implies (outside an ENUM: ”; below an UNSIGNED column's 0: 0) when
+// writes are non-strict, reporting whether it did.
+func lenientImpliedCheck(table *TableDef, row []interface{}, col ColumnDef) bool {
+	if lenient, _ := lenientWrite(); !lenient || DeclaredCheck(col) != "" {
+		return false
+	}
+	i := table.GetColumnIndex(col.Name)
+	if i < 0 || i >= len(row) {
+		return false
+	}
+	upper := strings.ToUpper(col.SQLType)
+	switch {
+	case strings.HasPrefix(upper, "ENUM"):
+		row[i] = ""
+	case strings.Contains(upper, "UNSIGNED"):
+		row[i] = int64(0)
+	default:
+		return false
+	}
+	return true
+}

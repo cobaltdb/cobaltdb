@@ -597,6 +597,13 @@ func (p *Parser) parseSubquerySelect() (*SelectStmt, error) {
 	if err != nil {
 		return nil, err
 	}
+	return p.wrapSetOpSource(sel)
+}
+
+// wrapSetOpSource returns sel, or when a set operation follows it (an
+// INSERT source `SELECT ... UNION SELECT ...`), the set operation as
+// SELECT * FROM (set operation).
+func (p *Parser) wrapSetOpSource(sel *SelectStmt) (*SelectStmt, error) {
 	switch p.current().Type {
 	case TokenUnion, TokenIntersect, TokenExcept:
 	default:
@@ -1164,8 +1171,9 @@ func (p *Parser) parseInsertTargetAndSource(stmt *InsertStmt, requireInto bool) 
 	}
 	stmt.Table = table.Literal
 
-	// Optional column list
-	if p.current().Type == TokenLParen {
+	// Optional column list (not a parenthesized source query:
+	// INSERT INTO t (SELECT ...)).
+	if p.current().Type == TokenLParen && !p.isParenthesizedQuery() {
 		// Peek ahead to see if this is a column list or a subquery
 		// Column list: (col1, col2, ...)
 		// Subquery after column list: (col1, col2) SELECT ...
@@ -1215,10 +1223,30 @@ func (p *Parser) parseInsertTargetAndSource(stmt *InsertStmt, requireInto bool) 
 		return stmt, nil
 	}
 
+	// INSERT INTO ... (SELECT ...): a parenthesized source query
+	// (PrestaShop writes INSERT INTO t (a, b) (SELECT ...)).
+	if p.isParenthesizedQuery() {
+		selectStmt, err := p.parseParenthesizedQuery()
+		if err != nil {
+			return nil, err
+		}
+		if selectStmt, err = p.wrapSetOpSource(selectStmt); err != nil {
+			return nil, err
+		}
+		stmt.Select = selectStmt
+		if err := p.parseInsertTail(stmt); err != nil {
+			return nil, err
+		}
+		return stmt, nil
+	}
+
 	// INSERT INTO ... SELECT ...
 	if p.current().Type == TokenSelect {
 		selectStmt, err := p.parseSelect()
 		if err != nil {
+			return nil, err
+		}
+		if selectStmt, err = p.wrapSetOpSource(selectStmt); err != nil {
 			return nil, err
 		}
 		stmt.Select = selectStmt

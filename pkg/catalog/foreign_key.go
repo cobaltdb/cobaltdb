@@ -1092,7 +1092,7 @@ func (fke *ForeignKeyEnforcer) validateActionRow(tableName, selfKey string, tabl
 		return err
 	}
 	for i, col := range table.Columns {
-		if col.NotNull && i < len(row) && row[i] == nil {
+		if col.NotNull && i < len(row) && row[i] == nil && !nullToImplicitDefault(table, row, i) {
 			return fmt.Errorf("NOT NULL constraint failed: column '%s' cannot be null", col.Name)
 		}
 	}

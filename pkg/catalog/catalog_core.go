@@ -2072,6 +2072,13 @@ func resolvePositionalRefs(stmt *query.SelectStmt) *query.SelectStmt {
 					}
 				}
 			}
+			if len(stmt.Joins) > 0 {
+				if col := selectColumnNamed(stmt, gb); col != nil {
+					newGroupBy[i] = col
+					modified = true
+					continue
+				}
+			}
 			newGroupBy[i] = gb
 		}
 	}
@@ -2127,6 +2134,40 @@ func resolvePositionalRefs(stmt *query.SelectStmt) *query.SelectStmt {
 		result.OrderBy = newOrderBy
 	}
 	return &result
+}
+
+// selectColumnNamed returns the qualified column reference of the SELECT
+// list that an unqualified GROUP BY name in a join means, or nil. MySQL
+// finds a GROUP BY name among the select items too, so `SELECT ag.id ...
+// FROM pa JOIN ag ... GROUP BY id` groups by ag.id although both tables
+// have an id column (PrestaShop's product page); the engine failed with
+// "ambiguous column name".
+func selectColumnNamed(stmt *query.SelectStmt, gb query.Expression) query.Expression {
+	id, ok := gb.(*query.Identifier)
+	if !ok || strings.Contains(id.Name, ".") {
+		return nil
+	}
+	var found *query.QualifiedIdentifier
+	for _, col := range stmt.Columns {
+		if ae, ok := col.(*query.AliasExpr); ok {
+			if !strings.EqualFold(ae.Alias, id.Name) {
+				continue
+			}
+			col = ae.Expr
+		}
+		q, ok := col.(*query.QualifiedIdentifier)
+		if !ok || !strings.EqualFold(q.Column, id.Name) {
+			continue
+		}
+		if found != nil && !(strings.EqualFold(found.Table, q.Table)) {
+			return nil // two different columns of that name
+		}
+		found = q
+	}
+	if found == nil {
+		return nil
+	}
+	return found
 }
 
 // selectAliases maps each lower-cased SELECT alias to its expression.

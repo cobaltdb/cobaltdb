@@ -19,7 +19,8 @@ import (
 // COLUMN was replayed in the old column layout, the rows of a dropped
 // table came back in a new table of the same name, and materialized views
 // (like triggers, procedures, policies and full-text and vector indexes)
-// created since the last checkpoint were gone.
+// created since the last checkpoint were gone; and that the row ids of a
+// table without a primary key restarted below the replayed rows.
 func TestCrashRecoveryMatchesCleanShutdown(t *testing.T) {
 	runCrashScenarios(t, func() *engine.Options {
 		return &engine.Options{CoreStorage: engine.CoreStorage{SyncMode: engine.SyncFull}}
@@ -63,6 +64,14 @@ func runCrashScenarios(t *testing.T, opts func() *engine.Options) {
 			setup:  []string{"CREATE TABLE a (id INT PRIMARY KEY AUTO_INCREMENT, v TEXT)", "INSERT INTO a (v) VALUES ('x')"},
 			after:  []string{"INSERT INTO a (v) VALUES ('y'), ('z')", "DELETE FROM a WHERE v = 'z'"},
 			checks: []string{"SELECT id, v FROM a ORDER BY id", "INSERT INTO a (v) VALUES ('w')", "SELECT id, v FROM a ORDER BY id"},
+		},
+		"keyless": {
+			// Row ids of a table without a primary key come from the
+			// AUTO_INCREMENT counter too; after a crash it lagged the
+			// replayed rows and the next INSERT was a duplicate key.
+			setup:  []string{"CREATE TABLE kl (x INT, y TEXT)", "INSERT INTO kl VALUES (1, 'a')"},
+			after:  []string{"INSERT INTO kl VALUES (2, 'b'), (3, 'c')"},
+			checks: []string{"INSERT INTO kl VALUES (4, 'd')", "SELECT x, y FROM kl ORDER BY x"},
 		},
 		"trigger": {
 			setup: []string{"CREATE TABLE t (id INT PRIMARY KEY, v INT)", "CREATE TABLE lg (id INT PRIMARY KEY AUTO_INCREMENT, m TEXT)",

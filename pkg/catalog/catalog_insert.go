@@ -567,7 +567,7 @@ func (c *Catalog) validateInsertRowSnapshot(table *TableDef, tree btree.TreeStor
 		return key, false, err
 	}
 	for i, col := range table.Columns {
-		if col.NotNull && !col.AutoIncrement && rowValues[i] == nil {
+		if col.NotNull && !col.AutoIncrement && rowValues[i] == nil && !nullToImplicitDefault(table, rowValues, i) {
 			return key, false, fmt.Errorf("NOT NULL constraint failed: column '%s' cannot be null", col.Name)
 		}
 	}
@@ -1532,10 +1532,14 @@ func (c *Catalog) buildInsertRow(table *TableDef, insertColIndices []int, insert
 	// triggers the check is left to row validation: SET NEW.col may give
 	// the column its value. A primary key column is left out too: an
 	// omitted INTEGER PRIMARY KEY gets a generated key, as in SQLite.
+	var omittedNoDefault []int // non-strict: these get implicit defaults
 	if checkDefaults {
 		for i, col := range table.Columns {
 			if !supplied[i] && col.NotNull && !col.AutoIncrement && !col.PrimaryKey && col.defaultExpr == nil && col.generatedExpr == nil {
-				return &ErrNoDefaultValue{Column: col.Name}
+				if lenient, _ := lenientWrite(); !lenient {
+					return &ErrNoDefaultValue{Column: col.Name}
+				}
+				omittedNoDefault = append(omittedNoDefault, i)
 			}
 		}
 	}
@@ -1555,6 +1559,9 @@ func (c *Catalog) buildInsertRow(table *TableDef, insertColIndices []int, insert
 			}
 			rowValues[i] = hexForColumn(col.defaultExpr, &table.Columns[i], defVal)
 		}
+	}
+	for _, i := range omittedNoDefault {
+		rowValues[i] = lenientImplicitDefault(&table.Columns[i])
 	}
 
 	// Overlay explicit insert values.
@@ -1617,7 +1624,7 @@ func (c *Catalog) validateInsertRow(table *TableDef, tree btree.TreeStore, stmt 
 	}
 	// Check NOT NULL constraints
 	for i, col := range table.Columns {
-		if col.NotNull && !col.AutoIncrement && rowValues[i] == nil {
+		if col.NotNull && !col.AutoIncrement && rowValues[i] == nil && !nullToImplicitDefault(table, rowValues, i) {
 			return key, false, fmt.Errorf("NOT NULL constraint failed: column '%s' cannot be null", col.Name)
 		}
 	}
@@ -2748,7 +2755,7 @@ func (c *Catalog) validateRowAgainstConstraints(table *TableDef, rowValues []int
 	}
 	// NOT NULL — column-level.
 	for i, col := range table.Columns {
-		if col.NotNull && i < len(rowValues) && rowValues[i] == nil {
+		if col.NotNull && i < len(rowValues) && rowValues[i] == nil && !nullToImplicitDefault(table, rowValues, i) {
 			return fmt.Errorf("NOT NULL constraint failed: column '%s' cannot be null", col.Name)
 		}
 	}
@@ -2776,7 +2783,7 @@ func (c *Catalog) validateRowNonFKConstraints(table *TableDef, rowValues []inter
 	}
 	// NOT NULL — column-level.
 	for i, col := range table.Columns {
-		if col.NotNull && i < len(rowValues) && rowValues[i] == nil {
+		if col.NotNull && i < len(rowValues) && rowValues[i] == nil && !nullToImplicitDefault(table, rowValues, i) {
 			return fmt.Errorf("NOT NULL constraint failed: column '%s' cannot be null", col.Name)
 		}
 	}
@@ -2813,6 +2820,9 @@ func (c *Catalog) checkRowConstraints(table *TableDef, rowValues []interface{}, 
 			return fmt.Errorf("CHECK constraint failed: %w", err)
 		}
 		if result != nil && !toBool(result) {
+			if lenientImpliedCheck(table, rowValues, col) {
+				continue
+			}
 			err := columnCheckError(col)
 			if strings.HasPrefix(err.Error(), "CHECK constraint failed") {
 				return &CheckError{Name: checkConstraintName(table, col.Name, -1), msg: err.Error()}
@@ -3065,8 +3075,18 @@ func (c *Catalog) autoIncrementPlaceholder(v interface{}) bool {
 	if v == nil {
 		return true
 	}
-	if _, isString := v.(string); isString {
-		return false
+	if str, isString := v.(string); isString {
+		// '0' is 0, as MySQL converts it; without strict mode any string
+		// is its leading number ('' and 'abc' are 0: PrestaShop inserts
+		// '' ids).
+		if c.zeroAutoIncrementKept() {
+			return false
+		}
+		if lenient, _ := lenientWrite(); lenient {
+			return lenientNumber(str) == 0
+		}
+		f, err := strconv.ParseFloat(strings.TrimSpace(str), 64)
+		return err == nil && f == 0
 	}
 	f, ok := toFloat64(v)
 	return ok && f == 0 && !c.zeroAutoIncrementKept()
