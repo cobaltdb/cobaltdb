@@ -728,8 +728,16 @@ func (ctx *EvalContext) EvalUnaryExpr(val interface{}, op query.TokenType) (inte
 			return n, nil
 		}
 		// A string negates as its leading number, as in arithmetic:
-		// -'3abc' is -3, -'x' is -0 (MySQL; it was an error).
-		if n, ok := negateNumber(arithmeticOperand(val)); ok {
+		// -'3abc' is -3, -'x' is -0 (MySQL; it was an error). The result
+		// is a DOUBLE, as MySQL reads a string in a number context, so
+		// -'x' is the negative zero MySQL prints as -0.
+		operand := arithmeticOperand(val)
+		if isStringValue(val) {
+			if f, ok := toFloat64(operand); ok {
+				return -f, nil
+			}
+		}
+		if n, ok := negateNumber(operand); ok {
 			return n, nil
 		}
 		return nil, fmt.Errorf("cannot negate non-numeric value")
@@ -3083,6 +3091,11 @@ func evaluateWhere(c *Catalog, row []interface{}, columns []ColumnDef, where que
 	if h, ok := query.IsHexLiteral(where); ok {
 		result = h.HexNumber() // WHERE 0x41: the literal's number
 	}
+	if col := whereColumnRef(where, columns); col != nil && strings.EqualFold(col.Type, "JSON") {
+		if t, ok := query.JSONDocumentConditionValue(result); ok {
+			return t != 0, nil // WHERE j: a JSON document is true unless the number 0
+		}
+	}
 
 	// Convert result to boolean
 	// Note: result can be nil for IS NULL expressions - this is handled below
@@ -3431,4 +3444,35 @@ func absNumber(v interface{}) (interface{}, bool) {
 		return f, true
 	}
 	return negateNumber(v)
+}
+
+// isStringValue reports whether v is a character string (or scanned
+// text), as opposed to a number, boolean or time.
+func isStringValue(v interface{}) bool {
+	switch v.(type) {
+	case string, StringBox, *string, []byte:
+		return true
+	}
+	return false
+}
+
+// whereColumnRef is the column a bare column reference used as a whole
+// WHERE names, or nil.
+func whereColumnRef(where query.Expression, columns []ColumnDef) *ColumnDef {
+	var table, name string
+	switch x := where.(type) {
+	case *query.Identifier:
+		name = x.Name
+	case *query.QualifiedIdentifier:
+		table, name = x.Table, x.Column
+	default:
+		return nil
+	}
+	for i := range columns {
+		c := &columns[i]
+		if strings.EqualFold(c.Name, name) && (table == "" || c.sourceTbl == "" || strings.EqualFold(c.sourceTbl, table)) {
+			return c
+		}
+	}
+	return nil
 }

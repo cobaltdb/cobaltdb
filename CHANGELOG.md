@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Negated strings are doubles; WHERE on a JSON column.** `-s` of a
+  string is a DOUBLE, as MySQL reads a string in a number context
+  (`-'abc'` is `-0`, `-'3x'` is `-3`); it was an integer. A JSON column
+  used as a whole WHERE is true unless its value is the number 0 (JSON
+  `false` is true), as in MySQL.
+
 - **JSON columns store MySQL's canonical form.** A value written to a
   JSON column is normalized as MySQL normalizes it: object keys ordered
   by length then bytes, the last of duplicate keys kept, `", "`/`": "`

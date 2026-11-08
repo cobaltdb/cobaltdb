@@ -283,3 +283,9 @@ func CompareJSONOperands(a, b interface{}, kind int) (int, bool) {
 	c, _ := compareJSONValues(ja, jb)
 	return c, true
 }
+
+// JSONDocumentConditionValue is the truth value of a JSON document (a
+// JSON column's value) used as a condition: true unless the number 0.
+func JSONDocumentConditionValue(v interface{}) (int64, bool) {
+	return jsonConditionValueKind(1, v)
+}

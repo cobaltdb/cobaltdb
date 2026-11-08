@@ -23,7 +23,7 @@ func TestXorCTEUnionStringNegation(t *testing.T) {
 		{"WITH c AS (SELECT 1 v UNION ALL SELECT 3) SELECT v FROM c UNION SELECT 2 ORDER BY v DESC", "3|2|1"},
 		{"WITH c AS (SELECT 1 v) SELECT v FROM c UNION ALL SELECT v + 1 FROM c", "1|2"},
 		{"SELECT 1 XOR 0, 1 XOR 1, NULL XOR 1, 0 XOR 0, 2 XOR 3, 1 XOR 1 XOR 1, (1 = 1) XOR (2 = 3)", "1 0 <nil> 0 0 1 1"},
-		{"SELECT -'x', -'3abc', -'2.5', - - '7', -'1e2x'", "0 -3 -2.5 7 -100"},
+		{"SELECT -'x', -'3abc', -'2.5', - - '7', -'1e2x'", "-0 -3 -2.5 7 -100"},
 	} {
 		rows, err := db.Query(ctx, c.sql)
 		if err != nil {
