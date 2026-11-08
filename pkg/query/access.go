@@ -55,7 +55,21 @@ func RequiredTableAccess(stmt Statement) (checks []TableAccess, adminOnly, table
 		add(s.Table, "UPDATE")
 		reads(s)
 	case *DeleteStmt:
-		add(s.Table, "DELETE")
+		if s.KeepFrom {
+			add(s.Table, "SELECT") // joined, not deleted from
+		} else {
+			add(s.Table, "DELETE")
+		}
+		// Every other target of a multi-table DELETE (a name or an alias
+		// of a joined table) is deleted from too; it used to be checked
+		// for reading only.
+		for _, target := range s.ExtraTargets {
+			for _, ref := range s.Using {
+				if ref != nil && (strings.EqualFold(ref.Alias, target) || (ref.Alias == "" && strings.EqualFold(ref.Name, target))) {
+					add(ref.Name, "DELETE")
+				}
+			}
+		}
 		reads(s)
 	case *CreateTableStmt:
 		add(s.Table, "CREATE")

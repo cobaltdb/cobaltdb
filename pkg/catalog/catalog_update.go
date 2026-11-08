@@ -1228,16 +1228,20 @@ func (c *Catalog) joinedUpdateAsSingle(tableName string, table *TableDef, offset
 }
 
 func (c *Catalog) deleteWithUsingLocked(ctx context.Context, stmt *query.DeleteStmt, args []interface{}) (int64, int64, error) {
-	single, err := c.joinedDeleteAsSingle(stmt, args)
-	if err != nil {
-		return 0, 0, err
+	var singles []*query.DeleteStmt
+	if !stmt.KeepFrom {
+		single, err := c.joinedDeleteAsSingle(stmt, args)
+		if err != nil {
+			return 0, 0, err
+		}
+		if len(stmt.ExtraTargets) == 0 {
+			return c.deleteLocked(ctx, single, args)
+		}
+		singles = append(singles, single)
 	}
-	if len(stmt.ExtraTargets) == 0 {
-		return c.deleteLocked(ctx, single, args)
-	}
-	// DELETE a, b FROM a JOIN b ...: every target's rows are found by the
-	// join before any of them is deleted.
-	singles := []*query.DeleteStmt{single}
+	// DELETE a, b FROM a JOIN b ... (and DELETE b FROM a, b ..., which
+	// keeps a): every target's rows are found by the join before any of
+	// them is deleted.
 	for _, target := range stmt.ExtraTargets {
 		ref := deleteTargetRef(stmt, target)
 		if ref == nil {

@@ -684,6 +684,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **Comma joins built the cartesian product.** `FROM p, i, h WHERE
+  p.itemid = i.itemid AND i.hostid = h.hostid` joined every row with every
+  row before the WHERE filtered them: three tables of 2,000 rows failed
+  with the 10,000,000 intermediate-row limit, and Zabbix's configuration
+  sync took the server past 3 GB of memory. The WHERE conjuncts a join
+  without a condition of its own (comma list, CROSS JOIN, JOIN without ON)
+  can evaluate are now copied into its condition, as MySQL's optimizer
+  uses them, so indexed and hash joins serve the query
+  (`whereConditionsIntoJoins`). Only conjuncts that cannot fail are copied
+  (comparisons, IS NULL, IN lists, BETWEEN and LIKE over qualified columns
+  of the tables joined so far, with AND/OR/NOT): the join evaluates them on
+  row pairs the WHERE never sees. Statements with RIGHT or FULL joins are
+  left alone.
+- **An empty table or index held ~2 MB of memory.** Each of a tree's 256
+  shards made its maps with room for 64 entries; Zabbix's schema (~200
+  tables, ~600 indexes) took 1.4 GB before its first row. Shard maps now
+  grow on use (62 KB per empty tree).
+- `DELETE b FROM a, b WHERE ...`: a DELETE target other than the first
+  FROM table was a parse error. The targets may name any table of the FROM
+  list (`DeleteStmt.KeepFrom` when the first is only joined); a target
+  missing from it is MySQL's 1109 "Unknown table 't' in MULTI DELETE".
+
 - **A crash after a transaction of more than 100,000 rows made the
   database unopenable.** WAL recovery buffers a transaction's records until
   its commit record. Past 100,000 pending records (or 256 MiB) it declared
@@ -1868,6 +1890,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `<data>/users.json`; per-table authorization on both protocols.
 
 ### Security
+
+- A multi-table `DELETE a, b FROM a JOIN b ...` checked only `a` for the
+  DELETE privilege; the other targets were checked for SELECT, so a user
+  allowed to read `b` could delete its rows. Every target now needs DELETE
+  (`query.RequiredTableAccess`).
 
 - `information_schema` and the SHOW statements built on it (SHOW TABLES,
   SHOW TABLE STATUS, SHOW FULL COLUMNS, ...) listed every table's and

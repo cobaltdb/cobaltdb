@@ -1271,6 +1271,14 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`bindReadOnlySubqueryCache`, SELECT), and dropped when the
   transaction, its undo log (direct writes) or a savepoint rollback
   changes what it describes (`adhocIndex.current`).
+  Comma and ON-less joins get the WHERE conjuncts they can evaluate as
+  join conditions (`whereConditionsIntoJoins`, `catalog_join_where.go`, in
+  `selectLockedInternal`; only joins without their own condition, only
+  conjuncts that cannot fail - comparisons, IS NULL, IN lists, BETWEEN,
+  LIKE over qualified columns of the tables joined so far, with
+  AND/OR/NOT - since the join evaluates them on pairs the WHERE never
+  sees; no RIGHT/FULL joins in the statement): without it `FROM a, b, c
+  WHERE ...` built the cartesian product.
   Joins (`catalog_join_index.go`): the main table's rows come from its
   indexes when the WHERE allows (`joinMainRowsByIndex`), or, in a
   statement of inner joins only, through an inner-joined table the WHERE
@@ -1330,7 +1338,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   sort large results in parallel runs (`sortPairs`,
   `pkg/btree/scan_buffers.go`).
   Any new code path that adds or removes a key in a shard must update
-  `sortedKeys` under the shard lock, or range scans miss rows.
+  `sortedKeys` under the shard lock, or range scans miss rows. Shard maps
+  are made without size hints: 256 shards x 64-entry maps made an empty
+  tree ~2 MB (`TestEmptyTreesAreSmall`).
 - **LOAD DATA** (`pkg/engine/load_data.go`, parsed in
   `pkg/query/load_data.go`) — the content comes from the client for LOCAL
   over the MySQL protocol (`handleLoadDataLocal`, 0xFB request,
@@ -1439,7 +1449,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   A multi-table UPDATE (`SetClause.Table` names another joined table) and
   DELETE (`DeleteStmt.ExtraTargets`) build one single-table statement per
   table from the same join result (`joinedUpdateAsSingle`,
-  `joinedDeleteFor`) before running any of them.
+  `joinedDeleteFor`) before running any of them. The targets may name
+  any FROM table; when the first FROM table is only joined
+  (`DELETE b FROM a, b`), `DeleteStmt.KeepFrom` is set and only
+  `ExtraTargets` are deleted from. Every target needs the DELETE privilege
+  (`query.RequiredTableAccess`).
   Never write rows from a join path directly: the single-table paths own
   buffering, undo, constraints, triggers and RLS.
 - **Objects that depend on a table by name** — triggers, RLS state and

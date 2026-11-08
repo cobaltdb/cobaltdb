@@ -484,6 +484,9 @@ type DeleteStmt struct {
 	// ExtraTargets are the other tables (names or aliases) of a multi-table
 	// DELETE a, b FROM a JOIN b ...: their joined rows are deleted too.
 	ExtraTargets []string
+	// KeepFrom marks a multi-table DELETE whose first FROM table (Table) is
+	// not a target: DELETE b FROM a, b ... deletes only ExtraTargets' rows.
+	KeepFrom bool
 }
 
 func (s *DeleteStmt) nodeType() string { return "DeleteStmt" }

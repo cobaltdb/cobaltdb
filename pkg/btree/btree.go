@@ -391,9 +391,12 @@ func NewBTreeWithLimit(pool *storage.BufferPool, limit int64) (*BTree, error) {
 	atomic.StoreInt64(&t.memoryLimit, limit)
 	t.lruOn.Store(limit > 0)
 	for i := range t.shards {
-		t.shards[i].data = make(map[string][]byte, 64)
+		// No size hints: 256 shards with room for 64 entries each made
+		// an empty tree ~2 MB, and a schema of 800 tables and indexes
+		// 1.4 GB (TestEmptyTreesAreSmall).
+		t.shards[i].data = make(map[string][]byte)
 		t.shards[i].evicted = make(map[string]bool)
-		t.shards[i].lruMap = make(map[string]*lruEntry, 64)
+		t.shards[i].lruMap = make(map[string]*lruEntry)
 	}
 	return t, nil
 }
@@ -426,9 +429,12 @@ func OpenBTreeWithLimitStrict(pool *storage.BufferPool, rootPageID uint32, limit
 	atomic.StoreInt64(&t.memoryLimit, limit)
 	t.lruOn.Store(limit > 0)
 	for i := range t.shards {
-		t.shards[i].data = make(map[string][]byte, 64)
+		// No size hints: 256 shards with room for 64 entries each made
+		// an empty tree ~2 MB, and a schema of 800 tables and indexes
+		// 1.4 GB (TestEmptyTreesAreSmall).
+		t.shards[i].data = make(map[string][]byte)
 		t.shards[i].evicted = make(map[string]bool)
-		t.shards[i].lruMap = make(map[string]*lruEntry, 64)
+		t.shards[i].lruMap = make(map[string]*lruEntry)
 	}
 	if err := t.loadFromPages(); err != nil {
 		t.loadErr = err

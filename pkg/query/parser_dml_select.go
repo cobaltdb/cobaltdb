@@ -1878,11 +1878,52 @@ func (p *Parser) parseMySQLTargetedDelete(stmt *DeleteStmt) (*DeleteStmt, error)
 	if err != nil {
 		return nil, err
 	}
-	if !strings.EqualFold(fromTable.Name, targetName) && !strings.EqualFold(fromTable.Alias, targetName) {
-		return nil, fmt.Errorf("DELETE target %q does not match FROM table %q", targetName, fromTable.Name)
-	}
 	stmt.Table = fromTable.Name
 	stmt.Alias = fromTable.Alias
+	// The targets may name any table of the FROM list (DELETE b FROM a, b
+	// WHERE ...); a first FROM table that is not one is kept (KeepFrom).
+	targets := append([]string{targetName}, stmt.ExtraTargets...)
+	stmt.ExtraTargets = nil
+	defer func() {
+		if stmt == nil {
+			return
+		}
+		matchesFrom := func(name string) bool {
+			if fromTable.Alias != "" {
+				return strings.EqualFold(fromTable.Alias, name)
+			}
+			return strings.EqualFold(fromTable.Name, name)
+		}
+		main := -1
+		for i, t := range targets {
+			if matchesFrom(t) {
+				main = i
+				break
+			}
+		}
+		for i, t := range targets {
+			if i != main {
+				stmt.ExtraTargets = append(stmt.ExtraTargets, t)
+			}
+		}
+		stmt.KeepFrom = main < 0
+	}()
+	// checkTargets is MySQL's 1109: every target must name a table of the
+	// FROM list (by its alias when it has one).
+	checkTargets := func() error {
+		for _, t := range targets {
+			found := strings.EqualFold(fromTable.Alias, t) || (fromTable.Alias == "" && strings.EqualFold(fromTable.Name, t))
+			for _, ref := range stmt.Using {
+				if ref != nil && (strings.EqualFold(ref.Alias, t) || (ref.Alias == "" && strings.EqualFold(ref.Name, t))) {
+					found = true
+				}
+			}
+			if !found {
+				return fmt.Errorf("Unknown table '%s' in MULTI DELETE", t) //nolint:staticcheck // MySQL's message (1109)
+			}
+		}
+		return nil
+	}
 
 	var joinWhere Expression
 	for p.match(TokenComma) {
@@ -1899,6 +1940,9 @@ func (p *Parser) parseMySQLTargetedDelete(stmt *DeleteStmt) (*DeleteStmt, error)
 		}
 		stmt.Using = append(stmt.Using, join.Table)
 		stmt.Joins = append(stmt.Joins, join)
+	}
+	if err := checkTargets(); err != nil {
+		return nil, err
 	}
 
 	if p.match(TokenWhere) {

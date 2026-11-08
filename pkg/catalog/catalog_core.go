@@ -1193,6 +1193,7 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 		return nil, nil, err
 	}
 	stmt = havingAsRowFilter(stmt)
+	stmt = whereConditionsIntoJoins(stmt)
 	stmt = cat.expandInvisibleStars(stmt)
 	stmt = cat.enumAggregatesAsNumbers(stmt)
 

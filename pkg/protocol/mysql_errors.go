@@ -35,6 +35,7 @@ var mysqlSQLStates = map[uint16]string{
 	1061: "42000", // ER_DUP_KEYNAME
 	1062: "23000", // ER_DUP_ENTRY
 	1064: "42000", // ER_PARSE_ERROR
+	1109: "42S02", // ER_UNKNOWN_TABLE (MULTI DELETE)
 	1353: "HY000", // ER_VIEW_WRONG_LIST
 	1065: "42000", // ER_EMPTY_QUERY
 	1091: "42000", // ER_CANT_DROP_FIELD_OR_KEY
@@ -150,6 +151,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1008
 	case errors.Is(err, catalog.ErrTableExists):
 		return 1050
+	case has("in multi delete"): // a DELETE target missing from FROM
+		return 1109
 	case strings.HasPrefix(msg, "unknown table '"):
 		return 1051
 	case errors.Is(err, catalog.ErrTableNotFound), has("table not found"),
@@ -314,6 +317,10 @@ var (
 // people search for MySQL's wording; drivers read the code.
 func mysqlStandardMessage(code uint16, msg, db string) string {
 	switch code {
+	case 1109:
+		if i := strings.Index(msg, "Unknown table '"); i > 0 {
+			return msg[i:] // without the parser's "parse error: " prefix
+		}
 	case 1054:
 		if m := unknownColumn.FindStringSubmatch(msg); m != nil {
 			col := m[1]
