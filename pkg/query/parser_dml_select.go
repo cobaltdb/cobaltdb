@@ -1110,20 +1110,28 @@ func isMySQLReplaceModifier(tok Token) bool {
 	}
 }
 
-func (p *Parser) consumeMySQLUpdateModifiers() {
-	for isMySQLUpdateModifier(p.current()) {
+// consumeMySQLUpdateModifiers skips LOW_PRIORITY and IGNORE, reporting
+// IGNORE.
+func (p *Parser) consumeMySQLUpdateModifiers() (ignore bool) {
+	for isMySQLUpdateModifier(p.current()) || p.current().Type == TokenIgnore {
+		ignore = ignore || p.current().Type == TokenIgnore
 		p.advance()
 	}
+	return ignore
 }
 
 func isMySQLUpdateModifier(tok Token) bool {
 	return toUpperFast(tok.Literal) == "LOW_PRIORITY"
 }
 
-func (p *Parser) consumeMySQLDeleteModifiers() {
-	for isMySQLDeleteModifier(p.current()) {
+// consumeMySQLDeleteModifiers skips LOW_PRIORITY, QUICK and IGNORE,
+// reporting IGNORE.
+func (p *Parser) consumeMySQLDeleteModifiers() (ignore bool) {
+	for isMySQLDeleteModifier(p.current()) || p.current().Type == TokenIgnore {
+		ignore = ignore || p.current().Type == TokenIgnore
 		p.advance()
 	}
+	return ignore
 }
 
 func isMySQLDeleteModifier(tok Token) bool {
@@ -1468,7 +1476,7 @@ func (p *Parser) parseReturningClause() ([]Expression, error) {
 func (p *Parser) parseUpdate() (*UpdateStmt, error) {
 	stmt := &UpdateStmt{}
 	p.advance() // consume UPDATE
-	p.consumeMySQLUpdateModifiers()
+	stmt.Ignore = p.consumeMySQLUpdateModifiers()
 
 	tableRef, err := p.parseTableRef()
 	if err != nil {
@@ -1718,7 +1726,7 @@ func (p *Parser) parseTruncate() (Statement, error) {
 func (p *Parser) parseDelete() (*DeleteStmt, error) {
 	stmt := &DeleteStmt{}
 	p.advance() // consume DELETE
-	p.consumeMySQLDeleteModifiers()
+	stmt.Ignore = p.consumeMySQLDeleteModifiers()
 
 	if p.current().Type != TokenFrom {
 		return p.parseMySQLTargetedDelete(stmt)
@@ -1771,6 +1779,7 @@ func (p *Parser) parseDelete() (*DeleteStmt, error) {
 			stmt.Using = append(stmt.Using, join.Table)
 			stmt.Joins = append(stmt.Joins, join)
 		}
+		resolveDeleteUsingTarget(stmt)
 	}
 
 	// WHERE
@@ -2887,4 +2896,37 @@ func (p *Parser) parseTableStatement() (*SelectStmt, error) {
 		return nil, err
 	}
 	return stmt, nil
+}
+
+// resolveDeleteUsingTarget handles DELETE FROM t USING table_references,
+// where t names a table or alias of the references (MySQL's multi-table
+// syntax; Mattermost writes DELETE FROM tm USING ThreadMemberships AS tm
+// JOIN ...): the target becomes that table under its alias and leaves the
+// USING list, which keeps the other tables. It used to be looked up as a
+// table named tm.
+func resolveDeleteUsingTarget(stmt *DeleteStmt) {
+	if stmt.Alias != "" {
+		return
+	}
+	joined := map[*TableRef]bool{}
+	for _, j := range stmt.Joins {
+		if j != nil {
+			joined[j.Table] = true
+		}
+	}
+	for i, ref := range stmt.Using {
+		if ref == nil || joined[ref] || ref.Subquery != nil || ref.SubqueryStmt != nil {
+			continue
+		}
+		name := ref.Alias
+		if name == "" {
+			name = ref.Name
+		}
+		if !strings.EqualFold(name, stmt.Table) {
+			continue
+		}
+		stmt.Table, stmt.Alias = ref.Name, ref.Alias
+		stmt.Using = append(stmt.Using[:i:i], stmt.Using[i+1:]...)
+		return
+	}
 }

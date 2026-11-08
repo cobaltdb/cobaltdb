@@ -174,6 +174,13 @@ func valueToLiteral(v interface{}) query.Expression {
 		return &query.StringLiteral{Value: val}
 	case bool:
 		return &query.BooleanLiteral{Value: val}
+	case int64:
+		// Raw keeps the integer an integer when evaluated (an aggregate
+		// substituted into COALESCE(MAX(id), 0) came back as a float, which
+		// drivers refuse to scan into int64, and lost digits past 2^53).
+		return &query.NumberLiteral{Value: float64(val), Raw: strconv.FormatInt(val, 10)}
+	case int:
+		return &query.NumberLiteral{Value: float64(val), Raw: strconv.Itoa(val)}
 	default:
 		_ = val
 		return &query.NumberLiteral{Value: toNumber(v)}
@@ -190,14 +197,14 @@ func valueToExpr(val interface{}) query.Expression {
 	case float64:
 		return &query.NumberLiteral{Value: v}
 	case int:
-		return &query.NumberLiteral{Value: float64(v)}
+		return &query.NumberLiteral{Value: float64(v), Raw: strconv.Itoa(v)}
 	case int64:
-		return &query.NumberLiteral{Value: float64(v)}
+		return &query.NumberLiteral{Value: float64(v), Raw: strconv.FormatInt(v, 10)}
 	case bool:
 		if v {
-			return &query.NumberLiteral{Value: 1}
+			return &query.NumberLiteral{Value: 1, Raw: "1"}
 		}
-		return &query.NumberLiteral{Value: 0}
+		return &query.NumberLiteral{Value: 0, Raw: "0"}
 	default:
 		return &query.StringLiteral{Value: ValueToStringKey(v)}
 	}

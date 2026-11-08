@@ -430,7 +430,21 @@ func (db *DB) PrepareColumns(ctx context.Context, sql string, numParams int) (ro
 		probe.Offset = nil
 		stmt = &probe
 	}
-	return db.query(runCtx, sql, stmt, args)
+	rows, err = db.query(runCtx, sql, stmt, args)
+	if err != nil && numParams > 0 {
+		// A NULL parameter is not valid everywhere: a derived table's own
+		// LIMIT ? (Mattermost's post queries) failed the prepare with
+		// "LIMIT must be a non-negative integer". Only the columns are
+		// needed, so the probe runs again with zeros.
+		zeros := make([]interface{}, numParams)
+		for i := range zeros {
+			zeros[i] = int64(0)
+		}
+		if retry, retryErr := db.query(runCtx, sql, stmt, zeros); retryErr == nil {
+			return retry, nil
+		}
+	}
+	return rows, err
 }
 
 // prepareProbeKey marks the context of a PrepareColumns probe: functions

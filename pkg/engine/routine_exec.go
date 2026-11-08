@@ -50,6 +50,23 @@ type routineExec struct {
 	rows    *Rows // last result set (CALL from a query)
 	// affected sums the rows the body's statements changed.
 	affected int64
+	// userVars is the store a body's user variable assignments use (the
+	// session's; a per-run one without a session).
+	userVars query.UserVariables
+}
+
+// bind binds the body's deferred user variables (SELECT @n := ... in a
+// stored program) to the caller's store and substitutes the variables in
+// scope.
+func (r *routineExec) bind(stmt query.Statement) query.Statement {
+	if r.userVars == nil {
+		if sess := sessionFrom(r.ctx); sess != nil {
+			r.userVars = sess
+		} else {
+			r.userVars = &query.LocalUserVariables{}
+		}
+	}
+	return substituteParamsInStatement(query.BindUserVariables(stmt, r.userVars), r.values())
 }
 
 // Control flow, carried as errors through the statement lists.
@@ -134,7 +151,7 @@ func (r *routineExec) eval(e query.Expression) (interface{}, error) {
 		return nil, nil
 	}
 	sel := &query.SelectStmt{Columns: []query.Expression{e}}
-	stmt := substituteParamsInStatement(sel, r.values())
+	stmt := r.bind(sel)
 	rows, err := r.db.query(r.ctx, "", stmt, nil)
 	if err != nil {
 		return nil, err
@@ -320,7 +337,7 @@ func (r *routineExec) run(stmt query.Statement) error {
 		if c.open {
 			return fmt.Errorf("Cursor is already open") //nolint:staticcheck // MySQL's message (1325)
 		}
-		rows, err := r.db.query(r.ctx, "", substituteParamsInStatement(c.query, r.values()), nil)
+		rows, err := r.db.query(r.ctx, "", r.bind(c.query), nil)
 		if err != nil {
 			return err
 		}
@@ -519,7 +536,7 @@ func (r *routineExec) set(s *query.SetVarStmt) error {
 func (r *routineExec) selectInto(s *query.SelectStmt) error {
 	cp := *s
 	cp.Into = nil
-	rows, err := r.db.query(r.ctx, "", substituteParamsInStatement(&cp, r.values()), nil)
+	rows, err := r.db.query(r.ctx, "", r.bind(&cp), nil)
 	if err != nil {
 		return err
 	}
@@ -550,7 +567,7 @@ func (r *routineExec) assignRow(into []string, row []interface{}) error {
 
 // statement runs a plain SQL statement with the variables substituted.
 func (r *routineExec) statement(stmt query.Statement) error {
-	sub := substituteParamsInStatement(stmt, r.values())
+	sub := r.bind(stmt)
 	if r.capture && isProcedureResultStatement(stmt) {
 		rows, err := r.db.query(r.ctx, "", sub, nil)
 		if err != nil {

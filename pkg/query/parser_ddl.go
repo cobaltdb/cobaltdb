@@ -1040,6 +1040,7 @@ func (p *Parser) parseCreateIndex() (*CreateIndexStmt, error) {
 		return nil, err
 	}
 	stmt.Index = index.Literal
+	p.skipIndexOptions() // CREATE INDEX i USING BTREE ON t (...)
 
 	if _, err := p.expect(TokenOn); err != nil {
 		return nil, err
@@ -1065,6 +1066,7 @@ func (p *Parser) parseCreateIndex() (*CreateIndexStmt, error) {
 	if _, err := p.expect(TokenRParen); err != nil {
 		return nil, err
 	}
+	p.skipIndexOptions() // USING BTREE, COMMENT '...', VISIBLE, ALGORITHM=, LOCK=
 
 	return stmt, nil
 }
@@ -1251,6 +1253,16 @@ func (p *Parser) skipIndexOptions() {
 			p.match(TokenEq)
 			p.advance()
 		case isKeywordIdentifier(p.current(), "VISIBLE"), isKeywordIdentifier(p.current(), "INVISIBLE"):
+			p.advance()
+		case strings.EqualFold(p.current().Literal, "ALGORITHM") || strings.EqualFold(p.current().Literal, "LOCK"):
+			// Online DDL clauses of CREATE/DROP INDEX (ALGORITHM=INPLACE,
+			// LOCK=NONE; Mattermost's migrations write them): DDL here
+			// takes its own locks, so they are accepted and ignored.
+			if p.peek().Type != TokenEq && p.peek().Type != TokenIdentifier && !isWordToken(p.peek()) {
+				return
+			}
+			p.advance()
+			p.match(TokenEq)
 			p.advance()
 		default:
 			return
@@ -1925,6 +1937,7 @@ func (p *Parser) parseDropIndex() (*DropIndexStmt, error) {
 		}
 		stmt.Table = table.Literal
 	}
+	p.skipIndexOptions() // ALGORITHM=INPLACE, LOCK=NONE
 
 	return stmt, nil
 }
@@ -2335,11 +2348,17 @@ func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 
 func (p *Parser) parseAlterTableAddConstraint(stmt *AlterTableStmt) error {
 	p.advance() // consume CONSTRAINT
+	stmt.Action = "ADD_CONSTRAINT"
+	switch p.current().Type {
+	case TokenPrimary, TokenUnique, TokenForeign, TokenCheck:
+		// ADD CONSTRAINT UNIQUE KEY name (...): the symbol is optional in
+		// MySQL (Mattermost's migrations leave it out).
+		return p.parseAlterConstraintBody(stmt)
+	}
 	constraintName := p.current()
 	if constraintName.Type != TokenIdentifier && (constraintName.Literal == "" || constraintName.Type == TokenEOF) {
 		return fmt.Errorf("expected constraint name, got %s", constraintName.Literal)
 	}
-	stmt.Action = "ADD_CONSTRAINT"
 	stmt.ConstraintName = constraintName.Literal
 	p.advance()
 	return p.parseAlterConstraintBody(stmt)
@@ -2360,9 +2379,13 @@ func (p *Parser) parseAlterConstraintBody(stmt *AlterTableStmt) error {
 		p.advance()
 		p.parseIndexKeyword()
 		if p.current().Type != TokenLParen {
-			if _, err := p.alterName("index name"); err != nil {
+			name, err := p.alterName("index name")
+			if err != nil {
 				return err
 			}
+			// MySQL names the key after index_name when given, else after
+			// the constraint symbol.
+			stmt.ConstraintName = name
 		}
 		cols, err := p.parseParenthesizedIndexColumns()
 		if err != nil {

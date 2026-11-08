@@ -515,6 +515,11 @@ func isUniqueConflictError(err error) bool {
 
 // executeUpdate executes UPDATE
 func (db *DB) executeUpdate(ctx context.Context, stmt *query.UpdateStmt, args []interface{}) (Result, error) {
+	if stmt.Ignore {
+		if res, handled, err := db.executeUpdateIgnore(ctx, stmt, args); handled || err != nil {
+			return res, err
+		}
+	}
 	var changed int64
 	lastInsertID, rowsAffected, err := db.catalog.Update(catalog.WithChangedRowsCounter(ctx, &changed), stmt, args)
 	if err != nil {
@@ -525,6 +530,11 @@ func (db *DB) executeUpdate(ctx context.Context, stmt *query.UpdateStmt, args []
 
 // executeDelete executes DELETE
 func (db *DB) executeDelete(ctx context.Context, stmt *query.DeleteStmt, args []interface{}) (Result, error) {
+	if stmt.Ignore {
+		if res, handled, err := db.executeDeleteIgnore(ctx, stmt, args); handled || err != nil {
+			return res, err
+		}
+	}
 	lastInsertID, rowsAffected, err := db.catalog.Delete(ctx, stmt, args)
 	if err != nil {
 		return Result{}, err

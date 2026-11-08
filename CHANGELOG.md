@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Mattermost runs.** Statement shapes from Mattermost 9.11 that failed:
+  `ALTER TABLE t ADD CONSTRAINT UNIQUE KEY name (...)` (no symbol; the key
+  takes the index name, else the symbol, else the first column); a
+  multi-statement migration opening with a comment before CREATE PROCEDURE
+  was split inside the body; `SELECT @v := ...` inside a stored program
+  body (bodies with `:=` now bind user variables to the caller's session
+  when they run); `CREATE INDEX ... ALGORITHM=... LOCK=...`, `CREATE INDEX
+  i USING BTREE ON ...` and `DROP INDEX ... LOCK=...`; `DELETE FROM alias
+  USING t AS alias JOIN ...`; `UPDATE IGNORE` and `DELETE IGNORE` (rows
+  failing a duplicate key or foreign key are skipped: single-table
+  statements on keyed tables run row by row); an aggregate inside an
+  expression (`COALESCE(MAX(id), 0)`) returned a float, which drivers
+  refuse to scan into integers; a prepared statement with `LIMIT ?` in a
+  derived table failed at PREPARE.
+
 - **SAVEPOINT in MySQL sessions; ALTER TABLE db.a RENAME db.b.** With
   autocommit off a session is always in a transaction, so SAVEPOINT
   begins one (JDBC sets a savepoint right after `setAutoCommit(false)`);

@@ -85,7 +85,7 @@ func SplitStatements(sql string) []string {
 				if inCompound {
 					blockDepth++
 				} else {
-					up := strings.ToUpper(strings.TrimSpace(StripExecutableComments(current.String())))
+					up := strings.ToUpper(skipLeadingComments(StripExecutableComments(current.String())))
 					if (strings.HasPrefix(up, "CREATE") || strings.HasPrefix(up, "ALTER EVENT")) &&
 						(strings.Contains(up, "TRIGGER") || strings.Contains(up, "PROCEDURE") || strings.Contains(up, "FUNCTION") ||
 							strings.Contains(up, "EVENT")) {
@@ -141,4 +141,29 @@ func SplitStatements(sql string) []string {
 		statements = append(statements, current.String())
 	}
 	return statements
+}
+
+// skipLeadingComments drops whitespace and /* */, -- and # comments from
+// the start of a statement, so a commented CREATE PROCEDURE is still seen
+// as one (Mattermost's migrations open with a /* ... */ description).
+func skipLeadingComments(s string) string {
+	for {
+		s = strings.TrimSpace(s)
+		switch {
+		case strings.HasPrefix(s, "/*"):
+			end := strings.Index(s[2:], "*/")
+			if end < 0 {
+				return ""
+			}
+			s = s[end+4:]
+		case strings.HasPrefix(s, "--"), strings.HasPrefix(s, "#"):
+			end := strings.IndexByte(s, '\n')
+			if end < 0 {
+				return ""
+			}
+			s = s[end+1:]
+		default:
+			return s
+		}
+	}
 }

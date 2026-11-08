@@ -584,8 +584,12 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 		if !strings.EqualFold(stmt.ConstraintType, "UNIQUE") {
 			return Result{}, fmt.Errorf("unsupported ALTER TABLE constraint type: %s", stmt.ConstraintType)
 		}
+		name := stmt.ConstraintName
+		if name == "" && len(stmt.ConstraintColumns) > 0 {
+			name = stmt.ConstraintColumns[0] // MySQL names it after its first column
+		}
 		idx := &query.CreateIndexStmt{
-			Index:         stmt.ConstraintName,
+			Index:         db.tableIndexName(stmt.Table, name, stmt.ConstraintColumns),
 			Table:         stmt.Table,
 			Columns:       stmt.ConstraintColumns,
 			ColumnOptions: stmt.ConstraintColumnOptions,

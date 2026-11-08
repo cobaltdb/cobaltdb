@@ -1,6 +1,7 @@
 package query
 
 import (
+	"reflect"
 	"strings"
 	"sync"
 )
@@ -94,12 +95,109 @@ func AssignsUserVariables(sql string) bool {
 }
 
 // newUserVariablesFor gives a statement assigning user variables a store
-// of its own (ParseOptions.UserVariables replaces it).
+// of its own (ParseOptions.UserVariables replaces it). A stored program
+// body that assigns them (CREATE PROCEDURE ... SELECT @n := COUNT(*) ...)
+// gets a DeferredUserVariables, bound to the caller's store when it runs.
 func newUserVariablesFor(tokens []Token) UserVariables {
 	if tokensAssignInExpression(tokens) {
 		return &LocalUserVariables{}
 	}
+	if len(tokens) > 0 && tokens[0].Type == TokenCreate {
+		for _, t := range tokens {
+			if t.Type == TokenAssign {
+				return &DeferredUserVariables{}
+			}
+		}
+	}
 	return nil
+}
+
+// DeferredUserVariables stands for the user variables of whoever runs a
+// stored program body: its UserVariable and UserVarAssign nodes are bound
+// to the caller's store by BindUserVariables before a statement runs.
+// Unbound it reads NULL and drops assignments.
+type DeferredUserVariables struct{}
+
+// UserVariable implements UserVariables (unbound: NULL).
+func (*DeferredUserVariables) UserVariable(string) interface{} { return nil }
+
+// SetUserVariable implements UserVariables (unbound: dropped).
+func (*DeferredUserVariables) SetUserVariable(string, interface{}) {}
+
+// BindUserVariables returns stmt with its deferred user variables bound to
+// store (a copy when it has any; stmt itself otherwise).
+func BindUserVariables(stmt Statement, store UserVariables) Statement {
+	if stmt == nil || store == nil || !hasDeferredUserVariables(reflect.ValueOf(stmt)) {
+		return stmt
+	}
+	cloned := CloneStatement(stmt)
+	bindDeferredUserVariables(reflect.ValueOf(cloned), store)
+	return cloned
+}
+
+// BindUserVariablesExpr is BindUserVariables for an expression.
+func BindUserVariablesExpr(expr Expression, store UserVariables) Expression {
+	if expr == nil || store == nil || !hasDeferredUserVariables(reflect.ValueOf(expr)) {
+		return expr
+	}
+	holder := struct{ E Expression }{CloneExpression(expr)}
+	bindDeferredUserVariables(reflect.ValueOf(&holder).Elem(), store)
+	return holder.E
+}
+
+func hasDeferredUserVariables(v reflect.Value) bool {
+	found := false
+	walkUserVariableNodes(v, func(store *UserVariables) {
+		if _, ok := (*store).(*DeferredUserVariables); ok {
+			found = true
+		}
+	})
+	return found
+}
+
+func bindDeferredUserVariables(v reflect.Value, store UserVariables) {
+	walkUserVariableNodes(v, func(s *UserVariables) {
+		if _, ok := (*s).(*DeferredUserVariables); ok {
+			*s = store
+		}
+	})
+}
+
+// walkUserVariableNodes calls f with the Store of every UserVariable and
+// UserVarAssign reachable from v (exported fields only).
+func walkUserVariableNodes(v reflect.Value, f func(*UserVariables)) {
+	switch v.Kind() {
+	case reflect.Interface:
+		if !v.IsNil() {
+			walkUserVariableNodes(v.Elem(), f)
+		}
+	case reflect.Pointer:
+		if v.IsNil() {
+			return
+		}
+		switch n := v.Interface().(type) {
+		case *UserVariable:
+			f(&n.Store)
+			return
+		case *UserVarAssign:
+			f(&n.Store)
+			walkUserVariableNodes(reflect.ValueOf(n.Value), f)
+			return
+		case *DeferredUserVariables, *LocalUserVariables:
+			return
+		}
+		walkUserVariableNodes(v.Elem(), f)
+	case reflect.Struct:
+		for i := 0; i < v.NumField(); i++ {
+			if v.Type().Field(i).IsExported() {
+				walkUserVariableNodes(v.Field(i), f)
+			}
+		}
+	case reflect.Slice:
+		for i := 0; i < v.Len(); i++ {
+			walkUserVariableNodes(v.Index(i), f)
+		}
+	}
 }
 
 func tokensAssignInExpression(tokens []Token) bool {

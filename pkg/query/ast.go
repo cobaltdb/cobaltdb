@@ -434,6 +434,9 @@ func (s *InsertStmt) statementNode()   {}
 
 // UpdateStmt represents an UPDATE statement
 type UpdateStmt struct {
+	// Ignore is UPDATE IGNORE: rows whose change fails a duplicate key or
+	// foreign key are left unchanged instead of failing the statement.
+	Ignore    bool
 	Table     string // Target table to update
 	Alias     string // Optional target table alias
 	Set       []*SetClause
@@ -461,9 +464,11 @@ type SetClause struct {
 
 // DeleteStmt represents a DELETE statement
 type DeleteStmt struct {
-	Table string      // Target table to delete from
-	Alias string      // Optional table alias
-	Using []*TableRef // USING clause for DELETE with JOIN
+	// Ignore is DELETE IGNORE: rows a foreign key keeps are left.
+	Ignore bool
+	Table  string      // Target table to delete from
+	Alias  string      // Optional table alias
+	Using  []*TableRef // USING clause for DELETE with JOIN
 	// Joins are the JOIN clauses of a multi-table DELETE, with their type
 	// and ON condition; each Joins[i].Table is also listed in Using.
 	Joins     []*JoinClause

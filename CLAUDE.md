@@ -869,7 +869,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     `query.UserVariable` and `@v := e` `query.UserVarAssign`, evaluated per
     row. Such statements are never cached (the AST holds the store), and
     `hasSubqueriesInExpr` reports assignments so parallel scans stay off.
-    `CloneStatement` shares the store rather than copying it.
+    `CloneStatement` shares the store rather than copying it. A stored program body with
+    `:=` is parsed with a `query.DeferredUserVariables` store, which
+    `routineExec.bind` replaces by the caller's (`query.BindUserVariables`).
   - **JSON_TABLE** (`query.JSONTable` on `TableRef.JSONTable`, parsed in
     `json_table.go`; `catalog_json_table.go`) is expanded at the start of
     `selectLockedInternal` (`expandJSONTables`): an uncorrelated one becomes

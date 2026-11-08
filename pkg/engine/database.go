@@ -2202,8 +2202,10 @@ func strictDivisionStatement(stmt query.Statement) bool {
 	switch s := stmt.(type) {
 	case *query.InsertStmt:
 		return s.ConflictAction != query.ConflictIgnore
-	case *query.UpdateStmt, *query.DeleteStmt:
-		return true
+	case *query.UpdateStmt:
+		return !s.Ignore
+	case *query.DeleteStmt:
+		return !s.Ignore
 	case *query.LoadDataStmt:
 		return !s.Ignore && !s.Local
 	case *query.AlterTableStmt, *query.CreateTableStmt:
