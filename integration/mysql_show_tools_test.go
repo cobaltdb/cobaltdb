@@ -23,7 +23,7 @@ func TestShowStatementsForTools(t *testing.T) {
 	for _, tc := range []struct{ sql, want string }{
 		{"SHOW OPEN TABLES LIKE 'sh'", "cobaltdb|sh|0|0"},
 		{"SHOW DATABASES LIKE 'info%'", "information_schema"},
-		{"SELECT VARIABLE_VALUE FROM performance_schema.session_variables WHERE VARIABLE_NAME = 'autocommit'", "1"},
+		{"SELECT VARIABLE_VALUE FROM performance_schema.session_variables WHERE VARIABLE_NAME = 'autocommit'", "ON"}, // MySQL 8.4 writes switches as ON/OFF
 		{"SHOW MASTER STATUS", ""},
 		{"SHOW BINARY LOG STATUS", ""},
 		{"SHOW REPLICA STATUS", ""},

@@ -24,7 +24,9 @@ import (
 // clients that require MySQL 8 (Django needs 8.0.11) refuse to connect and
 // others pick 5.7 code paths, although the engine speaks MySQL 8 SQL
 // (window functions, CTEs, JSON_TABLE-free JSON functions, roles aside).
-const MySQLServerVersion = "8.0.36-CobaltDB"
+// The engine follows MySQL 8.4 (the LTS its behavior is compared with), and
+// Moodle 5 refuses a server older than 8.4.
+const MySQLServerVersion = "8.4.6-CobaltDB"
 
 // DefaultCollation is the collation the engine reports for strings
 // (information_schema, SHOW CREATE TABLE, @@collation_*). String

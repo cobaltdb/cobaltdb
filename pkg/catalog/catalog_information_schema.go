@@ -104,7 +104,7 @@ func (c *Catalog) registerInformationSchemaTables(stmt *query.SelectStmt) (func(
 		if ref == nil || !isInformationSchemaName(ref.Name) {
 			continue
 		}
-		rs, err := c.informationSchemaResult(toLowerFast(ref.Name[len(informationSchemaPrefix):]))
+		rs, err := c.informationSchemaResult(toLowerFast(ref.Name[len(informationSchemaPrefix):]), informationSchemaTableFilter(stmt, ref, len(refs)))
 		if err != nil {
 			cleanup()
 			return nil, err
@@ -143,8 +143,32 @@ var informationSchemaTableNames = []string{
 	"table_constraints", "tables", "triggers", "views",
 }
 
-func (c *Catalog) informationSchemaResult(table string) (*cteResultSet, error) {
+func (c *Catalog) informationSchemaResult(table string, only map[string]bool) (*cteResultSet, error) {
 	schema := c.currentSchemaName()
+	// The tables to list: all, or for a query that names its TABLE_NAME
+	// (only, informationSchemaTableFilter) just those. Building every
+	// table's rows for each `WHERE table_name = 'x'` made a schema check
+	// per table cost O(tables), and Moodle's install O(tables^2).
+	sorted := c.sortedTables()
+	if only != nil && informationSchemaFilterable[table] {
+		kept := sorted[:0:0]
+		for _, t := range sorted {
+			if only[strings.ToLower(t.Name)] {
+				kept = append(kept, t)
+			}
+		}
+		sorted = kept
+	}
+	// Each table's keys, built once (columnKey read them per column).
+	keysCache := map[*TableDef][]tableKey{}
+	keysOf := func(t *TableDef) []tableKey {
+		k, ok := keysCache[t]
+		if !ok {
+			k = c.tableKeys(t)
+			keysCache[t] = k
+		}
+		return k
+	}
 	rs := &cteResultSet{}
 	add := func(row ...interface{}) { rs.rows = append(rs.rows, row) }
 	switch table {
@@ -157,7 +181,7 @@ func (c *Catalog) informationSchemaResult(table string) (*cteResultSet, error) {
 			"ROW_FORMAT", "TABLE_ROWS", "AVG_ROW_LENGTH", "DATA_LENGTH", "MAX_DATA_LENGTH", "INDEX_LENGTH",
 			"DATA_FREE", "AUTO_INCREMENT", "CREATE_TIME", "UPDATE_TIME", "CHECK_TIME", "TABLE_COLLATION",
 			"CHECKSUM", "CREATE_OPTIONS", "TABLE_COMMENT"}
-		for _, t := range c.sortedTables() {
+		for _, t := range sorted {
 			if t.Temporary {
 				continue // MySQL lists no temporary table in TABLES (SHOW TABLES)
 			}
@@ -188,7 +212,7 @@ func (c *Catalog) informationSchemaResult(table string) (*cteResultSet, error) {
 			"COLUMN_DEFAULT", "IS_NULLABLE", "DATA_TYPE", "CHARACTER_MAXIMUM_LENGTH", "CHARACTER_OCTET_LENGTH",
 			"NUMERIC_PRECISION", "NUMERIC_SCALE", "DATETIME_PRECISION", "CHARACTER_SET_NAME", "COLLATION_NAME",
 			"COLUMN_TYPE", "COLUMN_KEY", "EXTRA", "PRIVILEGES", "COLUMN_COMMENT", "GENERATION_EXPRESSION"}
-		for _, t := range c.sortedTables() {
+		for _, t := range sorted {
 			position := int64(0)
 			for _, col := range t.Columns {
 				if col.Hidden {
@@ -231,7 +255,7 @@ func (c *Catalog) informationSchemaResult(table string) (*cteResultSet, error) {
 				}
 				add(informationSchemaCatalog, schema, t.Name, col.Name, position, def, nullable, dataType,
 					charLen, octetLength(charLen), precision, scale, datetimePrecision, charset, collation, columnType,
-					c.columnKey(t, col), extra, "select,insert,update,references", col.Comment, col.Generated)
+					columnKeyFrom(t, col, keysOf(t)), extra, "select,insert,update,references", col.Comment, col.Generated)
 			}
 		}
 		for _, name := range c.sortedViewNames() {
@@ -249,8 +273,8 @@ func (c *Catalog) informationSchemaResult(table string) (*cteResultSet, error) {
 		rs.columns = []string{"TABLE_CATALOG", "TABLE_SCHEMA", "TABLE_NAME", "NON_UNIQUE", "INDEX_SCHEMA",
 			"INDEX_NAME", "SEQ_IN_INDEX", "COLUMN_NAME", "COLLATION", "CARDINALITY", "SUB_PART", "PACKED",
 			"NULLABLE", "INDEX_TYPE", "COMMENT", "INDEX_COMMENT", "IS_VISIBLE", "EXPRESSION"}
-		for _, t := range c.sortedTables() {
-			for _, idx := range c.tableKeys(t) {
+		for _, t := range sorted {
+			for _, idx := range keysOf(t) {
 				nonUnique := int64(1)
 				if idx.unique {
 					nonUnique = 0
@@ -278,8 +302,8 @@ func (c *Catalog) informationSchemaResult(table string) (*cteResultSet, error) {
 	case "table_constraints":
 		rs.columns = []string{"CONSTRAINT_CATALOG", "CONSTRAINT_SCHEMA", "CONSTRAINT_NAME", "TABLE_SCHEMA",
 			"TABLE_NAME", "CONSTRAINT_TYPE", "ENFORCED"}
-		for _, t := range c.sortedTables() {
-			for _, idx := range c.tableKeys(t) {
+		for _, t := range sorted {
+			for _, idx := range keysOf(t) {
 				switch {
 				case idx.name == "PRIMARY":
 					add(informationSchemaCatalog, schema, idx.name, schema, t.Name, "PRIMARY KEY", "YES")
@@ -296,7 +320,7 @@ func (c *Catalog) informationSchemaResult(table string) (*cteResultSet, error) {
 		}
 	case "check_constraints":
 		rs.columns = []string{"CONSTRAINT_CATALOG", "CONSTRAINT_SCHEMA", "CONSTRAINT_NAME", "CHECK_CLAUSE"}
-		for _, t := range c.sortedTables() {
+		for _, t := range sorted {
 			for _, chk := range tableChecks(t) {
 				add(informationSchemaCatalog, schema, chk.name, chk.clause)
 			}
@@ -305,8 +329,8 @@ func (c *Catalog) informationSchemaResult(table string) (*cteResultSet, error) {
 		rs.columns = []string{"CONSTRAINT_CATALOG", "CONSTRAINT_SCHEMA", "CONSTRAINT_NAME", "TABLE_CATALOG",
 			"TABLE_SCHEMA", "TABLE_NAME", "COLUMN_NAME", "ORDINAL_POSITION", "POSITION_IN_UNIQUE_CONSTRAINT",
 			"REFERENCED_TABLE_SCHEMA", "REFERENCED_TABLE_NAME", "REFERENCED_COLUMN_NAME"}
-		for _, t := range c.sortedTables() {
-			for _, idx := range c.tableKeys(t) {
+		for _, t := range sorted {
+			for _, idx := range keysOf(t) {
 				if !idx.unique {
 					continue
 				}
@@ -330,7 +354,7 @@ func (c *Catalog) informationSchemaResult(table string) (*cteResultSet, error) {
 		rs.columns = []string{"CONSTRAINT_CATALOG", "CONSTRAINT_SCHEMA", "CONSTRAINT_NAME",
 			"UNIQUE_CONSTRAINT_CATALOG", "UNIQUE_CONSTRAINT_SCHEMA", "UNIQUE_CONSTRAINT_NAME", "MATCH_OPTION",
 			"UPDATE_RULE", "DELETE_RULE", "TABLE_NAME", "REFERENCED_TABLE_NAME"}
-		for _, t := range c.sortedTables() {
+		for _, t := range sorted {
 			for n, fk := range t.ForeignKeys {
 				add(informationSchemaCatalog, schema, foreignKeyName(t, fk, n), informationSchemaCatalog, schema,
 					"PRIMARY", "NONE", referentialRule(fk.OnUpdate), referentialRule(fk.OnDelete), t.Name, fk.ReferencedTable)
@@ -351,7 +375,7 @@ func (c *Catalog) informationSchemaResult(table string) (*cteResultSet, error) {
 			if v != nil {
 				value = fmt.Sprint(v)
 			}
-			add(name, value)
+			add(name, ShowVariableValue(name, value))
 		}
 	case "engines":
 		rs.columns = []string{"ENGINE", "SUPPORT", "COMMENT", "TRANSACTIONS", "XA", "SAVEPOINTS"}
@@ -662,13 +686,13 @@ func (c *Catalog) tableKeys(t *TableDef) []tableKey {
 	return keys
 }
 
-// columnKey is COLUMN_KEY: PRI, UNI (first column of a unique key), MUL
-// (first column of a non-unique index) or "".
-func (c *Catalog) columnKey(t *TableDef, col ColumnDef) string {
+// columnKeyFrom is COLUMN_KEY of col, given the table's keys (tableKeys):
+// PRI, UNI (a single-column unique key), MUL (first column of another
+// index) or "".
+func columnKeyFrom(t *TableDef, col ColumnDef, keys []tableKey) string {
 	if col.PrimaryKey || containsFold(t.PrimaryKey, col.Name) {
 		return "PRI"
 	}
-	keys := c.tableKeys(t)
 	if len(t.PrimaryKey) == 0 {
 		// Without a primary key InnoDB takes the first UNIQUE key whose
 		// columns are all NOT NULL as one, and MySQL reports its columns
@@ -1006,6 +1030,32 @@ var knownSystemVariables = []string{
 	"innodb_page_size", "sql_require_primary_key", "require_secure_transport", "secure_file_priv",
 }
 
+// ShowVariableValue is a variable's value as SHOW VARIABLES writes it:
+// switches as ON/OFF, where @@x reads 1/0 (Moodle requires
+// innodb_file_per_table to read ON).
+func ShowVariableValue(name, value string) string {
+	if mysqlBooleanVariables[strings.ToLower(name)] {
+		switch strings.ToUpper(value) {
+		case "1", "TRUE":
+			return "ON"
+		case "0", "FALSE":
+			return "OFF"
+		}
+	}
+	return value
+}
+
+// mysqlBooleanVariables are the switches SHOW VARIABLES and
+// information_schema.*_VARIABLES list as ON/OFF.
+var mysqlBooleanVariables = map[string]bool{
+	"autocommit": true, "foreign_key_checks": true, "unique_checks": true, "innodb_file_per_table": true,
+	"innodb_strict_mode": true, "local_infile": true, "sql_auto_is_null": true, "sql_quote_show_create": true,
+	"sql_safe_updates": true, "super_read_only": true, "read_only": true, "log_bin": true, "general_log": true,
+	"slow_query_log": true, "explicit_defaults_for_timestamp": true, "require_secure_transport": true,
+	"sql_require_primary_key": true, "session_track_schema": true, "session_track_state_change": true,
+	"big_tables": true, "sql_log_bin": true, "sql_warnings": true, "sql_notes": true,
+}
+
 // mysqlCollationIDs are MySQL's ids of the collations commonly declared.
 var mysqlCollationIDs = map[string]interface{}{
 	"utf8mb4_general_ci": int64(45), "utf8mb4_bin": int64(46), "utf8mb4_unicode_ci": int64(224),
@@ -1114,4 +1164,74 @@ func (c *Catalog) estimatedTableRows(t *TableDef) int64 {
 		n = 0
 	}
 	return n
+}
+
+// informationSchemaFilterable are the information_schema tables whose
+// TABLE_NAME column is the name of the table each row is built from.
+var informationSchemaFilterable = map[string]bool{
+	"tables": true, "columns": true, "statistics": true, "table_constraints": true,
+	"key_column_usage": true, "referential_constraints": true,
+}
+
+// informationSchemaTableFilter returns the table names (lower-cased) a
+// query of one information_schema table restricts TABLE_NAME to with a
+// top-level `TABLE_NAME = 'x'` or `TABLE_NAME IN ('x', ...)`, or nil. It is
+// a superset: the WHERE is evaluated on the rows as before.
+func informationSchemaTableFilter(stmt *query.SelectStmt, ref *query.TableRef, refs int) map[string]bool {
+	if stmt == nil || stmt.Where == nil || refs != 1 {
+		return nil
+	}
+	isTableName := func(e query.Expression) bool {
+		switch x := e.(type) {
+		case *query.Identifier:
+			return strings.EqualFold(x.Name, "TABLE_NAME")
+		case *query.QualifiedIdentifier:
+			return strings.EqualFold(x.Column, "TABLE_NAME") &&
+				(strings.EqualFold(x.Table, ref.Alias) || strings.EqualFold(x.Table, ref.Name))
+		}
+		return false
+	}
+	var conjuncts []query.Expression
+	var walk func(e query.Expression)
+	walk = func(e query.Expression) {
+		if b, ok := e.(*query.BinaryExpr); ok && b.Operator == query.TokenAnd {
+			walk(b.Left)
+			walk(b.Right)
+			return
+		}
+		conjuncts = append(conjuncts, e)
+	}
+	walk(stmt.Where)
+	for _, e := range conjuncts {
+		switch x := e.(type) {
+		case *query.BinaryExpr:
+			if x.Operator != query.TokenEq {
+				continue
+			}
+			l, r := x.Left, x.Right
+			if !isTableName(l) {
+				l, r = r, l
+			}
+			if lit, ok := r.(*query.StringLiteral); ok && isTableName(l) && !lit.Hex {
+				return map[string]bool{strings.ToLower(lit.Value): true}
+			}
+		case *query.InExpr:
+			if x.Not || x.Subquery != nil || !isTableName(x.Expr) || len(x.List) == 0 {
+				continue
+			}
+			only := map[string]bool{}
+			for _, item := range x.List {
+				lit, ok := item.(*query.StringLiteral)
+				if !ok || lit.Hex {
+					only = nil
+					break
+				}
+				only[strings.ToLower(lit.Value)] = true
+			}
+			if only != nil {
+				return only
+			}
+		}
+	}
+	return nil
 }

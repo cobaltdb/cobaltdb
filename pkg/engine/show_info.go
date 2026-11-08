@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/cobaltdb/cobaltdb/pkg/catalog"
 	"strconv"
 	"strings"
 
@@ -237,7 +238,7 @@ func (db *DB) executeShowInfoQuery(ctx context.Context, stmt *query.ShowInfoStmt
 		for _, row := range rows.rows {
 			if name, ok := row[0].(string); ok {
 				if v, ok := sess.variable("@@" + name); ok && v != nil {
-					row[1] = fmt.Sprint(v)
+					row[1] = catalog.ShowVariableValue(name, fmt.Sprint(v))
 				}
 			}
 		}

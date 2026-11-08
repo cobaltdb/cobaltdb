@@ -212,11 +212,17 @@ func (p *Parser) parseCreateTable() (*CreateTableStmt, error) {
 		constraintName := ""
 		if isKeywordIdentifier(p.current(), "CONSTRAINT") {
 			p.advance()
-			nameTok, err := p.expect(TokenIdentifier)
-			if err != nil {
-				return nil, err
+			// The symbol is optional: CONSTRAINT PRIMARY KEY (id), as
+			// Moodle writes it.
+			switch p.current().Type {
+			case TokenPrimary, TokenUnique, TokenForeign, TokenCheck:
+			default:
+				nameTok, err := p.expect(TokenIdentifier)
+				if err != nil {
+					return nil, err
+				}
+				constraintName = nameTok.Literal
 			}
-			constraintName = nameTok.Literal
 		}
 
 		// Check for FOREIGN KEY constraint

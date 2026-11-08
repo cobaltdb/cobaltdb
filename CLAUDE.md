@@ -715,7 +715,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `annotateDDLRawSQL`). `SelectStmt.ColumnText` (from token offsets,
   `Token.Pos/End`, recorded only when the parser has the input text) names
   unaliased expression columns after their text (`resultColumnNames`).
-  The MySQL version string is `catalog.MySQLServerVersion`.
+  The MySQL version string is `catalog.MySQLServerVersion` (8.4.x: the
+  engine follows MySQL 8.4). SHOW VARIABLES writes switches as ON/OFF
+  (`catalog.ShowVariableValue`, `mysqlBooleanVariables`).
   FULLTEXT keys (CREATE TABLE, `ALTER TABLE ADD FULLTEXT`) are full-text
   indexes (`TableIndexDef.FullText`, action `ADD_FULLTEXT`), listed last
   by `tableKeys`. `DB.TableSchema` writes `ColumnDef.SQLType` (minus the
@@ -726,7 +728,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
 - **information_schema** — `catalog_information_schema.go` builds the
   requested `information_schema.*` tables from the catalog when a SELECT
   names them (`registerInformationSchemaTables`, registered like derived
-  tables); the parser keeps `information_schema.<table>` lowercase and
+  tables; a query of one such table with a top-level `TABLE_NAME = 'x'` /
+  `IN (...)` builds only those tables' rows, `informationSchemaTableFilter`,
+  and table keys are computed once per build); the parser keeps `information_schema.<table>` lowercase and
   drops any other schema qualifier. TABLE_SCHEMA is the session database
   (`Catalog.BindSchemaView`). SHOW statements other than CREATE TABLE,
   INDEX and DATABASES (DESCRIBE and SHOW COLUMNS included) run as SELECTs over it

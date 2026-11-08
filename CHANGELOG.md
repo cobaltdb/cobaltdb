@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **The server reports MySQL 8.4** (`8.4.6-CobaltDB`, VERSION(),
+  @@version and the handshake; was 8.0.36): the engine follows MySQL 8.4,
+  the LTS its behavior is compared with, and Moodle 5 refuses an older
+  server.
+- **SHOW VARIABLES and performance_schema/information_schema
+  `*_VARIABLES` write switches as ON/OFF**, as MySQL does (`@@x` stays
+  1/0); Moodle requires `innodb_file_per_table` to read ON.
+- **Moodle installs** (487 tables; identical to an install on MySQL 8.4
+  apart from random keys): `CONSTRAINT PRIMARY KEY (id)` (a CONSTRAINT
+  without a symbol) parses in CREATE TABLE.
+
 - **Firefly III's migrations give MySQL's schema** (apart from an index
   on a TEXT column MySQL refuses and CobaltDB keeps): table and column
   names may start with a digit or contain `$` (`2fa_tokens`); the first
@@ -1432,6 +1443,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   modifiers and date casts.
 
 ### Added
+
+- **information_schema queries that name TABLE_NAME build only those
+  tables' rows** (`TABLE_NAME = 'x'` or `IN (...)`,
+  `informationSchemaTableFilter`), and each table's keys are worked out
+  once per query: a per-table schema check cost O(tables) and COLUMN_KEY
+  O(columns x indexes). Moodle's install went from over ten minutes to 42
+  seconds (MySQL 8.4: 2 min 43 s).
 
 - **PrestaShop installs and runs.** `PRIMARY KEY name (cols)` and
   `PRIMARY KEY USING BTREE (cols)` parse (the name is ignored, as in
