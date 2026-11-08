@@ -212,6 +212,8 @@ func (cat *Catalog) executeCTEWindowQuery(stmt *query.SelectStmt, args []interfa
 			}
 			if aliasName != "" {
 				returnColumns[i] = aliasName
+			} else if qi, ok := actual.(*query.QualifiedIdentifier); ok {
+				returnColumns[i] = qi.Column
 			} else {
 				returnColumns[i] = "col" + strconv.Itoa(i)
 			}

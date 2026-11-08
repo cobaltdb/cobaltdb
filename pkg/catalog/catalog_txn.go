@@ -2679,7 +2679,11 @@ func (c *Catalog) ReplayWALOps(ops []storage.WALReplayOp) error {
 // keep their key as a tombstone, so their ids are not reused either.
 func (c *Catalog) raiseAutoIncrementToKeysLocked(tableName string) {
 	t := c.tables[tableName]
-	if t == nil || len(t.PrimaryKey) > 1 {
+	if t == nil {
+		return
+	}
+	if len(t.PrimaryKey) > 1 {
+		c.raiseCompositeAutoIncrementLocked(t)
 		return
 	}
 	// A table without a primary key keys its rows by row ids from the
@@ -2712,6 +2716,50 @@ func (c *Catalog) raiseAutoIncrementToKeysLocked(tableName string) {
 			if n <= cur || atomic.CompareAndSwapInt64(&t.AutoIncSeq, cur, n) {
 				break
 			}
+		}
+	}
+}
+
+// raiseCompositeAutoIncrementLocked moves the AUTO_INCREMENT counter of a
+// table whose AUTO_INCREMENT column is part of a composite primary key
+// past the column's largest value; its keys hold every key column, so the
+// rows are read.
+func (c *Catalog) raiseCompositeAutoIncrementLocked(t *TableDef) {
+	col := -1
+	for i := range t.Columns {
+		if t.Columns[i].AutoIncrement {
+			col = i
+			break
+		}
+	}
+	if col < 0 {
+		return
+	}
+	var top int64
+	for _, tree := range c.tableDataTreesLocked(t) {
+		iter, err := tree.Scan(nil, nil)
+		if err != nil {
+			continue
+		}
+		for iter.HasNext() {
+			_, data, err := iter.Next()
+			if err != nil {
+				break
+			}
+			row, _, err := decodeLiveRow(data, len(t.Columns))
+			if err != nil || col >= len(row) {
+				continue
+			}
+			if f, ok := toFloat64(row[col]); ok && int64(f) > top {
+				top = int64(f)
+			}
+		}
+		iter.Close()
+	}
+	for {
+		cur := atomic.LoadInt64(&t.AutoIncSeq)
+		if top <= cur || atomic.CompareAndSwapInt64(&t.AutoIncSeq, cur, top) {
+			break
 		}
 	}
 }

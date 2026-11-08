@@ -1,0 +1,214 @@
+package engine
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
+)
+
+// Index names. MySQL names indexes per table: two tables may both have a
+// KEY `user_id`, and an unnamed key is named after its first column (then
+// col_2, col_3, ... within the table). The catalog keys indexes by a
+// catalog-wide name, so an index whose name another table already uses is
+// stored as `<table>_<name>` and remembers its in-table name
+// (catalog.IndexDef.KeyName), which SHOW CREATE TABLE, SHOW INDEX,
+// information_schema, duplicate key errors and DROP/RENAME INDEX ... ON
+// table use. Unnamed keys were named `<table>_<cols>_idx` or
+// `<table>_uniq_<n>`, which MySQL refused when loading a dump (names over
+// 64 characters) and applications could not drop by MySQL's name.
+
+// tableKeyNames maps the lower-cased in-table names of table's keys
+// (indexes and full-text indexes, and PRIMARY) to their catalog names
+// ("" for PRIMARY) and reports which are implicit foreign key indexes.
+func (db *DB) tableKeyNames(table string) (names map[string]string, implicit map[string]bool) {
+	names = map[string]string{"primary": ""}
+	implicit = map[string]bool{}
+	for _, idx := range db.catalog.GetTableIndexes(table) {
+		key := strings.ToLower(idx.DisplayName())
+		names[key] = idx.Name
+		if idx.Implicit {
+			implicit[key] = true
+		}
+	}
+	for _, idx := range db.catalog.ListFTSIndexDefs() {
+		if strings.EqualFold(idx.TableName, table) {
+			names[strings.ToLower(idx.DisplayName())] = idx.Name
+		}
+	}
+	return names, implicit
+}
+
+// catalogIndexNameTaken reports whether an index or full-text index uses
+// name catalog-wide.
+func (db *DB) catalogIndexNameTaken(name string) bool {
+	if _, err := db.catalog.GetIndex(name); err == nil {
+		return true
+	}
+	_, err := db.catalog.GetFTSIndex(name)
+	return err == nil
+}
+
+// newIndex picks the catalog name and the in-table name of a new index of
+// table. An unnamed index (name "") is named after its first column as
+// MySQL does, made unique among the table's keys. A name
+// the table already uses is MySQL's 1061, unless it is an implicit foreign
+// key index, which the new index replaces (its catalog name is returned).
+func (db *DB) newIndex(table, name string, cols []string) (catalogName, keyName string, err error) {
+	names, implicit := db.tableKeyNames(table)
+	if name == "" {
+		base := "functional_index"
+		if len(cols) > 0 && !query.IsFunctionalKeyPart(cols[0]) {
+			base = cols[0]
+		}
+		keyName = base
+		for n := 2; ; n++ {
+			lower := strings.ToLower(keyName)
+			if _, used := names[lower]; !used {
+				break
+			}
+			keyName = base + "_" + strconv.Itoa(n)
+		}
+	} else {
+		keyName = name
+		if existing, used := names[strings.ToLower(name)]; used {
+			if !implicit[strings.ToLower(name)] {
+				return "", "", fmt.Errorf("Duplicate key name '%s'", name) //nolint:staticcheck // MySQL's message (1061)
+			}
+			return existing, keyName, nil
+		}
+	}
+	catalogName = keyName
+	for n := 1; db.catalogIndexNameTaken(catalogName); n++ {
+		catalogName = table + "_" + keyName
+		if n > 1 {
+			catalogName += "_" + strconv.Itoa(n)
+		}
+	}
+	return catalogName, keyName, nil
+}
+
+// indexNameOnTable resolves MySQL's DROP INDEX name ON table (and RENAME
+// INDEX, ALTER INDEX) to the catalog name: the index of table with that
+// in-table name, else name itself or the table-prefixed name older
+// versions stored without an in-table name.
+func (db *DB) indexNameOnTable(table, name string) string {
+	for _, idx := range db.catalog.GetTableIndexes(table) {
+		if strings.EqualFold(idx.DisplayName(), name) {
+			return idx.Name
+		}
+	}
+	if idx, err := db.catalog.GetIndex(table + "_" + name); err == nil && strings.EqualFold(idx.TableName, table) && idx.KeyName == "" {
+		return table + "_" + name
+	}
+	return name
+}
+
+// fullTextIndexOnTable returns the catalog name of table's full-text index
+// whose in-table name is name, or "".
+func (db *DB) fullTextIndexOnTable(table, name string) string {
+	for _, idx := range db.catalog.ListFTSIndexDefs() {
+		if strings.EqualFold(idx.TableName, table) && (strings.EqualFold(idx.DisplayName(), name) ||
+			(idx.KeyName == "" && strings.EqualFold(idx.Name, table+"_"+name))) {
+			return idx.Name
+		}
+	}
+	return ""
+}
+
+// createKeyedFullTextIndex creates a FULLTEXT key of table named like
+// newIndex names indexes.
+func (db *DB) createKeyedFullTextIndex(table, name string, cols []string) error {
+	catalogName, keyName, err := db.newIndex(table, name, cols)
+	if err != nil {
+		return err
+	}
+	return db.catalog.CreateFTSIndexAs(catalogName, keyName, table, cols)
+}
+
+// createTableKeyNames names the keys of a CREATE TABLE in definition order
+// (stmt.KeyOrder), as MySQL does: an explicit name is kept, an unnamed key
+// is named after its first column, made unique among the keys before it
+// and every explicit name of the statement. The result is keyed like
+// KeyOrder ("c:" entries by lower-cased column), with the order itself.
+func createTableKeyNames(stmt *query.CreateTableStmt) (map[string]string, []string) {
+	order := stmt.KeyOrder
+	if len(order) == 0 { // a statement not from the parser
+		for _, col := range stmt.Columns {
+			if col.Unique || col.UniqueName != "" {
+				order = append(order, "c:"+col.Name)
+			}
+		}
+		for i := range stmt.UniqueConstraints {
+			order = append(order, "u:"+strconv.Itoa(i))
+		}
+		for i := range stmt.NamedUniqueConstraints {
+			order = append(order, "n:"+strconv.Itoa(i))
+		}
+		for i := range stmt.Indexes {
+			order = append(order, "k:"+strconv.Itoa(i))
+		}
+	}
+	type key struct {
+		name string
+		cols []string
+	}
+	keyOf := func(ref string) (key, bool) {
+		kind, arg, _ := strings.Cut(ref, ":")
+		if kind == "c" {
+			for _, col := range stmt.Columns {
+				if strings.EqualFold(col.Name, arg) {
+					return key{col.UniqueName, []string{col.Name}}, true
+				}
+			}
+			return key{}, false
+		}
+		i, err := strconv.Atoi(arg)
+		if err != nil || i < 0 {
+			return key{}, false
+		}
+		switch {
+		case kind == "u" && i < len(stmt.UniqueConstraints):
+			return key{"", stmt.UniqueConstraints[i]}, true
+		case kind == "n" && i < len(stmt.NamedUniqueConstraints):
+			return key{stmt.NamedUniqueConstraints[i].Name, stmt.NamedUniqueConstraints[i].Columns}, true
+		case kind == "k" && i < len(stmt.Indexes):
+			return key{stmt.Indexes[i].Name, stmt.Indexes[i].Columns}, true
+		}
+		return key{}, false
+	}
+	used := map[string]bool{"primary": true}
+	for _, ref := range order {
+		if k, ok := keyOf(ref); ok && k.name != "" {
+			used[strings.ToLower(k.name)] = true
+		}
+	}
+	names := make(map[string]string, len(order))
+	refs := make([]string, 0, len(order))
+	for _, ref := range order {
+		k, ok := keyOf(ref)
+		if !ok {
+			continue
+		}
+		if strings.HasPrefix(ref, "c:") {
+			ref = "c:" + strings.ToLower(ref[2:])
+		}
+		refs = append(refs, ref)
+		if k.name != "" {
+			names[ref] = k.name
+			continue
+		}
+		base := "functional_index"
+		if len(k.cols) > 0 && !query.IsFunctionalKeyPart(k.cols[0]) {
+			base = k.cols[0]
+		}
+		name := base
+		for n := 2; used[strings.ToLower(name)]; n++ {
+			name = base + "_" + strconv.Itoa(n)
+		}
+		used[strings.ToLower(name)] = true
+		names[ref] = name
+	}
+	return names, refs
+}

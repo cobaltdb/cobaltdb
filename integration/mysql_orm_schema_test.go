@@ -35,7 +35,7 @@ func TestORMSchemaStatements(t *testing.T) {
 	runCases(t, db, ctx, []struct{ name, sql, want string }{
 		{"types", `SELECT c, h, q, r IS NOT NULL, t, w, year, time FROM types`, "5|2024|10:20:30|true|1|x|1|t"},
 		{"like copies keys", `SELECT index_name FROM information_schema.statistics WHERE table_name = 'sessions_copy' ORDER BY 1`,
-			"PRIMARY;sessions_copy_sessions_user_id_index"},
+			"PRIMARY;sessions_user_id_index"},
 		{"like copies no rows", `SELECT COUNT(*) FROM sessions_copy`, "0"},
 	})
 	if got := rowsToStr(t, db, ctx, "SHOW PROCESSLIST"); strings.HasPrefix(got, "ERR:") {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/cobaltdb/cobaltdb/pkg/catalog"
@@ -43,51 +44,71 @@ func (db *DB) executeCreateTable(ctx context.Context, stmt *query.CreateTableStm
 			return Result{}, cleanupOnError(fmt.Errorf("creating the primary key's case-insensitive index: %w", err))
 		}
 	}
-	// Named column-level UNIQUE constraints are represented as unique indexes so
-	// ALTER TABLE ... DROP CONSTRAINT removes enforcement by dropping the index.
-	for _, col := range stmt.Columns {
-		if col.UniqueName == "" {
+	// The table's keys, created in definition order and named as MySQL
+	// names them (createTableKeyNames), so their order (IndexDef.Seq) and
+	// names match MySQL's. Column-level and table-level UNIQUE constraints
+	// are unique indexes, so DROP INDEX / DROP CONSTRAINT removes them.
+	keyNames, keyOrder := createTableKeyNames(stmt)
+	pendingUnique := map[string]bool{}
+	for _, col := range db.catalog.UniqueColumnsWithoutIndex(stmt.Table) {
+		pendingUnique[strings.ToLower(col)] = true
+	}
+	for _, ref := range keyOrder {
+		kind, arg, _ := strings.Cut(ref, ":")
+		var (
+			cols, options []string
+			unique        = true
+			fullText      bool
+		)
+		switch kind {
+		case "c":
+			col := stmt.Columns[0]
+			for _, c := range stmt.Columns {
+				if strings.EqualFold(c.Name, arg) {
+					col = c
+				}
+			}
+			if col.UniqueName == "" {
+				if !pendingUnique[arg] {
+					continue // a primary key column: no index of its own
+				}
+				if _, err := db.indexUniqueColumnNamed(stmt.Table, col.Name, keyNames[ref]); err != nil {
+					return Result{}, cleanupOnError(err)
+				}
+				continue
+			}
+			cols = []string{col.Name}
+		case "u":
+			i, _ := strconv.Atoi(arg)
+			cols = stmt.UniqueConstraints[i]
+		case "n":
+			i, _ := strconv.Atoi(arg)
+			cols, options = stmt.NamedUniqueConstraints[i].Columns, stmt.NamedUniqueConstraints[i].ColumnOptions
+		case "k":
+			i, _ := strconv.Atoi(arg)
+			def := stmt.Indexes[i]
+			cols, options, unique, fullText = def.Columns, def.ColumnOptions, false, def.FullText
+		default:
 			continue
 		}
-		idx := &query.CreateIndexStmt{Index: col.UniqueName, Table: stmt.Table, Columns: []string{col.Name}, Unique: true}
-		if err := db.catalog.CreateIndex(idx); err != nil {
-			return Result{}, cleanupOnError(fmt.Errorf("creating unique constraint %s: %w", col.UniqueName, err))
-		}
-	}
-	// Unnamed column-level UNIQUE: a unique index named after the column.
-	if _, err := db.indexUniqueColumns(stmt.Table); err != nil {
-		return Result{}, cleanupOnError(err)
-	}
-	// Table-level UNIQUE (col, ...) constraints are enforced via unique indexes.
-	for i, cols := range stmt.UniqueConstraints {
-		idxName := fmt.Sprintf("%s_uniq_%d", stmt.Table, i)
-		if len(cols) > 0 && query.IsFunctionalKeyPart(cols[0]) {
-			idxName = db.tableIndexName(stmt.Table, "", cols) // functional_index
-		}
-		idx := &query.CreateIndexStmt{Index: idxName, Table: stmt.Table, Columns: cols, Unique: true, IfNotExists: true}
-		if err := db.createIndexWithFunctionalParts(idx, db.catalog.CreateIndex); err != nil {
-			return Result{}, cleanupOnError(fmt.Errorf("creating unique constraint index: %w", err))
-		}
-	}
-	for _, constraint := range stmt.NamedUniqueConstraints {
-		idx := &query.CreateIndexStmt{Index: db.tableIndexName(stmt.Table, constraint.Name, constraint.Columns), Table: stmt.Table, Columns: constraint.Columns, ColumnOptions: constraint.ColumnOptions, Unique: true}
-		if err := db.createIndexWithFunctionalParts(idx, db.catalog.CreateIndex); err != nil {
-			return Result{}, cleanupOnError(fmt.Errorf("creating unique constraint %s: %w", constraint.Name, err))
-		}
-	}
-	// MySQL in-table KEY/INDEX definitions.
-	for _, def := range stmt.Indexes {
-		if def.FullText {
-			name := db.fullTextIndexName(stmt.Table, def.Name, def.Columns)
-			if err := db.catalog.CreateFTSIndex(name, stmt.Table, def.Columns); err != nil {
-				return Result{}, cleanupOnError(fmt.Errorf("creating full-text index %s: %w", name, err))
+		if fullText {
+			if err := db.createKeyedFullTextIndex(stmt.Table, keyNames[ref], cols); err != nil {
+				return Result{}, cleanupOnError(fmt.Errorf("creating full-text index %s: %w", keyNames[ref], err))
 			}
 			continue
 		}
-		idx := &query.CreateIndexStmt{Index: db.tableIndexName(stmt.Table, def.Name, def.Columns), Table: stmt.Table, Columns: def.Columns, ColumnOptions: def.ColumnOptions}
-		if err := db.createIndexWithFunctionalParts(idx, db.catalog.CreateIndex); err != nil {
-			return Result{}, cleanupOnError(fmt.Errorf("creating index %s: %w", idx.Index, err))
+		name, key, err := db.newIndex(stmt.Table, keyNames[ref], cols)
+		if err != nil {
+			return Result{}, cleanupOnError(err)
 		}
+		idx := &query.CreateIndexStmt{Index: name, KeyName: key, Table: stmt.Table, Columns: cols, ColumnOptions: options, Unique: unique}
+		if err := db.createIndexWithFunctionalParts(idx, db.catalog.CreateIndex); err != nil {
+			return Result{}, cleanupOnError(fmt.Errorf("creating index %s: %w", key, err))
+		}
+	}
+	// Column-level UNIQUE columns not met above.
+	if _, err := db.indexUniqueColumns(stmt.Table); err != nil {
+		return Result{}, cleanupOnError(err)
 	}
 	// Foreign keys no index serves get one, as in InnoDB (after the
 	// table's own keys, which may serve them).
@@ -100,26 +121,6 @@ func (db *DB) executeCreateTable(ctx context.Context, stmt *query.CreateTableStm
 		}
 	}
 	return Result{RowsAffected: 0}, nil
-}
-
-// tableIndexName picks the catalog name of an index defined inside CREATE
-// TABLE. Index names are catalog-wide here but per table in MySQL, where
-// dumps commonly reuse a name (KEY `user_id`) in several tables: a name
-// that is free is kept, otherwise it is prefixed with the table name.
-func (db *DB) tableIndexName(table, name string, cols []string) string {
-	if name == "" && len(cols) > 0 && query.IsFunctionalKeyPart(cols[0]) {
-		name = "functional_index" // MySQL's name for an unnamed one
-	}
-	if name == "" {
-		name = table + "_" + strings.Join(cols, "_") + "_idx"
-	}
-	if _, err := db.catalog.GetIndex(name); err != nil {
-		return name
-	}
-	if db.catalog.IsImplicitIndexOf(name, table) {
-		return name // createUserIndex replaces it
-	}
-	return table + "_" + name
 }
 
 // executeCreateTableLike implements CREATE TABLE name LIKE source as MySQL
@@ -152,8 +153,13 @@ func (db *DB) executeCreateTableLike(ctx context.Context, stmt *query.CreateTabl
 		if existing[key] {
 			continue
 		}
+		name, keyName, err := db.newIndex(stmt.Table, idx.DisplayName(), idx.Columns)
+		if err != nil {
+			return Result{}, err
+		}
 		copyIdx := &query.CreateIndexStmt{
-			Index:   db.tableIndexName(stmt.Table, idx.Name, idx.Columns),
+			Index:   name,
+			KeyName: keyName,
 			Table:   stmt.Table,
 			Columns: db.functionalKeyParts(stmt.LikeTable, idx.Columns),
 			Unique:  idx.Unique,
@@ -167,50 +173,11 @@ func (db *DB) executeCreateTableLike(ctx context.Context, stmt *query.CreateTabl
 		if !strings.EqualFold(idx.TableName, stmt.LikeTable) {
 			continue
 		}
-		name := db.fullTextIndexName(stmt.Table, idx.Name, idx.Columns)
-		if err := db.catalog.CreateFTSIndex(name, stmt.Table, idx.Columns); err != nil {
+		if err := db.createKeyedFullTextIndex(stmt.Table, idx.DisplayName(), idx.Columns); err != nil {
 			return Result{}, err
 		}
 	}
 	return Result{}, nil
-}
-
-// fullTextIndexName names a FULLTEXT key of CREATE/ALTER TABLE like
-// tableIndexName: MySQL names an unnamed one after its first column, and a
-// name another index already uses is prefixed with the table name.
-func (db *DB) fullTextIndexName(table, name string, cols []string) string {
-	if name == "" && len(cols) > 0 {
-		name = cols[0]
-	}
-	_, ftsErr := db.catalog.GetFTSIndex(name)
-	_, idxErr := db.catalog.GetIndex(name)
-	if ftsErr != nil && idxErr != nil {
-		return name
-	}
-	return table + "_" + name
-}
-
-// fullTextIndexOnTable returns the catalog name of table's full-text index
-// called name (see fullTextIndexName), or "".
-func (db *DB) fullTextIndexOnTable(table, name string) string {
-	for _, candidate := range []string{name, table + "_" + name} {
-		if idx, err := db.catalog.GetFTSIndex(candidate); err == nil && strings.EqualFold(idx.TableName, table) {
-			return candidate
-		}
-	}
-	return ""
-}
-
-// indexNameOnTable resolves MySQL's DROP INDEX name ON table to the catalog
-// name: name itself, or the table-prefixed name tableIndexName gave it.
-func (db *DB) indexNameOnTable(table, name string) string {
-	if idx, err := db.catalog.GetIndex(name); err == nil && strings.EqualFold(idx.TableName, table) {
-		return name
-	}
-	if idx, err := db.catalog.GetIndex(table + "_" + name); err == nil && strings.EqualFold(idx.TableName, table) {
-		return table + "_" + name
-	}
-	return name
 }
 
 func (db *DB) executeCreateCollection(ctx context.Context, stmt *query.CreateCollectionStmt) (Result, error) {
@@ -392,15 +359,13 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 	}
 	switch stmt.Action {
 	case "ADD_INDEX":
-		name := stmt.ConstraintName
-		if name == "" && len(stmt.ConstraintColumns) > 0 {
-			name = stmt.ConstraintColumns[0] // MySQL names it after its first column
-			if query.IsFunctionalKeyPart(name) {
-				name = "functional_index"
-			}
+		name, key, err := db.newIndex(stmt.Table, stmt.ConstraintName, stmt.ConstraintColumns)
+		if err != nil {
+			return Result{}, err
 		}
 		idx := &query.CreateIndexStmt{
-			Index:         db.tableIndexName(stmt.Table, name, stmt.ConstraintColumns),
+			Index:         name,
+			KeyName:       key,
 			Table:         stmt.Table,
 			Columns:       stmt.ConstraintColumns,
 			ColumnOptions: stmt.ConstraintColumnOptions,
@@ -411,8 +376,7 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 		}
 		return Result{}, nil
 	case "ADD_FULLTEXT":
-		name := db.fullTextIndexName(stmt.Table, stmt.ConstraintName, stmt.ConstraintColumns)
-		if err := db.catalog.CreateFTSIndex(name, stmt.Table, stmt.ConstraintColumns); err != nil {
+		if err := db.createKeyedFullTextIndex(stmt.Table, stmt.ConstraintName, stmt.ConstraintColumns); err != nil {
 			return Result{}, err
 		}
 		return Result{}, nil
@@ -553,16 +517,19 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 	case "RENAME_INDEX":
 		// Index names are catalog-wide: the new name is kept when free and
 		// prefixed with the table name otherwise, as for CREATE INDEX.
-		if strings.EqualFold(db.indexNameOnTable(stmt.Table, stmt.NewName), db.indexNameOnTable(stmt.Table, stmt.OldName)) {
-			if strings.EqualFold(stmt.OldName, stmt.NewName) {
-				break
-			}
-		}
-		if idx, err := db.catalog.GetIndex(db.indexNameOnTable(stmt.Table, stmt.NewName)); err == nil && strings.EqualFold(idx.TableName, stmt.Table) {
-			return Result{}, fmt.Errorf("Duplicate key name '%s'", stmt.NewName) //nolint:staticcheck // MySQL's message (1061)
-		}
 		oldName := db.indexNameOnTable(stmt.Table, stmt.OldName)
-		if err := db.catalog.RenameIndex(stmt.Table, oldName, db.tableIndexName(stmt.Table, stmt.NewName, nil)); err != nil {
+		if strings.EqualFold(stmt.OldName, stmt.NewName) {
+			// Same name (perhaps another case): the in-table name only.
+			if err := db.catalog.RenameIndexAs(stmt.Table, oldName, oldName, stmt.NewName); err != nil {
+				return Result{}, err
+			}
+			break
+		}
+		newName, key, err := db.newIndex(stmt.Table, stmt.NewName, nil)
+		if err != nil {
+			return Result{}, err
+		}
+		if err := db.catalog.RenameIndexAs(stmt.Table, oldName, newName, key); err != nil {
 			return Result{}, err
 		}
 	case "ADD_CONSTRAINT":
@@ -584,12 +551,13 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 		if !strings.EqualFold(stmt.ConstraintType, "UNIQUE") {
 			return Result{}, fmt.Errorf("unsupported ALTER TABLE constraint type: %s", stmt.ConstraintType)
 		}
-		name := stmt.ConstraintName
-		if name == "" && len(stmt.ConstraintColumns) > 0 {
-			name = stmt.ConstraintColumns[0] // MySQL names it after its first column
+		name, key, err := db.newIndex(stmt.Table, stmt.ConstraintName, stmt.ConstraintColumns)
+		if err != nil {
+			return Result{}, err
 		}
 		idx := &query.CreateIndexStmt{
-			Index:         db.tableIndexName(stmt.Table, name, stmt.ConstraintColumns),
+			Index:         name,
+			KeyName:       key,
 			Table:         stmt.Table,
 			Columns:       stmt.ConstraintColumns,
 			ColumnOptions: stmt.ConstraintColumnOptions,
@@ -655,6 +623,20 @@ func (db *DB) executeDropCollection(ctx context.Context, stmt *query.DropCollect
 
 // executeCreateIndex executes CREATE INDEX
 func (db *DB) executeCreateIndex(ctx context.Context, stmt *query.CreateIndexStmt) (Result, error) {
+	if stmt.Table != "" && !stmt.Hidden {
+		if stmt.IfNotExists {
+			if names, implicit := db.tableKeyNames(stmt.Table); names[strings.ToLower(stmt.Index)] != "" && !implicit[strings.ToLower(stmt.Index)] {
+				return Result{}, nil
+			}
+		}
+		name, key, err := db.newIndex(stmt.Table, stmt.Index, stmt.Columns)
+		if err != nil {
+			return Result{}, err
+		}
+		named := *stmt // the statement may be cached
+		named.Index, named.KeyName = name, key
+		stmt = &named
+	}
 	if err := db.createUserIndex(stmt); err != nil {
 		return Result{}, err
 	}

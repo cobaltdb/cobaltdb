@@ -2080,7 +2080,9 @@ func TestRegression_CreateTableCleansUpWhenConstraintIndexCreationFails(t *testi
 	mustExec(t, db, "CREATE TABLE create_fail_existing (id INTEGER PRIMARY KEY)")
 	mustExec(t, db, "CREATE UNIQUE INDEX create_fail_existing_idx ON create_fail_existing(id)")
 
-	if _, err := db.Exec(context.Background(), "CREATE TABLE create_fail_partial (id INTEGER PRIMARY KEY, email TEXT CONSTRAINT create_fail_existing_idx UNIQUE)"); err == nil {
+	// Index names are per table (as in MySQL): the conflict is a second key
+	// of the same name in the new table, created after the first.
+	if _, err := db.Exec(context.Background(), "CREATE TABLE create_fail_partial (id INTEGER PRIMARY KEY, email TEXT CONSTRAINT create_fail_existing_idx UNIQUE, KEY create_fail_existing_idx (id))"); err == nil {
 		t.Fatal("CREATE TABLE with conflicting named column UNIQUE index unexpectedly succeeded")
 	}
 	if _, err := db.TableSchema("create_fail_partial"); err == nil {
@@ -2119,7 +2121,7 @@ func TestRegression_CreateTableConstraintIndexFailureRollback(t *testing.T) {
 	mustExec(t, db, "CREATE TABLE create_fail_tx_existing (id INTEGER PRIMARY KEY)")
 	mustExec(t, db, "CREATE UNIQUE INDEX create_fail_tx_existing_idx ON create_fail_tx_existing(id)")
 	mustExec(t, db, "BEGIN")
-	if _, err := db.Exec(context.Background(), "CREATE TABLE create_fail_tx_partial (id INTEGER PRIMARY KEY, email TEXT CONSTRAINT create_fail_tx_existing_idx UNIQUE)"); err == nil {
+	if _, err := db.Exec(context.Background(), "CREATE TABLE create_fail_tx_partial (id INTEGER PRIMARY KEY, email TEXT CONSTRAINT create_fail_tx_existing_idx UNIQUE, KEY create_fail_tx_existing_idx (id))"); err == nil {
 		t.Fatal("CREATE TABLE with conflicting named UNIQUE in transaction unexpectedly succeeded")
 	}
 	if _, err := db.Exec(context.Background(), "ROLLBACK"); err != nil {

@@ -228,6 +228,7 @@ func (c *Catalog) buildUpdateSnapshot(snap *updateSnapshot, table *TableDef, stm
 			})
 		}
 	}
+	sortIndexSnapshots(table, snap.indexes)
 	if len(table.ForeignKeys) > 0 {
 		if snap.fkRefs == nil {
 			snap.fkRefs = make(map[string]fkSnapshot, len(table.ForeignKeys))

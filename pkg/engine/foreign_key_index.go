@@ -16,8 +16,15 @@ import (
 func (db *DB) indexForeignKeys(table string) (bool, error) {
 	changed := false
 	for _, need := range db.catalog.ForeignKeysWithoutIndex(table) {
+		name, key, err := db.newIndex(table, need.Name, need.Columns)
+		if err != nil { // the name is a key of the table already
+			if name, key, err = db.newIndex(table, "", need.Columns); err != nil {
+				return changed, err
+			}
+		}
 		idx := &query.CreateIndexStmt{
-			Index:    db.tableIndexName(table, need.Name, need.Columns),
+			Index:    name,
+			KeyName:  key,
 			Table:    table,
 			Columns:  need.Columns,
 			Implicit: true,

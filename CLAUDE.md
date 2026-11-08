@@ -337,7 +337,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   guarantee *stronger* than plain Read Committed, delivered by optimistic
   read-set/version-shard validation at commit). `REPLACE ... VALUES` inside
   a transaction runs as a buffered DELETE of the rows conflicting on the
-  primary key or any UNIQUE constraint followed by a buffered INSERT
+  primary key (as a whole, never a composite key's columns one by one:
+  `replaceKeySetsLocked`) or any UNIQUE constraint followed by a buffered INSERT
   (`pkg/catalog/catalog_replace.go`), so it is invisible until COMMIT; it
   used to mutate the shared B-tree immediately (pinned by
   `TestReplaceInTransactionIsIsolatedUntilCommit`). `REPLACE ... SELECT`
@@ -651,7 +652,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   parser accepts mysqldump syntax (executable comments, LOCK TABLES, in-table
   KEY definitions, table options, UNSIGNED/ENUM; see
   `integration/mysqldump_import_test.go`). Index names are catalog-wide, so a
-  KEY name already used by another table is prefixed with the table name.
+  KEY name already used by another table is stored prefixed with the
+  table name and keeps its in-table name (`IndexDef.KeyName`,
+  `DisplayName`; `pkg/engine/index_names.go`: `newIndex` picks both names,
+  unnamed keys get MySQL's first-column names in definition order,
+  `createTableKeyNames` over `CreateTableStmt.KeyOrder`; display and
+  `indexNameOnTable` resolution go through the in-table name). Statement
+  index snapshots are sorted in MySQL's key order (`sortIndexSnapshots`).
 - **ALTER TABLE** — `parseAlterTable` returns the first action with the
   rest in `AlterTableStmt.More` (executed in order). MODIFY/CHANGE and
   ALTER COLUMN DEFAULT go through `Catalog.AlterTableModifyColumn`
@@ -823,7 +830,7 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     resolver, so ORDER BY 1 counts) and derived results
     (`applyOuterQueryProjection`) folds a case-insensitive sort key
     (`markOrderByFolds`; information_schema columns are utf8mb4_general_ci,
-    as MySQL's are, while some table folds), and single-table DISTINCT/ORDER BY folds
+    as MySQL's are, and referencing one turns the collation checks on), and single-table DISTINCT/ORDER BY folds
     expression columns too (`markFoldingSelectColsExprs`). MIN/MAX of a case-insensitive argument compare folded and return
     the value found (`minMaxCompare`; single-table fast path, grouped,
     joined and derived aggregates). Set operations (UNION/INTERSECT/EXCEPT and their ORDER BY, top-level
@@ -1510,8 +1517,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   SUM (also of integers), AVG (+4), MIN/MAX/ABS, ROUND(x, n), COALESCE,
   window aggregates and scalar subqueries, when an operand is a DECIMAL
   column or a literal with a decimal point; IF/CASE are left alone (MySQL
-  prints an integer branch without decimals), except as the argument of
-  SUM/AVG/MIN/MAX, where the widest branch gives the scale
+  prints each row's branch with its own scale) unless every non-NULL
+  branch has one DECIMAL scale (`sameScaleBranches`), and as the argument
+  of SUM/AVG/MIN/MAX the widest branch gives the scale
   (`aggregateArgScale`).
   JSON results (JSON columns, JSON-returning functions, `->`) are typed
   JSON and their values rewritten to MySQL's canonical text

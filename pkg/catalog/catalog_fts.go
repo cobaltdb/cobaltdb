@@ -7,6 +7,12 @@ import (
 )
 
 func (c *Catalog) CreateFTSIndex(name, tableName string, columns []string) error {
+	return c.CreateFTSIndexAs(name, "", tableName, columns)
+}
+
+// CreateFTSIndexAs is CreateFTSIndex with the index's name within its
+// table (FTSIndexDef.KeyName) when it differs from the catalog name.
+func (c *Catalog) CreateFTSIndexAs(name, keyName, tableName string, columns []string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defer c.invalidateSchemaCache()
@@ -32,6 +38,9 @@ func (c *Catalog) CreateFTSIndex(name, tableName string, columns []string) error
 		TableName: tableName,
 		Columns:   cloneStringSlice(columns),
 		Index:     make(map[string][]int64),
+	}
+	if keyName != name {
+		ftsIndex.KeyName = keyName
 	}
 
 	// Build the index from existing data
@@ -287,6 +296,7 @@ func (c *Catalog) ListFTSIndexDefs() []FTSIndexDef {
 			Name:      idx.Name,
 			TableName: idx.TableName,
 			Columns:   cloneStringSlice(idx.Columns),
+			KeyName:   idx.KeyName,
 		})
 	}
 	sort.Slice(defs, func(i, j int) bool {
@@ -303,6 +313,7 @@ func cloneFTSIndexDef(idx *FTSIndexDef) *FTSIndexDef {
 		Name:      idx.Name,
 		TableName: idx.TableName,
 		Columns:   cloneStringSlice(idx.Columns),
+		KeyName:   idx.KeyName,
 	}
 	if idx.Index != nil {
 		cloned.Index = make(map[string][]int64, len(idx.Index))

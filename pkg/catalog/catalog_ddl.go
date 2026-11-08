@@ -3295,6 +3295,12 @@ func (c *Catalog) RestartAutoIncrement(tableName string) {
 // restores the old name. Buffered writes name the indexes they update, so
 // it is refused while a transaction has buffered writes to the table.
 func (c *Catalog) RenameIndex(table, oldName, newName string) error {
+	return c.RenameIndexAs(table, oldName, newName, "")
+}
+
+// RenameIndexAs is RenameIndex giving the index keyName as its name within
+// the table (IndexDef.KeyName) when it differs from newName.
+func (c *Catalog) RenameIndexAs(table, oldName, newName, keyName string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defer c.invalidateSchemaCache()
@@ -3303,7 +3309,11 @@ func (c *Catalog) RenameIndex(table, oldName, newName string) error {
 		return fmt.Errorf("Key '%s' doesn't exist in table '%s'", oldName, table) //nolint:staticcheck // MySQL's message (1176)
 	}
 	if oldName == newName {
-		return nil
+		def.KeyName = ""
+		if keyName != newName {
+			def.KeyName = keyName
+		}
+		return c.storeIndexDef(def)
 	}
 	if _, taken := c.indexes[newName]; taken {
 		return fmt.Errorf("Duplicate key name '%s'", newName) //nolint:staticcheck // MySQL's message (1061)
@@ -3317,8 +3327,12 @@ func (c *Catalog) RenameIndex(table, oldName, newName string) error {
 		return fmt.Errorf("failed to rename index %s: %w", oldName, err)
 	}
 	def.Name = newName
+	def.KeyName = ""
+	if keyName != newName {
+		def.KeyName = keyName
+	}
 	if err := c.storeIndexDef(def); err != nil {
-		def.Name = oldName
+		def.Name, def.KeyName = oldName, before.KeyName
 		_ = c.storeIndexDef(def)
 		return fmt.Errorf("failed to rename index %s: %w", oldName, err)
 	}

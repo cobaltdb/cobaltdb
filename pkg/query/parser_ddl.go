@@ -285,6 +285,7 @@ func (p *Parser) parseCreateTable() (*CreateTableStmt, error) {
 				return nil, err
 			}
 			if !spatial {
+				stmt.KeyOrder = append(stmt.KeyOrder, "k:"+strconv.Itoa(len(stmt.Indexes)))
 				stmt.Indexes = append(stmt.Indexes, TableIndexDef{Name: name, Columns: cols, FullText: fullText, ColumnOptions: p.indexColumnOptions})
 			}
 			if !p.match(TokenComma) {
@@ -308,8 +309,10 @@ func (p *Parser) parseCreateTable() (*CreateTableStmt, error) {
 				constraintName = name
 			}
 			if constraintName != "" {
+				stmt.KeyOrder = append(stmt.KeyOrder, "n:"+strconv.Itoa(len(stmt.NamedUniqueConstraints)))
 				stmt.NamedUniqueConstraints = append(stmt.NamedUniqueConstraints, UniqueConstraintDef{Name: constraintName, Columns: cols, ColumnOptions: p.indexColumnOptions})
 			} else {
+				stmt.KeyOrder = append(stmt.KeyOrder, "u:"+strconv.Itoa(len(stmt.UniqueConstraints)))
 				stmt.UniqueConstraints = append(stmt.UniqueConstraints, cols)
 			}
 			if !p.match(TokenComma) {
@@ -342,6 +345,9 @@ func (p *Parser) parseCreateTable() (*CreateTableStmt, error) {
 			return nil, err
 		}
 		stmt.Columns = append(stmt.Columns, col)
+		if col.Unique || col.UniqueName != "" {
+			stmt.KeyOrder = append(stmt.KeyOrder, "c:"+col.Name)
+		}
 		if col.ForeignKey != nil {
 			stmt.ForeignKeys = append(stmt.ForeignKeys, col.ForeignKey)
 		}

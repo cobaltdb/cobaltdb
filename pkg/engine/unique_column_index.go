@@ -18,21 +18,36 @@ import (
 func (db *DB) indexUniqueColumns(table string) (bool, error) {
 	changed := false
 	for _, col := range db.catalog.UniqueColumnsWithoutIndex(table) {
-		idx := &query.CreateIndexStmt{
-			Index:   db.tableIndexName(table, col, []string{col}),
-			Table:   table,
-			Columns: []string{col},
-			Unique:  true,
-		}
-		if err := db.createUserIndex(idx); err != nil {
-			return changed, fmt.Errorf("creating the unique index of column %s: %w", col, err)
-		}
-		if err := db.catalog.ClearColumnUnique(table, col); err != nil {
-			return true, err
+		if _, err := db.indexUniqueColumnNamed(table, col, ""); err != nil {
+			return changed, err
 		}
 		changed = true
 	}
 	return changed, nil
+}
+
+// indexUniqueColumnNamed gives column col of table its unique index,
+// named keyName in the table ("" names it after the column, as MySQL
+// does), and drops the column flag.
+func (db *DB) indexUniqueColumnNamed(table, col, keyName string) (bool, error) {
+	name, key, err := db.newIndex(table, keyName, []string{col})
+	if err != nil {
+		return false, err
+	}
+	idx := &query.CreateIndexStmt{
+		Index:   name,
+		KeyName: key,
+		Table:   table,
+		Columns: []string{col},
+		Unique:  true,
+	}
+	if err := db.createUserIndex(idx); err != nil {
+		return false, fmt.Errorf("creating the unique index of column %s: %w", col, err)
+	}
+	if err := db.catalog.ClearColumnUnique(table, col); err != nil {
+		return true, err
+	}
+	return true, nil
 }
 
 // indexAllUniqueColumns runs indexUniqueColumns and indexForeignKeys over

@@ -118,6 +118,10 @@ func (c *Catalog) registerInformationSchemaTables(stmt *query.SelectStmt) (func(
 				rs.collations[i] = "utf8mb4_general_ci"
 			}
 		}
+		// The collation checks run only once a folding collation is in
+		// use; without a case-insensitive table they were off, and
+		// information_schema sorted PRIMARY before lower-case names.
+		c.foldingCollations.Store(true)
 		cleanups = append(cleanups, c.setLocalCTEResult(ref.Name, rs))
 	}
 	return cleanup, nil
@@ -581,6 +585,11 @@ func keyPartOption(options []string, i int) (subPart interface{}, collation stri
 // each group in creation order (IndexDef.Seq; by name for indexes from
 // before it was recorded).
 func sortTableIndexes(t *TableDef, indexes []*IndexDef) {
+	sort.SliceStable(indexes, func(i, j int) bool { return indexKeyLess(t, indexes[i], indexes[j]) })
+}
+
+// indexKeyLess orders two of t's indexes as sortTableIndexes does.
+func indexKeyLess(t *TableDef, a, b *IndexDef) bool {
 	group := func(idx *IndexDef) int {
 		if !idx.Unique {
 			return 2
@@ -593,16 +602,23 @@ func sortTableIndexes(t *TableDef, indexes []*IndexDef) {
 		}
 		return 0
 	}
-	sort.SliceStable(indexes, func(i, j int) bool {
-		a, b := indexes[i], indexes[j]
-		if ga, gb := group(a), group(b); ga != gb {
-			return ga < gb
-		}
-		if a.Seq != b.Seq {
-			return a.Seq < b.Seq
-		}
-		return a.Name < b.Name
-	})
+	if ga, gb := group(a), group(b); ga != gb {
+		return ga < gb
+	}
+	if a.Seq != b.Seq {
+		return a.Seq < b.Seq
+	}
+	return a.Name < b.Name
+}
+
+// sortIndexSnapshots orders a statement's index snapshot as MySQL orders
+// the table's keys, so the first UNIQUE key a row violates - the one the
+// duplicate key error names - is MySQL's (map order made it random).
+func sortIndexSnapshots(t *TableDef, s []indexSnapshot) {
+	if len(s) < 2 {
+		return
+	}
+	sort.SliceStable(s, func(i, j int) bool { return indexKeyLess(t, s[i].def, s[j].def) })
 }
 
 // tableKeys lists t's keys as MySQL does: PRIMARY first, then indexes; a
@@ -622,7 +638,7 @@ func (c *Catalog) tableKeys(t *TableDef) []tableKey {
 	sortTableIndexes(t, indexes)
 	covered := map[string]bool{}
 	for _, idx := range indexes {
-		keys = append(keys, tableKey{name: idx.Name, columns: idx.Columns, options: idx.ColumnOptions, unique: idx.Unique})
+		keys = append(keys, tableKey{name: idx.DisplayName(), columns: idx.Columns, options: idx.ColumnOptions, unique: idx.Unique})
 		if idx.Unique && len(idx.Columns) == 1 {
 			covered[toLowerFast(idx.Columns[0])] = true
 		}
@@ -641,7 +657,7 @@ func (c *Catalog) tableKeys(t *TableDef) []tableKey {
 	}
 	sort.Slice(fts, func(i, j int) bool { return fts[i].Name < fts[j].Name })
 	for _, idx := range fts {
-		keys = append(keys, tableKey{name: idx.Name, columns: idx.Columns, fullText: true})
+		keys = append(keys, tableKey{name: idx.DisplayName(), columns: idx.Columns, fullText: true})
 	}
 	return keys
 }

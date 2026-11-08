@@ -29,7 +29,7 @@ func TestMySQLAlterTable(t *testing.T) {
 	}
 	runCases(t, db, ctx, []struct{ name, sql, want string }{
 		{"indexes added", `SELECT index_name, non_unique FROM information_schema.statistics WHERE table_name = 'a' ORDER BY 1`,
-			"PRIMARY|0;a_e|0;a_v|1;w|1"},
+			"a_e|0;a_v|1;PRIMARY|0;w|1"},
 	})
 	if _, err := db.Exec(ctx, "INSERT INTO a (v, w, e) VALUES (30, '9', 'x')"); err == nil {
 		t.Error("ADD UNIQUE KEY did not enforce uniqueness")
@@ -70,6 +70,6 @@ func TestMySQLAlterTable(t *testing.T) {
 	}
 	runCases(t, db, ctx, []struct{ name, sql, want string }{
 		{"after reopen", `SELECT * FROM b ORDER BY id`, "1|5|10|7|x;2|5|20|8|y;100|5|3|9|z;200|6|7|8|q"},
-		{"indexes", `SELECT index_name FROM information_schema.statistics WHERE table_name = 'b' ORDER BY 1`, "PRIMARY;a_e;w"},
+		{"indexes", `SELECT index_name FROM information_schema.statistics WHERE table_name = 'b' ORDER BY 1`, "a_e;PRIMARY;w"},
 	})
 }

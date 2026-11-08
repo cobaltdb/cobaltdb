@@ -83,6 +83,9 @@ func TestMySQLDecimalResultScale(t *testing.T) {
 		{"SELECT SUM(CASE WHEN n > 3 THEN a ELSE 0 END), SUM(IF(n = 3, a, 0)), MAX(CASE WHEN n = 3 THEN a END), SUM(IF(n = 3, 1.5, 2)), SUM(CASE WHEN n > 3 THEN n ELSE 0 END) FROM dm",
 			"10.70|0.10|0.10|5.5|9"},
 		{"SELECT n / 2, SUM(n), AVG(n) FROM dm WHERE id = 1", "1.5000|3|3.0000"},
+		// A row-level IF/CASE whose branches are DECIMALs of one scale
+		// prints that scale (PrestaShop's cart printed 5.49 for 5.490000).
+		{"SELECT IF(n > 3, a, 0.00), CASE WHEN n = 3 THEN a ELSE a + 1 END FROM dm ORDER BY id", "0.00|0.10;0.20|1.20;10.50|11.50"},
 		{"SELECT id, SUM(a) OVER (ORDER BY id) FROM dm ORDER BY id", "1|0.10;2|0.30;3|10.80"},
 		{"SELECT (SELECT MAX(a) FROM dm) m", "10.50"},
 		// Through derived tables and CTEs (they lost the scale: 10.8).

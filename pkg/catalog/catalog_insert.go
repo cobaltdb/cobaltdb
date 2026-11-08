@@ -78,6 +78,7 @@ func (c *Catalog) buildInsertSnapshot(table *TableDef, stmt *query.InsertStmt, a
 			})
 		}
 	}
+	sortIndexSnapshots(table, snap.indexes)
 
 	// Triggers.
 	snap.triggers = c.getTriggersForTableLocked(table.Name, "INSERT")
@@ -796,6 +797,8 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 		if !compositePK && (!hasPrimaryKey || key == "") {
 			autoIncValue = atomic.AddInt64(&table.AutoIncSeq, 1)
 			key = formatKey(autoIncValue)
+		} else if compositePK {
+			autoIncValue = c.compositeAutoIncrement(table, insertColIndices, valueRow, args)
 		}
 
 		var rowValues []interface{}
@@ -2052,6 +2055,8 @@ func (c *Catalog) prepareInsertRow(
 		// Generate auto-increment key (per-table counter)
 		autoIncValue = atomic.AddInt64(&table.AutoIncSeq, 1)
 		key = formatKey(autoIncValue)
+	} else if compositePK {
+		autoIncValue = c.compositeAutoIncrement(table, insertColIndices, valueRow, args)
 	}
 
 	// Build full row with all columns.
@@ -3066,6 +3071,52 @@ func (c *Catalog) generatesAutoIncrement(table *TableDef, pkCol string, expr que
 	}
 	val, err := evaluateExpression(c, nil, nil, expr, args)
 	return err == nil && val != nil && c.autoIncrementPlaceholder(val)
+}
+
+// compositeAutoIncrement returns the AUTO_INCREMENT value a row of a table
+// with a composite primary key gets (0 when it gives one): the key is built
+// from the row's values, so the generated value must exist before the row
+// is (an AUTO_INCREMENT column of a composite key stored 0 for every row;
+// PrestaShop's ps_cms_role). A value given raises the counter past it.
+func (c *Catalog) compositeAutoIncrement(table *TableDef, insertColIndices []int, valueRow []query.Expression, args []interface{}) int64 {
+	col := -1
+	for i := range table.Columns {
+		if table.Columns[i].AutoIncrement {
+			col = i
+			break
+		}
+	}
+	if col < 0 {
+		return 0
+	}
+	valueIdx := -1
+	if insertColIndices != nil {
+		for i, tci := range insertColIndices {
+			if tci == col {
+				valueIdx = i
+				break
+			}
+		}
+	} else if col < len(valueRow) {
+		valueIdx = col
+	}
+	if valueIdx >= 0 && valueIdx < len(valueRow) {
+		if _, isDefault := valueRow[valueIdx].(*query.DefaultExpr); !isDefault {
+			val, err := evaluateExpression(c, nil, nil, valueRow[valueIdx], args)
+			if err != nil || !c.autoIncrementPlaceholder(val) {
+				if f, ok := toFloat64(val); ok && f == float64(int64(f)) {
+					for {
+						cur := atomic.LoadInt64(&table.AutoIncSeq)
+						if int64(f) <= cur || atomic.CompareAndSwapInt64(&table.AutoIncSeq, cur, int64(f)) {
+							break
+						}
+					}
+				}
+				return 0
+			}
+		}
+	}
+	return atomic.AddInt64(&table.AutoIncSeq, 1)
 }
 
 // autoIncrementPlaceholder reports whether v given for an AUTO_INCREMENT

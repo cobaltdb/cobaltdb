@@ -207,7 +207,7 @@ func TestRenameIndexAndTruncateReferencedTable(t *testing.T) {
 		t.Fatal(err)
 	}
 	const names = "SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_NAME = 'ri' ORDER BY INDEX_NAME"
-	if got := rowsToStr(t, db, ctx, names); got != "PRIMARY;ix_x2;uq_y2" {
+	if got := rowsToStr(t, db, ctx, names); got != "ix_x2;PRIMARY;uq_y2" {
 		t.Errorf("indexes: %q", got)
 	}
 	if got := rowsToStr(t, db, ctx, "SELECT id FROM ri WHERE x = 2"); got != "2" {

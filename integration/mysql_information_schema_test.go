@@ -111,7 +111,7 @@ func TestMySQLInformationSchema(t *testing.T) {
 			"WHERE table_schema = DATABASE() AND table_name = 'orders' ORDER BY ordinal_position",
 			"id|NO|int|PRI|auto_increment|NULL;customer_id|YES|int|MUL||NULL;total|YES|int|MUL||0"}, // MUL: the foreign key's index, as in MySQL 8.4
 		{"SELECT index_name, column_name, non_unique FROM information_schema.statistics WHERE table_name = 'customers' ORDER BY index_name",
-			"PRIMARY|id|0;email|email|0"},
+			"email|email|0;PRIMARY|id|0"},
 		{"SELECT kcu.column_name, kcu.referenced_table_name, kcu.referenced_column_name, rc.delete_rule " +
 			"FROM information_schema.key_column_usage kcu JOIN information_schema.referential_constraints rc " +
 			"ON rc.constraint_name = kcu.constraint_name WHERE kcu.table_name = 'orders'",
@@ -149,7 +149,7 @@ func TestMySQLInformationSchema(t *testing.T) {
 		{"SELECT COUNT(*) FROM information_schema.columns WHERE table_name <> 'orders'", "0"},
 		{"SELECT COUNT(*) FROM information_schema.statistics WHERE table_name <> 'orders'", "0"},
 		{"SELECT COUNT(*) FROM information_schema.views", "0"},
-		{"SELECT constraint_name FROM information_schema.table_constraints ORDER BY 1", "PRIMARY;orders_customer"},
+		{"SELECT constraint_name FROM information_schema.table_constraints ORDER BY 1", "orders_customer;PRIMARY"},
 		{"SHOW TABLES", "orders"},
 		{"SHOW TABLE STATUS LIKE 'cust%'", ""},
 	} {

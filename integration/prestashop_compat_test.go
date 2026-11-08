@@ -17,7 +17,11 @@ import (
 //   - SELECT ag.id_attribute_group ... FROM pa JOIN ag ... GROUP BY
 //     id_attribute_group: MySQL finds an unqualified GROUP BY name among
 //     the select items, so it is not ambiguous although both tables have
-//     the column (the product page failed with "ambiguous column name").
+//     the column (the product page failed with "ambiguous column name");
+//   - SELECT p.id_product FROM (...) p GROUP BY p.id_product named its
+//     column "col0";
+//   - in a grouped join, `ps.ref AS supplier_reference` returned another
+//     table's supplier_reference column.
 //
 // Expected rows are MySQL 8.4's.
 func TestPrestaShopStatementShapes(t *testing.T) {
@@ -85,6 +89,54 @@ func TestPrestaShopStatementShapes(t *testing.T) {
 		if strings.Join(got, "|") != want {
 			t.Errorf("%s = %q, want %q", q, strings.Join(got, "|"), want)
 		}
+	}
+	// A qualified column of a grouped query over a derived table is named
+	// after the column (it was "col0"; the new-products page read rows by
+	// name and failed).
+	for q, want := range map[string]string{
+		"SELECT p.id FROM (SELECT p.id, p.gid FROM pa p) p GROUP BY p.id":                     "id",
+		"SELECT p.gid, COUNT(DISTINCT p.id) c FROM (SELECT id, gid FROM pa) p GROUP BY p.gid": "gid,c",
+	} {
+		rows, err := db.Query(ctx, q)
+		if err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+		if got := strings.Join(rows.Columns(), ","); got != want {
+			t.Errorf("%s: columns %s, want %s", q, got, want)
+		}
+		rows.Close()
+	}
+	// An aliased column of a grouped join whose alias names another
+	// table's column reads its own column (the cart's supplier_reference
+	// came from ps_product instead of ps_product_supplier).
+	for _, st := range []string{
+		"CREATE TABLE prod (id INT PRIMARY KEY, supplier_reference VARCHAR(10), sid INT)",
+		"CREATE TABLE psup (pid INT, sid INT, ref VARCHAR(10))",
+		"CREATE TABLE cartp (cart INT, pid INT)",
+		"INSERT INTO prod VALUES (1, '', 1), (2, 'own', 1)",
+		"INSERT INTO psup VALUES (1, 1, 'demo_1'), (2, 1, 'demo_2')",
+		"INSERT INTO cartp VALUES (6, 1), (6, 2)",
+	} {
+		if _, err := db.Exec(ctx, st); err != nil {
+			t.Fatalf("%s: %v", st, err)
+		}
+	}
+	rows, err := db.Query(ctx, "SELECT cartp.pid, psup.ref supplier_reference, prod.supplier_reference AS ref FROM cartp "+
+		"LEFT JOIN prod ON prod.id = cartp.pid LEFT JOIN psup ON psup.pid = cartp.pid AND psup.sid = prod.sid WHERE cartp.cart = 6 GROUP BY cartp.pid ORDER BY cartp.pid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for rows.Next() {
+		var id, a, b interface{}
+		if err := rows.Scan(&id, &a, &b); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, fmt.Sprint(id, " ", a, " ", b))
+	}
+	rows.Close()
+	if strings.Join(got, "|") != "1 demo_1 |2 demo_2 own" {
+		t.Errorf("aliased columns of a grouped join: %q", strings.Join(got, "|"))
 	}
 	// Two different select columns named like the GROUP BY name stay
 	// ambiguous, as in MySQL.

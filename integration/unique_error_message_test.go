@@ -20,7 +20,7 @@ func TestUniqueViolationMessageIsReadable(t *testing.T) {
 
 	for _, tc := range []struct{ sql, want string }{
 		{`INSERT INTO p VALUES (3, 'b', 1)`, "'b, 1'"},
-		{`UPDATE p SET x = 1 WHERE id = 2`, "p_uniq_0"},
+		{`UPDATE p SET x = 1 WHERE id = 2`, "code"}, // MySQL's name: the first column
 		{`INSERT INTO q VALUES (2, 'a@x')`, "email"},
 	} {
 		_, err := db.Exec(ctx, tc.sql)

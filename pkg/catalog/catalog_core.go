@@ -198,6 +198,19 @@ type IndexDef struct {
 	// Seq orders a table's indexes by creation, as MySQL lists them
 	// (0 for indexes created before it was recorded: sorted by name).
 	Seq int64 `json:"seq,omitempty"`
+	// KeyName is the index's name within its table, as MySQL clients see
+	// it, when it differs from Name: index names are catalog-wide here but
+	// per table in MySQL, so a name another table uses is stored prefixed
+	// with the table name (DisplayName).
+	KeyName string `json:"key_name,omitempty"`
+}
+
+// DisplayName is the index's name within its table (KeyName, else Name).
+func (idx *IndexDef) DisplayName() string {
+	if idx.KeyName != "" {
+		return idx.KeyName
+	}
+	return idx.Name
 }
 
 // selectColInfo holds information about selected columns in a query
@@ -261,6 +274,16 @@ type FTSIndexDef struct {
 	Columns   []string `json:"columns"`
 	// Inverted index: word -> list of row IDs
 	Index map[string][]int64 `json:"index"`
+	// KeyName: the name within the table (IndexDef.KeyName).
+	KeyName string `json:"key_name,omitempty"`
+}
+
+// DisplayName is the index's name within its table (KeyName, else Name).
+func (idx *FTSIndexDef) DisplayName() string {
+	if idx.KeyName != "" {
+		return idx.KeyName
+	}
+	return idx.Name
 }
 
 // JSONIndexDef represents a JSON index definition (GIN-like)

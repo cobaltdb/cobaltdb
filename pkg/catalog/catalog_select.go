@@ -2196,14 +2196,27 @@ func (c *Catalog) computeJoinGroupAggregates(stmt *query.SelectStmt, selectCols 
 					expr = ae.Expr
 				}
 				lookupByName := true
-				switch expr.(type) {
-				case nil, *query.Identifier, *query.QualifiedIdentifier, *query.ColumnRef:
+				// The column an aliased reference names: `ps.ref AS
+				// supplier_reference` read p.supplier_reference when the
+				// alias matched another table's column (PrestaShop's cart).
+				lookupName, lookupTable := ci.name, ci.tableName
+				switch x := expr.(type) {
+				case nil, *query.ColumnRef:
+				case *query.Identifier:
+					if !strings.Contains(x.Name, ".") {
+						lookupName = x.Name
+					}
+				case *query.QualifiedIdentifier:
+					lookupName = x.Column
+					if lookupTable == "" {
+						lookupTable = x.Table
+					}
 				default:
 					lookupByName = false
 				}
-				if ci.tableName != "" && lookupByName {
+				if lookupTable != "" && lookupByName {
 					for j, col := range allColumns {
-						if strings.EqualFold(col.Name, ci.name) && strings.EqualFold(col.sourceTbl, ci.tableName) {
+						if strings.EqualFold(col.Name, lookupName) && strings.EqualFold(col.sourceTbl, lookupTable) {
 							colIdx = j
 							break
 						}
@@ -2211,7 +2224,7 @@ func (c *Catalog) computeJoinGroupAggregates(stmt *query.SelectStmt, selectCols 
 				}
 				if colIdx < 0 && lookupByName {
 					for j, col := range allColumns {
-						if col.Name == ci.name {
+						if col.Name == lookupName {
 							colIdx = j
 							break
 						}
@@ -2533,6 +2546,10 @@ func (cat *Catalog) applyOuterQueryAggregates(stmt *query.SelectStmt, filteredRo
 			}
 		} else if id, ok := actual.(*query.Identifier); ok {
 			returnCols[i] = id.Name
+		} else if qi, ok := actual.(*query.QualifiedIdentifier); ok {
+			// p.id_product is named id_product, as MySQL names it
+			// (PrestaShop read the rows by that name).
+			returnCols[i] = qi.Column
 		} else {
 			returnCols[i] = "col" + strconv.Itoa(i)
 		}

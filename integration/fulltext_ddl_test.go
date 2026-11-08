@@ -101,7 +101,7 @@ func TestCreateTableLikeKeepsDeclaredTypes(t *testing.T) {
 	mustExec(t, db, ctx, "CREATE TABLE d2 LIKE d")
 	src := strings.SplitN(rowsToStr(t, db, ctx, "SHOW CREATE TABLE d"), "|", 2)[1]
 	dst := strings.SplitN(rowsToStr(t, db, ctx, "SHOW CREATE TABLE d2"), "|", 2)[1]
-	if want := strings.NewReplacer("`d`", "`d2`", "d_chk_1", "d2_chk_1", "`ft`", "`d2_ft`").Replace(src); dst != want {
+	if want := strings.NewReplacer("`d`", "`d2`", "d_chk_1", "d2_chk_1").Replace(src); dst != want {
 		t.Errorf("CREATE TABLE LIKE:\n%s\nwant\n%s", dst, want)
 	}
 	mustExec(t, db, ctx, "INSERT INTO d2 (title, price, st, n) VALUES ('abc', 1.555, 'b', 3)")

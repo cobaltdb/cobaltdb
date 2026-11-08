@@ -52,6 +52,8 @@ func duplicateIndexError(table string, index *IndexDef, indexName, indexKey stri
 	key := indexName
 	if index != nil && index.Hidden && strings.HasSuffix(indexName, "__pk_ci") {
 		key = "PRIMARY"
+	} else if index != nil && index.KeyName != "" {
+		key = index.KeyName
 	}
 	return &DuplicateKeyError{
 		Table: table, Key: key, Value: mysqlIndexKeyValue(indexKey),

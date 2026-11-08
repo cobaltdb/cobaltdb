@@ -66,6 +66,9 @@ func (c *Catalog) CreateIndex(stmt *query.CreateIndexStmt) (err error) {
 		Implicit:   stmt.Implicit,
 		Seq:        nextIndexSeq(),
 	}
+	if stmt.KeyName != "" && stmt.KeyName != stmt.Index {
+		indexDef.KeyName = stmt.KeyName
+	}
 	if len(stmt.ColumnOptions) == len(stmt.Columns) {
 		indexDef.ColumnOptions = cloneStringSlice(stmt.ColumnOptions)
 	}

@@ -482,6 +482,9 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 	if depth > 32 {
 		return 0, scaleUnknown
 	}
+	if s, ok := sameScaleBranches(expr, lookup, depth); ok {
+		return s, scaleDecimal
+	}
 	switch e := expr.(type) {
 	case *query.AliasExpr:
 		return scaleOf(e.Expr, lookup, depth+1)
@@ -594,6 +597,41 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 		}
 	}
 	return 0, scaleUnknown
+}
+
+// sameScaleBranches reports the scale of a row-level IF or CASE whose
+// non-NULL branches are all DECIMAL of one scale: MySQL prints each row's
+// branch with its own scale, which is then the column's (PrestaShop's
+// IF(pas.wholesale_price > 0, pas.wholesale_price, ps.wholesale_price) of
+// two DECIMAL(20,6) columns printed 5.49, not 5.490000). Branches of
+// different scales or types are left alone.
+func sameScaleBranches(expr query.Expression, lookup func(qualifier, column string) string, depth int) (int, bool) {
+	var branches []query.Expression
+	switch e := expr.(type) {
+	case *query.CaseExpr:
+		for _, w := range e.Whens {
+			branches = append(branches, w.Result)
+		}
+		if e.Else != nil {
+			branches = append(branches, e.Else)
+		}
+	case *query.FunctionCall:
+		if strings.EqualFold(e.Name, "IF") && len(e.Args) == 3 {
+			branches = e.Args[1:]
+		}
+	}
+	scale, found := 0, false
+	for _, b := range branches {
+		if _, isNull := b.(*query.NullLiteral); isNull {
+			continue
+		}
+		sc, k := scaleOf(b, lookup, depth+1)
+		if k != scaleDecimal || (found && sc != scale) {
+			return 0, false
+		}
+		scale, found = sc, true
+	}
+	return scale, found
 }
 
 // aggregateArgScale is scaleOf for an aggregate's argument, where a CASE

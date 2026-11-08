@@ -532,6 +532,11 @@ type CreateTableStmt struct {
 	// Indexes are MySQL in-table KEY/INDEX definitions (non-unique; UNIQUE
 	// KEY becomes a unique constraint).
 	Indexes []TableIndexDef
+	// KeyOrder lists the statement's keys in definition order, which
+	// MySQL names unnamed keys in: "c:<column>" (column-level UNIQUE),
+	// "u:<i>" (UniqueConstraints[i]), "n:<i>" (NamedUniqueConstraints[i]),
+	// "k:<i>" (Indexes[i]).
+	KeyOrder []string
 	// AutoIncrementStart is the AUTO_INCREMENT=N table option (0 = unset).
 	AutoIncrementStart int64
 	// LikeTable is the source of CREATE TABLE name LIKE source.
@@ -609,6 +614,9 @@ type CreateIndexStmt struct {
 	// Implicit is set by the engine only: the index of a foreign key that
 	// no index served (catalog.IndexDef.Implicit).
 	Implicit bool
+	// KeyName is set by the engine only: the index's name within its
+	// table when Index (catalog-wide) differs (catalog.IndexDef.KeyName).
+	KeyName string
 }
 
 func (s *CreateIndexStmt) nodeType() string { return "CreateIndexStmt" }

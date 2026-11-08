@@ -25,7 +25,12 @@ func (c *Catalog) replaceKeySetsLocked(table *TableDef) [][]string {
 		sets = append(sets, table.PrimaryKey)
 	}
 	for _, col := range table.Columns {
-		if col.Unique || col.PrimaryKey {
+		// Each column of a composite primary key is flagged PrimaryKey
+		// too, but it is no key on its own: taking it as one deleted every
+		// row sharing its value (REPLACE INTO t (a, b) VALUES (1, 3)
+		// removed (1, 1) and (1, 2); PrestaShop's ps_access lost most of
+		// its rows).
+		if col.Unique || (col.PrimaryKey && len(table.PrimaryKey) <= 1) {
 			sets = append(sets, []string{col.Name})
 		}
 	}

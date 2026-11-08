@@ -9,6 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Index names are per table, as in MySQL.** An index whose name another
+  table already uses keeps that name within its table (`IndexDef.KeyName`;
+  the catalog stores it as `<table>_<name>`), and SHOW CREATE TABLE, SHOW
+  INDEX, information_schema, duplicate key errors and DROP/RENAME/ALTER
+  INDEX ... ON table use it. Unnamed keys are named after their first
+  column (then `col_2`, `col_3`, in definition order) instead of
+  `<table>_<cols>_idx` / `<table>_uniq_<n>`, which made mysqldump output
+  unloadable in MySQL (names over 64 characters). A second key of the same
+  name in one table is MySQL's 1061; CREATE INDEX of a name another table
+  uses no longer fails. Indexes created before keep their stored names.
+  Duplicate key errors name the first violated key in MySQL's key order.
+- **information_schema sorts names case-insensitively** even when no table
+  has a case-insensitive collation (`ORDER BY INDEX_NAME` put PRIMARY
+  before lower-case names).
+- **Result columns.** A qualified column of a grouped query over a derived
+  table is named after the column (it was `col0`); in a grouped join an
+  alias naming another table's column no longer reads that column; an
+  IF/CASE whose branches are DECIMALs of one scale prints that scale.
+
 - **sql_mode without strict mode is honored.** A session that sets
   sql_mode without STRICT_TRANS_TABLES/STRICT_ALL_TABLES/TRADITIONAL
   (PrestaShop and WordPress run `SET sql_mode = ''`), and INSERT/UPDATE
@@ -594,6 +613,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ports to 127.0.0.1 and requires `COBALTDB_ADMIN_TOKEN`.
 
 ### Fixed (data loss and integrity)
+
+- **REPLACE deleted unrelated rows of tables with a composite primary
+  key.** Each column of a composite key was taken as a key of its own, so
+  `REPLACE INTO t (a, b) VALUES (1, 3)` deleted every row with `a = 1`,
+  and a 100-row REPLACE kept one row (PrestaShop's installer kept 67 of
+  464 permission rows). Only buffered REPLACE (disk databases) was
+  affected (`replaceKeySetsLocked`).
+- **An AUTO_INCREMENT column in a composite primary key stored 0.** Rows
+  of such tables were never given the next value (or keyed by it); they
+  now are, a value given raises the counter, and WAL replay raises it past
+  the replayed rows (`compositeAutoIncrement`,
+  `raiseCompositeAutoIncrementLocked`).
 
 - **A table without a primary key refused inserts after a crash.** Its
   rows are keyed by row ids from the AUTO_INCREMENT counter, which WAL

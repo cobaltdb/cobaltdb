@@ -2070,12 +2070,12 @@ func (db *DB) executeShowIndexQuery(ctx context.Context, stmt *query.ShowIndexSt
 		if idx.Unique {
 			nonUnique = 0
 		}
-		addIndexRows(idx.Name, idx.Columns, idx.ColumnOptions, nonUnique, "BTREE")
+		addIndexRows(idx.DisplayName(), idx.Columns, idx.ColumnOptions, nonUnique, "BTREE")
 	}
 	// FULLTEXT keys last, as MySQL lists them.
 	for _, idx := range db.catalog.ListFTSIndexDefs() {
 		if strings.EqualFold(idx.TableName, stmt.Table) {
-			addIndexRows(idx.Name, idx.Columns, nil, 1, "FULLTEXT")
+			addIndexRows(idx.DisplayName(), idx.Columns, nil, 1, "FULLTEXT")
 		}
 	}
 	if stmt.Where != nil {
