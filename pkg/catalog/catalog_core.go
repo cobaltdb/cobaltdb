@@ -153,8 +153,12 @@ type ColumnDef struct {
 	generatedExpr query.Expression `json:"-"`                    // Parsed generated column expression (not persisted)
 	sourceTbl     string           `json:"-"`                    // Source table name for JOIN column disambiguation
 	Collation     string           `json:"collation,omitempty"`  // Optional column collation name
-	Comment       string           `json:"comment,omitempty"`    // COMMENT 'text'
-	Dimensions    int              `json:"dimensions,omitempty"` // For VECTOR type: number of dimensions
+	// ExplicitCollation marks a collation the column declared (COLLATE),
+	// not one taken from its table: SHOW CREATE TABLE writes it with its
+	// CHARACTER SET, as MySQL 8 does. Unset for columns of older tables.
+	ExplicitCollation bool   `json:"explicit_collation,omitempty"`
+	Comment           string `json:"comment,omitempty"`    // COMMENT 'text'
+	Dimensions        int    `json:"dimensions,omitempty"` // For VECTOR type: number of dimensions
 	// Invisible: MySQL's INVISIBLE column (catalog_invisible.go). Hidden
 	// columns hold functional index parts; they are invisible and absent
 	// from every metadata view.
@@ -342,6 +346,7 @@ const (
 	undoCreateRLSPolicy                          // Undo CREATE POLICY by dropping the policy
 	undoDropRLSPolicy                            // Undo DROP POLICY by restoring the policy
 	undoAlterPrimaryKey                          // Undo ALTER TABLE ADD/DROP PRIMARY KEY: definition and row keys
+	undoAlterTableOptions                        // Undo ALTER TABLE DEFAULT CHARSET/COLLATE/COMMENT table options
 )
 
 // indexUndoEntry records an index modification for rollback
@@ -374,6 +379,8 @@ type undoEntry struct {
 	oldColumns           []ColumnDef                 // For undoAlterAddColumn/undoAlterDropColumn: original columns
 	oldForeignKeys       []ForeignKeyDef             // For undoAlterForeignKeys: original foreign keys
 	oldChecks            []CheckDef                  // For undoAlterChecks: original check constraints
+	oldCollation         string                      // For undoAlterTableOptions: original table collation
+	oldComment           string                      // For undoAlterTableOptions: original table comment
 	oldPrimaryKeyColumns []string                    // For undoAlterRenameColumn: original PK name
 	oldName              string                      // For undoAlterRename/undoAlterRenameColumn: original name
 	newName              string                      // For undoAlterRename/undoAlterRenameColumn: new name

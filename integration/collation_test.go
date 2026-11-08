@@ -80,8 +80,10 @@ func TestCaseInsensitiveCollations(t *testing.T) {
 			t.Errorf("binary column takes a case variant: %v", err)
 		}
 		mustExec(t, db, ctx, "DELETE FROM u WHERE id = 4")
+		// MySQL lists an inherited collation that is not its character
+		// set's default on the column.
 		show := rowsToStr(t, db, ctx, "SHOW CREATE TABLE o")
-		if !strings.Contains(show, "COLLATE=utf8mb4_general_ci") || strings.Contains(show, "`email` varchar(100) COLLATE") {
+		if !strings.Contains(show, "COLLATE=utf8mb4_general_ci") || !strings.Contains(show, "`email` varchar(100) COLLATE utf8mb4_general_ci DEFAULT NULL") {
 			t.Errorf("SHOW CREATE TABLE o:\n%s", show)
 		}
 	}

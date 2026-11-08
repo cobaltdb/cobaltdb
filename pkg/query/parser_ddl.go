@@ -940,13 +940,17 @@ func (p *Parser) parseColumnDef() (*ColumnDef, error) {
 				p.advance()
 			}
 			continue
-		case isKeywordIdentifier(p.current(), "CHARSET"):
+		case isKeywordIdentifier(p.current(), "CHARSET"),
+			isKeywordIdentifier(p.current(), "CHARACTER") && (p.peek().Type == TokenSet || isKeywordIdentifier(p.peek(), "SET")):
+			// CHARACTER SET x alone gives the column x's default collation,
+			// not the table's; a COLLATE (before or after) decides.
+			if isKeywordIdentifier(p.current(), "CHARACTER") {
+				p.advance()
+			}
 			p.advance()
-			p.advance()
-			continue
-		case isKeywordIdentifier(p.current(), "CHARACTER") && (p.peek().Type == TokenSet || isKeywordIdentifier(p.peek(), "SET")):
-			p.advance()
-			p.advance()
+			if col.Collation == "" {
+				col.Collation = CharsetDefaultCollation(p.current().Literal)
+			}
 			p.advance()
 			continue
 		}
@@ -2365,10 +2369,25 @@ func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 			if p.pos == start {
 				return fmt.Errorf("unsupported ALTER TABLE action: %s", p.current().Literal)
 			}
+			// parseTableOptions takes the comma before a following action
+			// (DEFAULT CHARSET=x, MODIFY ...); leave it to the action list.
+			if p.tokens[p.pos-1].Type == TokenComma {
+				p.pos--
+			}
 			stmt.Action = "KEYS_HINT"
 			if opts.AutoIncrementStart >= 0 {
 				stmt.Action = "AUTO_INCREMENT"
-				stmt.AutoIncrement = opts.AutoIncrementStart
+			}
+			stmt.AutoIncrement = opts.AutoIncrementStart
+			for _, tok := range p.tokens[start:p.pos] {
+				if isKeywordIdentifier(tok, "COMMENT") {
+					comment := opts.Comment
+					stmt.TableComment = &comment
+				}
+			}
+			if opts.Collation != "" || stmt.TableComment != nil {
+				stmt.Action = "TABLE_OPTIONS"
+				stmt.TableCollation = opts.Collation
 			}
 		}
 

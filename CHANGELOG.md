@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- SHOW CREATE TABLE writes column collations as MySQL 8 does: `CHARACTER
+  SET cs COLLATE c` for a collation the column declared
+  (`ColumnDef.ExplicitCollation`), and `COLLATE c` for an inherited one
+  that is not its character set's default, so every text column of a
+  `utf8mb4_unicode_ci` table lists it. Inherited `utf8mb4_bin`, the
+  engine's default, is still left to the table line.
+
 - **Matomo installs, tracks and archives** like on MySQL 8.4 (the same
   hits give the same visits, numeric archives and report blobs apart
   from timing-dependent values): prepared `SHOW ... LIKE ?` / `WHERE ...
@@ -667,6 +674,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ports to 127.0.0.1 and requires `COBALTDB_ADMIN_TOKEN`.
 
 ### Fixed (data loss and integrity)
+
+- **Grafana 11's migrations failed.** `ALTER TABLE t DEFAULT CHARACTER SET
+  x COLLATE y, MODIFY ...` (a table option followed by another action)
+  was a parse error. Renaming a table whose primary key has a
+  case-insensitive column and creating it again failed with `Duplicate key
+  name '<table>__pk_ci'`: the hidden index enforcing the key keeps its
+  name across the rename, and DROP PRIMARY KEY of the renamed table looked
+  it up under the new name. Both now look it up by table
+  (`Catalog.PrimaryKeyFoldIndex`), and a new one takes a free name.
+- ALTER TABLE's `DEFAULT CHARSET`, `COLLATE` and `COMMENT` table options
+  were accepted and ignored. They now set the table's default collation,
+  which later text columns take (existing columns keep theirs, as in
+  MySQL), and its comment, and ROLLBACK undoes them. A column's
+  `CHARACTER SET x` without COLLATE gives it x's default collation, not
+  the table's.
 
 - **`ORDER BY x DESC LIMIT 1` returned the oldest of tied rows.** MySQL
   serves such a query through an index ending in x by scanning it

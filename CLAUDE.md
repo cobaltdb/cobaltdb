@@ -710,6 +710,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   CURRENT_TIMESTAMP without parentheses, `NULL` on a nullable TIMESTAMP,
   RESTRICT referential actions, column and table COMMENTs
   (`ColumnDef.Comment`, `TableDef.Comment`, also in information_schema),
+  column collations by MySQL 8's rule (`columnCollationSQL`: CHARACTER
+  SET + COLLATE when declared, `ColumnDef.ExplicitCollation`; COLLATE when
+  inherited and not the charset's default; inherited utf8mb4_bin omitted),
   KEY clauses from `tableKeys` (MySQL's key order, `sortTableIndexes`;
   index COMMENTs from `IndexDef.Comment`, `keyCommentSQL`;
   key part options such as `(10)` and ` DESC`, `IndexDef.ColumnOptions`,
@@ -836,7 +839,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     given, so CREATE TABLE gives a primary key with a folding column a
     hidden unique index `<table>__pk_ci` (`IndexDef.Hidden`, skipped by
     `GetTableIndexes` and `tableKeys`) that enforces it and serves its
-    lookups. Derived results (derived tables, views evaluated as one, set
+    lookups; it keeps its name when the table is renamed, so find it with
+    `Catalog.PrimaryKeyFoldIndex`, never by the table's name. ALTER TABLE
+    table options (DEFAULT CHARSET/COLLATE/COMMENT, action TABLE_OPTIONS,
+    `Catalog.SetTableOptions`) set the table default and comment. Derived results (derived tables, views evaluated as one, set
     operations, materialized CTEs) carry per-column collations
     (`cteResultSet.collations`, worked out from the statement by
     `resultCollations`, `catalog_result_collation.go`: column references,

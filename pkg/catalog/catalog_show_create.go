@@ -130,9 +130,7 @@ func (c *Catalog) MySQLCreateTable(name string) (string, error) {
 			continue // a functional index part, shown as its key
 		}
 		line := "  " + mysqlQuote(col.Name) + " " + mysqlColumnTypeText(col)
-		if col.Collation != "" && col.Collation != tableCollation(t) {
-			line += " COLLATE " + col.Collation
-		}
+		line += columnCollationSQL(t, &col)
 		if col.Generated != "" {
 			line += " GENERATED ALWAYS AS (" + col.Generated + ") STORED"
 		}
@@ -373,4 +371,37 @@ func keyCommentSQL(comment string) string {
 		return ""
 	}
 	return " COMMENT '" + strings.ReplaceAll(strings.ReplaceAll(comment, `\`, `\\`), "'", "''") + "'"
+}
+
+// columnCollationSQL is the CHARACTER SET / COLLATE text SHOW CREATE TABLE
+// writes after a text column's type, by MySQL 8's rule: CHARACTER SET when
+// the collation was declared (or differs from the table's, for columns
+// of older tables, which do not record it), COLLATE then or when the
+// collation is not its character set's default (so a utf8mb4_unicode_ci
+// table lists it on every text column). Inherited utf8mb4_bin, the
+// engine's default, is left to the table line.
+func columnCollationSQL(t *TableDef, col *ColumnDef) string {
+	collation := col.Collation
+	if collation == "" {
+		collation = tableCollation(t)
+	}
+	if !col.ExplicitCollation && collation == DefaultCollation && tableCollation(t) == DefaultCollation {
+		// The engine's default (utf8mb4_bin), which the table line
+		// states: a dump of a table created without COLLATE reloads
+		// with COLLATE=utf8mb4_bin and must show the same text.
+		return ""
+	}
+	if col.Collation == "" && !columnTakesCollation(col) {
+		return ""
+	}
+	charset, _, _ := strings.Cut(collation, "_")
+	explicit := col.ExplicitCollation || collation != tableCollation(t)
+	out := ""
+	if explicit {
+		out = " CHARACTER SET " + charset
+	}
+	if explicit || collation != query.CharsetDefaultCollation(charset) {
+		out += " COLLATE " + collation
+	}
+	return out
 }

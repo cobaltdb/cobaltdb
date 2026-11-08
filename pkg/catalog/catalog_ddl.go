@@ -196,25 +196,26 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 
 	for i, col := range stmt.Columns {
 		tableDef.Columns[i] = ColumnDef{
-			Name:          col.Name,
-			Type:          tokenTypeToColumnType(col.Type),
-			SQLType:       col.SQLType,
-			NotNull:       col.NotNull,
-			Unique:        col.Unique,
-			PrimaryKey:    col.PrimaryKey,
-			AutoIncrement: col.AutoIncrement,
-			Default:       exprToSQL(columnDefault(stmt.Columns[i])),
-			CheckStr:      exprToSQL(col.Check),
-			CheckName:     col.CheckName,
-			Check:         col.Check,
-			defaultExpr:   columnDefault(stmt.Columns[i]),
-			OnUpdate:      exprToSQL(col.OnUpdate),
-			onUpdateExpr:  col.OnUpdate,
-			Collation:     col.Collation,
-			Comment:       col.Comment,
-			Dimensions:    col.Dimensions,
-			Invisible:     col.Invisible || col.Hidden,
-			Hidden:        col.Hidden,
+			Name:              col.Name,
+			Type:              tokenTypeToColumnType(col.Type),
+			SQLType:           col.SQLType,
+			NotNull:           col.NotNull,
+			Unique:            col.Unique,
+			PrimaryKey:        col.PrimaryKey,
+			AutoIncrement:     col.AutoIncrement,
+			Default:           exprToSQL(columnDefault(stmt.Columns[i])),
+			CheckStr:          exprToSQL(col.Check),
+			CheckName:         col.CheckName,
+			Check:             col.Check,
+			defaultExpr:       columnDefault(stmt.Columns[i]),
+			OnUpdate:          exprToSQL(col.OnUpdate),
+			onUpdateExpr:      col.OnUpdate,
+			Collation:         col.Collation,
+			ExplicitCollation: col.Collation != "",
+			Comment:           col.Comment,
+			Dimensions:        col.Dimensions,
+			Invisible:         col.Invisible || col.Hidden,
+			Hidden:            col.Hidden,
 		}
 		if col.Hidden {
 			tableDef.Columns[i].Type = hiddenColumnType
@@ -1363,25 +1364,26 @@ func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) (err error) {
 	}
 
 	newCol := ColumnDef{
-		Name:          stmt.Column.Name,
-		Type:          tokenTypeToColumnType(stmt.Column.Type),
-		SQLType:       stmt.Column.SQLType,
-		Comment:       stmt.Column.Comment,
-		NotNull:       stmt.Column.NotNull,
-		Unique:        stmt.Column.Unique,
-		PrimaryKey:    stmt.Column.PrimaryKey,
-		AutoIncrement: stmt.Column.AutoIncrement,
-		Default:       exprToSQL(columnDefault(&stmt.Column)),
-		CheckStr:      exprToSQL(stmt.Column.Check),
-		CheckName:     stmt.Column.CheckName,
-		Check:         stmt.Column.Check,
-		defaultExpr:   columnDefault(&stmt.Column),
-		OnUpdate:      exprToSQL(stmt.Column.OnUpdate),
-		onUpdateExpr:  stmt.Column.OnUpdate,
-		Collation:     stmt.Column.Collation,
-		Dimensions:    stmt.Column.Dimensions,
-		Invisible:     stmt.Column.Invisible || stmt.Column.Hidden,
-		Hidden:        stmt.Column.Hidden,
+		Name:              stmt.Column.Name,
+		Type:              tokenTypeToColumnType(stmt.Column.Type),
+		SQLType:           stmt.Column.SQLType,
+		Comment:           stmt.Column.Comment,
+		NotNull:           stmt.Column.NotNull,
+		Unique:            stmt.Column.Unique,
+		PrimaryKey:        stmt.Column.PrimaryKey,
+		AutoIncrement:     stmt.Column.AutoIncrement,
+		Default:           exprToSQL(columnDefault(&stmt.Column)),
+		CheckStr:          exprToSQL(stmt.Column.Check),
+		CheckName:         stmt.Column.CheckName,
+		Check:             stmt.Column.Check,
+		defaultExpr:       columnDefault(&stmt.Column),
+		OnUpdate:          exprToSQL(stmt.Column.OnUpdate),
+		onUpdateExpr:      stmt.Column.OnUpdate,
+		Collation:         stmt.Column.Collation,
+		ExplicitCollation: stmt.Column.Collation != "",
+		Dimensions:        stmt.Column.Dimensions,
+		Invisible:         stmt.Column.Invisible || stmt.Column.Hidden,
+		Hidden:            stmt.Column.Hidden,
 	}
 	if newCol.Hidden {
 		newCol.Type = hiddenColumnType
@@ -2147,6 +2149,21 @@ func (c *Catalog) GetTableIndexes(table string) []IndexDef {
 		out[i] = *idx
 	}
 	return out
+}
+
+// PrimaryKeyFoldIndex returns the catalog name of the hidden unique index
+// enforcing table's case-insensitive primary key ("" without one). It is
+// named "<table>__pk_ci" when created and keeps that name when the table
+// is renamed, so callers must not derive it from the table's name.
+func (c *Catalog) PrimaryKeyFoldIndex(table string) string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	for name, idx := range c.indexes {
+		if idx.Hidden && strings.HasSuffix(name, "__pk_ci") && strings.EqualFold(idx.TableName, table) {
+			return name
+		}
+	}
+	return ""
 }
 
 // PrimaryKeyFolds reports whether a table's primary key has a column with
@@ -3220,6 +3237,40 @@ func (c *Catalog) SetAutoIncrementStart(tableName string, next int64) error {
 	}
 	if atomic.LoadInt64(&table.AutoIncSeq) < next-1 {
 		atomic.StoreInt64(&table.AutoIncSeq, next-1)
+	}
+	return nil
+}
+
+// SetTableOptions applies ALTER TABLE's DEFAULT CHARSET / COLLATE and
+// COMMENT table options: the collation becomes the table's default (text
+// columns added or modified later without their own take it; existing
+// columns keep theirs, as in MySQL), and the comment replaces the table's.
+// collation "" and comment nil leave them unchanged.
+func (c *Catalog) SetTableOptions(tableName, collation string, comment *string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	table, ok := c.tables[tableName]
+	if !ok {
+		return ErrTableNotFound
+	}
+	oldCollation, oldComment := table.Collation, table.Comment
+	if collation != "" {
+		table.Collation = normalizeCollation(collation)
+	}
+	if comment != nil {
+		table.Comment = *comment
+	}
+	if err := c.storeTableDef(table); err != nil {
+		table.Collation, table.Comment = oldCollation, oldComment
+		return err
+	}
+	if c.isCurrentTxnActive() {
+		c.appendUndoEntry(undoEntry{
+			action:       undoAlterTableOptions,
+			tableName:    tableName,
+			oldCollation: oldCollation,
+			oldComment:   oldComment,
+		})
 	}
 	return nil
 }

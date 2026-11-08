@@ -1475,6 +1475,13 @@ func (c *Catalog) applyUndoEntry(entry undoEntry, errorPrefix string) error {
 				return fmt.Errorf("%s storing table def %s after check constraint undo: %w", errorPrefix, entry.tableName, err)
 			}
 		}
+	case undoAlterTableOptions:
+		if tbl, exists := c.tables[entry.tableName]; exists {
+			tbl.Collation, tbl.Comment = entry.oldCollation, entry.oldComment
+			if err := c.storeTableDef(tbl); err != nil {
+				return fmt.Errorf("%s storing table def %s after table options undo: %w", errorPrefix, entry.tableName, err)
+			}
+		}
 	case undoCreateView:
 		return c.undoCreateViewEntry(entry, errorPrefix)
 	case undoDropView:
@@ -1981,7 +1988,7 @@ func isDDLUndo(a undoAction) bool {
 	switch a {
 	case undoCreateTable, undoDropTable, undoCreateIndex, undoDropIndex,
 		undoCreateFTSIndex, undoDropFTSIndex, undoCreateVectorIndex, undoDropVectorIndex,
-		undoAlterAddColumn, undoAlterDropColumn, undoAlterRename, undoAlterRenameColumn, undoAlterForeignKeys, undoAlterChecks,
+		undoAlterAddColumn, undoAlterDropColumn, undoAlterRename, undoAlterRenameColumn, undoAlterForeignKeys, undoAlterChecks, undoAlterTableOptions,
 		undoAlterModifyColumn, undoAlterPrimaryKey,
 		undoCreateView, undoDropView, undoCreateTrigger, undoDropTrigger,
 		undoCreateProcedure, undoDropProcedure,

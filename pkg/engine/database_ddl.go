@@ -39,7 +39,7 @@ func (db *DB) executeCreateTable(ctx context.Context, stmt *query.CreateTableStm
 	// keys: 'Bob' and 'bob' were both accepted, and lookups on the key
 	// scanned the table (they cannot use the table keys).
 	if pk, folds := db.catalog.PrimaryKeyFolds(stmt.Table); folds {
-		idx := &query.CreateIndexStmt{Index: stmt.Table + "__pk_ci", Table: stmt.Table, Columns: pk, Unique: true, Hidden: true}
+		idx := &query.CreateIndexStmt{Index: db.newPrimaryKeyFoldIndexName(stmt.Table), Table: stmt.Table, Columns: pk, Unique: true, Hidden: true}
 		if err := db.catalog.CreateIndex(idx); err != nil {
 			return Result{}, cleanupOnError(fmt.Errorf("creating the primary key's case-insensitive index: %w", err))
 		}
@@ -405,7 +405,7 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 		if err := db.catalog.AlterTablePrimaryKey(stmt.Table, nil); err != nil {
 			return Result{}, err
 		}
-		if err := db.catalog.DropIndex(stmt.Table + "__pk_ci"); err != nil && !errors.Is(err, catalog.ErrIndexNotFound) {
+		if err := db.dropPrimaryKeyFoldIndex(stmt.Table); err != nil {
 			return Result{}, err
 		}
 		return Result{}, nil
@@ -443,6 +443,16 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 	case "AUTO_INCREMENT":
 		if err := db.catalog.SetAutoIncrementStart(stmt.Table, stmt.AutoIncrement); err != nil {
 			return Result{}, err
+		}
+		return Result{}, nil
+	case "TABLE_OPTIONS":
+		if err := db.catalog.SetTableOptions(stmt.Table, stmt.TableCollation, stmt.TableComment); err != nil {
+			return Result{}, err
+		}
+		if stmt.AutoIncrement >= 0 {
+			if err := db.catalog.SetAutoIncrementStart(stmt.Table, stmt.AutoIncrement); err != nil {
+				return Result{}, err
+			}
 		}
 		return Result{}, nil
 	case "ADD":
@@ -1212,7 +1222,7 @@ func (db *DB) addPrimaryKey(tableName string, columns []string) error {
 	// A case-insensitive key is enforced by a hidden folded index, as in
 	// CREATE TABLE.
 	if pk, folds := db.catalog.PrimaryKeyFolds(tableName); folds {
-		idx := &query.CreateIndexStmt{Index: tableName + "__pk_ci", Table: tableName, Columns: pk, Unique: true, Hidden: true}
+		idx := &query.CreateIndexStmt{Index: db.newPrimaryKeyFoldIndexName(tableName), Table: tableName, Columns: pk, Unique: true, Hidden: true}
 		if err := db.catalog.CreateIndex(idx); err != nil {
 			err = fmt.Errorf("duplicate entry for key 'PRIMARY': %w", err)
 			if rbErr := db.catalog.AlterTablePrimaryKey(tableName, nil); rbErr != nil {
@@ -1251,7 +1261,7 @@ func (db *DB) dropPrimaryKeyColumn(stmt *query.AlterTableStmt) error {
 	if !inKey {
 		return nil
 	}
-	if err := db.catalog.DropIndex(stmt.Table + "__pk_ci"); err != nil && !errors.Is(err, catalog.ErrIndexNotFound) {
+	if err := db.dropPrimaryKeyFoldIndex(stmt.Table); err != nil {
 		return err
 	}
 	if err := db.catalog.RemovePrimaryKeyColumn(stmt.Table, name); err != nil {
@@ -1259,7 +1269,7 @@ func (db *DB) dropPrimaryKeyColumn(stmt *query.AlterTableStmt) error {
 	}
 	// A case-insensitive key is enforced by a hidden folded index.
 	if pk, folds := db.catalog.PrimaryKeyFolds(stmt.Table); folds && len(remaining) > 0 {
-		idx := &query.CreateIndexStmt{Index: stmt.Table + "__pk_ci", Table: stmt.Table, Columns: pk, Unique: true, Hidden: true}
+		idx := &query.CreateIndexStmt{Index: db.newPrimaryKeyFoldIndexName(stmt.Table), Table: stmt.Table, Columns: pk, Unique: true, Hidden: true}
 		if err := db.catalog.CreateIndex(idx); err != nil {
 			return fmt.Errorf("duplicate entry for key 'PRIMARY': %w", err)
 		}
@@ -1312,4 +1322,29 @@ func (db *DB) viewReadsItself(name string, q *query.SelectStmt) bool {
 		return false
 	}
 	return reads(q, 0)
+}
+
+// newPrimaryKeyFoldIndexName names the hidden index of table's
+// case-insensitive primary key: "<table>__pk_ci", unless a table renamed
+// away from this name still has an index of that name (Grafana renames a
+// table to <name>_tmp_qwerty and creates <name> again).
+func (db *DB) newPrimaryKeyFoldIndexName(table string) string {
+	name := table + "__pk_ci"
+	for n := 2; db.catalogIndexNameTaken(name); n++ {
+		name = table + "_" + strconv.Itoa(n) + "__pk_ci"
+	}
+	return name
+}
+
+// dropPrimaryKeyFoldIndex drops the hidden index of table's
+// case-insensitive primary key, if it has one.
+func (db *DB) dropPrimaryKeyFoldIndex(table string) error {
+	name := db.catalog.PrimaryKeyFoldIndex(table)
+	if name == "" {
+		return nil
+	}
+	if err := db.catalog.DropIndex(name); err != nil && !errors.Is(err, catalog.ErrIndexNotFound) {
+		return err
+	}
+	return nil
 }

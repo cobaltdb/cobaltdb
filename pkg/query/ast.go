@@ -2305,8 +2305,14 @@ type AlterTableStmt struct {
 	// (MySQL FIRST / AFTER col); neither keeps it where it is (added: last).
 	First bool
 	After string
-	// AutoIncrement is the next id for Action "AUTO_INCREMENT".
+	// AutoIncrement is the next id for Action "AUTO_INCREMENT" (and for
+	// "TABLE_OPTIONS" when not negative).
 	AutoIncrement int64
+	// TableCollation and TableComment are the table options of Action
+	// "TABLE_OPTIONS" (ALTER TABLE t DEFAULT CHARSET=x COLLATE y
+	// COMMENT='z'); TableComment is nil when no COMMENT was given.
+	TableCollation string
+	TableComment   *string
 	// More holds the further actions of ALTER TABLE t action, action, ...
 	More []*AlterTableStmt
 }
