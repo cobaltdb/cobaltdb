@@ -318,8 +318,10 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 		return err
 	}
 
-	// Record DDL undo entry for transaction rollback after persistence succeeds.
-	if c.isCurrentTxnActive() {
+	// Record DDL undo entry for transaction rollback after persistence
+	// succeeds. A temporary table is not undone (MySQL keeps it across a
+	// ROLLBACK, and the undo failed on its unpersisted definition).
+	if c.isCurrentTxnActive() && !tableDef.Temporary {
 		c.appendUndoEntry(undoEntry{
 			action:    undoCreateTable,
 			tableName: stmt.Table,
@@ -877,8 +879,9 @@ func (c *Catalog) DropTable(stmt *query.DropTableStmt) (err error) {
 		}
 	}
 
-	// Record DDL undo entry for transaction rollback before deleting
-	if c.isCurrentTxnActive() && exists {
+	// Record DDL undo entry for transaction rollback before deleting (not
+	// for a temporary table, which a ROLLBACK does not bring back in MySQL).
+	if c.isCurrentTxnActive() && exists && (tableDef == nil || !tableDef.Temporary) {
 		entry := undoEntry{
 			action:             undoDropTable,
 			tableName:          stmt.Table,

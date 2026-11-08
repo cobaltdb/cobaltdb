@@ -27,6 +27,18 @@ import (
 // must run once the statement has succeeded.
 func (db *DB) sessionTxnPrologue(ctx context.Context, sess *Session, stmt query.Statement) (done bool, after func(context.Context) error, err error) {
 	active := db.catalog.IsTransactionActive()
+	if active && causesImplicitCommit(stmt) {
+		// MySQL commits the open transaction before DDL and the other
+		// statements of its implicit-commit list, and the statement then
+		// runs outside it. Here DDL joined the transaction, so a ROLLBACK
+		// undid both, and the protocol kept reporting a transaction that
+		// MySQL clients knew had ended (PHP's PDO then refused to begin the
+		// next: "There is already an active transaction", Drupal's install).
+		if _, err := db.execute(ctx, "", &query.CommitStmt{}, nil); err != nil {
+			return true, nil, err
+		}
+		active = false
+	}
 	switch s := stmt.(type) {
 	case *query.CommitStmt:
 		return !active, nil, nil
@@ -87,4 +99,29 @@ func (db *DB) InTransaction() bool {
 		return false
 	}
 	return db.catalog.IsTransactionActive()
+}
+
+// causesImplicitCommit reports whether MySQL commits an open transaction
+// before stmt: DDL (CREATE/ALTER/DROP of tables, indexes, views, routines,
+// triggers, events, databases; RENAME and TRUNCATE TABLE), LOCK TABLES and
+// the table maintenance statements. Temporary tables are exempt.
+func causesImplicitCommit(stmt query.Statement) bool {
+	switch s := stmt.(type) {
+	case *query.CreateTableStmt:
+		return !s.Temporary
+	case *query.DropTableStmt:
+		return !s.Temporary
+	case *query.CreateViewStmt:
+		return !s.Temporary
+	case *query.AlterTableStmt, *query.CreateIndexStmt, *query.DropIndexStmt, *query.DropViewStmt,
+		*query.CreateProcedureStmt, *query.DropProcedureStmt, *query.CreateTriggerStmt, *query.DropTriggerStmt,
+		*query.CreateEventStmt, *query.AlterEventStmt, *query.DropEventStmt,
+		*query.CreateDatabaseStmt, *query.AlterDatabaseStmt, *query.DropDatabaseStmt,
+		*query.CreateFTSIndexStmt, *query.CreateVectorIndexStmt, *query.CreateMaterializedViewStmt,
+		*query.DropMaterializedViewStmt, *query.LockTablesStmt, *query.TableMaintenanceStmt:
+		return true
+	case *query.DeleteStmt:
+		return s.Truncate
+	}
+	return false
 }

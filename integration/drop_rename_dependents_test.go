@@ -194,9 +194,18 @@ func TestRenameIndexAndTruncateReferencedTable(t *testing.T) {
 			t.Errorf("%s: %v, want %q", q, err, want)
 		}
 	}
-	mustExec(t, db, ctx, "BEGIN")
-	mustExec(t, db, ctx, "ALTER TABLE ri RENAME INDEX uq_y2 TO uq_y3")
-	mustExec(t, db, ctx, "ROLLBACK")
+	// The embedded API keeps DDL transactional, so ROLLBACK undoes the
+	// rename (a MySQL session commits before DDL instead).
+	tx, err := db.Begin(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(context.Background(), "ALTER TABLE ri RENAME INDEX uq_y2 TO uq_y3"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
 	const names = "SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_NAME = 'ri' ORDER BY INDEX_NAME"
 	if got := rowsToStr(t, db, ctx, names); got != "PRIMARY;ix_x2;uq_y2" {
 		t.Errorf("indexes: %q", got)

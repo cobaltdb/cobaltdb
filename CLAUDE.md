@@ -589,7 +589,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   executed by the engine, not answered by the protocol.
   Sessions follow MySQL's transaction rules (`sessionTxnPrologue`,
   `session_txn.go`): COMMIT/ROLLBACK without a transaction are no-ops,
-  BEGIN inside one commits it, and with `autocommit = 0` a write or
+  BEGIN inside one commits it,
+  DDL and the rest of MySQL's implicit-commit list commit an open
+  transaction first (`causesImplicitCommit`; temporary tables exempt and
+  never undone by ROLLBACK), while the embedded API keeps DDL
+  transactional. With `autocommit = 0` a write,
   `SELECT ... FOR UPDATE` or SAVEPOINT begins a transaction (reads do not,
   so an idle connection holds none; SAVEPOINT without a transaction under
   autocommit is a no-op, ROLLBACK TO one is 1305); turning autocommit on commits. The MySQL

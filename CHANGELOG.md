@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **DDL commits the open transaction in MySQL sessions.** As in MySQL,
+  CREATE/ALTER/DROP (tables, indexes, views, routines, triggers, events,
+  databases), RENAME and TRUNCATE TABLE, LOCK TABLES and the table
+  maintenance statements commit an open transaction first and run outside
+  it. They joined the transaction, so a ROLLBACK undid the DDL and the
+  writes before it, and the protocol kept reporting a transaction clients
+  knew had ended: PHP's PDO then refused the next `beginTransaction()`
+  ("There is already an active transaction"), failing Drupal's install.
+  Temporary tables are exempt and are not undone by ROLLBACK (the undo
+  failed). The embedded API keeps transactional DDL.
+
 - **UPDATE ... JOIN of derived tables and CTEs; more server variables.**
   SET could not read the columns of a derived table or CTE joined to an
   UPDATE ("Unknown column"): Joomla publishes nested-set nodes with
