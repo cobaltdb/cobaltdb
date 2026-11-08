@@ -383,6 +383,9 @@ func (cat *Catalog) buildSelectColumnInfo(
 		if aliasName != "" && len(selectCols) > 0 {
 			selectCols[len(selectCols)-1].name = aliasName
 		}
+		if _, star := actualCol.(*query.StarExpr); !star && len(selectCols) == before+1 {
+			selectCols[before].sourceExpr = actualCol
+		}
 	}
 
 	returnColumns := make([]string, len(selectCols))

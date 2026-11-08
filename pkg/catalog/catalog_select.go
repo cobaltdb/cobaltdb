@@ -2123,6 +2123,13 @@ func emptyJoinAggregateRow(selectCols []selectColInfo) ([]interface{}, bool) {
 // JOIN+GROUP BY query. Returns one result row per group with aggregate and
 // non-aggregate column values.
 func (c *Catalog) computeJoinGroupAggregates(stmt *query.SelectStmt, selectCols []selectColInfo, mainTableCols []ColumnDef, allColumns []ColumnDef, groupOrder []string, groups map[string][][]interface{}, args []interface{}) ([][]interface{}, error) {
+	starSelected := false
+	for _, col := range stmt.Columns {
+		if _, ok := col.(*query.StarExpr); ok {
+			starSelected = true
+			break
+		}
+	}
 	var resultRows [][]interface{}
 
 	for _, gk := range groupOrder {
@@ -2171,17 +2178,28 @@ func (c *Catalog) computeJoinGroupAggregates(stmt *query.SelectStmt, selectCols 
 				// An expression's name is its alias; looking it up as a
 				// column returned that column's value instead when the
 				// alias matched one (SELECT a.id + 10 AS id ... GROUP BY).
+				// The column's own expression: selectCols follow the
+				// expanded select list, so with * (or t.*) the i-th
+				// column is not stmt.Columns[i] - reading that one made
+				// the first column of SELECT t.* ... GROUP BY NULL (the
+				// star itself), and a column after t.* the expression
+				// that followed it (WordPress's category queries).
+				expr := ci.originalExpr
+				if expr == nil {
+					expr = ci.sourceExpr // e.g. an aliased column reference
+				}
+				if expr == nil && !starSelected && i < len(stmt.Columns) {
+					// Without a star the lists align.
+					expr = stmt.Columns[i]
+				}
+				if ae, ok := expr.(*query.AliasExpr); ok {
+					expr = ae.Expr
+				}
 				lookupByName := true
-				if i < len(stmt.Columns) {
-					expr := stmt.Columns[i]
-					if ae, ok := expr.(*query.AliasExpr); ok {
-						expr = ae.Expr
-					}
-					switch expr.(type) {
-					case *query.Identifier, *query.QualifiedIdentifier, *query.ColumnRef:
-					default:
-						lookupByName = false
-					}
+				switch expr.(type) {
+				case nil, *query.Identifier, *query.QualifiedIdentifier, *query.ColumnRef:
+				default:
+					lookupByName = false
 				}
 				if ci.tableName != "" && lookupByName {
 					for j, col := range allColumns {
@@ -2207,16 +2225,10 @@ func (c *Catalog) computeJoinGroupAggregates(stmt *query.SelectStmt, selectCols 
 					resultRow[i] = val
 				} else if colIdx >= 0 && len(groupRows) > 0 && colIdx < len(groupRows[0]) {
 					resultRow[i] = groupRows[0][colIdx]
-				} else if colIdx == -1 && len(groupRows) > 0 {
-					if i < len(stmt.Columns) {
-						expr := stmt.Columns[i]
-						if ae, ok := expr.(*query.AliasExpr); ok {
-							expr = ae.Expr
-						}
-						val, err := evaluateExpression(c, groupRows[0], allColumns, expr, args)
-						if err == nil {
-							resultRow[i] = val
-						}
+				} else if colIdx == -1 && len(groupRows) > 0 && expr != nil {
+					val, err := evaluateExpression(c, groupRows[0], allColumns, expr, args)
+					if err == nil {
+						resultRow[i] = val
 					}
 				}
 			}

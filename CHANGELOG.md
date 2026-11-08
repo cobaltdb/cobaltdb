@@ -520,6 +520,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **`SELECT t.*` of a JOIN with GROUP BY returned NULL columns.** The
+  grouped join path paired the expanded select list with the statement's
+  select items by position, so after `*`/`t.*` the first column was NULL
+  and a later column took the value of the item that followed the star.
+  WordPress lists a category's posts with `SELECT wp_posts.* ... LEFT JOIN
+  wp_term_relationships ... GROUP BY wp_posts.ID`, and every post came back
+  with ID NULL. Each column now uses its own expression.
+
 - **Dumps keep index prefix lengths, DESC and the AUTO_INCREMENT
   counter.** Key part options (`KEY k (body(20))`, `(created DESC)`) were
   parsed and dropped, so SHOW CREATE TABLE, SHOW INDEX and mysqldump wrote

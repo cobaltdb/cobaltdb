@@ -202,6 +202,9 @@ type IndexDef struct {
 
 // selectColInfo holds information about selected columns in a query
 type selectColInfo struct {
+	// sourceExpr is the select item (alias removed) this column came
+	// from; nil for columns a * expanded into and hidden columns.
+	sourceExpr       query.Expression
 	name             string
 	tableName        string // table name for JOINs
 	index            int
