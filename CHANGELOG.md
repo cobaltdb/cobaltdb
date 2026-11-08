@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **SAVEPOINT in MySQL sessions; ALTER TABLE db.a RENAME db.b.** With
+  autocommit off a session is always in a transaction, so SAVEPOINT
+  begins one (JDBC sets a savepoint right after `setAutoCommit(false)`);
+  with autocommit on and no transaction it is accepted and does nothing,
+  as in MySQL. Both failed with "SAVEPOINT can only be used within a
+  transaction". ROLLBACK TO / RELEASE of an unknown savepoint is MySQL's
+  1305 (`SAVEPOINT x does not exist`). `ALTER TABLE db.a RENAME [AS]
+  db.b` (Liquibase writes it) failed to parse.
+
 - **Negated strings are doubles; WHERE on a JSON column.** `-s` of a
   string is a DOUBLE, as MySQL reads a string in a number context
   (`-'abc'` is `-0`, `-'3x'` is `-3`); it was an integer. A JSON column
@@ -519,6 +528,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ports to 127.0.0.1 and requires `COBALTDB_ADMIN_TOKEN`.
 
 ### Fixed (data loss and integrity)
+
+- **INSERT in an explicit transaction stored stale values in omitted
+  columns.** Rows are built in a per-transaction scratch buffer; a column
+  the INSERT left out and that has no default kept the value the previous
+  INSERT of the same transaction had put in that position - of another
+  table, or of the same table with another column list - instead of NULL
+  (`INSERT INTO a (c1, c2, c3, id) ...; INSERT INTO b (id, x) ...` stored
+  a's values in b's other columns). Autocommit statements were not
+  affected. Found when Keycloak's first start failed a foreign key on a
+  column it never set. `buildInsertRow` now clears the row first.
 
 - **`SELECT t.*` of a JOIN with GROUP BY returned NULL columns.** The
   grouped join path paired the expanded select list with the statement's

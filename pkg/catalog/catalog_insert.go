@@ -1491,6 +1491,14 @@ func (c *Catalog) releaseAutoIncrementOnCheck(table *TableDef, v int64, err erro
 }
 
 func (c *Catalog) buildInsertRow(table *TableDef, insertColIndices []int, insertColumns []string, valueRow []query.Expression, args []interface{}, autoIncValue int64, rowValues []interface{}, checkDefaults bool) error {
+	// rowValues may be the transaction's reused scratch buffer (ts.rowBuf):
+	// a column that gets neither a value nor a default below must be NULL,
+	// not whatever the previous INSERT of the transaction left in that slot
+	// (INSERT INTO a (...) then INSERT INTO b (id, x) stored a's values in
+	// b's omitted columns).
+	for i := range rowValues {
+		rowValues[i] = nil
+	}
 	// A column is "supplied" when the overlay below will write an explicit
 	// value into it (a DEFAULT keyword in the value list requests the column
 	// default, so it does not count as supplied). Supplied columns skip

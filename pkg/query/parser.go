@@ -1387,6 +1387,12 @@ func tableNamePosition(prev []Token, stmtStart, depth int) bool {
 	case strings.EqualFold(last.Literal, "TO"):
 		// RENAME TABLE a TO b, ALTER TABLE a RENAME TO b
 		return prev[stmtStart].Type == TokenRename || prev[stmtStart].Type == TokenAlter
+	case last.Type == TokenRename:
+		// ALTER TABLE db.a RENAME db.b (Liquibase writes it so)
+		return prev[stmtStart].Type == TokenAlter
+	case last.Type == TokenAs:
+		// ALTER TABLE a RENAME AS db.b
+		return n-2 >= stmtStart && prev[n-2].Type == TokenRename && prev[stmtStart].Type == TokenAlter
 	case last.Type == TokenExists:
 		// DROP TABLE IF EXISTS / CREATE TABLE IF NOT EXISTS
 		return n-2 >= stmtStart && (prev[n-2].Type == TokenIf || prev[n-2].Type == TokenNot)

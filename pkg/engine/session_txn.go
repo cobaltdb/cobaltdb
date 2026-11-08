@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
@@ -30,7 +31,11 @@ func (db *DB) sessionTxnPrologue(ctx context.Context, sess *Session, stmt query.
 	case *query.CommitStmt:
 		return !active, nil, nil
 	case *query.RollbackStmt:
-		return !active && s.ToSavepoint == "", nil, nil
+		if !active && s.ToSavepoint != "" {
+			// MySQL: no transaction holds the savepoint (1305).
+			return true, nil, fmt.Errorf("savepoint '%s' does not exist", s.ToSavepoint)
+		}
+		return !active, nil, nil
 	case *query.BeginStmt:
 		// MySQL: starting a transaction releases the session's table locks.
 		if db.tableLocks != nil {
@@ -51,6 +56,16 @@ func (db *DB) sessionTxnPrologue(ctx context.Context, sess *Session, stmt query.
 			}
 			return nil
 		}, nil
+	case *query.SavepointStmt:
+		// MySQL: with autocommit on and no transaction a SAVEPOINT is
+		// accepted and does nothing (a later ROLLBACK TO it fails, 1305);
+		// with autocommit off the session is always in a transaction, so
+		// it begins one (JDBC sets savepoints right after
+		// setAutoCommit(false); Keycloak's migrations failed with
+		// "SAVEPOINT can only be used within a transaction").
+		if !active && sess.Autocommit() {
+			return true, nil, nil
+		}
 	case *query.InsertStmt, *query.UpdateStmt, *query.DeleteStmt:
 	case *query.SelectStmt:
 		if s.Locking == nil {

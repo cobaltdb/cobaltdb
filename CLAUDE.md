@@ -590,8 +590,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   Sessions follow MySQL's transaction rules (`sessionTxnPrologue`,
   `session_txn.go`): COMMIT/ROLLBACK without a transaction are no-ops,
   BEGIN inside one commits it, and with `autocommit = 0` a write or
-  `SELECT ... FOR UPDATE` begins a transaction (reads do not, so an idle
-  connection holds none); turning autocommit on commits. The MySQL
+  `SELECT ... FOR UPDATE` or SAVEPOINT begins a transaction (reads do not,
+  so an idle connection holds none; SAVEPOINT without a transaction under
+  autocommit is a no-op, ROLLBACK TO one is 1305); turning autocommit on commits. The MySQL
   protocol's status flags come from `MySQLClient.statusFlags`. Named locks
   (`GET_LOCK` family, `named_locks.go`) are evaluated by the engine as
   top-level items of a SELECT without FROM (`evalNamedLockFunctions`) and
@@ -1293,7 +1294,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   of a statement runs before its first row is written (the rows are
   validated after their triggers, before any write). BEFORE INSERT triggers run right
   after `buildInsertRow`, before validation and encoding, on a copy of the
-  row (trigger bodies reuse `ts.rowBuf`); BEFORE UPDATE triggers run after
+  row (trigger bodies reuse `ts.rowBuf`, the transaction's scratch row,
+  which `buildInsertRow` clears first: omitted columns kept the previous
+  INSERT's values); BEFORE UPDATE triggers run after
   the scan, which then skips the row's NOT NULL/type/CHECK checks
   (`hasBeforeTrigger`); `runBeforeUpdateTriggers` makes them after the
   trigger, with foreign keys too when it changed the row (UNIQUE only at

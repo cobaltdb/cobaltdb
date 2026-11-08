@@ -133,6 +133,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1451
 	case errors.Is(err, catalog.ErrForeignKeyViolation), has("foreign key constraint failed"):
 		return 1452
+	case has("savepoint") && has("does not exist"):
+		return 1305 // ER_SP_DOES_NOT_EXIST, which MySQL uses for savepoints too
 	case has("doesn't have a default value"):
 		return 1364
 	case has("not null constraint failed", "cannot be null"):
@@ -298,6 +300,7 @@ var (
 	unknownIndex     = regexp.MustCompile(`index '([^']*)' not found`)
 	unknownFunction  = regexp.MustCompile(`^FUNCTION (\S+) does not exist$`)
 	unknownProcedure = regexp.MustCompile(`^procedure (\S+) not found$`)
+	unknownSavepoint = regexp.MustCompile(`(?i)savepoint '?([^' ]+)'? does not exist`)
 	columnNamed      = regexp.MustCompile(`column '([^']*)'`)
 	indexExistsMsg   = regexp.MustCompile(`index already exists: (\S+)`)
 	dropReferenced   = regexp.MustCompile(`cannot drop table (\S+): referenced by foreign key (\S+) on table (\S+)`)
@@ -329,6 +332,9 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 		}
 		if name, ok := strings.CutPrefix(msg, "unknown function: "); ok {
 			return "FUNCTION " + db + "." + strings.ToLower(name) + " does not exist"
+		}
+		if m := unknownSavepoint.FindStringSubmatch(msg); m != nil {
+			return "SAVEPOINT " + m[1] + " does not exist"
 		}
 	case 1091:
 		if m := unknownIndex.FindStringSubmatch(msg); m != nil {
