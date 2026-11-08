@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **UPDATE ... JOIN of derived tables and CTEs; more server variables.**
+  SET could not read the columns of a derived table or CTE joined to an
+  UPDATE ("Unknown column"): Joomla publishes nested-set nodes with
+  `UPDATE t INNER JOIN (SELECT ... AS newPublished ... GROUP BY ...) AS c2
+  SET state = c2.newPublished`. SHOW VARIABLES / `@@` now report MySQL
+  8.4's defaults for max_heap_table_size, tmp_table_size, the buffer
+  sizes, innodb_file_per_table, innodb_default_row_format,
+  sql_require_primary_key and a few more applications read (Joomla's
+  Smart Search failed on a missing row).
+
 - **Mattermost runs.** Statement shapes from Mattermost 9.11 that failed:
   `ALTER TABLE t ADD CONSTRAINT UNIQUE KEY name (...)` (no symbol; the key
   takes the index name, else the symbol, else the first column); a

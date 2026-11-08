@@ -1073,9 +1073,20 @@ func (c *Catalog) updateWithJoinLocked(ctx context.Context, stmt *query.UpdateSt
 	}
 	joinedTables := map[string]joinedTable{}
 	for _, tref := range sourceRefs {
+		if names := c.derivedSourceColumns(tref, args); names != nil {
+			// A derived table or CTE: its columns are selected too, so SET
+			// can read them (Joomla's nested-set publish: UPDATE t INNER
+			// JOIN (SELECT ... AS newPublished ... GROUP BY ...) AS c2
+			// SET state = c2.newPublished). They cannot be set.
+			for _, name := range names {
+				selectColumns = append(selectColumns, &query.QualifiedIdentifier{Table: tref.Alias, Column: name})
+				joinedColDefs = append(joinedColDefs, ColumnDef{Name: name, Type: "ANY", sourceTbl: tref.Alias})
+			}
+			continue
+		}
 		srcTable, srcErr := c.getTableLocked(tref.Name)
 		if srcErr != nil {
-			continue // Source may be a subquery/CTE we cannot introspect here
+			continue // Source we cannot introspect here
 		}
 		tableAlias := tref.Name
 		if tref.Alias != "" {
@@ -2338,4 +2349,22 @@ func rowValuesChanged(old, updated []interface{}) bool {
 		}
 	}
 	return false
+}
+
+// derivedSourceColumns returns the column names of an UPDATE join source
+// that is a derived table or a CTE (nil for a base table).
+func (c *Catalog) derivedSourceColumns(tref *query.TableRef, args []interface{}) []string {
+	if tref.Alias != "" && (tref.Subquery != nil || tref.SubqueryStmt != nil) {
+		cols, _, err := c.executeDerivedTable(tref, args)
+		if err != nil {
+			return nil
+		}
+		return cols
+	}
+	if tref.Subquery == nil && tref.SubqueryStmt == nil {
+		if res, ok := c.lookupCTEResult(tref.Name); ok && tref.Alias != "" {
+			return append([]string(nil), res.columns...)
+		}
+	}
+	return nil
 }

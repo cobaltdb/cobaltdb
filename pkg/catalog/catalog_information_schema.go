@@ -954,6 +954,11 @@ var knownSystemVariables = []string{
 	"slow_query_log", "socket", "sql_auto_is_null", "sql_quote_show_create", "sql_safe_updates",
 	"ssl_cipher", "super_read_only", "table_open_cache", "version_compile_machine",
 	"version_compile_os",
+	"max_heap_table_size", "tmp_table_size", "sort_buffer_size", "join_buffer_size",
+	"read_buffer_size", "thread_cache_size", "open_files_limit", "max_prepared_stmt_count",
+	"max_sp_recursion_depth", "innodb_file_per_table", "innodb_strict_mode", "local_infile",
+	"innodb_flush_log_at_trx_commit", "sync_binlog", "innodb_default_row_format",
+	"innodb_page_size", "sql_require_primary_key", "require_secure_transport", "secure_file_priv",
 }
 
 // mysqlCollationIDs are MySQL's ids of the collations commonly declared.

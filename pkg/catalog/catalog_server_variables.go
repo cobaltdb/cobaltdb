@@ -102,6 +102,35 @@ func serverInfoVariable(name string) (interface{}, bool) {
 		return int64(1), true
 	case "session_track_state_change":
 		return int64(0), true
+	// Sizes and switches applications read to tune themselves (Joomla's
+	// Smart Search reads max_heap_table_size and failed on a missing row);
+	// MySQL 8.4's defaults.
+	case "max_heap_table_size", "tmp_table_size":
+		return int64(16777216), true
+	case "sort_buffer_size", "join_buffer_size":
+		return int64(262144), true
+	case "read_buffer_size":
+		return int64(131072), true
+	case "thread_cache_size":
+		return int64(9), true
+	case "open_files_limit":
+		return int64(1048576), true
+	case "max_prepared_stmt_count":
+		return int64(16382), true
+	case "max_sp_recursion_depth":
+		return int64(0), true
+	case "innodb_file_per_table", "innodb_strict_mode", "local_infile":
+		return int64(1), true
+	case "innodb_flush_log_at_trx_commit", "sync_binlog":
+		return int64(1), true
+	case "innodb_default_row_format":
+		return "dynamic", true
+	case "innodb_page_size":
+		return int64(16384), true
+	case "sql_require_primary_key", "require_secure_transport":
+		return int64(0), true
+	case "secure_file_priv":
+		return nil, true
 	}
 	return nil, false
 }
