@@ -546,7 +546,10 @@ func (p *Parser) parseTableRef() (*TableRef, error) {
 		return nil, err
 	}
 	// Alias?
+	// An implicit alias is never an unquoted reserved word: FROM a
+	// STRAIGHT_JOIN b took STRAIGHT_JOIN as a's alias (MediaWiki).
 	if p.current().Type == TokenIdentifier && !isTableIndexHintStart(p.current()) &&
+		(p.current().Quoted || !mysqlReservedWords[strings.ToUpper(p.current().Literal)]) &&
 		!(isKeywordIdentifier(p.current(), "FORCE") && (p.peek().Type == TokenIndex || p.peek().Type == TokenKey)) {
 		ref.Alias = p.current().Literal
 		p.advance()

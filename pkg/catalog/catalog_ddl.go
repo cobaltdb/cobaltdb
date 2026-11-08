@@ -43,9 +43,6 @@ func validateTableName(name string) error {
 	if !validIdentifierName.MatchString(stripped) {
 		return fmt.Errorf("invalid table name %q: must start with letter or underscore, contain only alphanumeric characters and underscores, and be 1-64 characters", stripped)
 	}
-	if name == stripped && isReservedWord(name) {
-		return fmt.Errorf("table name %q is a reserved word", name)
-	}
 	return nil
 }
 
@@ -58,37 +55,13 @@ func validateColumnName(name string) error {
 	if !validIdentifierName.MatchString(stripped) {
 		return fmt.Errorf("invalid column name %q: must start with letter or underscore, contain only alphanumeric characters and underscores, and be 1-64 characters", stripped)
 	}
-	if name == stripped && isReservedWord(name) {
-		return fmt.Errorf("column name %q is a reserved word", name)
-	}
 	return nil
 }
 
-var reservedWords = map[string]bool{
-	"SELECT": true, "INSERT": true, "UPDATE": true, "DELETE": true,
-	"CREATE": true, "DROP": true, "ALTER": true, "TABLE": true,
-	"INDEX": true, "VIEW": true, "TRIGGER": true, "PROCEDURE": true,
-	"FROM": true, "WHERE": true, "JOIN": true, "ON": true, "AND": true,
-	"OR": true, "NOT": true, "IN": true, "BETWEEN": true, "LIKE": true,
-	"NULL": true, "TRUE": true, "FALSE": true, "DEFAULT": true,
-	"PRIMARY": true, "FOREIGN": true, "REFERENCES": true,
-	"UNIQUE": true, "CHECK": true, "CONSTRAINT": true,
-	"COLUMN": true, "RENAME": true, "TO": true, "AS": true,
-	"ORDER": true, "BY": true, "GROUP": true, "HAVING": true,
-	"LIMIT": true, "OFFSET": true, "UNION": true, "INTERSECT": true,
-	"EXCEPT": true, "ALL": true, "DISTINCT": true,
-	"CASE": true, "WHEN": true, "THEN": true, "ELSE": true, "END": true,
-	"CAST": true, "INTO": true, "VALUES": true,
-	"INNER": true, "LEFT": true, "RIGHT": true, "OUTER": true,
-	"CROSS": true, "NATURAL": true, "USING": true,
-	"EXISTS": true, "ROLLBACK": true, "COMMIT": true, "TRANSACTION": true,
-	"IS": true, "INTEGER": true, "TEXT": true, "REAL": true, "BLOB": true,
-	"BOOLEAN": true, "JSON": true, "RETURNING": true,
-}
-
-func isReservedWord(name string) bool {
-	return reservedWords[toUpperFast(name)]
-}
+// Reserved words are the parser's business (pkg/query/reserved_words.go):
+// it refuses an unquoted reserved word and strips the quotes of a quoted
+// one, so the catalog cannot tell `text` from text. Its own list refused
+// names MySQL allows (MediaWiki's table `text`, columns `end`, `json`).
 
 // isMaxValuePartitionBound reports whether a RANGE partition bound expression is
 // the MAXVALUE sentinel (`VALUES LESS THAN (MAXVALUE)`), which the parser emits

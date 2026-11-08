@@ -176,6 +176,18 @@ func (db *DB) evalNamedLockFunctions(ctx context.Context, sess *Session, stmt *q
 			alias = a.Alias
 		}
 		if call == nil || !isNamedLockFunction(call.Name) {
+			// A lock call inside an expression (MediaWiki's job queue:
+			// SELECT IF(GET_LOCK('k', 1), UNIX_TIMESTAMP(...), NULL)).
+			replaced, changed, err := db.replaceNestedLockCalls(ctx, sess, col, args)
+			if err != nil {
+				return nil, err
+			}
+			if changed {
+				if columns == nil {
+					columns = append([]query.Expression(nil), stmt.Columns...)
+				}
+				columns[i] = replaced
+			}
 			continue
 		}
 		var v interface{}
@@ -342,4 +354,67 @@ func sleepSeconds(ctx context.Context, n interface{}) interface{} {
 	case <-ctx.Done():
 		return int64(1)
 	}
+}
+
+// replaceNestedLockCalls returns e with the named lock calls inside it
+// evaluated (left to right) and replaced by their values.
+func (db *DB) replaceNestedLockCalls(ctx context.Context, sess *Session, e query.Expression, args []interface{}) (query.Expression, bool, error) {
+	switch x := e.(type) {
+	case *query.FunctionCall:
+		if isNamedLockFunction(x.Name) {
+			var v interface{}
+			if !isPrepareProbe(ctx) {
+				var err error
+				if v, err = db.callNamedLockFunction(ctx, sess, x, args); err != nil {
+					return nil, false, err
+				}
+			}
+			return query.ValueLiteral(v), true, nil
+		}
+		var out []query.Expression
+		for i, a := range x.Args {
+			r, changed, err := db.replaceNestedLockCalls(ctx, sess, a, args)
+			if err != nil {
+				return nil, false, err
+			}
+			if changed {
+				if out == nil {
+					out = append([]query.Expression(nil), x.Args...)
+				}
+				out[i] = r
+			}
+		}
+		if out == nil {
+			return e, false, nil
+		}
+		cp := *x
+		cp.Args = out
+		return &cp, true, nil
+	case *query.AliasExpr:
+		r, changed, err := db.replaceNestedLockCalls(ctx, sess, x.Expr, args)
+		if err != nil || !changed {
+			return e, false, err
+		}
+		return &query.AliasExpr{Expr: r, Alias: x.Alias}, true, nil
+	case *query.BinaryExpr:
+		l, lc, err := db.replaceNestedLockCalls(ctx, sess, x.Left, args)
+		if err != nil {
+			return nil, false, err
+		}
+		r, rc, err := db.replaceNestedLockCalls(ctx, sess, x.Right, args)
+		if err != nil {
+			return nil, false, err
+		}
+		if !lc && !rc {
+			return e, false, nil
+		}
+		return &query.BinaryExpr{Left: l, Operator: x.Operator, Right: r}, true, nil
+	case *query.UnaryExpr:
+		r, changed, err := db.replaceNestedLockCalls(ctx, sess, x.Expr, args)
+		if err != nil || !changed {
+			return e, false, err
+		}
+		return &query.UnaryExpr{Operator: x.Operator, Expr: r}, true, nil
+	}
+	return e, false, nil
 }

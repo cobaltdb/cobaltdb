@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **MediaWiki installs and runs.** A quoted table or column name that is
+  a keyword (`` CREATE TABLE `text` ``, `` `json` ``, `` `select` ``) was
+  refused by a catalog-level reserved word list; reserved words are now
+  the parser's concern only (it refuses them unquoted, as MySQL does).
+  `FROM a STRAIGHT_JOIN b ON ...` took STRAIGHT_JOIN as a's alias (an
+  implicit alias is never an unquoted reserved word now). Named lock
+  functions inside an expression (`SELECT IF(GET_LOCK('k', 1), ...,
+  NULL)`) are evaluated; they worked only as top-level select items.
+
 - **DDL commits the open transaction in MySQL sessions.** As in MySQL,
   CREATE/ALTER/DROP (tables, indexes, views, routines, triggers, events,
   databases), RENAME and TRUNCATE TABLE, LOCK TABLES and the table
