@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Rows a transaction inserted come back in key order.** Inside a
+  transaction an unordered SELECT (plain, derived, joined) returned the
+  transaction's own new rows in map order (4,1,2,3) instead of primary
+  key order, as InnoDB returns them; applications iterate such results
+  without ORDER BY (Redmine's default data built its workflows in another
+  order than on MySQL). Verified by installing Joomla, Nextcloud, Gitea
+  and Redmine on CobaltDB and on MySQL 8.4 and comparing every table.
+
 - **BookStack's Laravel migrations give MySQL's schema** (compared column
   by column and key by key with the same migrations on MySQL 8.4):
   ALTER TABLE ... DROP of a primary key column takes it out of the key

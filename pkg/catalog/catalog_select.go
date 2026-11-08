@@ -390,10 +390,18 @@ func (c *Catalog) loadMainTableRowsWithFDWOptions(from *query.TableRef, scanOpti
 		mainIter.Close()
 	}
 
-	// Read-your-writes: overlay buffered writes (INSERT, UPDATE, DELETE).
+	// Read-your-writes: overlay buffered writes (INSERT, UPDATE, DELETE),
+	// in key order: rows the transaction inserted come after the table's
+	// (whose order is the key order), sorted, not in map order.
 	if ts := c.getCurrentTxn(); ts != nil {
 		if m, ok := ts.getPendingWriteMap()[mainTable.Name]; ok {
-			for _, pw := range m {
+			pendingKeys := make([]string, 0, len(m))
+			for k := range m {
+				pendingKeys = append(pendingKeys, k)
+			}
+			sort.Strings(pendingKeys)
+			for _, pk := range pendingKeys {
+				pw := m[pk]
 				k := string(pw.Key)
 				rowData, _, ok, err := decodeLiveRowFull(pw.Value, len(mainTable.Columns))
 				if err != nil {

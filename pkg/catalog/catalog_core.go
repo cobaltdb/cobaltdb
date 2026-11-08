@@ -36,6 +36,7 @@ import (
 	"github.com/cobaltdb/cobaltdb/pkg/storage"
 	"github.com/cobaltdb/cobaltdb/pkg/txn"
 	"io"
+	"sort"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -1833,6 +1834,7 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 
 			// Read-your-writes: overlay buffered writes (INSERT, UPDATE, DELETE).
 			if hasPending {
+				added := false
 				for _, m := range ts.pendingWriteMapsFor(table) {
 					for _, pw := range m {
 						k := string(pw.Key)
@@ -1841,8 +1843,17 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 						} else {
 							pairs = append(pairs, kvPair{k, pw.Value})
 							seen[k] = len(pairs) - 1
+							added = true
 						}
 					}
+				}
+				// Rows the transaction inserted come in key order with the
+				// others, as InnoDB returns an unordered scan: they were
+				// appended in map order, so `SELECT id FROM t` inside a
+				// transaction returned 4,1,2,3 (Redmine's default data built
+				// its workflows in that order).
+				if added {
+					sort.Slice(pairs, func(i, j int) bool { return pairs[i].key < pairs[j].key })
 				}
 			}
 

@@ -1206,7 +1206,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`indexCandidateKeys` reports completeness per shape) add every key the
   transaction wrote. The overlay lists each (index key, row) pair once
   (`pendingIndexOverlay.listed`), however often the row is rewritten. Callers
-  read candidates through the pending writes. A DELETE
+  read candidates through the pending writes. Scans that merge the
+  transaction's pending rows keep key order (rows it inserted are sorted
+  in, not appended in map order), as InnoDB returns an unordered scan. A DELETE
   by key records a missing row as a nil read, so a concurrent insert of
   it fails the transaction (`txn.ErrConflict`), not with a duplicate key.
   LIMIT 0 reads no table (`limitIsZero`: `scanTableRows`, the
