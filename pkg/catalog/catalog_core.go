@@ -204,6 +204,9 @@ type IndexDef struct {
 	// per table in MySQL, so a name another table uses is stored prefixed
 	// with the table name (DisplayName).
 	KeyName string `json:"key_name,omitempty"`
+	// Comment is the index's COMMENT 'text' (SHOW INDEX Index_comment,
+	// SHOW CREATE TABLE).
+	Comment string `json:"comment,omitempty"`
 }
 
 // DisplayName is the index's name within its table (KeyName, else Name).

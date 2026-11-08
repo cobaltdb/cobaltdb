@@ -292,7 +292,7 @@ func (p *Parser) parseCreateTable() (*CreateTableStmt, error) {
 			}
 			if !spatial {
 				stmt.KeyOrder = append(stmt.KeyOrder, "k:"+strconv.Itoa(len(stmt.Indexes)))
-				stmt.Indexes = append(stmt.Indexes, TableIndexDef{Name: name, Columns: cols, FullText: fullText, ColumnOptions: p.indexColumnOptions})
+				stmt.Indexes = append(stmt.Indexes, TableIndexDef{Name: name, Columns: cols, FullText: fullText, ColumnOptions: p.indexColumnOptions, Comment: p.indexComment})
 			}
 			if !p.match(TokenComma) {
 				break
@@ -316,7 +316,7 @@ func (p *Parser) parseCreateTable() (*CreateTableStmt, error) {
 			}
 			if constraintName != "" {
 				stmt.KeyOrder = append(stmt.KeyOrder, "n:"+strconv.Itoa(len(stmt.NamedUniqueConstraints)))
-				stmt.NamedUniqueConstraints = append(stmt.NamedUniqueConstraints, UniqueConstraintDef{Name: constraintName, Columns: cols, ColumnOptions: p.indexColumnOptions})
+				stmt.NamedUniqueConstraints = append(stmt.NamedUniqueConstraints, UniqueConstraintDef{Name: constraintName, Columns: cols, ColumnOptions: p.indexColumnOptions, Comment: p.indexComment})
 			} else {
 				stmt.KeyOrder = append(stmt.KeyOrder, "u:"+strconv.Itoa(len(stmt.UniqueConstraints)))
 				stmt.UniqueConstraints = append(stmt.UniqueConstraints, cols)
@@ -1064,6 +1064,7 @@ func (p *Parser) parseCreateIndex() (*CreateIndexStmt, error) {
 		return nil, err
 	}
 	stmt.Index = index.Literal
+	p.indexComment = ""
 	p.skipIndexOptions() // CREATE INDEX i USING BTREE ON t (...)
 
 	if _, err := p.expect(TokenOn); err != nil {
@@ -1091,6 +1092,7 @@ func (p *Parser) parseCreateIndex() (*CreateIndexStmt, error) {
 		return nil, err
 	}
 	p.skipIndexOptions() // USING BTREE, COMMENT '...', VISIBLE, ALGORITHM=, LOCK=
+	stmt.Comment = p.indexComment
 
 	return stmt, nil
 }
@@ -1240,6 +1242,7 @@ func (p *Parser) tokenAt(i int) Token {
 // parseTableIndexBody parses "[name] (col, ...)" and the trailing index
 // options of an index defined inside CREATE TABLE.
 func (p *Parser) parseTableIndexBody() (string, []string, error) {
+	p.indexComment = ""
 	name := ""
 	if p.current().Type == TokenIdentifier {
 		name = p.current().Literal
@@ -1271,6 +1274,9 @@ func (p *Parser) skipIndexOptions() {
 			p.advance()
 		case isKeywordIdentifier(p.current(), "COMMENT"):
 			p.advance()
+			if p.current().Type == TokenString {
+				p.indexComment = p.current().Literal
+			}
 			p.advance()
 		case isKeywordIdentifier(p.current(), "KEY_BLOCK_SIZE"):
 			p.advance()
@@ -2059,7 +2065,9 @@ func (p *Parser) parseAlterIndexDef(stmt *AlterTableStmt) error {
 	}
 	stmt.ConstraintColumns = cols
 	stmt.ConstraintColumnOptions = p.indexColumnOptions
+	p.indexComment = ""
 	p.skipIndexOptions()
+	stmt.ConstraintComment = p.indexComment
 	return nil
 }
 
@@ -2418,7 +2426,9 @@ func (p *Parser) parseAlterConstraintBody(stmt *AlterTableStmt) error {
 		stmt.ConstraintType = "UNIQUE"
 		stmt.ConstraintColumns = cols
 		stmt.ConstraintColumnOptions = p.indexColumnOptions
+		p.indexComment = ""
 		p.skipIndexOptions()
+		stmt.ConstraintComment = p.indexComment
 		return nil
 	case TokenForeign:
 		p.advance()

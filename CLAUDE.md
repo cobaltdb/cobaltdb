@@ -711,6 +711,7 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   RESTRICT referential actions, column and table COMMENTs
   (`ColumnDef.Comment`, `TableDef.Comment`, also in information_schema),
   KEY clauses from `tableKeys` (MySQL's key order, `sortTableIndexes`;
+  index COMMENTs from `IndexDef.Comment`, `keyCommentSQL`;
   key part options such as `(10)` and ` DESC`, `IndexDef.ColumnOptions`,
   are display-only: whole values are indexed ascending), `AUTO_INCREMENT=n`,
   constraints; implicit UNSIGNED/ENUM

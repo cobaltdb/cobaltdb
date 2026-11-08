@@ -24,6 +24,9 @@ type Parser struct {
 	// indexColumnOptions are the key part options of the last index
 	// column list parsed (parseIndexColumnList), nil when it had none.
 	indexColumnOptions []string
+	// indexComment is the COMMENT of the index options skipIndexOptions
+	// read last (reset by the callers that keep it).
+	indexComment string
 }
 
 // NewParser creates a new parser for the given tokens

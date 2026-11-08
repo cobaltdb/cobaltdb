@@ -1469,6 +1469,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Index comments: `KEY k (a) COMMENT '...'`, `CREATE INDEX ... COMMENT`
+  and `ALTER TABLE ... ADD INDEX/UNIQUE ... COMMENT` are stored with the
+  index (`IndexDef.Comment`) and shown by SHOW CREATE TABLE,
+  `information_schema.STATISTICS.INDEX_COMMENT` and SHOW INDEX's
+  `Index_comment`. They were parsed and dropped, so a dump reloaded
+  without them.
+
 - **information_schema queries that name TABLE_NAME build only those
   tables' rows** (`TABLE_NAME = 'x'` or `IN (...)`,
   `informationSchemaTableFilter`), and each table's keys are worked out

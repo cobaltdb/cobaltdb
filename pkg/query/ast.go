@@ -557,6 +557,7 @@ type TableIndexDef struct {
 	// ColumnOptions are the key part options per column ("(10)", " DESC";
 	// nil when none), kept for SHOW CREATE TABLE.
 	ColumnOptions []string
+	Comment       string // COMMENT 'text' of the key
 }
 
 func (s *CreateTableStmt) nodeType() string { return "CreateTableStmt" }
@@ -566,6 +567,7 @@ type UniqueConstraintDef struct {
 	Name          string
 	Columns       []string
 	ColumnOptions []string // as TableIndexDef.ColumnOptions
+	Comment       string   // COMMENT 'text' of the key
 }
 
 type CheckConstraintDef struct {
@@ -608,6 +610,8 @@ type CreateIndexStmt struct {
 	// ascending order, and the options are kept for SHOW CREATE TABLE,
 	// SHOW INDEX and dumps.
 	ColumnOptions []string
+	// Comment is the index's COMMENT 'text' (Index_comment).
+	Comment string
 	// Hidden is set by the engine only (never parsed): an index it keeps
 	// for a constraint, left out of SHOW INDEX, SHOW CREATE TABLE and dumps.
 	Hidden bool
@@ -2293,8 +2297,10 @@ type AlterTableStmt struct {
 	// ConstraintColumnOptions are the key part options of
 	// ConstraintColumns (CreateIndexStmt.ColumnOptions).
 	ConstraintColumnOptions []string
-	ConstraintCheck         Expression
-	ForeignKey              *ForeignKeyDef
+	// ConstraintComment is the COMMENT 'text' of an added index or key.
+	ConstraintComment string
+	ConstraintCheck   Expression
+	ForeignKey        *ForeignKeyDef
 	// Position of an added or modified column: First, or After a column
 	// (MySQL FIRST / AFTER col); neither keeps it where it is (added: last).
 	First bool

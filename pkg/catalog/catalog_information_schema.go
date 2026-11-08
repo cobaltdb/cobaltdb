@@ -295,7 +295,7 @@ func (c *Catalog) informationSchemaResult(table string, only map[string]bool) (*
 						column, expression = nil, col.Generated // a functional key part
 					}
 					add(informationSchemaCatalog, schema, t.Name, nonUnique, schema, idx.name, int64(i+1), column,
-						collation, nil, subPart, nil, nullable, indexType, "", "", "YES", expression)
+						collation, nil, subPart, nil, nullable, indexType, "", idx.comment, "YES", expression)
 				}
 			}
 		}
@@ -577,6 +577,7 @@ type tableKey struct {
 	options  []string // IndexDef.ColumnOptions
 	unique   bool
 	fullText bool
+	comment  string // the index's COMMENT
 }
 
 // KeyPartOption is keyPartOption for SHOW INDEX.
@@ -662,7 +663,7 @@ func (c *Catalog) tableKeys(t *TableDef) []tableKey {
 	sortTableIndexes(t, indexes)
 	covered := map[string]bool{}
 	for _, idx := range indexes {
-		keys = append(keys, tableKey{name: idx.DisplayName(), columns: idx.Columns, options: idx.ColumnOptions, unique: idx.Unique})
+		keys = append(keys, tableKey{name: idx.DisplayName(), columns: idx.Columns, options: idx.ColumnOptions, unique: idx.Unique, comment: idx.Comment})
 		if idx.Unique && len(idx.Columns) == 1 {
 			covered[toLowerFast(idx.Columns[0])] = true
 		}

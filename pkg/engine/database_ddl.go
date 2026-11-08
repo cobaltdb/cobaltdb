@@ -59,6 +59,7 @@ func (db *DB) executeCreateTable(ctx context.Context, stmt *query.CreateTableStm
 			cols, options []string
 			unique        = true
 			fullText      bool
+			comment       string
 		)
 		switch kind {
 		case "c":
@@ -84,10 +85,11 @@ func (db *DB) executeCreateTable(ctx context.Context, stmt *query.CreateTableStm
 		case "n":
 			i, _ := strconv.Atoi(arg)
 			cols, options = stmt.NamedUniqueConstraints[i].Columns, stmt.NamedUniqueConstraints[i].ColumnOptions
+			comment = stmt.NamedUniqueConstraints[i].Comment
 		case "k":
 			i, _ := strconv.Atoi(arg)
 			def := stmt.Indexes[i]
-			cols, options, unique, fullText = def.Columns, def.ColumnOptions, false, def.FullText
+			cols, options, unique, fullText, comment = def.Columns, def.ColumnOptions, false, def.FullText, def.Comment
 		default:
 			continue
 		}
@@ -101,7 +103,7 @@ func (db *DB) executeCreateTable(ctx context.Context, stmt *query.CreateTableStm
 		if err != nil {
 			return Result{}, cleanupOnError(err)
 		}
-		idx := &query.CreateIndexStmt{Index: name, KeyName: key, Table: stmt.Table, Columns: cols, ColumnOptions: options, Unique: unique}
+		idx := &query.CreateIndexStmt{Index: name, KeyName: key, Table: stmt.Table, Columns: cols, ColumnOptions: options, Unique: unique, Comment: comment}
 		if err := db.createIndexWithFunctionalParts(idx, db.catalog.CreateIndex); err != nil {
 			return Result{}, cleanupOnError(fmt.Errorf("creating index %s: %w", key, err))
 		}
@@ -160,6 +162,7 @@ func (db *DB) executeCreateTableLike(ctx context.Context, stmt *query.CreateTabl
 		copyIdx := &query.CreateIndexStmt{
 			Index:   name,
 			KeyName: keyName,
+			Comment: idx.Comment,
 			Table:   stmt.Table,
 			Columns: db.functionalKeyParts(stmt.LikeTable, idx.Columns),
 			Unique:  idx.Unique,
@@ -369,6 +372,7 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 			Table:         stmt.Table,
 			Columns:       stmt.ConstraintColumns,
 			ColumnOptions: stmt.ConstraintColumnOptions,
+			Comment:       stmt.ConstraintComment,
 			Unique:        stmt.ConstraintType == "UNIQUE",
 		}
 		if err := db.createUserIndex(idx); err != nil {
@@ -564,6 +568,7 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 			Table:         stmt.Table,
 			Columns:       stmt.ConstraintColumns,
 			ColumnOptions: stmt.ConstraintColumnOptions,
+			Comment:       stmt.ConstraintComment,
 			Unique:        true,
 		}
 		if err := db.createUserIndex(idx); err != nil {

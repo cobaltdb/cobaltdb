@@ -2037,7 +2037,7 @@ func (db *DB) executeShowIndexQuery(ctx context.Context, stmt *query.ShowIndexSt
 		"Sub_part", "Packed", "Null", "Index_type", "Comment", "Index_comment", "Visible", "Expression"}
 	var rows [][]interface{}
 
-	addIndexRows := func(keyName string, columns, options []string, nonUnique int64, indexType string) {
+	addIndexRows := func(keyName string, columns, options []string, nonUnique int64, indexType, comment string) {
 		for i, c := range columns {
 			nullable := "YES"
 			for _, tc := range table.Columns {
@@ -2057,25 +2057,25 @@ func (db *DB) executeShowIndexQuery(ctx context.Context, stmt *query.ShowIndexSt
 				collation = nil
 			}
 			rows = append(rows, []interface{}{stmt.Table, nonUnique, keyName, int64(i + 1), column, collation, int64(0),
-				subPart, nil, nullable, indexType, "", "", "YES", expression})
+				subPart, nil, nullable, indexType, "", comment, "YES", expression})
 		}
 	}
 
 	// PRIMARY KEY first, matching MySQL.
 	if len(table.PrimaryKey) > 0 {
-		addIndexRows("PRIMARY", table.PrimaryKey, nil, 0, "BTREE")
+		addIndexRows("PRIMARY", table.PrimaryKey, nil, 0, "BTREE", "")
 	}
 	for _, idx := range db.catalog.GetTableIndexes(stmt.Table) {
 		nonUnique := int64(1)
 		if idx.Unique {
 			nonUnique = 0
 		}
-		addIndexRows(idx.DisplayName(), idx.Columns, idx.ColumnOptions, nonUnique, "BTREE")
+		addIndexRows(idx.DisplayName(), idx.Columns, idx.ColumnOptions, nonUnique, "BTREE", idx.Comment)
 	}
 	// FULLTEXT keys last, as MySQL lists them.
 	for _, idx := range db.catalog.ListFTSIndexDefs() {
 		if strings.EqualFold(idx.TableName, stmt.Table) {
-			addIndexRows(idx.DisplayName(), idx.Columns, nil, 1, "FULLTEXT")
+			addIndexRows(idx.DisplayName(), idx.Columns, nil, 1, "FULLTEXT", "")
 		}
 	}
 	if stmt.Where != nil {

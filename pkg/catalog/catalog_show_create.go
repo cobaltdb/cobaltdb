@@ -173,11 +173,11 @@ func (c *Catalog) MySQLCreateTable(name string) (string, error) {
 		case k.name == "PRIMARY":
 			lines = append(lines, "  PRIMARY KEY ("+mysqlQuoteList(k.columns)+")")
 		case k.unique:
-			lines = append(lines, "  UNIQUE KEY "+mysqlQuote(k.name)+" ("+keyPartsSQL(t, k.columns, k.options)+")")
+			lines = append(lines, "  UNIQUE KEY "+mysqlQuote(k.name)+" ("+keyPartsSQL(t, k.columns, k.options)+")"+keyCommentSQL(k.comment))
 		case k.fullText:
 			lines = append(lines, "  FULLTEXT KEY "+mysqlQuote(k.name)+" ("+mysqlQuoteList(k.columns)+")")
 		default:
-			lines = append(lines, "  KEY "+mysqlQuote(k.name)+" ("+keyPartsSQL(t, k.columns, k.options)+")")
+			lines = append(lines, "  KEY "+mysqlQuote(k.name)+" ("+keyPartsSQL(t, k.columns, k.options)+")"+keyCommentSQL(k.comment))
 		}
 	}
 	for i, fk := range t.ForeignKeys {
@@ -365,4 +365,12 @@ func (c *Catalog) sortedRoutines() []*query.CreateProcedureStmt {
 		out[i] = c.procedures[k]
 	}
 	return out
+}
+
+// keyCommentSQL is a key's " COMMENT 'text'" clause, or "".
+func keyCommentSQL(comment string) string {
+	if comment == "" {
+		return ""
+	}
+	return " COMMENT '" + strings.ReplaceAll(strings.ReplaceAll(comment, `\`, `\\`), "'", "''") + "'"
 }
