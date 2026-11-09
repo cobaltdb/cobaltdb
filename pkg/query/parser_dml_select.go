@@ -384,16 +384,27 @@ func (p *Parser) parseSelectItem() (Expression, error) {
 		alias := p.current()
 		p.advance()
 		expr = &AliasExpr{Expr: expr, Alias: alias.Literal}
-	} else if p.current().Type == TokenIdentifier && !isStructuralKeyword(p.current().Type) {
+	} else if (p.current().Type == TokenIdentifier || nonReservedKeyword(p.current())) && !isStructuralKeyword(p.current().Type) {
 		// Implicit alias (no AS keyword): SELECT expr alias.
 		// Identifiers have their own token type, so SQL keywords that legitimately
-		// follow a select item (FROM, comma, etc.) are never matched here.
+		// follow a select item (FROM, comma, etc.) are never matched here. A
+		// keyword MySQL does not reserve is an alias too: Mautic's segment
+		// counts are `SELECT count(id) count, max(id) maxId ...`.
 		alias := p.current()
 		p.advance()
 		expr = &AliasExpr{Expr: expr, Alias: alias.Literal}
 	}
 
 	return expr, nil
+}
+
+// keywordTableAlias reports whether the current token is a keyword MySQL
+// does not reserve that names a table without AS (`FROM leads count`,
+// `(SELECT ...) date`), as MySQL takes it; keywords that may follow a
+// table reference here (RETURNING, the clause keywords) are not.
+func (p *Parser) keywordTableAlias() bool {
+	tok := p.current()
+	return nonReservedKeyword(tok) && !isStructuralKeyword(tok.Type) && tok.Type != TokenReturning
 }
 
 // parseTableRef parses a table reference (table name or derived table subquery)
@@ -457,7 +468,7 @@ func (p *Parser) parseTableRef() (*TableRef, error) {
 				}
 				ref.Alias = alias.Literal
 				ref.Name = alias.Literal
-			} else if p.current().Type == TokenIdentifier {
+			} else if p.current().Type == TokenIdentifier || p.keywordTableAlias() {
 				ref.Alias = p.current().Literal
 				ref.Name = p.current().Literal
 				p.advance()
@@ -548,7 +559,7 @@ func (p *Parser) parseTableRef() (*TableRef, error) {
 	// Alias?
 	// An implicit alias is never an unquoted reserved word: FROM a
 	// STRAIGHT_JOIN b took STRAIGHT_JOIN as a's alias (MediaWiki).
-	if p.current().Type == TokenIdentifier && !isTableIndexHintStart(p.current()) &&
+	if (p.current().Type == TokenIdentifier || p.keywordTableAlias()) && !isTableIndexHintStart(p.current()) &&
 		(p.current().Quoted || !mysqlReservedWords[strings.ToUpper(p.current().Literal)]) &&
 		!(isKeywordIdentifier(p.current(), "FORCE") && (p.peek().Type == TokenIndex || p.peek().Type == TokenKey)) {
 		ref.Alias = p.current().Literal
@@ -1286,8 +1297,11 @@ func (p *Parser) parseInsertTargetAndSource(stmt *InsertStmt, requireInto bool) 
 		return stmt, nil
 	}
 
-	// VALUES
-	if _, err := p.expect(TokenValues); err != nil {
+	// VALUES, or MySQL's synonym VALUE: INSERT INTO t VALUE (1, 'x').
+	if strings.EqualFold(p.current().Literal, "VALUE") && p.current().Type != TokenString &&
+		!p.current().Quoted && p.peek().Type == TokenLParen {
+		p.advance()
+	} else if _, err := p.expect(TokenValues); err != nil {
 		return nil, err
 	}
 

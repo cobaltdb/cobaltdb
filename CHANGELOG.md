@@ -699,6 +699,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **Mautic's segment rebuilds failed.** A keyword MySQL does not reserve
+  written as an alias without AS (`SELECT count(id) count, max(id) maxId
+  FROM (...) sss`, `FROM leads count`, `(SELECT ...) date`) was a parse
+  error ("unexpected token after statement: count"), so
+  `mautic:segments:update` and segment searches failed. Select items,
+  tables and derived tables now take such keywords as aliases, as MySQL
+  does; `INSERT INTO t VALUE (...)`, MySQL's synonym of VALUES, parses
+  too. Mautic 5 then installs, builds segments and runs campaigns with the
+  same results as on MySQL 8.4 (`TestKeywordAliasesWithoutAs`).
+
 - **ALTER EVENT during a scheduled run was undone.** The event scheduler
   wrote back the copy of an event it read before running the body, so an
   `ALTER EVENT ... DISABLE` (or any other change) made while a body ran

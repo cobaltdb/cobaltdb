@@ -231,7 +231,10 @@ go test ./pkg/query/ -bench=. -benchmem
 - **Reserved words** - only MySQL's reserved words (`mysqlReservedWords`,
   `pkg/query/reserved_words.go`) need quoting: `expect(TokenIdentifier)`
   accepts any other keyword, and END/OFFSET/VIEW/BEGIN/COMMIT stand as
-  columns in expressions (`operandKeyword`); `rank` and `key` are reserved
+  columns in expressions (`operandKeyword`); implicit aliases (no AS) of
+  select items, tables and derived tables take non-reserved keywords
+  except the clause keywords (`isStructuralKeyword`) and RETURNING
+  (`keywordTableAlias`); `rank` and `key` are reserved
 - **Float precision** - Use `fmt.Sprintf("%.1f", val)` for comparisons
 - **NULL sorting** - NULLs sort first ASC / last DESC (MySQL)
 - **CacheSize is PAGE COUNT not bytes** - `CacheSize: 1024` = 1024 pages = 4MB. Do NOT use `1024*1024` (that's 4GB!)
