@@ -1522,6 +1522,12 @@ func (ctx *EvalContext) EvalSubquery(q *query.SelectStmt) (interface{}, error) {
 }
 
 func (ctx *EvalContext) EvalExists(q *query.SelectStmt, not bool) (bool, error) {
+	if exists, ok, err := ctx.existsSemiJoin(q); ok {
+		if err != nil {
+			return false, err
+		}
+		return exists != not, nil
+	}
 	subq := ctx.Catalog.resolveOuterRefsForSubquery(q, ctx.Row, ctx.Columns)
 	_, rows, err := ctx.Catalog.runSubquery(q, subq, ctx.Args)
 	if err != nil {

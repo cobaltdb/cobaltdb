@@ -37,7 +37,8 @@ type subqueryCache struct {
 	mu      sync.Mutex
 	results map[*query.SelectStmt]*subqueryResult
 	inLists map[*query.InExpr]*inListSet
-	adhoc   map[string]*adhocProbe // statement indexes (catalog_adhoc_index.go)
+	adhoc   map[string]*adhocProbe            // statement indexes (catalog_adhoc_index.go)
+	exists  map[*query.SelectStmt]*existsPlan // EXISTS semi-joins (catalog_exists_semijoin.go)
 	// readOnly: the call is a SELECT, which writes no tree.
 	readOnly bool
 }

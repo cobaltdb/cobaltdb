@@ -1317,7 +1317,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   call (`runSubquery`, cache bound per goroutine by `bindSubqueryCache`;
   correlation = `resolveOuterRefsForSubquery` changed something,
   `subqueryChanged`; parallel workers borrow the cache,
-  `lendSubqueryCache`), an IN list of 32+ literals/placeholders is a value
+  `lendSubqueryCache`; a correlated EXISTS of one numeric equality
+  `inner.col = outer.col` plus outer-free conditions runs as a semi-join
+  in SELECT calls, `catalog_exists_semijoin.go`: the rest once, then a
+  value-set lookup per row), an IN list of 32+ literals/placeholders is a value
   set built once per call (`EvalInList` through `query.InListEvaluator`,
   keyed by the InExpr and the args slice), and `col IN (SELECT ...)` is served by col's index
   (`inSubqueryIndexKeys`); otherwise a cached result of 32+ rows is

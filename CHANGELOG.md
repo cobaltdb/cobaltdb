@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Correlated EXISTS runs as a semi-join.** `WHERE EXISTS (SELECT ...
+  FROM s WHERE s.id = t.s_id AND <conditions on s>)` ran the subquery once
+  per outer row (Snipe-IT's ready-to-deploy asset scope: 59 ms over 2,600
+  rows, MySQL 8 ms). When the only correlation is one equality between
+  numeric columns, a SELECT now runs the rest of the subquery once and
+  looks each outer value up in its result (12 ms). Results are unchanged.
 - `information_schema.COLUMNS` and `STATISTICS` list a table's rows by
   column or index name (ignoring case) when the query has no ORDER BY, as
   MySQL 8 does (it reads them through the data dictionary's name keys);
