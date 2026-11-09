@@ -684,6 +684,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **Large transactions held more than twice the memory they needed.** A
+  transaction keeps its rows in memory until COMMIT, and Zabbix's install
+  (one transaction of 286,000 rows) took the server past 1 GB. Every
+  INSERT statement recorded a 712-byte undo entry for the AUTO_INCREMENT
+  counter, which ROLLBACK never restores (it leaves a gap, as in MySQL);
+  the transaction manager kept its own copy of every inserted row; and
+  every row lock made a wake-up channel that only a waiting transaction
+  needs (now made by the first waiter). One-row INSERTs went from ~1,900
+  to ~850 bytes per row (`TestLargeTransactionMemoryPerRow`), 100-row
+  INSERTs from ~1,400 to ~1,150. A finished transaction's state no longer
+  keeps a large transaction's slices and maps in the pool, and a row lock
+  shard drops its map once a large transaction's locks are released.
+
 - **Comma joins built the cartesian product.** `FROM p, i, h WHERE
   p.itemid = i.itemid AND i.hostid = h.hostid` joined every row with every
   row before the WHERE filtered them: three tables of 2,000 rows failed

@@ -331,7 +331,6 @@ const (
 	undoAlterForeignKeys                         // Undo ALTER TABLE ADD/DROP FOREIGN KEY constraint
 	undoAlterChecks                              // Undo ALTER TABLE ADD/DROP CHECK constraint
 	undoAlterModifyColumn                        // Undo ALTER TABLE MODIFY/ALTER COLUMN: columns, rows, indexes
-	undoAutoIncSeq                               // Undo AutoIncSeq change
 	undoCreateView                               // Undo CREATE VIEW by dropping the view
 	undoDropView                                 // Undo DROP VIEW by restoring the view
 	undoCreateTrigger                            // Undo CREATE TRIGGER by dropping the trigger
@@ -388,7 +387,7 @@ type undoEntry struct {
 	newRowKeys           [][]byte                    // For undoAlterPrimaryKey: the keys the rows were moved to
 	droppedIndexes       map[string]*IndexDef        // For undoAlterDropColumn: dropped indexes
 	droppedIdxTrees      map[string]btree.TreeStore  // For undoAlterDropColumn: dropped index trees
-	oldAutoIncSeq        int64                       // For undoAutoIncSeq: previous AutoIncSeq value
+	oldAutoIncSeq        int64                       // For undoAlterPrimaryKey: previous AutoIncSeq value
 	viewName             string                      // For view undo actions
 	viewQuery            *query.SelectStmt           // For undoDropView: original view query
 	viewSQL              string                      // For view undo actions
@@ -447,11 +446,10 @@ type catalogTxnState struct {
 	// readSnapshot, when set, is what the transaction's SELECTs read
 	// (catalog_read_snapshot.go); released when the transaction ends.
 	readSnapshot *ReadSnapshot
-	// stmt marks the statement running (MarkStatement); rowLocks and
-	// rowLockSet are the row locks the transaction holds
+	// stmt marks the statement running (MarkStatement); rowLockSet holds
+	// the keys of the row locks the transaction holds
 	// (catalog_row_locks.go), released by putTxnState.
 	stmt       statementMark
-	rowLocks   []string
 	rowLockSet map[string]struct{}
 	lockOwner  uint64 // row lock owner ID, assigned at the first lock
 }

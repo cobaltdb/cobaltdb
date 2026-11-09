@@ -376,20 +376,25 @@ func (c *Catalog) putTxnState(ts *catalogTxnState) {
 	ts.lockOwner = 0
 	ts.txnID = 0
 	ts.txnActive = false
-	ts.undoLog = ts.undoLog[:0]
+	// The pooled state keeps its slices and maps for the next transaction,
+	// but not a large transaction's (a map keeps its buckets when
+	// emptied), and not references to the rows they held.
+	ts.undoLog = reuseTxnSlice(ts.undoLog)
 	ts.savepoints = ts.savepoints[:0]
 	ts.managerTxn = nil
-	ts.pendingWrites = ts.pendingWrites[:0]
+	ts.pendingWrites = reuseTxnSlice(ts.pendingWrites)
 	ts.pendingWriteMap = nil
 	ts.resetPendingIndexOverlay()
 	ts.pendingBytes = 0
 	ts.directWAL = false
 	ts.writeSchemaSeq, ts.hasWriteSchemaSeq = 0, false
 	ts.writtenTrees.Store(nil)
-	ts.fkChildScans = ts.fkChildScans[:0]
-	ts.readOrder = ts.readOrder[:0]
-	for k := range ts.readValues {
-		delete(ts.readValues, k)
+	ts.fkChildScans = reuseTxnSlice(ts.fkChildScans)
+	ts.readOrder = reuseTxnSlice(ts.readOrder)
+	if len(ts.readValues) > maxReusedTxnEntries {
+		ts.readValues = nil
+	} else {
+		clear(ts.readValues)
 	}
 	for i := range ts.rowBuf {
 		ts.rowBuf[i] = nil
@@ -405,6 +410,20 @@ func (c *Catalog) putTxnState(ts *catalogTxnState) {
 		delete(ts.treeCache, k)
 	}
 	c.txnStatePool.Put(ts)
+}
+
+// maxReusedTxnEntries bounds the slices and maps a pooled transaction
+// state keeps for the next transaction.
+const maxReusedTxnEntries = 1024
+
+// reuseTxnSlice empties s for the next transaction: nil when it grew past
+// maxReusedTxnEntries, else cleared (no references kept) to length 0.
+func reuseTxnSlice[T any](s []T) []T {
+	if cap(s) > maxReusedTxnEntries {
+		return nil
+	}
+	clear(s[:cap(s)])
+	return s[:0]
 }
 
 // getCurrentTxnUndoLog returns the undo log for the current transaction.
@@ -1407,12 +1426,6 @@ func (c *Catalog) applyUndoEntry(entry undoEntry, errorPrefix string) error {
 				return fmt.Errorf("%s restoring vector index def %s: %w", errorPrefix, entry.indexName, err)
 			}
 		}
-	case undoAutoIncSeq:
-		// AUTO_INCREMENT values are not given back (as in MySQL, a rollback
-		// leaves a gap): concurrent transactions may have taken higher
-		// values meanwhile, and lowering the counter handed those out again
-		// (duplicate primary keys).
-		_ = entry
 	case undoAlterAddColumn:
 		if tbl, exists := c.tables[entry.tableName]; exists {
 			tbl.Columns = entry.oldColumns
@@ -2082,9 +2095,6 @@ func (c *Catalog) applyDMLUndoEntry(entry undoEntry, tableTrees map[string]btree
 				return fmt.Errorf("%s undoing delete (vector index): %w", errorPrefix, err)
 			}
 		}
-	case undoAutoIncSeq:
-		// Not given back: see the other undoAutoIncSeq case.
-		_ = tableDefs
 	}
 	return nil
 }

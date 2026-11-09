@@ -505,6 +505,19 @@ func (t *Transaction) SetWrite(treeName, key string, value []byte) {
 	t.WriteSet[wk] = cloneBytes(value)
 }
 
+// SetWriteNoCopy is SetWrite without the copy of value: the caller
+// guarantees value is not modified until the transaction ends (the
+// catalog's buffered INSERT rows, encoded into blocks a transaction never
+// rewrites). A large transaction held every row twice.
+func (t *Transaction) SetWriteNoCopy(treeName, key string, value []byte) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.WriteSet == nil {
+		t.WriteSet = make(map[WriteKey][]byte)
+	}
+	t.WriteSet[WriteKey{TreeName: treeName, Key: key}] = value
+}
+
 // ReplaceWrites makes writes (key -> last value) the transaction's whole
 // WriteSet; the values are cloned.
 func (t *Transaction) ReplaceWrites(writes map[WriteKey][]byte) {

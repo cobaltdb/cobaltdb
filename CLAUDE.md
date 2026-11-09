@@ -1119,6 +1119,14 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`catalogTxnState.encodeRowInArena`): a full block is replaced, never
   copied and grown, since buffered rows keep slices of it (growing it by
   copy held O(n^2) bytes; `TestTransactionInsertMemoryIsLinear`).
+  The transaction manager's WriteSet shares those rows
+  (`Transaction.SetWriteNoCopy`), so arena bytes must never be rewritten
+  while a transaction holds them. AUTO_INCREMENT changes record no undo
+  entry (never given back); undo entries are 712 bytes, so avoid one per
+  row or statement on hot paths. Row locks make their wake-up channel on
+  the first wait (`rowLock.done`), and `putTxnState` drops slices and maps
+  past `maxReusedTxnEntries` instead of pooling them
+  (`TestLargeTransactionMemoryPerRow`).
 - **Transaction handles and goroutines** — catalog transaction state is keyed
   by goroutine; every `Tx` method rebinds it to the calling goroutine
   (`Catalog.BindTransactionToCurrentGoroutine`), so a `Tx` may be handed

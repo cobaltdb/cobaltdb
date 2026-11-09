@@ -61,13 +61,21 @@ const maxStatementRestarts = 1000
 const rowLockShardCount = 64
 
 type rowLock struct {
-	owner uint64        // lock owner ID of the transaction (lockOwnerID)
-	done  chan struct{} // closed when the owner releases the lock
+	owner uint64 // lock owner ID of the transaction (lockOwnerID)
+	// done is closed when the owner releases the lock. It is made by the
+	// first waiter (under the shard lock): most locks are never waited
+	// for, and a channel per locked row was ~100 bytes of every row a
+	// large transaction wrote.
+	done chan struct{}
 }
 
 type rowLockShard struct {
 	mu    sync.Mutex
-	locks map[string]*rowLock
+	locks map[string]rowLock
+	// peak is the most locks the map has held since it was made: a map
+	// keeps its buckets when entries are deleted, so a shard that held a
+	// large transaction's locks drops the map once it is empty again.
+	peak int
 }
 
 // rowLockTable is the catalog's row lock state.
@@ -186,23 +194,30 @@ func (c *Catalog) lockRow(ts *catalogTxnState, tree, key string) (acquired bool,
 	}
 	sh := c.rowLocks.shard(k)
 	sh.mu.Lock()
-	if l := sh.locks[k]; l != nil {
-		sh.mu.Unlock()
+	if l, locked := sh.locks[k]; locked {
 		if l.owner == ts.lockOwner { // not in rowLockSet: should not happen
+			sh.mu.Unlock()
 			return false, nil
 		}
+		if l.done == nil {
+			l.done = make(chan struct{})
+			sh.locks[k] = l
+		}
+		sh.mu.Unlock()
 		return false, &RowLockWait{owner: l.owner, waiter: ts.lockOwner, done: l.done, table: lockSpaceName(tree)}
 	}
 	if sh.locks == nil {
-		sh.locks = make(map[string]*rowLock)
+		sh.locks = make(map[string]rowLock)
 	}
-	sh.locks[k] = &rowLock{owner: ts.lockOwner, done: make(chan struct{})}
+	sh.locks[k] = rowLock{owner: ts.lockOwner}
+	if n := len(sh.locks); n > sh.peak {
+		sh.peak = n
+	}
 	sh.mu.Unlock()
 	if ts.rowLockSet == nil {
 		ts.rowLockSet = make(map[string]struct{})
 	}
 	ts.rowLockSet[k] = struct{}{}
-	ts.rowLocks = append(ts.rowLocks, k)
 	return true, nil
 }
 
@@ -295,20 +310,30 @@ func readInCurrentStatement(ts *catalogTxnState, wk txn.WriteKey) bool {
 
 // releaseRowLocks releases every row lock ts holds and wakes the waiters.
 func (c *Catalog) releaseRowLocks(ts *catalogTxnState) {
-	if len(ts.rowLocks) == 0 {
+	if len(ts.rowLockSet) == 0 {
 		return
 	}
-	for _, k := range ts.rowLocks {
+	for k := range ts.rowLockSet {
 		sh := c.rowLocks.shard(k)
 		sh.mu.Lock()
-		if l := sh.locks[k]; l != nil && l.owner == ts.lockOwner {
+		if l, locked := sh.locks[k]; locked && l.owner == ts.lockOwner {
 			delete(sh.locks, k)
-			close(l.done)
+			if l.done != nil {
+				close(l.done)
+			}
+			if len(sh.locks) == 0 && sh.peak > 1024 {
+				sh.locks, sh.peak = nil, 0
+			}
 		}
 		sh.mu.Unlock()
 	}
-	ts.rowLocks = ts.rowLocks[:0]
-	clear(ts.rowLockSet)
+	// A map keeps its buckets when cleared: drop a large one rather than
+	// keep it in the pooled transaction state.
+	if len(ts.rowLockSet) > maxReusedTxnEntries {
+		ts.rowLockSet = nil
+	} else {
+		clear(ts.rowLockSet)
+	}
 }
 
 // RollbackStatement undoes what the current statement did since mark:

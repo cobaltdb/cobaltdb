@@ -680,14 +680,12 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 		}
 	}
 
+	// AUTO_INCREMENT values are not given back on ROLLBACK (as in MySQL,
+	// a rollback leaves a gap: concurrent transactions may have taken
+	// higher values meanwhile, and lowering the counter handed those out
+	// again), so the transaction records no undo entry for the counter;
+	// it recorded one per INSERT statement, 712 bytes each.
 	savedAutoIncSeq := atomic.LoadInt64(&table.AutoIncSeq)
-	if txnActive {
-		c.appendUndoEntry(undoEntry{
-			action:        undoAutoIncSeq,
-			tableName:     stmt.Table,
-			oldAutoIncSeq: savedAutoIncSeq,
-		})
-	}
 
 	var stmtInserts []stmtInsertEntry
 	var insertedRows [][]interface{}
@@ -707,7 +705,9 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 		if !txnActive {
 			return 0, 0, err
 		}
-		undoToRemove := 1 + len(stmtInserts)
+		// Each applied row's undoInsert, which rollbackStatementInserts
+		// has already reversed.
+		undoToRemove := len(stmtInserts)
 		var undoLog []undoEntry
 		if ts != nil {
 			undoLog = ts.undoLog
@@ -921,7 +921,9 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 			break
 		}
 		if mt, ok := ts.managerTxn.(*txn.Transaction); ok && mt != nil {
-			mt.SetWrite(rowTreeName, key, valueData)
+			// valueData is shared with the PendingWrite: rows encoded
+			// for a transaction are never rewritten.
+			mt.SetWriteNoCopy(rowTreeName, key, valueData)
 		}
 
 		var rowCopy []interface{}
@@ -1761,15 +1763,8 @@ func (c *Catalog) insertLocked(ctx context.Context, stmt *query.InsertStmt, args
 	ts := c.getCurrentTxn()
 	txnActive := ts != nil && ts.txnActive
 
-	// Save AutoIncSeq before insert loop for rollback
+	// Save AutoIncSeq before the insert loop for statement rollback.
 	savedAutoIncSeq := atomic.LoadInt64(&table.AutoIncSeq)
-	if txnActive {
-		c.appendUndoEntry(undoEntry{
-			action:        undoAutoIncSeq,
-			tableName:     stmt.Table,
-			oldAutoIncSeq: savedAutoIncSeq,
-		})
-	}
 
 	var stmtInserts []stmtInsertEntry
 	var insertedRows [][]interface{} // Track rows for trigger execution
@@ -1799,8 +1794,8 @@ func (c *Catalog) insertLocked(ctx context.Context, stmt *query.InsertStmt, args
 			return 0, 0, err
 		}
 		// Inside explicit transaction - remove the undo entries
-		// rollbackStatementInserts has already applied: the AutoInc restore and
-		// each applied row's undoInsert. A REPLACE row also appends an eviction
+		// rollbackStatementInserts has already applied: each applied row's
+		// undoInsert. A REPLACE row also appends an eviction
 		// undoDelete (resolvePKConflict) whose restoration is NOT performed by
 		// rollbackStatementInserts, and triggers may append their own entries —
 		// those must survive so the eventual transaction ROLLBACK restores them.
@@ -1812,9 +1807,6 @@ func (c *Catalog) insertLocked(ctx context.Context, stmt *query.InsertStmt, args
 			kept := ts.undoLog[:undoStartPos]
 			for i := undoStartPos; i < len(ts.undoLog); i++ {
 				e := ts.undoLog[i]
-				if e.action == undoAutoIncSeq {
-					continue
-				}
 				if e.action == undoInsert && inserted[string(e.key)] {
 					continue
 				}
@@ -2237,7 +2229,7 @@ func (c *Catalog) applyInsertRowBuffered(
 
 	// Also buffer in the Manager transaction's WriteSet for conflict detection.
 	if mt, ok := ts.managerTxn.(*txn.Transaction); ok && mt != nil {
-		mt.SetWrite(treeName, key, valueData)
+		mt.SetWriteNoCopy(treeName, key, valueData) // shared with the PendingWrite
 	}
 
 	if needsInsertedRows {
