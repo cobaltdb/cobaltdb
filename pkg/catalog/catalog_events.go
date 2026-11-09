@@ -86,6 +86,30 @@ func (c *Catalog) UpdateEvent(name string, def EventDef) error {
 	return c.storeEventDefLocked(&d)
 }
 
+// RecordEventRun records a scheduled run of event name on its current
+// definition: LastExecuted (when lastExecuted is set) and, for a finished
+// ON COMPLETION PRESERVE event, Disabled. The scheduler used to write back
+// the copy it read before running the body, which undid an ALTER EVENT
+// made meanwhile (a DISABLE was lost and the event kept running). An event
+// dropped meanwhile stays dropped.
+func (c *Catalog) RecordEventRun(name, lastExecuted string, disable bool) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	cur, ok := c.events[strings.ToLower(name)]
+	if !ok {
+		return nil
+	}
+	d := *cur
+	if lastExecuted != "" {
+		d.LastExecuted = lastExecuted
+	}
+	if disable {
+		d.Disabled = true
+	}
+	c.events[strings.ToLower(name)] = &d
+	return c.storeEventDefLocked(&d)
+}
+
 // DropEvent removes an event (MySQL's 1539 when there is none, unless
 // ifExists).
 func (c *Catalog) DropEvent(name string, ifExists bool) error {

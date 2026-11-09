@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- `information_schema.COLUMNS` and `STATISTICS` list a table's rows by
+  column or index name (ignoring case) when the query has no ORDER BY, as
+  MySQL 8 does (it reads them through the data dictionary's name keys);
+  they were in position order. Queries that need positions must ORDER BY
+  ORDINAL_POSITION / SEQ_IN_INDEX, as on MySQL; SHOW COLUMNS and DESCRIBE
+  still list columns by position. Directus showed fields in this order.
+
+- A server started with `-default-collation` (`[storage]
+  default_collation`) reports that collation as the database's default:
+  `@@collation_database`, `@@collation_server`, `@@collation_connection`,
+  `information_schema.SCHEMATA.DEFAULT_COLLATION_NAME` and SHOW CREATE
+  DATABASE (`Catalog.DatabaseCollation`). They said `utf8mb4_bin`, and
+  Directus warned at every start that none of its tables
+  (`utf8mb4_0900_ai_ci`) matched the database's default collation.
+
 - SHOW DATABASES and `information_schema.SCHEMATA` list every name the
   database has been given (CREATE DATABASE, USE, the handshake), not only
   the session's. An information_schema query with `<x>_SCHEMA = 'name'`
@@ -683,6 +698,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ports to 127.0.0.1 and requires `COBALTDB_ADMIN_TOKEN`.
 
 ### Fixed (data loss and integrity)
+
+- **ALTER EVENT during a scheduled run was undone.** The event scheduler
+  wrote back the copy of an event it read before running the body, so an
+  `ALTER EVENT ... DISABLE` (or any other change) made while a body ran
+  was reverted and a disabled event kept running. A run now records only
+  its time (and, for a finished ON COMPLETION PRESERVE event, DISABLED) on
+  the current definition (`Catalog.RecordEventRun`), and an event disabled
+  or dropped since the scheduler read the list is skipped
+  (`TestEventRunKeepsConcurrentAlter`; `TestScheduledEvents` failed under
+  load).
 
 - **Large transactions held more than twice the memory they needed.** A
   transaction keeps its rows in memory until COMMIT, and Zabbix's install

@@ -762,7 +762,7 @@ func (ctx *EvalContext) EvalUnaryExpr(val interface{}, op query.TokenType) (inte
 func (ctx *EvalContext) EvalIdentifier(name string) (interface{}, error) {
 	// System (@@name) and user (@name) variables resolve outside the row.
 	if strings.HasPrefix(name, "@") {
-		return systemVariableValue(name), nil
+		return ctx.Catalog.systemVariable(name), nil
 	}
 	for i, col := range ctx.Columns {
 		if strings.EqualFold(col.Name, name) && i < len(ctx.Row) {

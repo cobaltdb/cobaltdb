@@ -471,6 +471,40 @@ func (c *Catalog) SetDefaultCollation(name string) {
 	defer c.mu.Unlock()
 	c.defaultCollation = normalizeCollation(name)
 	c.literalsFold.Store(collationFolds(c.defaultCollation))
+	reported := c.defaultCollation
+	if reported == "" {
+		reported = DefaultCollation
+	}
+	c.databaseCollation.Store(&reported)
+}
+
+// DatabaseCollation is the database's default collation as MySQL reports
+// it (@@collation_database, SCHEMATA, SHOW CREATE DATABASE): the collation
+// SetDefaultCollation gave new tables, else DefaultCollation. Directus
+// compared it with its tables' collations and warned that every table of a
+// server started with -default-collation utf8mb4_0900_ai_ci did not match
+// "the database's default collation (utf8mb4_bin)".
+func (c *Catalog) DatabaseCollation() string {
+	if c != nil {
+		if p := c.databaseCollation.Load(); p != nil {
+			return *p
+		}
+	}
+	return DefaultCollation
+}
+
+// systemVariable is systemVariableValue with the variables that depend on
+// the catalog's configuration.
+func (c *Catalog) systemVariable(name string) interface{} {
+	n := strings.ToLower(strings.TrimLeft(name, "@"))
+	for _, scope := range []string{"session.", "global.", "local."} {
+		n = strings.TrimPrefix(n, scope)
+	}
+	switch n {
+	case "collation_connection", "collation_server", "collation_database":
+		return c.DatabaseCollation()
+	}
+	return systemVariableValue(name)
 }
 
 var accentBase = map[rune]rune{

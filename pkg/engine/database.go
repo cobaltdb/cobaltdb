@@ -1956,7 +1956,8 @@ func (db *DB) executeSelectWithCTEOnce(ctx context.Context, stmt *query.SelectSt
 // TRIGGER/PROCEDURE with MySQL's result columns and DDL text, which
 // mysqldump copies into dumps (see Catalog.MySQLCreateTable).
 func (db *DB) executeShowCreateTableQuery(ctx context.Context, stmt *query.ShowCreateTableStmt) (*Rows, error) {
-	const charset, collation = "utf8mb4", catalog.DefaultCollation
+	const charset = "utf8mb4"
+	collation := db.catalog.DatabaseCollation()
 	switch stmt.Kind {
 	case "DATABASE":
 		return &Rows{

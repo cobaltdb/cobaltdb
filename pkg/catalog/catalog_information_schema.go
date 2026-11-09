@@ -181,7 +181,7 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 			if name == "information_schema" {
 				add(informationSchemaCatalog, name, "utf8mb3", "utf8mb3_general_ci", nil)
 			} else {
-				add(informationSchemaCatalog, name, "utf8mb4", DefaultCollation, nil)
+				add(informationSchemaCatalog, name, "utf8mb4", c.DatabaseCollation(), nil)
 			}
 		}
 	case "tables":
@@ -378,7 +378,7 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 	case "session_variables", "global_variables":
 		rs.columns = []string{"VARIABLE_NAME", "VARIABLE_VALUE"}
 		for _, name := range knownSystemVariables {
-			v := systemVariableValue(name)
+			v := c.systemVariable(name)
 			value := ""
 			if v != nil {
 				value = fmt.Sprint(v)
@@ -530,7 +530,45 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 	default:
 		return nil, fmt.Errorf("table 'information_schema.%s' not found", table)
 	}
+	switch table {
+	case "columns":
+		sortInformationSchemaRows(rs, "COLUMN_NAME")
+	case "statistics":
+		sortInformationSchemaRows(rs, "INDEX_NAME")
+	}
 	return rs, nil
+}
+
+// sortInformationSchemaRows orders a table's rows by the name in column
+// nameCol, ignoring case, keeping the order of rows with the same name
+// (an index's columns): MySQL 8 reads COLUMNS and STATISTICS through the
+// data dictionary's (table, name) keys, so a query without ORDER BY lists
+// a table's columns and indexes by name, not by position. Directus showed
+// a table's fields in that order.
+func sortInformationSchemaRows(rs *cteResultSet, nameCol string) {
+	tableIdx, nameIdx := -1, -1
+	for i, col := range rs.columns {
+		switch col {
+		case "TABLE_NAME":
+			tableIdx = i
+		case nameCol:
+			nameIdx = i
+		}
+	}
+	if tableIdx < 0 || nameIdx < 0 {
+		return
+	}
+	text := func(row []interface{}, i int) string {
+		s, _ := row[i].(string)
+		return s
+	}
+	sort.SliceStable(rs.rows, func(a, b int) bool {
+		ra, rb := rs.rows[a], rs.rows[b]
+		if ta, tb := text(ra, tableIdx), text(rb, tableIdx); ta != tb {
+			return ta < tb
+		}
+		return strings.ToLower(text(ra, nameIdx)) < strings.ToLower(text(rb, nameIdx))
+	})
 }
 
 // columnDefaultValue is COLUMN_DEFAULT for a column's DEFAULT text: NULL

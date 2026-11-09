@@ -757,7 +757,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   protocols from `Authenticator.HasAnyPrivilegeOnTable`) limits the
   tables and views it lists to those the user holds some privilege on,
   as in MySQL. ENGINE reads `InnoDB` for compatibility; TABLE_ROWS is
-  the tree's keys less dead tuples (`estimatedTableRows`). `COLLATIONS` and
+  the tree's keys less dead tuples (`estimatedTableRows`).
+  COLUMNS and STATISTICS rows are ordered by name within each table,
+  ignoring case (`sortInformationSchemaRows`), as MySQL 8 returns them
+  without ORDER BY; SHOW COLUMNS orders by ORDINAL_POSITION. `COLLATIONS` and
   `COLLATION_CHARACTER_SET_APPLICABILITY` list the common utf8mb4
   collations plus every declared one (`reportedCollations`), so joins on
   TABLE_COLLATION keep every table; `KEYWORDS` is `query.Keywords()`.
@@ -889,7 +892,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     true under a `_ci` default.
     `Options.DefaultCollation` (server `-default-collation`, `[storage]
     default_collation`; `Catalog.SetDefaultCollation`) is the default of
-    tables created without COLLATE/CHARSET; "" keeps them byte-wise.
+    tables created without COLLATE/CHARSET; "" keeps them byte-wise. It is
+    reported as the database's collation (`Catalog.DatabaseCollation`:
+    @@collation_database/_server/_connection, SCHEMATA, SHOW CREATE
+    DATABASE).
   - **LIKE escapes** — the default escape character is the backslash
     (`EvalLike`; ESCAPE '' turns escaping off), and the lexer keeps `\%`
     and `\_` in string literals as two characters, as MySQL does, so
@@ -1438,6 +1444,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   scheduler, stopped in Close before db.mu) runs due bodies every second
   like a procedure body in a session of the creator's zone
   (`eventDue`, `latestEventSlot`); last runs persist with the next save.
+  A run records its time on the current definition
+  (`Catalog.RecordEventRun`), never by writing back the copy it read: an
+  ALTER EVENT made while the body ran was undone.
 - **Stored procedures** — a body is BEGIN ... END or one statement, after
   optional characteristics (`skipRoutineCharacteristics`). Parameters and
   variables are substituted as literals into a deep copy of each

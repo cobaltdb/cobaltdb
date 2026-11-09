@@ -70,6 +70,11 @@ func (db *DB) runDueEvents(now time.Time) {
 		}
 		due, finished := eventDue(ev, now)
 		if due {
+			// An ALTER EVENT ... DISABLE or a DROP since Events() was read
+			// (while an earlier event ran) stops this run.
+			if cur, ok := db.catalog.Event(ev.Name); !ok || cur.Disabled {
+				continue
+			}
 			db.runEvent(ev)
 			ev.LastExecuted = now.Format(eventTimeLayout)
 		}
@@ -88,7 +93,11 @@ func (db *DB) runDueEvents(now time.Time) {
 			}
 		}
 		if due || finished {
-			if err := db.catalog.UpdateEvent(ev.Name, ev); err != nil {
+			lastExecuted := ""
+			if due {
+				lastExecuted = ev.LastExecuted
+			}
+			if err := db.catalog.RecordEventRun(ev.Name, lastExecuted, finished && ev.Preserve); err != nil {
 				db.options.CoreStorage.Logger.Warnf("event %s: %v", ev.Name, err)
 			}
 		}
