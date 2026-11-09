@@ -1209,7 +1209,7 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	}
 
 	// Resolve positional references in GROUP BY and ORDER BY (e.g., GROUP BY 1, ORDER BY 2)
-	stmt = resolvePositionalRefs(stmt)
+	stmt = resolvePositionalRefs(stmt, cat.starColumnLookup(stmt))
 	stmt = cat.normalizeUsingJoins(stmt)
 	infoCleanup, err := cat.registerInformationSchemaTables(stmt)
 	if err != nil {
@@ -2090,7 +2090,7 @@ func (c *Catalog) getEffectiveTableData(table *TableDef) (map[string][]byte, err
 	return result, nil
 }
 
-func resolvePositionalRefs(stmt *query.SelectStmt) *query.SelectStmt {
+func resolvePositionalRefs(stmt *query.SelectStmt, starHas starColumnFunc) *query.SelectStmt {
 	if stmt == nil {
 		return stmt
 	}
@@ -2123,7 +2123,7 @@ func resolvePositionalRefs(stmt *query.SelectStmt) *query.SelectStmt {
 				}
 			}
 			if len(stmt.Joins) > 0 {
-				if col := selectColumnNamed(stmt, gb); col != nil {
+				if col := selectColumnNamed(stmt, gb, starHas); col != nil {
 					newGroupBy[i] = col
 					modified = true
 					continue
@@ -2172,7 +2172,7 @@ func resolvePositionalRefs(stmt *query.SelectStmt) *query.SelectStmt {
 			// sorts by a.name, though b has a name too (Matomo's action
 			// reports failed with "Column 'name' is ambiguous").
 			if len(stmt.Joins) > 0 {
-				if col := selectColumnNamed(stmt, ob.Expr); col != nil {
+				if col := selectColumnNamed(stmt, ob.Expr, starHas); col != nil {
 					newOrderBy[i] = &query.OrderByExpr{Expr: col, Desc: ob.Desc, NullsFirst: ob.NullsFirst, NullsSpecified: ob.NullsSpecified}
 					modified = true
 					continue
@@ -2204,13 +2204,31 @@ func resolvePositionalRefs(stmt *query.SelectStmt) *query.SelectStmt {
 // FROM pa JOIN ag ... GROUP BY id` groups by ag.id although both tables
 // have an id column (PrestaShop's product page); the engine failed with
 // "ambiguous column name".
-func selectColumnNamed(stmt *query.SelectStmt, gb query.Expression) query.Expression {
+//
+// A qualified star counts as its table's columns: `SELECT assets.* FROM
+// assets JOIN status_labels ... ORDER BY id` sorts by assets.id in MySQL
+// (Snipe-IT's asset list failed with "Column 'id' is ambiguous").
+// starHas reports whether a star's table has the column (nil: none do).
+func selectColumnNamed(stmt *query.SelectStmt, gb query.Expression, starHas starColumnFunc) query.Expression {
 	id, ok := gb.(*query.Identifier)
 	if !ok || strings.Contains(id.Name, ".") {
 		return nil
 	}
 	var found *query.QualifiedIdentifier
 	for _, col := range stmt.Columns {
+		if star, ok := col.(*query.StarExpr); ok {
+			if star.Table == "" {
+				return nil // every table's columns: MySQL reports the ambiguity
+			}
+			if starHas == nil || !starHas(star.Table, id.Name) {
+				continue
+			}
+			if found != nil && !strings.EqualFold(found.Table, star.Table) {
+				return nil
+			}
+			found = &query.QualifiedIdentifier{Table: star.Table, Column: id.Name}
+			continue
+		}
 		if ae, ok := col.(*query.AliasExpr); ok {
 			if !strings.EqualFold(ae.Alias, id.Name) {
 				continue
@@ -2230,6 +2248,61 @@ func selectColumnNamed(stmt *query.SelectStmt, gb query.Expression) query.Expres
 		return nil
 	}
 	return found
+}
+
+// starColumnFunc reports whether the table a qualified star names has a
+// column.
+type starColumnFunc func(qualifier, column string) bool
+
+// starColumnLookup returns a starColumnFunc over the base tables of stmt's
+// FROM and JOINs, or nil when the select list has no qualified star.
+// Derived tables, views and CTEs are not looked into.
+func (c *Catalog) starColumnLookup(stmt *query.SelectStmt) starColumnFunc {
+	if len(stmt.Joins) == 0 {
+		return nil
+	}
+	hasStar := false
+	for _, col := range stmt.Columns {
+		if s, ok := col.(*query.StarExpr); ok && s.Table != "" {
+			hasStar = true
+			break
+		}
+	}
+	if !hasStar {
+		return nil
+	}
+	return func(qualifier, column string) bool {
+		refs := []*query.TableRef{stmt.From}
+		for _, j := range stmt.Joins {
+			refs = append(refs, j.Table)
+		}
+		for _, r := range refs {
+			if r == nil || r.Subquery != nil || r.SubqueryStmt != nil || r.JoinGroup != nil || r.JSONTable != nil {
+				continue
+			}
+			name := r.Alias
+			if name == "" {
+				name = r.Name
+			}
+			if !strings.EqualFold(name, qualifier) {
+				continue
+			}
+			if _, isCTE := c.lookupCTEResult(r.Name); isCTE {
+				return false
+			}
+			def, err := c.getTableLocked(r.Name)
+			if err != nil {
+				return false
+			}
+			for _, col := range def.Columns {
+				if strings.EqualFold(col.Name, column) && !col.Hidden && !col.Invisible {
+					return true
+				}
+			}
+			return false
+		}
+		return false
+	}
 }
 
 // selectAliases maps each lower-cased SELECT alias to its expression.

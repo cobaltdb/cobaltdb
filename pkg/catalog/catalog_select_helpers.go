@@ -883,8 +883,13 @@ func (cat *Catalog) expandDerivedStars(sel *query.SelectStmt) ([]string, bool) {
 			continue
 		}
 		matched := false
+		refs := make([]*query.TableRef, len(sources))
+		for i, src := range sources {
+			refs[i] = src.ref
+		}
+		strict := starQualifierStrict(star.Table, refs)
 		for _, src := range sources {
-			if star.Table != "" && !strings.EqualFold(star.Table, src.ref.Alias) && !strings.EqualFold(star.Table, src.ref.Name) {
+			if star.Table != "" && !starQualifies(star.Table, src.ref, strict) {
 				continue
 			}
 			matched = true
@@ -962,13 +967,53 @@ func (cat *Catalog) resolveQualifiedColumn(
 	return selectCols
 }
 
+// starQualifies reports whether `qualifier.*` names the table ref. An
+// aliased table is named by its alias only (strict), as in MySQL: in
+// `SELECT assets.* FROM assets LEFT JOIN assets AS a2 ...` the star is the
+// first table's columns, not both copies' (Snipe-IT's asset search got 92
+// columns, the second copy's NULLs overwriting the first's by name).
+// Without strict, the table's own name matches too, the lenient reading
+// kept for a qualifier no ref matches strictly.
+func starQualifies(qualifier string, ref *query.TableRef, strict bool) bool {
+	if ref == nil {
+		return false
+	}
+	if ref.Alias != "" {
+		if strings.EqualFold(qualifier, ref.Alias) {
+			return true
+		}
+		return !strict && strings.EqualFold(qualifier, ref.Name)
+	}
+	return strings.EqualFold(qualifier, ref.Name)
+}
+
+// starQualifierStrict reports whether some ref is named qualifier by its
+// alias, or by its name when it has no alias.
+func starQualifierStrict(qualifier string, refs []*query.TableRef) bool {
+	if qualifier == "" {
+		return false
+	}
+	for _, r := range refs {
+		if r != nil && starQualifies(qualifier, r, true) {
+			return true
+		}
+	}
+	return false
+}
+
 func (cat *Catalog) resolveStarColumns(
 	c *query.StarExpr, stmt *query.SelectStmt, table *TableDef, mainTableRef string,
 	selectCols []selectColInfo,
 ) []selectColInfo {
 	// A qualified star (table.*) restricts expansion to one table; an unqualified
 	// star expands all tables.
-	wantMain := c.Table == "" || c.Table == stmt.From.Name || c.Table == stmt.From.Alias
+	refs := make([]*query.TableRef, 0, 1+len(stmt.Joins))
+	refs = append(refs, stmt.From)
+	for _, join := range stmt.Joins {
+		refs = append(refs, join.Table)
+	}
+	strict := starQualifierStrict(c.Table, refs)
+	wantMain := c.Table == "" || starQualifies(c.Table, stmt.From, strict)
 	if wantMain {
 		for i, tc := range table.Columns {
 			selectCols = append(selectCols, selectColInfo{name: tc.Name, tableName: mainTableRef, index: i})
@@ -979,7 +1024,7 @@ func (cat *Catalog) resolveStarColumns(
 		if join.Table.Alias != "" {
 			joinAlias = join.Table.Alias
 		}
-		if c.Table != "" && c.Table != join.Table.Name && c.Table != join.Table.Alias {
+		if c.Table != "" && !starQualifies(c.Table, join.Table, strict) {
 			continue
 		}
 		joinTable, ok := cat.resolveJoinTableDef(join.Table)

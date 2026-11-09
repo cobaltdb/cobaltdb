@@ -1298,7 +1298,7 @@ func TestComprehensive_ReplaceAggregatesPaths(t *testing.T) {
 // ── catalog_core.go resolvePositionalRefs paths ──
 func TestComprehensive_PositionalRefPaths(t *testing.T) {
 	// resolvePositionalRefs with nil stmt
-	result := resolvePositionalRefs(nil)
+	result := resolvePositionalRefs(nil, nil)
 	if result != nil {
 		t.Error("Expected nil for nil stmt")
 	}
@@ -1308,7 +1308,7 @@ func TestComprehensive_PositionalRefPaths(t *testing.T) {
 		Columns: []query.Expression{&query.NumberLiteral{Value: 1}},
 		OrderBy: []*query.OrderByExpr{{Expr: &query.NumberLiteral{Value: 99}}},
 	}
-	result = resolvePositionalRefs(stmt)
+	result = resolvePositionalRefs(stmt, nil)
 	if result.OrderBy[0].Expr != stmt.OrderBy[0].Expr {
 		// Should remain unchanged for invalid position
 		t.Log("Invalid positional ref handled")

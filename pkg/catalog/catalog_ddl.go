@@ -1457,7 +1457,13 @@ func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) (err error) {
 					if evalErr != nil {
 						return fmt.Errorf("failed to evaluate value for column '%s': %w", stmt.Column.Name, evalErr)
 					}
-					defaultVal = dv
+					// Stored like an INSERT stores it: DEFAULT '0' on a
+					// TINYINT column is the number 0, not the text '0'.
+					one := []interface{}{dv}
+					if typeErr := enforceColumnTypes(&TableDef{Columns: []ColumnDef{newCol}}, one); typeErr != nil {
+						return fmt.Errorf("invalid default value for '%s': %w", stmt.Column.Name, typeErr)
+					}
+					defaultVal = one[0]
 					defaultEvaluated = true
 				} else if !defaultEvaluated && newCol.NotNull {
 					// As MySQL: existing rows get the type's implicit

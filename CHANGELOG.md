@@ -699,6 +699,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **A qualified star returned the columns of every copy of a table
+  joined under an alias.** `SELECT assets.* FROM assets LEFT JOIN assets
+  AS assigned_assets ...` expanded `assets.*` to both copies' columns (92
+  instead of 46), so a client reading rows by column name got the second
+  copy's NULLs: Snipe-IT's asset search listed every asset with id 0. An
+  aliased table is now named by its alias only, as in MySQL (a qualifier
+  no table matches that way keeps the old, lenient reading).
+- **ALTER TABLE ADD COLUMN stored the DEFAULT in existing rows as
+  written.** Laravel's `boolean('x')->default(0)` emits `DEFAULT '0'`, and
+  the backfill kept the text '0' in a TINYINT column (new rows got the
+  number), so dumps, JSON functions and clients saw strings. The default
+  is now converted like an INSERT converts it.
+- **`SELECT t.* FROM t JOIN u ... ORDER BY id` failed with "Column 'id'
+  is ambiguous".** An unqualified ORDER BY/GROUP BY name in a join
+  resolves to the select list first; a qualified star now counts as its
+  table's columns there, as in MySQL (Snipe-IT's asset list). A bare `*`
+  stays ambiguous, as in MySQL.
 - **Mautic's segment rebuilds failed.** A keyword MySQL does not reserve
   written as an alias without AS (`SELECT count(id) count, max(id) maxId
   FROM (...) sss`, `FROM leads count`, `(SELECT ...) date`) was a parse

@@ -529,7 +529,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   column must never skip the item silently — that returned unsorted rows.
   `resolvePositionalRefs` rewrites `ORDER BY n` to the n-th SELECT expression
   (and, in joins, an unqualified GROUP BY or ORDER BY name to the select
-  list's column of that name, `selectColumnNamed`, as MySQL resolves it).
+  list's column of that name, `selectColumnNamed`, as MySQL resolves it;
+  a qualified star counts as its base table's columns, `starColumnLookup`).
+  A qualified star names an aliased table by its alias only
+  (`starQualifies`): `t.*` with `t AS t2` also joined is t's columns.
   A single-table `ORDER BY <cols> DESC LIMIT n` whose columns end an index
   (other index columns fixed by WHERE equalities) returns tied rows in
   descending key order, as MySQL's backward index scan does
@@ -710,7 +713,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `ColumnDef.DefaultParenthesized` marks DEFAULT (expr)), and SHOW CREATE
   TABLE writes such defaults as expressions. ADD COLUMN backfills a NOT NULL
   column without DEFAULT with the type's implicit default
-  (`implicitColumnDefault`) and numbers an AUTO_INCREMENT one.
+  (`implicitColumnDefault`) and numbers an AUTO_INCREMENT one; a DEFAULT
+  goes through `enforceColumnTypes` first (DEFAULT '0' on TINYINT is 0).
 - **SHOW CREATE and mysqldump** — `SHOW CREATE TABLE` prints MySQL DDL
   from `Catalog.MySQLCreateTable` (`catalog_show_create.go`: declared
   types, numeric defaults quoted and DECIMAL ones at their scale,
