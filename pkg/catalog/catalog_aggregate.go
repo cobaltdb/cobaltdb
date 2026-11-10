@@ -901,6 +901,12 @@ func (c *Catalog) collectAggregateInput(ci selectColInfo, row []interface{}, col
 			v, ok := fallback()
 			return foldValue(v), ok
 		}
+	case "GROUP_CONCAT":
+		// A JSON extraction is concatenated as its JSON text ("v").
+		if len(ci.aggregateArgs) >= 1 && query.JSONOperandKind(ci.aggregateArgs[0]) == 2 {
+			v, ok := fallback()
+			return query.JSONExtractionText(ci.aggregateArgs[0], v), ok
+		}
 	case "JSON_OBJECTAGG":
 		if len(ci.aggregateArgs) < 2 {
 			return nil, false

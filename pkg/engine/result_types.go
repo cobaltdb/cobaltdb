@@ -170,6 +170,9 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 				out = append(out, jsonExtractDecl)
 			} else if jsonResultFunctions[strings.ToUpper(e.Name)] {
 				out = append(out, "JSON")
+			} else if minMaxOfJSONExtraction(e) {
+				// MAX(j->'$.k') is JSON: its strings reach clients quoted.
+				out = append(out, jsonExtractDecl)
 			} else if typ, ok := minMaxColumnType(e, lookup); ok {
 				// MIN/MAX of a column has the column's type (a DATETIME
 				// reached clients as a string).
@@ -970,6 +973,12 @@ func minMaxColumnType(fc *query.FunctionCall, lookup func(qualifier, column stri
 // (temporalHint), keeping the plain hint when they have mixed forms.
 
 const temporalDecl = "\x00TEMPORAL"
+
+// minMaxOfJSONExtraction reports MIN/MAX of a JSON extraction.
+func minMaxOfJSONExtraction(fc *query.FunctionCall) bool {
+	name := strings.ToUpper(fc.Name)
+	return (name == "MIN" || name == "MAX") && len(fc.Args) == 1 && query.JSONOperandKind(fc.Args[0]) == 2
+}
 
 // jsonExtractDecl is the declared type of a JSON extraction (col->'$.k',
 // JSON_EXTRACT): JSON whose string values are JSON strings. The engine

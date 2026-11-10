@@ -104,28 +104,38 @@ func jsonExtractionsAsText(name string, exprs []Expression, args []interface{}) 
 		return
 	}
 	for i := 0; i < len(args) && i < len(exprs); i++ {
-		if args[i] == nil || jsonOperandKind(exprs[i]) != 2 {
-			continue
-		}
-		switch v := args[i].(type) {
-		case int64, int, float64:
-			continue
-		case JSONText:
-			if jv, ok := decodeJSONText(string(v)); ok {
-				if _, null := jv.(jsonNull); null {
-					args[i] = "null"
-				} else if t, ok := MySQLJSONText(jv); ok {
-					args[i] = t
-				}
-			}
-			continue
-		case fmt.Stringer:
-			args[i] = v.String()
-		}
-		if t, ok := MySQLJSONText(args[i]); ok {
-			args[i] = t
-		}
+		args[i] = JSONExtractionText(exprs[i], args[i])
 	}
+}
+
+// JSONExtractionText is v, the value of e, as JSON text when e is a JSON
+// extraction (strings quoted, booleans true/false, objects and arrays in
+// MySQL's canonical form; numbers unchanged), as MySQL converts a JSON
+// value to a string; other values are returned as given.
+func JSONExtractionText(e Expression, v interface{}) interface{} {
+	if v == nil || jsonOperandKind(e) != 2 {
+		return v
+	}
+	switch x := v.(type) {
+	case int64, int, float64:
+		return v
+	case JSONText:
+		if jv, ok := decodeJSONText(string(x)); ok {
+			if _, null := jv.(jsonNull); null {
+				return "null"
+			}
+			if t, ok := MySQLJSONText(jv); ok {
+				return t
+			}
+		}
+		return v
+	case fmt.Stringer:
+		v = x.String()
+	}
+	if t, ok := MySQLJSONText(v); ok {
+		return t
+	}
+	return v
 }
 
 // JSONArgument returns v, the value of e, as a JSONText when e is

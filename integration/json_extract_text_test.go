@@ -27,3 +27,23 @@ func TestIntegerRoundingIsExact(t *testing.T) {
 		{"half away from zero", "SELECT ROUND(15, -1), ROUND(-15, -1), ROUND(14, -1), ROUND(-2, -1), ROUND(5, -20)", "20|-20|10|0|0"},
 	})
 }
+
+// GROUP_CONCAT of a JSON extraction concatenated unquoted strings, and
+// MIN/MAX of one were not typed JSON, so clients got v instead of "v".
+func TestJSONExtractionInAggregates(t *testing.T) {
+	db, ctx := p2db(t)
+	defer func() { _ = db.Close() }()
+	mustExec(t, db, ctx, "CREATE TABLE t (id INT PRIMARY KEY, j JSON)")
+	mustExec(t, db, ctx, `INSERT INTO t VALUES (1, '{"k":"v"}'), (2, '{"k":1}')`)
+	if got := rowsToStr(t, db, ctx, "SELECT GROUP_CONCAT(j->'$.k' ORDER BY id) FROM t"); got != `"v",1` {
+		t.Fatalf("group_concat: %s", got)
+	}
+	rows, err := db.Query(ctx, "SELECT MAX(j->'$.k'), MIN(j->'$.k'), MAX(id) FROM t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	if got := rows.JSONStringColumns(); len(got) != 3 || !got[0] || !got[1] || got[2] {
+		t.Fatalf("JSON string columns: %v", got)
+	}
+}

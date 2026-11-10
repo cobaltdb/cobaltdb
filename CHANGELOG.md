@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **JSON extractions in GROUP_CONCAT, MIN and MAX.** `GROUP_CONCAT`
+  concatenates `j->'$.k'` as JSON text (`"v",1`), and `MIN`/`MAX` of a
+  JSON extraction are typed JSON, so clients receive `"v"` as MySQL
+  sends it.
 - **String functions read JSON extractions as JSON text.** `LENGTH`,
   `CONCAT`, `UPPER`, `TRIM`, `SUBSTRING`, `REPLACE` and the other string
   functions read `j->'$.k'` and `JSON_EXTRACT(...)` as MySQL does, as the
