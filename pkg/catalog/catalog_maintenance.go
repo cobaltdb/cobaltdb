@@ -162,8 +162,8 @@ func (c *Catalog) Save() error {
 type persistedSQLDef struct {
 	Name string `json:"name"`
 	SQL  string `json:"sql"`
-	// Created is a routine's creation time (Unix seconds): ROUTINES'
-	// CREATED/LAST_ALTERED and SHOW FUNCTION/PROCEDURE STATUS.
+	// Created is a routine's creation time (Unix seconds; a trigger's in
+	// nanoseconds): ROUTINES' CREATED/LAST_ALTERED, TRIGGERS' CREATED.
 	Created int64 `json:"created,omitempty"`
 }
 
@@ -180,7 +180,14 @@ func (c *Catalog) storeViewDef(name string, sql string) error {
 }
 
 func (c *Catalog) storeTriggerDef(name string, sql string) error {
-	return c.storeSQLDef("trg:"+name, name, sql)
+	data, err := json.Marshal(persistedSQLDef{Name: name, SQL: strings.TrimSpace(sql), Created: c.triggerCreated[name]})
+	if err != nil {
+		return err
+	}
+	if c.tree != nil {
+		return c.tree.Put([]byte("trg:"+name), data)
+	}
+	return nil
 }
 
 func (c *Catalog) storeProcedureDef(name string, sql string) error {
@@ -651,6 +658,12 @@ func (c *Catalog) Load() error {
 		triggerStmt.RawSQL = strings.TrimSpace(def.SQL)
 		c.triggers[name] = triggerStmt
 		c.triggerSQL[name] = triggerStmt.RawSQL
+		if def.Created > 0 {
+			if c.triggerCreated == nil {
+				c.triggerCreated = make(map[string]int64)
+			}
+			c.triggerCreated[name] = def.Created
+		}
 	}
 
 	if err := c.loadEventsLocked(); err != nil {

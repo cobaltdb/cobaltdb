@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
@@ -297,6 +298,7 @@ const catalogEpoch = "1970-01-01 00:00:01"
 
 type triggerDefinition struct {
 	name, table, event, timing, body, sql string
+	created                               int64 // Unix nanoseconds, 0 when unknown
 }
 
 // triggerBodyPattern finds the action of a CREATE TRIGGER statement.
@@ -324,7 +326,7 @@ func (c *Catalog) triggerDefinitions() []triggerDefinition {
 			timing = "BEFORE"
 		}
 		out = append(out, triggerDefinition{name: name, table: tr.Table, event: strings.ToUpper(tr.Event),
-			timing: timing, body: body, sql: sql})
+			timing: timing, body: body, sql: sql, created: c.triggerCreated[name]})
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].table != out[j].table {
@@ -379,14 +381,24 @@ func (c *Catalog) routineDefinitions() []routineDefinition {
 
 // TriggerCreateSQL returns a trigger's CREATE TRIGGER statement and table.
 func (c *Catalog) TriggerCreateSQL(name string) (sql string, ok bool) {
+	sql, _, ok = c.TriggerCreateInfo(name)
+	return sql, ok
+}
+
+// TriggerCreateInfo returns a trigger's CREATE TRIGGER statement and its
+// creation time as SHOW CREATE TRIGGER's Created ("" when unknown).
+func (c *Catalog) TriggerCreateInfo(name string) (sql, created string, ok bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	for _, tr := range c.triggerDefinitions() {
 		if strings.EqualFold(tr.name, name) {
-			return tr.sql, true
+			if tr.created > 0 {
+				created = time.Unix(0, tr.created).UTC().Format("2006-01-02 15:04:05.00")
+			}
+			return tr.sql, created, true
 		}
 	}
-	return "", false
+	return "", "", false
 }
 
 // ProcedureCreateSQL returns a procedure's CREATE PROCEDURE statement.

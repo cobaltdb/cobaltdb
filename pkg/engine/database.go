@@ -2006,14 +2006,18 @@ func (db *DB) executeShowCreateTableQuery(ctx context.Context, stmt *query.ShowC
 				"` /*!40100 DEFAULT CHARACTER SET utf8mb4 COLLATE " + collation + " */ /*!80016 DEFAULT ENCRYPTION='N' */"}},
 		}, nil
 	case "TRIGGER":
-		sql, ok := db.catalog.TriggerCreateSQL(stmt.Table)
+		sql, created, ok := db.catalog.TriggerCreateInfo(stmt.Table)
 		if !ok {
 			return nil, fmt.Errorf("trigger %s not found", stmt.Table)
+		}
+		var createdValue interface{}
+		if created != "" {
+			createdValue = created
 		}
 		return &Rows{
 			columns: []string{"Trigger", "sql_mode", "SQL Original Statement", "character_set_client",
 				"collation_connection", "Database Collation", "Created"},
-			rows: [][]interface{}{{stmt.Table, "", sql, charset, collation, collation, nil}},
+			rows: [][]interface{}{{stmt.Table, catalog.DefaultSQLMode, sql, charset, collation, collation, createdValue}},
 		}, nil
 	case "FUNCTION":
 		sql, ok := db.catalog.ProcedureCreateSQL(catalog.RoutineKey(stmt.Table, true))

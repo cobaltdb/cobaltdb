@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Trigger metadata as MySQL reports it.** information_schema.TRIGGERS
+  and SHOW TRIGGERS gave CREATED 1970-01-01, ACTION_ORDER as a position
+  among all triggers, an empty SQL_MODE and utf8mb4_bin collations.
+  Triggers keep their creation time (persisted with the definition,
+  shown with MySQL's two fractional digits), ACTION_ORDER counts a table's
+  triggers of one timing and event in creation order, SQL_MODE is the
+  server default and the collations are the database's. Routines report
+  the same SQL_MODE, and SHOW CREATE TRIGGER fills sql_mode and Created.
+
 - **Stored routine metadata as MySQL reports it.** information_schema.
   ROUTINES has MySQL's 31 columns (return type details, DTD_IDENTIFIER,
   ROUTINE_BODY, EXTERNAL_LANGUAGE, IS_DETERMINISTIC and SQL_DATA_ACCESS

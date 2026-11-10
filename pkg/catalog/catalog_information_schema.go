@@ -480,17 +480,34 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 			deterministic, access := routineCharacteristics(r.sql)
 			add(r.name, informationSchemaCatalog, schema, r.name, r.kind, dataType, charLen, octetLen, precision, scale,
 				dtPrecision, charset, collation, dtd, "SQL", r.body, nil, "SQL", "SQL", deterministic, access, nil,
-				"DEFINER", created, created, "", "", "root@localhost", collationCharset(dbColl), dbColl, dbColl)
+				"DEFINER", created, created, DefaultSQLMode, "", "root@localhost", collationCharset(dbColl), dbColl, dbColl)
 		}
 	case "triggers":
 		rs.columns = []string{"TRIGGER_CATALOG", "TRIGGER_SCHEMA", "TRIGGER_NAME", "EVENT_MANIPULATION",
 			"EVENT_OBJECT_CATALOG", "EVENT_OBJECT_SCHEMA", "EVENT_OBJECT_TABLE", "ACTION_ORDER", "ACTION_CONDITION",
 			"ACTION_STATEMENT", "ACTION_ORIENTATION", "ACTION_TIMING", "CREATED", "SQL_MODE", "DEFINER",
 			"CHARACTER_SET_CLIENT", "COLLATION_CONNECTION", "DATABASE_COLLATION"}
-		for i, tr := range c.triggerDefinitions() {
+		// ACTION_ORDER counts a table's triggers of one timing and event
+		// in creation order; CREATED has MySQL's two fractional digits.
+		trs := c.triggerDefinitions()
+		sort.SliceStable(trs, func(i, j int) bool {
+			if trs[i].table != trs[j].table {
+				return trs[i].table < trs[j].table
+			}
+			return trs[i].created < trs[j].created
+		})
+		order := map[string]int64{}
+		dbColl := c.DatabaseCollation()
+		for _, tr := range trs {
+			key := tr.table + "\x00" + tr.timing + "\x00" + tr.event
+			order[key]++
+			var created interface{} = catalogEpoch
+			if tr.created > 0 {
+				created = time.Unix(0, tr.created).UTC().Format("2006-01-02 15:04:05.00")
+			}
 			add(informationSchemaCatalog, schema, tr.name, tr.event, informationSchemaCatalog, schema, tr.table,
-				int64(i+1), nil, tr.body, "ROW", tr.timing, catalogEpoch, "", "root@localhost",
-				"utf8mb4", DefaultCollation, DefaultCollation)
+				order[key], nil, tr.body, "ROW", tr.timing, created, DefaultSQLMode, "root@localhost",
+				collationCharset(dbColl), dbColl, dbColl)
 		}
 	case "files":
 		// No tablespace files: mysqldump reads it (for NDB undo logs).

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -127,9 +128,9 @@ func TestMySQLDumpCompatibility(t *testing.T) {
 		"SHOW FIELDS FROM v":  "Field,Type,Null,Key,Default,Extra\nid|int|NO|||\nbang|text|YES|||",
 		"SELECT * FROM v":     "id,bang\n1|a!",
 		"SHOW TRIGGERS LIKE 'c'": "Trigger,Event,Table,Statement,Timing,Created,sql_mode,Definer,character_set_client,collation_connection,Database Collation\n" +
-			"trg_c|INSERT|c|INSERT INTO lg VALUES (NEW.pid)|AFTER|1970-01-01 00:00:01||root@localhost|utf8mb4|utf8mb4_bin|utf8mb4_bin",
+			"trg_c|INSERT|c|INSERT INTO lg VALUES (NEW.pid)|AFTER|TS|STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION|root@localhost|utf8mb4|utf8mb4_bin|utf8mb4_bin",
 		"SHOW TRIGGERS LIKE 'p'":                                    "Trigger,Event,Table,Statement,Timing,Created,sql_mode,Definer,character_set_client,collation_connection,Database Collation",
-		"SHOW CREATE TRIGGER trg_c":                                 "Trigger,sql_mode,SQL Original Statement,character_set_client,collation_connection,Database Collation,Created\ntrg_c||CREATE TRIGGER trg_c AFTER INSERT ON c FOR EACH ROW INSERT INTO lg VALUES (NEW.pid)|utf8mb4|utf8mb4_bin|utf8mb4_bin|",
+		"SHOW CREATE TRIGGER trg_c":                                 "Trigger,sql_mode,SQL Original Statement,character_set_client,collation_connection,Database Collation,Created\ntrg_c|STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION|CREATE TRIGGER trg_c AFTER INSERT ON c FOR EACH ROW INSERT INTO lg VALUES (NEW.pid)|utf8mb4|utf8mb4_bin|utf8mb4_bin|TS",
 		"SHOW CREATE DATABASE IF NOT EXISTS shop":                   "Database,Create Database\nshop|CREATE DATABASE `shop` /*!40100 DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin */ /*!80016 DEFAULT ENCRYPTION='N' */",
 		"SELECT COUNT(*) FROM information_schema.FILES":             "COUNT(*)\n0",
 		"SELECT COUNT(*) FROM information_schema.COLUMN_STATISTICS": "COUNT(*)\n0",
@@ -141,7 +142,8 @@ func TestMySQLDumpCompatibility(t *testing.T) {
 		// Result columns are named after the expression text.
 		"SELECT HEX(name), COUNT(*), id+1, 1, 'x', name AS nm, p.id, id   +   2 FROM p GROUP BY id": "HEX(name),COUNT(*),id+1,1,x,nm,id,id   +   2\n61|1|2|1|x|a|1|3",
 	} {
-		if got := rows(q); got != want {
+		// Creation times are the object's: compared as TS.
+		if got := timestampPattern.ReplaceAllString(rows(q), "TS"); got != want {
 			t.Errorf("%s:\n got %q\nwant %q", q, got, want)
 		}
 	}
@@ -153,3 +155,5 @@ func TestMySQLDumpCompatibility(t *testing.T) {
 		t.Errorf("trigger after reload: %q", got)
 	}
 }
+
+var timestampPattern = regexp.MustCompile(`\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?`)

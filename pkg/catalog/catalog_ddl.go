@@ -2484,6 +2484,10 @@ func (c *Catalog) CreateTriggerSQL(stmt *query.CreateTriggerStmt, sql string) er
 	stmt.RawSQL = strings.TrimSpace(sql)
 	c.triggers[stmt.Name] = stmt
 	c.triggerSQL[stmt.Name] = stmt.RawSQL
+	if c.triggerCreated == nil {
+		c.triggerCreated = make(map[string]int64)
+	}
+	c.triggerCreated[stmt.Name] = time.Now().UnixNano()
 	if c.isCurrentTxnActive() {
 		c.appendUndoEntry(undoEntry{
 			action:      undoCreateTrigger,
