@@ -875,6 +875,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     (lowercase, Latin accents stripped; NO PAD, 'ß' distinct, dotless 'ı'
     folded to 'i' while MySQL's 0900_ai_ci keeps it a letter of its own
     after 'i': one folding serves every _ci collation). Every collation
+    orders punctuation by the folded bytes: MySQL's general_ci weighs
+    uppercase letters (so '_' sorts after letters) and its UCA collations
+    (0900_ai_ci, unicode_ci) put punctuation before digits before letters;
+    ORDER BY of values that differ only there can come out in another order
+    (changing it means a new folded key order for indexes, which range
+    scans rely on). Every collation
     compares NO PAD (trailing spaces count: 'a' <> 'a '), as MySQL 8's
     0900 collations do; MySQL's utf8mb4_bin and utf8mb4_general_ci are PAD
     SPACE ('a' = 'a ', and a UNIQUE index rejects 'a ' next to 'a'), which
