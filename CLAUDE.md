@@ -992,7 +992,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   mismatch is MySQL's 1353).
 - **View bodies and WITH in DML** — a view body may be parenthesized or a
   non-recursive WITH query (`parseCreateView`; CTEs are inlined as
-  derived tables, `inlineCTEs`). `WITH RECURSIVE ... UPDATE|DELETE` keeps
+  derived tables, `inlineCTEs`), and so may a derived table
+  (`parseDerivedWith`, parenthesized-query WITH case). `WITH RECURSIVE ... UPDATE|DELETE` keeps
   its CTEs on the statement (`UpdateStmt.With`, `DeleteStmt.With`; their
   tables are read-checked, `TablesReadBy`); `DB.materializeWith` (called
   from `resolveDMLOrderLimit`) runs each through `ExecuteCTEWithContext`

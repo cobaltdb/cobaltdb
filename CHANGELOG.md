@@ -1676,6 +1676,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Derived tables holding a WITH query, `FROM (WITH c AS (...) SELECT
+  ...) x` (non-recursive CTEs, inlined).
 - `CREATE VIEW v AS (SELECT ...)` and `CREATE VIEW v AS WITH c AS (...)
   SELECT ...` (non-recursive CTEs are inlined as derived tables), and
   `WITH RECURSIVE ... UPDATE` / `... DELETE` (the CTEs are materialized

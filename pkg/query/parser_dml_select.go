@@ -407,6 +407,28 @@ func (p *Parser) keywordTableAlias() bool {
 	return nonReservedKeyword(tok) && !isStructuralKeyword(tok.Type) && tok.Type != TokenReturning
 }
 
+// parseDerivedWith parses `WITH ... SELECT` as a derived table's body,
+// `FROM (WITH c AS (...) SELECT ...) x`: CTEs run only as top-level
+// statements, so non-recursive ones are inlined as derived tables
+// (inlineCTEs); a recursive one is refused.
+func (p *Parser) parseDerivedWith() (*SelectStmt, error) {
+	st, err := p.parseWith()
+	if err != nil {
+		return nil, err
+	}
+	with, ok := st.(*SelectStmtWithCTE)
+	if !ok || with.Select == nil {
+		return nil, fmt.Errorf("expected SELECT after WITH in a derived table")
+	}
+	if with.IsRecursive {
+		return nil, fmt.Errorf("WITH RECURSIVE in a derived table is not supported")
+	}
+	if err := inlineCTEs(with.Select, with.CTEs); err != nil {
+		return nil, err
+	}
+	return with.Select, nil
+}
+
 // parseTableRef parses a table reference (table name or derived table subquery)
 func (p *Parser) parseTableRef() (*TableRef, error) {
 	// LATERAL (SELECT ...) [AS] alias
@@ -425,7 +447,7 @@ func (p *Parser) parseTableRef() (*TableRef, error) {
 	// Check for derived table: (SELECT ...) [AS] alias
 	if p.current().Type == TokenLParen {
 		p.advance() // consume '('
-		if p.current().Type == TokenSelect || p.isParenthesizedQuery() ||
+		if p.current().Type == TokenSelect || p.isParenthesizedQuery() || p.current().Type == TokenWith ||
 			p.current().Type == TokenValues || p.current().Type == TokenTable {
 			// Parse the subquery; FROM ((SELECT ...) UNION (SELECT ...)) t
 			// starts with a parenthesized query.
@@ -438,6 +460,8 @@ func (p *Parser) parseTableRef() (*TableRef, error) {
 				subSelect, err = p.parseTableStatement()
 			case p.current().Type == TokenSelect:
 				subSelect, err = p.parseSelect()
+			case p.current().Type == TokenWith:
+				subSelect, err = p.parseDerivedWith()
 			default:
 				subSelect, err = p.parseParenthesizedQuery()
 			}
@@ -2804,6 +2828,14 @@ func (p *Parser) parseParenthesizedQuery() (*SelectStmt, error) {
 			return nil, err
 		}
 		inner = st
+		// A derived table cannot run CTEs (they execute only as top-level
+		// statements): non-recursive ones are inlined as derived tables.
+		if with, ok := st.(*SelectStmtWithCTE); ok && !with.IsRecursive && with.Select != nil {
+			if err := inlineCTEs(with.Select, with.CTEs); err != nil {
+				return nil, err
+			}
+			inner = with.Select
+		}
 	default:
 		return nil, fmt.Errorf("expected SELECT after (")
 	}

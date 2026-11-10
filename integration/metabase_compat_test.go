@@ -334,3 +334,36 @@ func TestBitColumnsAreSentAsBits(t *testing.T) {
 		}
 	}
 }
+
+// A derived table may hold a WITH query, `FROM (WITH c AS (...) SELECT
+// ...) x`, as in MySQL; it was a parse error ("expected SELECT after '('").
+// Non-recursive CTEs are inlined. Expected values are MySQL 8.4's.
+func TestDerivedTableWithCTE(t *testing.T) {
+	opts := engine.DefaultOptions()
+	opts.InMemory = true
+	db, err := engine.Open(":memory:", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	ctx := context.Background()
+	for _, s := range []string{
+		"CREATE TABLE d (n INT PRIMARY KEY, g INT)",
+		"INSERT INTO d VALUES (1, 1), (2, 1), (3, 2)",
+	} {
+		if _, err := db.Exec(ctx, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct{ q, want string }{
+		{"SELECT * FROM (WITH c AS (SELECT g, COUNT(*) k FROM d GROUP BY g) SELECT g, k FROM c) x ORDER BY g", "1|2;2|1"},
+		{"SELECT x.k FROM d JOIN (WITH c AS (SELECT g, COUNT(*) k FROM d GROUP BY g) SELECT g, k FROM c) x ON x.g = d.g ORDER BY d.n", "2;2;1"},
+		{"SELECT * FROM (WITH a AS (SELECT n FROM d WHERE n > 1), b AS (SELECT n * 10 AS m FROM a) SELECT m FROM b) y ORDER BY m", "20;30"},
+		{"SELECT COUNT(*) FROM (WITH c AS (SELECT * FROM d) SELECT c.n FROM c UNION ALL SELECT n FROM d) z", "6"},
+		{"SELECT n FROM d WHERE n IN (SELECT n FROM (WITH c AS (SELECT n FROM d WHERE g = 1) SELECT n FROM c) w) ORDER BY n", "1;2"},
+	} {
+		if got := rowsToStr(t, db, ctx, tc.q); got != tc.want {
+			t.Errorf("%s:\n got %s\nwant %s", tc.q, got, tc.want)
+		}
+	}
+}
