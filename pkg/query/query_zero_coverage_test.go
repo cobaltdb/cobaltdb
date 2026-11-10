@@ -924,10 +924,12 @@ func TestIsIntervalUnit(t *testing.T) {
 	valid := []string{
 		"MICROSECOND", "SECOND", "MINUTE", "HOUR",
 		"DAY", "WEEK", "MONTH", "QUARTER", "YEAR",
+		// MySQL's compound units
+		"YEAR_MONTH", "DAY_SECOND", "HOUR_MINUTE", "SECOND_MICROSECOND",
 	}
 	invalid := []string{
 		"", "SECONDS", "DAYS", "HOURS", "MINUTES",
-		"DECADE", "CENTURY", "MILLENNIUM", "YEAR_MONTH",
+		"DECADE", "CENTURY", "MILLENNIUM", "YEAR_DAY",
 	}
 
 	for _, u := range valid {

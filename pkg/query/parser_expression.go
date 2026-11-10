@@ -936,7 +936,7 @@ func isIntervalUnit(u string) bool {
 		"DAY", "WEEK", "MONTH", "QUARTER", "YEAR":
 		return true
 	}
-	return false
+	return IsCompoundIntervalUnit(u)
 }
 
 // parseExistsExpr parses EXISTS (SELECT ...) or NOT EXISTS (SELECT ...)

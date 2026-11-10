@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Compound INTERVAL units and more date forms** (from MySQL's
+  mysql-test/t/func_time and type_decimal):
+  - `INTERVAL '1:30' HOUR_MINUTE`, `'1 2' YEAR_MONTH`, `'1 1:1:1'
+    DAY_SECOND`, `'1.5' SECOND_MICROSECOND` and the other compound units
+    work in DATE_ADD/DATE_SUB and date arithmetic (they did not parse);
+    parts missing on the left count as zero and a malformed value is NULL,
+    as in MySQL;
+  - a date result past year 9999 is NULL, FROM_UNIXTIME of a negative
+    number is NULL and UNIX_TIMESTAMP before 1970 is 0;
+  - dates with any punctuation between their parts and two-digit years
+    are read as MySQL does (`CAST('2006.1.1' AS DATE)`,
+    `YEAR('98-02-03')` is 1998), on write too;
+  - ROUND/TRUNCATE of a DECIMAL keep at most its scale (`ROUND(1.5, 3)`
+    is 1.5) and all of it when the digits argument is not a constant;
+  - SHOW CREATE TABLE and information_schema write `DECIMAL` as
+    `decimal(10,0)` and `NUMERIC(5)` as `decimal(5,0)`.
 - **Shapes from MySQL's own test suite** (mysql-test/t/func_like,
   func_if, func_misc, case, func_regexp run on both servers):
   - a generated column or CHECK with `LIKE ... ESCAPE` works (its stored

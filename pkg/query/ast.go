@@ -1113,6 +1113,9 @@ func (e *BooleanLiteral) Evaluate(Evaluator) (interface{}, error) { return e.Val
 type IntervalValue struct {
 	N    int64
 	Unit string
+	// Months and Micros hold a compound unit's value (YEAR_MONTH,
+	// DAY_SECOND, ...; IsCompoundIntervalUnit); N is unused then.
+	Months, Micros int64
 }
 
 // IntervalExpr is the SQL `INTERVAL <value> <unit>` construct, e.g.
@@ -1143,11 +1146,19 @@ func (e *IntervalExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	if v == nil {
 		return nil, nil
 	}
+	unit := strings.ToUpper(e.Unit)
+	if IsCompoundIntervalUnit(unit) {
+		months, micros, ok := compoundInterval(v, unit)
+		if !ok {
+			return nil, nil // MySQL: NULL (with a warning) for a malformed value
+		}
+		return IntervalValue{Unit: unit, Months: months, Micros: micros}, nil
+	}
 	n, ok := intervalMagnitude(v)
 	if !ok {
 		return nil, fmt.Errorf("INTERVAL value must be numeric, got %T", v)
 	}
-	return IntervalValue{N: n, Unit: strings.ToUpper(e.Unit)}, nil
+	return IntervalValue{N: n, Unit: unit}, nil
 }
 
 // intervalMagnitude coerces an evaluated INTERVAL value to an int64 count.

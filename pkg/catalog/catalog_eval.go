@@ -245,6 +245,9 @@ func dateAddDays(sign int) functionHandler {
 			}
 			res = t.AddDate(0, 0, sign*int(days))
 		}
+		if dateOutOfRange(res) {
+			return nil, nil
+		}
 		// Preserve a date-only result when the input had no time component and
 		// the interval unit did not introduce one.
 		if len(s) <= 10 && !timeUnit {
@@ -305,7 +308,19 @@ func applyInterval(t time.Time, iv query.IntervalValue, sign int) time.Time {
 	case "YEAR":
 		return addMonthsClamped(t, 12*n)
 	}
+	if query.IsCompoundIntervalUnit(iv.Unit) {
+		if iv.Months != 0 {
+			t = addMonthsClamped(t, sign*int(iv.Months))
+		}
+		return t.Add(time.Duration(int64(sign)*iv.Micros) * time.Microsecond)
+	}
 	return t
+}
+
+// dateOutOfRange reports a result MySQL cannot hold (year past 9999 or
+// before 0): DATE_ADD returns NULL for it.
+func dateOutOfRange(t time.Time) bool {
+	return t.Year() > 9999 || t.Year() < 0
 }
 
 // addMonthsClamped adds months to t with MySQL end-of-month semantics: if the
@@ -336,7 +351,7 @@ func intervalUnitHasTime(unit string) bool {
 	case "MICROSECOND", "SECOND", "MINUTE", "HOUR":
 		return true
 	}
-	return false
+	return query.CompoundIntervalHasTime(unit)
 }
 
 // applyIntervalToValue applies an INTERVAL to a date/datetime value for the +/-
@@ -352,6 +367,9 @@ func applyIntervalToValue(dateVal interface{}, iv query.IntervalValue, op query.
 		sign = -1
 	}
 	res := applyInterval(t, iv, sign)
+	if dateOutOfRange(res) {
+		return nil, nil
+	}
 	if len(s) <= 10 && !intervalUnitHasTime(iv.Unit) {
 		return res.Format("2006-01-02"), nil
 	}
@@ -436,6 +454,9 @@ func parseFlexibleTime(s string) (time.Time, bool) {
 			return t, true
 		}
 	}
+	if t, ok := parseDelimitedDate(s); ok {
+		return t, true
+	}
 	if _, err := strconv.ParseInt(s, 10, 64); err == nil {
 		// MySQL reads an integer as a date number, [YY]YYMMDD[hhmmss]
 		// (DATE_ADD(20240101, INTERVAL 1 DAY) is 2024-01-02, DATE(101) is
@@ -446,6 +467,45 @@ func parseFlexibleTime(s string) (time.Time, bool) {
 		return mysqlDateNumber(s)
 	}
 	return time.Time{}, false
+}
+
+// delimitedDateRe is MySQL's relaxed date-time: any punctuation between
+// the date parts ('2006.1.1', '2024/1/2'), two- or four-digit years.
+var delimitedDateRe = regexp.MustCompile(`^(\d{2}|\d{4})[^\d\s](\d{1,2})[^\d\s](\d{1,2})(?:[ T](\d{1,2})[^\d\s](\d{1,2})[^\d\s](\d{1,2})(\.\d{1,9})?)?$`)
+
+// parseDelimitedDate reads the relaxed forms MySQL accepts for a date or
+// date-time: CAST('2006.1.1' AS DATE) and YEAR('98-02-03') (a two-digit
+// year 00-69 is 20xx, 70-99 19xx). Impossible dates are refused.
+func parseDelimitedDate(s string) (time.Time, bool) {
+	m := delimitedDateRe.FindStringSubmatch(s)
+	if m == nil {
+		return time.Time{}, false
+	}
+	num := func(x string) int { n, _ := strconv.Atoi(x); return n }
+	y := num(m[1])
+	if len(m[1]) == 2 {
+		if y < 70 {
+			y += 2000
+		} else {
+			y += 1900
+		}
+	}
+	mo, d := num(m[2]), num(m[3])
+	var h, mi, sec, ns int
+	if m[4] != "" {
+		h, mi, sec = num(m[4]), num(m[5]), num(m[6])
+		if f := m[7]; f != "" {
+			ns = num((f[1:] + "000000000")[:9])
+		}
+	}
+	if mo < 1 || mo > 12 || d < 1 || h > 23 || mi > 59 || sec > 59 {
+		return time.Time{}, false
+	}
+	t := time.Date(y, time.Month(mo), d, h, mi, sec, ns, time.UTC)
+	if t.Day() != d {
+		return time.Time{}, false // 2024-02-30
+	}
+	return t, true
 }
 
 // parseModifiedTimeValue parses the value of DATE/DATETIME/TIME/JULIANDAY

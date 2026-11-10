@@ -430,6 +430,9 @@ var mysqlCompatHandlers = map[string]functionHandler{
 				}
 			}
 		}
+		if t.Unix() < 0 {
+			return int64(0), nil // MySQL: 0 before the epoch
+		}
 		return t.Unix(), nil
 	},
 
@@ -438,8 +441,8 @@ var mysqlCompatHandlers = map[string]functionHandler{
 			return nil, nil
 		}
 		secs, ok := toFloat64(args[0])
-		if !ok {
-			return nil, nil
+		if !ok || secs < 0 {
+			return nil, nil // MySQL: NULL before the epoch
 		}
 		// In the session's time zone (UTC unless SET time_zone), like
 		// UNIX_TIMESTAMP, so the two round-trip.

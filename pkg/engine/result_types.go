@@ -671,14 +671,21 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 				}
 			}
 		case "ROUND", "TRUNCATE":
+			// MySQL: ROUND(x, d) of a DECIMAL x keeps at most x's scale
+			// (ROUND(1.5, 3) is 1.5), and x's scale when d is not a
+			// constant (ROUND(dec_col, int_col) prints every decimal).
 			if len(e.Args) >= 1 {
-				if _, k := scaleOf(e.Args[0], lookup, depth+1); k == scaleDecimal {
+				if xs, k := scaleOf(e.Args[0], lookup, depth+1); k == scaleDecimal {
 					if len(e.Args) == 1 {
 						return 0, k
 					}
-					if n, ok := e.Args[1].(*query.NumberLiteral); ok && n.Value >= 0 && n.Value == float64(int(n.Value)) {
-						return min(int(n.Value), maxDecimalScale), k
+					if n, ok := e.Args[1].(*query.NumberLiteral); ok && n.Value == float64(int(n.Value)) {
+						if n.Value < 0 {
+							return 0, k
+						}
+						return min(int(n.Value), xs, maxDecimalScale), k
 					}
+					return xs, k
 				}
 			}
 		case "COUNT":

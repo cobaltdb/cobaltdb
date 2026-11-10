@@ -1131,6 +1131,15 @@ func mysqlDeclaredColumnType(sqlType string) (declaredColumnType, bool) {
 		if sc := argInt(1); sc != nil {
 			d.scale = sc
 		}
+		// MySQL writes the precision and scale out: DECIMAL is
+		// decimal(10,0), NUMERIC(5) decimal(5,0).
+		suffix := ""
+		if j := strings.LastIndexByte(sqlType, ')'); j >= 0 && strings.Contains(sqlType, "(") {
+			suffix = sqlType[j+1:]
+		} else {
+			suffix = sqlType[len(strings.TrimRight(strings.Fields(sqlType)[0], " ")):]
+		}
+		d.columnType = fmt.Sprintf("decimal(%d,%d)", d.precision, d.scale) + strings.ToLower(suffix)
 	case "FLOAT", "REAL", "DOUBLE":
 		// MySQL's names: REAL and DOUBLE PRECISION are double, FLOAT(p)
 		// is double past 24 bits of precision and float otherwise; only
