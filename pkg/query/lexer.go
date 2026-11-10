@@ -507,7 +507,10 @@ func (l *Lexer) looksLikeExponent() bool {
 func (l *Lexer) readString(quote byte) (string, bool) {
 	l.readChar() // consume opening quote
 	var result strings.Builder
-	for l.ch != 0 {
+	// A NUL byte inside the literal is part of it (PHP sends binary UUIDs
+	// unescaped: OpenEMR's `uuid = '<16 NULs>'`); only the input's end
+	// ends the loop.
+	for l.pos < len(l.input) {
 		if l.ch == quote {
 			// Check for SQL-standard escaped quote ('' or "")
 			if l.peekChar() == quote {
@@ -550,7 +553,7 @@ func (l *Lexer) readString(quote byte) (string, bool) {
 		result.WriteByte(l.ch)
 		l.readChar()
 	}
-	if l.ch == 0 {
+	if l.pos >= len(l.input) {
 		return result.String(), false
 	}
 	l.readChar() // consume closing quote

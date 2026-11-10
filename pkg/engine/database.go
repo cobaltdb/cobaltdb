@@ -907,7 +907,7 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 				return Result{}, nil
 			}
 			for _, a := range s.Assignments {
-				v, err := db.setAssignmentValue(ctx, a)
+				v, err := db.setAssignmentValue(ctx, a, args)
 				if err != nil {
 					return Result{}, err
 				}

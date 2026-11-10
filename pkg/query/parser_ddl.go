@@ -891,10 +891,17 @@ func (p *Parser) parseColumnDef() (*ColumnDef, error) {
 		case isKeywordIdentifier(p.current(), "SIGNED"), isKeywordIdentifier(p.current(), "ZEROFILL"):
 			p.advance()
 			continue
-		case isKeywordIdentifier(p.current(), "BINARY"),
-			isKeywordIdentifier(p.current(), "ASCII"), isKeywordIdentifier(p.current(), "UNICODE"):
-			// MySQL's CHAR(n) BINARY (binary collation; Sequelize writes it
-			// for UUIDs), ASCII and UNICODE: strings compare bytes already.
+		case isKeywordIdentifier(p.current(), "BINARY"):
+			// MySQL's CHAR(n) BINARY / TEXT BINARY is the binary collation
+			// of the column's character set (Sequelize writes it for UUIDs,
+			// OpenEMR for lang_constants.constant_name, whose lookups must
+			// stay case-sensitive under a _ci table default).
+			if col.Collation == "" {
+				col.Collation = "utf8mb4_bin"
+			}
+			p.advance()
+			continue
+		case isKeywordIdentifier(p.current(), "ASCII"), isKeywordIdentifier(p.current(), "UNICODE"):
 			p.advance()
 			continue
 		case p.current().Type == TokenNull:

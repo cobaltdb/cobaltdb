@@ -1202,6 +1202,7 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	if err := validateSelectBounds(cat, stmt, args); err != nil {
 		return nil, nil, err
 	}
+	stmt = inlineOuterAggregates(stmt)
 	stmt = havingAsRowFilter(stmt)
 	stmt = whereConditionsIntoJoins(stmt)
 	stmt = cat.expandInvisibleStars(stmt)
@@ -2460,7 +2461,7 @@ func (c *Catalog) resolveOuterRefsForSubquery(subquery *query.SelectStmt, outerR
 // returns nil when a source's columns cannot be determined, so nothing is
 // guessed.
 func (c *Catalog) outerUnqualifiedNames(subquery *query.SelectStmt, outerColumns []ColumnDef) map[string]bool {
-	if subquery == nil || subquery.From == nil || len(outerColumns) == 0 {
+	if subquery == nil || len(outerColumns) == 0 {
 		return nil
 	}
 	inner := map[string]bool{}
@@ -2489,7 +2490,9 @@ func (c *Catalog) outerUnqualifiedNames(subquery *query.SelectStmt, outerColumns
 		}
 		return true
 	}
-	if !addSource(subquery.From) {
+	// A subquery without FROM (`SET id = (SELECT MAX(id) + 1)`, OpenEMR's
+	// phpGACL) reads only outer columns.
+	if subquery.From != nil && !addSource(subquery.From) {
 		return nil
 	}
 	for _, j := range subquery.Joins {

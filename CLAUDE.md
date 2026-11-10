@@ -857,7 +857,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     table's default (`TableDef.Collation`: the COLLATE table option, or
     the default collation of a CHARSET-only option; text columns without
     their own collation take it at CREATE/ADD/MODIFY). Declared names are
-    normalized to utf8mb4 ones (`normalizeCollation`: NOCASE and
+    normalized to utf8mb4 ones (the column attribute `TEXT BINARY` /
+    `CHAR(n) BINARY` is utf8mb4_bin; `normalizeCollation`: NOCASE and
     latin1_swedish_ci become utf8mb4_general_ci). A comparison folds
     (lowercase, Latin accents stripped; NO PAD, 'ß' distinct, dotless 'ı'
     folded to 'i' while MySQL's 0900_ai_ci keeps it a letter of its own
@@ -936,6 +937,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     reported as the database's collation (`Catalog.DatabaseCollation`:
     @@collation_database/_server/_connection, SCHEMATA, SHOW CREATE
     DATABASE).
+  - **NUL bytes** — a raw NUL inside a quoted string is part of the
+    literal (PHP sends binary values unescaped); outside one it is
+    refused, so nothing after it is silently dropped.
   - **Comments** — `--`, `/* */` and MySQL's `#` line comment are skipped
     by the lexer (`skipWhitespaceAndComments`); a COM_QUERY of comments
     only is answered with OK (`commentOnlyQuery`).
@@ -1066,6 +1070,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   statement's `alias.column` references (reflection walk), so only
   qualified references reach a group's columns. Groups may hold base
   tables, views and nested groups, not derived tables.
+- **Subqueries without FROM** read the outer row (`(SELECT id + 1)`;
+  `outerUnqualifiedNames` accepts them). In a SELECT list, one whose single
+  item has an aggregate of outer columns, `(SELECT MAX(id) + 1)`, is
+  inlined (`inlineOuterAggregates`, `catalog_outer_aggregate.go`), so it
+  aggregates the outer query as in MySQL; COUNT(*) reads no column and
+  stays the subquery's own. UPDATE ... SET keeps it per row, as MySQL does.
 - **Multi-level correlated subqueries** — one-level correlation (a subquery
   referencing the outer query's columns, qualified or — when no table of the
   subquery has the name and exactly one outer column does — unqualified, see
@@ -1382,7 +1392,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   Joins (`catalog_join_index.go`): the main table's rows come from its
   indexes when the WHERE allows (`joinMainRowsByIndex`), or, in a
   statement of inner joins only, through an inner-joined table the WHERE
-  narrows with conditions qualified by its alias alone, looked up by its
+  narrows with conditions qualified by its alias alone (or naming, unqualified,
+  columns no other table of the statement has: `unqualifiedColumnsOnly`), looked up by its
   rows' ON-equality values in the main column's index
   (`joinMainKeysThroughJoined`; EXPLAIN: `JoinMainAccess`) - or through
   an inner-joined CTE or derived result of up to 20,000 rows held in memory,

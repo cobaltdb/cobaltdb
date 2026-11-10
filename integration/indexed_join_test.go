@@ -92,6 +92,13 @@ func TestOrmShapedQueriesUseIndexes(t *testing.T) {
 	// An unqualified condition could name the main table's column: the
 	// main table is still read in full.
 	check(db, "SELECT COUNT(*) FROM o JOIN c ON c.id = o.cid WHERE name = 'n42'", "20", 1, 0)
+	// An unqualified name only the joined table has is its column
+	// (OpenEMR's translation lookup, `... JOIN lang_constants ON ... WHERE
+	// lang_id = ? AND constant_name = ?`, read every definition).
+	mustExec(t, db, ctx, "CREATE TABLE k (kid INT PRIMARY KEY, label VARCHAR(20), KEY kl (label))")
+	mustExec(t, db, ctx, "INSERT INTO k VALUES (42, 'l42'), (43, 'l43')")
+	check(db, "SELECT COUNT(*) FROM o JOIN k ON k.kid = o.cid WHERE label = 'l42' AND total = 3", "3", 0, 0)
+	check(db, "SELECT COUNT(*) FROM o JOIN k ON k.kid = o.cid WHERE label = 'l42' OR total = 3", "23", 1, 0)
 	// An uncorrelated subquery on an unindexed column runs once: one scan
 	// for the outer table and one for the subquery.
 	check(db, "SELECT COUNT(*) FROM o WHERE o.total IN (SELECT id FROM c WHERE name = 'n2')", "286", 2, 0)

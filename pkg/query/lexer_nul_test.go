@@ -38,11 +38,23 @@ func TestParseRejectsLiteralNulByte(t *testing.T) {
 	}
 }
 
-func TestNulInsideStringStillFailsClosed(t *testing.T) {
-	// A raw NUL inside a quoted string still fails closed (unterminated string
-	// literal) — unchanged by the fix, pinned here as a boundary.
-	if _, err := Tokenize("SELECT 'a\x00b'"); err == nil {
-		t.Fatal("Tokenize accepted a raw NUL inside a string literal")
+func TestNulInsideStringIsPartOfTheLiteral(t *testing.T) {
+	// A raw NUL inside a quoted string is part of the literal, as MySQL's
+	// server reads it (PHP sends binary values unescaped). Nothing after it
+	// is lost: the whole literal and the rest of the statement are kept.
+	tokens, err := Tokenize("SELECT 'a\x00b' AND tenant = 5")
+	if err != nil {
+		t.Fatalf("Tokenize rejected a NUL inside a string literal: %v", err)
+	}
+	if len(tokens) < 2 || tokens[1].Type != TokenString || tokens[1].Literal != "a\x00b" {
+		t.Fatalf("tokens = %+v", tokens)
+	}
+	if last := tokens[len(tokens)-2]; last.Literal != "5" {
+		t.Fatalf("statement truncated: last token %+v", last)
+	}
+	// An unterminated literal still fails closed.
+	if _, err := Tokenize("SELECT 'a\x00b"); err == nil {
+		t.Fatal("Tokenize accepted an unterminated literal")
 	}
 }
 

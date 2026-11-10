@@ -9,6 +9,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **OpenEMR 7 installs and runs** (install data identical to MySQL's,
+  255,128 rows; logged-in pages identical). Fixes found on the way:
+  - `COMMIT;` (and other statements whose first word touches their `;`
+    or follows a comment) was classified as an unknown statement and
+    refused for non-admin users ("statement requires an administrator").
+  - A subquery without FROM reads the outer row: `UPDATE t SET id =
+    (SELECT MAX(id) + 1)` failed with "Unknown column 'id'". In a SELECT
+    list such a subquery whose item aggregates outer columns aggregates the
+    outer query, as in MySQL (`SELECT (SELECT MAX(id) + 1) FROM t` returns
+    one row); `(SELECT COUNT(*))` stays the subquery's own.
+  - A prepared `SET time_zone = ?` / `SET @v = ?` evaluated its value
+    without the statement's parameters ("placeholder index out of range").
+  - A raw NUL byte inside a string literal is part of it (PHP sends binary
+    UUIDs unescaped); it ended the literal ("unterminated string literal").
+    NUL bytes outside literals are still refused.
+  - The column attribute `TEXT BINARY` / `CHAR(n) BINARY` is the
+    utf8mb4_bin collation, as in MySQL; it was ignored, so under a
+    case-insensitive table default `constant_name = 'Patient'` also matched
+    'PATIENT' and 'patient'.
+  - A join whose WHERE narrows the joined table with unqualified names only
+    that table has (`... JOIN lang_constants ON ... WHERE lang_id = ? AND
+    constant_name = ?`) finds the main table's rows through the joined
+    table's index; it read the whole main table (0.45 s per translation
+    lookup, minutes per page).
+
 - **`mysql.user`.** Installers that check whether their account exists
   before CREATE USER (`SELECT user FROM mysql.user WHERE user = ? AND
   host = ?`, OpenEMR) failed with "Table 'cobaltdb.user' doesn't exist".

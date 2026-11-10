@@ -139,9 +139,14 @@ func (c *Catalog) joinMainKeysThroughJoined(stmt *query.SelectStmt, main *TableD
 			}
 			continue
 		}
+		// Unqualified names of the joined table's columns that no other
+		// table of the statement has count as its own (OpenEMR's
+		// translations: `... JOIN lang_constants ON ... WHERE lang_id = ?
+		// AND constant_name = ?` read every definition per lookup).
+		bare := c.unqualifiedColumnsOnly(stmt, main, j, joined)
 		var own []query.Expression
 		for _, conj := range andConjuncts(stmt.Where) {
-			if onlyColumnsOf(conj, alias) {
+			if onlyColumnsOf(conj, alias, bare) {
 				own = append(own, conj)
 			}
 		}
@@ -245,9 +250,9 @@ func (c *Catalog) joinMainKeysThroughResult(j *query.JoinClause, alias, mainAlia
 
 // onlyColumnsOf reports whether e references columns only through alias
 // (qualified) and otherwise holds literals, placeholders and operators: a
-// condition on that table alone. An unqualified column could belong to
-// another table, so it disqualifies e.
-func onlyColumnsOf(e query.Expression, alias string) bool {
+// condition on that table alone. An unqualified column counts only when
+// bare (unqualifiedColumnsOnly) holds its lower-case name.
+func onlyColumnsOf(e query.Expression, alias string, bare map[string]bool) bool {
 	found := false
 	var walk func(query.Expression) bool
 	walk = func(x query.Expression) bool {
@@ -255,6 +260,9 @@ func onlyColumnsOf(e query.Expression, alias string) bool {
 		case *query.QualifiedIdentifier:
 			found = true
 			return strings.EqualFold(v.Table, alias)
+		case *query.Identifier:
+			found = true
+			return bare[toLowerFast(v.Name)]
 		case *query.NumberLiteral, *query.StringLiteral, *query.PlaceholderExpr, *query.NullLiteral, *query.BooleanLiteral:
 			return true
 		case *query.BinaryExpr:
@@ -277,6 +285,35 @@ func onlyColumnsOf(e query.Expression, alias string) bool {
 		return false
 	}
 	return walk(e) && found
+}
+
+// unqualifiedColumnsOnly returns the lower-case names of joined's columns
+// that no other table of stmt has, so an unqualified reference to one is
+// to joined; nil when some other source's columns are unknown.
+func (c *Catalog) unqualifiedColumnsOnly(stmt *query.SelectStmt, main *TableDef, join *query.JoinClause, joined *TableDef) map[string]bool {
+	others := map[string]bool{}
+	for _, col := range main.Columns {
+		others[toLowerFast(col.Name)] = true
+	}
+	for _, j := range stmt.Joins {
+		if j == join {
+			continue
+		}
+		t := c.joinBaseTable(j.Table)
+		if t == nil {
+			return nil
+		}
+		for _, col := range t.Columns {
+			others[toLowerFast(col.Name)] = true
+		}
+	}
+	names := map[string]bool{}
+	for _, col := range joined.Columns {
+		if n := toLowerFast(col.Name); !others[n] {
+			names[n] = true
+		}
+	}
+	return names
 }
 
 // joinRowsByIndex returns the rows of join's table that can match a left

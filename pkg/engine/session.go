@@ -313,7 +313,9 @@ func systemVarName(name string) string {
 
 // setAssignmentValue evaluates the right side of a SET assignment. A bare
 // word assigned to a system variable (SET autocommit = ON) is its text.
-func (db *DB) setAssignmentValue(ctx context.Context, a *query.SetAssignment) (interface{}, error) {
+// args are the statement's parameters: a prepared `SET time_zone = ?`
+// (OpenEMR) failed with "placeholder index out of range" without them.
+func (db *DB) setAssignmentValue(ctx context.Context, a *query.SetAssignment, args []interface{}) (interface{}, error) {
 	if id, ok := a.Value.(*query.Identifier); ok && !strings.HasPrefix(a.Name, "@") && !strings.HasPrefix(id.Name, "@") {
 		return id.Name, nil
 	}
@@ -321,7 +323,7 @@ func (db *DB) setAssignmentValue(ctx context.Context, a *query.SetAssignment) (i
 		n != "CHARACTER_SET_CLIENT" && n != "CHARACTER_SET_RESULTS" {
 		return nil, nil // other system variables are accepted and ignored
 	}
-	rows, err := db.query(ctx, "", &query.SelectStmt{Columns: []query.Expression{a.Value}}, nil)
+	rows, err := db.query(ctx, "", &query.SelectStmt{Columns: []query.Expression{a.Value}}, args)
 	if err != nil {
 		return nil, err
 	}

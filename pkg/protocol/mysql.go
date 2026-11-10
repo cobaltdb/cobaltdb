@@ -1336,9 +1336,11 @@ const mysqlErrAccessDenied uint16 = 1142
 // no permission. Unknown statement shapes return ("", true) and MUST be denied
 // for non-admin users (fail-closed).
 func requiredMySQLPermission(sql string) (string, bool) {
-	trimmed := strings.TrimSpace(sql)
+	trimmed := skipPlainComments(sql)
 	firstWord := trimmed
-	if idx := strings.IndexAny(trimmed, " \t\n\r("); idx > 0 {
+	// "COMMIT;" (OpenEMR's installer) is COMMIT: a statement's terminator
+	// ends its first word too.
+	if idx := strings.IndexAny(trimmed, " \t\n\r(;"); idx > 0 {
 		firstWord = trimmed[:idx]
 	}
 	action := strings.ToUpper(firstWord)
@@ -1363,6 +1365,33 @@ func requiredMySQLPermission(sql string) (string, bool) {
 		// Fail closed: unknown statements (GRANT, REVOKE, anything unparsed)
 		// are admin-only.
 		return "", true
+	}
+}
+
+// skipPlainComments drops whitespace and /* */, -- and # comments from the
+// start of sql. An executable comment (/*! ... */) is statement text and
+// stays, so the statement falls to the fail-closed default.
+func skipPlainComments(sql string) string {
+	for {
+		sql = strings.TrimSpace(sql)
+		switch {
+		case strings.HasPrefix(sql, "/*!"):
+			return sql
+		case strings.HasPrefix(sql, "/*"):
+			end := strings.Index(sql[2:], "*/")
+			if end < 0 {
+				return ""
+			}
+			sql = sql[end+4:]
+		case strings.HasPrefix(sql, "--"), strings.HasPrefix(sql, "#"):
+			end := strings.IndexByte(sql, '\n')
+			if end < 0 {
+				return ""
+			}
+			sql = sql[end+1:]
+		default:
+			return sql
+		}
 	}
 }
 

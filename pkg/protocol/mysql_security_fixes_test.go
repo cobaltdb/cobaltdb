@@ -50,6 +50,13 @@ func TestRequiredMySQLPermission(t *testing.T) {
 		{"GRANT SELECT ON t TO bob", "", true},
 		{"FLUSH PRIVILEGES", "", true},
 		{"", "", true},
+		// OpenEMR's installer sends "COMMIT;"; the terminator ended up in
+		// the first word and the statement was admin-only.
+		{"COMMIT;", "", false},
+		{"START TRANSACTION;", "", false},
+		{"/* migration */ COMMIT", "", false},
+		{"-- note\nSELECT 1", "SELECT", true},
+		{"/*!40101 DROP TABLE t */", "", true},
 	}
 	for _, tt := range tests {
 		action, needsCheck := requiredMySQLPermission(tt.sql)
