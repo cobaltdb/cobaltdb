@@ -295,25 +295,34 @@ func columnValuesEqual(col *ColumnDef, a, b interface{}) bool {
 	return compareValues(a, b) == 0
 }
 
-// normalizeCollation maps a declared collation to the utf8mb4 collation
-// the engine stores and reports (text is always UTF-8): utf8mb3_x and
-// utf8_x become utf8mb4_x, other case-insensitive collations (latin1_
-// swedish_ci, NOCASE) utf8mb4_general_ci, and the rest utf8mb4_bin.
+// normalizeCollation maps a declared collation to one the engine stores
+// and reports (text is always UTF-8): utf8mb4_x and utf8mb3_x as given
+// (utf8_x is MySQL 8's utf8mb3_x; keeping utf8mb3 keeps a dump loadable
+// into MySQL, whose key length limit counts 3 bytes a character there),
+// other case-insensitive collations (latin1_swedish_ci, NOCASE)
+// utf8mb4_general_ci, and the rest utf8mb4_bin.
 func normalizeCollation(name string) string {
 	n := strings.ToLower(strings.TrimSpace(name))
 	switch {
 	case n == "":
 		return ""
-	case strings.HasPrefix(n, "utf8mb4_"):
+	case strings.HasPrefix(n, "utf8mb4_"), strings.HasPrefix(n, "utf8mb3_"):
 		return n
-	case strings.HasPrefix(n, "utf8mb3_") && collationFolds(n):
-		return "utf8mb4_" + strings.TrimPrefix(n, "utf8mb3_")
-	case strings.HasPrefix(n, "utf8_") && collationFolds(n):
-		return "utf8mb4_" + strings.TrimPrefix(n, "utf8_")
+	case strings.HasPrefix(n, "utf8_"):
+		return "utf8mb3_" + strings.TrimPrefix(n, "utf8_")
 	case collationFolds(n):
 		return "utf8mb4_general_ci"
 	}
 	return DefaultCollation
+}
+
+// collationCharset is the character set a collation belongs to:
+// utf8mb3 for utf8mb3_x, else utf8mb4.
+func collationCharset(collation string) string {
+	if strings.HasPrefix(collation, "utf8mb3_") {
+		return "utf8mb3"
+	}
+	return "utf8mb4"
 }
 
 // tableCollation is the collation a table reports: its default, or the

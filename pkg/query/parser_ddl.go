@@ -265,6 +265,7 @@ func (p *Parser) parseCreateTable() (*CreateTableStmt, error) {
 				return nil, err
 			}
 			stmt.PrimaryKey = append(stmt.PrimaryKey, cols...)
+			stmt.PrimaryKeyOptions = p.indexColumnOptions
 			if _, err := p.expect(TokenRParen); err != nil {
 				return nil, err
 			}

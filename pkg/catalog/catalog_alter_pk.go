@@ -89,7 +89,7 @@ func (c *Catalog) alterTablePrimaryKey(tableName string, columns []string, dropp
 
 	newTable := *table
 	newTable.Columns = append([]ColumnDef(nil), table.Columns...)
-	newTable.PrimaryKey = nil
+	newTable.PrimaryKey, newTable.PrimaryKeyOptions = nil, nil
 	for i := range newTable.Columns {
 		newTable.Columns[i].PrimaryKey = false
 	}
@@ -216,7 +216,7 @@ func (c *Catalog) alterTablePrimaryKey(tableName string, columns []string, dropp
 	}
 
 	table.Columns = newTable.Columns
-	table.PrimaryKey = newTable.PrimaryKey
+	table.PrimaryKey, table.PrimaryKeyOptions = newTable.PrimaryKey, nil
 	table.buildColumnIndexCache()
 	atomic.StoreInt64(&table.AutoIncSeq, seq)
 	if hasTree {

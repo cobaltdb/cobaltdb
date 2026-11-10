@@ -19,7 +19,7 @@ func TestDoctrineAndHibernateIntrospection(t *testing.T) {
 		{"doctrine tables", "SELECT t.TABLE_NAME, t.AUTO_INCREMENT, ccsa.CHARACTER_SET_NAME FROM information_schema.TABLES t INNER JOIN information_schema.COLLATION_CHARACTER_SET_APPLICABILITY ccsa ON ccsa.COLLATION_NAME = t.TABLE_COLLATION WHERE t.TABLE_TYPE = 'BASE TABLE' ORDER BY 1", "t|1|utf8mb4;u|NULL|utf8mb4"},
 		{"keyword column after dot", "SELECT u.key, u.id FROM u", "5|1"},
 		{"keywords", "SELECT COUNT(*) FROM information_schema.KEYWORDS WHERE WORD IN ('SELECT', 'KEY') AND RESERVED = 1", "2"},
-		{"collations once", "SELECT COUNT(*), COUNT(DISTINCT COLLATION_NAME) FROM information_schema.COLLATIONS", "8|8"},
+		{"collations once", "SELECT COUNT(*), COUNT(DISTINCT COLLATION_NAME) FROM information_schema.COLLATIONS", "11|11"},
 		{"declared collation listed", "SELECT ID FROM information_schema.COLLATIONS WHERE COLLATION_NAME = 'utf8mb4_unicode_520_ci'", "246"},
 		{"default", "SELECT COLLATION_NAME FROM information_schema.COLLATIONS WHERE IS_DEFAULT = 'Yes'", "utf8mb4_bin"},
 	})

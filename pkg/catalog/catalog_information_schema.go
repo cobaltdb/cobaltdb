@@ -248,7 +248,7 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 				position++
 				ci := columnInfo(t, &col)
 				add(informationSchemaCatalog, schema, t.Name, col.Name, position, ci.def, ci.nullable, ci.dataType,
-					ci.charLen, octetLengthFor(ci.dataType, ci.charLen), ci.precision, ci.scale, ci.datetimePrecision, ci.charset, ci.collation, ci.columnType,
+					ci.charLen, octetLengthForCharset(ci.dataType, ci.charLen, ci.charset), ci.precision, ci.scale, ci.datetimePrecision, ci.charset, ci.collation, ci.columnType,
 					columnKeyFrom(t, col, keysOf(t)), ci.extra, "select,insert,update,references", col.Comment, mysqlGenerationExpression(col.Generated), nil)
 			}
 		}
@@ -273,7 +273,7 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 						def = "0" // MySQL's view column default for AUTO_INCREMENT
 					}
 					add(informationSchemaCatalog, schema, name, colName, int64(i+1), def, ci.nullable, ci.dataType,
-						ci.charLen, octetLengthFor(ci.dataType, ci.charLen), ci.precision, ci.scale, ci.datetimePrecision, ci.charset, ci.collation, ci.columnType,
+						ci.charLen, octetLengthForCharset(ci.dataType, ci.charLen, ci.charset), ci.precision, ci.scale, ci.datetimePrecision, ci.charset, ci.collation, ci.columnType,
 						"", "", "select", o.col.Comment, "", nil)
 					continue
 				}
@@ -413,12 +413,12 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 			if !strings.Contains(name, "_0900_") {
 				pad = "PAD SPACE"
 			}
-			add(name, "utf8mb4", mysqlCollationIDs[name], isDefault, "Yes", int64(1), pad)
+			add(name, collationCharset(name), mysqlCollationIDs[name], isDefault, "Yes", int64(1), pad)
 		}
 	case "collation_character_set_applicability":
 		rs.columns = []string{"COLLATION_NAME", "CHARACTER_SET_NAME"}
 		for _, name := range c.reportedCollations() {
-			add(name, "utf8mb4")
+			add(name, collationCharset(name))
 		}
 	case "keywords":
 		rs.columns = []string{"WORD", "RESERVED"}
@@ -427,6 +427,7 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 		}
 	case "character_sets":
 		rs.columns = []string{"CHARACTER_SET_NAME", "DEFAULT_COLLATE_NAME", "DESCRIPTION", "MAXLEN"}
+		add("utf8mb3", "utf8mb3_general_ci", "UTF-8 Unicode", int64(3))
 		add("utf8mb4", DefaultCollation, "UTF-8 Unicode", int64(4))
 	case "session_status", "global_status":
 		rs.columns = []string{"VARIABLE_NAME", "VARIABLE_VALUE"}
@@ -752,7 +753,11 @@ func sortIndexSnapshots(t *TableDef, s []indexSnapshot) {
 func (c *Catalog) tableKeys(t *TableDef) []tableKey {
 	var keys []tableKey
 	if len(t.PrimaryKey) > 0 {
-		keys = append(keys, tableKey{name: "PRIMARY", columns: t.PrimaryKey, unique: true})
+		var options []string
+		if len(t.PrimaryKeyOptions) == len(t.PrimaryKey) {
+			options = t.PrimaryKeyOptions
+		}
+		keys = append(keys, tableKey{name: "PRIMARY", columns: t.PrimaryKey, unique: true, options: options})
 	}
 	var indexes []*IndexDef
 	for _, idx := range c.indexes {
@@ -1205,10 +1210,11 @@ func columnInfo(t *TableDef, col *ColumnDef) columnInfoValues {
 	def, generated := mysqlColumnDefault(col)
 	ci.def = def
 	if ci.charLen != nil && !binaryDataType(ci.dataType) {
-		ci.charset, ci.collation = "utf8mb4", tableCollation(t)
+		coll := tableCollation(t)
 		if col.Collation != "" {
-			ci.collation = col.Collation
+			coll = col.Collation
 		}
+		ci.charset, ci.collation = collationCharset(coll), coll
 	}
 	if col.AutoIncrement {
 		ci.extra = "auto_increment"
@@ -1318,6 +1324,21 @@ func octetLengthFor(dataType string, charLen interface{}) interface{} {
 	return octetLength(charLen)
 }
 
+// octetLengthForCharset is octetLengthFor with utf8mb3's 3 bytes a
+// character.
+func octetLengthForCharset(dataType string, charLen, charset interface{}) interface{} {
+	if cs, _ := charset.(string); cs == "utf8mb3" {
+		if n, ok := charLen.(int64); ok {
+			switch strings.ToLower(dataType) {
+			case "tinytext", "text", "mediumtext", "longtext":
+				return n
+			}
+			return n * 3
+		}
+	}
+	return octetLengthFor(dataType, charLen)
+}
+
 func octetLength(charLen interface{}) interface{} {
 	if n, ok := charLen.(int64); ok {
 		return n * 4
@@ -1390,6 +1411,7 @@ var mysqlCollationIDs = map[string]interface{}{
 	"utf8mb4_general_ci": int64(45), "utf8mb4_bin": int64(46), "utf8mb4_unicode_ci": int64(224),
 	"utf8mb4_unicode_520_ci": int64(246), "utf8mb4_0900_ai_ci": int64(255), "utf8mb4_0900_as_ci": int64(305),
 	"utf8mb4_0900_as_cs": int64(278), "utf8mb4_0900_bin": int64(309),
+	"utf8mb3_general_ci": int64(33), "utf8mb3_bin": int64(83), "utf8mb3_unicode_ci": int64(192),
 }
 
 // reportedCollations lists the collations information_schema reports: the

@@ -867,9 +867,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     table's default (`TableDef.Collation`: the COLLATE table option, or
     the default collation of a CHARSET-only option; text columns without
     their own collation take it at CREATE/ADD/MODIFY). Declared names are
-    normalized to utf8mb4 ones (the column attribute `TEXT BINARY` /
-    `CHAR(n) BINARY` is utf8mb4_bin; `normalizeCollation`: NOCASE and
-    latin1_swedish_ci become utf8mb4_general_ci). A comparison folds
+    normalized (the column attribute `TEXT BINARY` / `CHAR(n) BINARY` is
+    utf8mb4_bin; `normalizeCollation`: utf8mb3_x kept and utf8_x is
+    utf8mb3_x, reported with charset utf8mb3, `collationCharset`; NOCASE and
+    latin1_swedish_ci become utf8mb4_general_ci; BLOB/BINARY columns take
+    no collation, `binaryDataType`). A comparison folds
     (lowercase, Latin accents stripped; NO PAD, 'ß' distinct, dotless 'ı'
     folded to 'i' while MySQL's 0900_ai_ci keeps it a letter of its own
     after 'i': one folding serves every _ci collation). Every collation

@@ -239,6 +239,9 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 	// when ASTs are constructed by hand (and harmlessly in some parser
 	// edge cases). Without dedup, ["id"] + ["id"] becomes a bogus composite.
 	if len(stmt.PrimaryKey) > 0 {
+		if len(tableDef.PrimaryKey) == 0 {
+			tableDef.PrimaryKeyOptions = stmt.PrimaryKeyOptions
+		}
 		seen := make(map[string]bool, len(tableDef.PrimaryKey))
 		for _, pk := range tableDef.PrimaryKey {
 			seen[toLowerFast(pk)] = true

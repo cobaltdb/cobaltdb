@@ -203,7 +203,7 @@ func (c *Catalog) MySQLCreateTable(name string) (string, error) {
 	for _, k := range c.tableKeys(t) {
 		switch {
 		case k.name == "PRIMARY":
-			lines = append(lines, "  PRIMARY KEY ("+mysqlQuoteList(k.columns)+")")
+			lines = append(lines, "  PRIMARY KEY ("+keyPartsSQL(t, k.columns, k.options)+")")
 		case k.unique:
 			lines = append(lines, "  UNIQUE KEY "+mysqlQuote(k.name)+" ("+keyPartsSQL(t, k.columns, k.options)+")"+keyCommentSQL(k.comment))
 		case k.fullText:
@@ -240,7 +240,12 @@ func (c *Catalog) MySQLCreateTable(name string) (string, error) {
 		}
 	}
 	out := "CREATE TABLE " + mysqlQuote(t.Name) + " (\n" + strings.Join(lines, ",\n") +
-		"\n) ENGINE=InnoDB" + autoInc + " DEFAULT CHARSET=utf8mb4 COLLATE=" + tableCollation(t)
+		"\n) ENGINE=InnoDB" + autoInc + " DEFAULT CHARSET=" + collationCharset(tableCollation(t))
+	// MySQL 8 always names a utf8mb4 table's collation, others' only when
+	// it is not the character set's default (DEFAULT CHARSET=utf8mb3).
+	if cs := collationCharset(tableCollation(t)); cs == "utf8mb4" || tableCollation(t) != query.CharsetDefaultCollation(cs) {
+		out += " COLLATE=" + tableCollation(t)
+	}
 	if t.RowFormat != "" && t.RowFormat != "DEFAULT" {
 		out += " ROW_FORMAT=" + t.RowFormat
 	}

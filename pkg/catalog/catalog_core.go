@@ -70,20 +70,24 @@ type PartitionDef struct {
 
 // TableDef holds the schema definition for a table or collection.
 type TableDef struct {
-	Name        string          `json:"name"`
-	Comment     string          `json:"comment,omitempty"`    // COMMENT='text' table option
-	RowFormat   string          `json:"row_format,omitempty"` // ROW_FORMAT table option, display only
-	Type        string          `json:"type"`                 // "table" or "collection"
-	Columns     []ColumnDef     `json:"columns"`
-	PrimaryKey  []string        `json:"primary_key"` // Supports composite PK
-	CreatedAt   int64           `json:"created_at"`
-	RootPageID  uint32          `json:"root_page_id"`
-	ForeignKeys []ForeignKeyDef `json:"foreign_keys,omitempty"`
-	Checks      []CheckDef      `json:"check_constraints,omitempty"`
-	AutoIncSeq  int64           `json:"auto_inc_seq"`        // Per-table auto-increment counter
-	Partition   *PartitionInfo  `json:"partition,omitempty"` // Table partitioning info
-	Collation   string          `json:"collation,omitempty"` // default collation of text columns (COLLATE= table option)
-	Temporary   bool            `json:"-"`                   // Session-local table, not persisted
+	Name       string      `json:"name"`
+	Comment    string      `json:"comment,omitempty"`    // COMMENT='text' table option
+	RowFormat  string      `json:"row_format,omitempty"` // ROW_FORMAT table option, display only
+	Type       string      `json:"type"`                 // "table" or "collection"
+	Columns    []ColumnDef `json:"columns"`
+	PrimaryKey []string    `json:"primary_key"` // Supports composite PK
+	// PrimaryKeyOptions are the PRIMARY KEY's key part options ("(100)"),
+	// display only: SHOW CREATE TABLE keeps id(100), or a dump of a long
+	// key does not load into MySQL (3072-byte key limit).
+	PrimaryKeyOptions []string        `json:"primary_key_options,omitempty"`
+	CreatedAt         int64           `json:"created_at"`
+	RootPageID        uint32          `json:"root_page_id"`
+	ForeignKeys       []ForeignKeyDef `json:"foreign_keys,omitempty"`
+	Checks            []CheckDef      `json:"check_constraints,omitempty"`
+	AutoIncSeq        int64           `json:"auto_inc_seq"`        // Per-table auto-increment counter
+	Partition         *PartitionInfo  `json:"partition,omitempty"` // Table partitioning info
+	Collation         string          `json:"collation,omitempty"` // default collation of text columns (COLLATE= table option)
+	Temporary         bool            `json:"-"`                   // Session-local table, not persisted
 	// Performance: cache column indices (not persisted)
 	columnIndices map[string]int `json:"-"`
 }

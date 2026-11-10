@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **utf8mb3 collations keep their names; PRIMARY KEY prefixes are
+  kept.** utf8mb3_x (and the old utf8_x, MySQL 8's utf8mb3_x) collations
+  were reported as utf8mb4_x. A dump of such a table declared utf8mb4
+  columns, so a long key (Joomla's `varchar(1000)` primary key, 3000 bytes
+  in utf8mb3) passed MySQL's 3072-byte key limit and the table did not
+  load into MySQL. They are reported as declared (CHARACTER_SET_NAME,
+  three bytes a character in CHARACTER_OCTET_LENGTH, `DEFAULT
+  CHARSET=utf8mb3` without the default collation, as MySQL prints it);
+  comparisons are unchanged. A table-level PRIMARY KEY's key part options
+  (`PRIMARY KEY (id(100))`) are kept for SHOW CREATE TABLE
+  (`TableDef.PrimaryKeyOptions`). Dumps of 30 applications now load into
+  MySQL 8.4 with the same tables and data.
+
 - **BLOB, BINARY and VARBINARY columns have no collation again.** Since
   their lengths are reported they were taken for text columns and given
   the table's default collation: SHOW CREATE TABLE wrote `blob COLLATE

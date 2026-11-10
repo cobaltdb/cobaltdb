@@ -531,9 +531,12 @@ type CreateTableStmt struct {
 	Table       string
 	Columns     []*ColumnDef
 	PrimaryKey  []string // Table-level PRIMARY KEY (col1, col2, ...) for composite PK
-	ForeignKeys []*ForeignKeyDef
-	Partition   *PartitionDef // Table partitioning definition
-	AsSelect    Statement     // CREATE TABLE ... AS SELECT ... (CTAS); nil otherwise
+	// PrimaryKeyOptions are the table-level PRIMARY KEY's key part options
+	// ("(100)" for id(100)), as TableIndexDef.ColumnOptions.
+	PrimaryKeyOptions []string
+	ForeignKeys       []*ForeignKeyDef
+	Partition         *PartitionDef // Table partitioning definition
+	AsSelect          Statement     // CREATE TABLE ... AS SELECT ... (CTAS); nil otherwise
 	// UniqueConstraints holds table-level UNIQUE (col, ...) constraint column sets.
 	UniqueConstraints      [][]string
 	NamedUniqueConstraints []UniqueConstraintDef
