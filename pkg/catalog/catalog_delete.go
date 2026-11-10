@@ -235,10 +235,11 @@ func (c *Catalog) scanDeleteEntries(ctx context.Context, stmt *query.DeleteStmt,
 				if pwValue, ok := pendingKeys[pkStr]; ok {
 					valueData = pwValue.Value
 					found = true
-				} else if useBuffer {
+				} else if useBuffer && (!found || c.storedRowMatches(table, valueData, stmt.Where, args)) {
 					// A missing row is recorded too (as nil): if a concurrent
 					// transaction inserts it, COMMIT fails with a conflict
 					// rather than this transaction acting on a stale absence.
+					// A row the WHERE rejects is not read (storedRowMatches).
 					c.recordManagerReadTs(ts, treeName, pkStr, valueData, tree)
 				}
 				if !found {

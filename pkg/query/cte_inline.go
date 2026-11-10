@@ -35,6 +35,9 @@ func inlineCTEs(stmt Statement, ctes []*CTEDef) error {
 	return nil
 }
 
+// InlineCTEs is inlineCTEs for the engine (materialized recursive CTEs).
+func InlineCTEs(stmt Statement, ctes []*CTEDef) error { return inlineCTEs(stmt, ctes) }
+
 // replaceCTERefs walks an AST value and turns references to defs into
 // derived tables.
 func replaceCTERefs(v reflect.Value, defs map[string]*CTEDef) {

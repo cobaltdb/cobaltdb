@@ -2019,12 +2019,22 @@ func (p *Parser) parseWith() (Statement, error) {
 		ins.WithSelect = with
 		return ins, nil
 	case TokenUpdate, TokenDelete:
-		if with.IsRecursive {
-			return nil, fmt.Errorf("WITH RECURSIVE is not supported with %s", p.current().Literal)
-		}
 		stmt, err := p.parseStatement()
 		if err != nil {
 			return nil, err
+		}
+		if with.IsRecursive {
+			// Materialized by the engine (DB.materializeWith): a
+			// recursive CTE cannot be inlined as a derived table.
+			switch s := stmt.(type) {
+			case *UpdateStmt:
+				s.With = with
+			case *DeleteStmt:
+				s.With = with
+			default:
+				return nil, fmt.Errorf("WITH RECURSIVE is not supported with %T", stmt)
+			}
+			return stmt, nil
 		}
 		if err := inlineCTEs(stmt, with.CTEs); err != nil {
 			return nil, err

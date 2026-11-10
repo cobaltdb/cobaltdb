@@ -541,7 +541,7 @@ func (c *Catalog) scanUpdateEntries(ctx context.Context, stmt *query.UpdateStmt,
 				if pwValue, ok := pendingKeys[pkStr]; ok {
 					valueData = pwValue.Value
 					found = true
-				} else if found && useBuffer {
+				} else if found && useBuffer && c.storedRowMatches(table, valueData, stmt.Where, args) {
 					c.recordManagerRead(treeName, pkStr, valueData, tree)
 				}
 				if !found {
@@ -810,7 +810,7 @@ func (c *Catalog) resolveUpdateTargetRows(
 				if pwValue, ok := pendingKeys[pkStr]; ok {
 					valueData = pwValue.Value
 					found = true
-				} else if found && useBuffer {
+				} else if found && useBuffer && c.storedRowMatches(table, valueData, stmt.Where, args) {
 					c.recordManagerRead(treeName, pkStr, valueData, tree)
 				}
 				if !found {
@@ -2372,4 +2372,26 @@ func (c *Catalog) derivedSourceColumns(tref *query.TableRef, args []interface{})
 		}
 	}
 	return nil
+}
+
+// storedRowMatches reports whether a stored row is live and satisfies
+// where. The index paths of UPDATE and DELETE record a read only for such
+// rows, as the scan paths do: candidates from an index on a shared prefix
+// (Quartz's (SCHED_NAME, TRIGGER_STATE)) are every row of the table, and
+// recording them all made the COMMIT fail whenever another transaction
+// changed any of them (Metabase's scheduler). An evaluation error counts as
+// a match, so the read stays recorded.
+func (c *Catalog) storedRowMatches(table *TableDef, valueData []byte, where query.Expression, args []interface{}) bool {
+	row, live, err := decodeLiveRow(valueData, len(table.Columns))
+	if err != nil {
+		return true
+	}
+	if !live {
+		return false
+	}
+	if where == nil {
+		return true
+	}
+	matched, err := evaluateWhere(c, row, table.Columns, where, args)
+	return err != nil || matched
 }

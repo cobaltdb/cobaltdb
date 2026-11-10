@@ -1440,15 +1440,54 @@ func (p *Parser) parseCreateView() (*CreateViewStmt, error) {
 	if _, err := p.expect(TokenAs); err != nil {
 		return nil, err
 	}
-	stmt.Query, err = p.parseSelect()
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse view query: %w", err)
+	var cteSelect *SelectStmt // the main query of a WITH body
+	if p.current().Type == TokenWith {
+		// CREATE VIEW v AS WITH c AS (...) SELECT ... (Metabase's
+		// v_subscriptions).
+		st, err := p.parseWith()
+		if err != nil {
+			return nil, fmt.Errorf("failed to parse view query: %w", err)
+		}
+		withStmt, ok := st.(*SelectStmtWithCTE)
+		if !ok || withStmt.Select == nil {
+			return nil, fmt.Errorf("failed to parse view query: expected SELECT after WITH")
+		}
+		if withStmt.IsRecursive {
+			return nil, fmt.Errorf("failed to parse view query: a recursive WITH in a view is not supported")
+		}
+		// CTEs run only as top-level statements; in a view each reference
+		// becomes a derived table running the CTE's query.
+		if err := inlineCTEs(withStmt.Select, withStmt.CTEs); err != nil {
+			return nil, fmt.Errorf("failed to parse view query: %w", err)
+		}
+		stmt.Query = withStmt.Select
+		cteSelect = withStmt.Select
+	} else if p.isParenthesizedQuery() {
+		// CREATE VIEW v AS (SELECT ...) (Metabase's audit views): the
+		// parentheses only group; a plain inner query is the view's query,
+		// so its select list still names the view's columns.
+		wrapped, err := p.parseParenthesizedQuery()
+		if err != nil {
+			return nil, fmt.Errorf("failed to parse view query: %w", err)
+		}
+		stmt.Query = wrapped
+		if inner := wrapped.From.Subquery; inner != nil && len(wrapped.OrderBy) == 0 && wrapped.Limit == nil && wrapped.Offset == nil {
+			stmt.Query = inner
+		}
+	} else {
+		stmt.Query, err = p.parseSelect()
+		if err != nil {
+			return nil, fmt.Errorf("failed to parse view query: %w", err)
+		}
 	}
 	// Views store a single SelectStmt: a set operation is kept as
 	// SELECT * FROM (<set operation>), like an expression subquery; its
 	// first branch names the columns. (The UNION tail used to be dropped
 	// silently, then refused.)
 	first := stmt.Query
+	if cteSelect != nil {
+		first = cteSelect
+	}
 	if p.current().Type == TokenUnion || p.current().Type == TokenIntersect || p.current().Type == TokenExcept {
 		setOp, err := p.parseSetOp(stmt.Query)
 		if err != nil {

@@ -448,6 +448,10 @@ type UpdateStmt struct {
 	// pick which matching rows are changed.
 	OrderBy []*OrderByExpr
 	Limit   Expression
+	// With holds the CTEs of WITH RECURSIVE ... UPDATE (Select nil): the
+	// engine materializes them and inlines the results before the
+	// statement runs (non-recursive CTEs are inlined by the parser).
+	With *SelectStmtWithCTE
 }
 
 func (s *UpdateStmt) nodeType() string { return "UpdateStmt" }
@@ -466,9 +470,11 @@ type SetClause struct {
 type DeleteStmt struct {
 	// Ignore is DELETE IGNORE: rows a foreign key keeps are left.
 	Ignore bool
-	Table  string      // Target table to delete from
-	Alias  string      // Optional table alias
-	Using  []*TableRef // USING clause for DELETE with JOIN
+	// With: WITH RECURSIVE ... DELETE, as UpdateStmt.With.
+	With  *SelectStmtWithCTE
+	Table string      // Target table to delete from
+	Alias string      // Optional table alias
+	Using []*TableRef // USING clause for DELETE with JOIN
 	// Joins are the JOIN clauses of a multi-table DELETE, with their type
 	// and ON condition; each Joins[i].Table is also listed in Using.
 	Joins     []*JoinClause

@@ -438,6 +438,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
       application must retry. A statement that fails inside a transaction
       leaves the manager WriteSet as before it (`FailedStatement`): its
       buffered rows used to stay there and were replayed after a crash.
+      The index paths of UPDATE and DELETE record reads only for rows
+      matching the WHERE (`storedRowMatches`), as the scan paths do:
+      recording every index candidate made unrelated commits conflict.
+      Transaction state is per goroutine: in tests, run the "other
+      connection" on another goroutine, or it joins the open `Tx`.
 
     The write-conflict guarantee (explicit transactions) is: a
     read-modify-write whose read is in the transaction's *read set* aborts at
@@ -985,6 +990,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`renameQueryColumns`: a set operation's first branch, a parenthesized
   query's inner one; a select list with `*` is refused, and a count
   mismatch is MySQL's 1353).
+- **View bodies and WITH in DML** — a view body may be parenthesized or a
+  non-recursive WITH query (`parseCreateView`; CTEs are inlined as
+  derived tables, `inlineCTEs`). `WITH RECURSIVE ... UPDATE|DELETE` keeps
+  its CTEs on the statement (`UpdateStmt.With`, `DeleteStmt.With`; their
+  tables are read-checked, `TablesReadBy`); `DB.materializeWith` (called
+  from `resolveDMLOrderLimit`) runs each through `ExecuteCTEWithContext`
+  and inlines its rows as a balanced UNION ALL of literals.
 - **View cycles** — CREATE [OR REPLACE] VIEW refuses a definition that
   reads the view itself, directly or through other views
   (`DB.viewReadsItself`, `query.TablesReadBy` over view bodies); a cycle
@@ -1647,7 +1659,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   such a column (`minMaxColumnType`) and to CAST AS DATE/DATETIME/TIME;
   temporal functions, `d +/- INTERVAL` and COALESCE/IFNULL/IF/CASE over
   temporal values are declared `temporalDecl`, and `ColumnTypeHints` picks
-  DATE, DATETIME(fsp) or TIME(fsp) from their values (`temporalHint`); `Rows.ColumnTypeHints`
+  DATE, DATETIME(fsp) or TIME(fsp) from their values (`temporalHint`);
+  derived set operations are typed by `setOpResultSource` (branches'
+  common type, NULL branches match any); BIT(n) columns are sent as
+  MYSQL_TYPE_BIT with big-endian bytes (`bitWidthScale` in the protocol's
+  scales); `Rows.ColumnTypeHints`
   uses it for DATE/DATETIME/TIMESTAMP/TIME/JSON and INT/SMALLINT/TINYINT
   (signed or UNSIGNED, with the UNSIGNED flag; every value in range) when every value has that form, so the MySQL protocol declares those types (and packs temporal
   values in binary results). COM_FIELD_LIST still widens integer and float

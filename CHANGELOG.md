@@ -705,6 +705,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **BIT columns reached clients as integers, which made Metabase grant
+  administrator rights.** MySQL sends BIT(n) as the BIT type with the
+  value's bytes (b'1' is `\x01`), and JDBC reads BIT(1) as a Boolean.
+  CobaltDB sent 0/1 as BIGINT; in Clojure 0 is truthy, so every user
+  created through Metabase's API was taken for a superuser and added to
+  the Administrators group. BIT columns are now declared as BIT and sent
+  as big-endian bytes in text and binary results, byte-identical to
+  MySQL.
+- **UPDATE and DELETE through an index failed their COMMIT when another
+  transaction changed an unrelated row.** The index paths recorded a
+  read of every candidate row, matching the WHERE or not; with an index
+  on a shared prefix (Quartz's `(SCHED_NAME, TRIGGER_STATE)`) that was
+  every row, so Metabase's scheduler got "transaction conflict" on most
+  commits. Only rows the statement changes are recorded now, as on the
+  scan paths. A read conflict at COMMIT now names its table.
+- **Derived set operations lost their column types.** `SELECT * FROM
+  (SELECT ... UNION ALL SELECT ...) x` sent DATETIME and DATE columns as
+  strings (Metabase's search failed with a 500); their branches' common
+  declared type now applies, and a NULL branch takes the other branch's
+  type, also in a top-level UNION.
 - **String functions saw a DECIMAL as a float.** MySQL gives string
   functions and LIKE a DECIMAL's text with its scale: LENGTH(1.50) is 4,
   LPAD(amt, 8, '*') of 1.50 is '****1.50', MD5(amt) hashes '1.50' and
@@ -1656,6 +1676,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `CREATE VIEW v AS (SELECT ...)` and `CREATE VIEW v AS WITH c AS (...)
+  SELECT ...` (non-recursive CTEs are inlined as derived tables), and
+  `WITH RECURSIVE ... UPDATE` / `... DELETE` (the CTEs are materialized
+  first). Metabase's migrations need all three.
 - Index comments: `KEY k (a) COMMENT '...'`, `CREATE INDEX ... COMMENT`
   and `ALTER TABLE ... ADD INDEX/UNIQUE ... COMMENT` are stored with the
   index (`IndexDef.Comment`) and shown by SHOW CREATE TABLE,

@@ -68,6 +68,13 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 				return
 			}
 		}
+		if u, isSetOp := ref.SubqueryStmt.(*query.UnionStmt); isSetOp && ref.Subquery == nil {
+			if src, ok := db.setOpResultSource(u, ctes); ok {
+				src.name, src.alias = ref.Alias, ref.Alias
+				sources = append(sources, src)
+				return
+			}
+		}
 		if ref.Subquery != nil || ref.SubqueryStmt != nil || ref.Name == "" {
 			unknown = true
 			return
@@ -235,6 +242,18 @@ func declaredHint(sqlType string) string {
 		return fmt.Sprintf("DECIMAL(%d,%d)", p, s)
 	case "DATETIME", "TIMESTAMP", "TIME":
 		return upper
+	case "BIT":
+		// Sent as MySQL's BIT type with the value's bytes (b'1' is
+		// "\x01"): JDBC reads BIT(1) as a Boolean. As an integer 0 it was
+		// truthy to Clojure, so Metabase took every user created through
+		// its API for a superuser and made them an administrator.
+		bits := int64(1)
+		if open, end := strings.IndexByte(upper, '('), strings.IndexByte(upper, ')'); open > 0 && end > open {
+			if n, err := strconv.ParseInt(strings.TrimSpace(upper[open+1:end]), 10, 64); err == nil && n >= 1 && n <= 64 {
+				bits = n
+			}
+		}
+		return fmt.Sprintf("BIT(%d)", bits)
 	case "TINYINT", "BOOL", "BOOLEAN", "SMALLINT", "MEDIUMINT", "INT", "INTEGER":
 		// MySQL sends INT columns as LONG (and so on): with LONGLONG,
 		// clients that read BIGINT as strings (mysql2's bigNumberStrings,
@@ -287,6 +306,13 @@ func valueFitsHint(v interface{}, hint string) bool {
 		case int:
 			return int64(x) >= r[0] && int64(x) <= r[1]
 		case bool:
+			return true
+		}
+		return false
+	}
+	if hint == "BIT" {
+		switch v.(type) {
+		case int64, int, bool:
 			return true
 		}
 		return false
@@ -716,6 +742,62 @@ var jsonResultFunctions = map[string]bool{
 // derivedResultSource returns the columns of a derived table or CTE body
 // with their declared types; ok is false when its columns cannot be named
 // without running it (a * in its select list).
+// setOpResultSource types the columns of a derived set operation
+// (`SELECT * FROM (SELECT ... UNION ALL SELECT ...) x`, Metabase's search):
+// names come from the first branch, and a column gets the declared type
+// its branches share, a NULL branch matching any type, as MySQL types the
+// union. Its DATETIME columns were sent as strings, which Metabase's
+// search could not compare (500).
+func (db *DB) setOpResultSource(u *query.UnionStmt, ctes map[string]resultSource) (resultSource, bool) {
+	src, _, ok := db.setOpBranchTypes(u, ctes)
+	return src, ok
+}
+
+// setOpBranchTypes returns the source of a set operation operand and which
+// of its columns are NULL in every branch.
+func (db *DB) setOpBranchTypes(stmt query.Statement, ctes map[string]resultSource) (resultSource, []bool, bool) {
+	switch s := stmt.(type) {
+	case *query.SelectStmt:
+		src, ok := db.derivedResultSource(s, ctes)
+		if !ok {
+			return resultSource{}, nil, false
+		}
+		nulls := make([]bool, len(s.Columns))
+		for i, expr := range s.Columns {
+			if a, isAlias := expr.(*query.AliasExpr); isAlias {
+				expr = a.Expr
+			}
+			_, nulls[i] = expr.(*query.NullLiteral)
+		}
+		return src, nulls, true
+	case *query.UnionStmt:
+		left, leftNulls, ok := db.setOpBranchTypes(s.Left, ctes)
+		if !ok {
+			return resultSource{}, nil, false
+		}
+		right, rightNulls, ok := db.setOpBranchTypes(s.Right, ctes)
+		if !ok || len(right.types) != len(left.types) {
+			return resultSource{}, nil, false
+		}
+		types := make([]string, len(left.types))
+		nulls := make([]bool, len(left.types))
+		for i := range types {
+			switch {
+			case leftNulls[i] && rightNulls[i]:
+				nulls[i] = true
+			case leftNulls[i]:
+				types[i] = right.types[i]
+			case rightNulls[i]:
+				types[i] = left.types[i]
+			case left.types[i] == right.types[i]:
+				types[i] = left.types[i]
+			}
+		}
+		return resultSource{cols: left.cols, types: types}, nulls, true
+	}
+	return resultSource{}, nil, false
+}
+
 func (db *DB) derivedResultSource(sel *query.SelectStmt, ctes map[string]resultSource) (resultSource, bool) {
 	names := make([]string, len(sel.Columns))
 	for i, expr := range sel.Columns {

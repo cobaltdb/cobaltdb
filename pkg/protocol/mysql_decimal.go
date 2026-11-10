@@ -31,10 +31,21 @@ func decimalPrecisionScale(sqlType string) (precision, scale int) {
 }
 
 // decimalScales returns each column's scale when it is NEWDECIMAL, -1
-// otherwise (nil when no column is).
+// otherwise (nil when no column is). A BIT column is marked by
+// bitWidthScale (below -1), so formatDecimals writes its values as bytes.
 func decimalScales(defs []mysqlColumnDefinition) []int {
 	var scales []int
 	for i, def := range defs {
+		if def.typ == MySQLTypeBit {
+			if scales == nil {
+				scales = make([]int, len(defs))
+				for j := range scales {
+					scales[j] = -1
+				}
+			}
+			scales[i] = bitWidthScale(int(def.length))
+			continue
+		}
 		if def.typ != MySQLTypeNewDecimal {
 			continue
 		}
@@ -49,10 +60,61 @@ func decimalScales(defs []mysqlColumnDefinition) []int {
 	return scales
 }
 
+// bitWidthScale marks a BIT(bits) column in a scales slice: -1 minus its
+// width in bytes.
+func bitWidthScale(bits int) int {
+	if bits < 1 {
+		bits = 1
+	}
+	return -1 - (bits+7)/8
+}
+
+// bitColumnBits reads BIT(n); MySQL's default is BIT(1).
+func bitColumnBits(sqlType string) int {
+	_, args, ok := strings.Cut(sqlType, "(")
+	if !ok {
+		return 1
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(args), ")")))
+	if err != nil || n < 1 || n > 64 {
+		return 1
+	}
+	return n
+}
+
+// bitBytes writes a BIT value as MySQL sends it: big-endian, width bytes.
+func bitBytes(v interface{}, width int) (string, bool) {
+	var u uint64
+	switch x := v.(type) {
+	case int64:
+		u = uint64(x) // #nosec G115 -- BIT values are bit patterns
+	case int:
+		u = uint64(x) // #nosec G115 -- BIT values are bit patterns
+	case bool:
+		if x {
+			u = 1
+		}
+	default:
+		return "", false
+	}
+	b := make([]byte, width)
+	for i := width - 1; i >= 0; i-- {
+		b[i] = byte(u)
+		u >>= 8
+	}
+	return string(b), true
+}
+
 // formatDecimals writes the NEWDECIMAL values of row with their column's
-// scale, rounding half away from zero.
+// scale, rounding half away from zero, and BIT values as bytes.
 func formatDecimals(row []interface{}, scales []int) {
 	for i, scale := range scales {
+		if scale < -1 && i < len(row) && row[i] != nil {
+			if text, ok := bitBytes(row[i], -1-scale); ok {
+				row[i] = text
+			}
+			continue
+		}
 		if scale < 0 || i >= len(row) || row[i] == nil {
 			continue
 		}

@@ -640,7 +640,7 @@ func (c *Catalog) commitTransaction(durable *func() error) error {
 						}
 						if !bytes.Equal(originalValue, currentValue) {
 							c.commitMu[shard].Unlock()
-							return txn.ErrConflict
+							return readConflictError(wk.TreeName)
 						}
 					}
 				}
@@ -861,7 +861,7 @@ func (c *Catalog) applyCommittedBatchWrites(
 				return err
 			}
 			if !bytes.Equal(originalValue, currentValue) {
-				return txn.ErrConflict
+				return readConflictError(wk.TreeName)
 			}
 		}
 	}
@@ -2941,4 +2941,11 @@ func (c *Catalog) noteSchemaChange(table string) {
 	if ts := c.getCurrentTxn(); ts != nil && ts.hasWriteSchemaSeq {
 		ts.writeSchemaSeq = seq
 	}
+}
+
+// readConflictError is the COMMIT failure for a row this transaction read
+// (a read-modify-write or a locking read) that another transaction changed
+// since; it names the table, which the bare ErrConflict did not.
+func readConflictError(treeName string) error {
+	return fmt.Errorf("%w: a row of %s this transaction read was changed by another transaction", txn.ErrConflict, logicalTreeName(treeName))
 }

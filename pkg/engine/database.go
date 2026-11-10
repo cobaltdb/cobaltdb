@@ -1533,13 +1533,31 @@ func (db *DB) executeUnionOnce(ctx context.Context, stmt *query.UnionStmt, args 
 
 	// A column keeps the declared type both sides agree on (a JSON
 	// extraction stays one, so its strings are sent quoted).
+	// A side whose column is NULL in every branch takes the other's type,
+	// as in MySQL (SELECT ts ... UNION ALL SELECT NULL stays DATETIME).
 	var declTypes []string
+	typeAt := func(r *Rows, i int) string {
+		if i < len(r.declTypes) {
+			return r.declTypes[i]
+		}
+		return ""
+	}
 	for i := range columns {
-		if i < len(leftRows.declTypes) && i < len(rightRows.declTypes) && leftRows.declTypes[i] == rightRows.declTypes[i] {
+		l, r := typeAt(leftRows, i), typeAt(rightRows, i)
+		t := ""
+		switch {
+		case l == r:
+			t = l
+		case setOpColumnIsNull(stmt.Left, i):
+			t = r
+		case setOpColumnIsNull(stmt.Right, i):
+			t = l
+		}
+		if t != "" {
 			if declTypes == nil {
 				declTypes = make([]string, len(columns))
 			}
-			declTypes[i] = leftRows.declTypes[i]
+			declTypes[i] = t
 		}
 	}
 	return &Rows{
@@ -1548,6 +1566,26 @@ func (db *DB) executeUnionOnce(ctx context.Context, stmt *query.UnionStmt, args 
 		rows:      combined,
 		pos:       0,
 	}, nil
+}
+
+// setOpColumnIsNull reports whether column i of a set operation operand is
+// the NULL literal in every branch.
+func setOpColumnIsNull(stmt query.Statement, i int) bool {
+	switch s := stmt.(type) {
+	case *query.SelectStmt:
+		if i >= len(s.Columns) {
+			return false
+		}
+		expr := s.Columns[i]
+		if a, ok := expr.(*query.AliasExpr); ok {
+			expr = a.Expr
+		}
+		_, isNull := expr.(*query.NullLiteral)
+		return isNull
+	case *query.UnionStmt:
+		return setOpColumnIsNull(s.Left, i) && setOpColumnIsNull(s.Right, i)
+	}
+	return false
 }
 
 // evalSetOpNumeric evaluates a set operation's LIMIT/OFFSET expression. It

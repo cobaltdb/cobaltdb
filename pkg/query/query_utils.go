@@ -306,6 +306,21 @@ func ExtractTablesFromQuery(stmt *SelectStmt) []string {
 // USING sources and the queries of CTAS and CREATE VIEW. The statement's own
 // write target is not included unless it is also read through a subquery, and
 // the names of its own CTEs are excluded (they are not tables).
+// withCTEReads adds the tables a statement's WITH RECURSIVE CTEs read and
+// notes their names, which are not tables.
+func withCTEReads(with *SelectStmtWithCTE, tables, cteNames map[string]bool) {
+	if with == nil {
+		return
+	}
+	for _, cte := range with.CTEs {
+		if cte == nil {
+			continue
+		}
+		cteNames[strings.ToLower(cte.Name)] = true
+		collectTablesFromStatement(cte.Query, tables)
+	}
+}
+
 func TablesReadBy(stmt Statement) []string {
 	tables := make(map[string]bool)
 	cteNames := make(map[string]bool)
@@ -337,6 +352,7 @@ func TablesReadBy(stmt Statement) []string {
 			collectTablesFromExpr(r, tables)
 		}
 	case *UpdateStmt:
+		withCTEReads(s.With, tables, cteNames)
 		collectTablesFromTableRef(s.From, tables)
 		for _, j := range s.Joins {
 			if j != nil {
@@ -357,6 +373,7 @@ func TablesReadBy(stmt Statement) []string {
 			collectTablesFromExpr(ob.Expr, tables)
 		}
 	case *DeleteStmt:
+		withCTEReads(s.With, tables, cteNames)
 		for _, ref := range s.Using {
 			collectTablesFromTableRef(ref, tables)
 		}

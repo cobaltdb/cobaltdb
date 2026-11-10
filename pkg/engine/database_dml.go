@@ -746,6 +746,10 @@ func (db *DB) limitedDMLWhere(ctx context.Context, table, alias string, where qu
 // into one restricted to the picked rows; other statements are returned
 // unchanged. ORDER BY without LIMIT does not change which rows match.
 func (db *DB) resolveDMLOrderLimit(ctx context.Context, stmt query.Statement, args []interface{}) (query.Statement, error) {
+	stmt, err := db.materializeWith(ctx, stmt, args)
+	if err != nil {
+		return nil, err
+	}
 	switch s := stmt.(type) {
 	case *query.UpdateStmt:
 		if s.Limit == nil {
@@ -810,4 +814,87 @@ func (db *DB) resolveInsertCTE(ctx context.Context, stmt *query.InsertStmt, args
 	cp.WithSelect = nil
 	cp.Values = values
 	return &cp, nil
+}
+
+// materializeWith runs the WITH RECURSIVE CTEs of an UPDATE or DELETE
+// (Metabase's migration: `WITH RECURSIVE Ancestors (...) AS (...) UPDATE
+// collection JOIN Ancestors ...`, refused before) and returns a copy of the
+// statement whose references to them read their materialized rows. Each
+// CTE runs as `WITH RECURSIVE <CTEs up to it> SELECT * FROM cte` through
+// the catalog's CTE execution; its rows become a derived table of literal
+// rows (balancedUnionAll). A statement without CTEs is returned as is.
+func (db *DB) materializeWith(ctx context.Context, stmt query.Statement, args []interface{}) (query.Statement, error) {
+	var with *query.SelectStmtWithCTE
+	switch s := stmt.(type) {
+	case *query.UpdateStmt:
+		with = s.With
+	case *query.DeleteStmt:
+		with = s.With
+	}
+	if with == nil || len(with.CTEs) == 0 {
+		return stmt, nil
+	}
+	cp := query.CloneStatement(stmt)
+	switch s := cp.(type) {
+	case *query.UpdateStmt:
+		s.With = nil
+	case *query.DeleteStmt:
+		s.With = nil
+	}
+	defs := make([]*query.CTEDef, 0, len(with.CTEs))
+	for i, cte := range with.CTEs {
+		run := &query.SelectStmtWithCTE{
+			CTEs:        with.CTEs[:i+1],
+			IsRecursive: with.IsRecursive,
+			Select: &query.SelectStmt{
+				Columns: []query.Expression{&query.StarExpr{}},
+				From:    &query.TableRef{Name: cte.Name},
+			},
+		}
+		cols, rows, err := db.catalog.ExecuteCTEWithContext(ctx, run, args)
+		if err != nil {
+			return nil, fmt.Errorf("CTE %s: %w", cte.Name, err)
+		}
+		defs = append(defs, &query.CTEDef{Name: cte.Name, Query: literalRowsQuery(cols, rows)})
+	}
+	if err := query.InlineCTEs(cp, defs); err != nil {
+		return nil, err
+	}
+	return cp, nil
+}
+
+// literalRowsQuery returns a query producing rows under cols: no rows is
+// a SELECT of NULLs with a false WHERE.
+func literalRowsQuery(cols []string, rows [][]interface{}) query.Statement {
+	row := func(values []interface{}) *query.SelectStmt {
+		sel := &query.SelectStmt{Columns: make([]query.Expression, len(cols))}
+		for i, name := range cols {
+			var v interface{}
+			if i < len(values) {
+				v = values[i]
+			}
+			sel.Columns[i] = &query.AliasExpr{Expr: valueToLiteralExpr(v), Alias: name}
+		}
+		return sel
+	}
+	if len(rows) == 0 {
+		empty := row(nil)
+		empty.Where = &query.BooleanLiteral{Value: false}
+		return empty
+	}
+	selects := make([]query.Statement, len(rows))
+	for i, r := range rows {
+		selects[i] = row(r)
+	}
+	return balancedUnionAll(selects)
+}
+
+// balancedUnionAll joins statements with UNION ALL as a balanced tree, so
+// evaluating it recurses log(n) deep rather than n.
+func balancedUnionAll(stmts []query.Statement) query.Statement {
+	if len(stmts) == 1 {
+		return stmts[0]
+	}
+	mid := len(stmts) / 2
+	return &query.UnionStmt{Left: balancedUnionAll(stmts[:mid]), Right: balancedUnionAll(stmts[mid:]), All: true}
 }
