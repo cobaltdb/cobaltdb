@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Composite primary key lookups.** Equalities on the leading columns of a
+  composite primary key read one row (all columns given) or a key range of
+  the table (a prefix); both read the whole table before. Laravel's
+  taggables pivot, PRIMARY KEY (tag_id, taggable_id, taggable_type): a
+  join through `tag_id = ?` took 261 ms at 100,000 rows, 23 ms now
+  (`compositePKKeys`).
+
 - **Tenant-scoped queries use their indexes; ORDER BY is stable.** With an
   index (company_id, created_at):
   - a primary key equality or IN list wins over other conjuncts

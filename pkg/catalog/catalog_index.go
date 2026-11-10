@@ -484,6 +484,11 @@ func (c *Catalog) indexKeysForWhereFrom(tableName string, where query.Expression
 			return keys, ok, complete, err
 		}
 	}
+	// Equalities on leading columns of a composite primary key: one row
+	// or a key range of the table (catalog_index_composite.go).
+	if keys, ok, err := c.compositePKKeys(tableName, where, args); ok || err != nil {
+		return keys, ok, ok, err
+	}
 	// Equalities on two or more leading columns of a composite index use
 	// the whole prefix (catalog_index_composite.go).
 	if keys, ok, err := c.compositePrefixKeys(tableName, where, args); ok || err != nil {

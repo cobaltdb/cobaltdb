@@ -1289,7 +1289,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   served first, with the whole prefix (`compositePrefixIndex` /
   `compositePrefixLookup`, `catalog_index_composite.go`; EXPLAIN reports
   it); a primary key equality or IN list wins over every other conjunct
-  (`primaryKeyConjunct`); equalities on leading columns plus a string range
+  (`primaryKeyConjunct`); equalities on leading columns of a composite
+  primary key read one row or a table key range (`compositePKKeys`);
+  equalities on leading columns plus a string range
   on the next one read that range (`compositeRangeKeys`), and an ORDER BY of
   the next column with LIMIT walks it in order
   (`compositeOrderedCandidates`, `catalog_order_composite.go`; candidates

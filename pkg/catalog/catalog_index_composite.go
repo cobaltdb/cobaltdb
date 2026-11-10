@@ -326,3 +326,57 @@ func (c *Catalog) whereEqualities(tableName string, where query.Expression, args
 	}
 	return eqs
 }
+
+// compositePKKeys serves equalities on leading columns of a composite
+// primary key. Rows are keyed by the joined key components, so the whole
+// key is one row and a prefix is a key range of the table tree; neither
+// was used: `tag_id = ?` on PRIMARY KEY (tag_id, taggable_id,
+// taggable_type) read all the table's rows, and so did a lookup by the
+// whole key. The keys include the transaction's own rows in the range.
+func (c *Catalog) compositePKKeys(tableName string, where query.Expression, args []interface{}) ([]string, bool, error) {
+	table := c.tables[tableName]
+	if table == nil || where == nil || len(table.PrimaryKey) < 2 || table.Partition != nil {
+		return nil, false, nil
+	}
+	eqs := c.whereEqualities(tableName, where, args)
+	if len(eqs) == 0 {
+		return nil, false, nil
+	}
+	parts := make([]string, 0, len(table.PrimaryKey))
+	for _, pkCol := range table.PrimaryKey {
+		eq, fixed := eqs[strings.ToLower(pkCol)]
+		if !fixed || eq.isNull || !pkServesColumn(table, pkCol) {
+			break
+		}
+		part, ok := formatKeyComponent(eq.value)
+		if !ok {
+			return nil, false, nil
+		}
+		parts = append(parts, escapeNULs(part))
+	}
+	if len(parts) == 0 {
+		return nil, false, nil
+	}
+	key := strings.Join(parts, compositeKeySep)
+	if len(parts) == len(table.PrimaryKey) {
+		return []string{key}, true, nil // the row, if it exists
+	}
+	tree, ok := c.tableTreeForRead(tableName, c.tableTrees[tableName]).(interface {
+		KeysInRange(start, end []byte, limit int) ([]string, bool, error)
+		Size() int
+	})
+	if !ok {
+		return nil, false, nil
+	}
+	start, end := key+compositeKeySep, key+compositeKeySep+"\xff"
+	keys, complete, err := tree.KeysInRange([]byte(start), []byte(end), tree.Size()/4)
+	if err != nil || !complete {
+		return nil, false, err // a quarter of the table or more: scan
+	}
+	if ts := c.getCurrentTxn(); ts != nil && len(ts.pendingWrites) > 0 {
+		if own := ts.pendingTreeRangeKeys(tableName, []byte(start), []byte(end)); len(own) > 0 {
+			keys = append(append([]string(nil), keys...), own...)
+		}
+	}
+	return sortedUniqueKeys(keys), true, nil
+}
