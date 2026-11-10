@@ -3046,9 +3046,9 @@ func evalFunctionCallValue(funcName string, evalArgs []interface{}) (interface{}
 		// multibyte runes into invalid UTF-8.
 		if len(evalArgs) >= 3 && evalArgs[2] != nil {
 			length, _ := toFloat64(evalArgs[2])
-			return runeSubstr(str, int(start), true, int(length)), nil
+			return runeSubstr(str, clampSigned(math.Round(start), len(str)), true, clampSigned(math.Round(length), len(str))), nil
 		}
-		return runeSubstr(str, int(start), false, 0), nil
+		return runeSubstr(str, clampSigned(math.Round(start), len(str)), false, 0), nil
 	case "REPLACE":
 		if len(evalArgs) < 3 || evalArgs[0] == nil || evalArgs[1] == nil || evalArgs[2] == nil {
 			return nil, nil
@@ -3193,7 +3193,7 @@ func evalFunctionCallValue(funcName string, evalArgs []interface{}) (interface{}
 			}
 			n, err := boundedStringSizeArg(evalArgs[1], "REPEAT", maxCount)
 			if err != nil {
-				return nil, err
+				return nil, nil // past the size limit: NULL, as MySQL past max_allowed_packet
 			}
 			if n <= 0 {
 				return "", nil

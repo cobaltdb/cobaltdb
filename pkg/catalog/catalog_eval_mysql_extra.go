@@ -228,6 +228,13 @@ var mysqlExtraHandlers = map[string]func([]interface{}) (interface{}, error){
 		return args[1], nil
 	},
 	"BENCHMARK": func(args []interface{}) (interface{}, error) {
+		// NULL for a NULL or negative count, as in MySQL.
+		if len(args) < 1 || args[0] == nil {
+			return nil, nil
+		}
+		if n, ok := toFloat64(args[0]); !ok || n < 0 {
+			return nil, nil
+		}
 		return int64(0), nil
 	},
 	"CURRENT_ROLE": func(args []interface{}) (interface{}, error) {

@@ -17,6 +17,33 @@ type funcResult struct {
 	err error
 }
 
+// clampSigned converts n to an int within [-(limit+1), limit+1], so huge
+// positions and lengths do not overflow.
+func clampSigned(n float64, limit int) int {
+	switch {
+	case math.IsNaN(n):
+		return 0
+	case n > float64(limit+1):
+		return limit + 1
+	case n < -float64(limit+1):
+		return -(limit + 1)
+	}
+	return int(n)
+}
+
+// clampLength converts a length argument to an int no larger than
+// limit+1, so a huge value (18446744073709551615) means "everything"
+// rather than overflowing to a negative int.
+func clampLength(n float64, limit int) int {
+	if math.IsNaN(n) || n <= 0 {
+		return 0
+	}
+	if n > float64(limit+1) {
+		return limit + 1
+	}
+	return int(n)
+}
+
 func boundedStringSizeArg(arg interface{}, functionName string, max int) (int, error) {
 	n, ok := toFloat64(arg)
 	if !ok || n <= 0 {
@@ -165,11 +192,11 @@ func runeSubstr(str string, start int, hasLen bool, length int) string {
 	var startIdx int
 	if start < 0 {
 		startIdx = n + start
+		if startIdx < 0 {
+			return "" // MySQL: SUBSTRING('ab', -3) is '' (it gave 'ab')
+		}
 	} else {
 		startIdx = start - 1
-	}
-	if startIdx < 0 {
-		startIdx = 0
 	}
 	if startIdx >= n {
 		return ""
@@ -198,12 +225,13 @@ func evalStringSubstr(evalArgs []interface{}) funcResult {
 		return funcResult{nil, nil}
 	}
 	str, _ := argString(evalArgs, 0)
-	start, _ := toFloat64(evalArgs[1])
+	start, _ := toFloat64(arithmeticOperand(evalArgs[1]))
+	limit := len(str) // runes <= bytes
 	if len(evalArgs) >= 3 {
-		length, _ := toFloat64(evalArgs[2])
-		return funcResult{runeSubstr(str, int(start), true, int(length)), nil}
+		length, _ := toFloat64(arithmeticOperand(evalArgs[2]))
+		return funcResult{runeSubstr(str, clampSigned(math.Round(start), limit), true, clampSigned(math.Round(length), limit)), nil}
 	}
-	return funcResult{runeSubstr(str, int(start), false, 0), nil}
+	return funcResult{runeSubstr(str, clampSigned(math.Round(start), limit), false, 0), nil}
 }
 
 func evalStringConcat(evalArgs []interface{}) funcResult {
@@ -298,11 +326,16 @@ func evalStringLocate(evalArgs []interface{}) funcResult {
 	runes := []rune(haystack)
 	start := 0
 	if len(evalArgs) >= 3 {
-		if f, ok := toFloat64(evalArgs[2]); ok {
-			start = int(f) - 1
-			if start < 0 {
-				start = 0
+		if evalArgs[2] == nil {
+			return funcResult{nil, nil}
+		}
+		if f, ok := toFloat64(arithmeticOperand(evalArgs[2])); ok {
+			// MySQL: a position below 1 finds nothing (it searched from
+			// the start).
+			if f < 1 {
+				return funcResult{float64(0), nil}
 			}
+			start = clampSigned(f, len(runes)) - 1
 		}
 	}
 	if start > len(runes) {
@@ -328,23 +361,44 @@ func evalStringSubstringIndex(evalArgs []interface{}) funcResult {
 	}
 	str, _ := argString(evalArgs, 0)
 	delim, _ := argString(evalArgs, 1)
-	cf, _ := toFloat64(evalArgs[2])
-	count := int(cf)
-	if delim == "" || count == 0 {
+	cf, _ := toFloat64(arithmeticOperand(evalArgs[2]))
+	cf = math.Round(cf) // MySQL rounds the count (1.6 is 2)
+	if delim == "" || cf == 0 {
 		return funcResult{"", nil}
 	}
-	parts := strings.Split(str, delim)
-	if count > 0 {
-		if count >= len(parts) {
-			return funcResult{str, nil}
-		}
-		return funcResult{strings.Join(parts[:count], delim), nil}
+	// Clamp before converting: a count past int64 (9223372036854775807,
+	// 18446744073709551615) overflowed to a negative int and sliced out of
+	// range.
+	limit := float64(len(str) + 1)
+	if cf > limit {
+		cf = limit
+	} else if cf < -limit {
+		cf = -limit
 	}
-	count = -count
-	if count >= len(parts) {
+	count := int(cf)
+	if count > 0 {
+		// The count-th occurrence from the left, non-overlapping.
+		pos := 0
+		for i := 0; i < count; i++ {
+			j := strings.Index(str[pos:], delim)
+			if j < 0 {
+				return funcResult{str, nil}
+			}
+			if i == count-1 {
+				return funcResult{str[:pos+j], nil}
+			}
+			pos += j + len(delim)
+		}
 		return funcResult{str, nil}
 	}
-	return funcResult{strings.Join(parts[len(parts)-count:], delim), nil}
+	// Occurrences are found left to right without overlapping and counted
+	// from the end (MySQL 8.4 with utf8mb4: SUBSTRING_INDEX('aaaaaaaaa1',
+	// 'aa', -1) is 'a1').
+	parts := strings.Split(str, delim)
+	if -count >= len(parts) {
+		return funcResult{str, nil}
+	}
+	return funcResult{strings.Join(parts[len(parts)+count:], delim), nil}
 }
 
 // evalStringAscii implements ASCII(str): the numeric code of the first byte, 0
@@ -706,9 +760,12 @@ func evalStringRepeat(evalArgs []interface{}) funcResult {
 	if len(str) > 0 {
 		maxCount = maxStringResultLen / len(str)
 	}
+	if evalArgs[1] == nil {
+		return funcResult{nil, nil}
+	}
 	count, err := boundedStringSizeArg(evalArgs[1], "REPEAT", maxCount)
 	if err != nil {
-		return funcResult{nil, err}
+		return funcResult{nil, nil} // past the size limit: NULL, as MySQL past max_allowed_packet
 	}
 	if count <= 0 {
 		return funcResult{"", nil}
@@ -720,12 +777,12 @@ func evalStringLeft(evalArgs []interface{}) funcResult {
 	if len(evalArgs) < 2 {
 		return funcResult{nil, fmt.Errorf("LEFT requires 2 arguments")}
 	}
-	if evalArgs[0] == nil {
-		return funcResult{nil, nil}
+	if evalArgs[0] == nil || evalArgs[1] == nil {
+		return funcResult{nil, nil} // LEFT('hello', NULL) is NULL
 	}
 	str := ValueToStringKey(evalArgs[0])
-	n, _ := toFloat64(evalArgs[1])
-	ni := int(n)
+	n, _ := toFloat64(arithmeticOperand(evalArgs[1]))
+	ni := clampLength(n, len(str))
 	if ni <= 0 {
 		return funcResult{"", nil}
 	}
@@ -742,12 +799,12 @@ func evalStringRight(evalArgs []interface{}) funcResult {
 	if len(evalArgs) < 2 {
 		return funcResult{nil, fmt.Errorf("RIGHT requires 2 arguments")}
 	}
-	if evalArgs[0] == nil {
-		return funcResult{nil, nil}
+	if evalArgs[0] == nil || evalArgs[1] == nil {
+		return funcResult{nil, nil} // RIGHT('hello', NULL) is NULL
 	}
 	str := ValueToStringKey(evalArgs[0])
-	n, _ := toFloat64(evalArgs[1])
-	ni := int(n)
+	n, _ := toFloat64(arithmeticOperand(evalArgs[1]))
+	ni := clampLength(n, len(str))
 	if ni <= 0 {
 		return funcResult{"", nil}
 	}
@@ -768,9 +825,15 @@ func evalStringLPad(evalArgs []interface{}) funcResult {
 	}
 	str := ValueToStringKey(evalArgs[0])
 	pad := ValueToStringKey(evalArgs[2])
+	if evalArgs[1] == nil || evalArgs[2] == nil {
+		return funcResult{nil, nil}
+	}
+	if n, ok := toFloat64(arithmeticOperand(evalArgs[1])); ok && n < 0 {
+		return funcResult{nil, nil} // MySQL: a negative length is NULL
+	}
 	ti, err := boundedStringSizeArg(evalArgs[1], "LPAD", maxStringResultLen)
 	if err != nil {
-		return funcResult{nil, err}
+		return funcResult{nil, nil} // past the size limit: NULL, as MySQL past max_allowed_packet
 	}
 	if ti <= 0 {
 		return funcResult{"", nil}
@@ -808,9 +871,15 @@ func evalStringRPad(evalArgs []interface{}) funcResult {
 	}
 	str := ValueToStringKey(evalArgs[0])
 	pad := ValueToStringKey(evalArgs[2])
+	if evalArgs[1] == nil || evalArgs[2] == nil {
+		return funcResult{nil, nil}
+	}
+	if n, ok := toFloat64(arithmeticOperand(evalArgs[1])); ok && n < 0 {
+		return funcResult{nil, nil} // MySQL: a negative length is NULL
+	}
 	ti, err := boundedStringSizeArg(evalArgs[1], "RPAD", maxStringResultLen)
 	if err != nil {
-		return funcResult{nil, err}
+		return funcResult{nil, nil} // past the size limit: NULL, as MySQL past max_allowed_packet
 	}
 	if ti <= 0 {
 		return funcResult{"", nil}

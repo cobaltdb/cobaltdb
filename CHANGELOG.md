@@ -9,6 +9,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **An index named like a table no longer corrupts the table.** An index
+  whose catalog name equals a table's name (an unnamed UNIQUE on column
+  `zz` of table `zz`, `CREATE INDEX k ON k (...)`) shared the table's
+  entry in the transaction's tree cache, so COMMIT wrote the index entries
+  into the table's tree and every later read of the table failed with
+  "failed to decode row". Index trees now have their own cache keys
+  (`indexCacheKey`). Found running MySQL's mysql-test/t/insert. A table
+  damaged this way by an earlier version keeps the stray entries and still
+  fails to read; it has to be recreated from a backup.
+- **String functions from MySQL's func_str tests:**
+  - `SUBSTRING_INDEX` with a count past BIGINT (9223372036854775807,
+    18446744073709551615) crashed the query with "slice bounds out of
+    range"; counts are clamped and rounded (1.6 is 2), as in MySQL;
+  - LEFT/RIGHT/SUBSTRING/LOCATE clamp huge positions and lengths instead
+    of overflowing, `SUBSTRING('ab', -3)` is '', `LOCATE` with a position
+    below 1 is 0, and LEFT/RIGHT/LPAD/RPAD with a NULL length are NULL;
+  - REPEAT, LPAD, RPAD and SPACE past the result size limit return NULL
+    (MySQL's answer past max_allowed_packet) instead of an error, and a
+    negative LPAD/RPAD length is NULL;
+  - `UNHEX` of an odd-length string pads a leading 0 (`UNHEX('123')` is
+    0x0123); `BENCHMARK` of a NULL or negative count is NULL;
+  - `a SOUNDS LIKE b` and the `ROW(a, b, ...)` constructor parse.
 - **Compound INTERVAL units and more date forms** (from MySQL's
   mysql-test/t/func_time and type_decimal):
   - `INTERVAL '1:30' HOUR_MINUTE`, `'1 2' YEAR_MONTH`, `'1 1:1:1'

@@ -637,7 +637,7 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 			cache(pt.name, pt.tree)
 		}
 		for _, idx := range snap.indexes {
-			cache(idx.name, idx.tree)
+			cache(indexCacheKey(idx.name), idx.tree)
 		}
 	}
 

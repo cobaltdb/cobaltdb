@@ -94,7 +94,7 @@ var mysqlCompatHandlers = map[string]functionHandler{
 		}
 		n, err := boundedStringSizeArg(args[0], "SPACE", maxStringResultLen)
 		if err != nil {
-			return nil, err
+			return nil, nil // past the size limit: NULL, as MySQL past max_allowed_packet
 		}
 		if n <= 0 {
 			return "", nil
@@ -173,7 +173,11 @@ var mysqlCompatHandlers = map[string]functionHandler{
 		if len(args) < 1 || args[0] == nil {
 			return nil, nil
 		}
-		b, err := hex.DecodeString(ValueToStringKey(args[0]))
+		h := ValueToStringKey(args[0])
+		if len(h)%2 == 1 {
+			h = "0" + h // MySQL: UNHEX('123') is 0x0123
+		}
+		b, err := hex.DecodeString(h)
 		if err != nil {
 			// MySQL returns NULL for non-hex input rather than erroring.
 			return nil, nil

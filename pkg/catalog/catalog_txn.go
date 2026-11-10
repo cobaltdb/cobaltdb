@@ -754,12 +754,12 @@ func (c *Catalog) commitTransaction(durable *func() error) error {
 				}
 				indexTrees := make(map[string]btree.TreeStore, len(idxPuts)+len(idxDels))
 				for name := range idxPuts {
-					if tree, ok := ts.treeCache[name]; ok && tree != nil {
+					if tree, ok := ts.treeCache[indexCacheKey(name)]; ok && tree != nil {
 						indexTrees[name] = tree
 					}
 				}
 				for name := range idxDels {
-					if tree, ok := ts.treeCache[name]; ok && tree != nil {
+					if tree, ok := ts.treeCache[indexCacheKey(name)]; ok && tree != nil {
 						indexTrees[name] = tree
 					}
 				}
@@ -2573,8 +2573,8 @@ func (c *Catalog) appendPendingWriteTs(ts *catalogTxnState, pw PendingWrite) err
 		ts.treeCache[pw.TreeName] = c.tableTrees[pw.TreeName]
 	}
 	for _, idx := range pw.IndexUpdates {
-		if ts.treeCache[idx.IndexName] == nil {
-			ts.treeCache[idx.IndexName] = c.indexTrees[idx.IndexName]
+		if k := indexCacheKey(idx.IndexName); ts.treeCache[k] == nil {
+			ts.treeCache[k] = c.indexTrees[idx.IndexName]
 		}
 	}
 	return nil
@@ -2858,6 +2858,15 @@ func encodeLogicalWALData(treeName string, key []byte, value []byte) ([]byte, er
 // the first colon, so replay put them into the table's main tree, which
 // partitioned tables do not use, and every committed write to a
 // partitioned table was lost in a crash. Partition names hold no colon.
+// indexCacheKey is an index tree's key in catalogTxnState.treeCache, which
+// also holds table trees by their names: an index named like a table (an
+// unnamed UNIQUE on column zz of table zz, CREATE INDEX t2 ON t2 (...))
+// shared the table's entry, so COMMIT wrote its index entries into the
+// table tree and every later read of the table failed to decode a row.
+func indexCacheKey(name string) string {
+	return "\x00index:" + name
+}
+
 func (c *Catalog) replayTree(tableName, rowKey string) (btree.TreeStore, string, bool) {
 	if t := c.tables[tableName]; t != nil && t.Partition != nil {
 		if i := strings.IndexByte(rowKey, ':'); i > 0 {

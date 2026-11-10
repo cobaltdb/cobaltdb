@@ -6,53 +6,29 @@ import (
 	"testing"
 )
 
+// String functions never allocate past maxStringResultLen. REPEAT, LPAD,
+// RPAD and SPACE answer NULL past it, as MySQL does past
+// max_allowed_packet; ZEROBLOB fails.
 func TestStringAllocationFunctionsRejectUnsafeSizes(t *testing.T) {
-	tests := []struct {
+	nullCases := []struct {
 		name string
-		fn   func() error
+		res  funcResult
 	}{
-		{
-			name: "repeat infinite count",
-			fn: func() error {
-				return evalStringRepeat([]interface{}{"x", math.Inf(1)}).err
-			},
-		},
-		{
-			name: "repeat oversized count",
-			fn: func() error {
-				return evalStringRepeat([]interface{}{"xx", float64(maxStringResultLen)}).err
-			},
-		},
-		{
-			name: "lpad infinite target",
-			fn: func() error {
-				return evalStringLPad([]interface{}{"x", math.Inf(1), "0"}).err
-			},
-		},
-		{
-			name: "rpad NaN target",
-			fn: func() error {
-				return evalStringRPad([]interface{}{"x", math.NaN(), "0"}).err
-			},
-		},
-		{
-			name: "zeroblob infinite size",
-			fn: func() error {
-				_, err := scalarFunctionHandlers["ZEROBLOB"]([]interface{}{math.Inf(1)})
-				return err
-			},
-		},
+		{"repeat infinite count", evalStringRepeat([]interface{}{"x", math.Inf(1)})},
+		{"repeat oversized count", evalStringRepeat([]interface{}{"xx", float64(maxStringResultLen)})},
+		{"lpad infinite target", evalStringLPad([]interface{}{"x", math.Inf(1), "0"})},
+		{"rpad NaN target", evalStringRPad([]interface{}{"x", math.NaN(), "0"})},
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			err := tt.fn()
-			if err == nil {
-				t.Fatal("expected unsafe string allocation size to be rejected")
-			}
-			if !strings.Contains(err.Error(), "exceeds maximum allowed size") {
-				t.Fatalf("expected size limit error, got %v", err)
-			}
-		})
+	for _, tt := range nullCases {
+		if tt.res.err != nil || tt.res.val != nil {
+			t.Errorf("%s: got %v, %v; want NULL", tt.name, tt.res.val, tt.res.err)
+		}
+	}
+	if v, err := scalarFunctionHandlers["SPACE"]([]interface{}{float64(maxStringResultLen) + 1}); err != nil || v != nil {
+		t.Errorf("SPACE past the limit: %v, %v; want NULL", v, err)
+	}
+	_, err := scalarFunctionHandlers["ZEROBLOB"]([]interface{}{math.Inf(1)})
+	if err == nil || !strings.Contains(err.Error(), "exceeds maximum allowed size") {
+		t.Fatalf("ZEROBLOB: expected size limit error, got %v", err)
 	}
 }

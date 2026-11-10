@@ -285,6 +285,19 @@ func (p *Parser) parsePredicateTail(left Expression) (Expression, bool, error) {
 		next, err = p.parseBetweenExpr(left, false)
 	default:
 		switch {
+		case isKeywordIdentifier(p.current(), "SOUNDS") && p.peek().Type == TokenLike:
+			// a SOUNDS LIKE b is SOUNDEX(a) = SOUNDEX(b), as in MySQL.
+			p.advance()
+			p.advance()
+			right, rerr := p.parseBitOr()
+			if rerr != nil {
+				return nil, false, rerr
+			}
+			next = &BinaryExpr{
+				Left:     &FunctionCall{Name: "SOUNDEX", Args: []Expression{left}},
+				Operator: TokenEq,
+				Right:    &FunctionCall{Name: "SOUNDEX", Args: []Expression{right}},
+			}
 		case isKeywordIdentifier(p.current(), "GLOB"):
 			next, err = p.parseGlobExpr(left, false)
 		case isKeywordIdentifier(p.current(), "MEMBER") && p.peek().Type == TokenOf:
@@ -1244,6 +1257,31 @@ func (p *Parser) parseFunctionCall(name string) (Expression, error) {
 	}
 
 	upperName := toUpperFast(name)
+
+	// ROW(a, b, ...) is the row constructor, as (a, b, ...).
+	if upperName == "ROW" {
+		row := &RowExpr{}
+		for {
+			item, err := p.parseExpression()
+			if err != nil {
+				return nil, err
+			}
+			row.Items = append(row.Items, item)
+			if len(row.Items) > maxParserListItems {
+				return nil, fmt.Errorf("row value item count exceeds maximum (%d)", maxParserListItems)
+			}
+			if !p.match(TokenComma) {
+				break
+			}
+		}
+		if _, err := p.expect(TokenRParen); err != nil {
+			return nil, err
+		}
+		if len(row.Items) == 1 {
+			return row.Items[0], nil
+		}
+		return row, nil
+	}
 
 	// EXTRACT(field FROM source) -> the corresponding date-field function.
 	if upperName == "EXTRACT" {
