@@ -12989,8 +12989,8 @@ func TestExprToSQL(t *testing.T) {
 		{"concat", &query.BinaryExpr{Left: &query.Identifier{Name: "a"}, Operator: query.TokenConcat, Right: &query.Identifier{Name: "b"}}, "(a || b)"},
 
 		// Unary expressions
-		{"not", &query.UnaryExpr{Operator: query.TokenNot, Expr: &query.Identifier{Name: "active"}}, "NOT active"},
-		{"minus_unary", &query.UnaryExpr{Operator: query.TokenMinus, Expr: &query.NumberLiteral{Value: 5}}, "-5"},
+		{"not", &query.UnaryExpr{Operator: query.TokenNot, Expr: &query.Identifier{Name: "active"}}, "(NOT active)"},
+		{"minus_unary", &query.UnaryExpr{Operator: query.TokenMinus, Expr: &query.NumberLiteral{Value: 5}}, "-(5)"},
 
 		// Function calls
 		{"function_no_args", &query.FunctionCall{Name: "NOW", Args: []query.Expression{}}, "NOW()"},

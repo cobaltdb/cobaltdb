@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Stored NOT and unary minus keep their precedence.** Stored DEFAULT,
+  CHECK and generated expressions are parsed again on open; NOT was
+  written without parentheses, so `DEFAULT ((NOT (x > 1)) * 2)` read
+  `NOT ((x > 1) * 2)` after a restart, and a minus of a negative number
+  was written `--3`, which reads as a comment. They are written `(NOT x)`
+  and `-(x)` now. Found by a fuzzer that compares stored expressions'
+  values before and after a reopen.
+
 - **utf8mb3 collations keep their names; PRIMARY KEY prefixes are
   kept.** utf8mb3_x (and the old utf8_x, MySQL 8's utf8mb3_x) collations
   were reported as utf8mb4_x. A dump of such a table declared utf8mb4

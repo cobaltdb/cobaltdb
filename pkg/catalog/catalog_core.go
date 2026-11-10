@@ -3359,15 +3359,18 @@ func exprToSQL(expr query.Expression) string {
 		}
 		return fmt.Sprintf("(%s %s %s)", left, op, right)
 	case *query.UnaryExpr:
+		// Parenthesized: the text is parsed again, and `NOT x` inside
+		// `(NOT x) * 1` read NOT (x * 1); `-` of a negative number wrote
+		// `--3`, a comment.
 		val := exprToSQL(e.Expr)
 		if e.Operator == query.TokenNot {
-			return fmt.Sprintf("NOT %s", val)
+			return "(NOT " + val + ")"
 		}
 		if e.Operator == query.TokenMinus {
-			return fmt.Sprintf("-%s", val)
+			return "-(" + val + ")"
 		}
 		if e.Operator == query.TokenBitNot {
-			return fmt.Sprintf("~%s", val)
+			return "~(" + val + ")"
 		}
 		return val
 	case *query.FunctionCall:
