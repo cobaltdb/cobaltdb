@@ -158,6 +158,23 @@ func (c *MySQLClient) processList(full bool) error {
 	sort.Slice(targets, func(i, j int) bool { return targets[i].connID < targets[j].connID })
 
 	columns := []string{"Id", "User", "Host", "db", "Command", "Time", "State", "Info"}
+	return c.sendResultSetFromRows(engine.NewRows(columns, c.processRowsFor(targets, full)))
+}
+
+// processRows is information_schema.PROCESSLIST for this connection: the
+// connections it may see (seesConnection), statements in full.
+func (c *MySQLClient) processRows() [][]interface{} {
+	c.server.mu.Lock()
+	targets := make([]*MySQLClient, 0, len(c.server.sessions))
+	for _, t := range c.server.sessions {
+		targets = append(targets, t)
+	}
+	c.server.mu.Unlock()
+	sort.Slice(targets, func(i, j int) bool { return targets[i].connID < targets[j].connID })
+	return c.processRowsFor(targets, true)
+}
+
+func (c *MySQLClient) processRowsFor(targets []*MySQLClient, full bool) [][]interface{} {
 	var rows [][]interface{}
 	for _, t := range targets {
 		if !c.seesConnection(t) {
@@ -172,10 +189,16 @@ func (c *MySQLClient) processList(full bool) error {
 			}
 			command, state, infoVal = "Query", "executing", info
 		}
+		var db interface{}
+		if t.session != nil {
+			if name := t.session.Database(); name != "" {
+				db = name
+			}
+		}
 		rows = append(rows, []interface{}{
-			int64(t.connID), user, host, nil, command,
+			int64(t.connID), user, host, db, command,
 			int64(time.Since(since) / time.Second), state, infoVal,
 		})
 	}
-	return c.sendResultSetFromRows(engine.NewRows(columns, rows))
+	return rows
 }

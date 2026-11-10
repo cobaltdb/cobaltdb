@@ -38,6 +38,10 @@ type schemaNameStore struct {
 type schemaView struct {
 	name    string
 	visible func(table string) bool // nil: every table
+	// processes lists the server connections the session may see, as
+	// information_schema.PROCESSLIST rows (ID, USER, HOST, DB, COMMAND,
+	// TIME, STATE, INFO); nil: none (embedded use).
+	processes func() [][]interface{}
 }
 
 // BindSchemaView makes name the database name information_schema reports,
@@ -46,8 +50,12 @@ type schemaView struct {
 // empty name keeps DefaultSchemaName; a nil visible lists every table.
 // Servers pass the connected user's privileges, as MySQL lists only the
 // tables a user holds some privilege on.
-func (c *Catalog) BindSchemaView(name string, visible func(table string) bool) func() {
-	if name == "" && visible == nil {
+func (c *Catalog) BindSchemaView(name string, visible func(table string) bool, processes ...func() [][]interface{}) func() {
+	var procs func() [][]interface{}
+	if len(processes) > 0 {
+		procs = processes[0]
+	}
+	if name == "" && visible == nil && procs == nil {
 		return func() {}
 	}
 	if name == "" {
@@ -55,7 +63,7 @@ func (c *Catalog) BindSchemaView(name string, visible func(table string) bool) f
 	}
 	gid := goroutineID()
 	prev, had := c.schemaName.m.Load(gid)
-	c.schemaName.m.Store(gid, schemaView{name: name, visible: visible})
+	c.schemaName.m.Store(gid, schemaView{name: name, visible: visible, processes: procs})
 	return func() {
 		if had {
 			c.schemaName.m.Store(gid, prev)
@@ -162,7 +170,7 @@ var informationSchemaTableNames = []string{
 	"character_sets", "check_constraints", "collation_character_set_applicability", "collations",
 	"column_statistics", "columns", "engines", "events", "files", "global_status", "global_variables",
 	"key_column_usage", "keywords",
-	"parameters", "partitions", "plugins", "referential_constraints", "routines",
+	"parameters", "partitions", "plugins", "processlist", "referential_constraints", "routines",
 	"schemata", "session_status", "session_variables", "statistics",
 	"table_constraints", "tables", "triggers", "views",
 }
@@ -589,6 +597,14 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 				}
 				addParam(stmt.Name, kind, int64(i+1), mode, prm.Name, typeText)
 			}
+		}
+	case "processlist":
+		// The server's connections the session may see (Friendica reads
+		// it to find its own running queries); SHOW PROCESSLIST is
+		// answered by the protocol from the same source.
+		rs.columns = []string{"ID", "USER", "HOST", "DB", "COMMAND", "TIME", "STATE", "INFO"}
+		if procs := c.currentSchemaView().processes; procs != nil {
+			rs.rows = append(rs.rows, procs()...)
 		}
 	case "partitions":
 		// MySQL's columns (Atlas reads PARTITION_DESCRIPTION): one row
@@ -1507,6 +1523,9 @@ func mysqlColumnDefault(col *ColumnDef) (interface{}, bool) {
 	if ok && len(col.Default) >= 2 && col.Default[0] == '\'' {
 		// A BINARY/VARBINARY column's default is reported in hex (0x6162;
 		// '' is 0x), unpadded.
+		if d, ok := mysqlDeclaredColumnType(col.SQLType); ok && d.dataType == "varbinary" && text == "" {
+			return "", false // an empty VARBINARY default is '' (a BINARY(n) one is its zero padding, 0x)
+		}
 		if d, ok := mysqlDeclaredColumnType(col.SQLType); ok && (d.dataType == "binary" || d.dataType == "varbinary") {
 			// Trailing 0x00 bytes (BINARY padding) are not shown: '\0\0' is 0x.
 			return "0x" + strings.ToUpper(hex.EncodeToString([]byte(strings.TrimRight(text, "\x00")))), false

@@ -29,6 +29,7 @@ type Session struct {
 	systemVars          map[string]interface{}
 	prepared            map[string]string // PREPARE name -> statement text
 	tableFilter         func(table string) bool
+	processList         func() [][]interface{} // information_schema.PROCESSLIST rows (SetProcessList)
 	// changedRows: ROW_COUNT() reports an UPDATE's changed rows, not its
 	// matched rows (a MySQL client without CLIENT_FOUND_ROWS).
 	changedRows bool
@@ -387,6 +388,20 @@ func (s *Session) SetTableFilter(visible func(table string) bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.tableFilter = visible
+}
+
+// SetProcessList sets the source of information_schema.PROCESSLIST's rows
+// for this session (the connections its user may see); servers set it.
+func (s *Session) SetProcessList(rows func() [][]interface{}) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.processList = rows
+}
+
+func (s *Session) processRows() func() [][]interface{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.processList
 }
 
 func (s *Session) tableVisibility() func(table string) bool {

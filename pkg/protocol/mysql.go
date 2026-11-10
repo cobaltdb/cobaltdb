@@ -3518,6 +3518,7 @@ func (c *MySQLClient) resetSession() {
 	// MySQL reads "text" as a string unless sql_mode has ANSI_QUOTES.
 	c.session.SetDoubleQuotedStrings(true)
 	c.session.SetTableFilter(c.tableVisible)
+	c.session.SetProcessList(c.processRows)
 	if c.baseCtx == nil {
 		c.baseCtx = c.ctx
 		if c.baseCtx == nil {

@@ -395,7 +395,7 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 		if sess.keepsZeroAutoIncrement() {
 			defer db.catalog.KeepZeroAutoIncrement()()
 		}
-		defer db.catalog.BindSchemaView(sess.Database(), sess.tableVisibility())()
+		defer db.catalog.BindSchemaView(sess.Database(), sess.tableVisibility(), sess.processRows())()
 	}
 
 	// Flush the catalog schema to disk after a successful DDL so it survives an
@@ -1003,7 +1003,7 @@ func (db *DB) query(ctx context.Context, sqlText string, stmt query.Statement, a
 	defer db.bindStatementClock(ctx)() // NOW() in the session's zone (time_zone.go)
 	defer catalog.BindStrictDivision(strictDivisionStatement(stmt))()
 	if sess := sessionFrom(ctx); sess != nil {
-		defer db.catalog.BindSchemaView(sess.Database(), sess.tableVisibility())()
+		defer db.catalog.BindSchemaView(sess.Database(), sess.tableVisibility(), sess.processRows())()
 	}
 	start := time.Now()
 

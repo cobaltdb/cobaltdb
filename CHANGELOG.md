@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **information_schema.PROCESSLIST.** It did not exist (Friendica reads
+  its own running queries from it). It lists the connections the session
+  may see, as SHOW PROCESSLIST does (admins every one, others their own),
+  with the running statement and the connection's database; SHOW
+  PROCESSLIST reports the database too. The rows come from the server
+  per session (`Session.SetProcessList`, bound with the schema view).
+- An empty VARBINARY default reads '' in COLUMN_DEFAULT, as in MySQL (a
+  BINARY(n) one is its zero padding, `0x`).
+
 - **Self-joins with one aliased copy read the right copy.** In `FROM c x
   JOIN c ON c.k = x.k`, `c.col` names the unaliased copy, as in MySQL. A
   plain select column, a GROUP BY column and an aggregate argument
