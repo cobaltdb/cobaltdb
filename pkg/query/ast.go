@@ -698,6 +698,8 @@ func (s *CreateViewStmt) statementNode()   {}
 type DropViewStmt struct {
 	IfExists bool
 	Name     string
+	// More holds further views of DROP VIEW v1, v2, ...
+	More []string
 }
 
 func (s *DropViewStmt) nodeType() string { return "DropViewStmt" }

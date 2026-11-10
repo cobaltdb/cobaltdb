@@ -3463,14 +3463,16 @@ func exprToSQL(expr query.Expression) string {
 		if e.Not {
 			op = " NOT LIKE "
 		}
-		out := "(" + exprToSQL(e.Expr) + op + exprToSQL(e.Pattern) + ")"
-		// ESCAPE is a property of the LIKE predicate, not of the parenthesised
-		// comparison, so it renders after the closing paren. Bind ok, not the
-		// value: a nil Escape must not render "ESCAPE ''".
-		if lit, ok := e.Escape.(*query.StringLiteral); ok {
-			out += " ESCAPE '" + strings.ReplaceAll(lit.Value, "'", "''") + "'"
+		out := "(" + exprToSQL(e.Expr) + op + exprToSQL(e.Pattern)
+		// ESCAPE belongs inside the parentheses: "(a LIKE b) ESCAPE 'c'"
+		// does not parse back, so a generated column using it was refused
+		// and a stored CHECK could not be loaded (parseStoredExpression
+		// repairs that older form). Bind ok, not the value: a nil Escape
+		// must not render "ESCAPE ''".
+		if e.Escape != nil {
+			out += " ESCAPE " + exprToSQL(e.Escape)
 		}
-		return out
+		return out + ")"
 	case *query.IntervalExpr:
 		// d + INTERVAL 1 DAY in a stored DEFAULT, CHECK or generated
 		// column: the %v fallback did not parse back.

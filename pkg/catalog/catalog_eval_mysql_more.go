@@ -1,7 +1,6 @@
 package catalog
 
 import (
-	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"math"
@@ -810,11 +809,10 @@ var mysqlMoreHandlers = map[string]functionHandler{
 		if len(args) < 1 || args[0] == nil {
 			return nil, nil
 		}
-		ip := net.ParseIP(strings.TrimSpace(ValueToStringKey(args[0]))).To4()
-		if ip == nil {
-			return nil, nil
+		if n, ok := mysqlInetAton(ValueToStringKey(args[0])); ok {
+			return n, nil
 		}
-		return int64(binary.BigEndian.Uint32(ip)), nil
+		return nil, nil
 	},
 	"INET_NTOA": func(args []interface{}) (interface{}, error) {
 		n, ok := argInt(args, 0)
@@ -1074,4 +1072,42 @@ func addTimeHandler(sign time.Duration) functionHandler {
 		}
 		return formatTimeValue(base + sign*delta), nil
 	}
+}
+
+// mysqlInetAton is MySQL's INET_ATON: up to four dot-separated parts of
+// 0-255, the last filling the remaining low bytes ('127.1' is 127.0.0.1,
+// '0.1.255' is 0.1.0.255, '127' is 127); a trailing dot or anything else
+// is NULL.
+func mysqlInetAton(s string) (int64, bool) {
+	if s == "" || strings.HasSuffix(s, ".") {
+		return 0, false
+	}
+	var result, part int64
+	dots := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c >= '0' && c <= '9':
+			part = part*10 + int64(c-'0')
+			if part > 255 {
+				return 0, false
+			}
+		case c == '.':
+			dots++
+			if dots > 3 {
+				return 0, false
+			}
+			result = result<<8 + part
+			part = 0
+		default:
+			return 0, false
+		}
+	}
+	switch dots {
+	case 1:
+		result <<= 16
+	case 2:
+		result <<= 8
+	}
+	return result<<8 + part, true
 }

@@ -830,11 +830,24 @@ func applyCreateViewColumnList(stmt *query.CreateViewStmt) (*query.SelectStmt, e
 
 // executeDropView executes DROP VIEW
 func (db *DB) executeDropView(ctx context.Context, stmt *query.DropViewStmt) (Result, error) {
-	if err := db.catalog.DropView(stmt.Name); err != nil {
-		if stmt.IfExists {
-			return Result{RowsAffected: 0}, nil
+	names := append([]string{stmt.Name}, stmt.More...)
+	if !stmt.IfExists && len(names) > 1 {
+		// DROP VIEW v1, v2 drops nothing when one is missing (MySQL 8's
+		// atomic DDL).
+		var missing []string
+		for _, n := range names {
+			if _, err := db.catalog.GetView(n); err != nil {
+				missing = append(missing, n)
+			}
 		}
-		return Result{}, err
+		if len(missing) > 0 {
+			return Result{}, fmt.Errorf("Unknown table '%s'", strings.Join(missing, ",")) //nolint:staticcheck // MySQL's message (1051)
+		}
+	}
+	for _, n := range names {
+		if err := db.catalog.DropView(n); err != nil && !stmt.IfExists {
+			return Result{}, err
+		}
 	}
 	return Result{RowsAffected: 0}, nil
 }

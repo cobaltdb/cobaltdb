@@ -931,20 +931,14 @@ func (ctx *EvalContext) EvalLike(val, pattern, escape interface{}, not bool) (in
 	// MySQL's default escape character is the backslash (LIKE 'a\_b',
 	// and the \% that ORMs write to match a literal %); ESCAPE '' turns
 	// escaping off.
-	escapeChar := byte('\\')
+	esc := '\\'
 	if escape != nil {
-		escStr := ValueToStringKey(escape)
-		escapeChar = 0
-		if len(escStr) == 1 {
-			escapeChar = escStr[0]
+		esc = 0
+		if r := []rune(ValueToStringKey(escape)); len(r) == 1 {
+			esc = r[0] // a multi-byte character too (ESCAPE 'й')
 		}
 	}
-	var matched bool
-	if escapeChar != 0 {
-		matched = matchLikeSimple(leftStr, patternStr, escapeChar)
-	} else {
-		matched = matchLikeSimple(leftStr, patternStr)
-	}
+	matched := matchLikeRunes(leftStr, patternStr, esc)
 	if not {
 		return !matched, nil
 	}
@@ -3431,18 +3425,9 @@ func concatValues(a, b interface{}) string {
 	return ValueToStringKey(a) + ValueToStringKey(b)
 }
 
-// matchLikeSimple matches s against a SQL LIKE pattern (case-sensitively,
-// which is this engine's established LIKE semantics). It uses the standard
-// iterative two-pointer algorithm with a single backtrack point, giving
-// O(len(s)*len(pattern)) worst case instead of the exponential blowup of a
-// recursive matcher on patterns like %a%a%a%. It operates on runes so `_`
-// matches exactly one character, not one byte.
-func matchLikeSimple(s, pattern string, escapeChar ...byte) bool {
-	var esc rune
-	if len(escapeChar) > 0 && escapeChar[0] != 0 {
-		esc = rune(escapeChar[0])
-	}
-
+// matchLikeRunes is LIKE with escape character esc (0: none); esc may be
+// any character, 'й' as well as '\\'.
+func matchLikeRunes(s, pattern string, esc rune) bool {
 	sr := []rune(s)
 	pr := []rune(pattern)
 

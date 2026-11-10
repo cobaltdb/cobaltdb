@@ -1118,7 +1118,8 @@ func (p *Parser) parseInsert() (*InsertStmt, error) {
 	}
 	p.consumeMySQLInsertModifiers()
 
-	return p.parseInsertTargetAndSource(stmt, true)
+	// INTO is optional in MySQL (INSERT t1 VALUES (1)).
+	return p.parseInsertTargetAndSource(stmt, false)
 }
 
 // parseReplace parses MySQL's standalone REPLACE statement as INSERT with

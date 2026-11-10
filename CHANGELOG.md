@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Shapes from MySQL's own test suite** (mysql-test/t/func_like,
+  func_if, func_misc, case, func_regexp run on both servers):
+  - a generated column or CHECK with `LIKE ... ESCAPE` works (its stored
+    text was written as `(a LIKE b) ESCAPE 'c'`, which did not parse
+    back: the column was refused; such stored CHECK texts are repaired on
+    load), and SHOW CREATE TABLE writes it in MySQL's canonical form;
+  - `ESCAPE` takes any single character (`ESCAPE 'й'`);
+  - `INSERT t VALUES ...` without INTO, `DROP VIEW v1, v2 [RESTRICT |
+    CASCADE]` (dropping none when one is missing, unless IF EXISTS), and
+    `BINARY NULL` / `BINARY -x` parse;
+  - INET_ATON takes MySQL's short forms ('127.1' is 127.0.0.1);
+  - IF() and CASE keep their result branches' collation, so ORDER BY,
+    GROUP BY and DISTINCT over them on a case-insensitive column fold.
 - **MySQL's own help examples agree.** Running the SELECT examples of
   MySQL 8.4's help tables on both servers found, and these now follow
   MySQL:

@@ -1109,9 +1109,13 @@ func TestParseUpdateMissingSetDeep(t *testing.T) {
 }
 
 func TestParseInsertMissingIntoDeep(t *testing.T) {
-	_, err := Parse("INSERT t VALUES (1)")
-	if err == nil {
-		t.Fatal("expected error for missing INTO")
+	// INTO is optional, as in MySQL.
+	stmt, err := Parse("INSERT t VALUES (1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ins, ok := stmt.(*InsertStmt); !ok || ins.Table != "t" {
+		t.Fatalf("got %#v", stmt)
 	}
 }
 

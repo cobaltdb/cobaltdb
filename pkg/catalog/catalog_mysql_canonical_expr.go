@@ -194,9 +194,6 @@ func writeCanonicalExpr(b *strings.Builder, expr query.Expression) bool {
 		}
 		b.WriteByte(')')
 	case *query.LikeExpr:
-		if e.Escape != nil {
-			return false
-		}
 		if e.Not {
 			b.WriteString("(not(")
 		}
@@ -207,6 +204,12 @@ func writeCanonicalExpr(b *strings.Builder, expr query.Expression) bool {
 		b.WriteString(" like ")
 		if !writeCanonicalExpr(b, e.Pattern) {
 			return false
+		}
+		if e.Escape != nil {
+			b.WriteString(" escape ")
+			if !writeCanonicalExpr(b, e.Escape) {
+				return false
+			}
 		}
 		b.WriteByte(')')
 		if e.Not {

@@ -33,8 +33,8 @@ func TestExprToSQLIsNullAndLikeRender(t *testing.T) {
 		{"t.c IS NOT NULL", "(t.c IS NOT NULL)"},
 		{"name LIKE 'A%'", "(name LIKE 'A%')"},
 		{"name NOT LIKE 'A%'", "(name NOT LIKE 'A%')"},
-		{"name LIKE 'a_b' ESCAPE '_'", "(name LIKE 'a_b') ESCAPE '_'"},
-		{"name NOT LIKE 'a%' ESCAPE '!'", "(name NOT LIKE 'a%') ESCAPE '!'"},
+		{"name LIKE 'a_b' ESCAPE '_'", "(name LIKE 'a_b' ESCAPE '_')"},
+		{"name NOT LIKE 'a%' ESCAPE '!'", "(name NOT LIKE 'a%' ESCAPE '!')"},
 	}
 	for _, tt := range cases {
 		expr, err := query.ParseExpression(tt.expr)

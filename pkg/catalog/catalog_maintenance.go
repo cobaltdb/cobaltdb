@@ -1672,13 +1672,17 @@ func (c *Catalog) ReferencedPages() ([]uint32, error) {
 // column after a keyword without backticks (`order >= 0`, the check of an
 // UNSIGNED column named order), which no longer parses: the database
 // failed to open. Such names are quoted and the text parsed again.
+var likeEscapeOutside = regexp.MustCompile(`\) ESCAPE ('(?:[^'\\]|''|\\.)*')`)
+
 func parseStoredExpression(text string, cols []ColumnDef) (query.Expression, error) {
 	parsed, err := query.ParseExpression(text)
 	if err == nil {
 		repairSimpleCase(parsed)
 		return parsed, nil
 	}
-	repaired := text
+	// "(a LIKE b) ESCAPE 'c'" (the ESCAPE written after the parentheses by
+	// older versions) is "(a LIKE b ESCAPE 'c')".
+	repaired := likeEscapeOutside.ReplaceAllString(text, " ESCAPE $1)")
 	for _, col := range cols {
 		if !query.NeedsQuoting(col.Name) {
 			continue

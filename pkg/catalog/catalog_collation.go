@@ -182,11 +182,21 @@ func (ctx *EvalContext) operandCollation(e query.Expression) (explicit, folds bo
 		// collation (MySQL's derivation): grouping or comparing them on a
 		// case-insensitive column folds too.
 		if collationKeepingFunctions[strings.ToUpper(x.Name)] {
-			for _, arg := range x.Args {
+			for _, arg := range collationArgs(x) {
 				if explicit, folds := ctx.operandCollation(arg); explicit || folds {
 					return explicit, folds
 				}
 			}
+		}
+	case *query.CaseExpr:
+		// CASE takes its result branches' collation.
+		for _, w := range x.Whens {
+			if explicit, folds := ctx.operandCollation(w.Result); explicit || folds {
+				return explicit, folds
+			}
+		}
+		if x.Else != nil {
+			return ctx.operandCollation(x.Else)
 		}
 	case *query.AliasExpr:
 		return ctx.operandCollation(x.Expr)

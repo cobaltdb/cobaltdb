@@ -1572,6 +1572,17 @@ func (p *Parser) parseDropView() (*DropViewStmt, error) {
 		return nil, err
 	}
 	stmt.Name = name.Literal
+	for p.match(TokenComma) {
+		more, err := p.expect(TokenIdentifier)
+		if err != nil {
+			return nil, err
+		}
+		stmt.More = append(stmt.More, more.Literal)
+	}
+	// RESTRICT and CASCADE are accepted and ignored, as in MySQL.
+	if p.current().Type == TokenCascade || isKeywordIdentifier(p.current(), "RESTRICT") {
+		p.advance()
+	}
 
 	return stmt, nil
 }

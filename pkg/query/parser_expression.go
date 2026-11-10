@@ -700,7 +700,7 @@ func (p *Parser) parseUnary() (Expression, error) {
 	// compared under (CollateFunction); BINARY is the binary collation.
 	if isKeywordIdentifier(p.current(), "BINARY") {
 		switch p.peek().Type {
-		case TokenString, TokenNumber, TokenIdentifier, TokenLParen, TokenQuestion:
+		case TokenString, TokenNumber, TokenIdentifier, TokenLParen, TokenQuestion, TokenNull, TokenTrue, TokenFalse, TokenMinus, TokenBang:
 			p.advance()
 			expr, err := p.parseUnary()
 			if err != nil {

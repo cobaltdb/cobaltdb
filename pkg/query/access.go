@@ -86,6 +86,9 @@ func RequiredTableAccess(stmt Statement) (checks []TableAccess, adminOnly, table
 		}
 	case *DropViewStmt:
 		add(s.Name, "DROP")
+		for _, v := range s.More {
+			add(v, "DROP")
+		}
 	case *AlterTableStmt:
 		add(s.Table, "ALTER")
 		for _, more := range s.More {

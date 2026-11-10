@@ -165,6 +165,16 @@ var collationKeepingFunctions = map[string]bool{
 	"SUBSTRING": true, "SUBSTR": true, "MID": true, "LEFT": true, "RIGHT": true, "CONCAT": true,
 	"CONCAT_WS": true, "COALESCE": true, "IFNULL": true, "NULLIF": true, "REPLACE": true, "MIN": true,
 	"MAX": true, "ANY_VALUE": true, "LPAD": true, "RPAD": true, "REVERSE": true,
+	"IF": true, "IIF": true, "GREATEST": true, "LEAST": true,
+}
+
+// collationArgs are the arguments whose collation a collation-keeping
+// function takes: IF's result branches, not its condition.
+func collationArgs(fc *query.FunctionCall) []query.Expression {
+	if n := strings.ToUpper(fc.Name); (n == "IF" || n == "IIF") && len(fc.Args) == 3 {
+		return fc.Args[1:]
+	}
+	return fc.Args
 }
 
 func exprCollation(e query.Expression, sources []collationSource) string {
@@ -195,7 +205,7 @@ func exprCollation(e query.Expression, sources []collationSource) string {
 			return normalizeCollation(name)
 		}
 		if collationKeepingFunctions[strings.ToUpper(x.Name)] {
-			for _, arg := range x.Args {
+			for _, arg := range collationArgs(x) {
 				if coll := exprCollation(arg, sources); coll != "" {
 					return coll
 				}
