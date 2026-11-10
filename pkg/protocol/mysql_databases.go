@@ -243,11 +243,30 @@ func (c *MySQLClient) selectDatabase(name string) error {
 	if !ok {
 		return &mysqlCodeError{code: 1049, msg: fmt.Sprintf("Unknown database '%s'", name)}
 	}
+	begin := ""
 	if current := c.engineDB(); db != current && current != nil && current.InTransaction() {
-		return &mysqlCodeError{code: 1105, msg: "cannot change the database while a transaction is open"}
+		// A transaction lives in one database's engine. One that has done
+		// nothing yet moves with the connection: mysqldump
+		// --single-transaction starts its snapshot before USE db.
+		untouched, snapshot := current.TransactionUntouched()
+		if !untouched {
+			return &mysqlCodeError{code: 1105, msg: "cannot change the database while a transaction has changes open"}
+		}
+		if _, err := current.Exec(c.ctx, "ROLLBACK"); err != nil {
+			return err
+		}
+		begin = "START TRANSACTION"
+		if snapshot {
+			begin += " WITH CONSISTENT SNAPSHOT"
+		}
 	}
 	c.bindDatabase(db)
 	c.useDatabase(name)
+	if begin != "" {
+		if _, err := db.Exec(c.ctx, begin); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

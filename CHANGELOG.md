@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **`mysqldump --single-transaction` works in multi-database mode.** It
+  starts its snapshot transaction before selecting the database, and USE
+  refused to leave a database while a transaction was open. A transaction
+  that has done nothing yet now moves with the connection (rolled back and
+  begun again, WITH CONSISTENT SNAPSHOT kept); one with changes still
+  cannot leave its database.
+
 - **Stored string literals escape backslashes.** A DEFAULT, CHECK or
   generated expression is stored as SQL text and parsed again on open;
   `DEFAULT 'OCA\\Work\\File'` (Nextcloud) was stored unescaped and read

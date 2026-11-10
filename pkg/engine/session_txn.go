@@ -105,6 +105,16 @@ func (db *DB) InTransaction() bool {
 	return db.catalog.IsTransactionActive()
 }
 
+// TransactionUntouched reports whether the calling goroutine's open
+// transaction has done nothing yet that ending it would lose, and whether
+// it was begun WITH CONSISTENT SNAPSHOT (Catalog.TransactionUntouched).
+func (db *DB) TransactionUntouched() (untouched, snapshot bool) {
+	if db.closed.Load() || db.catalog == nil {
+		return false, false
+	}
+	return db.catalog.TransactionUntouched()
+}
+
 // causesImplicitCommit reports whether MySQL commits an open transaction
 // before stmt: DDL (CREATE/ALTER/DROP of tables, indexes, views, routines,
 // triggers, events, databases; RENAME and TRUNCATE TABLE), LOCK TABLES and

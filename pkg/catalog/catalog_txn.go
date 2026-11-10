@@ -2126,6 +2126,25 @@ func (c *Catalog) IsTransactionActive() bool {
 	return c.isCurrentTxnActive()
 }
 
+// TransactionUntouched reports whether the calling goroutine has an open
+// transaction that has written, locked and recorded nothing yet, and
+// whether it reads a consistent snapshot. Such a transaction can be
+// ended and begun again elsewhere without a visible difference (the
+// MySQL protocol moves it when a client switches databases).
+func (c *Catalog) TransactionUntouched() (untouched, snapshot bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	ts := c.getCurrentTxn()
+	if ts == nil || !c.isCurrentTxnActive() {
+		return false, false
+	}
+	if len(ts.pendingWrites) > 0 || len(ts.undoLog) > 0 || len(ts.savepoints) > 0 ||
+		len(ts.readOrder) > 0 || len(ts.rowLockSet) > 0 || len(ts.fkChildScans) > 0 {
+		return false, false
+	}
+	return true, ts.readSnapshot != nil
+}
+
 // PendingWriteTables lists the tables the calling goroutine's transaction
 // has buffered writes for (its COMMIT writes them).
 func (c *Catalog) PendingWriteTables() []string {

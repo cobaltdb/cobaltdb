@@ -649,7 +649,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `Databases` holds one engine instance per database under
   `<data>/databases/<name>/`; the protocol answers USE/CREATE/DROP
   DATABASE itself and binds each connection to its database,
-  `MySQLClient.engineDB`, cleaning up every database it used,
+  `MySQLClient.engineDB`, cleaning up every database it used; USE moves a
+  transaction that has done nothing, `DB.TransactionUntouched`, as
+  mysqldump --single-transaction needs,
   `connectionDBs`; names the default database knows stay with it,
   `DB.KnowsDatabaseName`); `DROP
   DATABASE` (`DB.dropDatabase`, `drop_database.go`, run from `DB.Exec`)
