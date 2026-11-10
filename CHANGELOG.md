@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Table sizes in TABLES / SHOW TABLE STATUS.** AVG_ROW_LENGTH,
+  DATA_LENGTH, MAX_DATA_LENGTH, INDEX_LENGTH and DATA_FREE were NULL,
+  which administration tools show as an unknown size. DATA_LENGTH and
+  INDEX_LENGTH are now the size of the table's and its indexes' last
+  flushed trees (`BTree.SerializedBytes`; at least 16384 per tree, as
+  InnoDB reports an empty table), AVG_ROW_LENGTH their quotient by
+  TABLE_ROWS, and ROW_FORMAT/CREATE_OPTIONS follow a declared ROW_FORMAT.
+
 - **Stored NOT and unary minus keep their precedence.** Stored DEFAULT,
   CHECK and generated expressions are parsed again on open; NOT was
   written without parentheses, so `DEFAULT ((NOT (x > 1)) * 2)` read

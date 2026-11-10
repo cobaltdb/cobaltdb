@@ -169,6 +169,7 @@ type BTree struct {
 	lastPageHashes []uint64      // hashes of page content from last flush
 	flushBuf       *bytes.Buffer // reusable serialization buffer (protected by flushMu)
 	lastFlushLen   int           // size of the last serialization (protected by flushMu)
+	flushedBytes   atomic.Int64  // lastFlushLen for readers without flushMu (SerializedBytes)
 
 	// Memory management
 	memoryLimit int64 // atomic
@@ -1363,6 +1364,7 @@ func (t *BTree) flushLocked() (err error) {
 
 	kvData := t.flushBuf.Bytes()
 	t.lastFlushLen = len(kvData)
+	t.flushedBytes.Store(int64(len(kvData)))
 
 	// Calculate overflow pages
 	overflowCount := uint32(0)
@@ -2034,6 +2036,13 @@ func (it *Iterator) First() bool {
 }
 
 // Size returns the number of keys in the tree (including evicted keys on disk)
+// SerializedBytes is the size of the tree's last flushed serialization (0
+// before its first flush): information_schema's DATA_LENGTH and
+// INDEX_LENGTH.
+func (t *BTree) SerializedBytes() int64 {
+	return t.flushedBytes.Load()
+}
+
 func (t *BTree) Size() int {
 	return int(atomic.LoadInt64(&t.keyCount))
 }

@@ -223,8 +223,19 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 			if t.CreatedAt > 0 {
 				created = time.Unix(0, t.CreatedAt).UTC().Format("2006-01-02 15:04:05")
 			}
-			add(informationSchemaCatalog, schema, t.Name, "BASE TABLE", "InnoDB", int64(10), "Dynamic",
-				c.estimatedTableRows(t), nil, nil, nil, nil, nil, autoInc, created, nil, nil, tableCollation(t), nil, "", t.Comment)
+			rows := c.estimatedTableRows(t)
+			dataLen, indexLen := c.tableStorageBytes(t)
+			avgRow := int64(0)
+			if rows > 0 {
+				avgRow = dataLen / rows
+			}
+			rowFormat, createOptions := "Dynamic", ""
+			if t.RowFormat != "" && t.RowFormat != "DEFAULT" {
+				rowFormat = strings.ToUpper(t.RowFormat[:1]) + strings.ToLower(t.RowFormat[1:])
+				createOptions = "row_format=" + t.RowFormat
+			}
+			add(informationSchemaCatalog, schema, t.Name, "BASE TABLE", "InnoDB", int64(10), rowFormat,
+				rows, avgRow, dataLen, int64(0), indexLen, int64(0), autoInc, created, nil, nil, tableCollation(t), nil, createOptions, t.Comment)
 		}
 		for _, name := range c.sortedViewNames() {
 			add(informationSchemaCatalog, schema, name, "VIEW", nil, nil, nil, nil, nil, nil, nil, nil, nil,
@@ -1548,6 +1559,37 @@ func (c *Catalog) EstimatedTableRows(table string) int64 {
 		return 0
 	}
 	return c.estimatedTableRows(t)
+}
+
+// tableStorageBytes is TABLES' DATA_LENGTH and INDEX_LENGTH: the size of
+// the table tree's and its secondary index trees' last flushed
+// serialization, at least InnoDB's 16 KiB page per tree (MySQL reports
+// 16384 for an empty table). Callers hold c.mu.
+func (c *Catalog) tableStorageBytes(t *TableDef) (data, index int64) {
+	treeBytes := func(tree interface{}) int64 {
+		n := int64(0)
+		if sb, ok := tree.(interface{ SerializedBytes() int64 }); ok {
+			n = sb.SerializedBytes()
+		}
+		if n < 16384 {
+			n = 16384
+		}
+		return n
+	}
+	if tree, ok := c.tableTrees[t.Name]; ok {
+		data = treeBytes(tree)
+	} else {
+		data = 16384
+	}
+	for name, idx := range c.indexes {
+		if idx.TableName != t.Name {
+			continue
+		}
+		if tree, ok := c.indexTrees[name]; ok {
+			index += treeBytes(tree)
+		}
+	}
+	return data, index
 }
 
 func (c *Catalog) estimatedTableRows(t *TableDef) int64 {
