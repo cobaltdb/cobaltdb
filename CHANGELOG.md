@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **CREATE TABLE shapes from MySQL's tests:** `CREATE TABLE t (SELECT
+  ...) UNION (SELECT ...) LIMIT n` (a parenthesized query as the source),
+  a bare `KEY` column attribute (PRIMARY KEY), the `LONG` / `LONG
+  VARCHAR` (MEDIUMTEXT) and `LONG BYTE` / `LONG VARBINARY` (MEDIUMBLOB)
+  types, and `TEXT(n)` / `BLOB(n)` reported as the smallest type that
+  holds n characters or bytes (`BLOB(250)` is tinyblob, `TEXT(70000)`
+  mediumtext).
 - **More statement shapes from MySQL's test suite parse or work:**
   `CREATE TABLE t [table options] [AS] SELECT ...` with options and no
   column list (`CREATE TABLE t ENGINE=InnoDB SELECT ...`), `UNION

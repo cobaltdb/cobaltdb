@@ -192,6 +192,19 @@ func (p *Parser) parseCreateTable() (*CreateTableStmt, error) {
 		return stmt, nil
 	}
 
+	// CREATE TABLE name (SELECT ...) [UNION (SELECT ...)] [LIMIT n]: a
+	// parenthesized query is the source, not column definitions.
+	if p.current().Type == TokenLParen && p.isParenthesizedQuery() {
+		sel, err := p.parseParenthesizedQuery()
+		if err != nil {
+			return nil, err
+		}
+		if stmt.AsSelect, err = p.wrapSetOpSource(sel); err != nil {
+			return nil, err
+		}
+		return stmt, nil
+	}
+
 	// CREATE TABLE name [table options] [AS] SELECT ...: options may come
 	// before the query when no columns are declared (CREATE TABLE t
 	// ENGINE=InnoDB SELECT ..., CREATE TABLE t CHARSET latin1 AS SELECT).
@@ -785,6 +798,18 @@ func (p *Parser) parseColumnDef() (*ColumnDef, error) {
 	}
 
 	col := &ColumnDef{Name: name.Literal}
+	// LONG and LONG VARCHAR are MEDIUMTEXT, LONG BYTE and LONG VARBINARY
+	// MEDIUMBLOB (MySQL's old ODBC names).
+	if isKeywordIdentifier(p.current(), "LONG") {
+		typ := "MEDIUMTEXT"
+		if next := strings.ToUpper(p.peek().Literal); next == "BYTE" || next == "VARBINARY" || next == "VARCHAR" {
+			if next != "VARCHAR" {
+				typ = "MEDIUMBLOB"
+			}
+			p.tokens = append(p.tokens[:p.pos+1], p.tokens[p.pos+2:]...)
+		}
+		p.tokens[p.pos] = Token{Type: TokenIdentifier, Literal: typ, Line: p.tokens[p.pos].Line, Column: p.tokens[p.pos].Column}
+	}
 
 	// Data type
 	typeStart := p.pos
@@ -1003,6 +1028,11 @@ func (p *Parser) parseColumnDef() (*ColumnDef, error) {
 			if _, err := p.expect(TokenKey); err != nil {
 				return nil, err
 			}
+			col.PrimaryKey = true
+			pendingConstraintName = ""
+		case TokenKey:
+			// A bare KEY column attribute is PRIMARY KEY (MySQL).
+			p.advance()
 			col.PrimaryKey = true
 			pendingConstraintName = ""
 		case TokenNot:

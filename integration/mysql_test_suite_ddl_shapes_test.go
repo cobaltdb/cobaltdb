@@ -35,3 +35,23 @@ func TestMySQLTestSuiteStatementShapes(t *testing.T) {
 		t.Errorf("DROP TABLES left t4: %s", got)
 	}
 }
+
+// More shapes from mysql-test/t/union, group_by and type_blob.
+func TestMySQLTestSuiteCreateShapes(t *testing.T) {
+	db, ctx := p2db(t)
+	defer func() { _ = db.Close() }()
+	mustExec(t, db, ctx, "CREATE TABLE t1 (a INT, b VARCHAR(5))")
+	mustExec(t, db, ctx, "INSERT INTO t1 VALUES (1, 'a'), (2, 'b')")
+	mustExec(t, db, ctx, "CREATE TABLE t2 (a INT, b VARCHAR(5))")
+	mustExec(t, db, ctx, "INSERT INTO t2 VALUES (3, 'c'), (4, 'd')")
+	mustExec(t, db, ctx, "CREATE TABLE t4 (SELECT a, b FROM t1) UNION (SELECT a, b FROM t2) LIMIT 3")
+	mustExec(t, db, ctx, "CREATE TABLE k1 (f1 VARCHAR(5) KEY)")
+	mustExec(t, db, ctx, "CREATE TABLE l1 (a LONG, b LONG BYTE, c LONG VARCHAR, d LONG VARBINARY)")
+	mustExec(t, db, ctx, "CREATE TABLE bt (c BLOB(250), d TEXT(70000), f TEXT(50), g BLOB(70000))")
+	runCases(t, db, ctx, []struct{ name, sql, want string }{
+		{"ctas parenthesized union", "SELECT a FROM t4 ORDER BY a", "1;2;3"},
+		{"bare key", "SELECT COLUMN_KEY FROM information_schema.COLUMNS WHERE TABLE_NAME = 'k1'", "PRI"},
+		{"long types", "SELECT COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_NAME = 'l1' ORDER BY ORDINAL_POSITION", "mediumtext;mediumblob;mediumtext;mediumblob"},
+		{"sized text and blob", "SELECT COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_NAME = 'bt' ORDER BY ORDINAL_POSITION", "tinyblob;mediumtext;tinytext;mediumblob"},
+	})
+}

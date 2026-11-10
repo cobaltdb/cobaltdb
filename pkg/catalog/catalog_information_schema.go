@@ -1097,6 +1097,34 @@ func mysqlDeclaredColumnType(sqlType string) (declaredColumnType, bool) {
 		return nil
 	}
 	intDigits := map[string]int64{"TINYINT": 3, "SMALLINT": 5, "MEDIUMINT": 7, "INT": 10, "INTEGER": 10, "BIGINT": 19}
+	if base == "TEXT" || base == "BLOB" {
+		// TEXT(n) and BLOB(n) are the smallest type holding n characters
+		// (4 bytes each in utf8mb4) or n bytes: BLOB(250) is tinyblob,
+		// TEXT(70000) mediumtext, as MySQL reports them.
+		if n, ok := argInt(0).(int64); ok {
+			bytes := n
+			if base == "TEXT" {
+				bytes = n * 4
+			}
+			prefix := ""
+			switch {
+			case bytes <= 255:
+				prefix = "tiny"
+			case bytes <= 65535:
+			case bytes <= 16777215:
+				prefix = "medium"
+			default:
+				prefix = "long"
+			}
+			sized := prefix + strings.ToLower(base)
+			rest := ""
+			if j := strings.LastIndexByte(sqlType, ')'); j >= 0 {
+				rest = strings.ToLower(sqlType[j+1:])
+			}
+			base = strings.ToUpper(sized)
+			d.dataType, d.columnType = sized, sized+rest
+		}
+	}
 	switch base {
 	case "TINYINT", "SMALLINT", "MEDIUMINT", "INT", "INTEGER", "BIGINT":
 		if base == "INTEGER" {
