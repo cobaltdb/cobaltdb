@@ -18,7 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `CAST(outer.col ...)` resolve through CAST too.
   - A derived table that failed inside a JOIN reported a bare "table not
     found" (`resolveJoinTable` swallowed its error); it now reports
-    "error in derived table 'a': ...".
+    "error in derived table 'a': ..."; a joined view likewise reports
+    its own error ("error in view 'v': ...").
   - Grouped columns a window function reads but the SELECT list leaves out
     are hidden group columns (`addHiddenWindowGroupColumns`): `SUM(h) OVER
     (ORDER BY id) ... GROUP BY t, h, id` gave every row the partition

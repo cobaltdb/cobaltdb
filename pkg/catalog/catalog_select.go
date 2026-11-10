@@ -1202,10 +1202,11 @@ func (c *Catalog) resolveJoinTable(join *query.JoinClause, args []interface{}) (
 		// Check if it's a view (CTE registered as view)
 		if viewDef, viewErr := c.getViewLocked(join.Table.Name); viewErr == nil {
 			viewCols, viewRows, viewExecErr := c.selectLocked(viewDef, args)
-			if viewExecErr == nil {
-				joinTableCols = columnsWithCollations(viewCols, c.resultCollations(viewDef))
-				joinRows = viewRows
+			if viewExecErr != nil {
+				return nil, nil, fmt.Errorf("error in view '%s': %w", join.Table.Name, viewExecErr)
 			}
+			joinTableCols = columnsWithCollations(viewCols, c.resultCollations(viewDef))
+			joinRows = viewRows
 		}
 	}
 
