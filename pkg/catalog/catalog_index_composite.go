@@ -25,12 +25,15 @@ type compositeEquality struct {
 	isNull bool // col IS NULL: usable only by an index that holds NULLs
 }
 
-// compositePrefixKeys lists the row keys a composite index prefix lookup
+// compositePrefixKeysFor lists the row keys a composite index prefix lookup
 // finds for where; ok is false when no index has two or more leading
 // columns fixed by equalities.
-func (c *Catalog) compositePrefixKeys(tableName string, where query.Expression, args []interface{}) ([]string, bool, error) {
-	bestName, bestK, eqs := c.compositePrefixIndex(tableName, where, args)
-	if keys, ok, err := c.compositeRangeKeys(tableName, where, args, bestK); ok || err != nil {
+func (c *Catalog) compositePrefixKeysFor(tableName string, where query.Expression, args []interface{}, eqs map[string]compositeEquality) ([]string, bool, error) {
+	if len(eqs) == 0 {
+		return nil, false, nil
+	}
+	bestName, bestK := c.compositePrefixIndexFor(tableName, eqs)
+	if keys, ok, err := c.compositeRangeKeys(tableName, where, args, eqs, bestK); ok || err != nil {
 		return keys, ok, err
 	}
 	if bestName == "" {
@@ -45,13 +48,9 @@ func (c *Catalog) compositePrefixKeys(tableName string, where query.Expression, 
 // ?` read every row of the company (85 ms at 50,000). It applies when its
 // equality prefix is at least minK columns long; the keys are a superset
 // (callers evaluate the WHERE).
-func (c *Catalog) compositeRangeKeys(tableName string, where query.Expression, args []interface{}, minK int) ([]string, bool, error) {
+func (c *Catalog) compositeRangeKeys(tableName string, where query.Expression, args []interface{}, eqs map[string]compositeEquality, minK int) ([]string, bool, error) {
 	table := c.tables[tableName]
-	if table == nil || where == nil {
-		return nil, false, nil
-	}
-	eqs := c.whereEqualities(tableName, where, args)
-	if len(eqs) == 0 {
+	if table == nil || where == nil || len(eqs) == 0 || !hasRangeConjunct(where) {
 		return nil, false, nil
 	}
 	// String bounds per column: lo/hi are the bound values ("" = open).
@@ -196,13 +195,19 @@ func (c *Catalog) compositeRangeKeys(tableName string, where query.Expression, a
 // WHERE's equalities fix the most of (two at least; a unique index fully
 // covered wins a tie), with the count and the equalities; "" when none.
 func (c *Catalog) compositePrefixIndex(tableName string, where query.Expression, args []interface{}) (string, int, map[string]compositeEquality) {
-	table := c.tables[tableName]
-	if table == nil || where == nil {
+	if where == nil {
 		return "", 0, nil
 	}
 	eqs := c.whereEqualities(tableName, where, args)
-	if len(eqs) < 2 {
-		return "", 0, nil
+	name, k := c.compositePrefixIndexFor(tableName, eqs)
+	return name, k, eqs
+}
+
+// compositePrefixIndexFor is compositePrefixIndex over collected equalities.
+func (c *Catalog) compositePrefixIndexFor(tableName string, eqs map[string]compositeEquality) (string, int) {
+	table := c.tables[tableName]
+	if table == nil || len(eqs) < 2 {
+		return "", 0
 	}
 	bestName, bestK := "", 0
 	names := make([]string, 0, 4)
@@ -244,7 +249,7 @@ func (c *Catalog) compositePrefixIndex(tableName string, where query.Expression,
 			bestName, bestK = name, k
 		}
 	}
-	return bestName, bestK, eqs
+	return bestName, bestK
 }
 
 // compositePrefixLookup reads the row keys under the first bestK columns'
@@ -333,13 +338,9 @@ func (c *Catalog) whereEqualities(tableName string, where query.Expression, args
 // was used: `tag_id = ?` on PRIMARY KEY (tag_id, taggable_id,
 // taggable_type) read all the table's rows, and so did a lookup by the
 // whole key. The keys include the transaction's own rows in the range.
-func (c *Catalog) compositePKKeys(tableName string, where query.Expression, args []interface{}) ([]string, bool, error) {
+func (c *Catalog) compositePKKeys(tableName string, eqs map[string]compositeEquality) ([]string, bool, error) {
 	table := c.tables[tableName]
-	if table == nil || where == nil || len(table.PrimaryKey) < 2 || table.Partition != nil {
-		return nil, false, nil
-	}
-	eqs := c.whereEqualities(tableName, where, args)
-	if len(eqs) == 0 {
+	if table == nil || len(eqs) == 0 || len(table.PrimaryKey) < 2 || table.Partition != nil {
 		return nil, false, nil
 	}
 	parts := make([]string, 0, len(table.PrimaryKey))
@@ -379,4 +380,20 @@ func (c *Catalog) compositePKKeys(tableName string, where query.Expression, args
 		}
 	}
 	return sortedUniqueKeys(keys), true, nil
+}
+
+// hasRangeConjunct reports a top-level <, <=, >, >= or BETWEEN conjunct.
+func hasRangeConjunct(where query.Expression) bool {
+	for _, cj := range andConjuncts(where) {
+		switch e := cj.(type) {
+		case *query.BinaryExpr:
+			switch e.Operator {
+			case query.TokenLt, query.TokenLte, query.TokenGt, query.TokenGte:
+				return true
+			}
+		case *query.BetweenExpr:
+			return true
+		}
+	}
+	return false
 }
