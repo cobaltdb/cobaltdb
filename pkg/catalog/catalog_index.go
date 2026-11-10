@@ -54,17 +54,18 @@ func (c *Catalog) CreateIndex(stmt *query.CreateIndexStmt) (err error) {
 	}
 
 	indexDef := &IndexDef{
-		Name:       stmt.Index,
-		TableName:  stmt.Table,
-		Columns:    cloneStringSlice(stmt.Columns), // the statement may be cached and reused
-		Unique:     stmt.Unique,
-		RootPageID: indexTree.RootPageID(),
-		Status:     IndexBuilding,
-		Temporary:  table.Temporary,
-		Folded:     indexFolds(table, stmt.Columns),
-		Hidden:     stmt.Hidden,
-		Implicit:   stmt.Implicit,
-		Seq:        nextIndexSeq(),
+		Name:        stmt.Index,
+		TableName:   stmt.Table,
+		Columns:     cloneStringSlice(stmt.Columns), // the statement may be cached and reused
+		Unique:      stmt.Unique,
+		RootPageID:  indexTree.RootPageID(),
+		Status:      IndexBuilding,
+		Temporary:   table.Temporary,
+		Folded:      indexFolds(table, stmt.Columns),
+		NullEntries: !stmt.Unique && len(stmt.Columns) > 1,
+		Hidden:      stmt.Hidden,
+		Implicit:    stmt.Implicit,
+		Seq:         nextIndexSeq(),
 	}
 	if stmt.KeyName != "" && stmt.KeyName != stmt.Index {
 		indexDef.KeyName = stmt.KeyName
@@ -324,7 +325,7 @@ func (c *Catalog) lookupIndexFor(tableName, colName string) string {
 			}
 			continue
 		}
-		if table == nil || !columnsNotNull(table, idxDef.Columns[1:]) {
+		if table == nil || (!indexHoldsNulls(idxDef) && !columnsNotNull(table, idxDef.Columns[1:])) {
 			continue
 		}
 		if best == "" || (len(c.indexes[best].Columns) > 1 && idxName < best) {
@@ -1157,6 +1158,15 @@ func (c *Catalog) rebuildTableIndexesLocked(tableName string) error {
 // folded keeps its binary keys, and stays unused for lookups on the
 // folding column.
 func (c *Catalog) rebuiltIndexEntriesLocked(table *TableDef, idxDef *IndexDef, trees []btree.TreeStore) ([][2][]byte, error) {
+	if !idxDef.Unique && len(idxDef.Columns) > 1 && !idxDef.NullEntries {
+		// A rebuild gives an older composite index the rows with NULL
+		// values, so prefix lookups can use it.
+		idxDef.NullEntries = true
+		if err := c.storeIndexDef(idxDef); err != nil {
+			idxDef.NullEntries = false
+			return nil, err
+		}
+	}
 	want := indexFolds(table, idxDef.Columns)
 	if want == idxDef.Folded {
 		return expectedIndexEntries(table, idxDef, trees)
@@ -1248,6 +1258,29 @@ func expectedIndexEntries(table *TableDef, idxDef *IndexDef, trees []btree.TreeS
 // the named table, the named index's table, or (name empty) every table.
 // It repairs indexes that lost entries, e.g. through the pre-fix PK-update
 // bug that pointed new index entries at the tombstoned old key.
+// IndexesWithoutNullEntries lists the tables with a non-unique composite
+// index built before composite indexes held rows with NULL values
+// (IndexDef.NullEntries); REINDEX of such a table lets prefix lookups use
+// its indexes.
+func (c *Catalog) IndexesWithoutNullEntries() []string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	seen := map[string]bool{}
+	var tables []string
+	for _, idx := range c.indexes {
+		if idx.Unique || len(idx.Columns) < 2 || idx.NullEntries || seen[idx.TableName] {
+			continue
+		}
+		if t := c.tables[idx.TableName]; t == nil || t.Temporary {
+			continue
+		}
+		seen[idx.TableName] = true
+		tables = append(tables, idx.TableName)
+	}
+	sort.Strings(tables)
+	return tables
+}
+
 func (c *Catalog) Reindex(name string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()

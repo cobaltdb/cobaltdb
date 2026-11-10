@@ -187,6 +187,13 @@ type IndexDef struct {
 	// (catalog_collation.go). Indexes from before collations were honored
 	// are not, until REINDEX.
 	Folded bool `json:"folded,omitempty"`
+	// NullEntries: a non-unique composite index that holds rows with a
+	// NULL in an indexed column (the part is typeTaggedKey(nil)), as
+	// MySQL's do, so a prefix lookup on its leading columns finds every
+	// row (Laravel's (morph_id, morph_type, deleted_at) keys). Indexes
+	// built before it skip such rows and serve prefix lookups only when
+	// their other columns are NOT NULL; REINDEX sets it.
+	NullEntries bool `json:"null_entries,omitempty"`
 	// Hidden: kept by the engine for a constraint (the case-insensitive
 	// uniqueness of a primary key); not listed by SHOW INDEX, SHOW CREATE
 	// TABLE, information_schema or dumps.
@@ -3513,15 +3520,29 @@ func buildCompositeIndexKey(table *TableDef, idxDef *IndexDef, row []interface{}
 		return indexColumnKey(idxDef, &table.Columns[colIdx], row[colIdx]), true
 	}
 	// Composite key: concatenate all column values
+	nulls := indexHoldsNulls(idxDef)
 	var parts []string
 	for _, col := range idxDef.Columns {
 		colIdx := table.GetColumnIndex(col)
-		if colIdx < 0 || colIdx >= len(row) || row[colIdx] == nil {
+		if colIdx < 0 || colIdx >= len(row) {
 			return "", false
+		}
+		if row[colIdx] == nil {
+			if !nulls {
+				return "", false
+			}
+			parts = append(parts, typeTaggedKey(nil))
+			continue
 		}
 		parts = append(parts, indexColumnKey(idxDef, &table.Columns[colIdx], row[colIdx]))
 	}
 	return strings.Join(parts, "\x00"), true
+}
+
+// indexHoldsNulls reports an index whose entries include rows with NULL
+// indexed values (IndexDef.NullEntries; non-unique composite indexes).
+func indexHoldsNulls(idxDef *IndexDef) bool {
+	return idxDef.NullEntries && !idxDef.Unique && len(idxDef.Columns) > 1
 }
 
 // displayIndexKey renders an index key built by buildCompositeIndexKey for

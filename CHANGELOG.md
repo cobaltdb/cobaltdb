@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Composite indexes hold rows with NULL values.** A non-unique composite
+  index left out every row with a NULL in an indexed column, so it served
+  a lookup on its leading columns only when the other columns were NOT
+  NULL. Laravel's soft-delete keys end in a nullable `deleted_at`: Invoice
+  Ninja's `documents (documentable_id, documentable_type, deleted_at)` key
+  was never used and each lookup read the whole table (30 ms vs 0.4 ms on
+  7,700 rows; 200 lookups now take 141 ms instead of 6.1 s). Such indexes
+  now store NULL parts (`IndexDef.NullEntries`), new ones from creation and
+  older ones after REINDEX, which a database opened from disk runs once for
+  each table that has one (`Catalog.IndexesWithoutNullEntries`). Unique
+  indexes still skip rows with a NULL, as MySQL's uniqueness does.
+
 - **Aggregates inside CAST; derived table errors; grouped windows; zero
   dates.** Found with Leantime 3:
   - `CAST(SUM(hours) AS DECIMAL(10,2))` made no aggregate query (the

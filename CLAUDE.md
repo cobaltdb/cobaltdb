@@ -1286,8 +1286,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   MySQL does; CLI dumps write the implicit index as a CREATE INDEX).
 - **Index selection** — `findUsableIndexWithArgs` serves one equality on a
   column (`lookupIndexFor`): a single-column index, or a composite index
-  starting with the column whose other columns are all NOT NULL (rows with
-  a NULL in any indexed column have no entry in a composite index).
+  starting with the column that holds rows with NULL values
+  (`IndexDef.NullEntries`: non-unique composite indexes store NULL parts as
+  `typeTaggedKey(nil)`; set at creation and by REINDEX, which open runs for
+  older ones) or whose other columns are all NOT NULL (older indexes and
+  unique ones have no entry for a row with a NULL).
   Otherwise `indexCandidateKeys` serves `col IN (literals)`, an OR whose
   every side is indexable, and `BETWEEN` on an INTEGER column spanning at
   most 1,024 values, as one lookup per value; the keys are deduplicated and

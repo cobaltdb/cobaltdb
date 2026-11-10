@@ -75,6 +75,18 @@ func (db *DB) indexAllUniqueColumns() error {
 			}
 		}
 	}
+	// Composite indexes built before they held rows with NULL values are
+	// rebuilt once, so prefix lookups use them (a Laravel morph key with
+	// deleted_at was never used and every lookup read the whole table).
+	for _, table := range db.catalog.IndexesWithoutNullEntries() {
+		if err := db.catalog.Reindex(table); err != nil {
+			if l := db.options.CoreStorage.Logger; l != nil {
+				l.Warnf("table %s: rebuilding indexes: %v", table, err)
+			}
+			continue
+		}
+		changed = true
+	}
 	if !changed {
 		return nil
 	}
