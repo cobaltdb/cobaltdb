@@ -713,7 +713,7 @@ func (cat *Catalog) resolveIdentifierColumn(
 			mainTableAlias = stmt.From.Alias
 		}
 
-		if targetTable == stmt.From.Name || targetTable == stmt.From.Alias {
+		if qualifierNames(stmt, stmt.From, targetTable) {
 			if idx := table.GetColumnIndex(colName); idx >= 0 {
 				displayName := colName
 				if aliasName != "" {
@@ -727,7 +727,7 @@ func (cat *Catalog) resolveIdentifierColumn(
 				if join.Table.Alias != "" {
 					joinAlias = join.Table.Alias
 				}
-				if joinAlias == targetTable || join.Table.Name == targetTable {
+				if qualifierNames(stmt, join.Table, targetTable) {
 					joinTable, ok := cat.resolveJoinTableDef(join.Table)
 					if ok {
 						if idx := joinTable.GetColumnIndex(colName); idx >= 0 {
@@ -943,7 +943,7 @@ func (cat *Catalog) resolveQualifiedColumn(
 		mainTableAlias = stmt.From.Alias
 	}
 
-	if targetTable == stmt.From.Name || targetTable == stmt.From.Alias {
+	if qualifierNames(stmt, stmt.From, targetTable) {
 		if idx := table.GetColumnIndex(colName); idx >= 0 {
 			return append(selectCols, selectColInfo{name: colName, tableName: mainTableAlias, index: idx})
 		}
@@ -953,7 +953,7 @@ func (cat *Catalog) resolveQualifiedColumn(
 			if join.Table.Alias != "" {
 				joinAlias = join.Table.Alias
 			}
-			if joinAlias == targetTable || join.Table.Name == targetTable {
+			if qualifierNames(stmt, join.Table, targetTable) {
 				joinTable, ok := cat.resolveJoinTableDef(join.Table)
 				if ok {
 					if idx := joinTable.GetColumnIndex(colName); idx >= 0 {
@@ -989,6 +989,22 @@ func starQualifies(qualifier string, ref *query.TableRef, strict bool) bool {
 
 // starQualifierStrict reports whether some ref is named qualifier by its
 // alias, or by its name when it has no alias.
+// qualifierNames reports whether `qualifier.col` names ref among the
+// statement's tables: an aliased table by its alias only, as in MySQL
+// (`FROM contact ucontact JOIN contact ON ...`: contact.id is the second
+// table; Friendica's account-user-view read the first table's id), its
+// own name only when no table is named qualifier strictly.
+func qualifierNames(stmt *query.SelectStmt, ref *query.TableRef, qualifier string) bool {
+	refs := make([]*query.TableRef, 0, 1+len(stmt.Joins))
+	refs = append(refs, stmt.From)
+	for _, j := range stmt.Joins {
+		if j != nil {
+			refs = append(refs, j.Table)
+		}
+	}
+	return starQualifies(qualifier, ref, starQualifierStrict(qualifier, refs))
+}
+
 func starQualifierStrict(qualifier string, refs []*query.TableRef) bool {
 	if qualifier == "" {
 		return false
@@ -1052,7 +1068,7 @@ func (cat *Catalog) resolveFunctionColumn(
 				colName = arg.Name
 			case *query.QualifiedIdentifier:
 				colName = arg.Column
-				if arg.Table == stmt.From.Name || arg.Table == stmt.From.Alias {
+				if qualifierNames(stmt, stmt.From, arg.Table) {
 					aggTableName = mainTableRef
 				} else {
 					for _, join := range stmt.Joins {
@@ -1060,7 +1076,7 @@ func (cat *Catalog) resolveFunctionColumn(
 						if join.Table.Alias != "" {
 							joinAlias = join.Table.Alias
 						}
-						if joinAlias == arg.Table || join.Table.Name == arg.Table {
+						if qualifierNames(stmt, join.Table, arg.Table) {
 							aggTableName = joinAlias
 							break
 						}

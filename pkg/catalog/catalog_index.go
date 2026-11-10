@@ -431,10 +431,24 @@ func (c *Catalog) useIndexForQueryWithArgs(tableName string, where query.Express
 // recognizes bare column names, so `WHERE t.id = 5` - every ORM qualifies
 // its columns - scanned the whole table. Copies only what it changes; the
 // statement's own WHERE is evaluated unchanged.
+// hasOtherAlias reports whether aliases name the table other than by its
+// own name.
+func hasOtherAlias(table string, aliases []string) bool {
+	for _, a := range aliases {
+		if a != "" && !strings.EqualFold(a, table) {
+			return true
+		}
+	}
+	return false
+}
+
 func unqualifyIndexExpr(expr query.Expression, table string, aliases []string) query.Expression {
 	switch e := expr.(type) {
 	case *query.QualifiedIdentifier:
-		if strings.EqualFold(e.Table, table) {
+		// An aliased table is named by its alias only (MySQL): in `FROM c
+		// x JOIN c ON ...`, c.n is the joined copy's, and reading it as
+		// the main table's narrowed x to the wrong rows.
+		if strings.EqualFold(e.Table, table) && !hasOtherAlias(table, aliases) {
 			return &query.Identifier{Name: e.Column}
 		}
 		for _, a := range aliases {

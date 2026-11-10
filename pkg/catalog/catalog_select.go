@@ -1050,7 +1050,7 @@ func (c *Catalog) executeSelectWithJoinAndGroupBy(stmt *query.SelectStmt, args [
 			colName := g.Column
 			found := false
 
-			if targetTable == stmt.From.Name || targetTable == stmt.From.Alias {
+			if qualifierNames(stmt, stmt.From, targetTable) {
 				for j, col := range mainTableCols {
 					if col.Name == colName {
 						joinGroupBySpecs[i] = joinGroupBySpec{index: j}

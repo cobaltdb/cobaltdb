@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Self-joins with one aliased copy read the right copy.** In `FROM c x
+  JOIN c ON c.k = x.k`, `c.col` names the unaliased copy, as in MySQL. A
+  plain select column, a GROUP BY column and an aggregate argument
+  resolved `c` by the table's name to the aliased first copy, and a WHERE
+  condition on `c` narrowed the aliased main table through its index
+  (`unqualifyIndexExpr`): wrong rows, silently. Friendica's
+  account-user-view (`contact ucontact JOIN contact`) gave each user's own
+  contact as their public one. Qualified names now go through
+  `qualifierNames` (an aliased table is named by its alias only, its own
+  name only when no table is named so strictly).
+- **Quoted table and column names may hold any character MySQL allows**
+  (`arrived-activity`, Friendica): 1-64 characters without control
+  characters; table names exclude '/', '\\', '.' and ':' (':' separates
+  partition tree names). They were limited to letters, digits, `_` and `$`.
+
 - **Trigger metadata as MySQL reports it.** information_schema.TRIGGERS
   and SHOW TRIGGERS gave CREATED 1970-01-01, ACTION_ORDER as a position
   among all triggers, an empty SQL_MODE and utf8mb4_bin collations.

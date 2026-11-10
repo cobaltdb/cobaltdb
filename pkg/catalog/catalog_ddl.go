@@ -5,23 +5,38 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/cobaltdb/cobaltdb/pkg/btree"
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 	"github.com/cobaltdb/cobaltdb/pkg/security"
 )
 
-// validIdentifierName checks if a table or column name is valid: letters,
-// digits, underscores and $, at most 64 characters (MySQL's limit). MySQL
-// also takes names starting with a digit, such as Firefly III's
-// `2fa_tokens`, and `$`.
-var validIdentifierName = regexp.MustCompile(`^[a-zA-Z0-9_$]{1,64}$`)
+// validIdentifierName checks a table or column name as MySQL does: 1 to
+// 64 characters, no control characters, no trailing space. A quoted name
+// may hold any other character (Friendica's tables `arrived-activity`,
+// `worker-ipc`); table names exclude '/', '\\' and '.' (MySQL's file
+// name rules) and ':', which separates a partitioned table's tree names
+// and WAL keys.
+func validIdentifierName(name string, table bool) bool {
+	if name == "" || !utf8.ValidString(name) || utf8.RuneCountInString(name) > 64 || strings.HasSuffix(name, " ") {
+		return false
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+		if table && (r == '/' || r == '\\' || r == '.' || r == ':') {
+			return false
+		}
+	}
+	return true
+}
 
 // stripQuotes removes surrounding double quotes, backticks, or square brackets from an identifier
 func stripQuotes(name string) string {
@@ -41,8 +56,8 @@ func validateTableName(name string) error {
 		return fmt.Errorf("table name cannot be empty")
 	}
 	stripped := stripQuotes(name)
-	if !validIdentifierName.MatchString(stripped) {
-		return fmt.Errorf("invalid table name %q: must contain only letters, digits, underscores and $ and be 1-64 characters", stripped)
+	if !validIdentifierName(stripped, true) {
+		return fmt.Errorf("invalid table name %q: must be 1-64 characters without control characters, '/', '\\', '.' or ':'", stripped)
 	}
 	return nil
 }
@@ -53,8 +68,8 @@ func validateColumnName(name string) error {
 		return fmt.Errorf("column name cannot be empty")
 	}
 	stripped := stripQuotes(name)
-	if !validIdentifierName.MatchString(stripped) {
-		return fmt.Errorf("invalid column name %q: must contain only letters, digits, underscores and $ and be 1-64 characters", stripped)
+	if !validIdentifierName(stripped, false) {
+		return fmt.Errorf("invalid column name %q: must be 1-64 characters without control characters", stripped)
 	}
 	return nil
 }
