@@ -1757,6 +1757,17 @@ func evaluateHaving(c *Catalog, row []interface{}, selectCols []selectColInfo, c
 	return true, nil
 }
 
+// aggregateLiteral is an aggregate's result substituted into its select
+// expression; a float keeps the call (NumberLiteral.Source) so DECIMAL
+// arguments keep their scale in text (CONCAT(MAX(price)) is '10.00').
+func aggregateLiteral(call *query.FunctionCall, v interface{}) query.Expression {
+	lit := valueToLiteral(v)
+	if nl, ok := lit.(*query.NumberLiteral); ok {
+		nl.Source = call
+	}
+	return lit
+}
+
 func resolveAggregateInExpr(expr query.Expression, selectCols []selectColInfo, row []interface{}) query.Expression {
 	if expr == nil {
 		return nil
@@ -1806,11 +1817,11 @@ func resolveAggregateInExpr(expr query.Expression, selectCols []selectColInfo, r
 					scSignature = sc.aggregateType + "(DISTINCT " + sc.aggregateCol + ")"
 				}
 				if aggregateFiltersMatch(sc.aggregateFilter, e.Filter) && (strings.EqualFold(aggSignature, scSignature) || sc.name == aggSignature) {
-					return valueToLiteral(row[i])
+					return aggregateLiteral(e, row[i])
 				}
 				// For expression args, match by aggregate type when both have expressions
 				if hasExprArg && sc.aggregateExpr != nil && strings.EqualFold(funcName, sc.aggregateType) && aggregateFiltersMatch(sc.aggregateFilter, e.Filter) {
-					return valueToLiteral(row[i])
+					return aggregateLiteral(e, row[i])
 				}
 			}
 		}
@@ -1892,7 +1903,7 @@ func replaceAggregatesInExpr(expr query.Expression, aggResults map[*query.Functi
 	switch e := expr.(type) {
 	case *query.FunctionCall:
 		if val, ok := aggResults[e]; ok {
-			return valueToLiteral(val)
+			return aggregateLiteral(e, val)
 		}
 		// Recurse into function arguments (for COALESCE(SUM(x), 0) etc.)
 		newArgs := make([]query.Expression, len(e.Args))

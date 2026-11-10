@@ -22,6 +22,9 @@ type DecimalColumnEvaluator interface {
 func decimalScaleOf(e Expression, ev Evaluator) (int, bool) {
 	switch x := e.(type) {
 	case *NumberLiteral:
+		if x.Source != nil {
+			return decimalScaleOf(x.Source, ev)
+		}
 		raw := x.Raw
 		if BigIntegerLiteral(raw) {
 			return 0, true // DECIMAL(n,0) in MySQL
@@ -58,6 +61,47 @@ func decimalScaleOf(e Expression, ev Evaluator) (int, bool) {
 			return ls + 4, true // div_precision_increment
 		}
 		return 0, false
+	case *UnaryExpr:
+		if x.Operator == TokenMinus {
+			return decimalScaleOf(x.Expr, ev)
+		}
+	case *FunctionCall:
+		// MySQL keeps a DECIMAL argument's scale through these
+		// (CAST(MAX(price) AS CHAR) is '2.50'), AVG adds 4, and ROUND /
+		// TRUNCATE with a literal digit count use it.
+		switch strings.ToUpper(x.Name) {
+		case "MIN", "MAX", "SUM", "ABS", "ANY_VALUE":
+			if len(x.Args) == 1 {
+				return decimalScaleOf(x.Args[0], ev)
+			}
+		case "AVG":
+			if len(x.Args) == 1 {
+				if sc, ok := decimalScaleOf(x.Args[0], ev); ok {
+					return sc + 4, true
+				}
+			}
+		case "ROUND", "TRUNCATE":
+			if len(x.Args) == 2 {
+				if _, ok := decimalScaleOf(x.Args[0], ev); ok {
+					if n, ok := x.Args[1].(*NumberLiteral); ok && n.Value >= 0 && n.Value == float64(int(n.Value)) {
+						return int(n.Value), true
+					}
+				}
+			}
+		case "IFNULL", "COALESCE":
+			best, any := 0, false
+			for _, a := range x.Args {
+				if sc, ok := decimalScaleOf(a, ev); ok {
+					any = true
+					best = max(best, sc)
+				} else if !isIntegerLiteral(a) {
+					if _, null := a.(*NullLiteral); !null {
+						return 0, false
+					}
+				}
+			}
+			return best, any
+		}
 	case *Identifier:
 		if de, ok := ev.(DecimalColumnEvaluator); ok {
 			return de.ColumnDecimalScale("", x.Name)

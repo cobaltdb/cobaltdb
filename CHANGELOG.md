@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **DECIMAL scale through aggregates and more functions.** CONCAT, CAST
+  AS CHAR and the other string contexts wrote MIN/MAX/SUM of a DECIMAL
+  column without its scale (`CONCAT(MAX(price))` was '10', MySQL '10.00')
+  and AVG without its four extra digits; ABS, unary minus, ROUND/TRUNCATE
+  with a literal digit count and IFNULL/COALESCE did not keep a DECIMAL
+  argument's scale either. An aggregate result substituted into its
+  expression keeps its call (`query.NumberLiteral.Source`), and
+  `decimalScaleOf` knows these functions.
+
 - **Table sizes in TABLES / SHOW TABLE STATUS.** AVG_ROW_LENGTH,
   DATA_LENGTH, MAX_DATA_LENGTH, INDEX_LENGTH and DATA_FREE were NULL,
   which administration tools show as an unknown size. DATA_LENGTH and

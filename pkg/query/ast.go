@@ -1072,6 +1072,10 @@ func (e *StringLiteral) Evaluate(Evaluator) (interface{}, error) { return e.Valu
 type NumberLiteral struct {
 	Value float64
 	Raw   string
+	// Source is the aggregate call whose result this literal holds (an
+	// aggregate substituted into its select expression), so DecimalText
+	// gives MAX(price) its column's scale.
+	Source *FunctionCall
 }
 
 func (e *NumberLiteral) nodeType() string { return "NumberLiteral" }
