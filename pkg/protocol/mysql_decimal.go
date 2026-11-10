@@ -60,6 +60,46 @@ func decimalScales(defs []mysqlColumnDefinition) []int {
 	return scales
 }
 
+// floatPrecisionScale reads FLOAT(M,D)/DOUBLE(M,D); ok is false without
+// both arguments.
+func floatPrecisionScale(sqlType string) (m, d int, ok bool) {
+	_, args, found := strings.Cut(sqlType, "(")
+	if !found {
+		return 0, 0, false
+	}
+	args = strings.TrimSuffix(strings.TrimSpace(args), ")")
+	ms, ds, two := strings.Cut(args, ",")
+	if !two {
+		return 0, 0, false
+	}
+	m, errM := strconv.Atoi(strings.TrimSpace(ms))
+	d, errD := strconv.Atoi(strings.TrimSpace(ds))
+	if errM != nil || errD != nil || m < 1 || m > 255 || d < 0 || d > 30 || d > m {
+		return 0, 0, false
+	}
+	return m, d, true
+}
+
+// textFloatScales adds the fixed decimals of FLOAT(M,D)/DOUBLE(M,D)
+// columns to scales for a text result, where MySQL writes such values with
+// D digits (Dolibarr's double(24,8) prices read "10.50000000"). Binary
+// results send the floating-point value itself.
+func textFloatScales(scales []int, defs []mysqlColumnDefinition) []int {
+	for i, def := range defs {
+		if (def.typ != MySQLTypeDouble && def.typ != MySQLTypeFloat) || def.decimals >= 31 {
+			continue
+		}
+		if scales == nil {
+			scales = make([]int, len(defs))
+			for j := range scales {
+				scales[j] = -1
+			}
+		}
+		scales[i] = int(def.decimals)
+	}
+	return scales
+}
+
 // bitWidthScale marks a BIT(bits) column in a scales slice: -1 minus its
 // width in bytes.
 func bitWidthScale(bits int) int {

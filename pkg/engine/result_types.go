@@ -219,7 +219,9 @@ func declaredHint(sqlType string) string {
 	switch hintBase(upper) {
 	case "DATE", "JSON":
 		return hintBase(upper)
-	case "BLOB", "TINYBLOB", "MEDIUMBLOB", "LONGBLOB", "BINARY", "VARBINARY":
+	case "BLOB", "TINYBLOB", "MEDIUMBLOB", "LONGBLOB", "BINARY", "VARBINARY",
+		"GEOMETRY", "POINT", "LINESTRING", "POLYGON", "MULTIPOINT", "MULTILINESTRING",
+		"MULTIPOLYGON", "GEOMETRYCOLLECTION", "GEOMCOLLECTION":
 		// Binary strings: the protocol sends them with the binary
 		// character set, so drivers return bytes instead of decoding
 		// them as UTF-8, and mysqldump --hex-blob writes them as 0x...
@@ -242,6 +244,17 @@ func declaredHint(sqlType string) string {
 		return fmt.Sprintf("DECIMAL(%d,%d)", p, s)
 	case "DATETIME", "TIMESTAMP", "TIME":
 		return upper
+	case "FLOAT", "DOUBLE", "REAL":
+		// FLOAT(M,D)/DOUBLE(M,D): fixed decimals, which text results write
+		// out as MySQL does (Dolibarr's double(24,8) prices).
+		if open, end := strings.IndexByte(upper, '('), strings.IndexByte(upper, ')'); open > 0 && end > open && strings.Contains(upper[open:end], ",") {
+			base := "DOUBLE"
+			if hintBase(upper) == "FLOAT" {
+				base = "FLOAT"
+			}
+			return base + strings.ReplaceAll(upper[open:end+1], " ", "")
+		}
+		return ""
 	case "BIT":
 		// Sent as MySQL's BIT type with the value's bytes (b'1' is
 		// "\x01"): JDBC reads BIT(1) as a Boolean. As an integer 0 it was
@@ -306,6 +319,13 @@ func valueFitsHint(v interface{}, hint string) bool {
 		case int:
 			return int64(x) >= r[0] && int64(x) <= r[1]
 		case bool:
+			return true
+		}
+		return false
+	}
+	if hint == "DOUBLE" || hint == "FLOAT" {
+		switch v.(type) {
+		case float64, int64, int:
 			return true
 		}
 		return false

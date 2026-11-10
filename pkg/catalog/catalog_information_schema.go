@@ -1055,6 +1055,10 @@ func mysqlDeclaredColumnType(sqlType string) (declaredColumnType, bool) {
 			d.datetimePrecision = p
 		}
 	case "DATE", "YEAR", "JSON", "BLOB", "TINYBLOB", "MEDIUMBLOB", "LONGBLOB", "BINARY", "VARBINARY", "BIT":
+	case "GEOMETRY", "POINT", "LINESTRING", "POLYGON", "MULTIPOINT", "MULTILINESTRING", "MULTIPOLYGON", "GEOMCOLLECTION":
+		d.columnType = d.dataType // SRID n is not part of the type
+	case "GEOMETRYCOLLECTION":
+		d.dataType, d.columnType = "geomcollection", "geomcollection" // MySQL 8's name
 	default:
 		return declaredColumnType{}, false
 	}

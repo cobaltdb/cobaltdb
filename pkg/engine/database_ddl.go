@@ -622,6 +622,11 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 				if stmt.ConstraintType == "CHECK" {
 					return Result{}, fmt.Errorf("Check constraint '%s' is not found in the table.", stmt.ConstraintName) //nolint:staticcheck // MySQL's message
 				}
+				if stmt.ConstraintType == "FOREIGN KEY" {
+					// MySQL's 1091 for DROP FOREIGN KEY (Dolibarr's upgrade
+					// skips it as already applied).
+					return Result{}, fmt.Errorf("Can't DROP '%s'; check that column/key exists", stmt.ConstraintName) //nolint:staticcheck // MySQL's message
+				}
 				return Result{}, fmt.Errorf("Constraint '%s' does not exist.", stmt.ConstraintName) //nolint:staticcheck // MySQL's message
 			}
 			return Result{}, err

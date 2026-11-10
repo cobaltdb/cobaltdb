@@ -507,7 +507,7 @@ func (c *Catalog) AlterTableAddForeignKeyConstraint(ctx context.Context, stmt *q
 	}
 	for i, existing := range table.ForeignKeys {
 		if strings.EqualFold(foreignKeyName(table, existing, i), name) {
-			return fmt.Errorf("constraint %s already exists", name)
+			return fmt.Errorf("Duplicate foreign key constraint name '%s'", name) //nolint:staticcheck // MySQL's message (1826)
 		}
 	}
 	normalizedFK, err := c.validateForeignKeyDefLocked(table, stmt.ForeignKey, false)
@@ -553,7 +553,7 @@ func (c *Catalog) AlterTableAddCheckConstraint(stmt *query.AlterTableStmt) error
 	}
 	for _, existing := range table.Checks {
 		if strings.EqualFold(existing.Name, stmt.ConstraintName) {
-			return fmt.Errorf("constraint %s already exists", stmt.ConstraintName)
+			return fmt.Errorf("Duplicate check constraint name '%s'.", stmt.ConstraintName) //nolint:staticcheck // MySQL's message (3822)
 		}
 	}
 
@@ -1589,7 +1589,7 @@ func (c *Catalog) AlterTableDropColumn(stmt *query.AlterTableStmt) (err error) {
 		}
 	}
 	if colIdx < 0 {
-		return fmt.Errorf("column '%s' does not exist in table '%s'", colName, stmt.Table)
+		return fmt.Errorf("Can't DROP '%s'; check that column/key exists", colName) //nolint:staticcheck // MySQL's message (1091)
 	}
 
 	// Save original column count before modification

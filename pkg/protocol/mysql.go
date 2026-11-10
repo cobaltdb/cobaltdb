@@ -1609,7 +1609,7 @@ func (c *MySQLClient) sendResultSetFromRows(rows *engine.Rows) error {
 
 	// 2. Send column definition packets
 	defs := c.buildColumnDefinitionsForRows(columns, rows)
-	scales := decimalScales(defs)
+	scales := textFloatScales(decimalScales(defs), defs)
 	jsonCols := jsonColumns(defs)
 	jsonStringCols := rows.JSONStringColumns()
 	for _, def := range defs {
@@ -1749,10 +1749,18 @@ func mysqlColumnTypeForSQL(sqlType string) (byte, uint16, uint32, byte, uint16) 
 		return MySQLTypeLong, mysqlCharsetBinary, 11, 0, unsigned
 	case "BIGINT", "INT8", "BIGSERIAL":
 		return MySQLTypeLongLong, mysqlCharsetBinary, 20, 0, 0
-	case "FLOAT", "REAL":
-		return MySQLTypeFloat, mysqlCharsetBinary, 12, 31, 0
-	case "DOUBLE":
-		return MySQLTypeDouble, mysqlCharsetBinary, 22, 31, 0
+	case "FLOAT", "REAL", "DOUBLE":
+		// FLOAT(M,D)/DOUBLE(M,D) have D fixed decimals, which text results
+		// write out ("10.50000000", textFloatScales); 31 means not fixed.
+		typ, length := MySQLTypeDouble, uint32(22)
+		if normalized != "DOUBLE" {
+			typ, length = MySQLTypeFloat, 12
+		}
+		decimals := byte(31)
+		if m, d, ok := floatPrecisionScale(sqlType); ok {
+			length, decimals = uint32(m), byte(d)
+		}
+		return typ, mysqlCharsetBinary, length, decimals, 0
 	case "DECIMAL", "NUMERIC":
 		precision, scale := decimalPrecisionScale(sqlType)
 		length := uint32(precision) + 1 // the sign

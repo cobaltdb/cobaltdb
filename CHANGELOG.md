@@ -705,6 +705,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **Dolibarr could not be installed.** Its demo dump declares spatial
+  columns (`geopoint point`), a parse error; spatial types (GEOMETRY,
+  POINT, LINESTRING, POLYGON, the MULTI* types, GEOMETRYCOLLECTION, with an
+  optional SRID) are now binary columns under MySQL's type names (no
+  spatial functions yet). Its upgrade scripts repeat schema changes and
+  skip the ones MySQL reports as already done; CobaltDB's errors now carry
+  MySQL's codes and texts: 1060 Duplicate column name, 1054 Unknown column
+  (MODIFY/CHANGE), 1826 Duplicate foreign key constraint name, 3822
+  Duplicate check constraint name, 1091 for DROP FOREIGN KEY / DROP COLUMN
+  of a missing one, 1072 for an index on a missing column.
+- **FLOAT(M,D)/DOUBLE(M,D) values lost their fixed decimals in text
+  results.** MySQL writes them with D digits (Dolibarr's double(24,8)
+  prices read "10.50000000" in PHP); CobaltDB sent "10.5". Binary results
+  keep sending the floating-point value, as MySQL does.
 - **BIT columns reached clients as integers, which made Metabase grant
   administrator rights.** MySQL sends BIT(n) as the BIT type with the
   value's bytes (b'1' is `\x01`), and JDBC reads BIT(1) as a Boolean.

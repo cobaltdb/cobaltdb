@@ -1661,6 +1661,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   temporal functions, `d +/- INTERVAL` and COALESCE/IFNULL/IF/CASE over
   temporal values are declared `temporalDecl`, and `ColumnTypeHints` picks
   DATE, DATETIME(fsp) or TIME(fsp) from their values (`temporalHint`);
+  FLOAT(M,D)/DOUBLE(M,D) get a fixed-decimals hint, written with D digits
+  in text results only (`textFloatScales`; go-sql-driver parses numeric
+  text back into floats, so test the wire text at the protocol level);
+  spatial columns (POINT, GEOMETRY, ...) are binary (BLOB hint);
   derived set operations are typed by `setOpResultSource` (branches'
   common type, NULL branches match any); BIT(n) columns are sent as
   MYSQL_TYPE_BIT with big-endian bytes (`bitWidthScale` in the protocol's
@@ -1695,7 +1699,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   AUTO_INCREMENT value back (`releaseAutoIncrementOnCheck`; duplicate keys
   and foreign keys keep it, as in InnoDB); 1054, 1061, 1136,
   1146, 1264, 1265, 1406 and 3730 (DROP TABLE of a referenced table) get
-  MySQL 8's wording from `mysqlStandardMessage` (bare "table/index not
+  MySQL 8's wording from `mysqlStandardMessage` (schema changes repeated
+  by upgrade scripts: 1060, 1054, 1072, 1091, 1826, 3822, which they
+  skip as already applied) (bare "table/index not
   found" errors get the statement's name, `nameMissingObject`), which keeps the engine's
   text when it has an unexpected shape. Unnamed CHECKs are t_chk_N
   among unnamed ones only (`tableChecks`); DROP CHECK finds them by that

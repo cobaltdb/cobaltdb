@@ -1,0 +1,49 @@
+package protocol
+
+import (
+	"errors"
+	"testing"
+)
+
+// Adding a column a table already has is MySQL's 1060 "Duplicate column
+// name"; it was 1105, so Dolibarr's upgrade, which skips 1060 as already
+// applied, failed.
+func TestMySQLErrorCodeDuplicateColumn(t *testing.T) {
+	err := errors.New("column block_if_negative already exists in table llx_c_holiday_types")
+	code := mysqlErrorCode(err)
+	if code != 1060 {
+		t.Fatalf("code %d, want 1060", code)
+	}
+	if got := mysqlStandardMessage(code, err.Error(), "db"); got != "Duplicate column name 'block_if_negative'" {
+		t.Fatalf("message %q", got)
+	}
+	if state := mysqlSQLState(1060); state != "42S21" {
+		t.Fatalf("SQLSTATE %s", state)
+	}
+}
+
+// Idempotent upgrade scripts (Dolibarr's) recognize "already done" steps by
+// MySQL's error codes; each engine error here gets MySQL's code and text.
+func TestMySQLErrorCodesForRepeatedSchemaChanges(t *testing.T) {
+	for _, tc := range []struct {
+		msg  string
+		code uint16
+		text string
+	}{
+		{"column modelpdf not found in table llx_hrm_evaluation", 1054, "Unknown column 'modelpdf' in 'llx_hrm_evaluation'"},
+		{"Duplicate foreign key constraint name 'fk_x'", 1826, "Duplicate foreign key constraint name 'fk_x'"},
+		{"Duplicate check constraint name 'c1'.", 3822, "Duplicate check constraint name 'c1'."},
+		{"Can't DROP 'fk_y'; check that column/key exists", 1091, "Can't DROP 'fk_y'; check that column/key exists"},
+		{"column 'type' not found in table 'llx_bookcal_availabilities'", 1072, "Key column 'type' doesn't exist in table"},
+	} {
+		err := errors.New(tc.msg)
+		code := mysqlErrorCode(err)
+		if code != tc.code {
+			t.Errorf("%q: code %d, want %d", tc.msg, code, tc.code)
+			continue
+		}
+		if got := mysqlStandardMessage(code, tc.msg, "db"); got != tc.text {
+			t.Errorf("%q: message %q, want %q", tc.msg, got, tc.text)
+		}
+	}
+}

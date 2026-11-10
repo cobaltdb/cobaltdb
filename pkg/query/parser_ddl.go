@@ -717,6 +717,11 @@ var extraColumnTypes = map[string]TokenType{
 	"BINARY": TokenBlob, "VARBINARY": TokenBlob, "TINYBLOB": TokenBlob,
 	"MEDIUMBLOB": TokenBlob, "LONGBLOB": TokenBlob, "BYTEA": TokenBlob,
 	"JSONB": TokenJSON,
+	// MySQL's spatial types hold its internal geometry format (SRID +
+	// WKB): stored as binary strings (no spatial functions yet).
+	"GEOMETRY": TokenBlob, "POINT": TokenBlob, "LINESTRING": TokenBlob, "POLYGON": TokenBlob,
+	"MULTIPOINT": TokenBlob, "MULTILINESTRING": TokenBlob, "MULTIPOLYGON": TokenBlob,
+	"GEOMETRYCOLLECTION": TokenBlob, "GEOMCOLLECTION": TokenBlob,
 }
 
 // parseColumnDef parses a column definition
@@ -1048,6 +1053,12 @@ func (p *Parser) parseColumnDef() (*ColumnDef, error) {
 			col.ForeignKey = fk
 			pendingConstraintName = ""
 		case TokenIdentifier:
+			if strings.EqualFold(p.current().Literal, "SRID") && p.peek().Type == TokenNumber {
+				// A spatial column's SRID attribute (MySQL 8): accepted.
+				p.advance()
+				p.advance()
+				continue
+			}
 			if !strings.EqualFold(p.current().Literal, "COLLATE") {
 				return col, nil
 			}
@@ -2220,6 +2231,7 @@ func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 			}
 			stmt.Action = "DROP_CONSTRAINT"
 			stmt.ConstraintName = name
+			stmt.ConstraintType = "FOREIGN KEY"
 		case p.current().Type == TokenIndex || p.current().Type == TokenKey:
 			p.advance()
 			name, err := p.alterName("index name")

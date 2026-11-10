@@ -32,7 +32,11 @@ var mysqlSQLStates = map[uint16]string{
 	1051: "42S02", // ER_BAD_TABLE_ERROR
 	1054: "42S22", // ER_BAD_FIELD_ERROR
 	1052: "23000", // ER_NON_UNIQ_ERROR
+	1060: "42S21", // ER_DUP_FIELDNAME
 	1061: "42000", // ER_DUP_KEYNAME
+	1072: "42000", // ER_KEY_COLUMN_DOES_NOT_EXITS
+	1826: "HY000", // ER_FK_DUP_NAME
+	3822: "HY000", // ER_CHECK_CONSTRAINT_DUP_NAME
 	1062: "23000", // ER_DUP_ENTRY
 	1064: "42000", // ER_PARSE_ERROR
 	1075: "42000", // ER_WRONG_AUTO_KEY
@@ -115,6 +119,20 @@ func mysqlErrorCode(err error) uint16 {
 	switch {
 	case has("duplicate key name"): // an index name, not a row
 		return 1061
+	case has("duplicate foreign key constraint name"):
+		return 1826 // ER_FK_DUP_NAME
+	case has("duplicate check constraint name"):
+		return 3822 // ER_CHECK_CONSTRAINT_DUP_NAME
+	case has("check that column/key exists"):
+		return 1091 // ER_CANT_DROP_FIELD_OR_KEY
+	case keyColumnNotFound.MatchString(err.Error()):
+		return 1072 // ER_KEY_COLUMN_DOES_NOT_EXITS: an index on a missing column
+	case columnNotFound.MatchString(err.Error()):
+		return 1054 // MODIFY/CHANGE/AFTER of a column the table lacks
+	case duplicateColumn.MatchString(err.Error()):
+		// ALTER TABLE ADD/RENAME onto an existing column: MySQL's 1060,
+		// which upgrade scripts (Dolibarr's) treat as "already done".
+		return 1060
 	// A commit-time UNIQUE check wraps txn.ErrConflict: report the key.
 	case has("unique constraint failed", "duplicate entry", "duplicate key"):
 		return 1062
@@ -318,13 +336,36 @@ var (
 // mysqlStandardMessage words common errors as MySQL 8 does, keeping the
 // engine's text when it does not have the expected shape. Tools and
 // people search for MySQL's wording; drivers read the code.
+// duplicateColumn matches the engine's error for a column name a table
+// already has.
+var duplicateColumn = regexp.MustCompile(`column (\S+) already exists in table \S+`)
+
+// columnNotFound matches the engine's error for a column ALTER TABLE
+// names but the table lacks (MySQL's 1054 "Unknown column 'c' in 't'").
+var columnNotFound = regexp.MustCompile(`^column (\S+) not found in table (\S+)$`)
+
+// keyColumnNotFound matches CREATE INDEX on a column the table lacks
+// (MySQL's 1072 "Key column 'c' doesn't exist in table").
+var keyColumnNotFound = regexp.MustCompile(`^column '([^']+)' not found in table '[^']+'$`)
+
 func mysqlStandardMessage(code uint16, msg, db string) string {
 	switch code {
 	case 1109:
 		if i := strings.Index(msg, "Unknown table '"); i > 0 {
 			return msg[i:] // without the parser's "parse error: " prefix
 		}
+	case 1072:
+		if m := keyColumnNotFound.FindStringSubmatch(msg); m != nil {
+			return "Key column '" + m[1] + "' doesn't exist in table"
+		}
+	case 1060:
+		if m := duplicateColumn.FindStringSubmatch(msg); m != nil {
+			return "Duplicate column name '" + m[1] + "'"
+		}
 	case 1054:
+		if m := columnNotFound.FindStringSubmatch(msg); m != nil {
+			return "Unknown column '" + m[1] + "' in '" + m[2] + "'"
+		}
 		if m := unknownColumn.FindStringSubmatch(msg); m != nil {
 			col := m[1]
 			if i := strings.LastIndexByte(col, '.'); i >= 0 {
