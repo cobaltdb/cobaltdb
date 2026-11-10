@@ -152,14 +152,19 @@ func (c *Catalog) executeScalarSelect(stmt *query.SelectStmt, args []interface{}
 		}
 	}
 
-	if hasAggregate {
-		// Aggregate without FROM - compute single aggregate result
-		return c.executeScalarAggregate(stmt, args)
+	if !hasAggregate {
+		for _, col := range stmt.Columns {
+			if exprHasAggregate(col) {
+				hasAggregate = true
+				break
+			}
+		}
 	}
-
-	if hasWindowFunc {
-		// Window function without FROM - need to handle specially
-		return nil, nil, errors.New("window functions require FROM clause")
+	if hasAggregate || hasWindowFunc || stmt.Having != nil || len(stmt.GroupBy) > 0 {
+		// Aggregates, windows and grouping without FROM run over one row,
+		// as MySQL's implicit DUAL: SELECT 'x', COUNT(*) + 1, MAX(0) works,
+		// and constant items keep their values.
+		return c.selectLockedInternal(selectOverDual(stmt), args, false)
 	}
 
 	// Check WHERE clause (e.g., SELECT 1 WHERE 1 = 1)
@@ -242,95 +247,21 @@ func (c *Catalog) executeScalarSelect(stmt *query.SelectStmt, args []interface{}
 	return returnColumns, rows, nil
 }
 
-func (c *Catalog) executeScalarAggregate(stmt *query.SelectStmt, args []interface{}) ([]string, [][]interface{}, error) {
-	var returnColumns []string
-
-	// Evaluate each column as an aggregate
-	row := make([]interface{}, len(stmt.Columns))
-	for i, col := range stmt.Columns {
-		// Unwrap the alias the same way executeScalarSelect's aggregate
-		// detection does: the parser wraps aliased select items in
-		// *AliasExpr, and a bare type assertion on the wrapper rejected
-		// every aliased FROM-less aggregate.
-		actual := col
-		alias := ""
-		if ae, ok := col.(*query.AliasExpr); ok {
-			actual = ae.Expr
-			alias = ae.Alias
-		}
-		fc, ok := actual.(*query.FunctionCall)
-		if !ok {
-			return nil, nil, errors.New("aggregate functions required in this context")
-		}
-
-		funcName := toUpperFast(fc.Name)
-		var colName string
-		var result interface{}
-
-		switch funcName {
-		case "COUNT":
-			colName = "COUNT(*)"
-			// COUNT(*) without FROM is always 1
-			result = float64(1)
-		case "SUM":
-			colName = "SUM"
-			if len(fc.Args) > 0 {
-				val, err := evaluateExpression(c, nil, nil, fc.Args[0], args)
-				if err == nil {
-					if f, ok := toFloat64(val); ok {
-						result = f
-					}
-				}
-			}
-		case "BIT_AND", "BIT_OR", "BIT_XOR":
-			colName = funcName
-			var vals []interface{}
-			if len(fc.Args) > 0 {
-				if val, err := evaluateExpression(c, nil, nil, fc.Args[0], args); err == nil {
-					vals = append(vals, val)
-				}
-			}
-			result = computeBitAggregate(vals, funcName)
-		case "AVG":
-			colName = "AVG"
-			if len(fc.Args) > 0 {
-				val, err := evaluateExpression(c, nil, nil, fc.Args[0], args)
-				if err == nil {
-					if f, ok := toFloat64(val); ok {
-						result = f
-					}
-				}
-			}
-		case "MIN":
-			colName = "MIN"
-			if len(fc.Args) > 0 {
-				val, err := evaluateExpression(c, nil, nil, fc.Args[0], args)
-				if err == nil {
-					result = val
-				}
-			}
-		case "MAX":
-			colName = "MAX"
-			if len(fc.Args) > 0 {
-				val, err := evaluateExpression(c, nil, nil, fc.Args[0], args)
-				if err == nil {
-					result = val
-				}
-			}
-		default:
-			colName = fc.Name
-			result = nil
-		}
-
-		if alias != "" {
-			colName = alias
-		}
-
-		returnColumns = append(returnColumns, colName)
-		row[i] = result
+func firstArg(fc *query.FunctionCall) query.Expression {
+	if len(fc.Args) == 0 {
+		return nil
 	}
+	return fc.Args[0]
+}
 
-	return returnColumns, [][]interface{}{row}, nil
+// selectOverDual returns a copy of a FROM-less SELECT that reads a one-row
+// derived table instead.
+func selectOverDual(stmt *query.SelectStmt) *query.SelectStmt {
+	cp := *stmt
+	cp.From = &query.TableRef{Name: "__dual", Alias: "__dual", Subquery: &query.SelectStmt{
+		Columns: []query.Expression{&query.AliasExpr{Expr: &query.NumberLiteral{Value: 1, Raw: "1"}, Alias: "__dual"}},
+	}}
+	return &cp
 }
 
 // loadMainTableRows resolves the main FROM table reference to column definitions
@@ -2585,7 +2516,8 @@ func (cat *Catalog) applyOuterQueryAggregates(stmt *query.SelectStmt, filteredRo
 			returnCols[i] = aliasName
 		} else if fc, ok := actual.(*query.FunctionCall); ok {
 			fn := toUpperFast(fc.Name)
-			if len(fc.Args) > 0 {
+			_, star := firstArg(fc).(*query.StarExpr)
+			if len(fc.Args) > 0 && !star {
 				returnCols[i] = fn + "()"
 			} else {
 				returnCols[i] = fn + "(*)"

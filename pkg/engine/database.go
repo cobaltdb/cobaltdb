@@ -1655,10 +1655,11 @@ func normalizeRowKey(row []interface{}) string {
 			sb.WriteString("S:")
 			sb.WriteString(val.String())
 		case bool:
+			// TRUE is 1 (MySQL has no boolean type): 1 UNION TRUE is one row.
 			if val {
-				sb.WriteString("true")
+				sb.WriteString("1")
 			} else {
-				sb.WriteString("false")
+				sb.WriteString("0")
 			}
 		default:
 			fmt.Fprintf(&sb, "%v", val)

@@ -1232,12 +1232,12 @@ func TestNormalizeRowKeyVariousTypes(t *testing.T) {
 		{
 			name: "bool true",
 			row:  []interface{}{true},
-			want: "[true]",
+			want: "[1]",
 		},
 		{
 			name: "bool false",
 			row:  []interface{}{false},
-			want: "[false]",
+			want: "[0]",
 		},
 		{
 			name: "multiple values",

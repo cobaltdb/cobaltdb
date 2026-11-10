@@ -45,7 +45,7 @@ func TestScalarAggregateAlias(t *testing.T) {
 	if len(rows) != 1 || len(rows[0]) != 1 {
 		t.Fatalf("rows = %v, want one row with one column", rows)
 	}
-	if got, ok := rows[0][0].(float64); !ok || got != 1 {
+	if got, ok := rows[0][0].(int64); !ok || got != 1 {
 		t.Errorf("COUNT(*) = %v (%T), want 1", rows[0][0], rows[0][0])
 	}
 
@@ -59,7 +59,7 @@ func TestScalarAggregateAlias(t *testing.T) {
 	if len(rows) != 1 || len(rows[0]) != 1 {
 		t.Fatalf("rows = %v, want one row with one column", rows)
 	}
-	if got, ok := rows[0][0].(float64); !ok || got != 1 {
+	if got, ok := rows[0][0].(int64); !ok || got != 1 {
 		t.Errorf("SUM(1) = %v (%T), want 1", rows[0][0], rows[0][0])
 	}
 }
@@ -79,7 +79,7 @@ func TestScalarAggregateNoAlias(t *testing.T) {
 	if len(rows) != 1 {
 		t.Fatalf("rows = %v, want one row", rows)
 	}
-	if got, ok := rows[0][0].(float64); !ok || got != 1 {
+	if got, ok := rows[0][0].(int64); !ok || got != 1 {
 		t.Errorf("COUNT(*) = %v (%T), want 1", rows[0][0], rows[0][0])
 	}
 }

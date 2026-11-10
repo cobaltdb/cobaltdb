@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Aggregates without FROM run over one row.** A FROM-less SELECT with
+  an aggregate accepted only bare aggregate calls (`SELECT 'x', COUNT(*)`
+  failed with "aggregate functions required in this context", COUNT(NULL)
+  was 1 and SUM returned a float); such queries, and FROM-less window
+  functions and HAVING, now run over a one-row derived table as MySQL's
+  DUAL does, so constant items, expressions over aggregates and HAVING
+  work and COUNT returns an integer.
+- **Expressions next to a window over a derived table.** Constant and
+  expression items beside a window function over a derived table or CTE
+  (`SELECT z + 1, 'k', ROW_NUMBER() OVER () FROM (...) d`) were NULL.
+- **Numeric functions read hex literals as numbers** (`SQRT(0x10)` is 4,
+  `ROUND(0x41)` 65; SQRT failed), and UNION and DISTINCT treat TRUE as 1,
+  so `SELECT 1 UNION SELECT TRUE` is one row.
 - **Hex literals are numbers in IS TRUE, BETWEEN and IN.** A hex or bit
   literal (`0x41`, `x'41'`, `b'1'`) is read as its number by IS TRUE / IS
   FALSE, by BETWEEN when another operand is a number and by IN lists next

@@ -1479,7 +1479,7 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 			args[0] = h.HexNumber() // a condition reads a hex literal as its number
 		}
 	}
-	if strings.EqualFold(e.Name, "XOR") {
+	if strings.EqualFold(e.Name, "XOR") || hexNumberFunctions[strings.ToUpper(e.Name)] {
 		for i, a := range e.Args {
 			if h, ok := IsHexLiteral(a); ok && i < len(args) {
 				args[i] = h.HexNumber() // a condition reads a hex literal as its number
@@ -1495,6 +1495,17 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	foldCollatedArguments(e.Name, e.Args, args, ev)
 	caseInsensitiveRegexp(e.Name, e.Args, args, ev)
 	return ev.EvalFunctionCall(e.Name, args, e.Distinct)
+}
+
+// hexNumberFunctions read hex and bit literal arguments as their numbers,
+// as MySQL's numeric functions do: SQRT(0x10) is 4, ROUND(0x41) 65.
+var hexNumberFunctions = map[string]bool{
+	"ABS": true, "ROUND": true, "FLOOR": true, "CEIL": true, "CEILING": true,
+	"TRUNCATE": true, "SIGN": true, "SQRT": true, "POW": true, "POWER": true,
+	"MOD": true, "EXP": true, "LN": true, "LOG": true, "LOG2": true,
+	"LOG10": true, "SIN": true, "COS": true, "TAN": true, "ASIN": true,
+	"ACOS": true, "ATAN": true, "ATAN2": true, "COT": true, "DEGREES": true,
+	"RADIANS": true, "INTDIV": true,
 }
 
 // foldedExtreme answers GREATEST/LEAST of strings that compare

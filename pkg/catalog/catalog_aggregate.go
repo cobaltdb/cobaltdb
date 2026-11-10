@@ -1473,10 +1473,11 @@ func rowKeyForDedup(vals []interface{}) string {
 			case float64:
 				b.WriteString(strconv.FormatFloat(v, 'f', -1, 64))
 			case bool:
+				// TRUE is 1 (MySQL has no boolean type).
 				if v {
-					b.WriteString("true")
+					b.WriteString("1")
 				} else {
-					b.WriteString("false")
+					b.WriteString("0")
 				}
 			default:
 				b.WriteString(hex.EncodeToString([]byte(ValueToStringKey(v))))

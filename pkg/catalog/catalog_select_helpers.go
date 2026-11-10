@@ -248,6 +248,14 @@ func (cat *Catalog) executeCTEWindowQuery(stmt *query.SelectStmt, args []interfa
 		for i, ci := range selectCols {
 			if ci.isWindow {
 				projRow[i] = nil
+			} else if ci.originalExpr != nil && len(ci.embeddedWindows) == 0 {
+				// An expression without a window (a constant, a function of
+				// the row's columns) is evaluated on the row.
+				v, err := evaluateExpression(cat, row, syntheticCols, ci.originalExpr, args)
+				if err != nil {
+					return nil, nil, err
+				}
+				projRow[i] = v
 			} else {
 				for j, name := range cteRes.columns {
 					colName := ci.name
