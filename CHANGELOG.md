@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **DROP COLUMN takes its single-column CHECKs, as in MySQL.** A CHECK
+  constraint reading only the dropped column is dropped with it (undone
+  by ROLLBACK); one that also reads another column still refuses the
+  drop (3959). Every such CHECK used to refuse it, which broke migrations
+  dropping a constrained column. SHOW CREATE TABLE and information_schema
+  list CHECK constraints by name, ignoring case, as MySQL does
+  (`checksByName`). Renaming a column a CHECK reads is still allowed (the
+  CHECK is rewritten), where MySQL refuses with 3959.
+
 - **information_schema.PARTITIONS has MySQL's columns and rows.** Atlas
   reads PARTITION_DESCRIPTION (its inspection failed with "Unknown
   column"); the table had seven columns and no rows. It now lists one row

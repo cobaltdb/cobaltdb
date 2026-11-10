@@ -1164,8 +1164,10 @@ func renameExpressionColumnReferences(expr query.Expression, oldName, newName st
 
 // ensureColumnNotUsedByCheck refuses to drop a column another column's
 // CHECK or a table-level CHECK reads, with MySQL's 3959 message naming
-// the constraint as SHOW CREATE TABLE does (tableChecks).
-func ensureColumnNotUsedByCheck(table *TableDef, colName string, dropColIdx int) error {
+// the constraint as SHOW CREATE TABLE does (tableChecks). A table-level
+// CHECK that reads only the dropped column is not in the way: MySQL drops
+// it with the column, and its position in table.Checks is returned.
+func ensureColumnNotUsedByCheck(table *TableDef, colName string, dropColIdx int) ([]int, error) {
 	names := tableChecks(table)
 	k := 0
 	name := func() string {
@@ -1185,19 +1187,34 @@ func ensureColumnNotUsedByCheck(table *TableDef, colName string, dropColIdx int)
 			continue
 		}
 		if checkExpressionReferencesColumn(col.Check, colName) {
-			return checkUsesColumnError(n, colName)
+			return nil, checkUsesColumnError(n, colName)
 		}
 	}
-	for _, check := range table.Checks {
+	var dropped []int
+	for j, check := range table.Checks {
 		n := name()
 		if check.Check == nil {
 			continue
 		}
 		if checkExpressionReferencesColumn(check.Check, colName) {
-			return checkUsesColumnError(n, colName)
+			if checkReadsOnlyColumn(check.Check, colName) {
+				dropped = append(dropped, j)
+				continue
+			}
+			return nil, checkUsesColumnError(n, colName)
 		}
 	}
-	return nil
+	return dropped, nil
+}
+
+// checkReadsOnlyColumn reports whether every column expr reads is colName.
+func checkReadsOnlyColumn(expr query.Expression, colName string) bool {
+	for _, n := range unqualifiedColumnNames(expr) {
+		if !strings.EqualFold(n, colName) {
+			return false
+		}
+	}
+	return true
 }
 
 func checkUsesColumnError(name, column string) error {
@@ -1607,7 +1624,8 @@ func (c *Catalog) AlterTableDropColumn(stmt *query.AlterTableStmt) (err error) {
 	if err := c.ensureColumnNotUsedByForeignKeyLocked(stmt.Table, colName); err != nil {
 		return err
 	}
-	if err := ensureColumnNotUsedByCheck(table, colName, colIdx); err != nil {
+	droppedChecks, err := ensureColumnNotUsedByCheck(table, colName, colIdx)
+	if err != nil {
 		return err
 	}
 	if err := ensureColumnNotUsedByGenerated(table, colName); err != nil {
@@ -1734,6 +1752,22 @@ func (c *Catalog) AlterTableDropColumn(stmt *query.AlterTableStmt) (err error) {
 	}
 	if undo != nil {
 		c.appendUndoEntry(*undo)
+	}
+	if len(droppedChecks) > 0 {
+		// CHECKs reading only the dropped column go with it (MySQL);
+		// the others keep the names they have now.
+		oldChecks := cloneCheckDefs(table.Checks)
+		freezeCheckNames(table)
+		kept := make([]CheckDef, 0, len(table.Checks))
+		for j, chk := range table.Checks {
+			if !containsInt(droppedChecks, j) {
+				kept = append(kept, chk)
+			}
+		}
+		table.Checks = kept
+		if undo != nil {
+			c.appendUndoEntry(undoEntry{action: undoAlterChecks, tableName: stmt.Table, oldChecks: oldChecks})
+		}
 	}
 
 	// Remove column from definition, in a new slice: lock-free readers
@@ -3453,4 +3487,13 @@ func freezeCheckNames(t *TableDef) {
 		}
 		k++
 	}
+}
+
+func containsInt(list []int, v int) bool {
+	for _, x := range list {
+		if x == v {
+			return true
+		}
+	}
+	return false
 }

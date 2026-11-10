@@ -225,7 +225,7 @@ func (c *Catalog) MySQLCreateTable(name string) (string, error) {
 		}
 		lines = append(lines, line)
 	}
-	for _, chk := range tableChecks(t) {
+	for _, chk := range checksByName(t) {
 		lines = append(lines, "  CONSTRAINT "+mysqlQuote(chk.name)+" CHECK ("+mysqlGeneratedText(chk.clause)+")")
 	}
 	// AUTO_INCREMENT=n is the next value, once rows took one (MySQL; a

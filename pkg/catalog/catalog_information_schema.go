@@ -330,14 +330,14 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 			for i, fk := range t.ForeignKeys {
 				add(informationSchemaCatalog, schema, foreignKeyName(t, fk, i), schema, t.Name, "FOREIGN KEY", "YES")
 			}
-			for _, chk := range tableChecks(t) {
+			for _, chk := range checksByName(t) {
 				add(informationSchemaCatalog, schema, chk.name, schema, t.Name, "CHECK", "YES")
 			}
 		}
 	case "check_constraints":
 		rs.columns = []string{"CONSTRAINT_CATALOG", "CONSTRAINT_SCHEMA", "CONSTRAINT_NAME", "CHECK_CLAUSE"}
 		for _, t := range sorted {
-			for _, chk := range tableChecks(t) {
+			for _, chk := range checksByName(t) {
 				add(informationSchemaCatalog, schema, chk.name, mysqlGeneratedText(chk.clause))
 			}
 		}
@@ -832,6 +832,16 @@ func keyColumnsNotNull(t *TableDef, cols []string) bool {
 }
 
 type checkConstraint struct{ name, clause string }
+
+// checksByName is tableChecks ordered by name, ignoring case, as MySQL
+// lists a table's CHECK constraints (SHOW CREATE TABLE,
+// information_schema); tableChecks' own order is positional and other
+// code relies on it.
+func checksByName(t *TableDef) []checkConstraint {
+	out := tableChecks(t)
+	sort.SliceStable(out, func(i, j int) bool { return strings.ToLower(out[i].name) < strings.ToLower(out[j].name) })
+	return out
+}
 
 // tableChecks lists t's CHECK constraints (table and column level), with
 // MySQL-style generated names for unnamed ones.
