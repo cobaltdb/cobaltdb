@@ -742,7 +742,15 @@ func (db *DB) limitedDMLWhere(ctx context.Context, table, alias string, where qu
 		return nil, err
 	}
 	if len(tdef.PrimaryKey) == 0 {
-		return nil, fmt.Errorf("ORDER BY/LIMIT in UPDATE or DELETE requires a primary key on table %s", table)
+		// No key to name the picked rows by: match them by their values.
+		pred, err := db.catalog.LimitedRowsPredicate(table, alias, where, orderBy, limit, args)
+		if err != nil {
+			return nil, err
+		}
+		if where == nil {
+			return pred, nil
+		}
+		return &query.BinaryExpr{Left: where, Operator: query.TokenAnd, Right: pred}, nil
 	}
 	cols := make([]query.Expression, len(tdef.PrimaryKey))
 	for i, c := range tdef.PrimaryKey {

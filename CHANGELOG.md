@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **UPDATE/DELETE ... ORDER BY ... LIMIT on tables without a primary
+  key** works (it failed with "requires a primary key"): the picked rows
+  are matched by their values, at most as many rows of each value as were
+  picked (`Catalog.LimitedRowsPredicate`).
+- **Multi-table UPDATE with unqualified SET columns** (`UPDATE t1, t2 SET
+  f1 = 3, f2 = 3`) updates the joined table that has the column; a column
+  several of the tables have is MySQL's 1052, an unknown one 1054 (it
+  was reported as 1072).
 - **CREATE TABLE shapes from MySQL's tests:** `CREATE TABLE t (SELECT
   ...) UNION (SELECT ...) LIMIT n` (a parenthesized query as the source),
   a bare `KEY` column attribute (PRIMARY KEY), the `LONG` / `LONG

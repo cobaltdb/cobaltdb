@@ -1133,6 +1133,31 @@ func (c *Catalog) updateWithJoinLocked(ctx context.Context, stmt *query.UpdateSt
 	var otherOrder []string
 	for _, set := range stmt.Set {
 		q := strings.ToLower(set.Table)
+		if q == "" && targetTable.GetColumnIndex(set.Column) >= 0 {
+			// Unqualified and also in another joined table: ambiguous.
+			for alias, jt := range joinedTables {
+				if alias != strings.ToLower(targetAlias) && jt.def != nil && jt.def != targetTable && jt.def.GetColumnIndex(set.Column) >= 0 {
+					return 0, 0, fmt.Errorf("Column '%s' in field list is ambiguous", set.Column) //nolint:staticcheck // MySQL's message (1052)
+				}
+			}
+		}
+		if q == "" && targetTable.GetColumnIndex(set.Column) < 0 {
+			// An unqualified column the target lacks belongs to the one
+			// joined table that has it (UPDATE t1, t2 SET f1 = 3, f2 = 3).
+			owner := ""
+			for alias, jt := range joinedTables {
+				if jt.def != nil && jt.def.GetColumnIndex(set.Column) >= 0 {
+					if owner != "" {
+						return 0, 0, fmt.Errorf("Column '%s' in field list is ambiguous", set.Column) //nolint:staticcheck // MySQL's message (1052)
+					}
+					owner = alias
+				}
+			}
+			if owner == "" {
+				return 0, 0, fmt.Errorf("Unknown column '%s' in 'field list'", set.Column) //nolint:staticcheck // MySQL's message (1054)
+			}
+			q = owner
+		}
 		if q == "" || strings.EqualFold(set.Table, targetAlias) || strings.EqualFold(set.Table, stmt.Table) {
 			targetSets = append(targetSets, set)
 			continue

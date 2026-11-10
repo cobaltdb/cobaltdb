@@ -223,8 +223,10 @@ func mysqlErrorCode(err error) uint16 {
 		return 3730
 	case has("invalid integer value", "invalid real value", "incorrect integer value"):
 		return 1366
-	case has("ambiguous column name: "):
+	case has("ambiguous column name: "), has("in field list is ambiguous"):
 		return 1052
+	case strings.HasPrefix(msg, "unknown column '"):
+		return 1054
 	case has("columns but", "column count doesn't match"):
 		return 1136
 	case has("value specified for generated column"):
