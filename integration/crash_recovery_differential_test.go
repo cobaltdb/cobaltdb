@@ -158,6 +158,13 @@ func runCrashScenarios(t *testing.T, opts func() *engine.Options) {
 			checks: []string{"CALL obp()", "SELECT id, v FROM ob ORDER BY id", "SELECT COUNT(*) FROM obview",
 				"SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_NAME = 'ob' ORDER BY INDEX_NAME"},
 		},
+		"index-count": {
+			// COUNT(*) by index entries must not list rows deleted before
+			// the crash (the index's sorted key set after replay).
+			setup: []string{"CREATE TABLE io (id INT PRIMARY KEY, oid INT NOT NULL, qty INT NOT NULL, KEY ko (oid))", "INSERT INTO io VALUES (1, 7, 1), (2, 7, 2), (3, 8, 3)"},
+			after: []string{"INSERT INTO io VALUES (4, 7, 4), (5, 7, 5)", "DELETE FROM io WHERE id IN (2, 4)", "BEGIN", "INSERT INTO io VALUES (6, 7, 6)", "DELETE FROM io WHERE id = 1", "COMMIT", "DELETE FROM io WHERE oid = 8"},
+			checks: []string{"SELECT COUNT(*) FROM io WHERE oid = 7", "SELECT COUNT(*) FROM io WHERE oid + 0 = 7", "SELECT COUNT(*) FROM io WHERE oid = 8"},
+		},
 		"txn-mixed": {
 			setup:  []string{"CREATE TABLE m (id INT PRIMARY KEY, v INT)", "INSERT INTO m VALUES (1, 1), (2, 2)"},
 			after:  []string{"BEGIN", "UPDATE m SET id = 10 WHERE id = 1", "DELETE FROM m WHERE id = 2", "INSERT INTO m VALUES (3, 3)", "COMMIT", "BEGIN", "INSERT INTO m VALUES (4, 4)", "ROLLBACK"},

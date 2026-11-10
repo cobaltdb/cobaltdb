@@ -251,10 +251,7 @@ go test ./pkg/query/ -bench=. -benchmem
 - Do NOT convert write paths to `encodeRowFast` (known to cause failures)
 
 ### Fast Paths
-- **COUNT(*)** - `tryCountStarFastPath()`: a WHERE of equalities / IS NULL
-  on one index's leading columns counts index entries (`indexOnlyCount`,
-  exact-type values only, no temporal/ENUM columns, no RLS or pending
-  writes); without WHERE, counts in place under each shard's read lock (`BTree.ForEachLocked`, no copy, no sort) and reads liveness from the row bytes (`rowLiveFast`: the JSON row format ends with the version object; other shapes are decoded). ~150 ms per million rows.
+- **COUNT(*)** - `tryCountStarFastPath()`: without WHERE, counts in place under each shard's read lock (`BTree.ForEachLocked`, no copy, no sort) and reads liveness from the row bytes (`rowLiveFast`: the JSON row format ends with the version object; other shapes are decoded). ~150 ms per million rows.
 - **SUM/AVG** - `trySimpleAggregateFastPath()`: uses `extractColumnFloat64()` byte-level extraction when no WHERE clause. Falls back to full decode per-row on failure. Every MIN/MAX of an integer PK reads the sorted keys (`primaryKeyExtreme`).
 - **Unordered scans** - `Scan(nil, nil)` copies and sorts the whole tree (over half of a full scan's time). Results that do not depend on row order use `scanUnordered` (`BTree.ScanUnordered`, one shard copied at a time): COUNT, MIN/MAX and integer SUM/AVG. Float SUM/AVG keep table order so their last bits are reproducible.
 - **LIMIT/OFFSET** - Early termination in iterate loop when no ORDER BY/DISTINCT/window functions

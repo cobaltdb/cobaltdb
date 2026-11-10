@@ -9,14 +9,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
-- **Index-only COUNT(*).** A COUNT(*) whose WHERE is equalities or IS NULL
-  on the leading columns of one index counts that index's entries instead
-  of reading every matching row (Laravel's paginator count, `WHERE
-  company_id = ? AND deleted_at IS NULL`: 22 ms for 17,000 rows -> 0.12 ms;
-  `indexOnlyCount`). Shapes whose row-by-row comparison an index key cannot
-  reproduce keep the row path: numbers against text columns, temporal
-  columns, ENUM/SET, RLS and transactions with writes to the table.
-
 - **Composite primary key lookups.** Equalities on the leading columns of a
   composite primary key read one row (all columns given) or a key range of
   the table (a prefix); both read the whole table before. Laravel's
