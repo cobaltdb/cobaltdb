@@ -1150,7 +1150,7 @@ func (c *Catalog) applyGroupByOrderBy(rows [][]interface{}, selectCols []selectC
 		resolvedIdx[k] = groupByOrderIndex(selectCols, nameToIndex, ob, k)
 	}
 
-	sort.Slice(sorted, func(i, j int) bool {
+	sort.SliceStable(sorted, func(i, j int) bool { // ties keep their order
 		for k, ob := range orderBy {
 			idx := resolvedIdx[k]
 			if idx < 0 || idx >= len(sorted[i]) || idx >= len(sorted[j]) {

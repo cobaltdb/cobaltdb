@@ -1288,7 +1288,14 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `NullEntries`) on two or more leading columns of a composite index are
   served first, with the whole prefix (`compositePrefixIndex` /
   `compositePrefixLookup`, `catalog_index_composite.go`; EXPLAIN reports
-  it). Otherwise `findUsableIndexWithArgs` serves one equality on a
+  it); a primary key equality or IN list wins over every other conjunct
+  (`primaryKeyConjunct`); equalities on leading columns plus a string range
+  on the next one read that range (`compositeRangeKeys`), and an ORDER BY of
+  the next column with LIMIT walks it in order
+  (`compositeOrderedCandidates`, `catalog_order_composite.go`; candidates
+  returned in row-key order). ORDER BY sorts are stable (`applyOrderBy`,
+  grouped paths): tie order is key order, reversed by `indexBackwardTies`.
+  Otherwise `findUsableIndexWithArgs` serves one equality on a
   column (`lookupIndexFor`): a single-column index, or a composite index
   starting with the column that holds rows with NULL values
   (`IndexDef.NullEntries`: non-unique composite indexes store NULL parts as

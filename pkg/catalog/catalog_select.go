@@ -1688,7 +1688,10 @@ func (c *Catalog) applyOrderBy(rows [][]interface{}, selectCols []selectColInfo,
 	sorted := make([][]interface{}, len(rows))
 	copy(sorted, rows)
 
-	sort.Slice(sorted, func(i, j int) bool {
+	// Stable: tied rows keep their order (key order, or reversed for a
+	// backward index walk, indexBackwardTies), as MySQL returns them; an
+	// unstable sort shuffled them.
+	sort.SliceStable(sorted, func(i, j int) bool {
 		for obIdx, ob := range orderBy {
 			colIdx := colIdxs[obIdx]
 			if colIdx < 0 || colIdx >= len(sorted[i]) || colIdx >= len(sorted[j]) {

@@ -30,10 +30,166 @@ type compositeEquality struct {
 // columns fixed by equalities.
 func (c *Catalog) compositePrefixKeys(tableName string, where query.Expression, args []interface{}) ([]string, bool, error) {
 	bestName, bestK, eqs := c.compositePrefixIndex(tableName, where, args)
+	if keys, ok, err := c.compositeRangeKeys(tableName, where, args, bestK); ok || err != nil {
+		return keys, ok, err
+	}
 	if bestName == "" {
 		return nil, false, nil
 	}
 	return c.compositePrefixLookup(tableName, bestName, bestK, eqs)
+}
+
+// compositeRangeKeys serves `a = ? AND b > ? [AND b < ?]` (b a text
+// column, string bounds; BETWEEN too) by the range of index (a, b, ...)
+// under a's prefix: `company_id = ? AND created_at >= ? AND created_at <
+// ?` read every row of the company (85 ms at 50,000). It applies when its
+// equality prefix is at least minK columns long; the keys are a superset
+// (callers evaluate the WHERE).
+func (c *Catalog) compositeRangeKeys(tableName string, where query.Expression, args []interface{}, minK int) ([]string, bool, error) {
+	table := c.tables[tableName]
+	if table == nil || where == nil {
+		return nil, false, nil
+	}
+	eqs := c.whereEqualities(tableName, where, args)
+	if len(eqs) == 0 {
+		return nil, false, nil
+	}
+	// String bounds per column: lo/hi are the bound values ("" = open).
+	type bounds struct{ lo, hi string }
+	ranges := map[string]*bounds{}
+	str := func(e query.Expression) (string, bool) {
+		v := c.extractLiteralValue(e, args)
+		s, ok := v.(string)
+		return s, ok
+	}
+	addBound := func(col string, lower bool, val string) {
+		b := ranges[strings.ToLower(col)]
+		if b == nil {
+			b = &bounds{}
+			ranges[strings.ToLower(col)] = b
+		}
+		if lower {
+			if b.lo == "" || val > b.lo {
+				b.lo = val
+			}
+		} else if b.hi == "" || val < b.hi {
+			b.hi = val
+		}
+	}
+	for _, cj := range andConjuncts(where) {
+		switch e := cj.(type) {
+		case *query.BinaryExpr:
+			id, isID := e.Left.(*query.Identifier)
+			valExpr, op := e.Right, e.Operator
+			if !isID {
+				if id, isID = e.Right.(*query.Identifier); !isID {
+					continue
+				}
+				valExpr = e.Left
+				switch op { // flip: 5 < b is b > 5
+				case query.TokenLt:
+					op = query.TokenGt
+				case query.TokenLte:
+					op = query.TokenGte
+				case query.TokenGt:
+					op = query.TokenLt
+				case query.TokenGte:
+					op = query.TokenLte
+				}
+			}
+			v, ok := str(valExpr)
+			if !ok {
+				continue
+			}
+			switch op {
+			case query.TokenGt, query.TokenGte:
+				addBound(id.Name, true, v)
+			case query.TokenLt, query.TokenLte:
+				addBound(id.Name, false, v)
+			}
+		case *query.BetweenExpr:
+			id, isID := e.Expr.(*query.Identifier)
+			if !isID || e.Not {
+				continue
+			}
+			lo, ok1 := str(e.Lower)
+			hi, ok2 := str(e.Upper)
+			if ok1 && ok2 {
+				addBound(id.Name, true, lo)
+				addBound(id.Name, false, hi)
+			}
+		}
+	}
+	if len(ranges) == 0 {
+		return nil, false, nil
+	}
+	names := make([]string, 0, 4)
+	for name, idx := range c.indexes {
+		if idx.TableName == tableName {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	bestName, bestK := "", 0
+	for _, name := range names {
+		idx := c.indexes[name]
+		if idx.Status != IndexActive || len(idx.Columns) < 2 {
+			continue
+		}
+		k := 0
+		for _, ic := range idx.Columns {
+			eq, fixed := eqs[strings.ToLower(ic)]
+			if !fixed || !indexServesColumn(table, idx, ic) || query.IsFunctionalKeyPart(ic) || (eq.isNull && !indexHoldsNulls(idx)) {
+				break
+			}
+			k++
+		}
+		if k == 0 || k < minK || k >= len(idx.Columns) || k <= bestK {
+			continue
+		}
+		next := columnByName(table, idx.Columns[k])
+		if next == nil || next.Type != "TEXT" || columnFolds(next) || enumValues(next.SQLType) != nil || ranges[strings.ToLower(next.Name)] == nil {
+			continue
+		}
+		bestName, bestK = name, k
+	}
+	if bestName == "" {
+		return nil, false, nil
+	}
+	idx := c.indexes[bestName]
+	tree := c.indexTrees[bestName]
+	if tree == nil {
+		return nil, false, nil
+	}
+	parts := make([]string, bestK)
+	for i := 0; i < bestK; i++ {
+		ic := idx.Columns[i]
+		parts[i] = indexColumnKey(idx, columnByName(table, ic), eqs[strings.ToLower(ic)].value)
+	}
+	prefix := strings.Join(parts, "\x00") + "\x00"
+	b := ranges[strings.ToLower(idx.Columns[bestK])]
+	start := prefix + "S:" + escapeNULs(b.lo)
+	end := prefix + "S;" // just past every string part
+	if b.hi != "" {
+		end = prefix + "S:" + escapeNULs(b.hi) + "\xff"
+	}
+	var result []string
+	if ts := c.getCurrentTxn(); ts != nil && len(ts.pendingWrites) > 0 {
+		result = append(result, ts.pendingIndexRangeRows(bestName, []byte(start), []byte(end))...)
+	}
+	iter, err := tree.Scan([]byte(start), []byte(end))
+	if err != nil {
+		return nil, false, fmt.Errorf("failed to scan index %s: %w", bestName, err)
+	}
+	defer iter.Close()
+	for iter.HasNext() {
+		_, pk, err := iter.Next()
+		if err != nil {
+			return nil, false, fmt.Errorf("failed to read index %s: %w", bestName, err)
+		}
+		result = append(result, string(pk))
+	}
+	return sortedUniqueKeys(result), true, nil
 }
 
 // compositePrefixIndex picks the composite index whose leading columns the
@@ -44,40 +200,7 @@ func (c *Catalog) compositePrefixIndex(tableName string, where query.Expression,
 	if table == nil || where == nil {
 		return "", 0, nil
 	}
-	eqs := map[string]compositeEquality{}
-	for _, cj := range andConjuncts(where) {
-		if isn, ok := cj.(*query.IsNullExpr); ok && !isn.Not {
-			if id, ok := isn.Expr.(*query.Identifier); ok {
-				eqs[strings.ToLower(id.Name)] = compositeEquality{isNull: true}
-			}
-			continue
-		}
-		be, isBin := cj.(*query.BinaryExpr)
-		if !isBin || be.Operator != query.TokenEq {
-			continue
-		}
-		col, valExpr := "", query.Expression(nil)
-		if id, ok := be.Left.(*query.Identifier); ok {
-			col, valExpr = id.Name, be.Right
-		} else if id, ok := be.Right.(*query.Identifier); ok {
-			col, valExpr = id.Name, be.Left
-		}
-		if col == "" {
-			continue
-		}
-		if _, isCol := valExpr.(*query.Identifier); isCol {
-			continue
-		}
-		v := c.extractLiteralValue(valExpr, args)
-		if v == nil {
-			continue
-		}
-		coerced, ok := c.coerceIndexSearchValue(tableName, col, v)
-		if !ok {
-			continue
-		}
-		eqs[strings.ToLower(col)] = compositeEquality{value: coerced}
-	}
+	eqs := c.whereEqualities(tableName, where, args)
 	if len(eqs) < 2 {
 		return "", 0, nil
 	}
@@ -162,4 +285,44 @@ func (c *Catalog) compositePrefixLookup(tableName, bestName string, bestK int, e
 		result = append(result, string(pk))
 	}
 	return sortedUniqueKeys(result), true, nil
+}
+
+// whereEqualities collects the top-level `column = value` (and `column IS
+// NULL`) conjuncts of where, values coerced to the column type.
+func (c *Catalog) whereEqualities(tableName string, where query.Expression, args []interface{}) map[string]compositeEquality {
+	eqs := map[string]compositeEquality{}
+	for _, cj := range andConjuncts(where) {
+		if isn, ok := cj.(*query.IsNullExpr); ok && !isn.Not {
+			if id, ok := isn.Expr.(*query.Identifier); ok {
+				eqs[strings.ToLower(id.Name)] = compositeEquality{isNull: true}
+			}
+			continue
+		}
+		be, isBin := cj.(*query.BinaryExpr)
+		if !isBin || be.Operator != query.TokenEq {
+			continue
+		}
+		col, valExpr := "", query.Expression(nil)
+		if id, ok := be.Left.(*query.Identifier); ok {
+			col, valExpr = id.Name, be.Right
+		} else if id, ok := be.Right.(*query.Identifier); ok {
+			col, valExpr = id.Name, be.Left
+		}
+		if col == "" {
+			continue
+		}
+		if _, isCol := valExpr.(*query.Identifier); isCol {
+			continue
+		}
+		v := c.extractLiteralValue(valExpr, args)
+		if v == nil {
+			continue
+		}
+		coerced, ok := c.coerceIndexSearchValue(tableName, col, v)
+		if !ok {
+			continue
+		}
+		eqs[strings.ToLower(col)] = compositeEquality{value: coerced}
+	}
+	return eqs
 }

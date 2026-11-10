@@ -476,6 +476,14 @@ func (c *Catalog) indexKeysForWhere(tableName string, where query.Expression, ar
 // hold every row that can match, whatever the transaction has written.
 func (c *Catalog) indexKeysForWhereFrom(tableName string, where query.Expression, args []interface{}) ([]string, bool, bool, error) {
 
+	// A primary key equality or IN list names the rows; it wins over any
+	// other conjunct: `company_id = ? AND id IN (...)` read the company's
+	// rows through its index (WHERE order decided) and filtered them.
+	if pkConj := c.primaryKeyConjunct(tableName, where); pkConj != nil && pkConj != where {
+		if keys, ok, complete, err := c.indexKeysForWhereFrom(tableName, pkConj, args); ok || err != nil {
+			return keys, ok, complete, err
+		}
+	}
 	// Equalities on two or more leading columns of a composite index use
 	// the whole prefix (catalog_index_composite.go).
 	if keys, ok, err := c.compositePrefixKeys(tableName, where, args); ok || err != nil {
@@ -504,6 +512,51 @@ func (c *Catalog) indexKeysForWhereFrom(tableName string, where query.Expression
 		return nil, false, false, err
 	}
 	return sortedUniqueKeys(keys), true, complete, nil
+}
+
+// primaryKeyConjunct returns the top-level conjunct of where that is an
+// equality or an IN list of literals/placeholders on the table's single
+// primary key column, or nil.
+func (c *Catalog) primaryKeyConjunct(tableName string, where query.Expression) query.Expression {
+	table := c.tables[tableName]
+	if table == nil || len(table.PrimaryKey) != 1 || !pkServesColumn(table, table.PrimaryKey[0]) {
+		return nil
+	}
+	pk := table.PrimaryKey[0]
+	isPK := func(e query.Expression) bool {
+		id, ok := e.(*query.Identifier)
+		return ok && strings.EqualFold(id.Name, pk)
+	}
+	isValue := func(e query.Expression) bool {
+		switch e.(type) {
+		case *query.NumberLiteral, *query.StringLiteral, *query.PlaceholderExpr:
+			return true
+		}
+		return false
+	}
+	for _, cj := range andConjuncts(where) {
+		switch e := cj.(type) {
+		case *query.BinaryExpr:
+			if e.Operator == query.TokenEq && ((isPK(e.Left) && isValue(e.Right)) || (isPK(e.Right) && isValue(e.Left))) {
+				return cj
+			}
+		case *query.InExpr:
+			if e.Not || e.Subquery != nil || e.Compare != 0 || !isPK(e.Expr) || len(e.List) == 0 {
+				continue
+			}
+			all := true
+			for _, item := range e.List {
+				if !isValue(item) {
+					all = false
+					break
+				}
+			}
+			if all {
+				return cj
+			}
+		}
+	}
+	return nil
 }
 
 // maxIndexBetweenValues is the widest INTEGER BETWEEN range served as point

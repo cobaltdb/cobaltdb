@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Tenant-scoped queries use their indexes; ORDER BY is stable.** With an
+  index (company_id, created_at):
+  - a primary key equality or IN list wins over other conjuncts
+    (`company_id = ? AND id IN (...)` read the tenant's rows: 78 ms ->
+    0.02 ms at 50,000; `primaryKeyConjunct`);
+  - `company_id = ? AND created_at >= ? AND created_at < ?` reads the index
+    range under the prefix (85 ms -> 2 ms; `compositeRangeKeys`, text
+    columns with string bounds, BETWEEN too);
+  - `company_id = ? [AND status = ?] ORDER BY created_at [DESC] LIMIT n`
+    walks the index range in order and stops at LIMIT (76 ms -> 0.5 ms;
+    `compositeOrderedCandidates`, NULLs first ASC / last DESC as in MySQL).
+  - ORDER BY sorted with an unstable sort, so tied rows came back in an
+    arbitrary order; it is stable now (single-table, join and grouped
+    paths), which also makes descending LIMIT ... OFFSET pages over ties
+    follow MySQL's backward index scan.
+
 - **Composite index prefix lookups.** Index selection served one equality,
   so `company_id = ? AND number = ?` read every row of the company through
   any index starting with company_id and filtered them, although UNIQUE

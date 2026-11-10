@@ -1544,6 +1544,11 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 		// every match; preferOrderedWalk).
 		indexMatches, useIndex = cat.orderedWalkBeforeLookup(table, stmt, args, hasWindowFuncs)
 	}
+	if !useIndex && stmt.Where != nil && stmt.AsOf == nil && !isMV {
+		// Equalities on an index's leading columns and ORDER BY its next
+		// column ... LIMIT: walk that range (catalog_order_composite.go).
+		indexMatches, useIndex = cat.compositeOrderedCandidates(table, stmt, args, hasWindowFuncs)
+	}
 	if !useIndex && stmt.Where != nil && stmt.AsOf == nil {
 		indexMatches, useIndex, err = cat.useIndexForQueryWithArgs(stmt.From.Name, stmt.Where, args, stmt.From.Alias)
 		if err != nil {
