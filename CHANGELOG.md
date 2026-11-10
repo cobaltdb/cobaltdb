@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Set operations ordered by expressions.** `(...) UNION (...) ORDER BY
+  <expression>` (Flarum's discussion list orders by `is_sticky AND NOT
+  EXISTS (SELECT ... WHERE s.discussion_id = id) DESC`) failed with "ORDER
+  BY of a set operation must name a result column or position", at top
+  level, in derived tables, IN subqueries and CTEs. The parser now wraps
+  such a set operation as `SELECT * FROM (set operation) AS __derived_n
+  ORDER BY ... LIMIT ...` (`orderSetOpByExpressions`), whose outer query
+  evaluates expressions and correlated subqueries over the result rows.
+  A prepared parenthesized query that fails reports its own error
+  (`isReadStatement` skips leading parentheses) instead of "unsupported
+  statement type: *query.UnionStmt".
+
 - **ROUND follows the value's kind.** ROUND of a DOUBLE value (a literal
   with an exponent, a FLOAT/DOUBLE/REAL column, SQRT/POW/trigonometric
   results) rounds half to even, as MySQL's rint does (`ROUND(2.5e0)` is 2,

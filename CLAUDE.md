@@ -1043,7 +1043,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   way (`parseCreateView`; its column list names the first branch's
   columns). Derived-table and CTE set operations apply their
   ORDER BY/LIMIT/OFFSET in `applySetOpOrderLimit` (`catalog_cte.go`);
-  top-level ones go through `DB.executeUnion`.
+  top-level ones go through `DB.executeUnion`. A set operation whose ORDER BY has an
+  expression (not a result column name or position) is wrapped by the
+  parser as SELECT * FROM (set operation) ORDER BY ... LIMIT ...
+  (`orderSetOpByExpressions`).
 - **Parenthesized joins** — a group first in FROM is flattened by the
   parser (left-nested groups join in order). A group elsewhere
   (`JOIN (a JOIN b ON ...) ON ...`) is `TableRef.JoinGroup`; at the start

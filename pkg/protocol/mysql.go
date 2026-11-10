@@ -1618,12 +1618,16 @@ func commentOnlyQuery(sql string) int {
 // isReadStatement reports whether sql begins with a read/query keyword, so a
 // failed Query should not be retried as an Exec.
 func isReadStatement(sql string) bool {
+	// A parenthesized query ((SELECT ...) UNION (SELECT ...), Laravel's
+	// union builder) is a read too.
+	sql = strings.TrimLeft(sql, " \t\r\n(")
 	if hasPrefixIgnoreCase(sql, "WITH") {
 		return query.WithStatementKind(sql) == "SELECT"
 	}
 	return hasPrefixIgnoreCase(sql, "SELECT") ||
 		hasPrefixIgnoreCase(sql, "SHOW") || hasPrefixIgnoreCase(sql, "DESCRIBE") ||
-		hasPrefixIgnoreCase(sql, "DESC ") || hasPrefixIgnoreCase(sql, "EXPLAIN")
+		hasPrefixIgnoreCase(sql, "DESC ") || hasPrefixIgnoreCase(sql, "EXPLAIN") ||
+		hasPrefixIgnoreCase(sql, "TABLE ") || hasPrefixIgnoreCase(sql, "VALUES")
 }
 
 // sendResultSetFromRows sends a MySQL result set from engine.Rows

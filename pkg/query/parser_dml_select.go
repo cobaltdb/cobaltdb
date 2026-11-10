@@ -2651,8 +2651,43 @@ func (p *Parser) parseSetOp(left Statement) (Statement, error) {
 			}
 
 		default:
-			return left, nil
+			return p.orderSetOpByExpressions(left), nil
 		}
+	}
+}
+
+// orderSetOpByExpressions wraps a set operation whose ORDER BY has an
+// expression (not a result column name or position) as SELECT * FROM (set
+// operation) AS __derived_n ORDER BY ... LIMIT ..., whose outer query
+// evaluates expressions and correlated subqueries over each result row.
+// MySQL allows them (Flarum orders its discussion union by is_sticky AND
+// NOT EXISTS (SELECT ... WHERE d.discussion_id = id) DESC); the set
+// operation paths sort by named columns only.
+func (p *Parser) orderSetOpByExpressions(st Statement) Statement {
+	u, ok := st.(*UnionStmt)
+	if !ok {
+		return st
+	}
+	needs := false
+	for _, ob := range u.OrderBy {
+		switch ob.Expr.(type) {
+		case *Identifier, *NumberLiteral:
+		default:
+			needs = true
+		}
+	}
+	if !needs {
+		return st
+	}
+	orderBy, limit, offset := u.OrderBy, u.Limit, u.Offset
+	u.OrderBy, u.Limit, u.Offset = nil, nil, nil
+	alias := p.nextDerivedTableAlias()
+	return &SelectStmt{
+		Columns: []Expression{&StarExpr{}},
+		From:    &TableRef{Name: alias, Alias: alias, SubqueryStmt: u},
+		OrderBy: orderBy,
+		Limit:   limit,
+		Offset:  offset,
 	}
 }
 
