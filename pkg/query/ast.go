@@ -556,6 +556,9 @@ type CreateTableStmt struct {
 	Collation string
 	// Comment is the COMMENT='text' table option.
 	Comment string
+	// RowFormat is the ROW_FORMAT table option (upper case), echoed by
+	// SHOW CREATE TABLE; storage does not depend on it.
+	RowFormat string
 }
 
 // TableIndexDef is a KEY/INDEX definition inside CREATE TABLE.

@@ -1384,6 +1384,8 @@ func (p *Parser) parseTableOptions(stmt *CreateTableStmt) error {
 			stmt.Collation = strings.ToLower(p.current().Literal)
 		case "COMMENT":
 			stmt.Comment = p.current().Literal
+		case "ROW_FORMAT":
+			stmt.RowFormat = strings.ToUpper(p.current().Literal)
 		case "CHARSET", "CHARACTER":
 			if collation := CharsetDefaultCollation(p.current().Literal); stmt.Collation == "" || charsetCollationImplied {
 				stmt.Collation = collation

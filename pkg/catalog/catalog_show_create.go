@@ -49,6 +49,16 @@ func mysqlQuoteList(names []string) string {
 	return strings.Join(q, ",")
 }
 
+// mysqlQuoteListSpaced is mysqlQuoteList joined by ", ", as MySQL writes
+// a foreign key's columns (key columns have no space).
+func mysqlQuoteListSpaced(names []string) string {
+	q := make([]string, len(names))
+	for i, n := range names {
+		q[i] = mysqlQuote(n)
+	}
+	return strings.Join(q, ", ")
+}
+
 // mysqlColumnTypeText is the column's type as MySQL prints it.
 func mysqlColumnTypeText(col ColumnDef) string {
 	if d, ok := mysqlDeclaredColumnType(col.SQLType); ok {
@@ -107,6 +117,9 @@ func mysqlColumnDefaultText(col ColumnDef) string {
 					return "'" + strconv.FormatFloat(f, 'f', int(s), 64) + "'"
 				}
 				if d.dataType == "float" || d.dataType == "double" {
+					if s, ok := d.scale.(int64); ok {
+						return "'" + strconv.FormatFloat(f, 'f', int(s), 64) + "'" // double(15,4): '0.0000'
+					}
 					return "'" + strconv.FormatFloat(f, 'f', -1, 64) + "'" // '0.0' is '0'
 				}
 			}
@@ -158,7 +171,7 @@ func (c *Catalog) MySQLCreateTable(name string) (string, error) {
 		case strings.EqualFold(col.Default, "NULL") && mysqlNoDefaultType(col):
 			// MySQL prints a nullable TEXT/BLOB without DEFAULT NULL.
 		case col.Default != "":
-			if strings.EqualFold(col.Default, "NULL") && strings.HasPrefix(mysqlColumnTypeText(col), "timestamp") {
+			if !col.NotNull && !col.PrimaryKey && !containsFold(t.PrimaryKey, col.Name) && strings.HasPrefix(mysqlColumnTypeText(col), "timestamp") {
 				line += " NULL" // MySQL spells out a nullable TIMESTAMP
 			}
 			line += " DEFAULT " + mysqlColumnDefaultText(col)
@@ -192,8 +205,8 @@ func (c *Catalog) MySQLCreateTable(name string) (string, error) {
 		}
 	}
 	for i, fk := range t.ForeignKeys {
-		line := "  CONSTRAINT " + mysqlQuote(foreignKeyName(t, fk, i)) + " FOREIGN KEY (" + mysqlQuoteList(fk.Columns) +
-			") REFERENCES " + mysqlQuote(fk.ReferencedTable) + " (" + mysqlQuoteList(fk.ReferencedColumns) + ")"
+		line := "  CONSTRAINT " + mysqlQuote(foreignKeyName(t, fk, i)) + " FOREIGN KEY (" + mysqlQuoteListSpaced(fk.Columns) +
+			") REFERENCES " + mysqlQuote(fk.ReferencedTable) + " (" + mysqlQuoteListSpaced(fk.ReferencedColumns) + ")"
 		// MySQL omits NO ACTION (and an unspecified action) but prints
 		// RESTRICT.
 		if r := referentialRule(fk.OnDelete); r != "NO ACTION" {
@@ -220,6 +233,9 @@ func (c *Catalog) MySQLCreateTable(name string) (string, error) {
 	}
 	out := "CREATE TABLE " + mysqlQuote(t.Name) + " (\n" + strings.Join(lines, ",\n") +
 		"\n) ENGINE=InnoDB" + autoInc + " DEFAULT CHARSET=utf8mb4 COLLATE=" + tableCollation(t)
+	if t.RowFormat != "" && t.RowFormat != "DEFAULT" {
+		out += " ROW_FORMAT=" + t.RowFormat
+	}
 	if t.Comment != "" {
 		out += " COMMENT=" + mysqlCommentLiteral(t.Comment)
 	}

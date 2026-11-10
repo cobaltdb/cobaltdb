@@ -597,6 +597,11 @@ func columnDefaultValue(def string) interface{} {
 	case strings.EqualFold(def, "FALSE"):
 		return "0"
 	case len(def) >= 2 && def[0] == '\'' && def[len(def)-1] == '\'':
+		// The stored text is SQL ('it''s', 'a\\b'): read it as the lexer does.
+		if toks, err := query.Tokenize(def); err == nil && len(toks) >= 1 && toks[0].Type == query.TokenString &&
+			(len(toks) == 1 || toks[1].Type == query.TokenEOF) {
+			return toks[0].Literal
+		}
 		return strings.ReplaceAll(def[1:len(def)-1], "''", "'")
 	}
 	return def
@@ -1363,6 +1368,9 @@ func mysqlColumnDefault(col *ColumnDef) (interface{}, bool) {
 					return strconv.FormatFloat(f, 'f', int(s), 64), false
 				}
 				if d.dataType == "float" || d.dataType == "double" {
+					if s, ok := d.scale.(int64); ok {
+						return strconv.FormatFloat(f, 'f', int(s), 64), false
+					}
 					return strconv.FormatFloat(f, 'f', -1, 64), false // '0.0' is 0
 				}
 			}
@@ -1381,6 +1389,9 @@ func mysqlColumnDefault(col *ColumnDef) (interface{}, bool) {
 				return strconv.FormatFloat(f, 'f', int(s), 64), false
 			}
 			if d.dataType == "float" || d.dataType == "double" {
+				if s, ok := d.scale.(int64); ok {
+					return strconv.FormatFloat(f, 'f', int(s), 64), false
+				}
 				return strconv.FormatFloat(f, 'f', -1, 64), false // '0.0' is 0
 			}
 		}

@@ -223,7 +223,8 @@ go test ./pkg/query/ -bench=. -benchmem
 ### Common Pitfalls
 - **CRLF line endings** - Use Go scripts for text replacements, Edit tool may fail
 - **JSON encoding** - Write paths use `json.Marshal`, read paths use `decodeVersionedRow()`
-- **Stored expressions** - `exprToSQL` quotes identifiers that do not read
+- **Stored expressions** - `exprToSQL` escapes backslashes and quotes in
+  string literals (`sqlStringEscaper`) and quotes identifiers that do not read
   back as names (`query.QuoteIdentifier`: keywords such as `order`, names
   starting with a digit); loading parses stored CHECK/DEFAULT/ON UPDATE
   text through `parseStoredExpression`, which repairs older unquoted

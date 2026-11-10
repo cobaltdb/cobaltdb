@@ -128,6 +128,7 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 		Temporary:   stmt.Temporary,
 		Collation:   stmt.Collation,
 		Comment:     stmt.Comment,
+		RowFormat:   stmt.RowFormat,
 	}
 	if tableDef.Collation == "" {
 		tableDef.Collation = c.defaultCollation

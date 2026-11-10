@@ -71,8 +71,9 @@ type PartitionDef struct {
 // TableDef holds the schema definition for a table or collection.
 type TableDef struct {
 	Name        string          `json:"name"`
-	Comment     string          `json:"comment,omitempty"` // COMMENT='text' table option
-	Type        string          `json:"type"`              // "table" or "collection"
+	Comment     string          `json:"comment,omitempty"`    // COMMENT='text' table option
+	RowFormat   string          `json:"row_format,omitempty"` // ROW_FORMAT table option, display only
+	Type        string          `json:"type"`                 // "table" or "collection"
 	Columns     []ColumnDef     `json:"columns"`
 	PrimaryKey  []string        `json:"primary_key"` // Supports composite PK
 	CreatedAt   int64           `json:"created_at"`
@@ -3239,6 +3240,8 @@ func fdwScanColumnsMatchAllColumns(scanColumns []string, allColumns []string) bo
 	return true
 }
 
+var sqlStringEscaper = strings.NewReplacer(`\`, `\\`, "'", "''")
+
 func exprToSQL(expr query.Expression) string {
 	if expr == nil {
 		return ""
@@ -3250,7 +3253,10 @@ func exprToSQL(expr query.Expression) string {
 		if e.Hex {
 			return fmt.Sprintf("X'%X'", e.Value)
 		}
-		return fmt.Sprintf("'%s'", strings.ReplaceAll(e.Value, "'", "''"))
+		// Backslashes are escaped: the text is parsed again (stored
+		// DEFAULT, CHECK and generated expressions), and a DEFAULT
+		// 'OCA\\Work' (Nextcloud) read back as 'OCAWork' after a restart.
+		return "'" + sqlStringEscaper.Replace(e.Value) + "'"
 	case *query.BooleanLiteral:
 		if e.Value {
 			return "TRUE"

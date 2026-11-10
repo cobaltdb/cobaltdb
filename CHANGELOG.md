@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Stored string literals escape backslashes.** A DEFAULT, CHECK or
+  generated expression is stored as SQL text and parsed again on open;
+  `DEFAULT 'OCA\\Work\\File'` (Nextcloud) was stored unescaped and read
+  `'OCAWorkFile'` after a restart. Texts stored before this keep their
+  single backslashes.
+- **SHOW CREATE TABLE round-trips application schemas.** Loading the
+  schemas of 30 applications (mysqldump --no-data) into CobaltDB and into
+  MySQL 8.4 gives the same SHOW CREATE TABLE text except generated and
+  functional-index expressions: double(M,D)/float(M,D) defaults keep their
+  scale (`'0.0000'`), a nullable TIMESTAMP with a default is written `NULL
+  DEFAULT ...`, foreign key column lists are joined by ", " as MySQL does,
+  and ROW_FORMAT is kept (`TableDef.RowFormat`, display only).
+
 - **BINARY(n) values are padded with 0x00 bytes to n**, as in MySQL
   (defaults too; longer values fail with 1406, or are cut outside strict
   mode). OpenEMR finds rows without a uuid by `uuid = '<16 NUL bytes>'`;
