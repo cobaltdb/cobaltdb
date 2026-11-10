@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **More MySQL builtins**, found by probing every function MySQL 8.4's
+  help tables list: AES_ENCRYPT/AES_DECRYPT (aes-128-ecb with MySQL's key
+  folding, byte-identical to MySQL), RANDOM_BYTES, INET6_ATON/INET6_NTOA,
+  IS_IPV4, IS_IPV6, IS_IPV4_COMPAT, IS_IPV4_MAPPED, TO_SECONDS, UUID_SHORT,
+  FORMAT_BYTES, FORMAT_PICO_TIME, LOCALTIME()/LOCALTIMESTAMP() with
+  parentheses, NAME_CONST, BENCHMARK, CURRENT_ROLE, JSON_STORAGE_FREE,
+  PS_CURRENT_THREAD_ID/PS_THREAD_ID, ICU_VERSION and LOAD_FILE (always
+  NULL: no server file is readable, as under secure_file_priv). Still
+  missing: XML functions (EXTRACTVALUE, UPDATEXML), JSON_SCHEMA_VALID,
+  JSON_STORAGE_SIZE, WEIGHT_STRING, COERCIBILITY, STATEMENT_DIGEST*.
 - **COMPRESS(), UNCOMPRESS() and UNCOMPRESSED_LENGTH()** are implemented
   in MySQL's format (four little-endian length bytes and a zlib stream),
   so compressed values move between MySQL and the engine. FreshRSS stores
