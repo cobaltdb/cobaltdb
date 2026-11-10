@@ -1204,7 +1204,7 @@ func columnInfo(t *TableDef, col *ColumnDef) columnInfoValues {
 	}
 	def, generated := mysqlColumnDefault(col)
 	ci.def = def
-	if ci.charLen != nil {
+	if ci.charLen != nil && !binaryDataType(ci.dataType) {
 		ci.charset, ci.collation = "utf8mb4", tableCollation(t)
 		if col.Collation != "" {
 			ci.collation = col.Collation

@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **BLOB, BINARY and VARBINARY columns have no collation again.** Since
+  their lengths are reported they were taken for text columns and given
+  the table's default collation: SHOW CREATE TABLE wrote `blob COLLATE
+  ...`, which MySQL refuses (a dump of Kimai, Metabase or Mautic lost those
+  tables when loaded into MySQL), and under a `_ci` table default they
+  compared case-insensitively. Tables saved with such a collation are
+  repaired on open. Dumps of CobaltDB databases now load into MySQL 8.4
+  with the same SHOW CREATE TABLE text and data.
+
 - **DROP COLUMN takes its single-column CHECKs, as in MySQL.** A CHECK
   constraint reading only the dropped column is dropped with it (undone
   by ROLLBACK); one that also reads another column still refuses the

@@ -227,7 +227,17 @@ func columnTakesCollation(col *ColumnDef) bool {
 		return strings.EqualFold(col.Type, "TEXT")
 	}
 	d, ok := mysqlDeclaredColumnType(col.SQLType)
-	return ok && d.charLen != nil
+	return ok && d.charLen != nil && !binaryDataType(d.dataType)
+}
+
+// binaryDataType reports whether a MySQL data type holds bytes, which
+// have no collation (BINARY, VARBINARY, the BLOBs).
+func binaryDataType(dataType string) bool {
+	switch dataType {
+	case "binary", "varbinary", "tinyblob", "blob", "mediumblob", "longblob":
+		return true
+	}
+	return false
 }
 
 // applyTableCollation gives the text columns of a table without a
@@ -321,6 +331,14 @@ func normalizeTableCollations(t *TableDef) {
 	t.Collation = normalizeCollation(t.Collation)
 	for i := range t.Columns {
 		t.Columns[i].Collation = normalizeCollation(t.Columns[i].Collation)
+		if t.Columns[i].Collation != "" && t.Columns[i].SQLType != "" {
+			// A BLOB/BINARY column given the table's collation (CobaltDB
+			// 426325b..): bytes compare byte-wise, and SHOW CREATE TABLE
+			// wrote a COLLATE MySQL refuses on a binary column.
+			if d, ok := mysqlDeclaredColumnType(t.Columns[i].SQLType); ok && binaryDataType(d.dataType) {
+				t.Columns[i].Collation, t.Columns[i].ExplicitCollation = "", false
+			}
+		}
 	}
 }
 
