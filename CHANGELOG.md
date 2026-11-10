@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **CREATE TABLE ... AS SELECT nullability; DECIMAL precision.** CTAS
+  columns copied from NOT NULL columns are NOT NULL and COUNT is `bigint
+  NOT NULL DEFAULT '0'`, as in MySQL (`ctasNullability`, from the result
+  column origins); every CTAS column was nullable. DECIMAL expressions get
+  MySQL's precision instead of 65 (`decimalPrecision`: SUM p+22, AVG p+4,
+  MIN/MAX p, + and - the wider integer part plus the larger scale plus
+  one, * the sum; SUM(DECIMAL(6,2)) is DECIMAL(28,2)), which CTAS columns
+  and result metadata (JDBC getPrecision) show.
+
 - **Case-insensitive ties.** MIN/MAX of a `_ci` column now return the first
   of the values that compare equal in key order, as MySQL does ('Apple'
   before 'apple'); the aggregate fast path's unordered scan returned any of

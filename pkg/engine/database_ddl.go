@@ -225,6 +225,7 @@ func (db *DB) executeCreateTableAsSelect(ctx context.Context, stmt *query.Create
 	}
 	cols := rows.Columns()
 	declTypes := rows.declTypes
+	origins := rows.ColumnOrigins()
 	var data [][]interface{}
 	for rows.Next() {
 		vals := make([]interface{}, len(cols))
@@ -268,7 +269,7 @@ func (db *DB) executeCreateTableAsSelect(ctx context.Context, stmt *query.Create
 			if c, ok := declared[strings.ToLower(name)]; ok {
 				create.Columns = append(create.Columns, c)
 			} else {
-				create.Columns = append(create.Columns, ctasColumnDef(name, declTypes, data, i))
+				create.Columns = append(create.Columns, ctasNullability(ctasColumnDef(name, declTypes, data, i), stmt.AsSelect, origins, i))
 			}
 		}
 		if _, err := db.executeCreateTable(ctx, &create); err != nil {
@@ -278,7 +279,7 @@ func (db *DB) executeCreateTableAsSelect(ctx context.Context, stmt *query.Create
 	} else {
 		colDefs := make([]*query.ColumnDef, len(cols))
 		for i, name := range cols {
-			colDefs[i] = ctasColumnDef(name, declTypes, data, i)
+			colDefs[i] = ctasNullability(ctasColumnDef(name, declTypes, data, i), stmt.AsSelect, origins, i)
 		}
 		createStmt := &query.CreateTableStmt{Table: stmt.Table, IfNotExists: stmt.IfNotExists, Temporary: stmt.Temporary, Columns: colDefs}
 		if err := db.catalog.CreateTable(createStmt); err != nil {
@@ -300,6 +301,27 @@ func (db *DB) executeCreateTableAsSelect(ctx context.Context, stmt *query.Create
 		}
 	}
 	return Result{RowsAffected: inserted}, nil
+}
+
+// ctasNullability gives a CTAS column NOT NULL when the result column is
+// a NOT NULL column of a base table (not outer-joined) or COUNT, as MySQL
+// does (`id int NOT NULL`; COUNT(*) is `bigint NOT NULL DEFAULT '0'`); every
+// column was nullable.
+func ctasNullability(def *query.ColumnDef, sel query.Statement, origins []ColumnOrigin, i int) *query.ColumnDef {
+	if def == nil || i >= len(origins) || !origins[i].NotNull {
+		return def
+	}
+	def.NotNull = true
+	if ss, ok := sel.(*query.SelectStmt); ok && i < len(ss.Columns) {
+		e := ss.Columns[i]
+		if a, isAlias := e.(*query.AliasExpr); isAlias {
+			e = a.Expr
+		}
+		if fc, isCall := e.(*query.FunctionCall); isCall && strings.EqualFold(fc.Name, "COUNT") && def.Default == nil {
+			def.Default = &query.NumberLiteral{Value: 0, Raw: "0"}
+		}
+	}
+	return def
 }
 
 // ctasColumnDef defines CTAS result column i: with the declared type of

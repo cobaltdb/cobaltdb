@@ -177,7 +177,7 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 			} else if temporalExpr(expr, lookup) {
 				out = append(out, temporalDecl)
 			} else if scale, ok := decimalScale(expr, lookup); ok {
-				out = append(out, fmt.Sprintf("DECIMAL(65,%d)", scale))
+				out = append(out, decimalType(expr, lookup, scale))
 			} else {
 				out = append(out, "")
 			}
@@ -191,7 +191,7 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 				out = append(out, t)
 			default:
 				if scale, ok := decimalScale(expr, lookup); ok {
-					out = append(out, fmt.Sprintf("DECIMAL(65,%d)", scale))
+					out = append(out, decimalType(expr, lookup, scale))
 				} else {
 					out = append(out, "")
 				}
@@ -200,7 +200,7 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 			if temporalExpr(expr, lookup) {
 				out = append(out, temporalDecl)
 			} else if scale, ok := decimalScale(expr, lookup); ok {
-				out = append(out, fmt.Sprintf("DECIMAL(65,%d)", scale))
+				out = append(out, decimalType(expr, lookup, scale))
 			} else {
 				out = append(out, "")
 			}
@@ -1105,4 +1105,109 @@ func temporalHint(rows [][]interface{}, i int) string {
 		return fmt.Sprintf("%s(%d)", kind, fsp)
 	}
 	return kind
+}
+
+// decimalPrecision is the precision MySQL gives a DECIMAL expression, when
+// it can be worked out: a DECIMAL(p,s) column p, an integer literal its
+// digits, SUM p+22, AVG p+4, MIN/MAX p, + and - the wider integer part plus
+// the larger scale plus one, * the sum; at most 65. SUM(DECIMAL(6,2)) is
+// DECIMAL(28,2) and amt * 2 DECIMAL(7,2); every expression was
+// DECIMAL(65,s), which CREATE TABLE ... AS SELECT and JDBC metadata showed.
+func decimalPrecision(expr query.Expression, lookup func(qualifier, column string) string, depth int) (int, bool) {
+	if depth > 32 {
+		return 0, false
+	}
+	capP := func(p int) int {
+		if p > 65 {
+			return 65
+		}
+		return p
+	}
+	switch e := expr.(type) {
+	case *query.AliasExpr:
+		return decimalPrecision(e.Expr, lookup, depth+1)
+	case *query.NumberLiteral:
+		raw := strings.TrimPrefix(e.Raw, "-")
+		if raw == "" || strings.ContainsAny(raw, "eExX") {
+			return 0, false
+		}
+		digits := strings.TrimLeft(strings.ReplaceAll(raw, ".", ""), "0")
+		if strings.Contains(raw, ".") {
+			// 0.5 is DECIMAL(1,1): integer part digits plus the fraction's.
+			frac := len(raw) - strings.IndexByte(raw, '.') - 1
+			intPart := strings.TrimLeft(raw[:strings.IndexByte(raw, '.')], "0")
+			return capP(len(intPart) + frac), true
+		}
+		if digits == "" {
+			return 1, true
+		}
+		return capP(len(digits)), true
+	case *query.Identifier, *query.QualifiedIdentifier:
+		var t string
+		if id, ok := e.(*query.Identifier); ok {
+			t = lookup("", id.Name)
+		} else {
+			q := e.(*query.QualifiedIdentifier)
+			t = lookup(q.Table, q.Column)
+		}
+		hint := declaredHint(t)
+		if strings.HasPrefix(hint, "DECIMAL(") {
+			if i := strings.IndexByte(hint, ','); i > 0 {
+				if n, err := strconv.Atoi(hint[len("DECIMAL("):i]); err == nil {
+					return n, true
+				}
+			}
+		}
+	case *query.UnaryExpr:
+		if e.Operator == query.TokenMinus || e.Operator == query.TokenPlus {
+			return decimalPrecision(e.Expr, lookup, depth+1)
+		}
+	case *query.BinaryExpr:
+		lp, lok := decimalPrecision(e.Left, lookup, depth+1)
+		rp, rok := decimalPrecision(e.Right, lookup, depth+1)
+		if !lok || !rok {
+			return 0, false
+		}
+		ls, _ := scaleOf(e.Left, lookup, depth+1)
+		rs, _ := scaleOf(e.Right, lookup, depth+1)
+		switch e.Operator {
+		case query.TokenPlus, query.TokenMinus:
+			return capP(maxInt(lp-ls, rp-rs) + maxInt(ls, rs) + 1), true
+		case query.TokenStar:
+			return capP(lp + rp), true
+		}
+	case *query.FunctionCall:
+		if len(e.Args) != 1 || e.Distinct {
+			return 0, false
+		}
+		p, ok := decimalPrecision(e.Args[0], lookup, depth+1)
+		if !ok {
+			return 0, false
+		}
+		switch strings.ToUpper(e.Name) {
+		case "SUM":
+			return capP(p + 22), true
+		case "AVG":
+			return capP(p + 4), true
+		case "MIN", "MAX", "ABS":
+			return p, true
+		}
+	}
+	return 0, false
+}
+
+// decimalType is DECIMAL(p,s) for expr: its precision when known, else 65.
+func decimalType(expr query.Expression, lookup func(qualifier, column string) string, scale int) string {
+	p, ok := decimalPrecision(expr, lookup, 0)
+	if !ok || p < scale || p < 1 {
+		p = 65
+	}
+	return fmt.Sprintf("DECIMAL(%d,%d)", p, scale)
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
 }

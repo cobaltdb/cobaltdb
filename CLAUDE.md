@@ -993,7 +993,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     runs per row of the one earlier table it references, with that row's
     values as outer references; one reading no earlier table (and not
     first-after-the-first) is an ordinary derived table.
-- **CREATE TABLE ... AS SELECT** — `executeCreateTableAsSelect`
+- **CREATE TABLE ... AS SELECT** — columns read from NOT NULL columns (and
+  COUNT, DEFAULT 0) are NOT NULL (`ctasNullability`, from `Rows.ColumnOrigins`);
+  DECIMAL expression types carry MySQL's precision (`decimalPrecision`).
+  `executeCreateTableAsSelect`
   (`pkg/engine/database_ddl.go`) gives the query's columns their declared
   result types (`Rows.declTypes`, parsed back into a column definition by
   `ctasColumnDef`), else types inferred from the values; with declared columns (`CREATE TABLE t (defs) SELECT ...`) it
