@@ -221,6 +221,7 @@ type declaredLimits struct {
 	isDatetime     bool
 	temporal       temporalKind // DATE/DATETIME/TIMESTAMP: values checked and normalized (catalog_temporal_write.go)
 	isYear         bool
+	binaryLen      int // BINARY(n): values are padded with 0x00 to n bytes
 }
 
 var declaredLimitsCache sync.Map // SQLType -> *declaredLimits
@@ -271,6 +272,13 @@ func parseDeclaredLimits(sqlType string) *declaredLimits {
 			l.maxChars = 1
 		}
 		l.isChar = base == "CHAR" || base == "NCHAR" || base == "CHARACTER"
+	case "BINARY":
+		// MySQL pads BINARY(n) values with 0x00 bytes to n (OpenEMR finds
+		// rows without a uuid by `uuid = '<16 NULs>'`).
+		l.binaryLen = 1
+		if n, ok := argInt(0); ok && n > 0 {
+			l.binaryLen = n
+		}
 	case "TINYINT", "BOOL", "BOOLEAN":
 		intRange(8)
 	case "SMALLINT":
@@ -333,7 +341,18 @@ func (l *declaredLimits) apply(v interface{}) (interface{}, error) {
 			}
 			return r, nil
 		}
+	case []byte:
+		if l.binaryLen > 0 {
+			padded, err := l.padBinary(string(x))
+			if err != nil {
+				return nil, err
+			}
+			return []byte(padded), nil
+		}
 	case string:
+		if l.binaryLen > 0 {
+			return l.padBinary(x)
+		}
 		if l.isDatetime {
 			return normalizeDatetimeText(x, l.datetimeFSP), nil
 		}
@@ -354,6 +373,17 @@ func (l *declaredLimits) apply(v interface{}) (interface{}, error) {
 		}
 	}
 	return v, nil
+}
+
+// padBinary pads a BINARY(n) value with 0x00 bytes to n bytes.
+func (l *declaredLimits) padBinary(x string) (string, error) {
+	if len(x) > l.binaryLen {
+		return "", fmt.Errorf("data too long: %d bytes for BINARY(%d)", len(x), l.binaryLen)
+	}
+	if len(x) < l.binaryLen {
+		x += strings.Repeat("\x00", l.binaryLen-len(x))
+	}
+	return x, nil
 }
 
 // roundDecimal rounds f to scale decimals, half away from zero, using the

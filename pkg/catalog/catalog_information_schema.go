@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"encoding/hex"
 	"fmt"
 	"sort"
 	"strconv"
@@ -961,7 +962,7 @@ func mysqlDeclaredColumnType(sqlType string) (declaredColumnType, bool) {
 	unsigned := strings.Contains(strings.ToUpper(sqlType[len(base):]), "UNSIGNED") || strings.HasSuffix(strings.ToUpper(base), " UNSIGNED")
 	base = strings.TrimSpace(strings.TrimSuffix(strings.ToUpper(strings.TrimSpace(base)), " UNSIGNED"))
 	base = strings.TrimSpace(strings.TrimSuffix(base, " PRECISION")) // DOUBLE PRECISION
-	d := declaredColumnType{dataType: strings.ToLower(base), columnType: strings.ToLower(sqlType)}
+	d := declaredColumnType{dataType: strings.ToLower(base), columnType: lowerOutsideQuotes(sqlType)}
 	argInt := func(i int) interface{} {
 		parts := strings.Split(args, ",")
 		if i < len(parts) {
@@ -980,6 +981,15 @@ func mysqlDeclaredColumnType(sqlType string) (declaredColumnType, bool) {
 			// INTEGER columns - Prisma's Int - read them back as BigInt.)
 			base = "INT"
 			d.dataType, d.columnType = "int", strings.Replace(d.columnType, "integer", "int", 1)
+		}
+		// MySQL 8 drops integer display widths, except TINYINT(1) and
+		// with ZEROFILL: int(11) is int.
+		if args != "" && !(base == "TINYINT" && strings.TrimSpace(args) == "1") && !strings.Contains(strings.ToUpper(sqlType), "ZEROFILL") {
+			if i := strings.IndexByte(d.columnType, '('); i >= 0 {
+				if j := strings.IndexByte(d.columnType[i:], ')'); j > 0 {
+					d.columnType = d.columnType[:i] + d.columnType[i+j+1:]
+				}
+			}
 		}
 		digits := intDigits[base]
 		if base == "BIGINT" && unsigned {
@@ -1045,6 +1055,8 @@ func mysqlDeclaredColumnType(sqlType string) (declaredColumnType, bool) {
 		d.charLen = int64(1)
 		if n := argInt(0); n != nil {
 			d.charLen = n
+		} else if d.dataType == "char" && !strings.Contains(d.columnType, "(") {
+			d.columnType = strings.Replace(d.columnType, "char", "char(1)", 1) // CHAR is CHAR(1)
 		}
 	case "TINYTEXT":
 		d.charLen = int64(255)
@@ -1338,12 +1350,20 @@ func mysqlColumnDefault(col *ColumnDef) (interface{}, bool) {
 	def := columnDefaultValue(col.Default)
 	text, ok := def.(string)
 	if ok && len(col.Default) >= 2 && col.Default[0] == '\'' {
+		// A BINARY/VARBINARY column's default is reported in hex (0x6162;
+		// '' is 0x), unpadded.
+		if d, ok := mysqlDeclaredColumnType(col.SQLType); ok && (d.dataType == "binary" || d.dataType == "varbinary") {
+			return "0x" + strings.ToUpper(hex.EncodeToString([]byte(text))), false
+		}
 		// A quoted number is stored in the column's type: DECIMAL(32,12)
 		// DEFAULT '0' reads 0.000000000000 (Laravel quotes its defaults).
 		if f, err := strconv.ParseFloat(text, 64); err == nil {
-			if d, ok := mysqlDeclaredColumnType(col.SQLType); ok && d.dataType == "decimal" && d.scale != nil {
-				if s, ok := d.scale.(int64); ok {
+			if d, ok := mysqlDeclaredColumnType(col.SQLType); ok {
+				if s, ok := d.scale.(int64); ok && d.dataType == "decimal" {
 					return strconv.FormatFloat(f, 'f', int(s), 64), false
+				}
+				if d.dataType == "float" || d.dataType == "double" {
+					return strconv.FormatFloat(f, 'f', -1, 64), false // '0.0' is 0
 				}
 			}
 		}
@@ -1356,9 +1376,12 @@ func mysqlColumnDefault(col *ColumnDef) (interface{}, bool) {
 		return ts, true
 	}
 	if f, err := strconv.ParseFloat(text, 64); err == nil {
-		if d, ok := mysqlDeclaredColumnType(col.SQLType); ok && d.dataType == "decimal" && d.scale != nil {
-			if s, ok := d.scale.(int64); ok {
+		if d, ok := mysqlDeclaredColumnType(col.SQLType); ok {
+			if s, ok := d.scale.(int64); ok && d.dataType == "decimal" {
 				return strconv.FormatFloat(f, 'f', int(s), 64), false
+			}
+			if d.dataType == "float" || d.dataType == "double" {
+				return strconv.FormatFloat(f, 'f', -1, 64), false // '0.0' is 0
 			}
 		}
 		return text, false
@@ -1368,6 +1391,22 @@ func mysqlColumnDefault(col *ColumnDef) (interface{}, bool) {
 		return def, false
 	}
 	return text, true
+}
+
+// lowerOutsideQuotes lower-cases a type's words but not its quoted
+// values: enum('Yes','No') keeps its values' case.
+func lowerOutsideQuotes(s string) string {
+	b := []byte(s)
+	inQuote := false
+	for i, c := range b {
+		switch {
+		case c == '\'':
+			inQuote = !inQuote
+		case !inQuote && c >= 'A' && c <= 'Z':
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
 }
 
 // mysqlTemporalFunction spells the current-time functions as MySQL lists

@@ -101,12 +101,22 @@ func mysqlColumnDefaultText(col ColumnDef) string {
 		def = def[1 : len(def)-1] // DEFAULT '0' of a DECIMAL is its number
 	}
 	if mysqlNumericDefault.MatchString(def) {
-		if d, ok := mysqlDeclaredColumnType(col.SQLType); ok && d.dataType == "decimal" && d.scale != nil {
+		if d, ok := mysqlDeclaredColumnType(col.SQLType); ok {
 			if f, err := strconv.ParseFloat(def, 64); err == nil {
-				if s, ok := d.scale.(int64); ok {
+				if s, ok := d.scale.(int64); ok && d.dataType == "decimal" {
 					return "'" + strconv.FormatFloat(f, 'f', int(s), 64) + "'"
 				}
+				if d.dataType == "float" || d.dataType == "double" {
+					return "'" + strconv.FormatFloat(f, 'f', -1, 64) + "'" // '0.0' is '0'
+				}
 			}
+		}
+	}
+	// A BINARY(n) default is stored padded with 0x00 bytes, which MySQL
+	// prints as \0.
+	if n := declaredLimitsFor(col.SQLType).binaryLen; n > 0 && len(def) >= 2 && def[0] == '\'' && def[len(def)-1] == '\'' {
+		if body := def[1 : len(def)-1]; len(body) < n && !strings.Contains(body, "\\") {
+			return "'" + body + strings.Repeat("\\0", n-len(body)) + "'"
 		}
 	}
 	return mysqlDefaultText(col.Default)
@@ -159,7 +169,7 @@ func (c *Catalog) MySQLCreateTable(name string) (string, error) {
 			line += " DEFAULT NULL"
 		}
 		if col.OnUpdate != "" {
-			line += " ON UPDATE " + col.OnUpdate
+			line += " ON UPDATE " + mysqlTemporalFunction(col.OnUpdate)
 		}
 		if col.Comment != "" {
 			line += " COMMENT " + mysqlCommentLiteral(col.Comment)

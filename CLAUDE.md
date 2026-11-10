@@ -742,6 +742,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   CURRENT_TIMESTAMP without parentheses, `NULL` on a nullable TIMESTAMP,
   RESTRICT referential actions, column and table COMMENTs
   (`ColumnDef.Comment`, `TableDef.Comment`, also in information_schema),
+  column types from `mysqlDeclaredColumnType` (MySQL 8's: no integer
+  display width but `tinyint(1)`, ENUM values case kept,
+  `lowerOutsideQuotes`),
   column collations by MySQL 8's rule (`columnCollationSQL`: CHARACTER
   SET + COLLATE when declared, `ColumnDef.ExplicitCollation`; COLLATE when
   inherited and not the charset's default; inherited utf8mb4_bin omitted),
@@ -1121,7 +1124,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   a recorded declared type also get its size (`declaredLimits`):
   CHAR/VARCHAR(n) characters (CHAR values lose their trailing spaces on
   write, `declaredLimits.isChar`: MySQL strips them when reading CHAR),
-  TINYINT/SMALLINT/MEDIUMINT ranges, and
+  TINYINT/SMALLINT/MEDIUMINT ranges, BINARY(n) padding with 0x00 bytes
+  (`declaredLimits.binaryLen`, `padBinary`), and
   DECIMAL(p,s) rounding and integer digits. DATE/DATETIME/TIMESTAMP values are
   read in MySQL's input forms and stored canonically, impossible ones
   refused with 1292 (`normalizeTemporalValue`,

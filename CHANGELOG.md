@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **BINARY(n) values are padded with 0x00 bytes to n**, as in MySQL
+  (defaults too; longer values fail with 1406, or are cut outside strict
+  mode). OpenEMR finds rows without a uuid by `uuid = '<16 NUL bytes>'`;
+  unpadded values never matched.
+- **Column types as MySQL 8.4 prints them** (SHOW CREATE TABLE,
+  information_schema): ENUM/SET values keep their case (`enum('Yes','No')`
+  was printed `enum('yes','no')`), integer display widths are dropped
+  except `tinyint(1)` (`int(11)` is `int`), `char` is `char(1)`, FLOAT/DOUBLE
+  defaults are numbers (`'0.0'` is `'0'`), `ON UPDATE CURRENT_TIMESTAMP()`
+  loses its parentheses, a BINARY(n) default shows its padding
+  (`'\0\0\0\0'`), and BINARY/VARBINARY COLUMN_DEFAULT is hex (`0x6162`).
+
 - **OpenEMR 7 installs and runs** (install data identical to MySQL's,
   255,128 rows; logged-in pages identical). Fixes found on the way:
   - `COMMIT;` (and other statements whose first word touches their `;`

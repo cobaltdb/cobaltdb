@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"fmt"
 	"math"
 	"strconv"
 	"strings"
@@ -146,6 +147,17 @@ func (l *declaredLimits) lenient(v interface{}) interface{} {
 		return "0000-00-00"
 	case l.temporal != temporalNone:
 		return "0000-00-00 00:00:00"
+	case l.binaryLen > 0:
+		// Truncated to n bytes, as MySQL does outside strict mode.
+		x := fmt.Sprint(v)
+		if b, ok := v.([]byte); ok {
+			x = string(b)
+		}
+		if len(x) > l.binaryLen {
+			x = x[:l.binaryLen]
+		}
+		padded, _ := l.padBinary(x)
+		return padded
 	case l.isYear:
 		if n := clipInt64(lenientNumber(v)); n > 2155 {
 			return int64(2155)
