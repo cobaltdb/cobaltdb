@@ -862,8 +862,8 @@ func (c *Catalog) projectJoinSelectCols(stmt *query.SelectStmt, intermediateRows
 		projected := make([]interface{}, 0, len(selectCols))
 		for i, ci := range selectCols {
 			if ci.index == -1 && !ci.isAggregate {
-				if i < len(stmt.Columns) {
-					val, err := evaluateExpression(c, row, combinedColumns, stmt.Columns[i], args)
+				if expr := selectItemExpr(stmt, ci, i); expr != nil && !strings.HasPrefix(ci.name, "__orderby_") {
+					val, err := evaluateExpression(c, row, combinedColumns, expr, args)
 					if err != nil {
 						// Window columns (and expressions embedding them) are
 						// computed AFTER this projection by
@@ -926,6 +926,30 @@ func (c *Catalog) projectJoinSelectCols(stmt *query.SelectStmt, intermediateRows
 		resultRows = append(resultRows, projected)
 	}
 	return resultRows, nil
+}
+
+// selectItemExpr is the expression of the i-th result column. selectCols
+// follow the expanded select list, so with * or t.* the i-th column is not
+// stmt.Columns[i]: reading that one gave `SELECT t.*, x + 1 AS e, 10, 20,
+// 30 FROM t JOIN u ...` the value of the last item as e (Moodle's
+// capability checks read the wrong flag). The column's own expression is
+// used; the select list only when no star shifted it.
+func selectItemExpr(stmt *query.SelectStmt, ci selectColInfo, i int) query.Expression {
+	if ci.originalExpr != nil {
+		return ci.originalExpr
+	}
+	if ci.sourceExpr != nil {
+		return ci.sourceExpr
+	}
+	if i >= len(stmt.Columns) {
+		return nil
+	}
+	for _, col := range stmt.Columns {
+		if _, star := col.(*query.StarExpr); star {
+			return nil
+		}
+	}
+	return stmt.Columns[i]
 }
 
 func (c *Catalog) executeSelectWithJoinAndGroupBy(stmt *query.SelectStmt, args []interface{}, selectCols []selectColInfo, returnColumns []string) ([]string, [][]interface{}, error) {
@@ -2473,8 +2497,8 @@ func (cat *Catalog) projectSelectedRow(fullRow []interface{}, selectCols []selec
 					}
 					selectedRow[i] = val
 				}
-			case i < len(stmt.Columns):
-				val, err := evaluateExpression(cat, fullRow, table.Columns, stmt.Columns[i], args)
+			case selectItemExpr(stmt, ci, i) != nil:
+				val, err := evaluateExpression(cat, fullRow, table.Columns, selectItemExpr(stmt, ci, i), args)
 				if err != nil {
 					if len(ci.embeddedWindows) > 0 {
 						continue

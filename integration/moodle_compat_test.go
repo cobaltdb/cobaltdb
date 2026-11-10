@@ -67,8 +67,8 @@ func TestMoodleServerShapes(t *testing.T) {
 // information_schema queries that name TABLE_NAME build rows for those
 // tables only (Moodle's installer read COLUMNS per table, and building
 // every table's rows each time made its install take over ten minutes).
-// The results must not change: equality, IN, a qualified alias and
-// another name case all return what the unfiltered query does.
+// The results must not change: equality, IN and a qualified alias return
+// what the unfiltered query does.
 func TestInformationSchemaTableNameFilter(t *testing.T) {
 	db, err := engine.Open(":memory:", nil)
 	if err != nil {
@@ -114,12 +114,17 @@ func TestInformationSchemaTableNameFilter(t *testing.T) {
 			"SELECT TABLE_NAME, INDEX_NAME FROM information_schema.STATISTICS WHERE CONCAT(table_name, '') IN ('fa', 'fb') ORDER BY 1, 2"},
 		{"SELECT k.CONSTRAINT_NAME, k.REFERENCED_TABLE_NAME FROM information_schema.KEY_COLUMN_USAGE k WHERE k.TABLE_NAME = 'fb' AND k.REFERENCED_TABLE_NAME IS NOT NULL",
 			"SELECT k.CONSTRAINT_NAME, k.REFERENCED_TABLE_NAME FROM information_schema.KEY_COLUMN_USAGE k WHERE CONCAT(k.TABLE_NAME, '') = 'fb' AND k.REFERENCED_TABLE_NAME IS NOT NULL"},
-		{"SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_NAME = 'fc'",
-			"SELECT TABLE_NAME FROM information_schema.TABLES WHERE CONCAT(TABLE_NAME, '') = 'fc'"},
+		{"SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_NAME = 'FC'",
+			"SELECT TABLE_NAME FROM information_schema.TABLES WHERE CONCAT(TABLE_NAME, '') = 'FC'"},
 	} {
 		got, want := count(c.filtered), count(c.unfiltered)
 		if got != want || want == "" {
 			t.Errorf("%s = %q, want %q (unfiltered)", c.filtered, got, want)
 		}
+	}
+	// Table names compare byte-wise, as MySQL's TABLE_NAME (utf8mb3_bin)
+	// does: another case finds nothing, filtered or not.
+	if got := count("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_NAME = 'fc'"); got != "" {
+		t.Errorf("TABLE_NAME = 'fc' found %q", got)
 	}
 }

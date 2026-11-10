@@ -212,7 +212,10 @@ func fillEmptyAggregateConstants(c *Catalog, stmt *query.SelectStmt, selectCols 
 		if ci.isAggregate || ci.hasEmbeddedAgg || ci.isWindow || row[i] != nil {
 			continue
 		}
-		expr := stmt.Columns[i]
+		expr := selectItemExpr(stmt, ci, i)
+		if expr == nil {
+			continue
+		}
 		if a, ok := expr.(*query.AliasExpr); ok {
 			expr = a.Expr
 		}
@@ -326,8 +329,7 @@ func (c *Catalog) computeGroupResultRows(groups map[string][][]interface{}, grou
 				} else if ci.index >= 0 && len(groupRows) > 0 && ci.index < len(groupRows[0]) {
 					resultRow[i] = groupRows[0][ci.index]
 				} else if ci.index == -1 && len(groupRows) > 0 {
-					if i < len(stmt.Columns) {
-						expr := stmt.Columns[i]
+					if expr := selectItemExpr(stmt, ci, i); expr != nil {
 						if ae, ok := expr.(*query.AliasExpr); ok {
 							expr = ae.Expr
 						}

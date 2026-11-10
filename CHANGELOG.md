@@ -9,6 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Expression columns after a star in joins read the right item.** The
+  join projection evaluated an expression column as the select list's
+  i-th item, but i counts the star-expanded columns: `SELECT t.*, x + 1
+  AS e, 10, 20, 30 FROM t JOIN u ...` returned 30 as e and shifted the
+  following columns, silently. Moodle's capability checks (`SELECT rc.*,
+  CASE WHEN EXISTS(...) END AS entryexists, x.id AS ctxid, ...`) read a
+  context column as their flag. Result columns are evaluated from their
+  own expression (`selectItemExpr`), as the grouped path already did; the
+  single-table, aggregate and empty-input paths use the same helper.
+  Replaying Moodle's 8,777 logged SELECTs on identical data now gives
+  MySQL's results for every one.
+- information_schema columns take MySQL's collations: schema and table
+  names, types, defaults and other texts compare and sort byte-wise
+  (MySQL's utf8mb3_bin; Metabase's table list put DATABASECHANGELOG after
+  lower-case names), column, index and constraint names fold.
+  Joined information_schema tables name their result columns as defined
+  (`c.update_rule` is UPDATE_RULE, as in MySQL); they were named as
+  written. Table names in information_schema now match case-sensitively
+  (`TABLE_NAME = 'fc'` does not find table FC), as MySQL on Linux.
+
 - **information_schema.PROCESSLIST.** It did not exist (Friendica reads
   its own running queries from it). It lists the connections the session
   may see, as SHOW PROCESSLIST does (admins every one, others their own),

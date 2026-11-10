@@ -127,13 +127,15 @@ func (c *Catalog) registerInformationSchemaTables(stmt *query.SelectStmt) (func(
 			cleanup()
 			return nil, err
 		}
-		// MySQL's information_schema columns are case-insensitive
-		// (utf8mb3_general_ci): `ORDER BY CONSTRAINT_NAME` sorts PRIMARY
-		// between other names, not before every lower-case one.
+		// MySQL's information_schema names of columns, indexes and
+		// constraints are case-insensitive (`ORDER BY CONSTRAINT_NAME`
+		// sorts PRIMARY between other names), its schema and table names
+		// and most texts binary (informationSchemaColumnCollation).
 		if rs.collations == nil {
 			rs.collations = make([]string, len(rs.columns))
+			table := ref.Name[len(informationSchemaPrefix):]
 			for i := range rs.collations {
-				rs.collations[i] = "utf8mb4_general_ci"
+				rs.collations[i] = informationSchemaColumnCollation(table, rs.columns[i])
 			}
 		}
 		// The collation checks run only once a folding collation is in

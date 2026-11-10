@@ -715,7 +715,7 @@ func (cat *Catalog) resolveIdentifierColumn(
 
 		if qualifierNames(stmt, stmt.From, targetTable) {
 			if idx := table.GetColumnIndex(colName); idx >= 0 {
-				displayName := colName
+				displayName := resultColumnName(stmt.From, table, idx, colName)
 				if aliasName != "" {
 					displayName = aliasName
 				}
@@ -731,7 +731,7 @@ func (cat *Catalog) resolveIdentifierColumn(
 					joinTable, ok := cat.resolveJoinTableDef(join.Table)
 					if ok {
 						if idx := joinTable.GetColumnIndex(colName); idx >= 0 {
-							displayName := colName
+							displayName := resultColumnName(join.Table, joinTable, idx, colName)
 							if aliasName != "" {
 								displayName = aliasName
 							}
@@ -746,7 +746,7 @@ func (cat *Catalog) resolveIdentifierColumn(
 	}
 
 	if idx := table.GetColumnIndex(c.Name); idx >= 0 {
-		displayName := c.Name
+		displayName := resultColumnName(stmt.From, table, idx, c.Name)
 		if aliasName != "" {
 			displayName = aliasName
 		}
@@ -762,7 +762,7 @@ func (cat *Catalog) resolveIdentifierColumn(
 		joinTable, ok := cat.resolveJoinTableDef(join.Table)
 		if ok {
 			if idx := joinTable.GetColumnIndex(c.Name); idx >= 0 {
-				displayName := c.Name
+				displayName := resultColumnName(join.Table, joinTable, idx, c.Name)
 				if aliasName != "" {
 					displayName = aliasName
 				}
@@ -771,6 +771,17 @@ func (cat *Catalog) resolveIdentifierColumn(
 		}
 	}
 	return selectCols, false
+}
+
+// resultColumnName names a result column that reads column idx of def
+// through ref: as written, except for an information_schema table, whose
+// columns MySQL names as defined (c.update_rule is UPDATE_RULE;
+// PrestaShop's foreign key reads use those names).
+func resultColumnName(ref *query.TableRef, def *TableDef, idx int, written string) string {
+	if ref != nil && def != nil && idx >= 0 && idx < len(def.Columns) && isInformationSchemaName(ref.Name) {
+		return def.Columns[idx].Name
+	}
+	return written
 }
 
 // resolveJoinTableDef returns the column metadata for a joined table, resolving
@@ -945,7 +956,7 @@ func (cat *Catalog) resolveQualifiedColumn(
 
 	if qualifierNames(stmt, stmt.From, targetTable) {
 		if idx := table.GetColumnIndex(colName); idx >= 0 {
-			return append(selectCols, selectColInfo{name: colName, tableName: mainTableAlias, index: idx})
+			return append(selectCols, selectColInfo{name: resultColumnName(stmt.From, table, idx, colName), tableName: mainTableAlias, index: idx})
 		}
 	} else {
 		for _, join := range stmt.Joins {
@@ -957,7 +968,7 @@ func (cat *Catalog) resolveQualifiedColumn(
 				joinTable, ok := cat.resolveJoinTableDef(join.Table)
 				if ok {
 					if idx := joinTable.GetColumnIndex(colName); idx >= 0 {
-						return append(selectCols, selectColInfo{name: colName, tableName: joinAlias, index: idx})
+						return append(selectCols, selectColInfo{name: resultColumnName(join.Table, joinTable, idx, colName), tableName: joinAlias, index: idx})
 					}
 				}
 				break
