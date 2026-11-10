@@ -43,6 +43,9 @@ func decimalScaleOf(e Expression, ev Evaluator) (int, bool) {
 		if !rok && isIntegerLiteral(x.Right) && lok {
 			rs, rok = 0, true
 		}
+		if x.Operator == TokenSlash && (lok || isIntegerLiteral(x.Left)) && (rok || isIntegerLiteral(x.Right)) {
+			return ls + 4, true // 10/4 is DECIMAL 2.5000, even of integers
+		}
 		if !lok || !rok {
 			return 0, false
 		}

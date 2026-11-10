@@ -1432,6 +1432,9 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	if v, ok := foldedExtreme(e.Name, e.Args, args, ev); ok {
 		return v, nil
 	}
+	if v, ok := roundApproximate(e.Name, e.Args, args, ev); ok {
+		return v, nil
+	}
 	foldCollatedArguments(e.Name, e.Args, args, ev)
 	caseInsensitiveRegexp(e.Name, e.Args, args, ev)
 	return ev.EvalFunctionCall(e.Name, args, e.Distinct)

@@ -1087,6 +1087,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `sumAccumulator.scale`/`average`, `catalog_decimal_round.go`; an AVG
   path must use `sumAccumulator.average`). Values with more than 15
   decimals count as DOUBLEs and are not rounded.
+  ROUND of an approximate expression (exponent literal, FLOAT/DOUBLE/REAL
+  column, DOUBLE functions; `query.approximateExpr`) rounds half to even.
   CONCAT/CONCAT_WS, the other string functions in
   `decimalTextFunctions`, LIKE and CAST AS CHAR write DECIMAL operands
   with their scale (`query.DecimalText`; the scale comes from the expression:

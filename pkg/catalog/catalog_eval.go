@@ -892,6 +892,21 @@ func (ctx *EvalContext) ColumnDecimalScale(table, column string) (int, bool) {
 	return 0, false
 }
 
+// ColumnIsApproximate reports a column declared FLOAT, DOUBLE or REAL
+// (query.ApproximateColumnEvaluator), whose ROUND rounds half to even.
+func (ctx *EvalContext) ColumnIsApproximate(table, column string) bool {
+	for _, col := range ctx.Columns {
+		if strings.EqualFold(col.Name, column) && (table == "" || col.sourceTbl == "" || strings.EqualFold(col.sourceTbl, table)) {
+			t := strings.ToUpper(strings.TrimSpace(col.SQLType))
+			if i := strings.IndexAny(t, "( "); i >= 0 {
+				t = t[:i]
+			}
+			return t == "FLOAT" || t == "DOUBLE" || t == "REAL"
+		}
+	}
+	return false
+}
+
 func (ctx *EvalContext) EvalPlaceholder(index int) (interface{}, error) {
 	if index < len(ctx.Args) {
 		return ctx.Args[index], nil
@@ -1971,6 +1986,11 @@ func evaluateMathFunctionRaw(funcName string, evalArgs []interface{}) (interface
 				precision = int(p)
 			}
 		}
+		if n, isInt := evalArgs[0].(int64); isInt && precision < 0 && precision > -19 {
+			// An integer stays an integer: ROUND(-2, -1) is 0, not -0.
+			pow := math.Pow(10, float64(-precision))
+			return int64(math.Round(float64(n)/pow) * pow), true, nil
+		}
 		// math.Pow handles negative precision (rounding to the left of the
 		// decimal point); the old counting loop ran zero times for negative
 		// precision, so ROUND(123.456, -1) wrongly returned 123 instead of 120.
@@ -2958,6 +2978,11 @@ func evalFunctionCallValue(funcName string, evalArgs []interface{}) (interface{}
 			if len(evalArgs) >= 2 {
 				d, _ := toFloat64(evalArgs[1])
 				decimals = int(d)
+			}
+			if n, isInt := evalArgs[0].(int64); isInt && decimals < 0 && decimals > -19 {
+				// An integer stays an integer: ROUND(-2, -1) is 0, not -0.
+				pow := math.Pow(10, float64(-decimals))
+				return int64(math.Round(float64(n)/pow) * pow), nil
 			}
 			if decimals >= 0 && decimals <= 30 && !math.IsInf(f, 0) && !math.IsNaN(f) {
 				if r, err := roundDecimal(f, decimals); err == nil {

@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **ROUND follows the value's kind.** ROUND of a DOUBLE value (a literal
+  with an exponent, a FLOAT/DOUBLE/REAL column, SQRT/POW/trigonometric
+  results) rounds half to even, as MySQL's rint does (`ROUND(2.5e0)` is 2,
+  `ROUND(0.125e0, 2)` is 0.12); exact values keep rounding half away from
+  zero (`ROUND(2.5)` is 3). `query.roundApproximate`,
+  `EvalContext.ColumnIsApproximate`. An integer rounded to tens stays an
+  integer (`ROUND(-2, -1)` was -0), and integer division is DECIMAL text
+  with scale 4 in string functions (`CONCAT(10/4)` is '2.5000').
+
 - **YEAR columns.** They are sent as MYSQL_TYPE_YEAR (unsigned, zerofill)
   and zero-filled to four digits in text results (YEAR 0 is `0000`), and
   the strings `'0'` and `'00'` store 2000, as in MySQL; they were plain

@@ -1,0 +1,109 @@
+package query
+
+import (
+	"math"
+	"strings"
+)
+
+// ROUND of an approximate (DOUBLE) value rounds half to even, as MySQL's
+// rint does: ROUND(2.5e0) is 2 and ROUND(0.125e0, 2) is 0.12, while an
+// exact (DECIMAL or integer) value rounds half away from zero (ROUND(2.5)
+// is 3). The engine holds DECIMAL values as float64, so the kind comes
+// from the expression: a literal with an exponent, a FLOAT/DOUBLE/REAL
+// column (ApproximateColumnEvaluator), or a function that returns DOUBLE.
+
+// ApproximateColumnEvaluator is implemented by evaluators that know which
+// columns are declared FLOAT, DOUBLE or REAL.
+type ApproximateColumnEvaluator interface {
+	ColumnIsApproximate(table, column string) bool
+}
+
+// doubleFunctions return DOUBLE whatever their arguments.
+var doubleFunctions = map[string]bool{
+	"SQRT": true, "POW": true, "POWER": true, "EXP": true, "LN": true, "LOG": true,
+	"LOG2": true, "LOG10": true, "SIN": true, "COS": true, "TAN": true, "COT": true,
+	"ASIN": true, "ACOS": true, "ATAN": true, "ATAN2": true, "RAND": true,
+	"RADIANS": true, "DEGREES": true,
+}
+
+// approximateExpr reports whether e has an approximate (DOUBLE) value.
+func approximateExpr(e Expression, ev Evaluator, depth int) bool {
+	if depth > 32 {
+		return false
+	}
+	switch x := e.(type) {
+	case *NumberLiteral:
+		return strings.ContainsAny(x.Raw, "eE") && !strings.ContainsAny(x.Raw, "xX")
+	case *AliasExpr:
+		return approximateExpr(x.Expr, ev, depth+1)
+	case *UnaryExpr:
+		return approximateExpr(x.Expr, ev, depth+1)
+	case *BinaryExpr:
+		switch x.Operator {
+		case TokenPlus, TokenMinus, TokenStar, TokenSlash:
+			return approximateExpr(x.Left, ev, depth+1) || approximateExpr(x.Right, ev, depth+1)
+		}
+	case *FunctionCall:
+		return doubleFunctions[strings.ToUpper(x.Name)]
+	case *Identifier:
+		if ae, ok := ev.(ApproximateColumnEvaluator); ok {
+			return ae.ColumnIsApproximate("", x.Name)
+		}
+	case *QualifiedIdentifier:
+		if ae, ok := ev.(ApproximateColumnEvaluator); ok {
+			return ae.ColumnIsApproximate(x.Table, x.Column)
+		}
+	}
+	return false
+}
+
+// roundApproximate answers ROUND(x[, d]) for an approximate x, reporting
+// false when x is not one (the engine's ROUND then rounds half away from
+// zero).
+func roundApproximate(name string, exprs []Expression, args []interface{}, ev Evaluator) (interface{}, bool) {
+	if !strings.EqualFold(name, "ROUND") || len(args) == 0 || len(args) > 2 || len(exprs) != len(args) {
+		return nil, false
+	}
+	if !approximateExpr(exprs[0], ev, 0) {
+		return nil, false
+	}
+	var f float64
+	switch v := args[0].(type) {
+	case nil:
+		return nil, true
+	case float64:
+		f = v
+	case int64:
+		return v, true
+	default:
+		return nil, false
+	}
+	d := int64(0)
+	if len(args) == 2 {
+		switch v := args[1].(type) {
+		case nil:
+			return nil, true
+		case int64:
+			d = v
+		case float64:
+			d = int64(v)
+		default:
+			return nil, false
+		}
+	}
+	if math.IsInf(f, 0) || math.IsNaN(f) || d > 308 || d < -308 {
+		return f, true
+	}
+	pow := math.Pow(10, math.Abs(float64(d)))
+	var r float64
+	if d >= 0 {
+		scaled := f * pow
+		if math.IsInf(scaled, 0) {
+			return f, true // too many digits to round: the value itself
+		}
+		r = math.RoundToEven(scaled) / pow
+	} else {
+		r = math.RoundToEven(f/pow) * pow
+	}
+	return r, true // -0 stays -0, as MySQL prints ROUND(-0.5e0)
+}
