@@ -353,7 +353,22 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 	if len(stmt.More) > 0 {
 		head := *stmt
 		head.More = nil
-		for _, action := range append([]*query.AlterTableStmt{&head}, stmt.More...) {
+		actions := append([]*query.AlterTableStmt{&head}, stmt.More...)
+		replaced := -1 // the ADD PRIMARY KEY a DROP PRIMARY KEY took over
+		for i, action := range actions {
+			if i == replaced {
+				continue
+			}
+			if action.Action == "DROP_PRIMARY_KEY" {
+				if add := nextAddPrimaryKey(actions, i); add >= 0 {
+					// MySQL applies the pair as one key change.
+					if err := db.replacePrimaryKey(stmt.Table, actions[add].ConstraintColumns); err != nil {
+						return Result{}, err
+					}
+					replaced = add
+					continue
+				}
+			}
 			if _, err := db.executeAlterTable(ctx, action); err != nil {
 				return Result{}, err
 			}
@@ -1201,6 +1216,30 @@ func (db *DB) executeCreateVectorIndex(ctx context.Context, stmt *query.CreateVe
 	return Result{RowsAffected: 0}, nil
 }
 
+// nextAddPrimaryKey returns the index of the ADD PRIMARY KEY after
+// actions[i], or -1.
+func nextAddPrimaryKey(actions []*query.AlterTableStmt, i int) int {
+	for j := i + 1; j < len(actions); j++ {
+		if actions[j].Action == "ADD_PRIMARY_KEY" {
+			return j
+		}
+	}
+	return -1
+}
+
+// replacePrimaryKey runs DROP PRIMARY KEY, ADD PRIMARY KEY (columns) of one
+// ALTER TABLE as a single change (Catalog.ReplacePrimaryKey), with the
+// hidden folded index of a case-insensitive key replaced too.
+func (db *DB) replacePrimaryKey(tableName string, columns []string) error {
+	if err := db.catalog.ReplacePrimaryKey(tableName, columns); err != nil {
+		return err
+	}
+	if err := db.dropPrimaryKeyFoldIndex(tableName); err != nil {
+		return err
+	}
+	return db.addPrimaryKeyFoldIndex(tableName)
+}
+
 // addPrimaryKey gives a table a primary key (ALTER TABLE ADD PRIMARY KEY,
 // or a column added or modified with PRIMARY KEY); the key it already has
 // is accepted again.
@@ -1219,8 +1258,13 @@ func (db *DB) addPrimaryKey(tableName string, columns []string) error {
 	if err := db.catalog.AlterTablePrimaryKey(tableName, columns); err != nil {
 		return err
 	}
-	// A case-insensitive key is enforced by a hidden folded index, as in
-	// CREATE TABLE.
+	return db.addPrimaryKeyFoldIndex(tableName)
+}
+
+// addPrimaryKeyFoldIndex enforces a case-insensitive primary key with a
+// hidden folded index, as CREATE TABLE does; on a duplicate the key is
+// dropped again.
+func (db *DB) addPrimaryKeyFoldIndex(tableName string) error {
 	if pk, folds := db.catalog.PrimaryKeyFolds(tableName); folds {
 		idx := &query.CreateIndexStmt{Index: db.newPrimaryKeyFoldIndexName(tableName), Table: tableName, Columns: pk, Unique: true, Hidden: true}
 		if err := db.catalog.CreateIndex(idx); err != nil {

@@ -705,6 +705,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **Kimai could not be installed.** Three MySQL behaviors its migrations
+  rely on were missing: `#` line comments (a statement of only
+  `#prevent empty warning` was a syntax error; the MySQL protocol now
+  answers it with OK, as MySQL does); `DROP PRIMARY KEY, ADD PRIMARY KEY
+  (id)` in one ALTER TABLE, which MySQL applies as one key change, failed
+  when the same statement added `id INT AUTO_INCREMENT` (the column was
+  left without a key in between; now `Catalog.ReplacePrimaryKey`); and the
+  error for an unkeyed AUTO_INCREMENT column is MySQL's 1075.
+- **Floating-point column types were reported as declared.**
+  information_schema and SHOW CREATE TABLE showed `double precision` and
+  `float` for REAL; MySQL reports `double` for REAL, DOUBLE PRECISION and
+  FLOAT(p > 24), and NUMERIC_PRECISION/SCALE from a `(M,D)` form.
 - **A qualified star returned the columns of every copy of a table
   joined under an alias.** `SELECT assets.* FROM assets LEFT JOIN assets
   AS assigned_assets ...` expanded `assets.*` to both copies' columns (92

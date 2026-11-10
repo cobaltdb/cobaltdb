@@ -182,8 +182,9 @@ func TestLexerKeywords(t *testing.T) {
 }
 
 func TestLexerIllegal(t *testing.T) {
-	// Test that illegal character produces error
-	input := "#"
+	// Test that illegal character produces error ('#' starts a MySQL
+	// line comment)
+	input := "{"
 	_, err := Tokenize(input)
 	if err == nil {
 		t.Error("Expected error for illegal character")

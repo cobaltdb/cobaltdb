@@ -77,6 +77,14 @@ func (l *Lexer) skipWhitespaceAndComments() bool {
 			}
 			continue
 		}
+		if l.ch == '#' {
+			// MySQL's other line comment (Kimai's migrations run
+			// "#prevent empty warning" as a statement of its own).
+			for l.ch != '\n' && l.ch != 0 {
+				l.readChar()
+			}
+			continue
+		}
 		if l.inExecComment && l.ch == '*' && l.peekChar() == '/' {
 			l.readChar() // skip *
 			l.readChar() // skip /

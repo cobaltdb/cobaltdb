@@ -15,7 +15,16 @@ import (
 // the first column of the primary key or of an index. Rolling back a
 // transaction restores the definition and the old keys.
 func (c *Catalog) AlterTablePrimaryKey(tableName string, columns []string) (err error) {
-	return c.alterTablePrimaryKey(tableName, columns, "")
+	return c.alterTablePrimaryKey(tableName, columns, "", false)
+}
+
+// ReplacePrimaryKey implements DROP PRIMARY KEY, ADD PRIMARY KEY (columns)
+// of one ALTER TABLE as a single change, as MySQL applies them: an
+// AUTO_INCREMENT column added by the same statement for the new key
+// (Doctrine's `ADD id INT AUTO_INCREMENT, DROP PRIMARY KEY, ADD PRIMARY KEY
+// (id)`, Kimai's team members) is never left without a key in between.
+func (c *Catalog) ReplacePrimaryKey(tableName string, columns []string) error {
+	return c.alterTablePrimaryKey(tableName, columns, "", true)
 }
 
 // RemovePrimaryKeyColumn takes column out of tableName's primary key ahead
@@ -37,10 +46,10 @@ func (c *Catalog) RemovePrimaryKeyColumn(tableName, column string) error {
 	if !exists {
 		return ErrTableNotFound
 	}
-	return c.alterTablePrimaryKey(tableName, remaining, column)
+	return c.alterTablePrimaryKey(tableName, remaining, column, false)
 }
 
-func (c *Catalog) alterTablePrimaryKey(tableName string, columns []string, dropping string) (err error) {
+func (c *Catalog) alterTablePrimaryKey(tableName string, columns []string, dropping string, replace bool) (err error) {
 	// Exclusive against DML statements and commits (see schemaSeq); lock
 	// order forUpdateMu -> c.mu.
 	c.forUpdateMu.Lock()
@@ -63,13 +72,13 @@ func (c *Catalog) alterTablePrimaryKey(tableName string, columns []string, dropp
 	if table.Partition != nil {
 		return fmt.Errorf("changing the primary key of partitioned table %s is not supported", tableName)
 	}
-	if len(columns) == 0 && len(table.PrimaryKey) == 0 {
+	if (len(columns) == 0 || replace) && len(table.PrimaryKey) == 0 {
 		return fmt.Errorf("can't DROP 'PRIMARY'; check that column/key exists")
 	}
-	if len(columns) > 0 && len(table.PrimaryKey) > 0 && dropping == "" {
+	if len(columns) > 0 && len(table.PrimaryKey) > 0 && dropping == "" && !replace {
 		return fmt.Errorf("multiple primary key defined")
 	}
-	if len(columns) == 0 && c.primaryKeyServesForeignKeyLocked(table) {
+	if (len(columns) == 0 || replace) && c.primaryKeyServesForeignKeyLocked(table) {
 		return fmt.Errorf("cannot drop index 'PRIMARY': needed in a foreign key constraint")
 	}
 	// Buffered writes are keyed by the old key and would be committed under

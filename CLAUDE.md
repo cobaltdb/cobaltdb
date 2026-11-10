@@ -694,7 +694,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   exists. RENAME INDEX/KEY goes through `Catalog.RenameIndex`, refused
   while a transaction has buffered writes to the table (buffered index
   updates name their index). `ADD PRIMARY KEY` / `DROP PRIMARY KEY` go through
-  `Catalog.AlterTablePrimaryKey` (`catalog_alter_pk.go`): rows are keyed by
+  `Catalog.AlterTablePrimaryKey` (`catalog_alter_pk.go`; a DROP PRIMARY KEY
+  followed by ADD PRIMARY KEY in the same ALTER runs as one
+  `Catalog.ReplacePrimaryKey`, `DB.replacePrimaryKey`): rows are keyed by
   the primary key (a keyless table by a row id from `AutoIncSeq`), so it
   rewrites every row under its new key (tombstones too; one that collides
   is dropped), rebuilds indexes and records `undoAlterPrimaryKey` (listed
@@ -903,6 +905,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     reported as the database's collation (`Catalog.DatabaseCollation`:
     @@collation_database/_server/_connection, SCHEMATA, SHOW CREATE
     DATABASE).
+  - **Comments** — `--`, `/* */` and MySQL's `#` line comment are skipped
+    by the lexer (`skipWhitespaceAndComments`); a COM_QUERY of comments
+    only is answered with OK (`commentOnlyQuery`).
   - **LIKE escapes** — the default escape character is the backslash
     (`EvalLike`; ESCAPE '' turns escaping off), and the lexer keeps `\%`
     and `\_` in string literals as two characters, as MySQL does, so

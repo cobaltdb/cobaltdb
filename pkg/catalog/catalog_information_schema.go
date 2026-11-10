@@ -984,10 +984,38 @@ func mysqlDeclaredColumnType(sqlType string) (declaredColumnType, bool) {
 		if sc := argInt(1); sc != nil {
 			d.scale = sc
 		}
-	case "FLOAT", "REAL":
-		d.dataType, d.precision = "float", int64(12)
-	case "DOUBLE":
-		d.dataType, d.precision = "double", int64(22)
+	case "FLOAT", "REAL", "DOUBLE":
+		// MySQL's names: REAL and DOUBLE PRECISION are double, FLOAT(p)
+		// is double past 24 bits of precision and float otherwise; only
+		// the (M,D) form keeps its arguments. Kimai's DOUBLE PRECISION
+		// columns were reported as "double precision".
+		name := "double"
+		if base == "FLOAT" {
+			name = "float"
+			if p, ok := argInt(0).(int64); ok && !strings.Contains(args, ",") && p > 24 {
+				name = "double"
+			}
+		}
+		d.dataType, d.precision = name, int64(22)
+		if name == "float" {
+			d.precision = int64(12)
+		}
+		d.columnType = name
+		if strings.Contains(args, ",") {
+			d.columnType += "(" + strings.ReplaceAll(args, " ", "") + ")"
+			if m, ok := argInt(0).(int64); ok {
+				d.precision = m
+			}
+			if sc := argInt(1); sc != nil {
+				d.scale = sc
+			}
+		}
+		if unsigned {
+			d.columnType += " unsigned"
+		}
+		if strings.Contains(strings.ToUpper(sqlType), "ZEROFILL") {
+			d.columnType += " zerofill"
+		}
 	case "BOOL", "BOOLEAN":
 		d.dataType, d.columnType, d.precision, d.scale = "tinyint", "tinyint(1)", int64(3), int64(0)
 	case "CHAR", "VARCHAR", "NCHAR", "NVARCHAR", "CHARACTER", "VARCHAR2":

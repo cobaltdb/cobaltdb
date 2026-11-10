@@ -35,6 +35,7 @@ var mysqlSQLStates = map[uint16]string{
 	1061: "42000", // ER_DUP_KEYNAME
 	1062: "23000", // ER_DUP_ENTRY
 	1064: "42000", // ER_PARSE_ERROR
+	1075: "42000", // ER_WRONG_AUTO_KEY
 	1109: "42S02", // ER_UNKNOWN_TABLE (MULTI DELETE)
 	1353: "HY000", // ER_VIEW_WRONG_LIST
 	1065: "42000", // ER_EMPTY_QUERY
@@ -127,6 +128,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1099
 	case has("needed in a foreign key constraint"):
 		return 1553
+	case has("there can be only one auto column"):
+		return 1075 // ER_WRONG_AUTO_KEY
 	case has("double value is out of range", "bigint value is out of range"):
 		return 1690
 	case errors.Is(err, engine.ErrNoBinaryLogging):
