@@ -523,7 +523,8 @@ func (c *Catalog) AlterTableAddForeignKeyConstraint(ctx context.Context, stmt *q
 		return fmt.Errorf("missing FOREIGN KEY definition")
 	}
 	name := stmt.ConstraintName
-	if name == "" {
+	generated := name == ""
+	if generated {
 		name = nextForeignKeyName(table)
 	}
 	for i, existing := range table.ForeignKeys {
@@ -536,6 +537,7 @@ func (c *Catalog) AlterTableAddForeignKeyConstraint(ctx context.Context, stmt *q
 		return err
 	}
 	normalizedFK.Name = name
+	normalizedFK.NameGenerated = generated
 
 	oldFKs := cloneForeignKeys(table.ForeignKeys)
 	table.ForeignKeys = append(table.ForeignKeys, normalizedFK)
@@ -669,6 +671,7 @@ func (c *Catalog) DropTableConstraint(tableName, constraintName string) error {
 			for j := range table.ForeignKeys {
 				if table.ForeignKeys[j].Name == "" {
 					table.ForeignKeys[j].Name = foreignKeyName(table, table.ForeignKeys[j], j)
+					table.ForeignKeys[j].NameGenerated = true
 				}
 			}
 			table.ForeignKeys = append(table.ForeignKeys[:i], table.ForeignKeys[i+1:]...)

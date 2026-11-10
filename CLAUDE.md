@@ -907,7 +907,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     lookups; it keeps its name when the table is renamed, so find it with
     `Catalog.PrimaryKeyFoldIndex`, never by the table's name. ALTER TABLE
     table options (DEFAULT CHARSET/COLLATE/COMMENT, action TABLE_OPTIONS,
-    `Catalog.SetTableOptions`) set the table default and comment. Derived results (derived tables, views evaluated as one, set
+    `Catalog.SetTableOptions`) set the table default and comment; CONVERT
+    TO CHARACTER SET (action CONVERT_CHARSET, `Catalog.ConvertTableCharset`)
+    also sets every text column's collation, widens TEXT types when the
+    character set needs more bytes and rebuilds the indexes. Derived results (derived tables, views evaluated as one, set
     operations, materialized CTEs) carry per-column collations
     (`cteResultSet.collations`, worked out from the statement by
     `resultCollations`, `catalog_result_collation.go`: column references,

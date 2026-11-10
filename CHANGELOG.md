@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Kanboard's migrations run** (found installing Kanboard against the
+  server):
+  - `ALTER TABLE ... MODIFY|CHANGE col ... UNIQUE` adds a unique key even
+    when the column has one (named `col_2`, ...), as MySQL does; a later
+    `DROP INDEX col_2` failed with "index not found".
+  - `ALTER TABLE ... CONVERT TO CHARACTER SET cs [COLLATE c]` sets the
+    table default and every text column's collation and rebuilds the
+    indexes; TEXT types grow when the character set needs more bytes per
+    character (utf8mb3 TEXT becomes MEDIUMTEXT in utf8mb4). It was
+    ignored.
+  - The implicit index of a foreign key named `t_ibfk_N` by the statement
+    takes the constraint's name; only engine-generated names give the
+    index the column's name (`ForeignKeyDef.NameGenerated`).
+  - `UNIQUE KEY` as a column attribute and `FOREIGN KEY index_name (...)`
+    parse, and SHOW CREATE TABLE lists foreign keys by name.
 - **ON DUPLICATE KEY UPDATE counts unchanged rows as MySQL does.** A row
   the update leaves as it was counts 0 affected rows for clients without
   CLIENT_FOUND_ROWS (the mysql client, mysqli, ROW_COUNT()) and 1 with it;

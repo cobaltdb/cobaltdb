@@ -587,6 +587,13 @@ func (p *Parser) parseForeignKeyDef() (*ForeignKeyDef, error) {
 	if _, err := p.expect(TokenKey); err != nil {
 		return nil, err
 	}
+	if p.current().Type != TokenLParen {
+		// FOREIGN KEY index_name (...): MySQL names the key's index after
+		// the constraint when it has a name, so the index name is skipped.
+		if _, err := p.expect(TokenIdentifier); err != nil {
+			return nil, err
+		}
+	}
 	if _, err := p.expect(TokenLParen); err != nil {
 		return nil, err
 	}
@@ -994,6 +1001,9 @@ func (p *Parser) parseColumnDef() (*ColumnDef, error) {
 			pendingConstraintName = ""
 		case TokenUnique:
 			p.advance()
+			if p.current().Type == TokenKey {
+				p.advance() // UNIQUE KEY, MySQL's long form of UNIQUE
+			}
 			if pendingConstraintName != "" {
 				col.UniqueName = pendingConstraintName
 			} else {
@@ -2420,11 +2430,36 @@ func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 			}
 			stmt.Action = "ENABLE_RLS"
 		case word == "CONVERT":
-			// CONVERT TO CHARACTER SET x [COLLATE y]: text is UTF-8 already.
-			for p.current().Type != TokenComma && p.current().Type != TokenEOF && p.current().Type != TokenSemicolon {
-				p.advance()
+			// CONVERT TO CHARACTER SET x [COLLATE y] (or CHARSET x): the
+			// table default and every text column take the collation (y,
+			// else x's default); text is UTF-8 already.
+			p.advance()
+			if !strings.EqualFold(p.current().Literal, "TO") {
+				return fmt.Errorf("expected TO after CONVERT, got %s", p.current().Literal)
 			}
-			stmt.Action = "KEYS_HINT"
+			p.advance()
+			charset, collation := "", ""
+			for p.current().Type != TokenComma && p.current().Type != TokenEOF && p.current().Type != TokenSemicolon {
+				w := strings.ToUpper(p.current().Literal)
+				p.advance()
+				switch w {
+				case "CHARACTER", "DEFAULT", "=":
+					continue
+				case "SET", "CHARSET":
+					p.match(TokenEq)
+					charset = p.current().Literal
+					p.advance()
+				case "COLLATE":
+					p.match(TokenEq)
+					collation = p.current().Literal
+					p.advance()
+				}
+			}
+			if collation == "" && charset != "" && !strings.EqualFold(charset, "DEFAULT") {
+				collation = CharsetDefaultCollation(charset)
+			}
+			stmt.Action = "CONVERT_CHARSET"
+			stmt.TableCollation = collation
 		case word == "ALGORITHM" || word == "LOCK" || word == "FORCE":
 			// Online DDL hints: ALGORITHM=INPLACE, LOCK=NONE, FORCE.
 			p.advance()

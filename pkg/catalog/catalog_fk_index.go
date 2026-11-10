@@ -1,9 +1,6 @@
 package catalog
 
-import (
-	"regexp"
-	"strings"
-)
+import "strings"
 
 // ForeignKeyIndexNeed is a foreign key that no index or primary key leads
 // with, and the name MySQL would give the index it creates for it.
@@ -11,8 +8,6 @@ type ForeignKeyIndexNeed struct {
 	Name    string // the constraint's name, or its first column for an unnamed key
 	Columns []string
 }
-
-var generatedFKName = regexp.MustCompile(`(?i)_ibfk_[0-9]+$`)
 
 // ForeignKeysWithoutIndex lists table's foreign keys whose columns no
 // index, primary key or UNIQUE column starts with. InnoDB creates an
@@ -41,7 +36,7 @@ func (c *Catalog) ForeignKeysWithoutIndex(table string) []ForeignKeyIndexNeed {
 			continue
 		}
 		name := fk.Name
-		if name == "" || generatedFKName.MatchString(name) {
+		if name == "" || fk.NameGenerated {
 			name = fk.Columns[0]
 		}
 		out = append(out, ForeignKeyIndexNeed{Name: name, Columns: append([]string(nil), fk.Columns...)})

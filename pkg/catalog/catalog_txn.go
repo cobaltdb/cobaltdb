@@ -1457,7 +1457,7 @@ func (c *Catalog) applyUndoEntry(entry undoEntry, errorPrefix string) error {
 					}
 				}
 			}
-			if len(entry.oldRowData) > 0 {
+			if len(entry.oldRowData) > 0 || entry.rebuildIndexes {
 				if err := c.rebuildTableIndexesLocked(entry.tableName); err != nil {
 					return fmt.Errorf("%s rebuilding indexes of %s after modify column undo: %w", errorPrefix, entry.tableName, err)
 				}

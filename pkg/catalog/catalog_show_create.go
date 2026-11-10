@@ -213,8 +213,19 @@ func (c *Catalog) MySQLCreateTable(name string) (string, error) {
 			lines = append(lines, "  KEY "+mysqlQuote(k.name)+" ("+keyPartsSQL(t, k.columns, k.options)+")"+keyCommentSQL(k.comment))
 		}
 	}
+	// MySQL lists foreign keys by name.
+	type namedFK struct {
+		name string
+		fk   ForeignKeyDef
+	}
+	fks := make([]namedFK, len(t.ForeignKeys))
 	for i, fk := range t.ForeignKeys {
-		line := "  CONSTRAINT " + mysqlQuote(foreignKeyName(t, fk, i)) + " FOREIGN KEY (" + mysqlQuoteListSpaced(fk.Columns) +
+		fks[i] = namedFK{foreignKeyName(t, fk, i), fk}
+	}
+	sort.SliceStable(fks, func(a, b int) bool { return strings.ToLower(fks[a].name) < strings.ToLower(fks[b].name) })
+	for _, nf := range fks {
+		fk := nf.fk
+		line := "  CONSTRAINT " + mysqlQuote(nf.name) + " FOREIGN KEY (" + mysqlQuoteListSpaced(fk.Columns) +
 			") REFERENCES " + mysqlQuote(fk.ReferencedTable) + " (" + mysqlQuoteListSpaced(fk.ReferencedColumns) + ")"
 		// MySQL omits NO ACTION (and an unspecified action) but prints
 		// RESTRICT.

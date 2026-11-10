@@ -479,6 +479,14 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 		if err := db.catalog.AlterTableModifyColumn(&modify); err != nil {
 			return Result{}, err
 		}
+		if stmt.Column.Unique && !modify.Column.PrimaryKey && !addKey {
+			// MySQL adds a unique key for a column UNIQUE of MODIFY or
+			// CHANGE even when the column has one (name, then name_2):
+			// Kanboard's migrations drop both by those names.
+			if _, err := db.indexUniqueColumnNamed(stmt.Table, stmt.Column.Name, ""); err != nil {
+				return Result{}, err
+			}
+		}
 		if _, err := db.indexUniqueColumns(stmt.Table); err != nil {
 			return Result{}, err
 		}
@@ -498,6 +506,8 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 			return Result{}, err
 		}
 		return Result{}, nil
+	case "CONVERT_CHARSET":
+		return Result{}, db.catalog.ConvertTableCharset(stmt.Table, stmt.TableCollation)
 	case "TABLE_OPTIONS":
 		if err := db.catalog.SetTableOptions(stmt.Table, stmt.TableCollation, stmt.TableComment); err != nil {
 			return Result{}, err

@@ -132,6 +132,10 @@ type ForeignKeyDef struct {
 	ReferencedColumns []string `json:"referenced_columns"`
 	OnDelete          string   `json:"on_delete"` // NO ACTION, CASCADE, SET NULL, SET DEFAULT, RESTRICT
 	OnUpdate          string   `json:"on_update"` // NO ACTION, CASCADE, SET NULL, SET DEFAULT, RESTRICT
+	// NameGenerated marks a name the engine gave an unnamed key (t_ibfk_N):
+	// its implicit index is named after the first column, while a key the
+	// statement named (even t_ibfk_N) gives the index its name, as in MySQL.
+	NameGenerated bool `json:"name_generated,omitempty"`
 }
 
 // ColumnDef represents a column definition
@@ -404,6 +408,7 @@ type undoEntry struct {
 	oldName              string                      // For undoAlterRename/undoAlterRenameColumn: original name
 	newName              string                      // For undoAlterRename/undoAlterRenameColumn: new name
 	oldRowData           []struct{ key, val []byte } // For undoAlterDropColumn: original row data
+	rebuildIndexes       bool                        // For undoAlterModifyColumn: rebuild the table's indexes (collations changed)
 	newRowKeys           [][]byte                    // For undoAlterPrimaryKey: the keys the rows were moved to
 	droppedIndexes       map[string]*IndexDef        // For undoAlterDropColumn: dropped indexes
 	droppedIdxTrees      map[string]btree.TreeStore  // For undoAlterDropColumn: dropped index trees
