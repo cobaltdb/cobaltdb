@@ -181,7 +181,11 @@ const (
 )
 
 const (
-	mysqlCharsetUTF8GeneralCI uint16 = 33
+	// mysqlCharsetUTF8GeneralCI is the character set of text result
+	// columns: utf8mb4_general_ci (45). It was utf8_general_ci (33,
+	// three bytes a character), so clients worked out column widths from
+	// lengths in thirds (Connector/J: VARCHAR(80) had precision 21845).
+	mysqlCharsetUTF8GeneralCI uint16 = 45
 	mysqlCharsetBinary        uint16 = 63
 
 	mysqlColumnFlagNotNull       uint16 = 0x0001
@@ -190,7 +194,9 @@ const (
 	mysqlColumnFlagMultipleKey   uint16 = 0x0008
 	mysqlColumnFlagBlob          uint16 = 0x0010
 	mysqlColumnFlagUnsigned      uint16 = 0x0020
+	mysqlColumnFlagEnum          uint16 = 0x0100
 	mysqlColumnFlagAutoIncrement uint16 = 0x0200
+	mysqlColumnFlagSet           uint16 = 0x0800
 	mysqlColumnFlagNoDefault     uint16 = 0x1000
 	mysqlColumnFlagPartKey       uint16 = 0x4000
 )
@@ -1694,10 +1700,13 @@ func (c *MySQLClient) applyColumnOrigins(defs []mysqlColumnDefinition, rows inte
 		return
 	}
 	for i, o := range origins {
+		def := &defs[i]
 		if o.OrgTable == "" {
+			if o.NotNull {
+				def.flags |= mysqlColumnFlagNotNull // COUNT(...)
+			}
 			continue
 		}
-		def := &defs[i]
 		def.schema, def.table, def.orgTable, def.orgName = c.database, o.Table, o.OrgTable, o.OrgName
 		if o.NotNull {
 			def.flags |= mysqlColumnFlagNotNull
@@ -1839,6 +1848,36 @@ func mysqlColumnTypeForSQL(sqlType string) (byte, uint16, uint32, byte, uint16) 
 		return MySQLTypeTime, mysqlCharsetBinary, temporalLength(10, fsp), fsp, 0
 	case "JSON":
 		return MySQLTypeJSON, mysqlCharsetUTF8GeneralCI, 4294967295, 0, 0
+	case "VARCHAR", "CHAR":
+		// Declared character columns (declaredHint): the length is in
+		// bytes, four a character.
+		typ := MySQLTypeVarString
+		if normalized == "CHAR" {
+			typ = MySQLTypeString
+		}
+		chars := uint32(1)
+		if n, ok := typeLengthArg(sqlType); ok {
+			chars = n
+		}
+		return typ, mysqlCharsetUTF8GeneralCI, chars * 4, 0, 0
+	case "TINYTEXT", "MEDIUMTEXT", "LONGTEXT", "DECLTEXT":
+		// Declared TEXT columns go out as MySQL's BLOB type with a text
+		// character set and their limit in bytes ("DECLTEXT" is a declared
+		// TEXT: a plain "TEXT" hint is any string value).
+		limits := map[string]uint32{"TINYTEXT": 255, "DECLTEXT": 65535, "MEDIUMTEXT": 16777215, "LONGTEXT": 4294967295}
+		return MySQLTypeBlob, mysqlCharsetUTF8GeneralCI, limits[normalized], 0, mysqlColumnFlagBlob
+	case "ENUM", "SET":
+		// ENUM(n)/SET(n), n the longest member: MySQL's STRING type with
+		// the ENUM or SET flag.
+		flag := mysqlColumnFlagEnum
+		if normalized == "SET" {
+			flag = mysqlColumnFlagSet
+		}
+		chars := uint32(1)
+		if n, ok := typeLengthArg(sqlType); ok {
+			chars = n
+		}
+		return MySQLTypeString, mysqlCharsetUTF8GeneralCI, chars * 4, 0, flag
 	case "BIT":
 		// Length is the number of bits; values go out as big-endian bytes
 		// (formatDecimals, bitWidthScale).
@@ -1848,6 +1887,19 @@ func mysqlColumnTypeForSQL(sqlType string) (byte, uint16, uint32, byte, uint16) 
 	default:
 		return MySQLTypeVarString, mysqlCharsetUTF8GeneralCI, 65535, 0, 0
 	}
+}
+
+// typeLengthArg reads the n of TYPE(n).
+func typeLengthArg(sqlType string) (uint32, bool) {
+	_, args, ok := strings.Cut(sqlType, "(")
+	if !ok {
+		return 0, false
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(args), ")")))
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return uint32(n), true
 }
 
 // temporalPrecision returns the fractional-second digits of a type such

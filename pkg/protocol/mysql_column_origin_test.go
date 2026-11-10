@@ -48,15 +48,49 @@ func TestResultColumnOrigins(t *testing.T) {
 		{"SELECT s.rowid, s.nom, c.code FROM company s LEFT JOIN country c ON c.rowid = s.fk_pays",
 			"rowid:shop.s/company.rowid:0x4203 nom:shop.s/company.nom:0x0 code:shop.c/country.code:0x5004"},
 		{"SELECT c.rowid, COUNT(*) AS n FROM country c GROUP BY c.rowid",
-			"rowid:shop.c/country.rowid:0x5003 n:./.n:0x0"},
+			"rowid:shop.c/country.rowid:0x5003 n:./.n:0x1"},
 		{"SELECT c.rowid, c.code FROM country c GROUP BY c.rowid, c.code",
 			"rowid:shop.c/country.rowid:0x5003 code:shop.c/country.code:0x5005"},
 		{"SELECT c.code, COUNT(*) AS n FROM country c GROUP BY c.code",
-			"code:shop.c/country.code:0x5005 n:./.n:0x0"},
+			"code:shop.c/country.code:0x5005 n:./.n:0x1"},
 		{"SELECT rowid + 1 AS r FROM country", "r:./.r:0x0"},
 	} {
 		if got := describe(tc.q); got != tc.want {
 			t.Errorf("%s:\n got %s\nwant %s", tc.q, got, tc.want)
 		}
+	}
+}
+
+// Character columns are declared with MySQL's type and byte length:
+// VARCHAR(n) as VAR_STRING of n*4 bytes, CHAR(n) as STRING, TEXT types as
+// BLOB with a text character set, ENUM/SET as STRING with their flag. They
+// all went out as VAR_STRING of 65535 bytes in utf8mb3, so Connector/J
+// gave every one a precision of 21845. Expected values are MySQL 8.4's.
+func TestDeclaredCharacterColumnTypes(t *testing.T) {
+	edb, err := engine.Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer edb.Close()
+	for _, s := range []string{
+		"CREATE TABLE ch (v VARCHAR(80), c CHAR(8), t TEXT, tt TINYTEXT, lt LONGTEXT, e ENUM('new','paid','sent'), st SET('a','bb'))",
+		"INSERT INTO ch VALUES ('x', 'y', 'z', 'w', 'u', 'paid', 'a,bb')",
+	} {
+		if _, err := edb.Exec(t.Context(), s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := edb.Query(t.Context(), "SELECT v, c, t, tt, lt, e, st, UPPER(v) FROM ch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var got []string
+	for _, d := range (&MySQLClient{}).buildColumnDefinitionsForRows(rows.Columns(), rows) {
+		got = append(got, fmt.Sprintf("%s:%#x/%d/%d/%#x", d.name, d.typ, d.charset, d.length, d.flags&(mysqlColumnFlagBlob|mysqlColumnFlagEnum|mysqlColumnFlagSet)))
+	}
+	want := "v:0xfd/45/320/0x0 c:0xfe/45/32/0x0 t:0xfc/45/65535/0x10 tt:0xfc/45/255/0x10 lt:0xfc/45/4294967295/0x10 e:0xfe/45/16/0x100 st:0xfe/45/16/0x800 UPPER(v):0xfd/45/65535/0x0"
+	if g := strings.Join(got, " "); g != want {
+		t.Errorf("got  %s\nwant %s", g, want)
 	}
 }

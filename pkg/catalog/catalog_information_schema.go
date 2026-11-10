@@ -241,43 +241,10 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 					continue // a functional index part
 				}
 				position++
-				dataType, charLen, precision, scale := mysqlColumnType(col.Type)
-				columnType, datetimePrecision := dataType, interface{}(nil)
-				if d, ok := mysqlDeclaredColumnType(col.SQLType); ok {
-					dataType, columnType, charLen, precision, scale, datetimePrecision =
-						d.dataType, d.columnType, d.charLen, d.precision, d.scale, d.datetimePrecision
-				}
-				nullable := "YES"
-				if col.NotNull || col.PrimaryKey || containsFold(t.PrimaryKey, col.Name) {
-					nullable = "NO"
-				}
-				def, generated := mysqlColumnDefault(&col)
-				var charset, collation interface{}
-				if charLen != nil {
-					charset, collation = "utf8mb4", tableCollation(t)
-					if col.Collation != "" {
-						collation = col.Collation
-					}
-				}
-				extra := ""
-				if col.AutoIncrement {
-					extra = "auto_increment"
-				}
-				if generated {
-					extra = "DEFAULT_GENERATED"
-				}
-				if col.OnUpdate != "" {
-					extra = strings.TrimSpace(extra + " on update " + mysqlTemporalFunction(col.OnUpdate))
-				}
-				if col.Generated != "" {
-					extra = "STORED GENERATED"
-				}
-				if col.Invisible {
-					extra = strings.TrimSpace(extra + " INVISIBLE")
-				}
-				add(informationSchemaCatalog, schema, t.Name, col.Name, position, def, nullable, dataType,
-					charLen, octetLength(charLen), precision, scale, datetimePrecision, charset, collation, columnType,
-					columnKeyFrom(t, col, keysOf(t)), extra, "select,insert,update,references", col.Comment, col.Generated)
+				ci := columnInfo(t, &col)
+				add(informationSchemaCatalog, schema, t.Name, col.Name, position, ci.def, ci.nullable, ci.dataType,
+					ci.charLen, octetLengthFor(ci.dataType, ci.charLen), ci.precision, ci.scale, ci.datetimePrecision, ci.charset, ci.collation, ci.columnType,
+					columnKeyFrom(t, col, keysOf(t)), ci.extra, "select,insert,update,references", col.Comment, col.Generated)
 			}
 		}
 		for _, name := range c.sortedViewNames() {
@@ -285,9 +252,28 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 			if !ok {
 				continue
 			}
-			for i, col := range names {
-				add(informationSchemaCatalog, schema, name, col, int64(i+1), nil, "YES", "text",
-					int64(65535), int64(262140), nil, nil, nil, "utf8mb4", DefaultCollation, "text",
+			origins := c.viewColumnOrigins(c.views[name])
+			for i, colName := range names {
+				if i < len(origins) && origins[i].col != nil {
+					// A column read from a table column: that column's
+					// type, nullability, default and comment, as MySQL
+					// reports view columns (Connector/J's getColumns).
+					o := origins[i]
+					ci := columnInfo(o.table, o.col)
+					if o.nullable {
+						ci.nullable = "YES"
+					}
+					def := ci.def
+					if o.col.AutoIncrement {
+						def = "0" // MySQL's view column default for AUTO_INCREMENT
+					}
+					add(informationSchemaCatalog, schema, name, colName, int64(i+1), def, ci.nullable, ci.dataType,
+						ci.charLen, octetLengthFor(ci.dataType, ci.charLen), ci.precision, ci.scale, ci.datetimePrecision, ci.charset, ci.collation, ci.columnType,
+						"", "", "select", o.col.Comment, "")
+					continue
+				}
+				add(informationSchemaCatalog, schema, name, colName, int64(i+1), nil, "YES", "text",
+					int64(65535), int64(65535), nil, nil, nil, "utf8mb4", DefaultCollation, "text",
 					"", "", "select", "", "")
 			}
 		}
@@ -296,6 +282,9 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 			"INDEX_NAME", "SEQ_IN_INDEX", "COLUMN_NAME", "COLLATION", "CARDINALITY", "SUB_PART", "PACKED",
 			"NULLABLE", "INDEX_TYPE", "COMMENT", "INDEX_COMMENT", "IS_VISIBLE", "EXPRESSION"}
 		for _, t := range sorted {
+			// CARDINALITY: the table's row estimate (exact for unique keys;
+			// an upper bound for others), as MySQL fills it from statistics.
+			cardinality := c.estimatedTableRows(t)
 			for _, idx := range keysOf(t) {
 				nonUnique := int64(1)
 				if idx.unique {
@@ -317,7 +306,7 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 						column, expression = nil, col.Generated // a functional key part
 					}
 					add(informationSchemaCatalog, schema, t.Name, nonUnique, schema, idx.name, int64(i+1), column,
-						collation, nil, subPart, nil, nullable, indexType, "", idx.comment, "YES", expression)
+						collation, cardinality, subPart, nil, nullable, indexType, "", idx.comment, "YES", expression)
 				}
 			}
 		}
@@ -517,7 +506,7 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 			if d.charLen != nil {
 				charset, collation = "utf8mb4", DefaultCollation
 			}
-			add(informationSchemaCatalog, schema, routine, pos, mode, name, d.dataType, d.charLen, octetLength(d.charLen),
+			add(informationSchemaCatalog, schema, routine, pos, mode, name, d.dataType, d.charLen, octetLengthFor(d.dataType, d.charLen),
 				d.precision, d.scale, d.datetimePrecision, charset, collation, d.columnType, kind)
 		}
 		for _, stmt := range c.sortedRoutines() {
@@ -1088,6 +1077,145 @@ func mysqlDeclaredColumnType(sqlType string) (declaredColumnType, bool) {
 	return d, true
 }
 
+// octetLengthFor is CHARACTER_OCTET_LENGTH: a TEXT type's limit is in
+// bytes already (TEXT is 65535 for both, as in MySQL), other character
+// types take four bytes a character (utf8mb4).
+// columnInfoValues are a column's information_schema.COLUMNS values.
+type columnInfoValues struct {
+	def                                                              interface{}
+	nullable, dataType, columnType, extra                            string
+	charLen, precision, scale, datetimePrecision, charset, collation interface{}
+}
+
+// columnInfo works out a table column's COLUMNS values.
+func columnInfo(t *TableDef, col *ColumnDef) columnInfoValues {
+	var ci columnInfoValues
+	ci.dataType, ci.charLen, ci.precision, ci.scale = mysqlColumnType(col.Type)
+	ci.columnType = ci.dataType
+	if d, ok := mysqlDeclaredColumnType(col.SQLType); ok {
+		ci.dataType, ci.columnType, ci.charLen, ci.precision, ci.scale, ci.datetimePrecision =
+			d.dataType, d.columnType, d.charLen, d.precision, d.scale, d.datetimePrecision
+	}
+	ci.nullable = "YES"
+	if col.NotNull || col.PrimaryKey || containsFold(t.PrimaryKey, col.Name) {
+		ci.nullable = "NO"
+	}
+	def, generated := mysqlColumnDefault(col)
+	ci.def = def
+	if ci.charLen != nil {
+		ci.charset, ci.collation = "utf8mb4", tableCollation(t)
+		if col.Collation != "" {
+			ci.collation = col.Collation
+		}
+	}
+	if col.AutoIncrement {
+		ci.extra = "auto_increment"
+	}
+	if generated {
+		ci.extra = "DEFAULT_GENERATED"
+	}
+	if col.OnUpdate != "" {
+		ci.extra = strings.TrimSpace(ci.extra + " on update " + mysqlTemporalFunction(col.OnUpdate))
+	}
+	if col.Generated != "" {
+		ci.extra = "STORED GENERATED"
+	}
+	if col.Invisible {
+		ci.extra = strings.TrimSpace(ci.extra + " INVISIBLE")
+	}
+	return ci
+}
+
+// viewColumnOrigin is the table column a view column reads, if any.
+type viewColumnOrigin struct {
+	table    *TableDef
+	col      *ColumnDef
+	nullable bool // read through the outer side of a join
+}
+
+// viewColumnOrigins resolves each select item of a view that is a plain
+// column reference to the base-table column it reads. Callers hold c.mu.
+func (c *Catalog) viewColumnOrigins(view *query.SelectStmt) []viewColumnOrigin {
+	if view == nil || view.From == nil {
+		return nil
+	}
+	type src struct {
+		alias    string
+		table    *TableDef
+		nullable bool
+	}
+	var srcs []src
+	addRef := func(ref *query.TableRef, nullable bool) bool {
+		if ref == nil || ref.Subquery != nil || ref.SubqueryStmt != nil || ref.JoinGroup != nil || ref.JSONTable != nil {
+			return false
+		}
+		t := c.tables[ref.Name]
+		if t == nil {
+			return false
+		}
+		alias := ref.Alias
+		if alias == "" {
+			alias = ref.Name
+		}
+		srcs = append(srcs, src{alias: alias, table: t, nullable: nullable})
+		return true
+	}
+	if !addRef(view.From, false) {
+		return nil
+	}
+	for _, j := range view.Joins {
+		if j == nil {
+			continue
+		}
+		if j.Type == query.TokenRight || j.Type == query.TokenFull {
+			for i := range srcs {
+				srcs[i].nullable = true
+			}
+		}
+		if !addRef(j.Table, j.Type == query.TokenLeft || j.Type == query.TokenFull) {
+			return nil
+		}
+	}
+	find := func(qualifier, name string) viewColumnOrigin {
+		var found viewColumnOrigin
+		n := 0
+		for _, s := range srcs {
+			if qualifier != "" && !strings.EqualFold(qualifier, s.alias) {
+				continue
+			}
+			if col := columnByName(s.table, name); col != nil {
+				found = viewColumnOrigin{table: s.table, col: col, nullable: s.nullable}
+				n++
+			}
+		}
+		if n != 1 {
+			return viewColumnOrigin{}
+		}
+		return found
+	}
+	out := make([]viewColumnOrigin, len(view.Columns))
+	for i, expr := range view.Columns {
+		if a, ok := expr.(*query.AliasExpr); ok {
+			expr = a.Expr
+		}
+		switch e := expr.(type) {
+		case *query.Identifier:
+			out[i] = find("", e.Name)
+		case *query.QualifiedIdentifier:
+			out[i] = find(e.Table, e.Column)
+		}
+	}
+	return out
+}
+
+func octetLengthFor(dataType string, charLen interface{}) interface{} {
+	switch strings.ToLower(dataType) {
+	case "tinytext", "text", "mediumtext", "longtext":
+		return charLen
+	}
+	return octetLength(charLen)
+}
+
 func octetLength(charLen interface{}) interface{} {
 	if n, ok := charLen.(int64); ok {
 		return n * 4
@@ -1244,6 +1372,18 @@ func mysqlTemporalFunction(text string) string {
 // estimatedTableRows is TABLE_ROWS: the keys of the table's trees less
 // the tombstones autovacuum counts. Like InnoDB's, it is an estimate
 // (GUI clients show it as the table's size; NULL showed nothing).
+// EstimatedTableRows is information_schema's TABLE_ROWS for a table (0
+// when it does not exist), for SHOW INDEX's Cardinality.
+func (c *Catalog) EstimatedTableRows(table string) int64 {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	t, ok := c.tables[table]
+	if !ok {
+		return 0
+	}
+	return c.estimatedTableRows(t)
+}
+
 func (c *Catalog) estimatedTableRows(t *TableDef) int64 {
 	var n int64
 	if tree, ok := c.tableTrees[t.Name]; ok {

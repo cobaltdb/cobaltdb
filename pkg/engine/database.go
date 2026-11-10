@@ -2078,6 +2078,7 @@ func (db *DB) executeShowIndexQuery(ctx context.Context, stmt *query.ShowIndexSt
 	cols := []string{"Table", "Non_unique", "Key_name", "Seq_in_index", "Column_name", "Collation", "Cardinality",
 		"Sub_part", "Packed", "Null", "Index_type", "Comment", "Index_comment", "Visible", "Expression"}
 	var rows [][]interface{}
+	cardinality := db.catalog.EstimatedTableRows(stmt.Table) // as information_schema.STATISTICS
 
 	addIndexRows := func(keyName string, columns, options []string, nonUnique int64, indexType, comment string) {
 		for i, c := range columns {
@@ -2098,7 +2099,7 @@ func (db *DB) executeShowIndexQuery(ctx context.Context, stmt *query.ShowIndexSt
 			if indexType == "FULLTEXT" {
 				collation = nil
 			}
-			rows = append(rows, []interface{}{stmt.Table, nonUnique, keyName, int64(i + 1), column, collation, int64(0),
+			rows = append(rows, []interface{}{stmt.Table, nonUnique, keyName, int64(i + 1), column, collation, cardinality,
 				subPart, nil, nullable, indexType, "", comment, "YES", expression})
 		}
 	}

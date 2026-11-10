@@ -2430,13 +2430,27 @@ func (p *Parser) expectShowFromOrIn(context string) error {
 	return nil
 }
 
+// The table may be written db.t, or followed by FROM|IN db (MySQL's
+// SHOW COLUMNS FROM t FROM db, which Connector/J's
+// getBestRowIdentifier sends); the engine has one database, so the
+// database name is dropped.
 func (p *Parser) expectShowTableName(context string) (string, error) {
 	tok := p.current()
 	if tok.Type == TokenEOF || tok.Type == TokenSemicolon {
 		return "", fmt.Errorf("expected table name after %s", context)
 	}
 	p.advance()
-	return tok.Literal, nil
+	name := tok.Literal
+	if p.current().Type == TokenDot && p.peek().Type != TokenEOF {
+		p.advance()
+		name = p.current().Literal
+		p.advance()
+	}
+	if (p.current().Type == TokenFrom || p.current().Type == TokenIn) && p.peek().Type != TokenEOF && p.peek().Type != TokenSemicolon {
+		p.advance()
+		p.advance() // the database
+	}
+	return name, nil
 }
 
 // parseDescribe parses DESCRIBE <table>

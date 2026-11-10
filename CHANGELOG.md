@@ -705,6 +705,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **JDBC metadata differed from MySQL's.** Compared with Connector/J's
+  DatabaseMetaData and ResultSetMetaData on the same schema: view columns
+  were reported as nullable `text` (now the type, nullability, default
+  and comment of the table column they read; outer-joined ones nullable),
+  a TEXT column's CHARACTER_OCTET_LENGTH was 262140 (65535), index
+  CARDINALITY was NULL and SHOW INDEX's 0 (the table's row estimate now),
+  and `SHOW COLUMNS FROM t FROM db` (getBestRowIdentifier) was a parse
+  error (a database qualifier is accepted on SHOW COLUMNS/INDEX).
+  Result columns now carry MySQL's types and lengths: VARCHAR(n) as
+  VAR_STRING of n*4 bytes, CHAR(n) as STRING, TEXT types as BLOB with a
+  text character set, ENUM/SET as STRING with their flag, COUNT as NOT
+  NULL, and text columns are utf8mb4 (45) rather than utf8mb3 (33);
+  every character column used to report a precision of 21845. After
+  these, every DatabaseMetaData call and the ResultSetMetaData compared
+  match MySQL's except SUM's DECIMAL precision.
 - **Result columns carried no table metadata.** MySQL sends, for a column
   read from a table, its database, the table's alias and name, the
   column's name and its key flags (NOT_NULL, PRI_KEY, UNIQUE_KEY,

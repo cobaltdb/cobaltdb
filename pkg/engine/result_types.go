@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
@@ -244,6 +245,45 @@ func declaredHint(sqlType string) string {
 		return fmt.Sprintf("DECIMAL(%d,%d)", p, s)
 	case "DATETIME", "TIMESTAMP", "TIME":
 		return upper
+	case "VARCHAR", "CHAR", "NVARCHAR", "NCHAR", "CHARACTER":
+		// Character columns are declared with their length, as MySQL
+		// sends them (Connector/J's getPrecision was 21845 for every one).
+		n := int64(1)
+		if base := hintBase(upper); base == "VARCHAR" || base == "NVARCHAR" {
+			n = 255
+		}
+		if open, end := strings.IndexByte(upper, '('), strings.IndexByte(upper, ')'); open > 0 && end > open {
+			if v, err := strconv.ParseInt(strings.TrimSpace(upper[open+1:end]), 10, 64); err == nil && v >= 0 {
+				n = v
+			}
+		}
+		if base := hintBase(upper); base == "VARCHAR" || base == "NVARCHAR" {
+			return fmt.Sprintf("VARCHAR(%d)", n)
+		}
+		return fmt.Sprintf("CHAR(%d)", n)
+	case "TINYTEXT", "MEDIUMTEXT", "LONGTEXT":
+		return hintBase(upper)
+	case "TEXT":
+		return "DECLTEXT" // a declared TEXT column (protocol: BLOB type, text charset)
+	case "ENUM", "SET":
+		// The display length: an ENUM's longest member, a SET's members
+		// joined by commas (its longest value).
+		longest, total := 1, 0
+		if open, end := strings.IndexByte(sqlType, '('), strings.LastIndexByte(sqlType, ')'); open > 0 && end > open {
+			members := strings.Split(sqlType[open+1:end], ",")
+			for _, member := range members {
+				n := utf8.RuneCountInString(strings.Trim(strings.TrimSpace(member), "'"))
+				if n > longest {
+					longest = n
+				}
+				total += n
+			}
+			total += len(members) - 1
+		}
+		if hintBase(upper) == "SET" && total > 0 {
+			longest = total
+		}
+		return fmt.Sprintf("%s(%d)", hintBase(upper), longest)
 	case "FLOAT", "DOUBLE", "REAL":
 		// FLOAT(M,D)/DOUBLE(M,D): fixed decimals, which text results write
 		// out as MySQL does (Dolibarr's double(24,8) prices).
@@ -319,6 +359,14 @@ func valueFitsHint(v interface{}, hint string) bool {
 		case int:
 			return int64(x) >= r[0] && int64(x) <= r[1]
 		case bool:
+			return true
+		}
+		return false
+	}
+	switch hint {
+	case "VARCHAR", "CHAR", "DECLTEXT", "TINYTEXT", "MEDIUMTEXT", "LONGTEXT", "ENUM", "SET":
+		switch v.(type) {
+		case string, interface{ String() string }:
 			return true
 		}
 		return false

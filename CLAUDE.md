@@ -1673,6 +1673,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (signed or UNSIGNED, with the UNSIGNED flag; every value in range) when every value has that form, so the MySQL protocol declares those types (and packs temporal
   values in binary results). COM_FIELD_LIST still widens integer and float
   types to LONGLONG/DOUBLE because sizes are not enforced.
+- Text result columns are utf8mb4 (charset 45); declared VARCHAR/CHAR/
+  TEXT/ENUM/SET columns get typed hints (`declaredHint`: VARCHAR(n),
+  CHAR(n), DECLTEXT for a declared TEXT, TINY/MEDIUM/LONGTEXT, ENUM(n)/
+  SET(n) with their display length) that `mysqlColumnTypeForSQL` maps to
+  MySQL's types and byte lengths. information_schema view columns that
+  read a table column take its values (`viewColumnOrigins`,
+  `columnInfo`).
 - Result column metadata: `DB.resultColumnOrigins` (`result_origin.go`)
   gives result columns that read a base table's column (plain references
   and `*`) their table, original name and key flags

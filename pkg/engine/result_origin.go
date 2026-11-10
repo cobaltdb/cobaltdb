@@ -131,6 +131,11 @@ func (db *DB) resultColumnOrigins(stmt *query.SelectStmt, columns []string) []Co
 			o := lookup(e.Table, e.Column)
 			known = known || o.OrgTable != ""
 			out = append(out, o)
+		case *query.FunctionCall:
+			// COUNT is never NULL (MySQL marks it NOT NULL).
+			o := ColumnOrigin{NotNull: strings.EqualFold(e.Name, "COUNT")}
+			known = known || o.NotNull
+			out = append(out, o)
 		default:
 			out = append(out, ColumnOrigin{})
 		}

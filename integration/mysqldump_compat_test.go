@@ -124,7 +124,7 @@ func TestMySQLDumpCompatibility(t *testing.T) {
 
 	for q, want := range map[string]string{
 		"SHOW CREATE TABLE v": "View,Create View,character_set_client,collation_connection\nv|CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` SQL SECURITY DEFINER VIEW `v` AS select `p`.`id` AS `id`,concat(`p`.`name`,_utf8mb4'!') AS `bang` from `p`|utf8mb4|utf8mb4_bin",
-		"SHOW FIELDS FROM v":  "Field,Type,Null,Key,Default,Extra\nid|text|YES|||\nbang|text|YES|||",
+		"SHOW FIELDS FROM v":  "Field,Type,Null,Key,Default,Extra\nid|int|NO|||\nbang|text|YES|||",
 		"SELECT * FROM v":     "id,bang\n1|a!",
 		"SHOW TRIGGERS LIKE 'c'": "Trigger,Event,Table,Statement,Timing,Created,sql_mode,Definer,character_set_client,collation_connection,Database Collation\n" +
 			"trg_c|INSERT|c|INSERT INTO lg VALUES (NEW.pid)|AFTER|1970-01-01 00:00:01||root@localhost|utf8mb4|utf8mb4_bin|utf8mb4_bin",
