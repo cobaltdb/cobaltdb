@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Date columns compared with numbers.** A number compared with a DATE,
+  DATETIME or TIMESTAMP column (`=`, `<`, ..., BETWEEN, IN, index lookups)
+  is read as the date it names, as MySQL does: `d = 20240131` matches
+  '2024-01-31' and `dt >= 20240101` midnight of that day. A number that
+  names no date compares with the column's number (YYYYMMDD...), and an
+  IN list converts its numbers only when all of them are dates.
+- **ROUND of a string is a DOUBLE** (`ROUND('2.5')` is 2, half to even;
+  `ROUND('abc')` is 0), and **BETWEEN compares under one type**: when an
+  operand is a number, string operands are read as their leading numbers
+  (`'' BETWEEN 'abc' AND 1e3` is true), as MySQL does.
 - **JSON extractions in GROUP_CONCAT, MIN and MAX.** `GROUP_CONCAT`
   concatenates `j->'$.k'` as JSON text (`"v",1`), and `MIN`/`MAX` of a
   JSON extraction are typed JSON, so clients receive `"v"` as MySQL

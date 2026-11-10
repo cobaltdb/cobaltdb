@@ -931,6 +931,9 @@ func (c *Catalog) coerceIndexSearchValue(tableName, colName string, searchVal in
 // TIMESTAMP column as writes store it ('2024-01-31' -> '2024-01-31
 // 00:00:00'), so an index lookup finds the rows a comparison matches.
 func datetimeSearchValue(col *ColumnDef, v interface{}) interface{} {
+	if t, ok := temporalFromNumber(col, v); ok {
+		v = t // d = 20240131 looks up '2024-01-31'
+	}
 	s, ok := v.(string)
 	if !ok || col.SQLType == "" {
 		return v

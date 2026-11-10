@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -216,4 +217,81 @@ func (ctx *EvalContext) TemporalNumber(e query.Expression, v interface{}) (inter
 		return v, false
 	}
 	return n, true
+}
+
+// temporalColumnBase is the base declared type of a DATE, DATETIME or
+// TIMESTAMP column ("" otherwise).
+func temporalColumnBase(col *ColumnDef) string {
+	if col == nil || col.SQLType == "" {
+		return ""
+	}
+	base := strings.ToUpper(strings.TrimSpace(col.SQLType))
+	if i := strings.IndexAny(base, "( "); i >= 0 {
+		base = base[:i]
+	}
+	switch base {
+	case "DATE", "DATETIME", "TIMESTAMP":
+		return base
+	}
+	return ""
+}
+
+// temporalFromNumber reads a number compared with a DATE, DATETIME or
+// TIMESTAMP column as MySQL does, as a date number (20240131,
+// 20240131101112, 240131): d = 20240131 compares d with '2024-01-31'.
+// ok is false for other columns and for numbers that are no date.
+func temporalFromNumber(col *ColumnDef, v interface{}) (string, bool) {
+	var n int64
+	switch x := v.(type) {
+	case int64:
+		n = x
+	case float64:
+		if x != math.Trunc(x) || x < 0 || x > 99991231235959 {
+			return "", false
+		}
+		n = int64(x)
+	default:
+		return "", false
+	}
+	base := temporalColumnBase(col)
+	if base == "" || n < 0 {
+		return "", false
+	}
+	t, ok := mysqlDateNumber(strconv.FormatInt(n, 10))
+	if !ok {
+		return "", false
+	}
+	if base == "DATE" {
+		return t.Format("2006-01-02"), true
+	}
+	return t.Format("2006-01-02 15:04:05"), true
+}
+
+// TemporalComparand implements query.TemporalComparisonEvaluator: other, a
+// number compared with the DATE/DATETIME/TIMESTAMP column reference col,
+// as the date it names; when it names no date, the column's value is
+// compared as its number instead (colVal returned converted).
+func (ctx *EvalContext) TemporalComparand(col query.Expression, colVal, other interface{}) (interface{}, interface{}, bool) {
+	switch other.(type) {
+	case int64, float64:
+	default:
+		return colVal, other, false
+	}
+	var def *ColumnDef
+	switch x := col.(type) {
+	case *query.Identifier:
+		def = ctx.columnNamed("", x.Name)
+	case *query.QualifiedIdentifier:
+		def = ctx.columnNamed(x.Table, x.Column)
+	}
+	if temporalColumnBase(def) == "" {
+		return colVal, other, false
+	}
+	if t, ok := temporalFromNumber(def, other); ok {
+		return colVal, t, true
+	}
+	if v, ok := ctx.TemporalNumber(col, colVal); ok {
+		return v, other, true
+	}
+	return colVal, other, false
 }

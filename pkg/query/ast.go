@@ -1237,6 +1237,9 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 			}
 		}
 	}
+	if tc, ok := ev.(TemporalComparisonEvaluator); ok && isTemporalComparison(e.Operator) {
+		left, right = temporalComparands(tc, e.Left, e.Right, left, right)
+	}
 	if isCollatedComparison(e.Operator) {
 		if ce, ok := ev.(CollationEvaluator); ok && ce.ComparisonFolds(e.Left, e.Right) {
 			left, right = ce.FoldForComparison(left), ce.FoldForComparison(right)
@@ -1250,6 +1253,78 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 // arithmetic (YYYYMMDD, YYYYMMDDhhmmss[.ffffff], hhmmss).
 type TemporalNumberEvaluator interface {
 	TemporalNumber(e Expression, v interface{}) (interface{}, bool)
+}
+
+// TemporalComparisonEvaluator reads a number compared with a DATE,
+// DATETIME or TIMESTAMP column reference as MySQL does: as the date it
+// names (d = 20240131), else the column as its number. ok is false when
+// col is no such column or other is no number.
+type TemporalComparisonEvaluator interface {
+	TemporalComparand(col Expression, colVal, other interface{}) (newCol, newOther interface{}, ok bool)
+}
+
+func isTemporalComparison(op TokenType) bool {
+	switch op {
+	case TokenEq, TokenNeq, TokenLt, TokenGt, TokenLte, TokenGte, TokenNullSafeEq:
+		return true
+	}
+	return false
+}
+
+// temporalComparands applies TemporalComparand to whichever side is a
+// column reference.
+func temporalComparands(tc TemporalComparisonEvaluator, le, re Expression, left, right interface{}) (interface{}, interface{}) {
+	if left == nil || right == nil {
+		return left, right
+	}
+	if isColumnRef(le) {
+		if l, r, ok := tc.TemporalComparand(le, left, right); ok {
+			return l, r
+		}
+	}
+	if isColumnRef(re) {
+		if r, l, ok := tc.TemporalComparand(re, right, left); ok {
+			return l, r
+		}
+	}
+	return left, right
+}
+
+// temporalInList reads the numbers of d IN (20240131, ...) as dates when
+// every number in the list names one; otherwise MySQL compares none of
+// them as dates (d IN (20240131, 1) is false), and neither does this.
+func temporalInList(tc TemporalComparisonEvaluator, col Expression, val interface{}, list []interface{}) []interface{} {
+	var out []interface{}
+	for i, item := range list {
+		switch item.(type) {
+		case int64, float64:
+		default:
+			continue
+		}
+		_, v, ok := tc.TemporalComparand(col, val, item)
+		if !ok {
+			return list
+		}
+		if _, isText := v.(string); !isText {
+			return list // no date: the column was converted instead
+		}
+		if out == nil {
+			out = append([]interface{}(nil), list...)
+		}
+		out[i] = v
+	}
+	if out == nil {
+		return list
+	}
+	return out
+}
+
+func isColumnRef(e Expression) bool {
+	switch e.(type) {
+	case *Identifier, *QualifiedIdentifier:
+		return true
+	}
+	return false
 }
 
 // isTextValue reports a string value (string, or a boxed string with a
@@ -1799,6 +1874,9 @@ func (e *InExpr) Evaluate(ev Evaluator) (interface{}, error) {
 			fold = ce.ComparisonFolds(e.Expr, item)
 		}
 	}
+	if tc, ok := ev.(TemporalComparisonEvaluator); ok && val != nil && isColumnRef(e.Expr) {
+		list = temporalInList(tc, e.Expr, val, list)
+	}
 	if h, ok := IsHexLiteral(e.Expr); ok && allNumericValues(list) {
 		val = h.HexNumber()
 	}
@@ -1835,6 +1913,15 @@ func (e *BetweenExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		return nil, err
 	}
 	val, lower, upper = numericHexBetween(e, val, lower, upper)
+	if tc, ok := ev.(TemporalComparisonEvaluator); ok && isColumnRef(e.Expr) && val != nil {
+		// d BETWEEN 20240101 AND 20240201 reads the bounds as dates.
+		if _, l, ok := tc.TemporalComparand(e.Expr, val, lower); ok {
+			lower = l
+		}
+		if _, u, ok := tc.TemporalComparand(e.Expr, val, upper); ok {
+			upper = u
+		}
+	}
 	if ce, ok := ev.(CollationEvaluator); ok && (ce.ComparisonFolds(e.Expr, e.Lower) || ce.ComparisonFolds(e.Expr, e.Upper)) {
 		val, lower, upper = ce.FoldForComparison(val), ce.FoldForComparison(lower), ce.FoldForComparison(upper)
 	}

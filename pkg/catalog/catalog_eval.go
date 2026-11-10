@@ -1201,6 +1201,7 @@ func (ctx *EvalContext) EvalQuantifiedSubquery(val interface{}, q *query.SelectS
 // does not make the whole predicate NULL when the other side already decides
 // it: 5 BETWEEN NULL AND 3 is FALSE, and NOT of it is TRUE.
 func (ctx *EvalContext) EvalBetween(val, lower, upper interface{}, not bool) (interface{}, error) {
+	val, lower, upper = numericBetweenOperands(val, lower, upper)
 	geLower := betweenSide(val, lower, func(c int) bool { return c >= 0 })
 	leUpper := betweenSide(val, upper, func(c int) bool { return c <= 0 })
 
@@ -1217,6 +1218,18 @@ func (ctx *EvalContext) EvalBetween(val, lower, upper interface{}, not bool) (in
 		return !inRange.(bool), nil
 	}
 	return inRange, nil
+}
+
+// numericBetweenOperands converts the string operands of a BETWEEN to
+// their leading numbers when another operand is a number: MySQL compares
+// the three under one type, so the empty string BETWEEN 'abc' AND 1e3 is true (0
+// between 0 and 1000) where comparing each pair alone made it false.
+// Date and time shaped strings are left as they are (arithmeticOperand).
+func numericBetweenOperands(val, lower, upper interface{}) (interface{}, interface{}, interface{}) {
+	if !isNumberValue(val) && !isNumberValue(lower) && !isNumberValue(upper) {
+		return val, lower, upper
+	}
+	return arithmeticOperand(val), arithmeticOperand(lower), arithmeticOperand(upper)
 }
 
 // betweenSide compares one bound of a BETWEEN, returning nil (unknown) when

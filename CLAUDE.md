@@ -1150,7 +1150,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   precision; YEAR maps two-digit years, `yearColumnValue`); a string
   date compares equal to the midnight date-time (`padDateAgainstDatetime`
   in `compareValues`), and index lookups and range bounds on such columns
-  normalize their value (`datetimeSearchValue`), hash-join keys too
+  normalize their value (`datetimeSearchValue`; a number is read as
+  the date it names, `temporalFromNumber`, as comparisons do through
+  `query.TemporalComparisonEvaluator`), hash-join keys too
   (`canonicalJoinString`). INT and INTEGER are 64-bit
   (INTEGER is the engine's int64 type, as in SQLite; do not give it a
   32-bit range). information_schema nevertheless reports declared INTEGER

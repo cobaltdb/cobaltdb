@@ -1,7 +1,10 @@
 package query
 
 import (
+	"fmt"
 	"math"
+	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -64,10 +67,15 @@ func roundApproximate(name string, exprs []Expression, args []interface{}, ev Ev
 	if !strings.EqualFold(name, "ROUND") || len(args) == 0 || len(args) > 2 || len(exprs) != len(args) {
 		return nil, false
 	}
+	var f float64
+	if str, ok := stringArgument(args[0]); ok {
+		// A string is a DOUBLE in a number context: ROUND('2.5') is 2.
+		f = leadingDouble(str)
+		goto rounding
+	}
 	if !approximateExpr(exprs[0], ev, 0) {
 		return nil, false
 	}
-	var f float64
 	switch v := args[0].(type) {
 	case nil:
 		return nil, true
@@ -78,6 +86,7 @@ func roundApproximate(name string, exprs []Expression, args []interface{}, ev Ev
 	default:
 		return nil, false
 	}
+rounding:
 	d := int64(0)
 	if len(args) == 2 {
 		switch v := args[1].(type) {
@@ -106,4 +115,32 @@ func roundApproximate(name string, exprs []Expression, args []interface{}, ev Ev
 		r = math.RoundToEven(f/pow) * pow
 	}
 	return r, true // -0 stays -0, as MySQL prints ROUND(-0.5e0)
+}
+
+// stringArgument returns v's text when v is a SQL string value.
+func stringArgument(v interface{}) (string, bool) {
+	switch x := v.(type) {
+	case string:
+		return x, true
+	case []byte:
+		return string(x), true
+	case fmt.Stringer:
+		if _, isJSON := v.(JSONText); isJSON {
+			return "", false
+		}
+		return x.String(), true
+	}
+	return "", false
+}
+
+var leadingDoubleRe = regexp.MustCompile(`^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?`)
+
+// leadingDouble is the number at the start of s (0 when there is none),
+// as MySQL reads a string in a number context.
+func leadingDouble(s string) float64 {
+	f, err := strconv.ParseFloat(leadingDoubleRe.FindString(strings.TrimLeft(s, " \t\n\r")), 64)
+	if err != nil {
+		return 0
+	}
+	return f
 }
