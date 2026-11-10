@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Composite index prefix lookups.** Index selection served one equality,
+  so `company_id = ? AND number = ?` read every row of the company through
+  any index starting with company_id and filtered them, although UNIQUE
+  (company_id, number) named the row: 57 ms per lookup at 50,000 invoices
+  of one company (Invoice Ninja checks each new number this way), slower
+  than a full scan. Equalities on two or more leading columns of a
+  composite index now use the whole prefix (a point read for a fully
+  covered unique index; `catalog_index_composite.go`), and `col IS NULL`
+  counts as one for indexes that hold NULL rows (`company_id = ? AND
+  deleted_at IS NULL`: 54 ms -> 1.4 ms). EXPLAIN reports the index.
+
 - **Composite indexes hold rows with NULL values.** A non-unique composite
   index left out every row with a NULL in an indexed column, so it served
   a lookup on its leading columns only when the other columns were NOT

@@ -476,6 +476,11 @@ func (c *Catalog) indexKeysForWhere(tableName string, where query.Expression, ar
 // hold every row that can match, whatever the transaction has written.
 func (c *Catalog) indexKeysForWhereFrom(tableName string, where query.Expression, args []interface{}) ([]string, bool, bool, error) {
 
+	// Equalities on two or more leading columns of a composite index use
+	// the whole prefix (catalog_index_composite.go).
+	if keys, ok, err := c.compositePrefixKeys(tableName, where, args); ok || err != nil {
+		return keys, ok, ok, err
+	}
 	// Only use index for exact equality conditions
 	// Range scans are more complex and can have edge cases with composite keys
 	idxName, colName, searchVal := c.findUsableIndexWithArgs(tableName, where, args)

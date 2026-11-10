@@ -1284,7 +1284,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   through `DB.createUserIndex`, which replaces an implicit index of the
   same name and drops implicit ones the new index makes redundant (as
   MySQL does; CLI dumps write the implicit index as a CREATE INDEX).
-- **Index selection** — `findUsableIndexWithArgs` serves one equality on a
+- **Index selection** — equalities (and `IS NULL`, for indexes with
+  `NullEntries`) on two or more leading columns of a composite index are
+  served first, with the whole prefix (`compositePrefixIndex` /
+  `compositePrefixLookup`, `catalog_index_composite.go`; EXPLAIN reports
+  it). Otherwise `findUsableIndexWithArgs` serves one equality on a
   column (`lookupIndexFor`): a single-column index, or a composite index
   starting with the column that holds rows with NULL values
   (`IndexDef.NullEntries`: non-unique composite indexes store NULL parts as

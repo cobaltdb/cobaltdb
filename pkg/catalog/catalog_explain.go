@@ -40,7 +40,9 @@ func (c *Catalog) TableAccess(tableName, alias string, where query.Expression) (
 	if err != nil || !ok {
 		return "", false, rows
 	}
-	if idxName, _, _ := c.findUsableIndexWithArgs(table.Name, unqualified, nil); idxName != "" {
+	if idxName, _, _ := c.compositePrefixIndex(table.Name, unqualified, nil); idxName != "" {
+		index = idxName
+	} else if idxName, _, _ := c.findUsableIndexWithArgs(table.Name, unqualified, nil); idxName != "" {
 		index = idxName
 	}
 	if index == "__PK__" {
