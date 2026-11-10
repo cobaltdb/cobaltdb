@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **CREATE TABLE ... LIKE keeps expression defaults.** The copy is made
+  from `DB.TableSchema`, which wrote `DEFAULT (NOW())` without its
+  parentheses, so the new table showed `DEFAULT CURRENT_TIMESTAMP`.
+
 - **DECIMAL scale through aggregates and more functions.** CONCAT, CAST
   AS CHAR and the other string contexts wrote MIN/MAX/SUM of a DECIMAL
   column without its scale (`CONCAT(MAX(price))` was '10', MySQL '10.00')

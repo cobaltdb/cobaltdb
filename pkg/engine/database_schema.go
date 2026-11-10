@@ -64,7 +64,11 @@ func (db *DB) tableSchema(name string, includeForeignKeys, quoteIdentifiers bool
 			line += " UNIQUE"
 		}
 		if col.Default != "" {
-			line += fmt.Sprintf(" DEFAULT %s", col.Default)
+			if col.DefaultIsExpr && !strings.HasPrefix(col.Default, "(") {
+				line += fmt.Sprintf(" DEFAULT (%s)", col.Default) // an expression default stays one (CREATE TABLE ... LIKE)
+			} else {
+				line += fmt.Sprintf(" DEFAULT %s", col.Default)
+			}
 		}
 		if col.OnUpdate != "" {
 			line += fmt.Sprintf(" ON UPDATE %s", col.OnUpdate)
@@ -376,7 +380,11 @@ func foreignTableDDL(ft catalog.ForeignTableDef) string {
 			line += " UNIQUE"
 		}
 		if col.Default != "" {
-			line += fmt.Sprintf(" DEFAULT %s", col.Default)
+			if col.DefaultIsExpr && !strings.HasPrefix(col.Default, "(") {
+				line += fmt.Sprintf(" DEFAULT (%s)", col.Default) // an expression default stays one (CREATE TABLE ... LIKE)
+			} else {
+				line += fmt.Sprintf(" DEFAULT %s", col.Default)
+			}
 		}
 		if col.OnUpdate != "" {
 			line += fmt.Sprintf(" ON UPDATE %s", col.OnUpdate)
