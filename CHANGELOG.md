@@ -705,6 +705,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **String functions saw a DECIMAL as a float.** MySQL gives string
+  functions and LIKE a DECIMAL's text with its scale: LENGTH(1.50) is 4,
+  LPAD(amt, 8, '*') of 1.50 is '****1.50', MD5(amt) hashes '1.50' and
+  `amt LIKE '%.50'` matches. CobaltDB passed 1.5 (only CONCAT and CAST AS
+  CHAR kept the scale). QUOTE, LENGTH, LEFT/RIGHT/SUBSTRING, LPAD/RPAD,
+  REPLACE, REVERSE, UPPER/LOWER, TRIM, INSTR/LOCATE, MD5/SHA*, TO_BASE64,
+  ELT, the REGEXP functions and LIKE now do. HEX of a fraction rounds
+  (HEX(1.5) is 2), as in MySQL.
+- **CREATE TABLE ... LIKE made inherited column collations explicit**, so
+  SHOW CREATE TABLE of the copy printed CHARACTER SET/COLLATE for them.
 - **HAVING on a grouped column outside the SELECT list read the wrong
   value.** The result row was evaluated with the table's columns, so a name
   read whatever result column sat at the table column's position:

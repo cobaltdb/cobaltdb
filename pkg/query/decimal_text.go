@@ -89,12 +89,28 @@ func DecimalText(e Expression, v interface{}, ev Evaluator) interface{} {
 	return text
 }
 
-// textOfDecimalArguments writes the DECIMAL arguments of CONCAT and
-// CONCAT_WS with their scale.
+// decimalTextFunctions read their arguments as strings: MySQL gives them
+// a DECIMAL as its text with the scale, so LENGTH(1.50) is 4, LPAD(amt, 8,
+// '*') of 1.50 is '****1.50' and MD5(amt) hashes '1.50'. They used to see
+// the float (1.5).
+var decimalTextFunctions = map[string]bool{
+	"CONCAT": true, "CONCAT_WS": true, "QUOTE": true,
+	"LENGTH": true, "OCTET_LENGTH": true, "CHAR_LENGTH": true, "CHARACTER_LENGTH": true, "BIT_LENGTH": true,
+	"LEFT": true, "RIGHT": true, "SUBSTRING": true, "SUBSTR": true, "MID": true, "SUBSTRING_INDEX": true,
+	"LPAD": true, "RPAD": true, "REPLACE": true, "REVERSE": true, "REPEAT": true, "INSERT": true,
+	"UPPER": true, "LOWER": true, "UCASE": true, "LCASE": true,
+	"TRIM": true, "LTRIM": true, "RTRIM": true,
+	"INSTR": true, "LOCATE": true, "POSITION": true, "STRCMP": true, "FIND_IN_SET": true,
+	"MD5": true, "SHA": true, "SHA1": true, "SHA2": true, "CRC32": true, "TO_BASE64": true,
+	"ASCII": true, "ORD": true, "SOUNDEX": true, "ELT": true,
+	"REGEXP_LIKE": true, "REGEXP_INSTR": true, "REGEXP_SUBSTR": true, "REGEXP_REPLACE": true,
+}
+
+// textOfDecimalArguments writes the DECIMAL arguments of the string
+// functions (decimalTextFunctions) with their scale. Integer arguments
+// (lengths, positions) are not DECIMAL-typed and stay numbers.
 func textOfDecimalArguments(name string, exprs []Expression, args []interface{}, ev Evaluator) {
-	switch strings.ToUpper(name) {
-	case "CONCAT", "CONCAT_WS":
-	default:
+	if !decimalTextFunctions[strings.ToUpper(name)] {
 		return
 	}
 	for i := 0; i < len(args) && i < len(exprs); i++ {

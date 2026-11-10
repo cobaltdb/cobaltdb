@@ -1054,8 +1054,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `sumAccumulator.scale`/`average`, `catalog_decimal_round.go`; an AVG
   path must use `sumAccumulator.average`). Values with more than 15
   decimals count as DOUBLEs and are not rounded.
-  CONCAT/CONCAT_WS and CAST AS CHAR write DECIMAL operands with their
-  scale (`query.DecimalText`; the scale comes from the expression:
+  CONCAT/CONCAT_WS, the other string functions in
+  `decimalTextFunctions`, LIKE and CAST AS CHAR write DECIMAL operands
+  with their scale (`query.DecimalText`; the scale comes from the expression:
   DECIMAL columns via `query.DecimalColumnEvaluator`, decimal literals,
   and MySQL's + - * / scale rules). Columns with
   a recorded declared type also get its size (`declaredLimits`):

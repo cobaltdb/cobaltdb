@@ -143,6 +143,22 @@ func (db *DB) executeCreateTableLike(ctx context.Context, stmt *query.CreateTabl
 	}
 	create := parsed.(*query.CreateTableStmt)
 	create.Temporary = stmt.Temporary
+	// The schema text names every text column's collation; a column that
+	// only inherited the table's keeps inheriting it, or SHOW CREATE TABLE
+	// of the copy printed CHARACTER SET/COLLATE MySQL leaves out.
+	if src, err := db.catalog.GetTable(stmt.LikeTable); err == nil {
+		inherited := map[string]bool{}
+		for _, col := range src.Columns {
+			if !col.ExplicitCollation {
+				inherited[strings.ToLower(col.Name)] = true
+			}
+		}
+		for _, col := range create.Columns {
+			if col != nil && inherited[strings.ToLower(col.Name)] && strings.EqualFold(col.Collation, src.Collation) {
+				col.Collation = ""
+			}
+		}
+	}
 	if _, err := db.executeCreateTable(ctx, create); err != nil {
 		return Result{}, err
 	}

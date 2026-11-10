@@ -844,7 +844,13 @@ func evalStringHex(evalArgs []interface{}) funcResult {
 	if s, ok := toString(evalArgs[0]); ok {
 		return funcResult{strings.ToUpper(hex.EncodeToString([]byte(s))), nil}
 	}
+	if i, ok := evalArgs[0].(int64); ok {
+		// #nosec G115 -- intentional unsigned reinterpretation (HEX(-1))
+		return funcResult{strings.ToUpper(strconv.FormatUint(uint64(i), 16)), nil}
+	}
 	if f, ok := toFloat64(evalArgs[0]); ok {
+		// A fraction rounds half away from zero first: HEX(1.5) is "2".
+		f = math.Round(f)
 		// Numeric HEX treats the value as an unsigned 64-bit integer (MySQL):
 		// HEX(-1) is "FFFFFFFFFFFFFFFF", not "-1". FormatInt base-16 emitted a
 		// signed "-"-prefixed string, which is never valid hex.

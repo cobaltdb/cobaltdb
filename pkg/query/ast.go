@@ -1778,6 +1778,8 @@ func (e *LikeExpr) Evaluate(ev Evaluator) (interface{}, error) {
 			return nil, err
 		}
 	}
+	// A DECIMAL matches as its text with the scale (amt LIKE '%.50').
+	val = DecimalText(e.Expr, val, ev)
 	if ce, ok := ev.(CollationEvaluator); ok && ce.ComparisonFolds(e.Expr, e.Pattern) {
 		val, pattern = ce.FoldForComparison(val), ce.FoldForComparison(pattern)
 	}
