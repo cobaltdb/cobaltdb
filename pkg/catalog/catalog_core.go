@@ -1509,6 +1509,7 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 		selectCols, hiddenOrderByCols = addHiddenOrderByCols(stmt.OrderBy, selectCols, table)
 	}
 	markFoldingSelectColsExprs(cat, selectCols, table, stmt.Columns)
+	markHiddenOrderByFolds(cat, selectCols, table, stmt.OrderBy)
 
 	// Detect window functions early so we can collect full rows for ORDER BY evaluation
 	hasWindowFuncs := false

@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -600,4 +601,25 @@ func selectColFolds(selectCols []selectColInfo, n int) []bool {
 		}
 	}
 	return out
+}
+
+// markHiddenOrderByFolds marks the hidden "__orderby_N" columns whose ORDER
+// BY expression compares folded: ORDER BY 1 rewritten to LEFT(s, 2) of a
+// case-insensitive column sorted byte-wise ('AP' before 'Ap'), while the
+// same expression under an alias folded.
+func markHiddenOrderByFolds(c *Catalog, cols []selectColInfo, table *TableDef, orderBy []*query.OrderByExpr) {
+	if c == nil || table == nil {
+		return
+	}
+	for i := range cols {
+		ci := &cols[i]
+		if ci.index >= 0 || ci.isWindow || !strings.HasPrefix(ci.name, "__orderby_") {
+			continue
+		}
+		n, err := strconv.Atoi(ci.name[len("__orderby_"):])
+		if err != nil || n < 0 || n >= len(orderBy) || orderBy[n] == nil {
+			continue
+		}
+		_, ci.folds = (&EvalContext{Catalog: c, Columns: table.Columns}).operandCollation(orderBy[n].Expr)
+	}
 }

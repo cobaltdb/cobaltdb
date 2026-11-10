@@ -352,6 +352,12 @@ func (cat *Catalog) trySimpleAggregateFastPath(stmt *query.SelectStmt, args []in
 			if (spec.funcName == "SUM" || spec.funcName == "AVG") && table.Columns[spec.colIdx].Type != "INTEGER" {
 				orderFree = false
 			}
+			// MIN/MAX of a case-insensitive column returns the first of
+			// the values that compare equal ('Apple' before 'apple', as
+			// MySQL does in key order); an unordered scan picked any.
+			if (spec.funcName == "MIN" || spec.funcName == "MAX") && spec.colIdx >= 0 && spec.colIdx < len(table.Columns) && columnFolds(&table.Columns[spec.colIdx]) {
+				orderFree = false
+			}
 		}
 		if orderFree {
 			iter, err = scanUnordered(tree)

@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Case-insensitive ties.** MIN/MAX of a `_ci` column now return the first
+  of the values that compare equal in key order, as MySQL does ('Apple'
+  before 'apple'); the aggregate fast path's unordered scan returned any of
+  them. ORDER BY 1 (or any ORDER BY expression held as a hidden column) on
+  a collation-keeping expression of a `_ci` column sorts folded
+  (`markHiddenOrderByFolds`); `LEFT(s, 2) ... ORDER BY 1` sorted byte-wise
+  ('AP' before 'Ap') while the same expression under an alias folded.
+
 - **Composite primary key lookups.** Equalities on the leading columns of a
   composite primary key read one row (all columns given) or a key range of
   the table (a prefix); both read the whole table before. Laravel's
