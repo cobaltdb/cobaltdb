@@ -35,6 +35,9 @@ type Session struct {
 	// with the first one.
 	id         uint64
 	tempTables map[string]string // lower-case name -> catalog name
+	// clientCharset and resultsCharset are character_set_client and
+	// character_set_results (session_charset.go); "" is the default.
+	clientCharset, resultsCharset string
 }
 
 // SetReportChangedRows makes ROW_COUNT() report the rows an UPDATE
@@ -87,6 +90,9 @@ func (s *Session) applySet(variable, value string) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if value == "" && s.charsetStatementLocked(variable) {
+		return
+	}
 	for _, assign := range strings.Split(text, ",") {
 		lhs, rhs, ok := strings.Cut(assign, "=")
 		if !ok {
@@ -144,6 +150,9 @@ func (s *Session) doubleQuotesAreStrings() bool {
 // variable) restores the default (on) rather than turning either switch
 // off.
 func (s *Session) setSwitchLocked(name string, v interface{}) {
+	if s.setCharsetVariableLocked(name, v) {
+		return
+	}
 	if name == "TIME_ZONE" {
 		if s.systemVars == nil {
 			s.systemVars = make(map[string]interface{})
@@ -304,7 +313,8 @@ func (db *DB) setAssignmentValue(ctx context.Context, a *query.SetAssignment) (i
 	if id, ok := a.Value.(*query.Identifier); ok && !strings.HasPrefix(a.Name, "@") && !strings.HasPrefix(id.Name, "@") {
 		return id.Name, nil
 	}
-	if n := systemVarName(strings.ReplaceAll(a.Name, " ", "")); !isUserVariable(a.Name) && n != "FOREIGN_KEY_CHECKS" && n != "AUTOCOMMIT" && n != "SQL_MODE" && n != "TIME_ZONE" {
+	if n := systemVarName(strings.ReplaceAll(a.Name, " ", "")); !isUserVariable(a.Name) && n != "FOREIGN_KEY_CHECKS" && n != "AUTOCOMMIT" && n != "SQL_MODE" && n != "TIME_ZONE" &&
+		n != "CHARACTER_SET_CLIENT" && n != "CHARACTER_SET_RESULTS" {
 		return nil, nil // other system variables are accepted and ignored
 	}
 	rows, err := db.query(ctx, "", &query.SelectStmt{Columns: []query.Expression{a.Value}}, nil)

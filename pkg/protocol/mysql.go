@@ -815,14 +815,17 @@ type MySQLClient struct {
 	username     string
 	database     string
 	session      *engine.Session
-	baseCtx      context.Context // ctx without the session
-	authResponse []byte          // raw auth response from client handshake
-	clientPlugin string          // auth plugin the client answered with ("" if not sent)
-	scramble     []byte          // 20-byte random challenge sent in handshake (FIX-004)
-	sequence     byte            // packet sequence number for proper protocol flow
-	connectTime  time.Time
-	stmts        map[uint32]*preparedStmt
-	nextStmtID   uint32
+	// handshakeCharset is the character set the client connected with
+	// (mysql_charset.go); COM_RESET_CONNECTION returns to it.
+	handshakeCharset string
+	baseCtx          context.Context // ctx without the session
+	authResponse     []byte          // raw auth response from client handshake
+	clientPlugin     string          // auth plugin the client answered with ("" if not sent)
+	scramble         []byte          // 20-byte random challenge sent in handshake (FIX-004)
+	sequence         byte            // packet sequence number for proper protocol flow
+	connectTime      time.Time
+	stmts            map[uint32]*preparedStmt
+	nextStmtID       uint32
 	// longDataTotal is the running total of bytes buffered via
 	// COM_STMT_SEND_LONG_DATA across all prepared statements on this
 	// connection. It bounds aggregate memory: the per-parameter cap alone
@@ -1007,6 +1010,10 @@ func (c *MySQLClient) readHandshakeResponse() error {
 	}
 
 	capFlags := binary.LittleEndian.Uint32(payload[0:4])
+	c.handshakeCharset = charsetForCollationID(payload[8])
+	if c.session != nil {
+		c.session.SetConnectionCharset(c.handshakeCharset)
+	}
 	offset := 4 + 4 + 1 + 23 // skip capFlags(4) + maxPacketSize(4) + charset(1) + reserved(23) = 32
 
 	// Read username (null-terminated)
@@ -1123,9 +1130,10 @@ func (c *MySQLClient) handleCommandPacket() error {
 		return io.EOF
 
 	case MySQLComQuery:
-		c.activity.begin(string(data))
+		text := c.clientText(string(data))
+		c.activity.begin(text)
 		defer c.activity.end()
-		return c.handleQueryText(string(data))
+		return c.handleQueryText(text)
 
 	case MySQLComProcessKill:
 		if len(data) < 4 {
@@ -1146,7 +1154,7 @@ func (c *MySQLClient) handleCommandPacket() error {
 		return c.sendOKPacket(0, 0)
 
 	case MySQLComStmtPrepare:
-		return c.handleStmtPrepare(string(data))
+		return c.handleStmtPrepare(c.clientText(string(data)))
 
 	case MySQLComStmtExecute:
 		return c.handleStmtExecute(data)
@@ -1647,6 +1655,7 @@ func (c *MySQLClient) sendResultSetFromRows(rows *engine.Rows) error {
 	scales := textFloatScales(decimalScales(defs), defs)
 	jsonCols := jsonColumns(defs)
 	jsonStringCols := rows.JSONStringColumns()
+	latin1Cols := c.latin1Columns(defs)
 	for _, def := range defs {
 		pkt := c.buildColumnDefPacketWithDefinition(def)
 		if err := c.writePacket(pkt, seq); err != nil {
@@ -1683,6 +1692,7 @@ func (c *MySQLClient) sendResultSetFromRows(rows *engine.Rows) error {
 
 		formatDecimals(row, scales)
 		formatJSONValues(row, jsonCols, jsonStringCols)
+		latin1Row(row, latin1Cols)
 		pkt := c.buildRowPacket(row)
 		if err := c.writePacket(pkt, seq); err != nil {
 			return err
@@ -1954,10 +1964,10 @@ func mysqlValueString(row []interface{}, idx int) string {
 
 func (c *MySQLClient) buildColumnDefPacketWithDefinition(def mysqlColumnDefinition) []byte {
 	var pkt []byte
-	tableName := sanitizeMySQLMetadataName(def.table)
-	orgTableName := sanitizeMySQLMetadataName(def.orgTable)
-	columnName := sanitizeMySQLMetadataName(def.name)
-	orgColumnName := sanitizeMySQLMetadataName(def.orgName)
+	tableName := c.resultText(sanitizeMySQLMetadataName(def.table))
+	orgTableName := c.resultText(sanitizeMySQLMetadataName(def.orgTable))
+	columnName := c.resultText(sanitizeMySQLMetadataName(def.name))
+	orgColumnName := c.resultText(sanitizeMySQLMetadataName(def.orgName))
 
 	// catalog (lenenc_str) - "def"
 	pkt = appendLenEncString(pkt, "def")
@@ -2288,8 +2298,8 @@ func (c *MySQLClient) sendErrorPacketState(code uint16, sqlState, message string
 	// SQL state (5 bytes)
 	pkt = append(pkt, sqlState...)
 
-	// Error message
-	pkt = append(pkt, []byte(message)...)
+	// Error message, in character_set_results
+	pkt = append(pkt, c.resultText(message)...)
 
 	// The error packet is the response to the current command and must continue
 	// its sequence (command seq + 1); sending seq 0 violates the protocol and
@@ -2370,6 +2380,7 @@ type stmtCursor struct {
 	jsonCols []bool // jsonColumns of the columns
 	// jsonStringCols are the JSON extraction columns (Rows.JSONStringColumns).
 	jsonStringCols []bool
+	latin1Cols     []bool // latin1Columns: values sent as latin1
 	pending        []interface{}
 }
 
@@ -2791,6 +2802,7 @@ func (c *MySQLClient) handleStmtExecute(data []byte) error {
 		return c.sendErrorPacket(0, err.Error())
 	}
 	c.longDataTotal -= stmt.clearLongData()
+	c.clientParams(args, stmt.paramTypes)
 
 	// Re-check authorization at execute time: permissions may have changed
 	// since COM_STMT_PREPARE, and prepared statements must not become a
@@ -2884,6 +2896,7 @@ func (c *MySQLClient) sendBinaryResultSetFromRows(rows *engine.Rows) error {
 	scales := decimalScales(defs)
 	jsonCols := jsonColumns(defs)
 	jsonStringCols := rows.JSONStringColumns()
+	latin1Cols := c.latin1Columns(defs)
 	seq, err := c.sendBinaryResultSetMetadata(defs, c.statusFlags())
 	if err != nil {
 		return err
@@ -2906,6 +2919,7 @@ func (c *MySQLClient) sendBinaryResultSetFromRows(rows *engine.Rows) error {
 		}
 		formatDecimals(row, scales)
 		formatJSONValues(row, jsonCols, jsonStringCols)
+		latin1Row(row, latin1Cols)
 		if err := c.writePacket(c.buildBinaryRowPacket(row, colTypes), seq); err != nil {
 			return err
 		}
@@ -2924,7 +2938,7 @@ func (c *MySQLClient) openStmtCursor(stmt *preparedStmt, rows *engine.Rows) erro
 	c.applyColumnOrigins(defs, rows)
 	colTypes := columnDefTypes(defs)
 	stmt.cursor = &stmtCursor{rows: rows, colTypes: colTypes, scales: decimalScales(defs), jsonCols: jsonColumns(defs),
-		jsonStringCols: rows.JSONStringColumns()}
+		jsonStringCols: rows.JSONStringColumns(), latin1Cols: c.latin1Columns(defs)}
 	return c.sendBinaryResultSetMetadataOnly(defs, c.statusFlags()|MySQLServerStatusCursorExists)
 }
 
@@ -3255,6 +3269,7 @@ func (c *MySQLClient) handleStmtFetch(data []byte) error {
 		}
 		formatDecimals(row, stmt.cursor.scales)
 		formatJSONValues(row, stmt.cursor.jsonCols, stmt.cursor.jsonStringCols)
+		latin1Row(row, stmt.cursor.latin1Cols)
 		if err := c.writePacket(c.buildBinaryRowPacket(row, stmt.cursor.colTypes), seq); err != nil {
 			return err
 		}
@@ -3437,6 +3452,9 @@ func (c *MySQLClient) handleResetConnection() error {
 func (c *MySQLClient) resetSession() {
 	c.session = engine.NewSession()
 	c.session.SetReportChangedRows(c.capabilities&mysqlClientFoundRows == 0)
+	if c.handshakeCharset != "" {
+		c.session.SetConnectionCharset(c.handshakeCharset) // COM_RESET_CONNECTION keeps it
+	}
 	if c.server != nil {
 		c.session.SetSystemVariable("version", c.server.version)
 	}

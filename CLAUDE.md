@@ -1700,6 +1700,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (signed or UNSIGNED, with the UNSIGNED flag; every value in range) when every value has that form, so the MySQL protocol declares those types (and packs temporal
   values in binary results). COM_FIELD_LIST still widens integer and float
   types to LONGLONG/DOUBLE because sizes are not enforced.
+- Connection character sets: the session keeps character_set_client and
+  character_set_results (handshake collation, SET NAMES / CHARACTER SET,
+  `engine/session_charset.go`); with latin1 the MySQL protocol converts
+  COM_QUERY/PREPARE text, VARCHAR/STRING execute parameters, text result
+  values (columns whose charset is 45, `latin1Columns`), column names and
+  error messages (`pkg/protocol/mysql_charset.go`). Storage is always
+  UTF-8; other character sets are not converted.
 - Text result columns are utf8mb4 (charset 45); declared VARCHAR/CHAR/
   TEXT/ENUM/SET columns get typed hints (`declaredHint`: VARCHAR(n),
   CHAR(n), DECLTEXT for a declared TEXT, TINY/MEDIUM/LONGTEXT, ENUM(n)/

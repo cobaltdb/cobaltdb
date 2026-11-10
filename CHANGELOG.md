@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **latin1 client connections are converted.** A MySQL client that
+  connects with a latin1 collation or runs `SET NAMES latin1` /
+  `SET CHARACTER SET latin1` / `SET character_set_client|results = latin1`
+  (the mysql CLI in a container without a locale, older PHP applications)
+  sent latin1 bytes that were stored as they came, invalid UTF-8 every
+  other client read as garbage, and got UTF-8 back. Statement text, string
+  parameters of prepared statements, result text, column names and error
+  messages are now converted between latin1 (MySQL's, i.e. Windows-1252)
+  and the stored UTF-8, and characters latin1 lacks are sent as `?`, as
+  MySQL does (`pkg/protocol/mysql_charset.go`, `Session.ClientCharset` /
+  `ResultsCharset`). `@@character_set_client`, `_results`, `_connection`
+  and `@@collation_connection` report the session's values.
+
 - **AUTO_INCREMENT columns outside the primary key are numbered.** A table
   keyed by another column (SuiteCRM's `cases`: char(36) `id` primary key,
   `case_number int NOT NULL AUTO_INCREMENT` with a UNIQUE key) stored 0 (or
