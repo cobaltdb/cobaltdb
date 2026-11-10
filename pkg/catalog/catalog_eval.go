@@ -1994,10 +1994,10 @@ func evaluateMathFunctionRaw(funcName string, evalArgs []interface{}) (interface
 				precision = int(p)
 			}
 		}
-		if n, isInt := evalArgs[0].(int64); isInt && precision < 0 && precision > -19 {
-			// An integer stays an integer: ROUND(-2, -1) is 0, not -0.
-			pow := math.Pow(10, float64(-precision))
-			return int64(math.Round(float64(n)/pow) * pow), true, nil
+		if n, isInt := evalArgs[0].(int64); isInt {
+			if r, ok := roundInteger(n, precision); ok {
+				return r, true, nil
+			}
 		}
 		// math.Pow handles negative precision (rounding to the left of the
 		// decimal point); the old counting loop ran zero times for negative
@@ -2024,6 +2024,9 @@ func evaluateMathFunctionRaw(funcName string, evalArgs []interface{}) (interface
 		if evalArgs[0] == nil {
 			return nil, true, nil
 		}
+		if n, isInt := evalArgs[0].(int64); isInt {
+			return n, true, nil // exact: a float would lose BIGINT digits
+		}
 		if f, ok := toFloat64(evalArgs[0]); ok {
 			return math.Floor(f) + 0, true, nil // + 0: no -0
 		}
@@ -2035,6 +2038,9 @@ func evaluateMathFunctionRaw(funcName string, evalArgs []interface{}) (interface
 		}
 		if evalArgs[0] == nil {
 			return nil, true, nil
+		}
+		if n, isInt := evalArgs[0].(int64); isInt {
+			return n, true, nil // exact: a float would lose BIGINT digits
 		}
 		if f, ok := toFloat64(evalArgs[0]); ok {
 			return math.Ceil(f) + 0, true, nil // CEIL(-0.5) is 0, not -0
@@ -2987,10 +2993,10 @@ func evalFunctionCallValue(funcName string, evalArgs []interface{}) (interface{}
 				d, _ := toFloat64(evalArgs[1])
 				decimals = int(d)
 			}
-			if n, isInt := evalArgs[0].(int64); isInt && decimals < 0 && decimals > -19 {
-				// An integer stays an integer: ROUND(-2, -1) is 0, not -0.
-				pow := math.Pow(10, float64(-decimals))
-				return int64(math.Round(float64(n)/pow) * pow), nil
+			if n, isInt := evalArgs[0].(int64); isInt {
+				if r, ok := roundInteger(n, decimals); ok {
+					return r, nil
+				}
 			}
 			if decimals >= 0 && decimals <= 30 && !math.IsInf(f, 0) && !math.IsNaN(f) {
 				if r, err := roundDecimal(f, decimals); err == nil {
@@ -3003,6 +3009,9 @@ func evalFunctionCallValue(funcName string, evalArgs []interface{}) (interface{}
 		return nil, nil
 	case "FLOOR":
 		if len(evalArgs) >= 1 && evalArgs[0] != nil {
+			if n, isInt := evalArgs[0].(int64); isInt {
+				return n, nil
+			}
 			if f, ok := toFloat64(evalArgs[0]); ok {
 				return math.Floor(f) + 0, nil
 			}
@@ -3010,6 +3019,9 @@ func evalFunctionCallValue(funcName string, evalArgs []interface{}) (interface{}
 		return nil, nil
 	case "CEIL", "CEILING":
 		if len(evalArgs) >= 1 && evalArgs[0] != nil {
+			if n, isInt := evalArgs[0].(int64); isInt {
+				return n, nil
+			}
 			if f, ok := toFloat64(evalArgs[0]); ok {
 				return math.Ceil(f) + 0, nil // CEIL(-0.5) is 0, not -0
 			}
@@ -3527,4 +3539,36 @@ func whereColumnRef(where query.Expression, columns []ColumnDef) *ColumnDef {
 		}
 	}
 	return nil
+}
+
+// roundInteger is ROUND(n, d) of an integer, computed exactly (half away
+// from zero): MySQL keeps it an integer, so ROUND(9223372036854775807) is
+// that value and ROUND(-2, -1) is 0, not -0. ok is false when the result
+// does not fit a BIGINT.
+func roundInteger(n int64, d int) (int64, bool) {
+	if d >= 0 {
+		return n, true
+	}
+	if d <= -19 {
+		return 0, true
+	}
+	pow := int64(1)
+	for i := 0; i < -d; i++ {
+		pow *= 10
+	}
+	q, r := n/pow, n%pow
+	if r < 0 {
+		r = -r
+	}
+	if r >= pow-r { // r >= pow/2 without overflow
+		if n < 0 {
+			q--
+		} else {
+			q++
+		}
+	}
+	if q > math.MaxInt64/pow || q < math.MinInt64/pow {
+		return 0, false
+	}
+	return q * pow, true
 }

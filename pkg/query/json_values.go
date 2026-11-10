@@ -2,6 +2,7 @@ package query
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"strings"
 )
@@ -78,6 +79,51 @@ func embedJSONArguments(name string, exprs []Expression, args []interface{}, ev 
 			} else {
 				args[i] = JSONText(MySQLDoubleText(f))
 			}
+		}
+	}
+}
+
+// jsonTextStringFunctions read a JSON extraction argument (j->'$.k',
+// JSON_EXTRACT) as its JSON text, as MySQL converts a JSON value to a
+// string: LENGTH(j->'$.k') of "v" is 3 and CONCAT gives '"v"'.
+var jsonTextStringFunctions = map[string]bool{
+	"LENGTH": true, "CHAR_LENGTH": true, "CHARACTER_LENGTH": true, "OCTET_LENGTH": true,
+	"BIT_LENGTH": true, "CONCAT": true, "CONCAT_WS": true, "UPPER": true, "LOWER": true,
+	"UCASE": true, "LCASE": true, "TRIM": true, "LTRIM": true, "RTRIM": true,
+	"SUBSTRING": true, "SUBSTR": true, "MID": true, "LEFT": true, "RIGHT": true,
+	"REPLACE": true, "REVERSE": true, "LPAD": true, "RPAD": true, "INSTR": true,
+	"LOCATE": true, "REPEAT": true, "HEX": true, "MD5": true, "SHA1": true, "SHA": true,
+	"SHA2": true, "TO_BASE64": true, "ASCII": true, "ORD": true,
+}
+
+// jsonExtractionsAsText rewrites the JSON extraction arguments of a string
+// function to their JSON text (strings quoted, booleans true/false,
+// objects and arrays in MySQL's canonical form); numbers stay numbers.
+func jsonExtractionsAsText(name string, exprs []Expression, args []interface{}) {
+	if !jsonTextStringFunctions[strings.ToUpper(name)] {
+		return
+	}
+	for i := 0; i < len(args) && i < len(exprs); i++ {
+		if args[i] == nil || jsonOperandKind(exprs[i]) != 2 {
+			continue
+		}
+		switch v := args[i].(type) {
+		case int64, int, float64:
+			continue
+		case JSONText:
+			if jv, ok := decodeJSONText(string(v)); ok {
+				if _, null := jv.(jsonNull); null {
+					args[i] = "null"
+				} else if t, ok := MySQLJSONText(jv); ok {
+					args[i] = t
+				}
+			}
+			continue
+		case fmt.Stringer:
+			args[i] = v.String()
+		}
+		if t, ok := MySQLJSONText(args[i]); ok {
+			args[i] = t
 		}
 	}
 }

@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **String functions read JSON extractions as JSON text.** `LENGTH`,
+  `CONCAT`, `UPPER`, `TRIM`, `SUBSTRING`, `REPLACE` and the other string
+  functions read `j->'$.k'` and `JSON_EXTRACT(...)` as MySQL does, as the
+  value's JSON text: a JSON string keeps its quotes (`CONCAT(j->'$.k')` is
+  `"v"`, `LENGTH` 3), booleans are `true`/`false`, objects and arrays are
+  written canonically. Use `->>` or `JSON_UNQUOTE` for the unquoted string.
+- **ROUND, FLOOR and CEIL of integers are exact.** They computed through
+  float64, so `ROUND(9223372036854775807)` was -9223372036854775808;
+  integer arguments now stay integers (`ROUND(n, -d)` rounds half away
+  from zero in integer arithmetic).
 - **Aggregates without FROM run over one row.** A FROM-less SELECT with
   an aggregate accepted only bare aggregate calls (`SELECT 'x', COUNT(*)`
   failed with "aggregate functions required in this context", COUNT(NULL)
