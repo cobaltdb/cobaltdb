@@ -83,13 +83,14 @@ func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []
 		}
 	}
 
-	var result Result
+	result := Result{upsert: true}
 	for _, row := range valueRows {
 		row = db.upsertRowValues(ctx, table, colPos, row, args)
 		single := &query.InsertStmt{Table: stmt.Table, Columns: stmt.Columns, Values: [][]query.Expression{row}}
 		lastID, n, insErr := db.catalog.Insert(ctx, single, args)
 		if insErr == nil {
 			result.RowsAffected += n
+			result.rowsChanged += n
 			if result.LastInsertID == 0 { // the first generated id, as in MySQL
 				result.LastInsertID = lastID
 			}
@@ -144,15 +145,24 @@ func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []
 				updWhere = &query.BinaryExpr{Left: where, Operator: query.TokenAnd, Right: cond}
 			}
 			upd := &query.UpdateStmt{Table: stmt.Table, Set: updateSet, Where: updWhere}
-			_, n, updErr := db.catalog.Update(ctx, upd, args)
+			var changed int64
+			_, n, updErr := db.catalog.Update(catalog.WithChangedRowsCounter(ctx, &changed), upd, args)
 			if updErr != nil {
 				return Result{}, updErr
 			}
 			if n > 0 {
 				if stmt.OnConflict.DuplicateKey {
 					// MySQL reports an updated row as 2 affected rows, so
-					// clients tell an update from an insert.
-					n *= 2
+					// clients tell an update from an insert, and a row the
+					// update left as it was as 0 (1 with CLIENT_FOUND_ROWS).
+					result.rowsChanged += 2 * changed
+					if changed == 0 {
+						n = 1
+					} else {
+						n *= 2
+					}
+				} else {
+					result.rowsChanged += n
 				}
 				result.RowsAffected += n
 				updated = true

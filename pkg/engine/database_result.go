@@ -22,6 +22,10 @@ type Result struct {
 	// rows whose values changed (changedKnown); see ChangedRows.
 	rowsChanged  int64
 	changedKnown bool
+	// upsert marks an INSERT ... ON DUPLICATE KEY UPDATE, whose
+	// rowsChanged counts inserted rows, 2 per changed row and 0 per row
+	// the update left as it was (RowsAffected counts such a row 1).
+	upsert bool
 }
 
 // IsUpdate reports whether the result is an UPDATE's (it has a changed-row
@@ -33,7 +37,7 @@ func (r Result) IsUpdate() bool { return r.changedKnown }
 // (an UPDATE setting a column to its current value changes none),
 // otherwise RowsAffected.
 func (r Result) ChangedRows() int64 {
-	if r.changedKnown {
+	if r.changedKnown || r.upsert {
 		return r.rowsChanged
 	}
 	return r.RowsAffected

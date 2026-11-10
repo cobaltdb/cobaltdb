@@ -1833,7 +1833,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   function, and any non-literal or fractional value for an integer
   column, are evaluated once and converted as stored first,
   `DB.upsertRowValues`, so the conflict lookup finds the row) counts an
-  updated row twice,
+  updated row twice (a row the update left unchanged: 0 changed rows, 1
+  found row; `Result.upsert`),
   REPLACE counts deleted plus inserted rows (`countReplaceEvictions` on the
   direct path); `GROUP_CONCAT(DISTINCT x)` gets an implicit `ORDER BY x`
   from the parser, since MySQL returns the values sorted; several

@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **ON DUPLICATE KEY UPDATE counts unchanged rows as MySQL does.** A row
+  the update leaves as it was counts 0 affected rows for clients without
+  CLIENT_FOUND_ROWS (the mysql client, mysqli, ROW_COUNT()) and 1 with it;
+  it counted 2, as for a changed row, so applications read a no-op as an
+  update.
 - **Date columns compared with numbers.** A number compared with a DATE,
   DATETIME or TIMESTAMP column (`=`, `<`, ..., BETWEEN, IN, index lookups)
   is read as the date it names, as MySQL does: `d = 20240131` matches
