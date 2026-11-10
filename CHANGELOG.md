@@ -9,6 +9,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **information_schema.PARTITIONS has MySQL's columns and rows.** Atlas
+  reads PARTITION_DESCRIPTION (its inspection failed with "Unknown
+  column"); the table had seven columns and no rows. It now lists one row
+  per partition (method, `column` expression, RANGE bound) and a row of
+  NULL partition columns for every other table, as MySQL does.
+  GENERATION_EXPRESSION backslash-escapes quotes as MySQL does.
+- **Prisma introspection (`prisma db pull`) works on every schema.** It
+  panicked (`Option::unwrap()` on a `None` value) on any table with a BIT
+  column: information_schema.COLUMNS had NULL NUMERIC_PRECISION for BIT
+  and NULL lengths for BINARY, VARBINARY and BLOB columns. They now carry
+  MySQL's values (bit width; byte lengths; BINARY and BIT without a width
+  are binary(1)/bit(1)), and a BINARY default's COLUMN_DEFAULT drops its
+  0x00 padding as MySQL's does. `prisma db pull` of 13 application schemas
+  now prints the same models for CobaltDB and MySQL 8.4.
+
+- **INTERVAL in stored expressions; expression defaults shown as MySQL.**
+  `d + INTERVAL 1 DAY` as a generated column was refused ("unsupported
+  expression": exprToSQL had no INTERVAL case) and `DEFAULT (NOW() +
+  INTERVAL 2 HOUR)` could not be evaluated on INSERT. Both work. A
+  DEFAULT written in parentheses is kept as an expression default
+  (`ColumnDef.DefaultIsExpr`): SHOW CREATE TABLE writes `DEFAULT (now())`
+  instead of `DEFAULT CURRENT_TIMESTAMP`, COLUMN_DEFAULT holds MySQL's
+  canonical text, and CHECK constraints (SHOW CREATE TABLE, CHECK_CLAUSE)
+  and GENERATION_EXPRESSION use the same canonical form.
+
 - **Simple CASE in stored expressions.** `CASE a WHEN 1 THEN ...` in a
   generated column or CHECK was stored as `CASE a WHEN (a = 1) ...`, which
   reads `a = (a = 1)`: generated values took the ELSE branch for every

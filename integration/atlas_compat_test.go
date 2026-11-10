@@ -17,9 +17,9 @@ import (
 // failed), CHECK_CLAUSE and GENERATION_EXPRESSION (and SHOW CREATE TABLE)
 // wrote column names without MySQL's backticks, and a BIT default read
 // (X'05') where MySQL has b'101'. With these, Atlas's inspection output and
-// schema diff are identical for MySQL and CobaltDB. (MySQL also lowercases
-// function names and operator keywords and adds charset introducers in
-// these texts; CobaltDB keeps them as written.)
+// schema diff are identical for MySQL and CobaltDB. The texts are in
+// MySQL's canonical form (lower-case functions and operators, charset
+// introducers, quotes backslash-escaped in information_schema).
 func TestAtlasInspectionQueries(t *testing.T) {
 	opts := engine.DefaultOptions()
 	opts.InMemory = true
@@ -38,16 +38,16 @@ func TestAtlasInspectionQueries(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct{ q, want string }{
-		{"SELECT CHECK_CLAUSE FROM information_schema.CHECK_CONSTRAINTS WHERE CONSTRAINT_NAME = 'chk_bal'", "((`balance` >= 0) AND (`order` > 0))"},
+		{"SELECT CHECK_CLAUSE FROM information_schema.CHECK_CONSTRAINTS WHERE CONSTRAINT_NAME = 'chk_bal'", "((`balance` >= 0) and (`order` > 0))"},
 		{"SELECT COLUMN_NAME, GENERATION_EXPRESSION, COLUMN_DEFAULT, SRS_ID FROM information_schema.COLUMNS WHERE TABLE_NAME = 'item' ORDER BY ORDINAL_POSITION",
-			"qty||1|NULL;total|(`qty` * 2)|NULL|NULL;flags||b'101'|NULL;up|UPPER(CONCAT('a', `qty`))|NULL|NULL"},
+			"qty||1|NULL;total|(`qty` * 2)|NULL|NULL;flags||b'101'|NULL;up|upper(concat(_utf8mb4\\'a\\',`qty`))|NULL|NULL"},
 	} {
 		if got := rowsToStr(t, db, ctx, tc.q); got != tc.want {
 			t.Errorf("%s:\n got %s\nwant %s", tc.q, got, tc.want)
 		}
 	}
 	show := rowsToStr(t, db, ctx, "SHOW CREATE TABLE item") + rowsToStr(t, db, ctx, "SHOW CREATE TABLE cust")
-	for _, want := range []string{"GENERATED ALWAYS AS ((`qty` * 2)) STORED", "`flags` bit(3) DEFAULT b'101'", "CHECK (((`balance` >= 0) AND (`order` > 0)))"} {
+	for _, want := range []string{"GENERATED ALWAYS AS ((`qty` * 2)) STORED", "`flags` bit(3) DEFAULT b'101'", "CHECK (((`balance` >= 0) and (`order` > 0)))"} {
 		if !strings.Contains(show, want) {
 			t.Errorf("SHOW CREATE TABLE lacks %q:\n%s", want, show)
 		}

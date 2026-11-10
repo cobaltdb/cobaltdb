@@ -287,6 +287,14 @@ func writeCanonicalExpr(b *strings.Builder, expr query.Expression) bool {
 			b.WriteByte(')')
 			return true
 		}
+		switch name {
+		case "current_timestamp", "localtime", "localtimestamp":
+			name = "now" // MySQL prints CURRENT_TIMESTAMP in an expression as now()
+		case "current_date":
+			name = "curdate"
+		case "current_time":
+			name = "curtime"
+		}
 		b.WriteString(name + "(")
 		if !writeCanonicalList(b, e.Args) {
 			return false

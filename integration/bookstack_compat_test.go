@@ -76,7 +76,7 @@ func TestBookStackSchemaShapes(t *testing.T) {
 		}
 	}
 	got := query("SHOW CREATE TABLE d1")
-	for _, want := range []string{"`v` text DEFAULT ('x'),", "`w` text,", "`s` text NOT NULL DEFAULT ('strict'),", "`md` longtext NOT NULL,"} {
+	for _, want := range []string{"`v` text DEFAULT (_utf8mb4'x'),", "`w` text,", "`s` text NOT NULL DEFAULT (_utf8mb4'strict'),", "`md` longtext NOT NULL,"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("SHOW CREATE TABLE d1 lacks %q:\n%s", want, got)
 		}

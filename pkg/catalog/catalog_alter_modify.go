@@ -75,6 +75,7 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 			PrimaryKey:        old.PrimaryKey,
 			AutoIncrement:     stmt.Column.AutoIncrement,
 			Default:           exprToSQL(columnDefault(&stmt.Column)),
+			DefaultIsExpr:     stmt.Column.DefaultParenthesized,
 			CheckStr:          exprToSQL(stmt.Column.Check),
 			CheckName:         stmt.Column.CheckName,
 			Check:             stmt.Column.Check,
@@ -101,6 +102,7 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 		}
 	case "SET_DEFAULT":
 		newCol.Default = exprToSQL(stmt.Column.Default)
+		newCol.DefaultIsExpr = stmt.Column.DefaultParenthesized
 		newCol.defaultExpr = stmt.Column.Default
 	case "DROP_DEFAULT":
 		newCol.Default = ""

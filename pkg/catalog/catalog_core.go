@@ -154,7 +154,11 @@ type ColumnDef struct {
 	// GeneratedKind is "VIRTUAL" or "STORED" as declared (display only:
 	// every generated column is stored); "" for columns made before it
 	// was kept, shown as STORED.
-	GeneratedKind string           `json:"generated_kind,omitempty"`
+	GeneratedKind string `json:"generated_kind,omitempty"`
+	// DefaultIsExpr: the DEFAULT was written in parentheses, an
+	// expression default (DEFAULT (NOW()) is shown so, not as
+	// CURRENT_TIMESTAMP).
+	DefaultIsExpr bool             `json:"default_is_expr,omitempty"`
 	generatedExpr query.Expression `json:"-"`                   // Parsed generated column expression (not persisted)
 	sourceTbl     string           `json:"-"`                   // Source table name for JOIN column disambiguation
 	Collation     string           `json:"collation,omitempty"` // Optional column collation name
@@ -3453,6 +3457,10 @@ func exprToSQL(expr query.Expression) string {
 			out += " ESCAPE '" + strings.ReplaceAll(lit.Value, "'", "''") + "'"
 		}
 		return out
+	case *query.IntervalExpr:
+		// d + INTERVAL 1 DAY in a stored DEFAULT, CHECK or generated
+		// column: the %v fallback did not parse back.
+		return "INTERVAL " + exprToSQL(e.Value) + " " + strings.ToUpper(e.Unit)
 	case *query.CaseExpr:
 		var sb strings.Builder
 		sb.WriteString("CASE")
@@ -3634,6 +3642,14 @@ func EvalExpression(expr query.Expression, args []interface{}) (interface{}, err
 		}
 		return val, nil
 	case *query.BinaryExpr:
+		if _, ok := e.Right.(*query.IntervalExpr); ok {
+			// Date arithmetic (DEFAULT (NOW() + INTERVAL 2 HOUR)) needs the
+			// full evaluator.
+			return e.Evaluate(&EvalContext{Args: args})
+		}
+		if _, ok := e.Left.(*query.IntervalExpr); ok {
+			return e.Evaluate(&EvalContext{Args: args})
+		}
 		left, err := EvalExpression(e.Left, args)
 		if err != nil {
 			return nil, err

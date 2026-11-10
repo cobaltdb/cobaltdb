@@ -88,7 +88,7 @@ func mysqlDefaultText(def string) string {
 		}
 		return mysqlTemporalFunction(def) // CURRENT_TIMESTAMP, not CURRENT_TIMESTAMP() or NOW()
 	}
-	return "(" + def + ")"
+	return "(" + mysqlGeneratedText(def) + ")"
 }
 
 var mysqlNumericDefault = regexp.MustCompile(`^-?[0-9.]+([eE][-+]?[0-9]+)?$`)
@@ -99,12 +99,15 @@ func mysqlColumnDefaultText(col ColumnDef) string {
 	if bits, ok := mysqlBitDefault(&col); ok {
 		return bits // MySQL shows a BIT default as b'101'
 	}
+	if col.DefaultIsExpr && !strings.EqualFold(col.Default, "NULL") {
+		return "(" + mysqlGeneratedText(col.Default) + ")" // DEFAULT (now()), DEFAULT (_utf8mb4'x')
+	}
 	// MySQL 8 takes a TEXT, BLOB or JSON default only as an expression:
 	// a literal one (`longtext NOT NULL DEFAULT ''`) made a dump that
 	// MySQL refused to load (1101).
 	if t := mysqlColumnTypeText(col); (strings.HasSuffix(t, "text") || strings.HasSuffix(t, "blob") || t == "json") &&
 		!strings.EqualFold(col.Default, "NULL") && !strings.HasPrefix(col.Default, "(") {
-		return "(" + col.Default + ")"
+		return "(" + mysqlGeneratedText(col.Default) + ")"
 	}
 	def := col.Default
 	if len(def) >= 2 && def[0] == '\'' && def[len(def)-1] == '\'' && mysqlNumericDefault.MatchString(def[1:len(def)-1]) {
@@ -128,8 +131,9 @@ func mysqlColumnDefaultText(col ColumnDef) string {
 	// A BINARY(n) default is stored padded with 0x00 bytes, which MySQL
 	// prints as \0.
 	if n := declaredLimitsFor(col.SQLType).binaryLen; n > 0 && len(def) >= 2 && def[0] == '\'' && def[len(def)-1] == '\'' {
-		if body := def[1 : len(def)-1]; len(body) < n && !strings.Contains(body, "\\") {
-			return "'" + body + strings.Repeat("\\0", n-len(body)) + "'"
+		if v, ok := columnDefaultValue(def).(string); ok && len(v) <= n {
+			v += strings.Repeat("\x00", n-len(v))
+			return "'" + strings.NewReplacer(`\`, `\\`, "'", "''", "\x00", `\0`).Replace(v) + "'"
 		}
 	}
 	return mysqlDefaultText(col.Default)
@@ -222,7 +226,7 @@ func (c *Catalog) MySQLCreateTable(name string) (string, error) {
 		lines = append(lines, line)
 	}
 	for _, chk := range tableChecks(t) {
-		lines = append(lines, "  CONSTRAINT "+mysqlQuote(chk.name)+" CHECK ("+mysqlExprText(chk.clause)+")")
+		lines = append(lines, "  CONSTRAINT "+mysqlQuote(chk.name)+" CHECK ("+mysqlGeneratedText(chk.clause)+")")
 	}
 	// AUTO_INCREMENT=n is the next value, once rows took one (MySQL; a
 	// dump restores the counter with it).

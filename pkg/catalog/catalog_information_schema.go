@@ -338,7 +338,7 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 		rs.columns = []string{"CONSTRAINT_CATALOG", "CONSTRAINT_SCHEMA", "CONSTRAINT_NAME", "CHECK_CLAUSE"}
 		for _, t := range sorted {
 			for _, chk := range tableChecks(t) {
-				add(informationSchemaCatalog, schema, chk.name, mysqlExprText(chk.clause))
+				add(informationSchemaCatalog, schema, chk.name, mysqlGeneratedText(chk.clause))
 			}
 		}
 	case "key_column_usage":
@@ -539,8 +539,43 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 			}
 		}
 	case "partitions":
-		rs.columns = []string{"TABLE_CATALOG", "TABLE_SCHEMA", "TABLE_NAME", "PARTITION_NAME", "PARTITION_METHOD",
-			"PARTITION_EXPRESSION", "TABLE_ROWS"}
+		// MySQL's columns (Atlas reads PARTITION_DESCRIPTION): one row
+		// per partition, and one row of NULL partition columns for an
+		// unpartitioned table.
+		rs.columns = []string{"TABLE_CATALOG", "TABLE_SCHEMA", "TABLE_NAME", "PARTITION_NAME", "SUBPARTITION_NAME",
+			"PARTITION_ORDINAL_POSITION", "SUBPARTITION_ORDINAL_POSITION", "PARTITION_METHOD", "SUBPARTITION_METHOD",
+			"PARTITION_EXPRESSION", "SUBPARTITION_EXPRESSION", "PARTITION_DESCRIPTION", "TABLE_ROWS", "AVG_ROW_LENGTH",
+			"DATA_LENGTH", "MAX_DATA_LENGTH", "INDEX_LENGTH", "DATA_FREE", "CREATE_TIME", "UPDATE_TIME", "CHECK_TIME",
+			"CHECKSUM", "PARTITION_COMMENT", "NODEGROUP", "TABLESPACE_NAME"}
+		for _, t := range sorted {
+			if t.Temporary {
+				continue
+			}
+			rows := c.estimatedTableRows(t)
+			var created interface{}
+			if t.CreatedAt > 0 {
+				created = time.Unix(0, t.CreatedAt).UTC().Format("2006-01-02 15:04:05")
+			}
+			if t.Partition == nil || len(t.Partition.Partitions) == 0 {
+				rs.rows = append(rs.rows, []interface{}{informationSchemaCatalog, schema, t.Name, nil, nil, nil, nil, nil, nil,
+					nil, nil, nil, rows, int64(0), int64(16384), int64(0), int64(0), int64(0), created, nil, nil, nil, "", nil, nil})
+				continue
+			}
+			method := map[query.PartitionType]string{query.PartitionTypeRange: "RANGE", query.PartitionTypeList: "LIST",
+				query.PartitionTypeHash: "HASH", query.PartitionTypeKey: "KEY"}[t.Partition.Type]
+			for i, p := range t.Partition.Partitions {
+				var desc interface{}
+				if t.Partition.Type == query.PartitionTypeRange {
+					desc = strconv.FormatInt(p.MaxValue, 10)
+					if p.MaxValue == 1<<63-1 {
+						desc = "MAXVALUE"
+					}
+				}
+				rs.rows = append(rs.rows, []interface{}{informationSchemaCatalog, schema, t.Name, p.Name, nil, int64(i + 1), nil,
+					method, nil, mysqlQuote(t.Partition.Column), nil, desc, int64(0), int64(0), int64(16384), int64(0), int64(0),
+					int64(0), created, nil, nil, nil, "", "default", nil})
+			}
+		}
 	default:
 		return nil, fmt.Errorf("table 'information_schema.%s' not found", table)
 	}
@@ -1084,7 +1119,32 @@ func mysqlDeclaredColumnType(sqlType string) (declaredColumnType, bool) {
 		if p := argInt(0); p != nil {
 			d.datetimePrecision = p
 		}
-	case "DATE", "YEAR", "JSON", "BLOB", "TINYBLOB", "MEDIUMBLOB", "LONGBLOB", "BINARY", "VARBINARY", "BIT":
+	case "BINARY", "VARBINARY":
+		// Lengths in bytes (Prisma reads them; BINARY is BINARY(1)).
+		d.charLen = int64(1)
+		if n := argInt(0); n != nil {
+			d.charLen = n
+		} else if base == "BINARY" {
+			d.columnType = strings.Replace(d.columnType, "binary", "binary(1)", 1)
+		}
+	case "BIT":
+		// NUMERIC_PRECISION is the width: Prisma's introspection panicked
+		// on a bit(1) column with NULL there (Metabase, OpenEMR).
+		d.precision = int64(1)
+		if n := argInt(0); n != nil {
+			d.precision = n
+		} else {
+			d.columnType = strings.Replace(d.columnType, "bit", "bit(1)", 1)
+		}
+	case "TINYBLOB":
+		d.charLen = int64(255)
+	case "BLOB":
+		d.charLen = int64(65535)
+	case "MEDIUMBLOB":
+		d.charLen = int64(16777215)
+	case "LONGBLOB":
+		d.charLen = int64(4294967295)
+	case "DATE", "YEAR", "JSON":
 	case "GEOMETRY", "POINT", "LINESTRING", "POLYGON", "MULTIPOINT", "MULTILINESTRING", "MULTIPOLYGON", "GEOMCOLLECTION":
 		d.columnType = d.dataType // SRID n is not part of the type
 	case "GEOMETRYCOLLECTION":
@@ -1107,7 +1167,9 @@ func mysqlGenerationExpression(text string) string {
 	if text == "" {
 		return ""
 	}
-	return mysqlExprText(text)
+	// MySQL backslash-escapes the quotes here, as in an expression
+	// COLUMN_DEFAULT: upper(concat(_utf8mb4\'a\',`qty`)).
+	return strings.ReplaceAll(mysqlGeneratedText(text), "'", `\'`)
 }
 
 // columnInfoValues are a column's information_schema.COLUMNS values.
@@ -1240,8 +1302,8 @@ func (c *Catalog) viewColumnOrigins(view *query.SelectStmt) []viewColumnOrigin {
 
 func octetLengthFor(dataType string, charLen interface{}) interface{} {
 	switch strings.ToLower(dataType) {
-	case "tinytext", "text", "mediumtext", "longtext":
-		return charLen
+	case "tinytext", "text", "mediumtext", "longtext", "binary", "varbinary", "tinyblob", "blob", "mediumblob", "longblob":
+		return charLen // bytes already
 	}
 	return octetLength(charLen)
 }
@@ -1352,13 +1414,19 @@ func mysqlColumnDefault(col *ColumnDef) (interface{}, bool) {
 	if bits, ok := mysqlBitDefault(col); ok {
 		return bits, false
 	}
+	if col.DefaultIsExpr && col.Default != "" && !strings.EqualFold(col.Default, "NULL") {
+		// An expression default reads as MySQL's canonical text, its
+		// quotes backslash-escaped (MySQL's own quirk): _utf8mb4\'x\'.
+		return strings.ReplaceAll(mysqlGeneratedText(col.Default), "'", `\'`), true
+	}
 	def := columnDefaultValue(col.Default)
 	text, ok := def.(string)
 	if ok && len(col.Default) >= 2 && col.Default[0] == '\'' {
 		// A BINARY/VARBINARY column's default is reported in hex (0x6162;
 		// '' is 0x), unpadded.
 		if d, ok := mysqlDeclaredColumnType(col.SQLType); ok && (d.dataType == "binary" || d.dataType == "varbinary") {
-			return "0x" + strings.ToUpper(hex.EncodeToString([]byte(text))), false
+			// Trailing 0x00 bytes (BINARY padding) are not shown: '\0\0' is 0x.
+			return "0x" + strings.ToUpper(hex.EncodeToString([]byte(strings.TrimRight(text, "\x00")))), false
 		}
 		// A quoted number is stored in the column's type: DECIMAL(32,12)
 		// DEFAULT '0' reads 0.000000000000 (Laravel quotes its defaults).
