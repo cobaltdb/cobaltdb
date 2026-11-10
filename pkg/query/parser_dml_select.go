@@ -2618,6 +2618,8 @@ func (p *Parser) parseSetOp(left Statement) (Statement, error) {
 			if p.current().Type == TokenAll {
 				all = true
 				p.advance() // consume ALL
+			} else if p.current().Type == TokenDistinct {
+				p.advance() // UNION DISTINCT is UNION
 			}
 
 			var rsel *SelectStmt
@@ -2706,6 +2708,8 @@ func (p *Parser) foldIntersect(left Statement) (Statement, error) {
 	if p.current().Type == TokenAll {
 		all = true
 		p.advance() // consume ALL
+	} else if p.current().Type == TokenDistinct {
+		p.advance() // INTERSECT DISTINCT is INTERSECT
 	}
 
 	var right *SelectStmt

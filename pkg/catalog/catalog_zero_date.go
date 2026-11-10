@@ -182,12 +182,21 @@ func (ctx *EvalContext) TemporalNumber(e query.Expression, v interface{}) (inter
 		col = ctx.columnNamed("", x.Name)
 	case *query.QualifiedIdentifier:
 		col = ctx.columnNamed(x.Table, x.Column)
-	case *query.FunctionCall:
-		// NOW() + 0, CURDATE() + 0, SEC_TO_TIME(2378) + 0: a temporal
-		// function's value is its number too (MySQL types it DATE,
-		// DATETIME or TIME).
-		if !temporalResultFunctions[strings.ToUpper(x.Name)] {
-			return v, false
+	case *query.CastExpr, *query.FunctionCall:
+		// NOW() + 0, CURDATE() + 0, SEC_TO_TIME(2378) + 0 and CAST(... AS
+		// DATETIME) + 0: a temporal function's or cast's value is its
+		// number too (MySQL types it DATE, DATETIME or TIME).
+		switch y := x.(type) {
+		case *query.FunctionCall:
+			if !temporalResultFunctions[strings.ToUpper(y.Name)] {
+				return v, false
+			}
+		case *query.CastExpr:
+			switch strings.ToUpper(y.TypeName) {
+			case "DATE", "DATETIME", "TIMESTAMP", "TIME":
+			default:
+				return v, false
+			}
 		}
 		switch t := strings.TrimSpace(s); {
 		case temporalDateShape.MatchString(t):

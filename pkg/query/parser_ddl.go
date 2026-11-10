@@ -192,6 +192,19 @@ func (p *Parser) parseCreateTable() (*CreateTableStmt, error) {
 		return stmt, nil
 	}
 
+	// CREATE TABLE name [table options] [AS] SELECT ...: options may come
+	// before the query when no columns are declared (CREATE TABLE t
+	// ENGINE=InnoDB SELECT ..., CREATE TABLE t CHARSET latin1 AS SELECT).
+	if t := p.current().Type; t != TokenLParen && t != TokenAs && t != TokenSelect && t != TokenWith && t != TokenEOF {
+		start := p.pos
+		if err := p.parseTableOptions(stmt); err != nil {
+			return nil, err
+		}
+		if p.pos != start && p.current().Type != TokenAs && p.current().Type != TokenSelect && p.current().Type != TokenWith {
+			return nil, fmt.Errorf("expected AS or SELECT after table options, got %s", p.current().Literal)
+		}
+	}
+
 	// CREATE TABLE name AS SELECT ... (CTAS). The AS keyword is optional.
 	if p.current().Type == TokenAs || p.current().Type == TokenSelect || p.current().Type == TokenWith {
 		p.match(TokenAs)
@@ -1913,6 +1926,10 @@ func (p *Parser) parseDrop() (Statement, error) {
 		return p.parseDropDatabase()
 	}
 
+	if strings.EqualFold(p.current().Literal, "TABLES") {
+		// DROP TABLES t1, t2 is DROP TABLE (MySQL accepts the plural).
+		p.tokens[p.pos].Type = TokenTable
+	}
 	switch p.current().Type {
 	case TokenTable:
 		stmt, err := p.parseDropTable()
@@ -2093,11 +2110,14 @@ func (p *Parser) parseAlterTable() (*AlterTableStmt, error) {
 		if err := p.parseAlterTableAction(stmt); err != nil {
 			return nil, err
 		}
+		extra := stmt.More // ADD (c1 ..., c2 ...) yields one action per column
+		stmt.More = nil
 		if first == nil {
 			first = stmt
 		} else {
 			first.More = append(first.More, stmt)
 		}
+		first.More = append(first.More, extra...)
 		if !p.match(TokenComma) {
 			break
 		}
@@ -2229,6 +2249,25 @@ func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 		default:
 			p.match(TokenColumn) // COLUMN keyword is optional
 			stmt.Action = "ADD"
+			if p.match(TokenLParen) {
+				// ADD [COLUMN] (c1 def, c2 def, ...): one ADD per column.
+				for i := 0; ; i++ {
+					col, err := p.parseColumnDef()
+					if err != nil {
+						return err
+					}
+					if i == 0 {
+						stmt.Column = *col
+					} else {
+						stmt.More = append(stmt.More, &AlterTableStmt{Table: stmt.Table, Action: "ADD", Column: *col})
+					}
+					if !p.match(TokenComma) {
+						break
+					}
+				}
+				_, err := p.expect(TokenRParen)
+				return err
+			}
 			col, err := p.parseColumnDef()
 			if err != nil {
 				return err

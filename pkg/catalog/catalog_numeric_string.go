@@ -66,6 +66,34 @@ func arithmeticOperand(v interface{}) interface{} {
 	return f
 }
 
+// leadingNumberOperand is arithmeticOperand that also reads a date- or
+// time-shaped string as its leading number ('2024-01-31' DIV 1 is 2024),
+// for operators whose column operands were already converted to their
+// temporal numbers (TemporalNumber).
+func leadingNumberOperand(v interface{}) interface{} {
+	v = arithmeticOperand(v)
+	var s string
+	switch x := v.(type) {
+	case string:
+		s = x
+	case StringBox:
+		s = x.String()
+	default:
+		return v
+	}
+	prefix := numericPrefixRe.FindString(strings.TrimLeft(s, " \t\n\r"))
+	if prefix == "" {
+		return int64(0)
+	}
+	if n, err := strconv.ParseInt(prefix, 10, 64); err == nil {
+		return n
+	}
+	if f, err := strconv.ParseFloat(prefix, 64); err == nil {
+		return f
+	}
+	return v
+}
+
 // Comparisons convert the same way: MySQL compares a number with a string
 // as two doubles, so 0 = 'abc', 1 = '1abc' and 5 > '4x' are true. A
 // string that was not a number was compared with the number's text

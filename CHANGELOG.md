@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **More statement shapes from MySQL's test suite parse or work:**
+  `CREATE TABLE t [table options] [AS] SELECT ...` with options and no
+  column list (`CREATE TABLE t ENGINE=InnoDB SELECT ...`), `UNION
+  DISTINCT` / `INTERSECT DISTINCT`, `DROP TABLES`, `ALTER TABLE ... ADD
+  [COLUMN] (c1 ..., c2 ...)`, the `INTERVAL(N, N1, N2, ...)` function,
+  `DIV` of date/time columns and strings (`dt DIV 1`, `'2024-01-31' DIV
+  1` is 2024), and `CAST(... AS DATE|DATETIME|TIME) + 0` as numbers.
 - **An index named like a table no longer corrupts the table.** An index
   whose catalog name equals a table's name (an unnamed UNIQUE on column
   `zz` of table `zz`, `CREATE INDEX k ON k (...)`) shared the table's

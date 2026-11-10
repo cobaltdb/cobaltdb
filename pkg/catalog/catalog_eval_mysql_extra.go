@@ -258,6 +258,33 @@ var mysqlExtraHandlers = map[string]func([]interface{}) (interface{}, error){
 		}
 		return args[0], nil
 	},
+	// INTERVAL(N, N1, N2, ...): the number of N1, N2, ... that are <= N
+	// (they are sorted ascending), -1 for a NULL N.
+	"INTERVAL": func(args []interface{}) (interface{}, error) {
+		if len(args) < 2 {
+			return nil, fmt.Errorf("INTERVAL requires at least 2 arguments")
+		}
+		if args[0] == nil {
+			return int64(-1), nil
+		}
+		n, ok := toFloat64(arithmeticOperand(args[0]))
+		if !ok {
+			return int64(-1), nil
+		}
+		i := 0
+		for _, a := range args[1:] {
+			if a == nil {
+				i++
+				continue
+			}
+			v, ok := toFloat64(arithmeticOperand(a))
+			if !ok || n < v {
+				break
+			}
+			i++
+		}
+		return int64(i), nil
+	},
 	"ICU_VERSION": func(args []interface{}) (interface{}, error) {
 		return "77.1", nil
 	},

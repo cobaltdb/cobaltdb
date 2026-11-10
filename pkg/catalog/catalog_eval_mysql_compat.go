@@ -346,8 +346,8 @@ var mysqlCompatHandlers = map[string]functionHandler{
 			}
 			return a / b, nil
 		}
-		x, okX := toFloat64(args[0])
-		y, okY := toFloat64(args[1])
+		x, okX := toFloat64(leadingNumberOperand(args[0]))
+		y, okY := toFloat64(leadingNumberOperand(args[1]))
 		if !okX || !okY {
 			return nil, fmt.Errorf("DIV requires numeric operands")
 		}
