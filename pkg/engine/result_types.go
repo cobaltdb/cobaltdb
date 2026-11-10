@@ -245,6 +245,8 @@ func declaredHint(sqlType string) string {
 		return fmt.Sprintf("DECIMAL(%d,%d)", p, s)
 	case "DATETIME", "TIMESTAMP", "TIME":
 		return upper
+	case "YEAR":
+		return "YEAR" // MySQL sends YEAR zero-filled to four digits: 0000
 	case "VARCHAR", "CHAR", "NVARCHAR", "NCHAR", "CHARACTER":
 		// Character columns are declared with their length, as MySQL
 		// sends them (Connector/J's getPrecision was 21845 for every one).
@@ -335,6 +337,7 @@ var intHintRange = map[string][2]int64{
 	"TINYINT":  {math.MinInt8, math.MaxInt8},
 	"SMALLINT": {math.MinInt16, math.MaxInt16},
 	"INT":      {math.MinInt32, math.MaxInt32},
+	"YEAR":     {0, 2155},
 }
 
 // hintBase strips a type's parameters: DATETIME(6) -> DATETIME.
@@ -951,6 +954,9 @@ func minMaxColumnType(fc *query.FunctionCall, lookup func(qualifier, column stri
 		typ = lookup("", a.Name)
 	case *query.QualifiedIdentifier:
 		typ = lookup(a.Table, a.Column)
+	}
+	if strings.HasPrefix(strings.ToUpper(typ), "YEAR") {
+		return "", false // MIN/MAX of a YEAR column is a plain number in MySQL
 	}
 	return typ, typ != ""
 }

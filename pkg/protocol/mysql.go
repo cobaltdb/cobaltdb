@@ -194,6 +194,7 @@ const (
 	mysqlColumnFlagMultipleKey   uint16 = 0x0008
 	mysqlColumnFlagBlob          uint16 = 0x0010
 	mysqlColumnFlagUnsigned      uint16 = 0x0020
+	mysqlColumnFlagZerofill      uint16 = 0x0040
 	mysqlColumnFlagEnum          uint16 = 0x0100
 	mysqlColumnFlagAutoIncrement uint16 = 0x0200
 	mysqlColumnFlagSet           uint16 = 0x0800
@@ -1656,6 +1657,7 @@ func (c *MySQLClient) sendResultSetFromRows(rows *engine.Rows) error {
 	jsonCols := jsonColumns(defs)
 	jsonStringCols := rows.JSONStringColumns()
 	latin1Cols := c.latin1Columns(defs)
+	yearCols := yearColumns(defs)
 	for _, def := range defs {
 		pkt := c.buildColumnDefPacketWithDefinition(def)
 		if err := c.writePacket(pkt, seq); err != nil {
@@ -1693,6 +1695,7 @@ func (c *MySQLClient) sendResultSetFromRows(rows *engine.Rows) error {
 		formatDecimals(row, scales)
 		formatJSONValues(row, jsonCols, jsonStringCols)
 		latin1Row(row, latin1Cols)
+		formatYears(row, yearCols)
 		pkt := c.buildRowPacket(row)
 		if err := c.writePacket(pkt, seq); err != nil {
 			return err
@@ -1837,6 +1840,8 @@ func mysqlColumnTypeForSQL(sqlType string) (byte, uint16, uint32, byte, uint16) 
 		unsigned = mysqlColumnFlagUnsigned
 	}
 	switch normalized {
+	case "YEAR":
+		return MySQLTypeYear, mysqlCharsetBinary, 4, 0, mysqlColumnFlagUnsigned | mysqlColumnFlagZerofill
 	case "BOOL", "BOOLEAN":
 		return MySQLTypeTiny, mysqlCharsetBinary, 1, 0, 0
 	case "TINYINT":

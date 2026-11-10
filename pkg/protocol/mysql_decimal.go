@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"fmt"
 	"math"
 	"strconv"
 	"strings"
@@ -188,5 +189,32 @@ func formatDecimals(row []interface{}, scales []int) {
 			s = strings.TrimPrefix(s, "-") // no negative zero
 		}
 		row[i] = s
+	}
+}
+
+// yearColumns marks the YEAR columns of a text result set, or nil.
+func yearColumns(defs []mysqlColumnDefinition) []bool {
+	var cols []bool
+	for i, def := range defs {
+		if def.typ == MySQLTypeYear {
+			if cols == nil {
+				cols = make([]bool, len(defs))
+			}
+			cols[i] = true
+		}
+	}
+	return cols
+}
+
+// formatYears writes YEAR values zero-filled to four digits, as MySQL
+// sends them in text results (YEAR 0 is 0000).
+func formatYears(row []interface{}, cols []bool) {
+	for i := range cols {
+		if !cols[i] || i >= len(row) {
+			continue
+		}
+		if n, ok := row[i].(int64); ok && n >= 0 && n < 1000 {
+			row[i] = fmt.Sprintf("%04d", n)
+		}
 	}
 }

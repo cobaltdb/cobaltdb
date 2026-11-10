@@ -183,3 +183,19 @@ func yearColumnValue(n int64) (int64, error) {
 	}
 	return 0, fmt.Errorf("value %d is out of range for YEAR", n)
 }
+
+// yearStringZero reports a one- or two-digit string zero ('0', '00')
+// written to a YEAR column: MySQL reads it as 2000, while the number 0 is
+// the zero year 0000.
+func yearStringZero(sqlType string, v interface{}) bool {
+	str, ok := v.(string)
+	if !ok {
+		return false
+	}
+	t := strings.ToUpper(strings.TrimSpace(sqlType))
+	if t != "YEAR" && !strings.HasPrefix(t, "YEAR(") {
+		return false
+	}
+	str = strings.TrimSpace(str)
+	return str == "0" || str == "00"
+}

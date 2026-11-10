@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **YEAR columns.** They are sent as MYSQL_TYPE_YEAR (unsigned, zerofill)
+  and zero-filled to four digits in text results (YEAR 0 is `0000`), and
+  the strings `'0'` and `'00'` store 2000, as in MySQL; they were plain
+  integers printed as `0` and both strings stored 0. MIN/MAX of a YEAR
+  column stay plain numbers.
+
 - **latin1 client connections are converted.** A MySQL client that
   connects with a latin1 collation or runs `SET NAMES latin1` /
   `SET CHARACTER SET latin1` / `SET character_set_client|results = latin1`

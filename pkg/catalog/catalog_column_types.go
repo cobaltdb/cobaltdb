@@ -80,6 +80,9 @@ func enforceColumnTypes(table *TableDef, row []interface{}) error {
 			v = row[i]
 		}
 		if err == nil && col.SQLType != "" {
+			if yearStringZero(col.SQLType, row[i]) {
+				v = int64(2000)
+			}
 			v, err = declaredLimitsFor(col.SQLType).apply(v)
 		}
 		if err != nil {

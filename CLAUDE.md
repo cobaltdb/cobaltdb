@@ -1688,6 +1688,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   in text results only (`textFloatScales`; go-sql-driver parses numeric
   text back into floats, so test the wire text at the protocol level);
   spatial columns (POINT, GEOMETRY, ...) are binary (BLOB hint);
+  YEAR columns get a YEAR hint (MYSQL_TYPE_YEAR, zero-filled to four
+  digits in text results, `formatYears`; not for MIN/MAX);
   doubles convert to text through `query.MySQLDoubleText` (exponent form
   from 1e15 up, as MySQL; JSON doubles with `MySQLJSONDoubleText`), while
   an integer literal past BIGINT is a DECIMAL (`query.BigIntegerLiteral`)
