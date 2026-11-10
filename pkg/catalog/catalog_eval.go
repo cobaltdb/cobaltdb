@@ -1961,12 +1961,38 @@ func compareValues(a, b interface{}) int {
 	return strings.Compare(valueToString(a), valueToString(b))
 }
 
+// stringNumberMathFunctions read string arguments as their leading number.
+var stringNumberMathFunctions = map[string]bool{
+	"SQRT": true, "SIGN": true, "TRUNCATE": true, "EXP": true, "SIN": true, "COS": true,
+	"TAN": true, "ASIN": true, "ACOS": true, "ATAN": true, "ATAN2": true, "COT": true,
+	"LN": true, "LOG": true, "LOG2": true, "LOG10": true, "POW": true, "POWER": true,
+	"DEGREES": true, "RADIANS": true, "ABS": true, "FLOOR": true, "CEIL": true, "CEILING": true,
+}
+
 // evaluateMathFunction handles ABS, ROUND, FLOOR, CEIL math functions.
 // evaluateMathFunction dispatches a math function and normalizes a non-finite
 // float result (NaN/±Inf, e.g. from POWER(-2,0.5), POWER(0,-1) or EXP(1000)) to
 // SQL NULL — matching MySQL/SQLite and preventing NaN/Inf (which JSON cannot
 // encode and the wire protocol mishandles) from leaking to clients.
 func evaluateMathFunction(funcName string, evalArgs []interface{}) (interface{}, bool, error) {
+	if funcName == "ATAN" && len(evalArgs) == 2 {
+		funcName = "ATAN2" // ATAN(y, x) is MySQL's two-argument arctangent
+	}
+	if stringNumberMathFunctions[funcName] {
+		// A string argument is its leading number, as in MySQL
+		// (ASIN('foo') is 0, SQRT('16x') is 4).
+		copied := false
+		for i, a := range evalArgs {
+			switch a.(type) {
+			case string, StringBox:
+				if !copied {
+					evalArgs = append([]interface{}(nil), evalArgs...)
+					copied = true
+				}
+				evalArgs[i] = arithmeticOperand(a)
+			}
+		}
+	}
 	val, handled, err := evaluateMathFunctionRaw(funcName, evalArgs)
 	if handled && err == nil {
 		if f, ok := val.(float64); ok && (math.IsNaN(f) || math.IsInf(f, 0)) {
@@ -3493,6 +3519,11 @@ func negateNumber(v interface{}) (interface{}, bool) {
 		return -x, true
 	case float64:
 		return -x, true
+	case bool: // -FALSE is 0, not the float -0
+		if x {
+			return int64(-1), true
+		}
+		return int64(0), true
 	}
 	if isIntegerType(v) {
 		if n, ok := toInt64(v); ok {

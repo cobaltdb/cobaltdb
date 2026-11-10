@@ -952,6 +952,68 @@ func RegexReplace(str, pattern, replacement string) (string, error) {
 	return re.ReplaceAllString(str, replacement), nil
 }
 
+// regexpReplaceAt is REGEXP_REPLACE(expr, pat, repl, pos[, occurrence[,
+// match_type]]): matching starts at character pos, occurrence 0 replaces
+// every match from there and n only the n-th, as in MySQL.
+func regexpReplaceAt(str, pattern, replacement string, opt []interface{}) (interface{}, error) {
+	pos, occ := 1, 0
+	if len(opt) > 0 {
+		if opt[0] == nil {
+			return nil, nil
+		}
+		p, ok := toInt(opt[0])
+		if !ok || p < 1 {
+			return nil, fmt.Errorf("Index out of bounds in regular expression search") //nolint:staticcheck // MySQL's message (3686)
+		}
+		pos = p
+	}
+	if len(opt) > 1 {
+		if opt[1] == nil {
+			return nil, nil
+		}
+		if o, ok := toInt(opt[1]); ok && o > 0 {
+			occ = o
+		}
+	}
+	if len(opt) > 2 && opt[2] != nil {
+		flags := ""
+		for _, c := range ValueToStringKey(opt[2]) {
+			switch c {
+			case 'i':
+				flags = strings.ReplaceAll(flags, "-i", "") + "i"
+			case 'c':
+				flags = strings.ReplaceAll(flags, "i", "")
+			case 'm':
+				flags += "m"
+			case 'n':
+				flags += "s"
+			}
+		}
+		if flags != "" {
+			pattern = "(?" + flags + ")" + pattern
+		}
+	}
+	re, err := getCachedRegexp(pattern)
+	if err != nil {
+		return nil, fmt.Errorf("invalid regex pattern: %w", err)
+	}
+	runes := []rune(str)
+	if pos > len(runes)+1 {
+		return nil, fmt.Errorf("Index out of bounds in regular expression search") //nolint:staticcheck // MySQL's message (3686)
+	}
+	head, rest := string(runes[:pos-1]), string(runes[pos-1:])
+	if occ == 0 {
+		return head + re.ReplaceAllString(rest, replacement), nil
+	}
+	matches := re.FindAllStringSubmatchIndex(rest, -1)
+	if occ > len(matches) {
+		return str, nil
+	}
+	m := matches[occ-1]
+	repl := re.ExpandString(nil, replacement, rest, m)
+	return head + rest[:m[0]] + string(repl) + rest[m[1]:], nil
+}
+
 // RegexExtract extracts matches from a string using regex (uses package-level cache)
 func RegexExtract(str, pattern string) ([]string, error) {
 	re, err := getCachedRegexp(pattern)

@@ -3,6 +3,7 @@ package catalog
 import (
 	"fmt"
 	"math"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -175,18 +176,36 @@ func (ctx *EvalContext) TemporalNumber(e query.Expression, v interface{}) (inter
 		return v, false
 	}
 	var col *ColumnDef
+	base := ""
 	switch x := e.(type) {
 	case *query.Identifier:
 		col = ctx.columnNamed("", x.Name)
 	case *query.QualifiedIdentifier:
 		col = ctx.columnNamed(x.Table, x.Column)
+	case *query.FunctionCall:
+		// NOW() + 0, CURDATE() + 0, SEC_TO_TIME(2378) + 0: a temporal
+		// function's value is its number too (MySQL types it DATE,
+		// DATETIME or TIME).
+		if !temporalResultFunctions[strings.ToUpper(x.Name)] {
+			return v, false
+		}
+		switch t := strings.TrimSpace(s); {
+		case temporalDateShape.MatchString(t):
+			base = "DATETIME"
+		case temporalTimeShape.MatchString(t):
+			base = "TIME"
+		default:
+			return v, false
+		}
 	}
-	if col == nil || col.SQLType == "" {
-		return v, false
-	}
-	base := strings.ToUpper(strings.TrimSpace(col.SQLType))
-	if i := strings.IndexAny(base, "( "); i >= 0 {
-		base = base[:i]
+	if base == "" {
+		if col == nil || col.SQLType == "" {
+			return v, false
+		}
+		base = strings.ToUpper(strings.TrimSpace(col.SQLType))
+		if i := strings.IndexAny(base, "( "); i >= 0 {
+			base = base[:i]
+		}
 	}
 	switch base {
 	case "DATE", "DATETIME", "TIMESTAMP", "TIME":
@@ -295,3 +314,20 @@ func (ctx *EvalContext) TemporalComparand(col query.Expression, colVal, other in
 	}
 	return colVal, other, false
 }
+
+// temporalResultFunctions return DATE, DATETIME or TIME values, which
+// arithmetic reads as numbers (TemporalNumber).
+var temporalResultFunctions = map[string]bool{
+	"NOW": true, "SYSDATE": true, "CURRENT_TIMESTAMP": true, "LOCALTIME": true,
+	"LOCALTIMESTAMP": true, "UTC_TIMESTAMP": true, "CURDATE": true, "CURRENT_DATE": true,
+	"UTC_DATE": true, "CURTIME": true, "CURRENT_TIME": true, "UTC_TIME": true,
+	"SEC_TO_TIME": true, "MAKETIME": true, "MAKEDATE": true, "TIME": true, "DATE": true,
+	"TIMESTAMP": true, "FROM_UNIXTIME": true, "FROM_DAYS": true, "STR_TO_DATE": true,
+	"DATE_ADD": true, "DATE_SUB": true, "ADDDATE": true, "SUBDATE": true, "ADDTIME": true,
+	"SUBTIME": true, "TIMEDIFF": true, "LAST_DAY": true, "CONVERT_TZ": true,
+}
+
+var (
+	temporalDateShape = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}( \d{2}:\d{2}:\d{2}(\.\d+)?)?$`)
+	temporalTimeShape = regexp.MustCompile(`^-?\d+:\d{2}:\d{2}(\.\d+)?$`)
+)

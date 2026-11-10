@@ -310,6 +310,9 @@ const (
 
 	// : after a stored program label (label: LOOP ...)
 	TokenColon
+
+	// ! (MySQL's logical NOT with unary-operator precedence: ! 1+1 is 1)
+	TokenBang
 )
 
 // Token represents a lexical token

@@ -835,6 +835,14 @@ func (p *Parser) parsePrimary() (Expression, error) {
 			return nil, err
 		}
 		return &UnaryExpr{Operator: TokenMinus, Expr: expr}, nil
+	case TokenBang:
+		// ! binds like unary minus: ! (1+1) is 0, ! 1+1 is (!1)+1.
+		p.advance()
+		expr, err := p.parsePrimary()
+		if err != nil {
+			return nil, err
+		}
+		return &UnaryExpr{Operator: TokenNot, Expr: expr}, nil
 	case TokenNot:
 		// Check for NOT EXISTS
 		if p.peek().Type == TokenExists {

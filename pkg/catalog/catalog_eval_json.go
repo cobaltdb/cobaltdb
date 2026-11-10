@@ -352,6 +352,9 @@ func evaluateJSONFunction(funcName string, args []interface{}) (interface{}, err
 		if str == "" || pattern == "" {
 			return str, nil
 		}
+		if len(args) > 3 {
+			return regexpReplaceAt(str, pattern, replacement, args[3:])
+		}
 		return RegexReplace(str, pattern, replacement)
 
 	case "REGEXP_EXTRACT":

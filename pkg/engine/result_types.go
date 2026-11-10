@@ -683,6 +683,26 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 			}
 		case "COUNT":
 			return 0, scaleInteger
+		case "GREATEST", "LEAST":
+			// DECIMAL when every argument is DECIMAL or integer and one is
+			// DECIMAL: GREATEST(1, 2.50) is 2.50, with the widest scale.
+			best, anyDecimal := 0, false
+			for _, a := range e.Args {
+				s, k := scaleOf(a, lookup, depth+1)
+				switch k {
+				case scaleDecimal:
+					anyDecimal = true
+					if s > best {
+						best = s
+					}
+				case scaleInteger:
+				default:
+					return 0, scaleUnknown
+				}
+			}
+			if anyDecimal {
+				return best, scaleDecimal
+			}
 		case "COALESCE", "IFNULL":
 			// (MySQL prints an integer branch of IF/CASE without the
 			// decimals, so those are left alone.)

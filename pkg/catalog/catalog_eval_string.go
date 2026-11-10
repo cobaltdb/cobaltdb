@@ -879,12 +879,29 @@ func evalStringChar(evalArgs []interface{}) funcResult {
 	var result strings.Builder
 	result.Grow(len(evalArgs) * 4)
 	for _, arg := range evalArgs {
-		if arg != nil {
-			if f, ok := toFloat64(arg); ok {
-				if f >= 0 && f <= utf8.MaxRune && math.Trunc(f) == f {
-					result.WriteRune(rune(f))
-				}
+		if arg == nil {
+			continue
+		}
+		// MySQL: a number is rounded (CHAR(77.5) is 'N'), a string read
+		// as its leading integer (CHAR('77.6') is 'M').
+		var f float64
+		switch v := arg.(type) {
+		case string, StringBox:
+			s := strings.TrimSpace(ValueToStringKey(v))
+			n := 0
+			for n < len(s) && (s[n] >= '0' && s[n] <= '9' || n == 0 && (s[n] == '-' || s[n] == '+')) {
+				n++
 			}
+			f, _ = strconv.ParseFloat(s[:n], 64)
+		default:
+			var ok bool
+			if f, ok = toFloat64(arg); !ok {
+				continue
+			}
+			f = math.Round(f)
+		}
+		if f >= 0 && f <= utf8.MaxRune {
+			result.WriteRune(rune(f))
 		}
 	}
 	return funcResult{result.String(), nil}

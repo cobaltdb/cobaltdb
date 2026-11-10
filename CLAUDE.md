@@ -1994,3 +1994,4 @@ false negatives for any term added after index creation). Consequence: FTS is
 always correct against current data but is a full scan, not index-accelerated.
 Maintaining the inverted index on writes (and using it for acceleration) is
 scoped follow-up work.
+

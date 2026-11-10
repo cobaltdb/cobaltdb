@@ -648,14 +648,20 @@ var mysqlMoreHandlers = map[string]functionHandler{
 			}
 			i++
 			switch format[i] {
-			case 'H', 'k':
+			case 'H':
 				fmt.Fprintf(&b, "%02d", h)
+			case 'k': // no padding (MySQL: '09:05:03' is 9)
+				fmt.Fprintf(&b, "%d", h)
 			case 'h', 'I', 'l':
 				h12 := h % 12
 				if h12 == 0 {
 					h12 = 12
 				}
-				fmt.Fprintf(&b, "%02d", h12)
+				if format[i] == 'l' {
+					fmt.Fprintf(&b, "%d", h12)
+				} else {
+					fmt.Fprintf(&b, "%02d", h12)
+				}
 			case 'i':
 				fmt.Fprintf(&b, "%02d", m)
 			case 's', 'S':

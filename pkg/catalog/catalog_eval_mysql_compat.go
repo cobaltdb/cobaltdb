@@ -416,6 +416,19 @@ var mysqlCompatHandlers = map[string]functionHandler{
 		if len(args) > 0 {
 			// A date-time is read in the session's time zone.
 			t = time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), clockLocation())
+			// A date-time written with fractional seconds keeps them:
+			// UNIX_TIMESTAMP('2015-11-13 10:20:19.012') is 1447410019.012.
+			if s, isText := args[0].(string); isText {
+				if i := strings.LastIndexByte(s, '.'); i > 0 && strings.Contains(s[:i], ":") {
+					frac := strings.TrimSpace(s[i+1:])
+					if f, err := strconv.ParseFloat("0."+frac, 64); err == nil && frac != "" && len(frac) <= 6 {
+						v, _ := strconv.ParseFloat(strconv.FormatInt(t.Unix(), 10)+"."+frac, 64)
+						if f >= 0 {
+							return v, nil
+						}
+					}
+				}
+			}
 		}
 		return t.Unix(), nil
 	},

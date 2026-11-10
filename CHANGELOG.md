@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **MySQL's own help examples agree.** Running the SELECT examples of
+  MySQL 8.4's help tables on both servers found, and these now follow
+  MySQL:
+  - temporal function values are numbers in arithmetic (`CURDATE() + 0`
+    is 20261110, `SEC_TO_TIME(2378) + 0` is 3938; it was an error);
+  - `!` is logical NOT with unary-operator precedence (`! (1+1)` is 0,
+    `! 1+1` is 1; it did not parse);
+  - `ATAN(y, x)` is the two-argument arctangent, and math functions read
+    a string argument as its leading number (`ASIN('foo')` is 0);
+  - `REGEXP_REPLACE` honors position, occurrence and match type;
+  - `NOW(fsp)`, `CURTIME(fsp)`, `UTC_TIMESTAMP(fsp)`, `SYSDATE(fsp)` and
+    their synonyms give fractional seconds (precision above 6 is 1426);
+  - `UNIX_TIMESTAMP` keeps the fraction of a date-time written with one;
+  - `CHAR()` rounds numbers and reads strings as their leading integer;
+    `TIME_FORMAT`'s `%k` and `%l` are unpadded;
+  - doubles below 1e-15 are written in exponent form, GREATEST/LEAST of
+    DECIMAL arguments keep their scale, and `-FALSE` is 0, not -0.
 - **More MySQL builtins**, found by probing every function MySQL 8.4's
   help tables list: AES_ENCRYPT/AES_DECRYPT (aes-128-ecb with MySQL's key
   folding, byte-identical to MySQL), RANDOM_BYTES, INET6_ATON/INET6_NTOA,
