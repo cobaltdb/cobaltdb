@@ -55,6 +55,17 @@ func (db *DB) SetDatabaseNamesSource(names func() []string) {
 	db.catalog.SetExtraDatabaseNames(names)
 }
 
+// SetAccountLister sets the source of the accounts mysql.user lists
+// (user names; every account is reported with host '%').
+func (db *DB) SetAccountLister(fn func() []string) {
+	db.catalog.SetAccountLister(fn)
+}
+
+// AccountLister returns the source SetAccountLister set, or nil.
+func (db *DB) AccountLister() func() []string {
+	return db.catalog.AccountLister()
+}
+
 // loadDatabaseNames restores the names clients used before a restart.
 func (db *DB) loadDatabaseNames() {
 	for _, name := range db.catalog.SchemaNames() {

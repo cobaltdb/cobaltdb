@@ -100,6 +100,13 @@ func (d *Databases) openLocked(lower string) (*engine.DB, error) {
 		return nil, fmt.Errorf("open database %s: %w", lower, err)
 	}
 	db.SetDatabaseNamesSource(d.Names)
+	// Accounts are server-wide: every database lists the default one's.
+	db.SetAccountLister(func() []string {
+		if f := d.def.AccountLister(); f != nil {
+			return f()
+		}
+		return nil
+	})
 	db.NoteDatabaseName(lower)
 	d.dbs[lower] = db
 	return db, nil

@@ -1295,7 +1295,7 @@ func expandNamedWindows(tokens []Token) []Token {
 // and DESCRIBE/DESC, INTO, TABLE/TABLES, top-level FROM, INDEX name ON,
 // REFERENCES) and schema.table.column anywhere. FROM and JOIN table
 // references in queries are handled by parseTableRef, and
-// information_schema qualifiers are kept.
+// information_schema qualifiers and mysql.user are kept.
 func stripSchemaQualifiers(tokens []Token) []Token {
 	// performance_schema's variable and status tables are served as their
 	// information_schema twins (Connector/J and admin tools read them).
@@ -1312,7 +1312,8 @@ func stripSchemaQualifiers(tokens []Token) []Token {
 	}
 	dotted := func(i int) bool { // tokens[i] . tokens[i+2]
 		return isName(i) && i+2 < len(tokens) && tokens[i+1].Type == TokenDot && tokens[i+2].Literal != "" &&
-			tokens[i+2].Type != TokenEOF && !strings.EqualFold(tokens[i].Literal, "information_schema")
+			tokens[i+2].Type != TokenEOF && !strings.EqualFold(tokens[i].Literal, "information_schema") &&
+			!(strings.EqualFold(tokens[i].Literal, "mysql") && strings.EqualFold(tokens[i+2].Literal, "user")) // mysql.user: parseTableRef
 	}
 	// information_schema.table.column (SQLAlchemy writes them): the column,
 	// since the table is the only information_schema table in such queries.

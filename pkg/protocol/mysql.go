@@ -368,6 +368,10 @@ func (s *MySQLServer) SetAuthenticator(a *auth.Authenticator) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.auth = a
+	if s.db != nil && a != nil {
+		// mysql.user lists the authenticator's accounts.
+		s.db.SetAccountLister(a.ListUsers)
+	}
 }
 
 // SetAdmissionController configures shared production overload admission.

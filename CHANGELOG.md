@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **`mysql.user`.** Installers that check whether their account exists
+  before CREATE USER (`SELECT user FROM mysql.user WHERE user = ? AND
+  host = ?`, OpenEMR) failed with "Table 'cobaltdb.user' doesn't exist".
+  `mysql.user` is now a read-only result of the server's accounts (Host
+  '%', User, plugin, account_locked, password_expired), filled from the
+  authenticator (`DB.SetAccountLister`, set by
+  `MySQLServer.SetAuthenticator`; databases of multi-database mode list
+  the same accounts). Reading it needs a privilege on it or a global grant,
+  as in MySQL. Other `mysql.*` tables are still the database's own tables.
+
 - **CREATE TABLE ... AS SELECT nullability; DECIMAL precision.** CTAS
   columns copied from NOT NULL columns are NOT NULL and COUNT is `bigint
   NOT NULL DEFAULT '0'`, as in MySQL (`ctasNullability`, from the result

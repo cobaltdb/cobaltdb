@@ -572,6 +572,11 @@ func (p *Parser) parseTableRef() (*TableRef, error) {
 		if strings.EqualFold(tok.Literal, "information_schema") {
 			ref.Name = "information_schema." + strings.ToLower(table.Literal)
 			ref.Alias = strings.ToLower(table.Literal)
+		} else if strings.EqualFold(tok.Literal, "mysql") && strings.EqualFold(table.Literal, "user") {
+			// mysql.user lists the server's accounts (installers check
+			// whether their user exists there); see catalog_mysql_user.go.
+			ref.Name = "mysql.user"
+			ref.Alias = "user"
 		} else {
 			ref.Name = table.Literal
 		}

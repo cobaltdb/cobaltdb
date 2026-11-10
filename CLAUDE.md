@@ -794,6 +794,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `COLLATION_CHARACTER_SET_APPLICABILITY` list the common utf8mb4
   collations plus every declared one (`reportedCollations`), so joins on
   TABLE_COLLATION keep every table; `KEYWORDS` is `query.Keywords()`.
+  `mysql.user` (kept qualified by the parser and `stripSchemaQualifiers`)
+  is served the same way from `Catalog.SetAccountLister`
+  (`catalog_mysql_user.go`; the MySQL server sets the authenticator's
+  `ListUsers`), so installers can check that their account exists.
 - **Time zones** — the statement clock (`catalog.BindClock`,
   `catalog_clock.go`, bound in `DB.execute`/`DB.query` by
   `bindStatementClock`, lent to parallel workers with the subquery cache)

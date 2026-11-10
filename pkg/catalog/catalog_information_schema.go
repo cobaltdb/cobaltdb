@@ -105,6 +105,10 @@ func (c *Catalog) registerInformationSchemaTables(stmt *query.SelectStmt) (func(
 		schema = named
 	}
 	for _, ref := range refs {
+		if ref != nil && ref.Name == mysqlUserTable {
+			cleanups = append(cleanups, c.setLocalCTEResult(ref.Name, c.mysqlUserResult()))
+			continue
+		}
 		if ref == nil || !isInformationSchemaName(ref.Name) {
 			continue
 		}
