@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Stored routine metadata as MySQL reports it.** information_schema.
+  ROUTINES has MySQL's 31 columns (return type details, DTD_IDENTIFIER,
+  ROUTINE_BODY, EXTERNAL_LANGUAGE, IS_DETERMINISTIC and SQL_DATA_ACCESS
+  from the routine's characteristics, ...), CREATED/LAST_ALTERED are the
+  routine's creation time (persisted with it; they were 1970-01-01), the
+  collations are the database's, and a function's ROUTINE_DEFINITION is
+  its RETURN as written. SHOW FUNCTION/PROCEDURE STATUS has MySQL 8.4's
+  Language column.
+
 - **CREATE TABLE ... LIKE keeps expression defaults.** The copy is made
   from `DB.TableSchema`, which wrote `DEFAULT (NOW())` without its
   parentheses, so the new table showed `DEFAULT CURRENT_TIMESTAMP`.

@@ -162,6 +162,9 @@ func (c *Catalog) Save() error {
 type persistedSQLDef struct {
 	Name string `json:"name"`
 	SQL  string `json:"sql"`
+	// Created is a routine's creation time (Unix seconds): ROUTINES'
+	// CREATED/LAST_ALTERED and SHOW FUNCTION/PROCEDURE STATUS.
+	Created int64 `json:"created,omitempty"`
 }
 
 type persistedMaterializedViewDef struct {
@@ -181,7 +184,14 @@ func (c *Catalog) storeTriggerDef(name string, sql string) error {
 }
 
 func (c *Catalog) storeProcedureDef(name string, sql string) error {
-	return c.storeSQLDef("proc:"+name, name, sql)
+	data, err := json.Marshal(persistedSQLDef{Name: name, SQL: strings.TrimSpace(sql), Created: c.routineCreated[name]})
+	if err != nil {
+		return err
+	}
+	if c.tree != nil {
+		return c.tree.Put([]byte("proc:"+name), data)
+	}
+	return nil
 }
 
 func (c *Catalog) deleteCatalogDef(key string) error {
@@ -686,6 +696,12 @@ func (c *Catalog) Load() error {
 		procedureStmt.RawSQL = strings.TrimSpace(def.SQL)
 		c.procedures[name] = procedureStmt
 		c.procedureSQL[name] = procedureStmt.RawSQL
+		if def.Created > 0 {
+			if c.routineCreated == nil {
+				c.routineCreated = make(map[string]int64)
+			}
+			c.routineCreated[name] = def.Created
+		}
 	}
 	c.refreshStoredFunctions()
 

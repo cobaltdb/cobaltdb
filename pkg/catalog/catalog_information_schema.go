@@ -3,6 +3,7 @@ package catalog
 import (
 	"encoding/hex"
 	"fmt"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -448,16 +449,38 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 			}
 		}
 	case "routines":
+		// MySQL's columns; Workbench, DBeaver and mysqldump read them.
 		rs.columns = []string{"SPECIFIC_NAME", "ROUTINE_CATALOG", "ROUTINE_SCHEMA", "ROUTINE_NAME", "ROUTINE_TYPE",
-			"DATA_TYPE", "ROUTINE_DEFINITION", "CREATED", "LAST_ALTERED", "ROUTINE_COMMENT", "DEFINER",
-			"SECURITY_TYPE", "SQL_MODE", "CHARACTER_SET_CLIENT", "COLLATION_CONNECTION", "DATABASE_COLLATION"}
+			"DATA_TYPE", "CHARACTER_MAXIMUM_LENGTH", "CHARACTER_OCTET_LENGTH", "NUMERIC_PRECISION", "NUMERIC_SCALE",
+			"DATETIME_PRECISION", "CHARACTER_SET_NAME", "COLLATION_NAME", "DTD_IDENTIFIER", "ROUTINE_BODY",
+			"ROUTINE_DEFINITION", "EXTERNAL_NAME", "EXTERNAL_LANGUAGE", "PARAMETER_STYLE", "IS_DETERMINISTIC",
+			"SQL_DATA_ACCESS", "SQL_PATH", "SECURITY_TYPE", "CREATED", "LAST_ALTERED", "SQL_MODE", "ROUTINE_COMMENT",
+			"DEFINER", "CHARACTER_SET_CLIENT", "COLLATION_CONNECTION", "DATABASE_COLLATION"}
+		dbColl := c.DatabaseCollation()
 		for _, r := range c.routineDefinitions() {
-			dataType := r.returns
-			if i := strings.IndexAny(dataType, "( "); i >= 0 {
-				dataType = dataType[:i]
+			var dataType, dtd interface{} = "", nil
+			var charLen, octetLen, precision, scale, dtPrecision, charset, collation interface{}
+			if r.returns != "" {
+				dtd = r.returns
+				if d, ok := mysqlDeclaredColumnType(r.returns); ok {
+					dataType, dtd = d.dataType, d.columnType
+					charLen, precision, scale, dtPrecision = d.charLen, d.precision, d.scale, d.datetimePrecision
+					if charLen != nil && !binaryDataType(d.dataType) {
+						charset, collation = collationCharset(dbColl), dbColl
+						octetLen = octetLengthForCharset(d.dataType, charLen, charset)
+					}
+				} else {
+					dataType = strings.Fields(r.returns)[0]
+				}
 			}
-			add(r.name, informationSchemaCatalog, schema, r.name, r.kind, dataType, r.body, catalogEpoch, catalogEpoch,
-				"", "root@localhost", "DEFINER", "", "utf8mb4", DefaultCollation, DefaultCollation)
+			created := catalogEpoch
+			if r.created > 0 {
+				created = time.Unix(r.created, 0).UTC().Format("2006-01-02 15:04:05")
+			}
+			deterministic, access := routineCharacteristics(r.sql)
+			add(r.name, informationSchemaCatalog, schema, r.name, r.kind, dataType, charLen, octetLen, precision, scale,
+				dtPrecision, charset, collation, dtd, "SQL", r.body, nil, "SQL", "SQL", deterministic, access, nil,
+				"DEFINER", created, created, "", "", "root@localhost", collationCharset(dbColl), dbColl, dbColl)
 		}
 	case "triggers":
 		rs.columns = []string{"TRIGGER_CATALOG", "TRIGGER_SCHEMA", "TRIGGER_NAME", "EVENT_MANIPULATION",
@@ -1732,4 +1755,27 @@ func (c *Catalog) informationSchemaNamedSchema(stmt *query.SelectStmt) string {
 		}
 	}
 	return ""
+}
+
+// routineHeader is a CREATE FUNCTION/PROCEDURE statement before its body.
+var routineHeader = regexp.MustCompile(`(?is)^(.*?\))\s*(?:RETURNS\s+\S+(?:\s*\([^)]*\))?)?(.*?)(?:\bBEGIN\b|\bRETURN\b|$)`)
+
+// routineCharacteristics reads IS_DETERMINISTIC and SQL_DATA_ACCESS from a
+// routine's characteristics (DETERMINISTIC, READS SQL DATA, ...).
+func routineCharacteristics(sql string) (deterministic, access string) {
+	deterministic, access = "NO", "CONTAINS SQL"
+	m := routineHeader.FindStringSubmatch(sql)
+	if m == nil {
+		return
+	}
+	h := " " + strings.ToUpper(strings.Join(strings.Fields(m[2]), " ")) + " "
+	if strings.Contains(h, " DETERMINISTIC ") && !strings.Contains(h, " NOT DETERMINISTIC ") {
+		deterministic = "YES"
+	}
+	for _, a := range []string{"NO SQL", "READS SQL DATA", "MODIFIES SQL DATA"} {
+		if strings.Contains(h, " "+a+" ") {
+			access = a
+		}
+	}
+	return
 }

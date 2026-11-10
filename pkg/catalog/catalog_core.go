@@ -558,6 +558,7 @@ type Catalog struct {
 	procedures           map[string]*query.CreateProcedureStmt                 // Procedures store their definition
 	storedFunctions      atomic.Pointer[map[string]*query.CreateProcedureStmt] // functions among procedures, for evaluation (refreshStoredFunctions)
 	procedureSQL         map[string]string                                     // Original CREATE PROCEDURE SQL for persistence
+	routineCreated       map[string]int64                                      // creation time (Unix seconds) of each routine, by c.procedures key
 	events               map[string]*EventDef                                  // scheduled events by lower-case name (catalog_events.go)
 	materializedViews    map[string]*MaterializedViewDef                       // Materialized views
 	materializedViewSQL  map[string]string                                     // Original CREATE MATERIALIZED VIEW SQL for persistence

@@ -184,7 +184,7 @@ func (db *DB) executeShowInfoQuery(ctx context.Context, stmt *query.ShowInfoStmt
 			base: &query.BinaryExpr{Left: &query.Identifier{Name: "ROUTINE_TYPE"}, Operator: query.TokenEq,
 				Right: &query.StringLiteral{Value: routineType}},
 			columns: []showColumn{{"ROUTINE_SCHEMA", "Db"}, {"ROUTINE_NAME", "Name"}, {"ROUTINE_TYPE", "Type"},
-				{"DEFINER", "Definer"}, {"LAST_ALTERED", "Modified"}, {"CREATED", "Created"},
+				{"ROUTINE_BODY", "Language"}, {"DEFINER", "Definer"}, {"LAST_ALTERED", "Modified"}, {"CREATED", "Created"},
 				{"SECURITY_TYPE", "Security_type"}, {"ROUTINE_COMMENT", "Comment"},
 				{"CHARACTER_SET_CLIENT", "character_set_client"}, {"COLLATION_CONNECTION", "collation_connection"},
 				{"DATABASE_COLLATION", "Database Collation"}}}

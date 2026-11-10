@@ -133,8 +133,8 @@ func TestMySQLDumpCompatibility(t *testing.T) {
 		"SHOW CREATE DATABASE IF NOT EXISTS shop":                   "Database,Create Database\nshop|CREATE DATABASE `shop` /*!40100 DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin */ /*!80016 DEFAULT ENCRYPTION='N' */",
 		"SELECT COUNT(*) FROM information_schema.FILES":             "COUNT(*)\n0",
 		"SELECT COUNT(*) FROM information_schema.COLUMN_STATISTICS": "COUNT(*)\n0",
-		"SHOW PROCEDURE STATUS WHERE Db = 'shop'":                   "Db,Name,Type,Definer,Modified,Created,Security_type,Comment,character_set_client,collation_connection,Database Collation",
-		"SHOW FUNCTION STATUS":                                      "Db,Name,Type,Definer,Modified,Created,Security_type,Comment,character_set_client,collation_connection,Database Collation",
+		"SHOW PROCEDURE STATUS WHERE Db = 'shop'":                   "Db,Name,Type,Language,Definer,Modified,Created,Security_type,Comment,character_set_client,collation_connection,Database Collation",
+		"SHOW FUNCTION STATUS":                                      "Db,Name,Type,Language,Definer,Modified,Created,Security_type,Comment,character_set_client,collation_connection,Database Collation",
 		"SHOW GRANTS":                                               "Grants for root@%\nGRANT ALL PRIVILEGES ON *.* TO `root`@`%` WITH GRANT OPTION",
 		// MySQL writes view joins in parentheses.
 		"SELECT `p`.`id` AS `id`,count(`lg`.`pid`) AS `n` from ((`p` left join `lg` on((`lg`.`pid` = `p`.`id`)))) group by `p`.`id`": "id,n\n1|0",

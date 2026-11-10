@@ -335,7 +335,14 @@ func (c *Catalog) triggerDefinitions() []triggerDefinition {
 	return out
 }
 
-type routineDefinition struct{ name, body, sql, kind, returns string }
+type routineDefinition struct {
+	name, body, sql, kind, returns string
+	created                        int64 // Unix seconds, 0 when unknown
+}
+
+// functionReturnBody finds a single-statement function's RETURN
+// expression (RETURNS does not match: a word boundary must follow).
+var functionReturnBody = regexp.MustCompile(`(?is)\bRETURN\b(.*)$`)
 
 // procedureBodyPattern finds the body of a CREATE PROCEDURE statement.
 var procedureBodyPattern = regexp.MustCompile(`(?is)^\s*CREATE\s+(?:DEFINER\s*=\s*\S+\s+)?PROCEDURE\s+(?:IF\s+NOT\s+EXISTS\s+)?\S+?\s*\(.*?\)\s*(.*?)\s*;?\s*$`)
@@ -348,6 +355,9 @@ func (c *Catalog) routineDefinitions() []routineDefinition {
 		body := sql
 		if stmt != nil && stmt.IsFunction {
 			fbody := "RETURN " + exprToSQL(stmt.Return)
+			if m := functionReturnBody.FindStringSubmatch(sql); stmt.Return != nil && m != nil {
+				fbody = "RETURN " + strings.TrimRight(strings.TrimSpace(m[1]), ";") // as written, as MySQL keeps it
+			}
 			if stmt.Return == nil {
 				fbody = sql
 				if i := strings.Index(strings.ToUpper(sql), "BEGIN"); i >= 0 {
@@ -355,13 +365,13 @@ func (c *Catalog) routineDefinitions() []routineDefinition {
 				}
 			}
 			out = append(out, routineDefinition{name: stmt.Name, body: fbody, sql: sql,
-				kind: "FUNCTION", returns: strings.ToLower(stmt.ReturnType)})
+				kind: "FUNCTION", returns: strings.ToLower(stmt.ReturnType), created: c.routineCreated[name]})
 			continue
 		}
 		if m := procedureBodyPattern.FindStringSubmatch(sql); m != nil {
 			body = m[1]
 		}
-		out = append(out, routineDefinition{name: name, body: body, sql: sql, kind: "PROCEDURE"})
+		out = append(out, routineDefinition{name: name, body: body, sql: sql, kind: "PROCEDURE", created: c.routineCreated[name]})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].name < out[j].name })
 	return out

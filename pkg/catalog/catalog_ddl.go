@@ -2913,6 +2913,10 @@ func (c *Catalog) CreateProcedureSQL(stmt *query.CreateProcedureStmt, sql string
 	stmt.RawSQL = strings.TrimSpace(sql)
 	c.procedures[key] = stmt
 	c.procedureSQL[key] = stmt.RawSQL
+	if c.routineCreated == nil {
+		c.routineCreated = make(map[string]int64)
+	}
+	c.routineCreated[key] = time.Now().Unix()
 	c.refreshStoredFunctions()
 	if c.isCurrentTxnActive() {
 		c.appendUndoEntry(undoEntry{
