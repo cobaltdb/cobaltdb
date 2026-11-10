@@ -52,6 +52,32 @@ func (c *Catalog) expandJoinGroups(stmt *query.SelectStmt) (*query.SelectStmt, e
 	}
 	var groups []pending
 	aliases := map[string]string{} // lowercased table alias -> derived table name
+	// Unqualified names: the group columns each column name could be, and
+	// the names a table outside the groups has.
+	groupCols := map[string][]*query.QualifiedIdentifier{}
+	outside := map[string]bool{}
+	noteOutside := func(ref *query.TableRef) {
+		if ref == nil || ref.JoinGroup != nil {
+			return
+		}
+		if ref.Subquery != nil {
+			if names, ok := derivedSelectColumnNames(ref.Subquery); ok {
+				for _, n := range names {
+					outside[strings.ToLower(n)] = true
+				}
+			}
+			return
+		}
+		if cols, err := c.joinGroupTableColumns(ref); err == nil {
+			for _, n := range cols {
+				outside[strings.ToLower(n)] = true
+			}
+		}
+	}
+	noteOutside(out.From)
+	for _, j := range out.Joins {
+		noteOutside(j.Table)
+	}
 	for _, j := range out.Joins {
 		if j.Table == nil || j.Table.JoinGroup == nil {
 			continue
@@ -63,8 +89,21 @@ func (c *Catalog) expandJoinGroups(stmt *query.SelectStmt) (*query.SelectStmt, e
 		for a := range groupAliases {
 			aliases[a] = j.Table.Name
 		}
+		for _, col := range derived.Columns {
+			key := col.(*query.AliasExpr).Alias
+			name := strings.ToLower(key[strings.Index(key, joinGroupSep)+len(joinGroupSep):])
+			groupCols[name] = append(groupCols[name], &query.QualifiedIdentifier{Table: j.Table.Name, Column: key})
+		}
 		groups = append(groups, pending{j.Table, derived})
 		j.Table.JoinGroup = nil // not walked by the rewrite below
+	}
+	// An unqualified name of exactly one grouped table's column, which no
+	// other table has, reads that column: (t1, t2) JOIN (t3, t4) ON a < y.
+	unqualified := map[string]*query.QualifiedIdentifier{}
+	for name, refs := range groupCols {
+		if len(refs) == 1 && !outside[name] {
+			unqualified[name] = refs[0]
+		}
 	}
 	// Top-level unaliased references keep their column name.
 	for i, col := range out.Columns {
@@ -73,6 +112,16 @@ func (c *Catalog) expandJoinGroups(stmt *query.SelectStmt) (*query.SelectStmt, e
 				out.Columns[i] = &query.AliasExpr{Expr: q, Alias: q.Column}
 			}
 		}
+	}
+	if len(unqualified) > 0 {
+		for i, col := range out.Columns {
+			if id, ok := col.(*query.Identifier); ok {
+				if _, grouped := unqualified[strings.ToLower(id.Name)]; grouped {
+					out.Columns[i] = &query.AliasExpr{Expr: id, Alias: id.Name}
+				}
+			}
+		}
+		rewriteUnqualifiedGroupNames(reflect.ValueOf(out).Elem(), unqualified)
 	}
 	rewriteGroupReferences(reflect.ValueOf(out), aliases)
 	for _, g := range groups {
@@ -184,6 +233,43 @@ func rewriteGroupReferences(v reflect.Value, aliases map[string]string) {
 	case reflect.Slice:
 		for i := 0; i < v.Len(); i++ {
 			rewriteGroupReferences(v.Index(i), aliases)
+		}
+	}
+}
+
+// rewriteUnqualifiedGroupNames replaces, in place, the unqualified
+// identifiers named in names by their join group column. It does not
+// descend into subqueries, whose unqualified names are their own tables'.
+func rewriteUnqualifiedGroupNames(v reflect.Value, names map[string]*query.QualifiedIdentifier) {
+	switch v.Kind() {
+	case reflect.Interface:
+		if v.IsNil() {
+			return
+		}
+		if id, ok := v.Interface().(*query.Identifier); ok {
+			if q, grouped := names[strings.ToLower(id.Name)]; grouped && v.CanSet() {
+				v.Set(reflect.ValueOf(&query.QualifiedIdentifier{Table: q.Table, Column: q.Column}))
+			}
+			return
+		}
+		rewriteUnqualifiedGroupNames(v.Elem(), names)
+	case reflect.Pointer:
+		if v.IsNil() {
+			return
+		}
+		if _, isSelect := v.Interface().(*query.SelectStmt); isSelect {
+			return
+		}
+		rewriteUnqualifiedGroupNames(v.Elem(), names)
+	case reflect.Struct:
+		for i := 0; i < v.NumField(); i++ {
+			if v.Type().Field(i).IsExported() {
+				rewriteUnqualifiedGroupNames(v.Field(i), names)
+			}
+		}
+	case reflect.Slice:
+		for i := 0; i < v.Len(); i++ {
+			rewriteUnqualifiedGroupNames(v.Index(i), names)
 		}
 	}
 }

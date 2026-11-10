@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Unqualified columns of parenthesized join groups** resolve: a name
+  only one table inside a group has, and no table outside, reads that
+  column (`(t1, t2) JOIN (t3, t4) ON a < z`); only `alias.column` worked.
+- **CREATE/ALTER TABLE refuse the types MySQL refuses:** CHAR/BINARY over
+  255 (1074), DECIMAL precision over 65 (1426), a scale over 30 (1425)
+  and a scale larger than the precision (1427). They were accepted.
 - **UPDATE/DELETE ... ORDER BY ... LIMIT on tables without a primary
   key** works (it failed with "requires a primary key"): the picked rows
   are matched by their values, at most as many rows of each value as were

@@ -121,6 +121,9 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 			if !col.Invisible && !col.Hidden {
 				visible = true
 			}
+			if err := validateDeclaredType(col); err != nil {
+				return err
+			}
 		}
 		if !visible {
 			return fmt.Errorf("A table must have at least one visible column.") //nolint:staticcheck // MySQL's message (4028)
@@ -1367,6 +1370,9 @@ func (c *Catalog) pruneFailedCreateTableUndoLocked(tableName string, indexNames 
 }
 
 func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) (err error) {
+	if err := validateDeclaredType(&stmt.Column); err != nil {
+		return err
+	}
 	// Exclusive against DML statements and commits (see schemaSeq); lock
 	// order forUpdateMu -> c.mu.
 	c.forUpdateMu.Lock()

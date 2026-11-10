@@ -24,7 +24,7 @@ func init() {
 			}
 			fsp, ok := toInt(args[0])
 			if !ok || fsp < 0 || fsp > 6 {
-				return nil, fmt.Errorf("Too-big precision %v specified for '%s'. Maximum is 6", args[0], strings.ToLower(name)) //nolint:staticcheck // MySQL's message (1426)
+				return nil, fmt.Errorf("Too-big precision %v specified for '%s'. Maximum is 6.", args[0], strings.ToLower(name)) //nolint:staticcheck // MySQL's message (1426)
 			}
 			v, err := h(nil)
 			if err != nil || fsp == 0 {

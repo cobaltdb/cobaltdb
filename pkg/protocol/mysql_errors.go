@@ -31,6 +31,10 @@ var mysqlSQLStates = map[uint16]string{
 	1050: "42S01", // ER_TABLE_EXISTS_ERROR
 	1051: "42S02", // ER_BAD_TABLE_ERROR
 	1054: "42S22", // ER_BAD_FIELD_ERROR
+	1074: "42000", // ER_TOO_BIG_FIELDLENGTH
+	1425: "42000", // ER_TOO_BIG_SCALE
+	1426: "42000", // ER_TOO_BIG_PRECISION
+	1427: "42000", // ER_M_BIGGER_THAN_D
 	1052: "23000", // ER_NON_UNIQ_ERROR
 	1049: "42000", // ER_BAD_DB_ERROR
 	1060: "42S21", // ER_DUP_FIELDNAME
@@ -223,6 +227,14 @@ func mysqlErrorCode(err error) uint16 {
 		return 3730
 	case has("invalid integer value", "invalid real value", "incorrect integer value"):
 		return 1366
+	case strings.HasPrefix(msg, "column length too big for column '"):
+		return 1074
+	case strings.HasPrefix(msg, "too-big precision "):
+		return 1426
+	case strings.HasPrefix(msg, "too big scale "):
+		return 1425
+	case strings.HasPrefix(msg, "for float(m,d), double(m,d) or decimal(m,d), m must be >= d"):
+		return 1427
 	case has("ambiguous column name: "), has("in field list is ambiguous"):
 		return 1052
 	case strings.HasPrefix(msg, "unknown column '"):

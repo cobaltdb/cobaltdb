@@ -1092,8 +1092,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`JOIN (a JOIN b ON ...) ON ...`) is `TableRef.JoinGroup`; at the start
   of `selectLockedInternal`, `expandJoinGroups` turns it into a derived
   table whose columns are named `alias\x1fcolumn` and rewrites the
-  statement's `alias.column` references (reflection walk), so only
-  qualified references reach a group's columns. Groups may hold base
+  statement's `alias.column` references (reflection walk), and an
+  unqualified name only one grouped table has (and no table outside) is
+  rewritten to its group column (`rewriteUnqualifiedGroupNames`, which
+  does not enter subqueries). Groups may hold base
   tables, views and nested groups, not derived tables.
 - **Subqueries without FROM** read the outer row (`(SELECT id + 1)`;
   `outerUnqualifiedNames` accepts them). In a SELECT list, one whose single
