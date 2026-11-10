@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Reserved words qualify names before a period.** MySQL reads a word
+  right before `.` as a qualifier even when it is reserved: EspoCRM writes
+  `case.id` and `call.id` for its `case` and `call` tables, which failed
+  with "expected END, got id". The lexer now returns such a word as an
+  identifier (`case .id`, with a space, stays an error, as in MySQL).
+
 - **Set operations ordered by expressions.** `(...) UNION (...) ORDER BY
   <expression>` (Flarum's discussion list orders by `is_sticky AND NOT
   EXISTS (SELECT ... WHERE s.discussion_id = id) DESC`) failed with "ORDER

@@ -408,6 +408,14 @@ func (l *Lexer) nextToken() Token {
 				return l.NextToken()
 			}
 			tok.Type = LookupKeyword(literal)
+			if tok.Type != TokenIdentifier && l.ch == '.' {
+				// A word right before a period qualifies a name, even a
+				// reserved one: MySQL reads `case.id` (EspoCRM's case
+				// table) as a column of case, while `case .id` is an error.
+				if pk := l.peekChar(); isLetter(pk) || pk == '_' || pk == '`' {
+					tok.Type = TokenIdentifier
+				}
+			}
 			tok.Literal = literal
 			tok.Line = l.line
 			tok.Column = l.column - len(literal) + 1
