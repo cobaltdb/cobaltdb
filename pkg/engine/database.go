@@ -378,7 +378,7 @@ var commitWindowPanicHook func()
 
 func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement, args []interface{}) (result Result, err error) {
 	start := time.Now()
-	defer func() { err = nameMissingObject(stmt, err) }()
+	defer func() { err = db.nameMissingObject(stmt, err) }()
 	defer db.bindStatementClock(ctx)() // NOW() in the session's zone (time_zone.go)
 	strictMode := true
 	if sess := sessionFrom(ctx); sess != nil {
@@ -998,7 +998,8 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 // rows (INSERT/UPDATE/DELETE ... RETURNING, CALL); internal recursive
 // executions pass "".
 
-func (db *DB) query(ctx context.Context, sqlText string, stmt query.Statement, args []interface{}) (*Rows, error) {
+func (db *DB) query(ctx context.Context, sqlText string, stmt query.Statement, args []interface{}) (rows *Rows, err error) {
+	defer func() { err = db.nameMissingObject(stmt, err) }()
 	defer db.bindStatementClock(ctx)() // NOW() in the session's zone (time_zone.go)
 	defer catalog.BindStrictDivision(strictDivisionStatement(stmt))()
 	if sess := sessionFrom(ctx); sess != nil {
@@ -2220,7 +2221,7 @@ func (db *DB) executeExplainQuery(ctx context.Context, stmt *query.ExplainStmt) 
 // "table not found" / "index not found", so clients get MySQL's
 // "Table 'db.t' doesn't exist" (1146) and "Can't DROP 'i'; check that
 // column/key exists" (1091) instead of a message without the name.
-func nameMissingObject(stmt query.Statement, err error) error {
+func (db *DB) nameMissingObject(stmt query.Statement, err error) error {
 	if err == nil {
 		return nil
 	}
@@ -2234,6 +2235,25 @@ func nameMissingObject(stmt query.Statement, err error) error {
 			name = s.Table
 		case *query.DeleteStmt:
 			name = s.Table
+		case *query.ShowColumnsStmt:
+			name = s.Table
+		case *query.ShowIndexStmt:
+			name = s.Table
+		case *query.DescribeStmt:
+			name = s.Table
+		case *query.ShowCreateTableStmt:
+			name = s.Table
+		case *query.AlterTableStmt:
+			name = s.Table
+		case *query.CreateIndexStmt:
+			name = s.Table
+		case *query.LockTablesStmt:
+			for _, t := range s.Tables {
+				if _, gerr := db.catalog.GetTable(t.Name); gerr != nil {
+					name = t.Name
+					break
+				}
+			}
 		}
 		if name != "" {
 			return fmt.Errorf("table '%s' not found: %w", name, err)

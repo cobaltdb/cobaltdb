@@ -1016,6 +1016,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   reads the view itself, directly or through other views
   (`DB.viewReadsItself`, `query.TablesReadBy` over view bodies); a cycle
   overflowed the Go stack at the first SELECT.
+  A view over a missing table fails with 1146 (`DB.viewMissingTable`).
+  Missing-table errors are named per statement kind by
+  `DB.nameMissingObject` (execute and query paths): add new statement
+  kinds there.
 - **Parenthesized queries** — `( query )` at the start of a statement, as
   a set operation's operand, as an INSERT source (`INSERT INTO t (a)
   (SELECT ...)`; a set operation after an INSERT source is wrapped by

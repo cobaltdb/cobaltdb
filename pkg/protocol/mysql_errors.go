@@ -516,4 +516,4 @@ var invalidNumberValue = regexp.MustCompile(`column '([^']+)': invalid (integer|
 var incorrectTemporalValue = regexp.MustCompile(`column '([^']+)': incorrect (date|datetime) value: '(.*)'$`)
 
 // unknownTableBare is the engine's 1051 text without a schema.
-var unknownTableBare = regexp.MustCompile(`^Unknown table '([^'.]+)'$`)
+var unknownTableBare = regexp.MustCompile(`^Unknown table '([^'.]+)'(?:: table not found)?$`)

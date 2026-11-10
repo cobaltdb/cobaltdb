@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **CREATE VIEW checks its tables.** A view over a missing table fails with
+  1146 when it is created, as in MySQL (`DB.viewMissingTable`); it was
+  stored and every SELECT of it failed. Errors of SHOW [FULL] COLUMNS,
+  DESCRIBE, SHOW INDEX, SHOW CREATE TABLE, ALTER TABLE, CREATE INDEX,
+  RENAME TABLE and LOCK TABLES on a missing table name it ("Table 'db.t'
+  doesn't exist"; `DB.nameMissingObject`, now on the query path too), and
+  DROP TABLE's 1051 reads "Unknown table 'db.t'". LimeSurvey probes its
+  settings table with SHOW FULL COLUMNS.
+
 - **BIGINT UNSIGNED values in expressions.** `CAST(-5 AS UNSIGNED)` is
   18446744073709551611 (it returned -5), `CAST(18446744073709551615 AS
   SIGNED)` is -1, integer literals from 2^63 to 2^64-1 evaluate to uint64

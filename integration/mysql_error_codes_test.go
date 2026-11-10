@@ -67,7 +67,7 @@ func TestMySQLErrorCodes(t *testing.T) {
 		{"INSERT INTO p (id, bogus) VALUES (5, 1)", 1054, "42S22", "bogus"},
 		{"SELEC 1", 1064, "42000", "SELEC"},
 		{"CREATE TABLE p (id INT)", 1050, "42S01", "exists"},
-		{"DROP TABLE nope", 1051, "42S02", "Unknown table 'nope'"},
+		{"DROP TABLE nope", 1051, "42S02", "Unknown table 'cobaltdb.nope'"},
 		{"SELECT * FROM nope", 1146, "42S02", "doesn't exist"},
 		// A division by zero fails in a data change (strict mode with
 		// ERROR_FOR_DIVISION_BY_ZERO); in a query it is NULL.

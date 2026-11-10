@@ -708,6 +708,11 @@ func (db *DB) executeCreateView(ctx context.Context, stmt *query.CreateViewStmt)
 		// A cycle of views overflowed the Go stack at the first SELECT.
 		return Result{}, fmt.Errorf("table '%s' not found", stmt.Name)
 	}
+	if missing := db.viewMissingTable(viewQuery); missing != "" {
+		// MySQL checks a view's tables when it is created (1146); a view
+		// over a missing table was stored and failed at every SELECT.
+		return Result{}, fmt.Errorf("table '%s' not found", missing)
+	}
 	if stmt.OrReplace {
 		var err error
 		if stmt.Temporary {
@@ -1360,6 +1365,25 @@ func (db *DB) columnJoinsPrimaryKey(tableName string, col *query.ColumnDef) (boo
 		return false, nil
 	}
 	return false, fmt.Errorf("multiple primary key defined")
+}
+
+// viewMissingTable returns the first table a view definition reads that
+// is neither a table nor a view, or "". Qualified names (information_schema)
+// are left to the query.
+func (db *DB) viewMissingTable(q *query.SelectStmt) string {
+	for _, t := range query.TablesReadBy(q) {
+		if t == "" || strings.Contains(t, ".") || strings.EqualFold(t, "dual") {
+			continue
+		}
+		if _, err := db.catalog.GetTable(t); err == nil {
+			continue
+		}
+		if v, err := db.catalog.GetView(t); err == nil && v != nil {
+			continue
+		}
+		return t
+	}
+	return ""
 }
 
 // viewReadsItself reports whether a view definition reads the view name,
