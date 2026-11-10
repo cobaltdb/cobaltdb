@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **COMPRESS(), UNCOMPRESS() and UNCOMPRESSED_LENGTH()** are implemented
+  in MySQL's format (four little-endian length bytes and a zlib stream),
+  so compressed values move between MySQL and the engine. FreshRSS stores
+  article bodies with COMPRESS(): every new article failed with "unknown
+  function". The compressed bytes can differ from MySQL's (another zlib
+  implementation); both servers decode either.
 - **osTicket installs** (found installing it against the server):
   - The MySQL protocol's OK packet carries the insert id MySQL sends:
     the first generated AUTO_INCREMENT value, else the last one the
