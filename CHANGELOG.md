@@ -705,6 +705,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **An unknown column went unnoticed when no row was read.** Names were
+  resolved per row, so on an empty table, an index lookup finding nothing
+  or an information_schema filter matching no table, `WHERE nope = 1`
+  returned no rows and `COUNT(nope)` 0, where MySQL fails with 1054.
+  Single-table SELECTs now check their WHERE and select list before
+  reading. A prepared SELECT that fails also reports its own error (the
+  server retried it as a statement and answered "unsupported statement
+  type").
+- **Atlas's schema inspection failed and differed from MySQL's.**
+  information_schema.COLUMNS lacked SRS_ID; CHECK_CLAUSE,
+  GENERATION_EXPRESSION and SHOW CREATE TABLE now write column names in
+  backticks as MySQL does ("(`balance` >= 0)"), and a BIT default reads
+  b'101' instead of (X'05'). Atlas's inspection output and schema diff
+  are now identical for MySQL and CobaltDB, and `atlas schema apply`
+  creates the schema in CobaltDB (a separate empty server serves as its
+  dev database: CobaltDB has one namespace for all database names).
 - **JDBC metadata differed from MySQL's.** Compared with Connector/J's
   DatabaseMetaData and ResultSetMetaData on the same schema: view columns
   were reported as nullable `text` (now the type, nullability, default

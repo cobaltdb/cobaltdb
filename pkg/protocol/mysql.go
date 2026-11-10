@@ -2789,6 +2789,12 @@ func (c *MySQLClient) handleStmtExecute(data []byte) error {
 		defer rows.Close()
 		return c.sendBinaryResultSetFromRows(rows)
 	}
+	// A read that failed reports its own error, as on the text path: the
+	// Exec fallback masked it with "unsupported statement type" (Atlas's
+	// information_schema query lacking a column).
+	if isReadStatement(stmt.sql) {
+		return c.sendEngineError(err)
+	}
 
 	result, err := c.server.db.Exec(ctx, stmt.sql, args...)
 	if err != nil {

@@ -108,7 +108,7 @@ func TestMySQLDumpCompatibility(t *testing.T) {
 		"  PRIMARY KEY (`id`),\n" +
 		"  KEY `c_pid` (`pid`),\n" +
 		"  CONSTRAINT `fk_p` FOREIGN KEY (`pid`) REFERENCES `p` (`id`) ON DELETE CASCADE,\n" +
-		"  CONSTRAINT `c_chk_1` CHECK ((amount >= 0))\n" +
+		"  CONSTRAINT `c_chk_1` CHECK ((`amount` >= 0))\n" +
 		") ENGINE=InnoDB AUTO_INCREMENT=2 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
 	got := rows("SHOW CREATE TABLE c")
 	if got != "Table,Create Table\nc|"+wantCreate {

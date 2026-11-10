@@ -233,7 +233,7 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 		rs.columns = []string{"TABLE_CATALOG", "TABLE_SCHEMA", "TABLE_NAME", "COLUMN_NAME", "ORDINAL_POSITION",
 			"COLUMN_DEFAULT", "IS_NULLABLE", "DATA_TYPE", "CHARACTER_MAXIMUM_LENGTH", "CHARACTER_OCTET_LENGTH",
 			"NUMERIC_PRECISION", "NUMERIC_SCALE", "DATETIME_PRECISION", "CHARACTER_SET_NAME", "COLLATION_NAME",
-			"COLUMN_TYPE", "COLUMN_KEY", "EXTRA", "PRIVILEGES", "COLUMN_COMMENT", "GENERATION_EXPRESSION"}
+			"COLUMN_TYPE", "COLUMN_KEY", "EXTRA", "PRIVILEGES", "COLUMN_COMMENT", "GENERATION_EXPRESSION", "SRS_ID"}
 		for _, t := range sorted {
 			position := int64(0)
 			for _, col := range t.Columns {
@@ -244,7 +244,7 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 				ci := columnInfo(t, &col)
 				add(informationSchemaCatalog, schema, t.Name, col.Name, position, ci.def, ci.nullable, ci.dataType,
 					ci.charLen, octetLengthFor(ci.dataType, ci.charLen), ci.precision, ci.scale, ci.datetimePrecision, ci.charset, ci.collation, ci.columnType,
-					columnKeyFrom(t, col, keysOf(t)), ci.extra, "select,insert,update,references", col.Comment, col.Generated)
+					columnKeyFrom(t, col, keysOf(t)), ci.extra, "select,insert,update,references", col.Comment, mysqlGenerationExpression(col.Generated), nil)
 			}
 		}
 		for _, name := range c.sortedViewNames() {
@@ -269,12 +269,12 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 					}
 					add(informationSchemaCatalog, schema, name, colName, int64(i+1), def, ci.nullable, ci.dataType,
 						ci.charLen, octetLengthFor(ci.dataType, ci.charLen), ci.precision, ci.scale, ci.datetimePrecision, ci.charset, ci.collation, ci.columnType,
-						"", "", "select", o.col.Comment, "")
+						"", "", "select", o.col.Comment, "", nil)
 					continue
 				}
 				add(informationSchemaCatalog, schema, name, colName, int64(i+1), nil, "YES", "text",
 					int64(65535), int64(65535), nil, nil, nil, "utf8mb4", DefaultCollation, "text",
-					"", "", "select", "", "")
+					"", "", "select", "", "", nil)
 			}
 		}
 	case "statistics":
@@ -333,7 +333,7 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 		rs.columns = []string{"CONSTRAINT_CATALOG", "CONSTRAINT_SCHEMA", "CONSTRAINT_NAME", "CHECK_CLAUSE"}
 		for _, t := range sorted {
 			for _, chk := range tableChecks(t) {
-				add(informationSchemaCatalog, schema, chk.name, chk.clause)
+				add(informationSchemaCatalog, schema, chk.name, mysqlExprText(chk.clause))
 			}
 		}
 	case "key_column_usage":
@@ -1080,6 +1080,15 @@ func mysqlDeclaredColumnType(sqlType string) (declaredColumnType, bool) {
 // octetLengthFor is CHARACTER_OCTET_LENGTH: a TEXT type's limit is in
 // bytes already (TEXT is 65535 for both, as in MySQL), other character
 // types take four bytes a character (utf8mb4).
+// mysqlGenerationExpression is GENERATION_EXPRESSION: the expression with
+// backquoted column names, "" for an ordinary column.
+func mysqlGenerationExpression(text string) string {
+	if text == "" {
+		return ""
+	}
+	return mysqlExprText(text)
+}
+
 // columnInfoValues are a column's information_schema.COLUMNS values.
 type columnInfoValues struct {
 	def                                                              interface{}
@@ -1319,6 +1328,9 @@ func (c *Catalog) reportedCollations() []string {
 // a DECIMAL(p,s) number with s decimals, and generated reports an
 // expression default (EXTRA DEFAULT_GENERATED).
 func mysqlColumnDefault(col *ColumnDef) (interface{}, bool) {
+	if bits, ok := mysqlBitDefault(col); ok {
+		return bits, false
+	}
 	def := columnDefaultValue(col.Default)
 	text, ok := def.(string)
 	if ok && len(col.Default) >= 2 && col.Default[0] == '\'' {

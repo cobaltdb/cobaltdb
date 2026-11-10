@@ -21,7 +21,7 @@ func TestRenameColumnDoesNotChangeCachedDDL(t *testing.T) {
 		mustExec(t, db, ctx, index)
 		mustExec(t, db, ctx, "INSERT INTO cc VALUES (1, 5, 7)")
 		show := rowsToStr(t, db, ctx, "SHOW CREATE TABLE cc")
-		if !strings.Contains(show, "KEY `cc_ap` (`a`,`pages`)") || !strings.Contains(show, "CHECK ((a > 0))") {
+		if !strings.Contains(show, "KEY `cc_ap` (`a`,`pages`)") || !strings.Contains(show, "CHECK ((`a` > 0))") {
 			t.Fatalf("round %d:\n%s", i, show)
 		}
 		mustExec(t, db, ctx, "ALTER TABLE cc RENAME COLUMN pages TO page_count")

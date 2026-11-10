@@ -30,7 +30,7 @@ func TestGeneratedColumns(t *testing.T) {
 	runCases(t, db, ctx, []struct{ name, sql, want string }{
 		{"computed", `SELECT * FROM g ORDER BY id`, "1|5|10|x10;2|7|14|x14"},
 		{"indexed", `SELECT id FROM g WHERE b = 14`, "2"},
-		{"extra", `SELECT COLUMN_NAME, EXTRA, GENERATION_EXPRESSION FROM information_schema.columns WHERE TABLE_NAME = 'g' AND COLUMN_NAME = 'b'`, "b|STORED GENERATED|(a * 2)"},
+		{"extra", `SELECT COLUMN_NAME, EXTRA, GENERATION_EXPRESSION FROM information_schema.columns WHERE TABLE_NAME = 'g' AND COLUMN_NAME = 'b'`, "b|STORED GENERATED|(`a` * 2)"},
 	})
 	for _, bad := range []struct{ sql, want string }{
 		{`INSERT INTO g (id, a, b) VALUES (3, 1, 9)`, "value specified for generated column 'b'"},

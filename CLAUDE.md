@@ -740,7 +740,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   key part options such as `(10)` and ` DESC`, `IndexDef.ColumnOptions`,
   are display-only: whole values are indexed ascending), `AUTO_INCREMENT=n`,
   constraints; implicit UNSIGNED/ENUM
-  checks are left out via `declaredCheck`), and the text must stay
+  checks are left out via `declaredCheck`; CHECK and generated
+  expressions are written with backquoted column names, `mysqlExprText`,
+  BIT defaults as b'...', `mysqlBitDefault`), and the text must stay
   loadable by both MySQL and CobaltDB. A view answers SHOW CREATE TABLE
   with MySQL's view columns (`MySQLCreateView`). `DB.TableSchema` (CLI,
   CREATE TABLE LIKE) keeps the engine dialect. DDL raw text is stored
@@ -790,6 +792,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   SYSTEM is `Options.DefaultTimeZone`, UTC by default), and
   UNIX_TIMESTAMP/FROM_UNIXTIME read date-times in it. Unbound code uses
   UTC. TIMESTAMP columns are stored and returned as written.
+- **Unknown columns** — `checkSingleTableColumnRefs` (start of
+  `selectLockedInternal`) rejects unknown bare names in the WHERE and
+  select list of a single-table SELECT over a base table or a registered
+  result set before reading; elsewhere names resolve per row (so an
+  unknown name with no row read is not reported).
 - **Truth values** — a condition's value is true when it is a non-zero
   number; a string counts by the number at its start (`stringTruthy`:
   '0', 'abc' and '' are false), as in MySQL; `toBool` and `evaluateWhere`

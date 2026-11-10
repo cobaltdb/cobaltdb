@@ -1216,6 +1216,9 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 		return nil, nil, err
 	}
 	defer infoCleanup()
+	if err := cat.checkSingleTableColumnRefs(stmt); err != nil {
+		return nil, nil, err
+	}
 
 	// Handle AS OF temporal queries
 	queryTime := time.Now()

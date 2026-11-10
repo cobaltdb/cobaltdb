@@ -86,6 +86,9 @@ var mysqlNumericDefault = regexp.MustCompile(`^-?[0-9.]+([eE][-+]?[0-9]+)?$`)
 // mysqlColumnDefaultText is mysqlDefaultText with a DECIMAL(p,s) column's
 // numeric default written to its scale ('1.50'), as MySQL stores it.
 func mysqlColumnDefaultText(col ColumnDef) string {
+	if bits, ok := mysqlBitDefault(&col); ok {
+		return bits // MySQL shows a BIT default as b'101'
+	}
 	// MySQL 8 takes a TEXT, BLOB or JSON default only as an expression:
 	// a literal one (`longtext NOT NULL DEFAULT ''`) made a dump that
 	// MySQL refused to load (1101).
@@ -132,7 +135,7 @@ func (c *Catalog) MySQLCreateTable(name string) (string, error) {
 		line := "  " + mysqlQuote(col.Name) + " " + mysqlColumnTypeText(col)
 		line += columnCollationSQL(t, &col)
 		if col.Generated != "" {
-			line += " GENERATED ALWAYS AS (" + col.Generated + ") STORED"
+			line += " GENERATED ALWAYS AS (" + mysqlExprText(col.Generated) + ") STORED"
 		}
 		if col.NotNull || col.PrimaryKey || containsFold(t.PrimaryKey, col.Name) {
 			line += " NOT NULL"
@@ -192,7 +195,7 @@ func (c *Catalog) MySQLCreateTable(name string) (string, error) {
 		lines = append(lines, line)
 	}
 	for _, chk := range tableChecks(t) {
-		lines = append(lines, "  CONSTRAINT "+mysqlQuote(chk.name)+" CHECK ("+chk.clause+")")
+		lines = append(lines, "  CONSTRAINT "+mysqlQuote(chk.name)+" CHECK ("+mysqlExprText(chk.clause)+")")
 	}
 	// AUTO_INCREMENT=n is the next value, once rows took one (MySQL; a
 	// dump restores the counter with it).
