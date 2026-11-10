@@ -15,6 +15,13 @@ import (
 // functions MySQL derives a collation for (LOWER, CONCAT, COALESCE, MIN,
 // ...) take their arguments'. Anything else has none ("").
 
+// ResultCollations is resultCollations under the catalog's read lock.
+func (c *Catalog) ResultCollations(stmt query.Statement) []string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.resultCollations(stmt)
+}
+
 // resultCollations returns one collation per result column of stmt, or
 // nil when it cannot tell (callers then keep byte-wise comparison).
 func (c *Catalog) resultCollations(stmt query.Statement) []string {

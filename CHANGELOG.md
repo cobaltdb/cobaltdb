@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **osTicket installs** (found installing it against the server):
+  - The MySQL protocol's OK packet carries the insert id MySQL sends:
+    the first generated AUTO_INCREMENT value, else the last one the
+    statement wrote explicitly (`INSERT INTO t SET id = 5` -> 5), or the
+    updated row's for ON DUPLICATE KEY UPDATE (`Result.OKInsertID`).
+    mysqli's insert_id and PDO's lastInsertId() read it; it was 0 for
+    explicit ids, so osTicket stored 0 as its forms' field references.
+    `LAST_INSERT_ID()` still reports generated values only.
+  - A column of a composite primary key left out of an INSERT is MySQL's
+    1364 in strict mode and gets its implicit default without it (it
+    failed with 1048 "cannot be null" in both).
+  - `CREATE TABLE t (PRIMARY KEY (...), KEY ...) [table options] AS
+    SELECT ...` keeps its keys and table options (they were dropped when
+    no column was declared), and a text column keeps the collation the
+    query gives it when that differs from the new table's, as MySQL does.
 - **Kanboard's migrations run** (found installing Kanboard against the
   server):
   - `ALTER TABLE ... MODIFY|CHANGE col ... UNIQUE` adds a unique key even

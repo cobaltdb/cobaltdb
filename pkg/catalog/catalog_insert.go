@@ -935,6 +935,7 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 		if firstAutoInc == 0 {
 			firstAutoInc = autoIncValue
 		}
+		noteExplicitInsertID(ctx, table, rowValues, autoIncValue)
 		rowsAffected++
 		// AFTER INSERT triggers fire for each row once it is inserted, as
 		// in MySQL, so a trigger reading the table sees the rows inserted
@@ -1535,12 +1536,15 @@ func (c *Catalog) buildInsertRow(table *TableDef, insertColIndices []int, insert
 	// A NOT NULL column without a default that the INSERT leaves out is
 	// MySQL's 1364, not the 1048 an explicit NULL gets. With INSERT
 	// triggers the check is left to row validation: SET NEW.col may give
-	// the column its value. A primary key column is left out too: an
-	// omitted INTEGER PRIMARY KEY gets a generated key, as in SQLite.
+	// the column its value. A single-column primary key is left out too:
+	// an omitted INTEGER PRIMARY KEY gets a generated key, as in SQLite.
+	// A column of a composite primary key is not: MySQL refuses it (1364)
+	// or, non-strict, stores the implicit default (osTicket's installer
+	// leaves out ost_file_chunk.chunk_id under sql_mode='').
 	var omittedNoDefault []int // non-strict: these get implicit defaults
 	if checkDefaults {
 		for i, col := range table.Columns {
-			if !supplied[i] && col.NotNull && !col.AutoIncrement && !col.PrimaryKey && col.defaultExpr == nil && col.generatedExpr == nil {
+			if !supplied[i] && col.NotNull && !col.AutoIncrement && (!col.PrimaryKey || len(table.PrimaryKey) > 1) && col.defaultExpr == nil && col.generatedExpr == nil {
 				if lenient, _ := lenientWrite(); !lenient {
 					return &ErrNoDefaultValue{Column: col.Name}
 				}
@@ -1891,6 +1895,7 @@ func (c *Catalog) insertLocked(ctx context.Context, stmt *query.InsertStmt, args
 			if firstAutoInc == 0 {
 				firstAutoInc = autoIncValue
 			}
+			noteExplicitInsertID(ctx, table, rowValues, autoIncValue)
 			rowsAffected++
 			if trigErr := c.fireAfterInsertTriggers(ctx, stmt, table, bufferedRow); trigErr != nil {
 				insertErr = trigErr
@@ -1917,6 +1922,7 @@ func (c *Catalog) insertLocked(ctx context.Context, stmt *query.InsertStmt, args
 		if firstAutoInc == 0 {
 			firstAutoInc = autoIncValue
 		}
+		noteExplicitInsertID(ctx, table, rowValues, autoIncValue)
 		rowsAffected++
 		if trigErr := c.fireAfterInsertTriggers(ctx, stmt, table, insertedRow); trigErr != nil {
 			insertErr = trigErr

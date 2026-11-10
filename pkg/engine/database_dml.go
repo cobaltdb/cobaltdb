@@ -14,11 +14,12 @@ func (db *DB) executeInsert(ctx context.Context, stmt *query.InsertStmt, args []
 	if stmt.OnConflict != nil && stmt.OnConflict.DoUpdate != nil {
 		return db.executeUpsert(ctx, stmt, args)
 	}
-	lastInsertID, rowsAffected, err := db.catalog.Insert(ctx, stmt, args)
+	var explicit int64
+	lastInsertID, rowsAffected, err := db.catalog.Insert(catalog.WithExplicitInsertID(ctx, &explicit), stmt, args)
 	if err != nil {
 		return Result{}, err
 	}
-	return Result{LastInsertID: lastInsertID, RowsAffected: rowsAffected}, nil
+	return Result{LastInsertID: lastInsertID, RowsAffected: rowsAffected, explicitInsertID: explicit}, nil
 }
 
 // executeUpsert implements INSERT ... ON CONFLICT (...) DO UPDATE SET ... by
@@ -87,10 +88,14 @@ func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []
 	for _, row := range valueRows {
 		row = db.upsertRowValues(ctx, table, colPos, row, args)
 		single := &query.InsertStmt{Table: stmt.Table, Columns: stmt.Columns, Values: [][]query.Expression{row}}
-		lastID, n, insErr := db.catalog.Insert(ctx, single, args)
+		var explicit int64
+		lastID, n, insErr := db.catalog.Insert(catalog.WithExplicitInsertID(ctx, &explicit), single, args)
 		if insErr == nil {
 			result.RowsAffected += n
 			result.rowsChanged += n
+			if explicit > 0 {
+				result.explicitInsertID = explicit
+			}
 			if result.LastInsertID == 0 { // the first generated id, as in MySQL
 				result.LastInsertID = lastID
 			}
@@ -165,6 +170,10 @@ func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []
 					result.rowsChanged += n
 				}
 				result.RowsAffected += n
+				if id, ok := db.autoIncrementValueOf(table, where, args); ok {
+					// MySQL's OK packet carries the updated row's id.
+					result.explicitInsertID = id
+				}
 				updated = true
 				break
 			}
@@ -186,6 +195,38 @@ func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []
 		}
 	}
 	return result, nil
+}
+
+// autoIncrementValueOf reads the AUTO_INCREMENT column of the row of
+// table matching where.
+func (db *DB) autoIncrementValueOf(table *catalog.TableDef, where query.Expression, args []interface{}) (int64, bool) {
+	col := ""
+	for _, c := range table.Columns {
+		if c.AutoIncrement {
+			col = c.Name
+			break
+		}
+	}
+	if col == "" {
+		return 0, false
+	}
+	sel := &query.SelectStmt{
+		Columns: []query.Expression{&query.Identifier{Name: col}},
+		From:    &query.TableRef{Name: table.Name},
+		Where:   where,
+		Limit:   &query.NumberLiteral{Value: 1, Raw: "1"},
+	}
+	_, rows, err := db.catalog.Select(sel, args)
+	if err != nil || len(rows) == 0 || len(rows[0]) == 0 {
+		return 0, false
+	}
+	switch v := rows[0][0].(type) {
+	case int64:
+		return v, v > 0
+	case float64:
+		return int64(v), v > 0
+	}
+	return 0, false
 }
 
 // upsertRowValues gives an upsert row the values its INSERT stores, so

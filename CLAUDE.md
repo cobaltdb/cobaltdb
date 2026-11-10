@@ -686,6 +686,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   EXECUTE parses it again with `parseForSession` (the parse step of
   `runStatement`) and binds the USING user variables to its placeholders.
   `DO` runs its expressions as a SELECT without FROM (so named locks work).
+  The OK packet's insert id is `Result.OKInsertID` (the first generated
+  value, else the last explicit AUTO_INCREMENT value written,
+  `catalog.WithExplicitInsertID`, or an ODKU-updated row's), while
+  LAST_INSERT_ID() keeps generated values only.
   `LAST_INSERT_ID(expr)` records expr as the statement's insert id
   (`catalog.BindExplicitLastInsertID`, bound in `DB.Exec`).
   `LAST_INSERT_ID()`, `ROW_COUNT()`, `FOUND_ROWS()` and

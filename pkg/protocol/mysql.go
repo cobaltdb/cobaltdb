@@ -1608,8 +1608,8 @@ func (c *MySQLClient) handleQuery(sql string) error {
 		rowsAffected = uint64(n)
 	}
 	lastInsertID := uint64(0)
-	if result.LastInsertID > 0 {
-		lastInsertID = uint64(result.LastInsertID)
+	if id := result.OKInsertID(); id > 0 {
+		lastInsertID = uint64(id)
 	}
 
 	return c.sendOKPacketInfo(rowsAffected, lastInsertID, updateInfo(result))
@@ -2881,8 +2881,8 @@ func (c *MySQLClient) handleStmtExecute(data []byte) error {
 		rowsAffected = uint64(n)
 	}
 	lastInsertID := uint64(0)
-	if result.LastInsertID > 0 {
-		lastInsertID = uint64(result.LastInsertID)
+	if id := result.OKInsertID(); id > 0 {
+		lastInsertID = uint64(id)
 	}
 
 	return c.sendOKPacketInfo(rowsAffected, lastInsertID, updateInfo(result))

@@ -243,12 +243,17 @@ func (db *DB) executeCreateTableAsSelect(ctx context.Context, stmt *query.Create
 		return Result{}, err
 	}
 
+	collations := db.catalog.ResultCollations(stmt.AsSelect)
 	var insertColumns []string
-	if len(stmt.Columns) > 0 {
+	{
 		// As in MySQL, declared columns the query does not return come
 		// first, then the query's columns in its order: declared ones with
 		// their definition, the others typed from the values as in a
-		// plain CTAS. Rows are inserted by column name.
+		// plain CTAS. Rows are inserted by column name. Keys and table
+		// options apply with or without declared columns: `CREATE TABLE t
+		// (PRIMARY KEY (id)) CHARSET=utf8 AS SELECT ...` (osTicket's
+		// custom-data tables) lost its key, so ON DUPLICATE KEY UPDATE
+		// into it failed.
 		declared := make(map[string]*query.ColumnDef, len(stmt.Columns))
 		for _, c := range stmt.Columns {
 			declared[strings.ToLower(c.Name)] = c
@@ -269,22 +274,15 @@ func (db *DB) executeCreateTableAsSelect(ctx context.Context, stmt *query.Create
 			if c, ok := declared[strings.ToLower(name)]; ok {
 				create.Columns = append(create.Columns, c)
 			} else {
-				create.Columns = append(create.Columns, ctasNullability(ctasColumnDef(name, declTypes, data, i), stmt.AsSelect, origins, i))
+				def := ctasNullability(ctasColumnDef(name, declTypes, data, i), stmt.AsSelect, origins, i)
+				db.ctasSourceCollation(def, stmt, collations, i)
+				create.Columns = append(create.Columns, def)
 			}
 		}
 		if _, err := db.executeCreateTable(ctx, &create); err != nil {
 			return Result{}, err
 		}
 		insertColumns = cols
-	} else {
-		colDefs := make([]*query.ColumnDef, len(cols))
-		for i, name := range cols {
-			colDefs[i] = ctasNullability(ctasColumnDef(name, declTypes, data, i), stmt.AsSelect, origins, i)
-		}
-		createStmt := &query.CreateTableStmt{Table: stmt.Table, IfNotExists: stmt.IfNotExists, Temporary: stmt.Temporary, Columns: colDefs}
-		if err := db.catalog.CreateTable(createStmt); err != nil {
-			return Result{}, err
-		}
 	}
 
 	inserted := int64(0)
@@ -307,6 +305,34 @@ func (db *DB) executeCreateTableAsSelect(ctx context.Context, stmt *query.Create
 // a NOT NULL column of a base table (not outer-joined) or COUNT, as MySQL
 // does (`id int NOT NULL`; COUNT(*) is `bigint NOT NULL DEFAULT '0'`); every
 // column was nullable.
+// ctasSourceCollation gives CTAS text column i the collation the query
+// gives it (a column's, MAX of a column's, ...) when it differs from the
+// new table's, as MySQL keeps the source's character set (a utf8mb4
+// column copied into a CHARSET=utf8 table stays utf8mb4).
+func (db *DB) ctasSourceCollation(def *query.ColumnDef, stmt *query.CreateTableStmt, collations []string, i int) {
+	if def == nil || def.Collation != "" || i >= len(collations) || collations[i] == "" || !ctasTextType(def) {
+		return
+	}
+	target := strings.ToLower(stmt.Collation)
+	if target == "" {
+		target = db.catalog.DatabaseCollation()
+	}
+	if !strings.EqualFold(collations[i], target) {
+		def.Collation = collations[i]
+	}
+}
+
+// ctasTextType reports a character column definition.
+func ctasTextType(def *query.ColumnDef) bool {
+	t := strings.ToUpper(def.SQLType)
+	for _, p := range []string{"VARCHAR", "CHAR", "TEXT", "TINYTEXT", "MEDIUMTEXT", "LONGTEXT", "ENUM", "SET"} {
+		if strings.HasPrefix(t, p) {
+			return true
+		}
+	}
+	return false
+}
+
 func ctasNullability(def *query.ColumnDef, sel query.Statement, origins []ColumnOrigin, i int) *query.ColumnDef {
 	if def == nil || i >= len(origins) || !origins[i].NotNull {
 		return def

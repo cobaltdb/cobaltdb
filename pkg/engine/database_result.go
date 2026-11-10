@@ -26,6 +26,21 @@ type Result struct {
 	// rowsChanged counts inserted rows, 2 per changed row and 0 per row
 	// the update left as it was (RowsAffected counts such a row 1).
 	upsert bool
+	// explicitInsertID is the last AUTO_INCREMENT value an INSERT wrote
+	// explicitly (or the updated row's, for ON DUPLICATE KEY UPDATE); see
+	// OKInsertID.
+	explicitInsertID int64
+}
+
+// OKInsertID is the insert id MySQL's OK packet carries (mysqli's
+// insert_id, PDO's lastInsertId()): the first generated AUTO_INCREMENT
+// value, else the last one the statement wrote explicitly. LastInsertID
+// is what LAST_INSERT_ID() reports, generated values only.
+func (r Result) OKInsertID() int64 {
+	if r.LastInsertID > 0 {
+		return r.LastInsertID
+	}
+	return r.explicitInsertID
 }
 
 // IsUpdate reports whether the result is an UPDATE's (it has a changed-row
