@@ -1074,7 +1074,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   operands that overflows BIGINT fails (1690, `bigintOverflow`); a string
   operand that is not a number counts as its leading number
   (`arithmeticOperand`; not date/time-shaped strings); DOUBLE
-  operands overflow into floats. The checks ENUM and UNSIGNED imply fail
+  operands overflow into floats. A uint64 past BIGINT (CAST(-1 AS
+  UNSIGNED), literals 2^63..2^64-1) is computed and compared exactly
+  (`unsignedArithmetic`, `compareUnsigned`); columns still hold int64. The checks ENUM and UNSIGNED imply fail
   with 1265/1264 (`columnCheckError`), not as CHECK constraints. DECIMAL is stored as REAL; `+ - *`, SUM
   and AVG make it exact where float64 can hold the result by rounding to
   the operands' decimals (`decimalPlaces`, `decimalResult`,

@@ -1904,6 +1904,10 @@ func compareValues(a, b interface{}) int {
 		}
 	}
 
+	if r, ok := compareUnsigned(a, b); ok {
+		return r
+	}
+
 	// Handle numeric types (includes string numbers like "123")
 	aNum, aIsNum := toFloat64(a)
 	bNum, bIsNum := toFloat64(b)
@@ -3147,6 +3151,9 @@ func isIntegerType(v interface{}) bool {
 
 func addValues(a, b interface{}) (interface{}, error) {
 	a, b = arithmeticOperand(a), arithmeticOperand(b)
+	if r, ok, err := unsignedArithmetic(a, b, '+'); ok {
+		return r, err
+	}
 	// Integer operands are added in the int64 domain to avoid float64 precision
 	// loss above 2^53 (mirrors the parallel evalBinaryExprValue path). On int64
 	// overflow fall back to float64 rather than wrapping (same contract as
@@ -3202,6 +3209,9 @@ func int64AddChecked(ai, bi int64) (int64, bool) {
 
 func subtractValues(a, b interface{}) (interface{}, error) {
 	a, b = arithmeticOperand(a), arithmeticOperand(b)
+	if r, ok, err := unsignedArithmetic(a, b, '-'); ok {
+		return r, err
+	}
 	if ai, aok := wholeInt64(a); aok {
 		if bi, bok := wholeInt64(b); bok {
 			if d, ok := int64SubChecked(ai, bi); ok {
@@ -3276,6 +3286,9 @@ func int64MulChecked(ai, bi int64) (int64, bool) {
 
 func multiplyValues(a, b interface{}) (interface{}, error) {
 	a, b = arithmeticOperand(a), arithmeticOperand(b)
+	if r, ok, err := unsignedArithmetic(a, b, '*'); ok {
+		return r, err
+	}
 	if ai, aok := wholeInt64(a); aok {
 		if bi, bok := wholeInt64(b); bok {
 			if p, ok := int64MulChecked(ai, bi); ok {

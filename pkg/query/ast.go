@@ -1074,6 +1074,10 @@ func (e *NumberLiteral) Evaluate(Evaluator) (interface{}, error) {
 		if i, err := strconv.ParseInt(e.Raw, 10, 64); err == nil {
 			return i, nil
 		}
+		// 2^63 .. 2^64-1 is a BIGINT UNSIGNED in MySQL.
+		if u, err := strconv.ParseUint(e.Raw, 10, 64); err == nil {
+			return u, nil
+		}
 	}
 	return e.Value, nil
 }
@@ -1872,8 +1876,29 @@ func (e *CastExpr) Apply(val interface{}, base func(interface{}, TokenType) (int
 	case "SIGNED", "UNSIGNED":
 		if f, ok := val.(float64); ok && !math.IsNaN(f) && !math.IsInf(f, 0) {
 			val = math.Round(f)
+			// Past BIGINT: MySQL reads the value as BIGINT UNSIGNED
+			// (clamped), which SIGNED reinterprets as its two's complement.
+			if f = val.(float64); f >= 1<<63 {
+				u := uint64(math.MaxUint64)
+				if f < 1<<64 {
+					u = uint64(f)
+				}
+				val = u
+			}
 		}
-		return base(val, TokenInteger)
+		if u, ok := val.(uint64); ok {
+			if e.TypeName == "SIGNED" || u <= math.MaxInt64 {
+				return int64(u), nil // #nosec G115 -- MySQL's reinterpretation
+			}
+			return u, nil
+		}
+		v, err := base(val, TokenInteger)
+		// UNSIGNED of a negative integer is its 64-bit two's complement:
+		// CAST(-5 AS UNSIGNED) is 18446744073709551611.
+		if n, ok := v.(int64); ok && err == nil && n < 0 && e.TypeName == "UNSIGNED" {
+			return uint64(n), nil // #nosec G115 -- MySQL's reinterpretation
+		}
+		return v, err
 	case "DECIMAL", "NUMERIC", "DEC", "FIXED":
 		v, err := base(val, TokenReal)
 		f, ok := v.(float64)

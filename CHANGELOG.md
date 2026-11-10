@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **BIGINT UNSIGNED values in expressions.** `CAST(-5 AS UNSIGNED)` is
+  18446744073709551611 (it returned -5), `CAST(18446744073709551615 AS
+  SIGNED)` is -1, integer literals from 2^63 to 2^64-1 evaluate to uint64
+  instead of an inexact float, and `+ - *` and comparisons with a value past
+  BIGINT are exact (`catalog_unsigned_arith.go`: `unsignedArithmetic`,
+  `compareUnsigned`); a result outside 0..2^64-1 is error 1690. Not yet
+  covered: a small unsigned value going negative (`CAST(3 AS UNSIGNED) - 5`
+  is -2, MySQL's 1690) and storing values past 2^63 in a BIGINT UNSIGNED
+  column (1264).
+
 - **DOUBLE values of 1e15 and more convert to text in MySQL's exponent
   form.** Results, `CONCAT`, `CAST AS CHAR`, JSON values and string keys
   wrote every digit (`100000000000000000000`); MySQL writes the shortest

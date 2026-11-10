@@ -149,7 +149,7 @@ func mysqlErrorCode(err error) uint16 {
 		return 1553
 	case has("there can be only one auto column"):
 		return 1075 // ER_WRONG_AUTO_KEY
-	case has("double value is out of range", "bigint value is out of range"):
+	case has("double value is out of range", "bigint value is out of range", "bigint unsigned value is out of range"):
 		return 1690
 	case errors.Is(err, engine.ErrNoBinaryLogging):
 		return 1381
