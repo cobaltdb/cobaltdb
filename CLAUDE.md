@@ -1562,6 +1562,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   with a self-signed certificate in the data directory
   (`-mysql-auto-tls`, `MySQLServerComponent.autoTLSConfig`), like MySQL's
   auto_generate_certs.
+- Shutdown: `Lifecycle.Stop` drains components implementing
+  `server.Drainer` up to `-drain-timeout` (waiting the timeout out only
+  when none does). `MySQLServer.Drain` (`mysql_drain.go`) closes the
+  listener and idle connections (`drainState`: a command is entered after
+  its packet is read and left after the response is flushed) and waits for
+  busy ones; `MySQLServer.Close` cancels statements still running.
 - Idle MySQL connections are closed after wait_timeout
   (`MySQLServer.SetWaitTimeout`, `-mysql-wait-timeout`, default 8 hours like
   MySQL; reported as `@@wait_timeout`). Pools keep idle connections, so do

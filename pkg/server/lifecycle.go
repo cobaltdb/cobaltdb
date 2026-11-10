@@ -298,11 +298,11 @@ func (l *Lifecycle) Stop() error {
 
 	l.setState(StateDraining)
 
-	// Wait for drain timeout (cancellable via context)
-	drainCtx, drainCancel := context.WithTimeout(context.Background(), l.config.DrainTimeout)
-	select {
-	case <-drainCtx.Done():
-	case <-l.ctx.Done():
+	// Let components that can tell finish their work, up to the drain
+	// timeout; without any, wait the timeout out (cancellable via context).
+	drainCtx, drainCancel := context.WithTimeout(l.ctx, l.config.DrainTimeout)
+	if !l.drainComponents(drainCtx) {
+		<-drainCtx.Done()
 	}
 	drainCancel()
 
@@ -324,6 +324,35 @@ func (l *Lifecycle) Stop() error {
 	l.hookWg.Wait()
 
 	return err
+}
+
+// Drainer is a component that can finish its work before Stop: Drain
+// stops taking new work and returns when the current work is done or ctx
+// ends. Servers implement it so that a shutdown waits for running
+// statements only, not for the whole drain timeout.
+type Drainer interface {
+	Drain(ctx context.Context) error
+}
+
+// drainComponents drains the components that implement Drainer, in reverse
+// order, and reports whether there were any.
+func (l *Lifecycle) drainComponents(ctx context.Context) bool {
+	l.compMu.RLock()
+	components := make([]Component, len(l.components))
+	copy(components, l.components)
+	l.compMu.RUnlock()
+	drained := false
+	for i := len(components) - 1; i >= 0; i-- {
+		d, ok := components[i].(Drainer)
+		if !ok {
+			continue
+		}
+		drained = true
+		if err := d.Drain(ctx); err != nil {
+			l.logInfof("draining %s: %v", components[i].Name(), err)
+		}
+	}
+	return drained
 }
 
 // stopComponents stops all components in reverse order

@@ -933,6 +933,12 @@ func (m *MySQLServerComponent) Stop(ctx context.Context) error {
 	return m.server.Close()
 }
 
+// Drain implements server.Drainer: idle MySQL connections close at once,
+// busy ones after their command.
+func (m *MySQLServerComponent) Drain(ctx context.Context) error {
+	return m.server.Drain(ctx)
+}
+
 func (m *MySQLServerComponent) Health() server.HealthStatus {
 	return server.HealthStatus{
 		Healthy: true,

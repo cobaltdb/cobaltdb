@@ -705,6 +705,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **Stopping the server always took 10 seconds** (30 with a client
+  running a statement), so `docker stop`, which kills after 10 s, never let
+  it shut down cleanly. The drain step waited out `-drain-timeout` whatever
+  was running. Components now drain (`server.Drainer`): the MySQL server
+  stops accepting, closes idle connections at once (an open transaction
+  rolls back, as at a MySQL shutdown) and waits only for commands in
+  progress, which still get their results; statements running past the
+  timeout are canceled when it closes. An idle server stops in about
+  0.3 s.
 - **Kimai could not be installed.** Three MySQL behaviors its migrations
   rely on were missing: `#` line comments (a statement of only
   `#prevent empty warning` was a syntax error; the MySQL protocol now

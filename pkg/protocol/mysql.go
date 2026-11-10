@@ -552,6 +552,15 @@ func (s *MySQLServer) Close() error {
 	// Signal accept loop to stop
 	close(s.stopChan)
 
+	// Cancel the statements still running (a drain that timed out), so
+	// their handlers return instead of holding wg.Wait below.
+	for _, client := range s.sessions {
+		client.activity.cancelRunning()
+		if client.cancel != nil {
+			client.cancel()
+		}
+	}
+
 	// Close all active client connections
 	var closeErrs []error
 	for id, conn := range s.clients {
@@ -774,6 +783,7 @@ type MySQLClient struct {
 	ctx          context.Context
 	cancel       context.CancelFunc
 	activity     clientActivity // the running statement, for KILL QUERY and SHOW PROCESSLIST
+	drain        drainState     // inside a command (MySQLServer.Drain)
 	capabilities uint32         // capability flags the client sent
 	moreResults  bool           // more results of a multi-statement query follow
 	errorSent    bool           // the last statement was answered with an error
@@ -1053,6 +1063,7 @@ func (c *MySQLClient) handleCommand() error {
 	if ferr := c.flushOutput(); err == nil {
 		err = ferr
 	}
+	c.drain.leave()
 	return err
 }
 
@@ -1066,6 +1077,9 @@ func (c *MySQLClient) handleCommandPacket() error {
 	command, data, err := c.readCommandPacket()
 	if err != nil {
 		return err
+	}
+	if !c.drain.enter() {
+		return io.EOF // the server is shutting down
 	}
 
 	if command != MySQLComQuit && command != MySQLComPing {
