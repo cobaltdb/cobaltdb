@@ -1227,7 +1227,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   which then truncates the WAL like a checkpoint, so no record written before a DDL
   is replayed over the rows it rewrote; replay raises AUTO_INCREMENT counters past the
   largest key (`raiseAutoIncrementToKeysLocked`; keyless tables' row ids
-  and omitted INTEGER primary keys use the same counter). `integration/crash_recovery_differential_test.go`
+  and omitted INTEGER primary keys use the same counter; an AUTO_INCREMENT
+  column outside a single-column primary key, `nonKeyAutoIncrement`, is
+  numbered like a composite key's, `compositeAutoIncrement`, and raised from
+  its values). `integration/crash_recovery_differential_test.go`
   compares a crash with a clean reopen per scenario; extend it with new write paths, so a database that performs DDL+DML and then crashes before its first
   checkpoint is still recoverable; WAL logical replay is idempotent against already-flushed
   data pages (no double-apply). Schema-flush is skipped for `:memory:` databases.

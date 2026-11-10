@@ -2699,8 +2699,8 @@ func (c *Catalog) raiseAutoIncrementToKeysLocked(tableName string) {
 	if t == nil {
 		return
 	}
-	if len(t.PrimaryKey) > 1 {
-		c.raiseCompositeAutoIncrementLocked(t)
+	if len(t.PrimaryKey) > 1 || nonKeyAutoIncrement(t) {
+		c.raiseCompositeAutoIncrementLocked(t) // the column's values, not the keys
 		return
 	}
 	// A table without a primary key keys its rows by row ids from the

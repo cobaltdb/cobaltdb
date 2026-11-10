@@ -78,6 +78,11 @@ func runCrashScenarios(t *testing.T, opts func() *engine.Options) {
 			after:  []string{"INSERT INTO ca (k) VALUES (2), (3)"},
 			checks: []string{"INSERT INTO ca (k) VALUES (4)", "SELECT id, k FROM ca ORDER BY id"},
 		},
+		"non-key-autoinc": {
+			setup:  []string{"CREATE TABLE nk (id CHAR(3) PRIMARY KEY, n INT NOT NULL AUTO_INCREMENT, UNIQUE KEY (n))", "INSERT INTO nk (id) VALUES ('a')"},
+			after:  []string{"INSERT INTO nk (id) VALUES ('b'), ('c')"},
+			checks: []string{"INSERT INTO nk (id) VALUES ('d')", "SELECT id, n FROM nk ORDER BY n"},
+		},
 		"trigger": {
 			setup: []string{"CREATE TABLE t (id INT PRIMARY KEY, v INT)", "CREATE TABLE lg (id INT PRIMARY KEY AUTO_INCREMENT, m TEXT)",
 				"CREATE TRIGGER tr AFTER INSERT ON t FOR EACH ROW INSERT INTO lg (m) VALUES (CONCAT('i', NEW.id))"},

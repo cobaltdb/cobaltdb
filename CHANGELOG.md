@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **AUTO_INCREMENT columns outside the primary key are numbered.** A table
+  keyed by another column (SuiteCRM's `cases`: char(36) `id` primary key,
+  `case_number int NOT NULL AUTO_INCREMENT` with a UNIQUE key) stored 0 (or
+  NULL) in the column for every row, so the second row failed with a
+  duplicate key. The column now takes the table's counter like a composite
+  key's AUTO_INCREMENT column (`nonKeyAutoIncrement`), explicit values raise
+  it, primary key values no longer do, and crash recovery raises it past
+  the column's replayed values.
+
 - **CREATE VIEW checks its tables.** A view over a missing table fails with
   1146 when it is created, as in MySQL (`DB.viewMissingTable`); it was
   stored and every SELECT of it failed. Errors of SHOW [FULL] COLUMNS,

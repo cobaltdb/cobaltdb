@@ -768,7 +768,7 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 				} else if numLit, ok := valueRow[valueIdx].(*query.NumberLiteral); ok {
 					k, iv, whole := numberLiteralPKKey(numLit)
 					key = k
-					if whole && iv > atomic.LoadInt64(&table.AutoIncSeq) {
+					if whole && iv > atomic.LoadInt64(&table.AutoIncSeq) && !nonKeyAutoIncrement(table) {
 						atomic.StoreInt64(&table.AutoIncSeq, iv)
 					}
 				} else {
@@ -783,7 +783,7 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 						} else if fVal, ok := toFloat64(val); ok {
 							k, iv, whole := formatFloatKey(fVal)
 							key = k
-							if whole && iv > atomic.LoadInt64(&table.AutoIncSeq) {
+							if whole && iv > atomic.LoadInt64(&table.AutoIncSeq) && !nonKeyAutoIncrement(table) {
 								atomic.StoreInt64(&table.AutoIncSeq, iv)
 							}
 						}
@@ -797,7 +797,7 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 		if !compositePK && (!hasPrimaryKey || key == "") {
 			autoIncValue = atomic.AddInt64(&table.AutoIncSeq, 1)
 			key = formatKey(autoIncValue)
-		} else if compositePK {
+		} else if compositePK || nonKeyAutoIncrement(table) {
 			autoIncValue = c.compositeAutoIncrement(table, insertColIndices, valueRow, args)
 		}
 
@@ -2016,7 +2016,7 @@ func (c *Catalog) prepareInsertRow(
 				k, iv, whole := numberLiteralPKKey(numLit)
 				key = k
 				// Keep auto-inc counter ahead of explicit (integer) values.
-				if whole && iv > atomic.LoadInt64(&table.AutoIncSeq) {
+				if whole && iv > atomic.LoadInt64(&table.AutoIncSeq) && !nonKeyAutoIncrement(table) {
 					atomic.StoreInt64(&table.AutoIncSeq, iv)
 				}
 			} else {
@@ -2032,7 +2032,7 @@ func (c *Catalog) prepareInsertRow(
 					} else if fVal, ok := toFloat64(val); ok {
 						k, iv, whole := formatFloatKey(fVal)
 						key = k
-						if whole && iv > atomic.LoadInt64(&table.AutoIncSeq) {
+						if whole && iv > atomic.LoadInt64(&table.AutoIncSeq) && !nonKeyAutoIncrement(table) {
 							atomic.StoreInt64(&table.AutoIncSeq, iv)
 						}
 					}
@@ -2047,7 +2047,7 @@ func (c *Catalog) prepareInsertRow(
 		// Generate auto-increment key (per-table counter)
 		autoIncValue = atomic.AddInt64(&table.AutoIncSeq, 1)
 		key = formatKey(autoIncValue)
-	} else if compositePK {
+	} else if compositePK || nonKeyAutoIncrement(table) {
 		autoIncValue = c.compositeAutoIncrement(table, insertColIndices, valueRow, args)
 	}
 
@@ -3044,6 +3044,24 @@ func (c *Catalog) getInsertTargetTree(table *TableDef, stmt *query.InsertStmt, a
 		return nil, "", fmt.Errorf("partition tree %s not found", partitionTreeName)
 	}
 	return tree, partitionTreeName, nil
+}
+
+// nonKeyAutoIncrement reports a table with a single-column primary key
+// whose AUTO_INCREMENT column is another column (SuiteCRM's cases: a char(36)
+// id and `case_number int NOT NULL AUTO_INCREMENT` with a UNIQUE key). The
+// counter belongs to that column, so it is numbered like a composite key's
+// column (compositeAutoIncrement) and primary key values do not raise it; it
+// stored 0 (then a duplicate-key error) for every row.
+func nonKeyAutoIncrement(table *TableDef) bool {
+	if len(table.PrimaryKey) != 1 {
+		return false
+	}
+	for i := range table.Columns {
+		if table.Columns[i].AutoIncrement {
+			return !strings.EqualFold(table.Columns[i].Name, table.PrimaryKey[0])
+		}
+	}
+	return false
 }
 
 // generatesAutoIncrement reports whether the value given for primary key
