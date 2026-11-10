@@ -47,3 +47,16 @@ func TestMySQLErrorCodesForRepeatedSchemaChanges(t *testing.T) {
 		}
 	}
 }
+
+// phpMyAdmin's status page reads Bytes_received/Bytes_sent and its plugin
+// page information_schema.PLUGINS; its binary log page runs SHOW BINLOG
+// EVENTS, which (with no binary log) returns no rows.
+func TestStatusBytesCounters(t *testing.T) {
+	s := &MySQLServer{}
+	vars := s.statusVariables()
+	for _, name := range []string{"Bytes_received", "Bytes_sent"} {
+		if _, ok := vars[name]; !ok {
+			t.Errorf("status variable %s missing", name)
+		}
+	}
+}

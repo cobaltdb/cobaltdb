@@ -42,7 +42,8 @@ func (r Result) ChangedRows() int64 {
 // Rows represents query results
 type Rows struct {
 	columns   []string
-	declTypes []string // declared types of the result columns, when known
+	declTypes []string       // declared types of the result columns, when known
+	origins   []ColumnOrigin // base-table columns the result columns read (resultColumnOrigins)
 	rows      [][]interface{}
 	pos       int
 	closed    bool

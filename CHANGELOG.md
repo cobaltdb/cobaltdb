@@ -705,6 +705,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **Result columns carried no table metadata.** MySQL sends, for a column
+  read from a table, its database, the table's alias and name, the
+  column's name and its key flags (NOT_NULL, PRI_KEY, UNIQUE_KEY,
+  MULTIPLE_KEY, AUTO_INCREMENT, PART_KEY, NO_DEFAULT_VALUE; columns of an
+  outer-joined table are nullable). CobaltDB sent only names, so
+  phpMyAdmin answered every query with "Current selection does not
+  contain a unique column" and disabled grid editing (DBeaver and JDBC
+  updatable result sets read the same metadata). Flags match MySQL 8.4's
+  for plain, joined and grouped queries.
+- **phpMyAdmin's server pages failed**: `CAST(x AS CHAR CHARACTER SET
+  utf8)` was a parse error (its database list), the status page needs
+  Bytes_received/Bytes_sent (now counted), information_schema.PLUGINS was
+  missing, and SHOW BINLOG EVENTS was a parse error (it returns no rows:
+  there is no binary log).
 - **Dolibarr could not be installed.** Its demo dump declares spatial
   columns (`geopoint point`), a parse error; spatial types (GEOMETRY,
   POINT, LINESTRING, POLYGON, the MULTI* types, GEOMETRYCOLLECTION, with an

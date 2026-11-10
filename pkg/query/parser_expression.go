@@ -1081,6 +1081,20 @@ func (p *Parser) parseCastTarget(expr Expression) (*CastExpr, error) {
 		}
 		p.advance() // consume )
 	}
+	// CHAR CHARACTER SET cs / CHAR CHARSET cs / CHAR ASCII|UNICODE|BINARY:
+	// text is UTF-8 already, so the character set is accepted and ignored
+	// (phpMyAdmin casts names AS CHAR CHARACTER SET utf8).
+	switch {
+	case strings.EqualFold(p.current().Literal, "CHARACTER") && strings.EqualFold(p.peek().Literal, "SET"):
+		p.advance()
+		p.advance()
+		p.advance() // the character set name
+	case isKeywordIdentifier(p.current(), "CHARSET"):
+		p.advance()
+		p.advance()
+	case isKeywordIdentifier(p.current(), "ASCII") || isKeywordIdentifier(p.current(), "UNICODE"):
+		p.advance()
+	}
 
 	return cast, nil
 }

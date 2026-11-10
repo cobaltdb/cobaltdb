@@ -209,6 +209,9 @@ func (db *DB) executeShowInfoQuery(ctx context.Context, stmt *query.ShowInfoStmt
 		return &Rows{columns: []string{"Replica_IO_State", "Source_Host", "Source_User", "Source_Port"}}, nil
 	case "BINARY LOGS":
 		return nil, ErrNoBinaryLogging
+	case "BINLOG EVENTS":
+		// No binary log: no events (MySQL's columns).
+		return &Rows{columns: []string{"Log_name", "Pos", "Event_type", "Server_id", "End_log_pos", "Info"}}, nil
 	case "PRIVILEGES":
 		rows := make([][]interface{}, 0, len(mysqlPrivileges))
 		for _, p := range mysqlPrivileges {
@@ -216,12 +219,11 @@ func (db *DB) executeShowInfoQuery(ctx context.Context, stmt *query.ShowInfoStmt
 		}
 		return &Rows{columns: []string{"Privilege", "Context", "Comment"}, rows: rows}, nil
 	case "PLUGINS":
-		return &Rows{columns: []string{"Name", "Status", "Type", "Library", "License"},
-			rows: [][]interface{}{
-				{"mysql_native_password", "ACTIVE", "AUTHENTICATION", nil, "GPL"},
-				{"caching_sha2_password", "ACTIVE", "AUTHENTICATION", nil, "GPL"},
-				{"InnoDB", "ACTIVE", "STORAGE ENGINE", nil, "GPL"},
-			}}, nil
+		rows := make([][]interface{}, 0, len(catalog.ServerPlugins))
+		for _, pl := range catalog.ServerPlugins {
+			rows = append(rows, []interface{}{pl.Name, "ACTIVE", pl.Type, nil, "GPL"})
+		}
+		return &Rows{columns: []string{"Name", "Status", "Type", "Library", "License"}, rows: rows}, nil
 	case "GRANTS":
 		// Without accounts (the embedded engine) every session may do
 		// everything; servers with authentication answer SHOW GRANTS

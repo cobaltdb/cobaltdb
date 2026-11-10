@@ -1,5 +1,30 @@
 package protocol
 
+import (
+	"net"
+	"sync/atomic"
+)
+
+// countingConn counts the bytes a connection reads and writes, for
+// Bytes_received/Bytes_sent (phpMyAdmin's status page failed without
+// them: Undefined array key "Bytes_received").
+type countingConn struct {
+	net.Conn
+	received, sent *atomic.Int64
+}
+
+func (c *countingConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	c.received.Add(int64(n))
+	return n, err
+}
+
+func (c *countingConn) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	c.sent.Add(int64(n))
+	return n, err
+}
+
 // statusVariables are the server's connection counters for SHOW STATUS
 // (engine.DB.AddStatusSource).
 func (s *MySQLServer) statusVariables() map[string]int64 {
@@ -22,5 +47,7 @@ func (s *MySQLServer) statusVariables() map[string]int64 {
 		"Connections":          s.connections.Load(),
 		"Aborted_connects":     s.abortedConnects.Load(),
 		"Max_used_connections": s.maxUsed.Load(),
+		"Bytes_received":       s.bytesReceived.Load(),
+		"Bytes_sent":           s.bytesSent.Load(),
 	}
 }

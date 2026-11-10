@@ -137,12 +137,26 @@ func (c *Catalog) SetStatusProvider(fn func() [][2]string) {
 	c.statusProvider.Store(fn)
 }
 
+// ServerPlugin is a plugin information_schema.PLUGINS and SHOW PLUGINS list.
+type ServerPlugin struct {
+	Name, Type, TypeVersion, Description string
+}
+
+// ServerPlugins are the "plugins" CobaltDB has: the MySQL authentication
+// methods it speaks and its storage engine (phpMyAdmin's plugin page reads
+// information_schema.PLUGINS).
+var ServerPlugins = []ServerPlugin{
+	{"mysql_native_password", "AUTHENTICATION", "2.1", "Native MySQL authentication"},
+	{"caching_sha2_password", "AUTHENTICATION", "2.1", "Caching sha2 authentication"},
+	{"InnoDB", "STORAGE ENGINE", "80400.0", "CobaltDB storage engine"},
+}
+
 // informationSchemaTableNames lists the information_schema tables served.
 var informationSchemaTableNames = []string{
 	"character_sets", "check_constraints", "collation_character_set_applicability", "collations",
 	"column_statistics", "columns", "engines", "events", "files", "global_status", "global_variables",
 	"key_column_usage", "keywords",
-	"parameters", "partitions", "referential_constraints", "routines",
+	"parameters", "partitions", "plugins", "referential_constraints", "routines",
 	"schemata", "session_status", "session_variables", "statistics",
 	"table_constraints", "tables", "triggers", "views",
 }
@@ -384,6 +398,12 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 				value = fmt.Sprint(v)
 			}
 			add(name, ShowVariableValue(name, value))
+		}
+	case "plugins":
+		rs.columns = []string{"PLUGIN_NAME", "PLUGIN_VERSION", "PLUGIN_STATUS", "PLUGIN_TYPE", "PLUGIN_TYPE_VERSION",
+			"PLUGIN_LIBRARY", "PLUGIN_LIBRARY_VERSION", "PLUGIN_AUTHOR", "PLUGIN_DESCRIPTION", "PLUGIN_LICENSE", "LOAD_OPTION"}
+		for _, pl := range ServerPlugins {
+			add(pl.Name, "1.0", "ACTIVE", pl.Type, pl.TypeVersion, nil, nil, "CobaltDB", pl.Description, "GPL", "FORCE")
 		}
 	case "engines":
 		rs.columns = []string{"ENGINE", "SUPPORT", "COMMENT", "TRANSACTIONS", "XA", "SAVEPOINTS"}

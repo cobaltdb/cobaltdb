@@ -1673,6 +1673,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (signed or UNSIGNED, with the UNSIGNED flag; every value in range) when every value has that form, so the MySQL protocol declares those types (and packs temporal
   values in binary results). COM_FIELD_LIST still widens integer and float
   types to LONGLONG/DOUBLE because sizes are not enforced.
+- Result column metadata: `DB.resultColumnOrigins` (`result_origin.go`)
+  gives result columns that read a base table's column (plain references
+  and `*`) their table, original name and key flags
+  (`Catalog.ColumnKeyInfos`); `MySQLClient.applyColumnOrigins` writes
+  them into column definitions (schema = the session database), text and
+  binary. Outer-joined tables' columns lose NOT NULL.
 - Status variables (`SHOW STATUS`, `information_schema.GLOBAL_STATUS`)
   come from `DB.StatusVariables` (`pkg/engine/status.go`, wired into the
   catalog with `SetStatusProvider`): `Exec` counts each statement, `Query`

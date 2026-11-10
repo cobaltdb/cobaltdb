@@ -2354,6 +2354,14 @@ func (p *Parser) parseShow() (Statement, error) {
 			default:
 				return nil, fmt.Errorf("expected LOGS or LOG STATUS after SHOW BINARY")
 			}
+		case "BINLOG", "RELAYLOG":
+			// SHOW BINLOG|RELAYLOG EVENTS [IN 'log'] [FROM pos] [LIMIT ...]:
+			// there is no binary log (phpMyAdmin's binary log page).
+			if !isKeywordIdentifier(p.current(), "EVENTS") {
+				return nil, fmt.Errorf("expected EVENTS after SHOW %s", varName)
+			}
+			p.advance()
+			upperVar = "BINLOG EVENTS"
 		case "GRANTS":
 			// SHOW GRANTS [FOR user[@host]] is answered by the server, which
 			// knows the accounts; the engine reports full privileges.
@@ -2374,7 +2382,7 @@ func (p *Parser) parseShow() (Statement, error) {
 		}
 		stmt := &ShowInfoStmt{Kind: upperVar}
 		switch upperVar {
-		case "WARNINGS", "ERRORS", "PROCESSLIST", "MASTER STATUS", "REPLICA STATUS", "SLAVE STATUS", "BINARY LOGS", "PRIVILEGES", "PLUGINS":
+		case "WARNINGS", "ERRORS", "PROCESSLIST", "MASTER STATUS", "REPLICA STATUS", "SLAVE STATUS", "BINARY LOGS", "PRIVILEGES", "PLUGINS", "BINLOG EVENTS":
 			// SHOW WARNINGS [LIMIT ...]: there are never any.
 			for p.current().Type != TokenSemicolon && p.current().Type != TokenEOF {
 				p.advance()

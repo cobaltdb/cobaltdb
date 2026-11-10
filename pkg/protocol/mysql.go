@@ -187,14 +187,18 @@ const (
 	mysqlColumnFlagNotNull       uint16 = 0x0001
 	mysqlColumnFlagPriKey        uint16 = 0x0002
 	mysqlColumnFlagUniqueKey     uint16 = 0x0004
+	mysqlColumnFlagMultipleKey   uint16 = 0x0008
 	mysqlColumnFlagBlob          uint16 = 0x0010
 	mysqlColumnFlagUnsigned      uint16 = 0x0020
 	mysqlColumnFlagAutoIncrement uint16 = 0x0200
+	mysqlColumnFlagNoDefault     uint16 = 0x1000
+	mysqlColumnFlagPartKey       uint16 = 0x4000
 )
 
 var ErrMySQLServerClosed = errors.New("mysql server is closed")
 
 type mysqlColumnDefinition struct {
+	schema   string // the database of a column read from a table
 	name     string
 	orgName  string
 	table    string
@@ -247,8 +251,11 @@ type MySQLServer struct {
 	// Status counters (SHOW STATUS; mysql_status.go).
 	connections     atomic.Int64
 	abortedConnects atomic.Int64
-	maxUsed         atomic.Int64
-	removeStatus    func()
+	// bytesReceived and bytesSent count the protocol's traffic
+	// (countingConn), for Bytes_received / Bytes_sent.
+	bytesReceived, bytesSent atomic.Int64
+	maxUsed                  atomic.Int64
+	removeStatus             func()
 }
 
 // MySQLPanicRecovery describes the last recovered client-handler panic.
@@ -663,6 +670,7 @@ func (s *MySQLServer) acceptLoop() {
 
 // handleConnection handles a MySQL client connection
 func (s *MySQLServer) handleConnection(conn net.Conn) {
+	conn = &countingConn{Conn: conn, received: &s.bytesReceived, sent: &s.bytesSent}
 	// Register connection
 	s.mu.Lock()
 	if s.maxConnections <= 0 {
@@ -1666,6 +1674,55 @@ func (c *MySQLClient) buildColumnDefPacket(name string) []byte {
 	return c.buildColumnDefPacketWithDefinition(defaultMySQLColumnDefinition(name))
 }
 
+// columnOriginProvider is a result that knows which base-table columns its
+// columns read (engine.Rows).
+type columnOriginProvider interface {
+	ColumnOrigins() []engine.ColumnOrigin
+}
+
+// applyColumnOrigins gives the columns that read a base table's column
+// MySQL's metadata: the database, the table (its alias and name), the
+// column's own name and its key flags. GUI clients find a row's table and
+// unique key through them (phpMyAdmin's grid editing).
+func (c *MySQLClient) applyColumnOrigins(defs []mysqlColumnDefinition, rows interface{}) {
+	p, ok := rows.(columnOriginProvider)
+	if !ok {
+		return
+	}
+	origins := p.ColumnOrigins()
+	if len(origins) != len(defs) {
+		return
+	}
+	for i, o := range origins {
+		if o.OrgTable == "" {
+			continue
+		}
+		def := &defs[i]
+		def.schema, def.table, def.orgTable, def.orgName = c.database, o.Table, o.OrgTable, o.OrgName
+		if o.NotNull {
+			def.flags |= mysqlColumnFlagNotNull
+		}
+		if o.PrimaryKey {
+			def.flags |= mysqlColumnFlagPriKey
+		}
+		if o.UniqueKey {
+			def.flags |= mysqlColumnFlagUniqueKey
+		}
+		if o.MultipleKey {
+			def.flags |= mysqlColumnFlagMultipleKey
+		}
+		if o.AutoIncrement {
+			def.flags |= mysqlColumnFlagAutoIncrement
+		}
+		if o.PartKey {
+			def.flags |= mysqlColumnFlagPartKey
+		}
+		if o.NoDefault {
+			def.flags |= mysqlColumnFlagNoDefault
+		}
+	}
+}
+
 func defaultMySQLColumnDefinition(name string) mysqlColumnDefinition {
 	return mysqlColumnDefinition{
 		name:     name,
@@ -1725,6 +1782,7 @@ func (c *MySQLClient) buildColumnDefinitionsForRows(columns []string, rows mysql
 		}
 		defs[i] = def
 	}
+	c.applyColumnOrigins(defs, rows)
 	return defs
 }
 
@@ -1830,8 +1888,8 @@ func (c *MySQLClient) buildColumnDefPacketWithDefinition(def mysqlColumnDefiniti
 
 	// catalog (lenenc_str) - "def"
 	pkt = appendLenEncString(pkt, "def")
-	// schema (lenenc_str) - empty
-	pkt = appendLenEncString(pkt, "")
+	// schema (lenenc_str): the database of a column read from a table
+	pkt = appendLenEncString(pkt, sanitizeMySQLMetadataName(def.schema))
 	// table (lenenc_str)
 	pkt = appendLenEncString(pkt, tableName)
 	// org_table (lenenc_str)
@@ -2322,6 +2380,7 @@ func (c *MySQLClient) handleStmtPrepare(sql string) error {
 	rows, err := c.server.db.PrepareColumns(ctx, sql, numParams)
 	if err == nil {
 		columnDefs = c.buildBinaryColumnDefinitions(rows.Columns(), rows.ColumnTypeHints())
+		c.applyColumnOrigins(columnDefs, rows)
 		numColumns = len(columnDefs)
 		if err := rows.Close(); err != nil {
 			return err
@@ -2741,6 +2800,7 @@ func (c *MySQLClient) sendBinaryResultSetFromRows(rows *engine.Rows) error {
 		return c.sendOKPacket(0, 0)
 	}
 	defs := c.buildBinaryColumnDefinitions(columns, rows.ColumnTypeHints())
+	c.applyColumnOrigins(defs, rows)
 	colTypes := columnDefTypes(defs)
 	scales := decimalScales(defs)
 	jsonCols := jsonColumns(defs)
@@ -2782,6 +2842,7 @@ func (c *MySQLClient) openStmtCursor(stmt *preparedStmt, rows *engine.Rows) erro
 	}
 	columns := rows.Columns()
 	defs := c.buildBinaryColumnDefinitions(columns, rows.ColumnTypeHints())
+	c.applyColumnOrigins(defs, rows)
 	colTypes := columnDefTypes(defs)
 	stmt.cursor = &stmtCursor{rows: rows, colTypes: colTypes, scales: decimalScales(defs), jsonCols: jsonColumns(defs),
 		jsonStringCols: rows.JSONStringColumns()}
