@@ -29,6 +29,17 @@ func generatedColumnSQL(col *query.ColumnDef) (string, query.Expression, error) 
 	return text, parsed, nil
 }
 
+// generatedKind is ColumnDef.GeneratedKind for a column definition.
+func generatedKind(col *query.ColumnDef) string {
+	switch {
+	case col.Generated == nil:
+		return ""
+	case col.GeneratedStored:
+		return "STORED"
+	}
+	return "VIRTUAL"
+}
+
 // errGeneratedColumnValue is MySQL's error for a value given to a generated
 // column.
 func errGeneratedColumnValue(column, table string) error {

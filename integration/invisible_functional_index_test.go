@@ -115,7 +115,7 @@ func TestFunctionalIndexes(t *testing.T) {
 	if err := db.QueryRow(ctx, "SHOW CREATE TABLE u").Scan(new(string), &ddl); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(ddl, "UNIQUE KEY `ux_lower` ((LOWER(email)))") || strings.Contains(ddl, "__fidx") {
+	if !strings.Contains(ddl, "UNIQUE KEY `ux_lower` ((lower(`email`)))") || strings.Contains(ddl, "__fidx") {
 		t.Errorf("SHOW CREATE TABLE u:\n%s", ddl)
 	}
 	if _, err := db.Exec(ctx, "ALTER TABLE u DROP COLUMN d"); err == nil || !strings.Contains(err.Error(), "functional index dependency") {

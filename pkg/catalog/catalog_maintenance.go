@@ -352,6 +352,7 @@ func (c *Catalog) Load() error {
 			return fmt.Errorf("load catalog: failed to parse table metadata %s: %w", tableName, err)
 		}
 
+		repairStoredCaseTexts(&tableDef)
 		// Restore DEFAULT and CHECK expressions from persisted strings
 		for i := range tableDef.Columns {
 			if tableDef.Columns[i].Default != "" && tableDef.Columns[i].defaultExpr == nil {
@@ -1005,6 +1006,7 @@ func (c *Catalog) LoadSchema(dir string) error {
 	}
 
 	for name, tableDef := range schema.Tables {
+		repairStoredCaseTexts(tableDef)
 		// Restore DEFAULT and CHECK expressions from persisted strings
 		for i := range tableDef.Columns {
 			if tableDef.Columns[i].Default != "" && tableDef.Columns[i].defaultExpr == nil {
@@ -1644,6 +1646,7 @@ func (c *Catalog) ReferencedPages() ([]uint32, error) {
 func parseStoredExpression(text string, cols []ColumnDef) (query.Expression, error) {
 	parsed, err := query.ParseExpression(text)
 	if err == nil {
+		repairSimpleCase(parsed)
 		return parsed, nil
 	}
 	repaired := text
@@ -1664,6 +1667,7 @@ func parseStoredExpression(text string, cols []ColumnDef) (query.Expression, err
 		return nil, err
 	}
 	if parsed, err2 := query.ParseExpression(repaired); err2 == nil {
+		repairSimpleCase(parsed)
 		return parsed, nil
 	}
 	return nil, err

@@ -171,7 +171,7 @@ func keyPartsSQL(t *TableDef, cols, options []string) string {
 	for i, name := range cols {
 		parts[i] = mysqlQuote(name)
 		if idx := t.GetColumnIndex(name); idx >= 0 && t.Columns[idx].Hidden {
-			parts[i] = "(" + t.Columns[idx].Generated + ")"
+			parts[i] = "(" + mysqlGeneratedText(t.Columns[idx].Generated) + ")"
 		}
 		if i < len(options) {
 			parts[i] += options[i] // "(10)", " DESC"

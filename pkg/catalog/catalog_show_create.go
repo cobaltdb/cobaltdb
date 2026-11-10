@@ -158,7 +158,11 @@ func (c *Catalog) MySQLCreateTable(name string) (string, error) {
 		line := "  " + mysqlQuote(col.Name) + " " + mysqlColumnTypeText(col)
 		line += columnCollationSQL(t, &col)
 		if col.Generated != "" {
-			line += " GENERATED ALWAYS AS (" + mysqlExprText(col.Generated) + ") STORED"
+			kind := col.GeneratedKind
+			if kind == "" {
+				kind = "STORED"
+			}
+			line += " GENERATED ALWAYS AS (" + mysqlGeneratedText(col.Generated) + ") " + kind
 		}
 		if col.NotNull || col.PrimaryKey || containsFold(t.PrimaryKey, col.Name) {
 			line += " NOT NULL"

@@ -151,9 +151,13 @@ type ColumnDef struct {
 	OnUpdate      string           `json:"on_update,omitempty"`  // ON UPDATE expression as SQL text (persisted)
 	onUpdateExpr  query.Expression `json:"-"`                    // Parsed ON UPDATE expression (not persisted)
 	Generated     string           `json:"generated,omitempty"`  // generated column expression as SQL text (persisted)
-	generatedExpr query.Expression `json:"-"`                    // Parsed generated column expression (not persisted)
-	sourceTbl     string           `json:"-"`                    // Source table name for JOIN column disambiguation
-	Collation     string           `json:"collation,omitempty"`  // Optional column collation name
+	// GeneratedKind is "VIRTUAL" or "STORED" as declared (display only:
+	// every generated column is stored); "" for columns made before it
+	// was kept, shown as STORED.
+	GeneratedKind string           `json:"generated_kind,omitempty"`
+	generatedExpr query.Expression `json:"-"`                   // Parsed generated column expression (not persisted)
+	sourceTbl     string           `json:"-"`                   // Source table name for JOIN column disambiguation
+	Collation     string           `json:"collation,omitempty"` // Optional column collation name
 	// ExplicitCollation marks a collation the column declared (COLLATE),
 	// not one taken from its table: SHOW CREATE TABLE writes it with its
 	// CHARACTER SET, as MySQL 8 does. Unset for columns of older tables.
@@ -3456,7 +3460,7 @@ func exprToSQL(expr query.Expression) string {
 			sb.WriteString(" " + exprToSQL(e.Expr))
 		}
 		for _, w := range e.Whens {
-			sb.WriteString(" WHEN " + exprToSQL(w.Condition) + " THEN " + exprToSQL(w.Result))
+			sb.WriteString(" WHEN " + exprToSQL(simpleCaseValue(e, w.Condition)) + " THEN " + exprToSQL(w.Result))
 		}
 		if e.Else != nil {
 			sb.WriteString(" ELSE " + exprToSQL(e.Else))

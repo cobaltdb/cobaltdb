@@ -756,8 +756,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   key part options such as `(10)` and ` DESC`, `IndexDef.ColumnOptions`,
   are display-only: whole values are indexed ascending), `AUTO_INCREMENT=n`,
   constraints; implicit UNSIGNED/ENUM
-  checks are left out via `declaredCheck`; CHECK and generated
-  expressions are written with backquoted column names, `mysqlExprText`,
+  checks are left out via `declaredCheck`; CHECK expressions are written
+  with backquoted column names, `mysqlExprText`, generated columns and
+  functional key parts in MySQL's canonical form (`mysqlGeneratedText`,
+  `catalog_mysql_canonical_expr.go`; unknown shapes fall back to
+  `mysqlExprText`) with their declared VIRTUAL/STORED,
   BIT defaults as b'...', `mysqlBitDefault`), and the text must stay
   loadable by both MySQL and CobaltDB. A view answers SHOW CREATE TABLE
   with MySQL's view columns (`MySQLCreateView`). `DB.TableSchema` (CLI,

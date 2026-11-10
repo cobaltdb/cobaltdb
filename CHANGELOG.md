@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Simple CASE in stored expressions.** `CASE a WHEN 1 THEN ...` in a
+  generated column or CHECK was stored as `CASE a WHEN (a = 1) ...`, which
+  reads `a = (a = 1)`: generated values took the ELSE branch for every
+  value but the first, and such CHECKs were not enforced. It is stored as
+  written now, and texts stored before are repaired on open
+  (`repairStoredCaseTexts`); generated columns already filled keep their
+  values until the row is updated.
+- **Generated and functional-index expressions in MySQL's form.** SHOW
+  CREATE TABLE writes them as MySQL 8.4 does (`mysqlCanonicalExpr`: lower
+  case functions and keywords, every operation parenthesized,
+  `_utf8mb4'...'` strings, `->>` as `json_unquote(json_extract(...))`),
+  and generated columns as declared VIRTUAL (MySQL's default) or STORED
+  (`ColumnDef.GeneratedKind`; all are stored by the engine). The schemas
+  of 30 applications now give SHOW CREATE TABLE text identical to MySQL's.
+
 - **`mysqldump --single-transaction` works in multi-database mode.** It
   starts its snapshot transaction before selecting the database, and USE
   refused to leave a database while a transaction was open. A transaction

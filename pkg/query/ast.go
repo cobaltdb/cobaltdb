@@ -875,6 +875,10 @@ type ColumnDef struct {
 	// [GENERATED ALWAYS] AS (expr) [VIRTUAL | STORED]; both kinds are
 	// stored.
 	Generated Expression
+	// GeneratedStored is set for AS (expr) STORED (or PERSISTENT); MySQL's
+	// default is VIRTUAL. Every generated column is stored by the engine,
+	// so this only decides what SHOW CREATE TABLE prints.
+	GeneratedStored bool
 }
 
 // ForeignKeyDef represents a foreign key constraint

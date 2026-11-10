@@ -221,6 +221,7 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 		if col.Hidden {
 			tableDef.Columns[i].Type = hiddenColumnType
 		}
+		tableDef.Columns[i].GeneratedKind = generatedKind(col)
 		if tableDef.Columns[i].Generated, tableDef.Columns[i].generatedExpr, err = generatedColumnSQL(col); err != nil {
 			return err
 		}
@@ -1397,6 +1398,7 @@ func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) (err error) {
 			return gerr
 		}
 		newCol.Generated, newCol.generatedExpr = gen, genExpr
+		newCol.GeneratedKind = generatedKind(&stmt.Column)
 	}
 	newCol.Collation = normalizeCollation(newCol.Collation)
 	if newCol.Collation == "" && table.Collation != "" && columnTakesCollation(&newCol) {

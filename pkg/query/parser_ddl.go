@@ -949,6 +949,7 @@ func (p *Parser) parseColumnDef() (*ColumnDef, error) {
 			}
 			col.Generated = expr
 			if isKeywordIdentifier(p.current(), "VIRTUAL") || isKeywordIdentifier(p.current(), "STORED") || isKeywordIdentifier(p.current(), "PERSISTENT") {
+				col.GeneratedStored = !isKeywordIdentifier(p.current(), "VIRTUAL")
 				p.advance()
 			}
 			continue
