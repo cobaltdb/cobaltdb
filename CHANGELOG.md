@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **DOUBLE values of 1e15 and more convert to text in MySQL's exponent
+  form.** Results, `CONCAT`, `CAST AS CHAR`, JSON values and string keys
+  wrote every digit (`100000000000000000000`); MySQL writes the shortest
+  digits that read back the same double in scientific notation from 1e15
+  up (`1e20`, `1.8446744073709552e19`), and JSON doubles below that with
+  `.0` (`[100.0]`). `query.MySQLDoubleText`/`MySQLJSONDoubleText` are
+  shared by the protocol, `ValueToStringKey`, the JSON writer and stored
+  JSON normalization. An integer literal past BIGINT is a DECIMAL in MySQL
+  and keeps its digits (`query.BigIntegerLiteral`: a DECIMAL(n,0) result
+  hint, DECIMAL text in string functions, digits in JSON_ARRAY/OBJECT).
+
 - **Correlated EXISTS runs as a semi-join.** `WHERE EXISTS (SELECT ...
   FROM s WHERE s.id = t.s_id AND <conditions on s>)` ran the subquery once
   per outer row (Snipe-IT's ready-to-deploy asset scope: 59 ms over 2,600

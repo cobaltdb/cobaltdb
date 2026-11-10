@@ -2048,7 +2048,7 @@ func valueToWireString(v interface{}) string {
 	case int:
 		return strconv.Itoa(val)
 	case float64:
-		return strconv.FormatFloat(val, 'f', -1, 64)
+		return query.MySQLDoubleText(val)
 	case bool:
 		if val {
 			return "1"

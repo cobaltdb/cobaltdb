@@ -587,6 +587,9 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 		if strings.ContainsAny(raw, "eE") {
 			return 0, scaleUnknown
 		}
+		if query.BigIntegerLiteral(raw) {
+			return 0, scaleDecimal // DECIMAL(n,0), as MySQL reads it
+		}
 		if i := strings.IndexByte(raw, '.'); i >= 0 {
 			return len(raw) - i - 1, scaleDecimal
 		}

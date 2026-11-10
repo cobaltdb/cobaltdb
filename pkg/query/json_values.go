@@ -2,6 +2,7 @@ package query
 
 import (
 	"encoding/json"
+	"math"
 	"strings"
 )
 
@@ -68,6 +69,16 @@ func embedJSONArguments(name string, exprs []Expression, args []interface{}, ev 
 	}
 	for i := first; i < len(args) && i < len(exprs); i += step {
 		args[i] = JSONArgument(exprs[i], args[i], ev)
+		// A double from 1e15 up is written in MySQL's exponent form
+		// (JSON_ARRAY(1e20) is [1e20]); json.Marshal wrote every digit.
+		// An integer literal past BIGINT is a DECIMAL and keeps its digits.
+		if f, ok := args[i].(float64); ok && !math.IsInf(f, 0) && !math.IsNaN(f) && math.Abs(f) >= 1e15 {
+			if n, isLit := exprs[i].(*NumberLiteral); isLit && BigIntegerLiteral(n.Raw) {
+				args[i] = JSONText(n.Raw)
+			} else {
+				args[i] = JSONText(MySQLDoubleText(f))
+			}
+		}
 	}
 }
 

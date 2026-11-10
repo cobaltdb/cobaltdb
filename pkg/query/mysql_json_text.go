@@ -23,7 +23,10 @@ func WriteMySQLJSON(buf *bytes.Buffer, v interface{}, depth int) bool {
 	case json.Number:
 		buf.WriteString(string(x))
 	case float64:
-		buf.WriteString(strconv.FormatFloat(x, 'g', -1, 64))
+		// Decoded JSON numbers are float64 whether written as integers
+		// or not (doubles keep ".0" in their stored text, a json.Number):
+		// no ".0" here, only MySQL's exponent form (1e20).
+		buf.WriteString(MySQLDoubleText(x))
 	case int64:
 		buf.WriteString(strconv.FormatInt(x, 10))
 	case int:

@@ -241,7 +241,7 @@ func ValueToStringKey(v interface{}) string {
 	case int:
 		return strconv.Itoa(val)
 	case float64:
-		return strconv.FormatFloat(val, 'f', -1, 64)
+		return query.MySQLDoubleText(val) // 1e20, as MySQL converts it
 	case bool:
 		// MySQL's TRUE is 1: CONCAT(1=1) is '1'.
 		if val {

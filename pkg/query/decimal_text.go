@@ -23,6 +23,9 @@ func decimalScaleOf(e Expression, ev Evaluator) (int, bool) {
 	switch x := e.(type) {
 	case *NumberLiteral:
 		raw := x.Raw
+		if BigIntegerLiteral(raw) {
+			return 0, true // DECIMAL(n,0) in MySQL
+		}
 		dot := strings.IndexByte(raw, '.')
 		if dot < 0 || strings.ContainsAny(raw, "eExX") {
 			return 0, false
@@ -121,4 +124,21 @@ func textOfDecimalArguments(name string, exprs []Expression, args []interface{},
 func isIntegerLiteral(e Expression) bool {
 	n, ok := e.(*NumberLiteral)
 	return ok && n.Raw != "" && !strings.ContainsAny(n.Raw, ".eExX")
+}
+
+// BigIntegerLiteral reports an integer literal too large for BIGINT, which
+// MySQL reads as a DECIMAL (SELECT 100000000000000000000 prints its digits,
+// not 1e20). The engine holds its value as a float64.
+func BigIntegerLiteral(raw string) bool {
+	digits := strings.TrimPrefix(raw, "-")
+	if digits == "" {
+		return false
+	}
+	for i := 0; i < len(digits); i++ {
+		if digits[i] < '0' || digits[i] > '9' {
+			return false
+		}
+	}
+	_, err := strconv.ParseInt(raw, 10, 64)
+	return err != nil
 }

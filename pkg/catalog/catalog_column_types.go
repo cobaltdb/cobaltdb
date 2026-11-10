@@ -183,11 +183,7 @@ func normalizeJSONNumbers(v interface{}) interface{} {
 		if err != nil || math.IsInf(f, 0) {
 			return x
 		}
-		out := strings.Replace(strconv.FormatFloat(f, 'g', -1, 64), "e+", "e", 1)
-		if !strings.ContainsAny(out, ".e") {
-			out += ".0"
-		}
-		return json.Number(out)
+		return json.Number(query.MySQLJSONDoubleText(f))
 	case []interface{}:
 		for i := range x {
 			x[i] = normalizeJSONNumbers(x[i])
