@@ -1,0 +1,219 @@
+package catalog
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
+)
+
+// Zero dates. MySQL stores '0000-00-00' and '0000-00-00 00:00:00' (and
+// dates with a zero month or day) without strict mode, and its date
+// functions read their parts: YEAR, MONTH and DAY give 0, DATE() gives
+// '0000-00-00', DATE_FORMAT writes the numeric specifiers ('%Y,%m,%e' is
+// '0000,00,0', Leantime's milestone timeline) and is NULL for those that
+// need a calendar (%W, %b, %j, ...), UNIX_TIMESTAMP gives 0. time.Time
+// cannot hold such a date, so parseFlexibleTime refuses it and every one
+// of these returned NULL. WordPress keeps post_date_gmt '0000-00-00
+// 00:00:00' for drafts.
+
+// zeroDate is a date with a zero year, month or day.
+type zeroDate struct {
+	year, month, day, hour, minute, second int
+	frac                                   string // fraction digits, if any
+}
+
+// parseZeroDate reads 'YYYY-MM-DD[ hh:mm:ss[.f]]' whose month or day is
+// zero; other values report false (parseFlexibleTime reads them).
+func parseZeroDate(v interface{}) (zeroDate, bool) {
+	if v == nil {
+		return zeroDate{}, false
+	}
+	s := strings.TrimSpace(ValueToStringKey(v))
+	if len(s) < 10 || s[4] != '-' || s[7] != '-' {
+		return zeroDate{}, false
+	}
+	num := func(t string) (int, bool) {
+		n, err := strconv.Atoi(t)
+		return n, err == nil && n >= 0
+	}
+	var z zeroDate
+	var ok1, ok2, ok3 bool
+	z.year, ok1 = num(s[0:4])
+	z.month, ok2 = num(s[5:7])
+	z.day, ok3 = num(s[8:10])
+	if !ok1 || !ok2 || !ok3 || z.month > 12 || z.day > 31 || (z.month != 0 && z.day != 0) {
+		return zeroDate{}, false
+	}
+	rest := strings.TrimSpace(s[10:])
+	rest = strings.TrimPrefix(rest, "T")
+	if rest != "" {
+		clock, frac, _ := strings.Cut(rest, ".")
+		parts := strings.Split(clock, ":")
+		if len(parts) != 3 {
+			return zeroDate{}, false
+		}
+		var okh, okm, oks bool
+		z.hour, okh = num(parts[0])
+		z.minute, okm = num(parts[1])
+		z.second, oks = num(parts[2])
+		if !okh || !okm || !oks {
+			return zeroDate{}, false
+		}
+		z.frac = frac
+	}
+	return z, true
+}
+
+// zeroDateField answers YEAR/MONTH/DAY/DAYOFMONTH of a zero date; the
+// other date parts of one are NULL.
+func zeroDateField(name string, v interface{}) (interface{}, bool) {
+	z, ok := parseZeroDate(v)
+	if !ok {
+		return nil, false
+	}
+	switch name {
+	case "YEAR":
+		return int64(z.year), true
+	case "MONTH":
+		return int64(z.month), true
+	case "DAY", "DAYOFMONTH":
+		return int64(z.day), true
+	case "HOUR":
+		return int64(z.hour), true
+	case "MINUTE":
+		return int64(z.minute), true
+	case "SECOND":
+		return int64(z.second), true
+	}
+	return nil, true
+}
+
+// formatZeroDate writes DATE_FORMAT of a zero date: numeric specifiers
+// with their zero parts, NULL when the format needs a calendar.
+func formatZeroDate(format string, z zeroDate) interface{} {
+	var b strings.Builder
+	for i := 0; i < len(format); i++ {
+		c := format[i]
+		if c != '%' || i+1 >= len(format) {
+			b.WriteByte(c)
+			continue
+		}
+		i++
+		h12 := z.hour % 12
+		if h12 == 0 {
+			h12 = 12
+		}
+		switch format[i] {
+		case 'Y':
+			fmt.Fprintf(&b, "%04d", z.year)
+		case 'y':
+			fmt.Fprintf(&b, "%02d", z.year%100)
+		case 'm':
+			fmt.Fprintf(&b, "%02d", z.month)
+		case 'c':
+			fmt.Fprintf(&b, "%d", z.month)
+		case 'd':
+			fmt.Fprintf(&b, "%02d", z.day)
+		case 'e':
+			fmt.Fprintf(&b, "%d", z.day)
+		case 'H':
+			fmt.Fprintf(&b, "%02d", z.hour)
+		case 'k':
+			fmt.Fprintf(&b, "%d", z.hour)
+		case 'h', 'I':
+			fmt.Fprintf(&b, "%02d", h12)
+		case 'l':
+			fmt.Fprintf(&b, "%d", h12)
+		case 'i':
+			fmt.Fprintf(&b, "%02d", z.minute)
+		case 's', 'S':
+			fmt.Fprintf(&b, "%02d", z.second)
+		case 'f':
+			b.WriteString((z.frac + "000000")[:6])
+		case 'p':
+			if z.hour < 12 {
+				b.WriteString("AM")
+			} else {
+				b.WriteString("PM")
+			}
+		case 'T':
+			fmt.Fprintf(&b, "%02d:%02d:%02d", z.hour, z.minute, z.second)
+		case 'r':
+			ampm := "AM"
+			if z.hour >= 12 {
+				ampm = "PM"
+			}
+			fmt.Fprintf(&b, "%02d:%02d:%02d %s", h12, z.minute, z.second, ampm)
+		case '%':
+			b.WriteByte('%')
+		case 'a', 'b', 'D', 'j', 'M', 'U', 'u', 'V', 'v', 'W', 'w', 'X', 'x':
+			return nil // needs a real calendar date
+		default:
+			b.WriteByte(format[i])
+		}
+	}
+	return b.String()
+}
+
+// TemporalNumber converts the value of a DATE, DATETIME, TIMESTAMP or
+// TIME column to the number MySQL uses in arithmetic
+// (query.TemporalNumberEvaluator): '2024-03-05' is 20240305,
+// '2024-03-05 10:11:12' is 20240305101112, '10:11:12' is 101112; a
+// fraction is kept ('...12.5' is 20240305101112.5). Date-shaped strings
+// that are not such columns keep their leading number.
+func (ctx *EvalContext) TemporalNumber(e query.Expression, v interface{}) (interface{}, bool) {
+	var s string
+	switch x := v.(type) {
+	case string:
+		s = x
+	case StringBox:
+		s = x.String()
+	default:
+		return v, false
+	}
+	var col *ColumnDef
+	switch x := e.(type) {
+	case *query.Identifier:
+		col = ctx.columnNamed("", x.Name)
+	case *query.QualifiedIdentifier:
+		col = ctx.columnNamed(x.Table, x.Column)
+	}
+	if col == nil || col.SQLType == "" {
+		return v, false
+	}
+	base := strings.ToUpper(strings.TrimSpace(col.SQLType))
+	if i := strings.IndexAny(base, "( "); i >= 0 {
+		base = base[:i]
+	}
+	switch base {
+	case "DATE", "DATETIME", "TIMESTAMP", "TIME":
+	default:
+		return v, false
+	}
+	whole, frac, _ := strings.Cut(strings.TrimSpace(s), ".")
+	digits := strings.Map(func(r rune) rune {
+		if r >= '0' && r <= '9' {
+			return r
+		}
+		if r == '-' && base == "TIME" {
+			return r
+		}
+		return -1
+	}, whole)
+	if digits == "" {
+		return v, false
+	}
+	if frac != "" {
+		if f, err := strconv.ParseFloat(digits+"."+frac, 64); err == nil {
+			return f, true
+		}
+		return v, false
+	}
+	n, err := strconv.ParseInt(digits, 10, 64)
+	if err != nil {
+		return v, false
+	}
+	return n, true
+}

@@ -406,6 +406,11 @@ var mysqlCompatHandlers = map[string]functionHandler{
 	"UNIX_TIMESTAMP": func(args []interface{}) (interface{}, error) {
 		t, ok := mysqlCompatDateArg(args)
 		if !ok {
+			if len(args) > 0 {
+				if _, isZero := parseZeroDate(args[0]); isZero {
+					return int64(0), nil // UNIX_TIMESTAMP('0000-00-00') is 0
+				}
+			}
 			return nil, nil
 		}
 		if len(args) > 0 {
@@ -438,6 +443,9 @@ var mysqlCompatHandlers = map[string]functionHandler{
 		}
 		t, ok := parseFlexibleTime(ValueToStringKey(args[0]))
 		if !ok {
+			if z, isZero := parseZeroDate(args[0]); isZero {
+				return formatZeroDate(ValueToStringKey(args[1]), z), nil
+			}
 			return nil, nil
 		}
 		return applyMySQLDateFormat(ValueToStringKey(args[1]), t), nil

@@ -1329,6 +1329,47 @@ func addHiddenGroupOrderByExprs(orderBy []*query.OrderByExpr, selectCols []selec
 	return selectCols, added
 }
 
+// addHiddenWindowGroupColumns adds the grouped columns a window function
+// reads (PARTITION BY / ORDER BY / argument) that the SELECT list leaves
+// out as hidden group columns named after the column, which is how the
+// window evaluation finds them (evalWindowExprOnRow scans selectCols by
+// name).
+func addHiddenWindowGroupColumns(refs []*query.OrderByExpr, selectCols []selectColInfo) ([]selectColInfo, int) {
+	added := 0
+	for _, ref := range refs {
+		if ref == nil {
+			continue
+		}
+		var name string
+		switch e := ref.Expr.(type) {
+		case *query.Identifier:
+			name = e.Name
+		case *query.QualifiedIdentifier:
+			name = e.Column
+		default:
+			continue
+		}
+		found := false
+		for _, ci := range selectCols {
+			if strings.EqualFold(ci.name, name) {
+				found = true
+				break
+			}
+		}
+		if found {
+			continue
+		}
+		selectCols = append(selectCols, selectColInfo{
+			name:           name,
+			index:          -1,
+			hasEmbeddedAgg: true,
+			originalExpr:   ref.Expr,
+		})
+		added++
+	}
+	return selectCols, added
+}
+
 func addHiddenOrderByCols(orderBy []*query.OrderByExpr, selectCols []selectColInfo, table *TableDef) ([]selectColInfo, int) {
 	if len(orderBy) == 0 || table == nil {
 		return selectCols, 0
@@ -1633,6 +1674,18 @@ func collectAggregatesFromExpr(expr query.Expression, result *[]*query.FunctionC
 	case *query.LikeExpr:
 		collectAggregatesFromExpr(e.Expr, result)
 		collectAggregatesFromExpr(e.Pattern, result)
+	case *query.CastExpr:
+		// CAST(SUM(hours) AS DECIMAL(10,2)) (Leantime's timesheet totals)
+		// is an aggregate query; the SUM was evaluated as a scalar
+		// function ("unknown function: SUM").
+		collectAggregatesFromExpr(e.Expr, result)
+	case *query.IntervalExpr:
+		collectAggregatesFromExpr(e.Value, result)
+	case *query.JSONPathExpr:
+		collectAggregatesFromExpr(e.Column, result)
+	case *query.JSONContainsExpr:
+		collectAggregatesFromExpr(e.Column, result)
+		collectAggregatesFromExpr(e.Value, result)
 	}
 }
 
@@ -1823,6 +1876,10 @@ func resolveAggregateInExpr(expr query.Expression, selectCols []selectColInfo, r
 		}
 	case *query.UserVarAssign:
 		return &query.UserVarAssign{Name: e.Name, Value: resolveAggregateInExpr(e.Value, selectCols, row), Store: e.Store}
+	case *query.CastExpr:
+		cast := *e // ORDER BY / HAVING CAST(SUM(x) AS SIGNED)
+		cast.Expr = resolveAggregateInExpr(e.Expr, selectCols, row)
+		return &cast
 	default:
 		return e
 	}

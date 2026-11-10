@@ -1430,11 +1430,16 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 		// Aggregates read by window functions (OVER (ORDER BY SUM(x))) but
 		// absent from the SELECT list are computed as hidden group columns.
 		augSelectCols, hiddenWindowCount := addHiddenOrderByAggregates(windowAggregateRefs(augSelectCols), augSelectCols, mainTableRef)
-		hiddenOrderExprCount := 0
+		hiddenOrderExprCount, hiddenWindowExprCount := 0, 0
 		if len(stmt.GroupBy) > 0 {
 			augSelectCols, hiddenOrderExprCount = addHiddenGroupOrderByExprs(stmt.OrderBy, augSelectCols)
+			// Grouped columns a window reads but the SELECT list leaves out
+			// (SUM(h) OVER (ORDER BY id) ... GROUP BY t, h, id) are hidden
+			// group columns too; the window read them as NULL, so every row
+			// was a peer and got the partition total.
+			augSelectCols, hiddenWindowExprCount = addHiddenWindowGroupColumns(windowAggregateRefs(augSelectCols), augSelectCols)
 		}
-		hiddenCount := hiddenHavingCount + hiddenOrderByCount + hiddenWindowCount + hiddenOrderExprCount
+		hiddenCount := hiddenHavingCount + hiddenOrderByCount + hiddenWindowCount + hiddenOrderExprCount + hiddenWindowExprCount
 		groupedWindows := false
 		for _, ci := range augSelectCols {
 			if ci.isWindow || len(ci.embeddedWindows) > 0 {
@@ -2785,6 +2790,14 @@ func resolveOuterRefsInExpr(expr query.Expression, outerRow []interface{}, outer
 	case *query.UserVarAssign:
 		if v := resolveOuterRefsInExpr(e.Value, outerRow, outerColumns, innerTables); v != e.Value {
 			return &query.UserVarAssign{Name: e.Name, Value: v, Store: e.Store}
+		}
+		return e
+	case *query.CastExpr:
+		// CAST(o.col AS CHAR) in a correlated subquery reads the outer row.
+		if inner := resolveOuterRefsInExpr(e.Expr, outerRow, outerColumns, innerTables); inner != e.Expr {
+			cast := *e
+			cast.Expr = inner
+			return &cast
 		}
 		return e
 	default:

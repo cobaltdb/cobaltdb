@@ -1181,10 +1181,13 @@ func (c *Catalog) resolveJoinTable(join *query.JoinClause, args []interface{}) (
 	// Check if join table is a derived table (subquery or UNION)
 	if join.Table.Subquery != nil || join.Table.SubqueryStmt != nil {
 		subCols, subRows, err := c.executeDerivedTable(join.Table, args)
-		if err == nil {
-			joinTableCols = columnsWithCollations(subCols, c.refCollations(join.Table))
-			joinRows = subRows
+		if err != nil {
+			// Its own error: falling through to a table lookup of the
+			// alias reported a bare "table not found".
+			return nil, nil, fmt.Errorf("error in derived table '%s': %w", join.Table.Alias, err)
 		}
+		joinTableCols = columnsWithCollations(subCols, c.refCollations(join.Table))
+		joinRows = subRows
 	}
 
 	// Check if join table is a CTE result (per-query overlay first)

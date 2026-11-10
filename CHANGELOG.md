@@ -9,6 +9,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Aggregates inside CAST; derived table errors; grouped windows; zero
+  dates.** Found with Leantime 3:
+  - `CAST(SUM(hours) AS DECIMAL(10,2))` made no aggregate query (the
+    aggregate collector did not descend into CAST, interval, JSON path or
+    JSON_CONTAINS nodes), failing with "unknown function: SUM"; ORDER BY
+    and HAVING with `CAST(SUM(x) ...)` and correlated subqueries with
+    `CAST(outer.col ...)` resolve through CAST too.
+  - A derived table that failed inside a JOIN reported a bare "table not
+    found" (`resolveJoinTable` swallowed its error); it now reports
+    "error in derived table 'a': ...".
+  - Grouped columns a window function reads but the SELECT list leaves out
+    are hidden group columns (`addHiddenWindowGroupColumns`): `SUM(h) OVER
+    (ORDER BY id) ... GROUP BY t, h, id` gave every row the partition
+    total, and a window inside an expression of a grouped query was NULL.
+  - Zero dates ('0000-00-00 00:00:00'): YEAR/MONTH/DAY are 0, DATE() is
+    '0000-00-00', DATE_FORMAT writes numeric specifiers and is NULL for
+    calendar ones, UNIX_TIMESTAMP is 0 (`catalog_zero_date.go`); all were
+    NULL. A DATE/DATETIME/TIMESTAMP/TIME column in arithmetic is its number
+    (`d + 0` is 20240305101112, `query.TemporalNumberEvaluator`); it failed
+    with "cannot add non-numeric values".
+
 - **Reserved words qualify names before a period.** MySQL reads a word
   right before `.` as a qualifier even when it is reserved: EspoCRM writes
   `case.id` and `call.id` for its `case` and `call` tables, which failed

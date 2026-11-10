@@ -1209,12 +1209,52 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	if ee, ok := ev.(EnumEvaluator); ok {
 		left, right = numericEnumOperands(ee, e.Operator, e.Left, e.Right, left, right)
 	}
+	if te, ok := ev.(TemporalNumberEvaluator); ok && isArithmeticOperator(e.Operator) {
+		// A DATE/DATETIME/TIME column in arithmetic is its number
+		// (d + 0 is 20240305101112), as in MySQL.
+		if isTextValue(left) {
+			if v, ok := te.TemporalNumber(e.Left, left); ok {
+				left = v
+			}
+		}
+		if isTextValue(right) {
+			if v, ok := te.TemporalNumber(e.Right, right); ok {
+				right = v
+			}
+		}
+	}
 	if isCollatedComparison(e.Operator) {
 		if ce, ok := ev.(CollationEvaluator); ok && ce.ComparisonFolds(e.Left, e.Right) {
 			left, right = ce.FoldForComparison(left), ce.FoldForComparison(right)
 		}
 	}
 	return ev.EvalBinaryExpr(left, right, e.Operator)
+}
+
+// TemporalNumberEvaluator converts the value of a DATE, DATETIME,
+// TIMESTAMP or TIME column reference to the number MySQL uses in
+// arithmetic (YYYYMMDD, YYYYMMDDhhmmss[.ffffff], hhmmss).
+type TemporalNumberEvaluator interface {
+	TemporalNumber(e Expression, v interface{}) (interface{}, bool)
+}
+
+// isTextValue reports a string value (string, or a boxed string with a
+// String method).
+func isTextValue(v interface{}) bool {
+	switch v.(type) {
+	case string, fmt.Stringer:
+		return true
+	}
+	return false
+}
+
+// isArithmeticOperator reports + - * / %, DIV is a function.
+func isArithmeticOperator(op TokenType) bool {
+	switch op {
+	case TokenPlus, TokenMinus, TokenStar, TokenSlash, TokenPercent:
+		return true
+	}
+	return false
 }
 
 // EnumEvaluator converts the value of an ENUM column reference to its

@@ -559,7 +559,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   as the smallest value; NULLS FIRST/LAST override it). An ORDER BY
   <indexed text column> ASC walk therefore needs a column without NULLs
   (NOT NULL, or an index with an entry per row).
-- **Window functions over groups** — grouped queries (single table and
+- **Window functions over groups** — grouped columns a window reads but the
+  SELECT list omits are hidden group columns named after the column
+  (`addHiddenWindowGroupColumns`). Grouped queries (single table and
   joins) compute their windows over all groups, then ORDER BY, DISTINCT,
   OFFSET and LIMIT (`groupedWindows` in `selectLockedInternal` defers
   `applyGroupByPostProcessing`); aggregates read only by windows are
@@ -1106,7 +1108,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   read in MySQL's input forms and stored canonically, impossible ones
   refused with 1292 (`normalizeTemporalValue`,
   `catalog_temporal_write.go`, through `declaredLimits.temporal`; zero
-  dates are accepted; `normalizeDatetimeText` rounds fractions to the
+  dates are accepted and date functions read their parts,
+  `catalog_zero_date.go`; `normalizeDatetimeText` rounds fractions to the
   precision; YEAR maps two-digit years, `yearColumnValue`); a string
   date compares equal to the midnight date-time (`padDateAgainstDatetime`
   in `compareValues`), and index lookups and range bounds on such columns

@@ -162,10 +162,10 @@ var scalarFunctionHandlers = map[string]functionHandler{
 		// Julian day 2440587.5 is the unix epoch.
 		return float64(t.UnixNano())/float64(24*time.Hour) + 2440587.5, nil
 	},
-	"YEAR":       dateFieldFunc(func(t time.Time) int64 { return int64(t.Year()) }),
-	"MONTH":      dateFieldFunc(func(t time.Time) int64 { return int64(t.Month()) }),
-	"DAY":        dateFieldFunc(func(t time.Time) int64 { return int64(t.Day()) }),
-	"DAYOFMONTH": dateFieldFunc(func(t time.Time) int64 { return int64(t.Day()) }),
+	"YEAR":       dateFieldFunc(func(t time.Time) int64 { return int64(t.Year()) }, "YEAR"),
+	"MONTH":      dateFieldFunc(func(t time.Time) int64 { return int64(t.Month()) }, "MONTH"),
+	"DAY":        dateFieldFunc(func(t time.Time) int64 { return int64(t.Day()) }, "DAY"),
+	"DAYOFMONTH": dateFieldFunc(func(t time.Time) int64 { return int64(t.Day()) }, "DAY"),
 	"HOUR":       timeFieldFunc(time.Hour, 0, func(t time.Time) int64 { return int64(t.Hour()) }),
 	"MINUTE":     timeFieldFunc(time.Minute, 60, func(t time.Time) int64 { return int64(t.Minute()) }),
 	"SECOND":     timeFieldFunc(time.Second, 60, func(t time.Time) int64 { return int64(t.Second()) }),
@@ -384,13 +384,18 @@ func timeFieldFunc(unit time.Duration, modulo int64, fromDate func(t time.Time) 
 	}
 }
 
-func dateFieldFunc(extract func(t time.Time) int64) functionHandler {
+func dateFieldFunc(extract func(t time.Time) int64, zeroName ...string) functionHandler {
 	return func(args []interface{}) (interface{}, error) {
 		if len(args) < 1 || args[0] == nil {
 			return nil, nil
 		}
 		t, ok := parseFlexibleTime(ValueToStringKey(args[0]))
 		if !ok {
+			if len(zeroName) > 0 {
+				if v, isZero := zeroDateField(zeroName[0], args[0]); isZero {
+					return v, nil // YEAR('0000-00-00') is 0
+				}
+			}
 			return nil, nil
 		}
 		return extract(t), nil
@@ -520,6 +525,9 @@ func dateTimeFunc(layout string) func(args []interface{}) (interface{}, error) {
 		// used to be returned unchanged, so DATE('2024-13-01') looked valid.
 		t, ok := parseModifiedTimeValue(args[0], args[1:])
 		if !ok {
+			if z, isZero := parseZeroDate(args[0]); isZero && len(args) == 1 && layout == "2006-01-02" {
+				return fmt.Sprintf("%04d-%02d-%02d", z.year, z.month, z.day), nil // DATE('0000-00-00 ...')
+			}
 			return nil, nil
 		}
 		for _, m := range args[1:] {
