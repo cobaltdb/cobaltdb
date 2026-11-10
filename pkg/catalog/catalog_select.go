@@ -1149,8 +1149,15 @@ func (c *Catalog) executeSelectWithJoinAndGroupBy(stmt *query.SelectStmt, args [
 	// Apply HAVING clause to results
 	if stmt.Having != nil {
 		var filtered [][]interface{}
-		for _, row := range resultRows {
-			havingMatched, err := evaluateHaving(c, row, selectCols, nil, stmt.Having, args)
+		for i, row := range resultRows {
+			// The group's joined row lets HAVING name grouped columns the
+			// SELECT list leaves out (one result row per group, in
+			// groupOrder; the empty-input row has an all-NULL one).
+			groupRow := make([]interface{}, len(allColumns))
+			if i < len(groupOrder) {
+				groupRow = groups[groupOrder[i]][0]
+			}
+			havingMatched, err := evaluateHaving(c, row, selectCols, allColumns, groupRow, stmt.Having, args)
 			if err != nil {
 				return nil, nil, err
 			}

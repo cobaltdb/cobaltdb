@@ -785,7 +785,7 @@ func TestEvaluateHaving(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result, err := evaluateHaving(catalog, row, selectCols, columns, tt.having, nil)
+			result, err := evaluateHaving(catalog, row, selectCols, columns, nil, tt.having, nil)
 			if err != nil {
 				t.Fatalf("evaluateHaving returned error: %v", err)
 			}

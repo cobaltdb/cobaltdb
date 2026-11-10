@@ -85,6 +85,7 @@ func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []
 
 	var result Result
 	for _, row := range valueRows {
+		row = db.upsertRowValues(ctx, table, colPos, row, args)
 		single := &query.InsertStmt{Table: stmt.Table, Columns: stmt.Columns, Values: [][]query.Expression{row}}
 		lastID, n, insErr := db.catalog.Insert(ctx, single, args)
 		if insErr == nil {
@@ -175,6 +176,90 @@ func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []
 		}
 	}
 	return result, nil
+}
+
+// upsertRowValues gives an upsert row the values its INSERT stores, so
+// the conflict lookup and VALUES()/row-alias references see the same
+// values: an expression with a non-deterministic function (Shlink's
+// `VALUES (0, RAND() * 100, 1) ON DUPLICATE KEY UPDATE count = count + 1`)
+// was evaluated again for the lookup and found no row, and a fraction for
+// an integer column was compared unrounded, so the INSERT failed with a
+// duplicate key instead of updating. Such values (and every expression for
+// an integer column) are evaluated once and converted like the write; a
+// value that cannot be evaluated alone (it names a column) or converted is
+// left as written.
+func (db *DB) upsertRowValues(ctx context.Context, table *catalog.TableDef, colPos map[string]int, row []query.Expression, args []interface{}) []query.Expression {
+	var out []query.Expression
+	for i := range table.Columns {
+		col := &table.Columns[i]
+		pos, ok := colPos[strings.ToLower(col.Name)]
+		if !ok || pos >= len(row) {
+			continue
+		}
+		integer := col.Type == "INTEGER" || col.Type == "BOOLEAN"
+		var v interface{}
+		switch e := row[pos].(type) {
+		case *query.DefaultExpr, *query.StringLiteral, *query.NullLiteral, *query.BooleanLiteral:
+			continue
+		case *query.NumberLiteral, *query.PlaceholderExpr:
+			if !integer {
+				continue
+			}
+			if n, isNum := e.(*query.NumberLiteral); isNum {
+				v = n.Value
+				if n.Raw != "" && !strings.ContainsAny(n.Raw, ".eE") {
+					continue // an integer already
+				}
+			} else {
+				idx := e.(*query.PlaceholderExpr).Index
+				if idx >= len(args) {
+					continue
+				}
+				f, isFloat := args[idx].(float64)
+				if !isFloat || f == float64(int64(f)) {
+					continue
+				}
+				v = f
+			}
+		default:
+			if !integer && !query.HasNonDeterministicFunction(e) {
+				continue
+			}
+			value, err := db.evaluateStandalone(ctx, e, args)
+			if err != nil {
+				continue
+			}
+			v = value
+		}
+		stored, err := catalog.ColumnStoredValue(col, v)
+		if err != nil {
+			continue
+		}
+		if out == nil {
+			out = append([]query.Expression(nil), row...)
+		}
+		out[pos] = valueToLiteralExpr(stored)
+	}
+	if out == nil {
+		return row
+	}
+	return out
+}
+
+// evaluateStandalone evaluates expr as a SELECT without FROM.
+func (db *DB) evaluateStandalone(ctx context.Context, expr query.Expression, args []interface{}) (interface{}, error) {
+	rows, err := db.query(ctx, "", &query.SelectStmt{Columns: []query.Expression{expr}}, args)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var v interface{}
+	if rows.Next() {
+		if err := rows.Scan(&v); err != nil {
+			return nil, err
+		}
+	}
+	return v, nil
 }
 
 // rowExists reports whether table has a row matching where.

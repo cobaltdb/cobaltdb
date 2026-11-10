@@ -993,9 +993,20 @@ func (p *Parser) parseColumnDef() (*ColumnDef, error) {
 		case TokenDefault:
 			p.advance()
 			col.DefaultParenthesized = p.current().Type == TokenLParen
+			binaryDefault := strings.EqualFold(p.current().Literal, "BINARY")
 			val, err := p.parseExpression()
 			if err != nil {
 				return nil, err
+			}
+			// `DEFAULT NULL COLLATE x` (Doctrine's column order): the
+			// COLLATE is the column's, not part of the default. The
+			// expression parser takes it as a postfix COLLATE, which made
+			// the default "NULL COLLATE x" and dropped the collation.
+			if fc, ok := val.(*FunctionCall); ok && fc.Name == CollateFunction && !col.DefaultParenthesized && !binaryDefault && len(fc.Args) == 2 {
+				if name, ok := fc.Args[1].(*StringLiteral); ok {
+					val = fc.Args[0]
+					col.Collation = name.Value
+				}
 			}
 			col.Default = val
 			pendingConstraintName = ""

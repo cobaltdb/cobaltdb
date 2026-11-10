@@ -558,6 +558,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   OFFSET and LIMIT (`groupedWindows` in `selectLockedInternal` defers
   `applyGroupByPostProcessing`); aggregates read only by windows are
   hidden group columns (`windowAggregateRefs`) on both paths.
+- **HAVING evaluation** — `evaluateHaving` resolves names over the group's
+  result columns (aggregates substituted, SELECT aliases) followed by one
+  of the group's table rows (single table) or joined rows (joins), so a
+  grouped column absent from the SELECT list is readable.
 - **HAVING without grouping** — a query with HAVING but no GROUP BY and
   no aggregate filters rows: `havingAsRowFilter` (`catalog_having_filter.go`,
   at the start of `selectLockedInternal`) moves the condition, SELECT
@@ -1685,7 +1689,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   constraint 'n' is violated." ON DUPLICATE KEY
   UPDATE (`OnConflictClause.DuplicateKey`; the row alias `AS new[(a, b)]`
   after VALUES or SET is `RowAlias`/`RowColumns`, substituted by
-  `upsertAlias` in `database_dml.go`) counts an updated row twice,
+  `upsertAlias` in `database_dml.go`; row values with a non-deterministic
+  function, and any non-literal or fractional value for an integer
+  column, are evaluated once and converted as stored first,
+  `DB.upsertRowValues`, so the conflict lookup finds the row) counts an
+  updated row twice,
   REPLACE counts deleted plus inserted rows (`countReplaceEvictions` on the
   direct path); `GROUP_CONCAT(DISTINCT x)` gets an implicit `ORDER BY x`
   from the parser, since MySQL returns the values sorted; several

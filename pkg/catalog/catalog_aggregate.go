@@ -254,7 +254,7 @@ func (c *Catalog) computeEmptyGroupResult(groups map[string][][]interface{}, stm
 	}
 	fillEmptyAggregateConstants(c, stmt, selectCols, resultRow, table.Columns, args)
 	if stmt.Having != nil {
-		havingMatched, err := evaluateHaving(c, resultRow, selectCols, table.Columns, stmt.Having, args)
+		havingMatched, err := evaluateHaving(c, resultRow, selectCols, table.Columns, make([]interface{}, len(table.Columns)), stmt.Having, args)
 		if err != nil {
 			return nil, err
 		}
@@ -347,7 +347,11 @@ func (c *Catalog) computeGroupResultRows(groups map[string][][]interface{}, grou
 			}
 		}
 		if stmt.Having != nil {
-			havingMatched, err := evaluateHaving(c, resultRow, selectCols, table.Columns, stmt.Having, args)
+			var groupRow []interface{}
+			if len(groupRows) > 0 {
+				groupRow = groupRows[0]
+			}
+			havingMatched, err := evaluateHaving(c, resultRow, selectCols, table.Columns, groupRow, stmt.Having, args)
 			if err != nil {
 				return nil, err
 			}
@@ -1636,32 +1640,46 @@ func aggregateFiltersMatch(left, right query.Expression) bool {
 	return strings.EqualFold(query.ExprToString(left), query.ExprToString(right))
 }
 
-func evaluateHaving(c *Catalog, row []interface{}, selectCols []selectColInfo, columns []ColumnDef, having query.Expression, args []interface{}) (bool, error) {
+// evaluateHaving evaluates HAVING for one group: row holds the group's
+// result columns (selectCols, aggregates included), and on the
+// single-table paths groupRow is one of the group's table rows (columns),
+// so HAVING can name a grouped column the SELECT list leaves out
+// (`SELECT COUNT(*) ... GROUP BY id HAVING id > 1`). The result row used
+// to be evaluated with the table's columns, so such a name read the
+// result value at the table column's position: the wrong value, or
+// "Unknown column" past the end (Shlink's domain list).
+func evaluateHaving(c *Catalog, row []interface{}, selectCols []selectColInfo, columns []ColumnDef, groupRow []interface{}, having query.Expression, args []interface{}) (bool, error) {
 	if having == nil {
 		return true, nil
 	}
 
-	// For HAVING, we need to handle aggregate functions specially
-	// The aggregate results are already in the row at the indices matching selectCols
-	// We need to transform the HAVING expression to use indices from the row
-
-	// First, simplify the HAVING expression by replacing aggregate calls with their values
+	// Aggregate calls are replaced by their values in row.
 	havingExpr := resolveAggregateInExpr(having, selectCols, row)
 
-	// Build columns from selectCols if not provided
-	evalCols := columns
-	if evalCols == nil {
-		evalCols = make([]ColumnDef, len(selectCols))
-		for i, sc := range selectCols {
-			evalCols[i] = ColumnDef{Name: sc.name}
-			if sc.tableName != "" {
-				evalCols[i].sourceTbl = sc.tableName
-			}
+	// Names resolve to result columns (SELECT aliases) first, then to the
+	// group's table row.
+	evalCols := make([]ColumnDef, len(selectCols), len(selectCols)+len(columns))
+	for i, sc := range selectCols {
+		evalCols[i] = ColumnDef{Name: sc.name}
+		if sc.tableName != "" {
+			evalCols[i].sourceTbl = sc.tableName
 		}
 	}
+	evalRow := row
+	if groupRow != nil && len(columns) > 0 {
+		evalRow = make([]interface{}, 0, len(row)+len(columns))
+		evalRow = append(evalRow, row...)
+		for len(evalRow) < len(selectCols) {
+			evalRow = append(evalRow, nil)
+		}
+		evalRow = append(evalRow, groupRow...)
+		for len(evalRow) < len(selectCols)+len(columns) {
+			evalRow = append(evalRow, nil)
+		}
+		evalCols = append(evalCols, columns...)
+	}
 
-	// Now evaluate the simplified expression
-	result, err := evaluateExpression(c, row, evalCols, havingExpr, args)
+	result, err := evaluateExpression(c, evalRow, evalCols, havingExpr, args)
 	if err != nil {
 		return false, err
 	}

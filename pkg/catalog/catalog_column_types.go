@@ -25,6 +25,16 @@ import (
 // rounded half away from zero, and anything non-numeric, NaN/Inf or outside
 // the int64 range is an error. Other column types are stored unchanged.
 
+// ColumnStoredValue returns v as a write to col stores it (INTEGER
+// rounding, declared sizes, ...), or the error such a write fails with.
+func ColumnStoredValue(col *ColumnDef, v interface{}) (interface{}, error) {
+	one := []interface{}{v}
+	if err := enforceColumnTypes(&TableDef{Columns: []ColumnDef{*col}}, one); err != nil {
+		return nil, err
+	}
+	return one[0], nil
+}
+
 // enforceColumnTypes coerces row values in place to their columns' declared
 // numeric types, returning an error for values that cannot be represented.
 func enforceColumnTypes(table *TableDef, row []interface{}) error {

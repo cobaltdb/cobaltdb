@@ -705,6 +705,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (data loss and integrity)
 
+- **HAVING on a grouped column outside the SELECT list read the wrong
+  value.** The result row was evaluated with the table's columns, so a name
+  read whatever result column sat at the table column's position:
+  `SELECT COUNT(*) FROM t GROUP BY id HAVING id > 1` returned no rows, and
+  a column past the end of the result failed with "Unknown column"
+  (Shlink's domain list). HAVING now sees the result columns first, then
+  the group's table or joined row.
+- **ON DUPLICATE KEY UPDATE failed with a duplicate key instead of
+  updating** when a value was non-deterministic or needed converting:
+  the conflicting row was looked up with the value expressions as written,
+  so `RAND() * 100` was evaluated again and a fraction for an INT key was
+  compared unrounded (Shlink's visit counters failed on most visits). Such
+  values are evaluated once and converted as the INSERT stores them, for
+  the lookup and for VALUES()/row-alias references too.
+- **`DEFAULT NULL COLLATE x` lost the column's collation.** The COLLATE
+  after a default was parsed as part of the default (information_schema
+  showed the default as "NULL COLLATE x") and the column kept the table's
+  collation; it is now the column's, as in MySQL (Doctrine writes columns
+  this way).
 - **Stopping the server always took 10 seconds** (30 with a client
   running a statement), so `docker stop`, which kills after 10 s, never let
   it shut down cleanly. The drain step waited out `-drain-timeout` whatever
