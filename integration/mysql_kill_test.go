@@ -53,7 +53,7 @@ func TestMySQLKillAndProcesslist(t *testing.T) {
 	}
 	var sb strings.Builder
 	sb.WriteString("INSERT INTO t VALUES ")
-	for i := 0; i < 3000; i++ {
+	for i := 0; i < 6000; i++ {
 		if i > 0 {
 			sb.WriteString(",")
 		}
@@ -67,7 +67,10 @@ func TestMySQLKillAndProcesslist(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 9 million join comparisons that match nothing: seconds of work.
+	// 36 million join comparisons that match nothing: seconds of work,
+	// long enough that the statement is still running when the KILL
+	// arrives on a loaded machine (with 3000 rows it sometimes finished
+	// first and the test saw it succeed).
 	const slow = "SELECT COUNT(*) FROM t a JOIN t b ON a.v + b.v = -1"
 	done := make(chan error, 1)
 	start := time.Now()

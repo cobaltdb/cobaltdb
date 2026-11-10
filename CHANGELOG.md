@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Hex literals are numbers in IS TRUE, BETWEEN and IN.** A hex or bit
+  literal (`0x41`, `x'41'`, `b'1'`) is read as its number by IS TRUE / IS
+  FALSE, by BETWEEN when another operand is a number and by IN lists next
+  to numbers, as in MySQL: `0x41 IS TRUE`, `0x41 BETWEEN 1 AND 100` and
+  `0x41 IN (65)` are true (they were false).
 - **Expression columns after a star in joins read the right item.** The
   join projection evaluated an expression column as the select list's
   i-th item, but i counts the star-expanded columns: `SELECT t.*, x + 1

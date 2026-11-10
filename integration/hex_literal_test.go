@@ -50,3 +50,16 @@ func TestBinaryColumnsDeclaredAsBlob(t *testing.T) {
 		t.Fatalf("hints: %q", got)
 	}
 }
+
+// IS TRUE/FALSE read a hex literal as a string (0x41 IS TRUE was false),
+// and BETWEEN and IN lists compared it with numbers as a string. MySQL
+// reads it as its number in a condition and next to numbers.
+func TestHexLiteralNumericPredicates(t *testing.T) {
+	db, ctx := p2db(t)
+	defer func() { _ = db.Close() }()
+	runCases(t, db, ctx, []struct{ name, sql, want string }{
+		{"is true", "SELECT 0x41 IS TRUE, 0x00 IS TRUE, 0x41 IS FALSE, 0x41 IS NOT TRUE, 0x41 IS NOT FALSE", "true|false|false|false|true"},
+		{"between", "SELECT 0x41 BETWEEN 1 AND 100, 0x41 BETWEEN 'A' AND 'B', 5 BETWEEN 0x01 AND 0x41, 'A' BETWEEN 0x41 AND 0x42", "true|true|true|true"},
+		{"in", "SELECT 0x41 IN (65, 1), 0x41 IN ('A'), 65 IN (0x41, 2), 'A' IN (0x41), 0x41 IN (65, NULL), 0x41 NOT IN (1, 2)", "true|true|true|true|true|true"},
+	})
+}

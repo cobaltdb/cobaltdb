@@ -1475,6 +1475,9 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 		if t, ok := JSONConditionValue(e.Args[0], args[0]); ok {
 			args[0] = t
 		}
+		if h, ok := IsHexLiteral(e.Args[0]); ok {
+			args[0] = h.HexNumber() // a condition reads a hex literal as its number
+		}
 	}
 	if strings.EqualFold(e.Name, "XOR") {
 		for i, a := range e.Args {
@@ -1777,9 +1780,15 @@ func (e *InExpr) Evaluate(ev Evaluator) (interface{}, error) {
 			return nil, err
 		}
 		list[i] = v
+		if h, ok := IsHexLiteral(item); ok && isNumericValue(val) {
+			list[i] = h.HexNumber() // a hex literal compared with a number is its number
+		}
 		if collated && !fold {
 			fold = ce.ComparisonFolds(e.Expr, item)
 		}
+	}
+	if h, ok := IsHexLiteral(e.Expr); ok && allNumericValues(list) {
+		val = h.HexNumber()
 	}
 	if fold {
 		val = ce.FoldForComparison(val)
@@ -1813,10 +1822,62 @@ func (e *BetweenExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
+	val, lower, upper = numericHexBetween(e, val, lower, upper)
 	if ce, ok := ev.(CollationEvaluator); ok && (ce.ComparisonFolds(e.Expr, e.Lower) || ce.ComparisonFolds(e.Expr, e.Upper)) {
 		val, lower, upper = ce.FoldForComparison(val), ce.FoldForComparison(lower), ce.FoldForComparison(upper)
 	}
 	return ev.EvalBetween(val, lower, upper, e.Not)
+}
+
+func isNumericValue(v interface{}) bool {
+	switch v.(type) {
+	case int64, float64, int, bool:
+		return true
+	}
+	return false
+}
+
+// allNumericValues reports whether every non-NULL value is a number (and
+// at least one is).
+func allNumericValues(vals []interface{}) bool {
+	seen := false
+	for _, v := range vals {
+		if v == nil {
+			continue
+		}
+		if !isNumericValue(v) {
+			return false
+		}
+		seen = true
+	}
+	return seen
+}
+
+// numericHexBetween reads hex literal operands of BETWEEN as numbers when
+// another operand is a number, as MySQL compares them: 0x41 BETWEEN 1 AND
+// 100 is true.
+func numericHexBetween(e *BetweenExpr, val, lower, upper interface{}) (interface{}, interface{}, interface{}) {
+	exprs := [3]Expression{e.Expr, e.Lower, e.Upper}
+	vals := [3]interface{}{val, lower, upper}
+	hex, numeric := false, false
+	for i, x := range exprs {
+		if _, ok := IsHexLiteral(x); ok {
+			hex = true
+			continue
+		}
+		if isNumericValue(vals[i]) {
+			numeric = true
+		}
+	}
+	if !hex || !numeric {
+		return val, lower, upper
+	}
+	for i, x := range exprs {
+		if h, ok := IsHexLiteral(x); ok {
+			vals[i] = h.HexNumber()
+		}
+	}
+	return vals[0], vals[1], vals[2]
 }
 
 // LikeExpr represents a LIKE expression
