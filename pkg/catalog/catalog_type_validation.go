@@ -56,3 +56,54 @@ func validateDeclaredType(col *query.ColumnDef) error {
 	}
 	return nil
 }
+
+// validateColumnDefault refuses a literal DEFAULT the column cannot hold,
+// as MySQL does (1067 "Invalid default value"): DATE
+// DEFAULT '1962-03-32', INT DEFAULT 'abc', VARCHAR(3) DEFAULT 'abcd', an
+// ENUM default outside its members. Expression defaults are evaluated per
+// row, and zero dates stay allowed (WordPress-era schemas declare them and
+// the engine accepts them). MySQL refuses these in non-strict sessions too.
+func validateColumnDefault(col *ColumnDef) error {
+	if col == nil || col.defaultExpr == nil || col.DefaultIsExpr {
+		return nil
+	}
+	switch col.defaultExpr.(type) {
+	case *query.StringLiteral, *query.NumberLiteral:
+	default:
+		return nil
+	}
+	v, err := EvalExpression(col.defaultExpr, nil)
+	if err != nil || v == nil {
+		return nil
+	}
+	if s, ok := v.(string); ok {
+		if _, zero := parseZeroDate(s); zero {
+			return nil
+		}
+	}
+	invalid := fmt.Errorf("Invalid default value for '%s'", col.Name) //nolint:staticcheck // MySQL's message (1067)
+	if values := enumValues(col.SQLType); values != nil {
+		if s, ok := v.(string); ok {
+			found := false
+			for _, m := range values {
+				if strings.EqualFold(m, s) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return invalid
+			}
+		}
+		return nil
+	}
+	tmp := &TableDef{Columns: []ColumnDef{*col}}
+	var verr error
+	strictWrites(func() {
+		verr = enforceColumnTypes(tmp, []interface{}{hexForColumn(col.defaultExpr, col, v)})
+	})
+	if verr != nil {
+		return invalid
+	}
+	return nil
+}

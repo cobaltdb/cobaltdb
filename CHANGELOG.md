@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Invalid column DEFAULTs are refused** (MySQL's 1067 "Invalid default
+  value for 'c'", in every sql_mode): a literal DEFAULT the column cannot
+  hold (`DATE DEFAULT '1962-03-32'`, `INT DEFAULT 'abc'`, `VARCHAR(3)
+  DEFAULT 'abcd'`, an ENUM default outside its members) fails CREATE
+  TABLE, ADD COLUMN, MODIFY and ALTER COLUMN SET DEFAULT; it was stored.
+  Zero dates (`DEFAULT '0000-00-00'`) stay allowed.
 - **Unqualified columns of parenthesized join groups** resolve: a name
   only one table inside a group has, and no table outside, reads that
   column (`(t1, t2) JOIN (t3, t4) ON a < z`); only `alias.column` worked.

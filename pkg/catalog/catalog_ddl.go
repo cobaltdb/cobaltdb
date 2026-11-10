@@ -244,6 +244,9 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 		if tableDef.Columns[i].Generated, tableDef.Columns[i].generatedExpr, err = generatedColumnSQL(col); err != nil {
 			return err
 		}
+		if err := validateColumnDefault(&tableDef.Columns[i]); err != nil {
+			return err
+		}
 		if col.PrimaryKey {
 			tableDef.PrimaryKey = append(tableDef.PrimaryKey, col.Name)
 			tableDef.Columns[i].NotNull = true // PRIMARY KEY implies NOT NULL
@@ -1435,6 +1438,9 @@ func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) (err error) {
 	}
 	if newCol.Hidden {
 		newCol.Type = hiddenColumnType
+	}
+	if err := validateColumnDefault(&newCol); err != nil {
+		return err
 	}
 	if stmt.Column.Generated != nil {
 		// A generated column added to a table is computed for every

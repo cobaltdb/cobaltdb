@@ -31,6 +31,7 @@ var mysqlSQLStates = map[uint16]string{
 	1050: "42S01", // ER_TABLE_EXISTS_ERROR
 	1051: "42S02", // ER_BAD_TABLE_ERROR
 	1054: "42S22", // ER_BAD_FIELD_ERROR
+	1067: "42000", // ER_INVALID_DEFAULT
 	1074: "42000", // ER_TOO_BIG_FIELDLENGTH
 	1425: "42000", // ER_TOO_BIG_SCALE
 	1426: "42000", // ER_TOO_BIG_PRECISION
@@ -227,6 +228,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 3730
 	case has("invalid integer value", "invalid real value", "incorrect integer value"):
 		return 1366
+	case strings.HasPrefix(msg, "invalid default value for '"):
+		return 1067
 	case strings.HasPrefix(msg, "column length too big for column '"):
 		return 1074
 	case strings.HasPrefix(msg, "too-big precision "):

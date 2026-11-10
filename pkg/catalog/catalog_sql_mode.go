@@ -50,6 +50,20 @@ func BindLenientWrites(nullsToDefault bool) func() {
 	}
 }
 
+// strictWrites runs fn with the calling goroutine's writes strict (DDL
+// validates DEFAULT values strictly whatever the session's sql_mode).
+func strictWrites(fn func()) {
+	gid := goroutineID()
+	prev, had := lenientWrites.Load(gid)
+	lenientWrites.Delete(gid)
+	defer func() {
+		if had {
+			lenientWrites.Store(gid, prev)
+		}
+	}()
+	fn()
+}
+
 // lenientWrite reports whether the calling goroutine's writes are
 // non-strict, and whether NULLs in NOT NULL columns become defaults.
 func lenientWrite() (lenient, nullsToDefault bool) {
