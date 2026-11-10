@@ -51,10 +51,21 @@ func (c *Catalog) DatabaseNames(current string) []string {
 	return c.databaseNamesLocked(current)
 }
 
+// SetExtraDatabaseNames gives SHOW DATABASES and SCHEMATA more names: the
+// other databases of a server in multi-database mode, each its own
+// engine instance (pkg/protocol Databases).
+func (c *Catalog) SetExtraDatabaseNames(names func() []string) {
+	c.extraDatabaseNames.Store(names)
+}
+
 func (c *Catalog) databaseNamesLocked(current string) []string {
 	names := []string{"information_schema"}
 	seen := map[string]bool{"information_schema": true}
-	for _, name := range append([]string{current}, c.schemaNamesLocked()...) {
+	all := append([]string{current}, c.schemaNamesLocked()...)
+	if extra, ok := c.extraDatabaseNames.Load().(func() []string); ok && extra != nil {
+		all = append(all, extra()...)
+	}
+	for _, name := range all {
 		if lower := strings.ToLower(name); name != "" && !seen[lower] {
 			seen[lower] = true
 			names = append(names, name)

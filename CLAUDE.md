@@ -640,7 +640,14 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `CLIENT_MULTI_STATEMENTS` the MySQL server splits a COM_QUERY with
   `query.SplitStatements` (`handleQueryText`); result senders must
   continue `c.sequence` rather than restart at 1. `CREATE DATABASE` and `ALTER
-  DATABASE` are no-ops (`CreateDatabaseStmt`, `AlterDatabaseStmt`); `DROP
+  DATABASE` are no-ops (`CreateDatabaseStmt`, `AlterDatabaseStmt`) unless
+  the server runs with `-multi-database` (`pkg/protocol/mysql_databases.go`:
+  `Databases` holds one engine instance per database under
+  `<data>/databases/<name>/`; the protocol answers USE/CREATE/DROP
+  DATABASE itself and binds each connection to its database,
+  `MySQLClient.engineDB`, cleaning up every database it used,
+  `connectionDBs`; names the default database knows stay with it,
+  `DB.KnowsDatabaseName`); `DROP
   DATABASE` (`DB.dropDatabase`, `drop_database.go`, run from `DB.Exec`)
   drops every object, one DROP statement each, but only for a name clients
   used (session database, `DefaultSchemaName`, `DB.NoteDatabaseName` from

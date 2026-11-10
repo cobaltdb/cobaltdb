@@ -24,6 +24,37 @@ func (db *DB) NoteDatabaseName(name string) {
 	}
 }
 
+// KnowsDatabaseName reports whether name is a name of this database: the
+// default name or one a client used (NoteDatabaseName).
+func (db *DB) KnowsDatabaseName(name string) bool {
+	if strings.EqualFold(name, catalog.DefaultSchemaName) {
+		return true
+	}
+	_, known := db.databaseNames.Load(strings.ToLower(name))
+	return known
+}
+
+// KnownDatabaseNames lists this database's names: the default name and
+// those clients used.
+func (db *DB) KnownDatabaseNames() []string {
+	names := []string{catalog.DefaultSchemaName}
+	db.databaseNames.Range(func(k, _ interface{}) bool {
+		if name, ok := k.(string); ok && !strings.EqualFold(name, catalog.DefaultSchemaName) {
+			names = append(names, name)
+		}
+		return true
+	})
+	sort.Strings(names[1:])
+	return names
+}
+
+// SetDatabaseNamesSource adds the names names returns to SHOW DATABASES
+// and information_schema.SCHEMATA (the other databases of a server in
+// multi-database mode).
+func (db *DB) SetDatabaseNamesSource(names func() []string) {
+	db.catalog.SetExtraDatabaseNames(names)
+}
+
 // loadDatabaseNames restores the names clients used before a restart.
 func (db *DB) loadDatabaseNames() {
 	for _, name := range db.catalog.SchemaNames() {

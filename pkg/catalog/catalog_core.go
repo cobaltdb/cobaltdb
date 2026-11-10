@@ -509,18 +509,21 @@ type PendingIndexUpdate struct {
 
 // Catalog manages database schema metadata
 type Catalog struct {
-	statusProvider       atomic.Value           // func() [][2]string, SetStatusProvider
-	foldingCollations    atomic.Bool            // some column has a case-insensitive collation (noteCollation)
-	enumColumns          atomic.Bool            // some column is an ENUM (noteCollation; EnumOrdinal)
-	invisibleColumns     atomic.Bool            // some column is INVISIBLE (noteCollation; catalog_invisible.go)
-	literalsFold         atomic.Bool            // the default collation folds: literal-only comparisons fold (ComparisonFolds)
-	defaultCollation     string                 // collation of tables created without one (SetDefaultCollation)
-	databaseCollation    atomic.Pointer[string] // DatabaseCollation; read without c.mu
-	mu                   sync.RWMutex
-	tree                 btree.TreeStore
-	tables               map[string]*TableDef
-	foreignTables        map[string]*ForeignTableDef // Foreign table definitions
-	indexes              map[string]*IndexDef
+	statusProvider    atomic.Value           // func() [][2]string, SetStatusProvider
+	foldingCollations atomic.Bool            // some column has a case-insensitive collation (noteCollation)
+	enumColumns       atomic.Bool            // some column is an ENUM (noteCollation; EnumOrdinal)
+	invisibleColumns  atomic.Bool            // some column is INVISIBLE (noteCollation; catalog_invisible.go)
+	literalsFold      atomic.Bool            // the default collation folds: literal-only comparisons fold (ComparisonFolds)
+	defaultCollation  string                 // collation of tables created without one (SetDefaultCollation)
+	databaseCollation atomic.Pointer[string] // DatabaseCollation; read without c.mu
+	mu                sync.RWMutex
+	tree              btree.TreeStore
+	tables            map[string]*TableDef
+	foreignTables     map[string]*ForeignTableDef // Foreign table definitions
+	indexes           map[string]*IndexDef
+	// extraDatabaseNames lists other databases for SHOW DATABASES
+	// (SetExtraDatabaseNames); a func() []string.
+	extraDatabaseNames   atomic.Value
 	indexTrees           map[string]btree.TreeStore // B+Trees for indexes
 	pool                 *storage.BufferPool
 	wal                  *storage.WAL

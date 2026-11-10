@@ -1735,6 +1735,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Multi-database mode** (`cobaltdb-server -multi-database`, `[mysql]
+  multi_database`). Without it every database name refers to the one
+  engine database: two applications on one server share tables, and
+  DROP DATABASE of one drops the other's objects. With it each database
+  (CREATE DATABASE, USE, the handshake's database) is its own engine
+  database under `<data>/databases/<name>/`, opened on first use; names
+  the default database already knows (its default name and names clients
+  used before) stay with it, so existing data keeps its name. Unknown
+  databases are MySQL's 1049, CREATE of an existing one 1007, DROP of a
+  missing one 1008; SHOW DATABASES and SCHEMATA list all of them; CREATE
+  and DROP DATABASE need an admin account. Not covered: queries joining
+  tables of two databases (`otherdb.t` reads the current database's `t`),
+  switching databases inside a transaction (refused), and replication,
+  hot backup and the native protocol, which serve the default database.
 - Derived tables holding a WITH query, `FROM (WITH c AS (...) SELECT
   ...) x` (non-recursive CTEs, inlined).
 - `CREATE VIEW v AS (SELECT ...)` and `CREATE VIEW v AS WITH c AS (...)

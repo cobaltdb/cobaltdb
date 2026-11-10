@@ -54,7 +54,7 @@ func (c *MySQLClient) handleLoadDataLocal(sql string, ld *query.LoadDataStmt) er
 	}
 	ctx, cancel := c.queryContext()
 	defer cancel()
-	result, err := c.server.db.Exec(engine.WithLoadDataContent(ctx, data), sql)
+	result, err := c.engineDB().Exec(engine.WithLoadDataContent(ctx, data), sql)
 	if err != nil {
 		return c.sendEngineError(err)
 	}

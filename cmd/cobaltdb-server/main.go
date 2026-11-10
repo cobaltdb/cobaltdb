@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/tls"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -66,6 +67,7 @@ func main() {
 		enableMySQL       = flag.Bool("mysql", true, "enable MySQL protocol")
 		mysqlWaitTimeout  = flag.Int("mysql-wait-timeout", 28800, "seconds a MySQL connection may stay idle before the server closes it (MySQL's wait_timeout)")
 		mysqlMaxPacket    = flag.Int("mysql-max-allowed-packet", 64<<20, "largest statement a MySQL client may send, in bytes (MySQL's max_allowed_packet; 1 KiB to 1 GiB)")
+		multiDatabase     = flag.Bool("multi-database", false, "keep each MySQL database (CREATE DATABASE, USE) as its own engine database under <data>/databases/<name>; without it every database name refers to the one database. Names the default database already knows stay with it")
 		mysqlAutoTLS      = flag.Bool("mysql-auto-tls", true, "without -tls, offer optional TLS on the MySQL protocol with a self-signed certificate kept in the data directory (MySQL's auto_generate_certs; clients that require TLS, such as MariaDB 11.4+ tools, need it)")
 		mysqlAuthPlugin   = flag.String("mysql-auth-plugin", "mysql_native_password", "authentication plugin the MySQL handshake announces: mysql_native_password or caching_sha2_password (clients may answer with either)")
 		inMemory          = flag.Bool("memory", false, "use in-memory storage")
@@ -127,7 +129,7 @@ func main() {
 			connectionTimeout: connectionTimeout, queryTimeout: queryTimeout,
 			authEnabled: authEnabled, tlsEnabled: tlsEnabled,
 			tlsCert: tlsCert, tlsKey: tlsKey, enableMySQL: enableMySQL,
-			mysqlAuthPlugin: mysqlAuthPlugin, mysqlMaxPacket: mysqlMaxPacket, mysqlWaitTimeout: mysqlWaitTimeout, mysqlAutoTLS: mysqlAutoTLS, healthAddr: healthAddr,
+			mysqlAuthPlugin: mysqlAuthPlugin, mysqlMaxPacket: mysqlMaxPacket, mysqlWaitTimeout: mysqlWaitTimeout, mysqlAutoTLS: mysqlAutoTLS, healthAddr: healthAddr, multiDatabase: multiDatabase,
 		})
 	}
 
@@ -349,10 +351,25 @@ func main() {
 			mysqlSrv.SetAuthenticator(srv.GetAuthenticator())
 			mysqlSrv.SetAllowCleartextAuth(*allowCleartextAuth)
 		}
+		var databases *protocol.Databases
+		if *multiDatabase {
+			if *inMemory {
+				log.Fatalf("-multi-database needs a data directory (not -in-memory)")
+			}
+			databases, err = protocol.NewDatabases(db, filepath.Join(*dataDir, "databases"), func(path string) (*engine.DB, error) {
+				return engine.Open(path, opts)
+			})
+			if err != nil {
+				log.Fatalf("Failed to set up databases: %v", err)
+			}
+			mysqlSrv.SetDatabases(databases)
+			log.Printf("Multi-database mode: databases in %s", filepath.Join(*dataDir, "databases"))
+		}
 		mysqlComponent = &MySQLServerComponent{
-			server: mysqlSrv,
-			addr:   *mysqlAddr,
-			tls:    tlsConfig,
+			databases: databases,
+			server:    mysqlSrv,
+			addr:      *mysqlAddr,
+			tls:       tlsConfig,
 			// With -tls, MySQL clients must upgrade to TLS unless
 			// -allow-cleartext-auth explicitly permits plaintext.
 			requireTLS: !*allowCleartextAuth,
@@ -448,6 +465,7 @@ type serverFlagValues struct {
 	mysqlWaitTimeout                *int
 	mysqlAutoTLS                    *bool
 	healthAddr                      *string
+	multiDatabase                   *bool
 }
 
 func applyConfigDefaults(cv *configFileValues, explicit map[string]bool, values serverFlagValues) {
@@ -498,6 +516,9 @@ func applyConfigDefaults(cv *configFileValues, explicit map[string]bool, values 
 	}
 	if !explicit["mysql-wait-timeout"] && cv.MySQLWaitTimeout > 0 && values.mysqlWaitTimeout != nil {
 		*values.mysqlWaitTimeout = cv.MySQLWaitTimeout
+	}
+	if !explicit["multi-database"] && cv.MultiDatabase != nil && values.multiDatabase != nil {
+		*values.multiDatabase = *cv.MultiDatabase
 	}
 	if !explicit["mysql-auto-tls"] && cv.MySQLAutoTLS != nil && values.mysqlAutoTLS != nil {
 		*values.mysqlAutoTLS = *cv.MySQLAutoTLS
@@ -871,6 +892,7 @@ func (w *WireServerComponent) Health() server.HealthStatus {
 // MySQLServerComponent wraps the MySQL protocol server as a lifecycle component
 type MySQLServerComponent struct {
 	server     *protocol.MySQLServer
+	databases  *protocol.Databases // multi-database mode
 	addr       string
 	tls        *server.TLSConfig
 	requireTLS bool
@@ -930,7 +952,12 @@ func (m *MySQLServerComponent) Start(ctx context.Context) error {
 }
 
 func (m *MySQLServerComponent) Stop(ctx context.Context) error {
-	return m.server.Close()
+	err := m.server.Close()
+	if m.databases != nil {
+		// The separate databases close after their connections.
+		err = errors.Join(err, m.databases.Close())
+	}
+	return err
 }
 
 // Drain implements server.Drainer: idle MySQL connections close at once,

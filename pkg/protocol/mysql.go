@@ -228,6 +228,9 @@ type mysqlColumnTypeHintProvider interface {
 
 // MySQLServer implements a MySQL-compatible server
 type MySQLServer struct {
+	// databases is the database set in multi-database mode (nil: one
+	// database, db; mysql_databases.go).
+	databases          *Databases
 	db                 *engine.DB
 	listener           net.Listener
 	version            string
@@ -705,11 +708,13 @@ func (s *MySQLServer) handleConnection(conn net.Conn) {
 		// Roll back any transaction the client left open (it must run on this
 		// connection's goroutine, where the txn state lives). Otherwise a client
 		// that BEGINs and drops leaks locks and pins MVCC pruning.
-		if s.db != nil {
-			s.db.AbortConnTransaction()
-			if client != nil {
-				s.db.ReleaseSessionLocks(client.session)
+		if client != nil {
+			for _, db := range client.connectionDBs() {
+				db.AbortConnTransaction()
+				db.ReleaseSessionLocks(client.session)
 			}
+		} else if s.db != nil {
+			s.db.AbortConnTransaction()
 		}
 		if client != nil && client.cancel != nil {
 			client.cancel()
@@ -761,7 +766,11 @@ func (s *MySQLServer) handleConnection(conn net.Conn) {
 		}
 	}
 
-	client.useDatabase(client.database)
+	if err := client.selectDatabase(client.database); err != nil {
+		// MySQL refuses a connection to an unknown database (1049).
+		_ = client.sendSelectError(err)
+		return
+	}
 	client.setSessionUser()
 
 	// Send OK packet
@@ -796,11 +805,13 @@ type MySQLClient struct {
 	connID       uint32
 	ctx          context.Context
 	cancel       context.CancelFunc
-	activity     clientActivity // the running statement, for KILL QUERY and SHOW PROCESSLIST
-	drain        drainState     // inside a command (MySQLServer.Drain)
-	capabilities uint32         // capability flags the client sent
-	moreResults  bool           // more results of a multi-statement query follow
-	errorSent    bool           // the last statement was answered with an error
+	activity     clientActivity      // the running statement, for KILL QUERY and SHOW PROCESSLIST
+	db           *engine.DB          // the selected database in multi-database mode (engineDB)
+	usedDBs      map[*engine.DB]bool // databases the connection used (cleanup)
+	drain        drainState          // inside a command (MySQLServer.Drain)
+	capabilities uint32              // capability flags the client sent
+	moreResults  bool                // more results of a multi-statement query follow
+	errorSent    bool                // the last statement was answered with an error
 	username     string
 	database     string
 	session      *engine.Session
@@ -1129,7 +1140,9 @@ func (c *MySQLClient) handleCommandPacket() error {
 		if len(data) > maxMySQLDatabaseBytes {
 			return c.sendErrorPacket(0, "database name too long")
 		}
-		c.useDatabase(string(data))
+		if err := c.selectDatabase(string(data)); err != nil {
+			return c.sendSelectError(err)
+		}
 		return c.sendOKPacket(0, 0)
 
 	case MySQLComStmtPrepare:
@@ -1483,6 +1496,14 @@ func (c *MySQLClient) handleOneQuery(sql string) error {
 	case queryOnlyComments:
 		return c.sendOKPacket(0, 0)
 	}
+	if c.server.databaseSet() != nil {
+		ctx, cancel := c.queryContext()
+		handled, err := c.handleDatabaseStatement(ctx, sql)
+		cancel()
+		if handled {
+			return err
+		}
+	}
 	if isKillStatement(sql) {
 		return c.handleKill(sql)
 	}
@@ -1521,7 +1542,7 @@ func (c *MySQLClient) handleQuery(sql string) error {
 	defer cancel()
 
 	// Try to execute as query first (SELECT, SHOW, DESCRIBE)
-	rows, err := c.server.db.Query(ctx, sql)
+	rows, err := c.engineDB().Query(ctx, sql)
 	if err == nil {
 		defer rows.Close()
 		return c.sendResultSetFromRows(rows)
@@ -1535,7 +1556,7 @@ func (c *MySQLClient) handleQuery(sql string) error {
 	}
 
 	// Try to execute as exec (INSERT, UPDATE, DELETE, SET, USE, CREATE, etc.)
-	result, err := c.server.db.Exec(ctx, sql)
+	result, err := c.engineDB().Exec(ctx, sql)
 	if err != nil {
 		return c.sendEngineError(err)
 	}
@@ -2054,7 +2075,7 @@ func (c *MySQLClient) statusFlags() uint16 {
 	if c.session == nil || c.session.Autocommit() {
 		status |= MySQLServerStatusAutocommit
 	}
-	if c.server != nil && c.server.db != nil && c.server.db.InTransaction() {
+	if c.server != nil && c.engineDB() != nil && c.engineDB().InTransaction() {
 		status |= MySQLServerStatusInTrans
 	}
 	if c.moreResults {
@@ -2429,7 +2450,7 @@ func (c *MySQLClient) handleStmtPrepare(sql string) error {
 
 	var numColumns int
 	var columnDefs []mysqlColumnDefinition
-	rows, err := c.server.db.PrepareColumns(ctx, sql, numParams)
+	rows, err := c.engineDB().PrepareColumns(ctx, sql, numParams)
 	if err == nil {
 		columnDefs = c.buildBinaryColumnDefinitions(rows.Columns(), rows.ColumnTypeHints())
 		c.applyColumnOrigins(columnDefs, rows)
@@ -2781,7 +2802,7 @@ func (c *MySQLClient) handleStmtExecute(data []byte) error {
 	ctx, cancel := c.queryContext()
 	defer cancel()
 
-	rows, err := c.server.db.Query(ctx, stmt.sql, args...)
+	rows, err := c.engineDB().Query(ctx, stmt.sql, args...)
 	if err == nil {
 		if flags == 0x01 {
 			return c.openStmtCursor(stmt, rows)
@@ -2796,7 +2817,7 @@ func (c *MySQLClient) handleStmtExecute(data []byte) error {
 		return c.sendEngineError(err)
 	}
 
-	result, err := c.server.db.Exec(ctx, stmt.sql, args...)
+	result, err := c.engineDB().Exec(ctx, stmt.sql, args...)
 	if err != nil {
 		return c.sendEngineError(err)
 	}
@@ -3360,7 +3381,7 @@ func (c *MySQLClient) handleFieldList(data []byte) error {
 	defer cancel()
 
 	// Use DESCRIBE to get column info
-	rows, err := c.server.db.Query(ctx, "DESCRIBE "+quotedTableName)
+	rows, err := c.engineDB().Query(ctx, "DESCRIBE "+quotedTableName)
 	if err != nil {
 		return c.sendEngineError(err)
 	}
@@ -3392,9 +3413,11 @@ func (c *MySQLClient) handleFieldList(data []byte) error {
 // previous user's uncommitted transaction and could commit its writes.
 // Transaction state lives on the connection's goroutine, where this runs.
 func (c *MySQLClient) handleResetConnection() error {
-	if c.server != nil && c.server.db != nil {
-		c.server.db.AbortConnTransaction()
-		c.server.db.ReleaseSessionLocks(c.session)
+	if c.server != nil {
+		for _, db := range c.connectionDBs() {
+			db.AbortConnTransaction()
+			db.ReleaseSessionLocks(c.session)
+		}
 	}
 	for _, stmt := range c.stmts {
 		stmt.closeCursor()
@@ -3459,8 +3482,8 @@ func (c *MySQLClient) tableVisible(table string) bool {
 // COM_INIT_DB); DATABASE() and information_schema report it.
 func (c *MySQLClient) useDatabase(name string) {
 	c.database = name
-	if name != "" && c.server.db != nil {
-		c.server.db.NoteDatabaseName(name)
+	if name != "" && c.engineDB() != nil {
+		c.engineDB().NoteDatabaseName(name)
 	}
 	if c.session != nil && name != "" {
 		c.session.SetSystemVariable("database", name)

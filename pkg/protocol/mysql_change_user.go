@@ -47,9 +47,9 @@ func (c *MySQLClient) handleChangeUser(data []byte) error {
 	}
 
 	// The previous user's transaction, locks and statements end here.
-	if c.server.db != nil {
-		c.server.db.AbortConnTransaction()
-		c.server.db.ReleaseSessionLocks(c.session)
+	for _, db := range c.connectionDBs() {
+		db.AbortConnTransaction()
+		db.ReleaseSessionLocks(c.session)
 	}
 	for _, stmt := range c.stmts {
 		stmt.closeCursor()
