@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
@@ -38,6 +39,9 @@ type Session struct {
 	// clientCharset and resultsCharset are character_set_client and
 	// character_set_results (session_charset.go); "" is the default.
 	clientCharset, resultsCharset string
+	// clientLatin1/resultsLatin1 mirror them for the protocol's per-query
+	// checks without the mutex.
+	clientLatin1, resultsLatin1 atomic.Bool
 }
 
 // SetReportChangedRows makes ROW_COUNT() report the rows an UPDATE

@@ -125,12 +125,12 @@ func charsetForCollationID(id byte) string {
 
 // clientLatin1 reports whether statement text arrives as latin1.
 func (c *MySQLClient) clientLatin1() bool {
-	return c.session != nil && c.session.ClientCharset() == "latin1"
+	return c.session != nil && c.session.ClientLatin1()
 }
 
 // resultsLatin1 reports whether result text is sent as latin1.
 func (c *MySQLClient) resultsLatin1() bool {
-	return c.session != nil && c.session.ResultsCharset() == "latin1"
+	return c.session != nil && c.session.ResultsLatin1()
 }
 
 // clientText converts statement text from character_set_client.

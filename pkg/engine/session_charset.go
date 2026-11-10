@@ -25,6 +25,18 @@ func (s *Session) SetConnectionCharset(cs string) {
 	s.reportCharsetsLocked(true)
 }
 
+// ClientLatin1 reports character_set_client latin1 (lock-free).
+func (s *Session) ClientLatin1() bool { return s.clientLatin1.Load() }
+
+// ResultsLatin1 reports character_set_results latin1 (lock-free).
+func (s *Session) ResultsLatin1() bool { return s.resultsLatin1.Load() }
+
+// syncLatin1Locked refreshes the lock-free flags.
+func (s *Session) syncLatin1Locked() {
+	s.clientLatin1.Store(s.clientCharset == "latin1")
+	s.resultsLatin1.Store(s.resultsCharset == "latin1")
+}
+
 // ClientCharset is character_set_client ("" when the session never set one).
 func (s *Session) ClientCharset() string {
 	s.mu.Lock()
@@ -91,6 +103,7 @@ func (s *Session) setCharsetVariableLocked(name string, v interface{}) bool {
 // @@collation_connection) read the session's character sets; unset ones
 // read the server defaults.
 func (s *Session) reportCharsetsLocked(connection bool) {
+	s.syncLatin1Locked()
 	if s.systemVars == nil {
 		s.systemVars = make(map[string]interface{})
 	}

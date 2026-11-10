@@ -479,21 +479,30 @@ func (c *Catalog) indexKeysForWhereFrom(tableName string, where query.Expression
 	// A primary key equality or IN list names the rows; it wins over any
 	// other conjunct: `company_id = ? AND id IN (...)` read the company's
 	// rows through its index (WHERE order decided) and filtered them.
-	if pkConj := c.primaryKeyConjunct(tableName, where); pkConj != nil && pkConj != where {
-		if keys, ok, complete, err := c.indexKeysForWhereFrom(tableName, pkConj, args); ok || err != nil {
-			return keys, ok, complete, err
+	// The checks below need several conjuncts or a composite primary key;
+	// a lone condition on a plain table (point lookups) skips them.
+	conjunctive := isAndExpr(where)
+	if conjunctive {
+		if pkConj := c.primaryKeyConjunct(tableName, where); pkConj != nil && pkConj != where {
+			if keys, ok, complete, err := c.indexKeysForWhereFrom(tableName, pkConj, args); ok || err != nil {
+				return keys, ok, complete, err
+			}
 		}
 	}
-	// Equalities on leading columns of a composite primary key: one row
-	// or a key range of the table (catalog_index_composite.go).
-	eqs := c.whereEqualities(tableName, where, args)
-	if keys, ok, err := c.compositePKKeys(tableName, eqs); ok || err != nil {
-		return keys, ok, ok, err
-	}
-	// Equalities on two or more leading columns of a composite index use
-	// the whole prefix (catalog_index_composite.go).
-	if keys, ok, err := c.compositePrefixKeysFor(tableName, where, args, eqs); ok || err != nil {
-		return keys, ok, ok, err
+	if t := c.tables[tableName]; conjunctive || (t != nil && len(t.PrimaryKey) > 1) {
+		// Equalities on leading columns of a composite primary key: one row
+		// or a key range of the table (catalog_index_composite.go).
+		eqs := c.whereEqualities(tableName, where, args)
+		if keys, ok, err := c.compositePKKeys(tableName, eqs); ok || err != nil {
+			return keys, ok, ok, err
+		}
+		// Equalities on two or more leading columns of a composite index use
+		// the whole prefix (catalog_index_composite.go).
+		if conjunctive {
+			if keys, ok, err := c.compositePrefixKeysFor(tableName, where, args, eqs); ok || err != nil {
+				return keys, ok, ok, err
+			}
+		}
 	}
 	// Only use index for exact equality conditions
 	// Range scans are more complex and can have edge cases with composite keys
@@ -518,6 +527,12 @@ func (c *Catalog) indexKeysForWhereFrom(tableName string, where query.Expression
 		return nil, false, false, err
 	}
 	return sortedUniqueKeys(keys), true, complete, nil
+}
+
+// isAndExpr reports a top-level AND.
+func isAndExpr(e query.Expression) bool {
+	b, ok := e.(*query.BinaryExpr)
+	return ok && b.Operator == query.TokenAnd
 }
 
 // primaryKeyConjunct returns the top-level conjunct of where that is an
