@@ -73,3 +73,21 @@ func TestMySQLTestSuiteParseShapes(t *testing.T) {
 		{"values in all", "SELECT 1 < ALL (VALUES ROW(2), ROW(3)), 5 = ANY (VALUES ROW(5)), 100 = ANY (TABLE t2), 3 > SOME (VALUES ROW(1), ROW(9))", "true|true|true|true"},
 	})
 }
+
+// TestUnquotedIdentifierCharacters pins MySQL's unquoted identifier
+// characters: '$' and non-ASCII letters (U+0080 and above) anywhere in a
+// name, user variables included.
+func TestUnquotedIdentifierCharacters(t *testing.T) {
+	db, ctx := p2db(t)
+	defer func() { _ = db.Close() }()
+	mustExec(t, db, ctx, "CREATE TABLE t$1 (c$x INT, $y INT, KEY k$x (c$x))")
+	mustExec(t, db, ctx, "INSERT INTO t$1 VALUES (1, 2), (3, 4)")
+	mustExec(t, db, ctx, "CREATE TABLE tü (cü CHAR(5), größe INT)")
+	mustExec(t, db, ctx, "INSERT INTO tü VALUES ('ä', 7)")
+	runCases(t, db, ctx, []struct{ name, sql, want string }{
+		{"dollar names", "SELECT c$x, $y, c$x + $y AS s$um FROM t$1 WHERE c$x > 1", "3|4|7"},
+		{"dollar qualified", "SELECT t$1.c$x FROM t$1 WHERE t$1.$y = 2", "1"},
+		{"non-ascii names", "SELECT cü, größe FROM tü WHERE größe = 7", "ä|7"},
+		{"non-ascii alias", "SELECT ä.größe FROM tü AS ä WHERE ä.größe > 1", "7"},
+	})
+}

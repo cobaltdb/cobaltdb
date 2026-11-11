@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Unquoted identifiers may hold `$` and non-ASCII letters.** As in MySQL,
+  table, column, alias and user variable names written without backticks may
+  contain `$` and any character from U+0080 up (`c$fundstate`, `tü`,
+  `größe`). Such names used to fail with "illegal token". Names are still
+  case-insensitive; non-ASCII names are compared after Unicode lowercasing.
+
 - **More syntax parses:** `CREATE VIEW ... WITH [CASCADED | LOCAL] CHECK
   OPTION` (accepted; views are not updatable here, so there is nothing to
   check), `CHAR(n, ... USING charset)`, and `VALUES ROW(...)` / `TABLE t`

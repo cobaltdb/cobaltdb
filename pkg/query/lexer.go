@@ -594,7 +594,6 @@ func (l *Lexer) readBacktickString() (string, bool) {
 	return strings.ReplaceAll(str, "``", "`"), true
 }
 
-// isLetter checks if a character is a letter or underscore (ASCII only)
 // isCharsetIntroducer reports whether name (after its leading _) is a
 // character set usable as a MySQL string introducer.
 func isCharsetIntroducer(name string) bool {
@@ -629,8 +628,11 @@ func (l *Lexer) introducesLiteral() bool {
 	return true
 }
 
+// isLetter reports whether ch can start an unquoted identifier: ASCII
+// letters, '_', '$' and every byte of a multi-byte UTF-8 character, as
+// MySQL permits [a-zA-Z_$] and U+0080 and above (`c$x`, `tü`).
 func isLetter(ch byte) bool {
-	return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_'
+	return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_' || ch == '$' || ch >= 0x80
 }
 
 // isDigit checks if a character is a digit (ASCII fast path)
