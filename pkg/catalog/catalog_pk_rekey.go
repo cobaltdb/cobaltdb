@@ -2,16 +2,17 @@ package catalog
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/cobaltdb/cobaltdb/pkg/btree"
 )
 
 // Rows of a numeric primary key written with a string value ('7' into an
 // INTEGER key) were keyed as text ("S:7") by earlier versions, while the
-// row holds 7, so lookups by the key never find them. CHECK TABLE reports
-// such rows and REINDEX / REPAIR TABLE moves them to their number's key
-// (rekeyNumericPrimaryKeysLocked).
+// row holds 7, so lookups by the key never find them; an INSERT leaving
+// out a primary key with a DEFAULT keyed the row by a generated number
+// while it held the default (defaultPrimaryKeyKey). CHECK TABLE reports
+// rows not stored under their value's key and REINDEX / REPAIR TABLE moves
+// them there (rekeyNumericPrimaryKeysLocked).
 
 // numericPrimaryKeyColumn is the column of a table's single numeric
 // primary key, or -1.
@@ -33,19 +34,22 @@ func numericPrimaryKeyColumn(table *TableDef) int {
 // misplacedPrimaryKey returns the key a row stored under key should have
 // when it is a text key of a numeric primary key value.
 func misplacedPrimaryKey(table *TableDef, ci int, key, data []byte) (string, bool) {
-	if !strings.HasPrefix(string(key), "S:") {
-		return "", false
-	}
 	row, _, err := decodeLiveRow(data, len(table.Columns))
 	if err != nil || ci >= len(row) || row[ci] == nil {
 		return "", false
 	}
 	v := numericPrimaryKeyValue(&table.Columns[ci], row[ci])
-	f, ok := toFloat64(v)
+	if s, isText := v.(string); isText {
+		f, ok := toFloat64(s)
+		if !ok {
+			return "", false
+		}
+		v = f
+	}
+	want, ok := formatKeyComponent(v) // int64 keys exactly, past 2^53 too
 	if !ok {
 		return "", false
 	}
-	want, _, _ := formatFloatKey(f)
 	return want, want != string(key)
 }
 
@@ -56,8 +60,7 @@ func misplacedPrimaryKeyProblems(table *TableDef, tree btree.TreeStore) ([]strin
 	if ci < 0 {
 		return nil, nil
 	}
-	start, end := []byte("S:"), []byte("S;")
-	iter, err := tree.Scan(start, end)
+	iter, err := tree.Scan(nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -89,7 +92,7 @@ func (c *Catalog) rekeyNumericPrimaryKeysLocked(table *TableDef, tree btree.Tree
 		data     []byte
 	}
 	var moves []move
-	iter, err := tree.Scan([]byte("S:"), []byte("S;"))
+	iter, err := tree.Scan(nil, nil)
 	if err != nil {
 		return 0, err
 	}

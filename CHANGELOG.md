@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **A left-out primary key with a DEFAULT is keyed by its default.** An
+  INSERT that left out a single-column primary key whose column has a
+  DEFAULT (and no AUTO_INCREMENT) stored the default in the row but keyed
+  the row by a generated number: with `a INT NOT NULL DEFAULT 0 PRIMARY
+  KEY`, `INSERT INTO t () VALUES ()` stored a = 0 under key 1, so a later
+  row with a = 1 was refused as a duplicate and a second default row was
+  accepted. The row is now keyed by the default, as MySQL does. Tables
+  written that way before keep their keys; CHECK TABLE reports them and
+  REINDEX moves them.
+
 - **SELECT DISTINCT over grouped results; DISTINCTROW; NOT NULL over NULLs;
   DEFAULT NULL on NOT NULL columns.** `SELECT DISTINCT ... GROUP BY` over a
   join ignored the DISTINCT, and over one table it also compared the hidden

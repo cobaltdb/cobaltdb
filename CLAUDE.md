@@ -1510,7 +1510,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   substitution off (`@v` are the row's fields).
 - **Numeric primary key values** — a single INTEGER/REAL primary key is
   keyed by the value the column stores (`numericPrimaryKeyValue` in both
-  INSERT paths); text keys of numeric values from earlier versions are
+  INSERT paths); rows not stored under their value's key by earlier versions (text keys
+  of numbers, generated keys of a defaulted key, `defaultPrimaryKeyKey`) are
   reported by CHECK TABLE and moved by REINDEX (`catalog_pk_rekey.go`).
 - **REINDEX** — `REINDEX [table | index]` (`Catalog.Reindex`,
   `rebuildTableIndexesLocked`) rewrites a table's secondary indexes in place

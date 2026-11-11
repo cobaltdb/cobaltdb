@@ -850,6 +850,9 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 			c.releaseAutoIncrementOnCheck(table, autoIncValue, insertErr)
 			break
 		}
+		if k, ok := c.defaultPrimaryKeyKey(table, rowValues, hasPrimaryKey, compositePK, autoIncValue); ok {
+			key, autoIncValue = k, 0
+		}
 		if skipRow {
 			continue
 		}
@@ -1480,6 +1483,33 @@ func (e *ErrNoDefaultValue) Error() string {
 // that failed before it was written, when no later value was taken: MySQL
 // does not consume ids for rows refused by their column checks. A
 // concurrent insert that took the next value keeps the gap.
+// defaultPrimaryKeyKey is the table key of a row whose single-column
+// primary key the INSERT left out but whose column has a DEFAULT (and no
+// AUTO_INCREMENT): the key of the default the row holds. The key used to be
+// a generated row number while the row held the default, so `INSERT INTO
+// t () VALUES ()` with `a INT NOT NULL DEFAULT 0 PRIMARY KEY` stored a = 0
+// under key 1, and a later row a = 1 was refused as a duplicate. The
+// generated number is given back.
+func (c *Catalog) defaultPrimaryKeyKey(table *TableDef, row []interface{}, hasPrimaryKey, compositePK bool, generated int64) (string, bool) {
+	if hasPrimaryKey || compositePK || len(table.PrimaryKey) != 1 {
+		return "", false
+	}
+	idx := table.GetColumnIndex(table.PrimaryKey[0])
+	if idx < 0 || idx >= len(row) || row[idx] == nil {
+		return "", false
+	}
+	col := &table.Columns[idx]
+	if col.AutoIncrement || col.defaultExpr == nil {
+		return "", false
+	}
+	k, ok := buildCompositePK(table, row)
+	if !ok {
+		return "", false
+	}
+	c.releaseAutoIncrement(table, generated)
+	return k, true
+}
+
 func (c *Catalog) releaseAutoIncrement(table *TableDef, v int64) {
 	if v > 0 {
 		atomic.CompareAndSwapInt64(&table.AutoIncSeq, v, v-1)
@@ -2100,6 +2130,8 @@ func (c *Catalog) prepareInsertRow(
 	key, skipRow, err = c.validateInsertRow(table, tree, stmt, rowValues, args, compositePK, key, ts)
 	if err != nil {
 		c.releaseAutoIncrementOnCheck(table, autoIncValue, err)
+	} else if k, ok := c.defaultPrimaryKeyKey(table, rowValues, hasPrimaryKey, compositePK, autoIncValue); ok {
+		key, autoIncValue = k, 0
 	}
 	return rowValues, key, autoIncValue, skipRow, err
 }

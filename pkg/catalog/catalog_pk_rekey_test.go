@@ -49,3 +49,44 @@ func TestReindexMovesTextKeyedNumericPrimaryKeyRows(t *testing.T) {
 		t.Fatalf("DELETE WHERE id = 7 after REINDEX: n=%d err=%v", n, err)
 	}
 }
+
+// An INSERT leaving out a primary key with a DEFAULT used to key the row
+// by a generated number while it held the default (a = 0 under key 1).
+// CHECK TABLE reports such a row and REINDEX moves it under its value's
+// key, after which a row with a = 1 can be inserted.
+func TestReindexMovesNumberKeyedRowsToTheirValue(t *testing.T) {
+	c := newTestCatalog(t)
+	mustCreateTable(t, c, "pkd (id INTEGER PRIMARY KEY, v INTEGER)")
+	if _, _, err := c.Insert(context.Background(), buildInsertForTest("pkd", []int64{0}), nil); err != nil {
+		t.Fatal(err)
+	}
+	// Recreate the old layout: the row with id 0 under key 1.
+	tree := c.tableTrees["pkd"]
+	zeroKey := []byte(formatKey(0))
+	data, err := tree.Get(zeroKey)
+	if err != nil || data == nil {
+		t.Fatalf("seed row: %v", err)
+	}
+	if err := tree.Put([]byte(formatKey(1)), append([]byte(nil), data...)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tree.Delete(zeroKey); err != nil {
+		t.Fatal(err)
+	}
+	problems, err := c.CheckTable("pkd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(problems) != 1 || !strings.Contains(problems[0], "REPAIR TABLE") {
+		t.Fatalf("CHECK TABLE problems = %v", problems)
+	}
+	if err := c.Reindex("pkd"); err != nil {
+		t.Fatal(err)
+	}
+	if problems, err := c.CheckTable("pkd"); err != nil || len(problems) != 0 {
+		t.Fatalf("after REINDEX: %v, %v", problems, err)
+	}
+	if _, _, err := c.Insert(context.Background(), buildInsertForTest("pkd", []int64{1}), nil); err != nil {
+		t.Fatalf("INSERT id = 1 after REINDEX: %v", err)
+	}
+}
