@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **`SELECT v.*, other items FROM view` no longer drops the other items.**
+  Over a view that is inlined (a simple single-table view), a select list
+  starting with a star was replaced by the view's columns, so every item
+  after the star was silently dropped: `SELECT v.*, 5 FROM v` and
+  `SELECT *, (SELECT ...) FROM v` returned the view's columns only. The star
+  now stands for the view's columns in place.
+
 - **An index named like a type keyword inside CREATE TABLE.** `KEY
   timestamp (timestamp)` or `INDEX date (d)` inside CREATE TABLE was read as
   a column named KEY (or INDEX) of that type, which added a column and lost

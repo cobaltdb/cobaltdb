@@ -814,6 +814,18 @@ func (c *Catalog) ensureVacuumMaps() {
 // When the view result is materialized for later JOIN resolution (handled=false
 // with a non-nil cleanup), the caller must invoke cleanup once the query
 // finishes to release the per-query result registration.
+// hasViewStar reports whether a select list has a star standing for the
+// view in from: unqualified, or qualified by its name or alias.
+func hasViewStar(cols []query.Expression, from *query.TableRef) bool {
+	for _, col := range cols {
+		if star, ok := col.(*query.StarExpr); ok && (star.Table == "" ||
+			(from != nil && (strings.EqualFold(star.Table, from.Name) || strings.EqualFold(star.Table, from.Alias)))) {
+			return true
+		}
+	}
+	return false
+}
+
 func (cat *Catalog) tryViewSelect(stmt *query.SelectStmt, args []interface{}) (bool, []string, [][]interface{}, func(), error) {
 	view, viewErr := cat.getViewLocked(stmt.From.Name)
 	if viewErr != nil {
@@ -911,10 +923,20 @@ func (cat *Catalog) tryViewSelect(stmt *query.SelectStmt, args []interface{}) (b
 	} else {
 		mergedStmt.Where = stmt.Where
 	}
-	if len(stmt.Columns) > 0 {
-		if _, isStar := stmt.Columns[0].(*query.StarExpr); isStar {
-			mergedStmt.Columns = view.Columns
+	// A star (of the view, or unqualified) stands for the view's columns,
+	// in place: `SELECT v.*, 5 FROM v` keeps its 5. A leading star used to
+	// replace the whole select list, which dropped every other item.
+	if hasViewStar(stmt.Columns, stmt.From) {
+		cols := make([]query.Expression, 0, len(stmt.Columns)+len(view.Columns))
+		for _, col := range stmt.Columns {
+			if star, ok := col.(*query.StarExpr); ok && (star.Table == "" ||
+				strings.EqualFold(star.Table, stmt.From.Name) || strings.EqualFold(star.Table, stmt.From.Alias)) {
+				cols = append(cols, view.Columns...)
+				continue
+			}
+			cols = append(cols, col)
 		}
+		mergedStmt.Columns = cols
 	}
 	if viewRefs != nil {
 		// The outer references are rewritten to the view's expressions, so
