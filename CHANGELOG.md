@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **CREATE TABLE ... SELECT types date/time expressions.** A column computed
+  by a date or time expression (`NOW()`, `CURDATE()`, `d + INTERVAL 1 DAY`,
+  `TIME(ts)`) is created as DATETIME, DATE or TIME, from the values, as
+  MySQL does; such columns were TEXT. String expressions remain TEXT (MySQL
+  computes a VARCHAR length from the expression's types, which the engine
+  does not track).
+
 - **WITH CHECK OPTION is enforced.** A row written through a view created
   WITH [CASCADED | LOCAL] CHECK OPTION (INSERT, INSERT ... SELECT, UPDATE)
   must be one the view shows, counting the WHERE of every view under it, or
