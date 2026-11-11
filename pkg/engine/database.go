@@ -1120,7 +1120,18 @@ func (db *DB) query(ctx context.Context, sqlText string, stmt query.Statement, a
 		if err != nil {
 			return nil, err
 		}
-		return db.query(ctx, text, inner, innerArgs)
+		rows, err := db.query(ctx, text, inner, innerArgs)
+		if err == nil {
+			// sql_select_limit applies to the prepared SELECT as to one
+			// sent directly (Query applies it to the EXECUTE statement,
+			// which it does not limit).
+			if sess := sessionFrom(ctx); sess != nil {
+				if n, limited := sess.sqlSelectLimit(); limited && !statementHasLimit(inner) && len(rows.rows) > n {
+					rows.rows = rows.rows[:n]
+				}
+			}
+		}
+		return rows, err
 	case *query.InsertStmt:
 		if len(s.Returning) > 0 {
 			return db.queryWriteWithReplication(sqlText, args, func() (*Rows, error) {

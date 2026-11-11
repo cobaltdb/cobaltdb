@@ -32,6 +32,13 @@ func TestSQLSelectLimit(t *testing.T) {
 		{"subquery unlimited", "SELECT COUNT(*) FROM (SELECT a FROM t1) d", "5"},
 		{"ctas and insert select unlimited", "SELECT COUNT(*) FROM t2", "10"},
 	})
+	// A SELECT prepared with PREPARE and run by EXECUTE is limited too
+	// (it returned every row).
+	mustExec(t, db, ctx, "PREPARE p FROM 'SELECT a FROM t1 WHERE a > ? ORDER BY a'")
+	mustExec(t, db, ctx, "SET @x = 0")
+	runCases(t, db, ctx, []struct{ name, sql, want string }{
+		{"execute", "EXECUTE p USING @x", "1;2"},
+	})
 	mustExec(t, db, ctx, "SET sql_select_limit = DEFAULT")
 	runCases(t, db, ctx, []struct{ name, sql, want string }{
 		{"default", "SELECT COUNT(*) FROM (SELECT a FROM t1 ORDER BY a) d", "5"},

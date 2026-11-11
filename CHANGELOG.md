@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- sql_select_limit applies to a SELECT run through SQL-level PREPARE and
+  EXECUTE, as to one sent directly; EXECUTE returned every row.
 - ANALYZE/CHECK/CHECKSUM/OPTIMIZE/REPAIR accept TABLES as well as TABLE
   (`CHECK TABLES t1, t2`), as MySQL does; it was a parse error.
 - CAST of a DATE, DATETIME or TIME value to a number (SIGNED, UNSIGNED,
