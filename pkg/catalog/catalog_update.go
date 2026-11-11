@@ -1736,7 +1736,9 @@ func (c *Catalog) applyUpdateEntries(ctx context.Context, table *TableDef, stmt 
 			// PKs keep the "F:"-tagged exact key (formatFloatKey via
 			// formatKeyComponent) instead of truncating to the integer key.
 			newKey = []byte(newKeyStr)
-			if existingData, err := updateTree.Get(newKey); err == nil && existingData != nil {
+			// A deleted row's tombstone does not hold the key: moving a row
+			// onto a key deleted before failed as a duplicate.
+			if existingData, err := updateTree.Get(newKey); err == nil && existingData != nil && storedRowLive(existingData, len(table.Columns)) {
 				return rollbackApplied(duplicatePrimaryKeyError(table.Name, newKey), nil)
 			}
 		}
@@ -2235,14 +2237,18 @@ func (c *Catalog) bufferUpdateEntry(table *TableDef, stmt *query.UpdateStmt, ent
 			// not live-pending (keyInPendingWrites ignores tombstones).
 			// Callers hold c.mu; read-locking it again here deadlocked the
 			// catalog once a DDL statement queued for the write lock.
-			tree, treeExists := c.tableTrees[entry.treeName]
-			if treeExists {
-				if existing, gerr := tree.Get([]byte(newKeyStr)); gerr == nil && existing != nil {
+			// The transaction's own buffered write of the key decides (its
+			// DELETE frees a committed row's key); otherwise the committed
+			// row does, where a tombstone (a row deleted before) does not
+			// hold the key.
+			pendingExists, pendingLive := c.pendingKeyState(entry.treeName, newKeyStr, len(table.Columns))
+			if pendingLive {
+				return nil, nil, duplicatePrimaryKeyError(table.Name, newKeyStr)
+			}
+			if tree, treeExists := c.tableTrees[entry.treeName]; treeExists && !pendingExists {
+				if existing, gerr := tree.Get([]byte(newKeyStr)); gerr == nil && existing != nil && storedRowLive(existing, len(table.Columns)) {
 					return nil, nil, duplicatePrimaryKeyError(table.Name, newKeyStr)
 				}
-			}
-			if c.keyInPendingWrites(entry.treeName, newKeyStr, len(table.Columns)) {
-				return nil, nil, duplicatePrimaryKeyError(table.Name, newKeyStr)
 			}
 			// Keep the auto-increment sequence ahead of the new PK values.
 			for _, pkCol := range table.PrimaryKey {

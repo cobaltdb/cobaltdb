@@ -580,6 +580,17 @@ func rowLiveFast(data []byte) (live, ok bool) {
 	return end == pos+1 && data[pos] == '0', true
 }
 
+// storedRowLive reports whether stored row data is a live row, not a
+// deleted row's tombstone (rowLiveFast, else a full decode). A key whose
+// row was deleted is free for a new row.
+func storedRowLive(data []byte, numCols int) bool {
+	if live, ok := rowLiveFast(data); ok {
+		return live
+	}
+	_, live, err := decodeLiveRow(data, numCols)
+	return err != nil || live // an undecodable row is taken as live
+}
+
 // countLiveRowsLocked counts a table tree's live rows without copying them
 // (ok false when the tree cannot be visited in place).
 func countLiveRowsLocked(tree btree.TreeStore) (count int64, ok bool, err error) {

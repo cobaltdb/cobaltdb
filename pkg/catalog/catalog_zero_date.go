@@ -301,18 +301,23 @@ func temporalFromNumber(col *ColumnDef, v interface{}) (string, bool) {
 // as the date it names; when it names no date, the column's value is
 // compared as its number instead (colVal returned converted).
 func (ctx *EvalContext) TemporalComparand(col query.Expression, colVal, other interface{}) (interface{}, interface{}, bool) {
-	timeOperand := false
+	timeOperand, isoOperand := false, false
 	switch x := other.(type) {
 	case int64, float64:
 		timeOperand = ctx.Catalog != nil && ctx.Catalog.timeColumns.Load()
 	case string:
-		// A string compared with a TIME column: only once some table has
-		// one, and only when it may be a time, so other string
-		// comparisons pay nothing.
-		if ctx.Catalog == nil || !ctx.Catalog.timeColumns.Load() || !mayBeTimeText(x) {
+		// A string compared with a TIME column (only once some table has
+		// one), or an ISO date-time ('2024-05-06T07:08:09') compared with
+		// a DATE/DATETIME/TIMESTAMP column; only strings that may be
+		// either, so other string comparisons pay nothing.
+		if !mayBeTimeText(x) {
 			return colVal, other, false
 		}
-		timeOperand = true
+		timeOperand = ctx.Catalog != nil && ctx.Catalog.timeColumns.Load()
+		isoOperand = strings.IndexByte(x, 'T') > 0
+		if !timeOperand && !isoOperand {
+			return colVal, other, false
+		}
 	default:
 		return colVal, other, false
 	}
@@ -329,6 +334,15 @@ func (ctx *EvalContext) TemporalComparand(col query.Expression, colVal, other in
 				return colVal, t, true
 			}
 			return colVal, other, false
+		}
+	}
+	if isoOperand && temporalColumnBase(def) != "" {
+		// The column holds canonical 'YYYY-MM-DD hh:mm:ss' text: compare
+		// with the ISO literal in that form (a DATE column's value is
+		// compared as its midnight by compareValues).
+		fsp := declaredLimitsFor(def.SQLType).datetimeFSP
+		if v, err := normalizeTemporalValue(other, temporalDatetime, fsp); err == nil {
+			return colVal, v, true
 		}
 	}
 	if _, isText := other.(string); isText {

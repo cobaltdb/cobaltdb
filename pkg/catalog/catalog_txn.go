@@ -2607,12 +2607,18 @@ func rebuildPendingWriteMap(ts *catalogTxnState) {
 // count: the buffered INSERT calls it without c.mu, so it must not read
 // c.tables (a concurrent RENAME TABLE rewrites the map).
 func (c *Catalog) keyInPendingWrites(tableName string, key string, numCols int) bool {
+	_, live := c.pendingKeyState(tableName, key, numCols)
+	return live
+}
+
+// pendingKeyState reports whether the current transaction has a buffered
+// write of key in tableName's tree, and whether that write is a live row
+// (a pending soft-delete frees the key for re-insert).
+func (c *Catalog) pendingKeyState(tableName string, key string, numCols int) (exists, live bool) {
 	ts := c.getCurrentTxn()
 	if ts == nil || len(ts.pendingWrites) == 0 {
-		return false
+		return false, false
 	}
-	// A pending soft-delete frees the key for re-insert, so it must not count as
-	// a live conflicting pending write.
 	pendingDeleted := func(value []byte) bool {
 		vrow, err := decodeVersionedRow(value, numCols)
 		return err == nil && vrow.Version.DeletedAt > 0
@@ -2620,16 +2626,16 @@ func (c *Catalog) keyInPendingWrites(tableName string, key string, numCols int) 
 	if m, ok := ts.getPendingWriteMap()[tableName]; ok {
 		pw, exists := m[key]
 		if !exists {
-			return false
+			return false, false
 		}
-		return !pendingDeleted(pw.Value)
+		return true, !pendingDeleted(pw.Value)
 	}
 	for _, pw := range ts.pendingWrites {
 		if pw.TreeName == tableName && pw.Key == key {
-			return !pendingDeleted(pw.Value)
+			return true, !pendingDeleted(pw.Value)
 		}
 	}
-	return false
+	return false, false
 }
 
 // indexKeyPendingState reports the net effect of this txn's buffered index

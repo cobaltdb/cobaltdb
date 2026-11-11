@@ -9,6 +9,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **UPDATE may move a row onto a deleted row's primary key.** Changing a
+  primary key to a value whose row had been deleted failed with a
+  duplicate key error (1062): the deleted row's tombstone was taken for a
+  live row. This applied to single and composite keys, in autocommit and
+  in transactions (where the transaction's own DELETE of the key did not
+  free it either). Only a live row now holds a key.
+- **INSERT ... SELECT ... ON DUPLICATE KEY UPDATE reads the SELECT's
+  columns.** Assignments may name columns of the SELECT's tables
+  (`UPDATE n = a + 10`, `n = t1.b + t2.c2`, `n = x.b` for an alias), as in
+  MySQL: a name only the target table has reads the existing row, a name
+  only the SELECT's tables have reads the source row, and a name both have
+  is error 1052. These used to fail with "Unknown column". ON DUPLICATE KEY
+  UPDATE into a table without a PRIMARY or UNIQUE key now inserts the rows
+  instead of failing.
+- **ISO 8601 date-times.** DATE/DATETIME/TIMESTAMP values may be written
+  as `20030102T131415` and with leading zeros in their parts
+  (`2003-003-03`), and DATETIME/TIMESTAMP values may end with a time zone
+  offset from -14:00 to +14:00 (`2024-05-06T07:08:09+02:00`). Such a value
+  is stored converted to the session's time zone, as MySQL 8 does. A
+  comparison of a date column with an ISO string ('...T...') reads it as
+  that date-time, so `t = '2001-01-01T01:01:01'` finds the row.
+
 - **Column names are checked like MySQL's.** Column names are
   case-insensitive, so `CREATE TABLE t (a INT, A INT)`, a `CREATE TABLE ...
   SELECT` with two columns named alike (declared or selected) and `ADD

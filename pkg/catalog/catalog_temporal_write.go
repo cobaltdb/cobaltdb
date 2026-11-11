@@ -34,8 +34,16 @@ const (
 	temporalTimestamp
 )
 
-var delimitedTemporal = regexp.MustCompile(`^(\d{2}|\d{4})[[:punct:]](\d{1,2})[[:punct:]](\d{1,2})` +
-	`(?:(?:[ T]|\s+)(\d{1,2})[[:punct:]](\d{1,2})(?:[[:punct:]](\d{1,2}))?(?:\.(\d*))?)?$`)
+var delimitedTemporal = regexp.MustCompile(`^(\d{2}|\d{4})[[:punct:]]0*(\d{1,2})[[:punct:]]0*(\d{1,2})` +
+	`(?:(?:[ T]|\s+)0*(\d{1,2})[[:punct:]]0*(\d{1,2})(?:[[:punct:]]0*(\d{1,2}))?(?:\.(\d*))?)?$`)
+
+// compactISOTemporal is YYYYMMDDThhmmss[.frac] (or YYMMDD...), the T
+// joining date and time digits.
+var compactISOTemporal = regexp.MustCompile(`^(\d{6}|\d{8})T(\d{6}(?:\.\d*)?)$`)
+
+// temporalOffset is a time zone offset ending a date-time literal:
+// '2024-05-06 07:08:09+02:00'.
+var temporalOffset = regexp.MustCompile(`([+-])(\d{2}):(\d{2})$`)
 
 // temporalParts is a value read by parseMySQLTemporal.
 type temporalParts struct {
@@ -78,6 +86,9 @@ func parseMySQLTemporal(s string) (temporalParts, bool) {
 	s = strings.TrimSpace(s)
 	if s == "" {
 		return temporalParts{}, false
+	}
+	if m := compactISOTemporal.FindStringSubmatch(s); m != nil {
+		s = m[1] + m[2] // 20030102T131415 is 20030102131415
 	}
 	digits, frac, hasFrac := strings.Cut(s, ".")
 	if allDigitsString(digits) && (!hasFrac || allDigitsString(frac) || frac == "") {
@@ -140,6 +151,9 @@ func normalizeTemporalValue(v interface{}, k temporalKind, fsp int) (interface{}
 		return v, nil
 	}
 	p, ok := parseMySQLTemporal(text)
+	if !ok && k != temporalDate {
+		p, ok = temporalWithOffset(text)
+	}
 	if !ok || !p.valid() {
 		return nil, incorrectTemporal(k, text)
 	}
@@ -271,4 +285,33 @@ func lenientTimeValue(v interface{}, fsp int) string {
 		return formatTimeColumn(d, fsp)
 	}
 	return formatTimeColumn(0, fsp)
+}
+
+// temporalWithOffset reads a date-time followed by a time zone offset
+// ('2024-05-06T07:08:09+02:00', MySQL 8.0.19's form) as that instant in
+// the session's time zone, as MySQL stores it. Offsets run from -14:00 to
+// +14:00.
+func temporalWithOffset(text string) (temporalParts, bool) {
+	m := temporalOffset.FindStringSubmatchIndex(text)
+	if m == nil {
+		return temporalParts{}, false
+	}
+	p, ok := parseMySQLTemporal(text[:m[0]])
+	if !ok || !p.hasTime || p.zero() || !p.valid() {
+		return temporalParts{}, false
+	}
+	hours, _ := strconv.Atoi(text[m[4]:m[5]])
+	minutes, _ := strconv.Atoi(text[m[6]:m[7]])
+	offset := hours*3600 + minutes*60
+	if text[m[2]:m[3]] == "-" {
+		offset = -offset
+	}
+	if minutes > 59 || offset > 14*3600 || offset < -14*3600 {
+		return temporalParts{}, false
+	}
+	at := time.Date(p.year, time.Month(p.month), p.day, p.hour, p.min, p.sec, 0, time.FixedZone("", offset))
+	local := at.In(clockLocation())
+	p.year, p.month, p.day = local.Year(), int(local.Month()), local.Day()
+	p.hour, p.min, p.sec = local.Hour(), local.Minute(), local.Second()
+	return p, true
 }

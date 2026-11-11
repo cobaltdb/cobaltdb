@@ -32,14 +32,21 @@ func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []
 		return Result{}, err
 	}
 
-	// Source rows come from VALUES, or from a materialized INSERT ... SELECT.
+	// Source rows come from VALUES, or from a materialized INSERT ... SELECT
+	// (with the SELECT's columns the assignments read, upsert_select_source.go).
 	valueRows := stmt.Values
+	var sourceValues []map[string]query.Expression // per row, for sourceRefs
+	sourceSel, sourceRefs, planErr := db.upsertSourcePlan(stmt, table)
+	if planErr != nil {
+		return Result{}, planErr
+	}
 	if stmt.Select != nil {
-		rows, qerr := db.query(ctx, "", stmt.Select, args)
+		rows, qerr := db.query(ctx, "", sourceSel, args)
 		if qerr != nil {
 			return Result{}, qerr
 		}
 		cols := rows.Columns()
+		hidden := len(sourceSel.Columns) - len(stmt.Select.Columns)
 		for rows.Next() {
 			vals := make([]interface{}, len(cols))
 			ptrs := make([]interface{}, len(cols))
@@ -49,6 +56,14 @@ func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []
 			if scanErr := rows.Scan(ptrs...); scanErr != nil {
 				_ = rows.Close()
 				return Result{}, scanErr
+			}
+			if len(sourceRefs) > 0 {
+				refValues := make(map[string]query.Expression, len(sourceRefs))
+				for _, r := range sourceRefs {
+					refValues[r.key] = valueToLiteralExpr(vals[r.position(len(vals), hidden)])
+				}
+				sourceValues = append(sourceValues, refValues)
+				vals = vals[:len(vals)-hidden]
 			}
 			exprs := make([]query.Expression, len(vals))
 			for j, v := range vals {
@@ -69,6 +84,16 @@ func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []
 		conflictTargets = db.upsertConflictTargets(stmt.Table, table)
 	}
 	if len(conflictTargets) == 0 {
+		if stmt.OnConflict.DuplicateKey {
+			// A table without a PRIMARY KEY or UNIQUE key has no duplicate
+			// to update: MySQL inserts the rows.
+			plain := &query.InsertStmt{Table: stmt.Table, Columns: stmt.Columns, Values: valueRows}
+			lastID, n, err := db.catalog.Insert(ctx, plain, args)
+			if err != nil {
+				return Result{}, err
+			}
+			return Result{RowsAffected: n, LastInsertID: lastID, upsert: true, rowsChanged: n}, nil
+		}
 		return Result{}, fmt.Errorf("ON CONFLICT DO UPDATE requires a conflict target, primary key, or unique key")
 	}
 
@@ -85,7 +110,17 @@ func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []
 	}
 
 	result := Result{upsert: true}
-	for _, row := range valueRows {
+	for rowIdx, row := range valueRows {
+		doUpdate, onWhere := stmt.OnConflict.DoUpdate, stmt.OnConflict.Where
+		if sourceValues != nil {
+			doUpdate = make([]*query.SetClause, len(stmt.OnConflict.DoUpdate))
+			for i, set := range stmt.OnConflict.DoUpdate {
+				c := *set
+				c.Value = substituteUpsertSource(set.Value, sourceValues[rowIdx])
+				doUpdate[i] = &c
+			}
+			onWhere = substituteUpsertSource(onWhere, sourceValues[rowIdx])
+		}
 		row = db.upsertRowValues(ctx, table, colPos, row, args)
 		single := &query.InsertStmt{Table: stmt.Table, Columns: stmt.Columns, Values: [][]query.Expression{row}}
 		var explicit int64
@@ -137,13 +172,13 @@ func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []
 				continue
 			}
 
-			updateSet, substErr := substituteUpsertValuesInSetClauses(stmt.OnConflict.DoUpdate, colPos, row, newUpsertAlias(stmt.OnConflict))
+			updateSet, substErr := substituteUpsertValuesInSetClauses(doUpdate, colPos, row, newUpsertAlias(stmt.OnConflict))
 			if substErr != nil {
 				return Result{}, substErr
 			}
 			updWhere := where
-			if stmt.OnConflict.Where != nil {
-				cond, condErr := substituteUpsertValuesExpr(stmt.OnConflict.Where, colPos, row, newUpsertAlias(stmt.OnConflict))
+			if onWhere != nil {
+				cond, condErr := substituteUpsertValuesExpr(onWhere, colPos, row, newUpsertAlias(stmt.OnConflict))
 				if condErr != nil {
 					return Result{}, condErr
 				}
