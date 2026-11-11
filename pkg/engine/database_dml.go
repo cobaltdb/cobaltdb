@@ -836,6 +836,44 @@ func (db *DB) limitedDMLWhere(ctx context.Context, table, alias string, where qu
 	return &query.BinaryExpr{Left: where, Operator: query.TokenAnd, Right: keys}, nil
 }
 
+// checkDMLOrderBy refuses an ORDER BY of a single-table UPDATE or DELETE
+// without LIMIT that names a column the table does not have, as MySQL does
+// (1054 "Unknown column 'x' in 'order clause'"). Without LIMIT the order
+// does not change which rows are written, so it was dropped unread and
+// `DELETE FROM t ORDER BY typo` deleted every row.
+func (db *DB) checkDMLOrderBy(table, alias string, orderBy []*query.OrderByExpr) error {
+	if len(orderBy) == 0 {
+		return nil
+	}
+	def, err := db.catalog.GetTable(table)
+	if err != nil {
+		return nil //nolint:nilerr // the statement itself reports a missing table
+	}
+	var bad string
+	for _, ob := range orderBy {
+		visitUpsertColumns(ob.Expr, func(qualifier, column string) {
+			if bad != "" || strings.HasPrefix(column, "@") {
+				return
+			}
+			name := column
+			if qualifier != "" {
+				name = qualifier + "." + column
+				if !strings.EqualFold(qualifier, table) && !strings.EqualFold(qualifier, alias) {
+					bad = name
+					return
+				}
+			}
+			if def.GetColumnIndex(column) < 0 {
+				bad = name
+			}
+		})
+	}
+	if bad != "" {
+		return fmt.Errorf("Unknown column '%s' in 'order clause'", bad) //nolint:staticcheck // MySQL's message (1054)
+	}
+	return nil
+}
+
 // resolveDMLOrderLimit rewrites an UPDATE or DELETE with ORDER BY/LIMIT
 // into one restricted to the picked rows; other statements are returned
 // unchanged. ORDER BY without LIMIT does not change which rows match.
@@ -847,6 +885,11 @@ func (db *DB) resolveDMLOrderLimit(ctx context.Context, stmt query.Statement, ar
 	switch s := stmt.(type) {
 	case *query.UpdateStmt:
 		if s.Limit == nil {
+			if s.From == nil && len(s.Joins) == 0 {
+				if err := db.checkDMLOrderBy(s.Table, s.Alias, s.OrderBy); err != nil {
+					return nil, err
+				}
+			}
 			return stmt, nil
 		}
 		where, err := db.limitedDMLWhere(ctx, s.Table, s.Alias, s.Where, s.OrderBy, s.Limit, args)
@@ -858,6 +901,11 @@ func (db *DB) resolveDMLOrderLimit(ctx context.Context, stmt query.Statement, ar
 		return &cp, nil
 	case *query.DeleteStmt:
 		if s.Limit == nil {
+			if len(s.Using) == 0 && len(s.Joins) == 0 {
+				if err := db.checkDMLOrderBy(s.Table, s.Alias, s.OrderBy); err != nil {
+					return nil, err
+				}
+			}
 			return stmt, nil
 		}
 		where, err := db.limitedDMLWhere(ctx, s.Table, s.Alias, s.Where, s.OrderBy, s.Limit, args)

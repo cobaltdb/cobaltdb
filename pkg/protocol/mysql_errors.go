@@ -41,6 +41,7 @@ var mysqlSQLStates = map[uint16]string{
 	1060: "42S21", // ER_DUP_FIELDNAME
 	1166: "42000", // ER_WRONG_COLUMN_NAME
 	1110: "42000", // ER_FIELD_SPECIFIED_TWICE
+	1242: "21000", // ER_SUBQUERY_NO_1_ROW
 	1243: "HY000", // ER_UNKNOWN_STMT_HANDLER
 	1061: "42000", // ER_DUP_KEYNAME
 	1072: "42000", // ER_KEY_COLUMN_DOES_NOT_EXITS
@@ -208,6 +209,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1166
 	case has("specified twice"):
 		return 1110
+	case has("scalar subquery returned") && has("instead of 1"):
+		return 1242
 	case has("unknown prepared statement handler"):
 		return 1243
 	case has("incorrect date value", "incorrect datetime value", "incorrect time value"):
@@ -389,9 +392,14 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 		if m := duplicateColumn.FindStringSubmatch(msg); m != nil {
 			return "Duplicate column name '" + m[1] + "'"
 		}
+	case 1242:
+		return "Subquery returns more than 1 row"
 	case 1054:
 		if m := columnNotFound.FindStringSubmatch(msg); m != nil {
 			return "Unknown column '" + m[1] + "' in '" + m[2] + "'"
+		}
+		if col, ok := strings.CutPrefix(msg, "column not found in ORDER BY: "); ok {
+			return "Unknown column '" + col + "' in 'order clause'"
 		}
 		if m := unknownColumn.FindStringSubmatch(msg); m != nil {
 			col := m[1]

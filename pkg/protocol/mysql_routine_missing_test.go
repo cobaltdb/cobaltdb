@@ -22,3 +22,25 @@ func TestMissingRoutineMessages(t *testing.T) {
 		}
 	}
 }
+
+// TestStatementErrorTexts pins MySQL's codes and texts for a scalar
+// subquery returning several rows (1242) and an unknown ORDER BY column of
+// a limited DELETE/UPDATE (1054).
+func TestStatementErrorTexts(t *testing.T) {
+	for _, tc := range []struct {
+		msg  string
+		code uint16
+		want string
+	}{
+		{"WHERE evaluation error: scalar subquery returned 3 rows instead of 1", 1242, "Subquery returns more than 1 row"},
+		{"column not found in ORDER BY: x", 1054, "Unknown column 'x' in 'order clause'"},
+	} {
+		code := mysqlErrorCode(errors.New(tc.msg))
+		if code != tc.code {
+			t.Errorf("%s: code %d, want %d", tc.msg, code, tc.code)
+		}
+		if got := mysqlStandardMessage(code, tc.msg, "db"); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.msg, got, tc.want)
+		}
+	}
+}

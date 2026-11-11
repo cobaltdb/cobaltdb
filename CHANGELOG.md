@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **DELETE/UPDATE with an unknown ORDER BY column no longer writes every
+  row.** A single-table DELETE or UPDATE with ORDER BY but no LIMIT dropped
+  the ORDER BY unread, so `DELETE FROM t ORDER BY typo` deleted every row
+  and `UPDATE t SET ... ORDER BY typo` updated every row. Such statements
+  now fail with MySQL's 1054 "Unknown column 'typo' in 'order clause'"
+  before writing anything. A scalar subquery returning several rows is now
+  reported as MySQL's 1242 "Subquery returns more than 1 row".
+
 - **SUM/AVG of FLOAT(M,D) and DOUBLE(M,D) columns keep their decimals in
   text results.** As in MySQL, `SUM` of such a column is written with D
   decimals (`51.80`) and `AVG` with D+4 (`12.950000`); they were sent
