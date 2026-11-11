@@ -2197,6 +2197,19 @@ func (c *Catalog) GetTable(name string) (*TableDef, error) {
 	return cloneTableDef(table), nil
 }
 
+// ColumnExists reports whether table has a column named column (any case),
+// without copying the table definition as GetTable does; found is false
+// when there is no such table.
+func (c *Catalog) ColumnExists(table, column string) (exists, found bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	t, err := c.getTableLocked(table)
+	if err != nil {
+		return false, false
+	}
+	return t.GetColumnIndex(column) >= 0, true
+}
+
 // DeclaredColumnTypes returns the names and declared types (SQLType, ""
 // when unknown) of a table's columns, for result metadata.
 func (c *Catalog) DeclaredColumnTypes(name string) (names, types []string, invisible []bool, ok bool) {
