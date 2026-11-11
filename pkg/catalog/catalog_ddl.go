@@ -961,12 +961,9 @@ func (c *Catalog) ensureTableNotReferencedByForeignKeyLocked(tableName string) e
 		if strings.EqualFold(refTableName, tableName) {
 			continue
 		}
-		for _, fk := range table.ForeignKeys {
+		for i, fk := range table.ForeignKeys {
 			if strings.EqualFold(fk.ReferencedTable, tableName) {
-				constraint := fk.Name
-				if constraint == "" {
-					constraint = "<unnamed>"
-				}
+				constraint := foreignKeyName(table, fk, i)
 				return fmt.Errorf("cannot drop table %s: referenced by foreign key %s on table %s", tableName, constraint, refTableName)
 			}
 		}
@@ -986,9 +983,9 @@ func (c *Catalog) ensureTruncatableLocked(tableName string) error {
 		if strings.EqualFold(refTableName, tableName) {
 			continue
 		}
-		for _, fk := range table.ForeignKeys {
+		for i, fk := range table.ForeignKeys {
 			if strings.EqualFold(fk.ReferencedTable, tableName) {
-				return fmt.Errorf("Cannot truncate a table referenced in a foreign key constraint (`%s`, CONSTRAINT `%s`)", refTableName, fk.Name) //nolint:staticcheck // MySQL's message (1701)
+				return fmt.Errorf("Cannot truncate a table referenced in a foreign key constraint (`%s`, CONSTRAINT `%s`)", refTableName, foreignKeyName(table, fk, i)) //nolint:staticcheck // MySQL's message (1701)
 			}
 		}
 	}
@@ -1000,29 +997,23 @@ func (c *Catalog) ensureColumnNotUsedByForeignKeyLocked(tableName, colName strin
 	if !exists {
 		return ErrTableNotFound
 	}
-	for _, fk := range table.ForeignKeys {
+	// MySQL's 1828 and 1829 messages, with the constraint's name (MySQL's
+	// generated t_ibfk_N for an unnamed one, foreignKeyName).
+	for i, fk := range table.ForeignKeys {
 		for _, fkCol := range fk.Columns {
 			if strings.EqualFold(fkCol, colName) {
-				constraint := fk.Name
-				if constraint == "" {
-					constraint = "<unnamed>"
-				}
-				return fmt.Errorf("cannot drop column %s.%s: used by foreign key %s", tableName, colName, constraint)
+				return fmt.Errorf("Cannot drop column '%s': needed in a foreign key constraint '%s'", colName, foreignKeyName(table, fk, i)) //nolint:staticcheck // MySQL's message (1828)
 			}
 		}
 	}
 	for refTableName, refTable := range c.tables {
-		for _, fk := range refTable.ForeignKeys {
+		for i, fk := range refTable.ForeignKeys {
 			if !strings.EqualFold(fk.ReferencedTable, tableName) {
 				continue
 			}
 			for _, refCol := range fk.ReferencedColumns {
 				if strings.EqualFold(refCol, colName) {
-					constraint := fk.Name
-					if constraint == "" {
-						constraint = "<unnamed>"
-					}
-					return fmt.Errorf("cannot drop column %s.%s: referenced by foreign key %s on table %s", tableName, colName, constraint, refTableName)
+					return fmt.Errorf("Cannot drop column '%s': needed in a foreign key constraint '%s' of table '%s'", colName, foreignKeyName(refTable, fk, i), refTableName) //nolint:staticcheck // MySQL's message (1829)
 				}
 			}
 		}

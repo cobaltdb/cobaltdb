@@ -159,6 +159,10 @@ func mysqlErrorCode(err error) uint16 {
 		return 1205
 	case errors.As(err, new(*engine.ErrTableReadLocked)):
 		return 1099
+	case strings.HasPrefix(msg, "cannot drop column") && has("needed in a foreign key constraint") && has("' of table '"):
+		return 1829
+	case strings.HasPrefix(msg, "cannot drop column") && has("needed in a foreign key constraint"):
+		return 1828
 	case has("needed in a foreign key constraint"):
 		return 1553
 	case has("there can be only one auto column"):

@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Errors for drops a foreign key prevents (DROP TABLE, TRUNCATE, DROP
+  COLUMN) name the constraint by MySQL's generated `t_ibfk_N` name when it
+  has none, instead of "<unnamed>" (or an empty name in the TRUNCATE
+  message). DROP COLUMN of a column a foreign key uses or references
+  fails with MySQL's 1828/1829 message instead of 1105.
 - A foreign key whose parent table does not exist fails with MySQL's 1824
   "Failed to open the referenced table 'x'" in CREATE TABLE and ALTER TABLE
   ADD FOREIGN KEY while FOREIGN_KEY_CHECKS=1, and is accepted by both with
