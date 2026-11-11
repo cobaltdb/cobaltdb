@@ -56,6 +56,7 @@ var mysqlSQLStates = map[uint16]string{
 	1064: "42000", // ER_PARSE_ERROR
 	1075: "42000", // ER_WRONG_AUTO_KEY
 	1109: "42S02", // ER_UNKNOWN_TABLE (MULTI DELETE)
+	1103: "42000", // ER_WRONG_TABLE_NAME
 	1347: "HY000", // ER_WRONG_OBJECT
 	1350: "HY000", // ER_VIEW_SELECT_CLAUSE
 	1352: "HY000", // ER_VIEW_SELECT_TMPTABLE
@@ -215,6 +216,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1091
 	case has("select list and column names list have different column counts"):
 		return 1353
+	case strings.HasPrefix(msg, "incorrect table name '"):
+		return 1103
 	case has("view's select refers to a temporary table"):
 		return 1352
 	case strings.HasSuffix(msg, "' is not view"), strings.HasSuffix(msg, "' is not base table"):

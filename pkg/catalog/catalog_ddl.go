@@ -53,7 +53,7 @@ func stripQuotes(name string) string {
 // validateTableName validates a table name
 func validateTableName(name string) error {
 	if name == "" {
-		return fmt.Errorf("table name cannot be empty")
+		return fmt.Errorf("Incorrect table name ''") //nolint:staticcheck // MySQL's message (1103)
 	}
 	stripped := stripQuotes(name)
 	if !validIdentifierName(stripped, true) {

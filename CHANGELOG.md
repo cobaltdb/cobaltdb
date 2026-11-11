@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `ALTER TABLE t` without an action is a no-op, as in MySQL (a parse
+  error); ALTER TABLE ... DROP INDEX/KEY of a missing key is 1091 "Can't
+  DROP 'k'; check that column/key exists" (the message lacked the name);
+  an empty table name is 1103 "Incorrect table name ''" (was 1105).
 - A window over the groups of a join that orders or partitions by a
   grouped column the SELECT list leaves out (`SUM(SUM(id)) OVER (ORDER BY
   sex ...) FROM a JOIN b ... GROUP BY sex`) reads that column; it was NULL,

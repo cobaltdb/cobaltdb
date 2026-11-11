@@ -488,6 +488,9 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 			return Result{}, err
 		}
 		if err := db.catalog.DropIndex(db.indexNameOnTable(stmt.Table, stmt.ConstraintName)); err != nil {
+			if errors.Is(err, catalog.ErrIndexNotFound) {
+				return Result{}, fmt.Errorf("Can't DROP '%s'; check that column/key exists", stmt.ConstraintName) //nolint:staticcheck // MySQL's message (1091)
+			}
 			return Result{}, err
 		}
 		db.dropFunctionalColumns(stmt.Table, db.indexNameOnTable(stmt.Table, stmt.ConstraintName))

@@ -2227,6 +2227,10 @@ func (p *Parser) parseAlterTable() (*AlterTableStmt, error) {
 		return nil, fmt.Errorf("expected table name, got %s", tableName.Literal)
 	}
 
+	if t := p.current().Type; t == TokenEOF || t == TokenSemicolon {
+		// ALTER TABLE t with no action: a no-op, as in MySQL.
+		return &AlterTableStmt{Table: tableName.Literal, Action: "TABLE_OPTIONS", AutoIncrement: -1}, nil
+	}
 	var first *AlterTableStmt
 	for {
 		stmt := &AlterTableStmt{Table: tableName.Literal}
