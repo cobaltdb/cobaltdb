@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- AVG over a condition (`AVG(status = 'done')`, comparisons, IN, LIKE,
+  BETWEEN, IS NULL, NOT, AND/OR) is a DECIMAL with scale 4 over the MySQL
+  protocol, as in MySQL (0.3333); it was sent as a float
+  (0.3333333333333333, and 0 or 1 for a group without a fraction).
 - Bit operators (`|`, `&`, `^`, `<<`, `>>`, `~`) work on 64-bit unsigned
   integers and return BIGINT UNSIGNED, as in MySQL: `-1 | 0` is
   18446744073709551615 and `1 << 63` is 9223372036854775808 (both were

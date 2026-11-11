@@ -612,7 +612,20 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 		if e.Operator == query.TokenMinus || e.Operator == query.TokenPlus {
 			return scaleOf(e.Expr, lookup, depth+1)
 		}
+		if e.Operator == query.TokenNot {
+			return 0, scaleInteger
+		}
+	case *query.BooleanLiteral, *query.InExpr, *query.LikeExpr, *query.BetweenExpr,
+		*query.IsNullExpr, *query.ExistsExpr:
+		// Conditions are integers (0/1): AVG(status = 'done') is a
+		// DECIMAL with scale 4, 0.3333, not a float.
+		return 0, scaleInteger
 	case *query.BinaryExpr:
+		switch e.Operator {
+		case query.TokenEq, query.TokenNeq, query.TokenLt, query.TokenLte, query.TokenGt,
+			query.TokenGte, query.TokenNullSafeEq, query.TokenAnd, query.TokenOr:
+			return 0, scaleInteger
+		}
 		ls, lk := scaleOf(e.Left, lookup, depth+1)
 		rs, rk := scaleOf(e.Right, lookup, depth+1)
 		if lk == scaleUnknown || rk == scaleUnknown {
