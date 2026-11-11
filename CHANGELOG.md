@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **SUM/AVG of FLOAT(M,D) and DOUBLE(M,D) columns keep their decimals in
+  text results.** As in MySQL, `SUM` of such a column is written with D
+  decimals (`51.80`) and `AVG` with D+4 (`12.950000`); they were sent
+  without a scale (`51.8`, `12.95`). MIN/MAX already kept the column's.
+
 - **GROUP BY a select alias in a join groups by the aliased expression.**
   `SELECT b.pk AS f, SUM(...) FROM a JOIN b ... GROUP BY f` grouped by the
   first table's column of the same underlying name, or not at all, and

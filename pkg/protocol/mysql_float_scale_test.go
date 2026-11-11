@@ -61,3 +61,49 @@ func TestFixedDecimalDoublesInTextResults(t *testing.T) {
 		}
 	}
 }
+
+// TestFixedDecimalFloatAggregates pins MySQL's text of SUM and AVG over a
+// FLOAT(M,D) column: SUM keeps D decimals (51.80), AVG has D+4 (12.950000).
+// They were sent without a scale ("51.8", "12.95"). Expected texts are
+// MySQL 8.4's.
+func TestFixedDecimalFloatAggregates(t *testing.T) {
+	edb, err := engine.Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer edb.Close()
+	client := &MySQLClient{}
+	for _, s := range []string{
+		"CREATE TABLE f (num FLOAT(5,2), user CHAR(20))",
+		"INSERT INTO f VALUES (10.3,'nem'),(30.13,'nem'),(5.2,'nem'),(6.17,'nem'),(30.23,'sinisa')",
+	} {
+		if _, err := edb.Exec(t.Context(), s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := edb.Query(t.Context(), "SELECT user, SUM(num), AVG(num), MAX(num) FROM f WHERE user = 'nem' GROUP BY user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	defs := client.buildColumnDefinitionsForRows(rows.Columns(), rows)
+	text := textFloatScales(decimalScales(defs), defs)
+	want := []string{"nem", "51.80", "12.950000", "30.13"}
+	if !rows.Next() {
+		t.Fatal("no row")
+	}
+	row := make([]interface{}, 4)
+	dest := make([]interface{}, 4)
+	for i := range dest {
+		dest[i] = &row[i]
+	}
+	if err := rows.Scan(dest...); err != nil {
+		t.Fatal(err)
+	}
+	formatDecimals(row, text)
+	for i, v := range row {
+		if got := valueToWireString(v); got != want[i] {
+			t.Errorf("column %d: %q, want %q", i, got, want[i])
+		}
+	}
+}

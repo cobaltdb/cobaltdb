@@ -177,6 +177,8 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 				// MIN/MAX of a column has the column's type (a DATETIME
 				// reached clients as a string).
 				out = append(out, typ)
+			} else if typ, ok := fixedFloatAggregateType(e, lookup); ok {
+				out = append(out, typ)
 			} else if temporalExpr(expr, lookup) {
 				out = append(out, temporalDecl)
 			} else if scale, ok := decimalScale(expr, lookup); ok {
@@ -989,6 +991,43 @@ func minMaxColumnType(fc *query.FunctionCall, lookup func(qualifier, column stri
 		return "", false // MIN/MAX of a YEAR column is a plain number in MySQL
 	}
 	return typ, typ != ""
+}
+
+// fixedFloatAggregateType is the type of SUM or AVG of a FLOAT(M,D) or
+// DOUBLE(M,D) column: a DOUBLE with D decimals (AVG: D+4, at most 30), which
+// text results write out as MySQL does (SUM of a float(5,2) is 51.80, not
+// 51.8).
+func fixedFloatAggregateType(fc *query.FunctionCall, lookup func(qualifier, column string) string) (string, bool) {
+	if len(fc.Args) != 1 || len(fc.OrderBy) > 0 {
+		return "", false
+	}
+	name := strings.ToUpper(fc.Name)
+	if name != "SUM" && name != "AVG" {
+		return "", false
+	}
+	var typ string
+	switch a := fc.Args[0].(type) {
+	case *query.Identifier:
+		typ = lookup("", a.Name)
+	case *query.QualifiedIdentifier:
+		typ = lookup(a.Table, a.Column)
+	}
+	upper := strings.ToUpper(strings.ReplaceAll(typ, " ", ""))
+	if base := hintBase(upper); base != "FLOAT" && base != "DOUBLE" && base != "REAL" {
+		return "", false
+	}
+	open, comma, end := strings.IndexByte(upper, '('), strings.IndexByte(upper, ','), strings.IndexByte(upper, ')')
+	if open < 0 || comma < open || end < comma {
+		return "", false
+	}
+	d, err := strconv.Atoi(upper[comma+1 : end])
+	if err != nil || d < 0 {
+		return "", false
+	}
+	if name == "AVG" {
+		d = min(d+4, 30)
+	}
+	return fmt.Sprintf("DOUBLE(53,%d)", d), true
 }
 
 // Temporal expressions. DATE(dt), DATE_ADD(d, INTERVAL 1 DAY), d + INTERVAL
