@@ -11,43 +11,75 @@ import (
 // updates rows in that order: `UPDATE t SET id = id + 1 ORDER BY id DESC`
 // moves the largest key first, so no row lands on a key another row still
 // holds. Rows used to be written in table order, which failed with a
-// duplicate key. The sort is stable (ties keep table order); a sort key
-// that cannot be evaluated leaves the order unchanged.
+// duplicate key.
 func (c *Catalog) orderUpdateEntries(table *TableDef, orderBy []*query.OrderByExpr, entries []updateEntry, args []interface{}) {
-	if len(orderBy) == 0 || len(entries) < 2 {
-		return
+	rows := make([][]interface{}, len(entries))
+	for i := range entries {
+		rows[i] = entries[i].oldRow
 	}
-	keys := make([][]interface{}, len(entries))
-	for i, e := range entries {
+	if perm := c.rowOrder(table, orderBy, rows, args); perm != nil {
+		sorted := make([]updateEntry, len(entries))
+		for i, k := range perm {
+			sorted[i] = entries[k]
+		}
+		copy(entries, sorted)
+	}
+}
+
+// orderDeleteEntries puts a single-table DELETE's rows in its ORDER BY
+// order before they are deleted, as MySQL deletes them in that order:
+// `DELETE FROM tree ORDER BY depth DESC` removes children before the
+// parents their foreign key references.
+func (c *Catalog) orderDeleteEntries(table *TableDef, orderBy []*query.OrderByExpr, entries []deleteEntry, args []interface{}) {
+	rows := make([][]interface{}, len(entries))
+	for i := range entries {
+		rows[i] = entries[i].row
+		if rows[i] == nil {
+			return
+		}
+	}
+	if perm := c.rowOrder(table, orderBy, rows, args); perm != nil {
+		sorted := make([]deleteEntry, len(entries))
+		for i, k := range perm {
+			sorted[i] = entries[k]
+		}
+		copy(entries, sorted)
+	}
+}
+
+// rowOrder returns the stable ORDER BY permutation of a table's rows (ties
+// keep table order), or nil when there is nothing to order or a sort key
+// cannot be evaluated (the order is then left unchanged).
+func (c *Catalog) rowOrder(table *TableDef, orderBy []*query.OrderByExpr, rows [][]interface{}, args []interface{}) []int {
+	if len(orderBy) == 0 || len(rows) < 2 {
+		return nil
+	}
+	keys := make([][]interface{}, len(rows))
+	for i, row := range rows {
 		k := make([]interface{}, len(orderBy))
 		for j, ob := range orderBy {
-			v, err := evaluateExpression(c, e.oldRow, table.Columns, ob.Expr, args)
+			v, err := evaluateExpression(c, row, table.Columns, ob.Expr, args)
 			if err != nil {
-				return
+				return nil
 			}
 			k[j] = v
 		}
 		keys[i] = k
 	}
-	idx := make([]int, len(entries))
+	idx := make([]int, len(rows))
 	for i := range idx {
 		idx[i] = i
 	}
 	sort.SliceStable(idx, func(a, b int) bool {
 		ka, kb := keys[idx[a]], keys[idx[b]]
 		for j, ob := range orderBy {
-			cmp := compareOrderKey(ka[j], kb[j], ob)
-			if cmp != 0 {
+			if cmp := compareOrderKey(ka[j], kb[j], ob); cmp != 0 {
 				return cmp < 0
 			}
 		}
 		return false
 	})
-	sorted := make([]updateEntry, len(entries))
-	for i, k := range idx {
-		sorted[i] = entries[k]
-	}
-	copy(entries, sorted)
+	return idx
 }
 
 // compareOrderKey compares two ORDER BY values: NULLs first ascending and

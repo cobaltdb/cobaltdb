@@ -1640,7 +1640,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   with `Stateful` set: probes that only look at a row, such as
   `storedRowMatches`, must skip it, `hasStatefulPredicate`). An UPDATE's
   ORDER BY stays on the statement and orders its rows before they are
-  written (`orderUpdateEntries`); a UNIQUE value whose holder the WHERE
+  written (`orderUpdateEntries`; DELETE: `orderDeleteEntries`, so a
+  self-referencing foreign key sees children deleted first); a UNIQUE value whose holder the WHERE
   also matches is checked at write time (`uniqueHolderUpdated`), where a
   pending delete of the key frees it.
 - **Objects that depend on a table by name** — triggers, RLS state and

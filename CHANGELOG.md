@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- DELETE with ORDER BY deletes its rows in that order, as MySQL does, so
+  `DELETE FROM tree ORDER BY id DESC` (children before the parents a
+  self-referencing foreign key points to) works instead of failing with a
+  foreign key error. With LIMIT the ORDER BY now also orders the deletes.
 - UPDATE/DELETE ... LIMIT on a table without a primary key, whose WHERE an
   index serves, changed no row on a disk database (`UPDATE t SET b = 1
   WHERE a = 1 LIMIT 1` reported 0 rows): the counting predicate that picks

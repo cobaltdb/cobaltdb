@@ -141,6 +141,7 @@ func (c *Catalog) Delete(ctx context.Context, stmt *query.DeleteStmt, args []int
 	if err != nil {
 		return 0, rowsAffected, err
 	}
+	c.orderDeleteEntries(table, stmt.OrderBy, entries, args)
 
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -414,6 +415,7 @@ func (c *Catalog) deleteLocked(ctx context.Context, stmt *query.DeleteStmt, args
 	if err != nil {
 		return 0, rowsAffected, err
 	}
+	c.orderDeleteEntries(table, stmt.OrderBy, entries, args)
 
 	// Track pending-write start position for statement-level rollback in buffered mode.
 	pendingWriteStartPos := 0
