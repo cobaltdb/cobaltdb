@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Window functions over aggregates return MySQL's results. Inside a
+  window over grouped rows, an aggregate of an expression (`SUM(c / d)`)
+  or an expression over an aggregate (`SUM(c) * 2`) used to read NULL.
+  A query whose only aggregates are inside windows
+  (`RANK() OVER (ORDER BY AVG(a))`, `SUM(MAX(a)) OVER ()`) is one group,
+  where it returned a row per table row.
 - Errors for drops a foreign key prevents (DROP TABLE, TRUNCATE, DROP
   COLUMN) name the constraint by MySQL's generated `t_ibfk_N` name when it
   has none, instead of "<unnamed>" (or an empty name in the TRUNCATE

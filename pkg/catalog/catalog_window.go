@@ -196,6 +196,37 @@ func (c *Catalog) evalWindowExprOnRow(expr query.Expression, row []interface{}, 
 		}
 	}
 
+	// An expression over aggregates (SUM(c) / 2) reads the group column
+	// computed for it (addHiddenGroupOrderByExprs over windowAggregateRefs),
+	// else each aggregate from its column, evaluating the rest on the row.
+	for i, ci := range selectCols {
+		if ci.hasEmbeddedAgg && ci.originalExpr == expr && i < len(row) {
+			return row[i]
+		}
+	}
+	if _, isCall := expr.(*query.FunctionCall); !isCall || !isAggregateCall(expr.(*query.FunctionCall)) {
+		var aggs []*query.FunctionCall
+		collectAggregatesFromExpr(expr, &aggs)
+		if len(aggs) > 0 {
+			values := make(map[*query.FunctionCall]interface{}, len(aggs))
+			for _, fc := range aggs {
+				if i := matchAggregateSelectCol(fc, selectCols); i >= 0 && i < len(row) {
+					values[fc] = row[i]
+				}
+			}
+			if len(values) == len(aggs) {
+				expr = replaceAggregatesInExpr(expr, values)
+				if table == nil {
+					// Grouped rows have no table row: the rest of the
+					// expression must be constant or read the select list.
+					if v, err := evaluateExpression(c, nil, nil, expr, args); err == nil {
+						return v
+					}
+				}
+			}
+		}
+	}
+
 	// Fallback: try evaluateExpression with full row if available
 	if table != nil && len(fullRowOpt) > 0 && fullRowOpt[0] != nil {
 		val, err := evaluateExpression(c, fullRowOpt[0], table.Columns, expr, args)
@@ -234,15 +265,33 @@ func matchAggregateSelectCol(fc *query.FunctionCall, selectCols []selectColInfo)
 		if !sc.isAggregate || !strings.EqualFold(sc.aggregateType, funcName) || sc.isDistinct != fc.Distinct {
 			continue
 		}
-		if !strings.EqualFold(sc.aggregateCol, colName) || !aggregateFiltersMatch(sc.aggregateFilter, fc.Filter) {
+		if !aggregateFiltersMatch(sc.aggregateFilter, fc.Filter) {
 			continue
 		}
-		if argSQL != "" && (sc.aggregateExpr == nil || exprToSQL(sc.aggregateExpr) != argSQL) {
+		// An expression argument is compared by its SQL text: the hidden
+		// column's aggregateCol holds its display text, never "*", so
+		// SUM(c / d) inside a window matched no column and read NULL.
+		if argSQL != "" {
+			if sc.aggregateExpr == nil || exprToSQL(sc.aggregateExpr) != argSQL {
+				continue
+			}
+		} else if !strings.EqualFold(sc.aggregateCol, colName) {
 			continue
 		}
 		return i
 	}
 	return -1
+}
+
+// windowsReadAggregates reports whether a window function of the select
+// list reads an aggregate (in its arguments, PARTITION BY or ORDER BY).
+func windowsReadAggregates(selectCols []selectColInfo) bool {
+	for _, ref := range windowAggregateRefs(selectCols) {
+		if exprHasAggregate(ref.Expr) {
+			return true
+		}
+	}
+	return false
 }
 
 // windowAggregateRefs returns every expression a window function over grouped

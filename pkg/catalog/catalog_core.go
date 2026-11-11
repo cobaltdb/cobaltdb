@@ -1380,6 +1380,12 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	if !hasAggregates && exprHasAggregate(stmt.Having) {
 		hasAggregates = true
 	}
+	// So does an aggregate read only by a window function
+	// (RANK() OVER (ORDER BY AVG(x)), SUM(MAX(x)) OVER ()): the query is one
+	// group, as in MySQL, where it returned one row per table row.
+	if !hasAggregates && windowsReadAggregates(selectCols) {
+		hasAggregates = true
+	}
 
 	// SELECT ... FOR UPDATE on a simple single-table query: record the matched
 	// rows in the transaction read set so a concurrent modification aborts this
