@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Bit operators (`|`, `&`, `^`, `<<`, `>>`, `~`) work on 64-bit unsigned
+  integers and return BIGINT UNSIGNED, as in MySQL: `-1 | 0` is
+  18446744073709551615 and `1 << 63` is 9223372036854775808 (both were
+  negative), a shift by 64 or by a negative amount is 0 (a negative one
+  was an error), a fractional operand is rounded, and a string reads as
+  its leading number (`'3x' | 0` is 3; it was an error).
 - sql_select_limit applies to a SELECT run through SQL-level PREPARE and
   EXECUTE, as to one sent directly; EXECUTE returned every row.
 - ANALYZE/CHECK/CHECKSUM/OPTIMIZE/REPAIR accept TABLES as well as TABLE

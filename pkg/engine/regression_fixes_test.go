@@ -1872,7 +1872,7 @@ func TestRegression_BitwiseOperators(t *testing.T) {
 		"SELECT 6 & 3":      "2",
 		"SELECT 6 | 1":      "7",
 		"SELECT 6 ^ 2":      "4",
-		"SELECT ~5":         "-6",
+		"SELECT ~5":         "18446744073709551610", // BIGINT UNSIGNED, as in MySQL
 		"SELECT ~5 & 15":    "10",
 		"SELECT 1 << 4":     "16",
 		"SELECT 16 >> 2":    "4",

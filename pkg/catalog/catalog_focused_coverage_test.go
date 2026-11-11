@@ -701,9 +701,9 @@ func TestEvalUnaryExpr(t *testing.T) {
 		{"not int non-zero", int(1), query.TokenNot, false, false},
 
 		// TokenBitNot
-		{"bitnot int64", int64(5), query.TokenBitNot, ^int64(5), false},
+		{"bitnot int64", int64(5), query.TokenBitNot, ^uint64(5), false}, // unsigned, as in MySQL
 		{"bitnot nil", nil, query.TokenBitNot, nil, false},
-		{"bitnot non-int", "hello", query.TokenBitNot, nil, true},
+		{"bitnot non-int", "hello", query.TokenBitNot, uint64(18446744073709551615), false}, // 'hello' reads as 0
 	}
 	ctx := &EvalContext{}
 	for _, tt := range tests {
@@ -1328,8 +1328,8 @@ func TestEvalUnaryExprMore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BitNot int64: %v", err)
 	}
-	if val != ^int64(7) {
-		t.Errorf("BitNot 7 = %v, want %v", val, ^int64(7))
+	if val != ^uint64(7) { // BIGINT UNSIGNED, as in MySQL
+		t.Errorf("BitNot 7 = %v, want %v", val, ^uint64(7))
 	}
 
 	val, err = ctx.EvalUnaryExpr(nil, query.TokenBitNot)

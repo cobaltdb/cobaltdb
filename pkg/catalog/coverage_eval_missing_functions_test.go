@@ -855,30 +855,34 @@ func TestBitwiseOp_ShiftRight(t *testing.T) {
 }
 
 func TestBitwiseOp_NonNumericLeft(t *testing.T) {
-	_, err := bitwiseOp("abc", int64(4), query.TokenBitAnd)
-	if err == nil {
-		t.Fatal("bitwiseOp with non-numeric left should error")
+	// A non-numeric string reads as 0, as in MySQL ('abc' & 4 is 0).
+	got, err := bitwiseOp("abc", int64(4), query.TokenBitAnd)
+	if err != nil || got != int64(0) {
+		t.Fatalf("bitwiseOp with non-numeric left = %v, %v; want 0", got, err)
 	}
 }
 
 func TestBitwiseOp_NonNumericRight(t *testing.T) {
-	_, err := bitwiseOp(int64(6), "abc", query.TokenBitAnd)
-	if err == nil {
-		t.Fatal("bitwiseOp with non-numeric right should error")
+	// A non-numeric string reads as 0, as in MySQL ('abc' & 4 is 0).
+	got, err := bitwiseOp(int64(6), "abc", query.TokenBitAnd)
+	if err != nil || got != int64(0) {
+		t.Fatalf("bitwiseOp with non-numeric right = %v, %v; want 0", got, err)
 	}
 }
 
 func TestBitwiseOp_NegativeShiftLeft(t *testing.T) {
-	_, err := bitwiseOp(int64(8), int64(-1), query.TokenShiftLeft)
-	if err == nil {
-		t.Fatal("bitwiseOp with negative shift should error")
+	// MySQL reads a negative amount as a huge unsigned one: the result is 0.
+	got, err := bitwiseOp(int64(8), int64(-1), query.TokenShiftLeft)
+	if err != nil || got != int64(0) {
+		t.Fatalf("bitwiseOp(8, -1) = %v, %v; want 0", got, err)
 	}
 }
 
 func TestBitwiseOp_NegativeShiftRight(t *testing.T) {
-	_, err := bitwiseOp(int64(8), int64(-1), query.TokenShiftRight)
-	if err == nil {
-		t.Fatal("bitwiseOp with negative shift should error")
+	// MySQL reads a negative amount as a huge unsigned one: the result is 0.
+	got, err := bitwiseOp(int64(8), int64(-1), query.TokenShiftRight)
+	if err != nil || got != int64(0) {
+		t.Fatalf("bitwiseOp(8, -1) = %v, %v; want 0", got, err)
 	}
 }
 

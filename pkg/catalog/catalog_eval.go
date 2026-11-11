@@ -818,11 +818,11 @@ func (ctx *EvalContext) EvalUnaryExpr(val interface{}, op query.TokenType) (inte
 		if val == nil {
 			return nil, nil
 		}
-		f, ok := toFloat64(val)
+		u, ok := bitOperand(val)
 		if !ok {
 			return nil, fmt.Errorf("bitwise NOT requires integer operand")
 		}
-		return ^int64(f), nil
+		return bitResult(^u), nil // unsigned, as in MySQL: ~0 is 18446744073709551615
 	}
 	return val, nil
 }
@@ -1815,34 +1815,81 @@ func applyBinaryOp(left, right interface{}, op query.TokenType) (interface{}, er
 	}
 }
 
-// bitwiseOp applies an integer bitwise operator. Operands are truncated to
-// int64; a non-numeric operand yields an error.
+// bitwiseOp applies an integer bitwise operator as MySQL does: on 64-bit
+// unsigned integers, with an unsigned result (BIGINT UNSIGNED), so
+// -1 | 0 is 18446744073709551615 and 1 << 63 is 9223372036854775808; a
+// shift by 64 or more (or a negative amount, read as a huge unsigned
+// one) is 0. Results that fit BIGINT are int64. Operands were int64 and
+// results signed (-1 | 0 was -1, 1 << 63 negative, 1 << 63 >> 60 was -8).
 func bitwiseOp(left, right interface{}, op query.TokenType) (interface{}, error) {
-	lf, lok := toFloat64(left)
-	rf, rok := toFloat64(right)
+	a, lok := bitOperand(left)
+	b, rok := bitOperand(right)
 	if !lok || !rok {
 		return nil, fmt.Errorf("bitwise operator requires integer operands")
 	}
-	a, b := int64(lf), int64(rf)
+	var r uint64
 	switch op {
 	case query.TokenBitAnd:
-		return a & b, nil
+		r = a & b
 	case query.TokenBitOr:
-		return a | b, nil
+		r = a | b
 	case query.TokenBitXor:
-		return a ^ b, nil
+		r = a ^ b
 	case query.TokenShiftLeft:
-		if b < 0 {
-			return nil, fmt.Errorf("negative shift amount")
+		if b < 64 {
+			r = a << b
 		}
-		return a << uint64(b), nil
 	case query.TokenShiftRight:
-		if b < 0 {
-			return nil, fmt.Errorf("negative shift amount")
+		if b < 64 {
+			r = a >> b
 		}
-		return a >> uint64(b), nil
+	default:
+		return nil, fmt.Errorf("unsupported bitwise operator: %v", op)
 	}
-	return nil, fmt.Errorf("unsupported bitwise operator: %v", op)
+	return bitResult(r), nil
+}
+
+// bitOperand is v as MySQL's 64-bit bit operators read it: integers as
+// their two's complement, other numbers rounded (half away from zero).
+func bitOperand(v interface{}) (uint64, bool) {
+	switch x := v.(type) {
+	case int64:
+		return uint64(x), true
+	case uint64:
+		return x, true
+	case int:
+		return uint64(int64(x)), true
+	case bool:
+		if x {
+			return 1, true
+		}
+		return 0, true
+	}
+	if s, isText := v.(string); isText {
+		v = arithmeticOperand(s) // '3x' is 3, 'abc' 0, as in arithmetic
+	}
+	f, ok := toFloat64(v)
+	if !ok {
+		return 0, false
+	}
+	f = math.Round(f)
+	switch {
+	case f >= 18446744073709551615:
+		return math.MaxUint64, true
+	case f >= 9223372036854775808:
+		return uint64(f), true
+	case f <= -9223372036854775808:
+		return 1 << 63, true
+	}
+	return uint64(int64(f)), true
+}
+
+// bitResult is a bit operator's unsigned result: int64 when it fits.
+func bitResult(r uint64) interface{} {
+	if r <= math.MaxInt64 {
+		return int64(r)
+	}
+	return r
 }
 
 // compareAsInt64 returns v as an int64 when it is an integer-typed value (not a
