@@ -25,6 +25,9 @@ func (r *Rows) ColumnOrigins() []ColumnOrigin {
 	if r == nil {
 		return nil
 	}
+	if r.originsFn != nil {
+		r.origins, r.originsFn = r.originsFn(), nil
+	}
 	return r.origins
 }
 

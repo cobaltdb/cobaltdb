@@ -63,6 +63,10 @@ type Rows struct {
 	columns   []string
 	declTypes []string       // declared types of the result columns, when known
 	origins   []ColumnOrigin // base-table columns the result columns read (resultColumnOrigins)
+	// originsFn computes origins on the first ColumnOrigins call: only the
+	// MySQL protocol and CREATE TABLE ... SELECT read them, and working
+	// them out was 7% of a point SELECT.
+	originsFn func() []ColumnOrigin
 	rows      [][]interface{}
 	pos       int
 	closed    bool

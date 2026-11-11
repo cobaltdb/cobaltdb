@@ -1362,7 +1362,7 @@ func (db *DB) executeSelectOnce(ctx context.Context, stmt *query.SelectStmt, arg
 	return &Rows{
 		columns:   resultColumnNames(stmt, columns),
 		declTypes: declTypes,
-		origins:   db.resultColumnOrigins(stmt, columns),
+		originsFn: func() []ColumnOrigin { return db.resultColumnOrigins(stmt, columns) },
 		rows:      rows,
 		pos:       0,
 	}, nil
