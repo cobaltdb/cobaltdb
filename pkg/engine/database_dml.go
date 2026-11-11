@@ -172,13 +172,13 @@ func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []
 				continue
 			}
 
-			updateSet, substErr := substituteUpsertValuesInSetClauses(doUpdate, colPos, row, newUpsertAlias(stmt.OnConflict))
+			updateSet, substErr := substituteUpsertValuesInSetClauses(doUpdate, colPos, row, newUpsertAlias(stmt.OnConflict).withJSONColumns(table, colPos))
 			if substErr != nil {
 				return Result{}, substErr
 			}
 			updWhere := where
 			if onWhere != nil {
-				cond, condErr := substituteUpsertValuesExpr(onWhere, colPos, row, newUpsertAlias(stmt.OnConflict))
+				cond, condErr := substituteUpsertValuesExpr(onWhere, colPos, row, newUpsertAlias(stmt.OnConflict).withJSONColumns(table, colPos))
 				if condErr != nil {
 					return Result{}, condErr
 				}
@@ -424,7 +424,7 @@ func substituteUpsertValuesExpr(expr query.Expression, colPos map[string]int, ro
 			if v, ok := alias.aliasColumnValue(e.Column, row); ok && alias.name != "" && strings.EqualFold(e.Table, alias.name) {
 				return v, nil
 			}
-			return upsertProposedValue(e.Column, colPos, row)
+			return upsertProposedValue(e.Column, colPos, row, alias)
 		}
 		return query.CloneExpression(e), nil
 	case *query.Identifier:
@@ -436,7 +436,7 @@ func substituteUpsertValuesExpr(expr query.Expression, colPos map[string]int, ro
 		return query.CloneExpression(e), nil
 	case *query.ColumnRef:
 		if isUpsertRowRef(e.Table, alias) {
-			return upsertProposedValue(e.Column, colPos, row)
+			return upsertProposedValue(e.Column, colPos, row, alias)
 		}
 		return query.CloneExpression(e), nil
 	case *query.FunctionCall:
@@ -452,7 +452,7 @@ func substituteUpsertValuesExpr(expr query.Expression, colPos map[string]int, ro
 			if !ok || pos >= len(row) {
 				return nil, fmt.Errorf("VALUES(%s) column not present in inserted values", col)
 			}
-			return query.CloneExpression(row[pos]), nil
+			return alias.proposed(row, pos), nil
 		}
 		args := make([]query.Expression, len(e.Args))
 		for i, arg := range e.Args {
@@ -630,6 +630,38 @@ func isUpsertRowRef(table string, alias upsertAlias) bool {
 type upsertAlias struct {
 	name string
 	cols map[string]int
+	// json marks positions of the inserted row that go to JSON columns:
+	// their proposed values are read as JSON (jsonProposed), so
+	// JSON_OBJECT('k', VALUES(j)) embeds the document rather than a string.
+	json map[int]bool
+}
+
+// withJSONColumns returns a with the positions of colPos that name JSON
+// columns of table marked.
+func (a upsertAlias) withJSONColumns(table *catalog.TableDef, colPos map[string]int) upsertAlias {
+	for _, c := range table.Columns {
+		if !strings.EqualFold(c.Type, "JSON") {
+			continue
+		}
+		if pos, ok := colPos[strings.ToLower(c.Name)]; ok {
+			if a.json == nil {
+				a.json = map[int]bool{}
+			}
+			a.json[pos] = true
+		}
+	}
+	return a
+}
+
+// proposed returns the inserted row's expression at pos, read as JSON
+// when it goes to a JSON column: MySQL's VALUES(j) and new.j of a JSON
+// column are JSON values.
+func (a upsertAlias) proposed(row []query.Expression, pos int) query.Expression {
+	v := query.CloneExpression(row[pos])
+	if a.json[pos] {
+		return &query.CastExpr{Expr: v, DataType: query.TokenJSON, TypeName: "JSON", Length: -1, Scale: -1}
+	}
+	return v
 }
 
 func newUpsertAlias(oc *query.OnConflictClause) upsertAlias {
@@ -650,15 +682,15 @@ func (a upsertAlias) aliasColumnValue(name string, row []query.Expression) (quer
 	if !ok || pos >= len(row) {
 		return nil, false
 	}
-	return query.CloneExpression(row[pos]), true
+	return a.proposed(row, pos), true
 }
 
-func upsertProposedValue(col string, colPos map[string]int, row []query.Expression) (query.Expression, error) {
+func upsertProposedValue(col string, colPos map[string]int, row []query.Expression, alias upsertAlias) (query.Expression, error) {
 	pos, ok := colPos[strings.ToLower(col)]
 	if !ok || pos >= len(row) {
 		return nil, fmt.Errorf("EXCLUDED.%s column not present in inserted values", col)
 	}
-	return query.CloneExpression(row[pos]), nil
+	return alias.proposed(row, pos), nil
 }
 
 func upsertValuesColumnName(expr query.Expression) (string, bool) {

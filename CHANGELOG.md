@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- In ON DUPLICATE KEY UPDATE, VALUES(j), new.j and EXCLUDED.j of a JSON
+  column are JSON values, so `JSON_OBJECT('k', VALUES(j))` embeds the
+  document as MySQL does instead of a JSON string. A row alias without ON
+  DUPLICATE KEY UPDATE (`INSERT INTO t VALUES (1) AS n`) is accepted, as in
+  MySQL; it was a parse error.
 - An AUTO_INCREMENT primary key of a small integer type (TINYINT,
   SMALLINT, MEDIUMINT, signed or UNSIGNED) whose counter has passed the
   type's largest value takes that largest value, as in MySQL, so the INSERT

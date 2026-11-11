@@ -1410,10 +1410,9 @@ func (p *Parser) parseInsertRowAliasAndTail(stmt *InsertStmt) error {
 	if err := p.parseInsertTail(stmt); err != nil {
 		return err
 	}
-	if rowAlias != "" {
-		if stmt.OnConflict == nil {
-			return fmt.Errorf("a row alias (AS %s) requires ON DUPLICATE KEY UPDATE", rowAlias)
-		}
+	// Without ON DUPLICATE KEY UPDATE nothing can name the row alias, and
+	// MySQL accepts it unused.
+	if rowAlias != "" && stmt.OnConflict != nil {
 		stmt.OnConflict.RowAlias = rowAlias
 		stmt.OnConflict.RowColumns = rowColumns
 	}
