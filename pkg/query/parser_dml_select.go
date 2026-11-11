@@ -1097,6 +1097,18 @@ func (p *Parser) parseWindowFrameBound() (*WindowFrameBound, error) {
 			return &WindowFrameBound{Type: "FOLLOWING", Offset: offset}, nil
 		}
 		return nil, fmt.Errorf("expected PRECEDING or FOLLOWING after frame offset")
+	case p.current().Type == TokenQuestion:
+		// ? PRECEDING|FOLLOWING: the offset is a prepared statement's argument.
+		ph := &PlaceholderExpr{Index: p.placeholderCount}
+		p.placeholderCount++
+		p.advance()
+		if p.match(TokenPreceding) {
+			return &WindowFrameBound{Type: "PRECEDING", Param: ph}, nil
+		}
+		if p.match(TokenFollowing) {
+			return &WindowFrameBound{Type: "FOLLOWING", Param: ph}, nil
+		}
+		return nil, fmt.Errorf("expected PRECEDING or FOLLOWING after frame offset")
 	case strings.EqualFold(p.current().Literal, "INTERVAL") && p.current().Type != TokenString:
 		// RANGE BETWEEN INTERVAL n unit PRECEDING ... over a temporal key.
 		p.advance()

@@ -2321,6 +2321,9 @@ type WindowFrameBound struct {
 	// Unit is the unit of RANGE INTERVAL n unit PRECEDING/FOLLOWING (DAY,
 	// HOUR, MONTH, ...); "" for a plain offset.
 	Unit string
+	// Param is the placeholder of `? PRECEDING|FOLLOWING` in a prepared
+	// statement; the engine reads Offset from its argument.
+	Param *PlaceholderExpr
 }
 
 func (e *WindowExpr) nodeType() string { return "WindowExpr" }

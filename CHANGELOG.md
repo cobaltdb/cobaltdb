@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Window frame bounds may be placeholders in prepared statements, as in
+  MySQL: `ROWS BETWEEN ? PRECEDING AND ? FOLLOWING` takes its offsets from
+  the arguments (embedded API, COM_STMT_EXECUTE, SQL EXECUTE ... USING).
+  The parser refused them.
 - Set operations whose branches return different numbers of columns fail
   with MySQL's 1222 "The used SELECT statements have a different number
   of columns" (catalog.ErrSetOpColumnCount); the engine's own wording was

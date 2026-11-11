@@ -322,7 +322,35 @@ func windowAggregateRefs(selectCols []selectColInfo) []*query.OrderByExpr {
 	return refs
 }
 
+// bindFrameParams returns we with the offsets of its `? PRECEDING|FOLLOWING`
+// frame bounds read from args (a copy; the statement may be cached). A
+// missing, NULL or negative argument leaves the frame as written (offset 0).
+func bindFrameParams(we *query.WindowExpr, args []interface{}) *query.WindowExpr {
+	f := we.Frame
+	if f == nil || ((f.Start == nil || f.Start.Param == nil) && (f.End == nil || f.End.Param == nil)) {
+		return we
+	}
+	bind := func(b *query.WindowFrameBound) *query.WindowFrameBound {
+		if b == nil || b.Param == nil {
+			return b
+		}
+		cp := *b
+		if i := b.Param.Index; i >= 0 && i < len(args) {
+			if n, ok := toFloat64(arithmeticOperand(args[i])); ok && n >= 0 {
+				cp.Offset = int(n)
+			}
+		}
+		return &cp
+	}
+	fc := *f
+	fc.Start, fc.End = bind(f.Start), bind(f.End)
+	wc := *we
+	wc.Frame = &fc
+	return &wc
+}
+
 func (c *Catalog) evalWindowPartitions(rows [][]interface{}, colIdx int, we *query.WindowExpr, partitions map[string][]windowPartEntry, partitionOrder []string, selectCols []selectColInfo, table *TableDef, args []interface{}) {
+	we = bindFrameParams(we, args)
 	obFolds := c.windowOrderFolds(we, selectCols, table)
 	// Process each partition
 	for _, pk := range partitionOrder {
