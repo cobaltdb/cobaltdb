@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- perf: `SELECT COUNT(*) FROM t WHERE col = value` on a single-column
+  index counts the index entries instead of reading and decoding every
+  matching row (80k rows, 26k matches: 19.6 ms -> 2.0 ms), for INTEGER
+  columns compared with integers and plain text columns compared with
+  strings (`countIndexEquality`); other shapes keep the row scan.
 - TIME input 'D hh:mm:ss' may have several spaces after the day count, as
   in MySQL ('-10  1:22:33' is -241:22:33); it was invalid.
 - TIME values past 99 hours or negative compare and sort as durations,

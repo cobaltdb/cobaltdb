@@ -72,6 +72,11 @@ func (cat *Catalog) tryCountStarFastPath(stmt *query.SelectStmt, args []interfac
 	// condition made SELECT * an index lookup. The index holds current
 	// values, so AS OF queries keep the scan.
 	if stmt.Where != nil && stmt.AsOf == nil {
+		if n, ok, err := cat.countIndexEquality(table, stmt.From.Alias, stmt.Where, args); err != nil {
+			return nil, nil, true, err
+		} else if ok {
+			return []string{colName}, [][]interface{}{{n}}, true, nil
+		}
 		keys, useIndex, err := cat.useIndexForQueryWithArgs(stmt.From.Name, stmt.Where, args, stmt.From.Alias)
 		if err != nil {
 			return nil, nil, true, err
