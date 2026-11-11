@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"math"
@@ -969,9 +970,18 @@ func evalStringChar(evalArgs []interface{}) funcResult {
 			}
 			f = math.Round(f)
 		}
-		if f >= 0 && f <= utf8.MaxRune {
-			result.WriteRune(rune(f))
+		// MySQL writes each value as its bytes, most significant first,
+		// without leading zero bytes (CHAR(256) is 0x0100, CHAR(0) one
+		// 0x00 byte), modulo 2^32; it used to be read as a code point
+		// (SQLite's char()), so CHAR(200) gave two UTF-8 bytes.
+		n := uint32(int64(f))
+		var buf [4]byte
+		binary.BigEndian.PutUint32(buf[:], n)
+		k := 0
+		for k < 3 && buf[k] == 0 {
+			k++
 		}
+		result.Write(buf[k:])
 	}
 	return funcResult{result.String(), nil}
 }

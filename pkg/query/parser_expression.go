@@ -1294,7 +1294,7 @@ func (p *Parser) parseFunctionCall(name string) (Expression, error) {
 		if len(args) == 0 {
 			return nil, fmt.Errorf("CHAR requires at least one argument")
 		}
-		return &FunctionCall{Name: name, Args: args}, nil
+		return &FunctionCall{Name: upperName, Args: args}, nil
 	}
 
 	// ROW(a, b, ...) is the row constructor, as (a, b, ...).

@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **CHAR() works in lower case again and returns bytes.** `char(...)`
+  written in lower or mixed case failed with "FUNCTION char does not exist"
+  since CHAR(... USING charset) support was added; it is fixed. CHAR(N)
+  now returns N's bytes as MySQL does (`CHAR(256)` is 0x0100, `CHAR(200)`
+  one byte 0xC8, `CHAR(0xC3A9 USING utf8mb4)` is 'é'); it used to read N
+  as a Unicode code point (SQLite's char()), so values from 128 up gave
+  different bytes.
+
 - **Named conditions and ALTER PROCEDURE/FUNCTION.** Stored programs may
   declare `DECLARE name CONDITION FOR {error number | SQLSTATE 'xxxxx'}`
   and use the name in `DECLARE ... HANDLER FOR name` and `SIGNAL name`.

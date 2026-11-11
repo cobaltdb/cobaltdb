@@ -74,6 +74,8 @@ func TestMySQLTestSuiteParseShapes(t *testing.T) {
 	runCases(t, db, ctx, []struct{ name, sql, want string }{
 		{"check option view", "SELECT f2 FROM v2", "100"},
 		{"char using", "SELECT HEX(CHAR(77, 78 USING utf8mb4)), CHAR(65 USING ascii)", "4D4E|A"},
+		{"char lowercase", "SELECT char(ascii('h')), hex(char(256)), Char(65, 66), length(quote(concat(char(0), 'test')))", "h|0100|AB|8"},
+		{"char bytes", "SELECT HEX(CHAR(200)), HEX(CHAR(0)), HEX(CHAR(-1)), HEX(CHAR(65, NULL, 66)), CHAR(0xC3A9 USING utf8mb4), HEX(CHAR(4294967296 + 65))", "C8|00|FFFFFFFF|4142|é|41"},
 		{"values in all", "SELECT 1 < ALL (VALUES ROW(2), ROW(3)), 5 = ANY (VALUES ROW(5)), 100 = ANY (TABLE t2), 3 > SOME (VALUES ROW(1), ROW(9))", "true|true|true|true"},
 	})
 }
