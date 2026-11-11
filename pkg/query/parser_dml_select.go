@@ -450,7 +450,7 @@ func (p *Parser) parseTableRef() (*TableRef, error) {
 	// Check for derived table: (SELECT ...) [AS] alias
 	if p.current().Type == TokenLParen {
 		p.advance() // consume '('
-		if p.current().Type == TokenSelect || p.isParenthesizedQuery() || p.current().Type == TokenWith ||
+		if p.current().Type == TokenSelect || (p.isParenthesizedQuery() && !p.joinGroupOfDerived()) || p.current().Type == TokenWith ||
 			p.current().Type == TokenValues || p.current().Type == TokenTable {
 			// Parse the subquery; FROM ((SELECT ...) UNION (SELECT ...)) t
 			// starts with a parenthesized query.
@@ -2284,14 +2284,22 @@ func (p *Parser) parseWithCTE() (*SelectStmtWithCTE, error) {
 		}
 	}
 
-	// Parse the main SELECT
-	if p.current().Type != TokenSelect {
+	// Parse the main SELECT, or a parenthesized query: WITH c AS (...)
+	// (SELECT ... ORDER BY ... LIMIT 3) LIMIT 2.
+	var selectStmt *SelectStmt
+	switch {
+	case p.current().Type == TokenSelect:
+		var err error
+		if selectStmt, err = p.parseSelect(); err != nil {
+			return nil, err
+		}
+	case p.current().Type == TokenLParen && p.isParenthesizedQuery():
+		var err error
+		if selectStmt, err = p.parseParenthesizedQuery(); err != nil {
+			return nil, err
+		}
+	default:
 		return stmt, errCTEWithoutSelect
-	}
-
-	selectStmt, err := p.parseSelect()
-	if err != nil {
-		return nil, err
 	}
 	switch p.current().Type {
 	case TokenUnion, TokenIntersect, TokenExcept:
@@ -2999,6 +3007,38 @@ func (p *Parser) derivedQueryAhead() bool {
 	ok := p.isParenthesizedQuery() || p.current().Type == TokenValues || p.current().Type == TokenTable
 	p.pos--
 	return ok
+}
+
+// joinGroupOfDerived reports whether the `(` the parser is at opens a
+// derived table that starts a parenthesized join rather than a
+// parenthesized query: in FROM ((SELECT ...) AS a JOIN t ON ...) the
+// derived table's closing `)` is followed by its alias or a join, where a
+// query would be followed by `)` or a set operation.
+func (p *Parser) joinGroupOfDerived() bool {
+	depth := 0
+	for i := p.pos; i < len(p.tokens); i++ {
+		switch p.tokens[i].Type {
+		case TokenLParen:
+			depth++
+		case TokenRParen:
+			depth--
+			if depth == 0 {
+				if i+1 >= len(p.tokens) {
+					return false
+				}
+				switch next := p.tokens[i+1]; next.Type {
+				case TokenAs, TokenIdentifier, TokenComma, TokenJoin, TokenInner, TokenLeft, TokenRight,
+					TokenCross, TokenFull, TokenNatural:
+					return true
+				default:
+					return strings.EqualFold(next.Literal, "STRAIGHT_JOIN")
+				}
+			}
+		case TokenEOF:
+			return false
+		}
+	}
+	return false
 }
 
 // isParenthesizedQuery reports whether the parser is at `(` opening a

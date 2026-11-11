@@ -1120,7 +1120,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   unqualified name only one grouped table has (and no table outside) is
   rewritten to its group column (`rewriteUnqualifiedGroupNames`, which
   does not enter subqueries). Groups may hold base
-  tables, views and nested groups, not derived tables.
+  tables, views, nested groups and derived tables whose columns are
+  named or `SELECT *` of one table (`joinGroupTableColumns`), not derived
+  set operations. A `((SELECT` that opens such a group rather than a
+  parenthesized query is told apart by what follows the derived table's
+  `)` (`joinGroupOfDerived`).
 - **Subqueries without FROM** read the outer row (`(SELECT id + 1)`;
   `outerUnqualifiedNames` accepts them). In a SELECT list, one whose single
   item has an aggregate of outer columns, `(SELECT MAX(id) + 1)`, is

@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A parenthesized join may start with a derived table, as in MySQL:
+  `FROM ((SELECT * FROM t1) AS a JOIN t2 ON ...)` failed to parse, and a
+  derived table inside a parenthesized join that is not first in FROM
+  was refused.
+- A WITH clause may be followed by a parenthesized query, as in MySQL:
+  `WITH c AS (...) (SELECT ... ORDER BY i DESC LIMIT 3) LIMIT 2`, also as
+  a set operation's first operand. The parser required SELECT there.
 - MySQL's `DELETE FROM a[.*], b[.*] USING <tables> [WHERE ...]` deletes
   from the listed tables like `DELETE a, b FROM <tables>`; the parser
   refused a target list after DELETE FROM, and `FROM t.*` lost its table

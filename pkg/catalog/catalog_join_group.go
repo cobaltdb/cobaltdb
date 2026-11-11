@@ -188,8 +188,21 @@ func subqueryIsJoinGroup(s *query.SelectStmt) bool {
 
 // joinGroupTableColumns lists the columns of a table or view in a group.
 func (c *Catalog) joinGroupTableColumns(ref *query.TableRef) ([]string, error) {
-	if ref.Subquery != nil || ref.SubqueryStmt != nil {
-		return nil, fmt.Errorf("a derived table inside a parenthesized join is not supported")
+	if ref.SubqueryStmt != nil {
+		return nil, fmt.Errorf("a derived set operation inside a parenthesized join is not supported")
+	}
+	if sub := ref.Subquery; sub != nil {
+		// A derived table: its named columns, or SELECT * of one table.
+		if names, ok := derivedSelectColumnNames(sub); ok {
+			return names, nil
+		}
+		if len(sub.Columns) == 1 && len(sub.Joins) == 0 && sub.From != nil && sub.From.Subquery == nil &&
+			sub.From.SubqueryStmt == nil && sub.From.JoinGroup == nil && sub.From.JSONTable == nil {
+			if _, star := sub.Columns[0].(*query.StarExpr); star {
+				return c.joinGroupTableColumns(&query.TableRef{Name: sub.From.Name})
+			}
+		}
+		return nil, fmt.Errorf("a derived table inside a parenthesized join must name its columns")
 	}
 	if t, err := c.getTableLocked(ref.Name); err == nil {
 		cols := make([]string, len(t.Columns))
