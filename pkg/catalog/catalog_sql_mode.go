@@ -136,6 +136,9 @@ func lenientColumnValue(col *ColumnDef, v interface{}) (interface{}, bool) {
 	case "JSON":
 		return nil, false
 	case "TEXT":
+		if enumValues(col.SQLType) != nil && isNumberValue(v) {
+			v = "" // a number that is no position: the error value '', as in MySQL
+		}
 		if members := setValues(col.SQLType); members != nil && isNumberValue(v) {
 			// Bits past the members are dropped.
 			n := clipInt64(lenientNumber(v)) & (int64(1)<<uint(len(members)) - 1)

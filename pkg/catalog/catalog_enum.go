@@ -43,7 +43,7 @@ func listTypeValues(sqlType string) []string {
 		if tokens, err := query.Tokenize(sqlType[open+1 : end]); err == nil {
 			for _, t := range tokens {
 				if t.Type == query.TokenString {
-					values = append(values, t.Literal)
+					values = append(values, strings.TrimRight(t.Literal, " ")) // MySQL drops members' trailing spaces
 				}
 			}
 		}
@@ -201,4 +201,15 @@ func enumValueForNumber(values []string, v interface{}) (interface{}, bool) {
 		return values[n-1], true
 	}
 	return v, false
+}
+
+// enumMember reports whether s is one of an ENUM's members, ignoring case
+// as the implied check compares.
+func enumMember(values []string, s string) bool {
+	for _, m := range values {
+		if strings.EqualFold(m, s) {
+			return true
+		}
+	}
+	return false
 }

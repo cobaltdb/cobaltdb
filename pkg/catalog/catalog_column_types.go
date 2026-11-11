@@ -66,8 +66,18 @@ func enforceColumnTypes(table *TableDef, row []interface{}) error {
 				v = numberAsColumnText(v)
 			}
 			if values := enumValues(col.SQLType); values != nil {
-				// A number written to an ENUM column is a position.
-				v, _ = enumValueForNumber(values, v)
+				// A number written to an ENUM column is a position; one
+				// that is no position (0 included) is MySQL's 1265 (the
+				// implied check let it through: 0 = 'a' is true).
+				var named bool
+				if v, named = enumValueForNumber(values, v); !named && isNumberValue(v) {
+					err = fmt.Errorf("Data truncated for column '%s'", col.Name) //nolint:staticcheck // MySQL's message
+				} else if s, ok := v.(string); ok && strings.HasSuffix(s, " ") {
+					// Trailing spaces do not count, as the members have none.
+					if trimmed := strings.TrimRight(s, " "); enumMember(values, trimmed) {
+						v = trimmed
+					}
+				}
 			} else if members := setValues(col.SQLType); members != nil {
 				// A number written to a SET column names members by bits;
 				// one with bits past the members is MySQL's 1265.

@@ -765,13 +765,20 @@ var extraColumnTypes = map[string]TokenType{
 func renderTypeTokens(toks []Token) string {
 	var b strings.Builder
 	prevWord := false
+	// ENUM and SET members lose their trailing spaces, as in MySQL
+	// (ENUM(' ', 'b ') has the members '' and 'b').
+	listType := len(toks) > 0 && (strings.EqualFold(toks[0].Literal, "ENUM") || strings.EqualFold(toks[0].Literal, "SET"))
 	for _, t := range toks {
 		switch t.Type {
 		case TokenLParen, TokenRParen, TokenComma:
 			b.WriteString(t.Literal)
 			prevWord = false
 		case TokenString:
-			b.WriteString("'" + strings.ReplaceAll(t.Literal, "'", "''") + "'")
+			lit := t.Literal
+			if listType {
+				lit = strings.TrimRight(lit, " ")
+			}
+			b.WriteString("'" + strings.ReplaceAll(lit, "'", "''") + "'")
 			prevWord = false
 		default:
 			if prevWord {
@@ -855,7 +862,7 @@ func (p *Parser) parseColumnDef() (*ColumnDef, error) {
 				return nil, err
 			}
 			if isEnum {
-				enumValues = append(enumValues, &StringLiteral{Value: tok.Literal})
+				enumValues = append(enumValues, &StringLiteral{Value: strings.TrimRight(tok.Literal, " ")}) // members lose trailing spaces
 			}
 			if !p.match(TokenComma) {
 				break
@@ -1073,6 +1080,13 @@ func (p *Parser) parseColumnDef() (*ColumnDef, error) {
 				if name, ok := fc.Args[1].(*StringLiteral); ok {
 					val = fc.Args[0]
 					col.Collation = name.Value
+				}
+			}
+			if lit, ok := val.(*StringLiteral); ok && !lit.Hex {
+				// An ENUM/SET default names a member: its trailing spaces
+				// go, as the members' do.
+				if up := strings.ToUpper(col.SQLType); strings.HasPrefix(up, "ENUM") || strings.HasPrefix(up, "SET") {
+					val = &StringLiteral{Value: strings.TrimRight(lit.Value, " ")}
 				}
 			}
 			col.Default = val

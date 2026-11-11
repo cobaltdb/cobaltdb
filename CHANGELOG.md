@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **ENUM/SET members lose trailing spaces; numbers that are no ENUM
+  position are refused.** As in MySQL, ENUM and SET members (and an ENUM/SET
+  DEFAULT) are stored without trailing spaces, so `ENUM(' ', 'b ')` has the
+  members '' and 'b' and a value written as 'b ' is 'b'. The members kept
+  their spaces, so 'b ' was refused by the type's implied check and that
+  check showed in SHOW CREATE TABLE as a named CHECK. A number written to
+  an ENUM that is no member's position (0 included) is now MySQL's 1265 in
+  strict mode and the error value '' outside it; it was stored as the text
+  '0'. Known difference: when '' is itself a member, the error value reads
+  that member's position, where MySQL reads 0.
+
 - **A left-out primary key with a DEFAULT is keyed by its default.** An
   INSERT that left out a single-column primary key whose column has a
   DEFAULT (and no AUTO_INCREMENT) stored the default in the row but keyed
