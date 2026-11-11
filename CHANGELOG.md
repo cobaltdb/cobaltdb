@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A session without strict mode (`SET sql_mode = ''`, as dumps of old
+  databases use) stores dates with a zero month or day ('2012-00-00',
+  '2012-05-00') as written, as MySQL does; they were stored as
+  0000-00-00, losing the year and month. Strict sessions still refuse
+  them (1292) and INSERT IGNORE there stores the zero date.
 - A prepared CALL (COM_STMT_EXECUTE) sends every result set of the
   procedure too; binary result sets continue the command's packet
   sequence instead of restarting at 1.

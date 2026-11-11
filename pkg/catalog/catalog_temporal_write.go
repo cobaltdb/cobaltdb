@@ -70,6 +70,16 @@ func (p temporalParts) valid() bool {
 	return p.day <= daysIn(p.year, time.Month(p.month))
 }
 
+// zeroInDate reports whether p is a date with a zero month or day but
+// otherwise valid ('2012-00-00', '2012-05-00'), which MySQL stores as
+// written when sql_mode lacks NO_ZERO_IN_DATE and strict mode.
+func (p temporalParts) zeroInDate() bool {
+	if p.zero() || (p.month != 0 && p.day != 0) || p.month > 12 || p.hour > 23 || p.min > 59 || p.sec > 59 {
+		return false
+	}
+	return p.day <= 31 && (p.month == 0 || p.day == 0 || p.day <= daysIn(p.year, time.Month(p.month)))
+}
+
 func daysIn(year int, m time.Month) int {
 	return time.Date(year, m+1, 0, 0, 0, 0, 0, time.UTC).Day()
 }
@@ -159,7 +169,7 @@ func normalizeTemporalValue(v interface{}, k temporalKind, fsp int) (interface{}
 		// DATE column too, as MySQL does: it was 1292 there.
 		p, ok = temporalWithOffset(text)
 	}
-	if !ok || !p.valid() {
+	if !ok || (!p.valid() && !(p.zeroInDate() && k != temporalTimestamp && zeroInDateKept())) {
 		return nil, incorrectTemporal(k, text)
 	}
 	if k == temporalDate {

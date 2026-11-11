@@ -30,6 +30,10 @@ import (
 
 type lenientMode struct {
 	nullsToDefault bool
+	// zeroInDate keeps dates with a zero month or day ('2012-00-00') as
+	// written, as MySQL does in a session without strict mode (they are
+	// otherwise an error, or the zero date for INSERT IGNORE).
+	zeroInDate bool
 }
 
 var lenientWrites sync.Map // goroutine id -> lenientMode
@@ -38,9 +42,15 @@ var lenientWrites sync.Map // goroutine id -> lenientMode
 // the returned function runs. nullsToDefault also turns NULL written to a
 // NOT NULL column into the column's implicit default.
 func BindLenientWrites(nullsToDefault bool) func() {
+	return BindLenientWritesMode(nullsToDefault, false)
+}
+
+// BindLenientWritesMode is BindLenientWrites; zeroInDate also keeps dates
+// with a zero month or day as written (a non-strict session's sql_mode).
+func BindLenientWritesMode(nullsToDefault, zeroInDate bool) func() {
 	gid := goroutineID()
 	prev, had := lenientWrites.Load(gid)
-	lenientWrites.Store(gid, lenientMode{nullsToDefault: nullsToDefault})
+	lenientWrites.Store(gid, lenientMode{nullsToDefault: nullsToDefault, zeroInDate: zeroInDate})
 	return func() {
 		if had {
 			lenientWrites.Store(gid, prev)
@@ -276,4 +286,11 @@ func textOrBlobType(sqlType string) bool {
 		return true
 	}
 	return false
+}
+
+// zeroInDateKept reports whether the calling goroutine's writes keep
+// dates with a zero month or day.
+func zeroInDateKept() bool {
+	v, ok := lenientWrites.Load(goroutineID())
+	return ok && v.(lenientMode).zeroInDate
 }

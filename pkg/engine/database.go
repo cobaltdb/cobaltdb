@@ -397,7 +397,9 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 	}
 	defer catalog.BindStrictDivision(strictMode && strictDivisionStatement(stmt))()
 	if lenient, nullsToDefault := lenientStatement(stmt, strictMode); lenient {
-		defer catalog.BindLenientWrites(nullsToDefault)()
+		// A non-strict session keeps dates with a zero month or day
+		// ('2012-00-00'), as MySQL does; IGNORE in a strict one does not.
+		defer catalog.BindLenientWritesMode(nullsToDefault, !strictMode)()
 	}
 	if sess := sessionFrom(ctx); sess != nil {
 		if !sess.ForeignKeyChecks() {
