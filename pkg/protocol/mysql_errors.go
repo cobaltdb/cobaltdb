@@ -406,6 +406,9 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 		}
 	case 1305:
 		if m := unknownProcedure.FindStringSubmatch(msg); m != nil {
+			if name, ok := strings.CutPrefix(m[1], "function:"); ok {
+				return "FUNCTION " + db + "." + name + " does not exist" // a stored function's key
+			}
 			return "PROCEDURE " + db + "." + m[1] + " does not exist"
 		}
 		if m := unknownFunction.FindStringSubmatch(msg); m != nil {

@@ -665,6 +665,11 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 		return db.dispatchDDL(ctx, "DROP_TRIGGER", "", func() (Result, error) { return db.executeDropTrigger(ctx, s) })
 	case *query.CreateProcedureStmt:
 		return db.dispatchDDL(ctx, "CREATE_PROCEDURE", "", func() (Result, error) { return db.executeCreateProcedure(ctx, s) })
+	case *query.AlterRoutineStmt:
+		if _, err := db.catalog.GetProcedure(catalog.RoutineKey(s.Name, s.IsFunction)); err != nil {
+			return Result{}, err
+		}
+		return Result{}, nil
 	case *query.DropProcedureStmt:
 		return db.dispatchDDL(ctx, "DROP_PROCEDURE", "", func() (Result, error) { return db.executeDropProcedure(ctx, s) })
 	case *query.CreatePolicyStmt:

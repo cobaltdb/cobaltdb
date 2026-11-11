@@ -151,16 +151,27 @@ func (p *Parser) parseIfStatement() (Statement, error) {
 
 func (p *Parser) parseSignal() (Statement, error) {
 	p.advance() // SIGNAL
-	if !isKeywordIdentifier(p.current(), "SQLSTATE") {
-		return nil, fmt.Errorf("expected SQLSTATE after SIGNAL")
-	}
-	p.advance()
-	if isKeywordIdentifier(p.current(), "VALUE") {
+	var state Token
+	if cond, ok := p.conditions[strings.ToLower(p.current().Literal)]; ok && !isKeywordIdentifier(p.current(), "SQLSTATE") {
+		// SIGNAL name of a DECLARE name CONDITION FOR SQLSTATE '...'.
+		if !strings.HasPrefix(cond, "SQLSTATE:") {
+			return nil, fmt.Errorf("SIGNAL needs a condition declared with an SQLSTATE: %s", p.current().Literal)
+		}
+		state = Token{Type: TokenString, Literal: cond[len("SQLSTATE:"):]}
 		p.advance()
-	}
-	state, err := p.expect(TokenString)
-	if err != nil {
-		return nil, fmt.Errorf("expected an SQLSTATE string after SIGNAL SQLSTATE")
+	} else {
+		if !isKeywordIdentifier(p.current(), "SQLSTATE") {
+			return nil, fmt.Errorf("expected SQLSTATE after SIGNAL")
+		}
+		p.advance()
+		if isKeywordIdentifier(p.current(), "VALUE") {
+			p.advance()
+		}
+		var err error
+		state, err = p.expect(TokenString)
+		if err != nil {
+			return nil, fmt.Errorf("expected an SQLSTATE string after SIGNAL SQLSTATE")
+		}
 	}
 	if len(state.Literal) != 5 || strings.HasPrefix(state.Literal, "00") {
 		return nil, fmt.Errorf("bad SQLSTATE: '%s'", state.Literal)

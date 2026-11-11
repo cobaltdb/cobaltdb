@@ -128,7 +128,7 @@ func causesImplicitCommit(stmt query.Statement) bool {
 	case *query.CreateViewStmt:
 		return !s.Temporary
 	case *query.AlterTableStmt, *query.CreateIndexStmt, *query.DropIndexStmt, *query.DropViewStmt,
-		*query.CreateProcedureStmt, *query.DropProcedureStmt, *query.CreateTriggerStmt, *query.DropTriggerStmt,
+		*query.CreateProcedureStmt, *query.DropProcedureStmt, *query.AlterRoutineStmt, *query.CreateTriggerStmt, *query.DropTriggerStmt,
 		*query.CreateEventStmt, *query.AlterEventStmt, *query.DropEventStmt,
 		*query.CreateDatabaseStmt, *query.AlterDatabaseStmt, *query.DropDatabaseStmt,
 		*query.CreateFTSIndexStmt, *query.CreateVectorIndexStmt, *query.CreateMaterializedViewStmt,

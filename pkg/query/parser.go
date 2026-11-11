@@ -21,6 +21,9 @@ type Parser struct {
 	variables              func(name string) (interface{}, bool) // ParseWithVariables
 	userVars               UserVariables                         // ParseOptions.UserVariables
 	input                  string                                // the SQL text, for result column names
+	// conditions maps the names of DECLARE ... CONDITION to the handler
+	// conditions they stand for ("ERRNO:1136", "SQLSTATE:42S98").
+	conditions map[string]string
 	// indexColumnOptions are the key part options of the last index
 	// column list parsed (parseIndexColumnList), nil when it had none.
 	indexColumnOptions []string
@@ -189,6 +192,22 @@ func (p *Parser) parseStatement() (Statement, error) {
 		}
 		if p.alterViewAhead() {
 			return p.parseAlterView()
+		}
+		if next := p.peek(); next.Type == TokenProcedure || routineWord(next, "FUNCTION") {
+			p.advance() // ALTER
+			isFunction := p.current().Type != TokenProcedure
+			p.advance()
+			name, err := p.expect(TokenIdentifier)
+			if err != nil {
+				return nil, err
+			}
+			if p.match(TokenDot) { // db.name
+				if name, err = p.expect(TokenIdentifier); err != nil {
+					return nil, err
+				}
+			}
+			p.skipRoutineCharacteristics()
+			return &AlterRoutineStmt{Name: name.Literal, IsFunction: isFunction}, nil
 		}
 		return p.parseAlterTable()
 	case TokenRename:

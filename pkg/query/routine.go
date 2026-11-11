@@ -382,7 +382,40 @@ func (p *Parser) parseDeclare() (Statement, error) {
 		return &DeclareCursorStmt{Name: names[0], Query: q}, nil
 	}
 	if routineWord(p.current(), "CONDITION") {
-		return nil, fmt.Errorf("DECLARE ... CONDITION is not supported")
+		// DECLARE name CONDITION FOR {errno | SQLSTATE [VALUE] 'state'}:
+		// a name handlers may use for the condition. It declares nothing
+		// that runs, so it parses to an empty block.
+		if len(names) != 1 {
+			return nil, fmt.Errorf("a condition declaration names one condition")
+		}
+		p.advance()
+		if p.current().Type != TokenFor {
+			return nil, fmt.Errorf("expected FOR after CONDITION")
+		}
+		p.advance()
+		var cond string
+		switch tok := p.current(); {
+		case tok.Type == TokenNumber:
+			cond = "ERRNO:" + tok.Literal
+			p.advance()
+		case routineWord(tok, "SQLSTATE"):
+			p.advance()
+			if routineWord(p.current(), "VALUE") {
+				p.advance()
+			}
+			if p.current().Type != TokenString {
+				return nil, fmt.Errorf("expected an SQLSTATE string")
+			}
+			cond = "SQLSTATE:" + p.current().Literal
+			p.advance()
+		default:
+			return nil, fmt.Errorf("expected an error number or SQLSTATE after CONDITION FOR")
+		}
+		if p.conditions == nil {
+			p.conditions = map[string]string{}
+		}
+		p.conditions[strings.ToLower(names[0])] = cond
+		return &BlockStmt{}, nil
 	}
 	stmt := &DeclareVarStmt{Names: names, Type: p.declaredTypeText()}
 	if stmt.Type == "" {
@@ -452,6 +485,10 @@ func (p *Parser) parseHandlerCondition() (string, error) {
 	case tok.Type == TokenNumber:
 		p.advance()
 		return "ERRNO:" + tok.Literal, nil
+	}
+	if cond, ok := p.conditions[strings.ToLower(tok.Literal)]; ok {
+		p.advance() // a name from DECLARE ... CONDITION
+		return cond, nil
 	}
 	return "", fmt.Errorf("handler condition %q is not supported", tok.Literal)
 }

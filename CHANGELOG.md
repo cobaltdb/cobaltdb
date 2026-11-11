@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Named conditions and ALTER PROCEDURE/FUNCTION.** Stored programs may
+  declare `DECLARE name CONDITION FOR {error number | SQLSTATE 'xxxxx'}`
+  and use the name in `DECLARE ... HANDLER FOR name` and `SIGNAL name`.
+  `ALTER PROCEDURE|FUNCTION name characteristic ...` is accepted; it checks
+  that the routine exists (1305) and changes nothing, since routines run
+  with the caller's privileges and keep no characteristics. A missing
+  stored function is reported as `FUNCTION db.f does not exist`.
+
 - **Trigger bodies and session variables; bodies without BEGIN over the
   MySQL protocol; N'...' strings.** A trigger body now reads and sets the
   user variables of the session whose statement fires it (`FOR EACH ROW SET

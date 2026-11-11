@@ -751,6 +751,18 @@ func (s *CreateProcedureStmt) nodeType() string { return "CreateProcedureStmt" }
 func (s *CreateProcedureStmt) statementNode()   {}
 
 // DropProcedureStmt represents a DROP PROCEDURE statement
+// AlterRoutineStmt is ALTER PROCEDURE|FUNCTION name characteristic...
+// (COMMENT, LANGUAGE SQL, SQL SECURITY, {CONTAINS | NO | READS | MODIFIES}
+// SQL ...). Routines run with the caller's privileges and keep no
+// characteristics, so it only checks that the routine exists.
+type AlterRoutineStmt struct {
+	Name       string
+	IsFunction bool
+}
+
+func (s *AlterRoutineStmt) nodeType() string { return "AlterRoutineStmt" }
+func (s *AlterRoutineStmt) statementNode()   {}
+
 type DropProcedureStmt struct {
 	IfExists   bool
 	Name       string
