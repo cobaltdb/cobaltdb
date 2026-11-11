@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A CALL of a procedure that runs several SELECTs returns every result
+  set, as in MySQL: over the MySQL protocol each is sent with
+  SERVER_MORE_RESULTS_EXISTS and the CALL ends with an OK packet; the
+  embedded API's `Rows` is the first result set and
+  `Rows.NextResultSet()` the next ones. Only the last SELECT's rows were
+  returned.
 - Stored program handlers match every error by its MySQL number and
   SQLSTATE (`DECLARE CONTINUE HANDLER FOR 1136`, `FOR SQLSTATE '21S01'`,
   `FOR 1146`, ...); only SIGNAL, duplicate keys and foreign keys were

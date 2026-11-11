@@ -70,6 +70,26 @@ type Rows struct {
 	rows      [][]interface{}
 	pos       int
 	closed    bool
+	// call marks the result of a CALL; more holds the result sets of its
+	// procedure's later SELECTs (NextResultSet).
+	call bool
+	more []*Rows
+}
+
+// FromCall reports whether r is the result of a CALL statement, which
+// MySQL ends with an OK packet after its result sets.
+func (r *Rows) FromCall() bool { return r != nil && r.call }
+
+// NextResultSet returns the result set after this one of a CALL whose
+// procedure ran several SELECTs (in order), or nil.
+func (r *Rows) NextResultSet() *Rows {
+	if r == nil || len(r.more) == 0 {
+		return nil
+	}
+	next := r.more[0]
+	next.more = r.more[1:]
+	next.call = true
+	return next
 }
 
 // NewRows returns an in-memory result set, for protocol adapters and tests

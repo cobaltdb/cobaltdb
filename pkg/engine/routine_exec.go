@@ -598,7 +598,10 @@ func (r *routineExec) statement(stmt query.Statement) error {
 			return rows.Close()
 		}
 		if r.rows != nil {
-			_ = r.rows.Close()
+			// Every SELECT of the procedure is a result set of the CALL,
+			// in order (NextResultSet).
+			r.rows.more = append(r.rows.more, rows)
+			return nil
 		}
 		r.rows = rows
 		return nil

@@ -932,6 +932,9 @@ const (
 	// mysqlClientMultiStatements: the client may send several ';'-separated
 	// statements in one COM_QUERY.
 	mysqlClientMultiStatements = 0x00010000
+	// mysqlClientMultiResults: the client reads several result sets of one
+	// statement (a CALL whose procedure runs several SELECTs).
+	mysqlClientMultiResults = 0x00020000
 )
 
 // errMySQLInsecureTransport is returned when TLS is required and the client
@@ -1592,6 +1595,9 @@ func (c *MySQLClient) handleQuery(sql string) error {
 	rows, err := c.engineDB().Query(ctx, sql)
 	if err == nil {
 		defer rows.Close()
+		if rows.FromCall() && len(rows.Columns()) > 0 && c.capabilities&mysqlClientMultiResults != 0 {
+			return c.sendCallResults(rows)
+		}
 		return c.sendResultSetFromRows(rows)
 	}
 
@@ -1666,6 +1672,25 @@ func isReadStatement(sql string) bool {
 		hasPrefixIgnoreCase(sql, "SHOW") || hasPrefixIgnoreCase(sql, "DESCRIBE") ||
 		hasPrefixIgnoreCase(sql, "DESC ") || hasPrefixIgnoreCase(sql, "EXPLAIN") ||
 		hasPrefixIgnoreCase(sql, "TABLE ") || hasPrefixIgnoreCase(sql, "VALUES")
+}
+
+// sendCallResults sends the result sets of a CALL as MySQL does: every
+// SELECT the procedure ran, each with SERVER_MORE_RESULTS_EXISTS, then
+// the OK packet that ends the CALL. Only the last SELECT was sent.
+func (c *MySQLClient) sendCallResults(rows *engine.Rows) error {
+	prev := c.moreResults
+	c.moreResults = true
+	for r := rows; r != nil; r = r.NextResultSet() {
+		if len(r.Columns()) == 0 {
+			continue
+		}
+		if err := c.sendResultSetFromRows(r); err != nil {
+			c.moreResults = prev
+			return err
+		}
+	}
+	c.moreResults = prev
+	return c.sendOKPacket(0, 0)
 }
 
 // sendResultSetFromRows sends a MySQL result set from engine.Rows

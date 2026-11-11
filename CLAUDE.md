@@ -1604,7 +1604,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   statements run through `DB.execute`/`DB.query` with the variables bound
   as literals (`catalog.BindRoutineVariables`). OUT/INOUT parameters write
   to the `@var` given in CALL (`CallArg.Var`); a session's CALL returns no
-  OUT row. Stored functions (`CREATE FUNCTION ... RETURNS type ...`) are a
+  OUT row. Every SELECT a procedure runs is a result set of the CALL, in
+  order (`Rows.NextResultSet`, `Rows.FromCall`); the MySQL protocol sends
+  them with SERVER_MORE_RESULTS_EXISTS and ends the CALL with an OK packet
+  (`sendCallResults`, for clients with CLIENT_MULTI_RESULTS). A nested
+  CALL writes OUT/INOUT values back to the caller's variables
+  (`routineExec.call`); handlers match errors by the MySQL codes the
+  protocol registers (`SetRoutineErrorMapper`). Stored functions (`CREATE FUNCTION ... RETURNS type ...`) are a
   `CreateProcedureStmt` with `IsFunction`, kept under `RoutineKey`
   ("function:" + lower name) and published by `refreshStoredFunctions`
   (call it after every change to `c.procedures`); `EvalFunctionCall` falls

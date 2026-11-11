@@ -22,15 +22,16 @@ func (db *DB) queryCallProcedure(ctx context.Context, stmt *query.CallProcedureS
 		return nil, err
 	}
 	if resultRows != nil {
+		resultRows.call = true
 		return resultRows, nil
 	}
 	// A MySQL session reads OUT parameters through the user variables
 	// given for them; MySQL's CALL returns no result set for them. The
 	// embedded API (no session) gets them as one row.
 	if len(columns) == 0 || sessionFrom(ctx) != nil {
-		return &Rows{columns: []string{}, rows: [][]interface{}{}}, nil
+		return &Rows{columns: []string{}, rows: [][]interface{}{}, call: true}, nil
 	}
-	return &Rows{columns: columns, rows: [][]interface{}{values}}, nil
+	return &Rows{columns: columns, rows: [][]interface{}{values}, call: true}, nil
 }
 
 // procedureCallStackKey holds the names of the procedures a CALL runs in.
