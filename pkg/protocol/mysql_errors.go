@@ -167,6 +167,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1690
 	case errors.Is(err, engine.ErrNoBinaryLogging):
 		return 1381
+	case has("failed to open the referenced table"):
+		return 1824
 	case errors.Is(err, catalog.ErrReferencedRowExists), has("referenced row exists"):
 		return 1451
 	case errors.Is(err, catalog.ErrForeignKeyViolation), has("foreign key constraint failed"):

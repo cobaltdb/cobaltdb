@@ -302,7 +302,10 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 
 	// Copy and validate foreign key definitions
 	for i, fk := range stmt.ForeignKeys {
-		normalizedFK, err := c.validateForeignKeyDefLocked(tableDef, fk, true)
+		// A parent that does not exist yet is accepted only with
+		// FOREIGN_KEY_CHECKS=0 (dumps create tables in any order), as in
+		// MySQL; otherwise it is 1824.
+		normalizedFK, err := c.validateForeignKeyDefLocked(tableDef, fk, c.foreignKeyChecksOff())
 		if err != nil {
 			return err
 		}
@@ -485,7 +488,7 @@ func (c *Catalog) validateForeignKeyDefLocked(table *TableDef, fk *query.Foreign
 				}
 				return queryForeignKeyToCatalog(fk), nil
 			}
-			return ForeignKeyDef{}, fmt.Errorf("FOREIGN KEY constraint failed: referenced table '%s' not found", fk.ReferencedTable)
+			return ForeignKeyDef{}, fmt.Errorf("Failed to open the referenced table '%s'", fk.ReferencedTable) //nolint:staticcheck // MySQL's message (1824)
 		}
 	}
 	refColumns := append([]string(nil), fk.ReferencedColumns...)
@@ -551,7 +554,7 @@ func (c *Catalog) AlterTableAddForeignKeyConstraint(ctx context.Context, stmt *q
 			return fmt.Errorf("Duplicate foreign key constraint name '%s'", name) //nolint:staticcheck // MySQL's message (1826)
 		}
 	}
-	normalizedFK, err := c.validateForeignKeyDefLocked(table, stmt.ForeignKey, false)
+	normalizedFK, err := c.validateForeignKeyDefLocked(table, stmt.ForeignKey, c.foreignKeyChecksOff())
 	if err != nil {
 		return err
 	}

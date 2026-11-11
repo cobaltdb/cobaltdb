@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A foreign key whose parent table does not exist fails with MySQL's 1824
+  "Failed to open the referenced table 'x'" in CREATE TABLE and ALTER TABLE
+  ADD FOREIGN KEY while FOREIGN_KEY_CHECKS=1, and is accepted by both with
+  checks off (dumps create tables in any order). CREATE TABLE used to
+  accept it always and ALTER TABLE to refuse it always. Programs that
+  create a child table before its parent must turn the checks off first,
+  as with MySQL. Replicas apply replicated statements without foreign key
+  checks: the master checked them.
 - In ON DUPLICATE KEY UPDATE, VALUES(j), new.j and EXCLUDED.j of a JSON
   column are JSON values, so `JSON_OBJECT('k', VALUES(j))` embeds the
   document as MySQL does instead of a JSON string. A row alias without ON

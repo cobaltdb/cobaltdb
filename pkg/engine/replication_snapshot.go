@@ -52,6 +52,11 @@ func (db *DB) applyReplicatedStatement(entry *replication.WALEntry) error {
 		return fmt.Errorf("replication: cannot decode entry LSN %d: %w", entry.LSN, err)
 	}
 
+	// The master checked the statement's foreign keys when it ran, possibly
+	// with FOREIGN_KEY_CHECKS=0 (a dump creating a child before its parent,
+	// 1824 otherwise), so the slave applies it without checks, as MySQL
+	// replicas do.
+	defer db.catalog.DisableForeignKeyChecks()()
 	if _, err := db.Exec(context.Background(), payload.SQL, payload.Args...); err != nil {
 		if log := db.options.CoreStorage.Logger; log != nil {
 			log.Errorf("replication: failed to apply LSN %d (%q): %v", entry.LSN, payload.SQL, err)

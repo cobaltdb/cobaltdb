@@ -693,7 +693,9 @@ func TestForeignKeyEnforcerCircularReference(t *testing.T) {
 
 	ctx := context.Background()
 
-	// Create table A referencing table B
+	// Create table A referencing table B, which does not exist yet: as in
+	// MySQL this needs FOREIGN_KEY_CHECKS=0 (otherwise 1824).
+	enableChecks := catalog.DisableForeignKeyChecks()
 	catalog.CreateTable(&query.CreateTableStmt{
 		Table: "table_a",
 		Columns: []*query.ColumnDef{
@@ -708,6 +710,8 @@ func TestForeignKeyEnforcerCircularReference(t *testing.T) {
 			},
 		},
 	})
+
+	enableChecks()
 
 	// Create table B referencing table A
 	catalog.CreateTable(&query.CreateTableStmt{
