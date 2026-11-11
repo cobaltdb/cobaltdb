@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A window over the groups of a join that orders or partitions by a
+  grouped column the SELECT list leaves out (`SUM(SUM(id)) OVER (ORDER BY
+  sex ...) FROM a JOIN b ... GROUP BY sex`) reads that column; it was NULL,
+  so the window kept the groups' order and returned wrong running totals.
 - `SELECT t.*, SUM(v) OVER (...) FROM (SELECT ...) AS t` (also `*` and
   CTEs) works: the window path over derived results failed with "invalid
   use of star expression".

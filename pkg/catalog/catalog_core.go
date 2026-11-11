@@ -1424,11 +1424,16 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 			// Aggregates read only by window functions are hidden group
 			// columns, as on the single-table path.
 			augSelectCols, hiddenWindowCount := addHiddenOrderByAggregates(windowAggregateRefs(augSelectCols), augSelectCols, mainTableRef)
-			hiddenOrderExprCount := 0
+			hiddenOrderExprCount, hiddenWindowExprCount := 0, 0
 			if len(stmt.GroupBy) > 0 {
 				augSelectCols, hiddenOrderExprCount = addHiddenGroupOrderByExprs(stmt.OrderBy, augSelectCols)
+				// Grouped columns a window reads but the SELECT list leaves
+				// out, as on the single-table path: OVER (ORDER BY sex) ...
+				// GROUP BY sex without sex selected read sex as NULL, so the
+				// window kept the groups' order.
+				augSelectCols, hiddenWindowExprCount = addHiddenWindowGroupColumns(windowAggregateRefs(augSelectCols), augSelectCols)
 			}
-			hiddenCount := hiddenHavingCount + hiddenOrderByCount + hiddenWindowCount + hiddenOrderExprCount
+			hiddenCount := hiddenHavingCount + hiddenOrderByCount + hiddenWindowCount + hiddenOrderExprCount + hiddenWindowExprCount
 			cols, rows, err := cat.executeSelectWithJoinAndGroupBy(stmt, args, augSelectCols, returnColumns)
 			if err != nil {
 				return nil, nil, err
