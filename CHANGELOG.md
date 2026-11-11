@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **`UPDATE t SET unknown_column = ...` is error 1054.** It was sent as
+  1072 "Key column 'x' doesn't exist in table" (an index error); it is now
+  MySQL's 1054 "Unknown column 'x' in 'field list'".
+
 - **DELETE/UPDATE with an unknown ORDER BY column no longer writes every
   row.** A single-table DELETE or UPDATE with ORDER BY but no LIMIT dropped
   the ORDER BY unread, so `DELETE FROM t ORDER BY typo` deleted every row

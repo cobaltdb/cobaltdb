@@ -25,7 +25,8 @@ func TestMissingRoutineMessages(t *testing.T) {
 
 // TestStatementErrorTexts pins MySQL's codes and texts for a scalar
 // subquery returning several rows (1242) and an unknown ORDER BY column of
-// a limited DELETE/UPDATE (1054).
+// a limited DELETE/UPDATE and an unknown UPDATE ... SET column (1054; the
+// latter was sent as 1072 "Key column ... doesn't exist").
 func TestStatementErrorTexts(t *testing.T) {
 	for _, tc := range []struct {
 		msg  string
@@ -34,6 +35,7 @@ func TestStatementErrorTexts(t *testing.T) {
 	}{
 		{"WHERE evaluation error: scalar subquery returned 3 rows instead of 1", 1242, "Subquery returns more than 1 row"},
 		{"column not found in ORDER BY: x", 1054, "Unknown column 'x' in 'order clause'"},
+		{"Unknown column 'nosuch' in 'field list'", 1054, "Unknown column 'nosuch' in 'field list'"},
 	} {
 		code := mysqlErrorCode(errors.New(tc.msg))
 		if code != tc.code {

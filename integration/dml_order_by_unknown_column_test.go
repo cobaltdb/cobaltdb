@@ -32,6 +32,10 @@ func TestDMLOrderByUnknownColumnWritesNothing(t *testing.T) {
 			t.Errorf("%s: err = %v, want an unknown column error", sql, err)
 		}
 	}
+	// An unknown SET column is MySQL's 1054, not 1072 "Key column ...".
+	if _, err := db.Exec(ctx, "UPDATE t1 SET nosuch = 1"); err == nil || !strings.Contains(err.Error(), "Unknown column 'nosuch' in 'field list'") {
+		t.Errorf("UPDATE SET unknown column: err = %v", err)
+	}
 	runCases(t, db, ctx, []struct{ name, sql, want string }{
 		{"nothing written", "SELECT a, b FROM t1 ORDER BY a", "1|1;2|2;3|3"},
 	})

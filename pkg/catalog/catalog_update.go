@@ -515,7 +515,7 @@ func (c *Catalog) scanUpdateEntries(ctx context.Context, stmt *query.UpdateStmt,
 	for i, setClause := range stmt.Set {
 		setColumnIndices[i] = table.GetColumnIndex(setClause.Column)
 		if setColumnIndices[i] < 0 {
-			return nil, 0, fmt.Errorf("column '%s' not found in table '%s'", setClause.Column, stmt.Table)
+			return nil, 0, fmt.Errorf("Unknown column '%s' in 'field list'", setClause.Column) //nolint:staticcheck // MySQL's message (1054)
 		}
 	}
 	if err := checkSetGeneratedColumns(table, setColumnIndices); err != nil {
@@ -694,7 +694,7 @@ func (c *Catalog) updateLocked(ctx context.Context, stmt *query.UpdateStmt, args
 	for i, setClause := range stmt.Set {
 		setColumnIndices[i] = table.GetColumnIndex(setClause.Column)
 		if setColumnIndices[i] < 0 {
-			return 0, 0, fmt.Errorf("column '%s' not found in table '%s'", setClause.Column, stmt.Table)
+			return 0, 0, fmt.Errorf("Unknown column '%s' in 'field list'", setClause.Column) //nolint:staticcheck // MySQL's message (1054)
 		}
 	}
 	if err := checkSetGeneratedColumns(table, setColumnIndices); err != nil {
