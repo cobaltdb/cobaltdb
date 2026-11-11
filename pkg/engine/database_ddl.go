@@ -257,6 +257,11 @@ func (db *DB) executeCreateTableAsSelect(ctx context.Context, stmt *query.Create
 		// into it failed.
 		declared := make(map[string]*query.ColumnDef, len(stmt.Columns))
 		for _, c := range stmt.Columns {
+			if _, dup := declared[strings.ToLower(c.Name)]; dup {
+				// (a INT, a FLOAT) SELECT ...: MySQL's 1060; the map kept
+				// the last definition and created the table.
+				return Result{}, fmt.Errorf("column %s already exists in table %s", c.Name, stmt.Table)
+			}
 			declared[strings.ToLower(c.Name)] = c
 		}
 		selected := make(map[string]bool, len(cols))

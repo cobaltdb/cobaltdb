@@ -64,8 +64,9 @@ func validateTableName(name string) error {
 
 // validateColumnName validates a column name
 func validateColumnName(name string) error {
-	if name == "" {
-		return fmt.Errorf("column name cannot be empty")
+	if name == "" || strings.HasSuffix(name, " ") {
+		// MySQL's 1166: a column name may not be empty or end with a space.
+		return fmt.Errorf("Incorrect column name '%s'", name) //nolint:staticcheck // MySQL's message (1166)
 	}
 	stripped := stripQuotes(name)
 	if !validIdentifierName(stripped, false) {
@@ -117,9 +118,21 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 
 	if len(stmt.Columns) > 0 {
 		visible := false
+		seen := make(map[string]bool, len(stmt.Columns))
 		for _, col := range stmt.Columns {
 			if !col.Invisible && !col.Hidden {
 				visible = true
+			}
+			// Column names are case-insensitive: (a INT, A INT) or a CREATE
+			// TABLE ... SELECT naming two columns alike is MySQL's 1060.
+			// Both columns used to be created, one shadowing the other.
+			if err := validateColumnName(col.Name); err != nil {
+				return err
+			}
+			if key := strings.ToLower(col.Name); seen[key] {
+				return fmt.Errorf("column %s already exists in table %s", col.Name, stmt.Table)
+			} else {
+				seen[key] = true
 			}
 			if err := validateDeclaredType(col); err != nil {
 				return err
@@ -1408,7 +1421,7 @@ func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) (err error) {
 
 	// Check if column already exists
 	for _, col := range table.Columns {
-		if col.Name == stmt.Column.Name {
+		if strings.EqualFold(col.Name, stmt.Column.Name) { // names are case-insensitive
 			return fmt.Errorf("column %s already exists in table %s", stmt.Column.Name, stmt.Table)
 		}
 	}

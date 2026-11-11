@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Column names are checked like MySQL's.** Column names are
+  case-insensitive, so `CREATE TABLE t (a INT, A INT)`, a `CREATE TABLE ...
+  SELECT` with two columns named alike (declared or selected) and `ADD
+  COLUMN A` next to an existing `a` now fail with 1060 "Duplicate column
+  name". Both columns used to be created, one shadowing the other. A
+  column name that is empty or ends with a space is 1166 "Incorrect column
+  name", and an AUTO_INCREMENT column with a DEFAULT is 1067.
+  `@@warning_count` and `@@error_count` read 0 instead of NULL.
+
 - **TIME columns store and compare times.** A TIME or TIME(fsp) column now
   stores MySQL's TIME of the value written, as `[-]HH:MM:SS[.frac]` with
   fsp digits: `'4:3:2'` is `04:03:02`, `'10:00'` is `10:00:00`, `93000` is

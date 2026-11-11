@@ -64,7 +64,16 @@ func validateDeclaredType(col *query.ColumnDef) error {
 // row, and zero dates stay allowed (WordPress-era schemas declare them and
 // the engine accepts them). MySQL refuses these in non-strict sessions too.
 func validateColumnDefault(col *ColumnDef) error {
-	if col == nil || col.defaultExpr == nil || col.DefaultIsExpr {
+	if col == nil || col.defaultExpr == nil {
+		return nil
+	}
+	if col.AutoIncrement {
+		if _, null := col.defaultExpr.(*query.NullLiteral); !null {
+			// An AUTO_INCREMENT column takes no DEFAULT (MySQL's 1067).
+			return fmt.Errorf("Invalid default value for '%s'", col.Name) //nolint:staticcheck // MySQL's message (1067)
+		}
+	}
+	if col.DefaultIsExpr {
 		return nil
 	}
 	switch col.defaultExpr.(type) {

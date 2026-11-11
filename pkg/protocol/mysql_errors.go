@@ -39,6 +39,7 @@ var mysqlSQLStates = map[uint16]string{
 	1052: "23000", // ER_NON_UNIQ_ERROR
 	1049: "42000", // ER_BAD_DB_ERROR
 	1060: "42S21", // ER_DUP_FIELDNAME
+	1166: "42000", // ER_WRONG_COLUMN_NAME
 	1061: "42000", // ER_DUP_KEYNAME
 	1072: "42000", // ER_KEY_COLUMN_DOES_NOT_EXITS
 	1826: "HY000", // ER_FK_DUP_NAME
@@ -201,6 +202,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1264
 	case has("data too long"):
 		return 1406
+	case has("incorrect column name"):
+		return 1166
 	case has("incorrect date value", "incorrect datetime value", "incorrect time value"):
 		return 1292
 	case has("data truncated"):

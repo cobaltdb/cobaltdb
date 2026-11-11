@@ -862,6 +862,9 @@ func systemVariableValue(name string) interface{} {
 		return "CobaltDB"
 	case "autocommit":
 		return int64(1)
+	case "warning_count", "error_count":
+		// Diagnostics are not kept; a statement that got here succeeded.
+		return int64(0)
 	case "sql_mode":
 		// The modes the engine follows: strict writes (bad values fail),
 		// division by zero errors. Tools test for STRICT_TRANS_TABLES
