@@ -604,6 +604,9 @@ func (db *DB) Query(ctx context.Context, sql string, args ...interface{}) (rows 
 			if _, isSelect := stmt.(*query.SelectStmt); isSelect {
 				sess.recordResult(stmt, Result{}) // ROW_COUNT() after a SELECT is -1, as in MySQL
 			}
+			if n, limited := sess.sqlSelectLimit(); limited && !statementHasLimit(stmt) && len(rows.rows) > n {
+				rows.rows = rows.rows[:n] // sql_select_limit, as if LIMIT n were written
+			}
 		}
 	}
 	return rows, err
@@ -699,3 +702,17 @@ func (db *DB) AbortConnTransaction() {
 }
 
 // auditUser extracts the username from context for audit logging.
+
+// statementHasLimit reports whether a top-level SELECT or set operation has
+// its own LIMIT, which sql_select_limit does not override.
+func statementHasLimit(stmt query.Statement) bool {
+	switch s := stmt.(type) {
+	case *query.SelectStmt:
+		return s.Limit != nil
+	case *query.UnionStmt:
+		return s.Limit != nil
+	case *query.SelectStmtWithCTE:
+		return s.Select == nil || s.Select.Limit != nil
+	}
+	return true // other statements (SHOW, CALL, ...) are not limited
+}

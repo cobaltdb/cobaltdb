@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **`sql_select_limit` is honored.** With `SET sql_select_limit = n`
+  (`mysql --safe-updates` sets 1000), a top-level SELECT or set operation
+  without its own LIMIT returns at most n rows, as in MySQL; subqueries,
+  CREATE TABLE ... SELECT and INSERT ... SELECT are not limited, and
+  `@@sql_select_limit` reads the session's value. It used to be accepted
+  and ignored.
+
 - **Updatable views.** INSERT, UPDATE and DELETE may name a view whose rows
   map one to one to rows of a single base table (or of such a view): the
   write runs against the base table, with the view's columns mapped to the

@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,8 +19,9 @@ import (
 type Session struct {
 	mu               sync.Mutex
 	foreignKeyChecks bool
-	autocommitOff    bool // SET autocommit = 0
-	safeUpdates      bool // SET sql_safe_updates = 1 (safe_updates.go)
+	autocommitOff    bool  // SET autocommit = 0
+	safeUpdates      bool  // SET sql_safe_updates = 1 (safe_updates.go)
+	selectLimit      int64 // SET sql_select_limit = n; 0 = unlimited (the default)
 	// doubleQuotedStrings reads "text" as a string (MySQL's default
 	// sql_mode); SET sql_mode with ANSI_QUOTES makes it an identifier.
 	doubleQuotedStrings bool
@@ -200,6 +202,16 @@ func (s *Session) setSwitchLocked(name string, v interface{}) {
 		s.foreignKeyChecks = !off
 	case "AUTOCOMMIT":
 		s.autocommitOff = off
+	case "SQL_SELECT_LIMIT":
+		// The most rows a top-level SELECT without LIMIT returns; DEFAULT
+		// (or a value past int64) is unlimited.
+		s.selectLimit = 0
+		if n, err := strconv.ParseInt(strings.TrimSpace(fmt.Sprint(v)), 10, 64); err == nil && n >= 0 && n < math.MaxInt64 {
+			s.selectLimit = n
+			if n == 0 {
+				s.selectLimit = -1 // LIMIT 0
+			}
+		}
 	case "SQL_SAFE_UPDATES":
 		// Off by default: DEFAULT, 0 and OFF turn it off.
 		switch strings.ToUpper(fmt.Sprint(v)) {
@@ -258,6 +270,15 @@ func (s *Session) SetSystemVariable(name string, value interface{}) {
 
 func (s *Session) systemVariableLocked(name string) (interface{}, bool) {
 	n := systemVarName(name)
+	if n == "SQL_SELECT_LIMIT" {
+		switch {
+		case s.selectLimit > 0:
+			return s.selectLimit, true
+		case s.selectLimit < 0:
+			return int64(0), true
+		}
+		return uint64(math.MaxUint64), true
+	}
 	if n == "FOREIGN_KEY_CHECKS" || n == "AUTOCOMMIT" || n == "SQL_SAFE_UPDATES" {
 		if (n == "FOREIGN_KEY_CHECKS" && s.foreignKeyChecks) || (n == "AUTOCOMMIT" && !s.autocommitOff) || (n == "SQL_SAFE_UPDATES" && s.safeUpdates) {
 			return int64(1), true
@@ -273,7 +294,7 @@ func (s *Session) systemVariableLocked(name string) (interface{}, bool) {
 func (s *Session) hasVariables() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return len(s.userVars) > 0 || len(s.systemVars) > 0 || !s.foreignKeyChecks || s.autocommitOff || s.safeUpdates
+	return len(s.userVars) > 0 || len(s.systemVars) > 0 || !s.foreignKeyChecks || s.autocommitOff || s.safeUpdates || s.selectLimit != 0
 }
 
 // variable returns the value of @name or @@name in this session; an
@@ -329,7 +350,7 @@ func (db *DB) setAssignmentValue(ctx context.Context, a *query.SetAssignment, ar
 	if id, ok := a.Value.(*query.Identifier); ok && !strings.HasPrefix(a.Name, "@") && !strings.HasPrefix(id.Name, "@") {
 		return id.Name, nil
 	}
-	if n := systemVarName(strings.ReplaceAll(a.Name, " ", "")); !isUserVariable(a.Name) && n != "FOREIGN_KEY_CHECKS" && n != "AUTOCOMMIT" && n != "SQL_SAFE_UPDATES" && n != "SQL_MODE" && n != "TIME_ZONE" &&
+	if n := systemVarName(strings.ReplaceAll(a.Name, " ", "")); !isUserVariable(a.Name) && n != "FOREIGN_KEY_CHECKS" && n != "AUTOCOMMIT" && n != "SQL_SAFE_UPDATES" && n != "SQL_SELECT_LIMIT" && n != "SQL_MODE" && n != "TIME_ZONE" &&
 		n != "CHARACTER_SET_CLIENT" && n != "CHARACTER_SET_RESULTS" {
 		return nil, nil // other system variables are accepted and ignored
 	}
@@ -437,4 +458,18 @@ func (s *Session) Database() string {
 	defer s.mu.Unlock()
 	name, _ := s.systemVars["DATABASE"].(string)
 	return name
+}
+
+// sqlSelectLimit is the session's sql_select_limit: the most rows a
+// top-level SELECT without its own LIMIT returns (ok false: no limit).
+func (s *Session) sqlSelectLimit() (int, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case s.selectLimit > 0:
+		return int(s.selectLimit), true
+	case s.selectLimit < 0:
+		return 0, true
+	}
+	return 0, false
 }
