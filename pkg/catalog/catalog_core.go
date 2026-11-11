@@ -2189,6 +2189,17 @@ func (c *Catalog) getEffectiveTableData(table *TableDef) (map[string][]byte, err
 	return result, nil
 }
 
+// notAnOrdinal keeps a select item that is a number literal from being
+// read as a position again once it replaced `GROUP BY n` / `ORDER BY n`:
+// SELECT 5 FROM t ORDER BY 1 became ORDER BY 5, "position 5 is not in
+// select list". The constant n + 0 sorts and groups the same.
+func notAnOrdinal(e query.Expression) query.Expression {
+	if nl, ok := e.(*query.NumberLiteral); ok {
+		return &query.BinaryExpr{Left: nl, Operator: query.TokenPlus, Right: &query.NumberLiteral{Value: 0, Raw: "0"}}
+	}
+	return e
+}
+
 func resolvePositionalRefs(stmt *query.SelectStmt, starHas starColumnFunc) *query.SelectStmt {
 	if stmt == nil {
 		return stmt
@@ -2215,7 +2226,7 @@ func resolvePositionalRefs(stmt *query.SelectStmt, starHas starColumnFunc) *quer
 					// against the expanded output columns — MySQL groups
 					// SELECT * ... GROUP BY 1 by the first table column.
 					if _, isStar := col.(*query.StarExpr); !isStar {
-						newGroupBy[i] = col
+						newGroupBy[i] = notAnOrdinal(col)
 						modified = true
 						continue
 					}
@@ -2255,7 +2266,7 @@ func resolvePositionalRefs(stmt *query.SelectStmt, starHas starColumnFunc) *quer
 					// SELECT * row is laid out in table column order), which
 					// is what MySQL does for SELECT * ... ORDER BY 1.
 					if _, isStar := expr.(*query.StarExpr); !isStar {
-						newOrderBy[i] = &query.OrderByExpr{Expr: expr, Desc: ob.Desc, NullsFirst: ob.NullsFirst, NullsSpecified: ob.NullsSpecified}
+						newOrderBy[i] = &query.OrderByExpr{Expr: notAnOrdinal(expr), Desc: ob.Desc, NullsFirst: ob.NullsFirst, NullsSpecified: ob.NullsSpecified}
 						modified = true
 						continue
 					}

@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `ORDER BY n` / `GROUP BY n` whose n-th select item is a number literal
+  works: `SELECT 5 FROM t ORDER BY 1` (also in views and derived tables)
+  failed with "ORDER BY position 5 is not in select list".
 - CREATE VIEW over a session's TEMPORARY table fails with MySQL's 1352
   "View's SELECT refers to a temporary table"; the view was stored over
   the temporary table's internal name and failed once the session ended.
