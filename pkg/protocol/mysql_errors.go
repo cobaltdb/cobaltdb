@@ -428,6 +428,8 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 		if i := strings.Index(msg, "Unknown table '"); i > 0 {
 			return msg[i:] // without the parser's "parse error: " prefix
 		}
+	case 1222:
+		return "The used SELECT statements have a different number of columns" // without a derived table's prefix
 	case 1347:
 		if m := notViewMsg.FindStringSubmatch(msg); m != nil && !strings.Contains(m[1], ".") {
 			return "'" + db + "." + m[1] + "' is not " + m[2]

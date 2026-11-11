@@ -73,6 +73,8 @@ func TestMySQLErrorMessages(t *testing.T) {
 		{"CREATE INDEX ix_vt ON vt (a)", 1347, "'shop.vt' is not BASE TABLE"},
 		{"CREATE VIEW vd (a, a) AS SELECT 1, 2", 1060, "Duplicate column name 'a'"},
 		{"CREATE VIEW vi AS SELECT 5 INTO @w", 1350, "View's SELECT contains a 'INTO' clause"},
+		{"SELECT 1, 2 UNION SELECT 3", 1222, "The used SELECT statements have a different number of columns"},
+		{"SELECT * FROM (SELECT 1, 2 UNION SELECT 3) x", 1222, "The used SELECT statements have a different number of columns"},
 	} {
 		_, err := db.ExecContext(ctx, c.sql)
 		if c.code == 0 { // setup

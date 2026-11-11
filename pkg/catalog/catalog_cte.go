@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -230,7 +231,7 @@ func (c *Catalog) executeCTEUnion(stmt *query.UnionStmt, args []interface{}) ([]
 		return nil, nil, err
 	}
 	if len(leftCols) != len(rightCols) {
-		return nil, nil, fmt.Errorf("each set operation query must have the same number of columns: left has %d, right has %d", len(leftCols), len(rightCols))
+		return nil, nil, ErrSetOpColumnCount
 	}
 
 	// Combine results based on set operation type, comparing rows under
@@ -514,3 +515,7 @@ func applySetOpOrderLimit(rows [][]interface{}, columns []string, stmt *query.Un
 	}
 	return rows, nil
 }
+
+// ErrSetOpColumnCount is MySQL's 1222: the branches of a UNION, INTERSECT
+// or EXCEPT return different numbers of columns.
+var ErrSetOpColumnCount = errors.New("The used SELECT statements have a different number of columns") //nolint:staticcheck // MySQL's message (1222)

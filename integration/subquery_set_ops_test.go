@@ -36,6 +36,6 @@ func TestSubquerySetOperationsAndQuantifiers(t *testing.T) {
 		{"derived offset", `SELECT * FROM (SELECT 1 AS a UNION SELECT 5 UNION SELECT 3 ORDER BY a LIMIT 2 OFFSET 1) x`, "3;5"},
 		{"intersect all", `WITH l AS (SELECT 1 AS a UNION ALL SELECT 1 UNION ALL SELECT 1), r AS (SELECT 1 AS a UNION ALL SELECT 1) SELECT COUNT(*) FROM (SELECT a FROM l INTERSECT ALL SELECT a FROM r) x`, "2"},
 		{"except all", `WITH c AS (SELECT 1 AS a UNION ALL SELECT 1 UNION ALL SELECT 1 EXCEPT ALL SELECT 1) SELECT COUNT(*) FROM c`, "2"},
-		{"column count", `SELECT * FROM (SELECT 1, 2 UNION SELECT 3) x`, "ERR:error in derived table 'x': each set operation query must have the same number of columns: left has 2, right has 1"},
+		{"column count", `SELECT * FROM (SELECT 1, 2 UNION SELECT 3) x`, "ERR:error in derived table 'x': The used SELECT statements have a different number of columns"},
 	})
 }

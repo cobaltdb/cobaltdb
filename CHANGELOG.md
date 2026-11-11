@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Set operations whose branches return different numbers of columns fail
+  with MySQL's 1222 "The used SELECT statements have a different number
+  of columns" (catalog.ErrSetOpColumnCount); the engine's own wording was
+  sent as 1105.
 - MySQL error codes for view DDL: CREATE INDEX on a view is 1347
   "'db.v' is not BASE TABLE" (was 1146), a view with two columns of one
   name is 1060 (was 1105), and CREATE VIEW ... SELECT ... INTO @v is

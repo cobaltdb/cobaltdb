@@ -1454,8 +1454,7 @@ func (db *DB) executeUnionOnce(ctx context.Context, stmt *query.UnionStmt, args 
 
 	// Validate column counts match
 	if len(leftRows.columns) != len(rightRows.columns) {
-		return nil, fmt.Errorf("each %s query must have the same number of columns: left has %d, right has %d",
-			"set operation", len(leftRows.columns), len(rightRows.columns))
+		return nil, catalog.ErrSetOpColumnCount
 	}
 
 	// Rows compare under their columns' collations (case-insensitive
