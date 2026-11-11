@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A window function in the WHERE of a SELECT, UPDATE or DELETE fails with
+  MySQL's 3593 ("You cannot use the window function 'rank' in this
+  context."); it was computed as if its window held only the current row.
 - A window function inside an expression of a SELECT without FROM
   (`SELECT CONCAT(ROW_NUMBER() OVER (), 1)`) is computed over MySQL's
   one-row DUAL; it read NULL.

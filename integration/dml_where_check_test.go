@@ -12,7 +12,8 @@ import (
 // read. An UPDATE or DELETE naming an unknown column (or qualifying one by
 // another table) succeeded when no row reached the condition, e.g. on an
 // empty table, so a typo silently changed nothing; an aggregate in a WHERE
-// failed with unrelated errors. Messages are MySQL 8.4's.
+// failed with unrelated errors, and a window function in one was computed
+// as if its window held only the row. Messages are MySQL 8.4's.
 func TestDMLWhereStaticChecks(t *testing.T) {
 	db, err := engine.Open(":memory:", nil)
 	if err != nil {
@@ -31,6 +32,9 @@ func TestDMLWhereStaticChecks(t *testing.T) {
 		{"DELETE FROM t1 WHERE SUM(a) > 0", "Invalid use of group function"},
 		{"SELECT * FROM t1 WHERE COUNT(*) = 1", "Invalid use of group function"},
 		{"SELECT * FROM t1 WHERE a = 1 OR MAX(b) > 0", "Invalid use of group function"},
+		{"SELECT * FROM t1 WHERE 1 = RANK() OVER (ORDER BY a)", "You cannot use the window function 'rank' in this context."},
+		{"DELETE FROM t1 WHERE ROW_NUMBER() OVER () = 1", "You cannot use the window function 'row_number' in this context."},
+		{"UPDATE t1 SET a = 1 WHERE SUM(a) OVER () > 0", "You cannot use the window function 'sum' in this context."},
 	} {
 		var err error
 		if strings.HasPrefix(c.sql, "SELECT") {

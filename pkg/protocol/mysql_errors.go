@@ -181,6 +181,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1305 // ER_SP_DOES_NOT_EXIST, which MySQL uses for savepoints too
 	case has("invalid use of group function"):
 		return 1111
+	case has("you cannot use the window function"):
+		return 3593
 	case has("doesn't have a default value"):
 		return 1364
 	case has("not null constraint failed", "cannot be null"):

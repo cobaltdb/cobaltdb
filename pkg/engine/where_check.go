@@ -13,7 +13,8 @@ import (
 var errInvalidGroupFunction = errors.New("Invalid use of group function") //nolint:staticcheck // MySQL's message (1111)
 
 // checkWhereAggregates refuses a WHERE that calls an aggregate outside a
-// subquery, as MySQL does (1111). Such a WHERE failed with an unrelated
+// subquery, as MySQL does (1111), or a window function (3593; it was
+// evaluated per row as if the window held only that row). Such a WHERE failed with an unrelated
 // error (COUNT(*): "invalid use of star expression", SUM: "FUNCTION sum
 // does not exist") or none when no row was read.
 func checkWhereAggregates(where query.Expression) error {
@@ -21,10 +22,18 @@ func checkWhereAggregates(where query.Expression) error {
 		return nil
 	}
 	found := false
+	var window string
 	walkUpsertColumns(reflect.ValueOf(&where).Elem(), func(v reflect.Value) bool {
+		if found || window != "" {
+			return true
+		}
+		if we, ok := v.Interface().(*query.WindowExpr); ok {
+			window = strings.ToLower(we.Function)
+			return true
+		}
 		fc, ok := v.Interface().(*query.FunctionCall)
-		if !ok || found {
-			return found
+		if !ok {
+			return false
 		}
 		if isWhereAggregate(fc) {
 			found = true
@@ -32,6 +41,10 @@ func checkWhereAggregates(where query.Expression) error {
 		}
 		return false
 	})
+	if window != "" {
+		// MySQL's 3593, its stray closing quote included.
+		return fmt.Errorf("You cannot use the window function '%s' in this context.'", window) //nolint:staticcheck // MySQL's message (3593)
+	}
 	if found {
 		return errInvalidGroupFunction
 	}
