@@ -110,6 +110,8 @@ func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []
 	}
 
 	result := Result{upsert: true}
+	reserve := newUpsertAutoIncReservation(db, stmt, table, len(valueRows))
+	defer reserve.finish()
 	for rowIdx, row := range valueRows {
 		doUpdate, onWhere := stmt.OnConflict.DoUpdate, stmt.OnConflict.Where
 		if sourceValues != nil {
@@ -124,7 +126,9 @@ func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []
 		row = db.upsertRowValues(ctx, table, colPos, row, args)
 		single := &query.InsertStmt{Table: stmt.Table, Columns: stmt.Columns, Values: [][]query.Expression{row}}
 		var explicit int64
+		reserve.before()
 		lastID, n, insErr := db.catalog.Insert(catalog.WithExplicitInsertID(ctx, &explicit), single, args)
+		reserve.after(insErr == nil, explicit)
 		if insErr == nil {
 			result.RowsAffected += n
 			result.rowsChanged += n

@@ -212,6 +212,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1091
 	case has("select list and column names list have different column counts"):
 		return 1353
+	case has("doesn't match value count at row"): // the parser's, before 1064
+		return 1136
 	case has("parse error", "syntax error"):
 		return 1064
 	case has("division by zero", "division by 0"):
@@ -385,6 +387,7 @@ var (
 	unknownFunction  = regexp.MustCompile(`^FUNCTION (\S+) does not exist$`)
 	unknownProcedure = regexp.MustCompile(`^procedure (\S+) not found$`)
 	unknownSavepoint = regexp.MustCompile(`(?i)savepoint '?([^' ]+)'? does not exist`)
+	valueCountRow    = regexp.MustCompile(`(?i)value count at row (\d+)`)
 	columnNamed      = regexp.MustCompile(`column '([^']*)'`)
 	indexExistsMsg   = regexp.MustCompile(`index already exists: (\S+)`)
 	dropReferenced   = regexp.MustCompile(`cannot drop table (\S+): referenced by foreign key (\S+) on table (\S+)`)
@@ -466,6 +469,9 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 	case 1353:
 		return "In definition of view, derived table or common table expression, SELECT list and column names list have different column counts"
 	case 1136:
+		if m := valueCountRow.FindStringSubmatch(msg); m != nil {
+			return "Column count doesn't match value count at row " + m[1]
+		}
 		return "Column count doesn't match value count at row 1"
 	case 1365:
 		return "Division by 0"

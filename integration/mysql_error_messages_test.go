@@ -63,6 +63,7 @@ func TestMySQLErrorMessages(t *testing.T) {
 		{"SELECT nope FROM t2", 1054, "Unknown column 'nope' in 'field list'"},
 		{"SELECT * FROM missing_table", 1146, "Table 'shop.missing_table' doesn't exist"},
 		{"INSERT INTO t2 (a) VALUES (1, 2)", 1136, "Column count doesn't match value count at row 1"},
+		{"INSERT INTO t2 (a) VALUES (1), (1, 2)", 1136, "Column count doesn't match value count at row 2"},
 	} {
 		_, err := db.ExecContext(ctx, c.sql)
 		var me *mysql.MySQLError

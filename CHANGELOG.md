@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- INSERT ... ON DUPLICATE KEY UPDATE gives AUTO_INCREMENT values as
+  MySQL 8.4 does: a row that becomes an update gives its value back to
+  the next row, and a VALUES list reserves one value per row (with 'A'
+  present, `VALUES ('A'), ('B'), ('A'), ('C')` stores B as 2 and C as 3,
+  and the next insert gets 6). Each row used to consume a value.
+- A VALUES row whose value count differs from the column list (or the
+  first row) fails with 1136 naming that row ("... at row 2") before
+  anything is inserted; every mismatch was reported as row 1.
 - `UPDATE t SET pos = (@n := @n + 1) ORDER BY ...` evaluates SET row by
   row in ORDER BY order, as MySQL does, so the numbers follow the order.
   The values were computed while scanning in table order and only the

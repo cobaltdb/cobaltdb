@@ -1392,8 +1392,16 @@ func (p *Parser) parseInsertTargetAndSource(stmt *InsertStmt, requireInto bool) 
 			if values, err = p.parseExpressionList(); err != nil {
 				return nil, err
 			}
-		} else if len(stmt.Columns) > 0 {
-			return nil, fmt.Errorf("column count doesn't match value count")
+		}
+		// Every row must match the column list (or, without one, the
+		// first row), reported with its number as MySQL does before
+		// inserting anything (1136).
+		width := len(stmt.Columns)
+		if width == 0 && len(stmt.Values) > 0 {
+			width = len(stmt.Values[0])
+		}
+		if (width > 0 || len(stmt.Values) > 0) && len(values) != width {
+			return nil, fmt.Errorf("Column count doesn't match value count at row %d", len(stmt.Values)+1) //nolint:staticcheck // MySQL's message (1136)
 		}
 
 		stmt.Values = append(stmt.Values, values)
