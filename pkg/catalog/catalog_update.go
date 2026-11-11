@@ -130,9 +130,26 @@ func (c *Catalog) Update(ctx context.Context, stmt *query.UpdateStmt, args []int
 	}
 	c.mu.RUnlock()
 
-	entries, rowsAffected, err := c.scanUpdateEntries(ctx, stmt, args, &snap, ts)
+	scanStmt := stmt
+	ordered := orderedSetEvaluation(stmt)
+	if ordered {
+		scanStmt = setlessUpdate(stmt)
+	}
+	entries, rowsAffected, err := c.scanUpdateEntries(ctx, scanStmt, args, &snap, ts)
 	if err != nil {
 		return 0, rowsAffected, err
+	}
+	if ordered {
+		setIdx, err := updateSetColumnIndices(table, stmt)
+		if err != nil {
+			return 0, 0, err
+		}
+		entries, rowsAffected, err = c.evaluateOrderedSet(table, stmt, entries, args, func(e updateEntry, ents *[]updateEntry, ra *int64) error {
+			return c.processUpdateRowDataSnapshot(ctx, table, snap.treeNamed(e.treeName), e.treeName, e.key, e.oldRow, stmt, args, setIdx, ents, ra, &snap, ts)
+		})
+		if err != nil {
+			return 0, rowsAffected, err
+		}
 	}
 	c.orderUpdateEntries(table, stmt.OrderBy, entries, args)
 
@@ -722,12 +739,31 @@ func (c *Catalog) updateLocked(ctx context.Context, stmt *query.UpdateStmt, args
 	// updateLocked: it walks all partition trees, overlays pending
 	// writes, decodes rows, evaluates WHERE, and produces
 	// (entries, rowsAffected).
+	scanStmt := stmt
+	ordered := orderedSetEvaluation(stmt)
+	if ordered {
+		scanStmt = setlessUpdate(stmt)
+	}
 	entries, rowsAffected, err := c.resolveUpdateTargetRows(
-		ctx, stmt, table, trees, treeNames, indexedRows, useIndex,
+		ctx, scanStmt, table, trees, treeNames, indexedRows, useIndex,
 		setColumnIndices, ts, useBuffer, args,
 	)
 	if err != nil {
 		return 0, rowsAffected, err
+	}
+	if ordered {
+		entries, rowsAffected, err = c.evaluateOrderedSet(table, stmt, entries, args, func(e updateEntry, ents *[]updateEntry, ra *int64) error {
+			tree := trees[0]
+			for i, n := range treeNames {
+				if n == e.treeName {
+					tree = trees[i]
+				}
+			}
+			return c.processUpdateRowData(ctx, table, tree, e.treeName, e.key, e.oldRow, stmt, args, setColumnIndices, ents, ra)
+		})
+		if err != nil {
+			return 0, rowsAffected, err
+		}
 	}
 	c.orderUpdateEntries(table, stmt.OrderBy, entries, args)
 

@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `UPDATE t SET pos = (@n := @n + 1) ORDER BY ...` evaluates SET row by
+  row in ORDER BY order, as MySQL does, so the numbers follow the order.
+  The values were computed while scanning in table order and only the
+  writes were ordered.
+- A single-table UPDATE checks its SET values before reading rows: an
+  unknown or wrongly qualified column is 1054 "Unknown column 'x' in
+  'field list'" (after the WHERE's check, before ORDER BY's), an
+  aggregate 1111 and a window function 3593. Such statements succeeded
+  when no row matched.
 - `FROM t1, t2 NATURAL JOIN t3` (and USING joins after a comma) compares
   t2 with t3 only and lists t1's columns first in `SELECT *`, as MySQL
   does; t1's columns took part in the natural comparison, so a column t1

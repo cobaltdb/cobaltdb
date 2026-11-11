@@ -146,6 +146,24 @@ func isWhereAggregate(fc *query.FunctionCall) bool {
 // or one whose other conditions ruled every row out first, succeeded and
 // changed nothing. Subqueries are left to their own evaluation.
 func (db *DB) checkDMLWhere(table, alias string, where query.Expression) error {
+	return db.checkDMLColumns(table, alias, where, "where clause")
+}
+
+// checkDMLSet does checkDMLWhere's checks for an UPDATE's SET values
+// (MySQL's clause name 'field list'), after the WHERE as MySQL does:
+// `UPDATE t SET a = typo + 1 WHERE <no row>` succeeded.
+func (db *DB) checkDMLSet(table, alias string, set []*query.SetClause) error {
+	for _, sc := range set {
+		if err := db.checkDMLColumns(table, alias, sc.Value, "field list"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkDMLColumns checks the column references, aggregates and window
+// functions of one clause of a single-table UPDATE or DELETE.
+func (db *DB) checkDMLColumns(table, alias string, where query.Expression, clause string) error {
 	if where == nil {
 		return nil
 	}
@@ -201,7 +219,7 @@ func (db *DB) checkDMLWhere(table, alias string, where query.Expression) error {
 		}
 	}
 	if bad != "" {
-		return fmt.Errorf("Unknown column '%s' in 'where clause'", bad) //nolint:staticcheck // MySQL's message (1054)
+		return fmt.Errorf("Unknown column '%s' in '%s'", bad, clause) //nolint:staticcheck // MySQL's message (1054)
 	}
 	return nil
 }

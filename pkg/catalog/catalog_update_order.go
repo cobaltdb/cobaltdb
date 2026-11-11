@@ -1,8 +1,10 @@
 package catalog
 
 import (
+	"fmt"
 	"sort"
 
+	"github.com/cobaltdb/cobaltdb/pkg/btree"
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
@@ -96,4 +98,73 @@ func compareOrderKey(a, b interface{}, ob *query.OrderByExpr) int {
 		cmp = -cmp
 	}
 	return cmp
+}
+
+// orderedSetEvaluation reports whether an UPDATE must evaluate its SET
+// values in ORDER BY order: a value assigning a user variable
+// (`SET pos = (@n := @n + 1) ORDER BY pos`, MySQL's renumbering idiom)
+// sees the rows in that order. Such statements scan with no SET values
+// first (setlessUpdate), order the matched rows, and then evaluate SET
+// row by row (evaluateOrderedSet).
+func orderedSetEvaluation(stmt *query.UpdateStmt) bool {
+	if len(stmt.OrderBy) == 0 {
+		return false
+	}
+	for _, s := range stmt.Set {
+		if query.ExprAssignsUserVariables(s.Value) {
+			return true
+		}
+	}
+	return false
+}
+
+// setlessUpdate is stmt without SET values: scanning with it finds the
+// matched rows (with their read tracking and RLS checks) without
+// evaluating anything per row.
+func setlessUpdate(stmt *query.UpdateStmt) *query.UpdateStmt {
+	cp := *stmt
+	cp.Set = nil
+	return &cp
+}
+
+// evaluateOrderedSet runs process (the per-row SET evaluation and checks)
+// over matched rows in ORDER BY order and returns the entries it builds.
+func (c *Catalog) evaluateOrderedSet(table *TableDef, stmt *query.UpdateStmt, matched []updateEntry, args []interface{},
+	process func(e updateEntry, entries *[]updateEntry, rowsAffected *int64) error) ([]updateEntry, int64, error) {
+	c.orderUpdateEntries(table, stmt.OrderBy, matched, args)
+	var entries []updateEntry
+	var rowsAffected int64
+	for _, e := range matched {
+		if err := process(e, &entries, &rowsAffected); err != nil {
+			return entries, rowsAffected, err
+		}
+	}
+	return entries, rowsAffected, nil
+}
+
+// updateSetColumnIndices resolves an UPDATE's SET columns (1054 for an
+// unknown one) and refuses writes to generated columns.
+func updateSetColumnIndices(table *TableDef, stmt *query.UpdateStmt) ([]int, error) {
+	idx := make([]int, len(stmt.Set))
+	for i, s := range stmt.Set {
+		idx[i] = table.GetColumnIndex(s.Column)
+		if idx[i] < 0 {
+			return nil, fmt.Errorf("Unknown column '%s' in 'field list'", s.Column) //nolint:staticcheck // MySQL's message (1054)
+		}
+	}
+	if err := checkSetGeneratedColumns(table, idx); err != nil {
+		return nil, err
+	}
+	return idx, nil
+}
+
+// treeNamed returns the scanned tree called name (a partition's), or the
+// first one.
+func (s *updateSnapshot) treeNamed(name string) btree.TreeStore {
+	for i, n := range s.treeNames {
+		if n == name {
+			return s.trees[i]
+		}
+	}
+	return s.trees[0]
 }

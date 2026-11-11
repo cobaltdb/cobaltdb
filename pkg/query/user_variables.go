@@ -254,3 +254,46 @@ func DefinesStoredProgram(sql string) bool {
 	}
 	return false
 }
+
+// ExprAssignsUserVariables reports whether evaluating e assigns a user
+// variable (`@v := ...` anywhere inside it), so the order in which rows
+// evaluate it is observable.
+func ExprAssignsUserVariables(e Expression) bool {
+	found := false
+	var walk func(v reflect.Value)
+	walk = func(v reflect.Value) {
+		if found {
+			return
+		}
+		switch v.Kind() {
+		case reflect.Interface:
+			if !v.IsNil() {
+				walk(v.Elem())
+			}
+		case reflect.Pointer:
+			if v.IsNil() {
+				return
+			}
+			switch v.Interface().(type) {
+			case *UserVarAssign:
+				found = true
+				return
+			case *UserVariable, *DeferredUserVariables, *LocalUserVariables:
+				return
+			}
+			walk(v.Elem())
+		case reflect.Struct:
+			for i := 0; i < v.NumField(); i++ {
+				if v.Type().Field(i).IsExported() {
+					walk(v.Field(i))
+				}
+			}
+		case reflect.Slice:
+			for i := 0; i < v.Len(); i++ {
+				walk(v.Index(i))
+			}
+		}
+	}
+	walk(reflect.ValueOf(e))
+	return found
+}

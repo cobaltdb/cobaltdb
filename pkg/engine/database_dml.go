@@ -920,6 +920,9 @@ func (db *DB) resolveDMLOrderLimit(ctx context.Context, stmt query.Statement, ar
 			if err := db.checkDMLWhere(s.Table, s.Alias, s.Where); err != nil {
 				return nil, err
 			}
+			if err := db.checkDMLSet(s.Table, s.Alias, s.Set); err != nil {
+				return nil, err
+			}
 		} else if err := checkWhereAggregates(s.Where); err != nil {
 			return nil, err
 		}
