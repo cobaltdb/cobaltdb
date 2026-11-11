@@ -1486,7 +1486,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `likePrefixKeys`)
   and `ORDER BY <indexed text column> [DESC] LIMIT n` walks the index
   (`orderedIndexCandidates`, sharing `orderedLimitShape` with the PK walk;
-  ASC only when the column has no NULLs, since NULLs have no index entry and sort first).
+  ASC only when the column has no NULLs, since NULLs have no index entry and sort first,
+  or when the WHERE compares the column; a WHERE bound on the column in the walk's
+  direction, `col >= v` / `col < v`, starts the walk there and is tried before the range
+  lookup, `orderedWalkStart`, `rangeOnOrderColumn`).
   `Select_scan`/`Select_full_join`
   (`Catalog.ScanCounts`) count full reads; `integration/indexed_join_test.go`
   asserts ORM-shaped queries do none.

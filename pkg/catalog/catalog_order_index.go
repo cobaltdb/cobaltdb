@@ -1,6 +1,8 @@
 package catalog
 
 import (
+	"strings"
+
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
@@ -44,6 +46,10 @@ func (c *Catalog) orderedIndexCandidates(table *TableDef, stmt *query.SelectStmt
 	if !notNull && idxTree.Size() >= int(tableTree.Size()) {
 		notNull = true
 	}
+	from, nullFree := c.orderedWalkStart(c.indexes[idxName], col, stmt.Where, args, desc)
+	if nullFree {
+		notNull = true // the WHERE compares the column: no NULL row matches
+	}
 	if !desc && !notNull {
 		return nil, false
 	}
@@ -57,7 +63,6 @@ func (c *Catalog) orderedIndexCandidates(table *TableDef, stmt *query.SelectStmt
 	limit := idxTree.Size() / 2 // past this, the full read is as cheap
 	var out []string
 	scanned := 0
-	from := ""
 	for len(out) < want {
 		keys, err := idxTree.KeysPage(from, batch, desc)
 		if err != nil {
@@ -105,4 +110,119 @@ func (c *Catalog) orderedIndexCandidates(table *TableDef, stmt *query.SelectStmt
 		return nil, false // the rest may be NULLs, which come last in DESC
 	}
 	return out, true
+}
+
+// rangeOnOrderColumn reports whether an ORDER BY <indexed text column>
+// LIMIT query bounds that column in the walk's direction in its WHERE
+// (orderedWalkStart), so the walk starts at the bound.
+func (c *Catalog) rangeOnOrderColumn(table *TableDef, stmt *query.SelectStmt, args []interface{}, hasWindowFuncs bool) bool {
+	if stmt.Limit == nil || len(stmt.OrderBy) != 1 {
+		return false
+	}
+	col, desc, _, ok := c.orderedLimitShape(table, stmt, args, hasWindowFuncs)
+	if !ok || col.Type != "TEXT" {
+		return false
+	}
+	idxName := c.lookupIndexFor(table.Name, col.Name)
+	if idxName == "" {
+		return false
+	}
+	from, _ := c.orderedWalkStart(c.indexes[idxName], col, stmt.Where, args, desc)
+	return from != ""
+}
+
+// orderedWalkStart returns the index key an ordered walk over col starts
+// after: the bound a top-level AND conjunct of the WHERE puts on col in
+// the walk's direction (col >= v or col > v ascending, col <= v or
+// col < v descending), so `WHERE created >= ? ORDER BY created LIMIT 10`
+// does not walk past every older entry first (it gave up half way and
+// read the whole table). The start may admit a few entries the WHERE
+// rejects; the walk evaluates it on every row. nullFree reports a
+// conjunct comparing col with a value, which no NULL passes, so an
+// ascending walk over a nullable column misses no row.
+func (c *Catalog) orderedWalkStart(idx *IndexDef, col *ColumnDef, where query.Expression, args []interface{}, desc bool) (from string, nullFree bool) {
+	if where == nil {
+		return "", false
+	}
+	for _, conj := range andConjuncts(where) {
+		be, ok := conj.(*query.BinaryExpr)
+		if !ok {
+			continue
+		}
+		op := be.Operator
+		other := be.Right
+		if !isColumnNamed(be.Left, col.Name) {
+			if !isColumnNamed(be.Right, col.Name) {
+				continue
+			}
+			other = be.Left
+			switch op { // v < col is col > v
+			case query.TokenLt:
+				op = query.TokenGt
+			case query.TokenLte:
+				op = query.TokenGte
+			case query.TokenGt:
+				op = query.TokenLt
+			case query.TokenGte:
+				op = query.TokenLte
+			}
+		}
+		switch op {
+		case query.TokenEq, query.TokenNeq, query.TokenLt, query.TokenLte, query.TokenGt, query.TokenGte:
+		default:
+			continue
+		}
+		if len(unqualifiedColumnNames(other)) > 0 || hasSubqueriesInExpr(other) {
+			continue // not a constant
+		}
+		v, err := evaluateExpression(c, nil, nil, other, args)
+		if err != nil || v == nil {
+			continue
+		}
+		nullFree = true
+		if from != "" || (idx != nil && idx.Folded && columnFolds(col)) {
+			continue
+		}
+		text, isText := datetimeSearchValue(col, v).(string)
+		if !isText {
+			continue
+		}
+		key := typeTaggedKey(text)
+		switch {
+		case !desc && op == query.TokenGte && len(key) > 2:
+			from = keyJustBefore(key) // just before every key of v
+		case !desc && op == query.TokenGt:
+			from = key
+		case desc && op == query.TokenLte:
+			from = key + "\xff" // just after every key of v
+		case desc && op == query.TokenLt:
+			from = key
+		}
+	}
+	return from, nullFree
+}
+
+// keyJustBefore returns a key that sorts before key and every key it
+// prefixes ("S:x27" and "S:x27\x00<row>"), and after nearly every
+// smaller one: the last byte decremented followed by 0xff ("S:x26\xff").
+func keyJustBefore(key string) string {
+	last := key[len(key)-1]
+	if last == 0 {
+		return key[:len(key)-1]
+	}
+	return key[:len(key)-1] + string([]byte{last - 1, 0xff})
+}
+
+// isColumnNamed reports whether e references the column name (bare or
+// qualified).
+func isColumnNamed(e query.Expression, name string) bool {
+	switch x := e.(type) {
+	case *query.Identifier:
+		return strings.EqualFold(x.Name, name)
+	case *query.QualifiedIdentifier:
+		return strings.EqualFold(x.Column, name)
+	case *query.ColumnRef:
+		return strings.EqualFold(x.Column, name)
+	}
+	return false
 }

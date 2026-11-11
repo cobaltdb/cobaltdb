@@ -1609,6 +1609,12 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 		// column ... LIMIT: walk that range (catalog_order_composite.go).
 		indexMatches, useIndex = cat.compositeOrderedCandidates(table, stmt, args, hasWindowFuncs)
 	}
+	if !useIndex && stmt.Where != nil && stmt.AsOf == nil && !isMV && cat.rangeOnOrderColumn(table, stmt, args, hasWindowFuncs) {
+		// `WHERE created >= ? ORDER BY created LIMIT 10`: walk the index
+		// from the bound instead of listing every key of the range to sort
+		// it (15,000 keys for 10 rows).
+		indexMatches, useIndex = cat.orderedIndexCandidates(table, stmt, args, hasWindowFuncs)
+	}
 	if !useIndex && stmt.Where != nil && stmt.AsOf == nil {
 		indexMatches, useIndex, err = cat.useIndexForQueryWithArgs(stmt.From.Name, stmt.Where, args, stmt.From.Alias)
 		if err != nil {
