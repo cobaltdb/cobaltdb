@@ -1074,7 +1074,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   that fails it after SET (`checkViewInsert`, `checkViewUpdate`; 1369;
   with IGNORE the INSERT drops such rows and the UPDATE ANDs the
   condition into its WHERE).
-  Multi-table DML through views is not rewritten. A view with an INSTEAD OF trigger for the statement's event
+  A multi-table UPDATE/DELETE writing a view (a SET or DELETE target)
+  replaces that view by its base table named by the view's name or alias
+  (`rewriteMultiTableViewUpdate`/`...Delete`, `view_multi_dml.go`): view
+  columns become base columns or the view's expressions
+  (`requalifiedViewTarget`) and its WHERE is ANDed in; views only read
+  are left to the join. WITH CHECK OPTION is not checked there. A view with an INSTEAD OF trigger for the statement's event
   keeps the trigger path (`Catalog.HasInsteadOfTrigger`).
 - **View cycles** — CREATE [OR REPLACE] VIEW refuses a definition that
   reads the view itself, directly or through other views

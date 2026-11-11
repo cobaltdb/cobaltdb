@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Multi-table UPDATE and DELETE may write through single-table views, as
+  in MySQL (`UPDATE t2, v1 SET v1.a = ... WHERE t2.x = v1.a`, `DELETE v1
+  FROM t2, v1 WHERE ...`): the view's rows are joined as the view shows
+  them and its base table is written. Computed view columns are 1348,
+  TEMPTABLE views 1288. These statements failed with unknown-table
+  errors.
 - `ORDER BY n` / `GROUP BY n` whose n-th select item is a number literal
   works: `SELECT 5 FROM t ORDER BY 1` (also in views and derived tables)
   failed with "ORDER BY position 5 is not in select list".

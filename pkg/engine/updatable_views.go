@@ -206,8 +206,11 @@ func (db *DB) rewriteViewDML(ctx context.Context, stmt query.Statement, args []i
 		}
 		return db.checkViewInsert(ctx, out.(*query.InsertStmt), t, args)
 	case *query.UpdateStmt:
-		if s.From != nil || len(s.Joins) > 0 {
+		if s.From != nil {
 			return stmt, nil
+		}
+		if len(s.Joins) > 0 {
+			return db.rewriteMultiTableViewUpdate(s)
 		}
 		if db.catalog.HasInsteadOfTrigger(s.Table, "UPDATE") {
 			return stmt, nil // the view's INSTEAD OF trigger handles the write
@@ -222,8 +225,11 @@ func (db *DB) rewriteViewDML(ctx context.Context, stmt query.Statement, args []i
 		}
 		return out, db.checkViewUpdate(ctx, out.(*query.UpdateStmt), t, args)
 	case *query.DeleteStmt:
-		if len(s.Using) > 0 || len(s.Joins) > 0 || len(s.ExtraTargets) > 0 || s.Truncate {
+		if s.Truncate {
 			return stmt, nil
+		}
+		if len(s.Using) > 0 || len(s.Joins) > 0 || len(s.ExtraTargets) > 0 {
+			return db.rewriteMultiTableViewDelete(s)
 		}
 		if db.catalog.HasInsteadOfTrigger(s.Table, "DELETE") {
 			return stmt, nil // the view's INSTEAD OF trigger handles the write
