@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- An AUTO_INCREMENT primary key of a small integer type (TINYINT,
+  SMALLINT, MEDIUMINT, signed or UNSIGNED) whose counter has passed the
+  type's largest value takes that largest value, as in MySQL, so the INSERT
+  (and REPLACE) fails with a duplicate key (1062) once a row holds it. The
+  generated value was used as the row's key while the column stored it
+  clamped, so a non-strict INSERT stored a second row with the same primary
+  key value (two rows with `a = 127`); strict sessions got 1264.
 - INSERT IGNORE through a WITH CHECK OPTION view skips the rows the view
   would not show, and UPDATE IGNORE leaves the rows a change would take out
   of it, as MySQL does; both failed the whole statement with 1369.

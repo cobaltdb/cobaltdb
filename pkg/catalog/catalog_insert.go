@@ -799,6 +799,7 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 
 		if !compositePK && (!hasPrimaryKey || key == "") {
 			autoIncValue = atomic.AddInt64(&table.AutoIncSeq, 1)
+			autoIncValue = cappedAutoIncrement(table, autoIncValue)
 			key = formatKey(autoIncValue)
 		} else if compositePK || nonKeyAutoIncrement(table) {
 			autoIncValue = c.compositeAutoIncrement(table, insertColIndices, valueRow, args)
@@ -2087,8 +2088,19 @@ func (c *Catalog) prepareInsertRow(
 
 	if !compositePK && (!hasPrimaryKey || key == "") {
 		// Generate auto-increment key (per-table counter)
-		autoIncValue = atomic.AddInt64(&table.AutoIncSeq, 1)
+		generated := atomic.AddInt64(&table.AutoIncSeq, 1)
+		autoIncValue = cappedAutoIncrement(table, generated)
 		key = formatKey(autoIncValue)
+		if autoIncValue != generated && tree != nil {
+			// The counter is past the type's range: a row holding the
+			// largest value is a duplicate even for REPLACE, as in MySQL.
+			if old, err := tree.Get([]byte(key)); err == nil && old != nil && storedRowIsLive(old, len(table.Columns)) {
+				if stmt.ConflictAction == query.ConflictIgnore {
+					return nil, "", 0, true, nil
+				}
+				return nil, "", 0, false, duplicatePrimaryKeyError(table.Name, key)
+			}
+		}
 	} else if compositePK || nonKeyAutoIncrement(table) {
 		autoIncValue = c.compositeAutoIncrement(table, insertColIndices, valueRow, args)
 	}
