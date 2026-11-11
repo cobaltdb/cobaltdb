@@ -938,6 +938,10 @@ type JoinClause struct {
 	Condition Expression
 	Using     []string // Column names for USING clause (alternative to ON)
 	Natural   bool     // NATURAL JOIN - match columns with same name automatically
+	// Comma marks a CROSS join written as a comma (FROM a, b), which binds
+	// less tightly than JOIN keywords: FROM a, b RIGHT JOIN c is
+	// a CROSS JOIN (b RIGHT JOIN c).
+	Comma bool
 }
 
 // OrderByExpr represents an ORDER BY expression

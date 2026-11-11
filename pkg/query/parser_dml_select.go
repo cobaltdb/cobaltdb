@@ -877,6 +877,7 @@ func (p *Parser) parseFromAndJoins(stmt *SelectStmt) error {
 			stmt.Joins = append(stmt.Joins, &JoinClause{
 				Type:  TokenCross,
 				Table: crossTable,
+				Comma: true,
 			})
 		case p.isJoin():
 			join, err := p.parseJoin()
@@ -885,8 +886,45 @@ func (p *Parser) parseFromAndJoins(stmt *SelectStmt) error {
 			}
 			stmt.Joins = append(stmt.Joins, join)
 		default:
+			groupCommaOperands(stmt)
 			return nil
 		}
+	}
+}
+
+// groupCommaOperands applies MySQL's precedence of the comma operator,
+// lower than JOIN's: FROM a, b RIGHT JOIN c ON ... is a CROSS JOIN
+// (b RIGHT JOIN c), so the rows of c that b does not match are paired with
+// every row of a. The joins after a comma were applied to the whole cross
+// product, and those rows got NULLs for a's columns. A comma operand whose
+// joins include a RIGHT or FULL join becomes a join group; for INNER and
+// LEFT joins the order gives the same rows.
+func groupCommaOperands(stmt *SelectStmt) {
+	for i := 0; i < len(stmt.Joins); i++ {
+		comma := stmt.Joins[i]
+		if !comma.Comma {
+			continue
+		}
+		end := i + 1
+		for end < len(stmt.Joins) && !stmt.Joins[end].Comma {
+			end++
+		}
+		outer := false
+		for _, j := range stmt.Joins[i+1 : end] {
+			if (j.Type == TokenRight || j.Type == TokenFull) && !j.Natural && len(j.Using) == 0 {
+				outer = true
+			}
+		}
+		if !outer {
+			continue
+		}
+		group := &SelectStmt{
+			Columns: []Expression{&StarExpr{}},
+			From:    comma.Table,
+			Joins:   append([]*JoinClause(nil), stmt.Joins[i+1:end]...),
+		}
+		comma.Table = &TableRef{Name: "__comma_group_" + strconv.Itoa(i), Alias: "__comma_group_" + strconv.Itoa(i), JoinGroup: group}
+		stmt.Joins = append(stmt.Joins[:i+1], stmt.Joins[end:]...)
 	}
 }
 

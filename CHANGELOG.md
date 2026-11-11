@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- The comma binds less tightly than JOIN, as in MySQL: `FROM t1, t2 RIGHT
+  JOIN t3 ON ...` is t1 CROSS JOIN (t2 RIGHT JOIN t3), so t3's unmatched rows
+  pair with every t1 row; the RIGHT (or FULL) JOIN was applied to t1 x t2
+  and gave them NULL t1 columns.
 - AVG over a condition (`AVG(status = 'done')`, comparisons, IN, LIKE,
   BETWEEN, IS NULL, NOT, AND/OR) is a DECIMAL with scale 4 over the MySQL
   protocol, as in MySQL (0.3333); it was sent as a float
