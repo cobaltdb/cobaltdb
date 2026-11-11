@@ -121,12 +121,23 @@ func enforceColumnTypes(table *TableDef, row []interface{}) error {
 // VARCHAR, TEXT; not ENUM/SET, where a number is a position, nor
 // temporal or JSON types).
 func columnStoresText(col *ColumnDef) bool {
-	if !columnTakesCollation(col) {
-		return false
+	// Every write asks it for every column: the answer depends on the
+	// declared type only, so it is cached by type text (parsing the type
+	// was a few percent of an INSERT).
+	key := col.Type + "\x00" + col.SQLType
+	if v, ok := columnStoresTextCache.Load(key); ok {
+		return v.(bool)
 	}
-	t := strings.ToUpper(strings.TrimSpace(col.SQLType))
-	return !strings.HasPrefix(t, "ENUM") && !strings.HasPrefix(t, "SET")
+	stores := false
+	if columnTakesCollation(col) {
+		t := strings.ToUpper(strings.TrimSpace(col.SQLType))
+		stores = !strings.HasPrefix(t, "ENUM") && !strings.HasPrefix(t, "SET")
+	}
+	columnStoresTextCache.Store(key, stores)
+	return stores
 }
+
+var columnStoresTextCache sync.Map // Type + "\x00" + SQLType -> bool
 
 // numberAsColumnText is v as text when it is a number, else v.
 func numberAsColumnText(v interface{}) interface{} {

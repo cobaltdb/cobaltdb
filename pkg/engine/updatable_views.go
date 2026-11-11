@@ -41,8 +41,8 @@ type viewTarget struct {
 // resolveViewTarget follows a chain of updatable views from name to its
 // base table. ok is false when name is a table or no view.
 func (db *DB) resolveViewTarget(name, verb string) (*viewTarget, bool, error) {
-	if _, err := db.catalog.GetTable(name); err == nil {
-		return nil, false, nil
+	if _, found := db.catalog.ColumnExists(name, ""); found {
+		return nil, false, nil // a table (checked without copying its definition: every write asks)
 	}
 	view, err := db.catalog.GetView(name)
 	if err != nil || view == nil {
