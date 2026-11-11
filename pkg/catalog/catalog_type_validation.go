@@ -67,6 +67,10 @@ func validateColumnDefault(col *ColumnDef) error {
 	if col == nil || col.defaultExpr == nil {
 		return nil
 	}
+	if _, null := col.defaultExpr.(*query.NullLiteral); null && col.NotNull && !col.AutoIncrement {
+		// DEFAULT NULL on a NOT NULL column (MySQL's 1067).
+		return fmt.Errorf("Invalid default value for '%s'", col.Name) //nolint:staticcheck // MySQL's message (1067)
+	}
 	if col.AutoIncrement {
 		if _, null := col.defaultExpr.(*query.NullLiteral); !null {
 			// An AUTO_INCREMENT column takes no DEFAULT (MySQL's 1067).

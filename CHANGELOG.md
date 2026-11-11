@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **SELECT DISTINCT over grouped results; DISTINCTROW; NOT NULL over NULLs;
+  DEFAULT NULL on NOT NULL columns.** `SELECT DISTINCT ... GROUP BY` over a
+  join ignored the DISTINCT, and over one table it also compared the hidden
+  HAVING/ORDER BY columns, so equal rows came back repeated. `DISTINCTROW`
+  (MySQL's synonym of DISTINCT) is accepted; it was read as a column name.
+  `ALTER TABLE ... MODIFY/CHANGE col ... NOT NULL` over a column holding
+  NULLs stores the type's implicit default outside strict mode (0, '',
+  '0000-00-00') and fails with MySQL's 1138 "Invalid use of NULL value" in
+  strict mode; it failed with an engine error in both. `DEFAULT NULL` on a
+  NOT NULL column (CREATE TABLE, ALTER COLUMN ... SET DEFAULT NULL) is
+  refused with 1067, as MySQL does; it was stored.
+
 - **Safe update mode (`sql_safe_updates`).** With `SET sql_safe_updates =
   1` (MySQL Workbench's default, `mysql --safe-updates`), an UPDATE or
   DELETE without LIMIT must use, in its WHERE, a key column of each table

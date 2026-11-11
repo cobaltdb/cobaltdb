@@ -185,7 +185,13 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 				return err
 			}
 			if v == nil && newCol.NotNull {
-				return fmt.Errorf("column '%s' cannot be NOT NULL: a row holds NULL", newCol.Name)
+				// MySQL stores the type's implicit default outside strict
+				// mode (NULL becomes 0, ''), and refuses it in strict mode
+				// (1138); the ALTER failed in both.
+				if lenient, _ := lenientWrite(); !lenient {
+					return fmt.Errorf("Invalid use of NULL value") //nolint:staticcheck // MySQL's message (1138)
+				}
+				v = lenientImplicitDefault(&newCol)
 			}
 			if newlyUnique && v != nil {
 				k := ValueToStringKey(v)

@@ -17,6 +17,9 @@ func (p *Parser) parseSelect() (*SelectStmt, error) {
 	stmt.CalcFoundRows = p.skipSelectModifiers()
 	if p.match(TokenDistinct) {
 		stmt.Distinct = true
+	} else if isKeywordIdentifier(p.current(), "DISTINCTROW") && !p.current().Quoted {
+		p.advance() // MySQL's synonym of DISTINCT
+		stmt.Distinct = true
 	} else {
 		// ALL is the default SELECT mode; consume it when present.
 		_ = p.match(TokenAll)

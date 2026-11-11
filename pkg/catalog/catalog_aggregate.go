@@ -22,6 +22,30 @@ func (c *Catalog) applyDistinct(rows [][]interface{}) [][]interface{} {
 
 // applyDistinctFolding removes duplicate rows, comparing the columns
 // marked in folds case-insensitively.
+// distinctOnPrefix keeps the first row of each distinct value of its first
+// n columns (folded where folds says so), keeping the order.
+func distinctOnPrefix(rows [][]interface{}, n int, folds []bool) [][]interface{} {
+	seen := make(map[string]bool, len(rows))
+	out := rows[:0:0]
+	key := make([]interface{}, 0, n)
+	for _, row := range rows {
+		key = key[:0]
+		for i := 0; i < n && i < len(row); i++ {
+			v := row[i]
+			if i < len(folds) && folds[i] {
+				v = foldValue(v)
+			}
+			key = append(key, v)
+		}
+		k := rowKeyForDedup(key)
+		if !seen[k] {
+			seen[k] = true
+			out = append(out, row)
+		}
+	}
+	return out
+}
+
 func (c *Catalog) applyDistinctFolding(rows [][]interface{}, folds []bool) [][]interface{} {
 	if len(rows) == 0 {
 		return rows
@@ -186,7 +210,7 @@ func (c *Catalog) computeAggregatesWithGroupBy(table *TableDef, stmt *query.Sele
 	if stmt.Distinct {
 		c.markResultColumnFolds(stmt, selectCols, table.Columns)
 	}
-	resultRows = c.applyGroupByPostProcessing(resultRows, stmt, selectCols, args)
+	resultRows = c.applyGroupByPostProcessing(resultRows, stmt, selectCols, args, len(returnColumns))
 
 	return returnColumns, resultRows, nil
 }
@@ -367,12 +391,18 @@ func (c *Catalog) computeGroupResultRows(groups map[string][][]interface{}, grou
 }
 
 // applyGroupByPostProcessing applies ORDER BY, DISTINCT, OFFSET, LIMIT to grouped results.
-func (c *Catalog) applyGroupByPostProcessing(resultRows [][]interface{}, stmt *query.SelectStmt, selectCols []selectColInfo, args []interface{}) [][]interface{} {
+// visible is the number of leading columns the query returns: DISTINCT
+// compares those only, not the hidden HAVING/ORDER BY columns after them
+// (which made groups with equal results distinct).
+func (c *Catalog) applyGroupByPostProcessing(resultRows [][]interface{}, stmt *query.SelectStmt, selectCols []selectColInfo, args []interface{}, visible int) [][]interface{} {
 	if len(stmt.OrderBy) > 0 {
 		resultRows = c.applyGroupByOrderBy(resultRows, selectCols, stmt.OrderBy)
 	}
 	if stmt.Distinct {
-		resultRows = c.applyDistinctFolding(resultRows, selectColFolds(selectCols, len(selectCols)))
+		if visible <= 0 || visible > len(selectCols) {
+			visible = len(selectCols)
+		}
+		resultRows = distinctOnPrefix(resultRows, visible, selectColFolds(selectCols, visible))
 	}
 	if stmt.Offset != nil {
 		offsetVal, err := evaluateExpression(c, nil, nil, stmt.Offset, args)

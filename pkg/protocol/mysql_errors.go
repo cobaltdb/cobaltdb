@@ -41,6 +41,7 @@ var mysqlSQLStates = map[uint16]string{
 	1060: "42S21", // ER_DUP_FIELDNAME
 	1166: "42000", // ER_WRONG_COLUMN_NAME
 	1110: "42000", // ER_FIELD_SPECIFIED_TWICE
+	1138: "22004", // ER_INVALID_USE_OF_NULL
 	1242: "21000", // ER_SUBQUERY_NO_1_ROW
 	1243: "HY000", // ER_UNKNOWN_STMT_HANDLER
 	1061: "42000", // ER_DUP_KEYNAME
@@ -209,6 +210,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1166
 	case has("specified twice"):
 		return 1110
+	case has("invalid use of null value"):
+		return 1138
 	case has("you are using safe update mode"):
 		return 1175
 	case has("scalar subquery returned") && has("instead of 1"):

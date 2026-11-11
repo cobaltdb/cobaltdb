@@ -1417,6 +1417,13 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 			if len(stmt.OrderBy) > 0 {
 				rows = cat.applyGroupByOrderBy(rows, augSelectCols, stmt.OrderBy)
 			}
+			// SELECT DISTINCT over the groups, on the visible columns only
+			// (hidden HAVING/ORDER BY columns differ between groups); it
+			// was not applied on this path, so repeated rows came back.
+			if stmt.Distinct {
+				visible := len(augSelectCols) - hiddenCount
+				rows = distinctOnPrefix(rows, visible, selectColFolds(augSelectCols, visible))
+			}
 			// Apply OFFSET
 			if stmt.Offset != nil {
 				offsetVal, err := evaluateExpression(cat, nil, nil, stmt.Offset, args)
@@ -1512,7 +1519,7 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 			if stmt.Distinct {
 				cat.markResultColumnFolds(stmt, augSelectCols, table.Columns)
 			}
-			rows = cat.applyGroupByPostProcessing(rows, stmt, augSelectCols, args)
+			rows = cat.applyGroupByPostProcessing(rows, stmt, augSelectCols, args, len(augSelectCols)-hiddenCount)
 		}
 		// Remove hidden columns only after window evaluation, which may read
 		// hidden aggregate columns.
