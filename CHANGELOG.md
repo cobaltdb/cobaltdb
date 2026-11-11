@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **GROUP BY a select alias in a join groups by the aliased expression.**
+  `SELECT b.pk AS f, SUM(...) FROM a JOIN b ... GROUP BY f` grouped by the
+  first table's column of the same underlying name, or not at all, and
+  returned a row per joined row; `GROUP BY f1, f2` over `a.col1 AS f1,
+  b.col1 AS f2` grouped by a.col1 only. A GROUP BY name that is a select
+  alias and no column of the joined tables now groups by the alias's
+  expression; a name that is also a table column still groups by the
+  column, as MySQL searches the FROM tables first.
+
 - **Wrong results from HAVING/ORDER BY aggregates over expressions; DISTINCT
   over grouped derived tables.** Aggregates in HAVING and ORDER BY that the
   SELECT list does not compute were matched by function and column name

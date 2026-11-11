@@ -1242,6 +1242,7 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	}
 
 	// Resolve positional references in GROUP BY and ORDER BY (e.g., GROUP BY 1, ORDER BY 2)
+	stmt = cat.groupByJoinAliases(stmt)
 	stmt = resolvePositionalRefs(stmt, cat.starColumnLookup(stmt))
 	stmt = cat.normalizeUsingJoins(stmt)
 	infoCleanup, err := cat.registerInformationSchemaTables(stmt)
