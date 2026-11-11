@@ -36,6 +36,8 @@ type updateSnapshot struct {
 	indexes     []indexSnapshot
 	fkRefs      map[string]fkSnapshot
 	triggers    []*query.CreateTriggerStmt
+	// where is the statement's WHERE (uniqueHolderUpdated).
+	where query.Expression
 }
 
 func (c *Catalog) Update(ctx context.Context, stmt *query.UpdateStmt, args []interface{}) (int64, int64, error) {
@@ -132,6 +134,7 @@ func (c *Catalog) Update(ctx context.Context, stmt *query.UpdateStmt, args []int
 	if err != nil {
 		return 0, rowsAffected, err
 	}
+	c.orderUpdateEntries(table, stmt.OrderBy, entries, args)
 
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -199,6 +202,7 @@ func (c *Catalog) Update(ctx context.Context, stmt *query.UpdateStmt, args []int
 
 func (c *Catalog) buildUpdateSnapshot(snap *updateSnapshot, table *TableDef, stmt *query.UpdateStmt, args []interface{}) error {
 	snap.table = table
+	snap.where = stmt.Where
 	trees, err := c.getTableTreesForScan(table)
 	if err != nil {
 		return err
@@ -427,7 +431,8 @@ func (c *Catalog) checkConstraintsForUpdate(table *TableDef, tree btree.TreeStor
 			continue
 		}
 		if idx.tree != nil {
-			if _, err := idx.tree.Get([]byte(newIdxKey)); err == nil {
+			if holder, err := idx.tree.Get([]byte(newIdxKey)); err == nil &&
+				!c.uniqueHolderUpdated(table, tree, holder, pendingKeys, snap.where, args) {
 				return duplicateIndexRowError(table, idx.def, idx.name, newIdxKey, newRow)
 			}
 		}
@@ -724,6 +729,7 @@ func (c *Catalog) updateLocked(ctx context.Context, stmt *query.UpdateStmt, args
 	if err != nil {
 		return 0, rowsAffected, err
 	}
+	c.orderUpdateEntries(table, stmt.OrderBy, entries, args)
 
 	// Track pending-write start position for statement-level rollback
 	// in buffered mode. Both phase 2 and phase 3 may need to roll
@@ -1531,7 +1537,8 @@ func (c *Catalog) processUpdateRowData(ctx context.Context, table *TableDef, tre
 				continue // Value unchanged, no conflict possible
 			}
 			if idxTree, exists := c.indexTrees[idxName]; exists {
-				if _, err := idxTree.Get([]byte(newIdxKey)); err == nil {
+				if holder, err := idxTree.Get([]byte(newIdxKey)); err == nil &&
+					!c.uniqueHolderUpdated(table, tree, holder, nil, stmt.Where, args) {
 					return duplicateIndexRowError(table, idxDef, idxName, newIdxKey, updatedRow)
 				}
 			}
@@ -2237,13 +2244,18 @@ func (c *Catalog) bufferUpdateEntry(table *TableDef, stmt *query.UpdateStmt, ent
 		if newOk && newIndexKey != "" {
 			if idxDef.Unique && newIndexKey != oldIndexKey {
 				if idxTree, exists := c.indexTrees[idxName]; exists {
-					if _, err := idxTree.Get([]byte(newIndexKey)); err == nil {
-						return nil, nil, duplicateIndexRowError(table, idxDef, idxName, newIndexKey, entry.newRow)
-					}
 					// Net pending effect (last op wins): a pending delete frees
-					// the slot for reuse, mirroring the INSERT-path checks.
-					if c.indexKeyPendingState(idxName, newIndexKey) > 0 {
+					// the slot for reuse, mirroring the INSERT-path checks, so
+					// a row of this statement may take a value an earlier row
+					// of it gave up (UPDATE ... SET pos = pos + 1 ORDER BY pos
+					// DESC).
+					switch state := c.indexKeyPendingState(idxName, newIndexKey); {
+					case state > 0:
 						return nil, nil, duplicateIndexError(table.Name, idxDef, idxName, newIndexKey)
+					case state == 0:
+						if _, err := idxTree.Get([]byte(newIndexKey)); err == nil {
+							return nil, nil, duplicateIndexRowError(table, idxDef, idxName, newIndexKey, entry.newRow)
+						}
 					}
 				}
 			}
@@ -2476,9 +2488,59 @@ func (c *Catalog) storedRowMatches(table *TableDef, valueData []byte, where quer
 	if !live {
 		return false
 	}
-	if where == nil {
+	if where == nil || hasStatefulPredicate(where) {
 		return true
 	}
 	matched, err := evaluateWhere(c, row, table.Columns, where, args)
 	return err != nil || matched
+}
+
+// uniqueHolderUpdated reports whether the row holding a unique index key
+// (holder is the index entry's value, the row's key) is one this UPDATE
+// also writes, judged by its WHERE: its old value may be gone by the time
+// this row is written, so the scan leaves the duplicate check to the
+// write, which runs in the statement's row order. A row the WHERE does
+// not match keeps its value, and the scan reports the duplicate at once.
+func (c *Catalog) uniqueHolderUpdated(table *TableDef, tree btree.TreeStore, holder []byte, pendingKeys map[string]PendingWrite, where query.Expression, args []interface{}) bool {
+	if len(holder) == 0 {
+		return false
+	}
+	var data []byte
+	if pw, ok := pendingKeys[string(holder)]; ok {
+		data = pw.Value
+	} else if tree != nil {
+		v, err := tree.Get(holder)
+		if err != nil {
+			return false
+		}
+		data = v
+	}
+	if data == nil {
+		return false
+	}
+	row, live, err := decodeLiveRow(data, len(table.Columns))
+	if err != nil || !live {
+		return false
+	}
+	if where == nil || hasStatefulPredicate(where) {
+		return true
+	}
+	matched, err := evaluateWhere(c, row, table.Columns, where, args)
+	return err == nil && matched
+}
+
+// hasStatefulPredicate reports whether a WHERE built by the engine holds a
+// counting predicate (LimitedRowsPredicate, ANDed in by the engine's
+// LIMIT rewrite): asking it about a row consumes that row's turn, so a
+// probe such as storedRowMatches must not evaluate it. The probe then
+// records the read (a superset, which is safe), and the statement's own
+// evaluation decides.
+func hasStatefulPredicate(e query.Expression) bool {
+	switch x := e.(type) {
+	case *query.PredicateFunc:
+		return x.Stateful
+	case *query.BinaryExpr:
+		return hasStatefulPredicate(x.Left) || hasStatefulPredicate(x.Right)
+	}
+	return false
 }

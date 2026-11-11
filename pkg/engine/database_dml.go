@@ -897,7 +897,8 @@ func (db *DB) resolveDMLOrderLimit(ctx context.Context, stmt query.Statement, ar
 			return nil, err
 		}
 		cp := *s
-		cp.Where, cp.OrderBy, cp.Limit = where, nil, nil
+		// ORDER BY stays: the rows are written in its order.
+		cp.Where, cp.Limit = where, nil
 		return &cp, nil
 	case *query.DeleteStmt:
 		if s.Limit == nil {

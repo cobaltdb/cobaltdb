@@ -47,5 +47,5 @@ func (c *Catalog) LimitedRowsPredicate(table, alias string, where query.Expressi
 			return true, nil
 		}
 		return false, nil
-	}}, nil
+	}, Stateful: true}, nil
 }

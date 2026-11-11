@@ -8,6 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- UPDATE/DELETE ... LIMIT on a table without a primary key, whose WHERE an
+  index serves, changed no row on a disk database (`UPDATE t SET b = 1
+  WHERE a = 1 LIMIT 1` reported 0 rows): the counting predicate that picks
+  the rows was consulted by the index path's read-recording probe first.
+- A single-table UPDATE with ORDER BY writes its rows in that order, as
+  MySQL does, so `UPDATE t SET id = id + 1 ORDER BY id DESC` and the same
+  shift over a UNIQUE column work instead of failing with a duplicate key.
+  A UNIQUE value held by another row the statement also updates is checked
+  when the row is written, not while scanning. Without ORDER BY rows are
+  still written in table order, and such a shift fails as in MySQL. SET
+  expressions with user variable assignments are still evaluated in table
+  order.
 - `SELECT *` over chained NATURAL and USING joins lists columns in MySQL's
   order: at each join the joined columns come first, then the left side's
   other columns, then the right side's (the right side's first for a RIGHT

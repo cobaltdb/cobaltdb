@@ -1634,6 +1634,15 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`query.RequiredTableAccess`).
   Never write rows from a join path directly: the single-table paths own
   buffering, undo, constraints, triggers and RLS.
+- **UPDATE/DELETE ORDER BY and LIMIT** — `resolveDMLOrderLimit` turns
+  LIMIT into a WHERE naming the picked rows (primary key values, or for a
+  keyless table `LimitedRowsPredicate`, a counting `query.PredicateFunc`
+  with `Stateful` set: probes that only look at a row, such as
+  `storedRowMatches`, must skip it, `hasStatefulPredicate`). An UPDATE's
+  ORDER BY stays on the statement and orders its rows before they are
+  written (`orderUpdateEntries`); a UNIQUE value whose holder the WHERE
+  also matches is checked at write time (`uniqueHolderUpdated`), where a
+  pending delete of the key frees it.
 - **Objects that depend on a table by name** — triggers, RLS state and
   policies, indexes, full-text indexes and foreign keys name their table.
   DROP TABLE/VIEW drops the triggers (`dropTriggersOnLocked`); RENAME

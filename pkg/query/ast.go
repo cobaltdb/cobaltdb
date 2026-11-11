@@ -2795,6 +2795,10 @@ func (e *RowExpr) AcceptVisitor(v ExpressionVisitor, ctx interface{}) interface{
 // as a single-table DELETE whose WHERE is the set of rows its join found.
 type PredicateFunc struct {
 	Fn func(Evaluator) (interface{}, error)
+	// Stateful marks a predicate whose answer depends on how often it has
+	// been asked (it counts rows down): it must be evaluated once per row of
+	// the statement, so probes that only look at a row must not call it.
+	Stateful bool
 }
 
 func (e *PredicateFunc) nodeType() string                           { return "PredicateFunc" }
