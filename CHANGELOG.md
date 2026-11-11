@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Multi-table UPDATE IGNORE.** `UPDATE IGNORE a, b SET ...` and `UPDATE
+  IGNORE a JOIN b ... SET ...` now skip a row whose change a UNIQUE key or a
+  foreign key refuses and update the others, as single-table UPDATE IGNORE
+  already did. The IGNORE used to be dropped, so the first such row failed
+  the whole statement.
+
 - **UPDATE may move a row onto a deleted row's primary key.** Changing a
   primary key to a value whose row had been deleted failed with a
   duplicate key error (1062): the deleted row's tombstone was taken for a

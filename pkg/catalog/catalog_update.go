@@ -1173,7 +1173,7 @@ func (c *Catalog) updateWithJoinLocked(ctx context.Context, stmt *query.UpdateSt
 	var total int64
 	if len(targetSets) > 0 {
 		single := c.joinedUpdateAsSingle(stmt.Table, targetTable, 0, targetSets, stmt.Returning, resultRows, joinedColDefs, args)
-		_, n, err := c.updateLocked(ctx, single, args)
+		n, err := c.runJoinedUpdate(ctx, single, stmt.Ignore, targetTable, 0, resultRows, args)
 		if err != nil {
 			return 0, total, err
 		}
@@ -1182,13 +1182,69 @@ func (c *Catalog) updateWithJoinLocked(ctx context.Context, stmt *query.UpdateSt
 	for _, q := range otherOrder {
 		jt := joinedTables[q]
 		single := c.joinedUpdateAsSingle(jt.name, jt.def, jt.offset, otherSets[q], nil, resultRows, joinedColDefs, args)
-		_, n, err := c.updateLocked(ctx, single, args)
+		n, err := c.runJoinedUpdate(ctx, single, stmt.Ignore, jt.def, jt.offset, resultRows, args)
 		if err != nil {
 			return 0, total, err
 		}
 		total += n
 	}
 	return 0, total, nil
+}
+
+// runJoinedUpdate runs the single-table UPDATE a multi-table UPDATE built
+// for one of its tables. With IGNORE (UPDATE IGNORE a, b ...) each target
+// row is updated by its own statement and a row a duplicate key or a
+// foreign key refuses is left as it is, as MySQL does; the IGNORE used to
+// be dropped, so the first such row failed the whole statement.
+func (c *Catalog) runJoinedUpdate(ctx context.Context, single *query.UpdateStmt, ignore bool, table *TableDef, offset int, resultRows [][]interface{}, args []interface{}) (int64, error) {
+	if !ignore {
+		_, n, err := c.updateLocked(ctx, single, args)
+		return n, err
+	}
+	ncols := len(table.Columns)
+	seen := make(map[string]bool, len(resultRows))
+	var total int64
+	for _, row := range resultRows {
+		if len(row) < offset+ncols {
+			continue
+		}
+		target := row[offset : offset+ncols]
+		fp := rowKeyForDedup(target)
+		if seen[fp] {
+			continue
+		}
+		seen[fp] = true
+		one := *single
+		var only query.Expression = &query.PredicateFunc{Fn: func(ev query.Evaluator) (interface{}, error) {
+			ec, ok := ev.(*EvalContext)
+			return ok && rowKeyForDedup(ec.Row) == fp, nil
+		}}
+		if len(table.PrimaryKey) == 1 {
+			if pkIdx := table.GetColumnIndex(table.PrimaryKey[0]); pkIdx >= 0 {
+				only = &query.BinaryExpr{Left: &query.InExpr{Expr: &query.Identifier{Name: table.PrimaryKey[0]},
+					List: []query.Expression{&query.NullLiteral{}, valueToExpr(target[pkIdx])}}, Operator: query.TokenAnd, Right: only}
+			}
+		}
+		one.Where = &query.BinaryExpr{Left: only, Operator: query.TokenAnd, Right: single.Where}
+		_, n, err := c.updateLocked(ctx, &one, args)
+		if err != nil {
+			if ignorableRowError(err) {
+				continue
+			}
+			return total, err
+		}
+		total += n
+	}
+	return total, nil
+}
+
+// ignorableRowError reports whether err is a per-row failure IGNORE skips:
+// a duplicate key or a foreign key violation.
+func ignorableRowError(err error) bool {
+	var dup *DuplicateKeyError
+	var fk *ForeignKeyError
+	return errors.As(err, &dup) || errors.As(err, &fk) ||
+		errors.Is(err, ErrForeignKeyViolation) || errors.Is(err, ErrReferencedRowExists)
 }
 
 // joinedUpdateAsSingle is the single-table UPDATE of table (whose columns
