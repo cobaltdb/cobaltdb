@@ -140,7 +140,11 @@ func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []
 			}
 			continue
 		}
+		ignore := stmt.ConflictAction == query.ConflictIgnore
 		if !isUniqueConflictError(insErr) {
+			if ignore && ignorableRowError(insErr) {
+				continue // INSERT IGNORE: the row is skipped
+			}
 			return Result{}, insErr
 		}
 
@@ -192,6 +196,10 @@ func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []
 			var changed int64
 			_, n, updErr := db.catalog.Update(catalog.WithChangedRowsCounter(ctx, &changed), upd, args)
 			if updErr != nil {
+				if ignore && ignorableRowError(updErr) {
+					updated = true // INSERT IGNORE: the row's update is skipped
+					break
+				}
 				return Result{}, updErr
 			}
 			if n > 0 {

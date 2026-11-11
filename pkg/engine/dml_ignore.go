@@ -9,7 +9,7 @@ import (
 )
 
 // UPDATE IGNORE and DELETE IGNORE (MySQL): a row whose change fails a
-// duplicate key or a foreign key is left as it is and the statement goes
+// duplicate key, a foreign key or a CHECK constraint is left as it is and the statement goes
 // on with the other rows, instead of failing as a whole. A single-table
 // statement of a table with a primary key runs row by row: the keys of
 // the rows it matches are read first (in its ORDER BY / LIMIT), then each
@@ -20,7 +20,8 @@ import (
 func ignorableRowError(err error) bool {
 	var dup *catalog.DuplicateKeyError
 	var fk *catalog.ForeignKeyError
-	return errors.As(err, &dup) || errors.As(err, &fk) ||
+	var check *catalog.CheckError
+	return errors.As(err, &dup) || errors.As(err, &fk) || errors.As(err, &check) ||
 		errors.Is(err, catalog.ErrForeignKeyViolation) || errors.Is(err, catalog.ErrReferencedRowExists)
 }
 

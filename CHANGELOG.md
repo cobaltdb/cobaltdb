@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- UPDATE IGNORE leaves rows whose new values fail a CHECK constraint
+  (3819) and changes the others, as MySQL does; the whole statement
+  failed. INSERT IGNORE ... ON DUPLICATE KEY UPDATE skips a row whose
+  insert or update fails a foreign key or CHECK instead of failing.
 - Key parts and keys named after a column use the column's declared
   spelling, as in MySQL: with column `b`, `UNIQUE (B)` is key `b` over
   `b` in SHOW CREATE TABLE, SHOW INDEX, information_schema and duplicate
