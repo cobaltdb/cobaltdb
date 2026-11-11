@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Key parts and keys named after a column use the column's declared
+  spelling, as in MySQL: with column `b`, `UNIQUE (B)` is key `b` over
+  `b` in SHOW CREATE TABLE, SHOW INDEX, information_schema and duplicate
+  key messages (`PRIMARY KEY (ID)` on column `Id` lists `Id`).
 - INSERT ... ON DUPLICATE KEY UPDATE gives AUTO_INCREMENT values as
   MySQL 8.4 does: a row that becomes an update gives its value back to
   the next row, and a VALUES list reserves one value per row (with 'A'

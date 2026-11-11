@@ -60,7 +60,7 @@ func (db *DB) newIndex(table, name string, cols []string) (catalogName, keyName 
 	if name == "" {
 		base := "functional_index"
 		if len(cols) > 0 && !query.IsFunctionalKeyPart(cols[0]) {
-			base = cols[0]
+			base = db.declaredColumnName(table, cols[0])
 		}
 		keyName = base
 		for n := 2; ; n++ {
@@ -202,6 +202,12 @@ func createTableKeyNames(stmt *query.CreateTableStmt) (map[string]string, []stri
 		base := "functional_index"
 		if len(k.cols) > 0 && !query.IsFunctionalKeyPart(k.cols[0]) {
 			base = k.cols[0]
+			for _, col := range stmt.Columns { // the column's own spelling, as MySQL names it
+				if strings.EqualFold(col.Name, base) {
+					base = col.Name
+					break
+				}
+			}
 		}
 		name := base
 		for n := 2; used[strings.ToLower(name)]; n++ {
@@ -211,4 +217,18 @@ func createTableKeyNames(stmt *query.CreateTableStmt) (map[string]string, []stri
 		names[ref] = name
 	}
 	return names, refs
+}
+
+// declaredColumnName returns table's column named col (any case) as the
+// table declares it, or col: MySQL names keys and lists key parts with
+// the column's own spelling (UNIQUE (B) on column b is key b over b).
+func (db *DB) declaredColumnName(table, col string) string {
+	if t, err := db.catalog.GetTable(table); err == nil {
+		for _, c := range t.Columns {
+			if strings.EqualFold(c.Name, col) {
+				return c.Name
+			}
+		}
+	}
+	return col
 }

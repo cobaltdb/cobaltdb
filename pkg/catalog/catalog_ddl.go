@@ -281,6 +281,12 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 			seen[toLowerFast(pk)] = true
 		}
 		for _, pkCol := range stmt.PrimaryKey {
+			for _, col := range tableDef.Columns {
+				if strings.EqualFold(col.Name, pkCol) {
+					pkCol = col.Name // the declared spelling, as MySQL lists key parts
+					break
+				}
+			}
 			if !seen[toLowerFast(pkCol)] {
 				tableDef.PrimaryKey = append(tableDef.PrimaryKey, pkCol)
 				seen[toLowerFast(pkCol)] = true

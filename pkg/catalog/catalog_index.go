@@ -40,11 +40,15 @@ func (c *Catalog) CreateIndex(stmt *query.CreateIndexStmt) (err error) {
 		return err
 	}
 
-	// Verify all index columns exist in the table
-	for _, colName := range stmt.Columns {
-		if table.GetColumnIndex(colName) < 0 {
+	// Verify all index columns exist in the table; key parts take the
+	// column's declared spelling, as MySQL lists them.
+	keyColumns := make([]string, len(stmt.Columns)) // the statement may be cached and reused
+	for i, colName := range stmt.Columns {
+		ci := table.GetColumnIndex(colName)
+		if ci < 0 {
 			return fmt.Errorf("column '%s' not found in table '%s'", colName, stmt.Table)
 		}
+		keyColumns[i] = table.Columns[ci].Name
 	}
 
 	// Create B+Tree for the index
@@ -56,7 +60,7 @@ func (c *Catalog) CreateIndex(stmt *query.CreateIndexStmt) (err error) {
 	indexDef := &IndexDef{
 		Name:        stmt.Index,
 		TableName:   stmt.Table,
-		Columns:     cloneStringSlice(stmt.Columns), // the statement may be cached and reused
+		Columns:     keyColumns,
 		Unique:      stmt.Unique,
 		RootPageID:  indexTree.RootPageID(),
 		Status:      IndexBuilding,
