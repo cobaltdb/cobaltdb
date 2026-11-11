@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A CALL inside a stored program writes OUT/INOUT parameters back to the
+  program's variables given for them, as in MySQL (`CREATE PROCEDURE
+  incr(INOUT x INT) CALL inc(x)` left x unchanged), and CALL arguments may
+  be subqueries (`CALL p((SELECT MAX(id) FROM t))` failed with
+  "unsupported expression type").
 - ALTER TABLE ... DROP FOREIGN KEY of a name the table has no foreign key
   for is always 1091 "Can't DROP 'fk'; check that column/key exists"
   (upgrade scripts skip it as already applied): a second drop of a key

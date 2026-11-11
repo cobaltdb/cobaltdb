@@ -567,6 +567,9 @@ func (r *routineExec) assignRow(into []string, row []interface{}) error {
 
 // statement runs a plain SQL statement with the variables substituted.
 func (r *routineExec) statement(stmt query.Statement) error {
+	if call, ok := stmt.(*query.CallProcedureStmt); ok {
+		return r.call(call)
+	}
 	sub := r.bind(stmt)
 	if r.capture && isProcedureResultStatement(stmt) {
 		rows, err := r.db.query(r.ctx, "", sub, nil)
@@ -627,4 +630,47 @@ func (db *DB) selectIntoUserVariables(ctx context.Context, s *query.SelectStmt, 
 		sess.SetUserVariable(name[1:], row[i])
 	}
 	return Result{RowsAffected: 1}, nil
+}
+
+// call runs a CALL inside a stored program: an OUT or INOUT parameter
+// given one of the program's variables writes its value back to that
+// variable, as in MySQL (CREATE PROCEDURE incr(INOUT x INT) CALL inc(x)
+// left x unchanged: the variable was bound as a literal).
+func (r *routineExec) call(call *query.CallProcedureStmt) error {
+	vars := make([]string, len(call.Args))
+	for i, a := range call.Args {
+		if id, ok := a.Expr.(*query.Identifier); ok && a.Name == "" && a.Var == "" && r.lookup(id.Name) != nil {
+			vars[i] = id.Name
+		}
+	}
+	sub, _ := r.bind(call).(*query.CallProcedureStmt)
+	if sub == nil {
+		sub = call
+	}
+	res, rows, columns, values, err := r.db.runCallProcedure(r.ctx, sub, nil, false)
+	if err != nil {
+		return err
+	}
+	if rows != nil {
+		_ = rows.Close()
+	}
+	r.affected += res.RowsAffected
+	proc, err := r.db.catalog.GetProcedure(call.Name)
+	if err != nil {
+		return nil //nolint:nilerr // the call ran; nothing to write back
+	}
+	for i, param := range proc.Params {
+		if param == nil || i >= len(vars) || vars[i] == "" || (param.Mode != query.TokenOut && param.Mode != query.TokenInout) {
+			continue
+		}
+		for j, name := range columns {
+			if name == param.Name && j < len(values) {
+				if err := r.assign(vars[i], values[j]); err != nil {
+					return err
+				}
+				break
+			}
+		}
+	}
+	return nil
 }

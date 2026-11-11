@@ -65,7 +65,7 @@ func (db *DB) runCallProcedure(ctx context.Context, stmt *query.CallProcedureStm
 	for _, param := range proc.Params {
 		paramDefs[param.Name] = param
 	}
-	if err := evaluateProcedureCallArgs(stmt, proc, args, paramMap); err != nil {
+	if err := db.evaluateProcedureCallArgs(ctx, stmt, proc, args, paramMap); err != nil {
 		return Result{}, nil, nil, nil, err
 	}
 
@@ -110,7 +110,7 @@ func (db *DB) runCallProcedure(ctx context.Context, stmt *query.CallProcedureStm
 	return Result{RowsAffected: totalRowsAffected}, resultRows, outColumns, outValues, nil
 }
 
-func evaluateProcedureCallArgs(stmt *query.CallProcedureStmt, proc *query.CreateProcedureStmt, args []interface{}, paramMap map[string]interface{}) error {
+func (db *DB) evaluateProcedureCallArgs(ctx context.Context, stmt *query.CallProcedureStmt, proc *query.CreateProcedureStmt, args []interface{}, paramMap map[string]interface{}) error {
 	callArgs := stmt.Args
 	if len(callArgs) == 0 && len(stmt.Params) > 0 {
 		callArgs = make([]query.CallArg, len(stmt.Params))
@@ -142,7 +142,11 @@ func evaluateProcedureCallArgs(stmt *query.CallProcedureStmt, proc *query.Create
 		}
 		val, err := catalog.EvalExpression(callArg.Expr, args)
 		if err != nil {
-			return fmt.Errorf("evaluating procedure argument: %w", err)
+			// An argument the scalar evaluator cannot compute (a subquery:
+			// CALL p((SELECT MAX(id) FROM t))) is evaluated as a SELECT.
+			if val, err = db.evalCallArgument(ctx, callArg.Expr, args); err != nil {
+				return fmt.Errorf("evaluating procedure argument: %w", err)
+			}
 		}
 		if callArg.Name == "" {
 			if nextPositional >= len(proc.Params) {
@@ -230,4 +234,23 @@ func paramLiteral(val interface{}) query.Expression {
 // replaced by their values (see substituteParamsInStatement).
 func substituteParamsInExpr(expr query.Expression, paramMap map[string]interface{}) query.Expression {
 	return catalog.BindRoutineExpression(expr, lowerParamMap(paramMap))
+}
+
+// evalCallArgument evaluates one CALL argument as SELECT <expr>.
+func (db *DB) evalCallArgument(ctx context.Context, e query.Expression, args []interface{}) (interface{}, error) {
+	rows, err := db.query(ctx, "", &query.SelectStmt{Columns: []query.Expression{e}}, args)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	if len(rows.Columns()) != 1 {
+		return nil, fmt.Errorf("Operand should contain 1 column(s)") //nolint:staticcheck // MySQL's message (1241)
+	}
+	var v interface{}
+	if rows.Next() {
+		if err := rows.Scan(&v); err != nil {
+			return nil, err
+		}
+	}
+	return v, nil
 }
