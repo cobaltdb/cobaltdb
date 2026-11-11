@@ -99,7 +99,7 @@ func parseTimeValue(v interface{}) (time.Duration, bool) {
 		if err != nil {
 			return 0, false
 		}
-		days, s = d, s[i+1:]
+		days, s = d, strings.TrimLeft(s[i+1:], " ") // '-10  1:22:33' (MySQL skips the spaces)
 	}
 	frac := 0.0
 	if i := strings.IndexByte(s, '.'); i >= 0 {

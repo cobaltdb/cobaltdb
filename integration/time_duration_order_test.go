@@ -30,3 +30,17 @@ func TestTimeValuesCompareAsDurations(t *testing.T) {
 		}
 	}
 }
+
+// TestTimeDaysPrefixWithSeveralSpaces pins MySQL's 'D hh:mm:ss' TIME input
+// with more than one space after the day count: '-10  1:22:33' is
+// -241:22:33. The parser took one space only, so the value was invalid
+// (stored as 00:00:00 in a non-strict session).
+func TestTimeDaysPrefixWithSeveralSpaces(t *testing.T) {
+	db, ctx := p2db(t)
+	defer func() { _ = db.Close() }()
+	mustExec(t, db, ctx, "CREATE TABLE t1 (t TIME)")
+	mustExec(t, db, ctx, "INSERT INTO t1 VALUES ('-10  1:22:33.45'), ('2  3:00')")
+	if got, want := rowsToStr(t, db, ctx, "SELECT t, TIME('-10  1:22:33') FROM t1"), "-241:22:33|-241:22:33;51:00:00|-241:22:33"; got != want {
+		t.Fatalf("got %s, want %s", got, want)
+	}
+}

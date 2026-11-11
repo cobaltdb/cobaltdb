@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- TIME input 'D hh:mm:ss' may have several spaces after the day count, as
+  in MySQL ('-10  1:22:33' is -241:22:33); it was invalid.
 - TIME values past 99 hours or negative compare and sort as durations,
   as in MySQL: comparisons, BETWEEN, ORDER BY, MIN/MAX and indexed ranges
   of TIME columns put '100:00:00' after '24:00:00' and '-02:00:00' before
