@@ -56,6 +56,8 @@ var mysqlSQLStates = map[uint16]string{
 	1064: "42000", // ER_PARSE_ERROR
 	1075: "42000", // ER_WRONG_AUTO_KEY
 	1109: "42S02", // ER_UNKNOWN_TABLE (MULTI DELETE)
+	1347: "HY000", // ER_WRONG_OBJECT
+	1352: "HY000", // ER_VIEW_SELECT_TMPTABLE
 	1353: "HY000", // ER_VIEW_WRONG_LIST
 	1065: "42000", // ER_EMPTY_QUERY
 	1091: "42000", // ER_CANT_DROP_FIELD_OR_KEY
@@ -212,6 +214,10 @@ func mysqlErrorCode(err error) uint16 {
 		return 1091
 	case has("select list and column names list have different column counts"):
 		return 1353
+	case has("view's select refers to a temporary table"):
+		return 1352
+	case strings.HasSuffix(msg, "' is not view"):
+		return 1347
 	case has("doesn't match value count at row"): // the parser's, before 1064
 		return 1136
 	case has("of the update is not updatable", "of the delete is not updatable"): // the parser's too
@@ -390,6 +396,7 @@ var (
 	unknownProcedure = regexp.MustCompile(`^procedure (\S+) not found$`)
 	unknownSavepoint = regexp.MustCompile(`(?i)savepoint '?([^' ]+)'? does not exist`)
 	valueCountRow    = regexp.MustCompile(`(?i)value count at row (\d+)`)
+	notViewMsg       = regexp.MustCompile(`^'([^']+)' is not VIEW$`)
 	columnNamed      = regexp.MustCompile(`column '([^']*)'`)
 	indexExistsMsg   = regexp.MustCompile(`index already exists: (\S+)`)
 	dropReferenced   = regexp.MustCompile(`cannot drop table (\S+): referenced by foreign key (\S+) on table (\S+)`)
@@ -415,6 +422,10 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 	case 1109:
 		if i := strings.Index(msg, "Unknown table '"); i > 0 {
 			return msg[i:] // without the parser's "parse error: " prefix
+		}
+	case 1347:
+		if m := notViewMsg.FindStringSubmatch(msg); m != nil && !strings.Contains(m[1], ".") {
+			return "'" + db + "." + m[1] + "' is not VIEW"
 		}
 	case 1288:
 		if i := strings.Index(msg, "The target table "); i > 0 {

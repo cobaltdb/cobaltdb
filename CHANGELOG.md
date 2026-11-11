@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- CREATE VIEW over a session's TEMPORARY table fails with MySQL's 1352
+  "View's SELECT refers to a temporary table"; the view was stored over
+  the temporary table's internal name and failed once the session ended.
+- DROP VIEW of a base table fails with 1347 "'db.t' is not VIEW" (also
+  with IF EXISTS), and of a missing view with 1051 "Unknown table
+  'db.v'"; both were 1146.
 - UPDATE and DELETE writing to a derived table fail with MySQL's 1288
   "The target table x of the UPDATE is not updatable" (an UPDATE of a
   derived table alone, SET of a joined derived table's column, a DELETE

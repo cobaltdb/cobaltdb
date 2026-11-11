@@ -934,18 +934,20 @@ func applyCreateViewColumnList(stmt *query.CreateViewStmt) (*query.SelectStmt, e
 // executeDropView executes DROP VIEW
 func (db *DB) executeDropView(ctx context.Context, stmt *query.DropViewStmt) (Result, error) {
 	names := append([]string{stmt.Name}, stmt.More...)
-	if !stmt.IfExists && len(names) > 1 {
-		// DROP VIEW v1, v2 drops nothing when one is missing (MySQL 8's
-		// atomic DDL).
-		var missing []string
-		for _, n := range names {
-			if _, err := db.catalog.GetView(n); err != nil {
-				missing = append(missing, n)
-			}
+	// DROP VIEW v1, v2 drops nothing when one is missing (MySQL 8's
+	// atomic DDL); a base table named is 1347 even with IF EXISTS.
+	var missing []string
+	for _, n := range names {
+		if _, err := db.catalog.GetView(n); err == nil {
+			continue
 		}
-		if len(missing) > 0 {
-			return Result{}, fmt.Errorf("Unknown table '%s'", strings.Join(missing, ",")) //nolint:staticcheck // MySQL's message (1051)
+		if _, err := db.catalog.GetTable(n); err == nil {
+			return Result{}, fmt.Errorf("'%s' is not VIEW", n) //nolint:staticcheck // MySQL's message (1347)
 		}
+		missing = append(missing, n)
+	}
+	if len(missing) > 0 && !stmt.IfExists {
+		return Result{}, fmt.Errorf("Unknown table '%s'", strings.Join(missing, ",")) //nolint:staticcheck // MySQL's message (1051)
 	}
 	for _, n := range names {
 		if err := db.catalog.DropView(n); err != nil && !stmt.IfExists {

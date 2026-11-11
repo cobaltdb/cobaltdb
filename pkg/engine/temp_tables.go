@@ -149,6 +149,22 @@ func (db *DB) bindTemporaryTables(ctx context.Context, stmt query.Statement) (qu
 	if len(live) == 0 || !mentionsAny(stmt, live) {
 		return stmt, nil
 	}
+	if cv, ok := stmt.(*query.CreateViewStmt); ok && cv.Query != nil {
+		// A view outlives the session: MySQL refuses one over a temporary
+		// table (1352). It was stored over the table's internal name and
+		// failed once the session ended.
+		var temp string
+		ctes := map[string]bool{}
+		collectCTENames(reflect.ValueOf(cv.Query), ctes)
+		visitTableNames(reflect.ValueOf(cv.Query), func(name *string, _ *string) {
+			if _, ok := live[strings.ToLower(*name)]; ok && temp == "" && !ctes[strings.ToLower(*name)] {
+				temp = *name
+			}
+		})
+		if temp != "" {
+			return nil, fmt.Errorf("View's SELECT refers to a temporary table '%s'", temp) //nolint:staticcheck // MySQL's message (1352)
+		}
+	}
 	cp := query.CloneStatement(stmt)
 	renameTempTables(cp, live)
 	return cp, nil

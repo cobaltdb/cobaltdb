@@ -65,8 +65,18 @@ func TestMySQLErrorMessages(t *testing.T) {
 		{"INSERT INTO t2 (a) VALUES (1, 2)", 1136, "Column count doesn't match value count at row 1"},
 		{"INSERT INTO t2 (a) VALUES (1), (1, 2)", 1136, "Column count doesn't match value count at row 2"},
 		{"UPDATE (SELECT 1 AS a) AS d SET a = 5", 1288, "The target table d of the UPDATE is not updatable"},
+		{"DROP VIEW t2", 1347, "'shop.t2' is not VIEW"},
+		{"DROP VIEW nov", 1051, "Unknown table 'shop.nov'"},
+		{"CREATE TEMPORARY TABLE tmp1 (a INT)", 0, ""},
+		{"CREATE VIEW vt AS SELECT a FROM tmp1", 1352, "View's SELECT refers to a temporary table 'tmp1'"},
 	} {
 		_, err := db.ExecContext(ctx, c.sql)
+		if c.code == 0 { // setup
+			if err != nil {
+				t.Errorf("%s: %v", c.sql, err)
+			}
+			continue
+		}
 		var me *mysql.MySQLError
 		if !errors.As(err, &me) {
 			t.Errorf("%s: error %v, want MySQL error %d", c.sql, err, c.code)
