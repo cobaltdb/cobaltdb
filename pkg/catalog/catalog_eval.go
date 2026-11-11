@@ -862,6 +862,11 @@ func systemVariableValue(name string) interface{} {
 		return "CobaltDB"
 	case "autocommit":
 		return int64(1)
+	case "timestamp":
+		// The statement's time as Unix seconds with microseconds (SET
+		// timestamp fixes it for a session).
+		t := clockNow()
+		return float64(t.UnixMicro()) / 1e6
 	case "warning_count", "error_count":
 		// Diagnostics are not kept; a statement that got here succeeded.
 		return int64(0)

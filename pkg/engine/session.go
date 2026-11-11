@@ -161,6 +161,19 @@ func (s *Session) setSwitchLocked(name string, v interface{}) {
 	if s.setCharsetVariableLocked(name, v) {
 		return
 	}
+	if name == "TIMESTAMP" {
+		// SET timestamp = n fixes the session's clock; DEFAULT or 0
+		// releases it.
+		if s.systemVars == nil {
+			s.systemVars = make(map[string]interface{})
+		}
+		if f, err := strconv.ParseFloat(strings.TrimSpace(fmt.Sprint(v)), 64); err == nil && f > 0 {
+			s.systemVars["TIMESTAMP"] = f
+		} else {
+			delete(s.systemVars, "TIMESTAMP")
+		}
+		return
+	}
 	if name == "TIME_ZONE" {
 		if s.systemVars == nil {
 			s.systemVars = make(map[string]interface{})
@@ -350,7 +363,7 @@ func (db *DB) setAssignmentValue(ctx context.Context, a *query.SetAssignment, ar
 	if id, ok := a.Value.(*query.Identifier); ok && !strings.HasPrefix(a.Name, "@") && !strings.HasPrefix(id.Name, "@") {
 		return id.Name, nil
 	}
-	if n := systemVarName(strings.ReplaceAll(a.Name, " ", "")); !isUserVariable(a.Name) && n != "FOREIGN_KEY_CHECKS" && n != "AUTOCOMMIT" && n != "SQL_SAFE_UPDATES" && n != "SQL_SELECT_LIMIT" && n != "SQL_MODE" && n != "TIME_ZONE" &&
+	if n := systemVarName(strings.ReplaceAll(a.Name, " ", "")); !isUserVariable(a.Name) && n != "FOREIGN_KEY_CHECKS" && n != "AUTOCOMMIT" && n != "SQL_SAFE_UPDATES" && n != "SQL_SELECT_LIMIT" && n != "SQL_MODE" && n != "TIME_ZONE" && n != "TIMESTAMP" &&
 		n != "CHARACTER_SET_CLIENT" && n != "CHARACTER_SET_RESULTS" {
 		return nil, nil // other system variables are accepted and ignored
 	}

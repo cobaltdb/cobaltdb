@@ -362,13 +362,13 @@ var mysqlCompatHandlers = map[string]functionHandler{
 	},
 
 	"UTC_TIMESTAMP": func(args []interface{}) (interface{}, error) {
-		return time.Now().UTC().Format("2006-01-02 15:04:05"), nil
+		return clockNow().UTC().Format("2006-01-02 15:04:05"), nil
 	},
 	"UTC_DATE": func(args []interface{}) (interface{}, error) {
-		return time.Now().UTC().Format("2006-01-02"), nil
+		return clockNow().UTC().Format("2006-01-02"), nil
 	},
 	"UTC_TIME": func(args []interface{}) (interface{}, error) {
-		return time.Now().UTC().Format("15:04:05"), nil
+		return clockNow().UTC().Format("15:04:05"), nil
 	},
 
 	// TIMESTAMPDIFF(unit, a, b): b - a in whole units, truncated toward

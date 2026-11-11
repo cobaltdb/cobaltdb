@@ -36,6 +36,20 @@ func BindClock(loc *time.Location) func() {
 	return func() { statementClocks.Delete(gid) }
 }
 
+// BindClockAt is BindClock with the statement's time fixed to at (the
+// session's SET timestamp).
+func BindClockAt(loc *time.Location, at time.Time) func() {
+	if loc == nil {
+		loc = time.UTC
+	}
+	gid := goroutineID()
+	if _, bound := statementClocks.Load(gid); bound {
+		return func() {}
+	}
+	statementClocks.Store(gid, statementClock{now: at.In(loc), loc: loc})
+	return func() { statementClocks.Delete(gid) }
+}
+
 func currentClock() (statementClock, bool) {
 	v, ok := statementClocks.Load(goroutineID())
 	if !ok {

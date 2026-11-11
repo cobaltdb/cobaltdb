@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `SET timestamp = n` fixes the session's clock, as in MySQL: NOW(),
+  UNIX_TIMESTAMP(), CURRENT_DATE, UTC_TIMESTAMP() and CURRENT_TIMESTAMP
+  defaults return that time (fractions kept) until `SET timestamp =
+  DEFAULT`, and @@timestamp reports it. It was accepted and ignored,
+  so mysqlbinlog replays stored the replay time. UTC_TIMESTAMP/UTC_DATE/
+  UTC_TIME now read the statement's clock instead of the wall clock.
 - `ALTER TABLE t` without an action is a no-op, as in MySQL (a parse
   error); ALTER TABLE ... DROP INDEX/KEY of a missing key is 1091 "Can't
   DROP 'k'; check that column/key exists" (the message lacked the name);

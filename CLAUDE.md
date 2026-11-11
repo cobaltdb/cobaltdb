@@ -827,7 +827,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   zone (`SET time_zone`, `Session.timeZone`, `engine.ParseTimeZone`;
   SYSTEM is `Options.DefaultTimeZone`, UTC by default), and
   UNIX_TIMESTAMP/FROM_UNIXTIME read date-times in it. Unbound code uses
-  UTC. TIMESTAMP columns are stored and returned as written.
+  UTC. `SET timestamp = n` fixes the session's statement time
+  (`Session.fixedTimestamp`, `catalog.BindClockAt`; DEFAULT or 0 releases
+  it); SYSDATE() keeps reading the real clock, as in MySQL. TIMESTAMP columns are stored and returned as written.
 - **Unknown columns** — `checkSingleTableColumnRefs` (start of
   `selectLockedInternal`) rejects unknown bare names in the WHERE and
   select list of a single-table SELECT over a base table or a registered

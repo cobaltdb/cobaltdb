@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -76,8 +77,14 @@ func (db *DB) statementLocation(ctx context.Context) *time.Location {
 
 // bindStatementClock binds the statement clock for ctx's session.
 func (db *DB) bindStatementClock(ctx context.Context) func() {
-	release := catalog.BindClock(db.statementLocation(ctx))
-	if sess := sessionFrom(ctx); sess != nil {
+	sess := sessionFrom(ctx)
+	var release func()
+	if at, ok := sess.fixedTimestamp(); ok {
+		release = catalog.BindClockAt(db.statementLocation(ctx), at)
+	} else {
+		release = catalog.BindClock(db.statementLocation(ctx))
+	}
+	if sess != nil {
 		// Trigger bodies read and set the session's @variables.
 		releaseVars := catalog.BindUserVariableStore(sess)
 		return func() { releaseVars(); release() }
@@ -94,4 +101,21 @@ func (s *Session) timeZone() (string, bool) {
 		return "", false
 	}
 	return fmt.Sprint(v), true
+}
+
+// fixedTimestamp is the session's SET timestamp = n: the time NOW() and
+// the rest of the statement clock return (MySQL's mysqlbinlog replays and
+// tests set it). A nil session or an unset timestamp is not fixed.
+func (s *Session) fixedTimestamp() (time.Time, bool) {
+	if s == nil {
+		return time.Time{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v, ok := s.systemVars["TIMESTAMP"].(float64)
+	if !ok || v <= 0 {
+		return time.Time{}, false
+	}
+	sec := math.Floor(v)
+	return time.Unix(int64(sec), int64(math.Round((v-sec)*1e6))*1000), true
 }
