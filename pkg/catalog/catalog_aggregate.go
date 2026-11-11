@@ -1493,6 +1493,31 @@ func rowKeyForDedup(vals []interface{}) string {
 	return b.String()
 }
 
+// sameAggregateCall reports whether select column sc computes the aggregate
+// fc (of funcName over column colName, or over the expression aggExpr):
+// same function, DISTINCT and FILTER, and the same argument - a column of
+// the same table when fc names one, or the same expression. Matching by
+// function and column name only made SUM(y.v <= x.v) and SUM(y.v >= x.v)
+// (both "SUM(*)") one column, and SUM(x.v) and SUM(y.v) too.
+func sameAggregateCall(sc selectColInfo, fc *query.FunctionCall, funcName, colName string, aggExpr query.Expression) bool {
+	if !sc.isAggregate || !strings.EqualFold(sc.aggregateType, funcName) || sc.isDistinct != fc.Distinct ||
+		!aggregateFiltersMatch(sc.aggregateFilter, fc.Filter) {
+		return false
+	}
+	if aggExpr != nil || sc.aggregateExpr != nil {
+		return aggExpr != nil && sc.aggregateExpr != nil && strings.EqualFold(exprToSQL(aggExpr), exprToSQL(sc.aggregateExpr))
+	}
+	if !strings.EqualFold(sc.aggregateCol, colName) {
+		return false
+	}
+	if len(fc.Args) > 0 {
+		if qi, ok := fc.Args[0].(*query.QualifiedIdentifier); ok && sc.tableName != "" && !strings.EqualFold(sc.tableName, qi.Table) {
+			return false
+		}
+	}
+	return true
+}
+
 func addHiddenHavingAggregates(having query.Expression, selectCols []selectColInfo, mainTableRef string) ([]selectColInfo, int) {
 	if having == nil {
 		return selectCols, 0
@@ -1514,7 +1539,11 @@ func addHiddenHavingAggregates(having query.Expression, selectCols []selectColIn
 			case *query.QualifiedIdentifier:
 				colName = arg.Column
 				aggTableName = arg.Table
+			case *query.StarExpr:
 			default:
+				// An expression argument is named by its text, as in the
+				// select list ("*" read as COUNT(*)'s star).
+				colName = fmt.Sprintf("%v", arg)
 				aggExpr = fc.Args[0]
 			}
 		}
@@ -1523,7 +1552,7 @@ func addHiddenHavingAggregates(having query.Expression, selectCols []selectColIn
 		// Check if this aggregate is already in selectCols
 		found := false
 		for _, sc := range selectCols {
-			if sc.isAggregate && strings.EqualFold(sc.aggregateType, funcName) && strings.EqualFold(sc.aggregateCol, colName) && aggregateFiltersMatch(sc.aggregateFilter, fc.Filter) {
+			if sameAggregateCall(sc, fc, funcName, colName, aggExpr) {
 				found = true
 				break
 			}
@@ -1576,7 +1605,11 @@ func addHiddenOrderByAggregates(orderBy []*query.OrderByExpr, selectCols []selec
 			case *query.QualifiedIdentifier:
 				colName = arg.Column
 				aggTableName = arg.Table
+			case *query.StarExpr:
 			default:
+				// An expression argument is named by its text, as in the
+				// select list ("*" read as COUNT(*)'s star).
+				colName = fmt.Sprintf("%v", arg)
 				aggExpr = fc.Args[0]
 			}
 		}
@@ -1585,7 +1618,7 @@ func addHiddenOrderByAggregates(orderBy []*query.OrderByExpr, selectCols []selec
 		// Check if this aggregate is already in selectCols
 		found := false
 		for _, sc := range selectCols {
-			if sc.isAggregate && strings.EqualFold(sc.aggregateType, funcName) && strings.EqualFold(sc.aggregateCol, colName) && aggregateFiltersMatch(sc.aggregateFilter, fc.Filter) {
+			if sameAggregateCall(sc, fc, funcName, colName, aggExpr) {
 				found = true
 				break
 			}
@@ -1816,6 +1849,7 @@ func resolveAggregateInExpr(expr query.Expression, selectCols []selectColInfo, r
 			}
 
 			// Find the index in selectCols - match by aggregate type/col or by name/alias
+			exprCandidate, exprCandidates := -1, 0
 			for i, sc := range selectCols {
 				if !sc.isAggregate || i >= len(row) {
 					continue
@@ -1825,13 +1859,26 @@ func resolveAggregateInExpr(expr query.Expression, selectCols []selectColInfo, r
 				if sc.isDistinct {
 					scSignature = sc.aggregateType + "(DISTINCT " + sc.aggregateCol + ")"
 				}
-				if aggregateFiltersMatch(sc.aggregateFilter, e.Filter) && (strings.EqualFold(aggSignature, scSignature) || sc.name == aggSignature) {
+				if !hasExprArg && aggregateFiltersMatch(sc.aggregateFilter, e.Filter) && (strings.EqualFold(aggSignature, scSignature) || sc.name == aggSignature) &&
+					sameAggregateCall(sc, e, funcName, colName, nil) {
 					return aggregateLiteral(e, row[i])
 				}
-				// For expression args, match by aggregate type when both have expressions
-				if hasExprArg && sc.aggregateExpr != nil && strings.EqualFold(funcName, sc.aggregateType) && aggregateFiltersMatch(sc.aggregateFilter, e.Filter) {
-					return aggregateLiteral(e, row[i])
+				// An expression argument matches the aggregate of the same
+				// expression: SUM(y.v <= x.v) and SUM(y.v >= x.v) are two
+				// columns (the first of the type was taken for both, so a
+				// HAVING testing both tested the first twice).
+				if hasExprArg && sc.aggregateExpr != nil && strings.EqualFold(funcName, sc.aggregateType) &&
+					sc.isDistinct == isDistinct && aggregateFiltersMatch(sc.aggregateFilter, e.Filter) {
+					if strings.EqualFold(exprToSQL(sc.aggregateExpr), exprToSQL(e.Args[0])) {
+						return aggregateLiteral(e, row[i])
+					}
+					exprCandidate, exprCandidates = i, exprCandidates+1
 				}
+			}
+			if exprCandidates == 1 {
+				// The only aggregate of its kind over an expression: the
+				// texts may differ only in form (qualification, spacing).
+				return aggregateLiteral(e, row[exprCandidate])
 			}
 		}
 		return e

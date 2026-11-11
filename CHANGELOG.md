@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Wrong results from HAVING/ORDER BY aggregates over expressions; DISTINCT
+  over grouped derived tables.** Aggregates in HAVING and ORDER BY that the
+  SELECT list does not compute were matched by function and column name
+  only, so `SUM(y.v <= x.v)` and `SUM(y.v >= x.v)` (both read as "SUM(*)")
+  were one value, and a HAVING testing both tested the first twice; the
+  classic median query over a self-join returned wrong numbers. Aggregates
+  are now matched by their whole argument (expression text, or column and
+  table). `SELECT DISTINCT ... GROUP BY` over a derived table or view
+  ignored the DISTINCT and returned repeated rows.
+
 - **CHAR() works in lower case again and returns bytes.** `char(...)`
   written in lower or mixed case failed with "FUNCTION char does not exist"
   since CHAR(... USING charset) support was added; it is fixed. CHAR(N)

@@ -2687,6 +2687,13 @@ func (cat *Catalog) applyOuterQueryAggregates(stmt *query.SelectStmt, filteredRo
 		resultRows = sorted
 	}
 
+	// SELECT DISTINCT over the groups: rows repeating an earlier one are
+	// dropped, after ORDER BY and before LIMIT (the DISTINCT of a grouped
+	// query over a derived table was ignored).
+	if stmt.Distinct {
+		resultRows = cat.applyDistinct(resultRows)
+	}
+
 	// Apply LIMIT/OFFSET
 	if stmt.Offset != nil {
 		offsetVal, err := EvalExpression(stmt.Offset, args)
