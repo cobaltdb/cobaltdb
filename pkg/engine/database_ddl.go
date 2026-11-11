@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -757,6 +758,14 @@ func (db *DB) executeCreateIndex(ctx context.Context, stmt *query.CreateIndexStm
 
 // executeCreateView executes CREATE VIEW
 func (db *DB) executeCreateView(ctx context.Context, stmt *query.CreateViewStmt) (Result, error) {
+	if stmt.Alter {
+		if _, err := db.catalog.GetView(stmt.Name); err != nil {
+			return Result{}, fmt.Errorf("table '%s' not found", stmt.Name)
+		}
+		// The stored text is read back as the view's definition (SHOW
+		// CREATE VIEW, reopening): keep it a CREATE statement.
+		stmt.RawSQL = alterViewAsCreate(stmt.RawSQL)
+	}
 	viewQuery, err := applyCreateViewColumnList(stmt)
 	if err != nil {
 		return Result{}, err
@@ -795,6 +804,20 @@ func (db *DB) executeCreateView(ctx context.Context, stmt *query.CreateViewStmt)
 		return Result{}, err
 	}
 	return Result{RowsAffected: 0}, nil
+}
+
+// alterViewLead matches the ALTER keyword that starts an ALTER VIEW
+// statement, after any leading comments.
+var alterViewLead = regexp.MustCompile(`(?is)^((?:\s|/\*.*?\*/|--[^\n]*\n|#[^\n]*\n)*)ALTER\b`)
+
+// alterViewAsCreate rewrites ALTER VIEW text to the CREATE OR REPLACE VIEW
+// it is equivalent to; text it cannot rewrite is dropped, so the catalog
+// writes the definition from the parsed query instead.
+func alterViewAsCreate(sql string) string {
+	if !alterViewLead.MatchString(sql) {
+		return ""
+	}
+	return alterViewLead.ReplaceAllString(sql, "${1}CREATE OR REPLACE")
 }
 
 func applyCreateViewColumnList(stmt *query.CreateViewStmt) (*query.SelectStmt, error) {

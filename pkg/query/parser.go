@@ -187,6 +187,9 @@ func (p *Parser) parseStatement() (Statement, error) {
 			p.advance() // ALTER
 			return p.parseAlterEvent()
 		}
+		if p.alterViewAhead() {
+			return p.parseAlterView()
+		}
 		return p.parseAlterTable()
 	case TokenRename:
 		return p.parseRenameTable()
@@ -1253,6 +1256,27 @@ func expandNamedWindows(tokens []Token) []Token {
 		}
 		i = j - 1
 	}
+
+	// WINDOW w2 AS (w1 ORDER BY a): a window that starts with another
+	// window's name extends that window's specification.
+	var resolve func(name string, depth int) []Token
+	resolve = func(name string, depth int) []Token {
+		spec := defs[name]
+		if len(spec) == 0 || spec[0].Type != TokenIdentifier || depth > len(defs) {
+			return spec
+		}
+		base := strings.ToLower(spec[0].Literal)
+		if _, ok := defs[base]; !ok || dup[base] || base == name {
+			return spec
+		}
+		expanded := append([]Token(nil), resolve(base, depth+1)...)
+		return append(expanded, spec[1:]...)
+	}
+	resolved := make(map[string][]Token, len(defs))
+	for name := range defs {
+		resolved[name] = resolve(name, 0)
+	}
+	defs = resolved
 
 	lookup := func(i int) ([]Token, bool) {
 		if !isIdent(i) {

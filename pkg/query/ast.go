@@ -689,6 +689,9 @@ type CreateViewStmt struct {
 	Columns     []string
 	Query       *SelectStmt
 	RawSQL      string
+	// Alter marks ALTER VIEW: it replaces the definition of a view that
+	// must exist (MySQL's 1146 otherwise).
+	Alter bool
 }
 
 func (s *CreateViewStmt) nodeType() string { return "CreateViewStmt" }

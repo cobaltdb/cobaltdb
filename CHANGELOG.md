@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **ALTER VIEW, chained named windows and ALTER TABLE ... ORDER BY.**
+  `ALTER [ALGORITHM = ...] [DEFINER = ...] [SQL SECURITY ...] VIEW v
+  [(cols)] AS query` replaces the definition of an existing view (error 1146
+  when there is none); its definition is stored as the equivalent
+  `CREATE OR REPLACE VIEW`. A named window may extend another one
+  (`WINDOW w1 AS (ORDER BY a), w2 AS (w1 ROWS ...)`). `ALTER TABLE t ORDER
+  BY col` is accepted and has no effect: rows have no physical order that a
+  query without ORDER BY could rely on. It must be the last action of the
+  statement.
+
 - **Unquoted identifiers may hold `$` and non-ASCII letters.** As in MySQL,
   table, column, alias and user variable names written without backticks may
   contain `$` and any character from U+0080 up (`c$fundstate`, `tü`,

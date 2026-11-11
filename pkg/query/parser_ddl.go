@@ -1488,6 +1488,36 @@ func (p *Parser) parseCreateCollection() (*CreateCollectionStmt, error) {
 }
 
 // parseCreateView parses CREATE VIEW
+// alterViewAhead reports whether the ALTER at the current token starts
+// ALTER [ALGORITHM = ...] [DEFINER = ...] [SQL SECURITY ...] VIEW.
+func (p *Parser) alterViewAhead() bool {
+	next := p.peek()
+	return next.Type == TokenView ||
+		(next.Type != TokenTable && (isKeywordIdentifier(next, "ALGORITHM") || isKeywordIdentifier(next, "DEFINER") || isKeywordIdentifier(next, "SQL")))
+}
+
+// parseAlterView parses ALTER VIEW, which has CREATE VIEW's syntax and
+// replaces the definition of an existing view.
+func (p *Parser) parseAlterView() (*CreateViewStmt, error) {
+	p.advance() // consume ALTER
+	if err := p.skipCreateObjectOptions(); err != nil {
+		return nil, err
+	}
+	if p.current().Type != TokenView {
+		return nil, fmt.Errorf("expected VIEW after ALTER, got %s", p.current().Literal)
+	}
+	stmt, err := p.parseCreateView()
+	if err != nil {
+		return nil, err
+	}
+	if stmt.IfNotExists {
+		return nil, fmt.Errorf("IF NOT EXISTS is not allowed in ALTER VIEW")
+	}
+	stmt.OrReplace = true
+	stmt.Alter = true
+	return stmt, nil
+}
+
 func (p *Parser) parseCreateView() (*CreateViewStmt, error) {
 	stmt := &CreateViewStmt{}
 	p.advance() // consume VIEW
@@ -2594,8 +2624,22 @@ func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 			}
 		}
 
+	case TokenOrder:
+		// ALTER TABLE t ORDER BY col [ASC | DESC], ...: MySQL reorders the
+		// rows once (InnoDB ignores it for a table with a primary key).
+		// Rows here have no physical order a query without ORDER BY may
+		// rely on, so it is accepted as a no-op; it must be the last
+		// action, as its column list takes the remaining commas.
+		p.advance()
+		if _, err := p.expect(TokenBy); err != nil {
+			return err
+		}
+		if _, err := p.parseOrderByList(); err != nil {
+			return err
+		}
+		stmt.Action = "KEYS_HINT"
 	default:
-		return fmt.Errorf("expected ADD, DROP, MODIFY, CHANGE, ALTER, RENAME or a table option, got %s", p.current().Literal)
+		return fmt.Errorf("expected ADD, DROP, MODIFY, CHANGE, ALTER, RENAME, ORDER BY or a table option, got %s", p.current().Literal)
 	}
 	return nil
 }

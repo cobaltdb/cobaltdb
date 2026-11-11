@@ -601,7 +601,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   item) and for `INTERVAL n unit PRECEDING/FOLLOWING` (`WindowFrameBound.Unit`;
   the key is a time, kept as Unix seconds, shifted by `shiftUnixSeconds`). Named windows (`WINDOW w AS (...)`, `OVER w`, `OVER (w frame)`)
   are expanded on the token stream before parsing (`expandNamedWindows`,
-  `pkg/query/parser.go`); window names are statement-wide.
+  `pkg/query/parser.go`; a window starting with another's name extends it);
+  window names are statement-wide.
 - **MySQL sessions and dumps** — `engine.Session` (attached per MySQL
   and native-protocol connection with `engine.WithSession`) holds `FOREIGN_KEY_CHECKS` and
   user variables set by SET (`session.go`); `DB.execute` binds

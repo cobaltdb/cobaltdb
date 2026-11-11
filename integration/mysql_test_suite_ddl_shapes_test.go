@@ -1,8 +1,12 @@
 package integration
 
 import (
+	"context"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/cobaltdb/cobaltdb/pkg/engine"
 )
 
 // Statement shapes from MySQL's mysql-test/t files (union, null, group_by,
@@ -90,4 +94,39 @@ func TestUnquotedIdentifierCharacters(t *testing.T) {
 		{"non-ascii names", "SELECT cü, größe FROM tü WHERE größe = 7", "ä|7"},
 		{"non-ascii alias", "SELECT ä.größe FROM tü AS ä WHERE ä.größe > 1", "7"},
 	})
+}
+
+// TestAlterViewAndWindowShapes pins ALTER VIEW (CREATE VIEW's syntax,
+// replacing an existing view, persisted as a CREATE statement), named
+// windows that extend other named windows, and ALTER TABLE ... ORDER BY.
+func TestAlterViewAndWindowShapes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "alter_view.db")
+	db, err := engine.Open(path, nil)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	ctx := context.Background()
+	mustExec(t, db, ctx, "CREATE TABLE g1 (a INT PRIMARY KEY, b INT)")
+	mustExec(t, db, ctx, "INSERT INTO g1 VALUES (1, 10), (2, 20), (3, 30)")
+	mustExec(t, db, ctx, "CREATE VIEW gv AS SELECT a FROM g1")
+	mustExec(t, db, ctx, "ALTER VIEW gv AS SELECT a, b FROM g1")
+	mustExec(t, db, ctx, "ALTER ALGORITHM=MERGE SQL SECURITY INVOKER VIEW gv (x, y) AS SELECT a, b FROM g1 WHERE a > 1")
+	if _, err := db.Exec(ctx, "ALTER VIEW nosuch AS SELECT 1"); err == nil || !strings.Contains(err.Error(), "nosuch") {
+		t.Fatalf("ALTER VIEW of a missing view: %v", err)
+	}
+	mustExec(t, db, ctx, "ALTER TABLE g1 ORDER BY b DESC, a")
+	cases := []struct{ name, sql, want string }{
+		{"altered view", "SELECT x, y FROM gv ORDER BY x", "2|20;3|30"},
+		{"window extends window", "SELECT a, SUM(b) OVER w2 FROM g1 WINDOW w1 AS (ORDER BY a), w2 AS (w1 ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) ORDER BY a", "1|10;2|30;3|50"},
+		{"window chain", "SELECT a, SUM(b) OVER (w2) FROM g1 WINDOW w0 AS (), w1 AS (w0 ORDER BY a), w2 AS (w1) ORDER BY a", "1|10;2|30;3|60"},
+	}
+	runCases(t, db, ctx, cases)
+	if err := db.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	if db, err = engine.Open(path, nil); err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	runCases(t, db, ctx, cases[:1])
 }
