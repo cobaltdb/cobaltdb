@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **INSERT column rules.** An INSERT or REPLACE that names a column twice
+  (`(a, a)`, `SET a = 1, a = 2`) now fails with 1110 "Column 'a' specified
+  twice"; the last value used to win silently. A column name inside a value
+  reads the row being built, as in MySQL: the value given earlier in the
+  list, else the column's default (`INSERT INTO t SET a = 1, b = a + 1`,
+  `VALUES (a + 2)`); it used to fail with "Unknown column". `ROW_COUNT()`
+  after a SELECT is -1, and EXECUTE/DEALLOCATE of an unknown prepared
+  statement is error 1243.
+
 - **Multi-table UPDATE IGNORE.** `UPDATE IGNORE a, b SET ...` and `UPDATE
   IGNORE a JOIN b ... SET ...` now skip a row whose change a UNIQUE key or a
   foreign key refuses and update the others, as single-table UPDATE IGNORE

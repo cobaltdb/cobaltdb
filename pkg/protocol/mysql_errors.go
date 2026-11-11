@@ -40,6 +40,8 @@ var mysqlSQLStates = map[uint16]string{
 	1049: "42000", // ER_BAD_DB_ERROR
 	1060: "42S21", // ER_DUP_FIELDNAME
 	1166: "42000", // ER_WRONG_COLUMN_NAME
+	1110: "42000", // ER_FIELD_SPECIFIED_TWICE
+	1243: "HY000", // ER_UNKNOWN_STMT_HANDLER
 	1061: "42000", // ER_DUP_KEYNAME
 	1072: "42000", // ER_KEY_COLUMN_DOES_NOT_EXITS
 	1826: "HY000", // ER_FK_DUP_NAME
@@ -204,6 +206,10 @@ func mysqlErrorCode(err error) uint16 {
 		return 1406
 	case has("incorrect column name"):
 		return 1166
+	case has("specified twice"):
+		return 1110
+	case has("unknown prepared statement handler"):
+		return 1243
 	case has("incorrect date value", "incorrect datetime value", "incorrect time value"):
 		return 1292
 	case has("data truncated"):

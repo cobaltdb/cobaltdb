@@ -593,6 +593,9 @@ func (db *DB) Query(ctx context.Context, sql string, args ...interface{}) (rows 
 			if err = db.recordFoundRows(runCtx, sess, stmt, args, rows); err != nil {
 				return nil, err
 			}
+			if _, isSelect := stmt.(*query.SelectStmt); isSelect {
+				sess.recordResult(stmt, Result{}) // ROW_COUNT() after a SELECT is -1, as in MySQL
+			}
 		}
 	}
 	return rows, err

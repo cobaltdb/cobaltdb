@@ -663,6 +663,9 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 			}
 			insertColIndices[i] = table.GetColumnIndex(colName)
 		}
+		if err := repeatedInsertColumn(stmt.Columns, insertColIndices); err != nil {
+			return 0, 0, err
+		}
 	}
 
 	rowsAffected := int64(0)
@@ -1581,7 +1584,7 @@ func (c *Catalog) buildInsertRow(table *TableDef, insertColIndices []int, insert
 				if _, isDefault := valueRow[colIdx].(*query.DefaultExpr); isDefault {
 					continue
 				}
-				val, err := evaluateExpression(c, nil, nil, valueRow[colIdx], args)
+				val, err := c.evaluateInsertValue(valueRow[colIdx], args, table, rowValues)
 				if err == nil && autoIncValue > 0 && table.Columns[tableColIdx].AutoIncrement && c.autoIncrementPlaceholder(val) {
 					continue // keeps the generated value
 				}
@@ -1604,7 +1607,7 @@ func (c *Catalog) buildInsertRow(table *TableDef, insertColIndices []int, insert
 			if _, isDefault := valueRow[colIdx].(*query.DefaultExpr); isDefault {
 				continue
 			}
-			val, err := evaluateExpression(c, nil, nil, valueRow[colIdx], args)
+			val, err := c.evaluateInsertValue(valueRow[colIdx], args, table, rowValues)
 			if err != nil {
 				return fmt.Errorf("failed to evaluate value for column '%s': %w", table.Columns[colIdx].Name, err)
 			}
@@ -1747,6 +1750,9 @@ func (c *Catalog) insertLocked(ctx context.Context, stmt *query.InsertStmt, args
 				return 0, 0, fmt.Errorf("column '%s' does not exist in table '%s'", colName, stmt.Table)
 			}
 			insertColIndices[i] = table.GetColumnIndex(colName)
+		}
+		if err := repeatedInsertColumn(stmt.Columns, insertColIndices); err != nil {
+			return 0, 0, err
 		}
 	}
 
@@ -3223,4 +3229,42 @@ func (ts *catalogTxnState) encodeRowInArena(rowValues []interface{}, createdAt i
 	}
 	ts.valueDataBuf = buf
 	return buf[start:len(buf):len(buf)], nil
+}
+
+// repeatedInsertColumn refuses an INSERT that names a column twice,
+// (a, a) or SET a = 1, a = 2, as MySQL's 1110 does; the last value used to
+// win silently.
+func repeatedInsertColumn(names []string, indices []int) error {
+	for i := 1; i < len(indices); i++ {
+		for j := 0; j < i; j++ {
+			if indices[i] == indices[j] {
+				return fmt.Errorf("Column '%s' specified twice", names[i]) //nolint:staticcheck // MySQL's message (1110)
+			}
+		}
+	}
+	return nil
+}
+
+// evaluateInsertValue evaluates one value of an INSERT row. A column name
+// in it reads the row being built, as in MySQL: the value given to that
+// column earlier in the list, else the column's default
+// (INSERT INTO t SET a = 1, b = a + 1; VALUES (a + 2)). Such names used to
+// fail with "Unknown column". The value is evaluated without the row first,
+// so plain values cost nothing more.
+func (c *Catalog) evaluateInsertValue(expr query.Expression, args []interface{}, table *TableDef, row []interface{}) (interface{}, error) {
+	val, err := evaluateExpression(c, nil, nil, expr, args)
+	if err != nil && strings.HasPrefix(err.Error(), "column not found") {
+		// Columns not assigned yet read their default (a slot a later value
+		// fills is still empty here).
+		view := append([]interface{}(nil), row...)
+		for i := range view {
+			if view[i] == nil && i < len(table.Columns) && table.Columns[i].defaultExpr != nil {
+				if d, derr := EvalExpression(table.Columns[i].defaultExpr, args); derr == nil {
+					view[i] = hexForColumn(table.Columns[i].defaultExpr, &table.Columns[i], d)
+				}
+			}
+		}
+		return evaluateExpression(c, view, table.Columns, expr, args)
+	}
+	return val, err
 }

@@ -81,7 +81,7 @@ func (db *DB) preparedExecution(ctx context.Context, s *query.ExecutePreparedStm
 	}
 	text, ok := sess.preparedSQL(s.Name)
 	if !ok {
-		return "", nil, nil, fmt.Errorf("unknown prepared statement handler (%s) given to EXECUTE", s.Name)
+		return "", nil, nil, fmt.Errorf("Unknown prepared statement handler (%s) given to EXECUTE", s.Name) //nolint:staticcheck // MySQL's message (1243)
 	}
 	if n := query.CountPlaceholders(text); n != len(s.Using) {
 		return "", nil, nil, fmt.Errorf("incorrect arguments to EXECUTE: the statement takes %d, USING gives %d", n, len(s.Using))
@@ -106,7 +106,7 @@ func (db *DB) executeDeallocatePrepare(ctx context.Context, s *query.DeallocateP
 		return errNoSessionForPrepare
 	}
 	if !sess.deallocate(s.Name) {
-		return fmt.Errorf("unknown prepared statement handler (%s) given to DEALLOCATE PREPARE", s.Name)
+		return fmt.Errorf("Unknown prepared statement handler (%s) given to DEALLOCATE PREPARE", s.Name) //nolint:staticcheck // MySQL's message (1243)
 	}
 	return nil
 }
