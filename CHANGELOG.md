@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- MySQL's `DELETE FROM a[.*], b[.*] USING <tables> [WHERE ...]` deletes
+  from the listed tables like `DELETE a, b FROM <tables>`; the parser
+  refused a target list after DELETE FROM, and `FROM t.*` lost its table
+  name to the schema-qualifier stripping.
 - A multi-table UPDATE may start with a derived table, as in MySQL:
   `UPDATE (SELECT k, SUM(a) AS a FROM src GROUP BY k) x, t SET t.c = x.a
   WHERE t.id = x.k` and `... x [LEFT] JOIN t ON ... SET ...` update t

@@ -1914,9 +1914,13 @@ func (p *Parser) parseDelete() (*DeleteStmt, error) {
 	stmt.Ignore = p.consumeMySQLDeleteModifiers()
 
 	if p.current().Type != TokenFrom {
-		return p.parseMySQLTargetedDelete(stmt)
+		return p.parseMySQLTargetedDelete(stmt, TokenFrom)
 	}
 	p.advance() // consume FROM
+	if p.deleteTargetsBeforeUsing() {
+		// DELETE FROM a, b USING <tables>: DELETE a, b FROM <tables>.
+		return p.parseMySQLTargetedDelete(stmt, TokenUsing)
+	}
 
 	table, err := p.expect(TokenIdentifier)
 	if err != nil {
@@ -1997,7 +2001,40 @@ func (p *Parser) parseDelete() (*DeleteStmt, error) {
 	return stmt, nil
 }
 
-func (p *Parser) parseMySQLTargetedDelete(stmt *DeleteStmt) (*DeleteStmt, error) {
+// deleteTargetsBeforeUsing reports whether DELETE FROM is followed by
+// MySQL's multi-table target list `a[.*], b[.*] USING`: several targets,
+// or one written as a.*. `DELETE FROM t [alias] USING ...` keeps the
+// single-table path.
+func (p *Parser) deleteTargetsBeforeUsing() bool {
+	multi := false
+	for i := p.pos; i < len(p.tokens); {
+		if p.tokens[i].Type != TokenIdentifier && !nonReservedKeyword(p.tokens[i]) {
+			return false
+		}
+		i++
+		if i+1 < len(p.tokens) && p.tokens[i].Type == TokenDot && p.tokens[i+1].Type == TokenStar {
+			multi = true
+			i += 2
+		}
+		if i >= len(p.tokens) {
+			return false
+		}
+		switch p.tokens[i].Type {
+		case TokenComma:
+			multi = true
+			i++
+		case TokenUsing:
+			return multi
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+// parseMySQLTargetedDelete parses DELETE's target list followed by from
+// (FROM, or USING after DELETE FROM) and the tables to join.
+func (p *Parser) parseMySQLTargetedDelete(stmt *DeleteStmt, from TokenType) (*DeleteStmt, error) {
 	target := p.current()
 	if target.Type != TokenIdentifier || target.Literal == "" {
 		return nil, fmt.Errorf("expected DELETE target table, got %s", target.Literal)
@@ -2024,7 +2061,7 @@ func (p *Parser) parseMySQLTargetedDelete(stmt *DeleteStmt) (*DeleteStmt, error)
 		stmt.ExtraTargets = append(stmt.ExtraTargets, extra.Literal)
 	}
 
-	if _, err := p.expect(TokenFrom); err != nil {
+	if _, err := p.expect(from); err != nil {
 		return nil, err
 	}
 

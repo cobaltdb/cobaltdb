@@ -434,7 +434,7 @@ func TestParserProductionEntryCoverage(t *testing.T) {
 		func(p *Parser) { _, _ = p.parseTupleSetClause() },
 		func(p *Parser) { _, _ = p.parseSetTargetColumn() },
 		func(p *Parser) { _, _ = p.parseDelete() },
-		func(p *Parser) { _, _ = p.parseMySQLTargetedDelete(&DeleteStmt{}) },
+		func(p *Parser) { _, _ = p.parseMySQLTargetedDelete(&DeleteStmt{}, TokenFrom) },
 		func(p *Parser) { _, _ = p.parseWithCTE() },
 		func(p *Parser) { _, _ = p.parseShow() },
 		func(p *Parser) { _, _ = p.expectShowTableName("SHOW") },
@@ -1069,11 +1069,11 @@ func TestFinalReachableParserBranches(t *testing.T) {
 		t.Fatal("invalid DELETE USING join accepted")
 	}
 	p = &Parser{tokens: []Token{{Type: TokenIdentifier, Literal: "t"}, {Type: TokenFrom}, {Type: TokenIdentifier, Literal: "t"}, {Type: TokenReturning}, {Type: TokenIdentifier, Literal: "id"}, {Type: TokenEOF}}, strict: true}
-	if stmt, err := p.parseMySQLTargetedDelete(&DeleteStmt{}); err != nil || len(stmt.Returning) != 1 {
+	if stmt, err := p.parseMySQLTargetedDelete(&DeleteStmt{}, TokenFrom); err != nil || len(stmt.Returning) != 1 {
 		t.Fatalf("targeted DELETE RETURNING: %#v, %v", stmt, err)
 	}
 	p = &Parser{tokens: []Token{{Type: TokenIdentifier, Literal: "t"}, {Type: TokenFrom}, {Type: TokenIdentifier, Literal: "t"}, {Type: TokenReturning}, {Type: TokenEOF}}, strict: true}
-	if _, err := p.parseMySQLTargetedDelete(&DeleteStmt{}); err == nil {
+	if _, err := p.parseMySQLTargetedDelete(&DeleteStmt{}, TokenFrom); err == nil {
 		t.Fatal("invalid targeted DELETE RETURNING accepted")
 	}
 
