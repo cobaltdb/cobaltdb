@@ -41,6 +41,9 @@ type subqueryCache struct {
 	exists  map[*query.SelectStmt]*existsPlan // EXISTS semi-joins (catalog_exists_semijoin.go)
 	// readOnly: the call is a SELECT, which writes no tree.
 	readOnly bool
+	// limited: the SELECT has a LIMIT and no grouping or aggregate, so it
+	// may read few rows (EXISTS probes the inner index first).
+	limited bool
 }
 
 // inListSet is the value set of an IN list of constants, built for the
@@ -105,7 +108,25 @@ func (c *Catalog) bindSelectSubqueryCache(stmt *query.SelectStmt) func() {
 	if isForUpdate(stmt) {
 		return c.bindSubqueryCache()
 	}
-	return c.bindReadOnlySubqueryCache()
+	release := c.bindReadOnlySubqueryCache()
+	if stmt != nil && stmt.Limit != nil && len(stmt.GroupBy) == 0 && stmt.Having == nil && !stmt.Distinct {
+		limited := true
+		for _, col := range stmt.Columns {
+			if exprHasAggregate(col) {
+				limited = false
+				break
+			}
+		}
+		if v, ok := c.subqueryCaches.Load(goroutineID()); ok && limited {
+			cache := v.(*subqueryCache)
+			cache.mu.Lock()
+			if len(cache.results) == 0 && len(cache.exists) == 0 {
+				cache.limited = true // the cache this call bound
+			}
+			cache.mu.Unlock()
+		}
+	}
+	return release
 }
 
 // runSubquery executes an expression subquery for the outer row (row,

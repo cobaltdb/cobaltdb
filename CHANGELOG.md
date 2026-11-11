@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- perf: a correlated EXISTS in a SELECT with LIMIT probes the inner
+  column's index for its first outer rows (up to an eighth of the inner
+  table) instead of building the whole inner result: Laravel's
+  `whereHas(...)->paginate()` page over 80k posts went from 35 ms to
+  under 2 ms. Statements reading every row (COUNT, no LIMIT) keep the
+  one-pass semi-join.
 - perf: `SELECT ... [WHERE ...] LIMIT n` without ORDER BY walks the table's
   keys in order and stops after n matching rows instead of copying and
   sorting the whole table first (`SELECT * FROM t LIMIT 1` on 80k rows:

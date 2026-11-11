@@ -2,6 +2,8 @@ package catalog
 
 import (
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
@@ -25,7 +27,24 @@ type existsPlan struct {
 	inner    *query.SelectStmt // SELECT innerCol FROM ... WHERE rest
 	outerIdx int               // the outer column's index in columns
 	columns  []ColumnDef       // the outer layout the plan was made for
+	// indexed: the inner column has an index (or is the primary key), so
+	// the first outer rows probe it (probeRow) instead of building the
+	// whole inner result: a LIMIT 20 page over 80k rows read all 40k
+	// inner rows to answer 20 probes.
+	indexed   bool
+	innerC    query.Expression // the inner column
+	probed    atomic.Int64     // probes made so far
+	maxProbes int64            // probes before the inner result is built
+	probeMu   sync.Mutex
+	probe     *query.SelectStmt
+	probeN    int // len(args) the probe was built for
 }
+
+// minExistsProbes is how many outer rows probe the inner index at least
+// before the plan builds the inner result once and looks values up in it;
+// a plan probes up to an eighth of the inner table's rows (building the
+// result reads them all, a probe one index entry and its rows).
+const minExistsProbes = 32
 
 // existsSemiJoin evaluates EXISTS (q) for the context's row through a
 // plan, reporting ok=false when q does not qualify.
@@ -58,6 +77,20 @@ func (ctx *EvalContext) existsSemiJoin(q *query.SelectStmt) (exists, ok bool, er
 		return false, false, nil
 	}
 	val := ctx.Row[plan.outerIdx]
+	if val == nil {
+		return false, true, nil // NULL = y is never true
+	}
+	if plan.indexed && plan.probed.Load() < plan.maxProbes {
+		cache.mu.Lock()
+		_, built := cache.results[plan.inner]
+		built = built || !cache.limited // a statement reading every row builds the result at once
+		cache.mu.Unlock()
+		if !built {
+			plan.probed.Add(1)
+			found, err := c.existsProbeRow(plan, val, ctx.Args)
+			return found, true, err
+		}
+	}
 	res, cached, err := c.runSubqueryResult(plan.inner, plan.inner, ctx.Args)
 	if err != nil {
 		return false, true, err
@@ -160,7 +193,48 @@ func (c *Catalog) planExistsSemiJoin(q *query.SelectStmt, outerColumns []ColumnD
 	if subqueryChanged(inner, resolveOuterRefsInQueryScoped(inner, probe, outerColumns, c.outerUnqualifiedNames(inner, outerColumns))) {
 		return nil
 	}
-	return &existsPlan{inner: inner, outerIdx: outerIdx, columns: outerColumns}
+	plan := &existsPlan{inner: inner, outerIdx: outerIdx, columns: outerColumns, innerC: innerCol}
+	if name := columnRefName(innerCol, table.Name, innerName); name != "" {
+		single := len(table.PrimaryKey) == 1 && strings.EqualFold(table.PrimaryKey[0], name)
+		plan.indexed = single || c.lookupIndexFor(table.Name, name) != ""
+		plan.maxProbes = minExistsProbes
+		if tree, ok := c.tableTrees[table.Name]; ok {
+			if n := int64(tree.Size() / 8); n > plan.maxProbes {
+				plan.maxProbes = n
+			}
+		}
+	}
+	return plan
+}
+
+// existsProbeRow answers EXISTS for one outer value through the inner
+// column's index: SELECT 1 FROM inner WHERE innerCol = <val> AND rest
+// LIMIT 1, the value passed as an extra argument.
+func (c *Catalog) existsProbeRow(plan *existsPlan, val interface{}, args []interface{}) (bool, error) {
+	plan.probeMu.Lock()
+	if plan.probe == nil || plan.probeN != len(args) {
+		cond := query.Expression(&query.BinaryExpr{Left: plan.innerC, Operator: query.TokenEq, Right: &query.PlaceholderExpr{Index: len(args)}})
+		if plan.inner.Where != nil {
+			cond = &query.BinaryExpr{Left: cond, Operator: query.TokenAnd, Right: plan.inner.Where}
+		}
+		plan.probe = &query.SelectStmt{
+			From:    plan.inner.From,
+			Columns: []query.Expression{&query.NumberLiteral{Value: 1, Raw: "1"}},
+			Where:   cond,
+			Limit:   &query.NumberLiteral{Value: 1, Raw: "1"},
+		}
+		plan.probeN = len(args)
+	}
+	probe := plan.probe
+	plan.probeMu.Unlock()
+	probeArgs := make([]interface{}, len(args)+1)
+	copy(probeArgs, args)
+	probeArgs[len(args)] = val
+	_, rows, err := c.selectLocked(probe, probeArgs)
+	if err != nil {
+		return false, err
+	}
+	return len(rows) > 0, nil
 }
 
 // existsEqualityPair matches `inner.col = outer.col` (either order): the
