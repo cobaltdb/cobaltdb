@@ -1631,6 +1631,8 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 			indexMatches, useIndex = keys, true
 		} else if keys, ok := cat.orderedIndexCandidates(table, stmt, args, hasWindowFuncs); ok {
 			indexMatches, useIndex = keys, true
+		} else if keys, ok := cat.unorderedLimitCandidates(table, stmt, args, hasWindowFuncs); ok {
+			indexMatches, useIndex = keys, true
 		}
 	} else if useIndex && !isMV && cat.preferOrderedWalk(table, stmt, args, hasWindowFuncs, len(indexMatches)) {
 		// `WHERE status = ? ORDER BY created_at DESC LIMIT 20`: an equality

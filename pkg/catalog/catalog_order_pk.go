@@ -22,11 +22,7 @@ func (c *Catalog) orderedPKCandidates(table *TableDef, stmt *query.SelectStmt, a
 	if !ok || len(table.PrimaryKey) != 1 || col.Type != "INTEGER" || !strings.EqualFold(col.Name, table.PrimaryKey[0]) {
 		return nil, false
 	}
-	tree, ok := c.tableTreeForRead(table.Name, c.tableTrees[table.Name]).(interface {
-		KeysPage(from string, n int, desc bool) ([]string, error)
-		Get(key []byte) ([]byte, error)
-		Size() int
-	})
+	tree, ok := c.tableTreeForRead(table.Name, c.tableTrees[table.Name]).(keyPager)
 	if !ok {
 		return nil, false
 	}
@@ -35,11 +31,25 @@ func (c *Catalog) orderedPKCandidates(table *TableDef, stmt *query.SelectStmt, a
 	if first, err := tree.KeysPage("", 1, false); err != nil || (len(first) == 1 && strings.Contains(first[0], "-")) {
 		return nil, false
 	}
+	return c.walkTableKeys(table, stmt, args, tree, desc, want, tree.Size()/2)
+}
+
+// keyPager is a table tree that lists its keys in order, page by page.
+type keyPager interface {
+	KeysPage(from string, n int, desc bool) ([]string, error)
+	Get(key []byte) ([]byte, error)
+	Size() int
+}
+
+// walkTableKeys walks the table tree's sorted keys (from the end when
+// desc), evaluating the WHERE on each row, until want rows match; ok is
+// false when it read limit rows without enough (the caller's full scan is
+// then about as cheap).
+func (c *Catalog) walkTableKeys(table *TableDef, stmt *query.SelectStmt, args []interface{}, tree keyPager, desc bool, want, limit int) ([]string, bool) {
 	batch := want * 2
 	if batch < 64 {
 		batch = 64
 	}
-	limit := tree.Size() / 2 // past this, the full scan is as cheap
 	var out []string
 	scanned := 0
 	from := ""
@@ -233,4 +243,38 @@ func (c *Catalog) indexValueHasAtLeast(idxName string, value interface{}, n int)
 	// ok is false when the range holds more than n keys.
 	keys, ok, err := ranged.KeysInRange([]byte(indexKey+"\x00"), []byte(indexKey+"\x00\xff"), n)
 	return err == nil && (!ok || len(keys) >= n)
+}
+
+// unorderedLimitCandidates serves SELECT ... [WHERE ...] LIMIT n [OFFSET m]
+// without ORDER BY: an unordered scan returns rows in key order, so
+// walking the sorted keys from the start until n+m rows match gives the
+// same rows. The scan read (and copied and sorted) the whole table first:
+// `SELECT * FROM t LIMIT 1` took 16 ms on 80,000 rows, as admin tools'
+// table browsing and previews pay on every page.
+func (c *Catalog) unorderedLimitCandidates(table *TableDef, stmt *query.SelectStmt, args []interface{}, hasWindowFuncs bool) ([]string, bool) {
+	if len(stmt.OrderBy) != 0 || stmt.Limit == nil {
+		return nil, false
+	}
+	// orderedLimitShape's checks, for a statement without ORDER BY.
+	probe := *stmt
+	probe.OrderBy = []*query.OrderByExpr{{Expr: &query.Identifier{Name: table.Columns[0].Name}}}
+	_, _, want, ok := c.orderedLimitShape(table, &probe, args, hasWindowFuncs)
+	if !ok || stmt.CalcFoundRows {
+		return nil, false
+	}
+	tree, ok := c.tableTreeForRead(table.Name, c.tableTrees[table.Name]).(keyPager)
+	if !ok {
+		return nil, false
+	}
+	// A WHERE that rarely matches would make the walk read much of the
+	// table before the scan does it again: give up after 64 rows per row
+	// wanted (at least 4,096).
+	limit := want * 64
+	if limit < 4096 {
+		limit = 4096
+	}
+	if half := tree.Size() / 2; limit > half {
+		limit = half
+	}
+	return c.walkTableKeys(table, stmt, args, tree, false, want, limit)
 }

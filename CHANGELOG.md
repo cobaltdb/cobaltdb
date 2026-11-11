@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- perf: `SELECT ... [WHERE ...] LIMIT n` without ORDER BY walks the table's
+  keys in order and stops after n matching rows instead of copying and
+  sorting the whole table first (`SELECT * FROM t LIMIT 1` on 80k rows:
+  16 ms -> 0.01 ms); a WHERE that rarely matches gives up after 64 rows
+  per wanted row and takes the scan.
 - perf: `SELECT COUNT(*) FROM t WHERE col = value` on a single-column
   index counts the index entries instead of reading and decoding every
   matching row (80k rows, 26k matches: 19.6 ms -> 2.0 ms), for INTEGER
