@@ -1081,13 +1081,13 @@ func (p *Parser) tableMaintenanceOp() (string, bool) {
 		return "", false
 	}
 	next := p.peek()
-	if next.Type == TokenTable || isKeywordIdentifier(next, "NO_WRITE_TO_BINLOG") || isKeywordIdentifier(next, "LOCAL") {
+	if next.Type == TokenTable || next.Type == TokenTables || isKeywordIdentifier(next, "NO_WRITE_TO_BINLOG") || isKeywordIdentifier(next, "LOCAL") {
 		return op, true
 	}
 	return "", false
 }
 
-// parseTableMaintenance parses op [NO_WRITE_TO_BINLOG | LOCAL] TABLE t [, ...]
+// parseTableMaintenance parses op [NO_WRITE_TO_BINLOG | LOCAL] TABLE[S] t [, ...]
 // followed by the operation's options (QUICK, EXTENDED, ...), which are
 // accepted and ignored.
 func (p *Parser) parseTableMaintenance(op string) (Statement, error) {
@@ -1095,7 +1095,10 @@ func (p *Parser) parseTableMaintenance(op string) (Statement, error) {
 	if isKeywordIdentifier(p.current(), "NO_WRITE_TO_BINLOG") || isKeywordIdentifier(p.current(), "LOCAL") {
 		p.advance()
 	}
-	if _, err := p.expect(TokenTable); err != nil {
+	// MySQL accepts TABLES as well (CHECK TABLES t1, t2).
+	if p.current().Type == TokenTables {
+		p.advance()
+	} else if _, err := p.expect(TokenTable); err != nil {
 		return nil, err
 	}
 	stmt := &TableMaintenanceStmt{Op: op}

@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- ANALYZE/CHECK/CHECKSUM/OPTIMIZE/REPAIR accept TABLES as well as TABLE
+  (`CHECK TABLES t1, t2`), as MySQL does; it was a parse error.
 - CAST of a DATE, DATETIME or TIME value to a number (SIGNED, UNSIGNED,
   DECIMAL, ...) gives its number, as in MySQL: `CAST(d AS SIGNED)` is
   20060810, where it read the leading 2006 of the text.
