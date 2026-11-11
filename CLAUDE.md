@@ -255,7 +255,7 @@ go test ./pkg/query/ -bench=. -benchmem
 - **COUNT(*)** - `tryCountStarFastPath()`: without WHERE, counts in place under each shard's read lock (`BTree.ForEachLocked`, no copy, no sort) and reads liveness from the row bytes (`rowLiveFast`: the JSON row format ends with the version object; other shapes are decoded). ~150 ms per million rows.
 - **SUM/AVG** - `trySimpleAggregateFastPath()`: uses `extractColumnFloat64()` byte-level extraction when no WHERE clause. Falls back to full decode per-row on failure. Every MIN/MAX of an integer PK reads the sorted keys (`primaryKeyExtreme`).
 - **Unordered scans** - `Scan(nil, nil)` copies and sorts the whole tree (over half of a full scan's time). Results that do not depend on row order use `scanUnordered` (`BTree.ScanUnordered`, one shard copied at a time): COUNT, MIN/MAX and integer SUM/AVG. Float SUM/AVG keep table order so their last bits are reproducible.
-- **LIMIT/OFFSET** - Early termination in iterate loop when no ORDER BY/DISTINCT/window functions
+- **LIMIT/OFFSET** - Early termination in iterate loop when no ORDER BY/DISTINCT/window functions (full scans, index candidate lists and materialized views alike)
 - **Hash JOIN** - `hashJoinKey()` uses `strconv` instead of `fmt.Sprintf` for key generation
 - **JSONPath** - `getCachedJSONPath()` caches parsed paths in `sync.Map`
 

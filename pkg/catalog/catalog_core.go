@@ -1776,6 +1776,13 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 				copy(fullRowCopy, fullRow)
 				windowFullRows = append(windowFullRows, fullRowCopy)
 			}
+			// LIMIT without ORDER BY stops at the rows it needs, as the
+			// full scan does: index candidates are in key order, so the
+			// result is the same, without reading and decoding every
+			// candidate row (WHERE s = ? LIMIT 5 read all of s's rows).
+			if earlyLimit > 0 && len(rows) >= earlyLimit {
+				break
+			}
 		}
 	} else if isMV {
 		for _, fullRow := range mvRows {
@@ -1797,6 +1804,9 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 				fullRowCopy := make([]interface{}, len(fullRow))
 				copy(fullRowCopy, fullRow)
 				windowFullRows = append(windowFullRows, fullRowCopy)
+			}
+			if earlyLimit > 0 && len(rows) >= earlyLimit {
+				break
 			}
 		}
 	} else {
