@@ -149,6 +149,13 @@ func (c *Catalog) executeScalarSelect(stmt *query.SelectStmt, args []interface{}
 		}
 		if _, ok := actual.(*query.WindowExpr); ok {
 			hasWindowFunc = true
+		} else if !hasWindowFunc {
+			// A window inside an expression (CONCAT(ROW_NUMBER() OVER (),
+			// 1)) also needs the one-row DUAL path; evaluated as a scalar
+			// it was NULL.
+			var ews []*query.WindowExpr
+			query.CollectWindowExprs(actual, &ews)
+			hasWindowFunc = len(ews) > 0
 		}
 	}
 

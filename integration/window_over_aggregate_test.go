@@ -29,3 +29,19 @@ func TestWindowOverAggregates(t *testing.T) {
 		{"sum of max", "SELECT SUM(MAX(a)) OVER () FROM t", "3"},
 	})
 }
+
+// TestWindowInExpressionWithoutFrom pins a window function inside an
+// expression of a SELECT without FROM (MySQL's one-row DUAL); it was
+// evaluated as a scalar and read NULL.
+func TestWindowInExpressionWithoutFrom(t *testing.T) {
+	db, err := engine.Open(":memory:", nil)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	runCases(t, db, context.Background(), []struct{ name, sql, want string }{
+		{"concat", "SELECT CONCAT(ROW_NUMBER() OVER (), 1)", "11"},
+		{"arith", "SELECT 1 + 1, ROW_NUMBER() OVER () * 10", "2|10"},
+		{"addtime", "SELECT ADDTIME(FIRST_VALUE(TIME '18:00:00') OVER (ORDER BY NULL), '01:00:00')", "19:00:00"},
+	})
+}

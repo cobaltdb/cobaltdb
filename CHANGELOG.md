@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A window function inside an expression of a SELECT without FROM
+  (`SELECT CONCAT(ROW_NUMBER() OVER (), 1)`) is computed over MySQL's
+  one-row DUAL; it read NULL.
 - Window functions over aggregates return MySQL's results. Inside a
   window over grouped rows, an aggregate of an expression (`SUM(c / d)`)
   or an expression over an aggregate (`SUM(c) * 2`) used to read NULL.
