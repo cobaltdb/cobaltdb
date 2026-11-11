@@ -125,6 +125,17 @@ func mysqlSQLState(code uint16) string {
 
 // mysqlErrorCode classifies an engine error by the MySQL error a client
 // expects for it.
+func init() {
+	// Stored program handlers match errors by MySQL number and SQLSTATE.
+	engine.SetRoutineErrorMapper(func(err error) (int, string) {
+		code := mysqlErrorCode(err)
+		if code == mysqlErrUnknown {
+			return 0, ""
+		}
+		return int(code), mysqlSQLState(code)
+	})
+}
+
 func mysqlErrorCode(err error) uint16 {
 	msg := strings.ToLower(err.Error())
 	has := func(parts ...string) bool {

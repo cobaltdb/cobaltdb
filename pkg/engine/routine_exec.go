@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/cobaltdb/cobaltdb/pkg/catalog"
 	"github.com/cobaltdb/cobaltdb/pkg/query"
@@ -297,7 +298,22 @@ func routineErrorCode(err error) (int, string) {
 	if errors.As(err, &fk) {
 		return 1452, "23000"
 	}
+	if mapper := routineErrorMapper.Load(); mapper != nil {
+		return (*mapper)(err)
+	}
 	return 0, ""
+}
+
+// routineErrorMapper maps other errors to their MySQL error number and
+// SQLSTATE for handlers (DECLARE ... HANDLER FOR 1136 / SQLSTATE
+// '21S01'); the MySQL protocol package, which owns that mapping,
+// registers it (SetRoutineErrorMapper).
+var routineErrorMapper atomic.Pointer[func(error) (int, string)]
+
+// SetRoutineErrorMapper registers the mapping from engine errors to MySQL
+// error numbers and SQLSTATEs that stored program handlers match against.
+func SetRoutineErrorMapper(f func(error) (int, string)) {
+	routineErrorMapper.Store(&f)
 }
 
 func (r *routineExec) runHandler(h *activeHandler) error {
@@ -571,10 +587,15 @@ func (r *routineExec) statement(stmt query.Statement) error {
 		return r.call(call)
 	}
 	sub := r.bind(stmt)
-	if r.capture && isProcedureResultStatement(stmt) {
+	if isProcedureResultStatement(stmt) {
 		rows, err := r.db.query(r.ctx, "", sub, nil)
 		if err != nil {
 			return err
+		}
+		if !r.capture {
+			// CALL through Exec: the result set is read and dropped, as
+			// a client discarding it would ("unsupported statement type").
+			return rows.Close()
 		}
 		if r.rows != nil {
 			_ = r.rows.Close()

@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Stored program handlers match every error by its MySQL number and
+  SQLSTATE (`DECLARE CONTINUE HANDLER FOR 1136`, `FOR SQLSTATE '21S01'`,
+  `FOR 1146`, ...); only SIGNAL, duplicate keys and foreign keys were
+  recognized, so other errors ended the CALL. The MySQL protocol package
+  registers its error mapping with `engine.SetRoutineErrorMapper`.
+- `Exec("CALL p()")` of a procedure with a SELECT drops the result set
+  instead of failing with "unsupported statement type".
 - A CALL inside a stored program writes OUT/INOUT parameters back to the
   program's variables given for them, as in MySQL (`CREATE PROCEDURE
   incr(INOUT x INT) CALL inc(x)` left x unchanged), and CALL arguments may
