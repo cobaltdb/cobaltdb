@@ -453,6 +453,8 @@ func (db *DB) checkViewInsert(ctx context.Context, s *query.InsertStmt, t *viewT
 			return s, nil
 		}
 	}
+	ignore := s.ConflictAction == query.ConflictIgnore
+	var kept [][]query.Expression
 	for _, row := range s.Values {
 		known := map[string]query.Expression{}
 		for i, col := range s.Columns {
@@ -481,10 +483,32 @@ func (db *DB) checkViewInsert(ctx context.Context, s *query.InsertStmt, t *viewT
 			return nil, err
 		}
 		if !ok {
-			return nil, errCheckOption(t.view)
+			if !ignore {
+				return nil, errCheckOption(t.view)
+			}
+			continue // INSERT IGNORE skips the row, as MySQL does
 		}
+		kept = append(kept, row)
 	}
-	return s, nil
+	if !ignore || len(kept) == len(s.Values) {
+		return s, nil
+	}
+	cp := *s
+	cp.Values = kept
+	if len(kept) == 0 {
+		// Every row was skipped: an INSERT of a SELECT that returns no row.
+		n := len(s.Columns)
+		if n == 0 {
+			n = len(def.Columns)
+		}
+		cols := make([]query.Expression, n)
+		for i := range cols {
+			cols[i] = &query.NullLiteral{}
+		}
+		cp.Values = nil
+		cp.Select = &query.SelectStmt{Columns: cols, Where: &query.BooleanLiteral{Value: false}}
+	}
+	return &cp, nil
 }
 
 // checkViewUpdate refuses an UPDATE through a WITH CHECK OPTION view that
@@ -496,6 +520,12 @@ func (db *DB) checkViewUpdate(ctx context.Context, s *query.UpdateStmt, t *viewT
 	for i := len(s.Set) - 1; i >= 0; i-- {
 		set := s.Set[i]
 		after = substituteColumns(after, map[string]query.Expression{strings.ToLower(set.Column): set.Value}, t.alias, t.table)
+	}
+	if s.Ignore {
+		// UPDATE IGNORE leaves the rows the change would take out of the
+		// view, as MySQL does.
+		s.Where = andExprs(s.Where, &query.FunctionCall{Name: "IFNULL", Args: []query.Expression{after, &query.NumberLiteral{Value: 0, Raw: "0"}}})
+		return nil
 	}
 	from := &query.TableRef{Name: t.table, Alias: t.alias}
 	notAfter := &query.UnaryExpr{Operator: query.TokenNot, Expr: &query.FunctionCall{Name: "IFNULL", Args: []query.Expression{after, &query.NumberLiteral{Value: 0, Raw: "0"}}}}

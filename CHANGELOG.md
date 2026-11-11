@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- INSERT IGNORE through a WITH CHECK OPTION view skips the rows the view
+  would not show, and UPDATE IGNORE leaves the rows a change would take out
+  of it, as MySQL does; both failed the whole statement with 1369.
 - A single-table UPDATE or DELETE whose WHERE names a column its table does
   not have, or qualifies a column by another table (or by the table's name
   when it has an alias), fails with MySQL's 1054 "Unknown column 'x' in

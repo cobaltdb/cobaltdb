@@ -1069,7 +1069,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   CHECK OPTION (`Catalog.ViewHasCheckOption`, from the stored text) is
   checked before the write: INSERT rows by substituting their values and
   defaults into the composed WHERE, UPDATE by probing for a matched row
-  that fails it after SET (`checkViewInsert`, `checkViewUpdate`; 1369).
+  that fails it after SET (`checkViewInsert`, `checkViewUpdate`; 1369;
+  with IGNORE the INSERT drops such rows and the UPDATE ANDs the
+  condition into its WHERE).
   Multi-table DML through views is not rewritten. A view with an INSTEAD OF trigger for the statement's event
   keeps the trigger path (`Catalog.HasInsteadOfTrigger`).
 - **View cycles** — CREATE [OR REPLACE] VIEW refuses a definition that
