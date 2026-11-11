@@ -209,6 +209,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1166
 	case has("specified twice"):
 		return 1110
+	case has("you are using safe update mode"):
+		return 1175
 	case has("scalar subquery returned") && has("instead of 1"):
 		return 1242
 	case has("unknown prepared statement handler"):

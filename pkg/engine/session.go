@@ -19,6 +19,7 @@ type Session struct {
 	mu               sync.Mutex
 	foreignKeyChecks bool
 	autocommitOff    bool // SET autocommit = 0
+	safeUpdates      bool // SET sql_safe_updates = 1 (safe_updates.go)
 	// doubleQuotedStrings reads "text" as a string (MySQL's default
 	// sql_mode); SET sql_mode with ANSI_QUOTES makes it an identifier.
 	doubleQuotedStrings bool
@@ -199,6 +200,14 @@ func (s *Session) setSwitchLocked(name string, v interface{}) {
 		s.foreignKeyChecks = !off
 	case "AUTOCOMMIT":
 		s.autocommitOff = off
+	case "SQL_SAFE_UPDATES":
+		// Off by default: DEFAULT, 0 and OFF turn it off.
+		switch strings.ToUpper(fmt.Sprint(v)) {
+		case "1", "ON", "TRUE":
+			s.safeUpdates = true
+		default:
+			s.safeUpdates = false
+		}
 	}
 }
 
@@ -249,8 +258,8 @@ func (s *Session) SetSystemVariable(name string, value interface{}) {
 
 func (s *Session) systemVariableLocked(name string) (interface{}, bool) {
 	n := systemVarName(name)
-	if n == "FOREIGN_KEY_CHECKS" || n == "AUTOCOMMIT" {
-		if (n == "FOREIGN_KEY_CHECKS" && s.foreignKeyChecks) || (n == "AUTOCOMMIT" && !s.autocommitOff) {
+	if n == "FOREIGN_KEY_CHECKS" || n == "AUTOCOMMIT" || n == "SQL_SAFE_UPDATES" {
+		if (n == "FOREIGN_KEY_CHECKS" && s.foreignKeyChecks) || (n == "AUTOCOMMIT" && !s.autocommitOff) || (n == "SQL_SAFE_UPDATES" && s.safeUpdates) {
 			return int64(1), true
 		}
 		return int64(0), true
@@ -264,7 +273,7 @@ func (s *Session) systemVariableLocked(name string) (interface{}, bool) {
 func (s *Session) hasVariables() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return len(s.userVars) > 0 || len(s.systemVars) > 0 || !s.foreignKeyChecks || s.autocommitOff
+	return len(s.userVars) > 0 || len(s.systemVars) > 0 || !s.foreignKeyChecks || s.autocommitOff || s.safeUpdates
 }
 
 // variable returns the value of @name or @@name in this session; an
@@ -320,7 +329,7 @@ func (db *DB) setAssignmentValue(ctx context.Context, a *query.SetAssignment, ar
 	if id, ok := a.Value.(*query.Identifier); ok && !strings.HasPrefix(a.Name, "@") && !strings.HasPrefix(id.Name, "@") {
 		return id.Name, nil
 	}
-	if n := systemVarName(strings.ReplaceAll(a.Name, " ", "")); !isUserVariable(a.Name) && n != "FOREIGN_KEY_CHECKS" && n != "AUTOCOMMIT" && n != "SQL_MODE" && n != "TIME_ZONE" &&
+	if n := systemVarName(strings.ReplaceAll(a.Name, " ", "")); !isUserVariable(a.Name) && n != "FOREIGN_KEY_CHECKS" && n != "AUTOCOMMIT" && n != "SQL_SAFE_UPDATES" && n != "SQL_MODE" && n != "TIME_ZONE" &&
 		n != "CHARACTER_SET_CLIENT" && n != "CHARACTER_SET_RESULTS" {
 		return nil, nil // other system variables are accepted and ignored
 	}

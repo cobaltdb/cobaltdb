@@ -620,6 +620,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`DB.setAssignmentValue`, so subqueries and functions work); other SET
   forms keep the text path (`Session.applySet`). `SELECT @...` is
   executed by the engine, not answered by the protocol.
+  `sql_safe_updates` is checked at the top of `DB.Exec`
+  (`checkSafeUpdate`, `safe_updates.go`), before ORDER BY/LIMIT rewrites.
   Sessions follow MySQL's transaction rules (`sessionTxnPrologue`,
   `session_txn.go`): COMMIT/ROLLBACK without a transaction are no-ops,
   BEGIN inside one commits it,

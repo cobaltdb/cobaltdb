@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Safe update mode (`sql_safe_updates`).** With `SET sql_safe_updates =
+  1` (MySQL Workbench's default, `mysql --safe-updates`), an UPDATE or
+  DELETE without LIMIT must use, in its WHERE, a key column of each table
+  it writes (the first column of the primary key or of an index, compared
+  directly, not inside an expression); otherwise it fails with MySQL's
+  1175 and writes nothing. The switch used to be accepted and ignored, so a
+  session relying on it could update or delete every row. TRUNCATE is not
+  checked, as in MySQL. `@@sql_safe_updates` reads the session's value.
+
 - **`UPDATE t SET unknown_column = ...` is error 1054.** It was sent as
   1072 "Key column 'x' doesn't exist in table" (an index error); it is now
   MySQL's 1054 "Unknown column 'x' in 'field list'".

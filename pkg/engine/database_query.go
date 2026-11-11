@@ -506,6 +506,12 @@ func (db *DB) Exec(ctx context.Context, sql string, args ...interface{}) (result
 			return Result{}, err
 		}
 	}
+	if sess != nil && sess.safeUpdatesOn() {
+		// Before the statement is rewritten (ORDER BY/LIMIT to keys).
+		if err := db.checkSafeUpdate(stmt); err != nil {
+			return Result{}, err
+		}
+	}
 	// LAST_INSERT_ID(expr) in the statement sets the last insert id
 	// (catalog_last_insert_id.go).
 	explicitID, endExplicitID := catalog.BindExplicitLastInsertID()
