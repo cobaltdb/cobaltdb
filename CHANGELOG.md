@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **TIME columns store and compare times.** A TIME or TIME(fsp) column now
+  stores MySQL's TIME of the value written, as `[-]HH:MM:SS[.frac]` with
+  fsp digits: `'4:3:2'` is `04:03:02`, `'10:00'` is `10:00:00`, `93000` is
+  `09:30:00`, `'1 2:3:4'` is `26:03:04`. A value that is not a time
+  (`'abc'`, `'25:61:00'`) or lies outside -838:59:59..838:59:59 is error
+  1292 in strict mode; otherwise the nearest time is stored. Comparisons of
+  a TIME column with a string or a number (=, <, >, IN, BETWEEN, index
+  lookups) compare times, so `t = '9:00'` finds `09:00:00`. TIME columns
+  used to keep the text as written, so they sorted and compared as text
+  (`'9:00'` after `'10:00'`). Rows written before keep their text; an
+  `ALTER TABLE ... MODIFY col TIME` rewrites them.
+
 - **ALTER TABLE ... MODIFY/CHANGE checks existing rows; TEXT/BLOB byte
   limits; atomic ALTER without a WAL.** A MODIFY or CHANGE that narrows a
   column now converts every existing value as a write to the new type

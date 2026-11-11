@@ -224,6 +224,8 @@ type declaredLimits struct {
 	binaryLen      int // BINARY(n): values are padded with 0x00 to n bytes
 	maxBytes       int // TINY/MEDIUM TEXT and BLOB, TEXT, VARBINARY(n): byte length; 0 = none
 	bytesBinary    bool
+	isTime         bool // TIME(fsp): values checked and stored as [-]HH:MM:SS[.frac]
+	timeFSP        int
 }
 
 // textTypeBytes is the byte capacity of MySQL's TEXT and BLOB types; a
@@ -337,6 +339,11 @@ func parseDeclaredLimits(sqlType string) *declaredLimits {
 		}
 	case "DATE":
 		l.temporal = temporalDate
+	case "TIME":
+		l.isTime = true
+		if n, ok := argInt(0); ok && n >= 0 && n <= 6 {
+			l.timeFSP = n
+		}
 	case "YEAR":
 		l.isYear = true
 	case "DECIMAL", "NUMERIC", "DEC", "FIXED":
@@ -359,6 +366,9 @@ func parseDeclaredLimits(sqlType string) *declaredLimits {
 func (l *declaredLimits) apply(v interface{}) (interface{}, error) {
 	if l.temporal != temporalNone {
 		return normalizeTemporalValue(v, l.temporal, l.datetimeFSP)
+	}
+	if l.isTime {
+		return normalizeTimeColumnValue(v, l.timeFSP)
 	}
 	switch x := v.(type) {
 	case int64:

@@ -201,7 +201,7 @@ func mysqlErrorCode(err error) uint16 {
 		return 1264
 	case has("data too long"):
 		return 1406
-	case has("incorrect date value", "incorrect datetime value"):
+	case has("incorrect date value", "incorrect datetime value", "incorrect time value"):
 		return 1292
 	case has("data truncated"):
 		return 1265
@@ -530,7 +530,7 @@ var tempTablePrefix = regexp.MustCompile(`__tmp\d+__`)
 // invalidNumberValue matches enforceColumnTypes' "column 'c': invalid integer value \"x\"".
 var invalidNumberValue = regexp.MustCompile(`column '([^']+)': invalid (integer|real) value "(.*)"$`)
 
-var incorrectTemporalValue = regexp.MustCompile(`column '([^']+)': incorrect (date|datetime) value: '(.*)'$`)
+var incorrectTemporalValue = regexp.MustCompile(`column '([^']+)': incorrect (date|datetime|time) value: '(.*)'$`)
 
 // unknownTableBare is the engine's 1051 text without a schema.
 var unknownTableBare = regexp.MustCompile(`^Unknown table '([^'.]+)'(?:: table not found)?$`)

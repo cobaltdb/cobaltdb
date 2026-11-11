@@ -1162,7 +1162,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `catalog_temporal_write.go`, through `declaredLimits.temporal`; zero
   dates are accepted and date functions read their parts,
   `catalog_zero_date.go`; `normalizeDatetimeText` rounds fractions to the
-  precision; YEAR maps two-digit years, `yearColumnValue`); a string
+  precision; YEAR maps two-digit years, `yearColumnValue`);
+  TIME(fsp) columns store `[-]HH:MM:SS[.frac]` (`normalizeTimeColumnValue`,
+  `declaredLimits.isTime`), and a string or number compared with one is
+  converted to that form (`timeComparand` in `TemporalComparand`, IN lists
+  and `datetimeSearchValue`; only once a table has a TIME column,
+  `Catalog.timeColumns`); a string
   date compares equal to the midnight date-time (`padDateAgainstDatetime`
   in `compareValues`), and index lookups and range bounds on such columns
   normalize their value (`datetimeSearchValue`; a number is read as

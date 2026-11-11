@@ -110,6 +110,9 @@ func (c *Catalog) noteCollation(cols []ColumnDef) {
 		if enumValues(cols[i].SQLType) != nil || setValues(cols[i].SQLType) != nil {
 			c.enumColumns.Store(true)
 		}
+		if cols[i].SQLType != "" && declaredLimitsFor(cols[i].SQLType).isTime {
+			c.timeColumns.Store(true)
+		}
 	}
 }
 

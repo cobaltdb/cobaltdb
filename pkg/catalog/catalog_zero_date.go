@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
@@ -300,8 +301,18 @@ func temporalFromNumber(col *ColumnDef, v interface{}) (string, bool) {
 // as the date it names; when it names no date, the column's value is
 // compared as its number instead (colVal returned converted).
 func (ctx *EvalContext) TemporalComparand(col query.Expression, colVal, other interface{}) (interface{}, interface{}, bool) {
-	switch other.(type) {
+	timeOperand := false
+	switch x := other.(type) {
 	case int64, float64:
+		timeOperand = ctx.Catalog != nil && ctx.Catalog.timeColumns.Load()
+	case string:
+		// A string compared with a TIME column: only once some table has
+		// one, and only when it may be a time, so other string
+		// comparisons pay nothing.
+		if ctx.Catalog == nil || !ctx.Catalog.timeColumns.Load() || !mayBeTimeText(x) {
+			return colVal, other, false
+		}
+		timeOperand = true
 	default:
 		return colVal, other, false
 	}
@@ -311,6 +322,17 @@ func (ctx *EvalContext) TemporalComparand(col query.Expression, colVal, other in
 		def = ctx.columnNamed("", x.Name)
 	case *query.QualifiedIdentifier:
 		def = ctx.columnNamed(x.Table, x.Column)
+	}
+	if timeOperand && def != nil && def.SQLType != "" {
+		if l := declaredLimitsFor(def.SQLType); l.isTime {
+			if t, ok := timeComparand(other, l.timeFSP); ok {
+				return colVal, t, true
+			}
+			return colVal, other, false
+		}
+	}
+	if _, isText := other.(string); isText {
+		return colVal, other, false
 	}
 	if temporalColumnBase(def) == "" {
 		return colVal, other, false
@@ -340,3 +362,34 @@ var (
 	temporalDateShape = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}( \d{2}:\d{2}:\d{2}(\.\d+)?)?$`)
 	temporalTimeShape = regexp.MustCompile(`^-?\d+:\d{2}:\d{2}(\.\d+)?$`)
 )
+
+// mayBeTimeText reports whether s could be a TIME value: it starts with a
+// digit, or a minus sign and a digit.
+func mayBeTimeText(s string) bool {
+	s = strings.TrimPrefix(strings.TrimSpace(s), "-")
+	return s != "" && s[0] >= '0' && s[0] <= '9'
+}
+
+// timeComparand is v, compared with a TIME(fsp) column, in the column's
+// stored form ('4:3:2' and 40302 are 04:03:02), so that equality, IN and
+// ranges compare as MySQL compares TIME values: TIME columns hold
+// canonical [-]HH:MM:SS[.frac] text. A value with more fractional digits
+// than fsp keeps them, so it equals no stored value. ok is false for a
+// value that is no time.
+func timeComparand(v interface{}, fsp int) (string, bool) {
+	var d time.Duration
+	var ok bool
+	switch x := v.(type) {
+	case string:
+		d, ok = parseTimeValue(x)
+	case int64, float64:
+		d, ok = parseTimeValue(x)
+	}
+	if !ok || d > maxTimeValue || d < -maxTimeValue {
+		return "", false
+	}
+	if d != d.Round(time.Duration(math.Pow10(9-fsp))) {
+		fsp = 6
+	}
+	return formatTimeColumn(d, fsp), true
+}

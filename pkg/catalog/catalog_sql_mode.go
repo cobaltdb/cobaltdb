@@ -161,6 +161,8 @@ func (l *declaredLimits) lenient(v interface{}) interface{} {
 		return "0000-00-00"
 	case l.temporal != temporalNone:
 		return "0000-00-00 00:00:00"
+	case l.isTime:
+		return lenientTimeValue(v, l.timeFSP)
 	case l.binaryLen > 0:
 		// Truncated to n bytes, as MySQL does outside strict mode.
 		x := fmt.Sprint(v)

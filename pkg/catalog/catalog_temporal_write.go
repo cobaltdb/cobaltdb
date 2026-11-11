@@ -199,3 +199,76 @@ func yearStringZero(sqlType string, v interface{}) bool {
 	str = strings.TrimSpace(str)
 	return str == "0" || str == "00"
 }
+
+// normalizeTimeColumnValue is the value a TIME(fsp) column stores for v:
+// MySQL's TIME of it ('4:3:2' is 04:03:02, '1 2:3:4' 26:03:04, 93000
+// 09:30:00), rounded to fsp fractional digits. A value that is no time,
+// or outside -838:59:59..838:59:59, is error 1292. TIME columns used to
+// keep the text as written, so they sorted and compared as text
+// ('9:00' after '10:00') and held values such as '25:61:00'.
+func normalizeTimeColumnValue(v interface{}, fsp int) (interface{}, error) {
+	var text string
+	switch x := v.(type) {
+	case string:
+		text = x
+	case []byte:
+		text = string(x)
+	case int64:
+		text = strconv.FormatInt(x, 10)
+	case float64:
+		text = strconv.FormatFloat(x, 'f', -1, 64)
+	case time.Time:
+		text = x.Format("15:04:05.999999999")
+	case bool:
+		text = "0"
+		if x {
+			text = "1"
+		}
+	default:
+		return v, nil
+	}
+	d, ok := parseTimeValue(text)
+	if !ok {
+		return nil, fmt.Errorf("incorrect time value: '%s'", text)
+	}
+	unit := time.Duration(math.Pow10(9 - fsp))
+	d = d.Round(unit)
+	if d > maxTimeValue || d < -maxTimeValue {
+		return nil, fmt.Errorf("incorrect time value: '%s'", text)
+	}
+	return formatTimeColumn(d, fsp), nil
+}
+
+// maxTimeValue is the largest TIME value, 838:59:59.
+const maxTimeValue = 838*time.Hour + 59*time.Minute + 59*time.Second
+
+// formatTimeColumn writes d as a TIME(fsp) column value: [-]HH:MM:SS with
+// exactly fsp fractional digits.
+func formatTimeColumn(d time.Duration, fsp int) string {
+	out := formatTimeValue(d.Truncate(time.Second))
+	if d < 0 && d > -time.Second {
+		out = "-" + out
+	}
+	if fsp > 0 {
+		frac := (d - d.Truncate(time.Second)) / time.Duration(math.Pow10(9-fsp))
+		if frac < 0 {
+			frac = -frac
+		}
+		out += fmt.Sprintf(".%0*d", fsp, int64(frac))
+	}
+	return out
+}
+
+// lenientTimeValue is the TIME a non-strict write stores for a value the
+// column refuses: the range's end for a time past it, else 00:00:00.
+func lenientTimeValue(v interface{}, fsp int) string {
+	if d, ok := parseTimeValue(ValueToStringKey(v)); ok {
+		if d > maxTimeValue {
+			d = maxTimeValue
+		} else if d < -maxTimeValue {
+			d = -maxTimeValue
+		}
+		return formatTimeColumn(d, fsp)
+	}
+	return formatTimeColumn(0, fsp)
+}

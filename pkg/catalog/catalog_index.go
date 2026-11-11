@@ -934,6 +934,14 @@ func datetimeSearchValue(col *ColumnDef, v interface{}) interface{} {
 	if t, ok := temporalFromNumber(col, v); ok {
 		v = t // d = 20240131 looks up '2024-01-31'
 	}
+	if col.SQLType != "" && v != nil {
+		if l := declaredLimitsFor(col.SQLType); l.isTime {
+			if t, ok := timeComparand(v, l.timeFSP); ok {
+				return t // t = '9:00' looks up '09:00:00'
+			}
+			return v
+		}
+	}
 	s, ok := v.(string)
 	if !ok || col.SQLType == "" {
 		return v

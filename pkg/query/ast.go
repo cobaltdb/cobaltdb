@@ -1313,12 +1313,15 @@ func temporalInList(tc TemporalComparisonEvaluator, col Expression, val interfac
 	var out []interface{}
 	for i, item := range list {
 		switch item.(type) {
-		case int64, float64:
+		case int64, float64, string: // strings: t IN ('9:00', ...) for TIME columns
 		default:
 			continue
 		}
 		_, v, ok := tc.TemporalComparand(col, val, item)
 		if !ok {
+			if _, isText := item.(string); isText {
+				continue // a string no TIME column reads: compared as it is
+			}
 			return list
 		}
 		if _, isText := v.(string); !isText {

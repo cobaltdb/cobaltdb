@@ -127,8 +127,8 @@ func parseTimeValue(v interface{}) (time.Duration, bool) {
 	var hms [3]int64
 	for i, p := range parts {
 		n, err := strconv.ParseInt(p, 10, 64)
-		if err != nil || n < 0 {
-			return 0, false
+		if err != nil || n < 0 || (i > 0 && n > 59) {
+			return 0, false // minutes and seconds stop at 59 ('25:61:00' is no TIME)
 		}
 		hms[i] = n
 	}
