@@ -1015,6 +1015,15 @@ func ParseWith(sql string, opts ParseOptions) (Statement, error) {
 // with fewer bind arguments than placeholders (which otherwise evaluates the
 // unbound placeholders to a fail-closed NULL and returns silently wrong results).
 func CountPlaceholders(sql string) int {
+	// Every Query/Exec counts the placeholders of its text (tokenizing it
+	// was 8% of a single-row INSERT): scan for '?' outside quotes and
+	// comments, and tokenize only text the scan does not cover.
+	if strings.IndexByte(sql, '?') < 0 {
+		return 0
+	}
+	if n, ok := countPlaceholdersFast(sql); ok {
+		return n
+	}
 	tokens, err := Tokenize(sql)
 	if err != nil {
 		return 0
@@ -1026,6 +1035,72 @@ func CountPlaceholders(sql string) int {
 		}
 	}
 	return n
+}
+
+// countPlaceholdersFast counts '?' outside string literals, quoted
+// identifiers and comments as the lexer reads them; ok is false for text
+// it leaves to the lexer (executable comments, an unterminated quote or
+// comment).
+func countPlaceholdersFast(sql string) (int, bool) {
+	n := 0
+	for i := 0; i < len(sql); i++ {
+		switch c := sql[i]; c {
+		case '?':
+			n++
+		case '\'', '"':
+			i++
+			for ; i < len(sql); i++ {
+				if sql[i] == '\\' {
+					i++
+					continue
+				}
+				if sql[i] == c {
+					if i+1 < len(sql) && sql[i+1] == c {
+						i++ // doubled quote
+						continue
+					}
+					break
+				}
+			}
+			if i >= len(sql) {
+				return 0, false
+			}
+		case '`':
+			i++
+			for ; i < len(sql); i++ {
+				if sql[i] == '`' {
+					if i+1 < len(sql) && sql[i+1] == '`' {
+						i++
+						continue
+					}
+					break
+				}
+			}
+			if i >= len(sql) {
+				return 0, false
+			}
+		case '#':
+			for i < len(sql) && sql[i] != '\n' {
+				i++
+			}
+		case '-':
+			if i+1 < len(sql) && sql[i+1] == '-' {
+				return 0, false // "--" comments depend on what follows: the lexer decides
+			}
+		case '/':
+			if i+1 < len(sql) && sql[i+1] == '*' {
+				if i+2 < len(sql) && (sql[i+2] == '!' || sql[i+2] == '+') {
+					return 0, false // executable comments and hints hold code
+				}
+				end := strings.Index(sql[i+2:], "*/")
+				if end < 0 {
+					return 0, false
+				}
+				i += 2 + end + 1
+			}
+		}
+	}
+	return n, true
 }
 
 // ParseStrict parses a SQL string in strict mode: in addition to Parse's
