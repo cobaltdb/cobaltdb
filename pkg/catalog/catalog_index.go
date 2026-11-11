@@ -946,12 +946,11 @@ func datetimeSearchValue(col *ColumnDef, v interface{}) interface{} {
 	if !ok || col.SQLType == "" {
 		return v
 	}
-	if l := declaredLimitsFor(col.SQLType); l.isDatetime {
-		if strings.IndexByte(s, 'T') > 0 { // '2024-05-06T07:08:09'
-			if v, err := normalizeTemporalValue(s, l.temporal, l.datetimeFSP); err == nil {
-				return v
-			}
-		}
+	l := declaredLimitsFor(col.SQLType)
+	if t, ok := canonicalTemporalText(s, l); ok {
+		return t // '2001-2-5', '2024-05-06T07:08:09', '20010205'
+	}
+	if l.isDatetime {
 		return normalizeDatetimeText(s, l.datetimeFSP)
 	}
 	return v

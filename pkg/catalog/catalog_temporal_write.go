@@ -151,7 +151,9 @@ func normalizeTemporalValue(v interface{}, k temporalKind, fsp int) (interface{}
 		return v, nil
 	}
 	p, ok := parseMySQLTemporal(text)
-	if !ok && k != temporalDate {
+	if !ok {
+		// A time zone offset ('... 23:00:00+01:00') is converted, for a
+		// DATE column too, as MySQL does: it was 1292 there.
 		p, ok = temporalWithOffset(text)
 	}
 	if !ok || !p.valid() {

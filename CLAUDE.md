@@ -1185,7 +1185,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `declaredLimits.isTime`), and a string or number compared with one is
   converted to that form (`timeComparand` in `TemporalComparand`, IN lists
   and `datetimeSearchValue`; only once a table has a TIME column,
-  `Catalog.timeColumns`); a string
+  `Catalog.timeColumns`); a non-canonical date string ('2001-2-5',
+  '20010205') compared with a DATE/DATETIME/TIMESTAMP column is converted
+  to its canonical text (`canonicalTemporalText`, `looseTemporalText`, in
+  `TemporalComparand` and `datetimeSearchValue`); a string
   date compares equal to the midnight date-time (`padDateAgainstDatetime`
   in `compareValues`), and index lookups and range bounds on such columns
   normalize their value (`datetimeSearchValue`; a number is read as

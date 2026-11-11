@@ -314,7 +314,7 @@ func (ctx *EvalContext) TemporalComparand(col query.Expression, colVal, other in
 			return colVal, other, false
 		}
 		timeOperand = ctx.Catalog != nil && ctx.Catalog.timeColumns.Load()
-		isoOperand = strings.IndexByte(x, 'T') > 0
+		isoOperand = looseTemporalText(x)
 		if !timeOperand && !isoOperand {
 			return colVal, other, false
 		}
@@ -338,10 +338,10 @@ func (ctx *EvalContext) TemporalComparand(col query.Expression, colVal, other in
 	}
 	if isoOperand && temporalColumnBase(def) != "" {
 		// The column holds canonical 'YYYY-MM-DD hh:mm:ss' text: compare
-		// with the ISO literal in that form (a DATE column's value is
-		// compared as its midnight by compareValues).
-		fsp := declaredLimitsFor(def.SQLType).datetimeFSP
-		if v, err := normalizeTemporalValue(other, temporalDatetime, fsp); err == nil {
+		// with a date written another way ('2024-05-06T07:08:09',
+		// '2001-2-5', '20010205', '01/04/14') in that form, as MySQL
+		// converts the string to the column's type.
+		if v, ok := canonicalTemporalText(other.(string), declaredLimitsFor(def.SQLType)); ok {
 			return colVal, v, true
 		}
 	}
@@ -376,6 +376,58 @@ var (
 	temporalDateShape = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}( \d{2}:\d{2}:\d{2}(\.\d+)?)?$`)
 	temporalTimeShape = regexp.MustCompile(`^-?\d+:\d{2}:\d{2}(\.\d+)?$`)
 )
+
+// looseTemporalText reports whether s may be a date or date-time written
+// other than canonically ('2001-2-5', '2001/02/05', '20010205',
+// '2024-05-06T07:08:09'): canonical text compares as it is, and other
+// strings are not looked at further.
+func looseTemporalText(s string) bool {
+	if s == "" || s[0] < '0' || s[0] > '9' || temporalDateShape.MatchString(s) {
+		return false
+	}
+	if strings.ContainsAny(s, "-/:.T") {
+		return true
+	}
+	switch len(s) { // compact YYMMDD, YYYYMMDD, YYMMDDhhmmss, YYYYMMDDhhmmss
+	case 6, 8, 12, 14:
+		for i := 0; i < len(s); i++ {
+			if s[i] < '0' || s[i] > '9' {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// canonicalTemporalText converts s, compared with a DATE, DATETIME or
+// TIMESTAMP column of limits l, to the column's canonical text: the
+// date-time ('2001-02-05 10:00:00'), or for a DATE column the date when
+// the time is midnight (a DATE equals only a midnight date-time). ok is
+// false when s is canonical already or names no date.
+func canonicalTemporalText(s string, l *declaredLimits) (string, bool) {
+	if l == nil || l.temporal == 0 || !looseTemporalText(s) {
+		return "", false
+	}
+	fsp := l.datetimeFSP
+	if l.temporal == temporalDate {
+		fsp = 6
+	}
+	v, err := normalizeTemporalValue(s, temporalDatetime, fsp)
+	if err != nil {
+		return "", false
+	}
+	text, ok := v.(string)
+	if !ok {
+		return "", false
+	}
+	if l.temporal == temporalDate {
+		if date, rest, found := strings.Cut(text, " "); found && strings.Trim(rest, "0:.") == "" {
+			return date, true
+		}
+	}
+	return text, true
+}
 
 // mayBeTimeText reports whether s could be a TIME value: it starts with a
 // digit, or a minus sign and a digit.
