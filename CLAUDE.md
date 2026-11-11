@@ -716,7 +716,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`catalog_alter_modify.go`), FIRST/AFTER through `Catalog.MoveColumn`;
   both rewrite rows (values are positional) and record
   `undoAlterModifyColumn`, which restores columns, rows and indexes on
-  rollback. ALTER INDEX i
+  rollback. MODIFY converts each existing value through
+  `ColumnStoredValue` (strict errors, non-strict nearest values). Every
+  ALTER TABLE runs in an implicit transaction, on `:memory:` databases
+  too (`execute`), so a failing action undoes the earlier ones. ALTER INDEX i
   VISIBLE/INVISIBLE (action INDEX_VISIBILITY) only checks the index
   exists. RENAME INDEX/KEY goes through `Catalog.RenameIndex`, refused
   while a transaction has buffered writes to the table (buffered index
@@ -1149,6 +1152,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   a recorded declared type also get its size (`declaredLimits`):
   CHAR/VARCHAR(n) characters (CHAR values lose their trailing spaces on
   write, `declaredLimits.isChar`: MySQL strips them when reading CHAR),
+  TEXT/BLOB types' and VARBINARY(n)'s bytes (`declaredLimits.maxBytes`,
+  `textTypeBytes`; non-strict writes cut text at a character boundary),
   TINYINT/SMALLINT/MEDIUMINT ranges, BINARY(n) padding with 0x00 bytes
   (`declaredLimits.binaryLen`, `padBinary`), and
   DECIMAL(p,s) rounding and integer digits. DATE/DATETIME/TIMESTAMP values are

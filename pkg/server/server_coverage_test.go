@@ -1050,7 +1050,7 @@ func TestWireQueryRejectsOversizedResultValue(t *testing.T) {
 	ctx := context.Background()
 	db, _ := engine.Open(":memory:", &engine.Options{CoreStorage: engine.CoreStorage{InMemory: true}})
 	defer db.Close()
-	if _, err := db.Exec(ctx, "CREATE TABLE result_value_limit_test (payload TEXT)"); err != nil {
+	if _, err := db.Exec(ctx, "CREATE TABLE result_value_limit_test (payload LONGTEXT)"); err != nil {
 		t.Fatalf("create table: %v", err)
 	}
 	if _, err := db.Exec(ctx, "INSERT INTO result_value_limit_test (payload) VALUES (?)", strings.Repeat("x", maxWireResultValueBytes+1)); err != nil {

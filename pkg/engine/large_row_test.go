@@ -20,7 +20,7 @@ func TestRowsLargerThan64KiBSurviveCrashRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mustExec(t, db, "CREATE TABLE docs (id INTEGER PRIMARY KEY, body TEXT)")
+	mustExec(t, db, "CREATE TABLE docs (id INTEGER PRIMARY KEY, body LONGTEXT)")
 	big := strings.Repeat("lorem ipsum ", 100_000) // ~1.2 MB
 	if _, err := db.Exec(ctx, "INSERT INTO docs VALUES (1, ?)", big); err != nil {
 		t.Fatalf("insert of a %d-byte row: %v", len(big), err)

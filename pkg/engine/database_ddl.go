@@ -414,7 +414,8 @@ func (db *DB) executeCreateForeignTable(ctx context.Context, stmt *query.CreateF
 // executeAlterTable executes ALTER TABLE
 func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt) (Result, error) {
 	// ALTER TABLE t a, b, ...: the actions in order, stopping at the first
-	// failure (the ones before it stay applied, as in MySQL).
+	// failure; the statement's implicit transaction (execute) then undoes
+	// the ones before it, as MySQL's atomic DDL leaves the table unchanged.
 	if len(stmt.More) > 0 {
 		head := *stmt
 		head.More = nil

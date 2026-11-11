@@ -222,6 +222,32 @@ type declaredLimits struct {
 	temporal       temporalKind // DATE/DATETIME/TIMESTAMP: values checked and normalized (catalog_temporal_write.go)
 	isYear         bool
 	binaryLen      int // BINARY(n): values are padded with 0x00 to n bytes
+	maxBytes       int // TINY/MEDIUM TEXT and BLOB, TEXT, VARBINARY(n): byte length; 0 = none
+	bytesBinary    bool
+}
+
+// textTypeBytes is the byte capacity of MySQL's TEXT and BLOB types; a
+// TEXT(n)/BLOB(n) takes the smallest type holding n bytes. LONGTEXT and
+// LONGBLOB (4 GiB) are bounded by the row size limit instead.
+func textTypeBytes(base string, n int, sized bool) int {
+	switch base {
+	case "TINYTEXT", "TINYBLOB":
+		return 1<<8 - 1
+	case "MEDIUMTEXT", "MEDIUMBLOB":
+		return 1<<24 - 1
+	case "TEXT", "BLOB":
+		switch {
+		case !sized:
+			return 1<<16 - 1
+		case n < 1<<8:
+			return 1<<8 - 1
+		case n < 1<<16:
+			return 1<<16 - 1
+		case n < 1<<24:
+			return 1<<24 - 1
+		}
+	}
+	return 0
 }
 
 var declaredLimitsCache sync.Map // SQLType -> *declaredLimits
@@ -272,6 +298,18 @@ func parseDeclaredLimits(sqlType string) *declaredLimits {
 			l.maxChars = 1
 		}
 		l.isChar = base == "CHAR" || base == "NCHAR" || base == "CHARACTER"
+	case "TINYTEXT", "TEXT", "MEDIUMTEXT":
+		n, sized := argInt(0)
+		l.maxBytes = textTypeBytes(base, n, sized)
+	case "TINYBLOB", "BLOB", "MEDIUMBLOB":
+		n, sized := argInt(0)
+		l.maxBytes = textTypeBytes(base, n, sized)
+		l.bytesBinary = true
+	case "VARBINARY":
+		if n, ok := argInt(0); ok && n > 0 {
+			l.maxBytes = n
+			l.bytesBinary = true
+		}
 	case "BINARY":
 		// MySQL pads BINARY(n) values with 0x00 bytes to n (OpenEMR finds
 		// rows without a uuid by `uuid = '<16 NULs>'`).
@@ -342,6 +380,9 @@ func (l *declaredLimits) apply(v interface{}) (interface{}, error) {
 			return r, nil
 		}
 	case []byte:
+		if l.maxBytes > 0 && len(x) > l.maxBytes {
+			return nil, fmt.Errorf("data too long: %d bytes for %s", len(x), l.typeName)
+		}
 		if l.binaryLen > 0 {
 			padded, err := l.padBinary(string(x))
 			if err != nil {
@@ -362,6 +403,9 @@ func (l *declaredLimits) apply(v interface{}) (interface{}, error) {
 			// equal to 'ab'), and spaces past the length are no error.
 			x = strings.TrimRight(x, " ")
 			v = x
+		}
+		if l.maxBytes > 0 && len(x) > l.maxBytes {
+			return nil, fmt.Errorf("data too long: %d bytes for %s", len(x), l.typeName)
 		}
 		if l.maxChars > 0 && len(x) > l.maxChars && utf8.RuneCountInString(x) > l.maxChars {
 			// Trailing spaces past the length are cut, as MySQL does

@@ -614,7 +614,7 @@ func TestHandleStmtExecute(t *testing.T) {
 	})
 
 	t.Run("BinaryResultRejectsOversizedValue", func(t *testing.T) {
-		if _, err := db.Exec(ctx, "CREATE TABLE binary_limit_test (payload TEXT)"); err != nil {
+		if _, err := db.Exec(ctx, "CREATE TABLE binary_limit_test (payload LONGTEXT)"); err != nil {
 			t.Fatalf("create binary_limit_test: %v", err)
 		}
 		if _, err := db.Exec(ctx, "INSERT INTO binary_limit_test VALUES (?)", strings.Repeat("x", maxMySQLResultValueBytes+1)); err != nil {
@@ -929,7 +929,7 @@ func TestSendResultSetFromRows(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer db.Close()
-		if _, err := db.Exec(ctx, "CREATE TABLE mysql_text_limit (payload TEXT)"); err != nil {
+		if _, err := db.Exec(ctx, "CREATE TABLE mysql_text_limit (payload LONGTEXT)"); err != nil {
 			t.Fatalf("create table: %v", err)
 		}
 		if _, err := db.Exec(ctx, "INSERT INTO mysql_text_limit VALUES (?)", strings.Repeat("x", maxMySQLResultValueBytes+1)); err != nil {

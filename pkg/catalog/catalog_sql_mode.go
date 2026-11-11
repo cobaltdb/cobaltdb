@@ -203,6 +203,18 @@ func (l *declaredLimits) lenient(v interface{}) interface{} {
 		if s, ok := v.(string); ok && utf8.RuneCountInString(s) > l.maxChars {
 			return string([]rune(s)[:l.maxChars])
 		}
+	case l.maxBytes > 0:
+		// Cut to the type's bytes; a text type keeps whole characters.
+		if b, ok := v.([]byte); ok && len(b) > l.maxBytes {
+			return b[:l.maxBytes]
+		}
+		if s, ok := v.(string); ok && len(s) > l.maxBytes {
+			cut := l.maxBytes
+			for !l.bytesBinary && cut > 0 && !utf8.RuneStart(s[cut]) {
+				cut--
+			}
+			return s[:cut]
+		}
 	}
 	return v
 }

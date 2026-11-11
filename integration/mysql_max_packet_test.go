@@ -45,7 +45,7 @@ func TestMySQLMaxAllowedPacket(t *testing.T) {
 	if err := db.QueryRowContext(ctx, "SELECT @@max_allowed_packet").Scan(&reported); err != nil || reported != 64<<20 {
 		t.Fatalf("@@max_allowed_packet = %d, %v; want %d", reported, err, 64<<20)
 	}
-	if _, err := db.ExecContext(ctx, "CREATE TABLE docs (id INTEGER PRIMARY KEY, body TEXT)"); err != nil {
+	if _, err := db.ExecContext(ctx, "CREATE TABLE docs (id INTEGER PRIMARY KEY, body LONGTEXT)"); err != nil {
 		t.Fatal(err)
 	}
 

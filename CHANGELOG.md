@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **ALTER TABLE ... MODIFY/CHANGE checks existing rows; TEXT/BLOB byte
+  limits; atomic ALTER without a WAL.** A MODIFY or CHANGE that narrows a
+  column now converts every existing value as a write to the new type
+  would. In strict mode a value that does not fit fails the statement and
+  leaves the table unchanged (`Data too long`, `Out of range`, `Incorrect
+  date value`, `Incorrect integer value`: 1406, 1264, 1292, 1366). Without
+  strict mode the nearest value is stored, as MySQL does. Values used to be
+  kept as they were, longer or larger than the column allowed.
+  TINYTEXT/TINYBLOB (255 bytes), TEXT/BLOB (65,535), MEDIUMTEXT/MEDIUMBLOB
+  (16,777,215), TEXT(n)/BLOB(n) and VARBINARY(n) now enforce their byte
+  length on every write: error 1406 in strict mode, otherwise the value is
+  cut (text keeps whole characters). Applications that stored longer values
+  in these columns will now get errors in strict sessions; widen the
+  column (for example to MEDIUMTEXT or LONGTEXT) if the data needs it.
+  On `:memory:` databases a failing ALTER TABLE is now undone as a whole,
+  as it already was on disk databases: the actions before the failing one,
+  and the rename half of a CHANGE, used to stay applied.
+
 - **ALTER VIEW, chained named windows and ALTER TABLE ... ORDER BY.**
   `ALTER [ALGORITHM = ...] [DEFINER = ...] [SQL SECURITY ...] VIEW v
   [(cols)] AS query` replaces the definition of an existing view (error 1146

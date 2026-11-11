@@ -455,6 +455,13 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 		isTransactionControl = true
 	}
 	autocommit := db.wal != nil && !db.catalog.IsTransactionActive() && !isTransactionControl
+	if _, alter := stmt.(*query.AlterTableStmt); alter && db.wal == nil && !db.catalog.IsTransactionActive() {
+		// ALTER TABLE runs several steps (each action; CHANGE is a rename
+		// and a modify): a failing one must undo the others, as MySQL's
+		// atomic DDL does, so it runs in an implicit transaction without a
+		// WAL too. A failed CHANGE renamed the column all the same.
+		autocommit = true
+	}
 
 	// Statement-based replication capture. Registered BEFORE the autocommit
 	// defer below (defers are LIFO) so it runs AFTER the implicit commit and

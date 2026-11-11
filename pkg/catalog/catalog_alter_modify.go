@@ -170,9 +170,19 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 			if idx >= len(values) {
 				continue
 			}
-			v, err := convertColumnValue(newCol, values[idx])
+			v := values[idx]
+			if newCol.Type == "TEXT" {
+				v, _ = convertColumnValue(newCol, v) // a number becomes its text
+			}
+			// The value is converted and checked as a write to the new
+			// type would store it (enforceColumnTypes): a narrower VARCHAR,
+			// integer, DECIMAL or TEXT type, or a temporal type, fails in
+			// strict mode (1406, 1264, 1292, 1366) and stores the nearest
+			// value otherwise. Old values used to be kept unchecked and
+			// stayed longer or larger than the column allows.
+			v, err = ColumnStoredValue(&newCol, v)
 			if err != nil {
-				return fmt.Errorf("column '%s': %w", newCol.Name, err)
+				return err
 			}
 			if v == nil && newCol.NotNull {
 				return fmt.Errorf("column '%s' cannot be NOT NULL: a row holds NULL", newCol.Name)
