@@ -802,6 +802,10 @@ func (s *MySQLServer) handleConnection(conn net.Conn) {
 
 // MySQLClient represents a MySQL client connection
 type MySQLClient struct {
+	// prepCache keeps what COM_STMT_PREPARE worked out for a statement
+	// text (prepare_cache.go): drivers prepare, execute and close the same
+	// text on every call.
+	prepCache    map[string]*prepCacheEntry
 	conn         net.Conn
 	reader       *bufio.Reader
 	batchWrites  bool   // collect response packets in out (handleCommand)
@@ -1503,6 +1507,7 @@ func (c *MySQLClient) queryContext() (context.Context, context.CancelFunc) {
 // ends the query, as in MySQL. They failed with a parse error, while the
 // handshake advertised the capability.
 func (c *MySQLClient) handleQueryText(sql string) error {
+	c.notePrepCacheQuery(sql)
 	if c.capabilities&mysqlClientMultiStatements == 0 || !strings.Contains(sql, ";") {
 		return c.handleOneQuery(sql)
 	}
@@ -2481,8 +2486,11 @@ func (c *MySQLClient) handleStmtPrepare(sql string) error {
 		return c.sendErrorPacket(1153, "query too large: it exceeds max_allowed_packet")
 	}
 	sql = strings.TrimSpace(sql)
-	if _, err := query.ParseStrict(sql); err != nil {
-		return c.sendEngineError(err)
+	cached := c.prepCacheLookup(sql)
+	if cached == nil {
+		if _, err := query.ParseStrict(sql); err != nil {
+			return c.sendEngineError(err)
+		}
 	}
 	numParams := countPreparedParams(sql)
 	if numParams > maxMySQLPreparedParams {
@@ -2503,16 +2511,22 @@ func (c *MySQLClient) handleStmtPrepare(sql string) error {
 
 	var numColumns int
 	var columnDefs []mysqlColumnDefinition
-	rows, err := c.engineDB().PrepareColumns(ctx, sql, numParams)
-	if err == nil {
-		columnDefs = c.buildBinaryColumnDefinitions(rows.Columns(), rows.ColumnTypeHints())
-		c.applyColumnOrigins(columnDefs, rows)
-		numColumns = len(columnDefs)
-		if err := rows.Close(); err != nil {
-			return err
+	if cached != nil {
+		columnDefs, numColumns = cached.columnDefs, cached.numColumns
+	} else {
+		version := c.engineDB().SchemaVersion()
+		rows, err := c.engineDB().PrepareColumns(ctx, sql, numParams)
+		if err == nil {
+			columnDefs = c.buildBinaryColumnDefinitions(rows.Columns(), rows.ColumnTypeHints())
+			c.applyColumnOrigins(columnDefs, rows)
+			numColumns = len(columnDefs)
+			if err := rows.Close(); err != nil {
+				return err
+			}
+			c.prepCacheStore(sql, version, columnDefs, numColumns)
+		} else if isReadStatement(sql) {
+			return c.sendEngineError(err)
 		}
-	} else if isReadStatement(sql) {
-		return c.sendEngineError(err)
 	}
 
 	c.nextStmtID++
@@ -3492,6 +3506,7 @@ func (c *MySQLClient) handleResetConnection() error {
 // resetSession gives the connection a fresh session (settings, user
 // variables, LAST_INSERT_ID), as on connect and COM_RESET_CONNECTION.
 func (c *MySQLClient) resetSession() {
+	c.prepCache = nil
 	c.session = engine.NewSession()
 	c.session.SetReportChangedRows(c.capabilities&mysqlClientFoundRows == 0)
 	if c.handshakeCharset != "" {

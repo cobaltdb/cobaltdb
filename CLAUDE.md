@@ -641,7 +641,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`Session.SetDoubleQuotedStrings`, off again with sql_mode ANSI_QUOTES);
   such statements, like those with session variables, are parsed per
   session with `query.ParseWith`, uncached. With
-  COM_STMT_PREPARE learns columns through `DB.PrepareColumns` (the SELECT
+  COM_STMT_PREPARE learns columns through `DB.PrepareColumns` (kept per
+  connection by statement text, `prepare_cache.go`, while `DB.SchemaVersion`
+  and the database are unchanged; SET/USE clear it) (the SELECT
   runs with LIMIT 0, which `scanTableRows` answers without reading, and
   NULL parameters; GET_LOCK is not called). With
   `CLIENT_MULTI_STATEMENTS` the MySQL server splits a COM_QUERY with

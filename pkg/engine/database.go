@@ -56,18 +56,21 @@ type PanicRecovery struct {
 
 // DB represents a CobaltDB database instance
 type DB struct {
-	systemTZ *time.Location  // the zone of time_zone SYSTEM (time_zone.go)
-	events   *eventScheduler // runs CREATE EVENT bodies (events.go)
-	path     string
-	backend  storage.Backend
-	pool     *storage.BufferPool
-	wal      *storage.WAL
-	catalog  *catalog.Catalog
-	txnMgr   *txn.Manager
-	rootTree *btree.BTree
-	mu       sync.RWMutex
-	closed   atomic.Bool
-	options  *Options
+	// schemaChanges counts the schema DDL (and ROLLBACK) statements run, a
+	// part of SchemaVersion.
+	schemaChanges atomic.Uint64
+	systemTZ      *time.Location  // the zone of time_zone SYSTEM (time_zone.go)
+	events        *eventScheduler // runs CREATE EVENT bodies (events.go)
+	path          string
+	backend       storage.Backend
+	pool          *storage.BufferPool
+	wal           *storage.WAL
+	catalog       *catalog.Catalog
+	txnMgr        *txn.Manager
+	rootTree      *btree.BTree
+	mu            sync.RWMutex
+	closed        atomic.Bool
+	options       *Options
 	// Security components
 	auditLogger *audit.Logger     // Audit logger
 	rlsManager  *security.Manager // Row-level security manager
@@ -309,6 +312,14 @@ func isSchemaDDL(stmt query.Statement) bool {
 	return false
 }
 
+// SchemaVersion changes whenever the schema may have: on every DDL the
+// catalog applies (including temporary tables) and every schema DDL or
+// ROLLBACK statement the engine runs. Caches of statement metadata (the
+// MySQL server's prepare cache) are valid while it is unchanged.
+func (db *DB) SchemaVersion() uint64 {
+	return db.catalog.SchemaVersion() + db.schemaChanges.Load()
+}
+
 // persistSchema writes the catalog schema to the root B+Tree and flushes it to
 // disk. Without this, schema created before the first checkpoint (clean Close or
 // the background flusher) is lost on an unclean shutdown, leaving the database
@@ -403,6 +414,11 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 	// autocommit defer below so it runs *after* the commit (defers are LIFO).
 	if isSchemaDDL(stmt) && db.hotBackupActive.Load() {
 		return Result{}, ErrHotBackupInProgress
+	}
+	if _, rollback := stmt.(*query.RollbackStmt); rollback || isSchemaDDL(stmt) {
+		// Whatever the outcome (a ROLLBACK may undo DDL): SchemaVersion
+		// readers (the MySQL prepare cache) must look again.
+		defer db.schemaChanges.Add(1)
 	}
 	if ctx == nil {
 		ctx = context.Background()

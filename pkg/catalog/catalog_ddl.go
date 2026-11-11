@@ -2318,6 +2318,9 @@ func (c *Catalog) putCachedTable(name string, def *TableDef) {
 	c.schemaCacheMu.Unlock()
 }
 
+// SchemaVersion is incremented by every DDL the catalog applies.
+func (c *Catalog) SchemaVersion() uint64 { return c.schemaVersion.Load() }
+
 // invalidateSchemaCache clears all cached entries and bumps schemaVersion.
 // Call after any DDL operation.
 func (c *Catalog) invalidateSchemaCache() {
