@@ -4252,13 +4252,89 @@ func (cat *Catalog) normalizeUsingJoins(stmt *query.SelectStmt) *query.SelectStm
 		}
 		hidden[ref][toLowerFast(col)] = true
 	}
+	// order is the joined result's columns so far, as SELECT * lists them:
+	// at each USING/NATURAL join the joined columns first, then the left
+	// side's other columns, then the right side's (the right side's before
+	// the left's for RIGHT JOIN), as MySQL orders them. ok is false once a
+	// source's columns are unknown.
+	type outCol struct {
+		name string
+		expr query.Expression
+	}
+	var order []outCol
+	orderKnown := true
+	tableCols := func(ref *query.TableRef) []outCol {
+		def, ok := cat.resolveJoinTableDef(ref)
+		if !ok || def == nil {
+			orderKnown = false
+			return nil
+		}
+		var cols []outCol
+		for _, c := range def.Columns {
+			if c.Hidden || c.Invisible {
+				continue
+			}
+			cols = append(cols, outCol{c.Name, &query.QualifiedIdentifier{Table: refName(ref), Column: c.Name}})
+		}
+		return cols
+	}
+	order = tableCols(stmt.From)
 	for i, j := range joins {
 		if j == nil || j.Table == nil {
 			break
 		}
 		using := j.Using
+		rightCols := tableCols(j.Table)
 		if j.Natural && len(using) == 0 && j.Condition == nil {
-			using = cat.naturalJoinColumns(sources[len(sources)-1], j.Table)
+			if orderKnown {
+				// The columns the whole left side shares with the right
+				// table, in the left side's order (only the table just
+				// before was compared).
+				for _, l := range order {
+					for _, r := range rightCols {
+						if strings.EqualFold(l.name, r.name) {
+							using = append(using, l.name)
+							break
+						}
+					}
+				}
+			} else {
+				using = cat.naturalJoinColumns(sources[len(sources)-1], j.Table)
+			}
+		}
+		if orderKnown {
+			if j.Condition == nil && len(using) > 0 {
+				inUsing := map[string]bool{}
+				for _, u := range using {
+					inUsing[toLowerFast(u)] = true
+				}
+				rest := func(cols []outCol) []outCol {
+					var out []outCol
+					for _, c := range cols {
+						if !inUsing[toLowerFast(c.name)] {
+							out = append(out, c)
+						}
+					}
+					return out
+				}
+				var joined []outCol
+				first := order
+				if j.Type == query.TokenRight {
+					first = rightCols // a RIGHT join lists the right side's columns first
+				}
+				for _, c := range first {
+					if inUsing[toLowerFast(c.name)] {
+						joined = append(joined, outCol{c.name, &query.Identifier{Name: c.name}})
+					}
+				}
+				if j.Type == query.TokenRight {
+					order = append(append(joined, rest(rightCols)...), rest(order)...)
+				} else {
+					order = append(append(joined, rest(order)...), rest(rightCols)...)
+				}
+			} else {
+				order = append(order, rightCols...)
+			}
 		}
 		if j.Condition == nil && len(using) > 0 {
 			var cond query.Expression
@@ -4308,7 +4384,15 @@ func (cat *Catalog) normalizeUsingJoins(stmt *query.SelectStmt) *query.SelectStm
 	if len(merged) == 0 {
 		return stmt
 	}
-	stmt.Columns = cat.expandUsingStar(stmt.Columns, sources, hidden, usingOrder)
+	if orderKnown {
+		var expanded []query.Expression
+		for _, c := range order {
+			expanded = append(expanded, c.expr)
+		}
+		stmt.Columns = replaceBareStar(stmt.Columns, expanded)
+	} else {
+		stmt.Columns = cat.expandUsingStar(stmt.Columns, sources, hidden, usingOrder)
+	}
 	sub := func(e query.Expression) query.Expression {
 		if e == nil {
 			return nil
@@ -4347,6 +4431,19 @@ func (cat *Catalog) normalizeUsingJoins(stmt *query.SelectStmt) *query.SelectStm
 		}
 	}
 	return &cp
+}
+
+// replaceBareStar replaces the first unqualified * of columns by expanded.
+func replaceBareStar(columns, expanded []query.Expression) []query.Expression {
+	for i, col := range columns {
+		if st, ok := col.(*query.StarExpr); ok && st.Table == "" {
+			out := make([]query.Expression, 0, len(columns)-1+len(expanded))
+			out = append(out, columns[:i]...)
+			out = append(out, expanded...)
+			return append(out, columns[i+1:]...)
+		}
+	}
+	return columns
 }
 
 // naturalJoinColumns returns the column names left and right have in

@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `SELECT *` over chained NATURAL and USING joins lists columns in MySQL's
+  order: at each join the joined columns come first, then the left side's
+  other columns, then the right side's (the right side's first for a RIGHT
+  JOIN), and a NATURAL join matches the columns of the whole left side, not
+  only of the table just before it. Joined columns of every step used to
+  come first, and a four-way NATURAL chain returned a wrong column set.
 
 - **CREATE TABLE ... SELECT types date/time expressions.** A column computed
   by a date or time expression (`NOW()`, `CURDATE()`, `d + INTERVAL 1 DAY`,
