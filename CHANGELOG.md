@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- ALTER TABLE ... DROP FOREIGN KEY of a name the table has no foreign key
+  for is always 1091 "Can't DROP 'fk'; check that column/key exists"
+  (upgrade scripts skip it as already applied): a second drop of a key
+  failed with "constraint fk is not a UNIQUE constraint" (the key's own
+  index keeps its name) and a name used by another table's index with
+  "constraint fk not found on table t".
 - `SET timestamp = n` fixes the session's clock, as in MySQL: NOW(),
   UNIX_TIMESTAMP(), CURRENT_DATE, UTC_TIMESTAMP() and CURRENT_TIMESTAMP
   defaults return that time (fractions kept) until `SET timestamp =

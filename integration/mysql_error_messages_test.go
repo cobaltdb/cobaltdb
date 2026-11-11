@@ -77,6 +77,12 @@ func TestMySQLErrorMessages(t *testing.T) {
 		{"ALTER TABLE t2", 0, ""},
 		{"ALTER TABLE t2 DROP KEY no_such_key", 1091, "Can't DROP 'no_such_key'; check that column/key exists"},
 		{"RENAME TABLE t2 TO ``", 1103, "Incorrect table name ''"},
+		{"CREATE TABLE fkp (id INT PRIMARY KEY)", 0, ""},
+		{"CREATE TABLE fkc (id INT PRIMARY KEY, p INT, CONSTRAINT fkx FOREIGN KEY (p) REFERENCES fkp (id))", 0, ""},
+		{"ALTER TABLE fkc DROP FOREIGN KEY fkx", 0, ""},
+		{"ALTER TABLE fkc DROP FOREIGN KEY fkx", 1091, "Can't DROP 'fkx'; check that column/key exists"},
+		{"CREATE TABLE fko (id INT PRIMARY KEY, p INT, KEY fky (p))", 0, ""},
+		{"ALTER TABLE fkc DROP FOREIGN KEY fky", 1091, "Can't DROP 'fky'; check that column/key exists"},
 		{"SELECT * FROM (SELECT 1, 2 UNION SELECT 3) x", 1222, "The used SELECT statements have a different number of columns"},
 	} {
 		_, err := db.ExecContext(ctx, c.sql)

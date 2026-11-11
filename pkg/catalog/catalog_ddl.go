@@ -762,7 +762,7 @@ func (c *Catalog) DropTableConstraint(tableName, constraintName string) error {
 		return ErrIndexNotFound
 	}
 	if idxDef.TableName != tableName {
-		return fmt.Errorf("constraint %s not found on table %s", constraintName, tableName)
+		return fmt.Errorf("%w: constraint %s not found on table %s", ErrIndexNotFound, constraintName, tableName)
 	}
 	if !idxDef.Unique {
 		return fmt.Errorf("constraint %s is not a UNIQUE constraint", constraintName)

@@ -692,7 +692,12 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 		}
 	case "DROP_CONSTRAINT":
 		if err := db.catalog.DropTableConstraint(stmt.Table, stmt.ConstraintName); err != nil {
-			if errors.Is(err, catalog.ErrIndexNotFound) {
+			// DROP FOREIGN KEY / CHECK of a name that is only an index (the
+			// foreign key's own index once the key is gone) is a missing
+			// constraint too, not "not a UNIQUE constraint".
+			notUnique := strings.Contains(err.Error(), "is not a UNIQUE constraint") &&
+				(stmt.ConstraintType == "FOREIGN KEY" || stmt.ConstraintType == "CHECK")
+			if errors.Is(err, catalog.ErrIndexNotFound) || notUnique {
 				// MySQL's 3821 (DROP CHECK) and 3940 (DROP CONSTRAINT).
 				if stmt.ConstraintType == "CHECK" {
 					return Result{}, fmt.Errorf("Check constraint '%s' is not found in the table.", stmt.ConstraintName) //nolint:staticcheck // MySQL's message
