@@ -2009,6 +2009,9 @@ func compareValues(a, b interface{}) int {
 				return strings.Compare(pa, pb)
 			}
 		}
+		if c, ok := compareLongTimes(aStr, bStr); ok {
+			return c
+		}
 		return strings.Compare(aStr, bStr)
 	}
 

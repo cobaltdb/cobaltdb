@@ -126,6 +126,9 @@ func (c *Catalog) textRangeKeys(tableName, colName string, lo, hi *textRangeBoun
 		return nil, false, nil
 	}
 	col := columnByName(c.tables[tableName], colName)
+	if timeColumn(col) {
+		return nil, false, nil // TIME keys do not sort in time order
+	}
 	bound := func(v string) string {
 		if col != nil {
 			if n, ok := datetimeSearchValue(col, v).(string); ok {

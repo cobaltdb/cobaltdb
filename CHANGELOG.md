@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- TIME values past 99 hours or negative compare and sort as durations,
+  as in MySQL: comparisons, BETWEEN, ORDER BY, MIN/MAX and indexed ranges
+  of TIME columns put '100:00:00' after '24:00:00' and '-02:00:00' before
+  '-01:00:00'; they compared as text.
 - A session without strict mode (`SET sql_mode = ''`, as dumps of old
   databases use) stores dates with a zero month or day ('2012-00-00',
   '2012-05-00') as written, as MySQL does; they were stored as

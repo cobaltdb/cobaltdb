@@ -1195,7 +1195,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `catalog_zero_date.go`; `normalizeDatetimeText` rounds fractions to the
   precision; YEAR maps two-digit years, `yearColumnValue`);
   TIME(fsp) columns store `[-]HH:MM:SS[.frac]` (`normalizeTimeColumnValue`,
-  `declaredLimits.isTime`), and a string or number compared with one is
+  `declaredLimits.isTime`; `compareValues` orders TIME texts past 99 hours
+  or negative as durations, `compareLongTimes`, and TIME columns get no
+  text index ranges or ordered index walks, `timeColumn`), and a string or number compared with one is
   converted to that form (`timeComparand` in `TemporalComparand`, IN lists
   and `datetimeSearchValue`; only once a table has a TIME column,
   `Catalog.timeColumns`); a non-canonical date string ('2001-2-5',
