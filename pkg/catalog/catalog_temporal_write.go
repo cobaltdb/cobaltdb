@@ -134,6 +134,9 @@ func temporalFromDigits(digits, frac string) (temporalParts, bool) {
 // normalizeTemporalValue returns the text to store for v in a column of
 // kind k with fsp fractional digits, or an error naming the value.
 func normalizeTemporalValue(v interface{}, k temporalKind, fsp int) (interface{}, error) {
+	if str, ok := v.(string); ok && canonicalTemporalWrite(str, k, fsp) {
+		return str, nil // already in the stored form (every write of a DATETIME column checks it)
+	}
 	var text string
 	switch x := v.(type) {
 	case string:
@@ -177,6 +180,79 @@ func normalizeTemporalValue(v interface{}, k temporalKind, fsp int) (interface{}
 		}
 	}
 	return out, nil
+}
+
+// canonicalTemporalWrite reports whether s is already the stored form of a
+// valid, non-zero value for a column of kind k and precision fsp:
+// 'YYYY-MM-DD' for DATE, 'YYYY-MM-DD hh:mm:ss' with exactly fsp
+// fractional digits otherwise (TIMESTAMP within its range). Other values
+// take the full parse.
+func canonicalTemporalWrite(s string, k temporalKind, fsp int) bool {
+	num := func(from, to int) (int, bool) {
+		n := 0
+		for i := from; i < to; i++ {
+			c := s[i]
+			if c < '0' || c > '9' {
+				return 0, false
+			}
+			n = n*10 + int(c-'0')
+		}
+		return n, true
+	}
+	want := 10
+	if k != temporalDate {
+		want = 19
+		if fsp > 0 {
+			want += 1 + fsp
+		}
+	}
+	if len(s) != want || s[4] != '-' || s[7] != '-' {
+		return false
+	}
+	y, ok1 := num(0, 4)
+	m, ok2 := num(5, 7)
+	d, ok3 := num(8, 10)
+	if !ok1 || !ok2 || !ok3 || y == 0 || m < 1 || m > 12 || d < 1 || d > daysInMonth(y, m) {
+		return false
+	}
+	if k == temporalDate {
+		return true
+	}
+	if s[10] != ' ' || s[13] != ':' || s[16] != ':' {
+		return false
+	}
+	hh, ok1 := num(11, 13)
+	mm, ok2 := num(14, 16)
+	ss, ok3 := num(17, 19)
+	if !ok1 || !ok2 || !ok3 || hh > 23 || mm > 59 || ss > 59 {
+		return false
+	}
+	if fsp > 0 {
+		if s[19] != '.' {
+			return false
+		}
+		if _, ok := num(20, len(s)); !ok {
+			return false
+		}
+	}
+	if k == temporalTimestamp && (s < "1970-01-01 00:00:01" || s >= "2038-01-19 03:14:08") {
+		return false
+	}
+	return true
+}
+
+// daysInMonth is the number of days of month m (1-12) of year y.
+func daysInMonth(y, m int) int {
+	switch m {
+	case 2:
+		if y%4 == 0 && (y%100 != 0 || y%400 == 0) {
+			return 29
+		}
+		return 28
+	case 4, 6, 9, 11:
+		return 30
+	}
+	return 31
 }
 
 func incorrectTemporal(k temporalKind, text string) error {
