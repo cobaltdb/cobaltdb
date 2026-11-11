@@ -2,10 +2,12 @@ package catalog
 
 import (
 	"fmt"
-	"github.com/cobaltdb/cobaltdb/pkg/query"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
 func (c *Catalog) CreateMaterializedView(name string, selectStmt *query.SelectStmt, ifNotExists bool) error {
@@ -189,4 +191,47 @@ func (c *Catalog) ListMaterializedViews() []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+// viewUpdatableLocked reports whether writes through view name reach rows
+// of one base table (the engine's updatable views): it reads one table or
+// such a view, without joins, grouping, aggregates, DISTINCT or LIMIT.
+func (c *Catalog) viewUpdatableLocked(name string, depth int) bool {
+	v, ok := c.views[name]
+	if !ok || v == nil || depth > 32 || c.viewTemptableLocked(name) {
+		return false
+	}
+	from := v.From
+	if from == nil || from.Name == "" || from.Subquery != nil || from.SubqueryStmt != nil || from.JoinGroup != nil ||
+		from.JSONTable != nil || len(v.Joins) > 0 || len(v.GroupBy) > 0 || v.Having != nil || v.Distinct ||
+		v.Limit != nil || v.Offset != nil {
+		return false
+	}
+	for _, col := range v.Columns {
+		if a, ok := col.(*query.AliasExpr); ok {
+			col = a.Expr
+		}
+		if exprHasAggregate(col) {
+			return false
+		}
+	}
+	if _, isTable := c.tables[from.Name]; isTable {
+		return true
+	}
+	return c.viewUpdatableLocked(from.Name, depth+1)
+}
+
+// viewTemptableRe finds ALGORITHM = TEMPTABLE in a view's CREATE text.
+var viewTemptableRe = regexp.MustCompile(`(?i)\bALGORITHM\s*=\s*TEMPTABLE\b`)
+
+// ViewIsTemptable reports whether view name was created with ALGORITHM =
+// TEMPTABLE, which MySQL never writes through.
+func (c *Catalog) ViewIsTemptable(name string) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.viewTemptableLocked(name)
+}
+
+func (c *Catalog) viewTemptableLocked(name string) bool {
+	return viewTemptableRe.MatchString(c.viewSQL[name])
 }

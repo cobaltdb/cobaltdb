@@ -41,6 +41,9 @@ var mysqlSQLStates = map[uint16]string{
 	1060: "42S21", // ER_DUP_FIELDNAME
 	1166: "42000", // ER_WRONG_COLUMN_NAME
 	1110: "42000", // ER_FIELD_SPECIFIED_TWICE
+	1348: "HY000", // ER_NONUPDATEABLE_COLUMN
+	1471: "HY000", // ER_NON_INSERTABLE_TABLE
+	1288: "HY000", // ER_NON_UPDATABLE_TABLE
 	1138: "22004", // ER_INVALID_USE_OF_NULL
 	1242: "21000", // ER_SUBQUERY_NO_1_ROW
 	1243: "HY000", // ER_UNKNOWN_STMT_HANDLER
@@ -210,6 +213,12 @@ func mysqlErrorCode(err error) uint16 {
 		return 1166
 	case has("specified twice"):
 		return 1110
+	case has("is not updatable") && strings.HasPrefix(msg, "column '"):
+		return 1348
+	case has("is not insertable-into"):
+		return 1471
+	case has("of the update is not updatable", "of the delete is not updatable", "of the insert is not updatable"):
+		return 1288
 	case has("invalid use of null value"):
 		return 1138
 	case has("you are using safe update mode"):

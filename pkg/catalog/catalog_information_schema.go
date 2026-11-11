@@ -402,7 +402,11 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 		rs.columns = []string{"TABLE_CATALOG", "TABLE_SCHEMA", "TABLE_NAME", "VIEW_DEFINITION", "CHECK_OPTION",
 			"IS_UPDATABLE", "DEFINER", "SECURITY_TYPE", "CHARACTER_SET_CLIENT", "COLLATION_CONNECTION"}
 		for _, name := range c.sortedViewNames() {
-			add(informationSchemaCatalog, schema, name, selectStmtToSQL(c.views[name]), "NONE", "NO",
+			updatable := "NO"
+			if c.viewUpdatableLocked(name, 0) {
+				updatable = "YES"
+			}
+			add(informationSchemaCatalog, schema, name, selectStmtToSQL(c.views[name]), "NONE", updatable,
 				"root@localhost", "DEFINER", "utf8mb4", DefaultCollation)
 		}
 	case "session_variables", "global_variables":

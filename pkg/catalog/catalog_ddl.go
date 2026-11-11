@@ -3067,6 +3067,14 @@ func (c *Catalog) GetTableStats(tableName string) (*StatsTableStats, error) {
 	return cloneTableStats(stats), nil
 }
 
+// HasInsteadOfTrigger reports whether a table or view has an INSTEAD OF
+// trigger for event (INSERT, UPDATE or DELETE).
+func (c *Catalog) HasInsteadOfTrigger(name, event string) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.findInsteadOfTrigger(name, event) != nil
+}
+
 // findInsteadOfTrigger finds an INSTEAD OF trigger for a table/view and event
 func (c *Catalog) findInsteadOfTrigger(tableName string, event string) *query.CreateTriggerStmt {
 	for _, trigger := range c.triggers {

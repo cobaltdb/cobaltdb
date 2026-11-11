@@ -1058,6 +1058,17 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   tables are read-checked, `TablesReadBy`); `DB.materializeWith` (called
   from `resolveDMLOrderLimit`) runs each through `ExecuteCTEWithContext`
   and inlines its rows as a balanced UNION ALL of literals.
+- **Updatable views** — INSERT/UPDATE/DELETE of a single-table view (or a
+  chain of them) are rewritten onto the base table in `DB.execute`
+  (`rewriteViewDML`, `pkg/engine/updatable_views.go`): view columns map to
+  base columns, computed ones read as their expression and refuse writes
+  (1348; no INSERT, 1471), and the view's WHERE is ANDed in. TEMPTABLE
+  views (`Catalog.ViewIsTemptable`, from the stored text) and views with
+  joins/grouping/aggregates/DISTINCT/LIMIT are 1288;
+  `information_schema.VIEWS.IS_UPDATABLE` uses `viewUpdatableLocked`. WITH
+  CHECK OPTION is not enforced; multi-table DML through views is not
+  rewritten. A view with an INSTEAD OF trigger for the statement's event
+  keeps the trigger path (`Catalog.HasInsteadOfTrigger`).
 - **View cycles** — CREATE [OR REPLACE] VIEW refuses a definition that
   reads the view itself, directly or through other views
   (`DB.viewReadsItself`, `query.TablesReadBy` over view bodies); a cycle

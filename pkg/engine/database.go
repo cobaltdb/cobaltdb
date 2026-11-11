@@ -555,6 +555,12 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 		}()
 	}
 
+	// A write through an updatable view runs against its base table
+	// (updatable_views.go).
+	if stmt, err = db.rewriteViewDML(stmt); err != nil {
+		return Result{}, err
+	}
+
 	switch s := stmt.(type) {
 	case *query.SelectStmt:
 		if len(s.Into) > 0 {

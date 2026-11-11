@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Updatable views.** INSERT, UPDATE and DELETE may name a view whose rows
+  map one to one to rows of a single base table (or of such a view): the
+  write runs against the base table, with the view's columns mapped to the
+  columns they select and the view's WHERE added, so only rows the view
+  shows change. A view computing a column takes no INSERT (1471) and
+  refuses writes to that column (1348); in SET and WHERE such a column
+  reads as its expression. Views created with ALGORITHM=TEMPTABLE, or with
+  joins, grouping, aggregates, DISTINCT or LIMIT, are not updatable (1288),
+  and `information_schema.VIEWS.IS_UPDATABLE` says so. Such writes used to
+  fail with "Table ... doesn't exist". WITH CHECK OPTION is accepted but
+  not enforced, and multi-table UPDATE/DELETE through views is not
+  supported. CREATE VIEW now refuses duplicate column names (1060) and,
+  over base tables, unknown columns (1054) when the view is created; DROP
+  VIEW accepts RESTRICT/CASCADE and view names may be schema-qualified.
+
 - **`SELECT v.*, other items FROM view` no longer drops the other items.**
   Over a view that is inlined (a simple single-table view), a select list
   starting with a star was replaced by the view's columns, so every item

@@ -763,7 +763,37 @@ func (db *DB) executeCreateIndex(ctx context.Context, stmt *query.CreateIndexStm
 }
 
 // executeCreateView executes CREATE VIEW
+// viewDuplicateColumn returns a column name a view would have twice (its
+// column list, else its select list's names), as MySQL refuses (1060).
+func viewDuplicateColumn(stmt *query.CreateViewStmt) string {
+	names := stmt.Columns
+	if len(names) == 0 && stmt.Query != nil {
+		for _, item := range stmt.Query.Columns {
+			switch c := item.(type) {
+			case *query.AliasExpr:
+				names = append(names, c.Alias)
+			case *query.Identifier:
+				names = append(names, c.Name)
+			case *query.QualifiedIdentifier:
+				names = append(names, c.Column)
+			}
+		}
+	}
+	seen := make(map[string]bool, len(names))
+	for _, n := range names {
+		k := strings.ToLower(n)
+		if seen[k] {
+			return n
+		}
+		seen[k] = true
+	}
+	return ""
+}
+
 func (db *DB) executeCreateView(ctx context.Context, stmt *query.CreateViewStmt) (Result, error) {
+	if dup := viewDuplicateColumn(stmt); dup != "" {
+		return Result{}, fmt.Errorf("Duplicate column name '%s'", dup) //nolint:staticcheck // MySQL's message (1060)
+	}
 	if stmt.Alter {
 		if _, err := db.catalog.GetView(stmt.Name); err != nil {
 			return Result{}, fmt.Errorf("table '%s' not found", stmt.Name)
@@ -785,6 +815,23 @@ func (db *DB) executeCreateView(ctx context.Context, stmt *query.CreateViewStmt)
 		// MySQL checks a view's tables when it is created (1146); a view
 		// over a missing table was stored and failed at every SELECT.
 		return Result{}, fmt.Errorf("table '%s' not found", missing)
+	}
+	// And its columns (1054): the query runs once with LIMIT 0, which
+	// reads no rows but resolves the names; a view naming a column its
+	// table lacks was stored and failed at every SELECT.
+	// Only over base tables: a view or derived table may name its
+	// expression columns differently from MySQL.
+	probe := *viewQuery
+	probe.Limit = &query.NumberLiteral{Value: 0, Raw: "0"}
+	probe.Offset = nil
+	if !db.readsBaseTablesOnly(viewQuery) {
+		// not checked
+	} else if rows, perr := db.query(ctx, "", &probe, nil); perr != nil {
+		if strings.Contains(strings.ToLower(perr.Error()), "column") {
+			return Result{}, perr
+		}
+	} else {
+		_ = rows.Close()
 	}
 	if stmt.OrReplace {
 		var err error
@@ -824,6 +871,26 @@ func alterViewAsCreate(sql string) string {
 		return ""
 	}
 	return alterViewLead.ReplaceAllString(sql, "${1}CREATE OR REPLACE")
+}
+
+// readsBaseTablesOnly reports whether sel's FROM and JOINs are base tables.
+func (db *DB) readsBaseTablesOnly(sel *query.SelectStmt) bool {
+	if sel == nil || sel.From == nil {
+		return false
+	}
+	refs := []*query.TableRef{sel.From}
+	for _, j := range sel.Joins {
+		refs = append(refs, j.Table)
+	}
+	for _, r := range refs {
+		if r == nil || r.Name == "" || r.Subquery != nil || r.SubqueryStmt != nil || r.JoinGroup != nil || r.JSONTable != nil {
+			return false
+		}
+		if _, err := db.catalog.GetTable(r.Name); err != nil {
+			return false
+		}
+	}
+	return true
 }
 
 func applyCreateViewColumnList(stmt *query.CreateViewStmt) (*query.SelectStmt, error) {

@@ -1548,17 +1548,35 @@ func (p *Parser) parseAlterView() (*CreateViewStmt, error) {
 	return stmt, nil
 }
 
+// expectSchemaQualifiedName reads name or db.name, keeping name: the
+// engine has one database per instance.
+func (p *Parser) expectSchemaQualifiedName() (string, error) {
+	name, err := p.expect(TokenIdentifier)
+	if err != nil {
+		return "", err
+	}
+	if p.current().Type == TokenDot {
+		p.advance()
+		inner, err := p.expect(TokenIdentifier)
+		if err != nil {
+			return "", err
+		}
+		return inner.Literal, nil
+	}
+	return name.Literal, nil
+}
+
 func (p *Parser) parseCreateView() (*CreateViewStmt, error) {
 	stmt := &CreateViewStmt{}
 	p.advance() // consume VIEW
 
 	stmt.IfNotExists = p.parseIfNotExists()
 
-	name, err := p.expect(TokenIdentifier)
+	name, err := p.expectSchemaQualifiedName()
 	if err != nil {
 		return nil, err
 	}
-	stmt.Name = name.Literal
+	stmt.Name = name
 
 	if p.match(TokenLParen) {
 		columns, err := p.parseIdentifierList()
@@ -1685,20 +1703,20 @@ func (p *Parser) parseDropView() (*DropViewStmt, error) {
 		stmt.IfExists = true
 	}
 
-	name, err := p.expect(TokenIdentifier)
+	name, err := p.expectSchemaQualifiedName()
 	if err != nil {
 		return nil, err
 	}
-	stmt.Name = name.Literal
+	stmt.Name = name
 	for p.match(TokenComma) {
-		more, err := p.expect(TokenIdentifier)
+		more, err := p.expectSchemaQualifiedName()
 		if err != nil {
 			return nil, err
 		}
-		stmt.More = append(stmt.More, more.Literal)
+		stmt.More = append(stmt.More, more)
 	}
 	// RESTRICT and CASCADE are accepted and ignored, as in MySQL.
-	if p.current().Type == TokenCascade || isKeywordIdentifier(p.current(), "RESTRICT") {
+	if p.current().Type == TokenCascade || strings.EqualFold(p.current().Literal, "RESTRICT") {
 		p.advance()
 	}
 
