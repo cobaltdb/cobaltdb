@@ -4301,18 +4301,26 @@ func (cat *Catalog) normalizeUsingJoins(stmt *query.SelectStmt) *query.SelectStm
 		return cols
 	}
 	order = tableCols(stmt.From)
+	// segStart is where the current comma operand's columns start in
+	// order: a comma binds less tightly than JOIN, so in FROM t1, t2
+	// NATURAL JOIN t3 the natural join compares t2 with t3 only and lists
+	// its columns after t1's.
+	segStart := 0
 	for i, j := range joins {
 		if j == nil || j.Table == nil {
 			break
+		}
+		if j.Comma {
+			segStart = len(order)
 		}
 		using := j.Using
 		rightCols := tableCols(j.Table)
 		if j.Natural && len(using) == 0 && j.Condition == nil {
 			if orderKnown {
-				// The columns the whole left side shares with the right
-				// table, in the left side's order (only the table just
-				// before was compared).
-				for _, l := range order {
+				// The columns the whole left side (of this comma
+				// operand) shares with the right table, in the left
+				// side's order (only the table just before was compared).
+				for _, l := range order[segStart:] {
 					for _, r := range rightCols {
 						if strings.EqualFold(l.name, r.name) {
 							using = append(using, l.name)
@@ -4340,19 +4348,30 @@ func (cat *Catalog) normalizeUsingJoins(stmt *query.SelectStmt) *query.SelectStm
 					return out
 				}
 				var joined []outCol
-				first := order
+				before, left := order[:segStart:segStart], order[segStart:]
+				first := left
 				if j.Type == query.TokenRight {
 					first = rightCols // a RIGHT join lists the right side's columns first
 				}
 				for _, c := range first {
 					if inUsing[toLowerFast(c.name)] {
-						joined = append(joined, outCol{c.name, &query.Identifier{Name: c.name}})
+						var e query.Expression = &query.Identifier{Name: c.name}
+						for _, b := range before {
+							if strings.EqualFold(b.name, c.name) {
+								// An earlier comma operand has the name too: the
+								// bare name would be ambiguous, so read the
+								// side the joined value comes from.
+								e = query.CloneExpression(c.expr)
+								break
+							}
+						}
+						joined = append(joined, outCol{c.name, e})
 					}
 				}
 				if j.Type == query.TokenRight {
-					order = append(append(joined, rest(rightCols)...), rest(order)...)
+					order = append(before, append(append(joined, rest(rightCols)...), rest(left)...)...)
 				} else {
-					order = append(append(joined, rest(order)...), rest(rightCols)...)
+					order = append(before, append(append(joined, rest(left)...), rest(rightCols)...)...)
 				}
 			} else {
 				order = append(order, rightCols...)

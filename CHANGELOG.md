@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `FROM t1, t2 NATURAL JOIN t3` (and USING joins after a comma) compares
+  t2 with t3 only and lists t1's columns first in `SELECT *`, as MySQL
+  does; t1's columns took part in the natural comparison, so a column t1
+  shared with t3 filtered the rows, and came last.
 - The comma binds less tightly than JOIN, as in MySQL: `FROM t1, t2 RIGHT
   JOIN t3 ON ...` is t1 CROSS JOIN (t2 RIGHT JOIN t3), so t3's unmatched rows
   pair with every t1 row; the RIGHT (or FULL) JOIN was applied to t1 x t2
