@@ -132,3 +132,22 @@ func TestAlterViewAndWindowShapes(t *testing.T) {
 	defer func() { _ = db.Close() }()
 	runCases(t, db, ctx, cases[:1])
 }
+
+// TestIndexNamedLikeAType pins that an index inside CREATE TABLE may be named
+// like a type keyword (KEY timestamp (timestamp), from MySQL's join test):
+// it was read as a column named KEY of type timestamp(timestamp), which
+// added a column and lost the index, so every INSERT of the table's
+// columns failed with 1136. A column named key of type TIMESTAMP(6) is
+// still a column.
+func TestIndexNamedLikeAType(t *testing.T) {
+	db, ctx := p2db(t)
+	defer func() { _ = db.Close() }()
+	mustExec(t, db, ctx, "CREATE TABLE t1 (id INT NOT NULL AUTO_INCREMENT, timestamp DATETIME NOT NULL, d DATE, PRIMARY KEY (id), KEY timestamp (timestamp), INDEX date (d))")
+	mustExec(t, db, ctx, "INSERT INTO t1 VALUES (1, '1999-12-23 17:22:21', '2024-01-01')")
+	mustExec(t, db, ctx, "CREATE TABLE k2 (id INT, key TIMESTAMP(6))")
+	runCases(t, db, ctx, []struct{ name, sql, want string }{
+		{"columns", "SELECT GROUP_CONCAT(COLUMN_NAME ORDER BY ORDINAL_POSITION) FROM information_schema.COLUMNS WHERE TABLE_NAME = 't1'", "id,timestamp,d"},
+		{"indexes", "SELECT GROUP_CONCAT(DISTINCT INDEX_NAME ORDER BY INDEX_NAME) FROM information_schema.STATISTICS WHERE TABLE_NAME = 't1'", "date,PRIMARY,timestamp"},
+		{"key column", "SELECT GROUP_CONCAT(COLUMN_NAME ORDER BY ORDINAL_POSITION) FROM information_schema.COLUMNS WHERE TABLE_NAME = 'k2'", "id,key"},
+	})
+}

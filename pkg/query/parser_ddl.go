@@ -1327,11 +1327,23 @@ func (p *Parser) isTableIndexDefinition() bool {
 	if next.Type == TokenLParen || next.Type == TokenUsing {
 		return true
 	}
-	if next.Type != TokenIdentifier || isKeywordIdentifier(next, "ENUM") {
+	if isKeywordIdentifier(next, "ENUM") || next.Literal == "" || next.Type == TokenEOF {
 		return false
 	}
 	after := p.tokenAt(p.pos + 2)
-	return after.Type == TokenLParen || after.Type == TokenUsing
+	if next.Type == TokenIdentifier {
+		return after.Type == TokenLParen || after.Type == TokenUsing
+	}
+	// An index named like a type keyword, KEY timestamp (timestamp): an
+	// index when the parenthesis holds no number (a column named key of
+	// type TIMESTAMP(6) has one). It was read as a column named KEY.
+	if !isKeywordToken(next) {
+		return false
+	}
+	if after.Type == TokenUsing {
+		return true
+	}
+	return after.Type == TokenLParen && p.tokenAt(p.pos+3).Type != TokenNumber
 }
 
 func (p *Parser) tokenAt(i int) Token {
@@ -1348,6 +1360,10 @@ func (p *Parser) parseTableIndexBody() (string, []string, error) {
 	name := ""
 	if p.current().Type == TokenIdentifier {
 		name = p.current().Literal
+		p.advance()
+	} else if cur := p.current(); cur.Type != TokenUsing && cur.Type != TokenLParen && isKeywordToken(cur) &&
+		(p.peek().Type == TokenLParen || p.peek().Type == TokenUsing) {
+		name = cur.Literal // a keyword name: KEY timestamp (timestamp)
 		p.advance()
 	}
 	p.skipIndexOptions()

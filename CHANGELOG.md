@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **An index named like a type keyword inside CREATE TABLE.** `KEY
+  timestamp (timestamp)` or `INDEX date (d)` inside CREATE TABLE was read as
+  a column named KEY (or INDEX) of that type, which added a column and lost
+  the index, so INSERTs listing the table's columns failed with 1136. Such
+  elements are now indexes, as in MySQL; a column named key with a sized
+  type (`key TIMESTAMP(6)`) is still a column.
+
 - **ENUM/SET members lose trailing spaces; numbers that are no ENUM
   position are refused.** As in MySQL, ENUM and SET members (and an ENUM/SET
   DEFAULT) are stored without trailing spaces, so `ENUM(' ', 'b ')` has the
