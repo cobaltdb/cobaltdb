@@ -64,6 +64,7 @@ func TestMySQLErrorMessages(t *testing.T) {
 		{"SELECT * FROM missing_table", 1146, "Table 'shop.missing_table' doesn't exist"},
 		{"INSERT INTO t2 (a) VALUES (1, 2)", 1136, "Column count doesn't match value count at row 1"},
 		{"INSERT INTO t2 (a) VALUES (1), (1, 2)", 1136, "Column count doesn't match value count at row 2"},
+		{"UPDATE (SELECT 1 AS a) AS d SET a = 5", 1288, "The target table d of the UPDATE is not updatable"},
 	} {
 		_, err := db.ExecContext(ctx, c.sql)
 		var me *mysql.MySQLError

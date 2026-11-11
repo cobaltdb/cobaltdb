@@ -214,6 +214,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1353
 	case has("doesn't match value count at row"): // the parser's, before 1064
 		return 1136
+	case has("of the update is not updatable", "of the delete is not updatable"): // the parser's too
+		return 1288
 	case has("parse error", "syntax error"):
 		return 1064
 	case has("division by zero", "division by 0"):
@@ -412,6 +414,10 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 	switch code {
 	case 1109:
 		if i := strings.Index(msg, "Unknown table '"); i > 0 {
+			return msg[i:] // without the parser's "parse error: " prefix
+		}
+	case 1288:
+		if i := strings.Index(msg, "The target table "); i > 0 {
 			return msg[i:] // without the parser's "parse error: " prefix
 		}
 	case 1072:

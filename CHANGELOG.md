@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- UPDATE and DELETE writing to a derived table fail with MySQL's 1288
+  "The target table x of the UPDATE is not updatable" (an UPDATE of a
+  derived table alone, SET of a joined derived table's column, a DELETE
+  target naming one); they failed as parse errors or unknown tables.
 - A parenthesized join may start with a derived table, as in MySQL:
   `FROM ((SELECT * FROM t1) AS a JOIN t2 ON ...)` failed to parse, and a
   derived table inside a parenthesized join that is not first in FROM

@@ -1635,6 +1635,9 @@ func (p *Parser) parseUpdate() (*UpdateStmt, error) {
 		return nil, err
 	}
 	stmt.Set = setClauses
+	if err := checkUpdateSetTargets(stmt); err != nil {
+		return nil, err
+	}
 
 	if p.match(TokenFrom) {
 		if err := p.parseUpdateFromJoin(stmt); err != nil {
@@ -1787,6 +1790,22 @@ func (p *Parser) parseSetTargetColumn() (string, error) {
 	return colName, nil
 }
 
+// checkUpdateSetTargets refuses SET of a derived table's column in a
+// multi-table UPDATE (MySQL's 1288); it failed later as an unknown table.
+func checkUpdateSetTargets(stmt *UpdateStmt) error {
+	for _, set := range stmt.Set {
+		if set.Table == "" {
+			continue
+		}
+		for _, j := range stmt.Joins {
+			if ref := j.Table; ref != nil && (ref.Subquery != nil || ref.SubqueryStmt != nil) && strings.EqualFold(ref.Alias, set.Table) {
+				return fmt.Errorf("The target table %s of the UPDATE is not updatable", ref.Alias) //nolint:staticcheck // MySQL's message (1288)
+			}
+		}
+	}
+	return nil
+}
+
 // promoteUpdateTarget handles a multi-table UPDATE whose first table is
 // a derived table (`UPDATE (SELECT ...) AS x, t SET t.c = x.a ...`, or
 // `... x [LEFT] JOIN t ON ...`): the first base table becomes the
@@ -1804,7 +1823,7 @@ func promoteUpdateTarget(stmt *UpdateStmt, derived *TableRef) (Expression, error
 		}
 	}
 	if target < 0 {
-		return nil, fmt.Errorf("expected UPDATE target table")
+		return nil, fmt.Errorf("The target table %s of the UPDATE is not updatable", derived.Alias) //nolint:staticcheck // MySQL's message (1288)
 	}
 	var cond Expression
 	for i, j := range stmt.Joins[:target+1] {
@@ -2106,6 +2125,9 @@ func (p *Parser) parseMySQLTargetedDelete(stmt *DeleteStmt, from TokenType) (*De
 			found := strings.EqualFold(fromTable.Alias, t) || (fromTable.Alias == "" && strings.EqualFold(fromTable.Name, t))
 			for _, ref := range stmt.Using {
 				if ref != nil && (strings.EqualFold(ref.Alias, t) || (ref.Alias == "" && strings.EqualFold(ref.Name, t))) {
+					if ref.Subquery != nil || ref.SubqueryStmt != nil {
+						return fmt.Errorf("The target table %s of the DELETE is not updatable", ref.Alias) //nolint:staticcheck // MySQL's message (1288)
+					}
 					found = true
 				}
 			}
