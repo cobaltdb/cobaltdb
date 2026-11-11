@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- MySQL error codes for view DDL: CREATE INDEX on a view is 1347
+  "'db.v' is not BASE TABLE" (was 1146), a view with two columns of one
+  name is 1060 (was 1105), and CREATE VIEW ... SELECT ... INTO @v is
+  refused with 1350 (it was accepted).
 - Multi-table UPDATE and DELETE may write through single-table views, as
   in MySQL (`UPDATE t2, v1 SET v1.a = ... WHERE t2.x = v1.a`, `DELETE v1
   FROM t2, v1 WHERE ...`): the view's rows are joined as the view shows

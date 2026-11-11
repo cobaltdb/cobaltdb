@@ -749,6 +749,11 @@ func (db *DB) executeDropCollection(ctx context.Context, stmt *query.DropCollect
 
 // executeCreateIndex executes CREATE INDEX
 func (db *DB) executeCreateIndex(ctx context.Context, stmt *query.CreateIndexStmt) (Result, error) {
+	if _, isTable := db.catalog.ColumnExists(stmt.Table, ""); !isTable && stmt.Table != "" {
+		if v, err := db.catalog.GetView(stmt.Table); err == nil && v != nil {
+			return Result{}, fmt.Errorf("'%s' is not BASE TABLE", stmt.Table) //nolint:staticcheck // MySQL's message (1347)
+		}
+	}
 	if stmt.Table != "" && !stmt.Hidden {
 		if stmt.IfNotExists {
 			if names, implicit := db.tableKeyNames(stmt.Table); names[strings.ToLower(stmt.Index)] != "" && !implicit[strings.ToLower(stmt.Index)] {
@@ -798,6 +803,9 @@ func viewDuplicateColumn(stmt *query.CreateViewStmt) string {
 }
 
 func (db *DB) executeCreateView(ctx context.Context, stmt *query.CreateViewStmt) (Result, error) {
+	if stmt.Query != nil && len(stmt.Query.Into) > 0 {
+		return Result{}, fmt.Errorf("View's SELECT contains a 'INTO' clause") //nolint:staticcheck // MySQL's message (1350)
+	}
 	if dup := viewDuplicateColumn(stmt); dup != "" {
 		return Result{}, fmt.Errorf("Duplicate column name '%s'", dup) //nolint:staticcheck // MySQL's message (1060)
 	}

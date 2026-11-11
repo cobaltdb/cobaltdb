@@ -69,6 +69,10 @@ func TestMySQLErrorMessages(t *testing.T) {
 		{"DROP VIEW nov", 1051, "Unknown table 'shop.nov'"},
 		{"CREATE TEMPORARY TABLE tmp1 (a INT)", 0, ""},
 		{"CREATE VIEW vt AS SELECT a FROM tmp1", 1352, "View's SELECT refers to a temporary table 'tmp1'"},
+		{"CREATE VIEW vt AS SELECT a, e FROM t2", 0, ""},
+		{"CREATE INDEX ix_vt ON vt (a)", 1347, "'shop.vt' is not BASE TABLE"},
+		{"CREATE VIEW vd (a, a) AS SELECT 1, 2", 1060, "Duplicate column name 'a'"},
+		{"CREATE VIEW vi AS SELECT 5 INTO @w", 1350, "View's SELECT contains a 'INTO' clause"},
 	} {
 		_, err := db.ExecContext(ctx, c.sql)
 		if c.code == 0 { // setup
