@@ -884,6 +884,13 @@ func (db *DB) resolveDMLOrderLimit(ctx context.Context, stmt query.Statement, ar
 	}
 	switch s := stmt.(type) {
 	case *query.UpdateStmt:
+		if s.From == nil && len(s.Joins) == 0 {
+			if err := db.checkDMLWhere(s.Table, s.Alias, s.Where); err != nil {
+				return nil, err
+			}
+		} else if err := checkWhereAggregates(s.Where); err != nil {
+			return nil, err
+		}
 		if s.Limit == nil {
 			if s.From == nil && len(s.Joins) == 0 {
 				if err := db.checkDMLOrderBy(s.Table, s.Alias, s.OrderBy); err != nil {
@@ -901,6 +908,13 @@ func (db *DB) resolveDMLOrderLimit(ctx context.Context, stmt query.Statement, ar
 		cp.Where, cp.Limit = where, nil
 		return &cp, nil
 	case *query.DeleteStmt:
+		if len(s.Using) == 0 && len(s.Joins) == 0 {
+			if err := db.checkDMLWhere(s.Table, s.Alias, s.Where); err != nil {
+				return nil, err
+			}
+		} else if err := checkWhereAggregates(s.Where); err != nil {
+			return nil, err
+		}
 		if s.Limit == nil {
 			if len(s.Using) == 0 && len(s.Joins) == 0 {
 				if err := db.checkDMLOrderBy(s.Table, s.Alias, s.OrderBy); err != nil {

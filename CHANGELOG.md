@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A single-table UPDATE or DELETE whose WHERE names a column its table does
+  not have, or qualifies a column by another table (or by the table's name
+  when it has an alias), fails with MySQL's 1054 "Unknown column 'x' in
+  'where clause'" before any row is read. The name was only noticed when a
+  row reached it, so `DELETE FROM t WHERE typo = 1` on an empty table, or
+  one whose other conditions ruled every row out first, succeeded. An
+  aggregate in the WHERE of a SELECT, UPDATE or DELETE (outside a
+  subquery) fails with 1111 "Invalid use of group function" instead of
+  unrelated errors.
 - DELETE with ORDER BY deletes its rows in that order, as MySQL does, so
   `DELETE FROM tree ORDER BY id DESC` (children before the parents a
   self-referencing foreign key points to) works instead of failing with a
