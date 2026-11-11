@@ -382,7 +382,7 @@ var (
 // '2024-05-06T07:08:09'): canonical text compares as it is, and other
 // strings are not looked at further.
 func looseTemporalText(s string) bool {
-	if s == "" || s[0] < '0' || s[0] > '9' || temporalDateShape.MatchString(s) {
+	if s == "" || s[0] < '0' || s[0] > '9' || canonicalDateText(s) {
 		return false
 	}
 	if strings.ContainsAny(s, "-/:.T") {
@@ -398,6 +398,30 @@ func looseTemporalText(s string) bool {
 		return true
 	}
 	return false
+}
+
+// canonicalDateText reports whether s is 'YYYY-MM-DD' or 'YYYY-MM-DD
+// hh:mm:ss[.frac]' (temporalDateShape), checked byte by byte: it runs for
+// every comparison of a string with a column.
+func canonicalDateText(s string) bool {
+	digits := func(from, to int) bool {
+		for i := from; i < to; i++ {
+			if s[i] < '0' || s[i] > '9' {
+				return false
+			}
+		}
+		return true
+	}
+	if len(s) < 10 || !digits(0, 4) || s[4] != '-' || !digits(5, 7) || s[7] != '-' || !digits(8, 10) {
+		return false
+	}
+	if len(s) == 10 {
+		return true
+	}
+	if len(s) < 19 || s[10] != ' ' || !digits(11, 13) || s[13] != ':' || !digits(14, 16) || s[16] != ':' || !digits(17, 19) {
+		return false
+	}
+	return len(s) == 19 || (len(s) > 20 && s[19] == '.' && digits(20, len(s)))
 }
 
 // canonicalTemporalText converts s, compared with a DATE, DATETIME or

@@ -64,3 +64,22 @@ func TestTemporalCastToNumber(t *testing.T) {
 		{"string", "SELECT CAST('2006-08-10' AS SIGNED)", "2006"},
 	})
 }
+
+// TestCanonicalDateTextShapes pins which strings compare as written with a
+// DATE/DATETIME column (canonical ones) and which are converted first.
+func TestCanonicalDateTextShapes(t *testing.T) {
+	db, err := engine.Open(":memory:", nil)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	ctx := context.Background()
+	mustExec(t, db, ctx, "CREATE TABLE c (d DATETIME(3))")
+	mustExec(t, db, ctx, "INSERT INTO c VALUES ('2024-01-02 03:04:05.500')")
+	runCases(t, db, ctx, []struct{ name, sql, want string }{
+		{"canonical fraction", "SELECT COUNT(*) FROM c WHERE d = '2024-01-02 03:04:05.500'", "1"},
+		{"canonical seconds", "SELECT COUNT(*) FROM c WHERE d > '2024-01-02 03:04:05'", "1"},
+		{"loose fraction", "SELECT COUNT(*) FROM c WHERE d = '2024-1-2 3:4:5.5'", "1"},
+		{"date only", "SELECT COUNT(*) FROM c WHERE d >= '2024-01-02'", "1"},
+	})
+}
