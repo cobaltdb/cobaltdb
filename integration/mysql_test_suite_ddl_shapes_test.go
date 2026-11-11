@@ -55,3 +55,21 @@ func TestMySQLTestSuiteCreateShapes(t *testing.T) {
 		{"sized text and blob", "SELECT COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_NAME = 'bt' ORDER BY ORDINAL_POSITION", "tinyblob;mediumtext;tinytext;mediumblob"},
 	})
 }
+
+// CREATE VIEW ... WITH CHECK OPTION, CHAR(... USING cs) and table value
+// constructors in ANY/ALL failed to parse (mysql-test/t/update, func_str,
+// type_decimal).
+func TestMySQLTestSuiteParseShapes(t *testing.T) {
+	db, ctx := p2db(t)
+	defer func() { _ = db.Close() }()
+	mustExec(t, db, ctx, "CREATE TABLE t2 (f2 INT)")
+	mustExec(t, db, ctx, "INSERT INTO t2 VALUES (100), (500)")
+	mustExec(t, db, ctx, "CREATE VIEW v2 AS SELECT * FROM t2 WHERE f2 < 400 WITH CHECK OPTION")
+	mustExec(t, db, ctx, "CREATE VIEW v3 AS SELECT * FROM t2 WITH CASCADED CHECK OPTION")
+	mustExec(t, db, ctx, "CREATE VIEW v4 AS SELECT * FROM t2 WITH LOCAL CHECK OPTION")
+	runCases(t, db, ctx, []struct{ name, sql, want string }{
+		{"check option view", "SELECT f2 FROM v2", "100"},
+		{"char using", "SELECT HEX(CHAR(77, 78 USING utf8mb4)), CHAR(65 USING ascii)", "4D4E|A"},
+		{"values in all", "SELECT 1 < ALL (VALUES ROW(2), ROW(3)), 5 = ANY (VALUES ROW(5)), 100 = ANY (TABLE t2), 3 > SOME (VALUES ROW(1), ROW(9))", "true|true|true|true"},
+	})
+}

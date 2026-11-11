@@ -414,13 +414,24 @@ func (p *Parser) parseQuantifiedComparison(left Expression, op TokenType) (Expre
 	all := p.current().Type == TokenAll
 	p.advance() // ANY, SOME or ALL
 	p.advance() // (
-	if p.current().Type != TokenSelect {
+	isValues := p.current().Type == TokenValues && p.peek().Type == TokenRow
+	isTable := p.current().Type == TokenTable
+	if p.current().Type != TokenSelect && !isValues && !isTable {
 		return nil, fmt.Errorf("expected SELECT after %s (", map[bool]string{true: "ALL", false: "ANY"}[all])
 	}
 	if _, ok := left.(*RowExpr); ok {
 		return nil, fmt.Errorf("row values are not supported with ANY/ALL")
 	}
-	subquery, err := p.parseSubquerySelect()
+	var subquery *SelectStmt
+	var err error
+	switch {
+	case isValues: // x < ALL (VALUES ROW(2), ROW(3))
+		subquery, err = p.parseValuesStatement()
+	case isTable: // x = ANY (TABLE t)
+		subquery, err = p.parseTableStatement()
+	default:
+		subquery, err = p.parseSubquerySelect()
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1257,6 +1268,34 @@ func (p *Parser) parseFunctionCall(name string) (Expression, error) {
 	}
 
 	upperName := toUpperFast(name)
+
+	// CHAR(n, ... USING charset): the character set is accepted; text is
+	// UTF-8 whatever it names.
+	if upperName == "CHAR" {
+		var args []Expression
+		for p.current().Type != TokenRParen {
+			arg, err := p.parseExpression()
+			if err != nil {
+				return nil, err
+			}
+			args = append(args, arg)
+			if strings.EqualFold(p.current().Literal, "USING") {
+				p.advance()
+				p.advance() // the character set name
+				break
+			}
+			if !p.match(TokenComma) {
+				break
+			}
+		}
+		if _, err := p.expect(TokenRParen); err != nil {
+			return nil, err
+		}
+		if len(args) == 0 {
+			return nil, fmt.Errorf("CHAR requires at least one argument")
+		}
+		return &FunctionCall{Name: name, Args: args}, nil
+	}
 
 	// ROW(a, b, ...) is the row constructor, as (a, b, ...).
 	if upperName == "ROW" {

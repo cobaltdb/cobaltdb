@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **More syntax parses:** `CREATE VIEW ... WITH [CASCADED | LOCAL] CHECK
+  OPTION` (accepted; views are not updatable here, so there is nothing to
+  check), `CHAR(n, ... USING charset)`, and `VALUES ROW(...)` / `TABLE t`
+  inside `ANY` / `SOME` / `ALL (...)`.
 - **Invalid column DEFAULTs are refused** (MySQL's 1067 "Invalid default
   value for 'c'", in every sql_mode): a literal DEFAULT the column cannot
   hold (`DATE DEFAULT '1962-03-32'`, `INT DEFAULT 'abc'`, `VARCHAR(3)

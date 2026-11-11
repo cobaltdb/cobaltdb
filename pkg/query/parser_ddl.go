@@ -1574,6 +1574,21 @@ func (p *Parser) parseCreateView() (*CreateViewStmt, error) {
 			From:    &TableRef{Name: alias, Alias: alias, SubqueryStmt: setOp},
 		}
 	}
+	// WITH [CASCADED | LOCAL] CHECK OPTION: accepted; views are not
+	// updatable here, so there are no writes through them to check.
+	if p.current().Type == TokenWith {
+		p.advance()
+		if strings.EqualFold(p.current().Literal, "CASCADED") || strings.EqualFold(p.current().Literal, "LOCAL") {
+			p.advance()
+		}
+		if _, err := p.expect(TokenCheck); err != nil {
+			return nil, err
+		}
+		if !strings.EqualFold(p.current().Literal, "OPTION") {
+			return nil, fmt.Errorf("expected OPTION after WITH CHECK, got %s", p.current().Literal)
+		}
+		p.advance()
+	}
 	if len(stmt.Columns) > 0 && len(stmt.Columns) != len(first.Columns) {
 		return nil, fmt.Errorf("view column list has %d columns but query returns %d columns", len(stmt.Columns), len(first.Columns))
 	}
