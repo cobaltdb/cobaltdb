@@ -2098,6 +2098,15 @@ func (e *CastExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		if te, ok := ev.(TemporalCastEvaluator); ok {
 			return te.EvalTemporalCast(e.Operand(val), strings.ToUpper(e.TypeName), e.Length)
 		}
+	case "SIGNED", "UNSIGNED", "INT", "INTEGER", "BIGINT", "DECIMAL", "NUMERIC", "DOUBLE", "FLOAT", "REAL":
+		// A DATE, DATETIME or TIME value cast to a number is its number,
+		// as in arithmetic: CAST(d AS SIGNED) is 20060810, not the
+		// leading 2006 of its text.
+		if te, ok := ev.(TemporalNumberEvaluator); ok {
+			if v, ok := te.TemporalNumber(e.Expr, val); ok {
+				val = v
+			}
+		}
 	}
 	return e.Apply(e.Operand(val), ev.EvalCast)
 }

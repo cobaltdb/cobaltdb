@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- CAST of a DATE, DATETIME or TIME value to a number (SIGNED, UNSIGNED,
+  DECIMAL, ...) gives its number, as in MySQL: `CAST(d AS SIGNED)` is
+  20060810, where it read the leading 2006 of the text.
 - A string compared with a DATE, DATETIME or TIMESTAMP column is read as
   a date when it is written other than canonically (`'2001-2-5'`,
   `'2001/03/10'`, `'20010310010101'`, `'01-04-14'`), as MySQL does, in

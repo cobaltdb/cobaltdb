@@ -44,3 +44,23 @@ func TestTemporalLooseStringComparisons(t *testing.T) {
 		_ = db.Close()
 	}
 }
+
+// TestTemporalCastToNumber pins MySQL's CAST of DATE, DATETIME and TIME
+// values to numbers: their number (20060810), as in arithmetic, where the
+// cast read the leading number of the text (2006).
+func TestTemporalCastToNumber(t *testing.T) {
+	db, err := engine.Open(":memory:", nil)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	ctx := context.Background()
+	mustExec(t, db, ctx, "CREATE TABLE tt (d DATE, dt DATETIME, t TIME)")
+	mustExec(t, db, ctx, "INSERT INTO tt VALUES ('2006-08-10', '2006-08-10 10:11:12', '10:11:12')")
+	runCases(t, db, ctx, []struct{ name, sql, want string }{
+		{"signed", "SELECT CAST(d AS SIGNED), CAST(dt AS UNSIGNED), CAST(t AS SIGNED) FROM tt", "20060810|20060810101112|101112"},
+		{"nested", "SELECT CAST(CAST('2006-08-10' AS DATE) AS SIGNED)", "20060810"},
+		{"function", "SELECT CAST(CURDATE() AS SIGNED) > 20000000", "true"},
+		{"string", "SELECT CAST('2006-08-10' AS SIGNED)", "2006"},
+	})
+}
