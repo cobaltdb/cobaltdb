@@ -174,12 +174,48 @@ func (cat *Catalog) handleCTEResult(stmt *query.SelectStmt, args []interface{}, 
 	return cteResult{cols: cols, rows: rows, err: err}, true
 }
 
+// expandResultStars returns stmt with `*` and `alias.*` select items
+// replaced by the result's columns (a copy when one is replaced): the
+// window path over a derived result or CTE evaluates items one by one,
+// and a star failed with "invalid use of star expression".
+func expandResultStars(stmt *query.SelectStmt, cols []string) *query.SelectStmt {
+	var out []query.Expression
+	for i, col := range stmt.Columns {
+		star, ok := col.(*query.StarExpr)
+		if !ok {
+			if out != nil {
+				out = append(out, col)
+			}
+			continue
+		}
+		if star.Table != "" && stmt.From != nil && !strings.EqualFold(star.Table, stmt.From.Alias) && !strings.EqualFold(star.Table, stmt.From.Name) {
+			if out != nil {
+				out = append(out, col)
+			}
+			continue
+		}
+		if out == nil {
+			out = append(make([]query.Expression, 0, len(stmt.Columns)+len(cols)), stmt.Columns[:i]...)
+		}
+		for _, name := range cols {
+			out = append(out, &query.Identifier{Name: name})
+		}
+	}
+	if out == nil {
+		return stmt
+	}
+	cp := *stmt
+	cp.Columns = out
+	return &cp
+}
+
 func (cat *Catalog) executeCTEWindowQuery(stmt *query.SelectStmt, args []interface{}, cteRes *cteResultSet) ([]string, [][]interface{}, error) {
 	syntheticCols := columnsWithCollations(cteRes.columns, cteRes.collations)
 	syntheticTable := &TableDef{
 		Name:    stmt.From.Name,
 		Columns: syntheticCols,
 	}
+	stmt = expandResultStars(stmt, cteRes.columns)
 
 	selectCols := make([]selectColInfo, len(stmt.Columns))
 	returnColumns := make([]string, len(stmt.Columns))

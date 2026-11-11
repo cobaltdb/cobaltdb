@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `SELECT t.*, SUM(v) OVER (...) FROM (SELECT ...) AS t` (also `*` and
+  CTEs) works: the window path over derived results failed with "invalid
+  use of star expression".
 - Window frame bounds may be placeholders in prepared statements, as in
   MySQL: `ROWS BETWEEN ? PRECEDING AND ? FOLLOWING` takes its offsets from
   the arguments (embedded API, COM_STMT_EXECUTE, SQL EXECUTE ... USING).
