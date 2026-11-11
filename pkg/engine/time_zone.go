@@ -76,7 +76,13 @@ func (db *DB) statementLocation(ctx context.Context) *time.Location {
 
 // bindStatementClock binds the statement clock for ctx's session.
 func (db *DB) bindStatementClock(ctx context.Context) func() {
-	return catalog.BindClock(db.statementLocation(ctx))
+	release := catalog.BindClock(db.statementLocation(ctx))
+	if sess := sessionFrom(ctx); sess != nil {
+		// Trigger bodies read and set the session's @variables.
+		releaseVars := catalog.BindUserVariableStore(sess)
+		return func() { releaseVars(); release() }
+	}
+	return release
 }
 
 // timeZone is the session's SET time_zone value.

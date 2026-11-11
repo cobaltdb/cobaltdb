@@ -200,7 +200,9 @@ func (db *DB) parseForSession(ctx context.Context, sql string, args []interface{
 	if sess != nil && strings.Contains(sql, `"`) && sess.doubleQuotesAreStrings() {
 		opts.DoubleQuotedStrings = true
 	}
-	if sess != nil && query.SessionDependent(sql) && sess.hasVariables() {
+	if sess != nil && query.SessionDependent(sql) && sess.hasVariables() && !query.DefinesStoredProgram(sql) {
+		// A trigger, procedure, function or event body keeps its
+		// @variables: it reads the variables of the session running it.
 		opts.Variables = sess.variable
 	}
 	// A statement assigning user variables (SELECT @n := ...) reads and

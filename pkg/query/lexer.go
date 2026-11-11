@@ -394,6 +394,12 @@ func (l *Lexer) nextToken() Token {
 		// x'4142' / X'4142' and b'0101' (MySQL hexadecimal and bit-value
 		// literals): a string of those bytes. MySQL Connector/J sends BLOB
 		// parameters of client-side prepared statements as x'...'.
+		if (l.ch == 'n' || l.ch == 'N') && l.peekChar() == '\'' {
+			// N'text': a national character string, which is utf8 text
+			// here (.NET and Hibernate clients send nationalized values so).
+			l.readChar()
+			return l.NextToken()
+		}
 		if (l.ch == 'x' || l.ch == 'X' || l.ch == 'b' || l.ch == 'B') && l.peekChar() == '\'' {
 			if lit, ok := l.readBinaryLiteral(); ok {
 				return Token{Type: TokenString, Literal: lit, Line: l.line, Column: l.column, Hex: true}

@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Trigger bodies and session variables; bodies without BEGIN over the
+  MySQL protocol; N'...' strings.** A trigger body now reads and sets the
+  user variables of the session whose statement fires it (`FOR EACH ROW SET
+  @sum = @sum + NEW.amount`), as MySQL does; such SETs failed with
+  "unsupported trigger statement type". A CREATE TRIGGER, PROCEDURE,
+  FUNCTION or EVENT run while the session has user variables keeps `@v` in
+  its body; it used to freeze each `@v` to its value at creation time (until
+  the next restart reloaded the original text). Over the MySQL protocol, a
+  routine or trigger body that is one compound statement without BEGIN
+  (`FOR EACH ROW IF ... END IF`, `WHILE ... END WHILE`, `REPEAT`, `LOOP`,
+  `CASE`) is no longer split at its first semicolon. `N'text'` (a national
+  character string) is a string literal.
+
 - **INSERT column rules.** An INSERT or REPLACE that names a column twice
   (`(a, a)`, `SET a = 1, a = 2`) now fails with 1110 "Column 'a' specified
   twice"; the last value used to win silently. A column name inside a value

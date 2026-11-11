@@ -62,7 +62,7 @@ func (f *triggerFrame) eval(expr query.Expression) (interface{}, error) {
 	if expr == nil {
 		return nil, nil
 	}
-	resolved := f.c.resolveTriggerExpr(expr, f.newRow, f.oldRow, f.columns)
+	resolved := f.c.resolveTriggerExpr(query.BindUserVariablesExpr(expr, boundUserVariables()), f.newRow, f.oldRow, f.columns)
 	return evaluateExpression(f.c, nil, nil, BindRoutineExpression(resolved, f.vars()), nil)
 }
 
@@ -152,19 +152,27 @@ func (f *triggerFrame) run(stmt query.Statement) error {
 		}
 		return nil
 	case *query.SetVarStmt:
-		local := false
+		handled := len(s.Assignments) > 0
 		for _, a := range s.Assignments {
-			if f.find(a.Name) >= 0 {
-				local = true
+			if _, user := userVariableName(a.Name); f.find(a.Name) < 0 && !user {
+				handled = false
 			}
 		}
-		if !local {
+		if !handled {
 			break
 		}
+		store := boundUserVariables()
 		for _, a := range s.Assignments {
 			v, err := f.eval(a.Value)
 			if err != nil {
 				return err
+			}
+			if user, ok := userVariableName(a.Name); ok && f.find(a.Name) < 0 {
+				// SET @v = ...: the session's user variable.
+				if store != nil {
+					store.SetUserVariable(user, v)
+				}
+				continue
 			}
 			if err := f.assign(a.Name, v); err != nil {
 				return err
@@ -236,7 +244,7 @@ func (f *triggerFrame) run(stmt query.Statement) error {
 			return f.selectInto(s)
 		}
 	}
-	resolved := f.c.resolveTriggerRefs(stmt, f.newRow, f.oldRow, f.columns)
+	resolved := f.c.resolveTriggerRefs(query.BindUserVariables(stmt, boundUserVariables()), f.newRow, f.oldRow, f.columns)
 	return f.c.executeTriggerStatement(f.ctx, BindRoutineVariables(resolved, f.vars()))
 }
 

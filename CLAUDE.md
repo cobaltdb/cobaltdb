@@ -1536,7 +1536,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`hasBeforeTrigger`); `runBeforeUpdateTriggers` makes them after the
   trigger, with foreign keys too when it changed the row (UNIQUE only at
   COMMIT). INSERT IGNORE skips rows failing CHECK or FOREIGN KEY
-  (`ignoresViolations`). SIGNAL returns `*catalog.SignalError`, which the
+  (`ignoresViolations`). A body's `SET @v` and `@v` reach the firing session's user variables
+  (`catalog.BindUserVariableStore`, bound with the statement clock;
+  stored program definitions are parsed without `@v` substitution,
+  `query.DefinesStoredProgram`). SIGNAL returns `*catalog.SignalError`, which the
   MySQL protocol sends with its own code and SQLSTATE. `CreateTriggerSQL`
   rejects SET NEW outside BEFORE INSERT/UPDATE (`validateTriggerBody`).
 - **Temporary tables** (`pkg/engine/temp_tables.go`) — in a session,

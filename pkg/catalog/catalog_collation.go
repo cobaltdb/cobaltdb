@@ -537,6 +537,12 @@ func (c *Catalog) DatabaseCollation() string {
 // systemVariable is systemVariableValue with the variables that depend on
 // the catalog's configuration.
 func (c *Catalog) systemVariable(name string) interface{} {
+	if user, ok := userVariableName(name); ok {
+		// A user variable left in a trigger body reads the session's.
+		if store := boundUserVariables(); store != nil {
+			return store.UserVariable(user)
+		}
+	}
 	n := strings.ToLower(strings.TrimLeft(name, "@"))
 	for _, scope := range []string{"session.", "global.", "local."} {
 		n = strings.TrimPrefix(n, scope)

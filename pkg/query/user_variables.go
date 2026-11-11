@@ -230,3 +230,27 @@ func (p *Parser) userVariableExpr(name string) (Expression, error) {
 	}
 	return &UserVarAssign{Name: name[1:], Value: value, Store: p.userVars}, nil
 }
+
+// DefinesStoredProgram reports whether sql is a CREATE (or ALTER EVENT) of
+// a trigger, procedure, function or event. Its body runs later, in the
+// session that fires or calls it, so its @variables must not be replaced
+// by the defining session's values when it is parsed.
+func DefinesStoredProgram(sql string) bool {
+	tokens, err := Tokenize(sql)
+	if err != nil || len(tokens) == 0 {
+		return false
+	}
+	if tokens[0].Type != TokenCreate && !(tokens[0].Type == TokenAlter && len(tokens) > 1 && strings.EqualFold(tokens[1].Literal, "EVENT")) {
+		return false
+	}
+	for i, t := range tokens {
+		if i > 12 || t.Type == TokenLParen {
+			break
+		}
+		switch strings.ToUpper(t.Literal) {
+		case "TRIGGER", "PROCEDURE", "FUNCTION", "EVENT":
+			return true
+		}
+	}
+	return false
+}

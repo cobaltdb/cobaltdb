@@ -9,7 +9,11 @@ import "strings"
 // (--, # and /* */) or the BEGIN ... END body of a CREATE TRIGGER,
 // PROCEDURE, FUNCTION or EVENT (and ALTER EVENT) (nested BEGIN and CASE ... END included; END IF,
 // END LOOP, END WHILE and END REPEAT do not close a block). A
-// transaction's "BEGIN;" still ends at its semicolon.
+// transaction's "BEGIN;" still ends at its semicolon. A body that is one
+// compound statement without BEGIN (FOR EACH ROW IF ... END IF, a
+// procedure's WHILE ... END WHILE; REPEAT, LOOP and CASE likewise) ends at
+// its matching END: IF, WHILE, REPEAT and LOOP are counted where a
+// statement starts, so the IF() function is not.
 func SplitStatements(sql string) []string {
 	var statements []string
 	var current strings.Builder
@@ -18,6 +22,8 @@ func SplitStatements(sql string) []string {
 	blockDepth := 0         // BEGIN/CASE ... END nesting within the body
 	inLineComment := false  // inside a -- or # comment
 	inBlockComment := false // inside a /* */ comment
+	bareKind := ""          // the compound statement a body without BEGIN is
+	bareDepth := 0          // nesting of bareKind statements within it
 
 	isWordByte := func(b byte) bool {
 		return b == '_' || b == '$' || b >= 0x80 || (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
@@ -80,7 +86,25 @@ func SplitStatements(sql string) []string {
 			}
 			word := sql[i:j]
 			current.WriteString(word)
-			switch strings.ToUpper(word) {
+			upperWord := strings.ToUpper(word)
+			if !inCompound && (upperWord == "IF" || upperWord == "WHILE" || upperWord == "REPEAT" ||
+				upperWord == "LOOP" || upperWord == "CASE") && routineHeader(current.String()[:current.Len()-len(word)]) {
+				// A routine body that is one compound statement.
+				inCompound = true
+				if upperWord == "CASE" {
+					blockDepth = 1 // counted like BEGIN ... END below
+				} else {
+					bareKind, bareDepth = upperWord, 1
+				}
+				i = j - 1
+				continue
+			}
+			if inCompound && bareKind != "" && upperWord == bareKind && statementStartBefore(current.String()[:current.Len()-len(word)]) {
+				bareDepth++
+				i = j - 1
+				continue
+			}
+			switch upperWord {
 			case "BEGIN":
 				if inCompound {
 					blockDepth++
@@ -110,10 +134,15 @@ func SplitStatements(sql string) []string {
 					for m < n && isWordByte(sql[m]) {
 						m++
 					}
-					switch strings.ToUpper(sql[k:m]) {
+					switch closing := strings.ToUpper(sql[k:m]); closing {
 					case "IF", "LOOP", "WHILE", "REPEAT":
 						current.WriteString(sql[j:m])
 						i = m - 1
+						if bareKind == closing && blockDepth == 0 {
+							if bareDepth--; bareDepth == 0 {
+								inCompound, bareKind = false, ""
+							}
+						}
 						continue
 					case "CASE":
 						current.WriteString(sql[j:m])
@@ -121,8 +150,10 @@ func SplitStatements(sql string) []string {
 					}
 					blockDepth--
 					if blockDepth <= 0 {
-						inCompound = false
 						blockDepth = 0
+						if bareKind == "" {
+							inCompound = false
+						}
 					}
 				}
 			}
@@ -166,4 +197,42 @@ func skipLeadingComments(s string) string {
 			return s
 		}
 	}
+}
+
+// routineHeader reports whether text (a statement up to a word) is the
+// head of a CREATE TRIGGER, PROCEDURE, FUNCTION or EVENT whose body starts
+// with that word: the word follows the parameter list, a label, FOR EACH
+// ROW, an event's DO or a routine characteristic.
+func routineHeader(text string) bool {
+	up := strings.ToUpper(skipLeadingComments(StripExecutableComments(text)))
+	if !(strings.HasPrefix(up, "CREATE") || strings.HasPrefix(up, "ALTER EVENT")) ||
+		!(strings.Contains(up, "TRIGGER") || strings.Contains(up, "PROCEDURE") || strings.Contains(up, "FUNCTION") || strings.Contains(up, "EVENT")) {
+		return false
+	}
+	t := strings.TrimRight(up, " \t\r\n")
+	if strings.HasSuffix(t, ")") || strings.HasSuffix(t, ":") || strings.HasSuffix(t, "'") {
+		return !strings.Contains(t, " RETURN ") || strings.HasSuffix(t, ":")
+	}
+	for _, w := range []string{" ROW", " DO", " DETERMINISTIC", " SQL", " DATA", " INVOKER", " DEFINER"} {
+		if strings.HasSuffix(t, w) {
+			return true
+		}
+	}
+	return false
+}
+
+// statementStartBefore reports whether a word after text starts a
+// statement of a compound body: it follows a semicolon, a label or a
+// keyword that opens a statement list.
+func statementStartBefore(text string) bool {
+	t := strings.ToUpper(strings.TrimRight(text, " \t\r\n"))
+	if strings.HasSuffix(t, ";") || strings.HasSuffix(t, ":") {
+		return true
+	}
+	for _, w := range []string{" THEN", " ELSE", " DO", " LOOP", " REPEAT", " BEGIN"} {
+		if strings.HasSuffix(t, w) {
+			return true
+		}
+	}
+	return false
 }
