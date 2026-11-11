@@ -40,6 +40,7 @@ func TestMySQLCallSendsEveryResultSet(t *testing.T) {
 		"INSERT INTO t1 VALUES (1, 'a'), (2, 'b')",
 		"CREATE PROCEDURE two() BEGIN SELECT id FROM t1 ORDER BY id; SELECT name, id * 10 FROM t1 WHERE id = 2; END",
 		"CREATE PROCEDURE one() SELECT COUNT(*) FROM t1",
+		"CREATE PROCEDURE twop(x INT) BEGIN SELECT id FROM t1 WHERE id >= x; SELECT COUNT(*) FROM t1; END",
 	} {
 		if _, err := db.ExecContext(ctx, s); err != nil {
 			t.Fatalf("%s: %v", s, err)
@@ -80,6 +81,31 @@ func TestMySQLCallSendsEveryResultSet(t *testing.T) {
 	_ = rows.Close()
 	if got, want := fmt.Sprint(sets), "[1:1,2, 2:b,20,]"; got != want {
 		t.Fatalf("result sets = %s, want %s", got, want)
+	}
+	// With an argument the driver prepares the CALL: binary result sets.
+	prows, err := db.QueryContext(ctx, "CALL twop(?)", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []int64
+	for {
+		for prows.Next() {
+			var v int64
+			if err := prows.Scan(&v); err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, v)
+		}
+		if !prows.NextResultSet() {
+			break
+		}
+	}
+	if err := prows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	_ = prows.Close()
+	if fmt.Sprint(got) != "[2 2]" {
+		t.Fatalf("prepared CALL result sets = %v, want [2 2]", got)
 	}
 	var n int
 	if err := db.QueryRowContext(ctx, "CALL one()").Scan(&n); err != nil || n != 2 {

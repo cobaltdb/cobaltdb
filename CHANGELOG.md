@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A prepared CALL (COM_STMT_EXECUTE) sends every result set of the
+  procedure too; binary result sets continue the command's packet
+  sequence instead of restarting at 1.
 - A CALL of a procedure that runs several SELECTs returns every result
   set, as in MySQL: over the MySQL protocol each is sent with
   SERVER_MORE_RESULTS_EXISTS and the CALL ends with an OK packet; the

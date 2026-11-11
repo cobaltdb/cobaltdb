@@ -1596,7 +1596,7 @@ func (c *MySQLClient) handleQuery(sql string) error {
 	if err == nil {
 		defer rows.Close()
 		if rows.FromCall() && len(rows.Columns()) > 0 && c.capabilities&mysqlClientMultiResults != 0 {
-			return c.sendCallResults(rows)
+			return c.sendCallResults(rows, c.sendResultSetFromRows)
 		}
 		return c.sendResultSetFromRows(rows)
 	}
@@ -1676,15 +1676,16 @@ func isReadStatement(sql string) bool {
 
 // sendCallResults sends the result sets of a CALL as MySQL does: every
 // SELECT the procedure ran, each with SERVER_MORE_RESULTS_EXISTS, then
-// the OK packet that ends the CALL. Only the last SELECT was sent.
-func (c *MySQLClient) sendCallResults(rows *engine.Rows) error {
+// the OK packet that ends the CALL (send is the text or binary result
+// writer). Only the last SELECT was sent.
+func (c *MySQLClient) sendCallResults(rows *engine.Rows, send func(*engine.Rows) error) error {
 	prev := c.moreResults
 	c.moreResults = true
 	for r := rows; r != nil; r = r.NextResultSet() {
 		if len(r.Columns()) == 0 {
 			continue
 		}
-		if err := c.sendResultSetFromRows(r); err != nil {
+		if err := send(r); err != nil {
 			c.moreResults = prev
 			return err
 		}
@@ -2901,6 +2902,9 @@ func (c *MySQLClient) handleStmtExecute(data []byte) error {
 			return c.openStmtCursor(stmt, rows)
 		}
 		defer rows.Close()
+		if rows.FromCall() && len(rows.Columns()) > 0 && c.capabilities&mysqlClientMultiResults != 0 {
+			return c.sendCallResults(rows, c.sendBinaryResultSetFromRows)
+		}
 		return c.sendBinaryResultSetFromRows(rows)
 	}
 	// A read that failed reports its own error, as on the text path: the
@@ -3004,9 +3008,11 @@ func (c *MySQLClient) sendBinaryResultSetFromRows(rows *engine.Rows) error {
 		if err := c.writePacket(c.buildBinaryRowPacket(row, colTypes), seq); err != nil {
 			return err
 		}
+		c.sequence = seq
 		seq++
 	}
 
+	c.sequence = seq
 	return c.sendEOFPacketWithStatus(seq, c.statusFlags())
 }
 
@@ -3029,7 +3035,9 @@ func (c *MySQLClient) sendBinaryResultSetMetadataOnly(defs []mysqlColumnDefiniti
 }
 
 func (c *MySQLClient) sendBinaryResultSetMetadata(defs []mysqlColumnDefinition, status uint16) (byte, error) {
-	seq := byte(1)
+	// Continue the command's packet sequence: a CALL sends several result
+	// sets in one response (it restarted at 1, "commands out of sync").
+	seq := c.sequence + 1
 	countPkt := appendLenEncInt(nil, uint64(len(defs)))
 	if err := c.writePacket(countPkt, seq); err != nil {
 		return 0, err
