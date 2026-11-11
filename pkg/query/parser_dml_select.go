@@ -1605,9 +1605,7 @@ func (p *Parser) parseUpdate() (*UpdateStmt, error) {
 	if err != nil {
 		return nil, err
 	}
-	if tableRef.Name == "" || tableRef.Subquery != nil || tableRef.SubqueryStmt != nil {
-		return nil, fmt.Errorf("expected UPDATE target table")
-	}
+	derivedFirst := tableRef.Name == "" || tableRef.Subquery != nil || tableRef.SubqueryStmt != nil
 	stmt.Table = tableRef.Name
 	stmt.Alias = tableRef.Alias
 
@@ -1618,6 +1616,12 @@ func (p *Parser) parseUpdate() (*UpdateStmt, error) {
 	}
 	if p.current().Type == TokenComma {
 		if err := p.parseUpdateCommaJoins(stmt); err != nil {
+			return nil, err
+		}
+	}
+	var joinConds Expression
+	if derivedFirst {
+		if joinConds, err = promoteUpdateTarget(stmt, tableRef); err != nil {
 			return nil, err
 		}
 	}
@@ -1644,6 +1648,13 @@ func (p *Parser) parseUpdate() (*UpdateStmt, error) {
 			return nil, err
 		}
 		stmt.Where = where
+	}
+	if joinConds != nil {
+		if stmt.Where == nil {
+			stmt.Where = joinConds
+		} else {
+			stmt.Where = &BinaryExpr{Left: joinConds, Operator: TokenAnd, Right: stmt.Where}
+		}
 	}
 	if stmt.From == nil && len(stmt.Joins) == 0 {
 		var err error
@@ -1774,6 +1785,57 @@ func (p *Parser) parseSetTargetColumn() (string, error) {
 		p.advance()
 	}
 	return colName, nil
+}
+
+// promoteUpdateTarget handles a multi-table UPDATE whose first table is
+// a derived table (`UPDATE (SELECT ...) AS x, t SET t.c = x.a ...`, or
+// `... x [LEFT] JOIN t ON ...`): the first base table becomes the
+// statement's table, cross joined with the derived table and the tables
+// before it, whose ON conditions are returned to be ANDed into the WHERE;
+// the joins after it stay as they are. That reorders only inner and comma
+// joins, plus a LEFT JOIN of the target itself: an UPDATE changes only
+// target rows the join matched, as an inner join finds them.
+func promoteUpdateTarget(stmt *UpdateStmt, derived *TableRef) (Expression, error) {
+	target := -1
+	for i, j := range stmt.Joins {
+		if j.Table != nil && j.Table.Name != "" && j.Table.Subquery == nil && j.Table.SubqueryStmt == nil && j.Table.JoinGroup == nil {
+			target = i
+			break
+		}
+	}
+	if target < 0 {
+		return nil, fmt.Errorf("expected UPDATE target table")
+	}
+	var cond Expression
+	for i, j := range stmt.Joins[:target+1] {
+		switch j.Type {
+		case TokenJoin, TokenInner, TokenCross:
+		case TokenLeft:
+			if i != target {
+				return nil, fmt.Errorf("expected UPDATE target table")
+			}
+		default:
+			return nil, fmt.Errorf("expected UPDATE target table")
+		}
+		if j.Natural || len(j.Using) > 0 {
+			return nil, fmt.Errorf("expected UPDATE target table")
+		}
+		if j.Condition != nil {
+			if cond == nil {
+				cond = j.Condition
+			} else {
+				cond = &BinaryExpr{Left: cond, Operator: TokenAnd, Right: j.Condition}
+			}
+		}
+	}
+	t := stmt.Joins[target].Table
+	joins := []*JoinClause{{Type: TokenCross, Table: derived, Comma: true}}
+	for _, j := range stmt.Joins[:target] {
+		joins = append(joins, &JoinClause{Type: TokenCross, Table: j.Table, Comma: true})
+	}
+	joins = append(joins, stmt.Joins[target+1:]...)
+	stmt.Table, stmt.Alias, stmt.Joins = t.Name, t.Alias, joins
+	return cond, nil
 }
 
 func (p *Parser) parseUpdateJoins(stmt *UpdateStmt) error {

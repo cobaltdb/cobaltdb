@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A multi-table UPDATE may start with a derived table, as in MySQL:
+  `UPDATE (SELECT k, SUM(a) AS a FROM src GROUP BY k) x, t SET t.c = x.a
+  WHERE t.id = x.k` and `... x [LEFT] JOIN t ON ... SET ...` update t
+  (the first base table). The parser refused them.
 - UPDATE IGNORE leaves rows whose new values fail a CHECK constraint
   (3819) and changes the others, as MySQL does; the whole statement
   failed. INSERT IGNORE ... ON DUPLICATE KEY UPDATE skips a row whose
