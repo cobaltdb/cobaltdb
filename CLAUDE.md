@@ -1066,8 +1066,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   views (`Catalog.ViewIsTemptable`, from the stored text) and views with
   joins/grouping/aggregates/DISTINCT/LIMIT are 1288;
   `information_schema.VIEWS.IS_UPDATABLE` uses `viewUpdatableLocked`. WITH
-  CHECK OPTION is not enforced; multi-table DML through views is not
-  rewritten. A view with an INSTEAD OF trigger for the statement's event
+  CHECK OPTION (`Catalog.ViewHasCheckOption`, from the stored text) is
+  checked before the write: INSERT rows by substituting their values and
+  defaults into the composed WHERE, UPDATE by probing for a matched row
+  that fails it after SET (`checkViewInsert`, `checkViewUpdate`; 1369).
+  Multi-table DML through views is not rewritten. A view with an INSTEAD OF trigger for the statement's event
   keeps the trigger path (`Catalog.HasInsteadOfTrigger`).
 - **View cycles** — CREATE [OR REPLACE] VIEW refuses a definition that
   reads the view itself, directly or through other views

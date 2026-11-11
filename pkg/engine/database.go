@@ -557,7 +557,7 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 
 	// A write through an updatable view runs against its base table
 	// (updatable_views.go).
-	if stmt, err = db.rewriteViewDML(stmt); err != nil {
+	if stmt, err = db.rewriteViewDML(ctx, stmt, args); err != nil {
 		return Result{}, err
 	}
 

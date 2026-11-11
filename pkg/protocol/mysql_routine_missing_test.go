@@ -46,3 +46,16 @@ func TestStatementErrorTexts(t *testing.T) {
 		}
 	}
 }
+
+// TestCheckOptionErrorText pins MySQL's 1369 text: the view qualified by
+// the database.
+func TestCheckOptionErrorText(t *testing.T) {
+	msg := "CHECK OPTION failed 'v1'"
+	code := mysqlErrorCode(errors.New(msg))
+	if code != 1369 {
+		t.Fatalf("code %d", code)
+	}
+	if got := mysqlStandardMessage(code, msg, "db"); got != "CHECK OPTION failed 'db.v1'" {
+		t.Errorf("%q", got)
+	}
+}

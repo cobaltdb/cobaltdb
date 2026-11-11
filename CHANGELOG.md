@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **WITH CHECK OPTION is enforced.** A row written through a view created
+  WITH [CASCADED | LOCAL] CHECK OPTION (INSERT, INSERT ... SELECT, UPDATE)
+  must be one the view shows, counting the WHERE of every view under it, or
+  the statement fails with MySQL's 1369 "CHECK OPTION failed 'db.v'" and
+  writes nothing. The option used to be accepted and ignored. LOCAL is
+  checked like CASCADED, and a refused INSERT does not consume an
+  AUTO_INCREMENT value (MySQL's does).
+
 - **`sql_select_limit` is honored.** With `SET sql_select_limit = n`
   (`mysql --safe-updates` sets 1000), a top-level SELECT or set operation
   without its own LIMIT returns at most n rows, as in MySQL; subqueries,

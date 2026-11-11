@@ -224,6 +224,18 @@ func (c *Catalog) viewUpdatableLocked(name string, depth int) bool {
 // viewTemptableRe finds ALGORITHM = TEMPTABLE in a view's CREATE text.
 var viewTemptableRe = regexp.MustCompile(`(?i)\bALGORITHM\s*=\s*TEMPTABLE\b`)
 
+// viewCheckOptionRe finds WITH [CASCADED | LOCAL] CHECK OPTION ending a
+// view's CREATE text.
+var viewCheckOptionRe = regexp.MustCompile(`(?is)\bWITH\s+(?:CASCADED\s+|LOCAL\s+)?CHECK\s+OPTION\s*;?\s*$`)
+
+// ViewHasCheckOption reports whether view name was created WITH CHECK
+// OPTION: rows written through it must satisfy its WHERE.
+func (c *Catalog) ViewHasCheckOption(name string) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return viewCheckOptionRe.MatchString(c.viewSQL[name])
+}
+
 // ViewIsTemptable reports whether view name was created with ALGORITHM =
 // TEMPTABLE, which MySQL never writes through.
 func (c *Catalog) ViewIsTemptable(name string) bool {

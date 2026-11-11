@@ -43,6 +43,7 @@ var mysqlSQLStates = map[uint16]string{
 	1110: "42000", // ER_FIELD_SPECIFIED_TWICE
 	1348: "HY000", // ER_NONUPDATEABLE_COLUMN
 	1471: "HY000", // ER_NON_INSERTABLE_TABLE
+	1369: "HY000", // ER_VIEW_CHECK_FAILED
 	1288: "HY000", // ER_NON_UPDATABLE_TABLE
 	1138: "22004", // ER_INVALID_USE_OF_NULL
 	1242: "21000", // ER_SUBQUERY_NO_1_ROW
@@ -217,6 +218,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1348
 	case has("is not insertable-into"):
 		return 1471
+	case has("check option failed"):
+		return 1369
 	case has("of the update is not updatable", "of the delete is not updatable", "of the insert is not updatable"):
 		return 1288
 	case has("invalid use of null value"):
@@ -405,6 +408,10 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 	case 1060:
 		if m := duplicateColumn.FindStringSubmatch(msg); m != nil {
 			return "Duplicate column name '" + m[1] + "'"
+		}
+	case 1369:
+		if name, ok := strings.CutPrefix(msg, "CHECK OPTION failed '"); ok && !strings.Contains(name, ".") {
+			return "CHECK OPTION failed '" + db + "." + name // the view, qualified by the database
 		}
 	case 1242:
 		return "Subquery returns more than 1 row"

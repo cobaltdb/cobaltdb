@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"fmt"
 	"reflect"
 	"strings"
@@ -30,6 +31,11 @@ type viewTarget struct {
 	columns map[string]string
 	exprs   map[string]query.Expression
 	order   []string // the view's columns in order
+	// check is the condition rows written through the view must satisfy
+	// (the WHERE of every view in the chain), when one of them was
+	// created WITH CHECK OPTION; view names that view.
+	check query.Expression
+	view  string
 }
 
 // resolveViewTarget follows a chain of updatable views from name to its
@@ -55,9 +61,17 @@ func (db *DB) resolveViewTarget(name, verb string) (*viewTarget, bool, error) {
 		if err != nil {
 			return nil, true, err
 		}
+		checked := db.catalog.ViewHasCheckOption(name)
 		if target == nil {
 			target = step
+			target.view = name
+			if checked {
+				target.check = &query.BooleanLiteral{Value: true}
+			}
 		} else {
+			if checked && target.check == nil {
+				target.check = &query.BooleanLiteral{Value: true}
+			}
 			// The outer view's columns read this view's columns; a star
 			// of the outer view stands for the inner view's columns.
 			innerName := target.table
@@ -82,6 +96,10 @@ func (db *DB) resolveViewTarget(name, verb string) (*viewTarget, bool, error) {
 			target.table, target.alias = step.table, step.alias
 		}
 		if _, err := db.catalog.GetTable(target.table); err == nil {
+			if target.check != nil {
+				// CASCADED, as MySQL's default: every view's WHERE counts.
+				target.check = target.where
+			}
 			if len(target.order) == 0 || (len(target.order) == 1 && target.order[0] == "*") {
 				def, _ := db.catalog.GetTable(target.table)
 				target.order = target.order[:0]
@@ -172,7 +190,7 @@ func (t *viewTarget) baseColumn(col string) (string, bool) {
 
 // rewriteViewDML returns stmt with a view target replaced by its base
 // table, or stmt itself when it writes a table.
-func (db *DB) rewriteViewDML(stmt query.Statement) (query.Statement, error) {
+func (db *DB) rewriteViewDML(ctx context.Context, stmt query.Statement, args []interface{}) (query.Statement, error) {
 	switch s := stmt.(type) {
 	case *query.InsertStmt:
 		if db.catalog.HasInsteadOfTrigger(s.Table, "INSERT") {
@@ -182,7 +200,11 @@ func (db *DB) rewriteViewDML(stmt query.Statement) (query.Statement, error) {
 		if err != nil || !isView {
 			return stmt, err
 		}
-		return db.viewInsert(s, t)
+		out, err := db.viewInsert(s, t)
+		if err != nil || t.check == nil {
+			return out, err
+		}
+		return db.checkViewInsert(ctx, out.(*query.InsertStmt), t, args)
 	case *query.UpdateStmt:
 		if s.From != nil || len(s.Joins) > 0 {
 			return stmt, nil
@@ -194,7 +216,11 @@ func (db *DB) rewriteViewDML(stmt query.Statement) (query.Statement, error) {
 		if err != nil || !isView {
 			return stmt, err
 		}
-		return viewUpdate(s, t)
+		out, err := viewUpdate(s, t)
+		if err != nil || t.check == nil {
+			return out, err
+		}
+		return out, db.checkViewUpdate(ctx, out.(*query.UpdateStmt), t, args)
 	case *query.DeleteStmt:
 		if len(s.Using) > 0 || len(s.Joins) > 0 || len(s.ExtraTargets) > 0 || s.Truncate {
 			return stmt, nil
@@ -382,4 +408,174 @@ func hasAggregateCall(e query.Expression) bool {
 		return false
 	})
 	return found
+}
+
+// errCheckOption is MySQL's 1369 for a row a WITH CHECK OPTION view would
+// not show.
+func errCheckOption(view string) error {
+	return fmt.Errorf("CHECK OPTION failed '%s'", view) //nolint:staticcheck // MySQL's message (1369)
+}
+
+// checkViewInsert refuses an INSERT through a WITH CHECK OPTION view whose
+// rows the view would not show; INSERT ... SELECT is materialized first.
+func (db *DB) checkViewInsert(ctx context.Context, s *query.InsertStmt, t *viewTarget, args []interface{}) (query.Statement, error) {
+	def, err := db.catalog.GetTable(t.table)
+	if err != nil {
+		return s, nil //nolint:nilerr // the INSERT reports the missing table
+	}
+	if s.Select != nil {
+		rows, err := db.query(ctx, "", s.Select, args)
+		if err != nil {
+			return nil, err
+		}
+		var values [][]query.Expression
+		for rows.Next() {
+			vals := make([]interface{}, len(rows.Columns()))
+			ptrs := make([]interface{}, len(vals))
+			for i := range vals {
+				ptrs[i] = &vals[i]
+			}
+			if err := rows.Scan(ptrs...); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			row := make([]query.Expression, len(vals))
+			for i, v := range vals {
+				row[i] = valueToLiteralExpr(v)
+			}
+			values = append(values, row)
+		}
+		_ = rows.Close()
+		cp := *s
+		cp.Select, cp.Values = nil, values
+		s = &cp
+		if len(values) == 0 {
+			return s, nil
+		}
+	}
+	for _, row := range s.Values {
+		known := map[string]query.Expression{}
+		for i, col := range s.Columns {
+			if i < len(row) {
+				known[strings.ToLower(col)] = row[i]
+			}
+		}
+		if len(s.Columns) == 0 {
+			for i, c := range def.Columns {
+				if i < len(row) {
+					known[strings.ToLower(c.Name)] = row[i]
+				}
+			}
+		}
+		for _, c := range def.Columns {
+			lc := strings.ToLower(c.Name)
+			if e, ok := known[lc]; ok {
+				if _, isDefault := e.(*query.DefaultExpr); !isDefault {
+					continue
+				}
+			}
+			known[lc] = columnDefaultExpr(c.Default)
+		}
+		ok, err := db.conditionHolds(ctx, substituteColumns(t.check, known, t.alias, t.table), args)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, errCheckOption(t.view)
+		}
+	}
+	return s, nil
+}
+
+// checkViewUpdate refuses an UPDATE through a WITH CHECK OPTION view that
+// would leave a row the view no longer shows: no row the UPDATE matches
+// may fail the view's condition once SET is applied (assignments in order,
+// each reading the ones before it).
+func (db *DB) checkViewUpdate(ctx context.Context, s *query.UpdateStmt, t *viewTarget, args []interface{}) error {
+	after := t.check
+	for i := len(s.Set) - 1; i >= 0; i-- {
+		set := s.Set[i]
+		after = substituteColumns(after, map[string]query.Expression{strings.ToLower(set.Column): set.Value}, t.alias, t.table)
+	}
+	from := &query.TableRef{Name: t.table, Alias: t.alias}
+	notAfter := &query.UnaryExpr{Operator: query.TokenNot, Expr: &query.FunctionCall{Name: "IFNULL", Args: []query.Expression{after, &query.NumberLiteral{Value: 0, Raw: "0"}}}}
+	probe := &query.SelectStmt{
+		Columns: []query.Expression{&query.NumberLiteral{Value: 1, Raw: "1"}},
+		From:    from,
+		Where:   andExprs(s.Where, notAfter),
+		Limit:   &query.NumberLiteral{Value: 1, Raw: "1"},
+	}
+	rows, err := db.query(ctx, "", probe, args)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	if rows.Next() {
+		return errCheckOption(t.view)
+	}
+	return nil
+}
+
+// conditionHolds evaluates a condition without a table.
+func (db *DB) conditionHolds(ctx context.Context, cond query.Expression, args []interface{}) (bool, error) {
+	probe := &query.SelectStmt{Columns: []query.Expression{&query.FunctionCall{Name: "IFNULL",
+		Args: []query.Expression{cond, &query.NumberLiteral{Value: 0, Raw: "0"}}}}}
+	rows, err := db.query(ctx, "", probe, args)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return false, nil
+	}
+	var v interface{}
+	if err := rows.Scan(&v); err != nil {
+		return false, err
+	}
+	switch x := v.(type) {
+	case bool:
+		return x, nil
+	case int64:
+		return x != 0, nil
+	case float64:
+		return x != 0, nil
+	}
+	return v != nil && fmt.Sprint(v) != "0", nil
+}
+
+// columnDefaultExpr parses a column's DEFAULT text (NULL when it has none).
+func columnDefaultExpr(text string) query.Expression {
+	if strings.TrimSpace(text) == "" {
+		return &query.NullLiteral{}
+	}
+	if stmt, err := query.Parse("SELECT " + text); err == nil {
+		if sel, ok := stmt.(*query.SelectStmt); ok && len(sel.Columns) == 1 {
+			return sel.Columns[0]
+		}
+	}
+	return &query.NullLiteral{}
+}
+
+// substituteColumns returns a copy of e with each column reference
+// (unqualified, or qualified by alias) named in values replaced.
+func substituteColumns(e query.Expression, values map[string]query.Expression, alias, table string) query.Expression {
+	if e == nil {
+		return nil
+	}
+	holder := struct{ E query.Expression }{query.CloneExpression(e)}
+	walkUpsertColumns(reflect.ValueOf(&holder).Elem().Field(0), func(v reflect.Value) bool {
+		qualifier, column := columnRefParts(v.Interface().(query.Expression))
+		if column == "" {
+			return false
+		}
+		if qualifier != "" && !strings.EqualFold(qualifier, alias) && !strings.EqualFold(qualifier, table) {
+			return true
+		}
+		if repl, ok := values[strings.ToLower(column)]; ok && v.CanSet() {
+			r := query.CloneExpression(repl)
+			v.Set(reflect.ValueOf(&r).Elem())
+		}
+		return true
+	})
+	return holder.E
 }
