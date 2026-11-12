@@ -21,8 +21,8 @@ func TestInsertLockedErrorPaths(t *testing.T) {
 			t.Fatalf("Failed to create table: %v", err)
 		}
 		_, err = db.Exec(ctx, "INSERT INTO err_test (nonexistent) VALUES (1)")
-		if err == nil || !strings.Contains(err.Error(), "does not exist") {
-			t.Errorf("Expected column does not exist error, got: %v", err)
+		if err == nil || !strings.Contains(err.Error(), "Unknown column 'nonexistent'") {
+			t.Errorf("Expected unknown column error, got: %v", err)
 		} else {
 			pass++
 		}

@@ -659,7 +659,7 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 		}
 		for i, colName := range stmt.Columns {
 			if table.GetColumnIndex(colName) < 0 {
-				return 0, 0, fmt.Errorf("column '%s' does not exist in table '%s'", colName, stmt.Table)
+				return 0, 0, fmt.Errorf("Unknown column '%s' in 'field list'", colName) //nolint:staticcheck // MySQL's message (1054)
 			}
 			insertColIndices[i] = table.GetColumnIndex(colName)
 		}
@@ -1778,7 +1778,7 @@ func (c *Catalog) insertLocked(ctx context.Context, stmt *query.InsertStmt, args
 		}
 		for i, colName := range stmt.Columns {
 			if table.GetColumnIndex(colName) < 0 {
-				return 0, 0, fmt.Errorf("column '%s' does not exist in table '%s'", colName, stmt.Table)
+				return 0, 0, fmt.Errorf("Unknown column '%s' in 'field list'", colName) //nolint:staticcheck // MySQL's message (1054)
 			}
 			insertColIndices[i] = table.GetColumnIndex(colName)
 		}

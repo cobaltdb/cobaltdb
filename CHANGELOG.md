@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- INSERT naming a column the table lacks fails with MySQL's "Unknown
+  column 'x' in 'field list'" (was "column 'x' does not exist in table
+  't'"), and CREATE TABLE/VIEW of an existing name with "Table 't' already
+  exists" (the message lacked the name).
 - VARIANCE/STDDEV (and their POP/SAMP forms, also as window functions)
   use MySQL's recurrence, so results carry MySQL 8.4's digits
   (88.88888888888891, not 88.8888888888889).

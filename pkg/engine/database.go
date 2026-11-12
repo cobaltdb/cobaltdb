@@ -2279,6 +2279,15 @@ func (db *DB) nameMissingObject(stmt query.Statement, err error) error {
 	if err == nil {
 		return nil
 	}
+	if err == catalog.ErrTableExists {
+		// MySQL's 1050 names the table: "Table 't' already exists".
+		switch s := stmt.(type) {
+		case *query.CreateTableStmt:
+			return &tableExistsError{name: s.Table}
+		case *query.CreateViewStmt:
+			return &tableExistsError{name: s.Name}
+		}
+	}
 	switch {
 	case err == catalog.ErrTableNotFound:
 		name := ""
@@ -2362,3 +2371,17 @@ func strictDivisionStatement(stmt query.Statement) bool {
 	}
 	return false
 }
+
+// tableExistsError is catalog.ErrTableExists naming the table, worded as
+// MySQL's 1050; errors.Is still matches catalog.ErrTableExists.
+type tableExistsError struct{ name string }
+
+func (e *tableExistsError) Error() string {
+	name := e.name
+	if user, ok := temporaryTableUserName(name); ok {
+		name = user
+	}
+	return "Table '" + name + "' already exists"
+}
+
+func (e *tableExistsError) Unwrap() error { return catalog.ErrTableExists }

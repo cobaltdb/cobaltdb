@@ -75,6 +75,8 @@ func TestMySQLErrorMessages(t *testing.T) {
 		{"CREATE VIEW vi AS SELECT 5 INTO @w", 1350, "View's SELECT contains a 'INTO' clause"},
 		{"SELECT 1, 2 UNION SELECT 3", 1222, "The used SELECT statements have a different number of columns"},
 		{"ALTER TABLE t2", 0, ""},
+		{"INSERT INTO t2 (a, nosuch) VALUES (1, 2)", 1054, "Unknown column 'nosuch' in 'field list'"},
+		{"CREATE TABLE t2 (x INT)", 1050, "Table 't2' already exists"},
 		{"ALTER TABLE t2 DROP KEY no_such_key", 1091, "Can't DROP 'no_such_key'; check that column/key exists"},
 		{"RENAME TABLE t2 TO ``", 1103, "Incorrect table name ''"},
 		{"CREATE TABLE fkp (id INT PRIMARY KEY)", 0, ""},
