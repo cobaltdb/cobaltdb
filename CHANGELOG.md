@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A string compared with a typed literal or temporal CAST (`=`, `<`,
+  BETWEEN, IN) is read as a value of that type, as in MySQL:
+  `'2024-3-5' = DATE '2024-03-05'` is true (the texts were compared).
 - `a DIV b` is typed as an integer, so AVG(a DIV b) is a DECIMAL of scale
   4 (1.3333) and SUM(a DIV b) a DECIMAL, as in MySQL (they went out as
   doubles).

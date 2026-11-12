@@ -1340,7 +1340,47 @@ func temporalComparands(tc TemporalComparisonEvaluator, le, re Expression, left,
 			return l, r
 		}
 	}
+	// A temporal CAST or typed literal (DATE '2024-03-05') compares a
+	// string as a value of its type, as MySQL does: '2024-3-5' = DATE
+	// '2024-03-05' is true (the texts differ).
+	if ce, ok := tc.(TemporalCastEvaluator); ok {
+		if kind, fsp, isTemporal := temporalCastKind(le); isTemporal {
+			right = castTemporalText(ce, right, kind, fsp)
+		} else if kind, fsp, isTemporal := temporalCastKind(re); isTemporal {
+			left = castTemporalText(ce, left, kind, fsp)
+		}
+	}
 	return left, right
+}
+
+// temporalCastKind reports CAST(x AS DATE | DATETIME | TIME) and typed
+// literals, with the cast's precision.
+func temporalCastKind(e Expression) (string, int, bool) {
+	c, ok := e.(*CastExpr)
+	if !ok {
+		return "", 0, false
+	}
+	switch kind := strings.ToUpper(c.TypeName); kind {
+	case "DATE", "DATETIME", "TIME":
+		return kind, c.Length, true
+	case "TIMESTAMP":
+		return "DATETIME", c.Length, true
+	}
+	return "", 0, false
+}
+
+// castTemporalText converts a string compared with a temporal cast to that
+// type; other values, and strings that are no such value, are kept.
+func castTemporalText(ce TemporalCastEvaluator, v interface{}, kind string, fsp int) interface{} {
+	text, ok := v.(string)
+	if !ok {
+		return v
+	}
+	out, err := ce.EvalTemporalCast(text, kind, fsp)
+	if err != nil || out == nil {
+		return v
+	}
+	return out
 }
 
 // temporalInList reads the numbers of d IN (20240131, ...) as dates when
@@ -1962,6 +2002,14 @@ func (e *InExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	if tc, ok := ev.(TemporalComparisonEvaluator); ok && val != nil && isColumnRef(e.Expr) {
 		list = temporalInList(tc, e.Expr, val, list)
 	}
+	if cast, ok := ev.(TemporalCastEvaluator); ok && val != nil {
+		// DATE '2024-03-05' IN ('2024-3-5'): strings read as the cast's type.
+		if kind, fsp, isTemporal := temporalCastKind(e.Expr); isTemporal {
+			for i := range list {
+				list[i] = castTemporalText(cast, list[i], kind, fsp)
+			}
+		}
+	}
 	if h, ok := IsHexLiteral(e.Expr); ok && allNumericValues(list) {
 		val = h.HexNumber()
 	}
@@ -2005,6 +2053,19 @@ func (e *BetweenExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		}
 		if _, u, ok := tc.TemporalComparand(e.Expr, val, upper); ok {
 			upper = u
+		}
+	}
+	if cast, ok := ev.(TemporalCastEvaluator); ok {
+		// '2024-3-5' BETWEEN DATE '2024-01-01' AND ...: the string is read
+		// as a value of the bounds' type (and bounds as the value's).
+		if kind, fsp, isTemporal := temporalCastKind(e.Lower); isTemporal {
+			val = castTemporalText(cast, val, kind, fsp)
+		} else if kind, fsp, isTemporal := temporalCastKind(e.Upper); isTemporal {
+			val = castTemporalText(cast, val, kind, fsp)
+		}
+		if kind, fsp, isTemporal := temporalCastKind(e.Expr); isTemporal {
+			lower = castTemporalText(cast, lower, kind, fsp)
+			upper = castTemporalText(cast, upper, kind, fsp)
 		}
 	}
 	if ce, ok := ev.(CollationEvaluator); ok && (ce.ComparisonFolds(e.Expr, e.Lower) || ce.ComparisonFolds(e.Expr, e.Upper)) {
