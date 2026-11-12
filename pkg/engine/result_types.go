@@ -690,6 +690,11 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 					return min(s+4, maxDecimalScale), scaleDecimal
 				}
 			}
+		case "INTDIV":
+			// a DIV b is an integer (AVG(a DIV b) is a DECIMAL of scale 4).
+			if len(e.Args) == 2 {
+				return 0, scaleInteger
+			}
 		case "MOD":
 			// MOD(a, b) is typed as a % b.
 			if len(e.Args) == 2 {

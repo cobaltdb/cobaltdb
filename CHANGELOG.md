@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `a DIV b` is typed as an integer, so AVG(a DIV b) is a DECIMAL of scale
+  4 (1.3333) and SUM(a DIV b) a DECIMAL, as in MySQL (they went out as
+  doubles).
 - BIN and OCT read their argument as a 64-bit unsigned number, as MySQL
   does (`BIN(-1)` is 64 ones, `BIN('12abc')` is 1100; they were '-1' and
   NULL), and `REPEAT('', n)` is '' for any n.
