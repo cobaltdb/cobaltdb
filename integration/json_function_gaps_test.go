@@ -56,7 +56,7 @@ func TestJSONValuesAsText(t *testing.T) {
 }
 
 // TestPadWithEmptyString pins MySQL 8.4: LPAD/RPAD that need padding with
-// an empty pad string return '' (they returned the input).
+// an empty pad string return ” (they returned the input).
 func TestPadWithEmptyString(t *testing.T) {
 	db, _ := p2db(t)
 	defer func() { _ = db.Close() }()
