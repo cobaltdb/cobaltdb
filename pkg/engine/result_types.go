@@ -920,6 +920,8 @@ func (db *DB) setOpBranchTypes(stmt query.Statement, ctes map[string]resultSourc
 				types[i] = left.types[i]
 			case left.types[i] == right.types[i]:
 				types[i] = left.types[i]
+			default:
+				types[i] = commonSetOpType(left.types[i], right.types[i])
 			}
 		}
 		return resultSource{cols: left.cols, types: types}, nulls, true
@@ -1308,4 +1310,115 @@ func maxInt(a, b int) int {
 		return a
 	}
 	return b
+}
+
+// commonSetOpType is the type MySQL gives a set operation column whose
+// branches have the declared types a and b, for the pairs the engine
+// types: DATE, DATETIME and TIMESTAMP give DATETIME (the larger
+// precision), integers and DECIMALs give a DECIMAL wide enough for both
+// (INT UNION DECIMAL(5,1) prints 12 as 12.0). Other pairs are "" (typed
+// from the values).
+func commonSetOpType(a, b string) string {
+	ka, pa, sa := setOpTypeParts(a)
+	kb, pb, sb := setOpTypeParts(b)
+	switch {
+	case ka == "" || kb == "":
+		return ""
+	case (ka == "DATE" || ka == "DATETIME") && (kb == "DATE" || kb == "DATETIME"):
+		if fsp := maxInt(sa, sb); fsp > 0 {
+			return fmt.Sprintf("DATETIME(%d)", fsp)
+		}
+		return "DATETIME"
+	case (ka == "INT" || ka == "DECIMAL") && (kb == "INT" || kb == "DECIMAL") && (ka == "DECIMAL" || kb == "DECIMAL"):
+		scale := maxInt(sa, sb)
+		digits := maxInt(pa-sa, pb-sb)
+		p := digits + scale
+		if p > 65 {
+			p = 65
+		}
+		return fmt.Sprintf("DECIMAL(%d,%d)", p, scale)
+	}
+	return ""
+}
+
+// setOpTypeParts classifies a declared type for commonSetOpType: kind
+// DATE (DATE), DATETIME (DATETIME/TIMESTAMP, scale = fsp), INT (integer
+// types, precision = their digits) or DECIMAL (precision, scale); "" for
+// any other type.
+func setOpTypeParts(t string) (kind string, precision, scale int) {
+	u := strings.ToUpper(strings.TrimSpace(t))
+	base, args := u, ""
+	if i := strings.IndexByte(u, '('); i >= 0 {
+		base, args = strings.TrimSpace(u[:i]), u[i+1:]
+		if j := strings.IndexByte(args, ')'); j >= 0 {
+			args = args[:j]
+		}
+	}
+	nums := func() []int {
+		var out []int
+		for _, p := range strings.Split(args, ",") {
+			if n, err := strconv.Atoi(strings.TrimSpace(p)); err == nil {
+				out = append(out, n)
+			}
+		}
+		return out
+	}
+	switch base {
+	case "DATE":
+		return "DATE", 0, 0
+	case "DATETIME", "TIMESTAMP":
+		if n := nums(); len(n) == 1 {
+			return "DATETIME", 0, n[0]
+		}
+		return "DATETIME", 0, 0
+	case "TINYINT", "SMALLINT", "MEDIUMINT", "INT", "INTEGER", "BIGINT":
+		digits := map[string]int{"TINYINT": 3, "SMALLINT": 5, "MEDIUMINT": 8, "INT": 10, "INTEGER": 10, "BIGINT": 19}[base]
+		if strings.Contains(u, "UNSIGNED") && base == "BIGINT" {
+			digits = 20
+		}
+		return "INT", digits, 0
+	case "DECIMAL", "NUMERIC":
+		n := nums()
+		switch len(n) {
+		case 2:
+			return "DECIMAL", n[0], n[1]
+		case 1:
+			return "DECIMAL", n[0], 0
+		}
+		return "DECIMAL", 10, 0
+	}
+	return "", 0, 0
+}
+
+// widenSetOpDates rewrites DATE values of a set operation column typed
+// DATETIME(fsp) to date-times ('1972-10-22' is '1972-10-22 00:00:00'), as
+// MySQL converts the DATE branch.
+func widenSetOpDates(rows [][]interface{}, declTypes []string) {
+	for i, t := range declTypes {
+		kind, _, fsp := setOpTypeParts(t)
+		if kind != "DATETIME" {
+			continue
+		}
+		suffix := " 00:00:00"
+		if fsp > 0 {
+			suffix += "." + strings.Repeat("0", fsp)
+		}
+		for _, row := range rows {
+			if i >= len(row) {
+				continue
+			}
+			var text string
+			switch v := row[i].(type) {
+			case string:
+				text = v
+			case fmt.Stringer:
+				text = v.String()
+			default:
+				continue
+			}
+			if len(text) == 10 && text[4] == '-' && text[7] == '-' {
+				row[i] = text + suffix
+			}
+		}
+	}
 }

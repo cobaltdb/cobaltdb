@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A UNION column whose branches are DATE and DATETIME is DATETIME, as in
+  MySQL: DATE values read `1972-10-22 00:00:00` (top-level, derived and
+  CTE set operations) and CREATE TABLE ... SELECT makes a datetime column
+  (it made text). INT with DECIMAL is a DECIMAL of the larger scale.
 - CAST(n AS DATE | DATETIME) reads numbers shorter than YYMMDD as MySQL
   does (`CAST(1111 AS DATE)` is 2000-11-11; it was NULL).
 - GREATEST and LEAST compare every argument as a string when strings and

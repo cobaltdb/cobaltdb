@@ -1392,6 +1392,10 @@ func (db *DB) executeSelectOnce(ctx context.Context, stmt *query.SelectStmt, arg
 		return nil, err
 	}
 	declTypes := db.declaredResultTypes(stmt, columns)
+	// A column typed DATETIME by a set operation over DATE and DATETIME
+	// (FROM (SELECT d UNION SELECT dt) x) widens its DATE values; stored
+	// DATETIME values are full date-times already.
+	widenSetOpDates(rows, declTypes)
 	return &Rows{
 		columns:   resultColumnNames(stmt, columns),
 		declTypes: declTypes,
@@ -1618,6 +1622,8 @@ func (db *DB) executeUnionOnce(ctx context.Context, stmt *query.UnionStmt, args 
 			t = r
 		case setOpColumnIsNull(stmt.Right, i):
 			t = l
+		default:
+			t = commonSetOpType(l, r) // DATE UNION DATETIME is DATETIME
 		}
 		if t != "" {
 			if declTypes == nil {
@@ -1626,6 +1632,7 @@ func (db *DB) executeUnionOnce(ctx context.Context, stmt *query.UnionStmt, args 
 			declTypes[i] = t
 		}
 	}
+	widenSetOpDates(combined, declTypes)
 	return &Rows{
 		columns:   columns,
 		declTypes: declTypes,
@@ -2032,6 +2039,7 @@ func (db *DB) executeSelectWithCTEOnce(ctx context.Context, stmt *query.SelectSt
 	var declTypes []string
 	if stmt.Select != nil {
 		declTypes = db.declaredResultTypesWith(stmt.Select, columns, db.cteResultSources(stmt))
+		widenSetOpDates(rows, declTypes)
 	}
 	return &Rows{
 		columns:   columns,
