@@ -2376,6 +2376,18 @@ func evaluateMathFunctionRaw(funcName string, evalArgs []interface{}) (interface
 		if len(evalArgs) == 0 {
 			return nil, true, nil
 		}
+		// A string among numbers makes MySQL compare every argument as a
+		// string (GREATEST('11', 5, 2) is '5'); they compared as numbers.
+		asText := false
+		sawString, sawNumber := false, false
+		for _, v := range evalArgs {
+			if _, isText := toString(v); isText {
+				sawString = true
+			} else if isNumberValue(v) {
+				sawNumber = true
+			}
+		}
+		asText = sawString && sawNumber
 		var best interface{}
 		for _, v := range evalArgs {
 			if v == nil {
@@ -2385,7 +2397,12 @@ func evaluateMathFunctionRaw(funcName string, evalArgs []interface{}) (interface
 				best = v
 				continue
 			}
-			cmp := compareValues(v, best)
+			var cmp int
+			if asText {
+				cmp = strings.Compare(ValueToStringKey(v), ValueToStringKey(best))
+			} else {
+				cmp = compareValues(v, best)
+			}
 			if (funcName == "GREATEST" && cmp > 0) || (funcName == "LEAST" && cmp < 0) {
 				best = v
 			}

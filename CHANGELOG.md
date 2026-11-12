@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- GREATEST and LEAST compare every argument as a string when strings and
+  numbers are mixed, as MySQL does (`GREATEST('11', 5, 2)` is 5); they
+  compared as numbers.
 - `GROUP_CONCAT(... ORDER BY n)` sorts by the n-th argument, as in MySQL
   (it sorted by the constant n), and `SHA2(x, NULL)` is NULL.
 - RAND(N) is MySQL's deterministic generator: a constant seed starts one
