@@ -681,21 +681,38 @@ func computeStdevVar(values []interface{}, funcName string) interface{} {
 	if n == 0 {
 		return nil
 	}
-	mean := nums[0]
-	for i, x := range nums[1:] {
-		count := float64(i + 2)
-		delta := x - mean
-		if math.IsInf(delta, 0) && !math.IsInf(x, 0) && !math.IsInf(mean, 0) {
-			// Opposite-signed finite values may overflow the subtraction.
-			mean = mean*((count-1)/count) + x/count
-		} else {
-			mean += delta / count
+	// MySQL's recurrence (variance_fp_recurrence_next, Welford's): the
+	// same rounding as MySQL, so results print the same digits (a two-pass
+	// sum of squares gave 88.8888888888889 where MySQL gives
+	// 88.88888888888891).
+	ss := 0.0
+	{
+		m := nums[0]
+		for i, x := range nums[1:] {
+			count := float64(i + 2)
+			mNew := m + (x-m)/count
+			ss += (x - m) * (x - mNew)
+			m = mNew
 		}
 	}
-	var ss float64
-	for _, x := range nums {
-		d := x - mean
-		ss += d * d
+	if math.IsInf(ss, 0) || math.IsNaN(ss) {
+		// Values whose differences overflow: the two-pass form, with the
+		// mean computed without overflowing.
+		mean := nums[0]
+		for i, x := range nums[1:] {
+			count := float64(i + 2)
+			delta := x - mean
+			if math.IsInf(delta, 0) && !math.IsInf(x, 0) && !math.IsInf(mean, 0) {
+				mean = mean*((count-1)/count) + x/count
+			} else {
+				mean += delta / count
+			}
+		}
+		ss = 0
+		for _, x := range nums {
+			d := x - mean
+			ss += d * d
+		}
 	}
 
 	sample := funcName == "STDDEV_SAMP" || funcName == "VAR_SAMP"

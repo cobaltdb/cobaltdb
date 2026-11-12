@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- VARIANCE/STDDEV (and their POP/SAMP forms, also as window functions)
+  use MySQL's recurrence, so results carry MySQL 8.4's digits
+  (88.88888888888891, not 88.8888888888889).
 - Select items assigning user variables are evaluated in ORDER BY order,
   as in MySQL 8.4: `SET @r = 0; SELECT id, @r := @r + 1 AS rnk FROM t
   ORDER BY score DESC` ranks the rows as returned (they were numbered in
