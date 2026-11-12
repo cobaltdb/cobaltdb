@@ -64,6 +64,8 @@ type PartitionInfo struct {
 	// when Column names the partitioning column (parsed once,
 	// partitionExprs).
 	Expr string `json:"expr,omitempty"`
+	// ColumnsForm: declared RANGE COLUMNS / LIST COLUMNS (SHOW CREATE).
+	ColumnsForm bool `json:"columns_form,omitempty"`
 }
 
 // partitionExprs caches parsed partitioning expressions by their text

@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- SHOW CREATE TABLE writes a partitioned table's partitioning clause as
+  MySQL 8.4 does (`/*!50100 PARTITION BY RANGE (year(\`created\`)) ...
+  */`, RANGE/LIST COLUMNS as `/*!50500 ...`), so dumps keep it; it was
+  left out.
 - `ALTER TABLE ... ADD PARTITION`, `DROP PARTITION` (with the partition's
   rows) and `TRUNCATE PARTITION [... | ALL]` work on RANGE/LIST
   partitioned tables, with MySQL's errors (duplicate name, non-increasing

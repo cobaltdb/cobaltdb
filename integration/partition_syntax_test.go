@@ -145,3 +145,38 @@ func TestPartitionMaintenance(t *testing.T) {
 		t.Fatalf("p2 rows = %s, want 3", got)
 	}
 }
+
+// TestShowCreateTablePartitioning pins MySQL 8.4's SHOW CREATE TABLE
+// partitioning clause (it was left out, so dumps lost the partitioning),
+// and the text loads back to the same partitioning.
+func TestShowCreateTablePartitioning(t *testing.T) {
+	db, _ := p2db(t)
+	defer func() { _ = db.Close() }()
+	ctx := context.Background()
+	cases := []struct{ create, clause string }{
+		{"CREATE TABLE sp (id INT NOT NULL, created DATE NOT NULL, PRIMARY KEY (id, created)) PARTITION BY RANGE (YEAR(created)) (PARTITION p2023 VALUES LESS THAN (2024), PARTITION pmax VALUES LESS THAN MAXVALUE)",
+			"\n/*!50100 PARTITION BY RANGE (year(`created`))\n(PARTITION p2023 VALUES LESS THAN (2024) ENGINE = InnoDB,\n PARTITION pmax VALUES LESS THAN MAXVALUE ENGINE = InnoDB) */"},
+		{"CREATE TABLE ln (r INT) PARTITION BY LIST (r) (PARTITION a VALUES IN (1, NULL))",
+			"\n/*!50100 PARTITION BY LIST (`r`)\n(PARTITION a VALUES IN (NULL,1) ENGINE = InnoDB) */"},
+		{"CREATE TABLE rcx (id INT, d DATE) PARTITION BY RANGE COLUMNS (d) (PARTITION p0 VALUES LESS THAN ('2024-01-01'), PARTITION p1 VALUES LESS THAN (MAXVALUE))",
+			"\n/*!50500 PARTITION BY RANGE  COLUMNS(d)\n(PARTITION p0 VALUES LESS THAN ('2024-01-01') ENGINE = InnoDB,\n PARTITION p1 VALUES LESS THAN (MAXVALUE) ENGINE = InnoDB) */"},
+		{"CREATE TABLE kx (id INT PRIMARY KEY) PARTITION BY KEY () PARTITIONS 2",
+			"\n/*!50100 PARTITION BY KEY ()\nPARTITIONS 2 */"},
+	}
+	for _, c := range cases {
+		mustExec(t, db, ctx, c.create)
+		name := strings.Fields(c.create)[2]
+		show := rowsToStr(t, db, ctx, "SHOW CREATE TABLE "+name)
+		if !strings.HasSuffix(show, c.clause) {
+			t.Errorf("SHOW CREATE TABLE %s = %q, want the clause %q", name, show, c.clause)
+			continue
+		}
+		// The text loads back.
+		text := strings.SplitN(show, "|", 2)[1]
+		mustExec(t, db, ctx, "DROP TABLE "+name)
+		mustExec(t, db, ctx, text)
+		if again := rowsToStr(t, db, ctx, "SHOW CREATE TABLE "+name); again != show {
+			t.Errorf("reloaded %s: %q, want %q", name, again, show)
+		}
+	}
+}

@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"fmt"
+	"math"
 	"regexp"
 	"sort"
 	"strconv"
@@ -264,7 +265,68 @@ func (c *Catalog) MySQLCreateTable(name string) (string, error) {
 	if t.Comment != "" {
 		out += " COMMENT=" + mysqlCommentLiteral(t.Comment)
 	}
+	out += mysqlPartitionClause(t)
 	return out, nil
+}
+
+// mysqlPartitionClause is SHOW CREATE TABLE's partitioning clause, as
+// MySQL 8.4 writes it (a dump without it lost the partitioning).
+func mysqlPartitionClause(t *TableDef) string {
+	info := t.Partition
+	if info == nil || len(info.Partitions) == 0 {
+		return ""
+	}
+	kind := map[query.PartitionType]string{query.PartitionTypeRange: "RANGE", query.PartitionTypeList: "LIST",
+		query.PartitionTypeHash: "HASH", query.PartitionTypeKey: "KEY"}[info.Type]
+	if kind == "" {
+		return ""
+	}
+	version, head := "50100", ""
+	switch {
+	case info.ColumnsForm:
+		version, head = "50500", kind+"  COLUMNS("+info.Column+")"
+	case info.Expr != "":
+		head = kind + " (" + mysqlGeneratedText(info.Expr) + ")"
+	case info.Column == "":
+		head = kind + " ()"
+	default:
+		head = kind + " (" + mysqlQuote(info.Column) + ")"
+	}
+	out := "\n/*!" + version + " PARTITION BY " + head
+	if info.NumParts > 0 && (info.Type == query.PartitionTypeHash || info.Type == query.PartitionTypeKey) {
+		return out + "\nPARTITIONS " + strconv.Itoa(info.NumParts) + " */"
+	}
+	parts := make([]string, len(info.Partitions))
+	for i, p := range info.Partitions {
+		def := "PARTITION " + p.Name
+		switch {
+		case info.Type == query.PartitionTypeRange && (p.IsMax || p.MaxValue == math.MaxInt64):
+			if info.ColumnsForm {
+				def += " VALUES LESS THAN (MAXVALUE)"
+			} else {
+				def += " VALUES LESS THAN MAXVALUE"
+			}
+		case info.Type == query.PartitionTypeRange && p.Bound != "":
+			def += " VALUES LESS THAN (" + mysqlCommentLiteral(p.Bound) + ")"
+		case info.Type == query.PartitionTypeRange:
+			def += " VALUES LESS THAN (" + strconv.FormatInt(p.MaxValue, 10) + ")"
+		case info.Type == query.PartitionTypeList:
+			var vals []string
+			for _, k := range p.ListKeys {
+				switch {
+				case k == "NULL":
+					vals = append([]string{"NULL"}, vals...) // MySQL lists NULL first
+				case strings.HasPrefix(k, "S:"):
+					vals = append(vals, mysqlCommentLiteral(k[2:]))
+				default:
+					vals = append(vals, k[2:])
+				}
+			}
+			def += " VALUES IN (" + strings.Join(vals, ",") + ")"
+		}
+		parts[i] = def + " ENGINE = InnoDB"
+	}
+	return out + "\n(" + strings.Join(parts, ",\n ") + ") */"
 }
 
 // mysqlCommentLiteral quotes a comment as SHOW CREATE TABLE writes it:

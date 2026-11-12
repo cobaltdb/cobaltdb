@@ -517,6 +517,7 @@ type PartitionDef struct {
 	Expression    Expression         // Optional expression for partitioning
 	Partitions    []*SinglePartition // Individual partition definitions
 	NumPartitions int                // For HASH/KEY partitioning
+	Columns       bool               // RANGE COLUMNS / LIST COLUMNS
 }
 
 // SinglePartition represents a single partition definition

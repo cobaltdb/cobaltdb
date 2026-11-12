@@ -567,6 +567,7 @@ func (p *Parser) parsePartitionBy() (*PartitionDef, error) {
 	}
 	if p.current().Type == TokenColumns {
 		p.advance() // RANGE COLUMNS (a, b) / LIST COLUMNS (a)
+		def.Columns = true
 	}
 	if _, err := p.expect(TokenLParen); err != nil {
 		return nil, err

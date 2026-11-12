@@ -173,6 +173,7 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 		if stmt.Partition.Expression != nil {
 			partitionInfo.Expr = exprToSQL(stmt.Partition.Expression)
 		}
+		partitionInfo.ColumnsForm = stmt.Partition.Columns
 		if stmt.Partition.NumPartitions > 0 {
 			partitionInfo.NumParts = stmt.Partition.NumPartitions
 		}
