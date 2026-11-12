@@ -1550,25 +1550,15 @@ func (ctx *EvalContext) EvalTemporalCast(val interface{}, typeName string, fsp i
 	text := ValueToStringKey(val)
 	switch v := val.(type) {
 	case int64, int, float64:
-		// MySQL reads a number as [YY]YYMMDD or [YY]YYMMDDhhmmss.
+		// MySQL reads a number as number_to_datetime does (mysqlDateNumber):
+		// [YY]YYMMDD or [YY]YYMMDDhhmmss, shorter numbers being YYMMDD with
+		// leading zeros (1111 is 2000-11-11; it was NULL).
 		n, _ := toFloat64(v)
-		digits := strconv.FormatInt(int64(n), 10)
-		if len(digits) == 6 || len(digits) == 12 {
-			// YYMMDD[hhmmss]: years 70-99 are 19xx, 00-69 20xx.
-			century := "20"
-			if digits[:2] >= "70" {
-				century = "19"
-			}
-			digits = century + digits
-		}
-		switch len(digits) {
-		case 8:
-			text = digits[:4] + "-" + digits[4:6] + "-" + digits[6:]
-		case 14:
-			text = digits[:4] + "-" + digits[4:6] + "-" + digits[6:8] + " " + digits[8:10] + ":" + digits[10:12] + ":" + digits[12:]
-		default:
+		t, ok := mysqlDateNumber(strconv.FormatInt(int64(n), 10))
+		if !ok {
 			return nil, nil
 		}
+		text = t.Format("2006-01-02 15:04:05")
 	}
 	t, ok := parseFlexibleTime(padLooseDatetime(text))
 	if !ok {

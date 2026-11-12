@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- CAST(n AS DATE | DATETIME) reads numbers shorter than YYMMDD as MySQL
+  does (`CAST(1111 AS DATE)` is 2000-11-11; it was NULL).
 - GREATEST and LEAST compare every argument as a string when strings and
   numbers are mixed, as MySQL does (`GREATEST('11', 5, 2)` is 5); they
   compared as numbers.
