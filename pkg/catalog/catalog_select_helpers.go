@@ -473,7 +473,7 @@ func validateSelectReferences(stmt *query.SelectStmt, table *TableDef, selectCol
 	}
 	for _, g := range stmt.GroupBy {
 		if n, ok := ordinalLiteral(g); ok && (n < 1 || n > len(selectCols)) {
-			return fmt.Errorf("GROUP BY position %d is not in select list", n)
+			return fmt.Errorf("Unknown column '%d' in 'group statement'", n) //nolint:staticcheck // MySQL's message (1054)
 		}
 	}
 	for _, ob := range stmt.OrderBy {
@@ -485,7 +485,7 @@ func validateSelectReferences(stmt *query.SelectStmt, table *TableDef, selectCol
 		}
 		if n, ok := ordinalLiteral(ob.Expr); ok {
 			if n < 1 || n > len(selectCols) {
-				return fmt.Errorf("ORDER BY position %d is not in select list", n)
+				return fmt.Errorf("Unknown column '%d' in 'order clause'", n) //nolint:staticcheck // MySQL's message (1054)
 			}
 			continue
 		}
