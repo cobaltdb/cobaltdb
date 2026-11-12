@@ -764,6 +764,9 @@ func evalStringRepeat(evalArgs []interface{}) funcResult {
 	if evalArgs[1] == nil {
 		return funcResult{nil, nil}
 	}
+	if str == "" {
+		return funcResult{"", nil} // REPEAT('', n) is '' for any n, as in MySQL
+	}
 	count, err := boundedStringSizeArg(evalArgs[1], "REPEAT", maxCount)
 	if err != nil {
 		return funcResult{nil, nil} // past the size limit: NULL, as MySQL past max_allowed_packet

@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- BIN and OCT read their argument as a 64-bit unsigned number, as MySQL
+  does (`BIN(-1)` is 64 ones, `BIN('12abc')` is 1100; they were '-1' and
+  NULL), and `REPEAT('', n)` is '' for any n.
+- ROUND and TRUNCATE with a digit count past a double's precision return
+  x, below -308 return 0, and with a NULL count return NULL (they gave NULL
+  or x). Each RAND(N) item of a statement has its own sequence
+  (`RAND(5) = RAND(5)` is true).
 - A UNION column whose branches are DATE and DATETIME is DATETIME, as in
   MySQL: DATE values read `1972-10-22 00:00:00` (top-level, derived and
   CTE set operations) and CREATE TABLE ... SELECT makes a datetime column

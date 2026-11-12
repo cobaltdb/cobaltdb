@@ -2133,6 +2133,9 @@ func evaluateMathFunctionRaw(funcName string, evalArgs []interface{}) (interface
 		if evalArgs[0] == nil {
 			return nil, true, nil
 		}
+		if v, done := extremeRoundDigits(evalArgs); done {
+			return v, true, nil
+		}
 		f, ok := toFloat64(evalArgs[0])
 		if !ok {
 			return evalArgs[0], true, nil
@@ -2267,6 +2270,9 @@ func evaluateMathFunctionRaw(funcName string, evalArgs []interface{}) (interface
 	case "TRUNCATE", "TRUNC":
 		if len(evalArgs) < 1 || evalArgs[0] == nil {
 			return nil, true, nil
+		}
+		if v, done := extremeRoundDigits(evalArgs); done {
+			return v, true, nil
 		}
 		f, ok := toFloat64(evalArgs[0])
 		if !ok {
@@ -3144,6 +3150,9 @@ func evalFunctionCallValue(funcName string, evalArgs []interface{}) (interface{}
 		return nil, nil
 	case "ROUND":
 		if len(evalArgs) >= 1 && evalArgs[0] != nil {
+			if v, done := extremeRoundDigits(evalArgs); done {
+				return v, nil
+			}
 			f, ok := toFloat64(evalArgs[0])
 			if !ok {
 				return nil, nil
@@ -3732,4 +3741,35 @@ func roundInteger(n int64, d int) (int64, bool) {
 		return 0, false
 	}
 	return q * pow, true
+}
+
+// extremeRoundDigits answers ROUND/TRUNCATE(x, d) for a NULL d (NULL) and
+// for digit counts past any double's precision, as MySQL does: d above 30
+// leaves x as it is, d below -308 gives 0 (huge counts overflowed int and
+// came out as NULL or x). done is false for every other d.
+func extremeRoundDigits(args []interface{}) (interface{}, bool) {
+	if len(args) < 2 {
+		return nil, false
+	}
+	if args[1] == nil {
+		return nil, true
+	}
+	d, ok := toFloat64(arithmeticOperand(args[1]))
+	if !ok {
+		return nil, false
+	}
+	switch {
+	case d > 30:
+		v := arithmeticOperand(args[0])
+		if isNumberValue(v) {
+			return v, true
+		}
+		return nil, false
+	case d < -308:
+		if _, isInt := args[0].(int64); isInt {
+			return int64(0), true
+		}
+		return float64(0), true
+	}
+	return nil, false
 }

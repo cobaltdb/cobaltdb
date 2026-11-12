@@ -271,7 +271,7 @@ var mysqlCompatHandlers = map[string]functionHandler{
 	// sequence for RAND(N) (catalog_rand_seeded.go).
 	"RAND": func(args []interface{}) (interface{}, error) {
 		if len(args) > 0 {
-			return seededRand(randSeed(args[0])), nil
+			return seededRand(0, randSeed(args[0])), nil
 		}
 		const precision = 1 << 53
 		n, err := rand.Int(rand.Reader, big.NewInt(precision))
@@ -279,6 +279,16 @@ var mysqlCompatHandlers = map[string]functionHandler{
 			return float64(0), nil
 		}
 		return float64(n.Int64()) / float64(precision), nil
+	},
+
+	// RAND_SEQ is RAND(N) at a call site (query's FunctionCall.Evaluate
+	// passes the site): one sequence per site and statement.
+	"RAND_SEQ": func(args []interface{}) (interface{}, error) {
+		if len(args) != 2 {
+			return nil, fmt.Errorf("RAND_SEQ requires 2 arguments")
+		}
+		site, _ := args[1].(int64)
+		return seededRand(site, randSeed(args[0])), nil
 	},
 
 	// RAND_RESEED is RAND(col): seeded again on each row (query's
@@ -553,11 +563,33 @@ func formatRadix(args []interface{}, base int) (interface{}, error) {
 	if len(args) < 1 || args[0] == nil {
 		return nil, nil
 	}
-	n, ok := toFloat64(args[0])
+	// MySQL reads the argument as a 64-bit unsigned number: a string by
+	// its leading number (BIN('12abc') is 1100, BIN('bb') 0; '' is NULL),
+	// a negative value in two's complement (BIN(-1) is 64 ones).
+	v := args[0]
+	if s, isText := toString(v); isText {
+		if s == "" {
+			return nil, nil
+		}
+		v = arithmeticOperand(s)
+	}
+	if u, isUnsigned := v.(uint64); isUnsigned {
+		return strconv.FormatUint(u, base), nil
+	}
+	if i, isInt := v.(int64); isInt {
+		return strconv.FormatUint(uint64(i), base), nil
+	}
+	n, ok := toFloat64(v)
 	if !ok {
 		return nil, nil
 	}
-	return strconv.FormatInt(int64(n), base), nil
+	if n >= 18446744073709551615.0 {
+		return strconv.FormatUint(math.MaxUint64, base), nil
+	}
+	if n >= 9223372036854775808.0 {
+		return strconv.FormatUint(uint64(n), base), nil
+	}
+	return strconv.FormatUint(uint64(int64(n)), base), nil
 }
 
 // applyMySQLDateFormat implements MySQL's DATE_FORMAT specifiers. These differ

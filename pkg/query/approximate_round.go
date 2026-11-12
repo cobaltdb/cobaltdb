@@ -100,7 +100,10 @@ rounding:
 			return nil, false
 		}
 	}
-	if math.IsInf(f, 0) || math.IsNaN(f) || d > 308 || d < -308 {
+	if d < -308 && !math.IsInf(f, 0) && !math.IsNaN(f) {
+		return float64(0), true // every digit rounded away (ROUND(1e0, -309) is 0)
+	}
+	if math.IsInf(f, 0) || math.IsNaN(f) || d > 308 {
 		return f, true
 	}
 	pow := math.Pow(10, math.Abs(float64(d)))

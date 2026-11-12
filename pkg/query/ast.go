@@ -3,6 +3,7 @@ package query
 import (
 	"fmt"
 	"math"
+	"reflect"
 	"strconv"
 	"strings"
 )
@@ -1281,6 +1282,11 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	return ev.EvalBinaryExpr(left, right, e.Operator)
 }
 
+// randSite identifies a RAND call in the statement's AST.
+func randSite(e *FunctionCall) int64 {
+	return int64(reflect.ValueOf(e).Pointer())
+}
+
 // constantSeed reports a RAND seed that is the same on every row: a
 // literal, placeholder or arithmetic over them.
 func constantSeed(e Expression) bool {
@@ -1638,10 +1644,16 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	}
 	foldCollatedArguments(e.Name, e.Args, args, ev)
 	caseInsensitiveRegexp(e.Name, e.Args, args, ev)
-	if len(args) == 1 && strings.EqualFold(e.Name, "RAND") && !constantSeed(e.Args[0]) {
-		// RAND(col): MySQL seeds the generator again on every row, so
-		// each value is the first of its seed's sequence.
-		return ev.EvalFunctionCall("RAND_RESEED", args, false)
+	if len(args) == 1 && strings.EqualFold(e.Name, "RAND") {
+		if !constantSeed(e.Args[0]) {
+			// RAND(col): MySQL seeds the generator again on every row, so
+			// each value is the first of its seed's sequence.
+			return ev.EvalFunctionCall("RAND_RESEED", args, false)
+		}
+		// RAND(N): each RAND item has its own sequence, as in MySQL
+		// (SELECT RAND(1), RAND(1) gives one value twice); the call site
+		// names it.
+		return ev.EvalFunctionCall("RAND_SEQ", []interface{}{args[0], randSite(e)}, false)
 	}
 	return ev.EvalFunctionCall(e.Name, args, e.Distinct)
 }

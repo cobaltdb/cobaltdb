@@ -31,15 +31,21 @@ func (r *mysqlRand) next() float64 {
 	return float64(r.seed1) / float64(mysqlRandMax)
 }
 
-// seededRands are a statement's RAND(N) generators, by seed.
+// seededRands are a statement's RAND(N) generators, by call site and
+// seed.
 type seededRands struct {
 	mu  sync.Mutex
-	gen map[int64]*mysqlRand
+	gen map[randKey]*mysqlRand
 }
 
-// seededRand is the next value of the statement's RAND(seed) sequence;
-// without a bound statement, the first value of the seed's sequence.
-func seededRand(seed int64) float64 {
+type randKey struct {
+	site, seed int64
+}
+
+// seededRand is the next value of the RAND(seed) sequence of call site
+// site in the statement; without a bound statement, the first value of
+// the seed's sequence.
+func seededRand(site, seed int64) float64 {
 	c, ok := currentClock()
 	if !ok || c.rands == nil {
 		return newMySQLRand(seed).next()
@@ -47,12 +53,13 @@ func seededRand(seed int64) float64 {
 	c.rands.mu.Lock()
 	defer c.rands.mu.Unlock()
 	if c.rands.gen == nil {
-		c.rands.gen = make(map[int64]*mysqlRand)
+		c.rands.gen = make(map[randKey]*mysqlRand)
 	}
-	g := c.rands.gen[seed]
+	k := randKey{site: site, seed: seed}
+	g := c.rands.gen[k]
 	if g == nil {
 		g = newMySQLRand(seed)
-		c.rands.gen[seed] = g
+		c.rands.gen[k] = g
 	}
 	return g.next()
 }
