@@ -171,6 +171,9 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 			Type:   stmt.Partition.Type,
 			Column: stmt.Partition.Column,
 		}
+		if stmt.Partition.Expression != nil {
+			partitionInfo.Expr = exprToSQL(stmt.Partition.Expression)
+		}
 		if stmt.Partition.NumPartitions > 0 {
 			partitionInfo.NumParts = stmt.Partition.NumPartitions
 		}
@@ -179,7 +182,40 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 		var prevMax int64 = -9223372036854775808 // Min int64 for first partition
 		for _, sp := range stmt.Partition.Partitions {
 			pd := PartitionDef{Name: sp.Name}
+			if sp.In {
+				// LIST: VALUES IN (...), matched by partitionValueKey.
+				for _, ve := range sp.Values {
+					v, err := evaluateExpression(c, nil, nil, ve, nil)
+					if err != nil {
+						return fmt.Errorf("partition %s: %w", sp.Name, err)
+					}
+					pd.ListKeys = append(pd.ListKeys, partitionValueKey(v))
+				}
+				partitionInfo.Partitions = append(partitionInfo.Partitions, pd)
+				continue
+			}
 			// Extract max value from Values expressions (for RANGE LESS THAN)
+			if len(sp.Values) >= 1 && !isMaxValuePartitionBound(sp.Values[0]) {
+				if _, isNumber := sp.Values[0].(*query.NumberLiteral); !isNumber {
+					// A bound that is an expression (TO_DAYS('2024-01-01'))
+					// or a string (RANGE COLUMNS over dates): its value.
+					v, err := evaluateExpression(c, nil, nil, sp.Values[0], nil)
+					if err != nil {
+						return fmt.Errorf("partition %s: %w", sp.Name, err)
+					}
+					if f, ok := v.(float64); ok && f == math.Trunc(f) {
+						v = int64(f)
+					}
+					if n, isInt := v.(int64); isInt {
+						pd.MaxValue, pd.MinValue = n, prevMax
+						prevMax = n
+					} else {
+						pd.Bound = ValueToStringKey(v)
+					}
+					partitionInfo.Partitions = append(partitionInfo.Partitions, pd)
+					continue
+				}
+			}
 			if len(sp.Values) >= 1 {
 				if nl, ok := sp.Values[0].(*query.NumberLiteral); ok {
 					pd.MaxValue = int64(nl.Value)
@@ -192,6 +228,7 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 					// above the previous bound was rejected at INSERT time.
 					pd.MaxValue = math.MaxInt64
 					pd.MinValue = prevMax
+					pd.IsMax = true
 					prevMax = pd.MaxValue
 				}
 			}

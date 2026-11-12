@@ -523,6 +523,7 @@ type PartitionDef struct {
 type SinglePartition struct {
 	Name   string
 	Values []Expression // For RANGE/LIST (e.g., LESS THAN (100), IN (1,2,3))
+	In     bool         // VALUES IN (...): a LIST partition's values
 }
 
 // CreateTableStmt represents a CREATE TABLE statement

@@ -730,6 +730,14 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 			}
 			break
 		}
+		if stmt.ConstraintType == "CHECK_NOT_ENFORCED" {
+			// ADD CHECK (...) NOT ENFORCED: MySQL keeps it unchecked; the
+			// engine accepts it and checks nothing (the table must exist).
+			if _, err := db.catalog.GetTable(stmt.Table); err != nil {
+				return Result{}, err
+			}
+			break
+		}
 		if !strings.EqualFold(stmt.ConstraintType, "UNIQUE") {
 			return Result{}, fmt.Errorf("unsupported ALTER TABLE constraint type: %s", stmt.ConstraintType)
 		}

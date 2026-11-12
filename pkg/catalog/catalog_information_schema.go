@@ -637,16 +637,28 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 			}
 			method := map[query.PartitionType]string{query.PartitionTypeRange: "RANGE", query.PartitionTypeList: "LIST",
 				query.PartitionTypeHash: "HASH", query.PartitionTypeKey: "KEY"}[t.Partition.Type]
+			expr := mysqlQuote(t.Partition.Column)
+			if t.Partition.Expr != "" {
+				expr = mysqlGeneratedText(t.Partition.Expr) // year(`created`), as MySQL writes it
+			}
 			for i, p := range t.Partition.Partitions {
 				var desc interface{}
 				if t.Partition.Type == query.PartitionTypeRange {
 					desc = strconv.FormatInt(p.MaxValue, 10)
-					if p.MaxValue == 1<<63-1 {
+					switch {
+					case p.MaxValue == 1<<63-1 || p.IsMax:
 						desc = "MAXVALUE"
+					case p.Bound != "":
+						desc = "'" + p.Bound + "'"
 					}
 				}
+				// TABLE_ROWS: the partition tree's rows (it read 0).
+				var partRows int64
+				if tree := c.tableTrees[t.Name+":"+p.Name]; tree != nil {
+					partRows = int64(tree.Size())
+				}
 				rs.rows = append(rs.rows, []interface{}{informationSchemaCatalog, schema, t.Name, p.Name, nil, int64(i + 1), nil,
-					method, nil, mysqlQuote(t.Partition.Column), nil, desc, int64(0), int64(0), int64(16384), int64(0), int64(0),
+					method, nil, expr, nil, desc, partRows, int64(0), int64(16384), int64(0), int64(0),
 					int64(0), created, nil, nil, nil, "", "default", nil})
 			}
 		}

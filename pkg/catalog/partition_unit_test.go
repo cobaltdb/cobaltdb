@@ -69,3 +69,10 @@ func TestPartitionTypeRange(t *testing.T) {
 		t.Errorf("Expected test:p1, got %s", treeName)
 	}
 }
+
+// getPartitionTreeName returns the partition tree name for a partition
+// value; "" when no partition takes it.
+func (t *TableDef) getPartitionTreeName(partitionVal interface{}) string {
+	name, _ := t.partitionForValue(partitionVal)
+	return name
+}

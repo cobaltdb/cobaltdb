@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- MySQL's partitioning DDL parses and routes rows: RANGE over an
+  expression (`RANGE (YEAR(created))`), `LESS THAN MAXVALUE` without
+  parentheses, LIST with `VALUES IN (...)`, RANGE/LIST COLUMNS, `KEY ()`,
+  LINEAR HASH/KEY, partition options and subpartition clauses (skipped).
+  They were parse errors, so dumps of partitioned tables did not load.
+  NULL goes to the first RANGE partition (it was refused), a value no
+  partition takes fails with MySQL's 1526, INSERT ... SELECT routes each
+  row, and information_schema.PARTITIONS reports rows per partition.
+  `CHECK (...) NOT ENFORCED` is accepted (and not checked, as in MySQL).
 - GROUP BY over a large table is about 20% faster: the parallel path
   decoded every row once sequentially to validate it before the workers
   decoded it again.

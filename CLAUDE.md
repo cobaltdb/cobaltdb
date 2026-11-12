@@ -380,7 +380,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   merge every partition's pending map — `pendingWriteMapsFor`), with the
   vector commit machinery matching partition tree names to their logical
   table (`logicalTreeName`). Each row of an INSERT is routed to its own
-  partition (`partitionTreeForRow`); WAL records name the partition tree
+  partition (`partitionTreeForRow`: the value is `PartitionInfo.Expr`
+  evaluated over the row, the column's, or the first primary key
+  column's for KEY (); `partitionForValue` routes it as MySQL does, NULL
+  to the first RANGE partition, LIST by `ListKeys`, RANGE COLUMNS by
+  `Bound`, 1526 when no partition takes it; SELECT reads every
+  partition, and UPDATE does not move a row between partitions); WAL records name the partition tree
   ("table:partition:key") and replay resolves it (`replayTree`).
   Partitioned DELETEs are buffered like the other writes (applied
   directly, a checkpoint during the transaction made an uncommitted delete

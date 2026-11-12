@@ -3084,13 +3084,13 @@ func (c *Catalog) rollbackStatementInserts(tree btree.TreeStore, table *TableDef
 // partitionTreeForRow returns the partition tree a row of a partitioned
 // table belongs to.
 func (c *Catalog) partitionTreeForRow(table *TableDef, row []interface{}) (btree.TreeStore, string, error) {
-	idx := table.GetColumnIndex(table.Partition.Column)
-	if idx < 0 || idx >= len(row) || row[idx] == nil {
-		return nil, "", fmt.Errorf("partition column '%s' value is NULL, cannot determine partition", table.Partition.Column)
+	v, err := c.partitionValue(table, row)
+	if err != nil {
+		return nil, "", err
 	}
-	name := table.getPartitionTreeName(row[idx])
-	if name == "" {
-		return nil, "", fmt.Errorf("no matching partition found for value %v", row[idx])
+	name, err := table.partitionForValue(v)
+	if err != nil {
+		return nil, "", err
 	}
 	tree, ok := c.tableTrees[name]
 	if !ok || tree == nil {
@@ -3111,59 +3111,14 @@ func (c *Catalog) getInsertTargetTree(table *TableDef, stmt *query.InsertStmt, a
 		return tree, table.Name, nil
 	}
 
-	// Get the partition column index
-	partitionColIdx := table.GetColumnIndex(table.Partition.Column)
-	if partitionColIdx < 0 {
-		return nil, "", fmt.Errorf("partition column '%s' not found in table '%s'", table.Partition.Column, table.Name)
+	// Every row is routed to its partition (partitionTreeForRow); the
+	// statement's tree is the first partition's. Routing by the first
+	// VALUES row here refused INSERT ... SELECT, NULL partition values and
+	// expression partitioning.
+	if len(table.Partition.Partitions) == 0 {
+		return nil, "", fmt.Errorf("table '%s' has no partitions", table.Name)
 	}
-
-	// Determine the partition key value from the INSERT statement
-	var partitionVal interface{}
-
-	// Check if columns were specified in the INSERT
-	if len(stmt.Columns) > 0 {
-		// Find the partition column in the insert columns
-		for i, colName := range stmt.Columns {
-			if strings.EqualFold(colName, table.Partition.Column) {
-				// Found it - get the value from the first row
-				if len(stmt.Values) > 0 && i < len(stmt.Values[0]) {
-					// Evaluate the expression to get the actual value
-					val, err := evaluateExpression(c, nil, nil, stmt.Values[0][i], args)
-					if err == nil {
-						partitionVal = val
-					}
-				}
-				break
-			}
-		}
-	} else {
-		// No columns specified - using all table columns in order
-		if len(stmt.Values) > 0 && partitionColIdx < len(stmt.Values[0]) {
-			val, err := evaluateExpression(c, nil, nil, stmt.Values[0][partitionColIdx], args)
-			if err == nil {
-				partitionVal = val
-			}
-		}
-	}
-
-	// If partition value is nil, we can't determine the partition
-	if partitionVal == nil {
-		// Check if the partition column has a DEFAULT expression.
-		if partitionColIdx >= 0 && partitionColIdx < len(table.Columns) && table.Columns[partitionColIdx].defaultExpr != nil {
-			if defVal, err := EvalExpression(table.Columns[partitionColIdx].defaultExpr, args); err == nil {
-				partitionVal = defVal
-			}
-		}
-		if partitionVal == nil {
-			return nil, "", fmt.Errorf("partition column '%s' value is NULL, cannot determine partition", table.Partition.Column)
-		}
-	}
-
-	// Get the partition tree name
-	partitionTreeName := table.getPartitionTreeName(partitionVal)
-	if partitionTreeName == "" {
-		return nil, "", fmt.Errorf("no matching partition found for value %v", partitionVal)
-	}
+	partitionTreeName := table.Name + ":" + table.Partition.Partitions[0].Name
 
 	// CreateTable and Load create every partition tree and record its root,
 	// so the tree exists here. It must not be created on this path: the

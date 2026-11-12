@@ -28,6 +28,7 @@ var mysqlSQLStates = map[uint16]string{
 	1048: "23000", // ER_BAD_NULL_ERROR
 	1364: "HY000", // ER_NO_DEFAULT_FOR_FIELD
 	1360: "HY000", // ER_TRG_DOES_NOT_EXIST
+	1526: "HY000", // ER_NO_PARTITION_FOR_GIVEN_VALUE
 	3572: "HY000", // ER_LOCK_NOWAIT
 	1050: "42S01", // ER_TABLE_EXISTS_ERROR
 	1051: "42S02", // ER_BAD_TABLE_ERROR
@@ -162,6 +163,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1091 // ER_CANT_DROP_FIELD_OR_KEY
 	case triggerNotFound.MatchString(err.Error()):
 		return 1360 // ER_TRG_DOES_NOT_EXIST: DROP TRIGGER of a missing trigger
+	case has("table has no partition for value"):
+		return 1526 // ER_NO_PARTITION_FOR_GIVEN_VALUE
 	case keyColumnNotFound.MatchString(err.Error()):
 		return 1072 // ER_KEY_COLUMN_DOES_NOT_EXITS: an index on a missing column
 	case columnNotFound.MatchString(err.Error()):

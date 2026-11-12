@@ -24,7 +24,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/crc32"
+	"math"
 	"reflect"
+	"strconv"
 	"sync"
 
 	"github.com/cobaltdb/cobaltdb/pkg/btree"
@@ -37,7 +40,6 @@ import (
 	"github.com/cobaltdb/cobaltdb/pkg/txn"
 	"io"
 	"sort"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -58,7 +60,15 @@ type PartitionInfo struct {
 	Column     string              `json:"column"`
 	NumParts   int                 `json:"num_parts"`
 	Partitions []PartitionDef      `json:"partitions"`
+	// Expr is the partitioning expression as SQL (RANGE (YEAR(d))); empty
+	// when Column names the partitioning column (parsed once,
+	// partitionExprs).
+	Expr string `json:"expr,omitempty"`
 }
+
+// partitionExprs caches parsed partitioning expressions by their text
+// (read-only ASTs shared by concurrent INSERTs).
+var partitionExprs sync.Map
 
 // PartitionDef defines a single partition
 type PartitionDef struct {
@@ -66,6 +76,14 @@ type PartitionDef struct {
 	MinValue   int64  `json:"min_value"`
 	MaxValue   int64  `json:"max_value"`
 	RootPageID uint32 `json:"root_page_id,omitempty"`
+	// Bound is a RANGE upper bound that is not an integer (RANGE COLUMNS
+	// over dates or strings: VALUES LESS THAN ('2024-01-01')); IsMax marks
+	// LESS THAN MAXVALUE.
+	Bound string `json:"bound,omitempty"`
+	IsMax bool   `json:"is_max,omitempty"`
+	// ListKeys are a LIST partition's values (partitionValueKey; "NULL"
+	// for NULL).
+	ListKeys []string `json:"list_keys,omitempty"`
 }
 
 // TableDef holds the schema definition for a table or collection.
@@ -2990,61 +3008,129 @@ func (t *TableDef) isPrimaryKeyColumn(name string) bool {
 	return false
 }
 
-// getPartitionTreeName returns the partition tree name for a row value
-// Returns empty string if table is not partitioned or no matching partition found
-func (t *TableDef) getPartitionTreeName(partitionVal interface{}) string {
-	if t.Partition == nil {
-		return ""
+// errNoPartition is MySQL's 1526 for a value no partition takes.
+func errNoPartition(v interface{}) error {
+	text := "NULL"
+	if v != nil {
+		text = ValueToStringKey(v)
 	}
+	return fmt.Errorf("Table has no partition for value %s", text) //nolint:staticcheck // MySQL's message (1526)
+}
 
-	// Convert partition value to int64
-	var val int64
-	switch v := partitionVal.(type) {
-	case int64:
-		val = v
-	case int:
-		val = int64(v)
-	case float64:
-		val = int64(v)
-	case string:
-		var err error
-		val, err = strconv.ParseInt(v, 10, 64)
-		if err != nil {
-			return ""
+// partitionValueKey is the key a LIST partition matches a value by.
+func partitionValueKey(v interface{}) string {
+	if v == nil {
+		return "NULL"
+	}
+	if f, ok := toFloat64(v); ok {
+		if f == math.Trunc(f) && math.Abs(f) < 1<<62 {
+			return "I:" + strconv.FormatInt(int64(f), 10)
 		}
-	default:
-		return ""
+		return "F:" + strconv.FormatFloat(f, 'g', -1, 64)
 	}
+	return "S:" + ValueToStringKey(v)
+}
 
-	// Find matching partition based on partition type
+// partitionForValue routes a partition value as MySQL does: RANGE puts
+// NULL in the first partition and v in the first whose bound is above it;
+// LIST matches the partitions' values (NULL only where listed); HASH is
+// MOD(v, n) (NULL is 0); KEY hashes the value. A value no partition takes
+// is MySQL's 1526.
+func (t *TableDef) partitionForValue(v interface{}) (string, error) {
+	parts := t.Partition.Partitions
+	if len(parts) == 0 {
+		return "", errNoPartition(v)
+	}
+	name := func(i int) string { return t.Name + ":" + parts[i].Name }
 	switch t.Partition.Type {
 	case query.PartitionTypeRange:
-		for _, p := range t.Partition.Partitions {
-			if val >= p.MinValue && val < p.MaxValue {
-				return t.Name + ":" + p.Name
+		if v == nil {
+			return name(0), nil
+		}
+		f, numeric := toFloat64(v)
+		for i := range parts {
+			p := &parts[i]
+			switch {
+			case p.IsMax:
+				return name(i), nil
+			case p.Bound != "":
+				if compareValues(v, p.Bound) < 0 {
+					return name(i), nil
+				}
+			case numeric:
+				if p.MaxValue == math.MaxInt64 || f < float64(p.MaxValue) {
+					return name(i), nil
+				}
 			}
 		}
+		return "", errNoPartition(v)
 	case query.PartitionTypeList:
-		// For LIST partitions, we'd need value lists - simplified for now
-		if len(t.Partition.Partitions) > 0 {
-			// Hash the value to pick a partition
-			idx := int(val) % len(t.Partition.Partitions)
-			if idx < 0 {
-				idx = -idx
+		key := partitionValueKey(v)
+		listed := false
+		for i := range parts {
+			if len(parts[i].ListKeys) > 0 {
+				listed = true
 			}
-			return t.Name + ":" + t.Partition.Partitions[idx].Name
+			for _, k := range parts[i].ListKeys {
+				if k == key {
+					return name(i), nil
+				}
+			}
 		}
+		if listed {
+			return "", errNoPartition(v)
+		}
+		// A LIST table created before its values were kept: by number.
+		fallthrough
 	case query.PartitionTypeHash:
-		if len(t.Partition.Partitions) > 0 {
-			idx := int(val) % len(t.Partition.Partitions)
-			if idx < 0 {
-				idx = -idx
+		var n int64
+		if v != nil {
+			f, ok := toFloat64(v)
+			if !ok {
+				f, _ = toFloat64(arithmeticOperand(v))
 			}
-			return t.Name + ":" + t.Partition.Partitions[idx].Name
+			n = int64(f)
 		}
+		idx := n % int64(len(parts))
+		if idx < 0 {
+			idx = -idx
+		}
+		return name(int(idx)), nil
+	case query.PartitionTypeKey:
+		if v == nil {
+			return name(0), nil
+		}
+		h := crc32.ChecksumIEEE([]byte(ValueToStringKey(v)))
+		return name(int(h % uint32(len(parts)))), nil
 	}
+	return "", errNoPartition(v)
+}
 
-	return ""
+// partitionValue is the value a row is partitioned by: the partitioning
+// expression evaluated over the row, the partitioning column's value, or
+// for KEY () the first primary key column's.
+func (c *Catalog) partitionValue(t *TableDef, row []interface{}) (interface{}, error) {
+	info := t.Partition
+	if info.Expr != "" {
+		cached, ok := partitionExprs.Load(info.Expr)
+		if !ok {
+			e, err := query.ParseExpression(info.Expr)
+			if err != nil {
+				return nil, fmt.Errorf("partition expression %q: %w", info.Expr, err)
+			}
+			cached, _ = partitionExprs.LoadOrStore(info.Expr, e)
+		}
+		return evaluateExpression(c, row, t.Columns, cached.(query.Expression), nil)
+	}
+	col := info.Column
+	if col == "" && len(t.PrimaryKey) > 0 {
+		col = t.PrimaryKey[0]
+	}
+	idx := t.GetColumnIndex(col)
+	if idx < 0 || idx >= len(row) {
+		return nil, fmt.Errorf("partition column '%s' not found in table '%s'", col, t.Name)
+	}
+	return row[idx], nil
 }
 
 // getPartitionTreeNames returns all partition tree names for a partitioned table

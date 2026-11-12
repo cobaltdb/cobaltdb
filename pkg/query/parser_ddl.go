@@ -366,7 +366,9 @@ func (p *Parser) parseCreateTable() (*CreateTableStmt, error) {
 			if _, err := p.expect(TokenRParen); err != nil {
 				return nil, err
 			}
-			stmt.CheckConstraints = append(stmt.CheckConstraints, CheckConstraintDef{Name: constraintName, Expr: checkExpr})
+			if p.checkEnforced() {
+				stmt.CheckConstraints = append(stmt.CheckConstraints, CheckConstraintDef{Name: constraintName, Expr: checkExpr})
+			}
 			if !p.match(TokenComma) {
 				break
 			}
@@ -500,10 +502,32 @@ func (p *Parser) parseCreateForeignTable() (*CreateForeignTableStmt, error) {
 	return stmt, nil
 }
 
-// parsePartitionBy parses PARTITION BY clause
+// checkEnforced reads a CHECK constraint's optional [NOT] ENFORCED and
+// reports whether it is enforced (MySQL keeps a NOT ENFORCED check
+// without checking it; the engine does not keep it).
+func (p *Parser) checkEnforced() bool {
+	if p.current().Type == TokenNot && strings.EqualFold(p.peek().Literal, "ENFORCED") {
+		p.advance()
+		p.advance()
+		return false
+	}
+	if strings.EqualFold(p.current().Literal, "ENFORCED") && p.current().Type == TokenIdentifier {
+		p.advance()
+	}
+	return true
+}
+
+// parsePartitionBy parses PARTITION BY in MySQL's forms: [LINEAR] HASH
+// (expr), [LINEAR] KEY [ALGORITHM = n] ([columns]), RANGE|LIST (expr) and
+// RANGE|LIST COLUMNS (columns), then PARTITIONS n, SUBPARTITION BY ...
+// (skipped) and the partition definitions. A plain column is Column, any
+// other expression Expression; COLUMNS lists are routed by their first
+// column.
 func (p *Parser) parsePartitionBy() (*PartitionDef, error) {
 	def := &PartitionDef{}
-
+	if p.current().Type == TokenIdentifier && strings.EqualFold(p.current().Literal, "LINEAR") {
+		p.advance()
+	}
 	switch p.current().Type {
 	case TokenRange:
 		p.advance()
@@ -517,36 +541,81 @@ func (p *Parser) parsePartitionBy() (*PartitionDef, error) {
 	case TokenKey:
 		p.advance()
 		def.Type = PartitionTypeKey
+		// KEY ALGORITHM = 1|2
+		if p.current().Type == TokenIdentifier && strings.EqualFold(p.current().Literal, "ALGORITHM") {
+			p.advance()
+			p.match(TokenEq)
+			p.advance()
+		}
 	default:
 		return nil, fmt.Errorf("expected RANGE, LIST, HASH, or KEY after PARTITION BY")
 	}
-
-	// Parse column or expression in parentheses
+	if p.current().Type == TokenColumns {
+		p.advance() // RANGE COLUMNS (a, b) / LIST COLUMNS (a)
+	}
 	if _, err := p.expect(TokenLParen); err != nil {
 		return nil, err
 	}
-
-	// For simplicity, expect a single column name
-	if p.current().Type == TokenIdentifier {
-		def.Column = p.current().Literal
-		p.advance()
-	} else {
-		// Could be an expression
+	if p.current().Type != TokenRParen { // KEY () partitions by the primary key
 		expr, err := p.parseExpression()
 		if err != nil {
 			return nil, err
 		}
-		def.Expression = expr
+		if id, ok := expr.(*Identifier); ok {
+			def.Column = id.Name
+		} else {
+			def.Expression = expr
+		}
+		for p.match(TokenComma) { // further COLUMNS / KEY columns
+			if _, err := p.parseExpression(); err != nil {
+				return nil, err
+			}
+		}
 	}
-
 	if _, err := p.expect(TokenRParen); err != nil {
 		return nil, err
 	}
-
 	if err := p.parsePartitionDefs(def); err != nil {
 		return nil, err
 	}
 	return def, nil
+}
+
+// skipParenthesized skips a balanced parenthesized group starting at the
+// current '('.
+func (p *Parser) skipParenthesized() error {
+	if _, err := p.expect(TokenLParen); err != nil {
+		return err
+	}
+	for depth := 1; depth > 0; p.advance() {
+		switch p.current().Type {
+		case TokenEOF:
+			return fmt.Errorf("unexpected end of statement in parentheses")
+		case TokenLParen:
+			depth++
+		case TokenRParen:
+			depth--
+		}
+	}
+	return nil
+}
+
+// skipPartitionOptions skips a partition's options (ENGINE = InnoDB,
+// COMMENT 'x', DATA DIRECTORY '...', MAX_ROWS n, a subpartition list) up
+// to the ',' or ')' ending its definition.
+func (p *Parser) skipPartitionOptions() error {
+	for {
+		switch p.current().Type {
+		case TokenComma, TokenRParen, TokenEOF, TokenSemicolon:
+			return nil
+		case TokenLParen:
+			if err := p.skipParenthesized(); err != nil {
+				return err
+			}
+		default:
+			p.advance()
+		}
+	}
 }
 
 func (p *Parser) parsePartitionDefs(def *PartitionDef) error {
@@ -561,7 +630,24 @@ func (p *Parser) parsePartitionDefs(def *PartitionDef) error {
 			return fmt.Errorf("invalid partition count: %s", count.Literal)
 		}
 		def.NumPartitions = num
-		return nil
+	}
+	// SUBPARTITION BY [LINEAR] HASH|KEY (...) [SUBPARTITIONS n]: the
+	// engine does not subpartition; the clause is accepted and skipped.
+	if p.current().Type == TokenIdentifier && strings.EqualFold(p.current().Literal, "SUBPARTITION") {
+		p.advance()
+		if _, err := p.expect(TokenBy); err != nil {
+			return err
+		}
+		for p.current().Type != TokenLParen && p.current().Type != TokenEOF {
+			p.advance()
+		}
+		if err := p.skipParenthesized(); err != nil {
+			return err
+		}
+		if p.current().Type == TokenIdentifier && strings.EqualFold(p.current().Literal, "SUBPARTITIONS") {
+			p.advance()
+			p.advance()
+		}
 	}
 	if p.current().Type != TokenLParen {
 		return nil
@@ -578,23 +664,73 @@ func (p *Parser) parsePartitionDefs(def *PartitionDef) error {
 
 		if p.current().Type == TokenValues {
 			p.advance()
-			if p.current().Type == TokenLess {
+			switch {
+			case p.current().Type == TokenLess:
 				p.advance()
 				if _, err := p.expect(TokenThan); err != nil {
 					return fmt.Errorf("expected THAN after LESS: %w", err)
 				}
+				if p.current().Type == TokenIdentifier && strings.EqualFold(p.current().Literal, "MAXVALUE") {
+					// LESS THAN MAXVALUE, without parentheses.
+					part.Values = append(part.Values, &Identifier{Name: "MAXVALUE"})
+					p.advance()
+					break
+				}
+				if _, err := p.expect(TokenLParen); err != nil {
+					return err
+				}
+				valExpr, err := p.parseExpression()
+				if err != nil {
+					return err
+				}
+				part.Values = append(part.Values, valExpr)
+				for p.match(TokenComma) { // RANGE COLUMNS bounds: routed by the first
+					if _, err := p.parseExpression(); err != nil {
+						return err
+					}
+				}
+				if _, err := p.expect(TokenRParen); err != nil {
+					return err
+				}
+			case p.current().Type == TokenIn:
+				// LIST: VALUES IN (v, ...).
+				p.advance()
+				part.In = true
+				if _, err := p.expect(TokenLParen); err != nil {
+					return err
+				}
+				for {
+					v, err := p.parseExpression()
+					if err != nil {
+						return err
+					}
+					if row, isRow := v.(*RowExpr); isRow && len(row.Items) > 0 {
+						v = row.Items[0] // LIST COLUMNS (a, b): routed by the first
+					}
+					part.Values = append(part.Values, v)
+					if !p.match(TokenComma) {
+						break
+					}
+				}
+				if _, err := p.expect(TokenRParen); err != nil {
+					return err
+				}
+			default:
+				if _, err := p.expect(TokenLParen); err != nil {
+					return err
+				}
+				valExpr, err := p.parseExpression()
+				if err != nil {
+					return err
+				}
+				part.Values = append(part.Values, valExpr)
+				if _, err := p.expect(TokenRParen); err != nil {
+					return err
+				}
 			}
-			if _, err := p.expect(TokenLParen); err != nil {
-				return err
-			}
-			valExpr, err := p.parseExpression()
-			if err != nil {
-				return err
-			}
-			part.Values = append(part.Values, valExpr)
-			if _, err := p.expect(TokenRParen); err != nil {
-				return err
-			}
+		}
+		if err := p.skipPartitionOptions(); err != nil {
+			return err
 		}
 
 		def.Partitions = append(def.Partitions, part)
@@ -1117,8 +1253,10 @@ func (p *Parser) parseColumnDef() (*ColumnDef, error) {
 			if _, err := p.expect(TokenRParen); err != nil {
 				return nil, err
 			}
-			col.Check = checkExpr
-			col.CheckName = pendingConstraintName
+			if p.checkEnforced() {
+				col.Check = checkExpr
+				col.CheckName = pendingConstraintName
+			}
 			pendingConstraintName = ""
 		case TokenReferences:
 			// Inline column-level FK: `col TYPE REFERENCES other(col)`.
@@ -2770,6 +2908,10 @@ func (p *Parser) parseAlterConstraintBody(stmt *AlterTableStmt) error {
 		}
 		if _, err := p.expect(TokenRParen); err != nil {
 			return err
+		}
+		if !p.checkEnforced() {
+			stmt.ConstraintType = "CHECK_NOT_ENFORCED" // accepted, not added
+			return nil
 		}
 		stmt.ConstraintType = "CHECK"
 		stmt.ConstraintCheck = checkExpr
