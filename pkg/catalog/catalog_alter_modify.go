@@ -154,6 +154,7 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 			return fmt.Errorf("failed to scan table for ALTER TABLE MODIFY: %w", err)
 		}
 		defer iter.Close()
+		rowNum := 0
 		for iter.HasNext() {
 			key, data, err := iter.Next()
 			if err != nil {
@@ -170,6 +171,7 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 			if idx >= len(values) {
 				continue
 			}
+			rowNum++
 			v := values[idx]
 			if newCol.Type == "TEXT" {
 				v, _ = convertColumnValue(newCol, v) // a number becomes its text
@@ -208,7 +210,16 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 					return fmt.Errorf("column '%s': CHECK: %w", newCol.Name, err)
 				}
 				if !ok && !checkIsUnknown(c, row, newTable.Columns, newCol.Check) {
-					return fmt.Errorf("column '%s': an existing row violates its CHECK constraint", newCol.Name)
+					if DeclaredCheck(newCol) != "" || newCol.CheckStr == "" {
+						return fmt.Errorf("column '%s': an existing row violates its CHECK constraint", newCol.Name)
+					}
+					// The check an UNSIGNED or ENUM type implies: MySQL's
+					// 1264/1265 for the row in strict mode, the nearest
+					// value (0, '') otherwise.
+					if !lenientImpliedCheck(&newTable, row, newCol) {
+						return fmt.Errorf("%w at row %d", columnCheckError(newCol), rowNum)
+					}
+					v = row[idx]
 				}
 			}
 			if !valuesIdentical(v, values[idx]) {

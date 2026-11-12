@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- ALTER TABLE ... MODIFY to an UNSIGNED (or ENUM) type over values it
+  cannot hold fails with MySQL's 1264 "Out of range value for column 'b'
+  at row N" in strict sessions and stores the nearest value otherwise; it
+  failed with 1105 "an existing row violates its CHECK constraint" in
+  both. 1264 messages keep their row number over the MySQL protocol.
 - perf: UPDATE/DELETE ... ORDER BY ... LIMIT n on a table with a
   single-column primary key name the picked rows by `pk IN (...)`, which
   the key lookup serves before the WHERE's own index (`DELETE FROM posts

@@ -543,7 +543,11 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 		}
 	case 1264:
 		if m := columnNamed.FindStringSubmatch(msg); m != nil {
-			return "Out of range value for column '" + m[1] + "' at row 1"
+			row := "1"
+			if i := strings.LastIndex(msg, " at row "); i >= 0 {
+				row = strings.TrimSpace(msg[i+len(" at row "):])
+			}
+			return "Out of range value for column '" + m[1] + "' at row " + row
 		}
 	case 1265:
 		if i := strings.Index(msg, "Data truncated for column '"); i > 0 && strings.HasPrefix(msg, "column '") {
