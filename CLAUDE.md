@@ -1624,7 +1624,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   OUT row. Every SELECT a procedure runs is a result set of the CALL, in
   order (`Rows.NextResultSet`, `Rows.FromCall`); the MySQL protocol sends
   them with SERVER_MORE_RESULTS_EXISTS and ends the CALL with an OK packet
-  (`sendCallResults`, for clients with CLIENT_MULTI_RESULTS). A nested
+  (`sendCallResults`, for clients with CLIENT_MULTI_RESULTS). Statements a body runs record
+  ROW_COUNT()/LAST_INSERT_ID() in the session, and the catalog's
+  niladic session functions read it through the bound user variable
+  store (`catalog.SessionValues`), since bodies are parsed at CREATE. A nested
   CALL writes OUT/INOUT values back to the caller's variables
   (`routineExec.call`); handlers match errors by the MySQL codes the
   protocol registers (`SetRoutineErrorMapper`). Stored functions (`CREATE FUNCTION ... RETURNS type ...`) are a

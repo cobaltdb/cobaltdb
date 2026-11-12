@@ -966,12 +966,21 @@ var mysqlMoreHandlers = map[string]functionHandler{
 			noteExplicitLastInsertID(args[0])
 			return args[0], nil
 		}
+		if v, ok := boundSessionValue("last_insert_id"); ok && v != nil {
+			return v, nil
+		}
 		return int64(0), nil
 	},
 	"ROW_COUNT": func(args []interface{}) (interface{}, error) {
+		if v, ok := boundSessionValue("row_count"); ok && v != nil {
+			return v, nil
+		}
 		return int64(-1), nil
 	},
 	"FOUND_ROWS": func(args []interface{}) (interface{}, error) {
+		if v, ok := boundSessionValue("found_rows"); ok && v != nil {
+			return v, nil
+		}
 		return int64(0), nil
 	},
 }

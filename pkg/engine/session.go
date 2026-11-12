@@ -344,6 +344,12 @@ func (s *Session) variable(name string) (interface{}, bool) {
 	return v, ok
 }
 
+// SessionValue is the value of a session function (catalog.SessionValues):
+// "row_count", "last_insert_id" or "found_rows".
+func (s *Session) SessionValue(name string) (interface{}, bool) {
+	return s.variable("@@" + name)
+}
+
 // UserVariable returns user variable name (without the @), NULL when
 // unset; with SetUserVariable it is the query.UserVariables a statement
 // assigning variables (SELECT @n := ...) uses.

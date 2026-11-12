@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Inside stored procedures, ROW_COUNT(), LAST_INSERT_ID() and
+  FOUND_ROWS() read the body's own statements, as in MySQL (`UPDATE ...;
+  SET n = ROW_COUNT();` gives the rows updated); they were -1 / 0.
 - Over the MySQL protocol, a single-table UPDATE (and ON DUPLICATE KEY
   UPDATE) assigns its SET items left to right, each reading the values
   assigned before it, as MySQL does: `SET a = a + 10, b = a * 2` gives b

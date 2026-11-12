@@ -48,3 +48,22 @@ func userVariableName(name string) (string, bool) {
 	}
 	return strings.Trim(name[1:], "`'\""), true
 }
+
+// SessionValues is implemented by a bound user variable store (the
+// engine's session) that also keeps the values of the session functions
+// ROW_COUNT(), LAST_INSERT_ID() and FOUND_ROWS() (name: "row_count",
+// "last_insert_id", "found_rows").
+type SessionValues interface {
+	SessionValue(name string) (interface{}, bool)
+}
+
+// boundSessionValue is a session function's value for the calling
+// goroutine's statement. Top-level statements get these values
+// substituted when parsed; stored program bodies, parsed at CREATE, read
+// them here (ROW_COUNT() after an UPDATE in a procedure body).
+func boundSessionValue(name string) (interface{}, bool) {
+	if sv, ok := boundUserVariables().(SessionValues); ok {
+		return sv.SessionValue(name)
+	}
+	return nil, false
+}

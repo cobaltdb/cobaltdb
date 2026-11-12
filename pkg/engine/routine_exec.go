@@ -611,6 +611,11 @@ func (r *routineExec) statement(stmt query.Statement) error {
 		return err
 	}
 	r.affected += res.RowsAffected
+	if sess := sessionFrom(r.ctx); sess != nil {
+		// ROW_COUNT() and LAST_INSERT_ID() inside the body read the body's
+		// own statements, as in MySQL (they read the CALL's caller's).
+		sess.recordResult(sub, res)
+	}
 	return nil
 }
 
