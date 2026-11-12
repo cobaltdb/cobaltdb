@@ -65,6 +65,19 @@ func runCrashScenarios(t *testing.T, opts func() *engine.Options) {
 			after:  []string{"INSERT INTO a (v) VALUES ('y'), ('z')", "DELETE FROM a WHERE v = 'z'"},
 			checks: []string{"SELECT id, v FROM a ORDER BY id", "INSERT INTO a (v) VALUES ('w')", "SELECT id, v FROM a ORDER BY id"},
 		},
+		"partition-move": {
+			// An UPDATE moving rows between partitions writes two trees (a
+			// tombstone in the old one, the row in the new one); ADD and
+			// TRUNCATE PARTITION are DDL. After a crash the rows must be in
+			// the partitions a clean shutdown leaves them in.
+			setup: []string{"CREATE TABLE pm (id INT NOT NULL, c INT NOT NULL, PRIMARY KEY (id, c)) PARTITION BY RANGE (c) (PARTITION p1 VALUES LESS THAN (10), PARTITION p2 VALUES LESS THAN (20))",
+				"INSERT INTO pm VALUES (1, 1), (2, 2), (3, 15)"},
+			after: []string{"UPDATE pm SET c = 12 WHERE id = 1", "ALTER TABLE pm ADD PARTITION (PARTITION p3 VALUES LESS THAN (30))",
+				"UPDATE pm SET c = 25 WHERE id = 3", "INSERT INTO pm VALUES (4, 5)", "ALTER TABLE pm TRUNCATE PARTITION p1"},
+			checks: []string{"SELECT id, c FROM pm ORDER BY id",
+				"SELECT PARTITION_NAME, TABLE_ROWS FROM information_schema.PARTITIONS WHERE TABLE_NAME = 'pm' ORDER BY PARTITION_ORDINAL_POSITION",
+				"INSERT INTO pm VALUES (5, 3)", "SELECT id, c FROM pm ORDER BY id"},
+		},
 		"keyless": {
 			// Row ids of a table without a primary key come from the
 			// AUTO_INCREMENT counter too; after a crash it lagged the
