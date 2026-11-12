@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- RAND(N) is MySQL's deterministic generator: a constant seed starts one
+  sequence per statement (so `ORDER BY RAND(42) LIMIT 10 OFFSET 20` pages
+  are stable and identical to MySQL's), and RAND(col) seeds again on each
+  row. The seed was ignored (every call was cryptographically random).
 - A GROUP BY or ORDER BY position past the select list fails with MySQL's
   1054 "Unknown column 'n' in 'group statement'" / "... in 'order clause'"
   (was 1105 with the engine's wording).

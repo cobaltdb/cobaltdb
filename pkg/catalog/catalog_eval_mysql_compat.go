@@ -264,15 +264,27 @@ var mysqlCompatHandlers = map[string]functionHandler{
 
 	// ---- random / identity ----
 
-	// RAND returns a float in [0,1). crypto/rand is used so the result is not
-	// predictable; MySQL's seeded RAND(N) reproducibility is not supported.
+	// RAND returns a float in [0,1): crypto/rand without a seed, MySQL's
+	// sequence for RAND(N) (catalog_rand_seeded.go).
 	"RAND": func(args []interface{}) (interface{}, error) {
+		if len(args) > 0 {
+			return seededRand(randSeed(args[0])), nil
+		}
 		const precision = 1 << 53
 		n, err := rand.Int(rand.Reader, big.NewInt(precision))
 		if err != nil {
 			return float64(0), nil
 		}
 		return float64(n.Int64()) / float64(precision), nil
+	},
+
+	// RAND_RESEED is RAND(col): seeded again on each row (query's
+	// FunctionCall.Evaluate picks it for a seed that is not constant).
+	"RAND_RESEED": func(args []interface{}) (interface{}, error) {
+		if len(args) == 0 {
+			return nil, fmt.Errorf("RAND_RESEED requires 1 argument")
+		}
+		return newMySQLRand(randSeed(args[0])).next(), nil
 	},
 
 	// FOUND_ROWS() is a session value the engine substitutes at parse time

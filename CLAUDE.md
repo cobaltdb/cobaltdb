@@ -832,7 +832,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   zone (`SET time_zone`, `Session.timeZone`, `engine.ParseTimeZone`;
   SYSTEM is `Options.DefaultTimeZone`, UTC by default), and
   UNIX_TIMESTAMP/FROM_UNIXTIME read date-times in it. Unbound code uses
-  UTC. `SET timestamp = n` fixes the session's statement time
+  UTC. The statement clock also holds the statement's RAND(N)
+  generators (`catalog_rand_seeded.go`, MySQL's my_rnd; RAND(col) is
+  evaluated as RAND_RESEED, and seeded RAND keeps parallel scans off).
+  `SET timestamp = n` fixes the session's statement time
   (`Session.fixedTimestamp`, `catalog.BindClockAt`; DEFAULT or 0 releases
   it); SYSDATE() keeps reading the real clock, as in MySQL. TIMESTAMP columns are stored and returned as written.
 - **Unknown columns** — `checkSingleTableColumnRefs` (start of

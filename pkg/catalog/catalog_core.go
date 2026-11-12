@@ -4072,6 +4072,9 @@ func hasSubqueriesInExpr(expr query.Expression) bool {
 	case *query.UnaryExpr:
 		return hasSubqueriesInExpr(e.Expr)
 	case *query.FunctionCall:
+		if len(e.Args) > 0 && strings.EqualFold(e.Name, "RAND") {
+			return true // RAND(N): one sequence in row order, not per worker
+		}
 		for _, arg := range e.Args {
 			if hasSubqueriesInExpr(arg) {
 				return true

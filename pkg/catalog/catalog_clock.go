@@ -18,6 +18,9 @@ import (
 type statementClock struct {
 	now time.Time
 	loc *time.Location
+	// rands holds the statement's seeded RAND(N) generators (shared with
+	// parallel workers, which seeded RAND keeps off).
+	rands *seededRands
 }
 
 var statementClocks sync.Map // goroutine id -> statementClock
@@ -32,7 +35,7 @@ func BindClock(loc *time.Location) func() {
 	if _, bound := statementClocks.Load(gid); bound {
 		return func() {}
 	}
-	statementClocks.Store(gid, statementClock{now: time.Now().In(loc), loc: loc})
+	statementClocks.Store(gid, statementClock{now: time.Now().In(loc), loc: loc, rands: &seededRands{}})
 	return func() { statementClocks.Delete(gid) }
 }
 
@@ -46,7 +49,7 @@ func BindClockAt(loc *time.Location, at time.Time) func() {
 	if _, bound := statementClocks.Load(gid); bound {
 		return func() {}
 	}
-	statementClocks.Store(gid, statementClock{now: at.In(loc), loc: loc})
+	statementClocks.Store(gid, statementClock{now: at.In(loc), loc: loc, rands: &seededRands{}})
 	return func() { statementClocks.Delete(gid) }
 }
 

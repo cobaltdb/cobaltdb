@@ -1281,6 +1281,20 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	return ev.EvalBinaryExpr(left, right, e.Operator)
 }
 
+// constantSeed reports a RAND seed that is the same on every row: a
+// literal, placeholder or arithmetic over them.
+func constantSeed(e Expression) bool {
+	switch x := e.(type) {
+	case *NumberLiteral, *StringLiteral, *PlaceholderExpr, *NullLiteral, *BooleanLiteral:
+		return true
+	case *UnaryExpr:
+		return constantSeed(x.Expr)
+	case *BinaryExpr:
+		return constantSeed(x.Left) && constantSeed(x.Right)
+	}
+	return false
+}
+
 // TemporalNumberEvaluator converts the value of a DATE, DATETIME,
 // TIMESTAMP or TIME column reference to the number MySQL uses in
 // arithmetic (YYYYMMDD, YYYYMMDDhhmmss[.ffffff], hhmmss).
@@ -1624,6 +1638,11 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	}
 	foldCollatedArguments(e.Name, e.Args, args, ev)
 	caseInsensitiveRegexp(e.Name, e.Args, args, ev)
+	if len(args) == 1 && strings.EqualFold(e.Name, "RAND") && !constantSeed(e.Args[0]) {
+		// RAND(col): MySQL seeds the generator again on every row, so
+		// each value is the first of its seed's sequence.
+		return ev.EvalFunctionCall("RAND_RESEED", args, false)
+	}
 	return ev.EvalFunctionCall(e.Name, args, e.Distinct)
 }
 
