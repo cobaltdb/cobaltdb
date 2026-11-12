@@ -388,6 +388,11 @@ var replCapturePanicHook func()
 var commitWindowPanicHook func()
 
 func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement, args []interface{}) (result Result, err error) {
+	if mt, ok := db.catalog.ManagerTransaction().(*txn.Transaction); ok && mt != nil && mt.ReadOnly && !readOnlyTxnAllows(stmt) {
+		// A transaction started READ ONLY (SQL or Tx) refuses writes and DDL
+		// as MySQL does (1792); over SQL the flag was ignored.
+		return Result{}, fmt.Errorf("%w: %T", txn.ErrReadOnlyTxn, stmt)
+	}
 	start := time.Now()
 	defer func() { err = db.nameMissingObject(stmt, err) }()
 	defer db.bindStatementClock(ctx)() // NOW() in the session's zone (time_zone.go)
@@ -706,7 +711,9 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 		if db.catalog.IsTransactionActive() {
 			return Result{}, errors.New("transaction already in progress")
 		}
-		transaction := db.txnMgr.Begin(txn.DefaultOptions())
+		opts := txn.DefaultOptions()
+		opts.ReadOnly = s.ReadOnly // START TRANSACTION READ ONLY: writes are 1792
+		transaction := db.txnMgr.Begin(opts)
 		if transaction == nil {
 			return Result{}, errors.New("failed to begin transaction")
 		}

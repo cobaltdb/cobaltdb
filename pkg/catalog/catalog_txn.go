@@ -465,6 +465,15 @@ func (c *Catalog) CurrentTransactionID() uint64 {
 	return c.getCurrentTxnID()
 }
 
+// ManagerTransaction returns the transaction manager's transaction of the
+// calling goroutine's open transaction, or nil.
+func (c *Catalog) ManagerTransaction() interface{} {
+	if ts := c.getCurrentTxn(); ts != nil && ts.txnActive {
+		return ts.managerTxn
+	}
+	return nil
+}
+
 func (c *Catalog) getCurrentTxnID() uint64 {
 	if ts := c.getCurrentTxn(); ts != nil {
 		return ts.txnID

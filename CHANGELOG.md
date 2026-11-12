@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `START TRANSACTION READ ONLY` is enforced over SQL as in MySQL: writes
+  inside it fail with 1792 "Cannot execute statement in a READ ONLY
+  transaction."; the flag was parsed and ignored. WITH queries, CALL and DO
+  are allowed in read-only transactions (writes inside a CALL still fail).
 - ALTER TABLE ... MODIFY to an UNSIGNED (or ENUM) type over values it
   cannot hold fails with MySQL's 1264 "Out of range value for column 'b'
   at row N" in strict sessions and stores the nearest value otherwise; it

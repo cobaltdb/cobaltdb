@@ -721,7 +721,7 @@ func (tx *Tx) checkReadOnly(stmt query.Statement) error {
 // transaction: queries, metadata inspection and transaction control.
 func readOnlyTxnAllows(stmt query.Statement) bool {
 	switch s := stmt.(type) {
-	case *query.SelectStmt, *query.UnionStmt,
+	case *query.SelectStmt, *query.UnionStmt, *query.SelectStmtWithCTE, *query.CallProcedureStmt, *query.DoStmt,
 		*query.DescribeStmt, *query.ShowColumnsStmt, *query.ShowCreateTableStmt,
 		*query.ShowDatabasesStmt, *query.ShowIndexStmt, *query.ShowTablesStmt, *query.ShowInfoStmt,
 		*query.SetVarStmt, *query.UseStmt, *query.LockTablesStmt,

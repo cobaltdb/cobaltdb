@@ -58,6 +58,7 @@ var mysqlSQLStates = map[uint16]string{
 	1109: "42S02", // ER_UNKNOWN_TABLE (MULTI DELETE)
 	1103: "42000", // ER_WRONG_TABLE_NAME
 	1347: "HY000", // ER_WRONG_OBJECT
+	1792: "25006", // ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION
 	1350: "HY000", // ER_VIEW_SELECT_CLAUSE
 	1352: "HY000", // ER_VIEW_SELECT_TMPTABLE
 	1353: "HY000", // ER_VIEW_WRONG_LIST
@@ -212,6 +213,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1008
 	case errors.Is(err, catalog.ErrTableExists):
 		return 1050
+	case errors.Is(err, txn.ErrReadOnlyTxn):
+		return 1792
 	case has("in multi delete"): // a DELETE target missing from FROM
 		return 1109
 	case strings.HasPrefix(msg, "unknown table '"):
@@ -444,6 +447,8 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 		}
 	case 1222:
 		return "The used SELECT statements have a different number of columns" // without a derived table's prefix
+	case 1792:
+		return "Cannot execute statement in a READ ONLY transaction."
 	case 1347:
 		if m := notViewMsg.FindStringSubmatch(msg); m != nil && !strings.Contains(m[1], ".") {
 			return "'" + db + "." + m[1] + "' is not " + m[2]
