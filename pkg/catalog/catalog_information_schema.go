@@ -406,7 +406,7 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 			if c.viewUpdatableLocked(name, 0) {
 				updatable = "YES"
 			}
-			add(informationSchemaCatalog, schema, name, selectStmtToSQL(c.views[name]), "NONE", updatable,
+			add(informationSchemaCatalog, schema, name, selectStmtToSQL(c.views[name]), viewCheckOptionKind(c.viewSQL[name]), updatable,
 				"root@localhost", "DEFINER", "utf8mb4", DefaultCollation)
 		}
 	case "session_variables", "global_variables":

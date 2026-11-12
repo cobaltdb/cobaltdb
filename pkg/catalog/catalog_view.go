@@ -228,6 +228,19 @@ var viewTemptableRe = regexp.MustCompile(`(?i)\bALGORITHM\s*=\s*TEMPTABLE\b`)
 // view's CREATE text.
 var viewCheckOptionRe = regexp.MustCompile(`(?is)\bWITH\s+(?:CASCADED\s+|LOCAL\s+)?CHECK\s+OPTION\s*;?\s*$`)
 
+// viewCheckOptionKind is information_schema.VIEWS.CHECK_OPTION for a
+// view's stored text: NONE, LOCAL or CASCADED (WITH CHECK OPTION alone).
+func viewCheckOptionKind(sql string) string {
+	m := viewCheckOptionRe.FindString(sql)
+	switch {
+	case m == "":
+		return "NONE"
+	case regexp.MustCompile(`(?i)\bLOCAL\b`).MatchString(m):
+		return "LOCAL"
+	}
+	return "CASCADED"
+}
+
 // ViewHasCheckOption reports whether view name was created WITH CHECK
 // OPTION: rows written through it must satisfy its WHERE.
 func (c *Catalog) ViewHasCheckOption(name string) bool {

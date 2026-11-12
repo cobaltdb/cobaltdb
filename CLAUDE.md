@@ -1678,6 +1678,20 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`query.RequiredTableAccess`).
   Never write rows from a join path directly: the single-table paths own
   buffering, undo, constraints, triggers and RLS.
+- **UPDATE SET order and DEFAULT** — in a session with
+  `SetSequentialUpdateSet` (the MySQL protocol's; bound per statement by
+  `catalog.BindSequentialUpdateSet`) a single-table UPDATE evaluates its
+  SET items over the row being updated, earlier assignments applied
+  (`sequentialSetRow`, MySQL's left-to-right rule); the engine API keeps
+  the standard rule (SET a = b, b = a swaps), and a multi-table UPDATE's
+  `PredicateFunc` values read the stored row. `SET c = DEFAULT`,
+  `DEFAULT(col)` and ODKU `c = DEFAULT` are replaced by the column's
+  default expression before execution (`resolveDefaultValues`,
+  `pkg/engine/default_values.go`; 1364 for NOT NULL without one).
+  Expression defaults naming columns are evaluated over the row after the
+  INSERT's explicit values (`defaultReadsColumns`) and per row in the ADD
+  COLUMN backfill; CTAS copies plain columns' defaults
+  (`ctasColumnDefault`).
 - **UPDATE/DELETE ORDER BY and LIMIT** — `resolveDMLOrderLimit` turns
   LIMIT into a WHERE naming the picked rows (primary key values, or for a
   keyless table `LimitedRowsPredicate`, a counting `query.PredicateFunc`

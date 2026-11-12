@@ -8,6 +8,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Over the MySQL protocol, a single-table UPDATE (and ON DUPLICATE KEY
+  UPDATE) assigns its SET items left to right, each reading the values
+  assigned before it, as MySQL does: `SET a = a + 10, b = a * 2` gives b
+  the new a, and `SET b = a, a = b` does not swap. Every item read the old
+  row (the SQL standard's rule, which the embedded API keeps; sessions opt
+  in with `Session.SetSequentialUpdateSet`). Multi-table UPDATE reads the
+  rows as they were, as in MySQL.
+- information_schema.VIEWS.CHECK_OPTION reports CASCADED or LOCAL for views
+  created WITH [CASCADED | LOCAL] CHECK OPTION (it was always NONE).
+- DROP TRIGGER IF EXISTS of a missing trigger succeeds, and DROP TRIGGER
+  of one fails with MySQL's 1360 "Trigger does not exist" (was 1105).
+- `UPDATE ... SET c = DEFAULT` and `ON DUPLICATE KEY UPDATE c = DEFAULT`
+  store the column's default (they stored NULL), `DEFAULT(col)` returns
+  col's default there, and a NOT NULL column without a default fails with
+  1364, as in MySQL.
+- An expression default naming other columns, `DEFAULT (b + 1)`, reads the
+  inserted row (it read the name as the string 'b'), also in the ADD
+  COLUMN backfill, which failed with "Unknown column".
+- CREATE TABLE ... SELECT copies a base-table column's DEFAULT and ON
+  UPDATE, and makes an AUTO_INCREMENT column NOT NULL DEFAULT 0, as MySQL
+  does; every default was lost.
 - SOUNDEX keeps a first letter outside ASCII whole and as written, as
   MySQL does (`SOUNDEX('Ömer')` is `Ö560`, `SOUNDEX('ébène')` is `é150`);
   it wrote the first byte of the letter's UTF-8 form, an invalid string.

@@ -27,6 +27,7 @@ var mysqlSQLStates = map[uint16]string{
 	1047: "08S01", // ER_UNKNOWN_COM_ERROR
 	1048: "23000", // ER_BAD_NULL_ERROR
 	1364: "HY000", // ER_NO_DEFAULT_FOR_FIELD
+	1360: "HY000", // ER_TRG_DOES_NOT_EXIST
 	3572: "HY000", // ER_LOCK_NOWAIT
 	1050: "42S01", // ER_TABLE_EXISTS_ERROR
 	1051: "42S02", // ER_BAD_TABLE_ERROR
@@ -137,6 +138,9 @@ func init() {
 	})
 }
 
+// triggerNotFound matches the engine's missing-trigger error.
+var triggerNotFound = regexp.MustCompile(`(?:^|: )trigger \S+ not found$`)
+
 func mysqlErrorCode(err error) uint16 {
 	msg := strings.ToLower(err.Error())
 	has := func(parts ...string) bool {
@@ -156,6 +160,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 3822 // ER_CHECK_CONSTRAINT_DUP_NAME
 	case has("check that column/key exists"):
 		return 1091 // ER_CANT_DROP_FIELD_OR_KEY
+	case triggerNotFound.MatchString(err.Error()):
+		return 1360 // ER_TRG_DOES_NOT_EXIST: DROP TRIGGER of a missing trigger
 	case keyColumnNotFound.MatchString(err.Error()):
 		return 1072 // ER_KEY_COLUMN_DOES_NOT_EXITS: an index on a missing column
 	case columnNotFound.MatchString(err.Error()):
@@ -449,6 +455,8 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 		return "The used SELECT statements have a different number of columns" // without a derived table's prefix
 	case 1792:
 		return "Cannot execute statement in a READ ONLY transaction."
+	case 1360:
+		return "Trigger does not exist"
 	case 1347:
 		if m := notViewMsg.FindStringSubmatch(msg); m != nil && !strings.Contains(m[1], ".") {
 			return "'" + db + "." + m[1] + "' is not " + m[2]

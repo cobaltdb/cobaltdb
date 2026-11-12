@@ -1043,6 +1043,9 @@ func (db *DB) executeCreateTrigger(ctx context.Context, stmt *query.CreateTrigge
 // executeDropTrigger executes DROP TRIGGER
 func (db *DB) executeDropTrigger(ctx context.Context, stmt *query.DropTriggerStmt) (Result, error) {
 	if err := db.catalog.DropTrigger(stmt.Name); err != nil {
+		if stmt.IfExists && strings.HasSuffix(err.Error(), " not found") {
+			return Result{}, nil // DROP TRIGGER IF EXISTS of a missing trigger: a note in MySQL
+		}
 		return Result{}, err
 	}
 	return Result{RowsAffected: 0}, nil
