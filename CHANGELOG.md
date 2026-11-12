@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `ALTER TABLE ... REORGANIZE PARTITION p[, ...] INTO (...)` splits and
+  merges RANGE/LIST partitions, moving their rows (splitting a MAXVALUE
+  partition is how such tables gain partitions); it was a parse error.
+  Partition errors go out with MySQL's codes (1481, 1493, 1505, 1507,
+  1508, 1512, 1517, 1526).
 - SHOW CREATE TABLE writes a partitioned table's partitioning clause as
   MySQL 8.4 does (`/*!50100 PARTITION BY RANGE (year(\`created\`)) ...
   */`, RANGE/LIST COLUMNS as `/*!50500 ...`), so dumps keep it; it was
@@ -17,8 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   partitioned tables, with MySQL's errors (duplicate name, non-increasing
   bound, dropping every partition); they were parse errors. Secondary
   indexes are rebuilt so values freed by removed rows can be reused. As
-  in MySQL, they are not undone by ROLLBACK. REORGANIZE PARTITION, REMOVE
-  PARTITIONING and `FROM t PARTITION (p)` remain unsupported.
+  in MySQL, they are not undone by ROLLBACK. REMOVE PARTITIONING and
+  `FROM t PARTITION (p)` remain unsupported.
 - MySQL's partitioning DDL parses and routes rows: RANGE over an
   expression (`RANGE (YEAR(created))`), `LESS THAN MAXVALUE` without
   parentheses, LIST with `VALUES IN (...)`, RANGE/LIST COLUMNS, `KEY ()`,

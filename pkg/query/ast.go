@@ -2738,7 +2738,7 @@ type AlterTableStmt struct {
 	// "ADD_PARTITION"); PartitionNames name the partitions of
 	// "DROP_PARTITION" and "TRUNCATE_PARTITION" (nil: TRUNCATE PARTITION ALL).
 	NewPartitions  *PartitionDef
-	PartitionNames []string
+	PartitionNames []string // also REORGANIZE PARTITION's (into NewPartitions)
 	// TableCollation and TableComment are the table options of Action
 	// "TABLE_OPTIONS" (ALTER TABLE t DEFAULT CHARSET=x COLLATE y
 	// COMMENT='z'); TableComment is nil when no COMMENT was given.

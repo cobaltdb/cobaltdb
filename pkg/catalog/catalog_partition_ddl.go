@@ -215,3 +215,136 @@ func (c *Catalog) TruncatePartitions(tableName string, names []string) error {
 	}
 	return c.rebuildTableIndexesLocked(table.Name)
 }
+
+// ReorganizePartitions replaces consecutive partitions by new definitions
+// and moves their rows into them (MySQL's REORGANIZE PARTITION: splitting
+// a MAXVALUE partition is how RANGE tables with one gain partitions). A
+// row no new partition takes fails the statement before anything changes.
+func (c *Catalog) ReorganizePartitions(tableName string, names []string, def *query.PartitionDef) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	defer c.invalidateSchemaCache()
+	defer c.beginApply([]string{""})()
+	table, err := c.partitionedTableLocked(tableName)
+	if err != nil {
+		return err
+	}
+	info := table.Partition
+	if info.Type != query.PartitionTypeRange && info.Type != query.PartitionTypeList {
+		return fmt.Errorf("REORGANIZE PARTITION without definitions is only supported for RANGE/LIST here")
+	}
+	if def == nil || len(def.Partitions) == 0 || len(names) == 0 {
+		return fmt.Errorf("REORGANIZE PARTITION needs partitions and definitions")
+	}
+	// The named partitions, consecutive and in order.
+	first := -1
+	for i, p := range info.Partitions {
+		if strings.EqualFold(p.Name, names[0]) {
+			first = i
+		}
+	}
+	if first < 0 || first+len(names) > len(info.Partitions) {
+		return fmt.Errorf("Error in list of partitions to REORGANIZE") //nolint:staticcheck // MySQL's message (1507)
+	}
+	for k, n := range names {
+		if !strings.EqualFold(info.Partitions[first+k].Name, n) {
+			return fmt.Errorf("Error in list of partitions to REORGANIZE") //nolint:staticcheck // MySQL's message (1507)
+		}
+	}
+	// New definitions; bounds continue from the partition before.
+	prevMax := int64(math.MinInt64)
+	if first > 0 && info.Partitions[first-1].Bound == "" {
+		prevMax = info.Partitions[first-1].MaxValue
+	}
+	var added []PartitionDef
+	for _, sp := range def.Partitions {
+		for i, p := range info.Partitions {
+			if (i < first || i >= first+len(names)) && strings.EqualFold(p.Name, sp.Name) {
+				return fmt.Errorf("Duplicate partition name %s", sp.Name) //nolint:staticcheck // MySQL's message (1517)
+			}
+		}
+		pd, err := c.partitionDefFor(sp, &prevMax)
+		if err != nil {
+			return err
+		}
+		added = append(added, pd)
+	}
+	newParts := append(append(append([]PartitionDef(nil), info.Partitions[:first]...), added...), info.Partitions[first+len(names):]...)
+	// Route the old partitions' rows into the new ones before changing
+	// anything.
+	probe := &TableDef{Name: table.Name, Columns: table.Columns, PrimaryKey: table.PrimaryKey,
+		Partition: &PartitionInfo{Type: info.Type, Column: info.Column, Expr: info.Expr, ColumnsForm: info.ColumnsForm, Partitions: newParts}}
+	moved := map[string][][2][]byte{}
+	for _, n := range names {
+		tree := c.tableTrees[table.Name+":"+info.Partitions[first+indexOfName(names, n)].Name]
+		if tree == nil {
+			continue
+		}
+		iter, err := tree.Scan(nil, nil)
+		if err != nil {
+			return err
+		}
+		for iter.HasNext() {
+			k, v, err := iter.Next()
+			if err != nil {
+				iter.Close()
+				return err
+			}
+			row, err := decodeVersionedRow(v, len(table.Columns))
+			if err != nil {
+				iter.Close()
+				return fmt.Errorf("REORGANIZE PARTITION: failed to decode a row of %s: %w", table.Name, err)
+			}
+			pv, err := c.partitionValue(probe, row.Data)
+			if err != nil {
+				iter.Close()
+				return err
+			}
+			target, err := probe.partitionForValue(pv)
+			if err != nil {
+				iter.Close()
+				return err
+			}
+			moved[target] = append(moved[target], [2][]byte{append([]byte(nil), k...), append([]byte(nil), v...)})
+		}
+		iter.Close()
+	}
+	for i := range added {
+		tree, err := btree.NewBTree(c.pool)
+		if err != nil {
+			return fmt.Errorf("failed to create partition tree for %s:%s: %w", table.Name, added[i].Name, err)
+		}
+		added[i].RootPageID = tree.RootPageID()
+		for _, kv := range moved[table.Name+":"+added[i].Name] {
+			if err := tree.Put(kv[0], kv[1]); err != nil {
+				return err
+			}
+		}
+		// A new partition may reuse an old one's name: drop the old tree
+		// first.
+		c.tableTrees[table.Name+":"+added[i].Name] = tree
+	}
+	for _, n := range names {
+		stillNamed := false
+		for _, a := range added {
+			if strings.EqualFold(a.Name, n) {
+				stillNamed = true
+			}
+		}
+		if !stillNamed {
+			delete(c.tableTrees, table.Name+":"+info.Partitions[first+indexOfName(names, n)].Name)
+		}
+	}
+	info.Partitions = append(append(append([]PartitionDef(nil), info.Partitions[:first]...), added...), info.Partitions[first+len(names):]...)
+	return nil
+}
+
+// indexOfName is the position of n in names (case-insensitive).
+func indexOfName(names []string, n string) int {
+	for i, x := range names {
+		if strings.EqualFold(x, n) {
+			return i
+		}
+	}
+	return -1
+}

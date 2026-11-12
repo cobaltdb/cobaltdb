@@ -29,6 +29,13 @@ var mysqlSQLStates = map[uint16]string{
 	1364: "HY000", // ER_NO_DEFAULT_FOR_FIELD
 	1360: "HY000", // ER_TRG_DOES_NOT_EXIST
 	1526: "HY000", // ER_NO_PARTITION_FOR_GIVEN_VALUE
+	1481: "HY000", // ER_PARTITION_MAXVALUE_ERROR
+	1493: "HY000", // ER_RANGE_NOT_INCREASING_ERROR
+	1517: "HY000", // ER_SAME_NAME_PARTITION
+	1507: "HY000", // ER_DROP_PARTITION_NON_EXISTENT
+	1508: "HY000", // ER_DROP_LAST_PARTITION
+	1505: "HY000", // ER_PARTITION_MGMT_ON_NONPARTITIONED
+	1512: "HY000", // ER_ONLY_ON_RANGE_LIST_PARTITION
 	3572: "HY000", // ER_LOCK_NOWAIT
 	1050: "42S01", // ER_TABLE_EXISTS_ERROR
 	1051: "42S02", // ER_BAD_TABLE_ERROR
@@ -165,6 +172,20 @@ func mysqlErrorCode(err error) uint16 {
 		return 1360 // ER_TRG_DOES_NOT_EXIST: DROP TRIGGER of a missing trigger
 	case has("table has no partition for value"):
 		return 1526 // ER_NO_PARTITION_FOR_GIVEN_VALUE
+	case has("maxvalue can only be used in last partition definition"):
+		return 1481 // ER_PARTITION_MAXVALUE_ERROR
+	case has("values less than value must be strictly increasing"):
+		return 1493 // ER_RANGE_NOT_INCREASING_ERROR
+	case has("duplicate partition name"):
+		return 1517 // ER_SAME_NAME_PARTITION
+	case has("error in list of partitions to"):
+		return 1507 // ER_DROP_PARTITION_NON_EXISTENT
+	case has("cannot remove all partitions, use drop table instead"):
+		return 1508 // ER_DROP_LAST_PARTITION
+	case has("partition management on a not partitioned table is not possible"):
+		return 1505 // ER_PARTITION_MGMT_ON_NONPARTITIONED
+	case has("drop partition can only be used on range/list partitions"):
+		return 1512 // ER_ONLY_ON_RANGE_LIST_PARTITION
 	case keyColumnNotFound.MatchString(err.Error()):
 		return 1072 // ER_KEY_COLUMN_DOES_NOT_EXITS: an index on a missing column
 	case columnNotFound.MatchString(err.Error()):

@@ -180,3 +180,42 @@ func TestShowCreateTablePartitioning(t *testing.T) {
 		}
 	}
 }
+
+// TestReorganizePartition pins MySQL 8.4's REORGANIZE PARTITION: splitting
+// a MAXVALUE partition (how a RANGE table with one gains partitions; ADD
+// PARTITION is refused there) and merging partitions move the rows into
+// the new partitions, and the result survives a reopen.
+func TestReorganizePartition(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "reorg.db")
+	db, err := engine.Open(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	mustExec(t, db, ctx, "CREATE TABLE hist (id INT NOT NULL, clock INT NOT NULL, v INT, PRIMARY KEY (id, clock)) PARTITION BY RANGE (clock) (PARTITION p1 VALUES LESS THAN (100), PARTITION pmax VALUES LESS THAN MAXVALUE)")
+	mustExec(t, db, ctx, "INSERT INTO hist VALUES (1, 50, 1), (2, 150, 2), (3, 250, 3), (4, 999, 4)")
+	if _, err := db.Exec(ctx, "ALTER TABLE hist ADD PARTITION (PARTITION p3 VALUES LESS THAN (300))"); err == nil || !strings.Contains(err.Error(), "MAXVALUE can only be used in last partition") {
+		t.Fatalf("ADD PARTITION after MAXVALUE: err = %v", err)
+	}
+	mustExec(t, db, ctx, "ALTER TABLE hist REORGANIZE PARTITION pmax INTO (PARTITION p2 VALUES LESS THAN (200), PARTITION p3 VALUES LESS THAN (300), PARTITION pmax VALUES LESS THAN MAXVALUE)")
+	parts := "SELECT GROUP_CONCAT(CONCAT(PARTITION_NAME, ':', TABLE_ROWS) ORDER BY PARTITION_ORDINAL_POSITION) FROM information_schema.PARTITIONS WHERE TABLE_NAME = 'hist'"
+	if got := rowsToStr(t, db, ctx, parts); got != "p1:1,p2:1,p3:1,pmax:1" {
+		t.Fatalf("after the split: %s", got)
+	}
+	mustExec(t, db, ctx, "ALTER TABLE hist REORGANIZE PARTITION p2, p3 INTO (PARTITION p23 VALUES LESS THAN (300))")
+	mustExec(t, db, ctx, "INSERT INTO hist VALUES (5, 120, 5)")
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = engine.Open(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if got := rowsToStr(t, db, ctx, parts); got != "p1:1,p23:3,pmax:1" {
+		t.Fatalf("after the merge and a reopen: %s", got)
+	}
+	if got := rowsToStr(t, db, ctx, "SELECT GROUP_CONCAT(id ORDER BY id) FROM hist"); got != "1,2,3,4,5" {
+		t.Fatalf("rows = %s", got)
+	}
+}

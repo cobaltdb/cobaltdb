@@ -2751,6 +2751,24 @@ func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 	case TokenIdentifier, TokenDefault, TokenAutoIncrement:
 		word := strings.ToUpper(p.current().Literal)
 		switch {
+		case word == "REORGANIZE":
+			// REORGANIZE PARTITION p[, ...] INTO (PARTITION ..., ...)
+			p.advance()
+			if _, err := p.expect(TokenPartition); err != nil {
+				return err
+			}
+			names, err := p.partitionNameList()
+			if err != nil {
+				return err
+			}
+			if !(p.current().Type == TokenInto || strings.EqualFold(p.current().Literal, "INTO")) {
+				return fmt.Errorf("expected INTO after REORGANIZE PARTITION names")
+			}
+			p.advance()
+			stmt.Action = "REORGANIZE_PARTITION"
+			stmt.PartitionNames = names
+			stmt.NewPartitions = &PartitionDef{}
+			return p.parsePartitionDefs(stmt.NewPartitions)
 		case word == "MODIFY":
 			p.advance()
 			p.match(TokenColumn)
