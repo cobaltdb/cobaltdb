@@ -219,3 +219,50 @@ func TestReorganizePartition(t *testing.T) {
 		t.Fatalf("rows = %s", got)
 	}
 }
+
+// TestUpdateMovesRowsBetweenPartitions pins MySQL 8.4: an UPDATE that
+// changes a row's partition value moves the row to its new partition, so
+// dropping or truncating the old partition keeps it (the row stayed in
+// the old tree and went with it), on disk and in-memory databases, and
+// ROLLBACK puts it back.
+func TestUpdateMovesRowsBetweenPartitions(t *testing.T) {
+	for _, onDisk := range []bool{true, false} {
+		var db *engine.DB
+		if onDisk {
+			db = openDiskDB(t, "mv.db")
+		} else {
+			db, _ = p2db(t)
+		}
+		ctx := context.Background()
+		mustExec(t, db, ctx, "CREATE TABLE mv (id INT NOT NULL, clock INT NOT NULL, v INT, PRIMARY KEY (id, clock)) PARTITION BY RANGE (clock) (PARTITION p1 VALUES LESS THAN (100), PARTITION p2 VALUES LESS THAN (200))")
+		mustExec(t, db, ctx, "INSERT INTO mv VALUES (1, 50, 1), (2, 150, 2), (3, 60, 3)")
+		mustExec(t, db, ctx, "UPDATE mv SET clock = 160 WHERE id = 1")
+		tx, err := db.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, "UPDATE mv SET clock = 170 WHERE id = 3"); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+		mustExec(t, db, ctx, "ALTER TABLE mv DROP PARTITION p1")
+		if got := rowsToStr(t, db, ctx, "SELECT id, clock FROM mv ORDER BY id"); got != "1|160;2|150" {
+			t.Errorf("onDisk=%v: rows = %s, want 1|160;2|150", onDisk, got)
+		}
+		mustExec(t, db, ctx, "CREATE TABLE kl (id INT, k INT) PARTITION BY LIST (k) (PARTITION a VALUES IN (1), PARTITION b VALUES IN (2))")
+		mustExec(t, db, ctx, "INSERT INTO kl VALUES (1, 1), (2, 2)")
+		mustExec(t, db, ctx, "UPDATE kl SET k = 2 WHERE id = 1")
+		mustExec(t, db, ctx, "ALTER TABLE kl TRUNCATE PARTITION a")
+		if got := rowsToStr(t, db, ctx, "SELECT id, k FROM kl ORDER BY id"); got != "1|2;2|2" {
+			t.Errorf("onDisk=%v: keyless rows = %s", onDisk, got)
+		}
+		if _, err := db.Exec(ctx, "UPDATE kl SET k = 9 WHERE id = 2"); err == nil || !strings.Contains(err.Error(), "no partition for value 9") {
+			t.Errorf("onDisk=%v: UPDATE to a value no partition takes: %v", onDisk, err)
+		}
+		if !onDisk {
+			_ = db.Close()
+		}
+	}
+}

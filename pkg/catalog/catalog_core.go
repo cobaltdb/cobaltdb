@@ -411,6 +411,7 @@ type undoEntry struct {
 	// DDL undo fields
 	tableDef       *TableDef                  // For undoDropTable: original table definition
 	tableTree      btree.TreeStore            // For undoDropTable/direct DML: affected B-tree
+	newKeyTree     btree.TreeStore            // undoUpdate: the partition tree the row moved to (nil: tableTree)
 	tableIndexes   map[string]*IndexDef       // For undoDropTable: indexes
 	tableIdxTrees  map[string]btree.TreeStore // For undoDropTable: index B-trees
 	indexDef       *IndexDef                  // For undoDropIndex: original index definition

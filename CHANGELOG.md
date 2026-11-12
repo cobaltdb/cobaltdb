@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- An UPDATE that changes a row's partition value moves the row to its new
+  partition, as in MySQL (it stayed in the old partition, so a later DROP
+  or TRUNCATE PARTITION removed it), on disk and in-memory databases, and
+  ROLLBACK moves it back; a value no partition takes fails with 1526.
 - `ALTER TABLE ... REORGANIZE PARTITION p[, ...] INTO (...)` splits and
   merges RANGE/LIST partitions, moving their rows (splitting a MAXVALUE
   partition is how such tables gain partitions); it was a parse error.

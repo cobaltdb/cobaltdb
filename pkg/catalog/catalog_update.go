@@ -24,6 +24,9 @@ type updateEntry struct {
 	oldRow   []interface{}
 	newRow   []interface{}
 	treeName string // which partition tree this entry came from
+	// targetTree is the partition tree the direct path moved the row to
+	// (its new values route there); "" when it stayed in treeName.
+	targetTree string
 }
 
 // updateSnapshot holds all Catalog metadata needed for the buffered UPDATE scan.
@@ -1844,9 +1847,32 @@ func (c *Catalog) applyUpdateEntries(ctx context.Context, table *TableDef, stmt 
 			// PKs keep the "F:"-tagged exact key (formatFloatKey via
 			// formatKeyComponent) instead of truncating to the integer key.
 			newKey = []byte(newKeyStr)
+		}
+		// A partitioned table's row moves to the partition its new values
+		// route to (bufferUpdateEntry does the same on the buffered path).
+		entry.targetTree = ""
+		checkTree := updateTree
+		if table.Partition != nil {
+			v, perr := c.partitionValue(table, entry.newRow)
+			if perr != nil {
+				return rollbackApplied(perr, nil)
+			}
+			target, perr := table.partitionForValue(v)
+			if perr != nil {
+				return rollbackApplied(perr, nil)
+			}
+			if target != entry.treeName {
+				entry.targetTree = target
+				pkChanged = true
+				if tt := c.tableTrees[target]; tt != nil {
+					checkTree = tt
+				}
+			}
+		}
+		if pkChanged {
 			// A deleted row's tombstone does not hold the key: moving a row
 			// onto a key deleted before failed as a duplicate.
-			if existingData, err := updateTree.Get(newKey); err == nil && existingData != nil && storedRowLive(existingData, len(table.Columns)) {
+			if existingData, err := checkTree.Get(newKey); err == nil && existingData != nil && storedRowLive(existingData, len(table.Columns)) {
 				return rollbackApplied(duplicatePrimaryKeyError(table.Name, newKey), nil)
 			}
 		}
@@ -1890,18 +1916,27 @@ func (c *Catalog) applyUpdateEntries(ctx context.Context, table *TableDef, stmt 
 			// txn rollback can delete the orphaned new-key row before restoring
 			// the old-key row; otherwise rollback leaves a duplicate.
 			var newKeyCopy []byte
-			if pkChanged && string(oldKey) != string(newKey) {
+			if pkChanged && (string(oldKey) != string(newKey) || entry.targetTree != "") {
 				newKeyCopy = make([]byte, len(newKey))
 				copy(newKeyCopy, newKey)
 			}
-			c.appendUndoEntry(undoEntry{
+			ue := undoEntry{
 				action:       undoUpdate,
 				tableName:    stmt.Table,
 				key:          keyCopy,
 				oldValue:     oldValueData,
 				newKey:       newKeyCopy,
 				indexChanges: idxChanges,
-			})
+			}
+			if table.Partition != nil {
+				// The row's partition trees: the old one gets the row back,
+				// the one it moved to loses it.
+				ue.tableTree = c.tableTrees[entry.treeName]
+				if entry.targetTree != "" {
+					ue.newKeyTree = c.tableTrees[entry.targetTree]
+				}
+			}
+			c.appendUndoEntry(ue)
 		}
 		appliedEntries = append(appliedEntries, *entry)
 		if after != nil {
@@ -1959,7 +1994,11 @@ func (c *Catalog) applyUpdateEntryDirect(
 			if err := c.appendDirectWAL(ts, deleteRecord); err != nil {
 				return nil, err
 			}
-			walData, err := encodeLogicalWALData(entry.treeName, newKey, newValueData)
+			insertTree := entry.treeName
+			if entry.targetTree != "" {
+				insertTree = entry.targetTree
+			}
+			walData, err := encodeLogicalWALData(insertTree, newKey, newValueData)
 			if err != nil {
 				return nil, err
 			}
@@ -1996,7 +2035,13 @@ func (c *Catalog) applyUpdateEntryDirect(
 		if err := updateTree.Delete(oldKey); err != nil && !errors.Is(err, btree.ErrKeyNotFound) {
 			return nil, fmt.Errorf("failed to delete old row key during update: %w", err)
 		}
-		if err := updateTree.Put(newKey, newValueData); err != nil {
+		putTree := updateTree
+		if entry.targetTree != "" {
+			if putTree = c.tableTrees[entry.targetTree]; putTree == nil {
+				return nil, fmt.Errorf("partition tree %s not found", entry.targetTree)
+			}
+		}
+		if err := putTree.Put(newKey, newValueData); err != nil {
 			return nil, fmt.Errorf("failed to update row with new key: %w", err)
 		}
 		// Keep the auto-increment sequence at least as large as the
@@ -2149,7 +2194,18 @@ func (c *Catalog) rollbackAppliedUpdateEntries(table *TableDef, tableName string
 			return fmt.Errorf("partition tree %s not found", entry.treeName)
 		}
 
-		if newKey, ok := buildCompositePK(table, entry.newRow); ok && newKey != string(entry.key) {
+		if entry.targetTree != "" {
+			// The row moved to another partition: take it out of there.
+			newKey, ok := buildCompositePK(table, entry.newRow)
+			if !ok {
+				newKey = string(entry.key)
+			}
+			if tt := c.tableTrees[entry.targetTree]; tt != nil {
+				if err := tt.Delete([]byte(newKey)); err != nil && !errors.Is(err, btree.ErrKeyNotFound) {
+					return fmt.Errorf("delete moved row %s: %w", newKey, err)
+				}
+			}
+		} else if newKey, ok := buildCompositePK(table, entry.newRow); ok && newKey != string(entry.key) {
 			if err := updateTree.Delete([]byte(newKey)); err != nil && !errors.Is(err, btree.ErrKeyNotFound) {
 				return fmt.Errorf("delete updated key %s: %w", newKey, err)
 			}
@@ -2329,8 +2385,22 @@ func (c *Catalog) bufferUpdateEntry(table *TableDef, stmt *query.UpdateStmt, ent
 	// composite key (a,b) moves when either component changes), and the new
 	// key is the composite key of the new row (buildCompositePK — the INSERT
 	// path's recipe; byte-identical to the legacy form for single-column PKs).
-	if len(table.PrimaryKey) > 0 {
-		pkChanged := false
+	// A partitioned table's row moves to the partition its new values
+	// route to, as in MySQL (a later DROP PARTITION of the old one must
+	// not take it): the old tree gets a tombstone, the target the row.
+	targetTree := entry.treeName
+	if table.Partition != nil {
+		if v, err := c.partitionValue(table, entry.newRow); err == nil {
+			name, err := table.partitionForValue(v)
+			if err != nil {
+				return nil, nil, err
+			}
+			targetTree = name
+		}
+	}
+	partitionMoved := targetTree != entry.treeName
+	if len(table.PrimaryKey) > 0 || partitionMoved {
+		pkChanged := partitionMoved
 		for _, pkCol := range table.PrimaryKey {
 			pkIdx := table.GetColumnIndex(pkCol)
 			if pkIdx < 0 || pkIdx >= len(entry.newRow) || pkIdx >= len(entry.oldRow) {
@@ -2342,7 +2412,10 @@ func (c *Catalog) bufferUpdateEntry(table *TableDef, stmt *query.UpdateStmt, ent
 			}
 		}
 		if pkChanged {
-			newKeyStr, ok := buildCompositePK(table, entry.newRow)
+			newKeyStr, ok := string(entry.key), true
+			if len(table.PrimaryKey) > 0 {
+				newKeyStr, ok = buildCompositePK(table, entry.newRow)
+			}
 			if !ok {
 				return nil, nil, fmt.Errorf("PRIMARY KEY constraint failed: primary key value is NULL")
 			}
@@ -2354,11 +2427,11 @@ func (c *Catalog) bufferUpdateEntry(table *TableDef, stmt *query.UpdateStmt, ent
 			// DELETE frees a committed row's key); otherwise the committed
 			// row does, where a tombstone (a row deleted before) does not
 			// hold the key.
-			pendingExists, pendingLive := c.pendingKeyState(entry.treeName, newKeyStr, len(table.Columns))
+			pendingExists, pendingLive := c.pendingKeyState(targetTree, newKeyStr, len(table.Columns))
 			if pendingLive {
 				return nil, nil, duplicatePrimaryKeyError(table.Name, newKeyStr)
 			}
-			if tree, treeExists := c.tableTrees[entry.treeName]; treeExists && !pendingExists {
+			if tree, treeExists := c.tableTrees[targetTree]; treeExists && !pendingExists {
 				if existing, gerr := tree.Get([]byte(newKeyStr)); gerr == nil && existing != nil && storedRowLive(existing, len(table.Columns)) {
 					return nil, nil, duplicatePrimaryKeyError(table.Name, newKeyStr)
 				}
@@ -2392,7 +2465,7 @@ func (c *Catalog) bufferUpdateEntry(table *TableDef, stmt *query.UpdateStmt, ent
 				mt.SetWrite(entry.treeName, string(entry.key), deletedValueData)
 			}
 			if err := c.appendPendingWriteTs(ts, PendingWrite{
-				TreeName:     entry.treeName,
+				TreeName:     targetTree,
 				Key:          newKeyStr,
 				Value:        newValueData,
 				IndexUpdates: idxUpdates,
@@ -2400,7 +2473,7 @@ func (c *Catalog) bufferUpdateEntry(table *TableDef, stmt *query.UpdateStmt, ent
 				return nil, nil, err
 			}
 			if mt, ok := ts.managerTxn.(*txn.Transaction); ok && mt != nil {
-				mt.SetWrite(entry.treeName, newKeyStr, newValueData)
+				mt.SetWrite(targetTree, newKeyStr, newValueData)
 			}
 			return newValueData, idxUpdates, nil
 		}

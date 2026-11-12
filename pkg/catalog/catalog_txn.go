@@ -1348,8 +1348,12 @@ func (c *Catalog) applyUndoEntry(entry undoEntry, errorPrefix string) error {
 			// If the UPDATE moved the row to a new PK key, delete the orphaned
 			// new-key row before restoring the old-key row; otherwise rollback
 			// leaves both rows (the duplicate-orphan corruption).
-			if len(entry.newKey) > 0 && string(entry.newKey) != string(entry.key) {
-				if err := tree.Delete(entry.newKey); err != nil {
+			if len(entry.newKey) > 0 && (string(entry.newKey) != string(entry.key) || entry.newKeyTree != nil) {
+				delTree := tree
+				if entry.newKeyTree != nil {
+					delTree = entry.newKeyTree
+				}
+				if err := delTree.Delete(entry.newKey); err != nil {
 					return fmt.Errorf("%s undoing update (new key): %w", errorPrefix, err)
 				}
 				// The apply also indexed the row's vector at the new key
@@ -2051,8 +2055,12 @@ func (c *Catalog) applyDMLUndoEntry(entry undoEntry, tableTrees map[string]btree
 			// If the UPDATE moved the row to a new PK key, delete the orphaned
 			// new-key row before restoring the old-key row; otherwise rollback
 			// leaves both rows (the duplicate-orphan corruption).
-			if len(entry.newKey) > 0 && string(entry.newKey) != string(entry.key) {
-				if err := tree.Delete(entry.newKey); err != nil {
+			if len(entry.newKey) > 0 && (string(entry.newKey) != string(entry.key) || entry.newKeyTree != nil) {
+				delTree := tree
+				if entry.newKeyTree != nil {
+					delTree = entry.newKeyTree
+				}
+				if err := delTree.Delete(entry.newKey); err != nil {
 					return fmt.Errorf("%s undoing update (new key): %w", errorPrefix, err)
 				}
 				// The apply also indexed the row's vector at the new key

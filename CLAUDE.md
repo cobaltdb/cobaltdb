@@ -385,7 +385,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   column's for KEY (); `partitionForValue` routes it as MySQL does, NULL
   to the first RANGE partition, LIST by `ListKeys`, RANGE COLUMNS by
   `Bound`, 1526 when no partition takes it; SELECT reads every
-  partition, and UPDATE does not move a row between partitions); WAL records name the partition tree
+  partition; an UPDATE whose new values route elsewhere moves the row: a
+  rekey into the target tree on the buffered path, `updateEntry.targetTree`
+  and `undoEntry.newKeyTree` on the direct one); WAL records name the partition tree
   ("table:partition:key") and replay resolves it (`replayTree`).
   Partitioned DELETEs are buffered like the other writes (applied
   directly, a checkpoint during the transaction made an uncommitted delete
