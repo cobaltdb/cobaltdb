@@ -1175,7 +1175,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   int64 range are errors, like MySQL strict mode. Integer arithmetic on integer
   operands that overflows BIGINT fails (1690, `bigintOverflow`); a string
   operand that is not a number counts as its leading number
-  (`arithmeticOperand`; not date/time-shaped strings); DOUBLE
+  (`arithmeticOperand`, date-shaped strings included: '2024-01-31' + 0
+  is 2024; temporal columns reach arithmetic as their numbers first,
+  `TemporalNumber`, and numeric aggregates and MIN/MAX in arithmetic of
+  them are rewritten to `col + 0` by `enumAggregatesAsNumbers`); DOUBLE
   operands overflow into floats. A uint64 past BIGINT (CAST(-1 AS
   UNSIGNED), literals 2^63..2^64-1) is computed and compared exactly
   (`unsignedArithmetic`, `compareUnsigned`); columns still hold int64. The checks ENUM and UNSIGNED imply fail

@@ -861,6 +861,10 @@ func declaredScale(sqlType string) (int, scaleKind) {
 	switch hintBase(strings.ToUpper(sqlType)) {
 	case "INT", "INTEGER", "BIGINT", "SMALLINT", "TINYINT", "MEDIUMINT":
 		return 0, scaleInteger
+	case "DATE", "DATETIME", "TIMESTAMP", "TIME":
+		// In a number context a temporal value is its number (YYYYMMDD,
+		// ...): AVG(d) is a DECIMAL of scale 4, as in MySQL.
+		return 0, scaleInteger
 	}
 	return 0, scaleUnknown
 }

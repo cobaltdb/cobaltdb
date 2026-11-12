@@ -1038,8 +1038,11 @@ func TestComprehensive_ArithmeticPaths(t *testing.T) {
 	if v, err := subtractValues([]interface{}{1}, 1); err != nil || fmt.Sprint(v) != "-1" {
 		t.Errorf("[1] - 1 = %v, %v; want -1", v, err)
 	}
-	if _, err := addValues("2024-01-02", 1); err == nil {
-		t.Error("Expected error adding to a date string")
+	// A date-shaped string counts by its leading number, as in MySQL
+	// ('2024-01-02' + 1 is 2025; temporal columns reach arithmetic as
+	// their numbers before this).
+	if v, err := addValues("2024-01-02", 1); err != nil || fmt.Sprint(v) != "2025" {
+		t.Errorf("'2024-01-02' + 1 = %v, %v; want 2025", v, err)
 	}
 
 	// divideValues by zero

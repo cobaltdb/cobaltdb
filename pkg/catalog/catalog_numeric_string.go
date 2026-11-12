@@ -10,14 +10,13 @@ import (
 
 // MySQL converts a string operand of arithmetic to the number at its start:
 // '12abc' + 1 is 13, 'abc' + 0 is 0, ' 7' + 1 is 8 (with a warning). The
-// engine failed with "cannot add non-numeric values". Strings shaped like
-// dates and times keep failing: MySQL reads a DATE column as YYYYMMDD in a
-// number context but a date string as its year, and a value cannot tell
-// which it came from, so neither result would be reliable.
+// engine failed with "cannot add non-numeric values". A date-shaped
+// string counts by its leading number too ('2024-01-31' + 0 is 2024): a
+// DATE/DATETIME/TIME column (or temporal function) reaches arithmetic as
+// its number already (TemporalNumber: YYYYMMDD...), as do the numeric
+// aggregates of such columns (enumAggregatesAsNumbers).
 
 var numericPrefixRe = regexp.MustCompile(`^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?`)
-
-var temporalTextRe = regexp.MustCompile(`^-?[0-9]{1,4}-[0-9]{1,2}-[0-9]{1,2}|^-?[0-9]+:[0-9]{2}`)
 
 // arithmeticOperand returns v, or for a string that is not a number its
 // leading number (0 when there is none).
@@ -47,9 +46,6 @@ func arithmeticOperand(v interface{}) interface{} {
 		return v
 	}
 	s = strings.TrimLeft(s, " \t\n\r")
-	if temporalTextRe.MatchString(s) {
-		return v
-	}
 	prefix := numericPrefixRe.FindString(s)
 	if prefix == "" {
 		return int64(0)

@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- DATE/DATETIME/TIME columns in number contexts are their numbers, as in
+  MySQL: SUM/AVG of them add YYYYMMDD... values (they failed with "cannot
+  add non-numeric values"), ABS/ROUND/... read them as numbers, MAX(d) + 0
+  is 20240201, and AVG(d) is a DECIMAL of scale 4. A date-shaped string
+  in arithmetic counts by its leading number (`'2024-01-31' + 0` is 2024;
+  it was NULL).
 - A string compared with a typed literal or temporal CAST (`=`, `<`,
   BETWEEN, IN) is read as a value of that type, as in MySQL:
   `'2024-3-5' = DATE '2024-03-05'` is true (the texts were compared).

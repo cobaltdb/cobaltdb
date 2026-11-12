@@ -189,6 +189,10 @@ func (ctx *EvalContext) TemporalNumber(e query.Expression, v interface{}) (inter
 		// number too (MySQL types it DATE, DATETIME or TIME).
 		switch y := x.(type) {
 		case *query.FunctionCall:
+			if up := strings.ToUpper(y.Name); (up == "MIN" || up == "MAX" || up == "ANY_VALUE") && len(y.Args) == 1 {
+				// MAX(d) + 0: the aggregate has its column's type.
+				return ctx.TemporalNumber(y.Args[0], v)
+			}
 			if !temporalResultFunctions[strings.ToUpper(y.Name)] {
 				return v, false
 			}

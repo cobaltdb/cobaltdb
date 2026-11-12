@@ -22,7 +22,7 @@ var numericAggregates = map[string]bool{
 // expression evaluator reads as the position or bit mask. The statement
 // is copied before it is changed (it may be cached).
 func (c *Catalog) enumAggregatesAsNumbers(stmt *query.SelectStmt) *query.SelectStmt {
-	if !c.enumColumns.Load() || stmt == nil || stmt.From == nil {
+	if stmt == nil || stmt.From == nil || !hasNumericAggregateOfColumn(stmt) {
 		return stmt
 	}
 	sources := map[string]*TableDef{}
@@ -56,7 +56,11 @@ func (c *Catalog) enumAggregatesAsNumbers(stmt *query.SelectStmt) *query.SelectS
 		for i := range def.Columns {
 			col := &def.Columns[i]
 			if strings.EqualFold(col.Name, name) {
-				return enumValues(col.SQLType) != nil || setValues(col.SQLType) != nil
+				// ENUM/SET (position, bit mask) and DATE/DATETIME/
+				// TIMESTAMP/TIME columns (their numbers: SUM of DATEs adds
+				// YYYYMMDD values; it failed with "cannot add non-numeric
+				// values").
+				return enumValues(col.SQLType) != nil || setValues(col.SQLType) != nil || temporalSQLType(col.SQLType)
 			}
 		}
 		return false
@@ -72,6 +76,29 @@ func (c *Catalog) enumAggregatesAsNumbers(stmt *query.SelectStmt) *query.SelectS
 		case *query.QualifiedIdentifier:
 			if def, ok := sources[strings.ToLower(x.Table)]; ok {
 				return numericColumn(def, x.Column)
+			}
+		}
+		return false
+	}
+	isTemporalRef := func(e query.Expression) bool {
+		col := func(def *TableDef, name string) bool {
+			for i := range def.Columns {
+				if strings.EqualFold(def.Columns[i].Name, name) {
+					return temporalSQLType(def.Columns[i].SQLType)
+				}
+			}
+			return false
+		}
+		switch x := e.(type) {
+		case *query.Identifier:
+			for _, def := range sources {
+				if col(def, x.Name) {
+					return true
+				}
+			}
+		case *query.QualifiedIdentifier:
+			if def, ok := sources[strings.ToLower(x.Table)]; ok {
+				return col(def, x.Column)
 			}
 		}
 		return false
@@ -108,6 +135,18 @@ func (c *Catalog) enumAggregatesAsNumbers(stmt *query.SelectStmt) *query.SelectS
 				return true
 			}
 		case *query.BinaryExpr:
+			if arithmeticOperator(x.Operator) {
+				// MAX(d) + 0: the extreme of a DATE/DATETIME/TIME column
+				// in arithmetic is its number (MAX(d + 0) orders the same).
+				for _, side := range []query.Expression{x.Left, x.Right} {
+					if fc, ok := side.(*query.FunctionCall); ok && len(fc.Args) == 1 && extremeAggregates[strings.ToUpper(fc.Name)] && isTemporalRef(fc.Args[0]) {
+						if apply {
+							fc.Args[0] = asNumber(fc.Args[0])
+						}
+						found = true
+					}
+				}
+			}
 			visit(x.Left)
 			visit(x.Right)
 		case *query.UnaryExpr:
@@ -152,4 +191,98 @@ func (c *Catalog) enumAggregatesAsNumbers(stmt *query.SelectStmt) *query.SelectS
 	}
 	walkStmt(clone, true)
 	return clone
+}
+
+// extremeAggregates keep their argument's type (MIN/MAX of a DATE is a
+// DATE).
+var extremeAggregates = map[string]bool{"MIN": true, "MAX": true, "ANY_VALUE": true}
+
+// arithmeticOperator reports + - * / %.
+func arithmeticOperator(op query.TokenType) bool {
+	switch op {
+	case query.TokenPlus, query.TokenMinus, query.TokenStar, query.TokenSlash, query.TokenPercent:
+		return true
+	}
+	return false
+}
+
+// temporalSQLType reports a DATE, DATETIME, TIMESTAMP or TIME declared
+// type.
+func temporalSQLType(sqlType string) bool {
+	t := strings.ToUpper(strings.TrimSpace(sqlType))
+	if i := strings.IndexAny(t, "( "); i >= 0 {
+		t = t[:i]
+	}
+	switch t {
+	case "DATE", "DATETIME", "TIMESTAMP", "TIME":
+		return true
+	}
+	return false
+}
+
+// hasNumericAggregateOfColumn reports whether a numeric aggregate (plain
+// or windowed) of a bare column appears in the select list, HAVING or
+// ORDER BY: the cheap check before enumAggregatesAsNumbers looks columns
+// up.
+func hasNumericAggregateOfColumn(stmt *query.SelectStmt) bool {
+	var visit func(e query.Expression) bool
+	isColumn := func(e query.Expression) bool {
+		switch e.(type) {
+		case *query.Identifier, *query.QualifiedIdentifier:
+			return true
+		}
+		return false
+	}
+	visit = func(e query.Expression) bool {
+		switch x := e.(type) {
+		case *query.FunctionCall:
+			if len(x.Args) == 1 && numericAggregates[strings.ToUpper(x.Name)] && isColumn(x.Args[0]) {
+				return true
+			}
+			for _, a := range x.Args {
+				if visit(a) {
+					return true
+				}
+			}
+		case *query.WindowExpr:
+			return len(x.Args) == 1 && numericAggregates[strings.ToUpper(x.Function)] && isColumn(x.Args[0])
+		case *query.BinaryExpr:
+			if arithmeticOperator(x.Operator) {
+				for _, side := range []query.Expression{x.Left, x.Right} {
+					if fc, ok := side.(*query.FunctionCall); ok && len(fc.Args) == 1 && extremeAggregates[strings.ToUpper(fc.Name)] && isColumn(fc.Args[0]) {
+						return true
+					}
+				}
+			}
+			return visit(x.Left) || visit(x.Right)
+		case *query.UnaryExpr:
+			return visit(x.Expr)
+		case *query.AliasExpr:
+			return visit(x.Expr)
+		case *query.CaseExpr:
+			if visit(x.Expr) || visit(x.Else) {
+				return true
+			}
+			for _, w := range x.Whens {
+				if w != nil && (visit(w.Condition) || visit(w.Result)) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	for _, col := range stmt.Columns {
+		if visit(col) {
+			return true
+		}
+	}
+	if stmt.Having != nil && visit(stmt.Having) {
+		return true
+	}
+	for _, ob := range stmt.OrderBy {
+		if ob != nil && visit(ob.Expr) {
+			return true
+		}
+	}
+	return false
 }

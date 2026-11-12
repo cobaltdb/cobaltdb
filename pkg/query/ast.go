@@ -1658,16 +1658,8 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 			args[0] = h.HexNumber() // a condition reads a hex literal as its number
 		}
 	}
-	if te, ok := ev.(TemporalNumberEvaluator); ok && strings.EqualFold(e.Name, "INTDIV") {
-		// dt DIV 1 reads a DATE/DATETIME/TIME column (or temporal
-		// function) as its number, like the arithmetic operators.
-		for i, a := range e.Args {
-			if i < len(args) && isTextValue(args[i]) {
-				if v, ok := te.TemporalNumber(a, args[i]); ok {
-					args[i] = v
-				}
-			}
-		}
+	if up := strings.ToUpper(e.Name); hexNumberFunctions[up] && up != "CHAR" {
+		e.temporalArgsAsNumbers(ev, args)
 	}
 	if strings.EqualFold(e.Name, "XOR") || hexNumberFunctions[strings.ToUpper(e.Name)] {
 		for i, a := range e.Args {
@@ -1696,6 +1688,24 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 		return ev.EvalFunctionCall("RAND_SEQ", []interface{}{args[0], randSite(e)}, false)
 	}
 	return ev.EvalFunctionCall(e.Name, args, e.Distinct)
+}
+
+// temporalArgsAsNumbers reads the DATE/DATETIME/TIME column (or temporal
+// function) arguments of a numeric function as their numbers, like the
+// arithmetic operators: dt DIV 1, ABS(d) and ROUND(d) of '2024-01-31' are
+// 20240131 (ABS gave the text and ROUND the year).
+func (e *FunctionCall) temporalArgsAsNumbers(ev Evaluator, args []interface{}) {
+	te, ok := ev.(TemporalNumberEvaluator)
+	if !ok {
+		return
+	}
+	for i, a := range e.Args {
+		if i < len(args) && isTextValue(args[i]) {
+			if v, ok := te.TemporalNumber(a, args[i]); ok {
+				args[i] = v
+			}
+		}
+	}
 }
 
 // hexNumberFunctions read hex and bit literal arguments as their numbers,
