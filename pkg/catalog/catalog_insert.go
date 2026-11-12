@@ -1592,6 +1592,9 @@ func (c *Catalog) buildInsertRow(table *TableDef, insertColIndices []int, insert
 		if col.AutoIncrement {
 			rowValues[i] = float64(autoIncValue)
 		} else if col.defaultExpr != nil && !supplied[i] {
+			if defaultReadsColumns(table, col.defaultExpr) {
+				continue // evaluated over the row below
+			}
 			defVal, err := EvalExpression(col.defaultExpr, args)
 			if err != nil {
 				// Value-materialization errors must fail the statement:
@@ -1647,6 +1650,20 @@ func (c *Catalog) buildInsertRow(table *TableDef, insertColIndices []int, insert
 			}
 			rowValues[colIdx] = hexForColumn(valueRow[colIdx], &table.Columns[colIdx], val)
 		}
+	}
+
+	// An expression default naming other columns (DEFAULT (b + 1)) reads
+	// the row's values, as in MySQL, in column order; it read the names as
+	// strings.
+	for i, col := range table.Columns {
+		if col.AutoIncrement || col.defaultExpr == nil || supplied[i] || !defaultReadsColumns(table, col.defaultExpr) {
+			continue
+		}
+		defVal, err := evaluateExpression(c, rowValues, table.Columns, col.defaultExpr, args)
+		if err != nil {
+			return fmt.Errorf("failed to evaluate value for column '%s': %w", col.Name, err)
+		}
+		rowValues[i] = hexForColumn(col.defaultExpr, &table.Columns[i], defVal)
 	}
 
 	// Ensure primary key is set.
@@ -3311,4 +3328,28 @@ func (c *Catalog) evaluateInsertValue(expr query.Expression, args []interface{},
 		return evaluateExpression(c, view, table.Columns, expr, args)
 	}
 	return val, err
+}
+
+// defaultReadsColumns reports whether a DEFAULT expression names a column
+// of table.
+func defaultReadsColumns(table *TableDef, e query.Expression) bool {
+	if !isFunctionOrExpressionDefault(e) {
+		return false
+	}
+	reads := false
+	collectFDWExprColumns(e, func(name string) {
+		if table.GetColumnIndex(name) >= 0 {
+			reads = true
+		}
+	})
+	return reads
+}
+
+// isFunctionOrExpressionDefault reports a DEFAULT that is not a literal.
+func isFunctionOrExpressionDefault(e query.Expression) bool {
+	switch e.(type) {
+	case *query.StringLiteral, *query.NumberLiteral, *query.NullLiteral, *query.BooleanLiteral:
+		return false
+	}
+	return true
 }

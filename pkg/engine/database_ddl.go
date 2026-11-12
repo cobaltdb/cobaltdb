@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -281,6 +282,7 @@ func (db *DB) executeCreateTableAsSelect(ctx context.Context, stmt *query.Create
 				create.Columns = append(create.Columns, c)
 			} else {
 				def := ctasNullability(ctasColumnDef(name, declTypes, data, i), stmt.AsSelect, origins, i)
+				db.ctasColumnDefault(def, origins, i, selected)
 				db.ctasSourceCollation(def, stmt, collations, i)
 				create.Columns = append(create.Columns, def)
 			}
@@ -354,6 +356,63 @@ func ctasNullability(def *query.ColumnDef, sel query.Statement, origins []Column
 		}
 	}
 	return def
+}
+
+// ctasColumnDefault gives CTAS column i the DEFAULT and ON UPDATE of the
+// base-table column it reads, as MySQL copies them (`n varchar(20) NOT
+// NULL DEFAULT 'n/a'`, `ts ... DEFAULT CURRENT_TIMESTAMP ON UPDATE
+// CURRENT_TIMESTAMP`); an AUTO_INCREMENT column becomes NOT NULL DEFAULT
+// 0. Every default was lost, so an INSERT into the copy that relied on
+// one failed (1364). An expression default naming a column the query does
+// not return is left out.
+func (db *DB) ctasColumnDefault(def *query.ColumnDef, origins []ColumnOrigin, i int, selected map[string]bool) {
+	if def == nil || def.Default != nil || i >= len(origins) || origins[i].OrgTable == "" || origins[i].OrgName == "" {
+		return
+	}
+	t, err := db.catalog.GetTable(origins[i].OrgTable)
+	if err != nil {
+		return
+	}
+	for _, col := range t.Columns {
+		if !strings.EqualFold(col.Name, origins[i].OrgName) {
+			continue
+		}
+		if col.AutoIncrement {
+			if def.NotNull {
+				def.Default = &query.NumberLiteral{Value: 0, Raw: "0"}
+			}
+			return
+		}
+		if col.Default != "" {
+			if e, err := query.ParseExpression(col.Default); err == nil && ctasDefaultColumnsSelected(e, selected) {
+				def.Default = e
+				def.DefaultParenthesized = col.DefaultIsExpr
+			}
+		}
+		if col.OnUpdate != "" {
+			if e, err := query.ParseExpression(col.OnUpdate); err == nil && ctasDefaultColumnsSelected(e, selected) {
+				def.OnUpdate = e
+			}
+		}
+		return
+	}
+}
+
+// ctasDefaultColumnsSelected reports whether every column e names is one
+// the CTAS query returns.
+func ctasDefaultColumnsSelected(e query.Expression, selected map[string]bool) bool {
+	ok := true
+	holder := struct{ E query.Expression }{e}
+	walkUpsertColumns(reflect.ValueOf(&holder).Elem().Field(0), func(v reflect.Value) bool {
+		if _, column := columnRefParts(v.Interface().(query.Expression)); column != "" {
+			if !selected[strings.ToLower(column)] {
+				ok = false
+			}
+			return true
+		}
+		return false
+	})
+	return ok
 }
 
 // ctasColumnDef defines CTAS result column i: with the declared type of

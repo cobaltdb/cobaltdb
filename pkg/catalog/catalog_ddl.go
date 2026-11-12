@@ -1520,7 +1520,19 @@ func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) (err error) {
 				// rows (the swallow class fixed for the INSTEAD OF sites in
 				// this file; buildInsertRow uses this message family for value
 				// materialization).
-				if !defaultEvaluated && newCol.defaultExpr != nil {
+				if newCol.defaultExpr != nil && defaultReadsColumns(table, newCol.defaultExpr) {
+					// DEFAULT (b * 2): computed from each row, as in MySQL
+					// (it failed with "Unknown column").
+					dv, evalErr := evaluateExpression(c, values, table.Columns, newCol.defaultExpr, nil)
+					if evalErr != nil {
+						return fmt.Errorf("failed to evaluate value for column '%s': %w", stmt.Column.Name, evalErr)
+					}
+					one := []interface{}{dv}
+					if typeErr := enforceColumnTypes(&TableDef{Columns: []ColumnDef{newCol}}, one); typeErr != nil {
+						return fmt.Errorf("invalid default value for '%s': %w", stmt.Column.Name, typeErr)
+					}
+					defaultVal = one[0]
+				} else if !defaultEvaluated && newCol.defaultExpr != nil {
 					dv, evalErr := evaluateExpression(c, nil, nil, newCol.defaultExpr, nil)
 					if evalErr != nil {
 						return fmt.Errorf("failed to evaluate value for column '%s': %w", stmt.Column.Name, evalErr)
