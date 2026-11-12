@@ -1562,6 +1562,14 @@ func (p *Parser) parseGroupConcatCall(name string, distinct bool) (Expression, e
 			if err != nil {
 				return nil, err
 			}
+			// ORDER BY n names the n-th argument, as in MySQL
+			// (GROUP_CONCAT(c ORDER BY 1) sorts by c; it sorted by the
+			// constant 1).
+			for _, ob := range parsedOrderBy {
+				if n, isNum := ob.Expr.(*NumberLiteral); isNum && n.Value == float64(int(n.Value)) && int(n.Value) >= 1 && int(n.Value) <= len(args) && !strings.ContainsAny(n.Raw, ".eE") {
+					ob.Expr = args[int(n.Value)-1]
+				}
+			}
 			orderBy = parsedOrderBy
 			clauses = true
 		}

@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `GROUP_CONCAT(... ORDER BY n)` sorts by the n-th argument, as in MySQL
+  (it sorted by the constant n), and `SHA2(x, NULL)` is NULL.
 - RAND(N) is MySQL's deterministic generator: a constant seed starts one
   sequence per statement (so `ORDER BY RAND(42) LIMIT 10 OFFSET 20` pages
   are stable and identical to MySQL's), and RAND(col) seeds again on each

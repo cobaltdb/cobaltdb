@@ -231,6 +231,9 @@ var mysqlCompatHandlers = map[string]functionHandler{
 			return nil, nil
 		}
 		width := 256
+		if len(args) >= 2 && args[1] == nil {
+			return nil, nil // SHA2(x, NULL) is NULL, as in MySQL
+		}
 		if len(args) >= 2 && args[1] != nil {
 			if f, ok := toFloat64(args[1]); ok && f != 0 {
 				width = int(f)
