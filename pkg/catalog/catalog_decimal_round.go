@@ -107,3 +107,22 @@ func (a *sumAccumulator) average(count int64) interface{} {
 	}
 	return sum / float64(count)
 }
+
+// decimalModulo is a % b computed exactly for decimal operands (MOD(2.5,
+// 0.1) is 0, while math.Mod of the floats gives 0.0999...): both are
+// scaled to integers of their larger number of decimals. ok is false when
+// an operand is no such decimal or the scaled values pass 2^53.
+func decimalModulo(a, b interface{}, af, bf float64) (float64, bool) {
+	da, okA := decimalPlaces(a)
+	db, okB := decimalPlaces(b)
+	if !okA || !okB {
+		return 0, false
+	}
+	scale := max(da, db)
+	p := pow10Table[scale]
+	ai, bi := math.Round(af*p), math.Round(bf*p)
+	if math.Abs(ai) >= 1<<53 || math.Abs(bi) >= 1<<53 || bi == 0 {
+		return 0, false
+	}
+	return float64(int64(ai)%int64(bi)) / p, true
+}

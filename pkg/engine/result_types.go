@@ -636,7 +636,8 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 			kind = scaleDecimal
 		}
 		switch e.Operator {
-		case query.TokenPlus, query.TokenMinus:
+		case query.TokenPlus, query.TokenMinus, query.TokenPercent:
+			// a % b of DECIMALs has the larger scale, as + and - do.
 			if rs > ls {
 				ls = rs
 			}
@@ -684,6 +685,11 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 				if s, k := aggregateArgScale(e.Args[0], lookup, depth+1); k != scaleUnknown {
 					return min(s+4, maxDecimalScale), scaleDecimal
 				}
+			}
+		case "MOD":
+			// MOD(a, b) is typed as a % b.
+			if len(e.Args) == 2 {
+				return scaleOf(&query.BinaryExpr{Left: e.Args[0], Operator: query.TokenPercent, Right: e.Args[1]}, lookup, depth+1)
 			}
 		case "ROUND", "TRUNCATE":
 			// MySQL: ROUND(x, d) of a DECIMAL x keeps at most x's scale

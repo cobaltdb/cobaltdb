@@ -2213,22 +2213,16 @@ func evaluateMathFunctionRaw(funcName string, evalArgs []interface{}) (interface
 		if evalArgs[0] == nil || evalArgs[1] == nil {
 			return nil, true, nil
 		}
-		a, aok := toFloat64(evalArgs[0])
-		b, bok := toFloat64(evalArgs[1])
+		_, aok := toFloat64(evalArgs[0])
+		_, bok := toFloat64(evalArgs[1])
 		if !aok || !bok {
 			return nil, true, fmt.Errorf("MOD requires numeric arguments")
 		}
-		if b == 0 {
-			// Like %: NULL in a query, 1365 in a strict data change.
-			v, err := divisionByZero()
-			return v, true, err
-		}
-		r := math.Mod(a, b)
-		// Preserve integer-valued results as int64 to match the % operator.
-		if r == math.Trunc(r) {
-			return int64(r), true, nil
-		}
-		return r, true, nil
+		// The % operator's value: integers exact, decimals by
+		// decimalModulo, a zero divisor NULL in a query and 1365 in a
+		// strict data change.
+		v, err := moduloValues(evalArgs[0], evalArgs[1])
+		return v, true, err
 
 	case "POWER", "POW":
 		if len(evalArgs) < 2 {
@@ -3543,6 +3537,11 @@ func moduloValues(a, b interface{}) (interface{}, error) {
 			}
 			return ai % bi, nil
 		}
+	}
+	// DECIMAL operands: the remainder is exact to their larger scale
+	// (10.99 % 1 is 0.99, not 0.9900000000000002).
+	if r, ok := decimalModulo(a, b, aNum, bNum); ok {
+		return r, nil
 	}
 	return math.Mod(aNum, bNum), nil
 }
