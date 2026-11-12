@@ -1255,9 +1255,10 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	if ee, ok := ev.(EnumEvaluator); ok {
 		left, right = numericEnumOperands(ee, e.Operator, e.Left, e.Right, left, right)
 	}
-	if te, ok := ev.(TemporalNumberEvaluator); ok && isArithmeticOperator(e.Operator) {
+	if te, ok := ev.(TemporalNumberEvaluator); ok && isArithmeticOperator(e.Operator) && !intervalOperand(left, right) {
 		// A DATE/DATETIME/TIME column in arithmetic is its number
-		// (d + 0 is 20240305101112), as in MySQL.
+		// (d + 0 is 20240305101112), as in MySQL; d + INTERVAL n unit is
+		// date arithmetic (a fractional number form was no date: NULL).
 		if isTextValue(left) {
 			if v, ok := te.TemporalNumber(e.Left, left); ok {
 				left = v
@@ -1370,6 +1371,13 @@ func isTextValue(v interface{}) bool {
 		return true
 	}
 	return false
+}
+
+// intervalOperand reports whether either operand is an INTERVAL value.
+func intervalOperand(left, right interface{}) bool {
+	_, l := left.(IntervalValue)
+	_, r := right.(IntervalValue)
+	return l || r
 }
 
 // isArithmeticOperator reports + - * / %, DIV is a function.

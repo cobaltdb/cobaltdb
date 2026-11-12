@@ -422,7 +422,9 @@ var mysqlCompatHandlers = map[string]functionHandler{
 			t = time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), clockLocation())
 			// A date-time written with fractional seconds keeps them:
 			// UNIX_TIMESTAMP('2015-11-13 10:20:19.012') is 1447410019.012.
-			if s, isText := args[0].(string); isText {
+			// (Column values are StringBoxes: a DATETIME(3) column kept them
+			// too only once read as text.)
+			if s, isText := toString(args[0]); isText {
 				if i := strings.LastIndexByte(s, '.'); i > 0 && strings.Contains(s[:i], ":") {
 					frac := strings.TrimSpace(s[i+1:])
 					if f, err := strconv.ParseFloat("0."+frac, 64); err == nil && frac != "" && len(frac) <= 6 {

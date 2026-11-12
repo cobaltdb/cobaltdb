@@ -255,20 +255,8 @@ func dateAddDays(sign int) functionHandler {
 		}
 		// Fractional seconds survive, as in MySQL: a DATETIME(6) value
 		// plus one second keeps its microseconds (they were dropped).
-		frac := 0
-		if dot := strings.LastIndexByte(s, '.'); dot > 10 && allDigitsString(s[dot+1:]) {
-			frac = len(s) - dot - 1
-		}
-		if iv, isInterval := args[1].(query.IntervalValue); isInterval && strings.Contains(iv.Unit, "MICROSECOND") {
-			frac = 6
-		}
-		if frac > 6 {
-			frac = 6
-		}
-		if frac > 0 {
-			return res.Format("2006-01-02 15:04:05." + strings.Repeat("0", frac)), nil
-		}
-		return res.Format("2006-01-02 15:04:05"), nil
+		iv, _ := args[1].(query.IntervalValue)
+		return formatIntervalResult(res, s, iv), nil
 	}
 }
 
@@ -373,7 +361,27 @@ func applyIntervalToValue(dateVal interface{}, iv query.IntervalValue, op query.
 	if len(s) <= 10 && !intervalUnitHasTime(iv.Unit) {
 		return res.Format("2006-01-02"), nil
 	}
-	return res.Format("2006-01-02 15:04:05"), nil
+	return formatIntervalResult(res, s, iv), nil
+}
+
+// formatIntervalResult writes a date-time an INTERVAL produced from the
+// text s with s's fractional digits (a DATETIME(3) value keeps three, as
+// in MySQL), six for a MICROSECOND interval, else none.
+func formatIntervalResult(res time.Time, s string, iv query.IntervalValue) string {
+	frac := 0
+	if dot := strings.LastIndexByte(s, '.'); dot > 10 && allDigitsString(s[dot+1:]) {
+		frac = len(s) - dot - 1
+	}
+	if strings.Contains(iv.Unit, "MICROSECOND") {
+		frac = 6
+	}
+	if frac > 6 {
+		frac = 6
+	}
+	if frac > 0 {
+		return res.Format("2006-01-02 15:04:05." + strings.Repeat("0", frac))
+	}
+	return res.Format("2006-01-02 15:04:05")
 }
 
 // dateFieldFunc builds a scalar handler that parses arg0 as a date/time and

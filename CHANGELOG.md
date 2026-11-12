@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `col + INTERVAL n unit` and `col - INTERVAL n unit` of a DATETIME(fsp)
+  or TIMESTAMP(fsp) column holding fractional seconds returned NULL (the
+  column was turned into its number, 20240501100000.123, before the
+  INTERVAL applied); they now compute the date-time and keep the value's
+  fractional digits, as DATE_ADD did and MySQL does
+  (`2024-05-01 10:00:00.123` + 1 DAY is `2024-05-02 10:00:00.123`).
+  UNIX_TIMESTAMP of such a column keeps its fraction too.
 - `WITH RECURSIVE` works as a derived table's body, `FROM (WITH RECURSIVE
   t AS (...) SELECT ...) x`, as in MySQL 8: in FROM and JOIN, with a
   derived column list, inside subqueries, as an INSERT ... SELECT source
