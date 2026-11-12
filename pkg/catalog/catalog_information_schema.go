@@ -1336,7 +1336,12 @@ func columnInfo(t *TableDef, col *ColumnDef) columnInfoValues {
 		ci.extra = strings.TrimSpace(ci.extra + " on update " + mysqlTemporalFunction(col.OnUpdate))
 	}
 	if col.Generated != "" {
+		// The declared kind, as MySQL reports it (every generated column
+		// is stored here; a VIRTUAL one read STORED GENERATED).
 		ci.extra = "STORED GENERATED"
+		if strings.EqualFold(col.GeneratedKind, "VIRTUAL") {
+			ci.extra = "VIRTUAL GENERATED"
+		}
 	}
 	if col.Invisible {
 		ci.extra = strings.TrimSpace(ci.extra + " INVISIBLE")

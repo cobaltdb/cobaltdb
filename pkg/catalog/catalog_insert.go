@@ -537,7 +537,9 @@ func (c *Catalog) checkForeignKeyConstraintsSnapshot(table *TableDef, rowValues 
 		}
 		refSnap, ok := fkRefs[fk.ReferencedTable]
 		if !ok || refSnap.tree == nil {
-			return fmt.Errorf("FOREIGN KEY constraint failed: referenced table not found")
+			// The parent table is gone (dropped with FOREIGN_KEY_CHECKS=0):
+			// MySQL's 1452 for the constraint, as for a missing parent row.
+			return childForeignKeyError(table, fk, "FOREIGN KEY constraint failed: referenced table not found")
 		}
 		var pendingParents map[string]PendingWrite
 		if ts != nil {

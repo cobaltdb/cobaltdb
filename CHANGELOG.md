@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A GROUP BY or ORDER BY position past the select list fails with MySQL's
+  1054 "Unknown column 'n' in 'group statement'" / "... in 'order clause'"
+  (was 1105 with the engine's wording).
+- information_schema.COLUMNS.EXTRA reports a VIRTUAL generated column as
+  `VIRTUAL GENERATED` (it read `STORED GENERATED`), and a child row whose
+  parent table was dropped with FOREIGN_KEY_CHECKS=0 fails with MySQL's
+  1452 naming the constraint.
 - LPAD/RPAD that need padding with an empty pad string return `''`, as in
   MySQL 8.4 (they returned the input).
 - A JSON value cast to CHAR or written to a text column (UPDATE, INSERT,
