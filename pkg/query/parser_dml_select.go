@@ -413,23 +413,24 @@ func (p *Parser) keywordTableAlias() bool {
 // parseDerivedWith parses `WITH ... SELECT` as a derived table's body,
 // `FROM (WITH c AS (...) SELECT ...) x`: CTEs run only as top-level
 // statements, so non-recursive ones are inlined as derived tables
-// (inlineCTEs); a recursive one is refused.
-func (p *Parser) parseDerivedWith() (*SelectStmt, error) {
+// (inlineCTEs). WITH RECURSIVE is returned as the statement, which the
+// derived table runs through the CTE executor (TableRef.SubqueryStmt).
+func (p *Parser) parseDerivedWith() (*SelectStmt, *SelectStmtWithCTE, error) {
 	st, err := p.parseWith()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	with, ok := st.(*SelectStmtWithCTE)
 	if !ok || with.Select == nil {
-		return nil, fmt.Errorf("expected SELECT after WITH in a derived table")
+		return nil, nil, fmt.Errorf("expected SELECT after WITH in a derived table")
 	}
 	if with.IsRecursive {
-		return nil, fmt.Errorf("WITH RECURSIVE in a derived table is not supported")
+		return nil, with, nil
 	}
 	if err := inlineCTEs(with.Select, with.CTEs); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return with.Select, nil
+	return with.Select, nil, nil
 }
 
 // parseTableRef parses a table reference (table name or derived table subquery)
@@ -455,6 +456,7 @@ func (p *Parser) parseTableRef() (*TableRef, error) {
 			// Parse the subquery; FROM ((SELECT ...) UNION (SELECT ...)) t
 			// starts with a parenthesized query.
 			var subSelect *SelectStmt
+			var recursive *SelectStmtWithCTE
 			var err error
 			switch {
 			case p.current().Type == TokenValues:
@@ -464,7 +466,7 @@ func (p *Parser) parseTableRef() (*TableRef, error) {
 			case p.current().Type == TokenSelect:
 				subSelect, err = p.parseSelect()
 			case p.current().Type == TokenWith:
-				subSelect, err = p.parseDerivedWith()
+				subSelect, recursive, err = p.parseDerivedWith()
 			default:
 				subSelect, err = p.parseParenthesizedQuery()
 			}
@@ -473,7 +475,9 @@ func (p *Parser) parseTableRef() (*TableRef, error) {
 			}
 			// Check for UNION/INTERSECT/EXCEPT inside derived table
 			var ref *TableRef
-			if p.current().Type == TokenUnion || p.current().Type == TokenIntersect || p.current().Type == TokenExcept {
+			if recursive != nil {
+				ref = &TableRef{SubqueryStmt: recursive}
+			} else if p.current().Type == TokenUnion || p.current().Type == TokenIntersect || p.current().Type == TokenExcept {
 				unionStmt, err := p.parseSetOp(subSelect)
 				if err != nil {
 					return nil, fmt.Errorf("error parsing UNION in derived table: %w", err)
@@ -3198,6 +3202,8 @@ var errColumnListCount = fmt.Errorf("In definition of view, derived table or com
 // one). A select list with * is refused: its columns are not known here.
 func renameQueryColumns(q Statement, names []string) error {
 	switch s := q.(type) {
+	case *SelectStmtWithCTE:
+		return renameQueryColumns(s.Select, names)
 	case *UnionStmt:
 		return renameQueryColumns(s.Left, names)
 	case *SelectStmt:

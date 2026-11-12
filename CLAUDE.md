@@ -1060,7 +1060,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
 - **View bodies and WITH in DML** — a view body may be parenthesized or a
   non-recursive WITH query (`parseCreateView`; CTEs are inlined as
   derived tables, `inlineCTEs`), and so may a derived table
-  (`parseDerivedWith`, parenthesized-query WITH case). `WITH RECURSIVE ... UPDATE|DELETE` keeps
+  (`parseDerivedWith`, parenthesized-query WITH case); a derived table's
+  WITH RECURSIVE stays a `SelectStmtWithCTE` in `TableRef.SubqueryStmt`,
+  run by `executeNestedCTE` (its names hide enclosing CTEs, views and
+  per-query result sets of the same names while it runs, and are not
+  tables for `TablesReadBy`). `WITH RECURSIVE ... UPDATE|DELETE` keeps
   its CTEs on the statement (`UpdateStmt.With`, `DeleteStmt.With`; their
   tables are read-checked, `TablesReadBy`); `DB.materializeWith` (called
   from `resolveDMLOrderLimit`) runs each through `ExecuteCTEWithContext`

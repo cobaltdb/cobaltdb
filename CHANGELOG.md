@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `WITH RECURSIVE` works as a derived table's body, `FROM (WITH RECURSIVE
+  t AS (...) SELECT ...) x`, as in MySQL 8: in FROM and JOIN, with a
+  derived column list, inside subqueries, as an INSERT ... SELECT source
+  and in views. It failed with "WITH RECURSIVE in a derived table is not
+  supported". The inner CTE names shadow an enclosing statement's CTEs.
 - JSON_OBJECT, JSON_ARRAY, JSON_ARRAYAGG and JSON_OBJECTAGG write a DECIMAL
   value with its scale, as MySQL does: `JSON_OBJECT('price', price)` of a
   DECIMAL(10,2) 10.5 is `{"price": 10.50}` (was `10.5`), and decimal

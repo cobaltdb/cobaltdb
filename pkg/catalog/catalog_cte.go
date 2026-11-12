@@ -189,6 +189,8 @@ func (c *Catalog) executeDerivedTable(ref *query.TableRef, args []interface{}) (
 			return c.executeCTEUnion(s, args)
 		case *query.SelectStmt:
 			return c.selectLocked(s, args)
+		case *query.SelectStmtWithCTE:
+			return c.executeNestedCTE(s, args)
 		default:
 			return nil, nil, fmt.Errorf("unsupported derived table statement type: %T", ref.SubqueryStmt)
 		}
@@ -519,3 +521,36 @@ func applySetOpOrderLimit(rows [][]interface{}, columns []string, stmt *query.Un
 // ErrSetOpColumnCount is MySQL's 1222: the branches of a UNION, INTERSECT
 // or EXCEPT return different numbers of columns.
 var ErrSetOpColumnCount = errors.New("The used SELECT statements have a different number of columns") //nolint:staticcheck // MySQL's message (1222)
+
+// executeNestedCTE runs a WITH RECURSIVE query that is a derived table's
+// body, FROM (WITH RECURSIVE t AS (...) SELECT ...) x. Its CTE names
+// shadow the enclosing statement's CTEs and views of those names (kept as
+// views, CTE results or per-query result sets), restored after.
+func (c *Catalog) executeNestedCTE(s *query.SelectStmtWithCTE, args []interface{}) ([]string, [][]interface{}, error) {
+	saved := map[string]*cteResultSet{}
+	hidden := map[string]*query.SelectStmt{}
+	var restoreLocal []func()
+	for _, cte := range s.CTEs {
+		name := toLowerFast(cte.Name)
+		if r, ok := c.cteResults[name]; ok {
+			saved[name] = r
+		}
+		if v, ok := c.views[cte.Name]; ok {
+			hidden[cte.Name] = v
+			delete(c.views, cte.Name)
+		}
+		restoreLocal = append(restoreLocal, c.hideLocalCTEResult(name))
+	}
+	defer func() {
+		for name, r := range saved {
+			c.cteResults[name] = r
+		}
+		for name, v := range hidden {
+			c.views[name] = v
+		}
+		for _, restore := range restoreLocal {
+			restore()
+		}
+	}()
+	return c.executeCTELocked(s, args)
+}

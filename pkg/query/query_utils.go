@@ -458,6 +458,17 @@ func collectTablesFromTableRef(ref *TableRef, tables map[string]bool) {
 		collectTablesFromSelect(ref.Subquery, tables)
 		return
 	}
+	if with, ok := ref.SubqueryStmt.(*SelectStmtWithCTE); ok {
+		// FROM (WITH RECURSIVE t AS (...) SELECT ...) x: t is not a table.
+		inner := map[string]bool{}
+		collectTablesFromStatement(with, inner)
+		for name := range inner {
+			if !withDefines(with, name) {
+				tables[name] = true
+			}
+		}
+		return
+	}
 	if ref.SubqueryStmt != nil {
 		collectTablesFromStatement(ref.SubqueryStmt, tables)
 		return
@@ -465,6 +476,16 @@ func collectTablesFromTableRef(ref *TableRef, tables map[string]bool) {
 	if ref.Name != "" {
 		tables[ref.Name] = true
 	}
+}
+
+// withDefines reports whether name is one of with's CTEs.
+func withDefines(with *SelectStmtWithCTE, name string) bool {
+	for _, cte := range with.CTEs {
+		if cte != nil && strings.EqualFold(cte.Name, name) {
+			return true
+		}
+	}
+	return false
 }
 
 func collectTablesFromStatement(stmt Statement, tables map[string]bool) {

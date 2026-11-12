@@ -46,6 +46,26 @@ func replaceCTERefs(v reflect.Value, defs map[string]*CTEDef) {
 		if v.IsNil() {
 			return
 		}
+		if with, ok := v.Interface().(*SelectStmtWithCTE); ok {
+			// A nested WITH (a derived table's) shadows CTEs of its names.
+			inner := defs
+			for _, cte := range with.CTEs {
+				if cte == nil {
+					continue
+				}
+				if _, shadowed := inner[strings.ToLower(cte.Name)]; shadowed {
+					if len(inner) == len(defs) {
+						inner = make(map[string]*CTEDef, len(defs))
+						for k, d := range defs {
+							inner[k] = d
+						}
+					}
+					delete(inner, strings.ToLower(cte.Name))
+				}
+			}
+			replaceCTERefs(v.Elem(), inner)
+			return
+		}
 		if ref, ok := v.Interface().(*TableRef); ok {
 			if ref.Subquery == nil && ref.SubqueryStmt == nil {
 				if def, found := defs[strings.ToLower(ref.Name)]; found {

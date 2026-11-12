@@ -71,3 +71,29 @@ func (c *Catalog) setLocalCTEResult(name string, rs *cteResultSet) func() {
 		}
 	}
 }
+
+// hideLocalCTEResult removes the current goroutine's per-query result set
+// of the given name, if any, and returns a function putting it back (a
+// nested WITH defining the name shadows it).
+func (c *Catalog) hideLocalCTEResult(name string) func() {
+	gid := goroutineID()
+	v, ok := c.localCTE.m.Load(gid)
+	if !ok {
+		return func() {}
+	}
+	overlay := v.(map[string]*cteResultSet)
+	prev, had := overlay[name]
+	if !had {
+		return func() {}
+	}
+	delete(overlay, name)
+	return func() {
+		// A nested cleanup that emptied the map dropped it: store it again.
+		if cur, ok := c.localCTE.m.Load(gid); ok {
+			cur.(map[string]*cteResultSet)[name] = prev
+			return
+		}
+		overlay[name] = prev
+		c.localCTE.m.Store(gid, overlay)
+	}
+}

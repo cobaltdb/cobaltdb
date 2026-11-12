@@ -835,6 +835,23 @@ func resultColumnName(ref *query.TableRef, def *TableDef, idx int, written strin
 func (cat *Catalog) resolveJoinTableDef(ref *query.TableRef) (*TableDef, bool) {
 	// Derived table (subquery): infer output column names from its SELECT list
 	// so JOINs against a subquery don't drop the subquery's columns.
+	if with, ok := ref.SubqueryStmt.(*query.SelectStmtWithCTE); ok {
+		// FROM (WITH RECURSIVE ...) x: the main query reads the CTEs, so
+		// columns not named in its select list need it run.
+		names, ok := derivedSelectColumnNames(with.Select)
+		if !ok {
+			cols, _, err := cat.executeNestedCTE(with, nil)
+			if err != nil {
+				return nil, false
+			}
+			names = cols
+		}
+		cols := make([]ColumnDef, len(names))
+		for i, n := range names {
+			cols[i] = ColumnDef{Name: n, Type: "TEXT"}
+		}
+		return &TableDef{Name: ref.Alias, Columns: cols}, true
+	}
 	sub := ref.Subquery
 	if sub == nil && ref.SubqueryStmt != nil {
 		// A set operation's columns are named by its first SELECT. Without
@@ -1234,6 +1251,8 @@ func leftmostSelect(stmt query.Statement) *query.SelectStmt {
 			return s
 		case *query.UnionStmt:
 			stmt = s.Left
+		case *query.SelectStmtWithCTE:
+			stmt = s.Select
 		default:
 			return nil
 		}
