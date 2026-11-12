@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- perf: UPDATE/DELETE ... ORDER BY ... LIMIT n on a table with a
+  single-column primary key name the picked rows by `pk IN (...)`, which
+  the key lookup serves before the WHERE's own index (`DELETE FROM posts
+  WHERE status = 'draft' ORDER BY id LIMIT 50` on 80k rows: 529 ms ->
+  14 ms): an OR of key equalities was evaluated on every row the status
+  index returned.
 - VALUES(col) inside a subquery of ON DUPLICATE KEY UPDATE is evaluated
   as MySQL 8.4 does (the proposed value in the subquery's WHERE, NULL in
   its select list); it failed with "unknown function: VALUES".

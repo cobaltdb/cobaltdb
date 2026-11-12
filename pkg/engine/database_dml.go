@@ -956,6 +956,13 @@ func (db *DB) limitedDMLWhere(ctx context.Context, table, alias string, where qu
 	}
 	defer rows.Close()
 	var keys query.Expression
+	// A single-column key is named by `pk IN (...)`, which the index
+	// selection serves from the table keys before any other conjunct
+	// (primaryKeyConjunct); an OR of equalities left the WHERE's own index
+	// in charge, so `DELETE ... WHERE status = ? ORDER BY id LIMIT 50`
+	// evaluated the 50-way OR on every row with that status (0.5 s).
+	var pkList []query.Expression
+	single := len(tdef.PrimaryKey) == 1
 	for rows.Next() {
 		vals := make([]interface{}, len(cols))
 		ptrs := make([]interface{}, len(cols))
@@ -964,6 +971,10 @@ func (db *DB) limitedDMLWhere(ctx context.Context, table, alias string, where qu
 		}
 		if err := rows.Scan(ptrs...); err != nil {
 			return nil, err
+		}
+		if single && vals[0] != nil {
+			pkList = append(pkList, valueToLiteralExpr(vals[0]))
+			continue
 		}
 		var match query.Expression
 		for i, c := range tdef.PrimaryKey {
@@ -978,6 +989,14 @@ func (db *DB) limitedDMLWhere(ctx context.Context, table, alias string, where qu
 			keys = match
 		} else {
 			keys = &query.BinaryExpr{Left: keys, Operator: query.TokenOr, Right: match}
+		}
+	}
+	if len(pkList) > 0 {
+		in := query.Expression(&query.InExpr{Expr: &query.Identifier{Name: tdef.PrimaryKey[0]}, List: pkList})
+		if keys == nil {
+			keys = in
+		} else {
+			keys = &query.BinaryExpr{Left: keys, Operator: query.TokenOr, Right: in}
 		}
 	}
 	if keys == nil {
