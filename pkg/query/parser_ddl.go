@@ -502,6 +502,21 @@ func (p *Parser) parseCreateForeignTable() (*CreateForeignTableStmt, error) {
 	return stmt, nil
 }
 
+// partitionNameList reads p1[, p2 ...].
+func (p *Parser) partitionNameList() ([]string, error) {
+	var names []string
+	for {
+		name, err := p.expect(TokenIdentifier)
+		if err != nil {
+			return nil, err
+		}
+		names = append(names, name.Literal)
+		if !p.match(TokenComma) {
+			return names, nil
+		}
+	}
+}
+
 // checkEnforced reads a CHECK constraint's optional [NOT] ENFORCED and
 // reports whether it is enforced (MySQL keeps a NOT ENFORCED check
 // without checking it; the engine does not keep it).
@@ -2470,6 +2485,22 @@ func (p *Parser) parseParenthesizedIndexColumns() ([]string, error) {
 
 func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 	switch p.current().Type {
+	case TokenTruncate:
+		// TRUNCATE PARTITION p1[, p2 ...] | ALL
+		p.advance()
+		if _, err := p.expect(TokenPartition); err != nil {
+			return err
+		}
+		stmt.Action = "TRUNCATE_PARTITION"
+		if p.match(TokenAll) {
+			return nil
+		}
+		names, err := p.partitionNameList()
+		if err != nil {
+			return err
+		}
+		stmt.PartitionNames = names
+		return nil
 	case TokenAdd:
 		p.advance()
 		switch {
@@ -2511,6 +2542,12 @@ func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 			}
 			stmt.Action = "ADD_PRIMARY_KEY"
 			return p.parseAlterIndexDef(stmt)
+		case p.current().Type == TokenPartition:
+			// ADD PARTITION (PARTITION p VALUES LESS THAN (...), ...)
+			p.advance()
+			stmt.Action = "ADD_PARTITION"
+			stmt.NewPartitions = &PartitionDef{}
+			return p.parsePartitionDefs(stmt.NewPartitions)
 		default:
 			p.match(TokenColumn) // COLUMN keyword is optional
 			stmt.Action = "ADD"
@@ -2544,6 +2581,16 @@ func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 	case TokenDrop:
 		p.advance()
 		switch {
+		case p.current().Type == TokenPartition:
+			// DROP PARTITION p1[, p2 ...]
+			p.advance()
+			stmt.Action = "DROP_PARTITION"
+			names, err := p.partitionNameList()
+			if err != nil {
+				return err
+			}
+			stmt.PartitionNames = names
+			return nil
 		case isKeywordIdentifier(p.current(), "CONSTRAINT") || p.current().Type == TokenCheck:
 			isCheck := p.current().Type == TokenCheck
 			p.advance()

@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `ALTER TABLE ... ADD PARTITION`, `DROP PARTITION` (with the partition's
+  rows) and `TRUNCATE PARTITION [... | ALL]` work on RANGE/LIST
+  partitioned tables, with MySQL's errors (duplicate name, non-increasing
+  bound, dropping every partition); they were parse errors. Secondary
+  indexes are rebuilt so values freed by removed rows can be reused. As
+  in MySQL, they are not undone by ROLLBACK. REORGANIZE PARTITION, REMOVE
+  PARTITIONING and `FROM t PARTITION (p)` remain unsupported.
 - MySQL's partitioning DDL parses and routes rows: RANGE over an
   expression (`RANGE (YEAR(created))`), `LESS THAN MAXVALUE` without
   parentheses, LIST with `VALUES IN (...)`, RANGE/LIST COLUMNS, `KEY ()`,

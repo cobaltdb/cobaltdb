@@ -84,3 +84,64 @@ func TestMySQLPartitioningForms(t *testing.T) {
 		t.Errorf("after reopen, p2024 rows = %s, want 3", got)
 	}
 }
+
+// TestPartitionMaintenance pins MySQL 8.4's ALTER TABLE ... ADD PARTITION,
+// DROP PARTITION (rows of the partition go with it) and TRUNCATE PARTITION
+// (they were parse errors): a UNIQUE value freed by a dropped or truncated
+// partition can be inserted again (the index entries are rebuilt), MySQL's
+// errors for a duplicate partition name, a non-increasing RANGE bound and
+// dropping every partition, and the changes survive a reopen.
+func TestPartitionMaintenance(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pm.db")
+	db, err := engine.Open(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for _, q := range []string{
+		"CREATE TABLE hist (id INT NOT NULL, clock INT NOT NULL, v INT, PRIMARY KEY (id, clock), UNIQUE KEY uv (v)) PARTITION BY RANGE (clock) (PARTITION p1 VALUES LESS THAN (100), PARTITION p2 VALUES LESS THAN (200))",
+		"INSERT INTO hist VALUES (1, 50, 1), (2, 150, 2)",
+		"ALTER TABLE hist ADD PARTITION (PARTITION p3 VALUES LESS THAN (300))",
+		"INSERT INTO hist VALUES (3, 250, 3)",
+		"ALTER TABLE hist DROP PARTITION p1",
+		"INSERT INTO hist VALUES (4, 150, 1)", // v = 1 is free again
+		"ALTER TABLE hist TRUNCATE PARTITION p3",
+		"INSERT INTO hist VALUES (5, 260, 3)",
+	} {
+		mustExec(t, db, ctx, q)
+	}
+	for q, want := range map[string]string{
+		"ALTER TABLE hist ADD PARTITION (PARTITION p2 VALUES LESS THAN (400))": "Duplicate partition name p2",
+		"ALTER TABLE hist ADD PARTITION (PARTITION p9 VALUES LESS THAN (250))": "strictly increasing",
+		"ALTER TABLE hist DROP PARTITION p2, p3":                               "Cannot remove all partitions",
+		"ALTER TABLE hist DROP PARTITION nosuch":                               "Error in list of partitions to DROP",
+	} {
+		if _, err := db.Exec(ctx, q); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: err = %v, want %q", q, err, want)
+		}
+	}
+	const rows = "2|150|2;4|150|1;5|260|3"
+	if got := rowsToStr(t, db, ctx, "SELECT * FROM hist ORDER BY id"); got != rows {
+		t.Fatalf("rows = %s, want %s", got, rows)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = engine.Open(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if got := rowsToStr(t, db, ctx, "SELECT * FROM hist ORDER BY id"); got != rows {
+		t.Fatalf("after reopen rows = %s, want %s", got, rows)
+	}
+	if got := rowsToStr(t, db, ctx, "SELECT GROUP_CONCAT(PARTITION_NAME ORDER BY PARTITION_ORDINAL_POSITION) FROM information_schema.PARTITIONS WHERE TABLE_NAME = 'hist'"); got != "p2,p3" {
+		t.Fatalf("partitions after reopen = %s", got)
+	}
+	// Values below a dropped first partition's bound go to the new first
+	// partition, as in MySQL.
+	mustExec(t, db, ctx, "INSERT INTO hist VALUES (6, 10, 9)")
+	if got := rowsToStr(t, db, ctx, "SELECT TABLE_ROWS FROM information_schema.PARTITIONS WHERE TABLE_NAME = 'hist' AND PARTITION_NAME = 'p2'"); got != "3" {
+		t.Fatalf("p2 rows = %s, want 3", got)
+	}
+}

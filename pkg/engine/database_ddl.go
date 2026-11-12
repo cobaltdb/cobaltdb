@@ -786,6 +786,18 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 		if _, err := db.catalog.GetTable(stmt.Table); err != nil {
 			return Result{}, err
 		}
+	case "ADD_PARTITION":
+		if err := db.catalog.AddPartitions(stmt.Table, stmt.NewPartitions); err != nil {
+			return Result{}, err
+		}
+	case "DROP_PARTITION":
+		if err := db.catalog.DropPartitions(stmt.Table, stmt.PartitionNames); err != nil {
+			return Result{}, err
+		}
+	case "TRUNCATE_PARTITION":
+		if err := db.catalog.TruncatePartitions(stmt.Table, stmt.PartitionNames); err != nil {
+			return Result{}, err
+		}
 	default:
 		return Result{}, fmt.Errorf("unsupported ALTER TABLE action: %s", stmt.Action)
 	}
