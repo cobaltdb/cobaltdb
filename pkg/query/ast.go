@@ -2106,6 +2106,9 @@ func (e *CastExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	switch strings.ToUpper(e.TypeName) {
 	case "CHAR", "VARCHAR", "TEXT", "NCHAR":
 		val = DecimalText(e.Expr, val, ev) // CAST(price AS CHAR) is '1.500'
+		// A JSON value is its JSON text: CAST(j->'$.a' AS CHAR) of an
+		// array is '[1, 2]' (it was the Go form [1 2]), of a string '"s"'.
+		val = JSONExtractionText(e.Expr, val)
 	case "DATE", "DATETIME", "TIMESTAMP", "TIME":
 		if te, ok := ev.(TemporalCastEvaluator); ok {
 			return te.EvalTemporalCast(e.Operand(val), strings.ToUpper(e.TypeName), e.Length)

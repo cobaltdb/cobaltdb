@@ -2463,10 +2463,23 @@ func (c *Catalog) convertSelectToValueRows(stmt *query.InsertStmt, numCols int, 
 	if len(selectCols) != numCols {
 		return nil, fmt.Errorf("INSERT...SELECT column count mismatch: INSERT has %d columns, SELECT returns %d columns", numCols, len(selectCols))
 	}
+	// A JSON extraction selected into a text column is its JSON text, as
+	// in MySQL (j->'$.k' of "v" stores '"v"'; arrays and objects their
+	// JSON, not the Go form).
+	textFromJSON := c.insertSelectJSONTextColumns(stmt, len(selectCols))
 	valueRows := make([][]query.Expression, len(selectRows))
 	for i, row := range selectRows {
 		exprRow := make([]query.Expression, len(row))
 		for j, val := range row {
+			if textFromJSON != nil && textFromJSON[j] != nil {
+				val = query.JSONExtractionText(textFromJSON[j], val)
+			}
+			switch val.(type) {
+			case []interface{}, map[string]interface{}:
+				if text, ok := query.MySQLJSONText(val); ok {
+					val = text
+				}
+			}
 			switch v := val.(type) {
 			case nil:
 				exprRow[j] = &query.NullLiteral{}
@@ -2487,6 +2500,48 @@ func (c *Catalog) convertSelectToValueRows(stmt *query.InsertStmt, numCols int, 
 		valueRows[i] = exprRow
 	}
 	return valueRows, nil
+}
+
+// insertSelectJSONTextColumns gives, per INSERT ... SELECT column, the
+// select item when it is written to a text column (nil otherwise); nil
+// when the select list cannot be matched to the columns (a *).
+func (c *Catalog) insertSelectJSONTextColumns(stmt *query.InsertStmt, n int) []query.Expression {
+	sel, ok := stmt.Select, stmt.Select != nil
+	if !ok || len(sel.Columns) != n {
+		return nil
+	}
+	table, err := c.getTableLocked(stmt.Table)
+	if err != nil {
+		return nil
+	}
+	out := make([]query.Expression, n)
+	found := false
+	for j, item := range sel.Columns {
+		if a, isAlias := item.(*query.AliasExpr); isAlias {
+			item = a.Expr
+		}
+		if _, star := item.(*query.StarExpr); star {
+			return nil
+		}
+		var col *ColumnDef
+		if len(stmt.Columns) > 0 {
+			if j < len(stmt.Columns) {
+				if idx := table.GetColumnIndex(stmt.Columns[j]); idx >= 0 {
+					col = &table.Columns[idx]
+				}
+			}
+		} else if j < len(table.Columns) {
+			col = &table.Columns[j]
+		}
+		if col != nil && col.Type == "TEXT" {
+			out[j] = item
+			found = true
+		}
+	}
+	if !found {
+		return nil
+	}
+	return out
 }
 
 // checkUniqueConstraints verifies UNIQUE constraints for a single row.

@@ -13131,7 +13131,7 @@ func TestEvaluateJSONFunction(t *testing.T) {
 			return got == false
 		}},
 		{"json_valid_nil", "JSON_VALID", []interface{}{nil}, false, func(got interface{}) bool {
-			return got == false
+			return got == nil // JSON_VALID(NULL) is NULL in MySQL 8.4
 		}},
 		{"json_valid_non_string", "JSON_VALID", []interface{}{123}, false, func(got interface{}) bool {
 			return got == false

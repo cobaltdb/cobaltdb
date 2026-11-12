@@ -166,7 +166,14 @@ func evaluateJSONFunction(funcName string, args []interface{}) (interface{}, err
 		jsonData, _ := jsonArgString(args, 0)
 		path, _ := jsonArgString(args, 1)
 		value := jsonSetValueArg(args, 2)
-		return JSONSet(jsonData, path, value)
+		out, err := JSONSet(jsonData, path, value)
+		// Further (path, value) pairs apply in order, as in MySQL (only
+		// the first pair was applied).
+		for i := 3; err == nil && i+1 < len(args); i += 2 {
+			path, _ = jsonArgString(args, i)
+			out, err = JSONSet(out, path, jsonSetValueArg(args, i+1))
+		}
+		return out, err
 
 	case "JSON_REMOVE":
 		if len(args) < 2 {
@@ -181,7 +188,7 @@ func evaluateJSONFunction(funcName string, args []interface{}) (interface{}, err
 			return nil, fmt.Errorf("JSON_VALID requires 1 argument")
 		}
 		if args[0] == nil {
-			return false, nil
+			return nil, nil // JSON_VALID(NULL) is NULL, as in MySQL
 		}
 		str, ok := jsonArgString(args, 0)
 		if !ok {
@@ -233,6 +240,31 @@ func evaluateJSONFunction(funcName string, args []interface{}) (interface{}, err
 		jsonData, ok := jsonArgString(args, 0)
 		if !ok {
 			return nil, nil
+		}
+		if len(args) > 1 {
+			// JSON_KEYS(doc, path): the keys of the object at path (NULL
+			// when there is none); the path was ignored.
+			if args[1] == nil {
+				return nil, nil
+			}
+			path, _ := jsonArgString(args, 1)
+			var doc interface{}
+			if err := unmarshalJSONInput(jsonData, &doc); err != nil {
+				return nil, fmt.Errorf("JSON_KEYS: invalid JSON text: %w", err)
+			}
+			at, found, err := jsonAt(doc, path)
+			if err != nil {
+				return nil, err
+			}
+			obj, isObject := at.(map[string]interface{})
+			if !found || !isObject {
+				return nil, nil
+			}
+			b, err := json.Marshal(obj)
+			if err != nil {
+				return nil, err
+			}
+			jsonData = string(b)
 		}
 		keys, err := JSONKeys(jsonData)
 		if err != nil || keys == nil {

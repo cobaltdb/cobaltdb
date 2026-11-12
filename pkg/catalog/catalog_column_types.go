@@ -62,6 +62,14 @@ func enforceColumnTypes(table *TableDef, row []interface{}) error {
 			if b, ok := v.(bool); ok { // MySQL's TRUE is 1, stored like an inserted 1
 				v = boolInt(b)
 			}
+			switch v.(type) {
+			case []interface{}, map[string]interface{}:
+				// A JSON array or object (INSERT ... SELECT of j->'$.a'):
+				// its JSON text, never the Go form [1 map[x:2]].
+				if text, ok := query.MySQLJSONText(v); ok {
+					v = text
+				}
+			}
 			if columnStoresText(&table.Columns[i]) {
 				v = numberAsColumnText(v)
 			}
@@ -599,6 +607,12 @@ func coerceRealColumnValue(v interface{}) (interface{}, error) {
 func hexForColumn(expr query.Expression, col *ColumnDef, val interface{}) interface{} {
 	if h, ok := query.IsHexLiteral(expr); ok && (col.Type == "INTEGER" || col.Type == "REAL") {
 		return h.HexNumber()
+	}
+	if col.Type == "TEXT" {
+		// A JSON value written to a text column is its JSON text, as in
+		// MySQL: j->'$.k' of "v" stores '"v"', an array '[1, 2]' (the Go
+		// form [1 2] was stored).
+		return query.JSONExtractionText(expr, val)
 	}
 	return val
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -253,6 +254,10 @@ func appendJSONPathSegment(segments *[]string, segment string) error {
 }
 
 // Get retrieves a value from data using the JSON path
+// maxJSONNestingDepth bounds the $** walk (MySQL's documents nest at most
+// 100 levels).
+const maxJSONNestingDepth = 100
+
 func (jp *JSONPath) Get(data interface{}) (interface{}, error) {
 	current := data
 
@@ -261,10 +266,58 @@ func (jp *JSONPath) Get(data interface{}) (interface{}, error) {
 			return nil, nil
 		}
 
+		// $**.path: every match of the rest of the path at any depth below,
+		// as an array (MySQL's recursive wildcard; objects in MySQL's key
+		// order, shorter keys first).
+		if segment == "**" {
+			rest := &JSONPath{Segments: jp.Segments[i+1:]}
+			var result []interface{}
+			var visit func(v interface{}, depth int)
+			visit = func(v interface{}, depth int) {
+				if depth > maxJSONNestingDepth {
+					return
+				}
+				// Pre-order, the node itself first ($**.b includes a b
+				// at this level), then its members.
+				if val, err := rest.Get(v); err == nil && val != nil {
+					result = append(result, val)
+				}
+				switch x := v.(type) {
+				case map[string]interface{}:
+					keys := make([]string, 0, len(x))
+					for k := range x {
+						keys = append(keys, k)
+					}
+					sort.Slice(keys, func(a, b int) bool {
+						if len(keys[a]) != len(keys[b]) {
+							return len(keys[a]) < len(keys[b])
+						}
+						return keys[a] < keys[b]
+					})
+					for _, k := range keys {
+						visit(x[k], depth+1)
+					}
+				case []interface{}:
+					for _, e := range x {
+						visit(e, depth+1)
+					}
+				}
+			}
+			visit(current, 0)
+			if len(result) == 0 {
+				return nil, nil
+			}
+			return result, nil
+		}
+
 		// Handle wildcard
 		if segment == "*" {
 			if i == len(jp.Segments)-1 {
-				// Return array at final position
+				// Return array at final position; nothing matched in an
+				// empty one ($[*] of [] is NULL in MySQL).
+				if arr, ok := current.([]interface{}); ok && len(arr) == 0 {
+					return nil, nil
+				}
 				return current, nil
 			}
 			// Recursively apply remaining path to each array element

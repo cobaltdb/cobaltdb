@@ -128,7 +128,7 @@ func TestV79JSONForeignKeyMatView(t *testing.T) {
 	check("JSON_VALID empty string",
 		`SELECT JSON_VALID('')`, false)
 	check("JSON_VALID NULL",
-		`SELECT JSON_VALID(NULL)`, false)
+		`SELECT JSON_VALID(NULL)`, nil) // NULL in MySQL 8.4
 
 	// --- JSON_ARRAY_LENGTH ---
 	check("JSON_ARRAY_LENGTH basic",

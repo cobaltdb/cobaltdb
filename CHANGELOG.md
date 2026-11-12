@@ -8,6 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- LPAD/RPAD that need padding with an empty pad string return `''`, as in
+  MySQL 8.4 (they returned the input).
+- A JSON value cast to CHAR or written to a text column (UPDATE, INSERT,
+  INSERT ... SELECT) is its JSON text, as in MySQL: arrays and objects in
+  MySQL's form (`[1, {"x": 2}]`; Go's `[1 map[x:2]]` was stored), strings
+  quoted (`j->'$.k'` of "v" stores `"v"`), booleans `true`/`false`.
+- JSON_SET applies every (path, value) pair (only the first was applied);
+  JSON_KEYS(doc, path) lists the keys at path (the path was ignored);
+  JSON_VALID(NULL) is NULL; `$[*]` of an empty array is NULL; the `$**`
+  recursive wildcard is supported; CAST(x AS JSON) is typed JSON for
+  clients (canonical text).
 - Inside stored procedures, ROW_COUNT(), LAST_INSERT_ID() and
   FOUND_ROWS() read the body's own statements, as in MySQL (`UPDATE ...;
   SET n = ROW_COUNT();` gives the rows updated); they were -1 / 0.

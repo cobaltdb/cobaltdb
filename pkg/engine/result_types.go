@@ -194,6 +194,10 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 					t = fmt.Sprintf("%s(%d)", t, e.Length)
 				}
 				out = append(out, t)
+			case "JSON":
+				// CAST(x AS JSON) is JSON: clients get MySQL's canonical
+				// text ([1, 2], not [1,2]).
+				out = append(out, "JSON")
 			default:
 				if scale, ok := decimalScale(expr, lookup); ok {
 					out = append(out, decimalType(expr, lookup, scale))
