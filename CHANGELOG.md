@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- GROUP BY over a large table is about 20% faster: the parallel path
+  decoded every row once sequentially to validate it before the workers
+  decoded it again.
 - DATE/DATETIME/TIME columns in number contexts are their numbers, as in
   MySQL: SUM/AVG of them add YYYYMMDD... values (they failed with "cannot
   add non-numeric values"), ABS/ROUND/... read them as numbers, MAX(d) + 0

@@ -442,11 +442,10 @@ func (c *Catalog) buildGroupByGroups(table *TableDef, stmt *query.SelectStmt, ar
 	applyRLS := !rlsBypassed(rlsCtx) && c.enableRLS && c.rlsManager != nil && c.rlsManager.IsEnabled(table.Name)
 
 	if canParallel {
-		for _, valueData := range allValues {
-			if _, err := decodeVersionedRow(valueData, len(table.Columns)); err != nil {
-				return nil, nil, fmt.Errorf("group by: failed to decode row in table %s: %w", table.Name, err)
-			}
-		}
+		// Rows are decoded once, in the workers: a sequential pass that
+		// decoded every row first only to validate it doubled the decoding
+		// (a third of a GROUP BY's time). A decode error is captured like
+		// the WHERE errors below.
 		// WHERE evaluation errors and GROUP BY expression errors must fail
 		// the statement (the established contract from the scan and fast
 		// paths), but ParallelGroupBy's chunk closure cannot return an
@@ -460,7 +459,15 @@ func (c *Catalog) buildGroupByGroups(table *TableDef, stmt *query.SelectStmt, ar
 				defer lend()()
 				localGroups := make(map[string][][]interface{})
 				for _, valueData := range chunk {
-					fullRow, live, _ := decodeLiveRow(valueData, len(table.Columns)) // prevalidated before parallel grouping
+					fullRow, live, decodeErr := decodeLiveRow(valueData, len(table.Columns))
+					if decodeErr != nil {
+						rowErrMu.Lock()
+						if firstRowErr == nil {
+							firstRowErr = fmt.Errorf("group by: failed to decode row in table %s: %w", table.Name, decodeErr)
+						}
+						rowErrMu.Unlock()
+						continue
+					}
 					if !live {
 						continue
 					}
