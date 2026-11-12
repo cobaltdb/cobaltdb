@@ -1490,6 +1490,9 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 			}
 			return cols, rows, nil
 		}
+		if cols, rows, ok, err := cat.batchedOrderedJoin(stmt, args, selectCols); ok {
+			return cols, rows, err
+		}
 		return cat.executeSelectWithJoin(stmt, args, selectCols)
 	}
 

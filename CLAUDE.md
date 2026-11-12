@@ -1471,9 +1471,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   WHERE ...` built the cartesian product.
   Joins (`catalog_join_index.go`): the main table's rows come from its
   indexes when the WHERE allows (`joinMainRowsByIndex`), or, for a page of
-  LEFT joins ordered by the main table's primary key with a main-table-only
-  WHERE, from the ordered key walk's first LIMIT + OFFSET rows
-  (`joinMainKeysOrderedWalk`), or, in a
+  INNER/LEFT joins ordered by one main-table column (primary key or an
+  indexed column) with LIMIT, from batches of the first k main rows in
+  that order (`batchedOrderedJoin` runs the join with a goroutine-bound
+  budget k growing fourfold until the page is full or every main row was
+  taken; `joinMainKeysOrderedWalk` walks with the WHERE's main-table
+  conjuncts), or, in a
   statement of inner joins only, through an inner-joined table the WHERE
   narrows with conditions qualified by its alias alone (or naming, unqualified,
   columns no other table of the statement has: `unqualifiedColumnsOnly`), looked up by its

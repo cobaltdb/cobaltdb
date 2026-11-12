@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- perf: pages of joined lists ordered by a main-table column (primary key
+  or an indexed column such as created_at) with INNER or LEFT joins run
+  the join over growing batches of main rows in that order until the page
+  is full (`posts JOIN users ... ORDER BY p.created_at DESC LIMIT 20` on
+  80k posts: 322 ms -> 1.6 ms); a WHERE on joined tables is allowed.
 - perf: a page of a LEFT-joined list ordered by the main table's primary
   key (`... FROM posts p LEFT JOIN comments c ON ... WHERE p.status = ?
   ORDER BY p.id DESC LIMIT 20`) reads only the first LIMIT + OFFSET main

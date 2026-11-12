@@ -3,7 +3,9 @@ package catalog
 import (
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
@@ -559,22 +561,81 @@ func (c *Catalog) JoinMainAccess(stmt *query.SelectStmt) (index string, rows int
 	return index, int64(len(keys)), true
 }
 
-// joinMainKeysOrderedWalk serves the main rows of a page of a LEFT-joined
-// list, `SELECT ... FROM posts p LEFT JOIN comments c ON ... WHERE
-// p.status = ? ORDER BY p.id DESC LIMIT 20`: it joined every published
-// post (26,000 of 80,000) and sorted them for 20 rows (75 ms). With only
-// LEFT joins every main row gives at least one result row, and ordering by
-// the main table's primary key keeps each main row's result rows
-// together, so the first LIMIT + OFFSET main rows passing the WHERE (in
-// key order) hold every row of the page; the ordered primary-key walk
-// finds them (orderedPKCandidates), and the join, sort and LIMIT run on
-// those as before. The WHERE must read the main table only (a condition
-// on a joined table decides after the join), and grouping, DISTINCT,
-// aggregates and windows are refused.
-func (c *Catalog) joinMainKeysOrderedWalk(stmt *query.SelectStmt, main *TableDef, args []interface{}) ([]string, bool) {
+// Pages of joined lists ordered by a main-table column: `SELECT p.*,
+// u.name FROM posts p JOIN users u ON u.id = p.user_id ORDER BY
+// p.created_at DESC LIMIT 20` joined every post and sorted the result for
+// 20 rows (320 ms on 80,000 posts). batchedOrderedJoin runs the join over
+// the first k main rows in ORDER BY order (an ordered primary-key or
+// index walk), k growing fourfold until the page is full or every main
+// row was taken: every result row of a later main row sorts after the
+// page's rows, so a full page from the first k main rows is the page.
+// The WHERE's conditions on the main table alone narrow the walk; the
+// join evaluates the whole WHERE as before.
+
+// joinWalkBudget is the main-row budget of one batched join run, bound to
+// the goroutine running it (joinWalkBudgets).
+type joinWalkBudget struct {
+	stmt      *query.SelectStmt // the statement it is for (not its subqueries' joins)
+	k         int
+	used      bool // the walk served the main rows
+	exhausted bool // it found fewer than k (every main row was taken)
+}
+
+var joinWalkBudgets sync.Map // goroutine id -> *joinWalkBudget
+
+// batchedOrderedJoin runs a non-aggregate join SELECT through ordered
+// main-row batches when it qualifies; ok is false otherwise.
+func (c *Catalog) batchedOrderedJoin(stmt *query.SelectStmt, args []interface{}, selectCols []selectColInfo) ([]string, [][]interface{}, bool, error) {
+	main := c.joinBaseTable(stmt.From)
+	if main == nil || c.joinOrderedWalkShape(stmt, main) == nil {
+		return nil, nil, false, nil
+	}
+	limit, offset := 0, 0
+	for i, e := range []query.Expression{stmt.Limit, stmt.Offset} {
+		if e == nil {
+			continue
+		}
+		v, err := evaluateExpression(c, nil, nil, e, args)
+		n, isInt := toInt(v)
+		if err != nil || !isInt || n < 0 {
+			return nil, nil, false, nil
+		}
+		if i == 0 {
+			limit = n
+		} else {
+			offset = n
+		}
+	}
+	if limit <= 0 || limit+offset > maxOrderedPKRows {
+		return nil, nil, false, nil
+	}
+	tree, ok := c.tableTrees[main.Name]
+	if !ok {
+		return nil, nil, false, nil
+	}
+	gid := goroutineID()
+	for k := limit + offset; ; k *= 4 {
+		budget := &joinWalkBudget{stmt: stmt, k: k}
+		joinWalkBudgets.Store(gid, budget)
+		cols, rows, err := c.executeSelectWithJoin(stmt, args, selectCols)
+		joinWalkBudgets.Delete(gid)
+		if err != nil || !budget.used || budget.exhausted || len(rows) >= limit {
+			return cols, rows, true, err
+		}
+		if k*4 > tree.Size()/4 {
+			return nil, nil, false, nil // most of the table: the plain join
+		}
+	}
+}
+
+// joinOrderedWalkShape returns the ORDER BY column a batched join walks,
+// or nil: one ORDER BY item naming a main-table column, LIMIT, INNER and
+// LEFT joins of base tables, no grouping, DISTINCT, aggregates, windows,
+// locking or row-level security.
+func (c *Catalog) joinOrderedWalkShape(stmt *query.SelectStmt, main *TableDef) *ColumnDef {
 	if len(stmt.OrderBy) != 1 || stmt.Limit == nil || len(stmt.GroupBy) > 0 || stmt.Having != nil || stmt.Distinct ||
-		len(main.PrimaryKey) != 1 || stmt.From == nil || stmt.From.Name == "" {
-		return nil, false
+		stmt.AsOf != nil || isForUpdate(stmt) || c.enableRLS || main.Partition != nil || len(stmt.Joins) == 0 {
+		return nil
 	}
 	for _, col := range stmt.Columns {
 		var aggs []*query.FunctionCall
@@ -582,56 +643,117 @@ func (c *Catalog) joinMainKeysOrderedWalk(stmt *query.SelectStmt, main *TableDef
 		var wins []*query.WindowExpr
 		query.CollectWindowExprs(col, &wins)
 		if len(aggs) > 0 || len(wins) > 0 {
-			return nil, false
+			return nil
 		}
 	}
-	alias := stmt.From.Alias
-	if alias == "" {
-		alias = stmt.From.Name
+	alias := joinMainAlias(stmt)
+	bare := c.mainOnlyColumns(stmt, main)
+	if bare == nil {
+		return nil
 	}
+	ob := stmt.OrderBy[0]
+	if ob.NullsSpecified || !onlyColumnsOf(ob.Expr, alias, bare) {
+		return nil
+	}
+	var name string
+	switch e := ob.Expr.(type) {
+	case *query.Identifier:
+		name = e.Name
+	case *query.QualifiedIdentifier:
+		name = e.Column
+	default:
+		return nil
+	}
+	return columnByName(main, name)
+}
+
+// joinMainAlias is the name the statement gives its main table.
+func joinMainAlias(stmt *query.SelectStmt) string {
+	if stmt.From.Alias != "" {
+		return stmt.From.Alias
+	}
+	return stmt.From.Name
+}
+
+// mainOnlyColumns returns the lower-case names of the main table's columns
+// no joined table has (an unqualified one is the main table's), or nil
+// when a join is not an INNER or LEFT join of a base table.
+func (c *Catalog) mainOnlyColumns(stmt *query.SelectStmt, main *TableDef) map[string]bool {
 	bare := map[string]bool{}
 	for _, col := range main.Columns {
 		bare[toLowerFast(col.Name)] = true
 	}
 	for _, j := range stmt.Joins {
-		if j.Type != query.TokenLeft || j.Table == nil || j.Table.Subquery != nil || j.Table.SubqueryStmt != nil ||
-			j.Table.JoinGroup != nil || j.Table.JSONTable != nil || j.Table.Lateral {
-			return nil, false
+		switch j.Type {
+		case query.TokenLeft, query.TokenInner, query.TokenJoin:
+		default:
+			return nil
+		}
+		if j.Table == nil || j.Table.Subquery != nil || j.Table.SubqueryStmt != nil || j.Table.JoinGroup != nil ||
+			j.Table.JSONTable != nil || j.Table.Lateral || j.Natural {
+			return nil
 		}
 		joined, err := c.getTableLocked(j.Table.Name)
 		if err != nil {
-			return nil, false
+			return nil
 		}
 		for _, col := range joined.Columns {
-			delete(bare, toLowerFast(col.Name)) // an unqualified name joined has too is ambiguous here
+			delete(bare, toLowerFast(col.Name))
 		}
 	}
-	ob := stmt.OrderBy[0]
-	if ob.NullsSpecified || !onlyColumnsOf(ob.Expr, alias, bare) {
+	return bare
+}
+
+// joinMainKeysOrderedWalk gives a batched join run (joinWalkBudget) its
+// main rows: the first k keys in ORDER BY order whose rows pass the
+// WHERE's main-table conditions.
+func (c *Catalog) joinMainKeysOrderedWalk(stmt *query.SelectStmt, main *TableDef, args []interface{}) ([]string, bool) {
+	v, ok := joinWalkBudgets.Load(goroutineID())
+	if !ok {
 		return nil, false
 	}
-	switch e := ob.Expr.(type) {
-	case *query.Identifier:
-		if !strings.EqualFold(e.Name, main.PrimaryKey[0]) {
-			return nil, false
-		}
-	case *query.QualifiedIdentifier:
-		if !strings.EqualFold(e.Column, main.PrimaryKey[0]) {
-			return nil, false
-		}
-	default:
+	budget := v.(*joinWalkBudget)
+	if budget.stmt != stmt {
 		return nil, false
 	}
-	if stmt.Where != nil && !onlyColumnsOf(stmt.Where, alias, bare) {
+	col := c.joinOrderedWalkShape(stmt, main)
+	if col == nil {
 		return nil, false
+	}
+	alias := joinMainAlias(stmt)
+	bare := c.mainOnlyColumns(stmt, main)
+	var where query.Expression
+	for _, cj := range andConjuncts(stmt.Where) {
+		if onlyColumnsOf(cj, alias, bare) {
+			where = andExpr(where, cj)
+		}
 	}
 	walk := &query.SelectStmt{
 		From:    &query.TableRef{Name: main.Name},
 		Columns: []query.Expression{&query.StarExpr{}},
-		Where:   unqualifyIndexExpr(stmt.Where, main.Name, []string{alias}),
-		OrderBy: []*query.OrderByExpr{{Expr: &query.Identifier{Name: main.PrimaryKey[0]}, Desc: ob.Desc}},
-		Limit:   stmt.Limit,
-		Offset:  stmt.Offset,
+		Where:   unqualifyIndexExpr(where, main.Name, []string{alias}),
+		OrderBy: []*query.OrderByExpr{{Expr: &query.Identifier{Name: col.Name}, Desc: stmt.OrderBy[0].Desc}},
+		Limit:   &query.NumberLiteral{Value: float64(budget.k), Raw: strconv.Itoa(budget.k)},
 	}
-	return c.orderedPKCandidates(main, walk, args, false)
+	keys, ok := c.orderedPKCandidates(main, walk, args, false)
+	if !ok {
+		keys, ok = c.orderedIndexCandidates(main, walk, args, false)
+	}
+	if !ok {
+		return nil, false
+	}
+	budget.used = true
+	budget.exhausted = len(keys) < budget.k
+	return keys, true
+}
+
+// andExpr is a AND b, either side possibly absent.
+func andExpr(a, b query.Expression) query.Expression {
+	switch {
+	case a == nil:
+		return b
+	case b == nil:
+		return a
+	}
+	return &query.BinaryExpr{Left: a, Operator: query.TokenAnd, Right: b}
 }
