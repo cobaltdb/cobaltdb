@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- perf: a page of a LEFT-joined list ordered by the main table's primary
+  key (`... FROM posts p LEFT JOIN comments c ON ... WHERE p.status = ?
+  ORDER BY p.id DESC LIMIT 20`) reads only the first LIMIT + OFFSET main
+  rows in key order instead of joining and sorting every match (80k
+  posts: 75 ms -> 1.1 ms). Applies when every join is a LEFT JOIN of a
+  table and the WHERE reads the main table only.
 - perf: a correlated EXISTS in a SELECT with LIMIT probes the inner
   column's index for its first outer rows (up to an eighth of the inner
   table) instead of building the whole inner result: Laravel's

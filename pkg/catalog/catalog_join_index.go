@@ -85,6 +85,12 @@ func (c *Catalog) joinMainRowsByIndex(stmt *query.SelectStmt, args []interface{}
 			return nil, nil, false, err
 		}
 	}
+	if !ok || len(keys) >= 1024 {
+		// A page of a LEFT-joined list ordered by the main table's key.
+		if walked, walkOK := c.joinMainKeysOrderedWalk(stmt, table, args); walkOK {
+			keys, ok = walked, true
+		}
+	}
 	if !ok {
 		if keys, _, ok, err = c.joinMainKeysThroughJoined(stmt, table, args); err != nil || !ok {
 			return nil, nil, false, err
@@ -551,4 +557,81 @@ func (c *Catalog) JoinMainAccess(stmt *query.SelectStmt) (index string, rows int
 		index = PrimaryKeyAccess
 	}
 	return index, int64(len(keys)), true
+}
+
+// joinMainKeysOrderedWalk serves the main rows of a page of a LEFT-joined
+// list, `SELECT ... FROM posts p LEFT JOIN comments c ON ... WHERE
+// p.status = ? ORDER BY p.id DESC LIMIT 20`: it joined every published
+// post (26,000 of 80,000) and sorted them for 20 rows (75 ms). With only
+// LEFT joins every main row gives at least one result row, and ordering by
+// the main table's primary key keeps each main row's result rows
+// together, so the first LIMIT + OFFSET main rows passing the WHERE (in
+// key order) hold every row of the page; the ordered primary-key walk
+// finds them (orderedPKCandidates), and the join, sort and LIMIT run on
+// those as before. The WHERE must read the main table only (a condition
+// on a joined table decides after the join), and grouping, DISTINCT,
+// aggregates and windows are refused.
+func (c *Catalog) joinMainKeysOrderedWalk(stmt *query.SelectStmt, main *TableDef, args []interface{}) ([]string, bool) {
+	if len(stmt.OrderBy) != 1 || stmt.Limit == nil || len(stmt.GroupBy) > 0 || stmt.Having != nil || stmt.Distinct ||
+		len(main.PrimaryKey) != 1 || stmt.From == nil || stmt.From.Name == "" {
+		return nil, false
+	}
+	for _, col := range stmt.Columns {
+		var aggs []*query.FunctionCall
+		collectAggregatesFromExpr(col, &aggs)
+		var wins []*query.WindowExpr
+		query.CollectWindowExprs(col, &wins)
+		if len(aggs) > 0 || len(wins) > 0 {
+			return nil, false
+		}
+	}
+	alias := stmt.From.Alias
+	if alias == "" {
+		alias = stmt.From.Name
+	}
+	bare := map[string]bool{}
+	for _, col := range main.Columns {
+		bare[toLowerFast(col.Name)] = true
+	}
+	for _, j := range stmt.Joins {
+		if j.Type != query.TokenLeft || j.Table == nil || j.Table.Subquery != nil || j.Table.SubqueryStmt != nil ||
+			j.Table.JoinGroup != nil || j.Table.JSONTable != nil || j.Table.Lateral {
+			return nil, false
+		}
+		joined, err := c.getTableLocked(j.Table.Name)
+		if err != nil {
+			return nil, false
+		}
+		for _, col := range joined.Columns {
+			delete(bare, toLowerFast(col.Name)) // an unqualified name joined has too is ambiguous here
+		}
+	}
+	ob := stmt.OrderBy[0]
+	if ob.NullsSpecified || !onlyColumnsOf(ob.Expr, alias, bare) {
+		return nil, false
+	}
+	switch e := ob.Expr.(type) {
+	case *query.Identifier:
+		if !strings.EqualFold(e.Name, main.PrimaryKey[0]) {
+			return nil, false
+		}
+	case *query.QualifiedIdentifier:
+		if !strings.EqualFold(e.Column, main.PrimaryKey[0]) {
+			return nil, false
+		}
+	default:
+		return nil, false
+	}
+	if stmt.Where != nil && !onlyColumnsOf(stmt.Where, alias, bare) {
+		return nil, false
+	}
+	walk := &query.SelectStmt{
+		From:    &query.TableRef{Name: main.Name},
+		Columns: []query.Expression{&query.StarExpr{}},
+		Where:   unqualifyIndexExpr(stmt.Where, main.Name, []string{alias}),
+		OrderBy: []*query.OrderByExpr{{Expr: &query.Identifier{Name: main.PrimaryKey[0]}, Desc: ob.Desc}},
+		Limit:   stmt.Limit,
+		Offset:  stmt.Offset,
+	}
+	return c.orderedPKCandidates(main, walk, args, false)
 }

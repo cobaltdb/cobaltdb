@@ -1470,7 +1470,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   sees; no RIGHT/FULL joins in the statement): without it `FROM a, b, c
   WHERE ...` built the cartesian product.
   Joins (`catalog_join_index.go`): the main table's rows come from its
-  indexes when the WHERE allows (`joinMainRowsByIndex`), or, in a
+  indexes when the WHERE allows (`joinMainRowsByIndex`), or, for a page of
+  LEFT joins ordered by the main table's primary key with a main-table-only
+  WHERE, from the ordered key walk's first LIMIT + OFFSET rows
+  (`joinMainKeysOrderedWalk`), or, in a
   statement of inner joins only, through an inner-joined table the WHERE
   narrows with conditions qualified by its alias alone (or naming, unqualified,
   columns no other table of the statement has: `unqualifiedColumnsOnly`), looked up by its
