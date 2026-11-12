@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- SOUNDEX keeps a first letter outside ASCII whole and as written, as
+  MySQL does (`SOUNDEX('Ömer')` is `Ö560`, `SOUNDEX('ébène')` is `é150`);
+  it wrote the first byte of the letter's UTF-8 form, an invalid string.
 - Text written to a SET column is validated and normalized as in MySQL:
   members are stored in declaration order, once each, spelled as declared
   (`'hot,NEW,hot'` is `new,hot`), a numeric text names members by bits,

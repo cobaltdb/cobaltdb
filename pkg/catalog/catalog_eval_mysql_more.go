@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 // More MySQL scalar functions that applications and tools call and that
@@ -416,19 +417,26 @@ var mysqlNumberLocales = map[string]numberLocale{
 	"te_in": {decimal: '.', thousands: ",", indian: true},
 }
 
-// soundex is MySQL's SOUNDEX (no 4-character cap).
+// soundex is MySQL's SOUNDEX (no 4-character cap). Only A-Z have codes;
+// a first letter outside ASCII is kept as written (SOUNDEX('ébène') is
+// 'é150'), where the first byte of its UTF-8 form was written.
 func soundex(s string) string {
 	codes := map[rune]byte{'B': '1', 'F': '1', 'P': '1', 'V': '1', 'C': '2', 'G': '2', 'J': '2', 'K': '2',
 		'Q': '2', 'S': '2', 'X': '2', 'Z': '2', 'D': '3', 'T': '3', 'L': '4', 'M': '5', 'N': '5', 'R': '6'}
 	var out []byte
 	var last byte
-	for _, r := range strings.ToUpper(s) {
+	chars := 0
+	for _, r := range s {
 		if !unicode.IsLetter(r) {
 			continue
 		}
+		if r < utf8.RuneSelf {
+			r = unicode.ToUpper(r)
+		}
 		code, coded := codes[r]
-		if len(out) == 0 {
-			out = append(out, byte(r))
+		if chars == 0 {
+			out = utf8.AppendRune(out, r)
+			chars++
 			last = code
 			continue
 		}
@@ -436,13 +444,15 @@ func soundex(s string) string {
 		// equal codes, as MySQL does: SOUNDEX('Tymczak') is T520.
 		if coded && code != last {
 			out = append(out, code)
+			chars++
 		}
 		if coded {
 			last = code
 		}
 	}
-	for len(out) > 0 && len(out) < 4 {
+	for chars > 0 && chars < 4 {
 		out = append(out, '0')
+		chars++
 	}
 	return string(out)
 }
