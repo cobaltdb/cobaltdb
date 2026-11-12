@@ -847,7 +847,7 @@ func evalStringLPad(evalArgs []interface{}) funcResult {
 		return funcResult{string(runes[:ti]), nil}
 	}
 	if pad == "" {
-		return funcResult{str, nil}
+		return funcResult{"", nil} // padding needed, nothing to pad with: '' (MySQL)
 	}
 	// MySQL fills the gap with whole pad copies and truncates the FINAL
 	// PARTIAL copy to its FIRST characters (LPAD('a',2,'xyz') = "xa",
@@ -893,7 +893,7 @@ func evalStringRPad(evalArgs []interface{}) funcResult {
 		return funcResult{string(runes[:ti]), nil}
 	}
 	if pad == "" {
-		return funcResult{str, nil}
+		return funcResult{"", nil} // padding needed, nothing to pad with: '' (MySQL)
 	}
 	for len(runes) < ti {
 		runes = append(runes, []rune(pad)...)

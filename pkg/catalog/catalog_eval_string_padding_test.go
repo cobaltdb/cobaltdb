@@ -38,8 +38,9 @@ func TestLPADRPADCharacterSemantics(t *testing.T) {
 		{"SELECT RPAD('hello', 0, 'x')", ""},
 		{"SELECT LPAD('hello', 3, '')", "hel"},
 		{"SELECT RPAD('hello', 3, '')", "hel"},
-		{"SELECT LPAD('abc', 5, '')", "abc"},
-		{"SELECT RPAD('abc', 5, '')", "abc"},
+		// Padding needed, empty pad: '' in MySQL 8.4 (was the input).
+		{"SELECT LPAD('abc', 5, '')", ""},
+		{"SELECT RPAD('abc', 5, '')", ""},
 	}
 
 	for _, tc := range cases {
