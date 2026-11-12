@@ -557,7 +557,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `col + 0` by `enumAggregatesAsNumbers`, `catalog_enum_aggregate.go`), and a number written to it
   stores the value at that position (`enumValueForNumber`); A SET
   value in the same contexts is its bit mask (`setBitmask`), and a number
-  written to a SET names members by bits (`setValueForNumber`); the checks
+  written to a SET names members by bits (`setValueForNumber`), while
+  text is normalized to declared members in order (`normalizeSetText`,
+  1265 for an unknown part); the checks
   run only once a table has an ENUM or SET column (`Catalog.enumColumns`). NULLs sort
   first ASC / last DESC, as in MySQL and SQLite (`compareValues` treats NULL
   as the smallest value; NULLS FIRST/LAST override it). An ORDER BY
@@ -1176,7 +1178,7 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`unsignedArithmetic`, `compareUnsigned`); columns still hold int64. The checks ENUM and UNSIGNED imply fail
   with 1265/1264 (`columnCheckError`), not as CHECK constraints. DECIMAL is stored as REAL; `+ - *`, SUM
   and AVG make it exact where float64 can hold the result by rounding to
-  the operands' decimals (`decimalPlaces`, `decimalResult`,
+  the operands' decimals (`decimalPlaces`, `decimalResult`; `%`/MOD by `decimalModulo`,
   `sumAccumulator.scale`/`average`, `catalog_decimal_round.go`; an AVG
   path must use `sumAccumulator.average`). Values with more than 15
   decimals count as DOUBLEs and are not rounded.

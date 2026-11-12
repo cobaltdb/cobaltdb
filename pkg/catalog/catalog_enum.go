@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"strconv"
 	"strings"
 	"sync"
 
@@ -148,6 +149,60 @@ func setBitmask(members []string, v interface{}) int64 {
 		}
 	}
 	return mask
+}
+
+// normalizeSetText is the SET value MySQL stores for a text written to a
+// column with members: the named members in declaration order, each once,
+// spelled as declared ('hot,NEW,hot' is 'new,hot'); a part's trailing
+// spaces do not count. valid is false when a part is empty or names no
+// member; the value then holds the members named (MySQL's non-strict
+// result).
+func normalizeSetText(members []string, s string) (string, bool) {
+	if s == "" {
+		return "", true
+	}
+	if n, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64); err == nil {
+		if _, isMember := setMemberIndex(members, s); !isMember {
+			// A number in text names members by bits, as a number does.
+			if v, ok := setValueForNumber(members, n); ok {
+				return v.(string), true
+			}
+			return "", false
+		}
+	}
+	valid := true
+	var mask uint64
+	for _, part := range strings.Split(s, ",") {
+		part = strings.TrimRight(part, " ")
+		found := false
+		for i, m := range members {
+			if i < 64 && strings.EqualFold(m, part) {
+				mask |= 1 << uint(i)
+				found = true
+				break
+			}
+		}
+		if !found {
+			valid = false
+		}
+	}
+	var out []string
+	for i, m := range members {
+		if i < 64 && mask&(1<<uint(i)) != 0 {
+			out = append(out, m)
+		}
+	}
+	return strings.Join(out, ","), valid
+}
+
+// setMemberIndex is the position of the member named s.
+func setMemberIndex(members []string, s string) (int, bool) {
+	for i, m := range members {
+		if strings.EqualFold(m, strings.TrimRight(s, " ")) {
+			return i, true
+		}
+	}
+	return 0, false
 }
 
 // setValueForNumber is the SET value a whole number stands for (its bits

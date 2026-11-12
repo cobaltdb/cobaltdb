@@ -84,6 +84,13 @@ func enforceColumnTypes(table *TableDef, row []interface{}) error {
 				var named bool
 				if v, named = setValueForNumber(members, v); !named && isNumberValue(v) {
 					err = fmt.Errorf("Data truncated for column '%s'", col.Name) //nolint:staticcheck // MySQL's message
+				} else if text, isText := toString(v); isText && !named {
+					// A text names members: stored in declaration order,
+					// once each; an unknown or empty part is 1265.
+					var valid bool
+					if v, valid = normalizeSetText(members, text); !valid {
+						err = fmt.Errorf("Data truncated for column '%s'", col.Name) //nolint:staticcheck // MySQL's message
+					}
 				}
 			}
 		default:

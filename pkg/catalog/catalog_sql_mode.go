@@ -153,6 +153,8 @@ func lenientColumnValue(col *ColumnDef, v interface{}) (interface{}, bool) {
 			// Bits past the members are dropped.
 			n := clipInt64(lenientNumber(v)) & (int64(1)<<uint(len(members)) - 1)
 			v, _ = setValueForNumber(members, n)
+		} else if text, isText := toString(v); isText && members != nil {
+			v, _ = normalizeSetText(members, text) // unknown parts dropped
 		}
 	}
 	if col.SQLType == "" {

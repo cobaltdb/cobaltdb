@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Text written to a SET column is validated and normalized as in MySQL:
+  members are stored in declaration order, once each, spelled as declared
+  (`'hot,NEW,hot'` is `new,hot`), a numeric text names members by bits,
+  and an unknown or empty part fails with 1265 "Data truncated" (non-strict
+  sessions and INSERT IGNORE keep the members named). Such text was stored
+  as given, `'bogus'` included.
+- `%` and MOD of DECIMAL operands are exact (`10.99 % 1` is 0.99, was
+  0.9900000000000002; `MOD(2.5, 0.1)` is 0, was 0.1) and typed with the
+  larger scale; MOD of integers past 2^53 keeps every digit.
 - `col + INTERVAL n unit` and `col - INTERVAL n unit` of a DATETIME(fsp)
   or TIMESTAMP(fsp) column holding fractional seconds returned NULL (the
   column was turned into its number, 20240501100000.123, before the
