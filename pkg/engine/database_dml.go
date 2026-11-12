@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"strings"
 
 	"github.com/cobaltdb/cobaltdb/pkg/catalog"
@@ -605,9 +606,117 @@ func substituteUpsertValuesExpr(expr query.Expression, colPos map[string]int, ro
 			return nil, err
 		}
 		return &query.JSONContainsExpr{Column: col, Value: val}, nil
+	case *query.SubqueryExpr:
+		q, err := upsertValuesInQuery(e.Query, colPos, row, alias)
+		if err != nil {
+			return nil, err
+		}
+		return &query.SubqueryExpr{Query: q}, nil
+	case *query.ExistsExpr:
+		q, err := upsertValuesInQuery(e.Subquery, colPos, row, alias)
+		if err != nil {
+			return nil, err
+		}
+		return &query.ExistsExpr{Subquery: q, Not: e.Not}, nil
 	default:
 		return query.CloneExpression(expr), nil
 	}
+}
+
+// upsertValuesInQuery returns a copy of a subquery of an ON DUPLICATE KEY
+// UPDATE value with its VALUES(col) calls replaced as MySQL 8.4 evaluates
+// them: the proposed value in its WHERE and other clauses (`(SELECT
+// COUNT(*) FROM t1 WHERE t1.a > VALUES(b))`), NULL in its select list
+// (`(SELECT VALUES(a) + 2 FROM t1)` is NULL). Both failed with "unknown
+// function: VALUES". Its column names are the subquery's own, so only
+// VALUES() is replaced.
+func upsertValuesInQuery(q *query.SelectStmt, colPos map[string]int, row []query.Expression, alias upsertAlias) (*query.SelectStmt, error) {
+	if q == nil {
+		return nil, nil
+	}
+	cp, ok := query.CloneStatement(q).(*query.SelectStmt)
+	if !ok {
+		return q, nil
+	}
+	var walkErr error
+	var walk func(v reflect.Value)
+	walk = func(v reflect.Value) {
+		if walkErr != nil {
+			return
+		}
+		switch v.Kind() {
+		case reflect.Interface:
+			if v.IsNil() {
+				return
+			}
+			if fc, isCall := v.Interface().(*query.FunctionCall); isCall && strings.EqualFold(fc.Name, "VALUES") && v.Type() == expressionType && v.CanSet() {
+				val, err := substituteUpsertValuesExpr(fc, colPos, row, alias)
+				if err != nil {
+					walkErr = err
+					return
+				}
+				v.Set(reflect.ValueOf(&val).Elem())
+				return
+			}
+			walk(v.Elem())
+		case reflect.Pointer:
+			if !v.IsNil() {
+				walk(v.Elem())
+			}
+		case reflect.Struct:
+			for i := 0; i < v.NumField(); i++ {
+				if v.Type().Field(i).IsExported() {
+					walk(v.Field(i))
+				}
+			}
+		case reflect.Slice:
+			for i := 0; i < v.Len(); i++ {
+				walk(v.Index(i))
+			}
+		}
+	}
+	selectList := cp.Columns
+	cp.Columns = nil
+	walk(reflect.ValueOf(cp))
+	cp.Columns = selectList
+	nullCalls := func(e query.Expression) query.Expression {
+		holder := struct{ E query.Expression }{e}
+		var nwalk func(v reflect.Value)
+		nwalk = func(v reflect.Value) {
+			switch v.Kind() {
+			case reflect.Interface:
+				if v.IsNil() {
+					return
+				}
+				if fc, isCall := v.Interface().(*query.FunctionCall); isCall && strings.EqualFold(fc.Name, "VALUES") && v.Type() == expressionType && v.CanSet() {
+					var null query.Expression = &query.NullLiteral{}
+					v.Set(reflect.ValueOf(&null).Elem())
+					return
+				}
+				nwalk(v.Elem())
+			case reflect.Pointer:
+				if !v.IsNil() {
+					nwalk(v.Elem())
+				}
+			case reflect.Struct:
+				for i := 0; i < v.NumField(); i++ {
+					if v.Type().Field(i).IsExported() {
+						nwalk(v.Field(i))
+					}
+				}
+			case reflect.Slice:
+				for i := 0; i < v.Len(); i++ {
+					nwalk(v.Index(i))
+				}
+			}
+		}
+		nwalk(reflect.ValueOf(&holder).Elem())
+		return holder.E
+	}
+	for i, col := range cp.Columns {
+		cp.Columns[i] = nullCalls(col)
+	}
+	return cp, walkErr
 }
 
 func substituteUpsertValuesOrderBy(orderBy []*query.OrderByExpr, colPos map[string]int, row []query.Expression, alias upsertAlias) ([]*query.OrderByExpr, error) {

@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- VALUES(col) inside a subquery of ON DUPLICATE KEY UPDATE is evaluated
+  as MySQL 8.4 does (the proposed value in the subquery's WHERE, NULL in
+  its select list); it failed with "unknown function: VALUES".
 - INSERT naming a column the table lacks fails with MySQL's "Unknown
   column 'x' in 'field list'" (was "column 'x' does not exist in table
   't'"), and CREATE TABLE/VIEW of an existing name with "Table 't' already
