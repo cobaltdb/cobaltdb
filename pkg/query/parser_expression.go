@@ -764,8 +764,20 @@ func (p *Parser) parsePrimary() (Expression, error) {
 		}
 		return lit, err
 	case TokenDefault:
-		// `DEFAULT` as a value (INSERT ... VALUES (..., DEFAULT)).
+		// `DEFAULT` as a value (INSERT ... VALUES (..., DEFAULT)), or
+		// MySQL's DEFAULT(col), a column's default value.
 		p.advance()
+		if p.current().Type == TokenLParen {
+			p.advance()
+			arg, err := p.parseExpression()
+			if err != nil {
+				return nil, err
+			}
+			if _, err := p.expect(TokenRParen); err != nil {
+				return nil, err
+			}
+			return &FunctionCall{Name: "DEFAULT", Args: []Expression{arg}}, nil
+		}
 		return &DefaultExpr{}, nil
 	case TokenValues:
 		if p.peek().Type == TokenLParen {

@@ -1,0 +1,164 @@
+package engine
+
+import (
+	"reflect"
+	"strings"
+
+	"github.com/cobaltdb/cobaltdb/pkg/catalog"
+	"github.com/cobaltdb/cobaltdb/pkg/query"
+)
+
+// MySQL's DEFAULT outside INSERT ... VALUES: `UPDATE t SET c = DEFAULT`,
+// `ON DUPLICATE KEY UPDATE c = DEFAULT` and the DEFAULT(col) function
+// stand for the column's default (its expression, so DEFAULT (b + 1)
+// reads the row), NULL for a nullable column without one, and fail with
+// 1364 for a NOT NULL column without one. The keyword evaluated to NULL
+// there and DEFAULT(col) did not parse.
+
+// resolveDefaultValues returns stmt with the DEFAULT keyword and
+// DEFAULT(col) calls in UPDATE SET values and ON DUPLICATE KEY UPDATE
+// assignments replaced by the columns' defaults.
+func (db *DB) resolveDefaultValues(stmt query.Statement) (query.Statement, error) {
+	switch s := stmt.(type) {
+	case *query.UpdateStmt:
+		if !setsUseDefault(s.Set) {
+			return stmt, nil
+		}
+		cp := query.CloneStatement(s).(*query.UpdateStmt)
+		tables := map[string]string{} // qualifier -> table
+		addRef := func(name, alias string) {
+			if name == "" {
+				return
+			}
+			tables[strings.ToLower(name)] = name
+			if alias != "" {
+				tables[strings.ToLower(alias)] = name
+			}
+		}
+		addRef(cp.Table, cp.Alias)
+		if cp.From != nil && cp.From.Subquery == nil && cp.From.SubqueryStmt == nil {
+			addRef(cp.From.Name, cp.From.Alias)
+		}
+		for _, j := range cp.Joins {
+			if j != nil && j.Table != nil && j.Table.Subquery == nil && j.Table.SubqueryStmt == nil {
+				addRef(j.Table.Name, j.Table.Alias)
+			}
+		}
+		for _, set := range cp.Set {
+			table := cp.Table
+			if set.Table != "" {
+				if t, ok := tables[strings.ToLower(set.Table)]; ok {
+					table = t
+				}
+			}
+			v, err := db.replaceDefaults(set.Value, table, set.Column)
+			if err != nil {
+				return nil, err
+			}
+			set.Value = v
+		}
+		return cp, nil
+	case *query.InsertStmt:
+		if s.OnConflict == nil || !setsUseDefault(s.OnConflict.DoUpdate) {
+			return stmt, nil
+		}
+		cp := query.CloneStatement(s).(*query.InsertStmt)
+		for _, set := range cp.OnConflict.DoUpdate {
+			v, err := db.replaceDefaults(set.Value, cp.Table, set.Column)
+			if err != nil {
+				return nil, err
+			}
+			set.Value = v
+		}
+		return cp, nil
+	}
+	return stmt, nil
+}
+
+// setsUseDefault reports whether an assignment's value uses DEFAULT.
+func setsUseDefault(sets []*query.SetClause) bool {
+	for _, set := range sets {
+		if set == nil {
+			continue
+		}
+		found := false
+		holder := struct{ E query.Expression }{set.Value}
+		walkUpsertColumns(reflect.ValueOf(&holder).Elem().Field(0), func(v reflect.Value) bool {
+			if isDefaultValue(v.Interface().(query.Expression)) {
+				found = true
+				return true
+			}
+			return false
+		})
+		if found {
+			return true
+		}
+	}
+	return false
+}
+
+// isDefaultValue reports the DEFAULT keyword or a DEFAULT(col) call.
+func isDefaultValue(e query.Expression) bool {
+	switch x := e.(type) {
+	case *query.DefaultExpr:
+		return true
+	case *query.FunctionCall:
+		return strings.EqualFold(x.Name, "DEFAULT") && len(x.Args) == 1
+	}
+	return false
+}
+
+// replaceDefaults returns e with DEFAULT (column's default) and
+// DEFAULT(col) (col's, in table) replaced.
+func (db *DB) replaceDefaults(e query.Expression, table, column string) (query.Expression, error) {
+	var firstErr error
+	holder := struct{ E query.Expression }{e}
+	walkUpsertColumns(reflect.ValueOf(&holder).Elem().Field(0), func(v reflect.Value) bool {
+		x := v.Interface().(query.Expression)
+		if !isDefaultValue(x) {
+			return false
+		}
+		col := column
+		if fc, ok := x.(*query.FunctionCall); ok {
+			if _, name := columnRefParts(fc.Args[0]); name != "" {
+				col = name
+			}
+		}
+		def, err := db.columnDefaultValue(table, col)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			return true
+		}
+		if v.CanSet() {
+			v.Set(reflect.ValueOf(&def).Elem())
+		}
+		return true
+	})
+	return holder.E, firstErr
+}
+
+// columnDefaultValue is the expression of a column's default: NULL for a
+// nullable column without one, catalog.ErrNoDefaultValue (1364) for a NOT
+// NULL one. An unknown table or column leaves NULL (the statement reports
+// it).
+func (db *DB) columnDefaultValue(table, column string) (query.Expression, error) {
+	t, err := db.catalog.GetTable(table)
+	if err != nil {
+		return &query.NullLiteral{}, nil
+	}
+	for _, c := range t.Columns {
+		if !strings.EqualFold(c.Name, column) {
+			continue
+		}
+		if strings.TrimSpace(c.Default) == "" {
+			if c.NotNull || c.PrimaryKey {
+				return nil, &catalog.ErrNoDefaultValue{Column: c.Name}
+			}
+			return &query.NullLiteral{}, nil
+		}
+		return columnDefaultExpr(c.Default), nil
+	}
+	return &query.NullLiteral{}, nil
+}

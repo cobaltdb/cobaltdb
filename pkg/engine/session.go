@@ -25,6 +25,9 @@ type Session struct {
 	// doubleQuotedStrings reads "text" as a string (MySQL's default
 	// sql_mode); SET sql_mode with ANSI_QUOTES makes it an identifier.
 	doubleQuotedStrings bool
+	// sequentialUpdateSet: a single-table UPDATE assigns its SET items
+	// left to right (MySQL); set by the MySQL protocol server.
+	sequentialUpdateSet bool
 	ansiQuotes          bool // sql_mode has ANSI_QUOTES
 	noAutoValueOnZero   bool // sql_mode has NO_AUTO_VALUE_ON_ZERO
 	nonStrict           bool // sql_mode was set without STRICT_TRANS_TABLES/STRICT_ALL_TABLES
@@ -127,6 +130,24 @@ func (s *Session) SetDoubleQuotedStrings(on bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.doubleQuotedStrings = on
+}
+
+// SetSequentialUpdateSet makes the session's single-table UPDATEs (and ON
+// DUPLICATE KEY UPDATE) assign their SET items left to right, each reading
+// the values assigned before it, as MySQL does (SET a = a + 1, b = a gives
+// b the new a; SET a = b, b = a does not swap). The MySQL protocol server
+// turns it on; the engine API keeps the SQL standard's rule (every item
+// reads the row as it was).
+func (s *Session) SetSequentialUpdateSet(on bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sequentialUpdateSet = on
+}
+
+func (s *Session) updateSetIsSequential() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sequentialUpdateSet
 }
 
 // keepsZeroAutoIncrement reports whether sql_mode has

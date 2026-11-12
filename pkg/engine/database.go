@@ -406,6 +406,9 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 		// ('2012-00-00'), as MySQL does; IGNORE in a strict one does not.
 		defer catalog.BindLenientWritesMode(nullsToDefault, !strictMode)()
 	}
+	if sess := sessionFrom(ctx); sess != nil && sess.updateSetIsSequential() {
+		defer catalog.BindSequentialUpdateSet()()
+	}
 	if sess := sessionFrom(ctx); sess != nil {
 		if !sess.ForeignKeyChecks() {
 			defer db.catalog.DisableForeignKeyChecks()()
@@ -578,6 +581,11 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 		}()
 	}
 
+	// SET c = DEFAULT and DEFAULT(col) in UPDATE / ON DUPLICATE KEY UPDATE
+	// (default_values.go).
+	if stmt, err = db.resolveDefaultValues(stmt); err != nil {
+		return Result{}, err
+	}
 	// A write through an updatable view runs against its base table
 	// (updatable_views.go).
 	if stmt, err = db.rewriteViewDML(ctx, stmt, args); err != nil {

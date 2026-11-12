@@ -8,6 +8,7 @@ import (
 	"github.com/cobaltdb/cobaltdb/pkg/security"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -289,11 +290,14 @@ func (c *Catalog) processUpdateRowDataSnapshot(ctx context.Context, table *Table
 	updatedRow := make([]interface{}, len(row))
 	copy(updatedRow, row)
 
-	// Update fields - use pre-calculated column indices
+	// Update fields - use pre-calculated column indices. MySQL assigns a
+	// single-table UPDATE's SET items left to right, each reading the
+	// values assigned before it (SET a = a + 1, b = a: b gets the new a).
+	evalRow := sequentialSetRow(stmt, row, updatedRow)
 	for i, setClause := range stmt.Set {
 		colIdx := setColumnIndices[i]
 		if colIdx >= 0 {
-			newVal, err := evaluateExpression(c, row, table.Columns, setClause.Value, args)
+			newVal, err := evaluateExpression(c, evalRow, table.Columns, setClause.Value, args)
 			if err != nil {
 				return fmt.Errorf("failed to evaluate SET expression for column '%s': %w", setClause.Column, err)
 			}
@@ -1524,11 +1528,14 @@ func (c *Catalog) processUpdateRowData(ctx context.Context, table *TableDef, tre
 	updatedRow := make([]interface{}, len(row))
 	copy(updatedRow, row)
 
-	// Update fields - use pre-calculated column indices
+	// Update fields - use pre-calculated column indices. MySQL assigns a
+	// single-table UPDATE's SET items left to right, each reading the
+	// values assigned before it (SET a = a + 1, b = a: b gets the new a).
+	evalRow := sequentialSetRow(stmt, row, updatedRow)
 	for i, setClause := range stmt.Set {
 		colIdx := setColumnIndices[i]
 		if colIdx >= 0 {
-			newVal, err := evaluateExpression(c, row, table.Columns, setClause.Value, args)
+			newVal, err := evaluateExpression(c, evalRow, table.Columns, setClause.Value, args)
 			if err != nil {
 				return fmt.Errorf("failed to evaluate SET expression for column '%s': %w", setClause.Column, err)
 			}
@@ -2579,4 +2586,45 @@ func hasStatefulPredicate(e query.Expression) bool {
 		return hasStatefulPredicate(x.Left) || hasStatefulPredicate(x.Right)
 	}
 	return false
+}
+
+// sequentialSetRow is the row SET values are evaluated over. In a MySQL
+// session (BindSequentialUpdateSet) it is the row being updated, earlier
+// assignments applied; otherwise, and when a value is a join's
+// PredicateFunc (multi-table UPDATE, whose values come from the joined rows
+// read before any change and which finds its joined row by the stored
+// values), it is the stored row.
+func sequentialSetRow(stmt *query.UpdateStmt, row, updatedRow []interface{}) []interface{} {
+	if len(stmt.Set) < 2 || !updateSetSequential() {
+		return row // one item, or the SQL standard's rule (engine API)
+	}
+	for _, set := range stmt.Set {
+		if _, joined := set.Value.(*query.PredicateFunc); joined {
+			return row
+		}
+	}
+	return updatedRow
+}
+
+// sequentialUpdateSets holds the goroutines whose statements assign SET
+// items left to right (MySQL sessions).
+var sequentialUpdateSets sync.Map
+
+// BindSequentialUpdateSet makes the calling goroutine's UPDATEs assign
+// their SET items left to right, as MySQL does, until the returned
+// function is called.
+func BindSequentialUpdateSet() func() {
+	gid := goroutineID()
+	_, had := sequentialUpdateSets.Load(gid)
+	sequentialUpdateSets.Store(gid, true)
+	return func() {
+		if !had {
+			sequentialUpdateSets.Delete(gid)
+		}
+	}
+}
+
+func updateSetSequential() bool {
+	_, ok := sequentialUpdateSets.Load(goroutineID())
+	return ok
 }
