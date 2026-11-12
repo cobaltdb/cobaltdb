@@ -1250,6 +1250,7 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	stmt = whereConditionsIntoJoins(stmt)
 	stmt = cat.expandInvisibleStars(stmt)
 	stmt = cat.enumAggregatesAsNumbers(stmt)
+	stmt, _ = cat.orderedVariableAssignments(stmt)
 
 	// Apply query optimization only when the query has something to optimize.
 	// Skip the expensive allocator for simple SELECTs without WHERE/JOINs/etc.

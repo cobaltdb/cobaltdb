@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Select items assigning user variables are evaluated in ORDER BY order,
+  as in MySQL 8.4: `SET @r = 0; SELECT id, @r := @r + 1 AS rnk FROM t
+  ORDER BY score DESC` ranks the rows as returned (they were numbered in
+  table order, before the sort). Single-table queries without grouping or
+  an ORDER BY on a select alias are rewritten to read a sorted derived
+  table.
 - perf: pages of joined lists ordered by a main-table column (primary key
   or an indexed column such as created_at) with INNER or LEFT joins run
   the join over growing batches of main rows in that order until the page
