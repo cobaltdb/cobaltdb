@@ -141,8 +141,11 @@ func JSONExtractionText(e Expression, v interface{}) interface{} {
 // JSONArgument returns v, the value of e, as a JSONText when e is
 // JSON-typed, so it is embedded as JSON (JSON_ARRAYAGG, JSON_OBJECTAGG).
 func JSONArgument(e Expression, v interface{}, ev Evaluator) interface{} {
-	if v == nil || !jsonTypedExpr(e, ev) {
+	if v == nil {
 		return v
+	}
+	if !jsonTypedExpr(e, ev) {
+		return decimalJSONValue(e, v, ev)
 	}
 	switch x := v.(type) {
 	case string:
@@ -151,6 +154,25 @@ func JSONArgument(e Expression, v interface{}, ev Evaluator) interface{} {
 		return JSONText(x)
 	case interface{ String() string }:
 		return JSONText(x.String())
+	}
+	return v
+}
+
+// decimalJSONValue returns v, the value of e, as a JSON number written with
+// its DECIMAL scale when e is DECIMAL-typed, as MySQL embeds a DECIMAL in
+// JSON: JSON_OBJECT('k', price) of a DECIMAL(10,2) 10.5 is {"k": 10.50}.
+// AVG is left alone (MySQL's JSON form of its result follows other rules).
+func decimalJSONValue(e Expression, v interface{}, ev Evaluator) interface{} {
+	switch v.(type) {
+	case float64, int64, int:
+	default:
+		return v
+	}
+	if fc, ok := e.(*FunctionCall); ok && strings.EqualFold(fc.Name, "AVG") {
+		return v
+	}
+	if t, ok := DecimalText(e, v, ev).(string); ok {
+		return JSONText(t)
 	}
 	return v
 }

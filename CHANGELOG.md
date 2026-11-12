@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- JSON_OBJECT, JSON_ARRAY, JSON_ARRAYAGG and JSON_OBJECTAGG write a DECIMAL
+  value with its scale, as MySQL does: `JSON_OBJECT('price', price)` of a
+  DECIMAL(10,2) 10.5 is `{"price": 10.50}` (was `10.5`), and decimal
+  literals and arithmetic over them keep theirs (`JSON_ARRAY(2.0*3)` is
+  `[6.0]`). Integers, doubles and AVG results are unchanged; JSON columns
+  still store numbers parsed from text as doubles (MySQL's rule for text).
 - `START TRANSACTION READ ONLY` is enforced over SQL as in MySQL: writes
   inside it fail with 1792 "Cannot execute statement in a READ ONLY
   transaction."; the flag was parsed and ignored. WITH queries, CALL and DO

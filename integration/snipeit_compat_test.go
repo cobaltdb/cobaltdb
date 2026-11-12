@@ -13,8 +13,7 @@ import (
 // written: Laravel's `boolean('x')->default(0)` emits DEFAULT '0', so a
 // TINYINT column held the text '0' in old rows and the number 0 in new
 // ones (Snipe-IT's status_labels; mysqldump wrote '0', JSON_ARRAY "0").
-// MySQL 8.4 gives [0, 5, 1.50, "7"] for both rows (DECIMAL is stored as
-// REAL here).
+// MySQL 8.4 gives [0, 5, 1.50, "7"] for both rows.
 func TestAddColumnDefaultIsStoredAsColumnType(t *testing.T) {
 	opts := engine.DefaultOptions()
 	opts.InMemory = true
@@ -35,7 +34,7 @@ func TestAddColumnDefaultIsStoredAsColumnType(t *testing.T) {
 		}
 	}
 	got := rowsToStr(t, db, ctx, "SELECT id, JSON_ARRAY(c, d, e, f) FROM t ORDER BY id")
-	want := `1|[0,5,1.5,"7"];2|[0,5,1.5,"7"]`
+	want := `1|[0,5,1.50,"7"];2|[0,5,1.50,"7"]`
 	if got != want {
 		t.Fatalf("got %s, want %s", got, want)
 	}

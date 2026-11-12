@@ -1826,7 +1826,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   JSON_OBJECTAGG (`evaluateJSONValueArg`) embed a JSON-typed argument
   (`query.jsonTypedExpr`: JSON-text functions, CAST AS JSON, JSON columns
   via `query.JSONColumnEvaluator`) as `query.JSONText`; other strings stay
-  JSON strings. Scanned text is `catalog.StringBox`, so anything passed to
+  JSON strings, and DECIMAL-typed values keep their scale
+  (`decimalJSONValue`, through `query.DecimalText`; not AVG). Scanned text is `catalog.StringBox`, so anything passed to
   json.Marshal must handle it (it has MarshalJSON).
 - Column types: `ColumnDef.Type` is the storage class (INTEGER, TEXT, REAL,
   ...); `ColumnDef.SQLType` keeps the declared type (DATETIME(6),
