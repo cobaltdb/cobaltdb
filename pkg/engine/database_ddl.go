@@ -794,6 +794,14 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 		if err := db.catalog.DropPartitions(stmt.Table, stmt.PartitionNames); err != nil {
 			return Result{}, err
 		}
+	case "PARTITION_BY":
+		if err := db.catalog.RepartitionTable(stmt.Table, stmt.NewPartitions); err != nil {
+			return Result{}, err
+		}
+	case "REMOVE_PARTITIONING":
+		if err := db.catalog.RepartitionTable(stmt.Table, nil); err != nil {
+			return Result{}, err
+		}
 	case "REORGANIZE_PARTITION":
 		if err := db.catalog.ReorganizePartitions(stmt.Table, stmt.PartitionNames, stmt.NewPartitions); err != nil {
 			return Result{}, err

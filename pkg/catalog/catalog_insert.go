@@ -847,6 +847,9 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 			if rowTree, rowTreeName, routeErr = c.partitionTreeForRow(table, rowValues); routeErr != nil {
 				return rollbackInsertErr(routeErr)
 			}
+			if routeErr = checkInsertPartitions(table, stmt, rowTreeName); routeErr != nil {
+				return rollbackInsertErr(routeErr)
+			}
 		}
 		key, skipRow, insertErr = c.validateInsertRowSnapshot(table, rowTree, stmt, rowValues, args, compositePK, key, ts, snap.indexes, snap.fkRefs)
 		if insertErr != nil {
@@ -1911,6 +1914,10 @@ func (c *Catalog) insertLocked(ctx context.Context, stmt *query.InsertStmt, args
 				insertErr = rowErr
 				break
 			}
+			if rowErr = checkInsertPartitions(table, stmt, rowTreeName); rowErr != nil {
+				insertErr = rowErr
+				break
+			}
 		}
 
 		// Encode row with temporal versioning.
@@ -2154,7 +2161,11 @@ func (c *Catalog) prepareInsertRow(
 
 	// Validate row constraints and resolve key (in the row's own partition)
 	if table.Partition != nil {
-		if tree, _, err = c.partitionTreeForRow(table, rowValues); err != nil {
+		var rowTreeName string
+		if tree, rowTreeName, err = c.partitionTreeForRow(table, rowValues); err != nil {
+			return nil, "", 0, false, err
+		}
+		if err = checkInsertPartitions(table, stmt, rowTreeName); err != nil {
 			return nil, "", 0, false, err
 		}
 	}
@@ -3104,6 +3115,9 @@ func (c *Catalog) partitionTreeForRow(table *TableDef, row []interface{}) (btree
 func (c *Catalog) getInsertTargetTree(table *TableDef, stmt *query.InsertStmt, args []interface{}) (btree.TreeStore, string, error) {
 	// If table is not partitioned, use the main table tree
 	if table.Partition == nil {
+		if len(stmt.Partitions) > 0 {
+			return nil, "", errPartitionClauseOnPlainTable
+		}
 		tree, exists := c.tableTrees[table.Name]
 		if !exists {
 			return nil, "", ErrTableNotFound

@@ -166,39 +166,10 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 
 	// Handle partitioning if specified
 	if stmt.Partition != nil {
-		partitionInfo := &PartitionInfo{
-			Type:   stmt.Partition.Type,
-			Column: stmt.Partition.Column,
+		partitionInfo, err := c.partitionInfoFor(stmt.Partition)
+		if err != nil {
+			return err
 		}
-		if stmt.Partition.Expression != nil {
-			partitionInfo.Expr = exprToSQL(stmt.Partition.Expression)
-		}
-		partitionInfo.ColumnsForm = stmt.Partition.Columns
-		if stmt.Partition.NumPartitions > 0 {
-			partitionInfo.NumParts = stmt.Partition.NumPartitions
-		}
-		// Convert SinglePartition to PartitionDef
-		// For RANGE partitioning with LESS THAN, the value is the max bound
-		var prevMax int64 = -9223372036854775808 // Min int64 for first partition
-		for _, sp := range stmt.Partition.Partitions {
-			pd, err := c.partitionDefFor(sp, &prevMax)
-			if err != nil {
-				return err
-			}
-			partitionInfo.Partitions = append(partitionInfo.Partitions, pd)
-		}
-
-		// For HASH/LIST/KEY partitioning with NumPartitions but no explicit definitions,
-		// auto-generate partition names
-		if len(partitionInfo.Partitions) == 0 && partitionInfo.NumParts > 0 {
-			for i := 0; i < partitionInfo.NumParts; i++ {
-				pd := PartitionDef{
-					Name: fmt.Sprintf("p%d", i),
-				}
-				partitionInfo.Partitions = append(partitionInfo.Partitions, pd)
-			}
-		}
-
 		tableDef.Partition = partitionInfo
 
 		// Create partition trees immediately, with their roots recorded in

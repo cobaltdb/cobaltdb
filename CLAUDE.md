@@ -387,7 +387,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `Bound`, 1526 when no partition takes it; SELECT reads every
   partition; an UPDATE whose new values route elsewhere moves the row: a
   rekey into the target tree on the buffered path, `updateEntry.targetTree`
-  and `undoEntry.newKeyTree` on the direct one); WAL records name the partition tree
+  and `undoEntry.newKeyTree` on the direct one; `t PARTITION (p, ...)`
+  becomes a condition routing each row's value,
+  `Catalog.PartitionSelection`, added by the engine to WHERE, a LEFT
+  JOIN's ON or a derived table, `pkg/engine/partition_selection.go`, and
+  INSERT ... PARTITION is checked per row, `checkInsertPartitions`; ALTER
+  TABLE ... PARTITION BY / REMOVE PARTITIONING move every row,
+  `RepartitionTable`); WAL records name the partition tree
   ("table:partition:key") and replay resolves it (`replayTree`).
   Partitioned DELETEs are buffered like the other writes (applied
   directly, a checkpoint during the transaction made an uncommitted delete

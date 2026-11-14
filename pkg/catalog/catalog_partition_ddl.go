@@ -348,3 +348,155 @@ func indexOfName(names []string, n string) int {
 	}
 	return -1
 }
+
+// partitionInfoFor builds a table's partitioning from its PARTITION BY
+// clause (no trees yet).
+func (c *Catalog) partitionInfoFor(def *query.PartitionDef) (*PartitionInfo, error) {
+	info := &PartitionInfo{Type: def.Type, Column: def.Column, ColumnsForm: def.Columns}
+	if def.Expression != nil {
+		info.Expr = exprToSQL(def.Expression)
+	}
+	if def.NumPartitions > 0 {
+		info.NumParts = def.NumPartitions
+	}
+	// RANGE ... LESS THAN: each value is the partition's upper bound.
+	prevMax := int64(math.MinInt64)
+	for _, sp := range def.Partitions {
+		pd, err := c.partitionDefFor(sp, &prevMax)
+		if err != nil {
+			return nil, err
+		}
+		info.Partitions = append(info.Partitions, pd)
+	}
+	// HASH/KEY with PARTITIONS n and no definitions: p0 .. p(n-1).
+	if len(info.Partitions) == 0 && info.NumParts > 0 {
+		for i := 0; i < info.NumParts; i++ {
+			info.Partitions = append(info.Partitions, PartitionDef{Name: fmt.Sprintf("p%d", i)})
+		}
+	}
+	return info, nil
+}
+
+// RepartitionTable is ALTER TABLE t PARTITION BY ... (def) and ALTER
+// TABLE t REMOVE PARTITIONING (def nil): every row moves to the tree the
+// new layout routes it to (the table's own tree without partitioning).
+// Index entries name rows by key and stay valid.
+func (c *Catalog) RepartitionTable(tableName string, def *query.PartitionDef) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	defer c.invalidateSchemaCache()
+	defer c.beginApply([]string{""})()
+	table, err := c.getTableLocked(tableName)
+	if err != nil {
+		return err
+	}
+	if def == nil && table.Partition == nil {
+		return fmt.Errorf("Partition management on a not partitioned table is not possible") //nolint:staticcheck // MySQL's message (1505)
+	}
+	if c.pendingWritesToTableLocked(table.Name) {
+		return fmt.Errorf("cannot change the partitions of %s while a transaction has uncommitted writes to it", table.Name)
+	}
+	var info *PartitionInfo
+	if def != nil {
+		if info, err = c.partitionInfoFor(def); err != nil {
+			return err
+		}
+		if len(info.Partitions) == 0 {
+			return fmt.Errorf("partitioning of %s defines no partitions", table.Name)
+		}
+	}
+	// The current trees and their rows.
+	var oldTrees []string
+	if table.Partition != nil {
+		for _, p := range table.Partition.Partitions {
+			oldTrees = append(oldTrees, table.Name+":"+p.Name)
+		}
+	} else {
+		oldTrees = []string{table.Name}
+	}
+	probe := &TableDef{Name: table.Name, Columns: table.Columns, PrimaryKey: table.PrimaryKey, Partition: info}
+	moved := map[string][][2][]byte{}
+	for _, name := range oldTrees {
+		tree := c.tableTrees[name]
+		if tree == nil {
+			continue
+		}
+		iter, err := tree.Scan(nil, nil)
+		if err != nil {
+			return err
+		}
+		for iter.HasNext() {
+			k, v, err := iter.Next()
+			if err != nil {
+				iter.Close()
+				return err
+			}
+			target := table.Name
+			if info != nil {
+				row, err := decodeVersionedRow(v, len(table.Columns))
+				if err != nil {
+					iter.Close()
+					return fmt.Errorf("partitioning %s: failed to decode a row: %w", table.Name, err)
+				}
+				pv, err := c.partitionValue(probe, row.Data)
+				if err != nil {
+					iter.Close()
+					return err
+				}
+				if target, err = probe.partitionForValue(pv); err != nil {
+					iter.Close()
+					return err
+				}
+			}
+			moved[target] = append(moved[target], [2][]byte{append([]byte(nil), k...), append([]byte(nil), v...)})
+		}
+		iter.Close()
+	}
+	// New trees, filled before anything is switched.
+	newTrees := map[string]btree.TreeStore{}
+	if info != nil {
+		for i := range info.Partitions {
+			tree, err := btree.NewBTree(c.pool)
+			if err != nil {
+				return fmt.Errorf("failed to create partition tree for %s:%s: %w", table.Name, info.Partitions[i].Name, err)
+			}
+			info.Partitions[i].RootPageID = tree.RootPageID()
+			newTrees[table.Name+":"+info.Partitions[i].Name] = tree
+		}
+	} else {
+		tree, err := btree.NewBTree(c.pool)
+		if err != nil {
+			return err
+		}
+		newTrees[table.Name] = tree
+	}
+	for name, tree := range newTrees {
+		for _, kv := range moved[name] {
+			if err := tree.Put(kv[0], kv[1]); err != nil {
+				return err
+			}
+		}
+	}
+	for _, name := range oldTrees {
+		delete(c.tableTrees, name)
+	}
+	if info == nil {
+		// The table's own tree is new: the old one may hold keys from
+		// before the table was partitioned.
+		table.RootPageID = newTrees[table.Name].RootPageID()
+	} else if table.Partition == nil {
+		// The rows left the table's own tree for the partitions.
+		empty, err := btree.NewBTree(c.pool)
+		if err != nil {
+			return err
+		}
+		table.RootPageID = empty.RootPageID()
+		newTrees[table.Name] = empty
+	}
+	for name, tree := range newTrees {
+		c.tableTrees[name] = tree
+	}
+	table.Partition = info
+	c.noteSchemaChange(table.Name)
+	return nil
+}

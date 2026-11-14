@@ -587,6 +587,11 @@ func (r *routineExec) statement(stmt query.Statement) error {
 		return r.call(call)
 	}
 	sub := r.bind(stmt)
+	// t PARTITION (p, ...) in a body (partition_selection.go).
+	sub, err := r.db.applyPartitionSelection(sub)
+	if err != nil {
+		return err
+	}
 	if isProcedureResultStatement(stmt) {
 		rows, err := r.db.query(r.ctx, "", sub, nil)
 		if err != nil {

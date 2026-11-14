@@ -652,10 +652,15 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 						desc = "'" + p.Bound + "'"
 					}
 				}
-				// TABLE_ROWS: the partition tree's rows (it read 0).
+				// TABLE_ROWS: the partition tree's live rows (it read 0, then
+				// counted deleted rows' tombstones).
 				var partRows int64
 				if tree := c.tableTrees[t.Name+":"+p.Name]; tree != nil {
-					partRows = int64(tree.Size())
+					if n, ok, err := countLiveRowsLocked(tree); ok && err == nil {
+						partRows = n
+					} else {
+						partRows = int64(tree.Size())
+					}
 				}
 				rs.rows = append(rs.rows, []interface{}{informationSchemaCatalog, schema, t.Name, p.Name, nil, int64(i + 1), nil,
 					method, nil, expr, nil, desc, partRows, int64(0), int64(16384), int64(0), int64(0),

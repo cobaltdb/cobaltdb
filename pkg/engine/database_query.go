@@ -444,6 +444,12 @@ func (db *DB) runStatement(ctx context.Context, methodName, sql string, args ...
 		if stmt, parseErr = db.bindTemporaryTables(ctx, stmt); parseErr != nil {
 			return parseErr
 		}
+		// t PARTITION (p, ...) (partition_selection.go).
+		if mentionsPartition(sql) {
+			if stmt, parseErr = db.applyPartitionSelection(stmt); parseErr != nil {
+				return parseErr
+			}
+		}
 		// Feed statement to index advisor for pattern analysis
 		if db.indexAdvisor != nil {
 			db.indexAdvisor.Analyze(stmt)

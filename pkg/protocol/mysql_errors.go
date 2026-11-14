@@ -36,6 +36,9 @@ var mysqlSQLStates = map[uint16]string{
 	1508: "HY000", // ER_DROP_LAST_PARTITION
 	1505: "HY000", // ER_PARTITION_MGMT_ON_NONPARTITIONED
 	1512: "HY000", // ER_ONLY_ON_RANGE_LIST_PARTITION
+	1735: "HY000", // ER_UNKNOWN_PARTITION
+	1747: "HY000", // ER_PARTITION_CLAUSE_ON_NONPARTITIONED
+	1748: "HY000", // ER_ROW_DOES_NOT_MATCH_GIVEN_PARTITION_SET
 	3572: "HY000", // ER_LOCK_NOWAIT
 	1050: "42S01", // ER_TABLE_EXISTS_ERROR
 	1051: "42S02", // ER_BAD_TABLE_ERROR
@@ -147,6 +150,10 @@ func init() {
 }
 
 // triggerNotFound matches the engine's missing-trigger error.
+// unknownPartition is the catalog's 1735 text (PARTITION (p) naming a
+// partition the table lacks).
+var unknownPartition = regexp.MustCompile(`(?:^|: )Unknown partition '[^']*' in table '[^']*'$`)
+
 var triggerNotFound = regexp.MustCompile(`(?:^|: )trigger \S+ not found$`)
 
 func mysqlErrorCode(err error) uint16 {
@@ -186,6 +193,12 @@ func mysqlErrorCode(err error) uint16 {
 		return 1505 // ER_PARTITION_MGMT_ON_NONPARTITIONED
 	case has("drop partition can only be used on range/list partitions"):
 		return 1512 // ER_ONLY_ON_RANGE_LIST_PARTITION
+	case unknownPartition.MatchString(err.Error()):
+		return 1735 // ER_UNKNOWN_PARTITION
+	case has("partition () clause on non partitioned table"):
+		return 1747 // ER_PARTITION_CLAUSE_ON_NONPARTITIONED
+	case has("found a row not matching the given partition set"):
+		return 1748 // ER_ROW_DOES_NOT_MATCH_GIVEN_PARTITION_SET
 	case keyColumnNotFound.MatchString(err.Error()):
 		return 1072 // ER_KEY_COLUMN_DOES_NOT_EXITS: an index on a missing column
 	case columnNotFound.MatchString(err.Error()):

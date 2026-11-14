@@ -78,6 +78,18 @@ func runCrashScenarios(t *testing.T, opts func() *engine.Options) {
 				"SELECT PARTITION_NAME, TABLE_ROWS FROM information_schema.PARTITIONS WHERE TABLE_NAME = 'pm' ORDER BY PARTITION_ORDINAL_POSITION",
 				"INSERT INTO pm VALUES (5, 3)", "SELECT id, c FROM pm ORDER BY id"},
 		},
+		"repartition": {
+			// ALTER TABLE ... PARTITION BY and REMOVE PARTITIONING move
+			// every row to new trees; writes after them go to the new layout.
+			setup: []string{"CREATE TABLE rp (id INT PRIMARY KEY, g INT, KEY kg (g))",
+				"INSERT INTO rp VALUES (1, 1), (2, 2), (3, 3)",
+				"CREATE TABLE rq (id INT, c INT, PRIMARY KEY (id, c)) PARTITION BY RANGE (c) (PARTITION p1 VALUES LESS THAN (10), PARTITION p2 VALUES LESS THAN MAXVALUE)",
+				"INSERT INTO rq VALUES (1, 1), (2, 20)"},
+			after: []string{"ALTER TABLE rp PARTITION BY HASH (id) PARTITIONS 2", "INSERT INTO rp VALUES (4, 4)", "DELETE FROM rp WHERE id = 1",
+				"ALTER TABLE rq REMOVE PARTITIONING", "INSERT INTO rq VALUES (3, 30)", "UPDATE rq SET c = 2 WHERE id = 2"},
+			checks: []string{"SELECT id, g FROM rp ORDER BY id", "SELECT id FROM rp PARTITION (p0) ORDER BY id", "SELECT id FROM rp WHERE g = 4",
+				"SELECT id, c FROM rq ORDER BY id", "INSERT INTO rq VALUES (5, 5)", "SELECT COUNT(*) FROM rq"},
+		},
 		"keyless": {
 			// Row ids of a table without a primary key come from the
 			// AUTO_INCREMENT counter too; after a crash it lagged the

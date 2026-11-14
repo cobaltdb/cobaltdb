@@ -408,6 +408,9 @@ type InsertStmt struct {
 	ConflictAction ConflictAction    // OR REPLACE / OR IGNORE / OR ROLLBACK
 	OnConflict     *OnConflictClause // ON CONFLICT (...) DO NOTHING|UPDATE
 	Returning      []Expression      // RETURNING clause expressions
+	// Partitions: INSERT INTO t PARTITION (p, ...); a row routed to
+	// another partition fails (1748).
+	Partitions []string
 }
 
 // OnConflictClause represents `ON CONFLICT [(cols)] DO NOTHING | DO UPDATE SET ...`.
@@ -453,6 +456,9 @@ type UpdateStmt struct {
 	// engine materializes them and inlines the results before the
 	// statement runs (non-recursive CTEs are inlined by the parser).
 	With *SelectStmtWithCTE
+	// Partitions: UPDATE t PARTITION (p, ...) changes only those
+	// partitions' rows.
+	Partitions []string
 }
 
 func (s *UpdateStmt) nodeType() string { return "UpdateStmt" }
@@ -494,6 +500,9 @@ type DeleteStmt struct {
 	// KeepFrom marks a multi-table DELETE whose first FROM table (Table) is
 	// not a target: DELETE b FROM a, b ... deletes only ExtraTargets' rows.
 	KeepFrom bool
+	// Partitions: DELETE FROM t PARTITION (p, ...) deletes only those
+	// partitions' rows.
+	Partitions []string
 }
 
 func (s *DeleteStmt) nodeType() string { return "DeleteStmt" }
@@ -932,6 +941,10 @@ type TableRef struct {
 	// Lateral marks LATERAL (SELECT ...) alias: the subquery may read
 	// columns of the tables before it in FROM.
 	Lateral bool
+	// Partitions is MySQL's partition selection, t PARTITION (p1, p2):
+	// only those partitions' rows are read (the engine adds the condition,
+	// pkg/engine/partition_selection.go).
+	Partitions []string
 }
 
 // JoinClause represents a JOIN clause

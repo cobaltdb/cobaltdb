@@ -588,6 +588,9 @@ func (p *Parser) parseTableRef() (*TableRef, error) {
 			ref.Name = table.Literal
 		}
 	}
+	if ref.Partitions, err = p.parsePartitionSelection(); err != nil {
+		return nil, err
+	}
 
 	if err := p.skipIndexHints(); err != nil {
 		return nil, err
@@ -624,6 +627,24 @@ func (p *Parser) parseTableRef() (*TableRef, error) {
 	}
 
 	return ref, nil
+}
+
+// parsePartitionSelection parses MySQL's partition selection after a
+// table name, PARTITION (p1, p2), returning nil when there is none.
+func (p *Parser) parsePartitionSelection() ([]string, error) {
+	if p.current().Type != TokenPartition || p.peek().Type != TokenLParen {
+		return nil, nil
+	}
+	p.advance()
+	p.advance()
+	names, err := p.parseIdentifierList()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := p.expect(TokenRParen); err != nil {
+		return nil, err
+	}
+	return names, nil
 }
 
 // isDualContinuation reports whether tok after FROM DUAL makes DUAL an
@@ -1268,6 +1289,9 @@ func (p *Parser) parseInsertTargetAndSource(stmt *InsertStmt, requireInto bool) 
 		return nil, err
 	}
 	stmt.Table = table.Literal
+	if stmt.Partitions, err = p.parsePartitionSelection(); err != nil {
+		return nil, err
+	}
 
 	// Optional column list (not a parenthesized source query:
 	// INSERT INTO t (SELECT ...)).
@@ -1624,6 +1648,7 @@ func (p *Parser) parseUpdate() (*UpdateStmt, error) {
 	derivedFirst := tableRef.Name == "" || tableRef.Subquery != nil || tableRef.SubqueryStmt != nil
 	stmt.Table = tableRef.Name
 	stmt.Alias = tableRef.Alias
+	stmt.Partitions = tableRef.Partitions
 
 	if p.isJoin() {
 		if err := p.parseUpdateJoins(stmt); err != nil {
@@ -1962,6 +1987,9 @@ func (p *Parser) parseDelete() (*DeleteStmt, error) {
 		return nil, err
 	}
 	stmt.Table = table.Literal
+	if stmt.Partitions, err = p.parsePartitionSelection(); err != nil {
+		return nil, err
+	}
 
 	// Optional table alias
 	if p.current().Type == TokenIdentifier || p.current().Type == TokenAs {
@@ -2106,6 +2134,7 @@ func (p *Parser) parseMySQLTargetedDelete(stmt *DeleteStmt, from TokenType) (*De
 	}
 	stmt.Table = fromTable.Name
 	stmt.Alias = fromTable.Alias
+	stmt.Partitions = fromTable.Partitions
 	// The targets may name any table of the FROM list (DELETE b FROM a, b
 	// WHERE ...); a first FROM table that is not one is kept (KeepFrom).
 	targets := append([]string{targetName}, stmt.ExtraTargets...)

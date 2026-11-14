@@ -8,6 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- MySQL's partition selection, `t PARTITION (p1, p2)`, works in SELECT
+  (FROM and joined tables), UPDATE, DELETE (single- and multi-table) and
+  INSERT/REPLACE, also in stored procedure bodies: the statement reads or
+  changes only the named partitions' rows, an INSERT row routed to another
+  partition fails with 1748, an unknown partition is 1735 and a table
+  without partitions 1747 (these were parse errors).
+- `ALTER TABLE ... REMOVE PARTITIONING` and `ALTER TABLE ... PARTITION BY
+  ...` on an existing table move every row to the new layout (both were
+  parse errors).
+- `information_schema.PARTITIONS.TABLE_ROWS` counts a partition's live rows;
+  deleted rows were counted until vacuumed.
 - An UPDATE that changes a row's partition value moves the row to its new
   partition, as in MySQL (it stayed in the old partition, so a later DROP
   or TRUNCATE PARTITION removed it), on disk and in-memory databases, and

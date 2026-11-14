@@ -2748,9 +2748,27 @@ func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 			return fmt.Errorf("expected SET DEFAULT or DROP DEFAULT after ALTER COLUMN %s", name)
 		}
 
+	case TokenPartition:
+		// PARTITION BY ...: partition the table (again).
+		p.advance()
+		if _, err := p.expect(TokenBy); err != nil {
+			return err
+		}
+		def, err := p.parsePartitionBy()
+		if err != nil {
+			return err
+		}
+		stmt.Action = "PARTITION_BY"
+		stmt.NewPartitions = def
+		return nil
 	case TokenIdentifier, TokenDefault, TokenAutoIncrement:
 		word := strings.ToUpper(p.current().Literal)
 		switch {
+		case word == "REMOVE" && isKeywordIdentifier(p.peek(), "PARTITIONING"):
+			p.advance()
+			p.advance()
+			stmt.Action = "REMOVE_PARTITIONING"
+			return nil
 		case word == "REORGANIZE":
 			// REORGANIZE PARTITION p[, ...] INTO (PARTITION ..., ...)
 			p.advance()
