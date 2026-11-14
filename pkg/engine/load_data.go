@@ -133,7 +133,7 @@ func (db *DB) executeLoadData(ctx context.Context, s *query.LoadDataStmt) (Resul
 		if len(rows) == 0 {
 			return 0, nil
 		}
-		ins := &query.InsertStmt{Table: s.Table, Columns: columns, Values: rows}
+		ins := &query.InsertStmt{Table: s.Table, Columns: columns, Values: rows, Partitions: s.Partitions}
 		switch {
 		case s.Replace:
 			ins.ConflictAction = query.ConflictReplace

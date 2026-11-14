@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A NATURAL or USING join next to a parenthesized join group (`a NATURAL
+  JOIN (b NATURAL JOIN c)`, `a JOIN (b JOIN c USING (id)) USING (id)`) joins
+  on the common columns and lists them once, as MySQL does. It returned the
+  cross join of both sides with every column. A common column that a side
+  has twice is MySQL's 1052, and `CROSS JOIN ... USING (...)` parses.
+- `LOAD DATA ... INTO TABLE t PARTITION (p, ...)` loads into the named
+  partitions; a row routed elsewhere fails with 1748 (it was refused as
+  unsupported).
 - Statements report MySQL's warnings and notes. SHOW WARNINGS / SHOW ERRORS
   [LIMIT], SHOW COUNT(*) WARNINGS|ERRORS (a parse error before),
   @@warning_count / @@error_count, the warning count of OK and EOF packets

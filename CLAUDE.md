@@ -1166,7 +1166,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   does not enter subqueries). Groups may hold base
   tables, views, nested groups and derived tables whose columns are
   named or `SELECT *` of one table (`joinGroupTableColumns`), not derived
-  set operations. A `((SELECT` that opens such a group rather than a
+  set operations. NATURAL/USING joins in a chain with a group are
+  rewritten to ON joins over MySQL's visible columns, and a bare * is
+  expanded to them (`rewriteGroupNaturalJoins`, `chainVisible`). A `((SELECT` that opens such a group rather than a
   parenthesized query is told apart by what follows the derived table's
   `)` (`joinGroupOfDerived`).
 - **Subqueries without FROM** read the outer row (`(SELECT id + 1)`;

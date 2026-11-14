@@ -12,6 +12,7 @@ type LoadDataStmt struct {
 	Local      bool
 	File       string
 	Table      string
+	Partitions []string // PARTITION (p, ...): rows routed elsewhere fail (1748)
 	Replace    bool
 	Ignore     bool
 	FieldsTerm string // default "\t"
@@ -70,8 +71,8 @@ func (p *Parser) parseLoadData() (Statement, error) {
 		return nil, err
 	}
 	stmt.Table = table.Literal
-	if p.current().Type == TokenPartition {
-		return nil, fmt.Errorf("LOAD DATA ... PARTITION is not supported")
+	if stmt.Partitions, err = p.parsePartitionSelection(); err != nil {
+		return nil, err
 	}
 	if isKeywordIdentifier(p.current(), "CHARACTER") {
 		p.advance()

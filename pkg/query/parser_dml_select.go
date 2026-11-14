@@ -821,6 +821,9 @@ func (p *Parser) parseNaturalJoinType(join *JoinClause) {
 }
 
 func (p *Parser) parseJoinCondition(join *JoinClause) error {
+	if join.Type == TokenCross && p.current().Type == TokenUsing {
+		join.Type = TokenInner // MySQL's CROSS JOIN is an inner join: USING is allowed
+	}
 	switch {
 	case join.Type == TokenCross:
 		if p.current().Type == TokenOn {

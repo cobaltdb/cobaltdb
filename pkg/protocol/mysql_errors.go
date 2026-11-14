@@ -359,7 +359,7 @@ func mysqlErrorCode(err error) uint16 {
 		return 1425
 	case strings.HasPrefix(msg, "for float(m,d), double(m,d) or decimal(m,d), m must be >= d"):
 		return 1427
-	case has("ambiguous column name: "), has("in field list is ambiguous"):
+	case has("ambiguous column name: "), has("in field list is ambiguous"), has("in from clause is ambiguous"):
 		return 1052
 	case strings.HasPrefix(msg, "unknown column '"):
 		return 1054

@@ -2,6 +2,7 @@ package integration
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -164,5 +165,33 @@ func TestPartitionTableRowsCountsLiveRows(t *testing.T) {
 	q := "SELECT PARTITION_NAME, TABLE_ROWS FROM information_schema.PARTITIONS WHERE TABLE_NAME = 't' ORDER BY PARTITION_ORDINAL_POSITION"
 	if got := rowsToStr(t, db, ctx, q); got != "p1|1;p2|1" {
 		t.Errorf("%s = %s, want p1|1;p2|1", q, got)
+	}
+}
+
+// TestLoadDataPartition pins LOAD DATA ... INTO TABLE t PARTITION (p):
+// rows routed to the named partitions load, a row routed elsewhere fails
+// the statement with 1748 and loads nothing (it was a parse error).
+func TestLoadDataPartition(t *testing.T) {
+	db, err := engine.Open(filepath.Join(t.TempDir(), "ld.db"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	ctx := context.Background()
+	mustExec(t, db, ctx, "CREATE TABLE t (id INT, c INT, PRIMARY KEY (id, c)) PARTITION BY RANGE (c) (PARTITION p1 VALUES LESS THAN (10), PARTITION p2 VALUES LESS THAN MAXVALUE)")
+	dir := t.TempDir()
+	good, bad := filepath.Join(dir, "good.tsv"), filepath.Join(dir, "bad.tsv")
+	if err := os.WriteFile(good, []byte("1\t1\n2\t5\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bad, []byte("3\t3\n4\t50\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, db, ctx, "LOAD DATA LOCAL INFILE '"+good+"' INTO TABLE t PARTITION (p1)")
+	if _, err := db.Exec(ctx, "LOAD DATA LOCAL INFILE '"+bad+"' INTO TABLE t PARTITION (p1)"); err == nil || !strings.Contains(err.Error(), "Found a row not matching the given partition set") {
+		t.Errorf("LOAD DATA of a row outside PARTITION (p1): err = %v", err)
+	}
+	if got := rowsToStr(t, db, ctx, "SELECT id FROM t ORDER BY id"); got != "1;2" {
+		t.Errorf("ids = %s, want 1;2", got)
 	}
 }
