@@ -1,6 +1,11 @@
 package catalog
 
-import "math"
+import (
+	"math"
+	"math/big"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
+)
 
 // DECIMAL values are stored as float64, so 0.1 + 0.2 was
 // 0.30000000000000004 and 0.1 + 0.2 = 0.3 was false; MySQL computes
@@ -93,6 +98,11 @@ func decimalResult(result float64, a, b interface{}, op byte) float64 {
 func (a *sumAccumulator) average(count int64) interface{} {
 	if !a.has || count == 0 {
 		return nil
+	}
+	if a.exact != nil {
+		// MySQL's AVG of DECIMAL: the sum's decimals + 4.
+		q := new(big.Rat).Quo(a.exact, new(big.Rat).SetInt64(count))
+		return query.ExactFraction(query.RoundRat(q, a.scale+4))
 	}
 	sum, _ := toFloat64(a.result())
 	if a.isFloat && !a.inexact {

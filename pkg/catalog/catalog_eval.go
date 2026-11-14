@@ -2053,6 +2053,9 @@ func compareValues(a, b interface{}) int {
 	if r, ok := compareUnsigned(a, b); ok {
 		return r
 	}
+	if r, ok := compareExact(a, b); ok {
+		return r
+	}
 
 	// Handle numeric types (includes string numbers like "123")
 	aNum, aIsNum := toFloat64(a)
@@ -2136,6 +2139,9 @@ func evaluateMathFunctionRaw(funcName string, evalArgs []interface{}) (interface
 		if v, done := extremeRoundDigits(evalArgs); done {
 			return v, true, nil
 		}
+		if d, isDec := evalArgs[0].(query.Decimal); isDec {
+			return decimalRound(d, evalArgs, false), true, nil
+		}
 		f, ok := toFloat64(evalArgs[0])
 		if !ok {
 			return evalArgs[0], true, nil
@@ -2179,6 +2185,9 @@ func evaluateMathFunctionRaw(funcName string, evalArgs []interface{}) (interface
 		if n, isInt := evalArgs[0].(int64); isInt {
 			return n, true, nil // exact: a float would lose BIGINT digits
 		}
+		if d, isDec := evalArgs[0].(query.Decimal); isDec {
+			return decimalFloorCeil(d, false), true, nil
+		}
 		if f, ok := toFloat64(evalArgs[0]); ok {
 			return math.Floor(f) + 0, true, nil // + 0: no -0
 		}
@@ -2193,6 +2202,9 @@ func evaluateMathFunctionRaw(funcName string, evalArgs []interface{}) (interface
 		}
 		if n, isInt := evalArgs[0].(int64); isInt {
 			return n, true, nil // exact: a float would lose BIGINT digits
+		}
+		if d, isDec := evalArgs[0].(query.Decimal); isDec {
+			return decimalFloorCeil(d, true), true, nil
 		}
 		if f, ok := toFloat64(evalArgs[0]); ok {
 			return math.Ceil(f) + 0, true, nil // CEIL(-0.5) is 0, not -0
@@ -2273,6 +2285,9 @@ func evaluateMathFunctionRaw(funcName string, evalArgs []interface{}) (interface
 		}
 		if v, done := extremeRoundDigits(evalArgs); done {
 			return v, true, nil
+		}
+		if d, isDec := evalArgs[0].(query.Decimal); isDec {
+			return decimalRound(d, evalArgs, true), true, nil
 		}
 		f, ok := toFloat64(evalArgs[0])
 		if !ok {
@@ -2742,6 +2757,8 @@ func toFloat64(v interface{}) (float64, bool) {
 		return float64(n), true
 	case float64:
 		return n, true
+	case query.Decimal:
+		return n.Float64(), true
 	case bool:
 		if n {
 			return 1, true
@@ -3011,6 +3028,16 @@ func evalBinaryExprValue(left, right interface{}, operator query.TokenType) (int
 
 // evalFunctionCallValue evaluates a scalar function call with already-evaluated arguments.
 func evalFunctionCallValue(funcName string, evalArgs []interface{}) (interface{}, error) {
+	if len(evalArgs) > 0 {
+		if _, isDec := evalArgs[0].(query.Decimal); isDec {
+			switch funcName {
+			case "ROUND", "TRUNCATE", "TRUNC", "FLOOR", "CEIL", "CEILING", "ABS":
+				// Exact for Decimals (catalog_decimal_exact.go).
+				v, _, err := evaluateMathFunctionRaw(funcName, evalArgs)
+				return v, err
+			}
+		}
+	}
 	if val, handled := evalBooleanTestFunction(funcName, evalArgs); handled {
 		return val, nil
 	}
@@ -3370,6 +3397,9 @@ func addValues(a, b interface{}) (interface{}, error) {
 	if r, ok, err := unsignedArithmetic(a, b, '+'); ok {
 		return r, err
 	}
+	if r, ok := decimalArithmetic(a, b, '+'); ok {
+		return r, nil
+	}
 	// Integer operands are added in the int64 domain to avoid float64 precision
 	// loss above 2^53 (mirrors the parallel evalBinaryExprValue path). On int64
 	// overflow fall back to float64 rather than wrapping (same contract as
@@ -3427,6 +3457,9 @@ func subtractValues(a, b interface{}) (interface{}, error) {
 	a, b = arithmeticOperand(a), arithmeticOperand(b)
 	if r, ok, err := unsignedArithmetic(a, b, '-'); ok {
 		return r, err
+	}
+	if r, ok := decimalArithmetic(a, b, '-'); ok {
+		return r, nil
 	}
 	if ai, aok := wholeInt64(a); aok {
 		if bi, bok := wholeInt64(b); bok {
@@ -3505,6 +3538,9 @@ func multiplyValues(a, b interface{}) (interface{}, error) {
 	if r, ok, err := unsignedArithmetic(a, b, '*'); ok {
 		return r, err
 	}
+	if r, ok := decimalArithmetic(a, b, '*'); ok {
+		return r, nil
+	}
 	if ai, aok := wholeInt64(a); aok {
 		if bi, bok := wholeInt64(b); bok {
 			if p, ok := int64MulChecked(ai, bi); ok {
@@ -3534,6 +3570,9 @@ func divideValues(a, b interface{}) (interface{}, error) {
 	if bNum == 0 {
 		return divisionByZero()
 	}
+	if r, ok := decimalArithmetic(a, b, '/'); ok {
+		return r, nil
+	}
 	return aNum / bNum, nil
 }
 
@@ -3546,6 +3585,9 @@ func moduloValues(a, b interface{}) (interface{}, error) {
 	}
 	if bNum == 0 {
 		return divisionByZero()
+	}
+	if r, ok := decimalArithmetic(a, b, '%'); ok {
+		return r, nil
 	}
 	// Use integer modulo directly (no float64 round-trip) when both are ints.
 	if ai, aok := wholeInt64(a); aok {
@@ -3635,6 +3677,8 @@ func castTypeToString(t query.TokenType) string {
 // float64, like other integer overflow; it used to wrap to MinInt64.
 func negateNumber(v interface{}) (interface{}, bool) {
 	switch x := v.(type) {
+	case query.Decimal:
+		return query.ExactFraction(new(big.Rat).Neg(x.Rat())), true
 	case int64:
 		if x == math.MinInt64 {
 			return -float64(x), true
@@ -3666,6 +3710,9 @@ func negateNumber(v interface{}) (interface{}, bool) {
 
 // absNumber returns |v|, keeping integers in int64 like negateNumber.
 func absNumber(v interface{}) (interface{}, bool) {
+	if d, isDec := v.(query.Decimal); isDec {
+		return query.ExactFraction(new(big.Rat).Abs(d.Rat())), true
+	}
 	if f, isFloat := v.(float64); isFloat {
 		return math.Abs(f), true
 	}

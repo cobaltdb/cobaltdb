@@ -49,12 +49,24 @@ func enforceColumnTypes(table *TableDef, row []interface{}) error {
 		switch col.Type {
 		case "INTEGER":
 			v, err = coerceIntegerColumnValue(row[i])
+			if err != nil && unsignedBigintType(col.SQLType) {
+				// BIGINT UNSIGNED holds 2^63 .. 2^64-1 too
+				// (catalog_decimal_exact.go).
+				if u, ok := unsignedBigintValue(row[i]); ok {
+					v, err = u, nil
+				}
+			}
 		case "BOOLEAN":
 			// MySQL's BOOLEAN is TINYINT(1): TRUE is stored as 1, so that
 			// TRUE and 1 are one value to GROUP BY, DISTINCT and indexes.
 			v, err = coerceIntegerColumnValue(row[i])
 		case "REAL":
-			v, err = coerceRealColumnValue(row[i])
+			if l := declaredLimitsFor(col.SQLType); col.SQLType != "" && l.isDecimal {
+				// DECIMAL is exact (catalog_decimal_exact.go).
+				v, err = exactDecimalColumnValue(row[i], l)
+			} else {
+				v, err = coerceRealColumnValue(row[i])
+			}
 		case "JSON":
 			v, err = checkJSONColumnValue(row[i])
 		case "TEXT":
@@ -256,6 +268,7 @@ type declaredLimits struct {
 	minInt, maxInt int64 // integer range when hasRange
 	hasRange       bool
 	scale          int     // DECIMAL scale when isDecimal
+	intDigits      int     // DECIMAL integer digits (precision - scale)
 	maxAbs         float64 // DECIMAL: |value| < maxAbs
 	isDecimal      bool
 	typeName       string
@@ -399,6 +412,7 @@ func parseDeclaredLimits(sqlType string) *declaredLimits {
 		if precision > 0 && precision <= 65 && scale >= 0 && scale <= 30 && scale <= precision {
 			l.isDecimal, l.scale = true, scale
 			l.maxAbs = math.Pow(10, float64(precision-scale))
+			l.intDigits = precision - scale
 		}
 	}
 	return l
@@ -551,6 +565,13 @@ func coerceIntegerColumnValue(v interface{}) (interface{}, error) {
 		return roundToInt64(float64(x))
 	case json.Number:
 		return coerceIntegerColumnValue(string(x))
+	case query.Decimal:
+		// Rounded half away from zero, like a float.
+		r := query.RoundRat(x.Rat(), 0)
+		if r.Num().IsInt64() {
+			return r.Num().Int64(), nil
+		}
+		return nil, fmt.Errorf("value %s is out of range for INTEGER", x)
 	case []byte:
 		return coerceIntegerColumnValue(string(x))
 	case string:
@@ -593,6 +614,10 @@ func coerceRealColumnValue(v interface{}) (interface{}, error) {
 		return 0.0, nil
 	case json.Number:
 		return coerceRealColumnValue(string(x))
+	case query.Decimal:
+		return x.Float64(), nil // a DOUBLE column: the nearest float
+	case uint64:
+		return float64(x), nil
 	case []byte:
 		return coerceRealColumnValue(string(x))
 	case string:

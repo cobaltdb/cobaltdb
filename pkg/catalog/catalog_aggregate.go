@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math/big"
 
 	"github.com/cobaltdb/cobaltdb/pkg/parallel"
 	"github.com/cobaltdb/cobaltdb/pkg/query"
@@ -758,6 +759,9 @@ type sumAccumulator struct {
 	has     bool
 	scale   int  // most decimals of an added value (see decimalPlaces)
 	inexact bool // a value had more than maxExactDecimals decimals
+	// exact holds the sum once a Decimal or a BIGINT UNSIGNED past BIGINT
+	// was added (catalog_decimal_exact.go): from then on it is exact.
+	exact *big.Rat
 }
 
 // add folds one value into the sum. NULLs and non-numeric values are ignored,
@@ -769,6 +773,19 @@ func (a *sumAccumulator) add(v interface{}) {
 	// A string is summed as its leading number and TRUE as 1, like
 	// arithmetic (MySQL: SUM('3x') is 3); they used to be skipped.
 	v = arithmeticOperand(v)
+	if a.exact == nil && needsExactSum(v) {
+		a.exact = a.exactSoFar()
+	}
+	if a.exact != nil {
+		if r, ok := exactRat(v); ok {
+			a.exact.Add(a.exact, r)
+			a.has = true
+			if d := ratDecimals(r); d > a.scale {
+				a.scale = d
+			}
+		}
+		return
+	}
 	if !a.isFloat {
 		if i, ok := compareAsInt64(v); ok {
 			s := a.isum + i
@@ -810,6 +827,9 @@ func (a *sumAccumulator) noteDecimals(v interface{}) {
 func (a *sumAccumulator) result() interface{} {
 	if !a.has {
 		return nil
+	}
+	if a.exact != nil {
+		return query.ExactNumber(a.exact)
 	}
 	if a.isFloat {
 		if !a.inexact {
@@ -960,6 +980,15 @@ func (c *Catalog) collectAggregateInput(ci selectColInfo, row []interface{}, col
 		if len(ci.aggregateArgs) >= 1 && query.JSONOperandKind(ci.aggregateArgs[0]) == 2 {
 			v, ok := fallback()
 			return query.JSONExtractionText(ci.aggregateArgs[0], v), ok
+		}
+		// A DECIMAL is concatenated with its scale (0.000, as CONCAT
+		// writes it).
+		if len(ci.aggregateArgs) >= 1 && !ci.isDistinct {
+			if v, ok := fallback(); ok {
+				return query.DecimalText(ci.aggregateArgs[0], v, &EvalContext{Catalog: c, Columns: columns}), true
+			} else {
+				return v, ok
+			}
 		}
 	case "JSON_OBJECTAGG":
 		if len(ci.aggregateArgs) < 2 {

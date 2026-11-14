@@ -5,6 +5,8 @@ import (
 	"math"
 	"strconv"
 	"strings"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
 // DECIMAL result columns. MySQL sends DECIMAL(p,s) as NEWDECIMAL with s
@@ -170,6 +172,17 @@ func formatDecimals(row []interface{}, scales []int) {
 			continue
 		case float64:
 			f = v
+		case query.Decimal:
+			// Exact: every digit, rounded to the scale as text.
+			if text, ok := query.FormatDecimalText(string(v), scale); ok {
+				row[i] = text
+			}
+			continue
+		case uint64:
+			if text, ok := query.FormatDecimalText(strconv.FormatUint(v, 10), scale); ok {
+				row[i] = text
+			}
+			continue
 		case string:
 			parsed, err := strconv.ParseFloat(v, 64)
 			if err != nil {
@@ -180,6 +193,15 @@ func formatDecimals(row []interface{}, scales []int) {
 			continue
 		}
 		shift := math.Pow10(scale)
+		if math.Abs(f)*shift >= 1<<53 && !math.IsInf(f, 0) && !math.IsNaN(f) {
+			// Past float64's exact integers the rounding below is off
+			// (1e12 at scale 11 printed 999999999999.99987792969): round
+			// the value's shortest decimal text exactly instead.
+			if text, ok := query.FormatDecimalText(strconv.FormatFloat(f, 'f', -1, 64), scale); ok {
+				row[i] = text
+				continue
+			}
+		}
 		r := math.Round(math.Abs(f)*shift) / shift
 		if f < 0 {
 			r = -r

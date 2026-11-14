@@ -8,9 +8,12 @@ import (
 	"io"
 	"math"
 	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 	"unsafe"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
 // binRowMarker prefixes the encoding of a row that contains binary values
@@ -104,6 +107,46 @@ type VersionedRow struct {
 	Bin     []int         `json:"bin,omitempty"` // indices of Data that are base64-encoded binary ([]byte)
 }
 
+// versionedRowJSON is VersionedRow without its MarshalJSON.
+type versionedRowJSON VersionedRow
+
+// MarshalJSON writes whole float64 values from 2^63 up in exponent form
+// (1e+19): encoding/json writes them as digits, which the row decoder reads
+// as the BIGINT UNSIGNED integers such digits are. Decimals are written in
+// their storage form. The fast encoder already writes both that way.
+func (r VersionedRow) MarshalJSON() ([]byte, error) {
+	data := r.Data
+	copied := false
+	for i, v := range r.Data {
+		var repl interface{}
+		switch x := v.(type) {
+		case float64:
+			if math.Abs(x) >= 1<<63 && !math.IsInf(x, 0) {
+				repl = exponentFloat(x)
+			}
+		case query.Decimal:
+			repl = json.RawMessage(x.StorageText()) // read back as a Decimal
+		}
+		if repl == nil {
+			continue
+		}
+		if !copied {
+			data, copied = append([]interface{}(nil), r.Data...), true
+		}
+		data[i] = repl
+	}
+	out := versionedRowJSON(r)
+	out.Data = data
+	return json.Marshal(out)
+}
+
+// exponentFloat marshals a float64 in its 'g' form.
+type exponentFloat float64
+
+func (f exponentFloat) MarshalJSON() ([]byte, error) {
+	return strconv.AppendFloat(nil, float64(f), 'g', -1, 64), nil
+}
+
 // encodeVersionedRow encodes row values with temporal metadata.
 // Uses a zero-reflection fast path for common scalar types, falling back to
 // json.Marshal for edge cases (complex strings, nested objects, etc.).
@@ -125,6 +168,46 @@ func encodeVersionedRow(rowValues []interface{}, asOfTime *time.Time) ([]byte, e
 	// safely — base64-encode those positions and record them in Bin behind the
 	// binary-row marker.
 	return encodeVersionedRowFull(rowValues, RowVersion{CreatedAt: createdAt, DeletedAt: 0})
+}
+
+// restoreExactNumbers re-reads, on the slow decode path, the top-level
+// numbers json.Unmarshal turned into float64 although they are exact: a
+// stored Decimal or an integer past BIGINT (a BIGINT UNSIGNED).
+func restoreExactNumbers(data []byte, values []interface{}) {
+	if bytes.IndexByte(data, '{') != 0 {
+		return
+	}
+	var raw struct {
+		Data []json.RawMessage `json:"data"`
+	}
+	if json.Unmarshal(data, &raw) != nil {
+		return
+	}
+	for i, r := range raw.Data {
+		if i >= len(values) || len(r) < 16 {
+			continue
+		}
+		if _, isFloat := values[i].(float64); !isFloat {
+			continue
+		}
+		text := string(r)
+		if query.IsStoredDecimal(text) {
+			values[i] = storedDecimal(text)
+		} else if u, err := strconv.ParseUint(text, 10, 64); err == nil {
+			values[i] = u
+		} else if n, err := strconv.ParseInt(text, 10, 64); err == nil {
+			values[i] = n
+		}
+	}
+}
+
+// storedDecimal reads a Decimal's storage text (query.Decimal.StorageText)
+// back into its canonical form.
+func storedDecimal(text string) query.Decimal {
+	if strings.Contains(text, ".") {
+		text = strings.TrimRight(strings.TrimRight(text, "0"), ".")
+	}
+	return query.Decimal(text)
 }
 
 // encodeVersionedRowFull encodes row data with an explicit version, choosing the
@@ -364,6 +447,8 @@ func encodeVersionedRowFast(rowValues []interface{}, createdAt int64, dst []byte
 			buf = strconv.AppendUint(buf, uint64(val), 10)
 		case uint64:
 			buf = strconv.AppendUint(buf, val, 10)
+		case query.Decimal:
+			buf = append(buf, val.StorageText()...) // a JSON number with every digit
 		case float64:
 			// Non-finite floats (NaN/±Inf) render as "+Inf"/"NaN", which the row
 			// decoder cannot parse — storing one permanently corrupts the row. Bail
@@ -459,6 +544,7 @@ func decodeVersionedRow(data []byte, numCols int) (VersionedRow, error) {
 			}
 		}
 	}
+	restoreExactNumbers(data, vrow.Data)
 
 	// Pad row to match current column count
 	for len(vrow.Data) < numCols {
@@ -673,8 +759,17 @@ func decodeVersionedRowFastEx(data []byte, numCols int, out []interface{}, strin
 			for pos < len(data) && data[pos] >= '0' && data[pos] <= '9' {
 				pos++
 			}
-			if pos < len(data) && (data[pos] == '.' || data[pos] == 'e' || data[pos] == 'E') {
+			hasExp := false
+			if pos < len(data) && data[pos] == '.' {
 				isFloat = true
+				pos++
+				for pos < len(data) && data[pos] >= '0' && data[pos] <= '9' {
+					pos++
+				}
+			}
+			if pos < len(data) && (data[pos] == 'e' || data[pos] == 'E') {
+				// 'g' formatting writes 1.5e+21 (a fraction, then the exponent).
+				isFloat, hasExp = true, true
 				pos++
 				if pos < len(data) && (data[pos] == '+' || data[pos] == '-') {
 					pos++
@@ -683,21 +778,39 @@ func decodeVersionedRowFastEx(data []byte, numCols int, out []interface{}, strin
 					pos++
 				}
 			}
-			if isFloat {
-				fv, err := strconv.ParseFloat(unsafe.String(&data[numStart], pos-numStart), 64) // #nosec G103 - temporary numeric slice is immutable during parsing.
+			text := unsafe.String(&data[numStart], pos-numStart) // #nosec G103 - temporary numeric slice is immutable during parsing.
+			switch {
+			case isFloat && !hasExp && query.IsStoredDecimal(text):
+				// More digits than float64 holds: an exact DECIMAL.
+				rowData[colIdx] = storedDecimal(text)
+			case isFloat:
+				fv, err := strconv.ParseFloat(text, 64)
 				if err != nil {
 					return VersionedRow{}, stringIdx, false
 				}
-				rowData[colIdx] = fv
-			} else {
+				if hasExp && fv == math.Trunc(fv) && fv >= -1e15 && fv <= 1e15 {
+					// A whole number in exponent form (4.4e+06) reads as
+					// an integer, as the json.Unmarshal path this form
+					// used to fall back to returned it.
+					rowData[colIdx] = boxInt64(int64(fv))
+				} else {
+					rowData[colIdx] = fv
+				}
+			default:
 				iv, ok := parseInt64Fast(data[numStart:pos])
 				if !ok {
-					// Might be too large for int64, use float64
-					fv, err2 := strconv.ParseFloat(unsafe.String(&data[numStart], pos-numStart), 64) // #nosec G103 - temporary numeric slice is immutable during parsing.
-					if err2 != nil {
-						return VersionedRow{}, stringIdx, false
+					// Past BIGINT: a BIGINT UNSIGNED, or an exact DECIMAL.
+					if uv, err := strconv.ParseUint(text, 10, 64); err == nil {
+						rowData[colIdx] = uv
+					} else if query.IsStoredDecimal(text) {
+						rowData[colIdx] = storedDecimal(text)
+					} else {
+						fv, err2 := strconv.ParseFloat(text, 64)
+						if err2 != nil {
+							return VersionedRow{}, stringIdx, false
+						}
+						rowData[colIdx] = fv
 					}
-					rowData[colIdx] = fv
 				} else {
 					rowData[colIdx] = boxInt64(iv)
 				}
@@ -835,8 +948,13 @@ foundArray:
 		return 0, false // not a number (string or other type)
 	}
 
-	// Parse the number
-	val, err := strconv.ParseFloat(string(data[pos:end]), 64)
+	// Parse the number; an exact Decimal or an integer past BIGINT is left
+	// to the caller's full decode (float64 would round it).
+	text := string(data[pos:end])
+	if end-pos >= 16 && (query.IsStoredDecimal(text) || !strings.ContainsAny(text, ".eE")) {
+		return 0, false
+	}
+	val, err := strconv.ParseFloat(text, 64)
 	if err != nil {
 		return 0, false
 	}

@@ -78,6 +78,16 @@ func runCrashScenarios(t *testing.T, opts func() *engine.Options) {
 				"SELECT PARTITION_NAME, TABLE_ROWS FROM information_schema.PARTITIONS WHERE TABLE_NAME = 'pm' ORDER BY PARTITION_ORDINAL_POSITION",
 				"INSERT INTO pm VALUES (5, 3)", "SELECT id, c FROM pm ORDER BY id"},
 		},
+		"exact-decimal": {
+			// DECIMAL values past float64 and BIGINT UNSIGNED past BIGINT
+			// replay from the WAL with every digit.
+			setup: []string{"CREATE TABLE xd (id INT PRIMARY KEY, amt DECIMAL(36,18), u BIGINT UNSIGNED, KEY ka (amt))",
+				"INSERT INTO xd VALUES (1, 1.123456789012345678, 18446744073709551615)"},
+			after: []string{"INSERT INTO xd VALUES (2, 123456789.123456789012345678, 9223372036854775808)",
+				"UPDATE xd SET amt = amt + 0.000000000000000001 WHERE id = 1"},
+			checks: []string{"SELECT id, CAST(amt AS CHAR), u FROM xd ORDER BY id", "SELECT id FROM xd WHERE amt = 1.123456789012345679",
+				"SELECT CAST(SUM(amt) AS CHAR) FROM xd"},
+		},
 		"repartition": {
 			// ALTER TABLE ... PARTITION BY and REMOVE PARTITIONING move
 			// every row to new trees; writes after them go to the new layout.

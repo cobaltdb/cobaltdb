@@ -357,12 +357,9 @@ func (c *Catalog) extractLiteralValue(expr query.Expression, args []interface{})
 		// Integer literals must keep full int64 precision: going through the
 		// float64 Value corrupts values above 2^53, producing a wrong index
 		// key and a silent empty result for large integer PK lookups.
-		if v.Raw != "" && !strings.ContainsAny(v.Raw, ".eE") {
-			if i, err := strconv.ParseInt(v.Raw, 10, 64); err == nil {
-				return i
-			}
-		}
-		return v.Value
+		// Evaluate keeps BIGINT, BIGINT UNSIGNED and exact DECIMAL literals.
+		val, _ := v.Evaluate(nil)
+		return val
 	case *query.StringLiteral:
 		return v.Value
 	case *query.BooleanLiteral:
@@ -1025,7 +1022,14 @@ func coerceValueForColumnType(val interface{}, colType string) (interface{}, boo
 			return float64(v), true
 		case int64:
 			return float64(v), true
+		case query.Decimal:
+			return v, true
 		case string:
+			// A value float64 cannot hold is stored as a Decimal
+			// (catalog_decimal_exact.go): its key is the Decimal's.
+			if d, ok := query.ParseExactDecimal(strings.TrimSpace(v)); ok {
+				return d, true
+			}
 			if f, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil {
 				return f, true
 			}

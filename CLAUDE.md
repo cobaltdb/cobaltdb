@@ -1208,8 +1208,21 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   them are rewritten to `col + 0` by `enumAggregatesAsNumbers`); DOUBLE
   operands overflow into floats. A uint64 past BIGINT (CAST(-1 AS
   UNSIGNED), literals 2^63..2^64-1) is computed and compared exactly
-  (`unsignedArithmetic`, `compareUnsigned`); columns still hold int64. The checks ENUM and UNSIGNED imply fail
-  with 1265/1264 (`columnCheckError`), not as CHECK constraints. DECIMAL is stored as REAL; `+ - *`, SUM
+  (`unsignedArithmetic`, `compareUnsigned`); BIGINT UNSIGNED columns
+  hold such uint64 values (`unsignedBigintValue`), other integer columns
+  int64. The checks ENUM and UNSIGNED imply fail
+  with 1265/1264 (`columnCheckError`), not as CHECK constraints. A DECIMAL
+  value with more than 15 significant digits is a `query.Decimal`
+  (canonical text, `pkg/query/decimal_value.go`): DECIMAL columns round
+  writes exactly (`exactDecimalColumnValue`), rows store it as a JSON number
+  padded to 18+ digits (`StorageText`; the decoder reads such numbers back
+  as Decimals, `IsStoredDecimal`, since a float64's shortest form has at
+  most 17), index keys are "D:" + text, and comparisons, + - * / %, SUM/AVG,
+  ROUND/TRUNCATE/FLOOR/CEIL/ABS, unary minus and CAST AS DECIMAL with a
+  Decimal operand are exact (`catalog_decimal_exact.go`). Decimal has no
+  String method: fmt.Stringer values are read as text. Code switching on
+  value types must handle Decimal (a DOUBLE column takes its float).
+  Other DECIMAL values are stored as REAL; `+ - *`, SUM
   and AVG make it exact where float64 can hold the result by rounding to
   the operands' decimals (`decimalPlaces`, `decimalResult`; `%`/MOD by `decimalModulo`,
   `sumAccumulator.scale`/`average`, `catalog_decimal_round.go`; an AVG

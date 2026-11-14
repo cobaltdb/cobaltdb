@@ -125,6 +125,15 @@ func DecimalText(e Expression, v interface{}, ev Evaluator) interface{} {
 		f = float64(x)
 	case int:
 		f = float64(x)
+	case Decimal:
+		scale, ok := decimalScaleOf(e, ev)
+		if !ok || scale > 30 {
+			return string(x)
+		}
+		if text, ok := FormatDecimalText(string(x), scale); ok {
+			return text
+		}
+		return string(x)
 	default:
 		return v
 	}

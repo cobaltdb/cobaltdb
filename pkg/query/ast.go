@@ -3,6 +3,7 @@ package query
 import (
 	"fmt"
 	"math"
+	"math/big"
 	"reflect"
 	"strconv"
 	"strings"
@@ -1128,6 +1129,13 @@ func (e *NumberLiteral) Evaluate(Evaluator) (interface{}, error) {
 		// 2^63 .. 2^64-1 is a BIGINT UNSIGNED in MySQL.
 		if u, err := strconv.ParseUint(e.Raw, 10, 64); err == nil {
 			return u, nil
+		}
+	}
+	// A decimal literal with more digits than float64 holds stays exact
+	// (decimal_value.go).
+	if e.Raw != "" && !strings.ContainsAny(e.Raw, "eExX") {
+		if d, ok := ParseExactDecimal(e.Raw); ok {
+			return d, nil
 		}
 	}
 	return e.Value, nil
@@ -2300,14 +2308,29 @@ func (e *CastExpr) Apply(val interface{}, base func(interface{}, TokenType) (int
 		}
 		return v, err
 	case "DECIMAL", "NUMERIC", "DEC", "FIXED":
+		scale := e.Scale
+		if scale < 0 {
+			scale = 0
+		}
+		// Exact operands stay exact (decimal_value.go).
+		var exact *big.Rat
+		switch x := val.(type) {
+		case Decimal:
+			exact = x.Rat()
+		case uint64:
+			exact = new(big.Rat).SetInt(new(big.Int).SetUint64(x))
+		case string:
+			if d, ok := ParseExactDecimal(strings.TrimSpace(x)); ok {
+				exact = d.Rat()
+			}
+		}
+		if exact != nil {
+			return ExactFraction(RoundRat(exact, scale)), nil
+		}
 		v, err := base(val, TokenReal)
 		f, ok := v.(float64)
 		if err != nil || !ok {
 			return v, err
-		}
-		scale := e.Scale
-		if scale < 0 {
-			scale = 0
 		}
 		pow := math.Pow(10, float64(scale))
 		return math.Round(f*pow) / pow, nil

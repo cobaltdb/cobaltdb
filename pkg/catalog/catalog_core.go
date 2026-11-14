@@ -3689,6 +3689,10 @@ func typeTaggedKey(v interface{}) string {
 			return "I:" + strconv.FormatInt(int64(f), 10)
 		}
 		return "F:" + strconv.FormatFloat(f, 'g', -1, 64)
+	case query.Decimal:
+		// Canonical text, so equal Decimals share a key; a Decimal never
+		// equals a float64 (catalog_decimal_exact.go).
+		return "D:" + string(val)
 	default:
 		// All integer kinds (int, int8..int64, uint8..uint64) must produce the
 		// same "I:" key as the stored value, which is always int64 (from
@@ -3782,7 +3786,7 @@ func EvalExpression(expr query.Expression, args []interface{}) (interface{}, err
 	case *query.StringLiteral:
 		return e.Value, nil
 	case *query.NumberLiteral:
-		return e.Value, nil
+		return e.Evaluate(nil)
 	case *query.BooleanLiteral:
 		return e.Value, nil
 	case *query.NullLiteral:

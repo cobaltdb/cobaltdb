@@ -8,6 +8,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- DECIMAL values with more significant digits than a float64 holds are
+  exact. Before, they were stored as floats and silently changed:
+  - `DECIMAL(30,10)` 12345678901234567890.0123456789 came back as
+    12345678901234567168.0000000000;
+  - `DECIMAL(36,18)` 1.123456789012345678 as 1.123456789012345700.
+
+  Writes, storage, comparisons, index lookups, arithmetic, SUM/AVG,
+  ROUND/TRUNCATE/FLOOR/CEIL/ABS and CAST AS DECIMAL keep every digit, as in
+  MySQL. Through the embedded API such values are `query.Decimal`, an exact
+  decimal text type; values with 15 significant digits or fewer are still
+  float64.
+- BIGINT UNSIGNED columns accept 2^63 .. 2^64-1 (18446744073709551615
+  failed with 1264).
+- DECIMAL results of 2^53 / 10^scale and above print exactly: ROUND(x, 11)
+  of 1e12 printed 999999999999.99987792969.
+- GROUP_CONCAT writes DECIMAL values with their scale (0.00, not 0).
 - A NATURAL or USING join next to a parenthesized join group (`a NATURAL
   JOIN (b NATURAL JOIN c)`, `a JOIN (b JOIN c USING (id)) USING (id)`) joins
   on the common columns and lists them once, as MySQL does. It returned the

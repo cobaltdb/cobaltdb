@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"github.com/cobaltdb/cobaltdb/pkg/query"
 	"testing"
 
 	"github.com/cobaltdb/cobaltdb/pkg/engine"
@@ -104,6 +105,21 @@ func TestFixedDecimalFloatAggregates(t *testing.T) {
 	for i, v := range row {
 		if got := valueToWireString(v); got != want[i] {
 			t.Errorf("column %d: %q, want %q", i, got, want[i])
+		}
+	}
+}
+
+// TestFormatDecimalsExact pins exact DECIMAL text: Decimals and BIGINT
+// UNSIGNED values keep every digit at the column's scale, and a float whose
+// value times 10^scale passes 2^53 is rounded from its decimal text (1e12
+// at scale 11 printed 999999999999.99987792969).
+func TestFormatDecimalsExact(t *testing.T) {
+	row := []interface{}{query.Decimal("12345678901234567.89"), query.Decimal("-0.000000000000000001"), uint64(18446744073709551615), 1e12, query.Decimal("1.123456789012345678")}
+	formatDecimals(row, []int{2, 18, 0, 11, 2})
+	want := []interface{}{"12345678901234567.89", "-0.000000000000000001", "18446744073709551615", "1000000000000.00000000000", "1.12"}
+	for i := range want {
+		if row[i] != want[i] {
+			t.Errorf("value %d = %#v, want %#v", i, row[i], want[i])
 		}
 	}
 }
