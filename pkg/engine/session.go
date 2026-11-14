@@ -49,6 +49,10 @@ type Session struct {
 	// clientLatin1/resultsLatin1 mirror them for the protocol's per-query
 	// checks without the mutex.
 	clientLatin1, resultsLatin1 atomic.Bool
+	// diag and diagCount are the last statement's conditions and their
+	// number (diagnostics.go).
+	diag      []Diagnostic
+	diagCount int
 }
 
 // SetReportChangedRows makes ROW_COUNT() report the rows an UPDATE

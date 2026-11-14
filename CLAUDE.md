@@ -621,6 +621,18 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   are expanded on the token stream before parsing (`expandNamedWindows`,
   `pkg/query/parser.go`; a window starting with another's name extends it);
   window names are statement-wide.
+- **Warnings (diagnostics area)** — catalog code records conditions on
+  the statement's goroutine (`noteWarning`/`noteNote`,
+  `catalog_warnings.go`; lent to parallel workers with the clock, reset
+  before a statement restarts, `catalog.ResetWarnings`); `DB.Exec`/`Query`
+  bind a collector for session statements and store the conditions in the
+  session (`pkg/engine/diagnostics.go`), except for SHOW WARNINGS/ERRORS/
+  COUNT, which read them. The protocol records errors
+  (`Session.RecordError`), words conditions with its error mapping
+  (`SetConditionFormatter`, `mysqlErrorText`) and sends the count in OK/EOF
+  packets. A new lenient path (a value changed instead of an error)
+  should call `noteWarning` with the strict error. Conversions used only
+  for lookups use `quietArithmeticOperand`.
 - **MySQL sessions and dumps** — `engine.Session` (attached per MySQL
   and native-protocol connection with `engine.WithSession`) holds `FOREIGN_KEY_CHECKS` and
   user variables set by SET (`session.go`); `DB.execute` binds

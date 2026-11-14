@@ -1,0 +1,151 @@
+package engine
+
+import (
+	"sync/atomic"
+
+	"github.com/cobaltdb/cobaltdb/pkg/catalog"
+	"github.com/cobaltdb/cobaltdb/pkg/query"
+)
+
+// MySQL's diagnostics area per session: the conditions (warnings, notes,
+// the error) of the last statement, read by SHOW WARNINGS / SHOW ERRORS,
+// SHOW COUNT(*) WARNINGS|ERRORS, @@warning_count / @@error_count and the
+// warning count of OK and EOF packets. Every statement replaces them
+// except the statements reading them. The catalog records conditions on
+// the statement's goroutine (catalog.BindWarnings); the protocol records
+// errors (RecordError), since it owns their MySQL codes.
+
+// noWarnings is the collector of a statement without a session.
+func noWarnings() ([]catalog.Condition, int) { return nil, 0 }
+
+// Diagnostic is one condition as SHOW WARNINGS lists it.
+type Diagnostic struct {
+	Level   string // "Note", "Warning" or "Error"
+	Code    int
+	Message string
+}
+
+var conditionFormatter atomic.Pointer[func(error, string) (int, string)]
+
+// SetConditionFormatter registers the mapping of a recorded condition to
+// its MySQL code and message (database names the session's database);
+// the MySQL protocol package registers it. Without it the code is 0 and
+// the message the error's text.
+func SetConditionFormatter(f func(err error, database string) (int, string)) {
+	conditionFormatter.Store(&f)
+}
+
+// RecordError makes err the session's only condition (a statement that
+// failed), as MySQL's diagnostics area holds it.
+func (s *Session) RecordError(code int, msg string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.diag = []Diagnostic{{Level: "Error", Code: code, Message: msg}}
+	s.diagCount = 1
+	s.setDiagnosticVarsLocked(1, 1)
+}
+
+// recordConditions replaces the session's conditions with a successful
+// statement's (none clears them).
+func (s *Session) recordConditions(conds []catalog.Condition, total int) {
+	var diag []Diagnostic
+	if len(conds) > 0 {
+		db := s.Database()
+		format := conditionFormatter.Load()
+		diag = make([]Diagnostic, len(conds))
+		for i, c := range conds {
+			d := Diagnostic{Level: c.Level, Message: c.Err.Error()}
+			if format != nil {
+				d.Code, d.Message = (*format)(c.Err, db)
+			}
+			diag[i] = d
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if total == 0 && len(s.diag) == 0 && s.diagCount == 0 {
+		return
+	}
+	s.diag = diag
+	s.diagCount = total
+	s.setDiagnosticVarsLocked(total, 0)
+}
+
+func (s *Session) setDiagnosticVarsLocked(warnings, errors int) {
+	if s.systemVars == nil {
+		s.systemVars = make(map[string]interface{})
+	}
+	s.systemVars["WARNING_COUNT"] = int64(warnings)
+	s.systemVars["ERROR_COUNT"] = int64(errors)
+}
+
+// WarningCount is the number of conditions of the last statement
+// (MySQL's warning_count, errors included).
+func (s *Session) WarningCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.diagCount
+}
+
+// Diagnostics returns the last statement's conditions.
+func (s *Session) Diagnostics() []Diagnostic {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]Diagnostic(nil), s.diag...)
+}
+
+// readsDiagnostics reports statements that leave the conditions in place:
+// SHOW WARNINGS / ERRORS and their COUNT(*) forms.
+func readsDiagnostics(stmt query.Statement) bool {
+	if s, ok := stmt.(*query.ShowInfoStmt); ok {
+		switch s.Kind {
+		case "WARNINGS", "ERRORS", "COUNT WARNINGS", "COUNT ERRORS":
+			return true
+		}
+	}
+	return false
+}
+
+// showDiagnostics answers SHOW WARNINGS / SHOW ERRORS [LIMIT] and SHOW
+// COUNT(*) WARNINGS / ERRORS from the session's conditions.
+func showDiagnostics(sess *Session, stmt *query.ShowInfoStmt) *Rows {
+	var diag []Diagnostic
+	var count int
+	if sess != nil {
+		sess.mu.Lock()
+		diag = append([]Diagnostic(nil), sess.diag...)
+		count = sess.diagCount
+		sess.mu.Unlock()
+	}
+	errorsOnly := stmt.Kind == "ERRORS" || stmt.Kind == "COUNT ERRORS"
+	if errorsOnly {
+		var only []Diagnostic
+		for _, d := range diag {
+			if d.Level == "Error" {
+				only = append(only, d)
+			}
+		}
+		diag, count = only, len(only)
+	}
+	switch stmt.Kind {
+	case "COUNT WARNINGS":
+		return NewRows([]string{"@@session.warning_count"}, [][]interface{}{{int64(count)}})
+	case "COUNT ERRORS":
+		return NewRows([]string{"@@session.error_count"}, [][]interface{}{{int64(count)}})
+	}
+	if stmt.Offset > 0 {
+		if stmt.Offset >= len(diag) {
+			diag = nil
+		} else {
+			diag = diag[stmt.Offset:]
+		}
+	}
+	if stmt.Limited && stmt.Limit < len(diag) {
+		diag = diag[:stmt.Limit]
+	}
+	rows := make([][]interface{}, len(diag))
+	for i, d := range diag {
+		rows[i] = []interface{}{d.Level, int64(d.Code), d.Message}
+	}
+	return NewRows([]string{"Level", "Code", "Message"}, rows)
+}

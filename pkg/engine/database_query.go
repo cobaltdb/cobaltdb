@@ -505,6 +505,14 @@ func (db *DB) Exec(ctx context.Context, sql string, args ...interface{}) (result
 	}
 
 	sess := sessionFrom(runCtx)
+	// The statement's warnings and notes (diagnostics.go), kept per
+	// session.
+	collectWarnings := noWarnings
+	if sess != nil {
+		var releaseWarnings func()
+		collectWarnings, releaseWarnings = catalog.BindWarnings()
+		defer releaseWarnings()
+	}
 	var after func(context.Context) error
 	if sess != nil {
 		var done bool
@@ -542,6 +550,9 @@ func (db *DB) Exec(ctx context.Context, sql string, args ...interface{}) (result
 	}
 	if sess != nil && err == nil {
 		sess.recordResult(stmt, result)
+		if !readsDiagnostics(stmt) {
+			sess.recordConditions(collectWarnings())
+		}
 	}
 	return result, err
 }
@@ -585,6 +596,12 @@ func (db *DB) Query(ctx context.Context, sql string, args ...interface{}) (rows 
 		}()
 	}
 
+	collectWarnings := noWarnings
+	if sessionFrom(runCtx) != nil {
+		var releaseWarnings func()
+		collectWarnings, releaseWarnings = catalog.BindWarnings()
+		defer releaseWarnings()
+	}
 	if sess := sessionFrom(runCtx); sess != nil {
 		// The after step only concerns SET, which is not a query (callers
 		// fall back to Exec, which runs the prologue again).
@@ -612,6 +629,9 @@ func (db *DB) Query(ctx context.Context, sql string, args ...interface{}) (rows 
 			}
 			if n, limited := sess.sqlSelectLimit(); limited && !statementHasLimit(stmt) && len(rows.rows) > n {
 				rows.rows = rows.rows[:n] // sql_select_limit, as if LIMIT n were written
+			}
+			if !readsDiagnostics(stmt) {
+				sess.recordConditions(collectWarnings())
 			}
 		}
 	}

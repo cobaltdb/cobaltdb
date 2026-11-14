@@ -8,6 +8,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Statements report MySQL's warnings and notes. SHOW WARNINGS / SHOW ERRORS
+  [LIMIT], SHOW COUNT(*) WARNINGS|ERRORS (a parse error before),
+  @@warning_count / @@error_count, the warning count of OK and EOF packets
+  and the UPDATE info ("Warnings: n") hold the last statement's conditions,
+  with MySQL's codes and texts. The conditions reported are:
+  - division by zero read as NULL (1365);
+  - strings read as numbers (1292);
+  - rows INSERT IGNORE skipped (1062, and the CHECK/FOREIGN KEY errors);
+  - values a non-strict write stored as the nearest one (1264, 1265, 1048);
+  - DROP TABLE/VIEW/PROCEDURE/TRIGGER IF EXISTS of a missing object and
+    CREATE TABLE IF NOT EXISTS of an existing one (notes 1051, 1305, 1360,
+    1050);
+  - the error of a failed statement.
+
+  SHOW WARNINGS was always empty.
 - MySQL's partition selection, `t PARTITION (p1, p2)`, works in SELECT
   (FROM and joined tables), UPDATE, DELETE (single- and multi-table) and
   INSERT/REPLACE, also in stored procedure bodies: the statement reads or

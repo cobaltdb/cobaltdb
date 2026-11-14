@@ -753,10 +753,13 @@ func (c *Catalog) DropTable(stmt *query.DropTableStmt) (err error) {
 			err = c.dropTriggersOnLocked(stmt.Table)
 		}
 	}()
-	if !stmt.IfExists {
-		if _, exists := c.tables[stmt.Table]; !exists {
-			if _, fexists := c.foreignTables[stmt.Table]; !fexists {
+	if _, exists := c.tables[stmt.Table]; !exists {
+		if _, fexists := c.foreignTables[stmt.Table]; !fexists {
+			if !stmt.IfExists {
 				return ErrTableNotFound
+			}
+			if !strings.HasPrefix(stmt.Table, "__tmp") {
+				noteNote(fmt.Errorf("Unknown table '%s'", stmt.Table)) //nolint:staticcheck // MySQL's note 1051
 			}
 		}
 	}

@@ -3090,7 +3090,7 @@ func (t *TableDef) partitionForValue(v interface{}) (string, error) {
 		if v != nil {
 			f, ok := toFloat64(v)
 			if !ok {
-				f, _ = toFloat64(arithmeticOperand(v))
+				f, _ = toFloat64(quietArithmeticOperand(v))
 			}
 			n = int64(f)
 		}

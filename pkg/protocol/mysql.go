@@ -1623,7 +1623,7 @@ func (c *MySQLClient) handleQuery(sql string) error {
 		lastInsertID = uint64(id)
 	}
 
-	return c.sendOKPacketInfo(rowsAffected, lastInsertID, updateInfo(result))
+	return c.sendOKPacketInfo(rowsAffected, lastInsertID, c.updateInfo(result))
 }
 
 const (
@@ -2168,10 +2168,8 @@ func (c *MySQLClient) statusFlags() uint16 {
 }
 
 func (c *MySQLClient) sendEOFPacketWithStatus(seq byte, status uint16) error {
-	pkt := []byte{
-		0xfe,       // EOF marker
-		0x00, 0x00, // warnings
-	}
+	pkt := []byte{0xfe} // EOF marker
+	pkt = appendUint16LE(pkt, c.warningCount())
 	pkt = appendUint16LE(pkt, status)
 	return c.writePacket(pkt, seq)
 }
@@ -2325,11 +2323,11 @@ func (c *MySQLClient) sendOKPacketInfo(affectedRows, lastInsertID uint64, info s
 }
 
 // updateInfo is the OK packet info of an UPDATE result.
-func updateInfo(result engine.Result) string {
+func (c *MySQLClient) updateInfo(result engine.Result) string {
 	if !result.IsUpdate() {
 		return ""
 	}
-	return fmt.Sprintf("Rows matched: %d  Changed: %d  Warnings: 0", result.RowsAffected, result.ChangedRows())
+	return fmt.Sprintf("Rows matched: %d  Changed: %d  Warnings: %d", result.RowsAffected, result.ChangedRows(), c.warningCount())
 }
 
 func (c *MySQLClient) buildOKPacket(affectedRows, lastInsertID uint64) []byte {
@@ -2338,8 +2336,21 @@ func (c *MySQLClient) buildOKPacket(affectedRows, lastInsertID uint64) []byte {
 	pkt = appendLenEncInt(pkt, affectedRows)
 	pkt = appendLenEncInt(pkt, lastInsertID)
 	pkt = appendUint16LE(pkt, c.statusFlags())
-	pkt = append(pkt, 0x00, 0x00) // warnings
+	pkt = appendUint16LE(pkt, c.warningCount())
 	return pkt
+}
+
+// warningCount is the last statement's condition count for OK and EOF
+// packets (MySQL's warning_count, at most 65535).
+func (c *MySQLClient) warningCount() uint16 {
+	if c.session == nil {
+		return 0
+	}
+	n := c.session.WarningCount()
+	if n > 0xffff {
+		n = 0xffff
+	}
+	return uint16(n)
 }
 
 // sendErrorPacket sends an error packet
@@ -2928,7 +2939,7 @@ func (c *MySQLClient) handleStmtExecute(data []byte) error {
 		lastInsertID = uint64(id)
 	}
 
-	return c.sendOKPacketInfo(rowsAffected, lastInsertID, updateInfo(result))
+	return c.sendOKPacketInfo(rowsAffected, lastInsertID, c.updateInfo(result))
 }
 
 func (c *MySQLClient) handleStmtSendLongData(data []byte) error {

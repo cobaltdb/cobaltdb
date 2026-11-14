@@ -82,9 +82,10 @@ func clockLocation() *time.Location {
 func lendClock() func() func() {
 	c, ok := currentClock()
 	strict, hasStrict := strictDivisions.Load(goroutineID())
+	warnings := lendWarnings()
 	return func() func() {
 		gid := goroutineID()
-		var release []func()
+		release := []func(){warnings()}
 		if ok {
 			if _, has := statementClocks.LoadOrStore(gid, c); !has {
 				release = append(release, func() { statementClocks.Delete(gid) })
@@ -130,6 +131,7 @@ func BindStrictDivision(strict bool) func() {
 // 1365 where the statement is strict.
 func divisionByZero() (interface{}, error) {
 	if v, ok := strictDivisions.Load(goroutineID()); ok && !v.(bool) {
+		noteWarning(errDivisionByZero)
 		return nil, nil
 	}
 	return nil, errDivisionByZero

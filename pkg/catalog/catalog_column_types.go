@@ -116,6 +116,12 @@ func enforceColumnTypes(table *TableDef, row []interface{}) error {
 			if lenient, _ := lenientWrite(); lenient {
 				if fixed, ok := lenientColumnValue(&table.Columns[i], row[i]); ok {
 					row[i] = fixed
+					if strings.Contains(err.Error(), "too long") {
+						// Cut in a non-strict write: MySQL's 1265.
+						noteWarning(fmt.Errorf("Data truncated for column '%s'", col.Name)) //nolint:staticcheck // MySQL's message
+					} else {
+						noteWarning(fmt.Errorf("column '%s': %w", col.Name, err))
+					}
 					continue
 				}
 			}

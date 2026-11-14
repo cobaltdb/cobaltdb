@@ -211,6 +211,7 @@ func (c *Catalog) checkUniqueConstraintsSnapshot(tree btree.TreeStore, table *Ta
 				}
 				if len(existingRow) > i && columnValuesEqual(&table.Columns[i], rowValues[i], existingRow[i]) {
 					if stmt.ConflictAction == query.ConflictIgnore {
+						noteWarning(duplicateColumnError(table.Name, col.Name, rowValues[i]))
 						return true, nil
 					}
 					return false, duplicateColumnError(table.Name, col.Name, rowValues[i])
@@ -246,6 +247,7 @@ func (c *Catalog) checkUniqueConstraintsSnapshot(tree btree.TreeStore, table *Ta
 		}
 		if duplicateKey != nil {
 			if stmt.ConflictAction == query.ConflictIgnore {
+				noteWarning(duplicateColumnError(table.Name, col.Name, rowValues[i]))
 				return true, nil
 			} else if stmt.ConflictAction == query.ConflictReplace {
 				var deletedIndexEntries []deletedIndexEntry
@@ -360,6 +362,7 @@ func (c *Catalog) buildBufferedInsertIndexesSnapshot(table *TableDef, stmt *quer
 			netState := c.indexKeyPendingState(idx.name, indexKey)
 			if (err == nil && netState != -1) || netState == 1 {
 				if stmt.ConflictAction == query.ConflictIgnore {
+					noteWarning(duplicateIndexRowError(table, idx.def, idx.name, indexKey, rowValues))
 					return nil, true, nil
 				}
 				return nil, false, duplicateIndexRowError(table, idx.def, idx.name, indexKey, rowValues)
@@ -610,6 +613,7 @@ func ignoresViolations(stmt *query.InsertStmt) bool {
 // ignorableViolation is err, or nil under INSERT IGNORE.
 func ignorableViolation(stmt *query.InsertStmt, err error) error {
 	if ignoresViolations(stmt) {
+		noteWarning(err)
 		return nil
 	}
 	return err
@@ -888,6 +892,7 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 		}
 		if c.keyInPendingWrites(rowTreeName, key, len(table.Columns)) {
 			if stmt.ConflictAction == query.ConflictIgnore {
+				noteWarning(duplicatePrimaryKeyError(table.Name, key))
 				continue
 			}
 			insertErr = duplicatePrimaryKeyError(table.Name, key)
@@ -1335,6 +1340,7 @@ func (c *Catalog) resolvePKConflict(tree btree.TreeStore, table *TableDef, stmt 
 					continue
 				}
 				if stmt.ConflictAction == query.ConflictIgnore {
+					noteWarning(duplicatePrimaryKeyError(table.Name, key))
 					return true, nil
 				}
 				return false, duplicatePrimaryKeyError(table.Name, key)
@@ -1421,6 +1427,7 @@ func (c *Catalog) resolvePKConflict(tree btree.TreeStore, table *TableDef, stmt 
 	}
 
 	if stmt.ConflictAction == query.ConflictIgnore {
+		noteWarning(duplicatePrimaryKeyError(table.Name, key))
 		return true, nil // Skip this row
 	} else if stmt.ConflictAction == query.ConflictReplace {
 		var deletedIndexEntries []deletedIndexEntry
@@ -1740,7 +1747,12 @@ func (c *Catalog) checkConstraintsForInsert(table *TableDef, tree btree.TreeStor
 	// this point, so the additional check is a no-op.
 	if ignoresViolations(stmt) {
 		// INSERT IGNORE skips a row failing CHECK or FOREIGN KEY.
-		if c.checkInsertConstraints(table, rowValues, nil) != nil || c.checkForeignKeyConstraints(table, rowValues, ts) != nil {
+		err := c.checkInsertConstraints(table, rowValues, nil)
+		if err == nil {
+			err = c.checkForeignKeyConstraints(table, rowValues, ts)
+		}
+		if err != nil {
+			noteWarning(err)
 			return nil, true
 		}
 	}
@@ -2122,6 +2134,7 @@ func (c *Catalog) prepareInsertRow(
 			// largest value is a duplicate even for REPLACE, as in MySQL.
 			if old, err := tree.Get([]byte(key)); err == nil && old != nil && storedRowIsLive(old, len(table.Columns)) {
 				if stmt.ConflictAction == query.ConflictIgnore {
+					noteWarning(duplicatePrimaryKeyError(table.Name, key))
 					return nil, "", 0, true, nil
 				}
 				return nil, "", 0, false, duplicatePrimaryKeyError(table.Name, key)
@@ -2278,6 +2291,7 @@ func (c *Catalog) applyInsertRowBuffered(
 	}
 	if c.keyInPendingWrites(treeName, key, len(table.Columns)) {
 		if stmt.ConflictAction == query.ConflictIgnore {
+			noteWarning(duplicatePrimaryKeyError(table.Name, key))
 			return nil, true, nil
 		}
 		return nil, false, duplicatePrimaryKeyError(table.Name, key)
@@ -2697,6 +2711,7 @@ func (c *Catalog) buildBufferedInsertIndexes(table *TableDef, stmt *query.Insert
 			netState := c.indexKeyPendingState(idxName, indexKey)
 			if (err == nil && netState != -1) || netState == 1 {
 				if stmt.ConflictAction == query.ConflictIgnore {
+					noteWarning(duplicateIndexRowError(table, idxDef, idxName, indexKey, rowValues))
 					return nil, true, nil
 				}
 				return nil, false, duplicateIndexRowError(table, idxDef, idxName, indexKey, rowValues)
@@ -2795,6 +2810,7 @@ func (c *Catalog) checkUniqueConstraints(tree btree.TreeStore, table *TableDef, 
 
 		if duplicateKey != nil {
 			if stmt.ConflictAction == query.ConflictIgnore {
+				noteWarning(duplicateColumnError(table.Name, col.Name, rowValues[i]))
 				return true, nil
 			} else if stmt.ConflictAction == query.ConflictReplace {
 				var deletedIndexEntries []deletedIndexEntry

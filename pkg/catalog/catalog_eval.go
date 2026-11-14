@@ -2486,7 +2486,8 @@ func applyCast(val interface{}, targetType string) (interface{}, error) {
 				return int64(f), nil
 			}
 			// MySQL/SQLite parse the leading numeric run: CAST('12abc') = 12,
-			// CAST('abc') = 0 (no leading digits).
+			// CAST('abc') = 0 (no leading digits). MySQL warns (1292).
+			noteWarning(errTruncatedValue("INTEGER", s))
 			if prefix := leadingNumericPrefix(s); prefix != "" {
 				if f, err := strconv.ParseFloat(prefix, 64); err == nil {
 					return int64(f), nil
@@ -2510,6 +2511,7 @@ func applyCast(val interface{}, targetType string) (interface{}, error) {
 				return f, nil
 			}
 			// Leading numeric run (MySQL/SQLite): CAST('1.5xyz' AS REAL) = 1.5.
+			noteWarning(errTruncatedValue("DOUBLE", s))
 			if prefix := leadingNumericPrefix(s); prefix != "" {
 				if f, err := strconv.ParseFloat(prefix, 64); err == nil {
 					return f, nil

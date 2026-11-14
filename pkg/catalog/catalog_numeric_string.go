@@ -21,6 +21,16 @@ var numericPrefixRe = regexp.MustCompile(`^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)
 // arithmeticOperand returns v, or for a string that is not a number its
 // leading number (0 when there is none).
 func arithmeticOperand(v interface{}) interface{} {
+	return numericOperand(v, true)
+}
+
+// quietArithmeticOperand is arithmeticOperand without the warning, for
+// lookups and checks that are not the statement's own conversion.
+func quietArithmeticOperand(v interface{}) interface{} {
+	return numericOperand(v, false)
+}
+
+func numericOperand(v interface{}, warn bool) interface{} {
 	if _, ok := toFloat64(v); ok {
 		return v
 	}
@@ -47,6 +57,10 @@ func arithmeticOperand(v interface{}) interface{} {
 	}
 	s = strings.TrimLeft(s, " \t\n\r")
 	prefix := numericPrefixRe.FindString(s)
+	if _, isJSON := v.(query.JSONText); warn && !isJSON && len(strings.TrimRight(s[len(prefix):], " \t\n\r")) > 0 {
+		// MySQL's 1292 for a string that is not wholly a number.
+		noteWarning(errTruncatedValue("DOUBLE", s))
+	}
 	if prefix == "" {
 		return int64(0)
 	}

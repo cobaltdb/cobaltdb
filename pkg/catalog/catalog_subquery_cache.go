@@ -254,7 +254,7 @@ func inValueKeys(v interface{}) []string {
 		// A non-numeric string equals a number as its leading number
 		// (predicateCompare): 'abc' is found by 0.
 		if _, isNum := toFloat64(v); !isNum {
-			if n, ok := toFloat64(arithmeticOperand(v)); ok {
+			if n, ok := toFloat64(quietArithmeticOperand(v)); ok {
 				if n == 0 {
 					n = 0 // -0
 				}

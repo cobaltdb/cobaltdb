@@ -24,6 +24,7 @@ func (db *DB) executeCreateTable(ctx context.Context, stmt *query.CreateTableStm
 	}
 	if stmt.IfNotExists {
 		if _, err := db.catalog.GetTable(stmt.Table); err == nil {
+			catalog.NoteNote(&tableExistsError{name: stmt.Table}) // MySQL's note 1050
 			return Result{RowsAffected: 0}, nil
 		}
 	}
@@ -132,6 +133,7 @@ func (db *DB) executeCreateTable(ctx context.Context, stmt *query.CreateTableStm
 // foreign keys.
 func (db *DB) executeCreateTableLike(ctx context.Context, stmt *query.CreateTableStmt) (Result, error) {
 	if _, err := db.catalog.GetTable(stmt.Table); err == nil && stmt.IfNotExists {
+		catalog.NoteNote(&tableExistsError{name: stmt.Table})
 		return Result{}, nil
 	}
 	schema, err := db.TableSchemaWithoutForeignKeys(stmt.LikeTable)
@@ -218,6 +220,7 @@ func (db *DB) executeCreateTableAsSelect(ctx context.Context, stmt *query.Create
 	// the pre-existing table — silent data duplication.
 	if stmt.IfNotExists {
 		if _, err := db.catalog.GetTable(stmt.Table); err == nil {
+			catalog.NoteNote(&tableExistsError{name: stmt.Table}) // MySQL's note 1050
 			return Result{RowsAffected: 0}, nil
 		}
 	}
@@ -1056,6 +1059,9 @@ func (db *DB) executeDropView(ctx context.Context, stmt *query.DropViewStmt) (Re
 	if len(missing) > 0 && !stmt.IfExists {
 		return Result{}, fmt.Errorf("Unknown table '%s'", strings.Join(missing, ",")) //nolint:staticcheck // MySQL's message (1051)
 	}
+	for _, n := range missing {
+		catalog.NoteNote(fmt.Errorf("Unknown table '%s'", n)) //nolint:staticcheck // MySQL's note 1051
+	}
 	for _, n := range names {
 		if err := db.catalog.DropView(n); err != nil && !stmt.IfExists {
 			return Result{}, err
@@ -1076,7 +1082,8 @@ func (db *DB) executeCreateTrigger(ctx context.Context, stmt *query.CreateTrigge
 func (db *DB) executeDropTrigger(ctx context.Context, stmt *query.DropTriggerStmt) (Result, error) {
 	if err := db.catalog.DropTrigger(stmt.Name); err != nil {
 		if stmt.IfExists && strings.HasSuffix(err.Error(), " not found") {
-			return Result{}, nil // DROP TRIGGER IF EXISTS of a missing trigger: a note in MySQL
+			catalog.NoteNote(err) // MySQL's note 1360
+			return Result{}, nil
 		}
 		return Result{}, err
 	}
@@ -1098,7 +1105,8 @@ func (db *DB) executeCreateProcedure(ctx context.Context, stmt *query.CreateProc
 func (db *DB) executeDropProcedure(ctx context.Context, stmt *query.DropProcedureStmt) (Result, error) {
 	if err := db.catalog.DropProcedure(catalog.RoutineKey(stmt.Name, stmt.IsFunction)); err != nil {
 		if stmt.IfExists {
-			return Result{}, nil // Silently succeed
+			catalog.NoteNote(err) // MySQL's note 1305
+			return Result{}, nil
 		}
 		return Result{}, err
 	}

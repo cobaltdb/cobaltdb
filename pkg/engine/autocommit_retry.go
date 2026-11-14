@@ -50,6 +50,7 @@ func (db *DB) executeAutocommitWithRetry(ctx context.Context, sqlText string, st
 			if werr := db.catalog.WaitRowLock(ctx, wait); werr != nil {
 				return Result{}, werr
 			}
+			catalog.ResetWarnings()
 			db.autocommitRetryMu.RLock()
 			result, err = db.execute(ctx, sqlText, stmt, args)
 			db.autocommitRetryMu.RUnlock()
@@ -58,6 +59,7 @@ func (db *DB) executeAutocommitWithRetry(ctx context.Context, sqlText string, st
 				return result, err
 			}
 			attempt++
+			catalog.ResetWarnings()
 			db.autocommitRetryMu.Lock()
 			result, err = db.execute(ctx, sqlText, stmt, args)
 			db.autocommitRetryMu.Unlock()
@@ -144,6 +146,7 @@ func (db *DB) withRowLocks(ctx context.Context, run func() error) error {
 			}
 			return werr
 		}
+		catalog.ResetWarnings()
 	}
 }
 

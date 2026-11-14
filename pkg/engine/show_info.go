@@ -138,8 +138,8 @@ func (db *DB) executeShowColumnsInfo(ctx context.Context, stmt *query.ShowColumn
 func (db *DB) executeShowInfoQuery(ctx context.Context, stmt *query.ShowInfoStmt, args []interface{}) (*Rows, error) {
 	var q showQuery
 	switch stmt.Kind {
-	case "WARNINGS", "ERRORS":
-		return &Rows{columns: []string{"Level", "Code", "Message"}}, nil
+	case "WARNINGS", "ERRORS", "COUNT WARNINGS", "COUNT ERRORS":
+		return showDiagnostics(sessionFrom(ctx), stmt), nil
 	case "PROCESSLIST":
 		// Connections belong to the protocol servers; the engine lists none.
 		return &Rows{columns: []string{"Id", "User", "Host", "db", "Command", "Time", "State", "Info"}}, nil

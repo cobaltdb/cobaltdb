@@ -92,6 +92,7 @@ func nullToImplicitDefault(table *TableDef, row []interface{}, i int) bool {
 		return false
 	}
 	row[i] = lenientImplicitDefault(&table.Columns[i])
+	noteWarning(fmt.Errorf("Column '%s' cannot be null", table.Columns[i].Name)) //nolint:staticcheck // MySQL's message (1048)
 	return true
 }
 
@@ -248,14 +249,21 @@ func lenientImpliedCheck(table *TableDef, row []interface{}, col ColumnDef) bool
 		return false
 	}
 	upper := strings.ToUpper(col.SQLType)
+	var repaired interface{}
 	switch {
 	case strings.HasPrefix(upper, "ENUM"):
-		row[i] = ""
+		repaired = ""
 	case strings.Contains(upper, "UNSIGNED"):
-		row[i] = int64(0)
+		repaired = int64(0)
 	default:
 		return false
 	}
+	if !valuesIdentical(row[i], repaired) {
+		// MySQL's 1265/1264; a row already holding the error value (an
+		// UPDATE of another column) is not reported again.
+		noteWarning(columnCheckError(col))
+	}
+	row[i] = repaired
 	return true
 }
 

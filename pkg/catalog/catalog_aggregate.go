@@ -857,7 +857,7 @@ func reduceBasicAggregateWithSeparator(funcName string, values []interface{}, gr
 			if v == nil {
 				continue
 			}
-			if _, ok := toFloat64(arithmeticOperand(v)); ok {
+			if _, ok := toFloat64(quietArithmeticOperand(v)); ok {
 				acc.add(v)
 				count++
 			}
@@ -2188,7 +2188,7 @@ func computeBitAggregate(values []interface{}, funcName string) interface{} {
 		if v == nil {
 			continue
 		}
-		f, ok := toFloat64(arithmeticOperand(v))
+		f, ok := toFloat64(quietArithmeticOperand(v))
 		if !ok {
 			continue
 		}

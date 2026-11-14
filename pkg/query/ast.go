@@ -2779,6 +2779,9 @@ type ShowInfoStmt struct {
 	Kind  string
 	Like  Expression
 	Where Expression
+	// Limit and Offset: SHOW WARNINGS|ERRORS LIMIT [offset,] n (Limited).
+	Limit, Offset int
+	Limited       bool
 }
 
 func (s *ShowInfoStmt) nodeType() string { return "ShowInfoStmt" }

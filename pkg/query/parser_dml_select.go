@@ -629,6 +629,17 @@ func (p *Parser) parseTableRef() (*TableRef, error) {
 	return ref, nil
 }
 
+// showLimitNumber reads a non-negative integer of SHOW ... LIMIT.
+func (p *Parser) showLimitNumber() (int, error) {
+	tok := p.current()
+	n, err := strconv.Atoi(tok.Literal)
+	if tok.Type != TokenNumber || err != nil || n < 0 {
+		return 0, fmt.Errorf("expected a number in LIMIT, got %s", tok.Literal)
+	}
+	p.advance()
+	return n, nil
+}
+
 // parsePartitionSelection parses MySQL's partition selection after a
 // table name, PARTITION (p1, p2), returning nil when there is none.
 func (p *Parser) parsePartitionSelection() ([]string, error) {
@@ -2404,6 +2415,24 @@ func (p *Parser) parseShow() (Statement, error) {
 	}
 
 	switch p.current().Type {
+	case TokenCount:
+		// SHOW COUNT(*) WARNINGS | ERRORS
+		p.advance()
+		if _, err := p.expect(TokenLParen); err != nil {
+			return nil, err
+		}
+		if _, err := p.expect(TokenStar); err != nil {
+			return nil, err
+		}
+		if _, err := p.expect(TokenRParen); err != nil {
+			return nil, err
+		}
+		kind := toUpperFast(p.current().Literal)
+		if kind != "WARNINGS" && kind != "ERRORS" {
+			return nil, fmt.Errorf("expected WARNINGS or ERRORS after SHOW COUNT(*)")
+		}
+		p.advance()
+		return &ShowInfoStmt{Kind: "COUNT " + kind}, nil
 	case TokenTables:
 		p.advance()
 		stmt := &ShowTablesStmt{Full: full}
@@ -2609,9 +2638,26 @@ func (p *Parser) parseShow() (Statement, error) {
 			return nil, fmt.Errorf("unsupported SHOW %s", varName)
 		}
 		stmt := &ShowInfoStmt{Kind: upperVar}
+		if (upperVar == "WARNINGS" || upperVar == "ERRORS") && p.current().Type == TokenLimit {
+			// SHOW WARNINGS LIMIT [offset,] n
+			p.advance()
+			first, err := p.showLimitNumber()
+			if err != nil {
+				return nil, err
+			}
+			stmt.Limit, stmt.Limited = first, true
+			if p.match(TokenComma) {
+				n, err := p.showLimitNumber()
+				if err != nil {
+					return nil, err
+				}
+				stmt.Offset, stmt.Limit = first, n
+			}
+			return stmt, nil
+		}
 		switch upperVar {
 		case "WARNINGS", "ERRORS", "PROCESSLIST", "MASTER STATUS", "REPLICA STATUS", "SLAVE STATUS", "BINARY LOGS", "PRIVILEGES", "PLUGINS", "BINLOG EVENTS":
-			// SHOW WARNINGS [LIMIT ...]: there are never any.
+			// The rest is not read.
 			for p.current().Type != TokenSemicolon && p.current().Type != TokenEOF {
 				p.advance()
 			}

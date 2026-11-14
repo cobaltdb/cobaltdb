@@ -139,6 +139,11 @@ func mysqlSQLState(code uint16) string {
 // mysqlErrorCode classifies an engine error by the MySQL error a client
 // expects for it.
 func init() {
+	// SHOW WARNINGS words conditions as MySQL errors.
+	engine.SetConditionFormatter(func(err error, database string) (int, string) {
+		code, msg := mysqlErrorText(err, database)
+		return int(code), msg
+	})
 	// Stored program handlers match errors by MySQL number and SQLSTATE.
 	engine.SetRoutineErrorMapper(func(err error) (int, string) {
 		code := mysqlErrorCode(err)
@@ -340,6 +345,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1701
 	case strings.HasPrefix(msg, "cannot drop table") && has("referenced by foreign key"):
 		return 3730
+	case strings.HasPrefix(msg, "truncated incorrect "):
+		return 1292 // ER_TRUNCATED_WRONG_VALUE: a string read as a number
 	case has("invalid integer value", "invalid real value", "incorrect integer value"):
 		return 1366
 	case strings.HasPrefix(msg, "invalid default value for '"):
@@ -402,8 +409,24 @@ func mysqlErrorCode(err error) uint16 {
 func (c *MySQLClient) sendEngineError(err error) error {
 	var sig *catalog.SignalError
 	if errors.As(err, &sig) {
+		c.recordError(sig.Errno, sig.Message)
 		return c.sendErrorPacketState(sig.Errno, sig.SQLState, sig.Message)
 	}
+	code, msg := mysqlErrorText(err, c.database)
+	c.recordError(code, msg)
+	return c.sendErrorPacket(code, msg)
+}
+
+// recordError keeps an error for SHOW WARNINGS / SHOW ERRORS.
+func (c *MySQLClient) recordError(code uint16, msg string) {
+	if c.session != nil {
+		c.session.RecordError(int(code), msg)
+	}
+}
+
+// mysqlErrorText is an engine error's MySQL code and message (database:
+// the connection's, for messages naming it).
+func mysqlErrorText(err error, database string) (uint16, string) {
 	code := mysqlErrorCode(err)
 	msg := sanitizeMySQLError(err)
 	switch code {
@@ -428,20 +451,20 @@ func (c *MySQLClient) sendEngineError(err error) error {
 		// referenced table; ORMs read them (Prisma's P2003 field).
 		var fkErr *catalog.ForeignKeyError
 		if errors.As(err, &fkErr) {
-			db := c.database
+			db := database
 			if db == "" {
 				db = catalog.DefaultSchemaName
 			}
 			msg = fkErr.MySQLMessage(db)
 		}
 	default:
-		db := c.database
+		db := database
 		if db == "" {
 			db = catalog.DefaultSchemaName
 		}
 		msg = mysqlStandardMessage(code, msg, db)
 	}
-	return c.sendErrorPacket(code, msg)
+	return code, msg
 }
 
 var (
