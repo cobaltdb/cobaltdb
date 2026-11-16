@@ -293,7 +293,7 @@ func evaluateJSONFunction(funcName string, args []interface{}) (interface{}, err
 			return nil, fmt.Errorf("JSON_PRETTY requires 1 argument")
 		}
 		if args[0] == nil {
-			return "", nil
+			return nil, nil // NULL, as MySQL returns
 		}
 		jsonData, ok := jsonArgString(args, 0)
 		if !ok {
@@ -306,7 +306,7 @@ func evaluateJSONFunction(funcName string, args []interface{}) (interface{}, err
 			return nil, fmt.Errorf("JSON_MINIFY requires 1 argument")
 		}
 		if args[0] == nil {
-			return "", nil
+			return nil, nil // NULL, as MySQL returns
 		}
 		jsonData, ok := jsonArgString(args, 0)
 		if !ok {

@@ -13179,7 +13179,7 @@ func TestEvaluateJSONFunction(t *testing.T) {
 			return ok && len(s) > 5 // Pretty printed JSON has more whitespace
 		}},
 		{"json_pretty_nil", "JSON_PRETTY", []interface{}{nil}, false, func(got interface{}) bool {
-			return got == ""
+			return got == nil // MySQL: JSON_PRETTY(NULL) is NULL
 		}},
 
 		// JSON_MINIFY tests
@@ -13188,7 +13188,7 @@ func TestEvaluateJSONFunction(t *testing.T) {
 			return ok && contains(s, `{"a":1}`)
 		}},
 		{"json_minify_nil", "JSON_MINIFY", []interface{}{nil}, false, func(got interface{}) bool {
-			return got == ""
+			return got == nil
 		}},
 
 		// JSON_MERGE tests

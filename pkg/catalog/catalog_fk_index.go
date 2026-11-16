@@ -1,6 +1,9 @@
 package catalog
 
-import "strings"
+import (
+	"sort"
+	"strings"
+)
 
 // ForeignKeyIndexNeed is a foreign key that no index or primary key leads
 // with, and the name MySQL would give the index it creates for it.
@@ -119,10 +122,13 @@ func (c *Catalog) IsImplicitIndexOf(idxName, table string) bool {
 	return ok && idx.Implicit && strings.EqualFold(idx.TableName, table)
 }
 
-// RedundantImplicitIndexes lists table's implicit foreign key indexes that
-// another index or the primary key now serves: MySQL drops such an index
-// when the user creates one that takes its place.
-func (c *Catalog) RedundantImplicitIndexes(table string) []string {
+// RedundantImplicitIndexes lists table's implicit foreign key indexes
+// whose columns the primary key, a UNIQUE column or another index starts
+// with, in name order: MySQL drops such a generated index when another key
+// covers it, whether or not a foreign key still needs it. keep is never
+// listed, and of two implicit indexes on the same columns only the first
+// is (dropping it leaves the other needed).
+func (c *Catalog) RedundantImplicitIndexes(table, keep string) []string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	t, ok := c.tables[table]
@@ -131,15 +137,53 @@ func (c *Catalog) RedundantImplicitIndexes(table string) []string {
 	}
 	var out []string
 	for name, idx := range c.indexes {
-		if !idx.Implicit || !strings.EqualFold(idx.TableName, t.Name) {
+		if !idx.Implicit || name == keep || !strings.EqualFold(idx.TableName, t.Name) {
 			continue
 		}
-		for _, fk := range t.ForeignKeys {
-			if columnsLead(idx.Columns, fk.Columns) && c.keyLeadsWithLocked(t, fk.Columns, name) {
-				out = append(out, name)
-				break
-			}
+		if c.keyLeadsWithLocked(t, idx.Columns, name) {
+			out = append(out, name)
 		}
 	}
+	sort.Strings(out)
+	if len(out) > 1 {
+		out = out[:1] // the rest are checked again once it is gone
+	}
 	return out
+}
+
+// NewForeignKeyIndexNeed is the index MySQL creates for the foreign key
+// ALTER TABLE ... ADD FOREIGN KEY just appended to table when only
+// implicit indexes serve its columns: InnoDB does not reuse a generated
+// index for a new constraint but generates one named after it, and the
+// older generated index, now covered, is dropped.
+func (c *Catalog) NewForeignKeyIndexNeed(table string) (ForeignKeyIndexNeed, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	t, ok := c.tables[table]
+	if !ok || t.Partition != nil || len(t.ForeignKeys) == 0 {
+		return ForeignKeyIndexNeed{}, false
+	}
+	fk := t.ForeignKeys[len(t.ForeignKeys)-1]
+	if len(fk.Columns) == 0 {
+		return ForeignKeyIndexNeed{}, false
+	}
+	name := fk.Name
+	if name == "" || fk.NameGenerated {
+		name = fk.Columns[0]
+	}
+	var implicit []string
+	for idxName, idx := range c.indexes {
+		if idx.Implicit && strings.EqualFold(idx.TableName, t.Name) {
+			if strings.EqualFold(idx.DisplayName(), name) && columnsLead(idx.Columns, fk.Columns) {
+				// The index it would generate exists: a second unnamed
+				// key on the column (Sequelize's sync alter) keeps it.
+				return ForeignKeyIndexNeed{}, false
+			}
+			implicit = append(implicit, idxName)
+		}
+	}
+	if len(implicit) == 0 || c.keyLeadsWithLocked(t, fk.Columns, implicit...) {
+		return ForeignKeyIndexNeed{}, false
+	}
+	return ForeignKeyIndexNeed{Name: name, Columns: append([]string(nil), fk.Columns...)}, true
 }

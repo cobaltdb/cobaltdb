@@ -3,6 +3,7 @@ package engine
 import (
 	"fmt"
 
+	"github.com/cobaltdb/cobaltdb/pkg/catalog"
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
@@ -16,25 +17,51 @@ import (
 func (db *DB) indexForeignKeys(table string) (bool, error) {
 	changed := false
 	for _, need := range db.catalog.ForeignKeysWithoutIndex(table) {
-		name, key, err := db.newIndex(table, need.Name, need.Columns)
-		if err != nil { // the name is a key of the table already
-			if name, key, err = db.newIndex(table, "", need.Columns); err != nil {
-				return changed, err
-			}
-		}
-		idx := &query.CreateIndexStmt{
-			Index:    name,
-			KeyName:  key,
-			Table:    table,
-			Columns:  need.Columns,
-			Implicit: true,
-		}
-		if err := db.catalog.CreateIndex(idx); err != nil {
-			return changed, fmt.Errorf("creating the index of foreign key %s: %w", need.Name, err)
+		if _, err := db.createImplicitIndex(table, need); err != nil {
+			return changed, err
 		}
 		changed = true
 	}
 	return changed, nil
+}
+
+// createImplicitIndex creates the index InnoDB generates for a foreign
+// key and returns its name.
+func (db *DB) createImplicitIndex(table string, need catalog.ForeignKeyIndexNeed) (string, error) {
+	name, key, err := db.newIndex(table, need.Name, need.Columns)
+	if err != nil { // the name is a key of the table already
+		if name, key, err = db.newIndex(table, "", need.Columns); err != nil {
+			return "", err
+		}
+	}
+	idx := &query.CreateIndexStmt{
+		Index:    name,
+		KeyName:  key,
+		Table:    table,
+		Columns:  need.Columns,
+		Implicit: true,
+	}
+	if err := db.catalog.CreateIndex(idx); err != nil {
+		return "", fmt.Errorf("creating the index of foreign key %s: %w", need.Name, err)
+	}
+	return name, nil
+}
+
+// indexAddedForeignKey indexes the foreign key ALTER TABLE ... ADD FOREIGN
+// KEY just added to table. As in InnoDB, a key that only implicit indexes
+// serve gets a generated index of its own (named after it), and the
+// generated indexes it covers are dropped: dropping a constraint and
+// adding it back under another name showed the old index name in SHOW
+// CREATE TABLE.
+func (db *DB) indexAddedForeignKey(table string) error {
+	if need, ok := db.catalog.NewForeignKeyIndexNeed(table); ok {
+		// A name taken by another key keeps the existing index.
+		if name, err := db.createImplicitIndex(table, need); err == nil {
+			return db.dropRedundantImplicitIndexes(table, name)
+		}
+	}
+	_, err := db.indexForeignKeys(table)
+	return err
 }
 
 // refuseForeignKeyIndexDrop refuses to drop an index a foreign key needs,
@@ -76,14 +103,19 @@ func (db *DB) createBoundUserIndex(idx *query.CreateIndexStmt) error {
 	} else if err := db.catalog.CreateIndex(idx); err != nil {
 		return err
 	}
-	return db.dropRedundantImplicitIndexes(idx.Table)
+	return db.dropRedundantImplicitIndexes(idx.Table, idx.Index)
 }
 
 // dropRedundantImplicitIndexes drops table's implicit foreign key indexes
-// another index now serves.
-func (db *DB) dropRedundantImplicitIndexes(table string) error {
-	for _, name := range db.catalog.RedundantImplicitIndexes(table) {
-		if err := db.catalog.DropIndex(name); err != nil {
+// another key now covers (never keep), one at a time: of two implicit
+// indexes on the same columns one stays.
+func (db *DB) dropRedundantImplicitIndexes(table, keep string) error {
+	for i := 0; i < 64; i++ {
+		names := db.catalog.RedundantImplicitIndexes(table, keep)
+		if len(names) == 0 {
+			return nil
+		}
+		if err := db.catalog.DropIndex(names[0]); err != nil {
 			return err
 		}
 	}

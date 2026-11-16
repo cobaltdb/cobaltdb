@@ -2658,8 +2658,12 @@ func (cat *Catalog) applyOuterQueryAggregates(stmt *query.SelectStmt, filteredRo
 		resultRows, resultGroups = havingRows, havingGroups
 	}
 
-	// Apply ORDER BY
+	// Apply ORDER BY (a case-insensitive derived column sorts folded)
 	if len(stmt.OrderBy) > 0 && len(resultRows) > 1 {
+		folds := make([]bool, len(stmt.OrderBy))
+		for k, ob := range stmt.OrderBy {
+			folds[k] = cat.exprFolds(ob.Expr, columns)
+		}
 		keys := make([][]interface{}, len(resultRows))
 		for i := range resultRows {
 			keys[i] = make([]interface{}, len(stmt.OrderBy))
@@ -2667,6 +2671,9 @@ func (cat *Catalog) applyOuterQueryAggregates(stmt *query.SelectStmt, filteredRo
 				v, err := groupExpr(ob.Expr, i)
 				if err != nil {
 					return nil, nil, err
+				}
+				if folds[k] {
+					v = foldValue(v)
 				}
 				keys[i][k] = v
 			}

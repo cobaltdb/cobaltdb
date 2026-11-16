@@ -127,6 +127,58 @@ func TestForeignKeyGetsIndex(t *testing.T) {
 	}
 }
 
+// InnoDB keeps a generated foreign key index after DROP FOREIGN KEY, but
+// drops it once another key covers it, and a new constraint gets its own
+// generated index instead of reusing one: after DROP FOREIGN KEY fk_post /
+// ADD CONSTRAINT fk_post2, SHOW CREATE TABLE showed KEY `fk_post` (MySQL:
+// `fk_post2`), and CREATE INDEX on the column kept the stale one beside
+// it. Names are MySQL 8.4's.
+func TestGeneratedForeignKeyIndexGivesWay(t *testing.T) {
+	db, err := Open(":memory:", DefaultOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	for _, q := range []string{
+		"CREATE TABLE p (id INT PRIMARY KEY)",
+		"CREATE TABLE c (id INT PRIMARY KEY, pid INT, CONSTRAINT fk_post FOREIGN KEY (pid) REFERENCES p (id))",
+		"ALTER TABLE c DROP FOREIGN KEY fk_post",
+		"ALTER TABLE c ADD CONSTRAINT fk_post2 FOREIGN KEY (pid) REFERENCES p (id)",
+		"CREATE TABLE c2 (id INT PRIMARY KEY, pid INT, CONSTRAINT f1 FOREIGN KEY (pid) REFERENCES p (id))",
+		"ALTER TABLE c2 ADD CONSTRAINT f2 FOREIGN KEY (pid) REFERENCES p (id)",
+		"CREATE TABLE d (id INT PRIMARY KEY, pid INT, CONSTRAINT g1 FOREIGN KEY (pid) REFERENCES p (id))",
+		"ALTER TABLE d DROP FOREIGN KEY g1",
+		"CREATE INDEX mine ON d (pid)",
+		"CREATE TABLE e (id INT PRIMARY KEY, pid INT, CONSTRAINT h1 FOREIGN KEY (pid) REFERENCES p (id))",
+		"ALTER TABLE e DROP FOREIGN KEY h1",
+		"ALTER TABLE e ADD FOREIGN KEY (pid) REFERENCES p (id)",
+		"CREATE TABLE k (id INT PRIMARY KEY, pid INT, KEY own (pid), CONSTRAINT k1 FOREIGN KEY (pid) REFERENCES p (id))",
+		"ALTER TABLE k ADD CONSTRAINT k2 FOREIGN KEY (pid) REFERENCES p (id)",
+		// A second unnamed key on the column keeps the index named after
+		// it (Sequelize's sync alter); a taken name falls back to the column's.
+		"CREATE TABLE u (id INT PRIMARY KEY, pid INT, FOREIGN KEY (pid) REFERENCES p (id))",
+		"ALTER TABLE u ADD FOREIGN KEY (pid) REFERENCES p (id) ON DELETE CASCADE",
+		"CREATE TABLE v (id INT PRIMARY KEY, pid INT, KEY taken (id), CONSTRAINT v1 FOREIGN KEY (pid) REFERENCES p (id))",
+		"ALTER TABLE v ADD CONSTRAINT taken FOREIGN KEY (pid) REFERENCES p (id)",
+	} {
+		mustExec(t, db, q)
+	}
+	for table, w := range map[string]string{"c": "fk_post2(pid)", "c2": "f2(pid)", "d": "mine(pid)", "e": "pid(pid)", "k": "own(pid)", "u": "pid(pid)", "v": "pid(pid) taken(id)"} {
+		var got []string
+		for _, idx := range db.catalog.GetTableIndexes(table) {
+			got = append(got, idx.DisplayName()+"("+strings.Join(idx.Columns, ",")+")")
+		}
+		sort.Strings(got)
+		if strings.Join(got, " ") != w {
+			t.Errorf("%s indexes: %v, want %q", table, got, w)
+		}
+	}
+	// The remaining index still guards the keys: it cannot be dropped.
+	if _, err := db.Exec(context.Background(), "DROP INDEX f2 ON c2"); err == nil {
+		t.Error("DROP INDEX of the only index two foreign keys use succeeded")
+	}
+}
+
 // A self-referencing or cyclic ON DELETE CASCADE reaches the row being
 // deleted and deletes it first; with an index on the key (every foreign
 // key has one now) the statement then failed with "failed to delete from

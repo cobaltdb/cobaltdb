@@ -722,7 +722,7 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 			if err := db.catalog.AlterTableAddForeignKeyConstraint(ctx, stmt); err != nil {
 				return Result{}, err
 			}
-			if _, err := db.indexForeignKeys(stmt.Table); err != nil {
+			if err := db.indexAddedForeignKey(stmt.Table); err != nil {
 				return Result{}, err
 			}
 			break

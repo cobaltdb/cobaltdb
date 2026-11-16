@@ -8,6 +8,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Generated foreign key indexes follow InnoDB's rules. An index the
+  engine created for a foreign key is dropped once another key covers it,
+  even after its constraint was dropped (`CREATE INDEX mine ON d (pid)`
+  after `DROP FOREIGN KEY g1` kept `g1` beside `mine`). `ALTER TABLE ...
+  ADD FOREIGN KEY` that only generated indexes serve gets an index named
+  after the new constraint, and the older generated index goes: dropping
+  `fk_post` and adding `fk_post2` left SHOW CREATE TABLE with
+  `KEY fk_post` (MySQL 8.4: `KEY fk_post2`), which schema diff tools
+  reported as drift. A second unnamed key on the same column (Sequelize's
+  `sync({ alter: true })`) keeps the existing index.
+- A grouped query over a derived table, a union or a materialized CTE
+  sorts case-insensitive columns folded: `ORDER BY name` put 'Zed' before
+  'bob'.
+- `GROUP_CONCAT(DISTINCT d)` writes DECIMAL values with their scale
+  (`0.10,9.99,100.00`, was `0.1,9.99,100`), as the non-DISTINCT form did.
+- `PI()` is a DOUBLE with 6 decimals in text results (`3.141593`, was
+  `3.141592653589793`), as in MySQL.
+- `JSON_PRETTY(NULL)` (and `JSON_MINIFY(NULL)`) is NULL; it returned an
+  empty string.
 - DECIMAL values with more significant digits than a float64 holds are
   exact. Before, they were stored as floats and silently changed:
   - `DECIMAL(30,10)` 12345678901234567890.0123456789 came back as

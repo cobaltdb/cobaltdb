@@ -983,7 +983,7 @@ func (c *Catalog) collectAggregateInput(ci selectColInfo, row []interface{}, col
 		}
 		// A DECIMAL is concatenated with its scale (0.000, as CONCAT
 		// writes it).
-		if len(ci.aggregateArgs) >= 1 && !ci.isDistinct {
+		if len(ci.aggregateArgs) >= 1 {
 			if v, ok := fallback(); ok {
 				return query.DecimalText(ci.aggregateArgs[0], v, &EvalContext{Catalog: c, Columns: columns}), true
 			} else {

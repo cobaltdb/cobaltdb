@@ -179,6 +179,9 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 				out = append(out, typ)
 			} else if typ, ok := fixedFloatAggregateType(e, lookup); ok {
 				out = append(out, typ)
+			} else if strings.EqualFold(e.Name, "PI") && len(e.Args) == 0 {
+				// PI() is a DOUBLE with 6 decimals: MySQL prints 3.141593.
+				out = append(out, "DOUBLE(53,6)")
 			} else if temporalExpr(expr, lookup) {
 				out = append(out, temporalDecl)
 			} else if scale, ok := decimalScale(expr, lookup); ok {

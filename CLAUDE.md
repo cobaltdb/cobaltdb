@@ -973,7 +973,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     'c' (`caseInsensitiveRegexp`, `pkg/query/ast.go`). ORDER BY
     of joins, grouped queries (`markGroupOrderByFolds`, through the grouped
     resolver, so ORDER BY 1 counts) and derived results
-    (`applyOuterQueryProjection`) folds a case-insensitive sort key
+    (`applyOuterQueryProjection`, and `applyOuterQueryAggregates` for grouped
+  ones) folds a case-insensitive sort key
     (`markOrderByFolds`; information_schema columns are utf8mb4_general_ci,
     as MySQL's are, and referencing one turns the collation checks on), and single-table DISTINCT/ORDER BY folds
     expression columns too (`markFoldingSelectColsExprs`). MIN/MAX of a case-insensitive argument compare folded and return
@@ -1432,8 +1433,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `IndexDef.Implicit`), and DROP INDEX of one a key needs fails with 1553
   (`Catalog.IndexNeededByForeignKey`). Statement-created indexes go
   through `DB.createUserIndex`, which replaces an implicit index of the
-  same name and drops implicit ones the new index makes redundant (as
-  MySQL does; CLI dumps write the implicit index as a CREATE INDEX).
+  same name and drops implicit ones another key covers, whether or not a
+  foreign key still uses them (`RedundantImplicitIndexes`, one at a time;
+  as MySQL does; CLI dumps write the implicit index as a CREATE INDEX).
+  ALTER TABLE ADD FOREIGN KEY served only by implicit indexes gets its own
+  one named after it and the covered ones go (`indexAddedForeignKey`,
+  `Catalog.NewForeignKeyIndexNeed`), as InnoDB never reuses a generated
+  index for a new constraint.
 - **Index selection** — equalities (and `IS NULL`, for indexes with
   `NullEntries`) on two or more leading columns of a composite index are
   served first, with the whole prefix (`compositePrefixIndex` /
