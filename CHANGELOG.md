@@ -8,6 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `SUBSTRING`, `LEFT` and `RIGHT` of a BLOB cut bytes; the value was read
+  as UTF-8 text, so non-UTF-8 bytes came back as U+FFFD
+  (`HEX(SUBSTRING(jpeg, 1, 2))` was `EFBFBDEFBFBD`, not `FFD8`).
+- `UNIX_TIMESTAMP` of a `DATETIME(n)`/`TIMESTAMP(n)` column is a DECIMAL
+  with n decimals (`1704067200.500`), as in MySQL; it was a double, which
+  prepared-statement results printed as `1.7040672005e+09`.
+- Warnings and strict conversion errors of multi-row INSERTs and LOAD DATA
+  name their row, as MySQL does (`Out of range value for column 't' at row
+  3`; every one said row 1, and LOAD DATA counts lines across its
+  batches); a DECIMAL column refusing text reports an "Incorrect decimal
+  value" (it said double); `ROW_COUNT()` after LOAD DATA is its affected
+  rows (it read -1).
 - `SET [SESSION] innodb_lock_wait_timeout = n` applies to the session's
   row lock waits (1205 after n seconds); it was accepted and ignored, so
   every wait lasted the server's 50 seconds.

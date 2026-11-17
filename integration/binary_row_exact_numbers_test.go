@@ -61,3 +61,23 @@ func TestNegateMinBigint(t *testing.T) {
 		t.Errorf("literals: %s", got)
 	}
 }
+
+// TestBlobSubstringKeepsBytes pins MySQL's SUBSTRING/LEFT/RIGHT of a BLOB:
+// they cut bytes. The value was read as UTF-8 text, so the non-UTF-8 bytes
+// of a JPEG header (FF D8) came back as U+FFFD (EF BF BD).
+func TestBlobSubstringKeepsBytes(t *testing.T) {
+	db, err := engine.Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	ctx := context.Background()
+	mustExec(t, db, ctx, "CREATE TABLE f (id INT PRIMARY KEY, bl BLOB)")
+	if _, err := db.Exec(ctx, "INSERT INTO f VALUES (1, ?)", []byte{0xff, 0xd8, 0xff, 0xe0}); err != nil {
+		t.Fatal(err)
+	}
+	q := "SELECT HEX(SUBSTRING(bl, 1, 2)), HEX(SUBSTR(bl, -1)), HEX(LEFT(bl, 3)), HEX(RIGHT(bl, 2)), HEX(RIGHT(bl, 9)), LENGTH(SUBSTRING(bl, 2)) FROM f"
+	if got, want := rowsToStr(t, db, ctx, q), "FFD8|E0|FFD8FF|FFE0|FFD8FFE0|3"; got != want {
+		t.Errorf("got %s, want %s", got, want)
+	}
+}

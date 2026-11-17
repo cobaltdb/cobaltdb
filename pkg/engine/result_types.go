@@ -763,6 +763,25 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 					return min(s+4, maxDecimalScale), scaleDecimal
 				}
 			}
+		case "UNIX_TIMESTAMP":
+			// UNIX_TIMESTAMP of a DATETIME(n)/TIMESTAMP(n) column is a
+			// DECIMAL with n decimals (1704067200.500); it was a double,
+			// which binary results printed as 1.7040672005e+09.
+			if len(e.Args) == 1 {
+				var typ string
+				switch a := e.Args[0].(type) {
+				case *query.Identifier:
+					typ = lookup("", a.Name)
+				case *query.QualifiedIdentifier:
+					typ = lookup(a.Table, a.Column)
+				}
+				if fsp := temporalFSP(typ); fsp > 0 {
+					return fsp, scaleDecimal
+				}
+				if typ != "" {
+					return 0, scaleInteger
+				}
+			}
 		case "INTDIV":
 			// a DIV b is an integer (AVG(a DIV b) is a DECIMAL of scale 4).
 			if len(e.Args) == 2 {
@@ -1633,4 +1652,24 @@ func (db *DB) declaredResultTypesForArgs(stmt *query.SelectStmt, columns []strin
 		}
 	}
 	return db.declaredResultTypesWith(stmt, columns, ctes)
+}
+
+// temporalFSP is the fractional-second precision of a DATETIME(n),
+// TIMESTAMP(n) or TIME(n) type (0 for others).
+func temporalFSP(typ string) int {
+	upper := strings.ToUpper(strings.TrimSpace(typ))
+	switch hintBase(upper) {
+	case "DATETIME", "TIMESTAMP", "TIME":
+	default:
+		return 0
+	}
+	open, end := strings.IndexByte(upper, '('), strings.IndexByte(upper, ')')
+	if open < 0 || end <= open {
+		return 0
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(upper[open+1 : end]))
+	if err != nil || n < 0 || n > 6 {
+		return 0
+	}
+	return n
 }

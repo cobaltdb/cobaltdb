@@ -129,10 +129,14 @@ func (db *DB) executeLoadData(ctx context.Context, s *query.LoadDataStmt) (Resul
 			columns = append(columns, sc.Column)
 		}
 	}
+	rowsSent := 0
 	insert := func(rows [][]query.Expression) (int64, error) {
 		if len(rows) == 0 {
 			return 0, nil
 		}
+		// Warnings name the file's row, not the batch's.
+		catalog.SetWarningRowOffset(rowsSent)
+		rowsSent += len(rows)
 		ins := &query.InsertStmt{Table: s.Table, Columns: columns, Values: rows, Partitions: s.Partitions}
 		switch {
 		case s.Replace:

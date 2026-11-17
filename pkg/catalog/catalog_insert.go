@@ -730,7 +730,9 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 	needsInsertedRows := len(stmt.Returning) > 0 || len(snap.triggers) > 0
 	compositePK := len(table.PrimaryKey) > 1
 
-	for _, valueRow := range valueRows {
+	defer setWarningRow(0)
+	for rowIdx, valueRow := range valueRows {
+		setWarningRow(rowIdx + 1)
 		autoIncValue = 0
 		if len(valueRow) != numInsertCols {
 			// Only `INSERT ... DEFAULT VALUES` may omit values. A short value
@@ -1907,7 +1909,9 @@ func (c *Catalog) insertLocked(ctx context.Context, stmt *query.InsertStmt, args
 
 	compositePK := len(table.PrimaryKey) > 1
 
-	for _, valueRow := range valueRows {
+	defer setWarningRow(0)
+	for rowIdx, valueRow := range valueRows {
+		setWarningRow(rowIdx + 1)
 		rowValues, key, autoIncValue, skipRow, rowErr := c.prepareInsertRow(
 			ctx, table, stmt, args, valueRow, numInsertCols,
 			insertColIndices, insertColumns, compositePK, ts, tree,

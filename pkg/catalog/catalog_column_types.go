@@ -123,6 +123,7 @@ func enforceColumnTypes(table *TableDef, row []interface{}) error {
 			v, err = declaredLimitsFor(col.SQLType).apply(v)
 		}
 		if err != nil {
+			err = decimalValueError(&col, err)
 			// A non-strict write stores the nearest value instead
 			// (catalog_sql_mode.go).
 			if lenient, _ := lenientWrite(); lenient {
@@ -136,6 +137,9 @@ func enforceColumnTypes(table *TableDef, row []interface{}) error {
 					}
 					continue
 				}
+			}
+			if suffix := rowSuffix(); suffix != "" && !strings.Contains(err.Error(), " at row ") {
+				return fmt.Errorf("column '%s': %w%s", col.Name, err, suffix)
 			}
 			return fmt.Errorf("column '%s': %w", col.Name, err)
 		}
@@ -693,4 +697,17 @@ func normalizeDatetimeText(text string, fsp int) string {
 		return t.Format("2006-01-02 15:04:05")
 	}
 	return t.Format("2006-01-02 15:04:05." + strings.Repeat("0", fsp))
+}
+
+// decimalValueError words a number a DECIMAL column refuses as MySQL
+// does ("Incorrect decimal value"); the REAL coercion says "real".
+func decimalValueError(col *ColumnDef, err error) error {
+	msg := err.Error()
+	if !strings.HasPrefix(msg, "invalid real value \"") {
+		return err
+	}
+	if d := declaredLimitsFor(col.SQLType); d == nil || !d.isDecimal {
+		return err
+	}
+	return fmt.Errorf("invalid decimal value %s", strings.TrimPrefix(msg, "invalid real value "))
 }

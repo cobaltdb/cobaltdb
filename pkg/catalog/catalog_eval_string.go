@@ -215,6 +215,34 @@ func runeSubstr(str string, start int, hasLen bool, length int) string {
 	return string(runes[startIdx:end])
 }
 
+// byteSubstr is runeSubstr over bytes (SUBSTRING of a BLOB).
+func byteSubstr(b []byte, start int, hasLen bool, length int) []byte {
+	if start == 0 {
+		return []byte{}
+	}
+	n := len(b)
+	startIdx := start - 1
+	if start < 0 {
+		startIdx = n + start
+		if startIdx < 0 {
+			return []byte{}
+		}
+	}
+	if startIdx >= n {
+		return []byte{}
+	}
+	end := n
+	if hasLen {
+		if length < 0 {
+			return []byte{}
+		}
+		if length < n-startIdx {
+			end = startIdx + length
+		}
+	}
+	return append([]byte(nil), b[startIdx:end]...)
+}
+
 func evalStringSubstr(evalArgs []interface{}) funcResult {
 	if len(evalArgs) < 2 {
 		return funcResult{nil, fmt.Errorf("SUBSTR requires at least 2 arguments")}
@@ -224,6 +252,17 @@ func evalStringSubstr(evalArgs []interface{}) funcResult {
 	}
 	if len(evalArgs) >= 3 && evalArgs[2] == nil {
 		return funcResult{nil, nil}
+	}
+	if b, ok := evalArgs[0].([]byte); ok {
+		// A binary string (BLOB) is cut by bytes: as text its non-UTF-8
+		// bytes became U+FFFD.
+		start, _ := toFloat64(arithmeticOperand(evalArgs[1]))
+		hasLen, length := false, 0.0
+		if len(evalArgs) >= 3 {
+			hasLen = true
+			length, _ = toFloat64(arithmeticOperand(evalArgs[2]))
+		}
+		return funcResult{byteSubstr(b, clampSigned(math.Round(start), len(b)), hasLen, clampSigned(math.Round(length), len(b))), nil}
 	}
 	str, _ := argString(evalArgs, 0)
 	start, _ := toFloat64(arithmeticOperand(evalArgs[1]))
@@ -784,6 +823,10 @@ func evalStringLeft(evalArgs []interface{}) funcResult {
 	if evalArgs[0] == nil || evalArgs[1] == nil {
 		return funcResult{nil, nil} // LEFT('hello', NULL) is NULL
 	}
+	if b, ok := evalArgs[0].([]byte); ok { // a BLOB: bytes
+		n, _ := toFloat64(arithmeticOperand(evalArgs[1]))
+		return funcResult{byteSubstr(b, 1, true, clampLength(n, len(b))), nil}
+	}
 	str := ValueToStringKey(evalArgs[0])
 	n, _ := toFloat64(arithmeticOperand(evalArgs[1]))
 	ni := clampLength(n, len(str))
@@ -805,6 +848,17 @@ func evalStringRight(evalArgs []interface{}) funcResult {
 	}
 	if evalArgs[0] == nil || evalArgs[1] == nil {
 		return funcResult{nil, nil} // RIGHT('hello', NULL) is NULL
+	}
+	if b, ok := evalArgs[0].([]byte); ok { // a BLOB: bytes
+		n, _ := toFloat64(arithmeticOperand(evalArgs[1]))
+		ni := clampLength(n, len(b))
+		if ni <= 0 {
+			return funcResult{[]byte{}, nil}
+		}
+		if ni >= len(b) {
+			return funcResult{append([]byte(nil), b...), nil}
+		}
+		return funcResult{byteSubstr(b, -ni, false, 0), nil}
 	}
 	str := ValueToStringKey(evalArgs[0])
 	n, _ := toFloat64(arithmeticOperand(evalArgs[1]))

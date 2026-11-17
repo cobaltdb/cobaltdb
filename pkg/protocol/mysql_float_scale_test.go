@@ -261,3 +261,35 @@ func TestPreparedResultTypes(t *testing.T) {
 		t.Errorf("big (NULL): type %d, want LONGLONG", defs[3].typ)
 	}
 }
+
+// TestUnixTimestampOfFractionalColumn pins MySQL's UNIX_TIMESTAMP of a
+// TIMESTAMP(3) column: a DECIMAL with 3 decimals (1704067200.500), where it
+// was a double that binary results printed as 1.7040672005e+09.
+func TestUnixTimestampOfFractionalColumn(t *testing.T) {
+	edb, err := engine.Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer edb.Close()
+	client := &MySQLClient{}
+	for _, s := range []string{
+		"CREATE TABLE s (id INT PRIMARY KEY, ts TIMESTAMP(3) NULL, d DATETIME)",
+		"INSERT INTO s VALUES (1, '2024-01-01 00:00:00.5', '2024-01-01 00:00:00')",
+	} {
+		if _, err := edb.Exec(t.Context(), s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := edb.Query(t.Context(), "SELECT UNIX_TIMESTAMP(ts), UNIX_TIMESTAMP(d) FROM s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	defs := client.buildBinaryColumnDefinitions(rows.Columns(), rows.ColumnTypeHints())
+	if defs[0].typ != MySQLTypeNewDecimal || defs[0].decimals != 3 {
+		t.Errorf("UNIX_TIMESTAMP(ts): type %d decimals %d, want NEWDECIMAL 3", defs[0].typ, defs[0].decimals)
+	}
+	if defs[1].typ == MySQLTypeDouble {
+		t.Errorf("UNIX_TIMESTAMP(d): DOUBLE, want an integer type")
+	}
+}

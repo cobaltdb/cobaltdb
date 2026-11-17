@@ -352,7 +352,7 @@ func mysqlErrorCode(err error) uint16 {
 		return 3730
 	case strings.HasPrefix(msg, "truncated incorrect "):
 		return 1292 // ER_TRUNCATED_WRONG_VALUE: a string read as a number
-	case has("invalid integer value", "invalid real value", "incorrect integer value"):
+	case has("invalid integer value", "invalid real value", "invalid decimal value", "incorrect integer value"):
 		return 1366
 	case strings.HasPrefix(msg, "invalid default value for '"):
 		return 1067
@@ -618,8 +618,11 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 	case 1366:
 		if m := invalidNumberValue.FindStringSubmatch(msg); m != nil {
 			kind := "integer"
-			if m[2] == "real" {
+			switch m[2] {
+			case "real":
 				kind = "double"
+			case "decimal":
+				kind = "decimal"
 			}
 			return "Incorrect " + kind + " value: '" + strings.ReplaceAll(m[3], `\"`, `"`) + "' for column '" + m[1] + "' at row " + errorRow(msg)
 		}
@@ -629,11 +632,7 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 		}
 	case 1264:
 		if m := columnNamed.FindStringSubmatch(msg); m != nil {
-			row := "1"
-			if i := strings.LastIndex(msg, " at row "); i >= 0 {
-				row = strings.TrimSpace(msg[i+len(" at row "):])
-			}
-			return "Out of range value for column '" + m[1] + "' at row " + row
+			return "Out of range value for column '" + m[1] + "' at row " + errorRow(msg)
 		}
 	case 1265:
 		if i := strings.Index(msg, "Data truncated for column '"); i > 0 && strings.HasPrefix(msg, "column '") {
@@ -713,7 +712,7 @@ var tempTablePrefix = regexp.MustCompile(`__tmp\d+__`)
 // incorrectTemporalValue is the engine's text of a DATE/DATETIME value a
 // column refused: "column 'd': incorrect date value: '2024-02-30'".
 // invalidNumberValue matches enforceColumnTypes' "column 'c': invalid integer value \"x\"".
-var invalidNumberValue = regexp.MustCompile(`column '([^']+)': invalid (integer|real) value "(.*)"(?: at row \d+)?$`)
+var invalidNumberValue = regexp.MustCompile(`column '([^']+)': invalid (integer|real|decimal) value "(.*)"(?: at row \d+)?$`)
 
 var incorrectTemporalValue = regexp.MustCompile(`column '([^']+)': incorrect (date|datetime|time) value: '(.*)'(?: at row \d+)?$`)
 
@@ -721,8 +720,13 @@ var incorrectTemporalValue = regexp.MustCompile(`column '([^']+)': incorrect (da
 // MODIFY's conversions), else 1.
 func errorRow(msg string) string {
 	if i := strings.LastIndex(msg, " at row "); i >= 0 {
-		if n := strings.TrimSpace(msg[i+len(" at row "):]); n != "" && strings.Trim(n, "0123456789") == "" {
-			return n
+		n := msg[i+len(" at row "):]
+		end := 0
+		for end < len(n) && n[end] >= '0' && n[end] <= '9' {
+			end++
+		}
+		if end > 0 {
+			return n[:end] // LOAD DATA appends "(around line n)"
 		}
 	}
 	return "1"

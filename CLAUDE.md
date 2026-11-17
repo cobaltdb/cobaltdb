@@ -631,7 +631,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
 - **Warnings (diagnostics area)** — catalog code records conditions on
   the statement's goroutine (`noteWarning`/`noteNote`,
   `catalog_warnings.go`; lent to parallel workers with the clock, reset
-  before a statement restarts, `catalog.ResetWarnings`); `DB.Exec`/`Query`
+  before a statement restarts, `catalog.ResetWarnings`; multi-row
+  INSERTs set the row warnings and strict conversion errors name,
+  `setWarningRow`, LOAD DATA its batch offset, `SetWarningRowOffset`);
+  `DB.Exec`/`Query`
   bind a collector for session statements and store the conditions in the
   session (`pkg/engine/diagnostics.go`), except for SHOW WARNINGS/ERRORS/
   COUNT, which read them. The protocol records errors

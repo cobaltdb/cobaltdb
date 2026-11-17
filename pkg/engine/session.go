@@ -484,7 +484,7 @@ func (s *Session) recordResult(stmt query.Statement, r Result) {
 		s.systemVars = make(map[string]interface{})
 	}
 	switch stmt.(type) {
-	case *query.InsertStmt, *query.UpdateStmt, *query.DeleteStmt:
+	case *query.InsertStmt, *query.UpdateStmt, *query.DeleteStmt, *query.LoadDataStmt:
 		s.systemVars["ROW_COUNT"] = r.RowsAffected
 		if s.changedRows {
 			s.systemVars["ROW_COUNT"] = r.ChangedRows()

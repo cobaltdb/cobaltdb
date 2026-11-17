@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 )
 
@@ -29,11 +30,18 @@ type warningSink struct {
 	mu    sync.Mutex
 	conds []Condition
 	count int
+	// row is the 1-based row of a multi-row INSERT being written (0:
+	// none), offset the rows a LOAD DATA wrote in earlier batches: MySQL
+	// names the row in a warning ("... at row 3"); every one said row 1.
+	row, offset int
 }
 
 func (s *warningSink) add(level string, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.row > 0 && err != nil && rowNamedCondition(err.Error()) {
+		err = fmt.Errorf("%w at row %d", err, s.offset+s.row)
+	}
 	s.count++
 	if len(s.conds) < maxConditions {
 		s.conds = append(s.conds, Condition{Level: level, Err: err})
@@ -117,4 +125,60 @@ func ResetWarnings() {
 		s.conds, s.count = nil, 0
 		s.mu.Unlock()
 	}
+}
+
+// setWarningRow sets the INSERT row warnings name (0 after the rows).
+func setWarningRow(n int) {
+	if v, ok := warningSinks.Load(goroutineID()); ok {
+		sink := v.(*warningSink)
+		sink.mu.Lock()
+		sink.row = n
+		sink.mu.Unlock()
+	}
+}
+
+// SetWarningRowOffset makes the statement's warnings count rows from n+1
+// on (LOAD DATA inserts its rows in batches).
+func SetWarningRowOffset(n int) {
+	if v, ok := warningSinks.Load(goroutineID()); ok {
+		sink := v.(*warningSink)
+		sink.mu.Lock()
+		sink.offset = n
+		sink.mu.Unlock()
+	}
+}
+
+// rowSuffix is " at row n" for the row a multi-row INSERT is writing,
+// or "" outside one: a strict conversion error names its row too.
+func rowSuffix() string {
+	v, ok := warningSinks.Load(goroutineID())
+	if !ok {
+		return ""
+	}
+	sink := v.(*warningSink)
+	sink.mu.Lock()
+	defer sink.mu.Unlock()
+	if sink.row <= 1 && sink.offset == 0 {
+		return "" // row 1: the message's default
+	}
+	if sink.row == 0 {
+		return ""
+	}
+	return fmt.Sprintf(" at row %d", sink.offset+sink.row)
+}
+
+// rowNamedCondition reports a condition MySQL words with its row: value
+// conversions (1264, 1265, 1292, 1366, 1406), not 1048 or 1062.
+func rowNamedCondition(msg string) bool {
+	if strings.Contains(msg, " at row ") {
+		return false
+	}
+	m := strings.ToLower(msg)
+	for _, k := range []string{"out of range", "invalid integer value", "invalid real value", "invalid decimal value",
+		"incorrect date", "incorrect time", "incorrect datetime", "data truncated", "data too long", "too long"} {
+		if strings.Contains(m, k) {
+			return true
+		}
+	}
+	return false
 }
