@@ -1197,11 +1197,48 @@ func (e *IntervalExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		}
 		return IntervalValue{Unit: unit, Months: months, Micros: micros}, nil
 	}
+	if unit == "SECOND" {
+		// INTERVAL 1.5 SECOND keeps its fraction (MySQL adds 1.5 s).
+		if micros, ok := fractionalSeconds(v); ok {
+			return IntervalValue{N: micros, Unit: "MICROSECOND"}, nil
+		}
+	}
+	if f, isFloat := v.(float64); isFloat {
+		// A fractional number of other units rounds half away from
+		// zero, as in MySQL (INTERVAL 1.5 DAY is 2 days); a string is
+		// read up to its fraction ('2.7' DAY is 2 days).
+		v = math.Round(f)
+	}
 	n, ok := intervalMagnitude(v)
 	if !ok {
 		return nil, fmt.Errorf("INTERVAL value must be numeric, got %T", v)
 	}
 	return IntervalValue{N: n, Unit: unit}, nil
+}
+
+// fractionalSeconds is v as microseconds when it is a number or numeric
+// string with a fraction.
+func fractionalSeconds(v interface{}) (int64, bool) {
+	var f float64
+	switch x := v.(type) {
+	case float64:
+		f = x
+	case string:
+		t := strings.TrimSpace(x)
+		if !strings.Contains(t, ".") {
+			return 0, false
+		}
+		var err error
+		if f, err = strconv.ParseFloat(t, 64); err != nil {
+			return 0, false
+		}
+	default:
+		return 0, false
+	}
+	if f == math.Trunc(f) || math.IsInf(f, 0) || math.IsNaN(f) || math.Abs(f) > 1e12 {
+		return 0, false
+	}
+	return int64(math.Round(f * 1e6)), true
 }
 
 // intervalMagnitude coerces an evaluated INTERVAL value to an int64 count.

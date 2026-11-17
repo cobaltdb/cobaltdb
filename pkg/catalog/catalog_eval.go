@@ -446,7 +446,13 @@ func formatIntervalResult(res time.Time, s string, iv query.IntervalValue) strin
 	if dot := strings.LastIndexByte(s, '.'); dot > 10 && allDigitsString(s[dot+1:]) {
 		frac = len(s) - dot - 1
 	}
-	if strings.Contains(iv.Unit, "MICROSECOND") {
+	if frac > 0 && strings.Contains(iv.Unit, "MICROSECOND") {
+		frac = 6 // DATETIME(3) + INTERVAL 1 MICROSECOND is DATETIME(6)
+	}
+	if frac == 0 && res.Nanosecond() != 0 {
+		// A result with microseconds shows six digits, one without
+		// none (MySQL: '2024-01-01' + INTERVAL 1000000 MICROSECOND is
+		// '2024-01-01 00:00:01', + INTERVAL 1.5 SECOND '... 00:00:01.500000').
 		frac = 6
 	}
 	if frac > 6 {

@@ -429,7 +429,13 @@ var mysqlCompatHandlers = map[string]functionHandler{
 		if !mysqlIntervalUnits[unit] {
 			return nil, fmt.Errorf("TIMESTAMPADD: unknown unit %s", unit)
 		}
-		return dateAddDays(1)([]interface{}{args[2], query.IntervalValue{N: int64(n), Unit: unit}})
+		// The amount rounds, or keeps a fraction of seconds, as INTERVAL
+		// does (TIMESTAMPADD(SECOND, 1.5, d) adds 1.5 s).
+		iv, err := (&query.IntervalExpr{Value: &query.NumberLiteral{Value: n}, Unit: unit}).Evaluate(nil)
+		if err != nil || iv == nil {
+			return nil, err
+		}
+		return dateAddDays(1)([]interface{}{args[2], iv})
 	},
 
 	"UNIX_TIMESTAMP": func(args []interface{}) (interface{}, error) {
@@ -477,9 +483,38 @@ var mysqlCompatHandlers = map[string]functionHandler{
 		}
 		// In the session's time zone (UTC unless SET time_zone), like
 		// UNIX_TIMESTAMP, so the two round-trip.
-		t := time.Unix(int64(secs), 0).In(clockLocation())
+		// A fraction is kept with the argument's decimals (a string's:
+		// six), as MySQL does: FROM_UNIXTIME(1718445600.5) ends in .5.
+		decimals := 0
+		switch a := args[0].(type) {
+		case string:
+			if strings.Contains(a, ".") {
+				decimals = 6
+			}
+		case float64:
+			if a != math.Trunc(a) {
+				text := strconv.FormatFloat(a, 'f', -1, 64)
+				decimals = len(text) - strings.IndexByte(text, '.') - 1
+			}
+		case query.Decimal: // more digits than a float64 holds
+			if text := ValueToStringKey(a); strings.Contains(text, ".") {
+				decimals = len(text) - strings.IndexByte(text, '.') - 1
+			}
+		}
+		if decimals > 6 {
+			decimals = 6
+		}
+		whole := math.Floor(secs)
+		micros := int64(math.Round((secs - whole) * 1e6))
+		if decimals == 0 {
+			micros = 0
+		}
+		t := time.Unix(int64(whole), micros*1000).In(clockLocation())
 		if len(args) >= 2 && args[1] != nil {
 			return applyMySQLDateFormat(ValueToStringKey(args[1]), t), nil
+		}
+		if decimals > 0 {
+			return t.Format("2006-01-02 15:04:05." + strings.Repeat("0", decimals)), nil
 		}
 		return t.Format("2006-01-02 15:04:05"), nil
 	},

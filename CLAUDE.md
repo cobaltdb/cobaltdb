@@ -1043,7 +1043,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     and `\_` in string literals as two characters, as MySQL does, so
     `LIKE '%\%%'` and ORM-escaped bound patterns match a literal % or _.
   - **MySQL builtins that need the parser:** `a DIV b` is parsed as
-    `INTDIV(a, b)` (a zero divisor errors, like `/`). `parseFlexibleTime` (every date function's parser) reads an integer as a
+    `INTDIV(a, b)` (a zero divisor errors, like `/`). INTERVAL amounts
+    (`IntervalExpr.Evaluate`) round half away from zero, except strings
+    (truncated) and fractional SECONDs (kept, as MICROSECONDs); a
+    date-time result of a fraction-less value shows six fractional digits
+    only when it has microseconds (`formatIntervalResult`). `parseFlexibleTime` (every date function's parser) reads an integer as a
     MySQL date number (`mysqlDateNumber`, number_to_datetime's ranges: 101
     is 2000-01-01, 1/0/100 are no date) and never as Unix seconds, except
     with SQLite's 'unixepoch' modifier (`parseModifiedTimeValue`); year-only

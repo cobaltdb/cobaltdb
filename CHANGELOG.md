@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Fractional INTERVAL amounts follow MySQL: `INTERVAL 1.5 DAY` (and HOUR,
+  MONTH, ...) rounds to 2 (it was truncated to 1), `INTERVAL 1.5 SECOND` and
+  `TIMESTAMPADD(SECOND, 1.5, d)` add 1.5 seconds, a date-time result shows
+  `.ffffff` only when it has microseconds (`'2024-01-01' + INTERVAL 1000000
+  MICROSECOND` is `2024-01-01 00:00:01`), and FROM_UNIXTIME keeps the
+  argument's fraction (`FROM_UNIXTIME(1718445600.5)` ends in `.5`).
 - Result metadata follows MySQL for integers and predicates: comparisons,
   LIKE, IN and EXISTS results are LONGLONG (they were TINYINT(1), which
   Connector/J returns as Boolean where MySQL gives Long), BOOLEAN and
