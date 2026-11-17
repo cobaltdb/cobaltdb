@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- An INSERT into a table without a primary key or AUTO_INCREMENT column
+  reports insert id 0 and leaves LAST_INSERT_ID() unchanged, as MySQL
+  does; the hidden row number keying its rows was reported, so writing a
+  log row after an AUTO_INCREMENT insert changed LAST_INSERT_ID().
 - String function results (CONCAT, CONCAT_WS, UPPER/LOWER, TRIM, LEFT/RIGHT,
   LPAD/RPAD, SUBSTRING, REPLACE, IFNULL/COALESCE of strings) are typed
   VARCHAR(n) with MySQL's maximum length (`CONCAT(v, c)` of VARCHAR(10)

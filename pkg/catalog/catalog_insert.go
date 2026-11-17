@@ -997,7 +997,7 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 		c.vacuumMu.Unlock()
 	}
 
-	return firstAutoInc, rowsAffected, nil
+	return reportedInsertID(table, firstAutoInc), rowsAffected, nil
 }
 
 // zeroPadding is a lookup table for common zero-padding lengths (0-20).
@@ -2022,7 +2022,24 @@ func (c *Catalog) insertLocked(ctx context.Context, stmt *query.InsertStmt, args
 		return rollbackInsertErr(err)
 	}
 
-	return firstAutoInc, rowsAffected, nil
+	return reportedInsertID(table, firstAutoInc), rowsAffected, nil
+}
+
+// reportedInsertID is the insert id an INSERT reports: a keyless table's
+// rows are keyed by a hidden row number, which is no AUTO_INCREMENT value
+// (MySQL reports 0 and keeps LAST_INSERT_ID()); it was reported, so
+// LAST_INSERT_ID() after a write to a log table lost the id of the row
+// inserted before it.
+func reportedInsertID(table *TableDef, id int64) int64 {
+	if len(table.PrimaryKey) > 0 {
+		return id
+	}
+	for i := range table.Columns {
+		if table.Columns[i].AutoIncrement || table.Columns[i].PrimaryKey {
+			return id
+		}
+	}
+	return 0
 }
 
 // prepareInsertRow is the per-row pre-flight for insertLocked. It performs
