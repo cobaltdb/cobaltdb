@@ -63,3 +63,32 @@ func TestDecimalBranchOfStringResult(t *testing.T) {
 		}
 	}
 }
+
+// TestTriggerRowDecimalScale pins MySQL 8.4's text of NEW/OLD DECIMAL
+// columns in trigger bodies: CONCAT('net=', NEW.net) is 'net=100.00' and
+// OLD.net - NEW.net keeps the scale; the values were substituted as plain
+// numbers ('net=100').
+func TestTriggerRowDecimalScale(t *testing.T) {
+	db, err := engine.Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	ctx := context.Background()
+	for _, q := range []string{
+		"CREATE TABLE o (id INT PRIMARY KEY, net DECIMAL(10,2), vat DECIMAL(10,2), note VARCHAR(40))",
+		"CREATE TABLE log (id INT AUTO_INCREMENT PRIMARY KEY, msg VARCHAR(100))",
+		"CREATE TRIGGER o_bi BEFORE INSERT ON o FOR EACH ROW BEGIN SET NEW.vat = ROUND(NEW.net * 0.18, 2); SET NEW.note = CONCAT('net=', NEW.net, ' vat=', NEW.vat); END",
+		"CREATE TRIGGER o_au AFTER UPDATE ON o FOR EACH ROW INSERT INTO log (msg) VALUES (CONCAT(OLD.net, '->', NEW.net, ' diff=', NEW.net - OLD.net))",
+		"INSERT INTO o (id, net) VALUES (1, 100), (2, 0.1)",
+		"UPDATE o SET net = net * 1.1 WHERE id = 1",
+	} {
+		mustExec(t, db, ctx, q)
+	}
+	if got, want := rowsToStr(t, db, ctx, "SELECT note FROM o ORDER BY id"), "net=100.00 vat=18.00;net=0.10 vat=0.02"; got != want {
+		t.Errorf("notes = %s, want %s", got, want)
+	}
+	if got, want := rowsToStr(t, db, ctx, "SELECT msg FROM log"), "100.00->110.00 diff=10.00"; got != want {
+		t.Errorf("log = %s, want %s", got, want)
+	}
+}

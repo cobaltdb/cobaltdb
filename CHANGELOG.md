@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `NEW.col` / `OLD.col` of a DECIMAL column in a trigger body keep the
+  column's scale (`CONCAT('net=', NEW.net)` is `net=100.00`, was
+  `net=100`).
 - A stored program variable declared `DECIMAL(p,s)` keeps its scale in the
   statements it is used in (`DECLARE x DECIMAL(6,3) DEFAULT 1.5` reads
   `1.500`, `price * x` has scale s + 2), as in MySQL; `SHOW CREATE EVENT`

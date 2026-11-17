@@ -266,3 +266,24 @@ func ValueToStringKey(v interface{}) string {
 		return fmt.Sprintf("%v", val)
 	}
 }
+
+// columnValueLiteral is valueToLiteral for a value of col: a DECIMAL(p,s)
+// value is written with its scale, so NEW.price in a trigger body keeps
+// it (CONCAT('net=', NEW.net) is 'net=100.00', as in MySQL).
+func columnValueLiteral(col *ColumnDef, v interface{}) query.Expression {
+	if col != nil && col.SQLType != "" {
+		if d := declaredLimitsFor(col.SQLType); d != nil && d.isDecimal {
+			if f, ok := v.(float64); ok {
+				if text, ok := query.FormatDecimalText(strconv.FormatFloat(f, 'f', -1, 64), d.scale); ok {
+					return &query.NumberLiteral{Value: f, Raw: text}
+				}
+			}
+			if n, ok := v.(int64); ok {
+				if text, ok := query.FormatDecimalText(strconv.FormatInt(n, 10), d.scale); ok {
+					return &query.NumberLiteral{Value: float64(n), Raw: text}
+				}
+			}
+		}
+	}
+	return valueToLiteral(v)
+}

@@ -2828,13 +2828,13 @@ func (c *Catalog) resolveTriggerExpr(expr query.Expression, newRow []interface{}
 		if tbl == "NEW" && newRow != nil {
 			for i, col := range columns {
 				if strings.EqualFold(col.Name, e.Column) && i < len(newRow) {
-					return valueToLiteral(newRow[i])
+					return columnValueLiteral(&columns[i], newRow[i])
 				}
 			}
 		} else if tbl == "OLD" && oldRow != nil {
 			for i, col := range columns {
 				if strings.EqualFold(col.Name, e.Column) && i < len(oldRow) {
-					return valueToLiteral(oldRow[i])
+					return columnValueLiteral(&columns[i], oldRow[i])
 				}
 			}
 		}
