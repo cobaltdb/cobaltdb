@@ -2933,6 +2933,9 @@ func evaluateMatchExprLocked(c *Catalog, row []interface{}, columns []ColumnDef,
 	if len(texts) == 0 {
 		return false, nil
 	}
+	if stats := c.fullTextStatsFor(expr, pattern); stats != nil {
+		return fullTextRelevance(texts, pattern, expr.Mode, stats), nil
+	}
 	return fullTextMatches(texts, pattern, expr.Mode), nil
 }
 

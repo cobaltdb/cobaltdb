@@ -2195,7 +2195,12 @@ column text on every query (`evaluateMatchExprLocked` calling
 `fullTextMatches`, `catalog_fulltext_match.go`: InnoDB's rules - whole
 folded words of letters, digits and '_', min token size 3, default
 stopwords, natural language mode = any word, BOOLEAN MODE operators
-+ - ~ < > * "phrase" (group); true/false, no relevance score). The inverted index built by `CREATE FULLTEXT INDEX`
++ - ~ < > * "phrase" (group)); MATCH's value is InnoDB's relevance when a
+FULLTEXT index covers its columns: `prepareFullTextStats` (start of
+`selectLockedInternal`, under the lock) counts rows and per-term rows with
+a nested SELECT and keeps them in the statement's subquery cache
+(`subqueryCache.fts`, keyed by columns + search + mode), which
+`fullTextRelevance` reads per row; without them MATCH is true/false. The inverted index built by `CREATE FULLTEXT INDEX`
 is **not maintained on INSERT/UPDATE/DELETE**, so it is not used to filter or
 accelerate matching — it must not gate results (doing so previously produced
 false negatives for any term added after index creation). Consequence: FTS is

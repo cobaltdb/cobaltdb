@@ -39,6 +39,7 @@ type subqueryCache struct {
 	inLists map[*query.InExpr]*inListSet
 	adhoc   map[string]*adhocProbe            // statement indexes (catalog_adhoc_index.go)
 	exists  map[*query.SelectStmt]*existsPlan // EXISTS semi-joins (catalog_exists_semijoin.go)
+	fts     map[string]*ftsStats              // MATCH relevance statistics (catalog_fulltext_match.go)
 	// readOnly: the call is a SELECT, which writes no tree.
 	readOnly bool
 	// limited: the SELECT has a LIMIT and no grouping or aggregate, so it

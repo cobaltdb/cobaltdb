@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `MATCH ... AGAINST` returns InnoDB's relevance when a FULLTEXT index
+  covers its columns (it was true/false), so `ORDER BY MATCH(...)
+  AGAINST(...) DESC` ranks results and `SELECT MATCH(...)` prints MySQL's
+  values (`0.22764469683170319`): each search term's count in the row
+  times IDF squared, IDF = log10(rows / rows holding the term), summed in
+  single precision. A term every row holds still matches.
 - An expression choosing between a DATE and a DATETIME/TIMESTAMP column
   (`COALESCE(d, dt)`, `IFNULL`, `IF`, `CASE`, `GREATEST`/`LEAST`, and
   `MIN`/`MAX` of one) is a DATETIME, as in MySQL: its DATE values read

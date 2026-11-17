@@ -1,9 +1,12 @@
 package catalog
 
 import (
+	"math"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
 // MATCH ... AGAINST follows InnoDB's full-text rules: documents and
@@ -14,8 +17,12 @@ import (
 // search word. BOOLEAN MODE reads MySQL's operators: +word (required),
 // -word (excluded), ~ < > (optional), word* (prefix), "a phrase" (adjacent
 // words) and (groups); a required word that is not indexed matches no row,
-// and a search of excluded words only matches none. Relevance is not
-// computed: the value is true when the row matches.
+// and a search of excluded words only matches none. MATCH's value is
+// InnoDB's relevance when the statement's FULLTEXT index is known
+// (prepareFullTextStats): the sum over the search terms of the term's
+// count in the row times IDF squared, IDF = log10(rows / rows holding the
+// term) (log10(1.0001) when every row holds it), in single precision;
+// else true when the row matches.
 
 // ftsMinTokenSize is innodb_ft_min_token_size's default.
 const ftsMinTokenSize = 3
@@ -268,4 +275,273 @@ func fullTextMatches(texts []string, search, mode string) bool {
 	}
 	m, _ := ftsMatchTerms(terms, d)
 	return m
+}
+
+// ftsStats are the document counts relevance needs: rows (documents) of
+// the table and, per search term, how many rows hold it.
+type ftsStats struct {
+	docs int
+	df   map[string]int // term key (ftsTermKey) -> rows holding it
+}
+
+// ftsStatsKey identifies a MATCH by its columns, search and mode (the
+// statement's expressions are copied by rewrites, so not by node).
+func ftsStatsKey(expr *query.MatchExpr, pattern string) string {
+	var b strings.Builder
+	for _, c := range expr.Columns {
+		b.WriteString(strings.ToLower(exprToSQL(c)))
+		b.WriteByte(',')
+	}
+	b.WriteString("|" + strings.ToUpper(expr.Mode) + "|" + pattern)
+	return b.String()
+}
+
+// ftsTermKey names a term in ftsStats.df.
+func ftsTermKey(t *ftsTerm) string {
+	switch {
+	case t.phrase != nil:
+		return "\"" + strings.Join(t.phrase, " ")
+	case t.prefix:
+		return t.word + "*"
+	}
+	return t.word
+}
+
+// ftsSearchTerms lists the terms that count toward relevance: every
+// indexed word of a natural language search; a boolean search's terms
+// that are not excluded (groups flattened).
+func ftsSearchTerms(pattern, mode string) []ftsTerm {
+	if !strings.HasPrefix(strings.ToUpper(mode), "BOOLEAN") {
+		var out []ftsTerm
+		for _, w := range ftsWords(pattern) {
+			if ftsIndexed(w) {
+				out = append(out, ftsTerm{word: w})
+			}
+		}
+		return out
+	}
+	var out []ftsTerm
+	var walk func(ts []ftsTerm)
+	walk = func(ts []ftsTerm) {
+		for _, t := range ts {
+			switch {
+			case t.op == '-':
+			case t.group != nil:
+				walk(t.group)
+			case t.phrase != nil || t.prefix || ftsIndexed(t.word):
+				out = append(out, t)
+			}
+		}
+	}
+	walk(parseFTSBoolean(pattern))
+	return out
+}
+
+// ftsCount is how often term t occurs in document d.
+func ftsCount(t *ftsTerm, d *ftsDocument) int {
+	n := 0
+	for _, col := range d.columns {
+		switch {
+		case t.phrase != nil:
+			if len(t.phrase) == 0 {
+				continue
+			}
+			for i := 0; i+len(t.phrase) <= len(col); i++ {
+				match := true
+				for j, w := range t.phrase {
+					if col[i+j] != w {
+						match = false
+						break
+					}
+				}
+				if match {
+					n++
+				}
+			}
+		case t.prefix:
+			for _, w := range col {
+				if strings.HasPrefix(w, t.word) {
+					n++
+				}
+			}
+		default:
+			for _, w := range col {
+				if w == t.word {
+					n++
+				}
+			}
+		}
+	}
+	return n
+}
+
+// fullTextRelevance is MATCH's value for a row: 0 when it does not match,
+// else InnoDB's relevance (never 0 for a match).
+func fullTextRelevance(texts []string, pattern, mode string, stats *ftsStats) float64 {
+	if !fullTextMatches(texts, pattern, mode) {
+		return 0
+	}
+	d := newFTSDocument(texts)
+	// InnoDB adds each term's rank in single precision (fts_rank_t).
+	var rank float32
+	for _, t := range ftsSearchTerms(pattern, mode) {
+		tf := ftsCount(&t, d)
+		if tf == 0 {
+			continue
+		}
+		n := stats.df[ftsTermKey(&t)]
+		idf := math.Log10(1.0001)
+		if n > 0 && n < stats.docs {
+			idf = math.Log10(float64(stats.docs) / float64(n))
+		}
+		rank += float32(float64(tf) * idf * idf)
+	}
+	if rank == 0 {
+		rank = float32(math.Log10(1.0001) * math.Log10(1.0001))
+	}
+	return float64(rank)
+}
+
+// fullTextStatsFor is the statement's statistics for expr, or nil.
+func (c *Catalog) fullTextStatsFor(expr *query.MatchExpr, pattern string) *ftsStats {
+	v, ok := c.subqueryCaches.Load(goroutineID())
+	if !ok {
+		return nil
+	}
+	sc := v.(*subqueryCache)
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	return sc.fts[ftsStatsKey(expr, pattern)]
+}
+
+// prepareFullTextStats counts, for each MATCH of stmt (its own clauses,
+// not subqueries) whose columns a FULLTEXT index covers, the table's rows
+// and the rows holding each search term, and keeps them in the statement's
+// cache for fullTextStatsFor. The rows are read by a SELECT of the
+// columns, so a transaction sees its own writes.
+func (c *Catalog) prepareFullTextStats(stmt *query.SelectStmt, args []interface{}) {
+	v, ok := c.subqueryCaches.Load(goroutineID())
+	if !ok {
+		return
+	}
+	sc := v.(*subqueryCache)
+	var found []*query.MatchExpr
+	var find func(e query.Expression, depth int)
+	find = func(e query.Expression, depth int) {
+		if e == nil || depth > 32 {
+			return
+		}
+		switch x := e.(type) {
+		case *query.MatchExpr:
+			found = append(found, x)
+		case *query.AliasExpr:
+			find(x.Expr, depth+1)
+		case *query.BinaryExpr:
+			find(x.Left, depth+1)
+			find(x.Right, depth+1)
+		case *query.UnaryExpr:
+			find(x.Expr, depth+1)
+		case *query.FunctionCall:
+			for _, a := range x.Args {
+				find(a, depth+1)
+			}
+		case *query.CaseExpr:
+			find(x.Expr, depth+1)
+			for _, w := range x.Whens {
+				find(w.Condition, depth+1)
+				find(w.Result, depth+1)
+			}
+			find(x.Else, depth+1)
+		}
+	}
+	for _, col := range stmt.Columns {
+		find(col, 0)
+	}
+	find(stmt.Where, 0)
+	find(stmt.Having, 0)
+	for _, ob := range stmt.OrderBy {
+		if ob != nil {
+			find(ob.Expr, 0)
+		}
+	}
+	for _, m := range found {
+		pv, err := evaluateExpression(c, nil, nil, m.Pattern, args)
+		if err != nil || pv == nil {
+			continue
+		}
+		pattern := ValueToStringKey(pv)
+		key := ftsStatsKey(m, pattern)
+		sc.mu.Lock()
+		_, done := sc.fts[key]
+		sc.mu.Unlock()
+		if done {
+			continue
+		}
+		table, cols := c.fullTextIndexTable(m)
+		if table == "" {
+			continue
+		}
+		exprs := make([]query.Expression, len(cols))
+		for i, col := range cols {
+			exprs[i] = &query.Identifier{Name: col}
+		}
+		_, rows, err := c.selectLocked(&query.SelectStmt{Columns: exprs, From: &query.TableRef{Name: table}}, nil)
+		if err != nil {
+			continue
+		}
+		terms := ftsSearchTerms(pattern, m.Mode)
+		stats := &ftsStats{docs: len(rows), df: make(map[string]int, len(terms))}
+		for _, row := range rows {
+			texts := make([]string, 0, len(row))
+			for _, val := range row {
+				if val != nil {
+					texts = append(texts, ValueToStringKey(val))
+				}
+			}
+			d := newFTSDocument(texts)
+			for i := range terms {
+				if ftsCount(&terms[i], d) > 0 {
+					stats.df[ftsTermKey(&terms[i])]++
+				}
+			}
+		}
+		sc.mu.Lock()
+		if sc.fts == nil {
+			sc.fts = make(map[string]*ftsStats)
+		}
+		sc.fts[key] = stats
+		sc.mu.Unlock()
+	}
+}
+
+// fullTextIndexTable is the table and columns of the FULLTEXT index
+// covering a MATCH's columns ("" when none does).
+func (c *Catalog) fullTextIndexTable(m *query.MatchExpr) (string, []string) {
+	names := make([]string, len(m.Columns))
+	for i, e := range m.Columns {
+		switch x := e.(type) {
+		case *query.Identifier:
+			names[i] = x.Name
+		case *query.QualifiedIdentifier:
+			names[i] = x.Column
+		default:
+			return "", nil
+		}
+	}
+	for _, idx := range c.ftsIndexes {
+		if len(idx.Columns) != len(names) {
+			continue
+		}
+		same := true
+		for i, col := range idx.Columns {
+			if !strings.EqualFold(col, names[i]) {
+				same = false
+				break
+			}
+		}
+		if same {
+			return idx.TableName, idx.Columns
+		}
+	}
+	return "", nil
 }

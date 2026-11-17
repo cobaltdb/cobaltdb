@@ -1294,6 +1294,7 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	stmt = cat.groupByJoinAliases(stmt)
 	stmt = resolvePositionalRefs(stmt, cat.starColumnLookup(stmt))
 	stmt = cat.normalizeUsingJoins(stmt)
+	cat.prepareFullTextStats(stmt, args) // MATCH relevance (catalog_fulltext_match.go)
 	infoCleanup, err := cat.registerInformationSchemaTables(stmt)
 	if err != nil {
 		return nil, nil, err
