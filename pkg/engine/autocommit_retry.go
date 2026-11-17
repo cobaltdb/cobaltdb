@@ -47,7 +47,7 @@ func (db *DB) executeAutocommitWithRetry(ctx context.Context, sqlText string, st
 			if restarts++; restarts > catalog.MaxStatementRestarts() {
 				return Result{}, catalog.RowLockRestartsExhausted(wait)
 			}
-			if werr := db.catalog.WaitRowLock(ctx, wait); werr != nil {
+			if werr := db.catalog.WaitRowLock(db.lockWaitContext(ctx), wait); werr != nil {
 				return Result{}, werr
 			}
 			catalog.ResetWarnings()
@@ -134,7 +134,7 @@ func (db *DB) withRowLocks(ctx context.Context, run func() error) error {
 		if restarts >= catalog.MaxStatementRestarts() {
 			return catalog.RowLockRestartsExhausted(wait)
 		}
-		if werr := db.catalog.WaitRowLock(ctx, wait); werr != nil {
+		if werr := db.catalog.WaitRowLock(db.lockWaitContext(ctx), wait); werr != nil {
 			if errors.Is(werr, catalog.ErrDeadlock) {
 				// InnoDB rolls the victim's whole transaction back, so the
 				// other transaction gets its locks at once.

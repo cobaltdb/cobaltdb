@@ -405,6 +405,9 @@ func (c *Catalog) WaitRowLock(ctx context.Context, w *RowLockWait) error {
 	if timeout <= 0 {
 		timeout = DefaultRowLockWaitTimeout
 	}
+	if d, ok := ctx.Value(lockWaitTimeoutKey{}).(time.Duration); ok {
+		timeout = d // the session's innodb_lock_wait_timeout
+	}
 	if w.owner != 0 && w.waiter != 0 {
 		// Each waiting transaction waits for one owner, so the graph from
 		// the owner is a chain; reaching the waiter closes a cycle.
@@ -456,3 +459,12 @@ func RowLockRestartsExhausted(w *RowLockWait) error {
 
 // MaxStatementRestarts is the bound callers of WaitRowLock use.
 func MaxStatementRestarts() int { return maxStatementRestarts }
+
+type lockWaitTimeoutKey struct{}
+
+// WithLockWaitTimeout gives the row lock waits of statements run with ctx
+// the timeout d (a session's SET innodb_lock_wait_timeout), instead of
+// the catalog's.
+func WithLockWaitTimeout(ctx context.Context, d time.Duration) context.Context {
+	return context.WithValue(ctx, lockWaitTimeoutKey{}, d)
+}

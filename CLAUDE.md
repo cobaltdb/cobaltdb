@@ -293,7 +293,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   that closes a cycle with `catalog.ErrDeadlock` (1213), and the engine then
   rolls the victim's whole transaction back as InnoDB does (a `Tx` whose
   transaction is gone returns `ErrTxRolledBack`); waits end after 50 s
-  (`ErrLockWaitTimeout`, 1205; `SetRowLockWaitTimeout`). Owners are
+  (`ErrLockWaitTimeout`, 1205; `SetRowLockWaitTimeout`), or after the
+  session's innodb_lock_wait_timeout (`DB.lockWaitContext`,
+  `catalog.WithLockWaitTimeout`). Owners are
   identified by `lockOwner`, not the transaction ID: Tx and autocommit IDs
   come from different counters and overlap. `SELECT ... FOR UPDATE` of a
   simple single-table query in a transaction locks every row it returns

@@ -8,7 +8,9 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
+	"github.com/cobaltdb/cobaltdb/pkg/catalog"
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
@@ -265,6 +267,17 @@ func (s *Session) setSwitchLocked(name string, v interface{}) {
 				s.selectLimit = -1 // LIMIT 0
 			}
 		}
+	case "INNODB_LOCK_WAIT_TIMEOUT":
+		// Seconds a statement waits for a row lock (lockWaitContext);
+		// DEFAULT restores the server's.
+		if s.systemVars == nil {
+			s.systemVars = make(map[string]interface{})
+		}
+		if n, err := strconv.ParseInt(strings.TrimSpace(fmt.Sprint(v)), 10, 64); err == nil && n >= 1 {
+			s.systemVars[name] = n
+		} else {
+			delete(s.systemVars, name)
+		}
 	case "CTE_MAX_RECURSION_DEPTH":
 		// A recursive CTE's iteration limit (cteMaxRecursionDepth);
 		// DEFAULT restores 1000.
@@ -421,7 +434,8 @@ func (db *DB) setAssignmentValue(ctx context.Context, a *query.SetAssignment, ar
 		return id.Name, nil
 	}
 	if n := systemVarName(strings.ReplaceAll(a.Name, " ", "")); !isUserVariable(a.Name) && n != "FOREIGN_KEY_CHECKS" && n != "AUTOCOMMIT" && n != "SQL_SAFE_UPDATES" && n != "SQL_SELECT_LIMIT" && n != "SQL_MODE" && n != "TIME_ZONE" && n != "TIMESTAMP" &&
-		n != "CHARACTER_SET_CLIENT" && n != "CHARACTER_SET_RESULTS" && n != "CTE_MAX_RECURSION_DEPTH" {
+		n != "CHARACTER_SET_CLIENT" && n != "CHARACTER_SET_RESULTS" && n != "CTE_MAX_RECURSION_DEPTH" &&
+		n != "INNODB_LOCK_WAIT_TIMEOUT" {
 		return nil, nil // other system variables are accepted and ignored
 	}
 	rows, err := db.query(ctx, "", &query.SelectStmt{Columns: []query.Expression{a.Value}}, args)
@@ -545,4 +559,21 @@ func (s *Session) sqlSelectLimit() (int, bool) {
 		return 0, true
 	}
 	return 0, false
+}
+
+// lockWaitContext is ctx with the session's innodb_lock_wait_timeout for
+// row lock waits (MySQL's per-session timeout; it was ignored, so every
+// wait lasted the server's 50 s).
+func (db *DB) lockWaitContext(ctx context.Context) context.Context {
+	sess := sessionFrom(ctx)
+	if sess == nil {
+		return ctx
+	}
+	sess.mu.Lock()
+	v, ok := sess.systemVars["INNODB_LOCK_WAIT_TIMEOUT"]
+	sess.mu.Unlock()
+	if n, isInt := v.(int64); ok && isInt && n > 0 {
+		return catalog.WithLockWaitTimeout(ctx, time.Duration(n)*time.Second)
+	}
+	return ctx
 }

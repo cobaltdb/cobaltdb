@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `SET [SESSION] innodb_lock_wait_timeout = n` applies to the session's
+  row lock waits (1205 after n seconds); it was accepted and ignored, so
+  every wait lasted the server's 50 seconds.
 - Negating the smallest BIGINT (`-v` of -9223372036854775808) fails with
   MySQL's 1690 instead of returning a double; a BIGINT column is BIGINT in
   result metadata even when its values are NULL (it was VARCHAR).
