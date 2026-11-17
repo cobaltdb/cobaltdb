@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Result metadata follows MySQL for integers and predicates: comparisons,
+  LIKE, IN and EXISTS results are LONGLONG (they were TINYINT(1), which
+  Connector/J returns as Boolean where MySQL gives Long), BOOLEAN and
+  TINYINT(1) columns are TINY of length 1 (it was 4, so they were not read
+  as Booleans), and unsigned TINYINT/SMALLINT/INT lengths are one shorter.
 - An INSERT into a table without a primary key or AUTO_INCREMENT column
   reports insert id 0 and leaves LAST_INSERT_ID() unchanged, as MySQL
   does; the hidden row number keying its rows was reported, so writing a

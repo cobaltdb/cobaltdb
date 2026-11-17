@@ -384,6 +384,11 @@ func declaredHint(sqlType string) string {
 		}
 		switch hintBase(upper) {
 		case "TINYINT", "BOOL", "BOOLEAN":
+			// BOOLEAN is TINYINT(1), declared with length 1 as in MySQL:
+			// Connector/J reads it as a Boolean (tinyInt1isBit).
+			if hintBase(upper) != "TINYINT" || strings.HasPrefix(upper, "TINYINT(1)") {
+				return "TINYINT(1)" + unsigned
+			}
 			return "TINYINT" + unsigned
 		case "SMALLINT":
 			return "SMALLINT" + unsigned

@@ -1897,6 +1897,15 @@ func (c *MySQLClient) buildColumnDefinitionsForRows(columns []string, rows mysql
 	return defs
 }
 
+// intDisplayLength is MySQL's column length of an integer type: its
+// signed width, one less without the sign.
+func intDisplayLength(signed uint32, unsigned uint16) uint32 {
+	if unsigned != 0 {
+		return signed - 1
+	}
+	return signed
+}
+
 func mysqlColumnTypeForSQL(sqlType string) (byte, uint16, uint32, byte, uint16) {
 	normalized := strings.ToUpper(strings.TrimSpace(sqlType))
 	if idx := strings.IndexAny(normalized, " ("); idx >= 0 {
@@ -1913,11 +1922,14 @@ func mysqlColumnTypeForSQL(sqlType string) (byte, uint16, uint32, byte, uint16) 
 	case "BOOL", "BOOLEAN":
 		return MySQLTypeTiny, mysqlCharsetBinary, 1, 0, 0
 	case "TINYINT":
-		return MySQLTypeTiny, mysqlCharsetBinary, 4, 0, unsigned
+		if n, ok := typeLengthArg(sqlType); ok && n == 1 {
+			return MySQLTypeTiny, mysqlCharsetBinary, 1, 0, unsigned // TINYINT(1), BOOLEAN
+		}
+		return MySQLTypeTiny, mysqlCharsetBinary, intDisplayLength(4, unsigned), 0, unsigned
 	case "SMALLINT":
-		return MySQLTypeShort, mysqlCharsetBinary, 6, 0, unsigned
+		return MySQLTypeShort, mysqlCharsetBinary, intDisplayLength(6, unsigned), 0, unsigned
 	case "INT", "INT4", "INTEGER", "SERIAL":
-		return MySQLTypeLong, mysqlCharsetBinary, 11, 0, unsigned
+		return MySQLTypeLong, mysqlCharsetBinary, intDisplayLength(11, unsigned), 0, unsigned
 	case "BIGINT", "INT8", "BIGSERIAL":
 		// BIGINT UNSIGNED: values past 2^63 read as negative without the
 		// flag (binary results carry the two's-complement bits).
@@ -2001,7 +2013,8 @@ func typeLengthArg(sqlType string) (uint32, bool) {
 	if !ok {
 		return 0, false
 	}
-	n, err := strconv.Atoi(strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(args), ")")))
+	args, _, _ = strings.Cut(args, ")") // TINYINT(1) UNSIGNED
+	n, err := strconv.Atoi(strings.TrimSpace(args))
 	if err != nil || n < 0 {
 		return 0, false
 	}

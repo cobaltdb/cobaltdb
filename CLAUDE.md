@@ -1990,7 +1990,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   MYSQL_TYPE_BIT with big-endian bytes (`bitWidthScale` in the protocol's
   scales); `Rows.ColumnTypeHints`
   uses it for DATE/DATETIME/TIMESTAMP/TIME/JSON and INT/SMALLINT/TINYINT
-  (signed or UNSIGNED, with the UNSIGNED flag; every value in range) when every value has that form, so the MySQL protocol declares those types (and packs temporal
+  (signed or UNSIGNED, with the UNSIGNED flag; every value in range;
+  BOOLEAN/TINYINT(1) as TINY of length 1, unsigned lengths one shorter;
+  predicate results, Go bools, as LONGLONG like MySQL's) when every value has that form, so the MySQL protocol declares those types (and packs temporal
   values in binary results). COM_FIELD_LIST still widens integer and float
   types to LONGLONG/DOUBLE because sizes are not enforced.
 - Connection character sets: the session keeps character_set_client and

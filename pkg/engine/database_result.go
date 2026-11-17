@@ -266,7 +266,10 @@ func rowValueTypeHint(val interface{}) string {
 	case nil:
 		return ""
 	case bool:
-		return "BOOLEAN"
+		// Comparisons and other predicates: MySQL declares them BIGINT
+		// (a TINYINT(1) reads as a boolean in Connector/J; BOOLEAN
+		// columns hold 1/0 and are typed by their declaration).
+		return "BIGINT"
 	case int, int8, int16, int32, uint, uint8, uint16, uint32:
 		return "INTEGER"
 	case int64:
