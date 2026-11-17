@@ -227,6 +227,15 @@ func dateAddDays(sign int) functionHandler {
 			return nil, nil
 		}
 		s := ValueToStringKey(args[0])
+		if iv, isInterval := args[1].(query.IntervalValue); isInterval {
+			op := query.TokenPlus
+			if sign < 0 {
+				op = query.TokenMinus
+			}
+			if v, ok := applyIntervalToTime(s, iv, op); ok {
+				return v, nil // DATE_ADD of a TIME
+			}
+		}
 		t, ok := parseFlexibleTime(s)
 		if !ok {
 			return nil, nil
@@ -346,6 +355,9 @@ func intervalUnitHasTime(unit string) bool {
 // operators. Returns NULL for an unparseable date (MySQL yields NULL).
 func applyIntervalToValue(dateVal interface{}, iv query.IntervalValue, op query.TokenType) (interface{}, error) {
 	s := ValueToStringKey(dateVal)
+	if v, ok := applyIntervalToTime(s, iv, op); ok {
+		return v, nil
+	}
 	t, ok := parseFlexibleTime(s)
 	if !ok {
 		return nil, nil
@@ -362,6 +374,68 @@ func applyIntervalToValue(dateVal interface{}, iv query.IntervalValue, op query.
 		return res.Format("2006-01-02"), nil
 	}
 	return formatIntervalResult(res, s, iv), nil
+}
+
+// applyIntervalToTime is TIME + INTERVAL of a time unit (a TIME column:
+// '-12:30:00.50' + INTERVAL 1 HOUR is '-11:30:00.50', as in MySQL; it was
+// NULL). Day and longer units, and text that is no time, are left to the
+// date-time arithmetic.
+func applyIntervalToTime(s string, iv query.IntervalValue, op query.TokenType) (string, bool) {
+	if !temporalTimeShape.MatchString(s) {
+		return "", false
+	}
+	var step time.Duration
+	switch iv.Unit {
+	case "MICROSECOND":
+		step = time.Duration(iv.N) * time.Microsecond
+	case "SECOND":
+		step = time.Duration(iv.N) * time.Second
+	case "MINUTE":
+		step = time.Duration(iv.N) * time.Minute
+	case "HOUR":
+		step = time.Duration(iv.N) * time.Hour
+	default:
+		if !query.IsCompoundIntervalUnit(iv.Unit) || iv.Months != 0 || strings.HasPrefix(iv.Unit, "DAY") {
+			return "", false
+		}
+		step = time.Duration(iv.Micros) * time.Microsecond
+	}
+	d, ok := parseTimeValue(s)
+	if !ok {
+		return "", false
+	}
+	if op == query.TokenMinus {
+		step = -step
+	}
+	frac := 0
+	if dot := strings.LastIndexByte(s, '.'); dot >= 0 {
+		frac = len(s) - dot - 1
+	}
+	if strings.Contains(iv.Unit, "MICROSECOND") {
+		frac = 6
+	}
+	return formatTimeFrac(d+step, frac), true
+}
+
+// formatTimeFrac is formatTimeValue with exactly frac fractional digits
+// (a TIME(2) value keeps two, as in MySQL).
+func formatTimeFrac(d time.Duration, frac int) string {
+	out := formatTimeValue(d.Truncate(time.Second))
+	if d < 0 && d > -time.Second && d.Truncate(time.Second) == 0 {
+		out = "-" + out // -00:00:00.5
+	}
+	if frac <= 0 {
+		return out
+	}
+	if frac > 6 {
+		frac = 6
+	}
+	rem := d % time.Second
+	if rem < 0 {
+		rem = -rem
+	}
+	digits := fmt.Sprintf("%09d", int64(rem))[:frac]
+	return out + "." + digits
 }
 
 // formatIntervalResult writes a date-time an INTERVAL produced from the

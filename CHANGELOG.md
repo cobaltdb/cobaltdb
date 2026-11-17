@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `TIME + INTERVAL n HOUR|MINUTE|SECOND|...` (and `DATE_ADD`/`DATE_SUB` of
+  a TIME) is a TIME keeping the value's fractional digits, as in MySQL
+  (`'-12:30:00.50' + INTERVAL 1 HOUR` is `-11:30:00.50`); it was NULL.
 - `NEW.col` / `OLD.col` of a DECIMAL column in a trigger body keep the
   column's scale (`CONCAT('net=', NEW.net)` is `net=100.00`, was
   `net=100`).
