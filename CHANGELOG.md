@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- In MySQL sessions `||` is logical OR, as in MySQL unless sql_mode has
+  `PIPES_AS_CONCAT` (or `ANSI`). It concatenated, so `WHERE status = 'a'
+  || status = 'b'` matched every row. The embedded API keeps `||` as
+  concatenation (SQL standard).
 - `ROW_COUNT()` after `EXECUTE` of a prepared INSERT/UPDATE/DELETE reports
   its rows (it read -1), and `LAST_INSERT_ID()` its generated id.
 - `ALTER TABLE ... ALTER CHECK|CONSTRAINT name [NOT] ENFORCED` parses:

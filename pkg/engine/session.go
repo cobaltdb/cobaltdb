@@ -29,6 +29,7 @@ type Session struct {
 	// left to right (MySQL); set by the MySQL protocol server.
 	sequentialUpdateSet bool
 	ansiQuotes          bool // sql_mode has ANSI_QUOTES
+	pipesAsConcat       bool // sql_mode has PIPES_AS_CONCAT (or ANSI)
 	noAutoValueOnZero   bool // sql_mode has NO_AUTO_VALUE_ON_ZERO
 	nonStrict           bool // sql_mode was set without STRICT_TRANS_TABLES/STRICT_ALL_TABLES
 	userVars            map[string]interface{}
@@ -178,6 +179,16 @@ func (s *Session) doubleQuotesAreStrings() bool {
 	return s.doubleQuotedStrings && !s.ansiQuotes
 }
 
+// pipesAreOr reports whether the session reads || as logical OR: a MySQL
+// session (the server sets SetDoubleQuotedStrings) whose sql_mode has no
+// PIPES_AS_CONCAT. WHERE a = 1 || b = 2 concatenated the two conditions,
+// a true string for every row.
+func (s *Session) pipesAreOr() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.doubleQuotedStrings && !s.pipesAsConcat
+}
+
 // setSwitchLocked applies an assignment to FOREIGN_KEY_CHECKS, AUTOCOMMIT
 // or SQL_MODE; other names are ignored. An unknown value (an unset user
 // variable) restores the default (on) rather than turning either switch
@@ -211,12 +222,16 @@ func (s *Session) setSwitchLocked(name string, v interface{}) {
 		if v != nil {
 			mode = strings.ToUpper(fmt.Sprint(v))
 		}
-		s.ansiQuotes, s.noAutoValueOnZero = false, false
+		s.ansiQuotes, s.noAutoValueOnZero, s.pipesAsConcat = false, false, false
 		strict := false
 		for _, m := range strings.Split(mode, ",") {
 			switch m = strings.TrimSpace(m); m {
-			case "ANSI_QUOTES", "ANSI":
+			case "ANSI_QUOTES":
 				s.ansiQuotes = true
+			case "ANSI":
+				s.ansiQuotes, s.pipesAsConcat = true, true
+			case "PIPES_AS_CONCAT":
+				s.pipesAsConcat = true
 			case "NO_AUTO_VALUE_ON_ZERO":
 				s.noAutoValueOnZero = true
 			case "STRICT_TRANS_TABLES", "STRICT_ALL_TABLES", "TRADITIONAL":

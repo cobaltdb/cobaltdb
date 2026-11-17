@@ -986,6 +986,9 @@ type ParseOptions struct {
 	// DoubleQuotedStrings reads "text" as a string literal, as MySQL does
 	// unless sql_mode has ANSI_QUOTES; otherwise it is an identifier.
 	DoubleQuotedStrings bool
+	// PipesAsOr reads || as logical OR, as MySQL does unless sql_mode has
+	// PIPES_AS_CONCAT; otherwise it concatenates (SQL standard, SQLite).
+	PipesAsOr bool
 	// Strict is ParseStrict's mode.
 	Strict bool
 	// UserVariables, when the statement assigns user variables in an
@@ -1004,6 +1007,13 @@ func ParseWith(sql string, opts ParseOptions) (Statement, error) {
 		for i := range tokens {
 			if tokens[i].DoubleQuoted {
 				tokens[i].Type, tokens[i].Quoted = TokenString, false
+			}
+		}
+	}
+	if opts.PipesAsOr {
+		for i := range tokens {
+			if tokens[i].Type == TokenConcat && tokens[i].Literal == "||" {
+				tokens[i].Type = TokenOr
 			}
 		}
 	}

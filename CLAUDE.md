@@ -669,7 +669,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   top-level items of a SELECT without FROM (`evalNamedLockFunctions`) and
   belong to the session; servers call `DB.ReleaseSessionLocks` when a
   connection ends or is reset. MySQL sessions read `"text"` as a string
-  (`Session.SetDoubleQuotedStrings`, off again with sql_mode ANSI_QUOTES);
+  (`Session.SetDoubleQuotedStrings`, off again with sql_mode ANSI_QUOTES)
+  and `||` as OR (`ParseOptions.PipesAsOr`, `Session.pipesAreOr`; off with
+  PIPES_AS_CONCAT or ANSI);
   such statements, like those with session variables, are parsed per
   session with `query.ParseWith`, uncached. With
   COM_STMT_PREPARE learns columns through `DB.PrepareColumns` (kept per
