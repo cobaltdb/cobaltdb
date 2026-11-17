@@ -83,5 +83,5 @@ var readsWithWritesExcluded atomic.Int64
 
 func isForUpdateStatement(stmt query.Statement) bool {
 	s, ok := stmt.(*query.SelectStmt)
-	return ok && s.Locking != nil && s.Locking.Mode == "UPDATE"
+	return ok && s.Locking != nil && (s.Locking.Mode == "UPDATE" || s.Locking.Mode == "SHARE")
 }

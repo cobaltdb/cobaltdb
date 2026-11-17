@@ -289,6 +289,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   the manager WriteSet, `syncManagerWrites`), waits with no catalog lock
   held (`WaitRowLock`) and runs it again. A row this statement read before
   locking it and that changed meanwhile restarts the statement the same way.
+  `SELECT ... FOR SHARE` takes shared locks (`rowLock.shared`,
+  `lockRowMode`, `catalogTxnState.sharedLockSet`/`shareLocking`): shared
+  holders coexist, an exclusive lock waits for every other holder (the
+  wait edge names one of them) and the only sharer upgrades in place.
   The wait graph (`waitsFor`, one edge per waiting transaction) fails a wait
   that closes a cycle with `catalog.ErrDeadlock` (1213), and the engine then
   rolls the victim's whole transaction back as InnoDB does (a `Tx` whose

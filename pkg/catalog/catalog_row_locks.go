@@ -61,7 +61,10 @@ const maxStatementRestarts = 1000
 const rowLockShardCount = 64
 
 type rowLock struct {
-	owner uint64 // lock owner ID of the transaction (lockOwnerID)
+	owner uint64 // lock owner ID of the exclusive holder; 0 if none
+	// shared lists the owners holding the lock shared (SELECT ... FOR
+	// SHARE): compatible with each other, not with an exclusive holder.
+	shared []uint64
 	// done is closed when the owner releases the lock. It is made by the
 	// first waiter (under the shard lock): most locks are never waited
 	// for, and a channel per locked row was ~100 bytes of every row a
@@ -182,43 +185,100 @@ func (c *Catalog) EndStatement() {
 // the statement takes locks); a lock held by another transaction returns
 // a *RowLockWait.
 func (c *Catalog) lockRow(ts *catalogTxnState, tree, key string) (acquired bool, err error) {
+	return c.lockRowMode(ts, tree, key, false)
+}
+
+// lockRowMode is lockRow for an exclusive lock or, with shared, a shared
+// one (SELECT ... FOR SHARE): shared locks of several transactions are
+// compatible; an exclusive lock waits for every other holder, and a
+// transaction holding the only shared lock upgrades it.
+func (c *Catalog) lockRowMode(ts *catalogTxnState, tree, key string, shared bool) (acquired bool, err error) {
 	if ts == nil || !ts.stmt.active || !ts.txnActive {
 		return false, nil
 	}
 	if ts.lockOwner == 0 {
 		ts.lockOwner = c.rowLocks.ownerSeq.Add(1)
 	}
+	me := ts.lockOwner
 	k := rowLockKey(tree, key)
 	if _, held := ts.rowLockSet[k]; held {
+		return false, nil // exclusive covers both
+	}
+	if _, held := ts.sharedLockSet[k]; held && shared {
 		return false, nil
 	}
 	sh := c.rowLocks.shard(k)
 	sh.mu.Lock()
-	if l, locked := sh.locks[k]; locked {
-		if l.owner == ts.lockOwner { // not in rowLockSet: should not happen
+	l, locked := sh.locks[k]
+	if locked {
+		blocker := uint64(0)
+		switch {
+		case l.owner != 0 && l.owner != me:
+			blocker = l.owner
+		case !shared:
+			blocker = otherSharer(l.shared, me)
+		}
+		if blocker != 0 {
+			if l.done == nil {
+				l.done = make(chan struct{})
+				sh.locks[k] = l
+			}
+			sh.mu.Unlock()
+			return false, &RowLockWait{owner: blocker, waiter: me, done: l.done, table: lockSpaceName(tree)}
+		}
+		if l.owner == me { // not in rowLockSet: should not happen
 			sh.mu.Unlock()
 			return false, nil
 		}
-		if l.done == nil {
-			l.done = make(chan struct{})
-			sh.locks[k] = l
+		if shared {
+			l.shared = append(l.shared, me)
+		} else {
+			l.owner = me // upgrade: no other holder
 		}
+		sh.locks[k] = l
 		sh.mu.Unlock()
-		return false, &RowLockWait{owner: l.owner, waiter: ts.lockOwner, done: l.done, table: lockSpaceName(tree)}
+		ts.noteRowLock(k, shared)
+		return true, nil
 	}
 	if sh.locks == nil {
 		sh.locks = make(map[string]rowLock)
 	}
-	sh.locks[k] = rowLock{owner: ts.lockOwner}
+	if shared {
+		sh.locks[k] = rowLock{shared: []uint64{me}}
+	} else {
+		sh.locks[k] = rowLock{owner: me}
+	}
 	if n := len(sh.locks); n > sh.peak {
 		sh.peak = n
 	}
 	sh.mu.Unlock()
+	ts.noteRowLock(k, shared)
+	return true, nil
+}
+
+// otherSharer is a shared holder other than me, or 0.
+func otherSharer(shared []uint64, me uint64) uint64 {
+	for _, o := range shared {
+		if o != me {
+			return o
+		}
+	}
+	return 0
+}
+
+// noteRowLock records a lock the transaction took (released at its end).
+func (ts *catalogTxnState) noteRowLock(k string, shared bool) {
+	if shared {
+		if ts.sharedLockSet == nil {
+			ts.sharedLockSet = make(map[string]struct{})
+		}
+		ts.sharedLockSet[k] = struct{}{}
+		return
+	}
 	if ts.rowLockSet == nil {
 		ts.rowLockSet = make(map[string]struct{})
 	}
 	ts.rowLockSet[k] = struct{}{}
-	return true, nil
 }
 
 // lockRowForWrite takes the row lock of a buffered write. See the file
@@ -310,6 +370,7 @@ func readInCurrentStatement(ts *catalogTxnState, wk txn.WriteKey) bool {
 
 // releaseRowLocks releases every row lock ts holds and wakes the waiters.
 func (c *Catalog) releaseRowLocks(ts *catalogTxnState) {
+	c.releaseSharedRowLocks(ts)
 	if len(ts.rowLockSet) == 0 {
 		return
 	}
@@ -317,13 +378,9 @@ func (c *Catalog) releaseRowLocks(ts *catalogTxnState) {
 		sh := c.rowLocks.shard(k)
 		sh.mu.Lock()
 		if l, locked := sh.locks[k]; locked && l.owner == ts.lockOwner {
-			delete(sh.locks, k)
-			if l.done != nil {
-				close(l.done)
-			}
-			if len(sh.locks) == 0 && sh.peak > 1024 {
-				sh.locks, sh.peak = nil, 0
-			}
+			l.owner = 0
+			l.shared = withoutOwner(l.shared, ts.lockOwner)
+			c.rowLocks.storeOrDrop(sh, k, l)
 		}
 		sh.mu.Unlock()
 	}
@@ -467,4 +524,54 @@ type lockWaitTimeoutKey struct{}
 // the catalog's.
 func WithLockWaitTimeout(ctx context.Context, d time.Duration) context.Context {
 	return context.WithValue(ctx, lockWaitTimeoutKey{}, d)
+}
+
+// releaseSharedRowLocks releases the shared row locks ts holds.
+func (c *Catalog) releaseSharedRowLocks(ts *catalogTxnState) {
+	if len(ts.sharedLockSet) == 0 {
+		return
+	}
+	for k := range ts.sharedLockSet {
+		sh := c.rowLocks.shard(k)
+		sh.mu.Lock()
+		if l, locked := sh.locks[k]; locked {
+			l.shared = withoutOwner(l.shared, ts.lockOwner)
+			c.rowLocks.storeOrDrop(sh, k, l)
+		}
+		sh.mu.Unlock()
+	}
+	if len(ts.sharedLockSet) > maxReusedTxnEntries {
+		ts.sharedLockSet = nil
+	} else {
+		clear(ts.sharedLockSet)
+	}
+}
+
+// storeOrDrop stores lock l of key k after a holder released it, waking
+// its waiters (they re-run and find what is left), or drops it when no one
+// holds it. Called with sh.mu held.
+func (t *rowLockTable) storeOrDrop(sh *rowLockShard, k string, l rowLock) {
+	if l.done != nil {
+		close(l.done)
+		l.done = nil
+	}
+	if l.owner == 0 && len(l.shared) == 0 {
+		delete(sh.locks, k)
+		if len(sh.locks) == 0 && sh.peak > 1024 {
+			sh.locks, sh.peak = nil, 0
+		}
+		return
+	}
+	sh.locks[k] = l
+}
+
+// withoutOwner is shared without owner o.
+func withoutOwner(shared []uint64, o uint64) []uint64 {
+	out := shared[:0:0]
+	for _, x := range shared {
+		if x != o {
+			out = append(out, x)
+		}
+	}
+	return out
 }

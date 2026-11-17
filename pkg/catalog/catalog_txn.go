@@ -373,6 +373,7 @@ func (c *Catalog) getTxnState() *catalogTxnState {
 func (c *Catalog) putTxnState(ts *catalogTxnState) {
 	c.releaseRowLocks(ts)
 	ts.stmt = statementMark{}
+	ts.shareLocking = false
 	ts.lockOwner = 0
 	ts.txnID = 0
 	ts.txnActive = false
@@ -2156,7 +2157,7 @@ func (c *Catalog) TransactionUntouched() (untouched, snapshot bool) {
 		return false, false
 	}
 	if len(ts.pendingWrites) > 0 || len(ts.undoLog) > 0 || len(ts.savepoints) > 0 ||
-		len(ts.readOrder) > 0 || len(ts.rowLockSet) > 0 || len(ts.fkChildScans) > 0 {
+		len(ts.readOrder) > 0 || len(ts.rowLockSet) > 0 || len(ts.sharedLockSet) > 0 || len(ts.fkChildScans) > 0 {
 		return false, false
 	}
 	return true, ts.readSnapshot != nil

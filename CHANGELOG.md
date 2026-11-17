@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `SELECT ... FOR SHARE` / `LOCK IN SHARE MODE` take shared row locks in
+  a transaction, as InnoDB does: they took none. Shared locks of several
+  transactions coexist; a write or FOR UPDATE of the row waits for them
+  (NOWAIT fails with 3572, SKIP LOCKED skips the row), FOR SHARE waits for
+  another transaction's exclusive lock, and a transaction holding the only
+  shared lock upgrades it when it writes (two upgrading transactions
+  deadlock, 1213).
 - JSON integers past 2^53 stay exact: a JSON column kept
   `12345678901234567890` as the double `1.2345678901234567e19`, and
   JSON_EXTRACT / `->` returned such values (and 9007199254740993) as

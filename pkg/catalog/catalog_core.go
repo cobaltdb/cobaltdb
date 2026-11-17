@@ -498,6 +498,11 @@ type catalogTxnState struct {
 	stmt       statementMark
 	rowLockSet map[string]struct{}
 	lockOwner  uint64 // row lock owner ID, assigned at the first lock
+	// sharedLockSet holds the keys of the shared row locks (SELECT ... FOR
+	// SHARE) the transaction holds; shareLocking is set while a FOR SHARE
+	// statement locks its rows.
+	sharedLockSet map[string]struct{}
+	shareLocking  bool
 }
 
 // getPendingWriteMap returns the pending-write map, building it lazily from
@@ -1414,7 +1419,14 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	// transaction at commit (optimistic row locking → lost-update prevention for
 	// the read-modify-write pattern). Restricted to simple queries; joins/
 	// aggregates/subqueries fall back to plain Read Committed.
-	if stmt.Locking != nil && stmt.Locking.Mode == "UPDATE" && table != nil &&
+	if isLockingRead(stmt) {
+		// FOR SHARE takes shared row locks (catalog_row_locks.go).
+		if ts := cat.getCurrentTxn(); ts != nil {
+			ts.shareLocking = stmt.Locking.Mode == "SHARE"
+			defer func() { ts.shareLocking = false }()
+		}
+	}
+	if isLockingRead(stmt) && table != nil &&
 		table.Partition == nil && len(stmt.Joins) == 0 && !hasAggregates &&
 		len(stmt.GroupBy) == 0 && !hasSubqueries(stmt) {
 		if forUpdateOrderedEligible(table, stmt) {
@@ -1428,7 +1440,7 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 		} else if err := cat.recordForUpdateReads(table, stmt, args, queryTime); err != nil {
 			return nil, nil, err
 		}
-	} else if stmt.Locking != nil && stmt.Locking.Mode == "UPDATE" {
+	} else if isLockingRead(stmt) {
 		// Joins, aggregates, GROUP BY, subqueries: lock each base table's
 		// rows through its primary key (catalog_for_update_join.go).
 		if err := cat.recordForUpdateJoinReads(stmt, args, queryTime, hasAggregates); err != nil {
@@ -3246,7 +3258,8 @@ func (c *Catalog) lockForUpdateRow(table *TableDef, stmt *query.SelectStmt, args
 	// engine re-runs the SELECT once it is free. Writers are held off
 	// (forUpdateMu) for the whole SELECT, so the row read above is
 	// still current.
-	if _, err := c.lockRow(c.getCurrentTxn(), table.Name, string(key)); err != nil {
+	ts := c.getCurrentTxn()
+	if _, err := c.lockRowMode(ts, table.Name, string(key), ts != nil && ts.shareLocking); err != nil {
 		return err
 	}
 	c.recordManagerRead(table.Name, string(key), valueData, tree)

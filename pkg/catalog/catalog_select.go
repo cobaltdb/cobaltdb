@@ -79,9 +79,16 @@ func (cat *Catalog) Select(stmt *query.SelectStmt, args []interface{}) ([]string
 	return cat.selectLockedInternal(stmt, args, true)
 }
 
-// isForUpdate reports a SELECT ... FOR UPDATE statement (see forUpdateMu).
+// isForUpdate reports a SELECT ... FOR UPDATE or FOR SHARE statement
+// (see forUpdateMu): both lock and record the rows they read.
 func isForUpdate(stmt *query.SelectStmt) bool {
-	return stmt != nil && stmt.Locking != nil && stmt.Locking.Mode == "UPDATE"
+	return isLockingRead(stmt)
+}
+
+// isLockingRead reports SELECT ... FOR UPDATE / FOR SHARE (LOCK IN SHARE
+// MODE).
+func isLockingRead(stmt *query.SelectStmt) bool {
+	return stmt != nil && stmt.Locking != nil && (stmt.Locking.Mode == "UPDATE" || stmt.Locking.Mode == "SHARE")
 }
 
 // SetRLSContext sets the context used for RLS user/role extraction in SELECT queries.
