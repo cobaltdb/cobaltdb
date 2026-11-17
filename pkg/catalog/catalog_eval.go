@@ -2998,13 +2998,14 @@ func evalFunctionCallValue(funcName string, evalArgs []interface{}) (interface{}
 			}
 		}
 		return nil, nil
-	case "UPPER", "UCASE":
+	case "UPPER", "UCASE", "LOWER", "LCASE":
 		if len(evalArgs) == 1 && evalArgs[0] != nil {
-			return toUpperFast(ValueToStringKey(evalArgs[0])), nil
-		}
-		return nil, nil
-	case "LOWER", "LCASE":
-		if len(evalArgs) == 1 && evalArgs[0] != nil {
+			if r, ok := binaryStringFunction(funcName, evalArgs); ok {
+				return r.val, r.err // a binary string keeps its case (MySQL)
+			}
+			if funcName == "UPPER" || funcName == "UCASE" {
+				return toUpperFast(ValueToStringKey(evalArgs[0])), nil
+			}
 			return toLowerFast(ValueToStringKey(evalArgs[0])), nil
 		}
 		return nil, nil

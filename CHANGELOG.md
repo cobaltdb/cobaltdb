@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- String functions of binary strings work on bytes: `REVERSE`, `LPAD`/
+  `RPAD` and `SUBSTRING_INDEX` keep a BLOB's bytes (non-UTF-8 bytes became
+  U+FFFD), `LOCATE`/`INSTR` count bytes, and `UPPER`/`LOWER` leave a BLOB,
+  BINARY or VARBINARY value's case alone, as MySQL does.
 - `SUBSTRING`, `LEFT` and `RIGHT` of a BLOB cut bytes; the value was read
   as UTF-8 text, so non-UTF-8 bytes came back as U+FFFD
   (`HEX(SUBSTRING(jpeg, 1, 2))` was `EFBFBDEFBFBD`, not `FFD8`).

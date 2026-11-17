@@ -81,3 +81,23 @@ func TestBlobSubstringKeepsBytes(t *testing.T) {
 		t.Errorf("got %s, want %s", got, want)
 	}
 }
+
+// TestBlobStringFunctionsUseBytes pins MySQL's string functions of binary
+// strings: REVERSE, LPAD and SUBSTRING_INDEX keep the bytes (non-UTF-8
+// bytes became U+FFFD), LOCATE/INSTR count bytes, and UPPER/LOWER leave a
+// BLOB's case alone (UPPER of a BLOB holding 'abc' was 'ABC').
+func TestBlobStringFunctionsUseBytes(t *testing.T) {
+	db, err := engine.Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	ctx := context.Background()
+	mustExec(t, db, ctx, "CREATE TABLE bb (id INT PRIMARY KEY, b BLOB, vb VARBINARY(10))")
+	mustExec(t, db, ctx, "INSERT INTO bb VALUES (1, 0xFFD8FFE000, 0x61FF62), (2, 0x616263, 0x00)")
+	q := "SELECT id, HEX(REVERSE(b)), LOCATE(0xD8, b), INSTR(b, 0xE0), HEX(UPPER(b)), HEX(LOWER(vb)), HEX(LPAD(vb, 5, 0x20)), HEX(SUBSTRING_INDEX(b, 0xFF, 2)) FROM bb ORDER BY id"
+	want := "1|00E0FFD8FF|2|4|FFD8FFE000|61FF62|202061FF62|FFD8;2|636261|0|0|616263|00|2020202000|616263"
+	if got := rowsToStr(t, db, ctx, q); got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+}

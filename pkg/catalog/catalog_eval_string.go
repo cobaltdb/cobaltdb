@@ -59,6 +59,9 @@ func boundedStringSizeArg(arg interface{}, functionName string, max int) (int, e
 // evaluateStringFunction handles all string-related SQL functions.
 // Returns (result, true) if the function was handled, (zero, false) otherwise.
 func evaluateStringFunction(funcName string, evalArgs []interface{}) (funcResult, bool) {
+	if r, ok := binaryStringFunction(funcName, evalArgs); ok {
+		return r, true // BLOB arguments: bytes (catalog_eval_binary_string.go)
+	}
 	switch funcName {
 	case "LENGTH", "LEN":
 		return evalStringLen(evalArgs), true

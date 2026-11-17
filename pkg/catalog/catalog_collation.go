@@ -716,3 +716,20 @@ func (ctx *EvalContext) ExprCollationName(e query.Expression) (string, bool) {
 	}
 	return "", false
 }
+
+// IsBinaryStringColumn reports a BLOB, BINARY or VARBINARY column
+// (query.BinaryColumnEvaluator): UPPER/LOWER leave its values as they are.
+func (ctx *EvalContext) IsBinaryStringColumn(e query.Expression) bool {
+	var col *ColumnDef
+	switch x := e.(type) {
+	case *query.Identifier:
+		col = ctx.columnNamed("", x.Name)
+	case *query.QualifiedIdentifier:
+		col = ctx.columnNamed(x.Table, x.Column)
+	}
+	if col == nil || col.SQLType == "" {
+		return false
+	}
+	d, ok := mysqlDeclaredColumnType(col.SQLType)
+	return ok && binaryDataType(d.dataType)
+}

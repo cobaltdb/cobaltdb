@@ -1650,6 +1650,12 @@ func evalConditionTruthy(ev Evaluator, v interface{}) bool {
 	return true
 }
 
+// BinaryColumnEvaluator is implemented by evaluators that know whether an
+// expression is a binary string column (BLOB, BINARY, VARBINARY).
+type BinaryColumnEvaluator interface {
+	IsBinaryStringColumn(e Expression) bool
+}
+
 // ExprCollationEvaluator is implemented by evaluators that know the
 // collation an expression's syntax gives it (COLLATION(col)).
 type ExprCollationEvaluator interface {
@@ -1672,6 +1678,12 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 			}
 		}
 		return nil, nil
+	case "UPPER", "UCASE", "LOWER", "LCASE":
+		// A binary string (BLOB, BINARY, VARBINARY column) keeps its case,
+		// as in MySQL; its text values are strings like any other.
+		if be, ok := ev.(BinaryColumnEvaluator); ok && len(e.Args) == 1 && be.IsBinaryStringColumn(e.Args[0]) {
+			return e.Args[0].Evaluate(ev)
+		}
 	case "COLLATION":
 		// COLLATION(col) is the column's collation, not the value's.
 		if ce, ok := ev.(ExprCollationEvaluator); ok && len(e.Args) == 1 {
