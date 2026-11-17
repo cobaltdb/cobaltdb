@@ -1634,6 +1634,12 @@ func evalConditionTruthy(ev Evaluator, v interface{}) bool {
 	return true
 }
 
+// ExprCollationEvaluator is implemented by evaluators that know the
+// collation an expression's syntax gives it (COLLATION(col)).
+type ExprCollationEvaluator interface {
+	ExprCollationName(e Expression) (string, bool)
+}
+
 func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	// Guard-style functions must evaluate their arguments lazily: an argument
 	// that the guard makes unreachable (e.g. the 1/0 in COALESCE(a, 1/0) when
@@ -1650,6 +1656,13 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 			}
 		}
 		return nil, nil
+	case "COLLATION":
+		// COLLATION(col) is the column's collation, not the value's.
+		if ce, ok := ev.(ExprCollationEvaluator); ok && len(e.Args) == 1 {
+			if name, ok := ce.ExprCollationName(e.Args[0]); ok {
+				return name, nil
+			}
+		}
 	case "IIF", "IF":
 		if len(e.Args) == 3 {
 			cond, err := evalConditionOperand(ev, e.Args[0])

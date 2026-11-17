@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `COLLATION(x)` reports the collation the expression has, as MySQL does:
+  a column's own (`binary` for numbers), an explicit `COLLATE`, the
+  connection's for a literal, `binary` for NULL, the argument's through
+  `UPPER`/`LEFT`/...; it returned the default collation for every string.
 - The JSON path `$.*` (every member of an object) returns the members'
   values as an array in MySQL's key order (it returned the object), and
   `JSON_SEARCH(..., 'all', ...)` lists paths in MySQL's key order (shorter

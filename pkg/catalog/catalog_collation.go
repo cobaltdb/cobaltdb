@@ -669,3 +669,50 @@ func markHiddenOrderByFolds(c *Catalog, cols []selectColInfo, table *TableDef, o
 		_, ci.folds = (&EvalContext{Catalog: c, Columns: table.Columns}).operandCollation(orderBy[n].Expr)
 	}
 }
+
+// ExprCollationName is the collation COLLATION(e) reports for an
+// expression whose collation the syntax shows (query.ExprCollationEvaluator):
+// a column's own (binary for non-text columns), an explicit COLLATE, or the
+// connection's for a string literal; ok is false otherwise, and the value
+// decides.
+func (ctx *EvalContext) ExprCollationName(e query.Expression) (string, bool) {
+	switch x := e.(type) {
+	case *query.Identifier, *query.QualifiedIdentifier:
+		var col *ColumnDef
+		if id, ok := x.(*query.Identifier); ok {
+			col = ctx.columnNamed("", id.Name)
+		} else {
+			q := x.(*query.QualifiedIdentifier)
+			col = ctx.columnNamed(q.Table, q.Column)
+		}
+		if col == nil {
+			return "", false
+		}
+		if !columnTakesCollation(col) {
+			return "binary", true
+		}
+		if col.Collation != "" {
+			return col.Collation, true
+		}
+		return ctx.Catalog.DatabaseCollation(), true
+	case *query.FunctionCall:
+		if name, ok := explicitCollation(x); ok {
+			return normalizeCollation(name), true
+		}
+		if collationKeepingFunctions[strings.ToUpper(x.Name)] {
+			// UPPER(col), LEFT(col, 2): the string argument's collation.
+			for _, arg := range collationArgs(x) {
+				if name, ok := ctx.ExprCollationName(arg); ok && name != "binary" {
+					return name, true
+				}
+			}
+		}
+	case *query.StringLiteral:
+		if !x.Hex {
+			return ctx.Catalog.DatabaseCollation(), true
+		}
+	case *query.NullLiteral:
+		return "binary", true
+	}
+	return "", false
+}
