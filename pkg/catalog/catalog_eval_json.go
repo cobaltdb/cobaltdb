@@ -455,7 +455,14 @@ func mysqlJSONType(jsonData, path string) (interface{}, error) {
 			v, _ = jp.Get(v)
 		}
 	}
-	if f, ok := v.(float64); ok && f == math.Trunc(f) && !strings.ContainsAny(jsonNumberText(jsonData, path), ".eE") {
+	text := jsonNumberText(jsonData, path)
+	if f, ok := v.(float64); ok && f == math.Trunc(f) && !strings.ContainsAny(text, ".eE") {
+		if _, err := strconv.ParseInt(text, 10, 64); err != nil {
+			if _, err := strconv.ParseUint(text, 10, 64); err == nil {
+				return "UNSIGNED INTEGER", nil // past 2^63, as MySQL types it
+			}
+			return "DOUBLE", nil
+		}
 		return "INTEGER", nil
 	}
 	return "DOUBLE", nil

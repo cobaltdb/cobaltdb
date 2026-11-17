@@ -239,6 +239,11 @@ func normalizeJSONNumbers(v interface{}) interface{} {
 			if n, err := strconv.ParseInt(s, 10, 64); err == nil {
 				return json.Number(strconv.FormatInt(n, 10))
 			}
+			// MySQL keeps integers up to 2^64-1 (UNSIGNED INTEGER); they
+			// were stored as doubles (1.2345678901234567e19).
+			if u, err := strconv.ParseUint(s, 10, 64); err == nil {
+				return json.Number(strconv.FormatUint(u, 10))
+			}
 		}
 		f, err := strconv.ParseFloat(s, 64)
 		if err != nil || math.IsInf(f, 0) {

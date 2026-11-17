@@ -496,8 +496,8 @@ func JSONExtract(jsonData, path string) (interface{}, error) {
 		return nil, fmt.Errorf("invalid JSON path: %w", err)
 	}
 
-	var data interface{}
-	if err := unmarshalJSONInput(jsonData, &data); err != nil {
+	data, err := unmarshalJSONExact(jsonData)
+	if err != nil {
 		return nil, fmt.Errorf("invalid JSON: %w", err)
 	}
 
@@ -508,6 +508,9 @@ func JSONExtract(jsonData, path string) (interface{}, error) {
 		// were silently converted to NULL, which masked this; with projection
 		// errors now propagated, the missing-path case must be NULL here.
 		return nil, nil //nolint:nilerr // missing path => SQL NULL by design
+	}
+	if num, ok := val.(json.Number); ok {
+		val = exactJSONScalar(num) // an exact big integer as its number
 	}
 	if val == nil && jp.holdsNull(data) {
 		// A JSON null at the path is a JSON value, not SQL NULL: in MySQL
@@ -1117,4 +1120,74 @@ func RegexExtract(str, pattern string) ([]string, error) {
 		return nil, fmt.Errorf("invalid regex pattern: %w", err)
 	}
 	return re.FindAllString(str, -1), nil
+}
+
+// unmarshalJSONExact decodes a document with its numbers as
+// unmarshalJSONInput does (float64), except integers float64 cannot hold
+// exactly (past 2^53: 12345678901234567890), which stay exact: an int64 or
+// uint64 at the top, json.Number inside arrays and objects (written back
+// with every digit). JSON_EXTRACT returned them as doubles.
+func unmarshalJSONExact(input string) (interface{}, error) {
+	if len(input) > maxJSONDocumentBytes {
+		return nil, fmt.Errorf("%w: maximum allowed size is %d bytes", errJSONInputTooLarge, maxJSONDocumentBytes)
+	}
+	dec := json.NewDecoder(strings.NewReader(input))
+	dec.UseNumber()
+	var v interface{}
+	if err := dec.Decode(&v); err != nil {
+		return nil, err
+	}
+	if dec.More() {
+		return nil, fmt.Errorf("invalid character after top-level value")
+	}
+	return exactJSONNumbers(v, true), nil
+}
+
+// exactJSONScalar is a decoded JSON number as the engine holds it: an
+// int64 or uint64 when it is an integer past float64's exact range, else
+// a float64.
+func exactJSONScalar(x json.Number) interface{} {
+	s := string(x)
+	if !strings.ContainsAny(s, ".eE") {
+		if n, err := strconv.ParseInt(s, 10, 64); err == nil && len(strings.TrimPrefix(s, "-")) > 15 {
+			return n
+		}
+		if u, err := strconv.ParseUint(s, 10, 64); err == nil && len(s) > 15 {
+			return u
+		}
+	}
+	f, _ := strconv.ParseFloat(s, 64)
+	return f
+}
+
+func exactJSONNumbers(v interface{}, top bool) interface{} {
+	switch x := v.(type) {
+	case json.Number:
+		s := string(x)
+		if !strings.ContainsAny(s, ".eE") && len(strings.TrimPrefix(s, "-")) > 15 {
+			if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+				if top {
+					return n
+				}
+				return x
+			}
+			if u, err := strconv.ParseUint(s, 10, 64); err == nil {
+				if top {
+					return u
+				}
+				return x
+			}
+		}
+		f, _ := strconv.ParseFloat(s, 64)
+		return f
+	case []interface{}:
+		for i := range x {
+			x[i] = exactJSONNumbers(x[i], false)
+		}
+	case map[string]interface{}:
+		for k, e := range x {
+			x[k] = exactJSONNumbers(e, false)
+		}
+	}
+	return v
 }

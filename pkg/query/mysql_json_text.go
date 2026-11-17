@@ -30,6 +30,8 @@ func WriteMySQLJSON(buf *bytes.Buffer, v interface{}, depth int) bool {
 		buf.WriteString(MySQLDoubleText(x))
 	case int64:
 		buf.WriteString(strconv.FormatInt(x, 10))
+	case uint64:
+		buf.WriteString(strconv.FormatUint(x, 10))
 	case int:
 		buf.WriteString(strconv.Itoa(x))
 	case string:

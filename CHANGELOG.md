@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- JSON integers past 2^53 stay exact: a JSON column kept
+  `12345678901234567890` as the double `1.2345678901234567e19`, and
+  JSON_EXTRACT / `->` returned such values (and 9007199254740993) as
+  doubles. `JSON_TYPE` reports `UNSIGNED INTEGER` for integers past 2^63,
+  as MySQL does.
 - String functions of binary strings work on bytes: `REVERSE`, `LPAD`/
   `RPAD` and `SUBSTRING_INDEX` keep a BLOB's bytes (non-UTF-8 bytes became
   U+FFFD), `LOCATE`/`INSTR` count bytes, and `UPPER`/`LOWER` leave a BLOB,

@@ -479,7 +479,7 @@ func valueFitsHint(v interface{}, hint string) bool {
 		// JSON columns hold JSON text; JSON functions also return
 		// documents, arrays and scalars as Go values.
 		switch x := v.(type) {
-		case map[string]interface{}, []interface{}, int64, float64, bool, query.JSONText:
+		case map[string]interface{}, []interface{}, int64, uint64, float64, bool, query.JSONText:
 			return true
 		case string:
 			return true

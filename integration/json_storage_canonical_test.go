@@ -90,3 +90,28 @@ func TestCastAsJSONIsCanonical(t *testing.T) {
 		t.Errorf("%s = %s, want %s", q, got, want)
 	}
 }
+
+// TestJSONBigIntegersStayExact pins MySQL 8.4's JSON integers past 2^53:
+// a JSON column keeps 12345678901234567890 (UNSIGNED INTEGER) and
+// 9007199254740993, and JSON_EXTRACT returns them exactly; they were
+// stored and extracted as doubles (1.2345678901234567e19).
+func TestJSONBigIntegersStayExact(t *testing.T) {
+	db, err := engine.Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	ctx := context.Background()
+	mustExec(t, db, ctx, "CREATE TABLE jb (id INT PRIMARY KEY, j JSON)")
+	mustExec(t, db, ctx, `INSERT INTO jb VALUES (1, '{"n": 12345678901234567890, "m": 9007199254740993, "f": 0.1}')`)
+	for q, want := range map[string]string{
+		"SELECT j FROM jb": `{"f": 0.1, "m": 9007199254740993, "n": 12345678901234567890}`,
+		"SELECT j->'$.n', j->'$.m', j->>'$.n' FROM jb":             "12345678901234567890|9007199254740993|12345678901234567890",
+		"SELECT JSON_TYPE(j->'$.n'), JSON_TYPE(j->'$.m') FROM jb":  "UNSIGNED INTEGER|INTEGER",
+		"SELECT CONCAT('', JSON_EXTRACT(j, '$.n', '$.m')) FROM jb": "[12345678901234567890, 9007199254740993]",
+	} {
+		if got := rowsToStr(t, db, ctx, q); got != want {
+			t.Errorf("%s = %s, want %s", q, got, want)
+		}
+	}
+}
