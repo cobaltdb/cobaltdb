@@ -1690,7 +1690,11 @@ func (ctx *EvalContext) EvalSubquery(q *query.SelectStmt) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	_ = cols
+	if len(cols) > 1 {
+		// A scalar subquery has one column (MySQL 1241); the first one
+		// was returned and the others ignored.
+		return nil, fmt.Errorf("Operand should contain 1 column(s)") //nolint:staticcheck // MySQL's message (1241)
+	}
 	if len(rows) == 0 || len(rows[0]) == 0 {
 		return nil, nil
 	}

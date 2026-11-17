@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A scalar subquery that selects more than one column fails with MySQL's
+  1241 "Operand should contain 1 column(s)"; its first column was used and
+  the others ignored (`SELECT (SELECT id, v FROM s WHERE id = 1)`).
 - `ALTER TABLE ... ADD CHECK (...)` without a constraint name works (it
   failed with "check constraint name is required"); the check is named
   `t_chk_N` past the highest N in use, as MySQL names it.

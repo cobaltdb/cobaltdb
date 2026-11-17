@@ -1169,7 +1169,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `*query.SelectStmt`. `x op ANY|SOME|ALL (SELECT ...)` is an `InExpr`
   with `Compare`/`All` set (`= ANY` is IN, `<> ALL` is NOT IN), evaluated
   by `EvalContext.EvalQuantifiedSubquery`; code that copies an `InExpr`
-  must copy those fields. `(a, b) IN (SELECT ...)` is an `InExpr` whose Expr is a
+  must copy those fields. A scalar subquery of more than one column is
+  1241 (`EvalSubquery`). `(a, b) IN (SELECT ...)` is an `InExpr` whose Expr is a
   `*query.RowExpr` (`EvalRowInSubquery`); expression walkers must descend
   into RowExpr items (`query.MapRow`), or placeholders and outer
   references inside the row are missed. A view over a set operation is stored the same
