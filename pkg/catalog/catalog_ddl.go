@@ -557,21 +557,36 @@ func (c *Catalog) AlterTableAddCheckConstraint(stmt *query.AlterTableStmt) error
 	if err != nil {
 		return err
 	}
-	if stmt.ConstraintName == "" {
-		return fmt.Errorf("check constraint name is required")
-	}
 	if stmt.ConstraintCheck == nil {
 		return fmt.Errorf("missing CHECK constraint expression")
 	}
+	checkName := stmt.ConstraintName
+	if checkName == "" {
+		// An unnamed ADD CHECK gets MySQL's next generated name, t_chk_N
+		// past the highest N in use (it was refused): the generated
+		// names of the other checks are fixed first, so a gap a dropped
+		// check left is not reused.
+		freezeCheckNames(table)
+		prefix := strings.ToLower(table.Name) + "_chk_"
+		highest := 0
+		for _, cc := range tableChecks(table) {
+			if rest, ok := strings.CutPrefix(strings.ToLower(cc.name), prefix); ok {
+				if n, err := strconv.Atoi(rest); err == nil && n > highest {
+					highest = n
+				}
+			}
+		}
+		checkName = fmt.Sprintf("%s_chk_%d", table.Name, highest+1)
+	}
 	for _, existing := range table.Checks {
-		if strings.EqualFold(existing.Name, stmt.ConstraintName) {
+		if stmt.ConstraintName != "" && strings.EqualFold(existing.Name, stmt.ConstraintName) {
 			return fmt.Errorf("Duplicate check constraint name '%s'.", stmt.ConstraintName) //nolint:staticcheck // MySQL's message (3822)
 		}
 	}
 
 	oldChecks := cloneCheckDefs(table.Checks)
 	table.Checks = append(table.Checks, CheckDef{
-		Name:     stmt.ConstraintName,
+		Name:     checkName,
 		CheckStr: exprToSQL(stmt.ConstraintCheck),
 		Check:    stmt.ConstraintCheck,
 	})

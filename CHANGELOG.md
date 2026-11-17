@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `ALTER TABLE ... ADD CHECK (...)` without a constraint name works (it
+  failed with "check constraint name is required"); the check is named
+  `t_chk_N` past the highest N in use, as MySQL names it.
 - `ALTER TABLE t RENAME TO t2, <other actions>` applies the rename last, as
   MySQL does; an action after the rename named the old table and the
   whole ALTER failed (`ALTER TABLE m RENAME TO m2, ALGORITHM=DEFAULT`).

@@ -174,11 +174,14 @@ func TestAlterTableAddCheckConstraint(t *testing.T) {
 		t.Fatalf("AlterTableAddCheckConstraint: %v", err)
 	}
 
-	// Missing constraint name → error
+	// Missing constraint name → MySQL's generated t_chk_N name
 	noName := *stmt
 	noName.ConstraintName = ""
-	if err := c.AlterTableAddCheckConstraint(&noName); err == nil {
-		t.Fatal("AlterTableAddCheckConstraint with empty name: expected error, got nil")
+	if err := c.AlterTableAddCheckConstraint(&noName); err != nil {
+		t.Fatalf("AlterTableAddCheckConstraint with empty name: %v", err)
+	}
+	if tbl, _ := c.GetTable(stmt.Table); tbl == nil || tbl.Checks[len(tbl.Checks)-1].Name != stmt.Table+"_chk_1" {
+		t.Fatalf("unnamed check not named %s_chk_1: %+v", stmt.Table, tbl.Checks)
 	}
 
 	// Missing expression → error

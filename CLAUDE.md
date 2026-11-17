@@ -2034,7 +2034,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   text when it has an unexpected shape. Unnamed CHECKs are t_chk_N
   among unnamed ones only (`tableChecks`); DROP CHECK finds them by that
   name (`unnamedTableCheck`) and freezes the others' names
-  (`freezeCheckNames`). Foreign key violations are
+  (`freezeCheckNames`); an unnamed ALTER TABLE ADD CHECK takes the
+  next t_chk_N past the highest in use (`AlterTableAddCheckConstraint`).
+  Foreign key violations are
   `catalog.ForeignKeyError` (constraint, columns, tables), worded as
   MySQL's 1451/1452 by `ForeignKeyError.MySQLMessage`. CHECK violations are
   `catalog.CheckError` (named like `tableChecks`), sent as 3819 "Check

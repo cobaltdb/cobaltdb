@@ -32,3 +32,31 @@ func TestAlterCheckEnforced(t *testing.T) {
 		t.Errorf("rows = %s", got)
 	}
 }
+
+// TestAlterAddUnnamedCheck pins MySQL 8.4's ALTER TABLE ... ADD CHECK
+// without a name: it is named t_chk_N past the highest N in use (it was
+// refused with "check constraint name is required"), so after DROP CHECK
+// c_chk_2 the next one is c_chk_4, not the gap.
+func TestAlterAddUnnamedCheck(t *testing.T) {
+	db, err := engine.Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	ctx := context.Background()
+	for _, q := range []string{
+		"CREATE TABLE c (id INT, a INT, CHECK (a > 0))",
+		"ALTER TABLE c ADD CHECK (a < 100)",
+		"ALTER TABLE c ADD CONSTRAINT CHECK (a <> 50)",
+		"ALTER TABLE c DROP CHECK c_chk_2",
+		"ALTER TABLE c ADD CHECK (a <> 7)",
+	} {
+		mustExec(t, db, ctx, q)
+	}
+	if got := rowsToStr(t, db, ctx, "SELECT CONSTRAINT_NAME FROM information_schema.CHECK_CONSTRAINTS ORDER BY 1"); got != "c_chk_1;c_chk_3;c_chk_4" {
+		t.Errorf("checks = %s", got)
+	}
+	if _, err := db.Exec(ctx, "INSERT INTO c VALUES (1, 7)"); err == nil || !strings.Contains(err.Error(), "c_chk_4") {
+		t.Errorf("violation: %v, want c_chk_4", err)
+	}
+}
