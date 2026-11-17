@@ -70,6 +70,15 @@ func (c *Catalog) evaluateWindowFunctions(rows [][]interface{}, selectCols []sel
 		for _, we := range ci.embeddedWindows {
 			perRow[we] = c.computeWindowExprColumn(we, rows, fullRows, selectCols, table, args)
 		}
+		// Aggregates outside the windows (SUM(v) / SUM(SUM(v)) OVER ()) read
+		// the group's computed columns (windowAggregateRefs made them);
+		// evaluated on the row they were NULL.
+		var outerAggs []*query.FunctionCall
+		collectAggregatesFromExpr(ci.originalExpr, &outerAggs)
+		aggCols := make([]int, len(outerAggs))
+		for k, fc := range outerAggs {
+			aggCols[k] = matchAggregateSelectCol(fc, selectCols)
+		}
 		for i := range rows {
 			evalRow := rows[i]
 			// The JOIN path calls evaluateWindowFunctions with table == nil,
@@ -91,7 +100,17 @@ func (c *Catalog) evaluateWindowFunctions(rows [][]interface{}, selectCols []sel
 				wv[we] = perRow[we][i]
 			}
 			ctx.windowValues = wv
-			if val, err := ctx.evaluate(ci.originalExpr); err == nil {
+			expr := ci.originalExpr
+			if len(outerAggs) > 0 {
+				values := make(map[*query.FunctionCall]interface{}, len(outerAggs))
+				for k, fc := range outerAggs {
+					if j := aggCols[k]; j >= 0 && j < len(rows[i]) {
+						values[fc] = rows[i][j]
+					}
+				}
+				expr = replaceAggregatesInExpr(expr, values) // window nodes are kept
+			}
+			if val, err := ctx.evaluate(expr); err == nil {
 				rows[i][colIdx] = val
 			}
 		}
@@ -317,6 +336,14 @@ func windowAggregateRefs(selectCols []selectColInfo) []*query.OrderByExpr {
 		}
 		for _, we := range ci.embeddedWindows {
 			add(we)
+		}
+		if len(ci.embeddedWindows) > 0 && ci.originalExpr != nil {
+			// The aggregates around the windows need group columns too.
+			var aggs []*query.FunctionCall
+			collectAggregatesFromExpr(ci.originalExpr, &aggs)
+			for _, fc := range aggs {
+				refs = append(refs, &query.OrderByExpr{Expr: fc})
+			}
 		}
 	}
 	return refs

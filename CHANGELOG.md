@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- In a grouped query an expression with an aggregate next to a window
+  over aggregates (`SUM(v) * 100 / SUM(SUM(v)) OVER ()`, the share of
+  the total) was NULL; the aggregate outside the window now reads its
+  group's value.
 - `COLLATION(x)` reports the collation the expression has, as MySQL does:
   a column's own (`binary` for numbers), an explicit `COLLATE`, the
   connection's for a literal, `binary` for NULL, the argument's through
