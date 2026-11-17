@@ -3969,7 +3969,7 @@ func TestEvaluateFunctionCall(t *testing.T) {
 		{"length_string", &query.FunctionCall{
 			Name: "LENGTH",
 			Args: []query.Expression{&query.Identifier{Name: "name"}},
-		}, float64(4), false},
+		}, int64(4), false},
 		{"length_null", &query.FunctionCall{
 			Name: "LENGTH",
 			Args: []query.Expression{&query.NullLiteral{}},
@@ -4069,14 +4069,14 @@ func TestEvaluateFunctionCall(t *testing.T) {
 				&query.StringLiteral{Value: "hello"},
 				&query.StringLiteral{Value: "ell"},
 			},
-		}, float64(2), false},
+		}, int64(2), false},
 		{"instr_not_found", &query.FunctionCall{
 			Name: "INSTR",
 			Args: []query.Expression{
 				&query.StringLiteral{Value: "hello"},
 				&query.StringLiteral{Value: "xyz"},
 			},
-		}, float64(0), false},
+		}, int64(0), false},
 
 		// TRIM
 		{"trim", &query.FunctionCall{

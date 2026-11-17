@@ -1236,7 +1236,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   writes exactly (`exactDecimalColumnValue`), rows store it as a JSON number
   padded to 18+ digits (`StorageText`; the decoder reads such numbers back
   as Decimals, `IsStoredDecimal`, since a float64's shortest form has at
-  most 17), index keys are "D:" + text, and comparisons, + - * / %, SUM/AVG,
+  most 17; rows with a BLOB, the binary row format, too:
+  `restoreBinaryRowNumber`), index keys are "D:" + text, and comparisons, + - * / %, SUM/AVG,
   ROUND/TRUNCATE/FLOOR/CEIL/ABS, unary minus and CAST AS DECIMAL with a
   Decimal operand are exact (`catalog_decimal_exact.go`). Decimal has no
   String method: fmt.Stringer values are read as text. Code switching on
@@ -1949,6 +1950,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   FLOAT(M,D)/DOUBLE(M,D) get a fixed-decimals hint, written with D digits
   in text results only (`textFloatScales`; go-sql-driver parses numeric
   text back into floats, so test the wire text at the protocol level);
+  other FLOAT/DOUBLE columns are DOUBLE (also when NULL), BIGINT UNSIGNED
+  carries the UNSIGNED flag (uint64 values past 2^63), and integer-bound
+  placeholders count as integer operands for DECIMAL scales
+  (`declaredResultTypesForArgs`);
   spatial columns (POINT, GEOMETRY, ...) are binary (BLOB hint);
   YEAR columns get a YEAR hint (MYSQL_TYPE_YEAR, zero-filled to four
   digits in text results, `formatYears`; not for MIN/MAX);

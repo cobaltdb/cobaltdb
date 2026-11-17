@@ -222,3 +222,39 @@ func TestViewColumnScale(t *testing.T) {
 		}
 	}
 }
+
+// TestPreparedResultTypes pins MySQL's result metadata for prepared
+// statements: a DECIMAL times an integer parameter keeps the DECIMAL scale
+// (25.00, was the double 25), LENGTH is an integer (it was a DOUBLE), and a
+// DOUBLE column whose values are all NULL is still DOUBLE (it was VARCHAR).
+func TestPreparedResultTypes(t *testing.T) {
+	edb, err := engine.Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer edb.Close()
+	client := &MySQLClient{}
+	for _, s := range []string{
+		"CREATE TABLE p (id INT PRIMARY KEY, amt DECIMAL(10,2), d DOUBLE, bl BLOB)",
+		"INSERT INTO p VALUES (1, 12.5, NULL, X'00FF10')",
+	} {
+		if _, err := edb.Exec(t.Context(), s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := edb.Query(t.Context(), "SELECT amt * ?, LENGTH(bl), d FROM p WHERE id = ?", int64(2), int64(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	defs := client.buildBinaryColumnDefinitions(rows.Columns(), rows.ColumnTypeHints())
+	if defs[0].typ != MySQLTypeNewDecimal || defs[0].decimals != 2 {
+		t.Errorf("amt * ?: type %d decimals %d, want NEWDECIMAL scale 2", defs[0].typ, defs[0].decimals)
+	}
+	if defs[1].typ != MySQLTypeLongLong {
+		t.Errorf("LENGTH(bl): type %d, want LONGLONG", defs[1].typ)
+	}
+	if defs[2].typ != MySQLTypeDouble {
+		t.Errorf("d (NULL): type %d, want DOUBLE", defs[2].typ)
+	}
+}

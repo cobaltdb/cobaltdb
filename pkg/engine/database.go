@@ -1403,7 +1403,7 @@ func (db *DB) executeSelectOnce(ctx context.Context, stmt *query.SelectStmt, arg
 	if err := queryContextErr(ctx); err != nil {
 		return nil, err
 	}
-	declTypes := db.declaredResultTypes(stmt, columns)
+	declTypes := db.declaredResultTypesForArgs(stmt, columns, args)
 	// A column typed DATETIME by a set operation over DATE and DATETIME
 	// (FROM (SELECT d UNION SELECT dt) x) widens its DATE values; stored
 	// DATETIME values are full date-times already.

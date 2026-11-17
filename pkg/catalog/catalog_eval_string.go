@@ -131,7 +131,7 @@ func evalStringLen(evalArgs []interface{}) funcResult {
 		return funcResult{nil, nil}
 	}
 	s, _ := argString(evalArgs, 0)
-	return funcResult{float64(len(s)), nil}
+	return funcResult{int64(len(s)), nil}
 }
 
 func evalStringUpper(evalArgs []interface{}) funcResult {
@@ -305,10 +305,10 @@ func evalStringInstr(evalArgs []interface{}) funcResult {
 	needle, _ := argString(evalArgs, 1)
 	idx := strings.Index(haystack, needle)
 	if idx < 0 {
-		return funcResult{float64(0), nil}
+		return funcResult{int64(0), nil}
 	}
 	// Character (rune) position, not byte offset (MySQL): INSTR('héllo','l') = 3.
-	return funcResult{float64(utf8.RuneCountInString(haystack[:idx]) + 1), nil}
+	return funcResult{int64(utf8.RuneCountInString(haystack[:idx]) + 1), nil}
 }
 
 // evalStringLocate implements LOCATE(substr, str [, pos]) and POSITION(substr, str):
@@ -334,20 +334,20 @@ func evalStringLocate(evalArgs []interface{}) funcResult {
 			// MySQL: a position below 1 finds nothing (it searched from
 			// the start).
 			if f < 1 {
-				return funcResult{float64(0), nil}
+				return funcResult{int64(0), nil}
 			}
 			start = clampSigned(f, len(runes)) - 1
 		}
 	}
 	if start > len(runes) {
-		return funcResult{float64(0), nil}
+		return funcResult{int64(0), nil}
 	}
 	sub := string(runes[start:])
 	idx := strings.Index(sub, needle)
 	if idx < 0 {
-		return funcResult{float64(0), nil}
+		return funcResult{int64(0), nil}
 	}
-	return funcResult{float64(start + utf8.RuneCountInString(sub[:idx]) + 1), nil}
+	return funcResult{int64(start + utf8.RuneCountInString(sub[:idx]) + 1), nil}
 }
 
 // evalStringSubstringIndex implements SUBSTRING_INDEX(str, delim, count): the
@@ -413,9 +413,9 @@ func evalStringAscii(evalArgs []interface{}) funcResult {
 	}
 	s := ValueToStringKey(evalArgs[0])
 	if len(s) == 0 {
-		return funcResult{float64(0), nil}
+		return funcResult{int64(0), nil}
 	}
-	return funcResult{float64(s[0]), nil}
+	return funcResult{int64(s[0]), nil}
 }
 
 // printfSpec holds the parsed fields of one printf conversion spec:
@@ -945,7 +945,7 @@ func evalStringUnicode(evalArgs []interface{}) funcResult {
 	if len(str) == 0 {
 		return funcResult{nil, nil}
 	}
-	return funcResult{float64([]rune(str)[0]), nil}
+	return funcResult{int64([]rune(str)[0]), nil}
 }
 
 func evalStringChar(evalArgs []interface{}) funcResult {

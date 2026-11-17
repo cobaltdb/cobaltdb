@@ -239,7 +239,7 @@ func unifyTypeHints(a, b string) string {
 			return 1
 		case "INTEGER":
 			return 2
-		case "BIGINT":
+		case "BIGINT", "BIGINT UNSIGNED":
 			return 3
 		case "REAL":
 			return 4
@@ -254,6 +254,8 @@ func unifyTypeHints(a, b string) string {
 		return "TEXT"
 	case ra >= 4 || rb >= 4:
 		return "DOUBLE"
+	case a == "BIGINT UNSIGNED" || b == "BIGINT UNSIGNED":
+		return "TEXT" // signed and past-2^63 values: text keeps both exact
 	default:
 		return "BIGINT"
 	}
@@ -267,8 +269,10 @@ func rowValueTypeHint(val interface{}) string {
 		return "BOOLEAN"
 	case int, int8, int16, int32, uint, uint8, uint16, uint32:
 		return "INTEGER"
-	case int64, uint64:
+	case int64:
 		return "BIGINT"
+	case uint64:
+		return "BIGINT UNSIGNED" // past 2^63: the UNSIGNED flag keeps it positive
 	case float32:
 		return "REAL"
 	case float64:

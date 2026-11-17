@@ -99,3 +99,16 @@ func TestMySQLConversionErrorsNameTheRow(t *testing.T) {
 		}
 	}
 }
+
+// BIGINT UNSIGNED result columns carry the UNSIGNED flag: binary results
+// send the value's two's-complement bits, so 18446744073709551615 read as
+// -1 without it.
+func TestBigintUnsignedColumnFlag(t *testing.T) {
+	_, _, _, _, flags := mysqlColumnTypeForSQL("BIGINT UNSIGNED")
+	if flags&mysqlColumnFlagUnsigned == 0 {
+		t.Fatalf("BIGINT UNSIGNED flags = %x, want UNSIGNED", flags)
+	}
+	if _, _, _, _, flags := mysqlColumnTypeForSQL("BIGINT"); flags&mysqlColumnFlagUnsigned != 0 {
+		t.Fatalf("BIGINT flags = %x", flags)
+	}
+}

@@ -1919,7 +1919,9 @@ func mysqlColumnTypeForSQL(sqlType string) (byte, uint16, uint32, byte, uint16) 
 	case "INT", "INT4", "INTEGER", "SERIAL":
 		return MySQLTypeLong, mysqlCharsetBinary, 11, 0, unsigned
 	case "BIGINT", "INT8", "BIGSERIAL":
-		return MySQLTypeLongLong, mysqlCharsetBinary, 20, 0, 0
+		// BIGINT UNSIGNED: values past 2^63 read as negative without the
+		// flag (binary results carry the two's-complement bits).
+		return MySQLTypeLongLong, mysqlCharsetBinary, 20, 0, unsigned
 	case "FLOAT", "REAL", "DOUBLE":
 		// FLOAT(M,D)/DOUBLE(M,D) have D fixed decimals, which text results
 		// write out ("10.50000000", textFloatScales); 31 means not fixed.

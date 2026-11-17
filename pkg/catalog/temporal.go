@@ -368,6 +368,16 @@ func restoreBinaryRowNumber(num json.Number) interface{} {
 	if n, err := num.Int64(); err == nil {
 		return n
 	}
+	// A BIGINT UNSIGNED past 2^63 and an exact Decimal keep their digits,
+	// as on the JSON paths (restoreExactNumbers); they came back as float64
+	// in a row that also held a BLOB.
+	text := num.String()
+	if u, err := strconv.ParseUint(text, 10, 64); err == nil {
+		return u
+	}
+	if query.IsStoredDecimal(text) {
+		return storedDecimal(text)
+	}
 	f, err := num.Float64()
 	if err != nil {
 		return num.String()

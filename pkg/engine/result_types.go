@@ -119,6 +119,15 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 		if qualifier == subqueryQualifier {
 			return db.scalarSubqueryType(subqueries[column], ctes)
 		}
+		if qualifier == paramQualifier {
+			// A placeholder bound to an integer is an integer operand:
+			// price * ? with 2 is DECIMAL 25.00, as MySQL types it.
+			types := ctes[paramTypesKey].types
+			if i, err := strconv.Atoi(column); err == nil && i >= 0 && i < len(types) {
+				return types[i]
+			}
+			return ""
+		}
 		if qualifier == "" && unknown {
 			return ""
 		}
@@ -251,6 +260,13 @@ func declaredHint(sqlType string) string {
 	switch hintBase(upper) {
 	case "DATE", "JSON":
 		return hintBase(upper)
+	case "BIGINT":
+		// BIGINT UNSIGNED values past 2^63 are uint64s: without the
+		// UNSIGNED flag the binary protocol sent 18446744073709551615 as
+		// -1 (and as a double when a NULL left the column untyped).
+		if strings.Contains(upper, "UNSIGNED") {
+			return "BIGINT UNSIGNED"
+		}
 	case "BLOB", "TINYBLOB", "MEDIUMBLOB", "LONGBLOB", "BINARY", "VARBINARY",
 		"GEOMETRY", "POINT", "LINESTRING", "POLYGON", "MULTIPOINT", "MULTILINESTRING",
 		"MULTIPOLYGON", "GEOMETRYCOLLECTION", "GEOMCOLLECTION":
@@ -327,7 +343,11 @@ func declaredHint(sqlType string) string {
 			}
 			return base + strings.ReplaceAll(upper[open:end+1], " ", "")
 		}
-		return ""
+		// A DOUBLE column is DOUBLE whatever its values: a column of NULLs
+		// was typed VARCHAR. FLOAT values are kept double too (the engine
+		// stores them at double precision; MySQL's FLOAT type would cut
+		// them to single precision).
+		return "DOUBLE"
 	case "BIT":
 		// Sent as MySQL's BIT type with the value's bytes (b'1' is
 		// "\x01"): JDBC reads BIT(1) as a Boolean. As an integer 0 it was
@@ -381,6 +401,17 @@ func hintBase(hint string) string {
 
 // valueFitsHint reports whether a non-NULL value has the form of hint.
 func valueFitsHint(v interface{}, hint string) bool {
+	if hint == "BIGINT UNSIGNED" {
+		switch x := v.(type) {
+		case uint64:
+			return true
+		case int64:
+			return x >= 0
+		case int:
+			return x >= 0
+		}
+		return false
+	}
 	unsigned := strings.HasSuffix(hint, " UNSIGNED")
 	hint = hintBase(hint)
 	if r, ok := intHintRange[hint]; ok {
@@ -678,6 +709,8 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 	case *query.SubqueryExpr:
 		// (SELECT SUM(v) FROM t) + 1 has the subquery column's scale.
 		return declaredScale(lookup(subqueryQualifier, fmt.Sprintf("%p", e)))
+	case *query.PlaceholderExpr:
+		return declaredScale(lookup(paramQualifier, strconv.Itoa(e.Index)))
 	case *query.WindowExpr:
 		return scaleOf(&query.FunctionCall{Name: e.Function, Args: e.Args}, lookup, depth+1)
 	case *query.CastExpr:
@@ -1568,4 +1601,28 @@ func (db *DB) scalarSubqueryType(sub *query.SubqueryExpr, ctes map[string]result
 		return "BIGINT"
 	}
 	return ""
+}
+
+// paramQualifier is the qualifier scaleOf passes to lookup for a
+// placeholder (the column is its index); paramTypesKey holds the bound
+// arguments' types in the CTE map (a name no CTE can have).
+const (
+	paramQualifier = "\x00param"
+	paramTypesKey  = "\x00params"
+)
+
+// declaredResultTypesForArgs is declaredResultTypes with the statement's
+// bound arguments: integer arguments type their placeholders.
+func (db *DB) declaredResultTypesForArgs(stmt *query.SelectStmt, columns []string, args []interface{}) []string {
+	var ctes map[string]resultSource
+	for i, a := range args {
+		switch a.(type) {
+		case int64, int, int32, uint64, uint32:
+			if ctes == nil {
+				ctes = map[string]resultSource{paramTypesKey: {types: make([]string, len(args))}}
+			}
+			ctes[paramTypesKey].types[i] = "BIGINT"
+		}
+	}
+	return db.declaredResultTypesWith(stmt, columns, ctes)
 }

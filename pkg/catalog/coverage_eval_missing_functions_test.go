@@ -1097,8 +1097,8 @@ func TestEvalStringAscii_Normal(t *testing.T) {
 	if got.err != nil {
 		t.Fatalf("evalStringAscii error: %v", got.err)
 	}
-	if got.val != float64('h') {
-		t.Errorf("evalStringAscii = %v, want %v", got.val, float64('h'))
+	if got.val != int64('h') {
+		t.Errorf("evalStringAscii = %v, want %v", got.val, int64('h'))
 	}
 }
 
@@ -1107,8 +1107,8 @@ func TestEvalStringAscii_Empty(t *testing.T) {
 	if got.err != nil {
 		t.Fatalf("evalStringAscii error: %v", got.err)
 	}
-	if got.val != float64(0) {
-		t.Errorf("evalStringAscii (empty) = %v, want float64(0)", got.val)
+	if got.val != int64(0) {
+		t.Errorf("evalStringAscii (empty) = %v, want int64(0)", got.val)
 	}
 }
 
@@ -1127,8 +1127,8 @@ func TestEvalStringAscii_ZeroByte(t *testing.T) {
 	if got.err != nil {
 		t.Fatalf("evalStringAscii error: %v", got.err)
 	}
-	if got.val != float64(0) {
-		t.Errorf("evalStringAscii (null byte) = %v, want float64(0)", got.val)
+	if got.val != int64(0) {
+		t.Errorf("evalStringAscii (null byte) = %v, want int64(0)", got.val)
 	}
 }
 
@@ -1138,8 +1138,8 @@ func TestEvalStringAscii_NonStringArg(t *testing.T) {
 	if got.err != nil {
 		t.Fatalf("evalStringAscii error: %v", got.err)
 	}
-	if got.val != float64('6') { // string representation "65" -> '6' (ASCII 54)
-		t.Errorf("evalStringAscii(int64) = %v, want %v", got.val, float64('6'))
+	if got.val != int64('6') { // string representation "65" -> '6' (ASCII 54)
+		t.Errorf("evalStringAscii(int64) = %v, want %v", got.val, int64('6'))
 	}
 }
 

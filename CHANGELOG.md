@@ -8,6 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A row holding a BLOB next to a BIGINT UNSIGNED past 2^63 or an exact
+  DECIMAL (more than 15 digits) read those back as floats
+  (`18446744073709551615` became `1.8446744073709552e19`; a later UPDATE of
+  the row then failed with "out of range"). The binary row decoder keeps
+  them exact, as the other row paths do.
+- Prepared-statement (binary protocol) results: BIGINT UNSIGNED columns
+  carry the UNSIGNED flag (values past 2^63 read as negative numbers);
+  `LENGTH`, `INSTR`, `LOCATE`, `ASCII` and `UNICODE` return integers (they
+  were DOUBLE); a DOUBLE column is DOUBLE even when its values are NULL
+  (it was VARCHAR); and a DECIMAL times an integer parameter keeps the
+  DECIMAL scale (`price * ?` with 2 prints `25.00`, was `25`).
 - A window over groups ordered or partitioned by a group expression
   (`SUM(SUM(sal)) OVER (ORDER BY YEAR(hired))` with `GROUP BY
   YEAR(hired)`) treated every group as a peer, so a running total was the
