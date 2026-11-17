@@ -2411,8 +2411,30 @@ func (e *CastExpr) Apply(val interface{}, base func(interface{}, TokenType) (int
 				exact = d.Rat()
 			}
 		}
+		// A value past DECIMAL(p,s)'s range is clamped to its largest
+		// value, as MySQL does (CAST(99999 AS DECIMAL(4,1)) is 999.9);
+		// p defaults to 10.
+		precision := e.Length
+		if precision <= 0 {
+			precision = 10
+		}
+		if precision < scale {
+			precision = scale
+		}
+		limit := new(big.Rat).SetFrac(
+			new(big.Int).Sub(new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(precision)), nil), big.NewInt(1)),
+			new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(scale)), nil))
+		clamp := func(r *big.Rat) *big.Rat {
+			if r.Cmp(limit) > 0 {
+				return limit
+			}
+			if neg := new(big.Rat).Neg(limit); r.Cmp(neg) < 0 {
+				return neg
+			}
+			return r
+		}
 		if exact != nil {
-			return ExactFraction(RoundRat(exact, scale)), nil
+			return ExactFraction(clamp(RoundRat(exact, scale))), nil
 		}
 		v, err := base(val, TokenReal)
 		f, ok := v.(float64)
@@ -2420,7 +2442,14 @@ func (e *CastExpr) Apply(val interface{}, base func(interface{}, TokenType) (int
 			return v, err
 		}
 		pow := math.Pow(10, float64(scale))
-		return math.Round(f*pow) / pow, nil
+		f = math.Round(f*pow) / pow
+		if r := new(big.Rat); !math.IsInf(f, 0) && !math.IsNaN(f) && r.SetFloat64(f) != nil {
+			if c := clamp(r); c != r {
+				lf, _ := c.Float64()
+				return lf, nil
+			}
+		}
+		return f, nil
 	case "CHAR", "VARCHAR", "NCHAR":
 		v, err := base(val, TokenText)
 		s, ok := v.(string)

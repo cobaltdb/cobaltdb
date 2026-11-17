@@ -1263,7 +1263,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   most 17; rows with a BLOB, the binary row format, too:
   `restoreBinaryRowNumber`), index keys are "D:" + text, and comparisons, + - * / %, SUM/AVG,
   ROUND/TRUNCATE/FLOOR/CEIL/ABS, unary minus and CAST AS DECIMAL with a
-  Decimal operand are exact (`catalog_decimal_exact.go`). Decimal has no
+  Decimal operand are exact (`catalog_decimal_exact.go`); CAST AS
+  DECIMAL(p,s) clamps to the type's largest value (p defaults to 10). Decimal has no
   String method: fmt.Stringer values are read as text. Code switching on
   value types must handle Decimal (a DOUBLE column takes its float).
   Other DECIMAL values are stored as REAL; `+ - *`, SUM

@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `CAST(x AS DECIMAL(p,s))` clamps a value past the type's range to its
+  largest value, as MySQL does: `CAST(99999 AS DECIMAL(4,1))` is 999.9 (it
+  was 99999.0) and plain DECIMAL is DECIMAL(10,0).
 - Fractional INTERVAL amounts follow MySQL: `INTERVAL 1.5 DAY` (and HOUR,
   MONTH, ...) rounds to 2 (it was truncated to 1), `INTERVAL 1.5 SECOND` and
   `TIMESTAMPADD(SECOND, 1.5, d)` add 1.5 seconds, a date-time result shows
