@@ -75,3 +75,27 @@ func TestMySQLErrorCodeNonUniqueTable(t *testing.T) {
 		t.Fatalf("SQLSTATE %s", state)
 	}
 }
+
+// ALTER TABLE ... MODIFY names the row whose value does not convert, as
+// MySQL does; the messages said row 1 whatever the row.
+func TestMySQLConversionErrorsNameTheRow(t *testing.T) {
+	for _, tc := range []struct {
+		msg  string
+		code uint16
+		text string
+	}{
+		{"column 'd': incorrect date value: '2024-02-30' at row 2", 1292, "Incorrect date value: '2024-02-30' for column 'd' at row 2"},
+		{"column 'e': data too long: 14 characters for VARCHAR(5) at row 2", 1406, "Data too long for column 'e' at row 2"},
+		{"column 'b': value 300 is out of range for TINYINT at row 3", 1264, "Out of range value for column 'b' at row 3"},
+		{"column 'd': incorrect date value: '2024-02-30'", 1292, "Incorrect date value: '2024-02-30' for column 'd' at row 1"},
+	} {
+		code := mysqlErrorCode(errors.New(tc.msg))
+		if code != tc.code {
+			t.Errorf("%q: code %d, want %d", tc.msg, code, tc.code)
+			continue
+		}
+		if got := mysqlStandardMessage(code, tc.msg, "db"); got != tc.text {
+			t.Errorf("%q: message %q, want %q", tc.msg, got, tc.text)
+		}
+	}
+}

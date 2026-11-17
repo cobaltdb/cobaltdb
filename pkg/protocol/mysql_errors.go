@@ -605,7 +605,7 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 		}
 	case 1292:
 		if m := incorrectTemporalValue.FindStringSubmatch(msg); m != nil {
-			return "Incorrect " + m[2] + " value: '" + m[3] + "' for column '" + m[1] + "' at row 1"
+			return "Incorrect " + m[2] + " value: '" + m[3] + "' for column '" + m[1] + "' at row " + errorRow(msg)
 		}
 	case 1052:
 		if i := strings.Index(msg, "ambiguous column name: "); i >= 0 {
@@ -621,11 +621,11 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 			if m[2] == "real" {
 				kind = "double"
 			}
-			return "Incorrect " + kind + " value: '" + strings.ReplaceAll(m[3], `\"`, `"`) + "' for column '" + m[1] + "' at row 1"
+			return "Incorrect " + kind + " value: '" + strings.ReplaceAll(m[3], `\"`, `"`) + "' for column '" + m[1] + "' at row " + errorRow(msg)
 		}
 	case 1406:
 		if m := columnNamed.FindStringSubmatch(msg); m != nil {
-			return "Data too long for column '" + m[1] + "' at row 1"
+			return "Data too long for column '" + m[1] + "' at row " + errorRow(msg)
 		}
 	case 1264:
 		if m := columnNamed.FindStringSubmatch(msg); m != nil {
@@ -713,9 +713,20 @@ var tempTablePrefix = regexp.MustCompile(`__tmp\d+__`)
 // incorrectTemporalValue is the engine's text of a DATE/DATETIME value a
 // column refused: "column 'd': incorrect date value: '2024-02-30'".
 // invalidNumberValue matches enforceColumnTypes' "column 'c': invalid integer value \"x\"".
-var invalidNumberValue = regexp.MustCompile(`column '([^']+)': invalid (integer|real) value "(.*)"$`)
+var invalidNumberValue = regexp.MustCompile(`column '([^']+)': invalid (integer|real) value "(.*)"(?: at row \d+)?$`)
 
-var incorrectTemporalValue = regexp.MustCompile(`column '([^']+)': incorrect (date|datetime|time) value: '(.*)'$`)
+var incorrectTemporalValue = regexp.MustCompile(`column '([^']+)': incorrect (date|datetime|time) value: '(.*)'(?: at row \d+)?$`)
+
+// errorRow is the row an engine message names (" at row n", ALTER TABLE
+// MODIFY's conversions), else 1.
+func errorRow(msg string) string {
+	if i := strings.LastIndex(msg, " at row "); i >= 0 {
+		if n := strings.TrimSpace(msg[i+len(" at row "):]); n != "" && strings.Trim(n, "0123456789") == "" {
+			return n
+		}
+	}
+	return "1"
+}
 
 // unknownTableBare is the engine's 1051 text without a schema.
 var unknownTableBare = regexp.MustCompile(`^Unknown table '([^'.]+)'(?:: table not found)?$`)

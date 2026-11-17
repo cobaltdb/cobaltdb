@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `ALTER TABLE ... MODIFY` errors for a value that does not convert name
+  its row, as MySQL does (`Out of range value for column 'b' at row 3`);
+  1264, 1292, 1366 and 1406 messages said row 1 whatever the row.
 - Recursive CTEs follow `@@cte_max_recursion_depth` (default 1000, `SET
   [SESSION] cte_max_recursion_depth = n`) and fail past it with MySQL's
   3636 "Recursive query aborted after n iterations"; the limit was fixed,

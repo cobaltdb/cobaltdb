@@ -184,7 +184,7 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 			// stayed longer or larger than the column allows.
 			v, err = ColumnStoredValue(&newCol, v)
 			if err != nil {
-				return err
+				return fmt.Errorf("%w at row %d", err, rowNum) // MySQL names the row
 			}
 			if v == nil && newCol.NotNull {
 				// MySQL stores the type's implicit default outside strict
