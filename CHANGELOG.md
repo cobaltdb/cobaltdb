@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- DECIMAL columns read through a view keep their scale over the MySQL
+  protocol (`SELECT total FROM v` printed `10`, MySQL `10.00`): views are
+  typed by their bodies, `SELECT *` bodies and views of views included.
+- Arithmetic with scalar subqueries has MySQL's DECIMAL scale:
+  `(SELECT COUNT(*) FROM t) + (SELECT SUM(price) FROM t)` prints `47.50`
+  and `SUM(v) / (SELECT SUM(v) FROM t) * 100` `70.588235`, where the
+  values were printed as floats.
 - A `BIT(n)` column refuses values past n bits with MySQL's 1406 "Data
   too long" (`BIT(4)` stored 16); non-strict writes store the largest
   value.

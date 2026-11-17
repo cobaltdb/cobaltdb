@@ -1883,7 +1883,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   Expressions get a DECIMAL hint too (`decimalScale`, `result_types.go`):
   MySQL's result scale for + - * / (division adds 4, even of integers),
   SUM (also of integers), AVG (+4), MIN/MAX/ABS, ROUND(x, n), COALESCE,
-  window aggregates and scalar subqueries, when an operand is a DECIMAL
+  window aggregates and scalar subqueries (also as operands,
+  `scalarSubqueryType`), when an operand is a DECIMAL
   column or a literal with a decimal point; IF/CASE are left alone (MySQL
   prints each row's branch with its own scale) unless every non-NULL
   branch has one DECIMAL scale (`sameScaleBranches`), and as the argument
@@ -1920,8 +1921,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   VARCHAR(255)), empty for older tables. information_schema reports it
   (`mysqlDeclaredColumnType`), and `DB.declaredResultTypes` attaches it to
   result columns that are plain column references (also through derived
-  tables and CTEs with plain SELECT bodies, typed by their own result
-  columns: `derivedResultSource`, `cteResultSources`), to MIN/MAX of
+  tables, CTEs and views with plain SELECT bodies, typed by their own result
+  columns: `derivedResultSource`, `cteResultSources`; views nest to depth
+  16, `withViewDepth`), to MIN/MAX of
   such a column (`minMaxColumnType`) and to CAST AS DATE/DATETIME/TIME;
   temporal functions, `d +/- INTERVAL` and COALESCE/IFNULL/IF/CASE over
   temporal values are declared `temporalDecl`, and `ColumnTypeHints` picks

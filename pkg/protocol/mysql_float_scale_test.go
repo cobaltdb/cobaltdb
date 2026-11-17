@@ -164,3 +164,61 @@ func TestStoredFunctionResultScale(t *testing.T) {
 		}
 	}
 }
+
+// TestViewColumnScale pins MySQL's text of DECIMAL columns read through
+// views (plain, SELECT *, a column list with aggregates, a view of a
+// view): 10.00, where the view's columns had no declared type and printed
+// 10; and of arithmetic over scalar subqueries ((SELECT SUM(x)) + 1 kept
+// no scale either).
+func TestViewColumnScale(t *testing.T) {
+	edb, err := engine.Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer edb.Close()
+	client := &MySQLClient{}
+	for _, s := range []string{
+		"CREATE TABLE o (id INT PRIMARY KEY, cust VARCHAR(10), total DECIMAL(8,2))",
+		"INSERT INTO o VALUES (1, 'a', 10), (2, 'a', 5.5)",
+		"CREATE VIEW paid AS SELECT id, total FROM o",
+		"CREATE VIEW allo AS SELECT * FROM o",
+		"CREATE VIEW per_cust (customer, s) AS SELECT cust, SUM(total) FROM o GROUP BY cust",
+		"CREATE VIEW v2 AS SELECT total FROM paid",
+	} {
+		if _, err := edb.Exec(t.Context(), s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for q, want := range map[string][]string{
+		"SELECT total FROM paid WHERE id = 1":   {"10.00"},
+		"SELECT total FROM allo WHERE id = 1":   {"10.00"},
+		"SELECT s FROM per_cust":                {"15.50"},
+		"SELECT total FROM v2 ORDER BY total":   {"5.50"},
+		"SELECT p.total FROM paid p WHERE id=2": {"5.50"},
+		// Scalar subqueries in arithmetic carry their column's scale.
+		"SELECT (SELECT COUNT(*) FROM o) + (SELECT SUM(total) FROM o)":                                        {"17.50"},
+		"SELECT SUM(total) / (SELECT SUM(total) FROM o) * 100 FROM o":                                         {"100.000000"},
+		"WITH m AS (SELECT cust, SUM(total) d FROM o GROUP BY cust) SELECT d / (SELECT SUM(d) FROM m) FROM m": {"1.000000"},
+		// SELECT * branches of a derived set operation.
+		"SELECT total FROM (SELECT * FROM o UNION ALL SELECT * FROM o) x ORDER BY total LIMIT 1": {"5.50"},
+	} {
+		rows, err := edb.Query(t.Context(), q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defs := client.buildColumnDefinitionsForRows(rows.Columns(), rows)
+		text := textFloatScales(decimalScales(defs), defs)
+		if !rows.Next() {
+			t.Fatalf("%s: no row", q)
+		}
+		row := make([]interface{}, 1)
+		if err := rows.Scan(&row[0]); err != nil {
+			t.Fatal(err)
+		}
+		rows.Close()
+		formatDecimals(row, text)
+		if got := valueToWireString(row[0]); got != want[0] {
+			t.Errorf("%s: %q, want %q", q, got, want[0])
+		}
+	}
+}

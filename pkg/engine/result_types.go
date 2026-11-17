@@ -87,6 +87,15 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 		}
 		names, types, invisible, ok := db.catalog.DeclaredColumnTypes(ref.Name)
 		if !ok {
+			// A view is typed by its body like a derived table, so
+			// SELECT total FROM v keeps the DECIMAL scale (10.00).
+			if body, err := db.catalog.GetView(ref.Name); err == nil && body != nil && viewTypingDepth(ctes) < maxViewTypingDepth {
+				if src, ok := db.derivedResultSource(body, withViewDepth(ctes)); ok {
+					src.name, src.alias = ref.Name, ref.Alias
+					sources = append(sources, src)
+					return
+				}
+			}
 			unknown = true
 			return
 		}
@@ -102,7 +111,14 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 	matches := func(s source, qualifier string) bool {
 		return qualifier == "" || strings.EqualFold(qualifier, s.alias) || (s.alias == "" && strings.EqualFold(qualifier, s.name))
 	}
+	subqueries := map[string]*query.SubqueryExpr{}
+	for _, expr := range stmt.Columns {
+		collectScalarSubqueries(expr, subqueries, 0)
+	}
 	lookup := func(qualifier, column string) string {
+		if qualifier == subqueryQualifier {
+			return db.scalarSubqueryType(subqueries[column], ctes)
+		}
 		if qualifier == "" && unknown {
 			return ""
 		}
@@ -659,6 +675,9 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 			// the dividend's scale plus div_precision_increment (4).
 			return min(ls+4, maxDecimalScale), scaleDecimal
 		}
+	case *query.SubqueryExpr:
+		// (SELECT SUM(v) FROM t) + 1 has the subquery column's scale.
+		return declaredScale(lookup(subqueryQualifier, fmt.Sprintf("%p", e)))
 	case *query.WindowExpr:
 		return scaleOf(&query.FunctionCall{Name: e.Function, Args: e.Args}, lookup, depth+1)
 	case *query.CastExpr:
@@ -913,8 +932,12 @@ func (db *DB) setOpBranchTypes(stmt query.Statement, ctes map[string]resultSourc
 		if !ok {
 			return resultSource{}, nil, false
 		}
-		nulls := make([]bool, len(s.Columns))
+		// A SELECT * branch has more columns than items, none NULL.
+		nulls := make([]bool, len(src.types))
 		for i, expr := range s.Columns {
+			if i >= len(nulls) {
+				break
+			}
 			if a, isAlias := expr.(*query.AliasExpr); isAlias {
 				expr = a.Expr
 			}
@@ -962,7 +985,13 @@ func (db *DB) derivedResultSource(sel *query.SelectStmt, ctes map[string]resultS
 		case *query.QualifiedIdentifier:
 			names[i] = e.Column
 		case *query.StarExpr:
-			return resultSource{}, false
+			// SELECT * of one base table (a view's usual body) names the
+			// table's visible columns.
+			cols, ok := db.starOfOneTable(sel, e)
+			if !ok || len(sel.Columns) != 1 {
+				return resultSource{}, false
+			}
+			names = cols
 		case *query.ColumnRef:
 			if e.Column == "*" {
 				return resultSource{}, false
@@ -1443,4 +1472,100 @@ func widenSetOpDates(rows [][]interface{}, declTypes []string) {
 			}
 		}
 	}
+}
+
+// maxViewTypingDepth bounds views typed through other views.
+const maxViewTypingDepth = 16
+
+// viewDepthKey is a pseudo CTE entry counting the views being typed (a
+// name no CTE can have).
+const viewDepthKey = "\x00view depth"
+
+func viewTypingDepth(ctes map[string]resultSource) int {
+	return len(ctes[viewDepthKey].cols)
+}
+
+// withViewDepth is the CTE map a view body is typed with: none of the
+// statement's CTEs (a view reads tables), the view depth one deeper.
+func withViewDepth(ctes map[string]resultSource) map[string]resultSource {
+	out := make(map[string]resultSource, 1)
+	d := ctes[viewDepthKey]
+	d.cols = append(append([]string(nil), d.cols...), "")
+	out[viewDepthKey] = d
+	return out
+}
+
+// starOfOneTable is the visible column names of SELECT * over a single
+// base table.
+func (db *DB) starOfOneTable(sel *query.SelectStmt, star *query.StarExpr) ([]string, bool) {
+	if len(sel.Joins) > 0 || sel.From == nil || sel.From.Name == "" || sel.From.Subquery != nil || sel.From.SubqueryStmt != nil || sel.From.JoinGroup != nil || sel.From.JSONTable != nil {
+		return nil, false
+	}
+	if star.Table != "" && !strings.EqualFold(star.Table, sel.From.Name) && !strings.EqualFold(star.Table, sel.From.Alias) {
+		return nil, false
+	}
+	names, _, invisible, ok := db.catalog.DeclaredColumnTypes(sel.From.Name)
+	if !ok {
+		return nil, false
+	}
+	var out []string
+	for i, n := range names {
+		if i < len(invisible) && invisible[i] {
+			continue
+		}
+		out = append(out, n)
+	}
+	return out, true
+}
+
+// subqueryQualifier is the qualifier scaleOf passes to lookup for a scalar
+// subquery (the column is the subquery's pointer, %p).
+const subqueryQualifier = "\x00subquery"
+
+// collectScalarSubqueries records the scalar subqueries of expressions in
+// the arithmetic shapes scaleOf reads, keyed by pointer.
+func collectScalarSubqueries(e query.Expression, out map[string]*query.SubqueryExpr, depth int) {
+	if depth > 32 {
+		return
+	}
+	switch x := e.(type) {
+	case *query.SubqueryExpr:
+		out[fmt.Sprintf("%p", x)] = x
+	case *query.AliasExpr:
+		collectScalarSubqueries(x.Expr, out, depth+1)
+	case *query.BinaryExpr:
+		collectScalarSubqueries(x.Left, out, depth+1)
+		collectScalarSubqueries(x.Right, out, depth+1)
+	case *query.UnaryExpr:
+		collectScalarSubqueries(x.Expr, out, depth+1)
+	case *query.FunctionCall:
+		for _, a := range x.Args {
+			collectScalarSubqueries(a, out, depth+1)
+		}
+	case *query.CaseExpr:
+		for _, w := range x.Whens {
+			collectScalarSubqueries(w.Result, out, depth+1)
+		}
+		collectScalarSubqueries(x.Else, out, depth+1)
+	}
+}
+
+// scalarSubqueryType is the declared type of a scalar subquery's single
+// column ("" when unknown); COUNT is a BIGINT.
+func (db *DB) scalarSubqueryType(sub *query.SubqueryExpr, ctes map[string]resultSource) string {
+	if sub == nil || sub.Query == nil || len(sub.Query.Columns) != 1 {
+		return ""
+	}
+	// The statement's CTEs are visible to the subquery.
+	if types := db.declaredResultTypesWith(sub.Query, []string{""}, ctes); len(types) == 1 && types[0] != "" {
+		return types[0]
+	}
+	col := sub.Query.Columns[0]
+	if a, ok := col.(*query.AliasExpr); ok {
+		col = a.Expr
+	}
+	if fc, ok := col.(*query.FunctionCall); ok && strings.EqualFold(fc.Name, "COUNT") {
+		return "BIGINT"
+	}
+	return ""
 }
