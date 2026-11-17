@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `ALTER TABLE t RENAME TO t2, <other actions>` applies the rename last, as
+  MySQL does; an action after the rename named the old table and the
+  whole ALTER failed (`ALTER TABLE m RENAME TO m2, ALGORITHM=DEFAULT`).
 - `MATCH ... AGAINST` returns InnoDB's relevance when a FULLTEXT index
   covers its columns (it was true/false), so `ORDER BY MATCH(...)
   AGAINST(...) DESC` ranks results and `SELECT MATCH(...)` prints MySQL's

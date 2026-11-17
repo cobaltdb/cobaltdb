@@ -494,6 +494,19 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 		head := *stmt
 		head.More = nil
 		actions := append([]*query.AlterTableStmt{&head}, stmt.More...)
+		// RENAME TO applies last, as in MySQL: the other actions name the
+		// table by its old name (ALTER TABLE m RENAME TO m2, ALGORITHM =
+		// DEFAULT failed with "Table 'm' doesn't exist").
+		ordered := make([]*query.AlterTableStmt, 0, len(actions))
+		var renames []*query.AlterTableStmt
+		for _, a := range actions {
+			if a.Action == "RENAME_TABLE" {
+				renames = append(renames, a)
+				continue
+			}
+			ordered = append(ordered, a)
+		}
+		actions = append(ordered, renames...)
 		replaced := -1 // the ADD PRIMARY KEY a DROP PRIMARY KEY took over
 		for i, action := range actions {
 			if i == replaced {
