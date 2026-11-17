@@ -1437,7 +1437,38 @@ func addHiddenWindowGroupColumns(refs []*query.OrderByExpr, selectCols []selectC
 			name = e.Name
 		case *query.QualifiedIdentifier:
 			name = e.Column
+		case *query.NumberLiteral, *query.StringLiteral, *query.NullLiteral, *query.BooleanLiteral, *query.PlaceholderExpr, *query.StarExpr:
+			continue // COUNT(*) OVER (): nothing to compute
 		default:
+			// A group expression a window orders or partitions by
+			// (OVER (ORDER BY YEAR(d)) with GROUP BY YEAR(d)): a hidden
+			// group column holds it, read by evalWindowExprOnRow, which
+			// had no table row to evaluate it on (every row was a peer).
+			var aggs []*query.FunctionCall
+			collectAggregatesFromExpr(ref.Expr, &aggs)
+			if len(aggs) > 0 {
+				continue // aggregates: addHiddenOrderByAggregates
+			}
+			if _, isWin := ref.Expr.(*query.WindowExpr); isWin {
+				continue
+			}
+			dup := false
+			for _, ci := range selectCols {
+				if ci.originalExpr == ref.Expr {
+					dup = true
+					break
+				}
+			}
+			if dup {
+				continue
+			}
+			selectCols = append(selectCols, selectColInfo{
+				name:           exprToSQL(ref.Expr),
+				index:          -1,
+				hasEmbeddedAgg: true,
+				originalExpr:   ref.Expr,
+			})
+			added++
 			continue
 		}
 		found := false

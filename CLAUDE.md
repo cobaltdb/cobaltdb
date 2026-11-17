@@ -586,7 +586,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `applyGroupByPostProcessing`); aggregates read only by windows are
   hidden group columns (`windowAggregateRefs`) on both paths, as are the
   aggregates around an embedded window (`SUM(v) / SUM(SUM(v)) OVER ()`),
-  which the embedded-window pass substitutes from them.
+  which the embedded-window pass substitutes from them. Window
+  PARTITION BY/ORDER BY expressions over groups (`YEAR(d)`) are hidden
+  group columns as well (`addHiddenWindowGroupColumns`).
 - **HAVING evaluation** — `evaluateHaving` resolves names over the group's
   result columns (aggregates substituted, SELECT aliases) followed by one
   of the group's table rows (single table) or joined rows (joins), so a

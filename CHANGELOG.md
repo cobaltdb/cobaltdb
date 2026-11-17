@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A window over groups ordered or partitioned by a group expression
+  (`SUM(SUM(sal)) OVER (ORDER BY YEAR(hired))` with `GROUP BY
+  YEAR(hired)`) treated every group as a peer, so a running total was the
+  grand total on every row; such expressions get group columns too.
 - In a grouped query an expression with an aggregate next to a window
   over aggregates (`SUM(v) * 100 / SUM(SUM(v)) OVER ()`, the share of
   the total) was NULL; the aggregate outside the window now reads its
