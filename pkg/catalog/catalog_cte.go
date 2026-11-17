@@ -6,14 +6,44 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
-const (
-	maxRecursiveCTEDepth = 1000
-	maxRecursiveCTERows  = 100000
-)
+// maxRecursiveCTEDepth is @@cte_max_recursion_depth's default.
+const maxRecursiveCTEDepth = 1000
+
+// maxRecursiveCTERows bounds the rows a recursive CTE holds in memory
+// (MySQL has no such limit; a million-row series is allowed). A variable
+// so tests can lower it.
+var maxRecursiveCTERows = 1000000
+
+var cteRecursionDepths sync.Map // goroutine id -> int (BindCTEMaxRecursionDepth)
+
+// BindCTEMaxRecursionDepth sets the statement's recursive CTE iteration
+// limit (the session's @@cte_max_recursion_depth) on the calling
+// goroutine until the returned function runs.
+func BindCTEMaxRecursionDepth(n int) func() {
+	gid := goroutineID()
+	prev, had := cteRecursionDepths.Load(gid)
+	cteRecursionDepths.Store(gid, n)
+	return func() {
+		if had {
+			cteRecursionDepths.Store(gid, prev)
+			return
+		}
+		cteRecursionDepths.Delete(gid)
+	}
+}
+
+// cteMaxRecursionDepth is the bound iteration limit, else the default.
+func cteMaxRecursionDepth() int {
+	if v, ok := cteRecursionDepths.Load(goroutineID()); ok {
+		return v.(int)
+	}
+	return maxRecursiveCTEDepth
+}
 
 // applyCTEColumnAliases replaces the produced column names with a CTE's
 // explicit column-name list. The list is only applied when its length matches
@@ -384,7 +414,8 @@ func (c *Catalog) executeRecursiveCTE(name string, nameLower string, cteColumns 
 	workingRows := anchorRows
 	completed := false
 
-	for depth := 0; depth < maxRecursiveCTEDepth; depth++ {
+	limit := cteMaxRecursionDepth()
+	for depth := 0; depth < limit; depth++ {
 		if len(workingRows) == 0 {
 			completed = true
 			break
@@ -429,7 +460,7 @@ func (c *Catalog) executeRecursiveCTE(name string, nameLower string, cteColumns 
 		workingRows = newRows
 	}
 	if !completed {
-		return fmt.Errorf("recursive CTE depth limit exceeded: %d", maxRecursiveCTEDepth)
+		return fmt.Errorf("Recursive query aborted after %d iterations. Try increasing @@cte_max_recursion_depth to a larger value.", limit+1) //nolint:staticcheck // MySQL's message (3636)
 	}
 
 	// Store final accumulated results

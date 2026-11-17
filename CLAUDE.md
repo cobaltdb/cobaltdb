@@ -1095,6 +1095,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`renameQueryColumns`: a set operation's first branch, a parenthesized
   query's inner one; a select list with `*` is refused, and a count
   mismatch is MySQL's 1353).
+- **Recursive CTE limits** — `executeRecursiveCTE` stops after the
+  session's @@cte_max_recursion_depth iterations (`BindCTEMaxRecursionDepth`,
+  bound with the statement clock, `bindStatementClock`; 3636) and at
+  `maxRecursiveCTERows` (1M) rows.
 - **View bodies and WITH in DML** — a view body may be parenthesized or a
   non-recursive WITH query (`parseCreateView`; CTEs are inlined as
   derived tables, `inlineCTEs`), and so may a derived table

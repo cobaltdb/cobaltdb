@@ -82,6 +82,8 @@ func serverInfoVariable(name string) (interface{}, bool) {
 		return int64(1), true
 	case "div_precision_increment":
 		return int64(4), true
+	case "cte_max_recursion_depth":
+		return int64(maxRecursiveCTEDepth), true
 	case "group_concat_max_len":
 		return int64(1024), true
 	case "long_query_time":

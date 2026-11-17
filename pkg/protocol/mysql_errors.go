@@ -295,6 +295,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1288
 	case has("not unique table/alias: '"): // the parser's, before 1064
 		return 1066
+	case has("recursive query aborted after "):
+		return 3636 // ER_CTE_MAX_RECURSION_DEPTH
 	case has("parse error", "syntax error"):
 		return 1064
 	case has("division by zero", "division by 0"):
@@ -510,6 +512,10 @@ var keyColumnNotFound = regexp.MustCompile(`^column '([^']+)' not found in table
 
 func mysqlStandardMessage(code uint16, msg, db string) string {
 	switch code {
+	case 3636:
+		if i := strings.Index(msg, "Recursive query aborted after "); i > 0 {
+			return msg[i:] // without the CTE's name
+		}
 	case 1066:
 		if i := strings.Index(msg, "Not unique table/alias: '"); i > 0 {
 			return msg[i:] // without the parser's "parse error: " prefix

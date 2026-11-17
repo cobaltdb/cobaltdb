@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Recursive CTEs follow `@@cte_max_recursion_depth` (default 1000, `SET
+  [SESSION] cte_max_recursion_depth = n`) and fail past it with MySQL's
+  3636 "Recursive query aborted after n iterations"; the limit was fixed,
+  so no session could build a series past 1000 rows. A recursive CTE may
+  hold up to a million rows (was 100,000).
+- `a && b` is AND, as in MySQL (a parse error).
 - In MySQL sessions `||` is logical OR, as in MySQL unless sql_mode has
   `PIPES_AS_CONCAT` (or `ANSI`). It concatenated, so `WHERE status = 'a'
   || status = 'b'` matched every row. The embedded API keeps `||` as

@@ -87,9 +87,28 @@ func (db *DB) bindStatementClock(ctx context.Context) func() {
 	if sess != nil {
 		// Trigger bodies read and set the session's @variables.
 		releaseVars := catalog.BindUserVariableStore(sess)
-		return func() { releaseVars(); release() }
+		releaseDepth := func() {}
+		if n, ok := sess.cteMaxRecursionDepth(); ok {
+			releaseDepth = catalog.BindCTEMaxRecursionDepth(n)
+		}
+		return func() { releaseDepth(); releaseVars(); release() }
 	}
 	return release
+}
+
+// cteMaxRecursionDepth is the session's SET cte_max_recursion_depth.
+func (s *Session) cteMaxRecursionDepth() (int, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v, ok := s.systemVars["CTE_MAX_RECURSION_DEPTH"]
+	if !ok || v == nil {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(fmt.Sprint(v)), 10, 64)
+	if err != nil || n < 0 || n > 4294967295 {
+		return 0, false
+	}
+	return int(n), true
 }
 
 // timeZone is the session's SET time_zone value.

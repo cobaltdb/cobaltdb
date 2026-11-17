@@ -265,6 +265,17 @@ func (s *Session) setSwitchLocked(name string, v interface{}) {
 				s.selectLimit = -1 // LIMIT 0
 			}
 		}
+	case "CTE_MAX_RECURSION_DEPTH":
+		// A recursive CTE's iteration limit (cteMaxRecursionDepth);
+		// DEFAULT restores 1000.
+		if s.systemVars == nil {
+			s.systemVars = make(map[string]interface{})
+		}
+		if n, err := strconv.ParseInt(strings.TrimSpace(fmt.Sprint(v)), 10, 64); err == nil && n >= 0 {
+			s.systemVars[name] = n
+		} else {
+			delete(s.systemVars, name)
+		}
 	case "SQL_SAFE_UPDATES":
 		// Off by default: DEFAULT, 0 and OFF turn it off.
 		switch strings.ToUpper(fmt.Sprint(v)) {
@@ -410,7 +421,7 @@ func (db *DB) setAssignmentValue(ctx context.Context, a *query.SetAssignment, ar
 		return id.Name, nil
 	}
 	if n := systemVarName(strings.ReplaceAll(a.Name, " ", "")); !isUserVariable(a.Name) && n != "FOREIGN_KEY_CHECKS" && n != "AUTOCOMMIT" && n != "SQL_SAFE_UPDATES" && n != "SQL_SELECT_LIMIT" && n != "SQL_MODE" && n != "TIME_ZONE" && n != "TIMESTAMP" &&
-		n != "CHARACTER_SET_CLIENT" && n != "CHARACTER_SET_RESULTS" {
+		n != "CHARACTER_SET_CLIENT" && n != "CHARACTER_SET_RESULTS" && n != "CTE_MAX_RECURSION_DEPTH" {
 		return nil, nil // other system variables are accepted and ignored
 	}
 	rows, err := db.query(ctx, "", &query.SelectStmt{Columns: []query.Expression{a.Value}}, args)

@@ -27,7 +27,7 @@ func TestRecursiveCTERejectsDepthExhaustion(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected recursive CTE depth limit error")
 	}
-	if !strings.Contains(err.Error(), "recursive CTE depth limit exceeded") {
+	if !strings.Contains(err.Error(), "Recursive query aborted after 1001 iterations") {
 		t.Fatalf("expected depth limit error, got %v", err)
 	}
 	if _, ok := c.cteResults["nums"]; ok {
@@ -36,6 +36,8 @@ func TestRecursiveCTERejectsDepthExhaustion(t *testing.T) {
 }
 
 func TestRecursiveCTERejectsRowLimitExhaustion(t *testing.T) {
+	defer func(n int) { maxRecursiveCTERows = n }(maxRecursiveCTERows)
+	maxRecursiveCTERows = 100000 // keep the fan-out small
 	c := newCTEResourceTestCatalog(t)
 	if _, err := c.ExecuteQuery("CREATE TABLE cte_fanout (id INTEGER PRIMARY KEY)"); err != nil {
 		t.Fatalf("create fanout table: %v", err)

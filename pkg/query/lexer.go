@@ -292,6 +292,13 @@ func (l *Lexer) nextToken() Token {
 		tok = newToken(TokenPercent, l.ch, l.line, l.column)
 		l.readChar()
 	case '&':
+		if l.peekChar() == '&' {
+			// a && b is MySQL's synonym of AND.
+			tok = Token{Type: TokenAnd, Literal: "&&", Line: l.line, Column: l.column}
+			l.readChar()
+			l.readChar()
+			break
+		}
 		tok = newToken(TokenBitAnd, l.ch, l.line, l.column)
 		l.readChar()
 	case '^':
