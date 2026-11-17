@@ -1646,7 +1646,7 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 				return nil, err
 			}
 			if v != nil {
-				return v, nil
+				return stringTypedBranchValue(e.Args, arg, v, ev), nil
 			}
 		}
 		return nil, nil
@@ -1656,10 +1656,15 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 			if err != nil {
 				return nil, err
 			}
+			branch := e.Args[2]
 			if evalConditionTruthy(ev, cond) {
-				return e.Args[1].Evaluate(ev)
+				branch = e.Args[1]
 			}
-			return e.Args[2].Evaluate(ev)
+			v, err := branch.Evaluate(ev)
+			if err != nil {
+				return nil, err
+			}
+			return stringTypedBranchValue(e.Args[1:], branch, v, ev), nil
 		}
 	}
 	args := make([]interface{}, len(e.Args))
@@ -2401,7 +2406,7 @@ func (e *CaseExpr) Evaluate(ev Evaluator) (interface{}, error) {
 				}
 			}
 			if matched {
-				return w.Result.Evaluate(ev)
+				return e.branchValue(w.Result, ev)
 			}
 		}
 	} else {
@@ -2412,12 +2417,12 @@ func (e *CaseExpr) Evaluate(ev Evaluator) (interface{}, error) {
 				return nil, err
 			}
 			if evalConditionTruthy(ev, cond) {
-				return w.Result.Evaluate(ev)
+				return e.branchValue(w.Result, ev)
 			}
 		}
 	}
 	if e.Else != nil {
-		return e.Else.Evaluate(ev)
+		return e.branchValue(e.Else, ev)
 	}
 	return nil, nil
 }

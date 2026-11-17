@@ -88,6 +88,11 @@ func decimalScaleOf(e Expression, ev Evaluator) (int, bool) {
 					}
 				}
 			}
+		case "NULLIF":
+			// NULLIF(x, y) has x's type.
+			if len(x.Args) == 2 {
+				return decimalScaleOf(x.Args[0], ev)
+			}
 		case "IFNULL", "COALESCE":
 			best, any := 0, false
 			for _, a := range x.Args {
@@ -197,4 +202,55 @@ func BigIntegerLiteral(raw string) bool {
 	}
 	_, err := strconv.ParseInt(raw, 10, 64)
 	return err != nil
+}
+
+// stringTypedBranchValue is v, the value of branch (one of branches: the
+// results of IF/CASE or the arguments of COALESCE/IFNULL), as MySQL
+// returns it when a branch is a string literal: the result is then a
+// string, and a DECIMAL branch's value is its text with its scale
+// (COALESCE(price, 'n/a') of 11.8 in a DECIMAL(8,2) is '11.80').
+func stringTypedBranchValue(branches []Expression, branch Expression, v interface{}, ev Evaluator) interface{} {
+	if !isNumberValue(v) {
+		return v
+	}
+	stringTyped := false
+	for _, b := range branches {
+		if isTextLiteral(b) {
+			stringTyped = true
+			break
+		}
+	}
+	if !stringTyped {
+		return v
+	}
+	return DecimalText(branch, v, ev)
+}
+
+// branchValue evaluates the CASE result branch (see stringTypedBranchValue).
+func (e *CaseExpr) branchValue(branch Expression, ev Evaluator) (interface{}, error) {
+	v, err := branch.Evaluate(ev)
+	if err != nil || !isNumberValue(v) {
+		return v, err
+	}
+	stringTyped := isTextLiteral(e.Else)
+	for _, w := range e.Whens {
+		stringTyped = stringTyped || isTextLiteral(w.Result)
+	}
+	if !stringTyped {
+		return v, nil
+	}
+	return DecimalText(branch, v, ev), nil
+}
+
+func isNumberValue(v interface{}) bool {
+	switch v.(type) {
+	case float64, int64, int, Decimal:
+		return true
+	}
+	return false
+}
+
+func isTextLiteral(e Expression) bool {
+	sl, ok := e.(*StringLiteral)
+	return ok && !sl.Hex
 }

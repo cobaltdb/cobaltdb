@@ -48,6 +48,12 @@ func (c *Catalog) selectRollup(stmt *query.SelectStmt, args []interface{}) ([]st
 			all = append(all, keyedRow{row: r[:visible], keys: r[visible : visible+k], lvl: k})
 		}
 	}
+	order := c.rollupKeyOrder(stmt, groups)
+	for i := range all {
+		for p, v := range all[i].keys {
+			all[i].keys[p] = order[p](v)
+		}
+	}
 	sort.SliceStable(all, func(i, j int) bool {
 		a, b := all[i], all[j]
 		for p := 0; p < n; p++ {
@@ -103,6 +109,81 @@ func (c *Catalog) selectRollup(stmt *query.SelectStmt, args []interface{}) ([]st
 		outer.OrderBy = append(outer.OrderBy, &copied)
 	}
 	return c.selectLockedInternal(outer, args, false)
+}
+
+// rollupKeyOrder gives each group expression the sort key MySQL orders
+// rollup rows by: an ENUM column's position in its declaration, a value
+// under a case-insensitive collation folded, else the value.
+func (c *Catalog) rollupKeyOrder(stmt *query.SelectStmt, groups []query.Expression) []func(interface{}) interface{} {
+	type src struct {
+		alias string
+		def   *TableDef
+	}
+	var tables []src
+	add := func(ref *query.TableRef) {
+		if ref == nil || ref.Name == "" || ref.Subquery != nil {
+			return
+		}
+		if t, err := c.getTableLocked(ref.Name); err == nil {
+			alias := ref.Alias
+			if alias == "" {
+				alias = ref.Name
+			}
+			tables = append(tables, src{alias, t})
+		}
+	}
+	add(stmt.From)
+	for _, j := range stmt.Joins {
+		add(j.Table)
+	}
+	column := func(e query.Expression) *ColumnDef {
+		var qual, name string
+		switch x := e.(type) {
+		case *query.Identifier:
+			name = x.Name
+		case *query.QualifiedIdentifier:
+			qual, name = x.Table, x.Column
+		default:
+			return nil
+		}
+		var found *ColumnDef
+		for _, t := range tables {
+			if qual != "" && !strings.EqualFold(qual, t.alias) {
+				continue
+			}
+			for i := range t.def.Columns {
+				if strings.EqualFold(t.def.Columns[i].Name, name) {
+					if found != nil {
+						return nil // ambiguous
+					}
+					found = &t.def.Columns[i]
+				}
+			}
+		}
+		return found
+	}
+	identity := func(v interface{}) interface{} { return v }
+	out := make([]func(interface{}) interface{}, len(groups))
+	for i, g := range groups {
+		out[i] = identity
+		if col := column(g); col != nil {
+			if values := enumValues(col.SQLType); values != nil {
+				out[i] = func(v interface{}) interface{} {
+					if v == nil {
+						return nil
+					}
+					return enumOrdinal(values, v)
+				}
+			} else if columnFolds(col) {
+				out[i] = foldValue
+			}
+			continue
+		}
+		if len(tables) == 1 && c.exprFolds(g, tables[0].def.Columns) {
+			out[i] = foldValue
+		}
+	}
+	return out
 }
 
 // rollupGroupExprs resolves GROUP BY items that name a select item (by

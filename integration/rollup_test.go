@@ -42,3 +42,28 @@ func TestGroupByWithRollup(t *testing.T) {
 	}
 	_ = rows.Close()
 }
+
+// TestRollupOrdersLikeMySQL pins the order of WITH ROLLUP rows over ENUM
+// and case-insensitive group columns: MySQL sorts an ENUM by declaration
+// position and a _ci value folded ('bob' < 'Zed'), while the rows came out
+// in byte order of the text.
+func TestRollupOrdersLikeMySQL(t *testing.T) {
+	db, err := engine.Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	ctx := context.Background()
+	mustExec(t, db, ctx, "CREATE TABLE rl (k VARCHAR(10) COLLATE utf8mb4_0900_ai_ci, e ENUM('z','a','m'), v INT)")
+	mustExec(t, db, ctx, "INSERT INTO rl VALUES ('bob','m',1),('Zed','a',2),('apple','z',3),('Bob','a',4)")
+	cases := []struct{ q, want string }{
+		{"SELECT k, SUM(v) FROM rl GROUP BY k WITH ROLLUP", "apple|3;bob|5;Zed|2;NULL|10"},
+		{"SELECT e, k, SUM(v) FROM rl GROUP BY e, k WITH ROLLUP", "z|apple|3;z|NULL|3;a|Bob|4;a|Zed|2;a|NULL|6;m|bob|1;m|NULL|1;NULL|NULL|10"},
+		{"SELECT UPPER(k) u, COUNT(*) FROM rl GROUP BY u WITH ROLLUP", "APPLE|1;BOB|2;ZED|1;NULL|4"},
+	}
+	for _, c := range cases {
+		if got := rowsToStr(t, db, ctx, c.q); got != c.want {
+			t.Errorf("%s = %s, want %s", c.q, got, c.want)
+		}
+	}
+}

@@ -70,7 +70,7 @@ func TestGeneratedColumns(t *testing.T) {
 	}
 
 	schema, err := db.TableSchema("g")
-	if err != nil || !strings.Contains(schema, "b INTEGER GENERATED ALWAYS AS ((a * 2)) STORED") {
+	if err != nil || !strings.Contains(schema, "b INTEGER GENERATED ALWAYS AS ((a * 2)) VIRTUAL") {
 		t.Errorf("SHOW CREATE TABLE: %q, %v", schema, err)
 	}
 	if err := db.Close(); err != nil {

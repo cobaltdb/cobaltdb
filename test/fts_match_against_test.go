@@ -87,13 +87,18 @@ func TestFTS_MatchAgainst_MultipleWords(t *testing.T) {
 
 	afExec(t, db, ctx, "CREATE FULLTEXT INDEX idx_articles ON articles(title, body)")
 
-	t.Run("MATCH AGAINST multiple words AND logic", func(t *testing.T) {
-		// Search for "Go programming" - should find docs containing both words
+	t.Run("MATCH AGAINST multiple words", func(t *testing.T) {
+		// Natural language mode matches any word, as in MySQL; 'Go' is
+		// shorter than innodb_ft_min_token_size and never matches, so
+		// every row holding 'programming' is found.
 		rows := afQuery(t, db, ctx, "SELECT * FROM articles WHERE MATCH(title, body) AGAINST('Go programming')")
-		// Doc 1 has 'Go' and 'programming', Doc 2 has 'programming' but not 'Go', Doc 3 has both
-		// The FTS uses AND logic for multiple words
-		if len(rows) != 2 {
-			t.Errorf("Expected 2 rows, got %d", len(rows))
+		if len(rows) != 3 {
+			t.Errorf("Expected 3 rows, got %d", len(rows))
+		}
+		// Boolean mode requires the + words.
+		rows = afQuery(t, db, ctx, "SELECT * FROM articles WHERE MATCH(title, body) AGAINST('+python +beginners' IN BOOLEAN MODE)")
+		if len(rows) != 1 {
+			t.Errorf("Expected 1 row, got %d", len(rows))
 		}
 	})
 }

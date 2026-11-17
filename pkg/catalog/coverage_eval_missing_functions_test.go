@@ -923,13 +923,13 @@ func TestEvaluateMatchExprLocked_NoFTSIndex(t *testing.T) {
 	}
 }
 
-func TestEvaluateMatchExprLocked_AllWordsRequired(t *testing.T) {
+func TestEvaluateMatchExprLocked_AnyWordMatches(t *testing.T) {
 	c, cleanup := setupEvalTestCatalog(t)
 	defer cleanup()
 
 	row := []interface{}{"hello world from test"}
 	columns := []ColumnDef{{Name: "content", Type: "TEXT"}}
-	// All words must be present (AND logic)
+	// Natural language mode matches rows holding any search word (MySQL).
 	expr := &query.MatchExpr{
 		Columns: []query.Expression{
 			&query.Identifier{Name: "content"},
@@ -945,12 +945,12 @@ func TestEvaluateMatchExprLocked_AllWordsRequired(t *testing.T) {
 		t.Errorf("evaluateMatchExprLocked (all words) = %v, want true", got)
 	}
 
-	// Missing one word
+	// One word present is enough; none present is no match.
 	expr2 := &query.MatchExpr{
 		Columns: []query.Expression{
 			&query.Identifier{Name: "content"},
 		},
-		Pattern: &query.StringLiteral{Value: "hello missing"},
+		Pattern: &query.StringLiteral{Value: "absent missing"},
 		Mode:    "NATURAL LANGUAGE MODE",
 	}
 	got2, err := evaluateMatchExprLocked(c, row, columns, expr2, nil)
@@ -958,7 +958,7 @@ func TestEvaluateMatchExprLocked_AllWordsRequired(t *testing.T) {
 		t.Fatalf("evaluateMatchExprLocked error: %v", err)
 	}
 	if got2 != false {
-		t.Errorf("evaluateMatchExprLocked (missing word) = %v, want false", got2)
+		t.Errorf("evaluateMatchExprLocked (no word) = %v, want false", got2)
 	}
 }
 

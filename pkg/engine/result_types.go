@@ -182,6 +182,9 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 			} else if strings.EqualFold(e.Name, "PI") && len(e.Args) == 0 {
 				// PI() is a DOUBLE with 6 decimals: MySQL prints 3.141593.
 				out = append(out, "DOUBLE(53,6)")
+			} else if ret := db.catalog.StoredFunctionReturnType(e.Name); ret != "" {
+				// A stored function's results have its RETURNS type.
+				out = append(out, ret)
 			} else if temporalExpr(expr, lookup) {
 				out = append(out, temporalDecl)
 			} else if scale, ok := decimalScale(expr, lookup); ok {
@@ -684,6 +687,13 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 			}
 			if len(e.Args) == 1 {
 				if s, k := aggregateArgScale(e.Args[0], lookup, depth+1); k == scaleDecimal {
+					return s, k
+				}
+			}
+		case "NULLIF":
+			// NULLIF(x, y) has x's type.
+			if len(e.Args) == 2 {
+				if s, k := scaleOf(e.Args[0], lookup, depth+1); k == scaleDecimal {
 					return s, k
 				}
 			}

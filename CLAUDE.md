@@ -603,7 +603,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   SELECT once per GROUP BY prefix, rolled-up group expressions outside
   aggregates read as NULL and `GROUPING(e)` as 1/0 (`rollupSubstitute`),
   with the group values appended as hidden key columns to order the rows
-  as MySQL does; ORDER BY/LIMIT run over the merged result.
+  as MySQL does (ENUM keys by position, case-insensitive ones folded,
+  `rollupKeyOrder`); ORDER BY/LIMIT run over the merged result.
 - **Statistical window aggregates** — STDDEV/VARIANCE and BIT_AND/OR/XOR
   OVER (...) are computed by `evalWindowStatAgg` (explicit frame, else up
   to the last peer with ORDER BY, else the partition); BIT_* aggregates
@@ -1686,7 +1687,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `CreateProcedureStmt` with `IsFunction`, kept under `RoutineKey`
   ("function:" + lower name) and published by `refreshStoredFunctions`
   (call it after every change to `c.procedures`); `EvalFunctionCall` falls
-  back to `callStoredFunction`, which evaluates `Return` or runs a compound
+  back to `callStoredFunction` (results are typed by RETURNS,
+  `Catalog.StoredFunctionReturnType` in `declaredResultTypes`), which evaluates `Return` or runs a compound
   body (`runFunctionBody`, `catalog_routine_function.go`: variables are
   columns of a one-row context, SELECT ... INTO runs as a subquery; no
   writes), fits the result to RETURNS and caps nesting (`maxRoutineDepth`).
@@ -1880,7 +1882,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   prints each row's branch with its own scale) unless every non-NULL
   branch has one DECIMAL scale (`sameScaleBranches`), and as the argument
   of SUM/AVG/MIN/MAX the widest branch gives the scale
-  (`aggregateArgScale`).
+  (`aggregateArgScale`). A DECIMAL branch of an IF/CASE/COALESCE/IFNULL with a
+  string literal branch evaluates to its text with its scale
+  (`stringTypedBranchValue`, `pkg/query/decimal_text.go`): the result is a
+  string in MySQL.
   JSON results (JSON columns, JSON-returning functions, `->`) are typed
   JSON and their values rewritten to MySQL's canonical text
   (`formatJSONValues`, `pkg/protocol/mysql_json.go`); the engine keeps JSON
@@ -2143,8 +2148,11 @@ wired into the execution path (see Deadlock Detection above).
 Alert system is implemented in `pkg/metrics/alerting.go` (AlertManager with rules, handlers, severity levels).
 
 **Full-text search (FTS):** `MATCH ... AGAINST` evaluates against each row's *live*
-column text on every query (a lowercased substring/term scan in
-`evaluateMatchExprLocked`). The inverted index built by `CREATE FULLTEXT INDEX`
+column text on every query (`evaluateMatchExprLocked` calling
+`fullTextMatches`, `catalog_fulltext_match.go`: InnoDB's rules - whole
+folded words of letters, digits and '_', min token size 3, default
+stopwords, natural language mode = any word, BOOLEAN MODE operators
++ - ~ < > * "phrase" (group); true/false, no relevance score). The inverted index built by `CREATE FULLTEXT INDEX`
 is **not maintained on INSERT/UPDATE/DELETE**, so it is not used to filter or
 accelerate matching — it must not gate results (doing so previously produced
 false negatives for any term added after index creation). Consequence: FTS is

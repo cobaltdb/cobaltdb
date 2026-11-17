@@ -24,6 +24,11 @@ func TestGeneratedKindAndMissingParentTable(t *testing.T) {
 	if got := rowsToStr(t, db, ctx, "SELECT COLUMN_NAME, EXTRA FROM information_schema.COLUMNS WHERE TABLE_NAME = 'g' AND EXTRA <> '' ORDER BY ORDINAL_POSITION"); got != "v|VIRTUAL GENERATED;s|STORED GENERATED" {
 		t.Fatalf("EXTRA = %s", got)
 	}
+	// CREATE TABLE LIKE keeps the kind (the copy's v was STORED).
+	mustExec(t, db, ctx, "CREATE TABLE g2 LIKE g")
+	if got := rowsToStr(t, db, ctx, "SELECT COLUMN_NAME, EXTRA FROM information_schema.COLUMNS WHERE TABLE_NAME = 'g2' AND EXTRA <> '' ORDER BY ORDINAL_POSITION"); got != "v|VIRTUAL GENERATED;s|STORED GENERATED" {
+		t.Fatalf("LIKE copy EXTRA = %s", got)
+	}
 	mustExec(t, db, ctx, "CREATE TABLE p (a INT PRIMARY KEY)")
 	mustExec(t, db, ctx, "CREATE TABLE c (id INT PRIMARY KEY, pa INT, CONSTRAINT fk_c FOREIGN KEY (pa) REFERENCES p (a))")
 	mustExec(t, db, ctx, "SET FOREIGN_KEY_CHECKS = 0")

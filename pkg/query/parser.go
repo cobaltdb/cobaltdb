@@ -486,6 +486,17 @@ func (p *Parser) parseMatchAgainst() (Expression, error) {
 			mode = "NATURAL LANGUAGE MODE"
 		}
 	}
+	// [IN NATURAL LANGUAGE MODE] WITH QUERY EXPANSION: searched like
+	// natural language mode.
+	if p.current().Type == TokenWith && isKeywordIdentifier(p.peek(), "QUERY") {
+		p.advance()
+		p.advance()
+		if !isKeywordIdentifier(p.current(), "EXPANSION") {
+			return nil, fmt.Errorf("expected EXPANSION after WITH QUERY")
+		}
+		p.advance()
+		mode = "NATURAL LANGUAGE MODE WITH QUERY EXPANSION"
+	}
 
 	if _, err := p.expect(TokenRParen); err != nil {
 		return nil, err

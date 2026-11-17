@@ -2834,116 +2834,23 @@ func evaluateMatchExprLocked(c *Catalog, row []interface{}, columns []ColumnDef,
 	}
 	pattern := ValueToStringKey(patternVal)
 
-	// Tokenize the search pattern into words
-	searchWords := tokenize(pattern)
-	if len(searchWords) == 0 {
-		return false, nil
-	}
-
-	// Try to find an FTS index that covers the columns in the MATCH expression
-	for _, ftsIdx := range c.ftsIndexes {
-		// Check if this FTS index matches the expression columns
-		if len(expr.Columns) != len(ftsIdx.Columns) {
-			continue
-		}
-
-		// Check column match
-		colsMatch := true
-		for i, colExpr := range expr.Columns {
-			switch col := colExpr.(type) {
-			case *query.Identifier:
-				if !strings.EqualFold(col.Name, ftsIdx.Columns[i]) {
-					colsMatch = false
-					break
-				}
-			case *query.QualifiedIdentifier:
-				if !strings.EqualFold(col.Column, ftsIdx.Columns[i]) {
-					colsMatch = false
-					break
-				}
-			default:
-				colsMatch = false
-			}
-		}
-
-		if colsMatch {
-			// Use this FTS index to check if the row matches
-			// Get the text from all indexed columns for this row
-			var allText []string
-			for _, colName := range ftsIdx.Columns {
-				// Find the column in the row
-				for i, col := range columns {
-					if strings.EqualFold(col.Name, colName) && i < len(row) {
-						if row[i] != nil {
-							allText = append(allText, toLowerFast(ValueToStringKey(row[i])))
-						}
-						break
-					}
-				}
-			}
-
-			if len(allText) == 0 {
-				return false, nil
-			}
-
-			// Check if all search words are present in the row's live indexed text
-			// (AND logic: all words must be present). Evaluate against the row's
-			// current column text, NOT the ftsIdx.Index map: that inverted index is
-			// only populated at CREATE FULLTEXT INDEX time and never maintained on
-			// INSERT/UPDATE/DELETE, so gating on it produced false negatives — any
-			// term absent at creation time (or added by a later write) could never
-			// match, and creating an index silently broke MATCH queries that the
-			// no-index substring fallback below answered correctly.
-			for _, word := range searchWords {
-				word = toLowerFast(word)
-				found := false
-				for _, text := range allText {
-					if strings.Contains(text, word) {
-						found = true
-						break
-					}
-				}
-				if !found {
-					return false, nil // Word not found, row doesn't match
-				}
-			}
-			return true, nil // All words found
-		}
-	}
-
-	// No matching FTS index found - do simple text search on the columns
-	// Get text from all specified columns
-	var allText []string
+	// The row's live column text is searched (catalog_fulltext_match.go):
+	// the inverted index of CREATE FULLTEXT INDEX is not maintained on
+	// writes, so gating on it produced false negatives.
+	var texts []string
 	for _, colExpr := range expr.Columns {
 		colVal, err := evaluateExpression(c, row, columns, colExpr, args)
 		if err != nil {
 			continue
 		}
 		if colVal != nil {
-			allText = append(allText, toLowerFast(ValueToStringKey(colVal)))
+			texts = append(texts, ValueToStringKey(colVal))
 		}
 	}
-
-	if len(allText) == 0 {
+	if len(texts) == 0 {
 		return false, nil
 	}
-
-	// Check if all search words are present
-	for _, word := range searchWords {
-		word = toLowerFast(word)
-		found := false
-		for _, text := range allText {
-			if strings.Contains(text, word) {
-				found = true
-				break
-			}
-		}
-		if !found {
-			return false, nil
-		}
-	}
-
-	return true, nil
+	return fullTextMatches(texts, pattern, expr.Mode), nil
 }
 
 // evalBinaryExprValue evaluates a binary expression with already-evaluated operands.

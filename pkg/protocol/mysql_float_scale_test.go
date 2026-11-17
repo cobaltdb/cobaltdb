@@ -124,3 +124,43 @@ func TestFormatDecimalsExact(t *testing.T) {
 		}
 	}
 }
+
+// TestStoredFunctionResultScale pins MySQL's text for a stored function
+// RETURNS DECIMAL(10,2): its results carry the declared scale (0.50, 0.00),
+// where they were written as computed (0.5, 0).
+func TestStoredFunctionResultScale(t *testing.T) {
+	edb, err := engine.Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer edb.Close()
+	client := &MySQLClient{}
+	if _, err := edb.Exec(t.Context(), "CREATE FUNCTION fee(x DECIMAL(10,2)) RETURNS DECIMAL(10,2) DETERMINISTIC BEGIN DECLARE f DECIMAL(10,2) DEFAULT 0; IF x > 100 THEN SET f = x * 0.01; ELSEIF x > 10 THEN SET f = 0.5; END IF; RETURN f; END"); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := edb.Query(t.Context(), "SELECT fee(5), fee(50), fee(1000), fee(NULL)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	defs := client.buildColumnDefinitionsForRows(rows.Columns(), rows)
+	text := textFloatScales(decimalScales(defs), defs)
+	want := []string{"0.00", "0.50", "10.00", "0.00"}
+	if !rows.Next() {
+		t.Fatal("no row")
+	}
+	row := make([]interface{}, 4)
+	dest := make([]interface{}, 4)
+	for i := range dest {
+		dest[i] = &row[i]
+	}
+	if err := rows.Scan(dest...); err != nil {
+		t.Fatal(err)
+	}
+	formatDecimals(row, text)
+	for i, v := range row {
+		if got := valueToWireString(v); got != want[i] {
+			t.Errorf("column %d: %q, want %q", i, got, want[i])
+		}
+	}
+}

@@ -8,6 +8,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `MATCH ... AGAINST` follows InnoDB's full-text rules. Natural language
+  mode (and `WITH QUERY EXPANSION`, which now parses) matches rows holding
+  any search word, where every word was required; words match whole
+  (`'fox'` no longer finds `foxes`, `'user'` no longer finds `user_name`),
+  and words shorter than 3 characters or in InnoDB's default stopword list
+  never match. `IN BOOLEAN MODE` reads `+word`, `-word`, `~ < >`, `word*`,
+  `"phrases"` and `(groups)`; `'+fox -quick'` returned rows holding quick.
+  MATCH still evaluates to true/false, not a relevance score.
+- `WITH ROLLUP` orders an ENUM group column by declaration position and a
+  case-insensitive one folded, as MySQL does (rows came out in byte order).
+- A stored function's results have its `RETURNS` type over the MySQL
+  protocol: `RETURNS DECIMAL(10,2)` prints `0.50`, not `0.5`.
+- `CREATE TABLE ... LIKE` keeps a `VIRTUAL` generated column virtual (the
+  copy declared it `STORED`).
+- A DECIMAL value chosen by `IF`, `CASE`, `COALESCE` or `IFNULL` next to a
+  string literal branch is the decimal's text with its scale, as in MySQL
+  (`COALESCE(price, 'n/a')` gives `'11.80'`, was `11.8`; also inside
+  `CONCAT` and `GROUP_CONCAT`). `NULLIF(x, y)` has x's DECIMAL scale.
 - Generated foreign key indexes follow InnoDB's rules. An index the
   engine created for a foreign key is dropped once another key covers it,
   even after its constraint was dropped (`CREATE INDEX mine ON d (pid)`

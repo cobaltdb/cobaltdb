@@ -49,7 +49,11 @@ func (db *DB) tableSchema(name string, includeForeignKeys, quoteIdentifiers bool
 			line += fmt.Sprintf(" COLLATE %s", col.Collation)
 		}
 		if col.Generated != "" {
-			line += fmt.Sprintf(" GENERATED ALWAYS AS (%s) STORED", col.Generated)
+			kind := col.GeneratedKind // CREATE TABLE LIKE keeps VIRTUAL
+			if kind == "" {
+				kind = "STORED"
+			}
+			line += fmt.Sprintf(" GENERATED ALWAYS AS (%s) %s", col.Generated, kind)
 		}
 		if col.PrimaryKey && !compositePK {
 			line += " PRIMARY KEY"

@@ -3000,6 +3000,19 @@ func (c *Catalog) storedFunction(name string) *query.CreateProcedureStmt {
 	return (*m)[strings.ToLower(name)]
 }
 
+// StoredFunctionReturnType is the declared RETURNS type of the stored
+// function named name ("" when there is none): its results have that type,
+// so RETURNS DECIMAL(10,2) prints 0.50 as in MySQL.
+func (c *Catalog) StoredFunctionReturnType(name string) string {
+	if _, builtin := scalarFunctionHandlers[strings.ToUpper(name)]; builtin {
+		return ""
+	}
+	if fn := c.storedFunction(name); fn != nil {
+		return fn.ReturnType
+	}
+	return ""
+}
+
 func (c *Catalog) GetProcedure(name string) (*query.CreateProcedureStmt, error) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()

@@ -34,3 +34,32 @@ func TestDecimalTextKeepsScale(t *testing.T) {
 		}
 	}
 }
+
+// TestDecimalBranchOfStringResult pins MySQL 8.4's text when a DECIMAL
+// meets a string literal in IF, CASE, COALESCE or IFNULL: the result is a
+// string, and the DECIMAL value is written with its scale ('1.10', was
+// '1.1'), also inside CONCAT and GROUP_CONCAT. NULLIF(x, y) has x's type.
+func TestDecimalBranchOfStringResult(t *testing.T) {
+	db, err := engine.Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	ctx := context.Background()
+	mustExec(t, db, ctx, "CREATE TABLE t (id INT PRIMARY KEY, a INT, c DECIMAL(5,2))")
+	mustExec(t, db, ctx, "INSERT INTO t VALUES (1, 5, 1.10), (2, NULL, NULL), (3, -3, 2.00)")
+	cases := []struct{ q, want string }{
+		{"SELECT IF(a > 0, c, 'neg'), CASE WHEN a > 0 THEN c ELSE 'z' END, COALESCE(c, 'none'), IFNULL(c, 'x') FROM t ORDER BY id",
+			"1.10|1.10|1.10|1.10;neg|z|none|x;neg|z|2.00|2.00"},
+		{"SELECT CONCAT(COALESCE(c, 'none')), CONCAT(IF(a > 0, c, 'neg')), CONCAT(NULLIF(c, 2)) FROM t ORDER BY id",
+			"1.10|1.10|1.10;none|neg|NULL;2.00|neg|NULL"},
+		{"SELECT GROUP_CONCAT(IFNULL(c, 'x') ORDER BY id) FROM t", "1.10,x,2.00"},
+		// Numeric results are unchanged.
+		{"SELECT IFNULL(c, 0) + 1, CASE WHEN a > 0 THEN c ELSE 0 END * 2 FROM t WHERE id = 1", "2.1|2.2"},
+	}
+	for _, c := range cases {
+		if got := rowsToStr(t, db, ctx, c.q); got != c.want {
+			t.Errorf("%s = %s, want %s", c.q, got, c.want)
+		}
+	}
+}
