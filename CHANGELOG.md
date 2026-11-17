@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- An expression choosing between a DATE and a DATETIME/TIMESTAMP column
+  (`COALESCE(d, dt)`, `IFNULL`, `IF`, `CASE`, `GREATEST`/`LEAST`, and
+  `MIN`/`MAX` of one) is a DATETIME, as in MySQL: its DATE values read
+  `2024-03-10 00:00:00` (with the DATETIME's fractional digits), not
+  `2024-03-10`.
 - `TIME + INTERVAL n HOUR|MINUTE|SECOND|...` (and `DATE_ADD`/`DATE_SUB` of
   a TIME) is a TIME keeping the value's fractional digits, as in MySQL
   (`'-12:30:00.50' + INTERVAL 1 HOUR` is `-11:30:00.50`); it was NULL.

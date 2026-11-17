@@ -210,6 +210,10 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 			} else if ret := db.catalog.StoredFunctionReturnType(e.Name); ret != "" {
 				// A stored function's results have its RETURNS type.
 				out = append(out, ret)
+			} else if typ, ok := mixedDateDatetimeType(expr, lookup); ok {
+				// COALESCE(d, dt) of a DATE and a DATETIME is a DATETIME:
+				// its DATE values read with a midnight time (widenSetOpDates).
+				out = append(out, typ)
 			} else if temporalExpr(expr, lookup) {
 				out = append(out, temporalDecl)
 			} else if scale, ok := decimalScale(expr, lookup); ok {
@@ -237,7 +241,9 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 				}
 			}
 		default:
-			if temporalExpr(expr, lookup) {
+			if typ, ok := mixedDateDatetimeType(expr, lookup); ok {
+				out = append(out, typ) // CASE of a DATE and a DATETIME
+			} else if temporalExpr(expr, lookup) {
 				out = append(out, temporalDecl)
 			} else if scale, ok := decimalScale(expr, lookup); ok {
 				out = append(out, decimalType(expr, lookup, scale))
@@ -1672,4 +1678,121 @@ func temporalFSP(typ string) int {
 		return 0
 	}
 	return n
+}
+
+// mixedDateDatetime reports an expression choosing between DATE and
+// DATETIME/TIMESTAMP columns (COALESCE, IFNULL, IF, CASE, GREATEST,
+// LEAST, and MIN/MAX of one): MySQL types it DATETIME, so a DATE value
+// prints with 00:00:00.
+func mixedDateDatetimeType(e query.Expression, lookup func(qualifier, column string) string) (string, bool) {
+	fsp := -1
+	if !mixedDateDatetimeFSP(e, lookup, &fsp) {
+		return "", false
+	}
+	if fsp > 0 {
+		return fmt.Sprintf("DATETIME(%d)", fsp), true
+	}
+	return "DATETIME", true
+}
+
+// mixedDateDatetimeFSP is mixedDateDatetime noting the widest
+// fractional-second precision of the DATETIME branches in *fsp.
+func mixedDateDatetimeFSP(e query.Expression, lookup func(qualifier, column string) string, fsp *int) bool {
+	if a, ok := e.(*query.AliasExpr); ok {
+		e = a.Expr
+	}
+	if fc, ok := e.(*query.FunctionCall); ok && len(fc.Args) == 1 {
+		if n := strings.ToUpper(fc.Name); n == "MIN" || n == "MAX" {
+			return mixedDateDatetimeFSP(fc.Args[0], lookup, fsp)
+		}
+	}
+	if !mixedDateDatetime(e, lookup) {
+		return false
+	}
+	for _, b := range temporalBranches(e) {
+		var typ string
+		switch c := b.(type) {
+		case *query.Identifier:
+			typ = lookup("", c.Name)
+		case *query.QualifiedIdentifier:
+			typ = lookup(c.Table, c.Column)
+		}
+		if n := temporalFSP(typ); n > *fsp {
+			*fsp = n
+		}
+	}
+	return true
+}
+
+// temporalBranches are the operands mixedDateDatetime compares.
+func temporalBranches(e query.Expression) []query.Expression {
+	switch x := e.(type) {
+	case *query.FunctionCall:
+		switch strings.ToUpper(x.Name) {
+		case "COALESCE", "IFNULL", "GREATEST", "LEAST":
+			return x.Args
+		case "IF":
+			if len(x.Args) == 3 {
+				return x.Args[1:]
+			}
+		}
+	case *query.CaseExpr:
+		var out []query.Expression
+		for _, w := range x.Whens {
+			out = append(out, w.Result)
+		}
+		if x.Else != nil {
+			out = append(out, x.Else)
+		}
+		return out
+	}
+	return nil
+}
+
+func mixedDateDatetime(e query.Expression, lookup func(qualifier, column string) string) bool {
+	if a, ok := e.(*query.AliasExpr); ok {
+		e = a.Expr
+	}
+	var branches []query.Expression
+	switch x := e.(type) {
+	case *query.FunctionCall:
+		switch strings.ToUpper(x.Name) {
+		case "COALESCE", "IFNULL", "GREATEST", "LEAST":
+			branches = x.Args
+		case "IF":
+			if len(x.Args) == 3 {
+				branches = x.Args[1:]
+			}
+		case "MIN", "MAX":
+			if len(x.Args) == 1 {
+				return mixedDateDatetime(x.Args[0], lookup)
+			}
+		}
+	case *query.CaseExpr:
+		for _, w := range x.Whens {
+			branches = append(branches, w.Result)
+		}
+		if x.Else != nil {
+			branches = append(branches, x.Else)
+		}
+	}
+	date, datetime := false, false
+	for _, b := range branches {
+		var typ string
+		switch c := b.(type) {
+		case *query.Identifier:
+			typ = lookup("", c.Name)
+		case *query.QualifiedIdentifier:
+			typ = lookup(c.Table, c.Column)
+		default:
+			continue
+		}
+		switch hintBase(strings.ToUpper(typ)) {
+		case "DATE":
+			date = true
+		case "DATETIME", "TIMESTAMP":
+			datetime = true
+		}
+	}
+	return date && datetime
 }
