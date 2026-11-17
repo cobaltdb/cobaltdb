@@ -1415,11 +1415,18 @@ func TestUnitJSONPathGet_MissingKey(t *testing.T) {
 }
 
 func TestUnitJSONPathGet_ArrayNotArray(t *testing.T) {
+	// A scalar is a one-element array in MySQL: $[0] is the scalar, $[1]
+	// nothing.
 	jp := &JSONPath{Segments: []string{"[0]"}}
 	data := "not_array"
 	val, err := jp.Get(data)
+	if err != nil || val != "not_array" {
+		t.Fatalf("[0] on non-array: got %v, err %v", val, err)
+	}
+	jp = &JSONPath{Segments: []string{"[1]"}}
+	val, err = jp.Get(data)
 	if err != nil || val != nil {
-		t.Fatalf("array on non-array: got %v, err %v", val, err)
+		t.Fatalf("[1] on non-array: got %v, err %v", val, err)
 	}
 }
 

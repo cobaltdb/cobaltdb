@@ -507,11 +507,24 @@ func jsonPathMatches(v interface{}, path string) ([]interface{}, error) {
 				}
 			}
 		case strings.HasPrefix(seg, "[") && strings.HasSuffix(seg, "]"):
-			idx, err := strconv.Atoi(seg[1 : len(seg)-1])
-			if err != nil {
+			arr, ok := cur.([]interface{})
+			n := 1 // a scalar is a one-element array
+			if ok {
+				n = len(arr)
+			}
+			idx, isIdx := jsonArrayIndex(seg, n)
+			if !isIdx {
+				if lo, hi, isRange, empty := jsonArrayRange(seg, n); isRange && !empty {
+					if !ok {
+						walk(cur, segs[1:])
+						return
+					}
+					for _, e := range arr[lo : hi+1] {
+						walk(e, segs[1:])
+					}
+				}
 				return
 			}
-			arr, ok := cur.([]interface{})
 			if !ok {
 				if idx == 0 { // a scalar is a one-element array
 					walk(cur, segs[1:])

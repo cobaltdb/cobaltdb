@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- JSON paths accept MySQL 8's `$[last]`, `$[last-N]` and `$[M to N]`
+  (they failed with "invalid array index"), `$[0]` of a scalar is the
+  scalar, and a path must start with `$` (`'a'` was read as `$.a`; MySQL
+  3143). JSON_REMOVE follows MySQL: a path that does not exist leaves the
+  document unchanged (it failed with "key not found"), every path is
+  applied in turn, a NULL argument gives NULL, and `$`, wildcards and
+  ranges fail with 3153/3149.
 - JSON_OBJECT, JSON_ARRAY, JSON_ARRAYAGG and JSON_OBJECTAGG embed
   DATETIME, TIMESTAMP and TIME values with six fractional digits, as MySQL
   stores them in JSON (`{"t": "2024-01-05 10:00:00.000000"}`); they were

@@ -179,9 +179,7 @@ func evaluateJSONFunction(funcName string, args []interface{}) (interface{}, err
 		if len(args) < 2 {
 			return nil, fmt.Errorf("JSON_REMOVE requires 2 arguments")
 		}
-		jsonData, _ := jsonArgString(args, 0)
-		path, _ := jsonArgString(args, 1)
-		return JSONRemove(jsonData, path)
+		return jsonRemoveHandler(args)
 
 	case "JSON_VALID":
 		if len(args) < 1 {

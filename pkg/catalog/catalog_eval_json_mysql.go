@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -36,6 +37,10 @@ func init() {
 	}
 }
 
+// errJSONPathWildcard is MySQL's 3149 for a wildcard or range in a path
+// that must name one value.
+var errJSONPathWildcard = errors.New("In this situation, path expressions may not contain the * and ** tokens or an array range.") //nolint:staticcheck // MySQL's message (3149)
+
 // jsonDoc parses argument i as a JSON document; ok is false for SQL NULL.
 func jsonDoc(name string, args []interface{}, i int) (interface{}, bool, error) {
 	text, ok := jsonDocArg(args, i)
@@ -69,12 +74,16 @@ func jsonAt(doc interface{}, path string) (interface{}, bool, error) {
 	cur := doc
 	for _, seg := range jp.Segments {
 		switch {
-		case seg == "*" || seg == memberWildcard || seg == "**":
-			return nil, false, fmt.Errorf("wildcards are not allowed in path %q", path)
+		case seg == "*" || seg == memberWildcard || seg == "**" || isJSONPathRange(seg):
+			return nil, false, errJSONPathWildcard
 		case strings.HasPrefix(seg, "[") && strings.HasSuffix(seg, "]"):
 			arr, ok := cur.([]interface{})
-			idx, err := strconv.Atoi(seg[1 : len(seg)-1])
-			if err != nil {
+			n := 1 // a scalar is a one-element array
+			if ok {
+				n = len(arr)
+			}
+			idx, isIdx := jsonArrayIndex(seg, n)
+			if !isIdx {
 				return nil, false, fmt.Errorf("invalid array index in path %q", path)
 			}
 			if !ok {
@@ -546,6 +555,70 @@ func jsonValueHandler(args []interface{}) (interface{}, error) {
 // JSON_REPLACE (change existing paths only), JSON_ARRAY_APPEND (append to
 // the array at path, wrapping a scalar) and JSON_ARRAY_INSERT (insert into
 // an array before path's index), with (path, value) pairs applied in order.
+// errJSONPathRoot is MySQL's 3153 for JSON_REMOVE of the whole document.
+var errJSONPathRoot = errors.New("The path expression '$' is not allowed in this context.") //nolint:staticcheck // MySQL's message (3153)
+
+// jsonRemoveHandler is MySQL's JSON_REMOVE(doc, path, ...): each path is
+// removed in turn from the result of the previous ones; a path that does
+// not exist changes nothing, a NULL argument makes the result NULL, and
+// $, wildcards and ranges are errors.
+func jsonRemoveHandler(args []interface{}) (interface{}, error) {
+	if len(args) < 2 {
+		return nil, fmt.Errorf("JSON_REMOVE requires 2 arguments")
+	}
+	doc, ok, err := jsonDoc("JSON_REMOVE", args, 0)
+	if err != nil || !ok {
+		return nil, err
+	}
+	for i := 1; i < len(args); i++ {
+		path, ok := jsonArgString(args, i)
+		if !ok {
+			return nil, nil
+		}
+		jp, err := getCachedJSONPath(path)
+		if err != nil {
+			return nil, fmt.Errorf("JSON_REMOVE: invalid JSON path %q: %w", path, err)
+		}
+		if len(jp.Segments) == 0 {
+			return nil, errJSONPathRoot
+		}
+		for _, seg := range jp.Segments {
+			if seg == "*" || seg == memberWildcard || seg == "**" || isJSONPathRange(seg) {
+				return nil, errJSONPathWildcard
+			}
+		}
+		parentSegs := jp.Segments[:len(jp.Segments)-1]
+		last := jp.Segments[len(jp.Segments)-1]
+		parent, found, err := jsonAt(doc, "$"+segmentsPath(parentSegs))
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			continue
+		}
+		switch p := parent.(type) {
+		case map[string]interface{}:
+			if !strings.HasPrefix(last, "[") {
+				delete(p, last)
+			}
+		case []interface{}:
+			idx, isIdx := jsonArrayIndex(last, len(p))
+			if !isIdx || idx < 0 || idx >= len(p) {
+				continue
+			}
+			out := make([]interface{}, 0, len(p)-1)
+			out = append(out, p[:idx]...)
+			out = append(out, p[idx+1:]...)
+			doc = jsonReplaceAt(doc, parentSegs, out)
+		}
+	}
+	b, err := json.Marshal(doc)
+	if err != nil {
+		return nil, err
+	}
+	return string(b), nil
+}
+
 func jsonModifyHandler(name string) functionHandler {
 	return func(args []interface{}) (interface{}, error) {
 		if len(args) < 3 || len(args)%2 == 0 {
@@ -598,8 +671,16 @@ func jsonModify(name string, doc interface{}, path string, value interface{}) (i
 	}
 	index := -1
 	if strings.HasPrefix(last, "[") && strings.HasSuffix(last, "]") {
-		if index, err = strconv.Atoi(last[1 : len(last)-1]); err != nil {
-			return nil, fmt.Errorf("%s: invalid array index in path %q", name, path)
+		n := 1 // a scalar is a one-element array
+		if arr, ok := parent.([]interface{}); ok {
+			n = len(arr)
+		}
+		var isIdx bool
+		if index, isIdx = jsonArrayIndex(last, n); !isIdx {
+			return nil, errJSONPathWildcard
+		}
+		if index < 0 { // last-N before the first element
+			return doc, nil
 		}
 	}
 	var updated interface{}
@@ -683,7 +764,7 @@ func jsonReplaceAt(doc interface{}, segments []string, v interface{}) interface{
 		x[seg] = jsonReplaceAt(x[seg], segments[1:], v)
 		return x
 	case []interface{}:
-		if idx, err := strconv.Atoi(strings.Trim(seg, "[]")); err == nil && idx >= 0 && idx < len(x) {
+		if idx, ok := jsonArrayIndex(seg, len(x)); ok && idx >= 0 && idx < len(x) {
 			x[idx] = jsonReplaceAt(x[idx], segments[1:], v)
 		}
 		return x

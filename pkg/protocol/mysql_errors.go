@@ -86,6 +86,9 @@ var mysqlSQLStates = map[uint16]string{
 	1213: "40001", // ER_LOCK_DEADLOCK
 	1227: "42000", // ER_SPECIFIC_ACCESS_DENIED_ERROR
 	1241: "21000", // ER_OPERAND_COLUMNS
+	3143: "42000", // ER_INVALID_JSON_PATH
+	3149: "42000", // ER_INVALID_JSON_PATH_WILDCARD
+	3153: "42000", // ER_JSON_VACUOUS_PATH
 	1176: "42000", // ER_KEY_DOES_NOT_EXITS
 	1701: "42000", // ER_TRUNCATE_ILLEGAL_FK
 	1264: "22003", // ER_WARN_DATA_OUT_OF_RANGE
@@ -331,6 +334,12 @@ func mysqlErrorCode(err error) uint16 {
 		return 1265
 	case has("operand should contain"):
 		return 1241
+	case has("invalid json path"):
+		return 3143
+	case has("path expressions may not contain the * and ** tokens"):
+		return 3149
+	case has("the path expression '$' is not allowed"):
+		return 3153
 	case has("has a generated column dependency"):
 		return 3108
 	case has("hence column cannot be dropped or renamed"):

@@ -13,7 +13,7 @@ func TestParseJSONPathExtended(t *testing.T) {
 	}{
 		{"empty path", "", true},
 		{"just dollar", "$", false},
-		{"simple key", "name", false},
+		{"key without $", "name", true}, // MySQL 3143
 		{"dotted key", "$.name", false},
 		{"nested key", "$.user.name", false},
 		{"array index", "$[0]", false},

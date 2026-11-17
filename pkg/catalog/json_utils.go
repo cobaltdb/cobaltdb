@@ -125,11 +125,15 @@ func ParseJSONPath(path string) (*JSONPath, error) {
 		return nil, fmt.Errorf("empty JSON path")
 	}
 
-	// Remove leading $ if present
-	path = strings.TrimPrefix(path, "$")
-	if !strings.HasPrefix(path, ".") && !strings.HasPrefix(path, "[") {
-		// If it starts with a key, add a dot
-		path = "." + path
+	// A path starts with $ (MySQL 3143; 'a' was read as $.a).
+	if !strings.HasPrefix(path, "$") {
+		return nil, fmt.Errorf("invalid JSON path expression %q: it must start with $", path)
+	}
+	path = path[1:]
+	if strings.HasPrefix(path, "**") {
+		path = "." + path // $**.k: the ** segment
+	} else if path != "" && !strings.HasPrefix(path, ".") && !strings.HasPrefix(path, "[") {
+		return nil, fmt.Errorf("invalid JSON path expression: expected . or [ after $")
 	}
 
 	var segments []string
@@ -243,11 +247,11 @@ func ParseJSONPath(path string) (*JSONPath, error) {
 						return nil, err
 					}
 				} else {
-					idx, err := strconv.Atoi(indexStr)
-					if err != nil {
+					seg, ok := normalizeJSONIndex(indexStr)
+					if !ok {
 						return nil, fmt.Errorf("invalid array index: %s", indexStr)
 					}
-					if err := appendJSONPathSegment(&segments, fmt.Sprintf("[%d]", idx)); err != nil {
+					if err := appendJSONPathSegment(&segments, seg); err != nil {
 						return nil, err
 					}
 				}
@@ -259,6 +263,111 @@ func ParseJSONPath(path string) (*JSONPath, error) {
 	}
 
 	return &JSONPath{Segments: segments}, nil
+}
+
+// normalizeJSONIndex parses the inside of a path's brackets: an index
+// (3), MySQL's last or last-N, or a range M to N of those; it returns the
+// segment ("[3]", "[last-1]", "[0 to last]"). A range whose ends are both
+// numbers must not run backwards.
+func normalizeJSONIndex(s string) (string, bool) {
+	index := func(x string) (string, bool) {
+		x = strings.TrimSpace(x)
+		if rest, ok := strings.CutPrefix(x, "last"); ok {
+			rest = strings.TrimSpace(rest)
+			if rest == "" {
+				return "last", true
+			}
+			n, ok := strings.CutPrefix(rest, "-")
+			if !ok {
+				return "", false
+			}
+			k, err := strconv.Atoi(strings.TrimSpace(n))
+			if err != nil || k < 0 {
+				return "", false
+			}
+			return "last-" + strconv.Itoa(k), true
+		}
+		k, err := strconv.Atoi(x)
+		if err != nil {
+			return "", false
+		}
+		return strconv.Itoa(k), true
+	}
+	if from, to, isRange := strings.Cut(s, " to "); isRange {
+		lo, ok1 := index(from)
+		hi, ok2 := index(to)
+		if !ok1 || !ok2 {
+			return "", false
+		}
+		l, err1 := strconv.Atoi(lo)
+		h, err2 := strconv.Atoi(hi)
+		if err1 == nil && err2 == nil && l > h {
+			return "", false
+		}
+		return "[" + lo + " to " + hi + "]", true
+	}
+	x, ok := index(s)
+	if !ok {
+		return "", false
+	}
+	return "[" + x + "]", true
+}
+
+// jsonIndexValue resolves an index (3, last, last-N) against an array of
+// n elements; the result may be out of range.
+func jsonIndexValue(x string, n int) (int, bool) {
+	if x == "last" {
+		return n - 1, true
+	}
+	if rest, ok := strings.CutPrefix(x, "last-"); ok {
+		k, err := strconv.Atoi(rest)
+		if err != nil {
+			return 0, false
+		}
+		return n - 1 - k, true
+	}
+	k, err := strconv.Atoi(x)
+	if err != nil {
+		return 0, false
+	}
+	return k, true
+}
+
+// jsonArrayIndex resolves an index segment ("[3]", "[last]", "[last-2]")
+// against an array of n elements (a scalar counts as one); ok is false
+// for other segments, ranges included. The index may be out of range.
+func jsonArrayIndex(seg string, n int) (int, bool) {
+	if !strings.HasPrefix(seg, "[") || !strings.HasSuffix(seg, "]") || strings.Contains(seg, " to ") {
+		return 0, false
+	}
+	return jsonIndexValue(seg[1:len(seg)-1], n)
+}
+
+// jsonArrayRange resolves a range segment ("[1 to last]") against an
+// array of n elements, clipped to it; empty is true when no element is in
+// it.
+func jsonArrayRange(seg string, n int) (lo, hi int, isRange, empty bool) {
+	if !strings.HasPrefix(seg, "[") || !strings.HasSuffix(seg, "]") {
+		return 0, 0, false, false
+	}
+	from, to, ok := strings.Cut(seg[1:len(seg)-1], " to ")
+	if !ok {
+		return 0, 0, false, false
+	}
+	lo, _ = jsonIndexValue(from, n)
+	hi, _ = jsonIndexValue(to, n)
+	if lo < 0 {
+		lo = 0
+	}
+	if hi > n-1 {
+		hi = n - 1
+	}
+	return lo, hi, true, lo > hi
+}
+
+// isJSONPathRange reports a range segment ([M to N]).
+func isJSONPathRange(seg string) bool {
+	return strings.HasPrefix(seg, "[") && strings.Contains(seg, " to ")
 }
 
 func appendJSONPathSegment(segments *[]string, segment string) error {
@@ -389,17 +498,44 @@ func (jp *JSONPath) Get(data interface{}) (interface{}, error) {
 			return result, nil
 		}
 
-		// Check if it's an array index
-		if strings.HasPrefix(segment, "[") && strings.HasSuffix(segment, "]") {
-			idxStr := segment[1 : len(segment)-1]
-			idx, err := strconv.Atoi(idxStr)
-			if err != nil {
-				return nil, fmt.Errorf("invalid array index: %s", idxStr)
-			}
-
+		// $[M to N]: the elements in the range, with the rest of the path
+		// applied to each, as an array (a scalar is a one-element array).
+		if isJSONPathRange(segment) {
 			arr, ok := current.([]interface{})
 			if !ok {
+				arr = []interface{}{current}
+			}
+			lo, hi, _, empty := jsonArrayRange(segment, len(arr))
+			if empty {
 				return nil, nil
+			}
+			rest := &JSONPath{Segments: jp.Segments[i+1:]}
+			var result []interface{}
+			for _, elem := range arr[lo : hi+1] {
+				val, err := rest.Get(elem)
+				if err == nil && val != nil {
+					result = append(result, val)
+				}
+			}
+			if len(result) == 0 {
+				return nil, nil
+			}
+			return result, nil
+		}
+
+		// Check if it's an array index
+		if strings.HasPrefix(segment, "[") && strings.HasSuffix(segment, "]") {
+			arr, ok := current.([]interface{})
+			if !ok {
+				// A scalar is a one-element array: $[0] and $[last] of 5 are 5.
+				if idx, isIdx := jsonArrayIndex(segment, 1); isIdx && idx == 0 {
+					continue
+				}
+				return nil, nil
+			}
+			idx, isIdx := jsonArrayIndex(segment, len(arr))
+			if !isIdx {
+				return nil, fmt.Errorf("invalid array index: %s", segment)
 			}
 			if idx < 0 || idx >= len(arr) {
 				return nil, nil
@@ -528,9 +664,12 @@ func (jp *JSONPath) holdsNull(data interface{}) bool {
 	current := data
 	for _, segment := range jp.Segments {
 		if strings.HasPrefix(segment, "[") && strings.HasSuffix(segment, "]") {
-			idx, err := strconv.Atoi(segment[1 : len(segment)-1])
 			arr, ok := current.([]interface{})
-			if err != nil || !ok || idx < 0 || idx >= len(arr) {
+			if !ok {
+				return false
+			}
+			idx, isIdx := jsonArrayIndex(segment, len(arr))
+			if !isIdx || idx < 0 || idx >= len(arr) {
 				return false
 			}
 			current = arr[idx]
@@ -611,15 +750,16 @@ func (jp *JSONPath) Set(data interface{}, value interface{}) error {
 		}
 
 		if strings.HasPrefix(segment, "[") && strings.HasSuffix(segment, "]") {
-			idxStr := segment[1 : len(segment)-1]
-			idx, err := strconv.Atoi(idxStr)
-			if err != nil {
-				return fmt.Errorf("invalid array index: %s", idxStr)
-			}
-
 			arr, ok := current.([]interface{})
 			if !ok {
 				return fmt.Errorf("not an array at segment %s", segment)
+			}
+			idx, isIdx := jsonArrayIndex(segment, len(arr))
+			if !isIdx {
+				if isJSONPathRange(segment) {
+					return errJSONPathWildcard
+				}
+				return fmt.Errorf("invalid array index: %s", segment)
 			}
 			if idx < 0 || idx >= len(arr) {
 				return fmt.Errorf("array index out of bounds: %d", idx)
@@ -637,15 +777,16 @@ func (jp *JSONPath) Set(data interface{}, value interface{}) error {
 	// Set the final segment
 	lastSegment := jp.Segments[len(jp.Segments)-1]
 	if strings.HasPrefix(lastSegment, "[") && strings.HasSuffix(lastSegment, "]") {
-		idxStr := lastSegment[1 : len(lastSegment)-1]
-		idx, err := strconv.Atoi(idxStr)
-		if err != nil {
-			return fmt.Errorf("invalid array index: %s", idxStr)
-		}
-
 		arr, ok := current.([]interface{})
 		if !ok {
 			return fmt.Errorf("not an array at segment %s", lastSegment)
+		}
+		idx, isIdx := jsonArrayIndex(lastSegment, len(arr))
+		if !isIdx {
+			if isJSONPathRange(lastSegment) {
+				return errJSONPathWildcard
+			}
+			return fmt.Errorf("invalid array index: %s", lastSegment)
 		}
 		if idx < 0 || idx >= len(arr) {
 			return fmt.Errorf("array index out of bounds: %d", idx)
