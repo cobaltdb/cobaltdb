@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- JSON_OBJECT, JSON_ARRAY, JSON_ARRAYAGG and JSON_OBJECTAGG embed
+  DATETIME, TIMESTAMP and TIME values with six fractional digits, as MySQL
+  stores them in JSON (`{"t": "2024-01-05 10:00:00.000000"}`); they were
+  written as stored. DATE values and strings are unchanged.
 - A scalar subquery that selects more than one column fails with MySQL's
   1241 "Operand should contain 1 column(s)"; its first column was used and
   the others ignored (`SELECT (SELECT id, v FROM s WHERE id = 1)`).

@@ -30,6 +30,13 @@ type JSONColumnEvaluator interface {
 	IsJSONColumn(table, column string) bool
 }
 
+// TemporalJSONEvaluator is implemented by evaluators that know which
+// expressions are DATETIME, TIMESTAMP or TIME typed: MySQL embeds such a
+// value in JSON with six fractional digits.
+type TemporalJSONEvaluator interface {
+	TemporalJSONValue(e Expression, v interface{}) (interface{}, bool)
+}
+
 // jsonTextFunctions return JSON documents as text. (JSON_EXTRACT and ->
 // return decoded values, which marshal as themselves.)
 var jsonTextFunctions = map[string]bool{
@@ -145,6 +152,11 @@ func JSONArgument(e Expression, v interface{}, ev Evaluator) interface{} {
 		return v
 	}
 	if !jsonTypedExpr(e, ev) {
+		if te, ok := ev.(TemporalJSONEvaluator); ok {
+			if t, ok := te.TemporalJSONValue(e, v); ok {
+				return t
+			}
+		}
 		return decimalJSONValue(e, v, ev)
 	}
 	switch x := v.(type) {

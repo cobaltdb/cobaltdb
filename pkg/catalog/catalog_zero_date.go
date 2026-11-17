@@ -176,54 +176,8 @@ func (ctx *EvalContext) TemporalNumber(e query.Expression, v interface{}) (inter
 	default:
 		return v, false
 	}
-	var col *ColumnDef
-	base := ""
-	switch x := e.(type) {
-	case *query.Identifier:
-		col = ctx.columnNamed("", x.Name)
-	case *query.QualifiedIdentifier:
-		col = ctx.columnNamed(x.Table, x.Column)
-	case *query.CastExpr, *query.FunctionCall:
-		// NOW() + 0, CURDATE() + 0, SEC_TO_TIME(2378) + 0 and CAST(... AS
-		// DATETIME) + 0: a temporal function's or cast's value is its
-		// number too (MySQL types it DATE, DATETIME or TIME).
-		switch y := x.(type) {
-		case *query.FunctionCall:
-			if up := strings.ToUpper(y.Name); (up == "MIN" || up == "MAX" || up == "ANY_VALUE") && len(y.Args) == 1 {
-				// MAX(d) + 0: the aggregate has its column's type.
-				return ctx.TemporalNumber(y.Args[0], v)
-			}
-			if !temporalResultFunctions[strings.ToUpper(y.Name)] {
-				return v, false
-			}
-		case *query.CastExpr:
-			switch strings.ToUpper(y.TypeName) {
-			case "DATE", "DATETIME", "TIMESTAMP", "TIME":
-			default:
-				return v, false
-			}
-		}
-		switch t := strings.TrimSpace(s); {
-		case temporalDateShape.MatchString(t):
-			base = "DATETIME"
-		case temporalTimeShape.MatchString(t):
-			base = "TIME"
-		default:
-			return v, false
-		}
-	}
+	base := ctx.temporalExprBase(e, s)
 	if base == "" {
-		if col == nil || col.SQLType == "" {
-			return v, false
-		}
-		base = strings.ToUpper(strings.TrimSpace(col.SQLType))
-		if i := strings.IndexAny(base, "( "); i >= 0 {
-			base = base[:i]
-		}
-	}
-	switch base {
-	case "DATE", "DATETIME", "TIMESTAMP", "TIME":
-	default:
 		return v, false
 	}
 	whole, frac, _ := strings.Cut(strings.TrimSpace(s), ".")
@@ -254,6 +208,106 @@ func (ctx *EvalContext) TemporalNumber(e query.Expression, v interface{}) (inter
 		return v, false
 	}
 	return n, true
+}
+
+// temporalExprBase is MySQL's temporal type of e, whose value is s: DATE,
+// DATETIME, TIMESTAMP or TIME for such column references (and MIN/MAX of
+// them); for temporal functions and casts DATETIME or TIME by the shape of
+// s (a date counts as DATETIME); "" for anything else.
+func (ctx *EvalContext) temporalExprBase(e query.Expression, s string) string {
+	var col *ColumnDef
+	base := ""
+	switch x := e.(type) {
+	case *query.Identifier:
+		col = ctx.columnNamed("", x.Name)
+	case *query.QualifiedIdentifier:
+		col = ctx.columnNamed(x.Table, x.Column)
+	case *query.BinaryExpr:
+		// d + INTERVAL 1 DAY has d's type, or DATETIME with a time unit.
+		_, l := x.Left.(*query.IntervalExpr)
+		_, r := x.Right.(*query.IntervalExpr)
+		if !l && !r {
+			return ""
+		}
+		return temporalShapeBase(s)
+	case *query.CastExpr, *query.FunctionCall:
+		// NOW() + 0, CURDATE() + 0, SEC_TO_TIME(2378) + 0 and CAST(... AS
+		// DATETIME) + 0: a temporal function's or cast's value is its
+		// number too (MySQL types it DATE, DATETIME or TIME).
+		switch y := x.(type) {
+		case *query.FunctionCall:
+			if up := strings.ToUpper(y.Name); (up == "MIN" || up == "MAX" || up == "ANY_VALUE") && len(y.Args) == 1 {
+				// MAX(d) + 0: the aggregate has its column's type.
+				return ctx.temporalExprBase(y.Args[0], s)
+			}
+			if !temporalResultFunctions[strings.ToUpper(y.Name)] {
+				return ""
+			}
+		case *query.CastExpr:
+			switch strings.ToUpper(y.TypeName) {
+			case "DATE", "DATETIME", "TIMESTAMP", "TIME":
+			default:
+				return ""
+			}
+		}
+		if base = temporalShapeBase(s); base == "" {
+			return ""
+		}
+	}
+	if base == "" {
+		if col == nil || col.SQLType == "" {
+			return ""
+		}
+		base = strings.ToUpper(strings.TrimSpace(col.SQLType))
+		if i := strings.IndexAny(base, "( "); i >= 0 {
+			base = base[:i]
+		}
+	}
+	switch base {
+	case "DATE", "DATETIME", "TIMESTAMP", "TIME":
+		return base
+	}
+	return ""
+}
+
+// temporalShapeBase is DATETIME for a date-shaped s (with or without a
+// time), TIME for a time-shaped one, else "".
+func temporalShapeBase(s string) string {
+	switch t := strings.TrimSpace(s); {
+	case temporalDateShape.MatchString(t):
+		return "DATETIME"
+	case temporalTimeShape.MatchString(t):
+		return "TIME"
+	}
+	return ""
+}
+
+// TemporalJSONValue returns v, the value of e, as MySQL embeds a DATETIME,
+// TIMESTAMP or TIME value in JSON (query.TemporalJSONEvaluator): with six
+// fractional digits, JSON_OBJECT('t', dt) is {"t": "2024-01-05
+// 10:00:00.000000"}. DATE values and other expressions are left alone.
+func (ctx *EvalContext) TemporalJSONValue(e query.Expression, v interface{}) (interface{}, bool) {
+	var s string
+	switch x := v.(type) {
+	case string:
+		s = x
+	case StringBox:
+		s = x.String()
+	default:
+		return v, false
+	}
+	t := strings.TrimSpace(s)
+	if !temporalTimeShape.MatchString(t) && !(temporalDateShape.MatchString(t) && strings.Contains(t, " ")) {
+		return v, false
+	}
+	if ctx.temporalExprBase(e, t) == "" {
+		return v, false
+	}
+	whole, frac, _ := strings.Cut(t, ".")
+	if len(frac) < 6 {
+		frac += strings.Repeat("0", 6-len(frac))
+	}
+	return whole + "." + frac, true
 }
 
 // temporalColumnBase is the base declared type of a DATE, DATETIME or
