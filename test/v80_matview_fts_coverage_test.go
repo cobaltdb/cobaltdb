@@ -134,7 +134,7 @@ func TestV80MatViewFTSCoverage(t *testing.T) {
 	rows80r := afQuery(t, db, ctx, `SELECT JSON_REMOVE('{"name":"Alice","age":30,"city":"NYC"}', '$.age')`)
 	if len(rows80r) > 0 && rows80r[0][0] != nil {
 		s := fmt.Sprintf("%v", rows80r[0][0])
-		if s == `{"city":"NYC","name":"Alice"}` || s == `{"name":"Alice","city":"NYC"}` {
+		if s == `{"city": "NYC", "name": "Alice"}` { // MySQL's layout
 			pass++
 		} else {
 			t.Errorf("[FAIL] JSON_REMOVE: got %s", s)

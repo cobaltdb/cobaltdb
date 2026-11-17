@@ -377,7 +377,7 @@ func TestRegression_AggregateFilterClause(t *testing.T) {
 		"SELECT SUM(v) FILTER (WHERE keep = 1) FROM agg_filter_t":                                   "17",
 		"SELECT AVG(v) FILTER (WHERE g = 'b') FROM agg_filter_t":                                    "5",
 		"SELECT GROUP_CONCAT(v ORDER BY id SEPARATOR '|') FILTER (WHERE g = 'b') FROM agg_filter_t": "7|3",
-		"SELECT JSON_ARRAYAGG(v) FILTER (WHERE keep = 1) FROM agg_filter_t":                         "[10,null,7]",
+		"SELECT JSON_ARRAYAGG(v) FILTER (WHERE keep = 1) FROM agg_filter_t":                         "[10, null, 7]",
 		"SELECT COUNT(*) FILTER (WHERE v > 0) FROM (SELECT v FROM agg_filter_t) x":                  "3",
 	}
 	for sql, want := range cases {
@@ -682,8 +682,8 @@ func TestRegression_DateFunctions(t *testing.T) {
 func TestRegression_JSONConstructors(t *testing.T) {
 	db := openRegressionDB(t)
 	defer db.Close()
-	if got := scalar(t, db, "SELECT JSON_ARRAY(1,2,3)"); got != "[1,2,3]" {
-		t.Errorf("JSON_ARRAY = %s, want [1,2,3]", got)
+	if got := scalar(t, db, "SELECT JSON_ARRAY(1,2,3)"); got != "[1, 2, 3]" {
+		t.Errorf("JSON_ARRAY = %s, want [1, 2, 3]", got)
 	}
 	if got := scalar(t, db, "SELECT JSON_EXTRACT(JSON_OBJECT('name','alice'),'$.name')"); got != "alice" {
 		t.Errorf("JSON_OBJECT/EXTRACT = %s, want alice", got)
@@ -696,11 +696,11 @@ func TestRegression_JSONAggregates(t *testing.T) {
 	mustExec(t, db, "CREATE TABLE json_agg_t (id INTEGER PRIMARY KEY, k TEXT, v INTEGER)")
 	mustExec(t, db, "INSERT INTO json_agg_t VALUES (1,'a',2),(2,'b',3),(3,'c',NULL)")
 
-	if got := scalar(t, db, "SELECT JSON_ARRAYAGG(v) FROM json_agg_t"); got != "[2,3,null]" {
-		t.Errorf("JSON_ARRAYAGG = %s, want [2,3,null]", got)
+	if got := scalar(t, db, "SELECT JSON_ARRAYAGG(v) FROM json_agg_t"); got != "[2, 3, null]" {
+		t.Errorf("JSON_ARRAYAGG = %s, want [2, 3, null]", got)
 	}
-	if got := scalar(t, db, "SELECT JSON_OBJECTAGG(k, v) FROM json_agg_t WHERE v IS NOT NULL"); got != `{"a":2,"b":3}` {
-		t.Errorf("JSON_OBJECTAGG = %s, want {\"a\":2,\"b\":3}", got)
+	if got := scalar(t, db, "SELECT JSON_OBJECTAGG(k, v) FROM json_agg_t WHERE v IS NOT NULL"); got != `{"a": 2, "b": 3}` {
+		t.Errorf("JSON_OBJECTAGG = %s, want {\"a\": 2, \"b\": 3}", got)
 	}
 	rows := queryRows(t, db, "SELECT k, JSON_ARRAYAGG(v) FROM json_agg_t GROUP BY k ORDER BY k")
 	if len(rows) != 3 {

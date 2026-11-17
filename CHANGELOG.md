@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- JSON-returning functions (`JSON_ARRAY`, `JSON_OBJECT`, `JSON_SET` and the
+  other modifiers, `JSON_KEYS`, `JSON_ARRAYAGG`, `JSON_OBJECTAGG`) return
+  MySQL's text: `", "` and `": "` separators and MySQL's key order, numbers
+  as written (`[1, "a"]`, was `[1,"a"]`). Only the MySQL wire text was
+  rewritten before, so `LENGTH`, `MD5`, `CONCAT` and comparisons of the
+  result differed from MySQL, and embedded-API callers see the new layout.
 - View columns in `information_schema.COLUMNS`, `DESCRIBE` and `SHOW
   COLUMNS` have MySQL's types: an expression column is typed by the view's
   body (`COUNT(*)` is `bigint NOT NULL DEFAULT '0'`, `SUM` of a

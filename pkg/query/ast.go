@@ -1715,7 +1715,11 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 		// names it.
 		return ev.EvalFunctionCall("RAND_SEQ", []interface{}{args[0], randSite(e)}, false)
 	}
-	return ev.EvalFunctionCall(e.Name, args, e.Distinct)
+	v, err := ev.EvalFunctionCall(e.Name, args, e.Distinct)
+	if err == nil && jsonLayoutFunctions[strings.ToUpper(e.Name)] {
+		v = MySQLJSONLayout(v)
+	}
+	return v, err
 }
 
 // temporalArgsAsNumbers reads the DATE/DATETIME/TIME column (or temporal

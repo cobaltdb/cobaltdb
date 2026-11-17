@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"sort"
 	"strconv"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -112,4 +113,35 @@ func MySQLJSONText(v interface{}) (string, bool) {
 		return "", false
 	}
 	return buf.String(), true
+}
+
+// jsonLayoutFunctions return a JSON document the engine writes compactly
+// ([1,"a"]); MySQL's text has ", " and ": " separators and ordered keys,
+// which LENGTH, CONCAT, MD5 and comparisons of the result see.
+var jsonLayoutFunctions = map[string]bool{
+	"JSON_ARRAY": true, "JSON_OBJECT": true, "JSON_SET": true, "JSON_INSERT": true,
+	"JSON_REPLACE": true, "JSON_REMOVE": true, "JSON_MERGE": true, "JSON_MERGE_PATCH": true,
+	"JSON_MERGE_PRESERVE": true, "JSON_ARRAY_APPEND": true, "JSON_ARRAY_INSERT": true,
+	"JSON_KEYS": true, "JSON_ARRAYAGG": true, "JSON_OBJECTAGG": true,
+}
+
+// MySQLJSONLayout rewrites JSON text v with MySQL's separators and key
+// order, keeping every number as written (JSON_ARRAY(1.50) is [1.50]);
+// other values are returned unchanged.
+func MySQLJSONLayout(v interface{}) interface{} {
+	text, ok := v.(string)
+	if !ok || len(text) < 2 || (text[0] != '[' && text[0] != '{') {
+		return v
+	}
+	dec := json.NewDecoder(strings.NewReader(text))
+	dec.UseNumber()
+	var doc interface{}
+	if err := dec.Decode(&doc); err != nil || dec.More() {
+		return v
+	}
+	var buf bytes.Buffer
+	if !WriteMySQLJSON(&buf, doc, 0) {
+		return v
+	}
+	return buf.String()
 }

@@ -19,10 +19,10 @@ func TestJSONBuildersKeepDecimalScale(t *testing.T) {
 	mustExec(t, db, ctx, "CREATE TABLE jd (id INT PRIMARY KEY, a DECIMAL(10,2), b DECIMAL(5,0), d DOUBLE)")
 	mustExec(t, db, ctx, "INSERT INTO jd VALUES (1, 10.5, 3, 1.5), (2, 0, 0, 2)")
 	cases := []struct{ q, want string }{
-		{"SELECT JSON_ARRAY(a, b, 1.50, 2.0*3, d, id) FROM jd WHERE id = 1", "[10.50,3,1.50,6.0,1.5,1]"},
-		{"SELECT JSON_OBJECT('k', a) FROM jd WHERE id = 2", `{"k":0.00}`},
-		{"SELECT JSON_ARRAYAGG(a) FROM jd", "[10.50,0.00]"},
-		{"SELECT JSON_OBJECTAGG(b, a) FROM jd WHERE id = 1", `{"3":10.50}`},
+		{"SELECT JSON_ARRAY(a, b, 1.50, 2.0*3, d, id) FROM jd WHERE id = 1", "[10.50, 3, 1.50, 6.0, 1.5, 1]"},
+		{"SELECT JSON_OBJECT('k', a) FROM jd WHERE id = 2", `{"k": 0.00}`},
+		{"SELECT JSON_ARRAYAGG(a) FROM jd", "[10.50, 0.00]"},
+		{"SELECT JSON_OBJECTAGG(b, a) FROM jd WHERE id = 1", `{"3": 10.50}`},
 		{"SELECT JSON_ARRAY(SUM(a)) FROM jd", "[10.50]"},
 		{"SELECT JSON_ARRAY(1.50) = JSON_ARRAY(1.5)", "true"},
 	}

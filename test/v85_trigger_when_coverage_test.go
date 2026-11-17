@@ -1628,14 +1628,14 @@ func TestV85_JSONSet(t *testing.T) {
 	defer db.Close()
 
 	// JSON_SET with string value
-	afExpectVal(t, db, ctx, `SELECT JSON_SET('{"a":1}', '$.b', 'hello')`, `{"a":1,"b":"hello"}`)
+	afExpectVal(t, db, ctx, `SELECT JSON_SET('{"a":1}', '$.b', 'hello')`, `{"a": 1, "b": "hello"}`)
 }
 
 func TestV85_JSONRemove(t *testing.T) {
 	db, ctx := af(t)
 	defer db.Close()
 
-	afExpectVal(t, db, ctx, `SELECT JSON_REMOVE('{"a":1,"b":2}', '$.b')`, `{"a":1}`)
+	afExpectVal(t, db, ctx, `SELECT JSON_REMOVE('{"a":1,"b":2}', '$.b')`, `{"a": 1}`)
 }
 
 func TestV85_JSONType(t *testing.T) {

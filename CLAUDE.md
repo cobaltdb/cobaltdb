@@ -1910,6 +1910,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   as stored, so the embedded API is unchanged.
   JSON column values are stored in MySQL's canonical form
   (`canonicalJSONText`, `normalizeJSONNumbers`, in `checkJSONColumnValue`).
+  JSON-returning functions give MySQL's layout too (`query.MySQLJSONLayout`
+  over `jsonLayoutFunctions` in `FunctionCall.Evaluate`, and the JSON
+  aggregates): separators and key order only, numbers as written.
   JSON extractions (`->`, JSON_EXTRACT) are declared `jsonExtractDecl`:
   their Go string values are JSON strings, which the protocol quotes
   (`Rows.JSONStringColumns`, `formatJSONValues`); the canonical writer is

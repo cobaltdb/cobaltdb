@@ -924,7 +924,7 @@ func reduceBasicAggregateWithSeparator(funcName string, values []interface{}, gr
 		if err != nil {
 			return nil
 		}
-		return string(out)
+		return query.MySQLJSONLayout(string(out)) // MySQL's ", " separators
 	case "JSON_OBJECTAGG":
 		obj := make(map[string]interface{})
 		for _, v := range values {
@@ -938,7 +938,7 @@ func reduceBasicAggregateWithSeparator(funcName string, values []interface{}, gr
 		if err != nil {
 			return nil
 		}
-		return string(out)
+		return query.MySQLJSONLayout(string(out))
 	case "STDDEV", "STDDEV_POP", "STDDEV_SAMP", "STD", "VARIANCE", "VAR_POP", "VAR_SAMP", "BIT_AND", "BIT_OR", "BIT_XOR":
 		return computeStdevVar(values, funcName)
 	}

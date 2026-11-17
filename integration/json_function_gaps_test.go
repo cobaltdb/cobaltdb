@@ -16,7 +16,7 @@ func TestJSONFunctionGaps(t *testing.T) {
 	defer func() { _ = db.Close() }()
 	ctx := context.Background()
 	cases := []struct{ q, want string }{
-		{`SELECT JSON_SET('{"n": 1}', '$.n', 10, '$.new', 'v', '$.z', 2)`, `{"n":10,"new":"v","z":2}`},
+		{`SELECT JSON_SET('{"n": 1}', '$.n', 10, '$.new', 'v', '$.z', 2)`, `{"n": 10, "z": 2, "new": "v"}`},
 		{`SELECT JSON_KEYS('{"a": 1, "nested": {"k": 1, "kk": 2}}', '$.nested')`, `["k", "kk"]`},
 		{`SELECT JSON_KEYS('{"a": 1, "nested": null}', '$.nested')`, "NULL"},
 		{`SELECT JSON_KEYS('{"a": 1}', '$.missing')`, "NULL"},
