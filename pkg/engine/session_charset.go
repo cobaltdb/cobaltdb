@@ -73,6 +73,12 @@ func (s *Session) charsetStatementLocked(variable string) bool {
 	cs = normalizeCharsetName(cs)
 	s.clientCharset, s.resultsCharset = cs, cs
 	s.reportCharsetsLocked(true)
+	// SET NAMES cs COLLATE c: @@collation_connection reads c.
+	if strings.EqualFold(fields[0], "NAMES") && len(fields) >= 4 && strings.EqualFold(fields[2], "COLLATE") {
+		if c := normalizeCharsetName(fields[3]); c != "" {
+			s.systemVars["COLLATION_CONNECTION"] = c
+		}
+	}
 	return true
 }
 

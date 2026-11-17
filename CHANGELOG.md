@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `IS_USED_LOCK(...) IS [NOT] NULL` in a SELECT without FROM is
+  evaluated (it failed with "FUNCTION is_used_lock does not exist"), and
+  `SET NAMES cs COLLATE c` makes `@@collation_connection` read c.
+- `LIMIT 18446744073709551615` (MySQL's documented "all rows from the
+  offset", sent by Laravel and Doctrine for an offset without a limit)
+  works in SELECT, UPDATE and DELETE; it failed with "LIMIT must be a
+  non-negative integer".
 - DECIMAL columns read through a view keep their scale over the MySQL
   protocol (`SELECT total FROM v` printed `10`, MySQL `10.00`): views are
   typed by their bodies, `SELECT *` bodies and views of views included.

@@ -415,6 +415,15 @@ func (db *DB) replaceNestedLockCalls(ctx context.Context, sess *Session, e query
 			return e, false, err
 		}
 		return &query.UnaryExpr{Operator: x.Operator, Expr: r}, true, nil
+	case *query.IsNullExpr:
+		// IS_USED_LOCK('k') IS NOT NULL
+		r, changed, err := db.replaceNestedLockCalls(ctx, sess, x.Expr, args)
+		if err != nil || !changed {
+			return e, false, err
+		}
+		cp := *x
+		cp.Expr = r
+		return &cp, true, nil
 	}
 	return e, false, nil
 }

@@ -5,6 +5,8 @@ import (
 	"math"
 	"strings"
 	"testing"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
 func TestSelectRejectsInvalidLimitOffset(t *testing.T) {
@@ -41,11 +43,11 @@ func TestSelectRejectsInvalidLimitOffset(t *testing.T) {
 			sql:     "SELECT * FROM limit_guard LIMIT missing_column",
 			wantErr: "LIMIT expression error",
 		},
-		{
-			name:    "combined overflow",
-			sql:     fmt.Sprintf("SELECT 1 LIMIT %d OFFSET 1", math.MaxInt),
-			wantErr: "LIMIT/OFFSET combined value too large",
-		},
+	}
+	// A literal past 2^62 is capped by the parser, as MySQL accepts LIMIT
+	// up to 2^64-1 ("all rows"); LIMIT + OFFSET stays in range.
+	if _, err := c.ExecuteQuery(fmt.Sprintf("SELECT 1 LIMIT %d OFFSET 1", math.MaxInt)); err != nil {
+		t.Fatalf("huge LIMIT literal: %v", err)
 	}
 
 	for _, tt := range tests {
@@ -58,5 +60,19 @@ func TestSelectRejectsInvalidLimitOffset(t *testing.T) {
 				t.Fatalf("expected error containing %q, got %v", tt.wantErr, err)
 			}
 		})
+	}
+}
+
+// Bound LIMIT/OFFSET values are not capped: their sum must stay in range.
+func TestSelectBoundsCombinedOverflow(t *testing.T) {
+	c := newCTEResourceTestCatalog(t)
+	stmt := &query.SelectStmt{
+		Columns: []query.Expression{&query.NumberLiteral{Value: 1, Raw: "1"}},
+		Limit:   &query.PlaceholderExpr{Index: 0},
+		Offset:  &query.PlaceholderExpr{Index: 1},
+	}
+	err := validateSelectBounds(c, stmt, []interface{}{int64(math.MaxInt64), int64(1)})
+	if err == nil || !strings.Contains(err.Error(), "LIMIT/OFFSET combined value too large") {
+		t.Fatalf("err = %v", err)
 	}
 }

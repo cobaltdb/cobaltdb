@@ -3104,9 +3104,26 @@ func (p *Parser) parseDMLOrderLimit() ([]*OrderByExpr, Expression, error) {
 		if err != nil {
 			return nil, nil, err
 		}
-		limit = expr
+		limit = capRowCountLiteral(expr)
 	}
 	return orderBy, limit, nil
+}
+
+// maxRowCount is the row count a LIMIT or OFFSET literal past it stands
+// for: no result has more rows, and sums of two stay in range.
+const maxRowCount = 1 << 62
+
+// capRowCountLiteral caps an integer literal LIMIT/OFFSET larger than
+// maxRowCount. MySQL documents LIMIT 18446744073709551615 (2^64-1) as
+// "all rows from the offset", and Laravel and Doctrine send it for an
+// offset without a limit; it failed with "LIMIT must be a non-negative
+// integer".
+func capRowCountLiteral(e Expression) Expression {
+	n, ok := e.(*NumberLiteral)
+	if !ok || n.Raw == "" || strings.ContainsAny(n.Raw, ".eExX-") || n.Value < maxRowCount {
+		return e
+	}
+	return &NumberLiteral{Value: maxRowCount, Raw: strconv.FormatInt(maxRowCount, 10)}
 }
 
 // parseOrderLimitOffset parses ORDER BY, LIMIT (MySQL's `LIMIT offset,
@@ -3131,14 +3148,14 @@ func (p *Parser) parseOrderLimitOffset(stmt *SelectStmt) error {
 			if err != nil {
 				return err
 			}
-			stmt.Limit = limit
+			stmt.Limit = capRowCountLiteral(limit)
 			// MySQL LIMIT offset, count.
 			if p.match(TokenComma) {
 				count, err := p.parseExpression()
 				if err != nil {
 					return err
 				}
-				stmt.Offset, stmt.Limit = limit, count
+				stmt.Offset, stmt.Limit = capRowCountLiteral(limit), capRowCountLiteral(count)
 			}
 		}
 	}
@@ -3149,7 +3166,7 @@ func (p *Parser) parseOrderLimitOffset(stmt *SelectStmt) error {
 		if err != nil {
 			return err
 		}
-		stmt.Offset = offset
+		stmt.Offset = capRowCountLiteral(offset)
 	}
 	return nil
 }

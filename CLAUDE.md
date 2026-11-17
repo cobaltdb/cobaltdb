@@ -1755,6 +1755,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   INSERT's explicit values (`defaultReadsColumns`) and per row in the ADD
   COLUMN backfill; CTAS copies plain columns' defaults
   (`ctasColumnDefault`).
+- **Huge LIMIT/OFFSET literals** — an integer literal past 2^62
+  (`LIMIT 18446744073709551615`) is capped by the parser
+  (`capRowCountLiteral`), so sums of LIMIT and OFFSET stay in range.
 - **UPDATE/DELETE ORDER BY and LIMIT** — `resolveDMLOrderLimit` turns
   LIMIT into a WHERE naming the picked rows (primary key values, or for a
   keyless table `LimitedRowsPredicate`, a counting `query.PredicateFunc`
