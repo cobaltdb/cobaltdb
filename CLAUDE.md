@@ -963,7 +963,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     (`cteResultSet.collations`, worked out from the statement by
     `resultCollations`, `catalog_result_collation.go`: column references,
     COLLATE and collation-keeping string functions) into the ColumnDefs
-    the outer query evaluates with (`columnsWithCollations`), and
+    the outer query evaluates with (`columnsWithCollations`; CAST AS CHAR
+    takes the default collation, recursive CTEs their anchor's,
+    `executeRecursiveCTE`), and
     `applyOuterQuery` folds DISTINCT / COUNT(DISTINCT) over them. INSTR,
     LOCATE, POSITION, FIELD, STRCMP and FIND_IN_SET fold their arguments
     when the first and another compare folded (`foldCollatedArguments`,
@@ -1157,6 +1159,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   expression (not a result column name or position) is wrapped by the
   parser as SELECT * FROM (set operation) ORDER BY ... LIMIT ...
   (`orderSetOpByExpressions`).
+- **Duplicate table names** — `uniqueTableNames` (`parseFromAndJoins`)
+  refuses two tables/views with one alias (or name) in a FROM clause
+  (MySQL's 1066; derived tables exempt, case-sensitive).
 - **Parenthesized joins** — a group first in FROM is flattened by the
   parser (left-nested groups join in order). A group elsewhere
   (`JOIN (a JOIN b ON ...) ON ...`) is `TableRef.JoinGroup`; at the start
@@ -1206,7 +1211,7 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   operand that is not a number counts as its leading number
   (`arithmeticOperand`, date-shaped strings included: '2024-01-31' + 0
   is 2024; temporal columns reach arithmetic as their numbers first,
-  `TemporalNumber`, and numeric aggregates and MIN/MAX in arithmetic of
+  `TemporalNumber`, exact Decimals past 15 digits, and numeric aggregates and MIN/MAX in arithmetic of
   them are rewritten to `col + 0` by `enumAggregatesAsNumbers`); DOUBLE
   operands overflow into floats. A uint64 past BIGINT (CAST(-1 AS
   UNSIGNED), literals 2^63..2^64-1) is computed and compared exactly
@@ -1242,7 +1247,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   write, `declaredLimits.isChar`: MySQL strips them when reading CHAR),
   TEXT/BLOB types' and VARBINARY(n)'s bytes (`declaredLimits.maxBytes`,
   `textTypeBytes`; non-strict writes cut text at a character boundary),
-  TINYINT/SMALLINT/MEDIUMINT ranges, BINARY(n) padding with 0x00 bytes
+  TINYINT/SMALLINT/MEDIUMINT ranges, BIT(n)'s n bits (1406,
+  `declaredLimits.isBit`), BINARY(n) padding with 0x00 bytes
   (`declaredLimits.binaryLen`, `padBinary`), and
   DECIMAL(p,s) rounding and integer digits. DATE/DATETIME/TIMESTAMP values are
   read in MySQL's input forms and stored canonically, impossible ones

@@ -8,6 +8,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A `BIT(n)` column refuses values past n bits with MySQL's 1406 "Data
+  too long" (`BIT(4)` stored 16); non-strict writes store the largest
+  value.
+- A DATETIME/TIMESTAMP with fractional seconds in arithmetic is its exact
+  number (`ts + 0` of `2024-01-01 00:00:00.123456` was
+  `20240101000000.125`).
+- A FROM clause naming two tables or views alike (`FROM u, u`,
+  `u JOIN u`) fails with MySQL's 1066 "Not unique table/alias"; it ran as
+  a cross product whose `u.col` references read one side. Aliases compare
+  case-sensitively and a derived table may share a table's name, as in
+  MySQL.
+- `CAST(text AS JSON)` returns the document in MySQL's canonical form
+  (`[1.50, 2e1]` is `[1.5, 20.0]`, keys ordered), as a JSON column stores it.
+- `CAST(x AS CHAR)` takes the connection collation and a recursive CTE's
+  columns keep their anchor's collations, so an ORDER BY of a recursive
+  CTE's path column under a case-insensitive default sorts as MySQL does
+  ('drama' before 'SciFi').
 - `MATCH ... AGAINST` follows InnoDB's full-text rules. Natural language
   mode (and `WITH QUERY EXPANSION`, which now parses) matches rows holding
   any search word, where every word was required; words match whole

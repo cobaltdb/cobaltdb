@@ -66,6 +66,7 @@ var mysqlSQLStates = map[uint16]string{
 	3822: "HY000", // ER_CHECK_CONSTRAINT_DUP_NAME
 	1062: "23000", // ER_DUP_ENTRY
 	1064: "42000", // ER_PARSE_ERROR
+	1066: "42000", // ER_NONUNIQ_TABLE
 	1075: "42000", // ER_WRONG_AUTO_KEY
 	1109: "42S02", // ER_UNKNOWN_TABLE (MULTI DELETE)
 	1103: "42000", // ER_WRONG_TABLE_NAME
@@ -292,6 +293,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1136
 	case has("of the update is not updatable", "of the delete is not updatable"): // the parser's too
 		return 1288
+	case has("not unique table/alias: '"): // the parser's, before 1064
+		return 1066
 	case has("parse error", "syntax error"):
 		return 1064
 	case has("division by zero", "division by 0"):
@@ -507,6 +510,10 @@ var keyColumnNotFound = regexp.MustCompile(`^column '([^']+)' not found in table
 
 func mysqlStandardMessage(code uint16, msg, db string) string {
 	switch code {
+	case 1066:
+		if i := strings.Index(msg, "Not unique table/alias: '"); i > 0 {
+			return msg[i:] // without the parser's "parse error: " prefix
+		}
 	case 1109:
 		if i := strings.Index(msg, "Unknown table '"); i > 0 {
 			return msg[i:] // without the parser's "parse error: " prefix

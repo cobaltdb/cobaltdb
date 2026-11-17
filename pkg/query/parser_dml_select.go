@@ -925,10 +925,51 @@ func (p *Parser) parseFromAndJoins(stmt *SelectStmt) error {
 			}
 			stmt.Joins = append(stmt.Joins, join)
 		default:
+			if err := uniqueTableNames(stmt); err != nil {
+				return err
+			}
 			groupCommaOperands(stmt)
 			return nil
 		}
 	}
+}
+
+// uniqueTableNames refuses a FROM clause naming two tables or views alike
+// (alias, else name; case-sensitive, as MySQL on Linux): FROM t, t or t JOIN t was a cartesian product whose
+// t.col references read one side only, where MySQL fails with 1066.
+func uniqueTableNames(stmt *SelectStmt) error {
+	if len(stmt.Joins) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(stmt.Joins)+1)
+	check := func(ref *TableRef) error {
+		if ref == nil || ref.Subquery != nil || ref.SubqueryStmt != nil || ref.JoinGroup != nil || ref.JSONTable != nil {
+			return nil // MySQL accepts a derived table named like a table
+		}
+		name := ref.Alias
+		if name == "" {
+			name = ref.Name
+		}
+		if name == "" {
+			return nil
+		}
+		if seen[name] {
+			return fmt.Errorf("Not unique table/alias: '%s'", name) //nolint:staticcheck // MySQL's message (1066)
+		}
+		seen[name] = true
+		return nil
+	}
+	if err := check(stmt.From); err != nil {
+		return err
+	}
+	for _, j := range stmt.Joins {
+		if j != nil {
+			if err := check(j.Table); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // groupCommaOperands applies MySQL's precedence of the comma operator,

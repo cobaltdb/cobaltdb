@@ -351,6 +351,10 @@ func (c *Catalog) executeRecursiveCTE(name string, nameLower string, cteColumns 
 		copy(cteCols, cteColumns)
 	}
 
+	// The anchor gives the columns their collations, as in MySQL (an
+	// ORDER BY of the result folds a case-insensitive path).
+	collations := c.resultCollations(anchorStmt)
+
 	// UNION (without ALL) requires the recursive member's output to be
 	// deduplicated against all rows already produced, and the recursion to stop
 	// once no NEW distinct rows appear. Without this, a cyclic/convergent
@@ -388,8 +392,9 @@ func (c *Catalog) executeRecursiveCTE(name string, nameLower string, cteColumns 
 
 		// Store current working set as CTE result so recursive member can reference it
 		c.cteResults[nameLower] = &cteResultSet{
-			columns: cteCols,
-			rows:    workingRows,
+			columns:    cteCols,
+			rows:       workingRows,
+			collations: collations,
 		}
 
 		// Execute recursive member
@@ -429,8 +434,9 @@ func (c *Catalog) executeRecursiveCTE(name string, nameLower string, cteColumns 
 
 	// Store final accumulated results
 	c.cteResults[nameLower] = &cteResultSet{
-		columns: cteCols,
-		rows:    allRows,
+		columns:    cteCols,
+		rows:       allRows,
+		collations: collations,
 	}
 
 	return nil

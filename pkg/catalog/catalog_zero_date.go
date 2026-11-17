@@ -240,6 +240,10 @@ func (ctx *EvalContext) TemporalNumber(e query.Expression, v interface{}) (inter
 		return v, false
 	}
 	if frac != "" {
+		// 20240101000000.123456 has more digits than a float64 holds.
+		if d, ok := query.ParseExactDecimal(digits + "." + frac); ok {
+			return d, true
+		}
 		if f, err := strconv.ParseFloat(digits+"."+frac, 64); err == nil {
 			return f, true
 		}

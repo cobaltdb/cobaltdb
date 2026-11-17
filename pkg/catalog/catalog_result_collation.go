@@ -153,7 +153,7 @@ func (c *Catalog) selectColumnCollations(s *query.SelectStmt, depth int) []named
 		case *query.QualifiedIdentifier:
 			name = e.Column
 		}
-		out = append(out, namedCollation{name, exprCollation(col, sources)})
+		out = append(out, namedCollation{name, exprCollation(col, sources, c.defaultCollation)})
 	}
 	return out
 }
@@ -177,10 +177,12 @@ func collationArgs(fc *query.FunctionCall) []query.Expression {
 	return fc.Args
 }
 
-func exprCollation(e query.Expression, sources []collationSource) string {
+// exprCollation is the collation of e's value; def is the connection
+// collation, which CAST(x AS CHAR) gives its result as in MySQL.
+func exprCollation(e query.Expression, sources []collationSource, def string) string {
 	switch x := e.(type) {
 	case *query.AliasExpr:
-		return exprCollation(x.Expr, sources)
+		return exprCollation(x.Expr, sources, def)
 	case *query.Identifier:
 		for _, src := range sources {
 			for _, col := range src.cols {
@@ -206,18 +208,23 @@ func exprCollation(e query.Expression, sources []collationSource) string {
 		}
 		if collationKeepingFunctions[strings.ToUpper(x.Name)] {
 			for _, arg := range collationArgs(x) {
-				if coll := exprCollation(arg, sources); coll != "" {
+				if coll := exprCollation(arg, sources, def); coll != "" {
 					return coll
 				}
 			}
 		}
+	case *query.CastExpr:
+		switch strings.ToUpper(x.TypeName) {
+		case "CHAR", "VARCHAR", "NCHAR", "TEXT":
+			return def
+		}
 	case *query.CaseExpr:
 		for _, w := range x.Whens {
-			if coll := exprCollation(w.Result, sources); coll != "" {
+			if coll := exprCollation(w.Result, sources, def); coll != "" {
 				return coll
 			}
 		}
-		return exprCollation(x.Else, sources)
+		return exprCollation(x.Else, sources, def)
 	}
 	return ""
 }
@@ -266,7 +273,7 @@ func outerColumnFolds(stmt *query.SelectStmt, columns []ColumnDef) []bool {
 			}
 			continue
 		}
-		folds = append(folds, collationFolds(exprCollation(col, []collationSource{src})))
+		folds = append(folds, collationFolds(exprCollation(col, []collationSource{src}, "")))
 	}
 	return folds
 }

@@ -47,3 +47,30 @@ func TestDerivedResultsKeepCollation(t *testing.T) {
 		}
 	}
 }
+
+// TestRecursiveCTEAndCastKeepCollation pins MySQL 8.4's order of a
+// recursive CTE's path column under a case-insensitive connection
+// collation: CAST(x AS CHAR) takes the connection collation, and a
+// recursive CTE's columns keep the anchor's collations; both compared
+// byte-wise, so 'SciFi' sorted before 'drama'.
+func TestRecursiveCTEAndCastKeepCollation(t *testing.T) {
+	db, err := engine.Open(":memory:", &engine.Options{DefaultCollation: "utf8mb4_0900_ai_ci"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	ctx := context.Background()
+	mustExec(t, db, ctx, "CREATE TABLE cat (id INT PRIMARY KEY, parent INT NULL, name VARCHAR(30))")
+	mustExec(t, db, ctx, "INSERT INTO cat VALUES (1, NULL, 'root'), (2, 1, 'Books'), (3, 1, 'music'), (4, 2, 'SciFi'), (5, 2, 'drama')")
+	cases := []struct{ q, want string }{
+		{"WITH RECURSIVE tree AS (SELECT id, CAST(name AS CHAR(200)) AS path FROM cat WHERE parent IS NULL " +
+			"UNION ALL SELECT c.id, CONCAT(t.path, ' > ', c.name) FROM cat c JOIN tree t ON c.parent = t.id) " +
+			"SELECT id FROM tree ORDER BY path", "1;2;5;4;3"},
+		{"SELECT id FROM (SELECT id, CAST(name AS CHAR) n FROM cat) d ORDER BY n", "2;5;3;1;4"},
+	}
+	for _, c := range cases {
+		if got := rowsToStr(t, db, ctx, c.q); got != c.want {
+			t.Errorf("%s = %s, want %s", c.q, got, c.want)
+		}
+	}
+}

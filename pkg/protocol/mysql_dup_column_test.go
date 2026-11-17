@@ -60,3 +60,18 @@ func TestStatusBytesCounters(t *testing.T) {
 		}
 	}
 }
+
+// A FROM clause naming a table twice is MySQL's 1066, not a syntax error.
+func TestMySQLErrorCodeNonUniqueTable(t *testing.T) {
+	msg := "parse error: Not unique table/alias: 'u'"
+	code := mysqlErrorCode(errors.New(msg))
+	if code != 1066 {
+		t.Fatalf("code %d, want 1066", code)
+	}
+	if got := mysqlStandardMessage(code, msg, "db"); got != "Not unique table/alias: 'u'" {
+		t.Fatalf("message %q", got)
+	}
+	if state := mysqlSQLState(1066); state != "42000" {
+		t.Fatalf("SQLSTATE %s", state)
+	}
+}

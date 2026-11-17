@@ -74,3 +74,19 @@ func TestJSONStorageCanonicalAndConditions(t *testing.T) {
 		}
 	}
 }
+
+// TestCastAsJSONIsCanonical pins MySQL 8.4's text of CAST(text AS JSON):
+// the document as MySQL holds it (doubles shortest with ".0", keys
+// ordered), as a JSON column stores it; the text was returned as written.
+func TestCastAsJSONIsCanonical(t *testing.T) {
+	db, err := engine.Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	ctx := context.Background()
+	q := `SELECT CAST('[1.50, 2e1, 3.0]' AS JSON), CAST('{"b":1,"a":[1.0]}' AS JSON), CAST('"x"' AS JSON)`
+	if got, want := rowsToStr(t, db, ctx, q), `[1.5, 20.0, 3.0]|{"a": [1.0], "b": 1}|"x"`; got != want {
+		t.Errorf("%s = %s, want %s", q, got, want)
+	}
+}

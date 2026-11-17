@@ -281,6 +281,7 @@ type declaredLimits struct {
 	bytesBinary    bool
 	isTime         bool // TIME(fsp): values checked and stored as [-]HH:MM:SS[.frac]
 	timeFSP        int
+	isBit          bool // BIT(n): 0 .. 2^n-1 (hasRange), "Data too long" past it
 }
 
 // textTypeBytes is the byte capacity of MySQL's TEXT and BLOB types; a
@@ -380,6 +381,16 @@ func parseDeclaredLimits(sqlType string) *declaredLimits {
 		intRange(16)
 	case "MEDIUMINT":
 		intRange(24)
+	case "BIT":
+		// BIT(n) holds n bits: MySQL refuses 16 for a BIT(4) (1406).
+		n, ok := argInt(0)
+		if !ok {
+			n = 1
+		}
+		if n >= 1 && n < 64 {
+			l.isBit, l.hasRange = true, true
+			l.minInt, l.maxInt = 0, int64(1)<<uint(n)-1
+		}
 	// INT and INTEGER keep the full int64 range: INTEGER is this engine's
 	// 64-bit integer type (as in SQLite), and INT columns hold int64 values
 	// in existing databases.
@@ -432,6 +443,9 @@ func (l *declaredLimits) apply(v interface{}) (interface{}, error) {
 			return yearColumnValue(x)
 		}
 		if l.hasRange && (x < l.minInt || x > l.maxInt) {
+			if l.isBit {
+				return nil, fmt.Errorf("data too long: value %d for %s", x, l.typeName)
+			}
 			return nil, fmt.Errorf("value %d is out of range for %s", x, l.typeName)
 		}
 	case float64:
