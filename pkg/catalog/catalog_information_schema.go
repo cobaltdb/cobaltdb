@@ -276,10 +276,19 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 		}
 		for _, name := range c.sortedViewNames() {
 			names, ok := derivedSelectColumnNames(c.views[name])
+			bound, typed := boundViewColumnTypes(name)
 			if !ok {
-				continue
+				// SELECT * or unaliased expressions: the engine's names.
+				if !typed || len(bound.Names) == 0 {
+					continue
+				}
+				names = bound.Names
+			}
+			if typed && len(bound.Types) != len(names) {
+				typed = false
 			}
 			origins := c.viewColumnOrigins(c.views[name])
+			viewDef := &TableDef{Name: name, Collation: c.defaultCollation}
 			for i, colName := range names {
 				if i < len(origins) && origins[i].col != nil {
 					// A column read from a table column: that column's
@@ -298,6 +307,18 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 						ci.charLen, octetLengthForCharset(ci.dataType, ci.charLen, ci.charset), ci.precision, ci.scale, ci.datetimePrecision, ci.charset, ci.collation, ci.columnType,
 						"", "", "select", o.col.Comment, "", nil)
 					continue
+				}
+				if typed {
+					var item query.Expression
+					if i < len(c.views[name].Columns) {
+						item = c.views[name].Columns[i]
+					}
+					if ci, def, ok := viewExprColumn(viewDef, item, colName, bound.Types[i]); ok {
+						add(informationSchemaCatalog, schema, name, colName, int64(i+1), def, ci.nullable, ci.dataType,
+							ci.charLen, octetLengthForCharset(ci.dataType, ci.charLen, ci.charset), ci.precision, ci.scale, ci.datetimePrecision, ci.charset, ci.collation, ci.columnType,
+							"", "", "select", "", "", nil)
+						continue
+					}
 				}
 				add(informationSchemaCatalog, schema, name, colName, int64(i+1), nil, "YES", "text",
 					int64(65535), int64(65535), nil, nil, nil, "utf8mb4", DefaultCollation, "text",
@@ -1432,6 +1453,26 @@ func (c *Catalog) viewColumnOrigins(view *query.SelectStmt) []viewColumnOrigin {
 			return viewColumnOrigin{}
 		}
 		return found
+	}
+	if len(view.Columns) == 1 {
+		if star, ok := view.Columns[0].(*query.StarExpr); ok {
+			// SELECT * [FROM a JOIN b]: each source's visible columns, in
+			// order, as the view lists them.
+			var out []viewColumnOrigin
+			for _, s := range srcs {
+				if star.Table != "" && !strings.EqualFold(star.Table, s.alias) {
+					continue
+				}
+				for ci := range s.table.Columns {
+					col := &s.table.Columns[ci]
+					if col.Hidden || col.Invisible {
+						continue
+					}
+					out = append(out, viewColumnOrigin{table: s.table, col: col, nullable: s.nullable})
+				}
+			}
+			return out
+		}
 	}
 	out := make([]viewColumnOrigin, len(view.Columns))
 	for i, expr := range view.Columns {

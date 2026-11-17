@@ -1970,7 +1970,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   SET(n) with their display length) that `mysqlColumnTypeForSQL` maps to
   MySQL's types and byte lengths. information_schema view columns that
   read a table column take its values (`viewColumnOrigins`,
-  `columnInfo`).
+  `columnInfo`; SELECT * views too); other view columns take the types
+  the engine binds before a query reads information_schema.COLUMNS
+  (`DB.bindViewColumnTypes`, `catalog.BindViewColumnTypes`: typing a
+  view takes c.mu, which the build already holds).
 - Result column metadata: `DB.resultColumnOrigins` (`result_origin.go`)
   gives result columns that read a base table's column (plain references
   and `*`) their table, original name and key flags

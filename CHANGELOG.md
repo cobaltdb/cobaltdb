@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- View columns in `information_schema.COLUMNS`, `DESCRIBE` and `SHOW
+  COLUMNS` have MySQL's types: an expression column is typed by the view's
+  body (`COUNT(*)` is `bigint NOT NULL DEFAULT '0'`, `SUM` of a
+  `DECIMAL(8,2)` is `decimal(30,2)`; they read `text`), and a `SELECT *`
+  view lists its table's columns (it was missing). Schema tools (Prisma,
+  Atlas) introspect views from these.
 - `ALTER TABLE ... MODIFY` errors for a value that does not convert name
   its row, as MySQL does (`Out of range value for column 'b' at row 3`);
   1264, 1292, 1366 and 1406 messages said row 1 whatever the row.

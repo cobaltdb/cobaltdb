@@ -1066,6 +1066,7 @@ func (db *DB) query(ctx context.Context, sqlText string, stmt query.Statement, a
 	if sess := sessionFrom(ctx); sess != nil {
 		defer db.catalog.BindSchemaView(sess.Database(), sess.tableVisibility(), sess.processRows())()
 	}
+	defer db.bindViewColumnTypes(sqlText, stmt)() // DESCRIBE of a view (view_column_types.go)
 	start := time.Now()
 
 	// Check for context cancellation
