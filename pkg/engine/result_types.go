@@ -216,6 +216,9 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 				out = append(out, typ)
 			} else if temporalExpr(expr, lookup) {
 				out = append(out, temporalDecl)
+			} else if typ, ok := stringFunctionType(e, lookup); ok {
+				// CONCAT(v, c) is VARCHAR(13): CTAS columns and metadata.
+				out = append(out, typ)
 			} else if scale, ok := decimalScale(expr, lookup); ok {
 				out = append(out, decimalType(expr, lookup, scale))
 			} else {

@@ -65,7 +65,8 @@ func TestResultColumnOrigins(t *testing.T) {
 // VARCHAR(n) as VAR_STRING of n*4 bytes, CHAR(n) as STRING, TEXT types as
 // BLOB with a text character set, ENUM/SET as STRING with their flag. They
 // all went out as VAR_STRING of 65535 bytes in utf8mb3, so Connector/J
-// gave every one a precision of 21845. Expected values are MySQL 8.4's.
+// gave every one a precision of 21845. Expected values are MySQL 8.4's
+// (UPPER(v) has v's length).
 func TestDeclaredCharacterColumnTypes(t *testing.T) {
 	edb, err := engine.Open(":memory:", nil)
 	if err != nil {
@@ -89,7 +90,7 @@ func TestDeclaredCharacterColumnTypes(t *testing.T) {
 	for _, d := range (&MySQLClient{}).buildColumnDefinitionsForRows(rows.Columns(), rows) {
 		got = append(got, fmt.Sprintf("%s:%#x/%d/%d/%#x", d.name, d.typ, d.charset, d.length, d.flags&(mysqlColumnFlagBlob|mysqlColumnFlagEnum|mysqlColumnFlagSet)))
 	}
-	want := "v:0xfd/45/320/0x0 c:0xfe/45/32/0x0 t:0xfc/45/65535/0x10 tt:0xfc/45/255/0x10 lt:0xfc/45/4294967295/0x10 e:0xfe/45/16/0x100 st:0xfe/45/16/0x800 UPPER(v):0xfd/45/65535/0x0"
+	want := "v:0xfd/45/320/0x0 c:0xfe/45/32/0x0 t:0xfc/45/65535/0x10 tt:0xfc/45/255/0x10 lt:0xfc/45/4294967295/0x10 e:0xfe/45/16/0x100 st:0xfe/45/16/0x800 UPPER(v):0xfd/45/320/0x0"
 	if g := strings.Join(got, " "); g != want {
 		t.Errorf("got  %s\nwant %s", g, want)
 	}

@@ -1097,8 +1097,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     first-after-the-first) is an ordinary derived table.
 - **CREATE TABLE ... AS SELECT** — columns read from NOT NULL columns (and
   COUNT, DEFAULT 0) are NOT NULL (`ctasNullability`, from `Rows.ColumnOrigins`);
-  DECIMAL expression types carry MySQL's precision (`decimalPrecision`).
-  `executeCreateTableAsSelect`
+  DECIMAL expression types carry MySQL's precision (`decimalPrecision`),
+  and string functions (CONCAT, CONCAT_WS, UPPER, LEFT, LPAD, SUBSTRING,
+  IFNULL of strings, ...) are VARCHAR(n) by MySQL's length rules
+  (`stringFunctionType`, `pkg/engine/string_result_length.go`: INT 11,
+  BIGINT 20, DATETIME(3) 23, DECIMAL(p,s) p+2), which also sets their
+  wire metadata and view column types. `executeCreateTableAsSelect`
   (`pkg/engine/database_ddl.go`) gives the query's columns their declared
   result types (`Rows.declTypes`, parsed back into a column definition by
   `ctasColumnDef`), else types inferred from the values; with declared columns (`CREATE TABLE t (defs) SELECT ...`) it

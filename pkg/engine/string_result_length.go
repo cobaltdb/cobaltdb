@@ -1,0 +1,296 @@
+package engine
+
+import (
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
+)
+
+// maxVarcharChars is the longest VARCHAR a utf8mb4 result is declared as
+// (65,535 bytes / 4); longer results keep the untyped (TEXT) declaration.
+const maxVarcharChars = 16383
+
+// stringFunctionType types the result of a string function whose maximum
+// length MySQL derives from its arguments, as VARCHAR(n):
+// CONCAT(v, c) of a VARCHAR(10) and a CHAR(3) is VARCHAR(13) and
+// CONCAT('ab', i) of an INT VARCHAR(13), so CREATE TABLE ... AS SELECT
+// creates varchar columns (they were text) and clients get the length.
+func stringFunctionType(fc *query.FunctionCall, lookup func(qualifier, column string) string) (string, bool) {
+	n, ok := stringResultLength(fc, lookup, 0)
+	if !ok || n > maxVarcharChars {
+		return "", false
+	}
+	return "VARCHAR(" + strconv.Itoa(n) + ")", true
+}
+
+// stringResultLength is the maximum length in characters of e's value as
+// MySQL computes it for string functions (ok is false when unknown).
+func stringResultLength(e query.Expression, lookup func(qualifier, column string) string, depth int) (int, bool) {
+	if depth > 32 {
+		return 0, false
+	}
+	switch x := e.(type) {
+	case *query.FunctionCall:
+		return stringFunctionLength(x, lookup, depth)
+	}
+	return 0, false
+}
+
+// operandLength is the maximum length of e's value written as text:
+// string results, string literals and columns of a known type.
+func operandLength(e query.Expression, lookup func(qualifier, column string) string, depth int) (int, bool) {
+	switch x := e.(type) {
+	case *query.StringLiteral:
+		if x.Hex {
+			return 0, false
+		}
+		return utf8.RuneCountInString(x.Value), true
+	case *query.NullLiteral:
+		return 0, true
+	case *query.NumberLiteral:
+		if strings.ContainsAny(x.Raw, "eE") {
+			return 0, false
+		}
+		if strings.Contains(x.Raw, ".") {
+			return len(x.Raw) + 1, true // a DECIMAL: digits, point, sign
+		}
+		return len(x.Raw), true
+	case *query.UnaryExpr:
+		if n, ok := x.Expr.(*query.NumberLiteral); ok && x.Operator == query.TokenMinus {
+			if l, ok := operandLength(n, lookup, depth); ok {
+				if strings.Contains(n.Raw, ".") {
+					return l, true
+				}
+				return l + 1, true
+			}
+		}
+		return 0, false
+	case *query.Identifier:
+		return declaredTextLength(lookup("", x.Name))
+	case *query.QualifiedIdentifier:
+		return declaredTextLength(lookup(x.Table, x.Column))
+	case *query.FunctionCall:
+		return stringFunctionLength(x, lookup, depth+1)
+	}
+	return 0, false
+}
+
+// stringOperandLength is operandLength for operands that must be strings
+// (IFNULL/COALESCE branches: a numeric branch changes the result type).
+func stringOperandLength(e query.Expression, lookup func(qualifier, column string) string, depth int) (int, bool) {
+	switch x := e.(type) {
+	case *query.StringLiteral, *query.NullLiteral, *query.FunctionCall:
+		return operandLength(e, lookup, depth)
+	case *query.Identifier:
+		return declaredStringLength(lookup("", x.Name))
+	case *query.QualifiedIdentifier:
+		return declaredStringLength(lookup(x.Table, x.Column))
+	}
+	return 0, false
+}
+
+func stringFunctionLength(fc *query.FunctionCall, lookup func(qualifier, column string) string, depth int) (int, bool) {
+	args := fc.Args
+	intArg := func(i int) (int, bool) {
+		if i >= len(args) {
+			return 0, false
+		}
+		n, ok := args[i].(*query.NumberLiteral)
+		if !ok {
+			return 0, false
+		}
+		v, err := strconv.Atoi(n.Raw)
+		return v, err == nil && v >= 0
+	}
+	switch strings.ToUpper(fc.Name) {
+	case "CONCAT":
+		if len(args) == 0 {
+			return 0, false
+		}
+		total := 0
+		for _, a := range args {
+			n, ok := operandLength(a, lookup, depth)
+			if !ok {
+				return 0, false
+			}
+			total += n
+		}
+		return total, true
+	case "CONCAT_WS":
+		if len(args) < 2 {
+			return 0, false
+		}
+		sep, ok := operandLength(args[0], lookup, depth)
+		if !ok {
+			return 0, false
+		}
+		total := sep * (len(args) - 2)
+		for _, a := range args[1:] {
+			n, ok := operandLength(a, lookup, depth)
+			if !ok {
+				return 0, false
+			}
+			total += n
+		}
+		return total, true
+	case "UPPER", "LOWER", "UCASE", "LCASE", "TRIM", "LTRIM", "RTRIM", "REVERSE", "REPLACE":
+		if len(args) == 0 {
+			return 0, false
+		}
+		return stringOperandLength(args[0], lookup, depth)
+	case "LEFT", "RIGHT":
+		if len(args) != 2 {
+			return 0, false
+		}
+		n, ok := stringOperandLength(args[0], lookup, depth)
+		k, kok := intArg(1)
+		if !ok || !kok {
+			return 0, false
+		}
+		if k < n {
+			n = k
+		}
+		return n, true
+	case "LPAD", "RPAD":
+		if len(args) != 3 {
+			return 0, false
+		}
+		return intArg(1)
+	case "SUBSTRING", "SUBSTR", "MID":
+		if len(args) < 2 || len(args) > 3 {
+			return 0, false
+		}
+		n, ok := stringOperandLength(args[0], lookup, depth)
+		p, pok := intArg(1)
+		if !ok || !pok || p < 1 {
+			return 0, false
+		}
+		n -= p - 1
+		if n < 0 {
+			n = 0
+		}
+		if len(args) == 3 {
+			l, lok := intArg(2)
+			if !lok {
+				return 0, false
+			}
+			if l < n {
+				n = l
+			}
+		}
+		return n, true
+	case "IFNULL", "COALESCE":
+		if len(args) == 0 {
+			return 0, false
+		}
+		longest := 0
+		for _, a := range args {
+			n, ok := stringOperandLength(a, lookup, depth)
+			if !ok {
+				return 0, false
+			}
+			if n > longest {
+				longest = n
+			}
+		}
+		return longest, true
+	}
+	return 0, false
+}
+
+// declaredStringLength is the length of a CHAR(n)/VARCHAR(n) column.
+func declaredStringLength(sqlType string) (int, bool) {
+	upper := strings.ToUpper(strings.TrimSpace(sqlType))
+	switch hintBase(upper) {
+	case "VARCHAR", "CHAR", "NVARCHAR", "NCHAR", "CHARACTER":
+		if n, ok := typeLength(upper); ok {
+			return n, true
+		}
+		if hintBase(upper) == "CHAR" {
+			return 1, true // CHAR is CHAR(1)
+		}
+	}
+	return 0, false
+}
+
+// declaredTextLength is the longest text a value of a column of sqlType
+// converts to, by MySQL's display lengths (INT 11, BIGINT 20, DATETIME
+// 19, DECIMAL(p,s) p+2, ...).
+func declaredTextLength(sqlType string) (int, bool) {
+	if n, ok := declaredStringLength(sqlType); ok {
+		return n, true
+	}
+	upper := strings.ToUpper(strings.TrimSpace(sqlType))
+	unsigned := strings.Contains(upper, "UNSIGNED")
+	signed := func(n int) (int, bool) {
+		if unsigned {
+			return n - 1, true
+		}
+		return n, true
+	}
+	fsp := func(n int) (int, bool) {
+		if p, ok := typeLength(upper); ok && p > 0 {
+			return n + p + 1, true
+		}
+		return n, true
+	}
+	switch hintBase(upper) {
+	case "TINYINT":
+		return signed(4)
+	case "SMALLINT":
+		return signed(6)
+	case "MEDIUMINT":
+		return signed(9)
+	case "INT", "INTEGER":
+		return signed(11)
+	case "BIGINT":
+		return 20, true
+	case "YEAR":
+		return 4, true
+	case "DATE":
+		return 10, true
+	case "DATETIME", "TIMESTAMP":
+		return fsp(19)
+	case "TIME":
+		return fsp(10)
+	case "DOUBLE", "REAL":
+		return 22, true
+	case "FLOAT":
+		return 12, true
+	case "DECIMAL", "NUMERIC", "DEC", "FIXED":
+		p, s := 10, 0
+		if open, end := strings.IndexByte(upper, '('), strings.IndexByte(upper, ')'); open > 0 && end > open {
+			parts := strings.Split(upper[open+1:end], ",")
+			if v, err := strconv.Atoi(strings.TrimSpace(parts[0])); err == nil {
+				p = v
+			}
+			if len(parts) > 1 {
+				if v, err := strconv.Atoi(strings.TrimSpace(parts[1])); err == nil {
+					s = v
+				}
+			}
+		}
+		n := p + 1 // sign
+		if s > 0 {
+			n++ // decimal point
+		}
+		if unsigned {
+			n--
+		}
+		return n, true
+	}
+	return 0, false
+}
+
+// typeLength reads the first number in a type's parentheses.
+func typeLength(upper string) (int, bool) {
+	open, end := strings.IndexByte(upper, '('), strings.IndexByte(upper, ')')
+	if open < 0 || end <= open {
+		return 0, false
+	}
+	first, _, _ := strings.Cut(upper[open+1:end], ",")
+	n, err := strconv.Atoi(strings.TrimSpace(first))
+	return n, err == nil
+}

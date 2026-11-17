@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- String function results (CONCAT, CONCAT_WS, UPPER/LOWER, TRIM, LEFT/RIGHT,
+  LPAD/RPAD, SUBSTRING, REPLACE, IFNULL/COALESCE of strings) are typed
+  VARCHAR(n) with MySQL's maximum length (`CONCAT(v, c)` of VARCHAR(10)
+  and CHAR(3) is VARCHAR(13), `CONCAT('ab', int_col)` VARCHAR(13)):
+  CREATE TABLE ... AS SELECT creates varchar columns (they were text), views
+  report the type and clients get the column length.
 - JSON paths accept MySQL 8's `$[last]`, `$[last-N]` and `$[M to N]`
   (they failed with "invalid array index"), `$[0]` of a scalar is the
   scalar, and a path must start with `$` (`'a'` was read as `$.a`; MySQL
