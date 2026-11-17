@@ -890,14 +890,24 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 		if err != nil {
 			return Result{}, err
 		}
+		// ROW_COUNT() and LAST_INSERT_ID() report the executed statement
+		// (recordResult leaves EXECUTE itself alone).
+		sess := sessionFrom(ctx)
 		if isProcedureResultStatement(inner) {
 			rows, err := db.query(ctx, text, inner, innerArgs)
 			if err != nil {
 				return Result{}, err
 			}
+			if sess != nil {
+				sess.recordResult(inner, Result{})
+			}
 			return Result{}, rows.Close()
 		}
-		return db.execute(ctx, text, inner, innerArgs)
+		res, err := db.execute(ctx, text, inner, innerArgs)
+		if err == nil && sess != nil {
+			sess.recordResult(inner, res)
+		}
+		return res, err
 	case *query.TableMaintenanceStmt:
 		// Exec of a statement that returns rows: run it, drop the rows.
 		rows, err := db.executeTableMaintenance(ctx, s)
@@ -1162,6 +1172,7 @@ func (db *DB) query(ctx context.Context, sqlText string, stmt query.Statement, a
 				if n, limited := sess.sqlSelectLimit(); limited && !statementHasLimit(inner) && len(rows.rows) > n {
 					rows.rows = rows.rows[:n]
 				}
+				sess.recordResult(inner, Result{}) // ROW_COUNT() is -1 after a SELECT
 			}
 		}
 		return rows, err

@@ -2692,6 +2692,29 @@ func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 	case TokenAlter:
 		// ALTER [COLUMN] col SET DEFAULT expr | DROP DEFAULT
 		p.advance()
+		if p.current().Type == TokenCheck || isKeywordIdentifier(p.current(), "CONSTRAINT") {
+			// ALTER CHECK | CONSTRAINT name [NOT] ENFORCED (MySQL 8.0.19).
+			// The engine keeps no unenforced checks (CREATE drops them):
+			// NOT ENFORCED drops the check, ENFORCED keeps it as it is.
+			// Only checks are affected, as in MySQL.
+			p.advance()
+			name, err := p.alterName("constraint name")
+			if err != nil {
+				return err
+			}
+			notEnforced := p.current().Type == TokenNot
+			if !isKeywordIdentifier(p.current(), "ENFORCED") && !notEnforced {
+				return fmt.Errorf("expected [NOT] ENFORCED after ALTER CHECK %s", name)
+			}
+			p.checkEnforced()
+			stmt.ConstraintName = name
+			stmt.ConstraintType = "CHECK"
+			stmt.Action = "DROP_CONSTRAINT"
+			if !notEnforced {
+				stmt.Action, stmt.ConstraintType = "ADD_CONSTRAINT", "CHECK_NOT_ENFORCED" // no change
+			}
+			return nil
+		}
 		if p.match(TokenIndex) {
 			// ALTER INDEX idx VISIBLE | INVISIBLE (MySQL 8): index
 			// visibility is an optimizer hint; the index is checked to

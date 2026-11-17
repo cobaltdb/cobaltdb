@@ -102,3 +102,30 @@ func TestMySQLPreparedSQLAndDo(t *testing.T) {
 		t.Error("another connection executed this session's prepared statement")
 	}
 }
+
+// TestExecuteRecordsRowCount pins MySQL 8.4's ROW_COUNT() after EXECUTE:
+// the executed statement's count (2 for an UPDATE of two rows, -1 for a
+// SELECT); EXECUTE itself recorded -1 over it.
+func TestExecuteRecordsRowCount(t *testing.T) {
+	db, err := engine.Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	ctx := engine.WithSession(context.Background(), engine.NewSession())
+	mustExec(t, db, ctx, "CREATE TABLE p (id INT PRIMARY KEY, x INT)")
+	mustExec(t, db, ctx, "INSERT INTO p VALUES (1, 1), (2, 2), (3, 3)")
+	mustExec(t, db, ctx, "PREPARE s5 FROM 'UPDATE p SET x = x + ? WHERE id IN (?, ?)'")
+	mustExec(t, db, ctx, "SET @inc = 1, @a = 1, @b = 2")
+	mustExec(t, db, ctx, "EXECUTE s5 USING @inc, @a, @b")
+	if got := rowsToStr(t, db, ctx, "SELECT ROW_COUNT()"); got != "2" {
+		t.Errorf("ROW_COUNT() after EXECUTE of UPDATE = %s, want 2", got)
+	}
+	mustExec(t, db, ctx, "PREPARE s6 FROM 'SELECT COUNT(*) FROM p'")
+	if got := rowsToStr(t, db, ctx, "EXECUTE s6"); got != "3" {
+		t.Errorf("EXECUTE s6 = %s", got)
+	}
+	if got := rowsToStr(t, db, ctx, "SELECT ROW_COUNT()"); got != "-1" {
+		t.Errorf("ROW_COUNT() after EXECUTE of SELECT = %s, want -1", got)
+	}
+}

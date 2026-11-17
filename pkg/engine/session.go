@@ -435,6 +435,9 @@ func (s *Session) assign(name string, v interface{}) {
 // session: the last generated id (unchanged by statements that generate
 // none, as in MySQL) and the rows changed by the last DML statement.
 func (s *Session) recordResult(stmt query.Statement, r Result) {
+	if _, ok := stmt.(*query.ExecutePreparedStmt); ok {
+		return // recorded for the statement it ran
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.systemVars == nil {

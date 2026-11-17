@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `ROW_COUNT()` after `EXECUTE` of a prepared INSERT/UPDATE/DELETE reports
+  its rows (it read -1), and `LAST_INSERT_ID()` its generated id.
+- `ALTER TABLE ... ALTER CHECK|CONSTRAINT name [NOT] ENFORCED` parses:
+  NOT ENFORCED stops checking the constraint (the engine keeps no
+  unenforced checks, as with `CHECK (...) NOT ENFORCED` at CREATE), and
+  ENFORCED leaves it as it is.
 - `IS_USED_LOCK(...) IS [NOT] NULL` in a SELECT without FROM is
   evaluated (it failed with "FUNCTION is_used_lock does not exist"), and
   `SET NAMES cs COLLATE c` makes `@@collation_connection` read c.

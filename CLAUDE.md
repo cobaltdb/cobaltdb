@@ -721,6 +721,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   in the session (`Session.prepared`, `pkg/engine/prepared_sql.go`);
   EXECUTE parses it again with `parseForSession` (the parse step of
   `runStatement`) and binds the USING user variables to its placeholders.
+  ROW_COUNT()/LAST_INSERT_ID() are recorded for the executed statement
+  (`recordResult` skips the EXECUTE itself).
   `DO` runs its expressions as a SELECT without FROM (so named locks work).
   The OK packet's insert id is `Result.OKInsertID` (the first generated
   value, else the last explicit AUTO_INCREMENT value written,
