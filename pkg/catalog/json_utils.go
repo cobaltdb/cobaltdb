@@ -93,6 +93,21 @@ func unmarshalJSONInput(input string, target interface{}) error {
 	return json.Unmarshal([]byte(input), target)
 }
 
+// memberWildcard is the segment of $.* (every member of an object);
+// "*" is $[*] (every element of an array).
+const memberWildcard = ".*"
+
+// sortMySQLJSONKeys orders object keys as MySQL stores them: shorter keys
+// first, then by bytes.
+func sortMySQLJSONKeys(keys []string) {
+	sort.Slice(keys, func(a, b int) bool {
+		if len(keys[a]) != len(keys[b]) {
+			return len(keys[a]) < len(keys[b])
+		}
+		return keys[a] < keys[b]
+	})
+}
+
 // JSONPath represents a parsed JSON path
 type JSONPath struct {
 	Segments []string
@@ -162,7 +177,11 @@ func ParseJSONPath(path string) (*JSONPath, error) {
 			if end == 0 {
 				return nil, fmt.Errorf("invalid JSON path: empty key")
 			}
-			if err := appendJSONPathSegment(&segments, remaining[:end]); err != nil {
+			seg := remaining[:end]
+			if seg == "*" {
+				seg = memberWildcard // $.* (a quoted $."*" is the key *)
+			}
+			if err := appendJSONPathSegment(&segments, seg); err != nil {
 				return nil, err
 			}
 			remaining = remaining[end:]
@@ -288,12 +307,7 @@ func (jp *JSONPath) Get(data interface{}) (interface{}, error) {
 					for k := range x {
 						keys = append(keys, k)
 					}
-					sort.Slice(keys, func(a, b int) bool {
-						if len(keys[a]) != len(keys[b]) {
-							return len(keys[a]) < len(keys[b])
-						}
-						return keys[a] < keys[b]
-					})
+					sortMySQLJSONKeys(keys)
 					for _, k := range keys {
 						visit(x[k], depth+1)
 					}
@@ -304,6 +318,35 @@ func (jp *JSONPath) Get(data interface{}) (interface{}, error) {
 				}
 			}
 			visit(current, 0)
+			if len(result) == 0 {
+				return nil, nil
+			}
+			return result, nil
+		}
+
+		// $.*: every member's value (objects only), in MySQL's key order,
+		// with the rest of the path applied to each.
+		if segment == memberWildcard {
+			obj, ok := current.(map[string]interface{})
+			if !ok || len(obj) == 0 {
+				return nil, nil
+			}
+			keys := make([]string, 0, len(obj))
+			for k := range obj {
+				keys = append(keys, k)
+			}
+			sortMySQLJSONKeys(keys)
+			rest := &JSONPath{Segments: jp.Segments[i+1:]}
+			var result []interface{}
+			for _, k := range keys {
+				val, err := rest.Get(obj[k])
+				if err != nil {
+					return nil, err
+				}
+				if val != nil {
+					result = append(result, val)
+				}
+			}
 			if len(result) == 0 {
 				return nil, nil
 			}
@@ -490,7 +533,7 @@ func (jp *JSONPath) holdsNull(data interface{}) bool {
 			current = arr[idx]
 			continue
 		}
-		if segment == "*" {
+		if segment == "*" || segment == memberWildcard {
 			return false
 		}
 		obj, ok := current.(map[string]interface{})

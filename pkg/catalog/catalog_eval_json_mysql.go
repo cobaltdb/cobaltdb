@@ -3,7 +3,6 @@ package catalog
 import (
 	"encoding/json"
 	"fmt"
-	"sort"
 	"strconv"
 	"strings"
 )
@@ -70,7 +69,7 @@ func jsonAt(doc interface{}, path string) (interface{}, bool, error) {
 	cur := doc
 	for _, seg := range jp.Segments {
 		switch {
-		case seg == "*":
+		case seg == "*" || seg == memberWildcard || seg == "**":
 			return nil, false, fmt.Errorf("wildcards are not allowed in path %q", path)
 		case strings.HasPrefix(seg, "[") && strings.HasSuffix(seg, "]"):
 			arr, ok := cur.([]interface{})
@@ -381,7 +380,7 @@ func jsonSearchPaths(v interface{}, path string, pattern []rune, escape rune, ou
 		for k := range x {
 			keys = append(keys, k)
 		}
-		sort.Strings(keys)
+		sortMySQLJSONKeys(keys) // MySQL's member order: shorter keys first
 		for _, k := range keys {
 			seg := k
 			if strings.ContainsAny(k, " .[]\"*$") || k == "" {

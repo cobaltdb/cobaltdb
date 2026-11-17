@@ -122,7 +122,7 @@ var jsonLayoutFunctions = map[string]bool{
 	"JSON_ARRAY": true, "JSON_OBJECT": true, "JSON_SET": true, "JSON_INSERT": true,
 	"JSON_REPLACE": true, "JSON_REMOVE": true, "JSON_MERGE": true, "JSON_MERGE_PATCH": true,
 	"JSON_MERGE_PRESERVE": true, "JSON_ARRAY_APPEND": true, "JSON_ARRAY_INSERT": true,
-	"JSON_KEYS": true, "JSON_ARRAYAGG": true, "JSON_OBJECTAGG": true,
+	"JSON_KEYS": true, "JSON_ARRAYAGG": true, "JSON_OBJECTAGG": true, "JSON_SEARCH": true,
 }
 
 // MySQLJSONLayout rewrites JSON text v with MySQL's separators and key

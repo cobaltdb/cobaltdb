@@ -32,3 +32,27 @@ func TestJSONResultTextLayout(t *testing.T) {
 		}
 	}
 }
+
+// TestJSONMemberWildcardAndKeyOrder pins MySQL 8.4's $.* (every member's
+// value of an object, in MySQL's key order: shorter keys first; it
+// returned the object itself) and JSON_SEARCH's path order (MySQL's key
+// order, not alphabetical).
+func TestJSONMemberWildcardAndKeyOrder(t *testing.T) {
+	db, err := engine.Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	ctx := context.Background()
+	for q, want := range map[string]string{
+		`SELECT CONCAT('', JSON_EXTRACT('{"bb":1,"a":{"x":2},"c":[3]}', '$.*'))`:          `[{"x": 2}, [3], 1]`,
+		`SELECT CONCAT('', JSON_EXTRACT('{"a":{"x":2},"b":{"x":5}}', '$.*.x'))`:           `[2, 5]`,
+		`SELECT JSON_EXTRACT('[1,2]', '$.*'), JSON_EXTRACT('{}', '$.*')`:                  `NULL|NULL`,
+		`SELECT JSON_SEARCH('{"email":"a@x","tags":["ab"]}', 'all', 'a%')`:                `["$.tags[0]", "$.email"]`,
+		`SELECT CONCAT('', JSON_EXTRACT('{"user":{"name":"Ann","age":30}}', '$.user.*'))`: `[30, "Ann"]`,
+	} {
+		if got := rowsToStr(t, db, ctx, q); got != want {
+			t.Errorf("%s = %s, want %s", q, got, want)
+		}
+	}
+}

@@ -490,7 +490,7 @@ func jsonPathMatches(v interface{}, path string) ([]interface{}, error) {
 		}
 		seg := segs[0]
 		switch {
-		case seg == "*":
+		case seg == "*" || seg == memberWildcard:
 			switch x := cur.(type) {
 			case []interface{}:
 				for _, e := range x {

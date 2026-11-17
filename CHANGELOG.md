@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- The JSON path `$.*` (every member of an object) returns the members'
+  values as an array in MySQL's key order (it returned the object), and
+  `JSON_SEARCH(..., 'all', ...)` lists paths in MySQL's key order (shorter
+  keys first, not alphabetical) with MySQL's text layout; JSON modifiers
+  refuse `$**` like other wildcards.
 - JSON-returning functions (`JSON_ARRAY`, `JSON_OBJECT`, `JSON_SET` and the
   other modifiers, `JSON_KEYS`, `JSON_ARRAYAGG`, `JSON_OBJECTAGG`) return
   MySQL's text: `", "` and `": "` separators and MySQL's key order, numbers
