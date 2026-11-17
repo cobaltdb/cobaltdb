@@ -235,14 +235,14 @@ func TestPreparedResultTypes(t *testing.T) {
 	defer edb.Close()
 	client := &MySQLClient{}
 	for _, s := range []string{
-		"CREATE TABLE p (id INT PRIMARY KEY, amt DECIMAL(10,2), d DOUBLE, bl BLOB)",
-		"INSERT INTO p VALUES (1, 12.5, NULL, X'00FF10')",
+		"CREATE TABLE p (id INT PRIMARY KEY, amt DECIMAL(10,2), d DOUBLE, bl BLOB, big BIGINT)",
+		"INSERT INTO p VALUES (1, 12.5, NULL, X'00FF10', NULL)",
 	} {
 		if _, err := edb.Exec(t.Context(), s); err != nil {
 			t.Fatal(err)
 		}
 	}
-	rows, err := edb.Query(t.Context(), "SELECT amt * ?, LENGTH(bl), d FROM p WHERE id = ?", int64(2), int64(1))
+	rows, err := edb.Query(t.Context(), "SELECT amt * ?, LENGTH(bl), d, big FROM p WHERE id = ?", int64(2), int64(1))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,5 +256,8 @@ func TestPreparedResultTypes(t *testing.T) {
 	}
 	if defs[2].typ != MySQLTypeDouble {
 		t.Errorf("d (NULL): type %d, want DOUBLE", defs[2].typ)
+	}
+	if defs[3].typ != MySQLTypeLongLong {
+		t.Errorf("big (NULL): type %d, want LONGLONG", defs[3].typ)
 	}
 }

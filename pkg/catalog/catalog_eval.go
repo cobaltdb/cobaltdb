@@ -800,6 +800,10 @@ func (ctx *EvalContext) EvalUnaryExpr(val interface{}, op query.TokenType) (inte
 		if val == nil {
 			return nil, nil // -NULL is NULL
 		}
+		if x, ok := val.(int64); ok && x == math.MinInt64 {
+			// MySQL's 1690: -(-2^63) is no BIGINT (it became a double).
+			return nil, fmt.Errorf("BIGINT value is out of range in '-(%d)'", x)
+		}
 		if n, ok := negateNumber(val); ok {
 			return n, nil
 		}

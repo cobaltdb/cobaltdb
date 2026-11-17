@@ -42,3 +42,22 @@ func TestBinaryRowKeepsExactNumbers(t *testing.T) {
 		t.Errorf("after reopen: got %s, want %s", got, want)
 	}
 }
+
+// TestNegateMinBigint pins MySQL 8.4's 1690 for -(-2^63) of a BIGINT
+// value: the engine returned the double 9.223372036854776e18.
+func TestNegateMinBigint(t *testing.T) {
+	db, err := engine.Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	ctx := context.Background()
+	mustExec(t, db, ctx, "CREATE TABLE b (v BIGINT)")
+	mustExec(t, db, ctx, "INSERT INTO b VALUES (-9223372036854775808)")
+	if _, err := db.Query(ctx, "SELECT -v FROM b"); err == nil {
+		t.Fatal("-v of -2^63: no error, want BIGINT out of range")
+	}
+	if got := rowsToStr(t, db, ctx, "SELECT -9223372036854775808, -(-9223372036854775807)"); got != "-9223372036854775808|9223372036854775807" {
+		t.Errorf("literals: %s", got)
+	}
+}

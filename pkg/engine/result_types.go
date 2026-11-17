@@ -267,6 +267,7 @@ func declaredHint(sqlType string) string {
 		if strings.Contains(upper, "UNSIGNED") {
 			return "BIGINT UNSIGNED"
 		}
+		return "BIGINT" // also when every value is NULL (it was VARCHAR)
 	case "BLOB", "TINYBLOB", "MEDIUMBLOB", "LONGBLOB", "BINARY", "VARBINARY",
 		"GEOMETRY", "POINT", "LINESTRING", "POLYGON", "MULTIPOINT", "MULTILINESTRING",
 		"MULTIPOLYGON", "GEOMETRYCOLLECTION", "GEOMCOLLECTION":
@@ -401,6 +402,13 @@ func hintBase(hint string) string {
 
 // valueFitsHint reports whether a non-NULL value has the form of hint.
 func valueFitsHint(v interface{}, hint string) bool {
+	if hint == "BIGINT" {
+		switch v.(type) {
+		case int64, int, int32, bool:
+			return true
+		}
+		return false
+	}
 	if hint == "BIGINT UNSIGNED" {
 		switch x := v.(type) {
 		case uint64:

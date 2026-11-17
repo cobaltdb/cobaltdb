@@ -1579,7 +1579,23 @@ func (e *UnaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 			val = t
 		}
 	}
+	if x, ok := val.(int64); ok && x == math.MinInt64 && e.Operator == TokenMinus && numericLiteral(e.Expr) {
+		// -(-9223372036854775808) of literals is a DECIMAL in MySQL; only
+		// a BIGINT value's negation overflows (1690).
+		return uint64(1) << 63, nil
+	}
 	return ev.EvalUnaryExpr(val, e.Operator)
+}
+
+// numericLiteral reports a number literal, possibly signed.
+func numericLiteral(e Expression) bool {
+	switch x := e.(type) {
+	case *NumberLiteral:
+		return true
+	case *UnaryExpr:
+		return (x.Operator == TokenMinus || x.Operator == TokenPlus) && numericLiteral(x.Expr)
+	}
+	return false
 }
 
 // FunctionCall represents a function call

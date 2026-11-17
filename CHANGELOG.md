@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Negating the smallest BIGINT (`-v` of -9223372036854775808) fails with
+  MySQL's 1690 instead of returning a double; a BIGINT column is BIGINT in
+  result metadata even when its values are NULL (it was VARCHAR).
 - A row holding a BLOB next to a BIGINT UNSIGNED past 2^63 or an exact
   DECIMAL (more than 15 digits) read those back as floats
   (`18446744073709551615` became `1.8446744073709552e19`; a later UPDATE of
