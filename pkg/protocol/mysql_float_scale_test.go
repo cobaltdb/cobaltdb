@@ -293,3 +293,46 @@ func TestUnixTimestampOfFractionalColumn(t *testing.T) {
 		t.Errorf("UNIX_TIMESTAMP(d): DOUBLE, want an integer type")
 	}
 }
+
+// TestRoutineDecimalVariableScale pins MySQL's text of a stored program
+// variable declared DECIMAL(6,3): it reads 1.500 and gives products its
+// scale (price * x of a DECIMAL(8,2) price is 14.98500); it was bound as
+// the plain number 1.5.
+func TestRoutineDecimalVariableScale(t *testing.T) {
+	edb, err := engine.Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer edb.Close()
+	client := &MySQLClient{}
+	for _, s := range []string{
+		"CREATE TABLE inv (id INT PRIMARY KEY, price DECIMAL(8,2))",
+		"INSERT INTO inv VALUES (1, 9.99)",
+		"CREATE PROCEDURE listing() BEGIN DECLARE x DECIMAL(6,3) DEFAULT 1.5; SELECT price * x, x, CONCAT('v=', x) FROM inv; END",
+	} {
+		if _, err := edb.Exec(t.Context(), s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := edb.Query(t.Context(), "CALL listing()")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	defs := client.buildColumnDefinitionsForRows(rows.Columns(), rows)
+	text := textFloatScales(decimalScales(defs), defs)
+	if !rows.Next() {
+		t.Fatal("no row")
+	}
+	row := make([]interface{}, 3)
+	if err := rows.Scan(&row[0], &row[1], &row[2]); err != nil {
+		t.Fatal(err)
+	}
+	formatDecimals(row, text)
+	want := []string{"14.98500", "1.500", "v=1.500"}
+	for i, v := range row {
+		if got := valueToWireString(v); got != want[i] {
+			t.Errorf("column %d: %q, want %q", i, got, want[i])
+		}
+	}
+}

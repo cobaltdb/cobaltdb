@@ -80,6 +80,16 @@ func replaceRoutineIdentifiers(v reflect.Value, values map[string]interface{}) b
 // their digits (Raw) so values past 2^53 are not rounded through float64.
 func RoutineValueLiteral(val interface{}) query.Expression {
 	switch v := val.(type) {
+	case RoutineDecimal:
+		// A DECIMAL(p,s) variable reads with its scale: DECLARE x
+		// DECIMAL(6,3) DEFAULT 1.5 prints 1.500, and price * x has scale
+		// s + 2 (the literal's decimal digits give the scale).
+		if f, ok := toFloat64(v.Value); ok {
+			if text, ok := query.FormatDecimalText(strconv.FormatFloat(f, 'f', -1, 64), v.Scale); ok {
+				return &query.NumberLiteral{Value: f, Raw: text}
+			}
+		}
+		return RoutineValueLiteral(v.Value)
 	case string:
 		return &query.StringLiteral{Value: v}
 	case int:
@@ -137,4 +147,11 @@ func SubstituteIdentifiers(expr query.Expression, exprs map[string]query.Express
 	}
 	walk(reflect.ValueOf(&holder).Elem())
 	return holder.E, complete
+}
+
+// RoutineDecimal is the value of a stored program variable declared
+// DECIMAL(p, Scale), bound into statements as a literal with that scale.
+type RoutineDecimal struct {
+	Value interface{}
+	Scale int
 }

@@ -358,7 +358,7 @@ func (db *DB) showCreateEvent(name string) (*Rows, error) {
 		columns: []string{"Event", "sql_mode", "time_zone", "Create Event", "character_set_client",
 			"collation_connection", "Database Collation"},
 		rows: [][]interface{}{{ev.Name, catalog.DefaultSQLMode, ev.TimeZone, eventCreateSQL(ev),
-			"utf8mb4", catalog.DefaultCollation, catalog.DefaultCollation}},
+			"utf8mb4", db.catalog.DatabaseCollation(), db.catalog.DatabaseCollation()}},
 	}, nil
 }
 

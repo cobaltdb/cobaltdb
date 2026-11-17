@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A stored program variable declared `DECIMAL(p,s)` keeps its scale in the
+  statements it is used in (`DECLARE x DECIMAL(6,3) DEFAULT 1.5` reads
+  `1.500`, `price * x` has scale s + 2), as in MySQL; `SHOW CREATE EVENT`
+  reports the database's collation (it said utf8mb4_bin).
 - `SELECT ... FOR SHARE` / `LOCK IN SHARE MODE` take shared row locks in
   a transaction, as InnoDB does: they took none. Shared locks of several
   transactions coexist; a write or FOR UPDATE of the row waits for them

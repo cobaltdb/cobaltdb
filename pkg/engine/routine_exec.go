@@ -102,9 +102,36 @@ func (r *routineExec) values() map[string]interface{} {
 	for _, s := range r.scopes {
 		for k, v := range s.vars {
 			out[k] = v.value
+			if scale, ok := decimalTypeScale(v.typ); ok && v.value != nil {
+				switch v.value.(type) {
+				case float64, int64, int:
+					out[k] = catalog.RoutineDecimal{Value: v.value, Scale: scale}
+				}
+			}
 		}
 	}
 	return out
+}
+
+// decimalTypeScale is the scale of a DECIMAL(p,s) declared type.
+func decimalTypeScale(typ string) (int, bool) {
+	upper := strings.ToUpper(strings.TrimSpace(typ))
+	if base := hintBase(upper); base != "DECIMAL" && base != "NUMERIC" && base != "DEC" && base != "FIXED" {
+		return 0, false
+	}
+	open, end := strings.IndexByte(upper, '('), strings.IndexByte(upper, ')')
+	if open < 0 || end <= open {
+		return 0, true // DECIMAL is DECIMAL(10,0)
+	}
+	parts := strings.Split(upper[open+1:end], ",")
+	if len(parts) < 2 {
+		return 0, true
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(parts[1]))
+	if err != nil || n < 0 || n > 30 {
+		return 0, false
+	}
+	return n, true
 }
 
 func (r *routineExec) cursor(name string) (*routineCursor, error) {
