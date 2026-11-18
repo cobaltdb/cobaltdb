@@ -176,6 +176,7 @@ var informationSchemaTableNames = []string{
 	"parameters", "partitions", "plugins", "processlist", "referential_constraints", "routines",
 	"schemata", "session_status", "session_variables", "st_geometry_columns", "statistics",
 	"table_constraints", "tables", "triggers", "views",
+	"user_privileges", "schema_privileges", "table_privileges", "column_privileges",
 }
 
 func (c *Catalog) informationSchemaResult(table, schema string, only map[string]bool) (*cteResultSet, error) {
@@ -381,6 +382,9 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 				add(informationSchemaCatalog, schema, chk.name, schema, t.Name, "CHECK", chk.enforcedText())
 			}
 		}
+	case "user_privileges", "schema_privileges", "table_privileges", "column_privileges":
+		p := c.privilegeTableResult(table, schema)
+		rs.columns, rs.rows = p.columns, p.rows
 	case "st_geometry_columns":
 		// The spatial columns, with their SRID attribute (MySQL's view).
 		rs.columns = []string{"TABLE_CATALOG", "TABLE_SCHEMA", "TABLE_NAME", "COLUMN_NAME", "SRS_NAME", "SRS_ID", "GEOMETRY_TYPE_NAME"}

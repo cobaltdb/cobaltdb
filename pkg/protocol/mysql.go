@@ -371,6 +371,7 @@ func (s *MySQLServer) SetAuthenticator(a *auth.Authenticator) {
 	if s.db != nil && a != nil {
 		// mysql.user lists the authenticator's accounts.
 		s.db.SetAccountLister(a.ListUsers)
+		s.db.SetPrivilegeLister(func() []catalog.PrivilegeGrant { return privilegeGrants(a) })
 	}
 }
 

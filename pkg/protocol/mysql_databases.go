@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/cobaltdb/cobaltdb/pkg/catalog"
 	"github.com/cobaltdb/cobaltdb/pkg/engine"
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
@@ -103,6 +104,12 @@ func (d *Databases) openLocked(lower string) (*engine.DB, error) {
 	// Accounts are server-wide: every database lists the default one's.
 	db.SetAccountLister(func() []string {
 		if f := d.def.AccountLister(); f != nil {
+			return f()
+		}
+		return nil
+	})
+	db.SetPrivilegeLister(func() []catalog.PrivilegeGrant {
+		if f := d.def.PrivilegeLister(); f != nil {
 			return f()
 		}
 		return nil

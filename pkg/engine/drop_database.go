@@ -66,6 +66,17 @@ func (db *DB) AccountLister() func() []string {
 	return db.catalog.AccountLister()
 }
 
+// SetPrivilegeLister sets the source of information_schema's privilege
+// tables (USER_PRIVILEGES and friends).
+func (db *DB) SetPrivilegeLister(fn func() []catalog.PrivilegeGrant) {
+	db.catalog.SetPrivilegeLister(fn)
+}
+
+// PrivilegeLister returns the source SetPrivilegeLister set, or nil.
+func (db *DB) PrivilegeLister() func() []catalog.PrivilegeGrant {
+	return db.catalog.PrivilegeLister()
+}
+
 // loadDatabaseNames restores the names clients used before a restart.
 func (db *DB) loadDatabaseNames() {
 	for _, name := range db.catalog.SchemaNames() {

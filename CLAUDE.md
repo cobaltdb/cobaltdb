@@ -884,6 +884,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   is served the same way from `Catalog.SetAccountLister`
   (`catalog_mysql_user.go`; the MySQL server sets the authenticator's
   `ListUsers`), so installers can check that their account exists.
+  The privilege tables (USER_/SCHEMA_/TABLE_/COLUMN_PRIVILEGES) are built
+  from `Catalog.SetPrivilegeLister` (`catalog_privileges.go`; the MySQL
+  server feeds the authenticator's grants, `privilegeGrants`,
+  `pkg/protocol/mysql_privileges.go`); a session user without CREATE USER
+  sees only its own rows (`visiblePrivilegeGrants`).
 - **Time zones** — the statement clock (`catalog.BindClock`,
   `catalog_clock.go`, bound in `DB.execute`/`DB.query` by
   `bindStatementClock`, lent to parallel workers with the subquery cache)

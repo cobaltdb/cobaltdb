@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- information_schema serves `USER_PRIVILEGES`, `SCHEMA_PRIVILEGES`,
+  `TABLE_PRIVILEGES` and `COLUMN_PRIVILEGES` (they were unknown tables,
+  which phpMyAdmin, DBeaver and Navicat query) from the server's accounts:
+  an administrator holds MySQL's static privileges on `*.*` with GRANT
+  OPTION, other accounts USAGE plus their grants. A user without CREATE
+  USER sees only its own rows, as in MySQL.
 - Spatial columns follow MySQL's rules: a value that is not a geometry of
   the column's kind fails with 1416, and a column's `SRID n` attribute
   (now kept; it was dropped) refuses geometries of another SRID (3643).
