@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- In number contexts a DATETIME(n)/TIME(n) value keeps its n fractional
+  digits (`dt + 0` is `20240301000000.00`) and AVG of a YEAR column is a
+  DECIMAL of scale 4 (`2021.0000`), as in MySQL.
 - INSTR, LOCATE and POSITION over case-insensitive strings follow
   MySQL's rule: the substring is compared with the stretch of the string
   of the same length in bytes, so case folds but an accented letter that

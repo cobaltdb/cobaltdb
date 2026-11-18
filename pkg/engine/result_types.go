@@ -972,11 +972,16 @@ func declaredScale(sqlType string) (int, scaleKind) {
 		}
 	}
 	switch hintBase(strings.ToUpper(sqlType)) {
-	case "INT", "INTEGER", "BIGINT", "SMALLINT", "TINYINT", "MEDIUMINT":
-		return 0, scaleInteger
+	case "INT", "INTEGER", "BIGINT", "SMALLINT", "TINYINT", "MEDIUMINT", "YEAR", "BOOLEAN", "BOOL":
+		return 0, scaleInteger // AVG(y) of a YEAR is 2021.0000, as in MySQL
 	case "DATE", "DATETIME", "TIMESTAMP", "TIME":
 		// In a number context a temporal value is its number (YYYYMMDD,
-		// ...): AVG(d) is a DECIMAL of scale 4, as in MySQL.
+		// ...): AVG(d) is a DECIMAL of scale 4, as in MySQL; one with a
+		// fractional precision keeps its digits (DATETIME(2) + 0 is
+		// 20240301000000.00).
+		if fsp := temporalFSP(sqlType); fsp > 0 {
+			return fsp, scaleDecimal
+		}
 		return 0, scaleInteger
 	}
 	return 0, scaleUnknown
