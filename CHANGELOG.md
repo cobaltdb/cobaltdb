@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Predicates (`a = b`, `IN`, `LIKE`, `IS NULL`, `NOT`, `AND`, ...) and
+  MySQL's integer functions (`LENGTH`, `LOCATE`, `MONTH`, `JSON_LENGTH`,
+  `CRC32`, ...) are typed as MySQL types them: `CREATE TABLE ... AS
+  SELECT` makes them `int`/`bigint` columns (predicates were `text`), and
+  their result columns are declared BIGINT even when every value is NULL
+  (they were VARCHAR).
 - A row may reference itself through a foreign key on INSERT
   (`INSERT INTO node (id, parent) VALUES (5, 5)`), as in InnoDB; it
   failed with 1452. Foreign key error messages (1451/1452) name a

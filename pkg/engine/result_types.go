@@ -221,6 +221,8 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 				out = append(out, typ)
 			} else if scale, ok := decimalScale(expr, lookup); ok {
 				out = append(out, decimalType(expr, lookup, scale))
+			} else if typ, ok := integerResultType(e); ok {
+				out = append(out, typ) // LENGTH(s), JSON_LENGTH(j), ...
 			} else {
 				out = append(out, "")
 			}
@@ -250,6 +252,8 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 				out = append(out, temporalDecl)
 			} else if scale, ok := decimalScale(expr, lookup); ok {
 				out = append(out, decimalType(expr, lookup, scale))
+			} else if typ, ok := integerResultType(expr); ok {
+				out = append(out, typ) // a = b, x IN (...), NOT x, ...
 			} else {
 				out = append(out, "")
 			}
@@ -265,6 +269,9 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 // reported as (with its fractional-second precision, e.g. DATETIME(6)), or
 // "" when values keep the hint of their Go type.
 func declaredHint(sqlType string) string {
+	if h, ok := integerDeclHint(sqlType); ok {
+		return h
+	}
 	upper := strings.ToUpper(strings.TrimSpace(sqlType))
 	switch hintBase(upper) {
 	case "DATE", "JSON":

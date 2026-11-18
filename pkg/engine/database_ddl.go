@@ -430,6 +430,12 @@ func ctasColumnDef(name string, declTypes []string, data [][]interface{}, i int)
 		declTypes = append([]string(nil), declTypes...)
 		declTypes[i] = "JSON"
 	}
+	if i < len(declTypes) {
+		if t, ok := integerDeclColumnType(declTypes[i]); ok {
+			declTypes = append([]string(nil), declTypes...)
+			declTypes[i] = t
+		}
+	}
 	if i < len(declTypes) && declTypes[i] == temporalDecl {
 		// NOW(), CURDATE(), d + INTERVAL 1 DAY, ...: the DATE, DATETIME(fsp)
 		// or TIME(fsp) their values have, as the protocol declares them

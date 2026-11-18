@@ -1113,7 +1113,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   IFNULL of strings, ...) are VARCHAR(n) by MySQL's length rules
   (`stringFunctionType`, `pkg/engine/string_result_length.go`: INT 11,
   BIGINT 20, DATETIME(3) 23, DECIMAL(p,s) p+2), which also sets their
-  wire metadata and view column types. `executeCreateTableAsSelect`
+  wire metadata and view column types. Predicates and integer functions
+  are declared by `integerResultType` (`integer_result_type.go`): BIGINT
+  on the wire, int (`intDecl`) or bigint in CTAS by MySQL's widths.
+  `executeCreateTableAsSelect`
   (`pkg/engine/database_ddl.go`) gives the query's columns their declared
   result types (`Rows.declTypes`, parsed back into a column definition by
   `ctasColumnDef`), else types inferred from the values; with declared columns (`CREATE TABLE t (defs) SELECT ...`) it
