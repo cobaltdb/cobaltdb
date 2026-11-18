@@ -53,9 +53,39 @@ func listTypeValues(sqlType string) []string {
 	return values
 }
 
+// setOrderMarker starts the member list orderValues gives a SET column,
+// telling enumOrdinal to read values as bit masks.
+const setOrderMarker = "\x00SET"
+
+var setOrderCache sync.Map // SQLType -> []string (marker + members)
+
+// orderValues is what ORDER BY, GROUP BY WITH ROLLUP and grouped sorts
+// order a column's values by: an ENUM's values (by position) or, for a SET,
+// its members after setOrderMarker (by bit mask, as MySQL sorts SET
+// columns: ” < 'b' < 'a,c' of SET('a','b','c')); nil for other types.
+func orderValues(sqlType string) []string {
+	if values := enumValues(sqlType); values != nil {
+		return values
+	}
+	if v, ok := setOrderCache.Load(sqlType); ok {
+		return v.([]string)
+	}
+	members := setValues(sqlType)
+	if members == nil {
+		return nil
+	}
+	values := append([]string{setOrderMarker}, members...)
+	setOrderCache.Store(sqlType, values)
+	return values
+}
+
 // enumOrdinal is v's 1-based position in values (0 for a value not in it,
-// MySQL's index of the empty error value).
+// MySQL's index of the empty error value); for orderValues of a SET, its
+// bit mask.
 func enumOrdinal(values []string, v interface{}) int64 {
+	if len(values) > 0 && values[0] == setOrderMarker {
+		return setBitmask(values[1:], v)
+	}
 	s, ok := toString(v)
 	if !ok {
 		s = ValueToStringKey(v)
@@ -82,7 +112,7 @@ func markEnumSelectCols(cols []selectColInfo, table *TableDef) {
 		}
 		switch ci.originalExpr.(type) {
 		case nil, *query.Identifier, *query.QualifiedIdentifier:
-			ci.enum = enumValues(table.Columns[ci.index].SQLType)
+			ci.enum = orderValues(table.Columns[ci.index].SQLType)
 		}
 	}
 }

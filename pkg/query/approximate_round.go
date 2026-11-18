@@ -147,3 +147,54 @@ func leadingDouble(s string) float64 {
 	}
 	return f
 }
+
+// approximateArithmetic computes + - * as DOUBLE arithmetic when an
+// operand is approximate (an exponent literal, a FLOAT/DOUBLE column, a
+// DOUBLE function): the engine rounds float results to the operands'
+// decimals to keep DECIMAL values exact, which made 0.1e0 + 0.2e0 0.3 and
+// 0.1e0 + 0.2e0 = 0.3e0 true (MySQL: 0.30000000000000004, false). ok is
+// false for other operands.
+func approximateArithmetic(ev Evaluator, e *BinaryExpr, left, right interface{}) (interface{}, bool, error) {
+	switch e.Operator {
+	case TokenPlus, TokenMinus, TokenStar:
+	default:
+		return nil, false, nil
+	}
+	l, lok := plainFloat(left)
+	r, rok := plainFloat(right)
+	if !lok || !rok {
+		return nil, false, nil
+	}
+	_, lf := left.(float64)
+	_, rf := right.(float64)
+	if !lf && !rf {
+		return nil, false, nil // integers: exact either way
+	}
+	if !approximateExpr(e.Left, ev, 0) && !approximateExpr(e.Right, ev, 0) {
+		return nil, false, nil
+	}
+	var v float64
+	switch e.Operator {
+	case TokenPlus:
+		v = l + r
+	case TokenMinus:
+		v = l - r
+	default:
+		v = l * r
+	}
+	if math.IsInf(v, 0) || math.IsNaN(v) {
+		return nil, true, fmt.Errorf("DOUBLE value is out of range")
+	}
+	return v, true, nil
+}
+
+// plainFloat is v as a float64 when it is an int64 or float64.
+func plainFloat(v interface{}) (float64, bool) {
+	switch x := v.(type) {
+	case float64:
+		return x, true
+	case int64:
+		return float64(x), true
+	}
+	return 0, false
+}

@@ -1379,6 +1379,9 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 			left, right = ce.FoldForComparison(left), ce.FoldForComparison(right)
 		}
 	}
+	if v, ok, err := approximateArithmetic(ev, e, left, right); ok {
+		return v, err
+	}
 	return ev.EvalBinaryExpr(left, right, e.Operator)
 }
 

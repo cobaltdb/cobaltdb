@@ -573,7 +573,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`indexBackwardTies`, `TableSnapshot.BackwardTies`: the key-ordered rows
   are reversed before the stable sort)
   and substitutes SELECT aliases inside ORDER BY expressions. An ENUM
-  column sorts by declaration position (`selectColInfo.enum`,
+  column sorts by declaration position and a SET column by its bit mask
+  (`selectColInfo.enum` from `orderValues`,
   `catalog_enum.go`; single-table and grouped queries, not joins). In a
   number context an ENUM is its position (`query.EnumEvaluator`,
   `EvalContext.EnumOrdinal`: arithmetic, comparisons with numbers, IN
@@ -1303,6 +1304,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   decimals count as DOUBLEs and are not rounded.
   ROUND of an approximate expression (exponent literal, FLOAT/DOUBLE/REAL
   column, DOUBLE functions; `query.approximateExpr`) rounds half to even.
+  + - * with such an operand skip that rounding (`approximateArithmetic`):
+  0.1e0 + 0.2e0 is 0.30000000000000004 as in MySQL. CAST of a string AS
+  SIGNED/UNSIGNED reads its leading integer (`leadingInteger`, 1292 for
+  the rest); EXP/POW overflow is 1690 (`doubleRangeError`).
   CONCAT/CONCAT_WS, the other string functions in
   `decimalTextFunctions`, LIKE and CAST AS CHAR write DECIMAL operands
   with their scale (`query.DecimalText`; the scale comes from the expression:

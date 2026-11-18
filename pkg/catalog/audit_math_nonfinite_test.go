@@ -1,10 +1,16 @@
 package catalog
 
-import "testing"
+import (
+	"strings"
+	"testing"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
+)
 
 // TestAuditMathNonFiniteReturnsNull verifies that math functions producing a
-// non-finite result (NaN/±Inf) return SQL NULL rather than erroring (SQRT of a
-// negative) or leaking NaN/Inf to the client (POWER/EXP), matching MySQL/SQLite.
+// NaN return SQL NULL rather than erroring (SQRT of a negative) or leaking
+// NaN to the client, while an infinite POWER/EXP result fails with MySQL's
+// 1690 (it was NULL; MySQL 8.4: DOUBLE value is out of range).
 func TestAuditMathNonFiniteReturnsNull(t *testing.T) {
 	c := newSemanticsTestCatalog(t)
 	semExec(t, c, "CREATE TABLE one (x INTEGER)")
@@ -12,8 +18,7 @@ func TestAuditMathNonFiniteReturnsNull(t *testing.T) {
 
 	nullExprs := []string{
 		"SQRT(-1)", "SQRT(-0.5)",
-		"POWER(-2, 0.5)", "POWER(0, -1)",
-		"EXP(1000)",
+		"POWER(-2, 0.5)",
 	}
 	for _, e := range nullExprs {
 		rows := semQuery(t, c, "SELECT "+e+" FROM one")
@@ -22,6 +27,16 @@ func TestAuditMathNonFiniteReturnsNull(t *testing.T) {
 		}
 		if rows[0][0] != nil {
 			t.Errorf("%s = %v (%T), want NULL", e, rows[0][0], rows[0][0])
+		}
+	}
+
+	for _, e := range []string{"POWER(0, -1)", "EXP(1000)"} {
+		stmt, err := query.Parse("SELECT " + e + " FROM one")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := c.Select(stmt.(*query.SelectStmt), nil); err == nil || !strings.Contains(err.Error(), "DOUBLE value is out of range") {
+			t.Errorf("%s: err = %v, want DOUBLE value is out of range", e, err)
 		}
 	}
 

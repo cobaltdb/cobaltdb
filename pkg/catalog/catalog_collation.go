@@ -447,7 +447,7 @@ func markFoldingSelectColsExprs(c *Catalog, cols []selectColInfo, table *TableDe
 			continue
 		}
 		ci.folds = columnFolds(&table.Columns[ci.index])
-		ci.enum = enumValues(table.Columns[ci.index].SQLType)
+		ci.enum = orderValues(table.Columns[ci.index].SQLType)
 	}
 }
 

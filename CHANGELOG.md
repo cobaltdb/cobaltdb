@@ -8,6 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `ORDER BY` of a SET column sorts by its bit mask, as MySQL does
+  (`'' < 'b' < 'c' < 'a,c'` for `SET('a','b','c')`); it sorted the text.
+- `CAST(str AS SIGNED|UNSIGNED)` reads the integer the string starts with
+  and warns (1292) about the rest: `CAST('1e3' AS SIGNED)` is 1 (was 1000),
+  and `CAST('1.5' AS SIGNED)` now warns.
+- `EXP` and `POW` results past the DOUBLE range fail with 1690 ("DOUBLE
+  value is out of range in 'exp(710)'"); they returned NULL.
+- `+ - *` with an approximate operand (an exponent literal, a FLOAT/DOUBLE
+  column, a DOUBLE function) is DOUBLE arithmetic: `0.1e0 + 0.2e0` is
+  0.30000000000000004 and not equal to 0.3 (it was rounded to the operands'
+  decimals like DECIMAL arithmetic).
 - `JSON_VALUE` accepts MySQL 8's `RETURNING type`, `{NULL | ERROR |
   DEFAULT v} ON EMPTY` and `... ON ERROR` clauses (they were a syntax
   error): a value that does not convert to the type is NULL by default, a

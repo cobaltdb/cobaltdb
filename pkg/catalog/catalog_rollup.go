@@ -167,7 +167,7 @@ func (c *Catalog) rollupKeyOrder(stmt *query.SelectStmt, groups []query.Expressi
 	for i, g := range groups {
 		out[i] = identity
 		if col := column(g); col != nil {
-			if values := enumValues(col.SQLType); values != nil {
+			if values := orderValues(col.SQLType); values != nil {
 				out[i] = func(v interface{}) interface{} {
 					if v == nil {
 						return nil

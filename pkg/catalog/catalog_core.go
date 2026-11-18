@@ -288,7 +288,7 @@ type selectColInfo struct {
 	aggregateFilter  query.Expression
 	isDistinct       bool              // for COUNT(DISTINCT col)
 	folds            bool              // a plain column with a case-insensitive collation (DISTINCT, ORDER BY)
-	enum             []string          // a plain ENUM column's values: ORDER BY sorts by position (catalog_enum.go)
+	enum             []string          // a plain ENUM or SET column's orderValues: ORDER BY sorts by position / bit mask (catalog_enum.go)
 	isWindow         bool              // true for window functions
 	windowExpr       *query.WindowExpr // window function expression
 	hasEmbeddedAgg   bool              // true when expression (CASE, etc.) contains aggregate calls

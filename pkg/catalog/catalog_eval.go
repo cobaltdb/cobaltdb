@@ -858,6 +858,16 @@ func (ctx *EvalContext) evaluate(expr query.Expression) (interface{}, error) {
 	return expr.Evaluate(ctx)
 }
 
+// doubleRangeError is MySQL's 1690 for a function whose DOUBLE result
+// overflows (EXP(710), POW(10, 309)); it returned NULL.
+func doubleRangeError(fn string, args ...float64) error {
+	parts := make([]string, len(args))
+	for i, a := range args {
+		parts[i] = query.MySQLDoubleText(a)
+	}
+	return fmt.Errorf("DOUBLE value is out of range in '%s(%s)'", fn, strings.Join(parts, ","))
+}
+
 // --- Evaluator interface implementation ---
 
 func (ctx *EvalContext) EvalBinaryExpr(left, right interface{}, op query.TokenType) (interface{}, error) {
@@ -2334,7 +2344,11 @@ func evaluateMathFunctionRaw(funcName string, evalArgs []interface{}) (interface
 		if !bok || !eok {
 			return nil, true, fmt.Errorf("POWER requires numeric arguments")
 		}
-		return math.Pow(base, exp), true, nil
+		v := math.Pow(base, exp)
+		if math.IsInf(v, 0) {
+			return nil, true, doubleRangeError("pow", base, exp)
+		}
+		return v, true, nil
 
 	case "SQRT":
 		if len(evalArgs) < 1 {
@@ -2400,7 +2414,11 @@ func evaluateMathFunctionRaw(funcName string, evalArgs []interface{}) (interface
 			return nil, true, nil
 		}
 		if f, ok := toFloat64(evalArgs[0]); ok {
-			return math.Exp(f), true, nil
+			v := math.Exp(f)
+			if math.IsInf(v, 0) {
+				return nil, true, doubleRangeError("exp", f)
+			}
+			return v, true, nil
 		}
 		return nil, true, fmt.Errorf("EXP requires a numeric argument")
 
@@ -2582,12 +2600,22 @@ func applyCast(val interface{}, targetType string) (interface{}, error) {
 	}
 	switch targetType {
 	case "INTEGER", "INT":
-		if f, ok := toFloat64(val); ok {
-			return int64(f), nil
+		if _, isString := toString(val); !isString {
+			if f, ok := toFloat64(val); ok {
+				return int64(f), nil
+			}
 		}
 		if s, ok := toString(val); ok {
+			written := s
 			s = strings.TrimSpace(s)
 			if i, err := strconv.ParseInt(s, 10, 64); err == nil {
+				return i, nil
+			}
+			// MySQL reads an integer: the sign and digits a string starts
+			// with, warning about the rest. CAST('1e3' AS SIGNED) is 1 and
+			// CAST('1.5' AS SIGNED) 1 (they were 1000 and, silently, 1).
+			if i, ok := leadingInteger(s); ok {
+				noteWarning(errTruncatedValue("INTEGER", written))
 				return i, nil
 			}
 			if f, err := strconv.ParseFloat(s, 64); err == nil {
@@ -2641,6 +2669,25 @@ func applyCast(val interface{}, targetType string) (interface{}, error) {
 		}
 	}
 	return val, nil
+}
+
+// leadingInteger is the integer an optional sign and the digits s
+// starts with form; ok is false when s starts with no digit or they
+// overflow BIGINT.
+func leadingInteger(s string) (int64, bool) {
+	end := 0
+	if end < len(s) && (s[end] == '-' || s[end] == '+') {
+		end++
+	}
+	digits := end
+	for end < len(s) && s[end] >= '0' && s[end] <= '9' {
+		end++
+	}
+	if end == digits {
+		return 0, false
+	}
+	i, err := strconv.ParseInt(s[:end], 10, 64)
+	return i, err == nil
 }
 
 // leadingNumericPrefix returns the longest leading substring of s that forms a
