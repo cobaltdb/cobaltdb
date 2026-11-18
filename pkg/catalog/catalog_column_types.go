@@ -128,12 +128,13 @@ func enforceColumnTypes(table *TableDef, row []interface{}) error {
 			// (catalog_sql_mode.go).
 			if lenient, _ := lenientWrite(); lenient {
 				if fixed, ok := lenientColumnValue(&table.Columns[i], row[i]); ok {
+					original := row[i]
 					row[i] = fixed
 					if strings.Contains(err.Error(), "too long") {
 						// Cut in a non-strict write: MySQL's 1265.
 						noteWarning(fmt.Errorf("Data truncated for column '%s'", col.Name)) //nolint:staticcheck // MySQL's message
 					} else {
-						noteWarning(fmt.Errorf("column '%s': %w", col.Name, err))
+						noteWarning(lenientConversionWarning(&col, original, err))
 					}
 					continue
 				}

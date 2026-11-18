@@ -3,6 +3,7 @@ package catalog
 import (
 	"fmt"
 	"math"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -303,4 +304,40 @@ func textOrBlobType(sqlType string) bool {
 func zeroInDateKept() bool {
 	v, ok := lenientWrites.Load(goroutineID())
 	return ok && v.(lenientMode).zeroInDate
+}
+
+// datelikeRe matches a date or date-time written in MySQL's delimited
+// form, whose impossible values (2024-02-30) a non-strict write reports
+// as out of range rather than truncated.
+var datelikeRe = regexp.MustCompile(`^\d{1,4}[-/.]\d{1,2}[-/.]\d{1,2}([ T]\d{1,2}(:\d{1,2}(:\d{1,2}(\.\d*)?)?)?)?$`)
+
+// lenientConversionWarning is the warning MySQL gives for a string a
+// non-strict write converted (err is the strict mode error): a number
+// followed by other text in an integer column ('12abc') and any text a
+// FLOAT/DOUBLE column could not read are 1265 "Data truncated" (they were
+// 1366 "Incorrect ... value"), and an impossible date (2024-02-30) is
+// 1264 "Out of range value" while text that is no date is 1265 (both were
+// 1292). Other conversions keep the strict error's wording.
+func lenientConversionWarning(col *ColumnDef, original interface{}, err error) error {
+	truncated := fmt.Errorf("Data truncated for column '%s'", col.Name) //nolint:staticcheck // MySQL's message
+	if s, isText := original.(string); isText {
+		trimmed := strings.TrimSpace(s)
+		limits := declaredLimitsFor(col.SQLType)
+		switch {
+		case col.SQLType != "" && limits.temporal != temporalNone:
+			if datelikeRe.MatchString(trimmed) {
+				return fmt.Errorf("Out of range value for column '%s'", col.Name) //nolint:staticcheck // MySQL's message
+			}
+			return truncated
+		case col.Type == "INTEGER" || col.Type == "BOOLEAN":
+			if prefix := numericPrefixRe.FindString(trimmed); prefix != "" && prefix != trimmed {
+				return truncated
+			}
+		case col.Type == "REAL" && !limits.isDecimal:
+			if _, perr := strconv.ParseFloat(trimmed, 64); perr != nil {
+				return truncated
+			}
+		}
+	}
+	return fmt.Errorf("column '%s': %w", col.Name, err)
 }

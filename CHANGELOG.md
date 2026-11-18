@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Non-strict writes record MySQL's warnings: `'12abc'` into an integer
+  column and text into a FLOAT/DOUBLE are 1265 (were 1366), an
+  impossible date is 1264 and text that is no date 1265 (both were 1292),
+  and a NOT NULL column without a default left out of an INSERT is 1364
+  (no warning was recorded).
 - A JSON value as the condition of IF or CASE WHEN is read as a number,
   as in MySQL (`true` is 1; `false`, `null`, strings without a leading
   number, arrays and objects are 0); `j IS TRUE` of a JSON column counts

@@ -1599,6 +1599,9 @@ func (c *Catalog) buildInsertRow(table *TableDef, insertColIndices []int, insert
 				if lenient, _ := lenientWrite(); !lenient {
 					return &ErrNoDefaultValue{Column: col.Name}
 				}
+				// Non-strict: the implicit default, with MySQL's 1364
+				// warning (none was recorded).
+				noteWarning(&ErrNoDefaultValue{Column: col.Name})
 				omittedNoDefault = append(omittedNoDefault, i)
 			}
 		}
