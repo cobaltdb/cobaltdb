@@ -98,6 +98,9 @@ func (db *DB) tableSchema(name string, includeForeignKeys, quoteIdentifiers bool
 			clause += fmt.Sprintf("CONSTRAINT %s ", schemaIdentifier(check.Name, quoteIdentifiers))
 		}
 		clause += fmt.Sprintf("CHECK (%s)", schemaCheckExpr(check.CheckStr))
+		if check.NotEnforced {
+			clause += " NOT ENFORCED"
+		}
 		clauses = append(clauses, clause)
 	}
 	if includeForeignKeys {

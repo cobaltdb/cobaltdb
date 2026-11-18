@@ -239,7 +239,11 @@ func (c *Catalog) MySQLCreateTable(name string) (string, error) {
 		lines = append(lines, line)
 	}
 	for _, chk := range checksByName(t) {
-		lines = append(lines, "  CONSTRAINT "+mysqlQuote(chk.name)+" CHECK ("+mysqlGeneratedText(chk.clause)+")")
+		line := "  CONSTRAINT " + mysqlQuote(chk.name) + " CHECK (" + mysqlGeneratedText(chk.clause) + ")"
+		if chk.notEnforced {
+			line += " /*!80016 NOT ENFORCED */"
+		}
+		lines = append(lines, line)
 	}
 	// AUTO_INCREMENT=n is the next value, once rows took one (MySQL; a
 	// dump restores the counter with it).

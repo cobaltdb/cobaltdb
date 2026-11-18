@@ -599,8 +599,10 @@ type UniqueConstraintDef struct {
 }
 
 type CheckConstraintDef struct {
-	Name string
-	Expr Expression
+	Name        string
+	Expr        Expression
+	NotEnforced bool // declared NOT ENFORCED: kept, not checked
+	Seq         int  // position among the statement's checks (ColumnDef.CheckSeq)
 }
 
 // CreateForeignTableStmt represents a CREATE FOREIGN TABLE statement
@@ -897,13 +899,20 @@ type ColumnDef struct {
 	// DefaultParenthesized: the DEFAULT was written as an expression in
 	// parentheses (MySQL 8's DEFAULT (expr)), not as a literal.
 	DefaultParenthesized bool
-	OnUpdate             Expression     // ON UPDATE <expr> (MySQL ON UPDATE CURRENT_TIMESTAMP)
-	Check                Expression     // CHECK (expression)
-	CheckName            string         // Optional CHECK constraint name
-	Collation            string         // Optional COLLATE name
-	Comment              string         // COMMENT 'text'
-	Dimensions           int            // For VECTOR type: number of dimensions
-	ForeignKey           *ForeignKeyDef // inline column-level REFERENCES constraint
+	OnUpdate             Expression // ON UPDATE <expr> (MySQL ON UPDATE CURRENT_TIMESTAMP)
+	Check                Expression // CHECK (expression)
+	CheckName            string     // Optional CHECK constraint name
+	// UnenforcedCheck is a CHECK (...) NOT ENFORCED of the column, which
+	// CREATE TABLE keeps as a table-level check that is not checked.
+	UnenforcedCheck *CheckConstraintDef
+	// CheckSeq is the position of the column's own CHECK among the checks
+	// CREATE TABLE declares (1-based; 0: none): unnamed checks are named
+	// t_chk_N in that order.
+	CheckSeq   int
+	Collation  string         // Optional COLLATE name
+	Comment    string         // COMMENT 'text'
+	Dimensions int            // For VECTOR type: number of dimensions
+	ForeignKey *ForeignKeyDef // inline column-level REFERENCES constraint
 	// Generated is the expression of a generated column,
 	// [GENERATED ALWAYS] AS (expr) [VIRTUAL | STORED]; both kinds are
 	// stored.
@@ -2909,7 +2918,10 @@ type AlterTableStmt struct {
 	// ConstraintComment is the COMMENT 'text' of an added index or key.
 	ConstraintComment string
 	ConstraintCheck   Expression
-	ForeignKey        *ForeignKeyDef
+	// ConstraintNotEnforced marks an added CHECK NOT ENFORCED, and for
+	// Action "ALTER_CHECK" (ALTER CHECK name [NOT] ENFORCED) the new state.
+	ConstraintNotEnforced bool
+	ForeignKey            *ForeignKeyDef
 	// Position of an added or modified column: First, or After a column
 	// (MySQL FIRST / AFTER col); neither keeps it where it is (added: last).
 	First bool

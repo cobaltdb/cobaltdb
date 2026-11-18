@@ -261,7 +261,7 @@ func lenientImpliedCheck(table *TableDef, row []interface{}, col ColumnDef) bool
 	if !valuesIdentical(row[i], repaired) {
 		// MySQL's 1265/1264; a row already holding the error value (an
 		// UPDATE of another column) is not reported again.
-		noteWarning(columnCheckError(col))
+		noteWarning(columnCheckError(col, false))
 	}
 	row[i] = repaired
 	return true

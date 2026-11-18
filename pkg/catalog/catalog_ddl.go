@@ -280,11 +280,13 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 	}
 	for i, check := range stmt.CheckConstraints {
 		tableDef.Checks[i] = CheckDef{
-			Name:     check.Name,
-			CheckStr: exprToSQL(check.Expr),
-			Check:    check.Expr,
+			Name:        check.Name,
+			CheckStr:    exprToSQL(check.Expr),
+			Check:       check.Expr,
+			NotEnforced: check.NotEnforced,
 		}
 	}
+	nameChecksInDefinitionOrder(tableDef, stmt)
 
 	c.tables[stmt.Table] = tableDef
 	c.tableTrees[stmt.Table] = tree // Store the tree for data operations
@@ -586,9 +588,10 @@ func (c *Catalog) AlterTableAddCheckConstraint(stmt *query.AlterTableStmt) error
 
 	oldChecks := cloneCheckDefs(table.Checks)
 	table.Checks = append(table.Checks, CheckDef{
-		Name:     checkName,
-		CheckStr: exprToSQL(stmt.ConstraintCheck),
-		Check:    stmt.ConstraintCheck,
+		Name:        checkName,
+		CheckStr:    exprToSQL(stmt.ConstraintCheck),
+		Check:       stmt.ConstraintCheck,
+		NotEnforced: stmt.ConstraintNotEnforced,
 	})
 	if err := c.validateCheckConstraintsLocked(table); err != nil {
 		table.Checks = oldChecks
@@ -693,44 +696,31 @@ func (c *Catalog) DropTableConstraint(tableName, constraintName string) error {
 			return nil
 		}
 	}
-	// Unnamed CHECK constraints are known by the names SHOW CREATE TABLE
-	// and information_schema give them (t_chk_N, tableChecks); DROP CHECK
-	// t_chk_1 found none of them. The remaining ones keep their names, as
-	// in MySQL, where the names are fixed when the constraint is created.
-	if target, ok := unnamedTableCheck(table, constraintName); ok {
-		oldChecks := cloneCheckDefs(table.Checks)
-		freezeCheckNames(table)
-		table.Checks = append(table.Checks[:target], table.Checks[target+1:]...)
-		if err := c.storeTableDef(table); err != nil {
+	// CHECK constraints are known by the names SHOW CREATE TABLE and
+	// information_schema give them (t_chk_N for unnamed ones, tableChecks);
+	// DROP CHECK t_chk_1 found none of them. The remaining ones keep their
+	// names, as in MySQL, where the names are fixed when the constraint is
+	// created; a column-level check is detached from its column first.
+	oldChecks, oldColumns := cloneCheckDefs(table.Checks), columnChecksOf(table)
+	if target, ok, err := findTableCheck(table, constraintName); err != nil || ok {
+		if err == nil {
+			table.Checks = append(table.Checks[:target], table.Checks[target+1:]...)
+			err = c.storeTableDef(table)
+		}
+		if err != nil {
 			table.Checks = oldChecks
+			restoreColumnChecks(table, oldColumns)
 			return err
 		}
 		if c.isCurrentTxnActive() {
 			c.appendUndoEntry(undoEntry{
-				action:    undoAlterChecks,
-				tableName: tableName,
-				oldChecks: oldChecks,
+				action:          undoAlterChecks,
+				tableName:       tableName,
+				oldChecks:       oldChecks,
+				oldColumnChecks: oldColumns,
 			})
 		}
 		return nil
-	}
-	for i, check := range table.Checks {
-		if strings.EqualFold(check.Name, constraintName) {
-			oldChecks := cloneCheckDefs(table.Checks)
-			table.Checks = append(table.Checks[:i], table.Checks[i+1:]...)
-			if err := c.storeTableDef(table); err != nil {
-				table.Checks = oldChecks
-				return err
-			}
-			if c.isCurrentTxnActive() {
-				c.appendUndoEntry(undoEntry{
-					action:    undoAlterChecks,
-					tableName: tableName,
-					oldChecks: oldChecks,
-				})
-			}
-			return nil
-		}
 	}
 
 	idxDef, exists := c.indexes[constraintName]
@@ -1870,12 +1860,15 @@ func (c *Catalog) AlterTableRename(stmt *query.AlterTableStmt) error {
 	// Save undo entry before modification
 	if c.isCurrentTxnActive() {
 		c.appendUndoEntry(undoEntry{
-			action:    undoAlterRename,
-			tableName: stmt.Table,
-			oldName:   stmt.Table,
-			newName:   stmt.NewName,
+			action:          undoAlterRename,
+			tableName:       stmt.Table,
+			oldName:         stmt.Table,
+			newName:         stmt.NewName,
+			oldChecks:       cloneCheckDefs(table.Checks),
+			oldColumnChecks: columnChecksOf(table),
 		})
 	}
+	renameGeneratedCheckNames(table, stmt.Table, stmt.NewName)
 
 	// Update table name in all maps
 	delete(c.tables, stmt.Table)

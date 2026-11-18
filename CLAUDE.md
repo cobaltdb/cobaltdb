@@ -2076,10 +2076,22 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   skip as already applied) (bare "table/index not
   found" errors get the statement's name, `nameMissingObject`), which keeps the engine's
   text when it has an unexpected shape. Unnamed CHECKs are t_chk_N
-  among unnamed ones only (`tableChecks`); DROP CHECK finds them by that
+  among unnamed ones only, numbered in definition order and fixed at
+  CREATE TABLE (`nameChecksInDefinitionOrder`, from
+  `ColumnDef.CheckSeq`/`CheckConstraintDef.Seq`; `tableChecks` still
+  generates names for older tables); DROP CHECK finds them by that
   name (`unnamedTableCheck`) and freezes the others' names
-  (`freezeCheckNames`); an unnamed ALTER TABLE ADD CHECK takes the
+  (`freezeCheckNames`); a column-level check is moved to `TableDef.Checks`
+  first (`detachColumnCheck`, `catalog_check_enforced.go`; the column keeps
+  the check its type implies); an unnamed ALTER TABLE ADD CHECK takes the
   next t_chk_N past the highest in use (`AlterTableAddCheckConstraint`).
+  RENAME TABLE renames old_chk_ names (`renameGeneratedCheckNames`) and
+  CREATE TABLE LIKE renumbers them (`renumberCopiedChecks`). `CHECK ...
+  NOT ENFORCED` is kept unchecked (`CheckDef.NotEnforced`; a column's goes
+  to the table checks, `ColumnDef.UnenforcedCheck`); `ALTER CHECK x [NOT]
+  ENFORCED` is `Catalog.AlterCheckEnforcement`, which validates rows when
+  enforcing. A failed column check whose type-implied part fails reports
+  the type's 1264/1265 (`impliedCheckFails`).
   Foreign key violations are
   `catalog.ForeignKeyError` (constraint, columns, tables), worded as
   MySQL's 1451/1452 by `ForeignKeyError.MySQLMessage`. CHECK violations are

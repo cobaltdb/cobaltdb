@@ -11,7 +11,7 @@ import (
 // TestShowCreateRoutineSQLMode pins SHOW CREATE FUNCTION/PROCEDURE's
 // sql_mode column: the mode routines run under, as information_schema
 // and SHOW CREATE TRIGGER report it. It was empty, and mysqldump
-// --routines writes `SET sql_mode = ''` before each routine from it, so a
+// --routines writes an empty `SET sql_mode` before each routine from it, so a
 // dump restored into MySQL created non-strict routines.
 func TestShowCreateRoutineSQLMode(t *testing.T) {
 	db, err := engine.Open(":memory:", nil)

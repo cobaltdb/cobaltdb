@@ -234,6 +234,7 @@ func (p *Parser) parseCreateTable() (*CreateTableStmt, error) {
 	}
 
 	// Column definitions and table constraints
+	checkSeq := 0 // checks declared so far (CheckSeq)
 	for {
 		constraintName := ""
 		if isKeywordIdentifier(p.current(), "CONSTRAINT") {
@@ -366,9 +367,8 @@ func (p *Parser) parseCreateTable() (*CreateTableStmt, error) {
 			if _, err := p.expect(TokenRParen); err != nil {
 				return nil, err
 			}
-			if p.checkEnforced() {
-				stmt.CheckConstraints = append(stmt.CheckConstraints, CheckConstraintDef{Name: constraintName, Expr: checkExpr})
-			}
+			checkSeq++
+			stmt.CheckConstraints = append(stmt.CheckConstraints, CheckConstraintDef{Name: constraintName, Expr: checkExpr, NotEnforced: !p.checkEnforced(), Seq: checkSeq})
 			if !p.match(TokenComma) {
 				break
 			}
@@ -380,6 +380,15 @@ func (p *Parser) parseCreateTable() (*CreateTableStmt, error) {
 			return nil, err
 		}
 		stmt.Columns = append(stmt.Columns, col)
+		if col.CheckSeq != 0 {
+			checkSeq++
+			col.CheckSeq = checkSeq
+		}
+		if col.UnenforcedCheck != nil {
+			checkSeq++
+			col.UnenforcedCheck.Seq = checkSeq
+			stmt.CheckConstraints = append(stmt.CheckConstraints, *col.UnenforcedCheck)
+		}
 		if col.Unique || col.UniqueName != "" {
 			stmt.KeyOrder = append(stmt.KeyOrder, "c:"+col.Name)
 		}
@@ -1272,6 +1281,9 @@ func (p *Parser) parseColumnDef() (*ColumnDef, error) {
 			if p.checkEnforced() {
 				col.Check = checkExpr
 				col.CheckName = pendingConstraintName
+				col.CheckSeq = 1 // numbered by CREATE TABLE
+			} else {
+				col.UnenforcedCheck = &CheckConstraintDef{Name: pendingConstraintName, Expr: checkExpr, NotEnforced: true}
 			}
 			pendingConstraintName = ""
 		case TokenReferences:
@@ -2693,10 +2705,8 @@ func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 		// ALTER [COLUMN] col SET DEFAULT expr | DROP DEFAULT
 		p.advance()
 		if p.current().Type == TokenCheck || isKeywordIdentifier(p.current(), "CONSTRAINT") {
-			// ALTER CHECK | CONSTRAINT name [NOT] ENFORCED (MySQL 8.0.19).
-			// The engine keeps no unenforced checks (CREATE drops them):
-			// NOT ENFORCED drops the check, ENFORCED keeps it as it is.
-			// Only checks are affected, as in MySQL.
+			// ALTER CHECK | CONSTRAINT name [NOT] ENFORCED (MySQL 8.0.19):
+			// only checks are affected, as in MySQL.
 			p.advance()
 			name, err := p.alterName("constraint name")
 			if err != nil {
@@ -2707,12 +2717,10 @@ func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 				return fmt.Errorf("expected [NOT] ENFORCED after ALTER CHECK %s", name)
 			}
 			p.checkEnforced()
+			stmt.Action = "ALTER_CHECK"
 			stmt.ConstraintName = name
 			stmt.ConstraintType = "CHECK"
-			stmt.Action = "DROP_CONSTRAINT"
-			if !notEnforced {
-				stmt.Action, stmt.ConstraintType = "ADD_CONSTRAINT", "CHECK_NOT_ENFORCED" // no change
-			}
+			stmt.ConstraintNotEnforced = notEnforced
 			return nil
 		}
 		if p.match(TokenIndex) {
@@ -3016,10 +3024,7 @@ func (p *Parser) parseAlterConstraintBody(stmt *AlterTableStmt) error {
 		if _, err := p.expect(TokenRParen); err != nil {
 			return err
 		}
-		if !p.checkEnforced() {
-			stmt.ConstraintType = "CHECK_NOT_ENFORCED" // accepted, not added
-			return nil
-		}
+		stmt.ConstraintNotEnforced = !p.checkEnforced()
 		stmt.ConstraintType = "CHECK"
 		stmt.ConstraintCheck = checkExpr
 		return nil

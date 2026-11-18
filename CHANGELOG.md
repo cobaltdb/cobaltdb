@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- CHECK constraints declared or altered `NOT ENFORCED` are kept instead
+  of dropped: they are not checked, SHOW CREATE TABLE marks them
+  `/*!80016 NOT ENFORCED */`, information_schema reports `ENFORCED = NO`,
+  and `ALTER CHECK name ENFORCED` checks the existing rows first (3819).
+  `DROP CHECK` and `ALTER CHECK` now find column-level checks (they
+  failed with 3821). Unnamed checks are named `t_chk_N` in the order they
+  are written, column and table checks alike, and the names are fixed at
+  CREATE TABLE; RENAME TABLE renames `old_chk_N` names and CREATE TABLE
+  LIKE renumbers them for the copy, as MySQL does. A negative value for an
+  UNSIGNED column that has its own CHECK fails with 1264, not 3819.
 - SHOW CREATE FUNCTION / PROCEDURE report the routines' sql_mode
   (STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION, as
   information_schema.ROUTINES does); it was empty, so `mysqldump --routines`

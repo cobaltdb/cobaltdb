@@ -123,7 +123,7 @@ func TestCreateTableLikeKeepsDeclaredTypes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"INT UNSIGNED", "VARCHAR(5)", "DECIMAL(10,2)", "ENUM('a','b')", "TINYINT CHECK (n > 0)", "DATETIME"} {
+	for _, want := range []string{"INT UNSIGNED", "VARCHAR(5)", "DECIMAL(10,2)", "ENUM('a','b')", "TINYINT CONSTRAINT d_chk_1 CHECK (n > 0)", "DATETIME"} {
 		if !strings.Contains(strings.ToUpper(schema), strings.ToUpper(want)) {
 			t.Errorf("TableSchema lacks %s:\n%s", want, schema)
 		}

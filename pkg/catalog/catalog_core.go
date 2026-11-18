@@ -134,6 +134,9 @@ type CheckDef struct {
 	Name     string           `json:"name,omitempty"`
 	CheckStr string           `json:"check_str"`
 	Check    query.Expression `json:"-"`
+	// NotEnforced keeps a CHECK declared NOT ENFORCED (or altered to it)
+	// without checking it, as MySQL does.
+	NotEnforced bool `json:"not_enforced,omitempty"`
 }
 
 // ForeignTableDef represents a foreign table definition
@@ -423,6 +426,7 @@ type undoEntry struct {
 	oldColumns           []ColumnDef                 // For undoAlterAddColumn/undoAlterDropColumn: original columns
 	oldForeignKeys       []ForeignKeyDef             // For undoAlterForeignKeys: original foreign keys
 	oldChecks            []CheckDef                  // For undoAlterChecks: original check constraints
+	oldColumnChecks      []columnCheckState          // For undoAlterChecks: the columns' checks, when a column check was detached
 	oldCollation         string                      // For undoAlterTableOptions: original table collation
 	oldComment           string                      // For undoAlterTableOptions: original table comment
 	oldPrimaryKeyColumns []string                    // For undoAlterRenameColumn: original PK name

@@ -217,7 +217,7 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 					// 1264/1265 for the row in strict mode, the nearest
 					// value (0, '') otherwise.
 					if !lenientImpliedCheck(&newTable, row, newCol) {
-						return fmt.Errorf("%w at row %d", columnCheckError(newCol), rowNum)
+						return fmt.Errorf("%w at row %d", columnCheckError(newCol, false), rowNum)
 					}
 					v = row[idx]
 				}

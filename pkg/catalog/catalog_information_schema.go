@@ -374,7 +374,7 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 				add(informationSchemaCatalog, schema, foreignKeyName(t, fk, i), schema, t.Name, "FOREIGN KEY", "YES")
 			}
 			for _, chk := range checksByName(t) {
-				add(informationSchemaCatalog, schema, chk.name, schema, t.Name, "CHECK", "YES")
+				add(informationSchemaCatalog, schema, chk.name, schema, t.Name, "CHECK", chk.enforcedText())
 			}
 		}
 	case "check_constraints":
@@ -957,7 +957,18 @@ func keyColumnsNotNull(t *TableDef, cols []string) bool {
 	return len(cols) > 0
 }
 
-type checkConstraint struct{ name, clause string }
+type checkConstraint struct {
+	name, clause string
+	notEnforced  bool
+}
+
+// enforcedText is information_schema's ENFORCED value of the check.
+func (c checkConstraint) enforcedText() string {
+	if c.notEnforced {
+		return "NO"
+	}
+	return "YES"
+}
 
 // checksByName is tableChecks ordered by name, ignoring case, as MySQL
 // lists a table's CHECK constraints (SHOW CREATE TABLE,
@@ -1002,11 +1013,11 @@ func tableChecks(t *TableDef) []checkConstraint {
 	}
 	for _, col := range t.Columns {
 		if clause := declaredCheck(col); clause != "" {
-			out = append(out, checkConstraint{name(col.CheckName), clause})
+			out = append(out, checkConstraint{name: name(col.CheckName), clause: clause})
 		}
 	}
 	for _, chk := range t.Checks {
-		out = append(out, checkConstraint{name(chk.Name), chk.CheckStr})
+		out = append(out, checkConstraint{name: name(chk.Name), clause: chk.CheckStr, notEnforced: chk.NotEnforced})
 	}
 	return out
 }

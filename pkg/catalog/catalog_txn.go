@@ -1498,6 +1498,9 @@ func (c *Catalog) applyUndoEntry(entry undoEntry, errorPrefix string) error {
 	case undoAlterChecks:
 		if tbl, exists := c.tables[entry.tableName]; exists {
 			tbl.Checks = cloneCheckDefs(entry.oldChecks)
+			if entry.oldColumnChecks != nil {
+				restoreColumnChecks(tbl, entry.oldColumnChecks)
+			}
 			if err := c.storeTableDef(tbl); err != nil {
 				return fmt.Errorf("%s storing table def %s after check constraint undo: %w", errorPrefix, entry.tableName, err)
 			}
@@ -1705,6 +1708,10 @@ func (c *Catalog) undoAlterRenameEntry(entry undoEntry, errorPrefix string) erro
 	delete(c.tables, entry.newName)
 	c.tables[entry.oldName] = tbl
 	tbl.Name = entry.oldName
+	if entry.oldColumnChecks != nil {
+		tbl.Checks = cloneCheckDefs(entry.oldChecks)
+		restoreColumnChecks(tbl, entry.oldColumnChecks)
+	}
 	if tree, treeExists := c.tableTrees[entry.newName]; treeExists {
 		delete(c.tableTrees, entry.newName)
 		c.tableTrees[entry.oldName] = tree

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -147,6 +148,7 @@ func (db *DB) executeCreateTableLike(ctx context.Context, stmt *query.CreateTabl
 	}
 	create := parsed.(*query.CreateTableStmt)
 	create.Temporary = stmt.Temporary
+	renumberCopiedChecks(create, stmt.LikeTable)
 	// The schema text names every text column's collation; a column that
 	// only inherited the table's keeps inheriting it, or SHOW CREATE TABLE
 	// of the copy printed CHARACTER SET/COLLATE MySQL leaves out.
@@ -746,14 +748,6 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 			}
 			break
 		}
-		if stmt.ConstraintType == "CHECK_NOT_ENFORCED" {
-			// ADD CHECK (...) NOT ENFORCED: MySQL keeps it unchecked; the
-			// engine accepts it and checks nothing (the table must exist).
-			if _, err := db.catalog.GetTable(stmt.Table); err != nil {
-				return Result{}, err
-			}
-			break
-		}
 		if !strings.EqualFold(stmt.ConstraintType, "UNIQUE") {
 			return Result{}, fmt.Errorf("unsupported ALTER TABLE constraint type: %s", stmt.ConstraintType)
 		}
@@ -771,6 +765,10 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 			Unique:        true,
 		}
 		if err := db.createUserIndex(idx); err != nil {
+			return Result{}, err
+		}
+	case "ALTER_CHECK":
+		if err := db.catalog.AlterCheckEnforcement(stmt.Table, stmt.ConstraintName, !stmt.ConstraintNotEnforced); err != nil {
 			return Result{}, err
 		}
 	case "DROP_CONSTRAINT":
@@ -1743,4 +1741,57 @@ func (db *DB) dropPrimaryKeyFoldIndex(table string) error {
 		return err
 	}
 	return nil
+}
+
+// renumberCopiedChecks gives the CHECKs CREATE TABLE t LIKE src copies
+// under src's generated names (src_chk_...) the names t_chk_1, t_chk_2,
+// ... in the order of the old names, as MySQL does; the copy kept src's
+// names.
+func renumberCopiedChecks(create *query.CreateTableStmt, src string) {
+	prefix := strings.ToLower(src) + "_chk_"
+	var names []*string
+	taken := map[string]bool{}
+	note := func(name *string) {
+		if strings.HasPrefix(strings.ToLower(*name), prefix) {
+			names = append(names, name)
+		} else if *name != "" {
+			taken[strings.ToLower(*name)] = true
+		}
+	}
+	for _, col := range create.Columns {
+		if col != nil && col.Check != nil {
+			note(&col.CheckName)
+		}
+	}
+	for i := range create.CheckConstraints {
+		note(&create.CheckConstraints[i].Name)
+	}
+	suffix := func(name string) (int, string) {
+		rest := name[len(prefix):]
+		n, err := strconv.Atoi(rest)
+		if err != nil {
+			return int(^uint(0) >> 1), rest
+		}
+		return n, rest
+	}
+	sort.SliceStable(names, func(i, j int) bool {
+		ni, ri := suffix(*names[i])
+		nj, rj := suffix(*names[j])
+		if ni != nj {
+			return ni < nj
+		}
+		return ri < rj
+	})
+	k := 0
+	for _, name := range names {
+		for {
+			k++
+			next := fmt.Sprintf("%s_chk_%d", create.Table, k)
+			if !taken[strings.ToLower(next)] {
+				*name = next
+				taken[strings.ToLower(next)] = true
+				break
+			}
+		}
+	}
 }

@@ -1,0 +1,218 @@
+package catalog
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
+)
+
+// detachColumnCheck turns the column-level CHECK that tableChecks names
+// name into a table-level one (the column keeps only the check its type
+// implies), so DROP CHECK and ALTER CHECK ... [NOT] ENFORCED reach column
+// checks too: both failed with 3821. Every check's generated name is
+// frozen first, so no other check is renamed. It returns the check's
+// position in t.Checks.
+func detachColumnCheck(t *TableDef, name string) (int, bool, error) {
+	names := tableChecks(t)
+	k := 0
+	target := -1
+	for i, col := range t.Columns {
+		if declaredCheck(col) == "" {
+			continue
+		}
+		if k < len(names) && strings.EqualFold(names[k].name, name) {
+			target = i
+			break
+		}
+		k++
+	}
+	if target < 0 {
+		return 0, false, nil
+	}
+	freezeCheckNames(t)
+	col := &t.Columns[target]
+	declared := declaredCheck(*col)
+	expr, err := parseStoredExpression(declared, t.Columns)
+	if err != nil {
+		return 0, false, err
+	}
+	implied := implicitTypeCheck(*col)
+	var impliedExpr query.Expression
+	if implied != "" {
+		if impliedExpr, err = parseStoredExpression(implied, t.Columns); err != nil {
+			return 0, false, err
+		}
+	}
+	t.Checks = append(t.Checks, CheckDef{Name: col.CheckName, CheckStr: declared, Check: expr})
+	col.CheckName, col.CheckStr, col.Check = "", implied, impliedExpr
+	return len(t.Checks) - 1, true, nil
+}
+
+// findTableCheck returns the position in t.Checks of the CHECK named
+// name (generated names included), detaching a column-level one.
+func findTableCheck(t *TableDef, name string) (int, bool, error) {
+	if i, ok := unnamedTableCheck(t, name); ok {
+		freezeCheckNames(t)
+		return i, true, nil
+	}
+	for i, chk := range t.Checks {
+		if strings.EqualFold(chk.Name, name) {
+			return i, true, nil
+		}
+	}
+	return detachColumnCheck(t, name)
+}
+
+// errCheckNotFound is MySQL's 3821.
+func errCheckNotFound(name string) error {
+	return fmt.Errorf("Check constraint '%s' is not found in the table.", name) //nolint:staticcheck // MySQL's message
+}
+
+// columnCheckState is a column's check fields, kept for undo.
+type columnCheckState struct {
+	name, text string
+	expr       query.Expression
+}
+
+func columnChecksOf(t *TableDef) []columnCheckState {
+	out := make([]columnCheckState, len(t.Columns))
+	for i, col := range t.Columns {
+		out[i] = columnCheckState{col.CheckName, col.CheckStr, col.Check}
+	}
+	return out
+}
+
+func restoreColumnChecks(t *TableDef, saved []columnCheckState) {
+	if len(saved) != len(t.Columns) {
+		return
+	}
+	for i, s := range saved {
+		t.Columns[i].CheckName, t.Columns[i].CheckStr, t.Columns[i].Check = s.name, s.text, s.expr
+	}
+}
+
+// AlterCheckEnforcement runs ALTER TABLE t ALTER CHECK name [NOT]
+// ENFORCED: a NOT ENFORCED check is kept (SHOW CREATE TABLE,
+// information_schema ENFORCED = NO) but not checked, as in MySQL;
+// enforcing it again checks every row first (3819).
+func (c *Catalog) AlterCheckEnforcement(tableName, name string, enforced bool) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	defer c.invalidateSchemaCache()
+
+	table, err := c.getTableLocked(tableName)
+	if err != nil {
+		return err
+	}
+	oldChecks, oldColumns := cloneCheckDefs(table.Checks), columnChecksOf(table)
+	restore := func() {
+		table.Checks = oldChecks
+		restoreColumnChecks(table, oldColumns)
+	}
+	i, ok, err := findTableCheck(table, name)
+	if err != nil || !ok {
+		restore()
+		if err == nil {
+			err = errCheckNotFound(name)
+		}
+		return err
+	}
+	table.Checks[i].NotEnforced = !enforced
+	if enforced {
+		if err := c.validateCheckConstraintsLocked(table); err != nil {
+			restore()
+			return err
+		}
+	}
+	if err := c.storeTableDef(table); err != nil {
+		restore()
+		return err
+	}
+	if c.isCurrentTxnActive() {
+		c.appendUndoEntry(undoEntry{
+			action:          undoAlterChecks,
+			tableName:       tableName,
+			oldChecks:       oldChecks,
+			oldColumnChecks: oldColumns,
+		})
+	}
+	return nil
+}
+
+// renameGeneratedCheckNames renames the CHECKs of a table renamed from
+// old to new whose names start with old's generated prefix (old_chk_), as
+// MySQL does: their names are fixed when they are created.
+func renameGeneratedCheckNames(t *TableDef, old, new string) {
+	prefix := strings.ToLower(old) + "_chk_"
+	rename := func(name string) string {
+		if strings.HasPrefix(strings.ToLower(name), prefix) {
+			return new + "_chk_" + name[len(prefix):]
+		}
+		return name
+	}
+	for i := range t.Columns {
+		t.Columns[i].CheckName = rename(t.Columns[i].CheckName)
+	}
+	for i := range t.Checks {
+		t.Checks[i].Name = rename(t.Checks[i].Name)
+	}
+}
+
+// nameChecksInDefinitionOrder gives the unnamed CHECKs of a table CREATE
+// TABLE made their generated names (t_chk_1, ...) in the order they were
+// written, column and table checks alike, and fixes them, as MySQL does;
+// numbering column checks first named them differently.
+func nameChecksInDefinitionOrder(t *TableDef, stmt *query.CreateTableStmt) {
+	type pending struct {
+		seq  int
+		name *string
+	}
+	var unnamed []pending
+	taken := map[string]bool{}
+	for _, sc := range stmt.Columns {
+		if sc == nil || sc.CheckSeq == 0 {
+			continue
+		}
+		for i := range t.Columns {
+			if !strings.EqualFold(t.Columns[i].Name, sc.Name) || declaredCheck(t.Columns[i]) == "" {
+				continue
+			}
+			if t.Columns[i].CheckName == "" {
+				unnamed = append(unnamed, pending{sc.CheckSeq, &t.Columns[i].CheckName})
+			}
+		}
+	}
+	for i := range t.Checks {
+		if i < len(stmt.CheckConstraints) && t.Checks[i].Name == "" {
+			unnamed = append(unnamed, pending{stmt.CheckConstraints[i].Seq, &t.Checks[i].Name})
+		}
+	}
+	if len(unnamed) == 0 {
+		return
+	}
+	for _, col := range t.Columns {
+		if col.CheckName != "" {
+			taken[strings.ToLower(col.CheckName)] = true
+		}
+	}
+	for _, chk := range t.Checks {
+		if chk.Name != "" {
+			taken[strings.ToLower(chk.Name)] = true
+		}
+	}
+	sort.SliceStable(unnamed, func(i, j int) bool { return unnamed[i].seq < unnamed[j].seq })
+	n := 0
+	for _, u := range unnamed {
+		for {
+			n++
+			name := fmt.Sprintf("%s_chk_%d", t.Name, n)
+			if !taken[strings.ToLower(name)] {
+				*u.name = name
+				taken[strings.ToLower(name)] = true
+				break
+			}
+		}
+	}
+}

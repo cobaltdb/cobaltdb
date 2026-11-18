@@ -2971,11 +2971,30 @@ func (c *Catalog) validateRowNonFKConstraints(table *TableDef, rowValues []inter
 	return c.checkRowConstraints(table, rowValues, args)
 }
 
+// impliedCheckFails reports whether the check col's type implies
+// (UNSIGNED, ENUM) fails for the row, when the column also has a CHECK
+// of its own: MySQL reports the type's error (1264/1265) first.
+func (c *Catalog) impliedCheckFails(table *TableDef, rowValues []interface{}, col ColumnDef, args []interface{}) bool {
+	if DeclaredCheck(col) == "" {
+		return false
+	}
+	implied := implicitTypeCheck(col)
+	if implied == "" {
+		return false
+	}
+	expr, err := parseStoredExpression(implied, table.Columns)
+	if err != nil {
+		return false
+	}
+	result, err := evaluateExpression(c, rowValues, table.Columns, expr, args)
+	return err == nil && result != nil && !toBool(result)
+}
+
 // columnCheckError reports a failed column check. The check an ENUM or
 // UNSIGNED type implies fails with MySQL's error for the type (1265 data
 // truncated, 1264 out of range) rather than as a CHECK constraint (3819).
-func columnCheckError(col ColumnDef) error {
-	if col.CheckStr != "" && DeclaredCheck(col) == "" {
+func columnCheckError(col ColumnDef, impliedFailed bool) error {
+	if col.CheckStr != "" && (DeclaredCheck(col) == "" || impliedFailed) {
 		upper := strings.ToUpper(col.SQLType)
 		switch {
 		case strings.HasPrefix(upper, "ENUM"):
@@ -3000,7 +3019,7 @@ func (c *Catalog) checkRowConstraints(table *TableDef, rowValues []interface{}, 
 			if lenientImpliedCheck(table, rowValues, col) {
 				continue
 			}
-			err := columnCheckError(col)
+			err := columnCheckError(col, c.impliedCheckFails(table, rowValues, col, args))
 			if strings.HasPrefix(err.Error(), "CHECK constraint failed") {
 				return &CheckError{Name: checkConstraintName(table, col.Name, -1), msg: err.Error()}
 			}
@@ -3008,7 +3027,7 @@ func (c *Catalog) checkRowConstraints(table *TableDef, rowValues []interface{}, 
 		}
 	}
 	for i, check := range table.Checks {
-		if check.Check == nil {
+		if check.Check == nil || check.NotEnforced {
 			continue
 		}
 		result, err := evaluateExpression(c, rowValues, table.Columns, check.Check, args)
