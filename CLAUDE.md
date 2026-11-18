@@ -1754,8 +1754,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   writes), fits the result to RETURNS and caps nesting (`maxRoutineDepth`).
   information_schema.PARAMETERS lists routine parameters from
   `ParamDef.TypeText` (a function's RETURNS at position 0). Trigger bodies run in a `triggerFrame` (`catalog_trigger_body.go`) with
-  local variables and handlers too (`catalog_trigger_handlers.go`, the
-  same activation rules; errors map to MySQL codes through
+  local variables and handlers too (`catalog_trigger_handlers.go`'s
+  `handlerStack`, shared with stored function bodies' `fnFrame`; the
+  same activation rules; SELECT ... INTO of no rows raises NOT FOUND,
+  `errNoData`, silently ignored without a handler; errors map to MySQL codes through
   `catalog.ErrorCode`, which the engine's `SetRoutineErrorMapper` feeds). `SELECT ... INTO @v` outside a program is
   `selectIntoUserVariables`. Loops stop after 10M iterations; a CALL of a
   procedure already running (the context's `procedureCallStackKey`) fails

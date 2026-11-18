@@ -97,11 +97,49 @@ func triggerHandlerMatches(h *query.DeclareHandlerStmt, err error) bool {
 	return false
 }
 
+// errNoData is MySQL's NOT FOUND condition for SELECT ... INTO of no
+// rows (1329): a NOT FOUND handler takes it, else the body goes on.
+func errNoData() error {
+	return &SignalError{SQLState: "02000", Errno: 1329, Message: "No data - zero rows fetched, selected, or processed"}
+}
+
+// handlerStack is the handler state of a running trigger or stored
+// function body (see above).
+type handlerStack struct {
+	scopes   []*triggerScope
+	running  []*triggerScope
+	handling []error
+}
+
+func (h *handlerStack) push() *triggerScope {
+	sc := &triggerScope{}
+	h.scopes = append(h.scopes, sc)
+	return sc
+}
+
+func (h *handlerStack) pop() { h.scopes = h.scopes[:len(h.scopes)-1] }
+
+func (h *handlerStack) declare(d *query.DeclareHandlerStmt) {
+	sc := h.scopes[len(h.scopes)-1]
+	sc.handlers = append(sc.handlers, d)
+}
+
+// leave is what a block returns for err as it closes scope.
+func (h *handlerStack) leave(err error, scope *triggerScope) error {
+	if exit, ok := err.(*triggerExit); ok && exit.scope == scope {
+		return nil // an EXIT handler declared in this block ran
+	}
+	if raised, ok := err.(*triggerRaised); ok && raised.from == scope {
+		return raised.err
+	}
+	return err
+}
+
 // handlerFor finds the innermost active handler for err.
-func (f *triggerFrame) handlerFor(err error) (*query.DeclareHandlerStmt, *triggerScope) {
-	limit := len(f.scopes)
+func (h *handlerStack) handlerFor(err error) (*query.DeclareHandlerStmt, *triggerScope) {
+	limit := len(h.scopes)
 	if raised, ok := err.(*triggerRaised); ok {
-		for i, sc := range f.scopes {
+		for i, sc := range h.scopes {
 			if sc == raised.from {
 				limit = i
 				break
@@ -110,21 +148,21 @@ func (f *triggerFrame) handlerFor(err error) (*query.DeclareHandlerStmt, *trigge
 		err = raised.err
 	}
 	for i := limit - 1; i >= 0; i-- {
-		sc := f.scopes[i]
-		if f.isRunning(sc) {
+		sc := h.scopes[i]
+		if h.isRunning(sc) {
 			continue
 		}
-		for _, h := range sc.handlers {
-			if triggerHandlerMatches(h, err) {
-				return h, sc
+		for _, d := range sc.handlers {
+			if triggerHandlerMatches(d, err) {
+				return d, sc
 			}
 		}
 	}
 	return nil, nil
 }
 
-func (f *triggerFrame) isRunning(sc *triggerScope) bool {
-	for _, r := range f.running {
+func (h *handlerStack) isRunning(sc *triggerScope) bool {
+	for _, r := range h.running {
 		if r == sc {
 			return true
 		}
@@ -132,63 +170,82 @@ func (f *triggerFrame) isRunning(sc *triggerScope) bool {
 	return false
 }
 
-// handle runs the handler for err, if any; it returns err unhandled, nil
-// for a CONTINUE handler, or the EXIT unwinding.
-func (f *triggerFrame) handle(err error) error {
-	h, sc := f.handlerFor(err)
-	if h == nil {
+// handle runs the handler for err with run, if there is one; it returns
+// err unhandled, nil for a CONTINUE handler (or a NOT FOUND condition
+// without one), or the EXIT unwinding.
+func (h *handlerStack) handle(err error, run func(query.Statement) error) error {
+	d, sc := h.handlerFor(err)
+	if d == nil {
+		var sig *SignalError
+		if errors.As(err, &sig) && sig.Errno == 1329 && sig.SQLState == "02000" {
+			return nil // no NOT FOUND handler: the body goes on (MySQL shows no warning)
+		}
 		return err
 	}
 	cause := err
 	if raised, ok := err.(*triggerRaised); ok {
 		cause = raised.err
 	}
-	f.handling = append(f.handling, cause)
-	f.running = append(f.running, sc)
-	herr := f.run(h.Body)
-	f.running = f.running[:len(f.running)-1]
-	f.handling = f.handling[:len(f.handling)-1]
+	h.handling = append(h.handling, cause)
+	h.running = append(h.running, sc)
+	herr := run(d.Body)
+	h.running = h.running[:len(h.running)-1]
+	h.handling = h.handling[:len(h.handling)-1]
 	if herr != nil {
 		if triggerControl(herr) {
 			return herr
 		}
 		return &triggerRaised{err: herr, from: sc}
 	}
-	if h.Exit {
+	if d.Exit {
 		return &triggerExit{scope: sc}
 	}
 	return nil
 }
 
-// resignal raises the handler's condition again, changed by s's items.
-func (f *triggerFrame) resignal(s *query.SignalStmt) error {
-	if len(f.handling) == 0 {
-		return errors.New("RESIGNAL when handler not active")
+// signal builds SIGNAL's or RESIGNAL's condition (nil for a warning
+// class one, which is recorded as a warning).
+func (h *handlerStack) signal(s *query.SignalStmt, eval func(query.Expression) (interface{}, error)) error {
+	var sig *SignalError
+	if s.Resignal {
+		if len(h.handling) == 0 {
+			return errors.New("RESIGNAL when handler not active")
+		}
+		base := h.handling[len(h.handling)-1]
+		if s.SQLState == "" && s.Message == nil && s.Errno == nil {
+			return base
+		}
+		errno, state := ErrorCode(base)
+		sig = &SignalError{SQLState: state, Errno: uint16(errno), Message: base.Error()} // #nosec G115 -- MySQL error numbers fit
 	}
-	base := f.handling[len(f.handling)-1]
-	if s.SQLState == "" && s.Message == nil && s.Errno == nil {
-		return base
-	}
-	errno, state := ErrorCode(base)
-	sig := &SignalError{SQLState: state, Errno: uint16(errno), Message: base.Error()} // #nosec G115 -- MySQL error numbers fit
 	if s.SQLState != "" {
-		sig.SQLState, sig.Errno, sig.Message = s.SQLState, 1644, "Unhandled user-defined exception condition"
+		sig = &SignalError{SQLState: s.SQLState, Errno: 1644, Message: "Unhandled user-defined exception condition"}
+		switch {
+		case strings.HasPrefix(s.SQLState, "01"):
+			sig.Errno, sig.Message = 1642, "Unhandled user-defined warning condition"
+		case strings.HasPrefix(s.SQLState, "02"):
+			sig.Errno, sig.Message = 1643, "Unhandled user-defined not found condition"
+		}
 	}
 	if s.Message != nil {
-		v, err := f.eval(s.Message)
+		v, err := eval(s.Message)
 		if err != nil {
 			return err
 		}
 		sig.Message = ValueToStringKey(v)
 	}
 	if s.Errno != nil {
-		v, err := f.eval(s.Errno)
+		v, err := eval(s.Errno)
 		if err != nil {
 			return err
 		}
 		if n, ok := toInt(v); ok && n > 0 && n < 65536 {
 			sig.Errno = uint16(n) // #nosec G115 -- range checked
 		}
+	}
+	if strings.HasPrefix(sig.SQLState, "01") {
+		noteWarning(sig) // a warning-class condition does not fail
+		return nil
 	}
 	return sig
 }

@@ -31,8 +31,9 @@ type fnReturn struct{ value interface{} }
 func (e *fnReturn) Error() string { return "RETURN" }
 
 type fnFrame struct {
-	ctx   *EvalContext
-	types []string // declared type per column ("" for parameters)
+	ctx      *EvalContext
+	types    []string     // declared type per column ("" for parameters)
+	handlers handlerStack // catalog_trigger_handlers.go
 }
 
 // runFunctionBody runs fn's body with ctx holding the parameters.
@@ -83,22 +84,31 @@ func (f *fnFrame) assign(name string, v interface{}) error {
 
 func (f *fnFrame) block(body []query.Statement, label string) error {
 	start := len(f.ctx.Columns)
+	scope := f.handlers.push()
 	defer func() {
 		f.ctx.Columns = f.ctx.Columns[:start]
 		f.ctx.Row = f.ctx.Row[:start]
 		f.types = f.types[:start]
+		f.handlers.pop()
 	}()
 	err := f.list(body)
 	var leave *fnLeave
 	if errors.As(err, &leave) && label != "" && strings.EqualFold(leave.label, label) {
 		return nil
 	}
-	return err
+	return f.handlers.leave(err, scope)
 }
 
 func (f *fnFrame) list(body []query.Statement) error {
 	for _, stmt := range body {
-		if err := f.run(stmt); err != nil {
+		err := f.run(stmt)
+		if err == nil || triggerControl(err) {
+			if err != nil {
+				return err
+			}
+			continue
+		}
+		if err = f.handlers.handle(err, f.run); err != nil {
 			return err
 		}
 	}
@@ -193,16 +203,11 @@ func (f *fnFrame) run(stmt query.Statement) error {
 		return &fnLeave{label: s.Label}
 	case *query.IterateStmt:
 		return &fnIterate{label: s.Label}
+	case *query.DeclareHandlerStmt:
+		f.handlers.declare(s)
+		return nil
 	case *query.SignalStmt:
-		sig := &SignalError{SQLState: s.SQLState, Errno: 1644, Message: "Unhandled user-defined exception condition"}
-		if s.Message != nil {
-			v, err := f.eval(s.Message)
-			if err != nil {
-				return err
-			}
-			sig.Message = fmt.Sprint(v)
-		}
-		return sig
+		return f.handlers.signal(s, f.eval)
 	case *query.SelectStmt:
 		if len(s.Into) > 0 {
 			return f.selectInto(s)
@@ -260,7 +265,7 @@ func (f *fnFrame) selectInto(s *query.SelectStmt) error {
 	}
 	switch len(rows) {
 	case 0:
-		return nil
+		return errNoData() // NOT FOUND: a handler or a warning
 	case 1:
 		if len(rows[0]) != len(s.Into) {
 			return fmt.Errorf("The used SELECT statements have a different number of columns") //nolint:staticcheck // MySQL's message (1222)

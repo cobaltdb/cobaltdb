@@ -8,9 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
-- Trigger bodies support `DECLARE CONTINUE | EXIT HANDLER` (every row
-  failed with "unsupported trigger statement type"), RESIGNAL and
-  warning-class SIGNAL, with the same handler rules as stored procedures.
+- Trigger and stored function bodies support `DECLARE CONTINUE | EXIT
+  HANDLER` (triggers failed every row with "unsupported trigger statement
+  type", functions with "not supported in a stored function"), RESIGNAL
+  and warning-class SIGNAL, with the same handler rules as stored
+  procedures; SELECT ... INTO of no rows raises NOT FOUND for handlers.
 - Fixed: a stored program handler whose BEGIN ... END body raised an
   error handled that error itself, again and again, so the CALL never
   returned. As in MySQL, a handler's own block's handlers are inactive
