@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/cobaltdb/cobaltdb/pkg/btree"
 )
@@ -12,7 +13,11 @@ import (
 // out a primary key with a DEFAULT keyed the row by a generated number
 // while it held the default (defaultPrimaryKeyKey). CHECK TABLE reports
 // rows not stored under their value's key and REINDEX / REPAIR TABLE moves
-// them there (rekeyNumericPrimaryKeysLocked).
+// them there (rekeyNumericPrimaryKeysLocked). Earlier versions also keyed
+// a row of a text primary key given NULL (or left out) by a generated
+// number while the row held that number as text ('1' under key 1): such a
+// key is not a text key, which every other row of a text primary key has
+// ("S:value"), and the row moves to "S:" + its value.
 
 // numericPrimaryKeyColumn is the column of a table's single numeric
 // primary key, or -1.
@@ -53,11 +58,51 @@ func misplacedPrimaryKey(table *TableDef, ci int, key, data []byte) (string, boo
 	return want, want != string(key)
 }
 
-// misplacedPrimaryKeyProblems lists, for CHECK TABLE, rows keyed as text
-// under a numeric primary key.
+// textPrimaryKeyColumn is the column of a table's single text primary
+// key (CHAR, VARCHAR, TEXT; see columnStoresText), or -1.
+func textPrimaryKeyColumn(table *TableDef) int {
+	if len(table.PrimaryKey) != 1 || table.Partition != nil {
+		return -1
+	}
+	ci := table.GetColumnIndex(table.PrimaryKey[0])
+	if ci < 0 || !columnStoresText(&table.Columns[ci]) {
+		return -1
+	}
+	return ci
+}
+
+// misplacedTextPrimaryKey returns the key a row of a text primary key
+// stored under a key that is not a text key should have.
+func misplacedTextPrimaryKey(table *TableDef, ci int, key, data []byte) (string, bool) {
+	if strings.HasPrefix(string(key), "S:") {
+		return "", false
+	}
+	row, live, err := decodeLiveRow(data, len(table.Columns))
+	if err != nil || !live || ci >= len(row) {
+		return "", false
+	}
+	s, ok := toString(row[ci])
+	if !ok {
+		return "", false
+	}
+	return "S:" + s, true
+}
+
+// misplacedKey dispatches to the numeric or the text check.
+func misplacedKey(table *TableDef, key, data []byte) (string, bool) {
+	if ci := numericPrimaryKeyColumn(table); ci >= 0 {
+		return misplacedPrimaryKey(table, ci, key, data)
+	}
+	if ci := textPrimaryKeyColumn(table); ci >= 0 {
+		return misplacedTextPrimaryKey(table, ci, key, data)
+	}
+	return "", false
+}
+
+// misplacedPrimaryKeyProblems lists, for CHECK TABLE, rows not stored
+// under their primary key value's key.
 func misplacedPrimaryKeyProblems(table *TableDef, tree btree.TreeStore) ([]string, error) {
-	ci := numericPrimaryKeyColumn(table)
-	if ci < 0 {
+	if numericPrimaryKeyColumn(table) < 0 && textPrimaryKeyColumn(table) < 0 {
 		return nil, nil
 	}
 	iter, err := tree.Scan(nil, nil)
@@ -71,7 +116,7 @@ func misplacedPrimaryKeyProblems(table *TableDef, tree btree.TreeStore) ([]strin
 		if err != nil {
 			return nil, err
 		}
-		if want, bad := misplacedPrimaryKey(table, ci, key, data); bad {
+		if want, bad := misplacedKey(table, key, data); bad {
 			problems = append(problems, fmt.Sprintf("row %q is not stored under its primary key %q; run REPAIR TABLE", key, want))
 		}
 	}
@@ -83,8 +128,7 @@ func misplacedPrimaryKeyProblems(table *TableDef, tree btree.TreeStore) ([]strin
 // left where it is (CHECK TABLE keeps reporting it). Returns the number
 // of rows moved.
 func (c *Catalog) rekeyNumericPrimaryKeysLocked(table *TableDef, tree btree.TreeStore) (int, error) {
-	ci := numericPrimaryKeyColumn(table)
-	if ci < 0 {
+	if numericPrimaryKeyColumn(table) < 0 && textPrimaryKeyColumn(table) < 0 {
 		return 0, nil
 	}
 	type move struct {
@@ -102,7 +146,7 @@ func (c *Catalog) rekeyNumericPrimaryKeysLocked(table *TableDef, tree btree.Tree
 			iter.Close()
 			return 0, err
 		}
-		if want, bad := misplacedPrimaryKey(table, ci, key, data); bad {
+		if want, bad := misplacedKey(table, key, data); bad {
 			moves = append(moves, move{from: string(key), to: want, data: append([]byte(nil), data...)})
 		}
 	}

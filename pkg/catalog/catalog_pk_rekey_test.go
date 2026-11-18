@@ -90,3 +90,47 @@ func TestReindexMovesNumberKeyedRowsToTheirValue(t *testing.T) {
 		t.Fatalf("INSERT id = 1 after REINDEX: %v", err)
 	}
 }
+
+// Earlier versions keyed a row of a text primary key given NULL (or left
+// out) by a generated number while the row held it as text ('1' under key
+// 1): WHERE k = '1' missed the row and CHECK TABLE said OK. CHECK TABLE
+// reports such a row and REINDEX moves it to "S:" + its value.
+func TestReindexMovesNumberKeyedTextPrimaryKeyRows(t *testing.T) {
+	c := newTestCatalog(t)
+	mustCreateTable(t, c, "pkt (k VARCHAR(5) PRIMARY KEY, v INTEGER)")
+	stmt, err := query.Parse("INSERT INTO pkt VALUES ('1', 10), ('x', 20)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := c.Insert(context.Background(), stmt.(*query.InsertStmt), nil); err != nil {
+		t.Fatal(err)
+	}
+	// Recreate the old layout: the row with k '1' under the number key 1.
+	tree := c.tableTrees["pkt"]
+	data, err := tree.Get([]byte("S:1"))
+	if err != nil || data == nil {
+		t.Fatalf("seed row: %v", err)
+	}
+	if err := tree.Put([]byte(formatKey(1)), append([]byte(nil), data...)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tree.Delete([]byte("S:1")); err != nil {
+		t.Fatal(err)
+	}
+	problems, err := c.CheckTable("pkt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(problems) != 1 || !strings.Contains(problems[0], `"S:1"`) {
+		t.Fatalf("CHECK TABLE problems = %v", problems)
+	}
+	if err := c.Reindex("pkt"); err != nil {
+		t.Fatal(err)
+	}
+	if problems, err := c.CheckTable("pkt"); err != nil || len(problems) != 0 {
+		t.Fatalf("after REINDEX: %v, %v", problems, err)
+	}
+	if got, err := tree.Get([]byte("S:1")); err != nil || got == nil {
+		t.Fatalf("row not under S:1 after REINDEX: %v", err)
+	}
+}

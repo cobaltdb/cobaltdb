@@ -13,7 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with IGNORE or outside strict mode, stored as the type's implicit
   default `''` with a warning. Such rows were stored with a generated
   row number as their key value (`'1'`, `'2'`, ...), in strict mode too.
-  An omitted INTEGER primary key still gets a generated value.
+  An omitted INTEGER primary key still gets a generated value. Rows that
+  earlier versions stored this way cannot be found by their key (`WHERE
+  k = '1'`): CHECK TABLE now reports them and REPAIR TABLE (or REINDEX)
+  moves them under their value's key.
 - CAST/CONVERT to DECIMAL(M,D) refuses what MySQL refuses: a scale past
   30 (1425), a precision past 65 (1426) and a scale past the precision
   (1427); `CAST(1/3 AS DECIMAL(40,35))` returned 0.

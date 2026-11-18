@@ -1690,7 +1690,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   left out or given NULL takes a generated value (`buildInsertRow`); a key
   of another type is NOT NULL like every key column (1048, 1364 when left
   out; non-strict: the implicit default '', re-keyed after validation by
-  `defaultPrimaryKeyKey`).
+  `defaultPrimaryKeyKey`). Rows earlier versions stored under a generated
+  number key with the number as their text value are found by CHECK TABLE
+  and moved by REINDEX (`misplacedTextPrimaryKey`, catalog_pk_rekey.go).
 - **Numeric primary key values** — a non-deterministic primary key value
   (RAND(), UUID()) is evaluated once per row (`pinPrimaryKeyValue`), or
   the key and the stored row differ. A single INTEGER/REAL primary key is
