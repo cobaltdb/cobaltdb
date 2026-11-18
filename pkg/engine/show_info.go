@@ -212,6 +212,17 @@ func (db *DB) executeShowInfoQuery(ctx context.Context, stmt *query.ShowInfoStmt
 	case "BINLOG EVENTS":
 		// No binary log: no events (MySQL's columns).
 		return &Rows{columns: []string{"Log_name", "Pos", "Event_type", "Server_id", "End_log_pos", "Info"}}, nil
+	case "PROFILES":
+		// Profiling is not kept (it is deprecated in MySQL): no profiles.
+		return &Rows{columns: []string{"Query_ID", "Duration", "Query"}}, nil
+	case "PROFILE":
+		return &Rows{columns: []string{"Status", "Duration"}}, nil
+	case "ENGINE STATUS":
+		// No InnoDB monitor; monitoring tools get MySQL's row shape.
+		return &Rows{columns: []string{"Type", "Name", "Status"},
+			rows: [][]interface{}{{"InnoDB", "", "\n=====================================\nCobaltDB: no InnoDB monitor output\n=====================================\n"}}}, nil
+	case "ENGINE MUTEX":
+		return &Rows{columns: []string{"Type", "Name", "Status"}}, nil
 	case "PRIVILEGES":
 		rows := make([][]interface{}, 0, len(mysqlPrivileges))
 		for _, p := range mysqlPrivileges {

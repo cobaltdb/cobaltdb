@@ -104,6 +104,11 @@ func (db *DB) dropDatabase(ctx context.Context, stmt *query.DropDatabaseStmt) (R
 			drops = append(drops, "DROP "+kind+" IF EXISTS `"+strings.ReplaceAll(n, "`", "``")+"`")
 		}
 	}
+	var events []string
+	for _, ev := range db.catalog.Events() {
+		events = append(events, ev.Name)
+	}
+	add("EVENT", events) // MySQL drops a schema's events too
 	add("TRIGGER", mapKeys(db.catalog.ListTriggerSQL()))
 	add("PROCEDURE", mapKeys(db.catalog.ListProcedureSQL()))
 	add("VIEW", mapKeys(db.catalog.ListViewSQL()))

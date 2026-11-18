@@ -711,7 +711,7 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `connectionDBs`; names the default database knows stay with it,
   `DB.KnowsDatabaseName`); `DROP
   DATABASE` (`DB.dropDatabase`, `drop_database.go`, run from `DB.Exec`)
-  drops every object, one DROP statement each, but only for a name clients
+  drops every object (events too), one DROP statement each, but only for a name clients
   used (session database, `DefaultSchemaName`, `DB.NoteDatabaseName` from
   the handshake, USE and CREATE DATABASE; kept in the catalog tree as
   "schema:<name>", `catalog_schema_names.go`, loaded on open and listed by
@@ -855,7 +855,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   drops any other schema qualifier. TABLE_SCHEMA is the session database
   (`Catalog.BindSchemaView`). SHOW statements other than CREATE TABLE,
   INDEX and DATABASES (DESCRIBE and SHOW COLUMNS included) run as SELECTs over it
-  (`pkg/engine/show_info.go`); SHOW INDEX builds its rows itself and filters
+  (`pkg/engine/show_info.go`; SHOW ENGINE ... STATUS|MUTEX, SHOW PROFILES
+  and INNODB_TRX answer with MySQL's shapes and no data, for monitoring
+  tools); SHOW INDEX builds its rows itself and filters
   them by its WHERE (`ShowIndexStmt.Where`, each row's columns substituted
   into the condition, evaluated as a SELECT). Authorization treats information_schema
   (and SHOW TABLES/DATABASES/VARIABLES/...) like a table-less read, and

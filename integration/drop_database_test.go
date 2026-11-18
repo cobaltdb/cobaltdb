@@ -30,6 +30,7 @@ func TestDropDatabaseDropsSessionDatabaseObjects(t *testing.T) {
 		"CREATE INDEX child_pid ON child (pid)",
 		"CREATE VIEW v AS SELECT id FROM child",
 		"CREATE TRIGGER trg AFTER INSERT ON parent FOR EACH ROW BEGIN INSERT INTO child VALUES (NEW.id, NEW.id); END",
+		"CREATE EVENT ev ON SCHEDULE EVERY 1 DAY DO DELETE FROM child",
 	} {
 		mustExec(t, db, ctx, sql)
 	}
@@ -45,6 +46,10 @@ func TestDropDatabaseDropsSessionDatabaseObjects(t *testing.T) {
 	mustExec(t, db, ctx, "DROP DATABASE `APP`")
 	if got := rowsToStr(t, db, ctx, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'app'"); got != "0" {
 		t.Fatalf("objects left after DROP DATABASE: %s", got)
+	}
+	// Events go with the database, as in MySQL (they were kept).
+	if got := rowsToStr(t, db, ctx, "SELECT COUNT(*) FROM information_schema.EVENTS"); got != "0" {
+		t.Fatalf("events left after DROP DATABASE: %s", got)
 	}
 	// The names are free again, and the drop survives a reopen.
 	mustExec(t, db, ctx, "CREATE DATABASE app")

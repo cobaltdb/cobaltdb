@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- DROP DATABASE drops the database's events too, as MySQL does; they were
+  kept and kept running. SHOW ENGINE INNODB STATUS|MUTEX, SHOW PROFILES,
+  SHOW PROFILE and information_schema.INNODB_TRX answer with MySQL's result
+  shapes (no data) for monitoring tools; they failed.
 - A string, boolean or column-text INTERVAL amount is read by its leading
   integer, as in MySQL (`INTERVAL '3x' DAY` is 3 days, `'abc'` 0 days,
   `d + INTERVAL varchar_col DAY` works); it failed with "INTERVAL value must

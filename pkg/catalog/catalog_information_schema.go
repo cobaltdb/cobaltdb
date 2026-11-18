@@ -171,7 +171,7 @@ var ServerPlugins = []ServerPlugin{
 var informationSchemaTableNames = []string{
 	"character_sets", "check_constraints", "collation_character_set_applicability", "collations",
 	"column_statistics", "columns", "engines", "events", "files", "global_status", "global_variables",
-	"key_column_usage", "keywords",
+	"innodb_trx", "key_column_usage", "keywords",
 	"parameters", "partitions", "plugins", "processlist", "referential_constraints", "routines",
 	"schemata", "session_status", "session_variables", "statistics",
 	"table_constraints", "tables", "triggers", "views",
@@ -544,6 +544,16 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 				order[key], nil, tr.body, "ROW", tr.timing, created, DefaultSQLMode, "root@localhost",
 				collationCharset(dbColl), dbColl, dbColl)
 		}
+	case "innodb_trx":
+		// No InnoDB transaction list (monitoring tools and pt-kill read
+		// it; a missing table failed them with 1146): an empty set with
+		// InnoDB's columns.
+		rs.columns = []string{"TRX_ID", "TRX_STATE", "TRX_STARTED", "TRX_REQUESTED_LOCK_ID", "TRX_WAIT_STARTED",
+			"TRX_WEIGHT", "TRX_MYSQL_THREAD_ID", "TRX_QUERY", "TRX_OPERATION_STATE", "TRX_TABLES_IN_USE",
+			"TRX_TABLES_LOCKED", "TRX_LOCK_STRUCTS", "TRX_LOCK_MEMORY_BYTES", "TRX_ROWS_LOCKED", "TRX_ROWS_MODIFIED",
+			"TRX_CONCURRENCY_TICKETS", "TRX_ISOLATION_LEVEL", "TRX_UNIQUE_CHECKS", "TRX_FOREIGN_KEY_CHECKS",
+			"TRX_LAST_FOREIGN_KEY_ERROR", "TRX_ADAPTIVE_HASH_LATCHED", "TRX_ADAPTIVE_HASH_TIMEOUT", "TRX_IS_READ_ONLY",
+			"TRX_AUTOCOMMIT_NON_LOCKING", "TRX_SCHEDULE_WEIGHT"}
 	case "files":
 		// No tablespace files: mysqldump reads it (for NDB undo logs).
 		rs.columns = []string{"FILE_ID", "FILE_NAME", "FILE_TYPE", "TABLESPACE_NAME", "TABLE_CATALOG",

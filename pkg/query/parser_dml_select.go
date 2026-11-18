@@ -2632,7 +2632,15 @@ func (p *Parser) parseShow() (Statement, error) {
 				p.advance()
 			}
 			upperVar = "OPEN TABLES"
-		case "PRIVILEGES", "PLUGINS":
+		case "PRIVILEGES", "PLUGINS", "PROFILES", "PROFILE":
+		case "ENGINE":
+			// SHOW ENGINE name STATUS|MUTEX (monitoring tools)
+			p.advance() // the engine name
+			if !isKeywordIdentifier(p.current(), "STATUS") && !isKeywordIdentifier(p.current(), "MUTEX") {
+				return nil, fmt.Errorf("expected STATUS or MUTEX after SHOW ENGINE")
+			}
+			upperVar = "ENGINE " + toUpperFast(p.current().Literal)
+			p.advance()
 		case "MASTER", "REPLICA", "SLAVE":
 			if !isKeywordIdentifier(p.current(), "STATUS") {
 				return nil, fmt.Errorf("expected STATUS after SHOW %s", varName)
@@ -2700,7 +2708,8 @@ func (p *Parser) parseShow() (Statement, error) {
 			return stmt, nil
 		}
 		switch upperVar {
-		case "WARNINGS", "ERRORS", "PROCESSLIST", "MASTER STATUS", "REPLICA STATUS", "SLAVE STATUS", "BINARY LOGS", "PRIVILEGES", "PLUGINS", "BINLOG EVENTS":
+		case "WARNINGS", "ERRORS", "PROCESSLIST", "MASTER STATUS", "REPLICA STATUS", "SLAVE STATUS", "BINARY LOGS", "PRIVILEGES", "PLUGINS", "BINLOG EVENTS",
+			"PROFILES", "PROFILE", "ENGINE STATUS", "ENGINE MUTEX":
 			// The rest is not read.
 			for p.current().Type != TokenSemicolon && p.current().Type != TokenEOF {
 				p.advance()
