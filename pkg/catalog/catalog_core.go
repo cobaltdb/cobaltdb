@@ -573,6 +573,7 @@ type Catalog struct {
 	accounts          atomic.Pointer[accountLister] // mysql.user rows, SetAccountLister
 	foldingCollations atomic.Bool                   // some column has a case-insensitive collation (noteCollation)
 	enumColumns       atomic.Bool                   // some column is an ENUM (noteCollation; EnumOrdinal)
+	jsonColumns       atomic.Bool                   // some column is JSON (noteCollation; JSON comparisons of plain columns)
 	timeColumns       atomic.Bool                   // some column is a TIME (noteCollation; TemporalComparand)
 	invisibleColumns  atomic.Bool                   // some column is INVISIBLE (noteCollation; catalog_invisible.go)
 	literalsFold      atomic.Bool                   // the default collation folds: literal-only comparisons fold (ComparisonFolds)

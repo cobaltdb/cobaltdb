@@ -49,7 +49,15 @@ func jsonOperandKind(e Expression) int {
 func jsonComparison(ev Evaluator, op TokenType, le, re Expression, left, right interface{}) (result interface{}, handled bool) {
 	lk, rk := jsonOperandKind(le), jsonOperandKind(re)
 	if lk == 0 && rk == 0 {
-		return nil, false
+		// A JSON column compared with a non-JSON value is a JSON
+		// comparison in MySQL too: j < 1 is false for an object (objects
+		// sort after numbers) and j = 'x' is true for the JSON string "x".
+		if !jsonColumnsInUse(ev) {
+			return nil, false
+		}
+		if lk, rk = jsonColumnKind(ev, le), jsonColumnKind(ev, re); lk == 0 && rk == 0 {
+			return nil, false
+		}
 	}
 	// The other side may be a JSON column (j = CAST('{...}' AS JSON)).
 	if lk == 0 {
@@ -219,6 +227,15 @@ func compareInts(a, b int) int {
 // false when e is not a JSON operand or v is SQL NULL.
 func JSONConditionValue(e Expression, v interface{}) (int64, bool) {
 	return jsonConditionValueKind(jsonOperandKind(e), v)
+}
+
+// jsonColumnsInUse reports whether some table has a JSON column (true when
+// the evaluator cannot tell).
+func jsonColumnsInUse(ev Evaluator) bool {
+	if je, ok := ev.(JSONColumnsInUseEvaluator); ok {
+		return je.JSONColumnsInUse()
+	}
+	return true
 }
 
 // jsonColumnKind is 1 when e references a JSON column, else 0.

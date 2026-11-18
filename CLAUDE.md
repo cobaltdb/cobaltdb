@@ -2024,7 +2024,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   of JSON operands the syntax shows (`->`, JSON_EXTRACT, JSON functions,
   CAST AS JSON; `query.JSONOperandKind`, `pkg/query/json_compare.go`)
   follow MySQL's JSON order; a JSON column counts next to another JSON
-  operand and under NOT/AND/OR (`jsonColumnKind`); MIN/MAX do not.
+  operand, under NOT/AND/OR/XOR (`jsonColumnKind`) and, once some table
+  has a JSON column (`Catalog.jsonColumns`, `JSONColumnsInUse`), next to
+  any value in comparisons and IN lists; MIN/MAX and hash-join keys do not.
   JSON_OBJECT/JSON_ARRAY (`embedJSONArguments`) and JSON_ARRAYAGG/
   JSON_OBJECTAGG (`evaluateJSONValueArg`) embed a JSON-typed argument
   (`query.jsonTypedExpr`: JSON-text functions, CAST AS JSON, JSON columns

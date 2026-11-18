@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A JSON column compared with a non-JSON value (`=`, `<`, `IN`, ...) is a
+  JSON comparison, as in MySQL: `j = 'x'` matches the JSON string `"x"`
+  (it compared the stored text `"x"` and missed), `j < 1` is false for
+  objects and arrays (they sort after numbers), and `j IN (1, 'x')` matches
+  both. XOR reads a JSON column's truth like WHERE (`j XOR 0` of an object
+  is 1, was 0).
 - `ALTER TABLE ... ALTER COLUMN c DROP DEFAULT` on a nullable column leaves
   it without any default, as in MySQL: an INSERT that omits it fails with
   1364 in strict mode (non-strict: NULL with a 1364 warning), and SHOW

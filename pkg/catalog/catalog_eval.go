@@ -1046,6 +1046,11 @@ func (ctx *EvalContext) EvalQualifiedIdentifier(table, column string) (interface
 
 // IsJSONColumn reports whether the column reference names a JSON column
 // (query.JSONColumnEvaluator).
+// JSONColumnsInUse implements query.JSONColumnsInUseEvaluator.
+func (ctx *EvalContext) JSONColumnsInUse() bool {
+	return ctx.Catalog == nil || ctx.Catalog.jsonColumns.Load()
+}
+
 func (ctx *EvalContext) IsJSONColumn(table, column string) bool {
 	for _, col := range ctx.Columns {
 		if strings.EqualFold(col.Name, column) && (table == "" || col.sourceTbl == "" || strings.EqualFold(col.sourceTbl, table)) {

@@ -1827,6 +1827,15 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	jsonExtractionsAsText(e.Name, e.Args, args)
 	jsonExtractionsAsDocuments(e.Name, e.Args, args)
 	textOfDecimalArguments(e.Name, e.Args, args, ev)
+	if strings.EqualFold(e.Name, "XOR") {
+		// XOR reads JSON operands as WHERE, AND and OR do: an object is
+		// true (j XOR 0 was 0).
+		for i := 0; i < len(args) && i < len(e.Args); i++ {
+			if t, ok := jsonLogicalOperand(ev, e.Args[i], args[i]); ok {
+				args[i] = t
+			}
+		}
+	}
 	if up := strings.ToUpper(e.Name); (up == "IS_TRUE" || up == "IS_FALSE") && len(args) == 1 && len(e.Args) == 1 {
 		// IS TRUE reads JSON as WHERE does, JSON columns included
 		// (j IS TRUE of a JSON false was 0; MySQL: 1).
@@ -2267,8 +2276,9 @@ func (e *InExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	if e.Subquery == nil && jsonOperandKind(e.Expr) != 0 {
-		// A JSON value IN (list): JSON equality with each item.
+	if e.Subquery == nil && (jsonOperandKind(e.Expr) != 0 || jsonColumnsInUse(ev) && jsonColumnKind(ev, e.Expr) != 0) {
+		// A JSON value IN (list): JSON equality with each item (a JSON
+		// column's too: j IN (1, 'x') matches the JSON string "x").
 		if val == nil {
 			return nil, nil
 		}

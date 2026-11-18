@@ -30,6 +30,13 @@ type JSONColumnEvaluator interface {
 	IsJSONColumn(table, column string) bool
 }
 
+// JSONColumnsInUseEvaluator is implemented by evaluators that know whether
+// any table has a JSON column, so comparisons of plain columns look their
+// type up only then.
+type JSONColumnsInUseEvaluator interface {
+	JSONColumnsInUse() bool
+}
+
 // TemporalJSONEvaluator is implemented by evaluators that know which
 // expressions are DATETIME, TIMESTAMP or TIME typed: MySQL embeds such a
 // value in JSON with six fractional digits.
