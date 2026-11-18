@@ -760,9 +760,9 @@ var mysqlMoreHandlers = map[string]functionHandler{
 		}
 		x, ok := toFloat64(args[0])
 		if !ok {
-			if f, err := strconv.ParseFloat(strings.TrimSpace(ValueToStringKey(args[0])), 64); err == nil {
-				x, ok = f, true
-			}
+			// Text counts by its leading number: FORMAT('abc', 2) is
+			// 0.00 (it was NULL), FORMAT('12x', 1) 12.0.
+			x, ok = toFloat64(arithmeticOperand(args[0]))
 		}
 		d, ok2 := argInt(args, 1)
 		if !ok || !ok2 {

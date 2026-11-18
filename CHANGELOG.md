@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- FORMAT of text counts its leading number (`FORMAT('abc', 2)` is
+  `0.00`, was NULL); LOWER/UPPER leave binary strings unchanged
+  (`LOWER(0x41)` is `A`, `UPPER(BINARY 'abc')` is `abc`), as in MySQL;
+  COERCIBILITY() is implemented.
 - SHOW GRANTS [FOR user] on an authenticating MySQL server answers from
   the account's privileges (every user was shown root's ALL PRIVILEGES);
   another account's grants need an administrator (1044), an unknown

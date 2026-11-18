@@ -1838,6 +1838,12 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	if v, ok := foldedLocate(e.Name, e.Args, args, ev); ok {
 		return v, nil
 	}
+	if strings.EqualFold(e.Name, "COERCIBILITY") && len(e.Args) == 1 && len(args) == 1 {
+		return coercibility(e.Args[0], args[0]), nil
+	}
+	if v, ok := binaryCaseConversion(e.Name, e.Args, args, ev); ok {
+		return v, nil
+	}
 	foldCollatedArguments(e.Name, e.Args, args, ev)
 	caseInsensitiveRegexp(e.Name, e.Args, args, ev)
 	if len(args) == 1 && strings.EqualFold(e.Name, "RAND") {
@@ -2064,6 +2070,74 @@ func foldedLocate(name string, exprs []Expression, args []interface{}, ev Evalua
 		}
 	}
 	return int64(0), true
+}
+
+// coercibility is MySQL's COERCIBILITY(x): 0 an explicit COLLATE, 2 a
+// column, 3 a system constant (USER(), DATABASE(), VERSION()), 4 a string
+// literal or expression, 5 a number, 6 NULL. The function was missing.
+func coercibility(e Expression, v interface{}) int64 {
+	switch x := e.(type) {
+	case *Identifier, *QualifiedIdentifier:
+		return 2
+	case *FunctionCall:
+		switch strings.ToUpper(x.Name) {
+		case CollateFunction:
+			return 0
+		case "USER", "CURRENT_USER", "SESSION_USER", "SYSTEM_USER", "DATABASE", "SCHEMA", "VERSION":
+			return 3
+		case "NOW", "CURRENT_TIMESTAMP", "LOCALTIME", "LOCALTIMESTAMP", "SYSDATE", "CURDATE", "CURRENT_DATE",
+			"CURTIME", "CURRENT_TIME", "UTC_DATE", "UTC_TIME", "UTC_TIMESTAMP":
+			return 5 // temporal values are numeric
+		}
+		for _, a := range x.Args {
+			switch a.(type) {
+			case *Identifier, *QualifiedIdentifier:
+				return 2
+			}
+		}
+	}
+	switch v.(type) {
+	case nil:
+		return 6
+	case int64, int, float64, uint64, Decimal, bool:
+		return 5
+	}
+	return 4
+}
+
+// binaryCaseConversion keeps a binary string as it is under LOWER/UPPER
+// (LCASE/UCASE), as MySQL does: case conversion applies to character
+// strings only, so LOWER(0x41) is 'A' and UPPER(BINARY 'abc') 'abc' (both
+// were converted). Binary strings are hex literals, BINARY expr and
+// binary columns (BLOB, BINARY, VARBINARY).
+func binaryCaseConversion(name string, exprs []Expression, args []interface{}, ev Evaluator) (interface{}, bool) {
+	switch strings.ToUpper(name) {
+	case "LOWER", "UPPER", "LCASE", "UCASE":
+	default:
+		return nil, false
+	}
+	if len(exprs) != 1 || len(args) != 1 || args[0] == nil {
+		return nil, false
+	}
+	binary := false
+	switch x := exprs[0].(type) {
+	case *StringLiteral:
+		binary = x.Hex
+	case *FunctionCall:
+		if strings.EqualFold(x.Name, CollateFunction) && len(x.Args) == 2 {
+			if lit, ok := x.Args[1].(*StringLiteral); ok && strings.EqualFold(lit.Value, "binary") {
+				binary = true
+			}
+		}
+	case *Identifier, *QualifiedIdentifier:
+		if be, ok := ev.(BinaryColumnEvaluator); ok {
+			binary = be.IsBinaryStringColumn(x)
+		}
+	}
+	if !binary {
+		return nil, false
+	}
+	return args[0], true
 }
 
 // StarExpr represents * in SELECT *
