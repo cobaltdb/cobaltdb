@@ -1390,7 +1390,7 @@ func skipPlainComments(sql string) string {
 				return ""
 			}
 			sql = sql[end+4:]
-		case strings.HasPrefix(sql, "--"), strings.HasPrefix(sql, "#"):
+		case query.IsDashComment(sql, 0), strings.HasPrefix(sql, "#"):
 			end := strings.IndexByte(sql, '\n')
 			if end < 0 {
 				return ""
@@ -1642,7 +1642,7 @@ func commentOnlyQuery(sql string) int {
 	switch {
 	case trimmed == "" || trimmed == ";":
 		return queryEmpty
-	case strings.HasPrefix(trimmed, "--"), strings.HasPrefix(trimmed, "#"),
+	case query.IsDashComment(trimmed, 0), strings.HasPrefix(trimmed, "#"),
 		strings.HasPrefix(trimmed, "/*") && !strings.HasPrefix(trimmed, "/*!"):
 	default:
 		return queryHasStatement

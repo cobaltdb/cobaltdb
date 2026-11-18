@@ -71,7 +71,7 @@ func (l *Lexer) skipWhitespaceAndComments() bool {
 		for l.ch == ' ' || l.ch == '\t' || l.ch == '\n' || l.ch == '\r' {
 			l.readChar()
 		}
-		if l.ch == '-' && l.peekChar() == '-' {
+		if l.ch == '-' && IsDashComment(l.input, l.pos) {
 			for l.ch != '\n' && l.ch != 0 {
 				l.readChar()
 			}

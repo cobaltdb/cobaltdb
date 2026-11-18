@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `--` starts a comment only when followed by whitespace, a control
+  character or the end of the input, as in MySQL: `SELECT 5--2` is 7 and
+  `SELECT --1` is 1 (both were cut off as comments, and a multi-statement
+  query split after such a `--` lost its following statements).
 - In number contexts a DATETIME(n)/TIME(n) value keeps its n fractional
   digits (`dt + 0` is `20240301000000.00`) and AVG of a YEAR column is a
   DECIMAL of scale 4 (`2021.0000`), as in MySQL.

@@ -67,7 +67,7 @@ func SplitStatements(sql string) []string {
 			inQuote = ch
 			current.WriteByte(ch)
 			continue
-		case ch == '-' && i+1 < n && sql[i+1] == '-', ch == '#':
+		case ch == '-' && IsDashComment(sql, i), ch == '#':
 			inLineComment = true
 			current.WriteByte(ch)
 			continue
@@ -187,7 +187,7 @@ func skipLeadingComments(s string) string {
 				return ""
 			}
 			s = s[end+4:]
-		case strings.HasPrefix(s, "--"), strings.HasPrefix(s, "#"):
+		case IsDashComment(s, 0), strings.HasPrefix(s, "#"):
 			end := strings.IndexByte(s, '\n')
 			if end < 0 {
 				return ""

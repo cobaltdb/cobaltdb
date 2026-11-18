@@ -1043,7 +1043,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     literal (PHP sends binary values unescaped); outside one it is
     refused, so nothing after it is silently dropped.
   - **Comments** — `--`, `/* */` and MySQL's `#` line comment are skipped
-    by the lexer (`skipWhitespaceAndComments`); a COM_QUERY of comments
+    by the lexer (`skipWhitespaceAndComments`; `--` only before
+    whitespace, a control character or the end, `query.IsDashComment`,
+    also in `SplitStatements` and the protocol: `5--2` is 7); a COM_QUERY of comments
     only is answered with OK (`commentOnlyQuery`).
   - **LIKE escapes** — the default escape character is the backslash
     (`EvalLike`; ESCAPE '' turns escaping off), and the lexer keeps `\%`
