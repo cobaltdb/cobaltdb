@@ -415,8 +415,14 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 			"UPDATE_RULE", "DELETE_RULE", "TABLE_NAME", "REFERENCED_TABLE_NAME"}
 		for _, t := range sorted {
 			for n, fk := range t.ForeignKeys {
+				uniqueName := "PRIMARY"
+				if parent, err := c.getTableLocked(fk.ReferencedTable); err == nil {
+					if name := referencedKeyName(keysOf(parent), referencedColumnsForTable(parent, fk)); name != "" {
+						uniqueName = name
+					}
+				}
 				add(informationSchemaCatalog, schema, foreignKeyName(t, fk, n), informationSchemaCatalog, schema,
-					"PRIMARY", "NONE", referentialRule(fk.OnUpdate), referentialRule(fk.OnDelete), t.Name, fk.ReferencedTable)
+					uniqueName, "NONE", referentialRule(fk.OnUpdate), referentialRule(fk.OnDelete), t.Name, fk.ReferencedTable)
 			}
 		}
 	case "views":
@@ -800,6 +806,35 @@ type tableKey struct {
 	unique   bool
 	fullText bool
 	comment  string // the index's COMMENT
+}
+
+// referencedKeyName is the name of the parent key a foreign key's
+// referenced columns use (REFERENTIAL_CONSTRAINTS.UNIQUE_CONSTRAINT_NAME):
+// a unique key on exactly those columns, else the first key starting with
+// them. It was always PRIMARY, also for a key referencing a UNIQUE column.
+func referencedKeyName(keys []tableKey, refCols []string) string {
+	matches := func(k tableKey, exact bool) bool {
+		if len(k.columns) < len(refCols) || (exact && len(k.columns) != len(refCols)) {
+			return false
+		}
+		for i, col := range refCols {
+			if !strings.EqualFold(k.columns[i], col) {
+				return false
+			}
+		}
+		return true
+	}
+	for _, k := range keys {
+		if k.unique && !k.fullText && matches(k, true) {
+			return k.name
+		}
+	}
+	for _, k := range keys {
+		if !k.fullText && matches(k, false) {
+			return k.name
+		}
+	}
+	return ""
 }
 
 // KeyPartOption is keyPartOption for SHOW INDEX.

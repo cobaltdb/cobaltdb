@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A row may reference itself through a foreign key on INSERT
+  (`INSERT INTO node (id, parent) VALUES (5, 5)`), as in InnoDB; it
+  failed with 1452. Foreign key error messages (1451/1452) name a
+  declared `ON UPDATE/DELETE RESTRICT` as SHOW CREATE TABLE does, and
+  `information_schema.REFERENTIAL_CONSTRAINTS.UNIQUE_CONSTRAINT_NAME`
+  names the referenced key (it was always `PRIMARY`).
 - CHECK constraints declared or altered `NOT ENFORCED` are kept instead
   of dropped: they are not checked, SHOW CREATE TABLE marks them
   `/*!80016 NOT ENFORCED */`, information_schema reports `ENFORCED = NO`,

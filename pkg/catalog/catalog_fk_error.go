@@ -46,11 +46,11 @@ func (e *ForeignKeyError) MySQLMessage(db string) string {
 	}
 	b.WriteString("`" + db + "`.`" + e.Table + "`, CONSTRAINT `" + e.Constraint + "` FOREIGN KEY (" + q(e.FK.Columns) +
 		") REFERENCES `" + e.FK.ReferencedTable + "` (" + q(e.FK.ReferencedColumns) + ")")
+	// The referential actions as SHOW CREATE TABLE writes them: a
+	// declared RESTRICT is named (it was left out).
 	for _, a := range [][2]string{{"DELETE", e.FK.OnDelete}, {"UPDATE", e.FK.OnUpdate}} {
-		switch strings.ToUpper(a[1]) {
-		case "", "NO ACTION", "RESTRICT":
-		default:
-			b.WriteString(" ON " + a[0] + " " + strings.ToUpper(a[1]))
+		if rule := referentialRule(a[1]); rule != "NO ACTION" {
+			b.WriteString(" ON " + a[0] + " " + rule)
 		}
 	}
 	b.WriteString(")")

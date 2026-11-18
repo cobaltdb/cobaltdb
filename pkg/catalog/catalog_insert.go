@@ -535,7 +535,9 @@ func referencedRowExistsSnapshot(refTable *TableDef, refTree btree.TreeStore, pe
 func (c *Catalog) checkForeignKeyConstraintsSnapshot(table *TableDef, rowValues []interface{}, ts *catalogTxnState, fkRefs map[string]fkSnapshot) error {
 	for _, fk := range c.enforcedForeignKeys(table) {
 		fkValues, skip := foreignKeyValuesForRow(table, fk, rowValues)
-		if skip {
+		if skip || selfUpdatedRowSatisfiesForeignKey(table, fk, rowValues, fkValues) {
+			// A row referencing itself (INSERT INTO t (id, parent)
+			// VALUES (5, 5)) satisfies its key, as in InnoDB.
 			continue
 		}
 		refSnap, ok := fkRefs[fk.ReferencedTable]
@@ -3089,8 +3091,8 @@ func (c *Catalog) checkForeignKeyConstraints(table *TableDef, rowValues []interf
 	fke := NewForeignKeyEnforcer(c)
 	for _, fk := range c.enforcedForeignKeys(table) {
 		fkValues, skip := foreignKeyValuesForRow(table, fk, rowValues)
-		if skip {
-			continue
+		if skip || selfUpdatedRowSatisfiesForeignKey(table, fk, rowValues, fkValues) {
+			continue // a row referencing itself
 		}
 		found, err := fke.referencedRowExists(fk.ReferencedTable, fk.ReferencedColumns, fkValues)
 		if err != nil {

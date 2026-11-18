@@ -2094,7 +2094,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   the type's 1264/1265 (`impliedCheckFails`).
   Foreign key violations are
   `catalog.ForeignKeyError` (constraint, columns, tables), worded as
-  MySQL's 1451/1452 by `ForeignKeyError.MySQLMessage`. CHECK violations are
+  MySQL's 1451/1452 by `ForeignKeyError.MySQLMessage` (actions as SHOW
+  CREATE TABLE writes them, `referentialRule`). A row referencing itself
+  satisfies its key on INSERT and UPDATE
+  (`selfUpdatedRowSatisfiesForeignKey`); REFERENTIAL_CONSTRAINTS names the
+  parent key the columns use (`referencedKeyName`). CHECK violations are
   `catalog.CheckError` (named like `tableChecks`), sent as 3819 "Check
   constraint 'n' is violated." ON DUPLICATE KEY
   UPDATE (`OnConflictClause.DuplicateKey`; the row alias `AS new[(a, b)]`
