@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Spatial columns follow MySQL's rules: a value that is not a geometry of
+  the column's kind fails with 1416, and a column's `SRID n` attribute
+  (now kept; it was dropped) refuses geometries of another SRID (3643).
+  SHOW CREATE TABLE writes the attribute (`/*!80003 SRID 4326 */`) and
+  SPATIAL KEYs, which are kept as ordinary indexes and listed by SHOW INDEX
+  and information_schema.STATISTICS as SPATIAL (Sub_part 32); a SPATIAL
+  index needs one NOT NULL geometry column (1252, 1687). New
+  information_schema.ST_GEOMETRY_COLUMNS and COLUMNS.SRS_ID.
 - Spatial functions (they were unknown): `POINT`/`LINESTRING`/`POLYGON`/
   `MULTI*`/`GEOMETRYCOLLECTION` constructors, `ST_GeomFromText`/`WKB`/
   `GeoJSON` and their typed variants, `ST_AsText`/`ST_AsBinary`/

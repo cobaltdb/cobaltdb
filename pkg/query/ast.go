@@ -582,6 +582,7 @@ type TableIndexDef struct {
 	Name     string
 	Columns  []string
 	FullText bool // FULLTEXT KEY
+	Spatial  bool // SPATIAL KEY: kept as an ordinary index, shown as SPATIAL
 	// ColumnOptions are the key part options per column ("(10)", " DESC";
 	// nil when none), kept for SHOW CREATE TABLE.
 	ColumnOptions []string
@@ -635,6 +636,7 @@ type CreateIndexStmt struct {
 	Table       string
 	Columns     []string
 	Unique      bool
+	Spatial     bool // CREATE SPATIAL INDEX / SPATIAL KEY
 	// ColumnOptions are the key part options per column ("(10)",
 	// " DESC", "(10) DESC"; nil when none): the whole value is indexed in
 	// ascending order, and the options are kept for SHOW CREATE TABLE,
@@ -887,9 +889,12 @@ type ColumnDef struct {
 	// Invisible is MySQL's INVISIBLE column: left out of SELECT * and of
 	// an INSERT without a column list. Hidden columns (functional index
 	// parts) are invisible and not shown by any metadata.
-	Invisible     bool
-	Hidden        bool
-	SQLType       string // the type as declared, e.g. DATETIME(6), VARCHAR(255), INT UNSIGNED
+	Invisible bool
+	Hidden    bool
+	SQLType   string // the type as declared, e.g. DATETIME(6), VARCHAR(255), INT UNSIGNED
+	// SRID is a spatial column's SRID attribute (POINT SRID 4326), nil
+	// when not declared.
+	SRID          *uint32
 	NotNull       bool
 	Unique        bool
 	UniqueName    string
@@ -3115,6 +3120,7 @@ func (s *RefreshMaterializedViewStmt) statementNode()   {}
 
 // AlterTableStmt represents ALTER TABLE ADD/DROP/RENAME
 type AlterTableStmt struct {
+	Spatial           bool // ADD SPATIAL INDEX
 	Table             string
 	Action            string // "ADD", "DROP", "RENAME_TABLE", "RENAME_COLUMN", "RENAME_INDEX", "ADD_CONSTRAINT", "DROP_CONSTRAINT"
 	Column            ColumnDef

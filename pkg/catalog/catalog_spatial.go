@@ -935,3 +935,69 @@ func (g *geometry) writeGeoJSON(sb *strings.Builder, maxDecimals int) {
 	}
 	sb.WriteByte('}')
 }
+
+// errNotGeometry is MySQL's 1416 for a value a spatial column cannot hold.
+var errNotGeometry = errors.New("Cannot get geometry object from data you send to the GEOMETRY field") //nolint:staticcheck // MySQL's message (1416)
+
+// spatialColumnKinds are the WKB kinds a spatial column type stores (0:
+// any geometry; GEOMETRYCOLLECTION takes every collection).
+var spatialColumnKinds = map[string]uint32{
+	"GEOMETRY": 0, "POINT": geomPoint, "LINESTRING": geomLineString, "POLYGON": geomPolygon,
+	"MULTIPOINT": geomMultiPoint, "MULTILINESTRING": geomMultiLineString, "MULTIPOLYGON": geomMultiPolygon,
+	"GEOMETRYCOLLECTION": geomGeometryCollection, "GEOMCOLLECTION": geomGeometryCollection,
+}
+
+// spatialColumnKind reports a spatial column type and the kind it stores.
+func spatialColumnKind(sqlType string) (uint32, bool) {
+	if sqlType == "" {
+		return 0, false
+	}
+	base := strings.ToUpper(strings.TrimSpace(sqlType))
+	if i := strings.IndexAny(base, " ("); i >= 0 {
+		base = base[:i]
+	}
+	kind, ok := spatialColumnKinds[base]
+	return kind, ok
+}
+
+// checkGeometryColumnValue validates a value written to a spatial column,
+// as MySQL does: it must be a geometry (1416) of the column's kind (1416)
+// and of its SRID attribute when it has one (3643).
+func checkGeometryColumnValue(col *ColumnDef, kind uint32, v interface{}) (interface{}, error) {
+	g, ok := parseGeometryValue(v)
+	if !ok {
+		return nil, errNotGeometry
+	}
+	switch {
+	case kind == 0:
+	case kind == geomGeometryCollection:
+		if g.kind < geomMultiPoint {
+			return nil, errNotGeometry
+		}
+	case g.kind != kind:
+		return nil, errNotGeometry
+	}
+	if col.SRID != nil && g.srid != *col.SRID {
+		return nil, fmt.Errorf("The SRID of the geometry does not match the SRID of the column '%s'. The SRID of the geometry is %d, but the SRID of the column is %d. Consider changing the SRID of the geometry or the SRID property of the column.", col.Name, g.srid, *col.SRID) //nolint:staticcheck // MySQL's message (3643)
+	}
+	if s, isString := v.(string); isString {
+		return s, nil
+	}
+	return g.encode(), nil
+}
+
+// checkSpatialIndexColumns applies MySQL's rules for a SPATIAL index: one
+// column (1070), of a spatial type (1687), NOT NULL (1252).
+func checkSpatialIndexColumns(table *TableDef, columns []string) error {
+	if len(columns) != 1 {
+		return errors.New("Too many key parts specified; max 1 parts allowed") //nolint:staticcheck // MySQL's message (1070)
+	}
+	col := table.Columns[table.GetColumnIndex(columns[0])]
+	if _, spatial := spatialColumnKind(col.SQLType); !spatial {
+		return errors.New("A SPATIAL index may only contain a geometrical type column") //nolint:staticcheck // MySQL's message (1687)
+	}
+	if !col.NotNull {
+		return errors.New("All parts of a SPATIAL index must be NOT NULL") //nolint:staticcheck // MySQL's message (1252)
+	}
+	return nil
+}

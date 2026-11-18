@@ -90,6 +90,7 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 			ExplicitCollation: stmt.Column.Collation != "",
 			Dimensions:        stmt.Column.Dimensions,
 			Invisible:         stmt.Column.Invisible,
+			SRID:              stmt.Column.SRID,
 		}
 		// MySQL: a MODIFY/CHANGE without COLLATE gives the column the
 		// table's default collation.
@@ -193,6 +194,9 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 					// 8.4's 1265 (VARCHAR(10) to VARCHAR(4)); another type
 					// keeps the 1406 an INSERT gets (VARCHAR to CHAR).
 					return fmt.Errorf("Data truncated for column '%s' at row %d", newCol.Name, rowNum) //nolint:staticcheck // MySQL's message
+				}
+				if _, spatial := spatialColumnKind(newCol.SQLType); spatial {
+					return err // 1416 and 3643 name no row
 				}
 				return fmt.Errorf("%w at row %d", err, rowNum) // MySQL names the row
 			}

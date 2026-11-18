@@ -209,6 +209,9 @@ type ColumnDef struct {
 	// (non-strict: NULL with the warning), and SHOW CREATE TABLE writes no
 	// DEFAULT NULL. SET DEFAULT and MODIFY/CHANGE clear it.
 	NoDefault bool `json:"no_default,omitempty"`
+	// SRID is a spatial column's SRID attribute: only geometries of that
+	// SRID are stored (3643), and SHOW CREATE TABLE writes it.
+	SRID *uint32 `json:"srid,omitempty"`
 }
 
 // IndexDef represents an index definition
@@ -243,6 +246,9 @@ type IndexDef struct {
 	// uniqueness of a primary key); not listed by SHOW INDEX, SHOW CREATE
 	// TABLE, information_schema or dumps.
 	Hidden bool `json:"hidden,omitempty"`
+	// Spatial: declared SPATIAL KEY (an ordinary index over the geometry
+	// bytes, shown as SPATIAL by SHOW CREATE TABLE and SHOW INDEX).
+	Spatial bool `json:"spatial,omitempty"`
 	// Implicit: created by the engine for a foreign key no index served,
 	// as InnoDB does; dropped silently when an index the user creates
 	// takes its place (DB.dropImplicitIndexes).

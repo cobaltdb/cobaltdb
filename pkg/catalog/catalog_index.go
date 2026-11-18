@@ -51,6 +51,12 @@ func (c *Catalog) CreateIndex(stmt *query.CreateIndexStmt) (err error) {
 		keyColumns[i] = table.Columns[ci].Name
 	}
 
+	if stmt.Spatial {
+		if err := checkSpatialIndexColumns(table, keyColumns); err != nil {
+			return err
+		}
+	}
+
 	// Create B+Tree for the index
 	indexTree, err := btree.NewBTree(c.pool)
 	if err != nil {
@@ -69,6 +75,7 @@ func (c *Catalog) CreateIndex(stmt *query.CreateIndexStmt) (err error) {
 		NullEntries: !stmt.Unique && len(stmt.Columns) > 1,
 		Hidden:      stmt.Hidden,
 		Implicit:    stmt.Implicit,
+		Spatial:     stmt.Spatial,
 		Seq:         nextIndexSeq(),
 	}
 	if stmt.KeyName != "" && stmt.KeyName != stmt.Index {

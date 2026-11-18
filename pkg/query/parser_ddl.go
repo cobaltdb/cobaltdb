@@ -158,6 +158,16 @@ func (p *Parser) parseCreate() (Statement, error) {
 		if routineWord(p.current(), "EVENT") && !temporary && !orReplace {
 			return p.parseCreateEvent() // event.go
 		}
+		if isKeywordIdentifier(p.current(), "SPATIAL") && p.peek().Type == TokenIndex && !temporary {
+			// CREATE SPATIAL INDEX: an ordinary index shown as SPATIAL.
+			p.advance()
+			stmt, err := p.parseCreateIndex()
+			if err != nil {
+				return nil, err
+			}
+			stmt.Spatial = true
+			return stmt, nil
+		}
 		return nil, fmt.Errorf("unexpected token after CREATE: %s", p.current().Literal)
 	}
 }
@@ -318,10 +328,8 @@ func (p *Parser) parseCreateTable() (*CreateTableStmt, error) {
 			if err != nil {
 				return nil, err
 			}
-			if !spatial {
-				stmt.KeyOrder = append(stmt.KeyOrder, "k:"+strconv.Itoa(len(stmt.Indexes)))
-				stmt.Indexes = append(stmt.Indexes, TableIndexDef{Name: name, Columns: cols, FullText: fullText, ColumnOptions: p.indexColumnOptions, Comment: p.indexComment})
-			}
+			stmt.KeyOrder = append(stmt.KeyOrder, "k:"+strconv.Itoa(len(stmt.Indexes)))
+			stmt.Indexes = append(stmt.Indexes, TableIndexDef{Name: name, Columns: cols, FullText: fullText, Spatial: spatial, ColumnOptions: p.indexColumnOptions, Comment: p.indexComment})
 			if !p.match(TokenComma) {
 				break
 			}
@@ -1296,8 +1304,15 @@ func (p *Parser) parseColumnDef() (*ColumnDef, error) {
 			pendingConstraintName = ""
 		case TokenIdentifier:
 			if strings.EqualFold(p.current().Literal, "SRID") && p.peek().Type == TokenNumber {
-				// A spatial column's SRID attribute (MySQL 8): accepted.
+				// A spatial column's SRID attribute (MySQL 8): only
+				// geometries of that SRID are stored.
 				p.advance()
+				n, err := strconv.ParseUint(p.current().Literal, 10, 32)
+				if err != nil {
+					return nil, fmt.Errorf("invalid SRID %s", p.current().Literal)
+				}
+				srid := uint32(n)
+				col.SRID = &srid
 				p.advance()
 				continue
 			}
@@ -2543,10 +2558,13 @@ func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 			stmt.Action = "ADD_FULLTEXT"
 			return p.parseAlterIndexDef(stmt)
 		case isKeywordIdentifier(p.current(), "SPATIAL"):
-			// Like SPATIAL keys in CREATE TABLE: accepted and ignored.
+			// An ordinary index shown as SPATIAL, like SPATIAL keys in
+			// CREATE TABLE.
 			p.advance()
 			p.parseIndexKeyword()
-			stmt.Action = "KEYS_HINT"
+			stmt.Action = "ADD_INDEX"
+			stmt.ConstraintType = "INDEX"
+			stmt.Spatial = true
 			return p.parseAlterIndexDef(stmt)
 		case p.current().Type == TokenPrimary:
 			p.advance()

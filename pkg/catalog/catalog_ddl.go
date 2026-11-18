@@ -210,6 +210,7 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 			Dimensions:        col.Dimensions,
 			Invisible:         col.Invisible || col.Hidden,
 			Hidden:            col.Hidden,
+			SRID:              col.SRID,
 		}
 		if col.Hidden {
 			tableDef.Columns[i].Type = hiddenColumnType
@@ -1417,6 +1418,7 @@ func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) (err error) {
 		Dimensions:        stmt.Column.Dimensions,
 		Invisible:         stmt.Column.Invisible || stmt.Column.Hidden,
 		Hidden:            stmt.Column.Hidden,
+		SRID:              stmt.Column.SRID,
 	}
 	if newCol.Hidden {
 		newCol.Type = hiddenColumnType

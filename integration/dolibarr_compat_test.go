@@ -25,7 +25,7 @@ func TestSpatialColumnsAndRepeatedSchemaChanges(t *testing.T) {
 	ctx := context.Background()
 	for _, s := range []string{
 		"CREATE TABLE g (id INT PRIMARY KEY, geopoint point DEFAULT NULL, shape GEOMETRY NOT NULL SRID 4326, area POLYGON, gc GEOMETRYCOLLECTION)",
-		"INSERT INTO g (id, shape) VALUES (1, 0x000000000101000000000000000000F03F0000000000000040)",
+		"INSERT INTO g (id, shape) VALUES (1, 0xE61000000101000000000000000000F03F0000000000000040)",
 		"CREATE TABLE p (id INT PRIMARY KEY)",
 		"CREATE TABLE c (id INT PRIMARY KEY, pid INT, CONSTRAINT fk_x FOREIGN KEY (pid) REFERENCES p (id))",
 	} {
@@ -36,7 +36,7 @@ func TestSpatialColumnsAndRepeatedSchemaChanges(t *testing.T) {
 	if got, want := rowsToStr(t, db, ctx, "SELECT COLUMN_NAME, DATA_TYPE FROM information_schema.COLUMNS WHERE TABLE_NAME = 'g' ORDER BY ORDINAL_POSITION"), "id|int;geopoint|point;shape|geometry;area|polygon;gc|geomcollection"; got != want {
 		t.Errorf("spatial types: got %s, want %s", got, want)
 	}
-	if got := rowsToStr(t, db, ctx, "SELECT HEX(shape), geopoint FROM g"); got != "000000000101000000000000000000F03F0000000000000040|NULL" {
+	if got := rowsToStr(t, db, ctx, "SELECT HEX(shape), geopoint FROM g"); got != "E61000000101000000000000000000F03F0000000000000040|NULL" {
 		t.Errorf("spatial value: %s", got)
 	}
 	for _, tc := range []struct{ stmt, want string }{

@@ -173,6 +173,10 @@ func (c *Catalog) MySQLCreateTable(name string) (string, error) {
 		if col.NotNull || col.PrimaryKey || containsFold(t.PrimaryKey, col.Name) {
 			line += " NOT NULL"
 		}
+		if col.SRID != nil {
+			// After the type, or after NOT NULL, as MySQL writes it.
+			line += fmt.Sprintf(" /*!80003 SRID %d */", *col.SRID)
+		}
 		if col.AutoIncrement {
 			line += " AUTO_INCREMENT"
 		}
@@ -213,6 +217,8 @@ func (c *Catalog) MySQLCreateTable(name string) (string, error) {
 			lines = append(lines, "  UNIQUE KEY "+mysqlQuote(k.name)+" ("+keyPartsSQL(t, k.columns, k.options)+")"+keyCommentSQL(k.comment))
 		case k.fullText:
 			lines = append(lines, "  FULLTEXT KEY "+mysqlQuote(k.name)+" ("+mysqlQuoteList(k.columns)+")")
+		case k.spatial:
+			lines = append(lines, "  SPATIAL KEY "+mysqlQuote(k.name)+" ("+mysqlQuoteList(k.columns)+")"+keyCommentSQL(k.comment))
 		default:
 			lines = append(lines, "  KEY "+mysqlQuote(k.name)+" ("+keyPartsSQL(t, k.columns, k.options)+")"+keyCommentSQL(k.comment))
 		}

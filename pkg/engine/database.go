@@ -2234,6 +2234,10 @@ func (db *DB) executeShowIndexQuery(ctx context.Context, stmt *query.ShowIndexSt
 		if idx.Unique {
 			nonUnique = 0
 		}
+		if idx.Spatial {
+			addIndexRows(idx.DisplayName(), idx.Columns, []string{"(32)"}, nonUnique, "SPATIAL", idx.Comment)
+			continue
+		}
 		addIndexRows(idx.DisplayName(), idx.Columns, idx.ColumnOptions, nonUnique, "BTREE", idx.Comment)
 	}
 	// FULLTEXT keys last, as MySQL lists them.

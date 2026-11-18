@@ -46,6 +46,13 @@ func enforceColumnTypes(table *TableDef, row []interface{}) error {
 			v   interface{}
 			err error
 		)
+		if kind, spatial := spatialColumnKind(col.SQLType); spatial {
+			if v, err = checkGeometryColumnValue(&table.Columns[i], kind, row[i]); err != nil {
+				return err
+			}
+			row[i] = v
+			continue
+		}
 		switch col.Type {
 		case "INTEGER":
 			v, err = coerceIntegerColumnValue(row[i])

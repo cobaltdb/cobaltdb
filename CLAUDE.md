@@ -1705,6 +1705,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   mean radius for a geographic SRS). Other geographic measurements return
   `errSpatialNotSupported`. Result types: `spatialFunctionTypes`
   (`pkg/engine/result_types.go`).
+  Writes to a spatial column are checked by `checkGeometryColumnValue`
+  (kind 1416, `ColumnDef.SRID` 3643); SPATIAL KEYs are ordinary indexes
+  over the bytes flagged `IndexDef.Spatial` for display
+  (`checkSpatialIndexColumns`: one NOT NULL geometry column).
 - **LOAD DATA** (`pkg/engine/load_data.go`, parsed in
   `pkg/query/load_data.go`) — the content comes from the client for LOCAL
   over the MySQL protocol (`handleLoadDataLocal`, 0xFB request,

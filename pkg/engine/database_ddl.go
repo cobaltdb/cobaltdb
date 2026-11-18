@@ -63,6 +63,7 @@ func (db *DB) executeCreateTable(ctx context.Context, stmt *query.CreateTableStm
 			cols, options []string
 			unique        = true
 			fullText      bool
+			spatial       bool
 			comment       string
 		)
 		switch kind {
@@ -94,6 +95,7 @@ func (db *DB) executeCreateTable(ctx context.Context, stmt *query.CreateTableStm
 			i, _ := strconv.Atoi(arg)
 			def := stmt.Indexes[i]
 			cols, options, unique, fullText, comment = def.Columns, def.ColumnOptions, false, def.FullText, def.Comment
+			spatial = def.Spatial
 		default:
 			continue
 		}
@@ -107,8 +109,11 @@ func (db *DB) executeCreateTable(ctx context.Context, stmt *query.CreateTableStm
 		if err != nil {
 			return Result{}, cleanupOnError(err)
 		}
-		idx := &query.CreateIndexStmt{Index: name, KeyName: key, Table: stmt.Table, Columns: cols, ColumnOptions: options, Unique: unique, Comment: comment}
+		idx := &query.CreateIndexStmt{Index: name, KeyName: key, Table: stmt.Table, Columns: cols, ColumnOptions: options, Unique: unique, Comment: comment, Spatial: spatial}
 		if err := db.createIndexWithFunctionalParts(idx, db.catalog.CreateIndex); err != nil {
+			if spatial {
+				return Result{}, cleanupOnError(err) // MySQL's 1252/1687 texts
+			}
 			return Result{}, cleanupOnError(fmt.Errorf("creating index %s: %w", key, err))
 		}
 	}
@@ -550,6 +555,7 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 			ColumnOptions: stmt.ConstraintColumnOptions,
 			Comment:       stmt.ConstraintComment,
 			Unique:        stmt.ConstraintType == "UNIQUE",
+			Spatial:       stmt.Spatial,
 		}
 		if err := db.createUserIndex(idx); err != nil {
 			return Result{}, err

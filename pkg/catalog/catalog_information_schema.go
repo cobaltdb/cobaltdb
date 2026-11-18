@@ -174,7 +174,7 @@ var informationSchemaTableNames = []string{
 	"column_statistics", "columns", "engines", "events", "files", "global_status", "global_variables",
 	"innodb_trx", "key_column_usage", "keywords",
 	"parameters", "partitions", "plugins", "processlist", "referential_constraints", "routines",
-	"schemata", "session_status", "session_variables", "statistics",
+	"schemata", "session_status", "session_variables", "st_geometry_columns", "statistics",
 	"table_constraints", "tables", "triggers", "views",
 }
 
@@ -272,7 +272,7 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 				ci := columnInfo(t, &col)
 				add(informationSchemaCatalog, schema, t.Name, col.Name, position, ci.def, ci.nullable, ci.dataType,
 					ci.charLen, octetLengthForCharset(ci.dataType, ci.charLen, ci.charset), ci.precision, ci.scale, ci.datetimePrecision, ci.charset, ci.collation, ci.columnType,
-					columnKeyFrom(t, col, keysOf(t)), ci.extra, "select,insert,update,references", col.Comment, mysqlGenerationExpression(col.Generated), nil)
+					columnKeyFrom(t, col, keysOf(t)), ci.extra, "select,insert,update,references", col.Comment, mysqlGenerationExpression(col.Generated), columnSRSID(&col))
 			}
 		}
 		for _, name := range c.sortedViewNames() {
@@ -349,6 +349,8 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 					indexType := "BTREE"
 					if idx.fullText {
 						collation, indexType = nil, "FULLTEXT"
+					} else if idx.spatial {
+						subPart, indexType = int64(32), "SPATIAL" // MySQL's
 					}
 					var column, expression interface{} = colName, nil
 					if col := columnByName(t, colName); col != nil && col.Hidden {
@@ -377,6 +379,22 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 			}
 			for _, chk := range checksByName(t) {
 				add(informationSchemaCatalog, schema, chk.name, schema, t.Name, "CHECK", chk.enforcedText())
+			}
+		}
+	case "st_geometry_columns":
+		// The spatial columns, with their SRID attribute (MySQL's view).
+		rs.columns = []string{"TABLE_CATALOG", "TABLE_SCHEMA", "TABLE_NAME", "COLUMN_NAME", "SRS_NAME", "SRS_ID", "GEOMETRY_TYPE_NAME"}
+		for _, t := range sorted {
+			for i := range t.Columns {
+				col := &t.Columns[i]
+				if _, spatial := spatialColumnKind(col.SQLType); !spatial || col.Hidden {
+					continue
+				}
+				var srsName interface{}
+				if col.SRID != nil {
+					srsName = spatialReferenceSystems[*col.SRID].name
+				}
+				add(informationSchemaCatalog, schema, t.Name, col.Name, srsName, columnSRSID(col), strings.ToLower(mysqlColumnTypeText(*col)))
 			}
 		}
 	case "check_constraints":
@@ -808,6 +826,7 @@ type tableKey struct {
 	options  []string // IndexDef.ColumnOptions
 	unique   bool
 	fullText bool
+	spatial  bool   // SPATIAL KEY
 	comment  string // the index's COMMENT
 }
 
@@ -932,7 +951,7 @@ func (c *Catalog) tableKeys(t *TableDef) []tableKey {
 	sortTableIndexes(t, indexes)
 	covered := map[string]bool{}
 	for _, idx := range indexes {
-		keys = append(keys, tableKey{name: idx.DisplayName(), columns: idx.Columns, options: idx.ColumnOptions, unique: idx.Unique, comment: idx.Comment})
+		keys = append(keys, tableKey{name: idx.DisplayName(), columns: idx.Columns, options: idx.ColumnOptions, unique: idx.Unique, spatial: idx.Spatial, comment: idx.Comment})
 		if idx.Unique && len(idx.Columns) == 1 {
 			covered[toLowerFast(idx.Columns[0])] = true
 		}
@@ -2003,4 +2022,12 @@ func (c *Catalog) utf8mb4DefaultCollation() string {
 		return d
 	}
 	return DefaultCollation
+}
+
+// columnSRSID is COLUMNS.SRS_ID: a spatial column's SRID attribute.
+func columnSRSID(col *ColumnDef) interface{} {
+	if col.SRID == nil {
+		return nil
+	}
+	return int64(*col.SRID)
 }

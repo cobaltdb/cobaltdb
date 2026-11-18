@@ -132,6 +132,10 @@ var mysqlSQLStates = map[uint16]string{
 	3819: "HY000", // ER_CHECK_CONSTRAINT_VIOLATED
 	3966: "22035", // ER_MISSING_JSON_VALUE
 	3037: "22023", // ER_GIS_INVALID_DATA
+	1416: "22003", // ER_CANT_CREATE_GEOMETRY_OBJECT
+	1252: "42000", // ER_SPATIAL_CANT_HAVE_NULL
+	1687: "42000", // ER_SPATIAL_MUST_HAVE_GEOM_COL
+	1070: "42000", // ER_TOO_MANY_KEY_PARTS
 	3548: "SR001", // ER_SRS_NOT_FOUND
 	3616: "22S02", // ER_LONGITUDE_OUT_OF_RANGE
 	3617: "22S03", // ER_LATITUDE_OUT_OF_RANGE
@@ -255,6 +259,16 @@ func mysqlErrorCode(err error) uint16 {
 		return 1690
 	case has("no value was found by 'json_value' on the specified path"):
 		return 3966 // ER_MISSING_JSON_VALUE
+	case has("all parts of a spatial index must be not null"):
+		return 1252 // ER_SPATIAL_CANT_HAVE_NULL
+	case has("a spatial index may only contain a geometrical type column"):
+		return 1687 // ER_SPATIAL_MUST_HAVE_GEOM_COL
+	case has("too many key parts specified; max 1 parts allowed"):
+		return 1070 // ER_TOO_MANY_KEY_PARTS
+	case has("cannot get geometry object from data you send to the geometry field"):
+		return 1416 // ER_CANT_CREATE_GEOMETRY_OBJECT
+	case has("the srid of the geometry does not match the srid of the column"):
+		return 3643 // ER_WRONG_SRID_FOR_COLUMN
 	case has("invalid gis data provided to function"):
 		return 3037 // ER_GIS_INVALID_DATA
 	case has("given two geometries of different srids"):
