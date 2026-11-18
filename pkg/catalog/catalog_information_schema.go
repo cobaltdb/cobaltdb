@@ -459,9 +459,10 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 		add("InnoDB", "DEFAULT", "CobaltDB storage engine: transactions, row-level checks and foreign keys", "YES", "NO", "YES")
 	case "collations":
 		rs.columns = []string{"COLLATION_NAME", "CHARACTER_SET_NAME", "ID", "IS_DEFAULT", "IS_COMPILED", "SORTLEN", "PAD_ATTRIBUTE"}
+		utf8mb4Default := c.utf8mb4DefaultCollation()
 		for _, name := range c.reportedCollations() {
 			isDefault := ""
-			if name == DefaultCollation {
+			if name == utf8mb4Default {
 				isDefault = "Yes"
 			}
 			pad := "NO PAD"
@@ -483,7 +484,7 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 	case "character_sets":
 		rs.columns = []string{"CHARACTER_SET_NAME", "DEFAULT_COLLATE_NAME", "DESCRIPTION", "MAXLEN"}
 		add("utf8mb3", "utf8mb3_general_ci", "UTF-8 Unicode", int64(3))
-		add("utf8mb4", DefaultCollation, "UTF-8 Unicode", int64(4))
+		add("utf8mb4", c.utf8mb4DefaultCollation(), "UTF-8 Unicode", int64(4))
 	case "session_status", "global_status":
 		rs.columns = []string{"VARIABLE_NAME", "VARIABLE_VALUE"}
 		if fn, _ := c.statusProvider.Load().(func() [][2]string); fn != nil {
@@ -1991,4 +1992,15 @@ func routineCharacteristics(sql string) (deterministic, access string) {
 		}
 	}
 	return
+}
+
+// utf8mb4DefaultCollation is the collation SHOW CHARACTER SET and SHOW
+// COLLATION report as utf8mb4's default: the server's default collation
+// (-default-collation; utf8mb4_0900_ai_ci on a MySQL-like server), which
+// tables created without COLLATE take. It was always utf8mb4_bin.
+func (c *Catalog) utf8mb4DefaultCollation() string {
+	if d := c.DatabaseCollation(); collationCharset(d) == "utf8mb4" {
+		return d
+	}
+	return DefaultCollation
 }

@@ -2672,8 +2672,9 @@ func (p *Parser) parseShow() (Statement, error) {
 			p.advance()
 			upperVar = "BINLOG EVENTS"
 		case "GRANTS":
-			// SHOW GRANTS [FOR user[@host]] is answered by the server, which
-			// knows the accounts; the engine reports full privileges.
+			// SHOW GRANTS [FOR user[@host]] is answered by the MySQL server
+			// from its accounts (protocol.handleShowGrants); the engine,
+			// without accounts, reports full privileges.
 			for p.current().Type != TokenSemicolon && p.current().Type != TokenEOF {
 				p.advance()
 			}

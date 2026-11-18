@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- SHOW GRANTS [FOR user] on an authenticating MySQL server answers from
+  the account's privileges (every user was shown root's ALL PRIVILEGES);
+  another account's grants need an administrator (1044), an unknown
+  account is 1141. SHOW CHARACTER SET and SHOW COLLATION report the
+  server's default collation as utf8mb4's default (it was always
+  utf8mb4_bin).
 - COUNT is declared BIGINT also over no rows, and SUM/AVG of a DOUBLE
   column, the statistical aggregates and arithmetic with a DOUBLE operand
   or a float argument are declared DOUBLE, as MySQL types them (over no
