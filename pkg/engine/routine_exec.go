@@ -397,6 +397,7 @@ var routineErrorMapper atomic.Pointer[func(error) (int, string)]
 // error numbers and SQLSTATEs that stored program handlers match against.
 func SetRoutineErrorMapper(f func(error) (int, string)) {
 	routineErrorMapper.Store(&f)
+	catalog.SetErrorCodeMapper(f) // trigger body handlers
 }
 
 func (r *routineExec) runHandler(h *activeHandler) error {

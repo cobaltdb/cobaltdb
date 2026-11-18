@@ -39,6 +39,12 @@ type triggerFrame struct {
 	columns        []ColumnDef
 	names, types   []string
 	values         []interface{}
+	// scopes are the open blocks (their handlers), running the blocks
+	// whose handler runs, handling the errors those handlers handle
+	// (catalog_trigger_handlers.go).
+	scopes   []*triggerScope
+	running  []*triggerScope
+	handling []error
 }
 
 func (f *triggerFrame) vars() map[string]interface{} {
@@ -92,20 +98,36 @@ func (f *triggerFrame) assign(name string, v interface{}) error {
 
 func (f *triggerFrame) block(body []query.Statement, label string) error {
 	start := len(f.names)
+	scope := &triggerScope{}
+	f.scopes = append(f.scopes, scope)
 	defer func() {
 		f.names, f.types, f.values = f.names[:start], f.types[:start], f.values[:start]
+		f.scopes = f.scopes[:len(f.scopes)-1]
 	}()
 	err := f.list(body)
 	var leave *fnLeave
 	if errors.As(err, &leave) && label != "" && strings.EqualFold(leave.label, label) {
 		return nil
 	}
+	if exit, ok := err.(*triggerExit); ok && exit.scope == scope {
+		return nil // an EXIT handler declared in this block ran
+	}
+	if raised, ok := err.(*triggerRaised); ok && raised.from == scope {
+		return raised.err
+	}
 	return err
 }
 
 func (f *triggerFrame) list(body []query.Statement) error {
 	for _, stmt := range body {
-		if err := f.run(stmt); err != nil {
+		err := f.run(stmt)
+		if err == nil || triggerControl(err) {
+			if err != nil {
+				return err
+			}
+			continue
+		}
+		if err = f.handle(err); err != nil {
 			return err
 		}
 	}
@@ -220,8 +242,18 @@ func (f *triggerFrame) run(stmt query.Statement) error {
 		return &fnLeave{label: s.Label}
 	case *query.IterateStmt:
 		return &fnIterate{label: s.Label}
+	case *query.DeclareHandlerStmt:
+		scope := f.scopes[len(f.scopes)-1]
+		scope.handlers = append(scope.handlers, s)
+		return nil
 	case *query.SignalStmt:
+		if s.Resignal {
+			return f.resignal(s)
+		}
 		sig := &SignalError{SQLState: s.SQLState, Errno: 1644, Message: "Unhandled user-defined exception condition"}
+		if strings.HasPrefix(s.SQLState, "01") {
+			sig.Errno, sig.Message = 1642, "Unhandled user-defined warning condition"
+		}
 		if s.Message != nil {
 			v, err := f.eval(s.Message)
 			if err != nil {
@@ -237,6 +269,10 @@ func (f *triggerFrame) run(stmt query.Statement) error {
 			if n, ok := toInt(v); ok && n > 0 && n < 65536 {
 				sig.Errno = uint16(n)
 			}
+		}
+		if strings.HasPrefix(s.SQLState, "01") {
+			noteWarning(sig) // a warning-class condition does not fail
+			return nil
 		}
 		return sig
 	case *query.SelectStmt:
