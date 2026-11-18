@@ -580,7 +580,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `EvalContext.EnumOrdinal`: arithmetic, comparisons with numbers, IN
   lists of number literals; SUM/AVG/STD/VARIANCE arguments are rewritten to
   `col + 0` by `enumAggregatesAsNumbers`, `catalog_enum_aggregate.go`), and a number written to it
-  stores the value at that position (`enumValueForNumber`); A SET
+  stores the value at that position (`enumValueForNumber`; a whole-number
+  string that is no member too, as MySQL reads it); A SET
   value in the same contexts is its bit mask (`setBitmask`), and a number
   written to a SET names members by bits (`setValueForNumber`), while
   text is normalized to declared members in order (`normalizeSetText`,

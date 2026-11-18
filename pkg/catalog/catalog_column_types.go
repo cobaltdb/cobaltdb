@@ -101,6 +101,13 @@ func enforceColumnTypes(table *TableDef, row []interface{}) error {
 				var named bool
 				if v, named = enumValueForNumber(values, v); !named && isNumberValue(v) {
 					err = fmt.Errorf("Data truncated for column '%s'", col.Name) //nolint:staticcheck // MySQL's message
+				} else if s, ok := toString(v); ok && !enumMember(values, strings.TrimRight(s, " ")) {
+					// A string that names no member but is a whole number
+					// is a position, as in MySQL: '2' stores the second
+					// value (PDO and other drivers send numbers as text).
+					if n, err := strconv.Atoi(strings.TrimSpace(s)); err == nil && n >= 1 && n <= len(values) {
+						v = values[n-1]
+					}
 				} else if s, ok := v.(string); ok && strings.HasSuffix(s, " ") {
 					// Trailing spaces do not count, as the members have none.
 					if trimmed := strings.TrimRight(s, " "); enumMember(values, trimmed) {

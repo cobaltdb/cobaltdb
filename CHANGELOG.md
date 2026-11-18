@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A string written to an ENUM column that names no member but is a whole
+  number is the value at that position, as in MySQL: `'2'` stores the
+  second value (drivers such as PDO send numbers as text). It failed with
+  1265.
 - A subquery reading an outer JSON column keeps it JSON:
   `EXISTS (SELECT 1 FROM t2 WHERE t1.j)` is true for an object and
   `t1.j = 'x'` matches the JSON string "x" (the outer value was
