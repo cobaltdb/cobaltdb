@@ -1312,7 +1312,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   TEXT/BLOB types' and VARBINARY(n)'s bytes (`declaredLimits.maxBytes`,
   `textTypeBytes`; non-strict writes cut text at a character boundary),
   TINYINT/SMALLINT/MEDIUMINT ranges, BIT(n)'s n bits (1406,
-  `declaredLimits.isBit`), BINARY(n) padding with 0x00 bytes
+  `declaredLimits.isBit`; a binary string is its big-endian bytes,
+  `bitBytesValue`), BINARY(n) padding with 0x00 bytes
   (`declaredLimits.binaryLen`, `padBinary`), and
   DECIMAL(p,s) rounding and integer digits. DATE/DATETIME/TIMESTAMP values are
   read in MySQL's input forms and stored canonically, impossible ones

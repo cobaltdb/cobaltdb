@@ -49,6 +49,15 @@ func enforceColumnTypes(table *TableDef, row []interface{}) error {
 		switch col.Type {
 		case "INTEGER":
 			v, err = coerceIntegerColumnValue(row[i])
+			if err != nil && col.SQLType != "" && declaredLimitsFor(col.SQLType).isBit {
+				// A binary string written to a BIT column is its bytes,
+				// big-endian, as in MySQL: Connector/J and prepared
+				// statements send BIT values as bytes (0xff was refused
+				// as an incorrect integer).
+				if n, ok := bitBytesValue(row[i]); ok {
+					v, err = n, nil
+				}
+			}
 			if err != nil && unsignedBigintType(col.SQLType) {
 				// BIGINT UNSIGNED holds 2^63 .. 2^64-1 too
 				// (catalog_decimal_exact.go).
@@ -716,4 +725,31 @@ func decimalValueError(col *ColumnDef, err error) error {
 		return err
 	}
 	return fmt.Errorf("invalid decimal value %s", strings.TrimPrefix(msg, "invalid real value "))
+}
+
+// bitBytesValue reads a binary string as the big-endian number its bytes
+// spell (at most 8 bytes), as MySQL stores a string in a BIT column.
+func bitBytesValue(v interface{}) (int64, bool) {
+	var b []byte
+	switch x := v.(type) {
+	case []byte:
+		b = x
+	case string:
+		b = []byte(x)
+	case StringBox:
+		b = []byte(x.String())
+	default:
+		return 0, false
+	}
+	if len(b) == 0 || len(b) > 8 {
+		return 0, false
+	}
+	var n uint64
+	for _, c := range b {
+		n = n<<8 | uint64(c)
+	}
+	if n > math.MaxInt64 {
+		return 0, false
+	}
+	return int64(n), true // #nosec G115 -- checked above
 }

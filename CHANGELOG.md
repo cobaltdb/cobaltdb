@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A binary string written to a BIT column is read as its bytes,
+  big-endian, as in MySQL (Connector/J and prepared statements send BIT
+  values as bytes; `0xff` was refused as an incorrect integer value).
 - ALTER TABLE ... MODIFY over rows that do not fit fails as MySQL 8.4
   does: NULLs into NOT NULL are 1138 when the type stays and 1265 "Data
   truncated" when the values are converted to another type, and a value
