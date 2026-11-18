@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- INSTR, LOCATE and POSITION over case-insensitive strings follow
+  MySQL's rule: the substring is compared with the stretch of the string
+  of the same length in bytes, so case folds but an accented letter that
+  is longer in UTF-8 does not match its plain form (`LOCATE('e',
+  'Émile')` is 5, `LOCATE('ğ', 'cagri')` 0; both matched before).
 - CREATE VIEW refuses a body with an ambiguous column (1052) also when it
   joins a view (such views were stored and failed at every SELECT), the
   1052 message names the clause (`in where clause`, `in order clause`,

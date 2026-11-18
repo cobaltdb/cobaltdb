@@ -1820,6 +1820,9 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	if v, ok := roundApproximate(e.Name, e.Args, args, ev); ok {
 		return v, nil
 	}
+	if v, ok := foldedLocate(e.Name, e.Args, args, ev); ok {
+		return v, nil
+	}
 	foldCollatedArguments(e.Name, e.Args, args, ev)
 	caseInsensitiveRegexp(e.Name, e.Args, args, ev)
 	if len(args) == 1 && strings.EqualFold(e.Name, "RAND") {
@@ -1974,6 +1977,78 @@ func foldCollatedArguments(name string, exprs []Expression, args []interface{}, 
 	for i := range args {
 		args[i] = ce.FoldForComparison(args[i])
 	}
+}
+
+// foldedLocate evaluates INSTR, LOCATE and POSITION when their strings
+// compare folded, as MySQL's my_instr_mb does: the substring is compared,
+// under the collation, with the stretch of the string of the same length
+// in BYTES at each character. So LOCATE('G', 'cagri') is 3 but
+// LOCATE('e', 'Émile') is 5 and LOCATE('ğ', 'cagri') 0 (the lengths in
+// bytes differ), where folding both whole strings found 1 and 3. NULLs,
+// non-strings and empty substrings take the plain path.
+func foldedLocate(name string, exprs []Expression, args []interface{}, ev Evaluator) (interface{}, bool) {
+	var hayIdx, needleIdx int
+	switch strings.ToUpper(name) {
+	case "INSTR":
+		if len(args) != 2 {
+			return nil, false
+		}
+		hayIdx, needleIdx = 0, 1
+	case "LOCATE", "POSITION":
+		if len(args) != 2 && len(args) != 3 {
+			return nil, false
+		}
+		hayIdx, needleIdx = 1, 0
+	default:
+		return nil, false
+	}
+	ce, ok := ev.(CollationEvaluator)
+	if !ok || len(exprs) != len(args) || !ce.ComparisonFolds(exprs[0], exprs[1]) {
+		return nil, false
+	}
+	text := func(v interface{}) (string, bool) {
+		switch x := v.(type) {
+		case string:
+			return x, true
+		case fmt.Stringer: // scanned text (catalog.StringBox)
+			return x.String(), true
+		}
+		return "", false
+	}
+	hay, hok := text(args[hayIdx])
+	needle, nok := text(args[needleIdx])
+	if !hok || !nok || needle == "" {
+		return nil, false
+	}
+	start := int64(1)
+	if len(args) == 3 {
+		switch p := args[2].(type) {
+		case int64:
+			start = p
+		case int:
+			start = int64(p)
+		default:
+			return nil, false
+		}
+		if start < 1 {
+			return int64(0), true
+		}
+	}
+	want := fmt.Sprint(ce.FoldForComparison(needle))
+	pos := int64(0)
+	for off := range hay {
+		pos++
+		if pos < start {
+			continue
+		}
+		if off+len(needle) > len(hay) {
+			break
+		}
+		if fmt.Sprint(ce.FoldForComparison(hay[off:off+len(needle)])) == want {
+			return pos, true
+		}
+	}
+	return int64(0), true
 }
 
 // StarExpr represents * in SELECT *
