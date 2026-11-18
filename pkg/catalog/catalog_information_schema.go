@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
@@ -351,7 +352,8 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 					}
 					var column, expression interface{} = colName, nil
 					if col := columnByName(t, colName); col != nil && col.Hidden {
-						column, expression = nil, col.Generated // a functional key part
+						// a functional key part
+						column, expression, nullable = FunctionalKeyPart(t, *col)
 					}
 					add(informationSchemaCatalog, schema, t.Name, nonUnique, schema, idx.name, int64(i+1), column,
 						collation, cardinality, subPart, nil, nullable, indexType, "", idx.comment, "YES", expression)
@@ -887,6 +889,11 @@ func indexKeyLess(t *TableDef, a, b *IndexDef) bool {
 	if ga, gb := group(a), group(b); ga != gb {
 		return ga < gb
 	}
+	// Keys over virtual generated columns (functional indexes included)
+	// come after the others, as MySQL's sort_keys orders them.
+	if va, vb := virtualColumnKey(t, a), virtualColumnKey(t, b); va != vb {
+		return vb
+	}
 	if a.Seq != b.Seq {
 		return a.Seq < b.Seq
 	}
@@ -1326,13 +1333,21 @@ func mysqlDeclaredColumnType(sqlType string) (declaredColumnType, bool) {
 	case "LONGTEXT", "CLOB", "STRING":
 		d.dataType, d.columnType, d.charLen = "longtext", "longtext", int64(4294967295)
 	case "ENUM", "SET":
-		longest := int64(0)
-		for _, v := range strings.Split(args, ",") {
-			if n := int64(len(strings.Trim(strings.TrimSpace(v), "'"))); n > longest {
+		// ENUM: the longest member; SET: every member joined by commas
+		// (MySQL's 'p,q' is 3; it was the longest member).
+		longest, total := int64(0), int64(0)
+		members := strings.Split(args, ",")
+		for _, v := range members {
+			n := int64(utf8.RuneCountInString(strings.Trim(strings.TrimSpace(v), "'")))
+			total += n
+			if n > longest {
 				longest = n
 			}
 		}
 		d.charLen = longest
+		if base == "SET" {
+			d.charLen = total + int64(len(members)-1)
+		}
 	case "DATETIME", "TIMESTAMP", "TIME":
 		d.datetimePrecision = int64(0)
 		if p := argInt(0); p != nil {

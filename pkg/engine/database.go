@@ -2185,7 +2185,7 @@ func (db *DB) executeShowIndexQuery(ctx context.Context, stmt *query.ShowIndexSt
 			var column, expression interface{} = c, nil
 			for _, tc := range table.Columns {
 				if tc.Hidden && strings.EqualFold(tc.Name, c) {
-					column, expression = nil, tc.Generated // a functional key part
+					column, expression, nullable = catalog.FunctionalKeyPart(table, tc) // a functional key part
 				}
 			}
 			subPart, order := catalog.KeyPartOption(options, i)

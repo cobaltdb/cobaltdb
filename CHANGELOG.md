@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Integer arithmetic (`a + 1`, `t * 2`, `-i`) is typed as MySQL types it:
+  CREATE TABLE ... AS SELECT and view columns are `int` or `bigint` by
+  MySQL's display lengths (view columns were `text`), and DECIMAL
+  arithmetic with an integer column counts the column's digits (`i + d`
+  is DECIMAL(13,2), it was DECIMAL(65,2)). information_schema reports a
+  SET column's length as its members joined by commas, a functional key
+  part's EXPRESSION in MySQL's canonical form with NULLABLE derived from
+  the expression, and keys over virtual columns after the others.
 - Predicates (`a = b`, `IN`, `LIKE`, `IS NULL`, `NOT`, `AND`, ...) and
   MySQL's integer functions (`LENGTH`, `LOCATE`, `MONTH`, `JSON_LENGTH`,
   `CRC32`, ...) are typed as MySQL types them: `CREATE TABLE ... AS

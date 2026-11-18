@@ -102,7 +102,7 @@ func TestFunctionalIndexes(t *testing.T) {
 		{"SELECT * FROM u WHERE id = 1", `1|A@x.com|2024-01-05|{"k": 1}`},
 		{"SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_NAME = 'u'", "4"},
 		{"SELECT INDEX_NAME, COLUMN_NAME, EXPRESSION FROM information_schema.STATISTICS WHERE TABLE_NAME = 'u' AND INDEX_NAME = 'ux_lower'",
-			"ux_lower|NULL|LOWER(email)"},
+			"ux_lower|NULL|lower(`email`)"}, // MySQL's canonical text
 	} {
 		if got := rowsToStr(t, db, ctx, tc.q); got != tc.want {
 			t.Errorf("%s\n got %q\nwant %q", tc.q, got, tc.want)

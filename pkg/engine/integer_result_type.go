@@ -43,8 +43,13 @@ var integerFunctionTypes = map[string]string{
 }
 
 // integerResultType is the declared type of an integer-valued
-// expression, or false.
-func integerResultType(e query.Expression) (string, bool) {
+// expression, or false. Integer arithmetic (+ - * of integer columns,
+// integer literals and integer results; INT + 1 is BIGINT in MySQL) is
+// BIGINT: view and CTAS columns of a + 1 were TEXT.
+func integerResultType(e query.Expression, lookup func(qualifier, column string) string) (string, bool) {
+	if t, ok := integerArithmeticType(e, lookup); ok {
+		return t, true
+	}
 	switch x := e.(type) {
 	case *query.FunctionCall:
 		t, ok := integerFunctionTypes[strings.ToUpper(x.Name)]
@@ -86,4 +91,136 @@ func integerDeclColumnType(declared string) (string, bool) {
 		return "INT UNSIGNED", true
 	}
 	return "", false
+}
+
+// integerArithmeticLength is the display length MySQL gives + - * over
+// signed integer operands (+/-: the longer operand's plus one, *: the
+// sum), or false for other expressions.
+func integerArithmeticLength(e query.Expression, lookup func(qualifier, column string) string, depth int) (int, bool) {
+	b, ok := e.(*query.BinaryExpr)
+	if !ok || depth > 32 {
+		return 0, false
+	}
+	switch b.Operator {
+	case query.TokenPlus, query.TokenMinus, query.TokenStar:
+	default:
+		return 0, false
+	}
+	l, lok := integerOperandLength(b.Left, lookup, depth+1)
+	r, rok := integerOperandLength(b.Right, lookup, depth+1)
+	if !lok || !rok {
+		return 0, false
+	}
+	if b.Operator == query.TokenStar {
+		return l + r, true
+	}
+	return maxInt(l, r) + 1, true
+}
+
+// integerOperandLength is the display length of a signed integer-valued
+// operand (MySQL's: INT 11, TINYINT 4, a literal its digits), or false.
+func integerOperandLength(e query.Expression, lookup func(qualifier, column string) string, depth int) (int, bool) {
+	switch x := e.(type) {
+	case *query.NumberLiteral:
+		if strings.ContainsAny(x.Raw, ".eExX") {
+			return 0, false
+		}
+		return len(x.Raw), true
+	case *query.UnaryExpr:
+		if x.Operator == query.TokenMinus {
+			return integerOperandLength(x.Expr, lookup, depth+1)
+		}
+	case *query.Identifier:
+		return signedIntegerLength(lookup("", x.Name))
+	case *query.QualifiedIdentifier:
+		return signedIntegerLength(lookup(x.Table, x.Column))
+	case *query.BinaryExpr:
+		return integerArithmeticLength(x, lookup, depth)
+	case *query.FunctionCall:
+		switch integerFunctionTypes[strings.ToUpper(x.Name)] {
+		case intDecl:
+			return 10, true
+		case "BIGINT":
+			return 21, true
+		}
+	}
+	return 0, false
+}
+
+// signedIntegerLength is the display length of a declared signed integer
+// column type, or false.
+func signedIntegerLength(sqlType string) (int, bool) {
+	if sqlType == intDecl {
+		return 11, true
+	}
+	upper := strings.ToUpper(strings.TrimSpace(sqlType))
+	if upper == "" || strings.Contains(upper, "UNSIGNED") {
+		return 0, false
+	}
+	switch hintBase(upper) {
+	case "BOOLEAN", "BOOL":
+		return 1, true
+	case "TINYINT":
+		if strings.HasPrefix(upper, "TINYINT(1)") {
+			return 1, true
+		}
+		return 4, true
+	case "SMALLINT":
+		return 6, true
+	case "MEDIUMINT":
+		return 9, true
+	case "INT", "INTEGER":
+		return 11, true
+	case "BIGINT":
+		return 20, true
+	}
+	return 0, false
+}
+
+// integerArithmeticType is the declared type of integer arithmetic: int
+// in CTAS up to MySQL's int display length (11), bigint past it; BIGINT
+// on the wire either way.
+func integerArithmeticType(e query.Expression, lookup func(qualifier, column string) string) (string, bool) {
+	var n int
+	var ok bool
+	switch x := e.(type) {
+	case *query.BinaryExpr:
+		n, ok = integerArithmeticLength(x, lookup, 0)
+	case *query.UnaryExpr:
+		if x.Operator == query.TokenMinus { // -i is INT's length
+			n, ok = integerOperandLength(x, lookup, 0)
+		}
+	}
+	if !ok {
+		return "", false
+	}
+	if n <= 11 {
+		return intDecl, true
+	}
+	return "BIGINT", true
+}
+
+// integerDecimalPrecision is the number of digits MySQL's DECIMAL
+// arithmetic counts for an integer column type (INT 10, BIGINT 19).
+func integerDecimalPrecision(sqlType string) (int, bool) {
+	upper := strings.ToUpper(strings.TrimSpace(sqlType))
+	if sqlType == intDecl {
+		return 10, true
+	}
+	switch hintBase(upper) {
+	case "TINYINT", "BOOLEAN", "BOOL":
+		return 3, true
+	case "SMALLINT":
+		return 5, true
+	case "MEDIUMINT":
+		return 8, true
+	case "INT", "INTEGER":
+		return 10, true
+	case "BIGINT":
+		if strings.Contains(upper, "UNSIGNED") {
+			return 20, true
+		}
+		return 19, true
+	}
+	return 0, false
 }

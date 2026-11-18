@@ -1115,7 +1115,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   BIGINT 20, DATETIME(3) 23, DECIMAL(p,s) p+2), which also sets their
   wire metadata and view column types. Predicates and integer functions
   are declared by `integerResultType` (`integer_result_type.go`): BIGINT
-  on the wire, int (`intDecl`) or bigint in CTAS by MySQL's widths.
+  on the wire, int (`intDecl`) or bigint in CTAS by MySQL's widths;
+  integer + - * by MySQL's display lengths (`integerArithmeticLength`,
+  int up to 11), and integer columns count their digits in DECIMAL
+  precision (`integerDecimalPrecision`). Functional key parts are
+  described by `catalog.FunctionalKeyPart` (canonical text, nullability)
+  and keys over virtual columns sort last (`virtualColumnKey`).
   `executeCreateTableAsSelect`
   (`pkg/engine/database_ddl.go`) gives the query's columns their declared
   result types (`Rows.declTypes`, parsed back into a column definition by

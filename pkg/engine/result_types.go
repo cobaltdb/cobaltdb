@@ -221,7 +221,7 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 				out = append(out, typ)
 			} else if scale, ok := decimalScale(expr, lookup); ok {
 				out = append(out, decimalType(expr, lookup, scale))
-			} else if typ, ok := integerResultType(e); ok {
+			} else if typ, ok := integerResultType(e, lookup); ok {
 				out = append(out, typ) // LENGTH(s), JSON_LENGTH(j), ...
 			} else {
 				out = append(out, "")
@@ -252,7 +252,7 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 				out = append(out, temporalDecl)
 			} else if scale, ok := decimalScale(expr, lookup); ok {
 				out = append(out, decimalType(expr, lookup, scale))
-			} else if typ, ok := integerResultType(expr); ok {
+			} else if typ, ok := integerResultType(expr, lookup); ok {
 				out = append(out, typ) // a = b, x IN (...), NOT x, ...
 			} else {
 				out = append(out, "")
@@ -1381,6 +1381,9 @@ func decimalPrecision(expr query.Expression, lookup func(qualifier, column strin
 		} else {
 			q := e.(*query.QualifiedIdentifier)
 			t = lookup(q.Table, q.Column)
+		}
+		if p, ok := integerDecimalPrecision(t); ok {
+			return p, true // INT + 1.5 is DECIMAL(12,1): an INT has 10 digits
 		}
 		hint := declaredHint(t)
 		if strings.HasPrefix(hint, "DECIMAL(") {
