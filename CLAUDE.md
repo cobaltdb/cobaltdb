@@ -741,6 +741,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   in the session (`Session.prepared`, `pkg/engine/prepared_sql.go`);
   EXECUTE parses it again with `parseForSession` (the parse step of
   `runStatement`) and binds the USING user variables to its placeholders.
+  ROW_COUNT() is -1 after a statement returning rows
+  (`Session.recordRowsReturned`) and 0 after SET/DDL; UPDATE/DELETE
+  IGNORE turn a skipped row's error into a warning (`dml_ignore.go`).
   ROW_COUNT()/LAST_INSERT_ID() are recorded for the executed statement
   (`recordResult` skips the EXECUTE itself).
   `DO` runs its expressions as a SELECT without FROM (so named locks work).

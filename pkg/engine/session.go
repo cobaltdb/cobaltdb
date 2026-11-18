@@ -490,11 +490,22 @@ func (s *Session) recordResult(stmt query.Statement, r Result) {
 			s.systemVars["ROW_COUNT"] = r.ChangedRows()
 		}
 	default:
-		s.systemVars["ROW_COUNT"] = int64(-1)
+		s.systemVars["ROW_COUNT"] = int64(0) // DDL, SET, ...: 0, as in MySQL
 	}
 	if r.LastInsertID > 0 {
 		s.systemVars["LAST_INSERT_ID"] = r.LastInsertID
 	}
+}
+
+// recordRowsReturned records a statement that returned rows (SELECT,
+// UNION, SHOW, ...): ROW_COUNT() is -1 after it, as in MySQL.
+func (s *Session) recordRowsReturned() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.systemVars == nil {
+		s.systemVars = make(map[string]interface{})
+	}
+	s.systemVars["ROW_COUNT"] = int64(-1)
 }
 
 // SetTableFilter limits the tables and views information_schema (and so

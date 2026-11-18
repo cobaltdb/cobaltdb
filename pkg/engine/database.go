@@ -899,7 +899,7 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 				return Result{}, err
 			}
 			if sess != nil {
-				sess.recordResult(inner, Result{})
+				sess.recordRowsReturned()
 			}
 			return Result{}, rows.Close()
 		}
@@ -1173,7 +1173,7 @@ func (db *DB) query(ctx context.Context, sqlText string, stmt query.Statement, a
 				if n, limited := sess.sqlSelectLimit(); limited && !statementHasLimit(inner) && len(rows.rows) > n {
 					rows.rows = rows.rows[:n]
 				}
-				sess.recordResult(inner, Result{}) // ROW_COUNT() is -1 after a SELECT
+				sess.recordRowsReturned() // ROW_COUNT() is -1 after a SELECT
 			}
 		}
 		return rows, err

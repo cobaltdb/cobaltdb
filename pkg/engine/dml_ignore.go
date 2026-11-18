@@ -10,7 +10,8 @@ import (
 
 // UPDATE IGNORE and DELETE IGNORE (MySQL): a row whose change fails a
 // duplicate key, a foreign key or a CHECK constraint is left as it is and the statement goes
-// on with the other rows, instead of failing as a whole. A single-table
+// on with the other rows, instead of failing as a whole; the error becomes
+// a warning. A single-table
 // statement of a table with a primary key runs row by row: the keys of
 // the rows it matches are read first (in its ORDER BY / LIMIT), then each
 // row is changed by its own statement, and a row that fails one of those
@@ -87,6 +88,7 @@ func (db *DB) executeUpdateIgnore(ctx context.Context, stmt *query.UpdateStmt, a
 		res, err := db.executeUpdate(ctx, &cp, args)
 		if err != nil {
 			if ignorableRowError(err) {
+				catalog.NoteWarning(err) // MySQL turns the error into a warning
 				continue
 			}
 			return Result{}, true, err
@@ -116,6 +118,7 @@ func (db *DB) executeDeleteIgnore(ctx context.Context, stmt *query.DeleteStmt, a
 		res, err := db.executeDelete(ctx, &cp, args)
 		if err != nil {
 			if ignorableRowError(err) {
+				catalog.NoteWarning(err) // MySQL turns the error into a warning
 				continue
 			}
 			return Result{}, true, err

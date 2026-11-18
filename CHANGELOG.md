@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- UPDATE IGNORE and DELETE IGNORE record a warning (1062, 3819, 1451/1452)
+  for each row they skip, as MySQL does; they were silent. ROW_COUNT() is -1
+  after every statement that returns rows (SHOW included; it kept the
+  previous count) and 0 after SET and DDL (it was -1).
 - DROP DATABASE drops the database's events too, as MySQL does; they were
   kept and kept running. SHOW ENGINE INNODB STATUS|MUTEX, SHOW PROFILES,
   SHOW PROFILE and information_schema.INNODB_TRX answer with MySQL's result
