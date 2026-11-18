@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Fixed: an INSERT whose primary key value is non-deterministic
+  (`FLOOR(RAND() * 1000000)`) stored the row under a different key than
+  the value it holds (the expression was evaluated twice), so lookups by
+  its id missed it and CHECK TABLE reported the table corrupt. Tables
+  written that way can be repaired with REPAIR TABLE.
 - `CAST(x AS DECIMAL(p,s))` clamps a value past the type's range to its
   largest value, as MySQL does: `CAST(99999 AS DECIMAL(4,1))` is 999.9 (it
   was 99999.0) and plain DECIMAL is DECIMAL(10,0).

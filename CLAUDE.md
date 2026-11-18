@@ -1657,7 +1657,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   implicit transaction (atomic on a WAL database). Refused on a
   replication master. The SET clause parses with session variable
   substitution off (`@v` are the row's fields).
-- **Numeric primary key values** — a single INTEGER/REAL primary key is
+- **Numeric primary key values** — a non-deterministic primary key value
+  (RAND(), UUID()) is evaluated once per row (`pinPrimaryKeyValue`), or
+  the key and the stored row differ. A single INTEGER/REAL primary key is
   keyed by the value the column stores (`numericPrimaryKeyValue` in both
   INSERT paths); rows not stored under their value's key by earlier versions (text keys
   of numbers, generated keys of a defaulted key, `defaultPrimaryKeyKey`) are

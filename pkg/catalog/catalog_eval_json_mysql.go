@@ -551,10 +551,6 @@ func jsonValueHandler(args []interface{}) (interface{}, error) {
 	return string(b), nil
 }
 
-// jsonModifyHandler implements JSON_INSERT (add missing paths only),
-// JSON_REPLACE (change existing paths only), JSON_ARRAY_APPEND (append to
-// the array at path, wrapping a scalar) and JSON_ARRAY_INSERT (insert into
-// an array before path's index), with (path, value) pairs applied in order.
 // errJSONPathRoot is MySQL's 3153 for JSON_REMOVE of the whole document.
 var errJSONPathRoot = errors.New("The path expression '$' is not allowed in this context.") //nolint:staticcheck // MySQL's message (3153)
 
@@ -619,6 +615,10 @@ func jsonRemoveHandler(args []interface{}) (interface{}, error) {
 	return string(b), nil
 }
 
+// jsonModifyHandler implements JSON_INSERT (add missing paths only),
+// JSON_REPLACE (change existing paths only), JSON_ARRAY_APPEND (append to
+// the array at path, wrapping a scalar) and JSON_ARRAY_INSERT (insert into
+// an array before path's index), with (path, value) pairs applied in order.
 func jsonModifyHandler(name string) functionHandler {
 	return func(args []interface{}) (interface{}, error) {
 		if len(args) < 3 || len(args)%2 == 0 {

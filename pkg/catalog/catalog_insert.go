@@ -734,6 +734,7 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 	for rowIdx, valueRow := range valueRows {
 		setWarningRow(rowIdx + 1)
 		autoIncValue = 0
+		valueRow = c.pinPrimaryKeyValue(table, insertColIndices, numInsertCols, valueRow, args)
 		if len(valueRow) != numInsertCols {
 			// Only `INSERT ... DEFAULT VALUES` may omit values. A short value
 			// list without an explicit column list is rejected (as MySQL does):
@@ -2070,6 +2071,7 @@ func (c *Catalog) prepareInsertRow(
 	ts *catalogTxnState,
 	tree btree.TreeStore,
 ) (rowValues []interface{}, key string, autoIncValue int64, skipRow bool, err error) {
+	valueRow = c.pinPrimaryKeyValue(table, insertColIndices, numInsertCols, valueRow, args)
 	// Validate value count matches column count. Only DEFAULT VALUES may omit
 	// values; a short value list without an explicit column list is rejected (as
 	// MySQL does). The previous AUTO_INCREMENT relaxation positionally misaligned
@@ -3415,4 +3417,74 @@ func isFunctionOrExpressionDefault(e query.Expression) bool {
 		return false
 	}
 	return true
+}
+
+// pinPrimaryKeyValue evaluates a non-deterministic primary key value
+// (RAND(), UUID(), ...) once and returns a copy of valueRow holding the
+// result as a literal. The key was computed from one evaluation and the
+// stored row from another, so `INSERT INTO t VALUES (FLOOR(RAND() *
+// 1000000), ...)` keyed the row under a different number than it held:
+// lookups by its id missed it and CHECK TABLE reported it.
+func (c *Catalog) pinPrimaryKeyValue(table *TableDef, insertColIndices []int, numInsertCols int, valueRow []query.Expression, args []interface{}) []query.Expression {
+	if len(table.PrimaryKey) == 0 {
+		return valueRow
+	}
+	copied := false
+	for _, pk := range table.PrimaryKey {
+		idx := -1
+		if insertColIndices != nil {
+			for i, tci := range insertColIndices {
+				if tci >= 0 && strings.EqualFold(table.Columns[tci].Name, pk) {
+					idx = i
+					break
+				}
+			}
+		} else {
+			for i := 0; i < numInsertCols && i < len(table.Columns); i++ {
+				if strings.EqualFold(table.Columns[i].Name, pk) {
+					idx = i
+					break
+				}
+			}
+		}
+		if idx < 0 || idx >= len(valueRow) || !nonDeterministicValue(valueRow[idx]) {
+			continue
+		}
+		v, err := evaluateExpression(c, nil, nil, valueRow[idx], args)
+		if err != nil {
+			continue // the row's own evaluation reports it
+		}
+		if !copied {
+			valueRow = append([]query.Expression(nil), valueRow...)
+			copied = true
+		}
+		valueRow[idx] = query.ValueLiteral(v)
+	}
+	return valueRow
+}
+
+// nonDeterministicValue reports an expression whose evaluations may differ.
+func nonDeterministicValue(e query.Expression) bool {
+	if query.HasNonDeterministicFunction(e) {
+		return true
+	}
+	switch x := e.(type) {
+	case *query.FunctionCall:
+		switch strings.ToUpper(x.Name) {
+		case "UUID_SHORT", "SYSDATE", "RAND_RESEED", "RANDOM_BYTES":
+			return true
+		}
+		for _, a := range x.Args {
+			if nonDeterministicValue(a) {
+				return true
+			}
+		}
+	case *query.BinaryExpr:
+		return nonDeterministicValue(x.Left) || nonDeterministicValue(x.Right)
+	case *query.UnaryExpr:
+		return nonDeterministicValue(x.Expr)
+	case *query.CastExpr:
+		return nonDeterministicValue(x.Expr)
+	}
+	return false
 }
