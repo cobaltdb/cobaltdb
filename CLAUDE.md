@@ -1045,7 +1045,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   - **MySQL builtins that need the parser:** `a DIV b` is parsed as
     `INTDIV(a, b)` (a zero divisor errors, like `/`). INTERVAL amounts
     (`IntervalExpr.Evaluate`) round half away from zero, except strings
-    (truncated) and fractional SECONDs (kept, as MICROSECONDs); a
+    (their leading integer, `leadingInterval`: 'abc' is 0) and fractional
+    SECONDs (kept, as MICROSECONDs with `IntervalValue.FracSecond`); a
     date-time result of a fraction-less value shows six fractional digits
     only when it has microseconds (`formatIntervalResult`). `parseFlexibleTime` (every date function's parser) reads an integer as a
     MySQL date number (`mysqlDateNumber`, number_to_datetime's ranges: 101

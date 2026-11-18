@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A string, boolean or column-text INTERVAL amount is read by its leading
+  integer, as in MySQL (`INTERVAL '3x' DAY` is 3 days, `'abc'` 0 days,
+  `d + INTERVAL varchar_col DAY` works); it failed with "INTERVAL value must
+  be numeric". A DATETIME(3) value plus a fractional SECOND interval keeps
+  three fractional digits.
 - Fixed: an INSERT whose primary key value is non-deterministic
   (`FLOOR(RAND() * 1000000)`) stored the row under a different key than
   the value it holds (the expression was evaluated twice), so lookups by

@@ -697,14 +697,15 @@ func TestIntervalExprEvaluate(t *testing.T) {
 		}
 	})
 
-	t.Run("non-numeric value returns error", func(t *testing.T) {
+	t.Run("non-numeric string is zero", func(t *testing.T) {
+		// MySQL reads a string amount by its leading integer.
 		expr := &IntervalExpr{
 			Value: &StringLiteral{Value: "hello"},
 			Unit:  "DAY",
 		}
-		_, err := expr.Evaluate(stubEvaluator{})
-		if err == nil {
-			t.Fatal("expected error for non-numeric value, got nil")
+		v, err := expr.Evaluate(stubEvaluator{})
+		if err != nil || v.(IntervalValue).N != 0 {
+			t.Fatalf("got %v, %v; want a zero interval", v, err)
 		}
 	})
 }
@@ -723,9 +724,10 @@ func TestIntervalMagnitude(t *testing.T) {
 		{"42", 42, true},
 		{"  99  ", 99, true},
 		{"3.14", 3, true},
-		{"not a number", 0, false},
+		{"not a number", 0, true}, // MySQL: the leading integer, 0
+		{"3x", 3, true},
 		{[]int{1, 2, 3}, 0, false},
-		{true, 0, false},
+		{true, 1, true},
 	}
 
 	for _, tt := range tests {

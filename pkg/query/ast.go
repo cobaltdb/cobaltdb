@@ -1159,6 +1159,10 @@ type IntervalValue struct {
 	// Months and Micros hold a compound unit's value (YEAR_MONTH,
 	// DAY_SECOND, ...; IsCompoundIntervalUnit); N is unused then.
 	Months, Micros int64
+	// FracSecond marks a fractional SECOND amount held as MICROSECONDs:
+	// unlike a MICROSECOND interval it keeps a DATETIME(3) value at
+	// three fractional digits.
+	FracSecond bool
 }
 
 // IntervalExpr is the SQL `INTERVAL <value> <unit>` construct, e.g.
@@ -1200,7 +1204,7 @@ func (e *IntervalExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	if unit == "SECOND" {
 		// INTERVAL 1.5 SECOND keeps its fraction (MySQL adds 1.5 s).
 		if micros, ok := fractionalSeconds(v); ok {
-			return IntervalValue{N: micros, Unit: "MICROSECOND"}, nil
+			return IntervalValue{N: micros, Unit: "MICROSECOND", FracSecond: true}, nil
 		}
 	}
 	if f, isFloat := v.(float64); isFloat {
@@ -1254,15 +1258,42 @@ func intervalMagnitude(v interface{}) (int64, bool) {
 		return int64(n), true
 	case float32:
 		return int64(n), true
+	case bool:
+		if n {
+			return 1, true
+		}
+		return 0, true
+	case Decimal:
+		f, _ := n.Rat().Float64()
+		return int64(math.Round(f)), true
 	case string:
-		if i, err := strconv.ParseInt(strings.TrimSpace(n), 10, 64); err == nil {
-			return i, true
-		}
-		if f, err := strconv.ParseFloat(strings.TrimSpace(n), 64); err == nil {
-			return int64(f), true
-		}
+		return leadingInterval(n), true
+	case fmt.Stringer: // column text
+		return leadingInterval(n.String()), true
 	}
 	return 0, false
+}
+
+// leadingInterval reads a string INTERVAL amount as MySQL does: its
+// leading integer ('3x' is 3, '2.7' is 2, 'abc' and an empty string are 0).
+func leadingInterval(s string) int64 {
+	s = strings.TrimSpace(s)
+	end := 0
+	if end < len(s) && (s[end] == '-' || s[end] == '+') {
+		end++
+	}
+	digits := end
+	for end < len(s) && s[end] >= '0' && s[end] <= '9' {
+		end++
+	}
+	if end == digits {
+		return 0
+	}
+	i, err := strconv.ParseInt(s[:end], 10, 64)
+	if err != nil {
+		return 0
+	}
+	return i
 }
 
 // NullLiteral represents NULL
