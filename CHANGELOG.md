@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A subquery reading an outer JSON column keeps it JSON:
+  `EXISTS (SELECT 1 FROM t2 WHERE t1.j)` is true for an object and
+  `t1.j = 'x'` matches the JSON string "x" (the outer value was
+  substituted as plain text).
+- Unary minus of a DATE/DATETIME/TIME column negates its number
+  (`-d` is -20240131100000, was -2024).
 - A JSON column compared with a non-JSON value (`=`, `<`, `IN`, ...) is a
   JSON comparison, as in MySQL: `j = 'x'` matches the JSON string `"x"`
   (it compared the stored text `"x"` and missed), `j < 1` is false for

@@ -1659,6 +1659,15 @@ func (e *UnaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 			val = t
 		}
 	}
+	if (e.Operator == TokenMinus || e.Operator == TokenPlus) && isTextValue(val) {
+		// -d of a DATE/DATETIME/TIME column is minus its number
+		// (-20240131100000), as in arithmetic; it read the leading 2024.
+		if te, ok := ev.(TemporalNumberEvaluator); ok {
+			if v, ok := te.TemporalNumber(e.Expr, val); ok {
+				val = v
+			}
+		}
+	}
 	if x, ok := val.(int64); ok && x == math.MinInt64 && e.Operator == TokenMinus && numericLiteral(e.Expr) {
 		// -(-9223372036854775808) of literals is a DECIMAL in MySQL; only
 		// a BIGINT value's negation overflows (1690).

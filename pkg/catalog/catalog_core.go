@@ -2800,6 +2800,17 @@ func resolveOuterRefsInQueryWith(subquery *query.SelectStmt, outerRow []interfac
 	return &result
 }
 
+// outerValueExpr is the expression an outer column's value is substituted
+// as: a JSON column's value stays JSON (CAST(v AS JSON)), so a condition
+// or comparison of it in the subquery follows MySQL's JSON rules (EXISTS
+// (SELECT 1 FROM t2 WHERE t1.j) of an object was false).
+func outerValueExpr(col *ColumnDef, v interface{}) query.Expression {
+	if v != nil && strings.EqualFold(col.Type, "JSON") {
+		return &query.CastExpr{Expr: valueToExpr(v), DataType: query.TokenJSON, TypeName: "JSON", Length: -1, Scale: -1}
+	}
+	return valueToExpr(v)
+}
+
 func resolveOuterRefsInExpr(expr query.Expression, outerRow []interface{}, outerColumns []ColumnDef, innerTables map[string]bool) query.Expression {
 	if expr == nil {
 		return nil
@@ -2810,7 +2821,7 @@ func resolveOuterRefsInExpr(expr query.Expression, outerRow []interface{}, outer
 		if innerTables[outerUnqualifiedKey+toLowerFast(e.Name)] {
 			for i, col := range outerColumns {
 				if strings.EqualFold(col.Name, e.Name) && i < len(outerRow) {
-					return valueToExpr(outerRow[i])
+					return outerValueExpr(&outerColumns[i], outerRow[i])
 				}
 			}
 		}
@@ -2824,14 +2835,14 @@ func resolveOuterRefsInExpr(expr query.Expression, outerRow []interface{}, outer
 				if strings.EqualFold(col.sourceTbl, e.Table) &&
 					strings.EqualFold(col.Name, e.Column) {
 					if i < len(outerRow) {
-						return valueToExpr(outerRow[i])
+						return outerValueExpr(&outerColumns[i], outerRow[i])
 					}
 				}
 			}
 			// Fallback: match just column name (for unqualified outer columns)
 			for i, col := range outerColumns {
 				if strings.EqualFold(col.Name, e.Column) && i < len(outerRow) {
-					return valueToExpr(outerRow[i])
+					return outerValueExpr(&outerColumns[i], outerRow[i])
 				}
 			}
 		}
