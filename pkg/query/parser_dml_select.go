@@ -434,6 +434,9 @@ func (p *Parser) parseDerivedWith() (*SelectStmt, *SelectStmtWithCTE, error) {
 }
 
 // parseTableRef parses a table reference (table name or derived table subquery)
+// MySQLSystemTables are the mysql schema tables the catalog serves.
+var MySQLSystemTables = map[string]bool{"user": true, "db": true, "tables_priv": true, "columns_priv": true, "procs_priv": true}
+
 func (p *Parser) parseTableRef() (*TableRef, error) {
 	// LATERAL (SELECT ...) [AS] alias
 	if p.current().Type == TokenIdentifier && strings.EqualFold(p.current().Literal, "LATERAL") && p.peek().Type == TokenLParen {
@@ -579,11 +582,12 @@ func (p *Parser) parseTableRef() (*TableRef, error) {
 		if strings.EqualFold(tok.Literal, "information_schema") {
 			ref.Name = "information_schema." + strings.ToLower(table.Literal)
 			ref.Alias = strings.ToLower(table.Literal)
-		} else if strings.EqualFold(tok.Literal, "mysql") && strings.EqualFold(table.Literal, "user") {
-			// mysql.user lists the server's accounts (installers check
-			// whether their user exists there); see catalog_mysql_user.go.
-			ref.Name = "mysql.user"
-			ref.Alias = "user"
+		} else if strings.EqualFold(tok.Literal, "mysql") && MySQLSystemTables[strings.ToLower(table.Literal)] {
+			// mysql.user and the privilege tables list the server's
+			// accounts and grants (installers check whether their user
+			// exists there); see catalog_mysql_user.go.
+			ref.Name = "mysql." + strings.ToLower(table.Literal)
+			ref.Alias = strings.ToLower(table.Literal)
 		} else {
 			ref.Name = table.Literal
 		}

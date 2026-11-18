@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `mysql.user` reports MySQL's privilege columns (`Select_priv`, ...,
+  `Super_priv`, `Create_user_priv`) from the server's grants, and
+  `mysql.db`, `mysql.tables_priv` (and the empty `mysql.columns_priv` and
+  `mysql.procs_priv`) are served too, as phpMyAdmin's user pages read them.
 - information_schema serves `USER_PRIVILEGES`, `SCHEMA_PRIVILEGES`,
   `TABLE_PRIVILEGES` and `COLUMN_PRIVILEGES` (they were unknown tables,
   which phpMyAdmin, DBeaver and Navicat query) from the server's accounts:

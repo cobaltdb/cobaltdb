@@ -889,6 +889,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   server feeds the authenticator's grants, `privilegeGrants`,
   `pkg/protocol/mysql_privileges.go`); a session user without CREATE USER
   sees only its own rows (`visiblePrivilegeGrants`).
+  The same grants fill mysql.user's `*_priv` columns, mysql.db and
+  mysql.tables_priv (`mysqlSystemTableResult`; the parser keeps
+  `mysql.<t>` qualified for `query.MySQLSystemTables`).
 - **Time zones** — the statement clock (`catalog.BindClock`,
   `catalog_clock.go`, bound in `DB.execute`/`DB.query` by
   `bindStatementClock`, lent to parallel workers with the subquery cache)

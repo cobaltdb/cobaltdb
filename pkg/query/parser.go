@@ -1461,7 +1461,7 @@ func stripSchemaQualifiers(tokens []Token) []Token {
 	dotted := func(i int) bool { // tokens[i] . tokens[i+2]
 		return isName(i) && i+2 < len(tokens) && tokens[i+1].Type == TokenDot && tokens[i+2].Literal != "" &&
 			tokens[i+2].Type != TokenEOF && tokens[i+2].Type != TokenStar && !strings.EqualFold(tokens[i].Literal, "information_schema") &&
-			!(strings.EqualFold(tokens[i].Literal, "mysql") && strings.EqualFold(tokens[i+2].Literal, "user")) // mysql.user: parseTableRef
+			!(strings.EqualFold(tokens[i].Literal, "mysql") && MySQLSystemTables[strings.ToLower(tokens[i+2].Literal)]) // mysql.user etc.: parseTableRef
 	}
 	// information_schema.table.column (SQLAlchemy writes them): the column,
 	// since the table is the only information_schema table in such queries.
