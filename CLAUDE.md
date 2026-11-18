@@ -898,7 +898,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   select list of a single-table SELECT over a base table or a registered
   result set before reading; elsewhere names resolve per row (so an
   unknown name with no row read is not reported).
-- **Truth values** — a condition's value is true when it is a non-zero
+- **Truth values** — a JSON operand of IF/CASE WHEN is read as a number
+  (`jsonIntCondition` in `evalConditionOperand`: true 1, false/null/
+  arrays/objects 0), while WHERE/NOT/AND/OR/IS TRUE count every JSON value
+  but the number 0 as true (`JSONConditionValue`, `jsonLogicalOperand`,
+  JSON columns included). Otherwise a condition's value is true when it is a non-zero
   number; a string counts by the number at its start (`stringTruthy`:
   '0', 'abc' and '' are false), as in MySQL; `toBool` and `evaluateWhere`
   apply it.

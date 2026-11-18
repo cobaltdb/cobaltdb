@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -288,4 +289,57 @@ func CompareJSONOperands(a, b interface{}, kind int) (int, bool) {
 // JSON column's value) used as a condition: true unless the number 0.
 func JSONDocumentConditionValue(v interface{}) (int64, bool) {
 	return jsonConditionValueKind(1, v)
+}
+
+// jsonIntCondition is the truth value of a JSON operand as the condition
+// of IF or CASE WHEN, where MySQL reads the JSON value as a number: true
+// is 1, numbers count by their value, strings by their leading number,
+// and false, null, arrays and objects are 0. (WHERE, NOT, AND, OR and
+// IS TRUE count every JSON value but the number 0 as true:
+// JSONConditionValue.) IF(j, ...) of a JSON true was 0.
+func jsonIntCondition(v interface{}, kind int) (int64, bool) {
+	j, ok := toJSONValue(v, kind)
+	if !ok {
+		return 0, false
+	}
+	switch x := j.(type) {
+	case bool:
+		if x {
+			return 1, true
+		}
+		return 0, true
+	case float64:
+		if x != 0 {
+			return 1, true
+		}
+		return 0, true
+	case string:
+		if f, ok := leadingNumber(x); ok && f != 0 {
+			return 1, true
+		}
+		return 0, true
+	}
+	return 0, true // null, arrays, objects
+}
+
+// leadingNumber reads the number at the start of s (MySQL's string to
+// number conversion: "12abc" is 12, "x" none).
+func leadingNumber(s string) (float64, bool) {
+	s = strings.TrimLeft(s, " \t\n\r")
+	end := 0
+	for end < len(s) {
+		c := s[end]
+		if (c >= '0' && c <= '9') || c == '.' || ((c == '-' || c == '+') && end == 0) || ((c == 'e' || c == 'E') && end > 0) {
+			end++
+			continue
+		}
+		break
+	}
+	for end > 0 {
+		if f, err := strconv.ParseFloat(s[:end], 64); err == nil {
+			return f, true
+		}
+		end--
+	}
+	return 0, false
 }

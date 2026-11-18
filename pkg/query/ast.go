@@ -1702,7 +1702,20 @@ func evalConditionOperand(ev Evaluator, e Expression) (interface{}, error) {
 	if h, ok := IsHexLiteral(e); ok {
 		return h.HexNumber(), nil
 	}
-	return e.Evaluate(ev)
+	v, err := e.Evaluate(ev)
+	if err != nil || v == nil {
+		return v, err
+	}
+	kind := jsonOperandKind(e)
+	if kind == 0 {
+		kind = jsonColumnKind(ev, e)
+	}
+	if kind != 0 {
+		if n, ok := jsonIntCondition(v, kind); ok {
+			return n, nil
+		}
+	}
+	return v, nil
 }
 
 func evalConditionTruthy(ev Evaluator, v interface{}) bool {
@@ -1797,7 +1810,9 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	jsonExtractionsAsText(e.Name, e.Args, args)
 	textOfDecimalArguments(e.Name, e.Args, args, ev)
 	if up := strings.ToUpper(e.Name); (up == "IS_TRUE" || up == "IS_FALSE") && len(args) == 1 && len(e.Args) == 1 {
-		if t, ok := JSONConditionValue(e.Args[0], args[0]); ok {
+		// IS TRUE reads JSON as WHERE does, JSON columns included
+		// (j IS TRUE of a JSON false was 0; MySQL: 1).
+		if t, ok := jsonLogicalOperand(ev, e.Args[0], args[0]); ok {
 			args[0] = t
 		}
 		if h, ok := IsHexLiteral(e.Args[0]); ok {

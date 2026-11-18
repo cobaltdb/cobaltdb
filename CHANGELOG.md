@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A JSON value as the condition of IF or CASE WHEN is read as a number,
+  as in MySQL (`true` is 1; `false`, `null`, strings without a leading
+  number, arrays and objects are 0); `j IS TRUE` of a JSON column counts
+  every value but the number 0 as true, like WHERE (it was false for
+  JSON `false`, `null`, strings and arrays).
 - `--` starts a comment only when followed by whitespace, a control
   character or the end of the input, as in MySQL: `SELECT 5--2` is 7 and
   `SELECT --1` is 1 (both were cut off as comments, and a multi-statement
