@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `GET [CURRENT | STACKED] DIAGNOSTICS` is supported (it was a parse
+  error): statement items NUMBER and ROW_COUNT and condition items
+  MESSAGE_TEXT, MYSQL_ERRNO, RETURNED_SQLSTATE, CLASS_ORIGIN, ... into user
+  or stored program variables, inside handlers (the activating condition)
+  and in sessions (the last statement's warnings), as in MySQL.
 - UPDATE IGNORE and DELETE IGNORE record a warning (1062, 3819, 1451/1452)
   for each row they skip, as MySQL does; they were silent. ROW_COUNT() is -1
   after every statement that returns rows (SHOW included; it kept the

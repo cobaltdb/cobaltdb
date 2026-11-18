@@ -111,6 +111,9 @@ func (p *Parser) parseStatement() (Statement, error) {
 		return p.parseBegin()
 	}
 
+	if p.isGetDiagnostics() {
+		return p.parseGetDiagnostics()
+	}
 	if op, ok := p.tableMaintenanceOp(); ok {
 		return p.parseTableMaintenance(op)
 	}

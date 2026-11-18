@@ -54,6 +54,8 @@ func (p *Parser) parseTriggerStatement() (Statement, error) {
 		return p.parseIfStatement()
 	case isKeywordIdentifier(p.current(), "SIGNAL"):
 		return p.parseSignal()
+	case p.isGetDiagnostics():
+		return p.parseGetDiagnostics()
 	}
 	return p.parseStatement()
 }

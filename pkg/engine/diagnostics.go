@@ -23,6 +23,7 @@ type Diagnostic struct {
 	Level   string // "Note", "Warning" or "Error"
 	Code    int
 	Message string
+	State   string // SQLSTATE when known (GET DIAGNOSTICS)
 }
 
 var conditionFormatter atomic.Pointer[func(error, string) (int, string)]
@@ -55,6 +56,9 @@ func (s *Session) recordConditions(conds []catalog.Condition, total int) {
 		diag = make([]Diagnostic, len(conds))
 		for i, c := range conds {
 			d := Diagnostic{Level: c.Level, Message: c.Err.Error()}
+			if _, state := routineErrorCode(c.Err); state != "" {
+				d.State = state
+			}
 			if format != nil {
 				d.Code, d.Message = (*format)(c.Err, db)
 			}
@@ -97,6 +101,9 @@ func (s *Session) Diagnostics() []Diagnostic {
 // readsDiagnostics reports statements that leave the conditions in place:
 // SHOW WARNINGS / ERRORS and their COUNT(*) forms.
 func readsDiagnostics(stmt query.Statement) bool {
+	if _, ok := stmt.(*query.GetDiagnosticsStmt); ok {
+		return true
+	}
 	if s, ok := stmt.(*query.ShowInfoStmt); ok {
 		switch s.Kind {
 		case "WARNINGS", "ERRORS", "COUNT WARNINGS", "COUNT ERRORS":

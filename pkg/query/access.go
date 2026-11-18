@@ -116,6 +116,8 @@ func RequiredTableAccess(stmt Statement) (checks []TableAccess, adminOnly, table
 		add(s.Table, "SELECT")
 	case *DoStmt:
 		return RequiredTableAccess(&SelectStmt{Columns: s.Exprs})
+	case *GetDiagnosticsStmt:
+		return nil, false, true // reads the session's diagnostics
 	case *PrepareStmt, *DeallocatePrepareStmt:
 		// Only names text in the session; EXECUTE runs it.
 		return nil, false, true

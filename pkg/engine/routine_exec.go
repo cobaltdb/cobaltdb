@@ -54,6 +54,9 @@ type routineExec struct {
 	// userVars is the store a body's user variable assignments use (the
 	// session's; a per-run one without a session).
 	userVars query.UserVariables
+	// handling holds the conditions that activated the handlers now
+	// running, innermost last (GET DIAGNOSTICS reads it).
+	handling []diagCondition
 }
 
 // bind binds the body's deferred user variables (SELECT @n := ... in a
@@ -232,7 +235,14 @@ func (r *routineExec) runList(body []query.Statement) error {
 		if h == nil {
 			return err
 		}
-		if herr := r.runHandler(h); herr != nil {
+		database := ""
+		if sess := sessionFrom(r.ctx); sess != nil {
+			database = sess.Database()
+		}
+		r.handling = append(r.handling, conditionOf(err, database))
+		herr := r.runHandler(h)
+		r.handling = r.handling[:len(r.handling)-1]
+		if herr != nil {
 			return herr
 		}
 		if h.Exit {
@@ -350,7 +360,32 @@ func (r *routineExec) runHandler(h *activeHandler) error {
 
 // run executes one statement.
 func (r *routineExec) run(stmt query.Statement) error {
+	if n := len(r.handling); n > 0 {
+		if _, block := stmt.(*query.BlockStmt); !block {
+			if _, get := stmt.(*query.GetDiagnosticsStmt); !get {
+				r.handling[n-1].cleared = true // CURRENT area cleared
+			}
+		}
+	}
 	switch s := stmt.(type) {
+	case *query.GetDiagnosticsStmt:
+		var conds []diagCondition
+		if n := len(r.handling); n > 0 && (s.Stacked || !r.handling[n-1].cleared) {
+			conds = r.handling[n-1:]
+		}
+		var rowCount interface{} = int64(0)
+		if sess := sessionFrom(r.ctx); sess != nil {
+			if v, ok := sess.variable("ROW_COUNT"); ok && v != nil {
+				rowCount = v
+			}
+		}
+		return getDiagnostics(s, conds, rowCount, r.eval, func(target string, v interface{}) error {
+			if strings.HasPrefix(target, "@") {
+				r.userVars.SetUserVariable(target[1:], v)
+				return nil
+			}
+			return r.assign(target, v)
+		})
 	case *query.DeclareVarStmt:
 		def, err := r.eval(s.Default)
 		if err != nil {

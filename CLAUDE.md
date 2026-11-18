@@ -1734,7 +1734,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   niladic session functions read it through the bound user variable
   store (`catalog.SessionValues`), since bodies are parsed at CREATE. A nested
   CALL writes OUT/INOUT values back to the caller's variables
-  (`routineExec.call`); handlers match errors by the MySQL codes the
+  (`routineExec.call`); GET [CURRENT|STACKED] DIAGNOSTICS
+  (`pkg/engine/get_diagnostics.go`) reads the condition that activated
+  the running handler (`routineExec.handling`; CURRENT is cleared by the
+  handler's first other statement) or, outside programs, the session's
+  conditions (`Diagnostic.State`); handlers match errors by the MySQL codes the
   protocol registers (`SetRoutineErrorMapper`). Stored functions (`CREATE FUNCTION ... RETURNS type ...`) are a
   `CreateProcedureStmt` with `IsFunction`, kept under `RoutineKey`
   ("function:" + lower name) and published by `refreshStoredFunctions`
