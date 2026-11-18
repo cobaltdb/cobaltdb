@@ -1125,6 +1125,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   wire metadata and view column types. Predicates and integer functions
   are declared by `integerResultType` (`integer_result_type.go`): BIGINT
   on the wire, int (`intDecl`) or bigint in CTAS by MySQL's widths;
+  COUNT BIGINT and DOUBLE arithmetic/aggregates DOUBLE (`doubleArithmetic`,
+  `doubleAggregate`; float arguments are DOUBLE params);
   integer + - * by MySQL's display lengths (`integerArithmeticLength`,
   int up to 11), and integer columns count their digits in DECIMAL
   precision (`integerDecimalPrecision`). Functional key parts are

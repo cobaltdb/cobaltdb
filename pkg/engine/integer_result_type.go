@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
@@ -40,6 +41,7 @@ var integerFunctionTypes = map[string]string{
 	"JSON_CONTAINS": "BIGINT", "JSON_CONTAINS_PATH": "BIGINT",
 	"JSON_VALID": "BIGINT", "REGEXP_INSTR": "BIGINT",
 	"TIMESTAMPDIFF": "BIGINT", "INET_ATON": "BIGINT UNSIGNED",
+	"COUNT": "BIGINT", // also over no rows (a grouped join's empty result was VARCHAR)
 }
 
 // integerResultType is the declared type of an integer-valued
@@ -49,6 +51,9 @@ var integerFunctionTypes = map[string]string{
 func integerResultType(e query.Expression, lookup func(qualifier, column string) string) (string, bool) {
 	if t, ok := integerArithmeticType(e, lookup); ok {
 		return t, true
+	}
+	if doubleArithmetic(e, lookup, 0) || doubleAggregate(e, lookup) {
+		return "DOUBLE", true // score * ? with a float argument, d + 1e0, SUM(g)
 	}
 	switch x := e.(type) {
 	case *query.FunctionCall:
@@ -223,4 +228,64 @@ func integerDecimalPrecision(sqlType string) (int, bool) {
 		return 19, true
 	}
 	return 0, false
+}
+
+// doubleArithmetic reports + - * / with a DOUBLE operand (a FLOAT/DOUBLE
+// column, an argument bound to a float, an exponent literal or another
+// such expression), which MySQL types DOUBLE whatever the other operand.
+func doubleArithmetic(e query.Expression, lookup func(qualifier, column string) string, depth int) bool {
+	b, ok := e.(*query.BinaryExpr)
+	if !ok || depth > 32 {
+		return false
+	}
+	switch b.Operator {
+	case query.TokenPlus, query.TokenMinus, query.TokenStar, query.TokenSlash:
+	default:
+		return false
+	}
+	return doubleOperand(b.Left, lookup, depth+1) || doubleOperand(b.Right, lookup, depth+1)
+}
+
+func doubleOperand(e query.Expression, lookup func(qualifier, column string) string, depth int) bool {
+	switch x := e.(type) {
+	case *query.NumberLiteral:
+		return strings.ContainsAny(x.Raw, "eE")
+	case *query.Identifier:
+		return doubleType(lookup("", x.Name))
+	case *query.QualifiedIdentifier:
+		return doubleType(lookup(x.Table, x.Column))
+	case *query.PlaceholderExpr:
+		return lookup(paramQualifier, strconv.Itoa(x.Index)) == "DOUBLE"
+	case *query.UnaryExpr:
+		return x.Operator == query.TokenMinus && doubleOperand(x.Expr, lookup, depth+1)
+	case *query.BinaryExpr:
+		return doubleArithmetic(x, lookup, depth)
+	}
+	return false
+}
+
+// doubleType reports a FLOAT, DOUBLE or REAL column type.
+func doubleType(sqlType string) bool {
+	switch hintBase(strings.ToUpper(strings.TrimSpace(sqlType))) {
+	case "FLOAT", "DOUBLE", "REAL":
+		return true
+	}
+	return false
+}
+
+// doubleAggregate reports SUM/AVG of a DOUBLE operand and the statistical
+// aggregates, which MySQL types DOUBLE (also over no rows, which typed
+// them VARCHAR).
+func doubleAggregate(e query.Expression, lookup func(qualifier, column string) string) bool {
+	fc, ok := e.(*query.FunctionCall)
+	if !ok || len(fc.Args) != 1 {
+		return false
+	}
+	switch strings.ToUpper(fc.Name) {
+	case "SUM", "AVG":
+		return doubleOperand(fc.Args[0], lookup, 1)
+	case "STD", "STDDEV", "STDDEV_POP", "STDDEV_SAMP", "VARIANCE", "VAR_POP", "VAR_SAMP":
+		return true
+	}
+	return false
 }

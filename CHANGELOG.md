@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- COUNT is declared BIGINT also over no rows, and SUM/AVG of a DOUBLE
+  column, the statistical aggregates and arithmetic with a DOUBLE operand
+  or a float argument are declared DOUBLE, as MySQL types them (over no
+  rows or NULLs they were VARCHAR).
 - A binary string written to a BIT column is read as its bytes,
   big-endian, as in MySQL (Connector/J and prepared statements send BIT
   values as bytes; `0xff` was refused as an incorrect integer value).

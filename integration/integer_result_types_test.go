@@ -91,3 +91,36 @@ func TestSetColumnAndFunctionalKeyMetadata(t *testing.T) {
 		t.Errorf("SHOW INDEX order = %s", got)
 	}
 }
+
+// TestDoubleAndCountTypes pins MySQL's types of COUNT (BIGINT also over
+// no rows), SUM/AVG of a DOUBLE column and arithmetic with a DOUBLE
+// operand or a float argument (DOUBLE): over no rows or NULLs they were
+// declared VARCHAR.
+func TestDoubleAndCountTypes(t *testing.T) {
+	db, err := engine.Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	ctx := context.Background()
+	mustExec(t, db, ctx, "CREATE TABLE m (id INT PRIMARY KEY, d DECIMAL(6,2), g DOUBLE)")
+	mustExec(t, db, ctx, "INSERT INTO m VALUES (1, NULL, NULL)")
+	for _, tc := range []struct {
+		sql  string
+		args []interface{}
+		want []string
+	}{
+		{"SELECT COUNT(*), SUM(g), AVG(g), STDDEV(g) FROM m WHERE id > 5", nil, []string{"BIGINT", "DOUBLE", "DOUBLE", "DOUBLE"}},
+		{"SELECT d * ?, g + 1, id / 2e0 FROM m", []interface{}{2.5}, []string{"DOUBLE", "DOUBLE", "DOUBLE"}},
+	} {
+		rows, err := db.Query(ctx, tc.sql, tc.args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hints := rows.ColumnTypeHints()
+		rows.Close()
+		if strings.Join(hints, ",") != strings.Join(tc.want, ",") {
+			t.Errorf("%s: hints %q, want %q", tc.sql, hints, tc.want)
+		}
+	}
+}
