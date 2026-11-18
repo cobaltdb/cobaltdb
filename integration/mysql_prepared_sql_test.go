@@ -88,7 +88,7 @@ func TestMySQLPreparedSQLAndDo(t *testing.T) {
 	exec("DROP PREPARE sel")
 	for _, bad := range []struct{ sql, want string }{
 		{"EXECUTE sel USING @min", "Unknown prepared statement"},
-		{"EXECUTE ins USING @id", "incorrect arguments to EXECUTE"},
+		{"EXECUTE ins USING @id", "Error 1210 (HY000): Incorrect arguments to EXECUTE"},
 		{"DEALLOCATE PREPARE nope", "Unknown prepared statement"},
 		{"PREPARE bad FROM 'SELEC 1'", "parse error"},
 		{"PREPARE bad FROM @nope", "does not hold statement text"},

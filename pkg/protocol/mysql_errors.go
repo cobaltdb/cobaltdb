@@ -177,6 +177,8 @@ func mysqlErrorCode(err error) uint16 {
 		return false
 	}
 	switch {
+	case msg == "incorrect arguments to execute":
+		return 1210 // ER_WRONG_ARGUMENTS
 	case has("duplicate key name"): // an index name, not a row
 		return 1061
 	case has("duplicate foreign key constraint name"):
@@ -625,11 +627,14 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 		}
 	case 1052:
 		if i := strings.Index(msg, "ambiguous column name: "); i >= 0 {
-			col := msg[i+len("ambiguous column name: "):]
+			col, clause := msg[i+len("ambiguous column name: "):], "field list"
 			if j := strings.IndexAny(col, " ,;"); j >= 0 {
+				if rest, ok := strings.CutPrefix(col[j:], " in "); ok && rest != "" {
+					clause = rest // the clause the name is in (where clause, ...)
+				}
 				col = col[:j]
 			}
-			return "Column '" + col + "' in field list is ambiguous"
+			return "Column '" + col + "' in " + clause + " is ambiguous"
 		}
 	case 1366:
 		if m := invalidNumberValue.FindStringSubmatch(msg); m != nil {

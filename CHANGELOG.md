@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- CREATE VIEW refuses a body with an ambiguous column (1052) also when it
+  joins a view (such views were stored and failed at every SELECT), the
+  1052 message names the clause (`in where clause`, `in order clause`,
+  ...), and SHOW CREATE VIEW of a missing view is 1146. SQL-level
+  PREPARE of a statement naming a missing table fails with 1146 (it
+  failed only at EXECUTE), and EXECUTE with the wrong number of USING
+  variables is 1210.
 - Integer arithmetic (`a + 1`, `t * 2`, `-i`) is typed as MySQL types it:
   CREATE TABLE ... AS SELECT and view columns are `int` or `bigint` by
   MySQL's display lengths (view columns were `text`), and DECIMAL

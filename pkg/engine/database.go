@@ -2139,7 +2139,7 @@ func (db *DB) executeShowCreateTableQuery(ctx context.Context, stmt *query.ShowC
 		}, nil
 	}
 	if stmt.Kind == "VIEW" {
-		return nil, fmt.Errorf("view %s not found", stmt.Table)
+		return nil, catalog.ErrTableNotFound // MySQL's 1146 (nameMissingObject)
 	}
 	schema, err := db.catalog.MySQLCreateTable(stmt.Table)
 	if err != nil {

@@ -562,39 +562,41 @@ func (cat *Catalog) checkAmbiguousColumns(stmt *query.SelectStmt, table *TableDe
 			aliases[toLowerFast(ae.Alias)] = true
 		}
 	}
-	check := func(expr query.Expression, allowAlias bool) error {
+	// The error names the clause as MySQL's 1052 does ("Column 'b' in
+	// where clause is ambiguous"; every clause read "field list").
+	check := func(expr query.Expression, allowAlias bool, clause string) error {
 		for _, name := range unqualifiedColumnNames(expr) {
 			lower := toLowerFast(name)
 			if sources[lower] > 1 && !merged[lower] && !(allowAlias && aliases[lower]) {
-				return fmt.Errorf("ambiguous column name: %s", name)
+				return fmt.Errorf("ambiguous column name: %s in %s", name, clause)
 			}
 		}
 		return nil
 	}
 	for _, col := range stmt.Columns {
-		if err := check(col, false); err != nil {
+		if err := check(col, false, "field list"); err != nil {
 			return err
 		}
 	}
-	if err := check(stmt.Where, false); err != nil {
+	if err := check(stmt.Where, false, "where clause"); err != nil {
 		return err
 	}
 	for _, j := range stmt.Joins {
-		if err := check(j.Condition, false); err != nil {
+		if err := check(j.Condition, false, "on clause"); err != nil {
 			return err
 		}
 	}
 	for _, g := range stmt.GroupBy {
-		if err := check(g, true); err != nil {
+		if err := check(g, true, "group statement"); err != nil {
 			return err
 		}
 	}
-	if err := check(stmt.Having, true); err != nil {
+	if err := check(stmt.Having, true, "having clause"); err != nil {
 		return err
 	}
 	for _, ob := range stmt.OrderBy {
 		if ob != nil {
-			if err := check(ob.Expr, true); err != nil {
+			if err := check(ob.Expr, true, "order clause"); err != nil {
 				return err
 			}
 		}
@@ -1291,4 +1293,22 @@ func (cat *Catalog) joinSourceLacksColumn(stmt *query.SelectStmt, mainTable *Tab
 		return def != nil && len(def.Columns) > 0 && def.GetColumnIndex(c.Column) < 0
 	}
 	return false
+}
+
+// CheckAmbiguousColumns reports MySQL's 1052 for an unqualified name
+// that two joined tables of stmt have. CREATE VIEW checks its body with
+// it, as MySQL does: a view over a join with such a name (a join with a
+// view, which the LIMIT 0 probe skips) was stored and failed at every
+// SELECT.
+func (c *Catalog) CheckAmbiguousColumns(stmt *query.SelectStmt) error {
+	if stmt == nil || stmt.From == nil || len(stmt.Joins) == 0 {
+		return nil
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	table, ok := c.resolveJoinTableDef(stmt.From)
+	if !ok || table == nil {
+		return nil
+	}
+	return c.checkAmbiguousColumns(stmt, table)
 }

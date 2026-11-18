@@ -950,6 +950,9 @@ func (db *DB) executeCreateView(ctx context.Context, stmt *query.CreateViewStmt)
 		// over a missing table was stored and failed at every SELECT.
 		return Result{}, fmt.Errorf("table '%s' not found", missing)
 	}
+	if err := db.catalog.CheckAmbiguousColumns(viewQuery); err != nil {
+		return Result{}, err // 1052, also over views
+	}
 	// And its columns (1054): the query runs once with LIMIT 0, which
 	// reads no rows but resolves the names; a view naming a column its
 	// table lacks was stored and failed at every SELECT.

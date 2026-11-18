@@ -48,6 +48,10 @@ func (s *Session) deallocate(name string) bool {
 	return ok
 }
 
+// errExecuteArguments is MySQL's 1210: EXECUTE's USING list does not
+// match the statement's placeholders.
+var errExecuteArguments = errors.New("Incorrect arguments to EXECUTE") //nolint:staticcheck // MySQL's message
+
 var errNoSessionForPrepare = errors.New("PREPARE, EXECUTE and DEALLOCATE PREPARE need a session (a server connection)")
 
 func (db *DB) executePrepare(ctx context.Context, s *query.PrepareStmt) error {
@@ -67,10 +71,64 @@ func (db *DB) executePrepare(ctx context.Context, s *query.PrepareStmt) error {
 	text = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(text), ";"))
 	// Parse now so a bad statement fails at PREPARE, as in MySQL.
 	placeholders := query.CountPlaceholders(text)
-	if _, err := db.parseForSession(ctx, text, make([]interface{}, placeholders)); err != nil {
+	stmt, err := db.parseForSession(ctx, text, make([]interface{}, placeholders))
+	if err != nil {
 		return err
 	}
+	if missing := db.preparedMissingTable(ctx, stmt); missing != "" {
+		// MySQL resolves a prepared statement's tables at PREPARE (1146);
+		// one naming a missing table was kept and failed at EXECUTE.
+		return fmt.Errorf("table '%s' not found", missing)
+	}
 	return sess.setPrepared(s.Name, text)
+}
+
+// preparedMissingTable is a table a prepared SELECT/INSERT/UPDATE/DELETE
+// names that does not exist (session temporary tables count), or "".
+func (db *DB) preparedMissingTable(ctx context.Context, stmt query.Statement) string {
+	var target string
+	switch s := stmt.(type) {
+	case *query.SelectStmt:
+	case *query.InsertStmt:
+		target = s.Table
+	case *query.UpdateStmt:
+		target = s.Table
+	case *query.DeleteStmt:
+		target = s.Table
+	default:
+		return ""
+	}
+	bound, err := db.bindTemporaryTables(ctx, stmt)
+	if err != nil {
+		return ""
+	}
+	names := query.TablesReadBy(bound)
+	if target != "" {
+		switch s := bound.(type) {
+		case *query.InsertStmt:
+			names = append(names, s.Table)
+		case *query.UpdateStmt:
+			names = append(names, s.Table)
+		case *query.DeleteStmt:
+			names = append(names, s.Table)
+		}
+	}
+	for _, t := range names {
+		if t == "" || strings.Contains(t, ".") || strings.EqualFold(t, "dual") {
+			continue
+		}
+		if _, err := db.catalog.GetTable(t); err == nil {
+			continue
+		}
+		if v, err := db.catalog.GetView(t); err == nil && v != nil {
+			continue
+		}
+		if name, ok := temporaryTableUserName(t); ok {
+			return name
+		}
+		return t
+	}
+	return ""
 }
 
 // preparedExecution returns the statement EXECUTE runs and its arguments.
@@ -84,7 +142,7 @@ func (db *DB) preparedExecution(ctx context.Context, s *query.ExecutePreparedStm
 		return "", nil, nil, fmt.Errorf("Unknown prepared statement handler (%s) given to EXECUTE", s.Name) //nolint:staticcheck // MySQL's message (1243)
 	}
 	if n := query.CountPlaceholders(text); n != len(s.Using) {
-		return "", nil, nil, fmt.Errorf("incorrect arguments to EXECUTE: the statement takes %d, USING gives %d", n, len(s.Using))
+		return "", nil, nil, errExecuteArguments // MySQL's 1210
 	}
 	args := make([]interface{}, len(s.Using))
 	for i, name := range s.Using {

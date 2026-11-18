@@ -738,7 +738,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   50 s (1205) or with the statement's context. Other FLUSH statements are
   accepted (`FlushStmt`).
   SQL-level `PREPARE`/`EXECUTE`/`DEALLOCATE PREPARE` keep statement text
-  in the session (`Session.prepared`, `pkg/engine/prepared_sql.go`);
+  in the session (`Session.prepared`, `pkg/engine/prepared_sql.go`;
+  PREPARE checks the tables exist, `preparedMissingTable`);
   EXECUTE parses it again with `parseForSession` (the parse step of
   `runStatement`) and binds the USING user variables to its placeholders.
   ROW_COUNT() is -1 after a statement returning rows
@@ -1177,7 +1178,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   reads the view itself, directly or through other views
   (`DB.viewReadsItself`, `query.TablesReadBy` over view bodies); a cycle
   overflowed the Go stack at the first SELECT.
-  A view over a missing table fails with 1146 (`DB.viewMissingTable`).
+  A view over a missing table fails with 1146 (`DB.viewMissingTable`),
+  and one whose join has an ambiguous name with 1052
+  (`Catalog.CheckAmbiguousColumns`; `checkAmbiguousColumns` names the
+  clause in the error, which the protocol words as MySQL does).
   Missing-table errors are named per statement kind by
   `DB.nameMissingObject` (execute and query paths): add new statement
   kinds there.
