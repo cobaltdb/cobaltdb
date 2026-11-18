@@ -198,6 +198,8 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 				out = append(out, jsonExtractDecl)
 			} else if jsonResultFunctions[strings.ToUpper(e.Name)] {
 				out = append(out, "JSON")
+			} else if t, ok := spatialFunctionTypes[strings.ToUpper(e.Name)]; ok {
+				out = append(out, t) // POINT(1, 2) is a GEOMETRY, ST_X a DOUBLE
 			} else if minMaxOfJSONExtraction(e) {
 				// MAX(j->'$.k') is JSON: its strings reach clients quoted.
 				out = append(out, jsonExtractDecl)
@@ -991,6 +993,31 @@ func declaredScale(sqlType string) (int, scaleKind) {
 }
 
 // jsonResultFunctions return JSON values (MySQL types their results JSON).
+// spatialFunctionTypes are the result types of the spatial functions
+// (catalog_spatial_funcs.go): geometries are sent as binary GEOMETRY
+// values, measurements as DOUBLE.
+var spatialFunctionTypes = func() map[string]string {
+	m := map[string]string{
+		"POINT": "GEOMETRY", "LINESTRING": "GEOMETRY", "POLYGON": "GEOMETRY", "MULTIPOINT": "GEOMETRY",
+		"MULTILINESTRING": "GEOMETRY", "MULTIPOLYGON": "GEOMETRY", "GEOMETRYCOLLECTION": "GEOMETRY",
+		"GEOMCOLLECTION": "GEOMETRY", "ST_GEOMFROMGEOJSON": "GEOMETRY", "ST_ENVELOPE": "GEOMETRY",
+		"ST_CENTROID": "GEOMETRY", "ST_MAKEENVELOPE": "GEOMETRY", "ST_STARTPOINT": "GEOMETRY",
+		"ST_ENDPOINT": "GEOMETRY", "ST_POINTN": "GEOMETRY", "ST_GEOMETRYN": "GEOMETRY",
+		"ST_EXTERIORRING": "GEOMETRY", "ST_INTERIORRINGN": "GEOMETRY", "ST_POINTFROMGEOHASH": "GEOMETRY",
+		"ST_ASBINARY": "BLOB", "ST_ASWKB": "BLOB", "ST_ASGEOJSON": "JSON",
+		"ST_X": "DOUBLE", "ST_Y": "DOUBLE", "ST_LATITUDE": "DOUBLE", "ST_LONGITUDE": "DOUBLE",
+		"ST_DISTANCE": "DOUBLE", "ST_DISTANCE_SPHERE": "DOUBLE", "ST_LENGTH": "DOUBLE", "ST_AREA": "DOUBLE",
+		"ST_LATFROMGEOHASH": "DOUBLE", "ST_LONGFROMGEOHASH": "DOUBLE",
+	}
+	for _, kind := range []string{"GEOM", "GEOMETRY", "POINT", "LINE", "LINESTRING", "POLY", "POLYGON",
+		"MPOINT", "MULTIPOINT", "MLINE", "MULTILINESTRING", "MPOLY", "MULTIPOLYGON", "GEOMCOLL", "GEOMETRYCOLLECTION"} {
+		m["ST_"+kind+"FROMTEXT"] = "GEOMETRY"
+		m["ST_"+kind+"FROMWKB"] = "GEOMETRY"
+	}
+	m["ST_GEOMCOLLFROMTXT"] = "GEOMETRY"
+	return m
+}()
+
 var jsonResultFunctions = map[string]bool{
 	"JSON_OBJECT": true, "JSON_ARRAY": true, "JSON_EXTRACT": true, "JSON_SET": true, "JSON_INSERT": true,
 	"JSON_REPLACE": true, "JSON_REMOVE": true, "JSON_MERGE": true, "JSON_MERGE_PATCH": true,

@@ -131,6 +131,17 @@ var mysqlSQLStates = map[uint16]string{
 	3940: "HY000", // ER_CONSTRAINT_NOT_FOUND
 	3819: "HY000", // ER_CHECK_CONSTRAINT_VIOLATED
 	3966: "22035", // ER_MISSING_JSON_VALUE
+	3037: "22023", // ER_GIS_INVALID_DATA
+	3548: "SR001", // ER_SRS_NOT_FOUND
+	3616: "22S02", // ER_LONGITUDE_OUT_OF_RANGE
+	3617: "22S03", // ER_LATITUDE_OUT_OF_RANGE
+	3726: "22S00", // ER_SRS_NOT_GEOGRAPHIC
+	3881: "SU001", // ER_UNIT_NOT_FOUND
+	3882: "SU001", // ER_GEOMETRY_IN_UNKNOWN_LENGTH_UNIT
+	3516: "22S01", // ER_UNEXPECTED_GEOMETRY_TYPE
+	3618: "22S00", // ER_NOT_IMPLEMENTED_FOR_GEOGRAPHIC_SRS
+	3706: "22003", // ER_NONPOSITIVE_RADIUS
+	1235: "42000", // ER_NOT_SUPPORTED_YET
 }
 
 const mysqlErrUnknown uint16 = 1105 // ER_UNKNOWN_ERROR
@@ -244,6 +255,30 @@ func mysqlErrorCode(err error) uint16 {
 		return 1690
 	case has("no value was found by 'json_value' on the specified path"):
 		return 3966 // ER_MISSING_JSON_VALUE
+	case has("invalid gis data provided to function"):
+		return 3037 // ER_GIS_INVALID_DATA
+	case has("given two geometries of different srids"):
+		return 3033 // ER_GIS_DIFFERENT_SRIDS
+	case has("there's no spatial reference system with srid"):
+		return 3548 // ER_SRS_NOT_FOUND
+	case strings.HasPrefix(msg, "latitude ") && has("is out of range in function"):
+		return 3617 // ER_LATITUDE_OUT_OF_RANGE
+	case strings.HasPrefix(msg, "longitude ") && has("is out of range in function"):
+		return 3616 // ER_LONGITUDE_OUT_OF_RANGE
+	case has("is only defined for geographic spatial reference systems"):
+		return 3726 // ER_SRS_NOT_GEOGRAPHIC
+	case has("doesn't specify a length unit"):
+		return 3882 // ER_GEOMETRY_IN_UNKNOWN_LENGTH_UNIT
+	case has("there's no unit of measure named"):
+		return 3881 // ER_UNIT_NOT_FOUND
+	case has("value is a geometry of unexpected type"):
+		return 3516 // ER_UNEXPECTED_GEOMETRY_TYPE
+	case has("has not been implemented for geographic spatial reference systems"):
+		return 3618 // ER_NOT_IMPLEMENTED_FOR_GEOGRAPHIC_SRS
+	case has("invalid radius provided to function"):
+		return 3706 // ER_NONPOSITIVE_RADIUS
+	case has("spatial operation is not supported for geographic geometries"):
+		return 1235 // ER_NOT_SUPPORTED_YET
 	case errors.Is(err, engine.ErrNoBinaryLogging):
 		return 1381
 	case has("failed to open the referenced table"):

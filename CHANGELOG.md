@@ -8,6 +8,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Spatial functions (they were unknown): `POINT`/`LINESTRING`/`POLYGON`/
+  `MULTI*`/`GEOMETRYCOLLECTION` constructors, `ST_GeomFromText`/`WKB`/
+  `GeoJSON` and their typed variants, `ST_AsText`/`ST_AsBinary`/
+  `ST_AsGeoJSON`, `ST_SRID`, `ST_X`/`ST_Y`/`ST_Latitude`/`ST_Longitude`
+  (getters and setters), `ST_Distance` (geodesic for SRID 4326 points),
+  `ST_Distance_Sphere`, `ST_Length`, `ST_Area`, `ST_Contains`/`Within`/
+  `Intersects`/`Disjoint`/`Equals`/`Touches`, the `MBR*` relations,
+  `ST_Envelope`, `ST_MakeEnvelope`, `ST_Centroid`, accessors
+  (`ST_GeometryType`, `ST_NumPoints`, `ST_PointN`, ...) and the geohash
+  functions. Values use MySQL's internal format (SRID + WKB), so POINT and
+  GEOMETRY columns written by these functions read back as in MySQL.
+  Geographic distances other than between points and geographic areas are
+  refused (1235).
 - Arithmetic with a string operand is DOUBLE, as in MySQL:
   `9223372036854775807 + 'abc'` is 9.223372036854776e18 (it stayed BIGINT)
   and JSON embeds `'1' + 1` as `2.0`.

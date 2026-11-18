@@ -1693,6 +1693,18 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `sortedKeys` under the shard lock, or range scans miss rows. Shard maps
   are made without size hints: 256 shards x 64-entry maps made an empty
   tree ~2 MB (`TestEmptyTreesAreSmall`).
+- **Spatial values** (`catalog_spatial.go`, functions in
+  `catalog_spatial_funcs.go`) — POINT/GEOMETRY/... columns are BLOBs holding
+  MySQL's internal format: a little-endian SRID and the WKB. A geographic
+  SRS (`spatialReferenceSystems`, 4326 and other geographic EPSG codes)
+  keeps longitude as X internally while WKT/WKB input and output and ST_X
+  use latitude first (`toSRSOrder`), and GeoJSON is longitude first.
+  Relations, ST_Distance and ST_Area are planar; ST_Distance/ST_Length of
+  geographic points use Andoyer's ellipsoidal formula (`andoyerDistance`,
+  MySQL's), and ST_Distance_Sphere a sphere (6370986 m, or the ellipsoid's
+  mean radius for a geographic SRS). Other geographic measurements return
+  `errSpatialNotSupported`. Result types: `spatialFunctionTypes`
+  (`pkg/engine/result_types.go`).
 - **LOAD DATA** (`pkg/engine/load_data.go`, parsed in
   `pkg/query/load_data.go`) — the content comes from the client for LOCAL
   over the MySQL protocol (`handleLoadDataLocal`, 0xFB request,
