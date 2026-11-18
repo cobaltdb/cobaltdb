@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- ALTER TABLE ... MODIFY over rows that do not fit fails as MySQL 8.4
+  does: NULLs into NOT NULL are 1138 when the type stays and 1265 "Data
+  truncated" when the values are converted to another type, and a value
+  a shorter type of its own kind cuts is 1265 (was 1406). The 1075
+  message starts with a capital letter, as MySQL's.
 - Non-strict writes record MySQL's warnings: `'12abc'` into an integer
   column and text into a FLOAT/DOUBLE are 1265 (were 1366), an
   impossible date is 1264 and text that is no date 1265 (both were 1292),

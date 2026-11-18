@@ -27,7 +27,7 @@ func TestCommentOnlyQueryHashComments(t *testing.T) {
 
 // An AUTO_INCREMENT column left without a key is MySQL's 1075.
 func TestMySQLErrorCodeWrongAutoKey(t *testing.T) {
-	err := errors.New("incorrect table definition; there can be only one auto column and it must be defined as a key")
+	err := errors.New("Incorrect table definition; there can be only one auto column and it must be defined as a key")
 	if code := mysqlErrorCode(err); code != 1075 {
 		t.Fatalf("code %d, want 1075", code)
 	}

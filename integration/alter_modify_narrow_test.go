@@ -24,7 +24,7 @@ func TestAlterModifyChecksExistingRows(t *testing.T) {
 	mustExec(t, db, ctx, "CREATE TABLE s1 (id INT PRIMARY KEY, v VARCHAR(20), n INT, d DECIMAL(10,2), t TEXT)")
 	mustExec(t, db, ctx, "INSERT INTO s1 VALUES (1, 'abcdefghij', 300, 12345.67, REPEAT('x', 300)), (2, 'ab', 5, 1.5, 'y')")
 	for _, tc := range []struct{ sql, want string }{
-		{"ALTER TABLE s1 MODIFY v VARCHAR(5)", "data too long"},
+		{"ALTER TABLE s1 MODIFY v VARCHAR(5)", "data truncated"}, // MySQL 8.4: 1265 within a type, 1406 across
 		{"ALTER TABLE s1 MODIFY n TINYINT", "out of range"},
 		{"ALTER TABLE s1 MODIFY d DECIMAL(4,1)", "out of range"},
 		{"ALTER TABLE s1 MODIFY t TINYTEXT", "data too long"},

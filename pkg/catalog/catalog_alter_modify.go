@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
@@ -184,14 +185,26 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 			// stayed longer or larger than the column allows.
 			v, err = ColumnStoredValue(&newCol, v)
 			if err != nil {
+				if strings.Contains(err.Error(), "too long") &&
+					hintBaseType(strings.ToUpper(old.SQLType)) == hintBaseType(strings.ToUpper(newCol.SQLType)) {
+					// A value a shorter type of its own kind cuts is MySQL
+					// 8.4's 1265 (VARCHAR(10) to VARCHAR(4)); another type
+					// keeps the 1406 an INSERT gets (VARCHAR to CHAR).
+					return fmt.Errorf("Data truncated for column '%s' at row %d", newCol.Name, rowNum) //nolint:staticcheck // MySQL's message
+				}
 				return fmt.Errorf("%w at row %d", err, rowNum) // MySQL names the row
 			}
 			if v == nil && newCol.NotNull {
 				// MySQL stores the type's implicit default outside strict
-				// mode (NULL becomes 0, ''), and refuses it in strict mode
-				// (1138); the ALTER failed in both.
+				// mode (NULL becomes 0, ''), and refuses it in strict mode:
+				// 1138 "Invalid use of NULL value" when the type stays (or a
+				// VARCHAR widens), 1265 for the row when the values are
+				// converted to another type (MySQL 8.4).
 				if lenient, _ := lenientWrite(); !lenient {
-					return fmt.Errorf("Invalid use of NULL value") //nolint:staticcheck // MySQL's message (1138)
+					if sameColumnStorage(old.SQLType, newCol.SQLType) {
+						return fmt.Errorf("Invalid use of NULL value") //nolint:staticcheck // MySQL's message (1138)
+					}
+					return fmt.Errorf("Data truncated for column '%s' at row %d", newCol.Name, rowNum) //nolint:staticcheck // MySQL's message
 				}
 				v = lenientImplicitDefault(&newCol)
 			}
@@ -430,4 +443,41 @@ func (c *Catalog) MoveColumn(tableName, name string, first bool, after string) (
 		}
 	}
 	return c.storeTableDef(table)
+}
+
+// sameColumnStorage reports whether MODIFY from type a to type b keeps the
+// values as they are (the same type, or a VARCHAR/CHAR made no shorter),
+// which MySQL does in place.
+func sameColumnStorage(a, b string) bool {
+	ua := strings.ToUpper(strings.TrimSpace(a))
+	ub := strings.ToUpper(strings.TrimSpace(b))
+	if ua == ub {
+		return true
+	}
+	ba, bb := hintBaseType(ua), hintBaseType(ub)
+	if ba != bb || (ba != "VARCHAR" && ba != "CHAR") {
+		return false
+	}
+	la, oka := typeLengthArg(ua)
+	lb, okb := typeLengthArg(ub)
+	return oka && okb && lb >= la
+}
+
+// hintBaseType is a type's name before its parentheses.
+func hintBaseType(upper string) string {
+	if i := strings.IndexAny(upper, "( "); i >= 0 {
+		return upper[:i]
+	}
+	return upper
+}
+
+// typeLengthArg reads the first number in a type's parentheses.
+func typeLengthArg(upper string) (int, bool) {
+	open, end := strings.IndexByte(upper, '('), strings.IndexByte(upper, ')')
+	if open < 0 || end <= open {
+		return 0, false
+	}
+	first, _, _ := strings.Cut(upper[open+1:end], ",")
+	n, err := strconv.Atoi(strings.TrimSpace(first))
+	return n, err == nil
 }

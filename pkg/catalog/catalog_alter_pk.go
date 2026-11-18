@@ -115,7 +115,7 @@ func (c *Catalog) alterTablePrimaryKey(tableName string, columns []string, dropp
 	newTable.buildColumnIndexCache()
 	for _, col := range newTable.Columns {
 		if col.AutoIncrement && !strings.EqualFold(col.Name, dropping) && !c.autoIncrementIsKeyLocked(&newTable, col.Name) {
-			return fmt.Errorf("incorrect table definition; there can be only one auto column and it must be defined as a key")
+			return fmt.Errorf("Incorrect table definition; there can be only one auto column and it must be defined as a key") //nolint:staticcheck // MySQL's message (1075)
 		}
 	}
 
