@@ -86,6 +86,7 @@ var mysqlSQLStates = map[uint16]string{
 	1213: "40001", // ER_LOCK_DEADLOCK
 	1227: "42000", // ER_SPECIFIC_ACCESS_DENIED_ERROR
 	1241: "21000", // ER_OPERAND_COLUMNS
+	1645: "0K000", // ER_RESIGNAL_WITHOUT_ACTIVE_HANDLER
 	3143: "42000", // ER_INVALID_JSON_PATH
 	3149: "42000", // ER_INVALID_JSON_PATH_WILDCARD
 	3153: "42000", // ER_JSON_VACUOUS_PATH
@@ -334,6 +335,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1265
 	case has("operand should contain"):
 		return 1241
+	case has("resignal when handler not active"):
+		return 1645
 	case has("invalid json path"):
 		return 3143
 	case has("path expressions may not contain the * and ** tokens"):
@@ -441,6 +444,10 @@ func (c *MySQLClient) recordError(code uint16, msg string) {
 // mysqlErrorText is an engine error's MySQL code and message (database:
 // the connection's, for messages naming it).
 func mysqlErrorText(err error, database string) (uint16, string) {
+	var sig *catalog.SignalError
+	if errors.As(err, &sig) {
+		return sig.Errno, sig.Message // a SIGNALed condition keeps its own number
+	}
 	code := mysqlErrorCode(err)
 	msg := sanitizeMySQLError(err)
 	switch code {

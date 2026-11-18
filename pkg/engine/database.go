@@ -883,6 +883,8 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 		return Result{}, db.executeDo(ctx, sqlText, s, args)
 	case *query.GetDiagnosticsStmt:
 		return Result{}, db.executeGetDiagnostics(ctx, s)
+	case *query.SignalStmt:
+		return Result{}, db.executeSignal(s)
 	case *query.PrepareStmt:
 		return Result{}, db.executePrepare(ctx, s)
 	case *query.DeallocatePrepareStmt:

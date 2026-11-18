@@ -114,6 +114,9 @@ func (p *Parser) parseStatement() (Statement, error) {
 	if p.isGetDiagnostics() {
 		return p.parseGetDiagnostics()
 	}
+	if isKeywordIdentifier(p.current(), "SIGNAL") || isKeywordIdentifier(p.current(), "RESIGNAL") {
+		return p.parseSignal()
+	}
 	if op, ok := p.tableMaintenanceOp(); ok {
 		return p.parseTableMaintenance(op)
 	}

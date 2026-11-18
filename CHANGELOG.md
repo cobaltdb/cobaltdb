@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Fixed: a stored program handler whose BEGIN ... END body raised an
+  error handled that error itself, again and again, so the CALL never
+  returned. As in MySQL, a handler's own block's handlers are inactive
+  while it runs and what it raises propagates to the enclosing blocks.
+  RESIGNAL (plain, with SET items or a new SQLSTATE) is supported, SIGNAL
+  works outside stored programs, and SIGNAL of a class '01' SQLSTATE
+  records a warning instead of failing.
 - `GET [CURRENT | STACKED] DIAGNOSTICS` is supported (it was a parse
   error): statement items NUMBER and ROW_COUNT and condition items
   MESSAGE_TEXT, MYSQL_ERRNO, RETURNED_SQLSTATE, CLASS_ORIGIN, ... into user

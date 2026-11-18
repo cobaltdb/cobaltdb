@@ -36,6 +36,10 @@ type SignalStmt struct {
 	SQLState string
 	Message  Expression // nil: MySQL's default text
 	Errno    Expression // nil: 1644
+	// Resignal is RESIGNAL [SQLSTATE 'state'] [SET ...]: the handler's
+	// condition raised again, changed by the given items (SQLState ""
+	// keeps its SQLSTATE).
+	Resignal bool
 }
 
 func (s *SignalStmt) nodeType() string { return "SignalStmt" }
@@ -52,7 +56,7 @@ func (p *Parser) parseTriggerStatement() (Statement, error) {
 		return p.parseSetNew()
 	case p.current().Type == TokenIf:
 		return p.parseIfStatement()
-	case isKeywordIdentifier(p.current(), "SIGNAL"):
+	case isKeywordIdentifier(p.current(), "SIGNAL"), isKeywordIdentifier(p.current(), "RESIGNAL"):
 		return p.parseSignal()
 	case p.isGetDiagnostics():
 		return p.parseGetDiagnostics()
@@ -152,7 +156,15 @@ func (p *Parser) parseIfStatement() (Statement, error) {
 }
 
 func (p *Parser) parseSignal() (Statement, error) {
-	p.advance() // SIGNAL
+	resignal := isKeywordIdentifier(p.current(), "RESIGNAL")
+	p.advance() // SIGNAL / RESIGNAL
+	if resignal && !isKeywordIdentifier(p.current(), "SQLSTATE") {
+		if _, named := p.conditions[strings.ToLower(p.current().Literal)]; !named {
+			// RESIGNAL [SET ...]: the handler's own SQLSTATE.
+			stmt := &SignalStmt{Resignal: true}
+			return stmt, p.parseSignalItems(stmt)
+		}
+	}
 	var state Token
 	if cond, ok := p.conditions[strings.ToLower(p.current().Literal)]; ok && !isKeywordIdentifier(p.current(), "SQLSTATE") {
 		// SIGNAL name of a DECLARE name CONDITION FOR SQLSTATE '...'.
@@ -178,17 +190,22 @@ func (p *Parser) parseSignal() (Statement, error) {
 	if len(state.Literal) != 5 || strings.HasPrefix(state.Literal, "00") {
 		return nil, fmt.Errorf("bad SQLSTATE: '%s'", state.Literal)
 	}
-	stmt := &SignalStmt{SQLState: state.Literal}
+	stmt := &SignalStmt{SQLState: state.Literal, Resignal: resignal}
+	return stmt, p.parseSignalItems(stmt)
+}
+
+// parseSignalItems parses SIGNAL's [SET item = expr, ...].
+func (p *Parser) parseSignalItems(stmt *SignalStmt) error {
 	if p.match(TokenSet) {
 		for {
 			name := strings.ToUpper(p.current().Literal)
 			p.advance()
 			if _, err := p.expect(TokenEq); err != nil {
-				return nil, err
+				return err
 			}
 			value, err := p.parseExpression()
 			if err != nil {
-				return nil, err
+				return err
 			}
 			switch name {
 			case "MESSAGE_TEXT":
@@ -202,5 +219,5 @@ func (p *Parser) parseSignal() (Statement, error) {
 			}
 		}
 	}
-	return stmt, nil
+	return nil
 }

@@ -2,9 +2,11 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
+	"github.com/cobaltdb/cobaltdb/pkg/catalog"
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
@@ -21,12 +23,13 @@ type diagCondition struct {
 	// cleared is set once a statement of the handler it activated runs:
 	// that empties the CURRENT diagnostics area, STACKED keeps it.
 	cleared bool
+	err     error // the condition's error (RESIGNAL raises it again)
 }
 
 // conditionOf describes err as GET DIAGNOSTICS reports it.
 func conditionOf(err error, database string) diagCondition {
 	errno, state := routineErrorCode(err)
-	c := diagCondition{errno: errno, state: state, message: err.Error()}
+	c := diagCondition{errno: errno, state: state, message: err.Error(), err: err}
 	if format := conditionFormatter.Load(); format != nil {
 		code, msg := (*format)(err, database)
 		c.message = msg
@@ -131,4 +134,72 @@ func diagnosticState(d Diagnostic) string {
 		return "01000"
 	}
 	return "HY000"
+}
+
+// signalError builds the condition SIGNAL or RESIGNAL raises. base is the
+// handler's condition for RESIGNAL (nil for SIGNAL); eval evaluates the
+// SET items. A RESIGNAL without changes returns the original error, so
+// outer handlers match it as before.
+func signalError(s *query.SignalStmt, base *diagCondition, eval func(query.Expression) (interface{}, error)) (error, error) {
+	if s.Resignal {
+		if base == nil {
+			return nil, fmt.Errorf("RESIGNAL when handler not active") //nolint:staticcheck // MySQL's message (1645)
+		}
+		if s.SQLState == "" && s.Message == nil && s.Errno == nil {
+			return base.err, nil
+		}
+	}
+	state := s.SQLState
+	sig := &catalog.SignalError{SQLState: state}
+	if state == "" { // RESIGNAL SET ...: the condition's SQLSTATE, number and text
+		sig.SQLState, sig.Errno, sig.Message = base.state, uint16(base.errno), base.message // #nosec G115 -- MySQL error numbers fit
+	} else {
+		// A new SQLSTATE takes the class's default number and text.
+		switch {
+		case strings.HasPrefix(state, "01"):
+			sig.Errno, sig.Message = 1642, "Unhandled user-defined warning condition"
+		case strings.HasPrefix(state, "02"):
+			sig.Errno, sig.Message = 1643, "Unhandled user-defined not found condition"
+		default:
+			sig.Errno, sig.Message = 1644, "Unhandled user-defined exception condition"
+		}
+	}
+	if s.Message != nil {
+		v, err := eval(s.Message)
+		if err != nil {
+			return nil, err
+		}
+		sig.Message = fmt.Sprint(v)
+	}
+	if s.Errno != nil {
+		v, err := eval(s.Errno)
+		if err != nil {
+			return nil, err
+		}
+		if n, ok := v.(int64); ok && n > 0 && n < 65536 {
+			sig.Errno = uint16(n)
+		}
+	}
+	return sig, nil
+}
+
+// raiseSignal returns the error a SIGNAL raises, or nil after recording
+// a warning-class (01) condition as a warning, as MySQL does.
+func raiseSignal(sig error) error {
+	var se *catalog.SignalError
+	if errors.As(sig, &se) && strings.HasPrefix(se.SQLState, "01") {
+		catalog.NoteWarning(se)
+		return nil
+	}
+	return sig
+}
+
+// executeSignal runs SIGNAL / RESIGNAL outside stored programs.
+func (db *DB) executeSignal(s *query.SignalStmt) error {
+	eval := func(e query.Expression) (interface{}, error) { return e.Evaluate(nil) }
+	sig, err := signalError(s, nil, eval)
+	if err != nil {
+		return err
+	}
+	return raiseSignal(sig)
 }

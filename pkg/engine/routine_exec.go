@@ -55,8 +55,10 @@ type routineExec struct {
 	// session's; a per-run one without a session).
 	userVars query.UserVariables
 	// handling holds the conditions that activated the handlers now
-	// running, innermost last (GET DIAGNOSTICS reads it).
+	// running, innermost last (GET DIAGNOSTICS reads it); running the
+	// blocks that declared them.
 	handling []diagCondition
+	running  []*routineScope
 }
 
 // bind binds the body's deferred user variables (SELECT @n := ... in a
@@ -216,8 +218,23 @@ func (r *routineExec) runBlock(body []query.Statement, label string) error {
 	if errors.As(err, &exit) && exit.scope == scope {
 		return nil // an EXIT handler declared in this block ran
 	}
+	if raised, ok := err.(*handlerRaised); ok && raised.from == scope {
+		return raised.err // leaving the handler's block: outer handlers may take it
+	}
 	return err
 }
+
+// handlerRaised is an error a handler's body raised (RESIGNAL, or a failing
+// statement): as in MySQL it is not handled again by the handlers of the
+// block that declared the handler, only by enclosing blocks' (it re-ran
+// the same handler forever, overflowing the stack).
+type handlerRaised struct {
+	err  error
+	from *routineScope // the block that declared the handler
+}
+
+func (e *handlerRaised) Error() string { return e.err.Error() }
+func (e *handlerRaised) Unwrap() error { return e.err }
 
 // runList runs statements in the current scope, handing errors to the
 // scope's handlers.
@@ -239,11 +256,20 @@ func (r *routineExec) runList(body []query.Statement) error {
 		if sess := sessionFrom(r.ctx); sess != nil {
 			database = sess.Database()
 		}
-		r.handling = append(r.handling, conditionOf(err, database))
+		cause := err
+		if raised, ok := err.(*handlerRaised); ok {
+			cause = raised.err
+		}
+		r.handling = append(r.handling, conditionOf(cause, database))
+		r.running = append(r.running, h.declaredIn)
 		herr := r.runHandler(h)
+		r.running = r.running[:len(r.running)-1]
 		r.handling = r.handling[:len(r.handling)-1]
 		if herr != nil {
-			return herr
+			if isRoutineControl(herr) {
+				return herr
+			}
+			return &handlerRaised{err: herr, from: h.declaredIn}
 		}
 		if h.Exit {
 			// An EXIT handler leaves the block that declared it.
@@ -278,7 +304,27 @@ type activeHandler struct {
 
 // handlerFor finds the innermost handler for err's condition.
 func (r *routineExec) handlerFor(err error) *activeHandler {
-	for i := len(r.scopes) - 1; i >= 0; i-- {
+	// Handlers of the blocks whose handler is running (or raised err) are
+	// not active: only blocks outside them, or inside the running
+	// handler's own body, are searched.
+	inactive := map[*routineScope]bool{}
+	for _, sc := range r.running {
+		inactive[sc] = true
+	}
+	limit := len(r.scopes)
+	if raised, ok := err.(*handlerRaised); ok {
+		for i, sc := range r.scopes {
+			if sc == raised.from {
+				limit = i
+				break
+			}
+		}
+		err = raised.err
+	}
+	for i := limit - 1; i >= 0; i-- {
+		if inactive[r.scopes[i]] {
+			continue
+		}
 		for _, h := range r.scopes[i].handlers {
 			if handlerMatches(h, err) {
 				return &activeHandler{DeclareHandlerStmt: h, declaredIn: r.scopes[i]}
@@ -562,24 +608,15 @@ func (r *routineExec) loop(label string, before func() (bool, error), body []que
 }
 
 func (r *routineExec) signal(s *query.SignalStmt) error {
-	sig := &catalog.SignalError{SQLState: s.SQLState, Errno: 1644, Message: "Unhandled user-defined exception condition"}
-	if s.Message != nil {
-		v, err := r.eval(s.Message)
-		if err != nil {
-			return err
-		}
-		sig.Message = fmt.Sprint(v)
+	var base *diagCondition
+	if n := len(r.handling); n > 0 {
+		base = &r.handling[n-1]
 	}
-	if s.Errno != nil {
-		v, err := r.eval(s.Errno)
-		if err != nil {
-			return err
-		}
-		if n, ok := v.(int64); ok && n > 0 && n < 65536 {
-			sig.Errno = uint16(n)
-		}
+	sig, err := signalError(s, base, r.eval) // get_diagnostics.go
+	if err != nil {
+		return err
 	}
-	return sig
+	return raiseSignal(sig)
 }
 
 // set runs SET: assignments to variables in scope are interpreted, the
