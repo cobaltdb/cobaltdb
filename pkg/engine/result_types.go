@@ -1023,6 +1023,7 @@ func (db *DB) setOpBranchTypes(stmt query.Statement, ctes map[string]resultSourc
 		}
 		// A SELECT * branch has more columns than items, none NULL.
 		nulls := make([]bool, len(src.types))
+		types := append([]string(nil), src.types...)
 		for i, expr := range s.Columns {
 			if i >= len(nulls) {
 				break
@@ -1031,7 +1032,13 @@ func (db *DB) setOpBranchTypes(stmt query.Statement, ctes map[string]resultSourc
 				expr = a.Expr
 			}
 			_, nulls[i] = expr.(*query.NullLiteral)
+			if types[i] == "" && integerLiteral(expr) {
+				// An integer literal is BIGINT, so a DECIMAL branch
+				// makes the column DECIMAL (commonSetOpType).
+				types[i] = "BIGINT"
+			}
 		}
+		src.types = types
 		return src, nulls, true
 	case *query.UnionStmt:
 		left, leftNulls, ok := db.setOpBranchTypes(s.Left, ctes)
@@ -1061,6 +1068,17 @@ func (db *DB) setOpBranchTypes(stmt query.Statement, ctes map[string]resultSourc
 		return resultSource{cols: left.cols, types: types}, nulls, true
 	}
 	return resultSource{}, nil, false
+}
+
+// integerLiteral reports an integer number literal, possibly negated.
+func integerLiteral(e query.Expression) bool {
+	switch x := e.(type) {
+	case *query.NumberLiteral:
+		return x.Raw != "" && !strings.ContainsAny(x.Raw, ".eExX")
+	case *query.UnaryExpr:
+		return x.Operator == query.TokenMinus && integerLiteral(x.Expr)
+	}
+	return false
 }
 
 func (db *DB) derivedResultSource(sel *query.SelectStmt, ctes map[string]resultSource) (resultSource, bool) {

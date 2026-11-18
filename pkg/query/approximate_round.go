@@ -36,6 +36,9 @@ func approximateExpr(e Expression, ev Evaluator, depth int) bool {
 	}
 	switch x := e.(type) {
 	case *NumberLiteral:
+		if x.Source != nil {
+			return approximateExpr(x.Source, ev, depth+1) // a substituted aggregate
+		}
 		return strings.ContainsAny(x.Raw, "eE") && !strings.ContainsAny(x.Raw, "xX")
 	case *AliasExpr:
 		return approximateExpr(x.Expr, ev, depth+1)
@@ -43,11 +46,22 @@ func approximateExpr(e Expression, ev Evaluator, depth int) bool {
 		return approximateExpr(x.Expr, ev, depth+1)
 	case *BinaryExpr:
 		switch x.Operator {
-		case TokenPlus, TokenMinus, TokenStar, TokenSlash:
-			return approximateExpr(x.Left, ev, depth+1) || approximateExpr(x.Right, ev, depth+1)
+		case TokenPlus, TokenMinus, TokenStar, TokenSlash, TokenPercent:
+			// A string operand is read as a DOUBLE ('1' + 1).
+			return approximateExpr(x.Left, ev, depth+1) || approximateExpr(x.Right, ev, depth+1) ||
+				textLiteral(x.Left) || textLiteral(x.Right)
 		}
 	case *FunctionCall:
-		return doubleFunctions[strings.ToUpper(x.Name)]
+		name := strings.ToUpper(x.Name)
+		if doubleFunctions[name] {
+			return true
+		}
+		switch name {
+		case "ABS", "CEIL", "CEILING", "FLOOR", "ROUND", "TRUNCATE", "SUM", "AVG", "MIN", "MAX":
+			// These keep a DOUBLE argument's type.
+			return len(x.Args) > 0 && approximateExpr(x.Args[0], ev, depth+1)
+		}
+		return false
 	case *Identifier:
 		if ae, ok := ev.(ApproximateColumnEvaluator); ok {
 			return ae.ColumnIsApproximate("", x.Name)
@@ -58,6 +72,13 @@ func approximateExpr(e Expression, ev Evaluator, depth int) bool {
 		}
 	}
 	return false
+}
+
+// textLiteral reports a string literal that is not a hex or bit-value
+// literal (those are numbers in arithmetic).
+func textLiteral(e Expression) bool {
+	s, ok := e.(*StringLiteral)
+	return ok && !s.Hex
 }
 
 // roundApproximate answers ROUND(x[, d]) for an approximate x, reporting

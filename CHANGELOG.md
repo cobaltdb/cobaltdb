@@ -8,6 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Arithmetic with a string operand is DOUBLE, as in MySQL:
+  `9223372036854775807 + 'abc'` is 9.223372036854776e18 (it stayed BIGINT)
+  and JSON embeds `'1' + 1` as `2.0`.
+- JSON functions write a whole DOUBLE with `.0` as MySQL does
+  (`JSON_OBJECT('a', double_col)` of 2 is `{"a": 2.0}`, was `{"a": 2}`):
+  DOUBLE columns, exponent literals, DOUBLE functions, and ABS/CEIL/FLOOR/
+  ROUND/TRUNCATE/SUM/AVG/MIN/MAX of DOUBLE arguments. The same expressions
+  count as DOUBLE for ROUND's half-to-even rule and DOUBLE arithmetic.
+- A set operation column with a DECIMAL branch and an integer literal
+  branch is DECIMAL (`1.50 UNION 9223372036854775807` gives
+  `9223372036854775807.00`), also in derived tables and CTEs, where the
+  integer could turn into a float.
 - In strict mode, text an integer column cannot read because a number is
   followed by other text (`'12abc'`), and any text a FLOAT/DOUBLE column
   cannot read, fail with 1265 "Data truncated for column", as in MySQL

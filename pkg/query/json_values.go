@@ -205,6 +205,12 @@ func JSONArgument(e Expression, v interface{}, ev Evaluator) interface{} {
 				return t
 			}
 		}
+		if f, whole := wholeNumber(v); whole && math.Abs(f) < 1e15 && approximateExpr(e, ev, 0) {
+			// A DOUBLE is written with ".0" when whole, as MySQL embeds
+			// it: JSON_OBJECT('a', double_col) of 2 is {"a": 2.0} (a
+			// DOUBLE column may hold the value as an integer).
+			return JSONText(MySQLJSONDoubleText(f))
+		}
 		return decimalJSONValue(e, v, ev)
 	}
 	switch x := v.(type) {
@@ -216,6 +222,17 @@ func JSONArgument(e Expression, v interface{}, ev Evaluator) interface{} {
 		return JSONText(x.String())
 	}
 	return v
+}
+
+// wholeNumber is v as a float64 when it is an integer or a whole float.
+func wholeNumber(v interface{}) (float64, bool) {
+	switch x := v.(type) {
+	case float64:
+		return x, x == math.Trunc(x) && !math.IsInf(x, 0)
+	case int64:
+		return float64(x), true
+	}
+	return 0, false
 }
 
 // decimalJSONValue returns v, the value of e, as a JSON number written with

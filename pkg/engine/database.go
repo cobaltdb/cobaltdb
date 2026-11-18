@@ -1639,6 +1639,14 @@ func (db *DB) executeUnionOnce(ctx context.Context, stmt *query.UnionStmt, args 
 		case setOpColumnIsNull(stmt.Right, i):
 			t = l
 		default:
+			// An untyped side of integers (a literal) next to a DECIMAL
+			// makes the column DECIMAL, as in MySQL: 1.50 UNION
+			// 9223372036854775807 is 9223372036854775807.00.
+			if l == "" && strings.HasPrefix(strings.ToUpper(r), "DECIMAL") && integerValues(leftRows.rows, i) {
+				l = "BIGINT"
+			} else if r == "" && strings.HasPrefix(strings.ToUpper(l), "DECIMAL") && integerValues(rightRows.rows, i) {
+				r = "BIGINT"
+			}
 			t = commonSetOpType(l, r) // DATE UNION DATETIME is DATETIME
 		}
 		if t != "" {
@@ -1655,6 +1663,25 @@ func (db *DB) executeUnionOnce(ctx context.Context, stmt *query.UnionStmt, args 
 		rows:      combined,
 		pos:       0,
 	}, nil
+}
+
+// integerValues reports whether column i holds integers only (NULLs
+// aside), and at least one.
+func integerValues(rows [][]interface{}, i int) bool {
+	seen := false
+	for _, row := range rows {
+		if i >= len(row) {
+			return false
+		}
+		switch row[i].(type) {
+		case nil:
+		case int64, int, int32, uint64:
+			seen = true
+		default:
+			return false
+		}
+	}
+	return seen
 }
 
 // setOpColumnIsNull reports whether column i of a set operation operand is

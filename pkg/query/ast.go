@@ -1382,7 +1382,17 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	if v, ok, err := approximateArithmetic(ev, e, left, right); ok {
 		return v, err
 	}
-	return ev.EvalBinaryExpr(left, right, e.Operator)
+	v, err := ev.EvalBinaryExpr(left, right, e.Operator)
+	if n, isInt := v.(int64); isInt && err == nil && (isTextValue(left) || isTextValue(right)) {
+		switch e.Operator {
+		case TokenPlus, TokenMinus, TokenStar, TokenPercent:
+			// A string in arithmetic is a DOUBLE in MySQL, so the
+			// result is too: '1' + 1 is 2.0 in JSON and
+			// 9223372036854775807 + 'abc' is 9.223372036854776e18.
+			return float64(n), nil
+		}
+	}
+	return v, err
 }
 
 // randSite identifies a RAND call in the statement's AST.
