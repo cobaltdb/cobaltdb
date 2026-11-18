@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `EXTRACT` supports the MICROSECOND composite units (`DAY_MICROSECOND`,
+  `HOUR_MICROSECOND`, `MINUTE_MICROSECOND`, `SECOND_MICROSECOND`; they
+  were an unknown function), and time units of a negative TIME are
+  negative (`EXTRACT(HOUR FROM TIME '-12:30:00')` is -12, was 12);
+  `EXTRACT(DAY_SECOND FROM <TIME>)` counts full hours (was NULL).
+- `CHARSET(col)` of a VARCHAR/TEXT column is `utf8mb4` (it was `binary`
+  for stored values) and of a VARBINARY/BLOB column `binary`.
 - `ORDER BY` of a SET column sorts by its bit mask, as MySQL does
   (`'' < 'b' < 'c' < 'a,c'` for `SET('a','b','c')`); it sorted the text.
 - `CAST(str AS SIGNED|UNSIGNED)` reads the integer the string starts with

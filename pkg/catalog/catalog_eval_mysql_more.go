@@ -12,6 +12,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
 // More MySQL scalar functions that applications and tools call and that
@@ -943,9 +945,11 @@ var mysqlMoreHandlers = map[string]functionHandler{
 		}
 		return args[0], nil
 	},
+	// Scanned text is a StringBox: CHARSET(col) of a VARCHAR column was
+	// 'binary'.
 	"CHARSET": func(args []interface{}) (interface{}, error) {
 		if len(args) > 0 {
-			if _, isString := args[0].(string); !isString {
+			if _, isString := toString(args[0]); !isString {
 				return "binary", nil
 			}
 		}
@@ -953,12 +957,13 @@ var mysqlMoreHandlers = map[string]functionHandler{
 	},
 	"COLLATION": func(args []interface{}) (interface{}, error) {
 		if len(args) > 0 && args[0] != nil {
-			if _, isString := args[0].(string); !isString {
+			if _, isString := toString(args[0]); !isString {
 				return "binary", nil
 			}
 		}
 		return DefaultCollation, nil
 	},
+	query.ExtractTimeFunction: extractTimeHandler,
 	// Session functions without a session value (no statement has set one
 	// yet, or no session): LAST_INSERT_ID(expr) returns expr.
 	"LAST_INSERT_ID": func(args []interface{}) (interface{}, error) {
@@ -1129,4 +1134,77 @@ func mysqlInetAton(s string) (int64, bool) {
 		result <<= 8
 	}
 	return result<<8 + part, true
+}
+
+// extractTimeHandler is EXTRACT of a unit with time parts
+// (query.ExtractTimeFunction): each part takes two digits, MICROSECOND six
+// (EXTRACT(DAY_MICROSECOND FROM '2024-02-29 23:59:59.999') is
+// 29235959999000); a TIME value contributes its full hours and no days,
+// and a negative one makes the result negative, as in MySQL.
+func extractTimeHandler(args []interface{}) (interface{}, error) {
+	if len(args) != 2 || args[1] == nil {
+		return nil, nil
+	}
+	unit, _ := toString(args[0])
+	parts := query.ExtractTimeParts(strings.ToUpper(unit))
+	if parts == nil {
+		return nil, fmt.Errorf("unknown EXTRACT unit %s", unit)
+	}
+	v := args[1]
+	var day int64
+	var dur time.Duration
+	if t, ok := parseFlexibleTime(ValueToStringKey(v)); ok && !isTimeOnlyValue(v) {
+		day = int64(t.Day())
+		dur = time.Duration(t.Hour())*time.Hour + time.Duration(t.Minute())*time.Minute +
+			time.Duration(t.Second())*time.Second + time.Duration(t.Nanosecond())
+	} else if d, ok := parseTimeValue(v); ok {
+		dur = d
+	} else {
+		return nil, nil
+	}
+	neg := dur < 0
+	if neg {
+		dur = -dur
+	}
+	hasDay := parts[0] == "DAY"
+	var result int64
+	for _, p := range parts {
+		var n int64
+		switch p {
+		case "DAY":
+			n = day
+		case "HOUR":
+			n = int64(dur / time.Hour)
+			if hasDay && day > 0 {
+				n %= 24
+			}
+		case "MINUTE":
+			n = int64(dur/time.Minute) % 60
+		case "SECOND":
+			n = int64(dur/time.Second) % 60
+		case "MICROSECOND":
+			n = int64(dur%time.Second) / 1000
+			result = result*1000000 + n
+			continue
+		}
+		result = result*100 + n
+	}
+	if neg {
+		result = -result
+	}
+	return result, nil
+}
+
+// isTimeOnlyValue reports whether v is a TIME rather than a date-time: a
+// text without a date part ('12:30', '-1:00:00.5', '838:59:59') or a
+// number short of a date number.
+func isTimeOnlyValue(v interface{}) bool {
+	switch n := v.(type) {
+	case int64:
+		return n < 1000000 && n > -1000000
+	case float64:
+		return n < 1000000 && n > -1000000
+	}
+	s := strings.TrimSpace(ValueToStringKey(v))
+	return !strings.ContainsAny(s, "-/") || strings.HasPrefix(s, "-") && !strings.ContainsAny(s[1:], "-/")
 }

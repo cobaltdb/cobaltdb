@@ -1787,6 +1787,17 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 				return name, nil
 			}
 		}
+	case "CHARSET":
+		// CHARSET(col) is the character set of the column's collation:
+		// binary for a VARBINARY/BLOB column.
+		if ce, ok := ev.(ExprCollationEvaluator); ok && len(e.Args) == 1 {
+			if name, ok := ce.ExprCollationName(e.Args[0]); ok {
+				if cs, _, found := strings.Cut(name, "_"); found {
+					return cs, nil
+				}
+				return name, nil
+			}
+		}
 	case "IIF", "IF":
 		if len(e.Args) == 3 {
 			cond, err := evalConditionOperand(ev, e.Args[0])

@@ -1305,6 +1305,44 @@ var extractCompositeParts = map[string][]string{
 	"MINUTE_SECOND": {"MINUTE", "SECOND"},
 }
 
+// ExtractTimeFunction is the function EXTRACT of a unit with time parts
+// is parsed to: EXTRACT_TIME('DAY_SECOND', source). The catalog combines
+// the parts (two digits each, six for MICROSECOND) and gives the result a
+// negative TIME's sign.
+const ExtractTimeFunction = "EXTRACT_TIME"
+
+// extractTimeUnits are the EXTRACT units evaluated by ExtractTimeFunction.
+var extractTimeUnits = map[string]bool{
+	"HOUR": true, "MINUTE": true, "SECOND": true, "MICROSECOND": true,
+	"DAY_HOUR": true, "DAY_MINUTE": true, "DAY_SECOND": true, "DAY_MICROSECOND": true,
+	"HOUR_MINUTE": true, "HOUR_SECOND": true, "HOUR_MICROSECOND": true,
+	"MINUTE_SECOND": true, "MINUTE_MICROSECOND": true, "SECOND_MICROSECOND": true,
+}
+
+// ExtractTimeParts lists the parts of an ExtractTimeFunction unit.
+func ExtractTimeParts(unit string) []string {
+	if !extractTimeUnits[unit] {
+		return nil
+	}
+	if parts := extractCompositeParts[unit]; parts != nil {
+		return parts
+	}
+	if first, last, ok := strings.Cut(unit, "_"); ok {
+		// X_MICROSECOND: X and the parts down to SECOND, then MICROSECOND.
+		order := []string{"DAY", "HOUR", "MINUTE", "SECOND"}
+		var parts []string
+		in := false
+		for _, p := range order {
+			in = in || p == first
+			if in {
+				parts = append(parts, p)
+			}
+		}
+		return append(parts, last)
+	}
+	return []string{unit}
+}
+
 // extractComposite builds ((f1 * 100) + f2) * 100 + ... over the date
 // functions of parts.
 func extractComposite(parts []string, source Expression) Expression {
@@ -1394,6 +1432,11 @@ func (p *Parser) parseFunctionCall(name string) (Expression, error) {
 		}
 		if _, err := p.expect(TokenRParen); err != nil {
 			return nil, err
+		}
+		if extractTimeUnits[field] {
+			// Time parts read a TIME's sign and full hours
+			// (EXTRACT(HOUR FROM TIME '-12:30:00') is -12).
+			return &FunctionCall{Name: ExtractTimeFunction, Args: []Expression{&StringLiteral{Value: field}, source}}, nil
 		}
 		if parts := extractCompositeParts[field]; parts != nil {
 			return extractComposite(parts, source), nil

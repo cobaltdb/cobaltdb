@@ -57,6 +57,13 @@ func integerResultType(e query.Expression, lookup func(qualifier, column string)
 	}
 	switch x := e.(type) {
 	case *query.FunctionCall:
+		if strings.EqualFold(x.Name, query.ExtractTimeFunction) && len(x.Args) == 2 {
+			// EXTRACT(HOUR ...) is int, EXTRACT(DAY_MICROSECOND ...) bigint.
+			if unit, ok := x.Args[0].(*query.StringLiteral); ok && strings.HasSuffix(strings.ToUpper(unit.Value), "_MICROSECOND") {
+				return "BIGINT", true
+			}
+			return intDecl, true
+		}
 		t, ok := integerFunctionTypes[strings.ToUpper(x.Name)]
 		return t, ok
 	case *query.BinaryExpr:

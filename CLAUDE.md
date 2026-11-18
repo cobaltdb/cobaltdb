@@ -1070,7 +1070,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     strings ('2024') are no date. CAST to DATE, DATETIME(fsp), TIMESTAMP and TIME(fsp) goes through
     `EvalTemporalCast` (`query.TemporalCastEvaluator`): MySQL's
     normalization, rounding to the precision, numbers as [YY]YYMMDD[hhmmss].
-    `CONVERT(x, type)` is parsed as
+    EXTRACT of a unit with time parts (HOUR ... SECOND_MICROSECOND) parses
+  to `EXTRACT_TIME('unit', x)` (`query.ExtractTimeFunction`,
+  `extractTimeHandler`: two digits per part, six for MICROSECOND, a TIME's
+  sign and full hours); other units map to the date functions.
+  `CONVERT(x, type)` is parsed as
     `CAST(x AS type)` and `CONVERT(x USING cs)` as `x` (`parseConvert`);
     `INSERT(str, pos, len, new)` is parsed as a function when the INSERT
     keyword is followed by `(` in an expression. The common MySQL scalar set
