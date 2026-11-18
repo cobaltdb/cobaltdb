@@ -2116,7 +2116,7 @@ func (db *DB) executeShowCreateTableQuery(ctx context.Context, stmt *query.ShowC
 		return &Rows{
 			columns: []string{"Function", "sql_mode", "Create Function", "character_set_client",
 				"collation_connection", "Database Collation"},
-			rows: [][]interface{}{{stmt.Table, "", sql, charset, collation, collation}},
+			rows: [][]interface{}{{stmt.Table, catalog.DefaultSQLMode, sql, charset, collation, collation}},
 		}, nil
 	case "EVENT":
 		return db.showCreateEvent(stmt.Table)
@@ -2128,7 +2128,7 @@ func (db *DB) executeShowCreateTableQuery(ctx context.Context, stmt *query.ShowC
 		return &Rows{
 			columns: []string{"Procedure", "sql_mode", "Create Procedure", "character_set_client",
 				"collation_connection", "Database Collation"},
-			rows: [][]interface{}{{stmt.Table, "", sql, charset, collation, collation}},
+			rows: [][]interface{}{{stmt.Table, catalog.DefaultSQLMode, sql, charset, collation, collation}},
 		}, nil
 	}
 	// A view, also for SHOW CREATE TABLE (as MySQL does; mysqldump relies on it).

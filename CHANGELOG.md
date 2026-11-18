@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- SHOW CREATE FUNCTION / PROCEDURE report the routines' sql_mode
+  (STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION, as
+  information_schema.ROUTINES does); it was empty, so `mysqldump --routines`
+  restored routines into MySQL in non-strict mode.
 - Trigger and stored function bodies support `DECLARE CONTINUE | EXIT
   HANDLER` (triggers failed every row with "unsupported trigger statement
   type", functions with "not supported in a stored function"), RESIGNAL

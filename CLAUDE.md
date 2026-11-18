@@ -1752,7 +1752,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   body (`runFunctionBody`, `catalog_routine_function.go`: variables are
   columns of a one-row context, SELECT ... INTO runs as a subquery; no
   writes), fits the result to RETURNS and caps nesting (`maxRoutineDepth`).
-  information_schema.PARAMETERS lists routine parameters from
+  SHOW CREATE FUNCTION/PROCEDURE/TRIGGER and information_schema report
+  `catalog.DefaultSQLMode` as the routines' sql_mode (mysqldump restores
+  them under it). information_schema.PARAMETERS lists routine parameters from
   `ParamDef.TypeText` (a function's RETURNS at position 0). Trigger bodies run in a `triggerFrame` (`catalog_trigger_body.go`) with
   local variables and handlers too (`catalog_trigger_handlers.go`'s
   `handlerStack`, shared with stored function bodies' `fnFrame`; the
