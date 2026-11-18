@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `JSON_VALUE` accepts MySQL 8's `RETURNING type`, `{NULL | ERROR |
+  DEFAULT v} ON EMPTY` and `... ON ERROR` clauses (they were a syntax
+  error): a value that does not convert to the type is NULL by default, a
+  missing path NULL, `ERROR ON ERROR` fails with 1690 and `ERROR ON EMPTY`
+  with 3966. Without RETURNING, an object or array is MySQL's text
+  (`{"b": 1}`, was `{"b":1}`) and a JSON true is `true` (was 1).
+- JSON functions that read a document (JSON_TYPE, JSON_CONTAINS,
+  JSON_LENGTH, JSON_EXTRACT, JSON_SET, ...) keep an extracted JSON string
+  a string: `JSON_TYPE(j->'$.a')` of `"2"` is STRING (was INTEGER), and of
+  `"x"` no longer fails as invalid JSON.
 - A NULL or missing value for a primary key that is not an integer is
   refused as in MySQL (1048 for NULL, 1364 for a column left out) and,
   with IGNORE or outside strict mode, stored as the type's implicit

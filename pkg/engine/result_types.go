@@ -154,6 +154,9 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 		if a, ok := expr.(*query.AliasExpr); ok {
 			expr = a.Expr
 		}
+		if cast := query.JSONValueReturning(expr); cast != nil {
+			expr = cast // JSON_VALUE(... RETURNING t) has type t
+		}
 		switch e := expr.(type) {
 		case *query.StarExpr:
 			for _, s := range sources {

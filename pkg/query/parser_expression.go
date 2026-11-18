@@ -1508,6 +1508,13 @@ func (p *Parser) parseFunctionCall(name string) (Expression, error) {
 			}
 		}
 	}
+	if upperName == "JSON_VALUE" && len(args) == 2 && p.current().Type != TokenRParen {
+		withClauses, err := p.parseJSONValueClauses(args)
+		if err != nil {
+			return nil, err
+		}
+		args = withClauses
+	}
 
 	if _, err := p.expect(TokenRParen); err != nil {
 		return nil, err

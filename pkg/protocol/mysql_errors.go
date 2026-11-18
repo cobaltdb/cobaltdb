@@ -130,6 +130,7 @@ var mysqlSQLStates = map[uint16]string{
 	3821: "HY000", // ER_CHECK_CONSTRAINT_NOT_FOUND
 	3940: "HY000", // ER_CONSTRAINT_NOT_FOUND
 	3819: "HY000", // ER_CHECK_CONSTRAINT_VIOLATED
+	3966: "22035", // ER_MISSING_JSON_VALUE
 }
 
 const mysqlErrUnknown uint16 = 1105 // ER_UNKNOWN_ERROR
@@ -238,8 +239,11 @@ func mysqlErrorCode(err error) uint16 {
 		return 1553
 	case has("there can be only one auto column"):
 		return 1075 // ER_WRONG_AUTO_KEY
-	case has("double value is out of range", "bigint value is out of range", "bigint unsigned value is out of range"):
+	case has("double value is out of range", "bigint value is out of range", "bigint unsigned value is out of range"),
+		has("value is out of range in 'json_value'"):
 		return 1690
+	case has("no value was found by 'json_value' on the specified path"):
+		return 3966 // ER_MISSING_JSON_VALUE
 	case errors.Is(err, engine.ErrNoBinaryLogging):
 		return 1381
 	case has("failed to open the referenced table"):

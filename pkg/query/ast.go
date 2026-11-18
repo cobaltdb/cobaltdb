@@ -1756,6 +1756,9 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	// Guard-style functions must evaluate their arguments lazily: an argument
 	// that the guard makes unreachable (e.g. the 1/0 in COALESCE(a, 1/0) when
 	// a is non-NULL) must never run. All other functions evaluate eagerly.
+	if len(e.Args) == jsonValueClauseArgs && strings.EqualFold(e.Name, "JSON_VALUE") {
+		return e.evalJSONValueClauses(ev)
+	}
 	switch strings.ToUpper(e.Name) {
 	case "COALESCE", "IFNULL":
 		for _, arg := range e.Args {
@@ -1808,6 +1811,7 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	}
 	embedJSONArguments(e.Name, e.Args, args, ev)
 	jsonExtractionsAsText(e.Name, e.Args, args)
+	jsonExtractionsAsDocuments(e.Name, e.Args, args)
 	textOfDecimalArguments(e.Name, e.Args, args, ev)
 	if up := strings.ToUpper(e.Name); (up == "IS_TRUE" || up == "IS_FALSE") && len(args) == 1 && len(e.Args) == 1 {
 		// IS TRUE reads JSON as WHERE does, JSON columns included

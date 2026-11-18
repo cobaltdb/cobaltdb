@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
 // MySQL JSON functions that were missing: JSON_CONTAINS,
@@ -539,13 +541,19 @@ func jsonValueHandler(args []interface{}) (interface{}, error) {
 		return nil, err
 	}
 	switch x := v.(type) {
-	case string, bool, nil:
+	case bool:
+		return strconv.FormatBool(x), nil // MySQL's text: true, not 1
+	case string, nil:
 		return x, nil
 	case float64:
 		if x == float64(int64(x)) {
 			return int64(x), nil
 		}
 		return x, nil
+	}
+	// An object or array is its MySQL text ({"b": 1}).
+	if t, ok := query.MySQLJSONText(v); ok {
+		return t, nil
 	}
 	b, _ := json.Marshal(v)
 	return string(b), nil

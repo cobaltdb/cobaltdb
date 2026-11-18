@@ -115,6 +115,47 @@ func jsonExtractionsAsText(name string, exprs []Expression, args []interface{}) 
 	}
 }
 
+// jsonDocumentArguments lists the arguments of JSON functions that read a
+// JSON document: a JSON extraction there is passed as its JSON text, so a
+// JSON string stays a string (JSON_TYPE(j->'$.k') of "2" is STRING, not
+// INTEGER, and of "x" no longer fails as invalid JSON). -1 means every
+// argument.
+var jsonDocumentArguments = map[string][]int{
+	"JSON_TYPE": {0}, "JSON_VALUE": {0}, "JSON_LENGTH": {0}, "JSON_KEYS": {0}, "JSON_VALID": {0},
+	"JSON_DEPTH": {0}, "JSON_PRETTY": {0}, "JSON_STORAGE_SIZE": {0},
+	"JSON_CONTAINS": {0, 1}, "JSON_CONTAINS_PATH": {0}, "JSON_OVERLAPS": {0, 1},
+	"JSON_EXTRACT": {0}, "JSON_SEARCH": {0}, "JSON_SET": {0}, "JSON_INSERT": {0},
+	"JSON_REPLACE": {0}, "JSON_REMOVE": {0}, "JSON_ARRAY_APPEND": {0},
+	"JSON_ARRAY_INSERT": {0}, "JSON_MERGE": {-1}, "JSON_MERGE_PRESERVE": {-1},
+	"JSON_MERGE_PATCH": {-1},
+}
+
+// jsonExtractionsAsDocuments rewrites the JSON extraction arguments a JSON
+// function reads as documents to their JSON text (jsonDocumentArguments).
+func jsonExtractionsAsDocuments(name string, exprs []Expression, args []interface{}) {
+	positions, ok := jsonDocumentArguments[strings.ToUpper(name)]
+	if !ok {
+		return
+	}
+	for i := 0; i < len(args) && i < len(exprs); i++ {
+		if positions[0] != -1 && !containsInt(positions, i) || args[i] == nil || jsonOperandKind(exprs[i]) != 2 {
+			continue
+		}
+		if s, isString := JSONExtractionText(exprs[i], args[i]).(string); isString {
+			args[i] = s
+		}
+	}
+}
+
+func containsInt(list []int, n int) bool {
+	for _, x := range list {
+		if x == n {
+			return true
+		}
+	}
+	return false
+}
+
 // JSONExtractionText is v, the value of e, as JSON text when e is a JSON
 // extraction (strings quoted, booleans true/false, objects and arrays in
 // MySQL's canonical form; numbers unchanged), as MySQL converts a JSON
