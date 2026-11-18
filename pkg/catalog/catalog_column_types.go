@@ -155,12 +155,39 @@ func enforceColumnTypes(table *TableDef, row []interface{}) error {
 					continue
 				}
 			}
+			if truncated := strictConversionError(&col, row[i], err); truncated != nil {
+				// MySQL's 1265 for a number followed by other text in an
+				// integer column and any text a DOUBLE column cannot read
+				// (they were 1366 "Incorrect ... value").
+				return fmt.Errorf("%w%s", truncated, rowSuffix())
+			}
 			if suffix := rowSuffix(); suffix != "" && !strings.Contains(err.Error(), " at row ") {
 				return fmt.Errorf("column '%s': %w%s", col.Name, err, suffix)
 			}
 			return fmt.Errorf("column '%s': %w", col.Name, err)
 		}
 		row[i] = v
+	}
+	return nil
+}
+
+// strictConversionError is MySQL's strict error for a string an INTEGER,
+// BOOLEAN or DOUBLE column could not read, when that is 1265 "Data
+// truncated" rather than 1366 (lenientConversionWarning's classes); nil
+// otherwise.
+func strictConversionError(col *ColumnDef, original interface{}, err error) error {
+	if !strings.Contains(err.Error(), "invalid integer value") && !strings.Contains(err.Error(), "invalid real value") {
+		return nil
+	}
+	if col.SQLType != "" && declaredLimitsFor(col.SQLType).temporal != temporalNone {
+		return nil
+	}
+	if s, ok := toString(original); ok {
+		original = s
+	}
+	w := lenientConversionWarning(col, original, err)
+	if strings.HasPrefix(w.Error(), "Data truncated for column") {
+		return w
 	}
 	return nil
 }

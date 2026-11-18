@@ -941,7 +941,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     `DB.execute`, `catalog.BindLenientWrites`, `catalog_sql_mode.go`):
     type and size errors store the nearest value (`lenientColumnValue`,
     `declaredLimits.lenient`; warned as MySQL words them,
-    `lenientConversionWarning`, and an omitted NOT NULL column as 1364), implied ENUM/UNSIGNED checks repair the
+    `lenientConversionWarning`, and an omitted NOT NULL column as 1364;
+    strict errors use the same 1265 classes, `strictConversionError`), implied ENUM/UNSIGNED checks repair the
     value (`lenientImpliedCheck`), omitted NOT NULL columns get implicit
     defaults, and NULLs into NOT NULL columns become defaults for UPDATE,
     multi-row INSERT and INSERT ... SELECT (`nullToImplicitDefault`, at

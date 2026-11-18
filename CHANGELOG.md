@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- In strict mode, text an integer column cannot read because a number is
+  followed by other text (`'12abc'`), and any text a FLOAT/DOUBLE column
+  cannot read, fail with 1265 "Data truncated for column", as in MySQL
+  (they were 1366); text without a number in an integer column and bad
+  DECIMAL text stay 1366.
 - A string written to an ENUM column that names no member but is a whole
   number is the value at that position, as in MySQL: `'2'` stores the
   second value (drivers such as PDO send numbers as text). It failed with
