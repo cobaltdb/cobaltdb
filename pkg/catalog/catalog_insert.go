@@ -1509,7 +1509,7 @@ func (e *ErrNoDefaultValue) Error() string {
 // under key 1, and a later row a = 1 was refused as a duplicate. The
 // generated number is given back.
 func (c *Catalog) defaultPrimaryKeyKey(table *TableDef, row []interface{}, hasPrimaryKey, compositePK bool, generated int64) (string, bool) {
-	if hasPrimaryKey || compositePK || len(table.PrimaryKey) != 1 {
+	if compositePK || len(table.PrimaryKey) != 1 {
 		return "", false
 	}
 	idx := table.GetColumnIndex(table.PrimaryKey[0])
@@ -1517,7 +1517,16 @@ func (c *Catalog) defaultPrimaryKeyKey(table *TableDef, row []interface{}, hasPr
 		return "", false
 	}
 	col := &table.Columns[idx]
-	if col.AutoIncrement || col.defaultExpr == nil {
+	if col.AutoIncrement {
+		return "", false
+	}
+	// A key of another type than INTEGER that was generated (its value was
+	// NULL or left out) is keyed by the value the row holds now (a
+	// non-strict write's implicit default, '').
+	// (generated is the AUTO_INCREMENT column's value when the key is not
+	// that column: nothing to re-key, and it must not be given back.)
+	nonIntegerGenerated := col.Type != "INTEGER" && generated > 0 && !nonKeyAutoIncrement(table)
+	if !nonIntegerGenerated && (hasPrimaryKey || col.defaultExpr == nil) {
 		return "", false
 	}
 	k, ok := buildCompositePK(table, row)
@@ -1595,7 +1604,7 @@ func (c *Catalog) buildInsertRow(table *TableDef, insertColIndices []int, insert
 	var omittedNoDefault []int // non-strict: these get implicit defaults
 	if checkDefaults {
 		for i, col := range table.Columns {
-			if !supplied[i] && col.NotNull && !col.AutoIncrement && (!col.PrimaryKey || len(table.PrimaryKey) > 1) && col.defaultExpr == nil && col.generatedExpr == nil {
+			if !supplied[i] && (col.NotNull || col.PrimaryKey) && !col.AutoIncrement && (!col.PrimaryKey || len(table.PrimaryKey) > 1 || col.Type != "INTEGER") && col.defaultExpr == nil && col.generatedExpr == nil {
 				if lenient, _ := lenientWrite(); !lenient {
 					return &ErrNoDefaultValue{Column: col.Name}
 				}
@@ -1686,9 +1695,13 @@ func (c *Catalog) buildInsertRow(table *TableDef, insertColIndices []int, insert
 		rowValues[i] = hexForColumn(col.defaultExpr, &table.Columns[i], defVal)
 	}
 
-	// Ensure primary key is set.
+	// Ensure primary key is set: an integer one takes the generated
+	// value (an omitted INTEGER PRIMARY KEY, as in SQLite). Another type
+	// stays NULL, which row validation refuses (1048) or, non-strict,
+	// turns into the type's implicit default: a VARCHAR key given NULL or
+	// left out was stored as the generated number ('1', '2', ...).
 	for i, col := range table.Columns {
-		if col.PrimaryKey && rowValues[i] == nil && autoIncValue > 0 {
+		if col.PrimaryKey && rowValues[i] == nil && autoIncValue > 0 && (col.Type == "INTEGER" || col.AutoIncrement) {
 			rowValues[i] = float64(autoIncValue)
 		}
 	}
@@ -2935,9 +2948,9 @@ func (c *Catalog) validateRowAgainstConstraints(table *TableDef, rowValues []int
 	if err := c.computeGeneratedColumns(table, rowValues); err != nil {
 		return err
 	}
-	// NOT NULL — column-level.
+	// NOT NULL — column-level; primary key columns are NOT NULL too.
 	for i, col := range table.Columns {
-		if col.NotNull && i < len(rowValues) && rowValues[i] == nil && !nullToImplicitDefault(table, rowValues, i) {
+		if (col.NotNull || col.PrimaryKey) && i < len(rowValues) && rowValues[i] == nil && !nullToImplicitDefault(table, rowValues, i) {
 			return fmt.Errorf("NOT NULL constraint failed: column '%s' cannot be null", col.Name)
 		}
 	}
@@ -2963,9 +2976,9 @@ func (c *Catalog) validateRowNonFKConstraints(table *TableDef, rowValues []inter
 	if err := c.computeGeneratedColumns(table, rowValues); err != nil {
 		return err
 	}
-	// NOT NULL — column-level.
+	// NOT NULL — column-level; primary key columns are NOT NULL too.
 	for i, col := range table.Columns {
-		if col.NotNull && i < len(rowValues) && rowValues[i] == nil && !nullToImplicitDefault(table, rowValues, i) {
+		if (col.NotNull || col.PrimaryKey) && i < len(rowValues) && rowValues[i] == nil && !nullToImplicitDefault(table, rowValues, i) {
 			return fmt.Errorf("NOT NULL constraint failed: column '%s' cannot be null", col.Name)
 		}
 	}

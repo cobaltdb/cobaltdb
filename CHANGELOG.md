@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A NULL or missing value for a primary key that is not an integer is
+  refused as in MySQL (1048 for NULL, 1364 for a column left out) and,
+  with IGNORE or outside strict mode, stored as the type's implicit
+  default `''` with a warning. Such rows were stored with a generated
+  row number as their key value (`'1'`, `'2'`, ...), in strict mode too.
+  An omitted INTEGER primary key still gets a generated value.
+- CAST/CONVERT to DECIMAL(M,D) refuses what MySQL refuses: a scale past
+  30 (1425), a precision past 65 (1426) and a scale past the precision
+  (1427); `CAST(1/3 AS DECIMAL(40,35))` returned 0.
 - FORMAT of text counts its leading number (`FORMAT('abc', 2)` is
   `0.00`, was NULL); LOWER/UPPER leave binary strings unchanged
   (`LOWER(0x41)` is `A`, `UPPER(BINARY 'abc')` is `abc`), as in MySQL;

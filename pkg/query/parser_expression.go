@@ -1078,10 +1078,12 @@ func (p *Parser) parseCast() (Expression, error) {
 		return nil, err
 	}
 
+	start := p.pos
 	expr, err := p.parseExpression()
 	if err != nil {
 		return nil, err
 	}
+	exprText := p.textSince(start)
 
 	if p.current().Type != TokenAs {
 		return nil, fmt.Errorf("expected AS in CAST, got %s", p.current().Literal)
@@ -1091,11 +1093,48 @@ func (p *Parser) parseCast() (Expression, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := checkCastDecimal(cast, exprText); err != nil {
+		return nil, err
+	}
 	if _, err := p.expect(TokenRParen); err != nil {
 		return nil, err
 	}
 
 	return cast, nil
+}
+
+// textSince is the SQL text of the tokens from index start up to the
+// current one ("" when the parser has no input text).
+func (p *Parser) textSince(start int) string {
+	if p.input == "" || start >= p.pos || p.pos-1 >= len(p.tokens) {
+		return ""
+	}
+	from, to := p.tokens[start].Pos, p.tokens[p.pos-1].End
+	if from < 0 || to > len(p.input) || from >= to {
+		return ""
+	}
+	return p.input[from:to]
+}
+
+// checkCastDecimal refuses a DECIMAL(M,D) target MySQL refuses: a scale
+// past 30 (1425), a precision past 65 (1426) or a scale past the
+// precision (1427). CAST(1/3 AS DECIMAL(40,35)) returned 0.
+func checkCastDecimal(cast *CastExpr, exprText string) error {
+	switch cast.TypeName {
+	case "DECIMAL", "NUMERIC", "DEC", "FIXED":
+	default:
+		return nil
+	}
+	switch {
+	case cast.Scale > 30:
+		return fmt.Errorf("Too big scale %d specified for column '%s'. Maximum is 30.", cast.Scale, exprText) //nolint:staticcheck // MySQL's message (1425)
+	case cast.Length > 65:
+		return fmt.Errorf("Too-big precision %d specified for '%s'. Maximum is 65.", cast.Length, exprText) //nolint:staticcheck // MySQL's message (1426)
+	case cast.Scale > 0 && cast.Length > 0 && cast.Scale > cast.Length:
+		// MySQL names no column here (column '').
+		return fmt.Errorf("For float(M,D), double(M,D) or decimal(M,D), M must be >= D (column '').") //nolint:staticcheck // MySQL's message (1427)
+	}
+	return nil
 }
 
 // parseCastTarget parses the target type of CAST(expr AS type) and
@@ -1148,16 +1187,23 @@ func (p *Parser) parseCastTarget(expr Expression) (*CastExpr, error) {
 // UTF-8 already).
 func (p *Parser) parseConvert() (Expression, error) {
 	p.advance() // consume (
+	start := p.pos
 	expr, err := p.parseExpression()
 	if err != nil {
 		return nil, err
 	}
+	exprText := p.textSince(start)
 	result := expr
 	switch {
 	case p.match(TokenComma):
-		if result, err = p.parseCastTarget(expr); err != nil {
+		cast, err := p.parseCastTarget(expr)
+		if err != nil {
 			return nil, err
 		}
+		if err := checkCastDecimal(cast, exprText); err != nil {
+			return nil, err
+		}
+		result = cast
 	case p.current().Type == TokenUsing:
 		p.advance()
 		p.advance() // charset name

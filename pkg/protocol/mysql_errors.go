@@ -303,6 +303,12 @@ func mysqlErrorCode(err error) uint16 {
 		return 1066
 	case has("recursive query aborted after "):
 		return 3636 // ER_CTE_MAX_RECURSION_DEPTH
+	case has("too-big precision "): // CAST checks are the parser's too, before 1064
+		return 1426
+	case has("too big scale "):
+		return 1425
+	case has("for float(m,d), double(m,d) or decimal(m,d), m must be >= d"):
+		return 1427
 	case has("parse error", "syntax error"):
 		return 1064
 	case has("division by zero", "division by 0"):
@@ -372,12 +378,6 @@ func mysqlErrorCode(err error) uint16 {
 		return 1067
 	case strings.HasPrefix(msg, "column length too big for column '"):
 		return 1074
-	case strings.HasPrefix(msg, "too-big precision "):
-		return 1426
-	case strings.HasPrefix(msg, "too big scale "):
-		return 1425
-	case strings.HasPrefix(msg, "for float(m,d), double(m,d) or decimal(m,d), m must be >= d"):
-		return 1427
 	case has("ambiguous column name: "), has("in field list is ambiguous"), has("in from clause is ambiguous"):
 		return 1052
 	case strings.HasPrefix(msg, "unknown column '"):
@@ -610,6 +610,8 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 		}
 	case 1353:
 		return "In definition of view, derived table or common table expression, SELECT list and column names list have different column counts"
+	case 1425, 1426, 1427:
+		return strings.TrimPrefix(msg, "parse error: ") // CAST(x AS DECIMAL(m,d)) is checked by the parser
 	case 1136:
 		if m := valueCountRow.FindStringSubmatch(msg); m != nil {
 			return "Column count doesn't match value count at row " + m[1]
