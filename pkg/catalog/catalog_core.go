@@ -204,6 +204,11 @@ type ColumnDef struct {
 	// from every metadata view.
 	Invisible bool `json:"invisible,omitempty"`
 	Hidden    bool `json:"hidden,omitempty"`
+	// NoDefault: ALTER COLUMN ... DROP DEFAULT left a nullable column
+	// without a default, as MySQL does: an INSERT leaving it out is 1364
+	// (non-strict: NULL with the warning), and SHOW CREATE TABLE writes no
+	// DEFAULT NULL. SET DEFAULT and MODIFY/CHANGE clear it.
+	NoDefault bool `json:"no_default,omitempty"`
 }
 
 // IndexDef represents an index definition

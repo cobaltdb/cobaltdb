@@ -806,7 +806,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `Catalog.RemovePrimaryKeyColumn`). A literal TEXT/BLOB DEFAULT is
   ignored in non-strict sessions (`columnDefault`;
   `ColumnDef.DefaultParenthesized` marks DEFAULT (expr)), and SHOW CREATE
-  TABLE writes such defaults as expressions. ADD COLUMN backfills a NOT NULL
+  TABLE writes such defaults as expressions. ALTER COLUMN DROP DEFAULT of a
+  nullable column sets `ColumnDef.NoDefault` (omitted: 1364, no DEFAULT
+  NULL in SHOW CREATE). ADD COLUMN backfills a NOT NULL
   column without DEFAULT with the type's implicit default
   (`implicitColumnDefault`) and numbers an AUTO_INCREMENT one; a DEFAULT
   goes through `enforceColumnTypes` first (DEFAULT '0' on TINYINT is 0).

@@ -1604,14 +1604,17 @@ func (c *Catalog) buildInsertRow(table *TableDef, insertColIndices []int, insert
 	var omittedNoDefault []int // non-strict: these get implicit defaults
 	if checkDefaults {
 		for i, col := range table.Columns {
-			if !supplied[i] && (col.NotNull || col.PrimaryKey) && !col.AutoIncrement && (!col.PrimaryKey || len(table.PrimaryKey) > 1 || col.Type != "INTEGER") && col.defaultExpr == nil && col.generatedExpr == nil {
+			if !supplied[i] && (col.NotNull || col.PrimaryKey || col.NoDefault) && !col.AutoIncrement && (!col.PrimaryKey || len(table.PrimaryKey) > 1 || col.Type != "INTEGER") && col.defaultExpr == nil && col.generatedExpr == nil {
 				if lenient, _ := lenientWrite(); !lenient {
 					return &ErrNoDefaultValue{Column: col.Name}
 				}
-				// Non-strict: the implicit default, with MySQL's 1364
+				// Non-strict: the implicit default (NULL for a nullable
+				// column whose default was dropped), with MySQL's 1364
 				// warning (none was recorded).
 				noteWarning(&ErrNoDefaultValue{Column: col.Name})
-				omittedNoDefault = append(omittedNoDefault, i)
+				if col.NotNull || col.PrimaryKey {
+					omittedNoDefault = append(omittedNoDefault, i)
+				}
 			}
 		}
 	}

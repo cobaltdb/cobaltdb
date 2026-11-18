@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `ALTER TABLE ... ALTER COLUMN c DROP DEFAULT` on a nullable column leaves
+  it without any default, as in MySQL: an INSERT that omits it fails with
+  1364 in strict mode (non-strict: NULL with a 1364 warning), and SHOW
+  CREATE TABLE no longer prints `DEFAULT NULL` for it. It used to store
+  NULL silently. `SET DEFAULT` or MODIFY/CHANGE give it a default again.
+- Arithmetic and SUM/AVG over ENUM and SET columns are typed DOUBLE in
+  result metadata, as MySQL types them (was BIGINT).
 - `EXTRACT` supports the MICROSECOND composite units (`DAY_MICROSECOND`,
   `HOUR_MICROSECOND`, `MINUTE_MICROSECOND`, `SECOND_MICROSECOND`; they
   were an unknown function), and time units of a negative TIME are

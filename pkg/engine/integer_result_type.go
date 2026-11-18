@@ -271,10 +271,12 @@ func doubleOperand(e query.Expression, lookup func(qualifier, column string) str
 	return false
 }
 
-// doubleType reports a FLOAT, DOUBLE or REAL column type.
+// doubleType reports a FLOAT, DOUBLE or REAL column type, or an ENUM or
+// SET, which MySQL's arithmetic and SUM/AVG read as DOUBLE (e + 0 is
+// DOUBLE).
 func doubleType(sqlType string) bool {
 	switch hintBase(strings.ToUpper(strings.TrimSpace(sqlType))) {
-	case "FLOAT", "DOUBLE", "REAL":
+	case "FLOAT", "DOUBLE", "REAL", "ENUM", "SET":
 		return true
 	}
 	return false

@@ -108,6 +108,7 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 			return err
 		}
 	case "SET_DEFAULT":
+		newCol.NoDefault = false
 		newCol.Default = exprToSQL(stmt.Column.Default)
 		newCol.DefaultIsExpr = stmt.Column.DefaultParenthesized
 		newCol.defaultExpr = stmt.Column.Default
@@ -117,6 +118,7 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 	case "DROP_DEFAULT":
 		newCol.Default = ""
 		newCol.defaultExpr = nil
+		newCol.NoDefault = !newCol.NotNull && !newCol.AutoIncrement && newCol.Generated == ""
 	case "SET_VISIBILITY":
 		if old.Hidden {
 			return fmt.Errorf("column '%s' not found", old.Name)

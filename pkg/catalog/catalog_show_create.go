@@ -185,6 +185,9 @@ func (c *Catalog) MySQLCreateTable(name string) (string, error) {
 				line += " NULL" // MySQL spells out a nullable TIMESTAMP
 			}
 			line += " DEFAULT " + mysqlColumnDefaultText(col)
+		case col.NoDefault:
+			// ALTER COLUMN ... DROP DEFAULT: no default at all, as MySQL
+			// writes it.
 		case !col.NotNull && !col.PrimaryKey && !containsFold(t.PrimaryKey, col.Name) && !mysqlNoDefaultType(col):
 			if strings.HasPrefix(mysqlColumnTypeText(col), "timestamp") {
 				line += " NULL" // MySQL spells out a nullable TIMESTAMP
