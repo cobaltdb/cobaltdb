@@ -544,9 +544,10 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 				created = time.Unix(r.created, 0).UTC().Format("2006-01-02 15:04:05")
 			}
 			deterministic, access := routineCharacteristics(r.sql)
+			comment, security := routineCommentSecurity(r.sql)
 			add(r.name, informationSchemaCatalog, schema, r.name, r.kind, dataType, charLen, octetLen, precision, scale,
 				dtPrecision, charset, collation, dtd, "SQL", r.body, nil, "SQL", "SQL", deterministic, access, nil,
-				"DEFINER", created, created, DefaultSQLMode, "", "root@localhost", collationCharset(dbColl), dbColl, dbColl)
+				security, created, created, DefaultSQLMode, comment, "root@localhost", collationCharset(dbColl), dbColl, dbColl)
 		}
 	case "triggers":
 		rs.columns = []string{"TRIGGER_CATALOG", "TRIGGER_SCHEMA", "TRIGGER_NAME", "EVENT_MANIPULATION",
@@ -2015,6 +2016,48 @@ func routineCharacteristics(sql string) (deterministic, access string) {
 		}
 	}
 	return
+}
+
+// routineCommentSecurity reads ROUTINE_COMMENT and SECURITY_TYPE from a
+// routine's characteristics (COMMENT 'text', SQL SECURITY INVOKER); the
+// comment was always empty, so SHOW PROCEDURE STATUS and tools lost it.
+func routineCommentSecurity(sql string) (comment, security string) {
+	security = "DEFINER"
+	m := routineHeader.FindStringSubmatch(sql)
+	if m == nil {
+		return "", security
+	}
+	h := m[2]
+	upper := strings.ToUpper(h)
+	if strings.Contains(strings.Join(strings.Fields(upper), " "), "SQL SECURITY INVOKER") {
+		security = "INVOKER"
+	}
+	i := strings.Index(upper, "COMMENT")
+	if i < 0 {
+		return "", security
+	}
+	rest := strings.TrimLeft(h[i+len("COMMENT"):], " \t\r\n")
+	if rest == "" || (rest[0] != '\'' && rest[0] != '"') {
+		return "", security
+	}
+	quote := rest[0]
+	var b strings.Builder
+	for j := 1; j < len(rest); j++ {
+		ch := rest[j]
+		switch {
+		case ch == '\\' && j+1 < len(rest):
+			j++
+			b.WriteByte(rest[j])
+		case ch == quote && j+1 < len(rest) && rest[j+1] == quote:
+			j++
+			b.WriteByte(quote)
+		case ch == quote:
+			return b.String(), security
+		default:
+			b.WriteByte(ch)
+		}
+	}
+	return "", security
 }
 
 // utf8mb4DefaultCollation is the collation SHOW CHARACTER SET and SHOW

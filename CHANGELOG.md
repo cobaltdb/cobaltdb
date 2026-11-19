@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- information_schema.ROUTINES (and SHOW PROCEDURE/FUNCTION STATUS) report a
+  routine's COMMENT and SQL SECURITY INVOKER; the comment was always empty
+  and every routine reported DEFINER.
 - A DOUBLE written to an integer column, or cast AS SIGNED/UNSIGNED, rounds
   half to even as MySQL does (2.5e0 is 2, 3.5e0 is 4); DECIMAL and string
   halves still round away from zero (2.5 is 3). DOUBLE values are exponent

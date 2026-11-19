@@ -1845,7 +1845,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   writes), fits the result to RETURNS and caps nesting (`maxRoutineDepth`).
   SHOW CREATE FUNCTION/PROCEDURE/TRIGGER and information_schema report
   `catalog.DefaultSQLMode` as the routines' sql_mode (mysqldump restores
-  them under it). information_schema.PARAMETERS lists routine parameters from
+  them under it). ROUTINES reads characteristics back from the stored
+  text (`routineCharacteristics`, `routineCommentSecurity`).
+  information_schema.PARAMETERS lists routine parameters from
   `ParamDef.TypeText` (a function's RETURNS at position 0). Trigger bodies run in a `triggerFrame` (`catalog_trigger_body.go`) with
   local variables and handlers too (`catalog_trigger_handlers.go`'s
   `handlerStack`, shared with stored function bodies' `fnFrame`; the
