@@ -74,8 +74,23 @@ func (db *DB) runCallProcedure(ctx context.Context, stmt *query.CallProcedureStm
 	// scope holds the parameters.
 	exec := &routineExec{db: db, ctx: ctx, capture: captureResultRows}
 	params := &routineScope{vars: map[string]*routineVar{}, cursors: map[string]*routineCursor{}}
-	for name, v := range paramMap {
-		params.vars[strings.ToLower(name)] = &routineVar{value: v}
+	for _, param := range proc.Params {
+		if param == nil {
+			continue
+		}
+		// Parameters have their declared types, as in MySQL: an IN or
+		// INOUT argument is converted (2.4 for an INT is 2, 'abc' for a
+		// VARCHAR(2) fails with 1406), an OUT parameter starts NULL
+		// whatever the caller's variable holds, and SET keeps the type.
+		v := paramMap[param.Name]
+		if param.Mode == query.TokenOut {
+			v = nil
+		}
+		fitted, err := fitRoutineValue(v, param.TypeText, param.Name)
+		if err != nil {
+			return Result{}, nil, nil, nil, err
+		}
+		params.vars[strings.ToLower(param.Name)] = &routineVar{value: fitted, typ: param.TypeText}
 	}
 	exec.scopes = []*routineScope{params}
 	err = exec.runBlock(proc.Body, "")
@@ -100,7 +115,12 @@ func (db *DB) runCallProcedure(ctx context.Context, stmt *query.CallProcedureStm
 				continue
 			}
 			if v := stmt.Args[i].Var; v != "" && stmt.Args[i].Name == "" {
-				sess.SetUserVariable(v[1:], paramMap[param.Name])
+				// A DECIMAL(p,s) parameter keeps its scale: @r prints 7.00.
+				scale := -1
+				if s, ok := decimalTypeScale(param.TypeText); ok {
+					scale = s
+				}
+				sess.SetUserVariableScaled(v[1:], paramMap[param.Name], scale)
 			}
 		}
 	}

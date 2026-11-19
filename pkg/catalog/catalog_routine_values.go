@@ -9,9 +9,11 @@ func Truthy(v interface{}) bool {
 
 // FitToDeclaredType converts v as a column of the declared type sqlType
 // would store it (INT rounds, VARCHAR(n) checks its length, DATE
-// normalizes): stored program variables of that type hold it so.
-func FitToDeclaredType(v interface{}, sqlType string) (interface{}, error) {
-	t := &TableDef{Name: "variable", Columns: []ColumnDef{{Name: "variable", Type: storageClassOf(sqlType), SQLType: sqlType}}}
+// normalizes): stored program variables and parameters of that type hold
+// it so. name is the variable's, which errors name as MySQL does ("Out of
+// range value for column 'y' at row 1").
+func FitToDeclaredType(v interface{}, sqlType, name string) (interface{}, error) {
+	t := &TableDef{Name: name, Columns: []ColumnDef{{Name: name, Type: storageClassOf(sqlType), SQLType: sqlType}}}
 	row := []interface{}{v}
 	if err := enforceColumnTypes(t, row); err != nil {
 		return nil, err

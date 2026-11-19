@@ -39,6 +39,11 @@ type fnFrame struct {
 // runFunctionBody runs fn's body with ctx holding the parameters.
 func (ctx *EvalContext) runFunctionBody(fn *query.CreateProcedureStmt) (interface{}, error) {
 	f := &fnFrame{ctx: ctx, types: make([]string, len(ctx.Columns))}
+	for i, p := range fn.Params {
+		if i < len(f.types) {
+			f.types[i] = p.TypeText // SET p = ... keeps the parameter's type
+		}
+	}
 	err := f.block(fn.Body, "")
 	var ret *fnReturn
 	if errors.As(err, &ret) {
@@ -72,7 +77,7 @@ func (f *fnFrame) assign(name string, v interface{}) error {
 		return fmt.Errorf("Undeclared variable: %s", name) //nolint:staticcheck // MySQL's message (1327)
 	}
 	if f.types[i] != "" && v != nil {
-		fitted, err := FitToDeclaredType(v, f.types[i])
+		fitted, err := FitToDeclaredType(v, f.types[i], name)
 		if err != nil {
 			return err
 		}
@@ -133,11 +138,11 @@ func (f *fnFrame) run(stmt query.Statement) error {
 		for _, name := range s.Names {
 			v := def
 			if v != nil {
-				if v, err = FitToDeclaredType(v, s.Type); err != nil {
+				if v, err = FitToDeclaredType(v, s.Type, name); err != nil {
 					return err
 				}
 			}
-			f.ctx.Columns = append(f.ctx.Columns, ColumnDef{Name: name})
+			f.ctx.Columns = append(f.ctx.Columns, ColumnDef{Name: name, SQLType: s.Type, Type: storageClassOf(s.Type)})
 			f.ctx.Row = append(f.ctx.Row, v)
 			f.types = append(f.types, s.Type)
 		}

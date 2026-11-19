@@ -972,7 +972,7 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 				return Result{}, nil
 			}
 			for _, a := range s.Assignments {
-				v, err := db.setAssignmentValue(ctx, a, args)
+				v, scale, err := db.setAssignmentValue(ctx, a, args)
 				if err != nil {
 					return Result{}, err
 				}
@@ -981,7 +981,7 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 						return Result{}, fmt.Errorf("Unknown or incorrect time zone: '%v'", v) //nolint:staticcheck // MySQL's message (1298)
 					}
 				}
-				sess.assign(a.Name, v)
+				sess.assign(a.Name, v, scale)
 			}
 		}
 		return Result{}, nil

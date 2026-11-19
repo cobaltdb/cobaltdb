@@ -193,7 +193,7 @@ func (db *DB) runEvent(ev catalog.EventDef) {
 	}()
 	sess := NewSession()
 	if ev.TimeZone != "" {
-		sess.assign("time_zone", ev.TimeZone)
+		sess.assign("time_zone", ev.TimeZone, -1)
 	}
 	ctx := WithSession(context.Background(), sess)
 	parsed, err := query.Parse("CREATE PROCEDURE __event_body() " + ev.Body)

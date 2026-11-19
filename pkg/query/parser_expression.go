@@ -1807,6 +1807,14 @@ func (p *Parser) identifierExpr(name string) Expression {
 	return &Identifier{Name: name}
 }
 
+// ScaledNumber is a DECIMAL user variable's value as a statement reads it:
+// substituted as a literal written with its scale (Text "7.50"), so SELECT
+// @v prints 7.50 and @v + 1 is 8.50, as in MySQL.
+type ScaledNumber struct {
+	Value float64
+	Text  string
+}
+
 // valueLiteral returns a literal expression for a session variable value.
 // ValueLiteral returns the literal expression for a Go value (nil, int64,
 // float64, bool, anything else as a string).
@@ -1816,6 +1824,8 @@ func valueLiteral(v interface{}) Expression {
 	switch x := v.(type) {
 	case nil:
 		return &NullLiteral{}
+	case ScaledNumber:
+		return &NumberLiteral{Value: x.Value, Raw: x.Text}
 	case int64:
 		return &NumberLiteral{Value: float64(x), Raw: strconv.FormatInt(x, 10)}
 	case float64:

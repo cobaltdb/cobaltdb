@@ -81,7 +81,7 @@ func (f *triggerFrame) assign(name string, v interface{}) error {
 		return fmt.Errorf("Undeclared variable: %s", name) //nolint:staticcheck // MySQL's message (1327)
 	}
 	if f.types[i] != "" && v != nil {
-		fitted, err := FitToDeclaredType(v, f.types[i])
+		fitted, err := FitToDeclaredType(v, f.types[i], name)
 		if err != nil {
 			return err
 		}
@@ -154,7 +154,7 @@ func (f *triggerFrame) run(stmt query.Statement) error {
 		for _, name := range s.Names {
 			v := def
 			if v != nil {
-				if v, err = FitToDeclaredType(v, s.Type); err != nil {
+				if v, err = FitToDeclaredType(v, s.Type, name); err != nil {
 					return err
 				}
 			}

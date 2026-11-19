@@ -1518,10 +1518,25 @@ func (ctx *EvalContext) callStoredFunction(fn *query.CreateProcedureStmt, args [
 		return nil, fmt.Errorf("recursive stored function call too deep: %s", fn.Name)
 	}
 	cols := make([]ColumnDef, len(fn.Params))
+	row := append([]interface{}(nil), args...)
 	for i, p := range fn.Params {
 		cols[i] = ColumnDef{Name: p.Name}
+		if p.TypeText != "" {
+			// CONCAT(p) of a DECIMAL(5,2) parameter reads 3.00.
+			cols[i].SQLType, cols[i].Type = p.TypeText, storageClassOf(p.TypeText)
+		}
+		// An argument takes its parameter's declared type, as MySQL
+		// assigns it: g(2.6) of an INT parameter reads 3, a DATE one drops
+		// the time, a VARCHAR(2) one refuses 'abc' (1406).
+		if p.TypeText != "" && row[i] != nil {
+			fitted, err := FitToDeclaredType(row[i], p.TypeText, p.Name)
+			if err != nil {
+				return nil, err
+			}
+			row[i] = fitted
+		}
 	}
-	sub := &EvalContext{Catalog: ctx.Catalog, Row: append([]interface{}(nil), args...), Columns: cols, routineDepth: ctx.routineDepth + 1, Args: ctx.Args}
+	sub := &EvalContext{Catalog: ctx.Catalog, Row: row, Columns: cols, routineDepth: ctx.routineDepth + 1, Args: ctx.Args}
 	var v interface{}
 	var err error
 	if fn.Return == nil && len(fn.Body) > 0 {
@@ -1533,11 +1548,11 @@ func (ctx *EvalContext) callStoredFunction(fn *query.CreateProcedureStmt, args [
 		return v, err
 	}
 	ret := &TableDef{Name: fn.Name, Columns: []ColumnDef{{Name: "return", Type: storageClassOf(fn.ReturnType), SQLType: fn.ReturnType}}}
-	row := []interface{}{v}
-	if err := enforceColumnTypes(ret, row); err != nil {
+	out := []interface{}{v}
+	if err := enforceColumnTypes(ret, out); err != nil {
 		return nil, err
 	}
-	return row[0], nil
+	return out[0], nil
 }
 
 func (ctx *EvalContext) EvalAlias(inner interface{}) (interface{}, error) {

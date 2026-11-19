@@ -161,7 +161,7 @@ func (r *routineExec) assign(name string, value interface{}) error {
 	if v == nil {
 		return fmt.Errorf("Undeclared variable: %s", name) //nolint:staticcheck // MySQL's message (1327)
 	}
-	fitted, err := fitRoutineValue(value, v.typ)
+	fitted, err := fitRoutineValue(value, v.typ, name)
 	if err != nil {
 		return err
 	}
@@ -171,11 +171,11 @@ func (r *routineExec) assign(name string, value interface{}) error {
 
 // fitRoutineValue converts value to a declared variable type, as a column
 // of that type would store it.
-func fitRoutineValue(value interface{}, typ string) (interface{}, error) {
+func fitRoutineValue(value interface{}, typ, name string) (interface{}, error) {
 	if typ == "" || value == nil {
 		return value, nil
 	}
-	return catalog.FitToDeclaredType(value, typ)
+	return catalog.FitToDeclaredType(value, typ, name)
 }
 
 // eval evaluates an expression with the variables in scope.
@@ -440,7 +440,7 @@ func (r *routineExec) run(stmt query.Statement) error {
 		}
 		scope := r.scopes[len(r.scopes)-1]
 		for _, name := range s.Names {
-			fitted, err := fitRoutineValue(def, s.Type)
+			fitted, err := fitRoutineValue(def, s.Type, name)
 			if err != nil {
 				return err
 			}

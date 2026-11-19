@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Stored procedure and function parameters have their declared types, as
+  in MySQL: arguments are converted (`CALL p(2.4)` of an INT parameter
+  passes 2, a DATE parameter drops the time, a VARCHAR(2) one refuses
+  'abc' with 1406), OUT parameters start NULL instead of the caller's
+  variable's value, and SET keeps the type. A DECIMAL(p,s) OUT parameter
+  and `SET @v = <decimal>` keep the scale in the user variable (`SELECT
+  @v` prints 7.00, was 7). Conversion errors in stored programs name the
+  variable instead of 'variable'.
 - `CREATE TABLE ... AS SELECT` types expression columns as MySQL 8.4:
   integer and string literals (`int`/`bigint`, `varchar(n)`), ABS/ROUND/
   TRUNCATE/CEIL/FLOOR, `DIV`, `%`/MOD, COALESCE/IFNULL/IF/NULLIF/CASE/

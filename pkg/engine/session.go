@@ -35,10 +35,14 @@ type Session struct {
 	noAutoValueOnZero   bool // sql_mode has NO_AUTO_VALUE_ON_ZERO
 	nonStrict           bool // sql_mode was set without STRICT_TRANS_TABLES/STRICT_ALL_TABLES
 	userVars            map[string]interface{}
-	systemVars          map[string]interface{}
-	prepared            map[string]string // PREPARE name -> statement text
-	tableFilter         func(table string) bool
-	processList         func() [][]interface{} // information_schema.PROCESSLIST rows (SetProcessList)
+	// userVarScales holds the DECIMAL scale of user variables set from a
+	// DECIMAL value (SET @v = 7.50, an OUT DECIMAL(10,2) parameter);
+	// statements read them with it (variable).
+	userVarScales map[string]int
+	systemVars    map[string]interface{}
+	prepared      map[string]string // PREPARE name -> statement text
+	tableFilter   func(table string) bool
+	processList   func() [][]interface{} // information_schema.PROCESSLIST rows (SetProcessList)
 	// changedRows: ROW_COUNT() reports an UPDATE's changed rows, not its
 	// matched rows (a MySQL client without CLIENT_FOUND_ROWS).
 	changedRows bool
@@ -123,6 +127,7 @@ func (s *Session) applySet(variable, value string) {
 				s.userVars = make(map[string]interface{})
 			}
 			s.userVars[strings.ToUpper(lhs[1:])] = val
+			delete(s.userVarScales, strings.ToUpper(lhs[1:]))
 			continue
 		}
 		s.setSwitchLocked(systemVarName(lhs), val)
@@ -383,8 +388,30 @@ func (s *Session) variable(name string) (interface{}, bool) {
 	if strings.HasPrefix(name, "@@") {
 		return s.systemVariableLocked(name)
 	}
-	v, ok := s.userVars[strings.ToUpper(strings.TrimPrefix(name, "@"))]
+	key := strings.ToUpper(strings.TrimPrefix(name, "@"))
+	v, ok := s.userVars[key]
+	if scale, scaled := s.userVarScales[key]; scaled && ok {
+		if f, isNum := scaledVariableNumber(v); isNum {
+			if text, ok := query.FormatDecimalText(strconv.FormatFloat(f, 'f', -1, 64), scale); ok {
+				return query.ScaledNumber{Value: f, Text: text}, true
+			}
+		}
+	}
 	return v, ok
+}
+
+// scaledVariableNumber is v as a float when it is a number a DECIMAL
+// scale can apply to.
+func scaledVariableNumber(v interface{}) (float64, bool) {
+	switch x := v.(type) {
+	case float64:
+		return x, true
+	case int64:
+		return float64(x), true
+	case int:
+		return float64(x), true
+	}
+	return 0, false
 }
 
 // SessionValue is the value of a session function (catalog.SessionValues):
@@ -410,6 +437,22 @@ func (s *Session) SetUserVariable(name string, v interface{}) {
 		s.userVars = make(map[string]interface{})
 	}
 	s.userVars[strings.ToUpper(name)] = v
+	delete(s.userVarScales, strings.ToUpper(name))
+}
+
+// SetUserVariableScaled sets user variable name (without the @) to a
+// DECIMAL value of the given scale (scale < 0: none).
+func (s *Session) SetUserVariableScaled(name string, v interface{}, scale int) {
+	s.SetUserVariable(name, v)
+	if scale < 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.userVarScales == nil {
+		s.userVarScales = make(map[string]int)
+	}
+	s.userVarScales[strings.ToUpper(name)] = scale
 }
 
 // systemVarName normalizes @@SESSION.x, @@GLOBAL.x, SESSION x, @@x and x
@@ -429,27 +472,35 @@ func systemVarName(name string) string {
 // word assigned to a system variable (SET autocommit = ON) is its text.
 // args are the statement's parameters: a prepared `SET time_zone = ?`
 // (OpenEMR) failed with "placeholder index out of range" without them.
-func (db *DB) setAssignmentValue(ctx context.Context, a *query.SetAssignment, args []interface{}) (interface{}, error) {
+// The scale is the value's DECIMAL scale (SET @v = 7.50 is 2), -1 for
+// other values.
+func (db *DB) setAssignmentValue(ctx context.Context, a *query.SetAssignment, args []interface{}) (interface{}, int, error) {
 	if id, ok := a.Value.(*query.Identifier); ok && !strings.HasPrefix(a.Name, "@") && !strings.HasPrefix(id.Name, "@") {
-		return id.Name, nil
+		return id.Name, -1, nil
 	}
 	if n := systemVarName(strings.ReplaceAll(a.Name, " ", "")); !isUserVariable(a.Name) && n != "FOREIGN_KEY_CHECKS" && n != "AUTOCOMMIT" && n != "SQL_SAFE_UPDATES" && n != "SQL_SELECT_LIMIT" && n != "SQL_MODE" && n != "TIME_ZONE" && n != "TIMESTAMP" &&
 		n != "CHARACTER_SET_CLIENT" && n != "CHARACTER_SET_RESULTS" && n != "CTE_MAX_RECURSION_DEPTH" &&
 		n != "INNODB_LOCK_WAIT_TIMEOUT" {
-		return nil, nil // other system variables are accepted and ignored
+		return nil, -1, nil // other system variables are accepted and ignored
 	}
 	rows, err := db.query(ctx, "", &query.SelectStmt{Columns: []query.Expression{a.Value}}, args)
 	if err != nil {
-		return nil, err
+		return nil, -1, err
 	}
 	defer rows.Close()
 	var v interface{}
 	if rows.Next() {
 		if err := rows.Scan(&v); err != nil {
-			return nil, err
+			return nil, -1, err
 		}
 	}
-	return v, nil
+	scale := -1
+	if len(rows.declTypes) > 0 {
+		if s, ok := decimalTypeScale(rows.declTypes[0]); ok {
+			scale = s
+		}
+	}
+	return v, scale, nil
 }
 
 func isUserVariable(name string) bool {
@@ -458,7 +509,11 @@ func isUserVariable(name string) bool {
 
 // assign stores the value of one SET assignment: a user variable,
 // FOREIGN_KEY_CHECKS or AUTOCOMMIT (other system variables are ignored).
-func (s *Session) assign(name string, v interface{}) {
+func (s *Session) assign(name string, v interface{}, scale int) {
+	if isUserVariable(name) && scale >= 0 {
+		s.SetUserVariableScaled(name[1:], v, scale)
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if isUserVariable(name) {
@@ -466,6 +521,7 @@ func (s *Session) assign(name string, v interface{}) {
 			s.userVars = make(map[string]interface{})
 		}
 		s.userVars[strings.ToUpper(name[1:])] = v
+		delete(s.userVarScales, strings.ToUpper(name[1:]))
 		return
 	}
 	s.setSwitchLocked(systemVarName(strings.ReplaceAll(name, " ", "")), v)
