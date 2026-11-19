@@ -36,7 +36,7 @@ func (r *Rows) ColumnOrigins() []ColumnOrigin {
 // or a JOIN, and the columns a * expands to. It returns nil when the
 // result columns cannot be matched one to one.
 func (db *DB) resultColumnOrigins(stmt *query.SelectStmt, columns []string) []ColumnOrigin {
-	if stmt == nil || stmt.From == nil {
+	if stmt == nil {
 		return nil
 	}
 	var sources []originSource
@@ -134,19 +134,90 @@ func (db *DB) resultColumnOrigins(stmt *query.SelectStmt, columns []string) []Co
 			o := lookup(e.Table, e.Column)
 			known = known || o.OrgTable != ""
 			out = append(out, o)
-		case *query.FunctionCall:
-			// COUNT is never NULL (MySQL marks it NOT NULL).
-			o := ColumnOrigin{NotNull: strings.EqualFold(e.Name, "COUNT")}
+		default:
+			// COUNT(*), a + 1 of NOT NULL columns, literals, ...: MySQL marks
+			// an expression NOT NULL when it cannot be NULL
+			// (exprNotNull).
+			o := ColumnOrigin{NotNull: exprNotNull(expr, lookup, 0)}
 			known = known || o.NotNull
 			out = append(out, o)
-		default:
-			out = append(out, ColumnOrigin{})
 		}
 	}
 	if !known || len(out) != len(columns) {
 		return nil
 	}
 	return out
+}
+
+// exprNotNull reports an expression MySQL types NOT NULL: literals, NOT
+// NULL columns, + - * and comparisons of such operands (not / DIV %,
+// NULL on a zero divisor), COUNT, ISNULL, COALESCE/IFNULL with such an
+// argument, IF/CASE whose results all are, and ABS/ROUND/LENGTH/... of
+// such arguments. String functions such as CONCAT and UPPER are nullable
+// in MySQL (a result past max_allowed_packet is NULL).
+func exprNotNull(e query.Expression, lookup func(qualifier, column string) ColumnOrigin, depth int) bool {
+	if depth > 32 {
+		return false
+	}
+	all := func(items []query.Expression) bool {
+		for _, it := range items {
+			if !exprNotNull(it, lookup, depth+1) {
+				return false
+			}
+		}
+		return true
+	}
+	switch x := e.(type) {
+	case *query.NumberLiteral, *query.StringLiteral, *query.BooleanLiteral, *query.IsNullExpr:
+		return true
+	case *query.Identifier:
+		return lookup("", x.Name).NotNull
+	case *query.QualifiedIdentifier:
+		return lookup(x.Table, x.Column).NotNull
+	case *query.AliasExpr:
+		return exprNotNull(x.Expr, lookup, depth+1)
+	case *query.UnaryExpr:
+		switch x.Operator {
+		case query.TokenMinus, query.TokenPlus, query.TokenNot:
+			return exprNotNull(x.Expr, lookup, depth+1)
+		}
+	case *query.BinaryExpr:
+		switch x.Operator {
+		case query.TokenNullSafeEq:
+			return true
+		case query.TokenPlus, query.TokenMinus, query.TokenStar, query.TokenEq, query.TokenNeq,
+			query.TokenLt, query.TokenGt, query.TokenLte, query.TokenGte, query.TokenAnd, query.TokenOr:
+			return all([]query.Expression{x.Left, x.Right})
+		}
+	case *query.BetweenExpr:
+		return all([]query.Expression{x.Expr, x.Lower, x.Upper})
+	case *query.CaseExpr:
+		if x.Else == nil {
+			return false
+		}
+		results := []query.Expression{x.Else}
+		for _, w := range x.Whens {
+			results = append(results, w.Result)
+		}
+		return all(results)
+	case *query.FunctionCall:
+		switch strings.ToUpper(x.Name) {
+		case "COUNT", "ISNULL":
+			return true
+		case "COALESCE", "IFNULL":
+			for _, a := range x.Args {
+				if exprNotNull(a, lookup, depth+1) {
+					return true
+				}
+			}
+		case "IF":
+			return len(x.Args) == 3 && all(x.Args[1:])
+		case "ABS", "ROUND", "TRUNCATE", "CEIL", "CEILING", "FLOOR", "SIGN", "GREATEST", "LEAST",
+			"LENGTH", "CHAR_LENGTH", "CHARACTER_LENGTH", "OCTET_LENGTH", "BIT_LENGTH", "ASCII":
+			return len(x.Args) > 0 && all(x.Args)
+		}
+	}
+	return false
 }
 
 // originSource is a FROM or JOIN source of resultColumnOrigins.

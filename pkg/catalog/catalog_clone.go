@@ -27,6 +27,10 @@ func cloneTableDef(table *TableDef) *TableDef {
 		Partition:   clonePartitionInfo(table.Partition),
 		Temporary:   table.Temporary,
 		Collation:   table.Collation,
+		Comment:     table.Comment,
+		RowFormat:   table.RowFormat,
+
+		PrimaryKeyOptions: cloneStringSlice(table.PrimaryKeyOptions),
 	}
 	cloned.buildColumnIndexCache()
 	return &cloned

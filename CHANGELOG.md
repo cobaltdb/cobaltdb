@@ -8,6 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `CREATE TABLE ... AS SELECT` types expression columns as MySQL 8.4:
+  integer and string literals (`int`/`bigint`, `varchar(n)`), ABS/ROUND/
+  TRUNCATE/CEIL/FLOOR, `DIV`, `%`/MOD, COALESCE/IFNULL/IF/NULLIF/CASE/
+  GREATEST/LEAST of integers or DOUBLEs, and the DECIMAL precision of
+  ROUND/TRUNCATE, division, `%` and COALESCE-like functions (they were
+  TEXT over an empty table and `decimal(65,s)`). Expressions that cannot
+  be NULL (literals, `a + 1` of NOT NULL columns, COALESCE with a NOT NULL
+  argument, ...) are `NOT NULL DEFAULT 0` / `''` columns, and the MySQL
+  protocol flags such result columns NOT_NULL, as MySQL does.
+- `CREATE TABLE ... LIKE` copies the table COMMENT and ROW_FORMAT, which
+  were lost (`cloneTableDef` left them out, so every `Catalog.GetTable`
+  copy had no comment).
 - ENUM and SET columns passed to functions that take numbers are read as
   their position / bit mask, as in MySQL: `ABS(e)`, `ROUND(e)`, `MOD(e, 2)`,
   `LEFT(s, e)`, `ELT(e, ...)`, `FORMAT(e, 1)`, `INTERVAL e DAY` and

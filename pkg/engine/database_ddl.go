@@ -158,6 +158,13 @@ func (db *DB) executeCreateTableLike(ctx context.Context, stmt *query.CreateTabl
 	// only inherited the table's keeps inheriting it, or SHOW CREATE TABLE
 	// of the copy printed CHARACTER SET/COLLATE MySQL leaves out.
 	if src, err := db.catalog.GetTable(stmt.LikeTable); err == nil {
+		// MySQL copies the table options: the COMMENT was lost.
+		if create.Comment == "" {
+			create.Comment = src.Comment
+		}
+		if create.RowFormat == "" {
+			create.RowFormat = src.RowFormat
+		}
 		inherited := map[string]bool{}
 		for _, col := range src.Columns {
 			if !col.ExplicitCollation {
@@ -340,6 +347,17 @@ func (db *DB) ctasSourceCollation(def *query.ColumnDef, stmt *query.CreateTableS
 	}
 }
 
+// ctasNumericType reports a numeric column definition.
+func ctasNumericType(def *query.ColumnDef) bool {
+	t := strings.ToUpper(def.SQLType)
+	for _, p := range []string{"TINYINT", "SMALLINT", "MEDIUMINT", "INT", "BIGINT", "DECIMAL", "NUMERIC", "DOUBLE", "FLOAT", "REAL"} {
+		if strings.HasPrefix(t, p) {
+			return true
+		}
+	}
+	return t == "" && (def.Type == query.TokenInteger || def.Type == query.TokenReal)
+}
+
 // ctasTextType reports a character column definition.
 func ctasTextType(def *query.ColumnDef) bool {
 	t := strings.ToUpper(def.SQLType)
@@ -356,13 +374,17 @@ func ctasNullability(def *query.ColumnDef, sel query.Statement, origins []Column
 		return def
 	}
 	def.NotNull = true
-	if ss, ok := sel.(*query.SelectStmt); ok && i < len(ss.Columns) {
-		e := ss.Columns[i]
-		if a, isAlias := e.(*query.AliasExpr); isAlias {
-			e = a.Expr
-		}
-		if fc, isCall := e.(*query.FunctionCall); isCall && strings.EqualFold(fc.Name, "COUNT") && def.Default == nil {
-			def.Default = &query.NumberLiteral{Value: 0, Raw: "0"}
+	if _, ok := sel.(*query.SelectStmt); ok {
+		if def.Default == nil && origins[i].OrgTable == "" {
+			// A NOT NULL expression column defaults to 0 or '' (COUNT(*)
+			// is `bigint NOT NULL DEFAULT '0'`, 'abc' `varchar(3) NOT
+			// NULL DEFAULT ''`), as MySQL creates it.
+			switch {
+			case ctasTextType(def):
+				def.Default = &query.StringLiteral{Value: ""}
+			case ctasNumericType(def):
+				def.Default = &query.NumberLiteral{Value: 0, Raw: "0"}
+			}
 		}
 	}
 	return def

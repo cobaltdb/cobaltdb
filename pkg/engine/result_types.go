@@ -228,6 +228,8 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 				out = append(out, decimalType(expr, lookup, scale))
 			} else if typ, ok := integerResultType(e, lookup); ok {
 				out = append(out, typ) // LENGTH(s), JSON_LENGTH(j), ...
+			} else if typ, ok := stringLiteralType(e); ok {
+				out = append(out, typ) // IF(c, 'yes', 'no') is VARCHAR(3)
 			} else {
 				out = append(out, "")
 			}
@@ -259,6 +261,8 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 				out = append(out, decimalType(expr, lookup, scale))
 			} else if typ, ok := integerResultType(expr, lookup); ok {
 				out = append(out, typ) // a = b, x IN (...), NOT x, ...
+			} else if typ, ok := stringLiteralType(expr); ok {
+				out = append(out, typ) // 'abc' is VARCHAR(3)
 			} else {
 				out = append(out, "")
 			}
@@ -1463,8 +1467,23 @@ func decimalPrecision(expr query.Expression, lookup func(qualifier, column strin
 			return capP(maxInt(lp-ls, rp-rs) + maxInt(ls, rs) + 1), true
 		case query.TokenStar:
 			return capP(lp + rp), true
+		case query.TokenSlash:
+			// MySQL: the dividend's precision plus the divisor's scale plus
+			// div_precision_increment (4): DECIMAL(5,2) / 3 is (9,6).
+			return capP(lp + rs + 4), true
+		case query.TokenPercent:
+			return capP(maxInt(lp-ls, rp-rs) + maxInt(ls, rs)), true
 		}
 	case *query.FunctionCall:
+		if p, ok := branchDecimalPrecision(e, lookup, depth); ok {
+			return capP(p), true
+		}
+		if p, ok := roundDecimalPrecision(e, lookup, depth); ok {
+			return capP(p), true
+		}
+		if strings.EqualFold(e.Name, "MOD") && len(e.Args) == 2 {
+			return decimalPrecision(&query.BinaryExpr{Left: e.Args[0], Operator: query.TokenPercent, Right: e.Args[1]}, lookup, depth+1)
+		}
 		if len(e.Args) != 1 || e.Distinct {
 			return 0, false
 		}
@@ -1482,6 +1501,65 @@ func decimalPrecision(expr query.Expression, lookup func(qualifier, column strin
 		}
 	}
 	return 0, false
+}
+
+// branchDecimalPrecision is the precision of COALESCE/IFNULL/IF/NULLIF/
+// GREATEST/LEAST over DECIMAL and integer values: the most integer digits
+// plus the largest scale (IFNULL(DECIMAL(5,2), DECIMAL(6,4)) is (7,4)).
+func branchDecimalPrecision(e query.Expression, lookup func(qualifier, column string) string, depth int) (int, bool) {
+	branches, ok := valueBranches(e)
+	if !ok {
+		return 0, false
+	}
+	digits, scale := 0, 0
+	for _, b := range branches {
+		p, ok := decimalPrecision(b, lookup, depth+1)
+		if !ok {
+			return 0, false
+		}
+		s, k := scaleOf(b, lookup, depth+1)
+		if k == scaleUnknown {
+			return 0, false
+		}
+		digits = maxInt(digits, p-s)
+		scale = maxInt(scale, s)
+	}
+	return digits + scale, true
+}
+
+// roundDecimalPrecision is the precision of ROUND/TRUNCATE(x[, n]) of a
+// DECIMAL x(p,s) and a constant n: x's when n >= s, else p - s + max(n, 0),
+// plus one for ROUND's carry (ROUND(DECIMAL(5,2), 1) is (5,1),
+// TRUNCATE(DECIMAL(5,2), 1) (4,1)).
+func roundDecimalPrecision(e *query.FunctionCall, lookup func(qualifier, column string) string, depth int) (int, bool) {
+	name := strings.ToUpper(e.Name)
+	if (name != "ROUND" && name != "TRUNCATE") || len(e.Args) < 1 || len(e.Args) > 2 {
+		return 0, false
+	}
+	s, k := scaleOf(e.Args[0], lookup, depth+1)
+	if k != scaleDecimal {
+		return 0, false
+	}
+	p, ok := decimalPrecision(e.Args[0], lookup, depth+1)
+	if !ok {
+		return 0, false
+	}
+	n := 0
+	if len(e.Args) == 2 {
+		lit, ok := e.Args[1].(*query.NumberLiteral)
+		if !ok || lit.Value != float64(int(lit.Value)) {
+			return p, true
+		}
+		n = int(lit.Value)
+	}
+	if n >= s {
+		return p, true
+	}
+	out := p - s + maxInt(n, 0)
+	if name == "ROUND" {
+		out++
+	}
+	return maxInt(out, 1), true
 }
 
 // decimalType is DECIMAL(p,s) for expr: its precision when known, else 65.

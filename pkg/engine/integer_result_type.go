@@ -52,8 +52,18 @@ func integerResultType(e query.Expression, lookup func(qualifier, column string)
 	if t, ok := integerArithmeticType(e, lookup); ok {
 		return t, true
 	}
-	if doubleArithmetic(e, lookup, 0) || doubleAggregate(e, lookup) {
+	if doubleArithmetic(e, lookup, 0) || doubleAggregate(e, lookup) || doubleFunction(e, lookup) {
 		return "DOUBLE", true // score * ? with a float argument, d + 1e0, SUM(g)
+	}
+	if t, ok := integerLiteralType(e); ok {
+		return t, true // 5 is int, 3000000000 bigint
+	}
+	if n, ok := integerFunctionLength(e, lookup, 0); ok {
+		// ABS(i), a DIV b, a % b, COALESCE(i, 0), CASE of integers, ...
+		if n <= 11 {
+			return intDecl, true
+		}
+		return "BIGINT", true
 	}
 	switch x := e.(type) {
 	case *query.FunctionCall:
@@ -155,6 +165,9 @@ func integerOperandLength(e query.Expression, lookup func(qualifier, column stri
 		case "BIGINT":
 			return 21, true
 		}
+		return integerFunctionLength(x, lookup, depth+1)
+	case *query.CaseExpr:
+		return integerFunctionLength(x, lookup, depth+1)
 	}
 	return 0, false
 }

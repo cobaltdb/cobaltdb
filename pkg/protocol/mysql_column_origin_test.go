@@ -53,7 +53,8 @@ func TestResultColumnOrigins(t *testing.T) {
 			"rowid:shop.c/country.rowid:0x5003 code:shop.c/country.code:0x5005"},
 		{"SELECT c.code, COUNT(*) AS n FROM country c GROUP BY c.code",
 			"code:shop.c/country.code:0x5005 n:./.n:0x1"},
-		{"SELECT rowid + 1 AS r FROM country", "r:./.r:0x0"},
+		{"SELECT rowid + 1 AS r FROM country", "r:./.r:0x1"}, // NOT_NULL: rowid is NOT NULL
+		{"SELECT rowid / 2 AS r FROM country", "r:./.r:0x0"}, // NULL on a zero divisor
 	} {
 		if got := describe(tc.q); got != tc.want {
 			t.Errorf("%s:\n got %s\nwant %s", tc.q, got, tc.want)

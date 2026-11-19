@@ -1147,7 +1147,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   COUNT BIGINT and DOUBLE arithmetic/aggregates DOUBLE (`doubleArithmetic`,
   `doubleAggregate`; float arguments are DOUBLE params);
   integer + - * by MySQL's display lengths (`integerArithmeticLength`,
-  int up to 11), and integer columns count their digits in DECIMAL
+  int up to 11), numeric functions and COALESCE/IF/CASE branches by
+  `expression_result_types.go` (`integerFunctionLength`,
+  `integerLiteralType`, `doubleFunction`, `stringLiteralType`; DECIMAL
+  precision of ROUND/TRUNCATE/division/branches in `decimalPrecision`),
+  and expression nullability by `exprNotNull` (`result_origin.go`; NOT
+  NULL CTAS columns get DEFAULT 0 or ''), and integer columns count their digits in DECIMAL
   precision (`integerDecimalPrecision`). Functional key parts are
   described by `catalog.FunctionalKeyPart` (canonical text, nullability)
   and keys over virtual columns sort last (`virtualColumnKey`).
