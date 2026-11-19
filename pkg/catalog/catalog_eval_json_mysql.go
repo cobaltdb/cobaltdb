@@ -28,6 +28,7 @@ func init() {
 		"JSON_LENGTH":         jsonLengthHandler,
 		"JSON_DEPTH":          jsonDepthHandler,
 		"JSON_VALUE":          jsonValueHandler,
+		"JSON_SET":            jsonModifyHandler("JSON_SET"),
 		"JSON_INSERT":         jsonModifyHandler("JSON_INSERT"),
 		"JSON_REPLACE":        jsonModifyHandler("JSON_REPLACE"),
 		"JSON_ARRAY_APPEND":   jsonModifyHandler("JSON_ARRAY_APPEND"),
@@ -58,6 +59,24 @@ func jsonDoc(name string, args []interface{}, i int) (interface{}, bool, error) 
 
 // jsonValueOf reads a value argument the way JSON_SET does.
 func jsonValueOf(args []interface{}, i int) interface{} {
+	if i < len(args) {
+		// A string is a JSON string, as in MySQL: JSON_SET(doc, '$.a',
+		// '1') stores "1", not 1 (only JSON-typed arguments, query.JSONText,
+		// are documents). It was parsed as JSON text.
+		switch v := args[i].(type) {
+		case string:
+			return v
+		case StringBox:
+			return v.String()
+		case query.JSONText:
+			// A number keeps its text: 1.50 of a DECIMAL(3,2), 1e20.
+			if n := strings.TrimSpace(string(v)); n != "" && (n[0] == '-' || (n[0] >= '0' && n[0] <= '9')) {
+				if _, err := strconv.ParseFloat(n, 64); err == nil {
+					return json.Number(n)
+				}
+			}
+		}
+	}
 	text := jsonSetValueArg(args, i)
 	var v interface{}
 	if err := unmarshalJSONInput(text, &v); err != nil {
@@ -623,7 +642,12 @@ func jsonRemoveHandler(args []interface{}) (interface{}, error) {
 	return string(b), nil
 }
 
-// jsonModifyHandler implements JSON_INSERT (add missing paths only),
+// errJSONArrayInsertPath is MySQL's 3165 for a JSON_ARRAY_INSERT path that
+// does not end in an array index.
+var errJSONArrayInsertPath = fmt.Errorf("A path expression is not a path to a cell in an array.") //nolint:staticcheck // MySQL's message (3165)
+
+// jsonModifyHandler implements JSON_SET (write the path whether or not it
+// exists), JSON_INSERT (add missing paths only),
 // JSON_REPLACE (change existing paths only), JSON_ARRAY_APPEND (append to
 // the array at path, wrapping a scalar) and JSON_ARRAY_INSERT (insert into
 // an array before path's index), with (path, value) pairs applied in order.
@@ -661,7 +685,7 @@ func jsonModify(name string, doc interface{}, path string, value interface{}) (i
 	}
 	if len(jp.Segments) == 0 {
 		switch name {
-		case "JSON_REPLACE":
+		case "JSON_REPLACE", "JSON_SET":
 			return value, nil
 		case "JSON_ARRAY_APPEND":
 			if arr, ok := doc.([]interface{}); ok {
@@ -675,7 +699,10 @@ func jsonModify(name string, doc interface{}, path string, value interface{}) (i
 	last := jp.Segments[len(jp.Segments)-1]
 	parent, found, err := jsonAt(doc, "$"+segmentsPath(parentPath.Segments))
 	if err != nil || !found {
-		return doc, err
+		if name == "JSON_ARRAY_INSERT" && err == nil && !strings.HasPrefix(last, "[") {
+			return nil, errJSONArrayInsertPath
+		}
+		return doc, err // a missing parent: nothing to change, as in MySQL
 	}
 	index := -1
 	if strings.HasPrefix(last, "[") && strings.HasSuffix(last, "]") {
@@ -693,23 +720,36 @@ func jsonModify(name string, doc interface{}, path string, value interface{}) (i
 	}
 	var updated interface{}
 	switch name {
-	case "JSON_INSERT", "JSON_REPLACE":
+	case "JSON_SET", "JSON_INSERT", "JSON_REPLACE":
 		existing := false
 		switch p := parent.(type) {
 		case map[string]interface{}:
+			if index >= 0 {
+				existing = index == 0 // an object is a one-element array
+				break
+			}
 			_, existing = p[last]
 		case []interface{}:
 			existing = index >= 0 && index < len(p)
 		default:
 			existing = index == 0
 		}
-		if existing != (name == "JSON_REPLACE") {
+		// JSON_SET writes either way; JSON_INSERT only a new member,
+		// JSON_REPLACE only an existing one.
+		if name != "JSON_SET" && existing != (name == "JSON_REPLACE") {
 			return doc, nil
 		}
 		switch p := parent.(type) {
 		case map[string]interface{}:
 			if index >= 0 {
-				return doc, nil
+				// $.a[0] of an object is the object, $.a[2] appends to it
+				// wrapped in an array, as MySQL reads a non-array.
+				if existing {
+					updated = value
+				} else {
+					updated = []interface{}{parent, value}
+				}
+				break
 			}
 			p[last] = value
 			return doc, nil
@@ -746,8 +786,11 @@ func jsonModify(name string, doc interface{}, path string, value interface{}) (i
 		return jsonReplaceAt(doc, jp.Segments, updated), nil
 	case "JSON_ARRAY_INSERT":
 		arr, ok := parent.([]interface{})
+		if index < 0 && !strings.HasPrefix(last, "[") {
+			return nil, errJSONArrayInsertPath
+		}
 		if index < 0 || !ok {
-			return nil, fmt.Errorf("%s: path %q does not name an array element", name, path)
+			return doc, nil // not an array: nothing to insert into, as in MySQL
 		}
 		if index > len(arr) {
 			index = len(arr)

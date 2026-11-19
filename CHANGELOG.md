@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- JSON_SET, JSON_INSERT, JSON_REPLACE, JSON_ARRAY_APPEND and
+  JSON_ARRAY_INSERT store a string value as a JSON string, as MySQL does:
+  `JSON_SET(doc, '$.a', '1')` stored the number 1 and `'[1]'` an array
+  (only JSON-typed values are documents). JSON_SET follows MySQL's path
+  rules: an index on a scalar or object reads it as a one-element array,
+  an index past an array's end appends, a missing parent changes nothing
+  and `$` replaces the document (it failed with "not an array at segment").
+  DECIMAL values keep their scale (1.50) and large doubles their exponent
+  form. JSON_ARRAY_INSERT with a path not ending in an index is 3165.
 - `ALTER TABLE ... MODIFY` of a generated column may change its expression
   and type (every row is computed again), as in MySQL; it was refused.
   Changing VIRTUAL/STORED, or turning a column into a generated one or

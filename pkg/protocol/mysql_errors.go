@@ -89,6 +89,7 @@ var mysqlSQLStates = map[uint16]string{
 	1645: "0K000", // ER_RESIGNAL_WITHOUT_ACTIVE_HANDLER
 	3143: "42000", // ER_INVALID_JSON_PATH
 	3149: "42000", // ER_INVALID_JSON_PATH_WILDCARD
+	3165: "42000", // ER_INVALID_JSON_PATH_ARRAY_CELL
 	3153: "42000", // ER_JSON_VACUOUS_PATH
 	1176: "42000", // ER_KEY_DOES_NOT_EXITS
 	1701: "42000", // ER_TRUNCATE_ILLEGAL_FK
@@ -423,6 +424,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1701
 	case strings.HasPrefix(msg, "cannot drop table") && has("referenced by foreign key"):
 		return 3730
+	case strings.HasPrefix(msg, "a path expression is not a path to a cell in an array"):
+		return 3165 // ER_INVALID_JSON_PATH_ARRAY_CELL
 	case strings.HasPrefix(msg, "'changing the stored status' is not supported"):
 		return 3106 // ER_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN
 	case strings.HasPrefix(msg, "incorrect year value: '"):
