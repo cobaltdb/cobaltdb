@@ -2459,11 +2459,10 @@ func (cat *Catalog) projectSelectedRow(fullRow []interface{}, selectCols []selec
 
 func (cat *Catalog) applyOuterQuery(stmt *query.SelectStmt, viewCols []string, viewRows [][]interface{}, args []interface{}, collations []string) ([]string, [][]interface{}, error) {
 	// Build column definitions from view result columns
-	columns := make([]ColumnDef, len(viewCols))
-	for i, name := range viewCols {
-		columns[i] = ColumnDef{Name: name}
-		if len(collations) == len(viewCols) {
-			columns[i].Collation = collations[i]
+	columns := columnsWithCollations(viewCols, collations)
+	for i := range columns {
+		if columns[i].Type == "TEXT" {
+			columns[i].Type = "" // only JSON columns are typed here
 		}
 	}
 

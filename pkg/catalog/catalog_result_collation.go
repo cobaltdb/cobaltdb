@@ -19,8 +19,21 @@ import (
 func (c *Catalog) ResultCollations(stmt query.Statement) []string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	return c.resultCollations(stmt)
+	out := c.resultCollations(stmt)
+	for i := range out {
+		if out[i] == jsonResultMarker {
+			out[i] = ""
+		}
+	}
+	return out
 }
+
+// jsonResultMarker takes the place of a collation for a result column of
+// MySQL's JSON type (a JSON column, JSON_OBJECT(...), JSON_ARRAYAGG(...),
+// CAST AS JSON): a derived table, view or CTE gives such a column the JSON
+// type (columnsWithCollations), so JSON_ARRAYAGG(doc) over SELECT
+// JSON_OBJECT(...) doc embeds documents, not strings, as MySQL does.
+const jsonResultMarker = "\x00json"
 
 // resultCollations returns one collation per result column of stmt, or
 // nil when it cannot tell (callers then keep byte-wise comparison).
@@ -90,6 +103,9 @@ func (c *Catalog) refColumnCollations(ref *query.TableRef, depth int) []namedCol
 		out := make([]namedCollation, len(t.Columns))
 		for i, col := range t.Columns {
 			out[i] = namedCollation{col.Name, col.Collation}
+			if strings.EqualFold(col.Type, "JSON") {
+				out[i].collation = jsonResultMarker
+			}
 		}
 		return out
 	}
@@ -153,9 +169,28 @@ func (c *Catalog) selectColumnCollations(s *query.SelectStmt, depth int) []named
 		case *query.QualifiedIdentifier:
 			name = e.Column
 		}
-		out = append(out, namedCollation{name, exprCollation(col, sources, c.defaultCollation)})
+		coll := exprCollation(col, sources, c.defaultCollation)
+		switch {
+		case query.JSONTypedSyntax(col):
+			coll = jsonResultMarker
+		case coll == jsonResultMarker && !plainColumnRef(col):
+			coll = "" // CONCAT(j, ...) and the like are strings
+		}
+		out = append(out, namedCollation{name, coll})
 	}
 	return out
+}
+
+// plainColumnRef reports a (possibly aliased) column reference.
+func plainColumnRef(e query.Expression) bool {
+	if a, ok := e.(*query.AliasExpr); ok {
+		e = a.Expr
+	}
+	switch e.(type) {
+	case *query.Identifier, *query.QualifiedIdentifier:
+		return true
+	}
+	return false
 }
 
 // collationKeepingFunctions return a string in their (first string)
@@ -237,6 +272,9 @@ func columnsWithCollations(names, collations []string) []ColumnDef {
 		cols[i] = ColumnDef{Name: n, Type: "TEXT"}
 		if i < len(collations) && len(collations) == len(names) {
 			cols[i].Collation = collations[i]
+			if collations[i] == jsonResultMarker {
+				cols[i].Type, cols[i].Collation = "JSON", ""
+			}
 		}
 	}
 	return cols

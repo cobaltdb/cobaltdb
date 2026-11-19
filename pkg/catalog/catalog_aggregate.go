@@ -1917,6 +1917,14 @@ func evaluateHaving(c *Catalog, row []interface{}, selectCols []selectColInfo, c
 // expression; a float keeps the call (NumberLiteral.Source) so DECIMAL
 // arguments keep their scale in text (CONCAT(MAX(price)) is '10.00').
 func aggregateLiteral(call *query.FunctionCall, v interface{}) query.Expression {
+	if name := toUpperFast(call.Name); name == "JSON_ARRAYAGG" || name == "JSON_OBJECTAGG" {
+		// A JSON aggregate's result stays JSON-typed, so the JSON function
+		// around it embeds it as a document: JSON_OBJECT('k',
+		// JSON_ARRAYAGG(n)) is {"k": [1, 2]}, not {"k": "[1, 2]"}.
+		if text, ok := v.(string); ok {
+			return &query.CastExpr{Expr: &query.StringLiteral{Value: text}, DataType: query.TokenJSON, TypeName: "JSON", Length: -1, Scale: -1}
+		}
+	}
 	lit := valueToLiteral(v)
 	if nl, ok := lit.(*query.NumberLiteral); ok {
 		nl.Source = call
@@ -1994,6 +2002,29 @@ func resolveAggregateInExpr(expr query.Expression, selectCols []selectColInfo, r
 				// texts may differ only in form (qualification, spacing).
 				return aggregateLiteral(e, row[exprCandidate])
 			}
+			return e
+		}
+		// A function around aggregates (HAVING ABS(SUM(x)) > 3,
+		// JSON_LENGTH(JSON_ARRAYAGG(s)) > 1): its aggregate arguments are
+		// resolved too; they were left as calls, which failed with
+		// "FUNCTION sum does not exist".
+		var newArgs []query.Expression
+		for i, arg := range e.Args {
+			r := arg
+			if exprHasAggregate(arg) {
+				r = resolveAggregateInExpr(arg, selectCols, row)
+			}
+			if r != arg && newArgs == nil {
+				newArgs = append(make([]query.Expression, 0, len(e.Args)), e.Args[:i]...)
+			}
+			if newArgs != nil {
+				newArgs = append(newArgs, r)
+			}
+		}
+		if newArgs != nil {
+			call := *e
+			call.Args = newArgs
+			return &call
 		}
 		return e
 	case *query.Identifier:

@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- JSON built from JSON aggregates nests documents as MySQL does:
+  `JSON_OBJECT('k', JSON_ARRAYAGG(x))` is `{"k": [1, 2]}` (it was
+  `{"k": "[1, 2]"}`), also for a derived table's JSON column
+  (`JSON_ARRAYAGG(doc)` over `SELECT JSON_OBJECT(...) doc`), a scalar
+  subquery returning JSON and windowed JSON aggregates.
+  `JSON_ARRAYAGG`/`JSON_OBJECTAGG ... OVER (...)` are computed (they were
+  NULL). HAVING with an aggregate inside a function (`HAVING ABS(SUM(x)) >
+  3`) works; it failed with "FUNCTION sum does not exist".
+- JSON_STORAGE_SIZE returns the size of MySQL's binary JSON format.
 - JSON_SCHEMA_VALID and JSON_SCHEMA_VALIDATION_REPORT are implemented (JSON
   Schema draft 4, as MySQL 8.4 implements it, with MySQL's report
   locations), so tables with `CHECK (JSON_SCHEMA_VALID(...))` can be

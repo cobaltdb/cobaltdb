@@ -53,6 +53,16 @@ var jsonTextFunctions = map[string]bool{
 	"JSON_KEYS": true, "JSON_ARRAYAGG": true, "JSON_OBJECTAGG": true,
 }
 
+// JSONTypedSyntax reports an expression whose syntax gives it MySQL's JSON
+// type: a JSON-returning function (JSON_OBJECT, JSON_ARRAYAGG, ...) or
+// CAST AS JSON. Column references need an evaluator (jsonTypedExpr).
+func JSONTypedSyntax(e Expression) bool {
+	if a, ok := e.(*AliasExpr); ok {
+		e = a.Expr
+	}
+	return jsonTypedExpr(e, nil)
+}
+
 // jsonTypedExpr reports whether e has MySQL's JSON type.
 func jsonTypedExpr(e Expression, ev Evaluator) bool {
 	switch x := e.(type) {
@@ -60,6 +70,11 @@ func jsonTypedExpr(e Expression, ev Evaluator) bool {
 		return jsonTextFunctions[strings.ToUpper(x.Name)]
 	case *CastExpr:
 		return strings.EqualFold(x.TypeName, "JSON")
+	case *WindowExpr:
+		return jsonTextFunctions[strings.ToUpper(x.Function)] // JSON_ARRAYAGG(x) OVER (...)
+	case *SubqueryExpr:
+		// (SELECT JSON_ARRAYAGG(x) FROM t) is JSON.
+		return x.Query != nil && len(x.Query.Columns) == 1 && JSONTypedSyntax(x.Query.Columns[0])
 	case *Identifier:
 		je, ok := ev.(JSONColumnEvaluator)
 		return ok && je.IsJSONColumn("", x.Name)

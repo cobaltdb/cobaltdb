@@ -2075,6 +2075,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   operand, under NOT/AND/OR/XOR (`jsonColumnKind`) and, once some table
   has a JSON column (`Catalog.jsonColumns`, `JSONColumnsInUse`), next to
   any value in comparisons and IN lists; MIN/MAX and hash-join keys do not.
+  A JSON aggregate's result substitutes as CAST(text AS JSON)
+  (`aggregateLiteral`), derived/view/CTE columns that are JSON (base JSON
+  columns, `query.JSONTypedSyntax` items) carry the `jsonResultMarker`
+  collation, which `columnsWithCollations` turns into a JSON column, and
+  JSON window functions and JSON scalar subqueries count as JSON-typed
+  (`jsonTypedExpr`). JSON_STORAGE_SIZE follows MySQL's binary layout
+  (`catalog_json_storage_size.go`).
   JSON_SCHEMA_VALID/VALIDATION_REPORT validate draft 4 schemas
   (`catalog_json_schema.go`, numbers kept as json.Number so 1.0 is no
   integer).

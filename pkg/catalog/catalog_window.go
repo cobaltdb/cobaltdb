@@ -1,10 +1,12 @@
 package catalog
 
 import (
-	"github.com/cobaltdb/cobaltdb/pkg/query"
+	"encoding/json"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
 // windowPartEntry tracks a row within a window function partition.
@@ -956,8 +958,82 @@ func (c *Catalog) evalWindowAggFunc(rows [][]interface{}, colIdx int, entries []
 	case "STDDEV", "STDDEV_POP", "STDDEV_SAMP", "STD", "VARIANCE", "VAR_POP", "VAR_SAMP", "BIT_AND", "BIT_OR", "BIT_XOR":
 		c.evalWindowStatAgg(rows, colIdx, entries, we, selectCols, table, args)
 		return true
+	case "JSON_ARRAYAGG", "JSON_OBJECTAGG":
+		c.evalWindowJSONAgg(rows, colIdx, entries, we, selectCols, table, args)
+		return true
 	}
 	return false
+}
+
+// evalWindowJSONAgg computes JSON_ARRAYAGG(x) / JSON_OBJECTAGG(k, v) OVER
+// (...) over each row's frame (an explicit frame, else up to the last
+// peer with ORDER BY, else the partition), embedding values as the
+// grouped aggregates do. They were NULL.
+func (c *Catalog) evalWindowJSONAgg(rows [][]interface{}, colIdx int, entries []windowPartEntry, we *query.WindowExpr, selectCols []selectColInfo, table *TableDef, args []interface{}) {
+	n := len(entries)
+	isObject := we.Function == "JSON_OBJECTAGG"
+	if (isObject && len(we.Args) < 2) || len(we.Args) < 1 {
+		return
+	}
+	vals := make([]interface{}, n)
+	keys := make([]interface{}, n)
+	valueArg := we.Args[0]
+	if isObject {
+		valueArg = we.Args[1]
+	}
+	for i, entry := range entries {
+		ctx := NewEvalContext(c, nil, nil, args)
+		if table != nil && entry.fullRow != nil {
+			ctx = NewEvalContext(c, entry.fullRow, table.Columns, args)
+		}
+		v := c.evalWindowExprOnRow(valueArg, entry.row, selectCols, table, args, entry.fullRow)
+		vals[i] = query.JSONArgument(valueArg, v, ctx)
+		if isObject {
+			keys[i] = c.evalWindowExprOnRow(we.Args[0], entry.row, selectCols, table, args, entry.fullRow)
+		}
+	}
+	var frame *windowFrameResolver
+	if we.Frame != nil {
+		frame = newWindowFrameResolver(we, entries)
+	}
+	peerEnd := -1
+	for i, entry := range entries {
+		start, end := 0, n-1
+		switch {
+		case frame != nil:
+			start, end = frame.bounds(i)
+		case len(we.OrderBy) > 0:
+			if i > peerEnd {
+				peerEnd = i
+				for peerEnd+1 < n && c.windowSamePeer(we, entries[i], entries[peerEnd+1], selectCols, table, args) {
+					peerEnd++
+				}
+			}
+			end = peerEnd
+		}
+		if end < start {
+			rows[entry.originalIdx][colIdx] = nil
+			continue
+		}
+		var out []byte
+		var err error
+		if isObject {
+			obj := make(map[string]interface{}, end-start+1)
+			for k := start; k <= end; k++ {
+				if keys[k] != nil {
+					obj[ValueToStringKey(keys[k])] = vals[k]
+				}
+			}
+			out, err = json.Marshal(obj)
+		} else {
+			out, err = json.Marshal(vals[start : end+1])
+		}
+		if err != nil {
+			rows[entry.originalIdx][colIdx] = nil
+			continue
+		}
+		rows[entry.originalIdx][colIdx] = query.MySQLJSONLayout(string(out))
+	}
 }
 
 func (c *Catalog) windowEntryPassesFilter(we *query.WindowExpr, entry windowPartEntry, selectCols []selectColInfo, table *TableDef, args []interface{}) bool {
