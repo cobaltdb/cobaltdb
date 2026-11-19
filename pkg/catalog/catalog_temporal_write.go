@@ -403,3 +403,47 @@ func temporalWithOffset(text string) (temporalParts, bool) {
 	p.hour, p.min, p.sec = local.Hour(), local.Minute(), local.Second()
 	return p, true
 }
+
+// castYear is CAST(val AS YEAR) as MySQL 8.4 computes it: a number is
+// rounded and read as a YEAR column reads it (1-69 are 2000-2069, 70-99
+// 1970-1999, 0 and 1901-2155 themselves), a string by its leading
+// integer ('0' and '00' are 2000); anything else is NULL with a warning.
+// It used to return the value unchanged (CAST(24 AS YEAR) was 24).
+func castYear(val interface{}) interface{} {
+	var n int64
+	text := ValueToStringKey(val)
+	if s, ok := toString(val); ok {
+		s = strings.TrimSpace(s)
+		i, ok := leadingInteger(s)
+		if !ok {
+			noteWarning(fmt.Errorf("Incorrect YEAR value: '%s'", text)) //nolint:staticcheck // MySQL's message (1525)
+			return nil
+		}
+		if _, err := strconv.ParseInt(s, 10, 64); err != nil {
+			noteWarning(errTruncatedValue("YEAR", text))
+		}
+		if i == 0 && len(strings.TrimLeft(s, "+-")) > 0 && strings.Trim(s, "0") == "" {
+			return int64(2000)
+		}
+		n = i
+	} else if b, ok := val.(bool); ok {
+		if b {
+			n = 1
+		}
+	} else if f, ok := toFloat64(val); ok {
+		f = math.Round(f)
+		if f < -1e18 || f > 1e18 {
+			noteWarning(errTruncatedValue("YEAR", text))
+			return nil
+		}
+		n = int64(f)
+	} else {
+		return nil
+	}
+	y, err := yearColumnValue(n)
+	if err != nil {
+		noteWarning(errTruncatedValue("YEAR", strconv.FormatInt(n, 10)))
+		return nil
+	}
+	return y
+}

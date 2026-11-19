@@ -1082,6 +1082,7 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     strings ('2024') are no date. CAST to DATE, DATETIME(fsp), TIMESTAMP and TIME(fsp) goes through
     `EvalTemporalCast` (`query.TemporalCastEvaluator`): MySQL's
     normalization, rounding to the precision, numbers as [YY]YYMMDD[hhmmss].
+    CAST AS YEAR is `castYear` (dates give their year, 1292/1525 warnings).
     EXTRACT of a unit with time parts (HOUR ... SECOND_MICROSECOND) parses
   to `EXTRACT_TIME('unit', x)` (`query.ExtractTimeFunction`,
   `extractTimeHandler`: two digits per part, six for MICROSECOND, a TIME's

@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `CAST(x AS YEAR)` follows MySQL 8.4: numbers are rounded and two-digit
+  years mapped (24 is 2024, 70 is 1970), strings read by their leading
+  integer ('0' is 2000), DATE/DATETIME values give their year, and values
+  outside 1901..2155 are NULL with warning 1292 (1525 for text that is no
+  number). The value used to be returned unchanged.
 - `mysql.user` reports MySQL's privilege columns (`Select_priv`, ...,
   `Super_priv`, `Create_user_priv`) from the server's grants, and
   `mysql.db`, `mysql.tables_priv` (and the empty `mysql.columns_priv` and

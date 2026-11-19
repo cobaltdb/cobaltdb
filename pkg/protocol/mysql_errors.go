@@ -423,6 +423,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1701
 	case strings.HasPrefix(msg, "cannot drop table") && has("referenced by foreign key"):
 		return 3730
+	case strings.HasPrefix(msg, "incorrect year value: '"):
+		return 1525 // ER_WRONG_VALUE: CAST('abc' AS YEAR)
 	case strings.HasPrefix(msg, "truncated incorrect "):
 		return 1292 // ER_TRUNCATED_WRONG_VALUE: a string read as a number
 	case has("invalid integer value", "invalid real value", "invalid decimal value", "incorrect integer value"):

@@ -1628,6 +1628,9 @@ func (ctx *EvalContext) EvalTemporalCast(val interface{}, typeName string, fsp i
 	if val == nil {
 		return nil, nil
 	}
+	if typeName == "YEAR" {
+		return castYear(val), nil
+	}
 	if fsp < 0 {
 		fsp = 0
 	}

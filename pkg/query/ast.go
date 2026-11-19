@@ -2581,6 +2581,24 @@ func (e *CastExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		if te, ok := ev.(TemporalCastEvaluator); ok {
 			return te.EvalTemporalCast(e.Operand(val), strings.ToUpper(e.TypeName), e.Length)
 		}
+	case "YEAR":
+		// A DATE or DATETIME value is its year (CAST(d AS YEAR) of
+		// 2024-05-01 is 2024, its number 20240501 is no year).
+		if te, ok := ev.(TemporalNumberEvaluator); ok {
+			if v, ok := te.TemporalNumber(e.Expr, val); ok {
+				if n, ok := v.(int64); ok {
+					if n >= 10000000000 {
+						n /= 10000000000
+					} else {
+						n /= 10000
+					}
+					val = n
+				}
+			}
+		}
+		if te, ok := ev.(TemporalCastEvaluator); ok {
+			return te.EvalTemporalCast(e.Operand(val), "YEAR", -1)
+		}
 	case "SIGNED", "UNSIGNED", "INT", "INTEGER", "BIGINT", "DECIMAL", "NUMERIC", "DOUBLE", "FLOAT", "REAL":
 		// A DATE, DATETIME or TIME value cast to a number is its number,
 		// as in arithmetic: CAST(d AS SIGNED) is 20060810, not the
