@@ -2086,6 +2086,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   JSON window functions and JSON scalar subqueries count as JSON-typed
   (`jsonTypedExpr`). JSON_STORAGE_SIZE follows MySQL's binary layout
   (`catalog_json_storage_size.go`).
+  `->>` and JSON_UNQUOTE(JSON_EXTRACT()) (`FunctionCall.unquoteExtract`)
+  return a number's written JSON text (`jsonExtractNumberText`); JSON
+  values do not record MySQL's DECIMAL/DOUBLE number types.
   JSON_SCHEMA_VALID/VALIDATION_REPORT validate draft 4 schemas
   (`catalog_json_schema.go`, numbers kept as json.Number so 1.0 is no
   integer).

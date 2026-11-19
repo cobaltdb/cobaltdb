@@ -622,6 +622,30 @@ func (c *boundedJSONPathCache) evictIfFull() {
 }
 
 // JSONExtract extracts a value from JSON using a path
+// jsonExtractNumberText is the text a number at path is written with in
+// jsonData ("5000.00"), or false when path holds no number.
+func jsonExtractNumberText(jsonData, path string) (string, bool) {
+	jp, err := getCachedJSONPath(path)
+	if err != nil {
+		return "", false
+	}
+	if len(jsonData) > maxJSONDocumentBytes {
+		return "", false
+	}
+	dec := json.NewDecoder(strings.NewReader(jsonData))
+	dec.UseNumber() // numbers stay json.Number, with their text
+	var data interface{}
+	if dec.Decode(&data) != nil {
+		return "", false
+	}
+	val, err := jp.Get(data)
+	if err != nil {
+		return "", false
+	}
+	num, ok := val.(json.Number)
+	return string(num), ok
+}
+
 func JSONExtract(jsonData, path string) (interface{}, error) {
 	if jsonData == "" {
 		return nil, nil

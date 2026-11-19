@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `->>` and `JSON_UNQUOTE(JSON_EXTRACT())` of a number return its JSON text:
+  a DECIMAL embedded by JSON_OBJECT/JSON_OBJECTAGG keeps its scale
+  (5000.00, was 5000) and an exponent number prints as MySQL prints a
+  DOUBLE (1e2 is 100.0). Known difference: a fractional number parsed from
+  JSON text is a DOUBLE in MySQL (`'{"a":5000.00}'` reads 5000.0) but keeps
+  its written text here.
 - information_schema.ROUTINES (and SHOW PROCEDURE/FUNCTION STATUS) report a
   routine's COMMENT and SQL SECURITY INVOKER; the comment was always empty
   and every routine reported DEFINER.

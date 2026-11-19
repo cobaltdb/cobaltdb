@@ -1783,6 +1783,20 @@ func (ctx *EvalContext) EvalJSONPath(jsonVal interface{}, path string, asText bo
 		if t, ok := result.(query.JSONText); ok {
 			return string(t), nil
 		}
+		switch result.(type) {
+		case float64, int64, query.Decimal:
+			// A number unquotes to its JSON text: 5000.00 stays 5000.00
+			// (a DECIMAL embedded with its scale), as in MySQL.
+			if text, ok := jsonExtractNumberText(jsonStr, path); ok {
+				if strings.ContainsAny(text, "eE") {
+					// An exponent number is a DOUBLE: 1e2 prints 100.0.
+					if f, ok := result.(float64); ok {
+						return query.MySQLJSONDoubleText(f), nil
+					}
+				}
+				return text, nil
+			}
+		}
 		if text, ok := query.MySQLJSONText(result); ok {
 			return text, nil
 		}

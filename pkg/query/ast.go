@@ -1792,6 +1792,9 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	if len(e.Args) == jsonValueClauseArgs && strings.EqualFold(e.Name, "JSON_VALUE") {
 		return e.evalJSONValueClauses(ev)
 	}
+	if v, ok, err := e.unquoteExtract(ev); ok || err != nil {
+		return v, err
+	}
 	switch strings.ToUpper(e.Name) {
 	case "COALESCE", "IFNULL":
 		for _, arg := range e.Args {
@@ -1980,6 +1983,34 @@ func enumArgsAsNumbers(name string, exprs []Expression, args []interface{}, ev E
 	for _, i := range enumNumberArgs[up] {
 		convert(i)
 	}
+}
+
+// unquoteExtract evaluates JSON_UNQUOTE(JSON_EXTRACT(doc, path)) as
+// doc->>path, so a number keeps its JSON text (5000.00 of a DECIMAL
+// embedded with its scale; it was 5000). ok is false for other shapes.
+func (e *FunctionCall) unquoteExtract(ev Evaluator) (interface{}, bool, error) {
+	if len(e.Args) != 1 || !strings.EqualFold(e.Name, "JSON_UNQUOTE") {
+		return nil, false, nil
+	}
+	inner, isCall := e.Args[0].(*FunctionCall)
+	if !isCall || len(inner.Args) != 2 || !strings.EqualFold(inner.Name, "JSON_EXTRACT") {
+		return nil, false, nil
+	}
+	path, isLit := inner.Args[1].(*StringLiteral)
+	if !isLit {
+		return nil, false, nil
+	}
+	doc, err := inner.Args[0].Evaluate(ev)
+	if err != nil {
+		return nil, true, err
+	}
+	switch doc.(type) {
+	case string, JSONText:
+	default:
+		return nil, false, nil // other shapes keep the generic path
+	}
+	v, err := ev.EvalJSONPath(doc, path.Value, true)
+	return v, true, err
 }
 
 // hexNumberFunctions read hex and bit literal arguments as their numbers,
