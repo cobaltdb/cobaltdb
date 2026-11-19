@@ -2093,7 +2093,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`catalog_json_schema.go`, numbers kept as json.Number so 1.0 is no
   integer).
   JSON_SET/INSERT/REPLACE/ARRAY_APPEND/ARRAY_INSERT share `jsonModify`
-  (MySQL's path rules) and read their values like JSON_OBJECT's: a string
+  (MySQL's path rules; the document decoded by `jsonDocNumbers`, numbers
+  kept as json.Number) and read their values like JSON_OBJECT's: a string
   is a JSON string (`jsonValueOf`), only JSON-typed values are documents.
   JSON_OBJECT/JSON_ARRAY (`embedJSONArguments`) and JSON_ARRAYAGG/
   JSON_OBJECTAGG (`evaluateJSONValueArg`) embed a JSON-typed argument

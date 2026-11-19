@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- JSON_SET, JSON_INSERT, JSON_REPLACE, JSON_REMOVE and JSON_ARRAY_APPEND/
+  INSERT keep whole DOUBLEs of the document as doubles (`1.0`, `5000.0`):
+  they were written back as integers, so a JSON column updated with
+  JSON_SET changed `{"f": 1.0}` to `{"f": 1}`.
 - `->>` and `JSON_UNQUOTE(JSON_EXTRACT())` of a number return its JSON text:
   a DECIMAL embedded by JSON_OBJECT/JSON_OBJECTAGG keeps its scale
   (5000.00, was 5000) and an exponent number prints as MySQL prints a

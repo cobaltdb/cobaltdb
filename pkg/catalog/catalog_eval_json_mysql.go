@@ -57,6 +57,33 @@ func jsonDoc(name string, args []interface{}, i int) (interface{}, bool, error) 
 	return v, true, nil
 }
 
+// jsonDocNumbers is jsonDoc keeping numbers as json.Number, for the
+// functions that change a document and write it back (JSON_SET, JSON_REMOVE,
+// ...): numbers they do not touch keep their type, so a DOUBLE 5000.0
+// stays 5000.0 (decoding to float64 printed 5000, and a JSON column then
+// held the double as an integer).
+func jsonDocNumbers(name string, args []interface{}, i int) (interface{}, bool, error) {
+	text, ok := jsonDocArg(args, i)
+	if !ok {
+		return nil, false, nil
+	}
+	if len(text) > maxJSONDocumentBytes {
+		return nil, false, fmt.Errorf("%s: invalid JSON text in argument %d: %w", name, i+1, errJSONInputTooLarge)
+	}
+	dec := json.NewDecoder(strings.NewReader(text))
+	dec.UseNumber()
+	var v interface{}
+	if err := dec.Decode(&v); err != nil {
+		return nil, false, fmt.Errorf("%s: invalid JSON text in argument %d: %w", name, i+1, err)
+	}
+	if dec.More() {
+		return nil, false, fmt.Errorf("%s: invalid JSON text in argument %d: invalid character after top-level value", name, i+1)
+	}
+	// Numbers as MySQL holds a parsed document: integers, and DOUBLEs
+	// written as MySQL writes them (1.50 is 1.5, 5000.0 stays 5000.0).
+	return normalizeJSONNumbers(v), true, nil
+}
+
 // jsonValueOf reads a value argument the way JSON_SET does.
 func jsonValueOf(args []interface{}, i int) interface{} {
 	if i < len(args) {
@@ -589,7 +616,7 @@ func jsonRemoveHandler(args []interface{}) (interface{}, error) {
 	if len(args) < 2 {
 		return nil, fmt.Errorf("JSON_REMOVE requires 2 arguments")
 	}
-	doc, ok, err := jsonDoc("JSON_REMOVE", args, 0)
+	doc, ok, err := jsonDocNumbers("JSON_REMOVE", args, 0)
 	if err != nil || !ok {
 		return nil, err
 	}
@@ -656,7 +683,7 @@ func jsonModifyHandler(name string) functionHandler {
 		if len(args) < 3 || len(args)%2 == 0 {
 			return nil, fmt.Errorf("%s requires a document and path/value pairs", name)
 		}
-		doc, ok, err := jsonDoc(name, args, 0)
+		doc, ok, err := jsonDocNumbers(name, args, 0)
 		if err != nil || !ok {
 			return nil, err
 		}
