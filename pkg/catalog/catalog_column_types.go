@@ -722,6 +722,32 @@ func hexForColumn(expr query.Expression, col *ColumnDef, val interface{}) interf
 	return val
 }
 
+// doubleToIntegerColumn rounds a DOUBLE value written to an integer
+// column half to even, as MySQL converts a double (rint): 2.5e0 stores 2
+// and 3.5e0 4, while the DECIMAL 2.5 stores 3 (the integer coercion
+// rounds half away from zero, right for DECIMALs). A value is a DOUBLE
+// when its expression is (query.ApproximateExpr: exponent literals,
+// FLOAT/DOUBLE columns, DOUBLE functions) or it is a placeholder bound to
+// a float64 (a DOUBLE parameter of the binary protocol).
+func (c *Catalog) doubleToIntegerColumn(expr query.Expression, col *ColumnDef, val interface{}, columns []ColumnDef, row []interface{}, args []interface{}) interface{} {
+	f, ok := val.(float64)
+	if !ok || col.Type != "INTEGER" || math.Abs(f-math.Trunc(f)) != 0.5 {
+		return val
+	}
+	double := false
+	if p, isParam := expr.(*query.PlaceholderExpr); isParam {
+		if p.Index >= 0 && p.Index < len(args) {
+			_, double = args[p.Index].(float64)
+		}
+	} else {
+		double = query.ApproximateExpr(expr, NewEvalContext(c, row, columns, args))
+	}
+	if double {
+		return math.RoundToEven(f)
+	}
+	return val
+}
+
 var datetimeTextPattern = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?$`)
 
 // normalizeDatetimeText stores a DATETIME(fsp)/TIMESTAMP(fsp) value as

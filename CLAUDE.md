@@ -1295,7 +1295,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   column is stored as its text, `columnStoresText`/`numberAsColumnText`,
   with single text primary keys keyed the same way, `textPrimaryKey`;
   rows written before keep their numbers),
-  REAL values to float64; non-numeric strings, NaN/Inf and values outside the
+  REAL values to float64 (a DOUBLE half written to an integer column
+  rounds half to even, `doubleToIntegerColumn`, as CAST AS SIGNED does);
+  non-numeric strings, NaN/Inf and values outside the
   int64 range are errors, like MySQL strict mode. Integer arithmetic on integer
   operands that overflows BIGINT fails (1690, `bigintOverflow`); a string
   operand that is not a number counts as its leading number

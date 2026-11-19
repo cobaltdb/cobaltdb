@@ -2725,6 +2725,16 @@ func (e *CastExpr) Evaluate(ev Evaluator) (interface{}, error) {
 				val = v
 			}
 		}
+		// A DOUBLE cast to an integer rounds half to even, as MySQL's
+		// rint: CAST(2.5e0 AS SIGNED) is 2 (the DECIMAL 2.5 gives 3).
+		if f, ok := val.(float64); ok && math.Abs(f-math.Trunc(f)) == 0.5 {
+			switch strings.ToUpper(e.TypeName) {
+			case "SIGNED", "UNSIGNED": // CAST AS INTEGER keeps SQLite's truncation
+				if approximateExpr(e.Expr, ev, 0) {
+					val = math.RoundToEven(f)
+				}
+			}
+		}
 	}
 	return e.Apply(e.Operand(val), ev.EvalCast)
 }

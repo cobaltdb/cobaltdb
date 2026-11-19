@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -1663,6 +1664,7 @@ func (c *Catalog) buildInsertRow(table *TableDef, insertColIndices []int, insert
 					}
 					return fmt.Errorf("failed to evaluate value for column '%s': %w", colName, err)
 				}
+				val = c.doubleToIntegerColumn(valueRow[colIdx], &table.Columns[tableColIdx], val, table.Columns, rowValues, args)
 				rowValues[tableColIdx] = hexForColumn(valueRow[colIdx], &table.Columns[tableColIdx], val)
 			}
 		}
@@ -1680,6 +1682,7 @@ func (c *Catalog) buildInsertRow(table *TableDef, insertColIndices []int, insert
 			if autoIncValue > 0 && table.Columns[colIdx].AutoIncrement && c.autoIncrementPlaceholder(val) {
 				continue // keeps the generated value
 			}
+			val = c.doubleToIntegerColumn(valueRow[colIdx], &table.Columns[colIdx], val, table.Columns, rowValues, args)
 			rowValues[colIdx] = hexForColumn(valueRow[colIdx], &table.Columns[colIdx], val)
 		}
 	}
@@ -2538,6 +2541,7 @@ func (c *Catalog) convertSelectToValueRows(stmt *query.InsertStmt, numCols int, 
 	// in MySQL (j->'$.k' of "v" stores '"v"'; arrays and objects their
 	// JSON, not the Go form).
 	textFromJSON := c.insertSelectJSONTextColumns(stmt, len(selectCols))
+	doubles := c.insertSelectDoubleColumns(stmt, len(selectCols), args)
 	valueRows := make([][]query.Expression, len(selectRows))
 	for i, row := range selectRows {
 		exprRow := make([]query.Expression, len(row))
@@ -2558,6 +2562,12 @@ func (c *Catalog) convertSelectToValueRows(stmt *query.InsertStmt, numCols int, 
 				exprRow[j] = &query.StringLiteral{Value: v}
 			case float64:
 				exprRow[j] = &query.NumberLiteral{Value: v}
+				if doubles != nil && doubles[j] && math.Abs(v-math.Trunc(v)) == 0.5 {
+					// A DOUBLE half (FLOAT/DOUBLE column) is written as an
+					// exponent literal, so an integer column rounds it half
+					// to even as MySQL does (doubleToIntegerColumn).
+					exprRow[j] = &query.NumberLiteral{Value: v, Raw: strconv.FormatFloat(v, 'e', -1, 64)}
+				}
 			case int64:
 				exprRow[j] = &query.NumberLiteral{Value: float64(v), Raw: strconv.FormatInt(v, 10)}
 			case int:
@@ -2571,6 +2581,36 @@ func (c *Catalog) convertSelectToValueRows(stmt *query.InsertStmt, numCols int, 
 		valueRows[i] = exprRow
 	}
 	return valueRows, nil
+}
+
+// insertSelectDoubleColumns reports, per INSERT ... SELECT column, a
+// select item MySQL types DOUBLE (a FLOAT/DOUBLE column of the FROM
+// table, a DOUBLE function); nil when the select list is not plain.
+func (c *Catalog) insertSelectDoubleColumns(stmt *query.InsertStmt, n int, args []interface{}) []bool {
+	sel := stmt.Select
+	if sel == nil || len(sel.Columns) != n {
+		return nil
+	}
+	var cols []ColumnDef
+	if sel.From != nil && sel.From.Name != "" && len(sel.Joins) == 0 {
+		if t, err := c.getTableLocked(sel.From.Name); err == nil {
+			cols = t.Columns
+		}
+	}
+	ctx := NewEvalContext(c, nil, cols, args)
+	out := make([]bool, n)
+	any := false
+	for j, item := range sel.Columns {
+		if _, star := item.(*query.StarExpr); star {
+			return nil
+		}
+		out[j] = query.ApproximateExpr(item, ctx)
+		any = any || out[j]
+	}
+	if !any {
+		return nil
+	}
+	return out
 }
 
 // insertSelectJSONTextColumns gives, per INSERT ... SELECT column, the

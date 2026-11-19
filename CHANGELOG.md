@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A DOUBLE written to an integer column, or cast AS SIGNED/UNSIGNED, rounds
+  half to even as MySQL does (2.5e0 is 2, 3.5e0 is 4); DECIMAL and string
+  halves still round away from zero (2.5 is 3). DOUBLE values are exponent
+  literals, FLOAT/DOUBLE columns (INSERT ... SELECT too), DOUBLE functions
+  and float64 parameters (the binary protocol's DOUBLE). `CAST(x AS
+  INTEGER)` keeps truncating.
 - `EXECUTE stmt USING @v` with a user variable set from a DECIMAL value
   works again (it failed with "cannot add non-numeric values" since user
   variables kept their DECIMAL scale).

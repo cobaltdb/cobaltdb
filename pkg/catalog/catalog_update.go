@@ -301,6 +301,9 @@ func (c *Catalog) processUpdateRowDataSnapshot(ctx context.Context, table *Table
 		colIdx := setColumnIndices[i]
 		if colIdx >= 0 {
 			newVal, err := evaluateExpression(c, evalRow, table.Columns, setClause.Value, args)
+			if err == nil {
+				newVal = c.doubleToIntegerColumn(setClause.Value, &table.Columns[colIdx], newVal, table.Columns, evalRow, args)
+			}
 			if err != nil {
 				return fmt.Errorf("failed to evaluate SET expression for column '%s': %w", setClause.Column, err)
 			}
@@ -1541,6 +1544,9 @@ func (c *Catalog) processUpdateRowData(ctx context.Context, table *TableDef, tre
 		colIdx := setColumnIndices[i]
 		if colIdx >= 0 {
 			newVal, err := evaluateExpression(c, evalRow, table.Columns, setClause.Value, args)
+			if err == nil {
+				newVal = c.doubleToIntegerColumn(setClause.Value, &table.Columns[colIdx], newVal, table.Columns, evalRow, args)
+			}
 			if err != nil {
 				return fmt.Errorf("failed to evaluate SET expression for column '%s': %w", setClause.Column, err)
 			}

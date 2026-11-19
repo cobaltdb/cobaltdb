@@ -74,6 +74,12 @@ func approximateExpr(e Expression, ev Evaluator, depth int) bool {
 	return false
 }
 
+// ApproximateExpr reports an expression MySQL types DOUBLE (an exponent
+// literal, a FLOAT/DOUBLE column, a DOUBLE function, arithmetic with one).
+func ApproximateExpr(e Expression, ev Evaluator) bool {
+	return approximateExpr(e, ev, 0)
+}
+
 // textLiteral reports a string literal that is not a hex or bit-value
 // literal (those are numbers in arithmetic).
 func textLiteral(e Expression) bool {
