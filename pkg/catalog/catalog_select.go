@@ -929,6 +929,10 @@ func (c *Catalog) executeSelectWithJoinAndGroupBy(stmt *query.SelectStmt, args [
 	if err != nil {
 		return nil, nil, err
 	}
+	// ORDER BY of a case-insensitive group column sorts folded, as on the
+	// single-table path (selectCols is the caller's slice, which sorts the
+	// groups): GROUP BY a.name ORDER BY a.name put 'Zoë' before 'Çiğdem'.
+	c.markGroupOrderByFolds(stmt, selectCols, allColumns)
 
 	// Apply WHERE clause to joined rows before GROUP BY
 	if stmt.Where != nil {

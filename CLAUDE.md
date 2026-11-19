@@ -1025,7 +1025,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     prefix when subject and pattern compare folded and match_type has no
     'c' (`caseInsensitiveRegexp`, `pkg/query/ast.go`). ORDER BY
     of joins, grouped queries (`markGroupOrderByFolds`, through the grouped
-    resolver, so ORDER BY 1 counts) and derived results
+    resolver, so ORDER BY 1 counts; grouped joins call it from
+    `executeSelectWithJoinAndGroupBy`) and derived results
     (`applyOuterQueryProjection`, and `applyOuterQueryAggregates` for grouped
   ones) folds a case-insensitive sort key
     (`markOrderByFolds`; information_schema columns are utf8mb4_general_ci,

@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- ORDER BY of a grouped join over a case-insensitive column sorts by the
+  column's collation (`GROUP BY a.name ORDER BY a.name` put 'Zoë' before
+  'Çiğdem'); the single-table grouped path already did.
 - JSON_SET, JSON_INSERT, JSON_REPLACE, JSON_REMOVE and JSON_ARRAY_APPEND/
   INSERT keep whole DOUBLEs of the document as doubles (`1.0`, `5000.0`):
   they were written back as integers, so a JSON column updated with
