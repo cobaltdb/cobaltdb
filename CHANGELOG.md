@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- ENUM and SET columns passed to functions that take numbers are read as
+  their position / bit mask, as in MySQL: `ABS(e)`, `ROUND(e)`, `MOD(e, 2)`,
+  `LEFT(s, e)`, `ELT(e, ...)`, `FORMAT(e, 1)`, `INTERVAL e DAY` and
+  `e BETWEEN 2 AND 3`. They used the member's text (0, '' or NULL, and
+  MOD failed).
 - `CAST(x AS YEAR)` follows MySQL 8.4: numbers are rounded and two-digit
   years mapped (24 is 2024, 70 is 1970), strings read by their leading
   integer ('0' is 2000), DATE/DATETIME values give their year, and values

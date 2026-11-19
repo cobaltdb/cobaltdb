@@ -578,7 +578,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `catalog_enum.go`; single-table and grouped queries, not joins). In a
   number context an ENUM is its position (`query.EnumEvaluator`,
   `EvalContext.EnumOrdinal`: arithmetic, comparisons with numbers, IN
-  lists of number literals; SUM/AVG/STD/VARIANCE arguments are rewritten to
+  lists of number literals, BETWEEN numbers, INTERVAL amounts and numeric
+  function arguments, `enumArgsAsNumbers`/`enumNumberArgs`; SUM/AVG/STD/VARIANCE arguments are rewritten to
   `col + 0` by `enumAggregatesAsNumbers`, `catalog_enum_aggregate.go`), and a number written to it
   stores the value at that position (`enumValueForNumber`; a whole-number
   string that is no member too, as MySQL reads it); A SET

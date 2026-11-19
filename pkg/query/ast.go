@@ -1207,6 +1207,12 @@ func (e *IntervalExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	if v == nil {
 		return nil, nil
 	}
+	if ee, ok := ev.(EnumEvaluator); ok {
+		// INTERVAL e DAY of an ENUM column adds its position.
+		if n, ok := ee.EnumOrdinal(e.Value, v); ok {
+			v = n
+		}
+	}
 	unit := strings.ToUpper(e.Unit)
 	if IsCompoundIntervalUnit(unit) {
 		months, micros, ok := compoundInterval(v, unit)
@@ -1873,6 +1879,7 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	if up := strings.ToUpper(e.Name); hexNumberFunctions[up] && up != "CHAR" {
 		e.temporalArgsAsNumbers(ev, args)
 	}
+	enumArgsAsNumbers(e.Name, e.Args, args, ev)
 	if strings.EqualFold(e.Name, "XOR") || hexNumberFunctions[strings.ToUpper(e.Name)] {
 		for i, a := range e.Args {
 			if h, ok := IsHexLiteral(a); ok && i < len(args) {
@@ -1930,6 +1937,48 @@ func (e *FunctionCall) temporalArgsAsNumbers(ev Evaluator, args []interface{}) {
 				args[i] = v
 			}
 		}
+	}
+}
+
+// enumNumberArgs lists the argument positions of string functions that
+// MySQL reads as numbers (LEFT's length, ELT's index); numeric functions
+// (hexNumberFunctions, FORMAT) read every argument as a number.
+var enumNumberArgs = map[string][]int{
+	"ELT": {0}, "SPACE": {0}, "LEFT": {1}, "RIGHT": {1}, "REPEAT": {1},
+	"LPAD": {1}, "RPAD": {1}, "SUBSTR": {1, 2}, "SUBSTRING": {1, 2},
+	"MID": {1, 2}, "INSERT": {1, 2},
+}
+
+// enumArgsAsNumbers reads ENUM (and SET) column arguments that a function
+// takes as numbers as their positions (bit masks), as MySQL does:
+// ABS(e), ROUND(e), LEFT(s, e) and ELT(e, ...) of the second ENUM member
+// use 2. They used the member's text, so they returned 0, an empty string or NULL and
+// MOD(e, 2) failed.
+func enumArgsAsNumbers(name string, exprs []Expression, args []interface{}, ev Evaluator) {
+	ee, ok := ev.(EnumEvaluator)
+	if !ok {
+		return
+	}
+	up := strings.ToUpper(name)
+	convert := func(i int) {
+		if i < len(args) && i < len(exprs) {
+			if v, ok := ee.EnumOrdinal(exprs[i], args[i]); ok {
+				args[i] = v
+			}
+		}
+	}
+	if hexNumberFunctions[up] || up == "FORMAT" {
+		n := len(args)
+		if up == "FORMAT" && n > 2 {
+			n = 2 // FORMAT's locale stays text
+		}
+		for i := 0; i < n; i++ {
+			convert(i)
+		}
+		return
+	}
+	for _, i := range enumNumberArgs[up] {
+		convert(i)
 	}
 }
 
@@ -2422,6 +2471,12 @@ func (e *BetweenExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		return nil, err
 	}
 	val, lower, upper = numericHexBetween(e, val, lower, upper)
+	if ee, ok := ev.(EnumEvaluator); ok && isGoNumber(lower) && isGoNumber(upper) {
+		// e BETWEEN 2 AND 3 compares the ENUM's position, as e = 2 does.
+		if v, ok := ee.EnumOrdinal(e.Expr, val); ok {
+			val = v
+		}
+	}
 	if tc, ok := ev.(TemporalComparisonEvaluator); ok && isColumnRef(e.Expr) && val != nil {
 		// d BETWEEN 20240101 AND 20240201 reads the bounds as dates.
 		if _, l, ok := tc.TemporalComparand(e.Expr, val, lower); ok {
