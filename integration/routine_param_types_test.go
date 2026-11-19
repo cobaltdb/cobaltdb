@@ -50,6 +50,13 @@ func TestRoutineParameterTypes(t *testing.T) {
 	if got := rowsToStr(t, db, ctx, "SELECT CONCAT(@x), CONCAT(@y), CONCAT(@z), CONCAT(@w)"); got != "7.00|7.50|2.5|3" {
 		t.Errorf("DECIMAL user variables = %s, want 7.00|7.50|2.5|3", got)
 	}
+	// EXECUTE ... USING reads a DECIMAL variable's plain value (the
+	// scaled form is only for statements that name @v).
+	mustExec(t, db, ctx, "SET @p = 0.5")
+	mustExec(t, db, ctx, "PREPARE sp FROM 'SELECT ? + 1, ? * 2'")
+	if got := rowsToStr(t, db, ctx, "EXECUTE sp USING @p, @x"); got != "1.5|14" {
+		t.Errorf("EXECUTE USING decimal variables = %s, want 1.5|14", got)
+	}
 	mustExec(t, db, ctx, "SET @y = 'a'")
 	if got := rowsToStr(t, db, ctx, "SELECT @y"); got != "a" {
 		t.Errorf("@y after SET 'a' = %s", got)

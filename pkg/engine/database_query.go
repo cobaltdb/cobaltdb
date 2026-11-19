@@ -206,7 +206,7 @@ func (db *DB) parseForSession(ctx context.Context, sql string, args []interface{
 	if sess != nil && query.SessionDependent(sql) && sess.hasVariables() && !query.DefinesStoredProgram(sql) {
 		// A trigger, procedure, function or event body keeps its
 		// @variables: it reads the variables of the session running it.
-		opts.Variables = sess.variable
+		opts.Variables = sess.parseVariable
 	}
 	// A statement assigning user variables (SELECT @n := ...) reads and
 	// writes them while it runs; its AST holds the store, so it is never

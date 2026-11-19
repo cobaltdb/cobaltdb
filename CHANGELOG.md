@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `EXECUTE stmt USING @v` with a user variable set from a DECIMAL value
+  works again (it failed with "cannot add non-numeric values" since user
+  variables kept their DECIMAL scale).
 - JSON built from JSON aggregates nests documents as MySQL does:
   `JSON_OBJECT('k', JSON_ARRAYAGG(x))` is `{"k": [1, 2]}` (it was
   `{"k": "[1, 2]"}`), also for a derived table's JSON column

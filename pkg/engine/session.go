@@ -404,9 +404,25 @@ func (s *Session) variable(name string) (interface{}, bool) {
 	if strings.HasPrefix(name, "@@") {
 		return s.systemVariableLocked(name)
 	}
-	key := strings.ToUpper(strings.TrimPrefix(name, "@"))
-	v, ok := s.userVars[key]
-	if scale, scaled := s.userVarScales[key]; scaled && ok {
+	v, ok := s.userVars[strings.ToUpper(strings.TrimPrefix(name, "@"))]
+	return v, ok
+}
+
+// parseVariable is variable for the parser's substitution of @v
+// (ParseOptions.Variables): a user variable set from a DECIMAL becomes a
+// query.ScaledNumber, a literal written with its scale, so SELECT @v
+// prints 7.50. Other readers (EXECUTE ... USING, PREPARE FROM @v) take
+// variable's plain value: the wrapper reached them as a value and
+// arithmetic on it failed ("cannot add non-numeric values").
+func (s *Session) parseVariable(name string) (interface{}, bool) {
+	v, ok := s.variable(name)
+	if !ok || strings.HasPrefix(name, "@@") {
+		return v, ok
+	}
+	s.mu.Lock()
+	scale, scaled := s.userVarScales[strings.ToUpper(strings.TrimPrefix(name, "@"))]
+	s.mu.Unlock()
+	if scaled {
 		if f, isNum := scaledVariableNumber(v); isNum {
 			if text, ok := query.FormatDecimalText(strconv.FormatFloat(f, 'f', -1, 64), scale); ok {
 				return query.ScaledNumber{Value: f, Text: text}, true
