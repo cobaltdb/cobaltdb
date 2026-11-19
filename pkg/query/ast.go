@@ -2395,10 +2395,12 @@ func (e *InExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		}
 		return ev.EvalInSubquery(val, e.Subquery, e.Not)
 	}
-	if ee, ok := ev.(EnumEvaluator); ok && len(e.List) > 0 && allNumberLiterals(e.List) {
-		// st IN (1, 3) compares an ENUM's position.
-		if v, isEnum := ee.EnumOrdinal(e.Expr, val); isEnum {
-			val = v
+	enumVal := val // the ENUM's text, kept for a list mixing numbers and strings
+	isEnum := false
+	if ee, ok := ev.(EnumEvaluator); ok && len(e.List) > 0 {
+		var ord interface{}
+		if ord, isEnum = ee.EnumOrdinal(e.Expr, val); isEnum && allNumberLiterals(e.List) {
+			val = ord // st IN (1, 3) compares an ENUM's position
 		}
 	}
 	if len(e.List) >= MinInListSetItems {
@@ -2438,6 +2440,15 @@ func (e *InExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	if h, ok := IsHexLiteral(e.Expr); ok && allNumericValues(list) {
 		val = h.HexNumber()
 	}
+	if isEnum && !allNumberLiterals(e.List) {
+		// Placeholders and expressions: an ENUM compares with each number
+		// as its position and with each string as its text, as MySQL
+		// compares every pair (cat IN (?, ?) with 'a' and 2 matched only
+		// 'a').
+		if res, ok := enumMixedIn(ev, e, enumVal, list, fold, ce); ok {
+			return res, nil
+		}
+	}
 	if fold {
 		val = ce.FoldForComparison(val)
 		for i := range list {
@@ -2445,6 +2456,57 @@ func (e *InExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		}
 	}
 	return ev.EvalIn(val, list, e.Not)
+}
+
+// enumMixedIn evaluates e (an ENUM column IN a list holding numbers) by
+// comparing the ENUM's position with the numbers and its text with the
+// other values; ok is false when no list value is a number.
+func enumMixedIn(ev Evaluator, e *InExpr, text interface{}, list []interface{}, fold bool, ce CollationEvaluator) (interface{}, bool) {
+	ee := ev.(EnumEvaluator)
+	var nums, others []interface{}
+	for _, v := range list {
+		if isGoNumber(v) {
+			nums = append(nums, v)
+		} else {
+			others = append(others, v)
+		}
+	}
+	if len(nums) == 0 {
+		return nil, false
+	}
+	ord, _ := ee.EnumOrdinal(e.Expr, text)
+	match := func(v interface{}, items []interface{}) (interface{}, bool) {
+		if len(items) == 0 {
+			return false, true
+		}
+		if fold {
+			v = ce.FoldForComparison(v)
+			items = append([]interface{}(nil), items...)
+			for i := range items {
+				items[i] = ce.FoldForComparison(items[i])
+			}
+		}
+		r, err := ev.EvalIn(v, items, false)
+		return r, err == nil
+	}
+	byPos, ok1 := match(ord, nums)
+	byText, ok2 := match(text, others)
+	if !ok1 || !ok2 {
+		return nil, false
+	}
+	var out interface{}
+	switch {
+	case byPos == true || byText == true:
+		out = true
+	case byPos == nil || byText == nil:
+		return nil, true // no match, but a NULL compared: NULL either way
+	default:
+		out = false
+	}
+	if e.Not {
+		return !out.(bool), true
+	}
+	return out, true
 }
 
 // BetweenExpr represents a BETWEEN expression

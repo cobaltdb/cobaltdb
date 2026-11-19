@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A DATETIME(fsp)/TIMESTAMP column compared with a date-time string of
+  another fractional length matches as in MySQL: `dt = '2024-05-06
+  07:08:09'` finds a DATETIME(3) row stored as `...09.000`, and
+  `'...09.12300'` equals `...09.123` (they were compared as text).
+- An ENUM column IN a list holding numbers and strings compares each
+  number with the ENUM's position and each string with its text, also
+  for placeholders bound to numbers (`cat IN (?, ?)` with 'a' and 2).
 - Stored procedure and function parameters have their declared types, as
   in MySQL: arguments are converted (`CALL p(2.4)` of an INT parameter
   passes 2, a DATE parameter drops the time, a VARCHAR(2) one refuses

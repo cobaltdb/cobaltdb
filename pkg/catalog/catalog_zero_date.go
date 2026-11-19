@@ -376,7 +376,9 @@ func (ctx *EvalContext) TemporalComparand(col query.Expression, colVal, other in
 			return colVal, other, false
 		}
 		timeOperand = ctx.Catalog != nil && ctx.Catalog.timeColumns.Load()
-		isoOperand = looseTemporalText(x)
+		// A canonical date-time is aligned to the column's fractional
+		// digits ('... 09' against a DATETIME(3)'s '... 09.000').
+		isoOperand = looseTemporalText(x) || (len(x) >= 19 && canonicalDateText(x))
 		if !timeOperand && !isoOperand {
 			return colVal, other, false
 		}
@@ -492,6 +494,9 @@ func canonicalDateText(s string) bool {
 // the time is midnight (a DATE equals only a midnight date-time). ok is
 // false when s is canonical already or names no date.
 func canonicalTemporalText(s string, l *declaredLimits) (string, bool) {
+	if l != nil && (l.temporal == temporalDatetime || l.temporal == temporalTimestamp) && len(s) >= 19 && canonicalDateText(s) {
+		return alignFraction(s, l.datetimeFSP)
+	}
 	if l == nil || l.temporal == 0 || !looseTemporalText(s) {
 		return "", false
 	}
@@ -513,6 +518,33 @@ func canonicalTemporalText(s string, l *declaredLimits) (string, bool) {
 		}
 	}
 	return text, true
+}
+
+// alignFraction writes a canonical 'YYYY-MM-DD hh:mm:ss[.frac]' text with
+// the fractional digits of a DATETIME(fsp)/TIMESTAMP(fsp) column, which
+// stores exactly fsp of them, so the texts compare as the times do:
+// '... 09' and '... 09.12300' equal a DATETIME(3)'s '... 09.000' and
+// '... 09.123', as in MySQL (they compared as text and never matched).
+// Non-zero digits past fsp are kept: MySQL compares at full precision, so
+// '... 09.1234' equals no DATETIME(3) value, and its text still orders
+// right against the stored ones. ok is false when the text needs no
+// change.
+func alignFraction(s string, fsp int) (string, bool) {
+	whole, frac := s[:19], ""
+	if len(s) > 20 {
+		frac = s[20:]
+	}
+	switch {
+	case len(frac) == fsp:
+		return "", false
+	case len(frac) < fsp:
+		return whole + "." + frac + strings.Repeat("0", fsp-len(frac)), true
+	case strings.Trim(frac[fsp:], "0") != "":
+		return "", false
+	case fsp == 0:
+		return whole, true
+	}
+	return whole + "." + frac[:fsp], true
 }
 
 // mayBeTimeText reports whether s could be a TIME value: it starts with a

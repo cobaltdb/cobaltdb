@@ -578,7 +578,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `catalog_enum.go`; single-table and grouped queries, not joins). In a
   number context an ENUM is its position (`query.EnumEvaluator`,
   `EvalContext.EnumOrdinal`: arithmetic, comparisons with numbers, IN
-  lists of number literals, BETWEEN numbers, INTERVAL amounts and numeric
+  lists of number literals (a list mixing numbers and strings compares
+  per item, `enumMixedIn`), BETWEEN numbers, INTERVAL amounts and numeric
   function arguments, `enumArgsAsNumbers`/`enumNumberArgs`; SUM/AVG/STD/VARIANCE arguments are rewritten to
   `col + 0` by `enumAggregatesAsNumbers`, `catalog_enum_aggregate.go`), and a number written to it
   stores the value at that position (`enumValueForNumber`; a whole-number
@@ -1365,7 +1366,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `Catalog.timeColumns`); a non-canonical date string ('2001-2-5',
   '20010205') compared with a DATE/DATETIME/TIMESTAMP column is converted
   to its canonical text (`canonicalTemporalText`, `looseTemporalText`, in
-  `TemporalComparand` and `datetimeSearchValue`); a string
+  `TemporalComparand` and `datetimeSearchValue`); a canonical one with another
+  number of fractional digits is padded or trimmed of zeros to the
+  column's fsp (`alignFraction`; other digits kept, MySQL compares at
+  full precision); a string
   date compares equal to the midnight date-time (`padDateAgainstDatetime`
   in `compareValues`), and index lookups and range bounds on such columns
   normalize their value (`datetimeSearchValue`; a number is read as
