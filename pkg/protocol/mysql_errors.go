@@ -108,6 +108,7 @@ var mysqlSQLStates = map[uint16]string{
 	1290: "HY000", // ER_OPTION_PREVENTS_STATEMENT
 	4028: "HY000", // ER_TABLE_MUST_HAVE_A_VISIBLE_COLUMN
 	3141: "22032", // ER_INVALID_JSON_TEXT_IN_PARAM
+	3853: "22032", // ER_INVALID_JSON_TYPE
 	3762: "HY000", // ER_FUNCTIONAL_INDEX_ON_FIELD
 	3837: "HY000", // ER_CANNOT_DROP_COLUMN_FUNCTIONAL_INDEX
 	1456: "HY000", // ER_SP_RECURSION_LIMIT
@@ -446,8 +447,10 @@ func mysqlErrorCode(err error) uint16 {
 		return 1136
 	case has("value specified for generated column"):
 		return 3105
-	case has("invalid json text in argument 1 to function cast_as_json"):
-		return 3141
+	case has("invalid json text in argument "):
+		return 3141 // ER_INVALID_JSON_TEXT_IN_PARAM
+	case has("invalid json type in argument ") && has("an object is required"):
+		return 3853 // ER_INVALID_JSON_TYPE
 	case has("invalid json text"):
 		return 3140
 	// Stored program errors (pkg/engine/routine_exec.go).

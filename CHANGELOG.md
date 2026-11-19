@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- JSON_SCHEMA_VALID and JSON_SCHEMA_VALIDATION_REPORT are implemented (JSON
+  Schema draft 4, as MySQL 8.4 implements it, with MySQL's report
+  locations), so tables with `CHECK (JSON_SCHEMA_VALID(...))` can be
+  created. Invalid JSON text in a function argument is error 3141.
 - JSON_SET, JSON_INSERT, JSON_REPLACE, JSON_ARRAY_APPEND and
   JSON_ARRAY_INSERT store a string value as a JSON string, as MySQL does:
   `JSON_SET(doc, '$.a', '1')` stored the number 1 and `'[1]'` an array

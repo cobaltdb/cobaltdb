@@ -2075,6 +2075,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   operand, under NOT/AND/OR/XOR (`jsonColumnKind`) and, once some table
   has a JSON column (`Catalog.jsonColumns`, `JSONColumnsInUse`), next to
   any value in comparisons and IN lists; MIN/MAX and hash-join keys do not.
+  JSON_SCHEMA_VALID/VALIDATION_REPORT validate draft 4 schemas
+  (`catalog_json_schema.go`, numbers kept as json.Number so 1.0 is no
+  integer).
   JSON_SET/INSERT/REPLACE/ARRAY_APPEND/ARRAY_INSERT share `jsonModify`
   (MySQL's path rules) and read their values like JSON_OBJECT's: a string
   is a JSON string (`jsonValueOf`), only JSON-typed values are documents.

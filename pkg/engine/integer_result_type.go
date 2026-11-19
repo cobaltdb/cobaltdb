@@ -39,7 +39,7 @@ var integerFunctionTypes = map[string]string{
 	"TO_SECONDS": "BIGINT", "MICROSECOND": "BIGINT", "PERIOD_DIFF": "BIGINT",
 	"PERIOD_ADD": "BIGINT", "BIT_COUNT": "BIGINT", "SIGN": "BIGINT",
 	"JSON_CONTAINS": "BIGINT", "JSON_CONTAINS_PATH": "BIGINT",
-	"JSON_VALID": "BIGINT", "REGEXP_INSTR": "BIGINT",
+	"JSON_VALID": "BIGINT", "REGEXP_INSTR": "BIGINT", "JSON_SCHEMA_VALID": intDecl,
 	"TIMESTAMPDIFF": "BIGINT", "INET_ATON": "BIGINT UNSIGNED",
 	"COUNT": "BIGINT", // also over no rows (a grouped join's empty result was VARCHAR)
 }

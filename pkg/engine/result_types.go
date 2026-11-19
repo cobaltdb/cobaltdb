@@ -1027,6 +1027,7 @@ var jsonResultFunctions = map[string]bool{
 	"JSON_REPLACE": true, "JSON_REMOVE": true, "JSON_MERGE": true, "JSON_MERGE_PATCH": true,
 	"JSON_MERGE_PRESERVE": true, "JSON_ARRAYAGG": true, "JSON_OBJECTAGG": true, "JSON_KEYS": true,
 	"JSON_ARRAY_APPEND": true, "JSON_ARRAY_INSERT": true, "JSON_SEARCH": true,
+	"JSON_SCHEMA_VALIDATION_REPORT": true,
 }
 
 // derivedResultSource returns the columns of a derived table or CTE body
