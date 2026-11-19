@@ -99,8 +99,20 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 			newCol.Collation = table.Collation
 		}
 		c.noteCollation([]ColumnDef{newCol})
-		if stmt.Column.Generated != nil || old.generatedExpr != nil {
-			return fmt.Errorf("ALTER TABLE cannot change generated column '%s'", old.Name)
+		// A generated column may change its expression and type, keeping
+		// its VIRTUAL/STORED kind, as in MySQL; turning a column into a
+		// generated one or back, or changing the kind, is MySQL's 3106.
+		if (stmt.Column.Generated != nil) != (old.generatedExpr != nil) ||
+			(stmt.Column.Generated != nil && generatedKind(&stmt.Column) != old.GeneratedKind && old.GeneratedKind != "") {
+			return fmt.Errorf("'Changing the STORED status' is not supported for generated columns.") //nolint:staticcheck // MySQL's message (3106)
+		}
+		if stmt.Column.Generated != nil {
+			gen, genExpr, gerr := generatedColumnSQL(&stmt.Column)
+			if gerr != nil {
+				return gerr
+			}
+			newCol.Generated, newCol.generatedExpr = gen, genExpr
+			newCol.GeneratedKind = generatedKind(&stmt.Column)
 		}
 		if newCol.PrimaryKey || containsFold(table.PrimaryKey, old.Name) {
 			newCol.NotNull = true
@@ -177,6 +189,15 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 			}
 			rowNum++
 			v := values[idx]
+			if newCol.generatedExpr != nil {
+				// A generated column is computed again from its new
+				// expression over the row.
+				gv, gerr := evaluateExpression(c, values, newTable.Columns, newCol.generatedExpr, nil)
+				if gerr != nil {
+					return fmt.Errorf("generated column '%s': %w", newCol.Name, gerr)
+				}
+				v = gv
+			}
 			if newCol.Type == "TEXT" {
 				v, _ = convertColumnValue(newCol, v) // a number becomes its text
 			}

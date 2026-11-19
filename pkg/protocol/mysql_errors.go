@@ -423,6 +423,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1701
 	case strings.HasPrefix(msg, "cannot drop table") && has("referenced by foreign key"):
 		return 3730
+	case strings.HasPrefix(msg, "'changing the stored status' is not supported"):
+		return 3106 // ER_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN
 	case strings.HasPrefix(msg, "incorrect year value: '"):
 		return 1525 // ER_WRONG_VALUE: CAST('abc' AS YEAR)
 	case strings.HasPrefix(msg, "truncated incorrect "):

@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `ALTER TABLE ... MODIFY` of a generated column may change its expression
+  and type (every row is computed again), as in MySQL; it was refused.
+  Changing VIRTUAL/STORED, or turning a column into a generated one or
+  back, is MySQL's 3106.
 - EXPLAIN over the MySQL protocol answers in MySQL's traditional format
   (id, select_type, table, partitions, type, possible_keys, key, key_len,
   ref, rows, filtered, Extra; one row per table read, from the engine's
