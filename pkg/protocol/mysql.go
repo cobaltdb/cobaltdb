@@ -3597,6 +3597,7 @@ func (c *MySQLClient) resetSession() {
 	c.session.SetDoubleQuotedStrings(true)
 	// MySQL assigns a single-table UPDATE's SET items left to right.
 	c.session.SetSequentialUpdateSet(true)
+	c.session.SetMySQLExplain(true)
 	c.session.SetTableFilter(c.tableVisible)
 	c.session.SetProcessList(c.processRows)
 	if c.baseCtx == nil {

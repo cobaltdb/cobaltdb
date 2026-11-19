@@ -1687,6 +1687,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   asserts ORM-shaped queries do none.
   EXPLAIN (`pkg/engine/explain.go`) reports these choices through
   `Catalog.TableAccess`/`JoinAccess`; keep them in step with new paths.
+  MySQL protocol sessions (`Session.SetMySQLExplain`) get MySQL's
+  traditional twelve columns from the same calls (`explain_mysql.go`).
   Composite indexes are searched by prefix, unique ones too. AS OF queries
   never use indexes (they hold live rows only). Any change here should be
   run against `integration/index_differential_test.go`.

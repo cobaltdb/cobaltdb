@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- EXPLAIN over the MySQL protocol answers in MySQL's traditional format
+  (id, select_type, table, partitions, type, possible_keys, key, key_len,
+  ref, rows, filtered, Extra; one row per table read, from the engine's
+  real access path), which MySQL tools parse; it sent the engine's plan
+  tree. The embedded API keeps the plan tree. `DESCRIBE t col` /
+  `DESCRIBE t 'pattern'`, `DESCRIBE SELECT ...` and `EXPLAIN t` work as in
+  MySQL (`EXPLAIN WAT` now parses as DESCRIBE of a table WAT).
 - A DATETIME(fsp)/TIMESTAMP column compared with a date-time string of
   another fractional length matches as in MySQL: `dt = '2024-05-06
   07:08:09'` finds a DATETIME(3) row stored as `...09.000`, and

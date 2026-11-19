@@ -2793,8 +2793,28 @@ func (p *Parser) parseDescribe() (Statement, error) {
 	if tok.Type == TokenEOF {
 		return nil, fmt.Errorf("expected table name after DESCRIBE")
 	}
+	switch tok.Type {
+	case TokenSelect, TokenInsert, TokenUpdate, TokenDelete, TokenReplace, TokenWith:
+		// DESCRIBE SELECT ... is EXPLAIN, as in MySQL.
+		inner, err := p.parseStatement()
+		if err != nil {
+			return nil, fmt.Errorf("error parsing EXPLAIN statement: %w", err)
+		}
+		return &ExplainStmt{Statement: inner}, nil
+	}
 	p.advance()
-	return &DescribeStmt{Table: tok.Literal}, nil
+	stmt := &DescribeStmt{Table: tok.Literal}
+	if p.current().Type == TokenDot { // DESCRIBE db.t
+		p.advance()
+		stmt.Table = p.current().Literal
+		p.advance()
+	}
+	// DESCRIBE t col, DESCRIBE t 'pattern'
+	if c := p.current(); c.Type == TokenString || c.Type == TokenIdentifier || (c.Type != TokenEOF && c.Type != TokenSemicolon && isWordToken(c)) {
+		stmt.Column = c.Literal
+		p.advance()
+	}
+	return stmt, nil
 }
 
 // parseExplain parses EXPLAIN <query>
@@ -2810,6 +2830,11 @@ func (p *Parser) parseExplain() (Statement, error) {
 		p.advance() // the format name
 	}
 
+	// EXPLAIN t [col] is DESCRIBE t [col], as in MySQL.
+	if p.current().Type == TokenIdentifier {
+		p.pos--
+		return p.parseDescribe()
+	}
 	// Parse the inner statement (SELECT, INSERT, UPDATE, DELETE)
 	innerStmt, err := p.parseStatement()
 	if err != nil {

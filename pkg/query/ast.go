@@ -3424,6 +3424,8 @@ func (s *ShowDatabasesStmt) statementNode()   {}
 // DescribeStmt represents DESCRIBE <table>
 type DescribeStmt struct {
 	Table string
+	// Column is DESCRIBE t col's column name or wildcard pattern.
+	Column string
 }
 
 func (s *DescribeStmt) nodeType() string { return "DescribeStmt" }

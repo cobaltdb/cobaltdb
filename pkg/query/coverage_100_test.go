@@ -147,7 +147,7 @@ func TestSQLConformanceCoverage(t *testing.T) {
 		"SELECT sum(a) OVER (ROWS BETWEEN WAT AND CURRENT ROW) FROM t", "SELECT MATCH(a AGAINST ('x') FROM t",
 		"INSERT", "INSERT INTO", "INSERT INTO t(a VALUES(1)", "INSERT INTO t(a) VALUES()", "INSERT INTO t(a) VALUES(1) ON CONFLICT DO WAT",
 		"UPDATE", "UPDATE t SET", "UPDATE t SET (a,b)=1", "DELETE", "DELETE FROM", "WITH c WAT SELECT 1",
-		"SHOW", "SHOW CREATE WAT", "SHOW COLUMNS WAT x", "EXPLAIN WAT", "SELECT 1 FROM t trailing garbage",
+		"SHOW", "SHOW CREATE WAT", "SHOW COLUMNS WAT x", "EXPLAIN 123", "SELECT 1 FROM t trailing garbage",
 	}
 	for _, sql := range invalid {
 		t.Run("invalid/"+sql, func(t *testing.T) {

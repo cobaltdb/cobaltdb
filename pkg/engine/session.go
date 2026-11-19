@@ -39,6 +39,7 @@ type Session struct {
 	// DECIMAL value (SET @v = 7.50, an OUT DECIMAL(10,2) parameter);
 	// statements read them with it (variable).
 	userVarScales map[string]int
+	mysqlExplain  bool // EXPLAIN in MySQL's traditional format (SetMySQLExplain)
 	systemVars    map[string]interface{}
 	prepared      map[string]string // PREPARE name -> statement text
 	tableFilter   func(table string) bool
@@ -154,6 +155,21 @@ func (s *Session) SetSequentialUpdateSet(on bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.sequentialUpdateSet = on
+}
+
+// SetMySQLExplain makes EXPLAIN answer with MySQL's traditional columns
+// (id, select_type, table, ..., Extra), as MySQL tools parse it; the MySQL
+// protocol server turns it on, the engine API keeps the plan tree.
+func (s *Session) SetMySQLExplain(on bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.mysqlExplain = on
+}
+
+func (s *Session) explainIsMySQL() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.mysqlExplain
 }
 
 func (s *Session) updateSetIsSequential() bool {

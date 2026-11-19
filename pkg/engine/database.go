@@ -2304,12 +2304,22 @@ func schemaName(ctx context.Context) string {
 // executeDescribeQuery returns column info for a table (alias for SHOW COLUMNS)
 
 func (db *DB) executeDescribeQuery(ctx context.Context, stmt *query.DescribeStmt) (*Rows, error) {
-	return db.executeShowColumnsInfo(ctx, &query.ShowColumnsStmt{Table: stmt.Table}, nil)
+	show := &query.ShowColumnsStmt{Table: stmt.Table}
+	if stmt.Column != "" {
+		// DESCRIBE t col (or a wildcard pattern): the matching columns.
+		show.Like = &query.StringLiteral{Value: stmt.Column}
+	}
+	return db.executeShowColumnsInfo(ctx, show, nil)
 }
 
 // executeExplainQuery executes EXPLAIN and returns the query plan
 func (db *DB) executeExplainQuery(ctx context.Context, stmt *query.ExplainStmt) (*Rows, error) {
 	innerStmt := stmt.Statement
+	if sess := sessionFrom(ctx); sess != nil && sess.explainIsMySQL() {
+		if rows, ok := db.mysqlExplain(ctx, innerStmt); ok {
+			return rows, nil
+		}
+	}
 
 	var plan *QueryPlan
 	switch s := innerStmt.(type) {
