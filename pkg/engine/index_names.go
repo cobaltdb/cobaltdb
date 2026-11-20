@@ -119,12 +119,18 @@ func (db *DB) fullTextIndexOnTable(table, name string) string {
 
 // createKeyedFullTextIndex creates a FULLTEXT key of table named like
 // newIndex names indexes.
-func (db *DB) createKeyedFullTextIndex(table, name string, cols []string) error {
+func (db *DB) createKeyedFullTextIndex(table, name string, cols []string, parser, comment string) error {
 	catalogName, keyName, err := db.newIndex(table, name, cols)
 	if err != nil {
 		return err
 	}
-	return db.catalog.CreateFTSIndexAs(catalogName, keyName, table, cols)
+	if err := db.catalog.CreateFTSIndexAs(catalogName, keyName, table, cols); err != nil {
+		return err
+	}
+	if parser == "" && comment == "" {
+		return nil
+	}
+	return db.catalog.SetFullTextOptions(catalogName, parser, comment)
 }
 
 // createTableKeyNames names the keys of a CREATE TABLE in definition order

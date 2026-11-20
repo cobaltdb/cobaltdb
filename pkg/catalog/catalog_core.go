@@ -236,6 +236,9 @@ type IndexDef struct {
 	// (catalog_collation.go). Indexes from before collations were honored
 	// are not, until REINDEX.
 	Folded bool `json:"folded,omitempty"`
+	// Invisible: an INVISIBLE index (MySQL 8): maintained and enforced,
+	// reported as invisible; ALTER INDEX ... VISIBLE|INVISIBLE sets it.
+	Invisible bool `json:"invisible,omitempty"`
 	// FoldVersion: the folding rules a folded index's keys were built
 	// with (CurrentFoldVersion); older ones are rebuilt on open.
 	FoldVersion int `json:"fold_version,omitempty"`
@@ -351,6 +354,9 @@ type FTSIndexDef struct {
 	Index map[string][]int64 `json:"index"`
 	// KeyName: the name within the table (IndexDef.KeyName).
 	KeyName string `json:"key_name,omitempty"`
+	// Parser: WITH PARSER name ("ngram"), "" for the word parser.
+	Parser  string `json:"parser,omitempty"`
+	Comment string `json:"comment,omitempty"` // COMMENT 'text'
 }
 
 // DisplayName is the index's name within its table (KeyName, else Name).
@@ -3648,6 +3654,9 @@ func exprToSQL(expr query.Expression) string {
 				typ += fmt.Sprintf("(%d, %d)", e.Length, e.Scale)
 			case e.Length >= 0:
 				typ += fmt.Sprintf("(%d)", e.Length)
+			}
+			if e.Array {
+				typ += " ARRAY"
 			}
 			return fmt.Sprintf("CAST(%s AS %s)", exprToSQL(e.Expr), typ)
 		}

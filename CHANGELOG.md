@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Multi-valued indexes (`INDEX ((CAST(j->'$.tags' AS UNSIGNED ARRAY)))`)
+  and FULLTEXT keys `WITH PARSER ngram` are accepted; they were parse
+  errors, so CREATE TABLE of such schemas failed. MATCH over an ngram key
+  searches two-character tokens, as MySQL does for Chinese, Japanese and
+  Korean text. FULLTEXT keys keep their COMMENT.
+- INVISIBLE indexes are recorded and reported as invisible (SHOW CREATE
+  TABLE, information_schema.STATISTICS.IS_VISIBLE, SHOW INDEX), and ALTER
+  INDEX ... VISIBLE|INVISIBLE changes it; they were reported visible, so
+  dumps lost the attribute.
 - A column of JSON extractions in a derived table, CTE or view (`SELECT
   j->'$.k' x ...`) compares and sorts as JSON in the outer query, as in
   MySQL: `WHERE x = 'v'` matched rows whose value was the number 0, `x =

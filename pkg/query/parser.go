@@ -28,8 +28,11 @@ type Parser struct {
 	// column list parsed (parseIndexColumnList), nil when it had none.
 	indexColumnOptions []string
 	// indexComment is the COMMENT of the index options skipIndexOptions
-	// read last (reset by the callers that keep it).
-	indexComment string
+	// read last (reset by the callers that keep it), indexInvisible its
+	// INVISIBLE and indexParser its WITH PARSER name.
+	indexComment   string
+	indexInvisible bool
+	indexParser    string
 }
 
 // NewParser creates a new parser for the given tokens

@@ -587,6 +587,8 @@ type TableIndexDef struct {
 	// nil when none), kept for SHOW CREATE TABLE.
 	ColumnOptions []string
 	Comment       string // COMMENT 'text' of the key
+	Invisible     bool   // INVISIBLE: kept, not used by the optimizer
+	Parser        string // FULLTEXT ... WITH PARSER name
 }
 
 func (s *CreateTableStmt) nodeType() string { return "CreateTableStmt" }
@@ -597,6 +599,7 @@ type UniqueConstraintDef struct {
 	Columns       []string
 	ColumnOptions []string // as TableIndexDef.ColumnOptions
 	Comment       string   // COMMENT 'text' of the key
+	Invisible     bool     // INVISIBLE
 }
 
 type CheckConstraintDef struct {
@@ -644,6 +647,9 @@ type CreateIndexStmt struct {
 	ColumnOptions []string
 	// Comment is the index's COMMENT 'text' (Index_comment).
 	Comment string
+	// Invisible: CREATE INDEX ... INVISIBLE (MySQL 8): maintained and
+	// enforced, but not used by the optimizer.
+	Invisible bool
 	// Hidden is set by the engine only (never parsed): an index it keeps
 	// for a constraint, left out of SHOW INDEX, SHOW CREATE TABLE and dumps.
 	Hidden bool
@@ -2734,6 +2740,10 @@ type CastExpr struct {
 	TypeName string
 	Length   int
 	Scale    int
+	// Array: CAST(expr AS type ARRAY), the key part of a multi-valued
+	// index: the JSON array's elements cast to type (a scalar is a
+	// one-element array).
+	Array bool
 }
 
 func (e *CastExpr) nodeType() string { return "CastExpr" }
@@ -2742,6 +2752,9 @@ func (e *CastExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	val, err := e.Expr.Evaluate(ev)
 	if err != nil {
 		return nil, err
+	}
+	if e.Array {
+		return e.evalArray(ev, val)
 	}
 	switch strings.ToUpper(e.TypeName) {
 	case "CHAR", "VARCHAR", "TEXT", "NCHAR":
@@ -3255,6 +3268,8 @@ type CreateFTSIndexStmt struct {
 	Index       string
 	Table       string
 	Columns     []string
+	Parser      string // WITH PARSER name
+	Invisible   bool
 }
 
 func (s *CreateFTSIndexStmt) nodeType() string { return "CreateFTSIndexStmt" }
@@ -3334,7 +3349,12 @@ type AlterTableStmt struct {
 	ConstraintColumnOptions []string
 	// ConstraintComment is the COMMENT 'text' of an added index or key.
 	ConstraintComment string
-	ConstraintCheck   Expression
+	// ConstraintInvisible: the added index is INVISIBLE (or, for
+	// INDEX_VISIBILITY, is made invisible); ConstraintParser its FULLTEXT
+	// WITH PARSER name.
+	ConstraintInvisible bool
+	ConstraintParser    string
+	ConstraintCheck     Expression
 	// ConstraintNotEnforced marks an added CHECK NOT ENFORCED, and for
 	// Action "ALTER_CHECK" (ALTER CHECK name [NOT] ENFORCED) the new state.
 	ConstraintNotEnforced bool

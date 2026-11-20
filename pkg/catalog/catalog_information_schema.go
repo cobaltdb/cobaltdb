@@ -358,8 +358,12 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 						// a functional key part
 						column, expression, nullable = FunctionalKeyPart(t, *col)
 					}
+					visible := "YES"
+					if idx.invisible {
+						visible = "NO"
+					}
 					add(informationSchemaCatalog, schema, t.Name, nonUnique, schema, idx.name, int64(i+1), column,
-						collation, cardinality, subPart, nil, nullable, indexType, "", idx.comment, "YES", expression)
+						collation, cardinality, subPart, nil, nullable, indexType, "", idx.comment, visible, expression)
 				}
 			}
 		}
@@ -833,6 +837,9 @@ type tableKey struct {
 	fullText bool
 	spatial  bool   // SPATIAL KEY
 	comment  string // the index's COMMENT
+	// invisible: an INVISIBLE key; parser: a FULLTEXT key's WITH PARSER.
+	invisible bool
+	parser    string
 }
 
 // referencedKeyName is the name of the parent key a foreign key's
@@ -956,7 +963,7 @@ func (c *Catalog) tableKeys(t *TableDef) []tableKey {
 	sortTableIndexes(t, indexes)
 	covered := map[string]bool{}
 	for _, idx := range indexes {
-		keys = append(keys, tableKey{name: idx.DisplayName(), columns: idx.Columns, options: idx.ColumnOptions, unique: idx.Unique, spatial: idx.Spatial, comment: idx.Comment})
+		keys = append(keys, tableKey{name: idx.DisplayName(), columns: idx.Columns, options: idx.ColumnOptions, unique: idx.Unique, spatial: idx.Spatial, comment: idx.Comment, invisible: idx.Invisible})
 		if idx.Unique && len(idx.Columns) == 1 {
 			covered[toLowerFast(idx.Columns[0])] = true
 		}
@@ -975,7 +982,7 @@ func (c *Catalog) tableKeys(t *TableDef) []tableKey {
 	}
 	sort.Slice(fts, func(i, j int) bool { return fts[i].Name < fts[j].Name })
 	for _, idx := range fts {
-		keys = append(keys, tableKey{name: idx.DisplayName(), columns: idx.Columns, fullText: true})
+		keys = append(keys, tableKey{name: idx.DisplayName(), columns: idx.Columns, fullText: true, parser: idx.Parser, comment: idx.Comment})
 	}
 	return keys
 }

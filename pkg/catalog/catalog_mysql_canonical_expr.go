@@ -260,6 +260,9 @@ func writeCanonicalExpr(b *strings.Builder, expr query.Expression) bool {
 		if t == "char" {
 			b.WriteString(" charset utf8mb4")
 		}
+		if e.Array {
+			b.WriteString(" array")
+		}
 		b.WriteByte(')')
 	case *query.JSONPathExpr:
 		if e.AsText {

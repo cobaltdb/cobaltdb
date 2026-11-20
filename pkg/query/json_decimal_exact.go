@@ -1,6 +1,8 @@
 package query
 
 import (
+	"encoding/json"
+	"fmt"
 	"math/big"
 	"strconv"
 	"strings"
@@ -178,4 +180,50 @@ func formatExactDecimal(r *big.Rat, scale int) string {
 		text = text[1:]
 	}
 	return text
+}
+
+// evalArray evaluates CAST(expr AS type ARRAY): the elements of the JSON
+// array expr names (a scalar is one element), cast to type, as a JSON
+// array. MySQL allows it only as the key part of a multi-valued index,
+// whose hidden column this computes; lookups (MEMBER OF, JSON_CONTAINS,
+// JSON_OVERLAPS) evaluate the document itself.
+func (e *CastExpr) evalArray(ev Evaluator, val interface{}) (interface{}, error) {
+	if val == nil {
+		return nil, nil
+	}
+	kind := jsonOperandKind(e.Expr)
+	if kind == 0 {
+		kind = 1
+	}
+	doc, ok := toJSONValue(val, kind)
+	if !ok {
+		return nil, nil
+	}
+	items, isArray := doc.([]interface{})
+	if !isArray {
+		items = []interface{}{doc}
+	}
+	out := make([]interface{}, 0, len(items))
+	for _, it := range items {
+		switch strings.ToUpper(e.TypeName) {
+		case "UNSIGNED", "SIGNED":
+			if f, ok := it.(float64); ok {
+				out = append(out, int64(f))
+				continue
+			}
+		case "CHAR", "VARCHAR":
+			if s, ok := it.(string); ok {
+				out = append(out, s)
+				continue
+			}
+			out = append(out, fmt.Sprint(it))
+			continue
+		}
+		out = append(out, it)
+	}
+	b, err := json.Marshal(out)
+	if err != nil {
+		return nil, err
+	}
+	return JSONText(b), nil
 }

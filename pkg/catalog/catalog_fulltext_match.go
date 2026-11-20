@@ -70,16 +70,50 @@ func ftsIndexed(word string) bool {
 	return utf8.RuneCountInString(word) >= ftsMinTokenSize && !ftsStopwords[word]
 }
 
+// ftsParser is the parser of a FULLTEXT index: 0 for InnoDB's word
+// parser, n for the ngram parser (WITH PARSER ngram, ngram_token_size n),
+// which indexes every n characters of a word (for Chinese, Japanese and
+// Korean text without spaces: '数据库' holds '数据' and '据库').
+type ftsParser int
+
+// ftsNgramTokenSize is ngram_token_size's default.
+const ftsNgramTokenSize = 2
+
+// words splits text into the parser's folded tokens.
+func (p ftsParser) words(text string) []string {
+	ws := ftsWords(text)
+	if p <= 0 {
+		return ws
+	}
+	var out []string
+	for _, w := range ws {
+		runes := []rune(w)
+		for i := 0; i+int(p) <= len(runes); i++ {
+			out = append(out, string(runes[i:i+int(p)]))
+		}
+	}
+	return out
+}
+
+// indexed reports whether the parser indexes token w.
+func (p ftsParser) indexed(w string) bool {
+	if p <= 0 {
+		return ftsIndexed(w)
+	}
+	return utf8.RuneCountInString(w) == int(p) && !ftsStopwords[w]
+}
+
 // ftsDocument is the words of a row's MATCH columns.
 type ftsDocument struct {
 	words   map[string]bool
 	columns [][]string // per column, in order (phrases do not span columns)
+	parser  ftsParser
 }
 
-func newFTSDocument(texts []string) *ftsDocument {
-	d := &ftsDocument{words: map[string]bool{}}
+func newFTSDocument(texts []string, parser ftsParser) *ftsDocument {
+	d := &ftsDocument{words: map[string]bool{}, parser: parser}
 	for _, t := range texts {
-		ws := ftsWords(t)
+		ws := parser.words(t)
 		d.columns = append(d.columns, ws)
 		for _, w := range ws {
 			d.words[w] = true
@@ -133,7 +167,7 @@ func (t *ftsTerm) matches(d *ftsDocument) (matched, ignored bool) {
 	case t.phrase != nil:
 		var indexed []string
 		for _, w := range t.phrase {
-			if ftsIndexed(w) {
+			if d.parser.indexed(w) {
 				indexed = append(indexed, w)
 			}
 		}
@@ -147,7 +181,7 @@ func (t *ftsTerm) matches(d *ftsDocument) (matched, ignored bool) {
 		}
 		return d.hasPrefix(t.word), false
 	}
-	if !ftsIndexed(t.word) {
+	if !d.parser.indexed(t.word) {
 		return false, true
 	}
 	return d.words[t.word], false
@@ -194,12 +228,12 @@ func ftsMatchTerms(terms []ftsTerm, d *ftsDocument) (matched, ignored bool) {
 }
 
 // parseFTSBoolean reads a BOOLEAN MODE search string.
-func parseFTSBoolean(s string) []ftsTerm {
-	terms, _ := parseFTSTerms(s, 0)
+func parseFTSBoolean(s string, parser ftsParser) []ftsTerm {
+	terms, _ := parseFTSTerms(s, 0, parser)
 	return terms
 }
 
-func parseFTSTerms(s string, i int) ([]ftsTerm, int) {
+func parseFTSTerms(s string, i int, parser ftsParser) ([]ftsTerm, int) {
 	var terms []ftsTerm
 	for i < len(s) {
 		r, size := utf8.DecodeRuneInString(s[i:])
@@ -219,7 +253,7 @@ func parseFTSTerms(s string, i int) ([]ftsTerm, int) {
 		}
 		switch {
 		case r == '(':
-			group, next := parseFTSTerms(s, i+size)
+			group, next := parseFTSTerms(s, i+size, parser)
 			terms = append(terms, ftsTerm{op: op, group: group})
 			if group == nil {
 				terms[len(terms)-1].group = []ftsTerm{}
@@ -234,7 +268,7 @@ func parseFTSTerms(s string, i int) ([]ftsTerm, int) {
 			} else {
 				i = len(s)
 			}
-			phrase := ftsWords(text)
+			phrase := parser.words(text)
 			if phrase == nil {
 				phrase = []string{}
 			}
@@ -253,6 +287,13 @@ func parseFTSTerms(s string, i int) ([]ftsTerm, int) {
 				t.prefix = true
 				i++
 			}
+			if parser > 0 && !t.prefix {
+				// The ngram parser searches a longer word as the phrase of
+				// its n-grams.
+				if grams := parser.words(t.word); len(grams) > 1 {
+					t.phrase, t.word = grams, ""
+				}
+			}
 			terms = append(terms, t)
 		default:
 			i += size
@@ -263,13 +304,13 @@ func parseFTSTerms(s string, i int) ([]ftsTerm, int) {
 
 // fullTextMatches reports whether texts (a row's MATCH columns) match the
 // search string in mode.
-func fullTextMatches(texts []string, search, mode string) bool {
-	d := newFTSDocument(texts)
+func fullTextMatches(texts []string, search, mode string, parser ftsParser) bool {
+	d := newFTSDocument(texts, parser)
 	var terms []ftsTerm
 	if strings.HasPrefix(strings.ToUpper(mode), "BOOLEAN") {
-		terms = parseFTSBoolean(search)
+		terms = parseFTSBoolean(search, parser)
 	} else {
-		for _, w := range ftsWords(search) {
+		for _, w := range parser.words(search) {
 			terms = append(terms, ftsTerm{word: w})
 		}
 	}
@@ -280,8 +321,9 @@ func fullTextMatches(texts []string, search, mode string) bool {
 // ftsStats are the document counts relevance needs: rows (documents) of
 // the table and, per search term, how many rows hold it.
 type ftsStats struct {
-	docs int
-	df   map[string]int // term key (ftsTermKey) -> rows holding it
+	docs   int
+	df     map[string]int // term key (ftsTermKey) -> rows holding it
+	parser ftsParser      // the FULLTEXT index's parser
 }
 
 // ftsStatsKey identifies a MATCH by its columns, search and mode (the
@@ -310,11 +352,11 @@ func ftsTermKey(t *ftsTerm) string {
 // ftsSearchTerms lists the terms that count toward relevance: every
 // indexed word of a natural language search; a boolean search's terms
 // that are not excluded (groups flattened).
-func ftsSearchTerms(pattern, mode string) []ftsTerm {
+func ftsSearchTerms(pattern, mode string, parser ftsParser) []ftsTerm {
 	if !strings.HasPrefix(strings.ToUpper(mode), "BOOLEAN") {
 		var out []ftsTerm
-		for _, w := range ftsWords(pattern) {
-			if ftsIndexed(w) {
+		for _, w := range parser.words(pattern) {
+			if parser.indexed(w) {
 				out = append(out, ftsTerm{word: w})
 			}
 		}
@@ -328,12 +370,12 @@ func ftsSearchTerms(pattern, mode string) []ftsTerm {
 			case t.op == '-':
 			case t.group != nil:
 				walk(t.group)
-			case t.phrase != nil || t.prefix || ftsIndexed(t.word):
+			case t.phrase != nil || t.prefix || parser.indexed(t.word):
 				out = append(out, t)
 			}
 		}
 	}
-	walk(parseFTSBoolean(pattern))
+	walk(parseFTSBoolean(pattern, parser))
 	return out
 }
 
@@ -378,13 +420,13 @@ func ftsCount(t *ftsTerm, d *ftsDocument) int {
 // fullTextRelevance is MATCH's value for a row: 0 when it does not match,
 // else InnoDB's relevance (never 0 for a match).
 func fullTextRelevance(texts []string, pattern, mode string, stats *ftsStats) float64 {
-	if !fullTextMatches(texts, pattern, mode) {
+	if !fullTextMatches(texts, pattern, mode, stats.parser) {
 		return 0
 	}
-	d := newFTSDocument(texts)
+	d := newFTSDocument(texts, stats.parser)
 	// InnoDB adds each term's rank in single precision (fts_rank_t).
 	var rank float32
-	for _, t := range ftsSearchTerms(pattern, mode) {
+	for _, t := range ftsSearchTerms(pattern, mode, stats.parser) {
 		tf := ftsCount(&t, d)
 		if tf == 0 {
 			continue
@@ -477,7 +519,7 @@ func (c *Catalog) prepareFullTextStats(stmt *query.SelectStmt, args []interface{
 		if done {
 			continue
 		}
-		table, cols := c.fullTextIndexTable(m)
+		table, cols, parser := c.fullTextIndexTable(m)
 		if table == "" {
 			continue
 		}
@@ -489,8 +531,8 @@ func (c *Catalog) prepareFullTextStats(stmt *query.SelectStmt, args []interface{
 		if err != nil {
 			continue
 		}
-		terms := ftsSearchTerms(pattern, m.Mode)
-		stats := &ftsStats{docs: len(rows), df: make(map[string]int, len(terms))}
+		terms := ftsSearchTerms(pattern, m.Mode, parser)
+		stats := &ftsStats{docs: len(rows), df: make(map[string]int, len(terms)), parser: parser}
 		for _, row := range rows {
 			texts := make([]string, 0, len(row))
 			for _, val := range row {
@@ -498,7 +540,7 @@ func (c *Catalog) prepareFullTextStats(stmt *query.SelectStmt, args []interface{
 					texts = append(texts, ValueToStringKey(val))
 				}
 			}
-			d := newFTSDocument(texts)
+			d := newFTSDocument(texts, parser)
 			for i := range terms {
 				if ftsCount(&terms[i], d) > 0 {
 					stats.df[ftsTermKey(&terms[i])]++
@@ -514,9 +556,9 @@ func (c *Catalog) prepareFullTextStats(stmt *query.SelectStmt, args []interface{
 	}
 }
 
-// fullTextIndexTable is the table and columns of the FULLTEXT index
-// covering a MATCH's columns ("" when none does).
-func (c *Catalog) fullTextIndexTable(m *query.MatchExpr) (string, []string) {
+// fullTextIndexTable is the table, columns and parser of the FULLTEXT
+// index covering a MATCH's columns ("" when none does).
+func (c *Catalog) fullTextIndexTable(m *query.MatchExpr) (string, []string, ftsParser) {
 	names := make([]string, len(m.Columns))
 	for i, e := range m.Columns {
 		switch x := e.(type) {
@@ -525,7 +567,7 @@ func (c *Catalog) fullTextIndexTable(m *query.MatchExpr) (string, []string) {
 		case *query.QualifiedIdentifier:
 			names[i] = x.Column
 		default:
-			return "", nil
+			return "", nil, 0
 		}
 	}
 	for _, idx := range c.ftsIndexes {
@@ -540,8 +582,12 @@ func (c *Catalog) fullTextIndexTable(m *query.MatchExpr) (string, []string) {
 			}
 		}
 		if same {
-			return idx.TableName, idx.Columns
+			var parser ftsParser
+			if strings.EqualFold(idx.Parser, "ngram") {
+				parser = ftsNgramTokenSize
+			}
+			return idx.TableName, idx.Columns, parser
 		}
 	}
-	return "", nil
+	return "", nil, 0
 }

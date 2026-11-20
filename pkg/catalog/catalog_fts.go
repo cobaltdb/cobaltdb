@@ -297,6 +297,8 @@ func (c *Catalog) ListFTSIndexDefs() []FTSIndexDef {
 			TableName: idx.TableName,
 			Columns:   cloneStringSlice(idx.Columns),
 			KeyName:   idx.KeyName,
+			Parser:    idx.Parser,
+			Comment:   idx.Comment,
 		})
 	}
 	sort.Slice(defs, func(i, j int) bool {
@@ -333,4 +335,19 @@ func (c *Catalog) ListFTSIndexes() []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+// SetFullTextOptions records a FULLTEXT index's WITH PARSER name
+// ("ngram"; "" for the word parser), which MATCH tokenizes by, and its
+// COMMENT.
+func (c *Catalog) SetFullTextOptions(name, parser, comment string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	idx, ok := c.ftsIndexes[name]
+	if !ok {
+		return fmt.Errorf("FTS index %s not found", name)
+	}
+	idx.Parser, idx.Comment = strings.ToLower(parser), comment
+	c.invalidateSchemaCache()
+	return nil
 }

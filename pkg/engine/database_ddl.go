@@ -65,6 +65,8 @@ func (db *DB) executeCreateTable(ctx context.Context, stmt *query.CreateTableStm
 			fullText      bool
 			spatial       bool
 			comment       string
+			invisible     bool
+			parser        string
 		)
 		switch kind {
 		case "c":
@@ -91,16 +93,17 @@ func (db *DB) executeCreateTable(ctx context.Context, stmt *query.CreateTableStm
 			i, _ := strconv.Atoi(arg)
 			cols, options = stmt.NamedUniqueConstraints[i].Columns, stmt.NamedUniqueConstraints[i].ColumnOptions
 			comment = stmt.NamedUniqueConstraints[i].Comment
+			invisible = stmt.NamedUniqueConstraints[i].Invisible
 		case "k":
 			i, _ := strconv.Atoi(arg)
 			def := stmt.Indexes[i]
 			cols, options, unique, fullText, comment = def.Columns, def.ColumnOptions, false, def.FullText, def.Comment
-			spatial = def.Spatial
+			spatial, invisible, parser = def.Spatial, def.Invisible, def.Parser
 		default:
 			continue
 		}
 		if fullText {
-			if err := db.createKeyedFullTextIndex(stmt.Table, keyNames[ref], cols); err != nil {
+			if err := db.createKeyedFullTextIndex(stmt.Table, keyNames[ref], cols, parser, comment); err != nil {
 				return Result{}, cleanupOnError(fmt.Errorf("creating full-text index %s: %w", keyNames[ref], err))
 			}
 			continue
@@ -109,7 +112,7 @@ func (db *DB) executeCreateTable(ctx context.Context, stmt *query.CreateTableStm
 		if err != nil {
 			return Result{}, cleanupOnError(err)
 		}
-		idx := &query.CreateIndexStmt{Index: name, KeyName: key, Table: stmt.Table, Columns: cols, ColumnOptions: options, Unique: unique, Comment: comment, Spatial: spatial}
+		idx := &query.CreateIndexStmt{Index: name, KeyName: key, Table: stmt.Table, Columns: cols, ColumnOptions: options, Unique: unique, Comment: comment, Spatial: spatial, Invisible: invisible}
 		if err := db.createIndexWithFunctionalParts(idx, db.catalog.CreateIndex); err != nil {
 			if spatial {
 				return Result{}, cleanupOnError(err) // MySQL's 1252/1687 texts
@@ -194,12 +197,13 @@ func (db *DB) executeCreateTableLike(ctx context.Context, stmt *query.CreateTabl
 			return Result{}, err
 		}
 		copyIdx := &query.CreateIndexStmt{
-			Index:   name,
-			KeyName: keyName,
-			Comment: idx.Comment,
-			Table:   stmt.Table,
-			Columns: db.functionalKeyParts(stmt.LikeTable, idx.Columns),
-			Unique:  idx.Unique,
+			Index:     name,
+			KeyName:   keyName,
+			Comment:   idx.Comment,
+			Table:     stmt.Table,
+			Columns:   db.functionalKeyParts(stmt.LikeTable, idx.Columns),
+			Unique:    idx.Unique,
+			Invisible: idx.Invisible,
 		}
 		if err := db.createIndexWithFunctionalParts(copyIdx, db.catalog.CreateIndex); err != nil {
 			return Result{}, err
@@ -210,7 +214,7 @@ func (db *DB) executeCreateTableLike(ctx context.Context, stmt *query.CreateTabl
 		if !strings.EqualFold(idx.TableName, stmt.LikeTable) {
 			continue
 		}
-		if err := db.createKeyedFullTextIndex(stmt.Table, idx.DisplayName(), idx.Columns); err != nil {
+		if err := db.createKeyedFullTextIndex(stmt.Table, idx.DisplayName(), idx.Columns, idx.Parser, idx.Comment); err != nil {
 			return Result{}, err
 		}
 	}
@@ -578,13 +582,14 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 			Comment:       stmt.ConstraintComment,
 			Unique:        stmt.ConstraintType == "UNIQUE",
 			Spatial:       stmt.Spatial,
+			Invisible:     stmt.ConstraintInvisible,
 		}
 		if err := db.createUserIndex(idx); err != nil {
 			return Result{}, err
 		}
 		return Result{}, nil
 	case "ADD_FULLTEXT":
-		if err := db.createKeyedFullTextIndex(stmt.Table, stmt.ConstraintName, stmt.ConstraintColumns); err != nil {
+		if err := db.createKeyedFullTextIndex(stmt.Table, stmt.ConstraintName, stmt.ConstraintColumns, stmt.ConstraintParser, stmt.ConstraintComment); err != nil {
 			return Result{}, err
 		}
 		return Result{}, nil
@@ -741,12 +746,15 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 			return Result{}, err
 		}
 	case "INDEX_VISIBILITY":
-		// ALTER INDEX ... VISIBLE/INVISIBLE: accepted for an existing
-		// index (MySQL's 1176 otherwise); visibility only steers MySQL's
-		// optimizer, and every index stays usable here.
+		// ALTER INDEX ... VISIBLE/INVISIBLE of an existing index (MySQL's
+		// 1176 otherwise): recorded and reported (SHOW CREATE TABLE,
+		// STATISTICS.IS_VISIBLE); the index stays maintained.
 		name := db.indexNameOnTable(stmt.Table, stmt.OldName)
 		if idx, err := db.catalog.GetIndex(name); err != nil || !strings.EqualFold(idx.TableName, stmt.Table) || idx.Hidden {
 			return Result{}, fmt.Errorf("Key '%s' doesn't exist in table '%s'", stmt.OldName, stmt.Table) //nolint:staticcheck // MySQL's message (1176)
+		}
+		if err := db.catalog.SetIndexInvisible(name, stmt.ConstraintInvisible); err != nil {
+			return Result{}, err
 		}
 	case "RENAME_INDEX":
 		// Index names are catalog-wide: the new name is kept when free and
@@ -797,6 +805,7 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 			ColumnOptions: stmt.ConstraintColumnOptions,
 			Comment:       stmt.ConstraintComment,
 			Unique:        true,
+			Invisible:     stmt.ConstraintInvisible,
 		}
 		if err := db.createUserIndex(idx); err != nil {
 			return Result{}, err
@@ -1572,6 +1581,11 @@ func (db *DB) executeRefreshMaterializedView(ctx context.Context, stmt *query.Re
 func (db *DB) executeCreateFTSIndex(ctx context.Context, stmt *query.CreateFTSIndexStmt) (Result, error) {
 	if err := db.catalog.CreateFTSIndex(stmt.Index, stmt.Table, stmt.Columns); err != nil {
 		return Result{}, err
+	}
+	if stmt.Parser != "" {
+		if err := db.catalog.SetFullTextOptions(stmt.Index, stmt.Parser, ""); err != nil {
+			return Result{}, err
+		}
 	}
 	return Result{RowsAffected: 0}, nil
 }

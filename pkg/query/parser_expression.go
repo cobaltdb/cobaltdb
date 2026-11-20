@@ -1178,6 +1178,11 @@ func (p *Parser) parseCastTarget(expr Expression) (*CastExpr, error) {
 	case isKeywordIdentifier(p.current(), "ASCII") || isKeywordIdentifier(p.current(), "UNICODE"):
 		p.advance()
 	}
+	// CAST(j->'$.tags' AS UNSIGNED ARRAY): a multi-valued index key part.
+	if isKeywordIdentifier(p.current(), "ARRAY") {
+		cast.Array = true
+		p.advance()
+	}
 
 	return cast, nil
 }

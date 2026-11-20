@@ -786,8 +786,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `ColumnStoredValue` (strict errors, non-strict nearest values). Every
   ALTER TABLE runs in an implicit transaction, on `:memory:` databases
   too (`execute`), so a failing action undoes the earlier ones. ALTER INDEX i
-  VISIBLE/INVISIBLE (action INDEX_VISIBILITY) only checks the index
-  exists. RENAME INDEX/KEY goes through `Catalog.RenameIndex`, refused
+  VISIBLE/INVISIBLE (action INDEX_VISIBILITY) sets `IndexDef.Invisible`
+  (`Catalog.SetIndexInvisible`; also from KEY ... INVISIBLE and CREATE
+  INDEX ... INVISIBLE), reported by SHOW CREATE TABLE (`/*!80000
+  INVISIBLE */`), STATISTICS.IS_VISIBLE and SHOW INDEX; the index stays
+  maintained, enforced and usable by the engine's index selection. RENAME INDEX/KEY goes through `Catalog.RenameIndex`, refused
   while a transaction has buffered writes to the table (buffered index
   updates name their index). `ADD PRIMARY KEY` / `DROP PRIMARY KEY` go through
   `Catalog.AlterTablePrimaryKey` (`catalog_alter_pk.go`; a DROP PRIMARY KEY
@@ -2398,7 +2401,15 @@ The following features are fully implemented and integrated in the engine:
 wired into the execution path (see Deadlock Detection above).
 Alert system is implemented in `pkg/metrics/alerting.go` (AlertManager with rules, handlers, severity levels).
 
-**Full-text search (FTS):** `MATCH ... AGAINST` evaluates against each row's *live*
+**Full-text search (FTS):** a FULLTEXT key `WITH PARSER ngram`
+(`FTSIndexDef.Parser`, `Catalog.SetFullTextOptions`, with the key's
+COMMENT) tokenizes into two-character n-grams (`ftsParser`): the parser
+travels with the statement's statistics (`ftsStats.parser`), so MATCH
+uses it when `prepareFullTextStats` found the covering index.
+`CAST(expr AS type ARRAY)` (`CastExpr.Array`) is accepted as a
+multi-valued index key part; its hidden column holds the cast JSON array
+and MEMBER OF / JSON_CONTAINS / JSON_OVERLAPS evaluate the document.
+`MATCH ... AGAINST` evaluates against each row's *live*
 column text on every query (`evaluateMatchExprLocked` calling
 `fullTextMatches`, `catalog_fulltext_match.go`: InnoDB's rules - whole
 folded words of letters, digits and '_', min token size 3, default

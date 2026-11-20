@@ -329,7 +329,7 @@ func (p *Parser) parseCreateTable() (*CreateTableStmt, error) {
 				return nil, err
 			}
 			stmt.KeyOrder = append(stmt.KeyOrder, "k:"+strconv.Itoa(len(stmt.Indexes)))
-			stmt.Indexes = append(stmt.Indexes, TableIndexDef{Name: name, Columns: cols, FullText: fullText, Spatial: spatial, ColumnOptions: p.indexColumnOptions, Comment: p.indexComment})
+			stmt.Indexes = append(stmt.Indexes, TableIndexDef{Name: name, Columns: cols, FullText: fullText, Spatial: spatial, ColumnOptions: p.indexColumnOptions, Comment: p.indexComment, Invisible: p.indexInvisible, Parser: p.indexParser})
 			if !p.match(TokenComma) {
 				break
 			}
@@ -352,7 +352,7 @@ func (p *Parser) parseCreateTable() (*CreateTableStmt, error) {
 			}
 			if constraintName != "" {
 				stmt.KeyOrder = append(stmt.KeyOrder, "n:"+strconv.Itoa(len(stmt.NamedUniqueConstraints)))
-				stmt.NamedUniqueConstraints = append(stmt.NamedUniqueConstraints, UniqueConstraintDef{Name: constraintName, Columns: cols, ColumnOptions: p.indexColumnOptions, Comment: p.indexComment})
+				stmt.NamedUniqueConstraints = append(stmt.NamedUniqueConstraints, UniqueConstraintDef{Name: constraintName, Columns: cols, ColumnOptions: p.indexColumnOptions, Comment: p.indexComment, Invisible: p.indexInvisible})
 			} else {
 				stmt.KeyOrder = append(stmt.KeyOrder, "u:"+strconv.Itoa(len(stmt.UniqueConstraints)))
 				stmt.UniqueConstraints = append(stmt.UniqueConstraints, cols)
@@ -1347,7 +1347,7 @@ func (p *Parser) parseCreateIndex() (*CreateIndexStmt, error) {
 		return nil, err
 	}
 	stmt.Index = index.Literal
-	p.indexComment = ""
+	p.indexComment, p.indexInvisible, p.indexParser = "", false, ""
 	p.skipIndexOptions() // CREATE INDEX i USING BTREE ON t (...)
 
 	if _, err := p.expect(TokenOn); err != nil {
@@ -1376,6 +1376,7 @@ func (p *Parser) parseCreateIndex() (*CreateIndexStmt, error) {
 	}
 	p.skipIndexOptions() // USING BTREE, COMMENT '...', VISIBLE, ALGORITHM=, LOCK=
 	stmt.Comment = p.indexComment
+	stmt.Invisible = p.indexInvisible
 
 	return stmt, nil
 }
@@ -1537,7 +1538,7 @@ func (p *Parser) tokenAt(i int) Token {
 // parseTableIndexBody parses "[name] (col, ...)" and the trailing index
 // options of an index defined inside CREATE TABLE.
 func (p *Parser) parseTableIndexBody() (string, []string, error) {
-	p.indexComment = ""
+	p.indexComment, p.indexInvisible, p.indexParser = "", false, ""
 	name := ""
 	if p.current().Type == TokenIdentifier {
 		name = p.current().Literal
@@ -1582,6 +1583,13 @@ func (p *Parser) skipIndexOptions() {
 			p.match(TokenEq)
 			p.advance()
 		case isKeywordIdentifier(p.current(), "VISIBLE"), isKeywordIdentifier(p.current(), "INVISIBLE"):
+			p.indexInvisible = isKeywordIdentifier(p.current(), "INVISIBLE")
+			p.advance()
+		case p.current().Type == TokenWith && strings.EqualFold(p.peek().Literal, "PARSER"):
+			// FULLTEXT ... WITH PARSER ngram
+			p.advance()
+			p.advance()
+			p.indexParser = strings.ToLower(p.current().Literal)
 			p.advance()
 		case strings.EqualFold(p.current().Literal, "ALGORITHM") || strings.EqualFold(p.current().Literal, "LOCK"):
 			// Online DDL clauses of CREATE/DROP INDEX (ALGORITHM=INPLACE,
@@ -2490,9 +2498,11 @@ func (p *Parser) parseAlterIndexDef(stmt *AlterTableStmt) error {
 	}
 	stmt.ConstraintColumns = cols
 	stmt.ConstraintColumnOptions = p.indexColumnOptions
-	p.indexComment = ""
+	p.indexComment, p.indexInvisible, p.indexParser = "", false, ""
 	p.skipIndexOptions()
 	stmt.ConstraintComment = p.indexComment
+	stmt.ConstraintInvisible = p.indexInvisible
+	stmt.ConstraintParser = p.indexParser
 	return nil
 }
 
@@ -2756,6 +2766,7 @@ func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 			p.advance()
 			stmt.Action = "INDEX_VISIBILITY"
 			stmt.OldName = name
+			stmt.ConstraintInvisible = word == "INVISIBLE"
 			return nil
 		}
 		p.match(TokenColumn)
@@ -3015,9 +3026,10 @@ func (p *Parser) parseAlterConstraintBody(stmt *AlterTableStmt) error {
 		stmt.ConstraintType = "UNIQUE"
 		stmt.ConstraintColumns = cols
 		stmt.ConstraintColumnOptions = p.indexColumnOptions
-		p.indexComment = ""
+		p.indexComment, p.indexInvisible, p.indexParser = "", false, ""
 		p.skipIndexOptions()
 		stmt.ConstraintComment = p.indexComment
+		stmt.ConstraintInvisible = p.indexInvisible
 		return nil
 	case TokenForeign:
 		p.advance()
@@ -3207,6 +3219,10 @@ func (p *Parser) parseCreateFTSIndex() (*CreateFTSIndexStmt, error) {
 	if _, err := p.expect(TokenRParen); err != nil {
 		return nil, err
 	}
+	p.indexComment, p.indexInvisible, p.indexParser = "", false, ""
+	p.skipIndexOptions()
+	stmt.Parser = p.indexParser
+	stmt.Invisible = p.indexInvisible
 
 	return stmt, nil
 }

@@ -214,13 +214,17 @@ func (c *Catalog) MySQLCreateTable(name string) (string, error) {
 		case k.name == "PRIMARY":
 			lines = append(lines, "  PRIMARY KEY ("+keyPartsSQL(t, k.columns, k.options)+")")
 		case k.unique:
-			lines = append(lines, "  UNIQUE KEY "+mysqlQuote(k.name)+" ("+keyPartsSQL(t, k.columns, k.options)+")"+keyCommentSQL(k.comment))
+			lines = append(lines, "  UNIQUE KEY "+mysqlQuote(k.name)+" ("+keyPartsSQL(t, k.columns, k.options)+")"+keyCommentSQL(k.comment)+keyVisibilitySQL(k))
 		case k.fullText:
-			lines = append(lines, "  FULLTEXT KEY "+mysqlQuote(k.name)+" ("+mysqlQuoteList(k.columns)+")")
+			line := "  FULLTEXT KEY " + mysqlQuote(k.name) + " (" + mysqlQuoteList(k.columns) + ")" + keyCommentSQL(k.comment)
+			if k.parser != "" {
+				line += " /*!50100 WITH PARSER " + mysqlQuote(k.parser) + " */ " // MySQL ends it with a space
+			}
+			lines = append(lines, line)
 		case k.spatial:
-			lines = append(lines, "  SPATIAL KEY "+mysqlQuote(k.name)+" ("+mysqlQuoteList(k.columns)+")"+keyCommentSQL(k.comment))
+			lines = append(lines, "  SPATIAL KEY "+mysqlQuote(k.name)+" ("+mysqlQuoteList(k.columns)+")"+keyCommentSQL(k.comment)+keyVisibilitySQL(k))
 		default:
-			lines = append(lines, "  KEY "+mysqlQuote(k.name)+" ("+keyPartsSQL(t, k.columns, k.options)+")"+keyCommentSQL(k.comment))
+			lines = append(lines, "  KEY "+mysqlQuote(k.name)+" ("+keyPartsSQL(t, k.columns, k.options)+")"+keyCommentSQL(k.comment)+keyVisibilitySQL(k))
 		}
 	}
 	// MySQL lists foreign keys by name.
@@ -513,6 +517,15 @@ func (c *Catalog) sortedRoutines() []*query.CreateProcedureStmt {
 		out[i] = c.procedures[k]
 	}
 	return out
+}
+
+// keyVisibilitySQL is an INVISIBLE key's version comment, as MySQL 8
+// writes it, or "".
+func keyVisibilitySQL(k tableKey) string {
+	if k.invisible {
+		return " /*!80000 INVISIBLE */"
+	}
+	return ""
 }
 
 // keyCommentSQL is a key's " COMMENT 'text'" clause, or "".

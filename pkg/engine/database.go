@@ -2201,7 +2201,11 @@ func (db *DB) executeShowIndexQuery(ctx context.Context, stmt *query.ShowIndexSt
 	var rows [][]interface{}
 	cardinality := db.catalog.EstimatedTableRows(stmt.Table) // as information_schema.STATISTICS
 
-	addIndexRows := func(keyName string, columns, options []string, nonUnique int64, indexType, comment string) {
+	addIndexRows := func(keyName string, columns, options []string, nonUnique int64, indexType, comment string, invisible bool) {
+		visible := "YES"
+		if invisible {
+			visible = "NO"
+		}
 		for i, c := range columns {
 			nullable := "YES"
 			for _, tc := range table.Columns {
@@ -2221,13 +2225,13 @@ func (db *DB) executeShowIndexQuery(ctx context.Context, stmt *query.ShowIndexSt
 				collation = nil
 			}
 			rows = append(rows, []interface{}{stmt.Table, nonUnique, keyName, int64(i + 1), column, collation, cardinality,
-				subPart, nil, nullable, indexType, "", comment, "YES", expression})
+				subPart, nil, nullable, indexType, "", comment, visible, expression})
 		}
 	}
 
 	// PRIMARY KEY first, matching MySQL.
 	if len(table.PrimaryKey) > 0 {
-		addIndexRows("PRIMARY", table.PrimaryKey, nil, 0, "BTREE", "")
+		addIndexRows("PRIMARY", table.PrimaryKey, nil, 0, "BTREE", "", false)
 	}
 	for _, idx := range db.catalog.GetTableIndexes(stmt.Table) {
 		nonUnique := int64(1)
@@ -2235,15 +2239,15 @@ func (db *DB) executeShowIndexQuery(ctx context.Context, stmt *query.ShowIndexSt
 			nonUnique = 0
 		}
 		if idx.Spatial {
-			addIndexRows(idx.DisplayName(), idx.Columns, []string{"(32)"}, nonUnique, "SPATIAL", idx.Comment)
+			addIndexRows(idx.DisplayName(), idx.Columns, []string{"(32)"}, nonUnique, "SPATIAL", idx.Comment, idx.Invisible)
 			continue
 		}
-		addIndexRows(idx.DisplayName(), idx.Columns, idx.ColumnOptions, nonUnique, "BTREE", idx.Comment)
+		addIndexRows(idx.DisplayName(), idx.Columns, idx.ColumnOptions, nonUnique, "BTREE", idx.Comment, idx.Invisible)
 	}
 	// FULLTEXT keys last, as MySQL lists them.
 	for _, idx := range db.catalog.ListFTSIndexDefs() {
 		if strings.EqualFold(idx.TableName, stmt.Table) {
-			addIndexRows(idx.DisplayName(), idx.Columns, nil, 1, "FULLTEXT", "")
+			addIndexRows(idx.DisplayName(), idx.Columns, nil, 1, "FULLTEXT", idx.Comment, false)
 		}
 	}
 	if stmt.Where != nil {

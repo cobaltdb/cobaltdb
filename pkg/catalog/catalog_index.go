@@ -73,6 +73,7 @@ func (c *Catalog) CreateIndex(stmt *query.CreateIndexStmt) (err error) {
 		Temporary:   table.Temporary,
 		Folded:      indexFolds(table, stmt.Columns),
 		FoldVersion: foldVersionFor(indexFolds(table, stmt.Columns)),
+		Invisible:   stmt.Invisible,
 		NullEntries: !stmt.Unique && len(stmt.Columns) > 1,
 		Hidden:      stmt.Hidden,
 		Implicit:    stmt.Implicit,
@@ -1499,4 +1500,24 @@ func nextIndexSeq() int64 {
 			return next
 		}
 	}
+}
+
+// SetIndexInvisible records ALTER INDEX ... VISIBLE|INVISIBLE.
+func (c *Catalog) SetIndexInvisible(name string, invisible bool) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	idx, ok := c.indexes[name]
+	if !ok {
+		return ErrIndexNotFound
+	}
+	if idx.Invisible == invisible {
+		return nil
+	}
+	idx.Invisible = invisible
+	c.invalidateSchemaCache()
+	if err := c.storeIndexDef(idx); err != nil {
+		idx.Invisible = !invisible
+		return err
+	}
+	return nil
 }
