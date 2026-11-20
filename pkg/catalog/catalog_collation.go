@@ -34,8 +34,9 @@ func columnFolds(col *ColumnDef) bool {
 	return col != nil && col.Collation != "" && collationFolds(col.Collation)
 }
 
-// foldString is s as a case-insensitive collation compares it.
-func foldString(s string) string {
+// ftsFoldString is s as full-text search compares words: case and Latin
+// accents ignored.
+func ftsFoldString(s string) string {
 	ascii := true
 	for i := 0; i < len(s); i++ {
 		if s[i] >= utf8.RuneSelf {
@@ -62,17 +63,6 @@ func foldString(s string) string {
 		b.WriteRune(r)
 	}
 	return b.String()
-}
-
-// foldValue folds string values; other values are returned as they are.
-func foldValue(v interface{}) interface{} {
-	if s, ok := toString(v); ok {
-		return foldString(s)
-	}
-	if b, ok := v.([]byte); ok {
-		return foldString(string(b))
-	}
-	return v
 }
 
 // explicitCollation returns the collation of a `x COLLATE name` or
@@ -119,31 +109,45 @@ func (c *Catalog) noteCollation(cols []ColumnDef) {
 	}
 }
 
-// ComparisonFolds implements query.CollationEvaluator: a comparison folds
+// ComparisonFold implements query.CollationEvaluator: a comparison folds
 // when an operand states a case-insensitive collation (`x COLLATE ..._ci`)
 // or, with no operand stating one, when either is a column of a folding
 // collation.
-func (ctx *EvalContext) ComparisonFolds(a, b query.Expression) bool {
-	explicitA, foldsA := ctx.operandCollation(a)
-	explicitB, foldsB := ctx.operandCollation(b)
+func (ctx *EvalContext) ComparisonFold(a, b query.Expression) query.Folder {
+	if k := ctx.comparisonFoldKind(a, b); k != foldNone {
+		return k
+	}
+	return nil
+}
+
+// comparisonFoldKind is the fold of a comparison of a and b.
+func (ctx *EvalContext) comparisonFoldKind(a, b query.Expression) foldKind {
+	explicitA, foldA := ctx.operandCollation(a)
+	explicitB, foldB := ctx.operandCollation(b)
 	switch {
 	case explicitA:
-		return foldsA
+		return foldA
 	case explicitB:
-		return foldsB
+		return foldB
 	}
-	if !foldsA && !foldsB && ctx.Catalog != nil && ctx.Catalog.literalsFold.Load() && isLiteralOperand(a) && isLiteralOperand(b) {
+	if foldA == foldNone && foldB == foldNone && ctx.Catalog != nil && isLiteralOperand(a) && isLiteralOperand(b) {
 		// Two literals (or bound values) compare under the default
 		// collation, MySQL's connection collation: 'a' = 'A' is true
 		// under utf8mb4_0900_ai_ci.
-		return true
+		return ctx.Catalog.literalFold()
 	}
-	if foldsA != foldsB && (ctx.declaredBinaryColumn(a) || ctx.declaredBinaryColumn(b)) {
+	if foldA.on() != foldB.on() && (ctx.declaredBinaryColumn(a) || ctx.declaredBinaryColumn(b)) {
 		// Two column collations: a declared binary one (utf8mb4_bin) wins
 		// over a case-insensitive one, as in MySQL.
-		return false
+		return foldNone
 	}
-	return foldsA || foldsB
+	return foldA.orFold(foldB)
+}
+
+// literalFold is the fold of the default collation, which literals
+// compare under.
+func (c *Catalog) literalFold() foldKind {
+	return foldKind(c.literalsFold.Load())
 }
 
 // isLiteralOperand reports whether e is a string literal (not a hex or
@@ -171,25 +175,20 @@ func (ctx *EvalContext) declaredBinaryColumn(e query.Expression) bool {
 	return col != nil && col.Collation != "" && !collationFolds(col.Collation)
 }
 
-// FoldForComparison implements query.CollationEvaluator.
-func (ctx *EvalContext) FoldForComparison(v interface{}) interface{} {
-	return foldValue(v)
-}
-
 // operandCollation reports whether e names its collation explicitly and
-// whether its collation folds.
-func (ctx *EvalContext) operandCollation(e query.Expression) (explicit, folds bool) {
+// how its collation folds.
+func (ctx *EvalContext) operandCollation(e query.Expression) (explicit bool, folds foldKind) {
 	switch x := e.(type) {
 	case *query.FunctionCall:
 		if name, ok := explicitCollation(x); ok {
-			return true, collationFolds(name)
+			return true, collationFoldKind(name)
 		}
 		// LEFT(s, 3), UPPER(s), CONCAT(s, ...) keep their string argument's
 		// collation (MySQL's derivation): grouping or comparing them on a
 		// case-insensitive column folds too.
 		if collationKeepingFunctions[strings.ToUpper(x.Name)] {
 			for _, arg := range collationArgs(x) {
-				if explicit, folds := ctx.operandCollation(arg); explicit || folds {
+				if explicit, folds := ctx.operandCollation(arg); explicit || folds.on() {
 					return explicit, folds
 				}
 			}
@@ -197,7 +196,7 @@ func (ctx *EvalContext) operandCollation(e query.Expression) (explicit, folds bo
 	case *query.CaseExpr:
 		// CASE takes its result branches' collation.
 		for _, w := range x.Whens {
-			if explicit, folds := ctx.operandCollation(w.Result); explicit || folds {
+			if explicit, folds := ctx.operandCollation(w.Result); explicit || folds.on() {
 				return explicit, folds
 			}
 		}
@@ -208,14 +207,14 @@ func (ctx *EvalContext) operandCollation(e query.Expression) (explicit, folds bo
 		return ctx.operandCollation(x.Expr)
 	case *query.Identifier:
 		if ctx.Catalog != nil && ctx.Catalog.foldingCollations.Load() {
-			return false, columnFolds(ctx.columnNamed("", x.Name))
+			return false, columnFoldKind(ctx.columnNamed("", x.Name))
 		}
 	case *query.QualifiedIdentifier:
 		if ctx.Catalog != nil && ctx.Catalog.foldingCollations.Load() {
-			return false, columnFolds(ctx.columnNamed(x.Table, x.Column))
+			return false, columnFoldKind(ctx.columnNamed(x.Table, x.Column))
 		}
 	}
-	return false, false
+	return false, foldNone
 }
 
 // columnNamed resolves a column reference like EvalIdentifier and
@@ -283,8 +282,8 @@ func indexFolds(t *TableDef, cols []string) bool {
 
 // indexColumnKey is the key part of one column's value in idx.
 func indexColumnKey(idx *IndexDef, col *ColumnDef, v interface{}) string {
-	if idx != nil && idx.Folded && columnFolds(col) {
-		v = foldValue(v)
+	if idx != nil && idx.Folded {
+		v = columnFoldKind(col).fold(v)
 	}
 	return typeTaggedKey(v)
 }
@@ -305,8 +304,8 @@ func pkServesColumn(t *TableDef, colName string) bool {
 
 // columnValuesEqual compares two values of col under its collation.
 func columnValuesEqual(col *ColumnDef, a, b interface{}) bool {
-	if columnFolds(col) {
-		a, b = foldValue(a), foldValue(b)
+	if k := columnFoldKind(col); k.on() {
+		a, b = k.fold(a), k.fold(b)
 	}
 	return compareValues(a, b) == 0
 }
@@ -367,9 +366,9 @@ func normalizeTableCollations(t *TableDef) {
 	}
 }
 
-// joinColumnsFold reports whether a hash join on left[li] = right[ri]
-// compares under a case-insensitive collation.
-func joinColumnsFold(left []ColumnDef, li int, right []ColumnDef, ri int) bool {
+// joinColumnsFold is the fold a hash join on left[li] = right[ri]
+// compares under.
+func joinColumnsFold(left []ColumnDef, li int, right []ColumnDef, ri int) foldKind {
 	var l, r *ColumnDef
 	if li >= 0 && li < len(left) {
 		l = &left[li]
@@ -379,23 +378,16 @@ func joinColumnsFold(left []ColumnDef, li int, right []ColumnDef, ri int) bool {
 	}
 	binary := func(c *ColumnDef) bool { return c != nil && c.Collation != "" && !collationFolds(c.Collation) }
 	if binary(l) || binary(r) {
-		return false // a declared binary collation wins (ComparisonFolds)
+		return foldNone // a declared binary collation wins (ComparisonFold)
 	}
-	return columnFolds(l) || columnFolds(r)
+	return columnFoldKind(l).orFold(columnFoldKind(r))
 }
 
-func joinFoldValue(fold bool, v interface{}) interface{} {
-	if fold {
-		return foldValue(v)
-	}
-	return v
-}
-
-// exprFolds reports whether expr, evaluated over columns, compares under
-// a case-insensitive collation (a folding column or `x COLLATE ..._ci`).
-func (c *Catalog) exprFolds(expr query.Expression, columns []ColumnDef) bool {
+// exprFolds is the fold expr, evaluated over columns, compares under (a
+// folding column or `x COLLATE ..._ci`).
+func (c *Catalog) exprFolds(expr query.Expression, columns []ColumnDef) foldKind {
 	if expr == nil {
-		return false
+		return foldNone
 	}
 	_, folds := (&EvalContext{Catalog: c, Columns: columns}).operandCollation(expr)
 	return folds
@@ -405,15 +397,9 @@ func (c *Catalog) exprFolds(expr query.Expression, columns []ColumnDef) bool {
 // column or expression has a case-insensitive collation.
 func (c *Catalog) groupValue(spec groupBySpec, columns []ColumnDef, v interface{}) interface{} {
 	if spec.index >= 0 && spec.index < len(columns) {
-		if columnFolds(&columns[spec.index]) {
-			return foldValue(v)
-		}
-		return v
+		return columnFoldKind(&columns[spec.index]).fold(v)
 	}
-	if c.exprFolds(spec.expr, columns) {
-		return foldValue(v)
-	}
-	return v
+	return c.exprFolds(spec.expr, columns).fold(v)
 }
 
 // markFoldingSelectColsExprs marks the result columns of a single-table
@@ -449,7 +435,7 @@ func markFoldingSelectColsExprs(c *Catalog, cols []selectColInfo, table *TableDe
 			}
 			continue
 		}
-		ci.folds = columnFolds(&table.Columns[ci.index])
+		ci.folds = columnFoldKind(&table.Columns[ci.index])
 		ci.enum = orderValues(table.Columns[ci.index].SQLType)
 	}
 }
@@ -477,16 +463,14 @@ func (c *Catalog) markOrderByFolds(stmt *query.SelectStmt, selectCols []selectCo
 			continue
 		}
 		ci := &selectCols[idx]
-		if ci.folds || ci.isAggregate || ci.isWindow {
+		if ci.folds.on() || ci.isAggregate || ci.isWindow {
 			continue
 		}
 		expr := ob.Expr
 		if idx < len(exprs) {
 			expr = exprs[idx]
 		}
-		if _, folds := ctx.operandCollation(expr); folds {
-			ci.folds = true
-		}
+		_, ci.folds = ctx.operandCollation(expr)
 	}
 }
 
@@ -495,11 +479,11 @@ func (c *Catalog) markOrderByFolds(stmt *query.SelectStmt, selectCols []selectCo
 func foldSelectedRow(row []interface{}, cols []selectColInfo) []interface{} {
 	var out []interface{}
 	for i := range row {
-		if i < len(cols) && cols[i].folds {
+		if i < len(cols) && cols[i].folds.on() {
 			if out == nil {
 				out = append([]interface{}(nil), row...)
 			}
-			out[i] = foldValue(row[i])
+			out[i] = cols[i].folds.fold(row[i])
 		}
 	}
 	if out == nil {
@@ -514,7 +498,7 @@ func (c *Catalog) SetDefaultCollation(name string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.defaultCollation = normalizeCollation(name)
-	c.literalsFold.Store(collationFolds(c.defaultCollation))
+	c.literalsFold.Store(uint32(collationFoldKind(c.defaultCollation)))
 	reported := c.defaultCollation
 	if reported == "" {
 		reported = DefaultCollation
@@ -613,7 +597,7 @@ func (c *Catalog) markResultColumnFolds(stmt *query.SelectStmt, selectCols []sel
 	ctx := &EvalContext{Catalog: c, Columns: columns}
 	for i := range selectCols {
 		ci := &selectCols[i]
-		if ci.folds || ci.isWindow || ci.hasEmbeddedAgg || len(ci.embeddedWindows) > 0 {
+		if ci.folds.on() || ci.isWindow || ci.hasEmbeddedAgg || len(ci.embeddedWindows) > 0 {
 			continue
 		}
 		if ci.isAggregate {
@@ -631,22 +615,20 @@ func (c *Catalog) markResultColumnFolds(stmt *query.SelectStmt, selectCols []sel
 		default:
 			expr = &query.Identifier{Name: ci.name}
 		}
-		if _, folds := ctx.operandCollation(expr); folds {
-			ci.folds = true
-		}
+		_, ci.folds = ctx.operandCollation(expr)
 	}
 }
 
-// selectColFolds lists the folds flags of the first n result columns, nil
-// when none folds.
-func selectColFolds(selectCols []selectColInfo, n int) []bool {
-	var out []bool
+// selectColFolds lists the folds of the first n result columns, nil when
+// none folds.
+func selectColFolds(selectCols []selectColInfo, n int) []foldKind {
+	var out []foldKind
 	for i := 0; i < n && i < len(selectCols); i++ {
-		if selectCols[i].folds {
+		if selectCols[i].folds.on() {
 			if out == nil {
-				out = make([]bool, n)
+				out = make([]foldKind, n)
 			}
-			out[i] = true
+			out[i] = selectCols[i].folds
 		}
 	}
 	return out

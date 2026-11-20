@@ -291,9 +291,9 @@ func (c *Catalog) refCollations(ref *query.TableRef) []string {
 	return nil
 }
 
-// outerColumnFolds reports, per result column of a query over a derived
-// result with the given columns, whether it compares case-insensitively.
-func outerColumnFolds(stmt *query.SelectStmt, columns []ColumnDef) []bool {
+// outerColumnFolds is, per result column of a query over a derived result
+// with the given columns, the fold it compares under.
+func outerColumnFolds(stmt *query.SelectStmt, columns []ColumnDef) []foldKind {
 	src := collationSource{cols: make([]namedCollation, len(columns))}
 	any := false
 	for i, col := range columns {
@@ -303,15 +303,15 @@ func outerColumnFolds(stmt *query.SelectStmt, columns []ColumnDef) []bool {
 	if !any {
 		return nil
 	}
-	var folds []bool
+	var folds []foldKind
 	for _, col := range stmt.Columns {
 		if _, ok := col.(*query.StarExpr); ok {
 			for _, c := range src.cols {
-				folds = append(folds, collationFolds(c.collation))
+				folds = append(folds, collationFoldKind(c.collation))
 			}
 			continue
 		}
-		folds = append(folds, collationFolds(exprCollation(col, []collationSource{src}, "")))
+		folds = append(folds, collationFoldKind(exprCollation(col, []collationSource{src}, "")))
 	}
 	return folds
 }
@@ -321,17 +321,20 @@ func outerColumnFolds(stmt *query.SelectStmt, columns []ColumnDef) []bool {
 // columns as one row (keeping the first one met), and their ORDER BY sorts
 // them folded. The rows used to be compared byte-wise.
 
-// setOpFolds reports, per result column of a set operation, whether its
-// collation folds; nil when none does.
-func (c *Catalog) setOpFolds(stmt query.Statement) []bool {
+// RowFolds is, per result column, the fold its collation compares under.
+type RowFolds []foldKind
+
+// setOpFolds is, per result column of a set operation, the fold of its
+// collation; nil when none folds.
+func (c *Catalog) setOpFolds(stmt query.Statement) RowFolds {
 	colls := c.resultCollations(stmt)
-	var folds []bool
+	var folds RowFolds
 	for i, coll := range colls {
-		if collationFolds(coll) {
+		if k := collationFoldKind(coll); k.on() {
 			if folds == nil {
-				folds = make([]bool, len(colls))
+				folds = make(RowFolds, len(colls))
 			}
-			folds[i] = true
+			folds[i] = k
 		}
 	}
 	return folds
@@ -339,7 +342,7 @@ func (c *Catalog) setOpFolds(stmt query.Statement) []bool {
 
 // SetOperationFolds is setOpFolds for the engine's top-level set
 // operations.
-func (c *Catalog) SetOperationFolds(stmt query.Statement) []bool {
+func (c *Catalog) SetOperationFolds(stmt query.Statement) RowFolds {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.setOpFolds(stmt)
@@ -348,19 +351,19 @@ func (c *Catalog) SetOperationFolds(stmt query.Statement) []bool {
 // FoldRowForCompare returns row with the string values of folding columns
 // folded, for a set operation's de-duplication key and sort comparisons;
 // row itself when no column folds.
-func FoldRowForCompare(row []interface{}, folds []bool) []interface{} {
+func FoldRowForCompare(row []interface{}, folds RowFolds) []interface{} {
 	if folds == nil {
 		return row
 	}
 	out := make([]interface{}, len(row))
 	copy(out, row)
 	for i := range out {
-		if i < len(folds) && folds[i] && out[i] != nil {
+		if i < len(folds) && folds[i].on() && out[i] != nil {
 			if ps, isPtr := out[i].(*string); isPtr && ps == nil {
 				continue
 			}
 			if s, ok := toString(out[i]); ok {
-				out[i] = foldString(s)
+				out[i] = folds[i].foldString(s)
 			}
 		}
 	}
@@ -368,15 +371,15 @@ func FoldRowForCompare(row []interface{}, folds []bool) []interface{} {
 }
 
 // FoldValueForCompare folds v when column i of a set operation folds.
-func FoldValueForCompare(v interface{}, i int, folds []bool) interface{} {
-	if v == nil || i >= len(folds) || !folds[i] {
+func FoldValueForCompare(v interface{}, i int, folds RowFolds) interface{} {
+	if v == nil || i >= len(folds) || !folds[i].on() {
 		return v
 	}
 	if ps, isPtr := v.(*string); isPtr && ps == nil {
 		return v
 	}
 	if s, ok := toString(v); ok {
-		return foldString(s)
+		return folds[i].foldString(s)
 	}
 	return v
 }

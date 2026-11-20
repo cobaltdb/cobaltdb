@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Case-insensitive collations compare by their own rules, as MySQL 8.4
+  does: utf8mb4_0900_ai_ci, utf8mb4_unicode_ci and utf8mb4_unicode_520_ci
+  keep 'ı' a letter after 'i' ('ılık' <> 'ilik') and read 'ß' as 'ss';
+  utf8mb4_turkish_ci and utf8mb4_tr_0900_ai_ci treat ç, ğ, ı, ö, ş, ü as
+  letters of their own and 'I' as the capital of 'ı' ('Işık' = 'ışık',
+  'çiçek' <> 'cicek'); utf8mb4_general_ci reads 'ß' as 's' and keeps 'ø',
+  'đ', 'ł', 'ħ' apart; 0900_ai_ci reads 'ø' as 'o' and 'æ' as 'ae'. Every
+  _ci collation used to fold like general_ci. Folded indexes are rebuilt
+  once when a database is opened. MAX of an indexed case-insensitive
+  column returns the last of equal values, as MySQL does.
 - ORDER BY of a grouped join over a case-insensitive column sorts by the
   column's collation (`GROUP BY a.name ORDER BY a.name` put 'Zoë' before
   'Çiğdem'); the single-table grouped path already did.

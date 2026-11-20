@@ -54,12 +54,12 @@ func ftsWords(text string) []string {
 			continue
 		}
 		if start >= 0 {
-			words = append(words, foldString(text[start:i]))
+			words = append(words, ftsFoldString(text[start:i]))
 			start = -1
 		}
 	}
 	if start >= 0 {
-		words = append(words, foldString(text[start:]))
+		words = append(words, ftsFoldString(text[start:]))
 	}
 	return words
 }
@@ -248,7 +248,7 @@ func parseFTSTerms(s string, i int) ([]ftsTerm, int) {
 				}
 				i += size
 			}
-			t := ftsTerm{op: op, word: foldString(s[start:i])}
+			t := ftsTerm{op: op, word: ftsFoldString(s[start:i])}
 			if i < len(s) && s[i] == '*' {
 				t.prefix = true
 				i++

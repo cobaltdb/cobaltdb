@@ -25,7 +25,7 @@ func (c *Catalog) applyDistinct(rows [][]interface{}) [][]interface{} {
 // marked in folds case-insensitively.
 // distinctOnPrefix keeps the first row of each distinct value of its first
 // n columns (folded where folds says so), keeping the order.
-func distinctOnPrefix(rows [][]interface{}, n int, folds []bool) [][]interface{} {
+func distinctOnPrefix(rows [][]interface{}, n int, folds []foldKind) [][]interface{} {
 	seen := make(map[string]bool, len(rows))
 	out := rows[:0:0]
 	key := make([]interface{}, 0, n)
@@ -33,8 +33,8 @@ func distinctOnPrefix(rows [][]interface{}, n int, folds []bool) [][]interface{}
 		key = key[:0]
 		for i := 0; i < n && i < len(row); i++ {
 			v := row[i]
-			if i < len(folds) && folds[i] {
-				v = foldValue(v)
+			if i < len(folds) {
+				v = folds[i].fold(v)
 			}
 			key = append(key, v)
 		}
@@ -47,7 +47,7 @@ func distinctOnPrefix(rows [][]interface{}, n int, folds []bool) [][]interface{}
 	return out
 }
 
-func (c *Catalog) applyDistinctFolding(rows [][]interface{}, folds []bool) [][]interface{} {
+func (c *Catalog) applyDistinctFolding(rows [][]interface{}, folds []foldKind) [][]interface{} {
 	if len(rows) == 0 {
 		return rows
 	}
@@ -61,8 +61,8 @@ func (c *Catalog) applyDistinctFolding(rows [][]interface{}, folds []bool) [][]i
 		if len(folds) > 0 {
 			keyRow = append(keyRow[:0], row...)
 			for i, f := range folds {
-				if f && i < len(keyRow) {
-					keyRow[i] = foldValue(keyRow[i])
+				if i < len(keyRow) {
+					keyRow[i] = f.fold(keyRow[i])
 				}
 			}
 			keyed = keyRow
@@ -659,9 +659,11 @@ func (c *Catalog) computeAggregatesForExpr(expr query.Expression, groupRows [][]
 		if firstAggErr != nil {
 			return nil, firstAggErr
 		}
-		if fn := toUpperFast(fc.Name); (fn == "MIN" || fn == "MAX") && c.argFolds(fc, exprColumns) {
-			aggResults[fc] = minMaxFolded(fn, values)
-			continue
+		if fn := toUpperFast(fc.Name); fn == "MIN" || fn == "MAX" {
+			if k := c.argFolds(fc, exprColumns); k.on() {
+				aggResults[fc] = minMaxFolded(fn, values, k)
+				continue
+			}
 		}
 		aggResults[fc] = reduceBasicAggregateWithSeparator(toUpperFast(fc.Name), values, len(aggregateRows), isCountStar, fc.Distinct, c.groupConcatSeparatorForRows(fc, aggregateRows, exprColumns, args))
 	}
@@ -963,17 +965,19 @@ func (c *Catalog) collectAggregateInput(ci selectColInfo, row []interface{}, col
 				if i > 0 {
 					sb.WriteString("\x00")
 				}
-				if ci.isDistinct && c.exprFolds(a, columns) {
-					v = foldValue(v)
+				if ci.isDistinct {
+					v = c.exprFolds(a, columns).fold(v)
 				}
 				sb.WriteString(typeTaggedKey(v))
 			}
 			return sb.String(), true
 		}
 		// COUNT(DISTINCT x) counts case variants of a case-insensitive x once.
-		if ci.isDistinct && len(ci.aggregateArgs) == 1 && c.exprFolds(ci.aggregateArgs[0], columns) {
-			v, ok := fallback()
-			return foldValue(v), ok
+		if ci.isDistinct && len(ci.aggregateArgs) == 1 {
+			if k := c.exprFolds(ci.aggregateArgs[0], columns); k.on() {
+				v, ok := fallback()
+				return k.fold(v), ok
+			}
 		}
 	case "GROUP_CONCAT":
 		// A JSON extraction is concatenated as its JSON text ("v").
@@ -1070,9 +1074,11 @@ func (c *Catalog) groupConcatOrderedRows(orderBy []*query.OrderByExpr, rows [][]
 	}
 	ordered := append([][]interface{}(nil), rows...)
 	// A case-insensitive ORDER BY item sorts folded, as in MySQL.
-	folds := make([]bool, len(orderBy))
+	folds := make([]foldKind, len(orderBy))
 	for k, ob := range orderBy {
-		folds[k] = ob != nil && c.foldingCollations.Load() && c.exprFolds(ob.Expr, columns)
+		if ob != nil && c.foldingCollations.Load() {
+			folds[k] = c.exprFolds(ob.Expr, columns)
+		}
 	}
 	sort.SliceStable(ordered, func(i, j int) bool {
 		for k, ob := range orderBy {
@@ -1084,9 +1090,7 @@ func (c *Catalog) groupConcatOrderedRows(orderBy []*query.OrderByExpr, rows [][]
 			if leftErr != nil || rightErr != nil {
 				continue
 			}
-			if folds[k] {
-				left, right = foldValue(left), foldValue(right)
-			}
+			left, right = folds[k].fold(left), folds[k].fold(right)
 			cmp := compareOrderByValues(left, right, ob)
 			if cmp == 0 {
 				continue
@@ -1253,8 +1257,9 @@ func (c *Catalog) applyGroupByOrderBy(rows [][]interface{}, selectCols []selectC
 			vj := sorted[j][idx]
 			if e := selectCols[idx].enum; idx < len(selectCols) && e != nil && vi != nil && vj != nil {
 				vi, vj = enumOrdinal(e, vi), enumOrdinal(e, vj)
-			} else if idx < len(selectCols) && selectCols[idx].folds {
-				vi, vj = foldValue(vi), foldValue(vj) // a case-insensitive column (markOrderByFolds)
+			} else if idx < len(selectCols) && selectCols[idx].folds.on() {
+				f := selectCols[idx].folds
+				vi, vj = f.fold(vi), f.fold(vj) // a case-insensitive column (markOrderByFolds)
 			}
 
 			if cmp := compareOrderByValues(vi, vj, ob); cmp != 0 {
@@ -1293,8 +1298,8 @@ func (c *Catalog) markGroupOrderByFolds(stmt *query.SelectStmt, selectCols []sel
 		if idx < len(exprs) {
 			expr = exprs[idx]
 		}
-		if _, folds := ctx.operandCollation(expr); folds {
-			selectCols[idx].folds = true
+		if _, folds := ctx.operandCollation(expr); folds.on() {
+			selectCols[idx].folds = folds
 		}
 	}
 }
@@ -2208,16 +2213,16 @@ func replaceAggregatesInExpr(expr query.Expression, aggResults map[*query.Functi
 // return the value found, as MySQL does: MAX(name) over 'apple' and
 // 'Banana' is 'Banana', where a byte-wise comparison gave 'apple'.
 
-// minMaxCompare is compareValues, on folded values when fold is set.
-func minMaxCompare(fold bool, a, b interface{}) int {
-	if fold {
-		return compareValues(foldValue(a), foldValue(b))
+// minMaxCompare is compareValues, on values folded by fold.
+func minMaxCompare(fold foldKind, a, b interface{}) int {
+	if fold.on() {
+		return compareValues(fold.fold(a), fold.fold(b))
 	}
 	return compareValues(a, b)
 }
 
-// minMaxFolded reduces values to their MIN or MAX under folding.
-func minMaxFolded(fn string, values []interface{}) interface{} {
+// minMaxFolded reduces values to their MIN or MAX under fold.
+func minMaxFolded(fn string, values []interface{}, fold foldKind) interface{} {
 	var best interface{}
 	for _, v := range values {
 		if v == nil {
@@ -2225,7 +2230,7 @@ func minMaxFolded(fn string, values []interface{}) interface{} {
 		}
 		cmp := 0
 		if best != nil {
-			cmp = minMaxCompare(true, v, best)
+			cmp = minMaxCompare(fold, v, best)
 		}
 		if best == nil || (fn == "MIN" && cmp < 0) || (fn == "MAX" && cmp > 0) {
 			best = v
@@ -2234,11 +2239,10 @@ func minMaxFolded(fn string, values []interface{}) interface{} {
 	return best
 }
 
-// argFolds reports whether fc's first argument compares case-insensitively
-// over columns.
-func (c *Catalog) argFolds(fc *query.FunctionCall, columns []ColumnDef) bool {
+// argFolds is the fold fc's first argument compares under over columns.
+func (c *Catalog) argFolds(fc *query.FunctionCall, columns []ColumnDef) foldKind {
 	if fc == nil || len(fc.Args) == 0 || !c.foldingCollations.Load() {
-		return false
+		return foldNone
 	}
 	_, folds := (&EvalContext{Catalog: c, Columns: columns}).operandCollation(fc.Args[0])
 	return folds

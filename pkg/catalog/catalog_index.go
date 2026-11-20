@@ -72,6 +72,7 @@ func (c *Catalog) CreateIndex(stmt *query.CreateIndexStmt) (err error) {
 		Status:      IndexBuilding,
 		Temporary:   table.Temporary,
 		Folded:      indexFolds(table, stmt.Columns),
+		FoldVersion: foldVersionFor(indexFolds(table, stmt.Columns)),
 		NullEntries: !stmt.Unique && len(stmt.Columns) > 1,
 		Hidden:      stmt.Hidden,
 		Implicit:    stmt.Implicit,
@@ -1291,21 +1292,26 @@ func (c *Catalog) rebuiltIndexEntriesLocked(table *TableDef, idxDef *IndexDef, t
 		}
 	}
 	want := indexFolds(table, idxDef.Columns)
-	if want == idxDef.Folded {
+	if want == idxDef.Folded && (!want || idxDef.FoldVersion == CurrentFoldVersion) {
 		return expectedIndexEntries(table, idxDef, trees)
 	}
-	was := idxDef.Folded
-	idxDef.Folded = want
+	was, wasVersion := idxDef.Folded, idxDef.FoldVersion
+	idxDef.Folded, idxDef.FoldVersion = want, 0
+	if want {
+		idxDef.FoldVersion = CurrentFoldVersion
+	}
 	entries, err := expectedIndexEntries(table, idxDef, trees)
-	if err == nil && idxDef.Unique && hasDuplicateIndexKeys(entries) {
-		idxDef.Folded = was
-		return expectedIndexEntries(table, idxDef, trees)
+	if err == nil && want && idxDef.Unique && hasDuplicateIndexKeys(entries) {
+		// Values that collide once folded: the index keeps binary keys
+		// and is not used for lookups on the folding column.
+		idxDef.Folded, idxDef.FoldVersion = false, 0
+		entries, err = expectedIndexEntries(table, idxDef, trees)
 	}
-	if err == nil {
+	if err == nil && (idxDef.Folded != was || idxDef.FoldVersion != wasVersion) {
 		err = c.storeIndexDef(idxDef)
 	}
 	if err != nil {
-		idxDef.Folded = was
+		idxDef.Folded, idxDef.FoldVersion = was, wasVersion
 	}
 	return entries, err
 }
@@ -1383,15 +1389,17 @@ func expectedIndexEntries(table *TableDef, idxDef *IndexDef, trees []btree.TreeS
 // bug that pointed new index entries at the tombstoned old key.
 // IndexesWithoutNullEntries lists the tables with a non-unique composite
 // index built before composite indexes held rows with NULL values
-// (IndexDef.NullEntries); REINDEX of such a table lets prefix lookups use
-// its indexes.
+// (IndexDef.NullEntries), or a folded index built with older folding rules
+// (IndexDef.FoldVersion); REINDEX of such a table lets lookups use its
+// indexes.
 func (c *Catalog) IndexesWithoutNullEntries() []string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	seen := map[string]bool{}
 	var tables []string
 	for _, idx := range c.indexes {
-		if idx.Unique || len(idx.Columns) < 2 || idx.NullEntries || seen[idx.TableName] {
+		oldFold := idx.Folded && idx.FoldVersion < CurrentFoldVersion
+		if (idx.Unique || len(idx.Columns) < 2 || idx.NullEntries) && !oldFold || seen[idx.TableName] {
 			continue
 		}
 		if t := c.tables[idx.TableName]; t == nil || t.Temporary {

@@ -1386,8 +1386,8 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		left, right = temporalComparands(tc, e.Left, e.Right, left, right)
 	}
 	if isCollatedComparison(e.Operator) {
-		if ce, ok := ev.(CollationEvaluator); ok && ce.ComparisonFolds(e.Left, e.Right) {
-			left, right = ce.FoldForComparison(left), ce.FoldForComparison(right)
+		if f := comparisonFold(ev, e.Left, e.Right); f != nil {
+			left, right = f.Fold(left), f.Fold(right)
 		}
 	}
 	if v, ok, err := approximateArithmetic(ev, e, left, right); ok {
@@ -1626,8 +1626,8 @@ func numericEnumOperands(ee EnumEvaluator, op TokenType, le, re Expression, left
 
 // CollationEvaluator is implemented by evaluators whose columns can have a
 // case-insensitive collation. A comparison (=, <, IN, BETWEEN, LIKE, ...)
-// of operands that ComparisonFolds reports compares the values
-// FoldForComparison returns instead of the values themselves.
+// of operands for which ComparisonFold returns a Folder compares the
+// values it folds instead of the values themselves.
 // InListEvaluator is implemented by evaluators that can answer `x IN
 // (list)` for a list of constants without comparing x with every item:
 // an ORM's IN list of thousands of values was evaluated and compared item
@@ -1642,8 +1642,26 @@ type InListEvaluator interface {
 const MinInListSetItems = 32
 
 type CollationEvaluator interface {
-	ComparisonFolds(a, b Expression) bool
-	FoldForComparison(v interface{}) interface{}
+	// ComparisonFold is the fold of the collation a comparison of a and
+	// b uses, nil when it compares byte-wise.
+	ComparisonFold(a, b Expression) Folder
+}
+
+// Folder folds values as a case-insensitive collation compares them:
+// Fold for comparisons and sorting, FoldLike for LIKE (one folded
+// character per character, so '_' keeps matching one).
+type Folder interface {
+	Fold(v interface{}) interface{}
+	FoldLike(v interface{}) interface{}
+}
+
+// comparisonFold is ev's CollationEvaluator fold of a and b, nil without
+// one.
+func comparisonFold(ev Evaluator, a, b Expression) Folder {
+	if ce, ok := ev.(CollationEvaluator); ok {
+		return ce.ComparisonFold(a, b)
+	}
+	return nil
 }
 
 func isCollatedComparison(op TokenType) bool {
@@ -2034,8 +2052,7 @@ func foldedExtreme(name string, exprs []Expression, args []interface{}, ev Evalu
 	if (upper != "GREATEST" && upper != "LEAST") || len(args) < 2 || len(exprs) != len(args) {
 		return nil, false
 	}
-	ce, ok := ev.(CollationEvaluator)
-	if !ok {
+	if _, ok := ev.(CollationEvaluator); !ok {
 		return nil, false
 	}
 	for _, a := range args {
@@ -2043,16 +2060,16 @@ func foldedExtreme(name string, exprs []Expression, args []interface{}, ev Evalu
 			return nil, false
 		}
 	}
-	folds := false
-	for i := 1; i < len(exprs) && !folds; i++ {
-		folds = ce.ComparisonFolds(exprs[0], exprs[i])
+	var f Folder
+	for i := 1; i < len(exprs) && f == nil; i++ {
+		f = comparisonFold(ev, exprs[0], exprs[i])
 	}
-	if !folds {
+	if f == nil {
 		return nil, false
 	}
-	best, bestKey := args[0], fmt.Sprint(ce.FoldForComparison(args[0]))
+	best, bestKey := args[0], fmt.Sprint(f.Fold(args[0]))
 	for _, a := range args[1:] {
-		key := fmt.Sprint(ce.FoldForComparison(a))
+		key := fmt.Sprint(f.Fold(a))
 		if (upper == "GREATEST" && key > bestKey) || (upper == "LEAST" && key < bestKey) {
 			best, bestKey = a, key
 		}
@@ -2085,8 +2102,7 @@ func caseInsensitiveRegexp(name string, exprs []Expression, args []interface{}, 
 	if !isString {
 		return
 	}
-	ce, ok := ev.(CollationEvaluator)
-	if !ok || !ce.ComparisonFolds(exprs[0], exprs[1]) {
+	if comparisonFold(ev, exprs[0], exprs[1]) == nil {
 		return
 	}
 	args[1] = "(?i)" + pattern
@@ -2107,7 +2123,7 @@ func textArgument(v interface{}) (string, bool) {
 // compare strings under their arguments' collation in MySQL (INSTR,
 // LOCATE, POSITION, FIELD, STRCMP, FIND_IN_SET) when the first argument
 // and another compare case-insensitively, as `=` decides it
-// (CollationEvaluator.ComparisonFolds): INSTR(name, 'g') on a _ci column
+// (CollationEvaluator.ComparisonFold): INSTR(name, 'g') on a _ci column
 // found no 'G'. REPLACE stays case-sensitive, as in MySQL.
 func foldCollatedArguments(name string, exprs []Expression, args []interface{}, ev Evaluator) {
 	switch strings.ToUpper(name) {
@@ -2115,19 +2131,18 @@ func foldCollatedArguments(name string, exprs []Expression, args []interface{}, 
 	default:
 		return
 	}
-	ce, ok := ev.(CollationEvaluator)
-	if !ok || len(exprs) < 2 || len(exprs) != len(args) {
+	if len(exprs) < 2 || len(exprs) != len(args) {
 		return
 	}
-	folds := false
-	for i := 1; i < len(exprs) && !folds; i++ {
-		folds = ce.ComparisonFolds(exprs[0], exprs[i])
+	var f Folder
+	for i := 1; i < len(exprs) && f == nil; i++ {
+		f = comparisonFold(ev, exprs[0], exprs[i])
 	}
-	if !folds {
+	if f == nil {
 		return
 	}
 	for i := range args {
-		args[i] = ce.FoldForComparison(args[i])
+		args[i] = f.Fold(args[i])
 	}
 }
 
@@ -2154,8 +2169,11 @@ func foldedLocate(name string, exprs []Expression, args []interface{}, ev Evalua
 	default:
 		return nil, false
 	}
-	ce, ok := ev.(CollationEvaluator)
-	if !ok || len(exprs) != len(args) || !ce.ComparisonFolds(exprs[0], exprs[1]) {
+	if len(exprs) != len(args) {
+		return nil, false
+	}
+	f := comparisonFold(ev, exprs[0], exprs[1])
+	if f == nil {
 		return nil, false
 	}
 	text := func(v interface{}) (string, bool) {
@@ -2186,7 +2204,7 @@ func foldedLocate(name string, exprs []Expression, args []interface{}, ev Evalua
 			return int64(0), true
 		}
 	}
-	want := fmt.Sprint(ce.FoldForComparison(needle))
+	want := fmt.Sprint(f.Fold(needle))
 	pos := int64(0)
 	for off := range hay {
 		pos++
@@ -2196,7 +2214,7 @@ func foldedLocate(name string, exprs []Expression, args []interface{}, ev Evalua
 		if off+len(needle) > len(hay) {
 			break
 		}
-		if fmt.Sprint(ce.FoldForComparison(hay[off:off+len(needle)])) == want {
+		if fmt.Sprint(f.Fold(hay[off:off+len(needle)])) == want {
 			return pos, true
 		}
 	}
@@ -2345,12 +2363,12 @@ type InExpr struct {
 }
 
 // FoldingInSubqueryEvaluator evaluates `x IN (SELECT ...)` under a
-// case-insensitive collation: InSubqueryFolds reports whether x or the
-// subquery's column folds, and EvalInSubqueryFolded then compares folded
-// values.
+// case-insensitive collation: InSubqueryFold is the fold of x's or the
+// subquery's column collation (nil: byte-wise), and EvalInSubqueryFolded
+// then compares values folded by it.
 type FoldingInSubqueryEvaluator interface {
-	InSubqueryFolds(left Expression, q *SelectStmt) bool
-	EvalInSubqueryFolded(val interface{}, q *SelectStmt, not bool) (interface{}, error)
+	InSubqueryFold(left Expression, q *SelectStmt) Folder
+	EvalInSubqueryFolded(val interface{}, q *SelectStmt, not bool, f Folder) (interface{}, error)
 }
 
 // QuantifiedEvaluator evaluates expr op ANY|ALL (subquery).
@@ -2421,8 +2439,10 @@ func (e *InExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		return qe.EvalQuantifiedSubquery(val, e.Subquery, e.Compare, e.All)
 	}
 	if e.Subquery != nil {
-		if fe, ok := ev.(FoldingInSubqueryEvaluator); ok && fe.InSubqueryFolds(e.Expr, e.Subquery) {
-			return fe.EvalInSubqueryFolded(val, e.Subquery, e.Not)
+		if fe, ok := ev.(FoldingInSubqueryEvaluator); ok {
+			if f := fe.InSubqueryFold(e.Expr, e.Subquery); f != nil {
+				return fe.EvalInSubqueryFolded(val, e.Subquery, e.Not, f)
+			}
 		}
 		return ev.EvalInSubquery(val, e.Subquery, e.Not)
 	}
@@ -2442,8 +2462,8 @@ func (e *InExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		}
 	}
 	list := make([]interface{}, len(e.List))
-	ce, collated := ev.(CollationEvaluator)
-	fold := false
+	_, collated := ev.(CollationEvaluator)
+	var fold Folder
 	for i, item := range e.List {
 		v, err := item.Evaluate(ev)
 		if err != nil {
@@ -2453,8 +2473,8 @@ func (e *InExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		if h, ok := IsHexLiteral(item); ok && isNumericValue(val) {
 			list[i] = h.HexNumber() // a hex literal compared with a number is its number
 		}
-		if collated && !fold {
-			fold = ce.ComparisonFolds(e.Expr, item)
+		if collated && fold == nil {
+			fold = comparisonFold(ev, e.Expr, item)
 		}
 	}
 	if tc, ok := ev.(TemporalComparisonEvaluator); ok && val != nil && isColumnRef(e.Expr) {
@@ -2476,14 +2496,14 @@ func (e *InExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		// as its position and with each string as its text, as MySQL
 		// compares every pair (cat IN (?, ?) with 'a' and 2 matched only
 		// 'a').
-		if res, ok := enumMixedIn(ev, e, enumVal, list, fold, ce); ok {
+		if res, ok := enumMixedIn(ev, e, enumVal, list, fold); ok {
 			return res, nil
 		}
 	}
-	if fold {
-		val = ce.FoldForComparison(val)
+	if fold != nil {
+		val = fold.Fold(val)
 		for i := range list {
-			list[i] = ce.FoldForComparison(list[i])
+			list[i] = fold.Fold(list[i])
 		}
 	}
 	return ev.EvalIn(val, list, e.Not)
@@ -2492,7 +2512,7 @@ func (e *InExpr) Evaluate(ev Evaluator) (interface{}, error) {
 // enumMixedIn evaluates e (an ENUM column IN a list holding numbers) by
 // comparing the ENUM's position with the numbers and its text with the
 // other values; ok is false when no list value is a number.
-func enumMixedIn(ev Evaluator, e *InExpr, text interface{}, list []interface{}, fold bool, ce CollationEvaluator) (interface{}, bool) {
+func enumMixedIn(ev Evaluator, e *InExpr, text interface{}, list []interface{}, fold Folder) (interface{}, bool) {
 	ee := ev.(EnumEvaluator)
 	var nums, others []interface{}
 	for _, v := range list {
@@ -2510,11 +2530,11 @@ func enumMixedIn(ev Evaluator, e *InExpr, text interface{}, list []interface{}, 
 		if len(items) == 0 {
 			return false, true
 		}
-		if fold {
-			v = ce.FoldForComparison(v)
+		if fold != nil {
+			v = fold.Fold(v)
 			items = append([]interface{}(nil), items...)
 			for i := range items {
-				items[i] = ce.FoldForComparison(items[i])
+				items[i] = fold.Fold(items[i])
 			}
 		}
 		r, err := ev.EvalIn(v, items, false)
@@ -2592,8 +2612,12 @@ func (e *BetweenExpr) Evaluate(ev Evaluator) (interface{}, error) {
 			upper = castTemporalText(cast, upper, kind, fsp)
 		}
 	}
-	if ce, ok := ev.(CollationEvaluator); ok && (ce.ComparisonFolds(e.Expr, e.Lower) || ce.ComparisonFolds(e.Expr, e.Upper)) {
-		val, lower, upper = ce.FoldForComparison(val), ce.FoldForComparison(lower), ce.FoldForComparison(upper)
+	f := comparisonFold(ev, e.Expr, e.Lower)
+	if f == nil {
+		f = comparisonFold(ev, e.Expr, e.Upper)
+	}
+	if f != nil {
+		val, lower, upper = f.Fold(val), f.Fold(lower), f.Fold(upper)
 	}
 	return ev.EvalBetween(val, lower, upper, e.Not)
 }
@@ -2677,8 +2701,8 @@ func (e *LikeExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	}
 	// A DECIMAL matches as its text with the scale (amt LIKE '%.50').
 	val = DecimalText(e.Expr, val, ev)
-	if ce, ok := ev.(CollationEvaluator); ok && ce.ComparisonFolds(e.Expr, e.Pattern) {
-		val, pattern = ce.FoldForComparison(val), ce.FoldForComparison(pattern)
+	if f := comparisonFold(ev, e.Expr, e.Pattern); f != nil {
+		val, pattern = f.FoldLike(val), f.FoldLike(pattern)
 	}
 	return ev.EvalLike(val, pattern, escape, e.Not)
 }

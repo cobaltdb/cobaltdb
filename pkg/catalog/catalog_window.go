@@ -1258,7 +1258,10 @@ func (c *Catalog) evalWindowAggFrame(rows [][]interface{}, colIdx int, entries [
 	// the query is canceled; the engine discards the partial result.
 	cc := c.newCancelCheck()
 	frame := newWindowFrameResolver(we, entries)
-	argFold := len(we.Args) > 0 && !isStar && c.windowExprFolds(we.Args[0], selectCols, table)
+	argFold := foldNone
+	if len(we.Args) > 0 && !isStar {
+		argFold = c.windowExprFolds(we.Args[0], selectCols, table)
+	}
 	if we.Frame != nil && we.Frame.Start != nil && we.Frame.Start.Type == "UNBOUNDED_PRECEDING" {
 		c.evalWindowAggPrefixFrame(rows, colIdx, entries, we, frame, vals, filtered, isStar, argFold, cc)
 		return true
@@ -1341,7 +1344,7 @@ func (c *Catalog) evalWindowAggFrame(rows [][]interface{}, colIdx int, entries [
 // so results are identical; a frame end that moves backward (not seen
 // with sorted keys, kept for safety) restarts the accumulator.
 func (c *Catalog) evalWindowAggPrefixFrame(rows [][]interface{}, colIdx int, entries []windowPartEntry, we *query.WindowExpr,
-	frame *windowFrameResolver, vals []interface{}, filtered []bool, isStar, argFold bool, cc *cancelCheck) {
+	frame *windowFrameResolver, vals []interface{}, filtered []bool, isStar bool, argFold foldKind, cc *cancelCheck) {
 	var (
 		cnt    int64 // COUNT
 		acc    sumAccumulator
@@ -1444,9 +1447,9 @@ func shiftUnixSeconds(sec float64, n int, unit string) float64 {
 // MIN/MAX argument compares case-insensitively. With the table's columns
 // it asks operandCollation; join and grouped paths (no table) go by the
 // matching result column's folds flag.
-func (c *Catalog) windowExprFolds(expr query.Expression, selectCols []selectColInfo, table *TableDef) bool {
+func (c *Catalog) windowExprFolds(expr query.Expression, selectCols []selectColInfo, table *TableDef) foldKind {
 	if expr == nil || !c.foldingCollations.Load() {
-		return false
+		return foldNone
 	}
 	if table != nil {
 		return c.exprFolds(expr, table.Columns)
@@ -1458,33 +1461,33 @@ func (c *Catalog) windowExprFolds(expr query.Expression, selectCols []selectColI
 	case *query.QualifiedIdentifier:
 		name, tbl = e.Column, e.Table
 	default:
-		return false
+		return foldNone
 	}
 	for _, ci := range selectCols {
 		if strings.EqualFold(ci.name, name) && (tbl == "" || ci.tableName == "" || strings.EqualFold(ci.tableName, tbl)) {
 			return ci.folds
 		}
 	}
-	return false
+	return foldNone
 }
 
 // windowExprsFold is windowExprFolds of each expression, nil when none
 // folds.
-func (c *Catalog) windowExprsFold(exprs []query.Expression, selectCols []selectColInfo, table *TableDef) []bool {
-	var out []bool
+func (c *Catalog) windowExprsFold(exprs []query.Expression, selectCols []selectColInfo, table *TableDef) []foldKind {
+	var out []foldKind
 	for i, e := range exprs {
-		if c.windowExprFolds(e, selectCols, table) {
+		if k := c.windowExprFolds(e, selectCols, table); k.on() {
 			if out == nil {
-				out = make([]bool, len(exprs))
+				out = make([]foldKind, len(exprs))
 			}
-			out[i] = true
+			out[i] = k
 		}
 	}
 	return out
 }
 
 // windowOrderFolds is windowExprsFold of a window's ORDER BY items.
-func (c *Catalog) windowOrderFolds(we *query.WindowExpr, selectCols []selectColInfo, table *TableDef) []bool {
+func (c *Catalog) windowOrderFolds(we *query.WindowExpr, selectCols []selectColInfo, table *TableDef) []foldKind {
 	exprs := make([]query.Expression, len(we.OrderBy))
 	for i, ob := range we.OrderBy {
 		exprs[i] = ob.Expr
@@ -1493,9 +1496,9 @@ func (c *Catalog) windowOrderFolds(we *query.WindowExpr, selectCols []selectColI
 }
 
 // foldAt is v folded when folds[i] is set (folds may be nil).
-func foldAt(folds []bool, i int, v interface{}) interface{} {
-	if i < len(folds) && folds[i] && v != nil {
-		return foldValue(v)
+func foldAt(folds []foldKind, i int, v interface{}) interface{} {
+	if i < len(folds) && v != nil {
+		return folds[i].fold(v)
 	}
 	return v
 }

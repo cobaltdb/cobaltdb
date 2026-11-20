@@ -1790,7 +1790,7 @@ func normalizeRowKey(row []interface{}) string {
 // value, so UNION ... ORDER BY put NULLs first in ascending order. An ORDER BY
 // term that names no result column, or a position outside the result, is an
 // error instead of being skipped.
-func (db *DB) applyUnionOrderBy(rows [][]interface{}, columns []string, orderBy []*query.OrderByExpr, folds []bool) error {
+func (db *DB) applyUnionOrderBy(rows [][]interface{}, columns []string, orderBy []*query.OrderByExpr, folds catalog.RowFolds) error {
 	idx := make([]int, len(orderBy))
 	for n, ob := range orderBy {
 		colIdx := -1

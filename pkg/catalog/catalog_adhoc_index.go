@@ -39,7 +39,7 @@ var adhocIndexesOff bool
 
 type adhocIndex struct {
 	colIdx int
-	fold   bool
+	fold   foldKind
 	keys   map[string][]string // inValueKeys of the value -> row keys
 	synced int                 // the transaction's pendingWrites[:synced] are indexed
 	// The transaction the index was built in (nil: a read-only call), its
@@ -152,9 +152,7 @@ func (c *Catalog) adhocIndexKeys(tableName string, where query.Expression, args 
 	if val == nil {
 		return []string{}, true // col = NULL matches nothing
 	}
-	if idx.fold {
-		val = foldValue(val)
-	}
+	val = idx.fold.fold(val)
 	var keys []string
 	for _, k := range inValueKeys(val) {
 		keys = append(keys, idx.keys[k]...)
@@ -200,7 +198,7 @@ func (c *Catalog) buildAdhocIndex(table *TableDef, tree interface {
 }, colIdx int, ts *catalogTxnState) (*adhocIndex, error) {
 	idx := &adhocIndex{
 		colIdx: colIdx,
-		fold:   columnFolds(&table.Columns[colIdx]),
+		fold:   columnFoldKind(&table.Columns[colIdx]),
 		keys:   make(map[string][]string, tree.Size()),
 		ts:     ts,
 	}
@@ -253,9 +251,7 @@ func (idx *adhocIndex) add(key string, value []byte, numCols int) error {
 		return nil
 	}
 	v := row[idx.colIdx]
-	if idx.fold {
-		v = foldValue(v)
-	}
+	v = idx.fold.fold(v)
 	for _, k := range inValueKeys(v) {
 		idx.keys[k] = append(idx.keys[k], key)
 	}

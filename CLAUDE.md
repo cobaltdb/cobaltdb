@@ -968,10 +968,23 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     utf8mb4_bin; `normalizeCollation`: utf8mb3_x kept and utf8_x is
     utf8mb3_x, reported with charset utf8mb3, `collationCharset`; NOCASE and
     latin1_swedish_ci become utf8mb4_general_ci; BLOB/BINARY columns take
-    no collation, `binaryDataType`). A comparison folds
-    (lowercase, Latin accents stripped; NO PAD, 'ß' distinct, dotless 'ı'
-    folded to 'i' while MySQL's 0900_ai_ci keeps it a letter of its own
-    after 'i': one folding serves every _ci collation). Every collation
+    no collation, `binaryDataType`). A comparison folds by the
+    collation's kind (`foldKind`, `catalog_collation_fold.go`: general_ci
+    with 'ı' = 'i' and 'ß' = 's'; unicode_ci (UCA 4.0) with 'ı' after 'i',
+    'ß' = 'ss', 'ø' after 'o'; 0900_ai_ci/unicode_520_ci with 'ø' = 'o',
+    'æ' = 'ae'; turkish_ci and tr_0900_ai_ci with ç ğ ı ö ş ü letters of
+    their own and 'I' the capital of 'ı'; _as_ci case only): case and
+    accents stripped, NO PAD. A letter of its own folds to its base letter
+    plus `foldMarker` (U+10FFFF), so it sorts after the base letter's words;
+    LIKE folds one rune per character (`foldLikeString`, `Folder.FoldLike`).
+    Fold decisions carry the kind, not a bool (`selectColInfo.folds`,
+    `RowFolds`, `query.CollationEvaluator.ComparisonFold` returning a
+    `query.Folder`); a new folding site must take the kind of the operand's
+    collation. Folded index keys record their rules
+    (`IndexDef.FoldVersion`, `CurrentFoldVersion`); older ones are rebuilt
+    on open (`IndexesWithoutNullEntries`). MAX of an indexed folding column
+    without WHERE returns the last of equal values, as MySQL reads the
+    index's end (`columnLeadsIndex`). Every collation
     orders punctuation by the folded bytes: MySQL's general_ci weighs
     uppercase letters (so '_' sorts after letters) and its UCA collations
     (0900_ai_ci, unicode_ci) put punctuation before digits before letters;

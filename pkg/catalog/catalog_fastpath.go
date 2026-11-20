@@ -332,6 +332,17 @@ func (cat *Catalog) trySimpleAggregateFastPath(stmt *query.SelectStmt, args []in
 		sacc   sumAccumulator // int64-exact SUM accumulation (matches the GROUP BY path)
 	}
 	states := make([]aggState, len(specs))
+	// MAX of a case-insensitive column with an index and no WHERE reads
+	// the index's last entry in MySQL, so of values that compare equal it
+	// returns the last in key order ('B' over 'b'); a scan keeps the first.
+	maxLastTie := make([]bool, len(specs))
+	if stmt.Where == nil {
+		for i, spec := range specs {
+			if spec.funcName == "MAX" && spec.colIdx >= 0 && spec.colIdx < len(table.Columns) && columnFolds(&table.Columns[spec.colIdx]) {
+				maxLastTie[i] = cat.columnLeadsIndex(table, table.Columns[spec.colIdx].Name)
+			}
+		}
+	}
 
 	// An index or primary key range serving the WHERE gives the candidate
 	// rows (the WHERE is still applied to each); SUM(k) WHERE id BETWEEN
@@ -489,14 +500,14 @@ func (cat *Catalog) trySimpleAggregateFastPath(stmt *query.SelectStmt, args []in
 				if !states[i].hasVal {
 					states[i].genVal = val
 					states[i].hasVal = true
-				} else if minMaxCompare(columnFolds(&table.Columns[spec.colIdx]), val, states[i].genVal) < 0 {
+				} else if minMaxCompare(columnFoldKind(&table.Columns[spec.colIdx]), val, states[i].genVal) < 0 {
 					states[i].genVal = val
 				}
 			case "MAX":
 				if !states[i].hasVal {
 					states[i].genVal = val
 					states[i].hasVal = true
-				} else if minMaxCompare(columnFolds(&table.Columns[spec.colIdx]), val, states[i].genVal) > 0 {
+				} else if cmp := minMaxCompare(columnFoldKind(&table.Columns[spec.colIdx]), val, states[i].genVal); cmp > 0 || (cmp == 0 && maxLastTie[i]) {
 					states[i].genVal = val
 				}
 			}
@@ -736,3 +747,14 @@ func (it *keyListIterator) NextString() (string, []byte, error) {
 func (it *keyListIterator) Close() error { return nil }
 func (it *keyListIterator) First() bool  { it.pos = 0; it.nextKey = nil; return it.HasNext() }
 func (it *keyListIterator) Valid() bool  { return it.HasNext() }
+
+// columnLeadsIndex reports whether an index of table starts with column
+// col.
+func (c *Catalog) columnLeadsIndex(table *TableDef, col string) bool {
+	for _, idx := range c.indexes {
+		if idx != nil && strings.EqualFold(idx.TableName, table.Name) && len(idx.Columns) > 0 && strings.EqualFold(idx.Columns[0], col) {
+			return true
+		}
+	}
+	return false
+}

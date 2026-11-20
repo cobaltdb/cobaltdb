@@ -26,8 +26,8 @@ type subqueryResult struct {
 	setOnce sync.Once
 	set     *inValueSet
 
-	foldedOnce sync.Once
-	folded     *inValueSet // set of folded values, for case-insensitive IN
+	foldedMu sync.Mutex
+	folded   map[foldKind]*inValueSet // sets of folded values, for case-insensitive IN
 
 	rowIdxOnce sync.Once
 	rowIdx     *rowInIndex
@@ -51,7 +51,7 @@ type subqueryCache struct {
 // statement's arguments (args, compared by identity).
 type inListSet struct {
 	args []interface{}
-	fold bool
+	fold foldKind
 	set  *inValueSet
 }
 
@@ -204,10 +204,15 @@ func (r *subqueryResult) valueSet() *inValueSet {
 	return r.set
 }
 
-// foldedValueSet is valueSet over folded values (the caller folds the
-// value it looks up).
-func (r *subqueryResult) foldedValueSet() *inValueSet {
-	r.foldedOnce.Do(func() {
+// foldedValueSet is valueSet over values folded by fold (the caller folds
+// the value it looks up).
+func (r *subqueryResult) foldedValueSet(fold foldKind) *inValueSet {
+	r.foldedMu.Lock()
+	defer r.foldedMu.Unlock()
+	if s := r.folded[fold]; s != nil {
+		return s
+	}
+	{
 		s := &inValueSet{byKey: make(map[string][]interface{}, len(r.rows))}
 		for _, row := range r.rows {
 			if len(row) == 0 {
@@ -217,14 +222,17 @@ func (r *subqueryResult) foldedValueSet() *inValueSet {
 				s.hasNull = true
 				continue
 			}
-			v := foldValue(row[0])
+			v := fold.fold(row[0])
 			for _, k := range inValueKeys(v) {
 				s.byKey[k] = append(s.byKey[k], v)
 			}
 		}
-		r.folded = s
-	})
-	return r.folded
+		if r.folded == nil {
+			r.folded = map[foldKind]*inValueSet{}
+		}
+		r.folded[fold] = s
+		return s
+	}
 }
 
 // contains reports whether some value equals v under compareValues.
@@ -406,9 +414,7 @@ func (ctx *EvalContext) EvalInList(e *query.InExpr, val interface{}) (interface{
 	if val == nil {
 		return nil, true, nil // the list is not empty
 	}
-	if ls.fold {
-		val = ctx.FoldForComparison(val)
-	}
+	val = ls.fold.fold(val)
 	if ls.set.contains(val) {
 		return !e.Not, true, nil
 	}
@@ -421,7 +427,7 @@ func (ctx *EvalContext) EvalInList(e *query.InExpr, val interface{}) (interface{
 // buildInListSet evaluates e's items into a value set, or returns nil when
 // an item is not a constant this path serves.
 func (ctx *EvalContext) buildInListSet(e *query.InExpr) *inListSet {
-	fold := false
+	fold := foldNone
 	for _, item := range e.List {
 		switch it := item.(type) {
 		case *query.NumberLiteral, *query.NullLiteral, *query.BooleanLiteral, *query.PlaceholderExpr:
@@ -432,8 +438,8 @@ func (ctx *EvalContext) buildInListSet(e *query.InExpr) *inListSet {
 		default:
 			return nil
 		}
-		if !fold {
-			fold = ctx.ComparisonFolds(e.Expr, item)
+		if !fold.on() {
+			fold = ctx.comparisonFoldKind(e.Expr, item)
 		}
 	}
 	set := &inValueSet{byKey: make(map[string][]interface{}, len(e.List))}
@@ -446,9 +452,7 @@ func (ctx *EvalContext) buildInListSet(e *query.InExpr) *inListSet {
 			set.hasNull = true
 			continue
 		}
-		if fold {
-			v = ctx.FoldForComparison(v)
-		}
+		v = fold.fold(v)
 		for _, k := range inValueKeys(v) {
 			set.byKey[k] = append(set.byKey[k], v)
 		}

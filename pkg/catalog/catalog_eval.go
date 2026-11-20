@@ -1190,16 +1190,23 @@ func (ctx *EvalContext) EvalIn(val interface{}, list []interface{}, not bool) (i
 }
 
 func (ctx *EvalContext) EvalInSubquery(val interface{}, q *query.SelectStmt, not bool) (interface{}, error) {
-	return ctx.evalInSubquery(val, q, not, false)
+	return ctx.evalInSubquery(val, q, not, foldNone)
 }
 
-// InSubqueryFolds implements query.FoldingInSubqueryEvaluator: `x IN
+// InSubqueryFold implements query.FoldingInSubqueryEvaluator: `x IN
 // (SELECT y ...)` compares folded when x states a case-insensitive
 // collation; otherwise y's collation decides when it has one, and x's
 // when not. It used to compare byte-wise.
-func (ctx *EvalContext) InSubqueryFolds(left query.Expression, q *query.SelectStmt) bool {
+func (ctx *EvalContext) InSubqueryFold(left query.Expression, q *query.SelectStmt) query.Folder {
+	if k := ctx.inSubqueryFoldKind(left, q); k.on() {
+		return k
+	}
+	return nil
+}
+
+func (ctx *EvalContext) inSubqueryFoldKind(left query.Expression, q *query.SelectStmt) foldKind {
 	if ctx.Catalog == nil || !ctx.Catalog.foldingCollations.Load() {
-		return false
+		return foldNone
 	}
 	explicit, folds := ctx.operandCollation(left)
 	if explicit {
@@ -1211,15 +1218,16 @@ func (ctx *EvalContext) InSubqueryFolds(left query.Expression, q *query.SelectSt
 	}
 	// Two implicit collations: a declared binary one wins, as in MySQL
 	// (a _ci column IN (SELECT a utf8mb4_bin column) compares byte-wise).
-	return collationFolds(colls[0])
+	return collationFoldKind(colls[0])
 }
 
 // EvalInSubqueryFolded implements query.FoldingInSubqueryEvaluator.
-func (ctx *EvalContext) EvalInSubqueryFolded(val interface{}, q *query.SelectStmt, not bool) (interface{}, error) {
-	return ctx.evalInSubquery(val, q, not, true)
+func (ctx *EvalContext) EvalInSubqueryFolded(val interface{}, q *query.SelectStmt, not bool, f query.Folder) (interface{}, error) {
+	k, _ := f.(foldKind)
+	return ctx.evalInSubquery(val, q, not, k)
 }
 
-func (ctx *EvalContext) evalInSubquery(val interface{}, q *query.SelectStmt, not, fold bool) (interface{}, error) {
+func (ctx *EvalContext) evalInSubquery(val interface{}, q *query.SelectStmt, not bool, fold foldKind) (interface{}, error) {
 	subq := ctx.Catalog.resolveOuterRefsForSubquery(q, ctx.Row, ctx.Columns)
 	res, cached, err := ctx.Catalog.runSubqueryResult(q, subq, ctx.Args)
 	if err != nil {
@@ -1239,13 +1247,11 @@ func (ctx *EvalContext) evalInSubquery(val interface{}, q *query.SelectStmt, not
 	if val == nil {
 		return nil, nil
 	}
-	if fold {
-		val = foldValue(val)
-	}
+	val = fold.fold(val)
 	if cached && len(rows) >= minInValueSetRows {
 		set := res.valueSet()
-		if fold {
-			set = res.foldedValueSet()
+		if fold.on() {
+			set = res.foldedValueSet(fold)
 		}
 		switch {
 		case set.contains(val):
@@ -1265,9 +1271,7 @@ func (ctx *EvalContext) evalInSubquery(val interface{}, q *query.SelectStmt, not
 			continue
 		}
 		item := row[0]
-		if fold {
-			item = foldValue(item)
-		}
+		item = fold.fold(item)
 		if predicateCompare(val, item) == 0 {
 			return !not, nil
 		}

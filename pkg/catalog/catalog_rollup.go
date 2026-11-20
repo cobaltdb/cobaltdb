@@ -174,13 +174,15 @@ func (c *Catalog) rollupKeyOrder(stmt *query.SelectStmt, groups []query.Expressi
 					}
 					return enumOrdinal(values, v)
 				}
-			} else if columnFolds(col) {
-				out[i] = foldValue
+			} else if k := columnFoldKind(col); k.on() {
+				out[i] = k.fold
 			}
 			continue
 		}
-		if len(tables) == 1 && c.exprFolds(g, tables[0].def.Columns) {
-			out[i] = foldValue
+		if len(tables) == 1 {
+			if k := c.exprFolds(g, tables[0].def.Columns); k.on() {
+				out[i] = k.fold
+			}
 		}
 	}
 	return out

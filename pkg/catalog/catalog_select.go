@@ -1353,7 +1353,7 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 		if canHashJoin {
 			fold := joinColumnsFold(combinedColumns, leftColIdx, joinTableCols, rightColIdx)
 			if leftExpr != nil {
-				fold = fold || c.exprFolds(leftExpr, combinedColumns)
+				fold = fold.orFold(c.exprFolds(leftExpr, combinedColumns))
 			}
 			hashMap := make(map[string][]int)
 			for ri, joinRow := range rightRows {
@@ -1361,7 +1361,7 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 					return nil, nil
 				}
 				if rightColIdx < len(joinRow) && joinRow[rightColIdx] != nil {
-					key := hashJoinKey(joinFoldValue(fold, joinRow[rightColIdx]))
+					key := hashJoinKey(fold.fold(joinRow[rightColIdx]))
 					existing := hashMap[key]
 					hashMap[key] = append(existing, ri)
 				}
@@ -1404,7 +1404,7 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 					leftVal = leftRow[leftColIdx]
 				}
 				if leftVal != nil {
-					key := hashJoinKey(joinFoldValue(fold, leftVal))
+					key := hashJoinKey(fold.fold(leftVal))
 					if indices, ok := hashMap[key]; ok {
 						combinedLen := len(leftRow) + rightLen
 						for _, ri := range indices {
@@ -1412,7 +1412,7 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 							// equality with compareValues semantics so
 							// canonical collisions between distinct values
 							// (e.g. '0123' vs '123' as TEXT) do not join.
-							if compareValues(joinFoldValue(fold, leftVal), joinFoldValue(fold, rightRows[ri][rightColIdx])) != 0 {
+							if compareValues(fold.fold(leftVal), fold.fold(rightRows[ri][rightColIdx])) != 0 {
 								continue
 							}
 							combined := make([]interface{}, combinedLen)
@@ -1642,7 +1642,7 @@ func (c *Catalog) applyOrderBy(rows [][]interface{}, selectCols []selectColInfo,
 	// Doing this inside the sort comparator repeated the (allocating)
 	// case-insensitive name resolution O(n log n) times.
 	colIdxs := make([]int, len(orderBy))
-	folds := make([]bool, len(orderBy))
+	folds := make([]foldKind, len(orderBy))
 	enums := make([][]string, len(orderBy))
 	jsonKinds := make([]int, len(orderBy)) // JSON values sort in MySQL's JSON order
 	for obIdx, ob := range orderBy {
@@ -1701,8 +1701,8 @@ func (c *Catalog) applyOrderBy(rows [][]interface{}, selectCols []selectColInfo,
 			}
 			if enums[obIdx] != nil {
 				ai, aj = enumOrdinal(enums[obIdx], ai), enumOrdinal(enums[obIdx], aj)
-			} else if folds[obIdx] {
-				ai, aj = foldValue(ai), foldValue(aj)
+			} else if folds[obIdx].on() {
+				ai, aj = folds[obIdx].fold(ai), folds[obIdx].fold(aj)
 			}
 			cmp := compareValues(ai, aj)
 			if cmp != 0 {
@@ -2279,22 +2279,19 @@ func resolveJoinAggregateColumn(ci selectColInfo, allColumns []ColumnDef) int {
 // the same canonical string form COUNT(DISTINCT ...) uses. NULLs are dropped.
 // Used by SUM(DISTINCT)/AVG(DISTINCT) to dedup before accumulation.
 func distinctAggregateValues(values []interface{}) []interface{} {
-	return distinctAggregateValuesFold(values, false)
+	return distinctAggregateValuesFold(values, foldNone)
 }
 
 // distinctAggregateValuesFold is distinctAggregateValues comparing folded
 // values when fold is set (the first value met is kept).
-func distinctAggregateValuesFold(values []interface{}, fold bool) []interface{} {
+func distinctAggregateValuesFold(values []interface{}, fold foldKind) []interface{} {
 	seen := make(map[string]bool, len(values))
 	out := make([]interface{}, 0, len(values))
 	for _, v := range values {
 		if v == nil {
 			continue
 		}
-		k := ValueToStringKey(v)
-		if fold {
-			k = ValueToStringKey(foldValue(v))
-		}
+		k := ValueToStringKey(fold.fold(v))
 		if seen[k] {
 			continue
 		}
@@ -2670,7 +2667,7 @@ func (cat *Catalog) applyOuterQueryAggregates(stmt *query.SelectStmt, filteredRo
 
 	// Apply ORDER BY (a case-insensitive derived column sorts folded)
 	if len(stmt.OrderBy) > 0 && len(resultRows) > 1 {
-		folds := make([]bool, len(stmt.OrderBy))
+		folds := make([]foldKind, len(stmt.OrderBy))
 		for k, ob := range stmt.OrderBy {
 			folds[k] = cat.exprFolds(ob.Expr, columns)
 		}
@@ -2682,10 +2679,7 @@ func (cat *Catalog) applyOuterQueryAggregates(stmt *query.SelectStmt, filteredRo
 				if err != nil {
 					return nil, nil, err
 				}
-				if folds[k] {
-					v = foldValue(v)
-				}
-				keys[i][k] = v
+				keys[i][k] = folds[k].fold(v)
 			}
 		}
 		order := make([]int, len(resultRows))
@@ -2957,14 +2951,14 @@ func (cat *Catalog) computeViewAggregate(fn string, fc *query.FunctionCall, rows
 		if _, isStar := fc.Args[0].(*query.StarExpr); !isStar {
 			values := make([]interface{}, 0, len(aggregateRows))
 			// COUNT(DISTINCT x) counts case variants of a case-insensitive x once.
-			fold := fn == "COUNT" && cat.exprFolds(fc.Args[0], columns)
+			fold := foldNone
+			if fn == "COUNT" {
+				fold = cat.exprFolds(fc.Args[0], columns)
+			}
 			for _, row := range aggregateRows {
 				val, err := evaluateExpression(cat, row, columns, fc.Args[0], args)
 				if err == nil {
-					if fold {
-						val = foldValue(val)
-					}
-					values = append(values, val)
+					values = append(values, fold.fold(val))
 				}
 			}
 			return reduceBasicAggregateWithSeparator(fn, values, len(aggregateRows), false, true, cat.groupConcatSeparatorForRows(fc, aggregateRows, columns, args)), nil

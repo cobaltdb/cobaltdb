@@ -235,6 +235,9 @@ type IndexDef struct {
 	// (catalog_collation.go). Indexes from before collations were honored
 	// are not, until REINDEX.
 	Folded bool `json:"folded,omitempty"`
+	// FoldVersion: the folding rules a folded index's keys were built
+	// with (CurrentFoldVersion); older ones are rebuilt on open.
+	FoldVersion int `json:"fold_version,omitempty"`
 	// NullEntries: a non-unique composite index that holds rows with a
 	// NULL in an indexed column (the part is typeTaggedKey(nil)), as
 	// MySQL's do, so a prefix lookup on its leading columns finds every
@@ -298,7 +301,7 @@ type selectColInfo struct {
 	aggregateOrderBy []*query.OrderByExpr
 	aggregateFilter  query.Expression
 	isDistinct       bool              // for COUNT(DISTINCT col)
-	folds            bool              // a plain column with a case-insensitive collation (DISTINCT, ORDER BY)
+	folds            foldKind          // a plain column with a case-insensitive collation (DISTINCT, ORDER BY)
 	enum             []string          // a plain ENUM or SET column's orderValues: ORDER BY sorts by position / bit mask (catalog_enum.go)
 	isWindow         bool              // true for window functions
 	windowExpr       *query.WindowExpr // window function expression
@@ -583,7 +586,7 @@ type Catalog struct {
 	jsonColumns       atomic.Bool                     // some column is JSON (noteCollation; JSON comparisons of plain columns)
 	timeColumns       atomic.Bool                     // some column is a TIME (noteCollation; TemporalComparand)
 	invisibleColumns  atomic.Bool                     // some column is INVISIBLE (noteCollation; catalog_invisible.go)
-	literalsFold      atomic.Bool                     // the default collation folds: literal-only comparisons fold (ComparisonFolds)
+	literalsFold      atomic.Uint32                   // foldKind of the default collation: literal-only comparisons fold (ComparisonFold)
 	defaultCollation  string                          // collation of tables created without one (SetDefaultCollation)
 	databaseCollation atomic.Pointer[string]          // DatabaseCollation; read without c.mu
 	mu                sync.RWMutex

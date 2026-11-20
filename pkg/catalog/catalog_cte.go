@@ -475,7 +475,7 @@ func (c *Catalog) executeRecursiveCTE(name string, nameLower string, cteColumns 
 
 // applySetOpOrderLimit sorts rows by a set operation's ORDER BY (result
 // column names or positions) and applies its OFFSET and LIMIT.
-func applySetOpOrderLimit(rows [][]interface{}, columns []string, stmt *query.UnionStmt, args []interface{}, folds []bool) ([][]interface{}, error) {
+func applySetOpOrderLimit(rows [][]interface{}, columns []string, stmt *query.UnionStmt, args []interface{}, folds RowFolds) ([][]interface{}, error) {
 	if len(stmt.OrderBy) > 0 {
 		idx := make([]int, len(stmt.OrderBy))
 		for n, ob := range stmt.OrderBy {
