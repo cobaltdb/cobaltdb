@@ -1654,6 +1654,9 @@ func (c *Catalog) applyOrderBy(rows [][]interface{}, selectCols []selectColInfo,
 			if jsonKinds[obIdx] == 0 && selectCols[colIdxs[obIdx]].originalExpr != nil {
 				jsonKinds[obIdx] = query.JSONOperandKind(selectCols[colIdxs[obIdx]].originalExpr)
 			}
+			if jsonKinds[obIdx] == 0 {
+				jsonKinds[obIdx] = selectCols[colIdxs[obIdx]].jsonKind
+			}
 		}
 	}
 
@@ -2891,9 +2894,11 @@ func (cat *Catalog) applyOuterQueryProjection(stmt *query.SelectStmt, filteredRo
 		hiddenViewOrderByCols++
 	}
 
-	// Apply ORDER BY (a case-insensitive derived column sorts folded)
+	// Apply ORDER BY (a case-insensitive derived column sorts folded, a
+	// JSON one in JSON order)
 	if len(stmt.OrderBy) > 0 {
 		cat.markOrderByFolds(stmt, selectCols, columns)
+		cat.markOrderByJSON(stmt, selectCols, columns)
 		resultRows = cat.applyOrderBy(resultRows, selectCols, stmt.OrderBy)
 	}
 

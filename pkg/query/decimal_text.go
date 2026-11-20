@@ -40,10 +40,10 @@ func decimalScaleOf(e Expression, ev Evaluator) (int, bool) {
 		// integer literal has scale 0; at least one side must be DECIMAL.
 		ls, lok := decimalScaleOf(x.Left, ev)
 		rs, rok := decimalScaleOf(x.Right, ev)
-		if !lok && isIntegerLiteral(x.Left) && rok {
+		if !lok && integerOperand(x.Left, ev) && rok {
 			ls, lok = 0, true
 		}
-		if !rok && isIntegerLiteral(x.Right) && lok {
+		if !rok && integerOperand(x.Right, ev) && lok {
 			rs, rok = 0, true
 		}
 		if x.Operator == TokenSlash && (lok || isIntegerLiteral(x.Left)) && (rok || isIntegerLiteral(x.Right)) {
@@ -64,6 +64,14 @@ func decimalScaleOf(e Expression, ev Evaluator) (int, bool) {
 	case *UnaryExpr:
 		if x.Operator == TokenMinus {
 			return decimalScaleOf(x.Expr, ev)
+		}
+	case *CastExpr:
+		switch strings.ToUpper(x.TypeName) {
+		case "DECIMAL", "DEC", "NUMERIC", "FIXED":
+			if x.Scale > 0 {
+				return x.Scale, true
+			}
+			return 0, true
 		}
 	case *FunctionCall:
 		// MySQL keeps a DECIMAL argument's scale through these
@@ -185,6 +193,31 @@ func textOfDecimalArguments(name string, exprs []Expression, args []interface{},
 func isIntegerLiteral(e Expression) bool {
 	n, ok := e.(*NumberLiteral)
 	return ok && n.Raw != "" && !strings.ContainsAny(n.Raw, ".eExX")
+}
+
+// IntegerColumnEvaluator is implemented by evaluators that know which
+// column references hold integer columns.
+type IntegerColumnEvaluator interface {
+	ColumnIsInteger(table, column string) bool
+}
+
+// integerOperand reports an operand of integer type: an integer literal,
+// an integer column or COUNT. Next to a DECIMAL it has scale 0
+// (MySQL's p * qty of a DECIMAL(10,2) p is DECIMAL with scale 2).
+func integerOperand(e Expression, ev Evaluator) bool {
+	switch x := e.(type) {
+	case *NumberLiteral:
+		return isIntegerLiteral(x)
+	case *FunctionCall:
+		return strings.EqualFold(x.Name, "COUNT")
+	case *Identifier:
+		ie, ok := ev.(IntegerColumnEvaluator)
+		return ok && ie.ColumnIsInteger("", x.Name)
+	case *QualifiedIdentifier:
+		ie, ok := ev.(IntegerColumnEvaluator)
+		return ok && ie.ColumnIsInteger(x.Table, x.Column)
+	}
+	return false
 }
 
 // BigIntegerLiteral reports an integer literal too large for BIGINT, which

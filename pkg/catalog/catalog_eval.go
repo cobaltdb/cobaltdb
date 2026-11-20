@@ -1051,6 +1051,23 @@ func (ctx *EvalContext) JSONColumnsInUse() bool {
 	return ctx.Catalog == nil || ctx.Catalog.jsonColumns.Load()
 }
 
+// JSONColumnKind implements query.JSONColumnKindEvaluator: 1 for a JSON
+// column, 2 for a derived column of JSON extractions, else 0.
+func (ctx *EvalContext) JSONColumnKind(table, column string) int {
+	for _, col := range ctx.Columns {
+		if strings.EqualFold(col.Name, column) && (table == "" || col.sourceTbl == "" || strings.EqualFold(col.sourceTbl, table)) {
+			switch {
+			case !strings.EqualFold(col.Type, "JSON"):
+				return 0
+			case col.jsonExtracted:
+				return 2
+			}
+			return 1
+		}
+	}
+	return 0
+}
+
 func (ctx *EvalContext) IsJSONColumn(table, column string) bool {
 	for _, col := range ctx.Columns {
 		if strings.EqualFold(col.Name, column) && (table == "" || col.sourceTbl == "" || strings.EqualFold(col.sourceTbl, table)) {
@@ -1073,6 +1090,27 @@ func (ctx *EvalContext) ColumnDecimalScale(table, column string) (int, bool) {
 		}
 	}
 	return 0, false
+}
+
+// ColumnIsInteger reports an integer column (query.IntegerColumnEvaluator).
+func (ctx *EvalContext) ColumnIsInteger(table, column string) bool {
+	for _, col := range ctx.Columns {
+		if strings.EqualFold(col.Name, column) && (table == "" || col.sourceTbl == "" || strings.EqualFold(col.sourceTbl, table)) {
+			if col.SQLType == "" {
+				return strings.EqualFold(col.Type, "INTEGER")
+			}
+			t := strings.ToUpper(strings.TrimSpace(col.SQLType))
+			if i := strings.IndexAny(t, "( "); i >= 0 {
+				t = t[:i]
+			}
+			switch t {
+			case "TINYINT", "SMALLINT", "MEDIUMINT", "INT", "INTEGER", "BIGINT", "BOOL", "BOOLEAN":
+				return true
+			}
+			return false
+		}
+	}
+	return false
 }
 
 // ColumnIsApproximate reports a column declared FLOAT, DOUBLE or REAL

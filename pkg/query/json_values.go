@@ -30,6 +30,14 @@ type JSONColumnEvaluator interface {
 	IsJSONColumn(table, column string) bool
 }
 
+// JSONColumnKindEvaluator is implemented by evaluators that also know
+// which column references hold JSON extractions of a derived result: kind
+// 1 is a JSON column (its values are JSON text), 2 a column of extracted
+// values (a string is a JSON string), 0 neither.
+type JSONColumnKindEvaluator interface {
+	JSONColumnKind(table, column string) int
+}
+
 // JSONColumnsInUseEvaluator is implemented by evaluators that know whether
 // any table has a JSON column, so comparisons of plain columns look their
 // type up only then.
@@ -266,6 +274,9 @@ func decimalJSONValue(e Expression, v interface{}, ev Evaluator) interface{} {
 	}
 	if fc, ok := e.(*FunctionCall); ok && strings.EqualFold(fc.Name, "AVG") {
 		return v
+	}
+	if t, ok := jsonExactDecimal(e, ev); ok {
+		return t // a division: its exact, truncated digits
 	}
 	if t, ok := DecimalText(e, v, ev).(string); ok {
 		return JSONText(t)

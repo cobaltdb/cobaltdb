@@ -190,8 +190,9 @@ type ColumnDef struct {
 	// expression default (DEFAULT (NOW()) is shown so, not as
 	// CURRENT_TIMESTAMP).
 	DefaultIsExpr bool             `json:"default_is_expr,omitempty"`
-	generatedExpr query.Expression `json:"-"`                   // Parsed generated column expression (not persisted)
-	sourceTbl     string           `json:"-"`                   // Source table name for JOIN column disambiguation
+	generatedExpr query.Expression `json:"-"` // Parsed generated column expression (not persisted)
+	sourceTbl     string           `json:"-"` // Source table name for JOIN column disambiguation
+	jsonExtracted bool             // a derived column of JSON extractions (jsonExtractMarker)
 	Collation     string           `json:"collation,omitempty"` // Optional column collation name
 	// ExplicitCollation marks a collation the column declared (COLLATE),
 	// not one taken from its table: SHOW CREATE TABLE writes it with its
@@ -302,6 +303,7 @@ type selectColInfo struct {
 	aggregateFilter  query.Expression
 	isDistinct       bool              // for COUNT(DISTINCT col)
 	folds            foldKind          // a plain column with a case-insensitive collation (DISTINCT, ORDER BY)
+	jsonKind         int               // a column of JSON values the outer ORDER BY sorts in JSON order (markOrderByJSON)
 	enum             []string          // a plain ENUM or SET column's orderValues: ORDER BY sorts by position / bit mask (catalog_enum.go)
 	isWindow         bool              // true for window functions
 	windowExpr       *query.WindowExpr // window function expression

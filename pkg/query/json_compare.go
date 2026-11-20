@@ -238,8 +238,18 @@ func jsonColumnsInUse(ev Evaluator) bool {
 	return true
 }
 
-// jsonColumnKind is 1 when e references a JSON column, else 0.
+// jsonColumnKind is 1 when e references a JSON column, 2 when it
+// references a derived column of JSON extractions, else 0.
 func jsonColumnKind(ev Evaluator, e Expression) int {
+	if ke, ok := ev.(JSONColumnKindEvaluator); ok {
+		switch x := e.(type) {
+		case *Identifier:
+			return ke.JSONColumnKind("", x.Name)
+		case *QualifiedIdentifier:
+			return ke.JSONColumnKind(x.Table, x.Column)
+		}
+		return 0
+	}
 	je, ok := ev.(JSONColumnEvaluator)
 	if !ok {
 		return 0

@@ -21,7 +21,7 @@ func (c *Catalog) ResultCollations(stmt query.Statement) []string {
 	defer c.mu.RUnlock()
 	out := c.resultCollations(stmt)
 	for i := range out {
-		if out[i] == jsonResultMarker {
+		if isJSONMarker(out[i]) {
 			out[i] = ""
 		}
 	}
@@ -34,6 +34,15 @@ func (c *Catalog) ResultCollations(stmt query.Statement) []string {
 // type (columnsWithCollations), so JSON_ARRAYAGG(doc) over SELECT
 // JSON_OBJECT(...) doc embeds documents, not strings, as MySQL does.
 const jsonResultMarker = "\x00json"
+
+// jsonExtractMarker marks a result column of JSON extractions (j->'$.k',
+// JSON_EXTRACT): its values are the extracted ones (a Go string is a JSON
+// string, not JSON text), and the outer query compares and sorts the
+// column as JSON (`WHERE x = 'v'` over SELECT j->'$.k' x matched the
+// number 0, as a string comparison of 'v' with 0).
+const jsonExtractMarker = "\x00jsonx"
+
+func isJSONMarker(c string) bool { return c == jsonResultMarker || c == jsonExtractMarker }
 
 // resultCollations returns one collation per result column of stmt, or
 // nil when it cannot tell (callers then keep byte-wise comparison).
@@ -173,7 +182,9 @@ func (c *Catalog) selectColumnCollations(s *query.SelectStmt, depth int) []named
 		switch {
 		case query.JSONTypedSyntax(col):
 			coll = jsonResultMarker
-		case coll == jsonResultMarker && !plainColumnRef(col):
+		case query.JSONOperandKind(unaliased(col)) == 2:
+			coll = jsonExtractMarker
+		case isJSONMarker(coll) && !plainColumnRef(col):
 			coll = "" // CONCAT(j, ...) and the like are strings
 		}
 		out = append(out, namedCollation{name, coll})
@@ -272,8 +283,11 @@ func columnsWithCollations(names, collations []string) []ColumnDef {
 		cols[i] = ColumnDef{Name: n, Type: "TEXT"}
 		if i < len(collations) && len(collations) == len(names) {
 			cols[i].Collation = collations[i]
-			if collations[i] == jsonResultMarker {
+			switch collations[i] {
+			case jsonResultMarker:
 				cols[i].Type, cols[i].Collation = "JSON", ""
+			case jsonExtractMarker:
+				cols[i].Type, cols[i].Collation, cols[i].jsonExtracted = "JSON", "", true
 			}
 		}
 	}
@@ -382,4 +396,39 @@ func FoldValueForCompare(v interface{}, i int, folds RowFolds) interface{} {
 		return folds[i].foldString(s)
 	}
 	return v
+}
+
+// markOrderByJSON marks the result columns ORDER BY items sort on that
+// are plain references to a JSON column of a derived result (a JSON
+// column, or a column of extractions, jsonExtractMarker): they sort in
+// MySQL's JSON order, numbers before strings before arrays before
+// booleans, as `ORDER BY j->'$.k'` does.
+func (c *Catalog) markOrderByJSON(stmt *query.SelectStmt, selectCols []selectColInfo, columns []ColumnDef) {
+	if stmt == nil {
+		return
+	}
+	exprs := stmt.Columns
+	for _, e := range exprs {
+		if _, star := e.(*query.StarExpr); star {
+			exprs = nil
+			break
+		}
+	}
+	ctx := &EvalContext{Catalog: c, Columns: columns}
+	for obIdx, ob := range stmt.OrderBy {
+		idx := resolveOrderByColumnIndex(ob.Expr, obIdx, selectCols)
+		if idx < 0 || idx >= len(selectCols) || selectCols[idx].isAggregate || selectCols[idx].isWindow {
+			continue
+		}
+		expr := ob.Expr
+		if idx < len(exprs) {
+			expr = unaliased(exprs[idx])
+		}
+		switch x := expr.(type) {
+		case *query.Identifier:
+			selectCols[idx].jsonKind = ctx.JSONColumnKind("", x.Name)
+		case *query.QualifiedIdentifier:
+			selectCols[idx].jsonKind = ctx.JSONColumnKind(x.Table, x.Column)
+		}
+	}
 }

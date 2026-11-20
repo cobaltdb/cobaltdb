@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A column of JSON extractions in a derived table, CTE or view (`SELECT
+  j->'$.k' x ...`) compares and sorts as JSON in the outer query, as in
+  MySQL: `WHERE x = 'v'` matched rows whose value was the number 0, `x =
+  1` matched `true`, and `ORDER BY x` sorted strings last.
+- DECIMAL divisions embedded in JSON (JSON_OBJECT, JSON_ARRAY,
+  JSON_ARRAYAGG, JSON_OBJECTAGG) carry MySQL's digits: `JSON_ARRAY(1/3)`
+  is `[0.333333333]` (was `[0.3333333333333333]`), `SUM(p)/COUNT(*)` of a
+  DECIMAL(10,2) is `2.750000000`, and a DECIMAL times an integer column
+  keeps the DECIMAL's scale (`6.00`, was `6`), also in CONCAT and CAST AS
+  CHAR. `CAST(x AS DECIMAL(p,s))` has scale s there too.
 - utf8mb4_general_ci, utf8mb4_unicode_ci, utf8mb4_unicode_520_ci and
   utf8mb4_turkish_ci ignore trailing spaces in comparisons, grouping,
   DISTINCT and UNIQUE ('a' = 'a '), as MySQL's PAD SPACE collations do;

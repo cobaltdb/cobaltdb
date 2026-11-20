@@ -2098,7 +2098,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   columns, `query.JSONTypedSyntax` items) carry the `jsonResultMarker`
   collation, which `columnsWithCollations` turns into a JSON column, and
   JSON window functions and JSON scalar subqueries count as JSON-typed
-  (`jsonTypedExpr`). JSON_STORAGE_SIZE follows MySQL's binary layout
+  (`jsonTypedExpr`). A derived column of extractions (`j->'$.k'`,
+  JSON_EXTRACT) carries `jsonExtractMarker` instead: a JSON column whose
+  values are extracted ones (`ColumnDef.jsonExtracted`;
+  `query.JSONColumnKindEvaluator` reports kind 2), so the outer query
+  compares it as JSON, and ORDER BY of such columns sorts in JSON order
+  (`markOrderByJSON`, `selectColInfo.jsonKind`). JSON_STORAGE_SIZE follows MySQL's binary layout
   (`catalog_json_storage_size.go`).
   `->>` and JSON_UNQUOTE(JSON_EXTRACT()) (`FunctionCall.unquoteExtract`)
   return a number's written JSON text (`jsonExtractNumberText`); JSON
@@ -2115,7 +2120,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`query.jsonTypedExpr`: JSON-text functions, CAST AS JSON, JSON columns
   via `query.JSONColumnEvaluator`) as `query.JSONText`; other strings stay
   JSON strings, and DECIMAL-typed values keep their scale
-  (`decimalJSONValue`, through `query.DecimalText`; not AVG), and
+  (`decimalJSONValue`, through `query.DecimalText`; not AVG; a DECIMAL
+  division is evaluated again over exact decimals with MySQL's nine-digit
+  words, truncated, `jsonExactDecimal` in `json_decimal_exact.go`:
+  JSON_ARRAY(1/3) is [0.333333333]; integer columns and COUNT have scale
+  0 next to a DECIMAL, `integerOperand`, so p * qty keeps p's scale), and
   DATETIME/TIMESTAMP/TIME-typed values get six fractional digits
   (`EvalContext.TemporalJSONValue`, typed by `temporalExprBase`, which
   `TemporalNumber` shares; aggregates substituted in grouped rows are

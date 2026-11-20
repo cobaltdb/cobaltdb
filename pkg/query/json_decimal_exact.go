@@ -1,0 +1,181 @@
+package query
+
+import (
+	"math/big"
+	"strconv"
+	"strings"
+)
+
+// MySQL embeds a DECIMAL division in JSON with the digits its decimal
+// library computed, not rounded to the result's scale: JSON_ARRAY(1/3) is
+// [0.333333333] while SELECT 1/3 is 0.3333. The quotient keeps whole
+// words of nine digits (do_div_mod): with operand scales fa and fb rounded
+// up to words F1 and F2, the fraction has
+// 9*ROUND_UP(F1 + F2 + max(0, 4 - (F1-fa) - (F2-fb))) digits, truncated,
+// and arithmetic over it is exact (JSON_ARRAY(2/3*3) is [1.999999998]).
+// A float64 cannot hold 18 such digits, so expressions with a division
+// are evaluated again over exact decimals here.
+
+// jsonExactDecimal is the JSON number MySQL writes for e, a DECIMAL-typed
+// expression containing a division; ok is false for any other shape.
+func jsonExactDecimal(e Expression, ev Evaluator) (JSONText, bool) {
+	if !hasDecimalDivision(e) {
+		return "", false
+	}
+	r, scale, ok := exactDecimal(e, ev, 0)
+	if !ok {
+		return "", false
+	}
+	return JSONText(formatExactDecimal(r, scale)), true
+}
+
+// hasDecimalDivision reports whether e has a / outside function calls
+// other than ROUND/TRUNCATE.
+func hasDecimalDivision(e Expression) bool {
+	switch x := e.(type) {
+	case *BinaryExpr:
+		if x.Operator == TokenSlash {
+			return true
+		}
+		return hasDecimalDivision(x.Left) || hasDecimalDivision(x.Right)
+	case *UnaryExpr:
+		return hasDecimalDivision(x.Expr)
+	case *AliasExpr:
+		return hasDecimalDivision(x.Expr)
+	}
+	return false
+}
+
+const maxExactDecimalDepth = 64
+
+// exactDecimal evaluates e over exact decimals: its value and its scale.
+func exactDecimal(e Expression, ev Evaluator, depth int) (*big.Rat, int, bool) {
+	if depth > maxExactDecimalDepth {
+		return nil, 0, false
+	}
+	switch x := e.(type) {
+	case *AliasExpr:
+		return exactDecimal(x.Expr, ev, depth+1)
+	case *NumberLiteral:
+		if x.Source != nil {
+			// An aggregate's result substituted into its expression: the
+			// value is the literal's, the type the aggregate's.
+			if scale, ok := decimalScaleOf(x.Source, ev); ok {
+				text := x.Raw
+				if text == "" {
+					text = strconv.FormatFloat(x.Value, 'f', scale, 64)
+				}
+				r, ok := new(big.Rat).SetString(text)
+				return r, scale, ok
+			}
+			if x.Value == float64(int64(x.Value)) && (isIntegerLiteral(x) || integerOperand(x.Source, ev)) {
+				return new(big.Rat).SetInt64(int64(x.Value)), 0, true
+			}
+			return nil, 0, false
+		}
+		raw := x.Raw
+		if raw == "" || strings.ContainsAny(raw, "eExX") {
+			return nil, 0, false
+		}
+		r, ok := new(big.Rat).SetString(raw)
+		if !ok {
+			return nil, 0, false
+		}
+		scale := 0
+		if dot := strings.IndexByte(raw, '.'); dot >= 0 {
+			scale = len(raw) - dot - 1
+		}
+		return r, scale, true
+	case *UnaryExpr:
+		if x.Operator != TokenMinus {
+			return nil, 0, false
+		}
+		r, scale, ok := exactDecimal(x.Expr, ev, depth+1)
+		if !ok {
+			return nil, 0, false
+		}
+		return new(big.Rat).Neg(r), scale, true
+	case *BinaryExpr:
+		switch x.Operator {
+		case TokenPlus, TokenMinus, TokenStar, TokenSlash:
+		default:
+			return nil, 0, false
+		}
+		a, fa, ok := exactDecimal(x.Left, ev, depth+1)
+		if !ok {
+			return nil, 0, false
+		}
+		b, fb, ok := exactDecimal(x.Right, ev, depth+1)
+		if !ok {
+			return nil, 0, false
+		}
+		switch x.Operator {
+		case TokenPlus:
+			return new(big.Rat).Add(a, b), max(fa, fb), true
+		case TokenMinus:
+			return new(big.Rat).Sub(a, b), max(fa, fb), true
+		case TokenStar:
+			return new(big.Rat).Mul(a, b), fa + fb, true
+		}
+		if b.Sign() == 0 {
+			return nil, 0, false
+		}
+		f1, f2 := roundUpWords(fa)*9, roundUpWords(fb)*9
+		incr := max(0, 4-(f1-fa)-(f2-fb))
+		frac := roundUpWords(f1+f2+incr) * 9
+		return truncateRat(new(big.Rat).Quo(a, b), frac), frac, true
+	}
+	// Anything else (columns, aggregates, ROUND, ...) is its value, which
+	// must be an integer or have a DECIMAL scale the expression shows.
+	v, err := e.Evaluate(ev)
+	if err != nil {
+		return nil, 0, false
+	}
+	switch n := v.(type) {
+	case int64:
+		if scale, ok := decimalScaleOf(e, ev); ok {
+			return new(big.Rat).SetInt64(n), scale, true // CAST(1 AS DECIMAL(10,2))
+		}
+		return new(big.Rat).SetInt64(n), 0, true
+	case int:
+		return new(big.Rat).SetInt64(int64(n)), 0, true
+	case Decimal:
+		scale, ok := decimalScaleOf(e, ev)
+		if !ok {
+			return nil, 0, false
+		}
+		r, ok := new(big.Rat).SetString(string(n))
+		return r, scale, ok
+	case float64:
+		scale, ok := decimalScaleOf(e, ev)
+		if !ok {
+			if n == float64(int64(n)) && integerOperand(e, ev) {
+				return new(big.Rat).SetInt64(int64(n)), 0, true
+			}
+			return nil, 0, false
+		}
+		r, ok := new(big.Rat).SetString(strconv.FormatFloat(n, 'f', scale, 64))
+		return r, scale, ok
+	}
+	return nil, 0, false
+}
+
+func roundUpWords(digits int) int { return (digits + 8) / 9 }
+
+// truncateRat cuts r to frac fractional digits, toward zero.
+func truncateRat(r *big.Rat, frac int) *big.Rat {
+	scale := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(frac)), nil)
+	num := new(big.Int).Mul(r.Num(), scale)
+	num.Quo(num, r.Denom()) // Quo truncates toward zero
+	return new(big.Rat).SetFrac(num, scale)
+}
+
+// formatExactDecimal writes r with scale fractional digits (r already has
+// at most that many).
+func formatExactDecimal(r *big.Rat, scale int) string {
+	text := r.FloatString(scale)
+	if strings.HasPrefix(text, "-") && strings.Trim(text, "-0.") == "" {
+		text = text[1:]
+	}
+	return text
+}
