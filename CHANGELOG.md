@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- utf8mb4_general_ci, utf8mb4_unicode_ci, utf8mb4_unicode_520_ci and
+  utf8mb4_turkish_ci ignore trailing spaces in comparisons, grouping,
+  DISTINCT and UNIQUE ('a' = 'a '), as MySQL's PAD SPACE collations do;
+  LIKE and the 0900 collations still count them. A UNIQUE index of such a
+  column that holds values differing only in trailing spaces keeps
+  byte-wise keys when it is rebuilt on open.
 - Case-insensitive collations compare by their own rules, as MySQL 8.4
   does: utf8mb4_0900_ai_ci, utf8mb4_unicode_ci and utf8mb4_unicode_520_ci
   keep 'ı' a letter after 'i' ('ılık' <> 'ilik') and read 'ß' as 'ss';

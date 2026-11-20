@@ -77,3 +77,41 @@ func TestCollationKindsFoldLikeMySQL(t *testing.T) {
 		t.Error("UNIQUE under utf8mb4_0900_ai_ci accepted 'ILIK' next to 'ilik'")
 	}
 }
+
+// TestPadSpaceCollations pins MySQL's PAD SPACE collations (general_ci,
+// unicode_ci, unicode_520_ci, turkish_ci): trailing spaces do not count in
+// comparisons, grouping and UNIQUE ('a' = 'a '), while the 0900
+// collations and LIKE count them. Every collation compared NO PAD.
+func TestPadSpaceCollations(t *testing.T) {
+	db, err := engine.Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	ctx := context.Background()
+	mustExec(t, db, ctx, `CREATE TABLE pad (id INT PRIMARY KEY, g VARCHAR(10) COLLATE utf8mb4_general_ci,
+		u VARCHAR(10) COLLATE utf8mb4_unicode_ci, a VARCHAR(10) COLLATE utf8mb4_0900_ai_ci,
+		f VARCHAR(10) COLLATE utf8mb4_unicode_520_ci, KEY kg (g), KEY ka (a))`)
+	mustExec(t, db, ctx, "INSERT INTO pad VALUES (1,'a','a','a','a'),(2,'a ','a ','a ','a '),(3,'A  ','A  ','A  ','A  '),(4,'b','b','b','b'),(5,' a',' a',' a',' a')")
+	for _, c := range []struct{ q, want string }{
+		{"SELECT id FROM pad WHERE g = 'a' ORDER BY id", "1;2;3"},
+		{"SELECT id FROM pad WHERE u = 'a ' ORDER BY id", "1;2;3"},
+		{"SELECT id FROM pad WHERE a = 'a' ORDER BY id", "1"},
+		{"SELECT id FROM pad WHERE f = 'A' ORDER BY id", "1;2;3"},
+		{"SELECT id FROM pad WHERE g LIKE 'a' ORDER BY id", "1"},
+		{"SELECT id FROM pad WHERE g IN ('a', 'x') ORDER BY id", "1;2;3"},
+		{"SELECT COUNT(DISTINCT g), COUNT(DISTINCT u), COUNT(DISTINCT a), COUNT(DISTINCT f) FROM pad", "3|3|5|3"},
+		{"SELECT CONCAT('[', g, ']'), COUNT(*) FROM pad GROUP BY g ORDER BY g", "[ a]|1;[a]|3;[b]|1"},
+		{"SELECT x.id, y.id FROM pad x JOIN pad y ON x.g = y.g AND x.id < y.id ORDER BY 1, 2", "1|2;1|3;2|3"},
+		{"SELECT id FROM pad WHERE g > 'a' ORDER BY id", "4"},
+	} {
+		if got := rowsToStr(t, db, ctx, c.q); got != c.want {
+			t.Errorf("%s\n got  %s\n want %s", c.q, got, c.want)
+		}
+	}
+	mustExec(t, db, ctx, "CREATE TABLE padu (s VARCHAR(10) COLLATE utf8mb4_general_ci UNIQUE)")
+	mustExec(t, db, ctx, "INSERT INTO padu VALUES ('x')")
+	if _, err := db.Exec(ctx, "INSERT INTO padu VALUES ('X  ')"); err == nil {
+		t.Error("UNIQUE under utf8mb4_general_ci accepted 'X  ' next to 'x'")
+	}
+}

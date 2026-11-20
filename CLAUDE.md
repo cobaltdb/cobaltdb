@@ -990,11 +990,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     (0900_ai_ci, unicode_ci) put punctuation before digits before letters;
     ORDER BY of values that differ only there can come out in another order
     (changing it means a new folded key order for indexes, which range
-    scans rely on). Every collation
-    compares NO PAD (trailing spaces count: 'a' <> 'a '), as MySQL 8's
-    0900 collations do; MySQL's utf8mb4_bin and utf8mb4_general_ci are PAD
-    SPACE ('a' = 'a ', and a UNIQUE index rejects 'a ' next to 'a'), which
-    CobaltDB does not emulate when an
+    scans rely on). The PAD SPACE folding collations (general_ci,
+    unicode_ci, unicode_520_ci, turkish_ci: `foldKind.padSpace`) drop
+    trailing spaces in their fold ('a' = 'a ', one UNIQUE value), while LIKE
+    and the 0900 collations count them, as in MySQL; byte-wise comparisons
+    (utf8mb4_bin, PAD SPACE in MySQL) stay NO PAD. A comparison folds when an
     operand is a folding column or says `COLLATE x_ci`; `BINARY x` and
     `COLLATE utf8mb4_bin` force byte-wise. Both parse to the function
     `query.CollateFunction`. Folding is applied by `BinaryExpr`, `InExpr`

@@ -25,6 +25,11 @@ import (
 //     'İ' of 'i'.
 //   - foldCase (the _as_ci collations): case only.
 //
+// The collations of MySQL's older UCA versions and general_ci are PAD
+// SPACE: trailing spaces do not count ('a' = 'a '), so their folds drop
+// them (padSpace); the 0900 collations are NO PAD. LIKE compares every
+// character either way.
+//
 // A letter of its own sorting right after a base letter is folded to the
 // base letter followed by foldMarker, the largest code point: it sorts
 // after every string starting with the base letter and before the next
@@ -38,6 +43,7 @@ const (
 	foldGeneral
 	foldUnicode
 	foldUCA
+	foldUnicode520
 	foldTurkish
 	foldTurkish0900
 	foldCase
@@ -59,7 +65,9 @@ func collationFoldKind(name string) foldKind {
 		return foldTurkish
 	case strings.HasSuffix(n, "_as_ci"):
 		return foldCase
-	case strings.Contains(n, "_0900_"), strings.Contains(n, "_520_"):
+	case strings.Contains(n, "_520_"):
+		return foldUnicode520
+	case strings.Contains(n, "_0900_"):
 		return foldUCA
 	case n == "nocase", strings.Contains(n, "general"), !strings.HasPrefix(n, "utf8"):
 		return foldGeneral
@@ -122,6 +130,7 @@ func init() {
 	uca['ı'] = own('i')
 	uca['Ŧ'], uca['ŧ'] = own('t'), own('t')
 	foldTables[foldUCA] = uca
+	foldTables[foldUnicode520] = uca
 
 	turkishLetters := func(m map[rune]string) {
 		for _, r := range "çÇ" {
@@ -193,10 +202,22 @@ func init() {
 	}
 }
 
+// padSpace reports whether the collation ignores trailing spaces.
+func (k foldKind) padSpace() bool {
+	switch k {
+	case foldGeneral, foldUnicode, foldUnicode520, foldTurkish:
+		return true
+	}
+	return false
+}
+
 // foldString is s as the collation compares it.
 func (k foldKind) foldString(s string) string {
 	if k == foldNone {
 		return s
+	}
+	if k.padSpace() {
+		s = strings.TrimRight(s, " ")
 	}
 	ascii, upper := true, false
 	for i := 0; i < len(s); i++ {
@@ -294,7 +315,8 @@ func (k foldKind) orFold(o foldKind) foldKind {
 // keys are built with (IndexDef.FoldVersion). Version 1 folds per
 // collation kind (foldKind); indexes from before it folded every
 // collation alike ('ı' as 'i', 'ß' kept) and are rebuilt on open.
-const CurrentFoldVersion = 1
+// Version 2 drops trailing spaces for the PAD SPACE collations.
+const CurrentFoldVersion = 2
 
 func foldVersionFor(folded bool) int {
 	if folded {
