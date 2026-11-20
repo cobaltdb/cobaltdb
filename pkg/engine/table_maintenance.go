@@ -36,6 +36,16 @@ func (db *DB) executeTableMaintenance(ctx context.Context, stmt *query.TableMain
 		rows.rows = append(rows.rows, []interface{}{schema + "." + t, op, msgType, text})
 	}
 	for _, t := range stmt.Tables {
+		if _, verr := db.catalog.GetView(t); verr == nil && stmt.Op == "CHECK" {
+			// CHECK TABLE of a view checks its definition, as MySQL does.
+			if db.viewIsValid(t) {
+				add(t, "status", "OK")
+			} else {
+				add(t, "Error", invalidViewMessage(schema+"."+t))
+				add(t, "error", "Corrupt")
+			}
+			continue
+		}
 		if _, err := db.catalog.GetTable(t); err != nil {
 			add(t, "Error", "Table '"+schema+"."+t+"' doesn't exist")
 			add(t, "status", "Operation failed")

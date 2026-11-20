@@ -2363,6 +2363,9 @@ func (db *DB) nameMissingObject(stmt query.Statement, err error) error {
 	if err == nil {
 		return nil
 	}
+	if verr := db.invalidViewError(stmt, err); verr != nil {
+		return verr
+	}
 	if err == catalog.ErrTableExists {
 		// MySQL's 1050 names the table: "Table 't' already exists".
 		switch s := stmt.(type) {

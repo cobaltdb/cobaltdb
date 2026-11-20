@@ -224,6 +224,13 @@ func (c *Catalog) rollupLevel(stmt *query.SelectStmt, groups []query.Expression,
 	level.Rollup = false
 	level.OrderBy, level.Limit, level.Offset = nil, nil, nil
 	level.GroupBy = level.GroupBy[:k]
+	if k == 0 {
+		// The grand total is one group even when the select list has no
+		// aggregate (SELECT g FROM t GROUP BY g WITH ROLLUP, ANY_VALUE):
+		// without a GROUP BY that query returned every row. A constant
+		// key keeps one group, and none over no rows, as in MySQL.
+		level.GroupBy = []query.Expression{&query.StringLiteral{Value: ""}}
+	}
 	rolled := map[string]bool{}
 	for _, g := range groups[k:] {
 		rolled[strings.ToLower(exprToSQL(g))] = true

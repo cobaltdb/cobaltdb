@@ -1226,6 +1226,19 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`requalifiedViewTarget`) and its WHERE is ANDed in; views only read
   are left to the join. WITH CHECK OPTION is not checked there. A view with an INSTEAD OF trigger for the statement's event
   keeps the trigger path (`Catalog.HasInsteadOfTrigger`).
+- **View stars** — CREATE VIEW expands `*` and `t.*` of a plain SELECT
+  over base tables when the view is created, in its query and stored text
+  (`freezeViewStars`, `pkg/engine/view_star_freeze.go`; not for WITH,
+  set operation or NATURAL/USING bodies), as MySQL does: columns added
+  later are not the view's, duplicates are 1060. A statement reading a
+  view whose definition no longer resolves fails with 1356
+  (`invalidViewError`, from `nameMissingObject`), and CHECK TABLE of a
+  view checks its definition (`viewIsValid`). SHOW CREATE VIEW and
+  VIEWS.VIEW_DEFINITION still show the stored text, not MySQL's
+  canonical form.
+- **WITH ROLLUP grand total** — the level without group columns groups
+  by a constant (`rollupLevel`), so a select list without aggregates
+  still gives one total row.
 - **View cycles** — CREATE [OR REPLACE] VIEW refuses a definition that
   reads the view itself, directly or through other views
   (`DB.viewReadsItself`, `query.TablesReadBy` over view bodies); a cycle

@@ -71,6 +71,7 @@ var mysqlSQLStates = map[uint16]string{
 	1109: "42S02", // ER_UNKNOWN_TABLE (MULTI DELETE)
 	1103: "42000", // ER_WRONG_TABLE_NAME
 	1347: "HY000", // ER_WRONG_OBJECT
+	1356: "HY000", // ER_VIEW_INVALID
 	1792: "25006", // ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION
 	1350: "HY000", // ER_VIEW_SELECT_CLAUSE
 	1352: "HY000", // ER_VIEW_SELECT_TMPTABLE
@@ -364,6 +365,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1425
 	case has("for float(m,d), double(m,d) or decimal(m,d), m must be >= d"):
 		return 1427
+	case has("references invalid table(s) or column(s) or function(s)"):
+		return 1356
 	case has("parse error", "syntax error"):
 		return 1064
 	case has("division by zero", "division by 0"):
@@ -571,9 +574,11 @@ var (
 	unknownSavepoint = regexp.MustCompile(`(?i)savepoint '?([^' ]+)'? does not exist`)
 	valueCountRow    = regexp.MustCompile(`(?i)value count at row (\d+)`)
 	notViewMsg       = regexp.MustCompile(`^'([^']+)' is not (VIEW|BASE TABLE)$`)
-	columnNamed      = regexp.MustCompile(`column '([^']*)'`)
-	indexExistsMsg   = regexp.MustCompile(`index already exists: (\S+)`)
-	dropReferenced   = regexp.MustCompile(`cannot drop table (\S+): referenced by foreign key (\S+) on table (\S+)`)
+	// invalidViewMsg is the engine's 1356 text, whose view has no schema.
+	invalidViewMsg = regexp.MustCompile(`^View '([^']+)'( references invalid .*)$`)
+	columnNamed    = regexp.MustCompile(`column '([^']*)'`)
+	indexExistsMsg = regexp.MustCompile(`index already exists: (\S+)`)
+	dropReferenced = regexp.MustCompile(`cannot drop table (\S+): referenced by foreign key (\S+) on table (\S+)`)
 )
 
 // mysqlStandardMessage words common errors as MySQL 8 does, keeping the
@@ -611,6 +616,10 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 		return "Cannot execute statement in a READ ONLY transaction."
 	case 1360:
 		return "Trigger does not exist"
+	case 1356:
+		if m := invalidViewMsg.FindStringSubmatch(msg); m != nil && !strings.Contains(m[1], ".") {
+			return "View '" + db + "." + m[1] + "'" + m[2]
+		}
 	case 1347:
 		if m := notViewMsg.FindStringSubmatch(msg); m != nil && !strings.Contains(m[1], ".") {
 			return "'" + db + "." + m[1] + "' is not " + m[2]

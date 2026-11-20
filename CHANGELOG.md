@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- CREATE VIEW expands `*` when the view is created, as MySQL does: a
+  column added to the table later no longer appears in the view, and a
+  view whose columns were dropped fails with error 1356 instead of
+  returning other columns. CHECK TABLE of a view checks its definition.
+- `SELECT g FROM t GROUP BY g WITH ROLLUP` (no aggregate in the select
+  list, e.g. with ANY_VALUE) returns one grand total row; it returned one
+  per table row.
 - Multi-valued indexes (`INDEX ((CAST(j->'$.tags' AS UNSIGNED ARRAY)))`)
   and FULLTEXT keys `WITH PARSER ngram` are accepted; they were parse
   errors, so CREATE TABLE of such schemas failed. MATCH over an ngram key

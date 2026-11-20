@@ -1007,6 +1007,12 @@ func (db *DB) executeCreateView(ctx context.Context, stmt *query.CreateViewStmt)
 	} else {
 		_ = rows.Close()
 	}
+	// `*` is expanded now, as MySQL does (view_star_freeze.go).
+	if frozen, text, ok, err := db.freezeViewStars(stmt, viewQuery); err != nil {
+		return Result{}, err
+	} else if ok {
+		viewQuery, stmt.RawSQL = frozen, text
+	}
 	if stmt.OrReplace {
 		var err error
 		if stmt.Temporary {
