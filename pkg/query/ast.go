@@ -2838,6 +2838,30 @@ func (e *CastExpr) Apply(val interface{}, base func(interface{}, TokenType) (int
 	}
 	switch e.TypeName {
 	case "SIGNED", "UNSIGNED":
+		// Integers and exact decimals convert without a float64, which
+		// holds 53 bits: CAST(9007199254740993 AS SIGNED) lost its last
+		// digit and CAST(9223372036854775807 AS SIGNED) overflowed.
+		switch x := val.(type) {
+		case int64:
+			if x < 0 && e.TypeName == "UNSIGNED" {
+				return uint64(x), nil // #nosec G115 -- MySQL's reinterpretation
+			}
+			return x, nil
+		case int:
+			val = int64(x)
+			if x < 0 && e.TypeName == "UNSIGNED" {
+				return uint64(int64(x)), nil // #nosec G115 -- MySQL's reinterpretation
+			}
+			return val, nil
+		case Decimal:
+			if v, ok := exactDecimalToInteger(x, e.TypeName == "UNSIGNED"); ok {
+				val = v
+			}
+		case string:
+			if v, ok := bigIntegerText(x); ok {
+				val = v
+			}
+		}
 		if f, ok := val.(float64); ok && !math.IsNaN(f) && !math.IsInf(f, 0) {
 			val = math.Round(f)
 			// Past BIGINT: MySQL reads the value as BIGINT UNSIGNED
@@ -2873,6 +2897,8 @@ func (e *CastExpr) Apply(val interface{}, base func(interface{}, TokenType) (int
 		switch x := val.(type) {
 		case Decimal:
 			exact = x.Rat()
+		case int64:
+			exact = new(big.Rat).SetInt64(x)
 		case uint64:
 			exact = new(big.Rat).SetInt(new(big.Int).SetUint64(x))
 		case string:

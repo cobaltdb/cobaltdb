@@ -2283,15 +2283,10 @@ func computeBitAggregate(values []interface{}, funcName string) interface{} {
 		if v == nil {
 			continue
 		}
-		f, ok := toFloat64(quietArithmeticOperand(v))
+		// Integers exactly (a float64 holds 53 bits): bitOperand.
+		u, ok := bitOperand(quietArithmeticOperand(v))
 		if !ok {
 			continue
-		}
-		var u uint64
-		if f < 0 {
-			u = uint64(int64(math.Round(f)))
-		} else {
-			u = uint64(math.Round(f))
 		}
 		switch funcName {
 		case "BIT_AND":

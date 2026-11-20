@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- BIGINT values past 2^53 keep every digit through CAST AS
+  SIGNED/UNSIGNED (also of JSON values such as `j->'$.id'`), division,
+  AVG, BIT_OR/BIT_AND/BIT_XOR, TRUNCATE and FORMAT; they went through a
+  float64 (CAST(9007199254740993 AS SIGNED) was 9007199254740992 and
+  CAST(9223372036854775807 AS SIGNED) overflowed to the minimum).
+  Out-of-range DECIMALs and integer strings are clamped as MySQL clamps
+  them.
 - CREATE VIEW expands `*` when the view is created, as MySQL does: a
   column added to the table later no longer appears in the view, and a
   view whose columns were dropped fails with error 1356 instead of

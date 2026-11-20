@@ -272,6 +272,54 @@ func tzLocation(s string) (*time.Location, bool) {
 	return loc, err == nil
 }
 
+// mysqlFormatExact is FORMAT(v, d) of an integer or exact DECIMAL v
+// without a float64 (FORMAT(9007199254740993, 0) lost its last digit);
+// ok is false for other values.
+func mysqlFormatExact(v interface{}, d int64) (string, bool) {
+	var r *big.Rat
+	switch x := v.(type) {
+	case int64:
+		if math.Abs(float64(x)) < 1<<53 {
+			return "", false
+		}
+		r = new(big.Rat).SetInt64(x)
+	case uint64:
+		r = new(big.Rat).SetInt(new(big.Int).SetUint64(x))
+	case query.Decimal:
+		r = x.Rat()
+	default:
+		return "", false
+	}
+	if r == nil {
+		return "", false
+	}
+	if d < 0 {
+		d = 0
+	}
+	if d > 30 {
+		d = 30
+	}
+	s := query.RoundRat(r, int(d)).FloatString(int(d))
+	neg := strings.HasPrefix(s, "-")
+	s = strings.TrimPrefix(s, "-")
+	intPart, frac := s, ""
+	if i := strings.IndexByte(s, '.'); i >= 0 {
+		intPart, frac = s[:i], s[i:]
+	}
+	var b strings.Builder
+	if neg && strings.Trim(s, "0.") != "" {
+		b.WriteByte('-')
+	}
+	for i, c := range intPart {
+		if i > 0 && (len(intPart)-i)%3 == 0 {
+			b.WriteByte(',')
+		}
+		b.WriteRune(c)
+	}
+	b.WriteString(frac)
+	return b.String(), true
+}
+
 // mysqlFormatNumber is FORMAT(x, d): rounded to d decimals with thousands
 // separators.
 func mysqlFormatNumber(x float64, d int64) string {
@@ -771,6 +819,9 @@ var mysqlMoreHandlers = map[string]functionHandler{
 			return nil, nil
 		}
 		out := mysqlFormatNumber(x, d)
+		if exact, isExact := mysqlFormatExact(args[0], d); isExact {
+			out = exact // integers and DECIMALs past a float64's digits
+		}
 		if len(args) >= 3 && args[2] != nil {
 			if loc, ok := mysqlNumberLocales[strings.ToLower(ValueToStringKey(args[2]))]; ok {
 				out = loc.apply(out)

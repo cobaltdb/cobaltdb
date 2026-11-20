@@ -3,6 +3,7 @@ package query
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"math/big"
 	"strconv"
 	"strings"
@@ -226,4 +227,65 @@ func (e *CastExpr) evalArray(ev Evaluator, val interface{}) (interface{}, error)
 		return nil, err
 	}
 	return JSONText(b), nil
+}
+
+// exactDecimalToInteger rounds d half away from zero to an integer, as
+// CAST(d AS SIGNED|UNSIGNED) does, clamped as MySQL clamps: SIGNED to the
+// BIGINT range, UNSIGNED to BIGINT UNSIGNED above zero (a uint64) and to
+// the BIGINT minimum below it (reinterpreted by the caller).
+func exactDecimalToInteger(d Decimal, unsigned bool) (interface{}, bool) {
+	r := d.Rat()
+	if r == nil {
+		return nil, false
+	}
+	num, den := new(big.Int).Set(r.Num()), r.Denom()
+	q, m := new(big.Int).QuoRem(num, den, new(big.Int))
+	// Round half away from zero: |2m| >= den.
+	twice := new(big.Int).Mul(new(big.Int).Abs(m), big.NewInt(2))
+	if twice.Cmp(den) >= 0 {
+		if num.Sign() < 0 {
+			q.Sub(q, big.NewInt(1))
+		} else {
+			q.Add(q, big.NewInt(1))
+		}
+	}
+	return clampedInteger(q, unsigned), true
+}
+
+// clampedInteger is q as CAST AS SIGNED/UNSIGNED holds it (see
+// exactDecimalToInteger).
+func clampedInteger(q *big.Int, unsigned bool) interface{} {
+	switch {
+	case q.IsInt64():
+		return q.Int64()
+	case q.Sign() < 0:
+		return int64(math.MinInt64)
+	case !unsigned:
+		return int64(math.MaxInt64)
+	case q.IsUint64():
+		return q.Uint64()
+	}
+	return uint64(math.MaxUint64)
+}
+
+// bigIntegerText parses s, an integer string past BIGINT, as MySQL's CAST
+// reads it: a positive one as BIGINT UNSIGNED (clamped; CAST AS SIGNED
+// then reinterprets it), a negative one clamped to the BIGINT minimum.
+func bigIntegerText(s string) (interface{}, bool) {
+	s = strings.TrimSpace(s)
+	digits := strings.TrimLeft(s, "+-")
+	if digits == "" || len(digits) < 19 || strings.Trim(digits, "0123456789") != "" {
+		return nil, false
+	}
+	q, ok := new(big.Int).SetString(s, 10)
+	if !ok || q.IsInt64() {
+		return nil, false
+	}
+	if q.Sign() < 0 {
+		return int64(math.MinInt64), true
+	}
+	if q.IsUint64() {
+		return q.Uint64(), true
+	}
+	return uint64(math.MaxUint64), true
 }

@@ -1367,7 +1367,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   + - * with such an operand skip that rounding (`approximateArithmetic`):
   0.1e0 + 0.2e0 is 0.30000000000000004 as in MySQL. CAST of a string AS
   SIGNED/UNSIGNED reads its leading integer (`leadingInteger`, 1292 for
-  the rest); EXP/POW overflow is 1690 (`doubleRangeError`).
+  the rest); integers, exact DECIMALs and integer strings past BIGINT
+  convert without a float64 and clamp as MySQL does
+  (`CastExpr.Apply`, `exactDecimalToInteger`, `bigIntegerText`), and
+  integer division, AVG, BIT_* aggregates, TRUNCATE and FORMAT stay exact
+  past 2^53 (`bigIntegerQuotient`, `sumAccumulator.average`,
+  `mysqlFormatExact`); EXP/POW overflow is 1690 (`doubleRangeError`).
   CONCAT/CONCAT_WS, the other string functions in
   `decimalTextFunctions`, LIKE and CAST AS CHAR write DECIMAL operands
   with their scale (`query.DecimalText`; the scale comes from the expression:

@@ -2475,15 +2475,27 @@ func evaluateMathFunctionRaw(funcName string, evalArgs []interface{}) (interface
 		if d, isDec := evalArgs[0].(query.Decimal); isDec {
 			return decimalRound(d, evalArgs, true), true, nil
 		}
-		f, ok := toFloat64(evalArgs[0])
-		if !ok {
-			return nil, true, fmt.Errorf("TRUNCATE requires a numeric argument")
-		}
 		places := 0
 		if len(evalArgs) >= 2 {
 			if p, ok := toFloat64(evalArgs[1]); ok {
 				places = int(p)
 			}
+		}
+		if n, isInt := evalArgs[0].(int64); isInt {
+			// An integer stays exact: TRUNCATE(9007199254740993, -2) is
+			// 9007199254740900 (a float64 made it 9.0071992547409e15).
+			if places >= 0 {
+				return n, true, nil
+			}
+			if places < -18 {
+				return int64(0), true, nil
+			}
+			p := int64(math.Pow10(-places))
+			return n / p * p, true, nil
+		}
+		f, ok := toFloat64(evalArgs[0])
+		if !ok {
+			return nil, true, fmt.Errorf("TRUNCATE requires a numeric argument")
 		}
 		mult := math.Pow(10, float64(places))
 		return math.Trunc(f*mult) / mult, true, nil
@@ -2679,6 +2691,14 @@ func applyCast(val interface{}, targetType string) (interface{}, error) {
 	}
 	switch targetType {
 	case "INTEGER", "INT":
+		switch x := val.(type) {
+		case int64:
+			return x, nil // exact: a float64 holds 53 bits
+		case int:
+			return int64(x), nil
+		case uint64:
+			return int64(x), nil // #nosec G115 -- MySQL's reinterpretation (SIGNED of a BIGINT UNSIGNED)
+		}
 		if _, isString := toString(val); !isString {
 			if f, ok := toFloat64(val); ok {
 				return int64(f), nil
@@ -3703,7 +3723,41 @@ func divideValues(a, b interface{}) (interface{}, error) {
 	if r, ok := decimalArithmetic(a, b, '/'); ok {
 		return r, nil
 	}
+	if r, ok := bigIntegerQuotient(a, b, aNum, bNum); ok {
+		return r, nil
+	}
 	return aNum / bNum, nil
+}
+
+// bigIntegerQuotient divides two integers exactly when one is past 2^53,
+// where a float64 loses digits: MySQL's integer division result is a
+// DECIMAL with scale 4 (9007199254740993 / 1 is 9007199254740993.0000).
+func bigIntegerQuotient(a, b interface{}, af, bf float64) (interface{}, bool) {
+	if math.Abs(af) < 1<<53 && math.Abs(bf) < 1<<53 {
+		return nil, false
+	}
+	ra, ok := integerRat(a)
+	if !ok {
+		return nil, false
+	}
+	rb, ok := integerRat(b)
+	if !ok || rb.Sign() == 0 {
+		return nil, false
+	}
+	return query.ExactFraction(query.RoundRat(new(big.Rat).Quo(ra, rb), 4)), true
+}
+
+// integerRat is an int64 or uint64 as a big.Rat.
+func integerRat(v interface{}) (*big.Rat, bool) {
+	switch x := v.(type) {
+	case int64:
+		return new(big.Rat).SetInt64(x), true
+	case int:
+		return new(big.Rat).SetInt64(int64(x)), true
+	case uint64:
+		return new(big.Rat).SetInt(new(big.Int).SetUint64(x)), true
+	}
+	return nil, false
 }
 
 func moduloValues(a, b interface{}) (interface{}, error) {
