@@ -625,6 +625,16 @@ func (c *Catalog) indexCandidateKeys(tableName string, where query.Expression, a
 			if keys, ok, err := c.textRangePairKeys(tableName, expr.Left, expr.Right, args); ok || err != nil {
 				return keys, ok, ok, err
 			}
+			// a = 1 AND b = 2 over a composite index (a, b): the prefix,
+			// also as a side of an OR, which is what (a, b) IN ((1, 2),
+			// ...) becomes; it read the whole table (4.7 s for 500 pairs
+			// over 20,000 rows). The lookup includes the transaction's
+			// own rows (pendingIndexRows), so the candidates are complete.
+			if eqs := c.whereEqualities(tableName, expr, args); len(eqs) >= 2 {
+				if keys, ok, err := c.compositePrefixKeysFor(tableName, expr, args, eqs); ok || err != nil {
+					return keys, ok, ok, err
+				}
+			}
 			if keys, ok, complete, err := c.indexCandidateKeys(tableName, expr.Left, args); ok || err != nil {
 				return keys, ok, complete, err
 			}

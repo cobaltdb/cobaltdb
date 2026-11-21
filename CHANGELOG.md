@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `(a, b) IN ((1, 2), ...)` and OR-ed `a = ? AND b = ?` groups read
+  their rows through a composite index on (a, b) (ORMs batch-load composite
+  keys this way); they scanned the whole table (4.7 s for 500 pairs over
+  20,000 rows, now ~120 ms whatever the table size).
 - `(a, b) IN (SELECT x, y ...)` indexes the subquery's rows by the column
   with the most distinct values; keyed by the first column, each row was
   compared with every row sharing its first value (1 s at 20,000 rows, now

@@ -1652,7 +1652,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   older ones) or whose other columns are all NOT NULL (older indexes and
   unique ones have no entry for a row with a NULL).
   Otherwise `indexCandidateKeys` serves `col IN (literals)`, an OR whose
-  every side is indexable, and `BETWEEN` on an INTEGER column spanning at
+  every side is indexable (an AND side with equalities fixing a composite
+  index's prefix is one, so `(a, b) IN ((1, 2), ...)`, rewritten to OR-ed
+  ANDs, reads each pair through the index), and `BETWEEN` on an INTEGER column spanning at
   most 1,024 values, as one lookup per value; the keys are deduplicated and
   sorted (table order). Callers re-evaluate the whole WHERE on each row, so
   candidates only need to be a superset. On a single INTEGER primary key,
