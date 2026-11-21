@@ -1687,6 +1687,7 @@ var mysqlCollationIDs = map[string]interface{}{
 	"utf8mb4_general_ci": int64(45), "utf8mb4_bin": int64(46), "utf8mb4_unicode_ci": int64(224),
 	"utf8mb4_unicode_520_ci": int64(246), "utf8mb4_0900_ai_ci": int64(255), "utf8mb4_0900_as_ci": int64(305),
 	"utf8mb4_0900_as_cs": int64(278), "utf8mb4_0900_bin": int64(309),
+	"utf8mb4_turkish_ci": int64(233), "utf8mb4_tr_0900_ai_ci": int64(265),
 	"utf8mb3_general_ci": int64(33), "utf8mb3_bin": int64(83), "utf8mb3_unicode_ci": int64(192),
 }
 

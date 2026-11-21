@@ -245,6 +245,16 @@ func (p *Parser) parseStatement() (Statement, error) {
 		if isKeywordIdentifier(p.current(), "FLUSH") {
 			return p.parseFlush()
 		}
+		if (isKeywordIdentifier(p.current(), "LOCK") || isKeywordIdentifier(p.current(), "UNLOCK")) &&
+			isKeywordIdentifier(p.peek(), "INSTANCE") {
+			// LOCK INSTANCE FOR BACKUP / UNLOCK INSTANCE (MySQL Shell and
+			// backup tools): DDL already waits out hot backups here, so
+			// they are accepted, like FLUSH statements.
+			for p.current().Type != TokenEOF && p.current().Type != TokenSemicolon {
+				p.advance()
+			}
+			return &FlushStmt{}, nil
+		}
 		return nil, fmt.Errorf("unexpected token: %s", p.current().Literal)
 	}
 }

@@ -739,8 +739,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   never blocked, and a write to an own READ-locked table fails (1099).
   Writers hold `tableLockManager.gate` shared while they check and write;
   a new lock drains it, so no write straddles the lock. Waits end after
-  50 s (1205) or with the statement's context. Other FLUSH statements are
-  accepted (`FlushStmt`).
+  50 s (1205) or with the statement's context. Other FLUSH statements, and LOCK INSTANCE FOR BACKUP /
+  UNLOCK INSTANCE, are accepted (`FlushStmt`).
   SQL-level `PREPARE`/`EXECUTE`/`DEALLOCATE PREPARE` keep statement text
   in the session (`Session.prepared`, `pkg/engine/prepared_sql.go`;
   PREPARE checks the tables exist, `preparedMissingTable`);

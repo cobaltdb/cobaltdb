@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `LOCK INSTANCE FOR BACKUP` and `UNLOCK INSTANCE` are accepted (they
+  were parse errors for backup tools), and information_schema.COLLATIONS /
+  SHOW COLLATION list utf8mb4_turkish_ci and utf8mb4_tr_0900_ai_ci.
 - GROUP_CONCAT results in a session (MySQL protocol connections) are cut
   at group_concat_max_len bytes, 1024 by default, with warning 1260, as
   MySQL does; `SET group_concat_max_len = n` raises it (it was ignored and
