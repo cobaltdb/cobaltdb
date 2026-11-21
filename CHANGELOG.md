@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- SHOW CREATE VIEW and information_schema.VIEWS report a view's own
+  ALGORITHM and SQL SECURITY (they always said UNDEFINED / DEFINER, so a
+  mysqldump of an SQL SECURITY INVOKER view recreated it as DEFINER in
+  MySQL, running with its definer's privileges). SHOW EVENTS and VIEWS
+  report the server's default collation instead of utf8mb4_bin.
 - A FULLTEXT index on a partitioned table is refused with MySQL's 1214
   (CREATE TABLE with both, ADD FULLTEXT / CREATE FULLTEXT INDEX on a
   partitioned table, PARTITION BY of a table with one). It was accepted,

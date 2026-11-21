@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"testing"
+	"time"
 )
 
 // SELECT ... FOR UPDATE over a join locked nothing: only single-table
@@ -71,7 +72,20 @@ func TestRowLockSelectForUpdateJoin(t *testing.T) {
 					_, err := db.Exec(ctx, sql)
 					done <- err
 				}(w.sql)
-				if blocked := stillBlocked(done); blocked != w.locked {
+				// A statement that must not wait gets seconds to finish:
+				// under -race on a loaded machine 150 ms was too little
+				// (it was reported as waiting). One that must wait cannot
+				// finish before the transaction ends either way.
+				blocked := stillBlocked(done)
+				if blocked && !w.locked {
+					select {
+					case err := <-done:
+						blocked = false
+						done <- err
+					case <-time.After(5 * time.Second):
+					}
+				}
+				if blocked != w.locked {
 					t.Errorf("%s waited: %v, want %v", w.sql, blocked, w.locked)
 				} else if blocked {
 					waiting = append(waiting, done)

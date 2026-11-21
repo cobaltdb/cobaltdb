@@ -1266,7 +1266,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`invalidViewError`, from `nameMissingObject`), and CHECK TABLE of a
   view checks its definition (`viewIsValid`). SHOW CREATE VIEW and
   VIEWS.VIEW_DEFINITION still show the stored text, not MySQL's
-  canonical form.
+  canonical form; ALGORITHM and SQL SECURITY are read back from it
+  (`viewAlgorithm`, `viewSecurity`, `catalog_view.go`).
 - **WITH ROLLUP grand total** — the level without group columns groups
   by a constant (`rollupLevel`), so a select list without aggregates
   still gives one total row.

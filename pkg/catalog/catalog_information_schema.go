@@ -462,7 +462,7 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 				updatable = "YES"
 			}
 			add(informationSchemaCatalog, schema, name, selectStmtToSQL(c.views[name]), viewCheckOptionKind(c.viewSQL[name]), updatable,
-				"root@localhost", "DEFINER", "utf8mb4", DefaultCollation)
+				"root@localhost", viewSecurity(c.viewSQL[name]), "utf8mb4", c.DatabaseCollation())
 		}
 	case "session_variables", "global_variables":
 		rs.columns = []string{"VARIABLE_NAME", "VARIABLE_VALUE"}
@@ -626,7 +626,7 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 			}
 			add(informationSchemaCatalog, schema, ev.Name, "root@localhost", ev.TimeZone, "SQL", ev.Body, eventType,
 				executeAt, intervalValue, intervalField, DefaultSQLMode, starts, ends, status, completion, ev.Created,
-				ev.Altered, lastExecuted, ev.Comment, int64(1), "utf8mb4", DefaultCollation, DefaultCollation)
+				ev.Altered, lastExecuted, ev.Comment, int64(1), "utf8mb4", c.DatabaseCollation(), c.DatabaseCollation())
 		}
 	case "parameters":
 		// Procedure and function parameters (a function's return value is

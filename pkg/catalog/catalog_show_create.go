@@ -379,7 +379,7 @@ func (c *Catalog) MySQLCreateView(name string) (string, bool) {
 	if columns != "" {
 		columns += " "
 	}
-	return "CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` SQL SECURITY DEFINER VIEW " +
+	return "CREATE ALGORITHM=" + viewAlgorithm(c.viewSQL[name]) + " DEFINER=`root`@`localhost` SQL SECURITY " + viewSecurity(c.viewSQL[name]) + " VIEW " +
 		mysqlQuote(name) + " " + columns + "AS " + body, true
 }
 

@@ -224,6 +224,41 @@ func (c *Catalog) viewUpdatableLocked(name string, depth int) bool {
 // viewTemptableRe finds ALGORITHM = TEMPTABLE in a view's CREATE text.
 var viewTemptableRe = regexp.MustCompile(`(?i)\bALGORITHM\s*=\s*TEMPTABLE\b`)
 
+var (
+	viewAlgorithmRe = regexp.MustCompile(`(?i)\bALGORITHM\s*=\s*(UNDEFINED|MERGE|TEMPTABLE)\b`)
+	viewSecurityRe  = regexp.MustCompile(`(?i)\bSQL\s+SECURITY\s+(DEFINER|INVOKER)\b`)
+)
+
+// viewAlgorithm is the ALGORITHM a view was created with (UNDEFINED by
+// default), read from its CREATE VIEW text before AS.
+func viewAlgorithm(sql string) string {
+	if m := viewAlgorithmRe.FindStringSubmatch(viewHead(sql)); m != nil {
+		return strings.ToUpper(m[1])
+	}
+	return "UNDEFINED"
+}
+
+// viewSecurity is a view's SQL SECURITY (DEFINER by default). It was
+// always reported DEFINER, so a dump of an INVOKER view made it run with
+// its definer's privileges in MySQL.
+func viewSecurity(sql string) string {
+	if m := viewSecurityRe.FindStringSubmatch(viewHead(sql)); m != nil {
+		return strings.ToUpper(m[1])
+	}
+	return "DEFINER"
+}
+
+// viewHead is the CREATE VIEW text before the view's body, so a body
+// mentioning ALGORITHM or SQL SECURITY in a string does not count.
+func viewHead(sql string) string {
+	if i := viewHeadEndRe.FindStringIndex(sql); i != nil {
+		return sql[:i[0]]
+	}
+	return sql
+}
+
+var viewHeadEndRe = regexp.MustCompile(`(?i)\bVIEW\b`)
+
 // viewCheckOptionRe finds WITH [CASCADED | LOCAL] CHECK OPTION ending a
 // view's CREATE text.
 var viewCheckOptionRe = regexp.MustCompile(`(?is)\bWITH\s+(?:CASCADED\s+|LOCAL\s+)?CHECK\s+OPTION\s*;?\s*$`)
