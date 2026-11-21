@@ -3,7 +3,7 @@ package query
 import (
 	"encoding/json"
 	"fmt"
-	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -162,8 +162,8 @@ func jsonTypeRank(v interface{}) int {
 	return -1
 }
 
-// compareJSONValues compares two decoded JSON values; ordered is false
-// for two different objects, which MySQL does not order.
+// compareJSONValues compares two decoded JSON values (ordered is always
+// true: objects are ordered by compareJSONObjects).
 func compareJSONValues(a, b interface{}) (int, bool) {
 	ra, rb := jsonTypeRank(a), jsonTypeRank(b)
 	if ra != rb {
@@ -203,12 +203,65 @@ func compareJSONValues(a, b interface{}) (int, bool) {
 		}
 		return compareInts(len(x), len(y)), true
 	case map[string]interface{}:
-		if reflect.DeepEqual(x, b) {
-			return 0, true
-		}
-		return 0, false
+		return compareJSONObjects(x, b.(map[string]interface{})), true
 	}
 	return 0, true // two nulls
+}
+
+// compareJSONObjects orders two objects as MySQL compares them: the one
+// with fewer members first, then member by member in MySQL's key order
+// (shorter keys first, then bytes), keys before values. MySQL leaves the
+// order of different objects unspecified; this is what 8.4 returns
+// ({"a":5} < {"b":1} < {"a":1,"b":2}).
+func compareJSONObjects(x, y map[string]interface{}) int {
+	if c := compareInts(len(x), len(y)); c != 0 {
+		return c
+	}
+	kx, ky := mysqlJSONKeyOrder(x), mysqlJSONKeyOrder(y)
+	for i := range kx {
+		if c := compareJSONKeys(kx[i], ky[i]); c != 0 {
+			return c
+		}
+		if c, _ := compareJSONValues(x[kx[i]], y[ky[i]]); c != 0 {
+			return c
+		}
+	}
+	return 0
+}
+
+// mysqlJSONKeyOrder is the keys of an object in MySQL's storage order.
+func mysqlJSONKeyOrder(m map[string]interface{}) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool { return compareJSONKeys(keys[i], keys[j]) < 0 })
+	return keys
+}
+
+func compareJSONKeys(a, b string) int {
+	if c := compareInts(len(a), len(b)); c != 0 {
+		return c
+	}
+	return strings.Compare(a, b)
+}
+
+// sortJSONValues orders two JSON values as MySQL's sort keys do (ORDER
+// BY, window ORDER BY): by type, scalars by value, and arrays and objects
+// by their number of elements only (the same count is a tie).
+func sortJSONValues(a, b interface{}) int {
+	ra, rb := jsonTypeRank(a), jsonTypeRank(b)
+	if ra != rb {
+		return compareInts(ra, rb)
+	}
+	switch x := a.(type) {
+	case []interface{}:
+		return compareInts(len(x), len(b.([]interface{})))
+	case map[string]interface{}:
+		return compareInts(len(x), len(b.(map[string]interface{})))
+	}
+	c, _ := compareJSONValues(a, b)
+	return c
 }
 
 func compareInts(a, b int) int {
@@ -308,8 +361,26 @@ func CompareJSONOperands(a, b interface{}, kind int) (int, bool) {
 	if !ok {
 		return 0, false
 	}
-	c, _ := compareJSONValues(ja, jb)
-	return c, true
+	return sortJSONValues(ja, jb), true
+}
+
+// JSONSortPeerKey is a text equal for two values of a JSON operand of
+// the given kind exactly when they compare equal (window ORDER BY peers:
+// MySQL sorts arrays and objects by their size, but RANK() gives two
+// different objects of one size different ranks).
+func JSONSortPeerKey(v interface{}, kind int) (string, bool) {
+	j, ok := toJSONValue(v, kind)
+	if !ok {
+		return "", false
+	}
+	if _, null := j.(jsonNull); null {
+		return "\x00JZ", true
+	}
+	b, err := json.Marshal(j) // map keys sorted, numbers in one form
+	if err != nil {
+		return "", false
+	}
+	return "\x00J" + string(b), true
 }
 
 // JSONDocumentConditionValue is the truth value of a JSON document (a

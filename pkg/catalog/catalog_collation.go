@@ -461,7 +461,21 @@ func markFoldingSelectColsExprs(c *Catalog, cols []selectColInfo, table *TableDe
 		}
 		ci.folds = columnFoldKind(&table.Columns[ci.index])
 		ci.enum = orderValues(table.Columns[ci.index].SQLType)
+		ci.jsonKind = columnJSONKind(&table.Columns[ci.index])
 	}
+}
+
+// columnJSONKind is query.JSONOperandKind of a column: 1 for a JSON
+// column, 2 for one holding extracted values, 0 otherwise. ORDER BY of a
+// JSON column sorts in MySQL's JSON order, not by the stored text.
+func columnJSONKind(col *ColumnDef) int {
+	switch {
+	case !strings.EqualFold(col.Type, "JSON"):
+		return 0
+	case col.jsonExtracted:
+		return 2
+	}
+	return 1
 }
 
 // markOrderByFolds marks the result columns ORDER BY items sort on as

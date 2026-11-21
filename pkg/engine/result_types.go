@@ -252,6 +252,23 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 					out = append(out, "")
 				}
 			}
+		case *query.WindowExpr:
+			// MAX(j->'$.k') OVER (...), LAG(j->'$.k') ... return the
+			// extracted values: JSON whose strings reach clients quoted.
+			switch strings.ToUpper(e.Function) {
+			case "MIN", "MAX", "FIRST_VALUE", "LAST_VALUE", "NTH_VALUE", "LAG", "LEAD":
+				if len(e.Args) > 0 && query.JSONOperandKind(e.Args[0]) == 2 {
+					out = append(out, jsonExtractDecl)
+					continue
+				}
+			}
+			if scale, ok := decimalScale(expr, lookup); ok {
+				out = append(out, decimalType(expr, lookup, scale))
+			} else if typ, ok := integerResultType(expr, lookup); ok {
+				out = append(out, typ)
+			} else {
+				out = append(out, "")
+			}
 		default:
 			if typ, ok := mixedDateDatetimeType(expr, lookup); ok {
 				out = append(out, typ) // CASE of a DATE and a DATETIME
@@ -1931,6 +1948,16 @@ func mixedDateDatetime(e query.Expression, lookup func(qualifier, column string)
 			branches = append(branches, x.Else)
 		}
 	}
+	// GREATEST/LEAST compare as the temporal type whatever the other
+	// arguments are; the other functions return one of their branches,
+	// and a branch that is no date or time ('x') makes the result a
+	// string (MySQL prints the DATE values as dates).
+	choosing := true
+	if fc, ok := e.(*query.FunctionCall); ok {
+		if n := strings.ToUpper(fc.Name); n == "GREATEST" || n == "LEAST" {
+			choosing = false
+		}
+	}
 	date, datetime := false, false
 	for _, b := range branches {
 		var typ string
@@ -1939,7 +1966,12 @@ func mixedDateDatetime(e query.Expression, lookup func(qualifier, column string)
 			typ = lookup("", c.Name)
 		case *query.QualifiedIdentifier:
 			typ = lookup(c.Table, c.Column)
+		case *query.NullLiteral:
+			continue
 		default:
+			if choosing && !temporalExpr(b, lookup) {
+				return false
+			}
 			continue
 		}
 		switch hintBase(strings.ToUpper(typ)) {
@@ -1947,6 +1979,10 @@ func mixedDateDatetime(e query.Expression, lookup func(qualifier, column string)
 			date = true
 		case "DATETIME", "TIMESTAMP":
 			datetime = true
+		default:
+			if choosing {
+				return false
+			}
 		}
 	}
 	return date && datetime

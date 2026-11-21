@@ -113,6 +113,7 @@ func markEnumSelectCols(cols []selectColInfo, table *TableDef) {
 		switch ci.originalExpr.(type) {
 		case nil, *query.Identifier, *query.QualifiedIdentifier:
 			ci.enum = orderValues(table.Columns[ci.index].SQLType)
+			ci.jsonKind = columnJSONKind(&table.Columns[ci.index])
 		}
 	}
 }

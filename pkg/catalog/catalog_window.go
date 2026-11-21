@@ -381,6 +381,7 @@ func bindFrameParams(we *query.WindowExpr, args []interface{}) *query.WindowExpr
 func (c *Catalog) evalWindowPartitions(rows [][]interface{}, colIdx int, we *query.WindowExpr, partitions map[string][]windowPartEntry, partitionOrder []string, selectCols []selectColInfo, table *TableDef, args []interface{}) {
 	we = bindFrameParams(we, args)
 	obFolds := c.windowOrderFolds(we, selectCols, table)
+	obJSON := windowOrderJSONKinds(we, selectCols, table)
 	// Process each partition
 	for _, pk := range partitionOrder {
 		entries := partitions[pk]
@@ -407,6 +408,11 @@ func (c *Catalog) evalWindowPartitions(rows [][]interface{}, colIdx int, we *que
 						return !nullsFirst // b is NULL: a (non-NULL) first iff !nullsFirst
 					}
 					cmp := compareValues(va, vb)
+					if k < len(obJSON) && obJSON[k] != 0 {
+						if jc, ok := query.CompareJSONOperands(va, vb, obJSON[k]); ok {
+							cmp = jc
+						}
+					}
 					if cmp == 0 {
 						continue
 					}
@@ -423,7 +429,11 @@ func (c *Catalog) evalWindowPartitions(rows [][]interface{}, colIdx int, we *que
 			for i := range entries {
 				entries[i].orderByVals = make([]interface{}, len(we.OrderBy))
 				for j, ob := range we.OrderBy {
-					entries[i].orderByVals[j] = foldAt(obFolds, j, c.evalWindowExprOnRow(ob.Expr, entries[i].row, selectCols, table, args, entries[i].fullRow))
+					v := foldAt(obFolds, j, c.evalWindowExprOnRow(ob.Expr, entries[i].row, selectCols, table, args, entries[i].fullRow))
+					if j < len(obJSON) && obJSON[j] != 0 {
+						v = jsonPeerKey(v, obJSON[j])
+					}
+					entries[i].orderByVals[j] = v
 				}
 			}
 		}
@@ -1545,4 +1555,58 @@ func (c *Catalog) evalWindowStatAgg(rows [][]interface{}, colIdx int, entries []
 		}
 		rows[entry.originalIdx][colIdx] = computeStdevVar(frameVals, we.Function)
 	}
+}
+
+// windowOrderJSONKinds is query.JSONOperandKind of each of a window's
+// ORDER BY items, JSON columns included (nil when none is JSON): they
+// sort in MySQL's JSON order (ROW_NUMBER() OVER (ORDER BY j)).
+func windowOrderJSONKinds(we *query.WindowExpr, selectCols []selectColInfo, table *TableDef) []int {
+	var out []int
+	for i, ob := range we.OrderBy {
+		kind := query.JSONOperandKind(ob.Expr)
+		if kind == 0 {
+			var name, tbl string
+			switch e := ob.Expr.(type) {
+			case *query.Identifier:
+				name = e.Name
+			case *query.QualifiedIdentifier:
+				name, tbl = e.Column, e.Table
+			}
+			if name != "" && table != nil {
+				for k := range table.Columns {
+					if strings.EqualFold(table.Columns[k].Name, name) {
+						kind = columnJSONKind(&table.Columns[k])
+						break
+					}
+				}
+			} else if name != "" {
+				for _, ci := range selectCols {
+					if strings.EqualFold(ci.name, name) && (tbl == "" || ci.tableName == "" || strings.EqualFold(ci.tableName, tbl)) {
+						kind = ci.jsonKind
+						break
+					}
+				}
+			}
+		}
+		if kind != 0 {
+			if out == nil {
+				out = make([]int, len(we.OrderBy))
+			}
+			out[i] = kind
+		}
+	}
+	return out
+}
+
+// jsonPeerKey is a value that compareValues finds equal to another's
+// exactly when the two JSON values are ORDER BY peers: arrays and objects
+// of one length, equal scalars. Values that are no JSON are kept.
+func jsonPeerKey(v interface{}, kind int) interface{} {
+	if v == nil {
+		return nil
+	}
+	if key, ok := query.JSONSortPeerKey(v, kind); ok {
+		return key
+	}
+	return v
 }

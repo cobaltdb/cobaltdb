@@ -1134,8 +1134,18 @@ func addTimeHandler(sign time.Duration) functionHandler {
 			return nil, nil
 		}
 		s := ValueToStringKey(args[0])
+		// The result has the fractional digits of the wider argument, as
+		// MySQL's ADDTIME(DATETIME(3) column, '01:00:00') prints
+		// '... 13:00:00.000'.
+		frac := fractionDigits(s)
+		if n := fractionDigits(ValueToStringKey(args[1])); n > frac {
+			frac = n
+		}
 		if t, ok := parseFlexibleTime(s); ok && len(s) >= 10 && strings.ContainsAny(s, "-/") {
 			out := t.Add(sign * delta)
+			if frac > 0 {
+				return out.Format("2006-01-02 15:04:05." + strings.Repeat("0", frac)), nil
+			}
 			if out.Nanosecond() != 0 {
 				return out.Format("2006-01-02 15:04:05.999999"), nil
 			}
@@ -1145,8 +1155,24 @@ func addTimeHandler(sign time.Duration) functionHandler {
 		if !ok {
 			return nil, nil
 		}
-		return formatTimeValue(base + sign*delta), nil
+		return padTimeFraction(formatTimeValue(base+sign*delta), frac), nil
 	}
+}
+
+// padTimeFraction writes TIME text t with frac fractional digits
+// (formatTimeValue drops trailing zeros); a longer fraction is kept.
+func padTimeFraction(t string, frac int) string {
+	if frac == 0 {
+		return t
+	}
+	dot := strings.IndexByte(t, '.')
+	if dot < 0 {
+		return t + "." + strings.Repeat("0", frac)
+	}
+	if have := len(t) - dot - 1; have < frac {
+		return t + strings.Repeat("0", frac-have)
+	}
+	return t
 }
 
 // mysqlInetAton is MySQL's INET_ATON: up to four dot-separated parts of

@@ -79,7 +79,8 @@ The Catalog is the central execution engine. It manages tables, indexes, and exe
   More of them (date/time arithmetic, FORMAT, CONV, INET_*, UUID_*,
   FIND_IN_SET, SOUNDEX, session-function fallbacks) are in
   `catalog_eval_mysql_more.go`; TIME values are strings in MySQL's
-  ±838:59:59 range (`parseTimeValue`, `formatTimeValue`), and
+  ±838:59:59 range (`parseTimeValue`, `formatTimeValue`; ADDTIME/SUBTIME
+  keep the wider argument's fractional digits, `addTimeHandler`), and
   `integration/mysql_more_functions_test.go` holds MySQL 8.4's results.
   `GET_FORMAT`'s type keyword is parsed into a string argument
   (`parseFunctionCall`).
@@ -2137,7 +2138,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   has a JSON column (`Catalog.jsonColumns`, `JSONColumnsInUse`), next to
   any value in comparisons and IN lists; MIN/MAX and hash-join keys do not.
   A JSON aggregate's result substitutes as CAST(text AS JSON)
-  (`aggregateLiteral`), derived/view/CTE columns that are JSON (base JSON
+  (`aggregateLiteral`). ORDER BY and window ORDER BY of JSON values use
+  MySQL's sort keys (`query.CompareJSONOperands`, `sortJSONValues`: arrays
+  and objects by size only; base JSON columns via `columnJSONKind`, window
+  peers by `query.JSONSortPeerKey`), while comparisons order objects by
+  size, then members in MySQL's key order (`compareJSONObjects`);
+  GROUP_CONCAT ORDER BY and MIN/MAX of whole documents do not follow it
+  (MySQL sorts GROUP_CONCAT by the binary JSON). Derived/view/CTE columns that are JSON (base JSON
   columns, `query.JSONTypedSyntax` items) carry the `jsonResultMarker`
   collation, which `columnsWithCollations` turns into a JSON column, and
   JSON window functions and JSON scalar subqueries count as JSON-typed

@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- ORDER BY of a JSON column sorts in MySQL's JSON order (null, numbers,
+  strings, objects, arrays, booleans; objects and arrays by their size), in
+  base tables and window ORDER BY too; it sorted by the stored text. Two
+  different JSON objects compare by size, then member by member (`j <
+  CAST('{"b":1}' AS JSON)` was false for every object). Window MIN/MAX/LAG
+  ... of a JSON extraction are typed JSON, so strings reach clients quoted.
+- ADDTIME/SUBTIME keep the fractional digits of the wider argument
+  (`ADDTIME(datetime3_col, '01:00:00')` prints `.000`), and COALESCE/IFNULL/
+  IF/CASE of a DATE, a DATETIME and a string are strings: their DATE values
+  print as dates, not with a midnight time.
 - `LOCK INSTANCE FOR BACKUP` and `UNLOCK INSTANCE` are accepted (they
   were parse errors for backup tools), and information_schema.COLLATIONS /
   SHOW COLLATION list utf8mb4_turkish_ci and utf8mb4_tr_0900_ai_ci.
