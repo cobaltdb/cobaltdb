@@ -3207,6 +3207,9 @@ type WindowFrameBound struct {
 	// "FOLLOWING", "UNBOUNDED_FOLLOWING".
 	Type   string
 	Offset int // row offset for PRECEDING/FOLLOWING
+	// Fraction is a RANGE offset that is not a whole number (RANGE 1.5
+	// PRECEDING), used instead of Offset when non-zero.
+	Fraction float64
 	// Unit is the unit of RANGE INTERVAL n unit PRECEDING/FOLLOWING (DAY,
 	// HOUR, MONTH, ...); "" for a plain offset.
 	Unit string

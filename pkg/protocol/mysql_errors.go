@@ -379,6 +379,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1427
 	case has("references invalid table(s) or column(s) or function(s)"):
 		return 1356
+	case has("frame start or end is negative, null or of non-integral type"):
+		return 3586 // ER_WINDOW_FRAME_ILLEGAL (checked by the parser)
 	case has("parse error", "syntax error"):
 		return 1064
 	case has("division by zero", "division by 0"):
@@ -707,7 +709,7 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 		}
 	case 1353:
 		return "In definition of view, derived table or common table expression, SELECT list and column names list have different column counts"
-	case 1425, 1426, 1427:
+	case 1425, 1426, 1427, 3586:
 		return strings.TrimPrefix(msg, "parse error: ") // CAST(x AS DECIMAL(m,d)) is checked by the parser
 	case 1136:
 		if m := valueCountRow.FindStringSubmatch(msg); m != nil {

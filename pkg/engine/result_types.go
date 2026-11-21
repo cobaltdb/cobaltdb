@@ -1642,6 +1642,11 @@ func commonSetOpType(a, b string) string {
 // types, precision = their digits) or DECIMAL (precision, scale); "" for
 // any other type.
 func setOpTypeParts(t string) (kind string, precision, scale int) {
+	if t == intDecl || t == intUnsignedDecl {
+		// An integer literal or function (SELECT 1 UNION SELECT 2.5 is
+		// DECIMAL: 1.0 and 2.5).
+		return "INT", 10, 0
+	}
 	u := strings.ToUpper(strings.TrimSpace(t))
 	base, args := u, ""
 	if i := strings.IndexByte(u, '('); i >= 0 {

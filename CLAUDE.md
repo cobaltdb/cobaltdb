@@ -636,6 +636,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   to the last peer with ORDER BY, else the partition); BIT_* aggregates
   share `computeStdevVar`'s dispatch (`computeBitAggregate`, unsigned
   64-bit, empty input: all ones / 0).
+- **Window result order** — without ORDER BY, `evaluateWindowFunctions`
+  leaves the rows in the last sorted window's order (each window
+  partitions the rows in the previous window's order; partitions by key,
+  `windowRowOrder`, `permuteRows`, which also permutes fullRows in place
+  so callers stay aligned), as MySQL returns them; windows with an empty
+  OVER () do not reorder.
 - **Window frames** — explicit ROWS and RANGE frames are resolved by
   `windowFrameResolver` (`catalog_window.go`); a frame starting at
   UNBOUNDED PRECEDING extends one accumulator from row to row
@@ -643,7 +649,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   pass), others sum each frame (`windowFrameRows` counts the rows
   visited); RANGE uses peers for CURRENT
   ROW and value distance for `n PRECEDING/FOLLOWING` (one numeric ORDER BY
-  item) and for `INTERVAL n unit PRECEDING/FOLLOWING` (`WindowFrameBound.Unit`;
+  item; a fractional n is `WindowFrameBound.Fraction`, refused for ROWS
+  with 3586) and for `INTERVAL n unit PRECEDING/FOLLOWING` (`WindowFrameBound.Unit`;
   the key is a time, kept as Unix seconds, shifted by `shiftUnixSeconds`). Named windows (`WINDOW w AS (...)`, `OVER w`, `OVER (w frame)`)
   are expanded on the token stream before parsing (`expandNamedWindows`,
   `pkg/query/parser.go`; a window starting with another's name extends it);

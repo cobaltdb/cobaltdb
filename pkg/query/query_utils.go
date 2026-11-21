@@ -917,10 +917,10 @@ func exprToStringImpl(expr Expression, exported bool) string {
 			sb.WriteString(" FRAME:")
 			sb.WriteString(e.Frame.Mode)
 			if e.Frame.Start != nil {
-				fmt.Fprintf(&sb, " S%s:%d", e.Frame.Start.Type, e.Frame.Start.Offset)
+				fmt.Fprintf(&sb, " S%s:%d:%g", e.Frame.Start.Type, e.Frame.Start.Offset, e.Frame.Start.Fraction)
 			}
 			if e.Frame.End != nil {
-				fmt.Fprintf(&sb, " E%s:%d", e.Frame.End.Type, e.Frame.End.Offset)
+				fmt.Fprintf(&sb, " E%s:%d:%g", e.Frame.End.Type, e.Frame.End.Offset, e.Frame.End.Fraction)
 			}
 		}
 		sb.WriteByte(')')

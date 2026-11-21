@@ -80,7 +80,8 @@ func TestJoinProjectionValidShapesAndWindows(t *testing.T) {
 		// Window functions over a JOIN — the shape the exemption protects.
 		{"SELECT a.id, ROW_NUMBER() OVER (ORDER BY a.id) FROM a JOIN b ON a.id=b.id", "1"},
 		{"SELECT a.id, SUM(a.v) OVER () FROM a JOIN b ON a.id=b.id", "1"},
-		{"SELECT a.id, RANK() OVER (ORDER BY a.v DESC) FROM a JOIN b ON a.id=b.id", "1"},
+		// Without ORDER BY the rows come in the window's order (MySQL).
+		{"SELECT a.id, RANK() OVER (ORDER BY a.v DESC) FROM a JOIN b ON a.id=b.id", "2"},
 	}
 	for _, tt := range cases {
 		rows, err := db.Query(context.Background(), tt.sel)

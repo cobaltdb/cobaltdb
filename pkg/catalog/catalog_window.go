@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"encoding/json"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -22,6 +23,12 @@ func (c *Catalog) evaluateWindowFunctions(rows [][]interface{}, selectCols []sel
 		return rows
 	}
 
+	// MySQL sorts the rows for each window in turn (partitions by their
+	// keys, then the window's ORDER BY, stably over the previous order),
+	// so a query without ORDER BY returns them in the last sorted
+	// window's order: SELECT id, ROW_NUMBER() OVER (ORDER BY v DESC)
+	// lists the highest v first. order is that sequence of row indexes.
+	var order []int
 	for colIdx, ci := range selectCols {
 		if !ci.isWindow || ci.windowExpr == nil {
 			continue
@@ -32,9 +39,15 @@ func (c *Catalog) evaluateWindowFunctions(rows [][]interface{}, selectCols []sel
 		// Build partition groups
 		partitions := make(map[string][]windowPartEntry)
 		partitionOrder := []string{} // preserve order of first appearance
+		partitionKeys := map[string][]interface{}{}
 		pFolds := c.windowExprsFold(we.PartitionBy, selectCols, table)
 
-		for i, row := range rows {
+		for n := range rows {
+			i := n
+			if order != nil {
+				i = order[n]
+			}
+			row := rows[i]
 			var fRow []interface{}
 			if i < len(fullRows) {
 				fRow = fullRows[i]
@@ -49,6 +62,9 @@ func (c *Catalog) evaluateWindowFunctions(rows [][]interface{}, selectCols []sel
 					keyVals = append(keyVals, foldAt(pFolds, pi, c.evalWindowExprOnRow(pExpr, row, selectCols, table, args, fRow)))
 				}
 				partKey = rowKeyForDedup(keyVals)
+				if _, seen := partitionKeys[partKey]; !seen {
+					partitionKeys[partKey] = keyVals
+				}
 			}
 
 			if _, exists := partitions[partKey]; !exists {
@@ -59,6 +75,15 @@ func (c *Catalog) evaluateWindowFunctions(rows [][]interface{}, selectCols []sel
 
 		// Process each partition
 		c.evalWindowPartitions(rows, colIdx, we, partitions, partitionOrder, selectCols, table, args)
+		if len(we.PartitionBy) > 0 || len(we.OrderBy) > 0 {
+			order = windowRowOrder(partitions, partitionOrder, partitionKeys, len(rows))
+		}
+	}
+	if order != nil && stmt != nil && len(stmt.OrderBy) == 0 {
+		permuteRows(rows, order)
+		if len(fullRows) == len(rows) {
+			permuteRows(fullRows, order)
+		}
 	}
 
 	// Columns that nest window functions inside an expression (e.g.
@@ -119,6 +144,41 @@ func (c *Catalog) evaluateWindowFunctions(rows [][]interface{}, selectCols []sel
 	}
 
 	return rows
+}
+
+// windowRowOrder is the row order a window's sort leaves: partitions by
+// their keys (NULL first, as MySQL sorts them), each partition's rows as
+// evalWindowPartitions sorted them.
+func windowRowOrder(partitions map[string][]windowPartEntry, partitionOrder []string, partitionKeys map[string][]interface{}, n int) []int {
+	keys := append([]string(nil), partitionOrder...)
+	sort.SliceStable(keys, func(a, b int) bool {
+		ka, kb := partitionKeys[keys[a]], partitionKeys[keys[b]]
+		for i := 0; i < len(ka) && i < len(kb); i++ {
+			if c := compareValues(ka[i], kb[i]); c != 0 {
+				return c < 0
+			}
+		}
+		return false
+	})
+	order := make([]int, 0, n)
+	for _, k := range keys {
+		for _, e := range partitions[k] {
+			order = append(order, e.originalIdx)
+		}
+	}
+	return order
+}
+
+// permuteRows rearranges rows so that the i-th row is the order[i]-th
+// one, in place (callers keep their slice).
+func permuteRows(rows [][]interface{}, order []int) {
+	if len(order) != len(rows) {
+		return
+	}
+	src := append([][]interface{}(nil), rows...)
+	for i, j := range order {
+		rows[i] = src[j]
+	}
 }
 
 // computeWindowExprColumn computes the per-row values of a single window
@@ -367,6 +427,9 @@ func bindFrameParams(we *query.WindowExpr, args []interface{}) *query.WindowExpr
 		if i := b.Param.Index; i >= 0 && i < len(args) {
 			if n, ok := toFloat64(arithmeticOperand(args[i])); ok && n >= 0 {
 				cp.Offset = int(n)
+				if n != math.Trunc(n) {
+					cp.Fraction = n // RANGE ? PRECEDING with 1.5
+				}
 			}
 		}
 		return &cp
@@ -1221,6 +1284,9 @@ func (r *windowFrameResolver) bound(b *query.WindowFrameBound, i int, isStart bo
 // over the partition's sorted non-NULL keys.
 func (r *windowFrameResolver) offsetBound(b *query.WindowFrameBound, i int, isStart bool) int {
 	off := float64(b.Offset)
+	if b.Fraction != 0 {
+		off = b.Fraction
+	}
 	// PRECEDING moves toward the start of the sort order.
 	if (b.Type == "PRECEDING") != r.desc {
 		off = -off

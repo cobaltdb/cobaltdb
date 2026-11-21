@@ -137,7 +137,7 @@ func TestV20AdvancedFeatures(t *testing.T) {
 	afExec(t, db, ctx, "INSERT INTO wf_test VALUES (5, 'Sales', 95)")
 
 	check("ROW_NUMBER basic",
-		"SELECT ROW_NUMBER() OVER (ORDER BY salary DESC) FROM wf_test LIMIT 1", 3) // First physical row (salary=100) is 3rd when sorted by salary DESC (120,110,100)
+		"SELECT ROW_NUMBER() OVER (ORDER BY salary DESC) FROM wf_test LIMIT 1", 1) // MySQL returns the rows in the window's order: the top salary first
 
 	check("ROW_NUMBER partition",
 		"SELECT ROW_NUMBER() OVER (PARTITION BY dept ORDER BY salary DESC) FROM wf_test WHERE dept = 'Eng' ORDER BY salary DESC LIMIT 1", 1)

@@ -3,6 +3,7 @@ package query
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -1132,6 +1133,9 @@ func (p *Parser) parseWindowExpr(funcName string, args []Expression, filter Expr
 			return nil, err
 		}
 		windowExpr.Frame = frame
+		if frame.Mode == "ROWS" && (frameFractional(frame.Start) || frameFractional(frame.End)) {
+			return nil, fmt.Errorf("Window '<unnamed window>': frame start or end is negative, NULL or of non-integral type") //nolint:staticcheck // MySQL's message (3586)
+		}
 		if frame.Mode == "RANGE" && len(windowExpr.OrderBy) != 1 && (frameHasOffset(frame.Start) || frameHasOffset(frame.End)) {
 			return nil, fmt.Errorf("RANGE frame with <n> PRECEDING/FOLLOWING requires exactly one ORDER BY expression")
 		}
@@ -1142,6 +1146,10 @@ func (p *Parser) parseWindowExpr(funcName string, args []Expression, filter Expr
 	}
 
 	return windowExpr, nil
+}
+
+func frameFractional(b *WindowFrameBound) bool {
+	return b != nil && b.Fraction != 0
 }
 
 func frameHasOffset(b *WindowFrameBound) bool {
@@ -1202,16 +1210,27 @@ func (p *Parser) parseWindowFrameBound() (*WindowFrameBound, error) {
 		}
 		return &WindowFrameBound{Type: "CURRENT_ROW"}, nil
 	case p.current().Type == TokenNumber:
+		// A RANGE offset may be any number (RANGE 1.5 PRECEDING); ROWS
+		// offsets must be integers (checked in parseWindowFrame).
+		var fraction float64
 		offset, err := strconv.Atoi(p.current().Literal)
 		if err != nil {
-			return nil, fmt.Errorf("invalid frame offset: %s", p.current().Literal)
+			f, ferr := strconv.ParseFloat(p.current().Literal, 64)
+			if ferr != nil || f < 0 || math.IsInf(f, 0) {
+				return nil, fmt.Errorf("invalid frame offset: %s", p.current().Literal)
+			}
+			if f == math.Trunc(f) && f < 1<<53 {
+				offset = int(f)
+			} else {
+				fraction = f
+			}
 		}
 		p.advance()
 		if p.match(TokenPreceding) {
-			return &WindowFrameBound{Type: "PRECEDING", Offset: offset}, nil
+			return &WindowFrameBound{Type: "PRECEDING", Offset: offset, Fraction: fraction}, nil
 		}
 		if p.match(TokenFollowing) {
-			return &WindowFrameBound{Type: "FOLLOWING", Offset: offset}, nil
+			return &WindowFrameBound{Type: "FOLLOWING", Offset: offset, Fraction: fraction}, nil
 		}
 		return nil, fmt.Errorf("expected PRECEDING or FOLLOWING after frame offset")
 	case p.current().Type == TokenQuestion:

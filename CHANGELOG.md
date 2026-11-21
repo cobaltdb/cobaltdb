@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A query with window functions and no ORDER BY returns its rows in the
+  order of its last sorted window, as MySQL does (partitions by their
+  keys, then the window's ORDER BY; ties keep the previous window's
+  order): `SELECT id, ROW_NUMBER() OVER (ORDER BY score DESC) FROM t`
+  lists the top score first instead of in table order. RANGE frames take
+  fractional offsets (`RANGE BETWEEN 1.5 PRECEDING AND CURRENT ROW`); a
+  fractional ROWS offset is MySQL's 3586. A set operation mixing an
+  integer literal or integer function with a DECIMAL is DECIMAL
+  (`SELECT 1 UNION ALL SELECT 2.5` sends 1.0 and 2.5), not DOUBLE.
 - DECIMAL division follows MySQL's decimal library: the quotient keeps
   whole words of nine fraction digits, truncated, and later arithmetic
   reads it as is. `1/3` is still shown as `0.3333`, but `1/3*3 = 1` is now
