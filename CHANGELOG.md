@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- GROUP BY without ORDER BY returns groups in MySQL 8.4's order: sorted
+  by key (NULL first) when MySQL groups by sorting (GROUP_CONCAT,
+  JSON_ARRAYAGG, JSON_OBJECTAGG or a DISTINCT aggregate) or through an
+  index on the grouped columns (no WHERE, or one on that index's columns),
+  else in the order groups first appear. Past the parallel threshold
+  (1,000 rows) groups were ordered by their encoded keys (1, 10, 2); they
+  now keep first appearance there too. Windows inside expressions
+  (`v - AVG(v) OVER (PARTITION BY g)`) order the rows like plain windows.
 - A query with window functions and no ORDER BY returns its rows in the
   order of its last sorted window, as MySQL does (partitions by their
   keys, then the window's ORDER BY; ties keep the previous window's

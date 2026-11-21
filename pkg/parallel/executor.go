@@ -154,6 +154,53 @@ func ParallelGroupBy(values [][]byte, workers int, threshold int, groupFn func([
 	return merged
 }
 
+// ParallelGroupByOrdered is ParallelGroupBy whose groupFn also returns
+// its keys in the order they first appear in its chunk; the result lists
+// every key in the order it first appears in values (chunks are merged in
+// order, and so are each group's rows).
+func ParallelGroupByOrdered(values [][]byte, workers int, threshold int, groupFn func([][]byte) (map[string][][]interface{}, []string)) (map[string][][]interface{}, []string) {
+	n := len(values)
+	workers = defaultWorkers(workers)
+	if n == 0 || workers <= 1 || n < threshold {
+		return groupFn(values)
+	}
+
+	sz := chunkSize(n, workers)
+	numChunks := (n + sz - 1) / sz
+	localMaps := make([]map[string][][]interface{}, numChunks)
+	localOrders := make([][]string, numChunks)
+
+	var wg sync.WaitGroup
+	var pc panicCapture
+	for i := 0; i < numChunks; i++ {
+		start := i * sz
+		end := start + sz
+		if end > n {
+			end = n
+		}
+		wg.Add(1)
+		go func(idx, s, e int) {
+			defer wg.Done()
+			defer pc.recoverWorker()
+			localMaps[idx], localOrders[idx] = groupFn(values[s:e])
+		}(i, start, end)
+	}
+	wg.Wait()
+	pc.repanic()
+
+	merged := make(map[string][][]interface{})
+	var order []string
+	for i, m := range localMaps {
+		for _, k := range localOrders[i] {
+			if _, seen := merged[k]; !seen {
+				order = append(order, k)
+			}
+			merged[k] = append(merged[k], m[k]...)
+		}
+	}
+	return merged, order
+}
+
 // ParallelAggregate splits values into chunks and computes partial aggregates in parallel.
 // The mergeFn combines partial results into a final result.
 //

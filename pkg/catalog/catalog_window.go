@@ -79,12 +79,6 @@ func (c *Catalog) evaluateWindowFunctions(rows [][]interface{}, selectCols []sel
 			order = windowRowOrder(partitions, partitionOrder, partitionKeys, len(rows))
 		}
 	}
-	if order != nil && stmt != nil && len(stmt.OrderBy) == 0 {
-		permuteRows(rows, order)
-		if len(fullRows) == len(rows) {
-			permuteRows(fullRows, order)
-		}
-	}
 
 	// Columns that nest window functions inside an expression (e.g.
 	// SUM(x) OVER () + 1): compute each window value, then re-evaluate the
@@ -95,7 +89,7 @@ func (c *Catalog) evaluateWindowFunctions(rows [][]interface{}, selectCols []sel
 		}
 		perRow := make(map[*query.WindowExpr][]interface{}, len(ci.embeddedWindows))
 		for _, we := range ci.embeddedWindows {
-			perRow[we] = c.computeWindowExprColumn(we, rows, fullRows, selectCols, table, args)
+			perRow[we], order = c.computeWindowExprColumn(we, rows, fullRows, selectCols, table, args, order)
 		}
 		// Aggregates outside the windows (SUM(v) / SUM(SUM(v)) OVER ()) read
 		// the group's computed columns (windowAggregateRefs made them);
@@ -142,6 +136,12 @@ func (c *Catalog) evaluateWindowFunctions(rows [][]interface{}, selectCols []sel
 			}
 		}
 	}
+	if order != nil && stmt != nil && len(stmt.OrderBy) == 0 {
+		permuteRows(rows, order)
+		if len(fullRows) == len(rows) {
+			permuteRows(fullRows, order)
+		}
+	}
 
 	return rows
 }
@@ -182,12 +182,21 @@ func permuteRows(rows [][]interface{}, order []int) {
 }
 
 // computeWindowExprColumn computes the per-row values of a single window
-// expression over the given rows, returning a slice indexed by row position.
-func (c *Catalog) computeWindowExprColumn(we *query.WindowExpr, rows, fullRows [][]interface{}, selectCols []selectColInfo, table *TableDef, args []interface{}) []interface{} {
+// expression over the given rows, returning a slice indexed by row
+// position. It reads the rows in order (nil: as given) and also returns
+// the order the window's sort leaves (see evaluateWindowFunctions; order
+// itself for OVER ()).
+func (c *Catalog) computeWindowExprColumn(we *query.WindowExpr, rows, fullRows [][]interface{}, selectCols []selectColInfo, table *TableDef, args []interface{}, order []int) ([]interface{}, []int) {
 	partitions := make(map[string][]windowPartEntry)
 	partitionOrder := []string{}
+	partitionKeys := map[string][]interface{}{}
 	pFolds := c.windowExprsFold(we.PartitionBy, selectCols, table)
-	for i, row := range rows {
+	for n := range rows {
+		i := n
+		if order != nil {
+			i = order[n]
+		}
+		row := rows[i]
 		var fRow []interface{}
 		if i < len(fullRows) {
 			fRow = fullRows[i]
@@ -200,6 +209,9 @@ func (c *Catalog) computeWindowExprColumn(we *query.WindowExpr, rows, fullRows [
 				keyVals = append(keyVals, foldAt(pFolds, pi, c.evalWindowExprOnRow(pExpr, row, selectCols, table, args, fRow)))
 			}
 			partKey = rowKeyForDedup(keyVals)
+			if _, seen := partitionKeys[partKey]; !seen {
+				partitionKeys[partKey] = keyVals
+			}
 		}
 		if _, exists := partitions[partKey]; !exists {
 			partitionOrder = append(partitionOrder, partKey)
@@ -216,7 +228,10 @@ func (c *Catalog) computeWindowExprColumn(we *query.WindowExpr, rows, fullRows [
 	for i := range scratch {
 		out[i] = scratch[i][0]
 	}
-	return out
+	if len(we.PartitionBy) > 0 || len(we.OrderBy) > 0 {
+		order = windowRowOrder(partitions, partitionOrder, partitionKeys, len(rows))
+	}
+	return out, order
 }
 
 func (c *Catalog) evalWindowExprOnRow(expr query.Expression, row []interface{}, selectCols []selectColInfo, table *TableDef, args []interface{}, fullRowOpt ...[]interface{}) interface{} {

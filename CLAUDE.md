@@ -642,6 +642,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `windowRowOrder`, `permuteRows`, which also permutes fullRows in place
   so callers stay aligned), as MySQL returns them; windows with an empty
   OVER () do not reorder.
+- **Group order** — without ORDER BY, single-table GROUP BY groups come
+  in first-appearance order (the parallel path too,
+  `parallel.ParallelGroupByOrdered`), or sorted by key when MySQL's plan
+  sorts them (`sortedGroupOrder`, `catalog_group_order.go`: sort-based
+  aggregates, or GROUP BY columns leading an index with a WHERE on that
+  index's columns only). Join GROUP BY keeps first appearance.
 - **Window frames** — explicit ROWS and RANGE frames are resolved by
   `windowFrameResolver` (`catalog_window.go`); a frame starting at
   UNBOUNDED PRECEDING extends one accumulator from row to row

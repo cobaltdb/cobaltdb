@@ -198,6 +198,8 @@ func (c *Catalog) computeAggregatesWithGroupBy(table *TableDef, stmt *query.Sele
 		return nil, nil, err
 	}
 
+	groupOrder = c.sortedGroupOrder(table, stmt, args, groupBySpecs, groups, groupOrder)
+
 	// Compute aggregate result for each group
 	groupResultRows, aggErr := c.computeGroupResultRows(groups, groupOrder, stmt, selectCols, table, args)
 	if aggErr != nil {
@@ -458,10 +460,11 @@ func (c *Catalog) buildGroupByGroups(table *TableDef, stmt *query.SelectStmt, ar
 		var firstRowErr error
 		var rowErrMu sync.Mutex
 		lend := c.lendSubqueryCache()
-		groups = parallel.ParallelGroupBy(allValues, c.parallelWorkers, c.parallelThreshold,
-			func(chunk [][]byte) map[string][][]interface{} {
+		groups, groupOrder = parallel.ParallelGroupByOrdered(allValues, c.parallelWorkers, c.parallelThreshold,
+			func(chunk [][]byte) (map[string][][]interface{}, []string) {
 				defer lend()()
 				localGroups := make(map[string][][]interface{})
+				var localOrder []string
 				for _, valueData := range chunk {
 					fullRow, live, decodeErr := decodeLiveRow(valueData, len(table.Columns))
 					if decodeErr != nil {
@@ -517,21 +520,19 @@ func (c *Catalog) buildGroupByGroups(table *TableDef, stmt *query.SelectStmt, ar
 						}
 					}
 					key := groupKey.String()
+					if _, seen := localGroups[key]; !seen {
+						localOrder = append(localOrder, key)
+					}
 					localGroups[key] = append(localGroups[key], fullRow)
 				}
-				return localGroups
+				return localGroups, localOrder
 			})
 		if firstRowErr != nil {
 			return nil, nil, firstRowErr
 		}
-		for k := range groups {
-			groupOrder = append(groupOrder, k)
-		}
-		// Go map iteration is randomized, so without this a GROUP BY with no
-		// ORDER BY would emit groups in a different order on every run once the
-		// parallel threshold is crossed. Sort the group keys for a deterministic
-		// (and stable across runs) ordering.
-		sort.Strings(groupOrder)
+		// Groups keep the order they first appear in, as on the
+		// sequential path (sorting the encoded keys put 'I:10' before
+		// 'I:2' once a table passed the parallel threshold).
 	} else {
 		for _, valueData := range allValues {
 			fullRow, live, err := decodeLiveRow(valueData, len(table.Columns))

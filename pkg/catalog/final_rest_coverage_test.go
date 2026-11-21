@@ -158,7 +158,7 @@ func TestComputeWindowExprColumn_NoRows(t *testing.T) {
 		Args:     []query.Expression{&query.StarExpr{}},
 	}
 
-	result := c.computeWindowExprColumn(we, nil, nil, nil, nil, nil)
+	result, _ := c.computeWindowExprColumn(we, nil, nil, nil, nil, nil, nil)
 	if len(result) != 0 {
 		t.Errorf("expected 0 results, got %d", len(result))
 	}
@@ -199,7 +199,7 @@ func TestComputeWindowExprColumn_RowNumber(t *testing.T) {
 	}
 
 	selectCols := []selectColInfo{{name: "val", index: 0}}
-	result := c.computeWindowExprColumn(we, rows, rows, selectCols, tbl, nil)
+	result, _ := c.computeWindowExprColumn(we, rows, rows, selectCols, tbl, nil, nil)
 	if len(result) != 3 {
 		t.Fatalf("expected 3 results, got %d", len(result))
 	}
@@ -250,7 +250,7 @@ func TestComputeWindowExprColumn_PartitionBy(t *testing.T) {
 		{name: "grp", index: 0},
 		{name: "val", index: 1},
 	}
-	result := c.computeWindowExprColumn(we, rows, rows, selectCols, tbl, nil)
+	result, _ := c.computeWindowExprColumn(we, rows, rows, selectCols, tbl, nil, nil)
 	if len(result) != 3 {
 		t.Fatalf("expected 3 results, got %d", len(result))
 	}
