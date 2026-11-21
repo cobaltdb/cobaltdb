@@ -34,4 +34,12 @@ func TestJSONExtractionKeepsNumberTypes(t *testing.T) {
 			t.Errorf("%s = %q, want %q", q, got, want)
 		}
 	}
+
+	// A grouped JSON column sorts in MySQL's JSON order: numbers, then
+	// strings (it sorted "2" among the numbers).
+	mustExec(t, db, ctx, `CREATE TABLE jo (id INT PRIMARY KEY, d JSON)`)
+	mustExec(t, db, ctx, `INSERT INTO jo VALUES (1, '{"v":1}'), (2, '{"v":2.5}'), (3, '{"v":"2"}'), (4, '{"v":10}')`)
+	if got, want := rowsToStr(t, db, ctx, "SELECT d->'$.v', COUNT(*) FROM jo GROUP BY d->'$.v' ORDER BY 1"), "1|1;2.5|1;10|1;2|1"; got != want {
+		t.Errorf("grouped JSON ORDER BY = %q, want %q", got, want)
+	}
 }

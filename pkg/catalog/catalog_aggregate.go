@@ -1278,6 +1278,20 @@ func (c *Catalog) applyGroupByOrderBy(rows [][]interface{}, selectCols []selectC
 	// row indexes sorted, ties by position (see applyOrderBy).
 	keys := make([]interface{}, len(rows)*len(orderBy))
 	missing := make([]bool, len(rows)*len(orderBy))
+	// A JSON sort column orders in MySQL's JSON order (numbers before
+	// strings), as applyOrderBy does for ungrouped results.
+	jsonKinds := make([]int, len(orderBy))
+	for k, ob := range orderBy {
+		jsonKinds[k] = query.JSONOperandKind(ob.Expr)
+		if idx := resolvedIdx[k]; jsonKinds[k] == 0 && idx >= 0 && idx < len(selectCols) {
+			if selectCols[idx].originalExpr != nil {
+				jsonKinds[k] = query.JSONOperandKind(selectCols[idx].originalExpr)
+			}
+			if jsonKinds[k] == 0 {
+				jsonKinds[k] = selectCols[idx].jsonKind
+			}
+		}
+	}
 	for r, row := range sorted {
 		for k := range orderBy {
 			idx := resolvedIdx[k]
@@ -1287,6 +1301,10 @@ func (c *Catalog) applyGroupByOrderBy(rows [][]interface{}, selectCols []selectC
 				continue
 			}
 			v := row[idx]
+			if jsonKinds[k] != 0 {
+				keys[at] = v // compared in JSON order
+				continue
+			}
 			if idx < len(selectCols) {
 				if e := selectCols[idx].enum; e != nil && v != nil {
 					v = enumOrdinal(e, v)
@@ -1306,6 +1324,17 @@ func (c *Catalog) applyGroupByOrderBy(rows [][]interface{}, selectCols []selectC
 			ka, kb := a*len(orderBy)+k, b*len(orderBy)+k
 			if missing[ka] || missing[kb] {
 				continue
+			}
+			if jsonKinds[k] != 0 && keys[ka] != nil && keys[kb] != nil {
+				if cmp, ok := query.CompareJSONOperands(keys[ka], keys[kb], jsonKinds[k]); ok {
+					if cmp != 0 {
+						if ob.Desc {
+							return -cmp
+						}
+						return cmp
+					}
+					continue
+				}
 			}
 			if cmp := compareOrderByValues(keys[ka], keys[kb], ob); cmp != 0 {
 				return cmp

@@ -14,7 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and in string functions (`CONCAT(d->'$.a')`), and an extracted integer
   is embedded by JSON_ARRAY/JSON_ARRAYAGG/JSON_OBJECTAGG as written (it
   became 1.0). Through the embedded API an extracted JSON integer is now
-  an int64 (was a float64).
+  an int64 (was a float64). ORDER BY of a grouped JSON column follows
+  MySQL's JSON order (numbers before strings), as ungrouped ORDER BY did.
 - `SELECT *` of a view or of an earlier CTE inside a CTE or derived table
   keeps the columns' result types (`WITH x AS (SELECT * FROM v) SELECT v2
   FROM x` sends a DECIMAL view column as 3.00, not 3).
