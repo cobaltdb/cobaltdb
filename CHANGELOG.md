@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- SUM and AVG of a DOUBLE/FLOAT column or a double expression use float
+  arithmetic, as MySQL does: `SUM(x)` of 0.1 and 0.2 is
+  0.30000000000000004 and `AVG` of them 0.15000000000000002, on grouped,
+  ungrouped and window paths. They were rounded to the values' decimals
+  (0.3), the treatment DECIMAL values keep.
 - Non-strict writes to TIME and BIT columns warn as MySQL does: an
   unreadable TIME is 1265 and keeps the time the value starts with
   (`'12abc'` is 00:00:12, it was 00:00:00), a TIME written in full but out

@@ -298,6 +298,7 @@ type selectColInfo struct {
 	aggregateType    string           // COUNT, SUM, AVG, MIN, MAX
 	aggregateCol     string           // column name for SUM, AVG, MIN, MAX
 	aggregateExpr    query.Expression // full expression for SUM(expr), AVG(expr), etc.
+	approxArg        bool             // SUM/AVG of a DOUBLE: float arithmetic (sumAccumulator.approx)
 	aggregateArgs    []query.Expression
 	aggregateSep     string           // GROUP_CONCAT separator
 	aggregateSepOK   bool             // true when GROUP_CONCAT separator was explicit

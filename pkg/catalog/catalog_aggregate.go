@@ -670,7 +670,7 @@ func (c *Catalog) computeAggregatesForExpr(expr query.Expression, groupRows [][]
 				continue
 			}
 		}
-		aggResults[fc] = reduceBasicAggregateWithSeparator(toUpperFast(fc.Name), values, len(aggregateRows), isCountStar, fc.Distinct, c.groupConcatSeparatorForRows(fc, aggregateRows, exprColumns, args))
+		aggResults[fc] = reduceBasicAggregateApprox(toUpperFast(fc.Name), values, len(aggregateRows), isCountStar, fc.Distinct, c.groupConcatSeparatorForRows(fc, aggregateRows, exprColumns, args), c.approxAggregateArg(fc, exprColumns))
 		if err := aggregateFailureErr(aggResults[fc]); err != nil {
 			return nil, err
 		}
@@ -772,6 +772,11 @@ type sumAccumulator struct {
 	// exact holds the sum once a Decimal or a BIGINT UNSIGNED past BIGINT
 	// was added (catalog_decimal_exact.go): from then on it is exact.
 	exact *big.Rat
+	// approx: the argument is a DOUBLE (FLOAT/DOUBLE column, double
+	// expression): summed and divided in floats, as MySQL does, without
+	// the decimal rounding DECIMAL values get (0.1 + 0.2 is
+	// 0.30000000000000004).
+	approx bool
 }
 
 // add folds one value into the sum. NULLs and non-numeric values are ignored,
@@ -842,7 +847,7 @@ func (a *sumAccumulator) result() interface{} {
 		return query.ExactNumber(a.exact)
 	}
 	if a.isFloat {
-		if !a.inexact {
+		if !a.inexact && !a.approx {
 			// The exact decimal sum, as for DECIMAL values in MySQL.
 			return roundToDecimals(a.fsum, a.scale)
 		}
@@ -859,6 +864,12 @@ func reduceBasicAggregate(funcName string, values []interface{}, groupSize int, 
 }
 
 func reduceBasicAggregateWithSeparator(funcName string, values []interface{}, groupSize int, isCountStar, distinct bool, separator string) interface{} {
+	return reduceBasicAggregateApprox(funcName, values, groupSize, isCountStar, distinct, separator, false)
+}
+
+// reduceBasicAggregateApprox is reduceBasicAggregateWithSeparator whose
+// SUM/AVG argument is a DOUBLE when approx (sumAccumulator.approx).
+func reduceBasicAggregateApprox(funcName string, values []interface{}, groupSize int, isCountStar, distinct bool, separator string, approx bool) interface{} {
 	if distinct && !isCountStar {
 		values = distinctAggregateValues(values)
 	}
@@ -875,13 +886,13 @@ func reduceBasicAggregateWithSeparator(funcName string, values []interface{}, gr
 		}
 		return count
 	case "SUM":
-		var acc sumAccumulator
+		acc := sumAccumulator{approx: approx}
 		for _, v := range values {
 			acc.add(v)
 		}
 		return acc.result()
 	case "AVG":
-		var acc sumAccumulator
+		acc := sumAccumulator{approx: approx}
 		var count int64
 		for _, v := range values {
 			if v == nil {
@@ -2316,6 +2327,19 @@ func minMaxFolded(fn string, values []interface{}, fold foldKind) interface{} {
 	return best
 }
 
+// approxAggregateArg reports a SUM/AVG whose argument is a DOUBLE over
+// columns (sumAccumulator.approx).
+func (c *Catalog) approxAggregateArg(fc *query.FunctionCall, columns []ColumnDef) bool {
+	if fc == nil || len(fc.Args) == 0 {
+		return false
+	}
+	switch strings.ToUpper(fc.Name) {
+	case "SUM", "AVG":
+		return query.ApproximateExpr(fc.Args[0], &EvalContext{Catalog: c, Columns: columns})
+	}
+	return false
+}
+
 // argFolds is the fold fc's first argument compares under over columns.
 func (c *Catalog) argFolds(fc *query.FunctionCall, columns []ColumnDef) foldKind {
 	if fc == nil || len(fc.Args) == 0 || !c.foldingCollations.Load() {
@@ -2330,6 +2354,15 @@ func (c *Catalog) argFolds(fc *query.FunctionCall, columns []ColumnDef) foldKind
 // (computeAggregateValue): GROUP_CONCAT(DISTINCT s) lists 'A' and 'a'
 // once, keeping the first met.
 func (c *Catalog) withMinMaxFold(ci selectColInfo, columns []ColumnDef) selectColInfo {
+	if ci.aggregateType == "SUM" || ci.aggregateType == "AVG" {
+		// A DOUBLE argument sums in floats (sumAccumulator.approx).
+		expr := ci.aggregateExpr
+		if expr == nil && ci.aggregateCol != "" && ci.aggregateCol != "*" {
+			expr = &query.Identifier{Name: ci.aggregateCol}
+		}
+		ci.approxArg = expr != nil && query.ApproximateExpr(expr, &EvalContext{Catalog: c, Columns: columns})
+		return ci
+	}
 	groupConcatDistinct := ci.aggregateType == "GROUP_CONCAT" && ci.isDistinct
 	if (ci.aggregateType != "MIN" && ci.aggregateType != "MAX" && !groupConcatDistinct) || !c.foldingCollations.Load() {
 		return ci

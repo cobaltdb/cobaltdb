@@ -1426,7 +1426,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   the operands' decimals (`decimalPlaces`, `decimalResult`; `%`/MOD by `decimalModulo`,
   `sumAccumulator.scale`/`average`, `catalog_decimal_round.go`; an AVG
   path must use `sumAccumulator.average`). Values with more than 15
-  decimals count as DOUBLEs and are not rounded.
+  decimals count as DOUBLEs and are not rounded, nor are SUM/AVG of a
+  DOUBLE argument (`sumAccumulator.approx`, set from
+  `query.ApproximateExpr` by every SUM/AVG path: `withMinMaxFold`,
+  `approxAggregateArg`, `windowArgApprox`, the fast path).
   ROUND of an approximate expression (exponent literal, FLOAT/DOUBLE/REAL
   column, DOUBLE functions, ABS/CEIL/ROUND/SUM/AVG/MIN/MAX of one, a string
   literal in arithmetic; `query.approximateExpr`) rounds half to even, and

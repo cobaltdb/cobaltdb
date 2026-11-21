@@ -111,7 +111,7 @@ func (a *sumAccumulator) average(count int64) interface{} {
 		return query.ExactFraction(query.RoundRat(q, 4))
 	}
 	sum, _ := toFloat64(a.result())
-	if a.isFloat && !a.inexact {
+	if a.isFloat && !a.inexact && !a.approx {
 		// Divide the sum as an integer count of 10^-scale units, so the
 		// quotient is the float nearest the exact decimal one (299.9 / 2999
 		// is 0.09999999999999999 in floats, 29990 / 299900 is 0.1).

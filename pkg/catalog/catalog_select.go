@@ -2380,7 +2380,7 @@ func computeAggregateValue(ci selectColInfo, values []interface{}, groupRows [][
 		if ci.isDistinct {
 			values = distinctAggregateValues(values)
 		}
-		var sacc sumAccumulator
+		sacc := sumAccumulator{approx: ci.approxArg}
 		for _, v := range values {
 			sacc.add(v)
 		}
@@ -2389,7 +2389,7 @@ func computeAggregateValue(ci selectColInfo, values []interface{}, groupRows [][
 		if ci.isDistinct {
 			values = distinctAggregateValues(values)
 		}
-		var acc sumAccumulator
+		acc := sumAccumulator{approx: ci.approxArg}
 		var count int64
 		for _, v := range values {
 			if v != nil {
@@ -3048,7 +3048,7 @@ func (cat *Catalog) computeViewAggregateValue(fn string, fc *query.FunctionCall,
 		}
 		return int64(len(aggregateRows)), nil
 	case "SUM":
-		var sacc sumAccumulator
+		sacc := sumAccumulator{approx: cat.approxAggregateArg(fc, columns)}
 		for _, row := range aggregateRows {
 			if len(fc.Args) > 0 {
 				val, err := evaluateExpression(cat, row, columns, fc.Args[0], args)
@@ -3059,7 +3059,7 @@ func (cat *Catalog) computeViewAggregateValue(fn string, fc *query.FunctionCall,
 		}
 		return sacc.result(), nil
 	case "AVG":
-		var acc sumAccumulator
+		acc := sumAccumulator{approx: cat.approxAggregateArg(fc, columns)}
 		var count int64
 		for _, row := range aggregateRows {
 			if len(fc.Args) > 0 {

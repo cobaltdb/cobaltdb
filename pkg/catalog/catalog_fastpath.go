@@ -332,6 +332,12 @@ func (cat *Catalog) trySimpleAggregateFastPath(stmt *query.SelectStmt, args []in
 		sacc   sumAccumulator // int64-exact SUM accumulation (matches the GROUP BY path)
 	}
 	states := make([]aggState, len(specs))
+	for i, spec := range specs {
+		if (spec.funcName == "SUM" || spec.funcName == "AVG") && spec.colIdx >= 0 && spec.colIdx < len(table.Columns) {
+			// A FLOAT/DOUBLE column sums in floats (sumAccumulator.approx).
+			states[i].sacc.approx = (&EvalContext{Catalog: cat, Columns: table.Columns}).ColumnIsApproximate("", table.Columns[spec.colIdx].Name)
+		}
+	}
 	// MAX of a case-insensitive column with an index and no WHERE reads
 	// the index's last entry in MySQL, so of values that compare equal it
 	// returns the last in key order ('B' over 'b'); a scan keeps the first.
