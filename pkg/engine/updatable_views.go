@@ -401,7 +401,7 @@ var aggregateNames = map[string]bool{
 	"COUNT": true, "SUM": true, "AVG": true, "MIN": true, "MAX": true, "GROUP_CONCAT": true,
 	"STD": true, "STDDEV": true, "STDDEV_POP": true, "STDDEV_SAMP": true, "VARIANCE": true,
 	"VAR_POP": true, "VAR_SAMP": true, "BIT_AND": true, "BIT_OR": true, "BIT_XOR": true,
-	"JSON_ARRAYAGG": true, "JSON_OBJECTAGG": true,
+	"JSON_ARRAYAGG": true, "JSON_OBJECTAGG": true, "ST_COLLECT": true,
 }
 
 // hasAggregateCall reports whether e calls an aggregate function.

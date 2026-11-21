@@ -1825,6 +1825,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `interpolateAlong`: each repeated point placed from the previous one as
   p0*(1-t) + p1*t) and the discrete ST_FrechetDistance/ST_HausdorffDistance
   (Boost's pair rules, 3704 otherwise) are Cartesian only;
+  the ST_Collect aggregate is `stCollect` (`catalog_spatial_collect.go`;
+  its errors travel through the value-only reduce functions as an
+  `aggregateFailure`, which callers that can fail turn back into the
+  error with `aggregateFailureErr`; windows give NULL and a warning);
   line/polygon buffers and set operations are not implemented. Result
   types: `spatialFunctionTypes`
   (`pkg/engine/result_types.go`).

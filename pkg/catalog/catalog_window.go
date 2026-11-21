@@ -968,14 +968,15 @@ func (c *Catalog) evalWindowAggFunc(rows [][]interface{}, colIdx int, entries []
 	case "STDDEV", "STDDEV_POP", "STDDEV_SAMP", "STD", "VARIANCE", "VAR_POP", "VAR_SAMP", "BIT_AND", "BIT_OR", "BIT_XOR":
 		c.evalWindowStatAgg(rows, colIdx, entries, we, selectCols, table, args)
 		return true
-	case "JSON_ARRAYAGG", "JSON_OBJECTAGG":
+	case "JSON_ARRAYAGG", "JSON_OBJECTAGG", "ST_COLLECT":
 		c.evalWindowJSONAgg(rows, colIdx, entries, we, selectCols, table, args)
 		return true
 	}
 	return false
 }
 
-// evalWindowJSONAgg computes JSON_ARRAYAGG(x) / JSON_OBJECTAGG(k, v) OVER
+// evalWindowJSONAgg computes JSON_ARRAYAGG(x) / JSON_OBJECTAGG(k, v) (and
+// ST_Collect(g)) OVER
 // (...) over each row's frame (an explicit frame, else up to the last
 // peer with ORDER BY, else the partition), embedding values as the
 // grouped aggregates do. They were NULL.
@@ -997,6 +998,10 @@ func (c *Catalog) evalWindowJSONAgg(rows [][]interface{}, colIdx int, entries []
 			ctx = NewEvalContext(c, entry.fullRow, table.Columns, args)
 		}
 		v := c.evalWindowExprOnRow(valueArg, entry.row, selectCols, table, args, entry.fullRow)
+		if we.Function == "ST_COLLECT" {
+			vals[i] = v
+			continue
+		}
 		vals[i] = query.JSONArgument(valueArg, v, ctx)
 		if isObject {
 			keys[i] = c.evalWindowExprOnRow(we.Args[0], entry.row, selectCols, table, args, entry.fullRow)
@@ -1023,6 +1028,17 @@ func (c *Catalog) evalWindowJSONAgg(rows [][]interface{}, colIdx int, entries []
 		}
 		if end < start {
 			rows[entry.originalIdx][colIdx] = nil
+			continue
+		}
+		if we.Function == "ST_COLLECT" {
+			// Window evaluation cannot fail the statement: an invalid
+			// geometry or mixed SRIDs give NULL with the error as a warning.
+			v := stCollect(vals[start : end+1])
+			if err := aggregateFailureErr(v); err != nil {
+				noteWarning(err)
+				v = nil
+			}
+			rows[entry.originalIdx][colIdx] = v
 			continue
 		}
 		var out []byte

@@ -130,7 +130,7 @@ func isWhereAggregate(fc *query.FunctionCall) bool {
 	switch strings.ToUpper(fc.Name) {
 	case "COUNT", "SUM", "AVG", "GROUP_CONCAT", "JSON_ARRAYAGG", "JSON_OBJECTAGG",
 		"STDDEV", "STDDEV_POP", "STDDEV_SAMP", "STD", "VARIANCE", "VAR_POP", "VAR_SAMP",
-		"BIT_AND", "BIT_OR", "BIT_XOR":
+		"BIT_AND", "BIT_OR", "BIT_XOR", "ST_COLLECT":
 		return true
 	case "MIN", "MAX":
 		return len(fc.Args) == 1

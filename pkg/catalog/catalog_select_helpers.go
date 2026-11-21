@@ -746,7 +746,7 @@ func checkAggregateArity(expr query.Expression) error {
 	for _, fc := range calls {
 		switch toUpperFast(fc.Name) {
 		case "SUM", "AVG", "STD", "STDDEV", "STDDEV_POP", "STDDEV_SAMP",
-			"VARIANCE", "VAR_POP", "VAR_SAMP", "BIT_AND", "BIT_OR", "BIT_XOR":
+			"VARIANCE", "VAR_POP", "VAR_SAMP", "BIT_AND", "BIT_OR", "BIT_XOR", "ST_COLLECT":
 			if len(fc.Args) != 1 {
 				return fmt.Errorf("%s takes exactly 1 argument, got %d", toUpperFast(fc.Name), len(fc.Args))
 			}

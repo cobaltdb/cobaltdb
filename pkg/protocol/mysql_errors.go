@@ -151,6 +151,7 @@ var mysqlSQLStates = map[uint16]string{
 	3516: "22S01", // ER_UNEXPECTED_GEOMETRY_TYPE
 	3618: "22S00", // ER_NOT_IMPLEMENTED_FOR_GEOGRAPHIC_SRS
 	3704: "22S00", // ER_NOT_IMPLEMENTED_FOR_CARTESIAN_SRS
+	4034: "22S05", // ER_GIS_DIFFERENT_SRIDS_AGGREGATION
 	3706: "22003", // ER_NONPOSITIVE_RADIUS
 	1235: "42000", // ER_NOT_SUPPORTED_YET
 }
@@ -278,6 +279,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 3643 // ER_WRONG_SRID_FOR_COLUMN
 	case has("invalid gis data provided to function"):
 		return 3037 // ER_GIS_INVALID_DATA
+	case has("contains geometries with different srids"):
+		return 4034 // ER_GIS_DIFFERENT_SRIDS_AGGREGATION
 	case has("given two geometries of different srids"):
 		return 3033 // ER_GIS_DIFFERENT_SRIDS
 	case has("there's no spatial reference system with srid"):

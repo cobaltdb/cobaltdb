@@ -56,7 +56,7 @@ func (sb StringBox) MarshalJSON() ([]byte, error) {
 func isAggregateFuncName(name string) bool {
 	switch name {
 	case "COUNT", "SUM", "AVG", "MIN", "MAX", "GROUP_CONCAT",
-		"JSON_ARRAYAGG", "JSON_OBJECTAGG",
+		"JSON_ARRAYAGG", "JSON_OBJECTAGG", "ST_COLLECT",
 		"STDDEV", "STDDEV_POP", "STDDEV_SAMP", "STD",
 		"VARIANCE", "VAR_POP", "VAR_SAMP",
 		"BIT_AND", "BIT_OR", "BIT_XOR":

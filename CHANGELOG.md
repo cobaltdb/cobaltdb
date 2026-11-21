@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Spatial: the `ST_Collect` aggregate (also with DISTINCT, GROUP BY, joins
+  and OVER) returns MySQL's collection of the non-NULL geometries in row
+  order: a MULTIPOINT/MULTILINESTRING/MULTIPOLYGON when all are of one
+  basic kind, else a GEOMETRYCOLLECTION, NULL without any. A non-geometry
+  is 3037 and mixed SRIDs 4034 (as a NULL with a warning in a window).
 - Spatial: `MBROverlaps`, `ST_LineInterpolatePoint`, `ST_LineInterpolatePoints`,
   `ST_PointAtDistance`, `ST_FrechetDistance` and `ST_HausdorffDistance` are
   implemented with MySQL 8.4's (Boost Geometry's) results on Cartesian SRSs:

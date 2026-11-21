@@ -339,6 +339,9 @@ func (c *Catalog) computeGroupResultRows(groups map[string][][]interface{}, grou
 					return nil, firstAggErr
 				}
 				resultRow[i] = computeAggregateValue(c.withMinMaxFold(c.selectColInfoWithGroupConcatSeparator(ci, aggregateRows, table.Columns, args), table.Columns), values, aggregateRows)
+				if err := aggregateFailureErr(resultRow[i]); err != nil {
+					return nil, err
+				}
 				if ci.aggregateType == "GROUP_CONCAT" && resultRow[i] != nil {
 					if joined, ok := resultRow[i].(string); ok && len(joined) > maxStringResultLen {
 						resultRow[i] = joined[:maxStringResultLen]
@@ -666,6 +669,9 @@ func (c *Catalog) computeAggregatesForExpr(expr query.Expression, groupRows [][]
 			}
 		}
 		aggResults[fc] = reduceBasicAggregateWithSeparator(toUpperFast(fc.Name), values, len(aggregateRows), isCountStar, fc.Distinct, c.groupConcatSeparatorForRows(fc, aggregateRows, exprColumns, args))
+		if err := aggregateFailureErr(aggResults[fc]); err != nil {
+			return nil, err
+		}
 	}
 	return aggResults, nil
 }
@@ -943,6 +949,8 @@ func reduceBasicAggregateWithSeparator(funcName string, values []interface{}, gr
 		return query.MySQLJSONLayout(string(out))
 	case "STDDEV", "STDDEV_POP", "STDDEV_SAMP", "STD", "VARIANCE", "VAR_POP", "VAR_SAMP", "BIT_AND", "BIT_OR", "BIT_XOR":
 		return computeStdevVar(values, funcName)
+	case "ST_COLLECT":
+		return stCollect(values)
 	}
 	return nil
 }

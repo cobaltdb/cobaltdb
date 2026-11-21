@@ -2181,6 +2181,9 @@ func (c *Catalog) computeJoinGroupAggregates(stmt *query.SelectStmt, selectCols 
 					return nil, firstAggErr
 				}
 				resultRow[i] = computeAggregateValue(c.withMinMaxFold(c.selectColInfoWithGroupConcatSeparator(ci, aggregateRows, allColumns, args), allColumns), values, aggregateRows)
+				if err := aggregateFailureErr(resultRow[i]); err != nil {
+					return nil, err
+				}
 			} else {
 				colIdx := -1
 				// An expression's name is its alias; looking it up as a
@@ -2394,7 +2397,7 @@ func computeAggregateValue(ci selectColInfo, values []interface{}, groupRows [][
 			return capGroupConcat(strings.Join(parts, groupConcatSeparatorFromInfo(ci)))
 		}
 		return nil
-	case "JSON_ARRAYAGG", "JSON_OBJECTAGG":
+	case "JSON_ARRAYAGG", "JSON_OBJECTAGG", "ST_COLLECT":
 		return reduceBasicAggregate(ci.aggregateType, values, len(groupRows), false, ci.isDistinct)
 	case "STDDEV", "STDDEV_POP", "STDDEV_SAMP", "STD", "VARIANCE", "VAR_POP", "VAR_SAMP", "BIT_AND", "BIT_OR", "BIT_XOR":
 		if ci.isDistinct {
@@ -2955,6 +2958,17 @@ func (cat *Catalog) applyOuterQueryProjection(stmt *query.SelectStmt, filteredRo
 }
 
 func (cat *Catalog) computeViewAggregate(fn string, fc *query.FunctionCall, rows [][]interface{}, columns []ColumnDef, args []interface{}) (interface{}, error) {
+	v, err := cat.computeViewAggregateValue(fn, fc, rows, columns, args)
+	if err == nil {
+		err = aggregateFailureErr(v)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return v, nil
+}
+
+func (cat *Catalog) computeViewAggregateValue(fn string, fc *query.FunctionCall, rows [][]interface{}, columns []ColumnDef, args []interface{}) (interface{}, error) {
 	aggregateRows, err := cat.aggregateRowsForFunction(fc, rows, columns, args)
 	if err != nil {
 		return nil, err
@@ -3072,6 +3086,18 @@ func (cat *Catalog) computeViewAggregate(fn string, fc *query.FunctionCall, rows
 				if err == nil {
 					values = append(values, val)
 				}
+			}
+		}
+		return reduceBasicAggregate(fn, values, len(aggregateRows), false, false), nil
+	case "ST_COLLECT":
+		values := make([]interface{}, 0, len(aggregateRows))
+		for _, row := range aggregateRows {
+			if len(fc.Args) > 0 {
+				val, err := evaluateExpression(cat, row, columns, fc.Args[0], args)
+				if err != nil {
+					return nil, err
+				}
+				values = append(values, val)
 			}
 		}
 		return reduceBasicAggregate(fn, values, len(aggregateRows), false, false), nil
