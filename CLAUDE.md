@@ -2139,6 +2139,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `->>` and JSON_UNQUOTE(JSON_EXTRACT()) (`FunctionCall.unquoteExtract`)
   return a number's written JSON text (`jsonExtractNumberText`); JSON
   values do not record MySQL's DECIMAL/DOUBLE number types.
+  JSON_PRETTY writes MySQL's layout (`mysqlPrettyJSON`: keys by length
+  then bytes, numbers as the document holds them; a JSON-typed argument
+  arrives as `query.JSONText` and keeps DECIMAL scales, text is parsed
+  first). A JSON aggregate substituted into its expression is
+  `CastExpr.KeepJSON`, returned as written rather than parsed again.
   JSON_SCHEMA_VALID/VALIDATION_REPORT validate draft 4 schemas
   (`catalog_json_schema.go`, numbers kept as json.Number so 1.0 is no
   integer).

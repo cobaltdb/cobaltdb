@@ -25,6 +25,8 @@ func jsonArgString(args []interface{}, idx int) (string, bool) {
 		return *v, true
 	case StringBox:
 		return v.String(), true
+	case query.JSONText:
+		return string(v), true
 	default:
 		return "", false
 	}
@@ -293,11 +295,21 @@ func evaluateJSONFunction(funcName string, args []interface{}) (interface{}, err
 		if args[0] == nil {
 			return nil, nil // NULL, as MySQL returns
 		}
+		_, typed := args[0].(query.JSONText)
 		jsonData, ok := jsonArgString(args, 0)
 		if !ok {
 			return nil, nil
 		}
-		return JSONPretty(jsonData)
+		if !typed {
+			// Text is parsed as MySQL parses it: '[2.50]' holds the
+			// double 2.5.
+			var probe interface{}
+			if err := json.Unmarshal([]byte(jsonData), &probe); err != nil {
+				return nil, fmt.Errorf("Invalid JSON text in argument 1 to function json_pretty: %q", err.Error()) //nolint:staticcheck // MySQL's message (3141)
+			}
+			jsonData = canonicalJSONText(jsonData)
+		}
+		return mysqlPrettyJSON(jsonData)
 
 	case "JSON_MINIFY":
 		if len(args) < 1 {

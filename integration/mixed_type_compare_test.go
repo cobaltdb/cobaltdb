@@ -23,6 +23,7 @@ func TestBetweenComparesUnderOneType(t *testing.T) {
 		{"SELECT '5' BETWEEN 1 AND '10', '2024-01-31' BETWEEN 1 AND 'abc', '1e1' BETWEEN 5 AND '20', '-3' BETWEEN -5 AND '-1'", "true|false|true|true"},
 		{"SELECT id FROM bt WHERE s BETWEEN 1 AND '10' ORDER BY id", "1"},
 		{"SELECT id FROM bt WHERE ('2024-01-31' BETWEEN a AND 'abc') IS NOT NULL ORDER BY id", "1;2;3"},
+		{"SELECT COUNT(*) FROM bt WHERE (0x41 BETWEEN a AND '') IS NULL", "0"},
 	} {
 		if got := rowsToStr(t, db, ctx, c.q); got != c.want {
 			t.Errorf("%s\n got  %s\n want %s", c.q, got, c.want)

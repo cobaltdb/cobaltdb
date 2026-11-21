@@ -179,6 +179,14 @@ func jsonExtractionsAsDocuments(name string, exprs []Expression, args []interfac
 			args[i] = s
 		}
 	}
+	if strings.EqualFold(name, "JSON_PRETTY") && len(args) > 0 && len(exprs) > 0 && jsonTypedExpr(exprs[0], nil) {
+		// A JSON function's document keeps its numbers' types (a DECIMAL's
+		// scale); a string argument is parsed, so its numbers are read as
+		// MySQL reads JSON text.
+		if s, isString := args[0].(string); isString {
+			args[0] = JSONText(s)
+		}
+	}
 }
 
 func containsInt(list []int, n int) bool {

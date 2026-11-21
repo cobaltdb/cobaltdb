@@ -1927,7 +1927,7 @@ func aggregateLiteral(call *query.FunctionCall, v interface{}) query.Expression 
 		// around it embeds it as a document: JSON_OBJECT('k',
 		// JSON_ARRAYAGG(n)) is {"k": [1, 2]}, not {"k": "[1, 2]"}.
 		if text, ok := v.(string); ok {
-			return &query.CastExpr{Expr: &query.StringLiteral{Value: text}, DataType: query.TokenJSON, TypeName: "JSON", Length: -1, Scale: -1}
+			return &query.CastExpr{Expr: &query.StringLiteral{Value: text}, DataType: query.TokenJSON, TypeName: "JSON", Length: -1, Scale: -1, KeepJSON: true}
 		}
 	}
 	lit := valueToLiteral(v)

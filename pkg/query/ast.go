@@ -2633,7 +2633,13 @@ func (e *BetweenExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		// MySQL picks BETWEEN's comparison type from the operands' types,
 		// not their values: next to an INT column that is NULL in this
 		// row, '2024-01-31' BETWEEN a AND 'abc' still compares numbers.
-		val, lower, upper = ne.NumericOperand(val), ne.NumericOperand(lower), ne.NumericOperand(upper)
+		num := func(x Expression, v interface{}) interface{} {
+			if h, ok := IsHexLiteral(x); ok && v != nil {
+				return h.HexNumber() // 0x41 is 65 here
+			}
+			return ne.NumericOperand(v)
+		}
+		val, lower, upper = num(e.Expr, val), num(e.Lower, lower), num(e.Upper, upper)
 	}
 	return ev.EvalBetween(val, lower, upper, e.Not)
 }
@@ -2780,6 +2786,11 @@ type CastExpr struct {
 	// index: the JSON array's elements cast to type (a scalar is a
 	// one-element array).
 	Array bool
+	// KeepJSON: CAST(text AS JSON) of a document the engine produced (a
+	// JSON aggregate's result substituted into its expression), kept as
+	// written: its numbers keep their DECIMAL scale, which parsing the
+	// text as JSON input would turn into doubles. Never parsed.
+	KeepJSON bool
 }
 
 func (e *CastExpr) nodeType() string { return "CastExpr" }
@@ -2791,6 +2802,11 @@ func (e *CastExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	}
 	if e.Array {
 		return e.evalArray(ev, val)
+	}
+	if e.KeepJSON {
+		if s, ok := val.(string); ok {
+			return JSONText(s), nil
+		}
 	}
 	switch strings.ToUpper(e.TypeName) {
 	case "CHAR", "VARCHAR", "TEXT", "NCHAR":

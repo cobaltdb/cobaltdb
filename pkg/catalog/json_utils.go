@@ -1356,3 +1356,87 @@ func exactJSONNumbers(v interface{}, top bool) interface{} {
 	}
 	return v
 }
+
+// mysqlPrettyJSON is JSON_PRETTY's text: two-space indents, one member
+// or element per line, keys in MySQL's order (length, then bytes),
+// numbers as written and strings escaped as MySQL writes them (no HTML
+// escapes). json.MarshalIndent sorted keys alphabetically, rewrote
+// numbers through float64 (146.50 became 146.5) and wrote '<' as \u003c.
+func mysqlPrettyJSON(text string) (string, error) {
+	dec := json.NewDecoder(strings.NewReader(text))
+	dec.UseNumber()
+	var doc interface{}
+	if err := dec.Decode(&doc); err != nil {
+		return "", fmt.Errorf("invalid JSON: %w", err)
+	}
+	var b strings.Builder
+	if !writePrettyJSON(&b, doc, 0) {
+		return JSONPretty(text)
+	}
+	return b.String(), nil
+}
+
+func writePrettyJSON(b *strings.Builder, v interface{}, indent int) bool {
+	pad := func(n int) { b.WriteString(strings.Repeat(" ", n)) }
+	switch x := v.(type) {
+	case map[string]interface{}:
+		if len(x) == 0 {
+			b.WriteString("{}")
+			return true
+		}
+		keys := make([]string, 0, len(x))
+		for k := range x {
+			keys = append(keys, k)
+		}
+		sort.Slice(keys, func(i, j int) bool {
+			if len(keys[i]) != len(keys[j]) {
+				return len(keys[i]) < len(keys[j])
+			}
+			return keys[i] < keys[j]
+		})
+		b.WriteString("{\n")
+		for i, k := range keys {
+			pad(indent + 2)
+			kt, ok := query.MySQLJSONText(k)
+			if !ok {
+				return false
+			}
+			b.WriteString(kt + ": ")
+			if !writePrettyJSON(b, x[k], indent+2) {
+				return false
+			}
+			if i < len(keys)-1 {
+				b.WriteByte(',')
+			}
+			b.WriteByte('\n')
+		}
+		pad(indent)
+		b.WriteByte('}')
+		return true
+	case []interface{}:
+		if len(x) == 0 {
+			b.WriteString("[]")
+			return true
+		}
+		b.WriteString("[\n")
+		for i, e := range x {
+			pad(indent + 2)
+			if !writePrettyJSON(b, e, indent+2) {
+				return false
+			}
+			if i < len(x)-1 {
+				b.WriteByte(',')
+			}
+			b.WriteByte('\n')
+		}
+		pad(indent)
+		b.WriteByte(']')
+		return true
+	}
+	t, ok := query.MySQLJSONText(v)
+	if !ok {
+		return false
+	}
+	b.WriteString(t)
+	return true
+}

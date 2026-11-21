@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- JSON_PRETTY writes MySQL's text: keys in MySQL's order (was
+  alphabetical), DECIMAL values with their scale (146.50 was 146.5),
+  `<`, `>` and `&` unescaped (were \u003c ...); invalid JSON is error
+  3141. A DECIMAL inside JSON_ARRAYAGG/JSON_OBJECTAGG keeps its scale
+  when the aggregate is used inside another JSON function.
 - BETWEEN compares all three operands as numbers when one is numeric, as
   MySQL does: `'5' BETWEEN 1 AND '10'` is true (it compared '5' with '10'
   as text), also when a numeric column is NULL in the row.
