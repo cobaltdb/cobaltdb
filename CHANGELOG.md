@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- SHOW CREATE USER answers from the server's accounts in MySQL's
+  statement shape, without the password hash (it was a parse error);
+  another account needs an administrator (1044), an unknown one is 1396.
+  Errors 1044 and 1141 carry MySQL's SQLSTATE 42000 (they sent HY000).
 - SELECT ... INTO OUTFILE 'file' [FIELDS ...] [LINES ...] and INTO DUMPFILE
   write the result to a server file inside the allowed directories
   (`-fdw-allowed-dir`, reported as @@secure_file_priv; none configured

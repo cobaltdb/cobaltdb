@@ -11,6 +11,46 @@ import (
 
 var showGrantsStatement = regexp.MustCompile(`(?is)^\s*SHOW\s+GRANTS(?:\s+FOR\s+(.+?))?\s*;?\s*$`)
 
+var showCreateUserStatement = regexp.MustCompile(`(?is)^\s*SHOW\s+CREATE\s+USER\s+(.+?)\s*;?\s*$`)
+
+// handleShowCreateUser answers SHOW CREATE USER from the server's
+// accounts with MySQL's statement shape (admin tools and MySQL Shell's
+// dump utilities ask for it; it was a parse error). The password hash is
+// left out: accounts keep Argon2id hashes, which MySQL cannot load, and
+// CobaltDB's CREATE USER takes IDENTIFIED BY 'password'. The rules are
+// SHOW GRANTS': another account needs an administrator (1044), an unknown
+// one is 1396. It reports false when the statement is not SHOW CREATE
+// USER or the server runs without authentication.
+func (c *MySQLClient) handleShowCreateUser(sql string) (bool, error) {
+	m := showCreateUserStatement.FindStringSubmatch(sql)
+	if m == nil {
+		return false, nil
+	}
+	authenticator, enabled := c.server.authSnapshot()
+	if !enabled || authenticator == nil {
+		return false, nil
+	}
+	target := c.username
+	if spec := strings.TrimSpace(m[1]); !currentUserSpec(spec) {
+		target = grantAccountName(spec)
+	}
+	if !strings.EqualFold(target, c.username) {
+		if me, err := authenticator.GetUser(c.username); err != nil || !me.IsAdmin {
+			return true, c.sendErrorPacket(1044, fmt.Sprintf("Access denied for user '%s'@'%%' to database 'mysql'", c.username))
+		}
+	}
+	user, err := authenticator.GetUser(target)
+	if err != nil {
+		return true, c.sendErrorPacket(1396, fmt.Sprintf("Operation SHOW CREATE USER failed for '%s'@'%%'", target))
+	}
+	plugin := c.server.authPlugin
+	if plugin == "" {
+		plugin = mysqlNativePassword
+	}
+	stmt := "CREATE USER `" + user.Username + "`@`%` IDENTIFIED WITH '" + plugin + "' REQUIRE NONE PASSWORD EXPIRE DEFAULT ACCOUNT UNLOCK PASSWORD HISTORY DEFAULT PASSWORD REUSE INTERVAL DEFAULT PASSWORD REQUIRE CURRENT DEFAULT"
+	return true, c.sendResultSetFromRows(engine.NewRows([]string{"CREATE USER for " + user.Username + "@%"}, [][]interface{}{{stmt}}))
+}
+
 // handleShowGrants answers SHOW GRANTS [FOR user] from the server's
 // accounts, as MySQL does: the engine, which knows no accounts, answered
 // every user with root's full privileges. Another account's grants need an

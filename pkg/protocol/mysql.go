@@ -1561,6 +1561,9 @@ func (c *MySQLClient) handleOneQuery(sql string) error {
 	if ok, full := showProcesslist(sql); ok {
 		return c.processList(full)
 	}
+	if handled, err := c.handleShowCreateUser(sql); handled {
+		return err // mysql_show_grants.go
+	}
 	if handled, err := c.handleShowGrants(sql); handled {
 		return err // mysql_show_grants.go
 	}

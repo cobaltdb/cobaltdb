@@ -81,6 +81,25 @@ func TestMySQLShowGrants(t *testing.T) {
 	if _, err := grants("boss", "SHOW GRANTS FOR 'nobody'@'%'"); err == nil || !strings.Contains(err.Error(), "1141") {
 		t.Errorf("unknown account: %v", err)
 	}
+	// SHOW CREATE USER has MySQL's statement shape without the password
+	// hash (it was a parse error), under SHOW GRANTS' rules.
+	const tail = " IDENTIFIED WITH 'mysql_native_password' REQUIRE NONE PASSWORD EXPIRE DEFAULT ACCOUNT UNLOCK PASSWORD HISTORY DEFAULT PASSWORD REUSE INTERVAL DEFAULT PASSWORD REQUIRE CURRENT DEFAULT"
+	for _, tc := range []struct{ user, q, want string }{
+		{"reader", "SHOW CREATE USER reader", "CREATE USER `reader`@`%`" + tail},
+		{"boss", "SHOW CREATE USER CURRENT_USER()", "CREATE USER `boss`@`%`" + tail},
+		{"boss", "SHOW CREATE USER 'reader'@'%'", "CREATE USER `reader`@`%`" + tail},
+	} {
+		got, err := grants(tc.user, tc.q)
+		if err != nil || got != tc.want {
+			t.Errorf("%s as %s: %q, %v; want %q", tc.q, tc.user, got, err, tc.want)
+		}
+	}
+	if _, err := grants("reader", "SHOW CREATE USER boss"); err == nil || !strings.Contains(err.Error(), "Error 1044 (42000)") {
+		t.Errorf("reader reading boss's account: %v", err)
+	}
+	if _, err := grants("boss", "SHOW CREATE USER nobody"); err == nil || !strings.Contains(err.Error(), "1396") {
+		t.Errorf("unknown account: %v", err)
+	}
 }
 
 // TestDefaultCollationReported pins the default collation SHOW CHARACTER

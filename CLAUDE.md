@@ -2106,8 +2106,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   UPDATE info "Rows matched: m  Changed: c  Warnings: 0", always as a
   length-encoded string (MySQL's net_send_ok; Connector/J fails on an EOF
   string).
-- MySQL `SHOW GRANTS [FOR user]` is answered by the protocol from the
-  authenticator's accounts (`mysql_show_grants.go`; the engine's answer,
+- MySQL `SHOW GRANTS [FOR user]` and `SHOW CREATE USER` (no password
+  hash: accounts keep Argon2id hashes) are answered by the protocol from
+  the authenticator's accounts (`mysql_show_grants.go`; the engine's answer,
   full privileges, serves servers without authentication).
 - MySQL `KILL [QUERY | CONNECTION] id` and `SHOW [FULL] PROCESSLIST` are
   answered by the protocol (`pkg/protocol/mysql_kill.go`) from the
