@@ -348,12 +348,26 @@ var datelikeRe = regexp.MustCompile(`^\d{1,4}[-/.]\d{1,2}[-/.]\d{1,2}([ T]\d{1,2
 // 1366 "Incorrect ... value"), and an impossible date (2024-02-30) is
 // 1264 "Out of range value" while text that is no date is 1265 (both were
 // 1292). Other conversions keep the strict error's wording.
+// timeShapeRe is a TIME value written in one of MySQL's full forms.
+var timeShapeRe = regexp.MustCompile(`^-?(\d+ )?\d+(:\d+(:\d+(\.\d*)?)?)?$`)
+
 func lenientConversionWarning(col *ColumnDef, original interface{}, err error) error {
-	truncated := fmt.Errorf("Data truncated for column '%s'", col.Name) //nolint:staticcheck // MySQL's message
+	truncated := fmt.Errorf("Data truncated for column '%s'", col.Name)      //nolint:staticcheck // MySQL's message
+	outOfRange := fmt.Errorf("Out of range value for column '%s'", col.Name) //nolint:staticcheck // MySQL's message
+	if col.SQLType != "" && declaredLimitsFor(col.SQLType).isBit {
+		return outOfRange // too many bits for BIT(n), as MySQL words it (1264)
+	}
 	if s, isText := original.(string); isText {
 		trimmed := strings.TrimSpace(s)
 		limits := declaredLimitsFor(col.SQLType)
 		switch {
+		case col.SQLType != "" && limits.isTime:
+			// A time written in full but out of range ('-900:00:00',
+			// '25:61:00') is 1264; anything else ('xx', '12abc') 1265.
+			if timeShapeRe.MatchString(trimmed) {
+				return outOfRange
+			}
+			return truncated
 		case col.SQLType != "" && limits.temporal != temporalNone:
 			if datelikeRe.MatchString(trimmed) && dateFieldsInRange(trimmed) {
 				// A date whose fields are in range but which does not

@@ -153,7 +153,7 @@ func enforceColumnTypes(table *TableDef, row []interface{}) error {
 				if fixed, ok := lenientColumnValue(&table.Columns[i], row[i]); ok {
 					original := row[i]
 					row[i] = fixed
-					if strings.Contains(err.Error(), "too long") {
+					if strings.Contains(err.Error(), "too long") && !declaredLimitsFor(col.SQLType).isBit {
 						// Cut in a non-strict write: MySQL's 1265.
 						noteWarning(fmt.Errorf("Data truncated for column '%s'", col.Name)) //nolint:staticcheck // MySQL's message
 					} else {

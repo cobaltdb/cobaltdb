@@ -363,8 +363,18 @@ func formatTimeColumn(d time.Duration, fsp int) string {
 
 // lenientTimeValue is the TIME a non-strict write stores for a value the
 // column refuses: the range's end for a time past it, else 00:00:00.
+// timePrefixRe is the leading part of a value MySQL reads as a time.
+var timePrefixRe = regexp.MustCompile(`^-?\d+(:\d{1,2}(:\d{1,2}(\.\d+)?)?)?`)
+
 func lenientTimeValue(v interface{}, fsp int) string {
-	if d, ok := parseTimeValue(ValueToStringKey(v)); ok {
+	text := ValueToStringKey(v)
+	if _, ok := parseTimeValue(text); !ok {
+		// MySQL keeps the time a value starts with: '12abc' is 00:00:12.
+		if prefix := timePrefixRe.FindString(strings.TrimSpace(text)); prefix != "" {
+			text = prefix
+		}
+	}
+	if d, ok := parseTimeValue(text); ok {
 		if d > maxTimeValue {
 			d = maxTimeValue
 		} else if d < -maxTimeValue {

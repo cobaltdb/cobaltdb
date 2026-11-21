@@ -42,4 +42,17 @@ func TestLenientWriteWarnings(t *testing.T) {
 	if got := rowsToStr(t, db, ctx, "SELECT i, d, dt, f FROM n ORDER BY id"); got != "12|0000-00-00|0000-00-00 00:00:00|0;0|2024-01-01|NULL|NULL" {
 		t.Errorf("rows = %s", got)
 	}
+
+	// TIME: an unreadable value is 1265 and keeps the time it starts
+	// with ('12abc' is 00:00:12), one written in full but out of range is
+	// 1264; too many bits for BIT(n) is 1264 (they were 1292 and 1265).
+	mustExec(t, db, ctx, "CREATE TABLE tw (id INT PRIMARY KEY, g TIME, h BIT(2), t TIME)")
+	mustExec(t, db, ctx, "INSERT INTO tw VALUES (1, '12abc', 7, '-900:00:00')")
+	if got, want := rowsToStr(t, db, ctx, "SHOW WARNINGS"), "Warning|1265|Data truncated for column 'g' at row 1;"+
+		"Warning|1264|Out of range value for column 'h' at row 1;Warning|1264|Out of range value for column 't' at row 1"; got != want {
+		t.Errorf("TIME/BIT warnings:\n got %s\nwant %s", got, want)
+	}
+	if got, want := rowsToStr(t, db, ctx, "SELECT g, h + 0, t FROM tw"), "00:00:12|3|-838:59:59"; got != want {
+		t.Errorf("TIME/BIT values = %s, want %s", got, want)
+	}
 }

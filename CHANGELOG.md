@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Non-strict writes to TIME and BIT columns warn as MySQL does: an
+  unreadable TIME is 1265 and keeps the time the value starts with
+  (`'12abc'` is 00:00:12, it was 00:00:00), a TIME written in full but out
+  of range is 1264, and too many bits for BIT(n) is 1264 (they were 1292
+  and 1265).
 - JSON extractions keep MySQL's JSON number types: an integer stays an
   integer and a double keeps its `.0` (`d->'$.a'` of a stored 2.0 is 2.0,
   1e2 is 100.0) at the top level, inside extracted documents (`d->'$'`)
