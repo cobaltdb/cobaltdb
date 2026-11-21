@@ -131,7 +131,8 @@ func (db *DB) functionalKeyParts(table string, cols []string) []string {
 }
 
 // upsertFunctionalKeyValue is, for ON DUPLICATE KEY UPDATE, the value a
-// hidden functional key column takes for an inserted row: its expression
+// generated column (a hidden functional key part, or a declared generated
+// column with a UNIQUE key) takes for an inserted row: its expression
 // with the row's value expressions for the columns it reads; ok false
 // when it reads a column the INSERT does not give.
 func upsertFunctionalKeyValue(table *catalog.TableDef, column string, colPos map[string]int, row []query.Expression) (query.Expression, bool) {
@@ -139,7 +140,7 @@ func upsertFunctionalKeyValue(table *catalog.TableDef, column string, colPos map
 		return nil, false
 	}
 	for _, col := range table.Columns {
-		if !col.Hidden || !strings.EqualFold(col.Name, column) {
+		if col.Generated == "" || !strings.EqualFold(col.Name, column) {
 			continue
 		}
 		parsed, err := query.Parse("SELECT " + col.Generated)

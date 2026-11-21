@@ -734,6 +734,8 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 	compositePK := len(table.PrimaryKey) > 1
 
 	defer setWarningRow(0)
+	ignored := &ignoredAutoIncrements{table: table}
+	defer ignored.finish()
 	for rowIdx, valueRow := range valueRows {
 		setWarningRow(rowIdx + 1)
 		autoIncValue = 0
@@ -870,6 +872,7 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 			key, autoIncValue = k, 0
 		}
 		if skipRow {
+			ignored.skip(c, autoIncValue) // as on the direct path
 			continue
 		}
 
@@ -931,6 +934,7 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 			break
 		}
 		if skipRow {
+			ignored.skip(c, autoIncValue) // an ignored row
 			continue
 		}
 
@@ -1538,9 +1542,32 @@ func (c *Catalog) defaultPrimaryKeyKey(table *TableDef, row []interface{}, hasPr
 	return k, true
 }
 
-func (c *Catalog) releaseAutoIncrement(table *TableDef, v int64) {
-	if v > 0 {
-		atomic.CompareAndSwapInt64(&table.AutoIncSeq, v, v-1)
+func (c *Catalog) releaseAutoIncrement(table *TableDef, v int64) bool {
+	return v > 0 && atomic.CompareAndSwapInt64(&table.AutoIncSeq, v, v-1)
+}
+
+// ignoredAutoIncrements counts the AUTO_INCREMENT values an INSERT IGNORE
+// gave back for rows it skipped. MySQL reserves one value per row for the
+// statement: a skipped row's value goes to the next row, and the values
+// left over are used up when the statement ends (INSERT IGNORE of 'dup',
+// 'new' gives 'new' the skipped row's id, and the next statement's id
+// follows both).
+type ignoredAutoIncrements struct {
+	table    *TableDef
+	released int64
+}
+
+// skip gives a skipped row's value back for the statement's next row.
+func (g *ignoredAutoIncrements) skip(c *Catalog, v int64) {
+	if c.releaseAutoIncrement(g.table, v) {
+		g.released++
+	}
+}
+
+// finish uses up the values given back and not taken again.
+func (g *ignoredAutoIncrements) finish() {
+	if g.released > 0 {
+		atomic.AddInt64(&g.table.AutoIncSeq, g.released)
 	}
 }
 
@@ -1935,6 +1962,8 @@ func (c *Catalog) insertLocked(ctx context.Context, stmt *query.InsertStmt, args
 	compositePK := len(table.PrimaryKey) > 1
 
 	defer setWarningRow(0)
+	ignored := &ignoredAutoIncrements{table: table}
+	defer ignored.finish()
 	for rowIdx, valueRow := range valueRows {
 		setWarningRow(rowIdx + 1)
 		rowValues, key, autoIncValue, skipRow, rowErr := c.prepareInsertRow(
@@ -1946,6 +1975,9 @@ func (c *Catalog) insertLocked(ctx context.Context, stmt *query.InsertStmt, args
 			break
 		}
 		if skipRow {
+			// INSERT IGNORE gives an ignored row's AUTO_INCREMENT value
+			// back, as MySQL restores it (restore_auto_increment).
+			ignored.skip(c, autoIncValue)
 			continue
 		}
 		// Each row goes to its own partition (see the buffered path).
@@ -2017,6 +2049,7 @@ func (c *Catalog) insertLocked(ctx context.Context, stmt *query.InsertStmt, args
 			break
 		}
 		if skipRow {
+			ignored.skip(c, autoIncValue) // an ignored row
 			continue
 		}
 		stmtInserts = append(stmtInserts, stmtInsert)

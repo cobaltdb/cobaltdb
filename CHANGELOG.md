@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- ON DUPLICATE KEY UPDATE finds a conflict on a UNIQUE key over a
+  generated column (it failed with 1062); `VALUES(c)` of a column the INSERT
+  leaves out is the column's default; a row alias reference to such a
+  column (`new.c`) fails with 1054 before any row is written (the rows
+  without a conflict were inserted first).
+- INSERT IGNORE numbers AUTO_INCREMENT rows as MySQL does: a skipped row's
+  value goes to the statement's next row (it left a gap), and the statement
+  still uses up one value per row, so later inserts continue after them.
+- Keywords MySQL does not reserve name columns in expressions: `SELECT id,
+  full FROM t` was a parse error.
 - Regular expressions use ICU's Unicode classes, as MySQL does:
   `[[:alpha:]]`, `[[:alnum:]]`, `\w` match accented and non-Latin letters,
   `[[:digit:]]`/`\d` any decimal digit, `[[:punct:]]` punctuation only

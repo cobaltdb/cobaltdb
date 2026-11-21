@@ -111,6 +111,16 @@ func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []
 	}
 
 	result := Result{upsert: true}
+	upsertRowAlias := newUpsertAlias(stmt.OnConflict).withJSONColumns(table, colPos).withDefaults(db, table, stmt.Table, colPos)
+	if len(valueRows) > 0 {
+		// A reference the clause cannot resolve (new.c of a column the
+		// INSERT leaves out) fails the statement before any row is written,
+		// as in MySQL.
+		probe := valueRows[0]
+		if _, err := substituteUpsertValuesInSetClauses(stmt.OnConflict.DoUpdate, colPos, probe, upsertRowAlias); err != nil {
+			return Result{}, err
+		}
+	}
 	reserve := newUpsertAutoIncReservation(db, stmt, table, len(valueRows))
 	defer reserve.finish()
 	for rowIdx, row := range valueRows {
@@ -181,13 +191,13 @@ func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []
 				continue
 			}
 
-			updateSet, substErr := substituteUpsertValuesInSetClauses(doUpdate, colPos, row, newUpsertAlias(stmt.OnConflict).withJSONColumns(table, colPos))
+			updateSet, substErr := substituteUpsertValuesInSetClauses(doUpdate, colPos, row, upsertRowAlias)
 			if substErr != nil {
 				return Result{}, substErr
 			}
 			updWhere := where
 			if onWhere != nil {
-				cond, condErr := substituteUpsertValuesExpr(onWhere, colPos, row, newUpsertAlias(stmt.OnConflict).withJSONColumns(table, colPos))
+				cond, condErr := substituteUpsertValuesExpr(onWhere, colPos, row, upsertRowAlias)
 				if condErr != nil {
 					return Result{}, condErr
 				}
@@ -437,7 +447,7 @@ func substituteUpsertValuesExpr(expr query.Expression, colPos map[string]int, ro
 			if v, ok := alias.aliasColumnValue(e.Column, row); ok && alias.name != "" && strings.EqualFold(e.Table, alias.name) {
 				return v, nil
 			}
-			return upsertProposedValue(e.Column, colPos, row, alias)
+			return upsertProposedValueOf(e.Table, e.Column, colPos, row, alias)
 		}
 		return query.CloneExpression(e), nil
 	case *query.Identifier:
@@ -449,7 +459,7 @@ func substituteUpsertValuesExpr(expr query.Expression, colPos map[string]int, ro
 		return query.CloneExpression(e), nil
 	case *query.ColumnRef:
 		if isUpsertRowRef(e.Table, alias) {
-			return upsertProposedValue(e.Column, colPos, row, alias)
+			return upsertProposedValueOf(e.Table, e.Column, colPos, row, alias)
 		}
 		return query.CloneExpression(e), nil
 	case *query.FunctionCall:
@@ -463,6 +473,9 @@ func substituteUpsertValuesExpr(expr query.Expression, colPos map[string]int, ro
 			}
 			pos, ok := colPos[strings.ToLower(col)]
 			if !ok || pos >= len(row) {
+				if d, isDefault := alias.defaults[strings.ToLower(col)]; isDefault {
+					return query.CloneExpression(d), nil // MySQL: the column's default
+				}
 				return nil, fmt.Errorf("VALUES(%s) column not present in inserted values", col)
 			}
 			return alias.proposed(row, pos), nil
@@ -755,6 +768,31 @@ type upsertAlias struct {
 	// their proposed values are read as JSON (jsonProposed), so
 	// JSON_OBJECT('k', VALUES(j)) embeds the document rather than a string.
 	json map[int]bool
+	// defaults are the default expressions of the table's columns the
+	// INSERT leaves out: MySQL's VALUES(c) of such a column is its default.
+	defaults map[string]query.Expression
+}
+
+// withDefaults returns a with the defaults of table's columns colPos
+// lacks (NULL when a column has none; generated columns are left out).
+func (a upsertAlias) withDefaults(db *DB, table *catalog.TableDef, tableName string, colPos map[string]int) upsertAlias {
+	for _, c := range table.Columns {
+		if c.Hidden || c.Generated != "" {
+			continue
+		}
+		if _, given := colPos[strings.ToLower(c.Name)]; given {
+			continue
+		}
+		v, err := db.columnDefaultValue(tableName, c.Name)
+		if err != nil || v == nil {
+			v = &query.NullLiteral{}
+		}
+		if a.defaults == nil {
+			a.defaults = map[string]query.Expression{}
+		}
+		a.defaults[strings.ToLower(c.Name)] = v
+	}
+	return a
 }
 
 // withJSONColumns returns a with the positions of colPos that name JSON
@@ -806,9 +844,19 @@ func (a upsertAlias) aliasColumnValue(name string, row []query.Expression) (quer
 	return a.proposed(row, pos), true
 }
 
-func upsertProposedValue(col string, colPos map[string]int, row []query.Expression, alias upsertAlias) (query.Expression, error) {
+// upsertProposedValueOf is qualifier.col of the proposed row: EXCLUDED.col
+// or row_alias.col. A column the INSERT leaves out is its default for
+// EXCLUDED, and MySQL's 1054 for a row alias (new.c names only the
+// inserted columns).
+func upsertProposedValueOf(qualifier, col string, colPos map[string]int, row []query.Expression, alias upsertAlias) (query.Expression, error) {
 	pos, ok := colPos[strings.ToLower(col)]
 	if !ok || pos >= len(row) {
+		if alias.name != "" && strings.EqualFold(qualifier, alias.name) {
+			return nil, fmt.Errorf("Unknown column '%s.%s' in 'field list'", qualifier, col) //nolint:staticcheck // MySQL's message (1054)
+		}
+		if d, isDefault := alias.defaults[strings.ToLower(col)]; isDefault {
+			return query.CloneExpression(d), nil
+		}
 		return nil, fmt.Errorf("EXCLUDED.%s column not present in inserted values", col)
 	}
 	return alias.proposed(row, pos), nil

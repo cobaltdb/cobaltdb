@@ -65,12 +65,13 @@ func TestMultiRowInsertReportsFirstID(t *testing.T) {
 			check("INSERT INTO langs (code) VALUES ('fr')", 4, 1)
 			// GORM's batch create: ON DUPLICATE KEY UPDATE id = id.
 			check("INSERT INTO langs (code) VALUES ('es'), ('it') ON DUPLICATE KEY UPDATE id = id", 5, 2)
-			// The skipped duplicate uses up 7 (MySQL's InnoDB also leaves gaps
-			// here); the id reported is the inserted row's.
-			check("INSERT IGNORE INTO langs (code) VALUES ('en'), ('pt')", 8, 1)
+			// MySQL 8.4: the skipped duplicate's id 7 goes to 'pt', and the
+			// statement still uses up one id per row (8), so REPLACE starts
+			// at 9.
+			check("INSERT IGNORE INTO langs (code) VALUES ('en'), ('pt')", 7, 1)
 			check("REPLACE INTO langs (code) VALUES ('nl'), ('sv')", 9, 2)
 			var ids string
-			if err := db.QueryRowContext(ctx, "SELECT GROUP_CONCAT(id ORDER BY id) FROM langs WHERE code IN ('es', 'it', 'pt', 'nl', 'sv')").Scan(&ids); err != nil || ids != "5,6,8,9,10" {
+			if err := db.QueryRowContext(ctx, "SELECT GROUP_CONCAT(id ORDER BY id) FROM langs WHERE code IN ('es', 'it', 'pt', 'nl', 'sv')").Scan(&ids); err != nil || ids != "5,6,7,9,10" {
 				t.Errorf("ids: %s, %v", ids, err)
 			}
 		})

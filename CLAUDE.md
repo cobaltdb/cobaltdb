@@ -240,7 +240,9 @@ go test ./pkg/query/ -bench=. -benchmem
   accepts any other keyword, and END/OFFSET/VIEW/BEGIN/COMMIT stand as
   columns in expressions (`operandKeyword`); implicit aliases (no AS) of
   select items, tables and derived tables take non-reserved keywords
-  except the clause keywords (`isStructuralKeyword`) and RETURNING
+  except the clause keywords (`isStructuralKeyword`; in expressions a
+  clause keyword MySQL does not reserve, FULL, is a column,
+  `operandKeyword`) and RETURNING
   (`keywordTableAlias`); `rank` and `key` are reserved; a keyword written right
   before a period (`case.id`) is lexed as an identifier, as MySQL does
 - **Float precision** - Use `fmt.Sprintf("%.1f", val)` for comparisons
@@ -2278,7 +2280,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`catalog.ErrNoDefaultValue`, checked in `buildInsertRow` when the table
   has no INSERT triggers), and a row refused by its column checks gives its
   AUTO_INCREMENT value back (`releaseAutoIncrementOnCheck`; duplicate keys
-  and foreign keys keep it, as in InnoDB); 1054, 1061, 1136,
+  and foreign keys keep it, as in InnoDB; a row INSERT IGNORE skips gives
+  it to the statement's next row, and the statement uses up one value per
+  row, `ignoredAutoIncrements`); 1054, 1061, 1136,
   1146, 1264, 1265, 1406 and 3730 (DROP TABLE of a referenced table) get
   MySQL 8's wording from `mysqlStandardMessage` (schema changes repeated
   by upgrade scripts: 1060, 1054, 1072, 1091, 1826, 3822, which they
@@ -2315,7 +2319,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `upsertAlias` in `database_dml.go`; row values with a non-deterministic
   function, and any non-literal or fractional value for an integer
   column, are evaluated once and converted as stored first,
-  `DB.upsertRowValues`, so the conflict lookup finds the row) counts an
+  `DB.upsertRowValues`, so the conflict lookup finds the row; a UNIQUE key
+  over a generated column is matched by its expression,
+  `upsertFunctionalKeyValue`; VALUES(c) of an omitted column is its default,
+  `upsertAlias.defaults`, and `new.c` of one 1054, checked before the first
+  row) counts an
   updated row twice (a row the update left unchanged: 0 changed rows, 1
   found row; `Result.upsert`),
   REPLACE counts deleted plus inserted rows (`countReplaceEvictions` on the

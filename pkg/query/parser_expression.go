@@ -1939,7 +1939,9 @@ func operandKeyword(tok Token) bool {
 	case TokenEnd, TokenOffset, TokenView, TokenBegin, TokenCommit, TokenRollback, TokenSavepoint, TokenEscape:
 		return true
 	}
-	return false
+	// Any other keyword MySQL does not reserve names a column here
+	// (SELECT id, full FROM t: FULL only matters before JOIN).
+	return !tok.Quoted && tok.Literal != "" && !mysqlReservedWords[strings.ToUpper(tok.Literal)]
 }
 
 // typedLiteral parses the string after DATE, TIME or TIMESTAMP as a typed
