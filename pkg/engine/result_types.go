@@ -859,6 +859,14 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 			}
 		case "COUNT":
 			return 0, scaleInteger
+		case "FLOOR", "CEIL", "CEILING":
+			// FLOOR/CEIL of an exact number is an integer (MySQL), so
+			// FLOOR(price * 100) / 100 is a DECIMAL of scale 4.
+			if len(e.Args) == 1 {
+				if _, k := scaleOf(e.Args[0], lookup, depth+1); k != scaleUnknown {
+					return 0, scaleInteger
+				}
+			}
 		case "GREATEST", "LEAST":
 			// DECIMAL when every argument is DECIMAL or integer and one is
 			// DECIMAL: GREATEST(1, 2.50) is 2.50, with the widest scale.

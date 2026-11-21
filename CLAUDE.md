@@ -1398,6 +1398,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   DECIMAL(p,s) clamps to the type's largest value (p defaults to 10). Decimal has no
   String method: fmt.Stringer values are read as text. Code switching on
   value types must handle Decimal (a DOUBLE column takes its float).
+  A DECIMAL division (`/` of integers or DECIMAL-typed operands) is
+  MySQL's do_div_mod quotient: nine-digit words, truncated
+  (`decimalQuotient`, `pkg/query/decimal_quotient.go`, from
+  `BinaryExpr.Evaluate`; `internalDecimalFrac` is the value's fraction
+  digits, which exceed the shown scale after a division), and
+  ROUND/TRUNCATE of a DECIMAL cap their digits at its scale
+  (`capDecimalRoundDigits`).
   Other DECIMAL values are stored as REAL; `+ - *`, SUM
   and AVG make it exact where float64 can hold the result by rounding to
   the operands' decimals (`decimalPlaces`, `decimalResult`; `%`/MOD by `decimalModulo`,

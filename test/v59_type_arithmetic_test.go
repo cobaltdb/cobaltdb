@@ -103,7 +103,7 @@ func TestV59TypeArithmetic(t *testing.T) {
 	check("AR3 multiplication", "SELECT 6 * 7 FROM v59_t WHERE id = 1", 42)
 
 	// AR4: Division (CobaltDB returns float)
-	check("AR4 division", "SELECT 10 / 3 FROM v59_t WHERE id = 1", "3.3333333333333335")
+	check("AR4 division", "SELECT 10 / 3 FROM v59_t WHERE id = 1", "3.333333333") // MySQL keeps nine digits
 
 	// AR5: Modulo (if supported)
 	// check("AR5 modulo", "SELECT 10 % 3 FROM v59_t WHERE id = 1", 1)

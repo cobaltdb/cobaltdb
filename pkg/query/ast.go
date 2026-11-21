@@ -1403,6 +1403,13 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		return v, err
 	}
 	v, err := ev.EvalBinaryExpr(left, right, e.Operator)
+	if e.Operator == TokenSlash && err == nil {
+		if _, isFloat := v.(float64); isFloat {
+			if q, ok := decimalQuotient(ev, e, left, right); ok {
+				v = q
+			}
+		}
+	}
 	if n, isInt := v.(int64); isInt && n < 0 && err == nil {
 		if uerr := unsignedResultError(ev, e, left, right); uerr != nil {
 			return nil, uerr
@@ -1950,6 +1957,7 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	if v, ok := roundApproximate(e.Name, e.Args, args, ev); ok {
 		return v, nil
 	}
+	capDecimalRoundDigits(e.Name, e.Args, args, ev)
 	if v, ok := foldedLocate(e.Name, e.Args, args, ev); ok {
 		return v, nil
 	}
@@ -3016,6 +3024,13 @@ func (e *CastExpr) Apply(val interface{}, base func(interface{}, TokenType) (int
 		case string:
 			if d, ok := ParseExactDecimal(strings.TrimSpace(x)); ok {
 				exact = d.Rat()
+			}
+		case float64:
+			// Past float64's exact integers, f*10^scale rounding is off
+			// (CAST(2/3*3 AS DECIMAL(30,20)) printed ...0030000): MySQL
+			// converts a double through its shortest text.
+			if !math.IsInf(x, 0) && !math.IsNaN(x) && math.Abs(x)*math.Pow(10, float64(scale)) >= 1<<53 {
+				exact, _ = new(big.Rat).SetString(strconv.FormatFloat(x, 'g', -1, 64))
 			}
 		}
 		// A value past DECIMAL(p,s)'s range is clamped to its largest

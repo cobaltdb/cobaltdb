@@ -1,0 +1,205 @@
+package query
+
+import (
+	"math"
+	"math/big"
+	"math/bits"
+	"strconv"
+	"strings"
+)
+
+// MySQL computes a DECIMAL division with whole words of nine digits and
+// truncates (do_div_mod; see json_decimal_exact.go): 1/3 holds
+// 0.333333333, shown as 0.3333 at the result's scale but read as is by
+// what uses it, so 1/3*3 = 1 is false, FLOOR(1/3*3) is 0 and
+// CAST(1/3 AS DECIMAL(20,10)) is 0.3333333330. A float64 quotient made
+// all of those 1 and 0.3333333333.
+
+// decimalQuotient is the quotient MySQL's decimal library gives for the
+// division e of left by right, when both operands are exact (integers or
+// DECIMAL-typed); ok is false otherwise, and for a zero divisor.
+func decimalQuotient(ev Evaluator, e *BinaryExpr, left, right interface{}) (interface{}, bool) {
+	fa, ok := internalDecimalFrac(e.Left, ev, 0)
+	if !ok {
+		return nil, false
+	}
+	fb, ok := internalDecimalFrac(e.Right, ev, 0)
+	if !ok {
+		return nil, false
+	}
+	frac := divisionFrac(fa, fb)
+	if q, ok := fastDecimalQuotient(left, right, fa, fb, frac); ok {
+		return q, true
+	}
+	a, ok := exactOperandRat(left, fa)
+	if !ok {
+		return nil, false
+	}
+	b, ok := exactOperandRat(right, fb)
+	if !ok || b.Sign() == 0 {
+		return nil, false
+	}
+	return ExactFraction(truncateRat(new(big.Rat).Quo(a, b), frac)), true
+}
+
+// divisionFrac is the number of fraction digits do_div_mod keeps for
+// operands with fa and fb fraction digits.
+func divisionFrac(fa, fb int) int {
+	f1, f2 := roundUpWords(fa)*9, roundUpWords(fb)*9
+	incr := max(0, 4-(f1-fa)-(f2-fb))
+	return roundUpWords(f1+f2+incr) * 9
+}
+
+// internalDecimalFrac is the number of fraction digits MySQL's decimal
+// value of e holds: the scale of its type, except that a division keeps
+// divisionFrac digits (more than the scale it is shown with).
+func internalDecimalFrac(e Expression, ev Evaluator, depth int) (int, bool) {
+	if depth > maxExactDecimalDepth {
+		return 0, false
+	}
+	switch x := e.(type) {
+	case *AliasExpr:
+		return internalDecimalFrac(x.Expr, ev, depth+1)
+	case *UnaryExpr:
+		if x.Operator == TokenMinus {
+			return internalDecimalFrac(x.Expr, ev, depth+1)
+		}
+	case *BinaryExpr:
+		switch x.Operator {
+		case TokenPlus, TokenMinus, TokenStar, TokenSlash:
+			fa, ok := internalDecimalFrac(x.Left, ev, depth+1)
+			if !ok {
+				return 0, false
+			}
+			fb, ok := internalDecimalFrac(x.Right, ev, depth+1)
+			if !ok {
+				return 0, false
+			}
+			switch x.Operator {
+			case TokenPlus, TokenMinus:
+				return max(fa, fb), true
+			case TokenStar:
+				return fa + fb, true
+			}
+			return divisionFrac(fa, fb), true
+		}
+	}
+	if s, ok := decimalScaleOf(e, ev); ok {
+		return s, true
+	}
+	if isIntegerLiteral(e) || integerOperand(e, ev) {
+		return 0, true
+	}
+	return 0, false
+}
+
+// exactOperandRat is an operand value as an exact number with frac
+// fraction digits.
+func exactOperandRat(v interface{}, frac int) (*big.Rat, bool) {
+	switch n := v.(type) {
+	case int64:
+		return new(big.Rat).SetInt64(n), true
+	case int:
+		return new(big.Rat).SetInt64(int64(n)), true
+	case uint64:
+		return new(big.Rat).SetUint64(n), true
+	case Decimal:
+		return n.Rat(), true
+	case float64:
+		return new(big.Rat).SetString(strconv.FormatFloat(n, 'f', frac, 64))
+	}
+	return nil, false
+}
+
+// capDecimalRoundDigits limits the digits ROUND(x, d) and TRUNCATE(x, d)
+// keep of a DECIMAL x to its scale, as MySQL does: the result has that
+// scale, so TRUNCATE(2/3, 8) is 0.6666 (x holds 0.666666666), not the
+// 0.66666666 shown rounded as 0.6667, and TRUNCATE(1.255, 5) is 1.255
+// (truncating the float at 5 digits gave 1.25499).
+func capDecimalRoundDigits(name string, exprs []Expression, args []interface{}, ev Evaluator) {
+	if len(args) != 2 || len(exprs) != 2 || (!strings.EqualFold(name, "ROUND") && !strings.EqualFold(name, "TRUNCATE")) {
+		return
+	}
+	d, ok := args[1].(int64)
+	if !ok {
+		return
+	}
+	scale, ok := decimalScaleOf(exprs[0], ev)
+	if !ok || d <= int64(scale) {
+		return
+	}
+	args[1] = int64(scale)
+}
+
+// fastDecimalQuotient is decimalQuotient in 128-bit integers for the
+// common case (operands with at most 15 digits, a quotient of at most 15
+// significant digits); ok is false when it does not apply. The big.Rat
+// path tripled the cost of SUM(price / qty) scans.
+func fastDecimalQuotient(left, right interface{}, fa, fb, frac int) (interface{}, bool) {
+	if frac > 18 {
+		return nil, false
+	}
+	a, ok := scaledOperand(left, fa)
+	if !ok {
+		return nil, false
+	}
+	b, ok := scaledOperand(right, fb)
+	if !ok || b == 0 {
+		return nil, false
+	}
+	// a/10^fa / (b/10^fb) to frac digits: a * 10^(frac-fa+fb) / b.
+	k := frac - fa + fb
+	if k < 0 || k > 19 {
+		return nil, false
+	}
+	neg := (a < 0) != (b < 0)
+	ua, ub := absUint(a), absUint(b)
+	hi, lo := bits.Mul64(ua, pow10Uint[k])
+	if hi >= ub {
+		return nil, false
+	}
+	q, _ := bits.Div64(hi, lo, ub) // truncated, as do_div_mod
+	if q >= 1e15 {
+		return nil, false // past 15 significant digits: a Decimal
+	}
+	f := float64(q) / math.Pow10(frac) // both exact: one correct rounding
+	if neg && q != 0 {
+		f = -f
+	}
+	return f, true
+}
+
+// scaledOperand is v times 10^frac as an integer, when exact.
+func scaledOperand(v interface{}, frac int) (int64, bool) {
+	if frac > 15 {
+		return 0, false
+	}
+	switch n := v.(type) {
+	case int64:
+		p := int64(pow10Uint[frac]) // #nosec G115 -- at most 10^15
+		if n > -1e15/p && n < 1e15/p {
+			return n * p, true
+		}
+	case int:
+		return scaledOperand(int64(n), frac)
+	case float64:
+		x := n * math.Pow10(frac)
+		if math.Abs(x) < 1<<53 {
+			r := math.Round(x)
+			// n must be the float nearest an exact frac-digit decimal.
+			if r/math.Pow10(frac) == n {
+				return int64(r), true
+			}
+		}
+	}
+	return 0, false
+}
+
+func absUint(n int64) uint64 {
+	if n < 0 {
+		return uint64(-n) // #nosec G115 -- |n| < 2^53 here
+	}
+	return uint64(n) // #nosec G115 -- non-negative
+}
+
+var pow10Uint = [20]uint64{1, 10, 100, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19}

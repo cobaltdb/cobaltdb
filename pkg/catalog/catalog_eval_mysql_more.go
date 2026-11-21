@@ -665,12 +665,20 @@ var mysqlMoreHandlers = map[string]functionHandler{
 			return nil, nil
 		}
 		a, b := ValueToStringKey(args[0]), ValueToStringKey(args[1])
-		if ta, ok := parseFlexibleTime(a); ok && len(a) >= 10 {
-			tb, ok := parseFlexibleTime(b)
-			if !ok || len(b) < 10 {
-				return nil, nil
-			}
+		// Both arguments must be of one kind, as in MySQL: date-times
+		// subtract, two dates are 00:00:00 (their times), and a date-time
+		// with a date or a time is NULL.
+		ka, kb := timediffKind(a), timediffKind(b)
+		if ka != kb && (ka != 0 || kb != 0) {
+			return nil, nil
+		}
+		switch ka {
+		case 2:
+			ta, _ := parseFlexibleTime(a)
+			tb, _ := parseFlexibleTime(b)
 			return formatTimeValue(ta.Sub(tb)), nil
+		case 1:
+			return "00:00:00", nil
 		}
 		da, ok1 := parseTimeValue(args[0])
 		db, ok2 := parseTimeValue(args[1])
@@ -1284,4 +1292,23 @@ func isTimeOnlyValue(v interface{}) bool {
 	}
 	s := strings.TrimSpace(ValueToStringKey(v))
 	return !strings.ContainsAny(s, "-/") || strings.HasPrefix(s, "-") && !strings.ContainsAny(s[1:], "-/")
+}
+
+// timediffKind classifies a TIMEDIFF argument: 2 a date-time, 1 a date
+// without a time, 0 anything else (a time).
+func timediffKind(s string) int {
+	s = strings.TrimSpace(s)
+	if len(s) < 8 {
+		return 0
+	}
+	if _, ok := parseFlexibleTime(s); !ok {
+		return 0
+	}
+	if !strings.ContainsAny(s[:8], "-/.") && len(s) < 14 {
+		return 0 // '12:00:00', or a short number
+	}
+	if strings.ContainsAny(s, " T") || len(s) > 10 {
+		return 2
+	}
+	return 1
 }

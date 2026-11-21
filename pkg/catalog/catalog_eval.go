@@ -559,7 +559,7 @@ func parseFlexibleTime(s string) (time.Time, bool) {
 
 // delimitedDateRe is MySQL's relaxed date-time: any punctuation between
 // the date parts ('2006.1.1', '2024/1/2'), two- or four-digit years.
-var delimitedDateRe = regexp.MustCompile(`^(\d{2}|\d{4})[^\d\s](\d{1,2})[^\d\s](\d{1,2})(?:[ T](\d{1,2})[^\d\s](\d{1,2})[^\d\s](\d{1,2})(\.\d{1,9})?)?$`)
+var delimitedDateRe = regexp.MustCompile(`^(\d{2}|\d{4})[^\d\s](\d{1,2})[^\d\s](\d{1,2})(?:[ T](\d{1,2})[^\d\s](\d{1,2})(?:[^\d\s](\d{1,2})(\.\d{1,9})?)?)?$`)
 
 // parseDelimitedDate reads the relaxed forms MySQL accepts for a date or
 // date-time: CAST('2006.1.1' AS DATE) and YEAR('98-02-03') (a two-digit

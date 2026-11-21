@@ -251,7 +251,7 @@ func TestV18ComprehensiveSQL(t *testing.T) {
 	check("Addition", "SELECT a + b FROM arith WHERE id = 1", 13)
 	check("Subtraction", "SELECT a - b FROM arith WHERE id = 1", 7)
 	check("Multiplication", "SELECT a * b FROM arith WHERE id = 1", 30)
-	check("Division", "SELECT a / b FROM arith WHERE id = 1", 3.3333333333333335)
+	check("Division", "SELECT a / b FROM arith WHERE id = 1", 3.333333333) // MySQL keeps nine digits
 	check("Modulo", "SELECT a % b FROM arith WHERE id = 1", 1)
 	check("Compound expression", "SELECT (a + b) * 2 FROM arith WHERE id = 1", 26)
 

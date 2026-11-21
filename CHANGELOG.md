@@ -8,6 +8,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- DECIMAL division follows MySQL's decimal library: the quotient keeps
+  whole words of nine fraction digits, truncated, and later arithmetic
+  reads it as is. `1/3` is still shown as `0.3333`, but `1/3*3 = 1` is now
+  false, `FLOOR(1/3*3)` is 0 and `CAST(1/3 AS DECIMAL(20,10))` is
+  0.3333333330, as in MySQL (a float quotient made them 1, 1 and
+  0.3333333333). ROUND/TRUNCATE of a DECIMAL keep at most its scale
+  (`TRUNCATE(2/3, 8)` is 0.6666, `TRUNCATE(1.255, 5)` 1.255 instead of
+  1.25499), and CAST of a double to a DECIMAL with many digits, or the
+  text of such a DECIMAL, goes through the shortest decimal text (no
+  float noise such as 0.21428571399999998826). A division of an integer
+  column, and FLOOR/CEIL of an exact number, are typed as MySQL types
+  them (`CONCAT(qty/7)` is '0.2857', `FLOOR(d*100)/100` has scale 4).
+  Through the embedded API a division now returns the digits MySQL keeps
+  (`10/3` is 3.333333333, `10.0/3.0` the 18-digit Decimal
+  3.333333333333333333) instead of the nearest float64. `TIMEDIFF` of a date-time
+  and a date (or a time) is NULL and of two dates 00:00:00, and date-times
+  written `2024-03-10T12:00` (no seconds) are read.
 - Stored procedures: an EXIT handler now leaves the block that declared
   it when the condition is raised inside an IF, CASE or loop body of that
   block. The procedure used to go on with the statement after the IF, so

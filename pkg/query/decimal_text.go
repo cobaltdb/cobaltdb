@@ -1,6 +1,7 @@
 package query
 
 import (
+	"math"
 	"strconv"
 	"strings"
 )
@@ -46,8 +47,8 @@ func decimalScaleOf(e Expression, ev Evaluator) (int, bool) {
 		if !rok && integerOperand(x.Right, ev) && lok {
 			rs, rok = 0, true
 		}
-		if x.Operator == TokenSlash && (lok || isIntegerLiteral(x.Left)) && (rok || isIntegerLiteral(x.Right)) {
-			return ls + 4, true // 10/4 is DECIMAL 2.5000, even of integers
+		if x.Operator == TokenSlash && (lok || integerOperand(x.Left, ev)) && (rok || integerOperand(x.Right, ev)) {
+			return ls + 4, true // 10/4 is DECIMAL 2.5000, even of integers (columns too)
 		}
 		if !lok || !rok {
 			return 0, false
@@ -155,6 +156,13 @@ func DecimalText(e Expression, v interface{}, ev Evaluator) interface{} {
 		return v
 	}
 	text := strconv.FormatFloat(f, 'f', scale, 64)
+	if math.Abs(f)*math.Pow10(scale) >= 1<<53 && !math.IsInf(f, 0) && !math.IsNaN(f) {
+		// Past float64's exact integers the digits at this scale are
+		// noise (0.2142857139999999882): round the shortest text.
+		if exact, ok := FormatDecimalText(strconv.FormatFloat(f, 'f', -1, 64), scale); ok {
+			text = exact
+		}
+	}
 	if strings.HasPrefix(text, "-") && strings.Trim(text, "-0.") == "" {
 		text = text[1:] // -0.000
 	}
@@ -209,7 +217,20 @@ func integerOperand(e Expression, ev Evaluator) bool {
 	case *NumberLiteral:
 		return isIntegerLiteral(x)
 	case *FunctionCall:
-		return strings.EqualFold(x.Name, "COUNT")
+		switch strings.ToUpper(x.Name) {
+		case "COUNT":
+			return true
+		case "FLOOR", "CEIL", "CEILING":
+			// FLOOR/CEIL of an exact number is an integer in MySQL
+			// (FLOOR(price) / 100 is a DECIMAL of scale 4).
+			if len(x.Args) == 1 {
+				if _, ok := decimalScaleOf(x.Args[0], ev); ok {
+					return true
+				}
+				return integerOperand(x.Args[0], ev)
+			}
+		}
+		return false
 	case *Identifier:
 		ie, ok := ev.(IntegerColumnEvaluator)
 		return ok && ie.ColumnIsInteger("", x.Name)

@@ -834,7 +834,7 @@ func TestV86_IntegerDivision(t *testing.T) {
 	db, ctx := af(t)
 	defer db.Close()
 
-	afExpectVal(t, db, ctx, "SELECT 10 / 3", float64(10)/float64(3))
+	afExpectVal(t, db, ctx, "SELECT 10 / 3", 3.333333333) // DECIMAL division: nine digits, as MySQL
 	afExpectVal(t, db, ctx, "SELECT 10 % 3", float64(1))
 }
 
@@ -851,7 +851,7 @@ func TestV86_FloatArithmetic(t *testing.T) {
 	defer db.Close()
 
 	afExpectVal(t, db, ctx, "SELECT 1.5 + 2.5", float64(4))
-	afExpectVal(t, db, ctx, "SELECT 10.0 / 3.0", float64(10.0/3.0))
+	afExpectVal(t, db, ctx, "SELECT 10.0 / 3.0", "3.333333333333333333") // eighteen digits: a Decimal
 }
 
 // ==================== MORE SELECT PATTERNS ====================

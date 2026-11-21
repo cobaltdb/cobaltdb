@@ -104,7 +104,7 @@ func TestV10TypeHandling(t *testing.T) {
 	check("Int + Int", "SELECT 10 + 20 FROM types_test WHERE id = 1", 30)
 	check("Int - Int", "SELECT 50 - 20 FROM types_test WHERE id = 1", 30)
 	check("Int * Int", "SELECT 6 * 7 FROM types_test WHERE id = 1", 42)
-	check("Int / Int = float", "SELECT 10 / 3 FROM types_test WHERE id = 1", 3.3333333333333335)
+	check("Int / Int = float", "SELECT 10 / 3 FROM types_test WHERE id = 1", 3.333333333) // MySQL keeps nine digits
 	check("Int % Int", "SELECT 10 % 3 FROM types_test WHERE id = 1", 1)
 
 	// === ARITHMETIC WITH COLUMN VALUES ===

@@ -416,7 +416,7 @@ func TestV67NullDedupEdge(t *testing.T) {
 	check("CE3 modulo", "SELECT 17 % 5", 2)
 
 	// CE4: Integer division
-	check("CE4 division", "SELECT 10 / 3", "3.3333333333333335")
+	check("CE4 division", "SELECT 10 / 3", "3.333333333") // MySQL keeps nine digits
 
 	// CE5: Nested arithmetic
 	check("CE5 nested arith", "SELECT (2 + 3) * (4 - 1) + 1", 16)
