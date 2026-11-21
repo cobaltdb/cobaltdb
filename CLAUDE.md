@@ -1054,7 +1054,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     compare folded and return the argument as given (`foldedExtreme`). Regular expression functions
     (REGEXP/RLIKE, REGEXP_LIKE/INSTR/SUBSTR/REPLACE) get a `(?i)` pattern
     prefix when subject and pattern compare folded and match_type has no
-    'c' (`caseInsensitiveRegexp`, `pkg/query/ast.go`). ORDER BY
+    'c' (`caseInsensitiveRegexp`, `pkg/query/ast.go`); `getCachedRegexp`
+    rewrites ICU's Unicode classes (POSIX classes, \w \d \s) into Go's
+    (`icuRegexp`, `catalog_regexp_icu.go`), since Go's are ASCII. ORDER BY
     of joins, grouped queries (`markGroupOrderByFolds`, through the grouped
     resolver, so ORDER BY 1 counts; grouped joins call it from
     `executeSelectWithJoinAndGroupBy`) and derived results
@@ -2153,7 +2155,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   JSON window functions and JSON scalar subqueries count as JSON-typed
   (`jsonTypedExpr`). A derived column of extractions (`j->'$.k'`,
   JSON_EXTRACT) carries `jsonExtractMarker` instead: a JSON column whose
-  values are extracted ones (`ColumnDef.jsonExtracted`;
+  values are extracted ones (`ColumnDef.jsonExtracted`; a plain
+  reference to a DECIMAL column carries `decimalMarker` + its declared
+  type instead, so the derived column keeps its scale; every marker
+  starts with "\x00", `isResultMarker`;
   `query.JSONColumnKindEvaluator` reports kind 2), so the outer query
   compares it as JSON, and ORDER BY of such columns sorts in JSON order
   (`markOrderByJSON`, `selectColInfo.jsonKind`). JSON_STORAGE_SIZE follows MySQL's binary layout

@@ -21,7 +21,7 @@ func (c *Catalog) ResultCollations(stmt query.Statement) []string {
 	defer c.mu.RUnlock()
 	out := c.resultCollations(stmt)
 	for i := range out {
-		if isJSONMarker(out[i]) {
+		if isResultMarker(out[i]) {
 			out[i] = ""
 		}
 	}
@@ -42,7 +42,15 @@ const jsonResultMarker = "\x00json"
 // number 0, as a string comparison of 'v' with 0).
 const jsonExtractMarker = "\x00jsonx"
 
-func isJSONMarker(c string) bool { return c == jsonResultMarker || c == jsonExtractMarker }
+// decimalMarker + "DECIMAL(p,s)" marks a result column that reads a
+// DECIMAL column: the outer query's column keeps the declared type, so
+// JSON_OBJECT('a', x.amount) over a derived table writes 10.00, as MySQL
+// does (the scale was lost: 10).
+const decimalMarker = "\x00decimal:"
+
+// isResultMarker reports a marker that takes the place of a collation
+// (JSON or DECIMAL), which is no collation of its own.
+func isResultMarker(c string) bool { return strings.HasPrefix(c, "\x00") }
 
 // resultCollations returns one collation per result column of stmt, or
 // nil when it cannot tell (callers then keep byte-wise comparison).
@@ -114,6 +122,8 @@ func (c *Catalog) refColumnCollations(ref *query.TableRef, depth int) []namedCol
 			out[i] = namedCollation{col.Name, col.Collation}
 			if strings.EqualFold(col.Type, "JSON") {
 				out[i].collation = jsonResultMarker
+			} else if col.Collation == "" && col.SQLType != "" && declaredLimitsFor(col.SQLType).isDecimal {
+				out[i].collation = decimalMarker + col.SQLType
 			}
 		}
 		return out
@@ -184,7 +194,7 @@ func (c *Catalog) selectColumnCollations(s *query.SelectStmt, depth int) []named
 			coll = jsonResultMarker
 		case query.JSONOperandKind(unaliased(col)) == 2:
 			coll = jsonExtractMarker
-		case isJSONMarker(coll) && !plainColumnRef(col):
+		case isResultMarker(coll) && !plainColumnRef(col):
 			coll = "" // CONCAT(j, ...) and the like are strings
 		}
 		out = append(out, namedCollation{name, coll})
@@ -288,6 +298,10 @@ func columnsWithCollations(names, collations []string) []ColumnDef {
 				cols[i].Type, cols[i].Collation = "JSON", ""
 			case jsonExtractMarker:
 				cols[i].Type, cols[i].Collation, cols[i].jsonExtracted = "JSON", "", true
+			default:
+				if strings.HasPrefix(collations[i], decimalMarker) {
+					cols[i].SQLType, cols[i].Collation = strings.TrimPrefix(collations[i], decimalMarker), ""
+				}
 			}
 		}
 	}

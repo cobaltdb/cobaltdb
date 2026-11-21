@@ -222,6 +222,10 @@ func plainFloat(v interface{}) (float64, bool) {
 		return x, true
 	case int64:
 		return float64(x), true
+	case Decimal:
+		// An exact DECIMAL next to a DOUBLE: the result is a DOUBLE
+		// (1e300 + DECIMAL 12345678901234.123456 is 1e300).
+		return x.Float64(), true
 	}
 	return 0, false
 }

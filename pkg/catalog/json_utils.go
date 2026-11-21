@@ -30,7 +30,7 @@ func getCachedRegexp(pattern string) (*regexp.Regexp, error) {
 	if re, ok := regexpCache.get(pattern); ok {
 		return re, nil
 	}
-	re, err := regexp.Compile(pattern)
+	re, err := regexp.Compile(icuRegexp(pattern))
 	if err != nil {
 		return nil, err
 	}

@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Regular expressions use ICU's Unicode classes, as MySQL does:
+  `[[:alpha:]]`, `[[:alnum:]]`, `\w` match accented and non-Latin letters,
+  `[[:digit:]]`/`\d` any decimal digit, `[[:punct:]]` punctuation only
+  ('$' and '+' are symbols, no longer matched).
+- A DECIMAL column read through a derived table, view or CTE keeps its
+  scale in JSON (`JSON_OBJECT('a', x.amount)` gives 10.00, not 10).
+- DOUBLE arithmetic with an exact DECIMAL (more than 15 digits) is a
+  DOUBLE, as in MySQL; it was computed exactly and printed every digit.
 - An IN list item that is JSON (`0 IN (j->'$.k')`) compares as JSON, as
   in MySQL: a JSON string no longer equals the number at its start.
 - FIND_IN_SET of a constant in a SET column returns the member's position
