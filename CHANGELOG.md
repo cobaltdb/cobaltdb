@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Result types: COALESCE/IFNULL with a DOUBLE (or string) argument is no
+  longer DECIMAL-typed (`COALESCE(double_col, dec_col)` is DOUBLE in
+  CREATE TABLE ... SELECT and on the wire, as in MySQL), and a window
+  SUM/AVG/MIN/MAX of a DECIMAL has the aggregate's precision
+  (`SUM(d) OVER ()` of DECIMAL(6,2) is DECIMAL(28,2), it was (65,2)).
 - SUM and AVG of a DOUBLE/FLOAT column or a double expression use float
   arithmetic, as MySQL does: `SUM(x)` of 0.1 and 0.2 is
   0.30000000000000004 and `AVG` of them 0.15000000000000002, on grouped,

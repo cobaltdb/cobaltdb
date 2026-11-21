@@ -897,6 +897,11 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 			allInteger := len(e.Args) > 0
 			for _, a := range e.Args {
 				s, k := scaleOf(a, lookup, depth+1)
+				if _, isNull := a.(*query.NullLiteral); k == scaleUnknown && !isNull {
+					// A DOUBLE or string argument makes the result one:
+					// COALESCE(double_col, dec_col) is a DOUBLE (MySQL).
+					return 0, scaleUnknown
+				}
 				if k == scaleDecimal {
 					if s > best {
 						best = s
@@ -1531,6 +1536,12 @@ func decimalPrecision(expr query.Expression, lookup func(qualifier, column strin
 			return capP(p + 4), true
 		case "MIN", "MAX", "ABS":
 			return p, true
+		}
+	case *query.WindowExpr:
+		// SUM(d) OVER (...) is typed as SUM(d): DECIMAL(p+22, s).
+		switch strings.ToUpper(e.Function) {
+		case "SUM", "AVG", "MIN", "MAX":
+			return decimalPrecision(&query.FunctionCall{Name: e.Function, Args: e.Args}, lookup, depth+1)
 		}
 	}
 	return 0, false
