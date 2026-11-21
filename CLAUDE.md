@@ -70,7 +70,9 @@ The Catalog is the central execution engine. It manages tables, indexes, and exe
   ranges `[M to N]`: resolve them with `jsonArrayIndex`/`jsonArrayRange`
   against the array's length (a scalar counts as a one-element array),
   never with strconv. Paths that must name one value refuse wildcards and
-  ranges (`errJSONPathWildcard`, 3149).
+  ranges (`errJSONPathWildcard`, 3149). Wildcards and ranges skip what
+  the rest of the path does not reach and flatten nested matches
+  (`appendJSONMatches`, `JSONPath.multiMatch`).
 - `catalog_eval_string.go` - String function evaluation (UPPER, LOWER, TRIM, SUBSTR, etc.)
 - `catalog_eval_mysql_compat.go` - MySQL builtins commonly emitted by ORMs and MySQL
   clients (CHAR_LENGTH, MD5/SHA1/SHA2, RAND, UUID, DATE_FORMAT, CURDATE, UNIX_TIMESTAMP,

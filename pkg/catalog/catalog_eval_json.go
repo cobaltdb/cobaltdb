@@ -154,6 +154,14 @@ func evaluateJSONFunction(funcName string, args []interface{}) (interface{}, err
 			if t, ok := v.(query.JSONText); ok && t == "null" {
 				v = nil // a JSON null inside the array
 			}
+			// A wildcard path adds each of its matches, as MySQL lists
+			// every value found ([1, 2, 2], not [[1, 2], 2]).
+			if jp, perr := getCachedJSONPath(ValueToStringKey(p)); perr == nil && jp.multiMatch() {
+				if arr, ok := v.([]interface{}); ok {
+					found = append(found, arr...)
+					continue
+				}
+			}
 			found = append(found, v)
 		}
 		if found == nil {

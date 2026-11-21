@@ -292,9 +292,17 @@ func jsonContainsPathHandler(args []interface{}) (interface{}, error) {
 		if !ok {
 			return nil, nil
 		}
-		_, found, err := jsonAt(doc, path)
-		if err != nil {
-			return nil, err
+		var found bool
+		if jp, perr := getCachedJSONPath(path); perr == nil && jp.multiMatch() {
+			// A wildcard or range path exists when it matches something
+			// (MySQL allows them here; it was 3149).
+			v, gerr := jp.Get(doc)
+			found = gerr == nil && v != nil
+		} else {
+			_, found, err = jsonAt(doc, path)
+			if err != nil {
+				return nil, err
+			}
 		}
 		if found && !all {
 			return int64(1), nil

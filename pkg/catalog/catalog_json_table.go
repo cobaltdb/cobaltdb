@@ -599,7 +599,8 @@ func jsonTableConvert(v interface{}, sqlType string) (interface{}, error) {
 		if err != nil {
 			return nil, err
 		}
-		return string(b), nil
+		// MySQL's canonical text ({"d": "x"}), as JSON columns store it.
+		return canonicalJSONText(string(b)), nil
 	}
 	if v == nil {
 		return nil, nil

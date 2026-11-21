@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- JSON wildcard paths follow MySQL: an element or member the rest of the
+  path does not reach adds nothing (`$.a[*].b` over `[1, 2, {"b": "x"}]`
+  was NULL), nested wildcards give one flat list of matches, a multi-path
+  JSON_EXTRACT lists every match, and JSON_CONTAINS_PATH accepts wildcard
+  paths (it failed with 3149). A JSON column of JSON_TABLE has MySQL's
+  canonical text.
 - `(a, b) IN ((1, 2), ...)` and OR-ed `a = ? AND b = ?` groups read
   their rows through a composite index on (a, b) (ORMs batch-load composite
   keys this way); they scanned the whole table (4.7 s for 500 pairs over
