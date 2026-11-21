@@ -161,6 +161,42 @@ func (ctx *EvalContext) EnumOrdinal(e query.Expression, v interface{}) (interfac
 	return enumOrdinal(values, v), true
 }
 
+// SetMemberPosition implements query.SetMemberEvaluator: FIND_IN_SET of a
+// constant in a SET column is the member's position in the column's
+// definition when the value holds it, as MySQL computes it by bits
+// (FIND_IN_SET('c', 'a,c') of SET('a','b','c') is 3, not 2).
+func (ctx *EvalContext) SetMemberPosition(e query.Expression, needle, v interface{}) (interface{}, bool) {
+	if ctx.Catalog == nil || !ctx.Catalog.enumColumns.Load() {
+		return nil, false
+	}
+	var col *ColumnDef
+	switch x := e.(type) {
+	case *query.Identifier:
+		col = ctx.columnNamed("", x.Name)
+	case *query.QualifiedIdentifier:
+		col = ctx.columnNamed(x.Table, x.Column)
+	}
+	if col == nil {
+		return nil, false
+	}
+	members := setValues(col.SQLType)
+	if members == nil {
+		return nil, false
+	}
+	if needle == nil || v == nil {
+		return nil, true
+	}
+	s := ValueToStringKey(needle)
+	if strings.Contains(s, ",") {
+		return int64(0), true
+	}
+	idx, ok := setMemberIndex(members, s)
+	if !ok || idx >= 63 || setBitmask(members, v)&(1<<idx) == 0 {
+		return int64(0), true
+	}
+	return int64(idx + 1), true
+}
+
 // setBitmask is the bit mask of a SET column's value.
 func setBitmask(members []string, v interface{}) int64 {
 	s, ok := toString(v)

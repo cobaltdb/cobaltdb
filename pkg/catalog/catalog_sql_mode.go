@@ -309,6 +309,25 @@ func zeroInDateKept() bool {
 // datelikeRe matches a date or date-time written in MySQL's delimited
 // form, whose impossible values (2024-02-30) a non-strict write reports
 // as out of range rather than truncated.
+// dateFieldsInRange reports whether a datelikeRe text's month, day, hour,
+// minute and second are within 12, 31, 23, 59 and 59.
+func dateFieldsInRange(s string) bool {
+	fields := strings.FieldsFunc(s, func(r rune) bool {
+		return r == '-' || r == '/' || r == '.' || r == ' ' || r == 'T' || r == ':'
+	})
+	limits := []int{-1, 12, 31, 23, 59, 59}
+	for i, f := range fields {
+		if i == 0 || i >= len(limits) {
+			continue
+		}
+		n, err := strconv.Atoi(f)
+		if err != nil || n > limits[i] {
+			return false
+		}
+	}
+	return true
+}
+
 var datelikeRe = regexp.MustCompile(`^\d{1,4}[-/.]\d{1,2}[-/.]\d{1,2}([ T]\d{1,2}(:\d{1,2}(:\d{1,2}(\.\d*)?)?)?)?$`)
 
 // lenientConversionWarning is the warning MySQL gives for a string a
@@ -325,7 +344,10 @@ func lenientConversionWarning(col *ColumnDef, original interface{}, err error) e
 		limits := declaredLimitsFor(col.SQLType)
 		switch {
 		case col.SQLType != "" && limits.temporal != temporalNone:
-			if datelikeRe.MatchString(trimmed) {
+			if datelikeRe.MatchString(trimmed) && dateFieldsInRange(trimmed) {
+				// A date whose fields are in range but which does not
+				// exist ('2024-02-30') is out of range; a field past its
+				// range ('2024-13-01', hour 25) is truncated, as in MySQL.
 				return fmt.Errorf("Out of range value for column '%s'", col.Name) //nolint:staticcheck // MySQL's message
 			}
 			return truncated

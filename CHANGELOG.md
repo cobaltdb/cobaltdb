@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- An IN list item that is JSON (`0 IN (j->'$.k')`) compares as JSON, as
+  in MySQL: a JSON string no longer equals the number at its start.
+- FIND_IN_SET of a constant in a SET column returns the member's position
+  in the column's definition (`FIND_IN_SET('c', tags)` of SET('a','b','c')
+  holding 'a,c' is 3), as MySQL does; it was the place in the value's text.
+- Non-strict writes of impossible dates warn as MySQL does: 1264 "Out of
+  range" for a date that does not exist ('2024-02-30'), 1265 "Data
+  truncated" for a field past its range ('2024-13-01', hour 25).
 - ORDER BY of a JSON column sorts in MySQL's JSON order (null, numbers,
   strings, objects, arrays, booleans; objects and arrays by their size), in
   base tables and window ORDER BY too; it sorted by the stored text. Two

@@ -1585,6 +1585,13 @@ type EnumEvaluator interface {
 	EnumOrdinal(e Expression, v interface{}) (interface{}, bool)
 }
 
+// SetMemberEvaluator answers FIND_IN_SET(needle, e) for a SET column e:
+// the position of needle among the column's members when value v holds
+// it, else 0; ok is false when e is no SET column.
+type SetMemberEvaluator interface {
+	SetMemberPosition(e Expression, needle, v interface{}) (interface{}, bool)
+}
+
 // isGoNumber reports whether v is a number (or boolean) value.
 func isGoNumber(v interface{}) bool {
 	switch v.(type) {
@@ -1907,6 +1914,18 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 		e.temporalArgsAsNumbers(ev, args)
 	}
 	enumArgsAsNumbers(e.Name, e.Args, args, ev)
+	if strings.EqualFold(e.Name, "FIND_IN_SET") && len(e.Args) == 2 && len(args) == 2 {
+		// FIND_IN_SET('c', set_col) is the member's position in the
+		// SET's definition when the value holds it (MySQL's bit
+		// arithmetic for a constant), not its place in the value's text.
+		if _, lit := e.Args[0].(*StringLiteral); lit {
+			if se, ok := ev.(SetMemberEvaluator); ok {
+				if pos, ok := se.SetMemberPosition(e.Args[1], args[0], args[1]); ok {
+					return pos, nil
+				}
+			}
+		}
+	}
 	if strings.EqualFold(e.Name, "XOR") || hexNumberFunctions[strings.ToUpper(e.Name)] {
 		for i, a := range e.Args {
 			if h, ok := IsHexLiteral(a); ok && i < len(args) {
@@ -2010,6 +2029,17 @@ func enumArgsAsNumbers(name string, exprs []Expression, args []interface{}, ev E
 	for _, i := range enumNumberArgs[up] {
 		convert(i)
 	}
+}
+
+// jsonListItem reports whether an IN list has an item the syntax shows is
+// JSON (an extraction, a JSON function, CAST AS JSON).
+func jsonListItem(list []Expression) bool {
+	for _, item := range list {
+		if jsonOperandKind(item) != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // unquoteExtract evaluates JSON_UNQUOTE(JSON_EXTRACT(doc, path)) as
@@ -2407,9 +2437,11 @@ func (e *InExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	if e.Subquery == nil && (jsonOperandKind(e.Expr) != 0 || jsonColumnsInUse(ev) && jsonColumnKind(ev, e.Expr) != 0) {
+	if e.Subquery == nil && (jsonOperandKind(e.Expr) != 0 || jsonColumnsInUse(ev) && jsonColumnKind(ev, e.Expr) != 0 || jsonListItem(e.List)) {
 		// A JSON value IN (list): JSON equality with each item (a JSON
-		// column's too: j IN (1, 'x') matches the JSON string "x").
+		// column's too: j IN (1, 'x') matches the JSON string "x"). A
+		// JSON item compares as JSON too: 0 IN (j->'$.k') is false for
+		// the JSON string "v", which as a string was the number 0.
 		if val == nil {
 			return nil, nil
 		}

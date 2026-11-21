@@ -586,7 +586,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   stores the value at that position (`enumValueForNumber`; a whole-number
   string that is no member too, as MySQL reads it); A SET
   value in the same contexts is its bit mask (`setBitmask`), and a number
-  written to a SET names members by bits (`setValueForNumber`), while
+  written to a SET names members by bits (`setValueForNumber`;
+  FIND_IN_SET of a constant in a SET column is the member's position in
+  the definition, `query.SetMemberEvaluator`), while
   text is normalized to declared members in order (`normalizeSetText`,
   1265 for an unknown part); the checks
   run only once a table has an ENUM or SET column (`Catalog.enumColumns`). NULLs sort
@@ -2138,7 +2140,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   has a JSON column (`Catalog.jsonColumns`, `JSONColumnsInUse`), next to
   any value in comparisons and IN lists; MIN/MAX and hash-join keys do not.
   A JSON aggregate's result substitutes as CAST(text AS JSON)
-  (`aggregateLiteral`). ORDER BY and window ORDER BY of JSON values use
+  (`aggregateLiteral`). An IN list with a JSON item compares each item as
+  JSON (`jsonListItem`). ORDER BY and window ORDER BY of JSON values use
   MySQL's sort keys (`query.CompareJSONOperands`, `sortJSONValues`: arrays
   and objects by size only; base JSON columns via `columnJSONKind`, window
   peers by `query.JSONSortPeerKey`), while comparisons order objects by
