@@ -1817,7 +1817,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   geographic points use Andoyer's ellipsoidal formula (`andoyerDistance`,
   MySQL's), and ST_Distance_Sphere a sphere (6370986 m, or the ellipsoid's
   mean radius for a geographic SRS). Other geographic measurements return
-  `errSpatialNotSupported`. Result types: `spatialFunctionTypes`
+  `errSpatialNotSupported`. `catalog_spatial_more.go` has ST_SwapXY,
+  ST_Validate, ST_ConvexHull, ST_Simplify (Boost's ring rotation),
+  ST_IsSimple and point ST_Buffer (Boost's clockwise circle reversed, unit
+  circles with correctly rounded trig, `preciseCosSin`, cached per count);
+  line/polygon buffers and set operations are not implemented. Result
+  types: `spatialFunctionTypes`
   (`pkg/engine/result_types.go`).
   Writes to a spatial column are checked by `checkGeometryColumnValue`
   (kind 1416, `ColumnDef.SRID` 3643); SPATIAL KEYs are ordinary indexes

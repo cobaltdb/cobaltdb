@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- New spatial functions, with MySQL 8.4's results: ST_SwapXY, ST_Validate,
+  ST_ConvexHull, ST_Simplify, ST_IsSimple, ST_Buffer of a point (with
+  ST_Buffer_Strategy's point_circle and point_square; store locators build
+  search areas this way) and ST_Buffer_Strategy. Buffers of lines and
+  polygons and the geometric set operations (ST_Union, ST_Intersection,
+  ...) are still missing.
 - JSON wildcard paths follow MySQL: an element or member the rest of the
   path does not reach adds nothing (`$.a[*].b` over `[1, 2, {"b": "x"}]`
   was NULL), nested wildcards give one flat list of matches, a multi-path

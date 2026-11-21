@@ -199,7 +199,7 @@ func mysqlErrorCode(err error) uint16 {
 		return false
 	}
 	switch {
-	case msg == "incorrect arguments to execute":
+	case msg == "incorrect arguments to execute", msg == "incorrect arguments to st_buffer", msg == "incorrect arguments to st_buffer_strategy":
 		return 1210 // ER_WRONG_ARGUMENTS
 	case has("duplicate key name"): // an index name, not a row
 		return 1061
