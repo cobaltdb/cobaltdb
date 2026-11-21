@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -541,9 +541,23 @@ func applySetOpOrderLimit(rows [][]interface{}, columns []string, stmt *query.Un
 			}
 			idx[n] = col
 		}
-		sort.SliceStable(rows, func(i, j int) bool {
+		// Keys folded once per row; indexes sorted, ties by position.
+		no := len(stmt.OrderBy)
+		keys := make([]interface{}, len(rows)*no)
+		for r, row := range rows {
+			for n := range stmt.OrderBy {
+				if v := row[idx[n]]; v != nil {
+					keys[r*no+n] = FoldValueForCompare(v, idx[n], folds)
+				}
+			}
+		}
+		order := make([]int, len(rows))
+		for i := range order {
+			order[i] = i
+		}
+		slices.SortFunc(order, func(i, j int) int {
 			for n, ob := range stmt.OrderBy {
-				a, b := rows[i][idx[n]], rows[j][idx[n]]
+				a, b := keys[i*no+n], keys[j*no+n]
 				if a == nil || b == nil {
 					if a == nil && b == nil {
 						continue
@@ -552,14 +566,25 @@ func applySetOpOrderLimit(rows [][]interface{}, columns []string, stmt *query.Un
 					if ob.NullsSpecified {
 						nullsFirst = ob.NullsFirst
 					}
-					return (a == nil) == nullsFirst
+					if (a == nil) == nullsFirst {
+						return -1
+					}
+					return 1
 				}
-				if cmp := compareValues(FoldValueForCompare(a, idx[n], folds), FoldValueForCompare(b, idx[n], folds)); cmp != 0 {
-					return (cmp < 0) != ob.Desc
+				if cmp := compareValues(a, b); cmp != 0 {
+					if ob.Desc {
+						return -cmp
+					}
+					return cmp
 				}
 			}
-			return false
+			return i - j
 		})
+		sortedRows := make([][]interface{}, len(rows))
+		for i, j := range order {
+			sortedRows[i] = rows[j]
+		}
+		copy(rows, sortedRows)
 	}
 	count := func(e query.Expression, what string) (int, error) {
 		v, err := EvalExpression(e, args)

@@ -14,8 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   BY v)` over 100k rows went from 460 ms to 190 ms. ORDER BY of plain and
   grouped results does the same (keys folded or mapped to ENUM positions
   once per row): `ORDER BY s` of a case-insensitive column over 100k rows
-  went from 459 ms to 155 ms, `ORDER BY v` from 228 ms to 132 ms. Results
-  are unchanged.
+  went from 459 ms to 155 ms, `ORDER BY v` from 228 ms to 132 ms;
+  `GROUP_CONCAT(x ORDER BY y)` over 100k rows from 600 ms to 160 ms, and
+  set operations' ORDER BY likewise. Results are unchanged.
 - Arithmetic over IF/CASE is DECIMAL-typed with the widest branch's
   scale, as in MySQL: `IF(vip, price, 0) * qty` is sent as 21.00 and
   0.00 and `IF(vip, price, 0) / 2` with six decimals (they were sent as

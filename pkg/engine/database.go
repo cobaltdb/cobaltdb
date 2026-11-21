@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1846,13 +1846,33 @@ func (db *DB) applyUnionOrderBy(rows [][]interface{}, columns []string, orderBy 
 		idx[n] = colIdx
 	}
 
-	sort.SliceStable(rows, func(i, j int) bool {
-		for n, ob := range orderBy {
+	// Keys folded once per row; row indexes sorted with the position
+	// breaking ties (stable), instead of folding in every comparison.
+	no := len(orderBy)
+	keys := make([]interface{}, len(rows)*no)
+	missing := make([]bool, len(rows)*no)
+	for r, row := range rows {
+		for n := range orderBy {
 			colIdx := idx[n]
-			if colIdx >= len(rows[i]) || colIdx >= len(rows[j]) {
+			if colIdx >= len(row) {
+				missing[r*no+n] = true
 				continue
 			}
-			a, b := rows[i][colIdx], rows[j][colIdx]
+			if v := row[colIdx]; v != nil {
+				keys[r*no+n] = catalog.FoldValueForCompare(v, colIdx, folds)
+			}
+		}
+	}
+	order := make([]int, len(rows))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortFunc(order, func(i, j int) int {
+		for n, ob := range orderBy {
+			if missing[i*no+n] || missing[j*no+n] {
+				continue
+			}
+			a, b := keys[i*no+n], keys[j*no+n]
 			if a == nil || b == nil {
 				if a == nil && b == nil {
 					continue
@@ -1861,18 +1881,25 @@ func (db *DB) applyUnionOrderBy(rows [][]interface{}, columns []string, orderBy 
 				if ob.NullsSpecified {
 					nullsFirst = ob.NullsFirst
 				}
-				return (a == nil) == nullsFirst
-			}
-			cmp := db.compareUnionValues(catalog.FoldValueForCompare(a, colIdx, folds), catalog.FoldValueForCompare(b, colIdx, folds))
-			if cmp != 0 {
-				if ob.Desc {
-					return cmp > 0
+				if (a == nil) == nullsFirst {
+					return -1
 				}
-				return cmp < 0
+				return 1
+			}
+			if cmp := db.compareUnionValues(a, b); cmp != 0 {
+				if ob.Desc {
+					return -cmp
+				}
+				return cmp
 			}
 		}
-		return false
+		return i - j
 	})
+	sorted := make([][]interface{}, len(rows))
+	for i, j := range order {
+		sorted[i] = rows[j]
+	}
+	copy(rows, sorted)
 	return nil
 }
 

@@ -1090,25 +1090,44 @@ func (c *Catalog) groupConcatOrderedRows(orderBy []*query.OrderByExpr, rows [][]
 			folds[k] = c.exprFolds(ob.Expr, columns)
 		}
 	}
-	sort.SliceStable(ordered, func(i, j int) bool {
+	// Each row's keys are evaluated (and folded) once; row indexes are
+	// sorted with the position breaking ties (stable). Evaluating in the
+	// comparator made GROUP_CONCAT(x ORDER BY y) O(n log n) evaluations.
+	n := len(orderBy)
+	keys := make([]interface{}, len(rows)*n)
+	bad := make([]bool, len(rows)*n)
+	for r, row := range rows {
 		for k, ob := range orderBy {
 			if ob == nil {
+				bad[r*n+k] = true
 				continue
 			}
-			left, leftErr := evaluateExpression(c, ordered[i], columns, ob.Expr, args)
-			right, rightErr := evaluateExpression(c, ordered[j], columns, ob.Expr, args)
-			if leftErr != nil || rightErr != nil {
+			v, err := evaluateExpression(c, row, columns, ob.Expr, args)
+			if err != nil {
+				bad[r*n+k] = true
 				continue
 			}
-			left, right = folds[k].fold(left), folds[k].fold(right)
-			cmp := compareOrderByValues(left, right, ob)
-			if cmp == 0 {
-				continue
-			}
-			return cmp < 0
+			keys[r*n+k] = folds[k].fold(v)
 		}
-		return false
+	}
+	idx := make([]int, len(rows))
+	for i := range idx {
+		idx[i] = i
+	}
+	slices.SortFunc(idx, func(a, b int) int {
+		for k, ob := range orderBy {
+			if bad[a*n+k] || bad[b*n+k] {
+				continue
+			}
+			if cmp := compareOrderByValues(keys[a*n+k], keys[b*n+k], ob); cmp != 0 {
+				return cmp
+			}
+		}
+		return a - b
 	})
+	for i, j := range idx {
+		ordered[i] = rows[j]
+	}
 	return ordered
 }
 
