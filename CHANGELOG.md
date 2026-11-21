@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A NOT NULL ENUM column declared without DEFAULT defaults to its first
+  member, as in MySQL: an INSERT leaving it out no longer fails with 1364
+  in strict mode (nor warns in non-strict mode), `SET col = DEFAULT`
+  gives the first member, and ALTER TABLE ADD COLUMN fills existing rows
+  with it (they got ''). A NOT NULL SET without DEFAULT is still 1364.
+  In non-strict mode an out-of-range YEAR is stored as 0000 (3000 was
+  clamped to 2155).
 - `CHAR(n, ... USING utf8mb4|utf8mb3|utf8)` returns NULL with warning 1300
   when its bytes are not valid UTF-8, as in MySQL (they were returned as
   is), and reads hex literals as numbers; `COALESCE()` with no argument is

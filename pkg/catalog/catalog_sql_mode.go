@@ -99,6 +99,18 @@ func nullToImplicitDefault(table *TableDef, row []interface{}, i int) bool {
 
 // lenientImplicitDefault is implicitColumnDefault, with an ENUM's first
 // member (MySQL's implicit default of a NOT NULL ENUM).
+// EnumImplicitDefault is the default MySQL gives a NOT NULL ENUM column
+// declared without one: its first member (strict mode too).
+func EnumImplicitDefault(col *ColumnDef) (string, bool) {
+	if !col.NotNull || col.NoDefault || col.PrimaryKey {
+		return "", false
+	}
+	if values := enumValues(col.SQLType); len(values) > 0 {
+		return values[0], true
+	}
+	return "", false
+}
+
 func lenientImplicitDefault(col *ColumnDef) interface{} {
 	if values := enumValues(col.SQLType); len(values) > 0 {
 		return values[0]
@@ -192,9 +204,8 @@ func (l *declaredLimits) lenient(v interface{}) interface{} {
 		padded, _ := l.padBinary(x)
 		return padded
 	case l.isYear:
-		if n := clipInt64(lenientNumber(v)); n > 2155 {
-			return int64(2155)
-		}
+		// MySQL 8.4 stores every out-of-range YEAR as 0000 (3000 too;
+		// it was clamped to 2155).
 		return int64(0)
 	case l.hasRange:
 		n := clipInt64(lenientNumber(v))

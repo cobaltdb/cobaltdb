@@ -1633,6 +1633,12 @@ func (c *Catalog) buildInsertRow(table *TableDef, insertColIndices []int, insert
 	if checkDefaults {
 		for i, col := range table.Columns {
 			if !supplied[i] && (col.NotNull || col.PrimaryKey || col.NoDefault) && !col.AutoIncrement && (!col.PrimaryKey || len(table.PrimaryKey) > 1 || col.Type != "INTEGER") && col.defaultExpr == nil && col.generatedExpr == nil {
+				if _, ok := EnumImplicitDefault(&table.Columns[i]); ok {
+					// A NOT NULL ENUM defaults to its first member, as in
+					// MySQL (strict mode too): no 1364.
+					omittedNoDefault = append(omittedNoDefault, i)
+					continue
+				}
 				if lenient, _ := lenientWrite(); !lenient {
 					return &ErrNoDefaultValue{Column: col.Name}
 				}
@@ -1668,6 +1674,18 @@ func (c *Catalog) buildInsertRow(table *TableDef, insertColIndices []int, insert
 	}
 	for _, i := range omittedNoDefault {
 		rowValues[i] = lenientImplicitDefault(&table.Columns[i])
+	}
+	if !checkDefaults {
+		// With INSERT triggers the omitted-column check is left to row
+		// validation; a NOT NULL ENUM still starts at its first member.
+		for i := range table.Columns {
+			col := &table.Columns[i]
+			if !supplied[i] && rowValues[i] == nil && col.defaultExpr == nil && col.generatedExpr == nil {
+				if first, ok := EnumImplicitDefault(col); ok {
+					rowValues[i] = first
+				}
+			}
+		}
 	}
 
 	// Overlay explicit insert values.

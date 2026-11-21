@@ -3417,6 +3417,9 @@ func (c *Catalog) SetTableOptions(tableName, collation string, comment *string) 
 // NOT NULL column without a DEFAULT: zero, the empty string, a zero date
 // or time, or JSON null.
 func implicitColumnDefault(col *ColumnDef) interface{} {
+	if values := enumValues(col.SQLType); len(values) > 0 {
+		return values[0] // an ENUM's first member, as MySQL fills ADD COLUMN rows
+	}
 	switch col.Type {
 	case "INTEGER":
 		return int64(0)

@@ -96,6 +96,13 @@ func TestNonStrictSQLModeWrites(t *testing.T) {
 		t.Errorf("INSERT ... SELECT NULL into NOT NULL: %s, want 0", got)
 	}
 
+	// Every out-of-range YEAR is 0000 (3000 was clamped to 2155).
+	mustExec("CREATE TABLE yr (id INT PRIMARY KEY, y YEAR)")
+	mustExec("INSERT INTO yr VALUES (1, 3000), (2, 1800), (3, 2156), (4, 'abc'), (5, 2024)")
+	if got := rows("SELECT id, y + 0 FROM yr ORDER BY id"); got != "1,0|2,0|3,0|4,0|5,2024" {
+		t.Errorf("non-strict YEAR: %s", got)
+	}
+
 	// '' and 'abc' for an AUTO_INCREMENT column are 0: a new id
 	// (PrestaShop inserts '' ids).
 	mustExec("CREATE TABLE r (id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, v INT)")

@@ -153,6 +153,9 @@ func (db *DB) columnDefaultValue(table, column string) (query.Expression, error)
 			continue
 		}
 		if strings.TrimSpace(c.Default) == "" {
+			if first, ok := catalog.EnumImplicitDefault(&c); ok {
+				return &query.StringLiteral{Value: first}, nil // a NOT NULL ENUM's first member
+			}
 			if c.NotNull || c.PrimaryKey {
 				return nil, &catalog.ErrNoDefaultValue{Column: c.Name}
 			}
