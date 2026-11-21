@@ -783,6 +783,15 @@ func (db *DB) createNew() error {
 	// Initialize catalog (shared init happens after this)
 	db.catalog = catalog.New(db.rootTree, db.pool, db.wal)
 	db.catalog.SetDefaultCollation(db.options.DefaultCollation)
+	// @@secure_file_priv names the directory, with MySQL's trailing slash
+	// (NULL without one).
+	priv := ""
+	if dirs := db.options.Security.FDWAllowedDirs; len(dirs) > 0 {
+		if abs, err := filepath.Abs(dirs[0]); err == nil {
+			priv = abs + string(filepath.Separator)
+		}
+	}
+	catalog.SetSecureFilePriv(priv)
 	db.catalog.SetStatusProvider(db.statusRows)
 	db.catalog.SetParallelOptions(db.options.ParallelQuery.Workers, db.options.ParallelQuery.Threshold)
 	db.catalog.SetMaxTransactionWriteBytes(db.options.maxTransactionWriteBytes())
@@ -1025,6 +1034,15 @@ func (db *DB) loadExisting() error {
 	// Load catalog - schema and data are now stored in the B+Tree pages
 	db.catalog = catalog.New(db.rootTree, db.pool, db.wal)
 	db.catalog.SetDefaultCollation(db.options.DefaultCollation)
+	// @@secure_file_priv names the directory, with MySQL's trailing slash
+	// (NULL without one).
+	priv := ""
+	if dirs := db.options.Security.FDWAllowedDirs; len(dirs) > 0 {
+		if abs, err := filepath.Abs(dirs[0]); err == nil {
+			priv = abs + string(filepath.Separator)
+		}
+	}
+	catalog.SetSecureFilePriv(priv)
 	db.catalog.SetStatusProvider(db.statusRows)
 	db.catalog.SetParallelOptions(db.options.ParallelQuery.Workers, db.options.ParallelQuery.Threshold)
 	db.catalog.SetMaxTransactionWriteBytes(db.options.maxTransactionWriteBytes())

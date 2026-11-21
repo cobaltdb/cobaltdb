@@ -351,6 +351,9 @@ type SelectStmt struct {
 	// Into lists the variables of SELECT ... INTO v[, v] (stored program
 	// variables or @user variables).
 	Into []string
+	// Outfile is SELECT ... INTO OUTFILE 'file' [FIELDS ...] [LINES ...]
+	// or INTO DUMPFILE 'file' (nil otherwise).
+	Outfile *OutfileClause
 }
 
 func (s *SelectStmt) nodeType() string { return "SelectStmt" }
@@ -3735,4 +3738,11 @@ func binaryCastText(v interface{}) string {
 		return x.String()
 	}
 	return fmt.Sprint(v)
+}
+
+// OutfileClause is the target of SELECT ... INTO OUTFILE | DUMPFILE.
+type OutfileClause struct {
+	File string
+	Dump bool // INTO DUMPFILE: one row, its values written as they are
+	FileFormat
 }

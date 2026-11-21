@@ -60,6 +60,9 @@ func (r Result) ChangedRows() int64 {
 
 // Rows represents query results
 type Rows struct {
+	// affected is the row count a statement without a result set reports
+	// through Query (SELECT ... INTO OUTFILE): the MySQL protocol's OK.
+	affected  int64
 	columns   []string
 	declTypes []string       // declared types of the result columns, when known
 	origins   []ColumnOrigin // base-table columns the result columns read (resultColumnOrigins)
@@ -889,4 +892,13 @@ func (db *DB) GetMetrics() ([]byte, error) {
 		return nil, fmt.Errorf("metrics not enabled")
 	}
 	return db.metrics.SnapshotJSON()
+}
+
+// AffectedRows is the row count of a column-less result (SELECT ... INTO
+// OUTFILE writes its rows to a file and reports how many).
+func (r *Rows) AffectedRows() int64 {
+	if r == nil {
+		return 0
+	}
+	return r.affected
 }

@@ -1803,6 +1803,14 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (kind 1416, `ColumnDef.SRID` 3643); SPATIAL KEYs are ordinary indexes
   over the bytes flagged `IndexDef.Spatial` for display
   (`checkSpatialIndexColumns`: one NOT NULL geometry column).
+- **SELECT ... INTO OUTFILE / DUMPFILE** (`SelectStmt.Outfile`,
+  `parseSelectInto`; `pkg/engine/select_outfile.go`) writes inside
+  `Security.FDWAllowedDirs` (`DB.allowedServerFile`, shared with LOAD
+  DATA; @@secure_file_priv, `catalog.SetSecureFilePriv`), never over an
+  existing file (1086); FIELDS/LINES are `query.FileFormat`
+  (`parseFileFormat`, shared with LOAD DATA). It is admin-only
+  (`RequiredTableAccess`); the query path returns a column-less Rows whose
+  `AffectedRows` the protocol's OK packet carries.
 - **LOAD DATA** (`pkg/engine/load_data.go`, parsed in
   `pkg/query/load_data.go`) — the content comes from the client for LOCAL
   over the MySQL protocol (`handleLoadDataLocal`, 0xFB request,

@@ -31,6 +31,11 @@ func RequiredTableAccess(stmt Statement) (checks []TableAccess, adminOnly, table
 	switch s := stmt.(type) {
 	case *SelectStmt, *UnionStmt, *SelectStmtWithCTE:
 		reads(s)
+		if sel, ok := s.(*SelectStmt); ok && sel.Outfile != nil {
+			// INTO OUTFILE writes a server file: MySQL's FILE privilege,
+			// which only administrators hold here.
+			return checks, true, false
+		}
 		return checks, false, len(checks) == 0
 	case *ExplainStmt:
 		// EXPLAIN reads the plan of its statement: require read access to

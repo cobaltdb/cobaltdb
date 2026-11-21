@@ -15,15 +15,27 @@ type LoadDataStmt struct {
 	Partitions []string // PARTITION (p, ...): rows routed elsewhere fail (1748)
 	Replace    bool
 	Ignore     bool
+	FileFormat
+	IgnoreRows int
+	Columns    []string // target columns or @variables; nil = every column
+	Set        []*SetClause
+}
+
+// FileFormat is the FIELDS and LINES clauses of LOAD DATA and SELECT ...
+// INTO OUTFILE.
+type FileFormat struct {
 	FieldsTerm string // default "\t"
 	Enclosed   string // "" or one character
 	OptEnclose bool   // OPTIONALLY ENCLOSED BY
 	Escaped    string // default "\\"; "" turns escaping off
 	LinesStart string
 	LinesTerm  string // default "\n"
-	IgnoreRows int
-	Columns    []string // target columns or @variables; nil = every column
-	Set        []*SetClause
+}
+
+// DefaultFileFormat is MySQL's default FIELDS TERMINATED BY '\t' ESCAPED
+// BY '\\' LINES TERMINATED BY '\n'.
+func DefaultFileFormat() FileFormat {
+	return FileFormat{FieldsTerm: "\t", Escaped: "\\", LinesTerm: "\n"}
 }
 
 func (s *LoadDataStmt) nodeType() string { return "LoadDataStmt" }
@@ -32,7 +44,7 @@ func (s *LoadDataStmt) statementNode()   {}
 func (p *Parser) parseLoadData() (Statement, error) {
 	p.advance() // LOAD
 	p.advance() // DATA
-	stmt := &LoadDataStmt{FieldsTerm: "\t", Escaped: "\\", LinesTerm: "\n"}
+	stmt := &LoadDataStmt{FileFormat: DefaultFileFormat()}
 	for isKeywordIdentifier(p.current(), "LOW_PRIORITY") || isKeywordIdentifier(p.current(), "CONCURRENT") {
 		p.advance()
 	}
@@ -82,85 +94,8 @@ func (p *Parser) parseLoadData() (Statement, error) {
 		p.advance()
 		p.advance()
 	}
-	str := func() (string, error) {
-		tok := p.current()
-		if tok.Type != TokenString {
-			return "", fmt.Errorf("expected a string in LOAD DATA, got %q", tok.Literal)
-		}
-		p.advance()
-		return tok.Literal, nil
-	}
-	by := func() error {
-		if p.current().Type != TokenBy && !isKeywordIdentifier(p.current(), "BY") {
-			return fmt.Errorf("expected BY in LOAD DATA")
-		}
-		p.advance()
-		return nil
-	}
-	if isKeywordIdentifier(p.current(), "FIELDS") || p.current().Type == TokenColumn || isKeywordIdentifier(p.current(), "COLUMNS") {
-		p.advance()
-		for {
-			switch {
-			case isKeywordIdentifier(p.current(), "TERMINATED"):
-				p.advance()
-				if err := by(); err != nil {
-					return nil, err
-				}
-				if stmt.FieldsTerm, err = str(); err != nil {
-					return nil, err
-				}
-				continue
-			case isKeywordIdentifier(p.current(), "OPTIONALLY"), isKeywordIdentifier(p.current(), "ENCLOSED"):
-				if isKeywordIdentifier(p.current(), "OPTIONALLY") {
-					stmt.OptEnclose = true
-					p.advance()
-				}
-				p.advance() // ENCLOSED
-				if err := by(); err != nil {
-					return nil, err
-				}
-				if stmt.Enclosed, err = str(); err != nil {
-					return nil, err
-				}
-				continue
-			case isKeywordIdentifier(p.current(), "ESCAPED"):
-				p.advance()
-				if err := by(); err != nil {
-					return nil, err
-				}
-				if stmt.Escaped, err = str(); err != nil {
-					return nil, err
-				}
-				continue
-			}
-			break
-		}
-	}
-	if isKeywordIdentifier(p.current(), "LINES") {
-		p.advance()
-		for {
-			switch {
-			case isKeywordIdentifier(p.current(), "STARTING"):
-				p.advance()
-				if err := by(); err != nil {
-					return nil, err
-				}
-				if stmt.LinesStart, err = str(); err != nil {
-					return nil, err
-				}
-				continue
-			case isKeywordIdentifier(p.current(), "TERMINATED"):
-				p.advance()
-				if err := by(); err != nil {
-					return nil, err
-				}
-				if stmt.LinesTerm, err = str(); err != nil {
-					return nil, err
-				}
-				continue
-			}
-			break
-		}
+	if err := p.parseFileFormat(&stmt.FileFormat); err != nil {
+		return nil, err
 	}
 	if p.current().Type == TokenIgnore || isKeywordIdentifier(p.current(), "IGNORE") {
 		p.advance()
@@ -221,4 +156,91 @@ func (p *Parser) parseLoadData() (Statement, error) {
 		return nil, fmt.Errorf("FIELDS TERMINATED BY must not be empty")
 	}
 	return stmt, nil
+}
+
+// parseFileFormat parses optional FIELDS|COLUMNS ... and LINES ...
+// clauses into f.
+func (p *Parser) parseFileFormat(f *FileFormat) error {
+	var err error
+	str := func() (string, error) {
+		tok := p.current()
+		if tok.Type != TokenString {
+			return "", fmt.Errorf("expected a string in FIELDS/LINES, got %q", tok.Literal)
+		}
+		p.advance()
+		return tok.Literal, nil
+	}
+	by := func() error {
+		if p.current().Type != TokenBy && !isKeywordIdentifier(p.current(), "BY") {
+			return fmt.Errorf("expected BY in FIELDS/LINES")
+		}
+		p.advance()
+		return nil
+	}
+	if isKeywordIdentifier(p.current(), "FIELDS") || p.current().Type == TokenColumn || isKeywordIdentifier(p.current(), "COLUMNS") {
+		p.advance()
+		for {
+			switch {
+			case isKeywordIdentifier(p.current(), "TERMINATED"):
+				p.advance()
+				if err := by(); err != nil {
+					return err
+				}
+				if f.FieldsTerm, err = str(); err != nil {
+					return err
+				}
+				continue
+			case isKeywordIdentifier(p.current(), "OPTIONALLY"), isKeywordIdentifier(p.current(), "ENCLOSED"):
+				if isKeywordIdentifier(p.current(), "OPTIONALLY") {
+					f.OptEnclose = true
+					p.advance()
+				}
+				p.advance() // ENCLOSED
+				if err := by(); err != nil {
+					return err
+				}
+				if f.Enclosed, err = str(); err != nil {
+					return err
+				}
+				continue
+			case isKeywordIdentifier(p.current(), "ESCAPED"):
+				p.advance()
+				if err := by(); err != nil {
+					return err
+				}
+				if f.Escaped, err = str(); err != nil {
+					return err
+				}
+				continue
+			}
+			break
+		}
+	}
+	if isKeywordIdentifier(p.current(), "LINES") {
+		p.advance()
+		for {
+			switch {
+			case isKeywordIdentifier(p.current(), "STARTING"):
+				p.advance()
+				if err := by(); err != nil {
+					return err
+				}
+				if f.LinesStart, err = str(); err != nil {
+					return err
+				}
+				continue
+			case isKeywordIdentifier(p.current(), "TERMINATED"):
+				p.advance()
+				if err := by(); err != nil {
+					return err
+				}
+				if f.LinesTerm, err = str(); err != nil {
+					return err
+				}
+				continue
+			}
+			break
+		}
+	}
+	return nil
 }

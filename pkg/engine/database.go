@@ -594,6 +594,9 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 
 	switch s := stmt.(type) {
 	case *query.SelectStmt:
+		if s.Outfile != nil {
+			return db.selectIntoOutfile(ctx, s, args) // select_outfile.go
+		}
 		if len(s.Into) > 0 {
 			return db.selectIntoUserVariables(ctx, s, args)
 		}
@@ -1086,6 +1089,15 @@ func (db *DB) query(ctx context.Context, sqlText string, stmt query.Statement, a
 	case *query.SelectStmt:
 		if err := checkWhereAggregates(s.Where); err != nil {
 			return nil, err
+		}
+		if s.Outfile != nil {
+			// INTO OUTFILE returns no result set: the rows written are the
+			// OK packet's affected rows (Rows.AffectedRows).
+			res, err := db.selectIntoOutfile(ctx, s, args)
+			if err != nil {
+				return nil, err
+			}
+			return &Rows{columns: []string{}, rows: [][]interface{}{}, affected: res.RowsAffected}, nil
 		}
 		if len(s.Into) > 0 {
 			// SELECT ... INTO @v sets variables and returns no result set.

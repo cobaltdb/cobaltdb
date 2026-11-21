@@ -1707,8 +1707,9 @@ func (c *MySQLClient) sendResultSetFromRows(rows *engine.Rows) error {
 	if len(columns) == 0 {
 		// A zero-column result set is invalid in the MySQL protocol: the column
 		// count packet (0x00) collides with an OK packet and crashes clients.
-		// Respond with an OK packet instead.
-		return c.sendOKPacket(0, 0)
+		// Respond with an OK packet instead (SELECT ... INTO OUTFILE reports
+		// the rows it wrote).
+		return c.sendOKPacket(uint64(rows.AffectedRows()), 0)
 	}
 	// Continue the command's packet sequence (a multi-statement query
 	// sends several results) and keep c.sequence current, so an error
@@ -3003,7 +3004,7 @@ func (c *MySQLClient) sendBinaryResultSetFromRows(rows *engine.Rows) error {
 		// A zero-column result set is invalid in the MySQL protocol: the
 		// column count packet (0x00) collides with an OK packet and crashes
 		// clients. Mirror the text-protocol path and respond with an OK packet.
-		return c.sendOKPacket(0, 0)
+		return c.sendOKPacket(uint64(rows.AffectedRows()), 0)
 	}
 	defs := c.buildBinaryColumnDefinitions(columns, rows.ColumnTypeHints())
 	c.applyColumnOrigins(defs, rows)

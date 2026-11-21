@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // Server description variables MySQL tools read when they connect (MySQL
@@ -132,7 +133,22 @@ func serverInfoVariable(name string) (interface{}, bool) {
 	case "sql_require_primary_key", "require_secure_transport":
 		return int64(0), true
 	case "secure_file_priv":
+		// The directory LOAD DATA and SELECT ... INTO OUTFILE may use
+		// (Options.Security.FDWAllowedDirs); NULL disables them.
+		if dir, _ := secureFilePriv.Load().(string); dir != "" {
+			return dir, true
+		}
 		return nil, true
 	}
 	return nil, false
+}
+
+// secureFilePriv is @@secure_file_priv: the first directory server files
+// may be read from and written to ("" when none is allowed).
+var secureFilePriv atomic.Value
+
+// SetSecureFilePriv sets @@secure_file_priv (the engine sets it from
+// Options.Security.FDWAllowedDirs when it opens).
+func SetSecureFilePriv(dir string) {
+	secureFilePriv.Store(dir)
 }

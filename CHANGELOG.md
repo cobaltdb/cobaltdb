@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- SELECT ... INTO OUTFILE 'file' [FIELDS ...] [LINES ...] and INTO DUMPFILE
+  write the result to a server file inside the allowed directories
+  (`-fdw-allowed-dir`, reported as @@secure_file_priv; none configured
+  refuses it with MySQL's 1290), in MySQL's format byte for byte; an
+  existing file is 1086. They were parse errors. Administrators only
+  (MySQL's FILE privilege).
 - CAST(x AS BINARY(N)) gives x's bytes cut or 0x00-padded to N bytes, and
   a binary cast compares byte-wise against a case-insensitive column (the
   value came back unchanged, a number as a number).

@@ -54,25 +54,49 @@ func (db *DB) loadDataContent(ctx context.Context, s *query.LoadDataStmt) ([]byt
 		}
 		return readLimitedFile(s.File)
 	}
-	path, err := filepath.Abs(s.File)
+	path, err := db.allowedServerFile(s.File)
 	if err != nil {
-		return nil, errLoadDataFilePriv
+		return nil, err
+	}
+	return readLimitedFile(path)
+}
+
+// allowedServerFile is file's absolute path when it lies inside one of
+// Options.Security.FDWAllowedDirs (MySQL's secure_file_priv), symbolic
+// links resolved (for a file that does not exist yet, its directory's);
+// otherwise MySQL's 1290.
+func (db *DB) allowedServerFile(file string) (string, error) {
+	path, err := filepath.Abs(file)
+	if err != nil {
+		return "", errLoadDataFilePriv
+	}
+	inside := func(base, p string) bool {
+		rel, err := filepath.Rel(base, p)
+		return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 	}
 	for _, dir := range db.options.Security.FDWAllowedDirs {
 		base, err := filepath.Abs(dir)
-		if err != nil {
+		if err != nil || !inside(base, path) {
 			continue
 		}
-		if rel, err := filepath.Rel(base, path); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			if resolved, err := filepath.EvalSymlinks(path); err == nil {
-				if rel2, err := filepath.Rel(base, resolved); err != nil || strings.HasPrefix(rel2, "..") {
-					return nil, errLoadDataFilePriv
-				}
-			}
-			return readLimitedFile(path)
+		if resolvedBase, err := filepath.EvalSymlinks(base); err == nil {
+			base = resolvedBase
 		}
+		resolved, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			// A new file: its directory must resolve inside.
+			parent, perr := filepath.EvalSymlinks(filepath.Dir(path))
+			if perr != nil {
+				return "", errLoadDataFilePriv
+			}
+			resolved = filepath.Join(parent, filepath.Base(path))
+		}
+		if !inside(base, resolved) {
+			return "", errLoadDataFilePriv
+		}
+		return path, nil
 	}
-	return nil, errLoadDataFilePriv
+	return "", errLoadDataFilePriv
 }
 
 func readLimitedFile(path string) ([]byte, error) {

@@ -39,11 +39,9 @@ func (p *Parser) parseSelect() (*SelectStmt, error) {
 	// SELECT ... INTO v[, v] (before FROM or at the end, as in MySQL).
 	if p.current().Type == TokenInto {
 		p.advance()
-		into, err := p.parseIntoTargets()
-		if err != nil {
+		if err := p.parseSelectInto(stmt); err != nil {
 			return nil, err
 		}
-		stmt.Into = into
 	}
 
 	// FROM
@@ -128,16 +126,51 @@ func (p *Parser) parseSelect() (*SelectStmt, error) {
 		p.advance()
 		stmt.Locking = &SelectLockingClause{Mode: "SHARE"}
 	}
-	if p.current().Type == TokenInto && stmt.Into == nil {
+	if p.current().Type == TokenInto && stmt.Into == nil && stmt.Outfile == nil {
 		p.advance()
-		into, err := p.parseIntoTargets()
-		if err != nil {
+		if err := p.parseSelectInto(stmt); err != nil {
 			return nil, err
 		}
-		stmt.Into = into
 	}
 
 	return stmt, nil
+}
+
+// parseSelectInto parses what follows a SELECT's INTO: OUTFILE 'file'
+// [CHARACTER SET cs] [FIELDS ...] [LINES ...], DUMPFILE 'file', or
+// variables.
+func (p *Parser) parseSelectInto(stmt *SelectStmt) error {
+	if isKeywordIdentifier(p.current(), "OUTFILE") || isKeywordIdentifier(p.current(), "DUMPFILE") {
+		out := &OutfileClause{Dump: isKeywordIdentifier(p.current(), "DUMPFILE"), FileFormat: DefaultFileFormat()}
+		p.advance()
+		file := p.current()
+		if file.Type != TokenString {
+			return fmt.Errorf("expected a file name after INTO OUTFILE")
+		}
+		out.File = file.Literal
+		p.advance()
+		if !out.Dump {
+			if isKeywordIdentifier(p.current(), "CHARACTER") {
+				p.advance()
+				p.advance() // SET
+				p.advance() // the character set: files are written as UTF-8
+			} else if isKeywordIdentifier(p.current(), "CHARSET") {
+				p.advance()
+				p.advance()
+			}
+			if err := p.parseFileFormat(&out.FileFormat); err != nil {
+				return err
+			}
+		}
+		stmt.Outfile = out
+		return nil
+	}
+	into, err := p.parseIntoTargets()
+	if err != nil {
+		return err
+	}
+	stmt.Into = into
+	return nil
 }
 
 // skipSelectModifiers consumes MySQL SELECT modifiers that do not change
