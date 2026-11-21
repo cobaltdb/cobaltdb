@@ -229,6 +229,12 @@ func (ctx *EvalContext) operandCollation(e query.Expression) (explicit bool, fol
 		}
 	case *query.AliasExpr:
 		return ctx.operandCollation(x.Expr)
+	case *query.CastExpr:
+		if strings.EqualFold(x.TypeName, "BINARY") {
+			// A binary string compares byte-wise, whatever the other
+			// operand's collation (s = CAST('abc' AS BINARY)).
+			return true, foldNone
+		}
 	case *query.Identifier:
 		if ctx.Catalog != nil && ctx.Catalog.foldingCollations.Load() {
 			return false, columnFoldKind(ctx.columnNamed("", x.Name))

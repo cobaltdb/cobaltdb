@@ -79,6 +79,10 @@ func (db *DB) executeTableMaintenance(ctx context.Context, stmt *query.TableMain
 			add(t, "error", "Corrupt")
 			continue
 		}
+		if stmt.Op == "OPTIMIZE" {
+			// InnoDB's note, which tools (phpMyAdmin, mysqlcheck) show.
+			add(t, "note", "Table does not support optimize, doing recreate + analyze instead")
+		}
 		add(t, "status", "OK")
 	}
 	return rows, nil

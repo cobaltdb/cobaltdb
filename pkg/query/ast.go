@@ -2846,6 +2846,23 @@ func (e *CastExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		}
 	}
 	switch strings.ToUpper(e.TypeName) {
+	case "BINARY":
+		// CAST(x AS BINARY[(N)]) is x's bytes, cut to N bytes or padded
+		// with 0x00 to N, as MySQL does (CAST(12 AS BINARY(4)) is
+		// '12\0\0'; the value came back unchanged).
+		if val == nil {
+			return nil, nil
+		}
+		val = JSONExtractionText(e.Expr, DecimalText(e.Expr, val, ev))
+		b := binaryCastText(val)
+		if e.Length > 0 {
+			if len(b) > e.Length {
+				b = b[:e.Length]
+			} else if len(b) < e.Length {
+				b += strings.Repeat("\x00", e.Length-len(b))
+			}
+		}
+		return b, nil
 	case "CHAR", "VARCHAR", "TEXT", "NCHAR":
 		val = DecimalText(e.Expr, val, ev) // CAST(price AS CHAR) is '1.500'
 		// A JSON value is its JSON text: CAST(j->'$.a' AS CHAR) of an
@@ -2954,14 +2971,16 @@ func (e *CastExpr) Apply(val interface{}, base func(interface{}, TokenType) (int
 		}
 		if f, ok := val.(float64); ok && !math.IsNaN(f) && !math.IsInf(f, 0) {
 			val = math.Round(f)
-			// Past BIGINT: MySQL reads the value as BIGINT UNSIGNED
-			// (clamped), which SIGNED reinterprets as its two's complement.
-			if f = val.(float64); f >= 1<<63 {
-				u := uint64(math.MaxUint64)
-				if f < 1<<64 {
-					u = uint64(f)
-				}
-				val = u
+			// Past BIGINT a DOUBLE saturates, as MySQL's double-to-integer
+			// conversion does for SIGNED and UNSIGNED alike: CAST(1e19 AS
+			// SIGNED) and CAST(2e19 AS UNSIGNED) are 9223372036854775807
+			// (SIGNED wrapped to -8446744073709551616), and below it
+			// -9223372036854775808, which UNSIGNED reads as 2^63.
+			switch f = val.(float64); {
+			case f >= 1<<63:
+				val = int64(math.MaxInt64)
+			case f < -(1 << 63):
+				val = int64(math.MinInt64)
 			}
 		}
 		if u, ok := val.(uint64); ok {
@@ -3696,3 +3715,24 @@ func (e *PredicateFunc) Evaluate(ev Evaluator) (interface{}, error) { return e.F
 
 // AcceptVisitor returns the node itself: it has no children.
 func (e *PredicateFunc) AcceptVisitor(ExpressionVisitor, interface{}) interface{} { return e }
+
+// binaryCastText is a value's text for CAST AS BINARY: strings and bytes
+// as they are, numbers as MySQL writes them.
+func binaryCastText(v interface{}) string {
+	switch x := v.(type) {
+	case string:
+		return x
+	case []byte:
+		return string(x)
+	case float64:
+		return MySQLDoubleText(x)
+	case bool:
+		if x {
+			return "1"
+		}
+		return "0"
+	case fmt.Stringer:
+		return x.String()
+	}
+	return fmt.Sprint(v)
+}

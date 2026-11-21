@@ -78,7 +78,7 @@ func TestTableMaintenanceStatements(t *testing.T) {
 		"ANALYZE TABLE t":                    "Table,Op,Msg_type,Msg_text:shop.t|analyze|status|OK",
 		"ANALYZE NO_WRITE_TO_BINLOG TABLE t": "Table,Op,Msg_type,Msg_text:shop.t|analyze|status|OK",
 		"ANALYZE TABLES t":                   "Table,Op,Msg_type,Msg_text:shop.t|analyze|status|OK",
-		"OPTIMIZE TABLE t":                   "Table,Op,Msg_type,Msg_text:shop.t|optimize|status|OK",
+		"OPTIMIZE TABLE t":                   "Table,Op,Msg_type,Msg_text:shop.t|optimize|note|Table does not support optimize, doing recreate + analyze instead;shop.t|optimize|status|OK",
 		"CHECK TABLE t, nope EXTENDED":       "Table,Op,Msg_type,Msg_text:shop.t|check|status|OK;shop.nope|check|Error|Table 'shop.nope' doesn't exist;shop.nope|check|status|Operation failed",
 		"REPAIR TABLE t":                     "Table,Op,Msg_type,Msg_text:shop.t|repair|status|OK",
 	} {

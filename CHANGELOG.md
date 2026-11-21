@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- CAST(x AS BINARY(N)) gives x's bytes cut or 0x00-padded to N bytes, and
+  a binary cast compares byte-wise against a case-insensitive column (the
+  value came back unchanged, a number as a number).
+- A DOUBLE past BIGINT cast to SIGNED or UNSIGNED saturates at
+  9223372036854775807 (or -9223372036854775808), as in MySQL; CAST(1e19 AS
+  SIGNED) wrapped to -8446744073709551616.
+- OPTIMIZE TABLE returns InnoDB's note row ("Table does not support
+  optimize, doing recreate + analyze instead") before its status.
 - A JSON null, array or object cast to a number is 0, as in MySQL (it was
   the JSON text: CAST(j->'$.a' AS SIGNED) of null gave 'null'); JSON values
   in arithmetic are DOUBLEs, so JSON_SET(..., j->'$.n' + 1) writes 4.0.
