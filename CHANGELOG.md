@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A JSON null, array or object cast to a number is 0, as in MySQL (it was
+  the JSON text: CAST(j->'$.a' AS SIGNED) of null gave 'null'); JSON values
+  in arithmetic are DOUBLEs, so JSON_SET(..., j->'$.n' + 1) writes 4.0.
+- STR_TO_DATE fills a month or day the format lacks with 0
+  (STR_TO_DATE('2024-05', '%Y-%m') is 2024-05-00; it was 2024-05-01).
+- An error in an UPDATE's SET expression reaches MySQL clients with the
+  expression's own message (no "failed to evaluate SET expression" prefix).
 - Integer + - * with an UNSIGNED operand (an UNSIGNED column, CAST AS
   UNSIGNED) is BIGINT UNSIGNED, as in MySQL: a negative result is error
   1690, so `UPDATE t SET stock = stock - 1` on an UNSIGNED column at 0 fails

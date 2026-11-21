@@ -948,7 +948,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (every path: grouped, fast path, window frames) read values through
   `arithmeticOperand` too ('3x' is 3, TRUE is 1, AVG counts 'abc' as 0),
   and arithmetic reads JSON true/false as 1/0 and JSON null, arrays and
-  objects as 0.
+  objects as 0 (CAST to a number too, `jsonCastNumber`); a JSON operand
+  makes arithmetic DOUBLE (`approximateExpr`).
 - **MySQL expression-semantics divergences** — the wire protocol is MySQL-compatible, but a
   few expression semantics are not:
   - **Division by zero** (`/`, `%`, MOD, DIV) follows MySQL's strict

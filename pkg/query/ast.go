@@ -2882,6 +2882,7 @@ func (e *CastExpr) Evaluate(ev Evaluator) (interface{}, error) {
 				val = v
 			}
 		}
+		val = jsonCastNumber(val)
 		// A DOUBLE cast to an integer rounds half to even, as MySQL's
 		// rint: CAST(2.5e0 AS SIGNED) is 2 (the DECIMAL 2.5 gives 3).
 		if f, ok := val.(float64); ok && math.Abs(f-math.Trunc(f)) == 0.5 {

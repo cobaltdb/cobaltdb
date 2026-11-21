@@ -995,7 +995,10 @@ func stripBase64Whitespace(s string) string {
 // which parts the format has, and NULL when s does not match or names an
 // invalid date.
 func mysqlStrToDate(s, format string) interface{} {
-	year, month, day := 0, 1, 1
+	// A month or day the format does not give is 0, as MySQL fills it
+	// without NO_ZERO_IN_DATE (STR_TO_DATE('2024-05', '%Y-%m') is
+	// 2024-05-00).
+	year, month, day := 0, 0, 0
 	hour, minute, second, micro := 0, 0, 0, 0
 	pm, hasPM, hasDate, hasTime := false, false, false, false
 	pos := 0
@@ -1158,6 +1161,21 @@ func mysqlStrToDate(s, format string) interface{} {
 			return nil
 		}
 		return fmt.Sprintf("%02d:%02d:%02d", hour, minute, second)
+	}
+	if (month == 0 || day == 0) && !strings.Contains(format, "%j") {
+		// A zero part: no calendar check beyond the fields' ranges.
+		if month > 12 || day > 31 {
+			return nil
+		}
+		out := fmt.Sprintf("%04d-%02d-%02d", year, month, day)
+		if !hasTime {
+			return out
+		}
+		out += fmt.Sprintf(" %02d:%02d:%02d", hour, minute, second)
+		if micro > 0 {
+			out += fmt.Sprintf(".%06d", micro)
+		}
+		return out
 	}
 	t := time.Date(year, time.Month(month), day, hour, minute, second, micro*1000, time.UTC)
 	// An invalid date (February 30) is NULL; with %j the day counts from

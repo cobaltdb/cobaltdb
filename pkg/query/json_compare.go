@@ -441,3 +441,31 @@ func leadingNumber(s string) (float64, bool) {
 	}
 	return 0, false
 }
+
+// jsonCastNumber is a JSON value cast to a number as MySQL casts it: JSON
+// null, arrays and objects are 0 and true/false 1/0 (CAST(j->'$.a' AS
+// DECIMAL) of a JSON null was the text 'null'); a JSON number or string
+// is its value. Other values are kept.
+func jsonCastNumber(v interface{}) interface{} {
+	switch x := v.(type) {
+	case []interface{}, map[string]interface{}:
+		return int64(0)
+	case JSONText:
+		t := strings.TrimSpace(string(x))
+		switch {
+		case t == "null" || strings.HasPrefix(t, "[") || strings.HasPrefix(t, "{"):
+			return int64(0)
+		case t == "true":
+			return int64(1)
+		case t == "false":
+			return int64(0)
+		case strings.HasPrefix(t, "\""):
+			var s string
+			if err := json.Unmarshal([]byte(t), &s); err == nil {
+				return s
+			}
+		}
+		return t
+	}
+	return v
+}

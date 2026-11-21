@@ -34,6 +34,9 @@ func approximateExpr(e Expression, ev Evaluator, depth int) bool {
 	if depth > 32 {
 		return false
 	}
+	if jsonOperandKind(e) != 0 {
+		return true // a JSON value in a number context is a DOUBLE
+	}
 	switch x := e.(type) {
 	case *NumberLiteral:
 		if x.Source != nil {
@@ -194,7 +197,8 @@ func approximateArithmetic(ev Evaluator, e *BinaryExpr, left, right interface{})
 	}
 	_, lf := left.(float64)
 	_, rf := right.(float64)
-	if !lf && !rf {
+	jsonOperand := jsonOperandKind(e.Left) != 0 || jsonOperandKind(e.Right) != 0
+	if !lf && !rf && !jsonOperand {
 		return nil, false, nil // integers: exact either way
 	}
 	if !approximateExpr(e.Left, ev, 0) && !approximateExpr(e.Right, ev, 0) {

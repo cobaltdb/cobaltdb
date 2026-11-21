@@ -799,8 +799,14 @@ func sanitizeMySQLError(err error) string {
 	if strings.Contains(msg, "__tmp") {
 		msg = tempTablePrefix.ReplaceAllString(msg, "")
 	}
+	// UPDATE wraps a SET expression's error with the column; MySQL sends
+	// the expression's own message (BIGINT UNSIGNED value is out of
+	// range in ..., Invalid JSON text ...).
+	msg = setExpressionPrefix.ReplaceAllString(msg, "")
 	return msg
 }
+
+var setExpressionPrefix = regexp.MustCompile(`^failed to evaluate SET expression for column '[^']*': `)
 
 var tempTablePrefix = regexp.MustCompile(`__tmp\d+__`)
 
