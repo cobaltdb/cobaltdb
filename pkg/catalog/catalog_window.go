@@ -3,6 +3,7 @@ package catalog
 import (
 	"encoding/json"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -466,10 +467,22 @@ func (c *Catalog) evalWindowPartitions(rows [][]interface{}, colIdx int, we *que
 
 		// Sort within partition by window ORDER BY
 		if len(we.OrderBy) > 0 {
-			sort.SliceStable(entries, func(a, b int) bool {
+			// Each row's sort key is evaluated once, not twice per
+			// comparison (ROW_NUMBER() OVER (ORDER BY v) over 100k rows
+			// spent most of its time re-evaluating v).
+			for i := range entries {
+				vals := make([]interface{}, len(we.OrderBy))
 				for k, ob := range we.OrderBy {
-					va := foldAt(obFolds, k, c.evalWindowExprOnRow(ob.Expr, entries[a].row, selectCols, table, args, entries[a].fullRow))
-					vb := foldAt(obFolds, k, c.evalWindowExprOnRow(ob.Expr, entries[b].row, selectCols, table, args, entries[b].fullRow))
+					vals[k] = foldAt(obFolds, k, c.evalWindowExprOnRow(ob.Expr, entries[i].row, selectCols, table, args, entries[i].fullRow))
+				}
+				entries[i].orderByVals = vals
+			}
+			// Sorted as indexes with the original position breaking ties
+			// (stable without SliceStable's reflective struct swaps, which
+			// were a third of the sort's time).
+			less := func(a, b int) bool {
+				for k, ob := range we.OrderBy {
+					va, vb := entries[a].orderByVals[k], entries[b].orderByVals[k]
 					if va == nil || vb == nil {
 						if va == nil && vb == nil {
 							continue // tie on this key; move to next
@@ -500,18 +513,34 @@ func (c *Catalog) evalWindowPartitions(rows [][]interface{}, colIdx int, we *que
 					return cmp < 0
 				}
 				return false
+			}
+			idx := make([]int, len(entries))
+			for i := range idx {
+				idx[i] = i
+			}
+			slices.SortFunc(idx, func(a, b int) int {
+				switch {
+				case less(a, b):
+					return -1
+				case less(b, a):
+					return 1
+				}
+				return a - b
 			})
-			// Pre-compute ORDER BY values for peer detection. This avoids
-			// re-evaluating ORDER BY expressions in JOIN/CTE contexts where
-			// column resolution may differ from sort-time resolution.
-			for i := range entries {
-				entries[i].orderByVals = make([]interface{}, len(we.OrderBy))
-				for j, ob := range we.OrderBy {
-					v := foldAt(obFolds, j, c.evalWindowExprOnRow(ob.Expr, entries[i].row, selectCols, table, args, entries[i].fullRow))
-					if j < len(obJSON) && obJSON[j] != 0 {
-						v = jsonPeerKey(v, obJSON[j])
-					}
-					entries[i].orderByVals[j] = v
+			sorted := make([]windowPartEntry, len(entries))
+			for i, j := range idx {
+				sorted[i] = entries[j]
+			}
+			copy(entries, sorted)
+			// The sort keys are the ORDER BY values for peer detection
+			// (JSON ones as their peer keys), so JOIN/CTE contexts never
+			// re-evaluate ORDER BY expressions.
+			for j := range obJSON {
+				if obJSON[j] == 0 || j >= len(we.OrderBy) {
+					continue
+				}
+				for i := range entries {
+					entries[i].orderByVals[j] = jsonPeerKey(entries[i].orderByVals[j], obJSON[j])
 				}
 			}
 		}
