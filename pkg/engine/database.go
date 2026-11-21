@@ -610,6 +610,9 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 	case *query.DropEventStmt:
 		return Result{}, db.catalog.DropEvent(s.Name, s.IfExists)
 	case *query.CreateTableStmt:
+		if requirePrimaryKey(sessionFrom(ctx)) && createsTableWithoutPrimaryKey(s) {
+			return Result{}, errPrimaryKeyRequired
+		}
 		return db.dispatchDDL(ctx, "CREATE_TABLE", s.Table, func() (Result, error) { return db.executeCreateTable(ctx, s) }, audit.WithTable(s.Table))
 	case *query.CreateForeignTableStmt:
 		result, err := db.executeCreateForeignTable(ctx, s)

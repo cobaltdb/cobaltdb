@@ -617,6 +617,9 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 	case "ADD_PRIMARY_KEY":
 		return Result{}, db.addPrimaryKey(stmt.Table, stmt.ConstraintColumns)
 	case "DROP_PRIMARY_KEY":
+		if requirePrimaryKey(sessionFrom(ctx)) {
+			return Result{}, errPrimaryKeyRequired
+		}
 		if err := db.catalog.AlterTablePrimaryKey(stmt.Table, nil); err != nil {
 			return Result{}, err
 		}

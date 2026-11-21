@@ -3,6 +3,8 @@ package engine
 import (
 	"fmt"
 	"strings"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
 // MySQL stores sql_mode as bits and shows them in its own order, with the
@@ -71,4 +73,41 @@ func normalizeSQLMode(mode string) (string, error) {
 // session (1621): only SET GLOBAL changes them.
 var sessionReadOnlyVariables = map[string]bool{
 	"MAX_ALLOWED_PACKET": true,
+}
+
+// errPrimaryKeyRequired is MySQL's 3750 under sql_require_primary_key.
+var errPrimaryKeyRequired = fmt.Errorf("Unable to create or change a table without a primary key, when the system variable 'sql_require_primary_key' is set. Add a primary key to the table or unset this variable to avoid this message. Note that tables without a primary key can cause performance problems in row-based replication, so please consult your DBA before changing this setting.") //nolint:staticcheck // MySQL's message (3750)
+
+// requirePrimaryKey reports whether the session has sql_require_primary_key
+// on: CREATE TABLE without a primary key and DROP PRIMARY KEY then fail
+// (managed MySQL services turn it on, and migrations are written for it).
+func requirePrimaryKey(sess *Session) bool {
+	if sess == nil {
+		return false
+	}
+	v, ok := sess.variable("@@SQL_REQUIRE_PRIMARY_KEY")
+	if !ok || v == nil {
+		return false
+	}
+	switch x := v.(type) {
+	case int64:
+		return x != 0
+	case string:
+		return x == "1" || strings.EqualFold(x, "ON")
+	}
+	return false
+}
+
+// createsTableWithoutPrimaryKey reports a CREATE TABLE (not LIKE) that
+// declares no primary key.
+func createsTableWithoutPrimaryKey(s *query.CreateTableStmt) bool {
+	if s.LikeTable != "" || len(s.PrimaryKey) > 0 {
+		return false
+	}
+	for _, c := range s.Columns {
+		if c.PrimaryKey {
+			return false
+		}
+	}
+	return true
 }

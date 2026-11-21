@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `SET sql_require_primary_key = ON` is enforced as in MySQL (managed MySQL
+  services turn it on): CREATE TABLE without a primary key (temporary
+  tables and CREATE ... AS SELECT included) and ALTER TABLE ... DROP
+  PRIMARY KEY fail with 3750. It was accepted and ignored.
 - EXPLAIN FORMAT=JSON and FORMAT=TREE (and EXPLAIN ANALYZE, a tree) answer
   in MySQL's formats in MySQL sessions: one EXPLAIN column with MySQL's
   JSON layout (query_block, table / nested_loop, access type, keys, ref,

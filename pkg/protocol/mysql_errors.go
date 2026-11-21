@@ -470,6 +470,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1539
 	case has("can't be set to the value of"):
 		return 1231 // ER_WRONG_VALUE_FOR_VAR
+	case has("when the system variable 'sql_require_primary_key' is set"):
+		return 3750 // ER_TABLE_WITHOUT_PK
 	case has("is read-only. use set global to assign the value"):
 		return 1621 // ER_VARIABLE_IS_READONLY
 	case has("unknown or incorrect time zone"):

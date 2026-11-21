@@ -682,7 +682,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   session variables keep their value in `Session.systemVars`
   (`setSwitchLocked`'s default; ON/OFF are 1/0), SET GLOBAL/PERSIST
   leaves the session alone (`globalScope`), and `sessionReadOnlyVariables`
-  are 1621. `SELECT @...` is
+  are 1621. sql_require_primary_key refuses CREATE TABLE without a primary
+  key and DROP PRIMARY KEY (3750, `requirePrimaryKey`). `SELECT @...` is
   executed by the engine, not answered by the protocol.
   `sql_safe_updates` is checked at the top of `DB.Exec`
   (`checkSafeUpdate`, `safe_updates.go`), before ORDER BY/LIMIT rewrites.
