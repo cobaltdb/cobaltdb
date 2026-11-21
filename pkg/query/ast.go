@@ -3657,6 +3657,9 @@ func (s *DescribeStmt) statementNode()   {}
 // ExplainStmt represents EXPLAIN <query>
 type ExplainStmt struct {
 	Statement Statement // The statement to explain
+	// Format is FORMAT = JSON | TREE | TRADITIONAL, upper case ("" when
+	// not given; EXPLAIN ANALYZE is TREE).
+	Format string
 }
 
 func (s *ExplainStmt) nodeType() string { return "ExplainStmt" }

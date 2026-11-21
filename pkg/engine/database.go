@@ -2348,6 +2348,12 @@ func (db *DB) executeExplainQuery(ctx context.Context, stmt *query.ExplainStmt) 
 	innerStmt := stmt.Statement
 	if sess := sessionFrom(ctx); sess != nil && sess.explainIsMySQL() {
 		if rows, ok := db.mysqlExplain(ctx, innerStmt); ok {
+			switch stmt.Format {
+			case "JSON":
+				return explainAsJSON(rows), nil // explain_formats.go
+			case "TREE":
+				return explainAsTree(rows, innerStmt), nil
+			}
 			return rows, nil
 		}
 	}

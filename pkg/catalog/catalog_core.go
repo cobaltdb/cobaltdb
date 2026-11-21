@@ -3487,6 +3487,10 @@ func fdwScanColumnsMatchAllColumns(scanColumns []string, allColumns []string) bo
 
 var sqlStringEscaper = strings.NewReplacer(`\`, `\\`, "'", "''")
 
+// ExpressionSQL is expr written as SQL text (EXPLAIN FORMAT=TREE's
+// conditions).
+func ExpressionSQL(expr query.Expression) string { return exprToSQL(expr) }
+
 func exprToSQL(expr query.Expression) string {
 	if expr == nil {
 		return ""

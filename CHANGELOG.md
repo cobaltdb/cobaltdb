@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- EXPLAIN FORMAT=JSON and FORMAT=TREE (and EXPLAIN ANALYZE, a tree) answer
+  in MySQL's formats in MySQL sessions: one EXPLAIN column with MySQL's
+  JSON layout (query_block, table / nested_loop, access type, keys, ref,
+  rows, filtered, estimated cost_info) or iterator tree lines. They
+  answered with the traditional table, which visual plan viewers could not
+  read.
 - SET sql_mode stores the modes as MySQL does: expanded (TRADITIONAL and
   ANSI set their modes), in MySQL's order, without empty items; an unknown
   mode (e.g. NO_AUTO_CREATE_USER, removed in MySQL 8.0) fails with 1231
