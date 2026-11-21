@@ -270,6 +270,32 @@ func (ctx *EvalContext) temporalExprBase(e query.Expression, s string) string {
 	return ""
 }
 
+// TemporalType implements query.TemporalTypeEvaluator: the temporal type
+// of e (a column, a temporal function or CAST, MIN/MAX of one), with a
+// date-shaped value without a time read as a DATE.
+func (ctx *EvalContext) TemporalType(e query.Expression, v interface{}) string {
+	var s string
+	switch x := v.(type) {
+	case string:
+		s = x
+	case StringBox:
+		s = x.String()
+	default:
+		if _, isNumber := v.(int64); !isNumber {
+			return ""
+		}
+	}
+	base := ctx.temporalExprBase(e, s)
+	if base == "DATETIME" && s != "" && !strings.Contains(strings.TrimSpace(s), " ") {
+		if _, isCol := e.(*query.Identifier); !isCol {
+			if _, isQCol := e.(*query.QualifiedIdentifier); !isQCol {
+				return "DATE" // CURDATE(), DATE(x): date-shaped without a time
+			}
+		}
+	}
+	return base
+}
+
 // temporalShapeBase is DATETIME for a date-shaped s (with or without a
 // time), TIME for a time-shaped one, else "".
 func temporalShapeBase(s string) string {

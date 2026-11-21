@@ -923,6 +923,16 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   number; a string counts by the number at its start (`stringTruthy`:
   '0', 'abc' and '' are false), as in MySQL; `toBool` and `evaluateWhere`
   apply it.
+- **BETWEEN and GREATEST/LEAST types** — BETWEEN compares its three
+  operands under one type: numbers when an operand is a number or
+  numeric-typed (`numericTyped`: number literal, integer/DECIMAL column,
+  COUNT; numeric strings become numbers, `betweenNumber`,
+  `query.NumericOperandEvaluator`) unless one is temporal.
+  GREATEST/LEAST with a DATE/DATETIME/TIMESTAMP argument
+  (`query.TemporalTypeEvaluator`, `EvalContext.TemporalType`) compare
+  every argument converted to that type and return one
+  (`temporalExtreme`, `pkg/query/temporal_extreme.go`; a value that is no
+  date is skipped).
 - **Number vs string comparisons** — comparison operators, `<=>`, IN
   lists (value sets too: `inValueKeys` gives a non-numeric string an
   "n:" key), IN subqueries and BETWEEN compare a number with a

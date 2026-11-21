@@ -1440,7 +1440,41 @@ func numericBetweenOperands(val, lower, upper interface{}) (interface{}, interfa
 	if !isNumberValue(val) && !isNumberValue(lower) && !isNumberValue(upper) {
 		return val, lower, upper
 	}
-	return arithmeticOperand(val), arithmeticOperand(lower), arithmeticOperand(upper)
+	return betweenNumber(val), betweenNumber(lower), betweenNumber(upper)
+}
+
+// NumericOperand implements query.NumericOperandEvaluator.
+func (ctx *EvalContext) NumericOperand(v interface{}) interface{} {
+	if v == nil {
+		return nil
+	}
+	return betweenNumber(v)
+}
+
+// betweenNumber is a BETWEEN operand compared as a number: a numeric
+// string is its number too ('5' BETWEEN 1 AND '10' compared '5' with '10'
+// as text and was false).
+func betweenNumber(v interface{}) interface{} {
+	v = arithmeticOperand(v)
+	var s string
+	switch x := v.(type) {
+	case string:
+		s = x
+	case StringBox:
+		s = x.String()
+	case []byte:
+		s = string(x)
+	default:
+		return v
+	}
+	s = strings.TrimSpace(s)
+	if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+		return n
+	}
+	if f, ok := toFloat64(s); ok {
+		return f
+	}
+	return v
 }
 
 // betweenSide compares one bound of a BETWEEN, returning nil (unknown) when

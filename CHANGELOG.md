@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- BETWEEN compares all three operands as numbers when one is numeric, as
+  MySQL does: `'5' BETWEEN 1 AND '10'` is true (it compared '5' with '10'
+  as text), also when a numeric column is NULL in the row.
+- GREATEST and LEAST with a DATE/DATETIME/TIMESTAMP argument compare and
+  return dates: `LEAST(d, '2024-2-1')` picked the wrong value by string
+  comparison and `GREATEST(d, 20240201)` returned the number.
 - BIGINT values past 2^53 keep every digit through CAST AS
   SIGNED/UNSIGNED (also of JSON values such as `j->'$.id'`), division,
   AVG, BIT_OR/BIT_AND/BIT_XOR, TRUNCATE and FORMAT; they went through a

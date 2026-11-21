@@ -1914,6 +1914,9 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 			}
 		}
 	}
+	if v, ok := temporalExtreme(e.Name, e.Args, args, ev); ok {
+		return v, nil
+	}
 	if v, ok := foldedExtreme(e.Name, e.Args, args, ev); ok {
 		return v, nil
 	}
@@ -2625,7 +2628,40 @@ func (e *BetweenExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	if f != nil {
 		val, lower, upper = f.Fold(val), f.Fold(lower), f.Fold(upper)
 	}
+	if ne, ok := ev.(NumericOperandEvaluator); ok && (numericTyped(e.Expr, ev) || numericTyped(e.Lower, ev) || numericTyped(e.Upper, ev)) &&
+		!temporalTyped(ev, e.Expr, val) && !temporalTyped(ev, e.Lower, lower) && !temporalTyped(ev, e.Upper, upper) {
+		// MySQL picks BETWEEN's comparison type from the operands' types,
+		// not their values: next to an INT column that is NULL in this
+		// row, '2024-01-31' BETWEEN a AND 'abc' still compares numbers.
+		val, lower, upper = ne.NumericOperand(val), ne.NumericOperand(lower), ne.NumericOperand(upper)
+	}
 	return ev.EvalBetween(val, lower, upper, e.Not)
+}
+
+// NumericOperandEvaluator converts a value compared as a number (a
+// string to its leading number).
+type NumericOperandEvaluator interface {
+	NumericOperand(v interface{}) interface{}
+}
+
+// temporalTyped reports a DATE/DATETIME/TIMESTAMP/TIME operand, whose
+// BETWEEN compares as a temporal value (bounds converted to it).
+func temporalTyped(ev Evaluator, e Expression, v interface{}) bool {
+	te, ok := ev.(TemporalTypeEvaluator)
+	return ok && te.TemporalType(e, v) != ""
+}
+
+// numericTyped reports an expression of a numeric type: a number literal,
+// an integer or DECIMAL column, COUNT.
+func numericTyped(e Expression, ev Evaluator) bool {
+	if n, ok := e.(*NumberLiteral); ok {
+		return n.Raw == "" || !strings.HasPrefix(strings.ToLower(n.Raw), "0x")
+	}
+	if integerOperand(e, ev) {
+		return true
+	}
+	_, ok := decimalScaleOf(e, ev)
+	return ok
 }
 
 func isNumericValue(v interface{}) bool {
