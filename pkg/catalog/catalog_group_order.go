@@ -56,6 +56,12 @@ func (c *Catalog) groupOrderByKey(columns []ColumnDef, args []interface{}, specs
 				}
 				v = ev
 			}
+			// An ENUM sorts by position, a SET by bit mask, as MySQL's
+			// sort and index order them.
+			if ov := groupColumnOrderValues(spec, columns); ov != nil && v != nil {
+				vals[i] = enumOrdinal(ov, v)
+				continue
+			}
 			vals[i] = c.groupValue(spec, columns, v)
 		}
 		keys[gk] = vals
@@ -164,4 +170,24 @@ func qualifierNamesTable(qualifier string, stmt *query.SelectStmt, table *TableD
 		return strings.EqualFold(qualifier, stmt.From.Alias)
 	}
 	return strings.EqualFold(qualifier, table.Name)
+}
+
+// groupColumnOrderValues is orderValues of the column a GROUP BY spec
+// names (nil for expressions and other types).
+func groupColumnOrderValues(spec groupBySpec, columns []ColumnDef) []string {
+	idx := spec.index
+	if idx < 0 {
+		if q, ok := spec.expr.(*query.QualifiedIdentifier); ok {
+			for i := range columns {
+				if strings.EqualFold(columns[i].Name, q.Column) {
+					idx = i
+					break
+				}
+			}
+		}
+	}
+	if idx < 0 || idx >= len(columns) {
+		return nil
+	}
+	return orderValues(columns[idx].SQLType)
 }

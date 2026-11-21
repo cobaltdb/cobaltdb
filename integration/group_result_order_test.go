@@ -46,6 +46,17 @@ func TestGroupResultOrder(t *testing.T) {
 			t.Errorf("%s = %q, want %q", q, got, want)
 		}
 	}
+	// An ENUM groups in declaration order (MySQL's index and sort order).
+	mustExec(t, db, ctx, "CREATE TABLE lg (id INT PRIMARY KEY, lvl ENUM('debug','info','warn','error'), msg VARCHAR(20), KEY (lvl))")
+	mustExec(t, db, ctx, "INSERT INTO lg VALUES (1,'info','start'),(2,'warn','disk'),(3,'error','full'),(4,'info','retry'),(5,'debug','x'),(6,'error','oom')")
+	for q, want := range map[string]string{
+		"SELECT lvl, COUNT(*) FROM lg GROUP BY lvl":                                    "debug|1;info|2;warn|1;error|2",
+		"SELECT lvl, GROUP_CONCAT(msg ORDER BY id SEPARATOR ' ') FROM lg GROUP BY lvl": "debug|x;info|start retry;warn|disk;error|full oom",
+	} {
+		if got := rowsToStr(t, db, ctx, q); got != want {
+			t.Errorf("%s = %q, want %q", q, got, want)
+		}
+	}
 	mustExec(t, db, ctx, "CREATE TABLE big (id INT PRIMARY KEY, g INT)")
 	var sb strings.Builder
 	sb.WriteString("INSERT INTO big VALUES ")

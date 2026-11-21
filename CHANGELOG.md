@@ -18,7 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   JSON_ARRAYAGG, JSON_OBJECTAGG or a DISTINCT aggregate) or through an
   index on the grouped columns (no WHERE, or one on that index's columns),
   else in the order groups first appear (grouped joins: sorted for the
-  sort-based aggregates). Past the parallel threshold
+  sort-based aggregates); ENUM keys sort by declaration position and SET
+  keys by bit mask. Past the parallel threshold
   (1,000 rows) groups were ordered by their encoded keys (1, 10, 2); they
   now keep first appearance there too. Windows inside expressions
   (`v - AVG(v) OVER (PARTITION BY g)`) order the rows like plain windows.
