@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Spatial: `MBROverlaps`, `ST_LineInterpolatePoint`, `ST_LineInterpolatePoints`,
+  `ST_PointAtDistance`, `ST_FrechetDistance` and `ST_HausdorffDistance` are
+  implemented with MySQL 8.4's (Boost Geometry's) results on Cartesian SRSs:
+  flat bounding boxes overlap only where their coordinate lies strictly
+  inside the other box, repeated interpolated points carry Boost's rounding,
+  a distance or fraction past the line is 1690, and argument type pairs
+  MySQL has no algorithm for are 3704. Geographic SRSs are not supported
+  for them.
 - New spatial functions, with MySQL 8.4's results: ST_SwapXY, ST_Validate,
   ST_ConvexHull, ST_Simplify, ST_IsSimple, ST_Buffer of a point (with
   ST_Buffer_Strategy's point_circle and point_square; store locators build

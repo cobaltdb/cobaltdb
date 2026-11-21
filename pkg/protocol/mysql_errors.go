@@ -150,6 +150,7 @@ var mysqlSQLStates = map[uint16]string{
 	3882: "SU001", // ER_GEOMETRY_IN_UNKNOWN_LENGTH_UNIT
 	3516: "22S01", // ER_UNEXPECTED_GEOMETRY_TYPE
 	3618: "22S00", // ER_NOT_IMPLEMENTED_FOR_GEOGRAPHIC_SRS
+	3704: "22S00", // ER_NOT_IMPLEMENTED_FOR_CARTESIAN_SRS
 	3706: "22003", // ER_NONPOSITIVE_RADIUS
 	1235: "42000", // ER_NOT_SUPPORTED_YET
 }
@@ -261,7 +262,7 @@ func mysqlErrorCode(err error) uint16 {
 	case has("there can be only one auto column"):
 		return 1075 // ER_WRONG_AUTO_KEY
 	case has("double value is out of range", "bigint value is out of range", "bigint unsigned value is out of range"),
-		has("value is out of range in 'json_value'"):
+		has("value is out of range in 'json_value'"), has("distance value is out of range in 'st_"):
 		return 1690
 	case has("no value was found by 'json_value' on the specified path"):
 		return 3966 // ER_MISSING_JSON_VALUE
@@ -295,6 +296,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 3516 // ER_UNEXPECTED_GEOMETRY_TYPE
 	case has("the used table type doesn't support fulltext indexes"):
 		return 1214 // ER_TABLE_CANT_HANDLE_FT
+	case has("has not been implemented for cartesian spatial reference systems"):
+		return 3704 // ER_NOT_IMPLEMENTED_FOR_CARTESIAN_SRS
 	case has("has not been implemented for geographic spatial reference systems"):
 		return 3618 // ER_NOT_IMPLEMENTED_FOR_GEOGRAPHIC_SRS
 	case has("invalid radius provided to function"):

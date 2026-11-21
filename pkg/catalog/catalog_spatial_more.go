@@ -436,3 +436,306 @@ func preciseCosSin(a float64) (float64, float64) {
 	}
 	return c, sn
 }
+
+func init() {
+	h := scalarFunctionHandlers
+	h["MBROVERLAPS"] = stMBROverlaps
+	h["ST_LINEINTERPOLATEPOINT"] = stLineInterpolate("ST_LINEINTERPOLATEPOINT", false)
+	h["ST_LINEINTERPOLATEPOINTS"] = stLineInterpolate("ST_LINEINTERPOLATEPOINTS", true)
+	h["ST_POINTATDISTANCE"] = stPointAtDistance
+	h["ST_FRECHETDISTANCE"] = stFrechetDistance
+	h["ST_HAUSDORFFDISTANCE"] = stHausdorffDistance
+}
+
+// errDistanceRange is MySQL's 1690 for a distance or fraction past a line.
+func errDistanceRange(fn string) error {
+	return fmt.Errorf("Distance value is out of range in '%s'", strings.ToLower(fn)) //nolint:staticcheck // MySQL's message (1690)
+}
+
+// errNotImplementedCartesian is MySQL's 3704 for an argument type pair a
+// function has no algorithm for.
+func errNotImplementedCartesian(fn string, a, b *geometry) error {
+	return fmt.Errorf("%s(%s, %s) has not been implemented for Cartesian spatial reference systems.", strings.ToLower(fn), geometryTypeName(a.kind), geometryTypeName(b.kind)) //nolint:staticcheck // MySQL's message (3704)
+}
+
+// stMBROverlaps is MBROverlaps: Boost's box/box overlaps (the boxes'
+// ranges overlap in every axis and neither box is within the other), where
+// an axis a box is flat in needs its coordinate strictly inside the other
+// box's range, or equal to it when that one is flat too.
+func stMBROverlaps(args []interface{}) (interface{}, error) {
+	a, b, err := geomPair2("MBROVERLAPS", args)
+	if a == nil || b == nil || err != nil {
+		return nil, err
+	}
+	ba, bb := a.bounds(), b.bounds()
+	aInB, bInA := true, true
+	for axis := 0; axis < 2; axis++ {
+		lo1, hi1, lo2, hi2 := ba[axis], ba[axis+2], bb[axis], bb[axis+2]
+		var meet bool
+		switch {
+		case lo1 == hi1 && lo2 == hi2:
+			meet = lo1 == lo2
+		case lo1 == hi1:
+			meet = lo2 < lo1 && lo1 < hi2
+		case lo2 == hi2:
+			meet = lo1 < lo2 && lo2 < hi1
+		default:
+			meet = hi1 > lo2 && lo1 < hi2
+		}
+		if !meet {
+			return int64(0), nil
+		}
+		if lo1 < lo2 || hi1 > hi2 {
+			aInB = false
+		}
+		if lo2 < lo1 || hi2 > hi1 {
+			bInA = false
+		}
+	}
+	return boolInt(!aInB && !bInA), nil
+}
+
+// lineVertices is a LINESTRING argument's points (3516 for another type).
+func lineVertices(fn string, g *geometry) ([][2]float64, error) {
+	if g.kind != geomLineString {
+		return nil, fmt.Errorf("LINESTRING value is a geometry of unexpected type %s in %s.", geometryTypeName(g.kind), strings.ToLower(fn)) //nolint:staticcheck // MySQL's message (3516)
+	}
+	return g.pts, nil
+}
+
+// segmentLength is Boost's Pythagoras distance (sqrt of the summed
+// squares, not math.Hypot, whose last bit can differ).
+func segmentLength(a, b [2]float64) float64 {
+	dx, dy := b[0]-a[0], b[1]-a[1]
+	return math.Sqrt(dx*dx + dy*dy)
+}
+
+// interpolateAlong is Boost's line_interpolate: the point at distance
+// first along the line, then (step > 0) every step further. Each point is
+// placed from the previous one (or the segment's start) at
+// t = (target - walked) / (segment end distance - walked), as Boost does, so
+// the repeated points carry its rounding.
+func interpolateAlong(pts [][2]float64, first, step float64, length float64) [][2]float64 {
+	if first <= 0 {
+		return [][2]float64{pts[0]}
+	}
+	if first >= length {
+		return [][2]float64{pts[len(pts)-1]}
+	}
+	var out [][2]float64
+	prev, target := 0.0, first
+	for i := 1; i < len(pts); i++ {
+		start := pts[i-1]
+		cur := prev + segmentLength(pts[i-1], pts[i])
+		for cur >= target {
+			t := (target - prev) / (cur - prev)
+			// Boost's convex combination, p0*(1-t) + p1*t, for its rounding.
+			p := [2]float64{start[0]*(1-t) + pts[i][0]*t, start[1]*(1-t) + pts[i][1]*t}
+			out = append(out, p)
+			if step == 0 {
+				return out
+			}
+			start, prev = p, target
+			target += step
+		}
+		prev = cur
+	}
+	return out
+}
+
+func lineLength(pts [][2]float64) float64 {
+	total := 0.0
+	for i := 1; i < len(pts); i++ {
+		total += segmentLength(pts[i-1], pts[i])
+	}
+	return total
+}
+
+// stLineInterpolate is ST_LineInterpolatePoint (the point at a fraction
+// of the line's length) and ST_LineInterpolatePoints (a MULTIPOINT of the
+// points at every multiple of it).
+func stLineInterpolate(fn string, many bool) functionHandler {
+	return func(args []interface{}) (interface{}, error) {
+		if len(args) != 2 {
+			return nil, fmt.Errorf("%s requires 2 arguments", fn)
+		}
+		g, err := geomArg(fn, args[0])
+		if g == nil || err != nil || args[1] == nil {
+			return nil, err
+		}
+		pts, err := lineVertices(fn, g)
+		if err != nil {
+			return nil, err
+		}
+		if geographicSRID(g.srid) {
+			return nil, errSpatialNotSupported
+		}
+		f, ok := toFloat64(arithmeticOperand(args[1]))
+		if !ok || f < 0 || f > 1 {
+			return nil, errDistanceRange(fn)
+		}
+		length := lineLength(pts)
+		d := f * length
+		if !many {
+			return (&geometry{kind: geomPoint, srid: g.srid, pts: interpolateAlong(pts, d, 0, length)}).encode(), nil
+		}
+		out := &geometry{kind: geomMultiPoint, srid: g.srid}
+		for _, p := range interpolateAlong(pts, d, d, length) {
+			out.parts = append(out.parts, &geometry{kind: geomPoint, srid: g.srid, pts: [][2]float64{p}})
+		}
+		return out.encode(), nil
+	}
+}
+
+// stPointAtDistance is the point at a distance along a line.
+func stPointAtDistance(args []interface{}) (interface{}, error) {
+	const fn = "ST_POINTATDISTANCE"
+	if len(args) != 2 {
+		return nil, fmt.Errorf("%s requires 2 arguments", fn)
+	}
+	g, err := geomArg(fn, args[0])
+	if g == nil || err != nil || args[1] == nil {
+		return nil, err
+	}
+	pts, err := lineVertices(fn, g)
+	if err != nil {
+		return nil, err
+	}
+	if geographicSRID(g.srid) {
+		return nil, errSpatialNotSupported
+	}
+	d, ok := toFloat64(arithmeticOperand(args[1]))
+	length := lineLength(pts)
+	if !ok || d < 0 || d > length {
+		return nil, errDistanceRange(fn)
+	}
+	return (&geometry{kind: geomPoint, srid: g.srid, pts: interpolateAlong(pts, d, 0, length)}).encode(), nil
+}
+
+// discreteFrechet is the discrete Frechet distance of two vertex lists.
+func discreteFrechet(p, q [][2]float64) float64 {
+	ca := make([][]float64, len(p))
+	for i := range ca {
+		ca[i] = make([]float64, len(q))
+		for j := range q {
+			d := segmentLength(p[i], q[j])
+			switch {
+			case i == 0 && j == 0:
+				ca[i][j] = d
+			case i == 0:
+				ca[i][j] = math.Max(ca[i][j-1], d)
+			case j == 0:
+				ca[i][j] = math.Max(ca[i-1][j], d)
+			default:
+				ca[i][j] = math.Max(math.Min(math.Min(ca[i-1][j], ca[i-1][j-1]), ca[i][j-1]), d)
+			}
+		}
+	}
+	return ca[len(p)-1][len(q)-1]
+}
+
+// directedHausdorff is the largest distance from a vertex of p to the
+// nearest vertex of q (Boost's discrete Hausdorff distance).
+func directedHausdorff(p, q [][2]float64) float64 {
+	worst := 0.0
+	for _, a := range p {
+		best := math.Inf(1)
+		for _, b := range q {
+			best = math.Min(best, segmentLength(a, b))
+		}
+		worst = math.Max(worst, best)
+	}
+	return worst
+}
+
+func geomPair2(fn string, args []interface{}) (*geometry, *geometry, error) {
+	if len(args) != 2 {
+		return nil, nil, fmt.Errorf("%s requires 2 arguments", fn)
+	}
+	a, err := geomArg(fn, args[0])
+	if a == nil || err != nil {
+		return nil, nil, err
+	}
+	b, err := geomArg(fn, args[1])
+	if b == nil || err != nil {
+		return nil, nil, err
+	}
+	return a, b, nil
+}
+
+// stFrechetDistance is ST_FrechetDistance of two LINESTRINGs (Boost's
+// discrete Frechet distance over their vertices).
+func stFrechetDistance(args []interface{}) (interface{}, error) {
+	const fn = "ST_FRECHETDISTANCE"
+	a, b, err := geomPair2(fn, args)
+	if a == nil || b == nil || err != nil {
+		return nil, err
+	}
+	if a.kind != geomLineString || b.kind != geomLineString {
+		return nil, errNotImplementedCartesian(fn, a, b)
+	}
+	if geographicSRID(a.srid) {
+		return nil, errSpatialNotSupported
+	}
+	return discreteFrechet(a.pts, b.pts), nil
+}
+
+// lineParts lists a LINESTRING or the lines of a MULTILINESTRING.
+func lineParts(g *geometry) [][][2]float64 {
+	if g.kind == geomLineString {
+		return [][][2]float64{g.pts}
+	}
+	out := make([][][2]float64, len(g.parts))
+	for i, p := range g.parts {
+		out[i] = p.pts
+	}
+	return out
+}
+
+// stHausdorffDistance is ST_HausdorffDistance with Boost's discrete rules:
+// directed from the first argument's vertices for two lines or two
+// MULTIPOINTs; a POINT and a MULTIPOINT give the point's nearest distance
+// either way round; with a MULTILINESTRING it is the largest directed
+// distance over the pairs of lines, a single LINESTRING always taken as
+// the source.
+func stHausdorffDistance(args []interface{}) (interface{}, error) {
+	const fn = "ST_HAUSDORFFDISTANCE"
+	a, b, err := geomPair2(fn, args)
+	if a == nil || b == nil || err != nil {
+		return nil, err
+	}
+	if geographicSRID(a.srid) {
+		return nil, errSpatialNotSupported
+	}
+	isLine := func(g *geometry) bool { return g.kind == geomLineString || g.kind == geomMultiLineString }
+	switch {
+	case a.kind == geomLineString && b.kind == geomLineString,
+		a.kind == geomMultiPoint && b.kind == geomMultiPoint:
+		return directedHausdorff(a.flattenPoints(), b.flattenPoints()), nil
+	case a.kind == geomPoint && b.kind == geomMultiPoint:
+		return directedHausdorff(a.pts, b.pointsOnly()), nil
+	case a.kind == geomMultiPoint && b.kind == geomPoint:
+		return directedHausdorff(b.pts, a.pointsOnly()), nil
+	case isLine(a) && isLine(b):
+		src, dst := a, b
+		if a.kind == geomMultiLineString && b.kind == geomLineString {
+			src, dst = b, a
+		}
+		worst := 0.0
+		for _, p := range lineParts(src) {
+			for _, q := range lineParts(dst) {
+				worst = math.Max(worst, directedHausdorff(p, q))
+			}
+		}
+		return worst, nil
+	}
+	return nil, errNotImplementedCartesian(fn, a, b)
+}
+
+// flattenPoints lists a LINESTRING's vertices or a MULTIPOINT's points.
+func (g *geometry) flattenPoints() [][2]float64 {
+	if g.kind == geomLineString {
+		return g.pts
+	}
+	return g.pointsOnly()
+}

@@ -1821,6 +1821,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   ST_Validate, ST_ConvexHull, ST_Simplify (Boost's ring rotation),
   ST_IsSimple and point ST_Buffer (Boost's clockwise circle reversed, unit
   circles with correctly rounded trig, `preciseCosSin`, cached per count);
+  MBROverlaps, ST_LineInterpolatePoint(s)/ST_PointAtDistance (Boost's walk,
+  `interpolateAlong`: each repeated point placed from the previous one as
+  p0*(1-t) + p1*t) and the discrete ST_FrechetDistance/ST_HausdorffDistance
+  (Boost's pair rules, 3704 otherwise) are Cartesian only;
   line/polygon buffers and set operations are not implemented. Result
   types: `spatialFunctionTypes`
   (`pkg/engine/result_types.go`).
