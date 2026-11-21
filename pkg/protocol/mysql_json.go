@@ -89,7 +89,8 @@ func mysqlJSONText(v interface{}) (string, bool) {
 	case uint64:
 		return strconv.FormatUint(x, 10), true
 	case float64:
-		return strconv.FormatFloat(x, 'g', -1, 64), true
+		// A JSON double (extractions give integers as int64): 2.0, 1e20.
+		return query.MySQLJSONDoubleText(x), true
 	default:
 		doc = v
 	}

@@ -402,8 +402,8 @@ func TestEvalJSONPath_Valid(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EvalJSONPath error: %v", err)
 	}
-	if got != float64(42) {
-		t.Errorf("EvalJSONPath = %v (%T), want float64(42)", got, got)
+	if got != int64(42) { // a JSON integer (MySQL keeps 42 and 42.0 apart)
+		t.Errorf("EvalJSONPath = %v (%T), want int64(42)", got, got)
 	}
 }
 

@@ -170,9 +170,15 @@ func boolInt(b bool) int64 {
 // jsonEqual compares JSON values; numbers compare by value.
 func jsonEqual(a, b interface{}) bool {
 	switch x := a.(type) {
-	case float64:
-		y, ok := b.(float64)
-		return ok && x == y
+	case float64, int64:
+		// Numbers by value, whether decoded as integers or doubles.
+		fx, _ := toFloat64(x)
+		switch b.(type) {
+		case float64, int64:
+			fy, _ := toFloat64(b)
+			return fx == fy
+		}
+		return false
 	case string:
 		y, ok := b.(string)
 		return ok && x == y

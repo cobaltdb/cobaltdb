@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/cobaltdb/cobaltdb/pkg/query"
+	"math"
 	"regexp"
 	"sort"
 	"strconv"
@@ -1168,7 +1169,7 @@ func JSONType(jsonData, path string) (string, error) {
 	switch data.(type) {
 	case string:
 		return "string", nil
-	case float64:
+	case float64, int64:
 		return "number", nil
 	case bool:
 		return "boolean", nil
@@ -1336,7 +1337,10 @@ func unmarshalJSONExact(input string) (interface{}, error) {
 func exactJSONScalar(x json.Number) interface{} {
 	s := string(x)
 	if !strings.ContainsAny(s, ".eE") {
-		if n, err := strconv.ParseInt(s, 10, 64); err == nil && len(strings.TrimPrefix(s, "-")) > 15 {
+		// A number written without a fraction or exponent is a JSON
+		// integer (MySQL keeps INTEGER and DOUBLE apart: 2 vs 2.0); a
+		// float64 result is a JSON double.
+		if n, err := strconv.ParseInt(s, 10, 64); err == nil {
 			return n
 		}
 		if u, err := strconv.ParseUint(s, 10, 64); err == nil && len(s) > 15 {
@@ -1351,6 +1355,30 @@ func exactJSONNumbers(v interface{}, top bool) interface{} {
 	switch x := v.(type) {
 	case json.Number:
 		s := string(x)
+		if !top {
+			// Inside an array or object a number keeps MySQL's type in its
+			// text: an integer as written, a double in MySQL's form (2.0,
+			// 1.5, 100.0), so extracted documents print as MySQL's do.
+			if !strings.ContainsAny(s, ".eE") {
+				if _, err := strconv.ParseInt(s, 10, 64); err == nil {
+					return x
+				}
+				if _, err := strconv.ParseUint(s, 10, 64); err == nil {
+					return x
+				}
+			}
+			if f, err := strconv.ParseFloat(s, 64); err == nil && !math.IsInf(f, 0) {
+				return json.Number(query.MySQLJSONDoubleText(f))
+			}
+			return x
+		}
+		if !strings.ContainsAny(s, ".eE") && len(strings.TrimPrefix(s, "-")) <= 15 {
+			// A JSON integer stays one (MySQL keeps INTEGER and DOUBLE
+			// apart: 3 vs 3.0); a float64 is a JSON double.
+			if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+				return n
+			}
+		}
 		if !strings.ContainsAny(s, ".eE") && len(strings.TrimPrefix(s, "-")) > 15 {
 			if n, err := strconv.ParseInt(s, 10, 64); err == nil {
 				if top {

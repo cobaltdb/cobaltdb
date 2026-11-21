@@ -30,6 +30,56 @@ type JSONColumnEvaluator interface {
 	IsJSONColumn(table, column string) bool
 }
 
+// JSONNumberTextEvaluator is implemented by evaluators that can return
+// the JSON text a document holds for a number at a path (1, 2.0, 1.50),
+// so an extracted number is embedded in JSON as written.
+type JSONNumberTextEvaluator interface {
+	JSONNumberText(doc interface{}, path string) (string, bool)
+}
+
+// extractedNumberText is the written JSON text of the number an
+// extraction (j->'$.k', JSON_EXTRACT(j, '$.k')) returned.
+func extractedNumberText(e Expression, v interface{}, ev Evaluator) (JSONText, bool) {
+	switch v.(type) {
+	case float64, int64, int, Decimal:
+	default:
+		return "", false
+	}
+	ne, ok := ev.(JSONNumberTextEvaluator)
+	if !ok {
+		return "", false
+	}
+	var docExpr Expression
+	var path string
+	switch x := e.(type) {
+	case *JSONPathExpr:
+		if x.AsText {
+			return "", false
+		}
+		docExpr, path = x.Column, x.Path
+	case *FunctionCall:
+		if !strings.EqualFold(x.Name, "JSON_EXTRACT") || len(x.Args) != 2 {
+			return "", false
+		}
+		lit, isLit := x.Args[1].(*StringLiteral)
+		if !isLit {
+			return "", false
+		}
+		docExpr, path = x.Args[0], lit.Value
+	default:
+		return "", false
+	}
+	doc, err := docExpr.Evaluate(ev)
+	if err != nil || doc == nil {
+		return "", false
+	}
+	text, ok := ne.JSONNumberText(doc, path)
+	if !ok {
+		return "", false
+	}
+	return JSONText(text), true
+}
+
 // JSONColumnKindEvaluator is implemented by evaluators that also know
 // which column references hold JSON extractions of a derived result: kind
 // 1 is a JSON column (its values are JSON text), 2 a column of extracted
@@ -207,8 +257,12 @@ func JSONExtractionText(e Expression, v interface{}) interface{} {
 		return v
 	}
 	switch x := v.(type) {
-	case int64, int, float64:
+	case int64, int:
 		return v
+	case float64:
+		// An extracted number decoded as a float64 is a JSON double:
+		// its JSON text keeps the ".0" (CONCAT(j->'$.a') of 2.0 is '2.0').
+		return MySQLJSONDoubleText(x)
 	case JSONText:
 		if jv, ok := decodeJSONText(string(x)); ok {
 			if _, null := jv.(jsonNull); null {
@@ -233,6 +287,9 @@ func JSONExtractionText(e Expression, v interface{}) interface{} {
 func JSONArgument(e Expression, v interface{}, ev Evaluator) interface{} {
 	if v == nil {
 		return v
+	}
+	if t, ok := extractedNumberText(e, v, ev); ok {
+		return t // an extracted number as the document writes it (1, 2.0)
 	}
 	if !jsonTypedExpr(e, ev) {
 		if te, ok := ev.(TemporalJSONEvaluator); ok {

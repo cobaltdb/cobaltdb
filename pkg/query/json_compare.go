@@ -103,7 +103,11 @@ func toJSONValue(v interface{}, kind int) (interface{}, bool) {
 		return decodeJSONText(string(t))
 	}
 	switch x := v.(type) {
-	case bool, float64, map[string]interface{}, []interface{}:
+	case map[string]interface{}, []interface{}:
+		// Decoded documents hold JSON integers as int64 (and doubles as
+		// float64): compare every number as a float64.
+		return jsonNumbersAsFloats(x), true
+	case bool, float64:
 		return x, true
 	case int64:
 		return float64(x), true
@@ -127,6 +131,35 @@ func toJSONValue(v interface{}, kind int) (interface{}, bool) {
 		return decodeJSONText(s)
 	}
 	return s, true // a SQL string, or an extracted JSON string
+}
+
+// jsonNumbersAsFloats is v with its integer numbers as float64 (a copy
+// when any is converted).
+func jsonNumbersAsFloats(v interface{}) interface{} {
+	switch x := v.(type) {
+	case json.Number:
+		if f, err := x.Float64(); err == nil {
+			return f
+		}
+		return string(x)
+	case int64:
+		return float64(x)
+	case int:
+		return float64(x)
+	case []interface{}:
+		out := make([]interface{}, len(x))
+		for i, e := range x {
+			out[i] = jsonNumbersAsFloats(e)
+		}
+		return out
+	case map[string]interface{}:
+		out := make(map[string]interface{}, len(x))
+		for k, e := range x {
+			out[k] = jsonNumbersAsFloats(e)
+		}
+		return out
+	}
+	return v
 }
 
 func decodeJSONText(s string) (interface{}, bool) {

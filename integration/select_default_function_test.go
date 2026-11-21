@@ -19,7 +19,7 @@ func TestSelectDefaultFunction(t *testing.T) {
 	}
 	defer func() { _ = db.Close() }()
 	ctx := context.Background()
-	mustExec(t, db, ctx, "CREATE TABLE d (id INT PRIMARY KEY, a INT DEFAULT 5, b VARCHAR(5) DEFAULT 'x', c INT, n INT NOT NULL, e INT DEFAULT (a + 1))")
+	mustExec(t, db, ctx, "CREATE TABLE d (id INT PRIMARY KEY, a INT DEFAULT 5, b VARCHAR(5) DEFAULT 'x', c INT, n INT NOT NULL, e INT DEFAULT (a + 1), en ENUM('p','q') NOT NULL)")
 	mustExec(t, db, ctx, "INSERT INTO d (id, a, n) VALUES (1, 10, 0), (2, NULL, 0)")
 	for q, want := range map[string]string{
 		"SELECT id, DEFAULT(a), DEFAULT(b), DEFAULT(c) FROM d ORDER BY id": "1|5|x|NULL;2|5|x|NULL",
@@ -34,6 +34,7 @@ func TestSelectDefaultFunction(t *testing.T) {
 		"SELECT DEFAULT(n) FROM d":      "doesn't have a default value",
 		"SELECT DEFAULT(e) FROM d":      "DEFAULT function cannot be used with default value expressions",
 		"SELECT DEFAULT(nosuch) FROM d": "Unknown column 'nosuch'",
+		"SELECT DEFAULT(en) FROM d":     "doesn't have a default value",
 	} {
 		_, err := db.Query(ctx, q)
 		if err == nil || !strings.Contains(err.Error(), want) {

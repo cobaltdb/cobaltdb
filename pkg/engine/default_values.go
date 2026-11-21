@@ -238,6 +238,10 @@ func (db *DB) resolveSelectDefaults(s *query.SelectStmt) (*query.SelectStmt, err
 				err = fmt.Errorf("Unknown column '%s' in 'field list'", name) //nolint:staticcheck // MySQL's message (1054)
 			case col.DefaultIsExpr:
 				err = fmt.Errorf("DEFAULT function cannot be used with default value expressions") //nolint:staticcheck // MySQL's message (3773)
+			case strings.TrimSpace(col.Default) == "" && (col.NotNull || col.PrimaryKey):
+				// 1364, a NOT NULL ENUM too (its implicit first member is
+				// not a default DEFAULT() reports, as in MySQL).
+				err = &catalog.ErrNoDefaultValue{Column: col.Name}
 			default:
 				def, err = db.columnDefaultValue(t.Name, col.Name)
 				if err == nil {

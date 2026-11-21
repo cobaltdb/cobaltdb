@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- JSON extractions keep MySQL's JSON number types: an integer stays an
+  integer and a double keeps its `.0` (`d->'$.a'` of a stored 2.0 is 2.0,
+  1e2 is 100.0) at the top level, inside extracted documents (`d->'$'`)
+  and in string functions (`CONCAT(d->'$.a')`), and an extracted integer
+  is embedded by JSON_ARRAY/JSON_ARRAYAGG/JSON_OBJECTAGG as written (it
+  became 1.0). Through the embedded API an extracted JSON integer is now
+  an int64 (was a float64).
 - `SELECT *` of a view or of an earlier CTE inside a CTE or derived table
   keeps the columns' result types (`WITH x AS (SELECT * FROM v) SELECT v2
   FROM x` sends a DECIMAL view column as 3.00, not 3).

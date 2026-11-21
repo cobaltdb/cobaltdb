@@ -1852,6 +1852,31 @@ func (ctx *EvalContext) EvalExists(q *query.SelectStmt, not bool) (bool, error) 
 	return exists, nil
 }
 
+// JSONNumberText implements query.JSONNumberTextEvaluator: the JSON text
+// the document doc holds for the number at path.
+func (ctx *EvalContext) JSONNumberText(doc interface{}, path string) (string, bool) {
+	var jsonStr string
+	switch d := doc.(type) {
+	case string:
+		jsonStr = d
+	case []byte:
+		jsonStr = string(d)
+	case query.JSONText:
+		jsonStr = string(d)
+	default:
+		if s, ok := toString(doc); ok {
+			jsonStr = s
+		} else {
+			return "", false
+		}
+	}
+	text, ok := jsonExtractNumberText(jsonStr, path)
+	if !ok || strings.ContainsAny(text, "eE") {
+		return "", false // an exponent number is a DOUBLE, written by the caller
+	}
+	return text, true
+}
+
 func (ctx *EvalContext) EvalJSONPath(jsonVal interface{}, path string, asText bool) (interface{}, error) {
 	jsonStr, ok := toString(jsonVal)
 	if !ok {
