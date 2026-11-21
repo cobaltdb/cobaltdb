@@ -1735,7 +1735,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   step reads only the rows it reaches), and an INNER/LEFT
   JOIN of a base table reads only the rows an ON equality
   `alias.col = <left column or literal>` finds through the PK or an index
-  for the left rows' values (`joinRowsByIndex`, up to 20,000 left rows);
+  for the left rows' values (`joinRowsByIndex`, up to 20,000 left rows;
+  several equalities fixing a composite index's prefix look up each left
+  row's tuple, `joinRowsByCompositeIndex`, and the hash join keys on the
+  equality whose right column has the most distinct values,
+  `distinctColumnValues`);
   the join passes then run unchanged. RIGHT/FULL joins read the whole
   table. Uncorrelated expression subqueries run once per top-level catalog
   call (`runSubquery`, cache bound per goroutine by `bindSubqueryCache`;

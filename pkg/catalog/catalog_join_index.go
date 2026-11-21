@@ -344,6 +344,9 @@ func (c *Catalog) joinRowsByIndex(join *query.JoinClause, left [][]interface{}, 
 	if join.Table.Alias != "" {
 		alias = join.Table.Alias
 	}
+	if cols, rows, ok, err := c.joinRowsByCompositeIndex(join, table, alias, left, leftCols, args); ok || err != nil {
+		return cols, rows, ok, err
+	}
 	for _, conj := range andConjuncts(join.Condition) {
 		col, other, found := joinEquality(conj, alias, table)
 		if !found || c.indexForColumn(table.Name, col) == "" {
@@ -384,6 +387,86 @@ func (c *Catalog) joinRowsByIndex(join *query.JoinClause, left [][]interface{}, 
 		return table.Columns, rows, true, nil
 	}
 	return nil, nil, false, nil
+}
+
+// joinRowsByCompositeIndex is joinRowsByIndex through a composite index
+// whose two or more leading columns the ON condition's equalities fix:
+// `l.shop = o.shop AND l.ord = o.no` with KEY (shop, ord) looked up the
+// rows of each shop only, so every left row of a shop met every row of
+// it (O(n^2): 3 s at 20,000 rows). Each left row's values of the prefix
+// are looked up together. ok is false when no index has such a prefix.
+func (c *Catalog) joinRowsByCompositeIndex(join *query.JoinClause, table *TableDef, alias string, left [][]interface{}, leftCols []ColumnDef, args []interface{}) ([]ColumnDef, [][]interface{}, bool, error) {
+	others := map[string]query.Expression{}
+	template := map[string]compositeEquality{}
+	for _, conj := range andConjuncts(join.Condition) {
+		col, other, found := joinEquality(conj, alias, table)
+		if !found {
+			continue
+		}
+		key := strings.ToLower(col)
+		if _, dup := others[key]; !dup {
+			others[key] = other
+			template[key] = compositeEquality{value: int64(0)}
+		}
+	}
+	if len(others) < 2 {
+		return nil, nil, false, nil
+	}
+	bestName, bestK := c.compositePrefixIndexFor(table.Name, template)
+	if bestName == "" || bestK < 2 {
+		return nil, nil, false, nil
+	}
+	prefix := c.indexes[bestName].Columns[:bestK]
+	seen := map[string]bool{}
+	var keys []string
+	for _, row := range left {
+		eqs := make(map[string]compositeEquality, bestK)
+		tuple := make([]string, 0, bestK)
+		usable := true
+		for _, col := range prefix {
+			v, err := evaluateExpression(c, row, leftCols, others[strings.ToLower(col)], args)
+			if err != nil {
+				return nil, nil, false, nil // let the join report it
+			}
+			if v == nil {
+				usable = false // NULL never equals: the row has no match
+				break
+			}
+			cv, ok := c.coerceIndexSearchValue(table.Name, col, v)
+			if !ok {
+				return nil, nil, false, nil
+			}
+			eqs[strings.ToLower(col)] = compositeEquality{value: cv}
+			tuple = append(tuple, typeTaggedKey(cv))
+		}
+		if !usable {
+			continue
+		}
+		tk := strings.Join(tuple, "\x00")
+		if seen[tk] {
+			continue
+		}
+		seen[tk] = true
+		found, ok, err := c.compositePrefixLookup(table.Name, bestName, bestK, eqs)
+		if err != nil {
+			return nil, nil, false, err
+		}
+		if !ok {
+			return nil, nil, false, nil
+		}
+		keys = append(keys, found...)
+	}
+	// The index trees learn a transaction's writes at COMMIT.
+	if ts := c.getCurrentTxn(); ts != nil && len(ts.pendingWrites) > 0 {
+		for k := range ts.getPendingWriteMap()[table.Name] {
+			keys = append(keys, k)
+		}
+	}
+	rows, err := c.liveRowsByKeys(table, sortedUniqueKeys(keys))
+	if err != nil {
+		return nil, nil, false, err
+	}
+	return table.Columns, rows, true, nil
 }
 
 // liveRowsByKeys reads the live rows of keys (in key order) through the

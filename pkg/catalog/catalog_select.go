@@ -1326,14 +1326,24 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 		// fell to the nested loop: 49 s for 4,000 x 40,000 rows.
 		var residual query.Expression
 		if !canHashJoin {
+			// Of several column equalities, hash on the one whose right
+			// column has the most distinct values: `l.shop = o.shop AND
+			// l.ord = o.no` hashed on shop (10 values), so each left row
+			// met a tenth of the right rows (190 ms at 5,000 rows; 4 ms
+			// with the conjuncts swapped).
+			bestDistinct := -1
 			for _, conj := range andConjuncts(joinCondition) {
-				leftColIdx, rightColIdx, canHashJoin = detectEqualityJoinQualified(conj, combinedColumns, joinTableCols, nil, joinAlias)
-				if !canHashJoin {
-					leftColIdx, rightColIdx, canHashJoin = detectEqualityJoinUnique(conj, combinedColumns, joinTableCols)
+				li, ri, ok := detectEqualityJoinQualified(conj, combinedColumns, joinTableCols, nil, joinAlias)
+				if !ok {
+					li, ri, ok = detectEqualityJoinUnique(conj, combinedColumns, joinTableCols)
 				}
-				if canHashJoin {
+				if !ok {
+					continue
+				}
+				distinct := distinctColumnValues(rightRows, ri)
+				if distinct > bestDistinct {
+					leftColIdx, rightColIdx, canHashJoin, bestDistinct = li, ri, true, distinct
 					residual = joinCondition
-					break
 				}
 			}
 		}
@@ -3092,4 +3102,16 @@ func (cat *Catalog) computeViewAggregate(fn string, fc *query.FunctionCall, rows
 		return computeStdevVar(values, fn), nil
 	}
 	return nil, nil
+}
+
+// distinctColumnValues counts the distinct non-NULL values of column col
+// in rows (the hash key's buckets; more is more selective).
+func distinctColumnValues(rows [][]interface{}, col int) int {
+	seen := make(map[string]struct{}, 64)
+	for _, r := range rows {
+		if col < len(r) && r[col] != nil {
+			seen[hashJoinKey(r[col])] = struct{}{}
+		}
+	}
+	return len(seen)
 }

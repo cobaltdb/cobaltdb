@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Joins on several columns (`l.shop = o.shop AND l.ord = o.no`) read the
+  joined rows through a composite index's prefix per left row and hash on
+  the most selective equality. They read every row matching the first
+  column per left row and hashed on it, which grew quadratically (3 s at
+  20,000 rows, now 16 ms; the order of the equalities no longer matters).
 - `SET sql_require_primary_key = ON` is enforced as in MySQL (managed MySQL
   services turn it on): CREATE TABLE without a primary key (temporary
   tables and CREATE ... AS SELECT included) and ALTER TABLE ... DROP
