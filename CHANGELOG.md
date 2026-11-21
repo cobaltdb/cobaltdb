@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `CHAR(n, ... USING utf8mb4|utf8mb3|utf8)` returns NULL with warning 1300
+  when its bytes are not valid UTF-8, as in MySQL (they were returned as
+  is), and reads hex literals as numbers; `COALESCE()` with no argument is
+  a syntax error (1064); 1690 messages write negative operands as MySQL
+  prints them (`pow(-(2),2000)`).
 - GROUP BY without ORDER BY returns groups in MySQL 8.4's order: sorted
   by key (NULL first) when MySQL groups by sorting (GROUP_CONCAT,
   JSON_ARRAYAGG, JSON_OBJECTAGG or a DISTINCT aggregate) or through an

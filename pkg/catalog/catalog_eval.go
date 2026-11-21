@@ -863,7 +863,7 @@ func (ctx *EvalContext) evaluate(expr query.Expression) (interface{}, error) {
 func doubleRangeError(fn string, args ...float64) error {
 	parts := make([]string, len(args))
 	for i, a := range args {
-		parts[i] = query.MySQLDoubleText(a)
+		parts[i] = mysqlNegatedText(query.MySQLDoubleText(a))
 	}
 	return fmt.Errorf("DOUBLE value is out of range in '%s(%s)'", fn, strings.Join(parts, ","))
 }
@@ -3628,7 +3628,16 @@ func bigintOverflow(a, b interface{}, op string) error {
 	if !isExactInteger(a) || !isExactInteger(b) {
 		return nil
 	}
-	return fmt.Errorf("BIGINT value is out of range in '(%s %s %s)'", ValueToStringKey(a), op, ValueToStringKey(b))
+	return fmt.Errorf("BIGINT value is out of range in '(%s %s %s)'", mysqlNegatedText(ValueToStringKey(a)), op, mysqlNegatedText(ValueToStringKey(b)))
+}
+
+// mysqlNegatedText writes a negative number as MySQL prints a negated
+// literal in error messages: -1 is -(1).
+func mysqlNegatedText(s string) string {
+	if strings.HasPrefix(s, "-") {
+		return "-(" + s[1:] + ")"
+	}
+	return s
 }
 
 func isExactInteger(v interface{}) bool {

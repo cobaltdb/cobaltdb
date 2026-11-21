@@ -26,6 +26,26 @@ func init() {
 	for name, h := range mysqlMoreHandlers {
 		scalarFunctionHandlers[name] = h
 	}
+	scalarFunctionHandlers["CHAR_UTF8"] = charUTF8Handler
+}
+
+// charUTF8Handler is CHAR(n, ... USING utf8mb4|utf8mb3), parsed as
+// CHAR_UTF8(charset, n, ...): the bytes CHAR writes, or NULL with MySQL's
+// 1300 warning when they are not valid UTF-8 (CHAR(233 USING utf8mb4)).
+func charUTF8Handler(args []interface{}) (interface{}, error) {
+	if len(args) < 2 {
+		return nil, nil
+	}
+	r := evalStringChar(args[1:])
+	if r.err != nil || r.val == nil {
+		return r.val, r.err
+	}
+	text := ValueToStringKey(r.val)
+	if !utf8.ValidString(text) {
+		noteWarning(fmt.Errorf("Invalid %s character string: '%X'", ValueToStringKey(args[0]), text)) //nolint:staticcheck // MySQL's message (1300)
+		return nil, nil
+	}
+	return text, nil
 }
 
 // mysqlStandardFormats are GET_FORMAT's results.

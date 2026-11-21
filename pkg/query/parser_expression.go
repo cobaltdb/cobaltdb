@@ -1374,6 +1374,7 @@ func (p *Parser) parseFunctionCall(name string) (Expression, error) {
 	// UTF-8 whatever it names.
 	if upperName == "CHAR" {
 		var args []Expression
+		charset := ""
 		for p.current().Type != TokenRParen {
 			arg, err := p.parseExpression()
 			if err != nil {
@@ -1382,6 +1383,7 @@ func (p *Parser) parseFunctionCall(name string) (Expression, error) {
 			args = append(args, arg)
 			if strings.EqualFold(p.current().Literal, "USING") {
 				p.advance()
+				charset = strings.ToLower(p.current().Literal)
 				p.advance() // the character set name
 				break
 			}
@@ -1394,6 +1396,15 @@ func (p *Parser) parseFunctionCall(name string) (Expression, error) {
 		}
 		if len(args) == 0 {
 			return nil, fmt.Errorf("CHAR requires at least one argument")
+		}
+		switch charset {
+		case "utf8mb4", "utf8", "utf8mb3":
+			// The bytes must be valid UTF-8, else NULL (MySQL's 1300
+			// warning): CHAR_UTF8(charset, n, ...).
+			if charset == "utf8" {
+				charset = "utf8mb3"
+			}
+			return &FunctionCall{Name: "CHAR_UTF8", Args: append([]Expression{&StringLiteral{Value: charset}}, args...)}, nil
 		}
 		return &FunctionCall{Name: upperName, Args: args}, nil
 	}
@@ -1540,6 +1551,10 @@ func (p *Parser) parseFunctionCall(name string) (Expression, error) {
 	}
 
 	var args []Expression
+	if p.current().Type == TokenRParen && upperName == "COALESCE" {
+		// MySQL's grammar needs an argument: COALESCE() is 1064.
+		return nil, fmt.Errorf("syntax error near ')': COALESCE needs an argument")
+	}
 	if p.current().Type != TokenRParen {
 		for {
 			arg, err := p.parseExpression()

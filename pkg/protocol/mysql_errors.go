@@ -379,6 +379,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1427
 	case has("references invalid table(s) or column(s) or function(s)"):
 		return 1356
+	case strings.HasPrefix(msg, "invalid utf8mb4 character string: "), strings.HasPrefix(msg, "invalid utf8mb3 character string: "):
+		return 1300 // ER_INVALID_CHARACTER_STRING
 	case has("frame start or end is negative, null or of non-integral type"):
 		return 3586 // ER_WINDOW_FRAME_ILLEGAL (checked by the parser)
 	case has("parse error", "syntax error"):
