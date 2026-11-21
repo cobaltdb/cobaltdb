@@ -647,7 +647,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `parallel.ParallelGroupByOrdered`), or sorted by key when MySQL's plan
   sorts them (`sortedGroupOrder`, `catalog_group_order.go`: sort-based
   aggregates, or GROUP BY columns leading an index with a WHERE on that
-  index's columns only). Join GROUP BY keeps first appearance.
+  index's columns only; GROUP BY t.col counts as the column). Grouped
+  joins sort only for sort-based aggregates (`sortedJoinGroupOrder`);
+  rows inside a joined group keep the join's order, which in MySQL
+  depends on its join order.
 - **Window frames** — explicit ROWS and RANGE frames are resolved by
   `windowFrameResolver` (`catalog_window.go`); a frame starting at
   UNBOUNDED PRECEDING extends one accumulator from row to row

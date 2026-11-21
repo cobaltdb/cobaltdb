@@ -22,6 +22,22 @@ func (c *Catalog) sortedGroupOrder(table *TableDef, stmt *query.SelectStmt, args
 	if len(groupOrder) < 2 || len(stmt.OrderBy) > 0 || stmt.Rollup || !c.groupsComeSorted(table, stmt, specs) {
 		return groupOrder
 	}
+	return c.groupOrderByKey(table.Columns, args, specs, groups, groupOrder)
+}
+
+// sortedJoinGroupOrder is sortedGroupOrder for grouped joins, which MySQL
+// sorts for a sort-based aggregate only (an index read cannot group rows
+// of a join).
+func (c *Catalog) sortedJoinGroupOrder(columns []ColumnDef, stmt *query.SelectStmt, args []interface{}, specs []groupBySpec, groups map[string][][]interface{}, groupOrder []string) []string {
+	if len(groupOrder) < 2 || len(stmt.OrderBy) > 0 || stmt.Rollup || !sortBasedAggregates(stmt) {
+		return groupOrder
+	}
+	return c.groupOrderByKey(columns, args, specs, groups, groupOrder)
+}
+
+// groupOrderByKey sorts groupOrder by each group's key values (read from
+// its first row), NULL first.
+func (c *Catalog) groupOrderByKey(columns []ColumnDef, args []interface{}, specs []groupBySpec, groups map[string][][]interface{}, groupOrder []string) []string {
 	keys := make(map[string][]interface{}, len(groupOrder))
 	for _, gk := range groupOrder {
 		rows := groups[gk]
@@ -34,13 +50,13 @@ func (c *Catalog) sortedGroupOrder(table *TableDef, stmt *query.SelectStmt, args
 			if spec.index >= 0 && spec.index < len(rows[0]) {
 				v = rows[0][spec.index]
 			} else if spec.expr != nil {
-				ev, err := evaluateExpression(c, rows[0], table.Columns, spec.expr, args)
+				ev, err := evaluateExpression(c, rows[0], columns, spec.expr, args)
 				if err != nil {
 					return groupOrder
 				}
 				v = ev
 			}
-			vals[i] = c.groupValue(spec, table.Columns, v)
+			vals[i] = c.groupValue(spec, columns, v)
 		}
 		keys[gk] = vals
 	}
@@ -61,28 +77,24 @@ func (c *Catalog) sortedGroupOrder(table *TableDef, stmt *query.SelectStmt, args
 // sort-based aggregate, or GROUP BY columns leading an index of the table
 // with a WHERE (if any) on that index's columns only.
 func (c *Catalog) groupsComeSorted(table *TableDef, stmt *query.SelectStmt, specs []groupBySpec) bool {
-	var aggs []*query.FunctionCall
-	for _, col := range stmt.Columns {
-		collectAggregatesFromExpr(col, &aggs)
-	}
-	if stmt.Having != nil {
-		collectAggregatesFromExpr(stmt.Having, &aggs)
-	}
-	for _, fc := range aggs {
-		if fc.Distinct {
-			return true
-		}
-		switch strings.ToUpper(fc.Name) {
-		case "GROUP_CONCAT", "JSON_ARRAYAGG", "JSON_OBJECTAGG":
-			return true
-		}
+	if sortBasedAggregates(stmt) {
+		return true
 	}
 	cols := make([]string, len(specs))
 	for i, spec := range specs {
-		if spec.index < 0 || spec.index >= len(table.Columns) {
+		switch {
+		case spec.index >= 0 && spec.index < len(table.Columns):
+			cols[i] = table.Columns[spec.index].Name
+		case spec.expr != nil:
+			// GROUP BY t.col names the table's column.
+			q, ok := spec.expr.(*query.QualifiedIdentifier)
+			if !ok || table.GetColumnIndex(q.Column) < 0 || !qualifierNamesTable(q.Table, stmt, table) {
+				return false
+			}
+			cols[i] = q.Column
+		default:
 			return false
 		}
-		cols[i] = table.Columns[spec.index].Name
 	}
 	for _, idx := range c.indexes {
 		if !strings.EqualFold(idx.TableName, table.Name) || len(idx.Columns) < len(cols) {
@@ -120,4 +132,36 @@ func (c *Catalog) groupsComeSorted(table *TableDef, stmt *query.SelectStmt, spec
 		}
 	}
 	return false
+}
+
+// sortBasedAggregates reports an aggregate MySQL computes by sorting the
+// rows (GROUP_CONCAT, JSON_ARRAYAGG, JSON_OBJECTAGG, DISTINCT ones), so
+// its groups come out in key order.
+func sortBasedAggregates(stmt *query.SelectStmt) bool {
+	var aggs []*query.FunctionCall
+	for _, col := range stmt.Columns {
+		collectAggregatesFromExpr(col, &aggs)
+	}
+	if stmt.Having != nil {
+		collectAggregatesFromExpr(stmt.Having, &aggs)
+	}
+	for _, fc := range aggs {
+		if fc.Distinct {
+			return true
+		}
+		switch strings.ToUpper(fc.Name) {
+		case "GROUP_CONCAT", "JSON_ARRAYAGG", "JSON_OBJECTAGG":
+			return true
+		}
+	}
+	return false
+}
+
+// qualifierNamesTable reports whether qualifier names the statement's
+// single table, by alias or name.
+func qualifierNamesTable(qualifier string, stmt *query.SelectStmt, table *TableDef) bool {
+	if stmt.From != nil && stmt.From.Alias != "" {
+		return strings.EqualFold(qualifier, stmt.From.Alias)
+	}
+	return strings.EqualFold(qualifier, table.Name)
 }

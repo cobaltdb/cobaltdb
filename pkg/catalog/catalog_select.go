@@ -1096,6 +1096,12 @@ func (c *Catalog) executeSelectWithJoinAndGroupBy(stmt *query.SelectStmt, args [
 		groups[key] = append(existing, row)
 	}
 
+	sortSpecs := make([]groupBySpec, len(joinGroupBySpecs))
+	for i, spec := range joinGroupBySpecs {
+		sortSpecs[i] = groupBySpec(spec)
+	}
+	groupOrder = c.sortedJoinGroupOrder(allColumns, stmt, args, sortSpecs, groups, groupOrder)
+
 	// Compute aggregates for each group
 	resultRows, err := c.computeJoinGroupAggregates(stmt, selectCols, mainTableCols, allColumns, groupOrder, groups, args)
 	if err != nil {
