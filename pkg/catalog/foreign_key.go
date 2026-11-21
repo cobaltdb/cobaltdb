@@ -191,6 +191,9 @@ func (fke *ForeignKeyEnforcer) OnUpdateRow(ctx context.Context, tableName string
 		if !ok || fke.valuesSliceEqual(oldValues, newValues) {
 			continue
 		}
+		if err := fke.selfCascadeRefused(tableName, refInfo.TableName, fk, oldValues); err != nil {
+			return err
+		}
 		if err := fke.applyUpdateAction(ctx, refInfo.TableName, fk, oldValues, newValues); err != nil {
 			return err
 		}
@@ -198,8 +201,31 @@ func (fke *ForeignKeyEnforcer) OnUpdateRow(ctx context.Context, tableName string
 	return nil
 }
 
+// selfCascadeRefused is MySQL's 1451 when an UPDATE of a referenced key
+// would cascade (ON UPDATE CASCADE or SET NULL) into the table being
+// updated: InnoDB treats such self-referential actions as RESTRICT.
+func (fke *ForeignKeyEnforcer) selfCascadeRefused(tableName, referencingTable string, fk ForeignKeyDef, oldValues []interface{}) error {
+	if !strings.EqualFold(tableName, referencingTable) || (fk.OnUpdate != "CASCADE" && fk.OnUpdate != "SET NULL") {
+		return nil
+	}
+	if table, err := fke.catalog.getTableLocked(tableName); err == nil && table != nil && sameColumnList(fke.referencedColumnsForFK(fk, table), fk.Columns) {
+		return nil // a key referencing its own columns (sameColumnList)
+	}
+	rows, err := fke.findReferencingRows(referencingTable, fk, oldValues)
+	if err != nil {
+		return err
+	}
+	if len(rows) > 0 {
+		return fke.catalog.parentForeignKeyError(referencingTable, fk)
+	}
+	return nil
+}
+
 func (fke *ForeignKeyEnforcer) applyUpdateActions(ctx context.Context, tableName string, oldValues []interface{}, newValues []interface{}) error {
 	for _, refInfo := range fke.findReferencingTables(tableName) {
+		if err := fke.selfCascadeRefused(tableName, refInfo.TableName, refInfo.ForeignKey, oldValues); err != nil {
+			return err
+		}
 		if err := fke.applyUpdateAction(ctx, refInfo.TableName, refInfo.ForeignKey, oldValues, newValues); err != nil {
 			return err
 		}

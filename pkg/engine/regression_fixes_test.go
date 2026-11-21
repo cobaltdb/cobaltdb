@@ -3138,11 +3138,14 @@ func TestRegression_SelfReferentialCascadeUpdateUpdatesLocalFK(t *testing.T) {
 	mustExec(t, db, "INSERT INTO self_update_fk VALUES (1, 1)")
 	mustExec(t, db, "ALTER TABLE self_update_fk ADD CONSTRAINT self_update_fk_parent FOREIGN KEY (parent_id) REFERENCES self_update_fk(id) ON UPDATE CASCADE")
 
-	if _, err := db.Exec(context.Background(), "UPDATE self_update_fk SET id = 2 WHERE id = 1"); err != nil {
-		t.Fatalf("self-referential cascade update should succeed: %v", err)
+	// MySQL/InnoDB never cascades an update into the table being updated:
+	// a self-referential ON UPDATE CASCADE acts as RESTRICT (1451), also
+	// for a row referencing itself.
+	if _, err := db.Exec(context.Background(), "UPDATE self_update_fk SET id = 2 WHERE id = 1"); err == nil || !strings.Contains(err.Error(), "referenced row exists") {
+		t.Fatalf("self-referential cascade update: %v, want a parent-row error", err)
 	}
-	if got := scalar(t, db, "SELECT parent_id FROM self_update_fk WHERE id = 2"); got != "2" {
-		t.Fatalf("self-referential cascade should update local FK to 2, got %s", got)
+	if got := scalar(t, db, "SELECT parent_id FROM self_update_fk WHERE id = 1"); got != "1" {
+		t.Fatalf("row changed: parent_id %s", got)
 	}
 }
 

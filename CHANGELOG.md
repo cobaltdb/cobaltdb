@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `SELECT *` of a view or of an earlier CTE inside a CTE or derived table
+  keeps the columns' result types (`WITH x AS (SELECT * FROM v) SELECT v2
+  FROM x` sends a DECIMAL view column as 3.00, not 3).
+- A self-referential foreign key with ON UPDATE CASCADE or SET NULL acts
+  as RESTRICT, as in MySQL/InnoDB: changing a key that rows of the same
+  table (or the row itself) reference fails with 1451 instead of
+  cascading the new value. Self-referential ON DELETE CASCADE is
+  unchanged, FOREIGN_KEY_CHECKS=0 still skips the check, and a key whose
+  columns reference themselves (`code REFERENCES t(code)`, which MySQL
+  cannot create) keeps updating.
 - `DEFAULT(col)` works in single-table SELECTs (select list, WHERE,
   HAVING, ORDER BY) as in MySQL: the column's literal default (NULL
   without one; DECIMAL defaults keep their scale), 1364 for a NOT NULL

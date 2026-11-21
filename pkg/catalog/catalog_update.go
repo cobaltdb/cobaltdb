@@ -422,7 +422,9 @@ func (c *Catalog) hasUpdateUniqueConflict(tree btree.TreeStore, table *TableDef,
 // collected holds the rows already staged by this UPDATE statement so that two rows
 // driven to the same unique value within one statement (or txn) are rejected.
 func (c *Catalog) checkConstraintsForUpdate(table *TableDef, tree btree.TreeStore, key []byte, oldRow, newRow []interface{}, snap *updateSnapshot, ts *catalogTxnState, args []interface{}, treeName string, collected []updateEntry) error {
-	applySelfReferentialUpdateCascades(table, oldRow, newRow)
+	if err := c.selfReferentialUpdateRefused(table, oldRow, newRow); err != nil {
+		return err
+	}
 
 	// Check UNIQUE constraints on table columns
 	var pendingKeys map[string]PendingWrite
@@ -1565,7 +1567,9 @@ func (c *Catalog) processUpdateRowData(ctx context.Context, table *TableDef, tre
 	// Check UNIQUE constraints before updating. *entries holds the rows already
 	// staged by this statement so two rows driven to the same unique value within
 	// one statement are rejected instead of silently committing a duplicate.
-	applySelfReferentialUpdateCascades(table, row, updatedRow)
+	if err := c.selfReferentialUpdateRefused(table, row, updatedRow); err != nil {
+		return err
+	}
 
 	for i, col := range table.Columns {
 		if col.Unique && updatedRow[i] != nil {
@@ -1648,16 +1652,21 @@ func (c *Catalog) UpdateRow(tableName string, pkValue interface{}, row map[strin
 	return c.updateRowLocked(tableName, pkValue, row)
 }
 
-func applySelfReferentialUpdateCascades(table *TableDef, oldRow, newRow []interface{}) {
-	if table == nil {
-		return
+// selfReferentialUpdateRefused is MySQL's 1451 for an UPDATE changing the
+// referenced key of a row that references itself through a foreign key
+// with ON UPDATE CASCADE or SET NULL: InnoDB never cascades an update into
+// the table being updated, it acts as RESTRICT. Such a row's reference
+// used to be rewritten to the new key.
+func (c *Catalog) selfReferentialUpdateRefused(table *TableDef, oldRow, newRow []interface{}) error {
+	if table == nil || c.foreignKeyChecksOff() {
+		return nil
 	}
 	for _, fk := range table.ForeignKeys {
-		if fk.OnUpdate != "CASCADE" || fk.ReferencedTable != table.Name {
+		if (fk.OnUpdate != "CASCADE" && fk.OnUpdate != "SET NULL") || fk.ReferencedTable != table.Name {
 			continue
 		}
 		refColumns := referencedColumnsForTable(table, fk)
-		if len(refColumns) != len(fk.Columns) {
+		if len(refColumns) != len(fk.Columns) || sameColumnList(refColumns, fk.Columns) {
 			continue
 		}
 		oldRefValues, ok := rowColumnValues(table, oldRow, refColumns)
@@ -1669,16 +1678,28 @@ func applySelfReferentialUpdateCascades(table *TableDef, oldRow, newRow []interf
 			continue
 		}
 		oldLocalValues, ok := rowColumnValues(table, oldRow, fk.Columns)
-		if !ok || !valuesSliceCompareEqual(oldLocalValues, oldRefValues) {
-			continue
-		}
-		for i, colName := range fk.Columns {
-			colIdx := table.GetColumnIndex(colName)
-			if colIdx >= 0 && colIdx < len(newRow) {
-				newRow[colIdx] = newRefValues[i]
-			}
+		if ok && valuesSliceCompareEqual(oldLocalValues, oldRefValues) {
+			return c.parentForeignKeyError(table.Name, fk)
 		}
 	}
+	return nil
+}
+
+// sameColumnList reports two column lists naming the same columns in
+// order: a key whose columns reference themselves (code REFERENCES
+// t(code)), where every row is its own parent. MySQL cannot create such a
+// key (6125); the engine accepts it, and its update "cascade" changes
+// nothing, so it is not refused as a self-referential cascade.
+func sameColumnList(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !strings.EqualFold(a[i], b[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 func selfUpdatedRowSatisfiesForeignKey(table *TableDef, fk ForeignKeyDef, row []interface{}, fkValues []interface{}) bool {

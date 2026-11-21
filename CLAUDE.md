@@ -2394,7 +2394,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   MySQL's 1451/1452 by `ForeignKeyError.MySQLMessage` (actions as SHOW
   CREATE TABLE writes them, `referentialRule`). A row referencing itself
   satisfies its key on INSERT and UPDATE
-  (`selfUpdatedRowSatisfiesForeignKey`); REFERENTIAL_CONSTRAINTS names the
+  (`selfUpdatedRowSatisfiesForeignKey`), while a self-referential ON
+  UPDATE CASCADE/SET NULL acts as RESTRICT, as InnoDB never cascades an
+  update into the table being updated (`selfReferentialUpdateRefused`,
+  `ForeignKeyEnforcer.selfCascadeRefused`); REFERENTIAL_CONSTRAINTS names the
   parent key the columns use (`referencedKeyName`). CHECK violations are
   `catalog.CheckError` (named like `tableChecks`), sent as 3819 "Check
   constraint 'n' is violated." ON DUPLICATE KEY

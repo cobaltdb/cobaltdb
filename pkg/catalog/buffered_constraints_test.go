@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -686,21 +687,24 @@ func TestBufferedCyclicCascadeDeleteTerminates(t *testing.T) {
 }
 
 func TestBufferedSelfReferentialCascadeUpdateUpdatesLocalFK(t *testing.T) {
+	// MySQL/InnoDB never cascades an update into the table being updated:
+	// a self-referential ON UPDATE CASCADE acts as RESTRICT (1451), also
+	// for a row that references itself.
 	c, _ := createCatalogWithTxnManager(t)
 	bcExec(t, c, "CREATE TABLE fk_buf_self_update (id INTEGER PRIMARY KEY, parent_id INTEGER, FOREIGN KEY (parent_id) REFERENCES fk_buf_self_update(id) ON UPDATE CASCADE)")
 	bcExec(t, c, "INSERT INTO fk_buf_self_update VALUES (1, NULL)")
 	bcExec(t, c, "UPDATE fk_buf_self_update SET parent_id = 1 WHERE id = 1")
 
 	c.BeginTransaction(2)
-	if _, err := c.ExecuteQuery("UPDATE fk_buf_self_update SET id = 2 WHERE id = 1"); err != nil {
-		t.Fatalf("buffered self-referential cascade update should succeed: %v", err)
+	if _, err := c.ExecuteQuery("UPDATE fk_buf_self_update SET id = 2 WHERE id = 1"); err == nil || !strings.Contains(err.Error(), "referenced row exists") {
+		t.Fatalf("self-referential cascade update: %v, want a parent-row error", err)
 	}
-	if err := c.CommitTransaction(); err != nil {
-		t.Fatalf("commit: %v", err)
+	if err := c.RollbackTransaction(); err != nil {
+		t.Fatalf("rollback: %v", err)
 	}
-	r := bcExec(t, c, "SELECT parent_id FROM fk_buf_self_update WHERE id = 2")
-	if len(r.Rows) != 1 || fmtV(r.Rows[0][0]) != "2" {
-		t.Fatalf("buffered self-referential cascade should update local FK to 2, got %v", r.Rows)
+	r := bcExec(t, c, "SELECT id, parent_id FROM fk_buf_self_update")
+	if len(r.Rows) != 1 || fmtV(r.Rows[0][0]) != "1" || fmtV(r.Rows[0][1]) != "1" {
+		t.Fatalf("row changed: %v", r.Rows)
 	}
 }
 
