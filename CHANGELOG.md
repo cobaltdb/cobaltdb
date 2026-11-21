@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- SET sql_mode stores the modes as MySQL does: expanded (TRADITIONAL and
+  ANSI set their modes), in MySQL's order, without empty items; an unknown
+  mode (e.g. NO_AUTO_CREATE_USER, removed in MySQL 8.0) fails with 1231
+  instead of being accepted.
+- A session's other system variables keep what SET gave them (`SET SESSION
+  wait_timeout = 600`, `unique_checks = 0` read back as their defaults),
+  ON/OFF words work with @@ names (`SET @@autocommit = OFF` was an unknown
+  column), SET GLOBAL no longer changes or clears the session's value, and
+  SET max_allowed_packet for a session is MySQL's 1621.
 - SHOW CREATE VIEW and information_schema.VIEWS report a view's own
   ALGORITHM and SQL SECURITY (they always said UNDEFINED / DEFINER, so a
   mysqldump of an SQL SECURITY INVOKER view recreated it as DEFINER in

@@ -676,7 +676,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   assignment of a SET parses as `name = expression`
   (`SetVarStmt.Assignments`), user variables get the evaluated value
   (`DB.setAssignmentValue`, so subqueries and functions work); other SET
-  forms keep the text path (`Session.applySet`). `SELECT @...` is
+  forms keep the text path (`Session.applySet`). SET sql_mode is
+  normalized as MySQL stores it (`normalizeSQLMode`, `sql_mode_names.go`:
+  combination modes expanded, bit order, 1231 for an unknown mode); other
+  session variables keep their value in `Session.systemVars`
+  (`setSwitchLocked`'s default; ON/OFF are 1/0), SET GLOBAL/PERSIST
+  leaves the session alone (`globalScope`), and `sessionReadOnlyVariables`
+  are 1621. `SELECT @...` is
   executed by the engine, not answered by the protocol.
   `sql_safe_updates` is checked at the top of `DB.Exec`
   (`checkSafeUpdate`, `safe_updates.go`), before ORDER BY/LIMIT rewrites.

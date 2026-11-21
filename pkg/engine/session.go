@@ -354,7 +354,36 @@ func (s *Session) setSwitchLocked(name string, v interface{}) {
 		default:
 			s.safeUpdates = false
 		}
+	default:
+		// Any other session variable keeps the value set, so @@x reads it
+		// back (SET SESSION wait_timeout = 600, unique_checks = 0 read as
+		// the defaults); ON/OFF are 1/0 as MySQL shows switches through
+		// @@x, and DEFAULT restores the server's value.
+		if s.systemVars == nil {
+			s.systemVars = make(map[string]interface{})
+		}
+		switch strings.ToUpper(fmt.Sprint(v)) {
+		case "DEFAULT":
+			delete(s.systemVars, name)
+			return
+		case "ON", "TRUE":
+			v = int64(1)
+		case "OFF", "FALSE":
+			v = int64(0)
+		}
+		if v == nil {
+			delete(s.systemVars, name)
+			return
+		}
+		s.systemVars[name] = v
 	}
+}
+
+// globalScope reports a SET target of GLOBAL or PERSIST scope (SET GLOBAL
+// x, @@GLOBAL.x, SET PERSIST x, PERSIST_ONLY).
+func globalScope(name string) bool {
+	n := strings.ToUpper(strings.TrimPrefix(strings.TrimSpace(name), "@@"))
+	return strings.HasPrefix(n, "GLOBAL") || strings.HasPrefix(n, "PERSIST")
 }
 
 // Autocommit reports whether each statement commits on its own (MySQL
@@ -548,7 +577,9 @@ func systemVarName(name string) string {
 // The scale is the value's DECIMAL scale (SET @v = 7.50 is 2), -1 for
 // other values.
 func (db *DB) setAssignmentValue(ctx context.Context, a *query.SetAssignment, args []interface{}) (interface{}, int, error) {
-	if id, ok := a.Value.(*query.Identifier); ok && !strings.HasPrefix(a.Name, "@") && !strings.HasPrefix(id.Name, "@") {
+	if id, ok := a.Value.(*query.Identifier); ok && !isUserVariable(a.Name) && !strings.HasPrefix(id.Name, "@") {
+		// A word assigned to a system variable is its text, @@-prefixed
+		// names too (SET @@autocommit = OFF was an unknown column OFF).
 		return id.Name, -1, nil
 	}
 	if _, isDefault := a.Value.(*query.DefaultExpr); isDefault && !isUserVariable(a.Name) {
@@ -558,8 +589,9 @@ func (db *DB) setAssignmentValue(ctx context.Context, a *query.SetAssignment, ar
 	}
 	if n := systemVarName(strings.ReplaceAll(a.Name, " ", "")); !isUserVariable(a.Name) && n != "FOREIGN_KEY_CHECKS" && n != "AUTOCOMMIT" && n != "SQL_SAFE_UPDATES" && n != "SQL_SELECT_LIMIT" && n != "SQL_MODE" && n != "TIME_ZONE" && n != "TIMESTAMP" &&
 		n != "CHARACTER_SET_CLIENT" && n != "CHARACTER_SET_RESULTS" && n != "CTE_MAX_RECURSION_DEPTH" &&
-		n != "INNODB_LOCK_WAIT_TIMEOUT" && n != "GROUP_CONCAT_MAX_LEN" && n != "MAX_EXECUTION_TIME" && n != "COLLATION_CONNECTION" {
-		return nil, -1, nil // other system variables are accepted and ignored
+		n != "INNODB_LOCK_WAIT_TIMEOUT" && n != "GROUP_CONCAT_MAX_LEN" && n != "MAX_EXECUTION_TIME" && n != "COLLATION_CONNECTION" &&
+		globalScope(a.Name) {
+		return nil, -1, nil // SET GLOBAL / PERSIST: no effect on the session
 	}
 	rows, err := db.query(ctx, "", &query.SelectStmt{Columns: []query.Expression{a.Value}}, args)
 	if err != nil {

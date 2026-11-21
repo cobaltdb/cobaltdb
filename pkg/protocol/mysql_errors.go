@@ -108,6 +108,7 @@ var mysqlSQLStates = map[uint16]string{
 	1537: "HY000", // ER_EVENT_ALREADY_EXISTS
 	1539: "HY000", // ER_EVENT_DOES_NOT_EXIST
 	1298: "HY000", // ER_UNKNOWN_TIME_ZONE
+	1231: "42000", // ER_WRONG_VALUE_FOR_VAR
 	1290: "HY000", // ER_OPTION_PREVENTS_STATEMENT
 	4028: "HY000", // ER_TABLE_MUST_HAVE_A_VISIBLE_COLUMN
 	3141: "22032", // ER_INVALID_JSON_TEXT_IN_PARAM
@@ -467,6 +468,10 @@ func mysqlErrorCode(err error) uint16 {
 		return 1537
 	case strings.HasPrefix(msg, "unknown event '"):
 		return 1539
+	case has("can't be set to the value of"):
+		return 1231 // ER_WRONG_VALUE_FOR_VAR
+	case has("is read-only. use set global to assign the value"):
+		return 1621 // ER_VARIABLE_IS_READONLY
 	case has("unknown or incorrect time zone"):
 		return 1298
 	case has("running with the --secure-file-priv option"):

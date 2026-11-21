@@ -68,7 +68,8 @@ func TestMySQLDoubleQuotedStrings(t *testing.T) {
 	if _, err := db.ExecContext(ctx, "SET sql_mode = 'STRICT_TRANS_TABLES,ANSI_QUOTES'"); err != nil {
 		t.Fatal(err)
 	}
-	if got := str(`SELECT @@sql_mode`); got != "STRICT_TRANS_TABLES,ANSI_QUOTES" {
+	// MySQL shows the modes in its own order.
+	if got := str(`SELECT @@sql_mode`); got != "ANSI_QUOTES,STRICT_TRANS_TABLES" {
 		t.Errorf("@@sql_mode = %q", got)
 	}
 	if got := str(`SELECT "name" FROM people WHERE id = 3`); got != "x" {

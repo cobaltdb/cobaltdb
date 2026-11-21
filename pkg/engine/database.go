@@ -975,9 +975,24 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 				return Result{}, nil
 			}
 			for _, a := range s.Assignments {
+				if globalScope(a.Name) {
+					// SET GLOBAL / PERSIST: accepted, and the session's own
+					// value is left alone, as in MySQL (it cleared it).
+					continue
+				}
+				if n := systemVarName(strings.ReplaceAll(a.Name, " ", "")); sessionReadOnlyVariables[n] {
+					return Result{}, fmt.Errorf("SESSION variable '%s' is read-only. Use SET GLOBAL to assign the value", strings.ToLower(n)) //nolint:staticcheck // MySQL's message (1621)
+				}
 				v, scale, err := db.setAssignmentValue(ctx, a, args)
 				if err != nil {
 					return Result{}, err
+				}
+				if systemVarName(strings.ReplaceAll(a.Name, " ", "")) == "SQL_MODE" && v != nil {
+					mode, err := normalizeSQLMode(fmt.Sprint(v))
+					if err != nil {
+						return Result{}, err
+					}
+					v = mode
 				}
 				if systemVarName(strings.ReplaceAll(a.Name, " ", "")) == "TIME_ZONE" && v != "DEFAULT" {
 					if _, err := ParseTimeZone(fmt.Sprint(v), db.systemLocation()); err != nil || v == nil {
