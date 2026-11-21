@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1676,63 +1677,93 @@ func (c *Catalog) applyOrderBy(rows [][]interface{}, selectCols []selectColInfo,
 		}
 	}
 
-	// Build sort key function
-	sorted := make([][]interface{}, len(rows))
-	copy(sorted, rows)
-
+	// Each row's keys are read (and folded, or mapped to ENUM positions)
+	// once, and row indexes are sorted with the original position
+	// breaking ties: folding in the comparator ran O(n log n) times and
+	// sort.SliceStable swapped rows reflectively (ORDER BY of a _ci
+	// column over 100k rows took twice as long as an integer one).
 	// Stable: tied rows keep their order (key order, or reversed for a
-	// backward index walk, indexBackwardTies), as MySQL returns them; an
-	// unstable sort shuffled them.
-	sort.SliceStable(sorted, func(i, j int) bool {
-		for obIdx, ob := range orderBy {
+	// backward index walk, indexBackwardTies), as MySQL returns them.
+	type orderKey struct {
+		raw, cmp interface{}
+		missing  bool
+	}
+	keys := make([]orderKey, len(rows)*len(orderBy))
+	for r, row := range rows {
+		for obIdx := range orderBy {
+			k := &keys[r*len(orderBy)+obIdx]
 			colIdx := colIdxs[obIdx]
-			if colIdx < 0 || colIdx >= len(sorted[i]) || colIdx >= len(sorted[j]) {
+			if colIdx < 0 || colIdx >= len(row) {
+				k.missing = true
 				continue
 			}
-
-			ai, aj := sorted[i][colIdx], sorted[j][colIdx]
+			k.raw = row[colIdx]
+			k.cmp = k.raw
+			if k.raw != nil {
+				if enums[obIdx] != nil {
+					k.cmp = enumOrdinal(enums[obIdx], k.raw)
+				} else if folds[obIdx].on() {
+					k.cmp = folds[obIdx].fold(k.raw)
+				}
+			}
+		}
+	}
+	compareRows := func(i, j int) int {
+		for obIdx, ob := range orderBy {
+			ki, kj := &keys[i*len(orderBy)+obIdx], &keys[j*len(orderBy)+obIdx]
+			if ki.missing || kj.missing {
+				continue
+			}
+			ai, aj := ki.raw, kj.raw
 			if ai == nil || aj == nil {
 				if ai == nil && aj == nil {
 					continue // tie on this key; move to next
 				}
-				// Default NULL placement: last for ASC, first for DESC.
-				// NULLS FIRST/LAST overrides when explicitly specified.
-				nullsFirst := !ob.Desc // MySQL: NULLs first ASC, last DESC
+				// Default NULL placement: first for ASC, last for DESC
+				// (MySQL); NULLS FIRST/LAST overrides when specified.
+				nullsFirst := !ob.Desc
 				if ob.NullsSpecified {
 					nullsFirst = ob.NullsFirst
 				}
-				if ai == nil {
-					return nullsFirst // i is NULL: place first iff nullsFirst
+				if (ai == nil) == nullsFirst {
+					return -1
 				}
-				return !nullsFirst // j is NULL: i (non-NULL) first iff !nullsFirst
+				return 1
 			}
-
 			if jsonKinds[obIdx] != 0 {
 				if cmp, ok := query.CompareJSONOperands(ai, aj, jsonKinds[obIdx]); ok {
 					if cmp != 0 {
 						if ob.Desc {
-							return cmp > 0
+							return -cmp
 						}
-						return cmp < 0
+						return cmp
 					}
 					continue
 				}
 			}
-			if enums[obIdx] != nil {
-				ai, aj = enumOrdinal(enums[obIdx], ai), enumOrdinal(enums[obIdx], aj)
-			} else if folds[obIdx].on() {
-				ai, aj = folds[obIdx].fold(ai), folds[obIdx].fold(aj)
-			}
-			cmp := compareValues(ai, aj)
-			if cmp != 0 {
+			if cmp := compareValues(ki.cmp, kj.cmp); cmp != 0 {
 				if ob.Desc {
-					return cmp > 0
+					return -cmp
 				}
-				return cmp < 0
+				return cmp
 			}
 		}
-		return false
+		return 0
+	}
+	idx := make([]int, len(rows))
+	for i := range idx {
+		idx[i] = i
+	}
+	slices.SortFunc(idx, func(a, b int) int {
+		if c := compareRows(a, b); c != 0 {
+			return c
+		}
+		return a - b
 	})
+	sorted := make([][]interface{}, len(rows))
+	for i, j := range idx {
+		sorted[i] = rows[j]
+	}
 
 	return sorted
 }

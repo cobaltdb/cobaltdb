@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
+	"slices"
 
 	"github.com/cobaltdb/cobaltdb/pkg/parallel"
 	"github.com/cobaltdb/cobaltdb/pkg/query"
@@ -1254,29 +1255,48 @@ func (c *Catalog) applyGroupByOrderBy(rows [][]interface{}, selectCols []selectC
 		resolvedIdx[k] = groupByOrderIndex(selectCols, nameToIndex, ob, k)
 	}
 
-	sort.SliceStable(sorted, func(i, j int) bool { // ties keep their order
-		for k, ob := range orderBy {
+	// Keys are read (ENUM positions, folded _ci values) once per row and
+	// row indexes sorted, ties by position (see applyOrderBy).
+	keys := make([]interface{}, len(rows)*len(orderBy))
+	missing := make([]bool, len(rows)*len(orderBy))
+	for r, row := range sorted {
+		for k := range orderBy {
 			idx := resolvedIdx[k]
-			if idx < 0 || idx >= len(sorted[i]) || idx >= len(sorted[j]) {
+			at := r*len(orderBy) + k
+			if idx < 0 || idx >= len(row) {
+				missing[at] = true
 				continue
 			}
-
-			// Compare values (an ENUM by position)
-			vi := sorted[i][idx]
-			vj := sorted[j][idx]
-			if e := selectCols[idx].enum; idx < len(selectCols) && e != nil && vi != nil && vj != nil {
-				vi, vj = enumOrdinal(e, vi), enumOrdinal(e, vj)
-			} else if idx < len(selectCols) && selectCols[idx].folds.on() {
-				f := selectCols[idx].folds
-				vi, vj = f.fold(vi), f.fold(vj) // a case-insensitive column (markOrderByFolds)
+			v := row[idx]
+			if idx < len(selectCols) {
+				if e := selectCols[idx].enum; e != nil && v != nil {
+					v = enumOrdinal(e, v)
+				} else if selectCols[idx].folds.on() {
+					v = selectCols[idx].folds.fold(v) // a case-insensitive column (markOrderByFolds)
+				}
 			}
-
-			if cmp := compareOrderByValues(vi, vj, ob); cmp != 0 {
-				return cmp < 0
+			keys[at] = v
+		}
+	}
+	order := make([]int, len(sorted))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortFunc(order, func(a, b int) int {
+		for k, ob := range orderBy {
+			ka, kb := a*len(orderBy)+k, b*len(orderBy)+k
+			if missing[ka] || missing[kb] {
+				continue
+			}
+			if cmp := compareOrderByValues(keys[ka], keys[kb], ob); cmp != 0 {
+				return cmp
 			}
 		}
-		return false
+		return a - b // ties keep their order
 	})
+	for i, j := range order {
+		sorted[i] = rows[j]
+	}
 
 	return sorted
 }
