@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"github.com/cobaltdb/cobaltdb/pkg/catalog"
+	"regexp"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"time"
 
@@ -617,7 +619,17 @@ func (db *DB) Query(ctx context.Context, sql string, args ...interface{}) (rows 
 			return NewRows(nil, nil), nil
 		}
 	}
-	rows, err = db.query(runCtx, sql, stmt, args)
+	queryCtx := runCtx
+	limit := maxExecutionTime(sql, stmt, sessionFrom(runCtx))
+	if limit > 0 {
+		var cancel context.CancelFunc
+		queryCtx, cancel = context.WithTimeout(runCtx, limit)
+		defer cancel()
+	}
+	rows, err = db.query(queryCtx, sql, stmt, args)
+	if err != nil && limit > 0 && errors.Is(queryCtx.Err(), context.DeadlineExceeded) && runCtx.Err() == nil {
+		err = errMaxExecutionTime
+	}
 	if !errors.Is(err, errNotAQuery) {
 		// Not a query: the caller runs it again through Exec, which counts.
 		db.status.countStatement(stmt)
@@ -750,4 +762,31 @@ func statementHasLimit(stmt query.Statement) bool {
 		return s.Select == nil || s.Select.Limit != nil
 	}
 	return true // other statements (SHOW, CALL, ...) are not limited
+}
+
+// errMaxExecutionTime is MySQL's 3024: a SELECT ran past
+// max_execution_time (the session's, or a MAX_EXECUTION_TIME hint).
+var errMaxExecutionTime = errors.New("Query execution was interrupted, maximum statement execution time exceeded") //nolint:staticcheck // MySQL's message (3024)
+
+// maxExecutionTimeHint matches SELECT /*+ ... MAX_EXECUTION_TIME(n) ... */.
+var maxExecutionTimeHint = regexp.MustCompile(`(?is)^\s*(?:\(\s*)*SELECT\s*/\*\+[^*]*?\bMAX_EXECUTION_TIME\s*\(\s*(\d+)\s*\)`)
+
+// maxExecutionTime is the time limit of a top-level SELECT: its
+// MAX_EXECUTION_TIME(n) hint, else the session's max_execution_time
+// (milliseconds; 0 is none). Other statements have none, as in MySQL.
+func maxExecutionTime(sql string, stmt query.Statement, sess *Session) time.Duration {
+	switch stmt.(type) {
+	case *query.SelectStmt, *query.UnionStmt, *query.SelectStmtWithCTE:
+	default:
+		return 0
+	}
+	if m := maxExecutionTimeHint.FindStringSubmatch(sql); m != nil {
+		if n, err := strconv.ParseInt(m[1], 10, 64); err == nil && n > 0 {
+			return time.Duration(n) * time.Millisecond
+		}
+	}
+	if sess == nil {
+		return 0
+	}
+	return sess.maxExecutionTime()
 }

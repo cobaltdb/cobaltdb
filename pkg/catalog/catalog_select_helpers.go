@@ -401,6 +401,21 @@ func (cat *Catalog) buildSelectColumnInfo(
 			actualCol = ae.Expr
 		}
 		before := len(selectCols)
+		if id, ok := actualCol.(*query.Identifier); ok && strings.HasPrefix(id.Name, "@") {
+			// A system or user variable (@@sql_mode, @v) is a value, not a
+			// column: SELECT id, @@sql_mode FROM t failed with "column not
+			// found" (without FROM it was evaluated).
+			name := aliasName
+			if name == "" {
+				name = id.Name
+			}
+			selectCols, _ = cat.resolveExpressionColumn(actualCol, name, mainTableRef, selectCols)
+			if len(selectCols) > 0 {
+				selectCols[len(selectCols)-1].name = name
+				selectCols[len(selectCols)-1].sourceExpr = actualCol
+			}
+			continue
+		}
 		switch c := actualCol.(type) {
 		case *query.Identifier:
 			selectCols, _ = cat.resolveIdentifierColumn(c, aliasName, stmt, table, mainTableRef, selectCols)

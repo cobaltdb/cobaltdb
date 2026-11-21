@@ -2381,7 +2381,7 @@ func computeAggregateValue(ci selectColInfo, values []interface{}, groupRows [][
 			}
 		}
 		if len(parts) > 0 {
-			return strings.Join(parts, groupConcatSeparatorFromInfo(ci))
+			return capGroupConcat(strings.Join(parts, groupConcatSeparatorFromInfo(ci)))
 		}
 		return nil
 	case "JSON_ARRAYAGG", "JSON_OBJECTAGG":
@@ -3051,7 +3051,7 @@ func (cat *Catalog) computeViewAggregate(fn string, fc *query.FunctionCall, rows
 			}
 		}
 		if len(parts) > 0 {
-			return strings.Join(parts, cat.groupConcatSeparatorForRows(fc, aggregateRows, columns, args)), nil
+			return capGroupConcat(strings.Join(parts, cat.groupConcatSeparatorForRows(fc, aggregateRows, columns, args))), nil
 		}
 		return nil, nil
 	case "JSON_ARRAYAGG":

@@ -309,6 +309,32 @@ func (s *Session) setSwitchLocked(name string, v interface{}) {
 		} else {
 			delete(s.systemVars, name)
 		}
+	case "COLLATION_CONNECTION":
+		// The collation literal-only comparisons use (connectionCollation);
+		// DEFAULT restores the server's.
+		if s.systemVars == nil {
+			s.systemVars = make(map[string]interface{})
+		}
+		if c := normalizeCharsetName(fmt.Sprint(v)); c != "" && v != nil {
+			s.systemVars[name] = c
+		} else {
+			delete(s.systemVars, name)
+		}
+	case "GROUP_CONCAT_MAX_LEN", "MAX_EXECUTION_TIME":
+		// GROUP_CONCAT's result limit (groupConcatMaxLen, MySQL clamps
+		// it to at least 4) and a SELECT's time limit in ms
+		// (maxExecutionTime); DEFAULT restores the server's.
+		if s.systemVars == nil {
+			s.systemVars = make(map[string]interface{})
+		}
+		if n, err := strconv.ParseInt(strings.TrimSpace(fmt.Sprint(v)), 10, 64); err == nil && n >= 0 {
+			if name == "GROUP_CONCAT_MAX_LEN" && n < 4 {
+				n = 4
+			}
+			s.systemVars[name] = n
+		} else {
+			delete(s.systemVars, name)
+		}
 	case "CTE_MAX_RECURSION_DEPTH":
 		// A recursive CTE's iteration limit (cteMaxRecursionDepth);
 		// DEFAULT restores 1000.
@@ -532,7 +558,7 @@ func (db *DB) setAssignmentValue(ctx context.Context, a *query.SetAssignment, ar
 	}
 	if n := systemVarName(strings.ReplaceAll(a.Name, " ", "")); !isUserVariable(a.Name) && n != "FOREIGN_KEY_CHECKS" && n != "AUTOCOMMIT" && n != "SQL_SAFE_UPDATES" && n != "SQL_SELECT_LIMIT" && n != "SQL_MODE" && n != "TIME_ZONE" && n != "TIMESTAMP" &&
 		n != "CHARACTER_SET_CLIENT" && n != "CHARACTER_SET_RESULTS" && n != "CTE_MAX_RECURSION_DEPTH" &&
-		n != "INNODB_LOCK_WAIT_TIMEOUT" {
+		n != "INNODB_LOCK_WAIT_TIMEOUT" && n != "GROUP_CONCAT_MAX_LEN" && n != "MAX_EXECUTION_TIME" && n != "COLLATION_CONNECTION" {
 		return nil, -1, nil // other system variables are accepted and ignored
 	}
 	rows, err := db.query(ctx, "", &query.SelectStmt{Columns: []query.Expression{a.Value}}, args)

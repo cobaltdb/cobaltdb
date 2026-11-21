@@ -3,6 +3,7 @@ package catalog
 import (
 	"strconv"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -144,10 +145,33 @@ func (ctx *EvalContext) comparisonFoldKind(a, b query.Expression) foldKind {
 	return foldA.orFold(foldB)
 }
 
-// literalFold is the fold of the default collation, which literals
-// compare under.
+// literalFold is the fold literals compare under: the session's
+// collation_connection when bound (SET NAMES ... COLLATE x), else the
+// default collation.
 func (c *Catalog) literalFold() foldKind {
+	if v, ok := connectionCollations.Load(goroutineID()); ok {
+		return v.(foldKind)
+	}
 	return foldKind(c.literalsFold.Load())
+}
+
+var connectionCollations sync.Map // goroutine id -> foldKind (BindConnectionCollation)
+
+// BindConnectionCollation sets the collation literal-only comparisons use
+// (the session's @@collation_connection) on the calling goroutine until
+// the returned function runs: after SET NAMES utf8mb4 COLLATE utf8mb4_bin
+// 'a' = 'A' is false, while the server default folded it.
+func BindConnectionCollation(name string) func() {
+	gid := goroutineID()
+	prev, had := connectionCollations.Load(gid)
+	connectionCollations.Store(gid, collationFoldKind(normalizeCollation(name)))
+	return func() {
+		if had {
+			connectionCollations.Store(gid, prev)
+			return
+		}
+		connectionCollations.Delete(gid)
+	}
 }
 
 // isLiteralOperand reports whether e is a string literal (not a hex or

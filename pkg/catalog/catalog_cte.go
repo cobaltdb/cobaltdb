@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
@@ -35,6 +36,45 @@ func BindCTEMaxRecursionDepth(n int) func() {
 		}
 		cteRecursionDepths.Delete(gid)
 	}
+}
+
+var groupConcatMaxLens sync.Map // goroutine id -> int (BindGroupConcatMaxLen)
+
+// BindGroupConcatMaxLen sets the statement's GROUP_CONCAT result limit in
+// bytes (the session's @@group_concat_max_len, 1024 by default) on the
+// calling goroutine until the returned function runs. Unbound
+// (embedded calls without a session) results are not cut.
+func BindGroupConcatMaxLen(n int) func() {
+	gid := goroutineID()
+	prev, had := groupConcatMaxLens.Load(gid)
+	groupConcatMaxLens.Store(gid, n)
+	return func() {
+		if had {
+			groupConcatMaxLens.Store(gid, prev)
+			return
+		}
+		groupConcatMaxLens.Delete(gid)
+	}
+}
+
+// capGroupConcat cuts a GROUP_CONCAT result to the bound
+// group_concat_max_len bytes, at a character boundary, warning as MySQL
+// does (1260).
+func capGroupConcat(s string) string {
+	v, ok := groupConcatMaxLens.Load(goroutineID())
+	if !ok {
+		return s
+	}
+	limit := v.(int)
+	if limit < 0 || len(s) <= limit {
+		return s
+	}
+	cut := limit
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	noteWarning(fmt.Errorf("Row %d was cut by GROUP_CONCAT()", 1)) //nolint:staticcheck // MySQL's message (1260)
+	return s[:cut]
 }
 
 // cteMaxRecursionDepth is the bound iteration limit, else the default.

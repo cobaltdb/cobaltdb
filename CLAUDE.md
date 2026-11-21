@@ -1201,6 +1201,16 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`renameQueryColumns`: a set operation's first branch, a parenthesized
   query's inner one; a select list with `*` is refused, and a count
   mismatch is MySQL's 1353).
+- **Session limits** — sessions bind per statement (`bindStatementClock`)
+  group_concat_max_len (`BindGroupConcatMaxLen`, default 1024: GROUP_CONCAT
+  results are cut at a character boundary with warning 1260,
+  `capGroupConcat`; embedded calls without a session are not cut) and
+  collation_connection when set (`BindConnectionCollation`: the fold of
+  literal-only comparisons, `Catalog.literalFold`). max_execution_time
+  (or a `/*+ MAX_EXECUTION_TIME(n) */` hint) gives a top-level SELECT a
+  context deadline in `DB.Query` (`maxExecutionTime`, error 3024).
+  `@@x` items of a SELECT with FROM are expressions, not columns
+  (`buildSelectColumnInfo`).
 - **Recursive CTE limits** — `executeRecursiveCTE` stops after the
   session's @@cte_max_recursion_depth iterations (`BindCTEMaxRecursionDepth`,
   bound with the statement clock, `bindStatementClock`; 3636) and at

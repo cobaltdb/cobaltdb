@@ -8,6 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- GROUP_CONCAT results in a session (MySQL protocol connections) are cut
+  at group_concat_max_len bytes, 1024 by default, with warning 1260, as
+  MySQL does; `SET group_concat_max_len = n` raises it (it was ignored and
+  results were never cut). Embedded calls without a session are not cut.
+- `max_execution_time` and the `/*+ MAX_EXECUTION_TIME(n) */` hint limit
+  a SELECT's time (error 3024); they were ignored.
+- `SET NAMES cs COLLATE c` and `SET collation_connection` set the
+  collation literal-only comparisons use (`'a' = 'A'` is false under
+  utf8mb4_bin); the server default was always used.
+- `SELECT id, @@sql_mode FROM t` (a system variable in a SELECT with FROM)
+  works; it failed with "column not found".
 - `SET sql_mode = DEFAULT` and `SET SESSION sql_mode = @@GLOBAL.sql_mode`
   restore the server's strict sql_mode; both left the session non-strict
   (DEFAULT evaluated to NULL and @@GLOBAL read the session's value), so

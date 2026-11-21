@@ -91,9 +91,50 @@ func (db *DB) bindStatementClock(ctx context.Context) func() {
 		if n, ok := sess.cteMaxRecursionDepth(); ok {
 			releaseDepth = catalog.BindCTEMaxRecursionDepth(n)
 		}
-		return func() { releaseDepth(); releaseVars(); release() }
+		releaseConcat := catalog.BindGroupConcatMaxLen(sess.groupConcatMaxLen())
+		releaseColl := func() {}
+		if c := sess.connectionCollation(); c != "" {
+			releaseColl = catalog.BindConnectionCollation(c)
+		}
+		return func() { releaseColl(); releaseConcat(); releaseDepth(); releaseVars(); release() }
 	}
 	return release
+}
+
+// connectionCollation is the session's collation_connection when set
+// (SET NAMES ... COLLATE, SET collation_connection, latin1), else "".
+func (s *Session) connectionCollation() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if v, ok := s.systemVars["COLLATION_CONNECTION"].(string); ok {
+		return v
+	}
+	return ""
+}
+
+// maxExecutionTime is the session's @@max_execution_time (0: none).
+func (s *Session) maxExecutionTime() time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if v, ok := s.systemVars["MAX_EXECUTION_TIME"]; ok {
+		if n, err := strconv.ParseInt(strings.TrimSpace(fmt.Sprint(v)), 10, 64); err == nil && n > 0 {
+			return time.Duration(n) * time.Millisecond
+		}
+	}
+	return 0
+}
+
+// groupConcatMaxLen is the session's @@group_concat_max_len (MySQL's
+// default 1024).
+func (s *Session) groupConcatMaxLen() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if v, ok := s.systemVars["GROUP_CONCAT_MAX_LEN"]; ok {
+		if n, err := strconv.ParseInt(strings.TrimSpace(fmt.Sprint(v)), 10, 64); err == nil && n >= 4 {
+			return int(min(n, 1<<31))
+		}
+	}
+	return 1024
 }
 
 // cteMaxRecursionDepth is the session's SET cte_max_recursion_depth.
