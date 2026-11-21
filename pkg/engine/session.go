@@ -237,6 +237,10 @@ func (s *Session) setSwitchLocked(name string, v interface{}) {
 		if s.systemVars == nil {
 			s.systemVars = make(map[string]interface{})
 		}
+		if strings.EqualFold(fmt.Sprint(v), "DEFAULT") {
+			delete(s.systemVars, "TIME_ZONE") // the server's zone
+			return
+		}
 		s.systemVars["TIME_ZONE"] = fmt.Sprint(v)
 		return
 	}
@@ -244,6 +248,12 @@ func (s *Session) setSwitchLocked(name string, v interface{}) {
 		mode := ""
 		if v != nil {
 			mode = strings.ToUpper(fmt.Sprint(v))
+		}
+		if mode == "DEFAULT" {
+			// The server's sql_mode (strict): systemVariableValue's.
+			s.ansiQuotes, s.noAutoValueOnZero, s.pipesAsConcat, s.nonStrict = false, false, false, false
+			delete(s.systemVars, "SQL_MODE")
+			return
 		}
 		s.ansiQuotes, s.noAutoValueOnZero, s.pipesAsConcat = false, false, false
 		strict := false
@@ -367,6 +377,11 @@ func (s *Session) SetSystemVariable(name string, value interface{}) {
 }
 
 func (s *Session) systemVariableLocked(name string) (interface{}, bool) {
+	if up := strings.ToUpper(strings.TrimPrefix(name, "@@")); strings.HasPrefix(up, "GLOBAL.") || strings.HasPrefix(up, "GLOBAL ") {
+		// @@GLOBAL.x is the server's value, not the session's: SET SESSION
+		// sql_mode = @@GLOBAL.sql_mode restores a session's default.
+		return nil, false
+	}
 	n := systemVarName(name)
 	if n == "SQL_SELECT_LIMIT" {
 		switch {
@@ -509,6 +524,11 @@ func systemVarName(name string) string {
 func (db *DB) setAssignmentValue(ctx context.Context, a *query.SetAssignment, args []interface{}) (interface{}, int, error) {
 	if id, ok := a.Value.(*query.Identifier); ok && !strings.HasPrefix(a.Name, "@") && !strings.HasPrefix(id.Name, "@") {
 		return id.Name, -1, nil
+	}
+	if _, isDefault := a.Value.(*query.DefaultExpr); isDefault && !isUserVariable(a.Name) {
+		// SET sql_mode = DEFAULT restores the server's value; evaluated,
+		// DEFAULT was NULL, which left sql_mode empty (non-strict).
+		return "DEFAULT", -1, nil
 	}
 	if n := systemVarName(strings.ReplaceAll(a.Name, " ", "")); !isUserVariable(a.Name) && n != "FOREIGN_KEY_CHECKS" && n != "AUTOCOMMIT" && n != "SQL_SAFE_UPDATES" && n != "SQL_SELECT_LIMIT" && n != "SQL_MODE" && n != "TIME_ZONE" && n != "TIMESTAMP" &&
 		n != "CHARACTER_SET_CLIENT" && n != "CHARACTER_SET_RESULTS" && n != "CTE_MAX_RECURSION_DEPTH" &&

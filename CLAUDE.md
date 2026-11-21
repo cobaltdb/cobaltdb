@@ -958,7 +958,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     need an erroring expression in a query use `CAST(CONCAT('x', e) AS
     JSON)` ("Invalid JSON text").
   - **Strict mode** — sessions are strict (STRICT_TRANS_TABLES) until
-    they set sql_mode; without STRICT_TRANS_TABLES/STRICT_ALL_TABLES/
+    they set sql_mode (SET x = DEFAULT restores the server's value:
+    `setAssignmentValue` passes "DEFAULT"; `@@GLOBAL.x` reads the
+    server's value, never the session's, `systemVariableLocked`); without STRICT_TRANS_TABLES/STRICT_ALL_TABLES/
     TRADITIONAL (`Session.strictWrites`), and for INSERT/UPDATE IGNORE,
     the engine binds lenient writes per statement (`lenientStatement` in
     `DB.execute`, `catalog.BindLenientWrites`, `catalog_sql_mode.go`):

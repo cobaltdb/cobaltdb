@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `SET sql_mode = DEFAULT` and `SET SESSION sql_mode = @@GLOBAL.sql_mode`
+  restore the server's strict sql_mode; both left the session non-strict
+  (DEFAULT evaluated to NULL and @@GLOBAL read the session's value), so
+  out-of-range and truncated values were stored silently. `@@GLOBAL.x`
+  reads the server's value. `SET time_zone = DEFAULT` is accepted.
 - JSON_PRETTY writes MySQL's text: keys in MySQL's order (was
   alphabetical), DECIMAL values with their scale (146.50 was 146.5),
   `<`, `>` and `&` unescaped (were \u003c ...); invalid JSON is error

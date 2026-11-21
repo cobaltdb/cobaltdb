@@ -976,7 +976,7 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 				if err != nil {
 					return Result{}, err
 				}
-				if systemVarName(strings.ReplaceAll(a.Name, " ", "")) == "TIME_ZONE" {
+				if systemVarName(strings.ReplaceAll(a.Name, " ", "")) == "TIME_ZONE" && v != "DEFAULT" {
 					if _, err := ParseTimeZone(fmt.Sprint(v), db.systemLocation()); err != nil || v == nil {
 						return Result{}, fmt.Errorf("Unknown or incorrect time zone: '%v'", v) //nolint:staticcheck // MySQL's message (1298)
 					}
