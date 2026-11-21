@@ -133,6 +133,7 @@ var mysqlSQLStates = map[uint16]string{
 	3108: "HY000", // ER_DEPENDENT_BY_GENERATED_COLUMN
 	3959: "HY000", // ER_DEPENDENT_BY_CHECK_CONSTRAINT
 	1305: "42000", // ER_SP_DOES_NOT_EXIST
+	1318: "42000", // ER_SP_WRONG_NO_OF_ARGS
 	3821: "HY000", // ER_CHECK_CONSTRAINT_NOT_FOUND
 	3940: "HY000", // ER_CONSTRAINT_NOT_FOUND
 	3819: "HY000", // ER_CHECK_CONSTRAINT_VIOLATED
@@ -426,6 +427,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 3959
 	case unknownProcedure.MatchString(msg):
 		return 1305
+	case spArgCount.MatchString(msg):
+		return 1318
 	case strings.HasPrefix(msg, "function ") && strings.HasSuffix(msg, " does not exist"),
 		strings.HasPrefix(msg, "unknown function: "):
 		return 1305
@@ -588,6 +591,7 @@ var (
 	unknownIndex     = regexp.MustCompile(`index '([^']*)' not found`)
 	unknownFunction  = regexp.MustCompile(`^FUNCTION (\S+) does not exist$`)
 	unknownProcedure = regexp.MustCompile(`^procedure (\S+) not found$`)
+	spArgCount       = regexp.MustCompile(`(?i)^Incorrect number of arguments for (FUNCTION|PROCEDURE) ([^;. ]+)(; .*)$`)
 	unknownSavepoint = regexp.MustCompile(`(?i)savepoint '?([^' ]+)'? does not exist`)
 	valueCountRow    = regexp.MustCompile(`(?i)value count at row (\d+)`)
 	notViewMsg       = regexp.MustCompile(`^'([^']+)' is not (VIEW|BASE TABLE)$`)
@@ -676,6 +680,10 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 	case 1146:
 		if m := unknownTable.FindStringSubmatch(msg); m != nil {
 			return "Table '" + db + "." + m[1] + "' doesn't exist"
+		}
+	case 1318:
+		if m := spArgCount.FindStringSubmatch(msg); m != nil {
+			return "Incorrect number of arguments for " + strings.ToUpper(m[1]) + " " + db + "." + m[2] + m[3]
 		}
 	case 1305:
 		if m := unknownProcedure.FindStringSubmatch(msg); m != nil {

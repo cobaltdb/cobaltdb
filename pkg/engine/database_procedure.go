@@ -141,7 +141,7 @@ func (db *DB) evaluateProcedureCallArgs(ctx context.Context, stmt *query.CallPro
 	}
 	if len(callArgs) == 0 && len(args) > 0 {
 		if len(args) != len(proc.Params) {
-			return fmt.Errorf("procedure %s expects %d arguments, got %d", proc.Name, len(proc.Params), len(args))
+			return fmt.Errorf("Incorrect number of arguments for PROCEDURE %s; expected %d, got %d", stmt.Name, len(proc.Params), len(args)) //nolint:staticcheck // MySQL's message (1318)
 		}
 		for i, param := range proc.Params {
 			paramMap[param.Name] = args[i]
@@ -149,7 +149,7 @@ func (db *DB) evaluateProcedureCallArgs(ctx context.Context, stmt *query.CallPro
 		return nil
 	}
 	if len(callArgs) != len(proc.Params) {
-		return fmt.Errorf("procedure %s expects %d arguments, got %d", proc.Name, len(proc.Params), len(callArgs))
+		return fmt.Errorf("Incorrect number of arguments for PROCEDURE %s; expected %d, got %d", stmt.Name, len(proc.Params), len(callArgs)) //nolint:staticcheck // MySQL's message (1318)
 	}
 
 	procParamByName := make(map[string]*query.ParamDef, len(proc.Params))

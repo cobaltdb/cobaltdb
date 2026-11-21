@@ -1946,7 +1946,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   conditions, `signalError`; class 01 SQLSTATEs are warnings) reads the condition that activated
   the running handler (`routineExec.handling`; CURRENT is cleared by the
   handler's first other statement) or, outside programs, the session's
-  conditions (`Diagnostic.State`). While a handler runs, the handlers
+  conditions (`Diagnostic.State`). An EXIT handler always unwinds with
+  `routineExitTo` to `runBlock` of its declaring block (IF/CASE/loop
+  bodies run their lists in that block's scope, so returning nil there
+  continued after the IF); procedure names resolve case-insensitively
+  (`Catalog.procedureKeyLocked`). While a handler runs, the handlers
   of its declaring block are inactive (`routineExec.running`) and what
   its body raises leaves that block first (`handlerRaised`): a failing
   BEGIN ... END handler body re-ran itself forever. Handlers match errors by the MySQL codes the

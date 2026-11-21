@@ -2947,7 +2947,7 @@ func (c *Catalog) CreateProcedureSQL(stmt *query.CreateProcedureStmt, sql string
 	defer c.mu.Unlock()
 	defer c.invalidateSchemaCache()
 	key := RoutineKey(stmt.Name, stmt.IsFunction)
-	if _, exists := c.procedures[key]; exists {
+	if _, exists := c.procedures[c.procedureKeyLocked(key)]; exists {
 		if stmt.IsFunction {
 			return fmt.Errorf("FUNCTION %s already exists", stmt.Name)
 		}
@@ -3026,7 +3026,7 @@ func (c *Catalog) StoredFunctionReturnType(name string) string {
 func (c *Catalog) GetProcedure(name string) (*query.CreateProcedureStmt, error) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	proc, exists := c.procedures[name]
+	proc, exists := c.procedures[c.procedureKeyLocked(name)]
 	if !exists {
 		return nil, fmt.Errorf("procedure %s not found", name)
 	}
@@ -3045,10 +3045,26 @@ func (c *Catalog) ListProcedureSQL() map[string]string {
 	return out
 }
 
+// procedureKeyLocked is the key of the routine named name, compared
+// case-insensitively as MySQL compares routine names (procedures are
+// keyed by the name they were created with); name itself when none is.
+func (c *Catalog) procedureKeyLocked(name string) string {
+	if _, ok := c.procedures[name]; ok {
+		return name
+	}
+	for k := range c.procedures {
+		if strings.EqualFold(k, name) {
+			return k
+		}
+	}
+	return name
+}
+
 func (c *Catalog) DropProcedure(name string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defer c.invalidateSchemaCache()
+	name = c.procedureKeyLocked(name)
 	if _, exists := c.procedures[name]; !exists {
 		if fn, ok := strings.CutPrefix(name, "function:"); ok {
 			return fmt.Errorf("FUNCTION %s does not exist", fn)

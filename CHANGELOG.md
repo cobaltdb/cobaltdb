@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Stored procedures: an EXIT handler now leaves the block that declared
+  it when the condition is raised inside an IF, CASE or loop body of that
+  block. The procedure used to go on with the statement after the IF, so
+  a guarded transfer (`IF bal < amt THEN SIGNAL ...`, handler `ROLLBACK`)
+  still ran its UPDATEs. Procedure names are compared case-insensitively
+  (`CALL XFER()` finds `xfer`, and CREATE refuses a second name differing
+  only in case), and a wrong argument count is MySQL's 1318 (`Incorrect
+  number of arguments for PROCEDURE db.p; expected n, got m`; stored
+  functions too) instead of 1105. A HAVING without grouping reports an
+  unknown column in 'having clause', not 'field list'.
 - Spatial: `ST_Crosses` and `ST_Overlaps` are implemented with MySQL 8.4's
   rules: NULL for dimension pairs they are not defined for (a polygon
   first, points against points for ST_Crosses, different dimensions for

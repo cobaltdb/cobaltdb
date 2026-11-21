@@ -1300,6 +1300,7 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 		return nil, nil, err
 	}
 	stmt = inlineOuterAggregates(stmt)
+	beforeHavingFilter := stmt
 	stmt = havingAsRowFilter(stmt)
 	stmt = whereConditionsIntoJoins(stmt)
 	stmt = cat.expandInvisibleStars(stmt)
@@ -1328,7 +1329,15 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 		return nil, nil, err
 	}
 	defer infoCleanup()
-	if err := cat.checkSingleTableColumnRefs(stmt); err != nil {
+	checked := stmt
+	if stmt != beforeHavingFilter && beforeHavingFilter.Having != nil && stmt.Having == nil {
+		// A HAVING moved into WHERE still reports its names as the
+		// HAVING clause's, as MySQL does.
+		cp := *stmt
+		cp.Where, cp.Having = beforeHavingFilter.Where, beforeHavingFilter.Having
+		checked = &cp
+	}
+	if err := cat.checkSingleTableColumnRefs(checked); err != nil {
 		return nil, nil, err
 	}
 

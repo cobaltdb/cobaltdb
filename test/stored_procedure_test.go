@@ -177,7 +177,7 @@ func TestStoredProcedure_CallArgumentSemantics(t *testing.T) {
 		if err == nil {
 			t.Fatalf("Expected argument count error for %s", sql)
 		}
-		if !strings.Contains(err.Error(), "expects 3 arguments") {
+		if !strings.Contains(err.Error(), "expected 3, got") {
 			t.Fatalf("Expected argument count error for %s, got %v", sql, err)
 		}
 	}

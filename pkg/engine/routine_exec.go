@@ -239,7 +239,6 @@ func (e *handlerRaised) Unwrap() error { return e.err }
 // runList runs statements in the current scope, handing errors to the
 // scope's handlers.
 func (r *routineExec) runList(body []query.Statement) error {
-	scope := r.scopes[len(r.scopes)-1]
 	for _, stmt := range body {
 		err := r.run(stmt)
 		if err == nil || isRoutineControl(err) {
@@ -272,10 +271,10 @@ func (r *routineExec) runList(body []query.Statement) error {
 			return &handlerRaised{err: herr, from: h.declaredIn}
 		}
 		if h.Exit {
-			// An EXIT handler leaves the block that declared it.
-			if h.declaredIn == scope {
-				return nil
-			}
+			// An EXIT handler leaves the block that declared it, also
+			// from inside an IF, CASE or loop body of that block (which
+			// run their lists in the block's scope: returning nil here
+			// went on with the statement after the IF).
 			return &routineExitTo{scope: h.declaredIn}
 		}
 	}

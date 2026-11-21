@@ -24,8 +24,11 @@ func TestGroupHavingUnknownColumnAndNegativeLimit(t *testing.T) {
 	for q, want := range map[string]string{
 		"SELECT 1 FROM gb GROUP BY nope":                "Unknown column 'nope' in 'group statement'",
 		"SELECT id FROM gb GROUP BY id HAVING nope > 1": "Unknown column 'nope' in 'having clause'",
-		"SELECT id FROM gb LIMIT -1":                    "parse error",
-		"SELECT id FROM gb LIMIT 1 OFFSET -1":           "parse error",
+		// HAVING without grouping filters rows, still under its name.
+		"SELECT 1 FROM gb HAVING nope > 0":               "Unknown column 'nope' in 'having clause'",
+		"SELECT id FROM gb WHERE id > 0 HAVING nope = 1": "Unknown column 'nope' in 'having clause'",
+		"SELECT id FROM gb LIMIT -1":                     "parse error",
+		"SELECT id FROM gb LIMIT 1 OFFSET -1":            "parse error",
 	} {
 		_, err := db.Query(ctx, q)
 		if err == nil || !strings.Contains(err.Error(), want) {
@@ -35,6 +38,7 @@ func TestGroupHavingUnknownColumnAndNegativeLimit(t *testing.T) {
 	for _, q := range []string{
 		"SELECT id AS x FROM gb GROUP BY x HAVING x > 1",
 		"SELECT id, COUNT(*) c FROM gb GROUP BY 1 HAVING c > 0 AND MAX(id) > 0",
+		"SELECT id AS x FROM gb HAVING x > 1",
 	} {
 		rows, err := db.Query(ctx, q)
 		if err != nil {
