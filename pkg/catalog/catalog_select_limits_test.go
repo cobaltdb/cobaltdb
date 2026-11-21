@@ -24,9 +24,15 @@ func TestSelectRejectsInvalidLimitOffset(t *testing.T) {
 		wantErr string
 	}{
 		{
+			// MySQL's grammar refuses a negative literal (1064).
 			name:    "negative scalar limit",
 			sql:     "SELECT 1 LIMIT -1",
-			wantErr: "LIMIT must be a non-negative integer",
+			wantErr: "parse error",
+		},
+		{
+			name:    "negative offset",
+			sql:     "SELECT 1 LIMIT 1 OFFSET -1",
+			wantErr: "parse error",
 		},
 		{
 			name:    "fractional table limit",
@@ -34,8 +40,8 @@ func TestSelectRejectsInvalidLimitOffset(t *testing.T) {
 			wantErr: "LIMIT must be a non-negative integer",
 		},
 		{
-			name:    "negative cte offset",
-			sql:     "WITH one AS (SELECT 1 AS n) SELECT * FROM one OFFSET -1",
+			name:    "fractional cte offset",
+			sql:     "WITH one AS (SELECT 1 AS n) SELECT * FROM one LIMIT 1 OFFSET 0.5",
 			wantErr: "OFFSET must be a non-negative integer",
 		},
 		{

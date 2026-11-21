@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- An unknown column in GROUP BY or HAVING of a single-table SELECT is
+  MySQL's 1054 naming the clause ('group statement', 'having clause'),
+  also when the table is empty (it was not reported then).
+- `LIMIT -1` and `OFFSET -1` are syntax errors (1064), as in MySQL; they
+  failed at run time with error 1105.
 - ON DUPLICATE KEY UPDATE finds a conflict on a UNIQUE key over a
   generated column (it failed with 1062); `VALUES(c)` of a column the INSERT
   leaves out is the column's default; a row alias reference to such a

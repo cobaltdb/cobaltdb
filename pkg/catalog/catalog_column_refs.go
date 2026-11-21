@@ -68,5 +68,22 @@ func (c *Catalog) checkSingleTableColumnRefs(stmt *query.SelectStmt) error {
 			}
 		}
 	}
-	return nil
+	// GROUP BY and HAVING name their clause, as MySQL's 1054 does (an
+	// unknown name there went unreported without rows to read).
+	clause := func(e query.Expression, where string) error {
+		if e == nil || hasSubqueriesInExpr(e) {
+			return nil
+		}
+		if err := check(e); err != nil {
+			name := strings.TrimPrefix(err.Error(), "column not found: ")
+			return fmt.Errorf("Unknown column '%s' in '%s'", name, where) //nolint:staticcheck // MySQL's message (1054)
+		}
+		return nil
+	}
+	for _, g := range stmt.GroupBy {
+		if err := clause(g, "group statement"); err != nil {
+			return err
+		}
+	}
+	return clause(stmt.Having, "having clause")
 }

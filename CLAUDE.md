@@ -916,9 +916,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`Session.fixedTimestamp`, `catalog.BindClockAt`; DEFAULT or 0 releases
   it); SYSDATE() keeps reading the real clock, as in MySQL. TIMESTAMP columns are stored and returned as written.
 - **Unknown columns** — `checkSingleTableColumnRefs` (start of
-  `selectLockedInternal`) rejects unknown bare names in the WHERE and
-  select list of a single-table SELECT over a base table or a registered
-  result set before reading; elsewhere names resolve per row (so an
+  `selectLockedInternal`) rejects unknown bare names in the WHERE, select
+  list, GROUP BY and HAVING (the last two with MySQL's clause names) of a
+  single-table SELECT over a base table or a registered result set before
+  reading; elsewhere names resolve per row (so an
   unknown name with no row read is not reported).
 - **Truth values** — a JSON operand of IF/CASE WHEN is read as a number
   (`jsonIntCondition` in `evalConditionOperand`: true 1, false/null/
@@ -1974,7 +1975,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`ctasColumnDefault`).
 - **Huge LIMIT/OFFSET literals** — an integer literal past 2^62
   (`LIMIT 18446744073709551615`) is capped by the parser
-  (`capRowCountLiteral`), so sums of LIMIT and OFFSET stay in range.
+  (`capRowCountLiteral`), so sums of LIMIT and OFFSET stay in range; a
+  negative literal is a parse error (`Parser.rowCount`, MySQL's 1064).
 - **UPDATE/DELETE ORDER BY and LIMIT** — `resolveDMLOrderLimit` turns
   LIMIT into a WHERE naming the picked rows (primary key values, or for a
   keyless table `LimitedRowsPredicate`, a counting `query.PredicateFunc`

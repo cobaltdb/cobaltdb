@@ -3139,11 +3139,11 @@ func (p *Parser) parseDMLOrderLimit() ([]*OrderByExpr, Expression, error) {
 	}
 	var limit Expression
 	if p.match(TokenLimit) {
-		expr, err := p.parseExpression()
+		expr, err := p.rowCount()
 		if err != nil {
 			return nil, nil, err
 		}
-		limit = capRowCountLiteral(expr)
+		limit = expr
 	}
 	return orderBy, limit, nil
 }
@@ -3157,6 +3157,32 @@ const maxRowCount = 1 << 62
 // "all rows from the offset", and Laravel and Doctrine send it for an
 // offset without a limit; it failed with "LIMIT must be a non-negative
 // integer".
+// negativeRowCount reports a LIMIT/OFFSET written as a negative number,
+// which MySQL's grammar refuses (1064): LIMIT -1 was accepted and failed
+// at run time with another error.
+func negativeRowCount(e Expression) bool {
+	switch x := e.(type) {
+	case *NumberLiteral:
+		return x.Value < 0 || strings.HasPrefix(x.Raw, "-")
+	case *UnaryExpr:
+		_, num := x.Expr.(*NumberLiteral)
+		return num && x.Operator == TokenMinus
+	}
+	return false
+}
+
+// rowCount parses a LIMIT or OFFSET value.
+func (p *Parser) rowCount() (Expression, error) {
+	e, err := p.parseExpression()
+	if err != nil {
+		return nil, err
+	}
+	if negativeRowCount(e) {
+		return nil, fmt.Errorf("syntax error: LIMIT and OFFSET take a non-negative number")
+	}
+	return capRowCountLiteral(e), nil
+}
+
 func capRowCountLiteral(e Expression) Expression {
 	n, ok := e.(*NumberLiteral)
 	if !ok || n.Raw == "" || strings.ContainsAny(n.Raw, ".eExX-") || n.Value < maxRowCount {
@@ -3183,29 +3209,29 @@ func (p *Parser) parseOrderLimitOffset(stmt *SelectStmt) error {
 	// LIMIT
 	if p.match(TokenLimit) {
 		if !p.match(TokenAll) {
-			limit, err := p.parseExpression()
+			limit, err := p.rowCount()
 			if err != nil {
 				return err
 			}
-			stmt.Limit = capRowCountLiteral(limit)
+			stmt.Limit = limit
 			// MySQL LIMIT offset, count.
 			if p.match(TokenComma) {
-				count, err := p.parseExpression()
+				count, err := p.rowCount()
 				if err != nil {
 					return err
 				}
-				stmt.Offset, stmt.Limit = capRowCountLiteral(limit), capRowCountLiteral(count)
+				stmt.Offset, stmt.Limit = limit, count
 			}
 		}
 	}
 
 	// OFFSET
 	if p.match(TokenOffset) {
-		offset, err := p.parseExpression()
+		offset, err := p.rowCount()
 		if err != nil {
 			return err
 		}
-		stmt.Offset = capRowCountLiteral(offset)
+		stmt.Offset = offset
 	}
 	return nil
 }

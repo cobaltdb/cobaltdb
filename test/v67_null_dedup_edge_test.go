@@ -218,9 +218,10 @@ func TestV67NullDedupEdge(t *testing.T) {
 	checkRowCount("LO7 LIMIT 0 OFFSET 2",
 		"SELECT * FROM v67_lo LIMIT 0 OFFSET 2", 0)
 
-	// LO8: Negative LIMIT is rejected instead of silently behaving as no limit.
+	// LO8: Negative LIMIT is rejected instead of silently behaving as no
+	// limit; MySQL's grammar refuses it (1064).
 	checkQueryError("LO8 negative LIMIT",
-		"SELECT * FROM v67_lo LIMIT -1", "LIMIT must be a non-negative integer")
+		"SELECT * FROM v67_lo LIMIT -1", "parse error")
 
 	// LO9: LIMIT with expression
 	checkRowCount("LO9 LIMIT expression",
