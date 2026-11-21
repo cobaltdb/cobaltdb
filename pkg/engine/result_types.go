@@ -1158,7 +1158,7 @@ func (db *DB) derivedResultSource(sel *query.SelectStmt, ctes map[string]resultS
 		case *query.StarExpr:
 			// SELECT * of one base table (a view's usual body) names the
 			// table's visible columns.
-			cols, ok := db.starOfOneTable(sel, e)
+			cols, ok := db.starOfOneTable(sel, e, ctes)
 			if !ok || len(sel.Columns) != 1 {
 				return resultSource{}, false
 			}
@@ -1750,15 +1750,24 @@ func withViewDepth(ctes map[string]resultSource) map[string]resultSource {
 
 // starOfOneTable is the visible column names of SELECT * over a single
 // base table.
-func (db *DB) starOfOneTable(sel *query.SelectStmt, star *query.StarExpr) ([]string, bool) {
+func (db *DB) starOfOneTable(sel *query.SelectStmt, star *query.StarExpr, ctes map[string]resultSource) ([]string, bool) {
 	if len(sel.Joins) > 0 || sel.From == nil || sel.From.Name == "" || sel.From.Subquery != nil || sel.From.SubqueryStmt != nil || sel.From.JoinGroup != nil || sel.From.JSONTable != nil {
 		return nil, false
 	}
 	if star.Table != "" && !strings.EqualFold(star.Table, sel.From.Name) && !strings.EqualFold(star.Table, sel.From.Alias) {
 		return nil, false
 	}
+	if cte, ok := ctes[strings.ToLower(sel.From.Name)]; ok {
+		return cte.cols, true // SELECT * of an earlier CTE
+	}
 	names, _, invisible, ok := db.catalog.DeclaredColumnTypes(sel.From.Name)
 	if !ok {
+		// SELECT * of a view: its body's columns (typed like the view).
+		if body, err := db.catalog.GetView(sel.From.Name); err == nil && body != nil && viewTypingDepth(ctes) < maxViewTypingDepth {
+			if src, ok := db.derivedResultSource(body, withViewDepth(ctes)); ok {
+				return src.cols, true
+			}
+		}
 		return nil, false
 	}
 	var out []string
