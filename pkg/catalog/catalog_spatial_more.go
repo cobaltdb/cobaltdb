@@ -467,6 +467,9 @@ func stMBROverlaps(args []interface{}) (interface{}, error) {
 	if a == nil || b == nil || err != nil {
 		return nil, err
 	}
+	if a.isEmpty() || b.isEmpty() {
+		return nil, nil
+	}
 	ba, bb := a.bounds(), b.bounds()
 	aInB, bInA := true, true
 	for axis := 0; axis < 2; axis++ {

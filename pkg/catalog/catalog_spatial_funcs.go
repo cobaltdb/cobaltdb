@@ -118,7 +118,6 @@ func init() {
 		"ST_INTERSECTS": intersectsGeometry,
 		"ST_DISJOINT":   func(a, b *geometry) bool { return !intersectsGeometry(a, b) },
 		"ST_EQUALS":     func(a, b *geometry) bool { return coversGeometry(a, b) && coversGeometry(b, a) },
-		"ST_TOUCHES":    touchesGeometry,
 		"MBRCONTAINS":   mbrRelation(containsGeometry),
 		"MBRWITHIN":     mbrRelation(func(a, b *geometry) bool { return containsGeometry(b, a) }),
 		"MBRINTERSECTS": mbrRelation(intersectsGeometry),
@@ -129,6 +128,17 @@ func init() {
 		"MBRTOUCHES":    mbrRelation(touchesGeometry),
 	} {
 		h[name] = geomRelation(name, rel)
+	}
+	// ST_Touches is NULL for two point sets (they have no boundary).
+	h["ST_TOUCHES"] = func(args []interface{}) (interface{}, error) {
+		a, b, err := geomPair("ST_TOUCHES", args)
+		if a == nil || err != nil {
+			return nil, err
+		}
+		if geometryDimension(a) == 0 && geometryDimension(b) == 0 {
+			return nil, nil
+		}
+		return geomRelation("ST_TOUCHES", touchesGeometry)(args)
 	}
 	h["ST_GEOHASH"] = stGeoHash
 	h["ST_LATFROMGEOHASH"] = geoHashCoordinate("ST_LATFROMGEOHASH", 1)
@@ -228,7 +238,12 @@ func geomRelation(fn string, rel func(a, b *geometry) bool) functionHandler {
 			return nil, err
 		}
 		if a.isEmpty() || b.isEmpty() {
-			return int64(0), nil
+			// MySQL: NULL with an empty argument, but two empty
+			// geometries are equal.
+			if fn == "ST_EQUALS" || fn == "MBREQUALS" {
+				return boolInt(a.isEmpty() && b.isEmpty()), nil
+			}
+			return nil, nil
 		}
 		return boolInt(rel(a, b)), nil
 	}
@@ -978,7 +993,7 @@ func (f *flatGeometry) samplePoints() [][2]float64 {
 
 // coversGeometry reports that no point of b lies outside a (sampled at
 // b's points, vertices and segment midpoints; b's segments may not cross
-// a's boundary).
+// a's boundary, and a's boundary may not run through b's interior).
 func coversGeometry(a, b *geometry) bool {
 	fa, fb := a.flatten(), b.flatten()
 	for _, p := range fb.samplePoints() {
@@ -992,6 +1007,15 @@ func coversGeometry(a, b *geometry) bool {
 				if segmentsCross(s[0], s[1], t[0], t[1]) {
 					return false
 				}
+			}
+		}
+	}
+	// a's boundary passing through b's interior (a hole of a inside b)
+	// leaves part of b outside a.
+	if len(fa.polygons) > 0 && len(fb.polygons) > 0 {
+		for _, p := range fa.samplePoints() {
+			if location(p, fb) == locInside {
+				return false
 			}
 		}
 	}
@@ -1023,6 +1047,28 @@ func containsGeometry(a, b *geometry) bool {
 func touchesGeometry(a, b *geometry) bool {
 	if !intersectsGeometry(a, b) {
 		return false
+	}
+	// Points have no boundary: they touch when none is in the other's
+	// interior and one is on its boundary (a line's odd endpoints).
+	if da, db := geometryDimension(a), geometryDimension(b); da == 0 || db == 0 {
+		if da == 0 && db == 0 {
+			return false
+		}
+		pts, other, dim := a, b, db
+		if db == 0 {
+			pts, other, dim = b, a, da
+		}
+		fo := other.flatten()
+		onBoundary := false
+		for _, p := range pts.flatten().points {
+			switch pointLocationOGC(p, other, fo, dim) {
+			case locInside:
+				return false
+			case locBoundary:
+				onBoundary = true
+			}
+		}
+		return onBoundary
 	}
 	fa, fb := a.flatten(), b.flatten()
 	interior := func(f, other *flatGeometry) bool {

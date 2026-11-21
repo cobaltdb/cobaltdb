@@ -1829,6 +1829,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   its errors travel through the value-only reduce functions as an
   `aggregateFailure`, which callers that can fail turn back into the
   error with `aggregateFailureErr`; windows give NULL and a warning);
+  ST_Crosses/ST_Overlaps are `catalog_spatial_crosses.go` (dimension
+  rules, `lineBoundary` for a line's odd endpoints, line pieces against
+  an area split at its edges, `linePiecesAgainstArea`); relations with an
+  empty argument are NULL (`geomRelation`), and points touch by their
+  OGC location (`pointLocationOGC`);
   line/polygon buffers and set operations are not implemented. Result
   types: `spatialFunctionTypes`
   (`pkg/engine/result_types.go`).

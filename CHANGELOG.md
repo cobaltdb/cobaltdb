@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Spatial: `ST_Crosses` and `ST_Overlaps` are implemented with MySQL 8.4's
+  rules: NULL for dimension pairs they are not defined for (a polygon
+  first, points against points for ST_Crosses, different dimensions for
+  ST_Overlaps), a line's odd endpoints are its boundary, and holes are
+  exterior. Spatial relations with an empty geometry now return NULL as in
+  MySQL instead of 0, except `ST_Equals`/`MBREquals`, for which two empty
+  geometries are equal. `ST_Touches` of a point on a boundary is 1 (a point
+  on a polygon's edge was 0) and NULL for two point sets.
+  `ST_Contains`/`ST_Within` no longer report a polygon as containing one
+  that covers its hole.
 - Spatial: the `ST_Collect` aggregate (also with DISTINCT, GROUP BY, joins
   and OVER) returns MySQL's collection of the non-NULL geometries in row
   order: a MULTIPOINT/MULTILINESTRING/MULTIPOLYGON when all are of one
