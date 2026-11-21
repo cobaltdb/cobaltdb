@@ -104,6 +104,9 @@ func (db *DB) executeCreateTable(ctx context.Context, stmt *query.CreateTableStm
 		}
 		if fullText {
 			if err := db.createKeyedFullTextIndex(stmt.Table, keyNames[ref], cols, parser, comment); err != nil {
+				if errors.Is(err, catalog.ErrFullTextPartitioned) {
+					return Result{}, cleanupOnError(err) // MySQL's 1214 text
+				}
 				return Result{}, cleanupOnError(fmt.Errorf("creating full-text index %s: %w", keyNames[ref], err))
 			}
 			continue

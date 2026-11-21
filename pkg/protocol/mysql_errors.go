@@ -292,6 +292,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 3881 // ER_UNIT_NOT_FOUND
 	case has("value is a geometry of unexpected type"):
 		return 3516 // ER_UNEXPECTED_GEOMETRY_TYPE
+	case has("the used table type doesn't support fulltext indexes"):
+		return 1214 // ER_TABLE_CANT_HANDLE_FT
 	case has("has not been implemented for geographic spatial reference systems"):
 		return 3618 // ER_NOT_IMPLEMENTED_FOR_GEOGRAPHIC_SRS
 	case has("invalid radius provided to function"):

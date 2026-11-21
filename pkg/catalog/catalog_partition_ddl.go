@@ -414,6 +414,13 @@ func (c *Catalog) RepartitionTable(tableName string, def *query.PartitionDef) er
 	if def == nil && table.Partition == nil {
 		return fmt.Errorf("Partition management on a not partitioned table is not possible") //nolint:staticcheck // MySQL's message (1505)
 	}
+	if def != nil {
+		for _, fts := range c.ftsIndexes {
+			if fts.TableName == table.Name {
+				return ErrFullTextPartitioned
+			}
+		}
+	}
 	if c.pendingWritesToTableLocked(table.Name) {
 		return fmt.Errorf("cannot change the partitions of %s while a transaction has uncommitted writes to it", table.Name)
 	}

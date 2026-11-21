@@ -2485,7 +2485,9 @@ The following features are fully implemented and integrated in the engine:
 wired into the execution path (see Deadlock Detection above).
 Alert system is implemented in `pkg/metrics/alerting.go` (AlertManager with rules, handlers, severity levels).
 
-**Full-text search (FTS):** a FULLTEXT key `WITH PARSER ngram`
+**Full-text search (FTS):** partitioned tables take no FULLTEXT index
+(`catalog.ErrFullTextPartitioned`, MySQL's 1214, also when partitioning a
+table that has one). A FULLTEXT key `WITH PARSER ngram`
 (`FTSIndexDef.Parser`, `Catalog.SetFullTextOptions`, with the key's
 COMMENT) tokenizes into two-character n-grams (`ftsParser`): the parser
 travels with the statement's statistics (`ftsStats.parser`), so MATCH

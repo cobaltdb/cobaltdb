@@ -1,10 +1,16 @@
 package catalog
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
 )
+
+// ErrFullTextPartitioned is MySQL's 1214: InnoDB has no FULLTEXT index on a
+// partitioned table, so a schema with one could not be loaded into MySQL
+// from a dump.
+var ErrFullTextPartitioned = errors.New("The used table type doesn't support FULLTEXT indexes") //nolint:staticcheck // MySQL's message (1214)
 
 func (c *Catalog) CreateFTSIndex(name, tableName string, columns []string) error {
 	return c.CreateFTSIndexAs(name, "", tableName, columns)
@@ -24,6 +30,9 @@ func (c *Catalog) CreateFTSIndexAs(name, keyName, tableName string, columns []st
 	table, err := c.getTableLocked(tableName)
 	if err != nil {
 		return err
+	}
+	if table.Partition != nil {
+		return ErrFullTextPartitioned
 	}
 
 	// Verify columns exist

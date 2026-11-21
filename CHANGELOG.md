@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A FULLTEXT index on a partitioned table is refused with MySQL's 1214
+  (CREATE TABLE with both, ADD FULLTEXT / CREATE FULLTEXT INDEX on a
+  partitioned table, PARTITION BY of a table with one). It was accepted,
+  and a mysqldump of such a schema could not be loaded into MySQL.
 - SHOW CREATE USER answers from the server's accounts in MySQL's
   statement shape, without the password hash (it was a parse error);
   another account needs an administrator (1044), an unknown one is 1396.
