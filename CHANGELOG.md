@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Arithmetic over IF/CASE is DECIMAL-typed with the widest branch's
+  scale, as in MySQL: `IF(vip, price, 0) * qty` is sent as 21.00 and
+  0.00 and `IF(vip, price, 0) / 2` with six decimals (they were sent as
+  doubles: 21, 0, 5.25).
 - A NOT NULL ENUM column declared without DEFAULT defaults to its first
   member, as in MySQL: an INSERT leaving it out no longer fails with 1364
   in strict mode (nor warns in non-strict mode), `SET col = DEFAULT`

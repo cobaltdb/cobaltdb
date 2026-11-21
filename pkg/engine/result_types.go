@@ -738,8 +738,11 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 			query.TokenGte, query.TokenNullSafeEq, query.TokenAnd, query.TokenOr:
 			return 0, scaleInteger
 		}
-		ls, lk := scaleOf(e.Left, lookup, depth+1)
-		rs, rk := scaleOf(e.Right, lookup, depth+1)
+		// An IF/CASE operand counts with its widest branch's scale, as
+		// MySQL types it: IF(vip, price, 0) * qty is a DECIMAL with
+		// price's scale (21.00, 0.00), not each row's branch.
+		ls, lk := aggregateArgScale(e.Left, lookup, depth+1)
+		rs, rk := aggregateArgScale(e.Right, lookup, depth+1)
 		if lk == scaleUnknown || rk == scaleUnknown {
 			return 0, scaleUnknown
 		}
