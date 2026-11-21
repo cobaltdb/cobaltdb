@@ -2046,7 +2046,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `PredicateFunc` values read the stored row. `SET c = DEFAULT`,
   `DEFAULT(col)` and ODKU `c = DEFAULT` are replaced by the column's
   default expression before execution (`resolveDefaultValues`,
-  `pkg/engine/default_values.go`; 1364 for NOT NULL without one).
+  `pkg/engine/default_values.go`; 1364 for NOT NULL without one; a NOT
+  NULL ENUM's is its first member, `catalog.EnumImplicitDefault`), and
+  DEFAULT(col) in a single-table SELECT by `resolveSelectDefaults` (from
+  `executeSelect`; 3773 for an expression default).
   Expression defaults naming columns are evaluated over the row after the
   INSERT's explicit values (`defaultReadsColumns`) and per row in the ADD
   COLUMN backfill; CTAS copies plain columns' defaults

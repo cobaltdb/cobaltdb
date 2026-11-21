@@ -1401,6 +1401,9 @@ func rlsBypassRequested(ctx context.Context) bool {
 }
 
 func (db *DB) executeSelect(ctx context.Context, stmt *query.SelectStmt, args []interface{}) (rows *Rows, err error) {
+	if stmt, err = db.resolveSelectDefaults(stmt); err != nil { // DEFAULT(col)
+		return nil, err
+	}
 	err = db.consistentRead(ctx, stmt, func(ctx context.Context) error {
 		var e error
 		rows, e = db.executeSelectOnce(ctx, stmt, args)

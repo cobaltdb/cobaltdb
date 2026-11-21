@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `DEFAULT(col)` works in single-table SELECTs (select list, WHERE,
+  HAVING, ORDER BY) as in MySQL: the column's literal default (NULL
+  without one; DECIMAL defaults keep their scale), 1364 for a NOT NULL
+  column without one, 3773 for an expression default, 1054 for an unknown
+  column. It failed as an unknown function.
 - Window ORDER BY sorts evaluate each row's sort key once and sort row
   indexes (stable by position) instead of re-evaluating the keys in every
   comparison and swapping entries reflectively: `ROW_NUMBER() OVER (ORDER

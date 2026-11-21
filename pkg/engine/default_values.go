@@ -1,7 +1,10 @@
 package engine
 
 import (
+	"fmt"
 	"reflect"
+	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/cobaltdb/cobaltdb/pkg/catalog"
@@ -164,4 +167,119 @@ func (db *DB) columnDefaultValue(table, column string) (query.Expression, error)
 		return columnDefaultExpr(c.Default), nil
 	}
 	return &query.NullLiteral{}, nil
+}
+
+// resolveSelectDefaults replaces DEFAULT(col) in a single-table SELECT
+// (select list, WHERE, HAVING, ORDER BY) by col's default, as MySQL
+// evaluates it: the literal default, NULL for a nullable column without
+// one, 1364 for a NOT NULL one, 3773 for an expression default, 1054 for
+// an unknown column. It failed as an unknown function DEFAULT.
+func (db *DB) resolveSelectDefaults(s *query.SelectStmt) (*query.SelectStmt, error) {
+	if s == nil || s.From == nil || s.From.Name == "" || s.From.Subquery != nil || s.From.SubqueryStmt != nil || len(s.Joins) > 0 {
+		return s, nil
+	}
+	exprs := func(st *query.SelectStmt) []*query.Expression {
+		var out []*query.Expression
+		for i := range st.Columns {
+			out = append(out, &st.Columns[i])
+		}
+		out = append(out, &st.Where, &st.Having)
+		for _, ob := range st.OrderBy {
+			if ob != nil {
+				out = append(out, &ob.Expr)
+			}
+		}
+		return out
+	}
+	found := false
+	for _, e := range exprs(s) {
+		if *e == nil {
+			continue
+		}
+		holder := struct{ E query.Expression }{*e}
+		walkUpsertColumns(reflect.ValueOf(&holder).Elem().Field(0), func(v reflect.Value) bool {
+			if fc, ok := v.Interface().(*query.FunctionCall); ok && strings.EqualFold(fc.Name, "DEFAULT") && len(fc.Args) == 1 {
+				found = true
+				return true
+			}
+			return false
+		})
+	}
+	if !found {
+		return s, nil
+	}
+	t, err := db.catalog.GetTable(s.From.Name)
+	if err != nil {
+		return s, nil
+	}
+	cp := query.CloneStatement(s).(*query.SelectStmt)
+	var firstErr error
+	for _, e := range exprs(cp) {
+		if *e == nil {
+			continue
+		}
+		holder := struct{ E query.Expression }{*e}
+		walkUpsertColumns(reflect.ValueOf(&holder).Elem().Field(0), func(v reflect.Value) bool {
+			fc, ok := v.Interface().(*query.FunctionCall)
+			if !ok || !strings.EqualFold(fc.Name, "DEFAULT") || len(fc.Args) != 1 {
+				return false
+			}
+			_, name := columnRefParts(fc.Args[0])
+			var col *catalog.ColumnDef
+			for i := range t.Columns {
+				if strings.EqualFold(t.Columns[i].Name, name) {
+					col = &t.Columns[i]
+					break
+				}
+			}
+			var def query.Expression
+			switch {
+			case col == nil:
+				err = fmt.Errorf("Unknown column '%s' in 'field list'", name) //nolint:staticcheck // MySQL's message (1054)
+			case col.DefaultIsExpr:
+				err = fmt.Errorf("DEFAULT function cannot be used with default value expressions") //nolint:staticcheck // MySQL's message (3773)
+			default:
+				def, err = db.columnDefaultValue(t.Name, col.Name)
+				if err == nil {
+					def = typedDefault(def, col.SQLType)
+				}
+			}
+			if err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				return true
+			}
+			if v.CanSet() {
+				v.Set(reflect.ValueOf(&def).Elem())
+			}
+			return true
+		})
+		*e = holder.E
+	}
+	if firstErr != nil {
+		return nil, firstErr
+	}
+	return cp, nil
+}
+
+// decimalTypeRe reads DECIMAL(p,s) / NUMERIC(p,s).
+var decimalTypeRe = regexp.MustCompile(`(?i)^\s*(?:DECIMAL|NUMERIC|DEC|FIXED)\s*\(\s*(\d+)\s*(?:,\s*(\d+)\s*)?\)`)
+
+// typedDefault keeps a DECIMAL column's type on its DEFAULT(col) value,
+// so it is sent with the column's scale (1.50, not 1.5).
+func typedDefault(def query.Expression, sqlType string) query.Expression {
+	if _, isNull := def.(*query.NullLiteral); isNull {
+		return def
+	}
+	m := decimalTypeRe.FindStringSubmatch(sqlType)
+	if m == nil {
+		return def
+	}
+	p, _ := strconv.Atoi(m[1])
+	sc := 0
+	if m[2] != "" {
+		sc, _ = strconv.Atoi(m[2])
+	}
+	return &query.CastExpr{Expr: def, TypeName: "DECIMAL", Length: p, Scale: sc}
 }
