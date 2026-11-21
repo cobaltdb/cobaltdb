@@ -1349,8 +1349,10 @@ func (ctx *EvalContext) EvalRowInSubquery(row []interface{}, q *query.SelectStmt
 		return not, nil
 	}
 	rows := res.rows
-	if cached && len(rows) >= minInValueSetRows && len(row) > 0 && row[0] != nil {
-		rows = res.rowIndex().candidates(row[0])
+	if cached && len(rows) >= minInValueSetRows && len(row) > 0 {
+		if idx := res.rowIndex(); idx.col < len(row) && row[idx.col] != nil {
+			rows = idx.candidates(row[idx.col])
+		}
 	}
 	unknown := false
 	for _, r := range rows {

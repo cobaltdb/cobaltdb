@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `(a, b) IN (SELECT x, y ...)` indexes the subquery's rows by the column
+  with the most distinct values; keyed by the first column, each row was
+  compared with every row sharing its first value (1 s at 20,000 rows, now
+  60 ms).
 - Joins on several columns (`l.shop = o.shop AND l.ord = o.no`) read the
   joined rows through a composite index's prefix per left row and hash on
   the most selective equality. They read every row matching the first

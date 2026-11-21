@@ -345,25 +345,37 @@ func (c *Catalog) inSubqueryIndexKeys(tableName, colName string, q *query.Select
 	return c.indexLookupValues(tableName, colName, vals)
 }
 
-// rowInIndex finds the rows of a cached result whose first column can equal
+// rowInIndex finds the rows of a cached result whose key column can equal
 // a value (inValueKeys); rows with NULL there match any value.
 type rowInIndex struct {
+	col      int // the column the rows are keyed by
 	byKey    map[string][][]interface{}
-	nullHead [][]interface{}
+	nullHead [][]interface{} // rows whose key column is NULL
 }
 
+// rowIndex keys the rows by the column with the most distinct values:
+// keyed by the first, (o.shop, o.no) IN (SELECT shop, ord ...) compared
+// each row with every row of its shop (1 s at 20,000 rows).
 func (r *subqueryResult) rowIndex() *rowInIndex {
 	r.rowIdxOnce.Do(func() {
-		idx := &rowInIndex{byKey: make(map[string][][]interface{}, len(r.rows))}
+		col, best := 0, -1
+		if len(r.rows) > 0 {
+			for c := range r.rows[0] {
+				if n := distinctColumnValues(r.rows, c); n > best {
+					col, best = c, n
+				}
+			}
+		}
+		idx := &rowInIndex{col: col, byKey: make(map[string][][]interface{}, len(r.rows))}
 		for _, row := range r.rows {
-			if len(row) == 0 {
+			if len(row) <= col {
 				continue
 			}
-			if row[0] == nil {
+			if row[col] == nil {
 				idx.nullHead = append(idx.nullHead, row)
 				continue
 			}
-			for _, k := range inValueKeys(row[0]) {
+			for _, k := range inValueKeys(row[col]) {
 				idx.byKey[k] = append(idx.byKey[k], row)
 			}
 		}
@@ -372,8 +384,8 @@ func (r *subqueryResult) rowIndex() *rowInIndex {
 	return r.rowIdx
 }
 
-// candidates returns the rows that may equal a row starting with v (a row
-// can be listed more than once).
+// candidates returns the rows that may equal a row whose key column is v
+// (a row can be listed more than once).
 func (idx *rowInIndex) candidates(v interface{}) [][]interface{} {
 	out := idx.nullHead
 	for _, k := range inValueKeys(v) {
