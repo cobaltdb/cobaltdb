@@ -8,6 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Integer + - * with an UNSIGNED operand (an UNSIGNED column, CAST AS
+  UNSIGNED) is BIGINT UNSIGNED, as in MySQL: a negative result is error
+  1690, so `UPDATE t SET stock = stock - 1` on an UNSIGNED column at 0 fails
+  instead of storing -1. DIV and % of values past BIGINT are exact
+  (18446744073709551615 DIV 2 failed as out of range, % 10 gave 6).
+- ST_Area of anything but a POLYGON/MULTIPOLYGON fails with MySQL's 3516
+  (it returned 0), and ST_Length of a point or polygon is NULL (it failed
+  with 3037).
+- ALTER TABLE ... REORGANIZE PARTITION refuses RANGE bounds that do not
+  increase strictly (1493); they were accepted and left overlapping
+  partitions. A value no RANGE/LIST COLUMNS partition takes reports MySQL's
+  "Table has no partition for value from column_list".
 - An unknown column in GROUP BY or HAVING of a single-table SELECT is
   MySQL's 1054 naming the clause ('group statement', 'having clause'),
   also when the table is empty (it was not reported then).

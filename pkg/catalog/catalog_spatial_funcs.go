@@ -100,6 +100,10 @@ func init() {
 	})
 	h["ST_MAKEENVELOPE"] = stMakeEnvelope
 	h["ST_AREA"] = geomUnary("ST_AREA", func(g *geometry) (interface{}, error) {
+		if g.kind != geomPolygon && g.kind != geomMultiPolygon {
+			// MySQL's 3516: the area of a point or a line is no 0.
+			return nil, fmt.Errorf("POLYGON/MULTIPOLYGON value is a geometry of unexpected type %s in st_area.", geometryTypeName(g.kind)) //nolint:staticcheck // MySQL's message (3516)
+		}
 		if geographicSRID(g.srid) {
 			return nil, errSpatialNotSupported
 		}
@@ -635,7 +639,7 @@ func stLength(args []interface{}) (interface{}, error) {
 		return nil, err
 	}
 	if g.kind != geomLineString && g.kind != geomMultiLineString {
-		return nil, errInvalidGIS(fn)
+		return nil, nil // MySQL: the length of a point or polygon is NULL
 	}
 	unit, err := lengthUnit(fn, g, args, 1)
 	if err != nil {

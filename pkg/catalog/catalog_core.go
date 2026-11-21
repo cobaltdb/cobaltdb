@@ -3092,6 +3092,15 @@ func partitionValueKey(v interface{}) string {
 // MOD(v, n) (NULL is 0); KEY hashes the value. A value no partition takes
 // is MySQL's 1526.
 func (t *TableDef) partitionForValue(v interface{}) (string, error) {
+	name, err := t.routePartitionValue(v)
+	if err != nil && t.Partition.ColumnsForm {
+		// RANGE/LIST COLUMNS name no value (MySQL's 1526 text).
+		return "", fmt.Errorf("Table has no partition for value from column_list") //nolint:staticcheck // MySQL's message (1526)
+	}
+	return name, err
+}
+
+func (t *TableDef) routePartitionValue(v interface{}) (string, error) {
 	parts := t.Partition.Partitions
 	if len(parts) == 0 {
 		return "", errNoPartition(v)

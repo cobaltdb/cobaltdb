@@ -270,6 +270,27 @@ func (c *Catalog) ReorganizePartitions(tableName string, names []string, def *qu
 		added = append(added, pd)
 	}
 	newParts := append(append(append([]PartitionDef(nil), info.Partitions[:first]...), added...), info.Partitions[first+len(names):]...)
+	if info.Type == query.PartitionTypeRange {
+		// The bounds must still increase strictly (MySQL's 1493): a new
+		// partition below or at its predecessor's bound was accepted.
+		prev, havePrev := int64(0), false
+		for i, p := range newParts {
+			if p.IsMax {
+				if i != len(newParts)-1 {
+					return fmt.Errorf("MAXVALUE can only be used in last partition definition") //nolint:staticcheck // MySQL's message (1481)
+				}
+				continue
+			}
+			if p.Bound != "" {
+				havePrev = false // RANGE COLUMNS bounds are compared elsewhere
+				continue
+			}
+			if havePrev && p.MaxValue <= prev {
+				return fmt.Errorf("VALUES LESS THAN value must be strictly increasing for each partition") //nolint:staticcheck // MySQL's message (1493)
+			}
+			prev, havePrev = p.MaxValue, true
+		}
+	}
 	// Route the old partitions' rows into the new ones before changing
 	// anything.
 	probe := &TableDef{Name: table.Name, Columns: table.Columns, PrimaryKey: table.PrimaryKey,

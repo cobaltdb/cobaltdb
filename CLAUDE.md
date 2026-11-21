@@ -1367,7 +1367,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   them are rewritten to `col + 0` by `enumAggregatesAsNumbers`); DOUBLE
   operands overflow into floats. A uint64 past BIGINT (CAST(-1 AS
   UNSIGNED), literals 2^63..2^64-1) is computed and compared exactly
-  (`unsignedArithmetic`, `compareUnsigned`); BIGINT UNSIGNED columns
+  (`unsignedArithmetic`, `compareUnsigned`; DIV and % too,
+  `exactIntegerDiv`); integer + - * with an UNSIGNED-typed operand that
+  goes negative is 1690 (`query.UnsignedColumnEvaluator`,
+  `unsignedResultError`); BIGINT UNSIGNED columns
   hold such uint64 values (`unsignedBigintValue`), other integer columns
   int64. The checks ENUM and UNSIGNED imply fail
   with 1265/1264 (`columnCheckError`), not as CHECK constraints. A DECIMAL
@@ -1788,7 +1791,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   SRS (`spatialReferenceSystems`, 4326 and other geographic EPSG codes)
   keeps longitude as X internally while WKT/WKB input and output and ST_X
   use latitude first (`toSRSOrder`), and GeoJSON is longitude first.
-  Relations, ST_Distance and ST_Area are planar; ST_Distance/ST_Length of
+  Relations, ST_Distance and ST_Area are planar (ST_Area takes only
+  (multi)polygons, 3516; ST_Length of a non-linear geometry is NULL); ST_Distance/ST_Length of
   geographic points use Andoyer's ellipsoidal formula (`andoyerDistance`,
   MySQL's), and ST_Distance_Sphere a sphere (6370986 m, or the ellipsoid's
   mean radius for a geographic SRS). Other geographic measurements return

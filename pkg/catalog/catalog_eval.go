@@ -1092,6 +1092,18 @@ func (ctx *EvalContext) ColumnDecimalScale(table, column string) (int, bool) {
 	return 0, false
 }
 
+// ColumnIsUnsigned reports an UNSIGNED integer column
+// (query.UnsignedColumnEvaluator).
+func (ctx *EvalContext) ColumnIsUnsigned(table, column string) bool {
+	for _, col := range ctx.Columns {
+		if strings.EqualFold(col.Name, column) && (table == "" || col.sourceTbl == "" || strings.EqualFold(col.sourceTbl, table)) {
+			t := strings.ToUpper(col.SQLType)
+			return strings.Contains(t, "UNSIGNED") && strings.Contains(t, "INT")
+		}
+	}
+	return false
+}
+
 // ColumnIsInteger reports an integer column (query.IntegerColumnEvaluator).
 func (ctx *EvalContext) ColumnIsInteger(table, column string) bool {
 	for _, col := range ctx.Columns {
@@ -3807,6 +3819,19 @@ func moduloValues(a, b interface{}) (interface{}, error) {
 	if r, ok := decimalArithmetic(a, b, '%'); ok {
 		return r, nil
 	}
+	// A uint64 past BIGINT: an exact remainder, with the dividend's sign
+	// (18446744073709551615 % 10 is 5; through float64 it was 6).
+	if _, au := a.(uint64); au || isUint64(b) {
+		if ra, ok := integerRat(a); ok {
+			if rb, ok := integerRat(b); ok && rb.Sign() != 0 {
+				r := new(big.Int).Rem(ra.Num(), rb.Num())
+				if r.IsInt64() {
+					return r.Int64(), nil
+				}
+				return r.Uint64(), nil
+			}
+		}
+	}
 	// Use integer modulo directly (no float64 round-trip) when both are ints.
 	if ai, aok := wholeInt64(a); aok {
 		if bi, bok := wholeInt64(b); bok {
@@ -4039,4 +4064,9 @@ func extremeRoundDigits(args []interface{}) (interface{}, bool) {
 		return float64(0), true
 	}
 	return nil, false
+}
+
+func isUint64(v interface{}) bool {
+	_, ok := v.(uint64)
+	return ok
 }

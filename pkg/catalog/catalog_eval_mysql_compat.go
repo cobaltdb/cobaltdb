@@ -371,6 +371,9 @@ var mysqlCompatHandlers = map[string]functionHandler{
 			}
 			return a / b, nil
 		}
+		if q, ok, err := exactIntegerDiv(args[0], args[1]); ok || err != nil {
+			return q, err
+		}
 		x, okX := toFloat64(leadingNumberOperand(args[0]))
 		y, okY := toFloat64(leadingNumberOperand(args[1]))
 		if !okX || !okY {
@@ -1218,4 +1221,51 @@ func mysqlTimestampDiff(unit string, a, b time.Time) (interface{}, error) {
 		return months, nil
 	}
 	return nil, fmt.Errorf("TIMESTAMPDIFF: unknown unit %s", unit)
+}
+
+// exactIntegerDiv is a DIV b computed exactly when an operand is a uint64
+// past BIGINT or an exact DECIMAL (18446744073709551615 DIV 2 is
+// 9223372036854775807; through float64 it failed as out of range). The
+// quotient is truncated toward zero and must fit BIGINT UNSIGNED when
+// positive, BIGINT when negative. ok is false for other operands.
+func exactIntegerDiv(a, b interface{}) (interface{}, bool, error) {
+	exact := func(v interface{}) (*big.Rat, bool) {
+		switch x := v.(type) {
+		case uint64:
+			return integerRat(x)
+		case query.Decimal:
+			return x.Rat(), x.Rat() != nil
+		}
+		return nil, false
+	}
+	ra, aExact := exact(a)
+	rb, bExact := exact(b)
+	if !aExact && !bExact {
+		return nil, false, nil
+	}
+	if !aExact {
+		if ra, aExact = integerRat(a); !aExact {
+			return nil, false, nil
+		}
+	}
+	if !bExact {
+		if rb, bExact = integerRat(b); !bExact {
+			return nil, false, nil
+		}
+	}
+	if rb.Sign() == 0 {
+		v, err := divisionByZero()
+		return v, true, err
+	}
+	// Truncated quotient of the two rationals: (an*bd) / (ad*bn).
+	num := new(big.Int).Mul(ra.Num(), rb.Denom())
+	den := new(big.Int).Mul(ra.Denom(), rb.Num())
+	q := new(big.Int).Quo(num, den)
+	switch {
+	case q.IsInt64():
+		return q.Int64(), true, nil
+	case q.Sign() > 0 && q.IsUint64():
+		return q.Uint64(), true, nil
+	}
+	return nil, true, fmt.Errorf("BIGINT value is out of range in DIV")
 }

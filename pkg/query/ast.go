@@ -1400,6 +1400,11 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		return v, err
 	}
 	v, err := ev.EvalBinaryExpr(left, right, e.Operator)
+	if n, isInt := v.(int64); isInt && n < 0 && err == nil {
+		if uerr := unsignedResultError(ev, e, left, right); uerr != nil {
+			return nil, uerr
+		}
+	}
 	if n, isInt := v.(int64); isInt && err == nil && (isTextValue(left) || isTextValue(right)) {
 		switch e.Operator {
 		case TokenPlus, TokenMinus, TokenStar, TokenPercent:
