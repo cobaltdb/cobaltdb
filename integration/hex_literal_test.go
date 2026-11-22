@@ -34,8 +34,8 @@ func TestHexLiterals(t *testing.T) {
 
 // Binary columns were declared to MySQL clients as UTF-8 text, so drivers
 // decoded their bytes as text and mysqldump --hex-blob wrote them as
-// quoted strings. Their results now carry the BLOB hint (sent with the
-// binary character set).
+// quoted strings. Their results now carry binary hints (sent with the
+// binary character set): the BLOB type's own, VARBINARY(n) for VARBINARY.
 func TestBinaryColumnsDeclaredAsBlob(t *testing.T) {
 	db, ctx := p2db(t)
 	defer func() { _ = db.Close() }()
@@ -46,7 +46,7 @@ func TestBinaryColumnsDeclaredAsBlob(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = rows.Close() }()
-	if got := rows.ColumnTypeHints(); len(got) != 3 || got[0] != "BLOB" || got[1] != "BLOB" || got[2] == "BLOB" {
+	if got := rows.ColumnTypeHints(); len(got) != 3 || got[0] != "LONGBLOB" || got[1] != "VARBINARY(8)" || got[2] == "BLOB" {
 		t.Fatalf("hints: %q", got)
 	}
 }

@@ -1385,7 +1385,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   column is stored as its text, `columnStoresText`/`numberAsColumnText`,
   with single text primary keys keyed the same way, `textPrimaryKey`;
   rows written before keep their numbers),
-  REAL values to float64 (a DOUBLE half written to an integer column
+  REAL values to float64, FLOAT ones (single precision: FLOAT,
+  FLOAT(p<=24), FLOAT(M,D)) to float32 values with a range check, and
+  (M,D) types rounded to D decimals (`declaredLimits.applyFloat`); FLOAT
+  values are written with six significant digits (`query.MySQLFloatText`,
+  the protocol's `floatTextScale`, `query.FloatColumnEvaluator` in string
+  contexts) and arithmetic on (M,D) columns keeps D decimals
+  (`fixedFloatArithmeticDecimals`) (a DOUBLE half written to an integer column
   rounds half to even, `doubleToIntegerColumn`, as CAST AS SIGNED does);
   non-numeric strings, NaN/Inf and values outside the
   int64 range are errors, like MySQL strict mode. Integer arithmetic on integer

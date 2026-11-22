@@ -195,6 +195,7 @@ const (
 	mysqlColumnFlagBlob          uint16 = 0x0010
 	mysqlColumnFlagUnsigned      uint16 = 0x0020
 	mysqlColumnFlagZerofill      uint16 = 0x0040
+	mysqlColumnFlagBinary        uint16 = 0x0080
 	mysqlColumnFlagEnum          uint16 = 0x0100
 	mysqlColumnFlagAutoIncrement uint16 = 0x0200
 	mysqlColumnFlagSet           uint16 = 0x0800
@@ -2008,8 +2009,24 @@ func mysqlColumnTypeForSQL(sqlType string) (byte, uint16, uint32, byte, uint16) 
 		// Length is the number of bits; values go out as big-endian bytes
 		// (formatDecimals, bitWidthScale).
 		return MySQLTypeBit, mysqlCharsetBinary, uint32(bitColumnBits(sqlType)), 0, mysqlColumnFlagUnsigned
-	case "BLOB", "TINYBLOB", "MEDIUMBLOB", "LONGBLOB", "BYTEA", "BINARY", "VARBINARY":
-		return MySQLTypeBlob, mysqlCharsetBinary, 65535, 0, mysqlColumnFlagBlob
+	case "VARBINARY", "BINARY":
+		// (VAR)STRING with the binary character set and n bytes, as MySQL
+		// describes VARBINARY(n)/BINARY(n) (drivers read them as bytes).
+		typ := MySQLTypeVarString
+		if normalized == "BINARY" {
+			typ = MySQLTypeString
+		}
+		if n, ok := typeLengthArg(sqlType); ok {
+			return typ, mysqlCharsetBinary, n, 0, mysqlColumnFlagBinary
+		}
+		return MySQLTypeBlob, mysqlCharsetBinary, 65535, 0, mysqlColumnFlagBlob | mysqlColumnFlagBinary
+	case "BLOB", "TINYBLOB", "MEDIUMBLOB", "LONGBLOB", "BYTEA":
+		limits := map[string]uint32{"TINYBLOB": 255, "MEDIUMBLOB": 16777215, "LONGBLOB": 4294967295}
+		length, ok := limits[normalized]
+		if !ok {
+			length = 65535
+		}
+		return MySQLTypeBlob, mysqlCharsetBinary, length, 0, mysqlColumnFlagBlob | mysqlColumnFlagBinary
 	default:
 		return MySQLTypeVarString, mysqlCharsetUTF8GeneralCI, 65535, 0, 0
 	}

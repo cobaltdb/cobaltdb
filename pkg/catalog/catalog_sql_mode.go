@@ -215,6 +215,26 @@ func (l *declaredLimits) lenient(v interface{}) interface{} {
 			n = l.maxInt
 		}
 		return n
+	case l.floatFixed || l.floatSingle:
+		// The type's largest value of the sign (FLOAT(5,2): 999.99,
+		// FLOAT: 3.40282e38), as MySQL stores outside strict mode.
+		f := lenientNumber(v)
+		limit := math.MaxFloat64
+		if l.floatFixed {
+			limit = l.floatMaxAbs - math.Pow(10, -float64(l.floatScale))
+		}
+		if l.floatSingle && limit > math.MaxFloat32 {
+			limit = math.MaxFloat32
+		}
+		if f > limit {
+			f = limit
+		} else if f < -limit {
+			f = -limit
+		}
+		if out, err := l.applyFloat(f); err == nil {
+			return out
+		}
+		return float64(0)
 	case l.isDecimal:
 		limit := l.maxAbs - math.Pow(10, -float64(l.scale))
 		f := lenientNumber(v)

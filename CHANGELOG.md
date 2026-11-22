@@ -8,6 +8,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- FLOAT columns are single precision, as in MySQL: values are stored as
+  float32 (`f + 0` of 0.1 is 0.10000000149011612 and `f = 0.1` is false),
+  a value past float32's range is 1264 (non-strict: the largest float),
+  FLOAT(M,D)/DOUBLE(M,D) round to D decimals on write (1.005 in FLOAT(7,2)
+  is 1.00; it was kept), and FLOAT values are written with six significant
+  digits (`123457000`, `1.17549e-38`) on the wire and in string functions,
+  with the MySQL FLOAT column type. Arithmetic on FLOAT(M,D)/DOUBLE(M,D)
+  columns keeps their decimals (`g + 0` is 1.00), and their string
+  conversions too (`CAST(g AS CHAR)` is '12.50'). Existing rows keep the
+  values they were written with.
+- VARBINARY(n) and BINARY(n) columns are described to clients as MySQL
+  does ((VAR)STRING with the binary character set and n bytes; they were
+  BLOBs), and TINY/MEDIUM/LONGBLOB carry their byte limits.
+- `CAST(x AS DECIMAL(p,s))` has precision p in result metadata (it was 65).
 - An AUTO_INCREMENT column must be the first column of a key, and a
   table may have only one (MySQL's 1075 "Incorrect table definition; there
   can be only one auto column and it must be defined as a key"), in CREATE

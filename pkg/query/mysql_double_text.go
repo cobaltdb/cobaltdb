@@ -41,3 +41,35 @@ func MySQLJSONDoubleText(f float64) string {
 	}
 	return text
 }
+
+// MySQLFloatText writes a FLOAT (single precision) column value as MySQL
+// does: rounded to FLT_DIG (6) significant digits, then laid out like a
+// double (123456792 is 123457000, 1.1754944e-38 is 1.17549e-38, 0.1 is
+// 0.1). The float32 value's double digits (0.10000000149011612) showed.
+func MySQLFloatText(f float64) string {
+	if math.IsInf(f, 0) || math.IsNaN(f) || f == 0 {
+		return MySQLDoubleText(f)
+	}
+	r, err := strconv.ParseFloat(strconv.FormatFloat(f, 'e', 5, 64), 64)
+	if err != nil {
+		return MySQLDoubleText(f)
+	}
+	return MySQLDoubleText(r)
+}
+
+// MySQLFloatStringText is MySQLFloatText as a string conversion (CONCAT,
+// CAST AS CHAR) writes it: values below 1e-8 take the exponent form
+// there (CONCAT(f) of 1.25e-9 is '1.25e-9', the column itself
+// 0.00000000125).
+func MySQLFloatStringText(f float64) string {
+	text := MySQLFloatText(f)
+	if f != 0 && math.Abs(f) < 1e-8 && !strings.Contains(text, "e") {
+		r, err := strconv.ParseFloat(text, 64)
+		if err == nil {
+			t := strconv.FormatFloat(r, 'e', -1, 64)
+			mantissa, exp, _ := strings.Cut(t, "e")
+			return mantissa + "e-" + strings.TrimLeft(strings.TrimPrefix(exp, "-"), "0")
+		}
+	}
+	return text
+}

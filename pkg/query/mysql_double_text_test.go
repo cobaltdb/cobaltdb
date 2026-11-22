@@ -55,3 +55,26 @@ func TestBigIntegerLiteral(t *testing.T) {
 		}
 	}
 }
+
+// TestMySQLFloatText pins MySQL 8.4's text of FLOAT column values: six
+// significant digits, laid out like a double.
+func TestMySQLFloatText(t *testing.T) {
+	for in, want := range map[float64]string{
+		float64(float32(0.1)):           "0.1",
+		123456792:                       "123457000",
+		float64(float32(1.1754944e-38)): "1.17549e-38",
+		float64(float32(3.4e38)):        "3.4e38",
+		999999.5:                        "1000000",
+		float64(float32(1e15)):          "1e15",
+		float64(float32(1.5e-10)):       "0.00000000015",
+		-2.5:                            "-2.5",
+		0:                               "0",
+	} {
+		if got := MySQLFloatText(in); got != want {
+			t.Errorf("MySQLFloatText(%v) = %q, want %q", in, got, want)
+		}
+	}
+	if got := MySQLFloatStringText(float64(float32(1.25e-9))); got != "1.25e-9" {
+		t.Errorf("MySQLFloatStringText(1.25e-9) = %q", got)
+	}
+}

@@ -89,6 +89,17 @@ func floatPrecisionScale(sqlType string) (m, d int, ok bool) {
 // results send the floating-point value itself.
 func textFloatScales(scales []int, defs []mysqlColumnDefinition) []int {
 	for i, def := range defs {
+		if def.typ == MySQLTypeFloat && def.decimals >= 31 {
+			// A FLOAT column: six significant digits (formatDecimals).
+			if scales == nil {
+				scales = make([]int, len(defs))
+				for j := range scales {
+					scales[j] = -1
+				}
+			}
+			scales[i] = floatTextScale
+			continue
+		}
 		if (def.typ != MySQLTypeDouble && def.typ != MySQLTypeFloat) || def.decimals >= 31 {
 			continue
 		}
@@ -150,8 +161,23 @@ func bitBytes(v interface{}, width int) (string, bool) {
 
 // formatDecimals writes the NEWDECIMAL values of row with their column's
 // scale, rounding half away from zero, and BIT values as bytes.
+// floatTextScale marks a FLOAT column in a scales slice (BIT widths use
+// -2 .. -9).
+const floatTextScale = -1000
+
 func formatDecimals(row []interface{}, scales []int) {
 	for i, scale := range scales {
+		if scale == floatTextScale {
+			if i < len(row) {
+				switch v := row[i].(type) {
+				case float64:
+					row[i] = query.MySQLFloatText(v)
+				case int64: // a whole value reads back as an integer
+					row[i] = query.MySQLFloatText(float64(v))
+				}
+			}
+			continue
+		}
 		if scale < -1 && i < len(row) && row[i] != nil {
 			if text, ok := bitBytes(row[i], -1-scale); ok {
 				row[i] = text

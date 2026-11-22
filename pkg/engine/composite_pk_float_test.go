@@ -18,7 +18,9 @@ func TestCompositePKFractionalFloatRowsAreDistinct(t *testing.T) {
 	}
 	defer func() { _ = db.Close() }()
 
-	mustExec(t, db, "CREATE TABLE t (a INTEGER, b FLOAT, PRIMARY KEY (a, b))")
+	// DOUBLE: a FLOAT holds float32 values, and MySQL's FLOAT b = 1.8 is
+	// false (the stored value is 1.7999999523162842).
+	mustExec(t, db, "CREATE TABLE t (a INTEGER, b DOUBLE, PRIMARY KEY (a, b))")
 	mustExec(t, db, "INSERT INTO t VALUES (1, 1.5)")
 	mustExec(t, db, "INSERT INTO t VALUES (1, 1.8)")
 
@@ -32,7 +34,7 @@ func TestCompositePKFractionalFloatRowsAreDistinct(t *testing.T) {
 
 	// Control: the single-column float PK path (formatFloatKey) was already
 	// fixed to keep fractional values distinct; it must stay that way.
-	mustExec(t, db, "CREATE TABLE f (id FLOAT PRIMARY KEY, tag TEXT)")
+	mustExec(t, db, "CREATE TABLE f (id DOUBLE PRIMARY KEY, tag TEXT)")
 	mustExec(t, db, "INSERT INTO f VALUES (1.5, 'x')")
 	mustExec(t, db, "INSERT INTO f VALUES (1.8, 'y')")
 	if got := scalar(t, db, "SELECT COUNT(*) FROM f"); got != "2" {

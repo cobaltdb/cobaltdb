@@ -342,6 +342,13 @@ type declaredLimits struct {
 	isTime         bool // TIME(fsp): values checked and stored as [-]HH:MM:SS[.frac]
 	timeFSP        int
 	isBit          bool // BIT(n): 0 .. 2^n-1 (hasRange), "Data too long" past it
+	// FLOAT (single precision: FLOAT, FLOAT(p<=24), FLOAT(M,D)) values are
+	// rounded to a float32 and must fit one; FLOAT(M,D)/DOUBLE(M,D) values
+	// are rounded to D decimals and must be below floatMaxAbs.
+	floatSingle bool
+	floatFixed  bool
+	floatScale  int
+	floatMaxAbs float64
 }
 
 // textTypeBytes is the byte capacity of MySQL's TEXT and BLOB types; a
@@ -472,6 +479,19 @@ func parseDeclaredLimits(sqlType string) *declaredLimits {
 		}
 	case "YEAR":
 		l.isYear = true
+	case "FLOAT", "DOUBLE", "REAL":
+		// MySQL's FLOAT is single precision (FLOAT(p) up to 24 bits of
+		// precision, FLOAT(M,D)), so FLOAT columns hold float32 values:
+		// 0.1 reads back as 0.10000000149011612 in arithmetic and does not
+		// equal 0.1, and 3.5e38 is out of range (1264). They held the
+		// double as written.
+		m, hasM := argInt(0)
+		d, hasD := argInt(1)
+		l.floatSingle = base == "FLOAT" && (!hasM || hasD || m <= 24)
+		if hasM && hasD && d >= 0 && d <= 30 && m >= d && m <= 255 {
+			l.floatFixed, l.floatScale = true, d
+			l.floatMaxAbs = math.Pow(10, float64(m-d))
+		}
 	case "DECIMAL", "NUMERIC", "DEC", "FIXED":
 		precision, scale := 10, 0
 		if p, ok := argInt(0); ok {
@@ -487,6 +507,29 @@ func parseDeclaredLimits(sqlType string) *declaredLimits {
 		}
 	}
 	return l
+}
+
+// applyFloat rounds a FLOAT/DOUBLE column value as MySQL stores it: to
+// the type's decimals (M,D), then to single precision for FLOAT.
+func (l *declaredLimits) applyFloat(x float64) (interface{}, error) {
+	if l.floatFixed {
+		p := math.Pow(10, float64(l.floatScale))
+		r := math.Round(x*p) / p
+		if math.IsInf(r, 0) || math.IsNaN(r) {
+			r = x
+		}
+		if math.Abs(r) >= l.floatMaxAbs {
+			return nil, fmt.Errorf("value %v is out of range for %s", x, l.typeName)
+		}
+		x = r
+	}
+	if l.floatSingle {
+		if math.Abs(x) > math.MaxFloat32 {
+			return nil, fmt.Errorf("value %v is out of range for %s", x, l.typeName)
+		}
+		x = float64(float32(x))
+	}
+	return x, nil
 }
 
 // apply checks v against the limits and returns the value to store.
@@ -509,6 +552,9 @@ func (l *declaredLimits) apply(v interface{}) (interface{}, error) {
 			return nil, fmt.Errorf("value %d is out of range for %s", x, l.typeName)
 		}
 	case float64:
+		if l.floatFixed || l.floatSingle {
+			return l.applyFloat(x)
+		}
 		if l.isDecimal {
 			r, err := roundDecimal(x, l.scale)
 			if err != nil {

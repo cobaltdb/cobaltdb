@@ -261,6 +261,21 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 					out = append(out, jsonExtractDecl)
 					continue
 				}
+				// Of a FLOAT column: a FLOAT, written with six digits
+				// (MAX(f) OVER () is 1e16, not 1.0000000272564224e16).
+				if len(e.Args) > 0 {
+					var typ string
+					switch a := e.Args[0].(type) {
+					case *query.Identifier:
+						typ = lookup("", a.Name)
+					case *query.QualifiedIdentifier:
+						typ = lookup(a.Table, a.Column)
+					}
+					if typ != "" && declaredHint(typ) == "FLOAT" {
+						out = append(out, typ)
+						continue
+					}
+				}
 			}
 			if scale, ok := decimalScale(expr, lookup); ok {
 				out = append(out, decimalType(expr, lookup, scale))
@@ -272,6 +287,8 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 		default:
 			if typ, ok := mixedDateDatetimeType(expr, lookup); ok {
 				out = append(out, typ) // CASE of a DATE and a DATETIME
+			} else if d, ok := fixedFloatArithmeticDecimals(expr, lookup, 0); ok {
+				out = append(out, fmt.Sprintf("DOUBLE(53,%d)", d))
 			} else if temporalExpr(expr, lookup) {
 				out = append(out, temporalDecl)
 			} else if scale, ok := decimalScale(expr, lookup); ok {
@@ -310,7 +327,19 @@ func declaredHint(sqlType string) string {
 			return "BIGINT UNSIGNED"
 		}
 		return "BIGINT" // also when every value is NULL (it was VARCHAR)
-	case "BLOB", "TINYBLOB", "MEDIUMBLOB", "LONGBLOB", "BINARY", "VARBINARY",
+	case "TINYBLOB", "MEDIUMBLOB", "LONGBLOB":
+		return hintBase(upper) // sent with their byte limits, as MySQL does
+	case "BINARY", "VARBINARY":
+		// MySQL's (VAR)STRING type with the binary character set and n
+		// bytes (VARBINARY(4) was described as a BLOB).
+		if n, err := strconv.Atoi(strings.TrimSpace(strings.TrimSuffix(strings.SplitN(upper, "(", 2)[len(strings.SplitN(upper, "(", 2))-1], ")"))); err == nil && strings.Contains(upper, "(") {
+			return fmt.Sprintf("%s(%d)", hintBase(upper), n)
+		}
+		if hintBase(upper) == "BINARY" {
+			return "BINARY(1)"
+		}
+		return "BLOB"
+	case "BLOB",
 		"GEOMETRY", "POINT", "LINESTRING", "POLYGON", "MULTIPOINT", "MULTILINESTRING",
 		"MULTIPOLYGON", "GEOMETRYCOLLECTION", "GEOMCOLLECTION":
 		// Binary strings: the protocol sends them with the binary
@@ -387,9 +416,16 @@ func declaredHint(sqlType string) string {
 			return base + strings.ReplaceAll(upper[open:end+1], " ", "")
 		}
 		// A DOUBLE column is DOUBLE whatever its values: a column of NULLs
-		// was typed VARCHAR. FLOAT values are kept double too (the engine
-		// stores them at double precision; MySQL's FLOAT type would cut
-		// them to single precision).
+		// was typed VARCHAR. A single-precision FLOAT (FLOAT, FLOAT(p)
+		// with p <= 24) is MySQL's FLOAT: text results write its values
+		// with six significant digits, binary ones as 4-byte floats.
+		if hintBase(upper) == "FLOAT" {
+			if open, end := strings.IndexByte(upper, '('), strings.IndexByte(upper, ')'); open < 0 || end < open {
+				return "FLOAT"
+			} else if p, err := strconv.Atoi(strings.TrimSpace(upper[open+1 : end])); err == nil && p <= 24 {
+				return "FLOAT"
+			}
+		}
 		return "DOUBLE"
 	case "BIT":
 		// Sent as MySQL's BIT type with the value's bytes (b'1' is
@@ -505,7 +541,7 @@ func valueFitsHint(v interface{}, hint string) bool {
 		}
 		return false
 	}
-	if hint == "BLOB" {
+	if hint == "BLOB" || hint == "TINYBLOB" || hint == "MEDIUMBLOB" || hint == "LONGBLOB" || hint == "BINARY" || hint == "VARBINARY" {
 		switch v.(type) {
 		case string, []byte, interface{ String() string }:
 			return true
@@ -1254,6 +1290,70 @@ func minMaxColumnType(fc *query.FunctionCall, lookup func(qualifier, column stri
 // DOUBLE(M,D) column: a DOUBLE with D decimals (AVG: D+4, at most 30), which
 // text results write out as MySQL does (SUM of a float(5,2) is 51.80, not
 // 51.8).
+// fixedFloatArithmeticDecimals reports + - * over a FLOAT(M,D)/DOUBLE(M,D)
+// column and integer or decimal operands: MySQL keeps fixed decimals in
+// such arithmetic (the larger operand's, plus 4 for /), so g + 0 of a
+// FLOAT(7,2) prints 1.00 and 12345.68, not 1 and 12345.6796875.
+func fixedFloatArithmeticDecimals(expr query.Expression, lookup func(qualifier, column string) string, depth int) (int, bool) {
+	if u, isUnary := expr.(*query.UnaryExpr); isUnary && u.Operator == query.TokenMinus && depth <= 16 {
+		if _, isBinary := u.Expr.(*query.BinaryExpr); isBinary {
+			return fixedFloatArithmeticDecimals(u.Expr, lookup, depth+1)
+		}
+		return fixedFloatArithmeticDecimals(&query.BinaryExpr{Left: u.Expr, Operator: query.TokenMinus, Right: &query.NumberLiteral{Raw: "0"}}, lookup, depth+1)
+	}
+	be, ok := expr.(*query.BinaryExpr)
+	if !ok || depth > 16 {
+		return 0, false
+	}
+	switch be.Operator {
+	case query.TokenPlus, query.TokenMinus, query.TokenStar, query.TokenSlash:
+	default:
+		return 0, false
+	}
+	operand := func(e query.Expression) (d int, fixed, ok bool) {
+		switch x := e.(type) {
+		case *query.NumberLiteral:
+			if strings.ContainsAny(x.Raw, "eExX") || x.Raw == "" {
+				return 0, false, false
+			}
+			if i := strings.IndexByte(x.Raw, '.'); i >= 0 {
+				return len(x.Raw) - i - 1, false, true
+			}
+			return 0, false, true
+		case *query.Identifier, *query.QualifiedIdentifier:
+			var typ string
+			if id, isID := x.(*query.Identifier); isID {
+				typ = lookup("", id.Name)
+			} else {
+				q := x.(*query.QualifiedIdentifier)
+				typ = lookup(q.Table, q.Column)
+			}
+			if sc, kind := declaredScale(typ); kind == scaleInteger || kind == scaleDecimal {
+				return sc, false, true // DECIMAL(10,3) * FLOAT(5,2) has 3 decimals
+			}
+			hint := declaredHint(typ)
+			if (strings.HasPrefix(hint, "FLOAT(") || strings.HasPrefix(hint, "DOUBLE(")) && strings.Contains(hint, ",") {
+				dd, err := strconv.Atoi(strings.TrimSuffix(hint[strings.IndexByte(hint, ',')+1:], ")"))
+				return dd, true, err == nil
+			}
+			return 0, false, false
+		case *query.BinaryExpr:
+			dd, ok := fixedFloatArithmeticDecimals(x, lookup, depth+1)
+			return dd, ok, ok
+		}
+		return 0, false, false
+	}
+	ld, lf, lok := operand(be.Left)
+	rd, rf, rok := operand(be.Right)
+	if !lok || !rok || (!lf && !rf) {
+		return 0, false
+	}
+	if be.Operator == query.TokenSlash {
+		return min(maxInt(ld, rd)+4, 30), true // div_precision_increment
+	}
+	return maxInt(ld, rd), true
+}
+
 func fixedFloatAggregateType(fc *query.FunctionCall, lookup func(qualifier, column string) string) (string, bool) {
 	if len(fc.Args) != 1 || len(fc.OrderBy) > 0 {
 		return "", false
@@ -1458,6 +1558,14 @@ func decimalPrecision(expr query.Expression, lookup func(qualifier, column strin
 	switch e := expr.(type) {
 	case *query.AliasExpr:
 		return decimalPrecision(e.Expr, lookup, depth+1)
+	case *query.CastExpr:
+		// CAST(x AS DECIMAL(p,s)) is DECIMAL(p,s) (p defaults to 10).
+		if t := strings.ToUpper(e.TypeName); t == "DECIMAL" || t == "NUMERIC" {
+			if e.Length > 0 {
+				return capP(e.Length), true
+			}
+			return 10, true
+		}
 	case *query.NumberLiteral:
 		raw := strings.TrimPrefix(e.Raw, "-")
 		if raw == "" || strings.ContainsAny(raw, "eExX") {

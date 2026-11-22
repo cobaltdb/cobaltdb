@@ -1110,6 +1110,24 @@ func (ctx *EvalContext) ColumnDecimalScale(table, column string) (int, bool) {
 	return 0, false
 }
 
+// ColumnFloatText describes a FLOAT/DOUBLE column's text form
+// (query.FloatColumnEvaluator).
+func (ctx *EvalContext) ColumnFloatText(table, column string) (bool, int) {
+	for _, col := range ctx.Columns {
+		if strings.EqualFold(col.Name, column) && (table == "" || col.sourceTbl == "" || strings.EqualFold(col.sourceTbl, table)) {
+			if col.SQLType == "" || col.Type != "REAL" {
+				return false, -1
+			}
+			l := declaredLimitsFor(col.SQLType)
+			if l.floatFixed {
+				return false, l.floatScale
+			}
+			return l.floatSingle, -1
+		}
+	}
+	return false, -1
+}
+
 // ColumnBitWidth reports a BIT(n) column's n (query.BitColumnEvaluator).
 func (ctx *EvalContext) ColumnBitWidth(table, column string) (int, bool) {
 	for _, col := range ctx.Columns {
