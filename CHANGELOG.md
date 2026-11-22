@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Result types follow MySQL for unsigned and binary expressions: + - * %
+  DIV with an UNSIGNED integer operand and `CAST(x AS UNSIGNED)` are BIGINT
+  UNSIGNED (drivers read them as unsigned), and `CAST(x AS BINARY)` and
+  string functions of a binary operand (CONCAT(varbinary_col), ...) are
+  binary strings (VARBINARY/BLOB), so drivers return bytes rather than
+  decoded text. `CAST(x AS FLOAT)` is single precision (FLOAT type, 1690
+  past float32's range).
 - FLOAT columns are single precision, as in MySQL: values are stored as
   float32 (`f + 0` of 0.1 is 0.10000000149011612 and `f = 0.1` is false),
   a value past float32's range is 1264 (non-strict: the largest float),

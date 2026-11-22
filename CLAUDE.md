@@ -1213,7 +1213,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   COUNT BIGINT and DOUBLE arithmetic/aggregates DOUBLE (`doubleArithmetic`,
   `doubleAggregate`; float arguments are DOUBLE params);
   integer + - * by MySQL's display lengths (`integerArithmeticLength`,
-  int up to 11), numeric functions and COALESCE/IF/CASE branches by
+  int up to 11; BIGINT UNSIGNED with an UNSIGNED operand,
+  `unsignedIntegerExpr`), binary strings for CAST AS BINARY and string
+  functions of a binary operand (`binaryOperand`), numeric functions and COALESCE/IF/CASE branches by
   `expression_result_types.go` (`integerFunctionLength`,
   `integerLiteralType`, `doubleFunction`, `stringLiteralType`; DECIMAL
   precision of ROUND/TRUNCATE/division/branches in `decimalPrecision`),

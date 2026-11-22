@@ -58,8 +58,24 @@ func integerResultType(e query.Expression, lookup func(qualifier, column string)
 	if t, ok := integerLiteralType(e); ok {
 		return t, true // 5 is int, 3000000000 bigint
 	}
+	if fc, isCall := e.(*query.FunctionCall); isCall && unsignedIntegerExpr(fc, lookup, 0) {
+		// u DIV 2, MOD(u, 7) of an UNSIGNED column are BIGINT UNSIGNED.
+		all := len(fc.Args) == 2
+		for _, a := range fc.Args {
+			all = all && integerValuedOperand(a, lookup, 0)
+		}
+		if all {
+			return "BIGINT UNSIGNED", true
+		}
+	}
 	if n, ok := integerFunctionLength(e, lookup, 0); ok {
 		// ABS(i), a DIV b, a % b, COALESCE(i, 0), CASE of integers, ...
+		if fc, isCall := e.(*query.FunctionCall); isCall && unsignedIntegerExpr(fc, lookup, 0) {
+			if n <= 11 {
+				return intUnsignedDecl, true
+			}
+			return "BIGINT UNSIGNED", true
+		}
 		if n <= 11 {
 			return intDecl, true
 		}
@@ -217,12 +233,107 @@ func integerArithmeticType(e query.Expression, lookup func(qualifier, column str
 		}
 	}
 	if !ok {
+		// Integer arithmetic over an UNSIGNED column has no signed
+		// display length; it is BIGINT UNSIGNED (u + 1).
+		if integerValuedOperand(e, lookup, 0) && unsignedIntegerExpr(e, lookup, 0) {
+			return "BIGINT UNSIGNED", true
+		}
 		return "", false
+	}
+	if unsignedIntegerExpr(e, lookup, 0) {
+		// An UNSIGNED operand makes + - * unsigned in MySQL (u + 1 of a
+		// BIGINT UNSIGNED is BIGINT UNSIGNED; drivers read uint64).
+		if n <= 11 {
+			return intUnsignedDecl, true
+		}
+		return "BIGINT UNSIGNED", true
 	}
 	if n <= 11 {
 		return intDecl, true
 	}
 	return "BIGINT", true
+}
+
+// integerValuedOperand reports + - * % over integer operands (literals,
+// integer columns signed or not, CAST AS SIGNED/UNSIGNED).
+func integerValuedOperand(e query.Expression, lookup func(qualifier, column string) string, depth int) bool {
+	if depth > 16 {
+		return false
+	}
+	switch x := e.(type) {
+	case *query.NumberLiteral:
+		return x.Raw != "" && !strings.ContainsAny(x.Raw, ".eExX")
+	case *query.Identifier, *query.QualifiedIdentifier:
+		var typ string
+		if id, ok := x.(*query.Identifier); ok {
+			typ = lookup("", id.Name)
+		} else {
+			q := x.(*query.QualifiedIdentifier)
+			typ = lookup(q.Table, q.Column)
+		}
+		if typ == intDecl || typ == intUnsignedDecl {
+			return true
+		}
+		switch hintBase(strings.ToUpper(typ)) {
+		case "TINYINT", "SMALLINT", "MEDIUMINT", "INT", "INTEGER", "BIGINT":
+			return true
+		}
+	case *query.CastExpr:
+		return strings.EqualFold(x.TypeName, "UNSIGNED") || strings.EqualFold(x.TypeName, "SIGNED")
+	case *query.BinaryExpr:
+		switch x.Operator {
+		case query.TokenPlus, query.TokenMinus, query.TokenStar, query.TokenPercent:
+			return integerValuedOperand(x.Left, lookup, depth+1) && integerValuedOperand(x.Right, lookup, depth+1)
+		}
+	}
+	return false
+}
+
+// unsignedIntegerExpr reports integer arithmetic MySQL types UNSIGNED:
+// + - * % DIV with an UNSIGNED integer column, CAST AS UNSIGNED or such
+// arithmetic as an operand (a unary minus is signed).
+func unsignedIntegerExpr(e query.Expression, lookup func(qualifier, column string) string, depth int) bool {
+	if depth > 16 {
+		return false
+	}
+	switch x := e.(type) {
+	case *query.Identifier, *query.QualifiedIdentifier:
+		var typ string
+		if id, ok := x.(*query.Identifier); ok {
+			typ = lookup("", id.Name)
+		} else {
+			q := x.(*query.QualifiedIdentifier)
+			typ = lookup(q.Table, q.Column)
+		}
+		if typ == intUnsignedDecl {
+			return true
+		}
+		upper := strings.ToUpper(typ)
+		if !strings.Contains(upper, "UNSIGNED") {
+			return false
+		}
+		switch hintBase(upper) {
+		case "TINYINT", "SMALLINT", "MEDIUMINT", "INT", "INTEGER", "BIGINT":
+			return true
+		}
+	case *query.CastExpr:
+		return strings.EqualFold(x.TypeName, "UNSIGNED")
+	case *query.BinaryExpr:
+		switch x.Operator {
+		case query.TokenPlus, query.TokenMinus, query.TokenStar, query.TokenPercent:
+			return unsignedIntegerExpr(x.Left, lookup, depth+1) || unsignedIntegerExpr(x.Right, lookup, depth+1)
+		}
+	case *query.FunctionCall:
+		switch strings.ToUpper(x.Name) {
+		case "INTDIV", "MOD":
+			for _, a := range x.Args {
+				if unsignedIntegerExpr(a, lookup, depth+1) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // integerDecimalPrecision is the number of digits MySQL's DECIMAL

@@ -24,10 +24,11 @@ func TestFloatColumnsAreSinglePrecision(t *testing.T) {
 	mustExec(t, db, ctx, "CREATE TABLE f (id INT PRIMARY KEY, f FLOAT, g FLOAT(7,2), d DOUBLE)")
 	mustExec(t, db, ctx, "INSERT INTO f VALUES (1, 0.1, 1.005, 0.1), (2, 123456789, 12345.678, 1)")
 	for q, want := range map[string]string{
-		"SELECT f + 0, f = 0.1, f > 0.1, d = 0.1 FROM f WHERE id = 1":        "0.10000000149011612|false|true|true",
-		"SELECT CONCAT(f), CONCAT(d), g + 0 FROM f WHERE id = 1":             "0.1|0.1|1",
-		"SELECT f + 0, CONCAT(f), g FROM f WHERE id = 2":                     "123456792|123457000|12345.6796875",
-		"SELECT CAST(f AS DECIMAL(20,10)), ROUND(f, 10) FROM f WHERE id = 1": "0.1000000015|0.1000000015",
+		"SELECT f + 0, f = 0.1, f > 0.1, d = 0.1 FROM f WHERE id = 1":               "0.10000000149011612|false|true|true",
+		"SELECT CONCAT(f), CONCAT(d), g + 0 FROM f WHERE id = 1":                    "0.1|0.1|1",
+		"SELECT f + 0, CONCAT(f), g FROM f WHERE id = 2":                            "123456792|123457000|12345.6796875",
+		"SELECT CAST(f AS DECIMAL(20,10)), ROUND(f, 10) FROM f WHERE id = 1":        "0.1000000015|0.1000000015",
+		"SELECT CAST(1.1 AS FLOAT) + 0, f = CAST(0.1 AS FLOAT) FROM f WHERE id = 1": "1.100000023841858|true",
 	} {
 		if got := rowsToStr(t, db, ctx, q); got != want {
 			t.Errorf("%s = %q, want %q", q, got, want)
@@ -47,6 +48,7 @@ func TestFloatColumnsAreSinglePrecision(t *testing.T) {
 		"SELECT g / 2 FROM f":                       "DOUBLE(53,6)",
 		"SELECT MAX(f) OVER () FROM f":              "FLOAT",
 		"SELECT CAST('1.5' AS DECIMAL(5,2)) FROM f": "DECIMAL(5,2)",
+		"SELECT CAST(1.1 AS FLOAT) FROM f":          "FLOAT",
 	} {
 		rows, err := db.Query(ctx, q)
 		if err != nil {

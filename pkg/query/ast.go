@@ -3029,6 +3029,18 @@ func (e *CastExpr) Apply(val interface{}, base func(interface{}, TokenType) (int
 			return uint64(n), nil // #nosec G115 -- MySQL's reinterpretation
 		}
 		return v, err
+	case "FLOAT":
+		// CAST AS FLOAT (FLOAT(p) with p <= 24) is single precision:
+		// CAST(1.1 AS FLOAT) + 0 is 1.100000023841858, and a value past
+		// float32's range is 1690, as in MySQL.
+		v, err := base(val, e.DataType)
+		if f, ok := v.(float64); ok && err == nil && e.Length <= 24 {
+			if math.Abs(f) > math.MaxFloat32 && !math.IsInf(f, 0) {
+				return nil, fmt.Errorf("DOUBLE value is out of range in 'cast(%s as float)'", MySQLDoubleText(f))
+			}
+			return float64(float32(f)), nil
+		}
+		return v, err
 	case "DECIMAL", "NUMERIC", "DEC", "FIXED":
 		scale := e.Scale
 		if scale < 0 {

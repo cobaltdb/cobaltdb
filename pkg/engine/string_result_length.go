@@ -19,10 +19,53 @@ const maxVarcharChars = 16383
 // creates varchar columns (they were text) and clients get the length.
 func stringFunctionType(fc *query.FunctionCall, lookup func(qualifier, column string) string) (string, bool) {
 	n, ok := stringResultLength(fc, lookup, 0)
+	if binaryStringFunctions[strings.ToUpper(fc.Name)] {
+		for _, a := range fc.Args {
+			if binaryOperand(a, lookup) {
+				// A binary operand makes the result a binary string, as in
+				// MySQL: CONCAT(varbinary_col) is VARBINARY, so drivers
+				// read bytes rather than decoding text.
+				if !ok || n > 65535 {
+					return "BLOB", true
+				}
+				return "VARBINARY(" + strconv.Itoa(n) + ")", true
+			}
+		}
+	}
 	if !ok || n > maxVarcharChars {
 		return "", false
 	}
 	return "VARCHAR(" + strconv.Itoa(n) + ")", true
+}
+
+// binaryStringFunctions return a binary string when an argument is one.
+var binaryStringFunctions = map[string]bool{
+	"CONCAT": true, "CONCAT_WS": true, "LEFT": true, "RIGHT": true, "SUBSTRING": true,
+	"SUBSTR": true, "MID": true, "LPAD": true, "RPAD": true, "REPLACE": true, "REVERSE": true,
+	"TRIM": true, "LTRIM": true, "RTRIM": true, "REPEAT": true, "INSERT": true,
+}
+
+// binaryOperand reports a binary string operand: a BLOB/BINARY/VARBINARY
+// column, CAST AS BINARY or a hex literal.
+func binaryOperand(e query.Expression, lookup func(qualifier, column string) string) bool {
+	var typ string
+	switch x := e.(type) {
+	case *query.Identifier:
+		typ = lookup("", x.Name)
+	case *query.QualifiedIdentifier:
+		typ = lookup(x.Table, x.Column)
+	case *query.CastExpr:
+		return strings.EqualFold(x.TypeName, "BINARY")
+	case *query.StringLiteral:
+		return x.Hex
+	default:
+		return false
+	}
+	switch hintBase(strings.ToUpper(strings.TrimSpace(typ))) {
+	case "BLOB", "TINYBLOB", "MEDIUMBLOB", "LONGBLOB", "BINARY", "VARBINARY":
+		return true
+	}
+	return false
 }
 
 // stringResultLength is the maximum length in characters of e's value as
@@ -237,6 +280,11 @@ func declaredTextLength(sqlType string) (int, bool) {
 		return n, true
 	}
 	switch hintBase(upper) {
+	case "VARBINARY", "BINARY":
+		if n, ok := typeLength(upper); ok && n > 0 {
+			return n, true
+		}
+		return 0, false
 	case "TINYINT":
 		return signed(4)
 	case "SMALLINT":

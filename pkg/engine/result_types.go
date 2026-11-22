@@ -245,6 +245,34 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 				// CAST(x AS JSON) is JSON: clients get MySQL's canonical
 				// text ([1, 2], not [1,2]).
 				out = append(out, "JSON")
+			case "BINARY":
+				// CAST(x AS BINARY[(n)]) is a binary string (VARBINARY):
+				// drivers read its bytes instead of decoding text.
+				n := e.Length
+				if n <= 0 {
+					if l, ok := operandLength(e.Expr, lookup, 0); ok {
+						n = l
+					}
+				}
+				if n > 0 && n <= 65535 {
+					out = append(out, fmt.Sprintf("VARBINARY(%d)", n))
+				} else {
+					out = append(out, "BLOB")
+				}
+			case "SIGNED", "UNSIGNED":
+				// CAST AS UNSIGNED is BIGINT UNSIGNED (drivers read uint64).
+				if strings.EqualFold(e.TypeName, "UNSIGNED") {
+					out = append(out, "BIGINT UNSIGNED")
+				} else {
+					out = append(out, "BIGINT")
+				}
+			case "FLOAT":
+				// Single precision, written with six digits (123457000).
+				if e.Length <= 24 {
+					out = append(out, "FLOAT")
+				} else {
+					out = append(out, "DOUBLE")
+				}
 			default:
 				if scale, ok := decimalScale(expr, lookup); ok {
 					out = append(out, decimalType(expr, lookup, scale))
