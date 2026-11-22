@@ -1142,6 +1142,10 @@ func checkCastDecimal(cast *CastExpr, exprText string) error {
 func (p *Parser) parseCastTarget(expr Expression) (*CastExpr, error) {
 	// Parse the target data type
 	cast := &CastExpr{Expr: expr, DataType: p.current().Type, TypeName: toUpperFast(p.current().Literal), Length: -1, Scale: -1}
+	if cast.DataType == TokenIdentifier && !castTypeNames[cast.TypeName] {
+		// CAST(1 AS INTEGERX) is 1064 in MySQL; it returned its operand.
+		return nil, fmt.Errorf("syntax error near '%s': no such CAST type", p.current().Literal)
+	}
 	p.advance()
 	// SIGNED INTEGER, UNSIGNED INT
 	if (cast.TypeName == "SIGNED" || cast.TypeName == "UNSIGNED") &&
@@ -1601,6 +1605,9 @@ func (p *Parser) parseFunctionCall(name string) (Expression, error) {
 		}
 	}
 
+	if err := checkFunctionArity(toUpperFast(name), len(args)); err != nil {
+		return nil, err
+	}
 	if p.variables != nil && len(args) == 0 && !distinct && filter == nil {
 		if v, ok := p.variables("@@" + sessionFunctionVariable(toUpperFast(name))); ok {
 			return valueLiteral(v), nil
@@ -1991,4 +1998,18 @@ func (p *Parser) typedLiteral(tok Token) (Expression, bool) {
 		}
 	}
 	return &CastExpr{Expr: &StringLiteral{Value: lit}, TypeName: kind, Length: fsp, Scale: -1}, true
+}
+
+// castTypeNames are the type names CAST and CONVERT take: MySQL's, plus
+// the SQL type names the engine also converts to (INTEGER, TEXT, ...).
+var castTypeNames = map[string]bool{
+	"SIGNED": true, "UNSIGNED": true, "BINARY": true, "CHAR": true, "NCHAR": true,
+	"VARCHAR": true, "NVARCHAR": true, "CHARACTER": true, "DATE": true, "DATETIME": true,
+	"TIME": true, "TIMESTAMP": true, "YEAR": true, "DECIMAL": true, "NUMERIC": true,
+	"DEC": true, "FIXED": true, "DOUBLE": true, "FLOAT": true, "REAL": true, "JSON": true,
+	"INT": true, "INTEGER": true, "BIGINT": true, "SMALLINT": true, "TINYINT": true,
+	"MEDIUMINT": true, "TEXT": true, "TINYTEXT": true, "MEDIUMTEXT": true, "LONGTEXT": true,
+	"BOOLEAN": true, "BOOL": true, "BLOB": true, "VARBINARY": true, "GEOMETRY": true,
+	"POINT": true, "LINESTRING": true, "POLYGON": true, "MULTIPOINT": true,
+	"MULTILINESTRING": true, "MULTIPOLYGON": true, "GEOMETRYCOLLECTION": true,
 }

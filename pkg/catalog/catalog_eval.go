@@ -1354,7 +1354,7 @@ func (ctx *EvalContext) evalInSubquery(val interface{}, q *query.SelectStmt, not
 	// Only the first column would be compared; silently ignoring the rest
 	// returns rows the query does not ask for.
 	if len(cols) > 1 {
-		return false, fmt.Errorf("IN subquery must return exactly 1 column, got %d", len(cols))
+		return false, fmt.Errorf("Operand should contain 1 column(s)") //nolint:staticcheck // MySQL's message (1241)
 	}
 	// The subquery runs before the NULL check: x IN (empty set) is FALSE and
 	// x NOT IN (empty set) is TRUE even when x is NULL.
@@ -1459,7 +1459,7 @@ func (ctx *EvalContext) EvalQuantifiedSubquery(val interface{}, q *query.SelectS
 		return nil, err
 	}
 	if len(cols) > 1 {
-		return nil, fmt.Errorf("ANY/ALL subquery must return exactly 1 column, got %d", len(cols))
+		return nil, fmt.Errorf("Operand should contain 1 column(s)") //nolint:staticcheck // MySQL's message (1241)
 	}
 	sawNull := false
 	for _, row := range rows {

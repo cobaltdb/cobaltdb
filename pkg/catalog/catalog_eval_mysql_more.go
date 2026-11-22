@@ -925,7 +925,7 @@ var mysqlMoreHandlers = map[string]functionHandler{
 		}
 		b, ok := parseUUIDText(ValueToStringKey(args[0]))
 		if !ok {
-			return nil, fmt.Errorf("incorrect string value for function uuid_to_bin")
+			return nil, fmt.Errorf("Incorrect string value: '%s' for function uuid_to_bin", ValueToStringKey(args[0])) //nolint:staticcheck // MySQL's message (1411)
 		}
 		if swap, _ := argInt(args, 1); swap != 0 {
 			// time-high, time-mid, time-low: index-friendly order.
@@ -939,7 +939,7 @@ var mysqlMoreHandlers = map[string]functionHandler{
 		}
 		b := []byte(ValueToStringKey(args[0]))
 		if len(b) != 16 {
-			return nil, fmt.Errorf("incorrect string value for function bin_to_uuid")
+			return nil, fmt.Errorf("Incorrect string value: '%s' for function bin_to_uuid", ValueToStringKey(args[0])) //nolint:staticcheck // MySQL's message (1411)
 		}
 		if swap, _ := argInt(args, 1); swap != 0 {
 			b = joinBytes(b[4:8], b[2:4], b[0:2], b[8:])

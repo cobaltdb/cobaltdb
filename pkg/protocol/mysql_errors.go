@@ -45,6 +45,7 @@ var mysqlSQLStates = map[uint16]string{
 	1051: "42S02", // ER_BAD_TABLE_ERROR
 	1054: "42S22", // ER_BAD_FIELD_ERROR
 	1067: "42000", // ER_INVALID_DEFAULT
+	1582: "42000", // ER_WRONG_PARAMCOUNT_TO_NATIVE_FCT
 	1074: "42000", // ER_TOO_BIG_FIELDLENGTH
 	1425: "42000", // ER_TOO_BIG_SCALE
 	1426: "42000", // ER_TOO_BIG_PRECISION
@@ -390,6 +391,10 @@ func mysqlErrorCode(err error) uint16 {
 		return 3773 // ER_DEFAULT_AS_VAL_GENERATED
 	case has("frame start or end is negative, null or of non-integral type"):
 		return 3586 // ER_WINDOW_FRAME_ILLEGAL (checked by the parser)
+	case has("' for function uuid_to_bin", "' for function bin_to_uuid"):
+		return 1411 // ER_WRONG_VALUE_FOR_TYPE
+	case has("incorrect parameter count in the call to native function"):
+		return 1582 // ER_WRONG_PARAMCOUNT_TO_NATIVE_FCT (checked by the parser)
 	case has("parse error", "syntax error"):
 		return 1064
 	case has("division by zero", "division by 0"):
@@ -718,7 +723,7 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 		}
 	case 1353:
 		return "In definition of view, derived table or common table expression, SELECT list and column names list have different column counts"
-	case 1425, 1426, 1427, 3586:
+	case 1425, 1426, 1427, 3586, 1582:
 		return strings.TrimPrefix(msg, "parse error: ") // CAST(x AS DECIMAL(m,d)) is checked by the parser
 	case 1136:
 		if m := valueCountRow.FindStringSubmatch(msg); m != nil {

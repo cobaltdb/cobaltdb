@@ -30,7 +30,7 @@ func TestSubquerySetOperationsAndQuantifiers(t *testing.T) {
 		// for ANY and TRUE for ALL, even for a NULL operand.
 		{"null semantics", `SELECT id, v > ALL (SELECT v FROM t), v < ANY (SELECT v FROM t WHERE id > 9), v <= ALL (SELECT v FROM t WHERE id > 9), v > ANY (SELECT v FROM t) FROM t ORDER BY id`,
 			"1|false|false|true|NULL;2|false|false|true|true;3|false|false|true|true;4|NULL|false|true|NULL"},
-		{"any two columns", `SELECT id FROM t WHERE v > ANY (SELECT id, v FROM t)`, "ERR:ANY/ALL subquery must return exactly 1 column, got 2"},
+		{"any two columns", `SELECT id FROM t WHERE v > ANY (SELECT id, v FROM t)`, "ERR:Operand should contain 1 column(s)"},
 
 		{"derived order limit", `SELECT * FROM (SELECT 1 AS a UNION SELECT 5 ORDER BY 1 DESC LIMIT 1) x`, "5"},
 		{"derived offset", `SELECT * FROM (SELECT 1 AS a UNION SELECT 5 UNION SELECT 3 ORDER BY a LIMIT 2 OFFSET 1) x`, "3;5"},

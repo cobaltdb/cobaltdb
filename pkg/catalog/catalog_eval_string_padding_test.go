@@ -101,8 +101,8 @@ func TestLPADRPADNullAndArgCount(t *testing.T) {
 	} {
 		if _, err := c.ExecuteQuery(sql); err == nil {
 			t.Errorf("%s: want arity error, got nil", sql)
-		} else if !strings.Contains(err.Error(), "requires 3 arguments") {
-			t.Errorf("%s: want \"requires 3 arguments\" error, got: %v", sql, err)
+		} else if !strings.Contains(err.Error(), "Incorrect parameter count") {
+			t.Errorf("%s: want MySQL's parameter count error (1582), got: %v", sql, err)
 		}
 	}
 }

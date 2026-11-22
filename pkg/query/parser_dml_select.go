@@ -3235,6 +3235,11 @@ func (p *Parser) rowCount() (Expression, error) {
 	if negativeRowCount(e) {
 		return nil, fmt.Errorf("syntax error: LIMIT and OFFSET take a non-negative number")
 	}
+	if _, isText := e.(*StringLiteral); isText {
+		// MySQL's grammar takes integers, placeholders and routine
+		// variables only: LIMIT 'a' is 1064 (it failed when run, 1105).
+		return nil, fmt.Errorf("syntax error: LIMIT and OFFSET take a number")
+	}
 	return capRowCountLiteral(e), nil
 }
 

@@ -8,6 +8,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- MySQL builtins called with the wrong number of arguments are refused
+  when the statement is parsed, as in MySQL: 1582 for native functions
+  (ABS(1, 2) returned 1, ignoring the extra argument; LPAD('a', 5) failed
+  with 1105 when run), 1064 for the ones MySQL's grammar spells out
+  (LEFT, IF, REPLACE, NOW, ...). DATE/TIME with SQLite modifiers,
+  LTRIM/RTRIM with a character list and JSON_TYPE with a path stay
+  accepted. A stored expression
+  (view, trigger, CHECK, DEFAULT) with such a call no longer parses.
+- CAST/CONVERT to an unknown type (CAST(1 AS INTEGERX)) and LIMIT/OFFSET
+  given a string are syntax errors (1064); the CAST returned its operand
+  and the LIMIT failed when run (1105). A two-column IN/ANY/ALL subquery
+  is 1241 "Operand should contain 1 column(s)" and a malformed
+  UUID_TO_BIN/BIN_TO_UUID argument 1411 (both were 1105).
 - A constant compared with a YEAR column is read as a year, as in MySQL:
   `y = 24` and `y = '24'` match 2024 and `y = '0'` matches 2000 (with or
   without an index, in COUNT(*) and in IN lists of strings); they matched

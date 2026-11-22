@@ -86,6 +86,10 @@ The Catalog is the central execution engine. It manages tables, indexes, and exe
   `integration/mysql_more_functions_test.go` holds MySQL 8.4's results.
   `GET_FORMAT`'s type keyword is parsed into a string argument
   (`parseFunctionCall`).
+  Builtins' argument counts are checked when a call is parsed
+  (`checkFunctionArity`, `pkg/query/function_arity.go`: 1582, or 1064 for
+  MySQL's grammar functions); CAST takes the type names in
+  `castTypeNames`.
   `DATE_FORMAT` needs its own formatter (`applyMySQLDateFormat`): MySQL's specifiers
   differ from strftime's — `%i` is minutes and `%M` is the month name, whereas
   `applyStrftime` uses `%M` for minutes.
