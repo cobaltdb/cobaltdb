@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Result types follow MySQL for more expressions: ROW_NUMBER, RANK,
+  DENSE_RANK and NTILE are BIGINT UNSIGNED and never NULL (COUNT(*) OVER
+  too), LAG/LEAD/FIRST_VALUE/LAST_VALUE/NTH_VALUE and CASE keep their
+  DECIMAL argument's precision (DECIMAL(8,2), not DECIMAL(65,2)), and
+  FLOOR/CEIL of an integer or DECIMAL return integers (clients read
+  FLOOR(price) as a DOUBLE). FLOOR/CEIL of a DOUBLE stay DOUBLE.
 - DEFAULT(col) inside an INSERT ... VALUES expression (DEFAULT(a) + 1,
   CONCAT(DEFAULT(b), 'y')) is the column's default; it failed with
   "unknown function: DEFAULT".

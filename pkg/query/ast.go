@@ -2013,7 +2013,30 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	if err == nil && jsonLayoutFunctions[strings.ToUpper(e.Name)] {
 		v = MySQLJSONLayout(v)
 	}
+	if err == nil {
+		v = exactFloorCeil(e, v, ev)
+	}
 	return v, err
+}
+
+// exactFloorCeil returns FLOOR/CEIL of an exact number (an integer or a
+// DECIMAL) as an integer, as MySQL types it (BIGINT, or DECIMAL(n,0) past
+// 18 digits): the float64 the function computes made clients read 9 as a
+// DOUBLE. FLOOR/CEIL of a DOUBLE stays a DOUBLE.
+func exactFloorCeil(e *FunctionCall, v interface{}, ev Evaluator) interface{} {
+	f, ok := v.(float64)
+	if !ok || len(e.Args) != 1 || f != math.Trunc(f) || math.Abs(f) >= 9.2e18 {
+		return v
+	}
+	switch strings.ToUpper(e.Name) {
+	case "FLOOR", "CEIL", "CEILING":
+	default:
+		return v
+	}
+	if approximateExpr(e.Args[0], ev, 0) {
+		return v
+	}
+	return int64(f)
 }
 
 // temporalArgsAsNumbers reads the DATE/DATETIME/TIME column (or temporal

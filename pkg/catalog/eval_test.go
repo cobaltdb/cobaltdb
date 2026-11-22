@@ -4010,13 +4010,13 @@ func TestEvaluateFunctionCall(t *testing.T) {
 		{"floor", &query.FunctionCall{
 			Name: "FLOOR",
 			Args: []query.Expression{&query.NumberLiteral{Value: 3.9}},
-		}, float64(3), false},
+		}, int64(3), false}, // FLOOR of an exact number is an integer (MySQL)
 
 		// CEIL
 		{"ceil", &query.FunctionCall{
 			Name: "CEIL",
 			Args: []query.Expression{&query.NumberLiteral{Value: 3.1}},
-		}, float64(4), false},
+		}, int64(4), false},
 
 		// COALESCE
 		{"coalesce", &query.FunctionCall{

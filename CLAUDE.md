@@ -1220,7 +1220,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   int up to 11; BIGINT UNSIGNED with an UNSIGNED operand,
   `unsignedIntegerExpr`), binary strings for CAST AS BINARY and string
   functions of a binary operand (`binaryOperand`), numeric functions and COALESCE/IF/CASE branches by
-  `expression_result_types.go` (`integerFunctionLength`,
+  `expression_result_types.go` (window ranking functions BIGINT UNSIGNED;
+  FLOOR/CEIL of exact numbers evaluate to int64, `query.exactFloorCeil`) (`integerFunctionLength`,
   `integerLiteralType`, `doubleFunction`, `stringLiteralType`; DECIMAL
   precision of ROUND/TRUNCATE/division/branches in `decimalPrecision`),
   and expression nullability by `exprNotNull` (`result_origin.go`; NOT

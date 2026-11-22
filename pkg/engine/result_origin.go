@@ -191,6 +191,11 @@ func exprNotNull(e query.Expression, lookup func(qualifier, column string) Colum
 		}
 	case *query.BetweenExpr:
 		return all([]query.Expression{x.Expr, x.Lower, x.Upper})
+	case *query.WindowExpr:
+		switch strings.ToUpper(x.Function) {
+		case "ROW_NUMBER", "RANK", "DENSE_RANK", "NTILE", "COUNT", "PERCENT_RANK", "CUME_DIST":
+			return true // never NULL, as MySQL declares them
+		}
 	case *query.CaseExpr:
 		if x.Else == nil {
 			return false

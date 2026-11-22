@@ -334,6 +334,12 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 					}
 				}
 			}
+			switch strings.ToUpper(e.Function) {
+			case "ROW_NUMBER", "RANK", "DENSE_RANK", "NTILE":
+				// MySQL's ranking functions are BIGINT UNSIGNED.
+				out = append(out, "BIGINT UNSIGNED")
+				continue
+			}
 			if scale, ok := decimalScale(expr, lookup); ok {
 				out = append(out, decimalType(expr, lookup, scale))
 			} else if typ, ok := integerResultType(expr, lookup); ok {
@@ -1712,6 +1718,39 @@ func decimalPrecision(expr query.Expression, lookup func(qualifier, column strin
 		switch strings.ToUpper(e.Function) {
 		case "SUM", "AVG", "MIN", "MAX":
 			return decimalPrecision(&query.FunctionCall{Name: e.Function, Args: e.Args}, lookup, depth+1)
+		case "LAG", "LEAD", "FIRST_VALUE", "LAST_VALUE", "NTH_VALUE":
+			// The value's own type: LAG(DECIMAL(8,2)) is DECIMAL(8,2).
+			if len(e.Args) > 0 {
+				return decimalPrecision(e.Args[0], lookup, depth+1)
+			}
+		}
+	case *query.CaseExpr:
+		// The most integer digits plus the largest scale of the
+		// branches; a missing ELSE or a NULL branch adds nothing.
+		results := make([]query.Expression, 0, len(e.Whens)+1)
+		for _, w := range e.Whens {
+			results = append(results, w.Result)
+		}
+		if e.Else != nil {
+			results = append(results, e.Else)
+		}
+		digits, scale, seen := 0, 0, false
+		for _, r := range results {
+			if _, isNull := r.(*query.NullLiteral); isNull {
+				continue
+			}
+			p, ok := decimalPrecision(r, lookup, depth+1)
+			if !ok {
+				return 0, false
+			}
+			s, k := scaleOf(r, lookup, depth+1)
+			if k == scaleUnknown {
+				return 0, false
+			}
+			digits, scale, seen = maxInt(digits, p-s), maxInt(scale, s), true
+		}
+		if seen {
+			return capP(digits + scale), true
 		}
 	}
 	return 0, false
