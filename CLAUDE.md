@@ -1077,7 +1077,7 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     the outer query evaluates with (`columnsWithCollations`; CAST AS CHAR
     takes the default collation, recursive CTEs their anchor's,
     `executeRecursiveCTE`), and
-    `applyOuterQuery` folds DISTINCT / COUNT(DISTINCT) over them. INSTR,
+    `applyOuterQuery` folds DISTINCT / COUNT(DISTINCT) over them. NULLIF compares like = (`nullIfByEquality`). INSTR,
     LOCATE, POSITION, FIELD, STRCMP and FIND_IN_SET fold their arguments
     when the first and another compare folded (`foldCollatedArguments`,
     `pkg/query/ast.go`; INSTR/LOCATE/POSITION compare same-byte-length
@@ -2310,7 +2310,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   result columns that are plain column references (also through derived
   tables, CTEs and views with plain SELECT bodies, typed by their own result
   columns: `derivedResultSource`, `cteResultSources`; views nest to depth
-  16, `withViewDepth`), to MIN/MAX of
+  16, `withViewDepth`); `*` over USING/NATURAL joins in MySQL's column order,
+  `coalescedStarTypes`, to MIN/MAX of
   such a column (`minMaxColumnType`) and to CAST AS DATE/DATETIME/TIME;
   temporal functions, `d +/- INTERVAL` and COALESCE/IFNULL/IF/CASE over
   temporal values are declared `temporalDecl`, and `ColumnTypeHints` picks
@@ -2387,7 +2388,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   without a default that an INSERT leaves out is 1364
   (`catalog.ErrNoDefaultValue`, checked in `buildInsertRow` when the table
   has no INSERT triggers), and a row refused by its column checks gives its
-  AUTO_INCREMENT value back (`releaseAutoIncrementOnCheck`; duplicate keys
+  AUTO_INCREMENT value back (`releaseAutoIncrementOnCheck`; the counter stops at the int64 maximum,
+  `nextAutoIncrement`: a BIGINT key then repeats it, 1062, and a BIGINT
+  UNSIGNED one, raised there by a value past it, fails with 1467; duplicate keys
   and foreign keys keep it, as in InnoDB; a row INSERT IGNORE skips gives
   it to the statement's next row, and the statement uses up one value per
   row, `ignoredAutoIncrements`); 1054, 1061, 1136,
@@ -2407,7 +2410,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   the check its type implies); an unnamed ALTER TABLE ADD CHECK takes the
   next t_chk_N past the highest in use (`AlterTableAddCheckConstraint`).
   RENAME TABLE renames old_chk_ names (`renameGeneratedCheckNames`) and
-  CREATE TABLE LIKE renumbers them (`renumberCopiedChecks`). `CHECK ...
+  CREATE TABLE LIKE renames every copied CHECK, named ones too, t_chk_N in
+  display order (`renumberCopiedChecks`; key part options are copied). `CHECK ...
   NOT ENFORCED` is kept unchecked (`CheckDef.NotEnforced`; a column's goes
   to the table checks, `ColumnDef.UnenforcedCheck`); `ALTER CHECK x [NOT]
   ENFORCED` is `Catalog.AlterCheckEnforcement`, which validates rows when

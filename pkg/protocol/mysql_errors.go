@@ -40,6 +40,7 @@ var mysqlSQLStates = map[uint16]string{
 	1747: "HY000", // ER_PARTITION_CLAUSE_ON_NONPARTITIONED
 	1748: "HY000", // ER_ROW_DOES_NOT_MATCH_GIVEN_PARTITION_SET
 	3572: "HY000", // ER_LOCK_NOWAIT
+	1467: "HY000", // ER_AUTOINC_READ_FAILED
 	1050: "42S01", // ER_TABLE_EXISTS_ERROR
 	1051: "42S02", // ER_BAD_TABLE_ERROR
 	1054: "42S22", // ER_BAD_FIELD_ERROR
@@ -251,6 +252,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1213
 	case errors.Is(err, catalog.ErrLockNowait):
 		return 3572
+	case errors.Is(err, catalog.ErrAutoIncrementExhausted):
+		return 1467
 	case errors.Is(err, engine.ErrTableLockWaitTimeout), errors.Is(err, catalog.ErrLockWaitTimeout):
 		return 1205
 	case errors.As(err, new(*engine.ErrTableReadLocked)):

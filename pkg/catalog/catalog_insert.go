@@ -812,8 +812,12 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 		}
 
 		if !compositePK && (!hasPrimaryKey || key == "") {
-			autoIncValue = atomic.AddInt64(&table.AutoIncSeq, 1)
-			autoIncValue = cappedAutoIncrement(table, autoIncValue)
+			next, nextErr := nextAutoIncrement(table)
+			if nextErr != nil {
+				insertErr = nextErr
+				break
+			}
+			autoIncValue = cappedAutoIncrement(table, next)
 			key = formatKey(autoIncValue)
 		} else if compositePK || nonKeyAutoIncrement(table) {
 			autoIncValue = c.compositeAutoIncrement(table, insertColIndices, valueRow, args)
@@ -963,6 +967,7 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 			firstAutoInc = autoIncValue
 		}
 		noteExplicitInsertID(ctx, table, rowValues, autoIncValue)
+		raiseUnsignedAutoIncrement(table, rowValues)
 		rowsAffected++
 		// AFTER INSERT triggers fire for each row once it is inserted, as
 		// in MySQL, so a trigger reading the table sees the rows inserted
@@ -1656,7 +1661,7 @@ func (c *Catalog) buildInsertRow(table *TableDef, insertColIndices []int, insert
 	// Set defaults for all columns first.
 	for i, col := range table.Columns {
 		if col.AutoIncrement {
-			rowValues[i] = float64(autoIncValue)
+			rowValues[i] = autoIncrementCell(&col, autoIncValue)
 		} else if col.defaultExpr != nil && !supplied[i] {
 			if defaultReadsColumns(table, col.defaultExpr) {
 				continue // evaluated over the row below
@@ -1753,7 +1758,7 @@ func (c *Catalog) buildInsertRow(table *TableDef, insertColIndices []int, insert
 	// left out was stored as the generated number ('1', '2', ...).
 	for i, col := range table.Columns {
 		if col.PrimaryKey && rowValues[i] == nil && autoIncValue > 0 && (col.Type == "INTEGER" || col.AutoIncrement) {
-			rowValues[i] = float64(autoIncValue)
+			rowValues[i] = autoIncrementCell(&table.Columns[i], autoIncValue)
 		}
 	}
 
@@ -2050,6 +2055,7 @@ func (c *Catalog) insertLocked(ctx context.Context, stmt *query.InsertStmt, args
 				firstAutoInc = autoIncValue
 			}
 			noteExplicitInsertID(ctx, table, rowValues, autoIncValue)
+			raiseUnsignedAutoIncrement(table, rowValues)
 			rowsAffected++
 			if trigErr := c.fireAfterInsertTriggers(ctx, stmt, table, bufferedRow); trigErr != nil {
 				insertErr = trigErr
@@ -2078,6 +2084,7 @@ func (c *Catalog) insertLocked(ctx context.Context, stmt *query.InsertStmt, args
 			firstAutoInc = autoIncValue
 		}
 		noteExplicitInsertID(ctx, table, rowValues, autoIncValue)
+		raiseUnsignedAutoIncrement(table, rowValues)
 		rowsAffected++
 		if trigErr := c.fireAfterInsertTriggers(ctx, stmt, table, insertedRow); trigErr != nil {
 			insertErr = trigErr
@@ -2224,7 +2231,10 @@ func (c *Catalog) prepareInsertRow(
 
 	if !compositePK && (!hasPrimaryKey || key == "") {
 		// Generate auto-increment key (per-table counter)
-		generated := atomic.AddInt64(&table.AutoIncSeq, 1)
+		generated, nextErr := nextAutoIncrement(table)
+		if nextErr != nil {
+			return nil, "", 0, false, nextErr
+		}
 		autoIncValue = cappedAutoIncrement(table, generated)
 		key = formatKey(autoIncValue)
 		if autoIncValue != generated && tree != nil {

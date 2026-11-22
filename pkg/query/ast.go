@@ -1989,6 +1989,9 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	if v, ok := binaryCaseConversion(e.Name, e.Args, args, ev); ok {
 		return v, nil
 	}
+	if v, ok, err := nullIfByEquality(e, args, ev); ok {
+		return v, err
+	}
 	foldCollatedArguments(e.Name, e.Args, args, ev)
 	caseInsensitiveRegexp(e.Name, e.Args, args, ev)
 	if len(args) == 1 && strings.EqualFold(e.Name, "RAND") {
@@ -3800,4 +3803,34 @@ type OutfileClause struct {
 	File string
 	Dump bool // INTO DUMPFILE: one row, its values written as they are
 	FileFormat
+}
+
+// nullIfByEquality evaluates NULLIF(a, b) as MySQL defines it, CASE WHEN
+// a = b THEN NULL ELSE a END: the comparison is the = operator's, under
+// the operands' collation (NULLIF('a', 'A') is NULL under a _ci one) and
+// with a number compared with a string as its leading number (NULLIF(0,
+// 'abc') is NULL). The arguments are evaluated again for it, as MySQL
+// does. A NULL argument leaves a as it is.
+func nullIfByEquality(e *FunctionCall, args []interface{}, ev Evaluator) (interface{}, bool, error) {
+	if !strings.EqualFold(e.Name, "NULLIF") || len(e.Args) != 2 || len(args) != 2 {
+		return nil, false, nil
+	}
+	if args[0] == nil || args[1] == nil {
+		return args[0], true, nil
+	}
+	eq, err := (&BinaryExpr{Left: e.Args[0], Operator: TokenEq, Right: e.Args[1]}).Evaluate(ev)
+	if err != nil {
+		return nil, true, err
+	}
+	switch x := eq.(type) {
+	case bool:
+		if x {
+			return nil, true, nil
+		}
+	case int64:
+		if x != 0 {
+			return nil, true, nil
+		}
+	}
+	return args[0], true, nil
 }

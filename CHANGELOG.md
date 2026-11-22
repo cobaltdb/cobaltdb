@@ -8,6 +8,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- SELECT * over USING and NATURAL joins carries each column's declared
+  type to clients (a DECIMAL(8,2) column after the common column went out
+  untyped, 100 instead of 100.00).
+- A BIGINT AUTO_INCREMENT column generates 9223372036854775807 (it was
+  refused as out of range: the value went through a float64) and the next
+  insert is then a duplicate key (1062), as in MySQL; a BIGINT UNSIGNED
+  counter past 9223372036854775807 fails with MySQL's 1467 (it started
+  over at 1). MySQL goes on numbering such a column up to 2^64-2.
+- NULLIF(a, b) compares like `a = b`: under the operands' collation
+  (NULLIF(ci_col, 'ABC') is NULL for 'abc') and with a string compared
+  with a number as its leading number (NULLIF(0, 'abc') is NULL); it
+  compared byte-wise and by type.
+- CREATE TABLE t LIKE src names every copied CHECK t_chk_1, t_chk_2, ...
+  in the order SHOW CREATE TABLE lists src's (named ones kept their
+  names), and copies key part prefix lengths and DESC (they were
+  dropped), as MySQL does.
 - A user variable assigned a DOUBLE stays a DOUBLE (`SET @f = 1e3`, then
   `@f / 3` is 333.3333333333333; it was read back as an integer and
   divided as a DECIMAL), and the GROUP_CONCAT cut warning is MySQL's 1260

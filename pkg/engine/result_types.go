@@ -182,6 +182,12 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 		}
 		switch e := expr.(type) {
 		case *query.StarExpr:
+			if e.Table == "" && !unknown {
+				if types, ok := coalescedStarTypes(stmt, sources); ok {
+					out = append(out, types...)
+					continue
+				}
+			}
 			for _, s := range sources {
 				if matches(s, e.Table) {
 					for i, typ := range s.types {
@@ -2201,4 +2207,91 @@ func mixedDateDatetime(e query.Expression, lookup func(qualifier, column string)
 		}
 	}
 	return date && datetime
+}
+
+// coalescedStarTypes types SELECT * of a join chain with USING or NATURAL
+// joins in MySQL's column order: each such join lists the common columns
+// first (in the left side's order, typed by it), then the left side's
+// other columns, then the right side's. The plain concatenation of the
+// tables' columns typed the columns after a common one by their
+// neighbors' types (a DECIMAL(8,2) lost its scale). ok is false for
+// chains it does not cover (RIGHT/FULL USING joins, join groups, tables
+// whose columns are not known).
+func coalescedStarTypes(stmt *query.SelectStmt, sources []resultSource) ([]string, bool) {
+	if stmt.From == nil || stmt.From.JoinGroup != nil || len(sources) != 1+len(stmt.Joins) {
+		return nil, false
+	}
+	coalesces := false
+	for _, j := range stmt.Joins {
+		if j.Table == nil || j.Table.JoinGroup != nil {
+			return nil, false
+		}
+		if len(j.Using) > 0 || j.Natural {
+			if j.Type == query.TokenRight || j.Type == query.TokenFull || j.Type == query.TokenOuter {
+				return nil, false
+			}
+			coalesces = true
+		}
+	}
+	if !coalesces {
+		return nil, false
+	}
+	type col struct{ name, typ string }
+	visible := func(s resultSource) []col {
+		var out []col
+		for i, c := range s.cols {
+			if i < len(s.invisible) && s.invisible[i] {
+				continue
+			}
+			typ := ""
+			if i < len(s.types) {
+				typ = s.types[i]
+			}
+			out = append(out, col{c, typ})
+		}
+		return out
+	}
+	left := visible(sources[0])
+	for k, j := range stmt.Joins {
+		right := visible(sources[k+1])
+		if len(j.Using) == 0 && !j.Natural {
+			left = append(left, right...)
+			continue
+		}
+		common := map[string]bool{}
+		if j.Natural {
+			inRight := map[string]bool{}
+			for _, c := range right {
+				inRight[strings.ToLower(c.name)] = true
+			}
+			for _, c := range left {
+				if inRight[strings.ToLower(c.name)] {
+					common[strings.ToLower(c.name)] = true
+				}
+			}
+		} else {
+			for _, u := range j.Using {
+				common[strings.ToLower(u)] = true
+			}
+		}
+		var first, rest []col
+		for _, c := range left {
+			if common[strings.ToLower(c.name)] {
+				first = append(first, c)
+			} else {
+				rest = append(rest, c)
+			}
+		}
+		for _, c := range right {
+			if !common[strings.ToLower(c.name)] {
+				rest = append(rest, c)
+			}
+		}
+		left = append(first, rest...)
+	}
+	out := make([]string, len(left))
+	for i, c := range left {
+		out[i] = c.typ
+	}
+	return out, true
 }

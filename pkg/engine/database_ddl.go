@@ -210,6 +210,9 @@ func (db *DB) executeCreateTableLike(ctx context.Context, stmt *query.CreateTabl
 			Columns:   db.functionalKeyParts(stmt.LikeTable, idx.Columns),
 			Unique:    idx.Unique,
 			Invisible: idx.Invisible,
+			Spatial:   idx.Spatial,
+			// Key part options ((10), DESC) are copied, as in MySQL.
+			ColumnOptions: append([]string(nil), idx.ColumnOptions...),
 		}
 		if err := db.createIndexWithFunctionalParts(copyIdx, db.catalog.CreateIndex); err != nil {
 			return Result{}, err
@@ -1809,55 +1812,27 @@ func (db *DB) dropPrimaryKeyFoldIndex(table string) error {
 	return nil
 }
 
-// renumberCopiedChecks gives the CHECKs CREATE TABLE t LIKE src copies
-// under src's generated names (src_chk_...) the names t_chk_1, t_chk_2,
-// ... in the order of the old names, as MySQL does; the copy kept src's
-// names.
-func renumberCopiedChecks(create *query.CreateTableStmt, src string) {
-	prefix := strings.ToLower(src) + "_chk_"
+// renumberCopiedChecks gives every CHECK that CREATE TABLE t LIKE src
+// copies the name t_chk_1, t_chk_2, ... in the order SHOW CREATE TABLE
+// lists src's constraints (by name, ignoring case), as MySQL does:
+// constraint names are unique per schema, so named ones are renamed too.
+// The copy kept the names of src's named constraints.
+func renumberCopiedChecks(create *query.CreateTableStmt, _ string) {
 	var names []*string
-	taken := map[string]bool{}
-	note := func(name *string) {
-		if strings.HasPrefix(strings.ToLower(*name), prefix) {
-			names = append(names, name)
-		} else if *name != "" {
-			taken[strings.ToLower(*name)] = true
-		}
-	}
 	for _, col := range create.Columns {
-		if col != nil && col.Check != nil {
-			note(&col.CheckName)
+		if col != nil && col.Check != nil && col.CheckName != "" {
+			names = append(names, &col.CheckName)
 		}
 	}
 	for i := range create.CheckConstraints {
-		note(&create.CheckConstraints[i].Name)
-	}
-	suffix := func(name string) (int, string) {
-		rest := name[len(prefix):]
-		n, err := strconv.Atoi(rest)
-		if err != nil {
-			return int(^uint(0) >> 1), rest
+		if create.CheckConstraints[i].Name != "" {
+			names = append(names, &create.CheckConstraints[i].Name)
 		}
-		return n, rest
 	}
 	sort.SliceStable(names, func(i, j int) bool {
-		ni, ri := suffix(*names[i])
-		nj, rj := suffix(*names[j])
-		if ni != nj {
-			return ni < nj
-		}
-		return ri < rj
+		return strings.ToLower(*names[i]) < strings.ToLower(*names[j])
 	})
-	k := 0
-	for _, name := range names {
-		for {
-			k++
-			next := fmt.Sprintf("%s_chk_%d", create.Table, k)
-			if !taken[strings.ToLower(next)] {
-				*name = next
-				taken[strings.ToLower(next)] = true
-				break
-			}
-		}
+	for k, name := range names {
+		*name = fmt.Sprintf("%s_chk_%d", create.Table, k+1)
 	}
 }
