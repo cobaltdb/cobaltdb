@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- DEFAULT(col) inside an INSERT ... VALUES expression (DEFAULT(a) + 1,
+  CONCAT(DEFAULT(b), 'y')) is the column's default; it failed with
+  "unknown function: DEFAULT".
 - A DOUBLE value of exactly 1e15 or -1e15 reads back as a double (1e15
   in text, CONCAT and JSON, as MySQL writes it; rows decoded it as the
   integer 1000000000000000), JSON writes small doubles in fixed notation

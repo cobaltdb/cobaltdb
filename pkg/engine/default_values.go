@@ -62,6 +62,27 @@ func (db *DB) resolveDefaultValues(stmt query.Statement) (query.Statement, error
 		}
 		return cp, nil
 	case *query.InsertStmt:
+		if valuesUseDefaultCall(s.Values) {
+			// DEFAULT(col) inside a VALUES expression (DEFAULT(a) + 1)
+			// is col's default; the bare DEFAULT keyword is left to the
+			// insert, which fills the column itself. It failed with
+			// "unknown function: DEFAULT".
+			cp := query.CloneStatement(s).(*query.InsertStmt)
+			for _, row := range cp.Values {
+				for i, e := range row {
+					if _, bare := e.(*query.DefaultExpr); bare {
+						continue
+					}
+					v, err := db.replaceDefaults(e, cp.Table, "")
+					if err != nil {
+						return nil, err
+					}
+					row[i] = v
+				}
+			}
+			s = cp
+			stmt = cp
+		}
 		if s.OnConflict == nil || !setsUseDefault(s.OnConflict.DoUpdate) {
 			return stmt, nil
 		}
@@ -95,6 +116,28 @@ func setsUseDefault(sets []*query.SetClause) bool {
 		})
 		if found {
 			return true
+		}
+	}
+	return false
+}
+
+// valuesUseDefaultCall reports whether an INSERT's VALUES rows call
+// DEFAULT(col).
+func valuesUseDefaultCall(rows [][]query.Expression) bool {
+	for _, row := range rows {
+		for _, e := range row {
+			found := false
+			holder := struct{ E query.Expression }{e}
+			walkUpsertColumns(reflect.ValueOf(&holder).Elem().Field(0), func(v reflect.Value) bool {
+				if fc, ok := v.Interface().(*query.FunctionCall); ok && strings.EqualFold(fc.Name, "DEFAULT") && len(fc.Args) == 1 {
+					found = true
+					return true
+				}
+				return false
+			})
+			if found {
+				return true
+			}
 		}
 	}
 	return false

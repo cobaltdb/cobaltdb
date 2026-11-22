@@ -2073,7 +2073,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`sequentialSetRow`, MySQL's left-to-right rule); the engine API keeps
   the standard rule (SET a = b, b = a swaps), and a multi-table UPDATE's
   `PredicateFunc` values read the stored row. `SET c = DEFAULT`,
-  `DEFAULT(col)` and ODKU `c = DEFAULT` are replaced by the column's
+  `DEFAULT(col)` (also inside INSERT VALUES expressions,
+  `valuesUseDefaultCall`) and ODKU `c = DEFAULT` are replaced by the column's
   default expression before execution (`resolveDefaultValues`,
   `pkg/engine/default_values.go`; 1364 for NOT NULL without one; a NOT
   NULL ENUM's is its first member, `catalog.EnumImplicitDefault`), and
