@@ -846,7 +846,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   nullable column sets `ColumnDef.NoDefault` (omitted: 1364, no DEFAULT
   NULL in SHOW CREATE). ADD COLUMN backfills a NOT NULL
   column without DEFAULT with the type's implicit default
-  (`implicitColumnDefault`) and numbers an AUTO_INCREMENT one; a DEFAULT
+  (`implicitColumnDefault`) and numbers an AUTO_INCREMENT one (which must
+  lead a key, 1075, `createTableAutoKeyError`/`alterTableAutoKeyError`,
+  and is NOT NULL; MODIFY to AUTO_INCREMENT numbers NULL/0 values); a DEFAULT
   goes through `enforceColumnTypes` first (DEFAULT '0' on TINYINT is 0).
 - **SHOW CREATE and mysqldump** — `SHOW CREATE TABLE` prints MySQL DDL
   from `Catalog.MySQLCreateTable` (`catalog_show_create.go`: declared
@@ -2121,7 +2123,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   if unchanged), holding `c.mu` shared. Autovacuum picks tables by dead
   tuples over the trees' key counts (`deadTupleRatioLocked`); commits count
   the tombstones they write (`noteCommittedTombstones`), the direct DELETE
-  path counts its own, and `CountDeadTuples` recounts them on open. A new
+  path counts its own, and `CountDeadTuples` recounts them on open; the
+  counts are keyed by table name and reset at CREATE TABLE
+  (`resetTupleCounts`). A new
   path that writes tombstones must count them, or they are never vacuumed. Never swap a table or index tree for a new one while
   transactions may hold it: their COMMIT applies to the tree they cached.
 - **Table size (~4 GiB serialized per table/index tree, RAM-bound)** — each

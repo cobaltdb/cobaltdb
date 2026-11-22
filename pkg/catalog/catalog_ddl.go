@@ -291,6 +291,7 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 
 	c.tables[stmt.Table] = tableDef
 	c.tableTrees[stmt.Table] = tree // Store the tree for data operations
+	c.resetTupleCounts(stmt.Table)
 
 	// Store table definition in catalog tree before exposing the create as
 	// successful. If persistence fails, remove in-memory metadata so callers
@@ -317,6 +318,24 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 	}
 
 	return nil
+}
+
+// resetTupleCounts forgets the dead and live tuple counts kept under a
+// table's name (and its partitions'): they are keyed by name and survived
+// DROP TABLE, so a table created again under the name started with the
+// old table's dead tuples, and information_schema's TABLE_ROWS (rows less
+// dead tuples) came out short (3 for 4 rows).
+func (c *Catalog) resetTupleCounts(table string) {
+	c.vacuumMu.Lock()
+	defer c.vacuumMu.Unlock()
+	for _, m := range []map[string]int64{c.deadTuples, c.liveTuples} {
+		delete(m, table)
+		for name := range m {
+			if strings.HasPrefix(name, table+":") {
+				delete(m, name)
+			}
+		}
+	}
 }
 
 func (c *Catalog) CreateCollection(stmt *query.CreateCollectionStmt) error {
@@ -353,6 +372,7 @@ func (c *Catalog) CreateCollection(stmt *query.CreateCollectionStmt) error {
 	}
 	c.tables[stmt.Name] = tableDef
 	c.tableTrees[stmt.Name] = tree
+	c.resetTupleCounts(stmt.Name)
 	if err := c.storeTableDef(tableDef); err != nil {
 		delete(c.tables, stmt.Name)
 		delete(c.tableTrees, stmt.Name)

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
@@ -162,6 +163,11 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 
 	type rowUpdate struct{ key, data, old []byte }
 	var updates []rowUpdate
+	// MODIFY making a column AUTO_INCREMENT numbers its NULL and 0 values
+	// in key order from the largest value so far, as MySQL's table copy
+	// does (NULL, 5, NULL, 0 become 1, 5, 6, 7); they were kept.
+	numbering := newCol.AutoIncrement && !old.AutoIncrement
+	var autoMax int64
 	if tree, ok := c.tableTrees[stmt.Table]; ok && stmt.Action == "MODIFY" {
 		newlyUnique := newCol.Unique && !old.Unique
 		seen := map[string]bool{}
@@ -197,6 +203,14 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 					return fmt.Errorf("generated column '%s': %w", newCol.Name, gerr)
 				}
 				v = gv
+			}
+			if numbering {
+				if n, ok := toFloat64(v); v == nil || (ok && n == 0) {
+					autoMax++
+					v = autoMax
+				} else if ok && int64(n) > autoMax {
+					autoMax = int64(n)
+				}
 			}
 			if newCol.Type == "TEXT" {
 				v, _ = convertColumnValue(newCol, v) // a number becomes its text
@@ -294,6 +308,9 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 
 	table.Columns = newColumns
 	table.buildColumnIndexCache()
+	if numbering && autoMax > atomic.LoadInt64(&table.AutoIncSeq) {
+		atomic.StoreInt64(&table.AutoIncSeq, autoMax)
+	}
 	if len(updates) > 0 {
 		tree := c.tableTrees[stmt.Table]
 		for _, u := range updates {

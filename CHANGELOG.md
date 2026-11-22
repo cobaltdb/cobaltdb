@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- An AUTO_INCREMENT column must be the first column of a key, and a
+  table may have only one (MySQL's 1075 "Incorrect table definition; there
+  can be only one auto column and it must be defined as a key"), in CREATE
+  TABLE and ALTER TABLE ADD/MODIFY/CHANGE; such definitions were accepted.
+  AUTO_INCREMENT columns are NOT NULL, and MODIFY making a column
+  AUTO_INCREMENT numbers its NULL and 0 values, as in MySQL.
+- A table created under a dropped table's name no longer inherits its
+  dead tuple count: information_schema TABLE_ROWS and SHOW INDEX
+  Cardinality came out short.
 - SIN, COS, TAN, COT, ASIN, ACOS, ATAN, ATAN2, EXP, LN, LOG, LOG2, LOG10
   and POW return MySQL's (glibc's) values: Go's math package was off by
   one unit in the last place for a large share of arguments (`TAN(1)` was
