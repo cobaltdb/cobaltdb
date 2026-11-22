@@ -60,6 +60,22 @@ func init() {
 	for _, f := range []string{"IF", "REPLACE"} {
 		nativeFunctionArity[f] = functionArity{3, 3, true}
 	}
+	for f, a := range map[string]functionArity{
+		"ROUND": {1, 2, false}, "CONCAT": {1, -1, false}, "ELT": {2, -1, false},
+		"FIELD": {2, -1, false}, "MAKE_SET": {2, -1, false}, "EXPORT_SET": {3, 5, false},
+		"LOCATE": {2, 3, false}, "LOAD_FILE": {1, 1, false}, "GREATEST": {2, -1, false},
+		"LEAST": {2, -1, false}, "FROM_UNIXTIME": {1, 2, false}, "UNIX_TIMESTAMP": {0, 1, false},
+		"YEARWEEK": {1, 2, false}, "BENCHMARK": {2, 2, false}, "FOUND_ROWS": {0, 0, false},
+		"LAST_INSERT_ID": {0, 1, false}, "ICU_VERSION": {0, 0, false}, "UUID_SHORT": {0, 0, false},
+		"LOG": {1, 2, true}, "FORMAT": {2, 3, true}, "SUBSTRING": {2, 3, true},
+		"SUBSTR": {2, 3, true}, "ADDDATE": {2, 2, true}, "SUBDATE": {2, 2, true},
+		"TIMESTAMP": {1, 2, true}, "WEEK": {1, 2, true}, "UTC_DATE": {0, 0, true},
+		"CHARSET": {1, 1, true}, "COLLATION": {1, 1, true}, "USER": {0, 0, true},
+		"CURRENT_USER": {0, 0, true}, "SESSION_USER": {0, 0, true}, "SYSTEM_USER": {0, 0, true},
+		"SCHEMA": {0, 0, true}, "ROW_COUNT": {0, 0, true},
+	} {
+		nativeFunctionArity[f] = a
+	}
 	nativeFunctionArity["CURDATE"] = functionArity{0, 0, true}
 	nativeFunctionArity["NOW"] = functionArity{0, 1, true}
 	nativeFunctionArity["DATABASE"] = functionArity{0, 0, true}

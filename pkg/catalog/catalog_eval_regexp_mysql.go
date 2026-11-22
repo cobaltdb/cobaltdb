@@ -81,6 +81,13 @@ func regexpArgs(name string, args []interface{}, max int) (s, pattern string, in
 		}
 		n, ok := toInt(args[i])
 		if !ok {
+			// A string is its number, as in MySQL's REGEXP_INSTR(s, p, '2').
+			var f float64
+			if f, ok = toFloat64(arithmeticOperand(args[i])); ok {
+				n = int(f)
+			}
+		}
+		if !ok {
 			return "", "", nil, "", false, fmt.Errorf("%s: argument %d must be an integer", name, i+1)
 		}
 		ints[i-2] = int64(n)

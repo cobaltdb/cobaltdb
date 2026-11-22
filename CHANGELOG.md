@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- More builtins have their argument counts checked at parse time
+  (ROUND, LOG, CONCAT, ELT, FIELD, LOCATE, FORMAT, SUBSTRING, WEEK,
+  FROM_UNIXTIME, USER, ...), with MySQL's 1582 or 1064. An unknown regexp
+  match type is 1210 (it was 1105), and REGEXP_INSTR/SUBSTR/REPLACE read a
+  string position or occurrence as its number (it was an error).
 - MySQL builtins called with the wrong number of arguments are refused
   when the statement is parsed, as in MySQL: 1582 for native functions
   (ABS(1, 2) returned 1, ignoring the extra argument; LPAD('a', 5) failed

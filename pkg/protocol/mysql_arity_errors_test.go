@@ -13,7 +13,8 @@ import (
 // ignored), one its grammar spells out (LEFT, IF, NOW) 1064, an unknown
 // CAST type and LIMIT 'a' 1064 (the CAST returned its operand, the LIMIT
 // failed when run with 1105), a two-column IN/ANY subquery 1241 (1105)
-// and a malformed UUID_TO_BIN argument 1411.
+// a malformed UUID_TO_BIN argument 1411 and an unknown regexp match type
+// 1210.
 func TestMySQLStatementShapeErrors(t *testing.T) {
 	db, err := engine.Open(":memory:", nil)
 	if err != nil {
@@ -39,6 +40,12 @@ func TestMySQLStatementShapeErrors(t *testing.T) {
 		"SELECT * FROM er LIMIT 'a'": 1064,
 		"SELECT 1 FROM er WHERE v IN (SELECT id, v FROM er)":    1241,
 		"SELECT 1 FROM er WHERE v > ANY (SELECT id, v FROM er)": 1241,
+		"SELECT ROUND(1, 2, 3)":                                 1582,
+		"SELECT CONCAT()":                                       1582,
+		"SELECT LOCATE('a', 'b', 1, 2)":                         1582,
+		"SELECT LOG(1, 2, 3)":                                   1064,
+		"SELECT USER(1)":                                        1064,
+		"SELECT REGEXP_LIKE('a', 'A', 'x')":                     1210,
 		"SELECT UUID_TO_BIN('x')":                               1411,
 	} {
 		rows, err := db.Query(ctx, q)
@@ -53,7 +60,7 @@ func TestMySQLStatementShapeErrors(t *testing.T) {
 			t.Errorf("%s: code %d (%v), want %d", q, got, err, want)
 		}
 	}
-	for _, q := range []string{"SELECT ATAN(1, 2)", "SELECT RAND(1) IS NOT NULL", "SELECT NOW(3) IS NOT NULL", "SELECT CAST(1 AS INTEGER), CAST('2' AS UNSIGNED INT)"} {
+	for _, q := range []string{"SELECT ATAN(1, 2)", "SELECT RAND(1) IS NOT NULL", "SELECT NOW(3) IS NOT NULL", "SELECT CAST(1 AS INTEGER), CAST('2' AS UNSIGNED INT)", "SELECT REGEXP_INSTR('abc', 'c', '2')", "SELECT LOG(2, 8), ROUND(1.5), CONCAT('a'), FORMAT(1, 2, 'de_DE')"} {
 		rows, err := db.Query(ctx, q)
 		if err != nil {
 			t.Errorf("%s: %v", q, err)
