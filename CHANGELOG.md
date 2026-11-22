@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A DOUBLE value of exactly 1e15 or -1e15 reads back as a double (1e15
+  in text, CONCAT and JSON, as MySQL writes it; rows decoded it as the
+  integer 1000000000000000), JSON writes small doubles in fixed notation
+  down to 1e-15 (JSON_ARRAY(1e-7) is [0.0000001]; it was [1e-7]) and
+  whole DOUBLE values from 1e15 up in exponent form ([1e15]).
 - More builtins have their argument counts checked at parse time
   (ROUND, LOG, CONCAT, ELT, FIELD, LOCATE, FORMAT, SUBSTRING, WEEK,
   FROM_UNIXTIME, USER, ...), with MySQL's 1582 or 1064. An unknown regexp

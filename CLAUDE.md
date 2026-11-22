@@ -2334,7 +2334,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   YEAR columns get a YEAR hint (MYSQL_TYPE_YEAR, zero-filled to four
   digits in text results, `formatYears`; not for MIN/MAX);
   doubles convert to text through `query.MySQLDoubleText` (exponent form
-  from 1e15 up unless digits follow the point, as MySQL; JSON doubles with `MySQLJSONDoubleText`), while
+  from 1e15 up unless digits follow the point, as MySQL; JSON doubles with `MySQLJSONDoubleText`,
+  also for small and whole approximate values in `JSONArgument`; row
+  decoders turn whole doubles into int64 only strictly inside +-1e15), while
   an integer literal past BIGINT is a DECIMAL (`query.BigIntegerLiteral`)
   and keeps its digits;
   derived set operations are typed by `setOpResultSource` (branches'

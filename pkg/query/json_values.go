@@ -297,10 +297,16 @@ func JSONArgument(e Expression, v interface{}, ev Evaluator) interface{} {
 				return t
 			}
 		}
-		if f, whole := wholeNumber(v); whole && math.Abs(f) < 1e15 && approximateExpr(e, ev, 0) {
+		if f, whole := wholeNumber(v); whole && approximateExpr(e, ev, 0) {
 			// A DOUBLE is written with ".0" when whole, as MySQL embeds
 			// it: JSON_OBJECT('a', double_col) of 2 is {"a": 2.0} (a
 			// DOUBLE column may hold the value as an integer).
+			return JSONText(MySQLJSONDoubleText(f))
+		}
+		if f, isFloat := v.(float64); isFloat && f != 0 && math.Abs(f) < 1e-6 && approximateExpr(e, ev, 0) {
+			// MySQL writes a small double in fixed notation down to
+			// 1e-15 ([0.0000001]); the JSON encoder's exponent form
+			// (1e-7) started below 1e-6.
 			return JSONText(MySQLJSONDoubleText(f))
 		}
 		return decimalJSONValue(e, v, ev)

@@ -382,7 +382,7 @@ func restoreBinaryRowNumber(num json.Number) interface{} {
 	if err != nil {
 		return num.String()
 	}
-	if f == float64(int64(f)) && f >= -1e15 && f <= 1e15 {
+	if f == float64(int64(f)) && f > -1e15 && f < 1e15 {
 		return int64(f)
 	}
 	return f
@@ -549,7 +549,7 @@ func decodeVersionedRow(data []byte, numCols int) (VersionedRow, error) {
 	// Restore integer types lost by JSON unmarshaling
 	for i, v := range vrow.Data {
 		if f, ok := v.(float64); ok {
-			if f == float64(int64(f)) && f >= -1e15 && f <= 1e15 {
+			if f == float64(int64(f)) && f > -1e15 && f < 1e15 {
 				vrow.Data[i] = int64(f)
 			}
 		}
@@ -798,7 +798,7 @@ func decodeVersionedRowFastEx(data []byte, numCols int, out []interface{}, strin
 				if err != nil {
 					return VersionedRow{}, stringIdx, false
 				}
-				if hasExp && fv == math.Trunc(fv) && fv >= -1e15 && fv <= 1e15 {
+				if hasExp && fv == math.Trunc(fv) && fv > -1e15 && fv < 1e15 {
 					// A whole number in exponent form (4.4e+06) reads as
 					// an integer, as the json.Unmarshal path this form
 					// used to fall back to returned it.
