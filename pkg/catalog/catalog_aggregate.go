@@ -1010,7 +1010,7 @@ func (c *Catalog) collectAggregateInput(ci selectColInfo, row []interface{}, col
 		// writes it).
 		if len(ci.aggregateArgs) >= 1 {
 			if v, ok := fallback(); ok {
-				return query.DecimalText(ci.aggregateArgs[0], v, &EvalContext{Catalog: c, Columns: columns}), true
+				return query.StringContextText(ci.aggregateArgs[0], v, &EvalContext{Catalog: c, Columns: columns}), true
 			} else {
 				return v, ok
 			}

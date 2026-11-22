@@ -375,7 +375,9 @@ func evalStringLocate(evalArgs []interface{}) funcResult {
 		if f, ok := toFloat64(arithmeticOperand(evalArgs[2])); ok {
 			// MySQL: a position below 1 finds nothing (it searched from
 			// the start).
-			if f < 1 {
+			// A start past the string's end finds nothing, not even
+			// an empty substring (LOCATE('', 'abc', 5) is 0).
+			if f < 1 || f-1 > float64(len(runes)) {
 				return funcResult{int64(0), nil}
 			}
 			start = clampSigned(f, len(runes)) - 1
@@ -383,6 +385,11 @@ func evalStringLocate(evalArgs []interface{}) funcResult {
 	}
 	if start > len(runes) {
 		return funcResult{int64(0), nil}
+	}
+	if needle == "" {
+		// MySQL's Item_func_locate answers an empty substring with the
+		// start's BYTE offset + 1: LOCATE('', 'ğü', 3) is 5.
+		return funcResult{int64(len(string(runes[:start])) + 1), nil}
 	}
 	sub := string(runes[start:])
 	idx := strings.Index(sub, needle)

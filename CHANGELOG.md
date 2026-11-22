@@ -8,6 +8,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- SIN, COS, TAN, COT, ASIN, ACOS, ATAN, ATAN2, EXP, LN, LOG, LOG2, LOG10
+  and POW return MySQL's (glibc's) values: Go's math package was off by
+  one unit in the last place for a large share of arguments (`TAN(1)` was
+  1.557407724654902, MySQL's 1.5574077246549023). The functions are now
+  computed in double-double arithmetic and rounded once, and LOG10 follows
+  glibc's formula; a rare near-tie can still differ from glibc.
+- `POW` of a negative base to a fractional power fails with 1690 "DOUBLE
+  value is out of range", as in MySQL (it returned NULL).
+- Doubles of 1e15 and more with digits after the point are written in
+  fixed notation, as MySQL writes them (`1000000000000000.5`, it was
+  `1.0000000000000005e15`); whole values keep the exponent form (`1e15`).
+- A set operation over integer columns and literals has an integer type
+  (the larger of the two, an integer literal counting as BIGINT), so
+  `CREATE TABLE ... AS SELECT int_col UNION SELECT 2` makes a bigint column
+  (it was text) and AVG over such a derived column is a DECIMAL with scale
+  4 (1.6667, it was 1.6666666666666667).
+- A transaction whose timeout has passed fails at COMMIT with
+  ErrTxnTimeout even when its context's timer has not fired yet (under
+  load an expired transaction could commit).
+- A BIT(n) column read as a string (string functions, LIKE, CAST AS
+  CHAR/BINARY, GROUP_CONCAT, an IF/CASE branch next to a string) is its
+  big-endian bytes, as in MySQL: `CONCAT(b)` of `b'01000001'` is 'A' (it
+  was '65'). Arithmetic, HEX(b) and comparisons with numbers are unchanged.
+- A temporal expression (CAST AS DATE/DATETIME/TIME, DATE(), CURDATE(),
+  `d + INTERVAL ...`) compared with a number compares as its number:
+  `DATE('2024-01-01') = 20240101` is true (it compared the text as a
+  string and was false).
+- Interval arithmetic of days and shorter units that lands in year 0
+  returns MySQL's zero date part: `DATE_SUB('0001-01-01', INTERVAL 1 DAY)`
+  is '0000-00-00' (it was '0000-12-31').
+- LOCATE with a start past the string's end returns 0, also for an empty
+  substring (`LOCATE('', 'abc', 5)` was 4), and an empty substring is
+  found at the start's byte offset + 1, as MySQL answers it.
 - Result types: COALESCE/IFNULL with a DOUBLE (or string) argument is no
   longer DECIMAL-typed (`COALESCE(double_col, dec_col)` is DOUBLE in
   CREATE TABLE ... SELECT and on the wire, as in MySQL), and a window

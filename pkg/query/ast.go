@@ -1461,6 +1461,16 @@ type TemporalComparisonEvaluator interface {
 	TemporalComparand(col Expression, colVal, other interface{}) (newCol, newOther interface{}, ok bool)
 }
 
+// isTemporalExprShape reports an expression that may have a temporal
+// type: a CAST, a function call or arithmetic (d + INTERVAL 1 DAY).
+func isTemporalExprShape(e Expression) bool {
+	switch e.(type) {
+	case *CastExpr, *FunctionCall, *BinaryExpr:
+		return true
+	}
+	return false
+}
+
 func isTemporalComparison(op TokenType) bool {
 	switch op {
 	case TokenEq, TokenNeq, TokenLt, TokenGt, TokenLte, TokenGte, TokenNullSafeEq:
@@ -1481,6 +1491,18 @@ func temporalComparands(tc TemporalComparisonEvaluator, le, re Expression, left,
 		}
 	}
 	if isColumnRef(re) {
+		if r, l, ok := tc.TemporalComparand(re, right, left); ok {
+			return l, r
+		}
+	}
+	// A temporal expression (CAST AS DATE, CURDATE()) compared with a
+	// number compares as its type too.
+	if isTemporalExprShape(le) {
+		if l, r, ok := tc.TemporalComparand(le, left, right); ok {
+			return l, r
+		}
+	}
+	if isTemporalExprShape(re) {
 		if r, l, ok := tc.TemporalComparand(re, right, left); ok {
 			return l, r
 		}
@@ -2796,7 +2818,7 @@ func (e *LikeExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		}
 	}
 	// A DECIMAL matches as its text with the scale (amt LIKE '%.50').
-	val = DecimalText(e.Expr, val, ev)
+	val = StringContextText(e.Expr, val, ev)
 	if f := comparisonFold(ev, e.Expr, e.Pattern); f != nil {
 		val, pattern = f.FoldLike(val), f.FoldLike(pattern)
 	}
@@ -2864,7 +2886,7 @@ func (e *CastExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		if val == nil {
 			return nil, nil
 		}
-		val = JSONExtractionText(e.Expr, DecimalText(e.Expr, val, ev))
+		val = JSONExtractionText(e.Expr, StringContextText(e.Expr, val, ev))
 		b := binaryCastText(val)
 		if e.Length > 0 {
 			if len(b) > e.Length {
@@ -2875,7 +2897,7 @@ func (e *CastExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		}
 		return b, nil
 	case "CHAR", "VARCHAR", "TEXT", "NCHAR":
-		val = DecimalText(e.Expr, val, ev) // CAST(price AS CHAR) is '1.500'
+		val = StringContextText(e.Expr, val, ev) // CAST(price AS CHAR) is '1.500'
 		// A JSON value is its JSON text: CAST(j->'$.a' AS CHAR) of an
 		// array is '[1, 2]' (it was the Go form [1 2]), of a string '"s"'.
 		val = JSONExtractionText(e.Expr, val)

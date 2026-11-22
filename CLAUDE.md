@@ -1430,6 +1430,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   DOUBLE argument (`sumAccumulator.approx`, set from
   `query.ApproximateExpr` by every SUM/AVG path: `withMinMaxFold`,
   `approxAggregateArg`, `windowArgApprox`, the fast path).
+  Transcendental functions (SIN ... POW, `catalog_trig_precise.go`) are
+  computed in double-double arithmetic and rounded once (Go's math
+  package is off by an ulp where glibc is not; LOG10 is glibc's fdlibm
+  formula, `preciseLog10`); a NaN POW result is 1690.
   ROUND of an approximate expression (exponent literal, FLOAT/DOUBLE/REAL
   column, DOUBLE functions, ABS/CEIL/ROUND/SUM/AVG/MIN/MAX of one, a string
   literal in arithmetic; `query.approximateExpr`) rounds half to even, and
@@ -1445,7 +1449,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   past 2^53 (`bigIntegerQuotient`, `sumAccumulator.average`,
   `mysqlFormatExact`); EXP/POW overflow is 1690 (`doubleRangeError`).
   CONCAT/CONCAT_WS, the other string functions in
-  `decimalTextFunctions`, LIKE and CAST AS CHAR write DECIMAL operands
+  `decimalTextFunctions`, LIKE, CAST AS CHAR and GROUP_CONCAT read a BIT(n)
+  column as its big-endian bytes (`query.StringContextText`,
+  `query.BitColumnEvaluator`) and write DECIMAL operands
   with their scale (`query.DecimalText`; the scale comes from the expression:
   DECIMAL columns via `query.DecimalColumnEvaluator`, decimal literals,
   and MySQL's + - * / scale rules). Columns with
@@ -1482,7 +1488,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   in `compareValues`), and index lookups and range bounds on such columns
   normalize their value (`datetimeSearchValue`; a number is read as
   the date it names, `temporalFromNumber`, as comparisons do through
-  `query.TemporalComparisonEvaluator`), hash-join keys too
+  `query.TemporalComparisonEvaluator`, while a temporal expression -
+  CAST AS DATE, CURDATE() - compares with a number as its number,
+  `temporalExprComparand`), hash-join keys too
   (`canonicalJoinString`). INT and INTEGER are 64-bit
   (INTEGER is the engine's int64 type, as in SQLite; do not give it a
   32-bit range). information_schema nevertheless reports declared INTEGER
@@ -2305,7 +2313,7 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   YEAR columns get a YEAR hint (MYSQL_TYPE_YEAR, zero-filled to four
   digits in text results, `formatYears`; not for MIN/MAX);
   doubles convert to text through `query.MySQLDoubleText` (exponent form
-  from 1e15 up, as MySQL; JSON doubles with `MySQLJSONDoubleText`), while
+  from 1e15 up unless digits follow the point, as MySQL; JSON doubles with `MySQLJSONDoubleText`), while
   an integer literal past BIGINT is a DECIMAL (`query.BigIntegerLiteral`)
   and keeps its digits;
   derived set operations are typed by `setOpResultSource` (branches'

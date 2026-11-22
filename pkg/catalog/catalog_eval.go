@@ -257,15 +257,15 @@ func dateAddDays(sign int) functionHandler {
 		if dateOutOfRange(res) {
 			return nil, nil
 		}
+		iv, isInterval := args[1].(query.IntervalValue)
 		// Preserve a date-only result when the input had no time component and
 		// the interval unit did not introduce one.
 		if len(s) <= 10 && !timeUnit {
-			return res.Format("2006-01-02"), nil
+			return yearZeroDayResult(res.Format("2006-01-02"), iv, isInterval), nil
 		}
 		// Fractional seconds survive, as in MySQL: a DATETIME(6) value
 		// plus one second keeps its microseconds (they were dropped).
-		iv, _ := args[1].(query.IntervalValue)
-		return formatIntervalResult(res, s, iv), nil
+		return yearZeroDayResult(formatIntervalResult(res, s, iv), iv, isInterval), nil
 	}
 }
 
@@ -371,9 +371,27 @@ func applyIntervalToValue(dateVal interface{}, iv query.IntervalValue, op query.
 		return nil, nil
 	}
 	if len(s) <= 10 && !intervalUnitHasTime(iv.Unit) {
-		return res.Format("2006-01-02"), nil
+		return yearZeroDayResult(res.Format("2006-01-02"), iv, true), nil
 	}
-	return formatIntervalResult(res, s, iv), nil
+	return yearZeroDayResult(formatIntervalResult(res, s, iv), iv, true), nil
+}
+
+// yearZeroDayResult is MySQL's date part of a day-count result in year 0:
+// interval arithmetic of days and shorter units goes through day numbers,
+// and get_date_from_daynr answers day numbers of year 0 with 0000-00-00
+// (DATE_SUB('0001-01-01', INTERVAL 1 DAY) is '0000-00-00', + INTERVAL 1
+// HOUR of '0000-06-01' '0000-00-00 01:00:00'). Month units keep the date.
+func yearZeroDayResult(out string, iv query.IntervalValue, isInterval bool) string {
+	if !strings.HasPrefix(out, "0000-") || len(out) < 10 {
+		return out
+	}
+	if isInterval {
+		switch iv.Unit {
+		case "MONTH", "QUARTER", "YEAR", "YEAR_MONTH":
+			return out
+		}
+	}
+	return "0000-00-00" + out[10:]
 }
 
 // applyIntervalToTime is TIME + INTERVAL of a time unit (a TIME column:
@@ -1087,6 +1105,27 @@ func (ctx *EvalContext) ColumnDecimalScale(table, column string) (int, bool) {
 			}
 			l := declaredLimitsFor(col.SQLType)
 			return l.scale, l.isDecimal
+		}
+	}
+	return 0, false
+}
+
+// ColumnBitWidth reports a BIT(n) column's n (query.BitColumnEvaluator).
+func (ctx *EvalContext) ColumnBitWidth(table, column string) (int, bool) {
+	for _, col := range ctx.Columns {
+		if strings.EqualFold(col.Name, column) && (table == "" || col.sourceTbl == "" || strings.EqualFold(col.sourceTbl, table)) {
+			if !strings.HasPrefix(strings.ToUpper(col.SQLType), "BIT") {
+				return 0, false
+			}
+			l := declaredLimitsFor(col.SQLType)
+			if !l.isBit {
+				return 0, false
+			}
+			width := 0
+			for m := l.maxInt; m > 0; m >>= 1 {
+				width++
+			}
+			return width, true
 		}
 	}
 	return 0, false
@@ -2496,8 +2535,10 @@ func evaluateMathFunctionRaw(funcName string, evalArgs []interface{}) (interface
 		if !bok || !eok {
 			return nil, true, fmt.Errorf("POWER requires numeric arguments")
 		}
-		v := math.Pow(base, exp)
-		if math.IsInf(v, 0) {
+		v := precisePow(base, exp)
+		// A NaN result (a negative base to a fractional power) is out
+		// of range too in MySQL: POW(-0.5, 1.5) is 1690, it was NULL.
+		if math.IsInf(v, 0) || math.IsNaN(v) {
 			return nil, true, doubleRangeError("pow", base, exp)
 		}
 		return v, true, nil
@@ -2578,7 +2619,7 @@ func evaluateMathFunctionRaw(funcName string, evalArgs []interface{}) (interface
 			return nil, true, nil
 		}
 		if f, ok := toFloat64(evalArgs[0]); ok {
-			v := math.Exp(f)
+			v := preciseExp(f)
 			if math.IsInf(v, 0) {
 				return nil, true, doubleRangeError("exp", f)
 			}
@@ -2594,7 +2635,7 @@ func evaluateMathFunctionRaw(funcName string, evalArgs []interface{}) (interface
 		if !ok || f <= 0 {
 			return nil, true, nil
 		}
-		return math.Log(f), true, nil
+		return preciseLog(f), true, nil
 
 	case "LOG":
 		// LOG(x) is natural log; LOG(b, x) is log base b (MySQL).
@@ -2610,12 +2651,12 @@ func evaluateMathFunctionRaw(funcName string, evalArgs []interface{}) (interface
 			if !ok2 || a <= 0 || a == 1 || x <= 0 {
 				return nil, true, nil
 			}
-			return math.Log(x) / math.Log(a), true, nil
+			return preciseLog(x) / preciseLog(a), true, nil
 		}
 		if a <= 0 {
 			return nil, true, nil
 		}
-		return math.Log(a), true, nil
+		return preciseLog(a), true, nil
 
 	case "LOG10":
 		if len(evalArgs) < 1 || evalArgs[0] == nil {
@@ -2625,7 +2666,7 @@ func evaluateMathFunctionRaw(funcName string, evalArgs []interface{}) (interface
 		if !ok || f <= 0 {
 			return nil, true, nil
 		}
-		return math.Log10(f), true, nil
+		return preciseLog10(f), true, nil
 
 	case "LOG2":
 		if len(evalArgs) < 1 || evalArgs[0] == nil {
@@ -2635,7 +2676,7 @@ func evaluateMathFunctionRaw(funcName string, evalArgs []interface{}) (interface
 		if !ok || f <= 0 {
 			return nil, true, nil
 		}
-		return math.Log2(f), true, nil
+		return preciseLog2(f), true, nil
 
 	case "PI":
 		return math.Pi, true, nil
@@ -2705,19 +2746,19 @@ func evaluateMathFunctionRaw(funcName string, evalArgs []interface{}) (interface
 		}
 		switch funcName {
 		case "SIN":
-			return math.Sin(f), true, nil
+			return preciseSin(f), true, nil
 		case "COS":
-			return math.Cos(f), true, nil
+			return preciseCos(f), true, nil
 		case "TAN":
-			return math.Tan(f), true, nil
+			return preciseTan(f), true, nil
 		case "ASIN":
-			return math.Asin(f), true, nil
+			return preciseAsin(f), true, nil
 		case "ACOS":
-			return math.Acos(f), true, nil
+			return preciseAcos(f), true, nil
 		case "ATAN":
-			return math.Atan(f), true, nil
+			return preciseAtan(f), true, nil
 		case "COT":
-			return 1.0 / math.Tan(f), true, nil
+			return 1.0 / preciseTan(f), true, nil
 		case "SINH":
 			return math.Sinh(f), true, nil
 		case "COSH":
@@ -2735,7 +2776,7 @@ func evaluateMathFunctionRaw(funcName string, evalArgs []interface{}) (interface
 		if !yok || !xok {
 			return nil, true, fmt.Errorf("ATAN2 requires numeric arguments")
 		}
-		return math.Atan2(y, x), true, nil
+		return preciseAtan2(y, x), true, nil
 	}
 	return nil, false, nil
 }

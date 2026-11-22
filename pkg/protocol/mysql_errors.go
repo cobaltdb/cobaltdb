@@ -617,7 +617,7 @@ var duplicateColumn = regexp.MustCompile(`column (\S+) already exists in table \
 
 // columnNotFound matches the engine's error for a column ALTER TABLE
 // names but the table lacks (MySQL's 1054 "Unknown column 'c' in 't'").
-var columnNotFound = regexp.MustCompile(`^column (\S+) not found in table (\S+)$`)
+var columnNotFound = regexp.MustCompile(`^column '?([^' ]+)'? (?:not found|does not exist) in table '?([^' ]+)'?$`)
 
 // keyColumnNotFound matches CREATE INDEX on a column the table lacks
 // (MySQL's 1072 "Key column 'c' doesn't exist in table").

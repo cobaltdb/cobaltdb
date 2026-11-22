@@ -417,6 +417,8 @@ func (ctx *EvalContext) TemporalComparand(col query.Expression, colVal, other in
 		def = ctx.columnNamed("", x.Name)
 	case *query.QualifiedIdentifier:
 		def = ctx.columnNamed(x.Table, x.Column)
+	case *query.CastExpr, *query.FunctionCall, *query.BinaryExpr:
+		return ctx.temporalExprComparand(col, colVal, other)
 	}
 	if timeOperand && def != nil && def.SQLType != "" {
 		if l := declaredLimitsFor(def.SQLType); l.isTime {
@@ -448,6 +450,25 @@ func (ctx *EvalContext) TemporalComparand(col query.Expression, colVal, other in
 		return v, other, true
 	}
 	return colVal, other, false
+}
+
+// temporalExprComparand is TemporalComparand for a temporal expression
+// (CAST AS DATE, DATE(), CURDATE(), d + INTERVAL ...) compared with a
+// number: MySQL compares the expression as its number (YYYYMMDD,
+// YYYYMMDDhhmmss, hhmmss), so DATE('2024-01-01') = 20240101 and
+// CAST('10:00:00' AS TIME) = 100000 are true, while CAST('2024-01-01' AS
+// DATETIME) = 20240101 is false (only a column reads the number as a
+// date). The date text was compared with the number as a string.
+func (ctx *EvalContext) temporalExprComparand(e query.Expression, v, other interface{}) (interface{}, interface{}, bool) {
+	switch other.(type) {
+	case int64, float64:
+	default:
+		return v, other, false
+	}
+	if n, ok := ctx.TemporalNumber(e, v); ok {
+		return n, other, true
+	}
+	return v, other, false
 }
 
 // temporalResultFunctions return DATE, DATETIME or TIME values, which

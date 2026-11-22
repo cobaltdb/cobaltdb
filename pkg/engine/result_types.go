@@ -1005,6 +1005,11 @@ func aggregateArgScale(expr query.Expression, lookup func(qualifier, column stri
 
 // declaredScale is the scale kind of a column's declared type.
 func declaredScale(sqlType string) (int, scaleKind) {
+	if sqlType == intDecl || sqlType == intUnsignedDecl {
+		// An integer literal or function: AVG over a derived column of
+		// them is a DECIMAL with scale 4 (1.6667), as in MySQL.
+		return 0, scaleInteger
+	}
 	hint := declaredHint(sqlType)
 	if strings.HasPrefix(hint, "DECIMAL(") {
 		if i := strings.IndexByte(hint, ','); i > 0 {
@@ -1639,6 +1644,17 @@ func commonSetOpType(a, b string) string {
 			return fmt.Sprintf("DATETIME(%d)", fsp)
 		}
 		return "DATETIME"
+	case ka == "INT" && kb == "INT":
+		// Two integer types make the larger one, an integer literal
+		// counting as BIGINT (MySQL: SMALLINT with INT is int, INT with
+		// 2 bigint); the column was untyped, so AVG over it was a double.
+		if a == intDecl || a == intUnsignedDecl || b == intDecl || b == intUnsignedDecl {
+			return "BIGINT"
+		}
+		if pb > pa {
+			return b
+		}
+		return a
 	case (ka == "INT" || ka == "DECIMAL") && (kb == "INT" || kb == "DECIMAL") && (ka == "DECIMAL" || kb == "DECIMAL"):
 		scale := maxInt(sa, sb)
 		digits := maxInt(pa-sa, pb-sb)

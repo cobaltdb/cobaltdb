@@ -322,7 +322,16 @@ func (t *Transaction) commit() (func() error, error) {
 	// caller cancellation is reported distinctly so callers can tell "the
 	// transaction ran too long" apart from "I cancelled it".
 	if t.ctx != nil {
-		if ctxErr := t.ctx.Err(); ctxErr != nil {
+		ctxErr := t.ctx.Err()
+		if ctxErr == nil {
+			// A passed deadline is a timeout even before the context's
+			// timer has fired (under load it fires late, and the
+			// expired transaction committed).
+			if dl, ok := t.ctx.Deadline(); ok && !time.Now().Before(dl) {
+				ctxErr = context.DeadlineExceeded
+			}
+		}
+		if ctxErr != nil {
 			_ = t.rollbackLocked()
 			if errors.Is(ctxErr, context.DeadlineExceeded) {
 				metrics.GetTransactionMetrics().RecordTxnTimeout()

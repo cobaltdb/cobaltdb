@@ -169,6 +169,56 @@ func DecimalText(e Expression, v interface{}, ev Evaluator) interface{} {
 	return text
 }
 
+// BitColumnEvaluator reports the width of a BIT(n) column reference.
+type BitColumnEvaluator interface {
+	ColumnBitWidth(table, column string) (int, bool)
+}
+
+// StringContextText is v as a string function, LIKE, CAST AS CHAR or
+// GROUP_CONCAT reads it: a BIT(n) column's value is its big-endian bytes,
+// (n+7)/8 of them, as MySQL's binary string (CONCAT(b) of b'01000001' is
+// 'A', not '65'), and a DECIMAL its text with the scale (DecimalText).
+func StringContextText(e Expression, v interface{}, ev Evaluator) interface{} {
+	if b, ok := bitColumnBytes(e, v, ev); ok {
+		return b
+	}
+	return DecimalText(e, v, ev)
+}
+
+func bitColumnBytes(e Expression, v interface{}, ev Evaluator) (string, bool) {
+	be, ok := ev.(BitColumnEvaluator)
+	if !ok {
+		return "", false
+	}
+	var n uint64
+	switch x := v.(type) {
+	case int64:
+		n = uint64(x)
+	case uint64:
+		n = x
+	default:
+		return "", false
+	}
+	var width int
+	switch x := e.(type) {
+	case *Identifier:
+		width, ok = be.ColumnBitWidth("", x.Name)
+	case *QualifiedIdentifier:
+		width, ok = be.ColumnBitWidth(x.Table, x.Column)
+	default:
+		return "", false
+	}
+	if !ok || width < 1 || width > 64 {
+		return "", false
+	}
+	out := make([]byte, (width+7)/8)
+	for i := len(out) - 1; i >= 0; i-- {
+		out[i] = byte(n)
+		n >>= 8
+	}
+	return string(out), true
+}
+
 // decimalTextFunctions read their arguments as strings: MySQL gives them
 // a DECIMAL as its text with the scale, so LENGTH(1.50) is 4, LPAD(amt, 8,
 // '*') of 1.50 is '****1.50' and MD5(amt) hashes '1.50'. They used to see
@@ -194,7 +244,7 @@ func textOfDecimalArguments(name string, exprs []Expression, args []interface{},
 		return
 	}
 	for i := 0; i < len(args) && i < len(exprs); i++ {
-		args[i] = DecimalText(exprs[i], args[i], ev)
+		args[i] = StringContextText(exprs[i], args[i], ev)
 	}
 }
 
@@ -277,7 +327,7 @@ func stringTypedBranchValue(branches []Expression, branch Expression, v interfac
 	if !stringTyped {
 		return v
 	}
-	return DecimalText(branch, v, ev)
+	return StringContextText(branch, v, ev)
 }
 
 // branchValue evaluates the CASE result branch (see stringTypedBranchValue).
@@ -293,7 +343,7 @@ func (e *CaseExpr) branchValue(branch Expression, ev Evaluator) (interface{}, er
 	if !stringTyped {
 		return v, nil
 	}
-	return DecimalText(branch, v, ev), nil
+	return StringContextText(branch, v, ev), nil
 }
 
 func isNumberValue(v interface{}) bool {
