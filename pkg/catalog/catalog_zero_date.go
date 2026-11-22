@@ -389,6 +389,11 @@ func temporalFromNumber(col *ColumnDef, v interface{}) (string, bool) {
 // as the date it names; when it names no date, the column's value is
 // compared as its number instead (colVal returned converted).
 func (ctx *EvalContext) TemporalComparand(col query.Expression, colVal, other interface{}) (interface{}, interface{}, bool) {
+	if ctx.Catalog != nil && ctx.Catalog.yearColumns.Load() {
+		if y, ok := ctx.yearComparand(col, other); ok {
+			return colVal, y, true
+		}
+	}
 	timeOperand, isoOperand := false, false
 	switch x := other.(type) {
 	case int64, float64:
@@ -623,4 +628,64 @@ func timeComparand(v interface{}, fsp int) (string, bool) {
 		fsp = 6
 	}
 	return formatTimeColumn(d, fsp), true
+}
+
+// yearComparand converts a constant compared with a YEAR column to the
+// year it names, as MySQL converts it to the column's type: 24 and '24'
+// are 2024, 70 is 1970, the string '0' is 2000 and the number 0 the zero
+// year (a YEAR column = 24 found no row). ok is false when col is no YEAR
+// column or other names no other year.
+func (ctx *EvalContext) yearComparand(col query.Expression, other interface{}) (int64, bool) {
+	switch other.(type) {
+	case int64, float64, string:
+	default:
+		return 0, false
+	}
+	var def *ColumnDef
+	switch x := col.(type) {
+	case *query.Identifier:
+		def = ctx.columnNamed("", x.Name)
+	case *query.QualifiedIdentifier:
+		def = ctx.columnNamed(x.Table, x.Column)
+	}
+	if def == nil || def.SQLType == "" || !declaredLimitsFor(def.SQLType).isYear {
+		return 0, false
+	}
+	return yearOfConstant(other)
+}
+
+// yearOfConstant is the year a constant compared with a YEAR column
+// names when that differs from its number (24 is 2024, '0' is 2000);
+// ok is false otherwise.
+func yearOfConstant(v interface{}) (int64, bool) {
+	var n int64
+	switch x := v.(type) {
+	case int64:
+		n = x
+	case float64:
+		if x != math.Trunc(x) || math.Abs(x) > 1e4 {
+			return 0, false
+		}
+		n = int64(x)
+	case string:
+		t := strings.TrimSpace(x)
+		if t == "" || len(t) > 4 {
+			return 0, false
+		}
+		p, err := strconv.ParseInt(t, 10, 64)
+		if err != nil {
+			return 0, false
+		}
+		if p == 0 && len(t) <= 2 {
+			return 2000, true
+		}
+		n = p
+	default:
+		return 0, false
+	}
+	y, err := yearColumnValue(n)
+	if err != nil || y == n {
+		return 0, false
+	}
+	return y, true
 }

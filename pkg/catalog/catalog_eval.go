@@ -1128,6 +1128,16 @@ func (ctx *EvalContext) ColumnFloatText(table, column string) (bool, int) {
 	return false, -1
 }
 
+// ColumnIsYear reports a YEAR column (query.YearColumnEvaluator).
+func (ctx *EvalContext) ColumnIsYear(table, column string) bool {
+	for _, col := range ctx.Columns {
+		if strings.EqualFold(col.Name, column) && (table == "" || col.sourceTbl == "" || strings.EqualFold(col.sourceTbl, table)) {
+			return col.SQLType != "" && declaredLimitsFor(col.SQLType).isYear
+		}
+	}
+	return false
+}
+
 // ColumnBitWidth reports a BIT(n) column's n (query.BitColumnEvaluator).
 func (ctx *EvalContext) ColumnBitWidth(table, column string) (int, bool) {
 	for _, col := range ctx.Columns {

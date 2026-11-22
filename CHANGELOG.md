@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A constant compared with a YEAR column is read as a year, as in MySQL:
+  `y = 24` and `y = '24'` match 2024 and `y = '0'` matches 2000 (with or
+  without an index, in COUNT(*) and in IN lists of strings); they matched
+  nothing. The zero year reads as '0000' in string contexts (CONCAT,
+  CAST AS CHAR, LENGTH, LIKE, GROUP_CONCAT); it was '0'.
 - SELECT * over USING and NATURAL joins carries each column's declared
   type to clients (a DECIMAL(8,2) column after the common column went out
   untyped, 100 instead of 100.00).

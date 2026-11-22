@@ -594,6 +594,7 @@ type Catalog struct {
 	enumColumns       atomic.Bool                     // some column is an ENUM (noteCollation; EnumOrdinal)
 	jsonColumns       atomic.Bool                     // some column is JSON (noteCollation; JSON comparisons of plain columns)
 	timeColumns       atomic.Bool                     // some column is a TIME (noteCollation; TemporalComparand)
+	yearColumns       atomic.Bool                     // some column is a YEAR (noteCollation; yearComparand)
 	invisibleColumns  atomic.Bool                     // some column is INVISIBLE (noteCollation; catalog_invisible.go)
 	literalsFold      atomic.Uint32                   // foldKind of the default collation: literal-only comparisons fold (ComparisonFold)
 	defaultCollation  string                          // collation of tables created without one (SetDefaultCollation)

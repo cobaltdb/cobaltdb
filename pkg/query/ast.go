@@ -1569,7 +1569,11 @@ func temporalInList(tc TemporalComparisonEvaluator, col Expression, val interfac
 			return list
 		}
 		if _, isText := v.(string); !isText {
-			return list // no date: the column was converted instead
+			if _, wasText := item.(string); !wasText {
+				return list // no date: the column was converted instead
+			}
+			// A string a YEAR column reads as a year (y IN ('24') is
+			// 2024); MySQL converts no number of such a list.
 		}
 		if out == nil {
 			out = append([]interface{}(nil), list...)

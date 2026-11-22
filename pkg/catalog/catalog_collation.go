@@ -107,6 +107,9 @@ func (c *Catalog) noteCollation(cols []ColumnDef) {
 		if cols[i].SQLType != "" && declaredLimitsFor(cols[i].SQLType).isTime {
 			c.timeColumns.Store(true)
 		}
+		if cols[i].SQLType != "" && declaredLimitsFor(cols[i].SQLType).isYear {
+			c.yearColumns.Store(true)
+		}
 	}
 }
 

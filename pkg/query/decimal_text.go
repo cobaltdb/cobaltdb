@@ -184,6 +184,9 @@ func StringContextText(e Expression, v interface{}, ev Evaluator) interface{} {
 	}
 	switch x := v.(type) {
 	case float64, int64:
+		if n, isInt := x.(int64); isInt && n == 0 && yearColumn(e, ev) {
+			return "0000" // the zero year reads as 0000 in strings (CONCAT, CAST AS CHAR)
+		}
 		if single, decimals := floatColumnText(e, ev); single || decimals >= 0 {
 			// A FLOAT column is its six-digit text (CONCAT(f) of 0.1 is
 			// '0.1'), a FLOAT(M,D)/DOUBLE(M,D) one has D decimals
@@ -221,6 +224,25 @@ func floatColumnText(e Expression, ev Evaluator) (single bool, decimals int) {
 		return fe.ColumnFloatText(x.Table, x.Column)
 	}
 	return false, -1
+}
+
+// YearColumnEvaluator reports a YEAR column reference.
+type YearColumnEvaluator interface {
+	ColumnIsYear(table, column string) bool
+}
+
+func yearColumn(e Expression, ev Evaluator) bool {
+	ye, ok := ev.(YearColumnEvaluator)
+	if !ok {
+		return false
+	}
+	switch x := e.(type) {
+	case *Identifier:
+		return ye.ColumnIsYear("", x.Name)
+	case *QualifiedIdentifier:
+		return ye.ColumnIsYear(x.Table, x.Column)
+	}
+	return false
 }
 
 func bitColumnBytes(e Expression, v interface{}, ev Evaluator) (string, bool) {

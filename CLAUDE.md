@@ -1480,7 +1480,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `catalog_temporal_write.go`, through `declaredLimits.temporal`; zero
   dates are accepted and date functions read their parts,
   `catalog_zero_date.go`; `normalizeDatetimeText` rounds fractions to the
-  precision; YEAR maps two-digit years, `yearColumnValue`);
+  precision; YEAR maps two-digit years, `yearColumnValue`, and a constant
+  compared with a YEAR column too, `yearComparand`/`yearOfConstant`, also
+  in index lookups; the zero year is '0000' in string contexts,
+  `query.YearColumnEvaluator`);
   TIME(fsp) columns store `[-]HH:MM:SS[.frac]` (`normalizeTimeColumnValue`,
   `declaredLimits.isTime`; `compareValues` orders TIME texts past 99 hours
   or negative as durations, `compareLongTimes`, and TIME columns get no

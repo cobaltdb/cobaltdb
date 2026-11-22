@@ -66,6 +66,9 @@ func (cat *Catalog) countIndexEquality(table *TableDef, alias string, where quer
 		if col.SQLType != "" && (enumValues(col.SQLType) != nil || setValues(col.SQLType) != nil) {
 			return 0, false, nil
 		}
+		if col.SQLType != "" && declaredLimitsFor(col.SQLType).isYear {
+			val = datetimeSearchValue(col, val) // y = 24 counts 2024
+		}
 	case "TEXT":
 		if _, isStr := val.(string); !isStr {
 			return 0, false, nil
