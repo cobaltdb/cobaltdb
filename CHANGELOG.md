@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A user variable assigned a DOUBLE stays a DOUBLE (`SET @f = 1e3`, then
+  `@f / 3` is 333.3333333333333; it was read back as an integer and
+  divided as a DECIMAL), and the GROUP_CONCAT cut warning is MySQL's 1260
+  naming the row whose value passed group_concat_max_len (it was 1105,
+  always "Row 1").
+- SHOW TRIGGERS lists a table's triggers by event (INSERT, UPDATE,
+  DELETE), timing and action order, as MySQL does (it was creation order),
+  and JSON_TABLE columns carry their declared types to clients (a
+  DECIMAL(6,2) column is sent as 1.50).
 - Result types follow MySQL for unsigned and binary expressions: + - * %
   DIV with an UNSIGNED integer operand and `CAST(x AS UNSIGNED)` are BIGINT
   UNSIGNED (drivers read them as unsigned), and `CAST(x AS BINARY)` and

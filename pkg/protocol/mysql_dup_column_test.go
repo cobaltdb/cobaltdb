@@ -32,6 +32,7 @@ func TestMySQLErrorCodesForRepeatedSchemaChanges(t *testing.T) {
 	}{
 		{"column modelpdf not found in table llx_hrm_evaluation", 1054, "Unknown column 'modelpdf' in 'llx_hrm_evaluation'"},
 		{"column 'aa' does not exist in table 't'", 1054, "Unknown column 'aa' in 't'"}, // RENAME COLUMN
+		{"Row 6 was cut by GROUP_CONCAT()", 1260, "Row 6 was cut by GROUP_CONCAT()"},
 		{"Duplicate foreign key constraint name 'fk_x'", 1826, "Duplicate foreign key constraint name 'fk_x'"},
 		{"Duplicate check constraint name 'c1'.", 3822, "Duplicate check constraint name 'c1'."},
 		{"Can't DROP 'fk_y'; check that column/key exists", 1091, "Can't DROP 'fk_y'; check that column/key exists"},

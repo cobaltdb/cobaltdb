@@ -38,12 +38,13 @@ type Session struct {
 	// userVarScales holds the DECIMAL scale of user variables set from a
 	// DECIMAL value (SET @v = 7.50, an OUT DECIMAL(10,2) parameter);
 	// statements read them with it (variable).
-	userVarScales map[string]int
-	mysqlExplain  bool // EXPLAIN in MySQL's traditional format (SetMySQLExplain)
-	systemVars    map[string]interface{}
-	prepared      map[string]string // PREPARE name -> statement text
-	tableFilter   func(table string) bool
-	processList   func() [][]interface{} // information_schema.PROCESSLIST rows (SetProcessList)
+	userVarScales  map[string]int
+	userVarDoubles map[string]bool // user variables holding a DOUBLE (SET @f = 1e3)
+	mysqlExplain   bool            // EXPLAIN in MySQL's traditional format (SetMySQLExplain)
+	systemVars     map[string]interface{}
+	prepared       map[string]string // PREPARE name -> statement text
+	tableFilter    func(table string) bool
+	processList    func() [][]interface{} // information_schema.PROCESSLIST rows (SetProcessList)
 	// changedRows: ROW_COUNT() reports an UPDATE's changed rows, not its
 	// matched rows (a MySQL client without CLIENT_FOUND_ROWS).
 	changedRows bool
@@ -491,7 +492,12 @@ func (s *Session) parseVariable(name string) (interface{}, bool) {
 	}
 	s.mu.Lock()
 	scale, scaled := s.userVarScales[strings.ToUpper(strings.TrimPrefix(name, "@"))]
+	double := s.userVarDoubles[strings.ToUpper(strings.TrimPrefix(name, "@"))]
 	s.mu.Unlock()
+	if f, isFloat := v.(float64); isFloat && double {
+		// Written with an exponent, so the statement reads a DOUBLE.
+		return query.ScaledNumber{Value: f, Text: strconv.FormatFloat(f, 'e', -1, 64)}, true
+	}
 	if scaled {
 		if f, isNum := scaledVariableNumber(v); isNum {
 			if text, ok := query.FormatDecimalText(strconv.FormatFloat(f, 'f', -1, 64), scale); ok {
@@ -540,6 +546,7 @@ func (s *Session) SetUserVariable(name string, v interface{}) {
 	}
 	s.userVars[strings.ToUpper(name)] = v
 	delete(s.userVarScales, strings.ToUpper(name))
+	delete(s.userVarDoubles, strings.ToUpper(name))
 }
 
 // SetUserVariableScaled sets user variable name (without the @) to a
@@ -610,8 +617,24 @@ func (db *DB) setAssignmentValue(ctx context.Context, a *query.SetAssignment, ar
 			scale = s
 		}
 	}
+	if _, isFloat := v.(float64); isFloat && scale < 0 && isUserVariable(a.Name) {
+		// A DOUBLE value keeps its type in the variable: SET @f = 1e3
+		// then @f / 3 is 333.3333333333333, as in MySQL (it was read back
+		// as the integer 1000, a DECIMAL division giving 333.3333).
+		decl := ""
+		if len(rows.declTypes) > 0 {
+			decl = strings.ToUpper(rows.declTypes[0])
+		}
+		if strings.HasPrefix(decl, "DOUBLE") || strings.HasPrefix(decl, "FLOAT") || query.ApproximateExpr(a.Value, nil) {
+			scale = doubleVariableScale
+		}
+	}
 	return v, scale, nil
 }
+
+// doubleVariableScale marks a DOUBLE user variable in the scale returned
+// by setAssignmentValue.
+const doubleVariableScale = -2
 
 func isUserVariable(name string) bool {
 	return strings.HasPrefix(name, "@") && !strings.HasPrefix(name, "@@")
@@ -620,6 +643,16 @@ func isUserVariable(name string) bool {
 // assign stores the value of one SET assignment: a user variable,
 // FOREIGN_KEY_CHECKS or AUTOCOMMIT (other system variables are ignored).
 func (s *Session) assign(name string, v interface{}, scale int) {
+	if isUserVariable(name) && scale == doubleVariableScale {
+		s.SetUserVariable(name[1:], v)
+		s.mu.Lock()
+		if s.userVarDoubles == nil {
+			s.userVarDoubles = make(map[string]bool)
+		}
+		s.userVarDoubles[strings.ToUpper(name[1:])] = true
+		s.mu.Unlock()
+		return
+	}
 	if isUserVariable(name) && scale >= 0 {
 		s.SetUserVariableScaled(name[1:], v, scale)
 		return

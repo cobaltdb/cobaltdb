@@ -62,6 +62,29 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 			}
 			return
 		}
+		if jt := ref.JSONTable; jt != nil {
+			// JSON_TABLE columns have their declared types (a DECIMAL(6,2)
+			// column keeps its scale on the wire).
+			var names, types []string
+			var walk func(t *query.JSONTable)
+			walk = func(t *query.JSONTable) {
+				for _, c := range t.Columns {
+					switch {
+					case c.Nested != nil:
+						walk(c.Nested)
+					case c.Ordinality:
+						names, types = append(names, c.Name), append(types, "INT UNSIGNED")
+					case c.Exists:
+						names, types = append(names, c.Name), append(types, c.Type)
+					default:
+						names, types = append(names, c.Name), append(types, c.Type)
+					}
+				}
+			}
+			walk(jt)
+			sources = append(sources, source{name: ref.Alias, alias: ref.Alias, cols: names, types: types})
+			return
+		}
 		if ref.Subquery != nil && ref.SubqueryStmt == nil {
 			if src, ok := db.derivedResultSource(ref.Subquery, ctes); ok {
 				src.name, src.alias = ref.Alias, ref.Alias

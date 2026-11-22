@@ -937,7 +937,7 @@ func reduceBasicAggregateApprox(funcName string, values []interface{}, groupSize
 			}
 		}
 		if len(parts) > 0 {
-			return capGroupConcat(strings.Join(parts, separator))
+			return capGroupConcat(parts, separator)
 		}
 		return nil
 	case "JSON_ARRAYAGG":

@@ -1976,7 +1976,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `callStoredFunction`). OUT/INOUT parameters write
   to the `@var` given in CALL (`CallArg.Var`; a DECIMAL keeps its scale,
   `Session.SetUserVariableScaled`, read back through `query.ScaledNumber`
-  by `Session.parseVariable`, the parser's substitution only, as `SET @v = 7.50` is); a session's CALL returns no
+  by `Session.parseVariable`, the parser's substitution only, as `SET @v = 7.50` is; a DOUBLE assigned by SET is
+  substituted in exponent form, `Session.userVarDoubles`); a session's CALL returns no
   OUT row. Every SELECT a procedure runs is a result set of the CALL, in
   order (`Rows.NextResultSet`, `Rows.FromCall`); the MySQL protocol sends
   them with SERVER_MORE_RESULTS_EXISTS and ends the CALL with an OK packet

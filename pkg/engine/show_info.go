@@ -29,6 +29,8 @@ type showQuery struct {
 	base    query.Expression // rows the statement covers (nil: all)
 	likeCol string           // column LIKE matches, case-insensitively
 	orderBy string           // result order (an information_schema column)
+	// orderExprs replace orderBy with several keys (SHOW TRIGGERS).
+	orderExprs []query.Expression
 }
 
 // runShowQuery runs q with the statement's LIKE pattern or WHERE condition
@@ -57,6 +59,9 @@ func (db *DB) runShowQuery(ctx context.Context, q showQuery, like, where query.E
 	}
 	if q.orderBy != "" {
 		inner.OrderBy = []*query.OrderByExpr{{Expr: &query.Identifier{Name: q.orderBy}}}
+	}
+	for _, e := range q.orderExprs {
+		inner.OrderBy = append(inner.OrderBy, &query.OrderByExpr{Expr: e})
 	}
 	stmt := inner
 	if where != nil {
@@ -172,7 +177,20 @@ func (db *DB) executeShowInfoQuery(ctx context.Context, stmt *query.ShowInfoStmt
 			columns: []showColumn{{"CHARACTER_SET_NAME", "Charset"}, {"DESCRIPTION", "Description"},
 				{"DEFAULT_COLLATE_NAME", "Default collation"}, {"MAXLEN", "Maxlen"}}}
 	case "TRIGGERS":
+		// MySQL lists a table's triggers by event (INSERT, UPDATE,
+		// DELETE), then timing and action order; they came in creation
+		// order.
+		field := func(col string, vals ...string) query.Expression {
+			args := []query.Expression{&query.Identifier{Name: col}}
+			for _, v := range vals {
+				args = append(args, &query.StringLiteral{Value: v})
+			}
+			return &query.FunctionCall{Name: "FIELD", Args: args}
+		}
 		q = showQuery{table: "triggers", likeCol: "EVENT_OBJECT_TABLE",
+			orderExprs: []query.Expression{&query.Identifier{Name: "EVENT_OBJECT_TABLE"},
+				field("EVENT_MANIPULATION", "INSERT", "UPDATE", "DELETE"), field("ACTION_TIMING", "BEFORE", "AFTER"),
+				&query.Identifier{Name: "ACTION_ORDER"}},
 			columns: []showColumn{{"TRIGGER_NAME", "Trigger"}, {"EVENT_MANIPULATION", "Event"},
 				{"EVENT_OBJECT_TABLE", "Table"}, {"ACTION_STATEMENT", "Statement"}, {"ACTION_TIMING", "Timing"},
 				{"CREATED", "Created"}, {"SQL_MODE", "sql_mode"}, {"DEFINER", "Definer"},

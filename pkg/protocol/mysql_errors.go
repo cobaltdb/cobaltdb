@@ -261,6 +261,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1828
 	case has("needed in a foreign key constraint"):
 		return 1553
+	case has("was cut by group_concat()"):
+		return 1260 // ER_CUT_VALUE_GROUP_CONCAT (a warning)
 	case has("there can be only one auto column"):
 		return 1075 // ER_WRONG_AUTO_KEY
 	case has("double value is out of range", "bigint value is out of range", "bigint unsigned value is out of range"),

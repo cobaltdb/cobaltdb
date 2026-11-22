@@ -57,10 +57,12 @@ func BindGroupConcatMaxLen(n int) func() {
 	}
 }
 
-// capGroupConcat cuts a GROUP_CONCAT result to the bound
-// group_concat_max_len bytes, at a character boundary, warning as MySQL
-// does (1260).
-func capGroupConcat(s string) string {
+// capGroupConcat joins a GROUP_CONCAT's parts and cuts the result to the
+// bound group_concat_max_len bytes, at a character boundary, warning as
+// MySQL does: 1260 "Row n was cut by GROUP_CONCAT()", n the row whose
+// value passed the limit (it was always 1).
+func capGroupConcat(parts []string, sep string) string {
+	s := strings.Join(parts, sep)
 	v, ok := groupConcatMaxLens.Load(goroutineID())
 	if !ok {
 		return s
@@ -73,7 +75,18 @@ func capGroupConcat(s string) string {
 	for cut > 0 && !utf8.RuneStart(s[cut]) {
 		cut--
 	}
-	noteWarning(fmt.Errorf("Row %d was cut by GROUP_CONCAT()", 1)) //nolint:staticcheck // MySQL's message (1260)
+	row, total := len(parts), 0
+	for i, p := range parts {
+		if i > 0 {
+			total += len(sep)
+		}
+		total += len(p)
+		if total > limit {
+			row = i + 1
+			break
+		}
+	}
+	noteWarning(fmt.Errorf("Row %d was cut by GROUP_CONCAT()", row)) //nolint:staticcheck // MySQL's message (1260)
 	return s[:cut]
 }
 
