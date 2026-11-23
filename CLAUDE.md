@@ -99,6 +99,10 @@ The Catalog is the central execution engine. It manages tables, indexes, and exe
   lent to parallel workers; unbound code has both).
   `GET_FORMAT`'s type keyword is parsed into a string argument
   (`parseFunctionCall`).
+  Integer parameters (LEFT's length, ELT's index, ROUND's digits, ...)
+  are rounded or read as leading integers before dispatch, as MySQL's
+  val_int does (`integerArguments`, `pkg/query/integer_arguments.go`;
+  `ConstantIntegerArgument` for result scales).
   Builtins' argument counts are checked when a call is parsed
   (`checkFunctionArity`, `pkg/query/function_arity.go`: 1582, or 1064 for
   MySQL's grammar functions); CAST takes the type names in

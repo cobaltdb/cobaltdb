@@ -1938,6 +1938,9 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	embedJSONArguments(e.Name, e.Args, args, ev)
 	jsonExtractionsAsText(e.Name, e.Args, args)
 	jsonExtractionsAsDocuments(e.Name, e.Args, args)
+	// Integer parameters first: a DECIMAL length must not become its
+	// text ('1.5', read as 1) before it is rounded.
+	integerArguments(e.Name, e.Args, args, ev, false)
 	textOfDecimalArguments(e.Name, e.Args, args, ev)
 	if strings.EqualFold(e.Name, "XOR") {
 		// XOR reads JSON operands as WHERE, AND and OR do: an object is
@@ -1962,6 +1965,7 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 		e.temporalArgsAsNumbers(ev, args)
 	}
 	enumArgsAsNumbers(e.Name, e.Args, args, ev)
+	integerArguments(e.Name, e.Args, args, ev, true)
 	if strings.EqualFold(e.Name, "FIND_IN_SET") && len(e.Args) == 2 && len(args) == 2 {
 		// FIND_IN_SET('c', set_col) is the member's position in the
 		// SET's definition when the value holds it (MySQL's bit

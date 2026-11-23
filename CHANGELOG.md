@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Integer parameters of string and rounding functions (LEFT, RIGHT,
+  SUBSTRING/MID, REPEAT, LPAD/RPAD, SPACE, INSERT, LOCATE, ELT,
+  SUBSTRING_INDEX, MAKE_SET and ROUND/TRUNCATE's digits) are read as
+  MySQL reads them: a DECIMAL rounds half away from zero, a DOUBLE half
+  to even, a string is its leading integer. They were truncated
+  (`LEFT('abcd', 1.5)` was 'a', `ELT(1.5, 'a', 'b')` 'a') or, for some
+  strings, rounded (`MID('abcd', '2.5', 1)` was 'c'), and ROUND/TRUNCATE
+  with such digits got the wrong scale (`ROUND(1.2345, '2.9')` printed
+  1.2300).
 - A value an ENUM or UNSIGNED column refuses in a multi-row INSERT (or
   INSERT ... SELECT) is reported with its row, as MySQL words it ("Data
   truncated for column 'e' at row 3"); row 1 was named for every row.

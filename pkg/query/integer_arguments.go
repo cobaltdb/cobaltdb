@@ -1,0 +1,160 @@
+package query
+
+import (
+	"fmt"
+	"math"
+	"math/big"
+	"strconv"
+	"strings"
+)
+
+// MySQL reads the integer parameters of string and rounding functions
+// with val_int: a fractional number is rounded (LEFT('abcd', 1.5) is
+// 'ab', ELT(1.5, 'a', 'b') is 'b'), a string is its leading integer
+// (LEFT('abcd', '1.5') is 'a'). The handlers truncated numbers, and some
+// rounded strings (MID('abcd', '2.5', 1) was 'c').
+
+// integerArgumentPositions are the integer parameters of each function.
+var integerArgumentPositions = map[string][]int{
+	"LEFT": {1}, "RIGHT": {1}, "SUBSTRING": {1, 2}, "SUBSTR": {1, 2}, "MID": {1, 2},
+	"REPEAT": {1}, "LPAD": {1}, "RPAD": {1}, "SPACE": {0}, "INSERT": {1, 2},
+	"LOCATE": {2}, "ELT": {0}, "SUBSTRING_INDEX": {2}, "MAKE_SET": {0},
+	"ROUND": {1}, "TRUNCATE": {1},
+}
+
+// integerArguments rewrites the integer parameters of fn in args; a
+// DOUBLE (exprs, ev: ApproximateExpr) rounds half to even, as MySQL's
+// rint does (LEFT('abcd', 2.5e0) is 'ab'). Strings are read only when
+// text is set: the first pass runs before ENUM values become their
+// positions (enumArgsAsNumbers), the second after.
+func integerArguments(fn string, exprs []Expression, args []interface{}, ev Evaluator, text bool) {
+	positions, ok := integerArgumentPositions[strings.ToUpper(fn)]
+	if !ok {
+		return
+	}
+	for _, i := range positions {
+		if i >= len(args) || args[i] == nil {
+			continue
+		}
+		if !text && !isNumberArgument(args[i]) {
+			continue
+		}
+		if f, isFloat := args[i].(float64); isFloat && i < len(exprs) && ApproximateExpr(exprs[i], ev) &&
+			!math.IsNaN(f) && !math.IsInf(f, 0) {
+			if r := math.RoundToEven(f); r >= -(1<<63) && r < 1<<63 {
+				args[i] = int64(r)
+				continue
+			}
+		}
+		args[i] = integerArgument(args[i])
+	}
+}
+
+// ConstantIntegerArgument is the value MySQL's val_int gives a constant
+// integer parameter written as a number or a string, for typing results.
+func ConstantIntegerArgument(e Expression) (int64, bool) {
+	neg := false
+	if u, ok := e.(*UnaryExpr); ok && u.Operator == TokenMinus {
+		neg, e = true, u.Expr
+	}
+	var v interface{}
+	switch x := e.(type) {
+	case *NumberLiteral:
+		if strings.ContainsAny(x.Raw, "xX") {
+			return 0, false
+		}
+		v = x.Value
+		if strings.ContainsAny(x.Raw, "eE") {
+			v = math.RoundToEven(x.Value)
+		}
+	case *StringLiteral:
+		if x.Hex {
+			return 0, false
+		}
+		v = x.Value
+	default:
+		return 0, false
+	}
+	n, ok := integerArgument(v).(int64)
+	if !ok {
+		if f, isFloat := v.(float64); isFloat && f == math.Trunc(f) && math.Abs(f) < 1<<62 {
+			n, ok = int64(f), true
+		}
+	}
+	if neg {
+		n = -n
+	}
+	return n, ok
+}
+
+// integerArgument is v as MySQL's val_int reads it, or v when it is no
+// number or string.
+func integerArgument(v interface{}) interface{} {
+	switch x := v.(type) {
+	case float64:
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			return v
+		}
+		r := math.Round(x) // half away from zero, as a DECIMAL rounds
+		if r >= -(1<<63) && r < 1<<63 {
+			return int64(r)
+		}
+		return v
+	case float32:
+		return integerArgument(float64(x))
+	case Decimal:
+		r := RoundRat(x.Rat(), 0)
+		if r.IsInt() && r.Num().IsInt64() {
+			return r.Num().Int64()
+		}
+		return v
+	case bool:
+		if x {
+			return int64(1)
+		}
+		return int64(0)
+	case string:
+		return leadingIntegerValue(x)
+	case []byte:
+		return leadingIntegerValue(string(x))
+	case JSONText:
+		return v
+	case fmt.Stringer:
+		return leadingIntegerValue(x.String())
+	}
+	return v
+}
+
+// leadingIntegerValue is the integer a string starts with (0 when none),
+// clamped to BIGINT.
+func leadingIntegerValue(s string) int64 {
+	s = strings.TrimLeft(s, " \t\n\r")
+	end := 0
+	if end < len(s) && (s[end] == '+' || s[end] == '-') {
+		end++
+	}
+	start := end
+	for end < len(s) && s[end] >= '0' && s[end] <= '9' {
+		end++
+	}
+	if end == start {
+		return 0
+	}
+	if n, err := strconv.ParseInt(s[:end], 10, 64); err == nil {
+		return n
+	}
+	b, _ := new(big.Int).SetString(strings.TrimPrefix(s[:end], "+"), 10)
+	if b != nil && b.Sign() < 0 {
+		return math.MinInt64
+	}
+	return math.MaxInt64
+}
+
+// isNumberArgument reports a Go number value (not text).
+func isNumberArgument(v interface{}) bool {
+	switch v.(type) {
+	case float64, float32, Decimal, int64, int, bool:
+		return true
+	}
+	return false
+}

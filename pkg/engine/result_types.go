@@ -1035,11 +1035,13 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 					if len(e.Args) == 1 {
 						return 0, k
 					}
-					if n, ok := e.Args[1].(*query.NumberLiteral); ok && n.Value == float64(int(n.Value)) {
-						if n.Value < 0 {
+					if d, ok := query.ConstantIntegerArgument(e.Args[1]); ok {
+						// A fractional or text d is read as MySQL's val_int
+						// reads it (ROUND(x, 1.5) rounds to 2 digits).
+						if d < 0 {
 							return 0, k
 						}
-						return min(int(n.Value), xs, maxDecimalScale), k
+						return int(min(d, int64(xs), int64(maxDecimalScale))), k
 					}
 					return xs, k
 				}
