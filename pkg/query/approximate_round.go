@@ -1,6 +1,7 @@
 package query
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"regexp"
@@ -166,12 +167,26 @@ func stringArgument(v interface{}) (string, bool) {
 	return "", false
 }
 
+// ParseDouble is strconv.ParseFloat as MySQL reads a double from text: a
+// value past the range is the largest double of its sign ('1e400' + 0 is
+// 1.7976931348623157e308; it failed as non-numeric) and one below it 0.
+func ParseDouble(s string) (float64, error) {
+	f, err := strconv.ParseFloat(s, 64)
+	if err != nil && errors.Is(err, strconv.ErrRange) {
+		if math.IsInf(f, 0) {
+			return math.Copysign(math.MaxFloat64, f), nil
+		}
+		return f, nil
+	}
+	return f, err
+}
+
 var leadingDoubleRe = regexp.MustCompile(`^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?`)
 
 // leadingDouble is the number at the start of s (0 when there is none),
 // as MySQL reads a string in a number context.
 func leadingDouble(s string) float64 {
-	f, err := strconv.ParseFloat(leadingDoubleRe.FindString(strings.TrimLeft(s, " \t\n\r")), 64)
+	f, err := ParseDouble(leadingDoubleRe.FindString(strings.TrimLeft(s, " \t\n\r")))
 	if err != nil {
 		return 0
 	}

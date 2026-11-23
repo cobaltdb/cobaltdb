@@ -69,7 +69,7 @@ func numericOperand(v interface{}, warn bool) interface{} {
 			return n
 		}
 	}
-	f, err := strconv.ParseFloat(prefix, 64)
+	f, err := query.ParseDouble(prefix)
 	if err != nil {
 		return v
 	}
@@ -98,7 +98,7 @@ func leadingNumberOperand(v interface{}) interface{} {
 	if n, err := strconv.ParseInt(prefix, 10, 64); err == nil {
 		return n
 	}
-	if f, err := strconv.ParseFloat(prefix, 64); err == nil {
+	if f, err := query.ParseDouble(prefix); err == nil {
 		return f
 	}
 	return v

@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"math/big"
@@ -699,8 +700,8 @@ func coerceIntegerColumnValue(v interface{}) (interface{}, error) {
 		if i, err := strconv.ParseInt(s, 10, 64); err == nil {
 			return i, nil
 		}
-		if f, err := strconv.ParseFloat(s, 64); err == nil {
-			return roundToInt64(f)
+		if f, err := query.ParseDouble(s); err == nil {
+			return roundToInt64(f) // '1e400' is out of range, not invalid
 		}
 		return nil, fmt.Errorf("invalid integer value %q", x)
 	}
@@ -743,6 +744,14 @@ func coerceRealColumnValue(v interface{}) (interface{}, error) {
 	case string:
 		f, err := strconv.ParseFloat(strings.TrimSpace(x), 64)
 		if err != nil {
+			if errors.Is(err, strconv.ErrRange) && math.IsInf(f, 0) {
+				// '1e400' is MySQL's 1264; non-strict writes keep the
+				// largest double (lenientColumnValue).
+				return nil, fmt.Errorf("value %s is out of range for REAL", strings.TrimSpace(x))
+			}
+			if errors.Is(err, strconv.ErrRange) {
+				return f, nil // '1e-400' is 0
+			}
 			return nil, fmt.Errorf("invalid real value %q", x)
 		}
 		return coerceRealColumnValue(f)

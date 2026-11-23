@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A string holding a number past DOUBLE's range is the largest double
+  of its sign in a number context, as in MySQL: `'1e400' + 0` failed with
+  "cannot add non-numeric values" and `CAST('1e400' AS DOUBLE)` was 0;
+  one below the range ('1e-400') is 0. Written to a number column it is
+  out of range: error 1264 in strict mode (it was 1265 for DOUBLE and
+  1366 for integer columns), the column's limit with a 1264 warning
+  otherwise. MySQL protocol errors of INSERT value expressions and
+  INSERT ... SELECT no longer carry the engine's "failed to evaluate
+  value for column 'c': " / "INSERT...SELECT failed: " prefixes.
 - `STR_TO_DATE` follows MySQL's parser: spaces in the input are skipped
   (`STR_TO_DATE('May 1, 2013', '%M %d,%Y')` was NULL), a separator must
   match the format's exactly (`'2024/01/02'` no longer matches

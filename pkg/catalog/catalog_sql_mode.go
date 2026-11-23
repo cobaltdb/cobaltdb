@@ -401,7 +401,7 @@ func lenientConversionWarning(col *ColumnDef, original interface{}, err error) e
 				return truncated
 			}
 		case col.Type == "REAL" && !limits.isDecimal:
-			if _, perr := strconv.ParseFloat(trimmed, 64); perr != nil {
+			if _, perr := query.ParseDouble(trimmed); perr != nil {
 				return truncated
 			}
 		}

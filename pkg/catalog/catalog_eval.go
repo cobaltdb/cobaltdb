@@ -2875,14 +2875,14 @@ func applyCast(val interface{}, targetType string) (interface{}, error) {
 				noteWarning(errTruncatedValue("INTEGER", written))
 				return i, nil
 			}
-			if f, err := strconv.ParseFloat(s, 64); err == nil {
+			if f, err := query.ParseDouble(s); err == nil {
 				return int64(f), nil
 			}
 			// MySQL/SQLite parse the leading numeric run: CAST('12abc') = 12,
 			// CAST('abc') = 0 (no leading digits). MySQL warns (1292).
 			noteWarning(errTruncatedValue("INTEGER", s))
 			if prefix := leadingNumericPrefix(s); prefix != "" {
-				if f, err := strconv.ParseFloat(prefix, 64); err == nil {
+				if f, err := query.ParseDouble(prefix); err == nil {
 					return int64(f), nil
 				}
 			}
@@ -2900,13 +2900,13 @@ func applyCast(val interface{}, targetType string) (interface{}, error) {
 		}
 		if s, ok := toString(val); ok {
 			s = strings.TrimSpace(s)
-			if f, err := strconv.ParseFloat(s, 64); err == nil {
+			if f, err := query.ParseDouble(s); err == nil {
 				return f, nil
 			}
 			// Leading numeric run (MySQL/SQLite): CAST('1.5xyz' AS REAL) = 1.5.
 			noteWarning(errTruncatedValue("DOUBLE", s))
 			if prefix := leadingNumericPrefix(s); prefix != "" {
-				if f, err := strconv.ParseFloat(prefix, 64); err == nil {
+				if f, err := query.ParseDouble(prefix); err == nil {
 					return f, nil
 				}
 			}
@@ -3167,7 +3167,7 @@ func toFloat64(v interface{}) (float64, bool) {
 			return 0, false
 		}
 		// Try to parse string as number (SQLite-compatible behavior)
-		if f, err := strconv.ParseFloat(n, 64); err == nil {
+		if f, err := query.ParseDouble(n); err == nil {
 			return f, true
 		}
 		return 0, false
@@ -3178,7 +3178,7 @@ func toFloat64(v interface{}) (float64, bool) {
 		if !looksLikeNumber(*n) {
 			return 0, false
 		}
-		if f, err := strconv.ParseFloat(*n, 64); err == nil {
+		if f, err := query.ParseDouble(*n); err == nil {
 			return f, true
 		}
 		return 0, false
@@ -3189,7 +3189,7 @@ func toFloat64(v interface{}) (float64, bool) {
 		if !looksLikeNumber(*n.ptr) {
 			return 0, false
 		}
-		if f, err := strconv.ParseFloat(*n.ptr, 64); err == nil {
+		if f, err := query.ParseDouble(*n.ptr); err == nil {
 			return f, true
 		}
 		return 0, false

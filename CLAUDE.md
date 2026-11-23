@@ -1512,6 +1512,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   integer division, AVG, BIT_* aggregates, TRUNCATE and FORMAT stay exact
   past 2^53 (`bigIntegerQuotient`, `sumAccumulator.average`,
   `mysqlFormatExact`); EXP/POW overflow is 1690 (`doubleRangeError`).
+  Text read as a double goes through `query.ParseDouble`: past the range
+  it is +-DBL_MAX ('1e400' + 0), below it 0, as MySQL reads it
+  (strconv's range error made such strings non-numeric).
   CONCAT/CONCAT_WS, the other string functions in
   `decimalTextFunctions`, LIKE, CAST AS CHAR and GROUP_CONCAT read a BIT(n)
   column as its big-endian bytes (`query.StringContextText`,
