@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A DECIMAL wider than BIGINT stays exact in arithmetic, as in MySQL:
+  `CAST(x AS DECIMAL(30,0)) * n`, a DECIMAL(30,0) column past BIGINT
+  (`v * 10`) and a recursive CTE computing 25! with a DECIMAL(30,0)
+  anchor failed with 1690 "BIGINT value is out of range". A subquery may
+  start with WITH (`x IN (WITH c AS (...) SELECT ...)`, scalar and EXISTS
+  subqueries; it was a syntax error).
 - Functions that always return a binary string (UNHEX, FROM_BASE64,
   UUID_TO_BIN, INET6_ATON, AES_ENCRYPT/AES_DECRYPT, RANDOM_BYTES,
   COMPRESS/UNCOMPRESS) are typed VARBINARY (or LONGBLOB) as in MySQL, so

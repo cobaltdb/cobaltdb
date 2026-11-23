@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
@@ -196,6 +197,15 @@ func (c *Catalog) selectColumnCollations(s *query.SelectStmt, depth int) []named
 			coll = jsonExtractMarker
 		case isResultMarker(coll) && !plainColumnRef(col):
 			coll = "" // CONCAT(j, ...) and the like are strings
+		}
+		if cast, ok := unaliased(col).(*query.CastExpr); ok && coll == "" && cast.Length > 18 {
+			switch strings.ToUpper(cast.TypeName) {
+			case "DECIMAL", "NUMERIC", "DEC", "FIXED":
+				// A wide DECIMAL keeps its type in a derived result or
+				// CTE, so arithmetic on it stays exact (a recursive
+				// factorial overflowed BIGINT).
+				coll = decimalMarker + fmt.Sprintf("DECIMAL(%d,%d)", cast.Length, max(cast.Scale, 0))
+			}
 		}
 		out = append(out, namedCollation{name, coll})
 	}

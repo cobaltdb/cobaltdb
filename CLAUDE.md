@@ -1540,6 +1540,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   Text read as a double goes through `query.ParseDouble`: past the range
   it is +-DBL_MAX ('1e400' + 0), below it 0, as MySQL reads it
   (strconv's range error made such strings non-numeric).
+  CAST AS DECIMAL(p,s) with p > 18 yields a Decimal, a derived/CTE column
+  of one carries `decimalMarker`, and integer + - * with a DECIMAL-typed
+  operand that overflows BIGINT is computed exactly
+  (`decimalIntegerOverflow`). A subquery may start with WITH
+  (`parseSubquerySelect` reuses `parseDerivedWith`).
   CONCAT/CONCAT_WS, the other string functions in
   `decimalTextFunctions`, LIKE, CAST AS CHAR and GROUP_CONCAT read a BIT(n)
   column as its big-endian bytes (`query.StringContextText`,

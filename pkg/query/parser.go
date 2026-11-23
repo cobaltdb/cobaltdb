@@ -621,8 +621,8 @@ func (p *Parser) parseParenthesized() (Expression, error) {
 		return nil, err
 	}
 
-	// Check for subquery
-	if p.current().Type == TokenSelect {
+	// Check for subquery (WITH ... SELECT too)
+	if t := p.current().Type; t == TokenSelect || t == TokenWith {
 		stmt, err := p.parseSubquerySelect()
 		if err != nil {
 			return nil, err

@@ -377,7 +377,7 @@ func (p *Parser) parseInExpr(left Expression, not bool) (Expression, error) {
 	}
 	var subquery *SelectStmt
 	var list []Expression
-	if p.current().Type == TokenSelect {
+	if t := p.current().Type; t == TokenSelect || t == TokenWith {
 		var err error
 		subquery, err = p.parseSubquerySelect()
 		if err != nil {
@@ -416,7 +416,7 @@ func (p *Parser) parseQuantifiedComparison(left Expression, op TokenType) (Expre
 	p.advance() // (
 	isValues := p.current().Type == TokenValues && p.peek().Type == TokenRow
 	isTable := p.current().Type == TokenTable
-	if p.current().Type != TokenSelect && !isValues && !isTable {
+	if p.current().Type != TokenSelect && p.current().Type != TokenWith && !isValues && !isTable {
 		return nil, fmt.Errorf("expected SELECT after %s (", map[bool]string{true: "ALL", false: "ANY"}[all])
 	}
 	if _, ok := left.(*RowExpr); ok {
@@ -1028,7 +1028,7 @@ func (p *Parser) parseExistsExpr(not bool) (Expression, error) {
 		return nil, err
 	}
 
-	if p.current().Type != TokenSelect {
+	if p.current().Type != TokenSelect && p.current().Type != TokenWith {
 		return nil, fmt.Errorf("expected SELECT after EXISTS(")
 	}
 

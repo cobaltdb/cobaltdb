@@ -1410,6 +1410,9 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	if v, ok, err := approximateArithmetic(ev, e, left, right); ok {
 		return v, err
 	}
+	if v, ok := decimalIntegerOverflow(ev, e, left, right); ok {
+		return v, nil
+	}
 	v, err := ev.EvalBinaryExpr(left, right, e.Operator)
 	if e.Operator == TokenSlash && err == nil {
 		if _, isFloat := v.(float64); isFloat {
@@ -3154,12 +3157,24 @@ func (e *CastExpr) Apply(val interface{}, base func(interface{}, TokenType) (int
 			return r
 		}
 		if exact != nil {
-			return ExactFraction(clamp(RoundRat(exact, scale))), nil
+			r := clamp(RoundRat(exact, scale))
+			if precision > 18 {
+				// Past BIGINT's digits the value stays an exact DECIMAL,
+				// so arithmetic on it does too (CAST(1 AS DECIMAL(30,0)) *
+				// 9223372036854775807 * 10 failed as a BIGINT overflow).
+				return DecimalFromRat(r), nil
+			}
+			return ExactFraction(r), nil
 		}
 		v, err := base(val, TokenReal)
 		f, ok := v.(float64)
 		if err != nil || !ok {
 			return v, err
+		}
+		if precision > 18 && !math.IsInf(f, 0) && !math.IsNaN(f) {
+			if r, okRat := new(big.Rat).SetString(strconv.FormatFloat(f, 'g', -1, 64)); okRat {
+				return DecimalFromRat(clamp(RoundRat(r, scale))), nil
+			}
 		}
 		pow := math.Pow(10, float64(scale))
 		f = math.Round(f*pow) / pow

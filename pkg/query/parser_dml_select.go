@@ -710,6 +710,19 @@ func isDualContinuation(tok Token) bool {
 // IN, EXISTS, ANY/ALL). A set operation (UNION, INTERSECT, EXCEPT) becomes
 // SELECT * FROM (<set operation>), since subqueries are SelectStmts.
 func (p *Parser) parseSubquerySelect() (*SelectStmt, error) {
+	if p.current().Type == TokenWith {
+		// (WITH c AS (...) SELECT ...): its CTEs inlined, or a recursive
+		// WITH run as a derived table, SELECT * FROM (WITH RECURSIVE ...).
+		sel, with, err := p.parseDerivedWith()
+		if err != nil || with == nil {
+			return sel, err
+		}
+		alias := p.nextDerivedTableAlias()
+		return &SelectStmt{
+			Columns: []Expression{&StarExpr{}},
+			From:    &TableRef{Name: alias, Alias: alias, SubqueryStmt: with},
+		}, nil
+	}
 	sel, err := p.parseSelect()
 	if err != nil {
 		return nil, err

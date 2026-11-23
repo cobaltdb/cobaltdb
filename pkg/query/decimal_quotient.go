@@ -203,3 +203,40 @@ func absUint(n int64) uint64 {
 }
 
 var pow10Uint = [20]uint64{1, 10, 100, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19}
+
+// decimalIntegerOverflow computes integer + - * exactly when the result
+// overflows BIGINT and an operand is DECIMAL-typed (a DECIMAL column or
+// CAST AS DECIMAL), as MySQL does in DECIMAL arithmetic: a DECIMAL(30,0)
+// value held as an int64 times 21 failed with 1690. ok is false for
+// other operands and for results that fit.
+func decimalIntegerOverflow(ev Evaluator, e *BinaryExpr, left, right interface{}) (interface{}, bool) {
+	switch e.Operator {
+	case TokenPlus, TokenMinus, TokenStar:
+	default:
+		return nil, false
+	}
+	a, aok := left.(int64)
+	b, bok := right.(int64)
+	if !aok || !bok {
+		return nil, false
+	}
+	_, ldec := decimalScaleOf(e.Left, ev)
+	_, rdec := decimalScaleOf(e.Right, ev)
+	if !ldec && !rdec {
+		return nil, false
+	}
+	x, y := big.NewInt(a), big.NewInt(b)
+	r := new(big.Int)
+	switch e.Operator {
+	case TokenPlus:
+		r.Add(x, y)
+	case TokenMinus:
+		r.Sub(x, y)
+	default:
+		r.Mul(x, y)
+	}
+	if r.IsInt64() {
+		return nil, false
+	}
+	return Decimal(r.String()), true
+}
