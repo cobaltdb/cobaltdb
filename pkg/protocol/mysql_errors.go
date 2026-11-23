@@ -54,6 +54,7 @@ var mysqlSQLStates = map[uint16]string{
 	1439: "42000", // ER_TOO_BIG_DISPLAYWIDTH
 	3013: "HY000", // ER_INVALID_FIELD_SIZE
 	1441: "22008", // ER_DATETIME_FUNCTION_OVERFLOW
+	1568: "25001", // ER_CANT_CHANGE_TX_CHARACTERISTICS
 	1425: "42000", // ER_TOO_BIG_SCALE
 	1426: "42000", // ER_TOO_BIG_PRECISION
 	1427: "42000", // ER_M_BIGGER_THAN_D
@@ -394,6 +395,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 3013
 	case msg == "datetime function: time field overflow":
 		return 1441
+	case strings.HasPrefix(msg, "transaction characteristics can't be changed while a transaction is in progress"):
+		return 1568
 	case strings.HasPrefix(msg, "column '") && has("' has duplicated value '"):
 		return 1291
 	case has("recursive query aborted after "):

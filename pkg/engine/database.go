@@ -388,9 +388,16 @@ var replCapturePanicHook func()
 var commitWindowPanicHook func()
 
 func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement, args []interface{}) (result Result, err error) {
-	if mt, ok := db.catalog.ManagerTransaction().(*txn.Transaction); ok && mt != nil && mt.ReadOnly && !readOnlyTxnAllows(stmt) {
+	if mt, ok := db.catalog.ManagerTransaction().(*txn.Transaction); ok && mt != nil && mt.ReadOnly && !readOnlyTxnAllows(stmt) && !db.writesTemporaryOnly(stmt) {
 		// A transaction started READ ONLY (SQL or Tx) refuses writes and DDL
 		// as MySQL does (1792); over SQL the flag was ignored.
+		return Result{}, fmt.Errorf("%w: %T", txn.ErrReadOnlyTxn, stmt)
+	}
+	explicitTxn := db.catalog.IsTransactionActive() // before the implicit transaction of an autocommit statement begins
+	if sess := sessionFrom(ctx); sess != nil && !readOnlyTxnAllows(stmt) && !explicitTxn && sess.readOnlyNow() && !db.writesTemporaryOnly(stmt) {
+		// An autocommit statement of a read-only session (SET SESSION
+		// TRANSACTION READ ONLY, transaction_read_only = 1, or SET
+		// TRANSACTION READ ONLY before the next transaction).
 		return Result{}, fmt.Errorf("%w: %T", txn.ErrReadOnlyTxn, stmt)
 	}
 	start := time.Now()
@@ -727,6 +734,9 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 		}
 		opts := txn.DefaultOptions()
 		opts.ReadOnly = s.ReadOnly // START TRANSACTION READ ONLY: writes are 1792
+		if sess := sessionFrom(ctx); sess != nil && !s.ReadOnly && !s.ReadWrite {
+			opts.ReadOnly = sess.readOnlyNow() // the session's access mode
+		}
 		transaction := db.txnMgr.Begin(opts)
 		if transaction == nil {
 			return Result{}, errors.New("failed to begin transaction")
@@ -977,6 +987,9 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 		// else, and SET without a session, is accepted and ignored.
 		if sess := sessionFrom(ctx); sess != nil {
 			if len(s.Assignments) == 0 {
+				if scope, readOnly, ok := transactionCharacteristics(s.Variable); ok && s.Value == "" {
+					return Result{}, sess.applyTransactionCharacteristics(scope, readOnly, explicitTxn)
+				}
 				sess.applySet(s.Variable, s.Value)
 				return Result{}, nil
 			}

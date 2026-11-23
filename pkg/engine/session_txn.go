@@ -45,8 +45,12 @@ func (db *DB) sessionTxnPrologue(ctx context.Context, sess *Session, stmt query.
 	}
 	switch s := stmt.(type) {
 	case *query.CommitStmt:
+		sess.transactionEnded()
 		return !active, nil, nil
 	case *query.RollbackStmt:
+		if s.ToSavepoint == "" {
+			sess.transactionEnded()
+		}
 		if !active && s.ToSavepoint != "" {
 			// MySQL: no transaction holds the savepoint (1305).
 			return true, nil, fmt.Errorf("savepoint '%s' does not exist", s.ToSavepoint)

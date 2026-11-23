@@ -853,6 +853,9 @@ type CallArg struct {
 // BeginStmt represents a BEGIN TRANSACTION statement
 type BeginStmt struct {
 	ReadOnly bool
+	// ReadWrite: START TRANSACTION READ WRITE, which overrides a read-only
+	// session's mode for the transaction.
+	ReadWrite bool
 	// ConsistentSnapshot: START TRANSACTION WITH CONSISTENT SNAPSHOT; the
 	// transaction's SELECTs read the database as of its start.
 	ConsistentSnapshot bool

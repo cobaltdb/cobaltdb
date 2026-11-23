@@ -720,7 +720,15 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   transactional. With `autocommit = 0` a write,
   `SELECT ... FOR UPDATE` or SAVEPOINT begins a transaction (reads do not,
   so an idle connection holds none; SAVEPOINT without a transaction under
-  autocommit is a no-op, ROLLBACK TO one is 1305); turning autocommit on commits. The MySQL
+  autocommit is a no-op, ROLLBACK TO one is 1305); turning autocommit on commits.
+  Access modes (`session_txn_mode.go`): `SET SESSION TRANSACTION READ
+  ONLY` / transaction_read_only make the session read-only, `SET
+  TRANSACTION READ ONLY` sets `Session.nextTxnReadOnly` until a COMMIT or
+  ROLLBACK (1568 inside a transaction), BEGIN without READ ONLY/WRITE
+  takes the session's mode, and `DB.execute` refuses an autocommit write
+  of a read-only session (checked before its implicit transaction
+  begins, `explicitTxn`); temporary tables are exempt
+  (`writesTemporaryOnly`). The MySQL
   protocol's status flags come from `MySQLClient.statusFlags`. Named locks
   (`GET_LOCK` family, `named_locks.go`) are evaluated by the engine as
   top-level items of a SELECT without FROM (`evalNamedLockFunctions`) and

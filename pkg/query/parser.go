@@ -866,6 +866,7 @@ func (p *Parser) parseBegin() (*BeginStmt, error) {
 			case isKeywordIdentifier(p.current(), "ONLY"):
 				stmt.ReadOnly = true
 			case isKeywordIdentifier(p.current(), "WRITE"):
+				stmt.ReadWrite = true
 			default:
 				return nil, fmt.Errorf("expected ONLY or WRITE after READ, got %s", p.current().Literal)
 			}

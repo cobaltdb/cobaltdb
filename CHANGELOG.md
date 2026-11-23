@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Session transaction access modes follow MySQL: SET SESSION TRANSACTION
+  READ ONLY and SET transaction_read_only = 1 make later writes fail with
+  1792 (they were ignored, so writes went through; JDBC's
+  setReadOnly(true) sends the first), SET TRANSACTION READ ONLY applies
+  until the next transaction ends and is error 1568 inside one, START
+  TRANSACTION READ WRITE overrides a read-only session, and temporary
+  tables stay writable in read-only transactions.
 - Syntax errors (1064) are worded as MySQL words them: "You have an error
   in your SQL syntax; check the manual that corresponds to your MySQL
   server version for the right syntax to use near '...' at line N", with
