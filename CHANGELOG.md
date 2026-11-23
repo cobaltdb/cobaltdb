@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `UNIX_TIMESTAMP(?)` of a prepared statement's parameter is a
+  DECIMAL(17,6), as MySQL types it (it was a DOUBLE, which binary results
+  printed as 1.7040672005e+09), and UNIX_TIMESTAMP's DECIMAL results carry
+  MySQL's precision (11 integer digits and the scale).
 - ABS of BIGINT's smallest value is error 1690 as in MySQL (it was the
   double 9.223372036854776e18), and BIGINT UNSIGNED overflow messages name
   the expression as MySQL prints it (`'(cast(0 as unsigned) - 1)'`; they

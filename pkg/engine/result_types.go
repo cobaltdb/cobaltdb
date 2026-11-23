@@ -1012,6 +1012,11 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 						}
 						return 0, scaleInteger
 					}
+				case *query.PlaceholderExpr:
+					// A parameter's fraction is unknown when the statement
+					// is prepared: six decimals, as MySQL types it (it was
+					// a DOUBLE, 1.7040672005e+09 in binary results).
+					return 6, scaleDecimal
 				}
 				if fsp := temporalFSP(typ); fsp > 0 {
 					return fsp, scaleDecimal
@@ -1795,6 +1800,13 @@ func decimalPrecision(expr query.Expression, lookup func(qualifier, column strin
 			return capP(maxInt(lp-ls, rp-rs) + maxInt(ls, rs)), true
 		}
 	case *query.FunctionCall:
+		if strings.EqualFold(e.Name, "UNIX_TIMESTAMP") && len(e.Args) == 1 {
+			// Eleven integer digits and the fraction: MySQL's
+			// DECIMAL(17,6) for UNIX_TIMESTAMP(?).
+			if s, k := scaleOf(e, lookup, depth+1); k == scaleDecimal {
+				return 11 + s, true
+			}
+		}
 		if p, ok := branchDecimalPrecision(e, lookup, depth); ok {
 			return capP(p), true
 		}
