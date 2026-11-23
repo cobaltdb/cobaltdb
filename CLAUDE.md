@@ -1443,7 +1443,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   operands overflow into floats. A uint64 past BIGINT (CAST(-1 AS
   UNSIGNED), literals 2^63..2^64-1) is computed and compared exactly
   (`unsignedArithmetic`, `compareUnsigned`; DIV and % too,
-  `exactIntegerDiv`); integer + - * with an UNSIGNED-typed operand that
+  `exactIntegerDiv`); integer + - * with an UNSIGNED-typed operand (YEAR
+  and BIT columns count as unsigned, as in MySQL) that
   goes negative is 1690 (`query.UnsignedColumnEvaluator`,
   `unsignedResultError`); BIGINT UNSIGNED columns
   hold such uint64 values (`unsignedBigintValue`), other integer columns

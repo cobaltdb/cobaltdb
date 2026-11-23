@@ -1178,8 +1178,10 @@ func (ctx *EvalContext) ColumnBitWidth(table, column string) (int, bool) {
 func (ctx *EvalContext) ColumnIsUnsigned(table, column string) bool {
 	for _, col := range ctx.Columns {
 		if strings.EqualFold(col.Name, column) && (table == "" || col.sourceTbl == "" || strings.EqualFold(col.sourceTbl, table)) {
-			t := strings.ToUpper(col.SQLType)
-			return strings.Contains(t, "UNSIGNED") && strings.Contains(t, "INT")
+			t := strings.ToUpper(strings.TrimSpace(col.SQLType))
+			// YEAR and BIT are unsigned too: y - 3000 is 1690, as in MySQL.
+			return (strings.Contains(t, "UNSIGNED") && strings.Contains(t, "INT")) ||
+				t == "YEAR" || strings.HasPrefix(t, "YEAR(") || t == "BIT" || strings.HasPrefix(t, "BIT(")
 		}
 	}
 	return false

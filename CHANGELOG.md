@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- YEAR and BIT columns are unsigned in arithmetic, as in MySQL: `y + 1`
+  and `b + 0` are BIGINT UNSIGNED, and a negative result such as
+  `y - 3000` is error 1690 (it returned -1099). A temporal value + 0 is
+  a DECIMAL of its digits in result metadata (DATETIME(6) + 0 is
+  DECIMAL(21,6), TIME(3) + 0 DECIMAL(11,3); they were DECIMAL(65,s)).
 - Session transaction access modes follow MySQL: SET SESSION TRANSACTION
   READ ONLY and SET transaction_read_only = 1 make later writes fail with
   1792 (they were ignored, so writes went through; JDBC's

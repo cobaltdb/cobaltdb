@@ -1716,6 +1716,21 @@ func decimalPrecision(expr query.Expression, lookup func(qualifier, column strin
 		if p, ok := integerDecimalPrecision(t); ok {
 			return p, true // INT + 1.5 is DECIMAL(12,1): an INT has 10 digits
 		}
+		if up := strings.ToUpper(strings.TrimSpace(t)); up != "" {
+			// A temporal value's digits as a number: DATETIME(6) is
+			// YYYYMMDDhhmmss.ffffff, 14 + 6; TIME(3) hhhmmss.fff, 7 + 3
+			// (DATETIME(6) + 0 is DECIMAL(21,6), not DECIMAL(65,6)).
+			fsp := 0
+			if n, ok := typeLength(up); ok {
+				fsp = n
+			}
+			switch hintBase(up) {
+			case "DATETIME", "TIMESTAMP":
+				return 14 + fsp, true
+			case "TIME":
+				return 7 + fsp, true
+			}
+		}
 		hint := declaredHint(t)
 		if strings.HasPrefix(hint, "DECIMAL(") {
 			if i := strings.IndexByte(hint, ','); i > 0 {

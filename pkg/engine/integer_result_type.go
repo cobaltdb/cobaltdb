@@ -275,8 +275,8 @@ func integerValuedOperand(e query.Expression, lookup func(qualifier, column stri
 			return true
 		}
 		switch hintBase(strings.ToUpper(typ)) {
-		case "TINYINT", "SMALLINT", "MEDIUMINT", "INT", "INTEGER", "BIGINT":
-			return true
+		case "TINYINT", "SMALLINT", "MEDIUMINT", "INT", "INTEGER", "BIGINT", "YEAR", "BIT":
+			return true // YEAR and BIT are integers in arithmetic
 		}
 	case *query.CastExpr:
 		return strings.EqualFold(x.TypeName, "UNSIGNED") || strings.EqualFold(x.TypeName, "SIGNED")
@@ -309,6 +309,9 @@ func unsignedIntegerExpr(e query.Expression, lookup func(qualifier, column strin
 			return true
 		}
 		upper := strings.ToUpper(typ)
+		if b := hintBase(upper); b == "YEAR" || b == "BIT" {
+			return true // YEAR and BIT are unsigned in MySQL: y + 1 is BIGINT UNSIGNED
+		}
 		if !strings.Contains(upper, "UNSIGNED") {
 			return false
 		}
