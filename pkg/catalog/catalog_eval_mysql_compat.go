@@ -52,6 +52,11 @@ func mysqlCompatDateArg(args []interface{}) (time.Time, bool) {
 	return t, true
 }
 
+// maxUnixTimestamp is the last second UNIX_TIMESTAMP and FROM_UNIXTIME
+// cover in MySQL 8.4 (3001-01-18 23:59:59 UTC); past it they give 0 and
+// NULL.
+const maxUnixTimestamp = 32536771199
+
 var mysqlCompatHandlers = map[string]functionHandler{
 	// ---- string length ----
 
@@ -458,7 +463,7 @@ var mysqlCompatHandlers = map[string]functionHandler{
 			// UNIX_TIMESTAMP('2015-11-13 10:20:19.012') is 1447410019.012.
 			// (Column values are StringBoxes: a DATETIME(3) column kept them
 			// too only once read as text.)
-			if s, isText := toString(args[0]); isText {
+			if s, isText := toString(args[0]); isText && t.Unix() >= 0 && t.Unix() <= maxUnixTimestamp {
 				if i := strings.LastIndexByte(s, '.'); i > 0 && strings.Contains(s[:i], ":") {
 					frac := strings.TrimSpace(s[i+1:])
 					if f, err := strconv.ParseFloat("0."+frac, 64); err == nil && frac != "" && len(frac) <= 6 {
@@ -470,8 +475,8 @@ var mysqlCompatHandlers = map[string]functionHandler{
 				}
 			}
 		}
-		if t.Unix() < 0 {
-			return int64(0), nil // MySQL: 0 before the epoch
+		if t.Unix() < 0 || t.Unix() > maxUnixTimestamp {
+			return int64(0), nil // MySQL: 0 before the epoch and past its range
 		}
 		return t.Unix(), nil
 	},
@@ -481,8 +486,8 @@ var mysqlCompatHandlers = map[string]functionHandler{
 			return nil, nil
 		}
 		secs, ok := toFloat64(args[0])
-		if !ok || secs < 0 {
-			return nil, nil // MySQL: NULL before the epoch
+		if !ok || secs < 0 || secs >= maxUnixTimestamp+1 {
+			return nil, nil // MySQL: NULL before the epoch and past its range
 		}
 		// In the session's time zone (UTC unless SET time_zone), like
 		// UNIX_TIMESTAMP, so the two round-trip.
@@ -1203,20 +1208,22 @@ var mysqlIntervalUnits = map[string]bool{
 
 // mysqlTimestampDiff returns b - a in unit, truncated toward zero.
 func mysqlTimestampDiff(unit string, a, b time.Time) (interface{}, error) {
-	d := b.Sub(a)
+	// Microseconds from Unix seconds, not b.Sub(a): a time.Duration
+	// saturates past 292 years, and MySQL's dates span 10,000.
+	micros := (b.Unix()-a.Unix())*1_000_000 + int64(b.Nanosecond()/1000-a.Nanosecond()/1000)
 	switch unit {
 	case "MICROSECOND":
-		return d.Microseconds(), nil
+		return micros, nil
 	case "SECOND":
-		return int64(d / time.Second), nil
+		return micros / 1_000_000, nil
 	case "MINUTE":
-		return int64(d / time.Minute), nil
+		return micros / 60_000_000, nil
 	case "HOUR":
-		return int64(d / time.Hour), nil
+		return micros / 3_600_000_000, nil
 	case "DAY":
-		return int64(d / (24 * time.Hour)), nil
+		return micros / 86_400_000_000, nil
 	case "WEEK":
-		return int64(d / (7 * 24 * time.Hour)), nil
+		return micros / 604_800_000_000, nil
 	case "MONTH", "QUARTER", "YEAR":
 		months := int64(b.Year()-a.Year())*12 + int64(b.Month()) - int64(a.Month())
 		// A month counts once b reaches a's day and time of day in it.

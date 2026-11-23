@@ -214,7 +214,19 @@ func approximateArithmetic(ev Evaluator, e *BinaryExpr, left, right interface{})
 		v = l * r
 	}
 	if math.IsInf(v, 0) || math.IsNaN(v) {
-		return nil, true, fmt.Errorf("DOUBLE value is out of range")
+		// MySQL's 1690 names the operation: '(1e308 * 10)'.
+		sym := map[TokenType]string{TokenPlus: "+", TokenMinus: "-"}[e.Operator]
+		if sym == "" {
+			sym = "*"
+		}
+		neg := func(f float64) string {
+			t := MySQLDoubleText(f)
+			if strings.HasPrefix(t, "-") {
+				return "-(" + t[1:] + ")"
+			}
+			return t
+		}
+		return nil, true, fmt.Errorf("DOUBLE value is out of range in '(%s %s %s)'", neg(l), sym, neg(r))
 	}
 	return v, true, nil
 }

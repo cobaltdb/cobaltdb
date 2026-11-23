@@ -52,6 +52,7 @@ var mysqlSQLStates = map[uint16]string{
 	1291: "HY000", // ER_DUPLICATED_VALUE_IN_TYPE
 	1439: "42000", // ER_TOO_BIG_DISPLAYWIDTH
 	3013: "HY000", // ER_INVALID_FIELD_SIZE
+	1441: "22008", // ER_DATETIME_FUNCTION_OVERFLOW
 	1425: "42000", // ER_TOO_BIG_SCALE
 	1426: "42000", // ER_TOO_BIG_PRECISION
 	1427: "42000", // ER_M_BIGGER_THAN_D
@@ -389,6 +390,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1439
 	case strings.HasPrefix(msg, "invalid size for column '"):
 		return 3013
+	case msg == "datetime function: time field overflow":
+		return 1441
 	case strings.HasPrefix(msg, "column '") && has("' has duplicated value '"):
 		return 1291
 	case has("recursive query aborted after "):

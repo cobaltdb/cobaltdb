@@ -3,6 +3,7 @@ package catalog
 import (
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 	"math"
@@ -212,9 +213,12 @@ var scalarFunctionHandlers = map[string]functionHandler{
 		if !aok || !bok {
 			return nil, nil
 		}
-		da := a.Truncate(24 * time.Hour)
-		db := b.Truncate(24 * time.Hour)
-		return int64(da.Sub(db).Hours() / 24), nil
+		// Day numbers, not a time.Duration: a Duration spans only 292
+		// years (DATEDIFF('9999-12-31', '1970-01-01') came out 106751).
+		day := func(t time.Time) int64 {
+			return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC).Unix() / 86400
+		}
+		return day(a) - day(b), nil
 	},
 }
 
@@ -396,11 +400,12 @@ func yearZeroDayResult(out string, iv query.IntervalValue, isInterval bool) stri
 
 // applyIntervalToTime is TIME + INTERVAL of a time unit (a TIME column:
 // '-12:30:00.50' + INTERVAL 1 HOUR is '-11:30:00.50', as in MySQL; it was
-// NULL). Day and longer units, and text that is no time, are left to the
-// date-time arithmetic.
-func applyIntervalToTime(s string, iv query.IntervalValue, op query.TokenType) (string, bool) {
+// NULL). A result outside TIME's range is NULL with MySQL's warning 1441.
+// Day and longer units, and text that is no time, are left to the
+// date-time arithmetic (ok false).
+func applyIntervalToTime(s string, iv query.IntervalValue, op query.TokenType) (interface{}, bool) {
 	if !temporalTimeShape.MatchString(s) {
-		return "", false
+		return nil, false
 	}
 	var step time.Duration
 	switch iv.Unit {
@@ -414,13 +419,13 @@ func applyIntervalToTime(s string, iv query.IntervalValue, op query.TokenType) (
 		step = time.Duration(iv.N) * time.Hour
 	default:
 		if !query.IsCompoundIntervalUnit(iv.Unit) || iv.Months != 0 || strings.HasPrefix(iv.Unit, "DAY") {
-			return "", false
+			return nil, false
 		}
 		step = time.Duration(iv.Micros) * time.Microsecond
 	}
 	d, ok := parseTimeValue(s)
 	if !ok {
-		return "", false
+		return nil, false
 	}
 	if op == query.TokenMinus {
 		step = -step
@@ -432,8 +437,17 @@ func applyIntervalToTime(s string, iv query.IntervalValue, op query.TokenType) (
 	if strings.Contains(iv.Unit, "MICROSECOND") {
 		frac = 6
 	}
+	const maxTime = 838*time.Hour + 59*time.Minute + 59*time.Second
+	if r := d + step; r > maxTime || r < -maxTime {
+		// '838:59:59' + INTERVAL 1 SECOND is NULL, not '838:59:59'.
+		noteWarning(errTimeFieldOverflow)
+		return nil, true
+	}
 	return formatTimeFrac(d+step, frac), true
 }
+
+// errTimeFieldOverflow is MySQL's warning 1441.
+var errTimeFieldOverflow = errors.New("Datetime function: time field overflow") //nolint:staticcheck // MySQL's message (1441)
 
 // formatTimeFrac is formatTimeValue with exactly frac fractional digits
 // (a TIME(2) value keeps two, as in MySQL).
@@ -894,7 +908,7 @@ func (ctx *EvalContext) EvalBinaryExpr(left, right interface{}, op query.TokenTy
 		switch op {
 		case query.TokenPlus, query.TokenMinus, query.TokenStar, query.TokenSlash:
 			// MySQL error 1690 rather than an infinity no column can store.
-			return nil, fmt.Errorf("DOUBLE value is out of range")
+			return nil, doubleArithmeticRangeError(left, right, op)
 		}
 	}
 	return v, err
@@ -3723,6 +3737,20 @@ func bigintOverflow(a, b interface{}, op string) error {
 		return nil
 	}
 	return fmt.Errorf("BIGINT value is out of range in '(%s %s %s)'", mysqlNegatedText(ValueToStringKey(a)), op, mysqlNegatedText(ValueToStringKey(b)))
+}
+
+// doubleArithmeticRangeError is MySQL's 1690 for + - * / whose DOUBLE
+// result overflows, naming the operation as MySQL does:
+// DOUBLE value is out of range in '(1e308 * 10)'.
+func doubleArithmeticRangeError(a, b interface{}, op query.TokenType) error {
+	text := func(v interface{}) string {
+		if f, ok := v.(float64); ok {
+			return mysqlNegatedText(query.MySQLDoubleText(f))
+		}
+		return mysqlNegatedText(ValueToStringKey(v))
+	}
+	sym := map[query.TokenType]string{query.TokenPlus: "+", query.TokenMinus: "-", query.TokenStar: "*", query.TokenSlash: "/"}[op]
+	return fmt.Errorf("DOUBLE value is out of range in '(%s %s %s)'", text(a), sym, text(b))
 }
 
 // mysqlNegatedText writes a negative number as MySQL prints a negated
