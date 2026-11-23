@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Table options storage does not use are kept and echoed as MySQL does:
+  MIN_ROWS, MAX_ROWS, AVG_ROW_LENGTH, PACK_KEYS, STATS_PERSISTENT,
+  STATS_AUTO_RECALC, STATS_SAMPLE_PAGES, CHECKSUM, DELAY_KEY_WRITE,
+  KEY_BLOCK_SIZE and COMPRESSION appear in SHOW CREATE TABLE and
+  information_schema.TABLES.CREATE_OPTIONS (in MySQL's orders, zeros and
+  DEFAULT left out), ALTER TABLE changes them and ROW_FORMAT (it dropped
+  `ALTER TABLE t ROW_FORMAT=DYNAMIC`), and CREATE TABLE ... LIKE copies
+  them; only ROW_FORMAT was kept before, and only by CREATE TABLE.
 - JSON text that does not parse is reported as MySQL does: error 3141
   "Invalid JSON text in argument N to function f: "<reason>" at position
   P." with RapidJSON's reason and position for every JSON function and

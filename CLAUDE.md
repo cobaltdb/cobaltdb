@@ -902,7 +902,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `catalog_mysql_canonical_expr.go`; unknown shapes fall back to
   `mysqlExprText`) with their declared VIRTUAL/STORED; CHECKs and
   parenthesized DEFAULTs (`ColumnDef.DefaultIsExpr`) use the same form,
-  BIT defaults as b'...', `mysqlBitDefault`), and the text must stay
+  BIT defaults as b'...', `mysqlBitDefault`; display-only table options
+  from `TableDef.Options`/`RowFormat`, `catalog_table_options.go`, in
+  SHOW CREATE's and CREATE_OPTIONS' orders, set by ALTER TABLE through
+  `SetTableOptions` and undone with `savedTableOptions`), and the text must stay
   loadable by both MySQL and CobaltDB. A view answers SHOW CREATE TABLE
   with MySQL's view columns (`MySQLCreateView`). `DB.TableSchema` (CLI,
   CREATE TABLE LIKE) keeps the engine dialect. DDL raw text is stored

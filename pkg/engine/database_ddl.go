@@ -174,6 +174,12 @@ func (db *DB) executeCreateTableLike(ctx context.Context, stmt *query.CreateTabl
 		if create.RowFormat == "" {
 			create.RowFormat = src.RowFormat
 		}
+		if create.Options == nil && len(src.Options) > 0 {
+			create.Options = make(map[string]string, len(src.Options))
+			for k, v := range src.Options {
+				create.Options[k] = v
+			}
+		}
 		inherited := map[string]bool{}
 		for _, col := range src.Columns {
 			if !col.ExplicitCollation {
@@ -720,7 +726,7 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 	case "CONVERT_CHARSET":
 		return Result{}, db.catalog.ConvertTableCharset(stmt.Table, stmt.TableCollation)
 	case "TABLE_OPTIONS":
-		if err := db.catalog.SetTableOptions(stmt.Table, stmt.TableCollation, stmt.TableComment); err != nil {
+		if err := db.catalog.SetTableOptions(stmt.Table, stmt.TableCollation, stmt.TableComment, stmt.TableOptions); err != nil {
 			return Result{}, err
 		}
 		if stmt.AutoIncrement >= 0 {

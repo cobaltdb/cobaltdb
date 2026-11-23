@@ -1680,6 +1680,19 @@ func (p *Parser) parseTableOptions(stmt *CreateTableStmt) error {
 			stmt.Comment = p.current().Literal
 		case "ROW_FORMAT":
 			stmt.RowFormat = strings.ToUpper(p.current().Literal)
+		case "KEY_BLOCK_SIZE", "STATS_PERSISTENT", "STATS_AUTO_RECALC", "STATS_SAMPLE_PAGES",
+			"PACK_KEYS", "CHECKSUM", "DELAY_KEY_WRITE", "MAX_ROWS", "MIN_ROWS", "AVG_ROW_LENGTH", "COMPRESSION":
+			if stmt.Options == nil {
+				stmt.Options = map[string]string{}
+			}
+			value := p.current().Literal
+			if p.current().Type != TokenString {
+				value = strings.ToUpper(value)
+				if value == "DEFAULT" {
+					value = ""
+				}
+			}
+			stmt.Options[name] = value
 		case "CHARSET", "CHARACTER":
 			if collation := CharsetDefaultCollation(p.current().Literal); stmt.Collation == "" || charsetCollationImplied {
 				stmt.Collation = collation
@@ -2975,9 +2988,16 @@ func (p *Parser) parseAlterTableAction(stmt *AlterTableStmt) error {
 					stmt.TableComment = &comment
 				}
 			}
-			if opts.Collation != "" || stmt.TableComment != nil {
+			if opts.RowFormat != "" {
+				if opts.Options == nil {
+					opts.Options = map[string]string{}
+				}
+				opts.Options["ROW_FORMAT"] = opts.RowFormat
+			}
+			if opts.Collation != "" || stmt.TableComment != nil || len(opts.Options) > 0 {
 				stmt.Action = "TABLE_OPTIONS"
 				stmt.TableCollation = opts.Collation
+				stmt.TableOptions = opts.Options
 			}
 		}
 

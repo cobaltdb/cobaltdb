@@ -159,6 +159,7 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 		Collation:   stmt.Collation,
 		Comment:     stmt.Comment,
 		RowFormat:   stmt.RowFormat,
+		Options:     setTableOptions(nil, stmt.Options),
 	}
 	if tableDef.Collation == "" {
 		tableDef.Collation = c.defaultCollation
@@ -3427,7 +3428,7 @@ func (c *Catalog) SetAutoIncrementStart(tableName string, next int64) error {
 // columns added or modified later without their own take it; existing
 // columns keep theirs, as in MySQL), and the comment replaces the table's.
 // collation "" and comment nil leave them unchanged.
-func (c *Catalog) SetTableOptions(tableName, collation string, comment *string) error {
+func (c *Catalog) SetTableOptions(tableName, collation string, comment *string, options map[string]string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	table, ok := c.tables[tableName]
@@ -3435,22 +3436,36 @@ func (c *Catalog) SetTableOptions(tableName, collation string, comment *string) 
 		return ErrTableNotFound
 	}
 	oldCollation, oldComment := table.Collation, table.Comment
+	var saved *savedTableOptions
+	if len(options) > 0 {
+		saved = &savedTableOptions{rowFormat: table.RowFormat, options: cloneTableOptions(table.Options)}
+	}
 	if collation != "" {
 		table.Collation = normalizeCollation(collation)
 	}
 	if comment != nil {
 		table.Comment = *comment
 	}
+	if saved != nil {
+		if rf, ok := options["ROW_FORMAT"]; ok {
+			table.RowFormat = rf
+		}
+		table.Options = setTableOptions(table.Options, options)
+	}
 	if err := c.storeTableDef(table); err != nil {
 		table.Collation, table.Comment = oldCollation, oldComment
+		if saved != nil {
+			table.RowFormat, table.Options = saved.rowFormat, saved.options
+		}
 		return err
 	}
 	if c.isCurrentTxnActive() {
 		c.appendUndoEntry(undoEntry{
-			action:       undoAlterTableOptions,
-			tableName:    tableName,
-			oldCollation: oldCollation,
-			oldComment:   oldComment,
+			action:          undoAlterTableOptions,
+			tableName:       tableName,
+			oldCollation:    oldCollation,
+			oldComment:      oldComment,
+			oldTableOptions: saved,
 		})
 	}
 	return nil

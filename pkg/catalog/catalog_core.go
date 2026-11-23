@@ -90,12 +90,15 @@ type PartitionDef struct {
 
 // TableDef holds the schema definition for a table or collection.
 type TableDef struct {
-	Name       string      `json:"name"`
-	Comment    string      `json:"comment,omitempty"`    // COMMENT='text' table option
-	RowFormat  string      `json:"row_format,omitempty"` // ROW_FORMAT table option, display only
-	Type       string      `json:"type"`                 // "table" or "collection"
-	Columns    []ColumnDef `json:"columns"`
-	PrimaryKey []string    `json:"primary_key"` // Supports composite PK
+	Name      string `json:"name"`
+	Comment   string `json:"comment,omitempty"`    // COMMENT='text' table option
+	RowFormat string `json:"row_format,omitempty"` // ROW_FORMAT table option, display only
+	// Options are the other display-only table options (MAX_ROWS,
+	// PACK_KEYS, KEY_BLOCK_SIZE, ...; catalog_table_options.go).
+	Options    map[string]string `json:"table_options,omitempty"`
+	Type       string            `json:"type"` // "table" or "collection"
+	Columns    []ColumnDef       `json:"columns"`
+	PrimaryKey []string          `json:"primary_key"` // Supports composite PK
 	// PrimaryKeyOptions are the PRIMARY KEY's key part options ("(100)"),
 	// display only: SHOW CREATE TABLE keeps id(100), or a dump of a long
 	// key does not load into MySQL (3072-byte key limit).
@@ -452,6 +455,7 @@ type undoEntry struct {
 	oldColumnChecks      []columnCheckState          // For undoAlterChecks: the columns' checks, when a column check was detached
 	oldCollation         string                      // For undoAlterTableOptions: original table collation
 	oldComment           string                      // For undoAlterTableOptions: original table comment
+	oldTableOptions      *savedTableOptions          // For undoAlterTableOptions: original display options (nil: unchanged)
 	oldPrimaryKeyColumns []string                    // For undoAlterRenameColumn: original PK name
 	oldName              string                      // For undoAlterRename/undoAlterRenameColumn: original name
 	newName              string                      // For undoAlterRename/undoAlterRenameColumn: new name

@@ -1508,6 +1508,9 @@ func (c *Catalog) applyUndoEntry(entry undoEntry, errorPrefix string) error {
 	case undoAlterTableOptions:
 		if tbl, exists := c.tables[entry.tableName]; exists {
 			tbl.Collation, tbl.Comment = entry.oldCollation, entry.oldComment
+			if saved := entry.oldTableOptions; saved != nil {
+				tbl.RowFormat, tbl.Options = saved.rowFormat, saved.options
+			}
 			if err := c.storeTableDef(tbl); err != nil {
 				return fmt.Errorf("%s storing table def %s after table options undo: %w", errorPrefix, entry.tableName, err)
 			}

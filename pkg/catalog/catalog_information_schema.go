@@ -242,10 +242,9 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 			if rows > 0 {
 				avgRow = dataLen / rows
 			}
-			rowFormat, createOptions := "Dynamic", ""
+			rowFormat, createOptions := "Dynamic", tableCreateOptions(t)
 			if t.RowFormat != "" && t.RowFormat != "DEFAULT" {
 				rowFormat = strings.ToUpper(t.RowFormat[:1]) + strings.ToLower(t.RowFormat[1:])
-				createOptions = "row_format=" + t.RowFormat
 			}
 			add(informationSchemaCatalog, schema, t.Name, "BASE TABLE", "InnoDB", int64(10), rowFormat,
 				rows, avgRow, dataLen, int64(0), indexLen, int64(0), autoInc, created, nil, nil, tableCollation(t), nil, createOptions, t.Comment)

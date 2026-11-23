@@ -276,9 +276,7 @@ func (c *Catalog) MySQLCreateTable(name string) (string, error) {
 	if cs := collationCharset(tableCollation(t)); cs == "utf8mb4" || tableCollation(t) != query.CharsetDefaultCollation(cs) {
 		out += " COLLATE=" + tableCollation(t)
 	}
-	if t.RowFormat != "" && t.RowFormat != "DEFAULT" {
-		out += " ROW_FORMAT=" + t.RowFormat
-	}
+	out += showCreateTableOptions(t)
 	if t.Comment != "" {
 		out += " COMMENT=" + mysqlCommentLiteral(t.Comment)
 	}

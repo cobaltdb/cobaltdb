@@ -578,6 +578,10 @@ type CreateTableStmt struct {
 	// RowFormat is the ROW_FORMAT table option (upper case), echoed by
 	// SHOW CREATE TABLE; storage does not depend on it.
 	RowFormat string
+	// Options are the other table options MySQL echoes but storage does
+	// not use (MAX_ROWS, PACK_KEYS, KEY_BLOCK_SIZE, ...): upper-case name
+	// to value as given, "" for DEFAULT (catalog_table_options.go).
+	Options map[string]string
 }
 
 // TableIndexDef is a KEY/INDEX definition inside CREATE TABLE.
@@ -3621,6 +3625,9 @@ type AlterTableStmt struct {
 	// COMMENT='z'); TableComment is nil when no COMMENT was given.
 	TableCollation string
 	TableComment   *string
+	// TableOptions are the display table options of Action
+	// "TABLE_OPTIONS" (ROW_FORMAT among them; "" resets one).
+	TableOptions map[string]string
 	// More holds the further actions of ALTER TABLE t action, action, ...
 	More []*AlterTableStmt
 }

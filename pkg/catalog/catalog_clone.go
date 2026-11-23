@@ -29,6 +29,7 @@ func cloneTableDef(table *TableDef) *TableDef {
 		Collation:   table.Collation,
 		Comment:     table.Comment,
 		RowFormat:   table.RowFormat,
+		Options:     cloneTableOptions(table.Options),
 
 		PrimaryKeyOptions: cloneStringSlice(table.PrimaryKeyOptions),
 	}
