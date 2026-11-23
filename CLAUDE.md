@@ -62,7 +62,10 @@ The Catalog is the central execution engine. It manages tables, indexes, and exe
 - `catalog_select.go` - JOIN execution, outer-query projection, view aggregate processing
 - `catalog_select_helpers.go` - Column resolution, CTE handling, post-processing
 - `catalog_eval.go` - Expression evaluation (`evaluateExpression`, `evaluateWhere`, `evaluateLike`, `evaluateIn`, `evaluateBetween`, function dispatch)
-- `catalog_eval_json.go` - JSON function evaluation; MySQL's
+- `catalog_eval_json.go` - JSON function evaluation (paths are checked
+  against MySQL's grammar first, `mysqlJSONPath` in `json_path_syntax.go`,
+  which follows json_path.cc for MySQL's 3143 positions and drops the
+  whitespace it allows); MySQL's
   `JSON_CONTAINS`, `JSON_SEARCH`, `MEMBER OF` (parsed as `MEMBER_OF`),
   `JSON_INSERT`/`REPLACE`/`ARRAY_*`/`MERGE_*`/`JSON_REMOVE` and friends live in
   `catalog_eval_json_mysql.go`. Paths (`ParseJSONPath`, `json_utils.go`)

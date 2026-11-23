@@ -121,16 +121,13 @@ func ParseJSONPath(path string) (*JSONPath, error) {
 		return nil, fmt.Errorf("JSON path too large: maximum allowed size is %d bytes", maxJSONPathBytes)
 	}
 
-	// Empty path is invalid
-	if path == "" {
-		return nil, fmt.Errorf("empty JSON path")
+	// MySQL's grammar decides what is a path (3143 at MySQL's position),
+	// and the whitespace it allows between legs is dropped.
+	normalized, err := mysqlJSONPath(path)
+	if err != nil {
+		return nil, err
 	}
-
-	// A path starts with $ (MySQL 3143; 'a' was read as $.a).
-	if !strings.HasPrefix(path, "$") {
-		return nil, fmt.Errorf("invalid JSON path expression %q: it must start with $", path)
-	}
-	path = path[1:]
+	path = normalized[1:]
 	if strings.HasPrefix(path, "**") {
 		path = "." + path // $**.k: the ** segment
 	} else if path != "" && !strings.HasPrefix(path, ".") && !strings.HasPrefix(path, "[") {
@@ -490,8 +487,9 @@ func (jp *JSONPath) Get(data interface{}) (interface{}, error) {
 		if segment == "*" {
 			if i == len(jp.Segments)-1 {
 				// Return array at final position; nothing matched in an
-				// empty one ($[*] of [] is NULL in MySQL).
-				if arr, ok := current.([]interface{}); ok && len(arr) == 0 {
+				// empty one or in a non-array ($[*] of [] or of an object
+				// is NULL in MySQL: [*] does not wrap a scalar as [0] does).
+				if arr, ok := current.([]interface{}); !ok || len(arr) == 0 {
 					return nil, nil
 				}
 				return current, nil

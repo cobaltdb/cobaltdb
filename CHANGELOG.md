@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- JSON paths follow MySQL 8.4's grammar: `$.` (which returned the whole
+  document), `$.a.`, `$**`, `$.a b`, `$.a[-1]`, `$.a-b` and the bracket
+  member forms `$["k"]` / `$['k']` are refused, whitespace between legs
+  is accepted (`$ .a`, `$.a[ last - 1 ]`), `**` may follow a member
+  (`$.a**[1]`), and `$[*]` of a non-array matches nothing. Invalid paths
+  are 3143 worded as MySQL words them ("Invalid JSON path expression. The
+  error is around character position N.").
 - CAST of a DATE, DATETIME, TIMESTAMP or TIME value AS JSON gives the
   JSON value MySQL writes ("2024-01-05 10:00:00.000000"); it failed with
   3141. JSON_UNQUOTE returns text that starts with a quote but does not

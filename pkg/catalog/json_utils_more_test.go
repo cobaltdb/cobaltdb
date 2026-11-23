@@ -21,7 +21,7 @@ func TestParseJSONPathExtended(t *testing.T) {
 		{"deeply nested", "$.a.b.c.d.e", false},
 		{"multiple array indices", "$[0][1][2]", false},
 		{"wildcard", "$.store.*", false},
-		{"bracket notation", "$['name']", false},
+		{"bracket notation", "$['name']", true}, // not MySQL's grammar (3143)
 	}
 
 	for _, tt := range tests {

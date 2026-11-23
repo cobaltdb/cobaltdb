@@ -1735,21 +1735,22 @@ func TestUnitParseJSONPath_Wildcard(t *testing.T) {
 }
 
 func TestUnitParseJSONPath_BracketString(t *testing.T) {
-	jp, err := ParseJSONPath(`$["key"]`)
+	// MySQL's grammar has no ["key"] member form (3143 at position 2);
+	// a member name is quoted after a dot: $."key".
+	if _, err := ParseJSONPath(`$["key"]`); err == nil || err.Error() != "Invalid JSON path expression. The error is around character position 2." {
+		t.Fatalf("bracket string: %v", err)
+	}
+	jp, err := ParseJSONPath(`$."key"`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(jp.Segments) != 1 || jp.Segments[0] != "key" {
-		t.Fatalf("bracket string: got %v", jp.Segments)
+		t.Fatalf("quoted member: got %v", jp.Segments)
 	}
 
-	// Single quotes
-	jp, err = ParseJSONPath("$['key']")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(jp.Segments) != 1 || jp.Segments[0] != "key" {
-		t.Fatalf("single quote bracket: got %v", jp.Segments)
+	// Single quotes are no member name either.
+	if _, err := ParseJSONPath("$['key']"); err == nil {
+		t.Fatal("single quote bracket: no error")
 	}
 }
 

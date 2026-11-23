@@ -18,7 +18,7 @@ func TestJSONQuotedPathMembers(t *testing.T) {
 		{"space and dot in names", `SELECT JSON_EXTRACT(meta, '$."a b"."c.d"[1]') FROM c WHERE id = 1`, "6"},
 		{"escaped quote", `SELECT JSON_EXTRACT(meta, '$."q\\"x"') FROM c WHERE id = 1`, "3"},
 		{"set", `SELECT JSON_EXTRACT(JSON_SET('{}', '$."k"', 1), '$.k')`, "1"},
-		{"unclosed", `SELECT JSON_EXTRACT(meta, '$."vip') FROM c WHERE id = 1`, "ERR:invalid JSON path: unclosed string in JSON path"},
+		{"unclosed", `SELECT JSON_EXTRACT(meta, '$."vip') FROM c WHERE id = 1`, "ERR:invalid JSON path: Invalid JSON path expression. The error is around character position 6."},
 	})
 }
 

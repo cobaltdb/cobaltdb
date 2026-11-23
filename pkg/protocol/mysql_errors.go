@@ -755,6 +755,10 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 		}
 	case 1353:
 		return "In definition of view, derived table or common table expression, SELECT list and column names list have different column counts"
+	case 3143:
+		if i := strings.Index(msg, "Invalid JSON path expression. The error is around"); i > 0 {
+			return msg[i:] // without the caller's "invalid JSON path: " prefix
+		}
 	case 1068:
 		return "Multiple primary key defined"
 	case 1425, 1426, 1427, 3586, 1582:
