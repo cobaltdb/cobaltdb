@@ -51,11 +51,11 @@ func (db *DB) resolveViewTarget(name, verb string) (*viewTarget, bool, error) {
 	var target *viewTarget
 	for depth := 0; ; depth++ {
 		if depth > 32 {
-			return nil, true, fmt.Errorf("The target table %s of the %s is not updatable", name, verb) //nolint:staticcheck // MySQL's message (1288)
+			return nil, true, viewNotUpdatable(name, verb)
 		}
 		if db.catalog.ViewIsTemptable(name) {
 			// ALGORITHM=TEMPTABLE views are never written through (1288).
-			return nil, true, fmt.Errorf("The target table %s of the %s is not updatable", name, verb) //nolint:staticcheck // MySQL's message (1288)
+			return nil, true, viewNotUpdatable(name, verb)
 		}
 		step, err := viewStep(name, verb, view)
 		if err != nil {
@@ -122,9 +122,21 @@ func (db *DB) resolveViewTarget(name, verb string) (*viewTarget, bool, error) {
 	}
 }
 
+// viewNotUpdatable is MySQL's error for a view a statement cannot write
+// through: 1471 "not insertable-into" for INSERT, else 1288.
+func viewNotUpdatable(name, verb string) error {
+	if verb == "INSERT" {
+		return fmt.Errorf("The target table %s of the INSERT is not insertable-into", name) //nolint:staticcheck // MySQL's message (1471)
+	}
+	return fmt.Errorf("The target table %s of the %s is not updatable", name, verb) //nolint:staticcheck // MySQL's message (1288)
+}
+
 // viewStep maps one view onto the table or view it reads.
 func viewStep(name, verb string, view *query.SelectStmt) (*viewTarget, error) {
-	notUpdatable := fmt.Errorf("The target table %s of the %s is not updatable", name, verb) //nolint:staticcheck // MySQL's message (1288)
+	notUpdatable := viewNotUpdatable(name, verb)
+	if verb == "DELETE" && len(view.Joins) > 0 {
+		notUpdatable = fmt.Errorf("Can not delete from join view '%s'", name) //nolint:staticcheck // MySQL's message (1395)
+	}
 	from := view.From
 	if from == nil || from.Name == "" || from.Subquery != nil || from.SubqueryStmt != nil || from.JoinGroup != nil ||
 		from.JSONTable != nil || len(view.Joins) > 0 || len(view.GroupBy) > 0 || view.Having != nil ||

@@ -952,10 +952,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   it); SYSDATE() keeps reading the real clock, as in MySQL. TIMESTAMP columns are stored and returned as written.
 - **Unknown columns** — `checkSingleTableColumnRefs` (start of
   `selectLockedInternal`) rejects unknown bare names in the WHERE, select
-  list, GROUP BY and HAVING (the last two with MySQL's clause names) of a
+  list, GROUP BY and HAVING, and names qualified by the table (its alias,
+  else its name; other qualifiers may be outer references not yet
+  substituted, so they are left alone) there and in ORDER BY, of a
   single-table SELECT over a base table or a registered result set before
-  reading; elsewhere names resolve per row (so an
-  unknown name with no row read is not reported).
+  reading, with MySQL's 1054 text naming the clause; elsewhere names
+  resolve per row (so an unknown name with no row read is not reported).
 - **Truth values** — a JSON operand of IF/CASE WHEN is read as a number
   (`jsonIntCondition` in `evalConditionOperand`: true 1, false/null/
   arrays/objects 0), while WHERE/NOT/AND/OR/IS TRUE count every JSON value
@@ -1286,7 +1288,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   chain of them) are rewritten onto the base table in `DB.execute`
   (`rewriteViewDML`, `pkg/engine/updatable_views.go`): view columns map to
   base columns, computed ones read as their expression and refuse writes
-  (1348; no INSERT, 1471), and the view's WHERE is ANDed in. TEMPTABLE
+  (1348; no INSERT, 1471), and the view's WHERE is ANDed in; a view that
+  takes no write is 1471 for INSERT, 1395 for DELETE of a join view, else
+  1288 (`viewNotUpdatable`). TEMPTABLE
   views (`Catalog.ViewIsTemptable`, from the stored text) and views with
   joins/grouping/aggregates/DISTINCT/LIMIT are 1288;
   `information_schema.VIEWS.IS_UPDATABLE` uses `viewUpdatableLocked`. WITH

@@ -63,6 +63,7 @@ var mysqlSQLStates = map[uint16]string{
 	1110: "42000", // ER_FIELD_SPECIFIED_TWICE
 	1348: "HY000", // ER_NONUPDATEABLE_COLUMN
 	1471: "HY000", // ER_NON_INSERTABLE_TABLE
+	1395: "HY000", // ER_VIEW_DELETE_MERGE_VIEW
 	1369: "HY000", // ER_VIEW_CHECK_FAILED
 	1288: "HY000", // ER_NON_UPDATABLE_TABLE
 	1138: "22004", // ER_INVALID_USE_OF_NULL
@@ -430,6 +431,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1348
 	case has("is not insertable-into"):
 		return 1471
+	case strings.HasPrefix(msg, "can not delete from join view '"):
+		return 1395
 	case has("check option failed"):
 		return 1369
 	case has("of the update is not updatable", "of the delete is not updatable", "of the insert is not updatable"):
@@ -756,6 +759,10 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 	case 1701:
 		if rest, ok := strings.CutPrefix(msg, "Cannot truncate a table referenced in a foreign key constraint (`"); ok && !strings.HasPrefix(rest, db+"`.`") {
 			return "Cannot truncate a table referenced in a foreign key constraint (`" + db + "`.`" + rest
+		}
+	case 1395:
+		if name, ok := strings.CutPrefix(msg, "Can not delete from join view '"); ok && !strings.Contains(name, ".") {
+			return "Can not delete from join view '" + db + "." + name
 		}
 	case 1051:
 		if m := unknownTableBare.FindStringSubmatch(msg); m != nil {

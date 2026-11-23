@@ -121,7 +121,7 @@ func TestUnknownColumnWithoutRows(t *testing.T) {
 		"SELECT TABLE_NAME, nope FROM information_schema.COLUMNS WHERE TABLE_NAME = 'zz'",
 		"SELECT id FROM e WHERE a = 1 AND (nope IS NULL OR id > 0)",
 	} {
-		if got := rowsToStr(t, db, ctx, q); !strings.Contains(got, "column not found: nope") {
+		if got := rowsToStr(t, db, ctx, q); !strings.Contains(got, "Unknown column 'nope' in '") {
 			t.Errorf("%s: %s, want an unknown column error", q, got)
 		}
 	}

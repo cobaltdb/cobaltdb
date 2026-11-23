@@ -660,14 +660,35 @@ func (cat *Catalog) isBaseTableRef(ref *query.TableRef) bool {
 // without descending into subqueries (they resolve names in their own scope).
 func unqualifiedColumnNames(expr query.Expression) []string {
 	var names []string
+	walkColumnRefs(expr, func(e query.Expression) {
+		if x, ok := e.(*query.Identifier); ok && !strings.Contains(x.Name, ".") {
+			names = append(names, x.Name)
+		}
+	})
+	return names
+}
+
+// qualifiedColumnRefs lists the qualified column references (t.c) in expr
+// outside subqueries.
+func qualifiedColumnRefs(expr query.Expression) []*query.QualifiedIdentifier {
+	var refs []*query.QualifiedIdentifier
+	walkColumnRefs(expr, func(e query.Expression) {
+		if x, ok := e.(*query.QualifiedIdentifier); ok {
+			refs = append(refs, x)
+		}
+	})
+	return refs
+}
+
+// walkColumnRefs calls fn with every identifier node of expr outside
+// subqueries.
+func walkColumnRefs(expr query.Expression, fn func(query.Expression)) {
 	var walk func(e query.Expression)
 	walk = func(e query.Expression) {
 		switch x := e.(type) {
 		case nil:
-		case *query.Identifier:
-			if !strings.Contains(x.Name, ".") {
-				names = append(names, x.Name)
-			}
+		case *query.Identifier, *query.QualifiedIdentifier:
+			fn(x)
 		case *query.AliasExpr:
 			walk(x.Expr)
 		case *query.BinaryExpr:
@@ -724,7 +745,6 @@ func unqualifiedColumnNames(expr query.Expression) []string {
 		}
 	}
 	walk(expr)
-	return names
 }
 
 // ordinalLiteral returns n for an integer literal used as a positional

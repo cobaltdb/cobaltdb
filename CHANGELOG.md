@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A single-table SELECT reports an unknown column qualified by its table
+  before reading rows (`WHERE t.nope = 1` or `ORDER BY t.nope` on an empty
+  table returned no rows), and error 1054 names the clause as MySQL does:
+  'where clause', 'field list', 'group statement', 'having clause',
+  'order clause' (a bare name in WHERE was reported in 'field list').
+  The engine's error text for these is now MySQL's ("Unknown column 'x'
+  in '...'") rather than "column not found: x".
+- INSERT into a view that cannot take it is error 1471 "not
+  insertable-into" (it was 1288), and DELETE from a join view 1395, as in
+  MySQL.
 - ALTER TABLE ... ADD FOREIGN KEY checked deleted rows too: a child row
   deleted before the ALTER (still in the tree as a tombstone) made it fail
   with 1452. A real violation is now worded as MySQL's 1452 ("Cannot add
