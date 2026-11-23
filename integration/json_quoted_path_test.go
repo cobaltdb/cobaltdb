@@ -34,8 +34,8 @@ func TestJSONColumnRejectsInvalidJSON(t *testing.T) {
 		`INSERT INTO j VALUES (7, 'plain text')`,
 		`UPDATE j SET d = '[1,' WHERE id = 1`,
 	} {
-		if _, err := db.Exec(ctx, bad); err == nil || !strings.Contains(err.Error(), "invalid JSON text") {
-			t.Errorf("%s: %v, want invalid JSON text", bad, err)
+		if _, err := db.Exec(ctx, bad); err == nil || !strings.Contains(err.Error(), "Invalid JSON text: ") {
+			t.Errorf("%s: %v, want MySQL's 3140 text", bad, err)
 		}
 	}
 	if got := rowsToStr(t, db, ctx, `SELECT COUNT(*) FROM j`); got != "5" {

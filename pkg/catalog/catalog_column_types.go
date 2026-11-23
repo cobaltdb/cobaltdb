@@ -163,6 +163,12 @@ func enforceColumnTypes(table *TableDef, row []interface{}) error {
 					continue
 				}
 			}
+			var jsonErr *jsonColumnTextError
+			if errors.As(err, &jsonErr) && table.Name != "" {
+				if msg := jsonErr.mysqlMessage(table.Name, col.Name); msg != nil {
+					return msg
+				}
+			}
 			if truncated := strictConversionError(&col, row[i], err); truncated != nil {
 				// MySQL's 1265 for a number followed by other text in an
 				// integer column and any text a DOUBLE column cannot read
@@ -256,9 +262,29 @@ func checkJSONColumnValue(v interface{}) (interface{}, error) {
 		if len(preview) > 40 {
 			preview = preview[:40] + "..."
 		}
-		return nil, fmt.Errorf("invalid JSON text: %q", preview)
+		reason, pos, _ := jsonSyntaxError(text)
+		return nil, &jsonColumnTextError{preview: preview, reason: reason, pos: pos}
 	}
 	return canonicalJSONText(text), nil
+}
+
+// jsonColumnTextError is text a JSON column refused; enforceColumnTypes
+// words it as MySQL's 3140 with RapidJSON's reason and position.
+type jsonColumnTextError struct {
+	preview, reason string
+	pos             int
+}
+
+func (e *jsonColumnTextError) Error() string {
+	return fmt.Sprintf("invalid JSON text: %q", e.preview)
+}
+
+// mysqlMessage is MySQL's 3140 text for column col of table.
+func (e *jsonColumnTextError) mysqlMessage(table, col string) error {
+	if e.reason == "" {
+		return nil
+	}
+	return fmt.Errorf("Invalid JSON text: \"%s\" at position %d in value for column '%s.%s'.", e.reason, e.pos, table, col) //nolint:staticcheck // MySQL's message (3140)
 }
 
 // canonicalJSONText is a JSON document as MySQL stores and prints it:

@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- JSON text that does not parse is reported as MySQL does: error 3141
+  "Invalid JSON text in argument N to function f: "<reason>" at position
+  P." with RapidJSON's reason and position for every JSON function and
+  `CAST(... AS JSON)` (the engine sent Go's decoder messages, and
+  JSON_EXTRACT, JSON_KEYS and JSON_TYPE sent them as error 1105), and
+  3140 "Invalid JSON text: ... in value for column 't.c'." for a JSON
+  column. `JSON_VALUE` without an ON ERROR clause is NULL for such a
+  document (NULL ON ERROR, MySQL's default; it was an error).
 - A string holding a number past DOUBLE's range is the largest double
   of its sign in a number context, as in MySQL: `'1e400' + 0` failed with
   "cannot add non-numeric values" and `CAST('1e400' AS DOUBLE)` was 0;

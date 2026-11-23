@@ -102,12 +102,20 @@ func (e *FunctionCall) evalJSONValueClauses(ev Evaluator) (interface{}, error) {
 	if cast != nil && strings.EqualFold(cast.TypeName, "JSON") {
 		extract := &FunctionCall{Name: "JSON_EXTRACT", Args: []Expression{doc, path}}
 		if v, err = extract.Evaluate(ev); err != nil {
+			if msg := err.Error(); strings.Contains(msg, "Invalid JSON text in argument") {
+				return e.jsonValueBehavior(ev, 5, cast, errors.New(strings.Replace(msg, "function json_extract", "function json_value", 1)))
+			}
 			return nil, err
 		}
 		if v != nil {
 			v = JSONExtractionText(extract, v)
 		}
-	} else if v, err = (&FunctionCall{Name: "JSON_VALUE", Args: []Expression{doc, path}}).Evaluate(ev); err != nil {
+	} else if v, err = (&FunctionCall{Name: "JSON_VALUE_STRICT", Args: []Expression{doc, path}}).Evaluate(ev); err != nil {
+		if strings.Contains(err.Error(), "Invalid JSON text in argument") {
+			// A document that is not JSON text is an error ON ERROR
+			// handles (NULL by default).
+			return e.jsonValueBehavior(ev, 5, cast, err)
+		}
 		return nil, err
 	}
 	if v == nil {

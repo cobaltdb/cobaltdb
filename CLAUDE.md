@@ -2347,6 +2347,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   CAST(temporal AS JSON) is the value's JSON text (`temporalJSONText`,
   dates as is, times with six fractional digits; JSON_TYPE still reads
   them as STRING, JSON values carry no temporal types).
+  JSON text that does not parse gets RapidJSON's reason and position
+  (`jsonSyntaxError`, `json_syntax_error.go`): JSON function errors are
+  reworded at dispatch by function name (`jsonDocumentArgumentError`,
+  `jsonDocumentArgs` lists each function's document arguments; add new
+  JSON functions there), JSON columns through `jsonColumnTextError`
+  (3140). JSON_VALUE without clauses is NULL ON ERROR; the clause form
+  calls `JSON_VALUE_STRICT` so its ON ERROR clause sees the error.
   JSON_PRETTY writes MySQL's layout (`mysqlPrettyJSON`: keys by length
   then bytes, numbers as the document holds them; a JSON-typed argument
   arrives as `query.JSONText` and keeps DECIMAL scales, text is parsed

@@ -27,7 +27,8 @@ func init() {
 		"JSON_SEARCH":         jsonSearchHandler,
 		"JSON_LENGTH":         jsonLengthHandler,
 		"JSON_DEPTH":          jsonDepthHandler,
-		"JSON_VALUE":          jsonValueHandler,
+		"JSON_VALUE":          jsonValueDefaultHandler,
+		"JSON_VALUE_STRICT":   jsonValueHandler,
 		"JSON_SET":            jsonModifyHandler("JSON_SET"),
 		"JSON_INSERT":         jsonModifyHandler("JSON_INSERT"),
 		"JSON_REPLACE":        jsonModifyHandler("JSON_REPLACE"),
@@ -584,6 +585,22 @@ func jsonDepthHandler(args []interface{}) (interface{}, error) {
 }
 
 // jsonValueHandler is JSON_VALUE(doc, path): the scalar at path, unquoted.
+// jsonValueDefaultHandler is JSON_VALUE without clauses: NULL ON ERROR,
+// so a document that is not JSON text is NULL, as in MySQL (it was 3141).
+// JSON_VALUE_STRICT, which query.FunctionCall's clause evaluation calls,
+// reports the error for its ON ERROR clause to handle.
+func jsonValueDefaultHandler(args []interface{}) (interface{}, error) {
+	v, err := jsonValueHandler(args)
+	if err != nil && len(args) > 0 {
+		if text, ok := jsonDocArg(args, 0); ok {
+			if _, _, bad := jsonSyntaxError(text); bad {
+				return nil, nil
+			}
+		}
+	}
+	return v, err
+}
+
 func jsonValueHandler(args []interface{}) (interface{}, error) {
 	if len(args) != 2 {
 		return nil, fmt.Errorf("JSON_VALUE requires 2 arguments")

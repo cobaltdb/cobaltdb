@@ -1642,7 +1642,11 @@ func (ctx *EvalContext) EvalFunctionCall(name string, args []interface{}, distin
 
 	// Dispatch from the scalar function table (covers NULLIF, TYPEOF, DATE/TIME, etc.)
 	if handler, ok := scalarFunctionHandlers[funcName]; ok {
-		return handler(args)
+		v, err := handler(args)
+		if err != nil {
+			err = jsonDocumentArgumentError(funcName, args, err)
+		}
+		return v, err
 	}
 
 	// A stored function (CREATE FUNCTION) of the catalog.
@@ -1653,7 +1657,11 @@ func (ctx *EvalContext) EvalFunctionCall(name string, args []interface{}, distin
 	}
 
 	// Check for JSON functions
-	return evaluateJSONFunction(funcName, args)
+	v, err := evaluateJSONFunction(funcName, args)
+	if err != nil {
+		err = jsonDocumentArgumentError(funcName, args, err)
+	}
+	return v, err
 }
 
 // storageClassOf is the storage class of a declared type's text (INT ->
@@ -1796,7 +1804,7 @@ func (ctx *EvalContext) EvalCast(val interface{}, dataType query.TokenType) (int
 		// given, so CAST('x' AS JSON) stored invalid JSON.
 		if s, ok := toString(val); ok && val != nil {
 			if !json.Valid([]byte(s)) {
-				return nil, fmt.Errorf("Invalid JSON text in argument 1 to function cast_as_json: %q", s) //nolint:staticcheck // MySQL's message (3141)
+				return nil, invalidJSONTextError("cast_as_json", 1, s, errors.New("invalid JSON text"))
 			}
 			// The document as MySQL holds it: CAST('[1.50, 2e1]' AS
 			// JSON) is [1.5, 20.0].
