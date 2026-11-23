@@ -978,6 +978,7 @@ var mysqlRegexpErrors = []struct {
 	{"the regular expression contains an [x-y] character range", 3697},
 	{"a capture group has an invalid name.", 3887},
 	{"incorrect parameters in the call to native function '", 1583},
+	{"you can't specify target table '", 1093},
 }
 
 func mysqlRegexpErrorCode(msg string) (uint16, bool) {

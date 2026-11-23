@@ -724,6 +724,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   are 1621. sql_require_primary_key refuses CREATE TABLE without a primary
   key and DROP PRIMARY KEY (3750, `requirePrimaryKey`). `SELECT @...` is
   executed by the engine, not answered by the protocol.
+  MySQL protocol sessions (`updateSetIsSequential`) refuse a subquery of
+  UPDATE/DELETE/INSERT ... VALUES that reads the changed table outside a
+  derived table (1093, `targetTableInSubquery`,
+  `update_target_subquery.go`), before `checkSafeUpdate`.
   `sql_safe_updates` is checked at the top of `DB.Exec`
   (`checkSafeUpdate`, `safe_updates.go`), before ORDER BY/LIMIT rewrites.
   Sessions follow MySQL's transaction rules (`sessionTxnPrologue`,

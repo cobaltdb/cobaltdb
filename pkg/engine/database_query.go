@@ -525,6 +525,13 @@ func (db *DB) Exec(ctx context.Context, sql string, args ...interface{}) (result
 			return Result{}, err
 		}
 	}
+	if sess != nil && sess.updateSetIsSequential() {
+		// A MySQL session: MySQL refuses a subquery reading the table the
+		// statement changes (update_target_subquery.go).
+		if t := targetTableInSubquery(stmt); t != "" {
+			return Result{}, errTargetTableInSubquery(t)
+		}
+	}
 	if sess != nil && sess.safeUpdatesOn() {
 		// Before the statement is rewritten (ORDER BY/LIMIT to keys).
 		if err := db.checkSafeUpdate(stmt); err != nil {

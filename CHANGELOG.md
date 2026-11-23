@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- MySQL protocol sessions refuse an UPDATE, DELETE or INSERT ... VALUES
+  whose subquery reads the table the statement changes, as MySQL does
+  (1093 "You can't specify target table 't' for update in FROM clause");
+  reading it through a derived table, `(SELECT ... FROM (SELECT ... FROM
+  t) d)`, stays allowed, as does INSERT ... SELECT. Such statements ran,
+  so an application developed against CobaltDB failed on MySQL. The
+  embedded API keeps allowing them (SQLite and PostgreSQL do).
 - A bad regular expression is reported with the ICU error MySQL sends
   (3685-3697, 3887: "Mismatched parenthesis in regular expression.",
   "Syntax error in regular expression on line 1, character N.", ...);
