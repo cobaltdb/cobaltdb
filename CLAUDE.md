@@ -926,6 +926,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   hex/bit literal as written, a string literal by its value; tokens
   `expandNamedWindows` inserts take the window name's position,
   `appendAt`, so `ROW_NUMBER() OVER w` keeps its text).
+  Always-binary functions (UNHEX, FROM_BASE64, ...) are VARBINARY
+  (`binaryFunctionType`) and STR_TO_DATE takes its constant format's type
+  (`strToDateType`, `catalog.StrToDateType`).
   The MySQL version string is `catalog.MySQLServerVersion` (8.4.x: the
   engine follows MySQL 8.4). SHOW VARIABLES writes switches as ON/OFF
   (`catalog.ShowVariableValue`, `mysqlBooleanVariables`).

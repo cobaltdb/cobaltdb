@@ -5,6 +5,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/cobaltdb/cobaltdb/pkg/catalog"
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
@@ -18,6 +19,9 @@ const maxVarcharChars = 16383
 // CONCAT('ab', i) of an INT VARCHAR(13), so CREATE TABLE ... AS SELECT
 // creates varchar columns (they were text) and clients get the length.
 func stringFunctionType(fc *query.FunctionCall, lookup func(qualifier, column string) string) (string, bool) {
+	if t, ok := binaryFunctionType(fc, lookup); ok {
+		return t, true
+	}
 	n, ok := stringResultLength(fc, lookup, 0)
 	if binaryStringFunctions[strings.ToUpper(fc.Name)] {
 		for _, a := range fc.Args {
@@ -379,4 +383,62 @@ func typeLength(upper string) (int, bool) {
 	first, _, _ := strings.Cut(upper[open+1:end], ",")
 	n, err := strconv.Atoi(strings.TrimSpace(first))
 	return n, err == nil
+}
+
+// binaryFunctionType types the functions that always return a binary
+// string, as MySQL does (VARBINARY with MySQL's length, or a BLOB), so
+// drivers read their bytes rather than decoding text: UNHEX and
+// FROM_BASE64 were VARCHAR.
+func binaryFunctionType(fc *query.FunctionCall, lookup func(qualifier, column string) string) (string, bool) {
+	argLen := func() (int, bool) {
+		if len(fc.Args) == 0 {
+			return 0, false
+		}
+		return operandLength(fc.Args[0], lookup, 0)
+	}
+	varbinary := func(n int, ok bool) (string, bool) {
+		if !ok || n > 65535 {
+			return "LONGBLOB", true
+		}
+		return "VARBINARY(" + strconv.Itoa(n) + ")", true
+	}
+	switch strings.ToUpper(fc.Name) {
+	case "UNHEX":
+		n, ok := argLen()
+		return varbinary((n+1)/2, ok)
+	case "FROM_BASE64":
+		n, ok := argLen()
+		return varbinary((n+3)/4*3, ok)
+	case "UUID_TO_BIN", "INET6_ATON":
+		return "VARBINARY(16)", true
+	case "AES_ENCRYPT":
+		n, ok := argLen()
+		return varbinary(16*(n/16+1), ok)
+	case "AES_DECRYPT":
+		n, ok := argLen()
+		return varbinary(n, ok)
+	case "RANDOM_BYTES":
+		if len(fc.Args) == 1 {
+			if n, ok := query.ConstantIntegerArgument(fc.Args[0]); ok && n > 0 && n <= 1024 {
+				return "VARBINARY(" + strconv.FormatInt(n, 10) + ")", true
+			}
+		}
+		return "VARBINARY(1024)", true
+	case "COMPRESS", "UNCOMPRESS":
+		return "LONGBLOB", true
+	}
+	return "", false
+}
+
+// strToDateType is STR_TO_DATE's result type for a constant format
+// (catalog.StrToDateType).
+func strToDateType(fc *query.FunctionCall) (string, bool) {
+	if !strings.EqualFold(fc.Name, "STR_TO_DATE") || len(fc.Args) != 2 {
+		return "", false
+	}
+	lit, ok := fc.Args[1].(*query.StringLiteral)
+	if !ok || lit.Hex {
+		return "", false
+	}
+	return catalog.StrToDateType(lit.Value), true
 }

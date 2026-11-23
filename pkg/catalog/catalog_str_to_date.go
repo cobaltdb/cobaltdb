@@ -387,3 +387,22 @@ func mysqlStrToDate(s, format string) interface{} {
 	}
 	return out
 }
+
+// StrToDateType is the type MySQL gives STR_TO_DATE with the constant
+// format: DATE, TIME or DATETIME, with six fractional digits for %f.
+func StrToDateType(format string) string {
+	date, tm, frac := strToDateResultType(format)
+	switch {
+	case tm && !date:
+		if frac {
+			return "TIME(6)"
+		}
+		return "TIME"
+	case tm:
+		if frac {
+			return "DATETIME(6)"
+		}
+		return "DATETIME"
+	}
+	return "DATE"
+}

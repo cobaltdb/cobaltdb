@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Functions that always return a binary string (UNHEX, FROM_BASE64,
+  UUID_TO_BIN, INET6_ATON, AES_ENCRYPT/AES_DECRYPT, RANDOM_BYTES,
+  COMPRESS/UNCOMPRESS) are typed VARBINARY (or LONGBLOB) as in MySQL, so
+  drivers return bytes; UNHEX and FROM_BASE64 were VARCHAR. STR_TO_DATE
+  with a constant format has the format's type (DATE, TIME or DATETIME,
+  with six fractional digits for %f) even when every value is NULL.
 - Bit operators (`| & ^ << >> ~`), BIT_COUNT and the BIT_AND/OR/XOR
   aggregates read their operands as MySQL does: text by its leading
   integer (`'2.5' | 0` was 3, `'1e2' | 0` 100), a DECIMAL rounded half

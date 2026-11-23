@@ -252,6 +252,10 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 				// COALESCE(d, dt) of a DATE and a DATETIME is a DATETIME:
 				// its DATE values read with a midnight time (widenSetOpDates).
 				out = append(out, typ)
+			} else if typ, ok := strToDateType(e); ok {
+				// STR_TO_DATE's type comes from its format, NULL results
+				// included (MySQL's DATE for '%Y-%m-%d').
+				out = append(out, typ)
 			} else if temporalExpr(expr, lookup) {
 				out = append(out, temporalDecl)
 			} else if typ, ok := stringFunctionType(e, lookup); ok {
