@@ -2481,8 +2481,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   enforcing. CHECK and generated column expressions are refused when MySQL
   refuses them (`catalog_expr_restrictions.go`: non-deterministic
   builtins, stored functions, subqueries, aggregates, windows), and a
-  stored CHECK text that does not parse loads NOT ENFORCED
-  (`unreadableCheck`) instead of failing the open. A failed column check whose type-implied part fails reports
+  stored CHECK or DEFAULT text holding Go's printing of a node ("&{",
+  how exprToSQL wrote subqueries before they were refused,
+  `legacyUnreadableExpr`) loads with the check unenforced
+  (`unreadableCheck`) or the default dropped (`unreadableDefault`)
+  instead of failing the open; DEFAULT expressions are checked by
+  `defaultExprAllowed`. A failed column check whose type-implied part fails reports
   the type's 1264/1265 (`impliedCheckFails`).
   Foreign key violations are
   `catalog.ForeignKeyError` (constraint, columns, tables), worded as

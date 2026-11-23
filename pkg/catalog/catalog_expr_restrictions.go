@@ -40,6 +40,12 @@ var errInvalidGroupFunction = errors.New("Invalid use of group function") //noli
 // "subquery", "variable", "aggregate" or "window" (name the function);
 // kind is "" when expr is allowed.
 func (c *Catalog) storedExprViolation(expr query.Expression) (kind, name string) {
+	return c.exprViolation(expr, true)
+}
+
+// exprViolation is storedExprViolation; builtins reports the
+// non-deterministic builtins too (a DEFAULT may call NOW() or RAND()).
+func (c *Catalog) exprViolation(expr query.Expression, builtins bool) (kind, name string) {
 	var walk func(v reflect.Value)
 	walk = func(v reflect.Value) {
 		if kind != "" {
@@ -72,7 +78,7 @@ func (c *Catalog) storedExprViolation(expr query.Expression) (kind, name string)
 				return
 			case *query.FunctionCall:
 				fn := strings.ToUpper(x.Name)
-				if n, bad := disallowedStoredFunctions[fn]; bad {
+				if n, bad := disallowedStoredFunctions[fn]; bad && builtins {
 					kind, name = "function", n
 					return
 				}
@@ -172,6 +178,30 @@ func (c *Catalog) checkTableExpressionsAllowed(t *TableDef) error {
 		if err := next(chk.Check, chk.CheckStr); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// defaultExprAllowed is MySQL's error for a DEFAULT (expr) it refuses:
+// subqueries (3769), stored functions (3770), user or system variables
+// (3772), aggregates (1111) and window functions (3593). A DEFAULT with a
+// subquery was stored as text that does not parse, so the database failed
+// to open.
+func (c *Catalog) defaultExprAllowed(col *ColumnDef) error {
+	if col == nil || col.defaultExpr == nil {
+		return nil
+	}
+	switch kind, fn := c.exprViolation(col.defaultExpr, false); kind {
+	case "function":
+		return fmt.Errorf("Default value expression of column '%s' contains a disallowed function: %s.", col.Name, fn) //nolint:staticcheck // MySQL's message (3770)
+	case "subquery":
+		return fmt.Errorf("Default value expression of column '%s' contains a disallowed function.", col.Name) //nolint:staticcheck // MySQL's message (3769)
+	case "variable":
+		return fmt.Errorf("Default value expression of column '%s' cannot refer user or system variables.", col.Name) //nolint:staticcheck // MySQL's message (3772)
+	case "aggregate":
+		return errInvalidGroupFunction
+	case "window":
+		return fmt.Errorf("You cannot use the window function '%s' in this context.'", fn) //nolint:staticcheck // MySQL's message (3593), its quote included
 	}
 	return nil
 }

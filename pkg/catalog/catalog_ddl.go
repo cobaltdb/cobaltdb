@@ -224,6 +224,9 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 		if tableDef.Columns[i].Generated, tableDef.Columns[i].generatedExpr, err = generatedColumnSQL(col); err != nil {
 			return err
 		}
+		if err := c.defaultExprAllowed(&tableDef.Columns[i]); err != nil {
+			return err
+		}
 		if err := validateColumnDefault(&tableDef.Columns[i]); err != nil {
 			return err
 		}
@@ -1453,6 +1456,9 @@ func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) (err error) {
 	}
 	if newCol.Hidden {
 		newCol.Type = hiddenColumnType
+	}
+	if err := c.defaultExprAllowed(&newCol); err != nil {
+		return err
 	}
 	if err := validateColumnDefault(&newCol); err != nil {
 		return err

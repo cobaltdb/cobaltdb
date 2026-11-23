@@ -38,3 +38,46 @@ func TestUnreadableCheckLoadsNotEnforced(t *testing.T) {
 		t.Fatal("enforcing an unreadable check: no error")
 	}
 }
+
+// A stored DEFAULT whose text does not parse (earlier versions wrote a
+// subquery DEFAULT that way) is dropped with a warning on load instead of
+// making the database fail to open.
+func TestUnreadableDefaultLoadsWithoutDefault(t *testing.T) {
+	c := newTestCatalog(t)
+	createTestTable(t, c, "d", []*query.ColumnDef{
+		{Name: "id", Type: query.TokenInteger, PrimaryKey: true},
+		{Name: "a", Type: query.TokenInteger, Default: &query.NumberLiteral{Value: 5, Raw: "5"}},
+	})
+	col := &c.tables["d"].Columns[1]
+	col.Default = "&{0xc000123456 <nil>}"
+	if err := c.Save(); err != nil {
+		t.Fatal(err)
+	}
+	c2 := New(c.tree, c.pool, nil)
+	if err := c2.Load(); err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if got := c2.tables["d"].Columns[1]; got.Default != "" || got.defaultExpr != nil {
+		t.Fatalf("default after load: %q", got.Default)
+	}
+}
+
+// A column CHECK written that way loads unenforced too.
+func TestUnreadableColumnCheckLoads(t *testing.T) {
+	c := newTestCatalog(t)
+	createTestTable(t, c, "k", []*query.ColumnDef{
+		{Name: "id", Type: query.TokenInteger, PrimaryKey: true},
+		{Name: "a", Type: query.TokenInteger},
+	})
+	c.tables["k"].Columns[1].CheckStr = "(a > &{0xc000123456})"
+	if err := c.Save(); err != nil {
+		t.Fatal(err)
+	}
+	c2 := New(c.tree, c.pool, nil)
+	if err := c2.Load(); err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if c2.tables["k"].Columns[1].Check != nil {
+		t.Fatal("unreadable column check was parsed")
+	}
+}

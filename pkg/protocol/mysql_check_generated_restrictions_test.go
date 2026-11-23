@@ -39,11 +39,15 @@ func TestMySQLCheckAndGeneratedRestrictions(t *testing.T) {
 		{"CREATE TABLE zg (a INT, g INT AS (RAND()))", 3763, "Expression of generated column 'g' contains a disallowed function: rand."},
 		{"CREATE TABLE zg (a INT, g INT AS (sf()))", 3763, "Expression of generated column 'g' contains a disallowed function: `sf`."},
 		{"CREATE TABLE zg (a INT, g INT AS ((SELECT 1)))", 3102, "Expression of generated column 'g' contains a disallowed function."},
+		{"CREATE TABLE zd (a INT DEFAULT ((SELECT 1)))", 3769, "Default value expression of column 'a' contains a disallowed function."},
+		{"CREATE TABLE zd (a INT DEFAULT (EXISTS (SELECT 1)))", 3769, "Default value expression of column 'a' contains a disallowed function."},
+		{"CREATE TABLE zd (a INT DEFAULT (sf()))", 3770, "Default value expression of column 'a' contains a disallowed function: `sf`."},
+		{"CREATE TABLE zd (a INT DEFAULT (SUM(1)))", 1111, "Invalid use of group function"},
 	} {
 		_, err := db.Exec(ctx, c.q)
 		if err == nil {
 			t.Errorf("%s: no error", c.q)
-			_, _ = db.Exec(ctx, "DROP TABLE IF EXISTS zc, zg")
+			_, _ = db.Exec(ctx, "DROP TABLE IF EXISTS zc, zg, zd")
 			continue
 		}
 		if code, msg := mysqlErrorText(err, "db"); code != c.code || msg != c.msg {
@@ -52,6 +56,7 @@ func TestMySQLCheckAndGeneratedRestrictions(t *testing.T) {
 	}
 	for _, q := range []string{
 		"CREATE TABLE ok1 (a INT, d DATE, CHECK (a > 0 AND d > '2000-01-01'), g INT AS (a * 2))",
+		"CREATE TABLE ok2 (a INT DEFAULT (FLOOR(RAND() * 10)), t DATETIME DEFAULT (NOW()))",
 		"ALTER TABLE ok1 ADD CONSTRAINT c9 CHECK (LENGTH(CONCAT(a, 'x')) < 10)",
 	} {
 		if _, err := db.Exec(ctx, q); err != nil {

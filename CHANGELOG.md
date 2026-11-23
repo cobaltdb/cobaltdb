@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- DEFAULT (expr) refuses what MySQL refuses: subqueries (3769), stored
+  functions (3770), aggregates (1111) and window functions (3593). A
+  DEFAULT with a subquery was stored as text that does not parse, so the
+  database failed to open. Such a default (and a column CHECK) written by
+  an earlier version now loads with a warning, the default dropped and
+  the check unenforced; other unparsable stored expressions still fail
+  the open as corruption.
 - CHECK constraints and generated columns refuse what MySQL refuses:
   non-deterministic or session-dependent builtins (NOW, CURDATE, RAND,
   UUID, USER, VERSION, ...: 3814 / 3763), stored functions, subqueries

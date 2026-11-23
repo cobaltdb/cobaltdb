@@ -61,6 +61,8 @@ var mysqlSQLStates = map[uint16]string{
 	3763: "HY000", // ER_GENERATED_COLUMN_FUNCTION_IS_NOT_ALLOWED
 	3102: "HY000", // ER_GENERATED_COLUMN_NAMED_FUNCTION_IS_NOT_ALLOWED
 	3772: "HY000", // ER_DEFAULT_VAL_GENERATED_VARIABLES
+	3769: "HY000", // ER_DEFAULT_VAL_GENERATED_ROW_VALUE / disallowed function
+	3770: "HY000", // ER_DEFAULT_VAL_GENERATED_NAMED_FUNCTION_IS_NOT_ALLOWED
 	1425: "42000", // ER_TOO_BIG_SCALE
 	1426: "42000", // ER_TOO_BIG_PRECISION
 	1427: "42000", // ER_M_BIGGER_THAN_D
@@ -405,6 +407,10 @@ func mysqlErrorCode(err error) uint16 {
 		return 3102
 	case strings.HasPrefix(msg, "default value expression of column '") && has("cannot refer user or system variables"):
 		return 3772
+	case strings.HasPrefix(msg, "default value expression of column '") && has("contains a disallowed function: "):
+		return 3770
+	case strings.HasPrefix(msg, "default value expression of column '") && has("contains a disallowed function."):
+		return 3769
 	case has("multiple primary key defined"): // the parser's, before 1064
 		return 1068
 	case strings.HasPrefix(msg, "incorrect column specifier for column '"):

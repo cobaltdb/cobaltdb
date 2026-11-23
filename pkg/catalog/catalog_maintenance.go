@@ -374,15 +374,22 @@ func (c *Catalog) Load() error {
 		for i := range tableDef.Columns {
 			if tableDef.Columns[i].Default != "" && tableDef.Columns[i].defaultExpr == nil {
 				parsed, err := parseStoredExpression(tableDef.Columns[i].Default, tableDef.Columns)
-				if err != nil {
+				switch {
+				case err != nil && legacyUnreadableExpr(tableDef.Columns[i].Default):
+					// Earlier versions stored a DEFAULT with a subquery
+					// (MySQL's 3769, refused now) as Go's text of the node;
+					// the column opens without it.
+					unreadableDefault(tableName, &tableDef.Columns[i], err)
+				case err != nil:
 					return fmt.Errorf(
 						"load catalog: failed to parse default expression for table %s column %s: %w",
 						tableName,
 						tableDef.Columns[i].Name,
 						err,
 					)
+				default:
+					tableDef.Columns[i].defaultExpr = parsed
 				}
-				tableDef.Columns[i].defaultExpr = parsed
 			}
 			if err := loadGeneratedExpr(tableName, &tableDef.Columns[i]); err != nil {
 				return err
@@ -401,7 +408,11 @@ func (c *Catalog) Load() error {
 			}
 			if tableDef.Columns[i].CheckStr != "" && tableDef.Columns[i].Check == nil {
 				parsed, err := parseStoredExpression(tableDef.Columns[i].CheckStr, tableDef.Columns)
-				if err != nil {
+				if err != nil && legacyUnreadableExpr(tableDef.Columns[i].CheckStr) {
+					// A column CHECK with a subquery from an earlier
+					// version: not enforced (Check stays nil), kept as text.
+					logger.Warnf("load catalog: check of column %s of table %s cannot be read (%v); it is not enforced", tableDef.Columns[i].Name, tableName, err)
+				} else if err != nil {
 					return fmt.Errorf(
 						"load catalog: failed to parse check expression for table %s column %s: %w",
 						tableName,
@@ -415,13 +426,21 @@ func (c *Catalog) Load() error {
 		for i := range tableDef.Checks {
 			if tableDef.Checks[i].CheckStr != "" && tableDef.Checks[i].Check == nil {
 				parsed, err := parseStoredExpression(tableDef.Checks[i].CheckStr, tableDef.Columns)
-				if err != nil {
+				if err != nil && legacyUnreadableExpr(tableDef.Checks[i].CheckStr) {
 					// Earlier versions stored a CHECK with a subquery (MySQL's
-					// 3815, refused now) as text that does not parse; the
-					// table opens with the check kept but not enforced rather
-					// than the database failing to open.
+					// 3815, refused now) as Go's text of the node; the table
+					// opens with the check kept but not enforced rather than
+					// the database failing to open.
 					unreadableCheck(tableName, &tableDef.Checks[i], err)
 					continue
+				}
+				if err != nil {
+					return fmt.Errorf(
+						"load catalog: failed to parse check constraint for table %s constraint %s: %w",
+						tableName,
+						tableDef.Checks[i].Name,
+						err,
+					)
 				}
 				tableDef.Checks[i].Check = parsed
 			}
@@ -1040,15 +1059,19 @@ func (c *Catalog) LoadSchema(dir string) error {
 		for i := range tableDef.Columns {
 			if tableDef.Columns[i].Default != "" && tableDef.Columns[i].defaultExpr == nil {
 				parsed, parseErr := parseStoredExpression(tableDef.Columns[i].Default, tableDef.Columns)
-				if parseErr != nil {
+				switch {
+				case parseErr != nil && legacyUnreadableExpr(tableDef.Columns[i].Default):
+					unreadableDefault(name, &tableDef.Columns[i], parseErr) // see the catalog load
+				case parseErr != nil:
 					return fmt.Errorf(
 						"load schema: failed to parse default expression for table %s column %s: %w",
 						name,
 						tableDef.Columns[i].Name,
 						parseErr,
 					)
+				default:
+					tableDef.Columns[i].defaultExpr = parsed
 				}
-				tableDef.Columns[i].defaultExpr = parsed
 			}
 			if err := loadGeneratedExpr(name, &tableDef.Columns[i]); err != nil {
 				return err
@@ -1067,7 +1090,9 @@ func (c *Catalog) LoadSchema(dir string) error {
 			}
 			if tableDef.Columns[i].CheckStr != "" && tableDef.Columns[i].Check == nil {
 				parsed, parseErr := parseStoredExpression(tableDef.Columns[i].CheckStr, tableDef.Columns)
-				if parseErr != nil {
+				if parseErr != nil && legacyUnreadableExpr(tableDef.Columns[i].CheckStr) {
+					logger.Warnf("load schema: check of column %s of table %s cannot be read (%v); it is not enforced", tableDef.Columns[i].Name, name, parseErr)
+				} else if parseErr != nil {
 					return fmt.Errorf(
 						"load schema: failed to parse check expression for table %s column %s: %w",
 						name,
@@ -1081,9 +1106,17 @@ func (c *Catalog) LoadSchema(dir string) error {
 		for i := range tableDef.Checks {
 			if tableDef.Checks[i].CheckStr != "" && tableDef.Checks[i].Check == nil {
 				parsed, parseErr := parseStoredExpression(tableDef.Checks[i].CheckStr, tableDef.Columns)
-				if parseErr != nil {
+				if parseErr != nil && legacyUnreadableExpr(tableDef.Checks[i].CheckStr) {
 					unreadableCheck(name, &tableDef.Checks[i], parseErr) // see the catalog load
 					continue
+				}
+				if parseErr != nil {
+					return fmt.Errorf(
+						"load schema: failed to parse check constraint for table %s constraint %s: %w",
+						name,
+						tableDef.Checks[i].Name,
+						parseErr,
+					)
 				}
 				tableDef.Checks[i].Check = parsed
 			}
@@ -1702,10 +1735,27 @@ func parseStoredExpression(text string, cols []ColumnDef) (query.Expression, err
 	return nil, err
 }
 
+// legacyUnreadableExpr reports stored expression text holding Go's
+// printing of an AST node ("&{...}"), which exprToSQL wrote for
+// subqueries before CHECK and DEFAULT refused them. Other text that does
+// not parse is corruption and still fails the open.
+func legacyUnreadableExpr(text string) bool {
+	return strings.Contains(text, "&{")
+}
+
 // unreadableCheck keeps a stored CHECK whose text does not parse as NOT
 // ENFORCED (its expression is unknown) and says so in the log.
 func unreadableCheck(table string, chk *CheckDef, err error) {
 	chk.Check = nil
 	chk.NotEnforced = true
 	logger.Warnf("load catalog: check constraint %s of table %s cannot be read (%v); it is kept NOT ENFORCED", chk.Name, table, err)
+}
+
+// unreadableDefault drops a stored DEFAULT whose text does not parse (its
+// expression is unknown) and says so in the log.
+func unreadableDefault(table string, col *ColumnDef, err error) {
+	logger.Warnf("load catalog: default of column %s of table %s cannot be read (%v); the column has no default", col.Name, table, err)
+	col.Default = ""
+	col.defaultExpr = nil
+	col.DefaultIsExpr = false
 }

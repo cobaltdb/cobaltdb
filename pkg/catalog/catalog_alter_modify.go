@@ -121,6 +121,9 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 		if newCol.PrimaryKey || containsFold(table.PrimaryKey, old.Name) {
 			newCol.NotNull = true
 		}
+		if err := c.defaultExprAllowed(&newCol); err != nil {
+			return err
+		}
 		if err := validateColumnDefault(&newCol); err != nil {
 			return err
 		}
@@ -129,6 +132,9 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 		newCol.Default = exprToSQL(stmt.Column.Default)
 		newCol.DefaultIsExpr = stmt.Column.DefaultParenthesized
 		newCol.defaultExpr = stmt.Column.Default
+		if err := c.defaultExprAllowed(&newCol); err != nil {
+			return err
+		}
 		if err := validateColumnDefault(&newCol); err != nil {
 			return err
 		}
