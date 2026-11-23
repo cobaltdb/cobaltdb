@@ -603,6 +603,51 @@ var niladicDateTimeFunctions = map[string]string{
 	"CURRENT_USER":      "CURRENT_USER",
 }
 
+// notSupportedYet is MySQL's 1235 for syntax it parses but does not run.
+func notSupportedYet(what string) error {
+	return fmt.Errorf("This version of MySQL doesn't yet support '%s'", what) //nolint:staticcheck // MySQL's message (1235)
+}
+
+// windowNullTreatment consumes what MySQL takes between a window
+// function's arguments and OVER: FROM FIRST (NTH_VALUE) and RESPECT
+// NULLS (LAG, LEAD, FIRST_VALUE, LAST_VALUE, NTH_VALUE), the defaults;
+// FROM LAST and IGNORE NULLS are 1235, as in MySQL. They were syntax
+// errors.
+func (p *Parser) windowNullTreatment(name string) error {
+	word := func(t Token, w string) bool { return !t.Quoted && strings.EqualFold(t.Literal, w) }
+	at := func(i int) Token {
+		if p.pos+i < len(p.tokens) {
+			return p.tokens[p.pos+i]
+		}
+		return Token{Type: TokenEOF}
+	}
+	switch toUpperFast(name) {
+	case "LAG", "LEAD", "FIRST_VALUE", "LAST_VALUE", "NTH_VALUE":
+	default:
+		return nil
+	}
+	if toUpperFast(name) == "NTH_VALUE" && p.current().Type == TokenFrom &&
+		(at(2).Type == TokenOver || word(at(2), "RESPECT") || word(at(2), "IGNORE")) {
+		switch {
+		case word(at(1), "FIRST"):
+			p.advance()
+			p.advance()
+		case word(at(1), "LAST"):
+			return notSupportedYet("FROM LAST")
+		}
+	}
+	if word(at(1), "NULLS") {
+		switch {
+		case word(p.current(), "RESPECT"):
+			p.advance()
+			p.advance()
+		case word(p.current(), "IGNORE"):
+			return notSupportedYet("IGNORE NULLS")
+		}
+	}
+	return nil
+}
+
 func isKeywordIdentifier(tok Token, keyword string) bool {
 	return tok.Type == TokenIdentifier && strings.EqualFold(tok.Literal, keyword)
 }
@@ -1592,6 +1637,9 @@ func (p *Parser) parseFunctionCall(name string) (Expression, error) {
 		return nil, err
 	}
 
+	if err := p.windowNullTreatment(name); err != nil {
+		return nil, err
+	}
 	// Check for OVER clause (window function)
 	if p.current().Type == TokenOver {
 		return p.parseWindowExpr(toUpperFast(name), args, filter)
@@ -1728,6 +1776,9 @@ func (p *Parser) parseGroupConcatCall(name string, distinct bool) (Expression, e
 		return nil, err
 	}
 
+	if err := p.windowNullTreatment(name); err != nil {
+		return nil, err
+	}
 	if p.current().Type == TokenOver {
 		return p.parseWindowExpr(toUpperFast(name), args, filter)
 	}

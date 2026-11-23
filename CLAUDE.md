@@ -659,6 +659,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   joins sort only for sort-based aggregates (`sortedJoinGroupOrder`);
   rows inside a joined group keep the join's order, which in MySQL
   depends on its join order.
+- **Window null treatment** — FROM FIRST and RESPECT NULLS before OVER
+  are consumed by `windowNullTreatment`; FROM LAST, IGNORE NULLS and
+  GROUPS frames are 1235 (`notSupportedYet`), as MySQL parses but does
+  not run them.
 - **Window frames** — explicit ROWS and RANGE frames are resolved by
   `windowFrameResolver` (`catalog_window.go`); a frame starting at
   UNBOUNDED PRECEDING extends one accumulator from row to row

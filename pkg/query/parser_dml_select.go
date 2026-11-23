@@ -1126,6 +1126,9 @@ func (p *Parser) parseWindowExpr(funcName string, args []Expression, filter Expr
 		}
 	}
 
+	if !p.current().Quoted && strings.EqualFold(p.current().Literal, "GROUPS") {
+		return nil, notSupportedYet("GROUPS") // MySQL parses GROUPS frames, runs none
+	}
 	// Parse optional window frame clause (ROWS/RANGE ...)
 	if p.current().Type == TokenRows || p.current().Type == TokenRange {
 		frame, err := p.parseWindowFrame()

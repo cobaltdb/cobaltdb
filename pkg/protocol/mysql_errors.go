@@ -385,6 +385,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1288
 	case has("not unique table/alias: '"): // the parser's, before 1064
 		return 1066
+	case has("this version of mysql doesn't yet support '"): // the parser's, before 1064
+		return 1235
 	case has("multiple primary key defined"): // the parser's, before 1064
 		return 1068
 	case strings.HasPrefix(msg, "incorrect column specifier for column '"):
@@ -755,6 +757,10 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 		}
 	case 1353:
 		return "In definition of view, derived table or common table expression, SELECT list and column names list have different column counts"
+	case 1235:
+		if i := strings.Index(msg, "This version of MySQL doesn't yet support"); i > 0 {
+			return msg[i:] // without the parser's "parse error: " prefix
+		}
 	case 3143:
 		if i := strings.Index(msg, "Invalid JSON path expression. The error is around"); i > 0 {
 			return msg[i:] // without the caller's "invalid JSON path: " prefix

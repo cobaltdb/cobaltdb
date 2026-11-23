@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Window functions take MySQL's null treatment syntax: NTH_VALUE(...)
+  FROM FIRST and RESPECT NULLS (on LAG, LEAD, FIRST_VALUE, LAST_VALUE and
+  NTH_VALUE) parse as the defaults they are, while FROM LAST, IGNORE
+  NULLS and GROUPS frames are error 1235 "This version of MySQL doesn't
+  yet support '...'", as in MySQL (they were syntax errors).
 - JSON paths follow MySQL 8.4's grammar: `$.` (which returned the whole
   document), `$.a.`, `$**`, `$.a b`, `$.a[-1]`, `$.a-b` and the bracket
   member forms `$["k"]` / `$['k']` are refused, whitespace between legs
