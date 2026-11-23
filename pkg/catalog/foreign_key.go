@@ -489,8 +489,9 @@ func (fke *ForeignKeyEnforcer) ValidateInsert(ctx context.Context, tableName str
 			return err
 		}
 		if !exists {
-			return fmt.Errorf("%w: %s.%v references non-existent row in %s.%v",
-				ErrForeignKeyViolation, tableName, fk.Columns, fk.ReferencedTable, fk.ReferencedColumns)
+			// A ForeignKeyError, so clients get MySQL's 1452 wording.
+			return childForeignKeyError(table, fk, fmt.Sprintf("%v: %s.%v references non-existent row in %s.%v",
+				ErrForeignKeyViolation, tableName, fk.Columns, fk.ReferencedTable, fk.ReferencedColumns))
 		}
 	}
 
@@ -548,8 +549,9 @@ func (fke *ForeignKeyEnforcer) ValidateUpdate(ctx context.Context, tableName str
 			return err
 		}
 		if !exists {
-			return fmt.Errorf("%w: %s.%v references non-existent row in %s.%v",
-				ErrForeignKeyViolation, tableName, fk.Columns, fk.ReferencedTable, fk.ReferencedColumns)
+			// A ForeignKeyError, so clients get MySQL's 1452 wording.
+			return childForeignKeyError(table, fk, fmt.Sprintf("%v: %s.%v references non-existent row in %s.%v",
+				ErrForeignKeyViolation, tableName, fk.Columns, fk.ReferencedTable, fk.ReferencedColumns))
 		}
 	}
 
@@ -1830,10 +1832,20 @@ func (fke *ForeignKeyEnforcer) CheckForeignKeyConstraints(ctx context.Context, t
 			return err
 		}
 
-		// Parse the row as a slice
-		rowSlice, decErr := decodeRow(value, len(table.Columns))
-		if decErr != nil {
-			return decErr
+		// Parse the row as a slice; a deleted row's tombstone is no row
+		// (ADD FOREIGN KEY failed on rows deleted before it).
+		var rowSlice []interface{}
+		if vrow, verr := decodeVersionedRow(value, len(table.Columns)); verr == nil {
+			if vrow.Version.DeletedAt > 0 {
+				continue
+			}
+			rowSlice = vrow.Data
+		} else {
+			r, decErr := decodeRow(value, len(table.Columns))
+			if decErr != nil {
+				return decErr
+			}
+			rowSlice = r
 		}
 
 		// Convert to map for validation

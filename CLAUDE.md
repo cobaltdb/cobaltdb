@@ -1162,6 +1162,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   to `EXTRACT_TIME('unit', x)` (`query.ExtractTimeFunction`,
   `extractTimeHandler`: two digits per part, six for MICROSECOND, a TIME's
   sign and full hours); other units map to the date functions.
+  Date differences never go through a time.Duration, which saturates past
+  292 years (DATEDIFF uses day numbers, `mysqlTimestampDiff` Unix
+  microseconds); UNIX_TIMESTAMP/FROM_UNIXTIME stop at `maxUnixTimestamp`,
+  and TIME + INTERVAL past 838:59:59 is NULL (`applyIntervalToTime`,
+  warning 1441).
   `CONVERT(x, type)` is parsed as
     `CAST(x AS type)` and `CONVERT(x USING cs)` as `x` (`parseConvert`);
     `INSERT(str, pos, len, new)` is parsed as a function when the INSERT
@@ -1694,7 +1699,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   same name and drops implicit ones another key covers, whether or not a
   foreign key still uses them (`RedundantImplicitIndexes`, one at a time;
   as MySQL does; CLI dumps write the implicit index as a CREATE INDEX).
-  ALTER TABLE ADD FOREIGN KEY served only by implicit indexes gets its own
+  ALTER TABLE ADD FOREIGN KEY validates live rows only (tombstones skipped)
+  and reports a violation as a `ForeignKeyError`. ALTER TABLE ADD FOREIGN KEY served only by implicit indexes gets its own
   one named after it and the covered ones go (`indexAddedForeignKey`,
   `Catalog.NewForeignKeyIndexNeed`), as InnoDB never reuses a generated
   index for a new constraint.

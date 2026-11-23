@@ -8,6 +8,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- ALTER TABLE ... ADD FOREIGN KEY checked deleted rows too: a child row
+  deleted before the ALTER (still in the tree as a tombstone) made it fail
+  with 1452. A real violation is now worded as MySQL's 1452 ("Cannot add
+  or update a child row: a foreign key constraint fails (...)").
+- Date arithmetic covers MySQL's whole date range: DATEDIFF and
+  TIMESTAMPDIFF were computed through a 292-year time span, so
+  DATEDIFF('9999-12-31', '1970-01-01') returned 106751 instead of 2932896
+  (TIMESTAMPDIFF SECOND/MICROSECOND/HOUR/DAY/WEEK alike). UNIX_TIMESTAMP
+  returns 0 and FROM_UNIXTIME NULL past 3001-01-18 23:59:59 UTC, and TIME
+  + INTERVAL past 838:59:59 is NULL with warning 1441 (it was clamped to
+  838:59:59), as in MySQL.
+- A DOUBLE overflow in + - * / names the operation in error 1690:
+  `DOUBLE value is out of range in '(1e308 * 10)'`.
 - CREATE TABLE refuses column definitions MySQL refuses: a second
   primary key (`a INT PRIMARY KEY, b INT PRIMARY KEY` or two PRIMARY KEY
   clauses, 1068; they were merged into one composite key, which let
