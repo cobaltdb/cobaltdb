@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- CAST of a DATE, DATETIME, TIMESTAMP or TIME value AS JSON gives the
+  JSON value MySQL writes ("2024-01-05 10:00:00.000000"); it failed with
+  3141. JSON_UNQUOTE returns text that starts with a quote but does not
+  end with one unchanged, as MySQL does (it was an error), and reports an
+  invalid quoted string as MySQL's 3141 (json_unquote, with the reason
+  and position).
 - YEAR and BIT columns are unsigned in arithmetic, as in MySQL: `y + 1`
   and `b + 0` are BIGINT UNSIGNED, and a negative result such as
   `y - 3000` is error 1690 (it returned -1099). A temporal value + 0 is

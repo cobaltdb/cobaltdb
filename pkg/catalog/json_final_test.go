@@ -40,7 +40,7 @@ func TestJSONUnquoteEdgeCases(t *testing.T) {
 		// Not a JSON string: returned unchanged, as MySQL does.
 		{`not a quoted string`, "not a quoted string", false},
 		{`[1, 2]`, "[1, 2]", false},
-		{`"`, "", true},
+		{`"`, `"`, false}, // a lone quote is returned unchanged (MySQL)
 	}
 
 	for _, tc := range tests {

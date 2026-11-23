@@ -333,7 +333,7 @@ func TestJSONUnquoteExtended(t *testing.T) {
 		{"with tab", `"col1\tcol2"`, "col1\tcol2", false},
 		{"not quoted", `hello`, "hello", false}, // returned unchanged, as in MySQL
 		{"invalid escape", `"\q"`, "", true},
-		{"unterminated", `"hello`, "", true},
+		{"unterminated", `"hello`, `"hello`, false}, // no closing quote: unchanged, as in MySQL
 	}
 
 	for _, tt := range tests {

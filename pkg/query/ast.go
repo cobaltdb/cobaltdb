@@ -2938,6 +2938,17 @@ func (e *CastExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		if te, ok := ev.(TemporalCastEvaluator); ok {
 			return te.EvalTemporalCast(e.Operand(val), strings.ToUpper(e.TypeName), e.Length)
 		}
+	case "JSON":
+		// A DATE, DATETIME, TIMESTAMP or TIME value is a JSON temporal
+		// scalar, written as MySQL writes it: CAST(dt AS JSON) is
+		// "2024-01-05 10:00:00.000000" (it was 3141, invalid JSON text).
+		if tt, ok := ev.(TemporalTypeEvaluator); ok && val != nil {
+			if tt.TemporalType(e.Expr, val) != "" {
+				if text, ok := temporalJSONText(val); ok {
+					return text, nil
+				}
+			}
+		}
 	case "YEAR":
 		// A DATE or DATETIME value is its year (CAST(d AS YEAR) of
 		// 2024-05-01 is 2024, its number 20240501 is no year).

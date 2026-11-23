@@ -1199,15 +1199,26 @@ func JSONUnquote(value string) (string, error) {
 		return "", nil
 	}
 	// MySQL returns a value that is not a JSON string (an array, a number,
-	// text without quotes) unchanged.
-	if value[0] != '"' {
+	// text without quotes, or one quote without its closing one: '"abc')
+	// unchanged.
+	if value[0] != '"' || len(value) < 2 || value[len(value)-1] != '"' {
 		return value, nil
 	}
 
 	// Check if it's a quoted string
 	var result string
 	if err := unmarshalJSONInput(value, &result); err != nil {
-		return "", fmt.Errorf("invalid JSON string: %w", err)
+		reason, pos := "Invalid value.", 0
+		for i := 1; i < len(value)-1; i++ {
+			if value[i] == '\\' {
+				if i+1 < len(value)-1 && strings.IndexByte(`"\\/bfnrtu`, value[i+1]) < 0 {
+					reason, pos = "Invalid escape character in string.", i
+					break
+				}
+				i++
+			}
+		}
+		return "", fmt.Errorf("Invalid JSON text in argument 1 to function json_unquote: %q at position %d.", reason, pos) //nolint:staticcheck // MySQL's message (3141)
 	}
 	return result, nil
 }

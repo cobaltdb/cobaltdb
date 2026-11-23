@@ -2325,6 +2325,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `->>` and JSON_UNQUOTE(JSON_EXTRACT()) (`FunctionCall.unquoteExtract`)
   return a number's written JSON text (`jsonExtractNumberText`); JSON
   values do not record MySQL's DECIMAL/DOUBLE number types.
+  CAST(temporal AS JSON) is the value's JSON text (`temporalJSONText`,
+  dates as is, times with six fractional digits; JSON_TYPE still reads
+  them as STRING, JSON values carry no temporal types).
   JSON_PRETTY writes MySQL's layout (`mysqlPrettyJSON`: keys by length
   then bytes, numbers as the document holds them; a JSON-typed argument
   arrives as `query.JSONText` and keeps DECIMAL scales, text is parsed

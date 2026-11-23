@@ -1,6 +1,7 @@
 package query
 
 import (
+	"fmt"
 	"strings"
 )
 
@@ -110,4 +111,21 @@ func fractionDigits(v interface{}) int {
 		return min(len(s)-i-1, 6)
 	}
 	return 0
+}
+
+// temporalJSONText is a temporal value as MySQL writes it in JSON: a date
+// as is, a date-time or time with six fractional digits, as a JSON string.
+func temporalJSONText(v interface{}) (string, bool) {
+	s := strings.TrimSpace(fmt.Sprint(v))
+	if s == "" {
+		return "", false
+	}
+	if strings.Contains(s, ":") {
+		whole, frac, _ := strings.Cut(s, ".")
+		if len(frac) < 6 {
+			frac += strings.Repeat("0", 6-len(frac))
+		}
+		s = whole + "." + frac[:6]
+	}
+	return `"` + s + `"`, true
 }
