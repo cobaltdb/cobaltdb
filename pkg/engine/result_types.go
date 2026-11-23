@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/cobaltdb/cobaltdb/pkg/catalog"
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
@@ -983,6 +984,30 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 					typ = lookup("", a.Name)
 				case *query.QualifiedIdentifier:
 					typ = lookup(a.Table, a.Column)
+				case *query.StringLiteral:
+					// A constant: the fraction it is written with, or six
+					// decimals for text that is no date-time (MySQL).
+					if !a.Hex {
+						if s := catalog.UnixTimestampScale(a.Value); s > 0 {
+							return s, scaleDecimal
+						}
+						return 0, scaleInteger
+					}
+				case *query.NumberLiteral:
+					if i := strings.IndexByte(a.Raw, '.'); i >= 0 && !strings.ContainsAny(a.Raw, "eExX") {
+						if s := min(len(a.Raw)-i-1, 6); s > 0 {
+							return s, scaleDecimal
+						}
+					}
+					return 0, scaleInteger
+				case *query.CastExpr:
+					switch strings.ToUpper(a.TypeName) {
+					case "DATETIME", "TIMESTAMP", "TIME":
+						if a.Length > 0 && a.Length <= 6 {
+							return a.Length, scaleDecimal
+						}
+						return 0, scaleInteger
+					}
 				}
 				if fsp := temporalFSP(typ); fsp > 0 {
 					return fsp, scaleDecimal

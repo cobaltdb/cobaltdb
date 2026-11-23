@@ -1199,6 +1199,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   to `EXTRACT_TIME('unit', x)` (`query.ExtractTimeFunction`,
   `extractTimeHandler`: two digits per part, six for MICROSECOND, a TIME's
   sign and full hours); other units map to the date functions.
+  A function argument with junk after a delimited date-time is read up to
+  the junk (`parseTruncatedDatetime`, last in `parseFlexibleTime`;
+  `catalog_datetime_args.go`, also `unixTimestamp` and
+  `UnixTimestampScale`, which types UNIX_TIMESTAMP of constants).
   Date differences never go through a time.Duration, which saturates past
   292 years (DATEDIFF uses day numbers, `mysqlTimestampDiff` Unix
   microseconds); UNIX_TIMESTAMP/FROM_UNIXTIME stop at `maxUnixTimestamp`,

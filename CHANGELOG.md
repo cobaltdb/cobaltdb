@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `UNIX_TIMESTAMP` keeps its argument's fraction rounded to six digits
+  (`UNIX_TIMESTAMP('2024-01-01 00:00:00.123456789')` dropped the whole
+  fraction), reads a date-time number with a fraction (it was NULL), is
+  0 for text that names no date-time (it was NULL), and a constant
+  argument types the result as MySQL does: a DECIMAL with the written
+  fraction (six decimals for text that is no date-time) or a BIGINT, not
+  a DOUBLE (binary results printed 1.7040672005e+09). Date and time
+  functions read the delimited date-time a text starts with when junk
+  follows it (`DATE('2024-01-01x')` and `TIMESTAMP('2024-01-01 12:3x')`
+  were NULL); compact digits followed by junk stay no date.
 - Table options storage does not use are kept and echoed as MySQL does:
   MIN_ROWS, MAX_ROWS, AVG_ROW_LENGTH, PACK_KEYS, STATS_PERSISTENT,
   STATS_AUTO_RECALC, STATS_SAMPLE_PAGES, CHECKSUM, DELAY_KEY_WRITE,

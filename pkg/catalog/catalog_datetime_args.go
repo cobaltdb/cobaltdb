@@ -1,0 +1,121 @@
+package catalog
+
+import (
+	"math/big"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
+)
+
+// truncatedDatetimeRe is the date-time a function argument starts with
+// when junk follows it: MySQL reads the parts before the junk ('2024-01-01x'
+// and '2024-01-01 12:3x' are dates, with a 1292 truncation warning), while
+// compact digits followed by junk ('20240101x') are no date.
+var truncatedDatetimeRe = regexp.MustCompile(`^(\d{2}|\d{4})[^\d\s](\d{1,2})[^\d\s](\d{1,2})(?:[ T]+(\d{1,2})(?:[^\d\s](\d{1,2})(?:[^\d\s](\d{1,2})(\.\d{1,9})?)?)?)?`)
+
+// parseTruncatedDatetime reads the delimited date-time at the start of s
+// when what follows it does not continue a number.
+func parseTruncatedDatetime(s string) (time.Time, bool) {
+	m := truncatedDatetimeRe.FindStringSubmatchIndex(s)
+	if m == nil || (m[1] < len(s) && s[m[1]] >= '0' && s[m[1]] <= '9') {
+		return time.Time{}, false
+	}
+	part := func(i int) int {
+		if m[2*i] < 0 {
+			return 0
+		}
+		n, _ := strconv.Atoi(s[m[2*i]:m[2*i+1]])
+		return n
+	}
+	y := part(1)
+	if m[3]-m[2] == 2 {
+		y = twoDigitYear(y)
+	}
+	mo, d, h, mi, sec := part(2), part(3), part(4), part(5), part(6)
+	ns := 0
+	if m[14] >= 0 {
+		ns, _ = strconv.Atoi((s[m[14]+1:m[15]] + "000000000")[:9])
+	}
+	if mo < 1 || mo > 12 || d < 1 || h > 23 || mi > 59 || sec > 59 {
+		return time.Time{}, false
+	}
+	t := time.Date(y, time.Month(mo), d, h, mi, sec, ns, time.UTC)
+	if t.Day() != d {
+		return time.Time{}, false // 2024-02-30x
+	}
+	return t, true
+}
+
+// datetimeFractionRe finds the fractional digits of the date-time a text
+// starts with.
+var datetimeFractionRe = regexp.MustCompile(`^\s*(?:\d{2}|\d{4})[^\d\s]\d{1,2}[^\d\s]\d{1,2}[ T]+\d{1,2}[^\d\s]\d{1,2}[^\d\s]\d{1,2}\.(\d*)`)
+
+// UnixTimestampScale is the number of decimals MySQL gives
+// UNIX_TIMESTAMP of the constant text s: the fractional digits of the
+// date-time it starts with (at most 6), or 6 when it is no date-time
+// (UNIX_TIMESTAMP('x') is 0.000000).
+func UnixTimestampScale(s string) int {
+	if _, ok := parseFlexibleTime(s); !ok {
+		if _, zero := parseZeroDate(s); zero {
+			return 0
+		}
+		return 6
+	}
+	if m := datetimeFractionRe.FindStringSubmatch(s); m != nil {
+		return min(len(m[1]), 6)
+	}
+	return 0
+}
+
+// unixTimestamp is UNIX_TIMESTAMP(v): the seconds since the epoch of the
+// date-time v names, read in the session's zone, with v's fractional
+// digits (rounded to six, as MySQL rounds them; a fraction of more than
+// six digits used to drop the whole fraction), 0 before the epoch, past
+// the range or when v names no date-time. A number with a fraction is a
+// date-time number with fractional seconds (20240101000000.25).
+func unixTimestamp(v interface{}) interface{} {
+	text := ValueToStringKey(v)
+	digits := ""
+	var t time.Time
+	ok := false
+	if _, isText := toString(v); isText {
+		t, ok = parseFlexibleTime(text)
+		if m := datetimeFractionRe.FindStringSubmatch(text); ok && m != nil {
+			digits = m[1]
+		}
+	} else if i := strings.IndexByte(text, '.'); i > 0 && !strings.ContainsAny(text, "eE") {
+		digits = text[i+1:]
+		t, ok = mysqlDateNumber(text[:i])
+	} else {
+		t, ok = parseFlexibleTime(text)
+	}
+	if !ok {
+		return int64(0)
+	}
+	t = time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), 0, clockLocation())
+	secs := t.Unix()
+	if secs < 0 || secs > maxUnixTimestamp {
+		return int64(0) // MySQL: 0 before the epoch and past its range
+	}
+	scale := min(len(digits), 6)
+	if scale == 0 {
+		return secs
+	}
+	r, okFrac := new(big.Rat).SetString(strconv.FormatInt(secs, 10) + "." + digits)
+	if !okFrac {
+		return secs
+	}
+	out := query.RoundRat(r, scale).FloatString(scale)
+	if n, _ := query.SignificantDigits(out); n <= 15 {
+		f, _ := strconv.ParseFloat(out, 64)
+		return f
+	}
+	if d, okDec := query.ParseExactDecimal(out); okDec {
+		return d
+	}
+	f, _ := strconv.ParseFloat(out, 64)
+	return f
+}

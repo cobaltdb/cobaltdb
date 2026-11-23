@@ -447,38 +447,16 @@ var mysqlCompatHandlers = map[string]functionHandler{
 	},
 
 	"UNIX_TIMESTAMP": func(args []interface{}) (interface{}, error) {
-		t, ok := mysqlCompatDateArg(args)
-		if !ok {
-			if len(args) > 0 {
-				if _, isZero := parseZeroDate(args[0]); isZero {
-					return int64(0), nil // UNIX_TIMESTAMP('0000-00-00') is 0
-				}
-			}
+		if len(args) == 0 {
+			return clockNow().Unix(), nil
+		}
+		if args[0] == nil {
 			return nil, nil
 		}
-		if len(args) > 0 {
-			// A date-time is read in the session's time zone.
-			t = time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), clockLocation())
-			// A date-time written with fractional seconds keeps them:
-			// UNIX_TIMESTAMP('2015-11-13 10:20:19.012') is 1447410019.012.
-			// (Column values are StringBoxes: a DATETIME(3) column kept them
-			// too only once read as text.)
-			if s, isText := toString(args[0]); isText && t.Unix() >= 0 && t.Unix() <= maxUnixTimestamp {
-				if i := strings.LastIndexByte(s, '.'); i > 0 && strings.Contains(s[:i], ":") {
-					frac := strings.TrimSpace(s[i+1:])
-					if f, err := strconv.ParseFloat("0."+frac, 64); err == nil && frac != "" && len(frac) <= 6 {
-						v, _ := strconv.ParseFloat(strconv.FormatInt(t.Unix(), 10)+"."+frac, 64)
-						if f >= 0 {
-							return v, nil
-						}
-					}
-				}
-			}
+		if _, isZero := parseZeroDate(args[0]); isZero {
+			return int64(0), nil // UNIX_TIMESTAMP('0000-00-00') is 0
 		}
-		if t.Unix() < 0 || t.Unix() > maxUnixTimestamp {
-			return int64(0), nil // MySQL: 0 before the epoch and past its range
-		}
-		return t.Unix(), nil
+		return unixTimestamp(args[0]), nil
 	},
 
 	"FROM_UNIXTIME": func(args []interface{}) (interface{}, error) {

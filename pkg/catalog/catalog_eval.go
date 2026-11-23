@@ -577,6 +577,9 @@ func parseFlexibleTime(s string) (time.Time, bool) {
 	if t, ok := parseDelimitedDate(s); ok {
 		return t, true
 	}
+	if t, ok := parseTruncatedDatetime(s); ok {
+		return t, true // '2024-01-01x': the date-time before the junk
+	}
 	if _, err := strconv.ParseInt(s, 10, 64); err == nil {
 		// MySQL reads an integer as a date number, [YY]YYMMDD[hhmmss]
 		// (DATE_ADD(20240101, INTERVAL 1 DAY) is 2024-01-02, DATE(101) is
