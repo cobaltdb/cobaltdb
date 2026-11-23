@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -404,23 +405,63 @@ func (c *Catalog) executeCTEUnion(stmt *query.UnionStmt, args []interface{}) ([]
 }
 
 func (c *Catalog) executeRecursiveCTE(name string, nameLower string, cteColumns []string, unionStmt *query.UnionStmt, args []interface{}) error {
-	// The left side is the anchor member
-	anchorStmt, ok := unionStmt.Left.(*query.SelectStmt)
-	if !ok {
-		return fmt.Errorf("recursive CTE anchor must be a SELECT statement")
+	// MySQL's members: the SELECTs of the UNION that do not read the CTE
+	// are anchors, run once; those that read it are recursive, run on the
+	// rows of the previous iteration (several of each are allowed).
+	if len(unionStmt.OrderBy) > 0 {
+		return errCTEOrderByOverUnion
 	}
-
-	// The right side is the recursive member; like the anchor, it must be a
-	// plain SELECT (a nested set operation is not the recursive-CTE shape).
-	recursiveStmt, ok := unionStmt.Right.(*query.SelectStmt)
+	members, distinct, ok := recursiveCTEMembers(unionStmt)
 	if !ok {
 		return fmt.Errorf("recursive CTE member must be a SELECT statement")
 	}
+	var anchors, recursives []*query.SelectStmt
+	for _, m := range members {
+		if selectReadsTable(m, nameLower) {
+			if selectAggregatesOrWindows(m) {
+				return errCTERecursiveAggregation(name)
+			}
+			recursives = append(recursives, m)
+		} else {
+			if len(recursives) > 0 {
+				return fmt.Errorf("recursive CTE %s: an anchor member follows a recursive one", name)
+			}
+			anchors = append(anchors, m)
+		}
+	}
+	if len(anchors) == 0 {
+		return fmt.Errorf("Recursive Common Table Expression '%s' should have one or more non-recursive query blocks followed by one or more recursive ones", name) //nolint:staticcheck // MySQL's message (3573)
+	}
+	// LIMIT/OFFSET over the UNION stop the recursion once enough rows
+	// exist (MySQL 8.0.19+); without them a LIMIT ran to the depth limit.
+	rowCap := -1
+	if unionStmt.Limit != nil {
+		n, err := setOpCount(unionStmt.Limit, args, "LIMIT")
+		if err != nil {
+			return err
+		}
+		rowCap = n
+		if unionStmt.Offset != nil {
+			off, err := setOpCount(unionStmt.Offset, args, "OFFSET")
+			if err != nil {
+				return err
+			}
+			rowCap += off
+		}
+	}
+	anchorStmt := anchors[0]
 
-	// Step 1: Execute anchor member
+	// Step 1: Execute the anchor members
 	anchorCols, anchorRows, err := c.selectLocked(anchorStmt, args)
 	if err != nil {
 		return fmt.Errorf("anchor member: %w", err)
+	}
+	for _, a := range anchors[1:] {
+		_, more, err := c.selectLocked(a, args)
+		if err != nil {
+			return fmt.Errorf("anchor member: %w", err)
+		}
+		anchorRows = append(anchorRows, more...)
 	}
 	if len(anchorRows) > maxRecursiveCTERows {
 		return fmt.Errorf("recursive CTE row limit exceeded: %d > %d", len(anchorRows), maxRecursiveCTERows)
@@ -443,7 +484,6 @@ func (c *Catalog) executeRecursiveCTE(name string, nameLower string, cteColumns 
 	// once no NEW distinct rows appear. Without this, a cyclic/convergent
 	// recursive UNION never terminates (it re-derives already-seen rows every
 	// iteration) and hits the depth limit, or emits duplicate rows.
-	distinct := !unionStmt.All
 	var seen map[string]bool
 	if distinct {
 		seen = make(map[string]bool, len(anchorRows))
@@ -469,7 +509,7 @@ func (c *Catalog) executeRecursiveCTE(name string, nameLower string, cteColumns 
 
 	limit := cteMaxRecursionDepth()
 	for depth := 0; depth < limit; depth++ {
-		if len(workingRows) == 0 {
+		if len(workingRows) == 0 || (rowCap >= 0 && len(allRows) >= rowCap) {
 			completed = true
 			break
 		}
@@ -481,10 +521,14 @@ func (c *Catalog) executeRecursiveCTE(name string, nameLower string, cteColumns 
 			collations: collations,
 		}
 
-		// Execute recursive member
-		_, newRows, err := c.selectLocked(recursiveStmt, args)
-		if err != nil {
-			return fmt.Errorf("recursive member (depth %d): %w", depth, err)
+		// Execute the recursive members over the previous iteration's rows
+		var newRows [][]interface{}
+		for _, rs := range recursives {
+			_, more, err := c.selectLocked(rs, args)
+			if err != nil {
+				return fmt.Errorf("recursive member (depth %d): %w", depth, err)
+			}
+			newRows = append(newRows, more...)
 		}
 
 		if distinct {
@@ -514,6 +558,14 @@ func (c *Catalog) executeRecursiveCTE(name string, nameLower string, cteColumns 
 	}
 	if !completed {
 		return fmt.Errorf("Recursive query aborted after %d iterations. Try increasing @@cte_max_recursion_depth to a larger value.", limit+1) //nolint:staticcheck // MySQL's message (3636)
+	}
+
+	if rowCap >= 0 {
+		trimmed, err := applySetOpOrderLimit(allRows, cteCols, unionStmt, args, nil)
+		if err != nil {
+			return err
+		}
+		allRows = trimmed
 	}
 
 	// Store final accumulated results
@@ -668,4 +720,112 @@ func (c *Catalog) executeNestedCTE(s *query.SelectStmtWithCTE, args []interface{
 		}
 	}()
 	return c.executeCTELocked(s, args)
+}
+
+// errCTEOrderByOverUnion is MySQL's 1235 for ORDER BY over a recursive
+// CTE's UNION.
+var errCTEOrderByOverUnion = errors.New("This version of MySQL doesn't yet support 'ORDER BY over UNION in recursive Common Table Expression'") //nolint:staticcheck // MySQL's message (1235)
+
+// errCTERecursiveAggregation is MySQL's 3575.
+func errCTERecursiveAggregation(name string) error {
+	return fmt.Errorf("Recursive Common Table Expression '%s' can contain neither aggregation nor window functions in recursive query block", name) //nolint:staticcheck // MySQL's message (3575)
+}
+
+// recursiveCTEMembers lists the SELECTs of a recursive CTE's UNION in
+// order; distinct is true when one of its UNIONs is not UNION ALL. ok is
+// false for other set operations.
+func recursiveCTEMembers(u *query.UnionStmt) (members []*query.SelectStmt, distinct, ok bool) {
+	var walk func(st query.Statement) bool
+	walk = func(st query.Statement) bool {
+		switch x := st.(type) {
+		case *query.SelectStmt:
+			members = append(members, x)
+			return true
+		case *query.UnionStmt:
+			if x.Op != query.SetOpUnion {
+				return false
+			}
+			if !x.All {
+				distinct = true
+			}
+			return walk(x.Left) && walk(x.Right)
+		}
+		return false
+	}
+	ok = walk(u)
+	return members, distinct, ok
+}
+
+// selectReadsTable reports whether sel reads the table (or CTE) name.
+func selectReadsTable(sel *query.SelectStmt, nameLower string) bool {
+	for _, t := range query.TablesReadBy(sel) {
+		if strings.EqualFold(t, nameLower) {
+			return true
+		}
+	}
+	return false
+}
+
+// selectAggregatesOrWindows reports a SELECT that aggregates or has a
+// window function in its select list or HAVING.
+func selectAggregatesOrWindows(sel *query.SelectStmt) bool {
+	if len(sel.GroupBy) > 0 || exprHasAggregate(sel.Having) {
+		return true
+	}
+	for _, col := range sel.Columns {
+		if exprHasAggregate(col) || exprHasWindow(col) {
+			return true
+		}
+	}
+	return false
+}
+
+// exprHasWindow reports a window function in e.
+func exprHasWindow(e query.Expression) bool {
+	found := false
+	var walk func(v reflect.Value)
+	walk = func(v reflect.Value) {
+		if found {
+			return
+		}
+		switch v.Kind() {
+		case reflect.Interface, reflect.Pointer:
+			if v.IsNil() {
+				return
+			}
+			if _, ok := v.Interface().(*query.WindowExpr); ok {
+				found = true
+				return
+			}
+			if _, ok := v.Interface().(*query.SelectStmt); ok {
+				return // a subquery's windows are its own
+			}
+			walk(v.Elem())
+		case reflect.Struct:
+			for i := 0; i < v.NumField(); i++ {
+				if v.Type().Field(i).IsExported() {
+					walk(v.Field(i))
+				}
+			}
+		case reflect.Slice:
+			for i := 0; i < v.Len(); i++ {
+				walk(v.Index(i))
+			}
+		}
+	}
+	walk(reflect.ValueOf(e))
+	return found
+}
+
+// setOpCount evaluates a set operation's LIMIT or OFFSET.
+func setOpCount(e query.Expression, args []interface{}, what string) (int, error) {
+	v, err := EvalExpression(e, args)
+	if err != nil {
+		return 0, err
+	}
+	n, ok := toInt(v)
+	if !ok || n < 0 {
+		return 0, fmt.Errorf("%s must be a non-negative integer", what)
+	}
+	return n, nil
 }

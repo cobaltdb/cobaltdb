@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Recursive CTEs follow MySQL's member rules: several anchor and
+  recursive members are allowed (a second recursive member failed with
+  "recursive CTE anchor must be a SELECT statement"), LIMIT/OFFSET over
+  the UNION stop the recursion once enough rows exist (they ran to the
+  depth limit, 3636), and ORDER BY over the UNION (1235) and a recursive
+  member with aggregates, GROUP BY or window functions (3575) are
+  refused.
 - A DECIMAL wider than BIGINT stays exact in arithmetic, as in MySQL:
   `CAST(x AS DECIMAL(30,0)) * n`, a DECIMAL(30,0) column past BIGINT
   (`v * 10`) and a recursive CTE computing 25! with a DECIMAL(30,0)

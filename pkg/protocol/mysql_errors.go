@@ -225,6 +225,12 @@ func mysqlErrorCode(err error) uint16 {
 		return code
 	}
 	switch {
+	case strings.Contains(msg, "can contain neither aggregation nor window functions in recursive query block"):
+		return 3575 // ER_CTE_RECURSIVE_FORBIDS_AGGREGATION
+	case strings.Contains(msg, "should have one or more non-recursive query blocks followed by one or more recursive ones"):
+		return 3573 // ER_CTE_RECURSIVE_REQUIRES_NONRECURSIVE_FIRST
+	}
+	switch {
 	case msg == "incorrect arguments to execute", msg == "incorrect arguments to st_buffer", msg == "incorrect arguments to st_buffer_strategy",
 		strings.HasPrefix(msg, "incorrect arguments to regexp_"):
 		return 1210 // ER_WRONG_ARGUMENTS
@@ -700,6 +706,10 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 	case 3636:
 		if i := strings.Index(msg, "Recursive query aborted after "); i > 0 {
 			return msg[i:] // without the CTE's name
+		}
+	case 3573, 3575:
+		if i := strings.Index(msg, "Recursive Common Table Expression '"); i > 0 {
+			return msg[i:] // without the engine's "recursive CTE r: "
 		}
 	case 1066:
 		if i := strings.Index(msg, "Not unique table/alias: '"); i > 0 {

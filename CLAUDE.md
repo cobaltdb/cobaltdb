@@ -1325,6 +1325,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   context deadline in `DB.Query` (`maxExecutionTime`, error 3024).
   `@@x` items of a SELECT with FROM are expressions, not columns
   (`buildSelectColumnInfo`).
+- **Recursive CTE members** — `recursiveCTEMembers` flattens the UNION;
+  members reading the CTE are recursive (`selectReadsTable`), run per
+  iteration after the anchors; LIMIT/OFFSET over the UNION cap the rows,
+  ORDER BY over it is 1235 and an aggregating recursive member 3575
+  (`selectAggregatesOrWindows`). A recursive member's values are not
+  fitted to the anchor's column widths (MySQL's 1406).
 - **Recursive CTE limits** — `executeRecursiveCTE` stops after the
   session's @@cte_max_recursion_depth iterations (`BindCTEMaxRecursionDepth`,
   bound with the statement clock, `bindStatementClock`; 3636) and at
