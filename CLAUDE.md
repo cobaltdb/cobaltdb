@@ -88,6 +88,10 @@ The Catalog is the central execution engine. It manages tables, indexes, and exe
   and TIMEDIFF keep the wider argument's fractional digits,
   `addTimeHandler`, `padTimeFraction`), and
   `integration/mysql_more_functions_test.go` holds MySQL 8.4's results.
+  FORMAT of a DOUBLE argument is rounded half to even before the handler
+  (`FunctionCall.Evaluate` through `roundApproximate`) and every FORMAT
+  writes the shortest round-trip digits padded with zeros
+  (`shortestFixed`), as MySQL prints doubles.
   `GET_FORMAT`'s type keyword is parsed into a string argument
   (`parseFunctionCall`).
   Builtins' argument counts are checked when a call is parsed

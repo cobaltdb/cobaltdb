@@ -349,16 +349,22 @@ func mysqlFormatNumber(x float64, d int64) string {
 	if d > 30 {
 		d = 30
 	}
-	// Half away from zero, as MySQL rounds (FormatFloat rounds half to even).
+	// Half away from zero, as MySQL rounds a DECIMAL (a DOUBLE argument
+	// arrives rounded half to even, FunctionCall.Evaluate); a value with
+	// too many digits to scale is kept.
 	shift := math.Pow10(int(d))
-	s := strconv.FormatFloat(math.Round(math.Abs(x)*shift)/shift, 'f', int(d), 64)
+	r := math.Abs(x)
+	if scaled := r * shift; !math.IsInf(scaled, 0) {
+		r = math.Round(scaled) / shift
+	}
+	s := shortestFixed(r, int(d))
 	intPart, frac := s, ""
 	if i := strings.IndexByte(s, '.'); i >= 0 {
 		intPart, frac = s[:i], s[i:]
 	}
 	var b strings.Builder
-	if x < 0 && strings.Trim(s, "0.") != "" {
-		b.WriteByte('-')
+	if (x < 0 && strings.Trim(s, "0.") != "") || (x == 0 && math.Signbit(x)) {
+		b.WriteByte('-') // -0 is a DOUBLE rounded to zero from below
 	}
 	for i, c := range intPart {
 		if i > 0 && (len(intPart)-i)%3 == 0 {
@@ -368,6 +374,20 @@ func mysqlFormatNumber(x float64, d int64) string {
 	}
 	b.WriteString(frac)
 	return b.String()
+}
+
+// shortestFixed writes r with d decimals from its shortest round-trip
+// digits, the rest zeros, as MySQL prints a double: FORMAT(1.5e30, 2) is
+// 1,500,000,...,000.00, not the binary value's 1,499,999,...,656.00.
+func shortestFixed(r float64, d int) string {
+	if math.IsInf(r, 0) || math.IsNaN(r) {
+		return strconv.FormatFloat(r, 'f', d, 64)
+	}
+	rat, ok := new(big.Rat).SetString(strconv.FormatFloat(r, 'g', -1, 64))
+	if !ok {
+		return strconv.FormatFloat(r, 'f', d, 64)
+	}
+	return rat.FloatString(d)
 }
 
 // numberLocale is how FORMAT(x, d, locale) writes a number: its decimal
@@ -876,7 +896,11 @@ var mysqlMoreHandlers = map[string]functionHandler{
 		if !ok1 || !ok2 || from < -36 || from > 36 || to < -36 || to > 36 || abs64(from) < 2 || abs64(to) < 2 {
 			return nil, nil
 		}
-		s := strings.TrimSpace(ValueToStringKey(args[0]))
+		raw := ValueToStringKey(args[0])
+		if raw == "" {
+			return nil, nil // CONV('', 10, 2) is NULL (' ' is 0)
+		}
+		s := strings.TrimSpace(raw)
 		neg := strings.HasPrefix(s, "-")
 		s = strings.TrimPrefix(s, "-")
 		// MySQL reads the longest valid prefix.

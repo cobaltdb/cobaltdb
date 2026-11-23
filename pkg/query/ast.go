@@ -1986,6 +1986,17 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	if v, ok := roundApproximate(e.Name, e.Args, args, ev); ok {
 		return v, nil
 	}
+	if strings.EqualFold(e.Name, "FORMAT") && len(e.Args) >= 2 && len(args) >= 2 {
+		// FORMAT of a DOUBLE rounds it as ROUND does (half to even):
+		// FORMAT(2.5e0, 0) is 2.
+		// A DOUBLE rounding to zero from below keeps its sign
+		// (FORMAT(-0.4e0, 0) is -0); an exact zero has none.
+		if v, ok := roundApproximate("ROUND", e.Args[:2], args[:2], ev); ok && v != nil {
+			args[0] = v
+		} else if f, isFloat := args[0].(float64); isFloat && f == 0 {
+			args[0] = float64(0)
+		}
+	}
 	capDecimalRoundDigits(e.Name, e.Args, args, ev)
 	if v, ok := foldedLocate(e.Name, e.Args, args, ev); ok {
 		return v, nil

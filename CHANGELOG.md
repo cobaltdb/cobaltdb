@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `FORMAT` of a DOUBLE (an exponent literal, a FLOAT/DOUBLE column, a
+  DOUBLE function, a string) rounds half to even as MySQL does
+  (`FORMAT(2.5e0, 0)` is 2, it was 3), writes the value's shortest digits
+  padded with zeros (`FORMAT(1.5e30, 2)` printed the binary value's
+  1,499,999,999,999,999,889,089,448,902,656.00), keeps the sign of a
+  value rounded to zero from below (`FORMAT(-0.4e0, 0)` is -0), and keeps
+  a value too large to scale (`FORMAT(1e308, 2)` printed +Inf).
+  `CONV('', 10, 2)` is NULL (it was 0).
 - A CHECK or DEFAULT expression that has no SQL text which reads back
   (MATCH ... AGAINST, a vector literal) is refused when the table is
   created or the check added; it was stored as text the next open could
