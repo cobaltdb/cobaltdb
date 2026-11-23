@@ -133,7 +133,7 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 			} else {
 				seen[key] = true
 			}
-			if err := validateDeclaredType(col); err != nil {
+			if err := validateDeclaredType(col, stmt.Collation); err != nil {
 				return err
 			}
 		}
@@ -1376,7 +1376,7 @@ func (c *Catalog) pruneFailedCreateTableUndoLocked(tableName string, indexNames 
 }
 
 func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) (err error) {
-	if err := validateDeclaredType(&stmt.Column); err != nil {
+	if err := validateDeclaredType(&stmt.Column, unknownTableCollation); err != nil {
 		return err
 	}
 	// Exclusive against DML statements and commits (see schemaSeq); lock

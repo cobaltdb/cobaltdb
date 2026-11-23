@@ -1520,6 +1520,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (INTEGER is the engine's int64 type, as in SQLite; do not give it a
   32-bit range). information_schema nevertheless reports declared INTEGER
   as `int`, MySQL's meaning, which ORMs (Prisma) compare against.
+- **Column definitions MySQL refuses** are refused at CREATE/ALTER TABLE
+  by `validateDeclaredType` (`catalog_type_validation.go`: lengths by
+  character set, `varcharLimit`, with the table's collation as written
+  at CREATE and `unknownTableCollation` for ALTER, since tables store
+  latin1 as utf8mb4; precisions, widths, duplicate ENUM/SET members) and
+  by the parser (a second primary key, `errMultiplePrimaryKey`, 1068).
 - **Column-level UNIQUE is an index** — an unnamed column UNIQUE becomes
   a unique index named after the column (`DB.indexUniqueColumns`,
   `pkg/engine/unique_column_index.go`, from CREATE TABLE, ADD COLUMN,

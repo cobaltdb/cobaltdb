@@ -9,14 +9,25 @@ import (
 )
 
 // validateDeclaredType refuses the column types MySQL refuses at CREATE
-// or ALTER TABLE, with MySQL's errors: CHAR/BINARY longer than 255 (1074),
-// DECIMAL precision above 65 (1426), a scale above 30 (1425) and a scale
-// larger than the precision (1427). They were accepted and stored.
-func validateDeclaredType(col *query.ColumnDef) error {
+// or ALTER TABLE, with MySQL's errors: CHAR/BINARY longer than 255 and
+// VARCHAR/VARBINARY longer than their character set allows (1074),
+// DECIMAL precision above 65 (1426), a scale above 30 (1425), a scale
+// larger than the precision (1427), FLOAT(p) above 53 (1063), a
+// fractional-second precision above 6 (1426), BIT(0) (3013), BIT above
+// 64 and display widths above 255 (1439), and duplicate ENUM/SET members
+// (1291). They were accepted and stored. tableCollation is the CREATE
+// TABLE's default collation as written ("" for none), or
+// unknownTableCollation for ALTER TABLE: tables keep their collation
+// normalized (latin1 is stored as utf8mb4), so the character set limit
+// applies only to a column that names its own.
+func validateDeclaredType(col *query.ColumnDef, tableCollation string) error {
 	if col == nil || col.SQLType == "" {
 		return nil
 	}
 	t := strings.ToUpper(strings.TrimSpace(col.SQLType))
+	if strings.HasPrefix(t, "ENUM") || strings.HasPrefix(t, "SET") {
+		return validateListMembers(col, tableCollation)
+	}
 	base, args := t, ""
 	if i := strings.IndexByte(t, '('); i >= 0 {
 		base = strings.TrimSpace(t[:i])
@@ -35,10 +46,24 @@ func validateDeclaredType(col *query.ColumnDef) error {
 		n, err := strconv.ParseInt(strings.TrimSpace(parts[i]), 10, 64)
 		return n, err == nil
 	}
+	tooLong := func(max int64) error {
+		return fmt.Errorf("Column length too big for column '%s' (max = %d); use BLOB or TEXT instead", col.Name, max) //nolint:staticcheck // MySQL's message (1074)
+	}
+	widthError := func(max int) error {
+		return fmt.Errorf("Display width out of range for column '%s' (max = %d)", col.Name, max) //nolint:staticcheck // MySQL's message (1439)
+	}
 	switch base {
 	case "CHAR", "BINARY", "NCHAR", "CHARACTER":
 		if n, ok := num(0); ok && n > 255 {
-			return fmt.Errorf("Column length too big for column '%s' (max = 255); use BLOB or TEXT instead", col.Name) //nolint:staticcheck // MySQL's message (1074)
+			return tooLong(255)
+		}
+	case "VARCHAR", "NVARCHAR", "CHARACTER VARYING", "VARBINARY":
+		max := int64(65535)
+		if base != "VARBINARY" {
+			max = varcharLimit(col.Collation, tableCollation)
+		}
+		if n, ok := num(0); ok && n > max {
+			return tooLong(max)
 		}
 	case "DECIMAL", "NUMERIC", "DEC", "FIXED", "FLOAT", "DOUBLE", "REAL", "DOUBLE PRECISION":
 		m, okM := num(0)
@@ -47,12 +72,87 @@ func validateDeclaredType(col *query.ColumnDef) error {
 		if decimal && okM && m > 65 {
 			return fmt.Errorf("Too-big precision %d specified for '%s'. Maximum is 65.", m, col.Name) //nolint:staticcheck // MySQL's message (1426)
 		}
+		if !decimal && okM && !okD && base == "FLOAT" && m > 53 {
+			return fmt.Errorf("Incorrect column specifier for column '%s'", col.Name) //nolint:staticcheck // MySQL's message (1063)
+		}
+		if !decimal && okM && okD && m > 255 {
+			return widthError(255)
+		}
 		if okD && d > 30 {
 			return fmt.Errorf("Too big scale %d specified for column '%s'. Maximum is 30.", d, col.Name) //nolint:staticcheck // MySQL's message (1425)
 		}
 		if okM && okD && m < d {
 			return fmt.Errorf("For float(M,D), double(M,D) or decimal(M,D), M must be >= D (column '%s').", col.Name) //nolint:staticcheck // MySQL's message (1427)
 		}
+	case "DATETIME", "TIMESTAMP", "TIME":
+		if p, ok := num(0); ok && p > 6 {
+			return fmt.Errorf("Too-big precision %d specified for '%s'. Maximum is 6.", p, col.Name) //nolint:staticcheck // MySQL's message (1426)
+		}
+	case "BIT":
+		if n, ok := num(0); ok {
+			if n == 0 {
+				return fmt.Errorf("Invalid size for column '%s'.", col.Name) //nolint:staticcheck // MySQL's message (3013)
+			}
+			if n > 64 {
+				return widthError(64)
+			}
+		}
+	case "TINYINT", "SMALLINT", "MEDIUMINT", "INT", "INTEGER", "BIGINT":
+		if n, ok := num(0); ok && n > 255 {
+			return widthError(255)
+		}
+	}
+	return nil
+}
+
+// unknownTableCollation stands for a table whose declared character set
+// is not known (validateDeclaredType).
+const unknownTableCollation = "\x00unknown"
+
+// varcharLimit is the longest VARCHAR the column's character set allows
+// (MySQL's 65,535-byte row limit): utf8mb4 16383 characters, utf8mb3
+// 21845, single-byte character sets 65535. The column's collation as
+// written decides, else the table's; without either the column is
+// utf8mb4.
+func varcharLimit(collation, tableCollation string) int64 {
+	c := strings.ToLower(collation)
+	if c == "" {
+		if tableCollation == unknownTableCollation {
+			return 65535
+		}
+		c = strings.ToLower(tableCollation)
+	}
+	switch {
+	case c == "", strings.HasPrefix(c, "utf8mb4"):
+		return 16383
+	case strings.HasPrefix(c, "utf8"):
+		return 21845
+	}
+	return 65535 // latin1, ascii, binary, NOCASE, ...
+}
+
+// validateListMembers refuses an ENUM or SET with a member listed twice
+// (MySQL's 1291), compared case-insensitively under a _ci collation.
+func validateListMembers(col *query.ColumnDef, tableCollation string) error {
+	kind, members := "ENUM", enumValues(col.SQLType)
+	if members == nil {
+		kind, members = "SET", setValues(col.SQLType)
+	}
+	collation := strings.ToLower(col.Collation)
+	if collation == "" && tableCollation != unknownTableCollation {
+		collation = strings.ToLower(tableCollation)
+	}
+	fold := strings.HasSuffix(collation, "_ci")
+	seen := make(map[string]bool, len(members))
+	for _, m := range members {
+		key := m
+		if fold {
+			key = strings.ToLower(m)
+		}
+		if seen[key] {
+			return fmt.Errorf("Column '%s' has duplicated value '%s' in %s", col.Name, m, kind) //nolint:staticcheck // MySQL's message (1291)
+		}
+		seen[key] = true
 	}
 	return nil
 }

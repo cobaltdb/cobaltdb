@@ -47,6 +47,11 @@ var mysqlSQLStates = map[uint16]string{
 	1067: "42000", // ER_INVALID_DEFAULT
 	1582: "42000", // ER_WRONG_PARAMCOUNT_TO_NATIVE_FCT
 	1074: "42000", // ER_TOO_BIG_FIELDLENGTH
+	1063: "42000", // ER_WRONG_FIELD_SPEC
+	1068: "42000", // ER_MULTIPLE_PRI_KEY
+	1291: "HY000", // ER_DUPLICATED_VALUE_IN_TYPE
+	1439: "42000", // ER_TOO_BIG_DISPLAYWIDTH
+	3013: "HY000", // ER_INVALID_FIELD_SIZE
 	1425: "42000", // ER_TOO_BIG_SCALE
 	1426: "42000", // ER_TOO_BIG_PRECISION
 	1427: "42000", // ER_M_BIGGER_THAN_D
@@ -376,6 +381,16 @@ func mysqlErrorCode(err error) uint16 {
 		return 1288
 	case has("not unique table/alias: '"): // the parser's, before 1064
 		return 1066
+	case has("multiple primary key defined"): // the parser's, before 1064
+		return 1068
+	case strings.HasPrefix(msg, "incorrect column specifier for column '"):
+		return 1063
+	case strings.HasPrefix(msg, "display width out of range for column '"):
+		return 1439
+	case strings.HasPrefix(msg, "invalid size for column '"):
+		return 3013
+	case strings.HasPrefix(msg, "column '") && has("' has duplicated value '"):
+		return 1291
 	case has("recursive query aborted after "):
 		return 3636 // ER_CTE_MAX_RECURSION_DEPTH
 	case has("too-big precision "): // CAST checks are the parser's too, before 1064
@@ -724,6 +739,8 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 		}
 	case 1353:
 		return "In definition of view, derived table or common table expression, SELECT list and column names list have different column counts"
+	case 1068:
+		return "Multiple primary key defined"
 	case 1425, 1426, 1427, 3586, 1582:
 		return strings.TrimPrefix(msg, "parse error: ") // CAST(x AS DECIMAL(m,d)) is checked by the parser
 	case 1136:

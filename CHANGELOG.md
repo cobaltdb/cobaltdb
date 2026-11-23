@@ -8,6 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- CREATE TABLE refuses column definitions MySQL refuses: a second
+  primary key (`a INT PRIMARY KEY, b INT PRIMARY KEY` or two PRIMARY KEY
+  clauses, 1068; they were merged into one composite key, which let
+  duplicate values of either column in), VARCHAR longer than its character
+  set allows (16383 for utf8mb4, 21845 for utf8mb3, 65535 for single-byte
+  sets) and VARBINARY over 65535 (1074), FLOAT(p) over 53 (1063),
+  DATETIME/TIMESTAMP/TIME precision over 6 (1426), BIT(0) (3013), BIT over
+  64 and display widths over 255 (1439), and an ENUM or SET listing a
+  member twice (1291, ignoring case under a _ci collation). ALTER TABLE
+  applies the character set limit only to columns naming their own
+  character set or collation.
 - CREATE TABLE ... AS SELECT types string expressions as MySQL 8.4
   does: over 512 characters they are TEXT, and past 65,535 bytes LONGTEXT
   (CONCAT(text_col, 'x'), UPPER(text_col), IFNULL(text_col, ...)); such

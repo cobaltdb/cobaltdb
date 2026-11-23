@@ -1,6 +1,7 @@
 package query
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -301,6 +302,9 @@ func (p *Parser) parseCreateTable() (*CreateTableStmt, error) {
 			if err != nil {
 				return nil, err
 			}
+			if len(stmt.PrimaryKey) > 0 {
+				return nil, errMultiplePrimaryKey // PRIMARY KEY (a), PRIMARY KEY (b)
+			}
 			stmt.PrimaryKey = append(stmt.PrimaryKey, cols...)
 			stmt.PrimaryKeyOptions = p.indexColumnOptions
 			if _, err := p.expect(TokenRParen); err != nil {
@@ -428,6 +432,22 @@ func (p *Parser) parseCreateTable() (*CreateTableStmt, error) {
 			return nil, err
 		}
 		stmt.Partition = partitionDef
+	}
+
+	// One primary key: a PRIMARY KEY column next to another one or to a
+	// PRIMARY KEY (...) clause is MySQL's 1068 (the columns were merged
+	// into one composite key, which enforced neither).
+	keyed := 0
+	if len(stmt.PrimaryKey) > 0 {
+		keyed++
+	}
+	for _, c := range stmt.Columns {
+		if c.PrimaryKey {
+			keyed++
+		}
+	}
+	if keyed > 1 {
+		return nil, errMultiplePrimaryKey
 	}
 
 	// CREATE TABLE t (column definitions) [AS] SELECT ...: MySQL's CTAS
@@ -1672,6 +1692,9 @@ func (p *Parser) parseTableOptions(stmt *CreateTableStmt) error {
 		p.advance()
 	}
 }
+
+// errMultiplePrimaryKey is MySQL's 1068.
+var errMultiplePrimaryKey = errors.New("Multiple primary key defined") //nolint:staticcheck // MySQL's message (1068)
 
 // CharsetDefaultCollation is MySQL 8's default collation of a character
 // set, which a table declaring only DEFAULT CHARSET=x gets.

@@ -21,7 +21,7 @@ import (
 // key is not supported. Changed rows are rewritten and the table's indexes
 // rebuilt; rolling back a transaction restores columns, rows and indexes.
 func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error) {
-	if err := validateDeclaredType(&stmt.Column); err != nil {
+	if err := validateDeclaredType(&stmt.Column, unknownTableCollation); err != nil {
 		return err
 	}
 	// Exclusive against DML statements and commits (see schemaSeq); lock
