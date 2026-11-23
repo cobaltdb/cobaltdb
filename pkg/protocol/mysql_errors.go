@@ -233,6 +233,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 3575 // ER_CTE_RECURSIVE_FORBIDS_AGGREGATION
 	case strings.Contains(msg, "should have one or more non-recursive query blocks followed by one or more recursive ones"):
 		return 3573 // ER_CTE_RECURSIVE_REQUIRES_NONRECURSIVE_FIRST
+	case strings.Contains(msg, "incorrect usage of update and order by"), strings.Contains(msg, "incorrect usage of update and limit"):
+		return 1221 // ER_WRONG_USAGE: a multi-table UPDATE's ORDER BY or LIMIT
 	}
 	switch {
 	case msg == "incorrect arguments to execute", msg == "incorrect arguments to st_buffer", msg == "incorrect arguments to st_buffer_strategy",
@@ -721,6 +723,10 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 	case 3636:
 		if i := strings.Index(msg, "Recursive query aborted after "); i > 0 {
 			return msg[i:] // without the CTE's name
+		}
+	case 1221:
+		if i := strings.Index(msg, "Incorrect usage of "); i > 0 {
+			return msg[i:] // without the parser's prefix
 		}
 	case 3573, 3575:
 		if i := strings.Index(msg, "Recursive Common Table Expression '"); i > 0 {

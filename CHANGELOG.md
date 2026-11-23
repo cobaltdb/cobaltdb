@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A multi-table UPDATE with ORDER BY or LIMIT is MySQL's 1221 "Incorrect
+  usage of UPDATE and ORDER BY" / "... and LIMIT" (it was a 1064 syntax
+  error at the clause).
 - `UNIX_TIMESTAMP(?)` of a prepared statement's parameter is a
   DECIMAL(17,6), as MySQL types it (it was a DOUBLE, which binary results
   printed as 1.7040672005e+09), and UNIX_TIMESTAMP's DECIMAL results carry

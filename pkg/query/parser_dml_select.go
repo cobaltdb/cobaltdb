@@ -1832,6 +1832,15 @@ func (p *Parser) parseUpdate() (*UpdateStmt, error) {
 		if stmt.OrderBy, stmt.Limit, err = p.parseDMLOrderLimit(); err != nil {
 			return nil, err
 		}
+	} else {
+		// A multi-table UPDATE takes neither (MySQL's 1221; it was a
+		// syntax error at the clause).
+		switch p.current().Type {
+		case TokenOrder:
+			return nil, errors.New("Incorrect usage of UPDATE and ORDER BY") //nolint:staticcheck // MySQL's message (1221)
+		case TokenLimit:
+			return nil, errors.New("Incorrect usage of UPDATE and LIMIT") //nolint:staticcheck // MySQL's message (1221)
+		}
 	}
 
 	if p.current().Type == TokenReturning {
