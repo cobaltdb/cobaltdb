@@ -77,15 +77,50 @@ func clockLocation() *time.Location {
 	return time.UTC
 }
 
+// zeroDateMode is the zero-date part of the statement's sql_mode, which
+// STR_TO_DATE reads: NO_ZERO_DATE refuses a date with any zero part,
+// NO_ZERO_IN_DATE one with a zero month or day (0000-00-00 aside).
+type zeroDateMode struct{ noZeroInDate, noZeroDate bool }
+
+var zeroDateModes sync.Map // goroutine id -> zeroDateMode
+
+// BindZeroDateMode binds the session's NO_ZERO_IN_DATE and NO_ZERO_DATE to
+// the calling goroutine; unbound code has both, MySQL's default sql_mode.
+func BindZeroDateMode(noZeroInDate, noZeroDate bool) func() {
+	gid := goroutineID()
+	prev, had := zeroDateModes.Load(gid)
+	zeroDateModes.Store(gid, zeroDateMode{noZeroInDate: noZeroInDate, noZeroDate: noZeroDate})
+	return func() {
+		if had {
+			zeroDateModes.Store(gid, prev)
+			return
+		}
+		zeroDateModes.Delete(gid)
+	}
+}
+
+func boundZeroDateMode() zeroDateMode {
+	if v, ok := zeroDateModes.Load(goroutineID()); ok {
+		return v.(zeroDateMode)
+	}
+	return zeroDateMode{noZeroInDate: true, noZeroDate: true}
+}
+
 // lendClock returns a function that binds the caller's clock to another
 // goroutine (a parallel worker) and returns its release.
 func lendClock() func() func() {
 	c, ok := currentClock()
 	strict, hasStrict := strictDivisions.Load(goroutineID())
+	zeroDates, hasZeroDates := zeroDateModes.Load(goroutineID())
 	warnings := lendWarnings()
 	return func() func() {
 		gid := goroutineID()
 		release := []func(){warnings()}
+		if hasZeroDates {
+			if _, has := zeroDateModes.LoadOrStore(gid, zeroDates); !has {
+				release = append(release, func() { zeroDateModes.Delete(gid) })
+			}
+		}
 		if ok {
 			if _, has := statementClocks.LoadOrStore(gid, c); !has {
 				release = append(release, func() { statementClocks.Delete(gid) })

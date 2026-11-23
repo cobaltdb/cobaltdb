@@ -8,6 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `STR_TO_DATE` follows MySQL's parser: spaces in the input are skipped
+  (`STR_TO_DATE('May 1, 2013', '%M %d,%Y')` was NULL), a separator must
+  match the format's exactly (`'2024/01/02'` no longer matches
+  `'%Y-%m-%d'`), week formats give dates (`'%X%V %W'`, `'%x%v-%w'`, `%U`/`%u`
+  with `%Y`; they were NULL), `%Y` of one or two digits maps the year
+  (`'24-1-2'` is 2024-01-02), `%h` of 12 is midnight without `%p`, `%r`
+  needs seconds, `%b` takes abbreviations only, `%f` gives six fractional
+  digits, and `%.`, `%@`, `%#` skip punctuation, letters and digits. A
+  date with a zero part is NULL under the session's NO_ZERO_IN_DATE /
+  NO_ZERO_DATE, which MySQL's default sql_mode (and code without a
+  session) has: `STR_TO_DATE('2024-05', '%Y-%m')` is NULL unless sql_mode
+  lacks them.
 - `FORMAT` of a DOUBLE (an exponent literal, a FLOAT/DOUBLE column, a
   DOUBLE function, a string) rounds half to even as MySQL does
   (`FORMAT(2.5e0, 0)` is 2, it was 3), writes the value's shortest digits

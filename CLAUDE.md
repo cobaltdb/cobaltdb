@@ -92,6 +92,11 @@ The Catalog is the central execution engine. It manages tables, indexes, and exe
   (`FunctionCall.Evaluate` through `roundApproximate`) and every FORMAT
   writes the shortest round-trip digits padded with zeros
   (`shortestFixed`), as MySQL prints doubles.
+  STR_TO_DATE is a port of MySQL's extract_date_time
+  (`catalog_str_to_date.go`: result type from the format,
+  `strToDateResultType`; zero parts by the session's NO_ZERO_IN_DATE /
+  NO_ZERO_DATE, `catalog.BindZeroDateMode` from `bindStatementClock`,
+  lent to parallel workers; unbound code has both).
   `GET_FORMAT`'s type keyword is parsed into a string argument
   (`parseFunctionCall`).
   Builtins' argument counts are checked when a call is parsed

@@ -96,9 +96,39 @@ func (db *DB) bindStatementClock(ctx context.Context) func() {
 		if c := sess.connectionCollation(); c != "" {
 			releaseColl = catalog.BindConnectionCollation(c)
 		}
-		return func() { releaseColl(); releaseConcat(); releaseDepth(); releaseVars(); release() }
+		releaseZero := catalog.BindZeroDateMode(sess.zeroDateMode())
+		return func() {
+			releaseZero()
+			releaseColl()
+			releaseConcat()
+			releaseDepth()
+			releaseVars()
+			release()
+		}
 	}
 	return release
+}
+
+// zeroDateMode reports NO_ZERO_IN_DATE and NO_ZERO_DATE in the session's
+// sql_mode (the server's default has both).
+func (s *Session) zeroDateMode() (noZeroInDate, noZeroDate bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	mode, ok := s.systemVars["SQL_MODE"].(string)
+	if !ok {
+		return true, true
+	}
+	for _, m := range strings.Split(mode, ",") {
+		switch strings.TrimSpace(m) {
+		case "NO_ZERO_IN_DATE":
+			noZeroInDate = true
+		case "NO_ZERO_DATE":
+			noZeroDate = true
+		case "TRADITIONAL":
+			noZeroInDate, noZeroDate = true, true
+		}
+	}
+	return noZeroInDate, noZeroDate
 }
 
 // connectionCollation is the session's collation_connection when set
