@@ -212,6 +212,10 @@ var unknownPartition = regexp.MustCompile(`(?:^|: )Unknown partition '[^']*' in 
 var triggerNotFound = regexp.MustCompile(`(?:^|: )trigger \S+ not found$`)
 
 func mysqlErrorCode(err error) uint16 {
+	var missing *engine.MissingRoutineError
+	if errors.As(err, &missing) {
+		return 1305 // ER_SP_DOES_NOT_EXIST
+	}
 	msg := strings.ToLower(err.Error())
 	has := func(parts ...string) bool {
 		for _, p := range parts {
@@ -634,6 +638,17 @@ func mysqlErrorText(err error, database string) (uint16, string) {
 		}
 	case 1048:
 		msg = mysqlNotNullMessage(msg)
+	case 1305:
+		var missing *engine.MissingRoutineError
+		if errors.As(err, &missing) {
+			msg = missing.Error() // SHOW CREATE names no schema
+			break
+		}
+		db := database
+		if db == "" {
+			db = catalog.DefaultSchemaName
+		}
+		msg = mysqlStandardMessage(code, msg, db)
 	case 3819:
 		var chk *catalog.CheckError
 		if errors.As(err, &chk) && chk.Name != "" {

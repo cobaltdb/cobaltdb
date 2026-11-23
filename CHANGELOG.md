@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- SHOW CREATE PROCEDURE/FUNCTION of a routine that does not exist is
+  MySQL's 1305 "PROCEDURE p does not exist" without the schema (DROP and
+  CALL name it); the procedure form was 1105.
 - Recursive CTEs follow MySQL's member rules: several anchor and
   recursive members are allowed (a second recursive member failed with
   "recursive CTE anchor must be a SELECT statement"), LIMIT/OFFSET over

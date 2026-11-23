@@ -2214,7 +2214,7 @@ func (db *DB) executeShowCreateTableQuery(ctx context.Context, stmt *query.ShowC
 	case "FUNCTION":
 		sql, ok := db.catalog.ProcedureCreateSQL(catalog.RoutineKey(stmt.Table, true))
 		if !ok {
-			return nil, fmt.Errorf("FUNCTION %s does not exist", stmt.Table)
+			return nil, &MissingRoutineError{Kind: "FUNCTION", Name: stmt.Table}
 		}
 		return &Rows{
 			columns: []string{"Function", "sql_mode", "Create Function", "character_set_client",
@@ -2226,7 +2226,7 @@ func (db *DB) executeShowCreateTableQuery(ctx context.Context, stmt *query.ShowC
 	case "PROCEDURE":
 		sql, ok := db.catalog.ProcedureCreateSQL(stmt.Table)
 		if !ok {
-			return nil, fmt.Errorf("procedure %s not found", stmt.Table)
+			return nil, &MissingRoutineError{Kind: "PROCEDURE", Name: stmt.Table}
 		}
 		return &Rows{
 			columns: []string{"Procedure", "sql_mode", "Create Procedure", "character_set_client",
@@ -2554,3 +2554,14 @@ func (e *tableExistsError) Error() string {
 }
 
 func (e *tableExistsError) Unwrap() error { return catalog.ErrTableExists }
+
+// MissingRoutineError is SHOW CREATE PROCEDURE/FUNCTION of a routine that
+// does not exist: MySQL's 1305 without the schema ("PROCEDURE p does not
+// exist"), which DROP and CALL name ("PROCEDURE db.p does not exist").
+type MissingRoutineError struct {
+	Kind, Name string
+}
+
+func (e *MissingRoutineError) Error() string {
+	return e.Kind + " " + e.Name + " does not exist"
+}
