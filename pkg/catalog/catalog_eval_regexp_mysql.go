@@ -18,7 +18,7 @@ func init() {
 // regexpMatchAt finds the occurrence-th match of pattern in s at or after
 // character position pos. It returns the match's byte offsets in s, or
 // ok=false when there is none.
-func regexpMatchAt(s, pattern string, pos, occurrence int64, matchType string) (start, end int, ok bool, err error) {
+func regexpMatchAt(fn, s, pattern string, pos, occurrence int64, matchType string) (start, end int, ok bool, err error) {
 	flags := ""
 	for _, c := range matchType {
 		switch c {
@@ -32,7 +32,7 @@ func regexpMatchAt(s, pattern string, pos, occurrence int64, matchType string) (
 			flags += "s"
 		case 'u':
 		default:
-			return 0, 0, false, fmt.Errorf("incorrect arguments to regexp: match type %q", matchType)
+			return 0, 0, false, errRegexpArguments(fn, "")
 		}
 	}
 	if flags != "" {
@@ -40,10 +40,13 @@ func regexpMatchAt(s, pattern string, pos, occurrence int64, matchType string) (
 	}
 	re, err := getCachedRegexp(pattern)
 	if err != nil {
-		return 0, 0, false, fmt.Errorf("invalid regex pattern: %w", err)
+		return 0, 0, false, err
+	}
+	if pos < 1 && fn == "REGEXP_SUBSTR" {
+		return 0, 0, false, errRegexpParameters(fn)
 	}
 	if pos < 1 || pos > int64(utf8.RuneCountInString(s))+1 {
-		return 0, 0, false, fmt.Errorf("index out of bounds in regular expression search")
+		return 0, 0, false, errRegexpIndexOutOfBound
 	}
 	if occurrence < 1 {
 		occurrence = 1
@@ -101,7 +104,7 @@ func regexpSubstrHandler(args []interface{}) (interface{}, error) {
 	if err != nil || !ok {
 		return nil, err
 	}
-	start, end, found, err := regexpMatchAt(s, pattern, ints[0], ints[1], matchType)
+	start, end, found, err := regexpMatchAt("REGEXP_SUBSTR", s, pattern, ints[0], ints[1], matchType)
 	if err != nil || !found {
 		return nil, err
 	}
@@ -116,7 +119,10 @@ func regexpInstrHandler(args []interface{}) (interface{}, error) {
 	if err != nil || !ok {
 		return nil, err
 	}
-	start, end, found, err := regexpMatchAt(s, pattern, ints[0], ints[1], matchType)
+	if ints[2] != 0 && ints[2] != 1 {
+		return nil, errRegexpArguments("REGEXP_INSTR", "return_option must be 1 or 0.")
+	}
+	start, end, found, err := regexpMatchAt("REGEXP_INSTR", s, pattern, ints[0], ints[1], matchType)
 	if err != nil {
 		return nil, err
 	}

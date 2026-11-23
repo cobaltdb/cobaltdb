@@ -31,9 +31,12 @@ func getCachedRegexp(pattern string) (*regexp.Regexp, error) {
 	if re, ok := regexpCache.get(pattern); ok {
 		return re, nil
 	}
+	if err := icuPatternCheck(pattern); err != nil {
+		return nil, err
+	}
 	re, err := regexp.Compile(icuRegexp(pattern))
 	if err != nil {
-		return nil, err
+		return nil, mysqlRegexpError(pattern, err)
 	}
 	regexpCache.set(pattern, re)
 	return re, nil
@@ -1234,7 +1237,7 @@ func IsValidJSON(jsonData string) bool {
 func RegexMatch(str, pattern string) (bool, error) {
 	re, err := getCachedRegexp(pattern)
 	if err != nil {
-		return false, fmt.Errorf("invalid regex pattern: %w", err)
+		return false, err
 	}
 	return re.MatchString(str), nil
 }
@@ -1243,7 +1246,7 @@ func RegexMatch(str, pattern string) (bool, error) {
 func RegexReplace(str, pattern, replacement string) (string, error) {
 	re, err := getCachedRegexp(pattern)
 	if err != nil {
-		return "", fmt.Errorf("invalid regex pattern: %w", err)
+		return "", err
 	}
 	return re.ReplaceAllString(str, replacement), nil
 }
@@ -1259,7 +1262,7 @@ func regexpReplaceAt(str, pattern, replacement string, opt []interface{}) (inter
 		}
 		p, ok := toInt(opt[0])
 		if !ok || p < 1 {
-			return nil, fmt.Errorf("Index out of bounds in regular expression search") //nolint:staticcheck // MySQL's message (3686)
+			return nil, errRegexpParameters("REGEXP_REPLACE")
 		}
 		pos = p
 	}
@@ -1283,6 +1286,9 @@ func regexpReplaceAt(str, pattern, replacement string, opt []interface{}) (inter
 				flags += "m"
 			case 'n':
 				flags += "s"
+			case 'u':
+			default:
+				return nil, errRegexpArguments("REGEXP_REPLACE", "")
 			}
 		}
 		if flags != "" {
@@ -1291,11 +1297,11 @@ func regexpReplaceAt(str, pattern, replacement string, opt []interface{}) (inter
 	}
 	re, err := getCachedRegexp(pattern)
 	if err != nil {
-		return nil, fmt.Errorf("invalid regex pattern: %w", err)
+		return nil, err
 	}
 	runes := []rune(str)
 	if pos > len(runes)+1 {
-		return nil, fmt.Errorf("Index out of bounds in regular expression search") //nolint:staticcheck // MySQL's message (3686)
+		return nil, errRegexpIndexOutOfBound
 	}
 	head, rest := string(runes[:pos-1]), string(runes[pos-1:])
 	if occ == 0 {
@@ -1314,7 +1320,7 @@ func regexpReplaceAt(str, pattern, replacement string, opt []interface{}) (inter
 func RegexExtract(str, pattern string) ([]string, error) {
 	re, err := getCachedRegexp(pattern)
 	if err != nil {
-		return nil, fmt.Errorf("invalid regex pattern: %w", err)
+		return nil, err
 	}
 	return re.FindAllString(str, -1), nil
 }

@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A bad regular expression is reported with the ICU error MySQL sends
+  (3685-3697, 3887: "Mismatched parenthesis in regular expression.",
+  "Syntax error in regular expression on line 1, character N.", ...);
+  they were 1105 "invalid regex pattern: error parsing regexp: ...". An
+  empty pattern is refused (3685; `REGEXP_REPLACE('abc', '', '-')` gave
+  -a-b-c-), as is a `{` that starts no interval (`'a{x'`, 3692; it
+  matched literally). A position before the subject is 1583 for
+  REGEXP_SUBSTR and REGEXP_REPLACE, REGEXP_INSTR refuses a return_option
+  other than 0 or 1, and an unknown match_type is "Incorrect arguments to
+  regexp_like" (and the other functions' names), as in MySQL.
 - `UNIX_TIMESTAMP` keeps its argument's fraction rounded to six digits
   (`UNIX_TIMESTAMP('2024-01-01 00:00:00.123456789')` dropped the whole
   fraction), reads a date-time number with a fraction (it was NULL), is

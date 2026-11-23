@@ -399,7 +399,13 @@ func evaluateJSONFunction(funcName string, args []interface{}) (interface{}, err
 		str, _ := jsonArgString(args, 0)
 		pattern, _ := jsonArgString(args, 1)
 		replacement, _ := jsonArgString(args, 2)
-		if str == "" || pattern == "" {
+		if pattern == "" {
+			return nil, errRegexpIllegalArgument
+		}
+		if str == "" {
+			if _, err := getCachedRegexp(pattern); err != nil {
+				return nil, err
+			}
 			return str, nil
 		}
 		if len(args) > 3 {

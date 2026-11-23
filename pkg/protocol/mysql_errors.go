@@ -47,6 +47,7 @@ var mysqlSQLStates = map[uint16]string{
 	1054: "42S22", // ER_BAD_FIELD_ERROR
 	1067: "42000", // ER_INVALID_DEFAULT
 	1582: "42000", // ER_WRONG_PARAMCOUNT_TO_NATIVE_FCT
+	1583: "42000", // ER_WRONG_PARAMETERS_TO_NATIVE_FCT
 	1074: "42000", // ER_TOO_BIG_FIELDLENGTH
 	1063: "42000", // ER_WRONG_FIELD_SPEC
 	1068: "42000", // ER_MULTIPLE_PRI_KEY
@@ -220,9 +221,12 @@ func mysqlErrorCode(err error) uint16 {
 		}
 		return false
 	}
+	if code, ok := mysqlRegexpErrorCode(msg); ok {
+		return code
+	}
 	switch {
 	case msg == "incorrect arguments to execute", msg == "incorrect arguments to st_buffer", msg == "incorrect arguments to st_buffer_strategy",
-		strings.HasPrefix(msg, "incorrect arguments to regexp: "):
+		strings.HasPrefix(msg, "incorrect arguments to regexp_"):
 		return 1210 // ER_WRONG_ARGUMENTS
 	case has("duplicate key name"): // an index name, not a row
 		return 1061
@@ -953,3 +957,34 @@ func errorRow(msg string) string {
 
 // unknownTableBare is the engine's 1051 text without a schema.
 var unknownTableBare = regexp.MustCompile(`^Unknown table '([^'.]+)'(?:: table not found)?$`)
+
+// mysqlRegexpErrors are the ICU pattern errors MySQL reports, by message
+// (catalog_regexp_errors.go words Go's errors so).
+var mysqlRegexpErrors = []struct {
+	prefix string
+	code   uint16
+}{
+	{"illegal argument to a regular expression.", 3685},
+	{"index out of bounds in regular expression search.", 3686},
+	{"syntax error in regular expression on line ", 3688},
+	{"unrecognized escape sequence in regular expression.", 3689},
+	{"the regular expression contains a feature that is not implemented", 3690},
+	{"mismatched parenthesis in regular expression.", 3691},
+	{"incorrect description of a {min,max} interval.", 3692},
+	{"the maximum is less than the minumum in a {min,max} interval.", 3693}, //nolint:misspell // MySQL's spelling
+	{"invalid back-reference in regular expression.", 3694},
+	{"the look-behind assertion exceeds the limit in regular expression.", 3695},
+	{"the regular expression contains an unclosed bracket expression.", 3696},
+	{"the regular expression contains an [x-y] character range", 3697},
+	{"a capture group has an invalid name.", 3887},
+	{"incorrect parameters in the call to native function '", 1583},
+}
+
+func mysqlRegexpErrorCode(msg string) (uint16, bool) {
+	for _, e := range mysqlRegexpErrors {
+		if strings.HasPrefix(msg, e.prefix) {
+			return e.code, true
+		}
+	}
+	return 0, false
+}

@@ -1124,7 +1124,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     prefix when subject and pattern compare folded and match_type has no
     'c' (`caseInsensitiveRegexp`, `pkg/query/ast.go`); `getCachedRegexp`
     rewrites ICU's Unicode classes (POSIX classes, \w \d \s) into Go's
-    (`icuRegexp`, `catalog_regexp_icu.go`), since Go's are ASCII. ORDER BY
+    (`icuRegexp`, `catalog_regexp_icu.go`), since Go's are ASCII. Pattern
+    errors are ICU's (`catalog_regexp_errors.go`: `icuPatternCheck`
+    refuses what ICU refuses and Go accepts, `mysqlRegexpError` words Go's
+    syntax errors; the protocol maps them by message,
+    `mysqlRegexpErrorCode`); Go cannot run counts past 1000, back-references
+    or look-around (3690). ORDER BY
     of joins, grouped queries (`markGroupOrderByFolds`, through the grouped
     resolver, so ORDER BY 1 counts; grouped joins call it from
     `executeSelectWithJoinAndGroupBy`) and derived results

@@ -1268,7 +1268,7 @@ func evalRegexpLikeValue(args []interface{}) (interface{}, error) {
 	if len(args) > 2 {
 		// REGEXP_LIKE(expr, pat, match_type): c, i, m, n as in
 		// REGEXP_SUBSTR (the third argument was ignored).
-		_, _, ok, err := regexpMatchAt(ValueToStringKey(args[0]), ValueToStringKey(args[1]), 1, 1, ValueToStringKey(args[2]))
+		_, _, ok, err := regexpMatchAt("REGEXP_LIKE", ValueToStringKey(args[0]), ValueToStringKey(args[1]), 1, 1, ValueToStringKey(args[2]))
 		if err != nil {
 			return nil, err
 		}
