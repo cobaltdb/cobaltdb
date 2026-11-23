@@ -3119,10 +3119,12 @@ func columnCheckError(col ColumnDef, impliedFailed bool) error {
 	if col.CheckStr != "" && (DeclaredCheck(col) == "" || impliedFailed) {
 		upper := strings.ToUpper(col.SQLType)
 		switch {
+		// With the row of a multi-row INSERT (rowSuffix), as MySQL
+		// words them; the message's default row 1 was sent for every row.
 		case strings.HasPrefix(upper, "ENUM"):
-			return fmt.Errorf("Data truncated for column '%s'", col.Name) //nolint:staticcheck // MySQL's message
+			return fmt.Errorf("Data truncated for column '%s'%s", col.Name, rowSuffix()) //nolint:staticcheck // MySQL's message
 		case strings.Contains(upper, "UNSIGNED"):
-			return fmt.Errorf("Out of range value for column '%s'", col.Name) //nolint:staticcheck // MySQL's message
+			return fmt.Errorf("Out of range value for column '%s'%s", col.Name, rowSuffix()) //nolint:staticcheck // MySQL's message
 		}
 	}
 	return fmt.Errorf("CHECK constraint failed for column: %s", col.Name)

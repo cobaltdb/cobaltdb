@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A value an ENUM or UNSIGNED column refuses in a multi-row INSERT (or
+  INSERT ... SELECT) is reported with its row, as MySQL words it ("Data
+  truncated for column 'e' at row 3"); row 1 was named for every row.
 - MySQL protocol sessions refuse an UPDATE, DELETE or INSERT ... VALUES
   whose subquery reads the table the statement changes, as MySQL does
   (1093 "You can't specify target table 't' for update in FROM clause");

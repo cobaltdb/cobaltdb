@@ -1481,7 +1481,7 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `unsignedResultError`); BIGINT UNSIGNED columns
   hold such uint64 values (`unsignedBigintValue`), other integer columns
   int64. The checks ENUM and UNSIGNED imply fail
-  with 1265/1264 (`columnCheckError`), not as CHECK constraints. A DECIMAL
+  with 1265/1264 (`columnCheckError`, naming the row of a multi-row INSERT, `rowSuffix`), not as CHECK constraints. A DECIMAL
   value with more than 15 significant digits is a `query.Decimal`
   (canonical text, `pkg/query/decimal_value.go`): DECIMAL columns round
   writes exactly (`exactDecimalColumnValue`), rows store it as a JSON number
