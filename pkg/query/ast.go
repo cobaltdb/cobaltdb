@@ -1970,6 +1970,9 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	}
 	enumArgsAsNumbers(e.Name, e.Args, args, ev)
 	integerArguments(e.Name, e.Args, args, ev, true)
+	if err := absOverflow(e, args); err != nil {
+		return nil, err
+	}
 	if strings.EqualFold(e.Name, "FIND_IN_SET") && len(e.Args) == 2 && len(args) == 2 {
 		// FIND_IN_SET('c', set_col) is the member's position in the
 		// SET's definition when the value holds it (MySQL's bit

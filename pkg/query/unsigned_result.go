@@ -72,11 +72,8 @@ func integerValue(v interface{}) bool {
 // operandText writes an operand of the 1690 message as MySQL does: a
 // column by its quoted name, anything else by its value.
 func operandText(e Expression, v interface{}) string {
-	switch x := e.(type) {
-	case *Identifier:
-		return "`" + x.Name + "`"
-	case *QualifiedIdentifier:
-		return "`" + x.Table + "`.`" + x.Column + "`"
+	if text, ok := mysqlErrorExprText(e); ok {
+		return text // cast(0 as unsigned), not its value 0
 	}
 	return fmt.Sprint(v)
 }

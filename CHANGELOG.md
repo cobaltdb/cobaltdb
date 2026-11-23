@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- ABS of BIGINT's smallest value is error 1690 as in MySQL (it was the
+  double 9.223372036854776e18), and BIGINT UNSIGNED overflow messages name
+  the expression as MySQL prints it (`'(cast(0 as unsigned) - 1)'`; they
+  wrote the operands' values, `'(0 - 1)'`).
 - SHOW CREATE PROCEDURE/FUNCTION of a routine that does not exist is
   MySQL's 1305 "PROCEDURE p does not exist" without the schema (DROP and
   CALL name it); the procedure form was 1105.
