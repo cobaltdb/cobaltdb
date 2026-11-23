@@ -55,6 +55,12 @@ var mysqlSQLStates = map[uint16]string{
 	3013: "HY000", // ER_INVALID_FIELD_SIZE
 	1441: "22008", // ER_DATETIME_FUNCTION_OVERFLOW
 	1568: "25001", // ER_CANT_CHANGE_TX_CHARACTERISTICS
+	3814: "HY000", // ER_CHECK_CONSTRAINT_FUNCTION_IS_NOT_ALLOWED
+	3815: "HY000", // ER_CHECK_CONSTRAINT_VARIABLES / disallowed function
+	3816: "HY000", // ER_CHECK_CONSTRAINT_VARIABLES
+	3763: "HY000", // ER_GENERATED_COLUMN_FUNCTION_IS_NOT_ALLOWED
+	3102: "HY000", // ER_GENERATED_COLUMN_NAMED_FUNCTION_IS_NOT_ALLOWED
+	3772: "HY000", // ER_DEFAULT_VAL_GENERATED_VARIABLES
 	1425: "42000", // ER_TOO_BIG_SCALE
 	1426: "42000", // ER_TOO_BIG_PRECISION
 	1427: "42000", // ER_M_BIGGER_THAN_D
@@ -387,6 +393,18 @@ func mysqlErrorCode(err error) uint16 {
 		return 1066
 	case has("this version of mysql doesn't yet support '"): // the parser's, before 1064
 		return 1235
+	case strings.HasPrefix(msg, "an expression of a check constraint '") && has("' contains disallowed function: "):
+		return 3814
+	case strings.HasPrefix(msg, "an expression of a check constraint '") && has("' contains disallowed function."):
+		return 3815
+	case strings.HasPrefix(msg, "an expression of a check constraint '") && has("cannot refer to a user or system variable"):
+		return 3816
+	case strings.HasPrefix(msg, "expression of generated column '") && has("contains a disallowed function: "):
+		return 3763
+	case strings.HasPrefix(msg, "expression of generated column '") && has("contains a disallowed function."):
+		return 3102
+	case strings.HasPrefix(msg, "default value expression of column '") && has("cannot refer user or system variables"):
+		return 3772
 	case has("multiple primary key defined"): // the parser's, before 1064
 		return 1068
 	case strings.HasPrefix(msg, "incorrect column specifier for column '"):

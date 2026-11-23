@@ -216,6 +216,11 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 			tableDef.Columns[i].Type = hiddenColumnType
 		}
 		tableDef.Columns[i].GeneratedKind = generatedKind(col)
+		if col.Generated != nil {
+			if err := c.generatedColumnAllowed(col.Name, col.Generated); err != nil {
+				return err // AS (RAND()): MySQL's 3763 and friends
+			}
+		}
 		if tableDef.Columns[i].Generated, tableDef.Columns[i].generatedExpr, err = generatedColumnSQL(col); err != nil {
 			return err
 		}
@@ -288,6 +293,9 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 		}
 	}
 	nameChecksInDefinitionOrder(tableDef, stmt)
+	if err := c.checkTableExpressionsAllowed(tableDef); err != nil {
+		return err // CHECK (d < NOW()): MySQL's 3814 and friends
+	}
 
 	c.tables[stmt.Table] = tableDef
 	c.tableTrees[stmt.Table] = tree // Store the tree for data operations
@@ -605,6 +613,9 @@ func (c *Catalog) AlterTableAddCheckConstraint(stmt *query.AlterTableStmt) error
 		if stmt.ConstraintName != "" && strings.EqualFold(existing.Name, stmt.ConstraintName) {
 			return fmt.Errorf("Duplicate check constraint name '%s'.", stmt.ConstraintName) //nolint:staticcheck // MySQL's message (3822)
 		}
+	}
+	if err := c.checkConstraintAllowed(checkName, stmt.ConstraintCheck); err != nil {
+		return err
 	}
 
 	oldChecks := cloneCheckDefs(table.Checks)
@@ -1449,6 +1460,9 @@ func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) (err error) {
 	if stmt.Column.Generated != nil {
 		// A generated column added to a table is computed for every
 		// existing row (below), as MySQL does; it used to be refused.
+		if err := c.generatedColumnAllowed(stmt.Column.Name, stmt.Column.Generated); err != nil {
+			return err
+		}
 		gen, genExpr, gerr := generatedColumnSQL(&stmt.Column)
 		if gerr != nil {
 			return gerr

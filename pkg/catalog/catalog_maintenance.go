@@ -416,12 +416,12 @@ func (c *Catalog) Load() error {
 			if tableDef.Checks[i].CheckStr != "" && tableDef.Checks[i].Check == nil {
 				parsed, err := parseStoredExpression(tableDef.Checks[i].CheckStr, tableDef.Columns)
 				if err != nil {
-					return fmt.Errorf(
-						"load catalog: failed to parse check constraint for table %s constraint %s: %w",
-						tableName,
-						tableDef.Checks[i].Name,
-						err,
-					)
+					// Earlier versions stored a CHECK with a subquery (MySQL's
+					// 3815, refused now) as text that does not parse; the
+					// table opens with the check kept but not enforced rather
+					// than the database failing to open.
+					unreadableCheck(tableName, &tableDef.Checks[i], err)
+					continue
 				}
 				tableDef.Checks[i].Check = parsed
 			}
@@ -1082,12 +1082,8 @@ func (c *Catalog) LoadSchema(dir string) error {
 			if tableDef.Checks[i].CheckStr != "" && tableDef.Checks[i].Check == nil {
 				parsed, parseErr := parseStoredExpression(tableDef.Checks[i].CheckStr, tableDef.Columns)
 				if parseErr != nil {
-					return fmt.Errorf(
-						"load schema: failed to parse check constraint for table %s constraint %s: %w",
-						name,
-						tableDef.Checks[i].Name,
-						parseErr,
-					)
+					unreadableCheck(name, &tableDef.Checks[i], parseErr) // see the catalog load
+					continue
 				}
 				tableDef.Checks[i].Check = parsed
 			}
@@ -1704,4 +1700,12 @@ func parseStoredExpression(text string, cols []ColumnDef) (query.Expression, err
 		return parsed, nil
 	}
 	return nil, err
+}
+
+// unreadableCheck keeps a stored CHECK whose text does not parse as NOT
+// ENFORCED (its expression is unknown) and says so in the log.
+func unreadableCheck(table string, chk *CheckDef, err error) {
+	chk.Check = nil
+	chk.NotEnforced = true
+	logger.Warnf("load catalog: check constraint %s of table %s cannot be read (%v); it is kept NOT ENFORCED", chk.Name, table, err)
 }

@@ -2478,7 +2478,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   NOT ENFORCED` is kept unchecked (`CheckDef.NotEnforced`; a column's goes
   to the table checks, `ColumnDef.UnenforcedCheck`); `ALTER CHECK x [NOT]
   ENFORCED` is `Catalog.AlterCheckEnforcement`, which validates rows when
-  enforcing. A failed column check whose type-implied part fails reports
+  enforcing. CHECK and generated column expressions are refused when MySQL
+  refuses them (`catalog_expr_restrictions.go`: non-deterministic
+  builtins, stored functions, subqueries, aggregates, windows), and a
+  stored CHECK text that does not parse loads NOT ENFORCED
+  (`unreadableCheck`) instead of failing the open. A failed column check whose type-implied part fails reports
   the type's 1264/1265 (`impliedCheckFails`).
   Foreign key violations are
   `catalog.ForeignKeyError` (constraint, columns, tables), worded as

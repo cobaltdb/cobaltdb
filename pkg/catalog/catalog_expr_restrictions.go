@@ -1,0 +1,177 @@
+package catalog
+
+import (
+	"errors"
+	"fmt"
+	"reflect"
+	"strings"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
+)
+
+// MySQL refuses CHECK constraints and generated columns whose expression
+// is not a deterministic function of the row: non-deterministic or
+// session-dependent builtins (NOW, RAND, UUID, USER, ...), stored
+// functions, subqueries, user and system variables, aggregates and window
+// functions. They were accepted, so a CHECK (d < NOW()) judged each row
+// at write time and a generated column froze a value MySQL would never
+// have stored.
+
+// disallowedStoredFunctions maps builtins MySQL refuses in a CHECK or a
+// generated column to the name its errors use.
+var disallowedStoredFunctions = map[string]string{
+	"NOW": "now", "CURRENT_TIMESTAMP": "now", "LOCALTIME": "now", "LOCALTIMESTAMP": "now",
+	"SYSDATE": "sysdate", "UNIX_TIMESTAMP": "unix_timestamp", "UTC_TIMESTAMP": "utc_timestamp",
+	"UTC_DATE": "utc_date", "UTC_TIME": "utc_time", "CURDATE": "curdate", "CURRENT_DATE": "curdate",
+	"CURTIME": "curtime", "CURRENT_TIME": "curtime", "RAND": "rand", "UUID": "uuid",
+	"UUID_SHORT": "uuid_short", "CONNECTION_ID": "connection_id", "USER": "user",
+	"SESSION_USER": "user", "SYSTEM_USER": "user", "CURRENT_USER": "current_user",
+	"DATABASE": "database", "SCHEMA": "database", "LAST_INSERT_ID": "last_insert_id",
+	"FOUND_ROWS": "found_rows", "ROW_COUNT": "row_count", "SLEEP": "sleep", "GET_LOCK": "get_lock",
+	"RELEASE_LOCK": "release_lock", "RELEASE_ALL_LOCKS": "release_all_locks",
+	"IS_FREE_LOCK": "is_free_lock", "IS_USED_LOCK": "is_used_lock", "BENCHMARK": "benchmark",
+	"VERSION": "version()", "LOAD_FILE": "load_file",
+}
+
+var errInvalidGroupFunction = errors.New("Invalid use of group function") //nolint:staticcheck // MySQL's message (1111)
+
+// storedExprViolation names what MySQL refuses in expr: kind is
+// "function" (name the function as MySQL's message writes it),
+// "subquery", "variable", "aggregate" or "window" (name the function);
+// kind is "" when expr is allowed.
+func (c *Catalog) storedExprViolation(expr query.Expression) (kind, name string) {
+	var walk func(v reflect.Value)
+	walk = func(v reflect.Value) {
+		if kind != "" {
+			return
+		}
+		switch v.Kind() {
+		case reflect.Interface, reflect.Pointer:
+			if v.IsNil() {
+				return
+			}
+			switch x := v.Interface().(type) {
+			case *query.SubqueryExpr, *query.ExistsExpr, *query.SelectStmt:
+				kind = "subquery"
+				return
+			case *query.InExpr:
+				if x.Subquery != nil {
+					kind = "subquery"
+					return
+				}
+			case *query.Identifier:
+				if strings.HasPrefix(x.Name, "@") {
+					kind = "variable"
+				}
+				return
+			case *query.UserVariable, *query.UserVarAssign:
+				kind = "variable"
+				return
+			case *query.WindowExpr:
+				kind, name = "window", strings.ToLower(x.Function)
+				return
+			case *query.FunctionCall:
+				fn := strings.ToUpper(x.Name)
+				if n, bad := disallowedStoredFunctions[fn]; bad {
+					kind, name = "function", n
+					return
+				}
+				if isAggregateCall(x) {
+					kind = "aggregate"
+					return
+				}
+				if proc, stored := c.procedures[RoutineKey(x.Name, true)]; stored {
+					kind, name = "function", "`"+proc.Name+"`"
+					return
+				}
+			case query.UserVariables:
+				return
+			}
+			walk(v.Elem())
+		case reflect.Struct:
+			for i := 0; i < v.NumField(); i++ {
+				if v.Type().Field(i).IsExported() {
+					walk(v.Field(i))
+				}
+			}
+		case reflect.Slice:
+			for i := 0; i < v.Len(); i++ {
+				walk(v.Index(i))
+			}
+		}
+	}
+	walk(reflect.ValueOf(expr))
+	return kind, name
+}
+
+// checkConstraintAllowed is MySQL's error for a CHECK constraint named
+// name whose expression it refuses (3814, 3815, 3816, 1111, 3593).
+func (c *Catalog) checkConstraintAllowed(name string, expr query.Expression) error {
+	switch kind, fn := c.storedExprViolation(expr); kind {
+	case "function":
+		return fmt.Errorf("An expression of a check constraint '%s' contains disallowed function: %s.", name, fn) //nolint:staticcheck // MySQL's message (3814)
+	case "subquery":
+		return fmt.Errorf("An expression of a check constraint '%s' contains disallowed function.", name) //nolint:staticcheck // MySQL's message (3815)
+	case "variable":
+		return fmt.Errorf("An expression of a check constraint '%s' cannot refer to a user or system variable.", name) //nolint:staticcheck // MySQL's message (3816)
+	case "aggregate":
+		return errInvalidGroupFunction
+	case "window":
+		return fmt.Errorf("You cannot use the window function '%s' in this context.'", fn) //nolint:staticcheck // MySQL's message (3593), its quote included
+	}
+	return nil
+}
+
+// generatedColumnAllowed is MySQL's error for a generated column whose
+// expression it refuses (3763, 3102, 3772, 1111, 3593).
+func (c *Catalog) generatedColumnAllowed(column string, expr query.Expression) error {
+	switch kind, fn := c.storedExprViolation(expr); kind {
+	case "function":
+		return fmt.Errorf("Expression of generated column '%s' contains a disallowed function: %s.", column, fn) //nolint:staticcheck // MySQL's message (3763)
+	case "subquery":
+		return fmt.Errorf("Expression of generated column '%s' contains a disallowed function.", column) //nolint:staticcheck // MySQL's message (3102)
+	case "variable":
+		return fmt.Errorf("Default value expression of column '%s' cannot refer user or system variables.", column) //nolint:staticcheck // MySQL's message (3772)
+	case "aggregate":
+		return errInvalidGroupFunction
+	case "window":
+		return fmt.Errorf("You cannot use the window function '%s' in this context.'", fn) //nolint:staticcheck // MySQL's message (3593), its quote included
+	}
+	return nil
+}
+
+// checkTableExpressionsAllowed checks every CHECK constraint of t, named
+// as information_schema names them, by its parsed expression (the stored
+// text of a subquery does not parse back).
+func (c *Catalog) checkTableExpressionsAllowed(t *TableDef) error {
+	names := tableChecks(t)
+	k := 0
+	next := func(expr query.Expression, text string) error {
+		if k >= len(names) {
+			return nil
+		}
+		name := names[k].name
+		k++
+		if expr == nil {
+			parsed, err := query.ParseExpression(text)
+			if err != nil {
+				return nil
+			}
+			expr = parsed
+		}
+		return c.checkConstraintAllowed(name, expr)
+	}
+	for _, col := range t.Columns {
+		if declaredCheck(col) != "" {
+			if err := next(col.Check, col.CheckStr); err != nil {
+				return err
+			}
+		}
+	}
+	for _, chk := range t.Checks {
+		if err := next(chk.Check, chk.CheckStr); err != nil {
+			return err
+		}
+	}
+	return nil
+}

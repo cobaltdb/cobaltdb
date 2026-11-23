@@ -108,6 +108,9 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 			return fmt.Errorf("'Changing the STORED status' is not supported for generated columns.") //nolint:staticcheck // MySQL's message (3106)
 		}
 		if stmt.Column.Generated != nil {
+			if err := c.generatedColumnAllowed(stmt.Column.Name, stmt.Column.Generated); err != nil {
+				return err
+			}
 			gen, genExpr, gerr := generatedColumnSQL(&stmt.Column)
 			if gerr != nil {
 				return gerr

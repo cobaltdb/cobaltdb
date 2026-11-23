@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- CHECK constraints and generated columns refuse what MySQL refuses:
+  non-deterministic or session-dependent builtins (NOW, CURDATE, RAND,
+  UUID, USER, VERSION, ...: 3814 / 3763), stored functions, subqueries
+  (3815 / 3102), aggregates (1111) and window functions (3593). They were
+  accepted; a CHECK with a subquery was stored as text that does not parse,
+  so the database could no longer be opened. Such a stored check from an
+  earlier version now loads as NOT ENFORCED with a warning in the log
+  instead of failing the open, and cannot be enforced again.
 - Window functions take MySQL's null treatment syntax: NTH_VALUE(...)
   FROM FIRST and RESPECT NULLS (on LAG, LEAD, FIRST_VALUE, LAST_VALUE and
   NTH_VALUE) parse as the defaults they are, while FROM LAST, IGNORE

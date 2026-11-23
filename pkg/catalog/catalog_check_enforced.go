@@ -119,6 +119,10 @@ func (c *Catalog) AlterCheckEnforcement(tableName, name string, enforced bool) e
 		}
 		return err
 	}
+	if enforced && table.Checks[i].Check == nil {
+		restore()
+		return fmt.Errorf("check constraint '%s' cannot be enforced: its stored expression could not be read", name)
+	}
 	table.Checks[i].NotEnforced = !enforced
 	if enforced {
 		if err := c.validateCheckConstraintsLocked(table); err != nil {
