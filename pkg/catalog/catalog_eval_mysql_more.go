@@ -692,11 +692,14 @@ var mysqlMoreHandlers = map[string]functionHandler{
 		if ka != kb && (ka != 0 || kb != 0) {
 			return nil, nil
 		}
+		// The result has the wider argument's fractional digits:
+		// TIMEDIFF('10:00:00.50', '01:00:00') is '09:00:00.50'.
+		frac := max(fractionDigits(a), fractionDigits(b))
 		switch ka {
 		case 2:
 			ta, _ := parseFlexibleTime(a)
 			tb, _ := parseFlexibleTime(b)
-			return formatTimeValue(ta.Sub(tb)), nil
+			return padTimeFraction(formatTimeValue(ta.Sub(tb)), frac), nil
 		case 1:
 			return "00:00:00", nil
 		}
@@ -705,7 +708,7 @@ var mysqlMoreHandlers = map[string]functionHandler{
 		if !ok1 || !ok2 {
 			return nil, nil
 		}
-		return formatTimeValue(da - db), nil
+		return padTimeFraction(formatTimeValue(da-db), frac), nil
 	},
 	"TIMESTAMP": timestampFunc,
 	"ADDTIME":   addTimeHandler(1),

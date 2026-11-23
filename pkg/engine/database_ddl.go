@@ -311,6 +311,9 @@ func (db *DB) executeCreateTableAsSelect(ctx context.Context, stmt *query.Create
 			if c, ok := declared[strings.ToLower(name)]; ok {
 				create.Columns = append(create.Columns, c)
 			} else {
+				if i < len(origins) && origins[i].OrgTable == "" {
+					declTypes = ctasWideStringType(declTypes, i)
+				}
 				def := ctasNullability(ctasColumnDef(name, declTypes, data, i), stmt.AsSelect, origins, i)
 				db.ctasColumnDefault(def, origins, i, selected)
 				db.ctasSourceCollation(def, stmt, collations, i)
@@ -372,6 +375,43 @@ func ctasNumericType(def *query.ColumnDef) bool {
 }
 
 // ctasTextType reports a character column definition.
+// ctasWideStringType turns an expression's VARCHAR(n) or VARBINARY(n)
+// result longer than 512 characters into TEXT or BLOB, as MySQL creates
+// CTAS columns (CONCAT of two VARCHAR(300) is a text column); a column
+// copied from a table keeps its type.
+func ctasWideStringType(declTypes []string, i int) []string {
+	if i >= len(declTypes) {
+		return declTypes
+	}
+	upper := strings.ToUpper(declTypes[i])
+	base, wide := hintBase(upper), ""
+	switch base {
+	case "VARCHAR":
+		wide = "TEXT"
+	case "VARBINARY":
+		wide = "BLOB"
+	default:
+		return declTypes
+	}
+	if n, ok := typeLength(upper); !ok || n <= 512 {
+		return declTypes
+	}
+	out := append([]string(nil), declTypes...)
+	out[i] = wide
+	return out
+}
+
+// ctasStringDefaultType reports a string column MySQL gives an empty
+// string DEFAULT when CTAS makes it NOT NULL: CHAR/VARCHAR/BINARY/
+// VARBINARY/ENUM/SET, not TEXT or BLOB (they take no literal default).
+func ctasStringDefaultType(def *query.ColumnDef) bool {
+	switch hintBase(strings.ToUpper(def.SQLType)) {
+	case "VARCHAR", "CHAR", "BINARY", "VARBINARY", "ENUM", "SET":
+		return true
+	}
+	return false
+}
+
 func ctasTextType(def *query.ColumnDef) bool {
 	t := strings.ToUpper(def.SQLType)
 	for _, p := range []string{"VARCHAR", "CHAR", "TEXT", "TINYTEXT", "MEDIUMTEXT", "LONGTEXT", "ENUM", "SET"} {
@@ -393,7 +433,7 @@ func ctasNullability(def *query.ColumnDef, sel query.Statement, origins []Column
 			// is `bigint NOT NULL DEFAULT '0'`, 'abc' `varchar(3) NOT
 			// NULL DEFAULT ''`), as MySQL creates it.
 			switch {
-			case ctasTextType(def):
+			case ctasStringDefaultType(def):
 				def.Default = &query.StringLiteral{Value: ""}
 			case ctasNumericType(def):
 				def.Default = &query.NumberLiteral{Value: 0, Raw: "0"}

@@ -1937,6 +1937,8 @@ func mysqlColumnTypeForSQL(sqlType string) (byte, uint16, uint32, byte, uint16) 
 		return MySQLTypeTiny, mysqlCharsetBinary, intDisplayLength(4, unsigned), 0, unsigned
 	case "SMALLINT":
 		return MySQLTypeShort, mysqlCharsetBinary, intDisplayLength(6, unsigned), 0, unsigned
+	case "MEDIUMINT", "INT3":
+		return MySQLTypeInt24, mysqlCharsetBinary, intDisplayLength(9, unsigned), 0, unsigned
 	case "INT", "INT4", "INTEGER", "SERIAL":
 		return MySQLTypeLong, mysqlCharsetBinary, intDisplayLength(11, unsigned), 0, unsigned
 	case "BIGINT", "INT8", "BIGSERIAL":

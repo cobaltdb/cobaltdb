@@ -118,3 +118,15 @@ func TestMySQLIncorrectTemporalMessage(t *testing.T) {
 		}
 	}
 }
+
+// MySQL's 1701 names the referencing table with its schema.
+func TestMySQLTruncateForeignKeyMessage(t *testing.T) {
+	in := "Cannot truncate a table referenced in a foreign key constraint (`c`, CONSTRAINT `c_ibfk_1`)"
+	want := "Cannot truncate a table referenced in a foreign key constraint (`dfx`.`c`, CONSTRAINT `c_ibfk_1`)"
+	if got := mysqlStandardMessage(1701, in, "dfx"); got != want {
+		t.Errorf("1701 message = %q", got)
+	}
+	if got := mysqlStandardMessage(1701, want, "dfx"); got != want {
+		t.Errorf("qualified 1701 message = %q", got)
+	}
+}

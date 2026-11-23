@@ -244,6 +244,9 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 			} else if ret := db.catalog.StoredFunctionReturnType(e.Name); ret != "" {
 				// A stored function's results have its RETURNS type.
 				out = append(out, ret)
+			} else if typ, ok := branchColumnType(expr, lookup); ok {
+				// IF(c, d, NULL) is a DATE even when every value is NULL.
+				out = append(out, typ)
 			} else if typ, ok := mixedDateDatetimeType(expr, lookup); ok {
 				// COALESCE(d, dt) of a DATE and a DATETIME is a DATETIME:
 				// its DATE values read with a midnight time (widenSetOpDates).
@@ -281,11 +284,17 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 				if n <= 0 {
 					if l, ok := operandLength(e.Expr, lookup, 0); ok {
 						n = l
+						if !binaryOperand(e.Expr, lookup) {
+							n *= 4 // utf8mb4 characters as bytes, as MySQL counts them
+						}
 					}
 				}
-				if n > 0 && n <= 65535 {
+				switch {
+				case n > 0 && n <= 65535:
 					out = append(out, fmt.Sprintf("VARBINARY(%d)", n))
-				} else {
+				case n > 65535:
+					out = append(out, "LONGBLOB")
+				default:
 					out = append(out, "BLOB")
 				}
 			case "SIGNED", "UNSIGNED":
@@ -348,7 +357,9 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 				out = append(out, "")
 			}
 		default:
-			if typ, ok := mixedDateDatetimeType(expr, lookup); ok {
+			if typ, ok := branchColumnType(expr, lookup); ok {
+				out = append(out, typ) // CASE WHEN ... THEN d END: d's type
+			} else if typ, ok := mixedDateDatetimeType(expr, lookup); ok {
 				out = append(out, typ) // CASE of a DATE and a DATETIME
 			} else if d, ok := fixedFloatArithmeticDecimals(expr, lookup, 0); ok {
 				out = append(out, fmt.Sprintf("DOUBLE(53,%d)", d))
@@ -369,6 +380,52 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 		return nil
 	}
 	return out
+}
+
+// branchColumnType is the type of IF/IFNULL/COALESCE/NULLIF/CASE whose
+// value branches are all columns of one temporal, ENUM or SET type: the
+// temporal type itself (so a column of NULLs keeps it, as in MySQL) and
+// VARCHAR of the display length for ENUM/SET (MySQL returns their text).
+func branchColumnType(e query.Expression, lookup func(qualifier, column string) string) (string, bool) {
+	branches, ok := valueBranches(e)
+	if c, isCase := e.(*query.CaseExpr); isCase && c.Else == nil {
+		branches, ok = nil, true // a missing ELSE is NULL: the results' type
+		for _, w := range c.Whens {
+			if _, isNull := w.Result.(*query.NullLiteral); !isNull {
+				branches = append(branches, w.Result)
+			}
+		}
+	}
+	if !ok || len(branches) == 0 {
+		return "", false
+	}
+	typ := ""
+	for _, b := range branches {
+		var t string
+		switch x := b.(type) {
+		case *query.Identifier:
+			t = lookup("", x.Name)
+		case *query.QualifiedIdentifier:
+			t = lookup(x.Table, x.Column)
+		default:
+			return "", false
+		}
+		if t == "" || (typ != "" && !strings.EqualFold(t, typ)) {
+			return "", false
+		}
+		typ = t
+	}
+	upper := strings.ToUpper(strings.TrimSpace(typ))
+	switch hintBase(upper) {
+	case "DATE", "DATETIME", "TIMESTAMP", "TIME":
+		return upper, true
+	case "ENUM", "SET":
+		hint := declaredHint(typ)
+		if open := strings.IndexByte(hint, '('); open > 0 {
+			return "VARCHAR" + hint[open:], true
+		}
+	}
+	return "", false
 }
 
 // declaredHint returns the type hint for a declared type that values are
@@ -524,6 +581,8 @@ func declaredHint(sqlType string) string {
 			return "TINYINT" + unsigned
 		case "SMALLINT":
 			return "SMALLINT" + unsigned
+		case "MEDIUMINT":
+			return "MEDIUMINT" + unsigned // MySQL's INT24 type
 		}
 		return "INT" + unsigned
 	}
@@ -532,10 +591,11 @@ func declaredHint(sqlType string) string {
 
 // intHintRange is the range of the integer hints declaredHint returns.
 var intHintRange = map[string][2]int64{
-	"TINYINT":  {math.MinInt8, math.MaxInt8},
-	"SMALLINT": {math.MinInt16, math.MaxInt16},
-	"INT":      {math.MinInt32, math.MaxInt32},
-	"YEAR":     {0, 2155},
+	"TINYINT":   {math.MinInt8, math.MaxInt8},
+	"SMALLINT":  {math.MinInt16, math.MaxInt16},
+	"MEDIUMINT": {-1 << 23, 1<<23 - 1},
+	"INT":       {math.MinInt32, math.MaxInt32},
+	"YEAR":      {0, 2155},
 }
 
 // hintBase strips a type's parameters: DATETIME(6) -> DATETIME.

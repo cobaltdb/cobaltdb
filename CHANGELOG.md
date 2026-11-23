@@ -8,6 +8,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- CREATE TABLE ... AS SELECT types string expressions as MySQL 8.4
+  does: over 512 characters they are TEXT, and past 65,535 bytes LONGTEXT
+  (CONCAT(text_col, 'x'), UPPER(text_col), IFNULL(text_col, ...)); such
+  columns were text, which refused values over 64 KiB. Binary operands
+  give BLOB/LONGBLOB, CAST(x AS BINARY) counts four bytes per character,
+  and LEFT(varbinary_col, n) is VARBINARY(n) (it was BLOB). NOT NULL
+  BINARY/VARBINARY expression columns get DEFAULT '' and TEXT ones none.
+- Result metadata: MEDIUMINT columns are sent as MySQL's INT24 type (they
+  were INT), hex and bit literals are VARBINARY and named as written
+  (`X'41'`, not `A`), a window function over a named window is named
+  `ROW_NUMBER() OVER w` (it was `ROW_NUMBER`), and IF/IFNULL/COALESCE/
+  NULLIF/CASE over temporal columns keep their type when every value is
+  NULL (over ENUM/SET columns they are VARCHAR of the display length; they
+  went out as DOUBLE).
+- TIMEDIFF keeps the wider argument's fractional digits:
+  TIMEDIFF(time2_col, '01:00:00') is '-13:30:00.50', not '-13:30:00.5'.
+- Error 1701 (TRUNCATE of a referenced table) names the referencing table
+  with its database, as MySQL does.
 - Result types follow MySQL for more expressions: ROW_NUMBER, RANK,
   DENSE_RANK and NTILE are BIGINT UNSIGNED and never NULL (COUNT(*) OVER
   too), LAG/LEAD/FIRST_VALUE/LAST_VALUE/NTH_VALUE and CASE keep their

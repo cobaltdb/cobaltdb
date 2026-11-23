@@ -26,14 +26,20 @@ func stringFunctionType(fc *query.FunctionCall, lookup func(qualifier, column st
 				// MySQL: CONCAT(varbinary_col) is VARBINARY, so drivers
 				// read bytes rather than decoding text.
 				if !ok || n > 65535 {
-					return "BLOB", true
+					return "LONGBLOB", true // CONCAT(blob_col, 'x'): MySQL's CTAS longblob
 				}
 				return "VARBINARY(" + strconv.Itoa(n) + ")", true
 			}
 		}
 	}
-	if !ok || n > maxVarcharChars {
+	if !ok {
 		return "", false
+	}
+	if n > maxVarcharChars {
+		// Past 65,535 bytes MySQL's result is a LONGTEXT (CREATE TABLE
+		// ... AS SELECT CONCAT(text_col, 'x') makes a longtext column; a
+		// text column cut such values at 64 KiB).
+		return "LONGTEXT", true
 	}
 	return "VARCHAR(" + strconv.Itoa(n) + ")", true
 }
@@ -43,6 +49,7 @@ var binaryStringFunctions = map[string]bool{
 	"CONCAT": true, "CONCAT_WS": true, "LEFT": true, "RIGHT": true, "SUBSTRING": true,
 	"SUBSTR": true, "MID": true, "LPAD": true, "RPAD": true, "REPLACE": true, "REVERSE": true,
 	"TRIM": true, "LTRIM": true, "RTRIM": true, "REPEAT": true, "INSERT": true,
+	"IFNULL": true, "COALESCE": true,
 }
 
 // binaryOperand reports a binary string operand: a BLOB/BINARY/VARBINARY
@@ -127,9 +134,22 @@ func stringOperandLength(e query.Expression, lookup func(qualifier, column strin
 	case *query.StringLiteral, *query.NullLiteral, *query.FunctionCall:
 		return operandLength(e, lookup, depth)
 	case *query.Identifier:
-		return declaredStringLength(lookup("", x.Name))
+		return declaredStringOrBinaryLength(lookup("", x.Name))
 	case *query.QualifiedIdentifier:
-		return declaredStringLength(lookup(x.Table, x.Column))
+		return declaredStringOrBinaryLength(lookup(x.Table, x.Column))
+	}
+	return 0, false
+}
+
+// declaredStringOrBinaryLength is declaredStringLength, or the byte
+// length of a BINARY/VARBINARY/BLOB column (LEFT(varbinary_col, 10)).
+func declaredStringOrBinaryLength(sqlType string) (int, bool) {
+	if n, ok := declaredStringLength(sqlType); ok {
+		return n, true
+	}
+	switch hintBase(strings.ToUpper(strings.TrimSpace(sqlType))) {
+	case "BINARY", "VARBINARY", "TINYBLOB", "BLOB", "MEDIUMBLOB", "LONGBLOB":
+		return declaredTextLength(sqlType)
 	}
 	return 0, false
 }
@@ -243,10 +263,20 @@ func stringFunctionLength(fc *query.FunctionCall, lookup func(qualifier, column 
 	return 0, false
 }
 
-// declaredStringLength is the length of a CHAR(n)/VARCHAR(n) column.
+// declaredStringLength is the length of a CHAR(n)/VARCHAR(n) column, or
+// of a TEXT type counted as MySQL does in string results: its byte limit
+// in characters (TINYTEXT 255, TEXT 65535, ...).
 func declaredStringLength(sqlType string) (int, bool) {
 	upper := strings.ToUpper(strings.TrimSpace(sqlType))
 	switch hintBase(upper) {
+	case "TINYTEXT":
+		return 255, true
+	case "TEXT":
+		return 65535, true
+	case "MEDIUMTEXT":
+		return 16777215, true
+	case "LONGTEXT":
+		return 4294967295, true
 	case "VARCHAR", "CHAR", "NVARCHAR", "NCHAR", "CHARACTER":
 		if n, ok := typeLength(upper); ok {
 			return n, true
@@ -280,6 +310,14 @@ func declaredTextLength(sqlType string) (int, bool) {
 		return n, true
 	}
 	switch hintBase(upper) {
+	case "TINYBLOB":
+		return 255, true
+	case "BLOB":
+		return 65535, true
+	case "MEDIUMBLOB":
+		return 16777215, true
+	case "LONGBLOB":
+		return 4294967295, true
 	case "VARBINARY", "BINARY":
 		if n, ok := typeLength(upper); ok && n > 0 {
 			return n, true

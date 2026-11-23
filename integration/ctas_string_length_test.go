@@ -32,7 +32,7 @@ func TestCTASStringFunctionLengths(t *testing.T) {
 		"`a6` varchar(10)", "`a7` varchar(19)", "`a8` varchar(23)", "`a9` varchar(8)", "`a10` varchar(22)",
 		"`a12` varchar(15)", "`a13` varchar(10)", "`a14` varchar(3)", "`a15` varchar(20)", "`a16` varchar(3)",
 		"`a17` varchar(10)", "`a18` varchar(4)", "`a19` varchar(3)", "`b8` varchar(10)", "`b10` varchar(10)",
-		"`b11` varchar(9)", "`b12` varchar(30)", "`b13` text",
+		"`b11` varchar(9)", "`b12` varchar(30)", "`b13` longtext",
 	} {
 		if !strings.Contains(got, w) {
 			t.Errorf("SHOW CREATE TABLE s2: missing %q in %s", w, got)

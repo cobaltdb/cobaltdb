@@ -174,11 +174,15 @@ func doubleFunction(e query.Expression, lookup func(qualifier, column string) st
 	return false
 }
 
-// stringLiteralType is VARCHAR(n) for a string literal of n characters
-// (not a hex or bit literal), and for CASE/IF/COALESCE/... whose results
-// are such literals, n their longest: MySQL's CTAS column of 'abc' is
-// varchar(3).
+// stringLiteralType is VARCHAR(n) for a string literal of n characters,
+// and for CASE/IF/COALESCE/... whose results are such literals, n their
+// longest (MySQL's CTAS column of 'abc' is varchar(3)); a bare hex or bit
+// literal is VARBINARY(n) of its n bytes.
 func stringLiteralType(e query.Expression) (string, bool) {
+	if s, ok := e.(*query.StringLiteral); ok && s.Hex && len(s.Value) > 0 {
+		// X'41' and b'101' are binary strings: VARBINARY(bytes).
+		return "VARBINARY(" + strconv.Itoa(len(s.Value)) + ")", true
+	}
 	branches, ok := valueBranches(e)
 	if !ok {
 		branches = []query.Expression{e}

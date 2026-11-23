@@ -82,7 +82,8 @@ The Catalog is the central execution engine. It manages tables, indexes, and exe
   FIND_IN_SET, SOUNDEX, session-function fallbacks) are in
   `catalog_eval_mysql_more.go`; TIME values are strings in MySQL's
   ±838:59:59 range (`parseTimeValue`, `formatTimeValue`; ADDTIME/SUBTIME
-  keep the wider argument's fractional digits, `addTimeHandler`), and
+  and TIMEDIFF keep the wider argument's fractional digits,
+  `addTimeHandler`, `padTimeFraction`), and
   `integration/mysql_more_functions_test.go` holds MySQL 8.4's results.
   `GET_FORMAT`'s type keyword is parsed into a string argument
   (`parseFunctionCall`).
@@ -884,7 +885,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   without `/*!NNNNN */` markers (`query.StripExecutableComments` in
   `annotateDDLRawSQL`). `SelectStmt.ColumnText` (from token offsets,
   `Token.Pos/End`, recorded only when the parser has the input text) names
-  unaliased expression columns after their text (`resultColumnNames`).
+  unaliased expression columns after their text (`resultColumnNames`; a
+  hex/bit literal as written, a string literal by its value; tokens
+  `expandNamedWindows` inserts take the window name's position,
+  `appendAt`, so `ROW_NUMBER() OVER w` keeps its text).
   The MySQL version string is `catalog.MySQLServerVersion` (8.4.x: the
   engine follows MySQL 8.4). SHOW VARIABLES writes switches as ON/OFF
   (`catalog.ShowVariableValue`, `mysqlBooleanVariables`).
@@ -1211,7 +1215,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   IFNULL of strings, ...) are VARCHAR(n) by MySQL's length rules
   (`stringFunctionType`, `pkg/engine/string_result_length.go`: INT 11,
   BIGINT 20, DATETIME(3) 23, DECIMAL(p,s) p+2), which also sets their
-  wire metadata and view column types. Predicates and integer functions
+  wire metadata and view column types; TEXT columns count their byte
+  limit as characters (TEXT 65535) and results past 16383 characters are
+  LONGTEXT, while CTAS makes an expression's VARCHAR/VARBINARY over 512
+  characters TEXT/BLOB (`ctasWideStringType`), as MySQL does. Predicates and integer functions
   are declared by `integerResultType` (`integer_result_type.go`): BIGINT
   on the wire, int (`intDecl`) or bigint in CTAS by MySQL's widths;
   COUNT BIGINT and DOUBLE arithmetic/aggregates DOUBLE (`doubleArithmetic`,
@@ -2323,7 +2330,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `coalescedStarTypes`, to MIN/MAX of
   such a column (`minMaxColumnType`) and to CAST AS DATE/DATETIME/TIME;
   temporal functions, `d +/- INTERVAL` and COALESCE/IFNULL/IF/CASE over
-  temporal values are declared `temporalDecl`, and `ColumnTypeHints` picks
+  temporal values are declared `temporalDecl` (over columns of one
+  temporal type that type, ENUM/SET VARCHAR(n), `branchColumnType`, so a
+  column of NULLs stays typed), and `ColumnTypeHints` picks
   DATE, DATETIME(fsp) or TIME(fsp) from their values (`temporalHint`);
   FLOAT(M,D)/DOUBLE(M,D) get a fixed-decimals hint, written with D digits
   in text results only (`textFloatScales`; go-sql-driver parses numeric
@@ -2347,7 +2356,7 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   integer values the same way, `integerValues`); BIT(n) columns are sent as
   MYSQL_TYPE_BIT with big-endian bytes (`bitWidthScale` in the protocol's
   scales); `Rows.ColumnTypeHints`
-  uses it for DATE/DATETIME/TIMESTAMP/TIME/JSON and INT/SMALLINT/TINYINT
+  uses it for DATE/DATETIME/TIMESTAMP/TIME/JSON and INT/MEDIUMINT (INT24)/SMALLINT/TINYINT
   (signed or UNSIGNED, with the UNSIGNED flag; every value in range;
   BOOLEAN/TINYINT(1) as TINY of length 1, unsigned lengths one shorter;
   predicate results, Go bools, as LONGLONG like MySQL's) when every value has that form, so the MySQL protocol declares those types (and packs temporal

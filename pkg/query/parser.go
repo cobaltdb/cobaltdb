@@ -1432,9 +1432,10 @@ func expandNamedWindows(tokens []Token) []Token {
 		}
 		if spec, ok := lookup(i + 1); ok {
 			// OVER w
-			out = append(out, Token{Type: TokenLParen, Literal: "("})
-			out = append(out, spec...)
-			out = append(out, Token{Type: TokenRParen, Literal: ")"})
+			name := tokens[i+1]
+			out = append(out, Token{Type: TokenLParen, Literal: "(", Pos: name.Pos, End: name.Pos})
+			out = appendAt(out, spec, name.Pos, name.Pos)
+			out = append(out, Token{Type: TokenRParen, Literal: ")", Pos: name.Pos, End: name.End})
 			i++
 			continue
 		}
@@ -1442,10 +1443,24 @@ func expandNamedWindows(tokens []Token) []Token {
 			if spec, ok := lookup(i + 2); ok {
 				// OVER (w ...): the named window extended in place.
 				out = append(out, tokens[i+1])
-				out = append(out, spec...)
+				out = appendAt(out, spec, tokens[i+2].Pos, tokens[i+2].End)
 				i += 2
 			}
 		}
+	}
+	return out
+}
+
+// appendAt appends copies of spec placed at the name they replace: every
+// token starts at pos and the last ends at end, so a select item's text
+// (selectItemText) still spans the written OVER w.
+func appendAt(out, spec []Token, pos, end int) []Token {
+	for k, t := range spec {
+		t.Pos, t.End = pos, pos
+		if k == len(spec)-1 {
+			t.End = end
+		}
+		out = append(out, t)
 	}
 	return out
 }

@@ -733,6 +733,10 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 		return "Column count doesn't match value count at row 1"
 	case 1365:
 		return "Division by 0"
+	case 1701:
+		if rest, ok := strings.CutPrefix(msg, "Cannot truncate a table referenced in a foreign key constraint (`"); ok && !strings.HasPrefix(rest, db+"`.`") {
+			return "Cannot truncate a table referenced in a foreign key constraint (`" + db + "`.`" + rest
+		}
 	case 1051:
 		if m := unknownTableBare.FindStringSubmatch(msg); m != nil {
 			return "Unknown table '" + db + "." + m[1] + "'"

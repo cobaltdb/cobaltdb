@@ -361,7 +361,7 @@ func (p *Parser) selectItemText(expr Expression, from, to int) string {
 	case *AliasExpr, *Identifier, *QualifiedIdentifier, *StarExpr:
 		return ""
 	case *StringLiteral:
-		if to == from+1 {
+		if to == from+1 && !e.Hex { // X'41' is named as written
 			return e.Value
 		}
 	}
