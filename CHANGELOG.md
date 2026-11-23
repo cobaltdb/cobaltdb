@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A CHECK or DEFAULT expression that has no SQL text which reads back
+  (MATCH ... AGAINST, a vector literal) is refused when the table is
+  created or the check added; it was stored as text the next open could
+  not parse.
 - DEFAULT (expr) refuses what MySQL refuses: subqueries (3769), stored
   functions (3770), aggregates (1111) and window functions (3593). A
   DEFAULT with a subquery was stored as text that does not parse, so the

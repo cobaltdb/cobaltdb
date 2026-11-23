@@ -620,6 +620,9 @@ func (c *Catalog) AlterTableAddCheckConstraint(stmt *query.AlterTableStmt) error
 	if err := c.checkConstraintAllowed(checkName, stmt.ConstraintCheck); err != nil {
 		return err
 	}
+	if err := storableExprText(exprToSQL(stmt.ConstraintCheck), table.Columns); err != nil {
+		return err
+	}
 
 	oldChecks := cloneCheckDefs(table.Checks)
 	table.Checks = append(table.Checks, CheckDef{

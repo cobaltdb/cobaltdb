@@ -165,7 +165,10 @@ func (c *Catalog) checkTableExpressionsAllowed(t *TableDef) error {
 			}
 			expr = parsed
 		}
-		return c.checkConstraintAllowed(name, expr)
+		if err := c.checkConstraintAllowed(name, expr); err != nil {
+			return err
+		}
+		return storableExprText(text, t.Columns)
 	}
 	for _, col := range t.Columns {
 		if declaredCheck(col) != "" {
@@ -191,6 +194,13 @@ func (c *Catalog) defaultExprAllowed(col *ColumnDef) error {
 	if col == nil || col.defaultExpr == nil {
 		return nil
 	}
+	if err := c.defaultExprKindAllowed(col); err != nil {
+		return err
+	}
+	return storableExprText(exprToSQL(col.defaultExpr), []ColumnDef{*col})
+}
+
+func (c *Catalog) defaultExprKindAllowed(col *ColumnDef) error {
 	switch kind, fn := c.exprViolation(col.defaultExpr, false); kind {
 	case "function":
 		return fmt.Errorf("Default value expression of column '%s' contains a disallowed function: %s.", col.Name, fn) //nolint:staticcheck // MySQL's message (3770)
@@ -202,6 +212,19 @@ func (c *Catalog) defaultExprAllowed(col *ColumnDef) error {
 		return errInvalidGroupFunction
 	case "window":
 		return fmt.Errorf("You cannot use the window function '%s' in this context.'", fn) //nolint:staticcheck // MySQL's message (3593), its quote included
+	}
+	return nil
+}
+
+// storableExprText refuses a CHECK or DEFAULT expression whose stored
+// text would not parse back: the next open would fail on it (MATCH ...
+// AGAINST and vector literals have no SQL text of their own).
+func storableExprText(text string, cols []ColumnDef) error {
+	if text == "" {
+		return nil
+	}
+	if _, err := parseStoredExpression(text, cols); err != nil {
+		return fmt.Errorf("this expression cannot be stored in a table definition: its SQL text does not read back (%v)", err)
 	}
 	return nil
 }

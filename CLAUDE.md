@@ -2486,7 +2486,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `legacyUnreadableExpr`) loads with the check unenforced
   (`unreadableCheck`) or the default dropped (`unreadableDefault`)
   instead of failing the open; DEFAULT expressions are checked by
-  `defaultExprAllowed`. A failed column check whose type-implied part fails reports
+  `defaultExprAllowed`, and CHECK/DEFAULT texts must parse back before
+  they are stored (`storableExprText`). A failed column check whose type-implied part fails reports
   the type's 1264/1265 (`impliedCheckFails`).
   Foreign key violations are
   `catalog.ForeignKeyError` (constraint, columns, tables), worded as

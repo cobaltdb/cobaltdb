@@ -81,3 +81,32 @@ func TestUnreadableColumnCheckLoads(t *testing.T) {
 		t.Fatal("unreadable column check was parsed")
 	}
 }
+
+// A CHECK or DEFAULT whose expression has no SQL text that parses back
+// (MATCH ... AGAINST, a vector literal) is refused when the table is
+// created instead of being stored as text the next open cannot read.
+func TestUnstorableExpressionsRefused(t *testing.T) {
+	c := newTestCatalog(t)
+	for _, q := range []string{
+		"CREATE TABLE m1 (a TEXT, CHECK (MATCH(a) AGAINST ('x')))",
+		"CREATE TABLE m2 (a TEXT DEFAULT ([1,2]))",
+	} {
+		st, err := query.Parse(q)
+		if err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+		if err := c.CreateTable(st.(*query.CreateTableStmt)); err == nil {
+			t.Errorf("%s: no error", q)
+		}
+	}
+	st, _ := query.Parse("CREATE TABLE m3 (a INT, CHECK (a > 0), b TEXT DEFAULT ('x'))")
+	if err := c.CreateTable(st.(*query.CreateTableStmt)); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := New(c.tree, c.pool, nil).Load(); err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+}
