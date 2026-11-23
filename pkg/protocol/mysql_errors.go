@@ -9,6 +9,7 @@ import (
 
 	"github.com/cobaltdb/cobaltdb/pkg/catalog"
 	"github.com/cobaltdb/cobaltdb/pkg/engine"
+	"github.com/cobaltdb/cobaltdb/pkg/query"
 	"github.com/cobaltdb/cobaltdb/pkg/txn"
 )
 
@@ -585,6 +586,12 @@ func mysqlErrorText(err error, database string) (uint16, string) {
 			msg = dup.MySQLMessage()
 		} else {
 			msg = mysqlDuplicateEntryMessage(msg)
+		}
+	case 1064:
+		// MySQL's wording, near the token the parser failed at.
+		var syn *query.SyntaxError
+		if errors.As(err, &syn) && !strings.Contains(msg, "not supported") {
+			msg = syn.MySQLMessage() // an unsupported form keeps saying so
 		}
 	case 1048:
 		msg = mysqlNotNullMessage(msg)

@@ -1849,7 +1849,8 @@ func (p *Parser) parseSetClauses() ([]*SetClause, error) {
 		col := p.current()
 		colName := col.Literal
 		qualifier := ""
-		if col.Type == TokenIdentifier || (col.Literal != "" && col.Type != TokenEOF && col.Type != TokenEq) {
+		if col.Type == TokenIdentifier || (col.Literal != "" && col.Type != TokenEOF && col.Type != TokenEq &&
+			wordToken(col) && col.Type != TokenWhere) { // SET WHERE ...: no column
 			p.advance()
 		} else {
 			return nil, fmt.Errorf("expected column name, got %s", col.Literal)
@@ -3228,17 +3229,18 @@ func negativeRowCount(e Expression) bool {
 
 // rowCount parses a LIMIT or OFFSET value.
 func (p *Parser) rowCount() (Expression, error) {
+	start := p.current() // a refused count is reported where it starts
 	e, err := p.parseExpression()
 	if err != nil {
 		return nil, err
 	}
 	if negativeRowCount(e) {
-		return nil, fmt.Errorf("syntax error: LIMIT and OFFSET take a non-negative number")
+		return nil, syntaxErrorAt(fmt.Errorf("syntax error: LIMIT and OFFSET take a non-negative number"), p.input, start)
 	}
 	if _, isText := e.(*StringLiteral); isText {
 		// MySQL's grammar takes integers, placeholders and routine
 		// variables only: LIMIT 'a' is 1064 (it failed when run, 1105).
-		return nil, fmt.Errorf("syntax error: LIMIT and OFFSET take a number")
+		return nil, syntaxErrorAt(fmt.Errorf("syntax error: LIMIT and OFFSET take a number"), p.input, start)
 	}
 	return capRowCountLiteral(e), nil
 }

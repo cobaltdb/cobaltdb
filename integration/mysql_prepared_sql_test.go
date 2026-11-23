@@ -90,7 +90,7 @@ func TestMySQLPreparedSQLAndDo(t *testing.T) {
 		{"EXECUTE sel USING @min", "Unknown prepared statement"},
 		{"EXECUTE ins USING @id", "Error 1210 (HY000): Incorrect arguments to EXECUTE"},
 		{"DEALLOCATE PREPARE nope", "Unknown prepared statement"},
-		{"PREPARE bad FROM 'SELEC 1'", "parse error"},
+		{"PREPARE bad FROM 'SELEC 1'", "Error 1064 (42000): You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'SELEC 1' at line 1"},
 		{"PREPARE bad FROM @nope", "does not hold statement text"},
 	} {
 		if _, err := conn.ExecContext(ctx, bad.sql); err == nil || !strings.Contains(err.Error(), bad.want) {

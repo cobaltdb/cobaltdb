@@ -900,7 +900,7 @@ func (p *Parser) parsePrimary() (Expression, error) {
 		// Allow keywords to be used as identifiers (column names)
 		// e.g., a column named "text", "date", "key", "status", etc.
 		// But exclude SQL structural keywords that should never be identifiers in expression context.
-		if p.current().Literal != "" && p.current().Type != TokenEOF &&
+		if p.current().Literal != "" && p.current().Type != TokenEOF && wordToken(p.current()) &&
 			(!isStructuralKeyword(p.current().Type) || operandKeyword(p.current())) {
 			tok := p.current()
 			p.advance()
@@ -1606,6 +1606,10 @@ func (p *Parser) parseFunctionCall(name string) (Expression, error) {
 	}
 
 	if err := checkFunctionArity(toUpperFast(name), len(args)); err != nil {
+		if p.pos > 0 && p.pos <= len(p.tokens) {
+			// MySQL reports it at the call's closing parenthesis.
+			return nil, syntaxErrorAt(err, p.input, p.tokens[p.pos-1])
+		}
 		return nil, err
 	}
 	if p.variables != nil && len(args) == 0 && !distinct && filter == nil {
@@ -1797,6 +1801,16 @@ func (p *Parser) parseGroupConcatOrderByList() ([]*OrderByExpr, error) {
 		}
 	}
 	return exprs, nil
+}
+
+// wordToken reports a token written as a word (a keyword or a name), not
+// punctuation: `SELECT a,, b` read the second comma as a column named ",".
+func wordToken(t Token) bool {
+	if t.Quoted || t.Type == TokenIdentifier {
+		return true
+	}
+	c := t.Literal[0]
+	return c == '_' || c == '@' || c == '$' || c >= 0x80 || (c|0x20 >= 'a' && c|0x20 <= 'z')
 }
 
 // ParseExpression parses a single SQL expression string (e.g., "42", "'hello'", "NOW()")

@@ -85,10 +85,10 @@ func (p *Parser) leaveDepth() {
 func (p *Parser) Parse() (Statement, error) {
 	stmt, err := p.parseStatement()
 	if err != nil {
-		return nil, err
+		return nil, syntaxErrorAt(err, p.input, p.current())
 	}
 	if err := p.expectStatementEnd(); err != nil {
-		return nil, err
+		return nil, syntaxErrorAt(err, p.input, p.current())
 	}
 	return stmt, nil
 }

@@ -1137,6 +1137,14 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   - **NUL bytes** — a raw NUL inside a quoted string is part of the
     literal (PHP sends binary values unescaped); outside one it is
     refused, so nothing after it is silently dropped.
+  - **Syntax errors** — `Parser.Parse` and the lexer wrap their errors in
+    `query.SyntaxError` (`syntaxErrorAt`: the text from the failing token,
+    80 characters, and its line; a check that knows a better token, such
+    as LIMIT's count or a call's closing parenthesis, wraps it itself),
+    and the protocol sends 1064 in MySQL's "near '...' at line N" wording
+    unless the message says the form is not supported. Error() keeps the
+    parser's text. Punctuation never parses as an identifier
+    (`wordToken`).
   - **Comments** — `--`, `/* */` and MySQL's `#` line comment are skipped
     by the lexer (`skipWhitespaceAndComments`; `--` only before
     whitespace, a control character or the end, `query.IsDashComment`,

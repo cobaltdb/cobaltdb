@@ -695,7 +695,7 @@ func Tokenize(input string) ([]Token, error) {
 			break
 		}
 		if tok.Type == TokenIllegal {
-			return nil, fmt.Errorf("illegal token at line %d, column %d: %s", tok.Line, tok.Column, tok.Literal)
+			return nil, syntaxErrorAt(fmt.Errorf("illegal token at line %d, column %d: %s", tok.Line, tok.Column, tok.Literal), input, tok)
 		}
 	}
 

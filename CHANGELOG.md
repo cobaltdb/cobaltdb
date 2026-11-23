@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Syntax errors (1064) are worded as MySQL words them: "You have an error
+  in your SQL syntax; check the manual that corresponds to your MySQL
+  server version for the right syntax to use near '...' at line N", with
+  the statement text from where parsing failed (they were the parser's
+  own "parse error: ..." texts). Errors for forms CobaltDB does not
+  support keep saying so. The parser no longer reads a stray comma as a
+  column (`SELECT a,, b` and `SELECT ,a` ran) and refuses `SET WHERE` in
+  UPDATE.
 - A single-table SELECT reports an unknown column qualified by its table
   before reading rows (`WHERE t.nope = 1` or `ORDER BY t.nope` on an empty
   table returned no rows), and error 1054 names the clause as MySQL does:
