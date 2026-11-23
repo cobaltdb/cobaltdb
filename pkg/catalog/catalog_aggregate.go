@@ -2393,8 +2393,18 @@ func computeBitAggregate(values []interface{}, funcName string) interface{} {
 		if v == nil {
 			continue
 		}
-		// Integers exactly (a float64 holds 53 bits): bitOperand.
-		u, ok := bitOperand(quietArithmeticOperand(v))
+		// Integers exactly (a float64 holds 53 bits): bitOperand. Text
+		// is its leading integer there, as in MySQL (BIT_XOR('2.5') is 2).
+		switch x := v.(type) {
+		case string:
+		case StringBox:
+			v = x.String()
+		case []byte:
+			v = string(x)
+		default:
+			v = quietArithmeticOperand(v)
+		}
+		u, ok := bitOperand(v)
 		if !ok {
 			continue
 		}

@@ -102,7 +102,9 @@ The Catalog is the central execution engine. It manages tables, indexes, and exe
   Integer parameters (LEFT's length, ELT's index, ROUND's digits, ...)
   are rounded or read as leading integers before dispatch, as MySQL's
   val_int does (`integerArguments`, `pkg/query/integer_arguments.go`;
-  `ConstantIntegerArgument` for result scales).
+  `ConstantIntegerArgument` for result scales); bit operators read text
+  by its leading integer (`bitOperand`, `query.LeadingInteger`) and
+  DOUBLE operands half to even (`bitApproximateOperands`).
   Builtins' argument counts are checked when a call is parsed
   (`checkFunctionArity`, `pkg/query/function_arity.go`: 1582, or 1064 for
   MySQL's grammar functions); CAST takes the type names in

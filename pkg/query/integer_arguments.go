@@ -19,7 +19,7 @@ var integerArgumentPositions = map[string][]int{
 	"LEFT": {1}, "RIGHT": {1}, "SUBSTRING": {1, 2}, "SUBSTR": {1, 2}, "MID": {1, 2},
 	"REPEAT": {1}, "LPAD": {1}, "RPAD": {1}, "SPACE": {0}, "INSERT": {1, 2},
 	"LOCATE": {2}, "ELT": {0}, "SUBSTRING_INDEX": {2}, "MAKE_SET": {0},
-	"ROUND": {1}, "TRUNCATE": {1},
+	"ROUND": {1}, "TRUNCATE": {1}, "BIT_COUNT": {0},
 }
 
 // integerArguments rewrites the integer parameters of fn in args; a
@@ -38,6 +38,11 @@ func integerArguments(fn string, exprs []Expression, args []interface{}, ev Eval
 		}
 		if !text && !isNumberArgument(args[i]) {
 			continue
+		}
+		if i < len(exprs) {
+			if _, hex := IsHexLiteral(exprs[i]); hex {
+				continue // a hex or bit literal is its number (HexNumber)
+			}
 		}
 		if f, isFloat := args[i].(float64); isFloat && i < len(exprs) && ApproximateExpr(exprs[i], ev) &&
 			!math.IsNaN(f) && !math.IsInf(f, 0) {
@@ -157,4 +162,30 @@ func isNumberArgument(v interface{}) bool {
 		return true
 	}
 	return false
+}
+
+// LeadingInteger is the integer text starts with (0 when none), as
+// MySQL's val_int reads a string: '2.5' is 2, '1e2' is 1.
+func LeadingInteger(s string) int64 { return leadingIntegerValue(s) }
+
+// bitApproximateOperands rounds the DOUBLE operands of a bit operator half
+// to even, as MySQL's val_uint does with rint ('2.5e0 | 0' is 2); a DECIMAL
+// rounds half away from zero where the operator reads it (2.5 | 0 is 3).
+func bitApproximateOperands(ev Evaluator, e *BinaryExpr, left, right interface{}) (interface{}, interface{}) {
+	switch e.Operator {
+	case TokenBitAnd, TokenBitOr, TokenBitXor, TokenShiftLeft, TokenShiftRight:
+	default:
+		return left, right
+	}
+	round := func(expr Expression, v interface{}) interface{} {
+		f, ok := v.(float64)
+		if !ok || math.IsNaN(f) || math.IsInf(f, 0) || !ApproximateExpr(expr, ev) {
+			return v
+		}
+		if r := math.RoundToEven(f); r >= -(1<<63) && r < 1<<63 {
+			return int64(r)
+		}
+		return v
+	}
+	return round(e.Left, left), round(e.Right, right)
 }

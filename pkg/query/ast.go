@@ -1383,6 +1383,7 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	if ee, ok := ev.(EnumEvaluator); ok {
 		left, right = numericEnumOperands(ee, e.Operator, e.Left, e.Right, left, right)
 	}
+	left, right = bitApproximateOperands(ev, e, left, right)
 	if te, ok := ev.(TemporalNumberEvaluator); ok && isArithmeticOperator(e.Operator) && !intervalOperand(left, right) {
 		// A DATE/DATETIME/TIME column in arithmetic is its number
 		// (d + 0 is 20240305101112), as in MySQL; d + INTERVAL n unit is
@@ -2168,7 +2169,7 @@ var hexNumberFunctions = map[string]bool{
 	"MOD": true, "EXP": true, "LN": true, "LOG": true, "LOG2": true,
 	"LOG10": true, "SIN": true, "COS": true, "TAN": true, "ASIN": true,
 	"ACOS": true, "ATAN": true, "ATAN2": true, "COT": true, "DEGREES": true,
-	"RADIANS": true, "INTDIV": true, "CHAR": true, "CHAR_UTF8": true,
+	"RADIANS": true, "INTDIV": true, "CHAR": true, "CHAR_UTF8": true, "BIT_COUNT": true,
 }
 
 // foldedExtreme answers GREATEST/LEAST of strings that compare

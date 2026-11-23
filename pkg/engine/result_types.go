@@ -1205,7 +1205,7 @@ func declaredScale(sqlType string) (int, scaleKind) {
 		}
 	}
 	switch hintBase(strings.ToUpper(sqlType)) {
-	case "INT", "INTEGER", "BIGINT", "SMALLINT", "TINYINT", "MEDIUMINT", "YEAR", "BOOLEAN", "BOOL":
+	case "INT", "INTEGER", "BIGINT", "SMALLINT", "TINYINT", "MEDIUMINT", "YEAR", "BOOLEAN", "BOOL", "BIT":
 		return 0, scaleInteger // AVG(y) of a YEAR is 2021.0000, as in MySQL
 	case "DATE", "DATETIME", "TIMESTAMP", "TIME":
 		// In a number context a temporal value is its number (YYYYMMDD,

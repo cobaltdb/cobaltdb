@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Bit operators (`| & ^ << >> ~`), BIT_COUNT and the BIT_AND/OR/XOR
+  aggregates read their operands as MySQL does: text by its leading
+  integer (`'2.5' | 0` was 3, `'1e2' | 0` 100), a DECIMAL rounded half
+  away from zero and a DOUBLE half to even (`2.5e0 | 0` was 3).
+  BIT_COUNT of a hex or bit literal counts its number (`BIT_COUNT(0x0F)`
+  was NULL), and AVG of a BIT column is a DECIMAL of scale 4.
 - Integer parameters of string and rounding functions (LEFT, RIGHT,
   SUBSTRING/MID, REPEAT, LPAD/RPAD, SPACE, INSERT, LOCATE, ELT,
   SUBSTRING_INDEX, MAKE_SET and ROUND/TRUNCATE's digits) are read as

@@ -2217,8 +2217,14 @@ func bitOperand(v interface{}) (uint64, bool) {
 		}
 		return 0, true
 	}
-	if s, isText := v.(string); isText {
-		v = arithmeticOperand(s) // '3x' is 3, 'abc' 0, as in arithmetic
+	// Text is its leading integer ('3x' is 3, 'abc' 0, '2.5' 2 and '1e2'
+	// 1), as MySQL's val_uint reads it; it was read as a double and
+	// rounded ('2.5' | 0 was 3, '1e2' | 0 100).
+	switch x := v.(type) {
+	case string:
+		return uint64(query.LeadingInteger(x)), true
+	case StringBox:
+		return uint64(query.LeadingInteger(x.String())), true
 	}
 	f, ok := toFloat64(v)
 	if !ok {
