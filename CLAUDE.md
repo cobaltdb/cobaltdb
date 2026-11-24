@@ -1225,6 +1225,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     unless the message says the form is not supported. Error() keeps the
     parser's text. Punctuation never parses as an identifier
     (`wordToken`).
+    A look-ahead that parses an expression and backtracks (the keyword
+    forms of SUBSTRING and TRIM, `parseSubstringFrom`, `parseTrimFrom`;
+    INTERVAL tails) restores `placeholderCount` with `pos`, or the
+    statement's later `?`s are numbered past its arguments.
   - **Comments** — `--`, `/* */` and MySQL's `#` line comment are skipped
     by the lexer (`skipWhitespaceAndComments`; `--` only before
     whitespace, a control character or the end, `query.IsDashComment`,

@@ -1991,7 +1991,9 @@ func isWordToken(tok Token) bool {
 // result is MYSQL_TRIM(str, remstr, mode). ok is false (nothing consumed)
 // for TRIM(str) and TRIM(str, chars).
 func (p *Parser) parseTrimFrom() (Expression, bool, error) {
-	start := p.pos
+	// A backtrack restores the placeholder counter too: the expression
+	// parsed ahead numbered its ?s, and they are parsed again.
+	start, startPH := p.pos, p.placeholderCount
 	mode := ""
 	switch {
 	case isKeywordIdentifier(p.current(), "LEADING"), isKeywordIdentifier(p.current(), "TRAILING"), isKeywordIdentifier(p.current(), "BOTH"):
@@ -2008,7 +2010,7 @@ func (p *Parser) parseTrimFrom() (Expression, bool, error) {
 			if mode != "" {
 				return nil, false, fmt.Errorf("expected FROM in TRIM, got %s", p.current().Literal)
 			}
-			p.pos = start
+			p.pos, p.placeholderCount = start, startPH
 			return nil, false, nil
 		}
 		remstr = e
@@ -2030,10 +2032,11 @@ func (p *Parser) parseTrimFrom() (Expression, bool, error) {
 // parseSubstringFrom parses SUBSTRING(str FROM pos [FOR len]) after its
 // "("; ok is false (nothing consumed) for the comma form.
 func (p *Parser) parseSubstringFrom(name string) (Expression, bool, error) {
-	start := p.pos
+	// A backtrack restores the placeholder counter too (parseTrimFrom).
+	start, startPH := p.pos, p.placeholderCount
 	str, err := p.parseExpression()
 	if err != nil || p.current().Type != TokenFrom {
-		p.pos = start
+		p.pos, p.placeholderCount = start, startPH
 		return nil, false, nil
 	}
 	p.advance() // FROM

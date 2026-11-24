@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Placeholders in SUBSTRING/MID/TRIM no longer shift later ones.** A
+  statement such as `SELECT ?, SUBSTRING(?, ?, ?)` (or LEFT(?, n) followed by
+  SUBSTRING(?, ?, ?)) failed with "placeholder index out of range": the
+  parser's look-ahead for `SUBSTRING(x FROM y)` and `TRIM(x FROM y)` numbered
+  the placeholders it read before backtracking.
+
 - **Row comparisons with a subquery work.** `(a, b) = (SELECT x, y ...)` and
   `<>`, `<`, `<=`, `>`, `>=` (the subquery on either side, correlated or
   not) were a syntax error; as in MySQL, the subquery's single row is
