@@ -1255,6 +1255,49 @@ func ensureColumnNotUsedByCheck(table *TableDef, colName string, dropColIdx int)
 	return dropped, nil
 }
 
+// ensureColumnNotRenamedUnderCheck refuses to rename a column any declared
+// CHECK reads, its own column check included, as MySQL does (3959); with
+// several, the error names the first by name, the order SHOW CREATE TABLE
+// lists them in. Checks implied by the type (ENUM, UNSIGNED) follow the
+// rename (renameCheckColumnReferences).
+func ensureColumnNotRenamedUnderCheck(table *TableDef, colName string) error {
+	names := tableChecks(table)
+	k := 0
+	name := func() string {
+		n := ""
+		if k < len(names) {
+			n = names[k].name
+		}
+		k++
+		return n
+	}
+	first := ""
+	note := func(n string) {
+		if first == "" || strings.ToLower(n) < strings.ToLower(first) {
+			first = n
+		}
+	}
+	for _, col := range table.Columns {
+		if declaredCheck(col) == "" {
+			continue
+		}
+		n := name()
+		if col.Check != nil && checkExpressionReferencesColumn(col.Check, colName) {
+			note(n)
+		}
+	}
+	for _, check := range table.Checks {
+		n := name()
+		if check.Check != nil && checkExpressionReferencesColumn(check.Check, colName) {
+			note(n)
+		}
+	}
+	if first != "" {
+		return checkUsesColumnError(first, colName)
+	}
+	return nil
+}
+
 // checkReadsOnlyColumn reports whether every column expr reads is colName.
 func checkReadsOnlyColumn(expr query.Expression, colName string) bool {
 	for _, n := range unqualifiedColumnNames(expr) {
@@ -2142,6 +2185,9 @@ func (c *Catalog) AlterTableRenameColumn(stmt *query.AlterTableStmt) error {
 	}
 	if !strings.EqualFold(stmt.OldName, stmt.NewName) {
 		if err := ensureColumnNotUsedByGenerated(table, stmt.OldName); err != nil {
+			return err
+		}
+		if err := ensureColumnNotRenamedUnderCheck(table, stmt.OldName); err != nil {
 			return err
 		}
 	}

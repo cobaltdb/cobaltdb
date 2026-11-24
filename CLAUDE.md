@@ -1687,7 +1687,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   ALTER TABLE ADD COLUMN of a generated column computes it for the existing
   rows in the ADD COLUMN backfill.
   A column a generated column reads cannot be dropped or renamed (3108,
-  `ensureColumnNotUsedByGenerated`). MODIFY of a generated column recomputes it
+  `ensureColumnNotUsedByGenerated`), nor renamed while a declared CHECK
+  reads it (3959, `ensureColumnNotRenamedUnderCheck`; type-implied checks
+  follow the rename, `renameCheckColumnReferences`). MODIFY of a generated column recomputes it
   from its new expression (`AlterTableModifyColumn`); a kind change is 3106.
 - **Query cancellation** — the engine binds each SELECT's context to the
   executing goroutine (`Catalog.BindQueryContext`, `catalog_query_cancel.go`);

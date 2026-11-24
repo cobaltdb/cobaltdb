@@ -630,7 +630,7 @@ func TestAlterTableDropColumnRejectsCheckReferences(t *testing.T) {
 	}
 }
 
-func TestAlterTableRenameColumnPersistsCheckReferences(t *testing.T) {
+func TestAlterTableRenameColumnRefusedKeepsCheckReferences(t *testing.T) {
 	c, pool := newMetadataIsolationCatalog(t)
 	defer pool.Close()
 
@@ -652,7 +652,9 @@ func TestAlterTableRenameColumnPersistsCheckReferences(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("CreateTable: %v", err)
 	}
-	if err := c.AlterTableRenameColumn(&query.AlterTableStmt{Table: "rename_check_col", OldName: "balance", NewName: "current_balance"}); err != nil {
+	// MySQL 8.4 refuses to rename a column a CHECK reads (3959); the
+	// constraint and its stored text stay as they were.
+	if err := c.AlterTableRenameColumn(&query.AlterTableStmt{Table: "rename_check_col", OldName: "balance", NewName: "current_balance"}); err == nil || !strings.Contains(err.Error(), "Check constraint 'rename_check_col_balance_ck' uses column 'balance'") {
 		t.Fatalf("AlterTableRenameColumn: %v", err)
 	}
 
@@ -660,8 +662,8 @@ func TestAlterTableRenameColumnPersistsCheckReferences(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetTable: %v", err)
 	}
-	if got := table.Checks[0].CheckStr; got != "(current_balance >= minimum)" {
-		t.Fatalf("in-memory CHECK SQL = %q, want renamed column", got)
+	if got := table.Checks[0].CheckStr; got != "(balance >= minimum)" {
+		t.Fatalf("in-memory CHECK SQL = %q, want original column", got)
 	}
 	data, err := c.tree.Get([]byte("tbl:rename_check_col"))
 	if err != nil {
@@ -671,12 +673,12 @@ func TestAlterTableRenameColumnPersistsCheckReferences(t *testing.T) {
 	if err := json.Unmarshal(data, &persisted); err != nil {
 		t.Fatalf("unmarshal table metadata: %v", err)
 	}
-	if got := persisted.Checks[0].CheckStr; got != "(current_balance >= minimum)" {
-		t.Fatalf("persisted CHECK SQL = %q, want renamed column", got)
+	if got := persisted.Checks[0].CheckStr; got != "(balance >= minimum)" {
+		t.Fatalf("persisted CHECK SQL = %q, want original column", got)
 	}
 }
 
-func TestRollbackRenameColumnRestoresCheckReferences(t *testing.T) {
+func TestRollbackRefusedRenameColumnKeepsCheckReferences(t *testing.T) {
 	c, pool := newMetadataIsolationCatalog(t)
 	defer pool.Close()
 
@@ -700,8 +702,10 @@ func TestRollbackRenameColumnRestoresCheckReferences(t *testing.T) {
 	}
 
 	c.BeginTransaction(1)
-	if err := c.AlterTableRenameColumn(&query.AlterTableStmt{Table: "rollback_rename_check_col", OldName: "balance", NewName: "current_balance"}); err != nil {
-		t.Fatalf("AlterTableRenameColumn: %v", err)
+	// The CHECK reads balance, so the rename is refused (MySQL's 3959)
+	// and the rollback finds the constraint as it was.
+	if err := c.AlterTableRenameColumn(&query.AlterTableStmt{Table: "rollback_rename_check_col", OldName: "balance", NewName: "current_balance"}); err == nil {
+		t.Fatal("AlterTableRenameColumn renamed a column a CHECK reads")
 	}
 	if err := c.RollbackTransaction(); err != nil {
 		t.Fatalf("RollbackTransaction: %v", err)

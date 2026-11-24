@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **A column a CHECK constraint reads can no longer be renamed.** As in
+  MySQL 8.4, `ALTER TABLE ... RENAME COLUMN` and `CHANGE` to another name
+  fail with 3959 ("Check constraint 'c' uses column 'x', hence column cannot
+  be dropped or renamed.") while a declared CHECK, the column's own
+  included, reads the column; CobaltDB rewrote the constraint instead. Drop
+  the constraint, rename, and add it back.
+
 - **An INT PRIMARY KEY without AUTO_INCREMENT no longer generates values
   over the MySQL protocol.** MySQL refuses an INSERT that leaves such a key
   out (1364 "Field 'id' doesn't have a default value") or gives it NULL

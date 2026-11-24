@@ -3200,25 +3200,22 @@ func TestRegression_DropForeignKeyColumnRejected(t *testing.T) {
 	}
 }
 
-func TestRegression_RenameCheckColumnUpdatesConstraint(t *testing.T) {
+func TestRegression_RenameCheckColumnRefused(t *testing.T) {
 	db := openRegressionDB(t)
 	defer db.Close()
 
 	mustExec(t, db, "CREATE TABLE rename_check_col (id INTEGER PRIMARY KEY, balance INTEGER, minimum INTEGER, CONSTRAINT rename_check_col_balance_ck CHECK (balance >= minimum))")
-	mustExec(t, db, "ALTER TABLE rename_check_col RENAME COLUMN balance TO current_balance")
+	// MySQL 8.4 refuses to rename a column a CHECK reads (3959), so the
+	// constraint can never go stale; the table stays as it was.
+	if _, err := db.Exec(context.Background(), "ALTER TABLE rename_check_col RENAME COLUMN balance TO current_balance"); err == nil || !strings.Contains(err.Error(), "hence column cannot be dropped or renamed") {
+		t.Fatalf("rename of a CHECK column: %v", err)
+	}
 
 	if _, err := db.Exec(context.Background(), "INSERT INTO rename_check_col VALUES (1, 10, 5)"); err != nil {
-		t.Fatalf("CHECK constraint did not follow renamed column: %v", err)
+		t.Fatalf("valid row refused after the refused rename: %v", err)
 	}
 	if _, err := db.Exec(context.Background(), "INSERT INTO rename_check_col VALUES (2, 1, 5)"); err == nil {
-		t.Fatal("CHECK constraint accepted invalid row after column rename")
-	}
-	schema, err := db.TableSchema("rename_check_col")
-	if err != nil {
-		t.Fatalf("schema: %v", err)
-	}
-	if !strings.Contains(schema, "current_balance") || strings.Contains(schema, "CHECK ((balance") {
-		t.Fatalf("schema did not persist renamed CHECK column: %s", schema)
+		t.Fatal("CHECK constraint accepted invalid row after the refused rename")
 	}
 }
 

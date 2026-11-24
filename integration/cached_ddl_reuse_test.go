@@ -25,7 +25,10 @@ func TestRenameColumnDoesNotChangeCachedDDL(t *testing.T) {
 			t.Fatalf("round %d:\n%s", i, show)
 		}
 		mustExec(t, db, ctx, "ALTER TABLE cc RENAME COLUMN pages TO page_count")
-		mustExec(t, db, ctx, "ALTER TABLE cc RENAME COLUMN a TO b")
+		// MySQL 8.4 refuses to rename a column a CHECK reads (3959).
+		if _, err := db.Exec(ctx, "ALTER TABLE cc RENAME COLUMN a TO b"); err == nil || !strings.Contains(err.Error(), "hence column cannot be dropped or renamed") {
+			t.Fatalf("round %d: rename of a CHECK column: %v", i, err)
+		}
 		mustExec(t, db, ctx, "DROP TABLE cc")
 	}
 }
