@@ -1372,13 +1372,25 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 			if leftExpr != nil {
 				fold = fold.orFold(c.exprFolds(leftExpr, combinedColumns))
 			}
+			// A text column joined with a number compares as numbers
+			// (' 1' and '1abc' equal 1): such a join keys and confirms
+			// the text side by its leading number.
+			numeric := leftExpr == nil && numberAgainstText(
+				firstJoinValue(intermediateRows, leftColIdx), firstJoinValue(rightRows, rightColIdx))
+			keyOf := func(v interface{}) string {
+				v = fold.fold(v)
+				if numeric {
+					v = quietArithmeticOperand(v)
+				}
+				return hashJoinKey(v)
+			}
 			hashMap := make(map[string][]int)
 			for ri, joinRow := range rightRows {
 				if cc.canceled() {
 					return nil, nil
 				}
 				if rightColIdx < len(joinRow) && joinRow[rightColIdx] != nil {
-					key := hashJoinKey(fold.fold(joinRow[rightColIdx]))
+					key := keyOf(joinRow[rightColIdx])
 					existing := hashMap[key]
 					hashMap[key] = append(existing, ri)
 				}
@@ -1421,7 +1433,7 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 					leftVal = leftRow[leftColIdx]
 				}
 				if leftVal != nil {
-					key := hashJoinKey(fold.fold(leftVal))
+					key := keyOf(leftVal)
 					if indices, ok := hashMap[key]; ok {
 						combinedLen := len(leftRow) + rightLen
 						for _, ri := range indices {
@@ -1429,7 +1441,11 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 							// equality with compareValues semantics so
 							// canonical collisions between distinct values
 							// (e.g. '0123' vs '123' as TEXT) do not join.
-							if compareValues(fold.fold(leftVal), fold.fold(rightRows[ri][rightColIdx])) != 0 {
+							l, r := fold.fold(leftVal), fold.fold(rightRows[ri][rightColIdx])
+							if numeric {
+								l, r = quietArithmeticOperand(l), quietArithmeticOperand(r)
+							}
+							if compareValues(l, r) != 0 {
 								continue
 							}
 							combined := make([]interface{}, combinedLen)
@@ -3177,4 +3193,37 @@ func distinctColumnValues(rows [][]interface{}, col int) int {
 		}
 	}
 	return len(seen)
+}
+
+// firstJoinValue is the first non-NULL value of column col in rows.
+func firstJoinValue(rows [][]interface{}, col int) interface{} {
+	if col < 0 {
+		return nil
+	}
+	for _, r := range rows {
+		if col < len(r) && r[col] != nil {
+			return r[col]
+		}
+	}
+	return nil
+}
+
+// numberAgainstText reports a join of a number with text, which MySQL
+// compares as numbers.
+func numberAgainstText(a, b interface{}) bool {
+	text := func(v interface{}) bool {
+		switch v.(type) {
+		case string, StringBox, []byte:
+			return true
+		}
+		return false
+	}
+	number := func(v interface{}) bool {
+		switch v.(type) {
+		case int64, int, int32, uint64, float64, query.Decimal:
+			return true
+		}
+		return false
+	}
+	return (text(a) && number(b)) || (number(a) && text(b))
 }

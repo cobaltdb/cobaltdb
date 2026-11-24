@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A join of a text column with a number column compares as numbers, as
+  in MySQL: `' 1'`, `'1abc'` and `'1.0'` match 1 and `'abc'` matches 0.
+  The hash join keyed text by its exact form and lost those rows (a LEFT
+  JOIN padded them with NULLs).
 - Date arithmetic with INTERVAL shows MySQL's fractional digits: a
   DATE/DATETIME/TIMESTAMP operand keeps the larger of its own and the
   interval's decimals (6 for MICROSECOND units, the amount's decimals for

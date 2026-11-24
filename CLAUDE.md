@@ -1614,7 +1614,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `query.TemporalComparisonEvaluator`, while a temporal expression -
   CAST AS DATE, CURDATE() - compares with a number as its number,
   `temporalExprComparand`), hash-join keys too
-  (`canonicalJoinString`). INT and INTEGER are 64-bit
+  (`canonicalJoinString`; a text column joined with a number column is
+  keyed and confirmed by its leading number, `numberAgainstText`, as `=`
+  compares them). INT and INTEGER are 64-bit
   (INTEGER is the engine's int64 type, as in SQLite; do not give it a
   32-bit range). information_schema nevertheless reports declared INTEGER
   as `int`, MySQL's meaning, which ORMs (Prisma) compare against.
