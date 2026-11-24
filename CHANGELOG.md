@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **ROUND of STD/STDDEV/VARIANCE results rounds half to even.** These
+  aggregates are DOUBLE in MySQL, so `ROUND(VAR_SAMP(x), 4)` of 306.28125
+  is 306.2812; CobaltDB rounded half away from zero (306.2813). The same
+  holds for them and for SUM/AVG/LAG/FIRST_VALUE of a DOUBLE column used as
+  window functions.
+
 - **Foreign keys need comparable column types, and DROP COLUMN follows
   MySQL.** As in MySQL 8.4, a foreign key whose columns differ from the
   referenced ones in integer size or sign, character set or collation, or

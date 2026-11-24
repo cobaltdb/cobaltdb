@@ -28,6 +28,9 @@ var doubleFunctions = map[string]bool{
 	"LOG2": true, "LOG10": true, "SIN": true, "COS": true, "TAN": true, "COT": true,
 	"ASIN": true, "ACOS": true, "ATAN": true, "ATAN2": true, "RAND": true,
 	"RADIANS": true, "DEGREES": true,
+	// The statistical aggregates are DOUBLE in MySQL.
+	"STD": true, "STDDEV": true, "STDDEV_POP": true, "STDDEV_SAMP": true,
+	"VARIANCE": true, "VAR_POP": true, "VAR_SAMP": true,
 }
 
 // approximateExpr reports whether e has an approximate (DOUBLE) value.
@@ -63,6 +66,16 @@ func approximateExpr(e Expression, ev Evaluator, depth int) bool {
 		switch name {
 		case "ABS", "CEIL", "CEILING", "FLOOR", "ROUND", "TRUNCATE", "SUM", "AVG", "MIN", "MAX":
 			// These keep a DOUBLE argument's type.
+			return len(x.Args) > 0 && approximateExpr(x.Args[0], ev, depth+1)
+		}
+		return false
+	case *WindowExpr:
+		name := strings.ToUpper(x.Function)
+		if doubleFunctions[name] {
+			return true
+		}
+		switch name {
+		case "SUM", "AVG", "MIN", "MAX", "FIRST_VALUE", "LAST_VALUE", "NTH_VALUE", "LAG", "LEAD":
 			return len(x.Args) > 0 && approximateExpr(x.Args[0], ev, depth+1)
 		}
 		return false

@@ -665,7 +665,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   OVER (...) are computed by `evalWindowStatAgg` (explicit frame, else up
   to the last peer with ORDER BY, else the partition); BIT_* aggregates
   share `computeStdevVar`'s dispatch (`computeBitAggregate`, unsigned
-  64-bit, empty input: all ones / 0).
+  64-bit, empty input: all ones / 0). STD/VARIANCE results are DOUBLE
+  (`doubleFunctions`; window functions through the `*WindowExpr` case of
+  `approximateExpr`), so ROUND of them rounds half to even.
 - **Window result order** — without ORDER BY, `evaluateWindowFunctions`
   leaves the rows in the last sorted window's order (each window
   partitions the rows in the previous window's order; partitions by key,
