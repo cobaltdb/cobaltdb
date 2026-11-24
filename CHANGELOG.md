@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A UNION/INTERSECT/EXCEPT column with text on one side and numbers on
   the other is a string column, as in MySQL: `SELECT id ... UNION SELECT
   name ...` de-duplicates 1 and '1' (they were two rows), and a DECIMAL
-  side keeps its scale ('1.50', not 1.5).
+  side keeps its scale ('1.50', not 1.5); derived tables and CTEs too.
 - `RENAME TABLE a TO b, nope TO c` fails naming the missing table
   ('nope'), as MySQL's 1146 does; it named the first table.
 - A CREATE TABLE key, full-text key or foreign key on a column the table

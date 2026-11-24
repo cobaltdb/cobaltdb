@@ -319,6 +319,7 @@ func (c *Catalog) executeCTEUnion(stmt *query.UnionStmt, args []interface{}) ([]
 	if len(leftCols) != len(rightCols) {
 		return nil, nil, ErrSetOpColumnCount
 	}
+	leftRows, rightRows = c.textSetOpSides(stmt, len(leftCols), leftRows, rightRows)
 
 	// Combine results based on set operation type, comparing rows under
 	// their columns' collations.

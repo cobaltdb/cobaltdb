@@ -1165,7 +1165,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     expression columns too (`markFoldingSelectColsExprs`). MIN/MAX of a case-insensitive argument compare folded and return
     the first value found in key order (`minMaxCompare`; the
     single-table fast path scans them in key order, grouped,
-    joined and derived aggregates). Set operations (UNION/INTERSECT/EXCEPT and their ORDER BY, top-level
+    joined and derived aggregates). A set operation column with text on
+    one side and numbers on the other compares and returns text, as in
+    MySQL (`textSetOpColumns`, `pkg/engine/set_op_text_columns.go`, by
+    declared types; derived ones `textSetOpSides`,
+    `catalog_set_op_text.go`, by values). Set operations (UNION/INTERSECT/EXCEPT and their ORDER BY, top-level
     `DB.executeUnion` and derived `executeCTEUnion`) compare and sort the
     columns that fold folded (`setOpFolds`, from the first branch's
     `resultCollations`; `FoldRowForCompare`), keeping the first row met.

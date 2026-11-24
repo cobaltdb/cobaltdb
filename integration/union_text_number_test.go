@@ -22,3 +22,20 @@ func TestUnionOfTextAndNumbers(t *testing.T) {
 		}
 	}
 }
+
+// The same holds for set operations in derived tables and CTEs.
+func TestDerivedUnionOfTextAndNumbers(t *testing.T) {
+	db, ctx := p2db(t)
+	defer func() { _ = db.Close() }()
+	mustExec(t, db, ctx, "CREATE TABLE ub (id INT, d DECIMAL(5,2), s VARCHAR(5))")
+	mustExec(t, db, ctx, "INSERT INTO ub VALUES (1, 1.50, '1'), (2, 2.00, 'b')")
+	for _, tc := range []struct{ sql, want string }{
+		{"SELECT COUNT(*) FROM (SELECT id FROM ub UNION SELECT s FROM ub) t", "3"},
+		{"SELECT * FROM (SELECT d FROM ub UNION ALL SELECT s FROM ub) t", "1.50;2.00;1;b"},
+		{"WITH c AS (SELECT id FROM ub UNION SELECT s FROM ub) SELECT * FROM c ORDER BY 1", "1;2;b"},
+	} {
+		if got := rowsToStr(t, db, ctx, tc.sql); got != tc.want {
+			t.Errorf("%s = %q, want %q", tc.sql, got, tc.want)
+		}
+	}
+}
