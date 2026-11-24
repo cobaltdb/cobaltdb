@@ -431,6 +431,12 @@ var mysqlCompatHandlers = map[string]functionHandler{
 		if err != nil || iv == nil {
 			return nil, err
 		}
+		if x, ok := iv.(query.IntervalValue); ok {
+			// The date argument's type is not known here: the result
+			// keeps its text's fractional digits.
+			x.ScaleKnown = false
+			iv = x
+		}
 		return dateAddDays(1)([]interface{}{args[2], iv})
 	},
 

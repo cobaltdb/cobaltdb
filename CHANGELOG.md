@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Date arithmetic with INTERVAL shows MySQL's fractional digits: a
+  DATE/DATETIME/TIMESTAMP operand keeps the larger of its own and the
+  interval's decimals (6 for MICROSECOND units, the amount's decimals for
+  SECOND, where a string amount counts 6: `datetime_col + INTERVAL '1'
+  SECOND` shows six digits, `+ INTERVAL 1.5 SECOND` one), and a string
+  operand gives six digits when the result has microseconds and none
+  otherwise (`'2024-01-01 00:00:00.123' + INTERVAL 1 SECOND` is
+  '2024-01-01 00:00:01.123000').
 - A string parameter of a prepared statement that is an operand of
   arithmetic (`+ - * / % DIV MOD`) is read as an integer when its text is
   a non-negative BIGINT, as MySQL 8.4 types it: `? + 1` with '5' is the

@@ -80,7 +80,9 @@ func TestTemporalExpressionResultTypes(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := strings.Join([]string{toStr(a), toStr(b), toStr(c), toStr(d)}, "|")
-	if want := "2024-02-29 13:14:16.123456|2024-02-29 13:14:15.000005|2024-02-29 00:00:00.000001|2024-02-28 13:14:15.120"; got != want {
+	// A string operand gives six fractional digits when the result has
+	// microseconds, as MySQL 8.4 prints DATE_SUB('... 13:14:15.120', ...).
+	if want := "2024-02-29 13:14:16.123456|2024-02-29 13:14:15.000005|2024-02-29 00:00:00.000001|2024-02-28 13:14:15.120000"; got != want {
 		t.Errorf("DATE_ADD fractions\n got %s\nwant %s", got, want)
 	}
 }

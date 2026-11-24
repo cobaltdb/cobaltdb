@@ -1193,6 +1193,76 @@ type IntervalValue struct {
 	// unlike a MICROSECOND interval it keeps a DATETIME(3) value at
 	// three fractional digits.
 	FracSecond bool
+	// Scale is the fractional digits the interval gives a date-time
+	// result when ScaleKnown (MySQL's interval decimals: 6 for
+	// MICROSECOND units, the amount's decimals for SECOND, else 0), and
+	// Typed reports that the date operand is a DATE/DATETIME/TIMESTAMP
+	// value rather than a string (intervalResultScale).
+	Scale      int
+	ScaleKnown bool
+	Typed      bool
+}
+
+// intervalScale is MySQL's decimals of an interval of unit whose amount
+// is e (Item_date_add_interval::resolve_type); ok is false when the
+// amount's decimals are not known from its syntax.
+func intervalScale(e Expression, unit string) (int, bool) {
+	switch {
+	case unit == "MICROSECOND" || strings.HasSuffix(unit, "_MICROSECOND"):
+		return 6, true
+	case unit != "SECOND":
+		return 0, true
+	}
+	switch x := e.(type) {
+	case *UnaryExpr:
+		return intervalScale(x.Expr, unit)
+	case *StringLiteral:
+		if x.Hex {
+			return 0, false
+		}
+		return 6, true // a string's decimals are not fixed
+	case *NumberLiteral:
+		if strings.ContainsAny(x.Raw, "eExX") {
+			if strings.ContainsAny(x.Raw, "xX") {
+				return 0, true
+			}
+			return 6, true // a DOUBLE literal
+		}
+		if i := strings.IndexByte(x.Raw, '.'); i >= 0 {
+			return min(len(x.Raw)-i-1, 6), true
+		}
+		return 0, true
+	}
+	return 0, false
+}
+
+// typedTemporalOperand reports a date operand of interval arithmetic that
+// is a DATE/DATETIME/TIMESTAMP value (a column, CAST, temporal function)
+// rather than a string, whose result MySQL types with fixed decimals.
+func typedTemporalOperand(e Expression, v interface{}, ev Evaluator) bool {
+	switch e.(type) {
+	case *StringLiteral, *PlaceholderExpr, *NullLiteral:
+		return false
+	}
+	te, ok := ev.(TemporalTypeEvaluator)
+	if !ok {
+		return false
+	}
+	switch te.TemporalType(e, v) {
+	case "DATE", "DATETIME", "TIMESTAMP":
+		return true
+	}
+	return false
+}
+
+// markTypedInterval sets Typed on an interval value applied to the date
+// operand e (value v).
+func markTypedInterval(iv interface{}, e Expression, v interface{}, ev Evaluator) interface{} {
+	if x, ok := iv.(IntervalValue); ok && x.ScaleKnown {
+		x.Typed = typedTemporalOperand(e, v, ev)
+		return x
+	}
+	return iv
 }
 
 // IntervalExpr is the SQL `INTERVAL <value> <unit>` construct, e.g.
@@ -1235,12 +1305,14 @@ func (e *IntervalExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		if !ok {
 			return nil, nil // MySQL: NULL (with a warning) for a malformed value
 		}
-		return IntervalValue{Unit: unit, Months: months, Micros: micros}, nil
+		scale, known := intervalScale(e.Value, unit)
+		return IntervalValue{Unit: unit, Months: months, Micros: micros, Scale: scale, ScaleKnown: known}, nil
 	}
+	scale, known := intervalScale(e.Value, unit)
 	if unit == "SECOND" {
 		// INTERVAL 1.5 SECOND keeps its fraction (MySQL adds 1.5 s).
 		if micros, ok := fractionalSeconds(v); ok {
-			return IntervalValue{N: micros, Unit: "MICROSECOND", FracSecond: true}, nil
+			return IntervalValue{N: micros, Unit: "MICROSECOND", FracSecond: true, Scale: scale, ScaleKnown: known}, nil
 		}
 	}
 	if f, isFloat := v.(float64); isFloat {
@@ -1253,7 +1325,7 @@ func (e *IntervalExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	if !ok {
 		return nil, fmt.Errorf("INTERVAL value must be numeric, got %T", v)
 	}
-	return IntervalValue{N: n, Unit: unit}, nil
+	return IntervalValue{N: n, Unit: unit, Scale: scale, ScaleKnown: known}, nil
 }
 
 // fractionalSeconds is v as microseconds when it is a number or numeric
@@ -1412,6 +1484,12 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	}
 	if v, ok := decimalIntegerOverflow(ev, e, left, right); ok {
 		return v, nil
+	}
+	if e.Operator == TokenPlus || e.Operator == TokenMinus {
+		right = markTypedInterval(right, e.Left, left, ev)
+		if e.Operator == TokenPlus {
+			left = markTypedInterval(left, e.Right, right, ev)
+		}
 	}
 	v, err := ev.EvalBinaryExpr(left, right, e.Operator)
 	if e.Operator == TokenSlash && err == nil {
@@ -2037,6 +2115,12 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 		// (SELECT RAND(1), RAND(1) gives one value twice); the call site
 		// names it.
 		return ev.EvalFunctionCall("RAND_SEQ", []interface{}{args[0], randSite(e)}, false)
+	}
+	if len(args) == 2 && len(e.Args) == 2 {
+		switch strings.ToUpper(e.Name) {
+		case "DATE_ADD", "DATE_SUB", "ADDDATE", "SUBDATE":
+			args[1] = markTypedInterval(args[1], e.Args[0], args[0], ev)
+		}
 	}
 	v, err := ev.EvalFunctionCall(e.Name, args, e.Distinct)
 	if err == nil && jsonLayoutFunctions[strings.ToUpper(e.Name)] {

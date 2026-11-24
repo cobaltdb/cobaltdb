@@ -475,10 +475,24 @@ func formatIntervalResult(res time.Time, s string, iv query.IntervalValue) strin
 	if dot := strings.LastIndexByte(s, '.'); dot > 10 && allDigitsString(s[dot+1:]) {
 		frac = len(s) - dot - 1
 	}
-	if frac > 0 && strings.Contains(iv.Unit, "MICROSECOND") && !iv.FracSecond {
+	switch {
+	case iv.ScaleKnown && iv.Typed:
+		// A DATE/DATETIME operand: MySQL's result keeps the larger of its
+		// and the interval's decimals (DATETIME + INTERVAL '1' SECOND
+		// shows six digits, + INTERVAL 1.5 SECOND one).
+		frac = max(frac, iv.Scale)
+	case iv.ScaleKnown:
+		// A string operand gives a string, with six digits when it has
+		// microseconds and none otherwise.
+		frac = 0
+		if res.Nanosecond() != 0 {
+			frac = 6
+		}
+	}
+	if frac > 0 && strings.Contains(iv.Unit, "MICROSECOND") && !iv.FracSecond && !iv.ScaleKnown {
 		frac = 6 // DATETIME(3) + INTERVAL 1 MICROSECOND is DATETIME(6)
 	}
-	if frac == 0 && res.Nanosecond() != 0 {
+	if frac == 0 && res.Nanosecond() != 0 && !iv.ScaleKnown {
 		// A result with microseconds shows six digits, one without
 		// none (MySQL: '2024-01-01' + INTERVAL 1000000 MICROSECOND is
 		// '2024-01-01 00:00:01', + INTERVAL 1.5 SECOND '... 00:00:01.500000').
