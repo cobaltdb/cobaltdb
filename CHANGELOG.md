@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- An IF or CASE select item is written with the scale of the branch
+  that produced the row's value, as MySQL prints it: `IF(paid, amount,
+  0)` is '10.50' for a DECIMAL(8,2) amount and '0' otherwise, `CASE WHEN
+  x THEN 1 ELSE 2.50 END` is '2.50' (trailing zeros were lost). A DOUBLE
+  branch keeps the result a DOUBLE.
 - A DECIMAL value past float64's digits substituted into HAVING (an
   aggregate such as `SUM(d)` of a `DECIMAL(30,2)`, or its alias) keeps
   its value; it became 0, so `HAVING SUM(d) > 100` dropped the group.

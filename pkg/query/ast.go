@@ -1876,6 +1876,9 @@ type FunctionCall struct {
 	Distinct bool // for COUNT(DISTINCT col)
 	OrderBy  []*OrderByExpr
 	Filter   Expression
+	// ScaledResult marks an IF that is a select item: its DECIMAL branch's
+	// value keeps the branch's scale (scaledBranchValue).
+	ScaledResult bool
 }
 
 func (e *FunctionCall) nodeType() string { return "FunctionCall" }
@@ -2006,7 +2009,11 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 			if err != nil {
 				return nil, err
 			}
-			return stringTypedBranchValue(e.Args[1:], branch, v, ev), nil
+			v = stringTypedBranchValue(e.Args[1:], branch, v, ev)
+			if e.ScaledResult {
+				v = scaledBranchValue(e.Args[1:], branch, v, ev)
+			}
+			return v, nil
 		}
 	}
 	args := make([]interface{}, len(e.Args))
@@ -3310,6 +3317,8 @@ type CaseExpr struct {
 	Expr  Expression
 	Whens []*WhenClause
 	Else  Expression
+	// ScaledResult: see FunctionCall.ScaledResult.
+	ScaledResult bool
 }
 
 // WhenClause represents a WHEN clause in CASE

@@ -401,9 +401,67 @@ func (e *CaseExpr) branchValue(branch Expression, ev Evaluator) (interface{}, er
 		stringTyped = stringTyped || isTextLiteral(w.Result)
 	}
 	if !stringTyped {
+		if e.ScaledResult {
+			branches := []Expression{e.Else}
+			for _, w := range e.Whens {
+				branches = append(branches, w.Result)
+			}
+			return scaledBranchValue(branches, branch, v, ev), nil
+		}
 		return v, nil
 	}
 	return StringContextText(branch, v, ev), nil
+}
+
+// MySQL prints an IF or CASE select item's value with the scale of the
+// branch that produced it: IF(paid, amount, 0) is '10.50' for a
+// DECIMAL(8,2) amount and '0' otherwise, CASE WHEN x THEN 1 ELSE 2.50 END
+// is '2.50'. The engine holds such DECIMALs as float64s, which lost the
+// trailing zeros.
+
+// scaledBranchValue is v, the value of a DECIMAL-typed branch, as a
+// Decimal written with the branch's scale; other values are returned
+// unchanged. Only select items are marked (markScaledResult), so nested
+// uses (SUM(IF(...))) keep their float64s.
+func scaledBranchValue(branches []Expression, branch Expression, v interface{}, ev Evaluator) interface{} {
+	for _, b := range branches {
+		if b != nil && ApproximateExpr(b, ev) {
+			return v // a DOUBLE branch makes the result a DOUBLE
+		}
+	}
+	var f float64
+	switch x := v.(type) {
+	case float64:
+		f = x
+	case int64:
+		f = float64(x) // a whole DECIMAL value reads back as an integer
+	default:
+		return v
+	}
+	if math.IsNaN(f) || math.IsInf(f, 0) || math.Abs(f) >= 1e15 {
+		return v
+	}
+	scale, ok := decimalScaleOf(branch, ev)
+	if !ok || scale <= 0 || scale > 30 {
+		return v
+	}
+	return Decimal(strconv.FormatFloat(f, 'f', scale, 64))
+}
+
+// markScaledResult marks a select item that is IF or CASE (see
+// scaledBranchValue).
+func markScaledResult(e Expression) {
+	if a, ok := e.(*AliasExpr); ok {
+		e = a.Expr
+	}
+	switch x := e.(type) {
+	case *CaseExpr:
+		x.ScaledResult = true
+	case *FunctionCall:
+		if strings.EqualFold(x.Name, "IF") {
+			x.ScaledResult = true
+		}
+	}
 }
 
 func isNumberValue(v interface{}) bool {

@@ -2340,7 +2340,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   window aggregates and scalar subqueries (also as operands,
   `scalarSubqueryType`), when an operand is a DECIMAL
   column or a literal with a decimal point; IF/CASE are left alone (MySQL
-  prints each row's branch with its own scale) unless every non-NULL
+  prints each row's branch with its own scale: a select-item IF/CASE,
+  marked `ScaledResult` by the parser, `markScaledResult`, returns a
+  DECIMAL branch's float as a Decimal with the branch's scale,
+  `scaledBranchValue`, unless a branch is DOUBLE) unless every non-NULL
   branch has one DECIMAL scale (`sameScaleBranches`), and as the argument
   of SUM/AVG/MIN/MAX the widest branch gives the scale
   (`aggregateArgScale`). A DECIMAL branch of an IF/CASE/COALESCE/IFNULL with a

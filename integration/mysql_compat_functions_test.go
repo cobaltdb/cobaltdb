@@ -156,7 +156,9 @@ func TestMySQLCompatIfFunction(t *testing.T) {
 			}
 			got = append(got, fmt.Sprintf("%v", v))
 		}
-		want := []string{"10", "0"}
+		// 100/v is a DECIMAL with scale 4, which the IF item keeps per
+		// row as MySQL 8.4 prints it (10.0000, 0).
+		want := []string{"10.0000", "0"}
 		if len(got) != len(want) {
 			t.Fatalf("got %v, want %v", got, want)
 		}

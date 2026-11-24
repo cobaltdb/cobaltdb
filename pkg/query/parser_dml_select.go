@@ -335,6 +335,7 @@ func (p *Parser) parseSelectListWithText() ([]Expression, []string, error) {
 		if err != nil {
 			return nil, nil, err
 		}
+		markScaledResult(expr)
 		columns = append(columns, expr)
 		text := p.selectItemText(expr, start, p.pos)
 		recorded = recorded || text != ""
