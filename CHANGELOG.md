@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `@@character_set_system` is utf8mb3, as MySQL 8.4 reports it (it was
+  utf8), and `@@character_set_filesystem` (binary) exists.
 - String parameters of prepared statements take the DECIMAL type MySQL
   derives for them: in arithmetic when the text is no non-negative
   BIGINT ('2.5', '-3') or the other operand is a decimal literal, and in

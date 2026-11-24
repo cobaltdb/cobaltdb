@@ -1626,7 +1626,7 @@ func octetLength(charLen interface{}) interface{} {
 var knownSystemVariables = []string{
 	"auto_increment_increment", "auto_increment_offset", "autocommit",
 	"character_set_client", "character_set_connection", "character_set_database",
-	"character_set_results", "character_set_server", "character_set_system",
+	"character_set_results", "character_set_server", "character_set_system", "character_set_filesystem",
 	"collation_connection", "collation_database", "collation_server",
 	"foreign_key_checks", "have_query_cache", "init_connect", "interactive_timeout",
 	"license", "lower_case_table_names", "max_allowed_packet", "max_connections",

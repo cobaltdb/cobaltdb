@@ -1077,7 +1077,9 @@ func systemVariableValue(name string) interface{} {
 	case "transaction_read_only", "tx_read_only", "read_only":
 		return int64(0)
 	case "character_set_system":
-		return "utf8"
+		return "utf8mb3" // MySQL 8.4 names it so
+	case "character_set_filesystem":
+		return "binary"
 	case "max_connections":
 		return int64(151)
 	case "sql_select_limit":
