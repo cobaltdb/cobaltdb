@@ -109,6 +109,10 @@ func toNumber(v interface{}) float64 {
 	case string:
 		n, _ := strconv.ParseFloat(val, 64)
 		return n
+	case query.Decimal:
+		return val.Float64()
+	case uint64:
+		return float64(val)
 	default:
 		return 0
 	}
@@ -181,6 +185,10 @@ func valueToLiteral(v interface{}) query.Expression {
 		return &query.NumberLiteral{Value: float64(val), Raw: strconv.FormatInt(val, 10)}
 	case int:
 		return &query.NumberLiteral{Value: float64(val), Raw: strconv.Itoa(val)}
+	case query.Decimal:
+		// Raw keeps the digits: exact past float64, and the scale for
+		// DecimalText (a DECIMAL '2.500' substituted into HAVING was 0).
+		return &query.NumberLiteral{Value: val.Float64(), Raw: string(val)}
 	default:
 		_ = val
 		return &query.NumberLiteral{Value: toNumber(v)}
@@ -200,6 +208,8 @@ func valueToExpr(val interface{}) query.Expression {
 		return &query.NumberLiteral{Value: float64(v), Raw: strconv.Itoa(v)}
 	case int64:
 		return &query.NumberLiteral{Value: float64(v), Raw: strconv.FormatInt(v, 10)}
+	case query.Decimal:
+		return &query.NumberLiteral{Value: v.Float64(), Raw: string(v)}
 	case bool:
 		if v {
 			return &query.NumberLiteral{Value: 1, Raw: "1"}

@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A DECIMAL value past float64's digits substituted into HAVING (an
+  aggregate such as `SUM(d)` of a `DECIMAL(30,2)`, or its alias) keeps
+  its value; it became 0, so `HAVING SUM(d) > 100` dropped the group.
 - A row a BEFORE INSERT trigger refuses (SIGNAL or an error) gives its
   AUTO_INCREMENT value back, as in MySQL, where the row was never
   written: the next row takes it (it was lost).
