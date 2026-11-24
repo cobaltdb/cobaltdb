@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+
+- **An INT PRIMARY KEY without AUTO_INCREMENT no longer generates values
+  over the MySQL protocol.** MySQL refuses an INSERT that leaves such a key
+  out (1364 "Field 'id' doesn't have a default value") or gives it NULL
+  (1048), and a non-strict session stores the implicit default 0; CobaltDB
+  numbered the row like SQLite's INTEGER PRIMARY KEY. The embedded API keeps
+  the row-id behavior. Declare the column AUTO_INCREMENT to have keys
+  generated over the MySQL protocol.
 - sql_mode NO_UNSIGNED_SUBTRACTION makes a subtraction with an UNSIGNED
   operand signed (`CAST(1 AS UNSIGNED) - 2` is -1, not 1690), and
   TIME_TRUNCATE_FRACTIONAL cuts fractional seconds written to TIME,

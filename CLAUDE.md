@@ -2045,7 +2045,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   replication master. The SET clause parses with session variable
   substitution off (`@v` are the row's fields).
 - **NULL primary keys** — only an INTEGER (or AUTO_INCREMENT) primary key
-  left out or given NULL takes a generated value (`buildInsertRow`); a key
+  left out or given NULL takes a generated value (`buildInsertRow`); the
+  INTEGER one only through the embedded API (SQLite's row id,
+  `rowidPrimaryKey`): MySQL protocol sessions (`updateSetIsSequential`)
+  refuse it like MySQL (1364 left out, 1048 NULL; non-strict 0); a key
   of another type is NOT NULL like every key column (1048, 1364 when left
   out; non-strict: the implicit default '', re-keyed after validation by
   `defaultPrimaryKeyKey`). Rows earlier versions stored under a generated

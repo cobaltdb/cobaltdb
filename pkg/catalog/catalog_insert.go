@@ -1539,7 +1539,7 @@ func (c *Catalog) defaultPrimaryKeyKey(table *TableDef, row []interface{}, hasPr
 	// non-strict write's implicit default, '').
 	// (generated is the AUTO_INCREMENT column's value when the key is not
 	// that column: nothing to re-key, and it must not be given back.)
-	nonIntegerGenerated := col.Type != "INTEGER" && generated > 0 && !nonKeyAutoIncrement(table)
+	nonIntegerGenerated := !rowidPrimaryKey(col) && generated > 0 && !nonKeyAutoIncrement(table)
 	if !nonIntegerGenerated && (hasPrimaryKey || col.defaultExpr == nil) {
 		return "", false
 	}
@@ -1720,7 +1720,7 @@ func (c *Catalog) buildInsertRow(table *TableDef, insertColIndices []int, insert
 	var omittedNoDefault []int // non-strict: these get implicit defaults
 	if checkDefaults {
 		for i, col := range table.Columns {
-			if !supplied[i] && (col.NotNull || col.PrimaryKey || col.NoDefault) && !col.AutoIncrement && (!col.PrimaryKey || len(table.PrimaryKey) > 1 || col.Type != "INTEGER") && col.defaultExpr == nil && col.generatedExpr == nil {
+			if !supplied[i] && (col.NotNull || col.PrimaryKey || col.NoDefault) && !col.AutoIncrement && (!col.PrimaryKey || len(table.PrimaryKey) > 1 || !rowidPrimaryKey(&table.Columns[i])) && col.defaultExpr == nil && col.generatedExpr == nil {
 				if _, ok := EnumImplicitDefault(&table.Columns[i]); ok {
 					// A NOT NULL ENUM defaults to its first member, as in
 					// MySQL (strict mode too): no 1364.
@@ -1840,7 +1840,7 @@ func (c *Catalog) buildInsertRow(table *TableDef, insertColIndices []int, insert
 	// turns into the type's implicit default: a VARCHAR key given NULL or
 	// left out was stored as the generated number ('1', '2', ...).
 	for i, col := range table.Columns {
-		if col.PrimaryKey && rowValues[i] == nil && autoIncValue > 0 && (col.Type == "INTEGER" || col.AutoIncrement) {
+		if col.PrimaryKey && rowValues[i] == nil && autoIncValue > 0 && (rowidPrimaryKey(&table.Columns[i]) || col.AutoIncrement) {
 			rowValues[i] = autoIncrementCell(&table.Columns[i], autoIncValue)
 		}
 	}
@@ -3716,4 +3716,14 @@ func nonDeterministicValue(e query.Expression) bool {
 		return nonDeterministicValue(x.Expr)
 	}
 	return false
+}
+
+// rowidPrimaryKey reports an INTEGER primary key column that takes a
+// generated value when an INSERT leaves it out or gives it NULL, as
+// SQLite's INTEGER PRIMARY KEY does (the embedded API). MySQL protocol
+// sessions (bound with BindSequentialUpdateSet) follow MySQL instead: a
+// key without AUTO_INCREMENT is refused (1364 left out, 1048 NULL) or,
+// non-strict, takes its implicit default 0.
+func rowidPrimaryKey(col *ColumnDef) bool {
+	return col.Type == "INTEGER" && !updateSetSequential()
 }
