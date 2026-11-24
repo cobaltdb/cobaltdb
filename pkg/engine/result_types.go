@@ -2210,6 +2210,11 @@ func (db *DB) declaredResultTypesForArgs(stmt *query.SelectStmt, columns []strin
 				ctes = map[string]resultSource{paramTypesKey: {types: make([]string, len(args))}}
 			}
 			ctes[paramTypesKey].types[i] = "DOUBLE"
+		case query.Decimal:
+			if ctes == nil {
+				ctes = map[string]resultSource{paramTypesKey: {types: make([]string, len(args))}}
+			}
+			ctes[paramTypesKey].types[i] = "DECIMAL(65,30)" // a decimal string in arithmetic
 		}
 	}
 	return db.declaredResultTypesWith(stmt, columns, ctes)

@@ -2470,7 +2470,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   placeholders count as integer operands for DECIMAL scales
   (`declaredResultTypesForArgs`; string arguments of placeholders in
   arithmetic with integer text become integers first, in `DB.execute`/
-  `DB.query`, `numericStringParams`, as MySQL derives a parameter's type);
+  `DB.query`, `numericStringParams`, as MySQL derives a parameter's type: other
+  numeric texts, and any text next to a decimal literal or in ROUND/
+  TRUNCATE/CAST AS SIGNED, become a query.Decimal typed DECIMAL(65,30),
+  ABS/CEIL/FLOOR arguments a float64);
   spatial columns (POINT, GEOMETRY, ...) are binary (BLOB hint);
   YEAR columns get a YEAR hint (MYSQL_TYPE_YEAR, zero-filled to four
   digits in text results, `formatYears`; not for MIN/MAX);

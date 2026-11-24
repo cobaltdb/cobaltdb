@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"fmt"
 	"testing"
 )
 
@@ -27,6 +28,12 @@ func TestStringParameterArithmetic(t *testing.T) {
 		{"SELECT ? + 1", []interface{}{"2.5"}, float64(3.5)},
 		{"SELECT ? + 1", []interface{}{"-3"}, float64(-2)},
 		{"SELECT CONCAT(?, 'x')", []interface{}{"12"}, "12x"},
+		// ROUND/TRUNCATE and CAST AS SIGNED read the text as a DECIMAL,
+		// ABS/CEIL/FLOOR as a DOUBLE, as MySQL derives the parameter.
+		{"SELECT CAST(? AS SIGNED)", []interface{}{"3.7"}, int64(4)},
+		{"SELECT CEIL(?)", []interface{}{"2.1"}, float64(3)},
+		{"SELECT ROUND(?, 1)", []interface{}{"2.25"}, "2.3"},
+		{"SELECT ? + 1.5", []interface{}{"5"}, "6.5"},
 	} {
 		rows, err := db.Query(ctx, tc.sql, tc.args...)
 		if err != nil {
@@ -40,8 +47,13 @@ func TestStringParameterArithmetic(t *testing.T) {
 			t.Fatal(err)
 		}
 		_ = rows.Close()
-		if got != tc.want {
+		if fmt.Sprint(got) != fmt.Sprint(tc.want) || (isInt(tc.want) && !isInt(got)) {
 			t.Errorf("%s %v = %#v, want %#v", tc.sql, tc.args, got, tc.want)
 		}
 	}
+}
+
+func isInt(v interface{}) bool {
+	_, ok := v.(int64)
+	return ok
 }

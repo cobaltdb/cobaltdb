@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- String parameters of prepared statements take the DECIMAL type MySQL
+  derives for them: in arithmetic when the text is no non-negative
+  BIGINT ('2.5', '-3') or the other operand is a decimal literal, and in
+  ROUND/TRUNCATE and CAST AS SIGNED (`? + 1` with '2.5' is
+  3.500000000000000000000000000000, `ROUND(?, 1)` of '2.25' is 2.3,
+  `CAST(? AS SIGNED)` of '3.7' is 4); ABS/CEIL/FLOOR read them as DOUBLEs.
 - PI()'s six decimals carry through arithmetic as in MySQL: `PI() + 0` is
   3.141593, `PI() * 2` 6.283185, `PI() / 2` 1.5707963268 (in results and
   string contexts); an exponent literal or DOUBLE function drops them.
