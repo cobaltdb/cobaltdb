@@ -366,16 +366,54 @@ type RowFolds []foldKind
 // collation; nil when none folds.
 func (c *Catalog) setOpFolds(stmt query.Statement) RowFolds {
 	colls := c.resultCollations(stmt)
+	first := firstSetOpBranch(stmt)
+	n := len(colls)
+	if first != nil && len(first.Columns) > n {
+		n = len(first.Columns)
+	}
 	var folds RowFolds
-	for i, coll := range colls {
-		if k := collationFoldKind(coll); k.on() {
+	for i := 0; i < n; i++ {
+		coll := ""
+		if i < len(colls) {
+			coll = colls[i]
+		}
+		k := collationFoldKind(coll)
+		if coll == "" && first != nil && i < len(first.Columns) && isTextLiteralItem(first.Columns[i]) {
+			// A string literal has the connection's collation, so
+			// 'a' UNION 'A' is one row under a _ci default, as in MySQL.
+			k = c.literalFold()
+		}
+		if k.on() {
 			if folds == nil {
-				folds = make(RowFolds, len(colls))
+				folds = make(RowFolds, n)
 			}
 			folds[i] = k
 		}
 	}
 	return folds
+}
+
+// firstSetOpBranch is the first SELECT of a set operation (or stmt).
+func firstSetOpBranch(stmt query.Statement) *query.SelectStmt {
+	for {
+		switch s := stmt.(type) {
+		case *query.SelectStmt:
+			return s
+		case *query.UnionStmt:
+			stmt = s.Left
+		default:
+			return nil
+		}
+	}
+}
+
+// isTextLiteralItem reports a select item that is a string literal.
+func isTextLiteralItem(e query.Expression) bool {
+	if a, ok := e.(*query.AliasExpr); ok {
+		e = a.Expr
+	}
+	sl, ok := e.(*query.StringLiteral)
+	return ok && !sl.Hex
 }
 
 // SetOperationFolds is setOpFolds for the engine's top-level set

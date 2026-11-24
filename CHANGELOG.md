@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A set operation column of string literals compares under the
+  connection's collation: `'a' UNION 'A'` is one row under a
+  case-insensitive default collation, as in MySQL (it was two).
 - A UNION/INTERSECT/EXCEPT column with text on one side and numbers on
   the other is a string column, as in MySQL: `SELECT id ... UNION SELECT
   name ...` de-duplicates 1 and '1' (they were two rows), and a DECIMAL
