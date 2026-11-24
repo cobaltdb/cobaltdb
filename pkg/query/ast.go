@@ -2622,6 +2622,12 @@ type FoldingInSubqueryEvaluator interface {
 }
 
 // QuantifiedEvaluator evaluates expr op ANY|ALL (subquery).
+// RowSubqueryComparisonEvaluator evaluates row op (SELECT ...): the
+// subquery must return at most one row of len(row) columns (no row: NULL).
+type RowSubqueryComparisonEvaluator interface {
+	EvalRowSubqueryComparison(row []interface{}, q *SelectStmt, op TokenType) (interface{}, error)
+}
+
 type QuantifiedEvaluator interface {
 	EvalQuantifiedSubquery(val interface{}, q *SelectStmt, op TokenType, all bool) (interface{}, error)
 }
@@ -2629,6 +2635,22 @@ type QuantifiedEvaluator interface {
 func (e *InExpr) nodeType() string { return "InExpr" }
 func (e *InExpr) expressionNode()  {}
 func (e *InExpr) Evaluate(ev Evaluator) (interface{}, error) {
+	if row, ok := e.Expr.(*RowExpr); ok && e.Subquery != nil && e.Compare != 0 {
+		// (a, b) op (SELECT x, y): a row comparison with the subquery's row.
+		re, ok := ev.(RowSubqueryComparisonEvaluator)
+		if !ok {
+			return nil, fmt.Errorf("row value comparisons with subqueries are not supported here")
+		}
+		vals := make([]interface{}, len(row.Items))
+		for i, item := range row.Items {
+			v, err := item.Evaluate(ev)
+			if err != nil {
+				return nil, err
+			}
+			vals[i] = v
+		}
+		return re.EvalRowSubqueryComparison(vals, e.Subquery, e.Compare)
+	}
 	if row, ok := e.Expr.(*RowExpr); ok && e.Subquery != nil && e.Compare == 0 {
 		re, ok := ev.(RowInSubqueryEvaluator)
 		if !ok {

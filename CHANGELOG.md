@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Row comparisons with a subquery work.** `(a, b) = (SELECT x, y ...)` and
+  `<>`, `<`, `<=`, `>`, `>=` (the subquery on either side, correlated or
+  not) were a syntax error; as in MySQL, the subquery's single row is
+  compared like a row constructor, NULL when it returns no row and error
+  1242 with more than one.
+
 - **ROUND of STD/STDDEV/VARIANCE results rounds half to even.** These
   aggregates are DOUBLE in MySQL, so `ROUND(VAR_SAMP(x), 4)` of 306.28125
   is 306.2812; CobaltDB rounded half away from zero (306.2813). The same

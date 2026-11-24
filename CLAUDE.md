@@ -1459,7 +1459,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   must copy those fields. A scalar subquery of more than one column is
   1241 (`EvalSubquery`). `(a, b) IN (SELECT ...)` is an `InExpr` whose Expr is a
   `*query.RowExpr` (`EvalRowInSubquery`; a cached result of 32+ rows is
-  keyed by its most distinct column, `rowInIndex`); expression walkers must descend
+  keyed by its most distinct column, `rowInIndex`); `(a, b) op (SELECT x, y)`
+  is the same InExpr with `Compare` set (quantified comparisons never hold
+  a row), evaluated by `EvalRowSubqueryComparison` over the subquery's one
+  row (NULL without one, 1242 with more); expression walkers must descend
   into RowExpr items (`query.MapRow`), or placeholders and outer
   references inside the row are missed. A view over a set operation is stored the same
   way (`parseCreateView`; its column list names the first branch's

@@ -1461,6 +1461,43 @@ func (ctx *EvalContext) evalInSubquery(val interface{}, q *query.SelectStmt, not
 // (query.RowInSubqueryEvaluator) under three-valued logic: TRUE when a
 // subquery row equals the row, otherwise NULL when a row could equal it
 // but for NULLs, otherwise FALSE (over an empty result: FALSE).
+// EvalRowSubqueryComparison evaluates (a, b) op (SELECT x, y) as MySQL
+// does: the subquery's single row is compared like a row constructor
+// (query.RowComparison over the values), NULL without a row, 1242 with
+// more than one.
+func (ctx *EvalContext) EvalRowSubqueryComparison(row []interface{}, q *query.SelectStmt, op query.TokenType) (interface{}, error) {
+	subq := ctx.Catalog.resolveOuterRefsForSubquery(q, ctx.Row, ctx.Columns)
+	res, _, err := ctx.Catalog.runSubqueryResult(q, subq, ctx.Args)
+	if err != nil {
+		return nil, err
+	}
+	if len(res.cols) != len(row) {
+		return nil, fmt.Errorf("Operand should contain %d column(s)", len(row)) //nolint:staticcheck // MySQL's message (1241)
+	}
+	switch len(res.rows) {
+	case 0:
+		return nil, nil
+	case 1:
+	default:
+		return nil, fmt.Errorf("scalar subquery returned %d rows instead of 1", len(res.rows))
+	}
+	l := make([]query.Expression, len(row))
+	r := make([]query.Expression, len(row))
+	for i, v := range row {
+		l[i] = valueToExpr(v)
+		var w interface{}
+		if i < len(res.rows[0]) {
+			w = res.rows[0][i]
+		}
+		r[i] = valueToExpr(w)
+	}
+	cmp, err := query.RowComparison(l, op, r)
+	if err != nil {
+		return nil, err
+	}
+	return cmp.Evaluate(ctx)
+}
+
 func (ctx *EvalContext) EvalRowInSubquery(row []interface{}, q *query.SelectStmt, not bool) (interface{}, error) {
 	subq := ctx.Catalog.resolveOuterRefsForSubquery(q, ctx.Row, ctx.Columns)
 	res, cached, err := ctx.Catalog.runSubqueryResult(q, subq, ctx.Args)

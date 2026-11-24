@@ -453,10 +453,40 @@ func comparisonExpr(left Expression, op TokenType, right Expression) (Expression
 	if !lok && !rok {
 		return &BinaryExpr{Left: left, Operator: op, Right: right}, nil
 	}
+	// (a, b) op (SELECT x, y): the subquery's one row is the other row.
+	// It stays an InExpr of the row with Compare set, a shape quantified
+	// comparisons never take (they refuse rows; = ANY is IN, Compare 0).
+	if sq, ok := right.(*SubqueryExpr); ok && lok && op != TokenNullSafeEq {
+		return &InExpr{Expr: lrow, Subquery: sq.Query, Compare: op}, nil
+	}
+	if sq, ok := left.(*SubqueryExpr); ok && rok && op != TokenNullSafeEq {
+		return &InExpr{Expr: rrow, Subquery: sq.Query, Compare: mirroredComparison(op)}, nil
+	}
 	if !lok || !rok {
 		return nil, fmt.Errorf("row value misused: a row can only be compared with another row")
 	}
 	return rowComparison(lrow.Items, op, rrow.Items)
+}
+
+// mirroredComparison is op with its operands swapped (a < b is b > a).
+func mirroredComparison(op TokenType) TokenType {
+	switch op {
+	case TokenLt:
+		return TokenGt
+	case TokenLte:
+		return TokenGte
+	case TokenGt:
+		return TokenLt
+	case TokenGte:
+		return TokenLte
+	}
+	return op
+}
+
+// RowComparison is rowComparison for callers outside the parser: l op r
+// over rows of equal size as scalar comparisons.
+func RowComparison(l []Expression, op TokenType, r []Expression) (Expression, error) {
+	return rowComparison(l, op, r)
 }
 
 // rowComparison rewrites a row comparison into scalar comparisons with the
