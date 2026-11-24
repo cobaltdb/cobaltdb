@@ -1,0 +1,201 @@
+package catalog
+
+import (
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// fkColumnType is a column's type as InnoDB compares the two sides of a
+// foreign key: integers by size and sign, strings by collation, the other
+// types by kind (DATETIME and TIMESTAMP are one kind, lengths and
+// fractional digits do not count).
+type fkColumnType struct {
+	kind      string
+	size      int
+	unsigned  bool
+	collation string
+}
+
+// fkTypeOf reads col's declared type; false when it has none (tables from
+// before SQLType was kept) or its kind is not compared.
+func fkTypeOf(t *TableDef, col *ColumnDef) (fkColumnType, bool) {
+	decl := strings.ToUpper(strings.TrimSpace(col.SQLType))
+	if decl == "" {
+		return fkColumnType{}, false
+	}
+	base := decl
+	if i := strings.IndexAny(base, "( "); i >= 0 {
+		base = base[:i]
+	}
+	out := fkColumnType{unsigned: strings.Contains(decl, " UNSIGNED")}
+	switch base {
+	case "TINYINT", "BOOL", "BOOLEAN":
+		out.kind, out.size = "int", 1
+	case "SMALLINT":
+		out.kind, out.size = "int", 2
+	case "MEDIUMINT":
+		out.kind, out.size = "int", 3
+	case "INT", "INTEGER":
+		out.kind, out.size = "int", 4
+	case "BIGINT":
+		out.kind, out.size = "int", 8
+	case "SERIAL":
+		out.kind, out.size, out.unsigned = "int", 8, true
+	case "DECIMAL", "NUMERIC", "DEC", "FIXED":
+		out.kind = "decimal"
+	case "FLOAT":
+		out.kind = "float"
+		// FLOAT(p) with p > 24 is a DOUBLE; FLOAT(M,D) stays single.
+		if open := strings.IndexByte(decl, '('); open >= 0 {
+			if end := strings.IndexByte(decl[open:], ')'); end > 0 {
+				arg := decl[open+1 : open+end]
+				if p, err := strconv.Atoi(strings.TrimSpace(arg)); err == nil && p > 24 {
+					out.kind = "double"
+				}
+			}
+		}
+	case "DOUBLE", "REAL":
+		out.kind = "double"
+	case "CHAR", "VARCHAR", "CHARACTER":
+		out.kind = "string"
+		out.collation = fkCollation(t, col)
+	case "ENUM":
+		out.kind = "enum"
+	case "SET":
+		out.kind = "set"
+	case "BINARY", "VARBINARY":
+		out.kind = "binary"
+	case "DATE":
+		out.kind = "date"
+	case "DATETIME", "TIMESTAMP":
+		out.kind = "datetime"
+	case "TIME":
+		out.kind = "time"
+	case "YEAR":
+		out.kind = "year"
+	case "BIT":
+		out.kind = "bit"
+	default:
+		return fkColumnType{}, false
+	}
+	if out.kind != "int" {
+		out.unsigned = false
+	}
+	return out, true
+}
+
+// fkCollation is the collation a text column compares with: its own, else
+// its table's default, else the byte-wise default.
+func fkCollation(t *TableDef, col *ColumnDef) string {
+	coll := col.Collation
+	if coll == "" {
+		coll = t.Collation
+	}
+	coll = strings.ToLower(normalizeCollation(coll))
+	if coll == "" {
+		coll = strings.ToLower(DefaultCollation)
+	}
+	return coll
+}
+
+// foreignKeyTypesError returns MySQL's 3780 when a column pair of fk
+// (declared on child, referencing parent) has types InnoDB cannot compare;
+// nil when parent is unknown or a type is not declared.
+func foreignKeyTypesError(child *TableDef, fk ForeignKeyDef, name string, parent *TableDef) error {
+	if parent == nil || len(fk.Columns) != len(fk.ReferencedColumns) {
+		return nil
+	}
+	for i, colName := range fk.Columns {
+		col := columnByName(child, colName)
+		ref := columnByName(parent, fk.ReferencedColumns[i])
+		if col == nil || ref == nil {
+			continue
+		}
+		a, okA := fkTypeOf(child, col)
+		b, okB := fkTypeOf(parent, ref)
+		if !okA || !okB || a == b {
+			continue
+		}
+		return fmt.Errorf("Referencing column '%s' and referenced column '%s' in foreign key constraint '%s' are incompatible.", col.Name, ref.Name, name) //nolint:staticcheck // MySQL's message (3780)
+	}
+	return nil
+}
+
+// foreignKeyParentLocked is the table fk references (child itself for a
+// self-reference), nil when it does not exist (FOREIGN_KEY_CHECKS=0).
+func (c *Catalog) foreignKeyParentLocked(child *TableDef, fk ForeignKeyDef) *TableDef {
+	if strings.EqualFold(fk.ReferencedTable, child.Name) {
+		return child
+	}
+	if parent, err := c.getTableLocked(fk.ReferencedTable); err == nil {
+		return parent
+	}
+	return nil
+}
+
+// foreignKeyTypesAfterChangeLocked checks the foreign keys a changed
+// column of table takes part in, on either side, with table's new
+// definition (MODIFY/CHANGE), as MySQL refuses a type the other side
+// cannot be compared with (3780).
+func (c *Catalog) foreignKeyTypesAfterChangeLocked(table *TableDef, column string) error {
+	for i, fk := range table.ForeignKeys {
+		if !containsFold(fk.Columns, column) && !(strings.EqualFold(fk.ReferencedTable, table.Name) && containsFold(fk.ReferencedColumns, column)) {
+			continue
+		}
+		if err := foreignKeyTypesError(table, fk, foreignKeyName(table, fk, i), c.foreignKeyParentLocked(table, fk)); err != nil {
+			return err
+		}
+	}
+	names := make([]string, 0, len(c.tables))
+	for name := range c.tables {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		child := c.tables[name]
+		if strings.EqualFold(child.Name, table.Name) {
+			continue
+		}
+		for i, fk := range child.ForeignKeys {
+			if !strings.EqualFold(fk.ReferencedTable, table.Name) || !containsFold(fk.ReferencedColumns, column) {
+				continue
+			}
+			if err := foreignKeyTypesError(child, fk, foreignKeyName(child, fk, i), table); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// createdTableForeignKeyTypesLocked checks a new table's foreign keys and
+// those other tables declared on it before it existed (FOREIGN_KEY_CHECKS=0,
+// as dumps create tables in any order): MySQL refuses either (3780).
+func (c *Catalog) createdTableForeignKeyTypesLocked(table *TableDef) error {
+	for i, fk := range table.ForeignKeys {
+		if err := foreignKeyTypesError(table, fk, foreignKeyName(table, fk, i), c.foreignKeyParentLocked(table, fk)); err != nil {
+			return err
+		}
+	}
+	names := make([]string, 0, len(c.tables))
+	for name := range c.tables {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		child := c.tables[name]
+		if strings.EqualFold(child.Name, table.Name) {
+			continue
+		}
+		for i, fk := range child.ForeignKeys {
+			if strings.EqualFold(fk.ReferencedTable, table.Name) {
+				if err := foreignKeyTypesError(child, fk, foreignKeyName(child, fk, i), table); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}

@@ -907,6 +907,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   lead a key, 1075, `createTableAutoKeyError`/`alterTableAutoKeyError`,
   and is NOT NULL; MODIFY to AUTO_INCREMENT numbers NULL/0 values); a DEFAULT
   goes through `enforceColumnTypes` first (DEFAULT '0' on TINYINT is 0).
+  DROP COLUMN keeps a multi-column index over the other columns
+  (`Catalog.IndexesNarrowedByDrop`, recreated by the engine after
+  `AlterTableDropColumn` with the index's name, options and `Seq`,
+  `CreateIndexStmt.Seq`; a UNIQUE rest that repeats fails the ALTER, whose
+  implicit transaction undoes the drop), refuses a table's last column
+  (1090, `hasOtherVisibleColumn`) and reports a foreign key on the column
+  (1828/1829, `Catalog.ColumnUsedByForeignKey`) before its primary key.
 - **SHOW CREATE and mysqldump** — `SHOW CREATE TABLE` prints MySQL DDL
   from `Catalog.MySQLCreateTable` (`catalog_show_create.go`: declared
   types, numeric defaults quoted and DECIMAL ones at their scale,
@@ -1820,6 +1827,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   one named after it and the covered ones go (`indexAddedForeignKey`,
   `Catalog.NewForeignKeyIndexNeed`), as InnoDB never reuses a generated
   index for a new constraint.
+  The two sides of a foreign key must have types InnoDB compares
+  (`catalog_fk_types.go`, `fkTypeOf`: integers by size and sign, CHAR/
+  VARCHAR by collation, DATETIME = TIMESTAMP, lengths and fsp ignored;
+  undeclared types skipped): CREATE TABLE (also a parent created after
+  its children under FOREIGN_KEY_CHECKS=0), ADD FOREIGN KEY and
+  MODIFY/CHANGE of either side fail with 3780 otherwise.
 - **Index selection** — equalities (and `IS NULL`, for indexes with
   `NullEntries`) on two or more leading columns of a composite index are
   served first, with the whole prefix (`compositePrefixIndex` /

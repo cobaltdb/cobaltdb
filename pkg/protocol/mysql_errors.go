@@ -98,6 +98,7 @@ var mysqlSQLStates = map[uint16]string{
 	1352: "HY000", // ER_VIEW_SELECT_TMPTABLE
 	1353: "HY000", // ER_VIEW_WRONG_LIST
 	1065: "42000", // ER_EMPTY_QUERY
+	1090: "42000", // ER_CANT_REMOVE_ALL_FIELDS
 	1091: "42000", // ER_CANT_DROP_FIELD_OR_KEY
 	1099: "HY000", // ER_TABLE_NOT_LOCKED_FOR_WRITE
 	1136: "21S01", // ER_WRONG_VALUE_COUNT_ON_ROW
@@ -295,6 +296,10 @@ func mysqlErrorCode(err error) uint16 {
 		return 1205
 	case errors.As(err, new(*engine.ErrTableReadLocked)):
 		return 1099
+	case strings.HasPrefix(msg, "referencing column '") && has("are incompatible"):
+		return 3780
+	case strings.HasPrefix(msg, "you can't delete all columns with alter table"):
+		return 1090
 	case strings.HasPrefix(msg, "cannot drop column") && has("needed in a foreign key constraint") && has("' of table '"):
 		return 1829
 	case strings.HasPrefix(msg, "cannot drop column") && has("needed in a foreign key constraint"):

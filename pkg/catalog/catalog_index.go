@@ -83,6 +83,9 @@ func (c *Catalog) CreateIndex(stmt *query.CreateIndexStmt) (err error) {
 	if stmt.KeyName != "" && stmt.KeyName != stmt.Index {
 		indexDef.KeyName = stmt.KeyName
 	}
+	if stmt.Seq > 0 {
+		indexDef.Seq = stmt.Seq
+	}
 	indexDef.Comment = stmt.Comment
 	if len(stmt.ColumnOptions) == len(stmt.Columns) {
 		indexDef.ColumnOptions = cloneStringSlice(stmt.ColumnOptions)
@@ -1535,4 +1538,57 @@ func (c *Catalog) SetIndexInvisible(name string, invisible bool) error {
 		return err
 	}
 	return nil
+}
+
+// IndexesNarrowedByDrop describes table's indexes that keep their other
+// columns when column is dropped, as MySQL's DROP COLUMN does: an index
+// over the column and others loses only that key part (a UNIQUE one
+// fails the DROP when the rest repeats, 1062). The engine recreates them
+// after AlterTableDropColumn, which drops every index over the column.
+// Indexes of the engine's own (hidden, implicit) and those with
+// functional key parts are left out.
+func (c *Catalog) IndexesNarrowedByDrop(table, column string) []*query.CreateIndexStmt {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	var out []*query.CreateIndexStmt
+	for _, idx := range c.indexes {
+		if idx.TableName != table || idx.Hidden || idx.Implicit || idx.Temporary || len(idx.Columns) < 2 {
+			continue
+		}
+		pos := -1
+		functional := false
+		for i, col := range idx.Columns {
+			if strings.EqualFold(col, column) {
+				pos = i
+			}
+			if query.IsFunctionalKeyPart(col) || strings.HasPrefix(col, "__fidx_") {
+				functional = true
+			}
+		}
+		if pos < 0 || functional {
+			continue
+		}
+		stmt := &query.CreateIndexStmt{
+			Index:     idx.Name,
+			Table:     table,
+			Unique:    idx.Unique,
+			Spatial:   idx.Spatial,
+			Comment:   idx.Comment,
+			Invisible: idx.Invisible,
+			KeyName:   idx.KeyName,
+			Seq:       idx.Seq,
+		}
+		for i, col := range idx.Columns {
+			if i == pos {
+				continue
+			}
+			stmt.Columns = append(stmt.Columns, col)
+			if len(idx.ColumnOptions) == len(idx.Columns) {
+				stmt.ColumnOptions = append(stmt.ColumnOptions, idx.ColumnOptions[i])
+			}
+		}
+		out = append(out, stmt)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Seq < out[j].Seq })
+	return out
 }

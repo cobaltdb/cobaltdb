@@ -169,6 +169,9 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 	newTable := *table
 	newTable.Columns = newColumns
 	newTable.columnIndices = nil
+	if err := c.foreignKeyTypesAfterChangeLocked(&newTable, newCol.Name); err != nil {
+		return err
+	}
 
 	type rowUpdate struct{ key, data, old []byte }
 	var updates []rowUpdate

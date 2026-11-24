@@ -256,8 +256,9 @@ func TestAlterTableDropColumnRejectsForeignKeyColumns(t *testing.T) {
 	defer pool.Close()
 
 	if err := c.CreateTable(&query.CreateTableStmt{
-		Table:   "drop_fk_col_parent",
-		Columns: []*query.ColumnDef{{Name: "id", Type: query.TokenInteger, PrimaryKey: true}},
+		Table: "drop_fk_col_parent",
+		// A second column: dropping a table's only column is 1090 first.
+		Columns: []*query.ColumnDef{{Name: "id", Type: query.TokenInteger, PrimaryKey: true}, {Name: "v", Type: query.TokenInteger}},
 	}); err != nil {
 		t.Fatalf("CreateTable parent: %v", err)
 	}

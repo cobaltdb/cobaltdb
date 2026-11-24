@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -288,6 +289,9 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 		}
 		tableDef.ForeignKeys[i] = normalizedFK
 	}
+	if err := c.createdTableForeignKeyTypesLocked(tableDef); err != nil {
+		return err
+	}
 	for i, check := range stmt.CheckConstraints {
 		tableDef.Checks[i] = CheckDef{
 			Name:        check.Name,
@@ -562,6 +566,9 @@ func (c *Catalog) AlterTableAddForeignKeyConstraint(ctx context.Context, stmt *q
 	}
 	normalizedFK.Name = name
 	normalizedFK.NameGenerated = generated
+	if err := foreignKeyTypesError(table, normalizedFK, name, c.foreignKeyParentLocked(table, normalizedFK)); err != nil {
+		return err
+	}
 
 	oldFKs := cloneForeignKeys(table.ForeignKeys)
 	table.ForeignKeys = append(table.ForeignKeys, normalizedFK)
@@ -1033,6 +1040,30 @@ func (c *Catalog) ensureColumnNotUsedByForeignKeyLocked(tableName, colName strin
 		}
 	}
 	return nil
+}
+
+// ColumnUsedByForeignKey returns MySQL's 1828/1829 error when a foreign
+// key on table, or one referencing it, uses column; the engine checks it
+// before taking a primary key column out of its key, as MySQL reports the
+// foreign key first.
+func (c *Catalog) ColumnUsedByForeignKey(table, column string) error {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if _, ok := c.tables[table]; !ok {
+		return nil
+	}
+	return c.ensureColumnNotUsedByForeignKeyLocked(table, column)
+}
+
+// hasOtherVisibleColumn reports whether table has a column besides the
+// one at skip that is not the engine's own (functional key parts).
+func hasOtherVisibleColumn(table *TableDef, skip int) bool {
+	for i, col := range table.Columns {
+		if i != skip && !col.Hidden {
+			return true
+		}
+	}
+	return false
 }
 
 func renameForeignKeyColumns(fks []ForeignKeyDef, oldName, newName string) bool {
@@ -1732,6 +1763,10 @@ func (c *Catalog) AlterTableDropColumn(stmt *query.AlterTableStmt) (err error) {
 
 	// Save original column count before modification
 	originalColCount := len(table.Columns)
+
+	if !hasOtherVisibleColumn(table, colIdx) {
+		return errors.New("You can't delete all columns with ALTER TABLE; use DROP TABLE instead") //nolint:staticcheck // MySQL's message (1090)
+	}
 
 	// Cannot drop primary key column
 	if table.isPrimaryKeyColumn(table.Columns[colIdx].Name) {

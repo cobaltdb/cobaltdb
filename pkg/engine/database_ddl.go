@@ -789,11 +789,27 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 		}
 		return db.moveAlteredColumn(stmt)
 	case "DROP":
+		dropped := stmt.Column.Name
+		if dropped == "" {
+			dropped = stmt.NewName
+		}
+		if err := db.catalog.ColumnUsedByForeignKey(stmt.Table, dropped); err != nil {
+			return Result{}, err
+		}
 		if err := db.dropPrimaryKeyColumn(stmt); err != nil {
 			return Result{}, err
 		}
+		narrowed := db.catalog.IndexesNarrowedByDrop(stmt.Table, dropped)
 		if err := db.catalog.AlterTableDropColumn(stmt); err != nil {
 			return Result{}, err
+		}
+		// Indexes over the column and others keep the others, as in
+		// MySQL; a UNIQUE one whose rest repeats fails the statement,
+		// whose implicit transaction undoes the drop.
+		for _, idx := range narrowed {
+			if err := db.catalog.CreateIndex(idx); err != nil {
+				return Result{}, err
+			}
 		}
 	case "RENAME_TABLE":
 		if err := db.catalog.AlterTableRename(stmt); err != nil {

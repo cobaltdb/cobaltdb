@@ -666,6 +666,10 @@ type CreateIndexStmt struct {
 	// KeyName is set by the engine only: the index's name within its
 	// table when Index (catalog-wide) differs (catalog.IndexDef.KeyName).
 	KeyName string
+	// Seq is set by the engine only: the creation number to keep
+	// (catalog.IndexDef.Seq) when an index is rebuilt in place, so it
+	// keeps its position among the table's keys.
+	Seq int64
 }
 
 func (s *CreateIndexStmt) nodeType() string { return "CreateIndexStmt" }

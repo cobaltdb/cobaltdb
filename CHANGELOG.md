@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Foreign keys need comparable column types, and DROP COLUMN follows
+  MySQL.** As in MySQL 8.4, a foreign key whose columns differ from the
+  referenced ones in integer size or sign, character set or collation, or
+  kind (DATE vs DATETIME, FLOAT vs DOUBLE, VARCHAR vs ENUM) is refused with
+  3780 at CREATE TABLE, ALTER TABLE ADD FOREIGN KEY and MODIFY/CHANGE of
+  either side, also with FOREIGN_KEY_CHECKS=0. ALTER TABLE DROP COLUMN now
+  keeps a multi-column index over its other columns instead of dropping it
+  (a UNIQUE key whose remaining columns repeat fails the ALTER with 1062),
+  refuses to drop a table's last column (1090) and reports a referenced
+  primary key column with 1829 naming the foreign key.
+
 - **A column a CHECK constraint reads can no longer be renamed.** As in
   MySQL 8.4, `ALTER TABLE ... RENAME COLUMN` and `CHANGE` to another name
   fail with 3959 ("Check constraint 'c' uses column 'x', hence column cannot
