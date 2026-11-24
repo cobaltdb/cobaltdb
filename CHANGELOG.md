@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `RENAME TABLE a TO b, nope TO c` fails naming the missing table
+  ('nope'), as MySQL's 1146 does; it named the first table.
 - A CREATE TABLE key, full-text key or foreign key on a column the table
   lacks is MySQL's 1072 "Key column 'c' doesn't exist in table" (it was
   1105 with the engine's text).

@@ -2478,7 +2478,7 @@ func (db *DB) nameMissingObject(stmt query.Statement, err error) error {
 		case *query.ShowCreateTableStmt:
 			name = s.Table
 		case *query.AlterTableStmt:
-			name = s.Table
+			name = db.missingAlterTable(s)
 		case *query.CreateIndexStmt:
 			name = s.Table
 		case *query.LockTablesStmt:
@@ -2566,4 +2566,40 @@ type MissingRoutineError struct {
 
 func (e *MissingRoutineError) Error() string {
 	return e.Kind + " " + e.Name + " does not exist"
+}
+
+// missingAlterTable names the table an ALTER TABLE (or RENAME TABLE a TO
+// b, c TO d) found missing: the first action, in order and after the
+// renames before it, whose table does not exist, as MySQL names it
+// (RENAME TABLE a TO b, nope TO c reports 'nope'). The statement was
+// rolled back, so the catalog holds the tables it started with.
+func (db *DB) missingAlterTable(s *query.AlterTableStmt) string {
+	gone, added := map[string]bool{}, map[string]bool{}
+	exists := func(name string) bool {
+		key := strings.ToLower(name)
+		if gone[key] {
+			return false
+		}
+		if added[key] {
+			return true
+		}
+		_, err := db.catalog.GetTable(name)
+		return err == nil
+	}
+	for _, a := range append([]*query.AlterTableStmt{s}, s.More...) {
+		table := a.Table
+		if table == "" {
+			table = s.Table
+		}
+		if !exists(table) {
+			return table
+		}
+		if a.Action == "RENAME_TABLE" && a.NewName != "" {
+			gone[strings.ToLower(table)] = true
+			delete(added, strings.ToLower(table))
+			added[strings.ToLower(a.NewName)] = true
+			delete(gone, strings.ToLower(a.NewName))
+		}
+	}
+	return s.Table
 }
