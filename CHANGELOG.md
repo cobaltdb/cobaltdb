@@ -8,6 +8,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Calendar functions follow MySQL 8.4: `PERIOD_ADD`/`PERIOD_DIFF` refuse
+  a period that is not positive or whose month part is 0 or past 12 with
+  1210 "Incorrect arguments to period_add" (they computed a date) and
+  round fractional arguments; `FIELD` compares as numbers once an argument
+  is a number (`FIELD(2, '2x')` is 1, an ENUM is its position) and as
+  strings only when every argument is one; `TIME_FORMAT` writes zero date
+  parts for %Y %y %m %c %d %e and is NULL for names and week or day
+  numbers; year 0 is no leap year, as in MySQL's calendar (`TO_DAYS`,
+  `DAYOFYEAR`, `DAYOFWEEK`, `WEEKDAY`, `DAYNAME`, `DATEDIFF`, `LAST_DAY`,
+  `DATE_FORMAT` names, and '0000-02-29' is refused); `QUARTER` and
+  `HOUR`/`MINUTE`/`SECOND` read zero dates; date numbers with a zero part
+  (`YEAR(20240005)`, `YEAR(0)`) give their parts; a number past TIME's
+  range is read as a date-time when long enough (`HOUR(20240501101112)`
+  is 10, it was 32357) and is NULL otherwise.
 - A multi-table UPDATE with ORDER BY or LIMIT is MySQL's 1221 "Incorrect
   usage of UPDATE and ORDER BY" / "... and LIMIT" (it was a 1064 syntax
   error at the clause).

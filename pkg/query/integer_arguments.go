@@ -19,7 +19,7 @@ var integerArgumentPositions = map[string][]int{
 	"LEFT": {1}, "RIGHT": {1}, "SUBSTRING": {1, 2}, "SUBSTR": {1, 2}, "MID": {1, 2},
 	"REPEAT": {1}, "LPAD": {1}, "RPAD": {1}, "SPACE": {0}, "INSERT": {1, 2},
 	"LOCATE": {2}, "ELT": {0}, "SUBSTRING_INDEX": {2}, "MAKE_SET": {0},
-	"ROUND": {1}, "TRUNCATE": {1}, "BIT_COUNT": {0},
+	"ROUND": {1}, "TRUNCATE": {1}, "BIT_COUNT": {0}, "PERIOD_ADD": {0, 1}, "PERIOD_DIFF": {0, 1},
 }
 
 // integerArguments rewrites the integer parameters of fn in args; a

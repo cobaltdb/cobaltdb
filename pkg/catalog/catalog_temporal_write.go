@@ -81,6 +81,9 @@ func (p temporalParts) zeroInDate() bool {
 }
 
 func daysIn(year int, m time.Month) int {
+	if year == 0 && m == time.February {
+		return 28 // MySQL's year 0 is no leap year
+	}
 	return time.Date(year, m+1, 0, 0, 0, 0, 0, time.UTC).Day()
 }
 
@@ -255,7 +258,7 @@ func canonicalTemporalWrite(s string, k temporalKind, fsp int) bool {
 func daysInMonth(y, m int) int {
 	switch m {
 	case 2:
-		if y%4 == 0 && (y%100 != 0 || y%400 == 0) {
+		if y%4 == 0 && (y%100 != 0 || (y%400 == 0 && y != 0)) {
 			return 29
 		}
 		return 28

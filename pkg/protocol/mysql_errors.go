@@ -238,7 +238,7 @@ func mysqlErrorCode(err error) uint16 {
 	}
 	switch {
 	case msg == "incorrect arguments to execute", msg == "incorrect arguments to st_buffer", msg == "incorrect arguments to st_buffer_strategy",
-		strings.HasPrefix(msg, "incorrect arguments to regexp_"):
+		strings.HasPrefix(msg, "incorrect arguments to regexp_"), strings.HasPrefix(msg, "incorrect arguments to period_"):
 		return 1210 // ER_WRONG_ARGUMENTS
 	case has("duplicate key name"): // an index name, not a row
 		return 1061

@@ -200,6 +200,19 @@ func hhmmssNumber(f float64) (time.Duration, bool) {
 	neg := f < 0
 	f = math.Abs(f)
 	whole := int64(f)
+	if whole > 8385959 {
+		// Past TIME's range a number is a date-time when it is long
+		// enough to be one (number_to_time): HOUR(20240501101112) is 10.
+		if neg || whole < 10000000000 || f >= 1e15 {
+			return 0, false
+		}
+		t, ok := mysqlDateNumber(strconv.FormatInt(whole, 10))
+		if !ok {
+			return 0, false
+		}
+		whole = int64(t.Hour()*10000 + t.Minute()*100 + t.Second())
+		f = float64(whole) + (f - math.Trunc(f))
+	}
 	sec, min, hour := whole%100, (whole/100)%100, whole/10000
 	if sec > 59 || min > 59 {
 		return 0, false
@@ -235,11 +248,21 @@ func formatTimeValue(d time.Duration) string {
 	return out
 }
 
-// toDays is MySQL's day number (TO_DAYS): days since year 0, where
-// 1970-01-01 is day 719528. (time.Duration cannot span the years.)
+// toDays is MySQL's day number (TO_DAYS, calc_daynr): days since year
+// 0, where 1970-01-01 is day 719528 and year 0 is no leap year.
 func toDays(t time.Time) int64 {
-	day := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
-	return floorDiv(day.Unix(), 86400) + 719528
+	return int64(mysqlDayNumber(t.Year(), int(t.Month()), t.Day()))
+}
+
+// mysqlWeekdayOf is t's weekday by MySQL's calendar (Go's year 0 has a
+// February 29, so its January and February dates are a day off).
+func mysqlWeekdayOf(t time.Time) time.Weekday {
+	return time.Weekday(mysqlWeekday(int(toDays(t)), true))
+}
+
+// mysqlYearDay is t's day of the year by MySQL's calendar.
+func mysqlYearDay(t time.Time) int {
+	return int(toDays(t)) - mysqlDayNumber(t.Year(), 1, 1) + 1
 }
 
 func fromDays(n int64) (time.Time, bool) {
@@ -247,25 +270,6 @@ func fromDays(n int64) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	return time.Unix((n-719528)*86400, 0).UTC(), true
-}
-
-func floorDiv(a, b int64) int64 {
-	q := a / b
-	if (a%b != 0) && ((a < 0) != (b < 0)) {
-		q--
-	}
-	return q
-}
-
-// periodMonths converts a YYMM or YYYYMM period to a month count.
-func periodMonths(p int64) int64 {
-	year, month := p/100, p%100
-	if year < 70 {
-		year += 2000
-	} else if year < 100 {
-		year += 1900
-	}
-	return year*12 + month - 1
 }
 
 // tzLocation reads a CONVERT_TZ zone: '+hh:mm', 'SYSTEM' or a zone name.
@@ -624,7 +628,7 @@ var mysqlMoreHandlers = map[string]functionHandler{
 	"SUBDATE": dateAddDays(-1),
 	"DAYNAME": func(args []interface{}) (interface{}, error) {
 		if t, ok := argTime(args, 0); ok {
-			return t.Weekday().String(), nil
+			return mysqlWeekdayOf(t).String(), nil
 		}
 		return nil, nil
 	},
@@ -634,7 +638,7 @@ var mysqlMoreHandlers = map[string]functionHandler{
 		}
 		return nil, nil
 	},
-	"QUARTER": dateFieldFunc(func(t time.Time) int64 { return int64(t.Month()-1)/3 + 1 }),
+	"QUARTER": dateFieldFunc(func(t time.Time) int64 { return int64(t.Month()-1)/3 + 1 }, "QUARTER"),
 	"TO_DAYS": func(args []interface{}) (interface{}, error) {
 		if t, ok := argTime(args, 0); ok {
 			return toDays(t), nil
@@ -796,6 +800,14 @@ var mysqlMoreHandlers = map[string]functionHandler{
 					ampm = "PM"
 				}
 				fmt.Fprintf(&b, "%02d:%02d:%02d %s", h12, m, s, ampm)
+			case 'Y':
+				b.WriteString("0000") // a TIME has zero date parts
+			case 'y', 'm', 'd':
+				b.WriteString("00")
+			case 'c', 'e':
+				b.WriteByte('0')
+			case 'M', 'b', 'W', 'a', 'D', 'j', 'U', 'u', 'V', 'v', 'X', 'x', 'w':
+				return nil, nil // names and week/day numbers of no date
 			case '%':
 				b.WriteByte('%')
 			default:
@@ -804,23 +816,8 @@ var mysqlMoreHandlers = map[string]functionHandler{
 		}
 		return b.String(), nil
 	},
-	"PERIOD_ADD": func(args []interface{}) (interface{}, error) {
-		p, ok1 := argInt(args, 0)
-		n, ok2 := argInt(args, 1)
-		if !ok1 || !ok2 {
-			return nil, nil
-		}
-		months := periodMonths(p) + n
-		return (months/12)*100 + months%12 + 1, nil
-	},
-	"PERIOD_DIFF": func(args []interface{}) (interface{}, error) {
-		a, ok1 := argInt(args, 0)
-		b, ok2 := argInt(args, 1)
-		if !ok1 || !ok2 {
-			return nil, nil
-		}
-		return periodMonths(a) - periodMonths(b), nil
-	},
+	"PERIOD_ADD":  periodAdd,
+	"PERIOD_DIFF": periodDiff,
 	"CONVERT_TZ": func(args []interface{}) (interface{}, error) {
 		if len(args) < 3 || anyNil(args) {
 			return nil, nil

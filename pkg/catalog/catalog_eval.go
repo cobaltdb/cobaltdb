@@ -167,13 +167,13 @@ var scalarFunctionHandlers = map[string]functionHandler{
 	"MONTH":      dateFieldFunc(func(t time.Time) int64 { return int64(t.Month()) }, "MONTH"),
 	"DAY":        dateFieldFunc(func(t time.Time) int64 { return int64(t.Day()) }, "DAY"),
 	"DAYOFMONTH": dateFieldFunc(func(t time.Time) int64 { return int64(t.Day()) }, "DAY"),
-	"HOUR":       timeFieldFunc(time.Hour, 0, func(t time.Time) int64 { return int64(t.Hour()) }),
-	"MINUTE":     timeFieldFunc(time.Minute, 60, func(t time.Time) int64 { return int64(t.Minute()) }),
-	"SECOND":     timeFieldFunc(time.Second, 60, func(t time.Time) int64 { return int64(t.Second()) }),
-	"DAYOFYEAR":  dateFieldFunc(func(t time.Time) int64 { return int64(t.YearDay()) }),
+	"HOUR":       timeFieldFunc(time.Hour, 0, func(t time.Time) int64 { return int64(t.Hour()) }, "HOUR"),
+	"MINUTE":     timeFieldFunc(time.Minute, 60, func(t time.Time) int64 { return int64(t.Minute()) }, "MINUTE"),
+	"SECOND":     timeFieldFunc(time.Second, 60, func(t time.Time) int64 { return int64(t.Second()) }, "SECOND"),
+	"DAYOFYEAR":  dateFieldFunc(func(t time.Time) int64 { return int64(mysqlYearDay(t)) }),
 	// MySQL DAYOFWEEK: 1=Sunday..7=Saturday; WEEKDAY: 0=Monday..6=Sunday.
-	"DAYOFWEEK": dateFieldFunc(func(t time.Time) int64 { return int64(t.Weekday()) + 1 }),
-	"WEEKDAY":   dateFieldFunc(func(t time.Time) int64 { return int64((int(t.Weekday()) + 6) % 7) }),
+	"DAYOFWEEK": dateFieldFunc(func(t time.Time) int64 { return int64(mysqlWeekdayOf(t)) + 1 }),
+	"WEEKDAY":   dateFieldFunc(func(t time.Time) int64 { return int64((int(mysqlWeekdayOf(t)) + 6) % 7) }),
 	"DATE_ADD":  dateAddDays(1),
 	"DATE_SUB":  dateAddDays(-1),
 	// MySQL session/metadata functions (commonly used by ORMs and clients).
@@ -215,10 +215,7 @@ var scalarFunctionHandlers = map[string]functionHandler{
 		}
 		// Day numbers, not a time.Duration: a Duration spans only 292
 		// years (DATEDIFF('9999-12-31', '1970-01-01') came out 106751).
-		day := func(t time.Time) int64 {
-			return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC).Unix() / 86400
-		}
-		return day(a) - day(b), nil
+		return toDays(a) - toDays(b), nil
 	},
 }
 
@@ -502,8 +499,9 @@ func formatIntervalResult(res time.Time, s string, iv query.IntervalValue) strin
 // may be negative or past 24 hours (HOUR('-01:00:00') is 1, HOUR('100:00:00')
 // is 100), or of a date/datetime. unit is the field's duration and modulo
 // the value it wraps at (0: never).
-func timeFieldFunc(unit time.Duration, modulo int64, fromDate func(t time.Time) int64) functionHandler {
-	byDate := dateFieldFunc(fromDate)
+func timeFieldFunc(unit time.Duration, modulo int64, fromDate func(t time.Time) int64, name string) functionHandler {
+	byDate := dateFieldFunc(fromDate, name) // a zero date's clock: HOUR('0000-00-00 10:00:00') is 10
+	byNumber := dateFieldFunc(fromDate)     // HOUR(20240500101112) is NULL
 	return func(args []interface{}) (interface{}, error) {
 		if len(args) < 1 || args[0] == nil {
 			return nil, nil
@@ -517,6 +515,9 @@ func timeFieldFunc(unit time.Duration, modulo int64, fromDate func(t time.Time) 
 				n %= modulo
 			}
 			return n, nil
+		}
+		if _, number := args[0].(int64); number {
+			return byNumber(args)
 		}
 		return byDate(args)
 	}
@@ -544,6 +545,14 @@ func dateFieldFunc(extract func(t time.Time) int64, zeroName ...string) function
 // "now" keyword / unix epoch seconds) into a time.Time. Returns false if the
 // input is not a recognizable temporal value.
 func parseFlexibleTime(s string) (time.Time, bool) {
+	t, ok := parseFlexibleTimeAny(s)
+	if ok && t.Year() == 0 && t.Month() == time.February && t.Day() == 29 {
+		return time.Time{}, false // MySQL's year 0 is no leap year
+	}
+	return t, ok
+}
+
+func parseFlexibleTimeAny(s string) (time.Time, bool) {
 	s = strings.TrimSpace(s)
 	if s == "" {
 		return time.Time{}, false
@@ -708,7 +717,8 @@ func dateTimeFunc(layout string) func(args []interface{}) (interface{}, error) {
 		// used to be returned unchanged, so DATE('2024-13-01') looked valid.
 		t, ok := parseModifiedTimeValue(args[0], args[1:])
 		if !ok {
-			if z, isZero := parseZeroDate(args[0]); isZero && len(args) == 1 && layout == "2006-01-02" {
+			_, number := args[0].(int64) // DATE(0) is NULL in MySQL
+			if z, isZero := parseZeroDate(args[0]); isZero && !number && len(args) == 1 && layout == "2006-01-02" {
 				return fmt.Sprintf("%04d-%02d-%02d", z.year, z.month, z.day), nil // DATE('0000-00-00 ...')
 			}
 			return nil, nil

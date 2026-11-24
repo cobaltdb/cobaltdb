@@ -97,6 +97,11 @@ The Catalog is the central execution engine. It manages tables, indexes, and exe
   `strToDateResultType`; zero parts by the session's NO_ZERO_IN_DATE /
   NO_ZERO_DATE, `catalog.BindZeroDateMode` from `bindStatementClock`,
   lent to parallel workers; unbound code has both).
+  Day numbers, weekdays and days of the year follow MySQL's calendar,
+  whose year 0 is no leap year (`toDays` is `mysqlDayNumber`,
+  `mysqlWeekdayOf`, `mysqlYearDay`; `parseFlexibleTime` refuses
+  '0000-02-29'): never use time.Time's Weekday/YearDay in MySQL
+  functions. FIELD and PERIOD_ADD/PERIOD_DIFF: `catalog_field_period.go`.
   `GET_FORMAT`'s type keyword is parsed into a string argument
   (`parseFunctionCall`).
   Integer parameters (LEFT's length, ELT's index, ROUND's digits, ...)

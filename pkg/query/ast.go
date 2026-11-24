@@ -2123,9 +2123,28 @@ func enumArgsAsNumbers(name string, exprs []Expression, args []interface{}, ev E
 		}
 		return
 	}
+	if up == "FIELD" && fieldComparesNumbers(args) {
+		// FIELD compares as numbers once an argument is one, and an
+		// ENUM then is its position (FIELD(status, 2)).
+		for i := range args {
+			convert(i)
+		}
+		return
+	}
 	for _, i := range enumNumberArgs[up] {
 		convert(i)
 	}
+}
+
+// fieldComparesNumbers reports whether an argument of FIELD is a number.
+func fieldComparesNumbers(args []interface{}) bool {
+	for _, a := range args {
+		switch a.(type) {
+		case int64, int, float64, uint64, Decimal:
+			return true
+		}
+	}
+	return false
 }
 
 // jsonListItem reports whether an IN list has an item the syntax shows is

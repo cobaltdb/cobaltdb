@@ -30,8 +30,11 @@ type zeroDate struct {
 // parseZeroDate reads 'YYYY-MM-DD[ hh:mm:ss[.f]]' whose month or day is
 // zero; other values report false (parseFlexibleTime reads them).
 func parseZeroDate(v interface{}) (zeroDate, bool) {
-	if v == nil {
+	switch n := v.(type) {
+	case nil:
 		return zeroDate{}, false
+	case int64:
+		return zeroDateNumber(n)
 	}
 	s := strings.TrimSpace(ValueToStringKey(v))
 	if len(s) < 10 || s[4] != '-' || s[7] != '-' {
@@ -69,6 +72,46 @@ func parseZeroDate(v interface{}) (zeroDate, bool) {
 	return z, true
 }
 
+// zeroDateNumber reads a date number (YYMMDD, YYYYMMDD, with hhmmss) with
+// a zero month or day, in number_to_datetime's ranges; 0 is the zero
+// date.
+func zeroDateNumber(n int64) (zeroDate, bool) {
+	switch {
+	case n == 0:
+		return zeroDate{}, true
+	case n < 101:
+		return zeroDate{}, false
+	case n <= 691231:
+		n = (n + 20000000) * 1000000
+	case n < 700101:
+		return zeroDate{}, false
+	case n <= 991231:
+		n = (n + 19000000) * 1000000
+	case n < 10000101:
+		return zeroDate{}, false
+	case n <= 99991231:
+		n *= 1000000
+	case n < 101000000:
+		return zeroDate{}, false
+	case n <= 691231235959:
+		n += 20000000000000
+	case n < 700101000000:
+		return zeroDate{}, false
+	case n <= 991231235959:
+		n += 19000000000000
+	case n > 99991231235959:
+		return zeroDate{}, false
+	}
+	z := zeroDate{
+		year: int(n / 10000000000), month: int(n / 100000000 % 100), day: int(n / 1000000 % 100),
+		hour: int(n / 10000 % 100), minute: int(n / 100 % 100), second: int(n % 100),
+	}
+	if z.month > 12 || z.day > 31 || (z.month != 0 && z.day != 0) || z.hour > 23 || z.minute > 59 || z.second > 59 {
+		return zeroDate{}, false
+	}
+	return z, true
+}
+
 // zeroDateField answers YEAR/MONTH/DAY/DAYOFMONTH of a zero date; the
 // other date parts of one are NULL.
 func zeroDateField(name string, v interface{}) (interface{}, bool) {
@@ -89,6 +132,8 @@ func zeroDateField(name string, v interface{}) (interface{}, bool) {
 		return int64(z.minute), true
 	case "SECOND":
 		return int64(z.second), true
+	case "QUARTER":
+		return int64((z.month + 2) / 3), true
 	}
 	return nil, true
 }

@@ -155,21 +155,9 @@ var mysqlCompatHandlers = map[string]functionHandler{
 	},
 
 	// FIELD(str, s1, s2, ...) returns the 1-based index of the first match,
-	// or 0 when there is none.
+	// or 0 when there is none (mysqlField).
 	"FIELD": func(args []interface{}) (interface{}, error) {
-		if len(args) < 2 || args[0] == nil {
-			return int64(0), nil
-		}
-		needle := ValueToStringKey(args[0])
-		for i := 1; i < len(args); i++ {
-			if args[i] == nil {
-				continue
-			}
-			if ValueToStringKey(args[i]) == needle {
-				return int64(i), nil
-			}
-		}
-		return int64(0), nil
+		return mysqlField(args), nil
 	},
 
 	// ---- encoding / radix ----
@@ -531,9 +519,7 @@ var mysqlCompatHandlers = map[string]functionHandler{
 		if !ok {
 			return nil, nil
 		}
-		// Day 0 of the following month is the last day of this one.
-		last := time.Date(t.Year(), t.Month()+1, 0, 0, 0, 0, 0, t.Location())
-		return last.Format("2006-01-02"), nil
+		return fmt.Sprintf("%04d-%02d-%02d", t.Year(), int(t.Month()), daysIn(t.Year(), t.Month())), nil
 	},
 
 	// WEEK returns the week number for a date under WEEK()'s 0..7 mode table
@@ -660,11 +646,11 @@ func applyMySQLDateFormat(format string, t time.Time) string {
 		case 'b':
 			b.WriteString(t.Format("Jan"))
 		case 'W':
-			b.WriteString(t.Weekday().String())
+			b.WriteString(mysqlWeekdayOf(t).String())
 		case 'a':
-			b.WriteString(t.Format("Mon"))
+			b.WriteString(mysqlWeekdayOf(t).String()[:3])
 		case 'j':
-			fmt.Fprintf(&b, "%03d", t.YearDay())
+			fmt.Fprintf(&b, "%03d", mysqlYearDay(t))
 		case 'T':
 			fmt.Fprintf(&b, "%02d:%02d:%02d", t.Hour(), t.Minute(), t.Second())
 		case 'r':
@@ -686,7 +672,7 @@ func applyMySQLDateFormat(format string, t time.Time) string {
 			yr, _ := t.ISOWeek()
 			fmt.Fprintf(&b, "%04d", yr)
 		case 'w':
-			fmt.Fprintf(&b, "%d", int(t.Weekday()))
+			fmt.Fprintf(&b, "%d", int(mysqlWeekdayOf(t)))
 		case '%':
 			b.WriteByte('%')
 		default:
@@ -711,8 +697,8 @@ func hour12(t time.Time) int {
 // Monday-first with a 4-day rule and rolls across year boundaries.
 func mysqlWeekMode0(t time.Time) int {
 	jan1 := time.Date(t.Year(), 1, 1, 0, 0, 0, 0, t.Location())
-	firstSunday := 1 + ((7 - int(jan1.Weekday())) % 7) // YearDay of the first Sunday
-	yd := t.YearDay()
+	firstSunday := 1 + ((7 - int(mysqlWeekdayOf(jan1))) % 7) // YearDay of the first Sunday
+	yd := mysqlYearDay(t)
 	if yd < firstSunday {
 		return 0
 	}
@@ -726,8 +712,8 @@ func mysqlWeekMode0(t time.Time) int {
 // Monday–Thursday keep the week containing Jan 1 as week 01.
 func mysqlWeekMode1(t time.Time) int {
 	jan1 := time.Date(t.Year(), 1, 1, 0, 0, 0, 0, t.Location())
-	mondayIndex := (int(jan1.Weekday()) + 6) % 7 // Monday = 0 .. Sunday = 6
-	yd := t.YearDay()
+	mondayIndex := (int(mysqlWeekdayOf(jan1)) + 6) % 7 // Monday = 0 .. Sunday = 6
+	yd := mysqlYearDay(t)
 	if mondayIndex >= 4 {
 		if yd <= 7-mondayIndex {
 			return 0
@@ -798,13 +784,13 @@ func mysqlYearWeek(t time.Time, mode int) (int, int) {
 // exact regardless of the location attached to t.
 func mysqlWeekStart(t time.Time, anchorWeekday time.Weekday) time.Time {
 	utc := t.UTC()
-	return utc.AddDate(0, 0, -((int(utc.Weekday()) - int(anchorWeekday) + 7) % 7))
+	return utc.AddDate(0, 0, -((int(mysqlWeekdayOf(utc)) - int(anchorWeekday) + 7) % 7))
 }
 
 // mysqlFirstWeekdayOnOrAfter returns the first anchorWeekday of the year.
 func mysqlFirstWeekdayOnOrAfter(year int, anchorWeekday time.Weekday) time.Time {
 	jan1 := time.Date(year, 1, 1, 0, 0, 0, 0, time.UTC)
-	return jan1.AddDate(0, 0, (int(anchorWeekday)-int(jan1.Weekday())+7)%7)
+	return jan1.AddDate(0, 0, (int(anchorWeekday)-int(mysqlWeekdayOf(jan1))+7)%7)
 }
 
 // mysqlYearWeekFirstAnchor implements YEARWEEK modes {0,2} (Sunday) and
