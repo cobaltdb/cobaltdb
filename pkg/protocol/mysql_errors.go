@@ -724,7 +724,21 @@ var columnNotFound = regexp.MustCompile(`^column '?([^' ]+)'? (?:not found|does 
 
 // keyColumnNotFound matches CREATE INDEX on a column the table lacks
 // (MySQL's 1072 "Key column 'c' doesn't exist in table").
-var keyColumnNotFound = regexp.MustCompile(`^column '([^']+)' not found in table '[^']+'$`)
+// A CREATE TABLE key, full-text key or foreign key names the column with
+// the engine's prefix (quoted or not).
+var keyColumnNotFound = regexp.MustCompile(`^(?:(?:creating (?:full-text )?index [^:]+: |foreign key )column '?([^' ]+)'?|column '([^']+)') not found in table '?[^' ]+'?$`)
+
+// keyColumnName is the column a keyColumnNotFound message names.
+func keyColumnName(msg string) (string, bool) {
+	m := keyColumnNotFound.FindStringSubmatch(msg)
+	if m == nil {
+		return "", false
+	}
+	if m[1] != "" {
+		return m[1], true
+	}
+	return m[2], true
+}
 
 func mysqlStandardMessage(code uint16, msg, db string) string {
 	switch code {
@@ -771,8 +785,8 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 			return msg[i:] // without the parser's "parse error: " prefix
 		}
 	case 1072:
-		if m := keyColumnNotFound.FindStringSubmatch(msg); m != nil {
-			return "Key column '" + m[1] + "' doesn't exist in table"
+		if name, ok := keyColumnName(msg); ok {
+			return "Key column '" + name + "' doesn't exist in table"
 		}
 	case 1060:
 		if m := duplicateColumn.FindStringSubmatch(msg); m != nil {

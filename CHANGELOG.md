@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A CREATE TABLE key, full-text key or foreign key on a column the table
+  lacks is MySQL's 1072 "Key column 'c' doesn't exist in table" (it was
+  1105 with the engine's text).
 - `FROM_UNIXTIME` of a string (a literal or a text column) has six
   fractional digits, as in MySQL, also when the text has no fraction
   (`FROM_UNIXTIME('1700000000')` is '2023-11-14 22:13:20.000000').
