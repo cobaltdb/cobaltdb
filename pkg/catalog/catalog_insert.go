@@ -841,6 +841,8 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 			// A trigger body's own INSERT reuses ts.rowBuf.
 			rowValues = append([]interface{}(nil), rowValues...)
 			if trigErr := c.executeTriggersListLocking(ctx, snap.triggers, "INSERT", "BEFORE", rowValues, nil, table.Columns); trigErr != nil {
+				// The row was never written: InnoDB has not used its value.
+				c.releaseAutoIncrement(table, autoIncValue)
 				insertErr = fmt.Errorf("BEFORE INSERT trigger failed: %w", trigErr)
 				break
 			}
@@ -2351,6 +2353,8 @@ func (c *Catalog) prepareInsertRow(
 		// A trigger body's own INSERT reuses ts.rowBuf.
 		rowValues = append([]interface{}(nil), rowValues...)
 		if trigErr := c.executeTriggers(ctx, stmt.Table, "INSERT", "BEFORE", rowValues, nil, table.Columns); trigErr != nil {
+			// The row was never written: InnoDB has not used its value.
+			c.releaseAutoIncrement(table, autoIncValue)
 			return nil, "", 0, false, fmt.Errorf("BEFORE INSERT trigger failed: %w", trigErr)
 		}
 	}

@@ -2526,8 +2526,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `Column 'c' cannot be null` (`mysqlNotNullMessage`); a NOT NULL column
   without a default that an INSERT leaves out is 1364
   (`catalog.ErrNoDefaultValue`, checked in `buildInsertRow` when the table
-  has no INSERT triggers), and a row refused by its column checks gives its
-  AUTO_INCREMENT value back (`releaseAutoIncrementOnCheck`; the counter stops at the int64 maximum,
+  has no INSERT triggers), and a row refused by its column checks or a BEFORE INSERT
+  trigger gives its AUTO_INCREMENT value back (`releaseAutoIncrementOnCheck`; the counter stops at the int64 maximum,
   `nextAutoIncrement`: a BIGINT key then repeats it, 1062, and a BIGINT
   UNSIGNED one, raised there by a value past it, fails with 1467; duplicate keys
   and foreign keys keep it, as in InnoDB; a row INSERT IGNORE skips gives
