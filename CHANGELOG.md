@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `FROM_UNIXTIME` of a string (a literal or a text column) has six
+  fractional digits, as in MySQL, also when the text has no fraction
+  (`FROM_UNIXTIME('1700000000')` is '2023-11-14 22:13:20.000000').
 - An IF or CASE select item is written with the scale of the branch
   that produced the row's value, as MySQL prints it: `IF(paid, amount,
   0)` is '10.50' for a DECIMAL(8,2) amount and '0' otherwise, `CASE WHEN

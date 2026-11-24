@@ -467,10 +467,8 @@ var mysqlCompatHandlers = map[string]functionHandler{
 		// six), as MySQL does: FROM_UNIXTIME(1718445600.5) ends in .5.
 		decimals := 0
 		switch a := args[0].(type) {
-		case string:
-			if strings.Contains(a, ".") {
-				decimals = 6
-			}
+		case string, StringBox:
+			decimals = 6 // a string's decimals are not fixed: '1700000000' gives .000000
 		case float64:
 			if a != math.Trunc(a) {
 				text := strconv.FormatFloat(a, 'f', -1, 64)
