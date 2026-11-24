@@ -21,6 +21,7 @@ type Parser struct {
 	variables              func(name string) (interface{}, bool) // ParseWithVariables
 	userVars               UserVariables                         // ParseOptions.UserVariables
 	input                  string                                // the SQL text, for result column names
+	noBackslashEscapes     bool                                  // ParseOptions.NoBackslashEscapes
 	// conditions maps the names of DECLARE ... CONDITION to the handler
 	// conditions they stand for ("ERRNO:1136", "SQLSTATE:42S98").
 	conditions map[string]string
@@ -1011,6 +1012,10 @@ type ParseOptions struct {
 	PipesAsOr bool
 	// Strict is ParseStrict's mode.
 	Strict bool
+	// NoBackslashEscapes reads a backslash in a string literal as itself
+	// and gives LIKE no default escape character, as MySQL does with
+	// sql_mode NO_BACKSLASH_ESCAPES.
+	NoBackslashEscapes bool
 	// UserVariables, when the statement assigns user variables in an
 	// expression (AssignsUserVariables), is where its @variables are read
 	// and written at evaluation time; nil gives it a store of its own.
@@ -1019,7 +1024,7 @@ type ParseOptions struct {
 
 // ParseWith parses sql with opts.
 func ParseWith(sql string, opts ParseOptions) (Statement, error) {
-	tokens, err := Tokenize(sql)
+	tokens, err := tokenize(sql, opts.NoBackslashEscapes)
 	if err != nil {
 		return nil, err
 	}
@@ -1042,6 +1047,7 @@ func ParseWith(sql string, opts ParseOptions) (Statement, error) {
 		parser = NewParserStrict(tokens)
 	}
 	parser.variables = opts.Variables
+	parser.noBackslashEscapes = opts.NoBackslashEscapes
 	if parser.userVars != nil && opts.UserVariables != nil {
 		parser.userVars = opts.UserVariables
 	}

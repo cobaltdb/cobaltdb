@@ -205,6 +205,9 @@ func (db *DB) parseForSession(ctx context.Context, sql string, args []interface{
 	if sess != nil && strings.Contains(sql, "||") && sess.pipesAreOr() {
 		opts.PipesAsOr = true
 	}
+	if sess != nil && sess.NoBackslashEscapes() && (strings.Contains(sql, `\`) || strings.Contains(strings.ToUpper(sql), "LIKE")) {
+		opts.NoBackslashEscapes = true
+	}
 	if sess != nil && query.SessionDependent(sql) && sess.hasVariables() && !query.DefinesStoredProgram(sql) {
 		// A trigger, procedure, function or event body keeps its
 		// @variables: it reads the variables of the session running it.
@@ -219,7 +222,7 @@ func (db *DB) parseForSession(ctx context.Context, sql string, args []interface{
 	}
 	var stmt query.Statement
 	var err error
-	if opts.DoubleQuotedStrings || opts.PipesAsOr || opts.Variables != nil || assigns {
+	if opts.DoubleQuotedStrings || opts.PipesAsOr || opts.NoBackslashEscapes || opts.Variables != nil || assigns {
 		if n := query.CountPlaceholders(sql); n > len(args) {
 			return nil, fmt.Errorf("parse error: statement has %d placeholder(s) but %d argument(s) were provided", n, len(args))
 		}

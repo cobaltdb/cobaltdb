@@ -34,6 +34,7 @@ type Session struct {
 	ansiQuotes          bool // sql_mode has ANSI_QUOTES
 	pipesAsConcat       bool // sql_mode has PIPES_AS_CONCAT (or ANSI)
 	noAutoValueOnZero   bool // sql_mode has NO_AUTO_VALUE_ON_ZERO
+	noBackslashEscapes  bool // sql_mode has NO_BACKSLASH_ESCAPES
 	nonStrict           bool // sql_mode was set without STRICT_TRANS_TABLES/STRICT_ALL_TABLES
 	userVars            map[string]interface{}
 	// userVarScales holds the DECIMAL scale of user variables set from a
@@ -208,6 +209,16 @@ func (s *Session) doubleQuotesAreStrings() bool {
 // session (the server sets SetDoubleQuotedStrings) whose sql_mode has no
 // PIPES_AS_CONCAT. WHERE a = 1 || b = 2 concatenated the two conditions,
 // a true string for every row.
+// NoBackslashEscapes reports sql_mode NO_BACKSLASH_ESCAPES: string
+// literals read backslashes as themselves, and the MySQL protocol tells
+// clients so (SERVER_STATUS_NO_BACKSLASH_ESCAPES), which then escape
+// quotes by doubling them.
+func (s *Session) NoBackslashEscapes() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.noBackslashEscapes
+}
+
 func (s *Session) pipesAreOr() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -254,10 +265,12 @@ func (s *Session) setSwitchLocked(name string, v interface{}) {
 		if mode == "DEFAULT" {
 			// The server's sql_mode (strict): systemVariableValue's.
 			s.ansiQuotes, s.noAutoValueOnZero, s.pipesAsConcat, s.nonStrict = false, false, false, false
+			s.noBackslashEscapes = false
 			delete(s.systemVars, "SQL_MODE")
 			return
 		}
 		s.ansiQuotes, s.noAutoValueOnZero, s.pipesAsConcat = false, false, false
+		s.noBackslashEscapes = false
 		strict := false
 		for _, m := range strings.Split(mode, ",") {
 			switch m = strings.TrimSpace(m); m {
@@ -269,6 +282,8 @@ func (s *Session) setSwitchLocked(name string, v interface{}) {
 				s.pipesAsConcat = true
 			case "NO_AUTO_VALUE_ON_ZERO":
 				s.noAutoValueOnZero = true
+			case "NO_BACKSLASH_ESCAPES":
+				s.noBackslashEscapes = true
 			case "STRICT_TRANS_TABLES", "STRICT_ALL_TABLES", "TRADITIONAL":
 				strict = true
 			}

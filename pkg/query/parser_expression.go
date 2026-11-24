@@ -553,6 +553,8 @@ func (p *Parser) parseLikeExpr(left Expression, not bool) (Expression, error) {
 		if err != nil {
 			return nil, err
 		}
+	} else if p.noBackslashEscapes {
+		escape = &StringLiteral{Value: ""} // no default escape character
 	}
 	return &LikeExpr{Expr: left, Pattern: pattern, Not: not, Escape: escape}, nil
 }

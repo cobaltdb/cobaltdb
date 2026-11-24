@@ -29,6 +29,9 @@ type Lexer struct {
 	// (/*!40101 ... */), whose content is lexed as SQL.
 	inExecComment bool
 	tokStart      int // offset of the token being read
+	// noBackslashEscapes reads a backslash in a string literal as itself
+	// (sql_mode NO_BACKSLASH_ESCAPES).
+	noBackslashEscapes bool
 }
 
 // NewLexer creates a new lexer for the given input
@@ -535,7 +538,7 @@ func (l *Lexer) readString(quote byte) (string, bool) {
 			// End of string
 			break
 		}
-		if l.ch == '\\' {
+		if l.ch == '\\' && !l.noBackslashEscapes {
 			// Backslash escaping (MySQL-style)
 			l.readChar()
 			switch l.ch {
@@ -679,10 +682,17 @@ func newToken(tokenType TokenType, ch byte, line, column int) Token {
 
 // Tokenize tokenizes the entire input and returns all tokens
 func Tokenize(input string) ([]Token, error) {
+	return tokenize(input, false)
+}
+
+// tokenize is Tokenize; noBackslashEscapes reads backslashes in string
+// literals as themselves (sql_mode NO_BACKSLASH_ESCAPES).
+func tokenize(input string, noBackslashEscapes bool) ([]Token, error) {
 	if len(input) > maxSQLInputBytes {
 		return nil, fmt.Errorf("SQL input exceeds maximum size (%d bytes)", maxSQLInputBytes)
 	}
 	l := NewLexer(input)
+	l.noBackslashEscapes = noBackslashEscapes
 	tokens := make([]Token, 0, min(len(input)/4+10, 1<<16))
 
 	for {

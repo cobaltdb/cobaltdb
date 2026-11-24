@@ -2206,6 +2206,10 @@ func (c *MySQLClient) statusFlags() uint16 {
 	if c.moreResults {
 		status |= MySQLServerStatusMoreResultsExists
 	}
+	if c.session != nil && c.session.NoBackslashEscapes() {
+		// Clients escape quotes by doubling them (mysql_real_escape_string).
+		status |= mysqlServerStatusNoBackslashEscapes
+	}
 	return status
 }
 
@@ -3676,3 +3680,6 @@ func (c *MySQLClient) affectedRows(result engine.Result) int64 {
 	}
 	return result.ChangedRows()
 }
+
+// mysqlServerStatusNoBackslashEscapes is SERVER_STATUS_NO_BACKSLASH_ESCAPES.
+const mysqlServerStatusNoBackslashEscapes = 0x0200

@@ -776,7 +776,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   connection ends or is reset. MySQL sessions read `"text"` as a string
   (`Session.SetDoubleQuotedStrings`, off again with sql_mode ANSI_QUOTES)
   and `||` as OR (`ParseOptions.PipesAsOr`, `Session.pipesAreOr`; off with
-  PIPES_AS_CONCAT or ANSI);
+  PIPES_AS_CONCAT or ANSI); with NO_BACKSLASH_ESCAPES string literals
+  keep backslashes and LIKE gets ESCAPE '' (`ParseOptions.NoBackslashEscapes`,
+  the lexer's `noBackslashEscapes`; `Session.NoBackslashEscapes`, which
+  also sets the protocol's status flag 0x0200; COM_STMT_PREPARE's syntax
+  check and multi-statement splitting still read backslashes as escapes);
   such statements, like those with session variables, are parsed per
   session with `query.ParseWith`, uncached. With
   COM_STMT_PREPARE learns columns through `DB.PrepareColumns` (kept per

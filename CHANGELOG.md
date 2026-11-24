@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- sql_mode NO_BACKSLASH_ESCAPES is honored: a backslash in a string
+  literal is itself and LIKE has no default escape character, and the
+  MySQL protocol reports the mode in its status flags
+  (SERVER_STATUS_NO_BACKSLASH_ESCAPES), so clients escape quotes by
+  doubling them. The mode was accepted and ignored.
 - `WEEK(date)` without a mode uses the session's `@@default_week_format`,
   as in MySQL (it always used mode 0); `VALIDATE_PASSWORD_STRENGTH`
   exists and is 0, as in a MySQL server without the validate_password
