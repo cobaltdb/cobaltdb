@@ -932,7 +932,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   without `/*!NNNNN */` markers (`query.StripExecutableComments` in
   `annotateDDLRawSQL`). `SelectStmt.ColumnText` (from token offsets,
   `Token.Pos/End`, recorded only when the parser has the input text) names
-  unaliased expression columns after their text (`resultColumnNames`; a
+  unaliased expression columns after their text (`resultColumnNames`;
+  derived tables and CTEs `derivedColumnNames`, views by the alias
+  `nameViewExpressionColumns` gives such items at parse time; a
   hex/bit literal as written, a string literal by its value; tokens
   `expandNamedWindows` inserts take the window name's position,
   `appendAt`, so `ROW_NUMBER() OVER w` keeps its text).

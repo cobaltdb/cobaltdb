@@ -240,7 +240,7 @@ func (c *Catalog) executeCTELocked(stmt *query.SelectStmtWithCTE, args []interfa
 				if err != nil {
 					return nil, nil, fmt.Errorf("CTE %s: %w", cte.Name, err)
 				}
-				cols = applyCTEColumnAliases(cols, cte.Columns)
+				cols = applyCTEColumnAliases(derivedColumnNames(selectQuery, cols), cte.Columns)
 				c.cteResults[cteName] = &cteResultSet{columns: cols, rows: rows, collations: c.resultCollations(selectQuery)}
 				createdCTEResults = append(createdCTEResults, cteName)
 			}
@@ -250,7 +250,7 @@ func (c *Catalog) executeCTELocked(stmt *query.SelectStmtWithCTE, args []interfa
 			if err != nil {
 				return nil, nil, fmt.Errorf("CTE %s: %w", cte.Name, err)
 			}
-			cols = applyCTEColumnAliases(cols, cte.Columns)
+			cols = applyCTEColumnAliases(derivedColumnNames(unionQuery, cols), cte.Columns)
 			c.cteResults[cteName] = &cteResultSet{
 				columns:    cols,
 				rows:       rows,
@@ -267,6 +267,46 @@ func (c *Catalog) executeCTELocked(stmt *query.SelectStmtWithCTE, args []interfa
 }
 
 func (c *Catalog) executeDerivedTable(ref *query.TableRef, args []interface{}) ([]string, [][]interface{}, error) {
+	cols, rows, err := c.executeDerivedTableRows(ref, args)
+	if err == nil {
+		var stmt query.Statement = ref.Subquery
+		if ref.SubqueryStmt != nil {
+			stmt = ref.SubqueryStmt
+		}
+		cols = derivedColumnNames(stmt, cols)
+	}
+	return cols, rows, err
+}
+
+// derivedColumnNames names the unaliased expression columns of a derived
+// table or CTE after their text, as MySQL does (SELECT * FROM (SELECT
+// id + 1, 'lit') t has columns `id + 1` and `lit`; they were `expr` and
+// column_1), from the first SELECT of a set operation.
+func derivedColumnNames(stmt query.Statement, cols []string) []string {
+	if w, ok := stmt.(*query.SelectStmtWithCTE); ok {
+		stmt = w.Select
+	}
+	sel := firstSetOpBranch(stmt)
+	if sel == nil || len(sel.ColumnText) != len(sel.Columns) || len(cols) != len(sel.Columns) {
+		return cols
+	}
+	var out []string
+	for i, text := range sel.ColumnText {
+		if _, aliased := sel.Columns[i].(*query.AliasExpr); aliased || text == "" || text == cols[i] {
+			continue // an alias (also a derived column list's) names it
+		}
+		if out == nil {
+			out = append([]string(nil), cols...)
+		}
+		out[i] = text
+	}
+	if out == nil {
+		return cols
+	}
+	return out
+}
+
+func (c *Catalog) executeDerivedTableRows(ref *query.TableRef, args []interface{}) ([]string, [][]interface{}, error) {
 	if ref.SubqueryStmt != nil {
 		switch s := ref.SubqueryStmt.(type) {
 		case *query.UnionStmt:

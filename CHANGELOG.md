@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Unaliased expression columns of a derived table, CTE or view are named
+  after their text, as in MySQL: `SELECT * FROM (SELECT id + 1, 'x') t`
+  and a view over the same select have the columns `id + 1` and `x`
+  (they were `expr`, `UPPER()` or `column_N`, so clients reading
+  `SELECT *` by name and references like t.`id + 1` failed).
 - A set operation column of string literals compares under the
   connection's collation: `'a' UNION 'A'` is one row under a
   case-insensitive default collation, as in MySQL (it was two).

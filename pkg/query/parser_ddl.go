@@ -1896,8 +1896,26 @@ func (p *Parser) parseCreateView() (*CreateViewStmt, error) {
 		return nil, fmt.Errorf("view column list has %d columns but query returns %d columns", len(stmt.Columns), len(first.Columns))
 	}
 	applyViewColumnAliases(first, stmt.Columns)
+	if len(stmt.Columns) == 0 {
+		nameViewExpressionColumns(first)
+	}
 
 	return stmt, nil
+}
+
+// nameViewExpressionColumns gives an unaliased expression item of a view
+// its text as alias, as MySQL names the view's column (CREATE VIEW v AS
+// SELECT id + 1 FROM t has the column `id + 1`; it was `expr`).
+func nameViewExpressionColumns(sel *SelectStmt) {
+	if sel == nil || len(sel.ColumnText) != len(sel.Columns) {
+		return
+	}
+	for i, item := range sel.Columns {
+		if _, ok := item.(*AliasExpr); ok || sel.ColumnText[i] == "" {
+			continue
+		}
+		sel.Columns[i] = &AliasExpr{Expr: item, Alias: sel.ColumnText[i]}
+	}
 }
 
 func applyViewColumnAliases(sel *SelectStmt, columns []string) {
