@@ -624,7 +624,7 @@ func ignorableViolation(stmt *query.InsertStmt, err error) error {
 
 // insertBufferedLocked executes the buffered INSERT path without holding Catalog.mu.
 // All required metadata is passed via snap.
-func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertStmt, args []interface{}, snap *insertSnapshot) (int64, int64, error) {
+func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertStmt, args []interface{}, snap *insertSnapshot) (_, _ int64, retErr error) {
 	table := snap.table
 	tree := snap.tree
 	ts := c.getCurrentTxn()
@@ -734,8 +734,8 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 	compositePK := len(table.PrimaryKey) > 1
 
 	defer setWarningRow(0)
-	ignored := &ignoredAutoIncrements{table: table}
-	defer ignored.finish()
+	ignored := newAutoIncrementReservation(stmt, table)
+	defer func() { ignored.finish(retErr) }()
 	for rowIdx, valueRow := range valueRows {
 		setWarningRow(rowIdx + 1)
 		autoIncValue = 0
@@ -818,6 +818,7 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 				break
 			}
 			autoIncValue = cappedAutoIncrement(table, next)
+			ignored.generated(autoIncValue)
 			key = formatKey(autoIncValue)
 		} else if compositePK || nonKeyAutoIncrement(table) {
 			autoIncValue = c.compositeAutoIncrement(table, insertColIndices, valueRow, args)
@@ -1286,6 +1287,7 @@ func (c *Catalog) Insert(ctx context.Context, stmt *query.InsertStmt, args []int
 	// stays invisible until COMMIT (see catalog_replace.go).
 	if table != nil && canBufferReplace(stmt) && c.isBufferedMode() {
 		keySets := c.replaceKeySetsLocked(table)
+		reservation := newAutoIncrementReservation(stmt, table)
 		replaceStmt := stmt
 		if stmt.Select != nil {
 			// Evaluate the SELECT once, up front, and replace its rows like a
@@ -1305,7 +1307,7 @@ func (c *Catalog) Insert(ctx context.Context, stmt *query.InsertStmt, args []int
 			replaceStmt = &valuesStmt
 		}
 		c.mu.RUnlock()
-		return c.insertReplaceBuffered(ctx, replaceStmt, args, table, keySets)
+		return c.insertReplaceBuffered(ctx, replaceStmt, args, table, keySets, reservation)
 	}
 
 	// Determine buffered mode.  We can check enableBufferedWrites without the
@@ -1557,9 +1559,66 @@ func (c *Catalog) releaseAutoIncrement(table *TableDef, v int64) bool {
 // left over are used up when the statement ends (INSERT IGNORE of 'dup',
 // 'new' gives 'new' the skipped row's id, and the next statement's id
 // follows both).
+//
+// It also follows InnoDB's reservations (innodb_autoinc_lock_mode 2): a
+// multi-row INSERT ... VALUES reserves one value per row when it
+// generates its first one, so a statement that fails after that uses up
+// the rest (INSERT ('ok', 10), ('toolong', 11), ('x', 12) after id 2
+// leaves the next id at 6, not 4); INSERT/REPLACE ... SELECT, whose row
+// count is unknown, reserves batches of 1, 2, 4, ... values (at most
+// 65535), so two rows use up three ids even when the statement succeeds.
 type ignoredAutoIncrements struct {
 	table    *TableDef
 	released int64
+	rows     int64 // rows reserved at the first generated value (0: none)
+	bulk     bool  // reserved in doubling batches (INSERT ... SELECT)
+	first    int64 // the statement's first generated value
+	count    int64 // values generated
+}
+
+// newAutoIncrementReservation tracks an INSERT's AUTO_INCREMENT values;
+// composite, non-key and keyless counters reserve nothing ahead.
+func newAutoIncrementReservation(stmt *query.InsertStmt, table *TableDef) *ignoredAutoIncrements {
+	g := &ignoredAutoIncrements{table: table}
+	if len(table.PrimaryKey) != 1 || nonKeyAutoIncrement(table) {
+		return g
+	}
+	for i := range table.Columns {
+		if !table.Columns[i].AutoIncrement {
+			continue
+		}
+		switch {
+		case stmt.Select != nil || stmt.WithSelect != nil:
+			g.bulk = true
+		case len(stmt.Values) > 1:
+			g.rows = int64(len(stmt.Values))
+		}
+		break
+	}
+	return g
+}
+
+// generated records a value the statement generated.
+func (g *ignoredAutoIncrements) generated(v int64) {
+	if v <= 0 {
+		return
+	}
+	if g.first == 0 {
+		g.first = v
+	}
+	g.count++
+}
+
+// bulkReserved is how many values InnoDB's doubling batches reserve for n.
+func bulkReserved(n int64) int64 {
+	total, batch := int64(0), int64(1)
+	for total < n {
+		total += batch
+		if batch = batch * 2; batch > 65535 {
+			batch = 65535
+		}
+	}
+	return total
 }
 
 // skip gives a skipped row's value back for the statement's next row.
@@ -1569,10 +1628,32 @@ func (g *ignoredAutoIncrements) skip(c *Catalog, v int64) {
 	}
 }
 
-// finish uses up the values given back and not taken again.
-func (g *ignoredAutoIncrements) finish() {
+// finish uses up the values given back and not taken again, and the
+// values a failed statement reserved (err is the statement's error).
+func (g *ignoredAutoIncrements) finish(err error) {
 	if g.released > 0 {
 		atomic.AddInt64(&g.table.AutoIncSeq, g.released)
+	}
+	var reserved int64
+	switch {
+	case g.first == 0:
+		return
+	case g.bulk:
+		reserved = bulkReserved(g.count)
+	case err != nil && g.rows > 1:
+		reserved = g.rows
+	default:
+		return
+	}
+	last := g.first + reserved - 1
+	for {
+		cur := atomic.LoadInt64(&g.table.AutoIncSeq)
+		if cur < g.first || cur >= last {
+			return // the first value was given back: nothing was reserved
+		}
+		if atomic.CompareAndSwapInt64(&g.table.AutoIncSeq, cur, last) {
+			return
+		}
 	}
 }
 
@@ -1840,7 +1921,7 @@ func (c *Catalog) checkConstraintsForInsert(table *TableDef, tree btree.TreeStor
 	return nil, false
 }
 
-func (c *Catalog) insertLocked(ctx context.Context, stmt *query.InsertStmt, args []interface{}, tableArg ...*TableDef) (int64, int64, error) {
+func (c *Catalog) insertLocked(ctx context.Context, stmt *query.InsertStmt, args []interface{}, tableArg ...*TableDef) (_, _ int64, retErr error) {
 	// Check for INSTEAD OF INSERT trigger first (for views)
 	if trig := c.findInsteadOfTrigger(stmt.Table, "INSERT"); trig != nil {
 		return c.executeInsteadOfTrigger(ctx, trig, stmt, args)
@@ -1985,14 +2066,15 @@ func (c *Catalog) insertLocked(ctx context.Context, stmt *query.InsertStmt, args
 	compositePK := len(table.PrimaryKey) > 1
 
 	defer setWarningRow(0)
-	ignored := &ignoredAutoIncrements{table: table}
-	defer ignored.finish()
+	ignored := newAutoIncrementReservation(stmt, table)
+	defer func() { ignored.finish(retErr) }()
 	for rowIdx, valueRow := range valueRows {
 		setWarningRow(rowIdx + 1)
 		rowValues, key, autoIncValue, skipRow, rowErr := c.prepareInsertRow(
 			ctx, table, stmt, args, valueRow, numInsertCols,
 			insertColIndices, insertColumns, compositePK, ts, tree,
 		)
+		ignored.generated(autoIncValue)
 		if rowErr != nil {
 			insertErr = rowErr
 			break

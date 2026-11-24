@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"strings"
+	"sync/atomic"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
@@ -54,8 +55,11 @@ func canBufferReplace(stmt *query.InsertStmt) bool {
 // of the conflicting rows followed by a buffered INSERT. Row by row, so a later
 // row replaces an earlier row of the same statement, as in MySQL. The caller
 // must not hold c.mu. Returns (lastInsertID, rows affected): deleted plus
-// inserted rows, as MySQL counts a REPLACE.
-func (c *Catalog) insertReplaceBuffered(ctx context.Context, stmt *query.InsertStmt, args []interface{}, table *TableDef, keySets [][]string) (int64, int64, error) {
+// inserted rows, as MySQL counts a REPLACE. reservation follows the
+// AUTO_INCREMENT values the statement reserves (its rows are inserted one
+// at a time).
+func (c *Catalog) insertReplaceBuffered(ctx context.Context, stmt *query.InsertStmt, args []interface{}, table *TableDef, keySets [][]string, reservation *ignoredAutoIncrements) (_, _ int64, retErr error) {
+	defer func() { reservation.finish(retErr) }()
 	columns := stmt.Columns
 	if len(columns) == 0 {
 		columns = make([]string, len(table.Columns))
@@ -86,7 +90,11 @@ func (c *Catalog) insertReplaceBuffered(ctx context.Context, stmt *query.InsertS
 		single := *stmt
 		single.ConflictAction = query.ConflictAbort
 		single.Values = [][]query.Expression{row}
+		before := atomic.LoadInt64(&table.AutoIncSeq)
 		id, n, err := c.Insert(rowCtx, &single, args)
+		if after := atomic.LoadInt64(&table.AutoIncSeq); after == before+1 {
+			reservation.generated(after)
+		}
 		if err != nil {
 			return lastID, inserted, err
 		}

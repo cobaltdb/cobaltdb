@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- AUTO_INCREMENT values follow InnoDB's reservations (lock mode 2): a
+  multi-row `INSERT ... VALUES` reserves one value per row when it
+  generates its first one, so a statement that fails after that uses up
+  the rest, and `INSERT ... SELECT` / `REPLACE ... SELECT` reserve
+  batches of 1, 2, 4, ... values, so two inserted rows use up three ids.
+  Ids after such statements now match MySQL's (they had no gaps).
 - `TRIM`, `LTRIM` and `RTRIM` remove spaces only, as MySQL does: tabs,
   newlines and carriage returns stay (they were trimmed too).
   `LN`/`LOG`/`LOG2`/`LOG10` of a value that is not positive (or `LOG` of

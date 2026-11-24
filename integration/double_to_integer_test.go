@@ -30,7 +30,9 @@ func TestDoubleToIntegerRoundsHalfEven(t *testing.T) {
 	}
 	mustExec(t, db, ctx, "UPDATE dh SET i = f * 1 WHERE f IS NOT NULL")
 	mustExec(t, db, ctx, "UPDATE dh SET i = fl WHERE fl = 1.5")
-	want := "1|2;2|4;3|3;4|-2;5|3;6|4;7|2;8|4;9|2;10|2;11|2;12|0;13|4;14|5"
+	// The INSERT ... SELECT reserves three ids for its two rows (InnoDB's
+	// batches of 1 and 2), so the last rows are 14 and 15, as in MySQL.
+	want := "1|2;2|4;3|3;4|-2;5|3;6|4;7|2;8|4;9|2;10|2;11|2;12|0;14|4;15|5"
 	if got := rowsToStr(t, db, ctx, "SELECT id, i FROM dh ORDER BY id"); got != want {
 		t.Errorf("stored integers\n got  %s\n want %s", got, want)
 	}

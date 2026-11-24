@@ -2518,7 +2518,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   UNSIGNED one, raised there by a value past it, fails with 1467; duplicate keys
   and foreign keys keep it, as in InnoDB; a row INSERT IGNORE skips gives
   it to the statement's next row, and the statement uses up one value per
-  row, `ignoredAutoIncrements`); 1054, 1061, 1136,
+  row, `ignoredAutoIncrements`, which also follows InnoDB's reservations:
+  a failed multi-row VALUES uses up one value per row, INSERT/REPLACE ...
+  SELECT batches of 1, 2, 4, ..., `newAutoIncrementReservation`); 1054, 1061, 1136,
   1146, 1264, 1265, 1406 and 3730 (DROP TABLE of a referenced table) get
   MySQL 8's wording from `mysqlStandardMessage` (schema changes repeated
   by upgrade scripts: 1060, 1054, 1072, 1091, 1826, 3822, which they
