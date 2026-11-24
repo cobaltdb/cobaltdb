@@ -679,6 +679,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   joins sort only for sort-based aggregates (`sortedJoinGroupOrder`);
   rows inside a joined group keep the join's order, which in MySQL
   depends on its join order.
+- **Window function arguments** — NTILE's count and LAG/LEAD's offset
+  are checked against MySQL's stable-integer grammar while parsing
+  (`windowIntegerArgument`, `pkg/query/window_arguments.go`) and their
+  constant values, with NTH_VALUE's row number, by `windowArgumentValues`
+  (1210, mapped by `windowArgumentsMessage` in the protocol).
 - **Window null treatment** — FROM FIRST and RESPECT NULLS before OVER
   are consumed by `windowNullTreatment`; FROM LAST, IGNORE NULLS and
   GROUPS frames are 1235 (`notSupportedYet`), as MySQL parses but does

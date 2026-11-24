@@ -239,7 +239,8 @@ func mysqlErrorCode(err error) uint16 {
 	}
 	switch {
 	case msg == "incorrect arguments to execute", msg == "incorrect arguments to st_buffer", msg == "incorrect arguments to st_buffer_strategy",
-		strings.HasPrefix(msg, "incorrect arguments to regexp_"), strings.HasPrefix(msg, "incorrect arguments to period_"):
+		strings.HasPrefix(msg, "incorrect arguments to regexp_"), strings.HasPrefix(msg, "incorrect arguments to period_"),
+		windowArgumentsMessage(msg):
 		return 1210 // ER_WRONG_ARGUMENTS
 	case has("duplicate key name"): // an index name, not a row
 		return 1061
@@ -727,6 +728,10 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 		if i := strings.Index(msg, "Recursive query aborted after "); i > 0 {
 			return msg[i:] // without the CTE's name
 		}
+	case 1210:
+		if i := strings.Index(msg, "Incorrect arguments to "); i > 0 {
+			return msg[i:] // without the parser's "parse error: " prefix
+		}
 	case 1221:
 		if i := strings.Index(msg, "Incorrect usage of "); i > 0 {
 			return msg[i:] // without the parser's prefix
@@ -1022,4 +1027,15 @@ func mysqlRegexpErrorCode(msg string) (uint16, bool) {
 		}
 	}
 	return 0, false
+}
+
+// windowArgumentsMessage reports the 1210 for a window function's
+// argument (NTILE(0), NTH_VALUE(v, 1.5)) and for LIKE's ESCAPE.
+func windowArgumentsMessage(msg string) bool {
+	for _, fn := range []string{"ntile", "nth_value", "lag", "lead", "escape"} {
+		if strings.HasSuffix(msg, "incorrect arguments to "+fn) {
+			return true
+		}
+	}
+	return false
 }

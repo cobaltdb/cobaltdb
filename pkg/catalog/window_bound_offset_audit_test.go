@@ -31,7 +31,11 @@ func TestWindowOffsetsUseBoundArguments(t *testing.T) {
 		{"LEAD(id, ?, 9)", []interface{}{int64(math.MaxInt64)}, []interface{}{float64(9), float64(9), float64(9)}},
 		{"LAG(id)", nil, []interface{}{nil, int64(1), int64(2)}},
 		{"LEAD(id)", nil, []interface{}{int64(2), int64(3), nil}},
-		{"LAG(id, ? + 1)", []interface{}{int64(1)}, []interface{}{nil, nil, int64(1)}},
+	}
+	// MySQL's grammar takes an integer literal, a placeholder or a
+	// variable as the offset: LAG(id, ? + 1) is a syntax error there.
+	if _, err := query.Parse("SELECT LAG(id, ? + 1) OVER (ORDER BY id) FROM sample"); err == nil {
+		t.Fatal("LAG(id, ? + 1) parsed")
 	}
 	for _, tc := range cases {
 		stmt, err := query.Parse("SELECT " + tc.expr + " OVER (ORDER BY id) FROM sample ORDER BY id")

@@ -1606,8 +1606,12 @@ func (p *Parser) parseFunctionCall(name string) (Expression, error) {
 	}
 	if p.current().Type != TokenRParen {
 		for {
+			argPos := p.pos
 			arg, err := p.parseExpression()
 			if err != nil {
+				return nil, err
+			}
+			if err := p.windowIntegerArgument(upperName, len(args), argPos); err != nil {
 				return nil, err
 			}
 			args = append(args, arg)
@@ -1638,6 +1642,9 @@ func (p *Parser) parseFunctionCall(name string) (Expression, error) {
 	}
 
 	if err := p.windowNullTreatment(name); err != nil {
+		return nil, err
+	}
+	if err := windowArgumentValues(upperName, args); err != nil {
 		return nil, err
 	}
 	// Check for OVER clause (window function)

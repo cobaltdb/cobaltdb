@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Window function arguments follow MySQL's grammar: NTILE's bucket count
+  and LAG/LEAD's offset must be an unsigned integer literal, a
+  placeholder or a variable (`NTILE(-1)`, `LAG(v, 1.5)`, `LAG(v, ? + 1)`
+  are 1064), and `NTILE(0)`, an offset past BIGINT and an `NTH_VALUE` row
+  number that is no constant positive integer are 1210 "Incorrect
+  arguments to ntile" (they evaluated to NULL). `LIKE ... ESCAPE` of more
+  than one character is 1210 "Incorrect arguments to ESCAPE".
 - AUTO_INCREMENT values follow InnoDB's reservations (lock mode 2): a
   multi-row `INSERT ... VALUES` reserves one value per row when it
   generates its first one, so a statement that fails after that uses up

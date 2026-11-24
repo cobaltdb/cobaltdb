@@ -1243,6 +1243,9 @@ func (ctx *EvalContext) EvalPlaceholder(index int) (interface{}, error) {
 	return nil, fmt.Errorf("placeholder index out of range")
 }
 
+// errLikeEscape is MySQL's 1210 for an ESCAPE of more than one character.
+var errLikeEscape = errors.New("Incorrect arguments to ESCAPE") //nolint:staticcheck // MySQL's message (1210)
+
 func (ctx *EvalContext) EvalLike(val, pattern, escape interface{}, not bool) (interface{}, error) {
 	if val == nil || pattern == nil {
 		return nil, nil
@@ -1255,7 +1258,11 @@ func (ctx *EvalContext) EvalLike(val, pattern, escape interface{}, not bool) (in
 	esc := '\\'
 	if escape != nil {
 		esc = 0
-		if r := []rune(ValueToStringKey(escape)); len(r) == 1 {
+		r := []rune(ValueToStringKey(escape))
+		if len(r) > 1 {
+			return nil, errLikeEscape
+		}
+		if len(r) == 1 {
 			esc = r[0] // a multi-byte character too (ESCAPE 'й')
 		}
 	}
