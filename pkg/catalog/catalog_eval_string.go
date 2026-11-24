@@ -167,7 +167,7 @@ func evalStringTrim(funcName string, evalArgs []interface{}) funcResult {
 		return funcResult{nil, nil}
 	}
 	str, _ := argString(evalArgs, 0)
-	trimChars := " \t\n\r"
+	trimChars := " " // MySQL trims spaces only, not tabs or newlines
 	if len(evalArgs) >= 2 && evalArgs[1] != nil {
 		trimChars = ValueToStringKey(evalArgs[1])
 	}

@@ -52,12 +52,14 @@ func TestStringFuncsContracts(t *testing.T) {
 		{"SELECT CONCAT('a', 'b', 'c')", "abc"},
 		{"SELECT CONCAT('a', NULL, 'c')", nil},
 		{"SELECT CONCAT_WS('-', 'a', NULL, 'c')", "a-c"},
-		// LENGTH counts bytes; TRIM family trims spaces and tabs/newlines.
+		// LENGTH counts bytes; the TRIM family trims spaces only, as
+		// MySQL does (tabs and newlines stay).
 		{"SELECT LENGTH('héllo')", int64(6)},
 		{"SELECT LENGTH('')", int64(0)},
 		{"SELECT TRIM('  x  ')", "x"},
-		{"SELECT LTRIM('\t x')", "x"},
-		{"SELECT RTRIM('x \n')", "x"},
+		{"SELECT LTRIM('\t x')", "\t x"},
+		{"SELECT RTRIM('x \n')", "x \n"},
+		{"SELECT LTRIM('  x')", "x"},
 	}
 	for _, tc := range cases {
 		rows, err := db.Query(ctx, tc.sql)

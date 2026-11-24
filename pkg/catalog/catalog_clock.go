@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -171,5 +172,19 @@ func divisionByZero() (interface{}, error) {
 	}
 	return nil, errDivisionByZero
 }
+
+// invalidLogarithm is the result of LN/LOG/LOG2/LOG10 of a value that is
+// not positive (or LOG of base 1): NULL with MySQL's 3020 warning, or the
+// error in a data change of a strict statement, which MySQL's strict
+// mode turns the warning into. Unbound evaluation warns.
+func invalidLogarithm() (interface{}, error) {
+	if v, ok := strictDivisions.Load(goroutineID()); ok && v.(bool) {
+		return nil, errInvalidLogarithm
+	}
+	noteWarning(errInvalidLogarithm)
+	return nil, nil
+}
+
+var errInvalidLogarithm = errors.New("Invalid argument for logarithm") //nolint:staticcheck // MySQL's message (3020)
 
 var errDivisionByZero = fmt.Errorf("division by zero") // MySQL 1365 (the protocol words it "Division by 0")

@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `TRIM`, `LTRIM` and `RTRIM` remove spaces only, as MySQL does: tabs,
+  newlines and carriage returns stay (they were trimmed too).
+  `LN`/`LOG`/`LOG2`/`LOG10` of a value that is not positive (or `LOG` of
+  base 1) are NULL with MySQL's warning 3020 "Invalid argument for
+  logarithm", and fail with 3020 (SQLSTATE 2201E) in a strict data change
+  (they were a silent NULL).
 - Calendar functions follow MySQL 8.4: `PERIOD_ADD`/`PERIOD_DIFF` refuse
   a period that is not positive or whose month part is 0 or past 12 with
   1210 "Incorrect arguments to period_add" (they computed a date) and

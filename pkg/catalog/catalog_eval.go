@@ -2703,8 +2703,12 @@ func evaluateMathFunctionRaw(funcName string, evalArgs []interface{}) (interface
 			return nil, true, nil
 		}
 		f, ok := toFloat64(evalArgs[0])
-		if !ok || f <= 0 {
+		if !ok {
 			return nil, true, nil
+		}
+		if f <= 0 {
+			v, err := invalidLogarithm()
+			return v, true, err
 		}
 		return preciseLog(f), true, nil
 
@@ -2719,13 +2723,18 @@ func evaluateMathFunctionRaw(funcName string, evalArgs []interface{}) (interface
 		}
 		if len(evalArgs) >= 2 && evalArgs[1] != nil {
 			x, ok2 := toFloat64(evalArgs[1])
-			if !ok2 || a <= 0 || a == 1 || x <= 0 {
+			if !ok2 {
 				return nil, true, nil
+			}
+			if a <= 0 || a == 1 || x <= 0 {
+				v, err := invalidLogarithm()
+				return v, true, err
 			}
 			return preciseLog(x) / preciseLog(a), true, nil
 		}
 		if a <= 0 {
-			return nil, true, nil
+			v, err := invalidLogarithm()
+			return v, true, err
 		}
 		return preciseLog(a), true, nil
 
@@ -2734,8 +2743,12 @@ func evaluateMathFunctionRaw(funcName string, evalArgs []interface{}) (interface
 			return nil, true, nil
 		}
 		f, ok := toFloat64(evalArgs[0])
-		if !ok || f <= 0 {
+		if !ok {
 			return nil, true, nil
+		}
+		if f <= 0 {
+			v, err := invalidLogarithm()
+			return v, true, err
 		}
 		return preciseLog10(f), true, nil
 
@@ -2744,8 +2757,12 @@ func evaluateMathFunctionRaw(funcName string, evalArgs []interface{}) (interface
 			return nil, true, nil
 		}
 		f, ok := toFloat64(evalArgs[0])
-		if !ok || f <= 0 {
+		if !ok {
 			return nil, true, nil
+		}
+		if f <= 0 {
+			v, err := invalidLogarithm()
+			return v, true, err
 		}
 		return preciseLog2(f), true, nil
 
@@ -3457,17 +3474,17 @@ func evalFunctionCallValue(funcName string, evalArgs []interface{}) (interface{}
 		return nil, nil
 	case "TRIM":
 		if len(evalArgs) >= 1 && evalArgs[0] != nil {
-			return strings.TrimSpace(ValueToStringKey(evalArgs[0])), nil
+			return strings.Trim(ValueToStringKey(evalArgs[0]), " "), nil
 		}
 		return nil, nil
 	case "LTRIM":
 		if len(evalArgs) >= 1 && evalArgs[0] != nil {
-			return strings.TrimLeft(ValueToStringKey(evalArgs[0]), " \t\n\r"), nil
+			return strings.TrimLeft(ValueToStringKey(evalArgs[0]), " "), nil
 		}
 		return nil, nil
 	case "RTRIM":
 		if len(evalArgs) >= 1 && evalArgs[0] != nil {
-			return strings.TrimRight(ValueToStringKey(evalArgs[0]), " \t\n\r"), nil
+			return strings.TrimRight(ValueToStringKey(evalArgs[0]), " "), nil
 		}
 		return nil, nil
 	case "SUBSTR", "SUBSTRING":

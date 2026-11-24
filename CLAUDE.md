@@ -1061,7 +1061,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     defaults, and NULLs into NOT NULL columns become defaults for UPDATE,
     multi-row INSERT and INSERT ... SELECT (`nullToImplicitDefault`, at
     every NOT NULL check: a new check site must call it). Division by zero
-    is then NULL everywhere.
+    is then NULL everywhere, and so is an invalid logarithm argument
+    (`invalidLogarithm`, 3020: a warning in queries, the error in strict
+    data changes, bound like division by zero).
   - **Collations** (`catalog_collation.go`). Strings compare byte-wise
     (`utf8mb4_bin`, `catalog.DefaultCollation`) unless a column has a
     case-insensitive collation (`*_ci`) from its COLLATE clause or its

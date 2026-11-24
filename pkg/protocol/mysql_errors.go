@@ -22,6 +22,7 @@ import (
 // mysqlSQLStates maps the error codes the server sends to their SQLSTATE;
 // any other code is HY000.
 var mysqlSQLStates = map[uint16]string{
+	3020: "2201E", // ER_INVALID_ARGUMENT_FOR_LOGARITHM
 	1040: "08004", // ER_CON_COUNT_ERROR
 	1045: "28000", // ER_ACCESS_DENIED_ERROR
 	1046: "3D000", // ER_NO_DB_ERROR
@@ -463,6 +464,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1582 // ER_WRONG_PARAMCOUNT_TO_NATIVE_FCT (checked by the parser)
 	case has("parse error", "syntax error"):
 		return 1064
+	case has("invalid argument for logarithm"):
+		return 3020 // ER_INVALID_ARGUMENT_FOR_LOGARITHM
 	case has("division by zero", "division by 0"):
 		return 1365
 	case has("out of range"):
