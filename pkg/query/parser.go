@@ -1154,6 +1154,7 @@ func ParseStrict(sql string) (Statement, error) {
 	}
 
 	parser := NewParserStrict(tokens)
+	parser.input = sql // syntax errors near the token, as Parse words them (1064, not 1105)
 	return parser.Parse()
 }
 

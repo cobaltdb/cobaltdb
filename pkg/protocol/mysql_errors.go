@@ -594,6 +594,10 @@ func mysqlErrorCode(err error) uint16 {
 	case has("the used select statements have a different number of columns"):
 		return 1222
 	}
+	var syn *query.SyntaxError
+	if errors.As(err, &syn) {
+		return 1064 // a parser error without the engine's "parse error: " prefix (COM_STMT_PREPARE)
+	}
 	return mysqlErrUnknown
 }
 

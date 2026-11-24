@@ -2450,7 +2450,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   other FLOAT/DOUBLE columns are DOUBLE (also when NULL), BIGINT UNSIGNED
   carries the UNSIGNED flag (uint64 values past 2^63), and integer-bound
   placeholders count as integer operands for DECIMAL scales
-  (`declaredResultTypesForArgs`);
+  (`declaredResultTypesForArgs`; string arguments of placeholders in
+  arithmetic with integer text become integers first, in `DB.execute`/
+  `DB.query`, `numericStringParams`, as MySQL derives a parameter's type);
   spatial columns (POINT, GEOMETRY, ...) are binary (BLOB hint);
   YEAR columns get a YEAR hint (MYSQL_TYPE_YEAR, zero-filled to four
   digits in text results, `formatYears`; not for MIN/MAX);

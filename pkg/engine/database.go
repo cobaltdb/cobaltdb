@@ -388,6 +388,7 @@ var replCapturePanicHook func()
 var commitWindowPanicHook func()
 
 func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement, args []interface{}) (result Result, err error) {
+	args = numericStringParams(stmt, args) // '5' in ? + 1 is a BIGINT (numeric_string_params.go)
 	if mt, ok := db.catalog.ManagerTransaction().(*txn.Transaction); ok && mt != nil && mt.ReadOnly && !readOnlyTxnAllows(stmt) && !db.writesTemporaryOnly(stmt) {
 		// A transaction started READ ONLY (SQL or Tx) refuses writes and DDL
 		// as MySQL does (1792); over SQL the flag was ignored.
@@ -1101,6 +1102,7 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 // executions pass "".
 
 func (db *DB) query(ctx context.Context, sqlText string, stmt query.Statement, args []interface{}) (rows *Rows, err error) {
+	args = numericStringParams(stmt, args) // '5' in ? + 1 is a BIGINT (numeric_string_params.go)
 	defer func() { err = db.nameMissingObject(stmt, err) }()
 	defer db.bindStatementClock(ctx)() // NOW() in the session's zone (time_zone.go)
 	defer catalog.BindStrictDivision(strictDivisionStatement(stmt))()

@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- A string parameter of a prepared statement that is an operand of
+  arithmetic (`+ - * / % DIV MOD`) is read as an integer when its text is
+  a non-negative BIGINT, as MySQL 8.4 types it: `? + 1` with '5' is the
+  BIGINT 6 (clients that send every parameter as a string, such as PHP's
+  PDO, got the DOUBLE 6). COM_STMT_PREPARE syntax errors are 1064 near
+  the token, as in the text protocol (they were 1105 "unexpected token").
 - Window function arguments follow MySQL's grammar: NTILE's bucket count
   and LAG/LEAD's offset must be an unsigned integer literal, a
   placeholder or a variable (`NTILE(-1)`, `LAG(v, 1.5)`, `LAG(v, ? + 1)`
