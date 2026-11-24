@@ -230,7 +230,9 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 			// strict mode (1406, 1264, 1292, 1366) and stores the nearest
 			// value otherwise. Old values used to be kept unchecked and
 			// stayed longer or larger than the column allows.
+			setWarningRow(rowNum) // MODIFY's warnings name the row, as MySQL's do
 			v, err = ColumnStoredValue(&newCol, v)
+			setWarningRow(0)
 			if err != nil {
 				if strings.Contains(err.Error(), "too long") &&
 					hintBaseType(strings.ToUpper(old.SQLType)) == hintBaseType(strings.ToUpper(newCol.SQLType)) {
@@ -241,6 +243,9 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 				}
 				if _, spatial := spatialColumnKind(newCol.SQLType); spatial {
 					return err // 1416 and 3643 name no row
+				}
+				if strings.Contains(err.Error(), " at row ") {
+					return err // the conversion named it
 				}
 				return fmt.Errorf("%w at row %d", err, rowNum) // MySQL names the row
 			}

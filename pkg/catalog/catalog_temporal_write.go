@@ -460,3 +460,27 @@ func castYear(val interface{}) interface{} {
 	}
 	return y
 }
+
+// dateTimeDropped reports a date-time with a non-zero time written to a
+// DATE column (the time is dropped) and the value's text.
+func dateTimeDropped(v interface{}) (string, bool) {
+	var text string
+	switch x := v.(type) {
+	case string:
+		text = x
+	case StringBox:
+		text = x.String()
+	case int64:
+		text = strconv.FormatInt(x, 10)
+	default:
+		return "", false
+	}
+	p, ok := parseMySQLTemporal(text)
+	if !ok || !p.hasTime {
+		return "", false
+	}
+	if p.hour == 0 && p.min == 0 && p.sec == 0 && strings.Trim(p.frac, "0") == "" {
+		return "", false
+	}
+	return text, true
+}

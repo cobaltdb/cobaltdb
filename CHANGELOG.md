@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- Writing a date-time with a non-zero time to a DATE column (INSERT,
+  UPDATE, ALTER TABLE MODIFY) records MySQL's Note 1292 "Incorrect date
+  value: '...' for column 'd' at row N"; UPDATE and MODIFY conversion
+  warnings and errors name the row they are about (they all said row 1).
 - `@@character_set_system` is utf8mb3, as MySQL 8.4 reports it (it was
   utf8), and `@@character_set_filesystem` (binary) exists.
 - String parameters of prepared statements take the DECIMAL type MySQL

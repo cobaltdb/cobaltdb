@@ -144,7 +144,14 @@ func enforceColumnTypes(table *TableDef, row []interface{}) error {
 			if yearStringZero(col.SQLType, row[i]) {
 				v = int64(2000)
 			}
-			v, err = declaredLimitsFor(col.SQLType).apply(v)
+			limits := declaredLimitsFor(col.SQLType)
+			v, err = limits.apply(v)
+			if err == nil && limits.temporal == temporalDate {
+				if text, dropped := dateTimeDropped(row[i]); dropped {
+					// A DATE keeps the date of a date-time: MySQL notes it.
+					noteNote(fmt.Errorf("Incorrect date value: '%s' for column '%s'", text, col.Name)) //nolint:staticcheck // MySQL's message (1292)
+				}
+			}
 		}
 		if err != nil {
 			err = decimalValueError(&col, err)

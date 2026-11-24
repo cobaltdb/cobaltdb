@@ -708,7 +708,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `catalog_warnings.go`; lent to parallel workers with the clock, reset
   before a statement restarts, `catalog.ResetWarnings`; multi-row
   INSERTs set the row warnings and strict conversion errors name,
-  `setWarningRow`, LOAD DATA its batch offset, `SetWarningRowOffset`);
+  `setWarningRow`, UPDATE its matched row's ordinal and ALTER MODIFY its
+  scanned row's (MySQL counts rows read, so an UPDATE with a WHERE can
+  differ), LOAD DATA its batch offset, `SetWarningRowOffset`);
   `DB.Exec`/`Query`
   bind a collector for session statements and store the conditions in the
   session (`pkg/engine/diagnostics.go`), except for SHOW WARNINGS/ERRORS/

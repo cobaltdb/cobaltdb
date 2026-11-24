@@ -321,7 +321,11 @@ func (c *Catalog) processUpdateRowDataSnapshot(ctx context.Context, table *Table
 
 	// Check all constraints before applying the update. *entries holds the rows
 	// already staged by this statement so within-statement unique collisions are caught.
-	if err := c.checkConstraintsForUpdate(table, tree, key, row, updatedRow, snap, ts, args, treeName, *entries); err != nil {
+	// Conversion warnings and errors name the row, as MySQL's do.
+	setWarningRow(len(*entries) + 1)
+	err := c.checkConstraintsForUpdate(table, tree, key, row, updatedRow, snap, ts, args, treeName, *entries)
+	setWarningRow(0)
+	if err != nil {
 		return err
 	}
 
@@ -1608,7 +1612,10 @@ func (c *Catalog) processUpdateRowData(ctx context.Context, table *TableDef, tre
 	// unchanged columns), so we use the non-FK variant here. A BEFORE
 	// UPDATE trigger runs first (runBeforeUpdateTriggers validates).
 	if !c.hasBeforeTriggerLocked(table.Name, "UPDATE") {
-		if err := c.validateRowNonFKConstraints(table, updatedRow, args); err != nil {
+		setWarningRow(len(*entries) + 1) // conversions name the row, as MySQL's do
+		err := c.validateRowNonFKConstraints(table, updatedRow, args)
+		setWarningRow(0)
+		if err != nil {
 			return err
 		}
 	}
