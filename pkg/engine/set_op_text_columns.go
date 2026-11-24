@@ -1,0 +1,115 @@
+package engine
+
+import (
+	"strconv"
+	"strings"
+
+	"github.com/cobaltdb/cobaltdb/pkg/catalog"
+	"github.com/cobaltdb/cobaltdb/pkg/query"
+)
+
+// A set operation column whose one side is text and other side numbers
+// is a string column in MySQL: every value is converted to its text
+// first, so `SELECT id ... UNION SELECT name ...` de-duplicates 1 and '1'
+// as one row and a DECIMAL(5,2) branch is '1.50'. The engine compared
+// the number with the string (two rows) and sent 1.5.
+
+const (
+	setOpOther = iota
+	setOpText
+	setOpNumber
+)
+
+// setOpSideKind is whether column i of r is text, numbers or neither, by
+// its declared type, else by its first value.
+func setOpSideKind(r *Rows, i int) int {
+	if i < len(r.declTypes) && r.declTypes[i] != "" {
+		t := strings.ToUpper(r.declTypes[i])
+		switch {
+		case strings.Contains(t, "CHAR"), strings.Contains(t, "TEXT"),
+			strings.HasPrefix(t, "ENUM"), strings.HasPrefix(t, "SET"):
+			return setOpText
+		case strings.Contains(t, "INT"), strings.HasPrefix(t, "DECIMAL"), strings.HasPrefix(t, "NUMERIC"),
+			strings.HasPrefix(t, "FLOAT"), strings.HasPrefix(t, "DOUBLE"), strings.HasPrefix(t, "REAL"):
+			return setOpNumber
+		}
+		return setOpOther
+	}
+	for _, row := range r.rows {
+		if i >= len(row) || row[i] == nil {
+			continue
+		}
+		switch row[i].(type) {
+		case string, catalog.StringBox:
+			return setOpText
+		case int64, int, float64, uint64, query.Decimal:
+			return setOpNumber
+		}
+		return setOpOther
+	}
+	return setOpOther
+}
+
+// setOpNumberText is v as MySQL converts a number to a string column's
+// text; scale is a DECIMAL column's (-1: none).
+func setOpNumberText(v interface{}, scale int) interface{} {
+	switch x := v.(type) {
+	case int64:
+		if scale > 0 { // a whole DECIMAL value reads back as an integer
+			return strconv.FormatInt(x, 10) + "." + strings.Repeat("0", scale)
+		}
+		return strconv.FormatInt(x, 10)
+	case int:
+		return strconv.Itoa(x)
+	case uint64:
+		return strconv.FormatUint(x, 10)
+	case float64:
+		if scale >= 0 {
+			return strconv.FormatFloat(x, 'f', scale, 64)
+		}
+		return query.MySQLDoubleText(x)
+	case query.Decimal:
+		if scale >= 0 {
+			if text, ok := query.FormatDecimalText(string(x), scale); ok {
+				return text
+			}
+		}
+		return string(x)
+	}
+	return v
+}
+
+// textSetOpColumns converts the number side of each text/number column
+// of a set operation to text (copying the rows it changes).
+func textSetOpColumns(left, right *Rows) (*Rows, *Rows) {
+	for i := range left.columns {
+		lk, rk := setOpSideKind(left, i), setOpSideKind(right, i)
+		if !(lk == setOpText && rk == setOpNumber) && !(lk == setOpNumber && rk == setOpText) {
+			continue
+		}
+		side := left
+		if rk == setOpNumber {
+			side = right
+		}
+		scale := -1
+		if i < len(side.declTypes) {
+			if s, ok := decimalTypeScale(side.declTypes[i]); ok {
+				scale = s
+			}
+		}
+		converted := &Rows{columns: side.columns, declTypes: side.declTypes, rows: make([][]interface{}, len(side.rows))}
+		for j, row := range side.rows {
+			copied := append([]interface{}(nil), row...)
+			if i < len(copied) && copied[i] != nil {
+				copied[i] = setOpNumberText(copied[i], scale)
+			}
+			converted.rows[j] = copied
+		}
+		if side == left {
+			left = converted
+		} else {
+			right = converted
+		}
+	}
+	return left, right
+}

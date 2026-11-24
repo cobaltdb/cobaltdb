@@ -1544,6 +1544,7 @@ func (db *DB) executeUnionOnce(ctx context.Context, stmt *query.UnionStmt, args 
 	if len(leftRows.columns) != len(rightRows.columns) {
 		return nil, catalog.ErrSetOpColumnCount
 	}
+	leftRows, rightRows = textSetOpColumns(leftRows, rightRows)
 
 	// Rows compare under their columns' collations (case-insensitive
 	// columns de-duplicate and sort folded, as in MySQL).
