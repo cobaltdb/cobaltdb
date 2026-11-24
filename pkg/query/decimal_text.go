@@ -201,6 +201,13 @@ func StringContextText(e Expression, v interface{}, ev Evaluator) interface{} {
 			}
 			return MySQLFloatStringText(f)
 		}
+		if d, ok := FixedDoubleDecimals(e); ok {
+			f, _ := x.(float64)
+			if n, isInt := x.(int64); isInt {
+				f = float64(n)
+			}
+			return strconv.FormatFloat(f, 'f', d, 64) // CONCAT(PI() * 2) is '6.283185'
+		}
 	}
 	return DecimalText(e, v, ev)
 }

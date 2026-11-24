@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- PI()'s six decimals carry through arithmetic as in MySQL: `PI() + 0` is
+  3.141593, `PI() * 2` 6.283185, `PI() / 2` 1.5707963268 (in results and
+  string contexts); an exponent literal or DOUBLE function drops them.
+  FORMAT rounds exactly on the value's decimal digits: `FORMAT(1.5, 30)`
+  no longer ends in binary noise (...0000200000000000000).
 - Unaliased expression columns of a derived table, CTE or view are named
   after their text, as in MySQL: `SELECT * FROM (SELECT id + 1, 'x') t`
   and a view over the same select have the columns `id + 1` and `x`

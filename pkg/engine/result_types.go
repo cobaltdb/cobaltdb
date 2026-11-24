@@ -181,6 +181,11 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 		if cast := query.JSONValueReturning(expr); cast != nil {
 			expr = cast // JSON_VALUE(... RETURNING t) has type t
 		}
+		if d, ok := query.FixedDoubleDecimals(expr); ok {
+			// PI() + 0 is 3.141593: PI()'s 6 decimals carry through.
+			out = append(out, fmt.Sprintf("DOUBLE(53,%d)", d))
+			continue
+		}
 		switch e := expr.(type) {
 		case *query.StarExpr:
 			if e.Table == "" && !unknown {

@@ -356,12 +356,10 @@ func mysqlFormatNumber(x float64, d int64) string {
 	// Half away from zero, as MySQL rounds a DECIMAL (a DOUBLE argument
 	// arrives rounded half to even, FunctionCall.Evaluate); a value with
 	// too many digits to scale is kept.
-	shift := math.Pow10(int(d))
-	r := math.Abs(x)
-	if scaled := r * shift; !math.IsInf(scaled, 0) {
-		r = math.Round(scaled) / shift
-	}
-	s := shortestFixed(r, int(d))
+	// The rounding is done on the value's shortest decimal digits, exactly:
+	// scaling the float by 10^d left binary noise in long fractions
+	// (FORMAT(1.5, 30) ended ...0000200000000000000).
+	s := roundedShortestFixed(math.Abs(x), int(d))
 	intPart, frac := s, ""
 	if i := strings.IndexByte(s, '.'); i >= 0 {
 		intPart, frac = s[:i], s[i:]
@@ -380,10 +378,9 @@ func mysqlFormatNumber(x float64, d int64) string {
 	return b.String()
 }
 
-// shortestFixed writes r with d decimals from its shortest round-trip
-// digits, the rest zeros, as MySQL prints a double: FORMAT(1.5e30, 2) is
-// 1,500,000,...,000.00, not the binary value's 1,499,999,...,656.00.
-func shortestFixed(r float64, d int) string {
+// roundedShortestFixed is r rounded half away from zero to d decimals
+// from its shortest round-trip digits, written with d decimals.
+func roundedShortestFixed(r float64, d int) string {
 	if math.IsInf(r, 0) || math.IsNaN(r) {
 		return strconv.FormatFloat(r, 'f', d, 64)
 	}
@@ -391,7 +388,13 @@ func shortestFixed(r float64, d int) string {
 	if !ok {
 		return strconv.FormatFloat(r, 'f', d, 64)
 	}
-	return rat.FloatString(d)
+	scale := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(d)), nil)
+	num := new(big.Int).Mul(rat.Num(), scale)
+	q, m := new(big.Int).QuoRem(num, rat.Denom(), new(big.Int))
+	if new(big.Int).Mul(m, big.NewInt(2)).Cmp(rat.Denom()) >= 0 {
+		q.Add(q, big.NewInt(1))
+	}
+	return new(big.Rat).SetFrac(q, scale).FloatString(d)
 }
 
 // numberLocale is how FORMAT(x, d, locale) writes a number: its decimal

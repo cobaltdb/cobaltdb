@@ -91,7 +91,9 @@ The Catalog is the central execution engine. It manages tables, indexes, and exe
   FORMAT of a DOUBLE argument is rounded half to even before the handler
   (`FunctionCall.Evaluate` through `roundApproximate`) and every FORMAT
   writes the shortest round-trip digits padded with zeros
-  (`shortestFixed`), as MySQL prints doubles.
+  (`roundedShortestFixed`: rounded exactly on those digits), as MySQL
+  prints doubles. PI()'s 6 decimals carry through + - * / (`query.FixedDoubleDecimals`:
+  result hint DOUBLE(53,d) and string contexts).
   STR_TO_DATE is a port of MySQL's extract_date_time
   (`catalog_str_to_date.go`: result type from the format,
   `strToDateResultType`; zero parts by the session's NO_ZERO_IN_DATE /
