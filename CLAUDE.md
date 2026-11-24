@@ -1347,7 +1347,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   results are cut at a character boundary with warning 1260,
   `capGroupConcat`; embedded calls without a session are not cut) and
   collation_connection when set (`BindConnectionCollation`: the fold of
-  literal-only comparisons, `Catalog.literalFold`). max_execution_time
+  literal-only comparisons, `Catalog.literalFold`) and
+  default_week_format (`BindDefaultWeekFormat`, WEEK(date)'s mode; lent
+  to parallel workers with the clock). max_execution_time
   (or a `/*+ MAX_EXECUTION_TIME(n) */` hint) gives a top-level SELECT a
   context deadline in `DB.Query` (`maxExecutionTime`, error 3024).
   `@@x` items of a SELECT with FROM are expressions, not columns

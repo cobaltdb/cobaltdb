@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- `WEEK(date)` without a mode uses the session's `@@default_week_format`,
+  as in MySQL (it always used mode 0); `VALIDATE_PASSWORD_STRENGTH`
+  exists and is 0, as in a MySQL server without the validate_password
+  component.
 - Writing a date-time with a non-zero time to a DATE column (INSERT,
   UPDATE, ALTER TABLE MODIFY) records MySQL's Note 1292 "Incorrect date
   value: '...' for column 'd' at row N"; UPDATE and MODIFY conversion

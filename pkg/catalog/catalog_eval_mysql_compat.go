@@ -536,6 +536,9 @@ var mysqlCompatHandlers = map[string]functionHandler{
 		if !ok {
 			return nil, nil
 		}
+		if len(args) == 1 {
+			mode = boundDefaultWeekFormat() // the session's @@default_week_format
+		}
 		return int64(mysqlWeek(t, mode)), nil
 	},
 

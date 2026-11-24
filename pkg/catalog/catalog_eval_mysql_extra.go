@@ -174,6 +174,14 @@ var mysqlExtraHandlers = map[string]func([]interface{}) (interface{}, error){
 		}
 		return int64(d)*86400 + int64(t.Hour()*3600+t.Minute()*60+t.Second()), nil
 	},
+	// VALIDATE_PASSWORD_STRENGTH is 0 without the validate_password
+	// component, as in a MySQL server that has not installed it.
+	"VALIDATE_PASSWORD_STRENGTH": func(args []interface{}) (interface{}, error) {
+		if len(args) != 1 || args[0] == nil {
+			return nil, nil
+		}
+		return int64(0), nil
+	},
 	"UUID_SHORT": func(args []interface{}) (interface{}, error) {
 		return int64(uuidShortCounter.Add(1)), nil
 	},

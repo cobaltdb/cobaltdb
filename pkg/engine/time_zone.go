@@ -97,7 +97,9 @@ func (db *DB) bindStatementClock(ctx context.Context) func() {
 			releaseColl = catalog.BindConnectionCollation(c)
 		}
 		releaseZero := catalog.BindZeroDateMode(sess.zeroDateMode())
+		releaseWeek := catalog.BindDefaultWeekFormat(sess.defaultWeekFormat())
 		return func() {
+			releaseWeek()
 			releaseZero()
 			releaseColl()
 			releaseConcat()
@@ -208,4 +210,17 @@ func (s *Session) fixedTimestamp() (time.Time, bool) {
 	}
 	sec := math.Floor(v)
 	return time.Unix(int64(sec), int64(math.Round((v-sec)*1e6))*1000), true
+}
+
+// defaultWeekFormat is the session's @@default_week_format (0-7, 0 by
+// default), the mode of WEEK(date).
+func (s *Session) defaultWeekFormat() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if v, ok := s.systemVars["DEFAULT_WEEK_FORMAT"]; ok {
+		if n, err := strconv.ParseInt(strings.TrimSpace(fmt.Sprint(v)), 10, 64); err == nil && n >= 0 && n <= 7 {
+			return int(n)
+		}
+	}
+	return 0
 }

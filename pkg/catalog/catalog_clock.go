@@ -113,6 +113,7 @@ func lendClock() func() func() {
 	c, ok := currentClock()
 	strict, hasStrict := strictDivisions.Load(goroutineID())
 	zeroDates, hasZeroDates := zeroDateModes.Load(goroutineID())
+	weekFormat, hasWeekFormat := defaultWeekFormats.Load(goroutineID())
 	warnings := lendWarnings()
 	return func() func() {
 		gid := goroutineID()
@@ -120,6 +121,11 @@ func lendClock() func() func() {
 		if hasZeroDates {
 			if _, has := zeroDateModes.LoadOrStore(gid, zeroDates); !has {
 				release = append(release, func() { zeroDateModes.Delete(gid) })
+			}
+		}
+		if hasWeekFormat {
+			if _, has := defaultWeekFormats.LoadOrStore(gid, weekFormat); !has {
+				release = append(release, func() { defaultWeekFormats.Delete(gid) })
 			}
 		}
 		if ok {
@@ -188,3 +194,30 @@ func invalidLogarithm() (interface{}, error) {
 var errInvalidLogarithm = errors.New("Invalid argument for logarithm") //nolint:staticcheck // MySQL's message (3020)
 
 var errDivisionByZero = fmt.Errorf("division by zero") // MySQL 1365 (the protocol words it "Division by 0")
+
+// defaultWeekFormats holds the session's @@default_week_format, the mode
+// WEEK(date) uses without one (BindDefaultWeekFormat).
+var defaultWeekFormats sync.Map // goroutine id -> int
+
+// BindDefaultWeekFormat binds the WEEK() mode of a one-argument call on the
+// calling goroutine; the returned function restores the outer binding.
+func BindDefaultWeekFormat(mode int) func() {
+	gid := goroutineID()
+	prev, had := defaultWeekFormats.Load(gid)
+	defaultWeekFormats.Store(gid, mode)
+	return func() {
+		if had {
+			defaultWeekFormats.Store(gid, prev)
+			return
+		}
+		defaultWeekFormats.Delete(gid)
+	}
+}
+
+// boundDefaultWeekFormat is the bound default WEEK() mode (0 unbound).
+func boundDefaultWeekFormat() int {
+	if v, ok := defaultWeekFormats.Load(goroutineID()); ok {
+		return v.(int)
+	}
+	return 0
+}
