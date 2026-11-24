@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **SHOW SCHEMAS works, and SHOW TABLES/DATABASES LIKE name their column
+  as MySQL does.** `SHOW SCHEMAS [LIKE | WHERE]` was a syntax error; it is
+  SHOW DATABASES. With a LIKE pattern the first column is now
+  `Tables_in_db (pattern)` / `Database (pattern)`, as in MySQL.
+
 - **Placeholders in SUBSTRING/MID/TRIM no longer shift later ones.** A
   statement such as `SELECT ?, SUBSTRING(?, ?, ?)` (or LEFT(?, n) followed by
   SUBSTRING(?, ?, ?)) failed with "placeholder index out of range": the

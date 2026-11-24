@@ -977,7 +977,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   drops any other schema qualifier. TABLE_SCHEMA is the session database
   (`Catalog.BindSchemaView`). SHOW statements other than CREATE TABLE,
   INDEX and DATABASES (DESCRIBE and SHOW COLUMNS included) run as SELECTs over it
-  (`pkg/engine/show_info.go`; SHOW ENGINE ... STATUS|MUTEX, SHOW PROFILES
+  (`pkg/engine/show_info.go`; SHOW SCHEMAS is SHOW DATABASES, and a LIKE
+  pattern names the first column, `likeHeader`; SHOW ENGINE ... STATUS|MUTEX, SHOW PROFILES
   and INNODB_TRX answer with MySQL's shapes and no data, for monitoring
   tools); SHOW INDEX builds its rows itself and filters
   them by its WHERE (`ShowIndexStmt.Where`, each row's columns substituted

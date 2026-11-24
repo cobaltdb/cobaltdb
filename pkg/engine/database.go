@@ -1202,7 +1202,7 @@ func (db *DB) query(ctx context.Context, sqlText string, stmt query.Statement, a
 	case *query.ShowDatabasesStmt:
 		if s.Like != nil || s.Where != nil {
 			return db.runShowQuery(ctx, showQuery{table: "schemata", likeCol: "SCHEMA_NAME", orderBy: "SCHEMA_NAME",
-				columns: []showColumn{{"SCHEMA_NAME", "Database"}}}, s.Like, s.Where, args)
+				columns: []showColumn{{"SCHEMA_NAME", likeHeader("Database", s.Like)}}}, s.Like, s.Where, args)
 		}
 		return db.executeShowDatabasesQuery(ctx)
 	case *query.DescribeStmt:

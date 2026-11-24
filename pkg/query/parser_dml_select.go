@@ -2670,6 +2670,13 @@ func (p *Parser) parseShow() (Statement, error) {
 			}
 			return p.showIndexFilter(table)
 		}
+		if upperVar == "SCHEMAS" {
+			// SHOW SCHEMAS is SHOW DATABASES, filters included.
+			stmt := &ShowDatabasesStmt{}
+			var err error
+			stmt.Like, stmt.Where, err = p.parseShowFilter()
+			return stmt, err
+		}
 		if upperVar == "FIELDS" {
 			if err := p.expectShowFromOrIn("SHOW FIELDS"); err != nil {
 				return nil, err

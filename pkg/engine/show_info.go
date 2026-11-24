@@ -91,10 +91,19 @@ var userTablesOnly = &query.BinaryExpr{
 	Right:    &query.StringLiteral{Value: "information_schema"},
 }
 
+// likeHeader is the first column's name of SHOW TABLES and SHOW
+// DATABASES: MySQL adds the LIKE pattern, "Tables_in_db (x%)".
+func likeHeader(name string, like query.Expression) string {
+	if lit, ok := like.(*query.StringLiteral); ok {
+		return name + " (" + lit.Value + ")"
+	}
+	return name
+}
+
 func (db *DB) executeShowTablesQuery(ctx context.Context, stmt *query.ShowTablesStmt, args []interface{}) (*Rows, error) {
 	q := showQuery{
 		table:   "tables",
-		columns: []showColumn{{"TABLE_NAME", "Tables_in_" + schemaName(ctx)}},
+		columns: []showColumn{{"TABLE_NAME", likeHeader("Tables_in_"+schemaName(ctx), stmt.Like)}},
 		base:    userTablesOnly,
 		likeCol: "TABLE_NAME",
 		orderBy: "TABLE_NAME",
