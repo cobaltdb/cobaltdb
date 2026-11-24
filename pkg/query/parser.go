@@ -156,10 +156,23 @@ func (p *Parser) parseStatement() (Statement, error) {
 			return stmt, nil
 		}
 		return nil, fmt.Errorf("unexpected token: %s", p.current().Literal)
-	case TokenValues:
-		return p.parseValuesStatement()
-	case TokenTable:
-		return p.parseTableStatement()
+	case TokenValues, TokenTable:
+		// TABLE t and VALUES ROW(...) are query expressions: a set
+		// operation may follow (TABLE a UNION TABLE b).
+		var stmt *SelectStmt
+		var err error
+		if p.current().Type == TokenValues {
+			stmt, err = p.parseValuesStatement()
+		} else {
+			stmt, err = p.parseTableStatement()
+		}
+		if err != nil {
+			return nil, err
+		}
+		if p.current().Type == TokenUnion || p.current().Type == TokenIntersect || p.current().Type == TokenExcept {
+			return p.parseSetOp(stmt)
+		}
+		return stmt, nil
 	case TokenInsert:
 		return p.parseInsert()
 	case TokenReplace:

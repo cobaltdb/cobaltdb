@@ -3069,6 +3069,10 @@ func (p *Parser) parseSetOp(left Statement) (Statement, error) {
 				rsel, err = p.parseParenthesizedQuery()
 			case p.current().Type == TokenSelect:
 				rsel, err = p.parseSelect()
+			case p.current().Type == TokenTable: // ... UNION TABLE t
+				rsel, err = p.parseTableStatement()
+			case p.current().Type == TokenValues: // ... UNION VALUES ROW(...)
+				rsel, err = p.parseValuesStatement()
 			default:
 				return nil, fmt.Errorf("expected SELECT after %s", opName)
 			}
@@ -3159,6 +3163,10 @@ func (p *Parser) foldIntersect(left Statement) (Statement, error) {
 		right, err = p.parseParenthesizedQuery()
 	case p.current().Type == TokenSelect:
 		right, err = p.parseSelect()
+	case p.current().Type == TokenTable:
+		right, err = p.parseTableStatement()
+	case p.current().Type == TokenValues:
+		right, err = p.parseValuesStatement()
 	default:
 		return nil, fmt.Errorf("expected SELECT after INTERSECT")
 	}

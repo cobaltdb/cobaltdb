@@ -1355,7 +1355,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   parses to `SELECT * FROM t` and `VALUES ROW(...), ...` to `SELECT *
   FROM (<rows joined by UNION ALL, columns column_0, ...>) AS __derived_n`
   (`parseTableStatement`, `parseValuesStatement`), as statements, derived
-  tables and INSERT sources. A derived column list, `(query) AS t (a, b)`,
+  tables, INSERT sources and set operation operands (first or later,
+  `parseSetOp`, `foldIntersect`). A derived column list, `(query) AS t (a, b)`,
   is applied at parse time as aliases on the query's select list
   (`renameQueryColumns`: a set operation's first branch, a parenthesized
   query's inner one; a select list with `*` is refused, and a count
