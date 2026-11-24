@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed (behavior; may require application or configuration updates)
+- sql_mode NO_UNSIGNED_SUBTRACTION makes a subtraction with an UNSIGNED
+  operand signed (`CAST(1 AS UNSIGNED) - 2` is -1, not 1690), and
+  TIME_TRUNCATE_FRACTIONAL cuts fractional seconds written to TIME,
+  DATETIME and TIMESTAMP columns instead of rounding them, as in MySQL
+  (both modes were accepted and ignored).
 - sql_mode NO_BACKSLASH_ESCAPES is honored: a backslash in a string
   literal is itself and LIKE has no default escape character, and the
   MySQL protocol reports the mode in its status flags

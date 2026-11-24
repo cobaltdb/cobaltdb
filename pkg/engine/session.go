@@ -35,6 +35,7 @@ type Session struct {
 	pipesAsConcat       bool // sql_mode has PIPES_AS_CONCAT (or ANSI)
 	noAutoValueOnZero   bool // sql_mode has NO_AUTO_VALUE_ON_ZERO
 	noBackslashEscapes  bool // sql_mode has NO_BACKSLASH_ESCAPES
+	modeFlags           catalog.SQLModeFlags
 	nonStrict           bool // sql_mode was set without STRICT_TRANS_TABLES/STRICT_ALL_TABLES
 	userVars            map[string]interface{}
 	// userVarScales holds the DECIMAL scale of user variables set from a
@@ -266,11 +267,13 @@ func (s *Session) setSwitchLocked(name string, v interface{}) {
 			// The server's sql_mode (strict): systemVariableValue's.
 			s.ansiQuotes, s.noAutoValueOnZero, s.pipesAsConcat, s.nonStrict = false, false, false, false
 			s.noBackslashEscapes = false
+			s.modeFlags = catalog.SQLModeFlags{}
 			delete(s.systemVars, "SQL_MODE")
 			return
 		}
 		s.ansiQuotes, s.noAutoValueOnZero, s.pipesAsConcat = false, false, false
 		s.noBackslashEscapes = false
+		s.modeFlags = catalog.SQLModeFlags{}
 		strict := false
 		for _, m := range strings.Split(mode, ",") {
 			switch m = strings.TrimSpace(m); m {
@@ -284,6 +287,10 @@ func (s *Session) setSwitchLocked(name string, v interface{}) {
 				s.noAutoValueOnZero = true
 			case "NO_BACKSLASH_ESCAPES":
 				s.noBackslashEscapes = true
+			case "NO_UNSIGNED_SUBTRACTION":
+				s.modeFlags.NoUnsignedSubtraction = true
+			case "TIME_TRUNCATE_FRACTIONAL":
+				s.modeFlags.TimeTruncateFractional = true
 			case "STRICT_TRANS_TABLES", "STRICT_ALL_TABLES", "TRADITIONAL":
 				strict = true
 			}
@@ -802,4 +809,11 @@ func (db *DB) lockWaitContext(ctx context.Context) context.Context {
 		return catalog.WithLockWaitTimeout(ctx, time.Duration(n)*time.Second)
 	}
 	return ctx
+}
+
+// sqlModeFlags is the session's sql_mode switches the evaluator reads.
+func (s *Session) sqlModeFlags() catalog.SQLModeFlags {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.modeFlags
 }

@@ -98,8 +98,10 @@ func (db *DB) bindStatementClock(ctx context.Context) func() {
 		}
 		releaseZero := catalog.BindZeroDateMode(sess.zeroDateMode())
 		releaseWeek := catalog.BindDefaultWeekFormat(sess.defaultWeekFormat())
+		releaseModes := catalog.BindSQLModeFlags(sess.sqlModeFlags())
 		return func() {
 			releaseWeek()
+			releaseModes()
 			releaseZero()
 			releaseColl()
 			releaseConcat()

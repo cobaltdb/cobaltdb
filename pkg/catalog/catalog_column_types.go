@@ -862,7 +862,11 @@ func normalizeDatetimeText(text string, fsp int) string {
 		ns, _ := strconv.Atoi(frac)
 		t = t.Add(time.Duration(ns))
 	}
-	t = t.Round(time.Duration(math.Pow10(9 - fsp)))
+	if boundSQLModeFlags().TimeTruncateFractional {
+		t = t.Truncate(time.Duration(math.Pow10(9 - fsp))) // TIME_TRUNCATE_FRACTIONAL
+	} else {
+		t = t.Round(time.Duration(math.Pow10(9 - fsp)))
+	}
 	if fsp == 0 {
 		return t.Format("2006-01-02 15:04:05")
 	}

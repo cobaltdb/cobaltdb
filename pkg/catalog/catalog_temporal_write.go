@@ -337,7 +337,11 @@ func normalizeTimeColumnValue(v interface{}, fsp int) (interface{}, error) {
 		return nil, fmt.Errorf("incorrect time value: '%s'", text)
 	}
 	unit := time.Duration(math.Pow10(9 - fsp))
-	d = d.Round(unit)
+	if boundSQLModeFlags().TimeTruncateFractional {
+		d = d.Truncate(unit) // TIME_TRUNCATE_FRACTIONAL
+	} else {
+		d = d.Round(unit)
+	}
 	if d > maxTimeValue || d < -maxTimeValue {
 		return nil, fmt.Errorf("incorrect time value: '%s'", text)
 	}

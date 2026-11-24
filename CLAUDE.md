@@ -1353,7 +1353,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   collation_connection when set (`BindConnectionCollation`: the fold of
   literal-only comparisons, `Catalog.literalFold`) and
   default_week_format (`BindDefaultWeekFormat`, WEEK(date)'s mode; lent
-  to parallel workers with the clock). max_execution_time
+  to parallel workers with the clock) and the sql_mode switches the
+  evaluator reads (`BindSQLModeFlags`: NO_UNSIGNED_SUBTRACTION through
+  `query.UnsignedSubtractionEvaluator`, TIME_TRUNCATE_FRACTIONAL in
+  `normalizeDatetimeText`/`normalizeTimeColumnValue`). max_execution_time
   (or a `/*+ MAX_EXECUTION_TIME(n) */` hint) gives a top-level SELECT a
   context deadline in `DB.Query` (`maxExecutionTime`, error 3024).
   `@@x` items of a SELECT with FROM are expressions, not columns

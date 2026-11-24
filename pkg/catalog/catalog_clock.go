@@ -114,6 +114,7 @@ func lendClock() func() func() {
 	strict, hasStrict := strictDivisions.Load(goroutineID())
 	zeroDates, hasZeroDates := zeroDateModes.Load(goroutineID())
 	weekFormat, hasWeekFormat := defaultWeekFormats.Load(goroutineID())
+	modeFlags, hasModeFlags := sqlModeFlagSet.Load(goroutineID())
 	warnings := lendWarnings()
 	return func() func() {
 		gid := goroutineID()
@@ -126,6 +127,11 @@ func lendClock() func() func() {
 		if hasWeekFormat {
 			if _, has := defaultWeekFormats.LoadOrStore(gid, weekFormat); !has {
 				release = append(release, func() { defaultWeekFormats.Delete(gid) })
+			}
+		}
+		if hasModeFlags {
+			if _, has := sqlModeFlagSet.LoadOrStore(gid, modeFlags); !has {
+				release = append(release, func() { sqlModeFlagSet.Delete(gid) })
 			}
 		}
 		if ok {
@@ -220,4 +226,39 @@ func boundDefaultWeekFormat() int {
 		return v.(int)
 	}
 	return 0
+}
+
+// SQLModeFlags are sql_mode switches the evaluator reads per statement.
+type SQLModeFlags struct {
+	// NoUnsignedSubtraction: a subtraction with an UNSIGNED operand is
+	// signed (CAST(1 AS UNSIGNED) - 2 is -1, not 1690).
+	NoUnsignedSubtraction bool
+	// TimeTruncateFractional: fractional seconds written to a TIME,
+	// DATETIME or TIMESTAMP column are cut, not rounded.
+	TimeTruncateFractional bool
+}
+
+var sqlModeFlagSet sync.Map // goroutine id -> SQLModeFlags
+
+// BindSQLModeFlags binds the session's sql_mode switches on the calling
+// goroutine; the returned function restores the outer binding.
+func BindSQLModeFlags(f SQLModeFlags) func() {
+	gid := goroutineID()
+	prev, had := sqlModeFlagSet.Load(gid)
+	sqlModeFlagSet.Store(gid, f)
+	return func() {
+		if had {
+			sqlModeFlagSet.Store(gid, prev)
+			return
+		}
+		sqlModeFlagSet.Delete(gid)
+	}
+}
+
+// boundSQLModeFlags is the bound sql_mode switches (all off unbound).
+func boundSQLModeFlags() SQLModeFlags {
+	if v, ok := sqlModeFlagSet.Load(goroutineID()); ok {
+		return v.(SQLModeFlags)
+	}
+	return SQLModeFlags{}
 }

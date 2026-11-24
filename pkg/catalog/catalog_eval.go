@@ -1204,6 +1204,12 @@ func (ctx *EvalContext) ColumnBitWidth(table, column string) (int, bool) {
 
 // ColumnIsUnsigned reports an UNSIGNED integer column
 // (query.UnsignedColumnEvaluator).
+// NoUnsignedSubtraction reports sql_mode NO_UNSIGNED_SUBTRACTION
+// (query.UnsignedSubtractionEvaluator).
+func (ctx *EvalContext) NoUnsignedSubtraction() bool {
+	return boundSQLModeFlags().NoUnsignedSubtraction
+}
+
 func (ctx *EvalContext) ColumnIsUnsigned(table, column string) bool {
 	for _, col := range ctx.Columns {
 		if strings.EqualFold(col.Name, column) && (table == "" || col.sourceTbl == "" || strings.EqualFold(col.sourceTbl, table)) {

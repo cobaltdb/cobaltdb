@@ -46,6 +46,9 @@ func unsignedTyped(ev Evaluator, e Expression, depth int) bool {
 // e (+ - *) whose operands are integers and one is unsigned-typed; nil
 // otherwise.
 func unsignedResultError(ev Evaluator, e *BinaryExpr, left, right interface{}) error {
+	if us, ok := ev.(UnsignedSubtractionEvaluator); ok && e.Operator == TokenMinus && us.NoUnsignedSubtraction() {
+		return nil // sql_mode NO_UNSIGNED_SUBTRACTION: the difference is signed
+	}
 	switch e.Operator {
 	case TokenPlus, TokenMinus, TokenStar:
 	default:
@@ -76,4 +79,10 @@ func operandText(e Expression, v interface{}) string {
 		return text // cast(0 as unsigned), not its value 0
 	}
 	return fmt.Sprint(v)
+}
+
+// UnsignedSubtractionEvaluator reports sql_mode NO_UNSIGNED_SUBTRACTION,
+// under which a subtraction with an UNSIGNED operand is signed.
+type UnsignedSubtractionEvaluator interface {
+	NoUnsignedSubtraction() bool
 }
