@@ -1046,6 +1046,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   every argument converted to that type and return one
   (`temporalExtreme`, `pkg/query/temporal_extreme.go`; a value that is no
   date is skipped).
+- **Text in arithmetic** — + - * with a text operand (string, StringBox,
+  bytes) are DOUBLE in MySQL: no exact BIGINT/UNSIGNED result and no 1690
+  past BIGINT (`arithmeticText` in `addValues`/`subtractValues`/
+  `multiplyValues`). Numbers as TIME seconds round their fraction to
+  microseconds (`hhmmssNumber`), not truncate.
 - **Number vs string comparisons** — comparison operators, `<=>`, IN
   lists (value sets too: `inValueKeys` gives a non-numeric string an
   "n:" key), IN subqueries and BETWEEN compare a number with a

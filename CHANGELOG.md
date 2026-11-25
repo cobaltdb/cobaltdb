@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Text arithmetic past BIGINT is DOUBLE; numeric seconds round to
+  microseconds.** `'2024-02-29' + 9223372036854775807` and
+  `'5' * 9223372036854775807` failed with 1690; with a text operand MySQL
+  computes a DOUBLE (9.223372036854778e18). `ADDTIME(TIME '00:00:05',
+  3.14159)` was 00:00:08.141589 (the float fraction was truncated); it is
+  00:00:08.14159.
+
 - **MOD() reads text by its leading number; DOUBLE arithmetic with BIGINT
   UNSIGNED values is DOUBLE.** `MOD('2024-02-29', 7)` and `MOD('abc', 2)`
   failed with "MOD requires numeric arguments"; as with the `%` operator

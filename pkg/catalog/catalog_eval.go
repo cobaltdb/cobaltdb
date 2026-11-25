@@ -3814,8 +3814,11 @@ func isIntegerType(v interface{}) bool {
 }
 
 func addValues(a, b interface{}) (interface{}, error) {
+	// Text read as a number makes the arithmetic DOUBLE in MySQL: no
+	// exact BIGINT (UNSIGNED) result, so no 1690 when it passes BIGINT.
+	text := arithmeticText(a) || arithmeticText(b)
 	a, b = arithmeticOperand(a), arithmeticOperand(b)
-	if r, ok, err := unsignedArithmetic(a, b, '+'); ok {
+	if r, ok, err := unsignedArithmetic(a, b, '+'); ok && !text {
 		return r, err
 	}
 	if r, ok := decimalArithmetic(a, b, '+'); ok {
@@ -3830,7 +3833,7 @@ func addValues(a, b interface{}) (interface{}, error) {
 			if s, ok := int64AddChecked(ai, bi); ok {
 				return s, nil
 			}
-			if err := bigintOverflow(a, b, "+"); err != nil {
+			if err := bigintOverflow(a, b, "+"); err != nil && !text {
 				return nil, err
 			}
 			return float64(ai) + float64(bi), nil
@@ -3847,6 +3850,16 @@ func addValues(a, b interface{}) (interface{}, error) {
 // bigintOverflow is MySQL's error 1690 for integer arithmetic whose result
 // does not fit BIGINT; it used to become an inexact float64. Whole float64
 // operands (DOUBLE values) keep the float result.
+// arithmeticText reports a text operand of arithmetic (a string column
+// or literal, read by its leading number).
+func arithmeticText(v interface{}) bool {
+	switch v.(type) {
+	case string, StringBox, []byte:
+		return true
+	}
+	return false
+}
+
 func bigintOverflow(a, b interface{}, op string) error {
 	if !isExactInteger(a) || !isExactInteger(b) {
 		return nil
@@ -3898,8 +3911,11 @@ func int64AddChecked(ai, bi int64) (int64, bool) {
 }
 
 func subtractValues(a, b interface{}) (interface{}, error) {
+	// Text read as a number makes the arithmetic DOUBLE in MySQL: no
+	// exact BIGINT (UNSIGNED) result, so no 1690 when it passes BIGINT.
+	text := arithmeticText(a) || arithmeticText(b)
 	a, b = arithmeticOperand(a), arithmeticOperand(b)
-	if r, ok, err := unsignedArithmetic(a, b, '-'); ok {
+	if r, ok, err := unsignedArithmetic(a, b, '-'); ok && !text {
 		return r, err
 	}
 	if r, ok := decimalArithmetic(a, b, '-'); ok {
@@ -3910,7 +3926,7 @@ func subtractValues(a, b interface{}) (interface{}, error) {
 			if d, ok := int64SubChecked(ai, bi); ok {
 				return d, nil
 			}
-			if err := bigintOverflow(a, b, "-"); err != nil {
+			if err := bigintOverflow(a, b, "-"); err != nil && !text {
 				return nil, err
 			}
 			return float64(ai) - float64(bi), nil
@@ -3978,8 +3994,11 @@ func int64MulChecked(ai, bi int64) (int64, bool) {
 }
 
 func multiplyValues(a, b interface{}) (interface{}, error) {
+	// Text read as a number makes the arithmetic DOUBLE in MySQL: no
+	// exact BIGINT (UNSIGNED) result, so no 1690 when it passes BIGINT.
+	text := arithmeticText(a) || arithmeticText(b)
 	a, b = arithmeticOperand(a), arithmeticOperand(b)
-	if r, ok, err := unsignedArithmetic(a, b, '*'); ok {
+	if r, ok, err := unsignedArithmetic(a, b, '*'); ok && !text {
 		return r, err
 	}
 	if r, ok := decimalArithmetic(a, b, '*'); ok {
@@ -3990,7 +4009,7 @@ func multiplyValues(a, b interface{}) (interface{}, error) {
 			if p, ok := int64MulChecked(ai, bi); ok {
 				return p, nil
 			}
-			if err := bigintOverflow(a, b, "*"); err != nil {
+			if err := bigintOverflow(a, b, "*"); err != nil && !text {
 				return nil, err
 			}
 			return float64(ai) * float64(bi), nil

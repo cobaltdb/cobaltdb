@@ -217,8 +217,10 @@ func hhmmssNumber(f float64) (time.Duration, bool) {
 	if sec > 59 || min > 59 {
 		return 0, false
 	}
+	// The fraction is rounded to microseconds: 3.14159 is 3.141589999...
+	// as a float64, and truncating it made ADDTIME(5, 3.14159) .141589.
 	d := time.Duration(hour)*time.Hour + time.Duration(min)*time.Minute + time.Duration(sec)*time.Second +
-		time.Duration((f-float64(whole))*float64(time.Second))
+		time.Duration(math.Round((f-float64(whole))*1e6))*time.Microsecond
 	if neg {
 		d = -d
 	}
