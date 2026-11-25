@@ -109,7 +109,11 @@ func (c *Catalog) orderedIndexCandidates(table *TableDef, stmt *query.SelectStmt
 	if len(out) < want && !notNull {
 		return nil, false // the rest may be NULLs, which come last in DESC
 	}
-	return out, true
+	// In row-key order, as the scan expects them (compositeOrderedCandidates):
+	// it reverses them for a backward walk (indexBackwardTies) and sorts
+	// stably, so tied values come in MySQL's index order. In walk order a
+	// DESC walk's ties came out ascending.
+	return sortedUniqueKeys(out), true
 }
 
 // rangeOnOrderColumn reports whether an ORDER BY <indexed text column>

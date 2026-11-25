@@ -1982,6 +1982,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `likePrefixKeys`)
   and `ORDER BY <indexed text column> [DESC] LIMIT n` walks the index
   (`orderedIndexCandidates`, sharing `orderedLimitShape` with the PK walk;
+  candidates returned in row-key order, like every candidate list: the
+  scan reverses them for `indexBackwardTies`, so walk order reversed ties;
   ASC only when the column has no NULLs, since NULLs have no index entry and sort first,
   or when the WHERE compares the column; a WHERE bound on the column in the walk's
   direction, `col >= v` / `col < v`, starts the walk there and is tried before the range

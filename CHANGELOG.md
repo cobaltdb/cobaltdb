@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **ORDER BY <indexed text column> DESC LIMIT n returns tied rows in
+  MySQL's order.** Values equal under the column's collation ('x', 'X') came
+  out in ascending key order; as in MySQL's backward index scan they now
+  come in descending key order.
+
 - **ZEROFILL columns follow MySQL.** `ZEROFILL` was ignored, leaving a
   signed column. It now implies UNSIGNED (a negative value is 1264), SHOW
   CREATE TABLE and information_schema report `int(10) unsigned zerofill`
