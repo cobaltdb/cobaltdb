@@ -761,11 +761,22 @@ func yearOfConstant(v interface{}) (int64, bool) {
 // the date-time it is on the statement's day (past 24 hours on later days,
 // negative ones on earlier days), as MySQL converts a TIME to DATETIME.
 func (ctx *EvalContext) TimeAsDatetime(v interface{}) (string, bool) {
-	d, ok := parseTimeValue(v)
+	t, ok := timeOnStatementDay(v)
 	if !ok {
 		return "", false
 	}
+	return t.Format("2006-01-02 15:04:05.999999"), true
+}
+
+// timeOnStatementDay is a TIME value as the instant it is on the
+// statement's day (past 24 hours on later days, negative ones on earlier
+// days).
+func timeOnStatementDay(v interface{}) (time.Time, bool) {
+	d, ok := parseTimeValue(v)
+	if !ok {
+		return time.Time{}, false
+	}
 	now := clockNow()
 	day := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
-	return day.Add(d).Format("2006-01-02 15:04:05.999999"), true
+	return day.Add(d), true
 }

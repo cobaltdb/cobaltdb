@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- `ALTER TABLE ... MODIFY` from TIME to DATETIME, TIMESTAMP or DATE puts
+  each time on the statement's day (past 24 hours on later days), as
+  MySQL 8.4 does; it failed with 1292.
+
 - UPDATE through a view over inner joins of base tables changes the base
   table its SET columns belong to, as in MySQL 8.4 (it was 1288); SET
   columns of two tables are 1393, ORDER BY/LIMIT 1221.

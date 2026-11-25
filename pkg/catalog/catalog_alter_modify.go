@@ -238,6 +238,21 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 					autoMax = int64(n)
 				}
 			}
+			if fromTemporal == "TIME" && v != nil {
+				// MODIFY t DATETIME/DATE/TIMESTAMP of a TIME column puts
+				// each time on the statement's day, as MySQL does ('10:20:30'
+				// failed with 1292).
+				switch to := temporalBaseType(newCol.SQLType); to {
+				case "DATETIME", "TIMESTAMP", "DATE":
+					if at, ok := timeOnStatementDay(v); ok {
+						if to == "DATE" {
+							v = at.Format("2006-01-02")
+						} else {
+							v = at.Format("2006-01-02 15:04:05.999999")
+						}
+					}
+				}
+			}
 			if newCol.Type == "TEXT" {
 				v, _ = convertColumnValue(newCol, v) // a number becomes its text
 			} else if fromTemporal != "" && toNumber {
