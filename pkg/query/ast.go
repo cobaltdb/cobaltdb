@@ -1513,6 +1513,10 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		return v, nil
 	}
 	if e.Operator == TokenPlus || e.Operator == TokenMinus {
+		left = timeForDateInterval(ev, e.Left, left, right)
+		if e.Operator == TokenPlus {
+			right = timeForDateInterval(ev, e.Right, right, left) // INTERVAL 1 DAY + t
+		}
 		right = markTypedInterval(right, e.Left, left, ev)
 		if e.Operator == TokenPlus {
 			left = markTypedInterval(left, e.Right, right, ev)
@@ -2199,6 +2203,16 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	}
 	if positions, ok := timeAsDateArguments[strings.ToUpper(e.Name)]; ok && len(e.Args) == len(args) {
 		timeArgumentsAsDatetimes(positions, e.Args, args, ev)
+	}
+	switch strings.ToUpper(e.Name) {
+	case "DATE_ADD", "DATE_SUB", "ADDDATE", "SUBDATE":
+		if len(e.Args) == 2 && len(args) == 2 {
+			interval := args[1]
+			if _, isInterval := interval.(IntervalValue); !isInterval {
+				interval = IntervalValue{Unit: "DAY"} // ADDDATE(t, n): n days
+			}
+			args[0] = timeForDateInterval(ev, e.Args[0], args[0], interval)
+		}
 	}
 	if strings.EqualFold(e.Name, "FIELD") && len(e.Args) == len(args) {
 		fieldHexNumbers(e.Args, args)
@@ -4336,4 +4350,33 @@ func timeArgumentsAsDatetimes(positions []int, exprs []Expression, args []interf
 			args[i] = dt
 		}
 	}
+}
+
+// timeForDateInterval is a TIME-typed operand of date arithmetic with an
+// interval that has date parts (DAY, MONTH, DAY_HOUR, ...) as the
+// date-time it is on the statement's day, as MySQL computes
+// time_col + INTERVAL 1 DAY (a DATETIME; it was NULL). With a time-only
+// interval the TIME stays a TIME.
+func timeForDateInterval(ev Evaluator, e Expression, v, interval interface{}) interface{} {
+	iv, ok := interval.(IntervalValue)
+	if !ok || v == nil {
+		return v
+	}
+	switch iv.Unit {
+	case "DAY", "WEEK", "MONTH", "QUARTER", "YEAR", "YEAR_MONTH":
+	default:
+		if !strings.HasPrefix(iv.Unit, "DAY_") {
+			return v
+		}
+	}
+	tt, ok := ev.(TemporalTypeEvaluator)
+	if !ok || tt.TemporalType(e, v) != "TIME" {
+		return v
+	}
+	if td, ok := ev.(TimeAsDatetimeEvaluator); ok {
+		if dt, ok := td.TimeAsDatetime(v); ok {
+			return dt
+		}
+	}
+	return v
 }

@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A TIME value plus an interval with date parts is the DATETIME on the
+  statement's day plus it, as in MySQL 8.4: `time_col + INTERVAL 1 DAY`,
+  `DATE_ADD(time_col, INTERVAL 1 MONTH)` and `ADDDATE(time_col, 1)` work
+  (they were NULL); time-only intervals keep a TIME.
 - A join with a view over UNION or a derived set operation checks its
   qualified names against the first branch's columns:
   `(SELECT a FROM t UNION SELECT d FROM u) x JOIN u ON x.d = u.b` is
