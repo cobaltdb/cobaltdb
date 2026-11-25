@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- JSON modification functions read `$[0]` of an object as the object, as
+  MySQL 8.4 does: `JSON_ARRAY_APPEND('{"a": 1}', '$[0]', 2)` is
+  `[{"a": 1}, 2]` (it failed with "encountered a cycle"). JSON_SET,
+  JSON_INSERT, JSON_REPLACE and JSON_ARRAY_* refuse wildcard and range
+  paths with 3149 (`JSON_REPLACE(j, '$.*', v)` returned `j`).
+
 - In BETWEEN over a DATE/DATETIME column, an integer bound that names no
   date is the zero date, as in MySQL 8.4: `t BETWEEN 4294967295 AND
   '2024-12-31'` holds and `t BETWEEN '2023-01-01' AND 99999999999999`

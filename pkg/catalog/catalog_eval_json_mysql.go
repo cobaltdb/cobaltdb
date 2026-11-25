@@ -741,6 +741,9 @@ func jsonModify(name string, doc interface{}, path string, value interface{}) (i
 	if err != nil {
 		return nil, fmt.Errorf("%s: invalid JSON path %q: %w", name, path, err)
 	}
+	if jp.multiMatch() {
+		return nil, errJSONPathWildcard // JSON_REPLACE(j, '$.*', v): MySQL's 3149
+	}
 	if len(jp.Segments) == 0 {
 		switch name {
 		case "JSON_REPLACE", "JSON_SET":
@@ -870,6 +873,12 @@ func jsonReplaceAt(doc interface{}, segments []string, v interface{}) interface{
 	seg := segments[0]
 	switch x := doc.(type) {
 	case map[string]interface{}:
+		if strings.HasPrefix(seg, "[") {
+			// $[0] of an object is the object: JSON_ARRAY_APPEND(obj,
+			// '$[0]', v) stored the wrapped array under the key "[0]",
+			// inside the object it wraps (a cycle).
+			return jsonReplaceAt(doc, segments[1:], v)
+		}
 		x[seg] = jsonReplaceAt(x[seg], segments[1:], v)
 		return x
 	case []interface{}:
