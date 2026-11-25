@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **BIT_COUNT and bit operators read values past BIGINT; % with text is
+  DOUBLE.** `BIT_COUNT(18446744073709551615)` was 1 and
+  `'18446744073709551615' | 0` was 9223372036854775807; as in MySQL they
+  are 64 and 18446744073709551615. `' 5 ' % 3.14159` is MySQL's DOUBLE
+  1.8584100000000001 (it was the exact DECIMAL remainder 1.85841).
+
 - **Values written to columns of another type are converted as in MySQL.**
   Found by writing 50 values into 29 column types on both servers: numbers
   written to BINARY/VARBINARY/BLOB columns are stored as their text (they

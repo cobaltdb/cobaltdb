@@ -2127,6 +2127,13 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 			args[0] = float64(0)
 		}
 	}
+	if strings.EqualFold(e.Name, "BIT_COUNT") && len(e.Args) == 1 && len(args) == 1 {
+		// A DOUBLE is rounded half to even, as the bit operators read it
+		// (BIT_COUNT(2.5e0) counts 2's bits).
+		if f, isFloat := args[0].(float64); isFloat && ApproximateExpr(e.Args[0], ev) {
+			args[0] = math.RoundToEven(f)
+		}
+	}
 	capDecimalRoundDigits(e.Name, e.Args, args, ev)
 	if v, ok := foldedLocate(e.Name, e.Args, args, ev); ok {
 		return v, nil

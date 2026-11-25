@@ -2300,6 +2300,30 @@ func bitwiseOp(left, right interface{}, op query.TokenType) (interface{}, error)
 
 // bitOperand is v as MySQL's 64-bit bit operators read it: integers as
 // their two's complement, other numbers rounded (half away from zero).
+// textBitOperand is a text's leading integer as MySQL's val_uint reads
+// it: past BIGINT up to 18446744073709551615, which larger numbers clamp
+// to ('18446744073709551615' | 0 was 9223372036854775807).
+func textBitOperand(s string) uint64 {
+	t := strings.TrimLeft(s, " \t\n\r")
+	neg := false
+	if t != "" && (t[0] == '-' || t[0] == '+') {
+		neg = t[0] == '-'
+		t = t[1:]
+	}
+	end := 0
+	for end < len(t) && t[end] >= '0' && t[end] <= '9' {
+		end++
+	}
+	if neg || end == 0 {
+		return uint64(query.LeadingInteger(s))
+	}
+	n, ok := new(big.Int).SetString(t[:end], 10)
+	if !ok || n.Cmp(maxUint64Big) > 0 {
+		return math.MaxUint64
+	}
+	return n.Uint64()
+}
+
 func bitOperand(v interface{}) (uint64, bool) {
 	switch x := v.(type) {
 	case int64:
@@ -2319,9 +2343,9 @@ func bitOperand(v interface{}) (uint64, bool) {
 	// rounded ('2.5' | 0 was 3, '1e2' | 0 100).
 	switch x := v.(type) {
 	case string:
-		return uint64(query.LeadingInteger(x)), true
+		return textBitOperand(x), true
 	case StringBox:
-		return uint64(query.LeadingInteger(x.String())), true
+		return textBitOperand(x.String()), true
 	}
 	f, ok := toFloat64(v)
 	if !ok {
@@ -2682,9 +2706,9 @@ func evaluateMathFunctionRaw(funcName string, evalArgs []interface{}) (interface
 			return nil, true, fmt.Errorf("MOD requires numeric arguments")
 		}
 		// The % operator's value: integers exact, decimals by
-		// decimalModulo, a zero divisor NULL in a query and 1365 in a
-		// strict data change.
-		v, err := moduloValues(a, b)
+		// decimalModulo, a text operand DOUBLE, a zero divisor NULL in a
+		// query and 1365 in a strict data change.
+		v, err := moduloValues(evalArgs[0], evalArgs[1])
 		return v, true, err
 
 	case "POWER", "POW":
@@ -4101,6 +4125,7 @@ func integerRat(v interface{}) (*big.Rat, bool) {
 }
 
 func moduloValues(a, b interface{}) (interface{}, error) {
+	text := arithmeticText(a) || arithmeticText(b)
 	a, b = arithmeticOperand(a), arithmeticOperand(b)
 	aNum, aOk := toFloat64(a)
 	bNum, bOk := toFloat64(b)
@@ -4109,6 +4134,12 @@ func moduloValues(a, b interface{}) (interface{}, error) {
 	}
 	if bNum == 0 {
 		return divisionByZero()
+	}
+	if text {
+		// A text operand makes it DOUBLE, as for + - *: ' 5 ' % 3.14159
+		// is fmod's 1.8584100000000001 (the exact DECIMAL remainder was
+		// 1.85841).
+		return math.Mod(aNum, bNum), nil
 	}
 	if r, ok := decimalArithmetic(a, b, '%'); ok {
 		return r, nil

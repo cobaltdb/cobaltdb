@@ -937,11 +937,16 @@ var mysqlMoreHandlers = map[string]functionHandler{
 		return out, nil
 	},
 	"BIT_COUNT": func(args []interface{}) (interface{}, error) {
-		n, ok := argInt(args, 0)
+		if len(args) < 1 || args[0] == nil {
+			return nil, nil
+		}
+		// The 64-bit value as the bit operators read it: BIT_COUNT of
+		// 18446744073709551615 is 64 (argInt clamped it to BIGINT).
+		n, ok := bitOperand(args[0])
 		if !ok {
 			return nil, nil
 		}
-		return int64(bits.OnesCount64(uint64(n))), nil
+		return int64(bits.OnesCount64(n)), nil
 	},
 	"CONV": func(args []interface{}) (interface{}, error) {
 		if len(args) < 3 || anyNil(args) {

@@ -1049,7 +1049,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
 - **Text in arithmetic** — + - * with a text operand (string, StringBox,
   bytes) are DOUBLE in MySQL: no exact BIGINT/UNSIGNED result and no 1690
   past BIGINT (`arithmeticText` in `addValues`/`subtractValues`/
-  `multiplyValues`). Numbers as TIME seconds round their fraction to
+  `multiplyValues`, and % in `moduloValues`, fmod). Bit operators and
+  BIT_COUNT read text past BIGINT up to 2^64-1 (`textBitOperand`).
+  Numbers as TIME seconds round their fraction to
   microseconds (`hhmmssNumber`), not truncate; a TIME text's fraction is
   digits only (`parseTimeValue`), and TIME() rounds past six digits.
   RADIANS/DEGREES multiply by `radiansPerDegree`/`degreesPerRadian`
