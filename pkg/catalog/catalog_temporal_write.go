@@ -355,6 +355,15 @@ func normalizeTimeColumnValue(v interface{}, fsp int) (interface{}, error) {
 	default:
 		return v, nil
 	}
+	// MySQL's TIME reads an empty text and a number with an exponent as
+	// 00:00:00 (PHP forms send '' for an empty time; it was 1292), and
+	// refuses a date without a time ('2024-02-29' was 00:00:00).
+	switch trimmed := strings.TrimSpace(text); {
+	case trimmed == "" || exponentNumberRe.MatchString(trimmed):
+		text = "00:00:00"
+	case dateOnlyRe.MatchString(trimmed):
+		return nil, fmt.Errorf("incorrect time value: '%s'", text)
+	}
 	d, ok := parseTimeValue(text)
 	if !ok {
 		return nil, fmt.Errorf("incorrect time value: '%s'", text)
@@ -390,6 +399,13 @@ func formatTimeColumn(d time.Duration, fsp int) string {
 	}
 	return out
 }
+
+// exponentNumberRe is a number written with an exponent ('1e3', '1.5e1'),
+// which a TIME column stores as 00:00:00, as MySQL does.
+var exponentNumberRe = regexp.MustCompile(`^[+-]?\d+(\.\d*)?[eE][+-]?\d+$`)
+
+// dateOnlyRe is a date without a time, which a TIME column refuses.
+var dateOnlyRe = regexp.MustCompile(`^\d{4}-\d{1,2}-\d{1,2}$`)
 
 // lenientTimeValue is the TIME a non-strict write stores for a value the
 // column refuses: the range's end for a time past it, else 00:00:00.

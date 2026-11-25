@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **TIME columns store '' as 00:00:00 and refuse a date alone.** As in MySQL
+  8.4 strict mode, an empty text (what PHP forms send for an empty time) and
+  a number with an exponent are stored as 00:00:00 in a TIME column (they
+  were error 1292), and a date without a time ('2024-02-29') is refused (it
+  was stored as 00:00:00).
+
 - **FORMAT reads hex literals and temporal values as numbers.**
   `FORMAT(0x616263, 0)` was 0 and `FORMAT(DATE '2024-01-02', 0)` 2,024; as in
   MySQL they are 6,382,179 and 20,240,102.
