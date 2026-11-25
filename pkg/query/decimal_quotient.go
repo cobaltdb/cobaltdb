@@ -240,3 +240,73 @@ func decimalIntegerOverflow(ev Evaluator, e *BinaryExpr, left, right interface{}
 	}
 	return Decimal(r.String()), true
 }
+
+// decimalArithmeticExact computes + - * of DECIMAL-typed operands (and
+// integers next to one) exactly when an operand or the result is past
+// 2^53, where a float64 drops digits: 2.5 * 9007199254740993 is
+// 22517998136852482.5 and a BIGINT column minus a DECIMAL(10,2) one keeps
+// its cents, as in MySQL.
+// The result has MySQL's scale (the larger for + and -, the sum for *).
+// Smaller results keep the float path, which rounds them to the scale.
+func decimalArithmeticExact(ev Evaluator, e *BinaryExpr, left, right interface{}) (interface{}, bool) {
+	switch e.Operator {
+	case TokenPlus, TokenMinus, TokenStar:
+	default:
+		return nil, false
+	}
+	if left == nil || right == nil {
+		return nil, false
+	}
+	fractional := func(v interface{}) bool {
+		switch v.(type) {
+		case float64, Decimal:
+			return true
+		}
+		return false
+	}
+	if !fractional(left) && !fractional(right) {
+		return nil, false // integers: exact already, or BIGINT UNSIGNED's 1690
+	}
+	scale, ok := decimalScaleOf(e, ev)
+	if !ok || scale > 30 {
+		return nil, false
+	}
+	toRat := func(v interface{}) (*big.Rat, bool) {
+		switch x := v.(type) {
+		case int64:
+			return new(big.Rat).SetInt64(x), true
+		case uint64:
+			return new(big.Rat).SetInt(new(big.Int).SetUint64(x)), true
+		case float64:
+			if math.IsNaN(x) || math.IsInf(x, 0) {
+				return nil, false
+			}
+			// A DECIMAL value held as a float64 has at most 15 digits:
+			// its shortest text is the decimal it stands for.
+			return new(big.Rat).SetString(strconv.FormatFloat(x, 'f', -1, 64))
+		case Decimal:
+			return x.Rat(), true
+		}
+		return nil, false
+	}
+	a, aok := toRat(left)
+	b, bok := toRat(right)
+	if !aok || !bok {
+		return nil, false
+	}
+	r := new(big.Rat)
+	switch e.Operator {
+	case TokenPlus:
+		r.Add(a, b)
+	case TokenMinus:
+		r.Sub(a, b)
+	default:
+		r.Mul(a, b)
+	}
+	limit := new(big.Rat).SetInt64(1 << 53)
+	big53 := func(x *big.Rat) bool { return new(big.Rat).Abs(x).Cmp(limit) >= 0 }
+	if !big53(r) && !big53(a) && !big53(b) {
+		return nil, false
+	}
+	return Decimal(r.FloatString(scale)), true
+}

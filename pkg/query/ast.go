@@ -1509,6 +1509,9 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	if v, ok := decimalIntegerOverflow(ev, e, left, right); ok {
 		return v, nil
 	}
+	if v, ok := decimalArithmeticExact(ev, e, left, right); ok {
+		return v, nil
+	}
 	if e.Operator == TokenPlus || e.Operator == TokenMinus {
 		right = markTypedInterval(right, e.Left, left, ev)
 		if e.Operator == TokenPlus {

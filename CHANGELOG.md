@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- `+ - *` of a DECIMAL value with an integer or DECIMAL past 2^53 is exact,
+  as in MySQL 8.4: `2.5 * 9007199254740993` is 22517998136852482.5 and a
+  BIGINT column minus a DECIMAL(10,2) one keeps its cents. They went
+  through a float64 and lost their last digits.
+
 - AND and OR no longer evaluate their right operand when the left decides
   the result, as in MySQL: `0 AND EXP(2024)` is 0 and `1 OR EXP(2024)` is
   1 instead of an out-of-range error (as is `WHERE a < 0 AND <expression
