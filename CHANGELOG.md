@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Date functions read a TIME value as the date-time it is on the
+  statement's day, as MySQL 8.4 does: `DATE_FORMAT(time_col, '%H:%i')`
+  is `10:30` and `DATE(time_col)`, `YEAR`, `DAYNAME`, `DATEDIFF`,
+  `TIMESTAMP` and `UNIX_TIMESTAMP` of it work (they were NULL).
 - `CONV`, `BIN` and `OCT` read text as MySQL 8.4 does: the leading
   integer without an exponent (`BIN('1e2')` is 1), a leading `+`, and
   64-bit limits (`CONV('99999999999999999999', 10, 2)` is 64 ones; a

@@ -2197,6 +2197,9 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 			args[0] = Decimal(strconv.FormatFloat(f, 'f', s, 64)) // its scale shows
 		}
 	}
+	if positions, ok := timeAsDateArguments[strings.ToUpper(e.Name)]; ok && len(e.Args) == len(args) {
+		timeArgumentsAsDatetimes(positions, e.Args, args, ev)
+	}
 	if strings.EqualFold(e.Name, "FIELD") && len(e.Args) == len(args) {
 		fieldHexNumbers(e.Args, args)
 	}
@@ -4298,6 +4301,39 @@ func fieldHexNumbers(exprs []Expression, args []interface{}) {
 	for i, e := range exprs {
 		if h, ok := IsHexLiteral(e); ok {
 			args[i] = h.HexNumber()
+		}
+	}
+}
+
+// timeAsDateArguments are the date parameters of the functions that read
+// a TIME value as the date-time it is on the statement's day, as MySQL's
+// get_date does: DATE_FORMAT(time_col, '%H:%i') is '10:30' and
+// DATE(time_col) today (they were NULL).
+var timeAsDateArguments = map[string][]int{
+	"DATE": {0}, "YEAR": {0}, "MONTH": {0}, "DAY": {0}, "DAYOFMONTH": {0}, "DAYNAME": {0},
+	"DAYOFWEEK": {0}, "DAYOFYEAR": {0}, "WEEK": {0}, "WEEKDAY": {0}, "WEEKOFYEAR": {0},
+	"YEARWEEK": {0}, "QUARTER": {0}, "MONTHNAME": {0}, "LAST_DAY": {0}, "TO_DAYS": {0},
+	"TO_SECONDS": {0}, "UNIX_TIMESTAMP": {0}, "DATE_FORMAT": {0}, "TIMESTAMP": {0},
+	"CONVERT_TZ": {0}, "DATEDIFF": {0, 1}, "TIMESTAMPDIFF": {1, 2},
+}
+
+// timeArgumentsAsDatetimes replaces TIME-typed arguments at positions by
+// their date-time on the statement's day.
+func timeArgumentsAsDatetimes(positions []int, exprs []Expression, args []interface{}, ev Evaluator) {
+	tt, ok := ev.(TemporalTypeEvaluator)
+	if !ok {
+		return
+	}
+	td, ok := ev.(TimeAsDatetimeEvaluator)
+	if !ok {
+		return
+	}
+	for _, i := range positions {
+		if i >= len(args) || args[i] == nil || tt.TemporalType(exprs[i], args[i]) != "TIME" {
+			continue
+		}
+		if dt, ok := td.TimeAsDatetime(args[i]); ok {
+			args[i] = dt
 		}
 	}
 }
