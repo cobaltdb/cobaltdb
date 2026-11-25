@@ -1217,7 +1217,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     refuses what ICU refuses and Go accepts, `mysqlRegexpError` words Go's
     syntax errors; the protocol maps them by message,
     `mysqlRegexpErrorCode`); Go cannot run counts past 1000, back-references
-    or look-around (3690). ORDER BY
+    or look-around (3690). REGEXP_REPLACE replacements are ICU's
+    (`icuReplacement` turns them into Go templates). ORDER BY
     of joins, grouped queries (`markGroupOrderByFolds`, through the grouped
     resolver, so ORDER BY 1 counts; grouped joins call it from
     `executeSelectWithJoinAndGroupBy`) and derived results

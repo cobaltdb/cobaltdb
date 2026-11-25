@@ -1253,7 +1253,72 @@ func RegexReplace(str, pattern, replacement string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return re.ReplaceAllString(str, replacement), nil
+	if !re.MatchString(str) {
+		return str, nil
+	}
+	template, err := icuReplacement(replacement, re)
+	if err != nil {
+		return "", err
+	}
+	return re.ReplaceAllString(str, template), nil
+}
+
+// icuReplacement turns a REGEXP_REPLACE replacement, written in ICU's
+// syntax, into a Go template: a backslash makes the next character
+// literal ('a\\b' is ab, '\\$1' a dollar and 1; a trailing one is
+// dropped), $n names the longest group number that exists ($10 with one
+// group is group 1 and 0; a group past them is 3686) and ${name} a named
+// group; any other $ is 3887, as in MySQL. Go's $1x named group "1x".
+func icuReplacement(repl string, re *regexp.Regexp) (string, error) {
+	if !strings.ContainsAny(repl, "\\$") {
+		return repl, nil
+	}
+	groups := re.NumSubexp()
+	var b strings.Builder
+	rs := []rune(repl)
+	for i := 0; i < len(rs); i++ {
+		switch c := rs[i]; {
+		case c == '\\':
+			if i+1 < len(rs) {
+				i++
+				if rs[i] == '$' {
+					b.WriteString("$$")
+				} else {
+					b.WriteRune(rs[i])
+				}
+			}
+		case c == '$':
+			switch {
+			case i+1 < len(rs) && rs[i+1] >= '0' && rs[i+1] <= '9':
+				n := int(rs[i+1] - '0')
+				i++
+				for i+1 < len(rs) && rs[i+1] >= '0' && rs[i+1] <= '9' && n*10+int(rs[i+1]-'0') <= groups {
+					n = n*10 + int(rs[i+1]-'0')
+					i++
+				}
+				if n > groups {
+					return "", errRegexpIndexOutOfBound
+				}
+				b.WriteString("${" + strconv.Itoa(n) + "}")
+			case i+1 < len(rs) && rs[i+1] == '{':
+				end := strings.IndexRune(string(rs[i+2:]), '}')
+				if end < 0 {
+					return "", errRegexpBadGroupName
+				}
+				name := string(rs[i+2:])[:end]
+				if re.SubexpIndex(name) < 0 {
+					return "", errRegexpBadGroupName
+				}
+				b.WriteString("${" + name + "}")
+				i += 2 + len([]rune(name))
+			default:
+				return "", errRegexpBadGroupName
+			}
+		default:
+			b.WriteRune(c)
+		}
+	}
+	return b.String(), nil
 }
 
 // regexpReplaceAt is REGEXP_REPLACE(expr, pat, repl, pos[, occurrence[,
@@ -1309,12 +1374,16 @@ func regexpReplaceAt(str, pattern, replacement string, opt []interface{}) (inter
 		return nil, errRegexpIndexOutOfBound
 	}
 	head, rest := string(runes[:pos-1]), string(runes[pos-1:])
+	matches := re.FindAllStringSubmatchIndex(rest, -1)
+	if len(matches) == 0 || occ > len(matches) {
+		return str, nil
+	}
+	replacement, err = icuReplacement(replacement, re)
+	if err != nil {
+		return nil, err
+	}
 	if occ == 0 {
 		return head + re.ReplaceAllString(rest, replacement), nil
-	}
-	matches := re.FindAllStringSubmatchIndex(rest, -1)
-	if occ > len(matches) {
-		return str, nil
 	}
 	m := matches[occ-1]
 	repl := re.ExpandString(nil, replacement, rest, m)

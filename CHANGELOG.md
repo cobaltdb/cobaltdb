@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- `REGEXP_REPLACE` reads its replacement in ICU's syntax, as MySQL 8.4
+  does: a backslash makes the next character literal (`'a\\b'` gives
+  `ab`), `$n` names the longest existing group number (`$1z` is group 1
+  and `z`) and `${name}` a named group; any other `$` is 3887 and a
+  missing group 3686.
 - A TIME value used as a condition is its number, as in MySQL 8.4:
   `WHERE time_col`, `IF(TIME('00:00:03'), ...)`, `NOT`, `AND`/`OR`, `XOR`
   and `IS TRUE` treat `00:00:05` as 5, true (as text it had no leading
