@@ -1044,6 +1044,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   star-free select list are 1054 (`checkOrdinalRefs`, before
   `resolvePositionalRefs`); elsewhere names
   resolve per row (so an unknown name with no row read is not reported).
+- **AND/OR short-circuit** — `BinaryExpr.shortCircuit` returns FALSE AND x /
+  TRUE OR x without evaluating x (0 AND EXP(2024) is 0), as MySQL does;
+  NULL on the left still evaluates the right.
 - **Truth values** — a JSON operand of IF/CASE WHEN is read as a number
   (`jsonIntCondition` in `evalConditionOperand`: true 1, false/null/
   arrays/objects 0), while WHERE/NOT/AND/OR/IS TRUE count every JSON value

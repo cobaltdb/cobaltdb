@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- AND and OR no longer evaluate their right operand when the left decides
+  the result, as in MySQL: `0 AND EXP(2024)` is 0 and `1 OR EXP(2024)` is
+  1 instead of an out-of-range error (as is `WHERE a < 0 AND <expression
+  that fails>` for rows the left side rejects).
+
 - SHOW CREATE TABLE and `information_schema.COLUMNS.COLUMN_DEFAULT` show
   literal defaults of integer columns as the column stores them, as
   MySQL 8.4 does: `SMALLINT DEFAULT 2.75` is '3', `INT DEFAULT '7.5'` is

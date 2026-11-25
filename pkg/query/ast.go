@@ -1453,6 +1453,11 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
+	if e.Operator == TokenAnd || e.Operator == TokenOr {
+		if v, done := e.shortCircuit(ev, left); done {
+			return v, nil
+		}
+	}
 	right, err := e.Right.Evaluate(ev)
 	if err != nil {
 		return nil, err
@@ -1533,6 +1538,33 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		}
 	}
 	return v, err
+}
+
+// shortCircuit reports the result of AND/OR when the left operand decides
+// it (FALSE AND x is FALSE, TRUE OR x is TRUE), as MySQL evaluates them:
+// the right operand is not evaluated, so 0 AND EXP(2024) is 0 rather than
+// an out-of-range error. The left value is read as the full evaluation
+// reads it (JSON, hex and ENUM operands) by combining it with NULL.
+func (e *BinaryExpr) shortCircuit(ev Evaluator, left interface{}) (interface{}, bool) {
+	if left == nil {
+		return nil, false
+	}
+	if t, ok := jsonLogicalOperand(ev, e.Left, left); ok {
+		left = t
+	}
+	left, _ = NumericHexOperands(e.Operator, e.Left, e.Right, left, nil)
+	if ee, ok := ev.(EnumEvaluator); ok {
+		left, _ = numericEnumOperands(ee, e.Operator, e.Left, e.Right, left, nil)
+	}
+	v, err := ev.EvalBinaryExpr(left, nil, e.Operator)
+	if err != nil || v == nil {
+		return nil, false
+	}
+	truthy := evalConditionTruthy(ev, v)
+	if (e.Operator == TokenAnd && !truthy) || (e.Operator == TokenOr && truthy) {
+		return v, true
+	}
+	return nil, false
 }
 
 // randSite identifies a RAND call in the statement's AST.
