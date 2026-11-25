@@ -628,8 +628,14 @@ var mysqlMoreHandlers = map[string]functionHandler{
 				return n, nil
 			}
 		}
-		if _, ok := parseTimeValue(args[0]); ok {
-			return int64(0), nil // MICROSECOND('12') is 0
+		if d, ok := parseTimeValue(args[0]); ok {
+			// A number is a TIME (HHMMSS.ffffff): MICROSECOND(0.1) is
+			// 100000; MICROSECOND('12') is 0.
+			frac := (d % time.Second) / time.Microsecond
+			if frac < 0 {
+				frac = -frac
+			}
+			return int64(frac), nil
 		}
 		return nil, nil // no time: MICROSECOND('abc') is NULL
 	},

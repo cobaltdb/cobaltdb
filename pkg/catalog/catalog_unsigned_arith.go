@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"strings"
 )
 
 // BIGINT UNSIGNED arithmetic. A value past BIGINT (CAST(-1 AS UNSIGNED),
@@ -76,4 +77,58 @@ func compareUnsigned(a, b interface{}) (int, bool) {
 		return 0, false
 	}
 	return x.Cmp(y), true
+}
+
+// unsignedMath answers ABS, FLOOR, CEIL, ROUND and TRUNCATE of a BIGINT
+// UNSIGNED value past BIGINT exactly, as MySQL does: the value itself, or
+// rounded/truncated to a negative number of digits with big integers
+// (1690 when rounding passes 2^64-1). They went through float64:
+// ROUND(18446744073709551615) was -9223372036854776000. ok is false for
+// other values.
+func unsignedMath(fn string, args []interface{}) (interface{}, bool, error) {
+	if len(args) == 0 {
+		return nil, false, nil
+	}
+	u, isUnsigned := args[0].(uint64)
+	if !isUnsigned || u <= math.MaxInt64 {
+		return nil, false, nil
+	}
+	switch fn {
+	case "ABS", "FLOOR", "CEIL", "CEILING":
+		return u, true, nil
+	case "ROUND", "TRUNCATE", "TRUNC":
+	default:
+		return nil, false, nil
+	}
+	digits := int64(0)
+	if len(args) >= 2 {
+		if args[1] == nil {
+			return nil, true, nil
+		}
+		f, ok := toFloat64(args[1])
+		if !ok {
+			return nil, false, nil
+		}
+		digits = int64(math.Round(f))
+	}
+	if digits >= 0 {
+		return u, true, nil
+	}
+	if digits < -40 {
+		return int64(0), true, nil
+	}
+	v := new(big.Int).SetUint64(u)
+	p := new(big.Int).Exp(big.NewInt(10), big.NewInt(-digits), nil)
+	q, rem := new(big.Int).QuoRem(v, p, new(big.Int))
+	if fn == "ROUND" && new(big.Int).Lsh(rem, 1).Cmp(p) >= 0 {
+		q.Add(q, big.NewInt(1))
+	}
+	r := q.Mul(q, p)
+	if r.Cmp(maxUint64Big) > 0 {
+		return nil, true, fmt.Errorf("BIGINT UNSIGNED value is out of range in '%s(%d,-(%d))'", strings.ToLower(fn), u, -digits)
+	}
+	if r.IsInt64() {
+		return r.Int64(), true, nil
+	}
+	return r.Uint64(), true, nil
 }

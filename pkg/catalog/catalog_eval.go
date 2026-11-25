@@ -2549,6 +2549,9 @@ func evaluateMathFunction(funcName string, evalArgs []interface{}) (interface{},
 }
 
 func evaluateMathFunctionRaw(funcName string, evalArgs []interface{}) (interface{}, bool, error) {
+	if v, ok, err := unsignedMath(funcName, evalArgs); ok {
+		return v, true, err
+	}
 	switch funcName {
 	case "ABS":
 		if len(evalArgs) < 1 {
@@ -3451,10 +3454,13 @@ func evalBinaryExprValue(left, right interface{}, operator query.TokenType) (int
 // evalFunctionCallValue evaluates a scalar function call with already-evaluated arguments.
 func evalFunctionCallValue(funcName string, evalArgs []interface{}) (interface{}, error) {
 	if len(evalArgs) > 0 {
-		if _, isDec := evalArgs[0].(query.Decimal); isDec {
+		_, isDec := evalArgs[0].(query.Decimal)
+		u, isUnsigned := evalArgs[0].(uint64)
+		if isDec || (isUnsigned && u > math.MaxInt64) {
 			switch funcName {
 			case "ROUND", "TRUNCATE", "TRUNC", "FLOOR", "CEIL", "CEILING", "ABS":
-				// Exact for Decimals (catalog_decimal_exact.go).
+				// Exact for Decimals (catalog_decimal_exact.go) and BIGINT
+				// UNSIGNED values (unsignedMath).
 				v, _, err := evaluateMathFunctionRaw(funcName, evalArgs)
 				return v, err
 			}

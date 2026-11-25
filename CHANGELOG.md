@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **ROUND/TRUNCATE/FLOOR/CEIL/ABS of BIGINT UNSIGNED values are exact.**
+  Values past 2^63 went through float64: `ROUND(18446744073709551615)` was
+  -9223372036854776000 and FLOOR/CEIL/ABS lost digits. They are exact now,
+  and rounding past 2^64-1 is 1690, as in MySQL. `MICROSECOND(0.1)` reads
+  the number as a TIME (100000; it was 0).
+
 - **SEC_TO_TIME reads text; FORMAT's negative decimals are 0 for text.**
   `SEC_TO_TIME('12x')` was NULL; as in MySQL it is 00:00:12.000000 (text
   by its leading number, six fractional digits). `FORMAT('2024', -1)` was
