@@ -168,3 +168,16 @@ func expressionReadsColumn(expr query.Expression, column string) bool {
 	walk(reflect.ValueOf(expr))
 	return found
 }
+
+// virtualPrimaryKeyColumn is MySQL's 3106 for a primary key over a VIRTUAL
+// generated column (a STORED one may be a key part).
+func virtualPrimaryKeyColumn(table *TableDef, columns []string) error {
+	for _, name := range columns {
+		for i := range table.Columns {
+			if strings.EqualFold(table.Columns[i].Name, name) && table.Columns[i].GeneratedKind == "VIRTUAL" {
+				return fmt.Errorf("'Defining a virtual generated column as primary key' is not supported for generated columns.") //nolint:staticcheck // MySQL's message (3106)
+			}
+		}
+	}
+	return nil
+}

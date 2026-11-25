@@ -1751,7 +1751,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   as is MODIFY of a VIRTUAL column to or from an ordinary one, while a
   STORED one may become ordinary (values kept) and an ordinary column
   STORED (computed). A generated column takes no DEFAULT (1221,
-  `errGeneratedColumnDefault`).
+  `errGeneratedColumnDefault`), and a VIRTUAL one no primary key part
+  (3106, `virtualPrimaryKeyColumn`); a generated INTEGER key never takes
+  an embedded row id (`rowidPrimaryKey`).
 - **Query cancellation** — the engine binds each SELECT's context to the
   executing goroutine (`Catalog.BindQueryContext`, `catalog_query_cancel.go`);
   table scans and both join implementations (`executeJoinPass`,

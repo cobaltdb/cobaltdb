@@ -3723,7 +3723,9 @@ func nonDeterministicValue(e query.Expression) bool {
 // SQLite's INTEGER PRIMARY KEY does (the embedded API). MySQL protocol
 // sessions (bound with BindSequentialUpdateSet) follow MySQL instead: a
 // key without AUTO_INCREMENT is refused (1364 left out, 1048 NULL) or,
-// non-strict, takes its implicit default 0.
+// non-strict, takes its implicit default 0. A generated column computes
+// its value, so it never takes a row id (rows were keyed by the row id
+// while the column held the computed value, and key lookups missed them).
 func rowidPrimaryKey(col *ColumnDef) bool {
-	return col.Type == "INTEGER" && !updateSetSequential()
+	return col.Type == "INTEGER" && col.Generated == "" && !updateSetSequential()
 }

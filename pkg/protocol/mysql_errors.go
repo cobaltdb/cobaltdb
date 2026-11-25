@@ -544,7 +544,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 3730
 	case strings.HasPrefix(msg, "a path expression is not a path to a cell in an array"):
 		return 3165 // ER_INVALID_JSON_PATH_ARRAY_CELL
-	case strings.HasPrefix(msg, "'changing the stored status' is not supported"):
+	case strings.HasPrefix(msg, "'changing the stored status' is not supported"),
+		strings.HasPrefix(msg, "'defining a virtual generated column as primary key' is not supported"):
 		return 3106 // ER_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN
 	case strings.HasPrefix(msg, "incorrect year value: '"):
 		return 1525 // ER_WRONG_VALUE: CAST('abc' AS YEAR)

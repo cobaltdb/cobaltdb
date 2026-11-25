@@ -78,6 +78,9 @@ func (c *Catalog) alterTablePrimaryKey(tableName string, columns []string, dropp
 	if len(columns) > 0 && len(table.PrimaryKey) > 0 && dropping == "" && !replace {
 		return fmt.Errorf("multiple primary key defined")
 	}
+	if err := virtualPrimaryKeyColumn(table, columns); err != nil {
+		return err
+	}
 	if (len(columns) == 0 || replace) && c.primaryKeyServesForeignKeyLocked(table) {
 		return fmt.Errorf("cannot drop index 'PRIMARY': needed in a foreign key constraint")
 	}

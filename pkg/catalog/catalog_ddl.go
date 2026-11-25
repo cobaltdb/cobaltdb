@@ -275,6 +275,10 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 		}
 	}
 
+	if err := virtualPrimaryKeyColumn(tableDef, tableDef.PrimaryKey); err != nil {
+		return err
+	}
+
 	// Build column index cache before validating constraints that resolve column names.
 	tableDef.buildColumnIndexCache()
 

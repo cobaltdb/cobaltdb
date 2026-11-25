@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A primary key over a VIRTUAL generated column is refused with 3106, as
+  in MySQL 8.4 (CREATE TABLE and ADD PRIMARY KEY); STORED ones stay
+  allowed. Through the embedded API, an INTEGER primary key that is a
+  STORED generated column no longer takes a row id when an INSERT leaves
+  it out: its rows were keyed 1, 2, ... while holding the computed value,
+  so lookups by the key missed them.
+
 - A number as an ENUM or SET column's DEFAULT follows MySQL 8.4: its text
   must name a member (`ENUM('a','b') DEFAULT 2` is 1067), and the default
   is the member at that position or the SET members of that bit mask
