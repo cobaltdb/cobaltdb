@@ -736,8 +736,15 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 	defer setWarningRow(0)
 	ignored := newAutoIncrementReservation(stmt, table)
 	defer func() { ignored.finish(retErr) }()
+	var raise explicitAutoRaise
+	defer func() {
+		if retErr != nil {
+			raise.undo() // the failing row was not stored
+		}
+	}()
 	for rowIdx, valueRow := range valueRows {
 		setWarningRow(rowIdx + 1)
+		raise.keep() // the previous row was stored
 		autoIncValue = 0
 		valueRow = c.pinPrimaryKeyValue(table, insertColIndices, numInsertCols, valueRow, args)
 		if len(valueRow) != numInsertCols {
@@ -785,8 +792,8 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 				} else if numLit, ok := valueRow[valueIdx].(*query.NumberLiteral); ok {
 					k, iv, whole := numberLiteralPKKey(numLit)
 					key = k
-					if whole && iv > atomic.LoadInt64(&table.AutoIncSeq) && !nonKeyAutoIncrement(table) {
-						atomic.StoreInt64(&table.AutoIncSeq, iv)
+					if whole && !nonKeyAutoIncrement(table) {
+						raise.raise(table, iv)
 					}
 				} else {
 					val, err := evaluateExpression(c, nil, nil, valueRow[valueIdx], args)
@@ -800,8 +807,8 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 						} else if fVal, ok := toFloat64(val); ok {
 							k, iv, whole := formatFloatKey(fVal)
 							key = k
-							if whole && iv > atomic.LoadInt64(&table.AutoIncSeq) && !nonKeyAutoIncrement(table) {
-								atomic.StoreInt64(&table.AutoIncSeq, iv)
+							if whole && !nonKeyAutoIncrement(table) {
+								raise.raise(table, iv)
 							}
 						}
 					}
@@ -880,6 +887,7 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 		}
 		if skipRow {
 			ignored.skip(c, autoIncValue) // as on the direct path
+			raise.undo()
 			continue
 		}
 
@@ -942,6 +950,7 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 		}
 		if skipRow {
 			ignored.skip(c, autoIncValue) // an ignored row
+			raise.undo()
 			continue
 		}
 
@@ -1659,6 +1668,51 @@ func (g *ignoredAutoIncrements) finish(err error) {
 	}
 }
 
+// explicitAutoRaise is the AUTO_INCREMENT counter raise an explicit key
+// value of the row being inserted made. InnoDB raises the counter only
+// for a row it stores: a row INSERT IGNORE skips, ON DUPLICATE KEY UPDATE
+// turns into an update, or a CHECK, foreign key or other unique key
+// refuses gives the raise back (undo), while a stored row keeps it (keep).
+// INSERT (7, dup) of a UNIQUE value made the next generated id 8, not 3.
+type explicitAutoRaise struct {
+	table    *TableDef
+	from, to int64
+}
+
+// raise lifts table's counter to v when it is below v.
+func (r *explicitAutoRaise) raise(table *TableDef, v int64) {
+	for {
+		cur := atomic.LoadInt64(&table.AutoIncSeq)
+		if v <= cur {
+			return
+		}
+		if atomic.CompareAndSwapInt64(&table.AutoIncSeq, cur, v) {
+			if r != nil {
+				if r.to == 0 {
+					r.table, r.from = table, cur
+				}
+				r.to = v
+			}
+			return
+		}
+	}
+}
+
+// undo gives the current row's raise back unless the counter moved since.
+func (r *explicitAutoRaise) undo() {
+	if r != nil && r.to != 0 {
+		atomic.CompareAndSwapInt64(&r.table.AutoIncSeq, r.to, r.from)
+		r.to = 0
+	}
+}
+
+// keep keeps the raise of a stored row.
+func (r *explicitAutoRaise) keep() {
+	if r != nil {
+		r.to = 0
+	}
+}
+
 // releaseAutoIncrementOnCheck is releaseAutoIncrement for a row refused by
 // its column checks (NOT NULL, types, sizes, CHECK). Duplicate keys and
 // foreign key violations keep the value, as InnoDB consumes it when the
@@ -2070,11 +2124,18 @@ func (c *Catalog) insertLocked(ctx context.Context, stmt *query.InsertStmt, args
 	defer setWarningRow(0)
 	ignored := newAutoIncrementReservation(stmt, table)
 	defer func() { ignored.finish(retErr) }()
+	var raise explicitAutoRaise
+	defer func() {
+		if retErr != nil {
+			raise.undo() // the failing row was not stored
+		}
+	}()
 	for rowIdx, valueRow := range valueRows {
 		setWarningRow(rowIdx + 1)
+		raise.keep() // the previous row was stored
 		rowValues, key, autoIncValue, skipRow, rowErr := c.prepareInsertRow(
 			ctx, table, stmt, args, valueRow, numInsertCols,
-			insertColIndices, insertColumns, compositePK, ts, tree,
+			insertColIndices, insertColumns, compositePK, ts, tree, &raise,
 		)
 		ignored.generated(autoIncValue)
 		if rowErr != nil {
@@ -2085,6 +2146,7 @@ func (c *Catalog) insertLocked(ctx context.Context, stmt *query.InsertStmt, args
 			// INSERT IGNORE gives an ignored row's AUTO_INCREMENT value
 			// back, as MySQL restores it (restore_auto_increment).
 			ignored.skip(c, autoIncValue)
+			raise.undo()
 			continue
 		}
 		// Each row goes to its own partition (see the buffered path).
@@ -2158,6 +2220,7 @@ func (c *Catalog) insertLocked(ctx context.Context, stmt *query.InsertStmt, args
 		}
 		if skipRow {
 			ignored.skip(c, autoIncValue) // an ignored row
+			raise.undo()
 			continue
 		}
 		stmtInserts = append(stmtInserts, stmtInsert)
@@ -2236,6 +2299,7 @@ func (c *Catalog) prepareInsertRow(
 	compositePK bool,
 	ts *catalogTxnState,
 	tree btree.TreeStore,
+	raise *explicitAutoRaise,
 ) (rowValues []interface{}, key string, autoIncValue int64, skipRow bool, err error) {
 	valueRow = c.pinPrimaryKeyValue(table, insertColIndices, numInsertCols, valueRow, args)
 	// Validate value count matches column count. Only DEFAULT VALUES may omit
@@ -2286,8 +2350,8 @@ func (c *Catalog) prepareInsertRow(
 				k, iv, whole := numberLiteralPKKey(numLit)
 				key = k
 				// Keep auto-inc counter ahead of explicit (integer) values.
-				if whole && iv > atomic.LoadInt64(&table.AutoIncSeq) && !nonKeyAutoIncrement(table) {
-					atomic.StoreInt64(&table.AutoIncSeq, iv)
+				if whole && !nonKeyAutoIncrement(table) {
+					raise.raise(table, iv)
 				}
 			} else {
 				// Non-numeric primary key (TEXT, etc.)
@@ -2302,8 +2366,8 @@ func (c *Catalog) prepareInsertRow(
 					} else if fVal, ok := toFloat64(val); ok {
 						k, iv, whole := formatFloatKey(fVal)
 						key = k
-						if whole && iv > atomic.LoadInt64(&table.AutoIncSeq) && !nonKeyAutoIncrement(table) {
-							atomic.StoreInt64(&table.AutoIncSeq, iv)
+						if whole && !nonKeyAutoIncrement(table) {
+							raise.raise(table, iv)
 						}
 					}
 				}

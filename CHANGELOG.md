@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- An explicit AUTO_INCREMENT value raises the counter only when its row is
+  stored, as in InnoDB: a row that ON DUPLICATE KEY UPDATE turns into an
+  update, that INSERT IGNORE skips, or that a CHECK, a foreign key or
+  another UNIQUE key refuses leaves the counter alone. The next generated
+  id used to follow the refused value.
+
 - Inside a transaction, an UPDATE may give a row a UNIQUE value that an
   earlier statement freed by updating or deleting its holder, as in
   MySQL (`UPDATE t SET a = 7 WHERE id = 5; UPDATE t SET a = 4 WHERE id =

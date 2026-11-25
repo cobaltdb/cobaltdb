@@ -2636,7 +2636,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   trigger gives its AUTO_INCREMENT value back (`releaseAutoIncrementOnCheck`; the counter stops at the int64 maximum,
   `nextAutoIncrement`: a BIGINT key then repeats it, 1062, and a BIGINT
   UNSIGNED one, raised there by a value past it, fails with 1467; duplicate keys
-  and foreign keys keep it, as in InnoDB; a row INSERT IGNORE skips gives
+  and foreign keys keep it, as in InnoDB; an explicit value raises the
+  counter only for a row that is stored, `explicitAutoRaise`; a row INSERT IGNORE skips gives
   it to the statement's next row, and the statement uses up one value per
   row, `ignoredAutoIncrements`, which also follows InnoDB's reservations:
   a failed multi-row VALUES uses up one value per row, INSERT/REPLACE ...

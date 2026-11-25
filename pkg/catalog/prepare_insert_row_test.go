@@ -39,7 +39,7 @@ func TestPrepareInsertRowAutoIncrement(t *testing.T) {
 	rowValues, key, autoInc, skipRow, err := c.prepareInsertRow(
 		context.Background(), table, stmt, nil, valueRow,
 		1, // numInsertCols (only "name")
-		insertColIndices, insertColumns, false, nil, nil,
+		insertColIndices, insertColumns, false, nil, nil, nil,
 	)
 	if err != nil {
 		t.Fatalf("prepareInsertRow: %v", err)
@@ -90,7 +90,7 @@ func TestPrepareInsertRowColumnCountMismatch(t *testing.T) {
 
 	_, _, _, _, err = c.prepareInsertRow(
 		context.Background(), table, stmt, nil, valueRow,
-		len(table.Columns), nil, nil, false, nil, nil,
+		len(table.Columns), nil, nil, false, nil, nil, nil,
 	)
 	if err == nil {
 		t.Fatal("prepareInsertRow: expected column-count error, got nil")
@@ -124,7 +124,7 @@ func TestPrepareInsertRowCompositePK(t *testing.T) {
 
 	rowValues, key, autoInc, _, err := c.prepareInsertRow(
 		context.Background(), table, stmt, nil, valueRow,
-		len(table.Columns), nil, nil, true /* compositePK */, nil, nil,
+		len(table.Columns), nil, nil, true /* compositePK */, nil, nil, nil,
 	)
 	if err != nil {
 		t.Fatalf("prepareInsertRow: %v", err)
@@ -165,7 +165,7 @@ func TestPrepareInsertRowExplicitPK(t *testing.T) {
 
 	_, key, autoInc, _, err := c.prepareInsertRow(
 		context.Background(), table, stmt, nil, valueRow,
-		len(table.Columns), nil, nil, false, nil, nil,
+		len(table.Columns), nil, nil, false, nil, nil, nil,
 	)
 	if err != nil {
 		t.Fatalf("prepareInsertRow: %v", err)
