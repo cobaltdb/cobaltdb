@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- SHOW CREATE TABLE and `information_schema.COLUMNS.COLUMN_DEFAULT` show
+  literal defaults of DATE/DATETIME/TIMESTAMP/TIME/YEAR columns as the
+  column stores them, as MySQL 8.4 does: `DATE DEFAULT '2024-1-2'` is
+  `'2024-01-02'`, `TIME(2) DEFAULT '10:00:00'` is `'10:00:00.00'`, `YEAR
+  DEFAULT 24` is `'2024'`, `TIMESTAMP(1)` defaults are rounded to the
+  precision. They were shown as written, so schema diff tools reported
+  changes on every run.
+
 - **CHAR() of values past BIGINT writes their low 32 bits.**
   `CHAR(18446744073709551615)` and `CHAR(9223372036854775807)` were 0x00; as
   in MySQL they are 0xFFFFFFFF.

@@ -919,6 +919,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
 - **SHOW CREATE and mysqldump** — `SHOW CREATE TABLE` prints MySQL DDL
   from `Catalog.MySQLCreateTable` (`catalog_show_create.go`: declared
   types, numeric defaults quoted and DECIMAL ones at their scale,
+  temporal and YEAR literal defaults as the column stores them
+  (`temporalDefaultText`, also COLUMN_DEFAULT),
   CURRENT_TIMESTAMP without parentheses, `NULL` on a nullable TIMESTAMP,
   RESTRICT referential actions, column and table COMMENTs
   (`ColumnDef.Comment`, `TableDef.Comment`, also in information_schema),

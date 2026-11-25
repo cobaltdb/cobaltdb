@@ -1736,6 +1736,9 @@ func mysqlColumnDefault(col *ColumnDef) (interface{}, bool) {
 		// quotes backslash-escaped (MySQL's own quirk): _utf8mb4\'x\'.
 		return strings.ReplaceAll(mysqlGeneratedText(col.Default), "'", `\'`), true
 	}
+	if text, ok := temporalDefaultText(col); ok {
+		return strings.ReplaceAll(text, "''", "'"), false // 2024-01-02 for DATE '2024-1-2'
+	}
 	def := columnDefaultValue(col.Default)
 	text, ok := def.(string)
 	if ok && len(col.Default) >= 2 && col.Default[0] == '\'' {

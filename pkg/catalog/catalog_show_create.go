@@ -111,6 +111,9 @@ func mysqlColumnDefaultText(col ColumnDef) string {
 		!strings.EqualFold(col.Default, "NULL") && !strings.HasPrefix(col.Default, "(") {
 		return "(" + mysqlGeneratedText(col.Default) + ")"
 	}
+	if text, ok := temporalDefaultText(&col); ok {
+		return "'" + text + "'" // DATE DEFAULT '2024-1-2' is '2024-01-02'
+	}
 	def := col.Default
 	if len(def) >= 2 && def[0] == '\'' && def[len(def)-1] == '\'' && mysqlNumericDefault.MatchString(def[1:len(def)-1]) {
 		def = def[1 : len(def)-1] // DEFAULT '0' of a DECIMAL is its number
@@ -139,6 +142,35 @@ func mysqlColumnDefaultText(col ColumnDef) string {
 		}
 	}
 	return mysqlDefaultText(col.Default)
+}
+
+// temporalDefaultText is a DATE/DATETIME/TIMESTAMP/TIME/YEAR column's
+// literal default as the column stores it, as MySQL shows it: DATE
+// '2024-1-2' is 2024-01-02, TIME(2) '10:00:00' is 10:00:00.00, YEAR 24
+// is 2024. ok is false for other columns and defaults (functions, NULL).
+func temporalDefaultText(col *ColumnDef) (string, bool) {
+	if col.SQLType == "" || col.DefaultIsExpr || col.Default == "" || strings.EqualFold(col.Default, "NULL") {
+		return "", false
+	}
+	l := declaredLimitsFor(col.SQLType)
+	if l.temporal == temporalNone && !l.isTime && !l.isYear {
+		return "", false
+	}
+	def := col.Default
+	if !mysqlNumericDefault.MatchString(def) && !(len(def) >= 2 && def[0] == '\'' && def[len(def)-1] == '\'') {
+		return "", false // CURRENT_TIMESTAMP and other functions
+	}
+	v, err := ColumnStoredValue(col, columnDefaultValue(def))
+	if err != nil || v == nil {
+		return "", false
+	}
+	switch x := v.(type) {
+	case string:
+		return strings.NewReplacer(`\`, `\\`, "'", "''").Replace(x), true
+	case int64:
+		return strconv.FormatInt(x, 10), true
+	}
+	return "", false
 }
 
 // mysqlNoDefaultType reports whether MySQL prints a nullable column of
