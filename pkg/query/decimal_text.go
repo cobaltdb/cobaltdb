@@ -338,6 +338,18 @@ func integerOperand(e Expression, ev Evaluator) bool {
 	switch x := e.(type) {
 	case *NumberLiteral:
 		return isIntegerLiteral(x)
+	case *BooleanLiteral:
+		return true
+	case *BinaryExpr:
+		// Bit operators are BIGINT UNSIGNED, comparisons and AND/OR/XOR
+		// integers: (5 & 7) / 1 is the DECIMAL 5.0000, so adding
+		// 18446744073709551615 to it is no BIGINT UNSIGNED overflow.
+		switch x.Operator {
+		case TokenBitAnd, TokenBitOr, TokenBitXor, TokenShiftLeft, TokenShiftRight,
+			TokenAnd, TokenOr, TokenEq, TokenNeq, TokenLt, TokenGt, TokenLte, TokenGte, TokenNullSafeEq:
+			return true
+		}
+		return false
 	case *FunctionCall:
 		switch strings.ToUpper(x.Name) {
 		case "COUNT":

@@ -904,7 +904,10 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 	case *query.BinaryExpr:
 		switch e.Operator {
 		case query.TokenEq, query.TokenNeq, query.TokenLt, query.TokenLte, query.TokenGt,
-			query.TokenGte, query.TokenNullSafeEq, query.TokenAnd, query.TokenOr:
+			query.TokenGte, query.TokenNullSafeEq, query.TokenAnd, query.TokenOr,
+			query.TokenBitAnd, query.TokenBitOr, query.TokenBitXor, query.TokenShiftLeft, query.TokenShiftRight:
+			// Bit operators are BIGINT UNSIGNED: (5 & 7) / 2 is the
+			// DECIMAL 2.5000, (5 | 0) * 1.5 the DECIMAL 7.5.
 			return 0, scaleInteger
 		}
 		// An IF/CASE operand counts with its widest branch's scale, as
@@ -1787,6 +1790,13 @@ func decimalPrecision(expr query.Expression, lookup func(qualifier, column strin
 			return decimalPrecision(e.Expr, lookup, depth+1)
 		}
 	case *query.BinaryExpr:
+		switch e.Operator {
+		case query.TokenEq, query.TokenNeq, query.TokenLt, query.TokenLte, query.TokenGt,
+			query.TokenGte, query.TokenNullSafeEq, query.TokenAnd, query.TokenOr:
+			return 1, true // a truth value: (1 < 2) / 3 is DECIMAL(5,4)
+		case query.TokenBitAnd, query.TokenBitOr, query.TokenBitXor, query.TokenShiftLeft, query.TokenShiftRight:
+			return 21, true // MySQL's bit operators: (5 & 7) / 1 is DECIMAL(25,4)
+		}
 		lp, lok := decimalPrecision(e.Left, lookup, depth+1)
 		rp, rok := decimalPrecision(e.Right, lookup, depth+1)
 		if !lok || !rok {

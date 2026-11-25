@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Bit operator results, comparisons and TRUE/FALSE are integers in
+  DECIMAL arithmetic, as in MySQL 8.4: `(5 & 7) / 1` is the DECIMAL
+  `5.0000` (it was a DOUBLE), so `(5 & 7) / 1 + 18446744073709551615` no
+  longer fails with 1690, and `(5 | 0) * 1.5` is `DECIMAL(23,1)`.
 - Queries over views report MySQL's 1054 naming the clause: `ORDER BY n`
   past the width of `*` over a view evaluated as a result (it sorted by
   nothing), an unknown name in such a query's WHERE (`'where clause'`,
