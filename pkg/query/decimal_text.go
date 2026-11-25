@@ -338,8 +338,8 @@ func integerOperand(e Expression, ev Evaluator) bool {
 	switch x := e.(type) {
 	case *NumberLiteral:
 		return isIntegerLiteral(x)
-	case *BooleanLiteral:
-		return true
+	case *BooleanLiteral, *LikeExpr, *InExpr, *BetweenExpr, *IsNullExpr, *ExistsExpr:
+		return true // truth values: (x LIKE y) % 1.0000 is 0.0000
 	case *BinaryExpr:
 		// Bit operators are BIGINT UNSIGNED, comparisons and AND/OR/XOR
 		// integers: (5 & 7) / 1 is the DECIMAL 5.0000, so adding

@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A division with a text operand is DOUBLE (`' 5 ' / -9223372036854775808`
+  is `-5.421010862427522e-19`; it was 0), `DIV` of a BIGINT past 2^53 and
+  a DECIMAL is exact (`9223372036854775807 DIV 3.14159` is
+  `2935892983124715767`) and its quotient past BIGINT without an
+  UNSIGNED operand is 1690, and predicates (LIKE, IN, BETWEEN, IS NULL)
+  are integers next to a DECIMAL (`(x LIKE y) % 1.0000` is `0.0000`), as
+  in MySQL 8.4.
 - An exponent literal default of a temporal column is shown as the value
   the column stores (`TIME DEFAULT 1.5e3` is `00:15:00` in SHOW CREATE
   TABLE and `COLUMN_DEFAULT`; it was `00:00:00`), as in MySQL 8.4.

@@ -1037,6 +1037,12 @@ func exactIntegerDiv(a, b interface{}) (interface{}, bool, error) {
 			return integerRat(x)
 		case query.Decimal:
 			return x.Rat(), x.Rat() != nil
+		case int64:
+			// Past 2^53 a float64 drops digits: 9223372036854775807 DIV
+			// 3.14159 is 2935892983124715767 (it was ...716032).
+			if x >= 1<<53 || x <= -(1<<53) {
+				return integerRat(x)
+			}
 		}
 		return nil, false
 	}
@@ -1063,10 +1069,14 @@ func exactIntegerDiv(a, b interface{}) (interface{}, bool, error) {
 	num := new(big.Int).Mul(ra.Num(), rb.Denom())
 	den := new(big.Int).Mul(ra.Denom(), rb.Num())
 	q := new(big.Int).Quo(num, den)
+	_, ua := a.(uint64)
+	_, ub := b.(uint64)
 	switch {
 	case q.IsInt64():
 		return q.Int64(), true, nil
-	case q.Sign() > 0 && q.IsUint64():
+	case (ua || ub) && q.Sign() > 0 && q.IsUint64():
+		// BIGINT UNSIGNED only with an unsigned operand: a DECIMAL or a
+		// signed one past BIGINT is 1690, as in MySQL.
 		return q.Uint64(), true, nil
 	}
 	return nil, true, fmt.Errorf("BIGINT value is out of range in DIV")

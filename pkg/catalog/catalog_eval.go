@@ -4125,6 +4125,7 @@ func multiplyValues(a, b interface{}) (interface{}, error) {
 }
 
 func divideValues(a, b interface{}) (interface{}, error) {
+	text := arithmeticText(a) || arithmeticText(b)
 	a, b = arithmeticOperand(a), arithmeticOperand(b)
 	aNum, aOk := toFloat64(a)
 	bNum, bOk := toFloat64(b)
@@ -4133,6 +4134,12 @@ func divideValues(a, b interface{}) (interface{}, error) {
 	}
 	if bNum == 0 {
 		return divisionByZero()
+	}
+	if text {
+		// A text operand makes the division DOUBLE, as for + - * %:
+		// ' 5 ' / -9223372036854775808 is -5.421010862427522e-19 (the
+		// exact DECIMAL quotient at scale 4 was 0).
+		return aNum / bNum, nil
 	}
 	if r, ok := decimalArithmetic(a, b, '/'); ok {
 		return r, nil
