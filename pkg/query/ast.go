@@ -2973,11 +2973,21 @@ func (e *BetweenExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	}
 	if tc, ok := ev.(TemporalComparisonEvaluator); ok && isColumnRef(e.Expr) && val != nil {
 		// d BETWEEN 20240101 AND 20240201 reads the bounds as dates.
-		if _, l, ok := tc.TemporalComparand(e.Expr, val, lower); ok {
+		// An integer bound that names no date is the zero date in MySQL's
+		// BETWEEN (a comparison operator, or a fractional bound, reads the
+		// column as its number instead): t BETWEEN 4294967295 AND '2024-12-31' holds, t BETWEEN
+		// '2023-01-01' AND 99999999999999 does not.
+		if v, l, ok := tc.TemporalComparand(e.Expr, val, lower); ok {
 			lower = l
+			if _, integer := lower.(int64); integer && !sameComparand(v, val) {
+				lower = zeroDatetimeText
+			}
 		}
-		if _, u, ok := tc.TemporalComparand(e.Expr, val, upper); ok {
+		if v, u, ok := tc.TemporalComparand(e.Expr, val, upper); ok {
 			upper = u
+			if _, integer := upper.(int64); integer && !sameComparand(v, val) {
+				upper = zeroDatetimeText
+			}
 		}
 	}
 	if cast, ok := ev.(TemporalCastEvaluator); ok {
@@ -3015,6 +3025,28 @@ func (e *BetweenExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	}
 	return ev.EvalBetween(val, lower, upper, e.Not)
 }
+
+// sameComparand reports whether a comparison kept the column value as it
+// was read (TemporalComparand reads it as its number next to a number
+// that names no date).
+func sameComparand(a, b interface{}) bool {
+	if reflect.TypeOf(a) != reflect.TypeOf(b) {
+		return false
+	}
+	switch x := a.(type) {
+	case string:
+		return x == b.(string)
+	case int64:
+		return x == b.(int64)
+	case float64:
+		return x == b.(float64)
+	}
+	return true
+}
+
+// zeroDatetimeText is the zero date-time a BETWEEN bound that names no
+// date becomes.
+const zeroDatetimeText = "0000-00-00 00:00:00"
 
 // NumericOperandEvaluator converts a value compared as a number (a
 // string to its leading number).

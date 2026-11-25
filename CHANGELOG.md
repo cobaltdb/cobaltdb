@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- In BETWEEN over a DATE/DATETIME column, an integer bound that names no
+  date is the zero date, as in MySQL 8.4: `t BETWEEN 4294967295 AND
+  '2024-12-31'` holds and `t BETWEEN '2023-01-01' AND 99999999999999`
+  does not (fractional bounds keep comparing the column's number).
+
 - `+ - *` of a DECIMAL value with an integer or DECIMAL past 2^53 is exact,
   as in MySQL 8.4: `2.5 * 9007199254740993` is 22517998136852482.5 and a
   BIGINT column minus a DECIMAL(10,2) one keeps its cents. They went
