@@ -54,7 +54,7 @@ func decimalScaleOf(e Expression, ev Evaluator) (int, bool) {
 			return 0, false
 		}
 		switch x.Operator {
-		case TokenPlus, TokenMinus:
+		case TokenPlus, TokenMinus, TokenPercent:
 			return max(ls, rs), true
 		case TokenStar:
 			return ls + rs, true
@@ -96,6 +96,11 @@ func decimalScaleOf(e Expression, ev Evaluator) (int, bool) {
 						return int(n.Value), true
 					}
 				}
+			}
+		case "MOD":
+			// MOD(x, y) is x % y: the larger scale (MOD(7, 1.00) is 0.00).
+			if len(x.Args) == 2 {
+				return decimalScaleOf(&BinaryExpr{Left: x.Args[0], Operator: TokenPercent, Right: x.Args[1]}, ev)
 			}
 		case "NULLIF":
 			// NULLIF(x, y) has x's type.

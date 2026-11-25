@@ -1659,7 +1659,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   of one carries `decimalMarker`, and integer + - * with a DECIMAL-typed
   operand that overflows BIGINT is computed exactly
   (`decimalIntegerOverflow`), as is DECIMAL + - * with an operand or result
-  past 2^53 (`decimalArithmeticExact`, at MySQL's result scale). A subquery may start with WITH
+  past 2^53 (`decimalArithmeticExact`, at MySQL's result scale; % and
+  MOD too). TRUE/FALSE and predicate results are int64 1/0 in arithmetic
+  (`numericOperand`). A subquery may start with WITH
   (`parseSubquerySelect` reuses `parseDerivedWith`).
   CONCAT/CONCAT_WS, the other string functions in
   `decimalTextFunctions`, LIKE, CAST AS CHAR and GROUP_CONCAT read a BIT(n)

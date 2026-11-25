@@ -2194,6 +2194,13 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 			args[0] = Decimal(strconv.FormatFloat(f, 'f', s, 64)) // its scale shows
 		}
 	}
+	if strings.EqualFold(e.Name, "MOD") && len(e.Args) == 2 && len(args) == 2 {
+		// MOD(x, y) is x % y, exact past 2^53 for DECIMAL operands.
+		mod := &BinaryExpr{Left: e.Args[0], Operator: TokenPercent, Right: e.Args[1]}
+		if v, ok := decimalArithmeticExact(ev, mod, args[0], args[1]); ok {
+			return v, nil
+		}
+	}
 	if strings.EqualFold(e.Name, "BIT_COUNT") && len(e.Args) == 1 && len(args) == 1 {
 		// A DOUBLE is rounded half to even, as the bit operators read it
 		// (BIT_COUNT(2.5e0) counts 2's bits).

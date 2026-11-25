@@ -31,6 +31,12 @@ func quietArithmeticOperand(v interface{}) interface{} {
 }
 
 func numericOperand(v interface{}, warn bool) interface{} {
+	if b, ok := v.(bool); ok {
+		// TRUE/FALSE, predicate results and JSON true/false
+		// (j->'$.flag' + 0) are the integers 1/0: integer arithmetic
+		// (-1 * FALSE is BIGINT 0, not the DOUBLE -0).
+		return boolInt(b)
+	}
 	if _, ok := toFloat64(v); ok {
 		return v
 	}
@@ -42,9 +48,6 @@ func numericOperand(v interface{}, warn bool) interface{} {
 		s = string(x)
 	case StringBox:
 		s = x.String()
-	case bool:
-		// A JSON true/false (j->'$.flag' + 0) is 1/0, as in MySQL.
-		return boolInt(x)
 	case []interface{}, map[string]interface{}:
 		// A JSON array or object in a number context is 0 (MySQL warns).
 		return int64(0)

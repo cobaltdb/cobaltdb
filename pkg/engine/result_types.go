@@ -1730,6 +1730,8 @@ func decimalPrecision(expr query.Expression, lookup func(qualifier, column strin
 			}
 			return 10, true
 		}
+	case *query.BooleanLiteral:
+		return 1, true // TRUE is the integer 1: 1.5 * TRUE is DECIMAL(3,1)
 	case *query.NumberLiteral:
 		raw := strings.TrimPrefix(e.Raw, "-")
 		if raw == "" || strings.ContainsAny(raw, "eExX") {
@@ -1802,7 +1804,9 @@ func decimalPrecision(expr query.Expression, lookup func(qualifier, column strin
 			// div_precision_increment (4): DECIMAL(5,2) / 3 is (9,6).
 			return capP(lp + rs + 4), true
 		case query.TokenPercent:
-			return capP(maxInt(lp-ls, rp-rs) + maxInt(ls, rs)), true
+			// MySQL's Item_func_mod: the larger precision (a remainder is
+			// below the divisor): DECIMAL(5,2) % INT is DECIMAL(10,2).
+			return capP(maxInt(lp, rp)), true
 		}
 	case *query.FunctionCall:
 		if strings.EqualFold(e.Name, "UNIX_TIMESTAMP") && len(e.Args) == 1 {

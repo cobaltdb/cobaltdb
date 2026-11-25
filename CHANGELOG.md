@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- `MOD` and `%` of an integer past 2^53 and a DECIMAL are exact
+  (`9223372036854775807 % 2.5` is `2.0`; it was `0.5`), `MOD` keeps its
+  operands' larger scale in string contexts (`CONCAT(MOD(7, 1.00))` is
+  `0.00`) and its result precision is the larger operand precision, and
+  `TRUE`/`FALSE` and predicate results are integers in arithmetic
+  (`1 + TRUE` is BIGINT 2 and `-1 * FALSE` is `0`; they were DOUBLEs and
+  `-0`), as in MySQL 8.4.
 - `DIV` of a BIGINT UNSIGNED value by a DECIMAL is exact
   (`18446744073709551615 DIV 1.0000` failed with 1690), and `SEC_TO_TIME`
   reads a hex literal as its number (`SEC_TO_TIME(0x41)` is `00:01:05`),

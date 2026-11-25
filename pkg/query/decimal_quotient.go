@@ -241,16 +241,17 @@ func decimalIntegerOverflow(ev Evaluator, e *BinaryExpr, left, right interface{}
 	return Decimal(r.String()), true
 }
 
-// decimalArithmeticExact computes + - * of DECIMAL-typed operands (and
+// decimalArithmeticExact computes + - * % of DECIMAL-typed operands (and
 // integers next to one) exactly when an operand or the result is past
 // 2^53, where a float64 drops digits: 2.5 * 9007199254740993 is
-// 22517998136852482.5 and a BIGINT column minus a DECIMAL(10,2) one keeps
-// its cents, as in MySQL.
-// The result has MySQL's scale (the larger for + and -, the sum for *).
+// 22517998136852482.5, a BIGINT column minus a DECIMAL(10,2) one keeps
+// its cents and 9223372036854775807 % 2.5 is 2.0 (0.5 through float64),
+// as in MySQL.
+// The result has MySQL's scale (the larger for + - %, the sum for *).
 // Smaller results keep the float path, which rounds them to the scale.
 func decimalArithmeticExact(ev Evaluator, e *BinaryExpr, left, right interface{}) (interface{}, bool) {
 	switch e.Operator {
-	case TokenPlus, TokenMinus, TokenStar:
+	case TokenPlus, TokenMinus, TokenStar, TokenPercent:
 	default:
 		return nil, false
 	}
@@ -300,6 +301,14 @@ func decimalArithmeticExact(ev Evaluator, e *BinaryExpr, left, right interface{}
 		r.Add(a, b)
 	case TokenMinus:
 		r.Sub(a, b)
+	case TokenPercent:
+		if b.Sign() == 0 {
+			return nil, false // division by zero is reported by the caller
+		}
+		// The remainder has the dividend's sign: a - trunc(a/b)*b.
+		q := new(big.Rat).Quo(a, b)
+		trunc := new(big.Rat).SetInt(new(big.Int).Quo(q.Num(), q.Denom()))
+		r.Sub(a, trunc.Mul(trunc, b))
 	default:
 		r.Mul(a, b)
 	}
