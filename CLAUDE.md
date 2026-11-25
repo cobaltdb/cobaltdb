@@ -1547,7 +1547,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `exactIntegerDiv`); integer + - * with an UNSIGNED-typed operand (YEAR
   and BIT columns count as unsigned, as in MySQL) that
   goes negative is 1690 (`query.UnsignedColumnEvaluator`,
-  `unsignedResultError`); BIGINT UNSIGNED columns
+  `unsignedResultError`; a DOUBLE operand, even a whole one like 1e3, makes
+  it DOUBLE, `bigIntegerOperand`); BIGINT UNSIGNED columns
   hold such uint64 values (`unsignedBigintValue`), other integer columns
   int64. ZEROFILL implies UNSIGNED and is kept at the end of `SQLType`
   (" UNSIGNED ZEROFILL"): column types show the display width

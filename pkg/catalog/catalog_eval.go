@@ -2649,15 +2649,18 @@ func evaluateMathFunctionRaw(funcName string, evalArgs []interface{}) (interface
 		if evalArgs[0] == nil || evalArgs[1] == nil {
 			return nil, true, nil
 		}
-		_, aok := toFloat64(evalArgs[0])
-		_, bok := toFloat64(evalArgs[1])
+		// Text is read by its leading number, as by the % operator:
+		// MOD('2024-02-29', 7) is 2024 MOD 7, MOD('abc', 2) is 0.
+		a, b := arithmeticOperand(evalArgs[0]), arithmeticOperand(evalArgs[1])
+		_, aok := toFloat64(a)
+		_, bok := toFloat64(b)
 		if !aok || !bok {
 			return nil, true, fmt.Errorf("MOD requires numeric arguments")
 		}
 		// The % operator's value: integers exact, decimals by
 		// decimalModulo, a zero divisor NULL in a query and 1365 in a
 		// strict data change.
-		v, err := moduloValues(evalArgs[0], evalArgs[1])
+		v, err := moduloValues(a, b)
 		return v, true, err
 
 	case "POWER", "POW":

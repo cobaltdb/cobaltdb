@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **MOD() reads text by its leading number; DOUBLE arithmetic with BIGINT
+  UNSIGNED values is DOUBLE.** `MOD('2024-02-29', 7)` and `MOD('abc', 2)`
+  failed with "MOD requires numeric arguments"; as with the `%` operator
+  (and MySQL) they are 1 and 0. `1e3 - 18446744073709551615` failed with
+  1690; it is the DOUBLE -1.8446744073709552e19.
+
 - **ORDER BY <indexed text column> DESC LIMIT n returns tied rows in
   MySQL's order.** Values equal under the column's collation ('x', 'X') came
   out in ascending key order; as in MySQL's backward index scan they now
