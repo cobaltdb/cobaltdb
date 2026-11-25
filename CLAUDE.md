@@ -1566,7 +1566,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   it DOUBLE, `bigIntegerOperand`; ABS/FLOOR/CEIL/ROUND/TRUNCATE of such a
   value are exact, `unsignedMath`); BIGINT UNSIGNED columns
   hold such uint64 values (`unsignedBigintValue`), other integer columns
-  int64. ZEROFILL implies UNSIGNED and is kept at the end of `SQLType`
+  int64. Numbers written to BINARY/VARBINARY/BLOB columns are stored
+  as their text (`binaryStringColumn` in `enforceColumnTypes`'s default
+  branch), uint64/bool/Decimal values into temporal columns are date
+  numbers (`normalizeTemporalValue`), ENUM values are stored as their
+  declared member (`enumDeclaredMember`) and fractional numbers name
+  ENUM/SET members by their integer part. ZEROFILL implies UNSIGNED and is kept at the end of `SQLType`
   (" UNSIGNED ZEROFILL"): column types show the display width
   (`catalog.ZerofillWidth`, int(10) by default) and the MySQL protocol
   pads text results with zeros (`ColumnOrigin.Zerofill`,

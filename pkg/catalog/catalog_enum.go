@@ -276,6 +276,9 @@ func setMemberIndex(members []string, s string) (int, bool) {
 // name the members, as MySQL writes 5 to SET('x','y','z') as 'x,z'); ok
 // false when v is not such a number.
 func setValueForNumber(members []string, v interface{}) (interface{}, bool) {
+	if d, isDec := v.(query.Decimal); isDec {
+		v = d.Float64() // a number past BIGINT: no member, 1265 (it was stored as text)
+	}
 	var n int64
 	switch x := v.(type) {
 	case int64:
@@ -283,7 +286,9 @@ func setValueForNumber(members []string, v interface{}) (interface{}, bool) {
 	case int:
 		n = int64(x)
 	case float64:
-		if x != float64(int64(x)) {
+		// A fraction is dropped, as MySQL converts the number to the
+		// member's index: 1.5 is the first member, 2.5 the second.
+		if x < 0 || x >= 1<<62 {
 			return v, false
 		}
 		n = int64(x)
@@ -305,6 +310,9 @@ func setValueForNumber(members []string, v interface{}) (interface{}, bool) {
 // enumValueForNumber is the ENUM value at position v when v is a whole
 // number (1-based), for writes; ok false for anything else.
 func enumValueForNumber(values []string, v interface{}) (interface{}, bool) {
+	if d, isDec := v.(query.Decimal); isDec {
+		v = d.Float64() // a number past BIGINT: no member, 1265 (it was stored as text)
+	}
 	var n int64
 	switch x := v.(type) {
 	case int64:
@@ -312,7 +320,9 @@ func enumValueForNumber(values []string, v interface{}) (interface{}, bool) {
 	case int:
 		n = int64(x)
 	case float64:
-		if x != float64(int64(x)) {
+		// A fraction is dropped, as MySQL converts the number to the
+		// member's index: 1.5 is the first member, 2.5 the second.
+		if x < 0 || x >= 1<<62 {
 			return v, false
 		}
 		n = int64(x)
@@ -323,6 +333,17 @@ func enumValueForNumber(values []string, v interface{}) (interface{}, bool) {
 		return values[n-1], true
 	}
 	return v, false
+}
+
+// enumDeclaredMember is the ENUM member s names, ignoring case, as it was
+// declared.
+func enumDeclaredMember(values []string, s string) (string, bool) {
+	for _, m := range values {
+		if strings.EqualFold(m, s) {
+			return m, true
+		}
+	}
+	return "", false
 }
 
 // enumMember reports whether s is one of an ENUM's members, ignoring case

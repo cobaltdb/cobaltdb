@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
 // Temporal columns on write. DATE, DATETIME and TIMESTAMP values are read
@@ -163,6 +165,21 @@ func normalizeTemporalValue(v interface{}, k temporalKind, fsp int) (interface{}
 		text = strconv.FormatFloat(x, 'f', -1, 64)
 	case time.Time:
 		text = x.Format("2006-01-02 15:04:05.999999999")
+	case uint64:
+		// Numbers past BIGINT, booleans and exact decimals are date
+		// numbers too (and no date: 1292); they were stored as given.
+		text = strconv.FormatUint(x, 10)
+	case bool:
+		text = "0"
+		if x {
+			text = "1"
+		}
+	case query.Decimal:
+		text = string(x)
+	case StringBox:
+		text = x.String()
+	case []byte:
+		text = string(x)
 	default:
 		return v, nil
 	}
@@ -329,6 +346,12 @@ func normalizeTimeColumnValue(v interface{}, fsp int) (interface{}, error) {
 		if x {
 			text = "1"
 		}
+	case uint64:
+		text = strconv.FormatUint(x, 10)
+	case query.Decimal:
+		text = string(x)
+	case StringBox:
+		text = x.String()
 	default:
 		return v, nil
 	}

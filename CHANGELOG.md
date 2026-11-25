@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Values written to columns of another type are converted as in MySQL.**
+  Found by writing 50 values into 29 column types on both servers: numbers
+  written to BINARY/VARBINARY/BLOB columns are stored as their text (they
+  were stored as numbers, without size checks or BINARY padding); numbers
+  past BIGINT and TRUE written to DATE/DATETIME/TIMESTAMP/TIME columns are
+  read as date numbers (they were stored as given); a number past BIGINT is
+  too long for VARCHAR(4) and no SET member; hex into BOOLEAN is a number;
+  an ENUM value is stored as its declared member ('A' into ENUM('a','b') is
+  'a', it kept 'A'), and 1.9 into an ENUM/SET names the first member; a
+  text whose leading number is out of the integer type's range is 1264.
+
 - **The handshake's collation is the session's collation_connection.** As
   in MySQL, the collation a client announces when it connects (go-sql-driver:
   utf8mb4_general_ci, MySQL 8 clients: utf8mb4_0900_ai_ci) is reported by

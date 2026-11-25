@@ -398,6 +398,16 @@ func lenientConversionWarning(col *ColumnDef, original interface{}, err error) e
 			return truncated
 		case col.Type == "INTEGER" || col.Type == "BOOLEAN":
 			if prefix := numericPrefixRe.FindString(trimmed); prefix != "" && prefix != trimmed {
+				// A leading number past the type's range is out of range
+				// first, as in MySQL: '2024-02-29' into TINYINT is 1264.
+				if f, perr := strconv.ParseFloat(prefix, 64); perr == nil {
+					if limits.hasRange && (math.Round(f) < float64(limits.minInt) || math.Round(f) > float64(limits.maxInt)) {
+						return outOfRange
+					}
+					if math.Round(f) < 0 && strings.Contains(strings.ToUpper(col.SQLType), "UNSIGNED") {
+						return outOfRange
+					}
+				}
 				return truncated
 			}
 		case col.Type == "REAL" && !limits.isDecimal:

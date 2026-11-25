@@ -116,10 +116,12 @@ func enforceColumnTypes(table *TableDef, row []interface{}) error {
 					if n, err := strconv.Atoi(strings.TrimSpace(s)); err == nil && n >= 1 && n <= len(values) {
 						v = values[n-1]
 					}
-				} else if s, ok := v.(string); ok && strings.HasSuffix(s, " ") {
-					// Trailing spaces do not count, as the members have none.
-					if trimmed := strings.TrimRight(s, " "); enumMember(values, trimmed) {
-						v = trimmed
+				} else if s, ok := toString(v); ok {
+					// The member is stored as declared, as in MySQL: 'A'
+					// into ENUM('a','b') is 'a' (it kept 'A'); trailing
+					// spaces do not count, as the members have none.
+					if m, isMember := enumDeclaredMember(values, strings.TrimRight(s, " ")); isMember {
+						v = m
 					}
 				}
 			} else if members := setValues(col.SQLType); members != nil {
@@ -139,6 +141,16 @@ func enforceColumnTypes(table *TableDef, row []interface{}) error {
 			}
 		default:
 			v = row[i]
+			if binaryStringColumn(&table.Columns[i]) {
+				// A number written to a BINARY/VARBINARY/BLOB column is
+				// stored as its text, as in MySQL (VARBINARY(4) of 12 is
+				// '12'; it kept the int64), so the size checks and BINARY
+				// padding see it.
+				if b, ok := v.(bool); ok {
+					v = boolInt(b)
+				}
+				v = numberAsColumnText(v)
+			}
 		}
 		if err == nil && col.SQLType != "" {
 			if yearStringZero(col.SQLType, row[i]) {
@@ -210,6 +222,9 @@ func strictConversionError(col *ColumnDef, original interface{}, err error) erro
 	if strings.HasPrefix(w.Error(), "Data truncated for column") {
 		return w
 	}
+	if (col.Type == "INTEGER" || col.Type == "BOOLEAN") && !declaredLimitsFor(col.SQLType).isBit && strings.HasPrefix(w.Error(), "Out of range value for column") {
+		return w // a leading number past the range: 1264
+	}
 	return nil
 }
 
@@ -243,11 +258,30 @@ var columnStoresTextCache sync.Map // Type + "\x00" + SQLType -> bool
 
 // numberAsColumnText is v as text when it is a number, else v.
 func numberAsColumnText(v interface{}) interface{} {
-	switch v.(type) {
+	switch x := v.(type) {
 	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
 		return ValueToStringKey(v)
+	case query.Decimal:
+		// Past BIGINT (-9223372036854775809): its digits, so VARCHAR(4)
+		// refuses it as MySQL does (it was stored whole).
+		return string(x)
 	}
 	return v
+}
+
+// binaryStringColumn reports a BINARY, VARBINARY or BLOB column.
+func binaryStringColumn(col *ColumnDef) bool {
+	if col.SQLType == "" {
+		return false
+	}
+	key := "bin\x00" + col.SQLType
+	if v, ok := columnStoresTextCache.Load(key); ok {
+		return v.(bool)
+	}
+	d, ok := mysqlDeclaredColumnType(col.SQLType)
+	binary := ok && binaryDataType(d.dataType)
+	columnStoresTextCache.Store(key, binary)
+	return binary
 }
 
 // checkJSONColumnValue refuses text that is not a JSON document, as MySQL
@@ -798,7 +832,7 @@ func coerceRealColumnValue(v interface{}) (interface{}, error) {
 // hexForColumn gives a numeric column the number of a hex literal (0x10,
 // x'10'), which MySQL stores as 16 there; other columns keep its bytes.
 func hexForColumn(expr query.Expression, col *ColumnDef, val interface{}) interface{} {
-	if h, ok := query.IsHexLiteral(expr); ok && (col.Type == "INTEGER" || col.Type == "REAL") {
+	if h, ok := query.IsHexLiteral(expr); ok && (col.Type == "INTEGER" || col.Type == "REAL" || col.Type == "BOOLEAN") {
 		return h.HexNumber()
 	}
 	if col.Type == "TEXT" {
