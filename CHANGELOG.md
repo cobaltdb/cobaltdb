@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- REPLACE in a transaction or on a disk database deletes the rows its new
+  row conflicts with key by key, PRIMARY first and then the unique keys in
+  MySQL's key order, as MySQL meets the conflicts, so DELETE triggers fire
+  in MySQL's order (they fired in row order).
+
 - An explicit AUTO_INCREMENT value raises the counter only when its row is
   stored, as in InnoDB: a row that ON DUPLICATE KEY UPDATE turns into an
   update, that INSERT IGNORE skips, or that a CHECK, a foreign key or

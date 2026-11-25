@@ -400,7 +400,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `replaceKeySetsLocked`) or any UNIQUE constraint followed by a buffered INSERT
   (`pkg/catalog/catalog_replace.go`), so it is invisible until COMMIT; it
   used to mutate the shared B-tree immediately (pinned by
-  `TestReplaceInTransactionIsIsolatedUntilCommit`). `REPLACE ... SELECT`
+  `TestReplaceInTransactionIsIsolatedUntilCommit`). It deletes the holders key by key, PRIMARY first, then
+  unique keys in MySQL's key order (DELETE triggers fire so). `REPLACE ... SELECT`
   (the SELECT is evaluated once, up front) and `REPLACE ... RETURNING` (each
   row's result collected into the statement's capture) take the same
   buffered path. All former direct-path classes are fixed: vector-indexed tables, single- AND composite-PK

@@ -35,10 +35,17 @@ func (c *Catalog) replaceKeySetsLocked(table *TableDef) [][]string {
 			sets = append(sets, []string{col.Name})
 		}
 	}
+	var unique []*IndexDef
 	for _, idx := range c.indexes {
 		if idx != nil && idx.Unique && strings.EqualFold(idx.TableName, table.Name) && len(idx.Columns) > 0 {
-			sets = append(sets, idx.Columns)
+			unique = append(unique, idx)
 		}
+	}
+	// In MySQL's key order: REPLACE meets the conflicts key by key and
+	// deletes each holder in that order (its DELETE triggers fire so).
+	sortTableIndexes(table, unique)
+	for _, idx := range unique {
+		sets = append(sets, idx.Columns)
 	}
 	return sets
 }
@@ -80,7 +87,14 @@ func (c *Catalog) insertReplaceBuffered(ctx context.Context, stmt *query.InsertS
 	for _, row := range stmt.Values {
 		rowCapture := &ReturningCapture{}
 		rowCtx := WithReturningCapture(ctx, rowCapture)
-		if where := replaceConflictPredicate(keySets, pos, row); where != nil {
+		// The holders are deleted key by key, PRIMARY first, as MySQL's
+		// REPLACE meets them (one DELETE of all of them went in row order,
+		// so DELETE triggers fired in another order).
+		for _, set := range keySets {
+			where := replaceConflictPredicate([][]string{set}, pos, row)
+			if where == nil {
+				continue
+			}
 			_, deleted, err := c.Delete(rowCtx, &query.DeleteStmt{Table: stmt.Table, Where: where}, args)
 			if err != nil {
 				return lastID, inserted, err
