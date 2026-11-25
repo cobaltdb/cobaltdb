@@ -265,10 +265,11 @@ func TestV44NewFeatures(t *testing.T) {
 		"SELECT cat, total FROM (SELECT category AS cat, SUM(price) AS total FROM v44_items GROUP BY 1) AS summary ORDER BY 2 DESC LIMIT 1",
 		"Electronics")
 
-	// CF3: CTE + derived table + positional
+	// CF3: CTE + derived table + positional (ORDER BY 2 of a one-column
+	// select list is MySQL's 1054)
 	check("CF3 CTE + derived + positional",
 		`WITH data AS (SELECT * FROM v44_items)
-		 SELECT cnt FROM (SELECT category, COUNT(*) AS cnt FROM data GROUP BY 1) AS grouped ORDER BY 2 DESC LIMIT 1`,
+		 SELECT cnt FROM (SELECT category, COUNT(*) AS cnt FROM data GROUP BY 1) AS grouped ORDER BY 1 DESC LIMIT 1`,
 		3)
 
 	// CF4: Derived table in subquery context

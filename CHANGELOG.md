@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A join's qualified column that its table lacks is MySQL's 1054 naming
+  the clause (`ON d.id = ...` over a derived table without `id`, `ORDER BY
+  t2.nope`). The unknown `d.id` read another table's `id`, so the join
+  returned rows, and an unknown ORDER BY column was ignored. `ORDER BY n`
+  / `GROUP BY n` past the select list is 1054 for aggregate queries,
+  derived tables and set operations too (they sorted by nothing or said
+  1105).
+
 - REPLACE in a transaction or on a disk database deletes the rows its new
   row conflicts with key by key, PRIMARY first and then the unique keys in
   MySQL's key order, as MySQL meets the conflicts, so DELETE triggers fire

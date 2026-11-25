@@ -1302,6 +1302,11 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 		}
 		stmt = expanded
 	}
+	// Before resolvePositionalRefs, which turns ORDER BY 1 over SELECT 5
+	// into the literal 5.
+	if err := checkOrdinalRefs(stmt); err != nil {
+		return nil, nil, err
+	}
 	if err := validateSelectBounds(cat, stmt, args); err != nil {
 		return nil, nil, err
 	}
@@ -1344,6 +1349,9 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 		checked = &cp
 	}
 	if err := cat.checkSingleTableColumnRefs(checked); err != nil {
+		return nil, nil, err
+	}
+	if err := cat.checkJoinColumnRefs(checked); err != nil {
 		return nil, nil, err
 	}
 

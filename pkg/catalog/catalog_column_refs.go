@@ -116,3 +116,188 @@ func (c *Catalog) checkSingleTableColumnRefs(stmt *query.SelectStmt) error {
 	}
 	return nil
 }
+
+// checkJoinColumnRefs reports a qualified column of a join that its table
+// lacks (`JOIN (SELECT b FROM t) d ON d.id = ...`, `ORDER BY t2.nope`),
+// with MySQL's 1054 naming the clause. Such names were resolved per row:
+// an unknown d.id read another table's id, so the join returned rows, and
+// an unknown ORDER BY column was ignored. Qualifiers whose columns are
+// not known here (views, outer references, derived tables with computed
+// columns) are left to the per-row resolution.
+func (c *Catalog) checkJoinColumnRefs(stmt *query.SelectStmt) error {
+	if stmt == nil || stmt.From == nil || len(stmt.Joins) == 0 {
+		return nil
+	}
+	refs := []*query.TableRef{stmt.From}
+	for _, j := range stmt.Joins {
+		if j == nil || j.Table == nil {
+			return nil
+		}
+		refs = append(refs, j.Table)
+	}
+	tables := map[string]map[string]bool{}
+	for _, ref := range refs {
+		if ref.JoinGroup != nil || ref.JSONTable != nil || ref.Lateral {
+			return nil // rewritten later (expandJoinGroups, expandJSONTables)
+		}
+		cols := c.joinRefColumns(ref)
+		if cols == nil {
+			continue
+		}
+		name := ref.Alias
+		if name == "" {
+			if ref.Subquery != nil || ref.SubqueryStmt != nil {
+				continue
+			}
+			name = ref.Name
+		}
+		tables[strings.ToLower(name)] = cols
+	}
+	if len(tables) == 0 {
+		return nil
+	}
+	check := func(e query.Expression, where string) error {
+		if e == nil || hasSubqueriesInExpr(e) {
+			return nil
+		}
+		for _, q := range qualifiedColumnRefs(e) {
+			if q.Table == "" || q.Column == "*" {
+				continue
+			}
+			if cols, ok := tables[strings.ToLower(q.Table)]; ok && !cols[strings.ToLower(q.Column)] {
+				return fmt.Errorf("Unknown column '%s.%s' in '%s'", q.Table, q.Column, where) //nolint:staticcheck // MySQL's message (1054)
+			}
+		}
+		return nil
+	}
+	for _, j := range stmt.Joins {
+		if err := check(j.Condition, "on clause"); err != nil {
+			return err
+		}
+	}
+	if err := check(stmt.Where, "where clause"); err != nil {
+		return err
+	}
+	for _, col := range stmt.Columns {
+		if a, ok := col.(*query.AliasExpr); ok {
+			col = a.Expr
+		}
+		if err := check(col, "field list"); err != nil {
+			return err
+		}
+	}
+	for _, g := range stmt.GroupBy {
+		if err := check(g, "group statement"); err != nil {
+			return err
+		}
+	}
+	if err := check(stmt.Having, "having clause"); err != nil {
+		return err
+	}
+	for _, ob := range stmt.OrderBy {
+		if ob != nil {
+			if err := check(ob.Expr, "order clause"); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// joinRefColumns is the lower-cased column set of a FROM/JOIN table when
+// it is known before reading: a base table, or a derived table whose
+// select items are all named (aliases or columns).
+func (c *Catalog) joinRefColumns(ref *query.TableRef) map[string]bool {
+	cols := map[string]bool{}
+	switch {
+	case ref.Subquery != nil:
+		if ref.SubqueryStmt != nil {
+			return nil
+		}
+		for _, item := range ref.Subquery.Columns {
+			switch x := item.(type) {
+			case *query.AliasExpr:
+				if x.Alias == "" {
+					return nil
+				}
+				cols[strings.ToLower(x.Alias)] = true
+			case *query.Identifier:
+				if strings.Contains(x.Name, ".") || x.Name == "*" {
+					return nil
+				}
+				cols[strings.ToLower(x.Name)] = true
+			case *query.QualifiedIdentifier:
+				if x.Column == "*" {
+					return nil
+				}
+				cols[strings.ToLower(x.Column)] = true
+			default:
+				return nil
+			}
+		}
+	case ref.SubqueryStmt != nil:
+		return nil
+	default:
+		if _, ok := c.lookupCTEResult(ref.Name); ok {
+			return nil // a CTE or registered result set shadows a table
+		}
+		t, ok := c.tables[ref.Name]
+		if !ok {
+			return nil
+		}
+		for _, col := range t.Columns {
+			cols[strings.ToLower(col.Name)] = true
+		}
+	}
+	return cols
+}
+
+// checkOrdinalRefs reports ORDER BY n or GROUP BY n past the select list
+// (MySQL's 1054 "Unknown column 'n' in 'order clause'"); aggregate
+// queries, views and derived tables accepted them and sorted by nothing.
+// A select list with a star is left to the resolvers, which know its
+// width.
+func checkOrdinalRefs(stmt *query.SelectStmt) error {
+	if stmt == nil || len(stmt.OrderBy)+len(stmt.GroupBy) == 0 {
+		return nil
+	}
+	for _, col := range stmt.Columns {
+		if a, ok := col.(*query.AliasExpr); ok {
+			col = a.Expr
+		}
+		switch x := col.(type) {
+		case *query.StarExpr:
+			return nil
+		case *query.Identifier:
+			if x.Name == "*" || strings.HasSuffix(x.Name, ".*") {
+				return nil
+			}
+		case *query.QualifiedIdentifier:
+			if x.Column == "*" {
+				return nil
+			}
+		}
+	}
+	ordinal := func(e query.Expression) (int, bool) {
+		nl, ok := e.(*query.NumberLiteral)
+		if !ok || nl.Raw == "" || strings.Trim(nl.Raw, "0123456789") != "" {
+			return 0, false
+		}
+		return ordinalLiteral(e)
+	}
+	n := len(stmt.Columns)
+	for _, g := range stmt.GroupBy {
+		if k, ok := ordinal(g); ok && (k < 1 || k > n) {
+			return fmt.Errorf("Unknown column '%d' in 'group statement'", k) //nolint:staticcheck // MySQL's message (1054)
+		}
+	}
+	for _, ob := range stmt.OrderBy {
+		if ob == nil {
+			continue
+		}
+		if k, ok := ordinal(ob.Expr); ok && (k < 1 || k > n) {
+			return fmt.Errorf("Unknown column '%d' in 'order clause'", k) //nolint:staticcheck // MySQL's message (1054)
+		}
+	}
+	return nil
+}

@@ -1867,7 +1867,7 @@ func (db *DB) applyUnionOrderBy(rows [][]interface{}, columns []string, orderBy 
 		case *query.NumberLiteral:
 			colIdx = int(expr.Value) - 1
 			if colIdx < 0 || colIdx >= len(columns) {
-				return fmt.Errorf("ORDER BY position %v is not in select list", expr.Value)
+				return fmt.Errorf("Unknown column '%v' in 'order clause'", expr.Value) //nolint:staticcheck // MySQL's message (1054)
 			}
 		default:
 			return fmt.Errorf("ORDER BY of a set operation must name a result column or position")

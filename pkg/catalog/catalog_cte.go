@@ -640,7 +640,7 @@ func applySetOpOrderLimit(rows [][]interface{}, columns []string, stmt *query.Un
 			case *query.NumberLiteral:
 				col = int(e.Value) - 1
 				if col < 0 || col >= len(columns) {
-					return nil, fmt.Errorf("ORDER BY position %v is not in select list", e.Value)
+					return nil, fmt.Errorf("Unknown column '%v' in 'order clause'", e.Value) //nolint:staticcheck // MySQL's message (1054)
 				}
 			default:
 				return nil, fmt.Errorf("ORDER BY of a set operation must name a result column or position")

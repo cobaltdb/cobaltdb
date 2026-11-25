@@ -1035,7 +1035,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   else its name; other qualifiers may be outer references not yet
   substituted, so they are left alone) there and in ORDER BY, of a
   single-table SELECT over a base table or a registered result set before
-  reading, with MySQL's 1054 text naming the clause; elsewhere names
+  reading, with MySQL's 1054 text naming the clause; joins check
+  their qualified names against base and derived tables with named
+  columns (`checkJoinColumnRefs`), and ORDER BY/GROUP BY positions past a
+  star-free select list are 1054 (`checkOrdinalRefs`, before
+  `resolvePositionalRefs`); elsewhere names
   resolve per row (so an unknown name with no row read is not reported).
 - **Truth values** — a JSON operand of IF/CASE WHEN is read as a number
   (`jsonIntCondition` in `evalConditionOperand`: true 1, false/null/
