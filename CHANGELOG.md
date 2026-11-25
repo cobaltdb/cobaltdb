@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A text `BETWEEN` bound that names no date is the zero date next to a
+  DATE/DATETIME/TIMESTAMP column, as in MySQL 8.4:
+  `t BETWEEN 'a' AND '2024-12-31'` holds and `t BETWEEN 0 AND 'b'` does
+  not (they compared as strings the other way), with or without an index
+  on the column.
 - `FIELD` reads hex and bit literals as numbers when a number takes part
   (`FIELD(65, 0x41)` is 1 and `FIELD(0, 0x616263)` is 0), as MySQL 8.4
   compares them as DOUBLE.

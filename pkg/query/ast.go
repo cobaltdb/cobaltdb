@@ -3004,6 +3004,15 @@ func (e *BetweenExpr) Evaluate(ev Evaluator) (interface{}, error) {
 				upper = zeroDatetimeText
 			}
 		}
+		// A text bound that names no date is the zero date too, next to
+		// a DATE/DATETIME/TIMESTAMP column: t BETWEEN 'a' AND '2024-12-31'
+		// holds, t BETWEEN 0 AND 'b' does not (as strings they compared
+		// the other way).
+		if tt, ok := ev.(TemporalTypeEvaluator); ok {
+			if typ := tt.TemporalType(e.Expr, val); typ == "DATE" || typ == "DATETIME" || typ == "TIMESTAMP" {
+				lower, upper = noDateBound(ev, lower), noDateBound(ev, upper)
+			}
+		}
 	}
 	if cast, ok := ev.(TemporalCastEvaluator); ok {
 		// '2024-3-5' BETWEEN DATE '2024-01-01' AND ...: the string is read
@@ -3057,6 +3066,22 @@ func sameComparand(a, b interface{}) bool {
 		return x == b.(float64)
 	}
 	return true
+}
+
+// noDateBound is the zero date-time for a text BETWEEN bound that names
+// no date-time, else the bound.
+func noDateBound(ev Evaluator, bound interface{}) interface{} {
+	if !isTextValue(bound) {
+		return bound
+	}
+	cast, ok := ev.(TemporalCastEvaluator)
+	if !ok {
+		return bound
+	}
+	if v, err := cast.EvalTemporalCast(bound, "DATETIME", 6); err == nil && v == nil {
+		return zeroDatetimeText
+	}
+	return bound
 }
 
 // zeroDatetimeText is the zero date-time a BETWEEN bound that names no

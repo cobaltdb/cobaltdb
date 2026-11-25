@@ -1065,7 +1065,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   COUNT; numeric strings become numbers, `betweenNumber`,
   `query.NumericOperandEvaluator`) unless one is temporal; next to a
   temporal column an integer bound that names no date is the zero date
-  (`zeroDatetimeText`).
+  (`zeroDatetimeText`), and so is a text bound next to a
+  DATE/DATETIME/TIMESTAMP column (`noDateBound`; index ranges skip such
+  bounds, `noDateBetweenBound`).
   GREATEST/LEAST with a DATE/DATETIME/TIMESTAMP argument
   (`query.TemporalTypeEvaluator`, `EvalContext.TemporalType`) compare
   every argument converted to that type and return one

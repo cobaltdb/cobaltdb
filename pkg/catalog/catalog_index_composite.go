@@ -113,7 +113,7 @@ func (c *Catalog) compositeRangeKeys(tableName string, where query.Expression, a
 			}
 			lo, ok1 := str(e.Lower)
 			hi, ok2 := str(e.Upper)
-			if ok1 && ok2 {
+			if ok1 && ok2 && !noDateBetweenBound(table, id.Name, lo, hi) {
 				addBound(id.Name, true, lo)
 				addBound(id.Name, false, hi)
 			}

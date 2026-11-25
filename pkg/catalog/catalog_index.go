@@ -713,6 +713,9 @@ func (c *Catalog) indexCandidateKeys(tableName string, where query.Expression, a
 			if col == nil || !okLo || !okHi {
 				return nil, false, false, nil
 			}
+			if noDateBetweenBound(table, col.Name, lo, hi) {
+				return nil, false, false, nil
+			}
 			return withOwnRows(c.textRangeKeys(tableName, col.Name, &textRangeBound{col: col.Name, val: lo, inclusive: true, lower: true},
 				&textRangeBound{col: col.Name, val: hi, inclusive: true}))
 		}
@@ -1591,4 +1594,17 @@ func (c *Catalog) IndexesNarrowedByDrop(table, column string) []*query.CreateInd
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Seq < out[j].Seq })
 	return out
+}
+
+// noDateBetweenBound reports a BETWEEN bound of a DATE/DATETIME/TIMESTAMP
+// column that names no date: MySQL's BETWEEN reads it as the zero date
+// (query's noDateBound), so its text is no index range bound.
+func noDateBetweenBound(table *TableDef, column, lo, hi string) bool {
+	col := columnByName(table, column)
+	if col == nil || col.SQLType == "" || declaredLimitsFor(col.SQLType).temporal == temporalNone {
+		return false
+	}
+	_, okLo := parseFlexibleTime(lo)
+	_, okHi := parseFlexibleTime(hi)
+	return !okLo || !okHi
 }
