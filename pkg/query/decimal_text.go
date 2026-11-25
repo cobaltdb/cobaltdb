@@ -97,6 +97,19 @@ func decimalScaleOf(e Expression, ev Evaluator) (int, bool) {
 					}
 				}
 			}
+		case "GREATEST", "LEAST":
+			// The larger scale of DECIMAL and integer arguments:
+			// MD5(GREATEST(-0.75, 2.5)) hashes '2.50'.
+			best, any := 0, false
+			for _, a := range x.Args {
+				if sc, ok := decimalScaleOf(a, ev); ok {
+					any = true
+					best = max(best, sc)
+				} else if !integerOperand(a, ev) {
+					return 0, false
+				}
+			}
+			return best, any
 		case "MOD":
 			// MOD(x, y) is x % y: the larger scale (MOD(7, 1.00) is 0.00).
 			if len(x.Args) == 2 {
@@ -398,7 +411,7 @@ func BigIntegerLiteral(raw string) bool {
 // string, and a DECIMAL branch's value is its text with its scale
 // (COALESCE(price, 'n/a') of 11.8 in a DECIMAL(8,2) is '11.80').
 func stringTypedBranchValue(branches []Expression, branch Expression, v interface{}, ev Evaluator) interface{} {
-	if !isNumberValue(v) {
+	if _, isBool := v.(bool); !isNumberValue(v) && !isBool {
 		return v
 	}
 	stringTyped := false
@@ -411,13 +424,36 @@ func stringTypedBranchValue(branches []Expression, branch Expression, v interfac
 	if !stringTyped {
 		return v
 	}
-	return StringContextText(branch, v, ev)
+	return numberAsText(StringContextText(branch, v, ev))
+}
+
+// numberAsText is a number branch of a string-typed IF/CASE/COALESCE as
+// the text MySQL returns: HEX(IF(FALSE, 'x', -1)) is 2D31 and
+// '-3.5e1' < IF(FALSE, ' 5 ', -1) compares strings (as numbers both were
+// wrong).
+func numberAsText(v interface{}) interface{} {
+	switch x := v.(type) {
+	case int64:
+		return strconv.FormatInt(x, 10)
+	case int:
+		return strconv.Itoa(x)
+	case float64:
+		return MySQLDoubleText(x)
+	case Decimal:
+		return string(x)
+	case bool:
+		if x {
+			return "1" // CASE WHEN 1 THEN TRUE ELSE 'x' END is '1'
+		}
+		return "0"
+	}
+	return v
 }
 
 // branchValue evaluates the CASE result branch (see stringTypedBranchValue).
 func (e *CaseExpr) branchValue(branch Expression, ev Evaluator) (interface{}, error) {
 	v, err := branch.Evaluate(ev)
-	if err != nil || !isNumberValue(v) {
+	if _, isBool := v.(bool); err != nil || (!isNumberValue(v) && !isBool) {
 		return v, err
 	}
 	stringTyped := isTextLiteral(e.Else)
@@ -434,7 +470,7 @@ func (e *CaseExpr) branchValue(branch Expression, ev Evaluator) (interface{}, er
 		}
 		return v, nil
 	}
-	return StringContextText(branch, v, ev), nil
+	return numberAsText(StringContextText(branch, v, ev)), nil
 }
 
 // MySQL prints an IF or CASE select item's value with the scale of the

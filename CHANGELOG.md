@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A number or TRUE/FALSE branch of an IF/CASE/COALESCE/IFNULL that also
+  has a string literal branch is returned as text, MySQL 8.4's string
+  result type (`HEX(IF(FALSE, 'x', -1))` is `2D31`; TRUE is `'1'`), and
+  GREATEST/LEAST of DECIMALs show the larger scale
+  (`CONCAT(GREATEST(1, 2.50))` is `2.50`).
 - Date functions read a TIME value as the date-time it is on the
   statement's day, as MySQL 8.4 does: `DATE_FORMAT(time_col, '%H:%i')`
   is `10:30` and `DATE(time_col)`, `YEAR`, `DAYNAME`, `DATEDIFF`,

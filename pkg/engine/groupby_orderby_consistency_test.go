@@ -63,11 +63,13 @@ func TestGroupByOrderByDirectionCorrectness(t *testing.T) {
 	}
 
 	// true and 1 are one key (MySQL's TRUE is 1): 0 < 1 < "false" < "n".
-	seq := func(keys []interface{}) string { return fmt.Sprint(keys...) }
-	if got := seq(keySeq(false)); got != fmt.Sprint(int64(0), int64(1), "false", "n") && got != fmt.Sprint(int64(0), true, "false", "n") {
+	// The CASE has string branches, so MySQL returns its numbers as text
+	// ('0', '1'), which sort the same way.
+	seq := func(keys []interface{}) string { return fmt.Sprintf("%v", keys) }
+	if got := seq(keySeq(false)); got != "[0 1 false n]" {
 		t.Fatalf("ASC: %s", got)
 	}
-	if got := seq(keySeq(true)); got != fmt.Sprint("n", "false", int64(1), int64(0)) && got != fmt.Sprint("n", "false", true, int64(0)) {
+	if got := seq(keySeq(true)); got != "[n false 1 0]" {
 		t.Fatalf("DESC: %s", got)
 	}
 }
