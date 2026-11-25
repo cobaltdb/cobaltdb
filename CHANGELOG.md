@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **SIN/COS/TAN/COT of huge arguments are correctly rounded.** Arguments
+  past 2^20 went through Go's math package, a few units in the last place
+  off glibc (MySQL's libm): COS(-9223372036854775808) was 0.0118000765128003,
+  it is 0.011800076512800236.
+
 - **BIGINT UNSIGNED % DECIMAL is exact; TIMEDIFF reads a time before junk;
   SEC_TO_TIME of a DOUBLE has six fractional digits.** As in MySQL:
   `18446744073709551615 % -0.75` is 0.00 (it was 0.25 through float64),

@@ -3,6 +3,7 @@ package catalog
 import (
 	"math"
 	"math/big"
+	"sync"
 )
 
 // Correctly rounded SIN, COS, TAN and COT, as glibc (MySQL's libm) gives
@@ -106,16 +107,28 @@ func init() {
 // preciseSinCos returns sin and cos of a in double-double, and ok false
 // for arguments it does not reduce (NaN, Inf, huge).
 func preciseSinCos(a float64) (dd, dd, bool) {
-	if math.IsNaN(a) || math.Abs(a) > maxPreciseTrigArg {
+	if math.IsNaN(a) || math.IsInf(a, 0) {
 		return dd{}, dd{}, false
 	}
-	k := math.Round(a / pio2Parts[0])
-	// r = a - k*pi/2, each product exact through FMA.
-	r := dd{a, 0}
-	for _, p := range pio2Parts {
-		prod := k * p
-		r = ddAdd(r, dd{-prod, -math.FMA(k, p, -prod)})
+	var r dd
+	var quadrant int64
+	if math.Abs(a) > maxPreciseTrigArg {
+		// A huge argument is reduced exactly with pi to enough bits
+		// (Go's math.Cos was off by a few units in the last place:
+		// COS(-9223372036854775808) was 0.0118000765128003, glibc's
+		// 0.011800076512800236).
+		r, quadrant = reduceHugeTrigArg(a)
+	} else {
+		k := math.Round(a / pio2Parts[0])
+		// r = a - k*pi/2, each product exact through FMA.
+		r = dd{a, 0}
+		for _, p := range pio2Parts {
+			prod := k * p
+			r = ddAdd(r, dd{-prod, -math.FMA(k, p, -prod)})
+		}
+		quadrant = int64(k)
 	}
+	k := float64(quadrant % 4)
 	r2 := ddMul(r, r)
 	s, c := sinCoef[len(sinCoef)-1], cosCoef[len(cosCoef)-1]
 	for i := len(sinCoef) - 2; i >= 0; i-- {
@@ -421,4 +434,67 @@ func preciseAcos(x float64) float64 {
 		return ddSub(pio2DD, y).float()
 	}
 	return math.Acos(x)
+}
+
+// hugeTrigPrec is the precision huge arguments are reduced at: a float64
+// is below 2^1024, so pi/2 to about 1024 + 2*53 bits leaves the remainder
+// exact to double-double precision.
+const hugeTrigPrec = 1300
+
+var (
+	halfPiBig     *big.Float
+	halfPiBigOnce sync.Once
+)
+
+// bigHalfPi is pi/2 to hugeTrigPrec bits (Machin's formula).
+func bigHalfPi() *big.Float {
+	halfPiBigOnce.Do(func() {
+		atanInv := func(n int64) *big.Float {
+			// atan(1/n) = sum (-1)^k / ((2k+1) n^(2k+1))
+			x := new(big.Float).SetPrec(hugeTrigPrec+64).Quo(big.NewFloat(1), new(big.Float).SetInt64(n))
+			x2 := new(big.Float).SetPrec(hugeTrigPrec+64).Mul(x, x)
+			sum := new(big.Float).SetPrec(hugeTrigPrec + 64).Set(x)
+			term := new(big.Float).SetPrec(hugeTrigPrec + 64).Set(x)
+			eps := new(big.Float).SetMantExp(big.NewFloat(1), -(hugeTrigPrec + 60))
+			for k := int64(1); ; k++ {
+				term.Mul(term, x2)
+				t := new(big.Float).SetPrec(hugeTrigPrec+64).Quo(term, new(big.Float).SetInt64(2*k+1))
+				if k%2 == 1 {
+					sum.Sub(sum, t)
+				} else {
+					sum.Add(sum, t)
+				}
+				if t.Cmp(eps) < 0 {
+					break
+				}
+			}
+			return sum
+		}
+		pi := new(big.Float).SetPrec(hugeTrigPrec+64).Mul(big.NewFloat(16), atanInv(5))
+		pi.Sub(pi, new(big.Float).SetPrec(hugeTrigPrec+64).Mul(big.NewFloat(4), atanInv(239)))
+		halfPiBig = pi.Quo(pi, big.NewFloat(2))
+	})
+	return halfPiBig
+}
+
+// reduceHugeTrigArg returns a - k*pi/2 in double-double and k mod 4
+// (as a non-negative quadrant), reducing with big floats.
+func reduceHugeTrigArg(a float64) (dd, int64) {
+	hp := bigHalfPi()
+	x := new(big.Float).SetPrec(hugeTrigPrec + 64).SetFloat64(a)
+	q := new(big.Float).SetPrec(hugeTrigPrec+64).Quo(x, hp)
+	// k = round(q)
+	half := big.NewFloat(0.5)
+	if q.Sign() < 0 {
+		q.Sub(q, half)
+	} else {
+		q.Add(q, half)
+	}
+	kInt, _ := q.Int(nil)
+	k := new(big.Float).SetPrec(hugeTrigPrec + 64).SetInt(kInt)
+	r := new(big.Float).SetPrec(hugeTrigPrec+64).Sub(x, k.Mul(k, hp))
+	hi, _ := r.Float64()
+	lo, _ := new(big.Float).SetPrec(hugeTrigPrec+64).Sub(r, new(big.Float).SetFloat64(hi)).Float64()
+	quadrant := new(big.Int).Mod(kInt, big.NewInt(4)).Int64()
+	return dd{hi, lo}, quadrant
 }

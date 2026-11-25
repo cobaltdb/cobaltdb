@@ -1610,7 +1610,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `query.ApproximateExpr` by every SUM/AVG path: `withMinMaxFold`,
   `approxAggregateArg`, `windowArgApprox`, the fast path).
   Transcendental functions (SIN ... POW, `catalog_trig_precise.go`) are
-  computed in double-double arithmetic and rounded once (Go's math
+  computed in double-double arithmetic (huge trig arguments reduced by pi/2
+  with big floats, `reduceHugeTrigArg`) and rounded once (Go's math
   package is off by an ulp where glibc is not; LOG10 is glibc's fdlibm
   formula, `preciseLog10`); a NaN POW result is 1690.
   ROUND of an approximate expression (exponent literal, FLOAT/DOUBLE/REAL
