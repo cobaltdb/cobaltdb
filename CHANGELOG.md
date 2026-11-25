@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A number as an ENUM or SET column's DEFAULT follows MySQL 8.4: its text
+  must name a member (`ENUM('a','b') DEFAULT 2` is 1067), and the default
+  is the member at that position or the SET members of that bit mask
+  (`ENUM('2','1') DEFAULT 1` is '2'). Such defaults were stored as the
+  number's text.
+
 - Duplicate-key errors write a DECIMAL value at its column's scale, as
   MySQL 8.4 does (`Duplicate entry '0.0' for key 't.u'` for DECIMAL(4,1),
   `'1.500-0.0'` for a composite key); they wrote the index key's number

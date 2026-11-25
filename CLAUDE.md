@@ -617,7 +617,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   per item, `enumMixedIn`), BETWEEN numbers, INTERVAL amounts and numeric
   function arguments, `enumArgsAsNumbers`/`enumNumberArgs`; SUM/AVG/STD/VARIANCE arguments are rewritten to
   `col + 0` by `enumAggregatesAsNumbers`, `catalog_enum_aggregate.go`), and a number written to it
-  stores the value at that position (`enumValueForNumber`; a whole-number
+  stores the value at that position (`enumValueForNumber`; a numeric
+  DEFAULT must name a member and stores the member at its position,
+  `numericListDefault`; a whole-number
   string that is no member too, as MySQL reads it); A SET
   value in the same contexts is its bit mask (`setBitmask`), and a number
   written to a SET names members by bits (`setValueForNumber`;

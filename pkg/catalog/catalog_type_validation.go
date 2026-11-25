@@ -199,6 +199,16 @@ func validateColumnDefault(col *ColumnDef) error {
 		}
 	}
 	invalid := fmt.Errorf("Invalid default value for '%s'", col.Name) //nolint:staticcheck // MySQL's message (1067)
+	if lit, isNumber := col.defaultExpr.(*query.NumberLiteral); isNumber {
+		if member, ok, listType := numericListDefault(col, lit, v); listType {
+			if !ok {
+				return invalid
+			}
+			col.Default = "'" + strings.ReplaceAll(member, "'", "''") + "'"
+			col.defaultExpr = &query.StringLiteral{Value: member}
+			return nil
+		}
+	}
 	if values := enumValues(col.SQLType); values != nil {
 		if s, ok := v.(string); ok {
 			found := false
@@ -228,3 +238,40 @@ func validateColumnDefault(col *ColumnDef) error {
 // errGeneratedColumnDefault is MySQL's 1221 for a DEFAULT of a generated
 // column (CREATE, ADD, MODIFY or ALTER COLUMN SET DEFAULT).
 var errGeneratedColumnDefault = errors.New("Incorrect usage of DEFAULT and generated column") //nolint:staticcheck // MySQL's message (1221)
+
+// numericListDefault is MySQL's reading of a number as an ENUM or SET
+// column's DEFAULT: the number's text must name a member (ENUM('a','b')
+// DEFAULT 2 is 1067), and the default is then the member at that position
+// or the members of that bit mask (ENUM('2','1') DEFAULT 1 is '2', SET('x',
+// '3') DEFAULT 3 is 'x,3'). listType is false for other columns.
+func numericListDefault(col *ColumnDef, lit *query.NumberLiteral, v interface{}) (member string, ok, listType bool) {
+	enum, set := enumValues(col.SQLType), setValues(col.SQLType)
+	if enum == nil && set == nil {
+		return "", false, false
+	}
+	members := enum
+	if members == nil {
+		members = set
+	}
+	named := false
+	for _, m := range members {
+		if strings.EqualFold(m, lit.Raw) {
+			named = true
+			break
+		}
+	}
+	if !named {
+		return "", false, true
+	}
+	var stored interface{}
+	if enum != nil {
+		stored, ok = enumValueForNumber(enum, v)
+	} else {
+		stored, ok = setValueForNumber(set, v)
+	}
+	s, isString := stored.(string)
+	if !ok || !isString {
+		return "", false, true
+	}
+	return s, true, true
+}
