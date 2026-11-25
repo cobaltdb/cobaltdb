@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- String functions of literals (`TRIM('ABC')`, `CONCAT('AB', 'C')`,
+  `LEFT('ABC', 2)`) compare and match regular expressions under the
+  connection collation, as the literals do and as in MySQL 8.4:
+  `TRIM('ABC') = 'abc'` holds under a case-insensitive default.
+
 - `JSON_EXTRACT('null', '$[0]')` is a JSON null rather than SQL NULL, as in
   MySQL 8.4 (`$[0]` of a scalar is the scalar).
 

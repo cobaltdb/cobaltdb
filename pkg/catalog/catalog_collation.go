@@ -178,13 +178,32 @@ func BindConnectionCollation(name string) func() {
 }
 
 // isLiteralOperand reports whether e is a string literal (not a hex or
-// bit literal) or a placeholder.
+// bit literal), a placeholder, or a collation-keeping string function of
+// them (TRIM('ABC'), CONCAT('a', ?)): MySQL gives those the connection
+// collation too, so TRIM('ABC') = 'abc' holds under a _ci one.
 func isLiteralOperand(e query.Expression) bool {
 	switch x := e.(type) {
 	case *query.StringLiteral:
 		return !x.Hex
 	case *query.PlaceholderExpr:
 		return true
+	case *query.FunctionCall:
+		switch name := strings.ToUpper(x.Name); {
+		case !collationKeepingFunctions[name], name == "MIN", name == "MAX", name == "ANY_VALUE":
+			return false
+		}
+		text := false
+		for _, a := range collationArgs(x) {
+			switch a.(type) {
+			case *query.NumberLiteral, *query.NullLiteral:
+				continue
+			}
+			if !isLiteralOperand(a) {
+				return false
+			}
+			text = true
+		}
+		return text
 	}
 	return false
 }
