@@ -714,11 +714,19 @@ var mysqlMoreHandlers = map[string]functionHandler{
 		if len(args) < 1 || args[0] == nil {
 			return nil, nil
 		}
-		s, ok := toFloat64(args[0])
+		// Text is read by its leading number and typed with six
+		// fractional digits, as MySQL does: SEC_TO_TIME('12x') is
+		// 00:00:12.000000 (it was NULL).
+		text := arithmeticText(args[0])
+		s, ok := toFloat64(arithmeticOperand(args[0]))
 		if !ok {
 			return nil, nil
 		}
-		return formatTimeValue(time.Duration(s * float64(time.Second))), nil
+		out := formatTimeValue(time.Duration(math.Round(s*1e6)) * time.Microsecond)
+		if text {
+			out = padTimeFraction(out, 6)
+		}
+		return out, nil
 	},
 	"TIME_TO_SEC": func(args []interface{}) (interface{}, error) {
 		if len(args) < 1 {
@@ -891,6 +899,9 @@ var mysqlMoreHandlers = map[string]functionHandler{
 		d, ok2 := argInt(args, 1)
 		if !ok || !ok2 {
 			return nil, nil
+		}
+		if d < 0 {
+			d = 0 // FORMAT('2024', -1) is 2,024 (it rounded to 2,020)
 		}
 		out := mysqlFormatNumber(x, d)
 		if exact, isExact := mysqlFormatExact(args[0], d); isExact {

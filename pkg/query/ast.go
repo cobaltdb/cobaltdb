@@ -2094,7 +2094,18 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 		// FORMAT of a DOUBLE rounds it as ROUND does (half to even):
 		// FORMAT(2.5e0, 0) is 2.
 		// A DOUBLE rounding to zero from below keeps its sign
-		// (FORMAT(-0.4e0, 0) is -0); an exact zero has none.
+		// (FORMAT(-0.4e0, 0) is -0); an exact zero has none. Negative
+		// decimals are 0: FORMAT('2024', -1) is 2,024, not 2,020.
+		switch d := args[1].(type) {
+		case int64:
+			if d < 0 {
+				args[1] = int64(0)
+			}
+		case float64:
+			if d < 0 {
+				args[1] = float64(0)
+			}
+		}
 		if v, ok := roundApproximate("ROUND", e.Args[:2], args[:2], ev); ok && v != nil {
 			args[0] = v
 		} else if f, isFloat := args[0].(float64); isFloat && f == 0 {

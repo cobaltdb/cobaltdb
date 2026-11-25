@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **SEC_TO_TIME reads text; FORMAT's negative decimals are 0 for text.**
+  `SEC_TO_TIME('12x')` was NULL; as in MySQL it is 00:00:12.000000 (text
+  by its leading number, six fractional digits). `FORMAT('2024', -1)` was
+  2,020; negative decimals mean 0, so it is 2,024.
+
 - **BIGINT UNSIGNED values are true in logical operators, and a time alone
   is no date.** `18446744073709551615 AND 1` was 0 and `NOT
   18446744073709551615` 1. `DATE('10:30:00')`, `DAY('10:30:00')`, `CAST('10:30:00'
