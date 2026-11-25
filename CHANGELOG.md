@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Text columns refuse bytes that are not UTF-8.** As in MySQL, writing
+  0xFF (a hex literal, a binary parameter, CONCAT of one) to a CHAR, VARCHAR
+  or TEXT column fails with 1366 "Incorrect string value: '\xFF\xFEdefg...'
+  for column 'c' at row 1" (it was stored as given); a non-strict session
+  keeps the text before the bad bytes with a warning. Binary columns are
+  unchanged. A DOUBLE parameter written to a BOOLEAN column rounds half to
+  even (2.5 is 2), as for other integer columns.
+
 - **TIME columns store '' as 00:00:00 and refuse a date alone.** As in MySQL
   8.4 strict mode, an empty text (what PHP forms send for an empty time) and
   a number with an exponent are stored as 00:00:00 in a TIME column (they

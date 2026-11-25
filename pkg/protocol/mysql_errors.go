@@ -545,6 +545,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1292 // ER_TRUNCATED_WRONG_VALUE: a string read as a number
 	case has("invalid integer value", "invalid real value", "invalid decimal value", "incorrect integer value"):
 		return 1366
+	case has("incorrect string value: '") && has("' for column '"):
+		return 1366 // ER_TRUNCATED_WRONG_VALUE_FOR_FIELD: bytes that are no UTF-8
 	case strings.HasPrefix(msg, "invalid default value for '"):
 		return 1067
 	case strings.HasPrefix(msg, "column length too big for column '"):
@@ -903,6 +905,13 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 				kind = "decimal"
 			}
 			return "Incorrect " + kind + " value: '" + strings.ReplaceAll(m[3], `\"`, `"`) + "' for column '" + m[1] + "' at row " + errorRow(msg)
+		}
+		if i := strings.Index(msg, "Incorrect string value: '"); i >= 0 {
+			text := msg[i:] // "column 'c': Incorrect string value: ..." from the column's check
+			if j := strings.LastIndex(text, " at row "); j >= 0 {
+				text = text[:j]
+			}
+			return text + " at row " + errorRow(msg)
 		}
 	case 1406:
 		if m := columnNamed.FindStringSubmatch(msg); m != nil {

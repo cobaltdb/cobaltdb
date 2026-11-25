@@ -1568,7 +1568,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   it DOUBLE, `bigIntegerOperand`; ABS/FLOOR/CEIL/ROUND/TRUNCATE of such a
   value are exact, `unsignedMath`); BIGINT UNSIGNED columns
   hold such uint64 values (`unsignedBigintValue`), other integer columns
-  int64. Numbers written to BINARY/VARBINARY/BLOB columns are stored
+  int64. Text columns refuse bytes that are no UTF-8 (1366, `invalidUTF8`;
+  non-strict writes keep the text before them). Numbers written to BINARY/VARBINARY/BLOB columns are stored
   as their text (`binaryStringColumn` in `enforceColumnTypes`'s default
   branch), uint64/bool/Decimal values into temporal columns are date
   numbers (`normalizeTemporalValue`), ENUM values are stored as their

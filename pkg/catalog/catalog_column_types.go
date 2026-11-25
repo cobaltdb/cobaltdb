@@ -101,6 +101,19 @@ func enforceColumnTypes(table *TableDef, row []interface{}) error {
 			}
 			if columnStoresText(&table.Columns[i]) {
 				v = numberAsColumnText(v)
+				// Text columns hold UTF-8: other bytes are MySQL's 1366
+				// (a binary parameter of 0xFF was stored as given); a
+				// non-strict write keeps the text before them.
+				if s, ok := toString(v); ok {
+					if at, shown, bad := invalidUTF8(s); bad {
+						if lenient, _ := lenientWrite(); lenient {
+							v = s[:at]
+							noteWarning(fmt.Errorf("Incorrect string value: '%s' for column '%s'", shown, col.Name)) //nolint:staticcheck // MySQL's message (1366)
+						} else {
+							err = fmt.Errorf("Incorrect string value: '%s' for column '%s'", shown, col.Name) //nolint:staticcheck // MySQL's message (1366)
+						}
+					}
+				}
 			}
 			if values := enumValues(col.SQLType); values != nil {
 				// A number written to an ENUM column is a position; one
@@ -267,6 +280,40 @@ func numberAsColumnText(v interface{}) interface{} {
 		return string(x)
 	}
 	return v
+}
+
+// invalidUTF8 reports text that is not UTF-8: the offset of its first bad
+// byte and the part from there as MySQL's 1366 shows it (up to six
+// characters, bad bytes as \xHH, then "...").
+func invalidUTF8(s string) (int, string, bool) {
+	if utf8.ValidString(s) {
+		return 0, "", false
+	}
+	at := 0
+	for at < len(s) {
+		r, size := utf8.DecodeRuneInString(s[at:])
+		if r == utf8.RuneError && size <= 1 {
+			break
+		}
+		at += size
+	}
+	var b strings.Builder
+	shown, i := 0, at
+	for i < len(s) && shown < 6 {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size <= 1 {
+			fmt.Fprintf(&b, "\\x%02X", s[i])
+			size = 1
+		} else {
+			b.WriteString(s[i : i+size])
+		}
+		i += size
+		shown++
+	}
+	if i < len(s) {
+		b.WriteString("...")
+	}
+	return at, b.String(), true
 }
 
 // binaryStringColumn reports a BINARY, VARBINARY or BLOB column.
@@ -853,7 +900,7 @@ func hexForColumn(expr query.Expression, col *ColumnDef, val interface{}) interf
 // a float64 (a DOUBLE parameter of the binary protocol).
 func (c *Catalog) doubleToIntegerColumn(expr query.Expression, col *ColumnDef, val interface{}, columns []ColumnDef, row []interface{}, args []interface{}) interface{} {
 	f, ok := val.(float64)
-	if !ok || col.Type != "INTEGER" || math.Abs(f-math.Trunc(f)) != 0.5 {
+	if !ok || (col.Type != "INTEGER" && col.Type != "BOOLEAN") || math.Abs(f-math.Trunc(f)) != 0.5 {
 		return val
 	}
 	double := false
