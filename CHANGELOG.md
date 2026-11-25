@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A join with a view over UNION or a derived set operation checks its
+  qualified names against the first branch's columns:
+  `(SELECT a FROM t UNION SELECT d FROM u) x JOIN u ON x.d = u.b` is
+  MySQL's 1054 (it read the other table's `d` and returned rows).
 - A number or TRUE/FALSE branch of an IF/CASE/COALESCE/IFNULL that also
   has a string literal branch is returned as text, MySQL 8.4's string
   result type (`HEX(IF(FALSE, 'x', -1))` is `2D31`; TRUE is `'1'`), and

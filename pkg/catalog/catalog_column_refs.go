@@ -216,13 +216,14 @@ func (c *Catalog) checkJoinColumnRefs(stmt *query.SelectStmt) error {
 // select items are all named (aliases or columns).
 func (c *Catalog) joinRefColumns(ref *query.TableRef) map[string]bool {
 	switch {
-	case ref.Subquery != nil:
-		if ref.SubqueryStmt != nil {
-			return nil
-		}
-		return namedSelectColumns(ref.Subquery)
 	case ref.SubqueryStmt != nil:
+		// (SELECT a ... UNION ...) x: the first branch names the columns.
+		if first := firstSetOpSelect(ref.SubqueryStmt); first != nil {
+			return namedSelectColumns(first)
+		}
 		return nil
+	case ref.Subquery != nil:
+		return namedSelectColumns(ref.Subquery)
 	default:
 		if _, ok := c.lookupCTEResult(ref.Name); ok {
 			return nil // a CTE or registered result set shadows a table
@@ -245,6 +246,11 @@ func (c *Catalog) joinRefColumns(ref *query.TableRef) map[string]bool {
 // namedSelectColumns is the lower-cased column set of a query whose
 // select items are all named (aliases or columns), else nil.
 func namedSelectColumns(sel *query.SelectStmt) map[string]bool {
+	if inner := starOverDerived(sel); inner != nil {
+		// SELECT * FROM (set operation): a view over UNION is stored so;
+		// its columns are the first branch's.
+		return namedSelectColumns(inner)
+	}
 	cols := map[string]bool{}
 	for _, item := range sel.Columns {
 		switch x := item.(type) {
@@ -328,6 +334,37 @@ func checkOrdinalRefsOver(stmt *query.SelectStmt, sourceWidth int) error {
 		}
 		if k, ok := ordinal(ob.Expr); ok && (k < 1 || k > n) {
 			return fmt.Errorf("Unknown column '%d' in 'order clause'", k) //nolint:staticcheck // MySQL's message (1054)
+		}
+	}
+	return nil
+}
+
+// starOverDerived is the query a `SELECT * FROM (query) alias` reads (the
+// first SELECT of a set operation), else nil.
+func starOverDerived(sel *query.SelectStmt) *query.SelectStmt {
+	if sel == nil || len(sel.Columns) != 1 || sel.From == nil || len(sel.Joins) > 0 {
+		return nil
+	}
+	if star, ok := sel.Columns[0].(*query.StarExpr); !ok || star.Table != "" {
+		return nil
+	}
+	if sel.From.Subquery != nil {
+		return sel.From.Subquery
+	}
+	return firstSetOpSelect(sel.From.SubqueryStmt)
+}
+
+// firstSetOpSelect is the first SELECT of a set operation (or the
+// statement itself when it is a SELECT), else nil.
+func firstSetOpSelect(stmt query.Statement) *query.SelectStmt {
+	for depth := 0; stmt != nil && depth < 64; depth++ {
+		switch x := stmt.(type) {
+		case *query.SelectStmt:
+			return x
+		case *query.UnionStmt:
+			stmt = x.Left
+		default:
+			return nil
 		}
 	}
 	return nil
