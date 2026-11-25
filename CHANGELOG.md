@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- `FIELD` reads hex and bit literals as numbers when a number takes part
+  (`FIELD(65, 0x41)` is 1 and `FIELD(0, 0x616263)` is 0), as MySQL 8.4
+  compares them as DOUBLE.
 - `REGEXP_REPLACE` reads its replacement in ICU's syntax, as MySQL 8.4
   does: a backslash makes the next character literal (`'a\\b'` gives
   `ab`), `$n` names the longest existing group number (`$1z` is group 1

@@ -2197,6 +2197,9 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 			args[0] = Decimal(strconv.FormatFloat(f, 'f', s, 64)) // its scale shows
 		}
 	}
+	if strings.EqualFold(e.Name, "FIELD") && len(e.Args) == len(args) {
+		fieldHexNumbers(e.Args, args)
+	}
 	if strings.EqualFold(e.Name, "MOD") && len(e.Args) == 2 && len(args) == 2 {
 		// MOD(x, y) is x % y, exact past 2^53 for DECIMAL operands.
 		mod := &BinaryExpr{Left: e.Args[0], Operator: TokenPercent, Right: e.Args[1]}
@@ -4248,4 +4251,25 @@ func unixTimestampDigits(e Expression, ev Evaluator) int {
 		n = 6
 	}
 	return n
+}
+
+// fieldHexNumbers gives FIELD's hex and bit literals their numbers when a
+// number takes part, since FIELD then compares as DOUBLE: FIELD(65, 0x41)
+// is 1 and FIELD(0, 0x616263) 0 ('abc' read as text was 0), as in MySQL.
+func fieldHexNumbers(exprs []Expression, args []interface{}) {
+	number := false
+	for _, a := range args {
+		switch a.(type) {
+		case int64, uint64, float64, Decimal, bool, int:
+			number = true
+		}
+	}
+	if !number {
+		return
+	}
+	for i, e := range exprs {
+		if h, ok := IsHexLiteral(e); ok {
+			args[i] = h.HexNumber()
+		}
+	}
 }
