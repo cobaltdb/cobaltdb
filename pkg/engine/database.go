@@ -1052,7 +1052,14 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 		return Result{}, errors.New("use Query() instead of Exec() for SELECT/SHOW statements")
 	case *query.DropIndexStmt:
 		if s.Table != "" {
-			s = &query.DropIndexStmt{IfExists: s.IfExists, Index: db.indexNameOnTable(s.Table, s.Index), Table: s.Table}
+			name := db.fullTextIndexOnTable(s.Table, s.Index)
+			if name == "" {
+				var ok bool
+				if name, ok = db.indexToDrop(s.Table, s.Index); !ok {
+					return Result{}, catalog.ErrIndexNotFound // another table's index (1091)
+				}
+			}
+			s = &query.DropIndexStmt{IfExists: s.IfExists, Index: name, Table: s.Table}
 		}
 		// Try FTS index first, then regular index
 		if _, err := db.catalog.GetFTSIndex(s.Index); err == nil {

@@ -655,16 +655,20 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 			}
 			return Result{}, nil
 		}
-		if err := db.refuseForeignKeyIndexDrop(db.indexNameOnTable(stmt.Table, stmt.ConstraintName)); err != nil {
+		name, ok := db.indexToDrop(stmt.Table, stmt.ConstraintName)
+		if !ok {
+			return Result{}, fmt.Errorf("Can't DROP '%s'; check that column/key exists", stmt.ConstraintName) //nolint:staticcheck // MySQL's message (1091)
+		}
+		if err := db.refuseForeignKeyIndexDrop(name); err != nil {
 			return Result{}, err
 		}
-		if err := db.catalog.DropIndex(db.indexNameOnTable(stmt.Table, stmt.ConstraintName)); err != nil {
+		if err := db.catalog.DropIndex(name); err != nil {
 			if errors.Is(err, catalog.ErrIndexNotFound) {
 				return Result{}, fmt.Errorf("Can't DROP '%s'; check that column/key exists", stmt.ConstraintName) //nolint:staticcheck // MySQL's message (1091)
 			}
 			return Result{}, err
 		}
-		db.dropFunctionalColumns(stmt.Table, db.indexNameOnTable(stmt.Table, stmt.ConstraintName))
+		db.dropFunctionalColumns(stmt.Table, name)
 		return Result{}, nil
 	case "ADD_PRIMARY_KEY":
 		return Result{}, db.addPrimaryKey(stmt.Table, stmt.ConstraintColumns)

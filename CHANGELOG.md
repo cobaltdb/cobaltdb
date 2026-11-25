@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- `ALTER TABLE t DROP INDEX k` and `DROP INDEX k ON t` fail with 1091 when
+  `t` has no index `k`, as in MySQL. Index names are catalog-wide, and the
+  statement used to find another table's index named `k` and drop it,
+  which removed that table's index (and its UNIQUE constraint) instead.
+
 - SHOW CREATE TABLE and `information_schema.COLUMNS.COLUMN_DEFAULT` show
   literal defaults of DATE/DATETIME/TIMESTAMP/TIME/YEAR columns as the
   column stores them, as MySQL 8.4 does: `DATE DEFAULT '2024-1-2'` is

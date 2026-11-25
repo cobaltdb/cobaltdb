@@ -863,7 +863,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `DisplayName`; `pkg/engine/index_names.go`: `newIndex` picks both names,
   unnamed keys get MySQL's first-column names in definition order,
   `createTableKeyNames` over `CreateTableStmt.KeyOrder`; display and
-  `indexNameOnTable` resolution go through the in-table name). Statement
+  `indexNameOnTable` resolution go through the in-table name; DROP INDEX
+  resolves through `indexToDrop`, which refuses another table's index of
+  that name with 1091). Statement
   index snapshots are sorted in MySQL's key order (`sortIndexSnapshots`).
 - **ALTER TABLE** — `parseAlterTable` returns the first action with the
   rest in `AlterTableStmt.More` (executed in order). MODIFY/CHANGE and

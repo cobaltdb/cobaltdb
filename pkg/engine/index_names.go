@@ -105,6 +105,23 @@ func (db *DB) indexNameOnTable(table, name string) string {
 	return name
 }
 
+// indexToDrop is indexNameOnTable for DROP INDEX: ok is false when the
+// name resolves to no index of table. Index names are catalog-wide, so
+// ALTER TABLE t2 DROP INDEX k1 found and dropped t1's k1 when t2 had none.
+func (db *DB) indexToDrop(table, name string) (string, bool) {
+	resolved := db.indexNameOnTable(table, name)
+	if idx, err := db.catalog.GetIndex(resolved); err == nil && !strings.EqualFold(idx.TableName, table) {
+		return resolved, false
+	}
+	if idx, err := db.catalog.GetVectorIndex(resolved); err == nil && !strings.EqualFold(idx.TableName, table) {
+		return resolved, false
+	}
+	if idx, err := db.catalog.GetFTSIndex(resolved); err == nil && !strings.EqualFold(idx.TableName, table) {
+		return resolved, false
+	}
+	return resolved, true
+}
+
 // fullTextIndexOnTable returns the catalog name of table's full-text index
 // whose in-table name is name, or "".
 func (db *DB) fullTextIndexOnTable(table, name string) string {
