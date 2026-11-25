@@ -143,6 +143,11 @@ func viewStep(name, verb string, view *query.SelectStmt) (*viewTarget, error) {
 		view.Distinct || view.Limit != nil || view.Offset != nil || len(view.Columns) == 0 {
 		return nil, notUpdatable
 	}
+	// Window functions, and subqueries MySQL does not merge, refuse writes
+	// (they went through to the base table).
+	if every, insertDelete := query.ViewWriteBlockers(view); every || (insertDelete && verb != "UPDATE") {
+		return nil, notUpdatable
+	}
 	t := &viewTarget{table: from.Name, alias: from.Alias, where: view.Where, columns: map[string]string{}, exprs: map[string]query.Expression{}}
 	for _, item := range view.Columns {
 		expr, alias := item, ""
@@ -658,6 +663,9 @@ func (db *DB) joinViewUpdate(s *query.UpdateStmt) (query.Statement, bool, error)
 		len(s.Returning) > 0 || view.From == nil {
 		return nil, true, notUpdatable
 	}
+	if every, _ := query.ViewWriteBlockers(view); every {
+		return nil, true, notUpdatable
+	}
 	type joined struct {
 		qualifier string
 		columns   []string
@@ -786,6 +794,19 @@ func (db *DB) joinViewUpdate(s *query.UpdateStmt) (query.Statement, bool, error)
 			return nil, true, fmt.Errorf("Can not modify more than one base table through a join view '%s'", s.Table) //nolint:staticcheck // MySQL's message (1393)
 		}
 		sets = append(sets, &query.SetClause{Table: q, Column: bases[lc], Value: substituteColumns(set.Value, exprs, s.Alias, s.Table)})
+	}
+	if reads := query.SubqueryTablesIn(view.Where); len(reads) > 0 {
+		// A WHERE subquery reading the changed table refuses the UPDATE
+		// (MySQL's 1288; the view stays IS_UPDATABLE).
+		for _, ref := range refs {
+			q := ref.Alias
+			if q == "" {
+				q = ref.Name
+			}
+			if strings.EqualFold(q, target) && reads[strings.ToLower(ref.Name)] {
+				return nil, true, notUpdatable
+			}
+		}
 	}
 	joins := make([]*query.JoinClause, len(view.Joins))
 	for i, j := range view.Joins {

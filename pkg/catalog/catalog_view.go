@@ -207,6 +207,9 @@ func (c *Catalog) viewUpdatableLocked(name string, depth int) bool {
 		v.Limit != nil || v.Offset != nil {
 		return false
 	}
+	if every, insertDelete := query.ViewWriteBlockers(v); every || insertDelete {
+		return false
+	}
 	if len(v.Joins) > 0 {
 		// An inner join of base tables is updatable (UPDATE through it
 		// changes one of them, the engine's joinViewUpdate), as in MySQL.

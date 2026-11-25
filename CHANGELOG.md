@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Writes through a view are refused as MySQL refuses them when the view
+  has a window function in its select list (UPDATE/DELETE 1288, INSERT
+  1471), a subquery in its select list (INSERT and DELETE) or, for a view
+  of one table, a WHERE subquery reading that table; an UPDATE through a
+  join view whose WHERE subquery reads the table it changes is 1288. Such
+  writes used to reach the base table. `information_schema.VIEWS`
+  reports these views with `IS_UPDATABLE` `NO` as MySQL does.
 - A date number with a fraction is read as MySQL reads it: the integer
   part is the date number and the fraction the microseconds of a
   YYYYMMDDhhmmss one (`YEAR(20240101.5)` is 2024 and

@@ -1451,6 +1451,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   outer joins/grouping/aggregates/DISTINCT/LIMIT are 1288; an UPDATE of a
   view over inner joins of base tables becomes the multi-table UPDATE of
   its joins (`joinViewUpdate`; one base table per statement, 1393);
+  window functions, select-list subqueries and WHERE subqueries reading
+  the written table refuse writes as in MySQL (`query.ViewWriteBlockers`,
+  `query.SubqueryTablesIn`);
   `information_schema.VIEWS.IS_UPDATABLE` uses `viewUpdatableLocked`. WITH
   CHECK OPTION (`Catalog.ViewHasCheckOption`, from the stored text) is
   checked before the write: INSERT rows by substituting their values and
