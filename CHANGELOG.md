@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- `DIV` of a BIGINT UNSIGNED value by a DECIMAL is exact
+  (`18446744073709551615 DIV 1.0000` failed with 1690), and `SEC_TO_TIME`
+  reads a hex literal as its number (`SEC_TO_TIME(0x41)` is `00:01:05`),
+  as in MySQL 8.4.
+
 - `LOG(b, NULL)` is NULL (it computed `LOG(b)`), `SEC_TO_TIME` of a
   DECIMAL keeps its scale (`SEC_TO_TIME(1.0000)` is `00:00:01.0000`) and
   `FROM_DAYS` reads text by its leading integer, as in MySQL 8.4.

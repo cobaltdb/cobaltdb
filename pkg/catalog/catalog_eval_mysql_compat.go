@@ -1046,12 +1046,12 @@ func exactIntegerDiv(a, b interface{}) (interface{}, bool, error) {
 		return nil, false, nil
 	}
 	if !aExact {
-		if ra, aExact = integerRat(a); !aExact {
+		if ra, aExact = divOperandRat(a); !aExact {
 			return nil, false, nil
 		}
 	}
 	if !bExact {
-		if rb, bExact = integerRat(b); !bExact {
+		if rb, bExact = divOperandRat(b); !bExact {
 			return nil, false, nil
 		}
 	}
@@ -1070,4 +1070,17 @@ func exactIntegerDiv(a, b interface{}) (interface{}, bool, error) {
 		return q.Uint64(), true, nil
 	}
 	return nil, true, fmt.Errorf("BIGINT value is out of range in DIV")
+}
+
+// divOperandRat is an integer, or a float64 DECIMAL value read through its
+// shortest text, as an exact rational: 18446744073709551615 DIV 1.0000 is
+// 18446744073709551615 in MySQL (it overflowed through a float64).
+func divOperandRat(v interface{}) (*big.Rat, bool) {
+	if r, ok := integerRat(v); ok {
+		return r, true
+	}
+	if f, ok := v.(float64); ok && !math.IsNaN(f) && !math.IsInf(f, 0) {
+		return new(big.Rat).SetString(strconv.FormatFloat(f, 'f', -1, 64))
+	}
+	return nil, false
 }
