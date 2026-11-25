@@ -691,6 +691,11 @@ var mysqlMoreHandlers = map[string]functionHandler{
 	},
 	"FROM_DAYS": func(args []interface{}) (interface{}, error) {
 		n, ok := argInt(args, 0)
+		if !ok && len(args) > 0 && arithmeticText(args[0]) {
+			// Text is read by its leading integer, as MySQL's val_int
+			// does: FROM_DAYS('739000x') is 2023-04-25.
+			n, ok = query.LeadingInteger(ValueToStringKey(args[0])), true
+		}
 		if !ok {
 			return nil, nil
 		}
@@ -750,6 +755,12 @@ var mysqlMoreHandlers = map[string]functionHandler{
 		out := formatTimeValue(time.Duration(math.Round(s*1e6)) * time.Microsecond)
 		if text {
 			out = padTimeFraction(out, 6)
+		} else if d, isDec := args[0].(query.Decimal); isDec {
+			// A DECIMAL keeps its scale: SEC_TO_TIME(1.0000) is
+			// 00:00:01.0000 (FunctionCall.Evaluate passes the scale).
+			if _, frac, found := strings.Cut(string(d), "."); found {
+				out = padTimeFraction(out, min(len(frac), 6))
+			}
 		}
 		return out, nil
 	},

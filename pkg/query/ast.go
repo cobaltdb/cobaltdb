@@ -2190,6 +2190,8 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 		// (SEC_TO_TIME(1e3) is 00:16:40.000000): passed on as its text.
 		if f, isFloat := args[0].(float64); isFloat && ApproximateExpr(e.Args[0], ev) {
 			args[0] = strconv.FormatFloat(f, 'f', -1, 64)
+		} else if s, ok := decimalScaleOf(e.Args[0], ev); ok && s > 0 && isFloat {
+			args[0] = Decimal(strconv.FormatFloat(f, 'f', s, 64)) // its scale shows
 		}
 	}
 	if strings.EqualFold(e.Name, "BIT_COUNT") && len(e.Args) == 1 && len(args) == 1 {

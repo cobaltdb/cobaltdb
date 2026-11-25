@@ -2838,7 +2838,10 @@ func evaluateMathFunctionRaw(funcName string, evalArgs []interface{}) (interface
 		if !ok {
 			return nil, true, nil
 		}
-		if len(evalArgs) >= 2 && evalArgs[1] != nil {
+		if len(evalArgs) >= 2 {
+			if evalArgs[1] == nil {
+				return nil, true, nil // LOG(b, NULL) is NULL, not LOG(b)
+			}
 			x, ok2 := toFloat64(evalArgs[1])
 			if !ok2 {
 				return nil, true, nil

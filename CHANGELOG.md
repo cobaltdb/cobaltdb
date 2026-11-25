@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- `LOG(b, NULL)` is NULL (it computed `LOG(b)`), `SEC_TO_TIME` of a
+  DECIMAL keeps its scale (`SEC_TO_TIME(1.0000)` is `00:00:01.0000`) and
+  `FROM_DAYS` reads text by its leading integer, as in MySQL 8.4.
+
 - String functions of literals (`TRIM('ABC')`, `CONCAT('AB', 'C')`,
   `LEFT('ABC', 2)`) compare and match regular expressions under the
   connection collation, as the literals do and as in MySQL 8.4:
