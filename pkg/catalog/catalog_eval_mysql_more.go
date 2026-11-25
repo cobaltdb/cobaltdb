@@ -980,6 +980,9 @@ var mysqlMoreHandlers = map[string]functionHandler{
 		s := strings.TrimSpace(raw)
 		neg := strings.HasPrefix(s, "-")
 		s = strings.TrimPrefix(s, "-")
+		if !neg {
+			s = strings.TrimPrefix(s, "+") // CONV('+7', 10, 2) is 111
+		}
 		// MySQL reads the longest valid prefix.
 		end := 0
 		for end < len(s) {
@@ -992,13 +995,7 @@ var mysqlMoreHandlers = map[string]functionHandler{
 		if end > 0 {
 			n.SetString(strings.ToLower(s[:end]), int(abs64(from)))
 		}
-		if neg {
-			n.Neg(n)
-			if to > 0 { // unsigned result: two's complement in 64 bits
-				n.Add(n, new(big.Int).Lsh(big.NewInt(1), 64))
-			}
-		}
-		return strings.ToUpper(n.Text(int(abs64(to)))), nil
+		return strings.ToUpper(convRange(n, neg, from > 0, to > 0).Text(int(abs64(to)))), nil
 	},
 	"INET_ATON": func(args []interface{}) (interface{}, error) {
 		if len(args) < 1 || args[0] == nil {
@@ -1512,4 +1509,41 @@ func parseTimeArgText(v interface{}) (time.Duration, string, bool) {
 	}
 	d, ok := parseTimeValue(prefix)
 	return d, prefix, ok
+}
+
+// convRange is CONV's 64-bit value of the digits n (negated when neg), as
+// MySQL's my_strntoull/my_strntoll read it: a positive from_base is
+// unsigned (past 2^64-1 it is 2^64-1, a negative value wraps), a negative
+// one signed (clamped to BIGINT); a positive to_base prints the value
+// unsigned (two's complement), a negative one signed.
+// CONV('99999999999999999999', 10, 2) was the number's 67 bits.
+func convRange(n *big.Int, neg, unsignedIn, unsignedOut bool) *big.Int {
+	two64 := new(big.Int).Lsh(big.NewInt(1), 64)
+	maxU := new(big.Int).Sub(two64, big.NewInt(1))
+	minS := new(big.Int).Neg(new(big.Int).Lsh(big.NewInt(1), 63))
+	maxS := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 63), big.NewInt(1))
+	if unsignedIn {
+		switch {
+		case n.Cmp(maxU) > 0:
+			n = maxU
+		case neg && n.Sign() != 0:
+			n = new(big.Int).Sub(two64, n)
+		}
+		if !unsignedOut && n.Cmp(maxS) > 0 {
+			n = new(big.Int).Sub(n, two64)
+		}
+		return n
+	}
+	if neg {
+		n = new(big.Int).Neg(n)
+	}
+	if n.Cmp(maxS) > 0 {
+		n = maxS
+	} else if n.Cmp(minS) < 0 {
+		n = minS
+	}
+	if unsignedOut && n.Sign() < 0 {
+		n = new(big.Int).Add(n, two64)
+	}
+	return n
 }

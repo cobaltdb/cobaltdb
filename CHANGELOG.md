@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- `CONV`, `BIN` and `OCT` read text as MySQL 8.4 does: the leading
+  integer without an exponent (`BIN('1e2')` is 1), a leading `+`, and
+  64-bit limits (`CONV('99999999999999999999', 10, 2)` is 64 ones; a
+  negative from_base clamps to BIGINT).
 - `%` and `MOD` with a DOUBLE operand are fmod, as in MySQL 8.4:
   `3.14159 % 1e0` is `0.14158999999999988` (the DECIMAL remainder was
   taken).

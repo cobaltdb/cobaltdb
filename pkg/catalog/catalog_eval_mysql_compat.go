@@ -593,7 +593,9 @@ func formatRadix(args []interface{}, base int) (interface{}, error) {
 		if s == "" {
 			return nil, nil
 		}
-		v = arithmeticOperand(s)
+		// BIN(s) is CONV(s, 10, 2): the leading integer, no exponent
+		// (BIN('1e2') is 1, BIN('-3.5e1') -3's bits).
+		return mysqlMoreHandlers["CONV"]([]interface{}{s, int64(10), int64(base)})
 	}
 	if u, isUnsigned := v.(uint64); isUnsigned {
 		return strconv.FormatUint(u, base), nil
