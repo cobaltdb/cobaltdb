@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Inside a transaction, an UPDATE may give a row a UNIQUE value that an
+  earlier statement freed by updating or deleting its holder, as in
+  MySQL (`UPDATE t SET a = 7 WHERE id = 5; UPDATE t SET a = 4 WHERE id =
+  10` where row 5 held 4). It failed with 1062 because the check found the
+  committed holder in the index. UPDATE IGNORE, which runs row by row,
+  skipped such rows.
+
 - A primary key over a VIRTUAL generated column is refused with 3106, as
   in MySQL 8.4 (CREATE TABLE and ADD PRIMARY KEY); STORED ones stay
   allowed. Through the embedded API, an INTEGER primary key that is a

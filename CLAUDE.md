@@ -1713,7 +1713,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`checkUniqueConstraintsSnapshot`, `snapshotUniqueChecksForCommit`);
   `Catalog.UniqueColumnsWithoutIndex` lists them. A transaction's unique
   index checks read the net pending effect per key from the pending
-  index overlay (`pendingIndexKeyState`), not a scan of its writes.
+  index overlay (`pendingIndexKeyState`), not a scan of its writes; an
+  UPDATE may take a value whose committed holder the transaction already
+  changed or deleted (`checkConstraintsForUpdate`).
 - **Invisible columns and functional indexes** — `ColumnDef.Invisible`
   (INVISIBLE) and `ColumnDef.Hidden` (functional key parts) are honored by
   `catalog_invisible.go` once a table has one (`Catalog.invisibleColumns`):

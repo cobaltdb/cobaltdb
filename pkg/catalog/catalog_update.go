@@ -464,7 +464,13 @@ func (c *Catalog) checkConstraintsForUpdate(table *TableDef, tree btree.TreeStor
 			continue
 		}
 		if idx.tree != nil {
+			// The committed holder of the value no longer holds it when
+			// this transaction's buffered writes deleted the key last (an
+			// earlier statement updated or deleted that row): UPDATE ...
+			// SET a = 7 WHERE id = 5 then SET a = 4 WHERE id = 10 failed
+			// with 1062.
 			if holder, err := idx.tree.Get([]byte(newIdxKey)); err == nil &&
+				(ts == nil || ts.pendingIndexKeyState(idx.name, newIdxKey) >= 0) &&
 				!c.uniqueHolderUpdated(table, tree, holder, pendingKeys, snap.where, args) {
 				return duplicateIndexRowError(table, idx.def, idx.name, newIdxKey, newRow)
 			}
