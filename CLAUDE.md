@@ -1292,7 +1292,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     typed operand max(its digits, Scale) and a string six digits with
     microseconds. `parseFlexibleTime` (every date function's parser) reads an integer as a
     MySQL date number (`mysqlDateNumber`, number_to_datetime's ranges: 101
-    is 2000-01-01, 1/0/100 are no date) and never as Unix seconds, except
+    is 2000-01-01, 1/0/100 are no date; a fraction is a date-time
+    number's microseconds, `fractionalDateNumber`; ADDTIME/SUBTIME read
+    numbers from 1e10 as date-times, `dateTimeNumber`) and never as Unix seconds, except
     with SQLite's 'unixepoch' modifier (`parseModifiedTimeValue`); year-only
     strings ('2024') are no date. CAST to DATE, DATETIME(fsp), TIMESTAMP and TIME(fsp) goes through
     `EvalTemporalCast` (`query.TemporalCastEvaluator`): MySQL's

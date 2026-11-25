@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A date number with a fraction is read as MySQL reads it: the integer
+  part is the date number and the fraction the microseconds of a
+  YYYYMMDDhhmmss one (`YEAR(20240101.5)` is 2024 and
+  `DATE(20240101123045.5)` is `2024-01-01`; they were NULL, and
+  `CAST(20240101123045.5 AS DATETIME(1))` lost its `.5`). `ADDTIME` and
+  `SUBTIME` read a number past TIME's range as a date-time
+  (`ADDTIME(20240101123045, '1')` is `2024-01-01 12:30:46`, it was the
+  TIME `12:30:46`), as in MySQL 8.4.
 - `MOD` and `%` of an integer past 2^53 and a DECIMAL are exact
   (`9223372036854775807 % 2.5` is `2.0`; it was `0.5`), `MOD` keeps its
   operands' larger scale in string contexts (`CONCAT(MOD(7, 1.00))` is

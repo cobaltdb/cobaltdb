@@ -629,7 +629,40 @@ func parseFlexibleTimeAny(s string) (time.Time, bool) {
 		// (parseModifiedTimeValue).
 		return mysqlDateNumber(s)
 	}
+	if t, ok := fractionalDateNumber(s); ok {
+		return t, true
+	}
 	return time.Time{}, false
+}
+
+// fractionalDateNumber reads a date number with a fraction, as MySQL's
+// number_to_datetime does: the integer part is the date number
+// (YEAR(20240101.5) is 2024, it was NULL) and the fraction is the
+// microseconds of a YYYYMMDDhhmmss one, rounded to six digits
+// (TIMESTAMP(20240101123045.1234567) is 12:30:45.123457); a date-only
+// number drops it.
+func fractionalDateNumber(s string) (time.Time, bool) {
+	dot := strings.IndexByte(s, '.')
+	if dot <= 0 || dot == len(s)-1 {
+		return time.Time{}, false
+	}
+	whole, frac := s[:dot], s[dot+1:]
+	if strings.Trim(whole, "0123456789") != "" || strings.Trim(frac, "0123456789") != "" {
+		return time.Time{}, false
+	}
+	t, ok := mysqlDateNumber(whole)
+	if !ok {
+		return time.Time{}, false
+	}
+	if n, err := strconv.ParseInt(whole, 10, 64); err != nil || n <= 99991231 {
+		return t, true
+	}
+	digits := (frac + "0000000")[:7]
+	micro, _ := strconv.Atoi(digits[:6])
+	if digits[6] >= '5' {
+		micro++
+	}
+	return t.Add(time.Duration(micro) * time.Microsecond), true
 }
 
 // delimitedDateRe is MySQL's relaxed date-time: any punctuation between
@@ -1957,6 +1990,16 @@ func (ctx *EvalContext) EvalTemporalCast(val interface{}, typeName string, fsp i
 		// [YY]YYMMDD or [YY]YYMMDDhhmmss, shorter numbers being YYMMDD with
 		// leading zeros (1111 is 2000-11-11; it was NULL).
 		n, _ := toFloat64(v)
+		if f, isFloat := v.(float64); isFloat && f != math.Trunc(f) {
+			// A fraction is the microseconds of a date-time number
+			// (CAST(20240101123045.5 AS DATETIME(1)) is ...45.5; it was .0).
+			t, ok := fractionalDateNumber(strconv.FormatFloat(f, 'f', -1, 64))
+			if !ok {
+				return nil, nil
+			}
+			text = t.Format("2006-01-02 15:04:05.999999")
+			break
+		}
 		t, ok := mysqlDateNumber(strconv.FormatInt(int64(n), 10))
 		if !ok {
 			return nil, nil

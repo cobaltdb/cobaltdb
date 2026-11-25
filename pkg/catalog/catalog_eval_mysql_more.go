@@ -1220,6 +1220,10 @@ func timestampFunc(args []interface{}) (interface{}, error) {
 		return nil, nil
 	}
 	fsp := fractionDigits(s)
+	if _, isNumber := fractionalDateNumber(s); isNumber {
+		// TIMESTAMP(20240101123045.123) keeps the number's fraction digits.
+		fsp = min(len(s)-strings.IndexByte(s, '.')-1, 6)
+	}
 	if len(args) > 1 {
 		delta, ok := parseTimeValue(args[1])
 		if !ok {
@@ -1274,14 +1278,24 @@ func addTimeHandler(sign time.Duration) functionHandler {
 			frac = n
 		}
 		if t, ok := parseFlexibleTime(s); ok && len(s) >= 10 && strings.ContainsAny(s, "-/") {
+			return formatAddedDatetime(t.Add(sign*delta), frac), nil
+		}
+		if dateTimeNumber(args[0]) {
+			// A number past TIME's range is a date-time number, as MySQL's
+			// number_to_time reads it: ADDTIME(20240101123045, '1') is
+			// 2024-01-01 12:30:46 (it was the TIME 12:30:46).
+			t, ok := parseFlexibleTime(s)
+			if !ok {
+				return nil, nil
+			}
 			out := t.Add(sign * delta)
-			if frac > 0 {
-				return out.Format("2006-01-02 15:04:05." + strings.Repeat("0", frac)), nil
+			if out.Year() > 9999 {
+				return nil, nil
 			}
-			if out.Nanosecond() != 0 {
-				return out.Format("2006-01-02 15:04:05.999999"), nil
+			if strings.Contains(s, ".") {
+				frac = 6 // a fractional number is read as DOUBLE: six digits
 			}
-			return out.Format("2006-01-02 15:04:05"), nil
+			return formatAddedDatetime(out, frac), nil
 		}
 		base, ok := parseTimeValue(args[0])
 		if !ok {
@@ -1289,6 +1303,32 @@ func addTimeHandler(sign time.Duration) functionHandler {
 		}
 		return padTimeFraction(formatTimeValue(base+sign*delta), frac), nil
 	}
+}
+
+// formatAddedDatetime writes an ADDTIME/SUBTIME date-time result with
+// frac fractional digits, or the digits it has when frac is 0.
+func formatAddedDatetime(out time.Time, frac int) string {
+	if frac > 0 {
+		return out.Format("2006-01-02 15:04:05." + strings.Repeat("0", frac))
+	}
+	if out.Nanosecond() != 0 {
+		return out.Format("2006-01-02 15:04:05.999999")
+	}
+	return out.Format("2006-01-02 15:04:05")
+}
+
+// dateTimeNumber reports a number MySQL's number_to_time reads as a
+// date-time: 10000000000 and above (YYMMDDhhmmss, YYYYMMDDhhmmss).
+func dateTimeNumber(v interface{}) bool {
+	switch x := v.(type) {
+	case int64:
+		return x >= 1e10
+	case uint64:
+		return x >= 1e10
+	case float64:
+		return x >= 1e10
+	}
+	return false
 }
 
 // padTimeFraction writes TIME text t with frac fractional digits
