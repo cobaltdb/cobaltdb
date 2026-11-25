@@ -2658,7 +2658,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`unreadableCheck`) or the default dropped (`unreadableDefault`)
   instead of failing the open; DEFAULT expressions are checked by
   `defaultExprAllowed`, and CHECK/DEFAULT texts must parse back before
-  they are stored (`storableExprText`). A failed column check whose type-implied part fails reports
+  they are stored (`storableExprText`). CHECK and generated column
+  expressions must name existing columns (`unknownColumnIn`: 3820 for a
+  table CHECK of CREATE TABLE, 3813 for a column CHECK naming another
+  column, 1054 for ADD CHECK and generated columns). A failed column check whose type-implied part fails reports
   the type's 1264/1265 (`impliedCheckFails`).
   Foreign key violations are
   `catalog.ForeignKeyError` (constraint, columns, tables), worded as

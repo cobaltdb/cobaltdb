@@ -152,7 +152,8 @@ func (c *Catalog) generatedColumnAllowed(column string, expr query.Expression) e
 func (c *Catalog) checkTableExpressionsAllowed(t *TableDef) error {
 	names := tableChecks(t)
 	k := 0
-	next := func(expr query.Expression, text string) error {
+	// column is the column of a column-level check, "" for a table one.
+	next := func(expr query.Expression, text, column string) error {
 		if k >= len(names) {
 			return nil
 		}
@@ -168,17 +169,24 @@ func (c *Catalog) checkTableExpressionsAllowed(t *TableDef) error {
 		if err := c.checkConstraintAllowed(name, expr); err != nil {
 			return err
 		}
+		if column != "" {
+			if bad := unknownColumnIn(expr, []ColumnDef{{Name: column}}); bad != "" {
+				return fmt.Errorf("Column check constraint '%s' references other column.", name) //nolint:staticcheck // MySQL's message (3813)
+			}
+		} else if bad := unknownColumnIn(expr, t.Columns); bad != "" {
+			return fmt.Errorf("Check constraint '%s' refers to non-existing column '%s'.", name, bad) //nolint:staticcheck // MySQL's message (3820)
+		}
 		return storableExprText(text, t.Columns)
 	}
 	for _, col := range t.Columns {
 		if declaredCheck(col) != "" {
-			if err := next(col.Check, col.CheckStr); err != nil {
+			if err := next(col.Check, col.CheckStr, col.Name); err != nil {
 				return err
 			}
 		}
 	}
 	for _, chk := range t.Checks {
-		if err := next(chk.Check, chk.CheckStr); err != nil {
+		if err := next(chk.Check, chk.CheckStr, ""); err != nil {
 			return err
 		}
 	}
@@ -227,4 +235,45 @@ func storableExprText(text string, cols []ColumnDef) error {
 		return fmt.Errorf("this expression cannot be stored in a table definition: its SQL text does not read back (%v)", err)
 	}
 	return nil
+}
+
+// unknownColumnIn is the first column name expr reads outside subqueries
+// that is none of cols or extra, or "": MySQL refuses CHECK and generated
+// column expressions naming a missing column (1054, 3820, 3813), which
+// were accepted and failed every later write.
+func unknownColumnIn(expr query.Expression, cols []ColumnDef, extra ...string) string {
+	bad := ""
+	walkColumnRefs(expr, func(e query.Expression) {
+		name := ""
+		switch x := e.(type) {
+		case *query.Identifier:
+			name = x.Name
+			if dot := strings.LastIndexByte(name, '.'); dot >= 0 {
+				name = name[dot+1:]
+			}
+		case *query.QualifiedIdentifier:
+			name = x.Column
+		}
+		if bad != "" || name == "" {
+			return
+		}
+		for _, col := range cols {
+			if strings.EqualFold(col.Name, name) {
+				return
+			}
+		}
+		for _, n := range extra {
+			if strings.EqualFold(n, name) {
+				return
+			}
+		}
+		bad = name
+	})
+	return bad
+}
+
+// unknownGeneratedColumnError is MySQL's 1054 for a generated column
+// expression naming a missing column.
+func unknownGeneratedColumnError(column string) error {
+	return fmt.Errorf("Unknown column '%s' in 'generated column function'", column) //nolint:staticcheck // MySQL's message (1054)
 }

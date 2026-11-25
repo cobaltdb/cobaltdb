@@ -58,7 +58,9 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 		return fmt.Errorf("column %s not found in table %s", name, stmt.Table)
 	}
 	old := table.Columns[idx]
-	if stmt.Action != "MODIFY" && !strings.EqualFold(stmt.Column.Name, old.Name) {
+	if stmt.Action == "CHANGE" && !strings.EqualFold(stmt.Column.Name, old.Name) {
+		// SET/DROP DEFAULT leave stmt.Column.Name empty: they keep the
+		// name, and MySQL allows them on a column a generated one reads.
 		if err := ensureColumnNotUsedByGenerated(table, old.Name); err != nil {
 			return err
 		}
@@ -110,6 +112,9 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 		if stmt.Column.Generated != nil {
 			if err := c.generatedColumnAllowed(stmt.Column.Name, stmt.Column.Generated); err != nil {
 				return err
+			}
+			if bad := unknownColumnIn(stmt.Column.Generated, table.Columns); bad != "" {
+				return unknownGeneratedColumnError(bad)
 			}
 			gen, genExpr, gerr := generatedColumnSQL(&stmt.Column)
 			if gerr != nil {

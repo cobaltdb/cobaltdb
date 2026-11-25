@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- CHECK constraints and generated columns that name a column the table
+  lacks are refused as in MySQL 8.4: 3820 for a table CHECK of CREATE
+  TABLE, 3813 for a column-level CHECK that names another column, 1054
+  for ALTER TABLE ADD CHECK and for generated column expressions. They
+  were accepted and then failed every write. `ALTER COLUMN c SET/DROP
+  DEFAULT` of a column a generated column reads is allowed (it was 3108).
+
 - `ALTER TABLE t DROP INDEX k` and `DROP INDEX k ON t` fail with 1091 when
   `t` has no index `k`, as in MySQL. Index names are catalog-wide, and the
   statement used to find another table's index named `k` and drop it,

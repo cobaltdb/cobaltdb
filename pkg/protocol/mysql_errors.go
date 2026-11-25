@@ -57,7 +57,9 @@ var mysqlSQLStates = map[uint16]string{
 	3013: "HY000", // ER_INVALID_FIELD_SIZE
 	1441: "22008", // ER_DATETIME_FUNCTION_OVERFLOW
 	1568: "25001", // ER_CANT_CHANGE_TX_CHARACTERISTICS
+	3813: "HY000", // ER_COLUMN_CHECK_CONSTRAINT_REFERENCES_OTHER_COLUMN
 	3814: "HY000", // ER_CHECK_CONSTRAINT_FUNCTION_IS_NOT_ALLOWED
+	3820: "HY000", // ER_CHECK_CONSTRAINT_REFERS_UNKNOWN_COLUMN
 	3815: "HY000", // ER_CHECK_CONSTRAINT_VARIABLES / disallowed function
 	3816: "HY000", // ER_CHECK_CONSTRAINT_VARIABLES
 	3763: "HY000", // ER_GENERATED_COLUMN_FUNCTION_IS_NOT_ALLOWED
@@ -418,6 +420,10 @@ func mysqlErrorCode(err error) uint16 {
 		return 1066
 	case has("this version of mysql doesn't yet support '"): // the parser's, before 1064
 		return 1235
+	case strings.HasPrefix(msg, "column check constraint '") && has("' references other column."):
+		return 3813
+	case strings.HasPrefix(msg, "check constraint '") && has("' refers to non-existing column '"):
+		return 3820
 	case strings.HasPrefix(msg, "an expression of a check constraint '") && has("' contains disallowed function: "):
 		return 3814
 	case strings.HasPrefix(msg, "an expression of a check constraint '") && has("' contains disallowed function."):

@@ -304,6 +304,13 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 	if err := c.checkTableExpressionsAllowed(tableDef); err != nil {
 		return err // CHECK (d < NOW()): MySQL's 3814 and friends
 	}
+	for _, col := range stmt.Columns {
+		if col.Generated != nil {
+			if bad := unknownColumnIn(col.Generated, tableDef.Columns); bad != "" {
+				return unknownGeneratedColumnError(bad)
+			}
+		}
+	}
 
 	c.tables[stmt.Table] = tableDef
 	c.tableTrees[stmt.Table] = tree // Store the tree for data operations
@@ -627,6 +634,9 @@ func (c *Catalog) AlterTableAddCheckConstraint(stmt *query.AlterTableStmt) error
 	}
 	if err := c.checkConstraintAllowed(checkName, stmt.ConstraintCheck); err != nil {
 		return err
+	}
+	if bad := unknownColumnIn(stmt.ConstraintCheck, table.Columns); bad != "" {
+		return fmt.Errorf("Unknown column '%s' in 'check constraint %s expression'", bad, checkName) //nolint:staticcheck // MySQL's message (1054)
 	}
 	if err := storableExprText(exprToSQL(stmt.ConstraintCheck), table.Columns); err != nil {
 		return err
@@ -1546,6 +1556,9 @@ func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) (err error) {
 		// existing row (below), as MySQL does; it used to be refused.
 		if err := c.generatedColumnAllowed(stmt.Column.Name, stmt.Column.Generated); err != nil {
 			return err
+		}
+		if bad := unknownColumnIn(stmt.Column.Generated, table.Columns, stmt.Column.Name); bad != "" {
+			return unknownGeneratedColumnError(bad)
 		}
 		gen, genExpr, gerr := generatedColumnSQL(&stmt.Column)
 		if gerr != nil {
