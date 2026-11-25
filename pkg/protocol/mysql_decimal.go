@@ -266,3 +266,47 @@ func formatYears(row []interface{}, cols []bool) {
 		}
 	}
 }
+
+// zerofillColumns lists the ZEROFILL width of each column (nil when no
+// column has one).
+func zerofillColumns(defs []mysqlColumnDefinition) []int {
+	var cols []int
+	for i, def := range defs {
+		if def.zerofill > 0 {
+			if cols == nil {
+				cols = make([]int, len(defs))
+			}
+			cols[i] = def.zerofill
+		}
+	}
+	return cols
+}
+
+// formatZerofill pads the values of ZEROFILL columns with leading zeros to
+// the column's width, as MySQL sends them in text results (INT ZEROFILL 42
+// is 0000000042, DECIMAL(6,2) ZEROFILL 1.5 is 0001.50); values already as
+// wide stay.
+func formatZerofill(row []interface{}, widths []int) {
+	for i, w := range widths {
+		if w == 0 || i >= len(row) || row[i] == nil {
+			continue
+		}
+		var s string
+		switch v := row[i].(type) {
+		case int64:
+			s = strconv.FormatInt(v, 10)
+		case uint64:
+			s = strconv.FormatUint(v, 10)
+		case string:
+			s = v
+		case []byte:
+			s = string(v)
+		default:
+			s = fmt.Sprint(v)
+		}
+		if strings.HasPrefix(s, "-") || len(s) >= w {
+			continue
+		}
+		row[i] = strings.Repeat("0", w-len(s)) + s
+	}
+}

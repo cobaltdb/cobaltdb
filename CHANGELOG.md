@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **ZEROFILL columns follow MySQL.** `ZEROFILL` was ignored, leaving a
+  signed column. It now implies UNSIGNED (a negative value is 1264), SHOW
+  CREATE TABLE and information_schema report `int(10) unsigned zerofill`
+  (the type's display width by default), and the MySQL protocol pads text
+  results with zeros (`0000000042`, DECIMAL(6,2) `0001.50`) and sets the
+  ZEROFILL flag. Columns created before keep their signed type.
+
 - **TABLE and VALUES take part in set operations.** `TABLE a UNION TABLE b`,
   `VALUES ROW(...) UNION SELECT ...` and `SELECT ... INTERSECT TABLE t` were
   syntax errors; they work as in MySQL 8.4, at the top level and in derived

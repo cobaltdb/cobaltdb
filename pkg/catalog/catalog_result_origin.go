@@ -9,6 +9,7 @@ type ColumnKeyInfo struct {
 	NotNull, PrimaryKey, UniqueKey, MultipleKey, AutoIncrement bool
 	PartKey                                                    bool // part of any key
 	NoDefault                                                  bool // NOT NULL without a DEFAULT (and not AUTO_INCREMENT)
+	Zerofill                                                   int  // ZEROFILL: the width values are padded to (ZerofillWidth)
 }
 
 // ColumnKeyInfos returns the visible columns of a base table in
@@ -63,6 +64,9 @@ func (c *Catalog) ColumnKeyInfos(table string) ([]ColumnKeyInfo, bool) {
 			PartKey:       part[lower],
 			NoDefault:     (col.NotNull || pk[lower]) && col.Default == "" && col.defaultExpr == nil && !col.AutoIncrement,
 		})
+		if w, ok := ZerofillWidth(col.SQLType); ok {
+			out[len(out)-1].Zerofill = w
+		}
 	}
 	return out, true
 }

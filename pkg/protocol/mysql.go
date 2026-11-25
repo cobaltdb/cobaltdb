@@ -216,6 +216,7 @@ type mysqlColumnDefinition struct {
 	typ      byte
 	flags    uint16
 	decimals byte
+	zerofill int // ZEROFILL: text results pad values to this width (formatZerofill)
 }
 
 // AdmissionController rejects non-critical work before command execution.
@@ -1735,6 +1736,7 @@ func (c *MySQLClient) sendResultSetFromRows(rows *engine.Rows) error {
 	jsonStringCols := rows.JSONStringColumns()
 	latin1Cols := c.latin1Columns(defs)
 	yearCols := yearColumns(defs)
+	zerofillCols := zerofillColumns(defs)
 	for _, def := range defs {
 		pkt := c.buildColumnDefPacketWithDefinition(def)
 		if err := c.writePacket(pkt, seq); err != nil {
@@ -1773,6 +1775,7 @@ func (c *MySQLClient) sendResultSetFromRows(rows *engine.Rows) error {
 		formatJSONValues(row, jsonCols, jsonStringCols)
 		latin1Row(row, latin1Cols)
 		formatYears(row, yearCols)
+		formatZerofill(row, zerofillCols)
 		pkt := c.buildRowPacket(row)
 		if err := c.writePacket(pkt, seq); err != nil {
 			return err
@@ -1839,6 +1842,10 @@ func (c *MySQLClient) applyColumnOrigins(defs []mysqlColumnDefinition, rows inte
 		}
 		if o.NoDefault {
 			def.flags |= mysqlColumnFlagNoDefault
+		}
+		if o.Zerofill > 0 {
+			def.flags |= mysqlColumnFlagZerofill | mysqlColumnFlagUnsigned
+			def.zerofill, def.length = o.Zerofill, uint32(o.Zerofill)
 		}
 	}
 }

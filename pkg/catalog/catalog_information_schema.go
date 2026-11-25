@@ -1219,8 +1219,9 @@ func mysqlDeclaredColumnType(sqlType string) (declaredColumnType, bool) {
 			args = sqlType[i+1 : j]
 		}
 	}
-	unsigned := strings.Contains(strings.ToUpper(sqlType[len(base):]), "UNSIGNED") || strings.HasSuffix(strings.ToUpper(base), " UNSIGNED")
-	base = strings.TrimSpace(strings.TrimSuffix(strings.ToUpper(strings.TrimSpace(base)), " UNSIGNED"))
+	unsigned := strings.Contains(strings.ToUpper(sqlType[len(base):]), "UNSIGNED") || strings.Contains(strings.ToUpper(base), " UNSIGNED")
+	base = strings.TrimSuffix(strings.ToUpper(strings.TrimSpace(base)), " ZEROFILL")
+	base = strings.TrimSpace(strings.TrimSuffix(base, " UNSIGNED"))
 	base = strings.TrimSpace(strings.TrimSuffix(base, " PRECISION")) // DOUBLE PRECISION
 	d := declaredColumnType{dataType: strings.ToLower(base), columnType: lowerOutsideQuotes(sqlType)}
 	argInt := func(i int) interface{} {
@@ -1277,6 +1278,14 @@ func mysqlDeclaredColumnType(sqlType string) (declaredColumnType, bool) {
 				if j := strings.IndexByte(d.columnType[i:], ')'); j > 0 {
 					d.columnType = d.columnType[:i] + d.columnType[i+j+1:]
 				}
+			}
+		}
+		if args == "" && strings.Contains(strings.ToUpper(sqlType), "ZEROFILL") {
+			// ZEROFILL shows the display width, the type's by default:
+			// INT ZEROFILL is int(10) unsigned zerofill.
+			if w, ok := ZerofillWidth(sqlType); ok {
+				name := strings.ToLower(base)
+				d.columnType = name + "(" + strconv.Itoa(w) + ")" + strings.TrimPrefix(d.columnType, name)
 			}
 		}
 		digits := intDigits[base]
@@ -1417,7 +1426,7 @@ func mysqlDeclaredColumnType(sqlType string) (declaredColumnType, bool) {
 	default:
 		return declaredColumnType{}, false
 	}
-	if unsigned && !strings.HasSuffix(d.columnType, " unsigned") {
+	if unsigned && !strings.HasSuffix(d.columnType, " unsigned") && !strings.HasSuffix(d.columnType, " unsigned zerofill") {
 		d.columnType = strings.TrimSuffix(d.columnType, " unsigned") + " unsigned"
 	}
 	return d, true
@@ -2084,4 +2093,57 @@ func columnSRSID(col *ColumnDef) interface{} {
 		return nil
 	}
 	return int64(*col.SRID)
+}
+
+// zerofillWidths are the display widths of unsigned integer types MySQL
+// gives a ZEROFILL column declared without one.
+var zerofillWidths = map[string]int{"TINYINT": 3, "SMALLINT": 5, "MEDIUMINT": 8, "INT": 10, "INTEGER": 10, "BIGINT": 20}
+
+// ZerofillWidth is the width a ZEROFILL column's values are padded to with
+// zeros (an integer's display width, else its type's; a DECIMAL's digits
+// and point); false for other columns.
+func ZerofillWidth(sqlType string) (int, bool) {
+	upper := strings.ToUpper(strings.TrimSpace(sqlType))
+	if !strings.HasSuffix(upper, " ZEROFILL") {
+		return 0, false
+	}
+	base := upper
+	if i := strings.IndexAny(base, "( "); i >= 0 {
+		base = base[:i]
+	}
+	w, ok := zerofillWidths[base]
+	if !ok {
+		// DECIMAL(p,s) is padded to p digits and its point, FLOAT(M,D)
+		// and DOUBLE(M,D) to M characters: 0001.50 for DECIMAL(6,2).
+		open := strings.IndexByte(upper, '(')
+		end := strings.IndexByte(upper, ')')
+		if open < 0 || end < open {
+			return 0, false
+		}
+		parts := strings.Split(upper[open+1:end], ",")
+		m, err := strconv.Atoi(strings.TrimSpace(parts[0]))
+		if err != nil || m <= 0 {
+			return 0, false
+		}
+		switch base {
+		case "DECIMAL", "NUMERIC", "DEC", "FIXED":
+			if len(parts) > 1 && strings.TrimSpace(parts[1]) != "0" {
+				m++
+			}
+			return m, true
+		case "FLOAT", "DOUBLE", "REAL":
+			if len(parts) == 2 {
+				return m, true
+			}
+		}
+		return 0, false
+	}
+	if open := strings.IndexByte(upper, '('); open >= 0 {
+		if end := strings.IndexByte(upper[open:], ')'); end > 0 {
+			if n, err := strconv.Atoi(strings.TrimSpace(upper[open+1 : open+end])); err == nil && n > 0 {
+				w = n
+			}
+		}
+	}
+	return w, true
 }

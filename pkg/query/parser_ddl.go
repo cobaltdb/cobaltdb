@@ -1063,7 +1063,7 @@ func (p *Parser) parseColumnDef() (*ColumnDef, error) {
 	default:
 		return nil, fmt.Errorf("expected data type, got %s", p.current().Literal)
 	}
-	unsigned := false
+	unsigned, zerofill := false, false
 
 	// Parse optional type parameters like VARCHAR(255), DECIMAL(10,2), CHAR(50), VECTOR(768)
 	if p.current().Type == TokenLParen {
@@ -1101,6 +1101,9 @@ func (p *Parser) parseColumnDef() (*ColumnDef, error) {
 		if unsigned {
 			col.SQLType += " UNSIGNED"
 		}
+		if zerofill {
+			col.SQLType += " ZEROFILL" // shown by SHOW CREATE TABLE, pads results
+		}
 		// Fold the implicit ENUM and UNSIGNED checks into the column CHECK.
 		var implicit Expression
 		if len(enumValues) > 0 {
@@ -1130,7 +1133,12 @@ func (p *Parser) parseColumnDef() (*ColumnDef, error) {
 			unsigned = true
 			p.advance()
 			continue
-		case isKeywordIdentifier(p.current(), "SIGNED"), isKeywordIdentifier(p.current(), "ZEROFILL"):
+		case isKeywordIdentifier(p.current(), "ZEROFILL"):
+			// MySQL's ZEROFILL implies UNSIGNED.
+			unsigned, zerofill = true, true
+			p.advance()
+			continue
+		case isKeywordIdentifier(p.current(), "SIGNED"):
 			p.advance()
 			continue
 		case isKeywordIdentifier(p.current(), "BINARY"):

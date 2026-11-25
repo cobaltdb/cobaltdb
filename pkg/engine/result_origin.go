@@ -17,6 +17,7 @@ type ColumnOrigin struct {
 	OrgName                                                    string // the column's name in the table
 	NotNull, PrimaryKey, UniqueKey, MultipleKey, AutoIncrement bool
 	PartKey, NoDefault                                         bool
+	Zerofill                                                   int // ZEROFILL width (0: none)
 }
 
 // ColumnOrigins returns each result column's origin (zero for columns that
@@ -61,7 +62,7 @@ func (db *DB) resultColumnOrigins(stmt *query.SelectStmt, columns []string) []Co
 		for i, in := range infos {
 			cols[i] = ColumnOrigin{Table: alias, OrgTable: ref.Name, OrgName: in.Name, NotNull: in.NotNull,
 				PrimaryKey: in.PrimaryKey, UniqueKey: in.UniqueKey, MultipleKey: in.MultipleKey, AutoIncrement: in.AutoIncrement,
-				PartKey: in.PartKey, NoDefault: in.NoDefault}
+				PartKey: in.PartKey, NoDefault: in.NoDefault, Zerofill: in.Zerofill}
 
 		}
 		sources = append(sources, originSource{alias: alias, name: ref.Name, cols: cols, base: true})

@@ -1549,7 +1549,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   goes negative is 1690 (`query.UnsignedColumnEvaluator`,
   `unsignedResultError`); BIGINT UNSIGNED columns
   hold such uint64 values (`unsignedBigintValue`), other integer columns
-  int64. The checks ENUM and UNSIGNED imply fail
+  int64. ZEROFILL implies UNSIGNED and is kept at the end of `SQLType`
+  (" UNSIGNED ZEROFILL"): column types show the display width
+  (`catalog.ZerofillWidth`, int(10) by default) and the MySQL protocol
+  pads text results with zeros (`ColumnOrigin.Zerofill`,
+  `formatZerofill`). The checks ENUM and UNSIGNED imply fail
   with 1265/1264 (`columnCheckError`, naming the row of a multi-row INSERT, `rowSuffix`), not as CHECK constraints. A DECIMAL
   value with more than 15 significant digits is a `query.Decimal`
   (canonical text, `pkg/query/decimal_value.go`): DECIMAL columns round
