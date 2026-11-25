@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Time functions read a time before trailing junk; ADDDATE(d, n) rounds
+  n.** As in MySQL, `TIME('10:30x')` is 10:30:00, `HOUR('1:2:3abc')` 1 and
+  `TIME_TO_SEC('5 x')` 5 (they were NULL); a TIME column still refuses such
+  text. `ADDDATE('2024-01-01', 1.5)` adds 2 days (it truncated to 1) and a
+  text date-time keeps six fractional digits, like the INTERVAL form.
+  `SEC_TO_TIME` clamps at 838:59:59 (it wrapped), `TIME('12e5')` is NULL and
+  `DATE(FALSE)` is NULL like `DATE(0)`.
+
 - **ROUND/TRUNCATE/FLOOR/CEIL/ABS of BIGINT UNSIGNED values are exact.**
   Values past 2^63 went through float64: `ROUND(18446744073709551615)` was
   -9223372036854776000 and FLOOR/CEIL/ABS lost digits. They are exact now,

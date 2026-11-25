@@ -1207,6 +1207,21 @@ type IntervalValue struct {
 	Typed      bool
 }
 
+// daysInterval is the INTERVAL n DAY that ADDDATE(d, n) and SUBDATE(d, n)
+// stand for, read as IntervalExpr reads its amount; ok is false for a
+// value that is no number.
+func daysInterval(e Expression, v interface{}) (IntervalValue, bool) {
+	if f, isFloat := v.(float64); isFloat {
+		v = math.Round(f)
+	}
+	n, ok := intervalMagnitude(v)
+	if !ok {
+		return IntervalValue{}, false
+	}
+	scale, known := intervalScale(e, "DAY")
+	return IntervalValue{N: n, Unit: "DAY", Scale: scale, ScaleKnown: known}, true
+}
+
 // intervalScale is MySQL's decimals of an interval of unit whose amount
 // is e (Item_date_add_interval::resolve_type); ok is false when the
 // amount's decimals are not known from its syntax.
@@ -2141,6 +2156,14 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	if len(args) == 2 && len(e.Args) == 2 {
 		switch strings.ToUpper(e.Name) {
 		case "DATE_ADD", "DATE_SUB", "ADDDATE", "SUBDATE":
+			if _, isInterval := args[1].(IntervalValue); !isInterval && args[1] != nil {
+				// ADDDATE(d, n) is ADDDATE(d, INTERVAL n DAY): n rounds
+				// half away from zero (1.5 is 2 days, it was 1) and the
+				// result is typed like the INTERVAL form's.
+				if iv, ok := daysInterval(e.Args[1], args[1]); ok {
+					args[1] = iv
+				}
+			}
 			args[1] = markTypedInterval(args[1], e.Args[0], args[0], ev)
 		}
 	}

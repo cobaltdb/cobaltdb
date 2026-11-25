@@ -530,6 +530,21 @@ func timeFieldFunc(unit time.Duration, modulo int64, fromDate func(t time.Time) 
 			}
 			return n, nil
 		}
+		if _, isDate := parseFlexibleTime(ValueToStringKey(args[0])); !isDate {
+			if _, zero := parseZeroDate(args[0]); !zero {
+				// A time before junk: HOUR('1:2:3abc') is 1 (parseTimeArg).
+				if d, ok := parseTimeArg(args[0]); ok {
+					if d < 0 {
+						d = -d
+					}
+					n := int64(d / unit)
+					if modulo > 0 {
+						n %= modulo
+					}
+					return n, nil
+				}
+			}
+		}
 		if _, number := args[0].(int64); number {
 			return byNumber(args)
 		}
@@ -733,7 +748,10 @@ func dateTimeFunc(layout string) func(args []interface{}) (interface{}, error) {
 		// used to be returned unchanged, so DATE('2024-13-01') looked valid.
 		t, ok := parseModifiedTimeValue(args[0], args[1:])
 		if !ok {
-			_, number := args[0].(int64) // DATE(0) is NULL in MySQL
+			_, number := args[0].(int64) // DATE(0) and DATE(FALSE) are NULL in MySQL
+			if _, isBool := args[0].(bool); isBool {
+				number = true
+			}
 			if z, isZero := parseZeroDate(args[0]); isZero && !number && len(args) == 1 && layout == "2006-01-02" {
 				return fmt.Sprintf("%04d-%02d-%02d", z.year, z.month, z.day), nil // DATE('0000-00-00 ...')
 			}

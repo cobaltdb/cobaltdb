@@ -7,6 +7,7 @@ import (
 	"math/big"
 	"math/bits"
 	"net"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -140,6 +141,9 @@ func parseTimeValue(v interface{}) (time.Duration, bool) {
 	parts := strings.Split(s, ":")
 	if len(parts) < 2 || len(parts) > 3 {
 		if len(parts) == 1 { // HHMMSS as a string
+			if strings.ContainsAny(s, "eExX") {
+				return 0, false // TIME('12e5') is NULL: no exponent in a TIME text
+			}
 			f, err := strconv.ParseFloat(s, 64)
 			if err != nil {
 				return 0, false
@@ -182,11 +186,10 @@ func timeFunc(args []interface{}) (interface{}, error) {
 	if _, isTime := args[0].(time.Time); isTime {
 		return dateTimeFunc("15:04:05")(args)
 	}
-	d, ok := parseTimeValue(args[0])
+	d, text, ok := parseTimeArgText(args[0])
 	if !ok {
 		return nil, nil
 	}
-	text := strings.TrimSpace(ValueToStringKey(args[0]))
 	n := fractionDigits(text)
 	if n == 0 {
 		return formatTimeValue(d), nil
@@ -628,7 +631,7 @@ var mysqlMoreHandlers = map[string]functionHandler{
 				return n, nil
 			}
 		}
-		if d, ok := parseTimeValue(args[0]); ok {
+		if d, ok := parseTimeArg(args[0]); ok {
 			// A number is a TIME (HHMMSS.ffffff): MICROSECOND(0.1) is
 			// 100000; MICROSECOND('12') is 0.
 			frac := (d % time.Second) / time.Microsecond
@@ -728,6 +731,13 @@ var mysqlMoreHandlers = map[string]functionHandler{
 		if !ok {
 			return nil, nil
 		}
+		// TIME's range ends at 838:59:59: past it the value is clamped
+		// (SEC_TO_TIME(9223372036854775807) wrapped around to 00:00:00).
+		if s > 3020399 {
+			s = 3020399
+		} else if s < -3020399 {
+			s = -3020399
+		}
 		out := formatTimeValue(time.Duration(math.Round(s*1e6)) * time.Microsecond)
 		if text {
 			out = padTimeFraction(out, 6)
@@ -738,7 +748,7 @@ var mysqlMoreHandlers = map[string]functionHandler{
 		if len(args) < 1 {
 			return nil, nil
 		}
-		d, ok := parseTimeValue(args[0])
+		d, ok := parseTimeArg(args[0])
 		if !ok {
 			return nil, nil
 		}
@@ -781,7 +791,7 @@ var mysqlMoreHandlers = map[string]functionHandler{
 		if len(args) < 2 || anyNil(args) {
 			return nil, nil
 		}
-		d, ok := parseTimeValue(args[0])
+		d, ok := parseTimeArg(args[0])
 		if !ok {
 			return nil, nil
 		}
@@ -1398,4 +1408,41 @@ func timediffKind(s string) int {
 		return 2
 	}
 	return 1
+}
+
+// timeArgPrefixRe is the time at the start of a text: [-][D ]H[:M[:S]][.f].
+var timeArgPrefixRe = regexp.MustCompile(`^-?(?:\d+ +)?\d+(?::\d+){0,2}(?:\.\d+)?`)
+
+// parseTimeArg is parseTimeValue for function arguments: text with junk
+// after a time is read up to the junk, as MySQL does with a warning
+// (TIME('10:30x') is 10:30:00, HOUR('1:2:3abc') is 1). Writes keep
+// parseTimeValue, whose strict refusal is the column's 1292.
+func parseTimeArg(v interface{}) (time.Duration, bool) {
+	d, _, ok := parseTimeArgText(v)
+	return d, ok
+}
+
+// parseTimeArgText is parseTimeArg returning the text the time was read
+// from (the prefix for junk-suffixed text).
+func parseTimeArgText(v interface{}) (time.Duration, string, bool) {
+	text := strings.TrimSpace(ValueToStringKey(v))
+	if d, ok := parseTimeValue(v); ok {
+		return d, text, true
+	}
+	if !arithmeticText(v) {
+		return 0, "", false
+	}
+	prefix := timeArgPrefixRe.FindString(text)
+	if prefix == "" || prefix == text {
+		return 0, "", false
+	}
+	if rest := strings.TrimLeft(text[len(prefix):], "eE"); len(rest) < len(text)-len(prefix) && rest != "" {
+		// A number with an exponent is no time: MINUTE('-3.5e1') and
+		// TIME('12e5') are NULL, while '12e' and '12ex' read 12.
+		if c := strings.TrimLeft(rest, "+-"); c != "" && c[0] >= '0' && c[0] <= '9' {
+			return 0, "", false
+		}
+	}
+	d, ok := parseTimeValue(prefix)
+	return d, prefix, ok
 }
