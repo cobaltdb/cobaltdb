@@ -131,6 +131,12 @@ func toBool(v interface{}) bool {
 		return val != 0
 	case float64:
 		return val != 0
+	case uint64:
+		// BIGINT UNSIGNED values past BIGINT: 18446744073709551615 AND 1
+		// was 0 and NOT 18446744073709551615 was 1.
+		return val != 0
+	case query.Decimal:
+		return val.Float64() != 0
 	case string:
 		return stringTruthy(val)
 	case *string:

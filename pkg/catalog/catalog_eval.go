@@ -588,8 +588,10 @@ func parseFlexibleTimeAny(s string) (time.Time, bool) {
 		"2006/01/02 15:04:05",
 		"2006/01/02",
 		// No "2006" or "2006-01": MySQL reads '2024' and '2024-01' as no
-		// date, and the integer 1231 as the date number 2000-12-31.
-		"15:04:05",
+		// date, and the integer 1231 as the date number 2000-12-31. No
+		// "15:04:05" either: a time alone is no date (DATE('10:30:00') is
+		// NULL, it was 0000-01-01); TIME functions read it with
+		// parseTimeValue.
 		time.RFC3339,
 	}
 	for _, f := range formats {

@@ -214,6 +214,9 @@ func timeFunc(args []interface{}) (interface{}, error) {
 func hhmmssNumber(f float64) (time.Duration, bool) {
 	neg := f < 0
 	f = math.Abs(f)
+	if f >= 1e15 {
+		return 0, false // int64(f) would overflow: MINUTE(-9223372036854775808) is NULL
+	}
 	whole := int64(f)
 	if whole > 8385959 {
 		// Past TIME's range a number is a date-time when it is long

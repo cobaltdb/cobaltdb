@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **BIGINT UNSIGNED values are true in logical operators, and a time alone
+  is no date.** `18446744073709551615 AND 1` was 0 and `NOT
+  18446744073709551615` 1. `DATE('10:30:00')`, `DAY('10:30:00')`, `CAST('10:30:00'
+  AS DATETIME)` and similar date functions read a time-only text as
+  0000-01-01; they are NULL, as in MySQL (TIME functions are unchanged).
+
 - **Time and unit function edge cases match MySQL.** RADIANS/DEGREES no
   longer differ in the last bit; DAY(FALSE)/MONTH(FALSE) are 0 (the zero
   date); a TIME text with an exponent ('-3.5e1') is no time (MINUTE and
