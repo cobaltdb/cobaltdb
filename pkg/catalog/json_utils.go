@@ -714,6 +714,11 @@ func (jp *JSONPath) holdsNull(data interface{}) bool {
 		if strings.HasPrefix(segment, "[") && strings.HasSuffix(segment, "]") {
 			arr, ok := current.([]interface{})
 			if !ok {
+				// A scalar is a one-element array, as in Get:
+				// JSON_EXTRACT('null', '$[0]') is a JSON null.
+				if idx, isIdx := jsonArrayIndex(segment, 1); isIdx && idx == 0 {
+					continue
+				}
 				return false
 			}
 			idx, isIdx := jsonArrayIndex(segment, len(arr))

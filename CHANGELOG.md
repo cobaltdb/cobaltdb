@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- `JSON_EXTRACT('null', '$[0]')` is a JSON null rather than SQL NULL, as in
+  MySQL 8.4 (`$[0]` of a scalar is the scalar).
+
 - JSON modification functions read `$[0]` of an object as the object, as
   MySQL 8.4 does: `JSON_ARRAY_APPEND('{"a": 1}', '$[0]', 2)` is
   `[{"a": 1}, 2]` (it failed with "encountered a cycle"). JSON_SET,
