@@ -38,6 +38,13 @@ func (c *Catalog) checkSingleTableColumnRefs(stmt *query.SelectStmt) error {
 	} else {
 		return nil // a view, foreign table or anything else
 	}
+	return checkSourceColumnRefs(stmt, ref, columns)
+}
+
+// checkSourceColumnRefs is checkSingleTableColumnRefs over a source with
+// the given columns (lower case): also a view or derived table evaluated
+// as a result, whose columns applyOuterQuery knows.
+func checkSourceColumnRefs(stmt *query.SelectStmt, ref *query.TableRef, columns map[string]bool) error {
 	known := make(map[string]bool, len(columns))
 	for name := range columns {
 		known[name] = true
@@ -208,45 +215,56 @@ func (c *Catalog) checkJoinColumnRefs(stmt *query.SelectStmt) error {
 // it is known before reading: a base table, or a derived table whose
 // select items are all named (aliases or columns).
 func (c *Catalog) joinRefColumns(ref *query.TableRef) map[string]bool {
-	cols := map[string]bool{}
 	switch {
 	case ref.Subquery != nil:
 		if ref.SubqueryStmt != nil {
 			return nil
 		}
-		for _, item := range ref.Subquery.Columns {
-			switch x := item.(type) {
-			case *query.AliasExpr:
-				if x.Alias == "" {
-					return nil
-				}
-				cols[strings.ToLower(x.Alias)] = true
-			case *query.Identifier:
-				if strings.Contains(x.Name, ".") || x.Name == "*" {
-					return nil
-				}
-				cols[strings.ToLower(x.Name)] = true
-			case *query.QualifiedIdentifier:
-				if x.Column == "*" {
-					return nil
-				}
-				cols[strings.ToLower(x.Column)] = true
-			default:
-				return nil
-			}
-		}
+		return namedSelectColumns(ref.Subquery)
 	case ref.SubqueryStmt != nil:
 		return nil
 	default:
 		if _, ok := c.lookupCTEResult(ref.Name); ok {
 			return nil // a CTE or registered result set shadows a table
 		}
+		if v, ok := c.views[ref.Name]; ok {
+			return namedSelectColumns(v) // a view: its named columns
+		}
 		t, ok := c.tables[ref.Name]
 		if !ok {
 			return nil
 		}
+		cols := map[string]bool{}
 		for _, col := range t.Columns {
 			cols[strings.ToLower(col.Name)] = true
+		}
+		return cols
+	}
+}
+
+// namedSelectColumns is the lower-cased column set of a query whose
+// select items are all named (aliases or columns), else nil.
+func namedSelectColumns(sel *query.SelectStmt) map[string]bool {
+	cols := map[string]bool{}
+	for _, item := range sel.Columns {
+		switch x := item.(type) {
+		case *query.AliasExpr:
+			if x.Alias == "" {
+				return nil
+			}
+			cols[strings.ToLower(x.Alias)] = true
+		case *query.Identifier:
+			if strings.Contains(x.Name, ".") || x.Name == "*" {
+				return nil
+			}
+			cols[strings.ToLower(x.Name)] = true
+		case *query.QualifiedIdentifier:
+			if x.Column == "*" {
+				return nil
+			}
+			cols[strings.ToLower(x.Column)] = true
+		default:
+			return nil
 		}
 	}
 	return cols
@@ -258,25 +276,39 @@ func (c *Catalog) joinRefColumns(ref *query.TableRef) map[string]bool {
 // A select list with a star is left to the resolvers, which know its
 // width.
 func checkOrdinalRefs(stmt *query.SelectStmt) error {
+	return checkOrdinalRefsOver(stmt, -1)
+}
+
+// checkOrdinalRefsOver is checkOrdinalRefs for a query over one result of
+// sourceWidth columns (a view or derived table: each star in the select
+// list stands for all of them); a negative width gives up on stars, as
+// for queries over tables.
+func checkOrdinalRefsOver(stmt *query.SelectStmt, sourceWidth int) error {
 	if stmt == nil || len(stmt.OrderBy)+len(stmt.GroupBy) == 0 {
 		return nil
 	}
+	n := 0
 	for _, col := range stmt.Columns {
 		if a, ok := col.(*query.AliasExpr); ok {
 			col = a.Expr
 		}
+		star := false
 		switch x := col.(type) {
 		case *query.StarExpr:
-			return nil
+			star = true
 		case *query.Identifier:
-			if x.Name == "*" || strings.HasSuffix(x.Name, ".*") {
-				return nil
-			}
+			star = x.Name == "*" || strings.HasSuffix(x.Name, ".*")
 		case *query.QualifiedIdentifier:
-			if x.Column == "*" {
-				return nil
-			}
+			star = x.Column == "*"
 		}
+		if !star {
+			n++
+			continue
+		}
+		if sourceWidth < 0 || len(stmt.Joins) > 0 {
+			return nil
+		}
+		n += sourceWidth
 	}
 	ordinal := func(e query.Expression) (int, bool) {
 		nl, ok := e.(*query.NumberLiteral)
@@ -285,7 +317,6 @@ func checkOrdinalRefs(stmt *query.SelectStmt) error {
 		}
 		return ordinalLiteral(e)
 	}
-	n := len(stmt.Columns)
 	for _, g := range stmt.GroupBy {
 		if k, ok := ordinal(g); ok && (k < 1 || k > n) {
 			return fmt.Errorf("Unknown column '%d' in 'group statement'", k) //nolint:staticcheck // MySQL's message (1054)

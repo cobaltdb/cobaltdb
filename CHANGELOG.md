@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Queries over views report MySQL's 1054 naming the clause: `ORDER BY n`
+  past the width of `*` over a view evaluated as a result (it sorted by
+  nothing), an unknown name in such a query's WHERE (`'where clause'`,
+  it was `'field list'`) and a joined view's missing column
+  (`Unknown column 'v.id' in 'on clause'`).
 - Writes through a view are refused as MySQL refuses them when the view
   has a window function in its select list (UPDATE/DELETE 1288, INSERT
   1471), a subquery in its select list (INSERT and DELETE) or, for a view

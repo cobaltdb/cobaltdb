@@ -1039,10 +1039,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   substituted, so they are left alone) there and in ORDER BY, of a
   single-table SELECT over a base table or a registered result set before
   reading, with MySQL's 1054 text naming the clause; joins check
-  their qualified names against base and derived tables with named
-  columns (`checkJoinColumnRefs`), and ORDER BY/GROUP BY positions past a
+  their qualified names against base and derived tables and views with
+  named columns (`checkJoinColumnRefs`), and ORDER BY/GROUP BY positions past a
   star-free select list are 1054 (`checkOrdinalRefs`, before
-  `resolvePositionalRefs`); elsewhere names
+  `resolvePositionalRefs`; over a view or derived result,
+  `applyOuterQuery` checks names and positions against its columns,
+  `checkSourceColumnRefs`, `checkOrdinalRefsOver`); elsewhere names
   resolve per row (so an unknown name with no row read is not reported).
 - **AND/OR short-circuit** — `BinaryExpr.shortCircuit` returns FALSE AND x /
   TRUE OR x without evaluating x (0 AND EXP(2024) is 0), as MySQL does;
