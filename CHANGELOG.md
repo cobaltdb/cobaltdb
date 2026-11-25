@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- UPDATE through a view over inner joins of base tables changes the base
+  table its SET columns belong to, as in MySQL 8.4 (it was 1288); SET
+  columns of two tables are 1393, ORDER BY/LIMIT 1221.
+  `information_schema.VIEWS.IS_UPDATABLE` reports such views as YES.
+
 - A join's qualified column that its table lacks is MySQL's 1054 naming
   the clause (`ON d.id = ...` over a derived table without `id`, `ORDER BY
   t2.nope`). The unknown `d.id` read another table's `id`, so the join

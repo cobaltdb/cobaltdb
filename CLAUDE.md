@@ -1437,7 +1437,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   takes no write is 1471 for INSERT, 1395 for DELETE of a join view, else
   1288 (`viewNotUpdatable`). TEMPTABLE
   views (`Catalog.ViewIsTemptable`, from the stored text) and views with
-  joins/grouping/aggregates/DISTINCT/LIMIT are 1288;
+  outer joins/grouping/aggregates/DISTINCT/LIMIT are 1288; an UPDATE of a
+  view over inner joins of base tables becomes the multi-table UPDATE of
+  its joins (`joinViewUpdate`; one base table per statement, 1393);
   `information_schema.VIEWS.IS_UPDATABLE` uses `viewUpdatableLocked`. WITH
   CHECK OPTION (`Catalog.ViewHasCheckOption`, from the stored text) is
   checked before the write: INSERT rows by substituting their values and

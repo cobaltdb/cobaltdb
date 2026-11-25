@@ -227,6 +227,9 @@ func (db *DB) rewriteViewDML(ctx context.Context, stmt query.Statement, args []i
 		if db.catalog.HasInsteadOfTrigger(s.Table, "UPDATE") {
 			return stmt, nil // the view's INSTEAD OF trigger handles the write
 		}
+		if out, ok, err := db.joinViewUpdate(s); ok {
+			return out, err
+		}
 		t, isView, err := db.resolveViewTarget(s.Table, "UPDATE")
 		if err != nil || !isView {
 			return stmt, err
@@ -626,4 +629,176 @@ func substituteColumns(e query.Expression, values map[string]query.Expression, a
 		return true
 	})
 	return holder.E
+}
+
+// joinViewUpdate rewrites an UPDATE of a view over a join of base tables
+// into the multi-table UPDATE of those tables, as MySQL writes through such
+// a view: every SET column must be a plain column of one base table (1393
+// for two tables, 1348 for a computed one), and the view's WHERE is ANDed
+// in. ok is false when s does not name such a view. Views over other
+// views, derived tables, USING/NATURAL joins or grouping keep the
+// not-updatable error, as do outer joins and WITH CHECK OPTION views here.
+func (db *DB) joinViewUpdate(s *query.UpdateStmt) (query.Statement, bool, error) {
+	if _, found := db.catalog.ColumnExists(s.Table, ""); found {
+		return nil, false, nil // a table
+	}
+	view, err := db.catalog.GetView(s.Table)
+	if err != nil || view == nil || len(view.Joins) == 0 {
+		return nil, false, nil //nolint:nilerr // no join view: the other paths answer
+	}
+	notUpdatable := viewNotUpdatable(s.Table, "UPDATE")
+	if len(s.OrderBy) > 0 {
+		return nil, true, fmt.Errorf("Incorrect usage of UPDATE and ORDER BY") //nolint:staticcheck // MySQL's message (1221)
+	}
+	if s.Limit != nil {
+		return nil, true, fmt.Errorf("Incorrect usage of UPDATE and LIMIT") //nolint:staticcheck // MySQL's message (1221)
+	}
+	if db.catalog.ViewIsTemptable(s.Table) || db.catalog.ViewHasCheckOption(s.Table) ||
+		len(view.GroupBy) > 0 || view.Having != nil || view.Distinct || view.Limit != nil || view.Offset != nil ||
+		len(s.Returning) > 0 || view.From == nil {
+		return nil, true, notUpdatable
+	}
+	type joined struct {
+		qualifier string
+		columns   []string
+	}
+	refs := []*query.TableRef{view.From}
+	for _, j := range view.Joins {
+		if j == nil || j.Natural || len(j.Using) > 0 {
+			return nil, true, notUpdatable
+		}
+		switch j.Type {
+		case query.TokenLeft, query.TokenRight, query.TokenOuter, query.TokenFull:
+			return nil, true, notUpdatable // MySQL writes through inner joins only
+		}
+		refs = append(refs, j.Table)
+	}
+	var tables []joined
+	for _, ref := range refs {
+		if ref == nil || ref.Name == "" || ref.Subquery != nil || ref.SubqueryStmt != nil || ref.JoinGroup != nil ||
+			ref.JSONTable != nil || ref.Lateral {
+			return nil, true, notUpdatable
+		}
+		def, err := db.catalog.GetTable(ref.Name)
+		if err != nil {
+			return nil, true, notUpdatable // a view in the join
+		}
+		q := ref.Alias
+		if q == "" {
+			q = ref.Name
+		}
+		jt := joined{qualifier: q}
+		for _, c := range def.Columns {
+			if !c.Hidden && !c.Invisible {
+				jt.columns = append(jt.columns, c.Name)
+			}
+		}
+		tables = append(tables, jt)
+	}
+	ownerOf := func(col string) (string, string, bool) {
+		owner, name := "", ""
+		for _, t := range tables {
+			for _, c := range t.columns {
+				if strings.EqualFold(c, col) {
+					if owner != "" {
+						return "", "", false // ambiguous
+					}
+					owner, name = t.qualifier, c
+				}
+			}
+		}
+		return owner, name, owner != ""
+	}
+	exprs := map[string]query.Expression{} // view column -> expression over the tables
+	owners := map[string]string{}          // view column -> its table, for plain columns
+	bases := map[string]string{}           // view column -> its base column
+	add := func(name, q, base string) {
+		lc := strings.ToLower(name)
+		exprs[lc] = &query.QualifiedIdentifier{Table: q, Column: base}
+		owners[lc], bases[lc] = q, base
+	}
+	for _, item := range view.Columns {
+		expr, alias := item, ""
+		if a, ok := item.(*query.AliasExpr); ok {
+			expr, alias = a.Expr, a.Alias
+		}
+		if hasAggregateCall(expr) {
+			return nil, true, notUpdatable
+		}
+		switch x := expr.(type) {
+		case *query.StarExpr:
+			for _, t := range tables {
+				if x.Table == "" || strings.EqualFold(x.Table, t.qualifier) {
+					for _, c := range t.columns {
+						add(c, t.qualifier, c)
+					}
+				}
+			}
+			continue
+		case *query.QualifiedIdentifier:
+			if x.Column == "*" {
+				return nil, true, notUpdatable
+			}
+			q, base := x.Table, x.Column
+			for _, t := range tables {
+				if strings.EqualFold(t.qualifier, q) {
+					q = t.qualifier
+				}
+			}
+			name := alias
+			if name == "" {
+				name = base
+			}
+			add(name, q, base)
+			continue
+		case *query.Identifier:
+			if !strings.Contains(x.Name, ".") {
+				q, base, ok := ownerOf(x.Name)
+				if !ok {
+					return nil, true, notUpdatable
+				}
+				name := alias
+				if name == "" {
+					name = base
+				}
+				add(name, q, base)
+				continue
+			}
+		}
+		if alias != "" {
+			exprs[strings.ToLower(alias)] = expr // computed: not updatable
+		}
+	}
+	target := ""
+	sets := make([]*query.SetClause, 0, len(s.Set))
+	for _, set := range s.Set {
+		lc := strings.ToLower(set.Column)
+		if _, ok := exprs[lc]; !ok {
+			return nil, true, fmt.Errorf("Unknown column '%s' in 'field list'", set.Column) //nolint:staticcheck // MySQL's message (1054)
+		}
+		q, plain := owners[lc]
+		if !plain {
+			return nil, true, fmt.Errorf("Column '%s' is not updatable", set.Column) //nolint:staticcheck // MySQL's message (1348)
+		}
+		if target == "" {
+			target = q
+		} else if !strings.EqualFold(target, q) {
+			return nil, true, fmt.Errorf("Can not modify more than one base table through a join view '%s'", s.Table) //nolint:staticcheck // MySQL's message (1393)
+		}
+		sets = append(sets, &query.SetClause{Table: q, Column: bases[lc], Value: substituteColumns(set.Value, exprs, s.Alias, s.Table)})
+	}
+	joins := make([]*query.JoinClause, len(view.Joins))
+	for i, j := range view.Joins {
+		cp := *j
+		cp.Condition = query.CloneExpression(j.Condition)
+		joins[i] = &cp
+	}
+	return &query.UpdateStmt{
+		Ignore: s.Ignore,
+		Table:  view.From.Name,
+		Alias:  view.From.Alias,
+		Set:    sets,
+		Joins:  joins,
+		Where:  andExprs(query.CloneExpression(view.Where), substituteColumns(s.Where, exprs, s.Alias, s.Table)),
+	}, true, nil
 }

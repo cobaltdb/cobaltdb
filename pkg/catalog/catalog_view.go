@@ -203,9 +203,29 @@ func (c *Catalog) viewUpdatableLocked(name string, depth int) bool {
 	}
 	from := v.From
 	if from == nil || from.Name == "" || from.Subquery != nil || from.SubqueryStmt != nil || from.JoinGroup != nil ||
-		from.JSONTable != nil || len(v.Joins) > 0 || len(v.GroupBy) > 0 || v.Having != nil || v.Distinct ||
+		from.JSONTable != nil || len(v.GroupBy) > 0 || v.Having != nil || v.Distinct ||
 		v.Limit != nil || v.Offset != nil {
 		return false
+	}
+	if len(v.Joins) > 0 {
+		// An inner join of base tables is updatable (UPDATE through it
+		// changes one of them, the engine's joinViewUpdate), as in MySQL.
+		if _, isTable := c.tables[from.Name]; !isTable {
+			return false
+		}
+		for _, j := range v.Joins {
+			if j == nil || j.Table == nil || j.Natural || len(j.Using) > 0 || j.Table.Subquery != nil ||
+				j.Table.SubqueryStmt != nil || j.Table.JoinGroup != nil || j.Table.JSONTable != nil || j.Table.Lateral {
+				return false
+			}
+			switch j.Type {
+			case query.TokenLeft, query.TokenRight, query.TokenOuter, query.TokenFull:
+				return false
+			}
+			if _, isTable := c.tables[j.Table.Name]; !isTable {
+				return false
+			}
+		}
 	}
 	for _, col := range v.Columns {
 		if a, ok := col.(*query.AliasExpr); ok {

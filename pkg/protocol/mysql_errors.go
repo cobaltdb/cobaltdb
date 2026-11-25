@@ -77,6 +77,7 @@ var mysqlSQLStates = map[uint16]string{
 	1110: "42000", // ER_FIELD_SPECIFIED_TWICE
 	1348: "HY000", // ER_NONUPDATEABLE_COLUMN
 	1471: "HY000", // ER_NON_INSERTABLE_TABLE
+	1393: "HY000", // ER_VIEW_MULTIUPDATE
 	1395: "HY000", // ER_VIEW_DELETE_MERGE_VIEW
 	1369: "HY000", // ER_VIEW_CHECK_FAILED
 	1288: "HY000", // ER_NON_UPDATABLE_TABLE
@@ -495,6 +496,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1471
 	case strings.HasPrefix(msg, "can not delete from join view '"):
 		return 1395
+	case strings.HasPrefix(msg, "can not modify more than one base table through a join view '"):
+		return 1393
 	case has("check option failed"):
 		return 1369
 	case has("of the update is not updatable", "of the delete is not updatable", "of the insert is not updatable"):
@@ -883,6 +886,10 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 	case 1395:
 		if name, ok := strings.CutPrefix(msg, "Can not delete from join view '"); ok && !strings.Contains(name, ".") {
 			return "Can not delete from join view '" + db + "." + name
+		}
+	case 1393:
+		if name, ok := strings.CutPrefix(msg, "Can not modify more than one base table through a join view '"); ok && !strings.Contains(name, ".") {
+			return "Can not modify more than one base table through a join view '" + db + "." + name
 		}
 	case 1051:
 		if m := unknownTableBare.FindStringSubmatch(msg); m != nil {
