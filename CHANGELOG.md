@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **FORMAT reads hex literals and temporal values as numbers.**
+  `FORMAT(0x616263, 0)` was 0 and `FORMAT(DATE '2024-01-02', 0)` 2,024; as in
+  MySQL they are 6,382,179 and 20,240,102.
+
 - **BIT_COUNT and bit operators read values past BIGINT; % with text is
   DOUBLE.** `BIT_COUNT(18446744073709551615)` was 1 and
   `'18446744073709551615' | 0` was 9223372036854775807; as in MySQL they

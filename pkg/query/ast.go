@@ -2331,6 +2331,7 @@ var hexNumberFunctions = map[string]bool{
 	"LOG10": true, "SIN": true, "COS": true, "TAN": true, "ASIN": true,
 	"ACOS": true, "ATAN": true, "ATAN2": true, "COT": true, "DEGREES": true,
 	"RADIANS": true, "INTDIV": true, "CHAR": true, "CHAR_UTF8": true, "BIT_COUNT": true,
+	"FORMAT": true, // FORMAT(0x616263, 0) is 6,382,179
 }
 
 // foldedExtreme answers GREATEST/LEAST of strings that compare
