@@ -47,15 +47,12 @@ func unsignedArithmetic(a, b interface{}, op byte) (result interface{}, ok bool,
 	return r.Uint64(), true, nil
 }
 
-// bigIntegerOperand returns an integer operand as a big.Int. A float64 is
-// a DOUBLE even when whole (1e3): arithmetic with one is approximate, so
-// 1e3 - 18446744073709551615 is -1.8446744073709552e19, not 1690.
+// bigIntegerOperand returns an integer operand as a big.Int (a whole
+// DECIMAL literal's float64 too: 18446744073709551615 * 1.0 is exact; a
+// DOUBLE operand is computed as a DOUBLE before, approximateArithmetic).
 func bigIntegerOperand(v interface{}) (*big.Int, bool) {
 	if u, ok := v.(uint64); ok {
 		return new(big.Int).SetUint64(u), true
-	}
-	if _, isFloat := v.(float64); isFloat {
-		return nil, false
 	}
 	if i, ok := wholeInt64(v); ok {
 		return big.NewInt(i), true

@@ -1057,7 +1057,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   RADIANS/DEGREES multiply by `radiansPerDegree`/`degreesPerRadian`
   (MySQL's M_PI/180 in double), not x * Pi / 180. A time alone is no
   date (`parseFlexibleTimeAny` has no "15:04:05" layout: DATE('10:30:00')
-  is NULL); TIME functions read it with `parseTimeValue`, and with
+  is NULL; CAST of a TIME-typed value to DATETIME/DATE is today's date plus
+  it, `TimeAsDatetime`); TIME functions read it with `parseTimeValue`, and with
   `parseTimeArg` a text's time before junk (TIME('10:30x'), not an
   exponent: '-3.5e1' is no time); writes keep `parseTimeValue`.
   ADDDATE/SUBDATE(d, n) become INTERVAL n DAY before evaluation

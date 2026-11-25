@@ -2127,6 +2127,29 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 			args[0] = float64(0)
 		}
 	}
+	if strings.EqualFold(e.Name, "FROM_UNIXTIME") && len(e.Args) >= 1 && len(args) >= 1 {
+		// The result keeps the argument's decimals, zeros too:
+		// FROM_UNIXTIME(1703980800.000) ends in .000 (a float64 lost them).
+		var f float64
+		isNumber := true
+		switch x := args[0].(type) {
+		case float64:
+			f = x
+		case int64:
+			f = float64(x)
+		default:
+			isNumber = false
+		}
+		if isNumber {
+			if s, ok := decimalScaleOf(e.Args[0], ev); ok && s > 0 {
+				args[0] = Decimal(strconv.FormatFloat(f, 'f', s, 64))
+			} else if s := unixTimestampDigits(e.Args[0], ev); s > 0 {
+				// FROM_UNIXTIME(UNIX_TIMESTAMP(dt)) of a DATETIME(3):
+				// the date-time's digits (2023-12-31 00:00:00.000).
+				args[0] = Decimal(strconv.FormatFloat(f, 'f', s, 64))
+			}
+		}
+	}
 	if strings.EqualFold(e.Name, "BIT_COUNT") && len(e.Args) == 1 && len(args) == 1 {
 		// A DOUBLE is rounded half to even, as the bit operators read it
 		// (BIT_COUNT(2.5e0) counts 2's bits).
@@ -3140,6 +3163,17 @@ func (e *CastExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		val = JSONExtractionText(e.Expr, val)
 	case "DATE", "DATETIME", "TIMESTAMP", "TIME":
 		if te, ok := ev.(TemporalCastEvaluator); ok {
+			if up := strings.ToUpper(e.TypeName); up != "TIME" && val != nil {
+				// A TIME value is a time of today: CAST(time_col AS
+				// DATETIME) is CURRENT_DATE plus it, as in MySQL.
+				if tt, ok := ev.(TemporalTypeEvaluator); ok && tt.TemporalType(e.Expr, val) == "TIME" {
+					if td, ok := ev.(TimeAsDatetimeEvaluator); ok {
+						if dt, ok := td.TimeAsDatetime(val); ok {
+							val = dt
+						}
+					}
+				}
+			}
 			return te.EvalTemporalCast(e.Operand(val), strings.ToUpper(e.TypeName), e.Length)
 		}
 	case "JSON":
@@ -4095,4 +4129,37 @@ func nullIfByEquality(e *FunctionCall, args []interface{}, ev Evaluator) (interf
 		}
 	}
 	return args[0], true, nil
+}
+
+// unixTimestampDigits is the fractional digits of UNIX_TIMESTAMP(x)'s
+// result when e is one: those of x's text (a DATETIME(3) value's 3); 0
+// otherwise.
+func unixTimestampDigits(e Expression, ev Evaluator) int {
+	fc, ok := e.(*FunctionCall)
+	if !ok || !strings.EqualFold(fc.Name, "UNIX_TIMESTAMP") || len(fc.Args) != 1 {
+		return 0
+	}
+	v, err := fc.Args[0].Evaluate(ev)
+	if err != nil || v == nil {
+		return 0
+	}
+	var text string
+	switch x := v.(type) {
+	case string:
+		text = x
+	case fmt.Stringer:
+		text = x.String()
+	default:
+		return 0
+	}
+	text = strings.TrimSpace(text)
+	i := strings.LastIndexByte(text, '.')
+	if i < 0 || !strings.Contains(text, ":") {
+		return 0
+	}
+	n := len(text) - i - 1
+	if n > 6 {
+		n = 6
+	}
+	return n
 }

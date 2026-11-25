@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **CAST of a TIME value to DATETIME is on today's date; FROM_UNIXTIME
+  keeps its argument's decimals.** `CAST(time_col AS DATETIME)` is
+  CURRENT_DATE plus the time, as in MySQL (it became NULL with the previous
+  change), and `FROM_UNIXTIME(1703980800.000)` and
+  `FROM_UNIXTIME(UNIX_TIMESTAMP(datetime3_col))` keep three fractional
+  digits. `18446744073709551615 * 1.0` stays exact.
+
 - **Text columns refuse bytes that are not UTF-8.** As in MySQL, writing
   0xFF (a hex literal, a binary parameter, CONCAT of one) to a CHAR, VARCHAR
   or TEXT column fails with 1366 "Incorrect string value: '\xFF\xFEdefg...'

@@ -621,7 +621,10 @@ var mysqlMoreHandlers = map[string]functionHandler{
 			return nil, nil
 		}
 		text := ValueToStringKey(args[0])
-		if t, ok := parseFlexibleTime(text); ok {
+		timeText := strings.Contains(text, ":") && !strings.ContainsAny(text, "-/")
+		if t, ok := parseFlexibleTime(text); ok && !timeText {
+			// (A time text is read as a TIME first: '10:11:12.000500' is
+			// also the date 2010-11-12 to MySQL's date parser.)
 			return int64(t.Nanosecond() / 1000), nil
 		}
 		// A TIME value: the digits after the point.

@@ -17,6 +17,12 @@ type TemporalTypeEvaluator interface {
 	TemporalType(e Expression, v interface{}) string
 }
 
+// TimeAsDatetimeEvaluator turns a TIME value into the date-time it is on
+// the statement's day (CAST(time AS DATETIME)).
+type TimeAsDatetimeEvaluator interface {
+	TimeAsDatetime(v interface{}) (string, bool)
+}
+
 // temporalExtreme evaluates GREATEST/LEAST over temporal arguments; ok is
 // false when no argument is temporal (or a TIME is mixed with dates).
 func temporalExtreme(name string, exprs []Expression, args []interface{}, ev Evaluator) (interface{}, bool) {

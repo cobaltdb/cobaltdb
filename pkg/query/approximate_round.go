@@ -266,6 +266,10 @@ func plainFloat(v interface{}) (float64, bool) {
 		return x, true
 	case int64:
 		return float64(x), true
+	case uint64:
+		// A BIGINT UNSIGNED value next to a DOUBLE: DOUBLE arithmetic
+		// (1e3 - 18446744073709551615 is -1.8446744073709552e19).
+		return float64(x), true
 	case Decimal:
 		// An exact DECIMAL next to a DOUBLE: the result is a DOUBLE
 		// (1e300 + DECIMAL 12345678901234.123456 is 1e300).
