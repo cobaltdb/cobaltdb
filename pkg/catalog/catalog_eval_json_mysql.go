@@ -959,16 +959,40 @@ func jsonMergeHandler(name string, merge func(a, b interface{}) interface{}) fun
 			return nil, fmt.Errorf("%s requires at least 2 arguments", name)
 		}
 		var result interface{}
+		null := false
 		for i := range args {
 			doc, ok, err := jsonDoc(name, args, i)
-			if err != nil || !ok {
+			if err != nil {
 				return nil, err
+			}
+			if name == "JSON_MERGE_PATCH" {
+				// MySQL's merge patch: a NULL makes the result NULL until a
+				// patch that is no object replaces it
+				// (JSON_MERGE_PATCH(NULL, '[1]') is [1]).
+				_, object := doc.(map[string]interface{})
+				switch {
+				case !ok:
+					null = true
+				case i == 0:
+					result = doc
+				case !object:
+					result, null = doc, false
+				case !null:
+					result = merge(result, doc)
+				}
+				continue
+			}
+			if !ok {
+				return nil, nil
 			}
 			if i == 0 {
 				result = doc
 			} else {
 				result = merge(result, doc)
 			}
+		}
+		if null {
+			return nil, nil
 		}
 		b, err := json.Marshal(result)
 		if err != nil {

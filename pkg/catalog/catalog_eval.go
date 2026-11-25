@@ -2985,6 +2985,10 @@ func evaluateMathFunctionRaw(funcName string, evalArgs []interface{}) (interface
 				best = v
 			}
 		}
+		if asText {
+			// The result is a string too: HEX(LEAST('12', 0)) is '30'.
+			return ValueToStringKey(best), true, nil
+		}
 		return best, true, nil
 
 	case "SIN", "COS", "TAN", "ASIN", "ACOS", "ATAN", "COT", "SINH", "COSH", "TANH":

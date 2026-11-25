@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- `JSON_MERGE_PATCH` follows MySQL's NULL rule: a NULL argument makes the
+  result NULL until a later patch that is not an object replaces it
+  (`JSON_MERGE_PATCH(NULL, '[1]')` is `[1]`; it was NULL), and
+  `LEAST`/`GREATEST` of strings and numbers return a string
+  (`HEX(LEAST('12', 0))` is `30`), as in MySQL 8.4.
 - Bit operator results, comparisons and TRUE/FALSE are integers in
   DECIMAL arithmetic, as in MySQL 8.4: `(5 & 7) / 1` is the DECIMAL
   `5.0000` (it was a DOUBLE), so `(5 & 7) / 1 + 18446744073709551615` no
