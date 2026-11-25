@@ -237,8 +237,9 @@ func mysqlErrorCode(err error) uint16 {
 		return 3575 // ER_CTE_RECURSIVE_FORBIDS_AGGREGATION
 	case strings.Contains(msg, "should have one or more non-recursive query blocks followed by one or more recursive ones"):
 		return 3573 // ER_CTE_RECURSIVE_REQUIRES_NONRECURSIVE_FIRST
-	case strings.Contains(msg, "incorrect usage of update and order by"), strings.Contains(msg, "incorrect usage of update and limit"):
-		return 1221 // ER_WRONG_USAGE: a multi-table UPDATE's ORDER BY or LIMIT
+	case strings.Contains(msg, "incorrect usage of update and order by"), strings.Contains(msg, "incorrect usage of update and limit"),
+		strings.Contains(msg, "incorrect usage of default and generated column"):
+		return 1221 // ER_WRONG_USAGE: a multi-table UPDATE's ORDER BY or LIMIT, a generated column's DEFAULT
 	}
 	switch {
 	case msg == "incorrect arguments to execute", msg == "incorrect arguments to st_buffer", msg == "incorrect arguments to st_buffer_strategy",

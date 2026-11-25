@@ -1545,6 +1545,9 @@ func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) (err error) {
 	if newCol.Hidden {
 		newCol.Type = hiddenColumnType
 	}
+	if stmt.Column.Generated != nil && stmt.Column.Default != nil {
+		return errGeneratedColumnDefault
+	}
 	if err := c.defaultExprAllowed(&newCol); err != nil {
 		return err
 	}

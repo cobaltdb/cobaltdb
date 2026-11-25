@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -167,6 +168,9 @@ func validateColumnDefault(col *ColumnDef) error {
 	if col == nil || col.defaultExpr == nil {
 		return nil
 	}
+	if col.Generated != "" {
+		return errGeneratedColumnDefault // c INT AS (a) DEFAULT 1
+	}
 	if _, null := col.defaultExpr.(*query.NullLiteral); null && col.NotNull && !col.AutoIncrement {
 		// DEFAULT NULL on a NOT NULL column (MySQL's 1067).
 		return fmt.Errorf("Invalid default value for '%s'", col.Name) //nolint:staticcheck // MySQL's message (1067)
@@ -220,3 +224,7 @@ func validateColumnDefault(col *ColumnDef) error {
 	}
 	return nil
 }
+
+// errGeneratedColumnDefault is MySQL's 1221 for a DEFAULT of a generated
+// column (CREATE, ADD, MODIFY or ALTER COLUMN SET DEFAULT).
+var errGeneratedColumnDefault = errors.New("Incorrect usage of DEFAULT and generated column") //nolint:staticcheck // MySQL's message (1221)

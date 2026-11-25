@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A DEFAULT on a generated column (CREATE TABLE, ADD COLUMN, MODIFY,
+  ALTER COLUMN SET DEFAULT) is refused with 1221 "Incorrect usage of
+  DEFAULT and generated column", as in MySQL 8.4. `MODIFY` turns a STORED
+  generated column into an ordinary column (values kept) and an ordinary
+  column into a STORED generated one (computed), as MySQL does; only
+  VIRTUAL columns refuse it (3106).
+
 - `ALTER TABLE ... MODIFY` from DATE/DATETIME/TIMESTAMP/TIME to a numeric
   type converts each value to its number, as MySQL 8.4 does: '2024-03-04'
   becomes 20240304, '-10:20:30' becomes -102030, and a value too large for

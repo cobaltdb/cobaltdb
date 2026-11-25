@@ -103,10 +103,14 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 		}
 		c.noteCollation([]ColumnDef{newCol})
 		// A generated column may change its expression and type, keeping
-		// its VIRTUAL/STORED kind, as in MySQL; turning a column into a
-		// generated one or back, or changing the kind, is MySQL's 3106.
-		if (stmt.Column.Generated != nil) != (old.generatedExpr != nil) ||
-			(stmt.Column.Generated != nil && generatedKind(&stmt.Column) != old.GeneratedKind && old.GeneratedKind != "") {
+		// its VIRTUAL/STORED kind, as in MySQL. A STORED generated column
+		// may become an ordinary column (its values kept) and an ordinary
+		// column a STORED one (computed); a VIRTUAL one either way, or a
+		// change of kind, is MySQL's 3106.
+		toGenerated, fromGenerated := stmt.Column.Generated != nil, old.generatedExpr != nil
+		if (toGenerated && fromGenerated && generatedKind(&stmt.Column) != old.GeneratedKind && old.GeneratedKind != "") ||
+			(toGenerated && !fromGenerated && generatedKind(&stmt.Column) != "STORED") ||
+			(!toGenerated && fromGenerated && old.GeneratedKind != "STORED") {
 			return fmt.Errorf("'Changing the STORED status' is not supported for generated columns.") //nolint:staticcheck // MySQL's message (3106)
 		}
 		if stmt.Column.Generated != nil {
@@ -133,6 +137,9 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 			return err
 		}
 	case "SET_DEFAULT":
+		if old.Generated != "" {
+			return errGeneratedColumnDefault
+		}
 		newCol.NoDefault = false
 		newCol.Default = exprToSQL(stmt.Column.Default)
 		newCol.DefaultIsExpr = stmt.Column.DefaultParenthesized
