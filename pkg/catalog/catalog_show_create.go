@@ -172,7 +172,15 @@ func temporalDefaultText(col *ColumnDef) (string, bool) {
 	if !mysqlNumericDefault.MatchString(def) && !(len(def) >= 2 && def[0] == '\'' && def[len(def)-1] == '\'') {
 		return "", false // CURRENT_TIMESTAMP and other functions
 	}
-	v, err := ColumnStoredValue(col, columnDefaultValue(def))
+	raw := columnDefaultValue(def)
+	if text, ok := raw.(string); ok && text == def && strings.ContainsAny(def, "eE") {
+		// An exponent literal is a DOUBLE: TIME DEFAULT 1.5e3 is
+		// 00:15:00 (read as text it was 00:00:00).
+		if f, err := strconv.ParseFloat(def, 64); err == nil {
+			raw = f
+		}
+	}
+	v, err := ColumnStoredValue(col, raw)
 	if err != nil || v == nil {
 		return "", false
 	}

@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- An exponent literal default of a temporal column is shown as the value
+  the column stores (`TIME DEFAULT 1.5e3` is `00:15:00` in SHOW CREATE
+  TABLE and `COLUMN_DEFAULT`; it was `00:00:00`), as in MySQL 8.4.
 - `JSON_MERGE_PATCH` follows MySQL's NULL rule: a NULL argument makes the
   result NULL until a later patch that is not an object replaces it
   (`JSON_MERGE_PATCH(NULL, '[1]')` is `[1]`; it was NULL), and
