@@ -4156,6 +4156,16 @@ func moduloValues(a, b interface{}) (interface{}, error) {
 				return r.Uint64(), nil
 			}
 		}
+		// With a DECIMAL divisor the remainder is exact too:
+		// 18446744073709551615 % -0.75 is 0.00 (float64 gave 0.25).
+		if ra, ok := exactRat(a); ok {
+			if rb, ok := exactRat(b); ok && rb.Sign() != 0 {
+				q := new(big.Rat).Quo(ra, rb)
+				trunc := new(big.Rat).SetInt(new(big.Int).Quo(q.Num(), q.Denom()))
+				rem := new(big.Rat).Sub(ra, new(big.Rat).Mul(trunc, rb))
+				return query.DecimalFromRat(rem), nil
+			}
+		}
 	}
 	// Use integer modulo directly (no float64 round-trip) when both are ints.
 	if ai, aok := wholeInt64(a); aok {

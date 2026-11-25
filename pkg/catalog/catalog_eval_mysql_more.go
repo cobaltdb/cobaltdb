@@ -786,8 +786,10 @@ var mysqlMoreHandlers = map[string]functionHandler{
 		case 1:
 			return "00:00:00", nil
 		}
-		da, ok1 := parseTimeValue(args[0])
-		db, ok2 := parseTimeValue(args[1])
+		// Times are read up to junk, as the other TIME functions read
+		// them: TIMEDIFF('10:30:00', '12x') is 10:29:48.
+		da, ok1 := parseTimeArg(args[0])
+		db, ok2 := parseTimeArg(args[1])
 		if !ok1 || !ok2 {
 			return nil, nil
 		}

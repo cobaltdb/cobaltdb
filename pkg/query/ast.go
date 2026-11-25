@@ -2150,6 +2150,13 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 			}
 		}
 	}
+	if strings.EqualFold(e.Name, "SEC_TO_TIME") && len(e.Args) == 1 && len(args) == 1 {
+		// A DOUBLE argument gives six fractional digits, as text does
+		// (SEC_TO_TIME(1e3) is 00:16:40.000000): passed on as its text.
+		if f, isFloat := args[0].(float64); isFloat && ApproximateExpr(e.Args[0], ev) {
+			args[0] = strconv.FormatFloat(f, 'f', -1, 64)
+		}
+	}
 	if strings.EqualFold(e.Name, "BIT_COUNT") && len(e.Args) == 1 && len(args) == 1 {
 		// A DOUBLE is rounded half to even, as the bit operators read it
 		// (BIT_COUNT(2.5e0) counts 2's bits).

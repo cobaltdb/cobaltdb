@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **BIGINT UNSIGNED % DECIMAL is exact; TIMEDIFF reads a time before junk;
+  SEC_TO_TIME of a DOUBLE has six fractional digits.** As in MySQL:
+  `18446744073709551615 % -0.75` is 0.00 (it was 0.25 through float64),
+  `TIMEDIFF('10:30:00', '12x')` is 10:29:48 (NULL) and `SEC_TO_TIME(1e3)` is
+  00:16:40.000000.
+
 - **CAST of a TIME value to DATETIME is on today's date; FROM_UNIXTIME
   keeps its argument's decimals.** `CAST(time_col AS DATETIME)` is
   CURRENT_DATE plus the time, as in MySQL (it became NULL with the previous
