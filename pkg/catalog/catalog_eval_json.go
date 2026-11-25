@@ -11,6 +11,24 @@ import (
 	"strings"
 )
 
+// regexpArgText is a regular expression function's argument as text:
+// strings as they are, numbers and binary strings by their text.
+func regexpArgText(args []interface{}, idx int) string {
+	if s, ok := jsonArgString(args, idx); ok {
+		return s
+	}
+	if idx >= len(args) || args[idx] == nil {
+		return ""
+	}
+	switch v := args[idx].(type) {
+	case []byte:
+		return string(v)
+	case float64:
+		return query.MySQLDoubleText(v)
+	}
+	return ValueToStringKey(args[idx])
+}
+
 func jsonArgString(args []interface{}, idx int) (string, bool) {
 	if idx >= len(args) || args[idx] == nil {
 		return "", false
@@ -396,9 +414,11 @@ func evaluateJSONFunction(funcName string, args []interface{}) (interface{}, err
 		if args[0] == nil || args[1] == nil || args[2] == nil {
 			return nil, nil // MySQL: NULL for any NULL argument
 		}
-		str, _ := jsonArgString(args, 0)
-		pattern, _ := jsonArgString(args, 1)
-		replacement, _ := jsonArgString(args, 2)
+		// Numbers are read as their text: REGEXP_REPLACE(123, 'a', 'x')
+		// is 123 (it was ''), a number pattern or replacement works too.
+		str := regexpArgText(args, 0)
+		pattern := regexpArgText(args, 1)
+		replacement := regexpArgText(args, 2)
 		if pattern == "" {
 			return nil, errRegexpIllegalArgument
 		}

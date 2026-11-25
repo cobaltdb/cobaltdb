@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **REGEXP_REPLACE reads number arguments as text.** `REGEXP_REPLACE(123,
+  'a', 'x')` returned '' and a number pattern failed with "Illegal argument
+  to a regular expression"; as in MySQL they are read as their text (123).
+
 - **Zero-day date numbers behave as in MySQL.** A whole DOUBLE is a date
   number like an integer (`DAY(1e3)` is 0 and `MONTH(1e3)` is 10, the date
   2000-10-00; they were NULL), and a zero-day date with a month has a
