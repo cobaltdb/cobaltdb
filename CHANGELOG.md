@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Time and unit function edge cases match MySQL.** RADIANS/DEGREES no
+  longer differ in the last bit; DAY(FALSE)/MONTH(FALSE) are 0 (the zero
+  date); a TIME text with an exponent ('-3.5e1') is no time (MINUTE and
+  TIME_TO_SEC give NULL, they read 8 seconds); MICROSECOND('abc') is NULL
+  (it was 0); TIME('10:00:00.123456789') rounds to .123457 (it truncated).
+
 - **Text arithmetic past BIGINT is DOUBLE; numeric seconds round to
   microseconds.** `'2024-02-29' + 9223372036854775807` and
   `'5' * 9223372036854775807` failed with 1690; with a text operand MySQL

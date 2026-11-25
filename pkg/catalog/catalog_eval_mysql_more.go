@@ -126,6 +126,11 @@ func parseTimeValue(v interface{}) (time.Duration, bool) {
 	}
 	frac := 0.0
 	if i := strings.IndexByte(s, '.'); i >= 0 {
+		// The fraction is digits only: '-3.5e1' is no TIME (it read as
+		// 3 + 5 seconds).
+		if strings.TrimLeft(s[i+1:], "0123456789") != "" {
+			return 0, false
+		}
 		f, err := strconv.ParseFloat("0"+s[i:], 64)
 		if err != nil {
 			return 0, false
@@ -156,7 +161,7 @@ func parseTimeValue(v interface{}) (time.Duration, bool) {
 		hms[i] = n
 	}
 	d := time.Duration(days*24+hms[0])*time.Hour + time.Duration(hms[1])*time.Minute +
-		time.Duration(hms[2])*time.Second + time.Duration(frac*float64(time.Second))
+		time.Duration(hms[2])*time.Second + time.Duration(math.Round(frac*1e6))*time.Microsecond
 	if neg {
 		d = -d
 	}
@@ -192,6 +197,16 @@ func timeFunc(args []interface{}) (interface{}, error) {
 		out = "-" + out
 	}
 	digits := text[strings.LastIndexByte(text, '.')+1:]
+	if len(digits) > n {
+		// More digits than TIME keeps: rounded, as MySQL does
+		// ('10:00:00.123456789' is 10:00:00.123457), from the duration
+		// parseTimeValue rounded to microseconds.
+		micro := (d - whole) / time.Microsecond
+		if micro < 0 {
+			micro = -micro
+		}
+		return out + "." + fmt.Sprintf("%06d", int64(micro))[:n], nil
+	}
 	return out + "." + digits[:n], nil
 }
 
@@ -610,7 +625,10 @@ var mysqlMoreHandlers = map[string]functionHandler{
 				return n, nil
 			}
 		}
-		return int64(0), nil
+		if _, ok := parseTimeValue(args[0]); ok {
+			return int64(0), nil // MICROSECOND('12') is 0
+		}
+		return nil, nil // no time: MICROSECOND('abc') is NULL
 	},
 	// WEEKOFYEAR(d) is WEEK(d, 3): ISO weeks.
 	"WEEKOFYEAR": func(args []interface{}) (interface{}, error) {

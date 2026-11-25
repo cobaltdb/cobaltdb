@@ -35,6 +35,11 @@ func parseZeroDate(v interface{}) (zeroDate, bool) {
 		return zeroDate{}, false
 	case int64:
 		return zeroDateNumber(n)
+	case bool:
+		if !n {
+			return zeroDateNumber(0) // FALSE is 0, the zero date: DAY(FALSE) is 0
+		}
+		return zeroDate{}, false
 	}
 	s := strings.TrimSpace(ValueToStringKey(v))
 	if len(s) < 10 || s[4] != '-' || s[7] != '-' {

@@ -1050,7 +1050,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   bytes) are DOUBLE in MySQL: no exact BIGINT/UNSIGNED result and no 1690
   past BIGINT (`arithmeticText` in `addValues`/`subtractValues`/
   `multiplyValues`). Numbers as TIME seconds round their fraction to
-  microseconds (`hhmmssNumber`), not truncate.
+  microseconds (`hhmmssNumber`), not truncate; a TIME text's fraction is
+  digits only (`parseTimeValue`), and TIME() rounds past six digits.
+  RADIANS/DEGREES multiply by `radiansPerDegree`/`degreesPerRadian`
+  (MySQL's M_PI/180 in double), not x * Pi / 180.
 - **Number vs string comparisons** — comparison operators, `<=>`, IN
   lists (value sets too: `inValueKeys` gives a non-numeric string an
   "n:" key), IN subqueries and BETWEEN compare a number with a

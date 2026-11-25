@@ -2843,7 +2843,7 @@ func evaluateMathFunctionRaw(funcName string, evalArgs []interface{}) (interface
 			return nil, true, nil
 		}
 		if f, ok := toFloat64(evalArgs[0]); ok {
-			return f * math.Pi / 180.0, true, nil
+			return f * radiansPerDegree, true, nil
 		}
 		return nil, true, nil
 
@@ -2852,7 +2852,7 @@ func evaluateMathFunctionRaw(funcName string, evalArgs []interface{}) (interface
 			return nil, true, nil
 		}
 		if f, ok := toFloat64(evalArgs[0]); ok {
-			return f * 180.0 / math.Pi, true, nil
+			return f * degreesPerRadian, true, nil
 		}
 		return nil, true, nil
 
@@ -4337,3 +4337,12 @@ func isUint64(v interface{}) bool {
 	_, ok := v.(uint64)
 	return ok
 }
+
+// MySQL's RADIANS and DEGREES multiply by M_PI/180 and 180/M_PI computed
+// in double precision (Item_func_units); x * Pi / 180 differs in the last
+// bit (RADIANS(3.14159) was 0.05483108924772865 for 0.05483108924772866).
+var (
+	piDouble         = math.Pi
+	radiansPerDegree = piDouble / 180.0
+	degreesPerRadian = 180.0 / piDouble
+)
