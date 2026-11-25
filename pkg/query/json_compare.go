@@ -361,7 +361,44 @@ func jsonLogicalOperand(ev Evaluator, e Expression, v interface{}) (int64, bool)
 	if kind == 0 && v != nil {
 		kind = jsonColumnKind(ev, e)
 	}
-	return jsonConditionValueKind(kind, v)
+	if t, ok := jsonConditionValueKind(kind, v); ok {
+		return t, true
+	}
+	return temporalTruth(ev, e, v)
+}
+
+// temporalTruth reads a DATE/DATETIME/TIME-typed operand of a condition
+// as its number, as MySQL does: TIME(3.14159) is 3, true (as text,
+// '00:00:03.14159' had no leading number and was false).
+func temporalTruth(ev Evaluator, e Expression, v interface{}) (int64, bool) {
+	if !isTextValue(v) {
+		return 0, false
+	}
+	te, ok := ev.(TemporalNumberEvaluator)
+	if !ok {
+		return 0, false
+	}
+	n, ok := te.TemporalNumber(e, v)
+	if !ok {
+		return 0, false
+	}
+	switch x := n.(type) {
+	case int64:
+		return boolTruth(x != 0), true
+	case float64:
+		return boolTruth(x != 0), true
+	case Decimal:
+		r := x.Rat()
+		return boolTruth(r != nil && r.Sign() != 0), true
+	}
+	return 0, false
+}
+
+func boolTruth(b bool) int64 {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 func jsonConditionValueKind(kind int, v interface{}) (int64, bool) {

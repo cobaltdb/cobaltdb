@@ -3856,7 +3856,8 @@ func evaluateWhere(c *Catalog, row []interface{}, columns []ColumnDef, where que
 	}
 
 	// Evaluate the expression
-	result, err := evaluateExpression(c, row, columns, where, args)
+	ctx := NewEvalContext(c, row, columns, args)
+	result, err := ctx.evaluate(where)
 	if err != nil {
 		return false, err
 	}
@@ -3895,6 +3896,9 @@ func evaluateWhere(c *Catalog, row []interface{}, columns []ColumnDef, where que
 			return n != 0, nil
 		}
 	case string, *string, StringBox, []byte:
+		if n, ok := ctx.TemporalNumber(where, v); ok {
+			return toBool(n), nil // WHERE time_col: the time's number ('00:00:05' is 5)
+		}
 		return toBool(v), nil // by the leading number, as MySQL (stringTruthy)
 	}
 

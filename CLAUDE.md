@@ -1053,7 +1053,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`jsonIntCondition` in `evalConditionOperand`: true 1, false/null/
   arrays/objects 0), while WHERE/NOT/AND/OR/IS TRUE count every JSON value
   but the number 0 as true (`JSONConditionValue`, `jsonLogicalOperand`,
-  JSON columns included). Otherwise a condition's value is true when it is a non-zero
+  JSON columns included). A DATE/DATETIME/TIME-typed condition is its
+  number (`temporalTruth`; WHERE through `TemporalNumber` in
+  `evaluateWhere`): '00:00:05' is true. Otherwise a condition's value is true when it is a non-zero
   number; a string counts by the number at its start (`stringTruthy`:
   '0', 'abc' and '' are false), as in MySQL; `toBool` and `evaluateWhere`
   apply it.

@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A TIME value used as a condition is its number, as in MySQL 8.4:
+  `WHERE time_col`, `IF(TIME('00:00:03'), ...)`, `NOT`, `AND`/`OR`, `XOR`
+  and `IS TRUE` treat `00:00:05` as 5, true (as text it had no leading
+  number and was false).
 - A division with a text operand is DOUBLE (`' 5 ' / -9223372036854775808`
   is `-5.421010862427522e-19`; it was 0), `DIV` of a BIGINT past 2^53 and
   a DECIMAL is exact (`9223372036854775807 DIV 3.14159` is

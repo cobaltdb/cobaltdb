@@ -1966,6 +1966,9 @@ func evalConditionOperand(ev Evaluator, e Expression) (interface{}, error) {
 			return n, nil
 		}
 	}
+	if t, ok := temporalTruth(ev, e, v); ok {
+		return t, nil // IF(TIME(...), ...): the time's number
+	}
 	return v, nil
 }
 
