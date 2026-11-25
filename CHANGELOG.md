@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **CHAR() of values past BIGINT writes their low 32 bits.**
+  `CHAR(18446744073709551615)` and `CHAR(9223372036854775807)` were 0x00; as
+  in MySQL they are 0xFFFFFFFF.
+
 - **SIN/COS/TAN/COT of huge arguments are correctly rounded.** Arguments
   past 2^20 went through Go's math package, a few units in the last place
   off glibc (MySQL's libm): COS(-9223372036854775808) was 0.0118000765128003,

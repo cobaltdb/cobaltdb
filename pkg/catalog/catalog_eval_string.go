@@ -1022,7 +1022,15 @@ func evalStringChar(evalArgs []interface{}) funcResult {
 		// MySQL: a number is rounded (CHAR(77.5) is 'N'), a string read
 		// as its leading integer (CHAR('77.6') is 'M').
 		var f float64
+		var exact uint64
+		isExact := false
 		switch v := arg.(type) {
+		case int64:
+			exact, isExact = uint64(v), true
+		case uint64:
+			// The low 32 bits of a BIGINT UNSIGNED value:
+			// CHAR(18446744073709551615) is 0xFFFFFFFF (it was 0x00).
+			exact, isExact = v, true
 		case string, StringBox:
 			s := strings.TrimSpace(ValueToStringKey(v))
 			n := 0
@@ -1041,7 +1049,17 @@ func evalStringChar(evalArgs []interface{}) funcResult {
 		// without leading zero bytes (CHAR(256) is 0x0100, CHAR(0) one
 		// 0x00 byte), modulo 2^32; it used to be read as a code point
 		// (SQLite's char()), so CHAR(200) gave two UTF-8 bytes.
-		n := uint32(int64(f))
+		var n uint32
+		switch {
+		case isExact:
+			n = uint32(exact)
+		case f >= math.MaxInt64:
+			n = math.MaxUint32 // past BIGINT it saturates (its low 32 bits are all ones)
+		case f <= math.MinInt64:
+			n = 0
+		default:
+			n = uint32(int64(f))
+		}
 		var buf [4]byte
 		binary.BigEndian.PutUint32(buf[:], n)
 		k := 0
