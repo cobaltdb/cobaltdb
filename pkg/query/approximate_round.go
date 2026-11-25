@@ -214,14 +214,14 @@ func leadingDouble(s string) float64 {
 // false for other operands.
 func approximateArithmetic(ev Evaluator, e *BinaryExpr, left, right interface{}) (interface{}, bool, error) {
 	switch e.Operator {
-	case TokenPlus, TokenMinus, TokenStar:
+	case TokenPlus, TokenMinus, TokenStar, TokenPercent:
 	default:
 		return nil, false, nil
 	}
 	l, lok := plainFloat(left)
 	r, rok := plainFloat(right)
-	if !lok || !rok {
-		return nil, false, nil
+	if !lok || !rok || (e.Operator == TokenPercent && r == 0) {
+		return nil, false, nil // a zero divisor is the evaluator's (NULL or 1365)
 	}
 	_, lf := left.(float64)
 	_, rf := right.(float64)
@@ -238,6 +238,10 @@ func approximateArithmetic(ev Evaluator, e *BinaryExpr, left, right interface{})
 		v = l + r
 	case TokenMinus:
 		v = l - r
+	case TokenPercent:
+		// fmod, as MySQL's DOUBLE %: 3.14159 % 1e0 is 0.14158999999999988
+		// (the DECIMAL remainder 0.14159 was taken).
+		return math.Mod(l, r), true, nil
 	default:
 		v = l * r
 	}

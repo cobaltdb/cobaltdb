@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- `%` and `MOD` with a DOUBLE operand are fmod, as in MySQL 8.4:
+  `3.14159 % 1e0` is `0.14158999999999988` (the DECIMAL remainder was
+  taken).
 - A text `BETWEEN` bound that names no date is the zero date next to a
   DATE/DATETIME/TIMESTAMP column, as in MySQL 8.4:
   `t BETWEEN 'a' AND '2024-12-31'` holds and `t BETWEEN 0 AND 'b'` does

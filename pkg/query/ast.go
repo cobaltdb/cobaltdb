@@ -2203,6 +2203,9 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	if strings.EqualFold(e.Name, "MOD") && len(e.Args) == 2 && len(args) == 2 {
 		// MOD(x, y) is x % y, exact past 2^53 for DECIMAL operands.
 		mod := &BinaryExpr{Left: e.Args[0], Operator: TokenPercent, Right: e.Args[1]}
+		if v, ok, err := approximateArithmetic(ev, mod, args[0], args[1]); ok {
+			return v, err // a DOUBLE operand: fmod
+		}
 		if v, ok := decimalArithmeticExact(ev, mod, args[0], args[1]); ok {
 			return v, nil
 		}
