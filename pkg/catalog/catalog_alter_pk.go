@@ -166,7 +166,7 @@ func (c *Catalog) alterTablePrimaryKey(tableName string, columns []string, dropp
 				if deleted {
 					continue
 				}
-				return fmt.Errorf("invalid use of NULL value: a row holds NULL in a primary key column")
+				return fmt.Errorf("Invalid use of NULL value") //nolint:staticcheck // MySQL's message (1138): a row holds NULL in a new primary key column
 			}
 			key = k
 		}

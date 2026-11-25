@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Duplicate-key errors write a DECIMAL value at its column's scale, as
+  MySQL 8.4 does (`Duplicate entry '0.0' for key 't.u'` for DECIMAL(4,1),
+  `'1.500-0.0'` for a composite key); they wrote the index key's number
+  ('0'). ADD PRIMARY KEY over a column holding NULL reports MySQL's 1138
+  message alone ("Invalid use of NULL value").
+
 - A DEFAULT on a generated column (CREATE TABLE, ADD COLUMN, MODIFY,
   ALTER COLUMN SET DEFAULT) is refused with 1221 "Incorrect usage of
   DEFAULT and generated column", as in MySQL 8.4. `MODIFY` turns a STORED

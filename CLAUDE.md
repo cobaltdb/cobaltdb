@@ -2620,8 +2620,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   with `duplicatePrimaryKeyError`/`duplicateColumnError`/
   `duplicateIndexError`, never with fmt.Errorf), and
   `mysqlDuplicateEntryMessage` rewords other texts; a folded
-  (case-insensitive) index reports the value written, not its key
-  (`duplicateIndexRowError`). 1048 messages read
+  (case-insensitive) index reports the value written, not its key, and a
+  DECIMAL one at its column's scale (`duplicateIndexRowError`,
+  `decimalKeyText`). 1048 messages read
   `Column 'c' cannot be null` (`mysqlNotNullMessage`); a NOT NULL column
   without a default that an INSERT leaves out is 1364
   (`catalog.ErrNoDefaultValue`, checked in `buildInsertRow` when the table

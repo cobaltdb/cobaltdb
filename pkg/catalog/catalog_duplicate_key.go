@@ -2,7 +2,10 @@ package catalog
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
 // DuplicateKeyError is a UNIQUE or PRIMARY KEY violation. Error() keeps the
@@ -64,26 +67,51 @@ func duplicateIndexError(table string, index *IndexDef, indexName, indexKey stri
 // duplicateIndexRowError is duplicateIndexError for a row being written:
 // a case-insensitive (folded) index keeps lower-cased values, so the value
 // MySQL reports - the one written, 'A', not the key 'a' - is taken from
-// the row.
+// the row, as is a DECIMAL value, which MySQL writes at its column's scale
+// ('0.0' for DECIMAL(4,1), not the key's '0').
 func duplicateIndexRowError(table *TableDef, index *IndexDef, indexName, indexKey string, row []interface{}) error {
 	err := duplicateIndexError(table.Name, index, indexName, indexKey)
-	if index == nil || !index.Folded || row == nil {
+	if index == nil || row == nil {
 		return err
 	}
+	rewrite := index.Folded
 	parts := make([]string, 0, len(index.Columns))
 	for _, col := range index.Columns {
 		i := table.GetColumnIndex(col)
-		if i < 0 || i >= len(row) {
+		if i < 0 || i >= len(row) || i >= len(table.Columns) {
 			return err
 		}
-		if row[i] == nil {
+		switch text, scaled := decimalKeyText(&table.Columns[i], row[i]); {
+		case row[i] == nil:
 			parts = append(parts, "NULL")
-		} else {
+		case scaled:
+			parts = append(parts, text)
+			rewrite = true
+		default:
 			parts = append(parts, ValueToStringKey(row[i]))
 		}
 	}
-	err.(*DuplicateKeyError).Value = strings.Join(parts, "-")
+	if rewrite {
+		err.(*DuplicateKeyError).Value = strings.Join(parts, "-")
+	}
 	return err
+}
+
+// decimalKeyText is v written at its DECIMAL(p,s) column's scale s > 0.
+func decimalKeyText(col *ColumnDef, v interface{}) (string, bool) {
+	l := declaredLimitsFor(col.SQLType)
+	if !l.isDecimal || l.scale <= 0 {
+		return "", false
+	}
+	switch x := v.(type) {
+	case float64:
+		return strconv.FormatFloat(x, 'f', l.scale, 64), true
+	case int64:
+		return strconv.FormatInt(x, 10) + "." + strings.Repeat("0", l.scale), true
+	case query.Decimal:
+		return x.Rat().FloatString(l.scale), true
+	}
+	return "", false
 }
 
 // mysqlIndexKeyValue shows an index key as MySQL does: the values without
