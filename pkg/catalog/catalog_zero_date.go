@@ -237,18 +237,28 @@ func (ctx *EvalContext) TemporalNumber(e query.Expression, v interface{}) (inter
 	if base == "" {
 		return v, false
 	}
+	if n, ok := temporalTextNumber(s, base == "TIME"); ok {
+		return n, true
+	}
+	return v, false
+}
+
+// temporalTextNumber is the number MySQL reads a DATE, DATETIME,
+// TIMESTAMP or TIME value s as: its digits, a TIME's sign and any
+// fraction kept ('2024-03-05 10:11:12.5' is 20240305101112.5).
+func temporalTextNumber(s string, isTime bool) (interface{}, bool) {
 	whole, frac, _ := strings.Cut(strings.TrimSpace(s), ".")
 	digits := strings.Map(func(r rune) rune {
 		if r >= '0' && r <= '9' {
 			return r
 		}
-		if r == '-' && base == "TIME" {
+		if r == '-' && isTime {
 			return r
 		}
 		return -1
 	}, whole)
 	if digits == "" {
-		return v, false
+		return nil, false
 	}
 	if frac != "" {
 		// 20240101000000.123456 has more digits than a float64 holds.
@@ -258,11 +268,11 @@ func (ctx *EvalContext) TemporalNumber(e query.Expression, v interface{}) (inter
 		if f, err := strconv.ParseFloat(digits+"."+frac, 64); err == nil {
 			return f, true
 		}
-		return v, false
+		return nil, false
 	}
 	n, err := strconv.ParseInt(digits, 10, 64)
 	if err != nil {
-		return v, false
+		return nil, false
 	}
 	return n, true
 }

@@ -874,7 +874,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   both rewrite rows (values are positional) and record
   `undoAlterModifyColumn`, which restores columns, rows and indexes on
   rollback. MODIFY converts each existing value through
-  `ColumnStoredValue` (strict errors, non-strict nearest values). Every
+  `ColumnStoredValue` (strict errors, non-strict nearest values); a
+  temporal value going to a numeric type is its number first
+  (`temporalTextNumber`: '2024-03-04' is 20240304). Every
   ALTER TABLE runs in an implicit transaction, on `:memory:` databases
   too (`execute`), so a failing action undoes the earlier ones. ALTER INDEX i
   VISIBLE/INVISIBLE (action INDEX_VISIBILITY) sets `IndexDef.Invisible`

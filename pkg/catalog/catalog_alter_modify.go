@@ -185,6 +185,8 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 	// does (NULL, 5, NULL, 0 become 1, 5, 6, 7); they were kept.
 	numbering := newCol.AutoIncrement && !old.AutoIncrement
 	var autoMax int64
+	fromTemporal := temporalBaseType(old.SQLType)
+	toNumber := numericBaseTypes[hintBaseType(strings.ToUpper(strings.TrimSpace(newCol.SQLType)))]
 	if tree, ok := c.tableTrees[stmt.Table]; ok && stmt.Action == "MODIFY" {
 		newlyUnique := newCol.Unique && !old.Unique
 		seen := map[string]bool{}
@@ -231,6 +233,20 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 			}
 			if newCol.Type == "TEXT" {
 				v, _ = convertColumnValue(newCol, v) // a number becomes its text
+			} else if fromTemporal != "" && toNumber {
+				// MODIFY d INT: a date is its number (20240304), a TIME
+				// its signed digits, as MySQL converts them; the text was
+				// read as a string ('2024-03-04' truncated to 2024, 1265).
+				var s string
+				switch x := v.(type) {
+				case string:
+					s = x
+				case StringBox:
+					s = x.String()
+				}
+				if n, ok := temporalTextNumber(s, fromTemporal == "TIME"); ok && s != "" {
+					v = n
+				}
 			}
 			// The value is converted and checked as a write to the new
 			// type would store it (enforceColumnTypes): a narrower VARCHAR,
@@ -550,4 +566,22 @@ func typeLengthArg(upper string) (int, bool) {
 	first, _, _ := strings.Cut(upper[open+1:end], ",")
 	n, err := strconv.Atoi(strings.TrimSpace(first))
 	return n, err == nil
+}
+
+// temporalBaseType is DATE, DATETIME, TIMESTAMP or TIME for a column of
+// that declared type, else "".
+func temporalBaseType(sqlType string) string {
+	switch base := hintBaseType(strings.ToUpper(strings.TrimSpace(sqlType))); base {
+	case "DATE", "DATETIME", "TIMESTAMP", "TIME":
+		return base
+	}
+	return ""
+}
+
+// numericBaseTypes are the declared types MySQL converts a temporal value
+// to a number for.
+var numericBaseTypes = map[string]bool{
+	"TINYINT": true, "SMALLINT": true, "MEDIUMINT": true, "INT": true, "INTEGER": true, "BIGINT": true,
+	"DECIMAL": true, "DEC": true, "NUMERIC": true, "FIXED": true, "FLOAT": true, "DOUBLE": true, "REAL": true,
+	"BIT": true, "BOOL": true, "BOOLEAN": true, "SERIAL": true,
 }

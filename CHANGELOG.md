@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- `ALTER TABLE ... MODIFY` from DATE/DATETIME/TIMESTAMP/TIME to a numeric
+  type converts each value to its number, as MySQL 8.4 does: '2024-03-04'
+  becomes 20240304, '-10:20:30' becomes -102030, and a value too large for
+  the new type fails with 1264. The text was read as a string, so the
+  statement failed with 1265.
+
 - CHECK constraints and generated columns that name a column the table
   lacks are refused as in MySQL 8.4: 3820 for a table CHECK of CREATE
   TABLE, 3813 for a column-level CHECK that names another column, 1054
