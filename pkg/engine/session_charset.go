@@ -25,6 +25,21 @@ func (s *Session) SetConnectionCharset(cs string) {
 	s.reportCharsetsLocked(true)
 }
 
+// SetConnectionCollation sets collation_connection to the collation the
+// client announced in the handshake (MySQL does), which string literals
+// and placeholders compare under; "" leaves the server's default.
+func (s *Session) SetConnectionCollation(name string) {
+	if name == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.systemVars == nil {
+		s.systemVars = make(map[string]interface{})
+	}
+	s.systemVars["COLLATION_CONNECTION"] = name
+}
+
 // ClientLatin1 reports character_set_client latin1 (lock-free).
 func (s *Session) ClientLatin1() bool { return s.clientLatin1.Load() }
 

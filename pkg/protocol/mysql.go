@@ -830,14 +830,17 @@ type MySQLClient struct {
 	// handshakeCharset is the character set the client connected with
 	// (mysql_charset.go); COM_RESET_CONNECTION returns to it.
 	handshakeCharset string
-	baseCtx          context.Context // ctx without the session
-	authResponse     []byte          // raw auth response from client handshake
-	clientPlugin     string          // auth plugin the client answered with ("" if not sent)
-	scramble         []byte          // 20-byte random challenge sent in handshake (FIX-004)
-	sequence         byte            // packet sequence number for proper protocol flow
-	connectTime      time.Time
-	stmts            map[uint32]*preparedStmt
-	nextStmtID       uint32
+	// handshakeCollation names the handshake's collation: the session's
+	// collation_connection (collationNameForID).
+	handshakeCollation string
+	baseCtx            context.Context // ctx without the session
+	authResponse       []byte          // raw auth response from client handshake
+	clientPlugin       string          // auth plugin the client answered with ("" if not sent)
+	scramble           []byte          // 20-byte random challenge sent in handshake (FIX-004)
+	sequence           byte            // packet sequence number for proper protocol flow
+	connectTime        time.Time
+	stmts              map[uint32]*preparedStmt
+	nextStmtID         uint32
 	// longDataTotal is the running total of bytes buffered via
 	// COM_STMT_SEND_LONG_DATA across all prepared statements on this
 	// connection. It bounds aggregate memory: the per-parameter cap alone
@@ -1026,8 +1029,10 @@ func (c *MySQLClient) readHandshakeResponse() error {
 
 	capFlags := binary.LittleEndian.Uint32(payload[0:4])
 	c.handshakeCharset = charsetForCollationID(payload[8])
+	c.handshakeCollation = collationNameForID(payload[8])
 	if c.session != nil {
 		c.session.SetConnectionCharset(c.handshakeCharset)
+		c.session.SetConnectionCollation(c.handshakeCollation)
 	}
 	offset := 4 + 4 + 1 + 23 // skip capFlags(4) + maxPacketSize(4) + charset(1) + reserved(23) = 32
 
@@ -3608,6 +3613,7 @@ func (c *MySQLClient) resetSession() {
 	c.session.SetReportChangedRows(c.capabilities&mysqlClientFoundRows == 0)
 	if c.handshakeCharset != "" {
 		c.session.SetConnectionCharset(c.handshakeCharset) // COM_RESET_CONNECTION keeps it
+		c.session.SetConnectionCollation(c.handshakeCollation)
 	}
 	if c.server != nil {
 		c.session.SetSystemVariable("version", c.server.version)

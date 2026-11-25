@@ -2560,7 +2560,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   types to LONGLONG/DOUBLE because sizes are not enforced.
 - Connection character sets: the session keeps character_set_client and
   character_set_results (handshake collation, SET NAMES / CHARACTER SET,
-  `engine/session_charset.go`); with latin1 the MySQL protocol converts
+  `engine/session_charset.go`); the handshake's collation is also
+  collation_connection (`collationNameForID`, `Session.SetConnectionCollation`:
+  go-sql-driver's utf8mb4_general_ci makes literals compare under it); with latin1 the MySQL protocol converts
   COM_QUERY/PREPARE text, VARCHAR/STRING execute parameters, text result
   values (columns whose charset is 45, `latin1Columns`), column names and
   error messages (`pkg/protocol/mysql_charset.go`). Storage is always

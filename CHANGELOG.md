@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **The handshake's collation is the session's collation_connection.** As
+  in MySQL, the collation a client announces when it connects (go-sql-driver:
+  utf8mb4_general_ci, MySQL 8 clients: utf8mb4_0900_ai_ci) is reported by
+  @@collation_connection, and string literals and placeholders compare under
+  it (`'ß' = 's'` is true under general_ci). It was the server default for
+  every client. Column comparisons keep the column's collation.
+
 - **REGEXP_REPLACE reads number arguments as text.** `REGEXP_REPLACE(123,
   'a', 'x')` returned '' and a number pattern failed with "Illegal argument
   to a regular expression"; as in MySQL they are read as their text (123).

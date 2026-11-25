@@ -106,6 +106,48 @@ func utf8ToLatin1(s string) string {
 }
 
 // charsetForCollationID names the character set of a handshake collation.
+// collationNameForID names the collations clients announce in the
+// handshake ("" for others): MySQL makes it the session's
+// collation_connection, which string literals compare under (go-sql-driver
+// sends 45, utf8mb4_general_ci; MySQL 8 clients 255).
+func collationNameForID(id byte) string {
+	switch id {
+	case 5:
+		return "latin1_german1_ci"
+	case 8:
+		return "latin1_swedish_ci"
+	case 11:
+		return "ascii_general_ci"
+	case 31:
+		return "latin1_german2_ci"
+	case 33:
+		return "utf8mb3_general_ci"
+	case 45:
+		return "utf8mb4_general_ci"
+	case 46:
+		return "utf8mb4_bin"
+	case 47:
+		return "latin1_bin"
+	case 48:
+		return "latin1_general_ci"
+	case 63:
+		return "binary"
+	case 65:
+		return "ascii_bin"
+	case 83:
+		return "utf8mb3_bin"
+	case 192:
+		return "utf8mb3_unicode_ci"
+	case 224:
+		return "utf8mb4_unicode_ci"
+	case 246:
+		return "utf8mb4_unicode_520_ci"
+	case 255:
+		return "utf8mb4_0900_ai_ci"
+	}
+	return ""
+}
+
 func charsetForCollationID(id byte) string {
 	switch id {
 	case 5, 8, 15, 31, 47, 48, 49, 94:
