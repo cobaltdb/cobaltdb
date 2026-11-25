@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- SHOW CREATE TABLE and `information_schema.COLUMNS.COLUMN_DEFAULT` show
+  literal defaults of integer columns as the column stores them, as
+  MySQL 8.4 does: `SMALLINT DEFAULT 2.75` is '3', `INT DEFAULT '7.5'` is
+  '8', `TINYINT DEFAULT -2.5` is '-3', `INT DEFAULT 0x10` is '16' (it was
+  printed as an expression default).
+
 - `ALTER TABLE ... MODIFY` from TIME to DATETIME, TIMESTAMP or DATE puts
   each time on the statement's day (past 24 hours on later days), as
   MySQL 8.4 does; it failed with 1292.

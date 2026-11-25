@@ -144,19 +144,31 @@ func mysqlColumnDefaultText(col ColumnDef) string {
 	return mysqlDefaultText(col.Default)
 }
 
-// temporalDefaultText is a DATE/DATETIME/TIMESTAMP/TIME/YEAR column's
-// literal default as the column stores it, as MySQL shows it: DATE
-// '2024-1-2' is 2024-01-02, TIME(2) '10:00:00' is 10:00:00.00, YEAR 24
-// is 2024. ok is false for other columns and defaults (functions, NULL).
+// temporalDefaultText is a DATE/DATETIME/TIMESTAMP/TIME/YEAR or integer
+// column's literal default as the column stores it, as MySQL shows it:
+// DATE '2024-1-2' is 2024-01-02, TIME(2) '10:00:00' is 10:00:00.00, YEAR
+// 24 is 2024, SMALLINT 2.75 is 3, INT 0x10 is 16. ok is false for other
+// columns and defaults (functions, NULL).
 func temporalDefaultText(col *ColumnDef) (string, bool) {
 	if col.SQLType == "" || col.DefaultIsExpr || col.Default == "" || strings.EqualFold(col.Default, "NULL") {
 		return "", false
 	}
 	l := declaredLimitsFor(col.SQLType)
-	if l.temporal == temporalNone && !l.isTime && !l.isYear {
+	integer := integerBaseTypes[hintBaseType(strings.ToUpper(strings.TrimSpace(col.SQLType)))]
+	if l.temporal == temporalNone && !l.isTime && !l.isYear && !integer {
 		return "", false
 	}
 	def := col.Default
+	if integer {
+		// INT DEFAULT 0x10 is 16, as MySQL shows it.
+		if m := hexDefault.FindStringSubmatch(def); m != nil {
+			n, err := strconv.ParseUint(m[1]+m[2], 16, 64)
+			if err != nil {
+				return "", false
+			}
+			def = strconv.FormatUint(n, 10)
+		}
+	}
 	if !mysqlNumericDefault.MatchString(def) && !(len(def) >= 2 && def[0] == '\'' && def[len(def)-1] == '\'') {
 		return "", false // CURRENT_TIMESTAMP and other functions
 	}
@@ -169,8 +181,19 @@ func temporalDefaultText(col *ColumnDef) (string, bool) {
 		return strings.NewReplacer(`\`, `\\`, "'", "''").Replace(x), true
 	case int64:
 		return strconv.FormatInt(x, 10), true
+	case uint64:
+		return strconv.FormatUint(x, 10), true
 	}
 	return "", false
+}
+
+// hexDefault is a hex literal default as stored (X'10' or 0x10).
+var hexDefault = regexp.MustCompile(`^(?:[xX]'([0-9a-fA-F]*)'|0x([0-9a-fA-F]+))$`)
+
+// integerBaseTypes are the integer declared types whose literal defaults
+// MySQL shows as the stored integer (SMALLINT DEFAULT 2.75 is '3').
+var integerBaseTypes = map[string]bool{
+	"TINYINT": true, "SMALLINT": true, "MEDIUMINT": true, "INT": true, "INTEGER": true, "BIGINT": true,
 }
 
 // mysqlNoDefaultType reports whether MySQL prints a nullable column of
