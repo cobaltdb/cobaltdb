@@ -671,6 +671,12 @@ var mysqlMoreHandlers = map[string]functionHandler{
 		if t, ok := argTime(args, 0); ok {
 			return t.Month().String(), nil
 		}
+		if len(args) > 0 {
+			// A zero-day date has a month: MONTHNAME(1000) is October.
+			if z, ok := parseZeroDate(args[0]); ok && z.month >= 1 && z.month <= 12 {
+				return time.Month(z.month).String(), nil
+			}
+		}
 		return nil, nil
 	},
 	"QUARTER": dateFieldFunc(func(t time.Time) int64 { return int64(t.Month()-1)/3 + 1 }, "QUARTER"),

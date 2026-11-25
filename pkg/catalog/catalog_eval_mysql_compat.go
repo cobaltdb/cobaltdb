@@ -521,6 +521,14 @@ var mysqlCompatHandlers = map[string]functionHandler{
 	"LAST_DAY": func(args []interface{}) (interface{}, error) {
 		t, ok := mysqlCompatDateArg(args)
 		if !ok {
+			// A zero-day date with a month has a last day:
+			// LAST_DAY(1000) is 2000-10-31, LAST_DAY('2024-02-00') 2024-02-29.
+			if len(args) > 0 {
+				if z, isZero := parseZeroDate(args[0]); isZero && z.year >= 1 && z.month >= 1 && z.month <= 12 {
+					m := time.Month(z.month)
+					return fmt.Sprintf("%04d-%02d-%02d", z.year, z.month, daysIn(z.year, m)), nil
+				}
+			}
 			return nil, nil
 		}
 		return fmt.Sprintf("%04d-%02d-%02d", t.Year(), int(t.Month()), daysIn(t.Year(), t.Month())), nil

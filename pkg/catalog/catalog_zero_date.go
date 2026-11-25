@@ -35,6 +35,13 @@ func parseZeroDate(v interface{}) (zeroDate, bool) {
 		return zeroDate{}, false
 	case int64:
 		return zeroDateNumber(n)
+	case float64:
+		// A whole number is a date number too: DAY(1e3) is DAY(1000), the
+		// zero-day date 2000-10-00.
+		if n == math.Trunc(n) && math.Abs(n) < 1e15 {
+			return zeroDateNumber(int64(n))
+		}
+		return zeroDate{}, false
 	case bool:
 		if !n {
 			return zeroDateNumber(0) // FALSE is 0, the zero date: DAY(FALSE) is 0

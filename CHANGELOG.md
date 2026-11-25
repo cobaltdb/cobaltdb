@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Zero-day date numbers behave as in MySQL.** A whole DOUBLE is a date
+  number like an integer (`DAY(1e3)` is 0 and `MONTH(1e3)` is 10, the date
+  2000-10-00; they were NULL), and a zero-day date with a month has a
+  MONTHNAME and a LAST_DAY (`LAST_DAY('2024-02-00')` is 2024-02-29).
+
 - **Time functions read a time before trailing junk; ADDDATE(d, n) rounds
   n.** As in MySQL, `TIME('10:30x')` is 10:30:00, `HOUR('1:2:3abc')` 1 and
   `TIME_TO_SEC('5 x')` 5 (they were NULL); a TIME column still refuses such

@@ -749,7 +749,8 @@ func dateTimeFunc(layout string) func(args []interface{}) (interface{}, error) {
 		t, ok := parseModifiedTimeValue(args[0], args[1:])
 		if !ok {
 			_, number := args[0].(int64) // DATE(0) and DATE(FALSE) are NULL in MySQL
-			if _, isBool := args[0].(bool); isBool {
+			switch args[0].(type) {
+			case bool, float64: // DATE(FALSE), DATE(1e3): no zero date
 				number = true
 			}
 			if z, isZero := parseZeroDate(args[0]); isZero && !number && len(args) == 1 && layout == "2006-01-02" {
