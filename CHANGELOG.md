@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- `SOUNDEX` counts MySQL's letters: A-Z, a-z and every character from
+  U+00C0. An emoji or other symbol first character is kept
+  (`SOUNDEX('💡b')` is `'💡100'`; it was `'B000'`) and characters such
+  as `ª` are skipped.
+
 - `ROUND` of a BIGINT with negative digits whose result does not fit a
   BIGINT fails with 1690, as in MySQL 8.4:
   `ROUND(9223372036854775806, -1)` and `ROUND(9223372036854775807, -19)`

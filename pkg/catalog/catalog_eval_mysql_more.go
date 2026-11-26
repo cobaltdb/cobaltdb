@@ -539,7 +539,9 @@ var mysqlNumberLocales = map[string]numberLocale{
 
 // soundex is MySQL's SOUNDEX (no 4-character cap). Only A-Z have codes;
 // a first letter outside ASCII is kept as written (SOUNDEX('ébène') is
-// 'é150'), where the first byte of its UTF-8 form was written.
+// 'é150'), where the first byte of its UTF-8 form was written. Letters
+// are MySQL's my_uni_isalpha: A-Z, a-z and every character from U+00C0
+// (SOUNDEX('💡b') is '💡100'; Unicode's letter class skipped it).
 func soundex(s string) string {
 	codes := map[rune]byte{'B': '1', 'F': '1', 'P': '1', 'V': '1', 'C': '2', 'G': '2', 'J': '2', 'K': '2',
 		'Q': '2', 'S': '2', 'X': '2', 'Z': '2', 'D': '3', 'T': '3', 'L': '4', 'M': '5', 'N': '5', 'R': '6'}
@@ -547,7 +549,7 @@ func soundex(s string) string {
 	var last byte
 	chars := 0
 	for _, r := range s {
-		if !unicode.IsLetter(r) {
+		if (r < 'A' || r > 'Z') && (r < 'a' || r > 'z') && r < 0xC0 {
 			continue
 		}
 		if r < utf8.RuneSelf {
