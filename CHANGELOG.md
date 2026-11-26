@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A SELECT over a view or derived table whose columns cannot be typed
+  (a view over UNION, for one) still types the expressions that do not
+  read them: `SELECT COUNT(*) FROM v` is BIGINT in the COM_STMT_PREPARE
+  response (it was VARCHAR), and views over set operations are typed by
+  their first branch.
+
 - COM_STMT_PREPARE responses declare MySQL's column types for more
   expressions, where they were VARCHAR because the probe reads no rows:
   BIT_AND/BIT_OR/BIT_XOR and bit operators (BIGINT UNSIGNED), MIN/MAX/

@@ -18,8 +18,14 @@ func TestPrepareResultTypes(t *testing.T) {
 	}
 	defer db.Close()
 	ctx := context.Background()
-	if _, err := db.Exec(ctx, "CREATE TABLE pr (id INT PRIMARY KEY, g INT, u INT UNSIGNED, s VARCHAR(10), f DOUBLE, d DECIMAL(8,2), b TINYINT, dt DATETIME)"); err != nil {
-		t.Fatal(err)
+	for _, q := range []string{
+		"CREATE TABLE pr (id INT PRIMARY KEY, g INT, u INT UNSIGNED, s VARCHAR(10), f DOUBLE, d DECIMAL(8,2), b TINYINT, dt DATETIME)",
+		"CREATE VIEW pv_union AS SELECT g FROM pr UNION SELECT d FROM pr",
+		"CREATE VIEW pv_limit AS SELECT id, g FROM pr ORDER BY g DESC LIMIT 3",
+	} {
+		if _, err := db.Exec(ctx, q); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for _, c := range []struct{ sql, want string }{
 		{"SELECT BIT_OR(g) FROM pr", "BIGINT UNSIGNED"},
@@ -39,6 +45,11 @@ func TestPrepareResultTypes(t *testing.T) {
 		{"SELECT UNIX_TIMESTAMP(), UNIX_TIMESTAMP(dt) FROM pr", "BIGINT,BIGINT"},
 		{"SELECT g & 4, ~g, g << 2 FROM pr", "BIGINT UNSIGNED,BIGINT UNSIGNED,BIGINT UNSIGNED"},
 		{"SELECT IF(g > 0, SIN(g), 'x') FROM pr", ""}, // a string branch: not DOUBLE
+		// Views over set operations and LIMITed views (COUNT(*) over
+		// them was VARCHAR: the view had no typed source).
+		{"SELECT COUNT(*) FROM pv_union", "BIGINT"},
+		{"SELECT * FROM pv_union", "DECIMAL(12,2)"},
+		{"SELECT COUNT(*) FROM pv_limit", "BIGINT"},
 	} {
 		rows, err := db.PrepareColumns(ctx, c.sql, 0)
 		if err != nil {

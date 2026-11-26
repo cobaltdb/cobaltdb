@@ -129,9 +129,13 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 	for _, j := range stmt.Joins {
 		addTable(j.Table)
 	}
-	if len(sources) == 0 && (stmt.From != nil || len(stmt.Joins) > 0) {
+	if len(sources) == 0 && !unknown && (stmt.From != nil || len(stmt.Joins) > 0) {
 		return nil
 	}
+	// With only sources of unknown columns, column references stay
+	// untyped (lookup), while expressions that do not depend on them
+	// are typed: COUNT(*) over a view the pass cannot type was a VARCHAR
+	// in a COM_STMT_PREPARE response.
 	matches := func(s source, qualifier string) bool {
 		return qualifier == "" || strings.EqualFold(qualifier, s.alias) || (s.alias == "" && strings.EqualFold(qualifier, s.name))
 	}
@@ -2129,10 +2133,19 @@ func withViewDepth(ctes map[string]resultSource) map[string]resultSource {
 // starOfOneTable is the visible column names of SELECT * over a single
 // base table.
 func (db *DB) starOfOneTable(sel *query.SelectStmt, star *query.StarExpr, ctes map[string]resultSource) ([]string, bool) {
-	if len(sel.Joins) > 0 || sel.From == nil || sel.From.SubqueryStmt != nil || sel.From.JoinGroup != nil || sel.From.JSONTable != nil {
+	if len(sel.Joins) > 0 || sel.From == nil || sel.From.JoinGroup != nil || sel.From.JSONTable != nil {
 		return nil, false
 	}
 	if star.Table != "" && !strings.EqualFold(star.Table, sel.From.Name) && !strings.EqualFold(star.Table, sel.From.Alias) {
+		return nil, false
+	}
+	if u, isSetOp := sel.From.SubqueryStmt.(*query.UnionStmt); isSetOp && sel.From.Subquery == nil {
+		// SELECT * of a derived set operation (a view over UNION is
+		// stored so): the first branch's columns.
+		src, ok := db.setOpResultSource(u, ctes)
+		return src.cols, ok
+	}
+	if sel.From.SubqueryStmt != nil {
 		return nil, false
 	}
 	if sub := sel.From.Subquery; sub != nil {
