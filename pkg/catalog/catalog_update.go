@@ -303,7 +303,9 @@ func (c *Catalog) processUpdateRowDataSnapshot(ctx context.Context, table *Table
 			newVal, err := evaluateExpression(c, evalRow, table.Columns, setClause.Value, args)
 			if err == nil {
 				newVal = c.doubleToIntegerColumn(setClause.Value, &table.Columns[colIdx], newVal, table.Columns, evalRow, args)
-				newVal = c.temporalToNumberColumn(setClause.Value, &table.Columns[colIdx], newVal, NewEvalContext(c, evalRow, table.Columns, args))
+				setCtx := NewEvalContext(c, evalRow, table.Columns, args)
+				newVal = c.temporalToNumberColumn(setClause.Value, &table.Columns[colIdx], newVal, setCtx)
+				newVal = c.decimalTextColumn(setClause.Value, &table.Columns[colIdx], newVal, setCtx)
 			}
 			if err != nil {
 				return fmt.Errorf("failed to evaluate SET expression for column '%s': %w", setClause.Column, err)
@@ -1363,7 +1365,9 @@ func (c *Catalog) joinedUpdateAsSingle(tableName string, table *TableDef, offset
 				// rounds to even, a DATE column of another table is its
 				// number in a numeric column.
 				v = c.doubleToIntegerColumn(expr, target, v, evalCols, evalRow, args)
-				v = c.temporalToNumberColumn(expr, target, v, NewEvalContext(c, evalRow, evalCols, args))
+				joinCtx := NewEvalContext(c, evalRow, evalCols, args)
+				v = c.temporalToNumberColumn(expr, target, v, joinCtx)
+				v = c.decimalTextColumn(expr, target, v, joinCtx)
 			}
 			return v, err
 		}}})
@@ -1571,7 +1575,9 @@ func (c *Catalog) processUpdateRowData(ctx context.Context, table *TableDef, tre
 			newVal, err := evaluateExpression(c, evalRow, table.Columns, setClause.Value, args)
 			if err == nil {
 				newVal = c.doubleToIntegerColumn(setClause.Value, &table.Columns[colIdx], newVal, table.Columns, evalRow, args)
-				newVal = c.temporalToNumberColumn(setClause.Value, &table.Columns[colIdx], newVal, NewEvalContext(c, evalRow, table.Columns, args))
+				setCtx := NewEvalContext(c, evalRow, table.Columns, args)
+				newVal = c.temporalToNumberColumn(setClause.Value, &table.Columns[colIdx], newVal, setCtx)
+				newVal = c.decimalTextColumn(setClause.Value, &table.Columns[colIdx], newVal, setCtx)
 			}
 			if err != nil {
 				return fmt.Errorf("failed to evaluate SET expression for column '%s': %w", setClause.Column, err)

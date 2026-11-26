@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"math/big"
 	"strconv"
 	"strings"
 )
@@ -332,6 +333,55 @@ func wholeNumber(v interface{}) (float64, bool) {
 		return float64(x), true
 	}
 	return 0, false
+}
+
+// StoredDecimalText is the text MySQL stores for v, the value of a
+// DECIMAL-typed e, in a string column: its scale ('1.500' for a
+// DECIMAL(8,3) 1.5), an AVG its internal fraction in nine-digit words,
+// truncated ('-0.375000000'). ok is false for other expressions.
+func StoredDecimalText(e Expression, v interface{}, ev Evaluator) (string, bool) {
+	if ApproximateExpr(e, ev) {
+		return "", false
+	}
+	inner := e
+	if a, ok := inner.(*AliasExpr); ok {
+		inner = a.Expr
+	}
+	if nl, ok := inner.(*NumberLiteral); ok && nl.Source != nil {
+		inner = nl.Source
+	}
+	division := false
+	switch x := inner.(type) {
+	case *BinaryExpr:
+		division = x.Operator == TokenSlash
+	case *FunctionCall:
+		division = strings.EqualFold(x.Name, "AVG")
+	}
+	if division {
+		// A quotient keeps its internal fraction, nine-digit words,
+		// truncated: i / 3 stores '1.666666666'.
+		sc, ok := decimalScaleOf(inner, ev)
+		if !ok || sc <= 0 {
+			return "", false
+		}
+		digits := (sc + 8) / 9 * 9
+		switch x := v.(type) {
+		case Decimal:
+			if r := x.Rat(); r != nil {
+				return truncateRat(r, digits).FloatString(digits), true
+			}
+		case float64:
+			text := strconv.FormatFloat(x, 'f', digits+3, 64)
+			return text[:len(text)-3], true
+		case int64:
+			return new(big.Rat).SetInt64(x).FloatString(digits), true
+		}
+		return "", false
+	}
+	if t, ok := decimalJSONValue(e, v, ev).(JSONText); ok {
+		return string(t), true
+	}
+	return "", false
 }
 
 // decimalJSONValue returns v, the value of e, as a JSON number written with

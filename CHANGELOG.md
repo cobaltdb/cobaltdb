@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A DECIMAL value written to a text column keeps its scale, as MySQL 8.4
+  writes it: a `DECIMAL(8,3)` 1.5 stores `'1.500'` and the literal 1.50
+  `'1.50'` (they stored `'1.5'`), and a quotient or AVG keeps its internal
+  nine-digit fraction (`i / 3` stores `'1.666666666'`). `INET_ATON` reads
+  a DECIMAL argument's text (`INET_ATON(1.0000)` is 1.0.0.0).
 - Outside strict mode a number written to a short text column is its text
   cut to the column's length, as MySQL 8.4 stores it (`INSERT IGNORE` of
   123456 into `VARCHAR(4)` is `'1234'`; the whole number was stored, and

@@ -325,6 +325,7 @@ var decimalTextFunctions = map[string]bool{
 	"MD5": true, "SHA": true, "SHA1": true, "SHA2": true, "CRC32": true, "TO_BASE64": true,
 	"ASCII": true, "ORD": true, "SOUNDEX": true, "ELT": true,
 	"REGEXP_LIKE": true, "REGEXP_INSTR": true, "REGEXP_SUBSTR": true, "REGEXP_REPLACE": true,
+	"INET_ATON": true, // INET_ATON(1.0000) reads '1.0000': 1.0.0.0
 }
 
 // textOfDecimalArguments writes the DECIMAL arguments of the string

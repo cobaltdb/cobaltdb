@@ -936,6 +936,25 @@ func (c *Catalog) temporalToNumberColumn(expr query.Expression, col *ColumnDef, 
 	return n
 }
 
+// decimalTextColumn is a DECIMAL-typed number written to a text column as
+// MySQL writes it, with its scale: a DECIMAL(8,3) 1.5 stores '1.500' and
+// the literal 1.50 '1.50' (they stored '1.5'); an AVG keeps its internal
+// nine-digit fraction ('-0.375000000'), as in MySQL.
+func (c *Catalog) decimalTextColumn(expr query.Expression, col *ColumnDef, val interface{}, ctx *EvalContext) interface{} {
+	switch val.(type) {
+	case float64, int64, query.Decimal:
+	default:
+		return val
+	}
+	if col == nil || col.Type != "TEXT" || !columnStoresText(col) || expr == nil {
+		return val
+	}
+	if text, ok := query.StoredDecimalText(expr, val, ctx); ok {
+		return text
+	}
+	return val
+}
+
 // isTemporalText reports a text value (a temporal value is a string).
 func isTemporalText(v interface{}) bool {
 	switch v.(type) {

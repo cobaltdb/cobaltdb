@@ -1580,7 +1580,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   columns store TRUE as '1': a number written to a CHAR/VARCHAR/TEXT
   column is stored as its text, `columnStoresText`/`numberAsColumnText`,
   with single text primary keys keyed the same way, `textPrimaryKey`;
-  rows written before keep their numbers),
+  rows written before keep their numbers; a DECIMAL-typed value keeps
+  its scale there, a quotient or AVG nine-digit words,
+  `decimalTextColumn`/`query.StoredDecimalText`, and a temporal value
+  written to a numeric column is its number, `temporalToNumberColumn`),
   REAL values to float64, FLOAT ones (single precision: FLOAT,
   FLOAT(p<=24), FLOAT(M,D)) to float32 values with a range check, and
   (M,D) types rounded to D decimals (`declaredLimits.applyFloat`); FLOAT
