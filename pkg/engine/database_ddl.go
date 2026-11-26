@@ -32,6 +32,9 @@ func (db *DB) executeCreateTable(ctx context.Context, stmt *query.CreateTableStm
 	if err := createTableAutoKeyError(stmt); err != nil {
 		return Result{}, err
 	}
+	if err := createTableNullKeyError(stmt); err != nil {
+		return Result{}, err
+	}
 	cleanupOnError := func(primary error) error {
 		if cleanupErr := db.catalog.CleanupFailedCreateTable(stmt.Table); cleanupErr != nil {
 			return fmt.Errorf("%w; cleanup failed: %v", primary, cleanupErr)

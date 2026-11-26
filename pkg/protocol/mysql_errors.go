@@ -92,6 +92,7 @@ var mysqlSQLStates = map[uint16]string{
 	1064: "42000", // ER_PARSE_ERROR
 	1066: "42000", // ER_NONUNIQ_TABLE
 	1075: "42000", // ER_WRONG_AUTO_KEY
+	1171: "42000", // ER_PRIMARY_CANT_HAVE_NULL
 	1109: "42S02", // ER_UNKNOWN_TABLE (MULTI DELETE)
 	1103: "42000", // ER_WRONG_TABLE_NAME
 	1347: "HY000", // ER_WRONG_OBJECT
@@ -314,6 +315,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1260 // ER_CUT_VALUE_GROUP_CONCAT (a warning)
 	case has("there can be only one auto column"):
 		return 1075 // ER_WRONG_AUTO_KEY
+	case has("all parts of a primary key must be not null"):
+		return 1171 // ER_PRIMARY_CANT_HAVE_NULL
 	case has("double value is out of range", "bigint value is out of range", "bigint unsigned value is out of range"),
 		has("value is out of range in 'json_value'"), has("distance value is out of range in 'st_"):
 		return 1690

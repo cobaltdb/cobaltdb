@@ -977,6 +977,9 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 		if err := db.alterTableAutoKeyError(append([]*query.AlterTableStmt{s}, s.More...)); err != nil {
 			return Result{}, err
 		}
+		if err := db.alterTableNullKeyError(append([]*query.AlterTableStmt{s}, s.More...)); err != nil {
+			return Result{}, err
+		}
 		result, err := db.executeAlterTable(ctx, s)
 		if db.auditLogger != nil {
 			db.auditLogger.Log(audit.EventDDL, auditUser(ctx), "ALTER_TABLE", audit.WithTable(s.Table))

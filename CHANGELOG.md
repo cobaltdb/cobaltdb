@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A column declared `NULL` cannot be part of the primary key: `CREATE
+  TABLE t (id INT NULL PRIMARY KEY)`, `PRIMARY KEY (c)` over a `c ... NULL`
+  column, and `ALTER TABLE ... ADD/MODIFY/CHANGE` declaring a key column
+  `NULL` fail with MySQL's 1171 ("All parts of a PRIMARY KEY must be NOT
+  NULL; if you need NULL in a key, use UNIQUE instead"). They were
+  accepted and the column silently stayed NOT NULL.
+
 - `SOUNDEX` counts MySQL's letters: A-Z, a-z and every character from
   U+00C0. An emoji or other symbol first character is kept
   (`SOUNDEX('💡b')` is `'💡100'`; it was `'B000'`) and characters such

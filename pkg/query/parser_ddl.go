@@ -1156,6 +1156,7 @@ func (p *Parser) parseColumnDef() (*ColumnDef, error) {
 			continue
 		case p.current().Type == TokenNull:
 			// Explicit NULL: the default.
+			col.ExplicitNull = true
 			p.advance()
 			continue
 		case isKeywordIdentifier(p.current(), "INVISIBLE"):

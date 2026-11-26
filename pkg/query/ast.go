@@ -914,8 +914,11 @@ type ColumnDef struct {
 	SQLType   string // the type as declared, e.g. DATETIME(6), VARCHAR(255), INT UNSIGNED
 	// SRID is a spatial column's SRID attribute (POINT SRID 4326), nil
 	// when not declared.
-	SRID          *uint32
-	NotNull       bool
+	SRID    *uint32
+	NotNull bool
+	// ExplicitNull: the column was declared NULL (MySQL refuses that on
+	// a primary key column, 1171).
+	ExplicitNull  bool
 	Unique        bool
 	UniqueName    string
 	PrimaryKey    bool

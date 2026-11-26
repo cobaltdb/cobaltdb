@@ -1750,7 +1750,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   character set, `varcharLimit`, with the table's collation as written
   at CREATE and `unknownTableCollation` for ALTER, since tables store
   latin1 as utf8mb4; precisions, widths, duplicate ENUM/SET members) and
-  by the parser (a second primary key, `errMultiplePrimaryKey`, 1068).
+  by the parser (a second primary key, `errMultiplePrimaryKey`, 1068);
+  a primary key column declared NULL (`query.ColumnDef.ExplicitNull`) is
+  1171 in CREATE TABLE and ALTER ADD/MODIFY/CHANGE
+  (`createTableNullKeyError`, `alterTableNullKeyError`,
+  `pkg/engine/primary_key_null.go`).
 - **Column-level UNIQUE is an index** — an unnamed column UNIQUE becomes
   a unique index named after the column (`DB.indexUniqueColumns`,
   `pkg/engine/unique_column_index.go`, from CREATE TABLE, ADD COLUMN,
