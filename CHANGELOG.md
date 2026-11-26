@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- String functions that build a string from literals (`EXPORT_SET`,
+  `MAKE_SET`, `REPEAT`, `SPACE`, `INSERT`, `ELT`, `QUOTE`, `SOUNDEX`,
+  `SUBSTRING_INDEX`) compare under the connection's collation, as
+  literals do in MySQL 8.4 (`REPEAT('A', 2) = 'aa'` holds under a `_ci`
+  default).
 - A TIME value plus an interval with date parts is the DATETIME on the
   statement's day plus it, as in MySQL 8.4: `time_col + INTERVAL 1 DAY`,
   `DATE_ADD(time_col, INTERVAL 1 MONTH)` and `ADDDATE(time_col, 1)` work

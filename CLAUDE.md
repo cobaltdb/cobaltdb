@@ -1254,7 +1254,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     (utf8mb4_bin) with a folding one compares byte-wise, as in MySQL
     (`declaredBinaryColumn` in `ComparisonFolds`, and `joinColumnsFold`). Two
     string literals or placeholders (or collation-keeping functions of
-    them, TRIM('ABC'), `isLiteralOperand`) compare under the default
+    them, TRIM('ABC'), and `literalStringFunctions` of literals such as
+    EXPORT_SET, `isLiteralOperand`) compare under the default
     collation (MySQL's connection collation; `Catalog.literalsFold`), so
     'a' = 'A' is true under a `_ci` default.
     `Options.DefaultCollation` (server `-default-collation`, `[storage]

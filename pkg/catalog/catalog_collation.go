@@ -188,11 +188,13 @@ func isLiteralOperand(e query.Expression) bool {
 	case *query.PlaceholderExpr:
 		return true
 	case *query.FunctionCall:
-		switch name := strings.ToUpper(x.Name); {
+		name := strings.ToUpper(x.Name)
+		switch {
+		case literalStringFunctions[name]:
 		case !collationKeepingFunctions[name], name == "MIN", name == "MAX", name == "ANY_VALUE":
 			return false
 		}
-		text := false
+		text := literalStringFunctions[name] // SPACE(3): a string of the connection's collation
 		for _, a := range collationArgs(x) {
 			switch a.(type) {
 			case *query.NumberLiteral, *query.NullLiteral:
@@ -206,6 +208,14 @@ func isLiteralOperand(e query.Expression) bool {
 		return text
 	}
 	return false
+}
+
+// literalStringFunctions build a string in the connection's collation
+// from their arguments: over literals (or numbers) they compare like
+// literals (STRCMP(EXPORT_SET(1, 'Straße', 'x'), 'naïve') folds).
+var literalStringFunctions = map[string]bool{
+	"EXPORT_SET": true, "MAKE_SET": true, "REPEAT": true, "SPACE": true, "INSERT": true,
+	"ELT": true, "QUOTE": true, "SOUNDEX": true, "SUBSTRING_INDEX": true,
 }
 
 // declaredBinaryColumn reports whether e is a column whose declared
