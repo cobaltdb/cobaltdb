@@ -946,6 +946,9 @@ func (c *Catalog) temporalToNumberColumn(expr query.Expression, col *ColumnDef, 
 	if v, ok := temporalToYearColumn(expr, col, val, ctx); ok {
 		return v
 	}
+	if v, ok := temporalToTemporalColumn(expr, col, val, ctx); ok {
+		return v
+	}
 	if !numericTargetColumn(col) || !isTemporalText(val) {
 		return val
 	}
@@ -1159,6 +1162,46 @@ func temporalToYearColumn(expr query.Expression, col *ColumnDef, val interface{}
 		}
 	case "TIME":
 		return int64(clockNow().Year()), true // a TIME is today's date-time
+	}
+	return nil, false
+}
+
+// temporalTargetColumn reports a YEAR, DATE, DATETIME, TIMESTAMP or TIME
+// column: INSERT ... SELECT converts values written to them by their
+// source's type (temporalToYearColumn, temporalToTemporalColumn).
+func temporalTargetColumn(col *ColumnDef) bool {
+	if col == nil || col.SQLType == "" {
+		return false
+	}
+	l := declaredLimitsFor(col.SQLType)
+	return l.isYear || l.isTime || l.temporal != temporalNone
+}
+
+// temporalToTemporalColumn converts a temporal value to another temporal
+// column type as MySQL does: a DATE-typed value written to a TIME column
+// is 00:00:00, and a TIME-typed one written to a DATE/DATETIME/TIMESTAMP
+// column is that time on the statement's day. Their texts were refused
+// (1292) or stored as the zero date.
+func temporalToTemporalColumn(expr query.Expression, col *ColumnDef, val interface{}, ctx *EvalContext) (interface{}, bool) {
+	if val == nil || ctx == nil || col == nil || col.SQLType == "" {
+		return nil, false
+	}
+	l := declaredLimitsFor(col.SQLType)
+	if !l.isTime && l.temporal == temporalNone {
+		return nil, false
+	}
+	switch src := ctx.TemporalType(expr, val); {
+	case l.isTime && src == "DATE":
+		return "00:00:00", true
+	case l.temporal != temporalNone && src == "TIME":
+		t, ok := timeOnStatementDay(val)
+		if !ok {
+			return nil, false
+		}
+		if l.temporal == temporalDate {
+			return t.Format("2006-01-02"), true
+		}
+		return t.Format("2006-01-02 15:04:05.999999"), true
 	}
 	return nil, false
 }

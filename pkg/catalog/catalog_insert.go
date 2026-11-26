@@ -2839,6 +2839,15 @@ func (c *Catalog) convertSelectToValueRows(stmt *query.InsertStmt, numCols int, 
 				exprRow[j] = &query.NumberLiteral{Value: float64(v), Raw: strconv.Itoa(v)}
 			case bool:
 				exprRow[j] = &query.BooleanLiteral{Value: v}
+			case query.Decimal:
+				// A number, exact through its text (a quotient's
+				// 715827882.333333333): as a string literal it took a
+				// string's conversions, so a TIME column read it as text
+				// (00:00:00) where MySQL clips the number to 838:59:59.
+				f, _ := toFloat64(v)
+				exprRow[j] = &query.NumberLiteral{Value: f, Raw: string(v)}
+			case uint64:
+				exprRow[j] = &query.NumberLiteral{Value: float64(v), Raw: strconv.FormatUint(v, 10)}
 			default:
 				exprRow[j] = &query.StringLiteral{Value: ValueToStringKey(v)}
 			}
@@ -2913,7 +2922,7 @@ func (c *Catalog) insertSelectTemporalTargets(stmt *query.InsertStmt, n int, arg
 		} else if j < len(table.Columns) {
 			col = &table.Columns[j]
 		}
-		if numericTargetColumn(col) {
+		if numericTargetColumn(col) || temporalTargetColumn(col) {
 			out[j] = col
 			found = true
 		} else if col != nil && col.Type == "TEXT" && columnStoresText(col) {

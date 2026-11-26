@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Writes across temporal types follow MySQL: a DATE-typed value into a
+  TIME column is 00:00:00 and a TIME-typed one into a DATE/DATETIME column
+  is that time on today's date (they failed with 1292 or stored the zero
+  date). INSERT ... SELECT applies the YEAR and temporal conversions too,
+  and passes exact DECIMAL and BIGINT UNSIGNED values as numbers rather
+  than text (`SELECT i / 3` into a TIME column under IGNORE is clipped to
+  838:59:59; it was read as text and stored 00:00:00).
+
 - A temporal expression written to a YEAR column stores its year, as in
   MySQL (`SET y = CURDATE()`, `DATE(t)`, `CAST(... AS DATE)`; a TIME gives
   the current year); a plain DATE/DATETIME column copied there is out of

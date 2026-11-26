@@ -1607,7 +1607,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (which also writes an ENUM column's position and a SET column's bit
   mask into numeric columns, `EnumOrdinal`, and a temporal expression's
   year into a YEAR column, `temporalToYearColumn`; a plain temporal
-  column there is its number),
+  column there is its number; a DATE-typed value into a TIME column is
+  00:00:00 and a TIME-typed one into DATE/DATETIME today plus it,
+  `temporalToTemporalColumn`; INSERT ... SELECT applies these to YEAR
+  and temporal targets too and writes Decimal/uint64 values as numbers),
   rounded to the second first for an integer column,
   `roundTemporalToSecond`, as a fractional date-time stored in a DATE
   column is; a zero DECIMAL from - * / % MOD AVG is '0' there and in
