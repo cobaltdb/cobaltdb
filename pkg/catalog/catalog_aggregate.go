@@ -818,8 +818,16 @@ func (a *sumAccumulator) add(v interface{}) {
 	if !a.isFloat {
 		if i, ok := compareAsInt64(v); ok {
 			s := a.isum + i
-			// Overflow: switch to float64 accumulation.
 			if (i > 0 && s < a.isum) || (i < 0 && s > a.isum) {
+				if !a.approx {
+					// Overflow: MySQL's SUM of integers is an exact
+					// DECIMAL (SUM of two BIGINTs near 2^63 is
+					// 9232379236109516799, not 9.232379236109517e18).
+					a.exact = new(big.Rat).SetInt64(a.isum)
+					a.exact.Add(a.exact, new(big.Rat).SetInt64(i))
+					a.has = true
+					return
+				}
 				a.isFloat = true
 				a.fsum = float64(a.isum) + float64(i)
 			} else {

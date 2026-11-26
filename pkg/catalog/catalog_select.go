@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"sort"
 	"strconv"
@@ -2112,8 +2113,14 @@ func extractColumnName(expr query.Expression) string {
 // are returned unchanged; canonical collisions between distinct strings are
 // filtered by the compareValues verification on the probe side.
 func canonicalJoinString(s string) string {
+	// An integer text keys like the integer (exactly: through a float,
+	// '9007199254740993' keyed as 9.007199254740992e+15 and never met the
+	// BIGINT 9007199254740993).
+	if i, err := strconv.ParseInt(s, 10, 64); err == nil {
+		return strconv.FormatInt(i, 10)
+	}
 	if f, err := strconv.ParseFloat(s, 64); err == nil {
-		return strconv.FormatFloat(f, 'g', -1, 64)
+		return floatJoinKey(f)
 	}
 	// A midnight date-time keys like its date, which compareValues finds
 	// equal (padDateAgainstDatetime): DATETIME = DATE joins.
@@ -2121,6 +2128,16 @@ func canonicalJoinString(s string) string {
 		return s[:10]
 	}
 	return s
+}
+
+// floatJoinKey keys a whole double within BIGINT's range like the integer
+// (strconv.FormatInt), so 2^53 as a DOUBLE, a BIGINT or the text
+// '9007199254740992' meet; other doubles by their shortest form.
+func floatJoinKey(f float64) string {
+	if f == math.Trunc(f) && f >= -(1<<63) && f < 1<<63 {
+		return strconv.FormatInt(int64(f), 10)
+	}
+	return strconv.FormatFloat(f, 'g', -1, 64)
 }
 
 // hashJoinKey converts a value to a string key for hash join lookups.
@@ -2132,7 +2149,7 @@ func hashJoinKey(v interface{}) string {
 	case int:
 		return strconv.Itoa(val)
 	case float64:
-		return strconv.FormatFloat(val, 'g', -1, 64)
+		return floatJoinKey(val)
 	case string:
 		return canonicalJoinString(val)
 	case bool:

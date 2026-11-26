@@ -102,3 +102,60 @@ func TestBigIntegerComparedWithString(t *testing.T) {
 		t.Errorf("q = ? bound to '10010000000000005' matched a row")
 	}
 }
+
+// SUM of integers that leaves BIGINT stays exact (MySQL's SUM is a
+// DECIMAL; it went on in doubles: 9232379236109517000 for
+// 9232379236109516799), in plain, grouped and window aggregates.
+func TestBigIntegerSumStaysExact(t *testing.T) {
+	db, ctx := p2db(t)
+	for _, q := range []string{
+		"CREATE TABLE bs (id INT PRIMARY KEY, a BIGINT, g INT)",
+		"INSERT INTO bs VALUES (1, 9007199254740993, 1), (2, 9007199254740995, 1), (3, 9223372036854775806, 1), " +
+			"(4, -9007199254740995, 2), (5, 9223372036854775807, 2), (6, 9223372036854775807, 2)",
+	} {
+		if _, err := db.Exec(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct{ sql, want string }{
+		{"SELECT SUM(a), AVG(a) FROM bs", "27679123309819068413|4613187218303178068.8333"},
+		{"SELECT g, SUM(a) FROM bs GROUP BY g ORDER BY g", "1|9241386435364257794;2|18437736874454810619"},
+		{"SELECT SUM(a) OVER (ORDER BY id) FROM bs ORDER BY id", "9007199254740993;18014398509481988;9241386435364257794;" +
+			"9232379236109516799;18455751272964292606;27679123309819068413"},
+		{"SELECT SUM(DISTINCT a) FROM bs", "18455751272964292606"},
+	} {
+		if got := rowsToStr(t, db, ctx, c.sql); got != c.want {
+			t.Errorf("%s = %q, want %q", c.sql, got, c.want)
+		}
+	}
+}
+
+// A hash join of an integer column with a text column holding integers
+// past 2^53 keys both sides by the exact integer: the text side was keyed
+// by its double ('9007199254740993' as 9.007199254740992e+15) and no row
+// joined.
+func TestBigIntegerJoinedWithText(t *testing.T) {
+	db, ctx := p2db(t)
+	for _, q := range []string{
+		"CREATE TABLE bg1 (id BIGINT PRIMARY KEY, a BIGINT, f DOUBLE)",
+		"CREATE TABLE bg2 (id INT PRIMARY KEY, sref VARCHAR(30))",
+		"INSERT INTO bg1 VALUES (9007199254740993, 9007199254740993, 9007199254740992), (9007199254740994, 9007199254740995, 5), " +
+			"(9223372036854775807, 9223372036854775806, 1.5)",
+		"INSERT INTO bg2 VALUES (1, '9007199254740993'), (2, '9007199254740995'), (3, '9223372036854775806'), " +
+			"(4, '9007199254740992'), (5, '5.0'), (6, '1.5')",
+	} {
+		if _, err := db.Exec(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct{ sql, want string }{
+		{"SELECT b.id, a.id FROM bg2 b JOIN bg1 a ON a.a = b.sref ORDER BY b.id",
+			"1|9007199254740993;2|9007199254740994;3|9223372036854775807"},
+		{"SELECT b.id, a.id FROM bg2 b JOIN bg1 a ON a.f = b.sref ORDER BY b.id",
+			"4|9007199254740993;5|9007199254740994;6|9223372036854775807"},
+	} {
+		if got := rowsToStr(t, db, ctx, c.sql); got != c.want {
+			t.Errorf("%s = %q, want %q", c.sql, got, c.want)
+		}
+	}
+}

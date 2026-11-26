@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- SUM of integers that leaves BIGINT stays exact, as MySQL's DECIMAL SUM
+  does (`9232379236109516799`, not `9232379236109517000`), in plain,
+  grouped, DISTINCT and window aggregates. A hash join of an integer
+  column with a text column holding integers past 2^53 now finds its
+  rows (the text side was keyed by its double and nothing joined).
+
 - Integer values past 2^53 keep their exact value in primary keys and
   comparisons. A BIGINT primary key given as a string
   (`'10020000000000003'`, as ORMs bind ids) was keyed through a double:

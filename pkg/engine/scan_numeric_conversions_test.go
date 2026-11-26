@@ -223,12 +223,15 @@ func TestScanFloatOutOfRangeErrors(t *testing.T) {
 	}
 	mustExec(`CREATE TABLE sfo_real (r REAL)`)
 	mustExec(`INSERT INTO sfo_real VALUES (?)`, 1e300)
-	// Two MaxInt64 rows: SUM overflows int64 and the sumAccumulator promotes
-	// the result to float64 above MaxInt64 — the natural *int64 scan of a
-	// BIGINT sum then hits the same range boundary.
-	mustExec(`CREATE TABLE sfo_big (v BIGINT)`)
-	mustExec(`INSERT INTO sfo_big VALUES (?)`, int64(9223372036854775807))
-	mustExec(`INSERT INTO sfo_big VALUES (?)`, int64(9223372036854775807))
+	// Two DOUBLE rows near MaxInt64: their SUM is a float64 above MaxInt64,
+	// so the natural *int64 scan hits the same range boundary. (A BIGINT
+	// sum past MaxInt64 is an exact DECIMAL, as in MySQL: sfo_int.)
+	mustExec(`CREATE TABLE sfo_big (v DOUBLE)`)
+	mustExec(`INSERT INTO sfo_big VALUES (?)`, 9.2e18)
+	mustExec(`INSERT INTO sfo_big VALUES (?)`, 9.2e18)
+	mustExec(`CREATE TABLE sfo_int (v BIGINT)`)
+	mustExec(`INSERT INTO sfo_int VALUES (?)`, int64(9223372036854775807))
+	mustExec(`INSERT INTO sfo_int VALUES (?)`, int64(9223372036854775807))
 
 	scanOne := func(sql string, dest ...interface{}) error {
 		t.Helper()
@@ -272,6 +275,9 @@ func TestScanFloatOutOfRangeErrors(t *testing.T) {
 	}
 	if err := scanOne("SELECT SUM(v) FROM sfo_big", &i64); err == nil {
 		t.Fatalf("FAIL: overflowed SUM (float64 %v) into *int64 scanned as %d with no error — out-of-range float64 must error", sf, i64)
+	}
+	if err := scanOne("SELECT SUM(v) FROM sfo_int", &i64); err == nil {
+		t.Fatalf("FAIL: BIGINT SUM past MaxInt64 into *int64 scanned as %d with no error", i64)
 	}
 
 	// In-range controls on the same paths.

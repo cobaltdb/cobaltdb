@@ -305,7 +305,7 @@ go test ./pkg/query/ -bench=. -benchmem
 - **SUM/AVG** - `trySimpleAggregateFastPath()`: uses `extractColumnFloat64()` byte-level extraction when no WHERE clause. Falls back to full decode per-row on failure. Every MIN/MAX of an integer PK reads the sorted keys (`primaryKeyExtreme`).
 - **Unordered scans** - `Scan(nil, nil)` copies and sorts the whole tree (over half of a full scan's time). Results that do not depend on row order use `scanUnordered` (`BTree.ScanUnordered`, one shard copied at a time): COUNT, MIN/MAX and integer SUM/AVG. Float SUM/AVG keep table order so their last bits are reproducible.
 - **LIMIT/OFFSET** - Early termination in iterate loop when no ORDER BY/DISTINCT/window functions (full scans, index candidate lists and materialized views alike)
-- **Hash JOIN** - `hashJoinKey()` uses `strconv` instead of `fmt.Sprintf` for key generation
+- **Hash JOIN** - `hashJoinKey()` uses `strconv` instead of `fmt.Sprintf` for key generation; integral numbers (int64, whole doubles, integer texts) key as exact integers (`floatJoinKey`, `canonicalJoinString`)
 - **JSONPath** - `getCachedJSONPath()` caches parsed paths in `sync.Map`
 
 ### Catalog.mu Lock Contention

@@ -290,10 +290,11 @@ func TestSumAccumulatorPrecision(t *testing.T) {
 		t.Errorf("SUM(1, 2.5) = %v (%T), want float64 3.5", got, got)
 	}
 
-	// Overflow falls back to float64 rather than wrapping.
+	// Overflow continues exactly rather than wrapping (MySQL's SUM of
+	// integers is a DECIMAL): 2 * MaxInt64.
 	got = reduceBasicAggregate("SUM", []interface{}{int64(math.MaxInt64), int64(math.MaxInt64)}, 2, false, false)
-	if v, ok := got.(float64); !ok || v <= 0 {
-		t.Errorf("overflowing SUM = %v (%T), want positive float64", got, got)
+	if v, ok := got.(query.Decimal); !ok || string(v) != "18446744073709551614" {
+		t.Errorf("overflowing SUM = %v (%T), want the exact 18446744073709551614", got, got)
 	}
 }
 
