@@ -440,7 +440,7 @@ func stringTypedBranchValue(branches []Expression, branch Expression, v interfac
 	}
 	stringTyped := false
 	for _, b := range branches {
-		if textTypedBranch(b, 0) {
+		if stringTypedBranch(b, ev) {
 			stringTyped = true
 			break
 		}
@@ -480,9 +480,9 @@ func (e *CaseExpr) branchValue(branch Expression, ev Evaluator) (interface{}, er
 	if _, isBool := v.(bool); err != nil || (!isNumberValue(v) && !isBool) {
 		return v, err
 	}
-	stringTyped := textTypedBranch(e.Else, 0)
+	stringTyped := e.Else != nil && stringTypedBranch(e.Else, ev)
 	for _, w := range e.Whens {
-		stringTyped = stringTyped || textTypedBranch(w.Result, 0)
+		stringTyped = stringTyped || stringTypedBranch(w.Result, ev)
 	}
 	if !stringTyped {
 		if e.ScaledResult {
@@ -567,6 +567,27 @@ var textResultFunctions = map[string]bool{
 	"MAKE_SET": true, "EXPORT_SET": true, "LOAD_FILE": true, "DATE_FORMAT": true,
 	"TIME_FORMAT": true, "INET_NTOA": true, "BIN": true, "OCT": true, "CONV": true,
 	"CHAR_UTF8": true, "REGEXP_SUBSTR": true, "REGEXP_REPLACE": true, "UUID": true,
+}
+
+// TextColumnEvaluator reports a CHAR/VARCHAR/TEXT/ENUM/SET column: a
+// branch of IF/CASE/COALESCE/IFNULL reading one makes the result a string
+// (COALESCE(i, s) of 5 is '5', IFNULL(d, s) of a DECIMAL(6,2) 2.5 is
+// '2.50').
+type TextColumnEvaluator interface {
+	IsTextColumn(e Expression) bool
+}
+
+// stringTypedBranch reports a branch that makes an IF/CASE/COALESCE/
+// IFNULL a string: one typed so by its syntax or a text column.
+func stringTypedBranch(b Expression, ev Evaluator) bool {
+	if b == nil {
+		return false
+	}
+	if textTypedBranch(b, 0) {
+		return true
+	}
+	tc, ok := ev.(TextColumnEvaluator)
+	return ok && tc.IsTextColumn(b)
 }
 
 // TextTypedExpression reports an expression MySQL types as a string by

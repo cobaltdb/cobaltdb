@@ -778,6 +778,33 @@ func (ctx *EvalContext) ExprCollationName(e query.Expression) (string, bool) {
 	return "", false
 }
 
+// IsTextColumn reports a CHAR, VARCHAR, TEXT, ENUM or SET column
+// (query.TextColumnEvaluator): an IF/CASE/COALESCE/IFNULL branch reading
+// one makes the result a string.
+func (ctx *EvalContext) IsTextColumn(e query.Expression) bool {
+	var col *ColumnDef
+	switch x := e.(type) {
+	case *query.Identifier:
+		col = ctx.columnNamed("", x.Name)
+	case *query.QualifiedIdentifier:
+		col = ctx.columnNamed(x.Table, x.Column)
+	default:
+		return false
+	}
+	if col == nil || col.SQLType == "" {
+		return false
+	}
+	d, ok := mysqlDeclaredColumnType(col.SQLType)
+	if !ok {
+		return false
+	}
+	switch d.dataType {
+	case "char", "varchar", "tinytext", "text", "mediumtext", "longtext", "enum", "set":
+		return true
+	}
+	return false
+}
+
 // IsBinaryStringColumn reports a BLOB, BINARY or VARBINARY column
 // (query.BinaryColumnEvaluator): UPPER/LOWER leave its values as they are.
 func (ctx *EvalContext) IsBinaryStringColumn(e query.Expression) bool {

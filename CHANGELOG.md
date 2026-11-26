@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A CHAR/VARCHAR/TEXT/ENUM/SET column among the arguments of COALESCE/
+  IFNULL (or the branches of IF/CASE) makes the result a string, as in
+  MySQL 8.4: `COALESCE(i, s)` of 5 is `'5'` and `IFNULL(d, s)` of a
+  DECIMAL(6,2) 2.5 is `'2.50'` (they were numbers whenever every row took
+  the number branch). An INTERVAL amount that is a DOUBLE (exponent
+  literal, DOUBLE function, parameter bound to a float) rounds half to
+  even: `INTERVAL 2.5e0 DAY` is 2 days (it was 3; the DECIMAL `2.5` stays
+  3), and placeholders bound to floats count as DOUBLEs wherever MySQL's
+  DOUBLE rules apply.
+
 - A SELECT over a view or derived table whose columns cannot be typed
   (a view over UNION, for one) still types the expressions that do not
   read them: `SELECT COUNT(*) FROM v` is BIGINT in the COM_STMT_PREPARE

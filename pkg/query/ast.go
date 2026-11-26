@@ -1342,9 +1342,14 @@ func (e *IntervalExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	}
 	if f, isFloat := v.(float64); isFloat {
 		// A fractional number of other units rounds half away from
-		// zero, as in MySQL (INTERVAL 1.5 DAY is 2 days); a string is
-		// read up to its fraction ('2.7' DAY is 2 days).
-		v = math.Round(f)
+		// zero, as in MySQL (INTERVAL 1.5 DAY is 2 days), a DOUBLE half
+		// to even, as its val_int does (INTERVAL 2.5e0 DAY is 2 days); a
+		// string is read up to its fraction ('2.7' DAY is 2 days).
+		if approximateExpr(e.Value, ev, 0) {
+			v = math.RoundToEven(f)
+		} else {
+			v = math.Round(f)
+		}
 	}
 	n, ok := intervalMagnitude(v)
 	if !ok {

@@ -1301,7 +1301,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     `LIKE '%\%%'` and ORM-escaped bound patterns match a literal % or _.
   - **MySQL builtins that need the parser:** `a DIV b` is parsed as
     `INTDIV(a, b)` (a zero divisor errors, like `/`). INTERVAL amounts
-    (`IntervalExpr.Evaluate`) round half away from zero, except strings
+    (`IntervalExpr.Evaluate`) round half away from zero, DOUBLEs
+    (exponent literals, DOUBLE functions, float-bound placeholders,
+    `approximateExpr`) half to even, except strings
     (their leading integer, `leadingInterval`: 'abc' is 0) and fractional
     SECONDs (kept, as MICROSECONDs with `IntervalValue.FracSecond`); a
     date-time result of a fraction-less value shows six fractional digits
@@ -2510,7 +2512,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`stringTypedBranchValue`, `pkg/query/decimal_text.go`): the result is a
   string in MySQL. A string function or a nested IF/IFNULL/COALESCE/
   NULLIF/CASE with a string branch counts as a string branch
-  (`textTypedBranch`).
+  (`textTypedBranch`), and so does a CHAR/VARCHAR/TEXT/ENUM/SET column
+  (`query.TextColumnEvaluator`, `stringTypedBranch`).
   JSON results (JSON columns, JSON-returning functions, `->`) are typed
   JSON and their values rewritten to MySQL's canonical text
   (`formatJSONValues`, `pkg/protocol/mysql_json.go`); the engine keeps JSON

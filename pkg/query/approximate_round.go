@@ -98,6 +98,15 @@ func approximateExpr(e Expression, ev Evaluator, depth int) bool {
 			return len(x.Args) > 0 && approximateExpr(x.Args[0], ev, depth+1)
 		}
 		return false
+	case *PlaceholderExpr:
+		// A parameter bound to a float64 is a DOUBLE (the binary
+		// protocol's MYSQL_TYPE_DOUBLE): INTERVAL ? DAY of 2.5 is 2 days.
+		if ev == nil {
+			return false
+		}
+		v, err := ev.EvalPlaceholder(x.Index)
+		_, isFloat := v.(float64)
+		return err == nil && isFloat
 	case *Identifier:
 		if ae, ok := ev.(ApproximateColumnEvaluator); ok {
 			return ae.ColumnIsApproximate("", x.Name)
