@@ -1108,7 +1108,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   "n:" key), IN subqueries and BETWEEN compare a number with a
   non-numeric string as its leading number (`predicateCompare`, with
   `arithmeticOperand`; 0 = 'abc' and 1 = '1abc' are true), as MySQL
-  does. Sorting, MIN/MAX and grouping keep `compareValues`. SUM/AVG
+  does; an integer compared with an integer string compares exactly
+  (`integerComparand`), as an index lookup does: through doubles,
+  BIGINT ids past 2^53 matched their neighbours on scans. Sorting, MIN/MAX and grouping keep `compareValues`. SUM/AVG
   (every path: grouped, fast path, window frames) read values through
   `arithmeticOperand` too ('3x' is 3, TRUE is 1, AVG counts 'abc' as 0),
   and arithmetic reads JSON true/false as 1/0 and JSON null, arrays and
@@ -2197,8 +2199,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (RAND(), UUID()) is evaluated once per row (`pinPrimaryKeyValue`), or
   the key and the stored row differ. A single INTEGER/REAL primary key is
   keyed by the value the column stores (`numericPrimaryKeyValue` in both
-  INSERT paths); rows not stored under their value's key by earlier versions (text keys
-  of numbers, generated keys of a defaulted key, `defaultPrimaryKeyKey`) are
+  INSERT paths; integers keyed exactly, `numericPKKey`, never through a
+  float64, which keyed ids past 2^53 given as strings under a
+  neighbour's key); rows not stored under their value's key by earlier versions (text keys
+  of numbers, generated keys of a defaulted key, `defaultPrimaryKeyKey`,
+  float-rounded big integers) are
   reported by CHECK TABLE and moved by REINDEX (`catalog_pk_rekey.go`).
 - **REINDEX** — `REINDEX [table | index]` (`Catalog.Reindex`,
   `rebuildTableIndexesLocked`) rewrites a table's secondary indexes in place

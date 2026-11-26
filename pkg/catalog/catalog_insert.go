@@ -804,8 +804,7 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 					if err == nil && val != nil {
 						if strVal, ok := toString(val); ok {
 							key = "S:" + strVal
-						} else if fVal, ok := toFloat64(val); ok {
-							k, iv, whole := formatFloatKey(fVal)
+						} else if k, iv, whole, ok := numericPKKey(val); ok {
 							key = k
 							if whole && !nonKeyAutoIncrement(table) {
 								raise.raise(table, iv)
@@ -1094,6 +1093,48 @@ func formatFloatKey(f float64) (string, int64, bool) {
 		return formatKey(iv), iv, true
 	}
 	return "F:" + strconv.FormatFloat(f, 'g', -1, 64), 0, false
+}
+
+// numericPKKey is the table key of a numeric primary key value: an
+// integer exactly, other numbers through formatFloatKey. Integers went
+// through a float64 too, so a BIGINT key past 2^53 given as a string
+// ('10020000000000003', Apache Answer's ids) was stored under its
+// neighbour's key: lookups by its value missed the row, and the next id
+// two away failed with a false duplicate key.
+func numericPKKey(val interface{}) (string, int64, bool, bool) {
+	if n, ok := exactIntegerValue(val); ok {
+		return formatKey(n), n, true, true
+	}
+	if f, ok := toFloat64(val); ok {
+		k, iv, whole := formatFloatKey(f)
+		return k, iv, whole, true
+	}
+	return "", 0, false, false
+}
+
+// exactIntegerValue is v as an int64 when it is an integer value (Go
+// integer types within int64) or a whole float64 within int64's range.
+func exactIntegerValue(v interface{}) (int64, bool) {
+	switch x := v.(type) {
+	case int64:
+		return x, true
+	case int:
+		return int64(x), true
+	case int32:
+		return int64(x), true
+	case uint64:
+		if x <= math.MaxInt64 {
+			return int64(x), true
+		}
+		return 0, false
+	case uint32:
+		return int64(x), true
+	case float64:
+		if x == math.Trunc(x) && x >= -(1<<63) && x < 1<<63 {
+			return int64(x), true
+		}
+	}
+	return 0, false
 }
 
 // numberLiteralPKKey builds the primary-key btree key for a numeric literal.
@@ -2369,8 +2410,7 @@ func (c *Catalog) prepareInsertRow(
 				if evErr == nil && val != nil {
 					if strVal, ok := toString(val); ok {
 						key = "S:" + strVal // Prefix to distinguish from numeric keys
-					} else if fVal, ok := toFloat64(val); ok {
-						k, iv, whole := formatFloatKey(fVal)
+					} else if k, iv, whole, ok := numericPKKey(val); ok {
 						key = k
 						if whole && !nonKeyAutoIncrement(table) {
 							raise.raise(table, iv)
@@ -3608,10 +3648,10 @@ func (c *Catalog) compositeAutoIncrement(table *TableDef, insertColIndices []int
 		if _, isDefault := valueRow[valueIdx].(*query.DefaultExpr); !isDefault {
 			val, err := evaluateExpression(c, nil, nil, valueRow[valueIdx], args)
 			if err != nil || !c.autoIncrementPlaceholder(val) {
-				if f, ok := toFloat64(val); ok && f == float64(int64(f)) {
+				if n, ok := exactIntegerValue(val); ok {
 					for {
 						cur := atomic.LoadInt64(&table.AutoIncSeq)
-						if int64(f) <= cur || atomic.CompareAndSwapInt64(&table.AutoIncSeq, cur, int64(f)) {
+						if n <= cur || atomic.CompareAndSwapInt64(&table.AutoIncSeq, cur, n) {
 							break
 						}
 					}

@@ -128,14 +128,34 @@ func isNumberValue(v interface{}) bool {
 func predicateCompare(a, b interface{}) int {
 	if a != nil && b != nil {
 		if isNumberValue(a) {
-			if _, isStr := toString(b); isStr {
-				b = arithmeticOperand(b)
+			if s, isStr := toString(b); isStr {
+				b = integerComparand(a, s, b)
 			}
 		} else if isNumberValue(b) {
-			if _, isStr := toString(a); isStr {
-				a = arithmeticOperand(a)
+			if s, isStr := toString(a); isStr {
+				a = integerComparand(b, s, a)
 			}
 		}
 	}
 	return compareValues(a, b)
+}
+
+// integerComparand is the string s (the value v) compared with the number
+// n: its exact integer when n is an integer and s is one, as MySQL
+// converts a constant compared with an integer column (BIGINT ids past
+// 2^53 bound as strings: q = '10010000000000005' matched ...004 and ...006
+// through doubles, though an index lookup of the same value did not);
+// otherwise its leading number (arithmeticOperand).
+func integerComparand(n interface{}, s string, v interface{}) interface{} {
+	switch n.(type) {
+	case int64, int, int32, uint64, uint32:
+		t := strings.TrimSpace(s)
+		if i, err := strconv.ParseInt(t, 10, 64); err == nil {
+			return i
+		}
+		if u, err := strconv.ParseUint(t, 10, 64); err == nil {
+			return u
+		}
+	}
+	return arithmeticOperand(v)
 }

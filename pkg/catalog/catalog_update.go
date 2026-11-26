@@ -2108,8 +2108,7 @@ func (c *Catalog) applyUpdateEntryDirect(
 		// new PK so future INSERTs that don't supply a PK value don't
 		// collide with the one we just used.
 		if pkColIdx >= 0 && pkColIdx < len(entry.newRow) {
-			if fVal, ok := toFloat64(entry.newRow[pkColIdx]); ok {
-				pkVal := int64(fVal)
+			if pkVal, ok := exactIntegerValue(entry.newRow[pkColIdx]); ok {
 				if pkVal > atomic.LoadInt64(&table.AutoIncSeq) {
 					atomic.StoreInt64(&table.AutoIncSeq, pkVal)
 				}
@@ -2502,8 +2501,8 @@ func (c *Catalog) bufferUpdateEntry(table *TableDef, stmt *query.UpdateStmt, ent
 				if pkIdx < 0 || pkIdx >= len(entry.newRow) {
 					continue
 				}
-				if fVal, ok := toFloat64(entry.newRow[pkIdx]); ok {
-					if pkInt := int64(fVal); pkInt > atomic.LoadInt64(&table.AutoIncSeq) {
+				if pkInt, ok := exactIntegerValue(entry.newRow[pkIdx]); ok {
+					if pkInt > atomic.LoadInt64(&table.AutoIncSeq) {
 						atomic.StoreInt64(&table.AutoIncSeq, pkInt)
 					}
 				}

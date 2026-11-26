@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Integer values past 2^53 keep their exact value in primary keys and
+  comparisons. A BIGINT primary key given as a string
+  (`'10020000000000003'`, as ORMs bind ids) was keyed through a double:
+  the row was stored under a neighbouring key, so `WHERE id = <value>`
+  missed it and an id two away failed with a false duplicate key
+  (Apache Answer could not install). An integer column compared with an
+  integer string (`q = '10010000000000005'`) matched its neighbours on
+  table scans while an index lookup did not. Rows written under such
+  keys by earlier versions are reported by CHECK TABLE and moved by
+  REPAIR TABLE.
+
 - A CHAR/VARCHAR/TEXT/ENUM/SET column among the arguments of COALESCE/
   IFNULL (or the branches of IF/CASE) makes the result a string, as in
   MySQL 8.4: `COALESCE(i, s)` of 5 is `'5'` and `IFNULL(d, s)` of a
