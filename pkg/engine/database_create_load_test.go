@@ -265,20 +265,22 @@ func TestCreateNewWithSyncModes(t *testing.T) {
 // TestDatabaseOpenErrors tests error paths in Open function
 func TestDatabaseOpenErrors(t *testing.T) {
 	t.Run("invalid_path", func(t *testing.T) {
-		// Try to open with a file as database path (should fail)
-		tempFile, err := os.CreateTemp("", "test*.db")
-		if err != nil {
+		// Try to open an empty existing file as the database path. The
+		// file lives in t.TempDir(): a successful Open creates a WAL (and
+		// journal) next to it, which a file in os.TempDir() left behind on
+		// every run.
+		path := filepath.Join(t.TempDir(), "test.db")
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
 			t.Fatal("Cannot create temp file")
 		}
-		tempFile.Close()
-		defer os.Remove(tempFile.Name())
 
-		_, err = Open(tempFile.Name(), nil)
+		db, err := Open(path, nil)
 		// Note: On some platforms/file systems this may succeed
 		// The database will try to use the file as a directory
 		if err != nil {
 			t.Logf("Got expected error: %v", err)
 		} else {
+			db.Close()
 			t.Log("Open with file path succeeded - platform specific behavior")
 		}
 	})
