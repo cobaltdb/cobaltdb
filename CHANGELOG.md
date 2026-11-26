@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- JSON_ARRAY/JSON_OBJECT/JSON_ARRAYAGG embed DECIMAL values past 15
+  digits with their scale (`1234691346912.4690` lost its trailing zero),
+  and an exact AVG in MySQL's nine-digit words.
+
 - AVG of DECIMAL values whose result needs more digits than a double
   holds is computed exactly at MySQL's scale: AVG of DECIMAL(15,2) values
   near 10^13 is `2808641972530.882500` (it printed `...882300`), in plain,

@@ -439,7 +439,9 @@ func zeroDecimalResult(e Expression, v interface{}) bool {
 // AVG is left alone (MySQL's JSON form of its result follows other rules).
 func decimalJSONValue(e Expression, v interface{}, ev Evaluator) interface{} {
 	switch v.(type) {
-	case float64, int64, int:
+	case float64, int64, int, Decimal:
+		// A Decimal (a DECIMAL value past 15 digits) keeps its scale too:
+		// JSON_ARRAY of a DECIMAL(17,4) 1234691346912.4690 dropped the 0.
 	default:
 		return v
 	}
@@ -455,6 +457,15 @@ func decimalJSONValue(e Expression, v interface{}, ev Evaluator) interface{} {
 	if fc, ok := avg.(*FunctionCall); ok && strings.EqualFold(fc.Name, "AVG") {
 		// MySQL embeds AVG's internal value, whose fraction fills
 		// nine-digit words: JSON_ARRAY(AVG(int_col)) is [2.150000000].
+		if d, isDec := v.(Decimal); isDec {
+			// An exact AVG (past a double's digits) in the same words.
+			if sc, ok := decimalScaleOf(avg, ev); ok && sc > 0 {
+				if r := d.Rat(); r != nil {
+					return JSONText(r.FloatString((sc + 8) / 9 * 9))
+				}
+			}
+			return v
+		}
 		f, isFloat := v.(float64)
 		if !isFloat {
 			return v
