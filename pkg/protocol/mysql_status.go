@@ -46,6 +46,7 @@ func (s *MySQLServer) statusVariables() map[string]int64 {
 		"Threads_running":      running,
 		"Connections":          s.connections.Load(),
 		"Aborted_connects":     s.abortedConnects.Load(),
+		"Aborted_clients":      s.abortedClients.Load(),
 		"Max_used_connections": s.maxUsed.Load(),
 		"Bytes_received":       s.bytesReceived.Load(),
 		"Bytes_sent":           s.bytesSent.Load(),

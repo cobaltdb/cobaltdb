@@ -2693,7 +2693,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   catalog with `SetStatusProvider`): `Exec` counts each statement, `Query`
   counts unless it returns `errNotAQuery` (the caller falls back to Exec),
   so a statement is counted once; protocol servers add their connection
-  counters with `DB.AddStatusSource` (`pkg/protocol/mysql_status.go`).
+  counters with `DB.AddStatusSource` (`pkg/protocol/mysql_status.go`;
+  Aborted_clients counts connections that end without COM_QUIT,
+  `MySQLClient.quit`).
 - MySQL error codes: engine errors go out through `sendEngineError`, which
   maps them to MySQL codes (`mysqlErrorCode`, `mysql_errors.go`; e.g. 1062
   duplicate key, 1213/40001 commit conflict) with the SQLSTATE of the code

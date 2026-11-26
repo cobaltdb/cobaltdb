@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- SHOW STATUS reports `Aborted_clients`: authenticated MySQL connections
+  that ended without COM_QUIT (dropped, killed, timed out), as MySQL
+  counts them. It was always 0, so monitoring could not see applications
+  leaking connections.
+
 - JSON_CONTAINS, MEMBER OF, JSON_OVERLAPS and JSON_VALUE ... RETURNING
   SIGNED keep JSON integers past 2^53 exact (neighbours were contained in
   each other), and JSON_MERGE_PRESERVE/JSON_MERGE_PATCH keep DOUBLE

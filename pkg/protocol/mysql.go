@@ -263,6 +263,10 @@ type MySQLServer struct {
 	// Status counters (SHOW STATUS; mysql_status.go).
 	connections     atomic.Int64
 	abortedConnects atomic.Int64
+	// abortedClients counts authenticated connections that ended without
+	// COM_QUIT (dropped, timed out, killed): MySQL's Aborted_clients,
+	// which monitoring reads to spot applications leaking connections.
+	abortedClients atomic.Int64
 	// bytesReceived and bytesSent count the protocol's traffic
 	// (countingConn), for Bytes_received / Bytes_sent.
 	bytesReceived, bytesSent atomic.Int64
@@ -798,6 +802,9 @@ func (s *MySQLServer) handleConnection(conn net.Conn) {
 	// Handle commands
 	for {
 		if err := client.handleCommand(); err != nil {
+			if !client.quit {
+				s.abortedClients.Add(1)
+			}
 			return
 		}
 	}
@@ -824,6 +831,7 @@ type MySQLClient struct {
 	capabilities uint32              // capability flags the client sent
 	moreResults  bool                // more results of a multi-statement query follow
 	errorSent    bool                // the last statement was answered with an error
+	quit         bool                // the client sent COM_QUIT, or the server is shutting down
 	username     string
 	database     string
 	session      *engine.Session
@@ -1131,6 +1139,7 @@ func (c *MySQLClient) handleCommandPacket() error {
 		return err
 	}
 	if !c.drain.enter() {
+		c.quit = true // not the client's abort
 		return io.EOF // the server is shutting down
 	}
 
@@ -1147,6 +1156,7 @@ func (c *MySQLClient) handleCommandPacket() error {
 
 	switch command {
 	case MySQLComQuit:
+		c.quit = true
 		return io.EOF
 
 	case MySQLComQuery:
