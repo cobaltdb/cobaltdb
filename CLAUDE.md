@@ -1670,7 +1670,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   and AVG make it exact where float64 can hold the result by rounding to
   the operands' decimals (`decimalPlaces`, `decimalResult`; `%`/MOD by `decimalModulo`,
   `sumAccumulator.scale`/`average`, `catalog_decimal_round.go`; an AVG
-  path must use `sumAccumulator.average`). Values with more than 15
+  path must use `sumAccumulator.average`, which divides exactly when the
+  quotient passes a double's 15 digits). Values with more than 15
   decimals count as DOUBLEs and are not rounded, nor are SUM/AVG of a
   DOUBLE argument (`sumAccumulator.approx`, set from
   `query.ApproximateExpr` by every SUM/AVG path: `withMinMaxFold`,

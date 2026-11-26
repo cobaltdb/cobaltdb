@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- AVG of DECIMAL values whose result needs more digits than a double
+  holds is computed exactly at MySQL's scale: AVG of DECIMAL(15,2) values
+  near 10^13 is `2808641972530.882500` (it printed `...882300`), in plain,
+  grouped and window aggregates.
+
 - SHOW STATUS reports InnoDB's row lock and row counters, which
   monitoring dashboards graph: Innodb_row_lock_waits,
   Innodb_row_lock_time (and _avg, _max), Innodb_row_lock_current_waits,

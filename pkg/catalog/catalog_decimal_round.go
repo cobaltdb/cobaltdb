@@ -118,7 +118,16 @@ func (a *sumAccumulator) average(count int64) interface{} {
 		p := math.Pow10(a.scale)
 		units, den := math.Round(sum*p), float64(count)*p
 		if math.Abs(units) < 1<<53 && den < 1<<53 {
-			return units / den
+			q := units / den
+			if integerDigits(q)+a.scale+4 <= 15 {
+				return q
+			}
+			// More digits than a double holds (AVG of DECIMAL(15,2)
+			// values near 10^13 is 2808641972530.882500 in MySQL; the
+			// float quotient printed ...882300): divide exactly, at
+			// MySQL's scale of the sum's decimals + 4.
+			r := new(big.Rat).SetFrac(big.NewInt(int64(units)), big.NewInt(int64(den)))
+			return query.ExactFraction(query.RoundRat(r, a.scale+4))
 		}
 	}
 	return sum / float64(count)
@@ -141,4 +150,15 @@ func decimalModulo(a, b interface{}, af, bf float64) (float64, bool) {
 		return 0, false
 	}
 	return float64(int64(ai)%int64(bi)) / p, true
+}
+
+// integerDigits is the number of digits of f's integer part (1 for |f| < 1).
+func integerDigits(f float64) int {
+	f = math.Abs(f)
+	n := 1
+	for f >= 10 && n < 400 {
+		f /= 10
+		n++
+	}
+	return n
 }
