@@ -42,6 +42,15 @@ func decimalQuotient(ev Evaluator, e *BinaryExpr, left, right interface{}) (inte
 	return ExactFraction(truncateRat(new(big.Rat).Quo(a, b), frac)), true
 }
 
+// DecimalAverage is MySQL's AVG of a DECIMAL sum with frac fraction
+// digits: sum / count computed as do_div_mod does (divisionFrac(frac, 0)
+// digits, truncated), so AVG over DECIMAL(20,5) values shows its ninth
+// digit truncated and AVG over DECIMAL(20,6) values keeps eighteen.
+func DecimalAverage(sum *big.Rat, count int64, frac int) interface{} {
+	q := new(big.Rat).Quo(sum, new(big.Rat).SetInt64(count))
+	return ExactFraction(truncateRat(q, divisionFrac(frac, 0)))
+}
+
 // divisionFrac is the number of fraction digits do_div_mod keeps for
 // operands with fa and fb fraction digits.
 func divisionFrac(fa, fb int) int {
@@ -129,6 +138,46 @@ func capDecimalRoundDigits(name string, exprs []Expression, args []interface{}, 
 		return
 	}
 	args[1] = int64(scale)
+}
+
+// truncateDecimalFloat answers TRUNCATE(x, d) of a DECIMAL x held as a
+// float64 exactly, on its shortest text: math.Trunc(x * 10^d) cut
+// TRUNCATE(4.35, 2) to 4.34 (435 is 434.99999999999994 in floats). A
+// DOUBLE x keeps the float method, as MySQL's my_double_round does
+// (TRUNCATE(4.35e0, 2) is 4.34 there too).
+func truncateDecimalFloat(name string, exprs []Expression, args []interface{}, ev Evaluator) (interface{}, bool) {
+	if len(args) != 2 || len(exprs) != 2 || (!strings.EqualFold(name, "TRUNCATE") && !strings.EqualFold(name, "TRUNC")) {
+		return nil, false
+	}
+	f, isFloat := args[0].(float64)
+	if !isFloat || math.IsInf(f, 0) || math.IsNaN(f) || approximateExpr(exprs[0], ev, 0) {
+		return nil, false
+	}
+	var d int64
+	switch n := args[1].(type) {
+	case int64:
+		d = n
+	case float64:
+		d = int64(n)
+	default:
+		return nil, false
+	}
+	if d < -30 || d > 30 {
+		return nil, false
+	}
+	r, ok := new(big.Rat).SetString(strconv.FormatFloat(f, 'f', -1, 64))
+	if !ok {
+		return nil, false
+	}
+	if d >= 0 {
+		r = truncateRat(r, int(d))
+	} else {
+		p := new(big.Int).Exp(big.NewInt(10), big.NewInt(-d), nil)
+		n := new(big.Int).Quo(new(big.Int).Quo(r.Num(), r.Denom()), p)
+		r = new(big.Rat).SetInt(n.Mul(n, p))
+	}
+	out, _ := r.Float64()
+	return out, true
 }
 
 // fastDecimalQuotient is decimalQuotient in 128-bit integers for the
@@ -241,6 +290,18 @@ func decimalIntegerOverflow(ev Evaluator, e *BinaryExpr, left, right interface{}
 	return Decimal(r.String()), true
 }
 
+// ratFracDigits is the number of decimals of r, a terminating decimal.
+func ratFracDigits(r *big.Rat) int {
+	if r.IsInt() {
+		return 0
+	}
+	d := string(DecimalFromRat(r))
+	if i := strings.IndexByte(d, '.'); i >= 0 {
+		return len(d) - i - 1
+	}
+	return 0
+}
+
 // decimalArithmeticExact computes + - * % of DECIMAL-typed operands (and
 // integers next to one) exactly when an operand or the result is past
 // 2^53, where a float64 drops digits: 2.5 * 9007199254740993 is
@@ -274,7 +335,7 @@ func decimalArithmeticExact(ev Evaluator, e *BinaryExpr, left, right interface{}
 		return nil, false
 	}
 	scale, ok := decimalScaleOf(e, ev)
-	if !ok || scale > 30 {
+	if !ok {
 		return nil, false
 	}
 	toRat := func(v interface{}) (*big.Rat, bool) {
@@ -300,6 +361,19 @@ func decimalArithmeticExact(ev Evaluator, e *BinaryExpr, left, right interface{}
 	if !aok || !bok {
 		return nil, false
 	}
+	// The operands' own decimals: a quotient keeps more than its shown
+	// scale (1/3 is 0.333333333, shown 0.3333), and 1/3*3 must stay
+	// 0.999999999, not round to the product's shown scale.
+	da, db := ratFracDigits(a), ratFracDigits(b)
+	need := da
+	if e.Operator == TokenStar {
+		need = da + db
+	} else if db > need {
+		need = db
+	}
+	if need > scale {
+		scale = need
+	}
 	r := new(big.Rat)
 	switch e.Operator {
 	case TokenPlus:
@@ -319,14 +393,28 @@ func decimalArithmeticExact(ev Evaluator, e *BinaryExpr, left, right interface{}
 	}
 	limit := new(big.Rat).SetInt64(1 << 53)
 	big53 := func(x *big.Rat) bool { return new(big.Rat).Abs(x).Cmp(limit) >= 0 }
-	text := r.FloatString(scale)
+	var text string
+	if scale > 30 {
+		// decimal_mul marks a product's fraction as at most 31 digits,
+		// and what reads it next takes the whole nine-digit words those
+		// cover: the product is kept truncated at 36 decimals (rounding
+		// it at 30 drifted from the 25th decimal in chained products).
+		text = formatExactDecimal(truncateRat(r, 36), 36)
+	} else {
+		text = r.FloatString(scale)
+	}
 	if !big53(r) && !big53(a) && !big53(b) {
-		// A result whose digits at the scale a float64 cannot carry
-		// (100000.1 - 0.000000000001 is 100000.099999999999 at
-		// DECIMAL(32,12)) stays exact too.
-		f, err := strconv.ParseFloat(text, 64)
-		if fits, ok := DecimalFloatText(f, scale); err != nil || !ok || fits == text || "-"+fits == text {
-			return nil, false
+		// A result a float64 carries is returned as the float nearest
+		// the exact value: float arithmetic rounded each step
+		// (-1.916666666667 - -12815.55 came out ...331 for ...333).
+		// Others (100000.1 - 0.000000000001 is 100000.099999999999 at
+		// DECIMAL(32,12)) stay exact Decimals.
+		// Up to maxFloatDigits significant digits, as ExactNumber keeps
+		// floats (sums of 17-digit floats lost their last digits).
+		if n, ok := SignificantDigits(text); ok && n <= maxFloatDigits {
+			if f, err := strconv.ParseFloat(text, 64); err == nil {
+				return f, true
+			}
 		}
 	}
 	return Decimal(text), true

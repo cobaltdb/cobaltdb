@@ -1697,7 +1697,14 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   accumulation once it nears 2^49 units of its last decimal,
   `floatSumLosesDigits`, and + - * of DECIMAL operands whose result's
   digits at the scale a float64 cannot carry are exact Decimals,
-  `decimalArithmeticExact`). Values with more than 15
+  `decimalArithmeticExact`, which returns the float nearest the exact
+  result up to 15 significant digits, keeps the operands' own decimals
+  (a quotient's) and keeps products past scale 30 truncated at 36
+  decimals, as decimal_mul's words do (shown rounded at 30); AVG of a DECIMAL is
+  `query.DecimalAverage`, do_div_mod's digits for the argument's declared
+  scale, `sumAccumulator.declScale` from `aggregateArgScale` on every
+  AVG path; TRUNCATE of a DECIMAL float is exact, `truncateDecimalFloat`,
+  a DOUBLE keeps math.Trunc as MySQL does). Values with more than 15
   decimals count as DOUBLEs and are not rounded, nor are SUM/AVG of a
   DOUBLE argument (`sumAccumulator.approx`, set from
   `query.ApproximateExpr` by every SUM/AVG path: `withMinMaxFold`,

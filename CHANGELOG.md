@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- More DECIMAL results match MySQL to the last digit: `TRUNCATE(4.35, 2)`
+  is 4.35 (it was 4.34; a DOUBLE argument keeps MySQL's float method),
+  AVG of DECIMAL values divides with MySQL's digits for the argument's
+  declared scale (AVG over DECIMAL(20,5) shows its ninth digit truncated,
+  over DECIMAL(20,6) keeps eighteen), a window SUM/AVG of a long decimal
+  literal keeps all its digits, chained DECIMAL + - * no longer drift by a
+  unit, sums of 16- and 17-digit results are exact, and products past
+  scale 30 keep MySQL's digits (shown rounded to 30 decimals).
+
 - DECIMAL values with 16 or more significant digits at their scale are
   exact: a DECIMAL(32,12) column holding `4288.100000000000` was returned
   as `4288.100000000001` (results were rounded as value * 10^scale in

@@ -670,7 +670,12 @@ func (c *Catalog) computeAggregatesForExpr(expr query.Expression, groupRows [][]
 				continue
 			}
 		}
-		aggResults[fc] = reduceBasicAggregateApprox(toUpperFast(fc.Name), values, len(aggregateRows), isCountStar, fc.Distinct, c.groupConcatSeparatorForRows(fc, aggregateRows, exprColumns, args), c.approxAggregateArg(fc, exprColumns))
+		var argScale int
+		var argScaleOK bool
+		if len(fc.Args) > 0 {
+			argScale, argScaleOK = c.aggregateArgScale(fc.Args[0], exprColumns)
+		}
+		aggResults[fc] = reduceBasicAggregateScaled(toUpperFast(fc.Name), values, len(aggregateRows), isCountStar, fc.Distinct, c.groupConcatSeparatorForRows(fc, aggregateRows, exprColumns, args), c.approxAggregateArg(fc, exprColumns), argScale, argScaleOK)
 		if err := aggregateFailureErr(aggResults[fc]); err != nil {
 			return nil, err
 		}
@@ -791,6 +796,10 @@ type sumAccumulator struct {
 	// the decimal rounding DECIMAL values get (0.1 + 0.2 is
 	// 0.30000000000000004).
 	approx bool
+	// declScale is the argument's declared DECIMAL scale when hasDecl
+	// (aggregateArgScale): AVG divides with MySQL's digits for it.
+	declScale int
+	hasDecl   bool
 }
 
 // add folds one value into the sum. NULLs and non-numeric values are ignored,
@@ -860,16 +869,27 @@ func (a *sumAccumulator) floatSumLosesDigits(v interface{}) bool {
 	if a.approx {
 		return false
 	}
-	f, isFloat := v.(float64)
-	if !isFloat || f == math.Trunc(f) {
-		return false
-	}
-	d, ok := decimalPlaces(f)
-	if !ok {
+	var f float64
+	d := 0
+	switch x := v.(type) {
+	case float64:
+		f = x
+		if f != math.Trunc(f) {
+			var ok bool
+			if d, ok = decimalPlaces(f); !ok {
+				return false
+			}
+		}
+	case int64:
+		f = float64(x) // a whole value added to a fractional sum
+	default:
 		return false
 	}
 	if a.scale > d {
 		d = a.scale
+	}
+	if d == 0 {
+		return false // integers: exact, or exact once they overflow
 	}
 	sum := math.Abs(f)
 	if a.isFloat {
@@ -921,6 +941,12 @@ func reduceBasicAggregateWithSeparator(funcName string, values []interface{}, gr
 // reduceBasicAggregateApprox is reduceBasicAggregateWithSeparator whose
 // SUM/AVG argument is a DOUBLE when approx (sumAccumulator.approx).
 func reduceBasicAggregateApprox(funcName string, values []interface{}, groupSize int, isCountStar, distinct bool, separator string, approx bool) interface{} {
+	return reduceBasicAggregateScaled(funcName, values, groupSize, isCountStar, distinct, separator, approx, 0, false)
+}
+
+// reduceBasicAggregateScaled is reduceBasicAggregateApprox whose AVG knows
+// its argument's declared DECIMAL scale (sumAccumulator.declScale).
+func reduceBasicAggregateScaled(funcName string, values []interface{}, groupSize int, isCountStar, distinct bool, separator string, approx bool, scale int, scaleOK bool) interface{} {
 	if distinct && !isCountStar {
 		values = distinctAggregateValues(values)
 	}
@@ -943,7 +969,7 @@ func reduceBasicAggregateApprox(funcName string, values []interface{}, groupSize
 		}
 		return acc.result()
 	case "AVG":
-		acc := sumAccumulator{approx: approx}
+		acc := sumAccumulator{approx: approx, declScale: scale, hasDecl: scaleOK}
 		var count int64
 		for _, v := range values {
 			if v == nil {
@@ -2428,6 +2454,7 @@ func (c *Catalog) withMinMaxFold(ci selectColInfo, columns []ColumnDef) selectCo
 			expr = &query.Identifier{Name: ci.aggregateCol}
 		}
 		ci.approxArg = expr != nil && query.ApproximateExpr(expr, &EvalContext{Catalog: c, Columns: columns})
+		ci.argScale, ci.argScaleOK = c.aggregateArgScale(expr, columns)
 		return ci
 	}
 	groupConcatDistinct := ci.aggregateType == "GROUP_CONCAT" && ci.isDistinct

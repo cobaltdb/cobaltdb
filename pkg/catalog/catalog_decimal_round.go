@@ -103,13 +103,31 @@ func decimalResult(result float64, a, b interface{}, op byte) float64 {
 }
 
 // average is AVG over the accumulated values: the (exact decimal) sum
-// divided by count, or nil when nothing was added.
+// divided by count, or nil when nothing was added. A DECIMAL average is
+// MySQL's (query.DecimalAverage): its digits follow the sum's scale, the
+// declared one when known, and are truncated as do_div_mod truncates.
 func (a *sumAccumulator) average(count int64) interface{} {
 	if !a.has || count == 0 {
 		return nil
 	}
+	if a.exact != nil || (a.isFloat && !a.inexact && !a.approx) {
+		frac := a.scale
+		if a.hasDecl && a.declScale > frac {
+			frac = a.declScale
+		}
+		if frac > 0 && frac <= 30 { // integers keep the float quotient
+			sum := a.exact
+			if sum == nil {
+				sum, _ = exactRat(roundToDecimals(a.fsum, a.scale))
+			}
+			if sum != nil {
+				return query.DecimalAverage(sum, count, frac)
+			}
+		}
+	}
 	if a.exact != nil {
-		// MySQL's AVG of DECIMAL: the sum's decimals + 4.
+		// An exact integer sum (past BIGINT, or a Decimal with no
+		// decimals): MySQL's AVG of it has scale 4.
 		q := new(big.Rat).Quo(a.exact, new(big.Rat).SetInt64(count))
 		return query.ExactFraction(query.RoundRat(q, a.scale+4))
 	}
@@ -120,26 +138,26 @@ func (a *sumAccumulator) average(count int64) interface{} {
 		return query.ExactFraction(query.RoundRat(q, 4))
 	}
 	sum, _ := toFloat64(a.result())
-	if a.isFloat && !a.inexact && !a.approx {
-		// Divide the sum as an integer count of 10^-scale units, so the
-		// quotient is the float nearest the exact decimal one (299.9 / 2999
-		// is 0.09999999999999999 in floats, 29990 / 299900 is 0.1).
-		p := math.Pow10(a.scale)
-		units, den := math.Round(sum*p), float64(count)*p
-		if math.Abs(units) < 1<<53 && den < 1<<53 {
-			q := units / den
-			if integerDigits(q)+a.scale+4 <= 15 {
-				return q
-			}
-			// More digits than a double holds (AVG of DECIMAL(15,2)
-			// values near 10^13 is 2808641972530.882500 in MySQL; the
-			// float quotient printed ...882300): divide exactly, at
-			// MySQL's scale of the sum's decimals + 4.
-			r := new(big.Rat).SetFrac(big.NewInt(int64(units)), big.NewInt(int64(den)))
-			return query.ExactFraction(query.RoundRat(r, a.scale+4))
-		}
-	}
 	return sum / float64(count)
+}
+
+// aggregateArgScale is the declared DECIMAL scale of an aggregate's
+// argument over columns (query.DecimalScale); ok is false when unknown.
+func (c *Catalog) aggregateArgScale(expr query.Expression, columns []ColumnDef) (int, bool) {
+	if expr == nil {
+		return 0, false
+	}
+	return query.DecimalScale(expr, &EvalContext{Catalog: c, Columns: columns})
+}
+
+// windowAccumulator is a fresh SUM/AVG accumulator for a window's
+// argument (windowArgApprox, aggregateArgScale).
+func (c *Catalog) windowAccumulator(we *query.WindowExpr, table *TableDef) sumAccumulator {
+	acc := sumAccumulator{approx: c.windowArgApprox(we, table)}
+	if table != nil && len(we.Args) > 0 {
+		acc.declScale, acc.hasDecl = c.aggregateArgScale(we.Args[0], table.Columns)
+	}
+	return acc
 }
 
 // decimalModulo is a % b computed exactly for decimal operands (MOD(2.5,
@@ -159,15 +177,4 @@ func decimalModulo(a, b interface{}, af, bf float64) (float64, bool) {
 		return 0, false
 	}
 	return float64(int64(ai)%int64(bi)) / p, true
-}
-
-// integerDigits is the number of digits of f's integer part (1 for |f| < 1).
-func integerDigits(f float64) int {
-	f = math.Abs(f)
-	n := 1
-	for f >= 10 && n < 400 {
-		f /= 10
-		n++
-	}
-	return n
 }

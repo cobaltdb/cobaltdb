@@ -2270,6 +2270,9 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 		}
 	}
 	capDecimalRoundDigits(e.Name, e.Args, args, ev)
+	if v, ok := truncateDecimalFloat(e.Name, e.Args, args, ev); ok {
+		return v, nil
+	}
 	if v, ok := foldedLocate(e.Name, e.Args, args, ev); ok {
 		return v, nil
 	}

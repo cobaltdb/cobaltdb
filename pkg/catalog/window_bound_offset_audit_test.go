@@ -27,8 +27,8 @@ func TestWindowOffsetsUseBoundArguments(t *testing.T) {
 		{"LEAD(id, ?, id + 10)", []interface{}{int64(2)}, []interface{}{int64(3), int64(12), int64(13)}},
 		{"LAG(id, ?)", []interface{}{int64(0)}, []interface{}{int64(1), int64(2), int64(3)}},
 		{"LEAD(id, ?)", []interface{}{int64(0)}, []interface{}{int64(1), int64(2), int64(3)}},
-		{"LAG(id, ?, 9)", []interface{}{int64(math.MaxInt64)}, []interface{}{float64(9), float64(9), float64(9)}},
-		{"LEAD(id, ?, 9)", []interface{}{int64(math.MaxInt64)}, []interface{}{float64(9), float64(9), float64(9)}},
+		{"LAG(id, ?, 9)", []interface{}{int64(math.MaxInt64)}, []interface{}{int64(9), int64(9), int64(9)}},
+		{"LEAD(id, ?, 9)", []interface{}{int64(math.MaxInt64)}, []interface{}{int64(9), int64(9), int64(9)}},
 		{"LAG(id)", nil, []interface{}{nil, int64(1), int64(2)}},
 		{"LEAD(id)", nil, []interface{}{int64(2), int64(3), nil}},
 	}

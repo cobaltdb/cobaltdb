@@ -287,6 +287,11 @@ func (c *Catalog) evalWindowExprOnRow(expr query.Expression, row []interface{}, 
 			}
 		}
 	case *query.NumberLiteral:
+		// Evaluate keeps integers and long decimals exact (Value is a
+		// float64: SUM(12345678.123456789) OVER () lost its last digits).
+		if v, err := e.Evaluate(nil); err == nil {
+			return v
+		}
 		return e.Value
 	case *query.StringLiteral:
 		return e.Value
@@ -913,7 +918,7 @@ func (c *Catalog) evalWindowAggFunc(rows [][]interface{}, colIdx int, entries []
 	case "SUM":
 		if len(we.Args) > 0 {
 			if len(we.OrderBy) > 0 {
-				acc := sumAccumulator{approx: c.windowArgApprox(we, table)}
+				acc := c.windowAccumulator(we, table)
 				i := 0
 				for i < len(entries) {
 					j := i
@@ -932,7 +937,7 @@ func (c *Catalog) evalWindowAggFunc(rows [][]interface{}, colIdx int, entries []
 					i = j + 1
 				}
 			} else {
-				acc := sumAccumulator{approx: c.windowArgApprox(we, table)}
+				acc := c.windowAccumulator(we, table)
 				for _, entry := range entries {
 					if c.windowEntryPassesFilter(we, entry, selectCols, table, args) {
 						acc.add(c.evalWindowExprOnRow(we.Args[0], entry.row, selectCols, table, args, entry.fullRow))
@@ -949,7 +954,7 @@ func (c *Catalog) evalWindowAggFunc(rows [][]interface{}, colIdx int, entries []
 	case "AVG":
 		if len(we.Args) > 0 && len(entries) > 0 {
 			if len(we.OrderBy) > 0 {
-				acc := sumAccumulator{approx: c.windowArgApprox(we, table)}
+				acc := c.windowAccumulator(we, table)
 				var count int64
 				i := 0
 				for i < len(entries) {
@@ -975,7 +980,7 @@ func (c *Catalog) evalWindowAggFunc(rows [][]interface{}, colIdx int, entries []
 					i = j + 1
 				}
 			} else {
-				acc := sumAccumulator{approx: c.windowArgApprox(we, table)}
+				acc := c.windowAccumulator(we, table)
 				var count int64
 				for _, entry := range entries {
 					if c.windowEntryPassesFilter(we, entry, selectCols, table, args) {
@@ -1408,7 +1413,7 @@ func (c *Catalog) evalWindowAggFrame(rows [][]interface{}, colIdx int, entries [
 		argFold = c.windowExprFolds(we.Args[0], selectCols, table)
 	}
 	if we.Frame != nil && we.Frame.Start != nil && we.Frame.Start.Type == "UNBOUNDED_PRECEDING" {
-		c.evalWindowAggPrefixFrame(rows, colIdx, entries, we, frame, vals, filtered, isStar, argFold, cc, c.windowArgApprox(we, table))
+		c.evalWindowAggPrefixFrame(rows, colIdx, entries, we, frame, vals, filtered, isStar, argFold, cc, c.windowAccumulator(we, table))
 		return true
 	}
 	for i, entry := range entries {
@@ -1434,7 +1439,7 @@ func (c *Catalog) evalWindowAggFrame(rows [][]interface{}, colIdx int, entries [
 			}
 			result = cnt
 		case "SUM":
-			acc := sumAccumulator{approx: c.windowArgApprox(we, table)}
+			acc := c.windowAccumulator(we, table)
 			for j := start; j <= end; j++ {
 				if !filtered[j] {
 					continue
@@ -1443,7 +1448,7 @@ func (c *Catalog) evalWindowAggFrame(rows [][]interface{}, colIdx int, entries [
 			}
 			result = acc.result()
 		case "AVG":
-			acc := sumAccumulator{approx: c.windowArgApprox(we, table)}
+			acc := c.windowAccumulator(we, table)
 			var cnt int64
 			for j := start; j <= end; j++ {
 				if !filtered[j] {
@@ -1489,16 +1494,16 @@ func (c *Catalog) evalWindowAggFrame(rows [][]interface{}, colIdx int, entries [
 // so results are identical; a frame end that moves backward (not seen
 // with sorted keys, kept for safety) restarts the accumulator.
 func (c *Catalog) evalWindowAggPrefixFrame(rows [][]interface{}, colIdx int, entries []windowPartEntry, we *query.WindowExpr,
-	frame *windowFrameResolver, vals []interface{}, filtered []bool, isStar bool, argFold foldKind, cc *cancelCheck, approx bool) {
+	frame *windowFrameResolver, vals []interface{}, filtered []bool, isStar bool, argFold foldKind, cc *cancelCheck, proto sumAccumulator) {
 	var (
 		cnt    int64 // COUNT
-		acc    = sumAccumulator{approx: approx}
+		acc    = proto
 		avgCnt int64
 		ext    interface{} // MIN/MAX
 		done   = -1        // entries[:done+1] are accumulated
 	)
 	reset := func() {
-		cnt, acc, avgCnt, ext, done = 0, sumAccumulator{approx: approx}, 0, nil, -1
+		cnt, acc, avgCnt, ext, done = 0, proto, 0, nil, -1
 	}
 	for i, entry := range entries {
 		if cc.canceled() {
