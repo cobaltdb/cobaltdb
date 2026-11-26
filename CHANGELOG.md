@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- `ALTER DATABASE ... CHARACTER SET/COLLATE` (and `CREATE DATABASE` of a
+  new, empty database with those options) sets the database's default
+  collation, as in MySQL: tables created afterwards without their own
+  COLLATE/CHARSET take it, and `@@collation_database`,
+  `@@character_set_database`, `information_schema.SCHEMATA` and SHOW CREATE
+  DATABASE report it; the setting persists. These statements changed
+  nothing, so applications that alter their database to a case-insensitive
+  collation before creating tables (Huginn) got case-sensitive tables.
+  Existing tables keep their collation; the server's default
+  (`-default-collation`) still applies to databases that set none.
+- SHOW CREATE TABLE lists keys in MySQL's order after ALTER TABLE: keys
+  are sorted again from their previous order, so a UNIQUE key whose column
+  became NOT NULL and then nullable again stays ahead of the other
+  nullable UNIQUE keys. `ALTER TABLE t ADD PRIMARY KEY (...), DROP PRIMARY
+  KEY` replaces the key (MySQL drops first) instead of failing with 1068.
+
 - Writes across temporal types follow MySQL: a DATE-typed value into a
   TIME column is 00:00:00 and a TIME-typed one into a DATE/DATETIME column
   is that time on today's date (they failed with 1292 or stored the zero

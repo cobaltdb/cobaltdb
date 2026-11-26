@@ -339,6 +339,7 @@ func (c *Catalog) Load() error {
 	if c.materializedViews == nil {
 		c.materializedViews = make(map[string]*MaterializedViewDef)
 	}
+	c.loadSchemaCollationLocked()
 	if c.foreignTables == nil {
 		c.foreignTables = make(map[string]*ForeignTableDef)
 	}

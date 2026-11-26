@@ -138,3 +138,51 @@ func TestMultiDatabaseIsolation(t *testing.T) {
 		t.Errorf("SHOW DATABASES after restart: %s", got)
 	}
 }
+
+// A database's CREATE DATABASE and ALTER DATABASE character set options
+// set the collation of its tables created without their own, as in MySQL,
+// also when ALTER DATABASE names another database than the connection's.
+func TestMultiDatabaseDefaultCollation(t *testing.T) {
+	srv, def, dbs := startMultiDatabaseServer(t, t.TempDir())
+	defer func() { _ = srv.Close(); _ = dbs.Close(); _ = def.Close() }()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	conn, err := sql.Open("mysql", fmt.Sprintf("app@tcp(%s)/?timeout=3s&readTimeout=10s", srv.Addr()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetMaxOpenConns(1)
+	for _, q := range []string{
+		"CREATE DATABASE one DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci",
+		"CREATE DATABASE two",
+		"USE one",
+		"ALTER DATABASE two CHARACTER SET utf8 COLLATE utf8_unicode_ci",
+		"CREATE TABLE t1 (s VARCHAR(5))",
+		"USE two",
+		"CREATE TABLE t2 (s VARCHAR(5))",
+	} {
+		if _, err := conn.ExecContext(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	for q, want := range map[string]string{
+		"SELECT TABLE_COLLATION FROM information_schema.TABLES WHERE TABLE_NAME = 't2'": "utf8mb3_unicode_ci",
+		"SELECT @@collation_database": "utf8mb3_unicode_ci",
+	} {
+		var got string
+		if err := conn.QueryRowContext(ctx, q).Scan(&got); err != nil || got != want {
+			t.Errorf("%s = %q, %v; want %q", q, got, err, want)
+		}
+	}
+	if _, err := conn.ExecContext(ctx, "USE one"); err != nil {
+		t.Fatal(err)
+	}
+	var got string
+	if err := conn.QueryRowContext(ctx, "SELECT TABLE_COLLATION FROM information_schema.TABLES WHERE TABLE_NAME = 't1'").Scan(&got); err != nil || got != "utf8mb4_unicode_ci" {
+		t.Errorf("t1 collation = %q, %v; want utf8mb4_unicode_ci", got, err)
+	}
+	if _, err := conn.ExecContext(ctx, "ALTER DATABASE nosuch COLLATE utf8mb4_bin"); err == nil || !strings.Contains(err.Error(), "1049") {
+		t.Errorf("ALTER DATABASE nosuch: %v, want 1049", err)
+	}
+}

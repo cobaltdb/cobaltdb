@@ -607,6 +607,9 @@ type Catalog struct {
 	literalsFold      atomic.Uint32                   // foldKind of the default collation: literal-only comparisons fold (ComparisonFold)
 	defaultCollation  string                          // collation of tables created without one (SetDefaultCollation)
 	databaseCollation atomic.Pointer[string]          // DatabaseCollation; read without c.mu
+	serverCollation   atomic.Pointer[string]          // ServerCollation; read without c.mu
+	schemaCollation   string                          // the database's own default collation (SetSchemaCollation)
+	serverDefault     string                          // the server's table default (SetDefaultCollation)
 	mu                sync.RWMutex
 	tree              btree.TreeStore
 	tables            map[string]*TableDef

@@ -2263,7 +2263,8 @@ func (p *Parser) parseDropPolicy() (*DropPolicyStmt, error) {
 
 // parseDrop parses a DROP statement
 // parseCreateDatabase parses CREATE {DATABASE | SCHEMA} [IF NOT EXISTS]
-// name [options]; the options (character set, collation, ...) are skipped.
+// name [options]; of the options only the collation is kept
+// (parseDatabaseCollation).
 func (p *Parser) parseCreateDatabase() (*CreateDatabaseStmt, error) {
 	p.advance() // consume DATABASE / SCHEMA
 	stmt := &CreateDatabaseStmt{}
@@ -2282,10 +2283,41 @@ func (p *Parser) parseCreateDatabase() (*CreateDatabaseStmt, error) {
 	}
 	stmt.Name = name.Literal
 	p.advance()
-	for p.current().Type != TokenEOF && p.current().Type != TokenSemicolon {
-		p.advance()
-	}
+	stmt.Collation = p.parseDatabaseCollation()
 	return stmt, nil
+}
+
+// parseDatabaseCollation reads the rest of a CREATE/ALTER DATABASE
+// statement's options and returns the collation they set: COLLATE's, else
+// the default collation of CHARACTER SET's character set, else "".
+func (p *Parser) parseDatabaseCollation() string {
+	collation, charset := "", ""
+	for p.current().Type != TokenEOF && p.current().Type != TokenSemicolon {
+		word := strings.ToUpper(p.current().Literal)
+		switch {
+		case word == "COLLATE":
+			p.advance()
+			p.match(TokenEq)
+			collation = strings.ToLower(p.current().Literal)
+		case word == "CHARSET" || (word == "CHARACTER" && strings.EqualFold(p.peek().Literal, "SET")):
+			if word == "CHARACTER" {
+				p.advance()
+			}
+			p.advance()
+			p.match(TokenEq)
+			charset = p.current().Literal
+		}
+		if p.current().Type != TokenEOF && p.current().Type != TokenSemicolon {
+			p.advance()
+		}
+	}
+	if collation == "" && charset != "" && !strings.EqualFold(charset, "DEFAULT") {
+		collation = CharsetDefaultCollation(charset)
+	}
+	if strings.EqualFold(collation, "default") {
+		collation = ""
+	}
+	return collation
 }
 
 func (p *Parser) parseDrop() (Statement, error) {
@@ -2342,8 +2374,8 @@ func (p *Parser) parseDrop() (Statement, error) {
 	}
 }
 
-// parseAlterDatabase parses ALTER {DATABASE | SCHEMA} [name] options; the
-// options (character set, collation, ...) are skipped.
+// parseAlterDatabase parses ALTER {DATABASE | SCHEMA} [name] options; of
+// the options only the collation is kept (parseDatabaseCollation).
 func (p *Parser) parseAlterDatabase() (*AlterDatabaseStmt, error) {
 	p.advance() // consume ALTER
 	p.advance() // consume DATABASE / SCHEMA
@@ -2356,9 +2388,7 @@ func (p *Parser) parseAlterDatabase() (*AlterDatabaseStmt, error) {
 			p.advance()
 		}
 	}
-	for p.current().Type != TokenEOF && p.current().Type != TokenSemicolon {
-		p.advance()
-	}
+	stmt.Collation = p.parseDatabaseCollation()
 	return stmt, nil
 }
 

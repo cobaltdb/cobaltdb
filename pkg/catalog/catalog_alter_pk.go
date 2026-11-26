@@ -72,6 +72,7 @@ func (c *Catalog) alterTablePrimaryKey(tableName string, columns []string, dropp
 	if table.Partition != nil {
 		return fmt.Errorf("changing the primary key of partitioned table %s is not supported", tableName)
 	}
+	c.freezeIndexOrderLocked(table)
 	if (len(columns) == 0 || replace) && len(table.PrimaryKey) == 0 {
 		return fmt.Errorf("can't DROP 'PRIMARY'; check that column/key exists")
 	}

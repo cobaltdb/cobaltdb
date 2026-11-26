@@ -4140,15 +4140,18 @@ func (s *ShowIndexStmt) statementNode()   {}
 type CreateDatabaseStmt struct {
 	Name        string
 	IfNotExists bool
+	Collation   string // from CHARACTER SET / COLLATE ("" without them)
 }
 
 func (s *CreateDatabaseStmt) nodeType() string { return "CreateDatabaseStmt" }
 func (s *CreateDatabaseStmt) statementNode()   {}
 
-// AlterDatabaseStmt is ALTER DATABASE / ALTER SCHEMA. Its options set the
-// defaults of a MySQL schema; the engine keeps none, so it changes nothing.
+// AlterDatabaseStmt is ALTER DATABASE / ALTER SCHEMA. Its CHARACTER SET /
+// COLLATE options set the database's default collation (Collation, "" if
+// none); the others change nothing.
 type AlterDatabaseStmt struct {
-	Name string
+	Name      string
+	Collation string
 }
 
 func (s *AlterDatabaseStmt) nodeType() string { return "AlterDatabaseStmt" }

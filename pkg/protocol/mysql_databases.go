@@ -327,7 +327,8 @@ func (c *MySQLClient) handleDatabaseStatement(ctx context.Context, sql string) (
 		return false, nil
 	}
 	trimmed := strings.TrimSpace(sql)
-	if !hasPrefixIgnoreCase(trimmed, "USE") && !hasPrefixIgnoreCase(trimmed, "CREATE") && !hasPrefixIgnoreCase(trimmed, "DROP") {
+	if !hasPrefixIgnoreCase(trimmed, "USE") && !hasPrefixIgnoreCase(trimmed, "CREATE") && !hasPrefixIgnoreCase(trimmed, "DROP") &&
+		!hasPrefixIgnoreCase(trimmed, "ALTER") {
 		return false, nil
 	}
 	stmt, err := query.Parse(sql)
@@ -351,6 +352,34 @@ func (c *MySQLClient) handleDatabaseStatement(ctx context.Context, sql string) (
 				}
 				return true, c.sendErrorPacket(1007, fmt.Sprintf("Can't create database '%s'; database exists", s.Name))
 			}
+			return true, c.sendEngineError(err)
+		}
+		if s.Collation != "" {
+			// The new database's default collation.
+			if err := alterDatabaseCollation(ctx, dbs, s.Name, s.Collation); err != nil {
+				return true, c.sendEngineError(err)
+			}
+		}
+		return true, c.sendOKPacket(1, 0)
+	case *query.AlterDatabaseStmt:
+		// ALTER DATABASE naming another database changes that one.
+		if s.Name == "" || s.Collation == "" {
+			return false, nil
+		}
+		target, ok, err := dbs.Lookup(s.Name)
+		if err != nil {
+			return true, c.sendEngineError(err)
+		}
+		if !ok {
+			return true, c.sendErrorPacket(1049, fmt.Sprintf("Unknown database '%s'", s.Name))
+		}
+		if target == c.engineDB() {
+			return false, nil
+		}
+		if err := c.requireAdmin(); err != nil {
+			return true, err
+		}
+		if err := alterDatabaseCollation(ctx, dbs, s.Name, s.Collation); err != nil {
 			return true, c.sendEngineError(err)
 		}
 		return true, c.sendOKPacket(1, 0)
@@ -396,4 +425,20 @@ func (c *MySQLClient) requireAdmin() error {
 		return nil
 	}
 	return c.sendErrorPacket(mysqlErrAccessDenied, fmt.Sprintf("Access denied for user '%s' to create or drop databases", c.username))
+}
+
+// alterDatabaseCollation sets the default collation of the database name
+// selects, through its engine's ALTER DATABASE (which persists it).
+func alterDatabaseCollation(ctx context.Context, dbs *Databases, name, collation string) error {
+	target, ok, err := dbs.Lookup(name)
+	if err != nil || !ok {
+		return err
+	}
+	for _, r := range collation {
+		if !(r == '_' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z') {
+			return fmt.Errorf("Unknown collation: '%s'", collation) //nolint:staticcheck // MySQL's message (1273)
+		}
+	}
+	_, err = target.Exec(ctx, "ALTER DATABASE COLLATE "+collation)
+	return err
 }

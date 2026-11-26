@@ -625,6 +625,7 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 			ordered = append(ordered, a)
 		}
 		actions = append(ordered, renames...)
+		actions = dropPrimaryKeyFirst(actions)
 		replaced := -1 // the ADD PRIMARY KEY a DROP PRIMARY KEY took over
 		for i, action := range actions {
 			if i == replaced {
@@ -1708,6 +1709,33 @@ func (db *DB) executeCreateVectorIndex(ctx context.Context, stmt *query.CreateVe
 
 // nextAddPrimaryKey returns the index of the ADD PRIMARY KEY after
 // actions[i], or -1.
+// dropPrimaryKeyFirst moves a DROP PRIMARY KEY written after ADD PRIMARY
+// KEY ahead of it: MySQL drops before it adds, so ALTER TABLE t ADD
+// PRIMARY KEY (b), DROP PRIMARY KEY replaces the key (it failed with 1068).
+func dropPrimaryKeyFirst(actions []*query.AlterTableStmt) []*query.AlterTableStmt {
+	add, drop := -1, -1
+	for i, a := range actions {
+		if a.Action == "ADD_PRIMARY_KEY" && add < 0 {
+			add = i
+		}
+		if a.Action == "DROP_PRIMARY_KEY" && drop < 0 {
+			drop = i
+		}
+	}
+	if add < 0 || drop < add {
+		return actions
+	}
+	out := make([]*query.AlterTableStmt, 0, len(actions))
+	out = append(out, actions[:add]...)
+	out = append(out, actions[drop])
+	for i := add; i < len(actions); i++ {
+		if i != drop {
+			out = append(out, actions[i])
+		}
+	}
+	return out
+}
+
 func nextAddPrimaryKey(actions []*query.AlterTableStmt, i int) int {
 	for j := i + 1; j < len(actions); j++ {
 		if actions[j].Action == "ADD_PRIMARY_KEY" {

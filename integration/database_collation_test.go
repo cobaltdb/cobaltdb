@@ -3,6 +3,7 @@ package integration
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -93,4 +94,65 @@ func TestInformationSchemaNaturalOrder(t *testing.T) {
 	if got := strings.Join(fields, ","); got != "Zc,ac,Bc,_x" {
 		t.Errorf("SHOW COLUMNS = %s, want the columns by position", got)
 	}
+}
+
+// ALTER DATABASE ... CHARACTER SET / COLLATE sets the collation of tables
+// created afterwards without their own, as MySQL's does; it changed
+// nothing, so Huginn's tables (created after its migration altered the
+// database to utf8_unicode_ci) got the server's collation and compared
+// case-sensitively. A new database's CREATE DATABASE options do the same.
+// The setting survives a reopen. Expected values are MySQL 8.4's.
+func TestAlterDatabaseSetsTableDefault(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dbcoll.db")
+	db, err := engine.Open(path, engine.DefaultOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	mustExec(t, db, ctx, "CREATE TABLE a (s VARCHAR(5))")
+	mustExec(t, db, ctx, "ALTER DATABASE CHARACTER SET utf8 COLLATE utf8_unicode_ci")
+	mustExec(t, db, ctx, "CREATE TABLE b (s VARCHAR(5))")
+	mustExec(t, db, ctx, "INSERT INTO b VALUES ('A')")
+	check := func(db *engine.DB, q, want string) {
+		t.Helper()
+		got, err := idxDiffRows(db, ctx, q, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+		if got != want {
+			t.Errorf("%s = %q, want %q", q, got, want)
+		}
+	}
+	tables := "SELECT GROUP_CONCAT(TABLE_NAME, '=', TABLE_COLLATION ORDER BY TABLE_NAME) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE()"
+	check(db, tables, "a=utf8mb4_bin,b=utf8mb3_unicode_ci")
+	check(db, "SELECT COUNT(*) FROM b WHERE s = 'a'", "1")
+	check(db, "SELECT @@collation_database, @@character_set_database, @@collation_server", "utf8mb3_unicode_ciutf8mb3utf8mb4_bin")
+	check(db, "SELECT DEFAULT_CHARACTER_SET_NAME, DEFAULT_COLLATION_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = DATABASE()", "utf8mb3utf8mb3_unicode_ci")
+	check(db, "SHOW CREATE DATABASE cobaltdb", "cobaltdbCREATE DATABASE `cobaltdb` /*!40100 DEFAULT CHARACTER SET utf8mb3 COLLATE utf8mb3_unicode_ci */ /*!80016 DEFAULT ENCRYPTION='N' */")
+	mustExec(t, db, ctx, "ALTER DATABASE cobaltdb DEFAULT CHARSET = utf8mb4")
+	mustExec(t, db, ctx, "CREATE TABLE c (s VARCHAR(5))")
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = engine.Open(path, engine.DefaultOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	mustExec(t, db, ctx, "CREATE TABLE d (s VARCHAR(5))")
+	check(db, tables, "a=utf8mb4_bin,b=utf8mb3_unicode_ci,c=utf8mb4_0900_ai_ci,d=utf8mb4_0900_ai_ci")
+	check(db, "SELECT @@collation_database", "utf8mb4_0900_ai_ci")
+
+	// CREATE DATABASE of a new name: an empty database takes its options,
+	// one with tables keeps its default.
+	mem, err := engine.Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mem.Close()
+	mustExec(t, mem, ctx, "CREATE DATABASE IF NOT EXISTS app DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci")
+	mustExec(t, mem, ctx, "CREATE TABLE e (s VARCHAR(5))")
+	mustExec(t, mem, ctx, "CREATE DATABASE other COLLATE utf8mb4_bin")
+	mustExec(t, mem, ctx, "CREATE TABLE f (s VARCHAR(5))")
+	check(mem, tables, "e=utf8mb4_unicode_ci,f=utf8mb4_unicode_ci")
 }

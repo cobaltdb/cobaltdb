@@ -302,8 +302,9 @@ func isSchemaDDL(stmt query.Statement) bool {
 		*query.CreatePolicyStmt, *query.DropPolicyStmt,
 		*query.CreateFTSIndexStmt, *query.CreateVectorIndexStmt,
 		*query.CreateCollectionStmt, *query.DropCollectionStmt,
-		// The name CREATE DATABASE records (catalog_schema_names.go).
-		*query.CreateDatabaseStmt,
+		// The name CREATE DATABASE records (catalog_schema_names.go) and
+		// the default collation it or ALTER DATABASE sets.
+		*query.CreateDatabaseStmt, *query.AlterDatabaseStmt,
 		// REINDEX rewrites index trees outside the WAL; persisting flushes
 		// them and ends the journal epoch on that image.
 		*query.ReindexStmt:
@@ -1030,12 +1031,21 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 		// One database per server: USE only renames it for the session, and
 		// CREATE DATABASE (sent by migration tools and ORMs before they
 		// connect to it) has nothing to create.
+		// A new name of a database without tables takes the statement's
+		// character set or collation as its default, as a database MySQL
+		// creates does; an existing one keeps its own.
+		fresh := !db.KnowsDatabaseName(s.Name) && len(db.catalog.ListTables()) == 0
 		db.NoteDatabaseName(s.Name)
+		if fresh && s.Collation != "" {
+			return Result{}, db.catalog.SetSchemaCollation(s.Collation)
+		}
 		return Result{}, nil
 	case *query.AlterDatabaseStmt:
-		// Character set and collation options of the schema: tables take
-		// their defaults from Options.DefaultCollation and their own
-		// options instead.
+		// CHARACTER SET / COLLATE set the default collation of tables
+		// created afterwards (every name is a name of this database).
+		if s.Collation != "" {
+			return Result{}, db.catalog.SetSchemaCollation(s.Collation)
+		}
 		return Result{}, nil
 	case *query.DropDatabaseStmt:
 		// DB.Exec runs it (dropDatabase) as one DROP statement per object;
@@ -2212,7 +2222,7 @@ func (db *DB) executeShowCreateTableQuery(ctx context.Context, stmt *query.ShowC
 		return &Rows{
 			columns: []string{"Database", "Create Database"},
 			rows: [][]interface{}{{stmt.Table, "CREATE DATABASE `" + strings.ReplaceAll(stmt.Table, "`", "``") +
-				"` /*!40100 DEFAULT CHARACTER SET utf8mb4 COLLATE " + collation + " */ /*!80016 DEFAULT ENCRYPTION='N' */"}},
+				"` /*!40100 DEFAULT CHARACTER SET " + catalog.CollationCharset(collation) + " COLLATE " + collation + " */ /*!80016 DEFAULT ENCRYPTION='N' */"}},
 		}, nil
 	case "TRIGGER":
 		sql, created, ok := db.catalog.TriggerCreateInfo(stmt.Table)

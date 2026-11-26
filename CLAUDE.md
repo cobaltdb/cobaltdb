@@ -806,7 +806,16 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `CLIENT_MULTI_STATEMENTS` the MySQL server splits a COM_QUERY with
   `query.SplitStatements` (`handleQueryText`); result senders must
   continue `c.sequence` rather than restart at 1. `CREATE DATABASE` and `ALTER
-  DATABASE` are no-ops (`CreateDatabaseStmt`, `AlterDatabaseStmt`) unless
+  DATABASE` (`CreateDatabaseStmt`, `AlterDatabaseStmt`):
+  their CHARACTER SET/COLLATE options set the database's default
+  collation (`Catalog.SetSchemaCollation`, kept in the catalog tree;
+  CREATE DATABASE only for a new name of a database without tables): new
+  tables without their own take it, and @@collation_database, SCHEMATA
+  and SHOW CREATE DATABASE report it, while @@collation_server,
+  @@collation_connection and string literals keep the server's
+  (`ServerCollation`). Multi-database mode routes ALTER DATABASE of
+  another database to its engine (`alterDatabaseCollation`). Neither
+  creates anything unless
   the server runs with `-multi-database` (`pkg/protocol/mysql_databases.go`:
   `Databases` holds one engine instance per database under
   `<data>/databases/<name>/`; the protocol answers USE/CREATE/DROP
@@ -880,6 +889,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   resolves through `indexToDrop`, which refuses another table's index of
   that name with 1091). Statement
   index snapshots are sorted in MySQL's key order (`sortIndexSnapshots`).
+  MODIFY/CHANGE and primary key changes renumber the table's index Seqs
+  in their current key order first (`freezeIndexOrderLocked`), since
+  MySQL sorts keys again from its stored order, ties kept: a UNIQUE key
+  whose column went NOT NULL and back stays ahead.
 - **ALTER TABLE** — `parseAlterTable` returns the first action with the
   rest in `AlterTableStmt.More` (executed in order). MODIFY/CHANGE and
   ALTER COLUMN DEFAULT go through `Catalog.AlterTableModifyColumn`

@@ -395,6 +395,9 @@ func normalizeCollation(name string) string {
 
 // collationCharset is the character set a collation belongs to:
 // utf8mb3 for utf8mb3_x, else utf8mb4.
+// CollationCharset is the character set MySQL reports for a collation.
+func CollationCharset(collation string) string { return collationCharset(collation) }
+
 func collationCharset(collation string) string {
 	if strings.HasPrefix(collation, "utf8mb3_") {
 		return "utf8mb3"
@@ -568,13 +571,31 @@ func foldSelectedRow(row []interface{}, cols []selectColInfo) []interface{} {
 	return out
 }
 
-// SetDefaultCollation sets the collation of tables created without a
-// COLLATE or CHARSET option ("" keeps them byte-wise).
+// SetDefaultCollation sets the server's default collation: the collation
+// of tables created without a COLLATE or CHARSET option ("" keeps them
+// byte-wise) unless the database has its own (SetSchemaCollation), and
+// the connection's.
 func (c *Catalog) SetDefaultCollation(name string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.defaultCollation = normalizeCollation(name)
-	c.literalsFold.Store(uint32(collationFoldKind(c.defaultCollation)))
+	server := normalizeCollation(name)
+	c.literalsFold.Store(uint32(collationFoldKind(server)))
+	reported := server
+	if reported == "" {
+		reported = DefaultCollation
+	}
+	c.serverCollation.Store(&reported)
+	c.serverDefault = server
+	c.applyTableDefaultLocked(server)
+}
+
+// applyTableDefaultLocked makes the database's collation, else server,
+// the default of new tables and what DatabaseCollation reports.
+func (c *Catalog) applyTableDefaultLocked(server string) {
+	c.defaultCollation = server
+	if c.schemaCollation != "" {
+		c.defaultCollation = c.schemaCollation
+	}
 	reported := c.defaultCollation
 	if reported == "" {
 		reported = DefaultCollation
@@ -582,15 +603,67 @@ func (c *Catalog) SetDefaultCollation(name string) {
 	c.databaseCollation.Store(&reported)
 }
 
+// schemaCollationKey keeps the database's default collation in the
+// catalog tree (outside the "schema:" names).
+const schemaCollationKey = "dbdefault:collation"
+
+// SetSchemaCollation sets the database's default collation, as MySQL's
+// ALTER DATABASE ... CHARACTER SET/COLLATE (and CREATE DATABASE) do: the
+// collation of tables created afterwards without their own, reported by
+// @@collation_database, SCHEMATA and SHOW CREATE DATABASE. Existing tables
+// keep theirs. Huginn's migrations alter the database to utf8_unicode_ci
+// and then create tables without options, which MySQL gives
+// utf8mb3_unicode_ci; they got the server's collation.
+func (c *Catalog) SetSchemaCollation(name string) error {
+	name = normalizeCollation(name)
+	if c == nil || name == "" {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.tree != nil {
+		if err := c.tree.Put([]byte(schemaCollationKey), []byte(name)); err != nil {
+			return err
+		}
+	}
+	c.schemaCollation = name
+	c.applyTableDefaultLocked(c.serverDefault)
+	return nil
+}
+
+// loadSchemaCollationLocked reads the collation SetSchemaCollation kept.
+func (c *Catalog) loadSchemaCollationLocked() {
+	if c.tree == nil {
+		return
+	}
+	if v, err := c.tree.Get([]byte(schemaCollationKey)); err == nil && len(v) > 0 {
+		c.schemaCollation = normalizeCollation(string(v))
+		c.applyTableDefaultLocked(c.serverDefault)
+	}
+}
+
 // DatabaseCollation is the database's default collation as MySQL reports
-// it (@@collation_database, SCHEMATA, SHOW CREATE DATABASE): the collation
-// SetDefaultCollation gave new tables, else DefaultCollation. Directus
-// compared it with its tables' collations and warned that every table of a
-// server started with -default-collation utf8mb4_0900_ai_ci did not match
-// "the database's default collation (utf8mb4_bin)".
+// it (@@collation_database, SCHEMATA, SHOW CREATE DATABASE): the one
+// SetSchemaCollation gave, else the server's (SetDefaultCollation), else
+// DefaultCollation. Directus compared it with its tables' collations and
+// warned that every table of a server started with -default-collation
+// utf8mb4_0900_ai_ci did not match "the database's default collation
+// (utf8mb4_bin)".
 func (c *Catalog) DatabaseCollation() string {
 	if c != nil {
 		if p := c.databaseCollation.Load(); p != nil {
+			return *p
+		}
+	}
+	return DefaultCollation
+}
+
+// ServerCollation is the server's default collation
+// (@@collation_server, @@collation_connection, string literals): the one
+// SetDefaultCollation gave, else DefaultCollation.
+func (c *Catalog) ServerCollation() string {
+	if c != nil {
+		if p := c.serverCollation.Load(); p != nil {
 			return *p
 		}
 	}
@@ -611,8 +684,12 @@ func (c *Catalog) systemVariable(name string) interface{} {
 		n = strings.TrimPrefix(n, scope)
 	}
 	switch n {
-	case "collation_connection", "collation_server", "collation_database":
+	case "collation_connection", "collation_server":
+		return c.ServerCollation()
+	case "collation_database":
 		return c.DatabaseCollation()
+	case "character_set_database":
+		return collationCharset(c.DatabaseCollation())
 	}
 	return systemVariableValue(name)
 }
@@ -770,7 +847,7 @@ func (ctx *EvalContext) ExprCollationName(e query.Expression) (string, bool) {
 		}
 	case *query.StringLiteral:
 		if !x.Hex {
-			return ctx.Catalog.DatabaseCollation(), true
+			return ctx.Catalog.ServerCollation(), true
 		}
 	case *query.NullLiteral:
 		return "binary", true

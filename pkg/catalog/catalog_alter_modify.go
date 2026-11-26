@@ -57,6 +57,7 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 	if idx < 0 {
 		return fmt.Errorf("column %s not found in table %s", name, stmt.Table)
 	}
+	c.freezeIndexOrderLocked(table)
 	old := table.Columns[idx]
 	if stmt.Action == "CHANGE" && !strings.EqualFold(stmt.Column.Name, old.Name) {
 		// SET/DROP DEFAULT leave stmt.Column.Name empty: they keep the

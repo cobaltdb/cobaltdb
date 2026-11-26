@@ -213,7 +213,7 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 			if name == "information_schema" {
 				add(informationSchemaCatalog, name, "utf8mb3", "utf8mb3_general_ci", nil)
 			} else {
-				add(informationSchemaCatalog, name, "utf8mb4", c.DatabaseCollation(), nil)
+				add(informationSchemaCatalog, name, collationCharset(c.DatabaseCollation()), c.DatabaseCollation(), nil)
 			}
 		}
 	case "tables":
@@ -901,6 +901,37 @@ func keyPartOption(options []string, i int) (subPart interface{}, collation stri
 // before it was recorded).
 func sortTableIndexes(t *TableDef, indexes []*IndexDef) {
 	sort.SliceStable(indexes, func(i, j int) bool { return indexKeyLess(t, indexes[i], indexes[j]) })
+}
+
+// freezeIndexOrderLocked renumbers t's indexes' Seq in their current key
+// order, before an ALTER TABLE changes what that order depends on (column
+// nullability, the primary key). MySQL sorts the keys again from the
+// order it stored, keeping ties in that order: a UNIQUE key whose column
+// became NOT NULL and then nullable again stays ahead of the nullable
+// keys it passed, while sorting by creation moved it back (Huginn's
+// index_users_on_username). Callers hold c.mu exclusively.
+func (c *Catalog) freezeIndexOrderLocked(t *TableDef) {
+	var indexes []*IndexDef
+	for _, idx := range c.indexes {
+		if strings.EqualFold(idx.TableName, t.Name) {
+			indexes = append(indexes, idx)
+		}
+	}
+	if len(indexes) < 2 {
+		return
+	}
+	sortTableIndexes(t, indexes)
+	seqs := make([]int64, len(indexes))
+	for i, idx := range indexes {
+		seqs[i] = idx.Seq
+	}
+	sort.Slice(seqs, func(i, j int) bool { return seqs[i] < seqs[j] })
+	for i := range seqs {
+		if i > 0 && seqs[i] <= seqs[i-1] {
+			seqs[i] = seqs[i-1] + 1
+		}
+		indexes[i].Seq = seqs[i]
+	}
 }
 
 // indexKeyLess orders two of t's indexes as sortTableIndexes does.
@@ -2096,7 +2127,7 @@ func routineCommentSecurity(sql string) (comment, security string) {
 // (-default-collation; utf8mb4_0900_ai_ci on a MySQL-like server), which
 // tables created without COLLATE take. It was always utf8mb4_bin.
 func (c *Catalog) utf8mb4DefaultCollation() string {
-	if d := c.DatabaseCollation(); collationCharset(d) == "utf8mb4" {
+	if d := c.ServerCollation(); collationCharset(d) == "utf8mb4" {
 		return d
 	}
 	return DefaultCollation
