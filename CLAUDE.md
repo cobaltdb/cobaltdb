@@ -110,8 +110,8 @@ The Catalog is the central execution engine. It manages tables, indexes, and exe
   (`parseFunctionCall`).
   Integer parameters (LEFT's length, ELT's index, ROUND's digits, ...)
   are rounded or read as leading integers before dispatch, as MySQL's
-  val_int does, and hex/bit literals there are their numbers
-  (`integerArguments`, `pkg/query/integer_arguments.go`; other number
+  val_int does, and hex/bit literals and DATE/DATETIME/TIME values
+  there are their numbers (`integerArguments`, `pkg/query/integer_arguments.go`; other number
   parameters and CONV/BIN/OCT, `hexNumberArguments`;
   `ConstantIntegerArgument` for result scales); bit operators read text
   by its leading integer (`bitOperand`, `query.LeadingInteger`),

@@ -5,12 +5,15 @@ import (
 	"encoding/hex"
 	"fmt"
 	"math"
+	"math/big"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"unicode/utf8"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
 type funcResult struct {
@@ -985,9 +988,25 @@ func evalStringHex(evalArgs []interface{}) funcResult {
 		// #nosec G115 -- intentional unsigned reinterpretation (HEX(-1))
 		return funcResult{strings.ToUpper(strconv.FormatUint(uint64(i), 16)), nil}
 	}
+	if u, ok := evalArgs[0].(uint64); ok {
+		// BIGINT UNSIGNED values are exact: HEX(18446744073709551615) is
+		// sixteen Fs (through a float64 it was 8000000000000000).
+		return funcResult{strings.ToUpper(strconv.FormatUint(u, 16)), nil}
+	}
+	if d, ok := evalArgs[0].(query.Decimal); ok {
+		return funcResult{hexOfClampedInteger(query.RoundRat(d.Rat(), 0)), nil}
+	}
 	if f, ok := toFloat64(evalArgs[0]); ok {
 		// A fraction rounds half away from zero first: HEX(1.5) is "2".
 		f = math.Round(f)
+		// A value past BIGINT is clamped to it, as MySQL reads a number
+		// literal's val_int: HEX(1e19) is 7FFFFFFFFFFFFFFF.
+		if f >= 1<<63 {
+			return funcResult{"7FFFFFFFFFFFFFFF", nil}
+		}
+		if f < -(1 << 63) {
+			return funcResult{"8000000000000000", nil}
+		}
 		// Numeric HEX treats the value as an unsigned 64-bit integer (MySQL):
 		// HEX(-1) is "FFFFFFFFFFFFFFFF", not "-1". FormatInt base-16 emitted a
 		// signed "-"-prefixed string, which is never valid hex.
@@ -1212,4 +1231,19 @@ func globBracketClass(runes []rune, start int) (string, int, bool) {
 	}
 	b.WriteByte(']')
 	return b.String(), i + 1, true
+}
+
+// hexOfClampedInteger is HEX of a whole DECIMAL value: clamped to BIGINT
+// as MySQL's val_int does (HEX(18446744073709551615.0) is
+// 7FFFFFFFFFFFFFFF), negative values in two's complement.
+func hexOfClampedInteger(r *big.Rat) string {
+	n := r.Num()
+	switch {
+	case n.Cmp(big.NewInt(math.MaxInt64)) > 0:
+		return "7FFFFFFFFFFFFFFF"
+	case n.Cmp(big.NewInt(math.MinInt64)) < 0:
+		return "8000000000000000"
+	}
+	// #nosec G115 -- intentional unsigned reinterpretation (HEX(-1))
+	return strings.ToUpper(strconv.FormatUint(uint64(n.Int64()), 16))
 }

@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- `HEX` of a number past BIGINT follows MySQL 8.4: BIGINT UNSIGNED
+  values are exact (`HEX(18446744073709551615)` is `FFFFFFFFFFFFFFFF`)
+  and other numbers are clamped to BIGINT (`HEX(1e19)` is
+  `7FFFFFFFFFFFFFFF`); both came out as `8000000000000000`. A TIME, DATE
+  or DATETIME value passed to an integer parameter (LEFT's length,
+  REPEAT's count, SUBSTR's position, ...) is its number:
+  `LEFT('abcdef', MAKETIME(0, 0, 3))` is `'abc'` (it was `''`).
+
 - An IF/IFNULL/COALESCE/CASE is a string when a branch is a string
   function (CONCAT, LEFT, UPPER, ...) or a nested IF/IFNULL/COALESCE/
   NULLIF/CASE with a string branch, not only when a branch is a string

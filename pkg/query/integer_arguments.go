@@ -47,6 +47,16 @@ func integerArguments(fn string, exprs []Expression, args []interface{}, ev Eval
 		if !text && !isNumberArgument(args[i]) {
 			continue
 		}
+		if i < len(exprs) && isTextValue(args[i]) {
+			if te, ok := ev.(TemporalNumberEvaluator); ok {
+				// A DATE/DATETIME/TIME value is its number, as MySQL's
+				// val_int reads it: LEFT('abcdef', MAKETIME(0, 0, 3)) is
+				// 'abc' (its text gave the leading integer 0).
+				if v, ok := te.TemporalNumber(exprs[i], args[i]); ok {
+					args[i] = v
+				}
+			}
+		}
 		if f, isFloat := args[i].(float64); isFloat && i < len(exprs) && ApproximateExpr(exprs[i], ev) &&
 			!math.IsNaN(f) && !math.IsInf(f, 0) {
 			if r := math.RoundToEven(f); r >= -(1<<63) && r < 1<<63 {
