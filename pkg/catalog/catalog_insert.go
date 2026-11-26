@@ -1852,6 +1852,7 @@ func (c *Catalog) buildInsertRow(table *TableDef, insertColIndices []int, insert
 					return fmt.Errorf("failed to evaluate value for column '%s': %w", colName, err)
 				}
 				val = c.doubleToIntegerColumn(valueRow[colIdx], &table.Columns[tableColIdx], val, table.Columns, rowValues, args)
+				val = c.temporalToNumberColumn(valueRow[colIdx], &table.Columns[tableColIdx], val, NewEvalContext(c, rowValues, table.Columns, args))
 				rowValues[tableColIdx] = hexForColumn(valueRow[colIdx], &table.Columns[tableColIdx], val)
 			}
 		}
@@ -1870,6 +1871,7 @@ func (c *Catalog) buildInsertRow(table *TableDef, insertColIndices []int, insert
 				continue // keeps the generated value
 			}
 			val = c.doubleToIntegerColumn(valueRow[colIdx], &table.Columns[colIdx], val, table.Columns, rowValues, args)
+			val = c.temporalToNumberColumn(valueRow[colIdx], &table.Columns[colIdx], val, NewEvalContext(c, rowValues, table.Columns, args))
 			rowValues[colIdx] = hexForColumn(valueRow[colIdx], &table.Columns[colIdx], val)
 		}
 	}
@@ -2753,12 +2755,16 @@ func (c *Catalog) convertSelectToValueRows(stmt *query.InsertStmt, numCols int, 
 	// JSON, not the Go form).
 	textFromJSON := c.insertSelectJSONTextColumns(stmt, len(selectCols))
 	doubles := c.insertSelectDoubleColumns(stmt, len(selectCols), args)
+	temporalTo, temporalCtx := c.insertSelectTemporalTargets(stmt, len(selectCols), args)
 	valueRows := make([][]query.Expression, len(selectRows))
 	for i, row := range selectRows {
 		exprRow := make([]query.Expression, len(row))
 		for j, val := range row {
 			if textFromJSON != nil && textFromJSON[j] != nil {
 				val = query.JSONExtractionText(textFromJSON[j], val)
+			}
+			if temporalTo != nil && temporalTo[j] != nil {
+				val = c.temporalToNumberColumn(stmt.Select.Columns[j], temporalTo[j], val, temporalCtx)
 			}
 			switch val.(type) {
 			case []interface{}, map[string]interface{}:
@@ -2822,6 +2828,50 @@ func (c *Catalog) insertSelectDoubleColumns(stmt *query.InsertStmt, n int, args 
 		return nil
 	}
 	return out
+}
+
+// insertSelectTemporalTargets gives, per INSERT ... SELECT column, the
+// numeric target column a temporal select item converts for
+// (temporalToNumberColumn), with an evaluation context over the FROM
+// table; nil when there is none.
+func (c *Catalog) insertSelectTemporalTargets(stmt *query.InsertStmt, n int, args []interface{}) ([]*ColumnDef, *EvalContext) {
+	sel := stmt.Select
+	if sel == nil || len(sel.Columns) != n || sel.From == nil || sel.From.Name == "" || len(sel.Joins) > 0 {
+		return nil, nil
+	}
+	src, err := c.getTableLocked(sel.From.Name)
+	if err != nil {
+		return nil, nil
+	}
+	table, err := c.getTableLocked(stmt.Table)
+	if err != nil {
+		return nil, nil
+	}
+	out := make([]*ColumnDef, n)
+	found := false
+	for j, item := range sel.Columns {
+		if _, star := item.(*query.StarExpr); star {
+			return nil, nil
+		}
+		var col *ColumnDef
+		if len(stmt.Columns) > 0 {
+			if j < len(stmt.Columns) {
+				if idx := table.GetColumnIndex(stmt.Columns[j]); idx >= 0 {
+					col = &table.Columns[idx]
+				}
+			}
+		} else if j < len(table.Columns) {
+			col = &table.Columns[j]
+		}
+		if numericTargetColumn(col) {
+			out[j] = col
+			found = true
+		}
+	}
+	if !found {
+		return nil, nil
+	}
+	return out, NewEvalContext(c, nil, src.Columns, args)
 }
 
 // insertSelectJSONTextColumns gives, per INSERT ... SELECT column, the

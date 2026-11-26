@@ -303,6 +303,7 @@ func (c *Catalog) processUpdateRowDataSnapshot(ctx context.Context, table *Table
 			newVal, err := evaluateExpression(c, evalRow, table.Columns, setClause.Value, args)
 			if err == nil {
 				newVal = c.doubleToIntegerColumn(setClause.Value, &table.Columns[colIdx], newVal, table.Columns, evalRow, args)
+				newVal = c.temporalToNumberColumn(setClause.Value, &table.Columns[colIdx], newVal, NewEvalContext(c, evalRow, table.Columns, args))
 			}
 			if err != nil {
 				return fmt.Errorf("failed to evaluate SET expression for column '%s': %w", setClause.Column, err)
@@ -1343,6 +1344,10 @@ func (c *Catalog) joinedUpdateAsSingle(tableName string, table *TableDef, offset
 	single := &query.UpdateStmt{Table: tableName, Returning: returning}
 	for _, set := range sets {
 		expr := set.Value
+		var target *ColumnDef
+		if idx := table.GetColumnIndex(set.Column); idx >= 0 {
+			target = &table.Columns[idx]
+		}
 		single.Set = append(single.Set, &query.SetClause{Column: set.Column, Value: &query.PredicateFunc{Fn: func(ev query.Evaluator) (interface{}, error) {
 			joined, err := joinedFor(ev)
 			if err != nil || joined == nil {
@@ -1352,7 +1357,13 @@ func (c *Catalog) joinedUpdateAsSingle(tableName string, table *TableDef, offset
 			if len(evalRow) != len(evalCols) {
 				evalRow, evalCols = joined[offset:offset+n], table.Columns
 			}
-			return evaluateExpression(c, evalRow, evalCols, expr, args)
+			v, err := evaluateExpression(c, evalRow, evalCols, expr, args)
+			if err == nil && target != nil {
+				// The joined row knows the value's type (a DATE column of
+				// another table into a numeric column).
+				v = c.temporalToNumberColumn(expr, target, v, NewEvalContext(c, evalRow, evalCols, args))
+			}
+			return v, err
 		}}})
 	}
 	var where query.Expression = &query.PredicateFunc{Fn: func(ev query.Evaluator) (interface{}, error) {
@@ -1558,6 +1569,7 @@ func (c *Catalog) processUpdateRowData(ctx context.Context, table *TableDef, tre
 			newVal, err := evaluateExpression(c, evalRow, table.Columns, setClause.Value, args)
 			if err == nil {
 				newVal = c.doubleToIntegerColumn(setClause.Value, &table.Columns[colIdx], newVal, table.Columns, evalRow, args)
+				newVal = c.temporalToNumberColumn(setClause.Value, &table.Columns[colIdx], newVal, NewEvalContext(c, evalRow, table.Columns, args))
 			}
 			if err != nil {
 				return fmt.Errorf("failed to evaluate SET expression for column '%s': %w", setClause.Column, err)

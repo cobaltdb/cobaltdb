@@ -917,6 +917,51 @@ func (c *Catalog) doubleToIntegerColumn(expr query.Expression, col *ColumnDef, v
 	return val
 }
 
+// temporalToNumberColumn is a DATE, DATETIME or TIME value written to a
+// numeric column as its number, as MySQL converts it (CURDATE() into an
+// INT is 20261126, a DATETIME column 20240229123045, a TIME 103000); the
+// text was refused with 1265. A DATE column copied into an integer column
+// is its YYYYMMDD000000 date-time number, MySQL's field conversion.
+func (c *Catalog) temporalToNumberColumn(expr query.Expression, col *ColumnDef, val interface{}, ctx *EvalContext) interface{} {
+	if !numericTargetColumn(col) || !isTemporalText(val) {
+		return val
+	}
+	n, ok := ctx.TemporalNumber(expr, val)
+	if !ok {
+		return val
+	}
+	if i, isInt := n.(int64); isInt && col.Type == "INTEGER" && plainColumnRef(expr) && ctx.TemporalType(expr, val) == "DATE" {
+		return i * 1000000
+	}
+	return n
+}
+
+// isTemporalText reports a text value (a temporal value is a string).
+func isTemporalText(v interface{}) bool {
+	switch v.(type) {
+	case string, StringBox:
+		return true
+	}
+	return false
+}
+
+// numericTargetColumn reports an integer, floating or DECIMAL column (not
+// YEAR, BIT, ENUM or SET, which read text their own way).
+func numericTargetColumn(col *ColumnDef) bool {
+	if col == nil || col.SQLType == "" {
+		return false
+	}
+	switch col.Type {
+	case "INTEGER", "REAL":
+	default:
+		if !declaredLimitsFor(col.SQLType).isDecimal {
+			return false
+		}
+	}
+	l := declaredLimitsFor(col.SQLType)
+	return !l.isYear && !l.isBit && enumValues(col.SQLType) == nil && setValues(col.SQLType) == nil
+}
+
 var datetimeTextPattern = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?$`)
 
 // normalizeDatetimeText stores a DATETIME(fsp)/TIMESTAMP(fsp) value as

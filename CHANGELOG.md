@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- DATE, DATETIME and TIME values written to numeric columns are their
+  numbers, as in MySQL 8.4 (they failed with 1265): `INSERT INTO t (n)
+  SELECT dt FROM s`, `UPDATE t, s SET t.n = s.dt` and `INSERT INTO t (n)
+  VALUES (CURDATE())`; a DATE column copied into an integer column is its
+  YYYYMMDD000000 date-time number, MySQL's field conversion.
 - A derived table, CTE or view materializes an AVG or a division at its
   DECIMAL scale, as MySQL 8.4 does: `SELECT a * 3 FROM (SELECT AVG(g) a
   FROM t) d` reads `a` as 1.3333 and is 3.9999 (it computed on the full
