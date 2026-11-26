@@ -3,6 +3,7 @@ package query
 import (
 	"encoding/json"
 	"fmt"
+	"math/big"
 	"sort"
 	"strconv"
 	"strings"
@@ -100,19 +101,19 @@ func jsonComparison(ev Evaluator, op TokenType, le, re Expression, left, right i
 // toJSONValue converts an operand's value to a decoded JSON value.
 func toJSONValue(v interface{}, kind int) (interface{}, bool) {
 	if t, ok := v.(JSONText); ok {
-		return decodeJSONText(string(t))
+		return decodeJSONForCompare(string(t))
 	}
 	switch x := v.(type) {
 	case map[string]interface{}, []interface{}:
 		// Decoded documents hold JSON integers as int64 (and doubles as
-		// float64): compare every number as a float64.
+		// float64): compare numbers as float64, integers past 2^53 exactly.
 		return jsonNumbersAsFloats(x), true
 	case bool, float64:
 		return x, true
 	case int64:
-		return float64(x), true
+		return jsonIntValue(x), true
 	case int:
-		return float64(x), true
+		return jsonIntValue(int64(x)), true
 	case time.Time:
 		return x.Format("2006-01-02 15:04:05"), true
 	}
@@ -128,9 +129,67 @@ func toJSONValue(v interface{}, kind int) (interface{}, bool) {
 		return nil, false
 	}
 	if kind == 1 {
-		return decodeJSONText(s)
+		return decodeJSONForCompare(s)
 	}
 	return s, true // a SQL string, or an extracted JSON string
+}
+
+// jsonBigInt is a JSON integer a float64 cannot hold exactly (past 2^53):
+// compared exactly, so 9007199254740995 is not 9007199254740996, as in
+// MySQL's binary JSON. Other numbers are float64.
+type jsonBigInt int64
+
+// jsonIntValue is an integer as a comparable JSON number.
+func jsonIntValue(i int64) interface{} {
+	if i > 1<<53 || i < -(1<<53) {
+		return jsonBigInt(i)
+	}
+	return float64(i)
+}
+
+// decodeJSONForCompare decodes JSON text keeping integers past 2^53
+// exact (decodeJSONText reads every number as a float64).
+func decodeJSONForCompare(s string) (interface{}, bool) {
+	dec := json.NewDecoder(strings.NewReader(s))
+	dec.UseNumber()
+	var v interface{}
+	if err := dec.Decode(&v); err != nil || dec.More() {
+		return nil, false
+	}
+	if v == nil {
+		return jsonNull{}, true
+	}
+	return jsonNumbersAsFloats(v), true
+}
+
+// compareJSONNumbers orders two JSON numbers (float64 or jsonBigInt).
+func compareJSONNumbers(a, b interface{}) int {
+	if x, ok := a.(jsonBigInt); ok {
+		if y, ok := b.(jsonBigInt); ok {
+			return compareInt64s(int64(x), int64(y))
+		}
+	}
+	return jsonNumberBig(a).Cmp(jsonNumberBig(b))
+}
+
+func jsonNumberBig(v interface{}) *big.Float {
+	switch x := v.(type) {
+	case jsonBigInt:
+		return new(big.Float).SetInt64(int64(x))
+	case float64:
+		return big.NewFloat(x)
+	}
+	return new(big.Float)
+}
+
+func compareInt64s(a, b int64) int {
+	switch {
+	case a < b:
+		return -1
+	case a > b:
+		return 1
+	}
+	return 0
 }
 
 // jsonNumbersAsFloats is v with its integer numbers as float64 (a copy
@@ -138,14 +197,17 @@ func toJSONValue(v interface{}, kind int) (interface{}, bool) {
 func jsonNumbersAsFloats(v interface{}) interface{} {
 	switch x := v.(type) {
 	case json.Number:
+		if i, err := x.Int64(); err == nil {
+			return jsonIntValue(i)
+		}
 		if f, err := x.Float64(); err == nil {
 			return f
 		}
 		return string(x)
 	case int64:
-		return float64(x)
+		return jsonIntValue(x)
 	case int:
-		return float64(x)
+		return jsonIntValue(int64(x))
 	case []interface{}:
 		out := make([]interface{}, len(x))
 		for i, e := range x {
@@ -181,7 +243,7 @@ func jsonTypeRank(v interface{}) int {
 	switch v.(type) {
 	case nil, jsonNull:
 		return 0
-	case float64:
+	case float64, jsonBigInt:
 		return 1
 	case string:
 		return 2
@@ -207,7 +269,10 @@ func compareJSONValues(a, b interface{}) (int, bool) {
 	}
 	switch x := a.(type) {
 	case float64:
-		y := b.(float64)
+		y, isFloat := b.(float64)
+		if !isFloat {
+			return compareJSONNumbers(a, b), true
+		}
 		switch {
 		case x < y:
 			return -1, true
@@ -215,6 +280,8 @@ func compareJSONValues(a, b interface{}) (int, bool) {
 			return 1, true
 		}
 		return 0, true
+	case jsonBigInt:
+		return compareJSONNumbers(a, b), true
 	case string:
 		return strings.Compare(x, b.(string)), true
 	case bool:
@@ -481,6 +548,8 @@ func jsonIntCondition(v interface{}, kind int) (int64, bool) {
 			return 1, true
 		}
 		return 0, true
+	case jsonBigInt:
+		return 1, true // never 0
 	case string:
 		if f, ok := leadingNumber(x); ok && f != 0 {
 			return 1, true

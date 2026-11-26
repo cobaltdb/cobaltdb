@@ -212,6 +212,10 @@ func (e *CastExpr) evalArray(ev Evaluator, val interface{}) (interface{}, error)
 				out = append(out, int64(f))
 				continue
 			}
+			if i, ok := it.(jsonBigInt); ok {
+				out = append(out, int64(i))
+				continue
+			}
 		case "CHAR", "VARCHAR":
 			if s, ok := it.(string); ok {
 				out = append(out, s)

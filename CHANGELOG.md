@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- JSON integers past 2^53 compare exactly in comparisons and ORDER BY
+  (`j->'$.k' = 9007199254740995` no longer matches 9007199254740996), as
+  in MySQL's binary JSON; JSON doubles still compare as doubles.
+
 - SUM of integers that leaves BIGINT stays exact, as MySQL's DECIMAL SUM
   does (`9232379236109516799`, not `9232379236109517000`), in plain,
   grouped, DISTINCT and window aggregates. A hash join of an integer

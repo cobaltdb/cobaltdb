@@ -159,3 +159,31 @@ func TestBigIntegerJoinedWithText(t *testing.T) {
 		}
 	}
 }
+
+// JSON integers past 2^53 compare exactly, as in MySQL's binary JSON:
+// j->'$.k' = 9007199254740995 matched 9007199254740996 through doubles.
+// A JSON double still compares as a double.
+func TestBigJSONIntegersCompareExactly(t *testing.T) {
+	db, ctx := p2db(t)
+	for _, q := range []string{
+		"CREATE TABLE jb (id INT PRIMARY KEY, j JSON)",
+		"INSERT INTO jb VALUES (1, JSON_OBJECT('k', 9007199254740993)), (2, JSON_OBJECT('k', 9007199254740995)), " +
+			"(3, JSON_OBJECT('k', 9007199254740996)), (4, '{\"k\": 9007199254740995.0}'), (5, JSON_OBJECT('k', 1.5))",
+	} {
+		if _, err := db.Exec(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct{ sql, want string }{
+		{"SELECT id FROM jb WHERE JSON_EXTRACT(j, '$.k') = 9007199254740995", "2"},
+		{"SELECT id FROM jb WHERE j->'$.k' = 9007199254740996 ORDER BY id", "3;4"},
+		{"SELECT id FROM jb WHERE j->'$.k' > 9007199254740993 ORDER BY id", "2;3;4"},
+		{"SELECT id FROM jb ORDER BY j->'$.k', id", "5;1;2;3;4"},
+		{"SELECT id FROM jb WHERE j->'$.k' = CAST('9007199254740995' AS JSON)", "2"},
+		{"SELECT id FROM jb WHERE j->'$.k' = 1.5", "5"},
+	} {
+		if got := rowsToStr(t, db, ctx, c.sql); got != c.want {
+			t.Errorf("%s = %q, want %q", c.sql, got, c.want)
+		}
+	}
+}

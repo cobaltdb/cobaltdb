@@ -2553,6 +2553,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   and objects by size only; base JSON columns via `columnJSONKind`, window
   peers by `query.JSONSortPeerKey`), while comparisons order objects by
   size, then members in MySQL's key order (`compareJSONObjects`);
+  numbers compare as doubles except integers past 2^53, kept exact
+  (`jsonBigInt`, `decodeJSONForCompare`);
   GROUP_CONCAT ORDER BY and MIN/MAX of whole documents do not follow it
   (MySQL sorts GROUP_CONCAT by the binary JSON). Derived/view/CTE columns that are JSON (base JSON
   columns, `query.JSONTypedSyntax` items) carry the `jsonResultMarker`
