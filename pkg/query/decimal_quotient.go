@@ -300,6 +300,102 @@ func decimalIntegerOverflow(ev Evaluator, e *BinaryExpr, left, right interface{}
 	return Decimal(r.String()), true
 }
 
+// scaledDecimal is v as an integer count of 10^-d units, when v is an
+// int64 or a float64 standing for a decimal of at most 15 decimals and
+// the count stays below 2^53.
+func scaledDecimal(v interface{}) (int64, int, bool) {
+	switch x := v.(type) {
+	case int64:
+		if x > -(1<<53) && x < 1<<53 {
+			return x, 0, true
+		}
+	case float64:
+		if math.IsInf(x, 0) || math.IsNaN(x) {
+			return 0, 0, false
+		}
+		for d := 0; d <= 15; d++ {
+			p := pow10Float[d]
+			scaled := x * p
+			if math.Abs(scaled) >= 1<<53 {
+				return 0, 0, false
+			}
+			r := math.Round(scaled)
+			if r/p == x {
+				return int64(r), d, true
+			}
+		}
+	}
+	return 0, 0, false
+}
+
+var pow10Float = func() [23]float64 {
+	var t [23]float64
+	for i := range t {
+		t[i] = math.Pow10(i)
+	}
+	return t
+}()
+
+// fastDecimalArithmetic is decimalArithmeticExact's + - * for operands of
+// at most 15 digits whose exact result has at most 15 digits, in scaled
+// integers: the big.Rat path cost a third more on SUM(price * 2) scans.
+// The result is the float nearest the exact decimal, as there.
+func fastDecimalArithmetic(op TokenType, left, right interface{}) (float64, bool) {
+	a, da, ok := scaledDecimal(left)
+	if !ok {
+		return 0, false
+	}
+	b, db, ok := scaledDecimal(right)
+	if !ok {
+		return 0, false
+	}
+	var res int64
+	scale := da
+	switch op {
+	case TokenPlus, TokenMinus:
+		if db > scale {
+			scale = db
+		}
+		if scale > 15 {
+			return 0, false
+		}
+		a2, b2 := a, b
+		for i := da; i < scale; i++ {
+			a2 *= 10
+		}
+		for i := db; i < scale; i++ {
+			b2 *= 10
+		}
+		if a2 <= -(1<<53) || a2 >= 1<<53 || b2 <= -(1<<53) || b2 >= 1<<53 {
+			return 0, false
+		}
+		if op == TokenPlus {
+			res = a2 + b2
+		} else {
+			res = a2 - b2
+		}
+	case TokenStar:
+		scale = da + db
+		if scale > 22 {
+			return 0, false
+		}
+		hi, lo := bits.Mul64(absUint(a), absUint(b))
+		if hi != 0 || lo >= 1e15 {
+			return 0, false
+		}
+		res = int64(lo) // #nosec G115 -- below 1e15
+		if (a < 0) != (b < 0) {
+			res = -res
+		}
+	default:
+		return 0, false
+	}
+	if res <= -1e15 || res >= 1e15 {
+		return 0, false // past 15 digits: the exact path decides
+	}
+	return float64(res) / pow10Float[scale], true // both exact: one rounding
+}
+
 // ratFracDigits is the number of decimals of r, a terminating decimal.
 func ratFracDigits(r *big.Rat) int {
 	if r.IsInt() {
@@ -347,6 +443,9 @@ func decimalArithmeticExact(ev Evaluator, e *BinaryExpr, left, right interface{}
 	scale, ok := decimalScaleOf(e, ev)
 	if !ok {
 		return nil, false
+	}
+	if f, ok := fastDecimalArithmetic(e.Operator, left, right); ok {
+		return f, true
 	}
 	toRat := func(v interface{}) (*big.Rat, bool) {
 		switch x := v.(type) {
