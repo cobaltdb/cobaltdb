@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A derived table whose body is a WITH query, or `SELECT *` of another
+  derived table, now types its columns: `SELECT COUNT(*) FROM (WITH s AS
+  (...) SELECT * FROM s) t` is BIGINT in the COM_STMT_PREPARE response
+  (it was VARCHAR, so Prisma returned Umami's paged session counts as
+  strings), and DECIMAL columns read through such tables keep their
+  scale.
+
 - A BIGINT UNSIGNED value past BIGINT given to a TIME function (TIME,
   HOUR, SECOND, TIME_TO_SEC, ADDTIME, SUBTIME, TIMEDIFF) or to CAST AS
   TIME is read as the signed integer MySQL reads: `TIME(18446744073709551615)`

@@ -2601,7 +2601,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`mysqlDeclaredColumnType`), and `DB.declaredResultTypes` attaches it to
   result columns that are plain column references (also through derived
   tables, CTEs and views with plain SELECT bodies, typed by their own result
-  columns: `derivedResultSource`, `cteResultSources`; views nest to depth
+  columns: `derivedResultSource`, `cteResultSources`; `SELECT *` of a
+  derived table, the inlined form of a derived WITH body, through
+  `starOfOneTable`; views nest to depth
   16, `withViewDepth`); `*` over USING/NATURAL joins in MySQL's column order,
   `coalescedStarTypes`, to MIN/MAX of
   such a column (`minMaxColumnType`) and to CAST AS DATE/DATETIME/TIME;
