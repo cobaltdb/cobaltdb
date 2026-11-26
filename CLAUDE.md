@@ -1693,7 +1693,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   the operands' decimals (`decimalPlaces`, `decimalResult`; `%`/MOD by `decimalModulo`,
   `sumAccumulator.scale`/`average`, `catalog_decimal_round.go`; an AVG
   path must use `sumAccumulator.average`, which divides exactly when the
-  quotient passes a double's 15 digits). Values with more than 15
+  quotient passes a double's 15 digits; a sum switches to exact
+  accumulation once it nears 2^49 units of its last decimal,
+  `floatSumLosesDigits`, and + - * of DECIMAL operands whose result's
+  digits at the scale a float64 cannot carry are exact Decimals,
+  `decimalArithmeticExact`). Values with more than 15
   decimals count as DOUBLEs and are not rounded, nor are SUM/AVG of a
   DOUBLE argument (`sumAccumulator.approx`, set from
   `query.ApproximateExpr` by every SUM/AVG path: `withMinMaxFold`,
@@ -2524,7 +2528,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
 - DECIMAL results: `declaredHint` maps DECIMAL(p,s) to a `DECIMAL(p,s)`
   hint, the MySQL protocol declares NEWDECIMAL with scale s and
   `formatDecimals` (`mysql_decimal.go`) writes each value with s digits,
-  in text and binary results (cursor scales in `stmtCursor.scales`).
+  in text and binary results (cursor scales in `stmtCursor.scales`):
+  a float64's shortest text padded or rounded half away from zero
+  (`query.DecimalFloatText`; `query.RoundFloatDecimal` for values). Never
+  round f * 10^s: past ~2^50 the product carries f's binary error (4288.1
+  at DECIMAL(32,12) printed 4288.100000000001).
   Expressions get a DECIMAL hint too (`decimalScale`, `result_types.go`):
   MySQL's result scale for + - * / (division adds 4, even of integers),
   SUM (also of integers), AVG (+4), MIN/MAX/ABS, ROUND(x, n), COALESCE,

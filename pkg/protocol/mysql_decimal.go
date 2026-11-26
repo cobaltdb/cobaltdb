@@ -2,7 +2,6 @@ package protocol
 
 import (
 	"fmt"
-	"math"
 	"strconv"
 	"strings"
 
@@ -218,25 +217,11 @@ func formatDecimals(row []interface{}, scales []int) {
 		default:
 			continue
 		}
-		shift := math.Pow10(scale)
-		if math.Abs(f)*shift >= 1<<53 && !math.IsInf(f, 0) && !math.IsNaN(f) {
-			// Past float64's exact integers the rounding below is off
-			// (1e12 at scale 11 printed 999999999999.99987792969): round
-			// the value's shortest decimal text exactly instead.
-			if text, ok := query.FormatDecimalText(strconv.FormatFloat(f, 'f', -1, 64), scale); ok {
-				row[i] = text
-				continue
-			}
+		// The shortest text rounded to the scale (DecimalFloatText):
+		// rounding f * 10^scale was off by a unit past float64's digits.
+		if text, ok := query.DecimalFloatText(f, scale); ok {
+			row[i] = text
 		}
-		r := math.Round(math.Abs(f)*shift) / shift
-		if f < 0 {
-			r = -r
-		}
-		s := strconv.FormatFloat(r, 'f', scale, 64)
-		if strings.Trim(s, "-0.") == "" {
-			s = strings.TrimPrefix(s, "-") // no negative zero
-		}
-		row[i] = s
 	}
 }
 

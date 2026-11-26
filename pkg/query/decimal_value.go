@@ -1,6 +1,7 @@
 package query
 
 import (
+	"math"
 	"math/big"
 	"strconv"
 	"strings"
@@ -209,6 +210,58 @@ func ExactFraction(r *big.Rat) interface{} {
 		return f
 	}
 	return d
+}
+
+// RoundFloatDecimal rounds f to scale decimals as a DECIMAL conversion
+// does: its shortest decimal text, rounded half away from zero; f itself
+// when that text has no more decimals.
+func RoundFloatDecimal(f float64, scale int) float64 {
+	if math.IsInf(f, 0) || math.IsNaN(f) || scale < 0 {
+		return f
+	}
+	text := strconv.FormatFloat(f, 'f', -1, 64)
+	if dot := strings.IndexByte(text, '.'); dot < 0 || len(text)-dot-1 <= scale {
+		return f
+	}
+	rounded, ok := FormatDecimalText(text, scale)
+	if !ok {
+		return f
+	}
+	r, err := strconv.ParseFloat(rounded, 64)
+	if err != nil {
+		return f
+	}
+	return r
+}
+
+// DecimalFloatText writes f with scale decimals as MySQL writes a DECIMAL
+// value: f's shortest decimal text, padded with zeros or rounded half away
+// from zero. Rounding f * 10^scale instead put a unit in the last place
+// once the product passed float64's exact digits (Firefly III's balance
+// 4288.1 at DECIMAL(32,12) read back as 4288.100000000001), and printing
+// f's binary value at the scale showed its noise (100000.1 at scale 12).
+func DecimalFloatText(f float64, scale int) (string, bool) {
+	if math.IsInf(f, 0) || math.IsNaN(f) || scale < 0 {
+		return "", false
+	}
+	text := strconv.FormatFloat(f, 'f', -1, 64)
+	frac := 0
+	if dot := strings.IndexByte(text, '.'); dot >= 0 {
+		frac = len(text) - dot - 1
+	}
+	if frac > scale {
+		return FormatDecimalText(text, scale)
+	}
+	if scale > 0 {
+		if frac == 0 {
+			text += "."
+		}
+		text += strings.Repeat("0", scale-frac)
+	}
+	if text[0] == '-' && strings.Trim(text, "-0.") == "" {
+		text = text[1:]
+	}
+	return text, true
 }
 
 // FormatDecimalText writes plain decimal text with exactly scale decimals

@@ -802,7 +802,7 @@ func (a *sumAccumulator) add(v interface{}) {
 	// A string is summed as its leading number and TRUE as 1, like
 	// arithmetic (MySQL: SUM('3x') is 3); they used to be skipped.
 	v = arithmeticOperand(v)
-	if a.exact == nil && needsExactSum(v) {
+	if a.exact == nil && (needsExactSum(v) || a.floatSumLosesDigits(v)) {
 		a.exact = a.exactSoFar()
 	}
 	if a.exact != nil {
@@ -849,6 +849,35 @@ func (a *sumAccumulator) add(v interface{}) {
 		a.has = true
 		a.noteDecimals(v)
 	}
+}
+
+// floatSumLosesDigits reports that adding v to a float64 DECIMAL sum would
+// take it past the digits a float64 carries at the sum's scale (2^49
+// units of the last decimal), where float additions move the last digit:
+// DECIMAL(32,12) balances in the thousands summed to ...996 for MySQL's
+// ...997. The sum then continues exactly.
+func (a *sumAccumulator) floatSumLosesDigits(v interface{}) bool {
+	if a.approx {
+		return false
+	}
+	f, isFloat := v.(float64)
+	if !isFloat || f == math.Trunc(f) {
+		return false
+	}
+	d, ok := decimalPlaces(f)
+	if !ok {
+		return false
+	}
+	if a.scale > d {
+		d = a.scale
+	}
+	sum := math.Abs(f)
+	if a.isFloat {
+		sum += math.Abs(a.fsum)
+	} else {
+		sum += math.Abs(float64(a.isum))
+	}
+	return sum*pow10Table[d] >= 1<<49
 }
 
 func (a *sumAccumulator) noteDecimals(v interface{}) {

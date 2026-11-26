@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- DECIMAL values with 16 or more significant digits at their scale are
+  exact: a DECIMAL(32,12) column holding `4288.100000000000` was returned
+  as `4288.100000000001` (results were rounded as value * 10^scale in
+  floating point), results such as `100000.1 - 0.000000000001` lost their
+  last digits, and SUM/AVG of such values drifted in the last place.
+  Values are now written from their shortest decimal text, arithmetic
+  whose result needs more digits than a double holds stays exact, and
+  DECIMAL sums continue exactly once they near a double's precision, as
+  in MySQL. Found with Firefly III, whose balances are DECIMAL(32,12).
+
 - CREATE, ALTER and DROP DATABASE are allowed to users holding the global
   CREATE, ALTER or DROP privilege (`GRANT ALL ON *`), as in MySQL; they were
   administrator-only, so Rails' `db:create` failed for an application

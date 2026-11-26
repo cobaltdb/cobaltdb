@@ -3596,8 +3596,7 @@ func (e *CastExpr) Apply(val interface{}, base func(interface{}, TokenType) (int
 				return DecimalFromRat(clamp(RoundRat(r, scale))), nil
 			}
 		}
-		pow := math.Pow(10, float64(scale))
-		f = math.Round(f*pow) / pow
+		f = RoundFloatDecimal(f, scale)
 		if r := new(big.Rat); !math.IsInf(f, 0) && !math.IsNaN(f) && r.SetFloat64(f) != nil {
 			if c := clamp(r); c != r {
 				lf, _ := c.Float64()

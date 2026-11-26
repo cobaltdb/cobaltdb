@@ -65,12 +65,21 @@ func roundToDecimals(f float64, scale int) float64 {
 	if scale < 0 || scale > maxExactDecimals || math.IsInf(f, 0) || math.IsNaN(f) {
 		return f
 	}
-	p := math.Pow10(scale)
+	p := pow10Table[scale]
 	scaled := f * p
 	if math.Abs(scaled) >= 1<<53 {
 		return f
 	}
-	return math.Round(scaled) / p
+	if r := math.Round(scaled); r/p == f {
+		return f // already at the scale
+	}
+	if k, ok := decimalPlaces(f); ok && k <= scale {
+		return f
+	}
+	// f * 10^scale carries f's binary error times 10^scale, enough to
+	// move the rounding by a unit (4288.1 at scale 12 became
+	// 4288.100000000001): round f's shortest text exactly.
+	return query.RoundFloatDecimal(f, scale)
 }
 
 // decimalResult rounds the float result of a op b, where op is '+', '-'

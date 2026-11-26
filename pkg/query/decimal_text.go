@@ -179,18 +179,10 @@ func DecimalText(e Expression, v interface{}, ev Evaluator) interface{} {
 	if !ok || scale > 30 {
 		return v
 	}
-	text := strconv.FormatFloat(f, 'f', scale, 64)
-	if math.Abs(f)*math.Pow10(scale) >= 1<<53 && !math.IsInf(f, 0) && !math.IsNaN(f) {
-		// Past float64's exact integers the digits at this scale are
-		// noise (0.2142857139999999882): round the shortest text.
-		if exact, ok := FormatDecimalText(strconv.FormatFloat(f, 'f', -1, 64), scale); ok {
-			text = exact
-		}
+	if text, ok := DecimalFloatText(f, scale); ok {
+		return text
 	}
-	if strings.HasPrefix(text, "-") && strings.Trim(text, "-0.") == "" {
-		text = text[1:] // -0.000
-	}
-	return text
+	return strconv.FormatFloat(f, 'f', scale, 64)
 }
 
 // BitColumnEvaluator reports the width of a BIT(n) column reference.

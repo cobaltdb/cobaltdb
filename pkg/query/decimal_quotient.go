@@ -319,8 +319,15 @@ func decimalArithmeticExact(ev Evaluator, e *BinaryExpr, left, right interface{}
 	}
 	limit := new(big.Rat).SetInt64(1 << 53)
 	big53 := func(x *big.Rat) bool { return new(big.Rat).Abs(x).Cmp(limit) >= 0 }
+	text := r.FloatString(scale)
 	if !big53(r) && !big53(a) && !big53(b) {
-		return nil, false
+		// A result whose digits at the scale a float64 cannot carry
+		// (100000.1 - 0.000000000001 is 100000.099999999999 at
+		// DECIMAL(32,12)) stays exact too.
+		f, err := strconv.ParseFloat(text, 64)
+		if fits, ok := DecimalFloatText(f, scale); err != nil || !ok || fits == text || "-"+fits == text {
+			return nil, false
+		}
 	}
-	return Decimal(r.FloatString(scale)), true
+	return Decimal(text), true
 }
