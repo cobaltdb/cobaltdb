@@ -1359,8 +1359,10 @@ func (c *Catalog) joinedUpdateAsSingle(tableName string, table *TableDef, offset
 			}
 			v, err := evaluateExpression(c, evalRow, evalCols, expr, args)
 			if err == nil && target != nil {
-				// The joined row knows the value's type (a DATE column of
-				// another table into a numeric column).
+				// The joined row knows the value's type: a DOUBLE half
+				// rounds to even, a DATE column of another table is its
+				// number in a numeric column.
+				v = c.doubleToIntegerColumn(expr, target, v, evalCols, evalRow, args)
 				v = c.temporalToNumberColumn(expr, target, v, NewEvalContext(c, evalRow, evalCols, args))
 			}
 			return v, err

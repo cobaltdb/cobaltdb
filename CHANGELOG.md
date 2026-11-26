@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Outside strict mode a number written to a short text column is its text
+  cut to the column's length, as MySQL 8.4 stores it (`INSERT IGNORE` of
+  123456 into `VARCHAR(4)` is `'1234'`; the whole number was stored, and
+  the row then failed later writes), and a multi-table UPDATE rounds a
+  DOUBLE half written to an integer column to even.
 - DATE, DATETIME and TIME values written to numeric columns are their
   numbers, as in MySQL 8.4 (they failed with 1265): `INSERT INTO t (n)
   SELECT dt FROM s`, `UPDATE t, s SET t.n = s.dt` and `INSERT INTO t (n)

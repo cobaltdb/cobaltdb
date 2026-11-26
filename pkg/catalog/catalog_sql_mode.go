@@ -160,6 +160,12 @@ func lenientColumnValue(col *ColumnDef, v interface{}) (interface{}, bool) {
 	case "JSON":
 		return nil, false
 	case "TEXT":
+		if columnStoresText(col) {
+			// A number is its text first, so a short column keeps its
+			// first characters (INSERT IGNORE of 123456 into VARCHAR(4)
+			// stores '1234'; the number was stored whole).
+			v = numberAsColumnText(v)
+		}
 		if enumValues(col.SQLType) != nil && isNumberValue(v) {
 			v = "" // a number that is no position: the error value '', as in MySQL
 		}
