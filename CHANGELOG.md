@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A column declared `DEFAULT (NULL)` keeps the expression default in SHOW
+  CREATE TABLE (also on TEXT/BLOB/JSON columns) and reports EXTRA
+  `DEFAULT_GENERATED` in information_schema.COLUMNS, as MySQL does; the
+  clause was dropped (TYPO3 declares its TEXT columns so).
+
 - DECIMAL writes keep MySQL's digits: a non-strict (IGNORE or non-strict
   sql_mode) write of an out-of-range value into a DECIMAL with more than
   15 digits stores the type's largest value (999999999.999999999 for

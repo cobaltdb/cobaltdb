@@ -245,6 +245,13 @@ func (c *Catalog) MySQLCreateTable(name string) (string, error) {
 		}
 		switch {
 		case col.Generated != "" || col.AutoIncrement:
+		case col.DefaultIsExpr && strings.EqualFold(col.Default, "NULL"):
+			// DEFAULT (NULL) is an expression default, kept as written
+			// (TYPO3's TEXT columns), for every type.
+			if !col.NotNull && strings.HasPrefix(mysqlColumnTypeText(col), "timestamp") {
+				line += " NULL" // MySQL spells out a nullable TIMESTAMP
+			}
+			line += " DEFAULT (NULL)"
 		case strings.EqualFold(col.Default, "NULL") && mysqlNoDefaultType(col):
 			// MySQL prints a nullable TEXT/BLOB without DEFAULT NULL.
 		case col.Default != "":

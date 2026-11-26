@@ -1770,7 +1770,10 @@ func mysqlColumnDefault(col *ColumnDef) (interface{}, bool) {
 	if bits, ok := mysqlBitDefault(col); ok {
 		return bits, false
 	}
-	if col.DefaultIsExpr && col.Default != "" && !strings.EqualFold(col.Default, "NULL") {
+	if col.DefaultIsExpr && strings.EqualFold(col.Default, "NULL") {
+		return nil, true // DEFAULT (NULL): an expression default of NULL
+	}
+	if col.DefaultIsExpr && col.Default != "" {
 		// An expression default reads as MySQL's canonical text, its
 		// quotes backslash-escaped (MySQL's own quirk): _utf8mb4\'x\'.
 		return strings.ReplaceAll(mysqlGeneratedText(col.Default), "'", `\'`), true
