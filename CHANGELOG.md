@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A temporal expression written to a YEAR column stores its year, as in
+  MySQL (`SET y = CURDATE()`, `DATE(t)`, `CAST(... AS DATE)`; a TIME gives
+  the current year); a plain DATE/DATETIME column copied there is out of
+  range (1264). Both failed with 1265. Under INSERT/UPDATE IGNORE or a
+  non-strict sql_mode a number past TIME's range is clipped to
+  ±838:59:59 with warning 1264 (it was 00:00:00 with 1292).
+
 - An ENUM column copied into a numeric column (INSERT ... SELECT, UPDATE
   ... SET from a joined column) stores the member's position and a SET
   column its bit mask, as in MySQL (it failed with 1366 on the member's

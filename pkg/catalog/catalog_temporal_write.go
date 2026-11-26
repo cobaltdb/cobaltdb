@@ -421,6 +421,14 @@ var dateOnlyRe = regexp.MustCompile(`^\d{4}-\d{1,2}-\d{1,2}$`)
 var timePrefixRe = regexp.MustCompile(`^-?\d+(:\d{1,2}(:\d{1,2}(\.\d+)?)?)?`)
 
 func lenientTimeValue(v interface{}, fsp int) string {
+	if f, ok := timeNumberPastRange(v); ok {
+		// A number past TIME's range is clipped to it, as MySQL's
+		// number_to_time does (3221225470.5 and 99999999 are 838:59:59).
+		if f > 0 {
+			return formatTimeColumn(maxTimeValue, fsp)
+		}
+		return formatTimeColumn(-maxTimeValue, fsp)
+	}
 	text := ValueToStringKey(v)
 	if _, ok := parseTimeValue(text); !ok {
 		// MySQL keeps the time a value starts with: '12abc' is 00:00:12.
@@ -534,4 +542,30 @@ func dateTimeDropped(v interface{}) (string, bool) {
 		return "", false
 	}
 	return text, true
+}
+
+// timeNumberPastRange reports a number whose magnitude passes TIME's
+// largest value as a number (8385959.999999, 838:59:59), returning it.
+func timeNumberPastRange(v interface{}) (float64, bool) {
+	var f float64
+	switch x := v.(type) {
+	case int64:
+		f = float64(x)
+	case float64:
+		f = x
+	case uint64:
+		f = float64(x)
+	case query.Decimal:
+		r := x.Rat()
+		if r == nil {
+			return 0, false
+		}
+		f, _ = r.Float64()
+	default:
+		return 0, false
+	}
+	if math.IsNaN(f) || math.Abs(f) <= 8385959 {
+		return 0, false
+	}
+	return f, true
 }

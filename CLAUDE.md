@@ -1605,7 +1605,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `decimalTextColumn`/`query.StoredDecimalText`, and a temporal value
   written to a numeric column is its number, `temporalToNumberColumn`
   (which also writes an ENUM column's position and a SET column's bit
-  mask into numeric columns, `EnumOrdinal`),
+  mask into numeric columns, `EnumOrdinal`, and a temporal expression's
+  year into a YEAR column, `temporalToYearColumn`; a plain temporal
+  column there is its number),
   rounded to the second first for an integer column,
   `roundTemporalToSecond`, as a fractional date-time stored in a DATE
   column is; a zero DECIMAL from - * / % MOD AVG is '0' there and in
@@ -1737,7 +1739,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   in index lookups; the zero year is '0000' in string contexts,
   `query.YearColumnEvaluator`);
   TIME(fsp) columns store `[-]HH:MM:SS[.frac]` (`normalizeTimeColumnValue`,
-  `declaredLimits.isTime`; `compareValues` orders TIME texts past 99 hours
+  `declaredLimits.isTime`; non-strict writes clip numbers past the range
+  to 838:59:59 with 1264, `timeNumberPastRange`; `compareValues` orders TIME texts past 99 hours
   or negative as durations, `compareLongTimes`, and TIME columns get no
   text index ranges or ordered index walks, `timeColumn`), and a string or number compared with one is
   converted to that form (`timeComparand` in `TemporalComparand`, IN lists

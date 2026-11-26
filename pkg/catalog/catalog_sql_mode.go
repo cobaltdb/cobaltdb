@@ -388,6 +388,15 @@ func lenientConversionWarning(col *ColumnDef, original interface{}, err error) e
 	if col.SQLType != "" && declaredLimitsFor(col.SQLType).isBit {
 		return outOfRange // too many bits for BIT(n), as MySQL words it (1264)
 	}
+	if col.SQLType != "" && declaredLimitsFor(col.SQLType).isTime {
+		switch original.(type) {
+		case int64, float64, uint64, query.Decimal:
+			// A number TIME cannot take, past its range (clipped to
+			// 838:59:59) or with invalid parts (7999 is 00:00:00), is
+			// 1264 in MySQL's non-strict writes.
+			return outOfRange
+		}
+	}
 	if s, isText := original.(string); isText {
 		trimmed := strings.TrimSpace(s)
 		limits := declaredLimitsFor(col.SQLType)

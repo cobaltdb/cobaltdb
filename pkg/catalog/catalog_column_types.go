@@ -943,6 +943,9 @@ func (c *Catalog) temporalToNumberColumn(expr query.Expression, col *ColumnDef, 
 			}
 		}
 	}
+	if v, ok := temporalToYearColumn(expr, col, val, ctx); ok {
+		return v
+	}
 	if !numericTargetColumn(col) || !isTemporalText(val) {
 		return val
 	}
@@ -1116,4 +1119,46 @@ func bitBytesValue(v interface{}) (int64, bool) {
 func isStringBox(v interface{}) bool {
 	_, ok := v.(StringBox)
 	return ok
+}
+
+// temporalToYearColumn is a DATE/DATETIME/TIMESTAMP/TIME value written to
+// a YEAR column as MySQL stores it: a temporal expression (CURDATE(),
+// DATE(t), CAST(... AS DATE), TIME()) gives its year, a TIME the current
+// year; a plain temporal column copied there is its number
+// (20240229, out of YEAR's range: 1264). Both failed with 1265.
+func temporalToYearColumn(expr query.Expression, col *ColumnDef, val interface{}, ctx *EvalContext) (interface{}, bool) {
+	if val == nil || ctx == nil || col == nil || col.SQLType == "" || !declaredLimitsFor(col.SQLType).isYear {
+		return nil, false
+	}
+	typ := ctx.TemporalType(expr, val)
+	if typ == "" {
+		return nil, false
+	}
+	if plainColumnRef(expr) {
+		if n, ok := ctx.TemporalNumber(expr, roundTemporalToSecond(val, typ)); ok {
+			return n, true
+		}
+		return nil, false
+	}
+	var s string
+	switch x := val.(type) {
+	case string:
+		s = x
+	case StringBox:
+		s = x.String()
+	default:
+		return nil, false
+	}
+	s = strings.TrimSpace(s)
+	switch typ {
+	case "DATE", "DATETIME", "TIMESTAMP":
+		if len(s) >= 4 {
+			if y, err := strconv.Atoi(s[:4]); err == nil {
+				return int64(y), true
+			}
+		}
+	case "TIME":
+		return int64(clockNow().Year()), true // a TIME is today's date-time
+	}
+	return nil, false
 }
