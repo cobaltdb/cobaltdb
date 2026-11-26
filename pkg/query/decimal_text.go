@@ -440,7 +440,7 @@ func stringTypedBranchValue(branches []Expression, branch Expression, v interfac
 	}
 	stringTyped := false
 	for _, b := range branches {
-		if isTextLiteral(b) {
+		if textTypedBranch(b, 0) {
 			stringTyped = true
 			break
 		}
@@ -480,9 +480,9 @@ func (e *CaseExpr) branchValue(branch Expression, ev Evaluator) (interface{}, er
 	if _, isBool := v.(bool); err != nil || (!isNumberValue(v) && !isBool) {
 		return v, err
 	}
-	stringTyped := isTextLiteral(e.Else)
+	stringTyped := textTypedBranch(e.Else, 0)
 	for _, w := range e.Whens {
-		stringTyped = stringTyped || isTextLiteral(w.Result)
+		stringTyped = stringTyped || textTypedBranch(w.Result, 0)
 	}
 	if !stringTyped {
 		if e.ScaledResult {
@@ -556,7 +556,65 @@ func isNumberValue(v interface{}) bool {
 	return false
 }
 
-func isTextLiteral(e Expression) bool {
-	sl, ok := e.(*StringLiteral)
-	return ok && !sl.Hex
+// textResultFunctions always return a string.
+var textResultFunctions = map[string]bool{
+	"CONCAT": true, "CONCAT_WS": true, "QUOTE": true, "LEFT": true, "RIGHT": true,
+	"SUBSTRING": true, "SUBSTR": true, "MID": true, "SUBSTRING_INDEX": true, "LPAD": true,
+	"RPAD": true, "REPLACE": true, "REVERSE": true, "REPEAT": true, "INSERT": true,
+	"UPPER": true, "LOWER": true, "UCASE": true, "LCASE": true, "TRIM": true, "LTRIM": true,
+	"RTRIM": true, "MD5": true, "SHA": true, "SHA1": true, "SHA2": true, "TO_BASE64": true,
+	"SOUNDEX": true, "HEX": true, "SPACE": true, "FORMAT": true, "ELT": true,
+	"MAKE_SET": true, "EXPORT_SET": true, "LOAD_FILE": true, "DATE_FORMAT": true,
+	"TIME_FORMAT": true, "INET_NTOA": true, "BIN": true, "OCT": true, "CONV": true,
+	"CHAR_UTF8": true, "REGEXP_SUBSTR": true, "REGEXP_REPLACE": true, "UUID": true,
+}
+
+// textTypedBranch reports an IF/IFNULL/COALESCE/CASE branch MySQL types as
+// a string, which makes the whole expression a string: a string literal,
+// a string function (CONCAT(...)), or a nested IF/IFNULL/COALESCE/NULLIF/
+// CASE of such a branch (HEX(IFNULL(100, IF(c, 0, ”))) is '313030').
+func textTypedBranch(e Expression, depth int) bool {
+	if depth > 16 {
+		return false
+	}
+	switch x := e.(type) {
+	case *StringLiteral:
+		return !x.Hex
+	case *FunctionCall:
+		up := strings.ToUpper(x.Name)
+		if textResultFunctions[up] {
+			return true
+		}
+		args := x.Args
+		switch up {
+		case "IF":
+			if len(args) != 3 {
+				return false
+			}
+			args = args[1:]
+		case "IFNULL", "COALESCE":
+		case "NULLIF":
+			if len(args) == 0 {
+				return false
+			}
+			args = args[:1]
+		default:
+			return false
+		}
+		for _, a := range args {
+			if textTypedBranch(a, depth+1) {
+				return true
+			}
+		}
+	case *CaseExpr:
+		if x.Else != nil && textTypedBranch(x.Else, depth+1) {
+			return true
+		}
+		for _, w := range x.Whens {
+			if textTypedBranch(w.Result, depth+1) {
+				return true
+			}
+		}
+	}
+	return false
 }

@@ -2496,7 +2496,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`aggregateArgScale`). A DECIMAL branch of an IF/CASE/COALESCE/IFNULL with a
   string literal branch evaluates to its text with its scale
   (`stringTypedBranchValue`, `pkg/query/decimal_text.go`): the result is a
-  string in MySQL.
+  string in MySQL. A string function or a nested IF/IFNULL/COALESCE/
+  NULLIF/CASE with a string branch counts as a string branch
+  (`textTypedBranch`).
   JSON results (JSON columns, JSON-returning functions, `->`) are typed
   JSON and their values rewritten to MySQL's canonical text
   (`formatJSONValues`, `pkg/protocol/mysql_json.go`); the engine keeps JSON

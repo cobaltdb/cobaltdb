@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- An IF/IFNULL/COALESCE/CASE is a string when a branch is a string
+  function (CONCAT, LEFT, UPPER, ...) or a nested IF/IFNULL/COALESCE/
+  NULLIF/CASE with a string branch, not only when a branch is a string
+  literal, so its number branches are returned as text, as in MySQL 8.4:
+  `HEX(IFNULL(100, IF(c, 0, '')))` is `'313030'` (it was `'64'`) and
+  `IF(1, 10, LEFT('abc', 1)) < '9'` compares strings.
+
 - `YEAR(d)` is typed as an integer function like `MONTH(d)`: `AVG(YEAR(d))`
   is a DECIMAL with four decimals (`2007.6667`; it was the DOUBLE
   2007.6666666666667), and `CREATE TABLE ... SELECT YEAR(d)` makes a
