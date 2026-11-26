@@ -18,6 +18,9 @@ type DecimalColumnEvaluator interface {
 	ColumnDecimalScale(table, column string) (int, bool)
 }
 
+// DecimalScale is the DECIMAL scale MySQL gives e (decimalScaleOf).
+func DecimalScale(e Expression, ev Evaluator) (int, bool) { return decimalScaleOf(e, ev) }
+
 // decimalScaleOf returns the DECIMAL scale of e, when e is a DECIMAL column
 // or a decimal literal.
 func decimalScaleOf(e Expression, ev Evaluator) (int, bool) {

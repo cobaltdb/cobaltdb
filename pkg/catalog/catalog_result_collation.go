@@ -198,6 +198,13 @@ func (c *Catalog) selectColumnCollations(s *query.SelectStmt, depth int) []named
 		case isResultMarker(coll) && !plainColumnRef(col):
 			coll = "" // CONCAT(j, ...) and the like are strings
 		}
+		if coll == "" {
+			if sc, ok := c.derivedDecimalScale(col, refs, sources); ok {
+				// AVG(g), x / 3: the derived column is a DECIMAL whose
+				// values are rounded to its scale (derivedRoundScale).
+				coll = decimalMarker + fmt.Sprintf("DECIMAL(65,%d)", sc)
+			}
+		}
 		if cast, ok := unaliased(col).(*query.CastExpr); ok && coll == "" && cast.Length > 18 {
 			switch strings.ToUpper(cast.TypeName) {
 			case "DECIMAL", "NUMERIC", "DEC", "FIXED":
@@ -210,6 +217,76 @@ func (c *Catalog) selectColumnCollations(s *query.SelectStmt, depth int) []named
 		out = append(out, namedCollation{name, coll})
 	}
 	return out
+}
+
+// derivedDecimalScale is the scale of a DECIMAL select item with an AVG
+// or a division (whose values carry more digits than their scale) of a
+// query over refs, as MySQL materializes it: SELECT a * 3 FROM (SELECT
+// AVG(x) a ...) d reads a as 1.3333 and is 3.9999 (it was 4.0000).
+func (c *Catalog) derivedDecimalScale(col query.Expression, refs []*query.TableRef, sources []collationSource) (int, bool) {
+	e := unaliased(col)
+	if !hasAvgOrDivision(e) {
+		return 0, false
+	}
+	var cols []ColumnDef
+	i := -1 // sources has one entry per non-nil ref
+	for _, ref := range refs {
+		if ref == nil {
+			continue
+		}
+		i++
+		alias := ref.Alias
+		if alias == "" {
+			alias = ref.Name
+		}
+		if t, ok := c.tables[ref.Name]; ok && ref.Subquery == nil && ref.SubqueryStmt == nil {
+			for _, tc := range t.Columns {
+				tc.sourceTbl = alias
+				cols = append(cols, tc)
+			}
+			continue
+		}
+		if i < len(sources) && sources[i].cols != nil {
+			for _, nc := range sources[i].cols {
+				names := []string{nc.name}
+				def := columnsWithCollations(names, []string{nc.collation})[0]
+				def.sourceTbl = alias
+				cols = append(cols, def)
+			}
+		}
+	}
+	ev := &EvalContext{Catalog: c, Columns: cols}
+	if query.ApproximateExpr(e, ev) {
+		return 0, false
+	}
+	sc, ok := query.DecimalScale(e, ev)
+	if !ok || sc > 30 {
+		return 0, false
+	}
+	return sc, true
+}
+
+// hasAvgOrDivision reports an AVG call or a / operator in e, outside
+// subqueries.
+func hasAvgOrDivision(e query.Expression) bool {
+	switch x := e.(type) {
+	case *query.FunctionCall:
+		if strings.EqualFold(x.Name, "AVG") {
+			return true
+		}
+		for _, a := range x.Args {
+			if hasAvgOrDivision(a) {
+				return true
+			}
+		}
+	case *query.BinaryExpr:
+		return x.Operator == query.TokenSlash || hasAvgOrDivision(x.Left) || hasAvgOrDivision(x.Right)
+	case *query.UnaryExpr:
+		return hasAvgOrDivision(x.Expr)
+	case *query.AliasExpr:
+		return hasAvgOrDivision(x.Expr)
+	}
+	return false
 }
 
 // plainColumnRef reports a (possibly aliased) column reference.
@@ -311,6 +388,9 @@ func columnsWithCollations(names, collations []string) []ColumnDef {
 			default:
 				if strings.HasPrefix(collations[i], decimalMarker) {
 					cols[i].SQLType, cols[i].Collation = strings.TrimPrefix(collations[i], decimalMarker), ""
+					if l := declaredLimitsFor(cols[i].SQLType); l.isDecimal {
+						cols[i].roundScale = l.scale + 1 // values read at the column's scale
+					}
 				}
 			}
 		}

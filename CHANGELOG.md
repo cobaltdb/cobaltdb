@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A derived table, CTE or view materializes an AVG or a division at its
+  DECIMAL scale, as MySQL 8.4 does: `SELECT a * 3 FROM (SELECT AVG(g) a
+  FROM t) d` reads `a` as 1.3333 and is 3.9999 (it computed on the full
+  float and gave 4.0000), and `a = 1.3333` holds.
 - The main query of a WITH statement names its expression columns after
   their text, as a plain SELECT does (`WITH c AS (...) SELECT a * 3,
   MAX(a) FROM c` has columns `a * 3` and `MAX(a)`; they were `expr`,

@@ -1049,10 +1049,37 @@ func (ctx *EvalContext) EvalIdentifier(name string) (interface{}, error) {
 	}
 	for i, col := range ctx.Columns {
 		if strings.EqualFold(col.Name, name) && i < len(ctx.Row) {
+			if col.roundScale > 0 {
+				return derivedRoundValue(ctx.Row[i], col.roundScale-1), nil
+			}
 			return ctx.Row[i], nil
 		}
 	}
 	return nil, fmt.Errorf("column not found: %s", name)
+}
+
+// derivedRoundValue is a derived DECIMAL column's value at its scale: a
+// float64 with more digits (AVG's 1.3333333333333333) is rounded half away
+// from zero on its shortest decimal text, as MySQL stores it (1.3333).
+func derivedRoundValue(v interface{}, scale int) interface{} {
+	f, ok := v.(float64)
+	if !ok || math.IsNaN(f) || math.IsInf(f, 0) || math.Abs(f) >= 1e15 {
+		return v
+	}
+	text := strconv.FormatFloat(f, 'f', -1, 64)
+	dot := strings.IndexByte(text, '.')
+	if dot < 0 || len(text)-dot-1 <= scale {
+		return v
+	}
+	r, ok := new(big.Rat).SetString(text)
+	if !ok {
+		return v
+	}
+	rounded, err := strconv.ParseFloat(query.RoundRat(r, scale).FloatString(scale), 64)
+	if err != nil {
+		return v
+	}
+	return rounded
 }
 
 // DefaultSchemaName is the name DATABASE(), SHOW DATABASES and
@@ -1148,11 +1175,17 @@ func systemVariableValue(name string) interface{} {
 func (ctx *EvalContext) EvalQualifiedIdentifier(table, column string) (interface{}, error) {
 	for i, col := range ctx.Columns {
 		if strings.EqualFold(col.Name, column) && strings.EqualFold(col.sourceTbl, table) && i < len(ctx.Row) {
+			if col.roundScale > 0 {
+				return derivedRoundValue(ctx.Row[i], col.roundScale-1), nil
+			}
 			return ctx.Row[i], nil
 		}
 	}
 	for i, col := range ctx.Columns {
 		if strings.EqualFold(col.Name, column) && i < len(ctx.Row) {
+			if col.roundScale > 0 {
+				return derivedRoundValue(ctx.Row[i], col.roundScale-1), nil
+			}
 			return ctx.Row[i], nil
 		}
 	}

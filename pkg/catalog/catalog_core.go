@@ -195,8 +195,12 @@ type ColumnDef struct {
 	DefaultIsExpr bool             `json:"default_is_expr,omitempty"`
 	generatedExpr query.Expression `json:"-"` // Parsed generated column expression (not persisted)
 	sourceTbl     string           `json:"-"` // Source table name for JOIN column disambiguation
-	jsonExtracted bool             // a derived column of JSON extractions (jsonExtractMarker)
-	Collation     string           `json:"collation,omitempty"` // Optional column collation name
+	// roundScale is a derived DECIMAL column's scale + 1 (0: none): its
+	// values are read rounded to the scale, as MySQL materializes AVG(x)
+	// and x / y results (derivedRoundValue).
+	roundScale    int    `json:"-"`
+	jsonExtracted bool   // a derived column of JSON extractions (jsonExtractMarker)
+	Collation     string `json:"collation,omitempty"` // Optional column collation name
 	// ExplicitCollation marks a collation the column declared (COLLATE),
 	// not one taken from its table: SHOW CREATE TABLE writes it with its
 	// CHARACTER SET, as MySQL 8 does. Unset for columns of older tables.
