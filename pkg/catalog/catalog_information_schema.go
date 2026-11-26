@@ -903,6 +903,62 @@ func sortTableIndexes(t *TableDef, indexes []*IndexDef) {
 	sort.SliceStable(indexes, func(i, j int) bool { return indexKeyLess(t, indexes[i], indexes[j]) })
 }
 
+// ImplicitIndexFor is the display name of table's generated foreign key
+// index over exactly columns, or "".
+func (c *Catalog) ImplicitIndexFor(table string, columns []string) string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	for _, idx := range c.indexes {
+		if !idx.Implicit || !strings.EqualFold(idx.TableName, table) || len(idx.Columns) != len(columns) {
+			continue
+		}
+		same := true
+		for i := range columns {
+			if !strings.EqualFold(idx.Columns[i], columns[i]) {
+				same = false
+				break
+			}
+		}
+		if same {
+			return idx.DisplayName()
+		}
+	}
+	return ""
+}
+
+// OrderTableIndexes gives table's indexes named in order (display names)
+// that order among themselves: their Seqs are reassigned in it, the
+// others keep theirs.
+func (c *Catalog) OrderTableIndexes(table string, order []string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var listed []*IndexDef
+	seen := map[*IndexDef]bool{}
+	for _, name := range order {
+		for _, idx := range c.indexes {
+			if !seen[idx] && strings.EqualFold(idx.TableName, table) && strings.EqualFold(idx.DisplayName(), name) {
+				listed = append(listed, idx)
+				seen[idx] = true
+				break
+			}
+		}
+	}
+	if len(listed) < 2 {
+		return
+	}
+	seqs := make([]int64, len(listed))
+	for i, idx := range listed {
+		seqs[i] = idx.Seq
+	}
+	sort.Slice(seqs, func(i, j int) bool { return seqs[i] < seqs[j] })
+	for i := range seqs {
+		if i > 0 && seqs[i] <= seqs[i-1] {
+			seqs[i] = seqs[i-1] + 1
+		}
+		listed[i].Seq = seqs[i]
+	}
+}
+
 // freezeIndexOrderLocked renumbers t's indexes' Seq in their current key
 // order, before an ALTER TABLE changes what that order depends on (column
 // nullability, the primary key). MySQL sorts the keys again from the
@@ -1171,12 +1227,24 @@ func implicitTypeCheck(col ColumnDef) string {
 	return exprToSQL(create.Columns[0].Check)
 }
 
-// foreignKeyName is the constraint name, or MySQL's generated one.
+// foreignKeyName is the constraint name, or MySQL's generated one for
+// t.ForeignKeys[i]: t_ibfk_N, N counting the unnamed keys up to it (a
+// named key before it takes no number: MySQL calls the unnamed key of
+// (CONSTRAINT fk_c FOREIGN KEY ..., FOREIGN KEY ...) t_ibfk_1).
 func foreignKeyName(t *TableDef, fk ForeignKeyDef, i int) string {
 	if fk.Name != "" {
 		return fk.Name
 	}
-	return fmt.Sprintf("%s_ibfk_%d", t.Name, i+1)
+	n := 0
+	for j := 0; j <= i && j < len(t.ForeignKeys); j++ {
+		if t.ForeignKeys[j].Name == "" {
+			n++
+		}
+	}
+	if n == 0 {
+		n = i + 1
+	}
+	return fmt.Sprintf("%s_ibfk_%d", t.Name, n)
 }
 
 func referentialRule(action string) string {

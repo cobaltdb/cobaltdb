@@ -138,6 +138,7 @@ func (db *DB) executeCreateTable(ctx context.Context, stmt *query.CreateTableStm
 	if _, err := db.indexForeignKeys(stmt.Table); err != nil {
 		return Result{}, cleanupOnError(err)
 	}
+	db.orderCreateTableKeys(stmt, keyNames)
 	if stmt.AutoIncrementStart > 1 {
 		if err := db.catalog.SetAutoIncrementStart(stmt.Table, stmt.AutoIncrementStart); err != nil {
 			return Result{}, cleanupOnError(err)

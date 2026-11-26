@@ -889,6 +889,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   resolves through `indexToDrop`, which refuses another table's index of
   that name with 1091). Statement
   index snapshots are sorted in MySQL's key order (`sortIndexSnapshots`).
+  A CREATE TABLE's foreign keys are in `KeyOrder` ("f:<i>") and their
+  generated indexes are ordered where they are defined
+  (`orderCreateTableKeys`, `Catalog.OrderTableIndexes`); unnamed keys are
+  t_ibfk_N counting unnamed keys only (`foreignKeyName`).
   MODIFY/CHANGE and primary key changes renumber the table's index Seqs
   in their current key order first (`freezeIndexOrderLocked`), since
   MySQL sorts keys again from its stored order, ties kept: a UNIQUE key
@@ -2863,7 +2867,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   all tables, and policy/foreign-table/procedure/trigger/maintenance
   statements are admin-only. CREATE/ALTER/DROP DATABASE need the global
   CREATE/ALTER/DROP grant, as in MySQL (`requireDatabasePrivilege` in
-  multi-database mode). Add new statement types there (unknown types
+  multi-database mode). Stored program statements (and CALL) are also
+  allowed to a user holding "*" on every table when the body needs no
+  administrator (`query.RoutineAccess`): bodies run unchecked. Add new statement types there (unknown types
   are admin-only).
 - SQL user management (`pkg/auth/usersql.go`): `CREATE USER … IDENTIFIED BY
   '…' [ADMIN]`, `DROP USER`, `ALTER USER … IDENTIFIED BY`, `GRANT/REVOKE

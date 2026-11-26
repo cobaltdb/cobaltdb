@@ -735,9 +735,13 @@ func (c *Catalog) DropTableConstraint(tableName, constraintName string) error {
 		// remaining keys do not get renamed by the removal.
 		if strings.EqualFold(fk.Name, constraintName) || (fk.Name == "" && strings.EqualFold(foreignKeyName(table, fk, i), constraintName)) {
 			oldFKs := cloneForeignKeys(table.ForeignKeys)
+			names := make([]string, len(table.ForeignKeys))
+			for j := range table.ForeignKeys {
+				names[j] = foreignKeyName(table, table.ForeignKeys[j], j)
+			}
 			for j := range table.ForeignKeys {
 				if table.ForeignKeys[j].Name == "" {
-					table.ForeignKeys[j].Name = foreignKeyName(table, table.ForeignKeys[j], j)
+					table.ForeignKeys[j].Name = names[j] // numbered before any is set
 					table.ForeignKeys[j].NameGenerated = true
 				}
 			}

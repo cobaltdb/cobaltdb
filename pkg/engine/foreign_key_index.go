@@ -2,6 +2,8 @@ package engine
 
 import (
 	"fmt"
+	"strconv"
+	"strings"
 
 	"github.com/cobaltdb/cobaltdb/pkg/catalog"
 	"github.com/cobaltdb/cobaltdb/pkg/query"
@@ -120,4 +122,46 @@ func (db *DB) dropRedundantImplicitIndexes(table, keep string) error {
 		}
 	}
 	return nil
+}
+
+// orderCreateTableKeys puts the generated index of each foreign key of a
+// CREATE TABLE where the key is defined among the table's keys, as MySQL
+// lists them: (KEY idx_s (s), CONSTRAINT fk_c FOREIGN KEY (c) ..., KEY
+// idx_e (e)) shows idx_s, fk_c, idx_e. The generated indexes are created
+// after the table's own keys (which may serve the foreign keys), so they
+// came last.
+func (db *DB) orderCreateTableKeys(stmt *query.CreateTableStmt, keyNames map[string]string) {
+	hasFK := false
+	for _, ref := range stmt.KeyOrder {
+		if strings.HasPrefix(ref, "f:") {
+			hasFK = true
+			break
+		}
+	}
+	if !hasFK {
+		return
+	}
+	var order []string
+	for _, ref := range stmt.KeyOrder {
+		kind, arg, _ := strings.Cut(ref, ":")
+		switch kind {
+		case "f":
+			i, err := strconv.Atoi(arg)
+			if err != nil || i < 0 || i >= len(stmt.ForeignKeys) || stmt.ForeignKeys[i] == nil {
+				continue
+			}
+			if name := db.catalog.ImplicitIndexFor(stmt.Table, stmt.ForeignKeys[i].Columns); name != "" {
+				order = append(order, name)
+			}
+		case "c":
+			if name := keyNames["c:"+strings.ToLower(arg)]; name != "" {
+				order = append(order, name)
+			}
+		default:
+			if name := keyNames[ref]; name != "" {
+				order = append(order, name)
+			}
+		}
+	}
+	db.catalog.OrderTableIndexes(stmt.Table, order)
 }

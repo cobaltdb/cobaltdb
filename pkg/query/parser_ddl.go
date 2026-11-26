@@ -271,6 +271,7 @@ func (p *Parser) parseCreateTable() (*CreateTableStmt, error) {
 				return nil, err
 			}
 			fk.Name = constraintName
+			stmt.KeyOrder = append(stmt.KeyOrder, "f:"+strconv.Itoa(len(stmt.ForeignKeys)))
 			stmt.ForeignKeys = append(stmt.ForeignKeys, fk)
 			if !p.match(TokenComma) {
 				break
@@ -405,6 +406,7 @@ func (p *Parser) parseCreateTable() (*CreateTableStmt, error) {
 			stmt.KeyOrder = append(stmt.KeyOrder, "c:"+col.Name)
 		}
 		if col.ForeignKey != nil {
+			stmt.KeyOrder = append(stmt.KeyOrder, "f:"+strconv.Itoa(len(stmt.ForeignKeys)))
 			stmt.ForeignKeys = append(stmt.ForeignKeys, col.ForeignKey)
 		}
 

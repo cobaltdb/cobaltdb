@@ -563,7 +563,8 @@ type CreateTableStmt struct {
 	// KeyOrder lists the statement's keys in definition order, which
 	// MySQL names unnamed keys in: "c:<column>" (column-level UNIQUE),
 	// "u:<i>" (UniqueConstraints[i]), "n:<i>" (NamedUniqueConstraints[i]),
-	// "k:<i>" (Indexes[i]).
+	// "k:<i>" (Indexes[i]), "f:<i>" (ForeignKeys[i], whose generated index
+	// MySQL lists where the key is defined).
 	KeyOrder []string
 	// AutoIncrementStart is the AUTO_INCREMENT=N table option (0 = unset).
 	AutoIncrementStart int64

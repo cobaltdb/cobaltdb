@@ -1453,6 +1453,11 @@ func (c *MySQLClient) authorizeStatement(sql string) error {
 	}
 	checks, adminOnly, tableless := query.RequiredTableAccess(stmt)
 	if adminOnly {
+		// Stored programs: also a user holding every privilege on every
+		// table, when the body needs no administrator (query.RoutineAccess).
+		if routine, bodyAdmin := query.RoutineAccess(stmt); routine && !bodyAdmin && authenticator.HasPermission(c.username, "", "", "*") {
+			return nil
+		}
 		return fmt.Errorf("access denied for user '%s' (statement requires an administrator)", c.username)
 	}
 	if tableless {

@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Stored programs (CREATE/DROP PROCEDURE, FUNCTION, TRIGGER and EVENT, and
+  CALL) are allowed to a user holding every privilege on every table
+  (`GRANT ALL ON *`), as migration tools (Flyway, Liquibase) need, unless
+  the body holds an administrator-only statement; they were
+  administrator-only. Table-scoped users are still refused.
+- Unnamed foreign keys are numbered `t_ibfk_N` among the unnamed keys only,
+  as in MySQL (a named key before them no longer takes a number), and a
+  foreign key's generated index is listed where the key is defined in
+  CREATE TABLE. Applications that dropped a generated name of a table
+  mixing named and unnamed foreign keys may see a different number.
+
 - A column declared `DEFAULT (NULL)` keeps the expression default in SHOW
   CREATE TABLE (also on TEXT/BLOB/JSON columns) and reports EXTRA
   `DEFAULT_GENERATED` in information_schema.COLUMNS, as MySQL does; the

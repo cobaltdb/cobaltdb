@@ -813,7 +813,10 @@ func (c *ClientConn) checkPermission(sql string) bool {
 	checks, adminOnly, tableless := query.RequiredTableAccess(stmt)
 	switch {
 	case adminOnly:
-		return false
+		// Stored programs: a user holding every privilege on every table,
+		// when the body needs no administrator (query.RoutineAccess).
+		routine, bodyAdmin := query.RoutineAccess(stmt)
+		return routine && !bodyAdmin && c.Server.auth.HasPermission(c.username, "", "", "*")
 	case tableless:
 		return c.Server.auth.HasActionOnAnyTable(c.username, "SELECT")
 	case len(checks) == 0:
