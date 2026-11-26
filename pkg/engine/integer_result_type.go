@@ -413,9 +413,12 @@ func doubleOperand(e query.Expression, lookup func(qualifier, column string) str
 	case *query.NumberLiteral:
 		return strings.ContainsAny(x.Raw, "eE")
 	case *query.Identifier:
-		return doubleType(lookup("", x.Name))
+		return doubleType(lookup("", x.Name)) || textColumnOperand(x, lookup)
 	case *query.QualifiedIdentifier:
-		return doubleType(lookup(x.Table, x.Column))
+		return doubleType(lookup(x.Table, x.Column)) || textColumnOperand(x, lookup)
+	case *query.StringLiteral:
+		// Text in arithmetic is a DOUBLE in MySQL (d + '0.0001').
+		return !x.Hex
 	case *query.PlaceholderExpr:
 		return lookup(paramQualifier, strconv.Itoa(x.Index)) == "DOUBLE"
 	case *query.UnaryExpr:

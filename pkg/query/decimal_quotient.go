@@ -268,6 +268,11 @@ func decimalArithmeticExact(ev Evaluator, e *BinaryExpr, left, right interface{}
 	if !fractional(left) && !fractional(right) {
 		return nil, false // integers: exact already, or BIGINT UNSIGNED's 1690
 	}
+	if isTextValue(left) || isTextValue(right) {
+		// A text operand makes the arithmetic DOUBLE in MySQL: b + '0.0001'
+		// of a 17-digit DECIMAL is a double, not an exact DECIMAL.
+		return nil, false
+	}
 	scale, ok := decimalScaleOf(e, ev)
 	if !ok || scale > 30 {
 		return nil, false

@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Arithmetic with a text operand is DOUBLE next to DECIMAL values too, as
+  in MySQL: `'0.1' + d` of 0.20 is `0.30000000000000004` (it was rounded
+  to 0.3) and a 17-digit DECIMAL plus `'0.0001'` is a double (it was an
+  exact DECIMAL); such columns are declared DOUBLE.
+
 - JSON_ARRAY/JSON_OBJECT/JSON_ARRAYAGG embed DECIMAL values past 15
   digits with their scale (`1234691346912.4690` lost its trailing zero),
   and an exact AVG in MySQL's nine-digit words.

@@ -3963,7 +3963,7 @@ func addValues(a, b interface{}) (interface{}, error) {
 	if r, ok, err := unsignedArithmetic(a, b, '+'); ok && !text {
 		return r, err
 	}
-	if r, ok := decimalArithmetic(a, b, '+'); ok {
+	if r, ok := decimalArithmetic(a, b, '+'); ok && !text {
 		return r, nil
 	}
 	// Integer operands are added in the int64 domain to avoid float64 precision
@@ -3985,6 +3985,9 @@ func addValues(a, b interface{}) (interface{}, error) {
 	bNum, bOk := toFloat64(b)
 	if !aOk || !bOk {
 		return nil, fmt.Errorf("cannot add non-numeric values")
+	}
+	if text {
+		return aNum + bNum, nil // DOUBLE: '0.1' + 0.2 is 0.30000000000000004, as in MySQL
 	}
 	return decimalResult(aNum+bNum, a, b, '+'), nil
 }
@@ -4060,7 +4063,7 @@ func subtractValues(a, b interface{}) (interface{}, error) {
 	if r, ok, err := unsignedArithmetic(a, b, '-'); ok && !text {
 		return r, err
 	}
-	if r, ok := decimalArithmetic(a, b, '-'); ok {
+	if r, ok := decimalArithmetic(a, b, '-'); ok && !text {
 		return r, nil
 	}
 	if ai, aok := wholeInt64(a); aok {
@@ -4078,6 +4081,9 @@ func subtractValues(a, b interface{}) (interface{}, error) {
 	bNum, bOk := toFloat64(b)
 	if !aOk || !bOk {
 		return nil, fmt.Errorf("cannot subtract non-numeric values")
+	}
+	if text {
+		return aNum - bNum, nil // DOUBLE: '0.1' + 0.2 is 0.30000000000000004, as in MySQL
 	}
 	return decimalResult(aNum-bNum, a, b, '-'), nil
 }
@@ -4143,7 +4149,7 @@ func multiplyValues(a, b interface{}) (interface{}, error) {
 	if r, ok, err := unsignedArithmetic(a, b, '*'); ok && !text {
 		return r, err
 	}
-	if r, ok := decimalArithmetic(a, b, '*'); ok {
+	if r, ok := decimalArithmetic(a, b, '*'); ok && !text {
 		return r, nil
 	}
 	if ai, aok := wholeInt64(a); aok {
@@ -4161,6 +4167,9 @@ func multiplyValues(a, b interface{}) (interface{}, error) {
 	bNum, bOk := toFloat64(b)
 	if !aOk || !bOk {
 		return nil, fmt.Errorf("cannot multiply non-numeric values")
+	}
+	if text {
+		return aNum * bNum, nil // DOUBLE: '0.1' + 0.2 is 0.30000000000000004, as in MySQL
 	}
 	return decimalResult(aNum*bNum, a, b, '*'), nil
 }
