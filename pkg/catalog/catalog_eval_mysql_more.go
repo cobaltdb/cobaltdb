@@ -1268,6 +1268,7 @@ func addTimeHandler(sign time.Duration) functionHandler {
 		if !ok {
 			return nil, nil
 		}
+		args[0] = signedTimeNumber(args[0])
 		s := ValueToStringKey(args[0])
 		// The result has the fractional digits of the wider argument, as
 		// MySQL's ADDTIME(DATETIME(3) column, '01:00:00') prints
@@ -1491,6 +1492,7 @@ func parseTimeArg(v interface{}) (time.Duration, bool) {
 // parseTimeArgText is parseTimeArg returning the text the time was read
 // from (the prefix for junk-suffixed text).
 func parseTimeArgText(v interface{}) (time.Duration, string, bool) {
+	v = signedTimeNumber(v)
 	text := strings.TrimSpace(ValueToStringKey(v))
 	if d, ok := parseTimeValue(v); ok {
 		return d, text, true
@@ -1511,6 +1513,17 @@ func parseTimeArgText(v interface{}) (time.Duration, string, bool) {
 	}
 	d, ok := parseTimeValue(prefix)
 	return d, prefix, ok
+}
+
+// signedTimeNumber is a BIGINT UNSIGNED value past BIGINT read as the
+// signed integer MySQL's val_int gives a TIME argument:
+// TIME(18446744073709551615) and CAST(18446744073709551615 AS TIME) are
+// -00:00:01 (they were NULL). Other values are returned unchanged.
+func signedTimeNumber(v interface{}) interface{} {
+	if u, ok := v.(uint64); ok && u > math.MaxInt64 {
+		return int64(u) // #nosec G115 -- MySQL's two's complement reading
+	}
+	return v
 }
 
 // convRange is CONV's 64-bit value of the digits n (negated when neg), as

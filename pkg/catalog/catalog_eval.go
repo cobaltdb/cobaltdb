@@ -2000,7 +2000,7 @@ func (ctx *EvalContext) EvalTemporalCast(val interface{}, typeName string, fsp i
 		fsp = 6
 	}
 	if typeName == "TIME" {
-		d, ok := parseTimeValue(val)
+		d, ok := parseTimeValue(signedTimeNumber(val))
 		if !ok {
 			return nil, nil
 		}

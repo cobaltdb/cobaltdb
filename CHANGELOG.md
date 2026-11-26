@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A BIGINT UNSIGNED value past BIGINT given to a TIME function (TIME,
+  HOUR, SECOND, TIME_TO_SEC, ADDTIME, SUBTIME, TIMEDIFF) or to CAST AS
+  TIME is read as the signed integer MySQL reads: `TIME(18446744073709551615)`
+  is `-00:00:01` and `ADDTIME('10:00:00', 18446744073709551614)` is
+  `09:59:58` (they were NULL).
+
 - A column declared `NULL` cannot be part of the primary key: `CREATE
   TABLE t (id INT NULL PRIMARY KEY)`, `PRIMARY KEY (c)` over a `c ... NULL`
   column, and `ALTER TABLE ... ADD/MODIFY/CHANGE` declaring a key column

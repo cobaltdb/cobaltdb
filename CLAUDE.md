@@ -1309,7 +1309,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     MySQL date number (`mysqlDateNumber`, number_to_datetime's ranges: 101
     is 2000-01-01, 1/0/100 are no date; a fraction is a date-time
     number's microseconds, `fractionalDateNumber`; ADDTIME/SUBTIME read
-    numbers from 1e10 as date-times, `dateTimeNumber`) and never as Unix seconds, except
+    numbers from 1e10 as date-times, `dateTimeNumber`; a BIGINT UNSIGNED
+  value past BIGINT is its signed value to TIME functions and CAST AS
+  TIME, `signedTimeNumber`) and never as Unix seconds, except
     with SQLite's 'unixepoch' modifier (`parseModifiedTimeValue`); year-only
     strings ('2024') are no date. CAST to DATE, DATETIME(fsp), TIMESTAMP and TIME(fsp) goes through
     `EvalTemporalCast` (`query.TemporalCastEvaluator`): MySQL's
