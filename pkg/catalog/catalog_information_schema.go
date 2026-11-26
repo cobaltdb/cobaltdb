@@ -1224,6 +1224,14 @@ func mysqlDeclaredColumnType(sqlType string) (declaredColumnType, bool) {
 	base = strings.TrimSpace(strings.TrimSuffix(base, " UNSIGNED"))
 	base = strings.TrimSpace(strings.TrimSuffix(base, " PRECISION")) // DOUBLE PRECISION
 	d := declaredColumnType{dataType: strings.ToLower(base), columnType: lowerOutsideQuotes(sqlType)}
+	if (base == "DATETIME" || base == "TIMESTAMP" || base == "TIME") && strings.TrimSpace(args) == "0" {
+		// A zero precision is the bare type, as MySQL shows it:
+		// TIMESTAMP(0) (Prisma's migrations) is timestamp, so schema
+		// diffs against MySQL see no change.
+		if j := strings.LastIndexByte(sqlType, ')'); j >= 0 {
+			d.columnType = strings.ToLower(base) + lowerOutsideQuotes(sqlType[j+1:])
+		}
+	}
 	argInt := func(i int) interface{} {
 		parts := strings.Split(args, ",")
 		if i < len(parts) {
@@ -1820,6 +1828,10 @@ func mysqlTemporalFunction(text string) string {
 			return "CURRENT_TIMESTAMP"
 		}
 		if strings.HasPrefix(upper, name+"(") && strings.HasSuffix(upper, ")") {
+			// CURRENT_TIMESTAMP(0) is CURRENT_TIMESTAMP, as MySQL lists it.
+			if inner := strings.TrimSpace(upper[len(name)+1 : len(upper)-1]); inner == "0" {
+				return "CURRENT_TIMESTAMP"
+			}
 			return "CURRENT_TIMESTAMP" + upper[len(name):]
 		}
 	}

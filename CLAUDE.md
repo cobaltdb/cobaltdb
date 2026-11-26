@@ -937,7 +937,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   temporal, YEAR and integer literal defaults as the column stores them
   (`temporalDefaultText`, also COLUMN_DEFAULT: SMALLINT DEFAULT 2.75 is
   '3', INT DEFAULT 0x10 '16'),
-  CURRENT_TIMESTAMP without parentheses, `NULL` on a nullable TIMESTAMP,
+  CURRENT_TIMESTAMP without parentheses (and without a (0) precision,
+  `mysqlTemporalFunction`; a temporal type of precision 0 is the bare
+  type, `timestamp`), `NULL` on a nullable TIMESTAMP,
   RESTRICT referential actions, column and table COMMENTs
   (`ColumnDef.Comment`, `TableDef.Comment`, also in information_schema),
   column types from `mysqlDeclaredColumnType` (MySQL 8's: no integer

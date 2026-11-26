@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- SHOW CREATE TABLE and information_schema.COLUMNS show a DATETIME,
+  TIMESTAMP or TIME column of precision 0 as the bare type and a
+  `CURRENT_TIMESTAMP(0)` default or ON UPDATE as `CURRENT_TIMESTAMP`, as
+  MySQL 8.4 does (`timestamp(0)` and `CURRENT_TIMESTAMP(0)` were kept,
+  e.g. for Prisma's migrations, so schema diffs against MySQL reported
+  those columns).
+
 - A derived table whose body is a WITH query, or `SELECT *` of another
   derived table, now types its columns: `SELECT COUNT(*) FROM (WITH s AS
   (...) SELECT * FROM s) t` is BIGINT in the COM_STMT_PREPARE response
