@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Aggregate typing follows MySQL 8.4: a DOUBLE argument of `BIT_AND/OR/XOR`
+  rounds half to even (`BIT_OR(0.5e0)` is 0), an IF/CASE/COALESCE with a
+  DOUBLE branch is a DOUBLE (`SUM(IF(c, d, f))` adds floats), integer
+  functions are integers next to a DECIMAL (`LENGTH('abc') / 2` is
+  `1.5000`), AVG of integers shows scale 4 in string contexts, and AVG
+  in JSON has nine-digit fractions (`JSON_ARRAY(AVG(g))` is
+  `[1.666666666]`).
 - Aggregates read their arguments as MySQL 8.4 does: `BIT_AND/OR/XOR` of
   a DATE, DATETIME or TIME column use its number (`BIT_OR` of DATEs ORs
   the YYYYMMDD values; it read the year) and of an ENUM its position,

@@ -681,9 +681,21 @@ func (c *Catalog) computeAggregatesForExpr(expr query.Expression, groupRows [][]
 // computeStdevVar computes the STDDEV/VARIANCE family over numeric values.
 // _POP/default use the population formula; _SAMP use the sample formula.
 // Returns nil (SQL NULL) when there are too few numeric values.
-func computeStdevVar(values []interface{}, funcName string) interface{} {
+// A DOUBLE BIT_* argument (approx) rounds half to even, as MySQL's
+// val_uint reads a double (BIT_OR of 0.5e0 is 0; a DECIMAL 0.5 rounds to 1).
+func computeStdevVar(values []interface{}, funcName string, approx bool) interface{} {
 	switch funcName {
 	case "BIT_AND", "BIT_OR", "BIT_XOR":
+		if approx {
+			rounded := make([]interface{}, len(values))
+			for i, v := range values {
+				if f, isFloat := v.(float64); isFloat && !math.IsNaN(f) && !math.IsInf(f, 0) {
+					v = math.RoundToEven(f)
+				}
+				rounded[i] = v
+			}
+			values = rounded
+		}
 		return computeBitAggregate(values, funcName)
 	}
 	nums := make([]float64, 0, len(values))
@@ -969,7 +981,7 @@ func reduceBasicAggregateApprox(funcName string, values []interface{}, groupSize
 		}
 		return query.MySQLJSONLayout(string(out))
 	case "STDDEV", "STDDEV_POP", "STDDEV_SAMP", "STD", "VARIANCE", "VAR_POP", "VAR_SAMP", "BIT_AND", "BIT_OR", "BIT_XOR":
-		return computeStdevVar(values, funcName)
+		return computeStdevVar(values, funcName, approx)
 	case "ST_COLLECT":
 		return stCollect(values)
 	}
@@ -2342,7 +2354,7 @@ func (c *Catalog) approxAggregateArg(fc *query.FunctionCall, columns []ColumnDef
 		return false
 	}
 	switch strings.ToUpper(fc.Name) {
-	case "SUM", "AVG":
+	case "SUM", "AVG", "BIT_AND", "BIT_OR", "BIT_XOR":
 		return query.ApproximateExpr(fc.Args[0], &EvalContext{Catalog: c, Columns: columns})
 	}
 	return false
@@ -2362,6 +2374,16 @@ func (c *Catalog) argFolds(fc *query.FunctionCall, columns []ColumnDef) foldKind
 // (computeAggregateValue): GROUP_CONCAT(DISTINCT s) lists 'A' and 'a'
 // once, keeping the first met.
 func (c *Catalog) withMinMaxFold(ci selectColInfo, columns []ColumnDef) selectColInfo {
+	switch ci.aggregateType {
+	case "BIT_AND", "BIT_OR", "BIT_XOR":
+		// A DOUBLE argument rounds half to even (computeStdevVarApprox).
+		expr := ci.aggregateExpr
+		if expr == nil && ci.aggregateCol != "" && ci.aggregateCol != "*" {
+			expr = &query.Identifier{Name: ci.aggregateCol}
+		}
+		ci.approxArg = expr != nil && query.ApproximateExpr(expr, &EvalContext{Catalog: c, Columns: columns})
+		return ci
+	}
 	if ci.aggregateType == "SUM" || ci.aggregateType == "AVG" {
 		// A DOUBLE argument sums in floats (sumAccumulator.approx).
 		expr := ci.aggregateExpr

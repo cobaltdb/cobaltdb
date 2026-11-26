@@ -88,6 +88,9 @@ func decimalScaleOf(e Expression, ev Evaluator) (int, bool) {
 				if sc, ok := decimalScaleOf(x.Args[0], ev); ok {
 					return sc + 4, true
 				}
+				if integerOperand(x.Args[0], ev) {
+					return 4, true // AVG of integers is a DECIMAL: AVG(LENGTH(s)) is 0.8636
+				}
 			}
 		case "ROUND", "TRUNCATE":
 			if len(x.Args) == 2 {
@@ -364,6 +367,9 @@ func integerOperand(e Expression, ev Evaluator) bool {
 		}
 		return false
 	case *FunctionCall:
+		if integerFunctions[strings.ToUpper(x.Name)] {
+			return true // LENGTH('abc') / 2 is the DECIMAL 1.5000
+		}
 		switch strings.ToUpper(x.Name) {
 		case "COUNT":
 			return true
@@ -386,6 +392,20 @@ func integerOperand(e Expression, ev Evaluator) bool {
 		return ok && ie.ColumnIsInteger(x.Table, x.Column)
 	}
 	return false
+}
+
+// integerFunctions always return an integer (or NULL) in MySQL, so next
+// to a DECIMAL they have scale 0 (the engine's integerFunctionTypes).
+var integerFunctions = map[string]bool{
+	"LENGTH": true, "CHAR_LENGTH": true, "CHARACTER_LENGTH": true, "OCTET_LENGTH": true,
+	"BIT_LENGTH": true, "LOCATE": true, "INSTR": true, "POSITION": true, "FIELD": true,
+	"FIND_IN_SET": true, "ASCII": true, "ORD": true, "DATEDIFF": true, "TO_DAYS": true,
+	"TO_SECONDS": true, "YEAR": true, "MONTH": true, "DAY": true, "DAYOFMONTH": true,
+	"DAYOFWEEK": true, "DAYOFYEAR": true, "WEEKDAY": true, "WEEK": true, "WEEKOFYEAR": true,
+	"YEARWEEK": true, "QUARTER": true, "HOUR": true, "MINUTE": true, "SECOND": true,
+	"MICROSECOND": true, "STRCMP": true, "CRC32": true, "BIT_COUNT": true, "SIGN": true,
+	"JSON_LENGTH": true, "JSON_DEPTH": true, "TIMESTAMPDIFF": true, "PERIOD_DIFF": true,
+	"PERIOD_ADD": true, "INET_ATON": true,
 }
 
 // BigIntegerLiteral reports an integer literal too large for BIGINT, which

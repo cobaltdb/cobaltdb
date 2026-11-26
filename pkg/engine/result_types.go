@@ -952,6 +952,11 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 		}
 	case *query.FunctionCall:
 		name := strings.ToUpper(e.Name)
+		if _, integer := integerFunctionTypes[name]; integer && name != "COUNT" {
+			// LENGTH(s), MONTH(d), ...: AVG(LENGTH(s)) is a DECIMAL with
+			// scale 4 (0.6667), as AVG of an integer column.
+			return 0, scaleInteger
+		}
 		switch name {
 		case "SUM":
 			// SUM of integers or decimals is a DECIMAL (MySQL).

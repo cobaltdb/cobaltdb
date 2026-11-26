@@ -350,14 +350,14 @@ func TestBuildGroupByGroupsFromRows_WithWhereFilter(t *testing.T) {
 // ==================== computeStdevVar tests (0% coverage) ====================
 
 func TestComputeStdevVar_EmptyValues(t *testing.T) {
-	result := computeStdevVar(nil, "STDDEV")
+	result := computeStdevVar(nil, "STDDEV", false)
 	if result != nil {
 		t.Errorf("expected nil for empty values, got %v", result)
 	}
 }
 
 func TestComputeStdevVar_AllNil(t *testing.T) {
-	result := computeStdevVar([]interface{}{nil, nil}, "STDDEV")
+	result := computeStdevVar([]interface{}{nil, nil}, "STDDEV", false)
 	if result != nil {
 		t.Errorf("expected nil for all-nil values, got %v", result)
 	}
@@ -369,7 +369,7 @@ func TestComputeStdevVar_StddevPop(t *testing.T) {
 	// variance = (9+1+1+1+0+0+4+16)/8 = 32/8 = 4
 	// stdev = sqrt(4) = 2
 	values := []interface{}{int64(2), int64(4), int64(4), int64(4), int64(5), int64(5), int64(7), int64(9)}
-	result := computeStdevVar(values, "STDDEV_POP")
+	result := computeStdevVar(values, "STDDEV_POP", false)
 	stdev, ok := result.(float64)
 	if !ok {
 		t.Fatalf("expected float64, got %T", result)
@@ -381,7 +381,7 @@ func TestComputeStdevVar_StddevPop(t *testing.T) {
 
 func TestComputeStdevVar_VarPop(t *testing.T) {
 	values := []interface{}{int64(2), int64(4), int64(4), int64(4), int64(5), int64(5), int64(7), int64(9)}
-	result := computeStdevVar(values, "VAR_POP")
+	result := computeStdevVar(values, "VAR_POP", false)
 	variance, ok := result.(float64)
 	if !ok {
 		t.Fatalf("expected float64, got %T", result)
@@ -397,7 +397,7 @@ func TestComputeStdevVar_StddevSamp(t *testing.T) {
 	// variance = 32/7 ≈ 4.5714
 	// stdev = sqrt(32/7) ≈ 2.138
 	values := []interface{}{int64(2), int64(4), int64(4), int64(4), int64(5), int64(5), int64(7), int64(9)}
-	result := computeStdevVar(values, "STDDEV_SAMP")
+	result := computeStdevVar(values, "STDDEV_SAMP", false)
 	stdev, ok := result.(float64)
 	if !ok {
 		t.Fatalf("expected float64, got %T", result)
@@ -410,7 +410,7 @@ func TestComputeStdevVar_StddevSamp(t *testing.T) {
 
 func TestComputeStdevVar_VarSamp(t *testing.T) {
 	values := []interface{}{int64(2), int64(4), int64(4), int64(4), int64(5), int64(5), int64(7), int64(9)}
-	result := computeStdevVar(values, "VAR_SAMP")
+	result := computeStdevVar(values, "VAR_SAMP", false)
 	variance, ok := result.(float64)
 	if !ok {
 		t.Fatalf("expected float64, got %T", result)
@@ -423,7 +423,7 @@ func TestComputeStdevVar_VarSamp(t *testing.T) {
 
 func TestComputeStdevVar_VarianceAlias(t *testing.T) {
 	values := []interface{}{int64(1), int64(2), int64(3), int64(4)}
-	result := computeStdevVar(values, "VARIANCE")
+	result := computeStdevVar(values, "VARIANCE", false)
 	variance, ok := result.(float64)
 	if !ok {
 		t.Fatalf("expected float64, got %T", result)
@@ -437,7 +437,7 @@ func TestComputeStdevVar_VarianceAlias(t *testing.T) {
 
 func TestComputeStdevVar_StddevAlias(t *testing.T) {
 	values := []interface{}{int64(1), int64(2), int64(3), int64(4)}
-	result := computeStdevVar(values, "STDDEV")
+	result := computeStdevVar(values, "STDDEV", false)
 	stdev, ok := result.(float64)
 	if !ok {
 		t.Fatalf("expected float64, got %T", result)
@@ -451,7 +451,7 @@ func TestComputeStdevVar_StddevAlias(t *testing.T) {
 func TestComputeStdevVar_SingleValuePop(t *testing.T) {
 	// Population with n=1: variance = 0/1 = 0, stdev = 0
 	values := []interface{}{int64(42)}
-	result := computeStdevVar(values, "STDDEV_POP")
+	result := computeStdevVar(values, "STDDEV_POP", false)
 	stdev, ok := result.(float64)
 	if !ok {
 		t.Fatalf("expected float64, got %T", result)
@@ -464,7 +464,7 @@ func TestComputeStdevVar_SingleValuePop(t *testing.T) {
 func TestComputeStdevVar_SingleValueSamp(t *testing.T) {
 	// Sample with n=1: n < 2 → nil
 	values := []interface{}{int64(42)}
-	result := computeStdevVar(values, "STDDEV_SAMP")
+	result := computeStdevVar(values, "STDDEV_SAMP", false)
 	if result != nil {
 		t.Errorf("expected nil for STDDEV_SAMP with single value, got %v", result)
 	}
@@ -473,7 +473,7 @@ func TestComputeStdevVar_SingleValueSamp(t *testing.T) {
 func TestComputeStdevVar_StringValues(t *testing.T) {
 	// String values that can be converted to float64
 	values := []interface{}{"2.5", "3.5", "4.0"}
-	result := computeStdevVar(values, "STDDEV_POP")
+	result := computeStdevVar(values, "STDDEV_POP", false)
 	stdev, ok := result.(float64)
 	if !ok {
 		t.Fatalf("expected float64, got %T", result)

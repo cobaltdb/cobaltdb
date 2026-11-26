@@ -8,27 +8,27 @@ import (
 func TestVarianceConstantFiniteInputs(t *testing.T) {
 	for _, fn := range []string{"VAR_POP", "VAR_SAMP", "VARIANCE", "STDDEV_POP", "STDDEV_SAMP", "STDDEV", "STD"} {
 		for _, values := range [][]interface{}{{2.0, 2.0}, {1e308, 1e308}, {-1e308, -1e308}, {1e308, 1e308, 1e308}, {nil, 1e308, 1e308}} {
-			actual := computeStdevVar(values, fn)
+			actual := computeStdevVar(values, fn, false)
 			if actual != float64(0) {
 				t.Fatalf("%s values=%v: %v", fn, values, actual)
 			}
 		}
 	}
 	for _, values := range [][]interface{}{nil, {nil, nil}} {
-		if got := computeStdevVar(values, "VAR_POP"); got != nil {
+		if got := computeStdevVar(values, "VAR_POP", false); got != nil {
 			t.Fatal(got)
 		}
 	}
-	if got := computeStdevVar([]interface{}{1e308}, "VAR_SAMP"); got != nil {
+	if got := computeStdevVar([]interface{}{1e308}, "VAR_SAMP", false); got != nil {
 		t.Fatal(got)
 	}
-	if got := computeStdevVar([]interface{}{1e308}, "VAR_POP"); got != float64(0) {
+	if got := computeStdevVar([]interface{}{1e308}, "VAR_POP", false); got != float64(0) {
 		t.Fatal(got)
 	}
-	if got := computeStdevVar([]interface{}{1e308, -1e308, 1e308}, "VAR_POP").(float64); !math.IsInf(got, 1) {
+	if got := computeStdevVar([]interface{}{1e308, -1e308, 1e308}, "VAR_POP", false).(float64); !math.IsInf(got, 1) {
 		t.Fatalf("true overflow: %v", got)
 	}
-	if got := computeStdevVar([]interface{}{2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0}, "VAR_POP").(float64); math.Abs(got-4) > 1e-12 {
+	if got := computeStdevVar([]interface{}{2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0}, "VAR_POP", false).(float64); math.Abs(got-4) > 1e-12 {
 		t.Fatalf("ordinary variance: %v", got)
 	}
 	c, cleanup := setupEvalTestCatalog(t)

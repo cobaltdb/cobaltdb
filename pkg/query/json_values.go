@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 )
 
@@ -343,7 +344,23 @@ func decimalJSONValue(e Expression, v interface{}, ev Evaluator) interface{} {
 	default:
 		return v
 	}
-	if fc, ok := e.(*FunctionCall); ok && strings.EqualFold(fc.Name, "AVG") {
+	avg := e
+	if nl, ok := avg.(*NumberLiteral); ok && nl.Source != nil {
+		avg = nl.Source // a substituted aggregate
+	}
+	if fc, ok := avg.(*FunctionCall); ok && strings.EqualFold(fc.Name, "AVG") {
+		// MySQL embeds AVG's internal value, whose fraction fills
+		// nine-digit words: JSON_ARRAY(AVG(int_col)) is [2.150000000].
+		f, isFloat := v.(float64)
+		if !isFloat {
+			return v
+		}
+		if sc, ok := decimalScaleOf(avg, ev); ok && sc > 0 {
+			// Truncated, as MySQL's decimal division: 5/3 is 1.666666666.
+			digits := (sc + 8) / 9 * 9
+			text := strconv.FormatFloat(f, 'f', digits+3, 64)
+			return JSONText(text[:len(text)-3])
+		}
 		return v
 	}
 	if t, ok := jsonExactDecimal(e, ev); ok {

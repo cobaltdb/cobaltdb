@@ -64,11 +64,30 @@ func approximateExpr(e Expression, ev Evaluator, depth int) bool {
 			return true
 		}
 		switch name {
-		case "ABS", "CEIL", "CEILING", "FLOOR", "ROUND", "TRUNCATE", "SUM", "AVG", "MIN", "MAX":
+		case "ABS", "CEIL", "CEILING", "FLOOR", "ROUND", "TRUNCATE", "SUM", "AVG", "MIN", "MAX", "NULLIF":
 			// These keep a DOUBLE argument's type.
 			return len(x.Args) > 0 && approximateExpr(x.Args[0], ev, depth+1)
+		case "IF", "IIF", "COALESCE", "IFNULL", "GREATEST", "LEAST":
+			// A DOUBLE branch makes the result DOUBLE: SUM(IF(c, d, f))
+			// adds floats (4.7509999999999994, not the DECIMAL 4.751).
+			args := x.Args
+			if (name == "IF" || name == "IIF") && len(args) == 3 {
+				args = args[1:]
+			}
+			for _, a := range args {
+				if approximateExpr(a, ev, depth+1) {
+					return true
+				}
+			}
 		}
 		return false
+	case *CaseExpr:
+		for _, w := range x.Whens {
+			if w != nil && approximateExpr(w.Result, ev, depth+1) {
+				return true
+			}
+		}
+		return x.Else != nil && approximateExpr(x.Else, ev, depth+1)
 	case *WindowExpr:
 		name := strings.ToUpper(x.Function)
 		if doubleFunctions[name] {

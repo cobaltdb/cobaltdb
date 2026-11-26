@@ -2456,7 +2456,7 @@ func computeAggregateValue(ci selectColInfo, values []interface{}, groupRows [][
 		if ci.isDistinct {
 			values = distinctAggregateValues(values)
 		}
-		return computeStdevVar(values, ci.aggregateType)
+		return computeStdevVar(values, ci.aggregateType, ci.approxArg)
 	}
 	return nil
 }
@@ -3193,7 +3193,7 @@ func (cat *Catalog) computeViewAggregateValue(fn string, fc *query.FunctionCall,
 				}
 			}
 		}
-		return computeStdevVar(values, fn), nil
+		return computeStdevVar(values, fn, cat.approxAggregateArg(fc, columns)), nil
 	}
 	return nil, nil
 }

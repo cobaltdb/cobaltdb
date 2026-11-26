@@ -1664,6 +1664,7 @@ func (c *Catalog) evalWindowStatAgg(rows [][]interface{}, colIdx int, entries []
 	if we.Frame != nil {
 		frame = newWindowFrameResolver(we, entries)
 	}
+	approx := c.windowArgApprox(we, table) // a DOUBLE BIT_* argument rounds half to even
 	cc := c.newCancelCheck()
 	peerEnd := -1
 	for i, entry := range entries {
@@ -1688,7 +1689,7 @@ func (c *Catalog) evalWindowStatAgg(rows [][]interface{}, colIdx int, entries []
 			frameVals = vals[start : end+1]
 			c.windowFrameRows.Add(int64(end - start + 1))
 		}
-		rows[entry.originalIdx][colIdx] = computeStdevVar(frameVals, we.Function)
+		rows[entry.originalIdx][colIdx] = computeStdevVar(frameVals, we.Function, approx)
 	}
 }
 
