@@ -497,6 +497,11 @@ func (db *DB) Exec(ctx context.Context, sql string, args ...interface{}) (result
 
 	db.status.countStatement(stmt)
 	defer func() { db.status.observe(time.Since(start)) }()
+	defer func() {
+		if err == nil {
+			db.status.countRows(stmt, result)
+		}
+	}()
 	// Metrics
 	if db.metrics != nil {
 		defer func() {

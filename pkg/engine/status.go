@@ -42,6 +42,9 @@ type serverStatus struct {
 	questions atomic.Int64
 	slow      atomic.Int64
 	com       []atomic.Int64
+	// Rows written by INSERT/REPLACE, UPDATE (rows changed) and DELETE:
+	// Innodb_rows_inserted/updated/deleted.
+	rowsInserted, rowsUpdated, rowsDeleted atomic.Int64
 
 	mu      sync.Mutex
 	sources map[int]func() map[string]int64
@@ -60,6 +63,29 @@ func (s *serverStatus) countStatement(stmt query.Statement) {
 	s.questions.Add(1)
 	if name := comCounterFor(stmt); name != "" {
 		s.com[comCounterIndex[name]].Add(1)
+	}
+}
+
+// countRows records the rows a successful DML statement wrote, for the
+// Innodb_rows_* counters dashboards graph (mysqld_exporter's "InnoDB row
+// operations").
+func (s *serverStatus) countRows(stmt query.Statement, r Result) {
+	if s == nil {
+		return
+	}
+	switch x := stmt.(type) {
+	case *query.InsertStmt:
+		if r.upsert {
+			return // inserted and updated rows are not told apart
+		}
+		if x.ConflictAction == query.ConflictReplace {
+			return // deleted plus inserted rows
+		}
+		s.rowsInserted.Add(r.RowsAffected)
+	case *query.UpdateStmt:
+		s.rowsUpdated.Add(r.ChangedRows())
+	case *query.DeleteStmt:
+		s.rowsDeleted.Add(r.RowsAffected)
 	}
 }
 
@@ -196,6 +222,12 @@ func (db *DB) StatusVariables() map[string]int64 {
 		"Opened_tables":             int64(len(db.catalog.ListTables())),
 	}
 	vars["Select_scan"], vars["Select_full_join"] = db.catalog.ScanCounts()
+	vars["Innodb_rows_inserted"] = s.rowsInserted.Load()
+	vars["Innodb_rows_updated"] = s.rowsUpdated.Load()
+	vars["Innodb_rows_deleted"] = s.rowsDeleted.Load()
+	for name, v := range db.catalog.RowLockStats() {
+		vars[name] = v
+	}
 	for i, name := range comCounters {
 		vars[name] = s.com[i].Load()
 	}

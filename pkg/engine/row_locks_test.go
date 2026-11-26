@@ -264,6 +264,36 @@ func TestRowLockDeadlockRollsBackVictim(t *testing.T) {
 	if a, b := rowValue(t, db, 1), rowValue(t, db, 2); a != 1 || b != 1 {
 		t.Fatalf("rows = %d, %d; want 1, 1 (only tx1's writes)", a, b)
 	}
+	// SHOW STATUS reports the wait and the deadlock, as InnoDB does.
+	vars := db.StatusVariables()
+	if vars["Innodb_deadlocks"] != 1 || vars["Innodb_row_lock_waits"] < 1 || vars["Innodb_row_lock_current_waits"] != 0 {
+		t.Errorf("Innodb_deadlocks=%d Innodb_row_lock_waits=%d Innodb_row_lock_current_waits=%d, want 1, >=1, 0",
+			vars["Innodb_deadlocks"], vars["Innodb_row_lock_waits"], vars["Innodb_row_lock_current_waits"])
+	}
+}
+
+// Innodb_rows_inserted/updated/deleted count the rows DML statements
+// wrote (UPDATE: rows changed), for monitoring's row-operation graphs.
+func TestInnodbRowCounters(t *testing.T) {
+	db := openRowLockDB(t)
+	ctx := context.Background()
+	before := db.StatusVariables()
+	for _, q := range []string{
+		"INSERT INTO acct VALUES (10, 0), (11, 0), (12, 0)",
+		"UPDATE acct SET v = 5 WHERE id >= 10",
+		"UPDATE acct SET v = 5 WHERE id = 10", // matched, unchanged
+		"DELETE FROM acct WHERE id = 12",
+	} {
+		if _, err := db.Exec(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	after := db.StatusVariables()
+	for name, want := range map[string]int64{"Innodb_rows_inserted": 3, "Innodb_rows_updated": 3, "Innodb_rows_deleted": 1} {
+		if got := after[name] - before[name]; got != want {
+			t.Errorf("%s grew by %d, want %d", name, got, want)
+		}
+	}
 }
 
 // A row held longer than the lock wait timeout fails the waiter with

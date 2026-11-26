@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- SHOW STATUS reports InnoDB's row lock and row counters, which
+  monitoring dashboards graph: Innodb_row_lock_waits,
+  Innodb_row_lock_time (and _avg, _max), Innodb_row_lock_current_waits,
+  Innodb_deadlocks, and Innodb_rows_inserted/updated/deleted.
+
 - SHOW STATUS reports `Aborted_clients`: authenticated MySQL connections
   that ended without COM_QUIT (dropped, killed, timed out), as MySQL
   counts them. It was always 0, so monitoring could not see applications

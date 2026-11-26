@@ -95,6 +95,10 @@ type rowLockTable struct {
 	ownerSeq atomic.Uint64
 
 	timeoutNanos int64 // accessed under graphMu; 0 = default
+
+	// Wait statistics (RowLockStats): MySQL's Innodb_row_lock_* and
+	// Innodb_deadlocks.
+	waitCount, waitNanos, waitMaxNanos, waiting, deadlocks atomic.Int64
 }
 
 // RowLockWait is returned by a statement that must wait for (or, with a
@@ -475,6 +479,7 @@ func (c *Catalog) WaitRowLock(ctx context.Context, w *RowLockWait) error {
 			}
 			if next == w.waiter {
 				t.graphMu.Unlock()
+				t.deadlocks.Add(1)
 				return ErrDeadlock
 			}
 			cur = next
@@ -496,6 +501,20 @@ func (c *Catalog) WaitRowLock(ctx context.Context, w *RowLockWait) error {
 		return nil
 	default:
 	}
+	t.waitCount.Add(1)
+	t.waiting.Add(1)
+	start := time.Now()
+	defer func() {
+		d := time.Since(start).Nanoseconds()
+		t.waiting.Add(-1)
+		t.waitNanos.Add(d)
+		for {
+			m := t.waitMaxNanos.Load()
+			if d <= m || t.waitMaxNanos.CompareAndSwap(m, d) {
+				break
+			}
+		}
+	}()
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
@@ -574,4 +593,24 @@ func withoutOwner(shared []uint64, o uint64) []uint64 {
 		}
 	}
 	return out
+}
+
+// RowLockStats reports the row lock waits as MySQL's status variables:
+// Innodb_row_lock_waits (waits begun), Innodb_row_lock_time and _max (ms
+// waited), _avg, Innodb_row_lock_current_waits and Innodb_deadlocks.
+func (c *Catalog) RowLockStats() map[string]int64 {
+	t := &c.rowLocks
+	waits, total := t.waitCount.Load(), t.waitNanos.Load()
+	avg := int64(0)
+	if waits > 0 {
+		avg = total / waits / int64(time.Millisecond)
+	}
+	return map[string]int64{
+		"Innodb_row_lock_waits":         waits,
+		"Innodb_row_lock_time":          total / int64(time.Millisecond),
+		"Innodb_row_lock_time_avg":      avg,
+		"Innodb_row_lock_time_max":      t.waitMaxNanos.Load() / int64(time.Millisecond),
+		"Innodb_row_lock_current_waits": t.waiting.Load(),
+		"Innodb_deadlocks":              t.deadlocks.Load(),
+	}
 }
