@@ -105,7 +105,7 @@ func (c *Catalog) alterTablePrimaryKey(tableName string, columns []string, dropp
 			}
 		}
 		if idx < 0 {
-			return fmt.Errorf("key column '%s' doesn't exist in table", name)
+			return fmt.Errorf("Key column '%s' doesn't exist in table", name) //nolint:staticcheck // MySQL's message (1072)
 		}
 		if newTable.Columns[idx].PrimaryKey {
 			return fmt.Errorf("duplicate column name '%s' in primary key", name)

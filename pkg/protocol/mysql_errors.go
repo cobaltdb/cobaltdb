@@ -539,6 +539,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 3821
 	case strings.HasPrefix(strings.ToLower(msg), "constraint '") && strings.HasSuffix(msg, "' does not exist."):
 		return 3940
+	case strings.HasPrefix(msg, "key column '") && strings.HasSuffix(msg, "' doesn't exist in table"):
+		return 1072 // ADD PRIMARY KEY over a missing column
 	case has("doesn't exist in table"):
 		return 1176
 	case has("cannot truncate a table referenced"):

@@ -7,8 +7,8 @@ import (
 	"github.com/cobaltdb/cobaltdb/pkg/engine"
 )
 
-// A CREATE TABLE key, full-text key or foreign key on a column the table
-// lacks is MySQL's 1072 "Key column 'c' doesn't exist in table" (they
+// A CREATE TABLE key, full-text key, foreign key or added primary key on a
+// column the table lacks is MySQL's 1072 "Key column 'c' doesn't exist in table" (they
 // were 1105 with the engine's text).
 func TestCreateTableKeyOnMissingColumn(t *testing.T) {
 	db, err := engine.Open(":memory:", nil)
@@ -17,10 +17,19 @@ func TestCreateTableKeyOnMissingColumn(t *testing.T) {
 	}
 	defer func() { _ = db.Close() }()
 	ctx := context.Background()
+	for _, setup := range []string{"CREATE TABLE kp (id INT PRIMARY KEY, a INT)", "CREATE TABLE kn (id INT, a INT)"} {
+		if _, err := db.Exec(ctx, setup); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, sql := range []string{
 		"CREATE TABLE k1 (a INT, KEY k (zz))",
 		"CREATE TABLE k2 (a TEXT, FULLTEXT KEY ft (zz))",
 		"CREATE TABLE k3 (a INT, FOREIGN KEY (zz) REFERENCES k3 (a))",
+		// ADD PRIMARY KEY over a missing column (it was 1176, a missing
+		// key's code).
+		"ALTER TABLE kp DROP PRIMARY KEY, ADD PRIMARY KEY (id, zz)",
+		"ALTER TABLE kn ADD PRIMARY KEY (zz)",
 	} {
 		_, err := db.Exec(ctx, sql)
 		if err == nil {

@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- `ALTER TABLE ... ADD PRIMARY KEY` over a column the table lacks is
+  MySQL's 1072 "Key column 'c' doesn't exist in table" (it was 1176, the
+  code of a missing key).
+
 - ALTER TABLE ... MODIFY/CHANGE of a column recomputes the generated
   columns that read it (directly or through another generated column) over
   its converted value, as MySQL does: `CONCAT(c, 'x')` of a `c` changed to
