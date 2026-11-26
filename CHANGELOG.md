@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- The main query of a WITH statement names its expression columns after
+  their text, as a plain SELECT does (`WITH c AS (...) SELECT a * 3,
+  MAX(a) FROM c` has columns `a * 3` and `MAX(a)`; they were `expr`,
+  `MAX()` and, after a recursive CTE, `col0`).
 - Aggregate typing follows MySQL 8.4: a DOUBLE argument of `BIT_AND/OR/XOR`
   rounds half to even (`BIT_OR(0.5e0)` is 0), an IF/CASE/COALESCE with a
   DOUBLE branch is a DOUBLE (`SUM(IF(c, d, f))` adds floats), integer

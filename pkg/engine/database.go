@@ -2169,6 +2169,10 @@ func (db *DB) executeSelectWithCTEOnce(ctx context.Context, stmt *query.SelectSt
 	if stmt.Select != nil {
 		declTypes = db.declaredResultTypesWith(stmt.Select, columns, db.cteResultSources(stmt))
 		widenSetOpDates(rows, declTypes)
+		// WITH c AS (...) SELECT a * 3, MAX(a) FROM c names its columns
+		// after their text, as a plain SELECT does (they were "expr",
+		// "MAX()" and "col0").
+		columns = resultColumnNames(stmt.Select, columns)
 	}
 	return &Rows{
 		columns:   columns,
