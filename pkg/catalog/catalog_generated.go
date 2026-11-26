@@ -95,6 +95,30 @@ func (c *Catalog) computeGeneratedColumns(table *TableDef, row []interface{}) er
 	return nil
 }
 
+// generatedDependents lists, in column order, the generated columns of
+// table that read column idx, directly or through another such column.
+func generatedDependents(table *TableDef, idx int) []int {
+	if idx < 0 || idx >= len(table.Columns) || !table.hasGeneratedColumns() {
+		return nil
+	}
+	changed := []string{table.Columns[idx].Name}
+	var out []int
+	for j := range table.Columns {
+		col := &table.Columns[j]
+		if j == idx || col.generatedExpr == nil {
+			continue
+		}
+		for _, name := range changed {
+			if expressionReadsColumn(col.generatedExpr, name) {
+				out = append(out, j)
+				changed = append(changed, col.Name)
+				break
+			}
+		}
+	}
+	return out
+}
+
 // loadGeneratedExpr parses a loaded column's generated expression.
 func loadGeneratedExpr(tableName string, col *ColumnDef) error {
 	if col.Generated == "" || col.generatedExpr != nil {

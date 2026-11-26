@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- ALTER TABLE ... MODIFY/CHANGE of a column recomputes the generated
+  columns that read it (directly or through another generated column) over
+  its converted value, as MySQL does: `CONCAT(c, 'x')` of a `c` changed to
+  DECIMAL(4,1) is `'2.8x'`. They kept the values computed from the old
+  type (`'2.75x'`), so lookups by the generated column missed rows.
+
 - Hex and bit literals passed to number parameters are their numbers, as
   in MySQL 8.4: lengths and counts (`REPEAT('x', 0x03)` is `'xxx'`,
   LPAD, MID, LEFT, SPACE, ELT), date parts (`MAKEDATE(0x07e8, 0x01)`,

@@ -1797,7 +1797,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `ensureColumnNotUsedByGenerated`), nor renamed while a declared CHECK
   reads it (3959, `ensureColumnNotRenamedUnderCheck`; type-implied checks
   follow the rename, `renameCheckColumnReferences`). MODIFY of a generated column recomputes it
-  from its new expression (`AlterTableModifyColumn`); a kind change is 3106,
+  from its new expression (`AlterTableModifyColumn`), and MODIFY of a
+  column the generated columns read recomputes them
+  (`generatedDependents`); a kind change is 3106,
   as is MODIFY of a VIRTUAL column to or from an ordinary one, while a
   STORED one may become ordinary (values kept) and an ordinary column
   STORED (computed). A generated column takes no DEFAULT (1221,

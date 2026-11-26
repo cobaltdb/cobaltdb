@@ -194,6 +194,7 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 	var autoMax int64
 	fromTemporal := temporalBaseType(old.SQLType)
 	toNumber := numericBaseTypes[hintBaseType(strings.ToUpper(strings.TrimSpace(newCol.SQLType)))]
+	dependents := generatedDependents(&newTable, idx)
 	if tree, ok := c.tableTrees[stmt.Table]; ok && stmt.Action == "MODIFY" {
 		newlyUnique := newCol.Unique && !old.Unique
 		seen := map[string]bool{}
@@ -340,8 +341,38 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 					v = row[idx]
 				}
 			}
-			if !valuesIdentical(v, values[idx]) {
-				values[idx] = v
+			changed := !valuesIdentical(v, values[idx])
+			values[idx] = v
+			// Generated columns reading the column are computed again over
+			// its converted value, as MySQL's table copy does: CONCAT(c,
+			// 'x') of a c changed to DECIMAL(4,1) is '2.8x' (it kept '2.75x').
+			for _, j := range dependents {
+				if j >= len(values) {
+					continue
+				}
+				gcol := &newTable.Columns[j]
+				gv, gerr := evaluateExpression(c, values, newTable.Columns, gcol.generatedExpr, nil)
+				if gerr != nil {
+					return fmt.Errorf("generated column '%s': %w", gcol.Name, gerr)
+				}
+				setWarningRow(rowNum)
+				gv, gerr = ColumnStoredValue(gcol, gv)
+				setWarningRow(0)
+				if gerr != nil {
+					if strings.Contains(gerr.Error(), " at row ") {
+						return gerr
+					}
+					return fmt.Errorf("%w at row %d", gerr, rowNum)
+				}
+				if gv == nil && gcol.NotNull {
+					return fmt.Errorf("Column '%s' cannot be null", gcol.Name) //nolint:staticcheck // MySQL's message (1048)
+				}
+				if !valuesIdentical(gv, values[j]) {
+					values[j] = gv
+					changed = true
+				}
+			}
+			if changed {
 				newData, err := encodeVersionedRowFull(values, vrow.Version)
 				if err != nil {
 					return fmt.Errorf("failed to encode row during ALTER TABLE MODIFY: %w", err)
