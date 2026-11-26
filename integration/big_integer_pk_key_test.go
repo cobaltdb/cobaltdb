@@ -187,3 +187,24 @@ func TestBigJSONIntegersCompareExactly(t *testing.T) {
 		}
 	}
 }
+
+// JSON_CONTAINS, MEMBER OF, JSON_OVERLAPS and JSON_VALUE ... RETURNING
+// SIGNED keep JSON integers past 2^53 exact (the documents were decoded
+// to doubles, so neighbours were contained in each other), and the
+// JSON_MERGE functions keep DOUBLE members as DOUBLEs (1.0 printed 1).
+func TestBigJSONIntegersInJSONFunctions(t *testing.T) {
+	db, ctx := p2db(t)
+	if got, want := rowsToStr(t, db, ctx, "SELECT JSON_CONTAINS('[9007199254740995]', '9007199254740996'), "+
+		"9007199254740996 MEMBER OF ('[9007199254740995]'), JSON_OVERLAPS('[9007199254740995]', '[9007199254740996]'), "+
+		"JSON_CONTAINS('{\"k\": 9007199254740995}', '9007199254740995', '$.k'), "+
+		"JSON_VALUE('[9007199254740995]', '$[0]' RETURNING SIGNED), JSON_CONTAINS('[1, 2.5, \"x\"]', '2.5'), "+
+		"1 MEMBER OF ('[1.0]'), JSON_OVERLAPS('[1]', '[1.0]'), JSON_CONTAINS('[9007199254740995.0]', '9007199254740996')"),
+		"0|0|0|1|9007199254740995|1|1|1|1"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if got, want := rowsToStr(t, db, ctx, "SELECT JSON_MERGE_PRESERVE('[9007199254740995, 1.0, 5000.0]', '[2]'), "+
+		"JSON_MERGE_PATCH('{\"a\": 1.50, \"b\": 2}', '{\"b\": 3.0, \"c\": 9007199254740995}')"),
+		`[9007199254740995, 1.0, 5000.0, 2]|{"a": 1.5, "b": 3.0, "c": 9007199254740995}`; got != want {
+		t.Errorf("merge: got %q, want %q", got, want)
+	}
+}

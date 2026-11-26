@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"strconv"
 	"strings"
 
@@ -51,11 +52,44 @@ func jsonDoc(name string, args []interface{}, i int) (interface{}, bool, error) 
 	if !ok {
 		return nil, false, nil
 	}
+	if len(text) > maxJSONDocumentBytes {
+		return nil, false, fmt.Errorf("%s: invalid JSON text in argument %d: %w", name, i+1, errJSONInputTooLarge)
+	}
+	dec := json.NewDecoder(strings.NewReader(text))
+	dec.UseNumber()
 	var v interface{}
-	if err := unmarshalJSONInput(text, &v); err != nil {
+	if err := dec.Decode(&v); err != nil {
 		return nil, false, fmt.Errorf("%s: invalid JSON text in argument %d: %w", name, i+1, err)
 	}
-	return v, true, nil
+	if dec.More() {
+		return nil, false, fmt.Errorf("%s: invalid JSON text in argument %d: invalid character after top-level value", name, i+1)
+	}
+	return jsonIntegersExact(v), true, nil
+}
+
+// jsonIntegersExact is a decoded document with its integers as int64 and
+// other numbers as float64: JSON_CONTAINS, MEMBER OF and JSON_OVERLAPS
+// compared 9007199254740995 with 9007199254740996 through doubles.
+func jsonIntegersExact(v interface{}) interface{} {
+	switch x := v.(type) {
+	case json.Number:
+		if i, err := x.Int64(); err == nil {
+			return i
+		}
+		if f, err := x.Float64(); err == nil {
+			return f
+		}
+		return string(x)
+	case []interface{}:
+		for i, e := range x {
+			x[i] = jsonIntegersExact(e)
+		}
+	case map[string]interface{}:
+		for k, e := range x {
+			x[k] = jsonIntegersExact(e)
+		}
+	}
+	return v
 }
 
 // jsonDocNumbers is jsonDoc keeping numbers as json.Number, for the
@@ -172,11 +206,23 @@ func boolInt(b bool) int64 {
 func jsonEqual(a, b interface{}) bool {
 	switch x := a.(type) {
 	case float64, int64:
-		// Numbers by value, whether decoded as integers or doubles.
+		// Numbers by value, whether decoded as integers or doubles;
+		// integers exactly (past 2^53 doubles merge neighbours).
+		if xi, ok := x.(int64); ok {
+			if yi, ok := b.(int64); ok {
+				return xi == yi
+			}
+		}
 		fx, _ := toFloat64(x)
-		switch b.(type) {
+		switch y := b.(type) {
 		case float64, int64:
-			fy, _ := toFloat64(b)
+			if xi, ok := x.(int64); ok {
+				return new(big.Float).SetInt64(xi).Cmp(big.NewFloat(y.(float64))) == 0
+			}
+			if yi, ok := y.(int64); ok {
+				return big.NewFloat(fx).Cmp(new(big.Float).SetInt64(yi)) == 0
+			}
+			fy, _ := toFloat64(y)
 			return fx == fy
 		}
 		return false
@@ -395,6 +441,8 @@ func jsonMemberOfHandler(args []interface{}) (interface{}, error) {
 		value = v.String()
 	case bool:
 		value = v
+	case int64:
+		value = v // exactly: 9007199254740996 is no member of [9007199254740995]
 	default:
 		f, ok := toFloat64(v)
 		if !ok {
@@ -621,6 +669,8 @@ func jsonValueHandler(args []interface{}) (interface{}, error) {
 	case bool:
 		return strconv.FormatBool(x), nil // MySQL's text: true, not 1
 	case string, nil:
+		return x, nil
+	case int64:
 		return x, nil
 	case float64:
 		if x == float64(int64(x)) {
@@ -961,7 +1011,9 @@ func jsonMergeHandler(name string, merge func(a, b interface{}) interface{}) fun
 		var result interface{}
 		null := false
 		for i := range args {
-			doc, ok, err := jsonDoc(name, args, i)
+			// Numbers keep their type (a DOUBLE 1.0 stays 1.0, as MySQL
+			// merges binary JSON), as JSON_SET's do.
+			doc, ok, err := jsonDocNumbers(name, args, i)
 			if err != nil {
 				return nil, err
 			}

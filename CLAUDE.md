@@ -68,7 +68,8 @@ The Catalog is the central execution engine. It manages tables, indexes, and exe
   whitespace it allows); MySQL's
   `JSON_CONTAINS`, `JSON_SEARCH`, `MEMBER OF` (parsed as `MEMBER_OF`),
   `JSON_INSERT`/`REPLACE`/`ARRAY_*`/`MERGE_*`/`JSON_REMOVE` and friends live in
-  `catalog_eval_json_mysql.go`. Paths (`ParseJSONPath`, `json_utils.go`)
+  `catalog_eval_json_mysql.go` (documents decoded with exact integers,
+  `jsonIntegersExact`; the merges keep DOUBLE members, `jsonDocNumbers`). Paths (`ParseJSONPath`, `json_utils.go`)
   must start with `$`; index segments are `[3]`, `[last]`, `[last-N]` and
   ranges `[M to N]`: resolve them with `jsonArrayIndex`/`jsonArrayRange`
   against the array's length (a scalar counts as a one-element array),

@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- JSON_CONTAINS, MEMBER OF, JSON_OVERLAPS and JSON_VALUE ... RETURNING
+  SIGNED keep JSON integers past 2^53 exact (neighbours were contained in
+  each other), and JSON_MERGE_PRESERVE/JSON_MERGE_PATCH keep DOUBLE
+  members as DOUBLEs (`[1.0]` merged printed `[1]`).
+
 - JSON integers past 2^53 compare exactly in comparisons and ORDER BY
   (`j->'$.k' = 9007199254740995` no longer matches 9007199254740996), as
   in MySQL's binary JSON; JSON doubles still compare as doubles.
