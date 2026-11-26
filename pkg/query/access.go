@@ -154,6 +154,10 @@ func RequiredTableAccess(stmt Statement) (checks []TableAccess, adminOnly, table
 		return nil, false, true
 	case *DropIndexStmt:
 		// No single table to scope to: global grant (fallback).
+	case *CreateDatabaseStmt, *AlterDatabaseStmt, *DropDatabaseStmt:
+		// MySQL: the global CREATE, ALTER or DROP privilege (the
+		// fallback's action is the first keyword). Rails' db:create runs
+		// CREATE DATABASE as the application's user.
 	default:
 		return nil, true, false
 	}

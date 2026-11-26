@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- CREATE, ALTER and DROP DATABASE are allowed to users holding the global
+  CREATE, ALTER or DROP privilege (`GRANT ALL ON *`), as in MySQL; they were
+  administrator-only, so Rails' `db:create` failed for an application
+  account. Table-scoped grants are still refused.
+
 - `ALTER DATABASE ... CHARACTER SET/COLLATE` (and `CREATE DATABASE` of a
   new, empty database with those options) sets the database's default
   collation, as in MySQL: tables created afterwards without their own

@@ -342,7 +342,7 @@ func (c *MySQLClient) handleDatabaseStatement(ctx context.Context, sql string) (
 		}
 		return true, c.sendOKPacket(0, 0)
 	case *query.CreateDatabaseStmt:
-		if err := c.requireAdmin(); err != nil {
+		if err := c.requireDatabasePrivilege("CREATE"); err != nil {
 			return true, err
 		}
 		if err := dbs.Create(s.Name); err != nil {
@@ -376,7 +376,7 @@ func (c *MySQLClient) handleDatabaseStatement(ctx context.Context, sql string) (
 		if target == c.engineDB() {
 			return false, nil
 		}
-		if err := c.requireAdmin(); err != nil {
+		if err := c.requireDatabasePrivilege("ALTER"); err != nil {
 			return true, err
 		}
 		if err := alterDatabaseCollation(ctx, dbs, s.Name, s.Collation); err != nil {
@@ -384,7 +384,7 @@ func (c *MySQLClient) handleDatabaseStatement(ctx context.Context, sql string) (
 		}
 		return true, c.sendOKPacket(1, 0)
 	case *query.DropDatabaseStmt:
-		if err := c.requireAdmin(); err != nil {
+		if err := c.requireDatabasePrivilege("DROP"); err != nil {
 			return true, err
 		}
 		handled, existed, err := dbs.Drop(s.Name)
@@ -414,14 +414,15 @@ func (c *MySQLClient) handleDatabaseStatement(ctx context.Context, sql string) (
 	return false, nil
 }
 
-// requireAdmin refuses CREATE/DROP DATABASE to non-admin users when
-// authentication is on (both change the server's set of databases).
-func (c *MySQLClient) requireAdmin() error {
+// requireDatabasePrivilege refuses CREATE/ALTER/DROP DATABASE when
+// authentication is on and the user lacks the global action privilege
+// (MySQL's rule; administrators hold every privilege).
+func (c *MySQLClient) requireDatabasePrivilege(action string) error {
 	authenticator, enabled := c.server.authSnapshot()
 	if !enabled || authenticator == nil {
 		return nil
 	}
-	if user, err := authenticator.GetUser(c.username); err == nil && user.IsAdmin {
+	if authenticator.HasPermission(c.username, "", "", action) {
 		return nil
 	}
 	return c.sendErrorPacket(mysqlErrAccessDenied, fmt.Sprintf("Access denied for user '%s' to create or drop databases", c.username))

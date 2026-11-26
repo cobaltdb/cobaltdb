@@ -2842,7 +2842,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   parses each statement and checks every table it touches via
   `query.RequiredTableAccess`: table-scoped grants work, global grants cover
   all tables, and policy/foreign-table/procedure/trigger/maintenance
-  statements are admin-only. Add new statement types there (unknown types
+  statements are admin-only. CREATE/ALTER/DROP DATABASE need the global
+  CREATE/ALTER/DROP grant, as in MySQL (`requireDatabasePrivilege` in
+  multi-database mode). Add new statement types there (unknown types
   are admin-only).
 - SQL user management (`pkg/auth/usersql.go`): `CREATE USER … IDENTIFIED BY
   '…' [ADMIN]`, `DROP USER`, `ALTER USER … IDENTIFIED BY`, `GRANT/REVOKE
