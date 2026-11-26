@@ -261,6 +261,10 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 				// STR_TO_DATE's type comes from its format, NULL results
 				// included (MySQL's DATE for '%Y-%m-%d').
 				out = append(out, typ)
+			} else if typ, ok := currentTimeFunctionType(e); ok {
+				// NOW() is a DATETIME, CURDATE() a DATE, also with no rows
+				// to read the kind from (a COM_STMT_PREPARE probe).
+				out = append(out, typ)
 			} else if temporalExpr(expr, lookup) {
 				out = append(out, temporalDecl)
 			} else if typ, ok := stringFunctionType(e, lookup); ok {
@@ -959,8 +963,9 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 		}
 		switch name {
 		case "SUM":
-			// SUM of integers or decimals is a DECIMAL (MySQL).
-			if len(e.Args) == 1 && !e.Distinct {
+			// SUM of integers or decimals is a DECIMAL (MySQL), with
+			// DISTINCT too.
+			if len(e.Args) == 1 {
 				if s, k := aggregateArgScale(e.Args[0], lookup, depth+1); k != scaleUnknown {
 					return s, scaleDecimal
 				}
@@ -1437,8 +1442,8 @@ func (db *DB) cteResultSources(stmt *query.SelectStmtWithCTE) map[string]resultS
 
 // minMaxColumnType returns the declared type of col in MIN(col) / MAX(col).
 func minMaxColumnType(fc *query.FunctionCall, lookup func(qualifier, column string) string) (string, bool) {
-	if len(fc.Args) != 1 || fc.Distinct || len(fc.OrderBy) > 0 {
-		return "", false
+	if len(fc.Args) != 1 || len(fc.OrderBy) > 0 {
+		return "", false // MIN(DISTINCT c) is MIN(c)
 	}
 	switch strings.ToUpper(fc.Name) {
 	case "MIN", "MAX":
@@ -1840,7 +1845,7 @@ func decimalPrecision(expr query.Expression, lookup func(qualifier, column strin
 		if strings.EqualFold(e.Name, "MOD") && len(e.Args) == 2 {
 			return decimalPrecision(&query.BinaryExpr{Left: e.Args[0], Operator: query.TokenPercent, Right: e.Args[1]}, lookup, depth+1)
 		}
-		if len(e.Args) != 1 || e.Distinct {
+		if len(e.Args) != 1 || (e.Distinct && !distinctKeepsType(e.Name)) {
 			return 0, false
 		}
 		p, ok := decimalPrecision(e.Args[0], lookup, depth+1)
@@ -2492,4 +2497,49 @@ func coalescedStarTypes(stmt *query.SelectStmt, sources []resultSource) ([]strin
 		out[i] = c.typ
 	}
 	return out, true
+}
+
+// distinctKeepsType reports the aggregates whose DISTINCT form has the
+// plain form's type: SUM(DISTINCT d) is SUM(d)'s DECIMAL.
+func distinctKeepsType(name string) bool {
+	switch strings.ToUpper(name) {
+	case "SUM", "AVG", "MIN", "MAX":
+		return true
+	}
+	return false
+}
+
+// currentTimeFunctionType is the type of the current-time functions:
+// NOW(n) and its synonyms DATETIME(n), CURDATE() DATE, CURTIME(n) TIME(n)
+// (n a literal; without one the value decides, temporalDecl).
+func currentTimeFunctionType(fc *query.FunctionCall) (string, bool) {
+	fsp := 0
+	switch len(fc.Args) {
+	case 0:
+	case 1:
+		n, ok := fc.Args[0].(*query.NumberLiteral)
+		if !ok || n.Value < 0 || n.Value > 6 || n.Value != float64(int(n.Value)) {
+			return "", false
+		}
+		fsp = int(n.Value)
+	default:
+		return "", false
+	}
+	withFSP := func(t string) string {
+		if fsp == 0 {
+			return t
+		}
+		return fmt.Sprintf("%s(%d)", t, fsp)
+	}
+	switch strings.ToUpper(fc.Name) {
+	case "NOW", "CURRENT_TIMESTAMP", "LOCALTIME", "LOCALTIMESTAMP", "SYSDATE", "UTC_TIMESTAMP":
+		return withFSP("DATETIME"), true
+	case "CURTIME", "CURRENT_TIME", "UTC_TIME":
+		return withFSP("TIME"), true
+	case "CURDATE", "CURRENT_DATE", "UTC_DATE":
+		if len(fc.Args) == 0 {
+			return "DATE", true
+		}
+	}
+	return "", false
 }

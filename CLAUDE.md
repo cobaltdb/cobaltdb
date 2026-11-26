@@ -797,7 +797,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   COM_STMT_PREPARE learns columns through `DB.PrepareColumns` (kept per
   connection by statement text, `prepare_cache.go`, while `DB.SchemaVersion`
   and the database are unchanged; SET/USE clear it) (the SELECT
-  runs with LIMIT 0, which `scanTableRows` answers without reading, and
+  runs with LIMIT 0, which `scanTableRows` answers without reading, so
+  its column types are the declared ones alone: Prisma types results
+  from them, and an untyped column reaches it as a string; check new
+  expression kinds with a prepare, e.g. node mysql2 `prepare`, and
   NULL parameters; GET_LOCK is not called). With
   `CLIENT_MULTI_STATEMENTS` the MySQL server splits a COM_QUERY with
   `query.SplitStatements` (`handleQueryText`); result senders must

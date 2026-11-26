@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- COM_STMT_PREPARE responses declare MySQL's column types for more
+  expressions, where they were VARCHAR because the probe reads no rows:
+  BIT_AND/BIT_OR/BIT_XOR and bit operators (BIGINT UNSIGNED), MIN/MAX/
+  SUM/AVG with DISTINCT and over expressions, SUM/AVG of string columns
+  (DOUBLE), DOUBLE literals and math functions (EXP, POW, ATAN2, ...),
+  TRUE/FALSE, NOW()/CURDATE()/CURTIME() and UNIX_TIMESTAMP(). Clients
+  that type results from the prepare response (Prisma) read these
+  columns as strings before.
+
 - SHOW CREATE TABLE and information_schema.COLUMNS show a DATETIME,
   TIMESTAMP or TIME column of precision 0 as the bare type and a
   `CURRENT_TIMESTAMP(0)` default or ON UPDATE as `CURRENT_TIMESTAMP`, as

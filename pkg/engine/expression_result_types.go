@@ -156,12 +156,14 @@ func integerLiteralType(e query.Expression) (string, bool) {
 // DOUBLE.
 func doubleFunction(e query.Expression, lookup func(qualifier, column string) string) bool {
 	if branches, ok := valueBranches(e); ok {
+		double := false
 		for _, b := range branches {
-			if doubleOperand(b, lookup, 1) {
-				return true
+			if s, isLit := b.(*query.StringLiteral); query.TextTypedExpression(b) || (isLit && s.Hex) {
+				return false // a string branch makes the result a string
 			}
+			double = double || doubleOperand(b, lookup, 1)
 		}
-		return false
+		return double
 	}
 	fc, ok := e.(*query.FunctionCall)
 	if !ok || len(fc.Args) < 1 {
@@ -171,7 +173,18 @@ func doubleFunction(e query.Expression, lookup func(qualifier, column string) st
 	case "ROUND", "TRUNCATE", "ABS", "CEIL", "CEILING", "FLOOR":
 		return doubleOperand(fc.Args[0], lookup, 1)
 	}
-	return false
+	return doubleMathFunctions[strings.ToUpper(fc.Name)]
+}
+
+// doubleMathFunctions always return a DOUBLE in MySQL. Without them a
+// COM_STMT_PREPARE probe, which reads no rows, declared EXP(x) or
+// ATAN2(y, x) a VARCHAR, and clients typing results from the prepare
+// response (Prisma) read their values as strings.
+var doubleMathFunctions = map[string]bool{
+	"SQRT": true, "POW": true, "POWER": true, "EXP": true, "LN": true, "LOG": true,
+	"LOG2": true, "LOG10": true, "SIN": true, "COS": true, "TAN": true, "COT": true,
+	"ASIN": true, "ACOS": true, "ATAN": true, "ATAN2": true, "RAND": true,
+	"RADIANS": true, "DEGREES": true,
 }
 
 // stringLiteralType is VARCHAR(n) for a string literal of n characters,

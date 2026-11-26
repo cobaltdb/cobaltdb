@@ -569,6 +569,11 @@ var textResultFunctions = map[string]bool{
 	"CHAR_UTF8": true, "REGEXP_SUBSTR": true, "REGEXP_REPLACE": true, "UUID": true,
 }
 
+// TextTypedExpression reports an expression MySQL types as a string by
+// its syntax: a string literal, a string function, or an IF/IFNULL/
+// COALESCE/NULLIF/CASE with such a branch (textTypedBranch).
+func TextTypedExpression(e Expression) bool { return textTypedBranch(e, 0) }
+
 // textTypedBranch reports an IF/IFNULL/COALESCE/CASE branch MySQL types as
 // a string, which makes the whole expression a string: a string literal,
 // a string function (CONCAT(...)), or a nested IF/IFNULL/COALESCE/NULLIF/

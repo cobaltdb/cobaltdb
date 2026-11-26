@@ -38,6 +38,9 @@ var integerFunctionTypes = map[string]string{
 	"JSON_LENGTH": "BIGINT", "JSON_DEPTH": "BIGINT", "ORD": "BIGINT",
 	"TO_SECONDS": "BIGINT", "MICROSECOND": "BIGINT", "PERIOD_DIFF": "BIGINT",
 	"PERIOD_ADD": "BIGINT", "BIT_COUNT": "BIGINT", "SIGN": "BIGINT",
+	// BIT_AND/OR/XOR are BIGINT UNSIGNED, also over no rows (a
+	// COM_STMT_PREPARE probe declared them VARCHAR).
+	"BIT_AND": "BIGINT UNSIGNED", "BIT_OR": "BIGINT UNSIGNED", "BIT_XOR": "BIGINT UNSIGNED",
 	"JSON_CONTAINS": "BIGINT", "JSON_CONTAINS_PATH": "BIGINT",
 	"JSON_VALID": "BIGINT", "REGEXP_INSTR": "BIGINT", "JSON_SCHEMA_VALID": intDecl,
 	"TIMESTAMPDIFF": "BIGINT", "INET_ATON": "BIGINT UNSIGNED",
@@ -50,11 +53,28 @@ var integerFunctionTypes = map[string]string{
 // integer literals and integer results; INT + 1 is BIGINT in MySQL) is
 // BIGINT: view and CTAS columns of a + 1 were TEXT.
 func integerResultType(e query.Expression, lookup func(qualifier, column string) string) (string, bool) {
+	if fc, ok := e.(*query.FunctionCall); ok && len(fc.Args) == 1 && len(fc.OrderBy) == 0 &&
+		(strings.EqualFold(fc.Name, "MIN") || strings.EqualFold(fc.Name, "MAX")) {
+		// MIN/MAX of an integer or DOUBLE expression have its type
+		// (MAX(b + 0) is BIGINT, MIN(ROUND(f, 1)) DOUBLE), also over no
+		// rows, which is what a COM_STMT_PREPARE probe reads.
+		switch fc.Args[0].(type) {
+		case *query.Identifier, *query.QualifiedIdentifier:
+		default:
+			return integerResultType(fc.Args[0], lookup)
+		}
+	}
 	if t, ok := integerArithmeticType(e, lookup); ok {
 		return t, true
 	}
-	if doubleArithmetic(e, lookup, 0) || doubleAggregate(e, lookup) || doubleFunction(e, lookup) {
-		return "DOUBLE", true // score * ? with a float argument, d + 1e0, SUM(g)
+	if doubleArithmetic(e, lookup, 0) || doubleAggregate(e, lookup) || doubleFunction(e, lookup) || doubleLiteral(e) {
+		return "DOUBLE", true // score * ? with a float argument, d + 1e0, SUM(g), 1e3
+	}
+	if _, ok := e.(*query.BooleanLiteral); ok {
+		return intDecl, true // TRUE/FALSE are integers, also with no rows to read
+	}
+	if fc, ok := e.(*query.FunctionCall); ok && strings.EqualFold(fc.Name, "UNIX_TIMESTAMP") && unixTimestampIsInteger(fc, lookup) {
+		return "BIGINT", true // UNIX_TIMESTAMP() and of whole-second values
 	}
 	if t, ok := integerLiteralType(e); ok {
 		return t, true // 5 is int, 3000000000 bigint
@@ -98,12 +118,19 @@ func integerResultType(e query.Expression, lookup func(qualifier, column string)
 		case query.TokenEq, query.TokenNeq, query.TokenLt, query.TokenGt, query.TokenLte,
 			query.TokenGte, query.TokenNullSafeEq, query.TokenAnd, query.TokenOr:
 			return intDecl, true
+		case query.TokenBitAnd, query.TokenBitOr, query.TokenBitXor, query.TokenShiftLeft, query.TokenShiftRight:
+			// flags & 4 is BIGINT UNSIGNED in MySQL, also with no rows
+			// (a COM_STMT_PREPARE probe declared it VARCHAR).
+			return "BIGINT UNSIGNED", true
 		}
 	case *query.InExpr, *query.BetweenExpr, *query.LikeExpr, *query.IsNullExpr, *query.ExistsExpr:
 		return intDecl, true
 	case *query.UnaryExpr:
 		if x.Operator == query.TokenNot {
 			return intDecl, true
+		}
+		if x.Operator == query.TokenBitNot {
+			return "BIGINT UNSIGNED", true
 		}
 	}
 	return "", false
@@ -395,6 +422,8 @@ func doubleOperand(e query.Expression, lookup func(qualifier, column string) str
 		return x.Operator == query.TokenMinus && doubleOperand(x.Expr, lookup, depth+1)
 	case *query.BinaryExpr:
 		return doubleArithmetic(x, lookup, depth)
+	case *query.FunctionCall:
+		return depth < 32 && doubleFunction(x, lookup) // EXP(a) + 1 is DOUBLE
 	}
 	return false
 }
@@ -420,8 +449,63 @@ func doubleAggregate(e query.Expression, lookup func(qualifier, column string) s
 	}
 	switch strings.ToUpper(fc.Name) {
 	case "SUM", "AVG":
-		return doubleOperand(fc.Args[0], lookup, 1)
+		// A DOUBLE operand, a function of one (ROUND(f, 1), IF(c, d,
+		// f)) or a string column: MySQL sums text as doubles.
+		return doubleOperand(fc.Args[0], lookup, 1) || doubleFunction(fc.Args[0], lookup) || textColumnOperand(fc.Args[0], lookup)
 	case "STD", "STDDEV", "STDDEV_POP", "STDDEV_SAMP", "VARIANCE", "VAR_POP", "VAR_SAMP":
+		return true
+	}
+	return false
+}
+
+// textColumnOperand reports a CHAR/VARCHAR/TEXT column, which SUM and
+// AVG read as DOUBLE in MySQL (SUM(name) is DOUBLE).
+func textColumnOperand(e query.Expression, lookup func(qualifier, column string) string) bool {
+	var typ string
+	switch x := e.(type) {
+	case *query.Identifier:
+		typ = lookup("", x.Name)
+	case *query.QualifiedIdentifier:
+		typ = lookup(x.Table, x.Column)
+	default:
+		return false
+	}
+	switch hintBase(strings.ToUpper(strings.TrimSpace(typ))) {
+	case "CHAR", "VARCHAR", "TINYTEXT", "TEXT", "MEDIUMTEXT", "LONGTEXT":
+		return true
+	}
+	return false
+}
+
+// doubleLiteral reports a number literal with an exponent (1e3), MySQL's
+// DOUBLE literal.
+func doubleLiteral(e query.Expression) bool {
+	n, ok := e.(*query.NumberLiteral)
+	return ok && strings.ContainsAny(n.Raw, "eE")
+}
+
+// unixTimestampIsInteger reports UNIX_TIMESTAMP() and UNIX_TIMESTAMP of
+// an integer literal or a DATE/DATETIME/TIMESTAMP column without
+// fractional seconds, which MySQL types BIGINT (fractional ones are
+// DECIMALs, typed by decimalScale first).
+func unixTimestampIsInteger(fc *query.FunctionCall, lookup func(qualifier, column string) string) bool {
+	if len(fc.Args) == 0 {
+		return true
+	}
+	if len(fc.Args) != 1 {
+		return false
+	}
+	var typ string
+	switch a := fc.Args[0].(type) {
+	case *query.NumberLiteral:
+		return !strings.ContainsAny(a.Raw, ".eE")
+	case *query.Identifier:
+		typ = lookup("", a.Name)
+	case *query.QualifiedIdentifier:
+		typ = lookup(a.Table, a.Column)
+	}
+	switch strings.ToUpper(strings.TrimSpace(typ)) {
+	case "DATE", "DATETIME", "TIMESTAMP", "DATETIME(0)", "TIMESTAMP(0)":
 		return true
 	}
 	return false
