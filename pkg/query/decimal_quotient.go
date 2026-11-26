@@ -115,7 +115,17 @@ func exactOperandRat(v interface{}, frac int) (*big.Rat, bool) {
 	case Decimal:
 		return n.Rat(), true
 	case float64:
-		return new(big.Rat).SetString(strconv.FormatFloat(n, 'f', frac, 64))
+		// The decimal the float stands for: its shortest text, rounded
+		// to frac digits. Printing it at frac digits wrote its binary
+		// noise (-75217488.8 at 12 is -75217488.799999997020).
+		if math.IsInf(n, 0) || math.IsNaN(n) {
+			return nil, false
+		}
+		r, ok := new(big.Rat).SetString(strconv.FormatFloat(n, 'f', -1, 64))
+		if !ok {
+			return nil, false
+		}
+		return RoundRat(r, frac), true
 	}
 	return nil, false
 }

@@ -105,7 +105,7 @@ func decimalKeyText(col *ColumnDef, v interface{}) (string, bool) {
 	}
 	switch x := v.(type) {
 	case float64:
-		return strconv.FormatFloat(x, 'f', l.scale, 64), true
+		return query.FloatAtScale(x, l.scale), true
 	case int64:
 		return strconv.FormatInt(x, 10) + "." + strings.Repeat("0", l.scale), true
 	case query.Decimal:

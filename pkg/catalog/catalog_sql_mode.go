@@ -250,10 +250,10 @@ func (l *declaredLimits) lenient(v interface{}) interface{} {
 		limit := l.maxAbs - math.Pow(10, -float64(l.scale))
 		f := lenientNumber(v)
 		if f > limit {
-			return limit
+			return l.decimalLimit(false)
 		}
 		if f < -limit {
-			return -limit
+			return l.decimalLimit(true)
 		}
 		r, err := roundDecimal(f, l.scale)
 		if err != nil {
@@ -437,4 +437,26 @@ func lenientConversionWarning(col *ColumnDef, original interface{}, err error) e
 		}
 	}
 	return fmt.Errorf("column '%s': %w", col.Name, err)
+}
+
+// decimalLimit is the DECIMAL(p,s) type's largest value (its negative when
+// negative), which a non-strict write of an out-of-range value stores: a
+// Decimal past 15 digits (999999999.999999999 for DECIMAL(18,9) was the
+// float 1e9, itself out of range).
+func (l *declaredLimits) decimalLimit(negative bool) interface{} {
+	text := strings.Repeat("9", l.intDigits)
+	if text == "" {
+		text = "0"
+	}
+	if l.scale > 0 {
+		text += "." + strings.Repeat("9", l.scale)
+	}
+	if negative {
+		text = "-" + text
+	}
+	if n, ok := query.SignificantDigits(text); ok && n > 15 {
+		return query.Decimal(text)
+	}
+	f, _ := strconv.ParseFloat(text, 64)
+	return f
 }

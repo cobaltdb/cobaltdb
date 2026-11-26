@@ -1535,7 +1535,10 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	}
 	v, err := ev.EvalBinaryExpr(left, right, e.Operator)
 	if e.Operator == TokenSlash && err == nil {
-		if _, isFloat := v.(float64); isFloat {
+		// A Decimal quotient too: a 16-decimal dividend divided by 7 keeps
+		// do_div_mod's 27 digits, not its shown 20 rounded.
+		switch v.(type) {
+		case float64, Decimal:
 			if q, ok := decimalQuotient(ev, e, left, right); ok {
 				v = q
 			}
@@ -2219,7 +2222,7 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 		}
 		if isNumber {
 			if s, ok := decimalScaleOf(e.Args[0], ev); ok && s > 0 {
-				args[0] = Decimal(strconv.FormatFloat(f, 'f', s, 64))
+				args[0] = Decimal(FloatAtScale(f, s))
 			} else if s := unixTimestampDigits(e.Args[0], ev); s > 0 {
 				// FROM_UNIXTIME(UNIX_TIMESTAMP(dt)) of a DATETIME(3):
 				// the date-time's digits (2023-12-31 00:00:00.000).
@@ -2233,7 +2236,7 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 		if f, isFloat := args[0].(float64); isFloat && ApproximateExpr(e.Args[0], ev) {
 			args[0] = strconv.FormatFloat(f, 'f', -1, 64)
 		} else if s, ok := decimalScaleOf(e.Args[0], ev); ok && s > 0 && isFloat {
-			args[0] = Decimal(strconv.FormatFloat(f, 'f', s, 64)) // its scale shows
+			args[0] = Decimal(FloatAtScale(f, s)) // its scale shows
 		}
 	}
 	if positions, ok := timeAsDateArguments[strings.ToUpper(e.Name)]; ok && len(e.Args) == len(args) {

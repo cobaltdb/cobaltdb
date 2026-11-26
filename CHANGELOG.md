@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- DECIMAL writes keep MySQL's digits: a non-strict (IGNORE or non-strict
+  sql_mode) write of an out-of-range value into a DECIMAL with more than
+  15 digits stores the type's largest value (999999999.999999999 for
+  DECIMAL(18,9); it stored 1000000000.000000000, past the type), a
+  division of a long DECIMAL keeps do_div_mod's digits, and a DECIMAL
+  value held as a double is no longer read with its binary noise in
+  divisions, JSON and IF/CASE branches (-75217488.8 / 1.0725 was off from
+  the eighth decimal).
+
 - More DECIMAL results match MySQL to the last digit: `TRUNCATE(4.35, 2)`
   is 4.35 (it was 4.34; a DOUBLE argument keeps MySQL's float method),
   AVG of DECIMAL values divides with MySQL's digits for the argument's

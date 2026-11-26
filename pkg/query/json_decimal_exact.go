@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"math"
 	"math/big"
-	"strconv"
 	"strings"
 )
 
@@ -66,7 +65,7 @@ func exactDecimal(e Expression, ev Evaluator, depth int) (*big.Rat, int, bool) {
 			if scale, ok := decimalScaleOf(x.Source, ev); ok {
 				text := x.Raw
 				if text == "" {
-					text = strconv.FormatFloat(x.Value, 'f', scale, 64)
+					text = FloatAtScale(x.Value, scale)
 				}
 				r, ok := new(big.Rat).SetString(text)
 				return r, scale, ok
@@ -157,7 +156,7 @@ func exactDecimal(e Expression, ev Evaluator, depth int) (*big.Rat, int, bool) {
 			}
 			return nil, 0, false
 		}
-		r, ok := new(big.Rat).SetString(strconv.FormatFloat(n, 'f', scale, 64))
+		r, ok := new(big.Rat).SetString(FloatAtScale(n, scale))
 		return r, scale, ok
 	}
 	return nil, 0, false

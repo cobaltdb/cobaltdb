@@ -1704,7 +1704,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `query.DecimalAverage`, do_div_mod's digits for the argument's declared
   scale, `sumAccumulator.declScale` from `aggregateArgScale` on every
   AVG path; TRUNCATE of a DECIMAL float is exact, `truncateDecimalFloat`,
-  a DOUBLE keeps math.Trunc as MySQL does). Values with more than 15
+  a DOUBLE keeps math.Trunc as MySQL does; a Decimal quotient goes
+  through `decimalQuotient` too; a DECIMAL float is read as its shortest
+  text, never printed at a scale, `query.FloatAtScale`; a lenient
+  out-of-range write stores `declaredLimits.decimalLimit`, a Decimal past
+  15 digits). Values with more than 15
   decimals count as DOUBLEs and are not rounded, nor are SUM/AVG of a
   DOUBLE argument (`sumAccumulator.approx`, set from
   `query.ApproximateExpr` by every SUM/AVG path: `withMinMaxFold`,

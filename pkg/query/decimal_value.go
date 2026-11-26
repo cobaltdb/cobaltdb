@@ -234,6 +234,15 @@ func RoundFloatDecimal(f float64, scale int) float64 {
 	return r
 }
 
+// FloatAtScale is DecimalFloatText, or f printed at scale when that does
+// not apply (NaN, infinities): the text of a DECIMAL value held as f.
+func FloatAtScale(f float64, scale int) string {
+	if text, ok := DecimalFloatText(f, scale); ok {
+		return text
+	}
+	return strconv.FormatFloat(f, 'f', scale, 64)
+}
+
 // DecimalFloatText writes f with scale decimals as MySQL writes a DECIMAL
 // value: f's shortest decimal text, padded with zeros or rounded half away
 // from zero. Rounding f * 10^scale instead put a unit in the last place

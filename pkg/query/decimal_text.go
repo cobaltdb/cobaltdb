@@ -521,7 +521,7 @@ func scaledBranchValue(branches []Expression, branch Expression, v interface{}, 
 	if !ok || scale <= 0 || scale > 30 {
 		return v
 	}
-	return Decimal(strconv.FormatFloat(f, 'f', scale, 64))
+	return Decimal(FloatAtScale(f, scale))
 }
 
 // markScaledResult marks a select item that is IF or CASE (see
