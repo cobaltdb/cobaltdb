@@ -1319,6 +1319,9 @@ func (e *IntervalExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		}
 	}
 	unit := strings.ToUpper(e.Unit)
+	if h, hex := IsHexLiteral(e.Value); hex && !IsCompoundIntervalUnit(unit) {
+		v = h.HexNumber() // INTERVAL 0x02 DAY is two days
+	}
 	if IsCompoundIntervalUnit(unit) {
 		months, micros, ok := compoundInterval(v, unit)
 		if !ok {
@@ -2114,6 +2117,7 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 	// Integer parameters first: a DECIMAL length must not become its
 	// text ('1.5', read as 1) before it is rounded.
 	integerArguments(e.Name, e.Args, args, ev, false)
+	hexNumberArguments(e.Name, e.Args, args)
 	textOfDecimalArguments(e.Name, e.Args, args, ev)
 	if strings.EqualFold(e.Name, "XOR") {
 		// XOR reads JSON operands as WHERE, AND and OR do: an object is

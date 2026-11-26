@@ -36,13 +36,16 @@ func integerArguments(fn string, exprs []Expression, args []interface{}, ev Eval
 		if i >= len(args) || args[i] == nil {
 			continue
 		}
+		if i < len(exprs) {
+			if h, hex := IsHexLiteral(exprs[i]); hex {
+				// A hex or bit literal is its number: REPEAT('x', 0x03)
+				// is 'xxx' (its bytes read as text gave 0).
+				args[i] = h.HexNumber()
+				continue
+			}
+		}
 		if !text && !isNumberArgument(args[i]) {
 			continue
-		}
-		if i < len(exprs) {
-			if _, hex := IsHexLiteral(exprs[i]); hex {
-				continue // a hex or bit literal is its number (HexNumber)
-			}
 		}
 		if f, isFloat := args[i].(float64); isFloat && i < len(exprs) && ApproximateExpr(exprs[i], ev) &&
 			!math.IsNaN(f) && !math.IsInf(f, 0) {
@@ -53,6 +56,58 @@ func integerArguments(fn string, exprs []Expression, args []interface{}, ev Eval
 		}
 		args[i] = integerArgument(args[i])
 	}
+}
+
+// hexArgumentPositions are number parameters, outside
+// integerArgumentPositions, that read a hex or bit literal as its number
+// (MAKEDATE(0x07e8, 0x01) is 2024-01-01; its bytes were read as text).
+var hexArgumentPositions = map[string][]int{
+	"MAKEDATE": {0, 1}, "MAKETIME": {0, 1, 2}, "FROM_UNIXTIME": {0}, "WEEK": {1},
+	"YEARWEEK": {1}, "EXPORT_SET": {0, 4}, "FROM_DAYS": {0},
+}
+
+// hexNumberArguments gives the parameters in hexArgumentPositions their
+// hex literals' numbers. CONV reads a hex or bit literal as its number
+// whatever its from_base, as MySQL's Item_func_conv reads a binary
+// literal with val_uint: CONV(0x41, 16, 10) is 65.
+func hexNumberArguments(fn string, exprs []Expression, args []interface{}) {
+	up := strings.ToUpper(fn)
+	switch up {
+	case "CONV", "BIN", "OCT":
+		// The number as decimal text, exact up to 2^64-1 (BIN(0xFF...FF)
+		// is 64 ones), read in base 10.
+		if len(exprs) == 0 || len(args) == 0 || (up == "CONV" && (len(args) != 3 || args[1] == nil)) {
+			return
+		}
+		if h, hex := IsHexLiteral(exprs[0]); hex && h.Value != "" {
+			args[0] = hexDecimalText(h)
+			if up == "CONV" {
+				args[1] = int64(10)
+			}
+		}
+		return
+	}
+	for _, i := range hexArgumentPositions[up] {
+		if i < len(exprs) && i < len(args) {
+			if h, hex := IsHexLiteral(exprs[i]); hex {
+				args[i] = h.HexNumber()
+			}
+		}
+	}
+}
+
+// hexDecimalText is a hex or bit literal's unsigned value as decimal
+// text; past eight bytes it is 0, as MySQL's CONV reads it.
+func hexDecimalText(h *StringLiteral) string {
+	b := []byte(h.Value)
+	if len(b) > 8 {
+		return "0"
+	}
+	var u uint64
+	for _, c := range b {
+		u = u<<8 | uint64(c)
+	}
+	return strconv.FormatUint(u, 10)
 }
 
 // ConstantIntegerArgument is the value MySQL's val_int gives a constant
@@ -74,7 +129,11 @@ func ConstantIntegerArgument(e Expression) (int64, bool) {
 		}
 	case *StringLiteral:
 		if x.Hex {
-			return 0, false
+			n, ok := x.HexNumber().(int64)
+			if neg {
+				n = -n
+			}
+			return n, ok // TRUNCATE(1.555, 0x01) has one decimal
 		}
 		v = x.Value
 	default:

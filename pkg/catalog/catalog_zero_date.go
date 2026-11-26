@@ -41,6 +41,11 @@ func parseZeroDate(v interface{}) (zeroDate, bool) {
 		if n == math.Trunc(n) && math.Abs(n) < 1e15 {
 			return zeroDateNumber(int64(n))
 		}
+		if n > 0 && n < 1e15 {
+			// A fraction is the date number's microseconds: DAY(0.1) and
+			// DAY(20240100.5) are 0, as for 0 and 20240100.
+			return zeroDateNumber(int64(n))
+		}
 		return zeroDate{}, false
 	case bool:
 		if !n {

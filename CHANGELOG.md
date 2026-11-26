@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Hex and bit literals passed to number parameters are their numbers, as
+  in MySQL 8.4: lengths and counts (`REPEAT('x', 0x03)` is `'xxx'`,
+  LPAD, MID, LEFT, SPACE, ELT), date parts (`MAKEDATE(0x07e8, 0x01)`,
+  MAKETIME, WEEK's mode, FROM_DAYS, FROM_UNIXTIME), INTERVAL amounts,
+  TRUNCATE's digits and EXPORT_SET's arguments; most gave 0, `''` or
+  NULL. CONV, BIN and OCT read a hex or bit literal's value whatever the
+  from_base (`BIN(0x41)` is `'1000001'`, `CONV(0x41, 16, 10)` is 65).
+  DAY, MONTH and YEAR of a fractional number below one, or of a zero-day
+  date number with a fraction, are 0 (`DAY(0.1)`; it was NULL).
+
 - Temporal values and BIT columns follow MySQL 8.4 in more places. Bit
   operators read DATE, DATETIME and TIME values as their numbers
   (`SEC_TO_TIME(1000) >> 7` is 12, `CAST('2024-01-02' AS DATE) | 0` is
