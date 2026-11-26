@@ -86,7 +86,9 @@ The Catalog is the central execution engine. It manages tables, indexes, and exe
   `catalog_eval_mysql_more.go`; TIME values are strings in MySQL's
   ±838:59:59 range (`parseTimeValue`, `formatTimeValue`; ADDTIME/SUBTIME
   and TIMEDIFF keep the wider argument's fractional digits,
-  `addTimeHandler`, `padTimeFraction`), and
+  `addTimeHandler`, `padTimeFraction`; ADDTIME/SUBTIME of a string or
+  number first argument are MySQL's string result instead, six digits
+  with microseconds, none without, `untypedAddTimeResult`), and
   `integration/mysql_more_functions_test.go` holds MySQL 8.4's results.
   FORMAT of a DOUBLE argument is rounded half to even before the handler
   (`FunctionCall.Evaluate` through `roundApproximate`) and every FORMAT
@@ -110,8 +112,10 @@ The Catalog is the central execution engine. It manages tables, indexes, and exe
   are rounded or read as leading integers before dispatch, as MySQL's
   val_int does (`integerArguments`, `pkg/query/integer_arguments.go`;
   `ConstantIntegerArgument` for result scales); bit operators read text
-  by its leading integer (`bitOperand`, `query.LeadingInteger`) and
-  DOUBLE operands half to even (`bitApproximateOperands`).
+  by its leading integer (`bitOperand`, `query.LeadingInteger`),
+  DATE/DATETIME/TIME values as their numbers (`isBitOperator` with
+  `TemporalNumber`) and DOUBLE operands half to even
+  (`bitApproximateOperands`).
   Builtins' argument counts are checked when a call is parsed
   (`checkFunctionArity`, `pkg/query/function_arity.go`: 1582, or 1064 for
   MySQL's grammar functions); CAST takes the type names in
@@ -1583,7 +1587,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   rows written before keep their numbers; a DECIMAL-typed value keeps
   its scale there, a quotient or AVG nine-digit words,
   `decimalTextColumn`/`query.StoredDecimalText`, and a temporal value
-  written to a numeric column is its number, `temporalToNumberColumn`),
+  written to a numeric column is its number, `temporalToNumberColumn`,
+  rounded to the second first for an integer column,
+  `roundTemporalToSecond`, as a fractional date-time stored in a DATE
+  column is; a zero DECIMAL from - * / % MOD AVG is '0' there and in
+  JSON, `zeroDecimalResult`),
   REAL values to float64, FLOAT ones (single precision: FLOAT,
   FLOAT(p<=24), FLOAT(M,D)) to float32 values with a range check, and
   (M,D) types rounded to D decimals (`declaredLimits.applyFloat`); FLOAT
@@ -1591,7 +1599,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   the protocol's `floatTextScale`, `query.FloatColumnEvaluator` in string
   contexts) and arithmetic on (M,D) columns keeps D decimals
   (`fixedFloatArithmeticDecimals`) (a DOUBLE half written to an integer column
-  rounds half to even, `doubleToIntegerColumn`, as CAST AS SIGNED does);
+  rounds half to even, `doubleToIntegerColumn`, as CAST AS SIGNED does;
+  a BIT column truncates a DOUBLE, and a lenient out-of-range BIT value
+  is all ones);
   non-numeric strings, NaN/Inf and values outside the
   int64 range are errors, like MySQL strict mode. Integer arithmetic on integer
   operands that overflows BIGINT fails (1690, `bigintOverflow`); a string

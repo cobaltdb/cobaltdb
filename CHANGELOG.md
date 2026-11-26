@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Temporal values and BIT columns follow MySQL 8.4 in more places. Bit
+  operators read DATE, DATETIME and TIME values as their numbers
+  (`SEC_TO_TIME(1000) >> 7` is 12, `CAST('2024-01-02' AS DATE) | 0` is
+  20240102; they read the leading digits). A truth value compared with a
+  TIME is 1 or 0 (`(0 = 1) >= SEC_TO_TIME(1)` is 0). A zero DECIMAL made
+  by `-`, `*`, `/`, `%`, MOD or AVG is `0` in JSON and in string columns
+  (`JSON_ARRAY(1.5 - 1.5)` is `[0]`; it was `[0.0]`). A date-time with a
+  fraction stored in a DATE column, or written to an integer column, is
+  rounded to the second first (`'1999-12-31 23:59:59.999'` stores
+  2000-01-01 and 20000101000000; a TIME(3) `'23:59:59.999'` is 240000,
+  where 235960 was stored). A DOUBLE written to a BIT column is truncated
+  (1.5e0 stores 1), and an out-of-range BIT value written with IGNORE or
+  outside strict mode has every bit set, negative numbers too (-1 stored
+  0). ADDTIME/SUBTIME of a string or number first argument return six
+  fractional digits when there are microseconds and none otherwise
+  (`ADDTIME('00:00:01.5', 1)` is `'00:00:02.500000'`), and read text up
+  to junk (`ADDTIME(0, '12x')` is 00:00:12; it was NULL).
+
 - A DECIMAL value written to a text column keeps its scale, as MySQL 8.4
   writes it: a `DECIMAL(8,3)` 1.5 stores `'1.500'` and the literal 1.50
   `'1.50'` (they stored `'1.5'`), and a quotient or AVG keeps its internal

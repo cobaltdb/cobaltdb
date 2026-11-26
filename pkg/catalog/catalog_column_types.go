@@ -892,7 +892,8 @@ func hexForColumn(expr query.Expression, col *ColumnDef, val interface{}) interf
 }
 
 // doubleToIntegerColumn rounds a DOUBLE value written to an integer
-// column half to even, as MySQL converts a double (rint): 2.5e0 stores 2
+// column half to even (a BIT column truncates it), as MySQL converts a
+// double (rint): 2.5e0 stores 2
 // and 3.5e0 4, while the DECIMAL 2.5 stores 3 (the integer coercion
 // rounds half away from zero, right for DECIMALs). A value is a DOUBLE
 // when its expression is (query.ApproximateExpr: exponent literals,
@@ -900,7 +901,13 @@ func hexForColumn(expr query.Expression, col *ColumnDef, val interface{}) interf
 // a float64 (a DOUBLE parameter of the binary protocol).
 func (c *Catalog) doubleToIntegerColumn(expr query.Expression, col *ColumnDef, val interface{}, columns []ColumnDef, row []interface{}, args []interface{}) interface{} {
 	f, ok := val.(float64)
-	if !ok || (col.Type != "INTEGER" && col.Type != "BOOLEAN") || math.Abs(f-math.Trunc(f)) != 0.5 {
+	if !ok || (col.Type != "INTEGER" && col.Type != "BOOLEAN") || f == math.Trunc(f) {
+		return val
+	}
+	// A BIT column truncates a double (Field_bit::store(double) casts it:
+	// 1.5e0 stores 1), and an integer column rounds it half to even.
+	bit := col.SQLType != "" && declaredLimitsFor(col.SQLType).isBit
+	if !bit && math.Abs(f-math.Trunc(f)) != 0.5 {
 		return val
 	}
 	double := false
@@ -910,6 +917,9 @@ func (c *Catalog) doubleToIntegerColumn(expr query.Expression, col *ColumnDef, v
 		}
 	} else {
 		double = query.ApproximateExpr(expr, NewEvalContext(c, row, columns, args))
+	}
+	if double && bit {
+		return math.Trunc(f)
 	}
 	if double {
 		return math.RoundToEven(f)
@@ -926,6 +936,9 @@ func (c *Catalog) temporalToNumberColumn(expr query.Expression, col *ColumnDef, 
 	if !numericTargetColumn(col) || !isTemporalText(val) {
 		return val
 	}
+	if col.Type == "INTEGER" {
+		val = roundTemporalToSecond(val, ctx.TemporalType(expr, val))
+	}
 	n, ok := ctx.TemporalNumber(expr, val)
 	if !ok {
 		return val
@@ -934,6 +947,37 @@ func (c *Catalog) temporalToNumberColumn(expr query.Expression, col *ColumnDef, 
 		return i * 1000000
 	}
 	return n
+}
+
+// roundTemporalToSecond rounds a DATETIME/TIMESTAMP/TIME text with a
+// fraction to the second, carrying into the larger parts, as MySQL does
+// before writing a temporal value to an integer column: DATETIME(3)
+// '1999-12-31 23:59:59.999' is 20000101000000 and TIME(3) '23:59:59.999'
+// 240000 (the number's fraction rounded alone gave 19991231235960).
+func roundTemporalToSecond(val interface{}, typ string) interface{} {
+	var text string
+	switch x := val.(type) {
+	case string:
+		text = x
+	case StringBox:
+		text = x.String()
+	default:
+		return val
+	}
+	if !strings.Contains(text, ".") {
+		return val
+	}
+	switch typ {
+	case "DATETIME", "TIMESTAMP":
+		if r := normalizeDatetimeText(text, 0); r != text {
+			return r
+		}
+	case "TIME":
+		if r, err := normalizeTimeColumnValue(text, 0); err == nil {
+			return r
+		}
+	}
+	return val
 }
 
 // decimalTextColumn is a DECIMAL-typed number written to a text column as

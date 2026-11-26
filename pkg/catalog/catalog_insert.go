@@ -2786,10 +2786,11 @@ func (c *Catalog) convertSelectToValueRows(stmt *query.InsertStmt, numCols int, 
 				exprRow[j] = &query.StringLiteral{Value: v}
 			case float64:
 				exprRow[j] = &query.NumberLiteral{Value: v}
-				if doubles != nil && doubles[j] && math.Abs(v-math.Trunc(v)) == 0.5 {
-					// A DOUBLE half (FLOAT/DOUBLE column) is written as an
-					// exponent literal, so an integer column rounds it half
-					// to even as MySQL does (doubleToIntegerColumn).
+				if doubles != nil && doubles[j] && v != math.Trunc(v) && !math.IsInf(v, 0) {
+					// A fractional DOUBLE (FLOAT/DOUBLE column) is written
+					// as an exponent literal, so an integer column rounds it
+					// half to even and a BIT column truncates it, as MySQL
+					// does (doubleToIntegerColumn).
 					exprRow[j] = &query.NumberLiteral{Value: v, Raw: strconv.FormatFloat(v, 'e', -1, 64)}
 				}
 			case int64:

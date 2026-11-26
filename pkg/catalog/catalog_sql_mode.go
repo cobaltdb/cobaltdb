@@ -213,6 +213,11 @@ func (l *declaredLimits) lenient(v interface{}) interface{} {
 		// MySQL 8.4 stores every out-of-range YEAR as 0000 (3000 too;
 		// it was clamped to 2155).
 		return int64(0)
+	case l.isBit:
+		// Every bit set: MySQL reads a negative number as its 64-bit
+		// two's complement, which does not fit either (-1 into BIT(8) is
+		// b'11111111'; it was 0).
+		return l.maxInt
 	case l.hasRange:
 		n := clipInt64(lenientNumber(v))
 		if n < l.minInt {

@@ -193,6 +193,14 @@ func normalizeTemporalValue(v interface{}, k temporalKind, fsp int) (interface{}
 		return nil, incorrectTemporal(k, text)
 	}
 	if k == temporalDate {
+		if p.frac != "" && !p.zero() && !p.zeroInDate() {
+			// A date-time's fraction rounds it to the second first, as
+			// MySQL does: '1999-12-31 23:59:59.999' stores 2000-01-01.
+			full := fmt.Sprintf("%04d-%02d-%02d %02d:%02d:%02d.%s", p.year, p.month, p.day, p.hour, p.min, p.sec, p.frac)
+			if r := normalizeDatetimeText(full, 0); len(r) >= 10 {
+				return r[:10], nil
+			}
+		}
 		return fmt.Sprintf("%04d-%02d-%02d", p.year, p.month, p.day), nil
 	}
 	out := fmt.Sprintf("%04d-%02d-%02d %02d:%02d:%02d", p.year, p.month, p.day, p.hour, p.min, p.sec)

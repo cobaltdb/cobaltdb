@@ -1480,7 +1480,7 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		left, right = numericEnumOperands(ee, e.Operator, e.Left, e.Right, left, right)
 	}
 	left, right = bitApproximateOperands(ev, e, left, right)
-	if te, ok := ev.(TemporalNumberEvaluator); ok && isArithmeticOperator(e.Operator) && !intervalOperand(left, right) {
+	if te, ok := ev.(TemporalNumberEvaluator); ok && (isArithmeticOperator(e.Operator) || isBitOperator(e.Operator)) && !intervalOperand(left, right) {
 		// A DATE/DATETIME/TIME column in arithmetic is its number
 		// (d + 0 is 20240305101112), as in MySQL; d + INTERVAL n unit is
 		// date arithmetic (a fractional number form was no date: NULL).
@@ -1632,6 +1632,9 @@ func temporalComparands(tc TemporalComparisonEvaluator, le, re Expression, left,
 	if left == nil || right == nil {
 		return left, right
 	}
+	// A truth value is the number 1 or 0: (0 = 1) >= SEC_TO_TIME(1)
+	// compares 0 with the time, as 0 >= SEC_TO_TIME(1) does.
+	left, right = truthAsInteger(left), truthAsInteger(right)
 	if isColumnRef(le) {
 		if l, r, ok := tc.TemporalComparand(le, left, right); ok {
 			return l, r
@@ -1665,6 +1668,16 @@ func temporalComparands(tc TemporalComparisonEvaluator, le, re Expression, left,
 		}
 	}
 	return left, right
+}
+
+func truthAsInteger(v interface{}) interface{} {
+	if b, ok := v.(bool); ok {
+		if b {
+			return int64(1)
+		}
+		return int64(0)
+	}
+	return v
 }
 
 // temporalCastKind reports CAST(x AS DATE | DATETIME | TIME) and typed
@@ -1759,6 +1772,16 @@ func intervalOperand(left, right interface{}) bool {
 }
 
 // isArithmeticOperator reports + - * / %, DIV is a function.
+// isBitOperator reports the binary bit operators, which read DATE,
+// DATETIME and TIME operands as their numbers ('00:16:40' >> 7 is 12).
+func isBitOperator(op TokenType) bool {
+	switch op {
+	case TokenBitAnd, TokenBitOr, TokenBitXor, TokenShiftLeft, TokenShiftRight:
+		return true
+	}
+	return false
+}
+
 func isArithmeticOperator(op TokenType) bool {
 	switch op {
 	case TokenPlus, TokenMinus, TokenStar, TokenSlash, TokenPercent:
@@ -1899,7 +1922,7 @@ func (e *UnaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 			val = t
 		}
 	}
-	if (e.Operator == TokenMinus || e.Operator == TokenPlus) && isTextValue(val) {
+	if (e.Operator == TokenMinus || e.Operator == TokenPlus || e.Operator == TokenBitNot) && isTextValue(val) {
 		// -d of a DATE/DATETIME/TIME column is minus its number
 		// (-20240131100000), as in arithmetic; it read the leading 2024.
 		if te, ok := ev.(TemporalNumberEvaluator); ok {
@@ -2275,6 +2298,9 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 		}
 	}
 	v, err := ev.EvalFunctionCall(e.Name, args, e.Distinct)
+	if err == nil {
+		v = untypedAddTimeResult(e, args, v, ev)
+	}
 	if err == nil && jsonLayoutFunctions[strings.ToUpper(e.Name)] {
 		v = MySQLJSONLayout(v)
 	}
@@ -2282,6 +2308,39 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 		v = exactFloorCeil(e, v, ev)
 	}
 	return v, err
+}
+
+// untypedAddTimeResult writes ADDTIME/SUBTIME of a first argument that is
+// no DATE/DATETIME/TIME value (a string or a number) as MySQL's string
+// result: six fractional digits when there are microseconds, none
+// otherwise (ADDTIME('00:00:01.5', 1) is '00:00:02.500000' and
+// ADDTIME('00:00:01.000', '1') '00:00:02'). A temporal first argument
+// keeps the wider argument's digits.
+func untypedAddTimeResult(e *FunctionCall, args []interface{}, v interface{}, ev Evaluator) interface{} {
+	text, ok := v.(string)
+	if !ok || len(e.Args) != 2 || len(args) != 2 {
+		return v
+	}
+	switch strings.ToUpper(e.Name) {
+	case "ADDTIME", "SUBTIME":
+	default:
+		return v
+	}
+	if tt, ok := ev.(TemporalTypeEvaluator); !ok || tt.TemporalType(e.Args[0], args[0]) != "" {
+		return v
+	}
+	dot := strings.LastIndexByte(text, '.')
+	if dot < 0 || strings.ContainsAny(text[dot+1:], ":- ") {
+		return v
+	}
+	frac := text[dot+1:]
+	if strings.Trim(frac, "0") == "" {
+		return text[:dot]
+	}
+	if len(frac) < 6 {
+		return text + strings.Repeat("0", 6-len(frac))
+	}
+	return v
 }
 
 // exactFloorCeil returns FLOOR/CEIL of an exact number (an integer or a

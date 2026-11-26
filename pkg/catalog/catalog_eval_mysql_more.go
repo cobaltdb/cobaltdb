@@ -1262,7 +1262,7 @@ func addTimeHandler(sign time.Duration) functionHandler {
 		if len(args) < 2 || anyNil(args) {
 			return nil, nil
 		}
-		delta, ok := parseTimeValue(args[1])
+		delta, ok := parseTimeArg(args[1]) // '12x' is 00:00:12, as in MySQL
 		if !ok {
 			return nil, nil
 		}
@@ -1294,7 +1294,7 @@ func addTimeHandler(sign time.Duration) functionHandler {
 			}
 			return formatAddedDatetime(out, frac), nil
 		}
-		base, ok := parseTimeValue(args[0])
+		base, ok := parseTimeArg(args[0])
 		if !ok {
 			return nil, nil
 		}

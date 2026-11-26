@@ -343,6 +343,11 @@ func StoredDecimalText(e Expression, v interface{}, ev Evaluator) (string, bool)
 	if ApproximateExpr(e, ev) {
 		return "", false
 	}
+	if zeroDecimalResult(e, v) {
+		if _, ok := decimalScaleOf(e, ev); ok {
+			return "0", true
+		}
+	}
 	inner := e
 	if a, ok := inner.(*AliasExpr); ok {
 		inner = a.Expr
@@ -384,6 +389,50 @@ func StoredDecimalText(e Expression, v interface{}, ev Evaluator) (string, bool)
 	return "", false
 }
 
+// zeroDecimalResult reports a zero v computed by - * / % MOD or AVG.
+// MySQL's decimal subtraction, multiplication, division and AVG make a
+// zero result with no fraction digits (decimal_make_zero), so it is 0 in
+// JSON and in string columns: JSON_ARRAY(1.5 - 1.5) is [0], while
+// 0.00 + 0 keeps its scale.
+func zeroDecimalResult(e Expression, v interface{}) bool {
+	switch x := v.(type) {
+	case float64:
+		if x != 0 {
+			return false
+		}
+	case int64:
+		if x != 0 {
+			return false
+		}
+	case int:
+		if x != 0 {
+			return false
+		}
+	case Decimal:
+		if r := x.Rat(); r == nil || r.Sign() != 0 {
+			return false
+		}
+	default:
+		return false
+	}
+	if a, ok := e.(*AliasExpr); ok {
+		e = a.Expr
+	}
+	if nl, ok := e.(*NumberLiteral); ok && nl.Source != nil {
+		e = nl.Source
+	}
+	switch x := e.(type) {
+	case *BinaryExpr:
+		switch x.Operator {
+		case TokenMinus, TokenStar, TokenSlash, TokenPercent:
+			return true
+		}
+	case *FunctionCall:
+		return strings.EqualFold(x.Name, "AVG") || strings.EqualFold(x.Name, "MOD")
+	}
+	return false
+}
+
 // decimalJSONValue returns v, the value of e, as a JSON number written with
 // its DECIMAL scale when e is DECIMAL-typed, as MySQL embeds a DECIMAL in
 // JSON: JSON_OBJECT('k', price) of a DECIMAL(10,2) 10.5 is {"k": 10.50}.
@@ -393,6 +442,11 @@ func decimalJSONValue(e Expression, v interface{}, ev Evaluator) interface{} {
 	case float64, int64, int:
 	default:
 		return v
+	}
+	if zeroDecimalResult(e, v) && !ApproximateExpr(e, ev) {
+		if _, ok := decimalScaleOf(e, ev); ok {
+			return int64(0)
+		}
 	}
 	avg := e
 	if nl, ok := avg.(*NumberLiteral); ok && nl.Source != nil {
