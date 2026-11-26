@@ -1603,7 +1603,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   rows written before keep their numbers; a DECIMAL-typed value keeps
   its scale there, a quotient or AVG nine-digit words,
   `decimalTextColumn`/`query.StoredDecimalText`, and a temporal value
-  written to a numeric column is its number, `temporalToNumberColumn`,
+  written to a numeric column is its number, `temporalToNumberColumn`
+  (which also writes an ENUM column's position and a SET column's bit
+  mask into numeric columns, `EnumOrdinal`),
   rounded to the second first for an integer column,
   `roundTemporalToSecond`, as a fractional date-time stored in a DATE
   column is; a zero DECIMAL from - * / % MOD AVG is '0' there and in
