@@ -15,6 +15,9 @@ import (
 var numericAggregates = map[string]bool{
 	"SUM": true, "AVG": true, "STD": true, "STDDEV": true, "STDDEV_POP": true,
 	"STDDEV_SAMP": true, "VARIANCE": true, "VAR_POP": true, "VAR_SAMP": true,
+	// BIT_OR(date_col) ORs the YYYYMMDD numbers (it read 2024 from the
+	// text) and BIT_AND(enum_col) the positions.
+	"BIT_AND": true, "BIT_OR": true, "BIT_XOR": true,
 }
 
 // enumAggregatesAsNumbers rewrites an ENUM or SET column argument of a

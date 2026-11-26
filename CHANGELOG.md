@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Aggregates read their arguments as MySQL 8.4 does: `BIT_AND/OR/XOR` of
+  a DATE, DATETIME or TIME column use its number (`BIT_OR` of DATEs ORs
+  the YYYYMMDD values; it read the year) and of an ENUM its position,
+  `STD`/`VARIANCE` of text count each value by its leading number (0 for
+  `'a'`; they were NULL), and `JSON_ARRAYAGG`/`JSON_OBJECTAGG` of no rows
+  are NULL inside expressions too (`JSON_LENGTH(JSON_ARRAYAGG(x))` was 1).
 - String functions that build a string from literals (`EXPORT_SET`,
   `MAKE_SET`, `REPEAT`, `SPACE`, `INSERT`, `ELT`, `QUOTE`, `SOUNDEX`,
   `SUBSTRING_INDEX`) compare under the connection's collation, as

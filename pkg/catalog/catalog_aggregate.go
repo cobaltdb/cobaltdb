@@ -691,7 +691,9 @@ func computeStdevVar(values []interface{}, funcName string) interface{} {
 		if v == nil {
 			continue
 		}
-		if f, ok := toFloat64(v); ok {
+		// Text counts by its leading number, as SUM and AVG read it:
+		// STD of 'a' and 'b' is 0 (they were skipped, giving NULL).
+		if f, ok := toFloat64(arithmeticOperand(v)); ok {
 			nums = append(nums, f)
 		}
 	}
@@ -941,12 +943,18 @@ func reduceBasicAggregateApprox(funcName string, values []interface{}, groupSize
 		}
 		return nil
 	case "JSON_ARRAYAGG":
+		if len(values) == 0 {
+			return nil // no rows: NULL, not the JSON null json.Marshal writes
+		}
 		out, err := json.Marshal(values)
 		if err != nil {
 			return nil
 		}
 		return query.MySQLJSONLayout(string(out)) // MySQL's ", " separators
 	case "JSON_OBJECTAGG":
+		if len(values) == 0 {
+			return nil // no rows: NULL, not {}
+		}
 		obj := make(map[string]interface{})
 		for _, v := range values {
 			pair, ok := v.(jsonObjectAggPair)
