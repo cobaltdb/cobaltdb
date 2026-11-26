@@ -1652,7 +1652,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `BinaryExpr.Evaluate`; `internalDecimalFrac` is the value's fraction
   digits, which exceed the shown scale after a division), and
   ROUND/TRUNCATE of a DECIMAL cap their digits at its scale
-  (`capDecimalRoundDigits`).
+  (`capDecimalRoundDigits`); ROUND of a BIGINT is exact and 1690 when
+  it leaves BIGINT (`roundInteger`, `roundIntegerOverflow`).
   Other DECIMAL values are stored as REAL; `+ - *`, SUM
   and AVG make it exact where float64 can hold the result by rounding to
   the operands' decimals (`decimalPlaces`, `decimalResult`; `%`/MOD by `decimalModulo`,

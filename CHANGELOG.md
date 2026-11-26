@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- `ROUND` of a BIGINT with negative digits whose result does not fit a
+  BIGINT fails with 1690, as in MySQL 8.4:
+  `ROUND(9223372036854775806, -1)` and `ROUND(9223372036854775807, -19)`
+  were a DOUBLE (9.223372036854776e18) or 0.
+
 - `HEX` of a number past BIGINT follows MySQL 8.4: BIGINT UNSIGNED
   values are exact (`HEX(18446744073709551615)` is `FFFFFFFFFFFFFFFF`)
   and other numbers are clamped to BIGINT (`HEX(1e19)` is

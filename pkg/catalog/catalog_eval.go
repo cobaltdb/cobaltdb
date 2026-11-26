@@ -2708,9 +2708,11 @@ func evaluateMathFunctionRaw(funcName string, evalArgs []interface{}) (interface
 			}
 		}
 		if n, isInt := evalArgs[0].(int64); isInt {
-			if r, ok := roundInteger(n, precision); ok {
-				return r, true, nil
+			r, ok := roundInteger(n, precision)
+			if !ok {
+				return nil, true, roundIntegerOverflow(n, precision)
 			}
+			return r, true, nil
 		}
 		// math.Pow handles negative precision (rounding to the left of the
 		// decimal point); the old counting loop ran zero times for negative
@@ -3747,9 +3749,11 @@ func evalFunctionCallValue(funcName string, evalArgs []interface{}) (interface{}
 				decimals = int(d)
 			}
 			if n, isInt := evalArgs[0].(int64); isInt {
-				if r, ok := roundInteger(n, decimals); ok {
-					return r, nil
+				r, ok := roundInteger(n, decimals)
+				if !ok {
+					return nil, roundIntegerOverflow(n, decimals)
 				}
+				return r, nil
 			}
 			if decimals >= 0 && decimals <= 30 && !math.IsInf(f, 0) && !math.IsNaN(f) {
 				if r, err := roundDecimal(f, decimals); err == nil {
@@ -4440,7 +4444,15 @@ func roundInteger(n int64, d int) (int64, bool) {
 	if d >= 0 {
 		return n, true
 	}
-	if d <= -19 {
+	if d <= -20 {
+		return 0, true
+	}
+	if d == -19 {
+		// 10^19 is past BIGINT: values from 5 * 10^18 round to it
+		// (ROUND(9223372036854775807, -19) is 1690 in MySQL).
+		if n >= 5e18 || n <= -5e18 {
+			return 0, false
+		}
 		return 0, true
 	}
 	pow := int64(1)
@@ -4462,6 +4474,13 @@ func roundInteger(n int64, d int) (int64, bool) {
 		return 0, false
 	}
 	return q * pow, true
+}
+
+// roundIntegerOverflow is MySQL's 1690 for ROUND of a BIGINT whose
+// result does not fit one: ROUND(9223372036854775806, -1) (it was a
+// DOUBLE, 9.223372036854776e18).
+func roundIntegerOverflow(n int64, d int) error {
+	return fmt.Errorf("BIGINT value is out of range in 'round(%s,-(%d))'", mysqlNegatedText(ValueToStringKey(n)), -d)
 }
 
 // extremeRoundDigits answers ROUND/TRUNCATE(x, d) for a NULL d (NULL) and
