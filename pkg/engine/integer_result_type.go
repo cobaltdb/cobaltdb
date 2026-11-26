@@ -28,7 +28,7 @@ var integerFunctionTypes = map[string]string{
 	"OCTET_LENGTH": intDecl, "BIT_LENGTH": intDecl, "LOCATE": intDecl,
 	"INSTR": intDecl, "POSITION": intDecl, "FIELD": intDecl,
 	"FIND_IN_SET": intDecl, "ASCII": intDecl, "DATEDIFF": intDecl,
-	"TO_DAYS": intDecl, "MONTH": intDecl, "DAY": intDecl, "DAYOFMONTH": intDecl,
+	"TO_DAYS": intDecl, "YEAR": intDecl, "MONTH": intDecl, "DAY": intDecl, "DAYOFMONTH": intDecl,
 	"DAYOFWEEK": intDecl, "DAYOFYEAR": intDecl, "WEEKDAY": intDecl,
 	"WEEK": intDecl, "WEEKOFYEAR": intDecl, "YEARWEEK": intDecl,
 	"QUARTER": intDecl, "HOUR": intDecl, "MINUTE": intDecl, "SECOND": intDecl,

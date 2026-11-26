@@ -320,6 +320,7 @@ func (db *DB) executeCreateTableAsSelect(ctx context.Context, stmt *query.Create
 				if i < len(origins) && origins[i].OrgTable == "" {
 					declTypes = ctasWideStringType(declTypes, i)
 				}
+				declTypes = ctasYearFunctionType(declTypes, stmt.AsSelect, i)
 				def := ctasNullability(ctasColumnDef(name, declTypes, data, i), stmt.AsSelect, origins, i)
 				db.ctasColumnDefault(def, origins, i, selected)
 				db.ctasSourceCollation(def, stmt, collations, i)
@@ -385,6 +386,26 @@ func ctasNumericType(def *query.ColumnDef) bool {
 // result longer than 512 characters into TEXT or BLOB, as MySQL creates
 // CTAS columns (CONCAT of two VARCHAR(300) is a text column); a column
 // copied from a table keeps its type.
+// ctasYearFunctionType makes a YEAR(d) item a YEAR column, as MySQL's
+// CREATE TABLE ... SELECT does, though the function's result is an
+// integer everywhere else (BIGINT on the wire, AVG of it scale 4).
+func ctasYearFunctionType(declTypes []string, sel query.Statement, i int) []string {
+	s, ok := sel.(*query.SelectStmt)
+	if !ok || i >= len(declTypes) || len(s.Columns) != len(declTypes) {
+		return declTypes
+	}
+	item := s.Columns[i]
+	if a, isAlias := item.(*query.AliasExpr); isAlias {
+		item = a.Expr
+	}
+	if fc, isCall := item.(*query.FunctionCall); !isCall || !strings.EqualFold(fc.Name, "YEAR") || len(fc.Args) != 1 {
+		return declTypes
+	}
+	out := append([]string(nil), declTypes...)
+	out[i] = "YEAR"
+	return out
+}
+
 func ctasWideStringType(declTypes []string, i int) []string {
 	if i >= len(declTypes) {
 		return declTypes

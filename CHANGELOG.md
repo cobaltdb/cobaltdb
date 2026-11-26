@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- `YEAR(d)` is typed as an integer function like `MONTH(d)`: `AVG(YEAR(d))`
+  is a DECIMAL with four decimals (`2007.6667`; it was the DOUBLE
+  2007.6666666666667), and `CREATE TABLE ... SELECT YEAR(d)` makes a
+  `year` column, as MySQL 8.4 does (it was `bigint`).
+
 - `ALTER TABLE ... ADD PRIMARY KEY` over a column the table lacks is
   MySQL's 1072 "Key column 'c' doesn't exist in table" (it was 1176, the
   code of a missing key).
