@@ -311,6 +311,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1828
 	case has("needed in a foreign key constraint"):
 		return 1553
+	case has("incorrect prefix key;"):
+		return 1089 // ER_WRONG_SUB_KEY
 	case has("was cut by group_concat()"):
 		return 1260 // ER_CUT_VALUE_GROUP_CONCAT (a warning)
 	case has("there can be only one auto column"):
@@ -806,6 +808,10 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 	case 1288:
 		if i := strings.Index(msg, "The target table "); i > 0 {
 			return msg[i:] // without the parser's "parse error: " prefix
+		}
+	case 1089:
+		if i := strings.Index(msg, "Incorrect prefix key"); i > 0 {
+			return msg[i:] // without the CREATE TABLE's "creating index k: " prefix
 		}
 	case 1072:
 		if name, ok := keyColumnName(msg); ok {

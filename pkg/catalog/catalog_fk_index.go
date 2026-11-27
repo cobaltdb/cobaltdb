@@ -38,10 +38,7 @@ func (c *Catalog) ForeignKeysWithoutIndex(table string) []ForeignKeyIndexNeed {
 		if dup {
 			continue
 		}
-		name := fk.Name
-		if name == "" || fk.NameGenerated {
-			name = fk.Columns[0]
-		}
+		name := fk.generatedIndexName()
 		out = append(out, ForeignKeyIndexNeed{Name: name, Columns: append([]string(nil), fk.Columns...)})
 	}
 	return out
@@ -167,10 +164,7 @@ func (c *Catalog) NewForeignKeyIndexNeed(table string) (ForeignKeyIndexNeed, boo
 	if len(fk.Columns) == 0 {
 		return ForeignKeyIndexNeed{}, false
 	}
-	name := fk.Name
-	if name == "" || fk.NameGenerated {
-		name = fk.Columns[0]
-	}
+	name := fk.generatedIndexName()
 	var implicit []string
 	for idxName, idx := range c.indexes {
 		if idx.Implicit && strings.EqualFold(idx.TableName, t.Name) {

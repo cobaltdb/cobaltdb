@@ -56,6 +56,10 @@ func (c *Catalog) CreateIndex(stmt *query.CreateIndexStmt) (err error) {
 			return err
 		}
 	}
+	columnOptions, err := keyPartOptions(table, keyColumns, stmt.ColumnOptions)
+	if err != nil {
+		return err
+	}
 
 	// Create B+Tree for the index
 	indexTree, err := btree.NewBTree(c.pool)
@@ -87,8 +91,8 @@ func (c *Catalog) CreateIndex(stmt *query.CreateIndexStmt) (err error) {
 		indexDef.Seq = stmt.Seq
 	}
 	indexDef.Comment = stmt.Comment
-	if len(stmt.ColumnOptions) == len(stmt.Columns) {
-		indexDef.ColumnOptions = cloneStringSlice(stmt.ColumnOptions)
+	if len(columnOptions) == len(stmt.Columns) {
+		indexDef.ColumnOptions = cloneStringSlice(columnOptions)
 	}
 
 	c.indexes[stmt.Index] = indexDef

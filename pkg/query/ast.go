@@ -954,7 +954,10 @@ type ColumnDef struct {
 
 // ForeignKeyDef represents a foreign key constraint
 type ForeignKeyDef struct {
-	Name              string
+	Name string
+	// IndexName is FOREIGN KEY index_name (...): the name of the index
+	// generated for a key without a CONSTRAINT name.
+	IndexName         string
 	Columns           []string
 	ReferencedTable   string
 	ReferencedColumns []string

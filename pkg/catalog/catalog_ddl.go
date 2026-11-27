@@ -465,6 +465,7 @@ func queryForeignKeyToCatalog(fk *query.ForeignKeyDef) ForeignKeyDef {
 	}
 	return ForeignKeyDef{
 		Name:              fk.Name,
+		IndexName:         fk.IndexName,
 		Columns:           append([]string(nil), fk.Columns...),
 		ReferencedTable:   fk.ReferencedTable,
 		ReferencedColumns: append([]string(nil), fk.ReferencedColumns...),

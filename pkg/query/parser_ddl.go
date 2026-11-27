@@ -805,11 +805,13 @@ func (p *Parser) parseForeignKeyDef() (*ForeignKeyDef, error) {
 		return nil, err
 	}
 	if p.current().Type != TokenLParen {
-		// FOREIGN KEY index_name (...): MySQL names the key's index after
-		// the constraint when it has a name, so the index name is skipped.
-		if _, err := p.expect(TokenIdentifier); err != nil {
+		// FOREIGN KEY index_name (...): the generated index's name when
+		// the constraint has none (MySQL prefers the CONSTRAINT name).
+		tok, err := p.expect(TokenIdentifier)
+		if err != nil {
 			return nil, err
 		}
+		fk.IndexName = tok.Literal
 	}
 	if _, err := p.expect(TokenLParen); err != nil {
 		return nil, err

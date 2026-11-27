@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- CREATE TABLE keys are checked as in MySQL: an unnamed key is named
+  against the keys before it only, so a later key of that name fails with
+  1061 (`a INT UNIQUE, KEY a (b)` used to rename the column's key to
+  a_2). A key prefix length (`c(10)`) needs a CHAR/VARCHAR/BINARY/
+  VARBINARY/TEXT/BLOB column and may not exceed its length (1089, also for
+  CREATE INDEX and ALTER TABLE), and one equal to the length indexes the
+  whole column, shown without the prefix. `FOREIGN KEY index_name (...)`
+  names the generated index of a key without a CONSTRAINT name (it was
+  ignored).
 - Foreign key indexes in ALTER TABLE follow MySQL: an unnamed key that
   serves a generated foreign key index replaces it and takes its name
   (`ADD KEY (b, c)` over a generated `b` is `b`, not `b_2`); an existing

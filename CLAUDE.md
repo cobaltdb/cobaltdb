@@ -989,7 +989,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   KEY clauses from `tableKeys` (MySQL's key order, `sortTableIndexes`;
   index COMMENTs from `IndexDef.Comment`, `keyCommentSQL`;
   key part options such as `(10)` and ` DESC`, `IndexDef.ColumnOptions`,
-  are display-only: whole values are indexed ascending), `AUTO_INCREMENT=n`,
+  are display-only: whole values are indexed ascending; prefixes are
+  checked against the column's declared type, 1089, and a full-length one
+  dropped, `keyPartOptions`), `AUTO_INCREMENT=n`,
   constraints; implicit UNSIGNED/ENUM
   checks are left out via `declaredCheck`; CHECK expressions are written
   with backquoted column names, `mysqlExprText`, generated columns and
@@ -2017,7 +2019,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   scanning the child table. As in InnoDB, a foreign key no index or
   primary key starts with gets an index (`DB.indexForeignKeys`,
   `pkg/engine/foreign_key_index.go`, `Catalog.ForeignKeysWithoutIndex`;
-  named after the constraint or the first column of an unnamed key; on
+  named after the constraint, else its `FOREIGN KEY index_name`, else its
+  first column, `ForeignKeyDef.generatedIndexName`; on
   CREATE TABLE, ADD FOREIGN KEY, ADD COLUMN and on open; marked
   `IndexDef.Implicit`), and DROP INDEX of one a key needs fails with 1553
   (`Catalog.IndexNeededByForeignKey`). Statement-created indexes go

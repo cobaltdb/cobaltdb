@@ -162,6 +162,21 @@ type ForeignKeyDef struct {
 	// its implicit index is named after the first column, while a key the
 	// statement named (even t_ibfk_N) gives the index its name, as in MySQL.
 	NameGenerated bool `json:"name_generated,omitempty"`
+	// IndexName is FOREIGN KEY index_name (...): the generated index's
+	// name when the statement gave the constraint none.
+	IndexName string `json:"index_name,omitempty"`
+}
+
+// generatedIndexName is the name MySQL gives fk's generated index: the
+// constraint's name, else FOREIGN KEY's index_name, else its first column.
+func (fk ForeignKeyDef) generatedIndexName() string {
+	switch {
+	case fk.Name != "" && !fk.NameGenerated:
+		return fk.Name
+	case fk.IndexName != "":
+		return fk.IndexName
+	}
+	return fk.Columns[0]
 }
 
 // ColumnDef represents a column definition
