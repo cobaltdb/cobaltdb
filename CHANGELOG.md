@@ -17,6 +17,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   them through MySqlConnector: nopCommerce's installer failed with 1064 on
   XA START. Prepared branches are kept in memory only and do not survive
   a restart. A lock wait timeout (1205) now carries MySQL's message.
+- National character types are MySQL's utf8mb3 columns: NVARCHAR(n),
+  NCHAR(n), NATIONAL [VAR]CHAR(n), NCHAR VARCHAR(n) and NATIONAL
+  CHAR[ACTER] VARYING(n) are VARCHAR/CHAR with CHARACTER SET utf8mb3
+  COLLATE utf8mb3_general_ci (a COLLATE clause decides), shown so by SHOW
+  CREATE TABLE and information_schema; the NATIONAL forms did not parse.
+  utf8mb3 columns (also those of `DEFAULT CHARSET=utf8` tables) refuse
+  characters of four bytes such as emoji with 1366, as MySQL does, or
+  store them as '?' with a warning in non-strict mode; they were stored.
 - A prepared statement may hold MySQL's 65,535 placeholders and a
   connection may keep 16,382 prepared statements (MySQL's
   max_prepared_stmt_count); both limits were 1,024, so Casdoor's first

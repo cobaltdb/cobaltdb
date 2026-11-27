@@ -112,6 +112,17 @@ func enforceColumnTypes(table *TableDef, row []interface{}) error {
 						} else {
 							err = fmt.Errorf("Incorrect string value: '%s' for column '%s'", shown, col.Name) //nolint:staticcheck // MySQL's message (1366)
 						}
+					} else if collationCharset(col.Collation) == "utf8mb3" {
+						// utf8mb3 holds characters of up to three bytes: an
+						// emoji is 1366, or '?' in a non-strict write.
+						if replaced, shown, bad := beyondUTF8MB3(s); bad {
+							if lenient, _ := lenientWrite(); lenient {
+								v = replaced
+								noteWarning(fmt.Errorf("Incorrect string value: '%s' for column '%s'", shown, col.Name)) //nolint:staticcheck // MySQL's message (1366)
+							} else {
+								err = fmt.Errorf("Incorrect string value: '%s' for column '%s'", shown, col.Name) //nolint:staticcheck // MySQL's message (1366)
+							}
+						}
 					}
 				}
 			}
@@ -314,6 +325,50 @@ func invalidUTF8(s string) (int, string, bool) {
 		b.WriteString("...")
 	}
 	return at, b.String(), true
+}
+
+// beyondUTF8MB3 finds characters a utf8mb3 column cannot hold (four-byte
+// UTF-8, U+10000 and up) in valid UTF-8 s: s with each replaced by '?',
+// and MySQL's text for 1366 (from the first one, its bytes as \xNN, six
+// bytes or characters, "..." when more follow).
+func beyondUTF8MB3(s string) (string, string, bool) {
+	at := -1
+	for i, r := range s {
+		if r > 0xFFFF {
+			at = i
+			break
+		}
+	}
+	if at < 0 {
+		return s, "", false
+	}
+	var shown strings.Builder
+	n, i := 0, at
+	for i < len(s) && n < 6 {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r > 0xFFFF {
+			for k := 0; k < size && n < 6; k++ {
+				fmt.Fprintf(&shown, "\\x%02X", s[i+k])
+				n++
+			}
+		} else {
+			shown.WriteString(s[i : i+size])
+			n++
+		}
+		i += size
+	}
+	if i < len(s) {
+		shown.WriteString("...")
+	}
+	var b strings.Builder
+	for _, r := range s {
+		if r > 0xFFFF {
+			b.WriteByte('?')
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	return b.String(), shown.String(), true
 }
 
 // binaryStringColumn reports a BINARY, VARBINARY or BLOB column.

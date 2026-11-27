@@ -1011,6 +1011,13 @@ func (p *Parser) parseColumnDef() (*ColumnDef, error) {
 		p.tokens[p.pos] = Token{Type: TokenIdentifier, Literal: typ, Line: p.tokens[p.pos].Line, Column: p.tokens[p.pos].Column}
 	}
 
+	// MySQL's national character types are utf8mb3 CHAR/VARCHAR columns:
+	// NVARCHAR(n), NCHAR(n), NATIONAL [VAR]CHAR(n), NCHAR VARCHAR(n),
+	// NATIONAL CHAR[ACTER] VARYING(n) (nopCommerce declares NVARCHAR).
+	if p.nationalCharType() {
+		col.Collation = "utf8mb3_general_ci" // a COLLATE clause decides
+	}
+
 	// Data type
 	typeStart := p.pos
 	var enumValues []Expression
@@ -3642,4 +3649,44 @@ func (p *Parser) skipTypeText() {
 			}
 		}
 	}
+}
+
+// nationalCharType rewrites a national character type at the parser's
+// position into its plain CHAR or VARCHAR token and reports whether there
+// was one.
+func (p *Parser) nationalCharType() bool {
+	word := strings.ToUpper(p.current().Literal)
+	if p.current().Type == TokenString || (word != "NATIONAL" && word != "NCHAR" && word != "NVARCHAR") {
+		return false
+	}
+	drop := func() { // the token after the current one
+		p.tokens = append(p.tokens[:p.pos+1], p.tokens[p.pos+2:]...)
+	}
+	typ := "VARCHAR"
+	switch word {
+	case "NATIONAL":
+		next := strings.ToUpper(p.peek().Literal)
+		if next != "CHAR" && next != "CHARACTER" && next != "VARCHAR" {
+			return false
+		}
+		drop()
+		typ = next
+		if typ == "CHARACTER" {
+			typ = "CHAR"
+		}
+		if typ == "CHAR" && isKeywordIdentifier(p.peek(), "VARYING") {
+			drop()
+			typ = "VARCHAR"
+		}
+	case "NCHAR":
+		typ = "CHAR"
+		if next := strings.ToUpper(p.peek().Literal); next == "VARCHAR" || next == "VARYING" {
+			drop()
+			typ = "VARCHAR"
+		}
+	}
+	tok := p.tokens[p.pos]
+	tok.Type, tok.Literal = TokenText, typ
+	p.tokens[p.pos] = tok
+	return true
 }

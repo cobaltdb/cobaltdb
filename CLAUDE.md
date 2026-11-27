@@ -1206,7 +1206,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     the default collation of a CHARSET-only option; text columns without
     their own collation take it at CREATE/ADD/MODIFY). Declared names are
     normalized (the column attribute `TEXT BINARY` / `CHAR(n) BINARY` is
-    utf8mb4_bin; `normalizeCollation`: utf8mb3_x kept and utf8_x is
+    utf8mb4_bin; NVARCHAR/NCHAR/NATIONAL types are utf8mb3_general_ci,
+    `nationalCharType`, and utf8mb3 columns refuse four-byte characters,
+    `beyondUTF8MB3`; `normalizeCollation`: utf8mb3_x kept and utf8_x is
     utf8mb3_x, reported with charset utf8mb3, `collationCharset`; NOCASE and
     latin1_swedish_ci become utf8mb4_general_ci; BLOB/BINARY columns take
     no collation, `binaryDataType`). A comparison folds by the
