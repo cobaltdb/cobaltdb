@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- information_schema.VIEW_TABLE_USAGE lists the tables and views each
+  view's query names, as in MySQL 8.4 (it was missing), and ENGINES
+  reports XA support for InnoDB.
 - A generated column may not read an AUTO_INCREMENT column (MySQL's
   3109, in CREATE TABLE, ADD COLUMN and a MODIFY making a column it reads
   AUTO_INCREMENT); it was accepted.

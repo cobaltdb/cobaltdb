@@ -175,7 +175,7 @@ var informationSchemaTableNames = []string{
 	"innodb_trx", "key_column_usage", "keywords",
 	"parameters", "partitions", "plugins", "processlist", "referential_constraints", "routines",
 	"schemata", "session_status", "session_variables", "st_geometry_columns", "statistics",
-	"table_constraints", "tables", "triggers", "views",
+	"table_constraints", "tables", "triggers", "view_table_usage", "views",
 	"user_privileges", "schema_privileges", "table_privileges", "column_privileges",
 }
 
@@ -466,6 +466,50 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 			add(informationSchemaCatalog, schema, name, c.viewDefinitionLocked(name, schema), viewCheckOptionKind(c.viewSQL[name]), updatable,
 				"root@localhost", viewSecurity(c.viewSQL[name]), "utf8mb4", c.DatabaseCollation())
 		}
+	case "view_table_usage":
+		// The tables and views each view's query names (subqueries too;
+		// not its CTEs or derived tables), as MySQL lists them.
+		rs.columns = []string{"VIEW_CATALOG", "VIEW_SCHEMA", "VIEW_NAME", "TABLE_CATALOG", "TABLE_SCHEMA", "TABLE_NAME"}
+		for _, name := range c.sortedViewNames() {
+			view := c.views[name]
+			if view == nil {
+				continue
+			}
+			seen := map[string]bool{}
+			var used []string
+			for _, ref := range query.TablesReadBy(view) {
+				actual := ""
+				if t, ok := c.tables[ref]; ok {
+					actual = t.Name
+				} else if _, ok := c.views[ref]; ok {
+					actual = ref
+				} else {
+					for tn, t := range c.tables {
+						if strings.EqualFold(tn, ref) {
+							actual = t.Name
+							break
+						}
+					}
+					if actual == "" {
+						for vn := range c.views {
+							if strings.EqualFold(vn, ref) {
+								actual = vn
+								break
+							}
+						}
+					}
+				}
+				if actual == "" || seen[strings.ToLower(actual)] {
+					continue
+				}
+				seen[strings.ToLower(actual)] = true
+				used = append(used, actual)
+			}
+			sort.Strings(used)
+			for _, u := range used {
+				add(informationSchemaCatalog, schema, name, informationSchemaCatalog, schema, u)
+			}
+		}
 	case "session_variables", "global_variables":
 		rs.columns = []string{"VARIABLE_NAME", "VARIABLE_VALUE"}
 		for _, name := range knownSystemVariables {
@@ -484,7 +528,7 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 		}
 	case "engines":
 		rs.columns = []string{"ENGINE", "SUPPORT", "COMMENT", "TRANSACTIONS", "XA", "SAVEPOINTS"}
-		add("InnoDB", "DEFAULT", "CobaltDB storage engine: transactions, row-level checks and foreign keys", "YES", "NO", "YES")
+		add("InnoDB", "DEFAULT", "CobaltDB storage engine: transactions, row-level checks and foreign keys", "YES", "YES", "YES") // XA transactions too
 	case "collations":
 		rs.columns = []string{"COLLATION_NAME", "CHARACTER_SET_NAME", "ID", "IS_DEFAULT", "IS_COMPILED", "SORTLEN", "PAD_ATTRIBUTE"}
 		utf8mb4Default := c.utf8mb4DefaultCollation()
