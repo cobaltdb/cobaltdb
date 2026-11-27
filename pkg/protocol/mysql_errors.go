@@ -542,8 +542,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 3821
 	case strings.HasPrefix(strings.ToLower(msg), "constraint '") && strings.HasSuffix(msg, "' does not exist."):
 		return 3940
-	case strings.HasPrefix(msg, "key column '") && strings.HasSuffix(msg, "' doesn't exist in table"):
-		return 1072 // ADD PRIMARY KEY over a missing column
+	case strings.Contains(msg, "key column '") && strings.HasSuffix(msg, "' doesn't exist in table"):
+		return 1072 // ADD PRIMARY KEY or a FULLTEXT key over a missing column
 	case has("doesn't exist in table"):
 		return 1176
 	case has("cannot truncate a table referenced"):
@@ -810,6 +810,9 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 	case 1072:
 		if name, ok := keyColumnName(msg); ok {
 			return "Key column '" + name + "' doesn't exist in table"
+		}
+		if i := strings.Index(msg, "Key column '"); i > 0 {
+			return msg[i:] // without the key's "creating full-text index k: " prefix
 		}
 	case 1060:
 		if m := duplicateColumn.FindStringSubmatch(msg); m != nil {

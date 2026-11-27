@@ -38,7 +38,7 @@ func (c *Catalog) CreateFTSIndexAs(name, keyName, tableName string, columns []st
 	// Verify columns exist
 	for _, col := range columns {
 		if table.GetColumnIndex(col) == -1 {
-			return fmt.Errorf("column %s not found in table %s", col, tableName)
+			return fmt.Errorf("Key column '%s' doesn't exist in table", col) //nolint:staticcheck // MySQL's message (1072)
 		}
 	}
 

@@ -30,6 +30,9 @@ func TestCreateTableKeyOnMissingColumn(t *testing.T) {
 		// key's code).
 		"ALTER TABLE kp DROP PRIMARY KEY, ADD PRIMARY KEY (id, zz)",
 		"ALTER TABLE kn ADD PRIMARY KEY (zz)",
+		// Full-text keys added to a table (they were 1054).
+		"ALTER TABLE kn ADD FULLTEXT (zz)",
+		"CREATE FULLTEXT INDEX fz ON kn (zz)",
 	} {
 		_, err := db.Exec(ctx, sql)
 		if err == nil {

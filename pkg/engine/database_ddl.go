@@ -627,6 +627,11 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 		}
 		actions = append(ordered, renames...)
 		actions = dropPrimaryKeyFirst(actions)
+		keyNames, err := db.planAlterKeyNames(stmt.Table, actions)
+		if err != nil {
+			return Result{}, err
+		}
+		ctx = context.WithValue(ctx, alterKeyPlanKey{}, keyNames)
 		replaced := -1 // the ADD PRIMARY KEY a DROP PRIMARY KEY took over
 		for i, action := range actions {
 			if i == replaced {
@@ -642,11 +647,11 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 					continue
 				}
 			}
-			if _, err := db.executeAlterTable(ctx, action); err != nil {
+			if _, err := db.executeAlterTable(ctx, keyNames.nameAction(db, stmt.Table, action)); err != nil {
 				return Result{}, err
 			}
 		}
-		return Result{}, nil
+		return Result{}, keyNames.finish(db, stmt.Table)
 	}
 	switch stmt.Action {
 	case "ADD_INDEX":
@@ -685,8 +690,10 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 		if !ok {
 			return Result{}, fmt.Errorf("Can't DROP '%s'; check that column/key exists", stmt.ConstraintName) //nolint:staticcheck // MySQL's message (1091)
 		}
-		if err := db.refuseForeignKeyIndexDrop(name); err != nil {
-			return Result{}, err
+		if !db.catalog.IndexNeededByForeignKey(name) || !deferredForeignKeyDrop(ctx, stmt.ConstraintName) {
+			if err := db.refuseForeignKeyIndexDrop(name, stmt.ConstraintName); err != nil {
+				return Result{}, err
+			}
 		}
 		if err := db.catalog.DropIndex(name); err != nil {
 			if errors.Is(err, catalog.ErrIndexNotFound) {

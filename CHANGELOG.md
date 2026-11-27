@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- An ALTER TABLE with several actions names its unnamed keys as MySQL
+  does: after the statement's DROP INDEX and RENAME INDEX actions,
+  wherever they are written. `ADD INDEX (a, c), DROP INDEX a` names the
+  new key `a`, not `a_2` (Phinx migrations write such statements; Passbolt's
+  folders_relations keys differed from MySQL's). A named key colliding
+  with an unnamed one before it is 1061, and a DROP INDEX of a key the
+  statement adds is 1091, as in MySQL. A foreign key's index may be
+  dropped when the same statement adds a replacement (`DROP INDEX k, ADD
+  INDEX (fk_col)`; it was refused with 1553), and the 1553 message names
+  the key as written ("Cannot drop index 'k'"). FULLTEXT keys over a
+  missing column fail with 1072, not 1054.
 - An INTERVAL's amount may be any expression, as in MySQL: `INTERVAL
   DAYOFWEEK(d) - 1 DAY`, `INTERVAL (HOUR(t) * 60 + MINUTE(t)) MINUTE`,
   `INTERVAL 2 * 3 DAY`. Only literals, function calls and parenthesis-free

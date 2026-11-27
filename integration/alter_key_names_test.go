@@ -1,0 +1,88 @@
+package integration
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/cobaltdb/cobaltdb/pkg/engine"
+)
+
+// An ALTER TABLE with several actions names its unnamed keys after the
+// statement's DROP INDEX and RENAME INDEX actions, wherever they are
+// written, as MySQL does: Phinx's `ADD INDEX (a, c), ADD INDEX (...), DROP
+// INDEX a` gave Passbolt's folders_relations keys a_3/a_4 instead of
+// MySQL's a/a_3. Foreign keys are checked once the statement's keys are in
+// place, and a DROP INDEX names a key the table had before the statement.
+// Expected texts and errors copied from MySQL 8.4.
+func TestAlterTableKeyNamesAfterDrops(t *testing.T) {
+	db, err := engine.Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	for _, q := range []string{
+		"CREATE TABLE ixn (id INT PRIMARY KEY, a INT, b INT, c INT, KEY (a), KEY (b), KEY (a, b))",
+		"ALTER TABLE ixn ADD INDEX (a, c), ADD INDEX (a, b, c), DROP INDEX a, DROP INDEX b",
+		"CREATE TABLE ixn2 (id INT PRIMARY KEY, a INT, b INT, KEY (a))",
+		"ALTER TABLE ixn2 ADD INDEX (b), DROP INDEX a",
+		"CREATE TABLE ixn3 (id INT PRIMARY KEY, a INT, b INT, KEY (a))",
+		"ALTER TABLE ixn3 ADD INDEX (a), RENAME INDEX a TO z",
+		"CREATE TABLE ixn4 (id INT PRIMARY KEY, b INT, c INT, KEY (b))",
+		"ALTER TABLE ixn4 ADD INDEX (c), RENAME INDEX b TO c",
+		"CREATE TABLE ixp (id INT PRIMARY KEY)",
+		"CREATE TABLE ixc (id INT PRIMARY KEY, pid INT, x INT, KEY pid (pid), CONSTRAINT fkx FOREIGN KEY (pid) REFERENCES ixp (id))",
+		"ALTER TABLE ixc ADD INDEX (pid, x), DROP INDEX pid",
+		"CREATE TABLE ixd (id INT PRIMARY KEY, pid INT, KEY pk2 (pid), CONSTRAINT fky FOREIGN KEY (pid) REFERENCES ixp (id))",
+		"ALTER TABLE ixd DROP INDEX pk2, ADD INDEX (pid)",
+	} {
+		mustExec(t, db, ctx, q)
+	}
+	for table, want := range map[string]string{
+		"ixn":  "  KEY `a_2` (`a`,`b`),\n  KEY `a` (`a`,`c`),\n  KEY `a_3` (`a`,`b`,`c`)\n",
+		"ixn2": "  PRIMARY KEY (`id`),\n  KEY `b` (`b`)\n",
+		"ixn3": "  KEY `z` (`a`),\n  KEY `a` (`a`)\n",
+		"ixn4": "  KEY `c` (`b`),\n  KEY `c_2` (`c`)\n",
+		"ixc":  "  PRIMARY KEY (`id`),\n  KEY `pid` (`pid`,`x`),\n  CONSTRAINT",
+		"ixd":  "  PRIMARY KEY (`id`),\n  KEY `pid` (`pid`),\n  CONSTRAINT",
+	} {
+		if got := rowsToStr(t, db, ctx, "SHOW CREATE TABLE "+table); !strings.Contains(got, want) {
+			t.Errorf("SHOW CREATE TABLE %s lacks\n%s\ngot:\n%s", table, want, got)
+		}
+	}
+
+	for _, c := range []struct{ setup, q, err string }{
+		{"CREATE TABLE e1 (id INT PRIMARY KEY, a INT, b INT, KEY (a), KEY (b))",
+			"ALTER TABLE e1 ADD INDEX (a), ADD INDEX a_2 (b), DROP INDEX b", "Duplicate key name 'a_2'"},
+		{"CREATE TABLE e2 (id INT PRIMARY KEY, a INT, KEY (a))",
+			"ALTER TABLE e2 ADD INDEX (a), DROP INDEX a, ADD INDEX a (id)", "Duplicate key name 'a'"},
+		{"CREATE TABLE e3 (id INT PRIMARY KEY, a INT, KEY (a))",
+			"ALTER TABLE e3 ADD INDEX x (a), DROP INDEX a, ADD INDEX (id), DROP INDEX x", "Can't DROP 'x'; check that column/key exists"},
+		{"CREATE TABLE e4 (id INT PRIMARY KEY, a INT, KEY (a))",
+			"ALTER TABLE e4 ADD INDEX (a), ADD INDEX (a), DROP INDEX a_2", "Can't DROP 'a_2'; check that column/key exists"},
+		{"CREATE TABLE e5 (id INT PRIMARY KEY, pid INT, KEY pk2 (pid), CONSTRAINT fkz FOREIGN KEY (pid) REFERENCES ixp (id))",
+			"ALTER TABLE e5 DROP INDEX pk2, ADD INDEX (id)", "Cannot drop index 'pk2': needed in a foreign key constraint"},
+		{"", "ALTER TABLE e5 ADD INDEX (id, pid), DROP INDEX pk2", "Cannot drop index 'pk2': needed in a foreign key constraint"},
+		{"", "DROP INDEX pk2 ON e5", "Cannot drop index 'pk2': needed in a foreign key constraint"},
+		{"", "ALTER TABLE e5 ADD FULLTEXT (y)", "Key column 'y' doesn't exist in table"},
+		{"", "CREATE FULLTEXT INDEX fy ON e5 (y)", "Key column 'y' doesn't exist in table"},
+	} {
+		if c.setup != "" {
+			mustExec(t, db, ctx, c.setup)
+		}
+		_, err := db.Exec(ctx, c.q)
+		if err == nil || !strings.Contains(err.Error(), c.err) {
+			t.Errorf("%s: err %v, want %q", c.q, err, c.err)
+		}
+	}
+	// The refused statements changed nothing.
+	for table, want := range map[string]string{
+		"e1": "  KEY `a` (`a`),\n  KEY `b` (`b`)\n",
+		"e5": "  PRIMARY KEY (`id`),\n  KEY `pk2` (`pid`),\n  CONSTRAINT",
+	} {
+		if got := rowsToStr(t, db, ctx, "SHOW CREATE TABLE "+table); !strings.Contains(got, want) {
+			t.Errorf("SHOW CREATE TABLE %s lacks\n%s\ngot:\n%s", table, want, got)
+		}
+	}
+}

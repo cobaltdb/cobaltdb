@@ -58,10 +58,7 @@ func (db *DB) catalogIndexNameTaken(name string) bool {
 func (db *DB) newIndex(table, name string, cols []string) (catalogName, keyName string, err error) {
 	names, implicit := db.tableKeyNames(table)
 	if name == "" {
-		base := "functional_index"
-		if len(cols) > 0 && !query.IsFunctionalKeyPart(cols[0]) {
-			base = db.declaredColumnName(table, cols[0])
-		}
+		base := db.unnamedKeyBase(table, cols)
 		keyName = base
 		for n := 2; ; n++ {
 			lower := strings.ToLower(keyName)

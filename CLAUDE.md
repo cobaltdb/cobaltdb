@@ -904,7 +904,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   MySQL sorts keys again from its stored order, ties kept: a UNIQUE key
   whose column went NOT NULL and back stays ahead.
 - **ALTER TABLE** — `parseAlterTable` returns the first action with the
-  rest in `AlterTableStmt.More` (executed in order). MODIFY/CHANGE and
+  rest in `AlterTableStmt.More` (executed in order; unnamed ADD INDEX keys
+  are named first as MySQL does, after the statement's DROP/RENAME INDEX
+  wherever written, `planAlterKeyNames`, `alter_key_names.go`: a key whose
+  name is still held runs under a temporary in-table name renamed at the
+  end; a dropped index a foreign key needs is checked after every action,
+  `deferredForeignKeyDrop`). MODIFY/CHANGE and
   ALTER COLUMN DEFAULT go through `Catalog.AlterTableModifyColumn`
   (`catalog_alter_modify.go`), FIRST/AFTER through `Catalog.MoveColumn`;
   both rewrite rows (values are positional) and record

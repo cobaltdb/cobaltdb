@@ -68,11 +68,17 @@ func (db *DB) indexAddedForeignKey(table string) error {
 
 // refuseForeignKeyIndexDrop refuses to drop an index a foreign key needs,
 // as MySQL does (1553).
-func (db *DB) refuseForeignKeyIndexDrop(index string) error {
+// shown is the name the statement used (the in-table name).
+func (db *DB) refuseForeignKeyIndexDrop(index, shown string) error {
 	if db.catalog.IndexNeededByForeignKey(index) {
-		return fmt.Errorf("cannot drop index '%s': needed in a foreign key constraint", index)
+		return foreignKeyIndexDropError(shown)
 	}
 	return nil
+}
+
+// foreignKeyIndexDropError is MySQL's 1553 for a DROP INDEX of index.
+func foreignKeyIndexDropError(index string) error {
+	return fmt.Errorf("Cannot drop index '%s': needed in a foreign key constraint", index) //nolint:staticcheck // MySQL's message (1553)
 }
 
 // createUserIndex creates an index a statement asked for. As in MySQL, an

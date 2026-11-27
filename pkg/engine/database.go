@@ -1111,6 +1111,7 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 		// These are query-like statements that return rows — use Query() instead
 		return Result{}, errors.New("use Query() instead of Exec() for SELECT/SHOW statements")
 	case *query.DropIndexStmt:
+		shown := s.Index
 		if s.Table != "" {
 			name := db.fullTextIndexOnTable(s.Table, s.Index)
 			if name == "" {
@@ -1141,7 +1142,7 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 			return Result{RowsAffected: 0}, nil
 		}
 		// Try regular index
-		if err := db.refuseForeignKeyIndexDrop(s.Index); err != nil {
+		if err := db.refuseForeignKeyIndexDrop(s.Index, shown); err != nil {
 			return Result{}, err
 		}
 		indexTable := ""
