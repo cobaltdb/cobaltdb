@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- In MySQL protocol sessions a key over a whole TEXT or BLOB column is
+  refused with 1170 ("BLOB/TEXT column 't' used in key specification
+  without a key length") and over a JSON column with 3152, as in MySQL:
+  CREATE TABLE keys and primary keys, CREATE INDEX, ALTER TABLE ADD
+  INDEX/UNIQUE, column UNIQUE, and MODIFY/CHANGE of an indexed column to
+  such a type. A prefix (`t(100)`), FULLTEXT and SPATIAL keys are fine.
+  Such keys were created (Firefly III's migrations got an index MySQL
+  refuses). The embedded API keeps indexing TEXT columns.
 - A foreign key ON DELETE/UPDATE SET NULL refuses a NOT NULL column with
   MySQL's 1830 (CREATE TABLE, ADD FOREIGN KEY, MODIFY/CHANGE); such keys
   were created and their action then failed.

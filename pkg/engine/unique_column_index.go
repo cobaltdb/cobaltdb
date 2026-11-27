@@ -1,8 +1,10 @@
 package engine
 
 import (
+	"errors"
 	"fmt"
 
+	"github.com/cobaltdb/cobaltdb/pkg/catalog"
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
@@ -42,6 +44,9 @@ func (db *DB) indexUniqueColumnNamed(table, col, keyName string) (bool, error) {
 		Unique:  true,
 	}
 	if err := db.createUserIndex(idx); err != nil {
+		if kd := (*catalog.KeyDefinitionError)(nil); errors.As(err, &kd) {
+			return false, kd // TEXT col UNIQUE (1170)
+		}
 		return false, fmt.Errorf("creating the unique index of column %s: %w", col, err)
 	}
 	if err := db.catalog.ClearColumnUnique(table, col); err != nil {

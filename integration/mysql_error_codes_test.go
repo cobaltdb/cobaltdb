@@ -38,7 +38,7 @@ func TestMySQLErrorCodes(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	for _, s := range []string{
-		"CREATE TABLE p (id INTEGER PRIMARY KEY, email TEXT UNIQUE, n INTEGER NOT NULL DEFAULT 0, CHECK (n >= 0))",
+		"CREATE TABLE p (id INTEGER PRIMARY KEY, email VARCHAR(255) UNIQUE, n INTEGER NOT NULL DEFAULT 0, CHECK (n >= 0))",
 		"CREATE TABLE c (id INTEGER PRIMARY KEY, pid INTEGER REFERENCES p(id))",
 		"INSERT INTO p (id, email) VALUES (1, 'a/b')",
 		"INSERT INTO c VALUES (1, 1)",

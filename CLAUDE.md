@@ -1011,7 +1011,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   key part options such as `(10)` and ` DESC`, `IndexDef.ColumnOptions`,
   are display-only: whole values are indexed ascending; prefixes are
   checked against the column's declared type, 1089, and a full-length one
-  dropped, `keyPartOptions`), `AUTO_INCREMENT=n`,
+  dropped, `keyPartOptions`; in MySQL sessions a whole TEXT/BLOB key part
+  is 1170 and a JSON one 3152, `lobKeyPartError`, also on MODIFY,
+  `keysAfterChangeLocked`), `AUTO_INCREMENT=n`,
   constraints; implicit UNSIGNED/ENUM
   checks are left out via `declaredCheck`; CHECK expressions are written
   with backquoted column names, `mysqlExprText`, generated columns and

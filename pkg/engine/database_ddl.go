@@ -129,6 +129,9 @@ func (db *DB) executeCreateTable(ctx context.Context, stmt *query.CreateTableStm
 			if spatial {
 				return Result{}, cleanupOnError(err) // MySQL's 1252/1687 texts
 			}
+			if kd := (*catalog.KeyDefinitionError)(nil); errors.As(err, &kd) {
+				return Result{}, cleanupOnError(kd)
+			}
 			return Result{}, cleanupOnError(fmt.Errorf("creating index %s: %w", key, err))
 		}
 	}

@@ -38,7 +38,7 @@ func TestTableMaintenanceStatements(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	for _, s := range []string{
-		"CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER, w TEXT)",
+		"CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER, w VARCHAR(64))",
 		"CREATE INDEX t_v ON t (v)",
 		"CREATE UNIQUE INDEX t_w ON t (w)",
 		"INSERT INTO t VALUES (1, 10, 'a'), (2, 20, 'b'), (3, 20, 'c')",

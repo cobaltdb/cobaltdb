@@ -293,6 +293,9 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 		}
 		tableDef.ForeignKeys[i] = normalizedFK
 	}
+	if err := lobKeyPartError(tableDef, tableDef.PrimaryKey, tableDef.PrimaryKeyOptions); err != nil {
+		return err // PRIMARY KEY (t) of a TEXT column (1170)
+	}
 	if err := c.createdTableForeignKeyTypesLocked(tableDef); err != nil {
 		return err
 	}

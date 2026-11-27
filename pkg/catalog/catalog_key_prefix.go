@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"errors"
+	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -66,4 +67,62 @@ func keyPartOptions(table *TableDef, cols, options []string) ([]string, error) {
 		}
 	}
 	return out, nil
+}
+
+// lobKeyPartError is MySQL's error for a key part that indexes a whole
+// TEXT or BLOB column (1170: it needs a prefix length, `t(100)`) or a JSON
+// column (3152: index a generated column over a JSON path instead), for
+// keys a statement declares (FULLTEXT and SPATIAL keys take whole columns).
+// Columns without a recorded declared type pass. Only MySQL protocol
+// sessions are checked (updateSetSequential marks their statements): the
+// embedded API keeps SQLite's habit of indexing TEXT columns.
+func lobKeyPartError(table *TableDef, cols, options []string) error {
+	if !updateSetSequential() {
+		return nil
+	}
+	for i, name := range cols {
+		ci := table.GetColumnIndex(name)
+		if ci < 0 || table.Columns[ci].Hidden {
+			continue
+		}
+		col := &table.Columns[ci]
+		declared := strings.ToUpper(strings.TrimSpace(col.SQLType))
+		if i < len(options) && strings.HasPrefix(options[i], "(") {
+			continue // a prefix length
+		}
+		switch {
+		case lobStringType.MatchString(declared):
+			return &KeyDefinitionError{fmt.Sprintf("BLOB/TEXT column '%s' used in key specification without a key length", col.Name)} // MySQL's 1170
+		case declared == "JSON":
+			return &KeyDefinitionError{fmt.Sprintf("JSON column '%s' supports indexing only via generated columns on a specified JSON path.", col.Name)} // MySQL's 3152
+		}
+	}
+	return nil
+}
+
+// KeyDefinitionError is a key MySQL refuses for its columns' types (1170,
+// 3152); callers that add context to index errors return it as is, so the
+// MySQL protocol sends MySQL's text.
+type KeyDefinitionError struct{ msg string }
+
+func (e *KeyDefinitionError) Error() string { return e.msg }
+
+// keysAfterChangeLocked checks the keys a changed column of table takes
+// part in against its new type (MODIFY/CHANGE to TEXT, BLOB or JSON of a
+// column a key indexes whole: 1170, 3152), as MySQL does.
+func (c *Catalog) keysAfterChangeLocked(table *TableDef, column string) error {
+	if containsFold(table.PrimaryKey, column) {
+		if err := lobKeyPartError(table, table.PrimaryKey, table.PrimaryKeyOptions); err != nil {
+			return err
+		}
+	}
+	for _, idx := range c.indexes {
+		if idx == nil || idx.Hidden || idx.Implicit || idx.Spatial || !strings.EqualFold(idx.TableName, table.Name) || !containsFold(idx.Columns, column) {
+			continue
+		}
+		if err := lobKeyPartError(table, idx.Columns, idx.ColumnOptions); err != nil {
+			return err
+		}
+	}
+	return nil
 }

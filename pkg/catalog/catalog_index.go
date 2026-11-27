@@ -56,6 +56,11 @@ func (c *Catalog) CreateIndex(stmt *query.CreateIndexStmt) (err error) {
 			return err
 		}
 	}
+	if !stmt.Hidden && !stmt.Implicit && !stmt.Spatial {
+		if err := lobKeyPartError(table, keyColumns, stmt.ColumnOptions); err != nil {
+			return err
+		}
+	}
 	columnOptions, err := keyPartOptions(table, keyColumns, stmt.ColumnOptions)
 	if err != nil {
 		return err
