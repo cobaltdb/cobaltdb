@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- XA transactions: XA START/BEGIN, XA END, XA PREPARE, XA COMMIT [ONE
+  PHASE], XA ROLLBACK and XA RECOVER [CONVERT XID] follow MySQL's states
+  and errors (1397-1400, 1440; JOIN/RESUME/SUSPEND are 1398). XA PREPARE
+  detaches the branch from its session, keeping its writes and row locks,
+  and any session commits or rolls it back. .NET's TransactionScope sends
+  them through MySqlConnector: nopCommerce's installer failed with 1064 on
+  XA START. Prepared branches are kept in memory only and do not survive
+  a restart. A lock wait timeout (1205) now carries MySQL's message.
 - A prepared statement may hold MySQL's 65,535 placeholders and a
   connection may keep 16,382 prepared statements (MySQL's
   max_prepared_stmt_count); both limits were 1,024, so Casdoor's first

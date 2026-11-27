@@ -56,6 +56,8 @@ type PanicRecovery struct {
 
 // DB represents a CobaltDB database instance
 type DB struct {
+	// xa holds the prepared XA branches (xa.go).
+	xa xaPrepared
 	// schemaChanges counts the schema DDL (and ROLLBACK) statements run, a
 	// part of SchemaVersion.
 	schemaChanges atomic.Uint64
@@ -497,7 +499,7 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 	isTransactionControl := false
 	switch stmt.(type) {
 	case *query.BeginStmt, *query.CommitStmt, *query.RollbackStmt,
-		*query.SavepointStmt, *query.ReleaseSavepointStmt:
+		*query.SavepointStmt, *query.ReleaseSavepointStmt, *query.XAStmt:
 		isTransactionControl = true
 	}
 	autocommit := db.wal != nil && !db.catalog.IsTransactionActive() && !isTransactionControl
@@ -764,6 +766,8 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 		return db.dispatchDDL(ctx, "DROP_POLICY", "", func() (Result, error) { return db.executeDropPolicy(ctx, s) })
 	case *query.CallProcedureStmt:
 		return db.dispatchDDL(ctx, "CALL_PROCEDURE", "", func() (Result, error) { return db.executeCallProcedure(ctx, s, args) })
+	case *query.XAStmt:
+		return db.executeXA(ctx, s)
 	case *query.BeginStmt:
 		if db.catalog.IsTransactionActive() {
 			return Result{}, errors.New("transaction already in progress")
@@ -1257,6 +1261,11 @@ func (db *DB) query(ctx context.Context, sqlText string, stmt query.Statement, a
 			db.auditLogger.LogQuery(auditUser(ctx), "SELECT", time.Since(start), rowCount, err)
 		}
 		return rows, err
+	case *query.XAStmt:
+		if s.Action != "RECOVER" {
+			return nil, errNotAQuery
+		}
+		return db.xaRecoverRows(ctx, s)
 	case *query.ShowTablesStmt:
 		return db.executeShowTablesQuery(ctx, s, args)
 	case *query.ShowInfoStmt:

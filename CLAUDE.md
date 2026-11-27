@@ -858,6 +858,16 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   a new lock drains it, so no write straddles the lock. Waits end after
   50 s (1205) or with the statement's context. Other FLUSH statements, and LOCK INSTANCE FOR BACKUP /
   UNLOCK INSTANCE, are accepted (`FlushStmt`).
+  XA transactions (`pkg/engine/xa.go`, parsed by `parseXA`): a session's
+  branch (`Session.xa`) is an ordinary transaction while ACTIVE/IDLE;
+  `xaRefusesStatement` (in `sessionTxnPrologue`) gives MySQL's 1399 for
+  BEGIN/COMMIT/implicit commits while one is open and for anything but
+  SET or a table-less SELECT while IDLE; XA PREPARE detaches it
+  (`Catalog.ParkTransaction`, keeping writes and row locks) into
+  `DB.xa`, which XA COMMIT/ROLLBACK of any session ends
+  (`UnparkTransaction`) and XA RECOVER lists. XA statements are
+  transaction control (no implicit autocommit transaction). Prepared
+  branches are not durable across a restart.
   SQL-level `PREPARE`/`EXECUTE`/`DEALLOCATE PREPARE` keep statement text
   in the session (`Session.prepared`, `pkg/engine/prepared_sql.go`;
   PREPARE checks the tables exist, `preparedMissingTable`);

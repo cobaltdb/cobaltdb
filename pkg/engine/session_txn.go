@@ -26,6 +26,9 @@ import (
 // reports that the statement has nothing left to do; after, when not nil,
 // must run once the statement has succeeded.
 func (db *DB) sessionTxnPrologue(ctx context.Context, sess *Session, stmt query.Statement) (done bool, after func(context.Context) error, err error) {
+	if err := xaRefusesStatement(sess, stmt); err != nil {
+		return true, nil, err
+	}
 	active := db.catalog.IsTransactionActive()
 	commits := causesImplicitCommit(stmt)
 	if lt, ok := stmt.(*query.LockTablesStmt); ok && lt.Unlock {

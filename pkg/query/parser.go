@@ -259,6 +259,9 @@ func (p *Parser) parseStatement() (Statement, error) {
 		if isKeywordIdentifier(p.current(), "FLUSH") {
 			return p.parseFlush()
 		}
+		if isKeywordIdentifier(p.current(), "XA") {
+			return p.parseXA()
+		}
 		if (isKeywordIdentifier(p.current(), "LOCK") || isKeywordIdentifier(p.current(), "UNLOCK")) &&
 			isKeywordIdentifier(p.peek(), "INSTANCE") {
 			// LOCK INSTANCE FOR BACKUP / UNLOCK INSTANCE (MySQL Shell and

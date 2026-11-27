@@ -141,6 +141,9 @@ func (l *namedLocks) owner(name string) (*Session, error) {
 // when a connection ends or is reset.
 func (db *DB) ReleaseSessionLocks(s *Session) {
 	if s != nil {
+		// The branch's transaction ends with the connection (prepared
+		// branches stay, xa.go).
+		s.setXABranch(nil)
 		db.namedLocks.releaseAll(s)
 		if db.tableLocks != nil {
 			db.tableLocks.release(s)

@@ -22,6 +22,11 @@ import (
 // mysqlSQLStates maps the error codes the server sends to their SQLSTATE;
 // any other code is HY000.
 var mysqlSQLStates = map[uint16]string{
+	1397: "XAE04", // ER_XAER_NOTA
+	1398: "XAE05", // ER_XAER_INVAL
+	1399: "XAE07", // ER_XAER_RMFAIL
+	1400: "XAE09", // ER_XAER_OUTSIDE
+	1440: "XAE08", // ER_XAER_DUPID
 	1461: "42000", // ER_MAX_PREPARED_STMT_COUNT_REACHED
 	3020: "2201E", // ER_INVALID_ARGUMENT_FOR_LOGARITHM
 	1040: "08004", // ER_CON_COUNT_ERROR
@@ -302,6 +307,10 @@ func mysqlErrorCode(err error) uint16 {
 		return 1205
 	case errors.As(err, new(*engine.ErrTableReadLocked)):
 		return 1099
+	case errors.As(err, new(*engine.XAError)):
+		var xe *engine.XAError
+		errors.As(err, &xe)
+		return xe.Code
 	case strings.HasPrefix(msg, "referencing column '") && has("are incompatible"):
 		return 3780
 	case strings.HasPrefix(msg, "you can't delete all columns with alter table"):
@@ -810,6 +819,8 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 		if i := strings.Index(msg, "The target table "); i > 0 {
 			return msg[i:] // without the parser's "parse error: " prefix
 		}
+	case 1205:
+		return "Lock wait timeout exceeded; try restarting transaction"
 	case 1089:
 		if i := strings.Index(msg, "Incorrect prefix key"); i > 0 {
 			return msg[i:] // without the CREATE TABLE's "creating index k: " prefix

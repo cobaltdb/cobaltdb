@@ -1388,7 +1388,7 @@ func requiredMySQLPermission(sql string) (string, bool) {
 	case "TRUNCATE":
 		// MySQL requires the DROP privilege for TRUNCATE TABLE.
 		return "DROP", true
-	case "SET", "USE", "BEGIN", "START", "COMMIT", "ROLLBACK", "SAVEPOINT", "RELEASE":
+	case "SET", "USE", "BEGIN", "START", "COMMIT", "ROLLBACK", "SAVEPOINT", "RELEASE", "XA":
 		// Session/transaction control: no table data is read or written.
 		return "", false
 	default:

@@ -777,6 +777,10 @@ type Catalog struct {
 	parallelWorkers   int // 0 = disabled
 	parallelThreshold int // min rows to trigger parallel
 
+	// parked holds transactions detached from every goroutine (XA after
+	// PREPARE, catalog_txn_park.go).
+	parked parkedTxns
+
 	// goroutineTxnShards maps goroutine ID -> txn state using 16 independently
 	// locked shards. This eliminates the single-RWMutex bottleneck under high
 	// concurrency while avoiding sync.Map's per-operation allocations.

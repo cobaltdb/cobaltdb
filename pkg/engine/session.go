@@ -19,7 +19,9 @@ import (
 // (WithSession); without a session, SET statements are accepted and have no
 // effect, as before.
 type Session struct {
-	mu               sync.Mutex
+	mu sync.Mutex
+	// xa is the session's XA branch before XA PREPARE (xa.go).
+	xa               *xaBranch
 	foreignKeyChecks bool
 	autocommitOff    bool  // SET autocommit = 0
 	nextTxnReadOnly  *bool // SET TRANSACTION READ ONLY|WRITE until the next transaction ends (session_txn_mode.go)
