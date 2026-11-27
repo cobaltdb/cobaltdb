@@ -988,10 +988,11 @@ func (c *Catalog) doubleToIntegerColumn(expr query.Expression, col *ColumnDef, v
 // text was refused with 1265. A DATE column copied into an integer column
 // is its YYYYMMDD000000 date-time number, MySQL's field conversion.
 func (c *Catalog) temporalToNumberColumn(expr query.Expression, col *ColumnDef, val interface{}, ctx *EvalContext) interface{} {
-	if val != nil && numericTargetColumn(col) && ctx != nil {
+	if val != nil && ctx != nil && (numericTargetColumn(col) || (col != nil && col.SQLType != "" && declaredLimitsFor(col.SQLType).isYear)) {
 		// An ENUM column copied into a numeric column is its position,
 		// a SET column its bit mask, as MySQL converts them (INSERT ...
-		// SELECT e into an INT failed with 1366 on the member's text).
+		// SELECT e into an INT failed with 1366 on the member's text); a
+		// YEAR column takes that number as a year (1 is 2001).
 		if _, isText := val.(string); isText || isStringBox(val) {
 			if n, ok := ctx.EnumOrdinal(expr, val); ok {
 				return n

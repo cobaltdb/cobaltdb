@@ -1689,7 +1689,7 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `decimalTextColumn`/`query.StoredDecimalText`, and a temporal value
   written to a numeric column is its number, `temporalToNumberColumn`
   (which also writes an ENUM column's position and a SET column's bit
-  mask into numeric columns, `EnumOrdinal`, and a temporal expression's
+  mask into numeric and YEAR columns, `EnumOrdinal`, and a temporal expression's
   year into a YEAR column, `temporalToYearColumn`; a plain temporal
   column there is its number; a DATE-typed value into a TIME column is
   00:00:00 and a TIME-typed one into DATE/DATETIME today plus it,

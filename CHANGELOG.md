@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- An ENUM column written to a YEAR column (INSERT ... SELECT, UPDATE) is
+  its position and a SET column its bit mask, read as a year (1 is 2001),
+  as in MySQL; it failed with 1366.
 - INSERT ... ON DUPLICATE KEY UPDATE on a table whose BEFORE INSERT
   trigger changes a key updates the row the triggered row conflicts with,
   and VALUES(c) and the row alias read the triggered row, as in MySQL (it
