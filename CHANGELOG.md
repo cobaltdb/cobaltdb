@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- SHOW CREATE VIEW and `information_schema.VIEWS.VIEW_DEFINITION` print
+  MySQL's canonical query text (qualified columns, named items,
+  parenthesized joins, `count(0)`, ...), which schema tools compare;
+  `VIEW_DEFINITION` printed a subquery as a Go pointer (`&{0x...}`).
+  Shapes the canonical writer does not cover keep the stored text. A view
+  over a view whose columns are qualified by the inner view's name
+  (`SELECT v1.id FROM v1`, as MySQL's text writes them) failed with
+  "column not found".
+
 - A replication master no longer serializes commits through their fsync:
   the replication ordering lock was held while each commit waited for
   its WAL, so concurrent commits could not share fsyncs (sysbench

@@ -444,6 +444,9 @@ func (c *Catalog) MySQLCreateView(name string) (string, bool) {
 	if m := viewBodyPattern.FindStringSubmatch(c.viewSQL[name]); m != nil {
 		columns, body = m[1], m[2]
 	}
+	if text, ok := c.mysqlViewDefinitionLocked(name, ""); ok {
+		body = text // MySQL's canonical form (catalog_view_definition.go)
+	}
 	if columns != "" {
 		columns += " "
 	}

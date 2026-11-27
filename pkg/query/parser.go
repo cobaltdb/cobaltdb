@@ -626,7 +626,7 @@ func (p *Parser) parseNumber() (Expression, error) {
 func (p *Parser) parseString() (Expression, error) {
 	tok := p.current()
 	p.advance()
-	return &StringLiteral{Value: tok.Literal, Hex: tok.Hex}, nil
+	return &StringLiteral{Value: tok.Literal, Hex: tok.Hex, Introducer: tok.Introducer}, nil
 }
 
 // parseParenthesized parses a parenthesized expression or subquery

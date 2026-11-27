@@ -53,19 +53,24 @@ func canonicalString(s string) string {
 	return "_utf8mb4'" + strings.NewReplacer(`\`, `\\`, "'", `\'`).Replace(s) + "'"
 }
 
-func writeCanonicalList(b *strings.Builder, list []query.Expression) bool {
+func writeCanonicalListCtx(b *strings.Builder, ctx *viewWriter, list []query.Expression) bool {
 	for i, e := range list {
 		if i > 0 {
 			b.WriteByte(',')
 		}
-		if !writeCanonicalExpr(b, e) {
+		if !writeCanonicalExprCtx(b, ctx, e) {
 			return false
 		}
 	}
 	return true
 }
 
-func writeCanonicalExpr(b *strings.Builder, expr query.Expression) bool {
+func writeCanonicalExprCtx(b *strings.Builder, ctx *viewWriter, expr query.Expression) bool {
+	if ctx != nil {
+		if done, ok := ctx.writeExpr(b, expr); done {
+			return ok
+		}
+	}
 	switch e := expr.(type) {
 	case *query.Identifier:
 		if strings.HasPrefix(e.Name, "@") || strings.Contains(e.Name, ".") {
@@ -82,7 +87,12 @@ func writeCanonicalExpr(b *strings.Builder, expr query.Expression) bool {
 		if e.Hex {
 			return false
 		}
-		b.WriteString(canonicalString(e.Value))
+		if ctx != nil {
+			b.WriteString(e.Introducer)                                                           // as written: 'x' or _utf8mb4'x'
+			b.WriteString("'" + strings.NewReplacer(`\`, `\\`, "'", `\'`).Replace(e.Value) + "'") // views print no introducer
+		} else {
+			b.WriteString(canonicalString(e.Value))
+		}
 	case *query.NullLiteral:
 		b.WriteString("NULL")
 	case *query.BooleanLiteral:
@@ -94,11 +104,11 @@ func writeCanonicalExpr(b *strings.Builder, expr query.Expression) bool {
 	case *query.BinaryExpr:
 		if iv, ok := e.Right.(*query.IntervalExpr); ok && (e.Operator == query.TokenPlus || e.Operator == query.TokenMinus) {
 			b.WriteByte('(')
-			if !writeCanonicalExpr(b, e.Left) {
+			if !writeCanonicalExprCtx(b, ctx, e.Left) {
 				return false
 			}
 			b.WriteString(" " + canonicalBinaryOps[e.Operator] + " interval ")
-			if !writeCanonicalExpr(b, iv.Value) {
+			if !writeCanonicalExprCtx(b, ctx, iv.Value) {
 				return false
 			}
 			b.WriteString(" " + strings.ToLower(iv.Unit) + ")")
@@ -109,11 +119,11 @@ func writeCanonicalExpr(b *strings.Builder, expr query.Expression) bool {
 			return false
 		}
 		b.WriteByte('(')
-		if !writeCanonicalExpr(b, e.Left) {
+		if !writeCanonicalExprCtx(b, ctx, e.Left) {
 			return false
 		}
 		b.WriteString(" " + op + " ")
-		if !writeCanonicalExpr(b, e.Right) {
+		if !writeCanonicalExprCtx(b, ctx, e.Right) {
 			return false
 		}
 		b.WriteByte(')')
@@ -121,7 +131,7 @@ func writeCanonicalExpr(b *strings.Builder, expr query.Expression) bool {
 		switch e.Operator {
 		case query.TokenMinus:
 			b.WriteString("-(")
-			if !writeCanonicalExpr(b, e.Expr) {
+			if !writeCanonicalExprCtx(b, ctx, e.Expr) {
 				return false
 			}
 			b.WriteByte(')')
@@ -129,11 +139,11 @@ func writeCanonicalExpr(b *strings.Builder, expr query.Expression) bool {
 			if be, ok := e.Expr.(*query.BinaryExpr); ok {
 				if neg, ok := canonicalNegated[be.Operator]; ok {
 					b.WriteByte('(')
-					if !writeCanonicalExpr(b, be.Left) {
+					if !writeCanonicalExprCtx(b, ctx, be.Left) {
 						return false
 					}
 					b.WriteString(" " + neg + " ")
-					if !writeCanonicalExpr(b, be.Right) {
+					if !writeCanonicalExprCtx(b, ctx, be.Right) {
 						return false
 					}
 					b.WriteByte(')')
@@ -141,7 +151,7 @@ func writeCanonicalExpr(b *strings.Builder, expr query.Expression) bool {
 				}
 			}
 			b.WriteString("(not(")
-			if !writeCanonicalExpr(b, e.Expr) {
+			if !writeCanonicalExprCtx(b, ctx, e.Expr) {
 				return false
 			}
 			b.WriteString("))")
@@ -150,7 +160,7 @@ func writeCanonicalExpr(b *strings.Builder, expr query.Expression) bool {
 		}
 	case *query.IsNullExpr:
 		b.WriteByte('(')
-		if !writeCanonicalExpr(b, e.Expr) {
+		if !writeCanonicalExprCtx(b, ctx, e.Expr) {
 			return false
 		}
 		if e.Not {
@@ -163,7 +173,7 @@ func writeCanonicalExpr(b *strings.Builder, expr query.Expression) bool {
 			return false
 		}
 		b.WriteByte('(')
-		if !writeCanonicalExpr(b, e.Expr) {
+		if !writeCanonicalExprCtx(b, ctx, e.Expr) {
 			return false
 		}
 		if e.Not {
@@ -171,13 +181,13 @@ func writeCanonicalExpr(b *strings.Builder, expr query.Expression) bool {
 		} else {
 			b.WriteString(" in (")
 		}
-		if !writeCanonicalList(b, e.List) {
+		if !writeCanonicalListCtx(b, ctx, e.List) {
 			return false
 		}
 		b.WriteString("))")
 	case *query.BetweenExpr:
 		b.WriteByte('(')
-		if !writeCanonicalExpr(b, e.Expr) {
+		if !writeCanonicalExprCtx(b, ctx, e.Expr) {
 			return false
 		}
 		if e.Not {
@@ -185,11 +195,11 @@ func writeCanonicalExpr(b *strings.Builder, expr query.Expression) bool {
 		} else {
 			b.WriteString(" between ")
 		}
-		if !writeCanonicalExpr(b, e.Lower) {
+		if !writeCanonicalExprCtx(b, ctx, e.Lower) {
 			return false
 		}
 		b.WriteString(" and ")
-		if !writeCanonicalExpr(b, e.Upper) {
+		if !writeCanonicalExprCtx(b, ctx, e.Upper) {
 			return false
 		}
 		b.WriteByte(')')
@@ -198,16 +208,16 @@ func writeCanonicalExpr(b *strings.Builder, expr query.Expression) bool {
 			b.WriteString("(not(")
 		}
 		b.WriteByte('(')
-		if !writeCanonicalExpr(b, e.Expr) {
+		if !writeCanonicalExprCtx(b, ctx, e.Expr) {
 			return false
 		}
 		b.WriteString(" like ")
-		if !writeCanonicalExpr(b, e.Pattern) {
+		if !writeCanonicalExprCtx(b, ctx, e.Pattern) {
 			return false
 		}
 		if e.Escape != nil {
 			b.WriteString(" escape ")
-			if !writeCanonicalExpr(b, e.Escape) {
+			if !writeCanonicalExprCtx(b, ctx, e.Escape) {
 				return false
 			}
 		}
@@ -219,23 +229,23 @@ func writeCanonicalExpr(b *strings.Builder, expr query.Expression) bool {
 		b.WriteString("(case")
 		if e.Expr != nil {
 			b.WriteByte(' ')
-			if !writeCanonicalExpr(b, e.Expr) {
+			if !writeCanonicalExprCtx(b, ctx, e.Expr) {
 				return false
 			}
 		}
 		for _, w := range e.Whens {
 			b.WriteString(" when ")
-			if !writeCanonicalExpr(b, simpleCaseValue(e, w.Condition)) {
+			if !writeCanonicalExprCtx(b, ctx, simpleCaseValue(e, w.Condition)) {
 				return false
 			}
 			b.WriteString(" then ")
-			if !writeCanonicalExpr(b, w.Result) {
+			if !writeCanonicalExprCtx(b, ctx, w.Result) {
 				return false
 			}
 		}
 		if e.Else != nil {
 			b.WriteString(" else ")
-			if !writeCanonicalExpr(b, e.Else) {
+			if !writeCanonicalExprCtx(b, ctx, e.Else) {
 				return false
 			}
 		}
@@ -246,7 +256,7 @@ func writeCanonicalExpr(b *strings.Builder, expr query.Expression) bool {
 			return false
 		}
 		b.WriteString("cast(")
-		if !writeCanonicalExpr(b, e.Expr) {
+		if !writeCanonicalExprCtx(b, ctx, e.Expr) {
 			return false
 		}
 		b.WriteString(" as " + t)
@@ -269,7 +279,7 @@ func writeCanonicalExpr(b *strings.Builder, expr query.Expression) bool {
 			b.WriteString("json_unquote(")
 		}
 		b.WriteString("json_extract(")
-		if !writeCanonicalExpr(b, e.Column) {
+		if !writeCanonicalExprCtx(b, ctx, e.Column) {
 			return false
 		}
 		b.WriteString("," + canonicalString(e.Path) + ")")
@@ -277,17 +287,17 @@ func writeCanonicalExpr(b *strings.Builder, expr query.Expression) bool {
 			b.WriteByte(')')
 		}
 	case *query.FunctionCall:
-		if e.Distinct || len(e.OrderBy) > 0 || e.Filter != nil {
+		if (e.Distinct && ctx == nil) || len(e.OrderBy) > 0 || e.Filter != nil {
 			return false
 		}
 		name := strings.ToLower(e.Name)
 		if name == "intdiv" && len(e.Args) == 2 {
 			b.WriteByte('(')
-			if !writeCanonicalExpr(b, e.Args[0]) {
+			if !writeCanonicalExprCtx(b, ctx, e.Args[0]) {
 				return false
 			}
 			b.WriteString(" DIV ")
-			if !writeCanonicalExpr(b, e.Args[1]) {
+			if !writeCanonicalExprCtx(b, ctx, e.Args[1]) {
 				return false
 			}
 			b.WriteByte(')')
@@ -302,7 +312,16 @@ func writeCanonicalExpr(b *strings.Builder, expr query.Expression) bool {
 			name = "curtime"
 		}
 		b.WriteString(name + "(")
-		if !writeCanonicalList(b, e.Args) {
+		if e.Distinct {
+			b.WriteString("distinct ")
+		}
+		if len(e.Args) == 1 && name == "count" {
+			if _, star := e.Args[0].(*query.StarExpr); star {
+				b.WriteString("0)") // MySQL stores COUNT(*) as count(0)
+				return true
+			}
+		}
+		if !writeCanonicalListCtx(b, ctx, e.Args) {
 			return false
 		}
 		b.WriteByte(')')
@@ -310,6 +329,10 @@ func writeCanonicalExpr(b *strings.Builder, expr query.Expression) bool {
 		return false
 	}
 	return true
+}
+
+func writeCanonicalExpr(b *strings.Builder, expr query.Expression) bool {
+	return writeCanonicalExprCtx(b, nil, expr)
 }
 
 // simpleCaseValue is the value a WHEN of a simple CASE compares with: the

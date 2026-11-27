@@ -997,14 +997,26 @@ func (cat *Catalog) tryViewSelect(stmt *query.SelectStmt, args []interface{}) (b
 		Limit:    stmt.Limit,
 		Offset:   stmt.Offset,
 	}
-	if view.Where != nil && stmt.Where != nil {
+	// The view's own table takes the outer name as its alias: references
+	// the view makes by its table's name (MySQL's canonical view text
+	// qualifies every column, `v1`.`id`) are renamed with it, or a view
+	// over a view failed with "column not found: v1.id".
+	viewWhere, viewColumns := view.Where, view.Columns
+	if len(view.Joins) == 0 && view.From.Alias == "" && !strings.EqualFold(mergedFrom.Alias, view.From.Name) {
+		viewWhere = requalifyExpr(view.Where, view.From.Name, mergedFrom.Alias)
+		viewColumns = make([]query.Expression, len(view.Columns))
+		for i, col := range view.Columns {
+			viewColumns[i] = requalifyExpr(col, view.From.Name, mergedFrom.Alias)
+		}
+	}
+	if viewWhere != nil && stmt.Where != nil {
 		mergedStmt.Where = &query.BinaryExpr{
-			Left:     view.Where,
+			Left:     viewWhere,
 			Operator: query.TokenAnd,
 			Right:    stmt.Where,
 		}
-	} else if view.Where != nil {
-		mergedStmt.Where = view.Where
+	} else if viewWhere != nil {
+		mergedStmt.Where = viewWhere
 	} else {
 		mergedStmt.Where = stmt.Where
 	}
@@ -1016,7 +1028,7 @@ func (cat *Catalog) tryViewSelect(stmt *query.SelectStmt, args []interface{}) (b
 		for _, col := range stmt.Columns {
 			if star, ok := col.(*query.StarExpr); ok && (star.Table == "" ||
 				strings.EqualFold(star.Table, stmt.From.Name) || strings.EqualFold(star.Table, stmt.From.Alias)) {
-				cols = append(cols, view.Columns...)
+				cols = append(cols, viewColumns...)
 				continue
 			}
 			cols = append(cols, col)
@@ -1152,6 +1164,47 @@ func rewriteViewRefsList(list []query.Expression, refs map[string]query.Expressi
 		}
 	}
 	return out
+}
+
+// requalifyExpr returns a copy of e whose column references qualified by
+// from are qualified by to instead.
+func requalifyExpr(e query.Expression, from, to string) query.Expression {
+	if e == nil {
+		return nil
+	}
+	holder := struct{ E query.Expression }{query.CloneExpression(e)}
+	var walk func(v reflect.Value)
+	walk = func(v reflect.Value) {
+		switch v.Kind() {
+		case reflect.Interface:
+			if v.IsNil() {
+				return
+			}
+			if q, ok := v.Interface().(*query.QualifiedIdentifier); ok {
+				if strings.EqualFold(q.Table, from) && v.CanSet() && v.Type() == expressionType {
+					v.Set(reflect.ValueOf(&query.QualifiedIdentifier{Table: to, Column: q.Column}))
+				}
+				return
+			}
+			walk(v.Elem())
+		case reflect.Pointer:
+			if !v.IsNil() {
+				walk(v.Elem())
+			}
+		case reflect.Struct:
+			for i := 0; i < v.NumField(); i++ {
+				if v.Type().Field(i).IsExported() {
+					walk(v.Field(i))
+				}
+			}
+		case reflect.Slice:
+			for i := 0; i < v.Len(); i++ {
+				walk(v.Index(i))
+			}
+		}
+	}
+	walk(reflect.ValueOf(&holder).Elem())
+	return holder.E
 }
 
 // rewriteViewRefs returns a copy of e in which references to the view's

@@ -1521,10 +1521,18 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   later are not the view's, duplicates are 1060. A statement reading a
   view whose definition no longer resolves fails with 1356
   (`invalidViewError`, from `nameMissingObject`), and CHECK TABLE of a
-  view checks its definition (`viewIsValid`). SHOW CREATE VIEW and
-  VIEWS.VIEW_DEFINITION still show the stored text, not MySQL's
-  canonical form; ALGORITHM and SQL SECURITY are read back from it
-  (`viewAlgorithm`, `viewSecurity`, `catalog_view.go`).
+  view checks its definition (`viewIsValid`). SHOW CREATE VIEW and VIEWS.VIEW_DEFINITION print MySQL's canonical
+  query text (`mysqlViewDefinitionLocked`, `catalog_view_definition.go`,
+  on the generated-column writer with a `viewWriter` context: columns
+  qualified by table (with the schema in VIEWS), items named, joins
+  parenthesized, count(0), AND/OR chains flat, NOT EXISTS as `exists(...)
+  is false`, ORDER BY n resolved, string introducers as written,
+  `StringLiteral.Introducer`) and the stored text for shapes it does not
+  write (derived tables, set operations, USING/NATURAL, windows, ...);
+  ALGORITHM and SQL SECURITY are read back from the stored text
+  (`viewAlgorithm`, `viewSecurity`, `catalog_view.go`). An inlined view's
+  references by its table's name follow the alias the merge gives it
+  (`requalifyExpr` in `tryViewSelect`).
 - **WITH ROLLUP grand total** — the level without group columns groups
   by a constant (`rollupLevel`), so a select list without aggregates
   still gives one total row.

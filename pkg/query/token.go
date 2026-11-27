@@ -333,6 +333,9 @@ type Token struct {
 	// Hex marks a hexadecimal or bit-value literal (0x41, x'41', b'01'):
 	// a binary string, which numeric contexts read as a number.
 	Hex bool
+	// Introducer is a string's character set introducer as written
+	// (_utf8mb4 of _utf8mb4'x'), "" without one.
+	Introducer string
 }
 
 // keywords maps keyword strings to token types

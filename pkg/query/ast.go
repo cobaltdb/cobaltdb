@@ -1074,6 +1074,9 @@ type StringLiteral struct {
 	// numbers and numeric columns read it as an unsigned number
 	// (HexNumber), as MySQL does.
 	Hex bool
+	// Introducer is the character set introducer written before the
+	// string (_utf8mb4), "" without one: MySQL's view text keeps it.
+	Introducer string
 }
 
 // HexNumber is the unsigned big-endian number of a hex literal's bytes:

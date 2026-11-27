@@ -421,7 +421,12 @@ func (l *Lexer) nextToken() Token {
 				// _utf8mb4'text', _binary 'x', _latin1 0x41: the character
 				// set introducer is dropped (mysqldump writes them in
 				// generated column and view definitions and binary data).
-				return l.NextToken()
+				// The string keeps it for MySQL's canonical view text.
+				next := l.NextToken()
+				if next.Type == TokenString {
+					next.Introducer = literal
+				}
+				return next
 			}
 			tok.Type = LookupKeyword(literal)
 			if tok.Type != TokenIdentifier && l.ch == '.' {
