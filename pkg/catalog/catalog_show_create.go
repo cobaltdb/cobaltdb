@@ -507,8 +507,57 @@ type routineDefinition struct {
 // expression (RETURNS does not match: a word boundary must follow).
 var functionReturnBody = regexp.MustCompile(`(?is)\bRETURN\b(.*)$`)
 
-// procedureBodyPattern finds the body of a CREATE PROCEDURE statement.
-var procedureBodyPattern = regexp.MustCompile(`(?is)^\s*CREATE\s+(?:DEFINER\s*=\s*\S+\s+)?PROCEDURE\s+(?:IF\s+NOT\s+EXISTS\s+)?\S+?\s*\(.*?\)\s*(.*?)\s*;?\s*$`)
+// procedureHeadPattern finds a CREATE PROCEDURE statement up to its
+// parameter list's opening parenthesis.
+var procedureHeadPattern = regexp.MustCompile(`(?is)^\s*CREATE\s+(?:DEFINER\s*=\s*\S+\s+)?(?:AGGREGATE\s+)?(?:PROCEDURE|FUNCTION)\s+(?:IF\s+NOT\s+EXISTS\s+)?[^(\s]+\s*\(`)
+
+// functionReturnsClause is a stored function's RETURNS type with its
+// attributes.
+var functionReturnsClause = regexp.MustCompile(`(?is)^\s*RETURNS\s+\w+(?:\s+(?:PRECISION|VARYING))?(?:\s*\([^)]*\))?(?:\s+(?:UNSIGNED|SIGNED|ZEROFILL|BINARY|CHARSET\s+\w+|CHARACTER\s+SET\s+\w+|COLLATE\s+\w+))*`)
+
+// routineCharacteristic is one characteristic before a routine's body.
+var routineCharacteristic = regexp.MustCompile(`(?is)^\s*(?:COMMENT\s+'(?:[^'\\]|\\.|'')*'|LANGUAGE\s+SQL|NOT\s+DETERMINISTIC|DETERMINISTIC|CONTAINS\s+SQL|NO\s+SQL|READS\s+SQL\s+DATA|MODIFIES\s+SQL\s+DATA|SQL\s+SECURITY\s+(?:DEFINER|INVOKER))`)
+
+// procedureBody is a CREATE PROCEDURE or FUNCTION statement's body as
+// MySQL keeps it for ROUTINE_DEFINITION: after the parameter list
+// (parentheses balanced, so VARCHAR(10) does not end it), a function's
+// RETURNS type and the characteristics.
+func procedureBody(sql string) (string, bool) {
+	loc := procedureHeadPattern.FindStringIndex(sql)
+	if loc == nil {
+		return "", false
+	}
+	depth, i := 1, loc[1]
+	for ; i < len(sql) && depth > 0; i++ {
+		switch c := sql[i]; c {
+		case '(':
+			depth++
+		case ')':
+			depth--
+		case '\'', '"', '`':
+			for i++; i < len(sql) && sql[i] != c; i++ {
+				if sql[i] == '\\' && c != '`' {
+					i++
+				}
+			}
+		}
+	}
+	if depth > 0 {
+		return "", false
+	}
+	rest := sql[i:]
+	if loc := functionReturnsClause.FindStringIndex(rest); loc != nil {
+		rest = rest[loc[1]:] // a function's RETURNS type
+	}
+	for {
+		loc := routineCharacteristic.FindStringIndex(rest)
+		if loc == nil {
+			break
+		}
+		rest = rest[loc[1]:]
+	}
+	return strings.TrimRight(strings.TrimSpace(rest), "; \t\r\n"), true
+}
 
 // routineDefinitions lists the stored procedures by name.
 func (c *Catalog) routineDefinitions() []routineDefinition {
@@ -518,10 +567,11 @@ func (c *Catalog) routineDefinitions() []routineDefinition {
 		body := sql
 		if stmt != nil && stmt.IsFunction {
 			fbody := "RETURN " + exprToSQL(stmt.Return)
-			if m := functionReturnBody.FindStringSubmatch(sql); stmt.Return != nil && m != nil {
-				fbody = "RETURN " + strings.TrimRight(strings.TrimSpace(m[1]), ";") // as written, as MySQL keeps it
-			}
-			if stmt.Return == nil {
+			if b, ok := procedureBody(sql); ok {
+				fbody = b // as written, as MySQL keeps it
+			} else if m := functionReturnBody.FindStringSubmatch(sql); stmt.Return != nil && m != nil {
+				fbody = "RETURN " + strings.TrimRight(strings.TrimSpace(m[1]), ";")
+			} else if stmt.Return == nil {
 				fbody = sql
 				if i := strings.Index(strings.ToUpper(sql), "BEGIN"); i >= 0 {
 					fbody = strings.TrimRight(strings.TrimSpace(sql[i:]), ";")
@@ -531,8 +581,8 @@ func (c *Catalog) routineDefinitions() []routineDefinition {
 				kind: "FUNCTION", returns: strings.ToLower(stmt.ReturnType), created: c.routineCreated[name]})
 			continue
 		}
-		if m := procedureBodyPattern.FindStringSubmatch(sql); m != nil {
-			body = m[1]
+		if b, ok := procedureBody(sql); ok {
+			body = b
 		}
 		out = append(out, routineDefinition{name: name, body: body, sql: sql, kind: "PROCEDURE", created: c.routineCreated[name]})
 	}

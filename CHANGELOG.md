@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- information_schema.ROUTINES.ROUTINE_DEFINITION is the routine's body,
+  as in MySQL: a parameter list with parentheses (VARCHAR(10)) no longer
+  leaves part of itself in front, characteristics (DETERMINISTIC, COMMENT,
+  SQL SECURITY, ...) are left out, and a function's BEGIN ... END body is
+  kept whole.
 - An expression default's COLUMN_DEFAULT (and SHOW COLUMNS Default) has
   its backslashes doubled as well as its quotes escaped, as in MySQL.
 - information_schema GENERATION_EXPRESSION, CHECK_CLAUSE and
