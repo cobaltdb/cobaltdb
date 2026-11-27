@@ -88,6 +88,7 @@ var mysqlSQLStates = map[uint16]string{
 	1830: "HY000", // ER_FK_COLUMN_NOT_NULL
 	1170: "42000", // ER_BLOB_KEY_WITHOUT_LENGTH
 	3109: "HY000", // ER_GENERATED_COLUMN_REF_AUTO_INC
+	1215: "HY000", // ER_CANNOT_ADD_FOREIGN
 	3152: "42000", // ER_JSON_USED_AS_KEY
 	1423: "HY000", // ER_NO_DEFAULT_FOR_VIEW_FIELD
 	1395: "HY000", // ER_VIEW_DELETE_MERGE_VIEW
@@ -323,6 +324,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 3780
 	case strings.HasPrefix(msg, "you can't delete all columns with alter table"):
 		return 1090
+	case msg == "cannot add foreign key constraint":
+		return 1215
 	case strings.HasPrefix(msg, "generated column '") && has("cannot refer to auto-increment column"):
 		return 3109
 	case strings.HasPrefix(msg, "blob/text column '") && has("used in key specification without a key length"):

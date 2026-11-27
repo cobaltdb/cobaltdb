@@ -614,6 +614,9 @@ func (c *Catalog) AlterTableAddForeignKeyConstraint(ctx context.Context, stmt *q
 	if err := foreignKeySetNullError(table, normalizedFK, name); err != nil {
 		return err
 	}
+	if err := storedGeneratedForeignKeyError(table, normalizedFK); err != nil {
+		return err
+	}
 	if err := foreignKeyTypesError(table, normalizedFK, name, c.foreignKeyParentLocked(table, normalizedFK)); err != nil {
 		return err
 	}
@@ -1617,6 +1620,11 @@ func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) (err error) {
 		withNew := TableDef{Columns: append(append([]ColumnDef(nil), table.Columns...), newCol)}
 		if err := generatedAutoIncrementError(&withNew); err != nil {
 			return err
+		}
+		for _, fk := range table.ForeignKeys {
+			if err := storedGeneratedForeignKeyError(&withNew, fk); err != nil {
+				return err
+			}
 		}
 	}
 	newCol.Collation = normalizeCollation(newCol.Collation)

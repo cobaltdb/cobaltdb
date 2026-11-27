@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -139,6 +140,36 @@ func foreignKeySetNullError(child *TableDef, fk ForeignKeyDef, name string) erro
 	return nil
 }
 
+// storedGeneratedForeignKeyError is MySQL's 1215 for a foreign key whose
+// action changes its columns (ON DELETE or ON UPDATE CASCADE, SET NULL or
+// SET DEFAULT) when a STORED generated column of child reads one of them:
+// InnoDB cannot recompute the stored value from a cascaded change. Checked
+// at CREATE TABLE, ADD FOREIGN KEY and when such a column is added.
+func storedGeneratedForeignKeyError(child *TableDef, fk ForeignKeyDef) error {
+	changes := func(action string) bool {
+		switch strings.ToUpper(action) {
+		case "CASCADE", "SET NULL", "SET DEFAULT":
+			return true
+		}
+		return false
+	}
+	if !changes(fk.OnDelete) && !changes(fk.OnUpdate) {
+		return nil
+	}
+	for i := range child.Columns {
+		gen := &child.Columns[i]
+		if gen.generatedExpr == nil || !strings.EqualFold(gen.GeneratedKind, "STORED") {
+			continue
+		}
+		for _, colName := range fk.Columns {
+			if expressionReadsColumn(gen.generatedExpr, colName) {
+				return errors.New("Cannot add foreign key constraint") //nolint:staticcheck // MySQL's message (1215)
+			}
+		}
+	}
+	return nil
+}
+
 // foreignKeyParentLocked is the table fk references (child itself for a
 // self-reference), nil when it does not exist (FOREIGN_KEY_CHECKS=0).
 func (c *Catalog) foreignKeyParentLocked(child *TableDef, fk ForeignKeyDef) *TableDef {
@@ -195,6 +226,11 @@ func (c *Catalog) foreignKeyTypesAfterChangeLocked(table *TableDef, column strin
 // those other tables declared on it before it existed (FOREIGN_KEY_CHECKS=0,
 // as dumps create tables in any order): MySQL refuses either (3780).
 func (c *Catalog) createdTableForeignKeyTypesLocked(table *TableDef) error {
+	for _, fk := range table.ForeignKeys {
+		if err := storedGeneratedForeignKeyError(table, fk); err != nil {
+			return err
+		}
+	}
 	for i, fk := range table.ForeignKeys {
 		if err := foreignKeySetNullError(table, fk, foreignKeyName(table, fk, i)); err != nil {
 			return err
