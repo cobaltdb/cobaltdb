@@ -2554,6 +2554,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   not shorten the default.
 - `-pprof-addr` (`cmd/cobaltdb-server/pprof.go`) serves runtime profiles
   on a loopback address only; use it for heap profiles under load.
+- Prepared statements (MySQL protocol): up to 65,535 placeholders each
+  (1390 past it) and 16,382 per connection (`maxMySQLPreparedParams`,
+  `maxMySQLPreparedStmts`; 1461).
 - MySQL statement size: `MySQLServer.SetMaxAllowedPacket`
   (`-mysql-max-allowed-packet`, `[mysql] max_allowed_packet`, default 64
   MiB) bounds COM_QUERY/PREPARE/EXECUTE; a larger command is drained and

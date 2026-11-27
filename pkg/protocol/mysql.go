@@ -34,10 +34,15 @@ const (
 	// maxConnLongDataBytes caps the aggregate long-data buffered across all
 	// prepared statements on a single connection (defense against a client that
 	// streams long data to many parameters/statements without executing them).
-	maxConnLongDataBytes   = 256 * 1024 * 1024
-	maxMySQLStmtFetchRows  = 1024
-	maxMySQLPreparedStmts  = 1024
-	maxMySQLPreparedParams = 1024
+	maxConnLongDataBytes  = 256 * 1024 * 1024
+	maxMySQLStmtFetchRows = 1024
+	// maxMySQLPreparedStmts is MySQL's default max_prepared_stmt_count
+	// (a server-wide limit there, per connection here) and
+	// maxMySQLPreparedParams the 65,535 placeholders a statement may hold
+	// (its count is 2 bytes in the prepare response). Both were 1024:
+	// Casdoor's batched INSERT of its built-in data has more parameters.
+	maxMySQLPreparedStmts  = 16382
+	maxMySQLPreparedParams = 65535
 	// defaultMaxAllowedPacket bounds a statement (COM_QUERY, COM_STMT_PREPARE,
 	// COM_STMT_EXECUTE) like MySQL's max_allowed_packet, whose MySQL 8
 	// default it matches (SetMaxAllowedPacket). It was a fixed 10,000
@@ -2604,10 +2609,10 @@ func (c *MySQLClient) handleStmtPrepare(sql string) error {
 	}
 	numParams := countPreparedParams(sql)
 	if numParams > maxMySQLPreparedParams {
-		return c.sendErrorPacket(0, "too many prepared statement parameters")
+		return c.sendErrorPacket(1390, "Prepared statement contains too many placeholders")
 	}
 	if len(c.getStmtMap()) >= maxMySQLPreparedStmts {
-		return c.sendErrorPacket(0, "too many prepared statements")
+		return c.sendErrorPacket(1461, fmt.Sprintf("Can't create more than max_prepared_stmt_count statements (current value: %d)", maxMySQLPreparedStmts))
 	}
 
 	// Deny preparation of statements the user may not execute (the metadata

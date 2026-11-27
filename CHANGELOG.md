@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A prepared statement may hold MySQL's 65,535 placeholders and a
+  connection may keep 16,382 prepared statements (MySQL's
+  max_prepared_stmt_count); both limits were 1,024, so Casdoor's first
+  start, which inserts its built-in data with one batched INSERT, failed.
+  The errors are MySQL's 1390 and 1461 instead of 1105.
 - ALTER COLUMN ... SET/DROP DEFAULT and SET VISIBLE/INVISIBLE name a
   column of the table before the statement that no other action of it
   drops or changes, as in MySQL (1054 otherwise): `ALTER COLUMN a SET

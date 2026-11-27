@@ -255,7 +255,7 @@ func TestHandleStmtPrepare(t *testing.T) {
 		if len(client.stmts) != maxMySQLPreparedStmts {
 			t.Fatalf("prepared statement count changed: got %d want %d", len(client.stmts), maxMySQLPreparedStmts)
 		}
-		if !strings.Contains(conn.writeBuf.String(), "too many prepared statements") {
+		if !strings.Contains(conn.writeBuf.String(), "Can't create more than max_prepared_stmt_count statements (current value: 16382)") {
 			t.Fatalf("expected error packet to mention statement limit, got %q", conn.writeBuf.String())
 		}
 	})
@@ -290,8 +290,25 @@ func TestHandleStmtPrepare(t *testing.T) {
 		if len(client.stmts) != 0 {
 			t.Fatalf("too many params registered statements: %d", len(client.stmts))
 		}
-		if !strings.Contains(conn.writeBuf.String(), "too many prepared statement parameters") {
+		if !strings.Contains(conn.writeBuf.String(), "Prepared statement contains too many placeholders") {
 			t.Fatalf("expected parameter limit error packet, got %q", conn.writeBuf.String())
+		}
+	})
+
+	// MySQL takes up to 65,535 placeholders: Casdoor's first start inserts
+	// its built-in data with one batched INSERT of more than 1,024 (the
+	// old limit, which stopped it with 1105).
+	t.Run("AcceptsBatchedInsertParams", func(t *testing.T) {
+		if _, err := db.Exec(ctx, "CREATE TABLE prep_batch (a INT, b VARCHAR(10))"); err != nil {
+			t.Fatal(err)
+		}
+		client, conn := newTestClient(db)
+		sql := "INSERT INTO prep_batch (a, b) VALUES " + strings.TrimSuffix(strings.Repeat("(?, ?),", 2500), ",")
+		if err := client.handleStmtPrepare(sql); err != nil {
+			t.Fatalf("handleStmtPrepare returned transport error: %v", err)
+		}
+		if len(client.stmts) != 1 {
+			t.Fatalf("5000-parameter INSERT not prepared: %q", conn.writeBuf.String())
 		}
 	})
 

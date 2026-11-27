@@ -22,6 +22,7 @@ import (
 // mysqlSQLStates maps the error codes the server sends to their SQLSTATE;
 // any other code is HY000.
 var mysqlSQLStates = map[uint16]string{
+	1461: "42000", // ER_MAX_PREPARED_STMT_COUNT_REACHED
 	3020: "2201E", // ER_INVALID_ARGUMENT_FOR_LOGARITHM
 	1040: "08004", // ER_CON_COUNT_ERROR
 	1045: "28000", // ER_ACCESS_DENIED_ERROR
