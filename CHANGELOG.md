@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- XA statements need no administrator over the native protocol: they are
+  transaction control, like BEGIN, and the branch's statements are
+  checked themselves.
 - XA transactions: XA START/BEGIN, XA END, XA PREPARE, XA COMMIT [ONE
   PHASE], XA ROLLBACK and XA RECOVER [CONVERT XID] follow MySQL's states
   and errors (1397-1400, 1440; JOIN/RESUME/SUSPEND are 1398). XA PREPARE

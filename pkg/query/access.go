@@ -123,6 +123,10 @@ func RequiredTableAccess(stmt Statement) (checks []TableAccess, adminOnly, table
 		return RequiredTableAccess(&SelectStmt{Columns: s.Exprs})
 	case *GetDiagnosticsStmt, *SignalStmt:
 		return nil, false, true // reads the session's diagnostics
+	case *XAStmt:
+		// Transaction control, like BEGIN and COMMIT: the statements of the
+		// branch are checked themselves.
+		return nil, false, true
 	case *PrepareStmt, *DeallocatePrepareStmt:
 		// Only names text in the session; EXECUTE runs it.
 		return nil, false, true
