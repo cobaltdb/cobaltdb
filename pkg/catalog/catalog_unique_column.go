@@ -25,7 +25,7 @@ func (c *Catalog) UniqueColumnsWithoutIndex(table string) []string {
 	}
 	var out []string
 	for _, col := range t.Columns {
-		if col.Unique && !col.PrimaryKey && !covered[strings.ToLower(col.Name)] {
+		if col.Unique && !covered[strings.ToLower(col.Name)] {
 			out = append(out, col.Name)
 		}
 	}

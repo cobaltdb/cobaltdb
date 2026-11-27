@@ -1892,7 +1892,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
 - **Column-level UNIQUE is an index** — an unnamed column UNIQUE becomes
   a unique index named after the column (`DB.indexUniqueColumns`,
   `pkg/engine/unique_column_index.go`, from CREATE TABLE, ADD COLUMN,
-  MODIFY/CHANGE and on open for older databases) and
+  MODIFY/CHANGE and on open for older databases; primary key columns
+  too, as MySQL keeps such a key) and
   `ColumnDef.Unique` is cleared (`Catalog.ClearColumnUnique`), so the
   index is the constraint and DROP INDEX removes it, as in MySQL. A
   column still flagged (index creation failed on duplicate rows) is

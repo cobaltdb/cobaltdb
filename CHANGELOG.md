@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A column UNIQUE on a primary key column (`id INT PRIMARY KEY UNIQUE`,
+  or a column of a composite primary key) is a unique key of its own, as
+  in MySQL: it was a column flag, checked by reading the whole table on
+  every write and missing from SHOW CREATE TABLE. Existing tables get the
+  key when the database is opened.
 - SOUNDEX skips bytes that are no UTF-8 (a binary string's), as MySQL
   does; such a byte was taken as a first letter.
 - The number 0 compared with a DATE, DATETIME or TIMESTAMP column is the
