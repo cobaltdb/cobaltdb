@@ -1,0 +1,42 @@
+package integration
+
+import (
+	"context"
+	"testing"
+
+	"github.com/cobaltdb/cobaltdb/pkg/engine"
+)
+
+// An INTERVAL's amount is any expression in MySQL: INTERVAL (h * 60 + m)
+// MINUTE, INTERVAL DAYOFWEEK(d) - 1 DAY. Superset's MySQL time grains use
+// both, and every chart grouped by second, minute, week, month or year
+// failed with 1064. Results copied from MySQL 8.4.
+func TestIntervalExpressionAmounts(t *testing.T) {
+	db, err := engine.Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	for _, c := range []struct{ q, want string }{
+		{"SELECT DATE_ADD(DATE(TIMESTAMP '2025-05-14 13:47:21'), INTERVAL (HOUR(TIMESTAMP '2025-05-14 13:47:21')*60*60 + MINUTE(TIMESTAMP '2025-05-14 13:47:21')*60 + SECOND(TIMESTAMP '2025-05-14 13:47:21')) SECOND) a", "2025-05-14 13:47:21"},
+		{"SELECT DATE_ADD(DATE(TIMESTAMP '2025-05-14 13:47:21'), INTERVAL (HOUR(TIMESTAMP '2025-05-14 13:47:21')*60 + MINUTE(TIMESTAMP '2025-05-14 13:47:21')) MINUTE) b", "2025-05-14 13:47:00"},
+		{"SELECT DATE(DATE_SUB(TIMESTAMP '2025-05-14 13:47:21', INTERVAL DAYOFWEEK(TIMESTAMP '2025-05-14 13:47:21') - 1 DAY)) c", "2025-05-11"},
+		{"SELECT DATE(DATE_SUB(TIMESTAMP '2025-05-14 13:47:21', INTERVAL DAYOFWEEK(DATE_SUB(TIMESTAMP '2025-05-14 13:47:21', INTERVAL 1 DAY)) - 1 DAY)) d", "2025-05-12"},
+		{"SELECT MAKEDATE(YEAR(TIMESTAMP '2025-05-14 13:47:21'), 1) + INTERVAL QUARTER(TIMESTAMP '2025-05-14 13:47:21') QUARTER - INTERVAL 1 QUARTER e", "2025-04-01"},
+		{"SELECT TIMESTAMP '2025-05-14 13:47:21' + INTERVAL 2 * 3 DAY f", "2025-05-20 13:47:21"},
+		{"SELECT TIMESTAMP '2025-05-14 13:47:21' - INTERVAL 1 + 1 HOUR g", "2025-05-14 11:47:21"},
+		{"SELECT DATE_ADD(TIMESTAMP '2025-05-14 13:47:21', INTERVAL -(2) DAY) h", "2025-05-12 13:47:21"},
+		{"SELECT TIMESTAMP '2025-05-14 13:47:21' + INTERVAL '1' + '2' DAY i", "2025-05-17 13:47:21"},
+		{"SELECT DATE_ADD(TIMESTAMP '2025-05-14 13:47:21', INTERVAL (1) DAY) k", "2025-05-15 13:47:21"},
+		{"SELECT DATE_ADD(TIMESTAMP '2025-05-14 13:47:21', INTERVAL (1 + 1) DAY) l", "2025-05-16 13:47:21"},
+		{"SELECT DATE_ADD(TIMESTAMP '2025-05-14 13:47:21', INTERVAL 1 + 1 DAY) m", "2025-05-16 13:47:21"},
+		{"SELECT DATE_ADD(TIMESTAMP '2025-05-14 13:47:21', INTERVAL HOUR(TIMESTAMP '2025-05-14 13:47:21') HOUR) n", "2025-05-15 02:47:21"},
+		{"SELECT DATE_ADD(TIMESTAMP '2025-05-14 13:47:21', INTERVAL - 1 DAY) o, TIMESTAMP '2025-05-14 13:47:21' + INTERVAL 1 DAY + INTERVAL 2 HOUR p", "2025-05-13 13:47:21|2025-05-15 15:47:21"},
+		{"SELECT INTERVAL(23, 1, 15, 17, 30, 44, 200), INTERVAL (5, 1)", "3|1"},
+	} {
+		if got := rowsToStr(t, db, ctx, c.q); got != c.want {
+			t.Errorf("%s\n got %s\nwant %s", c.q, got, c.want)
+		}
+	}
+}

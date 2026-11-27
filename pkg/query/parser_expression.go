@@ -988,8 +988,7 @@ func (p *Parser) parsePrimary() (Expression, error) {
 			// used in DATE_ADD/DATE_SUB and date +/- arithmetic. Only when it is
 			// NOT `interval.col` or `interval(...)`; a shape that isn't a real
 			// interval backtracks so a column literally named "interval" still works.
-			if strings.EqualFold(tok.Literal, "INTERVAL") &&
-				p.current().Type != TokenDot && p.current().Type != TokenLParen {
+			if strings.EqualFold(tok.Literal, "INTERVAL") && p.current().Type != TokenDot {
 				if iv, ok, _ := p.tryParseIntervalTail(); ok {
 					return iv, nil
 				}
@@ -1015,16 +1014,19 @@ func (p *Parser) parsePrimary() (Expression, error) {
 }
 
 // tryParseIntervalTail parses the `<value> <unit>` tail of an INTERVAL literal
-// after the INTERVAL keyword has been consumed. It returns ok=false (restoring
-// the parser position) when the following tokens are not an interval — e.g. a
-// column literally named "interval" — so bare-identifier usage still works.
+// after the INTERVAL keyword has been consumed. The value is any expression,
+// as in MySQL's grammar (INTERVAL DAYOFWEEK(d) - 1 DAY, INTERVAL (h * 60 + m)
+// MINUTE: Superset's time grains); it ends at the unit. It returns ok=false
+// (restoring the parser position) when the following tokens are not an
+// interval — e.g. a column literally named "interval", or the INTERVAL(n,
+// ...) function — so those still parse.
 func (p *Parser) tryParseIntervalTail() (Expression, bool, error) {
 	savedPos := p.pos
 	savedPH := p.placeholderCount
 	if isStructuralKeyword(p.current().Type) || p.current().Type == TokenEOF {
 		return nil, false, nil
 	}
-	val, err := p.parsePrimary()
+	val, err := p.parseExpression()
 	if err != nil {
 		p.pos = savedPos
 		p.placeholderCount = savedPH
@@ -1314,8 +1316,7 @@ func (p *Parser) parseIdentifierOrFunction() (Expression, error) {
 	// DATE_ADD/DATE_SUB and `date +/- INTERVAL ...` arithmetic. Skip when it is
 	// `interval.col` or `interval(...)`; a shape that isn't a real interval
 	// backtracks so a column literally named "interval" still parses.
-	if strings.EqualFold(tok.Literal, "INTERVAL") &&
-		p.current().Type != TokenDot && p.current().Type != TokenLParen {
+	if strings.EqualFold(tok.Literal, "INTERVAL") && p.current().Type != TokenDot {
 		if iv, ok, _ := p.tryParseIntervalTail(); ok {
 			return iv, nil
 		}

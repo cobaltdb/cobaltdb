@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- An INTERVAL's amount may be any expression, as in MySQL: `INTERVAL
+  DAYOFWEEK(d) - 1 DAY`, `INTERVAL (HOUR(t) * 60 + MINUTE(t)) MINUTE`,
+  `INTERVAL 2 * 3 DAY`. Only literals, function calls and parenthesis-free
+  operands parsed, so Superset's MySQL time grains (second, minute, week,
+  month, year) failed with 1064. `INTERVAL(n, ...)` is still the function.
+
 - SHOW CREATE TABLE (CHECK constraints, generated columns) and view
   texts print a one-value `x IN (v)` as `(x = v)` and `NOT IN (v)` as
   `(x <> v)`, as MySQL does: Superset's `CHECK (datasource_type IN
