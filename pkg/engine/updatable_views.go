@@ -213,6 +213,9 @@ func (db *DB) rewriteViewDML(ctx context.Context, stmt query.Statement, args []i
 		if db.catalog.HasInsteadOfTrigger(s.Table, "INSERT") {
 			return stmt, nil // the view's INSTEAD OF trigger handles the write
 		}
+		if out, ok, err := db.joinViewInsert(s); ok {
+			return out, err
+		}
 		t, isView, err := db.resolveViewTarget(s.Table, "INSERT")
 		if err != nil || !isView {
 			return stmt, err
@@ -666,117 +669,11 @@ func (db *DB) joinViewUpdate(s *query.UpdateStmt) (query.Statement, bool, error)
 	if every, _ := query.ViewWriteBlockers(view); every {
 		return nil, true, notUpdatable
 	}
-	type joined struct {
-		qualifier string
-		columns   []string
+	m, err := db.mapJoinViewColumns(view, notUpdatable)
+	if err != nil {
+		return nil, true, err
 	}
-	refs := []*query.TableRef{view.From}
-	for _, j := range view.Joins {
-		if j == nil || j.Natural || len(j.Using) > 0 {
-			return nil, true, notUpdatable
-		}
-		switch j.Type {
-		case query.TokenLeft, query.TokenRight, query.TokenOuter, query.TokenFull:
-			return nil, true, notUpdatable // MySQL writes through inner joins only
-		}
-		refs = append(refs, j.Table)
-	}
-	var tables []joined
-	for _, ref := range refs {
-		if ref == nil || ref.Name == "" || ref.Subquery != nil || ref.SubqueryStmt != nil || ref.JoinGroup != nil ||
-			ref.JSONTable != nil || ref.Lateral {
-			return nil, true, notUpdatable
-		}
-		def, err := db.catalog.GetTable(ref.Name)
-		if err != nil {
-			return nil, true, notUpdatable // a view in the join
-		}
-		q := ref.Alias
-		if q == "" {
-			q = ref.Name
-		}
-		jt := joined{qualifier: q}
-		for _, c := range def.Columns {
-			if !c.Hidden && !c.Invisible {
-				jt.columns = append(jt.columns, c.Name)
-			}
-		}
-		tables = append(tables, jt)
-	}
-	ownerOf := func(col string) (string, string, bool) {
-		owner, name := "", ""
-		for _, t := range tables {
-			for _, c := range t.columns {
-				if strings.EqualFold(c, col) {
-					if owner != "" {
-						return "", "", false // ambiguous
-					}
-					owner, name = t.qualifier, c
-				}
-			}
-		}
-		return owner, name, owner != ""
-	}
-	exprs := map[string]query.Expression{} // view column -> expression over the tables
-	owners := map[string]string{}          // view column -> its table, for plain columns
-	bases := map[string]string{}           // view column -> its base column
-	add := func(name, q, base string) {
-		lc := strings.ToLower(name)
-		exprs[lc] = &query.QualifiedIdentifier{Table: q, Column: base}
-		owners[lc], bases[lc] = q, base
-	}
-	for _, item := range view.Columns {
-		expr, alias := item, ""
-		if a, ok := item.(*query.AliasExpr); ok {
-			expr, alias = a.Expr, a.Alias
-		}
-		if hasAggregateCall(expr) {
-			return nil, true, notUpdatable
-		}
-		switch x := expr.(type) {
-		case *query.StarExpr:
-			for _, t := range tables {
-				if x.Table == "" || strings.EqualFold(x.Table, t.qualifier) {
-					for _, c := range t.columns {
-						add(c, t.qualifier, c)
-					}
-				}
-			}
-			continue
-		case *query.QualifiedIdentifier:
-			if x.Column == "*" {
-				return nil, true, notUpdatable
-			}
-			q, base := x.Table, x.Column
-			for _, t := range tables {
-				if strings.EqualFold(t.qualifier, q) {
-					q = t.qualifier
-				}
-			}
-			name := alias
-			if name == "" {
-				name = base
-			}
-			add(name, q, base)
-			continue
-		case *query.Identifier:
-			if !strings.Contains(x.Name, ".") {
-				q, base, ok := ownerOf(x.Name)
-				if !ok {
-					return nil, true, notUpdatable
-				}
-				name := alias
-				if name == "" {
-					name = base
-				}
-				add(name, q, base)
-				continue
-			}
-		}
-		if alias != "" {
-			exprs[strings.ToLower(alias)] = expr // computed: not updatable
-		}
-	}
+	refs, exprs, owners, bases := m.refs, m.exprs, m.owners, m.bases
 	target := ""
 	sets := make([]*query.SetClause, 0, len(s.Set))
 	for _, set := range s.Set {
@@ -822,4 +719,241 @@ func (db *DB) joinViewUpdate(s *query.UpdateStmt) (query.Statement, bool, error)
 		Joins:  joins,
 		Where:  andExprs(query.CloneExpression(view.Where), substituteColumns(s.Where, exprs, s.Alias, s.Table)),
 	}, true, nil
+}
+
+// joinViewColumns maps the columns of a view over inner joins of base
+// tables: refs are the joined tables, exprs each view column (lower case)
+// as an expression over them, owners and bases a plain column's table
+// qualifier and base column; computed is set when some view column is an
+// expression.
+type joinViewColumns struct {
+	refs     []*query.TableRef
+	exprs    map[string]query.Expression
+	owners   map[string]string
+	bases    map[string]string
+	computed bool
+}
+
+// mapJoinViewColumns maps view's columns onto its joined base tables, or
+// fails with notUpdatable for outer, USING or NATURAL joins, joins of
+// views or derived tables and columns it cannot place.
+func (db *DB) mapJoinViewColumns(view *query.SelectStmt, notUpdatable error) (*joinViewColumns, error) {
+	m := &joinViewColumns{}
+	type joined struct {
+		qualifier string
+		columns   []string
+	}
+	refs := []*query.TableRef{view.From}
+	for _, j := range view.Joins {
+		if j == nil || j.Natural || len(j.Using) > 0 {
+			return nil, notUpdatable
+		}
+		switch j.Type {
+		case query.TokenLeft, query.TokenRight, query.TokenOuter, query.TokenFull:
+			return nil, notUpdatable // MySQL writes through inner joins only
+		}
+		refs = append(refs, j.Table)
+	}
+	var tables []joined
+	for _, ref := range refs {
+		if ref == nil || ref.Name == "" || ref.Subquery != nil || ref.SubqueryStmt != nil || ref.JoinGroup != nil ||
+			ref.JSONTable != nil || ref.Lateral {
+			return nil, notUpdatable
+		}
+		def, err := db.catalog.GetTable(ref.Name)
+		if err != nil {
+			return nil, notUpdatable // a view in the join
+		}
+		q := ref.Alias
+		if q == "" {
+			q = ref.Name
+		}
+		jt := joined{qualifier: q}
+		for _, c := range def.Columns {
+			if !c.Hidden && !c.Invisible {
+				jt.columns = append(jt.columns, c.Name)
+			}
+		}
+		tables = append(tables, jt)
+	}
+	ownerOf := func(col string) (string, string, bool) {
+		owner, name := "", ""
+		for _, t := range tables {
+			for _, c := range t.columns {
+				if strings.EqualFold(c, col) {
+					if owner != "" {
+						return "", "", false // ambiguous
+					}
+					owner, name = t.qualifier, c
+				}
+			}
+		}
+		return owner, name, owner != ""
+	}
+	exprs := map[string]query.Expression{} // view column -> expression over the tables
+	owners := map[string]string{}          // view column -> its table, for plain columns
+	bases := map[string]string{}           // view column -> its base column
+	add := func(name, q, base string) {
+		lc := strings.ToLower(name)
+		exprs[lc] = &query.QualifiedIdentifier{Table: q, Column: base}
+		owners[lc], bases[lc] = q, base
+	}
+	for _, item := range view.Columns {
+		expr, alias := item, ""
+		if a, ok := item.(*query.AliasExpr); ok {
+			expr, alias = a.Expr, a.Alias
+		}
+		if hasAggregateCall(expr) {
+			return nil, notUpdatable
+		}
+		switch x := expr.(type) {
+		case *query.StarExpr:
+			for _, t := range tables {
+				if x.Table == "" || strings.EqualFold(x.Table, t.qualifier) {
+					for _, c := range t.columns {
+						add(c, t.qualifier, c)
+					}
+				}
+			}
+			continue
+		case *query.QualifiedIdentifier:
+			if x.Column == "*" {
+				return nil, notUpdatable
+			}
+			q, base := x.Table, x.Column
+			for _, t := range tables {
+				if strings.EqualFold(t.qualifier, q) {
+					q = t.qualifier
+				}
+			}
+			name := alias
+			if name == "" {
+				name = base
+			}
+			add(name, q, base)
+			continue
+		case *query.Identifier:
+			if !strings.Contains(x.Name, ".") {
+				q, base, ok := ownerOf(x.Name)
+				if !ok {
+					return nil, notUpdatable
+				}
+				name := alias
+				if name == "" {
+					name = base
+				}
+				add(name, q, base)
+				continue
+			}
+		}
+		m.computed = true
+		if alias != "" {
+			exprs[strings.ToLower(alias)] = expr // computed: not updatable
+		}
+	}
+	m.refs, m.exprs, m.owners, m.bases = refs, exprs, owners, bases
+	return m, nil
+}
+
+// joinViewInsert rewrites an INSERT into a view over inner joins of base
+// tables into an INSERT into one of them, as MySQL inserts through such a
+// view: the statement names its columns (1394 otherwise), all of one base
+// table (1393), and the view computes none of its columns (1471). REPLACE
+// is refused as a delete through the join view (1395). ok is false when
+// s does not name a join view.
+func (db *DB) joinViewInsert(s *query.InsertStmt) (query.Statement, bool, error) {
+	if _, found := db.catalog.ColumnExists(s.Table, ""); found {
+		return nil, false, nil // a table
+	}
+	view, err := db.catalog.GetView(s.Table)
+	if err != nil || view == nil || len(view.Joins) == 0 {
+		return nil, false, nil //nolint:nilerr // no join view: the other paths answer
+	}
+	if s.ConflictAction == query.ConflictReplace {
+		return nil, true, fmt.Errorf("Can not delete from join view '%s'", s.Table) //nolint:staticcheck // MySQL's message (1395)
+	}
+	notInsertable := viewNotUpdatable(s.Table, "INSERT")
+	if db.catalog.ViewIsTemptable(s.Table) || db.catalog.ViewHasCheckOption(s.Table) ||
+		len(view.GroupBy) > 0 || view.Having != nil || view.Distinct || view.Limit != nil || view.Offset != nil ||
+		len(s.Returning) > 0 || len(s.Partitions) > 0 || view.From == nil {
+		return nil, true, notInsertable
+	}
+	if every, insertDelete := query.ViewWriteBlockers(view); every || insertDelete {
+		return nil, true, notInsertable
+	}
+	m, err := db.mapJoinViewColumns(view, notInsertable)
+	if err != nil {
+		return nil, true, err
+	}
+	if m.computed {
+		return nil, true, notInsertable
+	}
+	if len(s.Columns) == 0 {
+		return nil, true, fmt.Errorf("Can not insert into join view '%s' without fields list", s.Table) //nolint:staticcheck // MySQL's message (1394)
+	}
+	target := ""
+	place := func(col string) (string, error) {
+		lc := strings.ToLower(col)
+		if _, ok := m.exprs[lc]; !ok {
+			return "", fmt.Errorf("Unknown column '%s' in 'field list'", col) //nolint:staticcheck // MySQL's message (1054)
+		}
+		q := m.owners[lc]
+		if target == "" {
+			target = q
+		} else if !strings.EqualFold(target, q) {
+			return "", fmt.Errorf("Can not modify more than one base table through a join view '%s'", s.Table) //nolint:staticcheck // MySQL's message (1393)
+		}
+		return m.bases[lc], nil
+	}
+	cp := *s
+	cp.Columns = make([]string, len(s.Columns))
+	for i, col := range s.Columns {
+		if cp.Columns[i], err = place(col); err != nil {
+			return nil, true, err
+		}
+	}
+	// The target table's view columns read its base columns in ON
+	// DUPLICATE KEY UPDATE; the other tables' stay qualified (unknown
+	// there, as in MySQL).
+	own := map[string]query.Expression{}
+	for lc, q := range m.owners {
+		if strings.EqualFold(q, target) {
+			own[lc] = &query.Identifier{Name: m.bases[lc]}
+		} else {
+			own[lc] = m.exprs[lc]
+		}
+	}
+	if s.OnConflict != nil {
+		oc := *s.OnConflict
+		oc.DoUpdate = make([]*query.SetClause, len(s.OnConflict.DoUpdate))
+		for i, set := range s.OnConflict.DoUpdate {
+			base, err := place(set.Column)
+			if err != nil {
+				return nil, true, err
+			}
+			c := *set
+			c.Table, c.Column = "", base
+			c.Value = substituteColumns(set.Value, own, "", s.Table)
+			oc.DoUpdate[i] = &c
+		}
+		oc.Columns = make([]string, len(s.OnConflict.Columns))
+		for i, col := range s.OnConflict.Columns {
+			if oc.Columns[i], err = place(col); err != nil {
+				return nil, true, err
+			}
+		}
+		oc.Where = substituteColumns(s.OnConflict.Where, own, "", s.Table)
+		cp.OnConflict = &oc
+	}
+	for _, ref := range m.refs {
+		q := ref.Alias
+		if q == "" {
+			q = ref.Name
+		}
+		if strings.EqualFold(q, target) {
+			cp.Table = ref.Name
+			return &cp, true, nil
+		}
+	}
+	return nil, true, notInsertable
 }

@@ -1554,10 +1554,14 @@ func (c *Catalog) resolvePKConflict(tree btree.TreeStore, table *TableDef, stmt 
 }
 
 // ErrNoDefaultValue reports a NOT NULL column without a default that an
-// INSERT left out (MySQL 1364, "Field 'c' doesn't have a default value").
-type ErrNoDefaultValue struct{ Column string }
+// INSERT left out (MySQL 1364, "Field 'c' doesn't have a default value"),
+// or, for an INSERT through a view (View), MySQL's 1423 naming the view.
+type ErrNoDefaultValue struct{ Column, View string }
 
 func (e *ErrNoDefaultValue) Error() string {
+	if e.View != "" {
+		return "Field of view '" + e.View + "' underlying table doesn't have a default value"
+	}
 	return "Field '" + e.Column + "' doesn't have a default value"
 }
 
@@ -1823,12 +1827,12 @@ func (c *Catalog) buildInsertRow(table *TableDef, insertColIndices []int, insert
 					continue
 				}
 				if lenient, _ := lenientWrite(); !lenient {
-					return &ErrNoDefaultValue{Column: col.Name}
+					return &ErrNoDefaultValue{Column: col.Name, View: insertView()}
 				}
 				// Non-strict: the implicit default (NULL for a nullable
 				// column whose default was dropped), with MySQL's 1364
 				// warning (none was recorded).
-				noteWarning(&ErrNoDefaultValue{Column: col.Name})
+				noteWarning(&ErrNoDefaultValue{Column: col.Name, View: insertView()})
 				if col.NotNull || col.PrimaryKey {
 					omittedNoDefault = append(omittedNoDefault, i)
 				}

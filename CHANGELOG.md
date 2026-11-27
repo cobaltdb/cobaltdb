@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- INSERT into a view over inner joins inserts into the one base table its
+  named columns belong to, as in MySQL (INSERT ... SELECT, INSERT ... SET
+  and ON DUPLICATE KEY UPDATE too); every such INSERT failed with 1471.
+  Naming no columns is 1394, columns of two tables 1393, REPLACE 1395; a
+  view computing a column or over an outer join stays 1471 (CHECK OPTION
+  and USING joins are not supported yet). A base column left out without
+  a default in an INSERT through any view is MySQL's 1423 naming the
+  view, and an unknown column in INSERT ... SELECT's SELECT is 1054 (was
+  1105) over the MySQL protocol.
 - GROUP_CONCAT(... ORDER BY ...) orders rows as MySQL's sort tree does: a
   NULL key compares as its type's zero value (0, '', the zero date or
   time) instead of sorting first, rows with equal keys come out in reverse

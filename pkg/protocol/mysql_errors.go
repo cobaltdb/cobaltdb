@@ -84,6 +84,8 @@ var mysqlSQLStates = map[uint16]string{
 	1348: "HY000", // ER_NONUPDATEABLE_COLUMN
 	1471: "HY000", // ER_NON_INSERTABLE_TABLE
 	1393: "HY000", // ER_VIEW_MULTIUPDATE
+	1394: "HY000", // ER_VIEW_NO_INSERT_FIELD_LIST
+	1423: "HY000", // ER_NO_DEFAULT_FOR_VIEW_FIELD
 	1395: "HY000", // ER_VIEW_DELETE_MERGE_VIEW
 	1369: "HY000", // ER_VIEW_CHECK_FAILED
 	1288: "HY000", // ER_NON_UPDATABLE_TABLE
@@ -228,7 +230,9 @@ func mysqlErrorCode(err error) uint16 {
 	if errors.As(err, &missing) {
 		return 1305 // ER_SP_DOES_NOT_EXIST
 	}
-	msg := strings.ToLower(err.Error())
+	// INSERT ... SELECT wraps its SELECT's errors; the message sent drops
+	// the prefix (sanitizeMySQLError), so the code is the error's own.
+	msg := strings.TrimPrefix(strings.ToLower(err.Error()), "insert...select failed: ")
 	has := func(parts ...string) bool {
 		for _, p := range parts {
 			if strings.Contains(msg, p) {
@@ -388,6 +392,10 @@ func mysqlErrorCode(err error) uint16 {
 		return 1111
 	case has("you cannot use the window function"):
 		return 3593
+	case strings.HasPrefix(msg, "field of view '") && has("underlying table doesn't have a default value"):
+		return 1423
+	case strings.HasPrefix(msg, "can not insert into join view '"):
+		return 1394
 	case has("doesn't have a default value"):
 		return 1364
 	case has("not null constraint failed", "cannot be null"):
@@ -916,6 +924,14 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 	case 1393:
 		if name, ok := strings.CutPrefix(msg, "Can not modify more than one base table through a join view '"); ok && !strings.Contains(name, ".") {
 			return "Can not modify more than one base table through a join view '" + db + "." + name
+		}
+	case 1394:
+		if name, ok := strings.CutPrefix(msg, "Can not insert into join view '"); ok && !strings.Contains(name, ".") {
+			return "Can not insert into join view '" + db + "." + name
+		}
+	case 1423:
+		if name, ok := strings.CutPrefix(msg, "Field of view '"); ok && !strings.Contains(name[:max(strings.Index(name, "'"), 0)], ".") {
+			return "Field of view '" + db + "." + name
 		}
 	case 1051:
 		if m := unknownTableBare.FindStringSubmatch(msg); m != nil {

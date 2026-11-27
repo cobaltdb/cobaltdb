@@ -633,8 +633,13 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 	}
 	// A write through an updatable view runs against its base table
 	// (updatable_views.go).
+	viewStmt := stmt
 	if stmt, err = db.rewriteViewDML(ctx, stmt, args); err != nil {
 		return Result{}, err
+	}
+	if ins, ok := viewStmt.(*query.InsertStmt); ok && stmt != viewStmt {
+		// A base column left out without a default names the view (1423).
+		defer catalog.BindInsertView(ins.Table)()
 	}
 
 	switch s := stmt.(type) {

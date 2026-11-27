@@ -1538,7 +1538,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   views (`Catalog.ViewIsTemptable`, from the stored text) and views with
   outer joins/grouping/aggregates/DISTINCT/LIMIT are 1288; an UPDATE of a
   view over inner joins of base tables becomes the multi-table UPDATE of
-  its joins (`joinViewUpdate`; one base table per statement, 1393);
+  its joins (`joinViewUpdate`; one base table per statement, 1393); an
+  INSERT into one becomes an INSERT into the base table its named columns
+  belong to (`joinViewInsert`, sharing `mapJoinViewColumns`; 1394 without
+  a column list, 1395 for REPLACE); INSERTs through views bind the view's
+  name (`catalog.BindInsertView`) so a missing default is 1423;
   window functions, select-list subqueries and WHERE subqueries reading
   the written table refuse writes as in MySQL (`query.ViewWriteBlockers`,
   `query.SubqueryTablesIn`);
