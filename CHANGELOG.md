@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- SHOW CREATE TABLE (CHECK constraints, generated columns) and view
+  texts print a one-value `x IN (v)` as `(x = v)` and `NOT IN (v)` as
+  `(x <> v)`, as MySQL does: Superset's `CHECK (datasource_type IN
+  ('table'))` read differently from MySQL's schema.
+
 - A system variable's name may be backquoted, as MySQL allows and
   connectors write it: ``SELECT @@GLOBAL.`innodb_page_size` `` and
   ``@@`version_comment` `` read the variable (they failed with 1054, so

@@ -176,6 +176,19 @@ func writeCanonicalExprCtx(b *strings.Builder, ctx *viewWriter, expr query.Expre
 		if !writeCanonicalExprCtx(b, ctx, e.Expr) {
 			return false
 		}
+		if len(e.List) == 1 {
+			// MySQL's parser makes x IN (v) x = v (NOT IN: <>).
+			if e.Not {
+				b.WriteString(" <> ")
+			} else {
+				b.WriteString(" = ")
+			}
+			if !writeCanonicalExprCtx(b, ctx, e.List[0]) {
+				return false
+			}
+			b.WriteByte(')')
+			break
+		}
 		if e.Not {
 			b.WriteString(" not in (")
 		} else {

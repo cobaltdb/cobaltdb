@@ -1532,7 +1532,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   qualified by table (with the schema in VIEWS), items named, joins
   parenthesized, count(0), AND/OR chains flat, NOT EXISTS as `exists(...)
   is false`, ORDER BY n resolved, string introducers as written,
-  `StringLiteral.Introducer`; derived tables as `(select ...) `x``, set
+  `StringLiteral.Introducer`; a one-value `IN (v)` as `= v` and `NOT IN
+  (v)` as `<> v`, as MySQL's parser rewrites them, in CHECKs and
+  generated columns too; derived tables as `(select ...) `x``, set
   operations as `union [all]`, window functions in MySQL's upper-case
   OVER form with a frame always as BETWEEN, `viewWriter.windowText`) and
   the stored text for shapes it does not write (USING/NATURAL, RANGE
