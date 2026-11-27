@@ -123,6 +123,22 @@ func foreignKeyTypesError(child *TableDef, fk ForeignKeyDef, name string, parent
 	return nil
 }
 
+// foreignKeySetNullError returns MySQL's 1830 when fk (declared on child,
+// named name) sets its columns to NULL on DELETE or UPDATE but one of them
+// is NOT NULL (CREATE TABLE, ADD FOREIGN KEY, MODIFY/CHANGE); MySQL checks
+// it before the types (3780).
+func foreignKeySetNullError(child *TableDef, fk ForeignKeyDef, name string) error {
+	if !strings.EqualFold(fk.OnDelete, "SET NULL") && !strings.EqualFold(fk.OnUpdate, "SET NULL") {
+		return nil
+	}
+	for _, colName := range fk.Columns {
+		if col := columnByName(child, colName); col != nil && (col.NotNull || col.PrimaryKey) {
+			return fmt.Errorf("Column '%s' cannot be NOT NULL: needed in a foreign key constraint '%s' SET NULL", col.Name, name) //nolint:staticcheck // MySQL's message (1830)
+		}
+	}
+	return nil
+}
+
 // foreignKeyParentLocked is the table fk references (child itself for a
 // self-reference), nil when it does not exist (FOREIGN_KEY_CHECKS=0).
 func (c *Catalog) foreignKeyParentLocked(child *TableDef, fk ForeignKeyDef) *TableDef {
@@ -143,6 +159,11 @@ func (c *Catalog) foreignKeyTypesAfterChangeLocked(table *TableDef, column strin
 	for i, fk := range table.ForeignKeys {
 		if !containsFold(fk.Columns, column) && !(strings.EqualFold(fk.ReferencedTable, table.Name) && containsFold(fk.ReferencedColumns, column)) {
 			continue
+		}
+		if containsFold(fk.Columns, column) {
+			if err := foreignKeySetNullError(table, fk, foreignKeyName(table, fk, i)); err != nil {
+				return err
+			}
 		}
 		if err := foreignKeyTypesError(table, fk, foreignKeyName(table, fk, i), c.foreignKeyParentLocked(table, fk)); err != nil {
 			return err
@@ -175,6 +196,9 @@ func (c *Catalog) foreignKeyTypesAfterChangeLocked(table *TableDef, column strin
 // as dumps create tables in any order): MySQL refuses either (3780).
 func (c *Catalog) createdTableForeignKeyTypesLocked(table *TableDef) error {
 	for i, fk := range table.ForeignKeys {
+		if err := foreignKeySetNullError(table, fk, foreignKeyName(table, fk, i)); err != nil {
+			return err
+		}
 		if err := foreignKeyTypesError(table, fk, foreignKeyName(table, fk, i), c.foreignKeyParentLocked(table, fk)); err != nil {
 			return err
 		}

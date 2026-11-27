@@ -2557,32 +2557,18 @@ func TestRegression_SetNullForeignKeyActionHonorsNotNull(t *testing.T) {
 	db := openRegressionDB(t)
 	defer db.Close()
 
+	// A SET NULL action on a NOT NULL column cannot happen: MySQL refuses
+	// such a key when it is created (1830), so the action never runs into
+	// the NOT NULL constraint.
 	mustExec(t, db, "CREATE TABLE setnull_nn_del_parent (id INTEGER PRIMARY KEY)")
-	mustExec(t, db, "CREATE TABLE setnull_nn_del_child (id INTEGER PRIMARY KEY, parent_id INTEGER NOT NULL, FOREIGN KEY (parent_id) REFERENCES setnull_nn_del_parent(id) ON DELETE SET NULL)")
-	mustExec(t, db, "INSERT INTO setnull_nn_del_parent VALUES (1)")
-	mustExec(t, db, "INSERT INTO setnull_nn_del_child VALUES (1, 1)")
-	if _, err := db.Exec(context.Background(), "DELETE FROM setnull_nn_del_parent WHERE id = 1"); err == nil {
-		t.Fatal("ON DELETE SET NULL bypassed child NOT NULL constraint")
-	}
-	if got := scalar(t, db, "SELECT COUNT(*) FROM setnull_nn_del_parent WHERE id = 1"); got != "1" {
-		t.Fatalf("parent delete should have been rejected, remaining count = %s", got)
-	}
-	if got := scalar(t, db, "SELECT parent_id FROM setnull_nn_del_child WHERE id = 1"); got != "1" {
-		t.Fatalf("child FK should remain unchanged after rejected SET NULL, got %s", got)
-	}
-
-	mustExec(t, db, "CREATE TABLE setnull_nn_upd_parent (id INTEGER PRIMARY KEY)")
-	mustExec(t, db, "CREATE TABLE setnull_nn_upd_child (id INTEGER PRIMARY KEY, parent_id INTEGER NOT NULL, FOREIGN KEY (parent_id) REFERENCES setnull_nn_upd_parent(id) ON UPDATE SET NULL)")
-	mustExec(t, db, "INSERT INTO setnull_nn_upd_parent VALUES (1)")
-	mustExec(t, db, "INSERT INTO setnull_nn_upd_child VALUES (1, 1)")
-	if _, err := db.Exec(context.Background(), "UPDATE setnull_nn_upd_parent SET id = 2 WHERE id = 1"); err == nil {
-		t.Fatal("ON UPDATE SET NULL bypassed child NOT NULL constraint")
-	}
-	if got := scalar(t, db, "SELECT id FROM setnull_nn_upd_parent WHERE id = 1"); got != "1" {
-		t.Fatalf("parent update should have been rejected, original id query got %s", got)
-	}
-	if got := scalar(t, db, "SELECT parent_id FROM setnull_nn_upd_child WHERE id = 1"); got != "1" {
-		t.Fatalf("child FK should remain unchanged after rejected SET NULL update, got %s", got)
+	for _, q := range []string{
+		"CREATE TABLE setnull_nn_del_child (id INTEGER PRIMARY KEY, parent_id INTEGER NOT NULL, FOREIGN KEY (parent_id) REFERENCES setnull_nn_del_parent(id) ON DELETE SET NULL)",
+		"CREATE TABLE setnull_nn_upd_child (id INTEGER PRIMARY KEY, parent_id INTEGER NOT NULL, FOREIGN KEY (parent_id) REFERENCES setnull_nn_del_parent(id) ON UPDATE SET NULL)",
+	} {
+		_, err := db.Exec(context.Background(), q)
+		if err == nil || !strings.Contains(err.Error(), "cannot be NOT NULL: needed in a foreign key constraint") {
+			t.Fatalf("%s: got %v, want 1830", q, err)
+		}
 	}
 }
 

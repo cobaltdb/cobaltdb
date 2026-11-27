@@ -85,6 +85,7 @@ var mysqlSQLStates = map[uint16]string{
 	1471: "HY000", // ER_NON_INSERTABLE_TABLE
 	1393: "HY000", // ER_VIEW_MULTIUPDATE
 	1394: "HY000", // ER_VIEW_NO_INSERT_FIELD_LIST
+	1830: "HY000", // ER_FK_COLUMN_NOT_NULL
 	1423: "HY000", // ER_NO_DEFAULT_FOR_VIEW_FIELD
 	1395: "HY000", // ER_VIEW_DELETE_MERGE_VIEW
 	1369: "HY000", // ER_VIEW_CHECK_FAILED
@@ -319,6 +320,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 3780
 	case strings.HasPrefix(msg, "you can't delete all columns with alter table"):
 		return 1090
+	case has("cannot be not null: needed in a foreign key constraint"):
+		return 1830
 	case strings.HasPrefix(msg, "cannot drop column") && has("needed in a foreign key constraint") && has("' of table '"):
 		return 1829
 	case strings.HasPrefix(msg, "cannot drop column") && has("needed in a foreign key constraint"):

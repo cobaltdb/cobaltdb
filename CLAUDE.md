@@ -2084,7 +2084,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   VARCHAR by collation, DATETIME = TIMESTAMP, lengths and fsp ignored;
   undeclared types skipped): CREATE TABLE (also a parent created after
   its children under FOREIGN_KEY_CHECKS=0), ADD FOREIGN KEY and
-  MODIFY/CHANGE of either side fail with 3780 otherwise.
+  MODIFY/CHANGE of either side fail with 3780 otherwise. A SET NULL action on a NOT NULL
+  column is 1830 at the same points (`foreignKeySetNullError`, checked
+  first).
 - **Index selection** — equalities (and `IS NULL`, for indexes with
   `NullEntries`) on two or more leading columns of a composite index are
   served first, with the whole prefix (`compositePrefixIndex` /

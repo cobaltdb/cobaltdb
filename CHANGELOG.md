@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A foreign key ON DELETE/UPDATE SET NULL refuses a NOT NULL column with
+  MySQL's 1830 (CREATE TABLE, ADD FOREIGN KEY, MODIFY/CHANGE); such keys
+  were created and their action then failed.
 - A column UNIQUE on a primary key column (`id INT PRIMARY KEY UNIQUE`,
   or a column of a composite primary key) is a unique key of its own, as
   in MySQL: it was a column flag, checked by reading the whole table on

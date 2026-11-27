@@ -605,6 +605,9 @@ func (c *Catalog) AlterTableAddForeignKeyConstraint(ctx context.Context, stmt *q
 	}
 	normalizedFK.Name = name
 	normalizedFK.NameGenerated = generated
+	if err := foreignKeySetNullError(table, normalizedFK, name); err != nil {
+		return err
+	}
 	if err := foreignKeyTypesError(table, normalizedFK, name, c.foreignKeyParentLocked(table, normalizedFK)); err != nil {
 		return err
 	}
