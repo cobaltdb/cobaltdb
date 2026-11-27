@@ -200,6 +200,14 @@ func (c *Catalog) computeAggregatesWithGroupBy(table *TableDef, stmt *query.Sele
 	}
 
 	groupOrder = c.sortedGroupOrder(table, stmt, args, groupBySpecs, groups, groupOrder)
+	if c.groupsReadBackward(table, stmt, groupBySpecs) {
+		for _, key := range groupOrder {
+			rows := groups[key]
+			for i, j := 0, len(rows)-1; i < j; i, j = i+1, j-1 {
+				rows[i], rows[j] = rows[j], rows[i]
+			}
+		}
+	}
 
 	// Compute aggregate result for each group
 	groupResultRows, aggErr := c.computeGroupResultRows(groups, groupOrder, stmt, selectCols, table, args)

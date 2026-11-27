@@ -15,6 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   operands parsed, so Superset's MySQL time grains (second, minute, week,
   month, year) failed with 1064. `INTERVAL(n, ...)` is still the function.
 
+- `GROUP BY c ORDER BY c DESC` over an index leading with c accumulates
+  each group's rows in descending key order, as MySQL's backward index
+  scan does: floating SUM/AVG and STD/VARIANCE results now have MySQL's
+  last digits, and GROUP_CONCAT without ORDER BY and a case-insensitive
+  group's shown value follow that order.
+
 - SHOW CREATE TABLE (CHECK constraints, generated columns) and view
   texts print a one-value `x IN (v)` as `(x = v)` and `NOT IN (v)` as
   `(x <> v)`, as MySQL does: Superset's `CHECK (datasource_type IN

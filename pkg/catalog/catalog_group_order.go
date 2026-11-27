@@ -86,6 +86,64 @@ func (c *Catalog) groupsComeSorted(table *TableDef, stmt *query.SelectStmt, spec
 	if sortBasedAggregates(stmt) {
 		return true
 	}
+	return c.groupIndexRead(table, stmt, specs, false) != nil
+}
+
+// groupsReadBackward reports whether MySQL reads stmt's rows by a
+// backward index scan: the groups come from an index (groupIndexRead) and
+// ORDER BY names the GROUP BY columns, in order, all DESC. Each group then
+// meets its rows in descending key order, which decides the last digits
+// of STD/VARIANCE and floating SUM/AVG, GROUP_CONCAT's order without ORDER
+// BY and the value a case-insensitive group shows (`GROUP BY region ORDER
+// BY region DESC`, as Superset sorts its charts).
+func (c *Catalog) groupsReadBackward(table *TableDef, stmt *query.SelectStmt, specs []groupBySpec) bool {
+	if len(stmt.OrderBy) != len(specs) || len(specs) == 0 {
+		return false
+	}
+	cols := c.groupIndexRead(table, stmt, specs, true)
+	if cols == nil {
+		return false
+	}
+	for i, o := range stmt.OrderBy {
+		if !o.Desc || o.NullsSpecified {
+			return false
+		}
+		expr := o.Expr
+		if id, ok := expr.(*query.Identifier); ok {
+			// A select alias of the column: ORDER BY r for region AS r.
+			for _, item := range stmt.Columns {
+				if a, ok := item.(*query.AliasExpr); ok && strings.EqualFold(a.Alias, id.Name) {
+					expr = a.Expr
+					break
+				}
+			}
+		}
+		var name string
+		switch e := expr.(type) {
+		case *query.Identifier:
+			name = e.Name
+		case *query.QualifiedIdentifier:
+			if !qualifierNamesTable(e.Table, stmt, table) {
+				return false
+			}
+			name = e.Column
+		default:
+			return false
+		}
+		if !strings.EqualFold(name, cols[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// groupIndexRead returns the GROUP BY columns of stmt when MySQL groups
+// its rows by reading an index: they lead an index of the table and the
+// WHERE (if any) names that index's columns only; nil otherwise. For an
+// ORDER BY the index scan also saves (ordered), a WHERE on other columns
+// is filtered during the scan unless it names a column leading another
+// key, whose range MySQL reads instead.
+func (c *Catalog) groupIndexRead(table *TableDef, stmt *query.SelectStmt, specs []groupBySpec, ordered bool) []string {
 	cols := make([]string, len(specs))
 	for i, spec := range specs {
 		switch {
@@ -95,11 +153,11 @@ func (c *Catalog) groupsComeSorted(table *TableDef, stmt *query.SelectStmt, spec
 			// GROUP BY t.col names the table's column.
 			q, ok := spec.expr.(*query.QualifiedIdentifier)
 			if !ok || table.GetColumnIndex(q.Column) < 0 || !qualifierNamesTable(q.Table, stmt, table) {
-				return false
+				return nil
 			}
 			cols[i] = q.Column
 		default:
-			return false
+			return nil
 		}
 	}
 	for _, idx := range c.indexes {
@@ -117,7 +175,7 @@ func (c *Catalog) groupsComeSorted(table *TableDef, stmt *query.SelectStmt, spec
 			continue
 		}
 		if stmt.Where == nil {
-			return true
+			return cols
 		}
 		inIndex := true
 		for _, name := range unqualifiedColumnNames(stmt.Where) {
@@ -133,7 +191,30 @@ func (c *Catalog) groupsComeSorted(table *TableDef, stmt *query.SelectStmt, spec
 				break
 			}
 		}
-		if inIndex {
+		if inIndex || (ordered && !c.whereLeadsOtherKey(table, stmt.Where, idx.Name)) {
+			return cols
+		}
+	}
+	return nil
+}
+
+// whereLeadsOtherKey reports whether where names the first column of the
+// table's primary key or of an index other than skip.
+func (c *Catalog) whereLeadsOtherKey(table *TableDef, where query.Expression, skip string) bool {
+	names := unqualifiedColumnNames(where)
+	leads := func(col string) bool {
+		for _, n := range names {
+			if strings.EqualFold(n, col) {
+				return true
+			}
+		}
+		return false
+	}
+	if len(table.PrimaryKey) > 0 && leads(table.PrimaryKey[0]) {
+		return true
+	}
+	for _, idx := range c.indexes {
+		if idx.Name != skip && strings.EqualFold(idx.TableName, table.Name) && len(idx.Columns) > 0 && leads(idx.Columns[0]) {
 			return true
 		}
 	}

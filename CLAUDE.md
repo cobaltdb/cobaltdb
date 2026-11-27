@@ -689,7 +689,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `parallel.ParallelGroupByOrdered`), or sorted by key when MySQL's plan
   sorts them (`sortedGroupOrder`, `catalog_group_order.go`: sort-based
   aggregates, or GROUP BY columns leading an index with a WHERE on that
-  index's columns only; GROUP BY t.col counts as the column). Grouped
+  index's columns only; GROUP BY t.col counts as the column). With ORDER
+  BY the GROUP BY columns all DESC (aliases too) and such an index, MySQL
+  scans it backward, also filtering a WHERE on other columns unless it
+  names another key's first column (`whereLeadsOtherKey`): each group's
+  rows are then accumulated in reverse key order (`groupsReadBackward`),
+  which decides floating sums, STD/VARIANCE digits, GROUP_CONCAT without
+  ORDER BY and a case-insensitive group's spelling. Grouped
   joins sort only for sort-based aggregates (`sortedJoinGroupOrder`);
   rows inside a joined group keep the join's order, which in MySQL
   depends on its join order.
