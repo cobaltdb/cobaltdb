@@ -548,9 +548,14 @@ func soundex(s string) string {
 	var out []byte
 	var last byte
 	chars := 0
-	for _, r := range s {
+	for i, r := range s {
 		if (r < 'A' || r > 'Z') && (r < 'a' || r > 'z') && r < 0xC0 {
 			continue
+		}
+		if r == utf8.RuneError {
+			if _, size := utf8.DecodeRuneInString(s[i:]); size <= 1 {
+				continue // a byte that is no UTF-8 (UNHEX('abc')): no letter, as in MySQL
+			}
 		}
 		if r < utf8.RuneSelf {
 			r = unicode.ToUpper(r)

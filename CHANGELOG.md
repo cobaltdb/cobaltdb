@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- SOUNDEX skips bytes that are no UTF-8 (a binary string's), as MySQL
+  does; such a byte was taken as a first letter.
 - The number 0 compared with a DATE, DATETIME or TIMESTAMP column is the
   zero date, as in MySQL: `d = 0` found no row through an index on d, and
   `d IN (0, 20240102)` compared no item as a date.

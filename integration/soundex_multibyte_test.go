@@ -17,3 +17,14 @@ func TestSoundexMultibyteFirstLetter(t *testing.T) {
 		t.Fatalf("got %s, want %s", got, want)
 	}
 }
+
+// TestSoundexSkipsInvalidBytes pins MySQL 8.4: a byte that is no UTF-8
+// (a binary string's) is no letter; it was taken as one ('\xbc000').
+func TestSoundexSkipsInvalidBytes(t *testing.T) {
+	db, _ := p2db(t)
+	defer func() { _ = db.Close() }()
+	got := rowsToStr(t, db, context.Background(), "SELECT HEX(SOUNDEX(UNHEX('abc'))), HEX(SOUNDEX(UNHEX('bc41')))")
+	if want := "|41303030"; got != want {
+		t.Fatalf("got %s, want %s", got, want)
+	}
+}
