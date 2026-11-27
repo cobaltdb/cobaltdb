@@ -271,7 +271,11 @@ func (c *Catalog) ApplyReplicatedCommit(commit *ReplicatedCommit) error {
 	}()
 
 	if c.wal != nil {
+		// One batch and one durability wait: appending record by record
+		// waited a group-commit fsync per row (a 1000-row INSERT took 10 s
+		// to apply and the master dropped the lagging slave).
 		txnID := c.nextReplicationTxnID()
+		records := make([]*storage.WALRecord, 0, len(commit.Ops)+1)
 		for _, op := range commit.Ops {
 			if op.Index {
 				continue
@@ -287,14 +291,10 @@ func (c *Catalog) ApplyReplicatedCommit(commit *ReplicatedCommit) error {
 			if err != nil {
 				return err
 			}
-			if err := c.wal.Append(&storage.WALRecord{TxnID: txnID, Type: recType, Data: data}); err != nil {
-				return err
-			}
+			records = append(records, &storage.WALRecord{TxnID: txnID, Type: recType, Data: data})
 		}
-		if err := c.wal.Append(&storage.WALRecord{TxnID: txnID, Type: storage.WALCommit}); err != nil {
-			return err
-		}
-		if err := c.wal.Sync(); err != nil {
+		records = append(records, &storage.WALRecord{TxnID: txnID, Type: storage.WALCommit})
+		if err := c.wal.AppendBatch(records); err != nil {
 			return err
 		}
 	}

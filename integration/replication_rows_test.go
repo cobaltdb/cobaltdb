@@ -140,3 +140,41 @@ func TestReplicationShipsCommittedRows(t *testing.T) {
 		t.Errorf("index lookup after reopen = %s", got)
 	}
 }
+
+// A slave logged an applied commit's rows to its WAL record by record,
+// each Append waiting for a group-commit fsync: a 1000-row INSERT took
+// about ten seconds to apply, the master dropped the lagging slave, and
+// the slave never caught up. The rows go to the WAL as one batch.
+func TestReplicationBulkInsertKeepsUp(t *testing.T) {
+	dir := t.TempDir()
+	ctx := context.Background()
+	master := openReplicationMaster(t, dir, "async", 0)
+	defer master.Close()
+	slave := openReplicationSlave(t, dir, master.GetReplicationManager().ListenAddr())
+	defer slave.Close()
+	if _, err := master.Exec(ctx, "CREATE TABLE sb (id INT PRIMARY KEY AUTO_INCREMENT, k INT NOT NULL DEFAULT 0, c CHAR(120), KEY k_1 (k))"); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	for b := 0; b < 5; b++ {
+		q := "INSERT INTO sb (k, c) VALUES "
+		for i := 0; i < 1000; i++ {
+			if i > 0 {
+				q += ","
+			}
+			q += fmt.Sprintf("(%d, '%0120d')", (b*1000+i)*7%5000, i)
+		}
+		if _, err := master.Exec(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for time.Since(start) < 10*time.Second && replDump(t, slave, "SELECT COUNT(*), SUM(k) FROM sb") != replDump(t, master, "SELECT COUNT(*), SUM(k) FROM sb") {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if got, want := replDump(t, slave, "SELECT COUNT(*), SUM(k) FROM sb"), replDump(t, master, "SELECT COUNT(*), SUM(k) FROM sb"); got != want {
+		t.Fatalf("slave %s, master %s after %v", got, want, time.Since(start))
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Errorf("5000 rows took %v to replicate", elapsed)
+	}
+}
