@@ -578,6 +578,27 @@ func (c *Catalog) CommitTransaction() error {
 	return nil
 }
 
+// CommitTransactionDeferred is CommitTransaction returning before the
+// commit is durable: wait (nil when nothing waits) blocks until it is and
+// reports ErrCommitNotDurable like CommitTransaction. A replication master
+// ships the commit and releases its ordering lock first, so concurrent
+// commits share their fsyncs instead of taking turns.
+func (c *Catalog) CommitTransactionDeferred() (wait func() error, err error) {
+	var durable func() error
+	if err := c.commitTransaction(&durable); err != nil {
+		return nil, err
+	}
+	if durable == nil {
+		return nil, nil
+	}
+	return func() error {
+		if err := durable(); err != nil {
+			return fmt.Errorf("%w: %w", ErrCommitNotDurable, err)
+		}
+		return nil
+	}, nil
+}
+
 // ErrCommitNotDurable is returned by CommitTransaction when the commit was
 // applied but its WAL records could not be made durable. The WAL has
 // failed (storage.ErrWALFailed) and refuses further writes; the database

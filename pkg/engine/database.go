@@ -512,8 +512,13 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 	// held across execution+commit+capture so a concurrent replication
 	// snapshot cannot be labeled with an LSN that excludes a write already in
 	// its data (which would make the slave double-apply that write).
+	// commitDurable: the implicit commit's durability wait, run by the
+	// capture defer after replOrderMu is released (deferDurable).
+	var commitDurable func() error
+	deferDurable := false
 	if sqlText != "" && (isReplicatedWriteStmt(stmt) || (db.replRowMode && isRowReplicatedStmt(stmt))) && db.replicationMasterManager() != nil {
 		inExplicitTxn := !autocommit && db.catalog.IsTransactionActive()
+		deferDurable = autocommit
 		if db.replRowMode && replicatedByText(stmt) && !inExplicitTxn {
 			// The slave runs the statement itself: its rows are not
 			// recorded (a CREATE INDEX recorded every entry to drop it).
@@ -543,6 +548,13 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 			if repErr != nil {
 				err = repErr
 				needWait = false
+			}
+			// The commit was shipped under replOrderMu, now released: its
+			// fsync is shared with other sessions' commits.
+			if commitDurable != nil {
+				if derr := commitDurable(); derr != nil && err == nil {
+					err = fmt.Errorf("commit failed: %w", derr)
+				}
 			}
 			// Release the capture lock BEFORE the sync-mode ACK wait: waiting
 			// while holding it can deadlock against a snapshot-sending slave
@@ -581,7 +593,13 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 					err = fmt.Errorf("%w; rollback failed: %v", err, rbErr)
 				}
 			} else {
-				if cmtErr := db.catalog.CommitTransaction(); cmtErr != nil {
+				var cmtErr error
+				if deferDurable {
+					commitDurable, cmtErr = db.catalog.CommitTransactionDeferred()
+				} else {
+					cmtErr = db.catalog.CommitTransaction()
+				}
+				if cmtErr != nil {
 					err = fmt.Errorf("commit failed: %w", cmtErr)
 					// A failed commit (WAL record size limit, or a commit-time
 					// conflict) returns before CommitTransaction clears the
@@ -789,9 +807,11 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 		// not block checkpoints.
 		// Capture the ID now: CommitTransaction unregisters the transaction.
 		txnID := db.catalog.CurrentTransactionID()
-		if db.replicationMasterManager() != nil {
+		master := db.replicationMasterManager() != nil
+		if master {
 			db.replOrderMu.Lock()
 		}
+		var durable func() error // waited after replOrderMu is released
 		db.flushMu.RLock()
 		needWait, commitErr := func() (needWait bool, commitErr error) {
 			// Both unlocks are inner defers registered before any fallible call:
@@ -814,7 +834,13 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 			if commitWindowPanicHook != nil {
 				commitWindowPanicHook()
 			}
-			if err := db.catalog.CommitTransaction(); err != nil {
+			if master {
+				wait, err := db.catalog.CommitTransactionDeferred()
+				if err != nil {
+					return false, err
+				}
+				durable = wait
+			} else if err := db.catalog.CommitTransaction(); err != nil {
 				return false, err
 			}
 			needWait, replErr := db.replTxnFlush(txnID)
@@ -823,8 +849,13 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 			}
 			return needWait, nil
 		}()
-		if db.replicationMasterManager() != nil {
+		if master {
 			db.replOrderMu.Unlock()
+		}
+		if durable != nil {
+			if derr := durable(); derr != nil && commitErr == nil {
+				commitErr = derr
+			}
 		}
 		if commitErr != nil {
 			// Mirror the autocommit path's failed-commit handling: a failed

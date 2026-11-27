@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A replication master no longer serializes commits through their fsync:
+  the replication ordering lock was held while each commit waited for
+  its WAL, so concurrent commits could not share fsyncs (sysbench
+  oltp_read_write: 105 transactions/s with a slave, 515 now). A commit is
+  still acknowledged only once it is durable.
+
 - A replication slave catching up a backlog is no longer dropped: the
   master sent every unacknowledged entry again on each tick (100 ms) until
   its write deadline closed the connection, and the slave waited for one

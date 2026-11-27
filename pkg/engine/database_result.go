@@ -805,6 +805,7 @@ func (tx *Tx) Commit() error {
 		}
 		defer exitWrite()
 	}
+	var durable func() error // waited after replOrderMu is released
 	needWait, err := func() (bool, error) {
 		// Commit + replication append are one ordered unit (see replOrderMu).
 		if tx.db.replicationMasterManager() != nil {
@@ -821,8 +822,15 @@ func (tx *Tx) Commit() error {
 		tx.db.flushMu.RLock()
 		defer tx.db.flushMu.RUnlock()
 
-		// Commit in catalog (conflict detection, WAL write, apply buffered writes)
-		if err := tx.db.catalog.CommitTransaction(); err != nil {
+		// Commit in catalog (conflict detection, WAL write, apply buffered
+		// writes); a master waits for durability after shipping it.
+		var err error
+		if tx.db.replicationMasterManager() != nil {
+			durable, err = tx.db.catalog.CommitTransactionDeferred()
+		} else {
+			err = tx.db.catalog.CommitTransaction()
+		}
+		if err != nil {
 			// A commit applied but not made durable has finished; only a
 			// commit that failed before applying leaves state to discard.
 			if tx.db.catalog.IsTransactionActive() {
@@ -840,6 +848,11 @@ func (tx *Tx) Commit() error {
 
 		return tx.db.replTxnFlush(tx.txn.ID)
 	}()
+	if durable != nil {
+		if derr := durable(); derr != nil && err == nil {
+			err = fmt.Errorf("commit transaction failed: %w", derr)
+		}
+	}
 	if err != nil {
 		return err
 	}
