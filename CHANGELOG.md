@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Temporal expressions have MySQL's DATE, DATETIME(fsp) or TIME(fsp) type
+  where no values tell it: a view's columns in information_schema.COLUMNS
+  (DESCRIBE), CREATE TABLE ... AS SELECT of no rows, and prepared
+  statements' result metadata (d + INTERVAL 1 DAY is a DATE, d + INTERVAL 1
+  HOUR a DATETIME, DATE(dt) a DATE, TIMEDIFF a TIME, ...). They were text.
 - A view column computed by an expression that cannot be NULL is NOT NULL
   in information_schema.COLUMNS (and DESCRIBE) with its type's zero value
   as the default, as in MySQL; every expression column was nullable.

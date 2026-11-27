@@ -2769,7 +2769,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   temporal values are declared `temporalDecl` (over columns of one
   temporal type that type, ENUM/SET VARCHAR(n), `branchColumnType`, so a
   column of NULLs stays typed), and `ColumnTypeHints` picks
-  DATE, DATETIME(fsp) or TIME(fsp) from their values (`temporalHint`);
+  DATE, DATETIME(fsp) or TIME(fsp) from their values (`temporalHint`), or,
+  without values (views, empty CTAS, prepare probes), from MySQL's static
+  type carried in the declaration (`temporalDeclFor`, `staticTemporalType`,
+  `temporal_static_type.go`; test it with `isTemporalDecl`, never `==`);
   FLOAT(M,D)/DOUBLE(M,D) get a fixed-decimals hint, written with D digits
   in text results only (`textFloatScales`; go-sql-driver parses numeric
   text back into floats, so test the wire text at the protocol level);

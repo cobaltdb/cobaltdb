@@ -558,12 +558,17 @@ func ctasColumnDef(name string, declTypes []string, data [][]interface{}, i int)
 			declTypes[i] = t
 		}
 	}
-	if i < len(declTypes) && declTypes[i] == temporalDecl {
+	if i < len(declTypes) && isTemporalDecl(declTypes[i]) {
 		// NOW(), CURDATE(), d + INTERVAL 1 DAY, ...: the DATE, DATETIME(fsp)
 		// or TIME(fsp) their values have, as the protocol declares them
-		// (temporalHint); such columns were TEXT.
+		// (temporalHint), else the one MySQL gives the expression; such
+		// columns were TEXT.
+		static := temporalDeclStatic(declTypes[i])
 		declTypes = append([]string(nil), declTypes...)
 		declTypes[i] = temporalHint(data, i)
+		if declTypes[i] == "" {
+			declTypes[i] = static // no values to read the kind from
+		}
 	}
 	if i < len(declTypes) && declTypes[i] != "" && !strings.ContainsRune(declTypes[i], 0) {
 		// Parsed under its own name: ENUM and UNSIGNED imply checks that

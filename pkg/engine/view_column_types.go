@@ -42,6 +42,9 @@ func (db *DB) bindViewColumnTypes(sqlText string, stmt query.Statement) func() {
 				if ct, ok := integerDeclColumnType(t); ok {
 					t = ct // int, as CTAS makes it
 				}
+				if isTemporalDecl(t) {
+					t = temporalDeclStatic(t) // DATE, DATETIME(3), ...; "" when unknown
+				}
 				types[i] = t
 			}
 			vt := catalog.ViewColumnTypes{Names: src.cols, Types: types}

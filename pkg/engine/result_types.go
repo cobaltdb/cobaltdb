@@ -270,7 +270,7 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 				// to read the kind from (a COM_STMT_PREPARE probe).
 				out = append(out, typ)
 			} else if temporalExpr(expr, lookup) {
-				out = append(out, temporalDecl)
+				out = append(out, temporalDeclFor(expr, lookup))
 			} else if typ, ok := stringFunctionType(e, lookup); ok {
 				// CONCAT(v, c) is VARCHAR(13): CTAS columns and metadata.
 				out = append(out, typ)
@@ -382,7 +382,7 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 			} else if d, ok := fixedFloatArithmeticDecimals(expr, lookup, 0); ok {
 				out = append(out, fmt.Sprintf("DOUBLE(53,%d)", d))
 			} else if temporalExpr(expr, lookup) {
-				out = append(out, temporalDecl)
+				out = append(out, temporalDeclFor(expr, lookup))
 			} else if scale, ok := decimalScale(expr, lookup); ok {
 				out = append(out, decimalType(expr, lookup, scale))
 			} else if typ, ok := integerResultType(expr, lookup); ok {
@@ -1662,7 +1662,7 @@ func allTemporal(exprs []query.Expression, lookup func(qualifier, column string)
 }
 
 func temporalType(declared string) bool {
-	if declared == temporalDecl {
+	if isTemporalDecl(declared) {
 		return true // a temporal column of a derived table or CTE
 	}
 	switch hintBase(strings.ToUpper(strings.TrimSpace(declared))) {

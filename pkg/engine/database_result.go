@@ -202,9 +202,11 @@ func (r *Rows) ColumnTypeHints() []string {
 		if i >= len(r.declTypes) {
 			break
 		}
-		if r.declTypes[i] == temporalDecl {
+		if isTemporalDecl(r.declTypes[i]) {
 			if h := temporalHint(r.rows, i); h != "" {
 				hints[i] = h
+			} else if s := temporalDeclStatic(r.declTypes[i]); s != "" && !columnHasValue(r.rows, i) {
+				hints[i] = s // no values (a prepare probe): MySQL's type for the expression
 			}
 			continue
 		}
@@ -914,4 +916,14 @@ func (r *Rows) AffectedRows() int64 {
 		return 0
 	}
 	return r.affected
+}
+
+// columnHasValue reports a non-NULL value in column i of rows.
+func columnHasValue(rows [][]interface{}, i int) bool {
+	for _, row := range rows {
+		if i < len(row) && row[i] != nil {
+			return true
+		}
+	}
+	return false
 }
