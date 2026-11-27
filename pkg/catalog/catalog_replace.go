@@ -220,31 +220,39 @@ func (c *Catalog) noteReplaceEviction() {
 	}
 }
 
-type replaceConflictsKey struct{}
+type triggeredRowKey struct{}
 
-// replaceConflicts is a REPLACE row's pending conflict deletion: fn runs
-// once, for the INSERT into table (a trigger body's INSERT into another
-// table inherits the context and must not run it).
-type replaceConflicts struct {
+// triggeredRow is an INSERT's pending observer of the row its BEFORE INSERT
+// triggers leave: fn runs once, for the INSERT into table (a trigger body's
+// INSERT into another table inherits the context and must not run it).
+type triggeredRow struct {
 	table string
 	fn    func(context.Context, []interface{}) error
 	done  bool
 }
 
-// withReplaceConflicts gives a REPLACE row's INSERT into table the function
-// deleting the rows its final values conflict with, called once its BEFORE
-// INSERT triggers ran (replaceConflictsAfterTriggers).
-func withReplaceConflicts(ctx context.Context, table string, fn func(context.Context, []interface{}) error) context.Context {
-	return context.WithValue(ctx, replaceConflictsKey{}, &replaceConflicts{table: table, fn: fn})
+// WithTriggeredRow gives a one-row INSERT into table a function called
+// with the row's values once its BEFORE INSERT triggers ran, before the
+// row is checked and written: REPLACE deletes the rows those values
+// conflict with (withReplaceConflicts), ON DUPLICATE KEY UPDATE looks the
+// conflicting row up by them, as MySQL meets the conflict after the
+// triggers. An error fails the INSERT.
+func WithTriggeredRow(ctx context.Context, table string, fn func(context.Context, []interface{}) error) context.Context {
+	return context.WithValue(ctx, triggeredRowKey{}, &triggeredRow{table: table, fn: fn})
 }
 
-// replaceConflictsAfterTriggers runs ctx's REPLACE conflict deletion for
+// withReplaceConflicts is WithTriggeredRow for a REPLACE row.
+func withReplaceConflicts(ctx context.Context, table string, fn func(context.Context, []interface{}) error) context.Context {
+	return WithTriggeredRow(ctx, table, fn)
+}
+
+// replaceConflictsAfterTriggers runs ctx's WithTriggeredRow function for
 // the values a BEFORE INSERT trigger left in a row of table, if any.
 func replaceConflictsAfterTriggers(ctx context.Context, table string, values []interface{}) error {
 	if ctx == nil {
 		return nil
 	}
-	rc, _ := ctx.Value(replaceConflictsKey{}).(*replaceConflicts)
+	rc, _ := ctx.Value(triggeredRowKey{}).(*triggeredRow)
 	if rc == nil || rc.done || !strings.EqualFold(rc.table, table) {
 		return nil
 	}

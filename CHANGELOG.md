@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- INSERT ... ON DUPLICATE KEY UPDATE on a table whose BEFORE INSERT
+  trigger changes a key updates the row the triggered row conflicts with,
+  and VALUES(c) and the row alias read the triggered row, as in MySQL (it
+  failed with 1062).
 - REPLACE on a table whose BEFORE INSERT trigger changes a key replaces
   the rows the row conflicts with after the trigger, as in MySQL (it
   failed with 1062 or replaced the wrong rows). On databases without a

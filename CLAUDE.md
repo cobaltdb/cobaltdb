@@ -411,7 +411,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   unique keys in MySQL's key order (DELETE triggers fire so). With BEFORE
   INSERT triggers the holders are found from the row the triggers leave:
   the row's INSERT calls `replaceConflictsAfterTriggers` (a context hook,
-  `withReplaceConflicts`, scoped to the table) once they ran. Without a
+  `catalog.WithTriggeredRow`, scoped to the table) once they ran; ON
+  DUPLICATE KEY UPDATE captures that row the same way and looks the
+  conflict up, VALUES() and the row alias included, from it
+  (`upsertTriggeredRow`). Without a
   WAL, REPLACE on a table with triggers runs in an implicit transaction
   (`execute`), since the direct path fires no DELETE triggers. `REPLACE ... SELECT`
   (the SELECT is evaluated once, up front) and `REPLACE ... RETURNING` (each

@@ -123,6 +123,10 @@ func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []
 	}
 	reserve := newUpsertAutoIncReservation(db, stmt, table, len(valueRows))
 	defer reserve.finish()
+	// With BEFORE INSERT triggers, the conflicting row is the one the row
+	// the triggers leave conflicts with, and VALUES(c) / new.c read that
+	// row, as in MySQL (upsertTriggeredRow).
+	triggered := len(stmt.OnConflict.RowColumns) == 0 && db.hasBeforeInsertTrigger(stmt.Table)
 	for rowIdx, row := range valueRows {
 		doUpdate, onWhere := stmt.OnConflict.DoUpdate, stmt.OnConflict.Where
 		if sourceValues != nil {
@@ -138,7 +142,15 @@ func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []
 		single := &query.InsertStmt{Table: stmt.Table, Columns: stmt.Columns, Values: [][]query.Expression{row}}
 		var explicit int64
 		reserve.before()
-		lastID, n, insErr := db.catalog.Insert(catalog.WithExplicitInsertID(ctx, &explicit), single, args)
+		insCtx := catalog.WithExplicitInsertID(ctx, &explicit)
+		var triggeredValues []interface{}
+		if triggered {
+			insCtx = catalog.WithTriggeredRow(insCtx, stmt.Table, func(_ context.Context, values []interface{}) error {
+				triggeredValues = append([]interface{}(nil), values...)
+				return nil
+			})
+		}
+		lastID, n, insErr := db.catalog.Insert(insCtx, single, args)
 		reserve.after(insErr == nil, explicit)
 		if insErr == nil {
 			result.RowsAffected += n
@@ -159,6 +171,10 @@ func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []
 			return Result{}, insErr
 		}
 
+		colPos, row, upsertRowAlias := colPos, row, upsertRowAlias
+		if triggeredValues != nil {
+			colPos, row, upsertRowAlias = db.upsertTriggeredRow(stmt, table, triggeredValues)
+		}
 		updated := false
 		for _, conflictCols := range conflictTargets {
 			// Build WHERE matching the conflict target to this row's values,
@@ -1278,4 +1294,35 @@ func balancedUnionAll(stmts []query.Statement) query.Statement {
 	}
 	mid := len(stmts) / 2
 	return &query.UnionStmt{Left: balancedUnionAll(stmts[:mid]), Right: balancedUnionAll(stmts[mid:]), All: true}
+}
+
+// hasBeforeInsertTrigger reports whether table has a BEFORE INSERT trigger.
+func (db *DB) hasBeforeInsertTrigger(table string) bool {
+	for _, tr := range db.catalog.GetTriggersForTable(table, "INSERT") {
+		if strings.EqualFold(tr.Time, "BEFORE") {
+			return true
+		}
+	}
+	return false
+}
+
+// upsertTriggeredRow is an ON DUPLICATE KEY UPDATE row as its BEFORE INSERT
+// triggers left it (values, one per table column): the positions of every
+// column, the values as literals and the row alias over them.
+func (db *DB) upsertTriggeredRow(stmt *query.InsertStmt, table *catalog.TableDef, values []interface{}) (map[string]int, []query.Expression, upsertAlias) {
+	pos := make(map[string]int, len(table.Columns))
+	row := make([]query.Expression, len(table.Columns))
+	for i, col := range table.Columns {
+		pos[strings.ToLower(col.Name)] = i
+		var v interface{}
+		if i < len(values) {
+			v = values[i]
+		}
+		if s, ok := v.(fmt.Stringer); ok {
+			v = s.String() // scanned text (catalog.StringBox)
+		}
+		row[i] = valueToLiteralExpr(v)
+	}
+	alias := newUpsertAlias(stmt.OnConflict).withJSONColumns(table, pos).withDefaults(db, table, stmt.Table, pos)
+	return pos, row, alias
 }
