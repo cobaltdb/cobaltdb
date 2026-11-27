@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A multi-action ALTER TABLE applies its actions in MySQL's order, not as
+  written: DROP INDEX, then RENAME INDEX (several at once, so two keys can
+  swap names), then column changes (dropped columns, changed ones, added
+  ones), then the added keys and foreign keys, which name the new columns
+  (`ADD KEY (x), CHANGE d x INT` works; `ADD KEY (c), DROP COLUMN c` is
+  1072). Column actions name the table's columns before the statement:
+  `MODIFY a ..., RENAME COLUMN a TO y` is 1054 and `ADD COLUMN e ..., DROP
+  COLUMN e` 1091, as in MySQL, while `DROP COLUMN b, ADD COLUMN b ...`
+  works. A column's UNIQUE attribute is an added key at its place in the
+  statement. A failed ALTER TABLE no longer leaves an index invisible
+  (ALTER INDEX), renamed in the table or reordered after a MODIFY.
 - An ALTER TABLE with several actions names its unnamed keys as MySQL
   does: after the statement's DROP INDEX and RENAME INDEX actions,
   wherever they are written. `ADD INDEX (a, c), DROP INDEX a` names the

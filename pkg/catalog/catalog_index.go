@@ -1534,6 +1534,10 @@ func (c *Catalog) SetIndexInvisible(name string, invisible bool) error {
 	if idx.Invisible == invisible {
 		return nil
 	}
+	if c.isCurrentTxnActive() {
+		before := *idx
+		c.appendUndoEntry(undoEntry{action: undoIndexAttributes, indexDef: &before})
+	}
 	idx.Invisible = invisible
 	c.invalidateSchemaCache()
 	if err := c.storeIndexDef(idx); err != nil {

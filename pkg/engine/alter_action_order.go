@@ -1,0 +1,222 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
+)
+
+// orderAlterActions puts the actions of an ALTER TABLE in the order MySQL
+// applies them, whatever their written order: DROP INDEX and RENAME INDEX
+// act on the table's keys before the statement, column changes come next,
+// and the keys and foreign keys the statement adds are built over the
+// table's new columns, after its other keys and in statement order. So
+// `ADD INDEX (a, c), DROP INDEX a` names the new key a (Phinx writes such
+// statements: Passbolt's folders_relations keys were a_3/a_4 where MySQL
+// has a/a_3), `ADD KEY (x), CHANGE d x INT` indexes the renamed column,
+// `ADD KEY (c), DROP COLUMN c` is 1072, and a DROP INDEX of a key the
+// statement itself adds is 1091. A column's UNIQUE attribute (ADD COLUMN,
+// MODIFY, CHANGE) is one of the added keys, at its action's place. The
+// drops come before the renames, and several renames apply at once
+// (`RENAME INDEX a TO b, RENAME INDEX b TO a` swaps): each key first takes
+// a temporary name. RENAME TO comes last, as the other actions name the
+// table by its old name. Relative order within each group is kept.
+func orderAlterActions(actions []*query.AlterTableStmt) []*query.AlterTableStmt {
+	var drops, renames, columns, keys, last []*query.AlterTableStmt
+	for _, a := range actions {
+		switch a.Action {
+		case "DROP_INDEX":
+			drops = append(drops, a)
+		case "RENAME_INDEX":
+			renames = append(renames, a)
+		case "ADD_INDEX", "ADD_FULLTEXT", "ADD_CONSTRAINT":
+			keys = append(keys, a)
+		case "RENAME_TABLE":
+			last = append(last, a)
+		case "ADD", "MODIFY", "CHANGE":
+			if !a.Column.Unique {
+				columns = append(columns, a)
+				break
+			}
+			col := *a
+			col.Column.Unique = false
+			col.Column.UniqueName = ""
+			columns = append(columns, &col)
+			keys = append(keys, &query.AlterTableStmt{
+				Table:             a.Table,
+				Action:            "ADD_INDEX",
+				ConstraintType:    "UNIQUE",
+				ConstraintName:    a.Column.UniqueName,
+				ConstraintColumns: []string{a.Column.Name},
+			})
+		default:
+			columns = append(columns, a)
+		}
+	}
+	if len(renames) > 1 {
+		var second []*query.AlterTableStmt
+		for i, a := range renames {
+			temp := "__cobaltdb_rename_" + strconv.Itoa(i)
+			first := *a
+			first.NewName = temp
+			then := *a
+			then.OldName = temp
+			renames[i] = &first
+			second = append(second, &then)
+		}
+		renames = append(renames, second...)
+	}
+	columns = orderColumnActions(columns)
+	ordered := make([]*query.AlterTableStmt, 0, len(actions)+len(renames))
+	for _, group := range [][]*query.AlterTableStmt{drops, renames, columns, keys, last} {
+		ordered = append(ordered, group...)
+	}
+	return ordered
+}
+
+// orderColumnActions orders column actions as MySQL builds the new
+// column list: dropped columns go, the others are changed (MODIFY, CHANGE,
+// RENAME COLUMN) and added columns follow, so `DROP COLUMN a, ADD COLUMN
+// a INT` and `ADD COLUMN a INT, RENAME COLUMN a TO x` work. Statements
+// that change the primary key keep their written order (DROP PRIMARY KEY
+// before DROP COLUMN of a key column).
+func orderColumnActions(actions []*query.AlterTableStmt) []*query.AlterTableStmt {
+	var drops, changes, adds, rest []*query.AlterTableStmt
+	for _, a := range actions {
+		switch a.Action {
+		case "DROP_PRIMARY_KEY", "ADD_PRIMARY_KEY":
+			return actions
+		case "DROP":
+			drops = append(drops, a)
+		case "MODIFY", "CHANGE", "RENAME_COLUMN":
+			changes = append(changes, a)
+		case "ADD":
+			adds = append(adds, a)
+		default:
+			rest = append(rest, a)
+		}
+	}
+	out := make([]*query.AlterTableStmt, 0, len(actions))
+	for _, group := range [][]*query.AlterTableStmt{drops, changes, adds, rest} {
+		out = append(out, group...)
+	}
+	return out
+}
+
+// checkAlterColumnActions refuses what MySQL refuses in an ALTER TABLE's
+// column actions, which name the table's columns before the statement:
+// DROP COLUMN of a column the table lacks or one dropped twice is 1091,
+// and MODIFY/CHANGE/RENAME COLUMN of a column the table lacks, drops or
+// another action already changes is 1054 (`MODIFY a INT, RENAME COLUMN a
+// TO x`). Without it the actions ran one after the other on each other's
+// results.
+func (db *DB) checkAlterColumnActions(table string, actions []*query.AlterTableStmt) error {
+	def, err := db.catalog.GetTable(table)
+	if err != nil {
+		return nil // the actions report it
+	}
+	exists := map[string]bool{}
+	for _, col := range def.Columns {
+		exists[strings.ToLower(col.Name)] = true
+	}
+	dropped := map[string]bool{}
+	for _, a := range actions {
+		if a.Action != "DROP" {
+			continue
+		}
+		name := a.Column.Name
+		if name == "" {
+			name = a.NewName
+		}
+		lower := strings.ToLower(name)
+		if !exists[lower] || dropped[lower] {
+			return fmt.Errorf("Can't DROP '%s'; check that column/key exists", name) //nolint:staticcheck // MySQL's message (1091)
+		}
+		dropped[lower] = true
+	}
+	changed := map[string]bool{}
+	for _, a := range actions {
+		var name string
+		switch a.Action {
+		case "MODIFY":
+			name = a.Column.Name
+		case "CHANGE", "RENAME_COLUMN":
+			name = a.OldName
+		default:
+			continue
+		}
+		lower := strings.ToLower(name)
+		if !exists[lower] || dropped[lower] || changed[lower] {
+			return fmt.Errorf("Unknown column '%s' in '%s'", name, table) //nolint:staticcheck // MySQL's message (1054)
+		}
+		changed[lower] = true
+	}
+	return nil
+}
+
+// alterForeignKeyCheck defers the foreign key check of a multi-action
+// ALTER TABLE's DROP INDEX: MySQL checks the foreign keys once the
+// statement's keys are in place, so `DROP INDEX k, ADD INDEX (fk_col)` is
+// allowed while `DROP INDEX k` alone is 1553.
+type alterForeignKeyCheck struct {
+	table string
+	// implicit holds the table's implicit foreign key indexes before the
+	// statement: one made during it (ADD COLUMN indexes foreign keys
+	// again) does not stand in for a dropped key, as MySQL makes none.
+	implicit map[string]bool
+	// dropped lists the dropped keys a foreign key needed, as written.
+	dropped []string
+}
+
+type alterForeignKeyCheckKey struct{}
+
+func (db *DB) newAlterForeignKeyCheck(table string) *alterForeignKeyCheck {
+	check := &alterForeignKeyCheck{table: table, implicit: map[string]bool{}}
+	for _, idx := range db.catalog.GetTableIndexes(table) {
+		if idx.Implicit {
+			check.implicit[strings.ToLower(idx.Name)] = true
+		}
+	}
+	return check
+}
+
+// deferredForeignKeyDrop reports whether a DROP INDEX of an index a foreign
+// key needs runs inside a multi-action ALTER TABLE, noting it for finish.
+func deferredForeignKeyDrop(ctx context.Context, shown string) bool {
+	check, _ := ctx.Value(alterForeignKeyCheckKey{}).(*alterForeignKeyCheck)
+	if check == nil {
+		return false
+	}
+	check.dropped = append(check.dropped, shown)
+	return true
+}
+
+// finish refuses the statement when a dropped key left a foreign key
+// without an index of the statement's own.
+func (check *alterForeignKeyCheck) finish(db *DB) error {
+	if len(check.dropped) == 0 {
+		return nil
+	}
+	if len(db.catalog.ForeignKeysWithoutIndex(check.table)) > 0 {
+		return foreignKeyIndexDropError(check.dropped[0])
+	}
+	for _, idx := range db.catalog.GetTableIndexes(check.table) {
+		if idx.Implicit && !check.implicit[strings.ToLower(idx.Name)] {
+			return foreignKeyIndexDropError(check.dropped[0])
+		}
+	}
+	return nil
+}
+
+// unnamedKeyBase is the name MySQL gives an unnamed key over cols before
+// making it unique: its first column's name as declared, or
+// functional_index for an expression.
+func (db *DB) unnamedKeyBase(table string, cols []string) string {
+	if len(cols) > 0 && !query.IsFunctionalKeyPart(cols[0]) {
+		return db.declaredColumnName(table, cols[0])
+	}
+	return "functional_index"
+}

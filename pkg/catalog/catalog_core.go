@@ -425,6 +425,8 @@ const (
 	undoDropRLSPolicy                            // Undo DROP POLICY by restoring the policy
 	undoAlterPrimaryKey                          // Undo ALTER TABLE ADD/DROP PRIMARY KEY: definition and row keys
 	undoAlterTableOptions                        // Undo ALTER TABLE DEFAULT CHARSET/COLLATE/COMMENT table options
+	undoIndexOrder                               // Undo freezeIndexOrderLocked: the indexes' previous Seq
+	undoIndexAttributes                          // Undo ALTER INDEX VISIBLE/INVISIBLE or an in-table rename: indexDef holds the definition before
 )
 
 // indexUndoEntry records an index modification for rollback
@@ -467,6 +469,7 @@ type undoEntry struct {
 	newName              string                      // For undoAlterRename/undoAlterRenameColumn: new name
 	oldRowData           []struct{ key, val []byte } // For undoAlterDropColumn: original row data
 	rebuildIndexes       bool                        // For undoAlterModifyColumn: rebuild the table's indexes (collations changed)
+	oldIndexSeqs         map[string]int64            // For undoIndexOrder: each index's Seq before the renumbering
 	newRowKeys           [][]byte                    // For undoAlterPrimaryKey: the keys the rows were moved to
 	droppedIndexes       map[string]*IndexDef        // For undoAlterDropColumn: dropped indexes
 	droppedIdxTrees      map[string]btree.TreeStore  // For undoAlterDropColumn: dropped index trees

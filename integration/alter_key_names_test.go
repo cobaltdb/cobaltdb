@@ -86,3 +86,56 @@ func TestAlterTableKeyNamesAfterDrops(t *testing.T) {
 		}
 	}
 }
+
+// MySQL builds an ALTER TABLE's new column list before its keys: dropped
+// columns go, the others are changed and added columns follow, each
+// column action naming a column of the table before the statement (1091,
+// 1054 otherwise), and added keys refer to the new columns. Several RENAME
+// INDEX apply at once, after the DROP INDEXes. A failed ALTER TABLE leaves
+// the key order and visibility as they were. Expected texts and errors
+// copied from MySQL 8.4.
+func TestAlterTableActionOrder(t *testing.T) {
+	db, err := engine.Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	for _, c := range []struct{ q, err string }{
+		{"CREATE TABLE c1 (id INT PRIMARY KEY, a INT, b INT, c INT, d INT)", ""},
+		{"ALTER TABLE c1 ADD KEY (x), CHANGE d x INT", ""},
+		{"ALTER TABLE c1 ADD KEY (c), DROP COLUMN c", "column 'c' not found"},
+		{"ALTER TABLE c1 MODIFY a INT, RENAME COLUMN a TO y", "Unknown column 'a' in 'c1'"},
+		{"ALTER TABLE c1 ADD COLUMN e INT, DROP COLUMN e", "Can't DROP 'e'; check that column/key exists"},
+		{"ALTER TABLE c1 DROP COLUMN b, DROP COLUMN b", "Can't DROP 'b'; check that column/key exists"},
+		{"ALTER TABLE c1 DROP COLUMN b, ADD COLUMN b BIGINT", ""},
+		{"ALTER TABLE c1 ADD COLUMN a INT, RENAME COLUMN a TO z", ""},
+		{"ALTER TABLE c1 ADD UNIQUE INDEX (c), ADD COLUMN f INT UNIQUE", ""},
+		{"CREATE TABLE c2 (id INT PRIMARY KEY, a INT, b INT, KEY ka (a), KEY kb (b))", ""},
+		{"ALTER TABLE c2 RENAME INDEX ka TO kb, RENAME INDEX kb TO ka", ""},
+		{"CREATE TABLE c4 (id INT PRIMARY KEY, a INT, b INT, KEY ka (a), KEY kb (b))", ""},
+		{"ALTER TABLE c4 RENAME INDEX kb TO ka, DROP INDEX ka", ""},
+		{"ALTER TABLE c4 ALTER INDEX ka INVISIBLE, ADD INDEX (nope)", "column 'nope' not found"},
+		{"CREATE TABLE c3 (id INT PRIMARY KEY, a INT, b INT, c VARCHAR(10), KEY (c), KEY c_2 (c))", ""},
+		{"INSERT INTO c3 VALUES (1, 1, 0, 'x'), (2, 2, 0, 'y')", ""},
+		{"ALTER TABLE c3 ADD COLUMN f INT UNIQUE, DROP INDEX c_2, MODIFY a BIGINT, ADD UNIQUE KEY (b)", "duplicate value '0' in index b"},
+	} {
+		_, err := db.Exec(ctx, c.q)
+		if c.err == "" && err != nil {
+			t.Fatalf("%s: %v", c.q, err)
+		}
+		if c.err != "" && (err == nil || !strings.Contains(err.Error(), c.err)) {
+			t.Errorf("%s: err %v, want %q", c.q, err, c.err)
+		}
+	}
+	for table, want := range map[string]string{
+		"c1": "  `id` int NOT NULL,\n  `z` int DEFAULT NULL,\n  `c` int DEFAULT NULL,\n  `x` int DEFAULT NULL,\n  `b` bigint DEFAULT NULL,\n  `a` int DEFAULT NULL,\n  `f` int DEFAULT NULL,\n  PRIMARY KEY (`id`),\n  UNIQUE KEY `c` (`c`),\n  UNIQUE KEY `f` (`f`),\n  KEY `x` (`x`)\n)",
+		"c2": "  PRIMARY KEY (`id`),\n  KEY `kb` (`a`),\n  KEY `ka` (`b`)\n)",
+		"c4": "  PRIMARY KEY (`id`),\n  KEY `ka` (`b`)\n)",
+		"c3": "  `c` varchar(10) DEFAULT NULL,\n  PRIMARY KEY (`id`),\n  KEY `c` (`c`),\n  KEY `c_2` (`c`)\n)",
+	} {
+		if got := rowsToStr(t, db, ctx, "SHOW CREATE TABLE "+table); !strings.Contains(got, want) {
+			t.Errorf("SHOW CREATE TABLE %s lacks\n%s\ngot:\n%s", table, want, got)
+		}
+	}
+}

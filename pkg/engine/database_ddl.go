@@ -613,25 +613,12 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 		head := *stmt
 		head.More = nil
 		actions := append([]*query.AlterTableStmt{&head}, stmt.More...)
-		// RENAME TO applies last, as in MySQL: the other actions name the
-		// table by its old name (ALTER TABLE m RENAME TO m2, ALGORITHM =
-		// DEFAULT failed with "Table 'm' doesn't exist").
-		ordered := make([]*query.AlterTableStmt, 0, len(actions))
-		var renames []*query.AlterTableStmt
-		for _, a := range actions {
-			if a.Action == "RENAME_TABLE" {
-				renames = append(renames, a)
-				continue
-			}
-			ordered = append(ordered, a)
-		}
-		actions = append(ordered, renames...)
-		actions = dropPrimaryKeyFirst(actions)
-		keyNames, err := db.planAlterKeyNames(stmt.Table, actions)
-		if err != nil {
+		if err := db.checkAlterColumnActions(stmt.Table, actions); err != nil {
 			return Result{}, err
 		}
-		ctx = context.WithValue(ctx, alterKeyPlanKey{}, keyNames)
+		actions = dropPrimaryKeyFirst(orderAlterActions(actions))
+		fkCheck := db.newAlterForeignKeyCheck(stmt.Table)
+		ctx = context.WithValue(ctx, alterForeignKeyCheckKey{}, fkCheck)
 		replaced := -1 // the ADD PRIMARY KEY a DROP PRIMARY KEY took over
 		for i, action := range actions {
 			if i == replaced {
@@ -647,11 +634,11 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 					continue
 				}
 			}
-			if _, err := db.executeAlterTable(ctx, keyNames.nameAction(db, stmt.Table, action)); err != nil {
+			if _, err := db.executeAlterTable(ctx, action); err != nil {
 				return Result{}, err
 			}
 		}
-		return Result{}, keyNames.finish(db, stmt.Table)
+		return Result{}, fkCheck.finish(db)
 	}
 	switch stmt.Action {
 	case "ADD_INDEX":

@@ -1532,6 +1532,19 @@ func (c *Catalog) applyUndoEntry(entry undoEntry, errorPrefix string) error {
 				return fmt.Errorf("%s storing table def %s after check constraint undo: %w", errorPrefix, entry.tableName, err)
 			}
 		}
+	case undoIndexAttributes:
+		if idx, ok := c.indexes[entry.indexDef.Name]; ok {
+			*idx = *entry.indexDef
+			if err := c.storeIndexDef(idx); err != nil {
+				return fmt.Errorf("%s storing index def %s: %w", errorPrefix, idx.Name, err)
+			}
+		}
+	case undoIndexOrder:
+		for name, seq := range entry.oldIndexSeqs {
+			if idx, ok := c.indexes[name]; ok {
+				idx.Seq = seq
+			}
+		}
 	case undoAlterTableOptions:
 		if tbl, exists := c.tables[entry.tableName]; exists {
 			tbl.Collation, tbl.Comment = entry.oldCollation, entry.oldComment
@@ -2053,7 +2066,7 @@ func isDDLUndo(a undoAction) bool {
 	case undoCreateTable, undoDropTable, undoCreateIndex, undoDropIndex,
 		undoCreateFTSIndex, undoDropFTSIndex, undoCreateVectorIndex, undoDropVectorIndex,
 		undoAlterAddColumn, undoAlterDropColumn, undoAlterRename, undoAlterRenameColumn, undoAlterForeignKeys, undoAlterChecks, undoAlterTableOptions,
-		undoAlterModifyColumn, undoAlterPrimaryKey,
+		undoAlterModifyColumn, undoAlterPrimaryKey, undoIndexOrder, undoIndexAttributes,
 		undoCreateView, undoDropView, undoCreateTrigger, undoDropTrigger,
 		undoCreateProcedure, undoDropProcedure,
 		undoCreateMaterializedView, undoDropMaterializedView,

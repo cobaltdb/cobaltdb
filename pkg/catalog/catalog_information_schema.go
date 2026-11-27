@@ -976,6 +976,15 @@ func (c *Catalog) freezeIndexOrderLocked(t *TableDef) {
 	if len(indexes) < 2 {
 		return
 	}
+	if c.isCurrentTxnActive() {
+		// A failed ALTER TABLE restores the order with the indexes it
+		// dropped (MODIFY after a DROP INDEX reordered the others).
+		old := make(map[string]int64, len(indexes))
+		for _, idx := range indexes {
+			old[idx.Name] = idx.Seq
+		}
+		c.appendUndoEntry(undoEntry{action: undoIndexOrder, tableName: t.Name, oldIndexSeqs: old})
+	}
 	sortTableIndexes(t, indexes)
 	seqs := make([]int64, len(indexes))
 	for i, idx := range indexes {

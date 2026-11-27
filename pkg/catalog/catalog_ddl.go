@@ -3665,6 +3665,10 @@ func (c *Catalog) RenameIndexAs(table, oldName, newName, keyName string) error {
 		return fmt.Errorf("Key '%s' doesn't exist in table '%s'", oldName, table) //nolint:staticcheck // MySQL's message (1176)
 	}
 	if oldName == newName {
+		if c.isCurrentTxnActive() {
+			before := *def
+			c.appendUndoEntry(undoEntry{action: undoIndexAttributes, indexDef: &before})
+		}
 		def.KeyName = ""
 		if keyName != newName {
 			def.KeyName = keyName
