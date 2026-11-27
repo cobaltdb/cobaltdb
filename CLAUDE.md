@@ -1527,8 +1527,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   qualified by table (with the schema in VIEWS), items named, joins
   parenthesized, count(0), AND/OR chains flat, NOT EXISTS as `exists(...)
   is false`, ORDER BY n resolved, string introducers as written,
-  `StringLiteral.Introducer`) and the stored text for shapes it does not
-  write (derived tables, set operations, USING/NATURAL, windows, ...);
+  `StringLiteral.Introducer`; derived tables as `(select ...) `x``, set
+  operations as `union [all]`, window functions in MySQL's upper-case
+  OVER form with a frame always as BETWEEN, `viewWriter.windowText`) and
+  the stored text for shapes it does not write (USING/NATURAL, RANGE
+  INTERVAL frames, ...);
   ALGORITHM and SQL SECURITY are read back from the stored text
   (`viewAlgorithm`, `viewSecurity`, `catalog_view.go`). An inlined view's
   references by its table's name follow the alias the merge gives it

@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
@@ -28,7 +29,7 @@ type viewScopeTable struct {
 
 type viewScope struct {
 	tables  []viewScopeTable
-	aliases map[string]bool // select item names (HAVING, ORDER BY)
+	aliases map[string]query.Expression // select item names and expressions (HAVING, ORDER BY)
 	outer   *viewScope
 }
 
@@ -50,7 +51,53 @@ func (c *Catalog) mysqlViewDefinitionLocked(name, schema string) (string, bool) 
 		return "", false
 	}
 	w := &viewWriter{c: c, schema: schema, viewName: name}
-	return w.selectText(sel, nil)
+	if u := wrappedSetOp(sel); u != nil {
+		return w.setOpText(u)
+	}
+	return w.selectText(sel, nil, true)
+}
+
+// wrappedSetOp is the set operation a view over one is stored as
+// (SELECT * FROM (set operation) AS __derived_n), or nil.
+func wrappedSetOp(sel *query.SelectStmt) *query.UnionStmt {
+	if sel == nil || sel.From == nil || len(sel.Joins) > 0 || sel.Where != nil || len(sel.Columns) != 1 ||
+		!strings.HasPrefix(sel.From.Alias, "__derived") {
+		return nil
+	}
+	if star, ok := sel.Columns[0].(*query.StarExpr); !ok || star.Table != "" {
+		return nil
+	}
+	u, _ := sel.From.SubqueryStmt.(*query.UnionStmt)
+	return u
+}
+
+// setOpText writes a UNION (MySQL's: each branch with named items).
+func (w *viewWriter) setOpText(u *query.UnionStmt) (string, bool) {
+	if u.Op != query.SetOpUnion || len(u.OrderBy) > 0 || u.Limit != nil || u.Offset != nil {
+		return "", false
+	}
+	side := func(st query.Statement) (string, bool) {
+		switch x := st.(type) {
+		case *query.SelectStmt:
+			return w.selectText(x, nil, true)
+		case *query.UnionStmt:
+			return w.setOpText(x)
+		}
+		return "", false
+	}
+	left, ok := side(u.Left)
+	if !ok {
+		return "", false
+	}
+	right, ok := side(u.Right)
+	if !ok {
+		return "", false
+	}
+	op := " union "
+	if u.All {
+		op = " union all "
+	}
+	return left + op + right, true
 }
 
 func (w *viewWriter) tableQual(name string) string {
@@ -62,10 +109,27 @@ func (w *viewWriter) tableQual(name string) string {
 
 // scopeTable describes a FROM table: a base table or another view.
 func (w *viewWriter) scopeTable(ref *query.TableRef) (viewScopeTable, bool) {
-	if ref == nil || ref.Subquery != nil || ref.SubqueryStmt != nil || ref.JoinGroup != nil || ref.JSONTable != nil || ref.Lateral || len(ref.Partitions) > 0 {
+	if ref == nil || ref.SubqueryStmt != nil || ref.JoinGroup != nil || ref.JSONTable != nil || ref.Lateral || len(ref.Partitions) > 0 {
 		return viewScopeTable{}, false
 	}
 	st := viewScopeTable{columns: map[string]bool{}}
+	if ref.Subquery != nil {
+		// A derived table: its columns are its query's item names.
+		if ref.Alias == "" {
+			return viewScopeTable{}, false
+		}
+		names, ok := viewOutputNames(ref.Subquery)
+		if !ok {
+			return viewScopeTable{}, false
+		}
+		for _, n := range names {
+			st.columns[strings.ToLower(n)] = true
+			st.order = append(st.order, n)
+		}
+		st.qual = mysqlQuote(ref.Alias)
+		st.names = []string{strings.ToLower(ref.Alias)}
+		return st, true
+	}
 	if t := w.c.tables[ref.Name]; t != nil {
 		for _, col := range t.Columns {
 			if col.Hidden {
@@ -118,22 +182,33 @@ func viewOutputNames(sel *query.SelectStmt) ([]string, bool) {
 	return names, true
 }
 
-func (w *viewWriter) tableText(ref *query.TableRef) string {
+func (w *viewWriter) tableText(ref *query.TableRef) (string, bool) {
+	if ref.Subquery != nil {
+		saved := w.scope
+		w.scope = nil // a derived table sees no outer columns
+		text, ok := w.selectText(ref.Subquery, nil, true)
+		w.scope = saved
+		if !ok {
+			return "", false
+		}
+		return "(" + text + ") " + mysqlQuote(ref.Alias), true
+	}
 	text := w.tableQual(ref.Name)
 	if ref.Alias != "" {
 		text += " " + mysqlQuote(ref.Alias)
 	}
-	return text
+	return text, true
 }
 
-// selectText writes sel in MySQL's canonical form within outer.
-func (w *viewWriter) selectText(sel *query.SelectStmt, outer *viewScope) (string, bool) {
+// selectText writes sel in MySQL's canonical form within outer; named
+// gives its items AS names (not in expression subqueries).
+func (w *viewWriter) selectText(sel *query.SelectStmt, outer *viewScope, named bool) (string, bool) {
 	if sel == nil || w.depth > 16 || sel.AsOf != nil || sel.Locking != nil || len(sel.Into) > 0 || sel.Outfile != nil || sel.Rollup || sel.CalcFoundRows {
 		return "", false
 	}
 	w.depth++
 	defer func() { w.depth-- }()
-	scope := &viewScope{outer: outer, aliases: map[string]bool{}}
+	scope := &viewScope{outer: outer, aliases: map[string]query.Expression{}}
 	var from string
 	if sel.From != nil {
 		st, ok := w.scopeTable(sel.From)
@@ -141,7 +216,9 @@ func (w *viewWriter) selectText(sel *query.SelectStmt, outer *viewScope) (string
 			return "", false
 		}
 		scope.tables = append(scope.tables, st)
-		from = w.tableText(sel.From)
+		if from, ok = w.tableText(sel.From); !ok {
+			return "", false
+		}
 	}
 	for _, j := range sel.Joins {
 		if j == nil || j.Natural || len(j.Using) > 0 {
@@ -167,7 +244,11 @@ func (w *viewWriter) selectText(sel *query.SelectStmt, outer *viewScope) (string
 		default:
 			return "", false
 		}
-		from = "(" + from + " " + kind + " " + w.tableText(j.Table)
+		jt, ok := w.tableText(j.Table)
+		if !ok {
+			return "", false
+		}
+		from = "(" + from + " " + kind + " " + jt
 		if j.Condition != nil {
 			cond, ok := w.exprText(j.Condition)
 			if !ok {
@@ -186,8 +267,12 @@ func (w *viewWriter) selectText(sel *query.SelectStmt, outer *viewScope) (string
 					continue
 				}
 				for _, c := range st.order {
-					items = append(items, st.qual+"."+mysqlQuote(c)+" AS "+mysqlQuote(c))
-					scope.aliases[strings.ToLower(c)] = true
+					item := st.qual + "." + mysqlQuote(c)
+					if named {
+						item += " AS " + mysqlQuote(c)
+					}
+					items = append(items, item)
+					scope.aliases[strings.ToLower(c)] = &query.QualifiedIdentifier{Table: st.names[0], Column: c}
 				}
 			}
 			continue
@@ -214,11 +299,11 @@ func (w *viewWriter) selectText(sel *query.SelectStmt, outer *viewScope) (string
 		if !ok {
 			return "", false
 		}
-		if w.depth == 1 {
+		if named {
 			text += " AS " + mysqlQuote(name) // a subquery's items keep no names
 		}
 		items = append(items, text)
-		scope.aliases[strings.ToLower(name)] = true
+		scope.aliases[strings.ToLower(name)] = expr
 	}
 	if len(items) == 0 {
 		return "", false
@@ -325,9 +410,25 @@ func (w *viewWriter) writeExpr(b *strings.Builder, expr query.Expression) (done,
 			return true, false
 		}
 		lower := strings.ToLower(name)
-		if w.byAlias && w.scope != nil && w.scope.aliases[lower] {
-			b.WriteString(mysqlQuote(name))
-			return true, true
+		if w.byAlias && w.scope != nil {
+			if item, ok := w.scope.aliases[lower]; ok {
+				switch item.(type) {
+				case *query.Identifier, *query.QualifiedIdentifier:
+					// A column item: MySQL writes the column itself.
+					if item != expr {
+						w.byAlias = false
+						text, ok := w.exprText(item)
+						w.byAlias = true
+						if ok {
+							b.WriteString(text)
+							return true, true
+						}
+					}
+				default:
+					b.WriteString(mysqlQuote(name))
+					return true, true
+				}
+			}
 		}
 		for s := w.scope; s != nil; s = s.outer {
 			for _, st := range s.tables {
@@ -337,9 +438,11 @@ func (w *viewWriter) writeExpr(b *strings.Builder, expr query.Expression) (done,
 				}
 			}
 		}
-		if w.scope != nil && w.scope.aliases[lower] {
-			b.WriteString(mysqlQuote(name))
-			return true, true
+		if w.scope != nil {
+			if _, ok := w.scope.aliases[lower]; ok {
+				b.WriteString(mysqlQuote(name))
+				return true, true
+			}
 		}
 		return true, false
 	case *query.QualifiedIdentifier:
@@ -425,17 +528,101 @@ func (w *viewWriter) writeExpr(b *strings.Builder, expr query.Expression) (done,
 		}
 		b.WriteByte(')')
 		return true, true
+	case *query.WindowExpr:
+		text, ok := w.windowText(e)
+		if !ok {
+			return true, false
+		}
+		b.WriteString(text)
+		return true, true
 	case *query.AliasExpr, *query.StarExpr:
 		return true, false
 	}
 	return false, false
 }
 
+// windowText is MySQL's printing of a window function: upper-case clause
+// keywords, each clause followed by a space, a frame always as BETWEEN,
+// and a space after the closing parenthesis (`rank() OVER () `).
+func (w *viewWriter) windowText(e *query.WindowExpr) (string, bool) {
+	if e.Filter != nil {
+		return "", false
+	}
+	saved := w.byAlias
+	w.byAlias = false
+	defer func() { w.byAlias = saved }()
+	fn, ok := w.exprText(&query.FunctionCall{Name: e.Function, Args: e.Args})
+	if !ok {
+		return "", false
+	}
+	var b strings.Builder
+	b.WriteString(fn + " OVER (")
+	if len(e.PartitionBy) > 0 {
+		parts := make([]string, len(e.PartitionBy))
+		for i, p := range e.PartitionBy {
+			if parts[i], ok = w.exprText(p); !ok {
+				return "", false
+			}
+		}
+		b.WriteString("PARTITION BY " + strings.Join(parts, ",") + " ")
+	}
+	if len(e.OrderBy) > 0 {
+		parts := make([]string, len(e.OrderBy))
+		for i, o := range e.OrderBy {
+			if o.NullsSpecified {
+				return "", false
+			}
+			if parts[i], ok = w.exprText(o.Expr); !ok {
+				return "", false
+			}
+			if o.Desc {
+				parts[i] += " desc"
+			}
+		}
+		b.WriteString("ORDER BY " + strings.Join(parts, ",") + " ")
+	}
+	if f := e.Frame; f != nil {
+		start, ok := windowBoundText(f.Start)
+		if !ok {
+			return "", false
+		}
+		end := "CURRENT ROW"
+		if f.End != nil {
+			if end, ok = windowBoundText(f.End); !ok {
+				return "", false
+			}
+		}
+		// MySQL's frame ends the clause list without a trailing space.
+		text := strings.TrimSuffix(b.String(), " ")
+		b.Reset()
+		b.WriteString(text + " " + strings.ToUpper(f.Mode) + " BETWEEN " + start + " AND " + end)
+	}
+	b.WriteString(") ")
+	return b.String(), true
+}
+
+func windowBoundText(bound *query.WindowFrameBound) (string, bool) {
+	if bound == nil || bound.Unit != "" || bound.Fraction != 0 || bound.Param != nil {
+		return "", false
+	}
+	switch bound.Type {
+	case "UNBOUNDED_PRECEDING":
+		return "UNBOUNDED PRECEDING", true
+	case "UNBOUNDED_FOLLOWING":
+		return "UNBOUNDED FOLLOWING", true
+	case "CURRENT_ROW":
+		return "CURRENT ROW", true
+	case "PRECEDING", "FOLLOWING":
+		return strconv.Itoa(bound.Offset) + " " + bound.Type, true
+	}
+	return "", false
+}
+
 func (w *viewWriter) subquery(sel *query.SelectStmt) (string, bool) {
 	saved := w.byAlias
 	w.byAlias = false
 	defer func() { w.byAlias = saved }()
-	return w.selectText(sel, w.scope)
+	return w.selectText(sel, w.scope, false)
 }
 
 // viewDefinitionLocked is VIEWS.VIEW_DEFINITION: the canonical text with

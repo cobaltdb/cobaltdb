@@ -36,17 +36,23 @@ func TestViewDefinitionCanonical(t *testing.T) {
 		"CREATE VIEW v5 AS SELECT * FROM va",
 		"CREATE VIEW v6 AS SELECT id, COUNT(DISTINCT name) cn, COALESCE(amt, 0) z, amt IS NULL isn, name LIKE 'a%' l, id BETWEEN 1 AND 5 b FROM va GROUP BY id, amt, name",
 		"CREATE VIEW v7 AS SELECT v1.id, v1.name FROM v1 WHERE v1.id > 0",
+		"CREATE VIEW v8 AS SELECT x.id, x.n FROM (SELECT id, name AS n FROM va WHERE amt > 1) x WHERE x.id > 1",
+		"CREATE VIEW v9 AS SELECT id, name FROM va UNION ALL SELECT aid, qty FROM vb",
+		"CREATE VIEW v10 AS SELECT id, ROW_NUMBER() OVER (PARTITION BY name ORDER BY amt DESC, id) AS rn, SUM(amt) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 2 FOLLOWING) + 1 AS s, RANK() OVER () AS r, LAG(amt, 1, 0) OVER (ORDER BY id RANGE UNBOUNDED PRECEDING) AS l FROM va",
 	} {
 		mustExec(t, db, ctx, q)
 	}
 	want := map[string]string{
-		"v1": "select `cobaltdb`.`va`.`id` AS `id`,`cobaltdb`.`va`.`name` AS `name` from `cobaltdb`.`va` where (`cobaltdb`.`va`.`amt` > 10)",
-		"v2": "select `a`.`id` AS `id`,`a`.`name` AS `name`,sum(`b`.`qty`) AS `total`,count(0) AS `n` from (`cobaltdb`.`va` `a` join `cobaltdb`.`vb` `b` on((`b`.`aid` = `a`.`id`))) group by `a`.`id`,`a`.`name` having (`total` > 1) order by `a`.`name` limit 5",
-		"v3": "select upper(`cobaltdb`.`va`.`name`) AS `u`,(`cobaltdb`.`va`.`amt` * 2) AS `d`,(case when (`cobaltdb`.`va`.`amt` > 5) then 'x' else 'y' end) AS `c`,(select max(`cobaltdb`.`vb`.`qty`) from `cobaltdb`.`vb` where (`cobaltdb`.`vb`.`aid` = `cobaltdb`.`va`.`id`)) AS `m` from `cobaltdb`.`va`",
-		"v4": "select distinct `cobaltdb`.`va`.`name` AS `name`,`cobaltdb`.`vb`.`qty` AS `qty` from (`cobaltdb`.`va` left join `cobaltdb`.`vb` on((`cobaltdb`.`vb`.`aid` = `cobaltdb`.`va`.`id`))) where (`cobaltdb`.`va`.`id` in (select `cobaltdb`.`vb`.`aid` from `cobaltdb`.`vb`) and exists(select 1 from `cobaltdb`.`vb` `x` where (`x`.`qty` > `cobaltdb`.`va`.`amt`)) is false) order by `cobaltdb`.`vb`.`qty` desc limit 3,10",
-		"v5": "select `cobaltdb`.`va`.`id` AS `id`,`cobaltdb`.`va`.`name` AS `name`,`cobaltdb`.`va`.`amt` AS `amt` from `cobaltdb`.`va`",
-		"v6": "select `cobaltdb`.`va`.`id` AS `id`,count(distinct `cobaltdb`.`va`.`name`) AS `cn`,coalesce(`cobaltdb`.`va`.`amt`,0) AS `z`,(`cobaltdb`.`va`.`amt` is null) AS `isn`,(`cobaltdb`.`va`.`name` like 'a%') AS `l`,(`cobaltdb`.`va`.`id` between 1 and 5) AS `b` from `cobaltdb`.`va` group by `cobaltdb`.`va`.`id`,`cobaltdb`.`va`.`amt`,`cobaltdb`.`va`.`name`",
-		"v7": "select `cobaltdb`.`v1`.`id` AS `id`,`cobaltdb`.`v1`.`name` AS `name` from `cobaltdb`.`v1` where (`cobaltdb`.`v1`.`id` > 0)",
+		"v1":  "select `cobaltdb`.`va`.`id` AS `id`,`cobaltdb`.`va`.`name` AS `name` from `cobaltdb`.`va` where (`cobaltdb`.`va`.`amt` > 10)",
+		"v2":  "select `a`.`id` AS `id`,`a`.`name` AS `name`,sum(`b`.`qty`) AS `total`,count(0) AS `n` from (`cobaltdb`.`va` `a` join `cobaltdb`.`vb` `b` on((`b`.`aid` = `a`.`id`))) group by `a`.`id`,`a`.`name` having (`total` > 1) order by `a`.`name` limit 5",
+		"v3":  "select upper(`cobaltdb`.`va`.`name`) AS `u`,(`cobaltdb`.`va`.`amt` * 2) AS `d`,(case when (`cobaltdb`.`va`.`amt` > 5) then 'x' else 'y' end) AS `c`,(select max(`cobaltdb`.`vb`.`qty`) from `cobaltdb`.`vb` where (`cobaltdb`.`vb`.`aid` = `cobaltdb`.`va`.`id`)) AS `m` from `cobaltdb`.`va`",
+		"v4":  "select distinct `cobaltdb`.`va`.`name` AS `name`,`cobaltdb`.`vb`.`qty` AS `qty` from (`cobaltdb`.`va` left join `cobaltdb`.`vb` on((`cobaltdb`.`vb`.`aid` = `cobaltdb`.`va`.`id`))) where (`cobaltdb`.`va`.`id` in (select `cobaltdb`.`vb`.`aid` from `cobaltdb`.`vb`) and exists(select 1 from `cobaltdb`.`vb` `x` where (`x`.`qty` > `cobaltdb`.`va`.`amt`)) is false) order by `cobaltdb`.`vb`.`qty` desc limit 3,10",
+		"v5":  "select `cobaltdb`.`va`.`id` AS `id`,`cobaltdb`.`va`.`name` AS `name`,`cobaltdb`.`va`.`amt` AS `amt` from `cobaltdb`.`va`",
+		"v6":  "select `cobaltdb`.`va`.`id` AS `id`,count(distinct `cobaltdb`.`va`.`name`) AS `cn`,coalesce(`cobaltdb`.`va`.`amt`,0) AS `z`,(`cobaltdb`.`va`.`amt` is null) AS `isn`,(`cobaltdb`.`va`.`name` like 'a%') AS `l`,(`cobaltdb`.`va`.`id` between 1 and 5) AS `b` from `cobaltdb`.`va` group by `cobaltdb`.`va`.`id`,`cobaltdb`.`va`.`amt`,`cobaltdb`.`va`.`name`",
+		"v7":  "select `cobaltdb`.`v1`.`id` AS `id`,`cobaltdb`.`v1`.`name` AS `name` from `cobaltdb`.`v1` where (`cobaltdb`.`v1`.`id` > 0)",
+		"v8":  "select `x`.`id` AS `id`,`x`.`n` AS `n` from (select `cobaltdb`.`va`.`id` AS `id`,`cobaltdb`.`va`.`name` AS `n` from `cobaltdb`.`va` where (`cobaltdb`.`va`.`amt` > 1)) `x` where (`x`.`id` > 1)",
+		"v9":  "select `cobaltdb`.`va`.`id` AS `id`,`cobaltdb`.`va`.`name` AS `name` from `cobaltdb`.`va` union all select `cobaltdb`.`vb`.`aid` AS `aid`,`cobaltdb`.`vb`.`qty` AS `qty` from `cobaltdb`.`vb`",
+		"v10": "select `cobaltdb`.`va`.`id` AS `id`,row_number() OVER (PARTITION BY `cobaltdb`.`va`.`name` ORDER BY `cobaltdb`.`va`.`amt` desc,`cobaltdb`.`va`.`id` )  AS `rn`,(sum(`cobaltdb`.`va`.`amt`) OVER (ORDER BY `cobaltdb`.`va`.`id` ROWS BETWEEN 1 PRECEDING AND 2 FOLLOWING)  + 1) AS `s`,rank() OVER ()  AS `r`,lag(`cobaltdb`.`va`.`amt`,1,0) OVER (ORDER BY `cobaltdb`.`va`.`id` RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)  AS `l` from `cobaltdb`.`va`",
 	}
 	for name, def := range want {
 		if got := rowsToStr(t, db, ctx, "SELECT VIEW_DEFINITION FROM information_schema.VIEWS WHERE TABLE_NAME = '"+name+"'"); got != def {

@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Views over derived tables, UNION/UNION ALL and window functions print
+  MySQL's canonical text in SHOW CREATE VIEW and
+  `information_schema.VIEWS.VIEW_DEFINITION` too (`row_number() OVER
+  (PARTITION BY ... ORDER BY ... )`, frames as `ROWS BETWEEN ... AND
+  ...`); they printed the text as written, which schema tools such as
+  Liquibase reported as a changed view. An ORDER BY or HAVING alias of a
+  plain column item prints the column, as MySQL does.
+
 - SHOW CREATE VIEW and `information_schema.VIEWS.VIEW_DEFINITION` print
   MySQL's canonical query text (qualified columns, named items,
   parenthesized joins, `count(0)`, ...), which schema tools compare;
