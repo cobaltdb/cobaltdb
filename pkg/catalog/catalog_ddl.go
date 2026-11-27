@@ -318,6 +318,9 @@ func (c *Catalog) CreateTable(stmt *query.CreateTableStmt) error {
 			}
 		}
 	}
+	if err := generatedAutoIncrementError(tableDef); err != nil {
+		return err
+	}
 
 	c.tables[stmt.Table] = tableDef
 	c.tableTrees[stmt.Table] = tree // Store the tree for data operations
@@ -1611,6 +1614,10 @@ func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) (err error) {
 		}
 		newCol.Generated, newCol.generatedExpr = gen, genExpr
 		newCol.GeneratedKind = generatedKind(&stmt.Column)
+		withNew := TableDef{Columns: append(append([]ColumnDef(nil), table.Columns...), newCol)}
+		if err := generatedAutoIncrementError(&withNew); err != nil {
+			return err
+		}
 	}
 	newCol.Collation = normalizeCollation(newCol.Collation)
 	if newCol.Collation == "" && table.Collation != "" && columnTakesCollation(&newCol) {

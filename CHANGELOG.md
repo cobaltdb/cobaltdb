@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A generated column may not read an AUTO_INCREMENT column (MySQL's
+  3109, in CREATE TABLE, ADD COLUMN and a MODIFY making a column it reads
+  AUTO_INCREMENT); it was accepted.
 - information_schema.ROUTINES.ROUTINE_DEFINITION is the routine's body,
   as in MySQL: a parameter list with parentheses (VARCHAR(10)) no longer
   leaves part of itself in front, characteristics (DETERMINISTIC, COMMENT,

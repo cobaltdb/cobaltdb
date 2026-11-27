@@ -205,3 +205,22 @@ func virtualPrimaryKeyColumn(table *TableDef, columns []string) error {
 	}
 	return nil
 }
+
+// generatedAutoIncrementError is MySQL's 3109 for a generated column that
+// reads an AUTO_INCREMENT column of table (whose value is not known when
+// the row is computed): CREATE TABLE, ADD COLUMN and MODIFY/CHANGE, of
+// either column.
+func generatedAutoIncrementError(table *TableDef) error {
+	for i := range table.Columns {
+		gen := &table.Columns[i]
+		if gen.generatedExpr == nil {
+			continue
+		}
+		for j := range table.Columns {
+			if auto := &table.Columns[j]; auto.AutoIncrement && j != i && expressionReadsColumn(gen.generatedExpr, auto.Name) {
+				return fmt.Errorf("Generated column '%s' cannot refer to auto-increment column.", gen.Name) //nolint:staticcheck // MySQL's message (3109)
+			}
+		}
+	}
+	return nil
+}
