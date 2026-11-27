@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A replication slave catching up a backlog is no longer dropped: the
+  master sent every unacknowledged entry again on each tick (100 ms) until
+  its write deadline closed the connection, and the slave waited for one
+  fsync per applied entry. Entries now go once per connection, in frames
+  of at most 8 MiB, and the slave makes each frame durable with one fsync
+  before acknowledging it. A slave down for 30 s under sysbench load now
+  catches up within seconds of restarting.
+
 - Replication is row-based and available in the server. A master with a
   WAL now ships what each transaction committed (rows and index entries,
   foreign key actions included) instead of the statement text, so a

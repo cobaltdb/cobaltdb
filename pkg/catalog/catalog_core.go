@@ -608,6 +608,8 @@ type Catalog struct {
 	committedRepl sync.Map // goroutine key -> *committedReplication
 	replSuspended sync.Map // goroutine key -> struct{} (SuspendReplicationCapture)
 	replApplyTxn  atomic.Uint64
+	replDurableMu sync.Mutex
+	replDurable   func() error // WaitReplicatedDurable
 	// serverReadOnly: @@read_only and @@super_read_only read 1 (a
 	// replication slave, SetServerReadOnly).
 	serverReadOnly    atomic.Bool

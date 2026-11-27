@@ -232,6 +232,10 @@ type Manager struct {
 
 	// Callbacks
 	OnApply func(entry *WALEntry) error
+	// OnApplyDurable, when set, is called after a frame's entries were
+	// applied and before the slave records (and acknowledges) them: it
+	// makes what OnApply deferred durable.
+	OnApplyDurable func() error
 	// OnSnapshot returns the current database state and the WAL LSN at the moment
 	// the snapshot was captured. Both must be returned atomically — the caller captures
 	// the LSN BEFORE calling this function, so the implementation must return the LSN
@@ -245,11 +249,16 @@ type Manager struct {
 
 // SlaveConnection represents a connection to a slave
 type SlaveConnection struct {
-	ID            string
-	Conn          net.Conn
-	Writer        *bufio.Writer
-	Reader        *bufio.Reader
-	LastLSN       uint64
+	ID      string
+	Conn    net.Conn
+	Writer  *bufio.Writer
+	Reader  *bufio.Reader
+	LastLSN uint64
+	// SentLSN is the last entry sent on this connection: entries already
+	// in flight are not sent again while the slave applies them (resending
+	// the unacknowledged backlog every tick filled the socket and the
+	// write deadline dropped a slave catching up).
+	SentLSN       uint64
 	LastPing      time.Time
 	NeedsSnapshot bool
 	mu            sync.Mutex
@@ -748,6 +757,7 @@ func (m *Manager) prepareSlaveResumeRequest(slave *SlaveConnection, req resumeRe
 
 	slave.mu.Lock()
 	slave.LastLSN = requestedLSN
+	slave.SentLSN = 0
 	slave.LastPing = time.Now()
 	slave.mu.Unlock()
 
@@ -761,6 +771,7 @@ func (m *Manager) prepareSlaveSnapshot(slave *SlaveConnection, currentLSN uint64
 
 	slave.mu.Lock()
 	slave.LastLSN = 0
+	slave.SentLSN = 0
 	slave.LastPing = time.Now()
 	slave.NeedsSnapshot = true
 	slave.mu.Unlock()
@@ -882,6 +893,7 @@ func (m *Manager) sendInitialSnapshot(slave *SlaveConnection, startLSN uint64) e
 		return err
 	}
 	slave.LastLSN = startLSN
+	slave.SentLSN = 0
 	slave.LastPing = time.Now()
 	return nil
 }
@@ -920,6 +932,7 @@ func (m *Manager) sendSnapshotLocked(slave *SlaveConnection) error {
 	}
 
 	slave.LastLSN = snapshotLSN
+	slave.SentLSN = 0
 	slave.LastPing = time.Now()
 	slave.NeedsSnapshot = false
 	atomic.AddUint64(&m.metrics.ReplicatedBytes, uint64(len(data)))
@@ -1011,7 +1024,7 @@ func (m *Manager) replicateWAL() {
 	// Send to all slaves
 	for _, slave := range slaves {
 		slave.mu.Lock()
-		lastLSN := slave.LastLSN
+		lastLSN, sentLSN := slave.LastLSN, slave.SentLSN
 		slave.mu.Unlock()
 
 		pending := filterWALEntriesAfter(entries, lastLSN)
@@ -1030,23 +1043,61 @@ func (m *Manager) replicateWAL() {
 			slave.mu.Lock()
 			slave.NeedsSnapshot = true
 			slave.LastLSN = 0
+			slave.SentLSN = 0
 			slave.mu.Unlock()
 			_ = m.sendResyncRequired(slave, atomic.LoadUint64(&m.currentLSN))
 			continue
 		}
 
+		if sentLSN > lastLSN {
+			// Already sent and not acknowledged yet: only what follows.
+			pending = filterWALEntriesAfter(pending, sentLSN)
+			if len(pending) == 0 {
+				continue
+			}
+		}
+		pending = limitWALBatch(pending, maxWALSendBytes)
 		data, err := encodeWALEntries(pending)
 		if err != nil {
 			continue
 		}
 		if err := m.sendWALToSlave(slave, data); err != nil {
-			// Mark slave as lagging
+			// Mark slave as lagging; a frame may be half written, so the
+			// connection is closed (the slave reconnects and resumes from
+			// its last applied entry).
 			slave.mu.Lock()
 			lastPing := slave.LastPing
 			slave.mu.Unlock()
 			m.callOnLag(slave.ID, time.Since(lastPing))
+			if slave.Conn != nil {
+				_ = slave.Conn.Close()
+			}
+			continue
+		}
+		slave.mu.Lock()
+		if last := pending[len(pending)-1].LSN; last > slave.SentLSN {
+			slave.SentLSN = last
+		}
+		slave.mu.Unlock()
+	}
+}
+
+// maxWALSendBytes bounds the entries one WAL frame carries; a backlog
+// goes in several frames (one frame of everything could pass the
+// slave's frame limit).
+const maxWALSendBytes = 8 << 20
+
+// limitWALBatch returns the longest prefix of entries whose data stays
+// within limit bytes, and at least one entry.
+func limitWALBatch(entries []*WALEntry, limit int) []*WALEntry {
+	total := 0
+	for i, e := range entries {
+		total += len(e.Data)
+		if i > 0 && total > limit {
+			return entries[:i]
 		}
 	}
+	return entries
 }
 
 func filterWALEntriesAfter(entries []*WALEntry, lastLSN uint64) []*WALEntry {
@@ -1449,7 +1500,17 @@ func (m *Manager) applyWALDataBytes(data []byte) (applyErr error) {
 
 	// Apply each entry
 	var advanced bool
+	startApplied := atomic.LoadUint64(&m.lastApplied)
 	defer func() {
+		if advanced && m.OnApplyDurable != nil {
+			// The applied entries are durable before the position that
+			// says so (and the acknowledgement) is.
+			if err := m.OnApplyDurable(); err != nil {
+				atomic.StoreUint64(&m.lastApplied, startApplied)
+				applyErr = errors.Join(applyErr, err)
+				return
+			}
+		}
 		if advanced {
 			atomic.StoreInt64(&m.metrics.LastAppliedTime, time.Now().Unix())
 			if persistErr := m.saveReplicationState(); persistErr != nil {

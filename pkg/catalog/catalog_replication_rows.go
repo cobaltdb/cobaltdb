@@ -294,9 +294,17 @@ func (c *Catalog) ApplyReplicatedCommit(commit *ReplicatedCommit) error {
 			records = append(records, &storage.WALRecord{TxnID: txnID, Type: recType, Data: data})
 		}
 		records = append(records, &storage.WALRecord{TxnID: txnID, Type: storage.WALCommit})
-		if err := c.wal.AppendBatch(records); err != nil {
+		wait, err := c.wal.AppendBatchDeferred(records)
+		if err != nil {
 			return err
 		}
+		// Durable before the slave records the entry applied
+		// (WaitReplicatedDurable): one fsync for a frame's entries, not
+		// one each, or a slave applying serially fell behind a master
+		// whose concurrent commits share their fsyncs.
+		c.replDurableMu.Lock()
+		c.replDurable = wait
+		c.replDurableMu.Unlock()
 	}
 
 	done := c.beginApply(treeNames)
@@ -331,6 +339,20 @@ func (c *Catalog) ApplyReplicatedCommit(commit *ReplicatedCommit) error {
 		c.mu.RUnlock()
 	}
 	return nil
+}
+
+// WaitReplicatedDurable waits until the commits ApplyReplicatedCommit
+// applied are durable (the WAL is append-ordered: waiting for the last
+// one covers the others).
+func (c *Catalog) WaitReplicatedDurable() error {
+	c.replDurableMu.Lock()
+	wait := c.replDurable
+	c.replDurable = nil
+	c.replDurableMu.Unlock()
+	if wait == nil {
+		return nil
+	}
+	return wait()
 }
 
 // nextReplicationTxnID is a WAL transaction ID for an applied replicated

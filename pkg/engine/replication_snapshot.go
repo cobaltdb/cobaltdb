@@ -24,6 +24,7 @@ func (db *DB) configureReplicationCallbacks() {
 	db.replicationMgr.OnSnapshot = db.createReplicationSnapshot
 	db.replicationMgr.OnApplySnapshot = db.applyReplicationSnapshot
 	db.replicationMgr.OnApply = db.applyReplicatedStatement
+	db.replicationMgr.OnApplyDurable = db.catalog.WaitReplicatedDurable
 	db.replicationMgr.OnLag = func(peer string, lag time.Duration) {
 		if log := db.options.CoreStorage.Logger; log != nil {
 			log.Warnf("replication: peer %s is lagging by %s", peer, lag)
