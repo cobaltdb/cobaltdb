@@ -89,7 +89,7 @@ func TestMySQLSessionVariables(t *testing.T) {
 		{"SELECT @@session.auto_increment_increment AS auto_increment_increment, @@character_set_client, @@max_allowed_packet, @@version",
 			"auto_increment_increment,@@character_set_client,@@max_allowed_packet,@@version;1|utf8mb4|67108864|8.0.0-CobaltDB-Test"},
 		{"SELECT @@version_comment LIMIT 1", "@@version_comment;CobaltDB"},
-		{"SELECT @@GLOBAL.sql_mode, @@foreign_key_checks", "@@GLOBAL.sql_mode,@@foreign_key_checks;STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION|1"},
+		{"SELECT @@GLOBAL.sql_mode, @@foreign_key_checks", "@@GLOBAL.sql_mode,@@foreign_key_checks;ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION|1"},
 		{"SELECT @x, @x + 1, @s, @n, @f, @unset", "@x,@x + 1,@s,@n,@f,@unset;2|3|Hello World|NULL|2.5|NULL"},
 		{"SELECT id, name FROM t WHERE id > @x ORDER BY id", "id,name;3|c"},
 	} {

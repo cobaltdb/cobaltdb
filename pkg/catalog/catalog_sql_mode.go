@@ -344,6 +344,12 @@ func textOrBlobType(sqlType string) bool {
 // zeroInDateKept reports whether the calling goroutine's writes keep
 // dates with a zero month or day.
 func zeroInDateKept() bool {
+	if m, bound := zeroDateModes.Load(goroutineID()); bound {
+		// A session's sql_mode decides: without NO_ZERO_IN_DATE MySQL
+		// keeps '2024-00-10' as written, strict or not; with it, strict
+		// writes fail and others store the zero date (1264).
+		return !m.(zeroDateMode).noZeroInDate
+	}
 	v, ok := lenientWrites.Load(goroutineID())
 	return ok && v.(lenientMode).zeroInDate
 }
@@ -395,6 +401,26 @@ func lenientConversionWarning(col *ColumnDef, original interface{}, err error) e
 			// 838:59:59) or with invalid parts (7999 is 00:00:00), is
 			// 1264 in MySQL's non-strict writes.
 			return outOfRange
+		}
+	}
+	if col.SQLType != "" && declaredLimitsFor(col.SQLType).temporal != temporalNone {
+		// A zero date NO_ZERO_DATE refuses is out of range (1264), as is a
+		// date with a zero month or day NO_ZERO_IN_DATE refuses, except
+		// written as a number (20240005: 1265).
+		text := temporalInputText(original)
+		if isNumberValue(original) && (len(text) == 8 || len(text) == 14) && strings.Trim(text, "0123456789") == "" {
+			text = text[:4] + "-" + text[4:6] + "-" + text[6:8] // YYYYMMDD[hhmmss]: its date
+		}
+		if p, ok := parseMySQLTemporal(text); ok {
+			switch {
+			case p.zero():
+				return outOfRange
+			case p.zeroInDate():
+				if isNumberValue(original) {
+					return truncated
+				}
+				return outOfRange
+			}
 		}
 	}
 	if s, isText := original.(string); isText {

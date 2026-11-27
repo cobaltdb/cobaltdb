@@ -36,11 +36,13 @@ type configFileValues struct {
 	MySQLAutoTLS *bool
 	// MultiDatabase is [mysql] multi_database.
 	MultiDatabase *bool
-	MaxConns      int
-	ReadTimeout   int // seconds
-	WriteTimeout  int // seconds
-	HealthAddr    string
-	LogFormat     string
+	// SQLMode is [mysql] sql_mode, the server's sql_mode.
+	SQLMode      *string
+	MaxConns     int
+	ReadTimeout  int // seconds
+	WriteTimeout int // seconds
+	HealthAddr   string
+	LogFormat    string
 
 	// Engine settings applied by applyConfigEngineOptions.
 	DefaultCollation string
@@ -66,7 +68,7 @@ type configFileValues struct {
 var knownConfigKeys = map[string]map[string]bool{
 	"server": {"host": true, "port": true, "max_connections": true, "connection_timeout": true,
 		"query_timeout": true, "tls_enabled": true, "tls_cert_file": true, "tls_key_file": true},
-	"mysql":      {"mysql_enabled": true, "mysql_host": true, "mysql_port": true, "mysql_auth_plugin": true, "max_allowed_packet": true, "wait_timeout": true, "auto_tls": true, "multi_database": true},
+	"mysql":      {"mysql_enabled": true, "mysql_host": true, "mysql_port": true, "mysql_auth_plugin": true, "max_allowed_packet": true, "wait_timeout": true, "auto_tls": true, "multi_database": true, "sql_mode": true},
 	"storage":    {"data_dir": true, "cache_size": true, "sync_mode": true, "encryption_key_file": true, "default_collation": true, "default_time_zone": true, "checkpoint_interval": true},
 	"security":   {"auth_enabled": true, "rls_enabled": true, "audit_enabled": true, "audit_log_file": true, "audit_format": true},
 	"monitoring": {"metrics_port": true, "slow_query_enabled": true, "slow_query_threshold": true},
@@ -220,6 +222,13 @@ func loadConfigFile(path string) (*configFileValues, error) {
 	cv.MySQLWaitTimeout = parsePositiveInt("mysql", "wait_timeout")
 	cv.MySQLAutoTLS = parseBool("mysql", "auto_tls")
 	cv.MultiDatabase = parseBool("mysql", "multi_database")
+	if v, ok := vals[entry{"mysql", "sql_mode"}]; ok {
+		if err := engine.ValidateSQLMode(v); err != nil {
+			badValue("mysql", "sql_mode", v, err)
+		} else {
+			cv.SQLMode = &v
+		}
+	}
 	cv.DataDir = vals[entry{"storage", "data_dir"}]
 	cv.CacheSize = parsePositiveInt("storage", "cache_size")
 	cv.EncryptionKeyFile = vals[entry{"storage", "encryption_key_file"}]

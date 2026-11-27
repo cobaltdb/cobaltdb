@@ -103,6 +103,7 @@ func main() {
 	pprofAddr := flag.String("pprof-addr", "", "loopback address serving Go runtime profiles at /debug/pprof/ (default: off)")
 	defaultTimeZone := flag.String("default-time-zone", "", "zone of a session's time_zone SYSTEM, read by NOW() and CURRENT_TIMESTAMP: UTC (default), an offset such as +03:00, or a zone name such as Europe/Istanbul")
 	defaultCollation := flag.String("default-collation", "", "collation of tables created without COLLATE/CHARSET, e.g. utf8mb4_0900_ai_ci for MySQL's case-insensitive comparisons (default: utf8mb4_bin, byte-wise)")
+	sqlMode := flag.String("sql-mode", "", "the server's sql_mode (@@GLOBAL.sql_mode), which MySQL sessions start with (default: MySQL 8.4's, ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION; e.g. STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION keeps zero dates)")
 	flag.Var(&fdwAllowedDirs, "fdw-allowed-dir", "directory the csv foreign data wrapper may read from (repeatable; default: csv FDW disabled)")
 	replFlags := registerReplicationFlags()
 	flag.Parse()
@@ -222,6 +223,14 @@ func main() {
 			log.Fatalf("Invalid -default-time-zone: %v", err)
 		}
 		opts.DefaultTimeZone = *defaultTimeZone
+	}
+	if mode, set := *sqlMode, explicitFlags["sql-mode"]; set || (fileCfg != nil && fileCfg.SQLMode != nil) {
+		if !set {
+			mode = *fileCfg.SQLMode
+		}
+		if err := engine.SetServerSQLMode(mode); err != nil {
+			log.Fatalf("Invalid sql_mode %q: %v", mode, err)
+		}
 	}
 	if explicitFlags["default-collation"] {
 		if err := validateCollationName(*defaultCollation); err != nil {

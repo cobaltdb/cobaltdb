@@ -9,6 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **sql_mode defaults to MySQL 8.4's**:
+  ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,
+  ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION (it was
+  STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION),
+  and sessions now follow NO_ZERO_DATE and NO_ZERO_IN_DATE as MySQL does:
+  in strict mode a zero date ('0000-00-00', 0) or a date with a zero
+  month or day written by INSERT/UPDATE fails with 1292, such a DEFAULT
+  with 1067, and ADD COLUMN of a NOT NULL date without a default over
+  existing rows with 1292; IGNORE and non-strict modes store the zero date
+  with warning 1264. Without the flags such dates are kept, strict or not
+  ('2024-00-10' was refused in every strict session). Zero dates already
+  stored, and column defaults, are not checked, so existing rows keep
+  working. Applications that write zero dates without setting sql_mode
+  need, as on MySQL 8.4, the new `-sql-mode` server flag or `[mysql]
+  sql_mode` setting (e.g. STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,
+  NO_ENGINE_SUBSTITUTION), which sets @@GLOBAL.sql_mode, the mode sessions
+  start with and SET sql_mode = DEFAULT restores. ONLY_FULL_GROUP_BY is
+  reported but not enforced. The embedded API without a session keeps
+  accepting zero dates.
 - An ENUM column written to a YEAR column (INSERT ... SELECT, UPDATE) is
   its position and a SET column its bit mask, read as a year (1 is 2001),
   as in MySQL; it failed with 1366.

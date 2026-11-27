@@ -162,8 +162,9 @@ func validateListMembers(col *query.ColumnDef, tableCollation string) error {
 // as MySQL does (1067 "Invalid default value"): DATE
 // DEFAULT '1962-03-32', INT DEFAULT 'abc', VARCHAR(3) DEFAULT 'abcd', an
 // ENUM default outside its members. Expression defaults are evaluated per
-// row, and zero dates stay allowed (WordPress-era schemas declare them and
-// the engine accepts them). MySQL refuses these in non-strict sessions too.
+// row; zero dates are refused only in sessions whose sql_mode has
+// NO_ZERO_DATE (zeroDateRefused), as WordPress-era schemas declare them.
+// MySQL refuses the others in non-strict sessions too.
 func validateColumnDefault(col *ColumnDef) error {
 	if col == nil || col.defaultExpr == nil {
 		return nil
@@ -195,6 +196,14 @@ func validateColumnDefault(col *ColumnDef) error {
 	}
 	if s, ok := v.(string); ok {
 		if _, zero := parseZeroDate(s); zero {
+			if zeroDateRefused("0000-00-00") {
+				// A session whose sql_mode has NO_ZERO_DATE (MySQL's
+				// default): 1067 when strict, else a 1264 warning.
+				if lenient, _ := lenientWrite(); !lenient {
+					return fmt.Errorf("Invalid default value for '%s'", col.Name) //nolint:staticcheck // MySQL's message (1067)
+				}
+				noteWarning(fmt.Errorf("Out of range value for column '%s'", col.Name)) //nolint:staticcheck // MySQL's message (1264)
+			}
 			return nil
 		}
 	}

@@ -80,7 +80,11 @@ func (s *Session) SetReportChangedRows(on bool) {
 
 // NewSession returns a session with the default settings.
 func NewSession() *Session {
-	return &Session{foreignKeyChecks: true}
+	s := &Session{foreignKeyChecks: true}
+	if mode := catalog.ServerSQLMode(); mode != catalog.DefaultSQLMode {
+		s.setSwitchLocked("SQL_MODE", mode) // the server's sql_mode (SetServerSQLMode)
+	}
+	return s
 }
 
 type sessionKey struct{}
@@ -266,12 +270,16 @@ func (s *Session) setSwitchLocked(name string, v interface{}) {
 			mode = strings.ToUpper(fmt.Sprint(v))
 		}
 		if mode == "DEFAULT" {
-			// The server's sql_mode (strict): systemVariableValue's.
-			s.ansiQuotes, s.noAutoValueOnZero, s.pipesAsConcat, s.nonStrict = false, false, false, false
-			s.noBackslashEscapes = false
-			s.modeFlags = catalog.SQLModeFlags{}
-			delete(s.systemVars, "SQL_MODE")
-			return
+			if server := catalog.ServerSQLMode(); server != catalog.DefaultSQLMode {
+				mode = server // the server's sql_mode (SetServerSQLMode)
+			} else {
+				// MySQL 8.4's default (strict): systemVariableValue's.
+				s.ansiQuotes, s.noAutoValueOnZero, s.pipesAsConcat, s.nonStrict = false, false, false, false
+				s.noBackslashEscapes = false
+				s.modeFlags = catalog.SQLModeFlags{}
+				delete(s.systemVars, "SQL_MODE")
+				return
+			}
 		}
 		s.ansiQuotes, s.noAutoValueOnZero, s.pipesAsConcat = false, false, false
 		s.noBackslashEscapes = false

@@ -1189,6 +1189,18 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     as an error guard for lazy COALESCE/CASE/IF. Engine-level tests that
     need an erroring expression in a query use `CAST(CONCAT('x', e) AS
     JSON)` ("Invalid JSON text").
+  - **Zero dates** — sessions follow NO_ZERO_DATE / NO_ZERO_IN_DATE
+    (in MySQL 8.4's default sql_mode, `catalog.DefaultSQLMode`; the
+    server's is `catalog.ServerSQLMode`, set by `engine.SetServerSQLMode`
+    from `-sql-mode` / `[mysql] sql_mode`; sessions start with it,
+    `NewSession`). Only values a statement writes are checked:
+    `temporalToNumberColumn` (every INSERT/UPDATE value site) marks a
+    refused zero date `refusedZeroDate`, which `declaredLimits.apply`
+    refuses (1292; lenient writes store it, 1264); a zero month or day is
+    kept by `zeroInDateKept` from the bound mode; DEFAULTs
+    (`validateColumnDefault`, 1067) and the ADD COLUMN backfill check
+    `zeroDateRefused`. Unbound code (no session) keeps zero dates.
+    ONLY_FULL_GROUP_BY is reported, not enforced.
   - **Strict mode** — sessions are strict (STRICT_TRANS_TABLES) until
     they set sql_mode (SET x = DEFAULT restores the server's value:
     `setAssignmentValue` passes "DEFAULT"; `@@GLOBAL.x` reads the

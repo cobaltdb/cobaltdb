@@ -1693,6 +1693,14 @@ func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) (err error) {
 					defaultEvaluated = true
 				}
 				fill := defaultVal
+				if newCol.defaultExpr == nil && newCol.NotNull && vrow.Version.DeletedAt == 0 && newCol.SQLType != "" && zeroDateRefused(fill) {
+					// The implicit zero date a NO_ZERO_DATE session refuses
+					// (MySQL's 1292 for a table with rows).
+					if lenient, _ := lenientWrite(); !lenient {
+						s, _ := fill.(string)
+						return fmt.Errorf("column '%s': %w", newCol.Name, incorrectTemporal(declaredLimitsFor(newCol.SQLType).temporal, s))
+					}
+				}
 				if newCol.generatedExpr != nil {
 					// Computed from the row itself.
 					v, gerr := evaluateExpression(c, values, table.Columns, newCol.generatedExpr, nil)

@@ -569,3 +569,76 @@ func timeNumberPastRange(v interface{}) (float64, bool) {
 	}
 	return f, true
 }
+
+// zeroDateRefused reports whether out, a value normalizeTemporalValue
+// stores, is the zero date while the calling goroutine's session has
+// NO_ZERO_DATE in its sql_mode (MySQL 8.4's default): strict writes fail
+// with 1292, others store it with 1264 (lenientColumnValue). Code without
+// a session (the embedded API, replication, WAL replay) keeps zero dates.
+func zeroDateRefused(out interface{}) bool {
+	s, ok := out.(string)
+	if !ok || !strings.HasPrefix(s, "0000-00-00") || strings.Trim(s[10:], " 0:.") != "" {
+		return false
+	}
+	m, bound := zeroDateModes.Load(goroutineID())
+	return bound && m.(zeroDateMode).noZeroDate
+}
+
+// refusedZeroDate is a zero date a statement writes to a DATE, DATETIME
+// or TIMESTAMP column while its session's sql_mode has NO_ZERO_DATE
+// (markRefusedZeroDate, applied to INSERT values and UPDATE SET values):
+// the column's limits refuse it (1292), or a non-strict write stores the
+// zero date with 1264. Zero dates already stored, and defaults, are not
+// marked: MySQL checks only the values a statement writes, so an UPDATE
+// of another column of such a row works.
+type refusedZeroDate struct {
+	text string // the value as written ('0', '0000-00-00')
+	zero string // the stored zero date
+}
+
+// String is the zero date, for code reading the row before it is checked
+// (BEFORE INSERT triggers).
+func (z refusedZeroDate) String() string { return z.zero }
+
+// markRefusedZeroDate is v, or v marked refusedZeroDate when it is a zero
+// date col's session refuses.
+func markRefusedZeroDate(col *ColumnDef, v interface{}) interface{} {
+	if v == nil || col == nil || col.SQLType == "" {
+		return v
+	}
+	l := declaredLimitsFor(col.SQLType)
+	if l.temporal == temporalNone {
+		return v
+	}
+	m, bound := zeroDateModes.Load(goroutineID())
+	if !bound || !m.(zeroDateMode).noZeroDate {
+		return v
+	}
+	out, err := normalizeTemporalValue(v, l.temporal, l.datetimeFSP)
+	if err != nil {
+		return v
+	}
+	if s, ok := out.(string); ok && strings.HasPrefix(s, "0000-00-00") && strings.Trim(s[10:], " 0:.") == "" {
+		return refusedZeroDate{text: temporalInputText(v), zero: s}
+	}
+	return v
+}
+
+// temporalInputText is v as MySQL names it in a 1292 message.
+func temporalInputText(v interface{}) string {
+	switch x := v.(type) {
+	case refusedZeroDate:
+		return x.text
+	case string:
+		return x
+	case StringBox:
+		return x.String()
+	case []byte:
+		return string(x)
+	case int64:
+		return strconv.FormatInt(x, 10)
+	case float64:
+		return strconv.FormatFloat(x, 'f', -1, 64)
+	}
+	return fmt.Sprint(v)
+}

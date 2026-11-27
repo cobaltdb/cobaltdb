@@ -22,11 +22,11 @@ func TestSQLModeDefaultRestoresStrict(t *testing.T) {
 	mustExec(t, db, ctx, "CREATE TABLE sm (id INT PRIMARY KEY, t TINYINT)")
 	for _, restore := range []string{"SET sql_mode = DEFAULT", "SET SESSION sql_mode = @@GLOBAL.sql_mode"} {
 		mustExec(t, db, ctx, "SET sql_mode = ''")
-		if got := rowsToStr(t, db, ctx, "SELECT @@GLOBAL.sql_mode"); got != "STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION" {
+		if got := rowsToStr(t, db, ctx, "SELECT @@GLOBAL.sql_mode"); got != "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION" {
 			t.Errorf("@@GLOBAL.sql_mode in a non-strict session = %q", got)
 		}
 		mustExec(t, db, ctx, restore)
-		if got := rowsToStr(t, db, ctx, "SELECT @@sql_mode"); got != "STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION" {
+		if got := rowsToStr(t, db, ctx, "SELECT @@sql_mode"); got != "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION" {
 			t.Errorf("%s: @@sql_mode = %q", restore, got)
 		}
 		if _, err := db.Exec(ctx, "INSERT INTO sm VALUES (1, 300)"); err == nil {

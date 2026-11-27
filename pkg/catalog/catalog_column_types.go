@@ -705,6 +705,9 @@ func (l *declaredLimits) applyFloat(x float64) (interface{}, error) {
 // apply checks v against the limits and returns the value to store.
 func (l *declaredLimits) apply(v interface{}) (interface{}, error) {
 	if l.temporal != temporalNone {
+		if z, refused := v.(refusedZeroDate); refused {
+			return nil, incorrectTemporal(l.temporal, z.text)
+		}
 		return normalizeTemporalValue(v, l.temporal, l.datetimeFSP)
 	}
 	if l.isTime {
@@ -988,6 +991,10 @@ func (c *Catalog) doubleToIntegerColumn(expr query.Expression, col *ColumnDef, v
 // text was refused with 1265. A DATE column copied into an integer column
 // is its YYYYMMDD000000 date-time number, MySQL's field conversion.
 func (c *Catalog) temporalToNumberColumn(expr query.Expression, col *ColumnDef, val interface{}, ctx *EvalContext) interface{} {
+	return markRefusedZeroDate(col, c.statementValueForColumn(expr, col, val, ctx))
+}
+
+func (c *Catalog) statementValueForColumn(expr query.Expression, col *ColumnDef, val interface{}, ctx *EvalContext) interface{} {
 	if val != nil && ctx != nil && (numericTargetColumn(col) || (col != nil && col.SQLType != "" && declaredLimitsFor(col.SQLType).isYear)) {
 		// An ENUM column copied into a numeric column is its position,
 		// a SET column its bit mask, as MySQL converts them (INSERT ...

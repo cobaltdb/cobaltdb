@@ -1088,8 +1088,10 @@ func derivedRoundValue(v interface{}, scale int) interface{} {
 const DefaultSchemaName = "cobaltdb"
 
 // systemVariableValue returns a value for a MySQL @@/@ variable reference.
-// DefaultSQLMode is @@sql_mode until a session sets it.
-const DefaultSQLMode = "STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION"
+// DefaultSQLMode is MySQL 8.4's default sql_mode, the server's unless it
+// sets another (ServerSQLMode). ONLY_FULL_GROUP_BY is reported, not
+// enforced: queries MySQL refuses with 1055 run.
+const DefaultSQLMode = "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION"
 
 // Known server variables get sensible defaults; unknown ones return NULL.
 func systemVariableValue(name string) interface{} {
@@ -1113,10 +1115,10 @@ func systemVariableValue(name string) interface{} {
 		// Diagnostics are not kept; a statement that got here succeeded.
 		return int64(0)
 	case "sql_mode":
-		// The modes the engine follows: strict writes (bad values fail),
-		// division by zero errors. Tools test for STRICT_TRANS_TABLES
-		// (Django warns without it); it was "".
-		return DefaultSQLMode
+		// The server's sql_mode (MySQL 8.4's default unless the server
+		// sets another, ServerSQLMode). Tools test for
+		// STRICT_TRANS_TABLES (Django warns without it); it was "".
+		return ServerSQLMode()
 	case "max_allowed_packet":
 		return int64(67108864)
 	case "character_set_client", "character_set_connection", "character_set_results", "character_set_server", "character_set_database":
