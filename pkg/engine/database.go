@@ -2402,6 +2402,9 @@ func (db *DB) executeShowIndexQuery(ctx context.Context, stmt *query.ShowIndexSt
 			for _, tc := range table.Columns {
 				if tc.Hidden && strings.EqualFold(tc.Name, c) {
 					column, expression, nullable = catalog.FunctionalKeyPart(table, tc) // a functional key part
+					if s, ok := expression.(string); ok {
+						expression = catalog.MySQLEscapedExpression(s)
+					}
 				}
 			}
 			subPart, order := catalog.KeyPartOption(options, i)

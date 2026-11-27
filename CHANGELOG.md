@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- information_schema GENERATION_EXPRESSION, CHECK_CLAUSE and
+  STATISTICS.EXPRESSION and SHOW INDEX's Expression list expressions as
+  MySQL does, with backslashes doubled and quotes backslash-escaped
+  (GENERATION_EXPRESSION escaped only quotes, the others nothing).
 - SHOW INDEX reports a primary key part's prefix (Sub_part) and DESC
   (Collation D), as information_schema.STATISTICS already did.
 - ALTER TABLE ADD PRIMARY KEY keeps its key parts' prefix lengths and

@@ -356,6 +356,9 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 					if col := columnByName(t, colName); col != nil && col.Hidden {
 						// a functional key part
 						column, expression, nullable = FunctionalKeyPart(t, *col)
+						if s, ok := expression.(string); ok {
+							expression = MySQLEscapedExpression(s)
+						}
 					}
 					visible := "YES"
 					if idx.invisible {
@@ -408,7 +411,7 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 		rs.columns = []string{"CONSTRAINT_CATALOG", "CONSTRAINT_SCHEMA", "CONSTRAINT_NAME", "CHECK_CLAUSE"}
 		for _, t := range sorted {
 			for _, chk := range checksByName(t) {
-				add(informationSchemaCatalog, schema, chk.name, mysqlGeneratedText(chk.clause))
+				add(informationSchemaCatalog, schema, chk.name, MySQLEscapedExpression(mysqlGeneratedText(chk.clause)))
 			}
 		}
 	case "key_column_usage":
@@ -1557,9 +1560,18 @@ func mysqlGenerationExpression(text string) string {
 	if text == "" {
 		return ""
 	}
-	// MySQL backslash-escapes the quotes here, as in an expression
-	// COLUMN_DEFAULT: upper(concat(_utf8mb4\'a\',`qty`)).
-	return strings.ReplaceAll(mysqlGeneratedText(text), "'", `\'`)
+	return MySQLEscapedExpression(mysqlGeneratedText(text))
+}
+
+var expressionEscaper = strings.NewReplacer(`\`, `\\`, "'", `\'`)
+
+// MySQLEscapedExpression is an expression as MySQL lists it in
+// GENERATION_EXPRESSION, CHECK_CLAUSE, STATISTICS.EXPRESSION and SHOW
+// INDEX: backslashes doubled and quotes backslash-escaped
+// (concat(_utf8mb4\'it\\\'s\') for 'it\'s'); only the quotes were
+// escaped, in GENERATION_EXPRESSION alone.
+func MySQLEscapedExpression(text string) string {
+	return expressionEscaper.Replace(text)
 }
 
 // columnInfoValues are a column's information_schema.COLUMNS values.
