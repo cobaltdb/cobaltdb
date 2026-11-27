@@ -210,6 +210,12 @@ func exprNotNull(e query.Expression, lookup func(qualifier, column string) Colum
 		switch strings.ToUpper(x.Name) {
 		case "COUNT", "ISNULL":
 			return true
+		case "NOW", "CURRENT_TIMESTAMP", "LOCALTIME", "LOCALTIMESTAMP", "SYSDATE", "UTC_TIMESTAMP",
+			"CURDATE", "CURRENT_DATE", "UTC_DATE", "CURTIME", "CURRENT_TIME", "UTC_TIME",
+			"CONNECTION_ID", "PI", "RAND":
+			return true // never NULL: MySQL's CTAS makes them NOT NULL
+		case "UNIX_TIMESTAMP":
+			return len(x.Args) == 0
 		case "COALESCE", "IFNULL":
 			for _, a := range x.Args {
 				if exprNotNull(a, lookup, depth+1) {

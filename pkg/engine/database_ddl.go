@@ -474,6 +474,11 @@ func ctasNullability(def *query.ColumnDef, sel query.Statement, origins []Column
 				def.Default = &query.StringLiteral{Value: ""}
 			case ctasNumericType(def):
 				def.Default = &query.NumberLiteral{Value: 0, Raw: "0"}
+			case strings.HasPrefix(strings.ToUpper(strings.TrimSpace(def.SQLType)), "TIME") &&
+				!strings.HasPrefix(strings.ToUpper(strings.TrimSpace(def.SQLType)), "TIMESTAMP"):
+				// CURTIME() is `time NOT NULL DEFAULT '00:00:00'`; a DATE
+				// or DATETIME gets none (no zero date in strict mode).
+				def.Default = &query.StringLiteral{Value: "00:00:00"}
 			}
 		}
 	}

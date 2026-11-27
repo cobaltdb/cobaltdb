@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A view column computed by an expression that cannot be NULL is NOT NULL
+  in information_schema.COLUMNS (and DESCRIBE) with its type's zero value
+  as the default, as in MySQL; every expression column was nullable.
+  NOW(), CURDATE(), CURTIME() and friends, UNIX_TIMESTAMP(), PI() and
+  RAND() count as NOT NULL there and in CREATE TABLE ... AS SELECT (a TIME
+  column defaulting to '00:00:00'), and UUID() is a varchar(36) there.
 - information_schema.VIEW_TABLE_USAGE lists the tables and views each
   view's query names, as in MySQL 8.4 (it was missing), and ENGINES
   reports XA support for InnoDB.

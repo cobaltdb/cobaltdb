@@ -314,7 +314,7 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 					if i < len(c.views[name].Columns) {
 						item = c.views[name].Columns[i]
 					}
-					if ci, def, ok := viewExprColumn(viewDef, item, colName, bound.Types[i]); ok {
+					if ci, def, ok := viewExprColumn(viewDef, item, colName, bound.Types[i], i < len(bound.NotNull) && bound.NotNull[i]); ok {
 						add(informationSchemaCatalog, schema, name, colName, int64(i+1), def, ci.nullable, ci.dataType,
 							ci.charLen, octetLengthForCharset(ci.dataType, ci.charLen, ci.charset), ci.precision, ci.scale, ci.datetimePrecision, ci.charset, ci.collation, ci.columnType,
 							"", "", "select", "", "", nil)

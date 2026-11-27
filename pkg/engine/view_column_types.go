@@ -44,7 +44,14 @@ func (db *DB) bindViewColumnTypes(sqlText string, stmt query.Statement) func() {
 				}
 				types[i] = t
 			}
-			m[name] = catalog.ViewColumnTypes{Names: src.cols, Types: types}
+			vt := catalog.ViewColumnTypes{Names: src.cols, Types: types}
+			if origins := db.resultColumnOrigins(body, src.cols); len(origins) == len(src.cols) {
+				vt.NotNull = make([]bool, len(origins))
+				for i, o := range origins {
+					vt.NotNull[i] = o.NotNull
+				}
+			}
+			m[name] = vt
 		}
 	}
 	return catalog.BindViewColumnTypes(m)

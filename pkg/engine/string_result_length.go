@@ -19,6 +19,9 @@ const maxVarcharChars = 16383
 // CONCAT('ab', i) of an INT VARCHAR(13), so CREATE TABLE ... AS SELECT
 // creates varchar columns (they were text) and clients get the length.
 func stringFunctionType(fc *query.FunctionCall, lookup func(qualifier, column string) string) (string, bool) {
+	if strings.EqualFold(fc.Name, "UUID") && len(fc.Args) == 0 {
+		return "VARCHAR(36)", true // MySQL's CTAS column type
+	}
 	if t, ok := binaryFunctionType(fc, lookup); ok {
 		return t, true
 	}
