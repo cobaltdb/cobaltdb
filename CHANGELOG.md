@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A replicated transaction over 8 MiB of rows is applied on the slave in
+  one piece: it travels as several entries, and the slave applied each as
+  it arrived, so its readers saw part of the transaction (16, 32, 48 of 60
+  rows), and a slave stopped between two entries kept the first ones. The
+  slave now holds the entries and applies the transaction with the last
+  one; its replication position stays before them until then, so a
+  reconnect or restart receives them again. Masters mark the entries
+  (flags of the row payload); older slaves ignore the flags.
+
 - Views over derived tables, UNION/UNION ALL and window functions print
   MySQL's canonical text in SHOW CREATE VIEW and
   `information_schema.VIEWS.VIEW_DEFINITION` too (`row_number() OVER

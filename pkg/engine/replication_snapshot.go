@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/cobaltdb/cobaltdb/pkg/btree"
@@ -70,17 +71,58 @@ func (db *DB) applyReplicatedStatement(entry *replication.WALEntry) error {
 	return nil
 }
 
+// replChunkBuffer collects the chunks of one replicated transaction.
+type replChunkBuffer struct {
+	mu      sync.Mutex
+	ops     []catalog.ReplicatedRowOp
+	lastLSN uint64
+	active  bool
+}
+
+func (b *replChunkBuffer) reset() {
+	b.mu.Lock()
+	b.ops, b.lastLSN, b.active = nil, 0, false
+	b.mu.Unlock()
+}
+
 // applyReplicatedRows applies a row payload: what a master transaction
-// committed (catalog.ApplyReplicatedCommit).
+// committed (catalog.ApplyReplicatedCommit). A transaction that came in
+// chunks is applied whole when its last chunk arrives; the earlier ones are
+// held (replication.ErrApplyDeferred, so the slave's position stays before
+// them and a reconnect resends them). Applied chunk by chunk, readers saw
+// part of the transaction, and a slave stopping between chunks kept it.
 func (db *DB) applyReplicatedRows(entry *replication.WALEntry) error {
 	payload, err := replication.DecodeRowsPayload(entry.Data)
 	if err != nil {
 		return fmt.Errorf("replication: cannot decode entry LSN %d: %w", entry.LSN, err)
 	}
-	commit := &catalog.ReplicatedCommit{Ops: make([]catalog.ReplicatedRowOp, len(payload.Ops)), AutoInc: payload.AutoInc}
+	ops := make([]catalog.ReplicatedRowOp, len(payload.Ops))
 	for i, op := range payload.Ops {
-		commit.Ops[i] = catalog.ReplicatedRowOp{Tree: op.Tree, Index: op.Index, Key: op.Key, Value: op.Value, Deleted: op.Deleted}
+		ops[i] = catalog.ReplicatedRowOp{Tree: op.Tree, Index: op.Index, Key: op.Key, Value: op.Value, Deleted: op.Deleted}
 	}
+	if payload.More || payload.Continued {
+		b := &db.replChunks
+		b.mu.Lock()
+		if !payload.Continued {
+			// A first chunk starts over: one resent after a reconnect
+			// replaces what an interrupted delivery left.
+			b.ops, b.active = nil, true
+		} else if !b.active || entry.LSN != b.lastLSN+1 {
+			b.ops, b.lastLSN, b.active = nil, 0, false
+			b.mu.Unlock()
+			return fmt.Errorf("replication: entry LSN %d continues a transaction whose earlier chunks did not arrive", entry.LSN)
+		}
+		b.ops = append(b.ops, ops...)
+		b.lastLSN = entry.LSN
+		if payload.More {
+			b.mu.Unlock()
+			return replication.ErrApplyDeferred
+		}
+		ops = b.ops
+		b.ops, b.lastLSN, b.active = nil, 0, false
+		b.mu.Unlock()
+	}
+	commit := &catalog.ReplicatedCommit{Ops: ops, AutoInc: payload.AutoInc}
 	if err := db.catalog.ApplyReplicatedCommit(commit); err != nil {
 		if log := db.options.CoreStorage.Logger; log != nil {
 			log.Errorf("replication: failed to apply rows of LSN %d: %v", entry.LSN, err)
@@ -200,6 +242,7 @@ func (db *DB) applyReplicationSnapshot(data []byte, lsn uint64) error {
 	if err := validateReplicationSnapshotPayload(data); err != nil {
 		return err
 	}
+	db.replChunks.reset() // the snapshot holds whole transactions only
 
 	if db.catalog.GetQueryCache() != nil {
 		db.catalog.GetQueryCache().InvalidateAll()

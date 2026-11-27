@@ -133,6 +133,9 @@ type DB struct {
 	// order and diverged. Taken before replCaptureMu/flushMu, released
 	// before any sync-mode ACK wait.
 	replOrderMu sync.Mutex
+	// replChunks holds the chunks of a large replicated transaction until
+	// its last one arrives (a slave; applyReplicatedRows).
+	replChunks replChunkBuffer
 
 	// namedLocks holds the MySQL named locks (GET_LOCK) of all sessions.
 	namedLocks namedLocks

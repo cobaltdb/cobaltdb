@@ -12,7 +12,8 @@ import (
 // objects; a row payload starts with rowsPayloadMagic, which no JSON text
 // does.
 //
-//	magic(4) version(1) flags(1) count(uvarint)
+//	magic(4) version(1) flags(1: bit0 more chunks follow, bit1 continues
+//	  the previous entry's transaction) count(uvarint)
 //	  per op: kind(1: bit0 index, bit1 delete) tree(str) key(str) [value(str)]
 //	autoinc count(uvarint) per table: name(str) value(varint)
 //
@@ -32,11 +33,22 @@ type RowOp struct {
 	Deleted bool
 }
 
-// RowsPayload is one chunk of a committed transaction's writes.
+// RowsPayload is one chunk of a committed transaction's writes. A
+// transaction over maxRowsPayloadBytes travels as several entries with
+// consecutive LSNs: every chunk but the last has More, every chunk but the
+// first Continued. A slave applies the transaction once its last chunk
+// arrives, so its readers never see part of it.
 type RowsPayload struct {
-	Ops     []RowOp
-	AutoInc map[string]int64
+	Ops       []RowOp
+	AutoInc   map[string]int64
+	More      bool
+	Continued bool
 }
+
+const (
+	rowsFlagMore      = 1
+	rowsFlagContinued = 2
+)
 
 // IsRowsPayload reports whether data is a row payload.
 func IsRowsPayload(data []byte) bool {
@@ -49,7 +61,8 @@ const maxRowsPayloadBytes = 8 << 20
 
 // EncodeRowsPayloads encodes ops (and the counters, in the last chunk) as
 // one or more payloads of at most maxRowsPayloadBytes each, unless a single
-// write is larger. A slave applies each chunk as it arrives.
+// write is larger. The chunks are flagged (RowsPayload.More, Continued) so
+// a slave applies them together.
 func EncodeRowsPayloads(ops []RowOp, autoInc map[string]int64) ([][]byte, error) {
 	var out [][]byte
 	start := 0
@@ -65,10 +78,16 @@ func EncodeRowsPayloads(ops []RowOp, autoInc map[string]int64) ([][]byte, error)
 			end++
 		}
 		var inc map[string]int64
+		var flags byte
 		if end >= len(ops) {
 			inc = autoInc
+		} else {
+			flags |= rowsFlagMore
 		}
-		out = append(out, encodeRowsChunk(ops[start:end], inc))
+		if start > 0 {
+			flags |= rowsFlagContinued
+		}
+		out = append(out, encodeRowsChunk(ops[start:end], inc, flags))
 		if end >= len(ops) {
 			break
 		}
@@ -77,14 +96,14 @@ func EncodeRowsPayloads(ops []RowOp, autoInc map[string]int64) ([][]byte, error)
 	return out, nil
 }
 
-func encodeRowsChunk(ops []RowOp, autoInc map[string]int64) []byte {
+func encodeRowsChunk(ops []RowOp, autoInc map[string]int64, flags byte) []byte {
 	size := 16
 	for _, op := range ops {
 		size += 1 + 3*binary.MaxVarintLen64 + len(op.Tree) + len(op.Key) + len(op.Value)
 	}
 	buf := make([]byte, 0, size)
 	buf = append(buf, rowsPayloadMagic[:]...)
-	buf = append(buf, RowsPayloadVersion, 0)
+	buf = append(buf, RowsPayloadVersion, flags)
 	buf = binary.AppendUvarint(buf, uint64(len(ops)))
 	appendStr := func(b []byte, s []byte) []byte {
 		b = binary.AppendUvarint(b, uint64(len(s)))
@@ -127,6 +146,7 @@ func DecodeRowsPayload(data []byte) (*RowsPayload, error) {
 	if p[0] != RowsPayloadVersion {
 		return nil, fmt.Errorf("replication: unsupported row payload version %d", p[0])
 	}
+	flags := p[1]
 	p = p[2:]
 	readUvarint := func() (uint64, error) {
 		v, n := binary.Uvarint(p)
@@ -155,7 +175,7 @@ func DecodeRowsPayload(data []byte) (*RowsPayload, error) {
 	if count > uint64(len(p)) {
 		return nil, errRowsPayloadTruncated
 	}
-	out := &RowsPayload{Ops: make([]RowOp, 0, count)}
+	out := &RowsPayload{Ops: make([]RowOp, 0, count), More: flags&rowsFlagMore != 0, Continued: flags&rowsFlagContinued != 0}
 	for i := uint64(0); i < count; i++ {
 		if len(p) == 0 {
 			return nil, errRowsPayloadTruncated

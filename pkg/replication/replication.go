@@ -339,6 +339,11 @@ func (m *Manager) callOnApplySnapshot(data []byte, lsn uint64) (err error) {
 	return m.OnApplySnapshot(data, lsn)
 }
 
+// ErrApplyDeferred is returned by OnApply for an entry it holds until a
+// later entry completes it (a chunk of a large transaction): the slave does
+// not record the entry applied, so a reconnect or restart resends it.
+var ErrApplyDeferred = errors.New("replication: entry held until its transaction is complete")
+
 func (m *Manager) callOnApply(entry *WALEntry) (err error) {
 	if m.OnApply == nil {
 		// Fail closed: without an apply callback the slave must not advance
@@ -1527,6 +1532,11 @@ func (m *Manager) applyWALDataBytes(data []byte) (applyErr error) {
 		}
 
 		if err := m.callOnApply(entry); err != nil {
+			if errors.Is(err, ErrApplyDeferred) {
+				// Held by the applier until a later entry completes it: the
+				// position stays before it, so a restart receives it again.
+				continue
+			}
 			return err
 		}
 
