@@ -139,3 +139,54 @@ func TestAlterTableActionOrder(t *testing.T) {
 		}
 	}
 }
+
+// Foreign keys in ALTER TABLE as MySQL handles them: a key that serves a
+// generated foreign key index replaces it and takes its name, a new
+// foreign key's generated index takes the constraint's place among the
+// added keys (and an existing generated index it needs moves after the
+// other keys), unnamed constraints are numbered past those the statement
+// drops, a dropped index another key needed is 1553 unless an added
+// foreign key generates one, and DROP CHECK goes before the column changes
+// it allows. Expected texts and errors copied from MySQL 8.4.
+func TestAlterTableForeignKeyIndexes(t *testing.T) {
+	db, err := engine.Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	for _, c := range []struct{ q, err string }{
+		{"CREATE TABLE fkp (id INT PRIMARY KEY, u INT UNIQUE)", ""},
+		{"CREATE TABLE fk1 (id INT PRIMARY KEY, a INT, b INT, c INT, d INT, FOREIGN KEY (b) REFERENCES fkp (id))", ""},
+		{"ALTER TABLE fk1 ADD KEY (b, c)", ""},
+		{"CREATE TABLE fk2 (id INT PRIMARY KEY, a INT, b INT, c INT, d INT, FOREIGN KEY (a) REFERENCES fkp (id))", ""},
+		{"ALTER TABLE fk2 ADD KEY kb (b)", ""},
+		{"ALTER TABLE fk2 ADD FOREIGN KEY (a) REFERENCES fkp (id), ADD FOREIGN KEY (c) REFERENCES fkp (id), ADD KEY (d)", ""},
+		{"ALTER TABLE fk2 DROP FOREIGN KEY fk2_ibfk_1, ADD FOREIGN KEY (d) REFERENCES fkp (u)", ""},
+		{"CREATE TABLE fk3 (id INT PRIMARY KEY, a INT, d INT, CONSTRAINT ck3 CHECK (a < 100), FOREIGN KEY (d) REFERENCES fkp (u))", ""},
+		{"ALTER TABLE fk3 DROP INDEX d, ADD COLUMN e INT", "Cannot drop index 'd': needed in a foreign key constraint"},
+		{"ALTER TABLE fk3 DROP CHECK ck3, RENAME COLUMN a TO x", ""},
+		{"CREATE TABLE fk4 (id INT PRIMARY KEY, a INT, d INT, FOREIGN KEY (d) REFERENCES fkp (u))", ""},
+		{"ALTER TABLE fk4 ADD CONSTRAINT fx FOREIGN KEY (d) REFERENCES fkp (id), DROP INDEX d", ""},
+		{"CREATE TABLE fk5 (id INT PRIMARY KEY, a INT, b INT, d INT, FOREIGN KEY (d) REFERENCES fkp (u))", ""},
+		{"ALTER TABLE fk5 DROP INDEX d, ADD CONSTRAINT fy FOREIGN KEY (b) REFERENCES fkp (id)", "Cannot drop index 'd': needed in a foreign key constraint"},
+	} {
+		_, err := db.Exec(ctx, c.q)
+		if c.err == "" && err != nil {
+			t.Fatalf("%s: %v", c.q, err)
+		}
+		if c.err != "" && (err == nil || !strings.Contains(err.Error(), c.err)) {
+			t.Errorf("%s: err %v, want %q", c.q, err, c.err)
+		}
+	}
+	for table, want := range map[string]string{
+		"fk1": "  PRIMARY KEY (`id`),\n  KEY `b` (`b`,`c`),\n  CONSTRAINT `fk1_ibfk_1` FOREIGN KEY (`b`) REFERENCES `fkp` (`id`)\n)",
+		"fk2": "  PRIMARY KEY (`id`),\n  KEY `kb` (`b`),\n  KEY `a` (`a`),\n  KEY `c` (`c`),\n  KEY `d` (`d`),\n  CONSTRAINT `fk2_ibfk_2` FOREIGN KEY (`a`) REFERENCES `fkp` (`id`),\n  CONSTRAINT `fk2_ibfk_3` FOREIGN KEY (`c`) REFERENCES `fkp` (`id`),\n  CONSTRAINT `fk2_ibfk_4` FOREIGN KEY (`d`) REFERENCES `fkp` (`u`)\n)",
+		"fk3": "  `x` int DEFAULT NULL,\n  `d` int DEFAULT NULL,\n  PRIMARY KEY (`id`),\n  KEY `d` (`d`),\n  CONSTRAINT `fk3_ibfk_1` FOREIGN KEY (`d`) REFERENCES `fkp` (`u`)\n)",
+		"fk4": "  PRIMARY KEY (`id`),\n  KEY `fx` (`d`),\n  CONSTRAINT `fk4_ibfk_1` FOREIGN KEY (`d`) REFERENCES `fkp` (`u`),\n  CONSTRAINT `fx` FOREIGN KEY (`d`) REFERENCES `fkp` (`id`)\n)",
+	} {
+		if got := rowsToStr(t, db, ctx, "SHOW CREATE TABLE "+table); !strings.Contains(got, want) {
+			t.Errorf("SHOW CREATE TABLE %s lacks\n%s\ngot:\n%s", table, want, got)
+		}
+	}
+}

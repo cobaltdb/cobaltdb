@@ -56,10 +56,13 @@ func (db *DB) createImplicitIndex(table string, need catalog.ForeignKeyIndexNeed
 // adding it back under another name showed the old index name in SHOW
 // CREATE TABLE.
 func (db *DB) indexAddedForeignKey(table string) error {
+	db.catalog.MoveServingImplicitIndexLast(table)
 	if need, ok := db.catalog.NewForeignKeyIndexNeed(table); ok {
 		// A name taken by another key keeps the existing index.
 		if name, err := db.createImplicitIndex(table, need); err == nil {
-			return db.dropRedundantImplicitIndexes(table, name)
+			if err := db.dropRedundantImplicitIndexes(table, name); err != nil {
+				return err
+			}
 		}
 	}
 	_, err := db.indexForeignKeys(table)

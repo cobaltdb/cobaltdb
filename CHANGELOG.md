@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Foreign key indexes in ALTER TABLE follow MySQL: an unnamed key that
+  serves a generated foreign key index replaces it and takes its name
+  (`ADD KEY (b, c)` over a generated `b` is `b`, not `b_2`); an existing
+  generated index a new foreign key needs moves after the other keys, as
+  MySQL generates it again; a foreign key added with a DROP INDEX of the
+  old index gets its own index named after it. In one statement, unnamed
+  foreign keys are numbered past the `t_ibfk_N` the statement drops,
+  DROP FOREIGN KEY and DROP CHECK run before the column changes they
+  allow (`DROP CHECK c, RENAME COLUMN a TO x`), and a DROP INDEX a foreign
+  key needs is 1553 even when ADD COLUMN would have made its index again.
 - A multi-action ALTER TABLE applies its actions in MySQL's order, not as
   written: DROP INDEX, then RENAME INDEX (several at once, so two keys can
   swap names), then column changes (dropped columns, changed ones, added

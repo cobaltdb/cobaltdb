@@ -28,11 +28,15 @@ func orderAlterActions(actions []*query.AlterTableStmt) []*query.AlterTableStmt 
 	var drops, renames, columns, keys, last []*query.AlterTableStmt
 	for _, a := range actions {
 		switch a.Action {
-		case "DROP_INDEX":
+		case "DROP_INDEX", "DROP_CONSTRAINT":
+			// Dropped keys, foreign keys and checks go first: the
+			// statement's column changes may touch what they read.
 			drops = append(drops, a)
 		case "RENAME_INDEX":
 			renames = append(renames, a)
 		case "ADD_INDEX", "ADD_FULLTEXT", "ADD_CONSTRAINT":
+			// A foreign key's generated index takes its place among the
+			// added keys; a later key that serves it replaces it.
 			keys = append(keys, a)
 		case "RENAME_TABLE":
 			last = append(last, a)
@@ -169,6 +173,9 @@ type alterForeignKeyCheck struct {
 	implicit map[string]bool
 	// dropped lists the dropped keys a foreign key needed, as written.
 	dropped []string
+	// added holds the columns of the foreign keys the statement adds:
+	// their generated indexes may serve the keys whose index it dropped.
+	added [][]string
 }
 
 type alterForeignKeyCheckKey struct{}
@@ -203,8 +210,17 @@ func (check *alterForeignKeyCheck) finish(db *DB) error {
 	if len(db.catalog.ForeignKeysWithoutIndex(check.table)) > 0 {
 		return foreignKeyIndexDropError(check.dropped[0])
 	}
+	dropped := map[string]bool{}
+	for _, name := range check.dropped {
+		dropped[strings.ToLower(name)] = true
+	}
 	for _, idx := range db.catalog.GetTableIndexes(check.table) {
-		if idx.Implicit && !check.implicit[strings.ToLower(idx.Name)] {
+		if !idx.Implicit {
+			continue
+		}
+		// Made during the statement: a new name, or the name of the
+		// implicit index it dropped (made again by ADD COLUMN).
+		if (!check.implicit[strings.ToLower(idx.Name)] || dropped[strings.ToLower(idx.DisplayName())]) && !check.forAddedKey(idx.Columns) {
 			return foreignKeyIndexDropError(check.dropped[0])
 		}
 	}
@@ -219,4 +235,22 @@ func (db *DB) unnamedKeyBase(table string, cols []string) string {
 		return db.declaredColumnName(table, cols[0])
 	}
 	return "functional_index"
+}
+
+// forAddedKey reports whether an index over cols is the generated index
+// of a foreign key the statement adds.
+func (check *alterForeignKeyCheck) forAddedKey(cols []string) bool {
+	for _, fk := range check.added {
+		if len(fk) != len(cols) {
+			continue
+		}
+		same := true
+		for i := range fk {
+			same = same && strings.EqualFold(fk[i], cols[i])
+		}
+		if same {
+			return true
+		}
+	}
+	return false
 }

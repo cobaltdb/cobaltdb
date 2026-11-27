@@ -182,8 +182,50 @@ func (c *Catalog) NewForeignKeyIndexNeed(table string) (ForeignKeyIndexNeed, boo
 			implicit = append(implicit, idxName)
 		}
 	}
-	if len(implicit) == 0 || c.keyLeadsWithLocked(t, fk.Columns, implicit...) {
+	// No key at all serves it either (the statement dropped its index):
+	// the index is named after the new key too.
+	if c.keyLeadsWithLocked(t, fk.Columns, implicit...) {
 		return ForeignKeyIndexNeed{}, false
 	}
 	return ForeignKeyIndexNeed{Name: name, Columns: append([]string(nil), fk.Columns...)}, true
+}
+
+// MoveServingImplicitIndexLast puts the implicit index that alone serves
+// table's newest foreign key after the table's other keys. MySQL makes a
+// generated foreign key index again when a new constraint needs it, at the
+// end of the key list: `ALTER TABLE t ADD FOREIGN KEY (a) ...` over a
+// generated index a moves a after the keys added since.
+func (c *Catalog) MoveServingImplicitIndexLast(table string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	t, ok := c.tables[table]
+	if !ok || len(t.ForeignKeys) == 0 {
+		return
+	}
+	fk := t.ForeignKeys[len(t.ForeignKeys)-1]
+	var implicit []string
+	var serving *IndexDef
+	var last int64
+	for name, idx := range c.indexes {
+		if !strings.EqualFold(idx.TableName, t.Name) {
+			continue
+		}
+		if idx.Seq > last {
+			last = idx.Seq
+		}
+		if idx.Implicit {
+			implicit = append(implicit, name)
+			if columnsLead(idx.Columns, fk.Columns) && (serving == nil || idx.Seq < serving.Seq) {
+				serving = idx
+			}
+		}
+	}
+	if serving == nil || serving.Seq == last || c.keyLeadsWithLocked(t, fk.Columns, implicit...) {
+		return
+	}
+	if c.isCurrentTxnActive() {
+		c.appendUndoEntry(undoEntry{action: undoIndexOrder, tableName: t.Name, oldIndexSeqs: map[string]int64{serving.Name: serving.Seq}})
+	}
+	serving.Seq = last + 1
+	c.invalidateSchemaCache()
 }

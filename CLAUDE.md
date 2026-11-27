@@ -905,10 +905,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   whose column went NOT NULL and back stays ahead.
 - **ALTER TABLE** — `parseAlterTable` returns the first action with the
   rest in `AlterTableStmt.More`, executed in MySQL's order
-  (`orderAlterActions`, `alter_action_order.go`: DROP INDEX, RENAME INDEX
-  through temporary names, column drops/changes/adds, then added keys and
-  foreign keys over the new columns; a column's UNIQUE becomes an added
-  key; `checkAlterColumnActions` gives 1091/1054 for column actions naming
+  (`orderAlterActions`, `alter_action_order.go`: DROP INDEX and DROP
+  CONSTRAINT, RENAME INDEX through temporary names, column
+  drops/changes/adds, then added keys and foreign keys in statement order
+  over the new columns; a column's UNIQUE becomes an added key; unnamed
+  foreign keys numbered past the statement's start,
+  `WithForeignKeyNameFloor`; `checkAlterColumnActions` gives 1091/1054 for column actions naming
   no column of the table before the statement; a dropped index a foreign
   key needs is checked after every action, `deferredForeignKeyDrop`).
   Catalog changes a failed ALTER must undo record undo entries
@@ -2027,7 +2029,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   and reports a violation as a `ForeignKeyError`. ALTER TABLE ADD FOREIGN KEY served only by implicit indexes gets its own
   one named after it and the covered ones go (`indexAddedForeignKey`,
   `Catalog.NewForeignKeyIndexNeed`), as InnoDB never reuses a generated
-  index for a new constraint.
+  index for a new constraint; one served by the implicit index of its own
+  name moves it after the other keys (`MoveServingImplicitIndexLast`), and
+  an unnamed key serving an implicit index takes its name
+  (`implicitIndexCoveredBy` in `newIndex`).
   The two sides of a foreign key must have types InnoDB compares
   (`catalog_fk_types.go`, `fkTypeOf`: integers by size and sign, CHAR/
   VARCHAR by collation, DATETIME = TIMESTAMP, lengths and fsp ignored;

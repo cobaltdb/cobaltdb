@@ -618,7 +618,13 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 		}
 		actions = dropPrimaryKeyFirst(orderAlterActions(actions))
 		fkCheck := db.newAlterForeignKeyCheck(stmt.Table)
+		for _, a := range actions {
+			if a.Action == "ADD_CONSTRAINT" && a.ForeignKey != nil {
+				fkCheck.added = append(fkCheck.added, a.ForeignKey.Columns)
+			}
+		}
 		ctx = context.WithValue(ctx, alterForeignKeyCheckKey{}, fkCheck)
+		ctx = catalog.WithForeignKeyNameFloor(ctx, db.catalog.ForeignKeyNameFloor(stmt.Table))
 		replaced := -1 // the ADD PRIMARY KEY a DROP PRIMARY KEY took over
 		for i, action := range actions {
 			if i == replaced {

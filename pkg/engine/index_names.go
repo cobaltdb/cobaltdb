@@ -62,8 +62,15 @@ func (db *DB) newIndex(table, name string, cols []string) (catalogName, keyName 
 		keyName = base
 		for n := 2; ; n++ {
 			lower := strings.ToLower(keyName)
-			if _, used := names[lower]; !used {
+			existing, used := names[lower]
+			if !used {
 				break
+			}
+			if implicit[lower] && db.implicitIndexCoveredBy(existing, cols) {
+				// MySQL drops a generated foreign key index the new key
+				// serves before naming it: ADD KEY (b, c) over a
+				// generated b is b, which it replaces.
+				return existing, keyName, nil
 			}
 			keyName = base + "_" + strconv.Itoa(n)
 		}
@@ -251,4 +258,19 @@ func (db *DB) declaredColumnName(table, col string) string {
 		}
 	}
 	return col
+}
+
+// implicitIndexCoveredBy reports whether an index over cols serves what
+// the implicit index named catalogName serves: its columns lead cols.
+func (db *DB) implicitIndexCoveredBy(catalogName string, cols []string) bool {
+	def, err := db.catalog.GetIndex(catalogName)
+	if err != nil || len(def.Columns) > len(cols) {
+		return false
+	}
+	for i, col := range def.Columns {
+		if query.IsFunctionalKeyPart(cols[i]) || !strings.EqualFold(col, cols[i]) {
+			return false
+		}
+	}
+	return true
 }

@@ -536,17 +536,43 @@ func (c *Catalog) validateForeignKeyDefLocked(table *TableDef, fk *query.Foreign
 }
 
 // nextForeignKeyName is MySQL's name for an unnamed foreign key added to t:
-// t_ibfk_N with N one past the largest such number in use.
-func nextForeignKeyName(t *TableDef) string {
+// t_ibfk_N with N one past the largest such number in use, and past floor
+// (the largest when the statement began, `ForeignKeyNameFloor`).
+func nextForeignKeyName(t *TableDef, floor int) string {
+	return fmt.Sprintf("%s_ibfk_%d", t.Name, max(largestForeignKeyNumber(t), floor)+1)
+}
+
+func largestForeignKeyNumber(t *TableDef) int {
 	prefix := strings.ToLower(t.Name) + "_ibfk_"
-	max := 0
+	largest := 0
 	for i, fk := range t.ForeignKeys {
 		name := strings.ToLower(foreignKeyName(t, fk, i))
-		if n, err := strconv.Atoi(strings.TrimPrefix(name, prefix)); err == nil && strings.HasPrefix(name, prefix) && n > max {
-			max = n
+		if n, err := strconv.Atoi(strings.TrimPrefix(name, prefix)); err == nil && strings.HasPrefix(name, prefix) && n > largest {
+			largest = n
 		}
 	}
-	return fmt.Sprintf("%s_ibfk_%d", t.Name, max+1)
+	return largest
+}
+
+type foreignKeyNameFloorKey struct{}
+
+// ForeignKeyNameFloor is the largest N of table's t_ibfk_N foreign keys.
+// An ALTER TABLE that drops one and adds an unnamed key names the new one
+// past it, as MySQL numbers it against the table before the statement:
+// pass it to AlterTableAddForeignKeyConstraint with WithForeignKeyNameFloor.
+func (c *Catalog) ForeignKeyNameFloor(table string) int {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	t, ok := c.tables[table]
+	if !ok {
+		return 0
+	}
+	return largestForeignKeyNumber(t)
+}
+
+// WithForeignKeyNameFloor binds ForeignKeyNameFloor's value to ctx.
+func WithForeignKeyNameFloor(ctx context.Context, floor int) context.Context {
+	return context.WithValue(ctx, foreignKeyNameFloorKey{}, floor)
 }
 
 func (c *Catalog) AlterTableAddForeignKeyConstraint(ctx context.Context, stmt *query.AlterTableStmt) error {
@@ -564,7 +590,8 @@ func (c *Catalog) AlterTableAddForeignKeyConstraint(ctx context.Context, stmt *q
 	name := stmt.ConstraintName
 	generated := name == ""
 	if generated {
-		name = nextForeignKeyName(table)
+		floor, _ := ctx.Value(foreignKeyNameFloorKey{}).(int)
+		name = nextForeignKeyName(table, floor)
 	}
 	for i, existing := range table.ForeignKeys {
 		if strings.EqualFold(foreignKeyName(table, existing, i), name) {
