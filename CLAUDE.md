@@ -910,9 +910,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   drops/changes/adds, then added keys and foreign keys in statement order
   over the new columns; a column's UNIQUE becomes an added key; unnamed
   foreign keys numbered past the statement's start,
-  `WithForeignKeyNameFloor`; `checkAlterColumnActions` gives 1091/1054 for column actions naming
-  no column of the table before the statement; a dropped index a foreign
-  key needs is checked after every action, `deferredForeignKeyDrop`).
+  `WithForeignKeyNameFloor`; `checkAlterColumnActions` gives 1091/1054
+  for column actions (ALTER COLUMN included) naming no column of the
+  table before the statement or one another action changes; a dropped
+  index a foreign key needs is checked after every action,
+  `deferredForeignKeyDrop`).
   Catalog changes a failed ALTER must undo record undo entries
   (`undoIndexAttributes` for visibility and in-table renames,
   `undoIndexOrder` for `freezeIndexOrderLocked`). MODIFY/CHANGE and

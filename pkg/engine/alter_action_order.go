@@ -113,9 +113,10 @@ func orderColumnActions(actions []*query.AlterTableStmt) []*query.AlterTableStmt
 // checkAlterColumnActions refuses what MySQL refuses in an ALTER TABLE's
 // column actions, which name the table's columns before the statement:
 // DROP COLUMN of a column the table lacks or one dropped twice is 1091,
-// and MODIFY/CHANGE/RENAME COLUMN of a column the table lacks, drops or
-// another action already changes is 1054 (`MODIFY a INT, RENAME COLUMN a
-// TO x`). Without it the actions ran one after the other on each other's
+// and MODIFY/CHANGE/RENAME COLUMN/ALTER COLUMN of a column the table
+// lacks, drops or another action already changes is 1054 (`MODIFY a INT,
+// RENAME COLUMN a TO x`, `ALTER COLUMN a SET DEFAULT 1, ALTER COLUMN a SET
+// INVISIBLE`). Without it the actions ran one after the other on each other's
 // results.
 func (db *DB) checkAlterColumnActions(table string, actions []*query.AlterTableStmt) error {
 	def, err := db.catalog.GetTable(table)
@@ -147,7 +148,7 @@ func (db *DB) checkAlterColumnActions(table string, actions []*query.AlterTableS
 		switch a.Action {
 		case "MODIFY":
 			name = a.Column.Name
-		case "CHANGE", "RENAME_COLUMN":
+		case "CHANGE", "RENAME_COLUMN", "SET_DEFAULT", "DROP_DEFAULT", "SET_VISIBILITY":
 			name = a.OldName
 		default:
 			continue

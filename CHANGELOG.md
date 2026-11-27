@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- ALTER COLUMN ... SET/DROP DEFAULT and SET VISIBLE/INVISIBLE name a
+  column of the table before the statement that no other action of it
+  drops or changes, as in MySQL (1054 otherwise): `ALTER COLUMN a SET
+  DEFAULT 1, ALTER COLUMN a SET INVISIBLE` and `RENAME COLUMN b TO c,
+  ALTER COLUMN c SET DEFAULT 4` are refused.
 - CREATE TABLE keys are checked as in MySQL: an unnamed key is named
   against the keys before it only, so a later key of that name fails with
   1061 (`a INT UNIQUE, KEY a (b)` used to rename the column's key to
