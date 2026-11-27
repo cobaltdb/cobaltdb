@@ -639,7 +639,7 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 			if action.Action == "DROP_PRIMARY_KEY" {
 				if add := nextAddPrimaryKey(actions, i); add >= 0 {
 					// MySQL applies the pair as one key change.
-					if err := db.replacePrimaryKey(stmt.Table, actions[add].ConstraintColumns); err != nil {
+					if err := db.replacePrimaryKey(stmt.Table, actions[add].ConstraintColumns, actions[add].ConstraintColumnOptions); err != nil {
 						return Result{}, err
 					}
 					replaced = add
@@ -703,7 +703,7 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 		db.dropFunctionalColumns(stmt.Table, name)
 		return Result{}, nil
 	case "ADD_PRIMARY_KEY":
-		return Result{}, db.addPrimaryKey(stmt.Table, stmt.ConstraintColumns)
+		return Result{}, db.addPrimaryKey(stmt.Table, stmt.ConstraintColumns, stmt.ConstraintColumnOptions)
 	case "DROP_PRIMARY_KEY":
 		if requirePrimaryKey(sessionFrom(ctx)) {
 			return Result{}, errPrimaryKeyRequired
@@ -744,7 +744,7 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 			return Result{}, err
 		}
 		if addKey {
-			if err := db.addPrimaryKey(stmt.Table, []string{stmt.Column.Name}); err != nil {
+			if err := db.addPrimaryKey(stmt.Table, []string{stmt.Column.Name}, nil); err != nil {
 				return Result{}, err
 			}
 		}
@@ -782,7 +782,7 @@ func (db *DB) executeAlterTable(ctx context.Context, stmt *query.AlterTableStmt)
 			if err := db.catalog.AlterTableAddColumn(&add); err != nil {
 				return Result{}, err
 			}
-			if err := db.addPrimaryKey(stmt.Table, []string{add.Column.Name}); err != nil {
+			if err := db.addPrimaryKey(stmt.Table, []string{add.Column.Name}, nil); err != nil {
 				cleanup := &query.AlterTableStmt{Table: stmt.Table, Action: "DROP", Column: add.Column}
 				if cleanupErr := db.catalog.AlterTableDropColumn(cleanup); cleanupErr != nil {
 					return Result{}, fmt.Errorf("%w; cleanup failed: %v", err, cleanupErr)
@@ -1755,8 +1755,8 @@ func nextAddPrimaryKey(actions []*query.AlterTableStmt, i int) int {
 // replacePrimaryKey runs DROP PRIMARY KEY, ADD PRIMARY KEY (columns) of one
 // ALTER TABLE as a single change (Catalog.ReplacePrimaryKey), with the
 // hidden folded index of a case-insensitive key replaced too.
-func (db *DB) replacePrimaryKey(tableName string, columns []string) error {
-	if err := db.catalog.ReplacePrimaryKey(tableName, columns); err != nil {
+func (db *DB) replacePrimaryKey(tableName string, columns, options []string) error {
+	if err := db.catalog.ReplacePrimaryKeyOptions(tableName, columns, options); err != nil {
 		return err
 	}
 	if err := db.dropPrimaryKeyFoldIndex(tableName); err != nil {
@@ -1768,7 +1768,7 @@ func (db *DB) replacePrimaryKey(tableName string, columns []string) error {
 // addPrimaryKey gives a table a primary key (ALTER TABLE ADD PRIMARY KEY,
 // or a column added or modified with PRIMARY KEY); the key it already has
 // is accepted again.
-func (db *DB) addPrimaryKey(tableName string, columns []string) error {
+func (db *DB) addPrimaryKey(tableName string, columns, options []string) error {
 	table, err := db.catalog.GetTable(tableName)
 	if err != nil {
 		return err
@@ -1780,7 +1780,7 @@ func (db *DB) addPrimaryKey(tableName string, columns []string) error {
 	if same {
 		return nil
 	}
-	if err := db.catalog.AlterTablePrimaryKey(tableName, columns); err != nil {
+	if err := db.catalog.AlterTablePrimaryKeyOptions(tableName, columns, options); err != nil {
 		return err
 	}
 	return db.addPrimaryKeyFoldIndex(tableName)

@@ -15,7 +15,14 @@ import (
 // the first column of the primary key or of an index. Rolling back a
 // transaction restores the definition and the old keys.
 func (c *Catalog) AlterTablePrimaryKey(tableName string, columns []string) (err error) {
-	return c.alterTablePrimaryKey(tableName, columns, "", false)
+	return c.alterTablePrimaryKey(tableName, columns, nil, "", false)
+}
+
+// AlterTablePrimaryKeyOptions is AlterTablePrimaryKey with the key parts'
+// options (`t(20)`, `v DESC`), kept for SHOW CREATE TABLE as CREATE TABLE
+// keeps them, and checked as CREATE TABLE's (1089, 1170).
+func (c *Catalog) AlterTablePrimaryKeyOptions(tableName string, columns, options []string) error {
+	return c.alterTablePrimaryKey(tableName, columns, options, "", false)
 }
 
 // ReplacePrimaryKey implements DROP PRIMARY KEY, ADD PRIMARY KEY (columns)
@@ -24,7 +31,13 @@ func (c *Catalog) AlterTablePrimaryKey(tableName string, columns []string) (err 
 // (Doctrine's `ADD id INT AUTO_INCREMENT, DROP PRIMARY KEY, ADD PRIMARY KEY
 // (id)`, Kimai's team members) is never left without a key in between.
 func (c *Catalog) ReplacePrimaryKey(tableName string, columns []string) error {
-	return c.alterTablePrimaryKey(tableName, columns, "", true)
+	return c.alterTablePrimaryKey(tableName, columns, nil, "", true)
+}
+
+// ReplacePrimaryKeyOptions is ReplacePrimaryKey with the key parts'
+// options (AlterTablePrimaryKeyOptions).
+func (c *Catalog) ReplacePrimaryKeyOptions(tableName string, columns, options []string) error {
+	return c.alterTablePrimaryKey(tableName, columns, options, "", true)
 }
 
 // RemovePrimaryKeyColumn takes column out of tableName's primary key ahead
@@ -34,11 +47,15 @@ func (c *Catalog) ReplacePrimaryKey(tableName string, columns []string) error {
 func (c *Catalog) RemovePrimaryKeyColumn(tableName, column string) error {
 	c.mu.RLock()
 	table, exists := c.tables[tableName]
-	var remaining []string
+	var remaining, remainingOpts []string
 	if exists {
-		for _, pk := range table.PrimaryKey {
+		withOpts := len(table.PrimaryKeyOptions) == len(table.PrimaryKey)
+		for i, pk := range table.PrimaryKey {
 			if !strings.EqualFold(pk, column) {
 				remaining = append(remaining, pk)
+				if withOpts {
+					remainingOpts = append(remainingOpts, table.PrimaryKeyOptions[i])
+				}
 			}
 		}
 	}
@@ -46,10 +63,10 @@ func (c *Catalog) RemovePrimaryKeyColumn(tableName, column string) error {
 	if !exists {
 		return ErrTableNotFound
 	}
-	return c.alterTablePrimaryKey(tableName, remaining, column, false)
+	return c.alterTablePrimaryKey(tableName, remaining, remainingOpts, column, false)
 }
 
-func (c *Catalog) alterTablePrimaryKey(tableName string, columns []string, dropping string, replace bool) (err error) {
+func (c *Catalog) alterTablePrimaryKey(tableName string, columns, options []string, dropping string, replace bool) (err error) {
 	// Exclusive against DML statements and commits (see schemaSeq); lock
 	// order forUpdateMu -> c.mu.
 	c.forUpdateMu.Lock()
@@ -117,6 +134,19 @@ func (c *Catalog) alterTablePrimaryKey(tableName string, columns []string, dropp
 	}
 	newTable.columnIndices = nil
 	newTable.buildColumnIndexCache()
+	if len(options) == len(newTable.PrimaryKey) && len(options) > 0 {
+		// Key part options, as CREATE TABLE keeps and checks them.
+		opts, err := keyPartOptions(&newTable, newTable.PrimaryKey, options)
+		if err != nil {
+			return err
+		}
+		newTable.PrimaryKeyOptions = opts
+	}
+	if len(columns) > 0 && dropping == "" {
+		if err := lobKeyPartError(&newTable, newTable.PrimaryKey, newTable.PrimaryKeyOptions); err != nil {
+			return err // ADD PRIMARY KEY (t) of a TEXT column (1170)
+		}
+	}
 	for _, col := range newTable.Columns {
 		if col.AutoIncrement && !strings.EqualFold(col.Name, dropping) && !c.autoIncrementIsKeyLocked(&newTable, col.Name) {
 			return fmt.Errorf("Incorrect table definition; there can be only one auto column and it must be defined as a key") //nolint:staticcheck // MySQL's message (1075)
@@ -213,14 +243,17 @@ func (c *Catalog) alterTablePrimaryKey(tableName string, columns []string, dropp
 			tableName:            tableName,
 			oldColumns:           append([]ColumnDef(nil), table.Columns...),
 			oldPrimaryKeyColumns: append([]string(nil), table.PrimaryKey...),
-			oldRowData:           oldData,
-			newRowKeys:           newKeys,
-			oldAutoIncSeq:        oldSeq,
+			// The old key's part options ride on tableDef, which this
+			// action does not otherwise use (no field per undo entry).
+			tableDef:      &TableDef{PrimaryKeyOptions: append([]string(nil), table.PrimaryKeyOptions...)},
+			oldRowData:    oldData,
+			newRowKeys:    newKeys,
+			oldAutoIncSeq: oldSeq,
 		})
 	}
 
 	table.Columns = newTable.Columns
-	table.PrimaryKey, table.PrimaryKeyOptions = newTable.PrimaryKey, nil
+	table.PrimaryKey, table.PrimaryKeyOptions = newTable.PrimaryKey, newTable.PrimaryKeyOptions
 	table.buildColumnIndexCache()
 	atomic.StoreInt64(&table.AutoIncSeq, seq)
 	if hasTree {
@@ -257,6 +290,10 @@ func (c *Catalog) undoAlterPrimaryKeyEntry(entry undoEntry, errorPrefix string) 
 	}
 	tbl.Columns = entry.oldColumns
 	tbl.PrimaryKey = entry.oldPrimaryKeyColumns
+	tbl.PrimaryKeyOptions = nil
+	if entry.tableDef != nil && len(entry.tableDef.PrimaryKeyOptions) > 0 {
+		tbl.PrimaryKeyOptions = entry.tableDef.PrimaryKeyOptions
+	}
 	tbl.buildColumnIndexCache()
 	atomic.StoreInt64(&tbl.AutoIncSeq, entry.oldAutoIncSeq)
 	if _, ok := c.tableTrees[entry.tableName]; ok {

@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- ALTER TABLE ADD PRIMARY KEY keeps its key parts' prefix lengths and
+  DESC (`PRIMARY KEY (v(10) DESC, id)`) for SHOW CREATE TABLE, as CREATE
+  TABLE does, and checks them (1089, and 1170 for a whole TEXT column in
+  MySQL sessions); DROP COLUMN of a key column keeps the other parts'
+  options and a failed ALTER restores them. They were dropped.
 - In MySQL protocol sessions a key over a whole TEXT or BLOB column is
   refused with 1170 ("BLOB/TEXT column 't' used in key specification
   without a key length") and over a JSON column with 3152, as in MySQL:

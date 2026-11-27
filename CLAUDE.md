@@ -957,7 +957,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   updates name their index). `ADD PRIMARY KEY` / `DROP PRIMARY KEY` go through
   `Catalog.AlterTablePrimaryKey` (`catalog_alter_pk.go`; a DROP PRIMARY KEY
   followed by ADD PRIMARY KEY in the same ALTER runs as one
-  `Catalog.ReplacePrimaryKey`, `DB.replacePrimaryKey`): rows are keyed by
+  `Catalog.ReplacePrimaryKey`, `DB.replacePrimaryKey`; the `...Options`
+  variants keep the key parts' options, `TableDef.PrimaryKeyOptions`,
+  which the undo entry carries on its `tableDef`): rows are keyed by
   the primary key (a keyless table by a row id from `AutoIncSeq`), so it
   rewrites every row under its new key (tombstones too; one that collides
   is dropped), rebuilds indexes and records `undoAlterPrimaryKey` (listed
