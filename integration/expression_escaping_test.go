@@ -6,7 +6,7 @@ import (
 )
 
 // TestInformationSchemaExpressionEscaping pins MySQL 8.4: GENERATION_
-// EXPRESSION, CHECK_CLAUSE, STATISTICS.EXPRESSION and SHOW INDEX list an
+// EXPRESSION, an expression COLUMN_DEFAULT, CHECK_CLAUSE, STATISTICS.EXPRESSION and SHOW INDEX list an
 // expression with its backslashes doubled and quotes backslash-escaped;
 // CHECK_CLAUSE and index expressions were not escaped, and
 // GENERATION_EXPRESSION escaped only the quotes. SHOW CREATE TABLE keeps
@@ -24,6 +24,11 @@ func TestInformationSchemaExpressionEscaping(t *testing.T) {
 		{"SELECT EXPRESSION FROM information_schema.STATISTICS WHERE TABLE_NAME = 'gx' AND EXPRESSION IS NOT NULL",
 			"concat(`s`,_utf8mb4\\'it\\\\\\'s\\')"},
 	}
+	mustExec(t, db, ctx, `CREATE TABLE dx (id INT PRIMARY KEY, a VARCHAR(20) DEFAULT 'it''s', b VARCHAR(20) DEFAULT (CONCAT('x''y', '\\z')))`)
+	cases = append(cases,
+		struct{ q, want string }{"SELECT COLUMN_DEFAULT FROM information_schema.COLUMNS WHERE TABLE_NAME = 'dx' AND COLUMN_NAME = 'b'",
+			`concat(_utf8mb4\'x\\\'y\',_utf8mb4\'\\\\z\')`},
+		struct{ q, want string }{"SELECT COLUMN_DEFAULT FROM information_schema.COLUMNS WHERE TABLE_NAME = 'dx' AND COLUMN_NAME = 'a'", "it's"})
 	for _, c := range cases {
 		if got := rowsToStr(t, db, ctx, c.q); got != c.want {
 			t.Errorf("%s = %s, want %s", c.q, got, c.want)

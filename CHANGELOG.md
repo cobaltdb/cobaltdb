@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- An expression default's COLUMN_DEFAULT (and SHOW COLUMNS Default) has
+  its backslashes doubled as well as its quotes escaped, as in MySQL.
 - information_schema GENERATION_EXPRESSION, CHECK_CLAUSE and
   STATISTICS.EXPRESSION and SHOW INDEX's Expression list expressions as
   MySQL does, with backslashes doubled and quotes backslash-escaped

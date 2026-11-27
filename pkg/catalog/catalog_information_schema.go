@@ -1863,9 +1863,10 @@ func mysqlColumnDefault(col *ColumnDef) (interface{}, bool) {
 		return nil, true // DEFAULT (NULL): an expression default of NULL
 	}
 	if col.DefaultIsExpr && col.Default != "" {
-		// An expression default reads as MySQL's canonical text, its
-		// quotes backslash-escaped (MySQL's own quirk): _utf8mb4\'x\'.
-		return strings.ReplaceAll(mysqlGeneratedText(col.Default), "'", `\'`), true
+		// An expression default reads as MySQL's canonical text,
+		// backslashes doubled and quotes backslash-escaped (MySQL's own
+		// quirk): _utf8mb4\'x\'.
+		return MySQLEscapedExpression(mysqlGeneratedText(col.Default)), true
 	}
 	if text, ok := temporalDefaultText(col); ok {
 		return strings.ReplaceAll(text, "''", "'"), false // 2024-01-02 for DATE '2024-1-2'
