@@ -910,6 +910,14 @@ func (db *DB) initializeCommonComponents() error {
 		}
 		db.replicationMgr = replication.NewManager(replConfig)
 		db.configureReplicationCallbacks()
+		if role == replication.RoleSlave {
+			db.catalog.SetServerReadOnly(true) // @@read_only = 1
+		}
+		if role == replication.RoleMaster && db.wal != nil {
+			// Row-based: a transaction's committed writes, not its text.
+			db.replRowMode = true
+			db.catalog.SetReplicationCapture(true)
+		}
 		if err := db.replicationMgr.Start(); err != nil {
 			db.replicationMgr = nil
 			return fmt.Errorf("failed to start replication manager: %w", err)
@@ -1192,6 +1200,10 @@ func (db *DB) Close() error {
 	var replicationStopErr error
 	if db.replicationMgr != nil {
 		replicationStopErr = db.replicationMgr.Stop()
+	}
+	if db.replRowMode {
+		// Leave the process-wide write observer (catalog_replication_rows.go).
+		db.catalog.SetReplicationCapture(false)
 	}
 
 	// Stop the scheduler BEFORE acquiring db.mu as well: Stop waits for

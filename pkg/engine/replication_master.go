@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
@@ -45,6 +46,15 @@ func (db *DB) replicationMasterManager() *replication.Manager {
 	return mgr
 }
 
+// errReadOnlyReplica is MySQL's 1290 for a write on a read-only server.
+var errReadOnlyReplica = errors.New("The MySQL server is running with the --read-only option so it cannot execute this statement") //nolint:staticcheck // MySQL's message (1290)
+
+// isReplica reports a database that is a replication slave.
+func (db *DB) isReplica() bool {
+	mgr := db.replicationMgr
+	return mgr != nil && mgr.Role() == replication.RoleSlave
+}
+
 // isReplicatedWriteStmt reports whether a successfully executed statement of
 // this type must be shipped to replicas.
 func isReplicatedWriteStmt(stmt query.Statement) bool {
@@ -66,6 +76,106 @@ func isReplicatedWriteStmt(stmt query.Statement) bool {
 		return true
 	}
 	return false
+}
+
+// isRowReplicatedStmt reports a statement that may write rows without
+// being in isReplicatedWriteStmt (row-based mode ships whatever it wrote).
+func isRowReplicatedStmt(stmt query.Statement) bool {
+	switch stmt.(type) {
+	case *query.LoadDataStmt:
+		return true
+	}
+	return false
+}
+
+// replicatedByText reports a statement row-based replication still ships
+// as its text: DDL, which the slave runs itself (the rows its implicit
+// transaction rewrote are not shipped), and TRUNCATE, which replaces trees.
+func replicatedByText(stmt query.Statement) bool {
+	switch s := stmt.(type) {
+	case *query.InsertStmt, *query.UpdateStmt, *query.LoadDataStmt, *query.CallProcedureStmt:
+		return false
+	case *query.DeleteStmt:
+		return s.Truncate
+	}
+	return true
+}
+
+// onTemporaryTable reports DDL on a session's temporary table (its
+// statement names the table by its catalog name, bindTemporaryTables).
+func onTemporaryTable(stmt query.Statement) bool {
+	switch s := stmt.(type) {
+	case *query.CreateTableStmt:
+		return s.Temporary || IsTemporaryTableName(s.Table)
+	case *query.DropTableStmt:
+		if s.Temporary {
+			return true
+		}
+		for _, name := range append([]string{s.Table}, s.More...) {
+			if !IsTemporaryTableName(name) {
+				return false
+			}
+		}
+		return true
+	case *query.AlterTableStmt:
+		return IsTemporaryTableName(s.Table)
+	case *query.CreateIndexStmt:
+		return IsTemporaryTableName(s.Table)
+	case *query.DropIndexStmt:
+		return s.Table != "" && IsTemporaryTableName(s.Table)
+	case *query.DeleteStmt:
+		return IsTemporaryTableName(s.Table)
+	}
+	return false
+}
+
+// replicateExecuted ships a statement the master ran (under replOrderMu):
+// by its text in statement mode and for DDL, else (row-based mode) the
+// rows its transaction committed, or nothing yet inside an explicit
+// transaction, whose rows go at COMMIT (replTxnFlush).
+func (db *DB) replicateExecuted(stmt query.Statement, sqlText string, args []interface{}, inTxn bool) (bool, error) {
+	if db.replRowMode && replicatedByText(stmt) && onTemporaryTable(stmt) {
+		// Session-local: MySQL's row format replicates no temporary table.
+		if !inTxn {
+			db.catalog.DiscardCommittedReplication()
+		}
+		return false, nil
+	}
+	if !db.replRowMode || replicatedByText(stmt) {
+		if db.replRowMode && !inTxn {
+			db.catalog.DiscardCommittedReplication()
+		}
+		return db.replicateStatement(sqlText, args, inTxn)
+	}
+	if inTxn {
+		return false, nil
+	}
+	return db.replicateCommittedRows()
+}
+
+// replicateCommittedRows ships what the calling goroutine's transactions
+// committed since the last call (row-based replication). Callers hold
+// replOrderMu (and the capture lock) across the commit and this call.
+func (db *DB) replicateCommittedRows() (bool, error) {
+	mgr := db.replicationMasterManager()
+	commit := db.catalog.TakeCommittedReplication()
+	if mgr == nil || commit == nil {
+		return false, nil
+	}
+	ops := make([]replication.RowOp, len(commit.Ops))
+	for i, op := range commit.Ops {
+		ops[i] = replication.RowOp{Tree: op.Tree, Index: op.Index, Key: op.Key, Value: op.Value, Deleted: op.Deleted}
+	}
+	payloads, err := replication.EncodeRowsPayloads(ops, commit.AutoInc)
+	if err != nil {
+		return false, fmt.Errorf("replication: %w", err)
+	}
+	for _, payload := range payloads {
+		if err := mgr.ReplicateWALEntry(payload); err != nil {
+			return false, fmt.Errorf("replication: %w", err)
+		}
+	}
+	return true, nil
 }
 
 // replicateStatement captures a successfully committed write statement.
@@ -244,13 +354,19 @@ func (db *DB) replTxnFlush(txnID uint64) (needSyncWait bool, err error) {
 	delete(db.replTxns, txnID)
 	db.replMu.Unlock()
 
-	if len(pending) == 0 {
-		return false, nil
-	}
 	for _, payload := range pending {
 		if err := mgr.ReplicateWALEntry(payload); err != nil {
 			return false, fmt.Errorf("replication: %w", err)
 		}
 	}
-	return true, nil
+	needWait := len(pending) > 0
+	if db.replRowMode {
+		// The rows the transaction committed, after its DDL statements.
+		wait, err := db.replicateCommittedRows()
+		if err != nil {
+			return false, err
+		}
+		needWait = needWait || wait
+	}
+	return needWait, nil
 }

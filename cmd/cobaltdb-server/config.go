@@ -55,6 +55,8 @@ type configFileValues struct {
 	AuditFormat        string
 	SlowQueryEnabled   *bool
 	SlowQueryThreshold time.Duration
+	// Replication is the [replication] section (applyReplicationOptions).
+	Replication replicationConfigValues
 }
 
 // knownConfigKeys lists every key the server honors, per section. Any other
@@ -69,6 +71,8 @@ var knownConfigKeys = map[string]map[string]bool{
 	"security":   {"auth_enabled": true, "rls_enabled": true, "audit_enabled": true, "audit_log_file": true, "audit_format": true},
 	"monitoring": {"metrics_port": true, "slow_query_enabled": true, "slow_query_threshold": true},
 	"logging":    {"log_format": true},
+	"replication": {"role": true, "listen": true, "master": true, "mode": true, "token_file": true,
+		"tls_cert_file": true, "tls_key_file": true, "tls_ca_file": true, "tls_server_name": true, "sync_timeout": true},
 }
 
 // loadConfigFile parses a CobaltDB configuration file (INI-style) and returns
@@ -183,6 +187,16 @@ func loadConfigFile(path string) (*configFileValues, error) {
 
 	cv := &configFileValues{}
 
+	cv.Replication = replicationConfigValues{
+		Role: vals[entry{"replication", "role"}], Listen: vals[entry{"replication", "listen"}],
+		Master: vals[entry{"replication", "master"}], Mode: vals[entry{"replication", "mode"}],
+		TokenFile: vals[entry{"replication", "token_file"}], TLSCert: vals[entry{"replication", "tls_cert_file"}],
+		TLSKey: vals[entry{"replication", "tls_key_file"}], TLSCA: vals[entry{"replication", "tls_ca_file"}],
+		TLSServerName: vals[entry{"replication", "tls_server_name"}],
+	}
+	if d, ok := parseDuration("replication", "sync_timeout"); ok {
+		cv.Replication.SyncTimeout = d
+	}
 	cv.MaxConns = parsePositiveInt("server", "max_connections")
 	if d, ok := parseDuration("server", "connection_timeout"); ok {
 		cv.ReadTimeout = int(d.Seconds())

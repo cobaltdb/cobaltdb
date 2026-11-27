@@ -377,6 +377,8 @@ func (c *Catalog) putTxnState(ts *catalogTxnState) {
 	ts.lockOwner = 0
 	ts.txnID = 0
 	ts.txnActive = false
+	ts.replCapturing = false
+	ts.replOps = nil
 	// The pooled state keeps its slices and maps for the next transaction,
 	// but not a large transaction's (a map keeps its buckets when
 	// emptied), and not references to the rows they held.
@@ -541,6 +543,7 @@ func (c *Catalog) beginTransactionLocked(txnID uint64, managerTxn interface{}) {
 	cs.txnID = txnID
 	cs.txnActive = true
 	cs.managerTxn = managerTxn
+	cs.replCapturing = c.replCapture.Load() && !c.replicationCaptureSuspended()
 	// Register goroutine-local txn state so concurrent writers (including autocommit)
 	// each see their own transaction state via getCurrentTxn() without a second map lookup.
 	c.registerGoroutineTxn(cs)
@@ -811,6 +814,9 @@ func (c *Catalog) commitTransaction(durable *func() error) error {
 	}
 	if ts != nil {
 		ts.txnActive = false
+		if ts.replCapturing {
+			c.stashCommittedReplication(ts)
+		}
 	}
 	c.unregisterGoroutineTxn()
 	if ts != nil {

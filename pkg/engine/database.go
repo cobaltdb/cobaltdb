@@ -108,6 +108,9 @@ type DB struct {
 
 	// Replication Manager
 	replicationMgr *replication.Manager
+	// replRowMode: a master with a WAL ships what DML committed (row-based
+	// replication, catalog_replication_rows.go) instead of statement text.
+	replRowMode bool
 
 	// Master-side replication capture state.
 	// replCaptureMu serializes replication snapshot creation (write lock)
@@ -402,6 +405,11 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 		// TRANSACTION READ ONLY before the next transaction).
 		return Result{}, fmt.Errorf("%w: %T", txn.ErrReadOnlyTxn, stmt)
 	}
+	if sess := sessionFrom(ctx); sess != nil && db.isReplica() && !readOnlyTxnAllows(stmt) && !db.writesTemporaryOnly(stmt) {
+		// A replica's sessions do not write (MySQL's read_only): the
+		// master's writes arrive through replication, without a session.
+		return Result{}, errReadOnlyReplica
+	}
 	start := time.Now()
 	defer func() { err = db.nameMissingObject(stmt, err) }()
 	defer db.bindStatementClock(ctx)() // NOW() in the session's zone (time_zone.go)
@@ -504,8 +512,13 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 	// held across execution+commit+capture so a concurrent replication
 	// snapshot cannot be labeled with an LSN that excludes a write already in
 	// its data (which would make the slave double-apply that write).
-	if sqlText != "" && isReplicatedWriteStmt(stmt) && db.replicationMasterManager() != nil {
+	if sqlText != "" && (isReplicatedWriteStmt(stmt) || (db.replRowMode && isRowReplicatedStmt(stmt))) && db.replicationMasterManager() != nil {
 		inExplicitTxn := !autocommit && db.catalog.IsTransactionActive()
+		if db.replRowMode && replicatedByText(stmt) && !inExplicitTxn {
+			// The slave runs the statement itself: its rows are not
+			// recorded (a CREATE INDEX recorded every entry to drop it).
+			defer db.catalog.SuspendReplicationCapture()()
+		}
 		// Execution + commit + log append are one ordered unit across writers
 		// (see replOrderMu), so the log never records a later commit first.
 		db.replOrderMu.Lock()
@@ -525,7 +538,7 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 				if err != nil {
 					return false, nil
 				}
-				return db.replicateStatement(sqlText, args, inExplicitTxn)
+				return db.replicateExecuted(stmt, sqlText, args, inExplicitTxn)
 			}()
 			if repErr != nil {
 				err = repErr
@@ -1311,6 +1324,12 @@ func (db *DB) queryWriteWithReplication(sqlText string, args []interface{}, run 
 	var needWait bool
 	err := func() error {
 		if !inTxn {
+			if db.replRowMode {
+				// Execution, commit and shipping in commit order, as on
+				// the execute path.
+				db.replOrderMu.Lock()
+				defer db.replOrderMu.Unlock()
+			}
 			db.replCaptureMu.RLock()
 			defer db.replCaptureMu.RUnlock()
 		}
@@ -1320,7 +1339,13 @@ func (db *DB) queryWriteWithReplication(sqlText string, args []interface{}, run 
 			return runErr
 		}
 		var repErr error
-		needWait, repErr = db.replicateStatement(sqlText, args, inTxn)
+		if db.replRowMode {
+			if !inTxn {
+				needWait, repErr = db.replicateCommittedRows()
+			}
+		} else {
+			needWait, repErr = db.replicateStatement(sqlText, args, inTxn)
+		}
 		return repErr
 	}()
 	if err != nil {

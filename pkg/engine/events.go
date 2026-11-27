@@ -10,6 +10,7 @@ import (
 
 	"github.com/cobaltdb/cobaltdb/pkg/catalog"
 	"github.com/cobaltdb/cobaltdb/pkg/query"
+	"github.com/cobaltdb/cobaltdb/pkg/replication"
 )
 
 // The event scheduler (CREATE EVENT). Events are stored in the catalog
@@ -64,6 +65,9 @@ func (db *DB) stopEventScheduler() {
 
 // runDueEvents runs every enabled event due at now.
 func (db *DB) runDueEvents(now time.Time) {
+	if mgr := db.replicationMgr; mgr != nil && mgr.Role() == replication.RoleSlave {
+		return // a replica gets the master's event writes, as MySQL's SLAVESIDE_DISABLED events
+	}
 	for _, ev := range db.catalog.Events() {
 		if ev.Disabled {
 			continue
@@ -213,8 +217,28 @@ func (db *DB) runEvent(ev catalog.EventDef) {
 	if closed {
 		return
 	}
+	if db.replRowMode {
+		// The body's writes replicate as rows, in commit order with the
+		// sessions' writes.
+		db.replOrderMu.Lock()
+		db.replCaptureMu.RLock()
+	}
 	if err := exec.runBlock(proc.Body, ""); err != nil {
 		db.options.CoreStorage.Logger.Warnf("event %s: %v", ev.Name, err)
+	}
+	if db.replRowMode {
+		needWait, repErr := db.replicateCommittedRows()
+		db.replCaptureMu.RUnlock()
+		db.replOrderMu.Unlock()
+		if repErr != nil {
+			db.options.CoreStorage.Logger.Warnf("event %s: %v", ev.Name, repErr)
+		} else if needWait {
+			if mgr := db.replicationMasterManager(); mgr != nil {
+				if err := db.replicationSyncWait(mgr); err != nil {
+					db.options.CoreStorage.Logger.Warnf("event %s: %v", ev.Name, err)
+				}
+			}
+		}
 	}
 	if exec.rows != nil {
 		_ = exec.rows.Close()

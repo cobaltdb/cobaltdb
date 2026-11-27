@@ -47,6 +47,9 @@ func (db *DB) configureReplicationCallbacks() {
 // through the regular Exec path; it cannot loop back into replication because
 // replicateStatement only captures on nodes whose replication role is master.
 func (db *DB) applyReplicatedStatement(entry *replication.WALEntry) error {
+	if replication.IsRowsPayload(entry.Data) {
+		return db.applyReplicatedRows(entry)
+	}
 	payload, err := replication.DecodeStatementPayload(entry.Data)
 	if err != nil {
 		return fmt.Errorf("replication: cannot decode entry LSN %d: %w", entry.LSN, err)
@@ -60,6 +63,26 @@ func (db *DB) applyReplicatedStatement(entry *replication.WALEntry) error {
 	if _, err := db.Exec(context.Background(), payload.SQL, payload.Args...); err != nil {
 		if log := db.options.CoreStorage.Logger; log != nil {
 			log.Errorf("replication: failed to apply LSN %d (%q): %v", entry.LSN, payload.SQL, err)
+		}
+		return fmt.Errorf("replication: failed to apply LSN %d: %w", entry.LSN, err)
+	}
+	return nil
+}
+
+// applyReplicatedRows applies a row payload: what a master transaction
+// committed (catalog.ApplyReplicatedCommit).
+func (db *DB) applyReplicatedRows(entry *replication.WALEntry) error {
+	payload, err := replication.DecodeRowsPayload(entry.Data)
+	if err != nil {
+		return fmt.Errorf("replication: cannot decode entry LSN %d: %w", entry.LSN, err)
+	}
+	commit := &catalog.ReplicatedCommit{Ops: make([]catalog.ReplicatedRowOp, len(payload.Ops)), AutoInc: payload.AutoInc}
+	for i, op := range payload.Ops {
+		commit.Ops[i] = catalog.ReplicatedRowOp{Tree: op.Tree, Index: op.Index, Key: op.Key, Value: op.Value, Deleted: op.Deleted}
+	}
+	if err := db.catalog.ApplyReplicatedCommit(commit); err != nil {
+		if log := db.options.CoreStorage.Logger; log != nil {
+			log.Errorf("replication: failed to apply rows of LSN %d: %v", entry.LSN, err)
 		}
 		return fmt.Errorf("replication: failed to apply LSN %d: %w", entry.LSN, err)
 	}

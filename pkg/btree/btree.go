@@ -717,7 +717,13 @@ func (t *BTree) PutString(keyCopy string, value []byte) error {
 
 	valCopy := getValueBuf(len(value))
 	copy(valCopy, value)
-	return t.putStringInternal(keyCopy, valCopy)
+	if err := t.putStringInternal(keyCopy, valCopy); err != nil {
+		return err
+	}
+	if writeObserver.Load() != nil {
+		t.observeWrite(keyCopy, valCopy, false)
+	}
+	return nil
 }
 
 // PutStringNoCopy inserts or updates a key-value pair without copying the
@@ -734,7 +740,13 @@ func (t *BTree) PutStringNoCopy(keyCopy string, value []byte) error {
 		return ErrInvalidValue
 	}
 
-	return t.putStringInternal(keyCopy, value)
+	if err := t.putStringInternal(keyCopy, value); err != nil {
+		return err
+	}
+	if writeObserver.Load() != nil {
+		t.observeWrite(keyCopy, value, false)
+	}
+	return nil
 }
 
 var lruEntryPool sync.Pool
@@ -866,6 +878,18 @@ func (t *BTree) putStringInternal(keyCopy string, value []byte) error {
 // shard, acquires shard locks in deterministic order to avoid deadlock, and
 // applies writes atomically with respect to memory-limit failures.
 func (t *BTree) PutBatch(keys [][]byte, values [][]byte) error {
+	if err := t.putBatchInternal(keys, values); err != nil {
+		return err
+	}
+	if writeObserver.Load() != nil {
+		for i := range keys {
+			t.observeWrite(string(keys[i]), values[i], false)
+		}
+	}
+	return nil
+}
+
+func (t *BTree) putBatchInternal(keys [][]byte, values [][]byte) error {
 	if len(keys) != len(values) {
 		return errors.New("key and value count mismatch")
 	}
@@ -1015,6 +1039,18 @@ func (t *BTree) PutBatch(keys [][]byte, values [][]byte) error {
 
 // DeleteBatch removes multiple keys in a single operation.
 func (t *BTree) DeleteBatch(keys [][]byte) error {
+	if err := t.deleteBatchInternal(keys); err != nil {
+		return err
+	}
+	if writeObserver.Load() != nil {
+		for _, k := range keys {
+			t.observeWrite(string(k), nil, true)
+		}
+	}
+	return nil
+}
+
+func (t *BTree) deleteBatchInternal(keys [][]byte) error {
 	if len(keys) == 0 {
 		return nil
 	}
@@ -1671,11 +1707,19 @@ func (t *BTree) Delete(key []byte) error {
 
 // DeleteString removes a key from the tree without allocating a string copy.
 func (t *BTree) DeleteString(keyStr string) error {
+	existed, err := t.deleteStringInternal(keyStr)
+	if err == nil && existed && writeObserver.Load() != nil {
+		t.observeWrite(keyStr, nil, true)
+	}
+	return err
+}
+
+func (t *BTree) deleteStringInternal(keyStr string) (bool, error) {
 	if len(keyStr) == 0 {
-		return ErrInvalidKey
+		return false, ErrInvalidKey
 	}
 	if t.loadErr != nil {
-		return t.loadErr
+		return false, t.loadErr
 	}
 
 	sh := &t.shards[shardIndex(keyStr)]
@@ -1701,7 +1745,7 @@ func (t *BTree) DeleteString(keyStr string) error {
 			delete(sh.lruMap, keyStr)
 		}
 		sh.lruMu.Unlock()
-		return nil
+		return true, nil
 	}
 
 	if sh.evicted[keyStr] {
@@ -1711,10 +1755,10 @@ func (t *BTree) DeleteString(keyStr string) error {
 		if t.sortedKeys.on.Load() {
 			t.sortedKeys.remove(keyStr)
 		}
-		return nil
+		return true, nil
 	}
 
-	return ErrKeyNotFound
+	return false, ErrKeyNotFound
 }
 
 type kvPair struct {

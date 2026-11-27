@@ -596,7 +596,7 @@ func mysqlErrorCode(err error) uint16 {
 		return 1621 // ER_VARIABLE_IS_READONLY
 	case has("unknown or incorrect time zone"):
 		return 1298
-	case has("running with the --secure-file-priv option"):
+	case has("running with the --secure-file-priv option"), has("running with the --read-only option"):
 		return 1290
 	case has("a table must have at least one visible column"):
 		return 4028

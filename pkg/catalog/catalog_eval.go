@@ -1155,7 +1155,7 @@ func systemVariableValue(name string) interface{} {
 		return ""
 	case "license":
 		return "MIT"
-	case "transaction_read_only", "tx_read_only", "read_only":
+	case "transaction_read_only", "tx_read_only", "read_only", "super_read_only":
 		return int64(0)
 	case "character_set_system":
 		return "utf8mb3" // MySQL 8.4 names it so

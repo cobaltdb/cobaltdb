@@ -104,6 +104,7 @@ func main() {
 	defaultTimeZone := flag.String("default-time-zone", "", "zone of a session's time_zone SYSTEM, read by NOW() and CURRENT_TIMESTAMP: UTC (default), an offset such as +03:00, or a zone name such as Europe/Istanbul")
 	defaultCollation := flag.String("default-collation", "", "collation of tables created without COLLATE/CHARSET, e.g. utf8mb4_0900_ai_ci for MySQL's case-insensitive comparisons (default: utf8mb4_bin, byte-wise)")
 	flag.Var(&fdwAllowedDirs, "fdw-allowed-dir", "directory the csv foreign data wrapper may read from (repeatable; default: csv FDW disabled)")
+	replFlags := registerReplicationFlags()
 	flag.Parse()
 	explicitFlags := make(map[string]bool)
 	flag.Visit(func(f *flag.Flag) { explicitFlags[f.Name] = true })
@@ -239,6 +240,9 @@ func main() {
 		}
 		*dataDir = cleanDataDir
 		dbPath = filepath.Join(cleanDataDir, "cobalt.cb")
+	}
+	if err := applyReplicationOptions(replFlags, explicitFlags, fileCfg, *inMemory, *dataDir, opts); err != nil {
+		log.Fatalf("Invalid replication configuration: %v", err)
 	}
 
 	db, err := engine.Open(dbPath, opts)

@@ -495,6 +495,10 @@ type undoEntry struct {
 
 // catalogTxnState holds per-transaction state for multi-transaction support.
 type catalogTxnState struct {
+	// replCapturing: row-based replication records every tree write this
+	// transaction makes (replOps, catalog_replication_rows.go).
+	replCapturing bool
+	replOps       []replOp
 	// directWAL: a write applied to a tree before COMMIT logged a WAL record
 	// under txnID (appendDirectWAL), which then needs its own commit record.
 	directWAL       bool
@@ -597,6 +601,16 @@ type PendingIndexUpdate struct {
 
 // Catalog manages database schema metadata
 type Catalog struct {
+	// replCapture makes transactions record their tree writes for
+	// row-based replication (SetReplicationCapture); committedRepl holds
+	// each goroutine's last committed record until the engine takes it.
+	replCapture   atomic.Bool
+	committedRepl sync.Map // goroutine key -> *committedReplication
+	replSuspended sync.Map // goroutine key -> struct{} (SuspendReplicationCapture)
+	replApplyTxn  atomic.Uint64
+	// serverReadOnly: @@read_only and @@super_read_only read 1 (a
+	// replication slave, SetServerReadOnly).
+	serverReadOnly    atomic.Bool
 	statusProvider    atomic.Value                    // func() [][2]string, SetStatusProvider
 	accounts          atomic.Pointer[accountLister]   // mysql.user rows, SetAccountLister
 	privileges        atomic.Pointer[privilegeLister] // information_schema privilege tables, SetPrivilegeLister

@@ -684,6 +684,11 @@ func (c *Catalog) systemVariable(name string) interface{} {
 		n = strings.TrimPrefix(n, scope)
 	}
 	switch n {
+	case "read_only", "super_read_only":
+		if c.serverReadOnly.Load() {
+			return int64(1) // a replica (SetServerReadOnly)
+		}
+		return int64(0)
 	case "collation_connection", "collation_server":
 		return c.ServerCollation()
 	case "collation_database":

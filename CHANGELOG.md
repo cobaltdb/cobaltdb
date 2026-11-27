@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Replication is row-based and available in the server. A master with a
+  WAL now ships what each transaction committed (rows and index entries,
+  foreign key actions included) instead of the statement text, so a
+  slave no longer diverges on user variables, `NOW()`, `UUID()`, `RAND()`,
+  `LAST_INSERT_ID()`, the session's `time_zone` or `sql_mode`, or
+  temporary tables (a statement `sql_mode = ''` let through failed on the
+  slave and stopped replication). DDL still replicates as text. The rows a
+  slave applies are logged to its WAL first. Slaves refuse writes from
+  their own sessions with MySQL's error 1290, report `@@read_only = 1` and
+  do not run events. `cobaltdb-server` takes `-replication-role
+  master|slave`, `-replication-listen`, `-replication-master`,
+  `-replication-mode`, `-replication-token-file` (or
+  `COBALTDB_REPLICATION_TOKEN`; a token of 16+ characters is required) and
+  `-replication-tls-*`, or the `[replication]` config section.
+
 - Stored programs (CREATE/DROP PROCEDURE, FUNCTION, TRIGGER and EVENT, and
   CALL) are allowed to a user holding every privilege on every table
   (`GRANT ALL ON *`), as migration tools (Flyway, Liquibase) need, unless
