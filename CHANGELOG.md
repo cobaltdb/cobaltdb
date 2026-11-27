@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A system variable's name may be backquoted, as MySQL allows and
+  connectors write it: ``SELECT @@GLOBAL.`innodb_page_size` `` and
+  ``@@`version_comment` `` read the variable (they failed with 1054, so
+  GLPI's installer stopped at its requirement check), and the result
+  column is named as written.
+
 - A replicated transaction over 8 MiB of rows is applied on the slave in
   one piece: it travels as several entries, and the slave applied each as
   it arrived, so its readers saw part of the transaction (16, 32, 48 of 60

@@ -1463,7 +1463,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (or a `/*+ MAX_EXECUTION_TIME(n) */` hint) gives a top-level SELECT a
   context deadline in `DB.Query` (`maxExecutionTime`, error 3024).
   `@@x` items of a SELECT with FROM are expressions, not columns
-  (`buildSelectColumnInfo`).
+  (`buildSelectColumnInfo`). A system variable's name may be backquoted
+  after an optional scope (``@@GLOBAL.`innodb_page_size` ``): the lexer
+  makes it the bare `@@GLOBAL.innodb_page_size` token
+  (`systemVariableScope`), and the column keeps the text as written
+  (`selectItemText`, and `parseSelectItem` for substituted session
+  variables).
 - **Recursive CTE members** — `recursiveCTEMembers` flattens the UNION;
   members reading the CTE are recursive (`selectReadsTable`), run per
   iteration after the anchors; LIMIT/OFFSET over the UNION cap the rows,

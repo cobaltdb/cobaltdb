@@ -359,7 +359,16 @@ func (p *Parser) parseSelectListWithText() ([]Expression, []string, error) {
 // star, or its tokens do not map to the input.
 func (p *Parser) selectItemText(expr Expression, from, to int) string {
 	switch e := expr.(type) {
-	case *AliasExpr, *Identifier, *QualifiedIdentifier, *StarExpr:
+	case *Identifier:
+		// A system variable with a quoted name is named as written
+		// (@@GLOBAL.`innodb_page_size`); the token holds the bare name.
+		if strings.HasPrefix(e.Name, "@@") && to == from+1 && p.input != "" {
+			if t := p.tokens[from]; t.End > t.Pos && t.End <= len(p.input) && p.input[t.Pos:t.End] != e.Name {
+				return p.input[t.Pos:t.End]
+			}
+		}
+		return ""
+	case *AliasExpr, *QualifiedIdentifier, *StarExpr:
 		return ""
 	case *StringLiteral:
 		if to == from+1 && !e.Hex { // X'41' is named as written
@@ -400,7 +409,11 @@ func (p *Parser) parseSelectItem() (Expression, error) {
 	if p.variables != nil && p.pos == startPos+1 && strings.HasPrefix(start.Literal, "@") {
 		if _, isIdent := expr.(*Identifier); !isIdent && p.current().Type != TokenAs &&
 			p.current().Type != TokenIdentifier {
-			expr = &AliasExpr{Expr: expr, Alias: start.Literal}
+			name := start.Literal
+			if start.End > start.Pos && start.End <= len(p.input) {
+				name = p.input[start.Pos:start.End] // as written: @@`autocommit`
+			}
+			expr = &AliasExpr{Expr: expr, Alias: name}
 		}
 	}
 

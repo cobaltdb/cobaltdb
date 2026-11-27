@@ -273,7 +273,22 @@ func (l *Lexer) nextToken() Token {
 				(system && l.ch == '.' && isLetter(l.peekChar())) {
 				l.readChar()
 			}
-			tok = Token{Type: TokenIdentifier, Literal: l.input[pos:l.pos], Line: l.line, Column: startCol}
+			literal := l.input[pos:l.pos]
+			if system && (l.ch == '`' || (l.ch == '.' && l.peekChar() == '`' && systemVariableScope(literal[2:]))) {
+				// A quoted name, as MySQL accepts and connectors write it:
+				// @@`version_comment`, @@GLOBAL.`innodb_page_size`.
+				if l.ch == '.' {
+					literal += "."
+					l.readChar()
+				}
+				name, ok := l.readBacktickString()
+				if !ok {
+					tok = Token{Type: TokenIllegal, Literal: l.input[pos:l.pos], Line: l.line, Column: startCol}
+					break
+				}
+				literal += name
+			}
+			tok = Token{Type: TokenIdentifier, Literal: literal, Line: l.line, Column: startCol}
 		} else if pk == '`' || pk == '\'' || pk == '"' {
 			// The @ of user@host in DEFINER = `user`@`host`.
 			tok = Token{Type: TokenIdentifier, Literal: "@", Line: l.line, Column: l.column}
@@ -579,6 +594,16 @@ func (l *Lexer) readString(quote byte) (string, bool) {
 	}
 	l.readChar() // consume closing quote
 	return result.String(), true
+}
+
+// systemVariableScope reports whether s is a scope a system variable name
+// may follow (@@global.x).
+func systemVariableScope(s string) bool {
+	switch strings.ToLower(s) {
+	case "global", "session", "local", "persist", "persist_only":
+		return true
+	}
+	return false
 }
 
 // readBacktickString reads a backtick-quoted identifier.
