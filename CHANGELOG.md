@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- SHOW INDEX reports a primary key part's prefix (Sub_part) and DESC
+  (Collation D), as information_schema.STATISTICS already did.
 - ALTER TABLE ADD PRIMARY KEY keeps its key parts' prefix lengths and
   DESC (`PRIMARY KEY (v(10) DESC, id)`) for SHOW CREATE TABLE, as CREATE
   TABLE does, and checks them (1089, and 1170 for a whole TEXT column in

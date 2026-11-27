@@ -2,6 +2,7 @@ package integration
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 	"strings"
 	"testing"
@@ -68,3 +69,33 @@ func TestAlterPrimaryKeyKeepsKeyPartOptions(t *testing.T) {
 }
 
 var primaryKeyClause = regexp.MustCompile("PRIMARY KEY \\(.*\\)")
+
+// TestShowIndexPrimaryKeyPartOptions pins MySQL 8.4: SHOW INDEX reports a
+// primary key part's prefix (Sub_part) and DESC (Collation D); it showed
+// every primary key part whole and ascending.
+func TestShowIndexPrimaryKeyPartOptions(t *testing.T) {
+	db, _ := p2db(t)
+	defer func() { _ = db.Close() }()
+	ctx := context.Background()
+	mustExec(t, db, ctx, "CREATE TABLE pk6 (t TEXT, n INT, PRIMARY KEY (t(20), n DESC))")
+	rows, err := db.Query(ctx, "SHOW INDEX FROM pk6")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var parts []string
+	for rows.Next() {
+		vals := make([]interface{}, len(rows.Columns()))
+		ptrs := make([]interface{}, len(vals))
+		for i := range vals {
+			ptrs[i] = &vals[i]
+		}
+		if err := rows.Scan(ptrs...); err != nil {
+			t.Fatal(err)
+		}
+		parts = append(parts, fmt.Sprintf("%v %v %v", vals[4], vals[5], vals[7]))
+	}
+	if want := []string{"t A 20", "n D <nil>"}; strings.Join(parts, ";") != strings.Join(want, ";") {
+		t.Errorf("SHOW INDEX parts = %v, want %v", parts, want)
+	}
+}

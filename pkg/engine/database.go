@@ -2416,7 +2416,7 @@ func (db *DB) executeShowIndexQuery(ctx context.Context, stmt *query.ShowIndexSt
 
 	// PRIMARY KEY first, matching MySQL.
 	if len(table.PrimaryKey) > 0 {
-		addIndexRows("PRIMARY", table.PrimaryKey, nil, 0, "BTREE", "", false)
+		addIndexRows("PRIMARY", table.PrimaryKey, table.PrimaryKeyOptions, 0, "BTREE", "", false)
 	}
 	for _, idx := range db.catalog.GetTableIndexes(stmt.Table) {
 		nonUnique := int64(1)
