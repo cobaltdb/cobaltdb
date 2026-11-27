@@ -510,6 +510,14 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 		// WAL too. A failed CHANGE renamed the column all the same.
 		autocommit = true
 	}
+	if ins, ok := stmt.(*query.InsertStmt); ok && ins.ConflictAction == query.ConflictReplace && db.wal == nil && !db.catalog.IsTransactionActive() &&
+		(len(db.catalog.GetTriggersForTable(ins.Table, "DELETE")) > 0 || len(db.catalog.GetTriggersForTable(ins.Table, "INSERT")) > 0) {
+		// The direct REPLACE path evicts conflicting rows without their
+		// DELETE triggers and finds them before BEFORE INSERT triggers
+		// change the row; in a transaction REPLACE is a DELETE + INSERT
+		// per row (catalog_replace.go), as MySQL runs it with triggers.
+		autocommit = true
+	}
 
 	// Statement-based replication capture. Registered BEFORE the autocommit
 	// defer below (defers are LIFO) so it runs AFTER the implicit commit and

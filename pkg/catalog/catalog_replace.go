@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"sync/atomic"
 
@@ -65,7 +66,12 @@ func canBufferReplace(stmt *query.InsertStmt) bool {
 // inserted rows, as MySQL counts a REPLACE. reservation follows the
 // AUTO_INCREMENT values the statement reserves (its rows are inserted one
 // at a time).
-func (c *Catalog) insertReplaceBuffered(ctx context.Context, stmt *query.InsertStmt, args []interface{}, table *TableDef, keySets [][]string, reservation *ignoredAutoIncrements) (_, _ int64, retErr error) {
+//
+// With BEFORE INSERT triggers (afterTriggers) a row's conflicts are those
+// of the row its triggers leave, as MySQL's REPLACE fires them before it
+// tries the insert: the holders are deleted from the INSERT once its
+// triggers ran (withReplaceConflicts), not before from the written values.
+func (c *Catalog) insertReplaceBuffered(ctx context.Context, stmt *query.InsertStmt, args []interface{}, table *TableDef, keySets [][]string, reservation *ignoredAutoIncrements, afterTriggers bool) (_, _ int64, retErr error) {
 	defer func() { reservation.finish(retErr) }()
 	columns := stmt.Columns
 	if len(columns) == 0 {
@@ -87,19 +93,35 @@ func (c *Catalog) insertReplaceBuffered(ctx context.Context, stmt *query.InsertS
 	for _, row := range stmt.Values {
 		rowCapture := &ReturningCapture{}
 		rowCtx := WithReturningCapture(ctx, rowCapture)
-		// The holders are deleted key by key, PRIMARY first, as MySQL's
-		// REPLACE meets them (one DELETE of all of them went in row order,
-		// so DELETE triggers fired in another order).
-		for _, set := range keySets {
-			where := replaceConflictPredicate([][]string{set}, pos, row)
-			if where == nil {
-				continue
+		deleteHolders := func(dctx context.Context, pos map[string]int, row []query.Expression) error {
+			// The holders are deleted key by key, PRIMARY first, as MySQL's
+			// REPLACE meets them (one DELETE of all of them went in row
+			// order, so DELETE triggers fired in another order).
+			for _, set := range keySets {
+				where := replaceConflictPredicate([][]string{set}, pos, row)
+				if where == nil {
+					continue
+				}
+				_, deleted, err := c.Delete(dctx, &query.DeleteStmt{Table: stmt.Table, Where: where}, args)
+				if err != nil {
+					return err
+				}
+				inserted += deleted
 			}
-			_, deleted, err := c.Delete(rowCtx, &query.DeleteStmt{Table: stmt.Table, Where: where}, args)
-			if err != nil {
-				return lastID, inserted, err
-			}
-			inserted += deleted
+			return nil
+		}
+		if afterTriggers {
+			rowCtx = withReplaceConflicts(rowCtx, table.Name, func(ictx context.Context, values []interface{}) error {
+				full := make(map[string]int, len(table.Columns))
+				exprs := make([]query.Expression, len(table.Columns))
+				for i, col := range table.Columns {
+					full[strings.ToLower(col.Name)] = i
+					exprs[i] = replaceValueLiteral(values[i])
+				}
+				return deleteHolders(ictx, full, exprs)
+			})
+		} else if err := deleteHolders(rowCtx, pos, row); err != nil {
+			return lastID, inserted, err
 		}
 		single := *stmt
 		single.ConflictAction = query.ConflictAbort
@@ -196,4 +218,51 @@ func (c *Catalog) noteReplaceEviction() {
 	if p, ok := c.replaceEvictions.Load(goroutineID()); ok {
 		*(p.(*int64))++
 	}
+}
+
+type replaceConflictsKey struct{}
+
+// replaceConflicts is a REPLACE row's pending conflict deletion: fn runs
+// once, for the INSERT into table (a trigger body's INSERT into another
+// table inherits the context and must not run it).
+type replaceConflicts struct {
+	table string
+	fn    func(context.Context, []interface{}) error
+	done  bool
+}
+
+// withReplaceConflicts gives a REPLACE row's INSERT into table the function
+// deleting the rows its final values conflict with, called once its BEFORE
+// INSERT triggers ran (replaceConflictsAfterTriggers).
+func withReplaceConflicts(ctx context.Context, table string, fn func(context.Context, []interface{}) error) context.Context {
+	return context.WithValue(ctx, replaceConflictsKey{}, &replaceConflicts{table: table, fn: fn})
+}
+
+// replaceConflictsAfterTriggers runs ctx's REPLACE conflict deletion for
+// the values a BEFORE INSERT trigger left in a row of table, if any.
+func replaceConflictsAfterTriggers(ctx context.Context, table string, values []interface{}) error {
+	if ctx == nil {
+		return nil
+	}
+	rc, _ := ctx.Value(replaceConflictsKey{}).(*replaceConflicts)
+	if rc == nil || rc.done || !strings.EqualFold(rc.table, table) {
+		return nil
+	}
+	rc.done = true
+	return rc.fn(ctx, values)
+}
+
+// replaceValueLiteral is a row value as a literal of a conflict predicate.
+func replaceValueLiteral(v interface{}) query.Expression {
+	switch x := v.(type) {
+	case StringBox:
+		return &query.StringLiteral{Value: x.String()}
+	case []byte:
+		return &query.StringLiteral{Value: string(x)}
+	case float64:
+		return &query.NumberLiteral{Value: x}
+	case uint64:
+		return &query.NumberLiteral{Value: float64(x), Raw: strconv.FormatUint(x, 10)}
+	}
+	return valueToLiteral(v)
 }

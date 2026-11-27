@@ -408,7 +408,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`pkg/catalog/catalog_replace.go`), so it is invisible until COMMIT; it
   used to mutate the shared B-tree immediately (pinned by
   `TestReplaceInTransactionIsIsolatedUntilCommit`). It deletes the holders key by key, PRIMARY first, then
-  unique keys in MySQL's key order (DELETE triggers fire so). `REPLACE ... SELECT`
+  unique keys in MySQL's key order (DELETE triggers fire so). With BEFORE
+  INSERT triggers the holders are found from the row the triggers leave:
+  the row's INSERT calls `replaceConflictsAfterTriggers` (a context hook,
+  `withReplaceConflicts`, scoped to the table) once they ran. Without a
+  WAL, REPLACE on a table with triggers runs in an implicit transaction
+  (`execute`), since the direct path fires no DELETE triggers. `REPLACE ... SELECT`
   (the SELECT is evaluated once, up front) and `REPLACE ... RETURNING` (each
   row's result collected into the statement's capture) take the same
   buffered path. All former direct-path classes are fixed: vector-indexed tables, single- AND composite-PK

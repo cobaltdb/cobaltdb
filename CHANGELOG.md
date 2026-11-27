@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- REPLACE on a table whose BEFORE INSERT trigger changes a key replaces
+  the rows the row conflicts with after the trigger, as in MySQL (it
+  failed with 1062 or replaced the wrong rows). On databases without a
+  WAL (:memory:), REPLACE on a table with INSERT or DELETE triggers runs
+  in an implicit transaction, so the rows it replaces fire their DELETE
+  triggers as in MySQL (the direct path skipped them).
 - INSERT into a view over inner joins inserts into the one base table its
   named columns belong to, as in MySQL (INSERT ... SELECT, INSERT ... SET
   and ON DUPLICATE KEY UPDATE too); every such INSERT failed with 1471.

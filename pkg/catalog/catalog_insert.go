@@ -852,6 +852,10 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 				insertErr = fmt.Errorf("BEFORE INSERT trigger failed: %w", trigErr)
 				break
 			}
+			if repErr := replaceConflictsAfterTriggers(ctx, table.Name, rowValues); repErr != nil {
+				insertErr = repErr
+				break
+			}
 		}
 
 		if allowed, rlsErr := c.checkRowCheckLocked(ctx, stmt.Table, table.Columns, rowValues, security.PolicyInsert); rlsErr != nil {
@@ -1358,8 +1362,9 @@ func (c *Catalog) Insert(ctx context.Context, stmt *query.InsertStmt, args []int
 			valuesStmt.Values = rows
 			replaceStmt = &valuesStmt
 		}
+		afterTriggers := c.hasBeforeTriggerLocked(table.Name, "INSERT")
 		c.mu.RUnlock()
-		return c.insertReplaceBuffered(ctx, replaceStmt, args, table, keySets, reservation)
+		return c.insertReplaceBuffered(ctx, replaceStmt, args, table, keySets, reservation, afterTriggers)
 	}
 
 	// Determine buffered mode.  We can check enableBufferedWrites without the
@@ -2470,6 +2475,9 @@ func (c *Catalog) prepareInsertRow(
 			// The row was never written: InnoDB has not used its value.
 			c.releaseAutoIncrement(table, autoIncValue)
 			return nil, "", 0, false, fmt.Errorf("BEFORE INSERT trigger failed: %w", trigErr)
+		}
+		if repErr := replaceConflictsAfterTriggers(ctx, table.Name, rowValues); repErr != nil {
+			return nil, "", 0, false, repErr
 		}
 	}
 
