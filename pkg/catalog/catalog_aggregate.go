@@ -1181,6 +1181,14 @@ func (c *Catalog) selectColInfoWithGroupConcatSeparator(ci selectColInfo, groupR
 }
 
 func (c *Catalog) groupConcatOrderedRows(orderBy []*query.OrderByExpr, rows [][]interface{}, columns []ColumnDef, args []interface{}) [][]interface{} {
+	return c.sortAggregateRows(orderBy, rows, columns, args, true)
+}
+
+// sortAggregateRows orders an aggregate's rows by its ORDER BY. With
+// mysqlTree (GROUP_CONCAT) the order is that of MySQL's sort tree: a NULL
+// key compares as its type's zero value and equal keys come out in
+// reverse row order (groupConcatNullKey).
+func (c *Catalog) sortAggregateRows(orderBy []*query.OrderByExpr, rows [][]interface{}, columns []ColumnDef, args []interface{}, mysqlTree bool) [][]interface{} {
 	if len(orderBy) == 0 || len(rows) < 2 {
 		return rows
 	}
@@ -1212,6 +1220,9 @@ func (c *Catalog) groupConcatOrderedRows(orderBy []*query.OrderByExpr, rows [][]
 			keys[r*n+k] = folds[k].fold(v)
 		}
 	}
+	if mysqlTree {
+		c.zeroNullAggregateKeys(orderBy, keys, bad, columns)
+	}
 	idx := make([]int, len(rows))
 	for i := range idx {
 		idx[i] = i
@@ -1224,6 +1235,9 @@ func (c *Catalog) groupConcatOrderedRows(orderBy []*query.OrderByExpr, rows [][]
 			if cmp := compareOrderByValues(keys[a*n+k], keys[b*n+k], ob); cmp != 0 {
 				return cmp
 			}
+		}
+		if mysqlTree {
+			return b - a
 		}
 		return a - b
 	})
@@ -1238,6 +1252,12 @@ func (c *Catalog) aggregateRowsForInfo(ci selectColInfo, rows [][]interface{}, c
 	if err != nil {
 		return nil, err
 	}
+	if ci.aggregateType != "GROUP_CONCAT" {
+		return c.sortAggregateRows(ci.aggregateOrderBy, filtered, columns, args, false), nil
+	}
+	if ci.isDistinct && len(ci.aggregateArgs) > 0 && len(ci.aggregateOrderBy) > 0 {
+		filtered = c.firstRowPerValue(ci.aggregateArgs[0], filtered, columns, args)
+	}
 	return c.groupConcatOrderedRows(ci.aggregateOrderBy, filtered, columns, args), nil
 }
 
@@ -1248,6 +1268,12 @@ func (c *Catalog) aggregateRowsForFunction(fc *query.FunctionCall, rows [][]inte
 	filtered, err := c.filterAggregateRows(fc.Filter, rows, columns, args)
 	if err != nil {
 		return nil, err
+	}
+	if !strings.EqualFold(fc.Name, "GROUP_CONCAT") {
+		return c.sortAggregateRows(fc.OrderBy, filtered, columns, args, false), nil
+	}
+	if fc.Distinct && len(fc.Args) > 0 && len(fc.OrderBy) > 0 {
+		filtered = c.firstRowPerValue(fc.Args[0], filtered, columns, args)
 	}
 	return c.groupConcatOrderedRows(fc.OrderBy, filtered, columns, args), nil
 }

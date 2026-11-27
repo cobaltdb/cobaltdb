@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- GROUP_CONCAT(... ORDER BY ...) orders rows as MySQL's sort tree does: a
+  NULL key compares as its type's zero value (0, '', the zero date or
+  time) instead of sorting first, rows with equal keys come out in reverse
+  row order, and with DISTINCT each value keeps its first row and that
+  row's keys (GROUP_CONCAT(DISTINCT tag ORDER BY created) used the
+  smallest key of each value).
 - XA statements need no administrator over the native protocol: they are
   transaction control, like BEGIN, and the branch's statements are
   checked themselves.

@@ -1316,7 +1316,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     folds through `markResultColumnFolds`/`selectColFolds`, and
     GROUP_CONCAT folds its DISTINCT (`withMinMaxFold`,
     `distinctAggregateValuesFold`) and its ORDER BY
-    (`groupConcatOrderedRows`). A comparison of a declared binary column
+    (`groupConcatOrderedRows`). Its ORDER BY follows MySQL's sort tree
+    (`catalog_group_concat_order.go`): a NULL key is its type's zero value
+    (`groupConcatNullKey`), equal keys come in reverse row order, and
+    DISTINCT keeps each value's first row before sorting
+    (`firstRowPerValue`). A comparison of a declared binary column
     (utf8mb4_bin) with a folding one compares byte-wise, as in MySQL
     (`declaredBinaryColumn` in `ComparisonFolds`, and `joinColumnsFold`). Two
     string literals or placeholders (or collation-keeping functions of
