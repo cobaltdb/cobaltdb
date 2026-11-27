@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- The number 0 compared with a DATE, DATETIME or TIMESTAMP column is the
+  zero date, as in MySQL: `d = 0` found no row through an index on d, and
+  `d IN (0, 20240102)` compared no item as a date.
 - **sql_mode defaults to MySQL 8.4's**:
   ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,
   ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION (it was

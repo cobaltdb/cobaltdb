@@ -1869,7 +1869,7 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   date compares equal to the midnight date-time (`padDateAgainstDatetime`
   in `compareValues`), and index lookups and range bounds on such columns
   normalize their value (`datetimeSearchValue`; a number is read as
-  the date it names, `temporalFromNumber`, as comparisons do through
+  the date it names, 0 as the zero date, `temporalFromNumber`, as comparisons do through
   `query.TemporalComparisonEvaluator`, while a temporal expression -
   CAST AS DATE, CURDATE() - compares with a number as its number,
   `temporalExprComparand`), hash-join keys too

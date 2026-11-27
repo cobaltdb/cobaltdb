@@ -427,7 +427,8 @@ func temporalColumnBase(col *ColumnDef) string {
 
 // temporalFromNumber reads a number compared with a DATE, DATETIME or
 // TIMESTAMP column as MySQL does, as a date number (20240131,
-// 20240131101112, 240131): d = 20240131 compares d with '2024-01-31'.
+// 20240131101112, 240131; 0 the zero date): d = 20240131 compares d with
+// '2024-01-31'.
 // ok is false for other columns and for numbers that are no date.
 func temporalFromNumber(col *ColumnDef, v interface{}) (string, bool) {
 	var n int64
@@ -445,6 +446,15 @@ func temporalFromNumber(col *ColumnDef, v interface{}) (string, bool) {
 	base := temporalColumnBase(col)
 	if base == "" || n < 0 {
 		return "", false
+	}
+	if n == 0 {
+		// 0 is the zero date, as MySQL reads it next to a date column
+		// (d = 0 found no row through an index on d, and made d IN
+		// (0, 20240102) compare no item as a date).
+		if base == "DATE" {
+			return "0000-00-00", true
+		}
+		return "0000-00-00 00:00:00", true
 	}
 	t, ok := mysqlDateNumber(strconv.FormatInt(n, 10))
 	if !ok {
