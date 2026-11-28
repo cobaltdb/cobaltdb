@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- SET NAMES cs sets @@collation_connection to cs's default collation as
+  MySQL does (utf8/utf8mb3: utf8mb3_general_ci, latin1:
+  latin1_swedish_ci, ascii: ascii_general_ci, binary: binary; utf8mb4
+  keeps the server's), utf8 is reported as utf8mb3 (also utf8_x
+  collations as utf8mb3_x), and COLLATION()/CHARSET() of a string literal
+  read the connection's collation. SET NAMES binary left literal
+  comparisons case-insensitive, and COLLATION('x') always gave the
+  server's collation.
 - A view keeps DATABASE()/SCHEMA(), CURRENT_USER(), USER() and
   CONNECTION_ID() as calls, evaluated for the session reading it: they
   were replaced by the creating session's values (SHOW CREATE VIEW printed

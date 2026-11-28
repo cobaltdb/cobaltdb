@@ -349,7 +349,7 @@ func (s *Session) setSwitchLocked(name string, v interface{}) {
 		if s.systemVars == nil {
 			s.systemVars = make(map[string]interface{})
 		}
-		if c := normalizeCharsetName(fmt.Sprint(v)); c != "" && v != nil {
+		if c := normalizeCollationName(fmt.Sprint(v)); c != "" && v != nil {
 			s.systemVars[name] = c
 		} else {
 			delete(s.systemVars, name)

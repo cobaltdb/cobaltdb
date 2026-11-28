@@ -153,12 +153,27 @@ func (ctx *EvalContext) comparisonFoldKind(a, b query.Expression) foldKind {
 // default collation.
 func (c *Catalog) literalFold() foldKind {
 	if v, ok := connectionCollations.Load(goroutineID()); ok {
-		return v.(foldKind)
+		return v.(connectionCollation).fold
 	}
 	return foldKind(c.literalsFold.Load())
 }
 
-var connectionCollations sync.Map // goroutine id -> foldKind (BindConnectionCollation)
+// literalCollation is the collation of a string literal: the session's
+// @@collation_connection when bound, else the server's.
+func (c *Catalog) literalCollation() string {
+	if v, ok := connectionCollations.Load(goroutineID()); ok {
+		return v.(connectionCollation).name
+	}
+	return c.ServerCollation()
+}
+
+// connectionCollation is a goroutine's bound @@collation_connection.
+type connectionCollation struct {
+	fold foldKind
+	name string
+}
+
+var connectionCollations sync.Map // goroutine id -> connectionCollation (BindConnectionCollation)
 
 // BindConnectionCollation sets the collation literal-only comparisons use
 // (the session's @@collation_connection) on the calling goroutine until
@@ -167,7 +182,10 @@ var connectionCollations sync.Map // goroutine id -> foldKind (BindConnectionCol
 func BindConnectionCollation(name string) func() {
 	gid := goroutineID()
 	prev, had := connectionCollations.Load(gid)
-	connectionCollations.Store(gid, collationFoldKind(normalizeCollation(name)))
+	// The name as the session reports it (latin1_swedish_ci after SET
+	// NAMES latin1), the fold by the stored collation it stands for.
+	connectionCollations.Store(gid, connectionCollation{
+		fold: collationFoldKind(normalizeCollation(name)), name: strings.ToLower(name)})
 	return func() {
 		if had {
 			connectionCollations.Store(gid, prev)
@@ -852,7 +870,9 @@ func (ctx *EvalContext) ExprCollationName(e query.Expression) (string, bool) {
 		}
 	case *query.StringLiteral:
 		if !x.Hex {
-			return ctx.Catalog.ServerCollation(), true
+			// COLLATION('x') is @@collation_connection (the handshake's,
+			// or SET NAMES ... COLLATE).
+			return ctx.Catalog.literalCollation(), true
 		}
 	case *query.NullLiteral:
 		return "binary", true

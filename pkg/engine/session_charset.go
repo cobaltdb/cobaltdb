@@ -90,7 +90,7 @@ func (s *Session) charsetStatementLocked(variable string) bool {
 	s.reportCharsetsLocked(true)
 	// SET NAMES cs COLLATE c: @@collation_connection reads c.
 	if strings.EqualFold(fields[0], "NAMES") && len(fields) >= 4 && strings.EqualFold(fields[2], "COLLATE") {
-		if c := normalizeCharsetName(fields[3]); c != "" {
+		if c := normalizeCollationName(fields[3]); c != "" {
 			s.systemVars["COLLATION_CONNECTION"] = c
 		}
 	}
@@ -139,20 +139,41 @@ func (s *Session) reportCharsetsLocked(connection bool) {
 	set("CHARACTER_SET_RESULTS", s.resultsCharset)
 	if connection {
 		set("CHARACTER_SET_CONNECTION", s.clientCharset)
-		collation := ""
-		if s.clientCharset == "latin1" {
-			collation = "latin1_swedish_ci"
-		}
-		set("COLLATION_CONNECTION", collation)
+		set("COLLATION_CONNECTION", charsetDefaultCollation[s.clientCharset])
 	}
 }
 
+// normalizeCollationName is normalizeCharsetName for a collation name:
+// utf8_x is utf8mb3_x.
+func normalizeCollationName(c string) string {
+	c = normalizeCharsetName(c)
+	if rest, ok := strings.CutPrefix(c, "utf8_"); ok {
+		return "utf8mb3_" + rest
+	}
+	return c
+}
+
+// charsetDefaultCollation is the collation_connection SET NAMES cs (and
+// the handshake's character set) gives, MySQL's default collation of cs;
+// utf8mb4 is not listed: it takes the server's default collation, which
+// is what its literals compare under.
+var charsetDefaultCollation = map[string]string{
+	"latin1":  "latin1_swedish_ci",
+	"utf8mb3": "utf8mb3_general_ci",
+	"ascii":   "ascii_general_ci",
+	"binary":  "binary",
+}
+
 // normalizeCharsetName lower-cases a character set name and drops quotes
-// and a trailing comma; DEFAULT and NULL are "".
+// and a trailing comma; DEFAULT and NULL are "", and utf8 is utf8mb3, the
+// name MySQL 8.4 reports for it.
 func normalizeCharsetName(cs string) string {
 	cs = strings.ToLower(strings.Trim(strings.TrimSpace(cs), "'\"`,;"))
-	if cs == "default" || cs == "null" {
+	switch cs {
+	case "default", "null":
 		return ""
+	case "utf8":
+		return "utf8mb3"
 	}
 	return cs
 }
