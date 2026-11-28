@@ -73,6 +73,7 @@ var mysqlSQLStates = map[uint16]string{
 	3772: "HY000", // ER_DEFAULT_VAL_GENERATED_VARIABLES
 	3769: "HY000", // ER_DEFAULT_VAL_GENERATED_ROW_VALUE / disallowed function
 	3770: "HY000", // ER_DEFAULT_VAL_GENERATED_NAMED_FUNCTION_IS_NOT_ALLOWED
+	3758: "HY000", // ER_FUNCTIONAL_INDEX_FUNCTION_IS_NOT_ALLOWED
 	1425: "42000", // ER_TOO_BIG_SCALE
 	1426: "42000", // ER_TOO_BIG_PRECISION
 	1427: "42000", // ER_M_BIGGER_THAN_D
@@ -642,6 +643,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 3837
 	case has("functional index on a column is not supported"):
 		return 3762
+	case strings.HasPrefix(msg, "expression of functional index '") && has("contains a disallowed function."):
+		return 3758
 	case strings.HasPrefix(msg, "recursive limit 0 (as set by the max_sp_recursion_depth"):
 		return 1456
 	case strings.HasPrefix(msg, "undeclared variable: "):

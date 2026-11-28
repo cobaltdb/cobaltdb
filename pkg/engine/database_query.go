@@ -227,11 +227,13 @@ func (db *DB) parseForSession(ctx context.Context, sql string, args []interface{
 			return nil, fmt.Errorf("parse error: statement has %d placeholder(s) but %d argument(s) were provided", n, len(args))
 		}
 		stmt, err = query.ParseWith(sql, opts)
-		if _, isView := stmt.(*query.CreateViewStmt); err == nil && isView && opts.Variables != nil {
-			// A view keeps DATABASE(), CURRENT_USER(), CONNECTION_ID()
-			// ... as calls, evaluated for the session reading it (they
-			// were stored as the creating session's values), and its
-			// @variables, which executeCreateView refuses (1351).
+		if err == nil && opts.Variables != nil && storesExpressions(stmt) {
+			// A view or a table definition keeps DATABASE(),
+			// CURRENT_USER(), CONNECTION_ID() ... as calls, evaluated for
+			// the session reading it (they were stored as the creating
+			// session's values), and its @variables, which CREATE VIEW
+			// (1351) and CHECK/generated/DEFAULT expressions (3772)
+			// refuse.
 			opts.Variables = nil
 			stmt, err = query.ParseWith(sql, opts)
 		}
@@ -245,6 +247,21 @@ func (db *DB) parseForSession(ctx context.Context, sql string, args []interface{
 		return nil, fmt.Errorf("parse error: %w", err)
 	}
 	return stmt, nil
+}
+
+// storesExpressions reports whether stmt stores expressions to evaluate
+// later (a view's query, a table's DEFAULT/CHECK/generated expressions, a
+// functional key part), which must keep session functions and variables
+// as written. CREATE TABLE ... AS SELECT runs its query now, with the
+// session's values.
+func storesExpressions(stmt query.Statement) bool {
+	switch s := stmt.(type) {
+	case *query.CreateViewStmt, *query.AlterTableStmt, *query.CreateIndexStmt:
+		return true
+	case *query.CreateTableStmt:
+		return s.AsSelect == nil
+	}
+	return false
 }
 
 func annotateDDLRawSQL(stmt query.Statement, sql string) {

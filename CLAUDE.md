@@ -898,9 +898,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `DATABASE()`/`SCHEMA()` are session values substituted the same way
   (the literal keeps the function in its `Session` field, typed by
   `sessionFunctionType`; CREATE VIEW is parsed again without
-  substitution, so a view keeps the calls, which the catalog evaluates
-  from the bound session, `sessionFunction`, and refuses variables,
-  `query.ReadsVariables`, 1351;
+  substitution, as are ALTER TABLE, CREATE INDEX and CREATE TABLE
+  without AS SELECT (`storesExpressions`), so views and DEFAULT/CHECK/
+  generated expressions keep the calls, which the catalog evaluates
+  from the bound session, `sessionFunction`; a view refuses variables,
+  `query.ReadsVariables`, 1351, and DEFAULT refuses
+  `disallowedDefaultFunctions`, 3770;
   `sessionFunctionVariable`, `query.SessionDependent`,
   `Session.recordResult`; `DB.recordFoundRows` reruns a
   `SQL_CALC_FOUND_ROWS` SELECT without LIMIT/OFFSET to count); the engine has one

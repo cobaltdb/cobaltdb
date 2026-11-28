@@ -33,6 +33,15 @@ var disallowedStoredFunctions = map[string]string{
 	"VERSION": "version()", "LOAD_FILE": "load_file",
 }
 
+// disallowedDefaultFunctions are the builtins MySQL refuses in a DEFAULT
+// (expr), where NOW(), RAND(), UUID(), USER() and DATABASE() are allowed
+// (3770; checked by MySQL 8.4).
+var disallowedDefaultFunctions = map[string]bool{
+	"LAST_INSERT_ID": true, "FOUND_ROWS": true, "ROW_COUNT": true, "SLEEP": true, "GET_LOCK": true,
+	"RELEASE_LOCK": true, "RELEASE_ALL_LOCKS": true, "IS_FREE_LOCK": true, "IS_USED_LOCK": true,
+	"BENCHMARK": true, "VERSION": true, "LOAD_FILE": true,
+}
+
 var errInvalidGroupFunction = errors.New("Invalid use of group function") //nolint:staticcheck // MySQL's message (1111)
 
 // storedExprViolation names what MySQL refuses in expr: kind is
@@ -78,7 +87,7 @@ func (c *Catalog) exprViolation(expr query.Expression, builtins bool) (kind, nam
 				return
 			case *query.FunctionCall:
 				fn := strings.ToUpper(x.Name)
-				if n, bad := disallowedStoredFunctions[fn]; bad && builtins {
+				if n, bad := disallowedStoredFunctions[fn]; bad && (builtins || disallowedDefaultFunctions[fn]) {
 					kind, name = "function", n
 					return
 				}
@@ -142,6 +151,27 @@ func (c *Catalog) generatedColumnAllowed(column string, expr query.Expression) e
 		return errInvalidGroupFunction
 	case "window":
 		return fmt.Errorf("You cannot use the window function '%s' in this context.'", fn) //nolint:staticcheck // MySQL's message (3593), its quote included
+	}
+	return nil
+}
+
+// FunctionalKeyPartAllowed is MySQL's error for a functional key part of
+// index it refuses (3758, 3772, 1111, 3593): the restrictions of a
+// generated column, named after the index.
+func (c *Catalog) FunctionalKeyPartAllowed(index string, expr query.Expression) error {
+	c.mu.RLock()
+	kind, fn := c.storedExprViolation(expr)
+	c.mu.RUnlock()
+	// A KeyDefinitionError: CREATE TABLE's key loop passes it on as is.
+	switch kind {
+	case "function", "subquery":
+		return &KeyDefinitionError{fmt.Sprintf("Expression of functional index '%s' contains a disallowed function.", index)} // MySQL's message (3758)
+	case "variable":
+		return &KeyDefinitionError{fmt.Sprintf("Default value expression of column '%s' cannot refer user or system variables.", index)} // MySQL's message (3772)
+	case "aggregate":
+		return &KeyDefinitionError{errInvalidGroupFunction.Error()}
+	case "window":
+		return &KeyDefinitionError{fmt.Sprintf("You cannot use the window function '%s' in this context.'", fn)} // MySQL's message (3593), its quote included
 	}
 	return nil
 }

@@ -65,6 +65,10 @@ func (db *DB) bindFunctionalKeyParts(idx *query.CreateIndexStmt) (drop func(), e
 			drop()
 			return func() {}, fmt.Errorf("Functional index on a column is not supported. Consider using a regular index instead.") //nolint:staticcheck // MySQL's message (3756)
 		}
+		if err := db.catalog.FunctionalKeyPartAllowed(idx.Index, sel.Columns[0]); err != nil {
+			drop()
+			return func() {}, err
+		}
 		name := functionalColumnName(idx.Index, k)
 		add := &query.AlterTableStmt{Table: idx.Table, Action: "ADD",
 			Column: query.ColumnDef{Name: name, Generated: sel.Columns[0], Hidden: true, Invisible: true}}

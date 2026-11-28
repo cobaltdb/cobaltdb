@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Table definitions keep DATABASE(), CURRENT_USER(), CONNECTION_ID(),
+  LAST_INSERT_ID() and @variables as written: CREATE TABLE (without AS
+  SELECT), ALTER TABLE and CREATE INDEX were parsed with the session's
+  values substituted, so DEFAULT (database()) was stored as the creating
+  session's database name, and CHECK constraints, generated columns and
+  DEFAULTs that MySQL refuses (3814, 3763, 3770, 3772) were accepted with
+  the value frozen in. DEFAULT (expr) now also refuses LAST_INSERT_ID(),
+  FOUND_ROWS(), ROW_COUNT(), VERSION(), SLEEP(), BENCHMARK(), LOAD_FILE()
+  and the named-lock functions (3770), as MySQL does; NOW(), RAND(),
+  UUID(), USER() and DATABASE() stay allowed. A functional key part MySQL
+  refuses is 3758 naming the index (it was 3763 naming a hidden column,
+  and 1105 inside CREATE TABLE).
 - SET NAMES cs sets @@collation_connection to cs's default collation as
   MySQL does (utf8/utf8mb3: utf8mb3_general_ci, latin1:
   latin1_swedish_ci, ascii: ascii_general_ci, binary: binary; utf8mb4
