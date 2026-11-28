@@ -1301,14 +1301,8 @@ func (w *WAL) Checkpoint(bp *BufferPool) error {
 	// and does not hold bp.mu during I/O, reducing contention). After this,
 	// the page effects of every record made durable in step 1 are persisted in
 	// the main DB file, so those WAL records are no longer needed for recovery.
-	if err := bp.FlushDirty(); err != nil {
-		return fmt.Errorf("failed to flush dirty pages: %w", err)
-	}
-	// The data file now holds a consistent image: end the rollback-journal
-	// epoch BEFORE truncating the WAL, so a crash in between rolls back to
-	// nothing older than what the WAL still covers.
-	if err := CommitJournal(bp.backend); err != nil {
-		return fmt.Errorf("failed to commit rollback journal: %w", err)
+	if err := flushConsistentImage(bp); err != nil {
+		return err
 	}
 
 	// 3. Truncate the WAL file and start clean with a fresh bufWriter at
@@ -1400,11 +1394,8 @@ func (w *WAL) CheckpointBefore(bp *BufferPool, mark WALMark) error {
 	if err := w.file.Sync(); err != nil {
 		return w.failLocked(fmt.Errorf("WAL pre-checkpoint sync: %w", err))
 	}
-	if err := bp.FlushDirty(); err != nil {
-		return fmt.Errorf("failed to flush dirty pages: %w", err)
-	}
-	if err := CommitJournal(bp.backend); err != nil {
-		return fmt.Errorf("failed to commit rollback journal: %w", err)
+	if err := flushConsistentImage(bp); err != nil {
+		return err
 	}
 	if mark.truncations != w.truncations || mark.Offset <= 0 {
 		return nil
@@ -1687,3 +1678,21 @@ func (w *WAL) CheckpointLSN() uint64 {
 	defer w.mu.Unlock()
 	return w.checkpoint
 }
+
+// flushConsistentImage writes every dirty page and ends the rollback-journal
+// epoch with multi-page updates held back (PausePageWrites), so the data
+// file holds a consistent image. It runs before the WAL is truncated, so a
+// crash in between rolls back to nothing older than what the WAL covers.
+func flushConsistentImage(bp *BufferPool) error {
+	defer PausePageWrites()()
+	if err := bp.FlushDirty(); err != nil {
+		return fmt.Errorf("failed to flush dirty pages: %w", err)
+	}
+	if err := CommitJournal(bp.backend); err != nil {
+		return fmt.Errorf("failed to commit rollback journal: %w", err)
+	}
+	return nil
+}
+
+// FlushConsistentImage is flushConsistentImage for databases without a WAL.
+func FlushConsistentImage(bp *BufferPool) error { return flushConsistentImage(bp) }

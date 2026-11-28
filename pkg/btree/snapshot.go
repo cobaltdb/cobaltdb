@@ -140,6 +140,10 @@ func (s *TreeSnapshot) release() {
 	if !last {
 		return
 	}
+	if t.paged != nil {
+		t.releasePagedHistory()
+		return
+	}
 	for i := range t.shards {
 		sh := &t.shards[i]
 		sh.mu.Lock()
@@ -220,6 +224,9 @@ func (t *BTree) boundSnapshot() *TreeSnapshot {
 
 // get returns key's value in the snapshot (a copy).
 func (s *TreeSnapshot) get(key string) ([]byte, error) {
+	if s.tree.paged != nil {
+		return s.pagedGet(key)
+	}
 	sh := &s.tree.shards[shardIndex(key)]
 	sh.mu.RLock()
 	v, ok := sh.resolveLocked(key, s.epoch)
@@ -238,6 +245,15 @@ func (s *TreeSnapshot) get(key string) ([]byte, error) {
 // visit calls fn with every entry of the snapshot, shard by shard under
 // each shard's read lock, until fn returns false.
 func (s *TreeSnapshot) visit(fn func(key string, value []byte) bool) {
+	if s.tree.paged != nil {
+		pairs, _ := s.pagedPairs(nil, nil)
+		for _, p := range pairs {
+			if !fn(p.key, p.value) {
+				return
+			}
+		}
+		return
+	}
 	for i := range s.tree.shards {
 		sh := &s.tree.shards[i]
 		sh.mu.RLock()
@@ -263,6 +279,10 @@ func (s *TreeSnapshot) visit(fn func(key string, value []byte) bool) {
 
 // pairs copies the snapshot's entries in [start, end] (nil: open).
 func (s *TreeSnapshot) pairs(start, end []byte, sorted bool) []kvPair {
+	if s.tree.paged != nil {
+		pairs, _ := s.pagedPairs(start, end)
+		return pairs
+	}
 	var arena valueArena
 	out := make([]kvPair, 0, s.tree.Size())
 	startStr, endStr := string(start), string(end)
@@ -338,6 +358,13 @@ func mergeKeys(a, b []string, desc bool) []string {
 // scan is Scan in the snapshot.
 func (s *TreeSnapshot) scan(start, end []byte) (TreeIterator, error) {
 	t := s.tree
+	if t.paged != nil {
+		pairs, err := s.pagedPairs(start, end)
+		if err != nil {
+			return nil, err
+		}
+		return &Iterator{tree: t, pairs: pairs, endKey: string(end), hasEndKey: end != nil}, nil
+	}
 	if (start != nil || end != nil) && t.sortedKeys.on.Load() {
 		if live, ok := t.sortedKeys.rangeKeys(start, end, t.Size()/4); ok {
 			keys := mergeKeys(live, s.deletedKeys(start, end), false)

@@ -2611,6 +2611,22 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`resetTupleCounts`). A new
   path that writes tombstones must count them, or they are never vacuumed. Never swap a table or index tree for a new one while
   transactions may hold it: their COMMIT applies to the tree they cached.
+- **Paged trees (opt-in, in progress)** — `COBALTDB_PAGED_TREES=1` (or
+  `btree.SetPagedTrees`) makes `NewBTree` create a B+tree of node pages
+  (`pkg/btree/paged_node.go`, `paged_tree.go`, `paged_api.go`;
+  docs/PAGED_STORAGE_PLAN.md): every `BTree` method dispatches to it when
+  `BTree.paged` is set (`btree_paged.go`, which also holds its snapshot
+  history `phist` and the batch iterator of `ScanUnordered`), and a tree
+  whose header page has the paged magic opens as one. Its pages set
+  `storage.PageFlagChecksum` (the buffer pool seals and verifies a CRC-32C
+  trailer, `page_checksum.go`). Writes hold `storage.HoldPageWrites`;
+  `flushConsistentImage` (WAL checkpoints, WAL-less DDL) holds
+  `PausePageWrites` around FlushDirty + CommitJournal. Every read or write
+  error but ErrKeyNotFound is counted (`btree.FaultCount`), and
+  `DB.execute`/`DB.query` fail a statement during which the count changed
+  (`failOnStorageFault`): catalog code often reads any Get error as a
+  missing key. Open still walks every tree for free pages
+  (`reclaimUnreferencedPages`) until the free list lands.
 - **Table size (~4 GiB serialized per table/index tree, RAM-bound)** — each
   tree is persisted as one blob. Small trees list their data pages in the root
   page (format v1c, up to ~4 MiB); larger trees switch to root format v2, where

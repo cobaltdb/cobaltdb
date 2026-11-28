@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Paged storage engine, phase 1-2 (opt-in, `COBALTDB_PAGED_TREES=1`;
+  docs/PAGED_STORAGE_PLAN.md): tables and indexes can be kept as B+trees of
+  4 KiB pages in the buffer pool instead of fully in memory. Opening such a
+  database reads no table data, reads and writes touch only the pages they
+  need, ordered ranges walk the tree, and a full unordered scan holds one
+  batch of entries at a time. The whole test suite (catalog, engine,
+  integration) passes in this mode; it becomes the default once migration
+  of existing databases, the free list and the buffer pool size option land.
+  With it: pages that carry the new checksum flag are verified on every read
+  (`storage.ErrPageChecksum`), a statement during which a page could not be
+  read or written fails with that error instead of returning a result that
+  silently lacks rows, checkpoints hold multi-page updates back while they
+  write a consistent image, and the buffer pool grows past its capacity
+  while a hot backup suspends dirty-page writes (writes used to fail with
+  "buffer pool is full").
 - JSON values written to integer, DOUBLE and DECIMAL columns follow MySQL:
   numbers as they are, true/false as 1/0, a JSON string by its number when it
   is exactly one, and anything else (other text, null, arrays, objects)

@@ -145,9 +145,13 @@ func TestCoverage100BufferPoolEdges(t *testing.T) {
 		}
 		p.Unpin()
 		bp.PauseBackgroundFlusher()
-		if _, err := bp.NewPage(PageTypeLeaf); !errors.Is(err, ErrBufferFull) {
-			t.Fatalf("suspended eviction: %v", err)
+		// While a hot backup suspends dirty writes the cache grows past its
+		// capacity instead of failing the write.
+		q, err := bp.NewPage(PageTypeLeaf)
+		if err != nil || bp.PageCount() != 2 {
+			t.Fatalf("suspended eviction: %v (%d pages)", err, bp.PageCount())
 		}
+		q.Unpin()
 		bp.ResumeBackgroundFlusher()
 		bp.backend = &coverageBackend{writeErr: errCoverage}
 		if _, err := bp.NewPage(PageTypeLeaf); !errors.Is(err, errCoverage) {

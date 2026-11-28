@@ -183,7 +183,11 @@ type BTree struct {
 	// sortedKeys holds every key (data + evicted) sorted, for range scans.
 	sortedKeys keyOrder
 	// mvcc tracks open snapshots (snapshot.go).
-	mvcc        mvccState
+	mvcc mvccState
+	// paged holds the entries in node pages instead of the shards
+	// (btree_paged.go); phist is its snapshot history, guarded by its latch.
+	paged       *pagedTree
+	phist       map[string][]histEntry
 	lastFlushTS int64 // atomic: lruTimestamp horizon covered by the last successful flush
 }
 
@@ -377,6 +381,13 @@ func NewBTree(pool *storage.BufferPool) (*BTree, error) {
 // NewBTreeWithLimit creates a new B+Tree with a specified memory limit
 // limit: maximum memory in bytes (0 = unlimited)
 func NewBTreeWithLimit(pool *storage.BufferPool, limit int64) (*BTree, error) {
+	if pagedTrees.Load() {
+		p, err := newPagedTree(pool)
+		if err != nil {
+			return nil, err
+		}
+		return &BTree{rootPageID: p.header, pool: pool, paged: p}, nil
+	}
 	rootPage, err := pool.NewPage(storage.PageTypeLeaf)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create root page: %w", err)
@@ -421,6 +432,18 @@ func OpenBTreeWithLimit(pool *storage.BufferPool, rootPageID uint32, limit int64
 // OpenBTreeWithLimitStrict opens an existing B+Tree with a specified memory
 // limit and returns any page load error instead of only creating an empty tree.
 func OpenBTreeWithLimitStrict(pool *storage.BufferPool, rootPageID uint32, limit int64) (*BTree, error) {
+	if pg, err := pool.GetPage(rootPageID); err == nil {
+		paged := isPagedHeader(pg.Data())
+		pool.Unpin(pg)
+		if paged {
+			p, err := openPagedTree(pool, rootPageID)
+			if err != nil {
+				t := &BTree{rootPageID: rootPageID, pool: pool, loadErr: err}
+				return t, fmt.Errorf("failed to open B+Tree %d: %w", rootPageID, err)
+			}
+			return &BTree{rootPageID: rootPageID, pool: pool, paged: p}, nil
+		}
+	}
 	t := &BTree{
 		rootPageID: rootPageID,
 		pool:       pool,
@@ -599,6 +622,9 @@ func (t *BTree) RootPageID() uint32 {
 // SetMemoryLimit sets the memory limit for the BTree (0 = unlimited). The
 // first limit starts LRU tracking of the keys already in memory.
 func (t *BTree) SetMemoryLimit(limit int64) {
+	if t.paged != nil {
+		return // the buffer pool bounds a paged tree's memory
+	}
 	if limit > 0 && !t.lruOn.Load() {
 		t.enableLRU()
 	}
@@ -656,6 +682,9 @@ func (t *BTree) GetString(keyStr string) ([]byte, error) {
 	}
 	if s := t.boundSnapshot(); s != nil {
 		return s.get(keyStr)
+	}
+	if t.paged != nil {
+		return t.paged.Get([]byte(keyStr))
 	}
 
 	sh := &t.shards[shardIndex(keyStr)]
@@ -793,6 +822,9 @@ func (t *BTree) putStringInternal(keyCopy string, value []byte) error {
 		// with only the new data, silently discarding everything else.
 		return t.loadErr
 	}
+	if t.paged != nil {
+		return t.paged.Put([]byte(keyCopy), value, t)
+	}
 	newSize := int64(len(keyCopy) + len(value))
 
 	sh := &t.shards[shardIndex(keyCopy)]
@@ -917,6 +949,9 @@ func (t *BTree) putBatchInternal(keys [][]byte, values [][]byte) error {
 		lastIndex[keyCopies[i]] = i
 		valCopies[i] = getValueBuf(len(values[i]))
 		copy(valCopies[i], values[i])
+	}
+	if t.paged != nil {
+		return t.paged.PutBatch(keys, values, t)
 	}
 
 	// Group indices by shard.
@@ -1058,6 +1093,10 @@ func (t *BTree) deleteBatchInternal(keys [][]byte) error {
 		return t.loadErr
 	}
 
+	if t.paged != nil {
+		_, err := t.paged.DeleteBatch(keys, t)
+		return err
+	}
 	keyCopies := make([]string, len(keys))
 	for i, key := range keys {
 		keyCopies[i] = string(key)
@@ -1606,6 +1645,13 @@ func (t *BTree) releaseUnusedPagesLocked(previous []uint32) {
 // and directory pages. The engine uses it to find the unreferenced pages of
 // the data file when a database opens.
 func (t *BTree) PageIDs() []uint32 {
+	if t.paged != nil {
+		ids, err := t.paged.PageIDs()
+		if err != nil {
+			return []uint32{t.rootPageID}
+		}
+		return ids
+	}
 	t.flushMu.Lock()
 	defer t.flushMu.Unlock()
 	return append([]uint32{t.rootPageID}, t.ownedPagesLocked()...)
@@ -1721,6 +1767,13 @@ func (t *BTree) deleteStringInternal(keyStr string) (bool, error) {
 	if t.loadErr != nil {
 		return false, t.loadErr
 	}
+	if t.paged != nil {
+		existed, err := t.paged.Delete([]byte(keyStr), t)
+		if err == nil && !existed {
+			err = ErrKeyNotFound
+		}
+		return existed, err
+	}
 
 	sh := &t.shards[shardIndex(keyStr)]
 	sh.mu.Lock()
@@ -1788,6 +1841,13 @@ func (t *BTree) Scan(startKey, endKey []byte) (TreeIterator, error) {
 		}
 		return s.scan(startKey, endKey)
 	}
+	if t.paged != nil {
+		pairs, err := t.paged.Pairs(startKey, endKey)
+		if err != nil {
+			return nil, err
+		}
+		return &Iterator{tree: t, pairs: pairs, endKey: string(endKey), hasEndKey: endKey != nil}, nil
+	}
 	// A range covering a small part of the tree (an index lookup: one
 	// value's entries) reads just its keys from sortedKeys; a scan of most
 	// of the tree is cheaper as one pass over the shards and a sort.
@@ -1817,6 +1877,12 @@ func (t *BTree) KeysInRange(start, end []byte, limit int) ([]string, bool, error
 	if t.loadErr != nil {
 		return nil, false, t.loadErr
 	}
+	if t.paged != nil {
+		if s := t.boundSnapshot(); s != nil {
+			return s.pagedKeysInRange(start, end, limit)
+		}
+		return t.paged.KeysInRange(start, end, limit)
+	}
 	if !t.sortedKeys.on.Load() {
 		t.enableSortedKeys()
 	}
@@ -1835,6 +1901,12 @@ func (t *BTree) KeysInRange(start, end []byte, limit int) ([]string, bool, error
 func (t *BTree) KeysPage(from string, n int, desc bool) ([]string, error) {
 	if t.loadErr != nil {
 		return nil, t.loadErr
+	}
+	if t.paged != nil {
+		if s := t.boundSnapshot(); s != nil {
+			return s.pagedKeysPage(from, n, desc)
+		}
+		return t.paged.KeysPage(from, n, desc)
 	}
 	if !t.sortedKeys.on.Load() {
 		t.enableSortedKeys()
@@ -2084,15 +2156,26 @@ func (it *Iterator) First() bool {
 // before its first flush): information_schema's DATA_LENGTH and
 // INDEX_LENGTH.
 func (t *BTree) SerializedBytes() int64 {
+	if t.paged != nil {
+		return t.paged.pages.Load() * storage.PageSize
+	}
 	return t.flushedBytes.Load()
 }
 
 func (t *BTree) Size() int {
+	if t.paged != nil {
+		return t.paged.Len()
+	}
 	return int(atomic.LoadInt64(&t.keyCount))
 }
 
-// Flush writes all in-memory data to disk pages (with multi-page overflow support)
+// Flush writes all in-memory data to disk pages (with multi-page overflow
+// support). A paged tree's pages are in the buffer pool already: its
+// checkpoint writes them.
 func (t *BTree) Flush() error {
+	if t.paged != nil {
+		return nil
+	}
 	return t.flushInternal()
 }
 

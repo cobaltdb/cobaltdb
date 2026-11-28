@@ -301,7 +301,11 @@ func (bp *BufferPool) GetPage(pageID uint32) (*CachedPage, error) {
 		return nil, fmt.Errorf("failed to read page %d: %w", pageID, err)
 	}
 	if pageID != 0 {
-		if err := validatePageHeader(data, pageID); err != nil {
+		err := validatePageHeader(data, pageID)
+		if err == nil {
+			err = verifyPageChecksum(data, pageID)
+		}
+		if err != nil {
 			putPageData(data)
 			bp.mu.Unlock()
 			return nil, err
@@ -403,6 +407,7 @@ func (bp *BufferPool) flushPage(page *CachedPage) error {
 	offset := int64(page.id) * int64(PageSize)
 	page.SetDirty(false)
 	data := page.dataSnapshot()
+	sealPageChecksum(data)
 	start := time.Now()
 	if _, err := WriteFullAt(bp.backend, data, offset); err != nil {
 		page.SetDirty(true) // retry on the next flush cycle
@@ -556,6 +561,12 @@ func (bp *BufferPool) evict() error {
 			return nil
 		}
 		elem = elem.Prev()
+	}
+	if suspended {
+		// Dirty pages cannot be written while a hot backup copies the file:
+		// the cache grows past its capacity until flushing resumes (writes
+		// would otherwise fail for the backup's duration).
+		return nil
 	}
 
 	return ErrBufferFull

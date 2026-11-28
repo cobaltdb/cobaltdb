@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/cobaltdb/cobaltdb/pkg/btree"
+	"github.com/cobaltdb/cobaltdb/pkg/storage"
 )
 
 // TestOpenRejectsFlippedRowBytes pins P4: a byte flipped on disk inside a
@@ -47,9 +48,12 @@ func TestOpenRejectsFlippedRowBytes(t *testing.T) {
 	db, err = Open(path, opts)
 	if err == nil {
 		var owner string
-		_ = db.QueryRow(ctx, "SELECT owner FROM acct WHERE id = 1").Scan(&owner)
+		qerr := db.QueryRow(ctx, "SELECT owner FROM acct WHERE id = 1").Scan(&owner)
 		_ = db.Close()
-		t.Fatalf("Open accepted a damaged data file; owner reads back as %q", owner)
+		if errors.Is(qerr, storage.ErrPageChecksum) {
+			return // a paged tree reads its pages when used: the read fails
+		}
+		t.Fatalf("Open accepted a damaged data file; owner reads back as %q (%v)", owner, qerr)
 	}
 	if !errors.Is(err, btree.ErrTreeChecksum) {
 		t.Fatalf("Open error = %v, want btree.ErrTreeChecksum", err)

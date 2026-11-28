@@ -18,6 +18,9 @@ func (t *BTree) ForEachLocked(fn func(key string, value []byte) bool) (ok bool, 
 		s.visit(fn)
 		return true, nil
 	}
+	if t.paged != nil {
+		return true, t.paged.ForEach(fn)
+	}
 	for i := 0; i < numShards; i++ {
 		sh := &t.shards[i]
 		sh.mu.RLock()
@@ -47,6 +50,9 @@ func (t *BTree) ScanUnordered() (TreeIterator, error) {
 	if s := t.boundSnapshot(); s != nil {
 		return &Iterator{tree: t, pairs: s.pairs(nil, nil, false)}, nil
 	}
+	if t.paged != nil {
+		return &pagedBatchIterator{tree: t.paged}, nil
+	}
 	for i := 0; i < numShards; i++ {
 		t.shards[i].mu.RLock()
 		evicted := len(t.shards[i].evicted) > 0
@@ -68,6 +74,13 @@ func (t *BTree) CopyUnordered() (TreeIterator, error) {
 	}
 	if s := t.boundSnapshot(); s != nil {
 		return &Iterator{tree: t, pairs: s.pairs(nil, nil, false)}, nil
+	}
+	if t.paged != nil {
+		pairs, err := t.paged.Pairs(nil, nil)
+		if err != nil {
+			return nil, err
+		}
+		return &Iterator{tree: t, pairs: pairs}, nil
 	}
 	pairs := make([]kvPair, 0, t.Size())
 	var arena valueArena
