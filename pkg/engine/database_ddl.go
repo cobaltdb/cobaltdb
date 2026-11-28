@@ -1082,6 +1082,11 @@ func (db *DB) executeCreateView(ctx context.Context, stmt *query.CreateViewStmt)
 	if stmt.Query != nil && len(stmt.Query.Into) > 0 {
 		return Result{}, fmt.Errorf("View's SELECT contains a 'INTO' clause") //nolint:staticcheck // MySQL's message (1350)
 	}
+	if stmt.Query != nil && query.ReadsVariables(stmt.Query) {
+		// A view's definition holds no variables (they were stored with
+		// the creating session's values) nor parameters.
+		return Result{}, fmt.Errorf("View's SELECT contains a variable or parameter") //nolint:staticcheck // MySQL's message (1351)
+	}
 	if dup := viewDuplicateColumn(stmt); dup != "" {
 		return Result{}, fmt.Errorf("Duplicate column name '%s'", dup) //nolint:staticcheck // MySQL's message (1060)
 	}

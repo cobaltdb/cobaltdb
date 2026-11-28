@@ -896,7 +896,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`catalog.BindExplicitLastInsertID`, bound in `DB.Exec`).
   `LAST_INSERT_ID()`, `ROW_COUNT()`, `FOUND_ROWS()` and
   `DATABASE()`/`SCHEMA()` are session values substituted the same way
-  (`sessionFunctionVariable`, `query.SessionDependent`,
+  (the literal keeps the function in its `Session` field, typed by
+  `sessionFunctionType`; CREATE VIEW is parsed again without
+  substitution, so a view keeps the calls, which the catalog evaluates
+  from the bound session, `sessionFunction`, and refuses variables,
+  `query.ReadsVariables`, 1351;
+  `sessionFunctionVariable`, `query.SessionDependent`,
   `Session.recordResult`; `DB.recordFoundRows` reruns a
   `SQL_CALC_FOUND_ROWS` SELECT without LIMIT/OFFSET to count); the engine has one
   database, and USE or the handshake database only renames it for the

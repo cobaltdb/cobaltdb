@@ -47,6 +47,7 @@ func TestMySQLErrorCodesForTypeErrors(t *testing.T) {
 		{"Unknown table 'nope': table not found", 1051, "42S02"},
 		{"Key 'nope' doesn't exist in table 'ri'", 1176, "42000"},
 		{"Cannot truncate a table referenced in a foreign key constraint (`tc`, CONSTRAINT `fk`)", 1701, "42000"},
+		{"View's SELECT contains a variable or parameter", 1351, "HY000"},
 	} {
 		code := mysqlErrorCode(errors.New(tc.msg))
 		if code != tc.code || mysqlSQLState(code) != tc.state {

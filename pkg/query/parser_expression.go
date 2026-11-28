@@ -878,7 +878,7 @@ func (p *Parser) parsePrimary() (Expression, error) {
 			p.advance()
 			if p.variables != nil {
 				if v, ok := p.variables("@@" + sessionFunctionVariable(fn)); ok {
-					return valueLiteral(v), nil
+					return sessionLiteral(fn, v), nil
 				}
 			}
 			return &FunctionCall{Name: fn}, nil
@@ -1702,7 +1702,7 @@ func (p *Parser) parseFunctionCall(name string) (Expression, error) {
 	}
 	if p.variables != nil && len(args) == 0 && !distinct && filter == nil {
 		if v, ok := p.variables("@@" + sessionFunctionVariable(toUpperFast(name))); ok {
-			return valueLiteral(v), nil
+			return sessionLiteral(toUpperFast(name), v), nil
 		}
 	}
 	return &FunctionCall{Name: toUpperFast(name), Args: args, Distinct: distinct, Filter: filter}, nil
@@ -1966,6 +1966,24 @@ func valueLiteral(v interface{}) Expression {
 		return &BooleanLiteral{Value: x}
 	default:
 		return &StringLiteral{Value: fmt.Sprint(x)}
+	}
+}
+
+// sessionLiteral is the literal of session function fn's value v,
+// marked with the function (StringLiteral.Session, ...).
+func sessionLiteral(fn string, v interface{}) Expression {
+	switch lit := valueLiteral(v).(type) {
+	case *StringLiteral:
+		lit.Session = fn
+		return lit
+	case *NumberLiteral:
+		lit.Session = fn
+		return lit
+	case *NullLiteral:
+		lit.Session = fn
+		return lit
+	default:
+		return lit
 	}
 }
 

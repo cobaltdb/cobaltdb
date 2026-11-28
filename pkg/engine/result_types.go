@@ -190,6 +190,10 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 			out = append(out, fmt.Sprintf("DOUBLE(53,%d)", d))
 			continue
 		}
+		if typ, _, ok := sessionFunctionType(expr); ok {
+			out = append(out, typ) // DATABASE() is VARCHAR(64)
+			continue
+		}
 		switch e := expr.(type) {
 		case *query.StarExpr:
 			if e.Table == "" && !unknown {

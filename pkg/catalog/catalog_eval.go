@@ -181,28 +181,15 @@ var scalarFunctionHandlers = map[string]functionHandler{
 		return MySQLServerVersion, nil
 	},
 	// The engine has one database; a session that selected a name (USE,
-	// the MySQL handshake) substitutes it at parse time.
-	"DATABASE": func(args []interface{}) (interface{}, error) {
-		return DefaultSchemaName, nil
-	},
-	"SCHEMA": func(args []interface{}) (interface{}, error) {
-		return DefaultSchemaName, nil
-	},
-	"CONNECTION_ID": func(args []interface{}) (interface{}, error) {
-		return int64(1), nil
-	},
-	"USER": func(args []interface{}) (interface{}, error) {
-		return "root@localhost", nil
-	},
-	"CURRENT_USER": func(args []interface{}) (interface{}, error) {
-		return "root@localhost", nil
-	},
-	"SESSION_USER": func(args []interface{}) (interface{}, error) {
-		return "root@localhost", nil
-	},
-	"SYSTEM_USER": func(args []interface{}) (interface{}, error) {
-		return "root@localhost", nil
-	},
+	// the MySQL handshake) substitutes it at parse time, and calls kept
+	// in a view's definition read the bound session's values.
+	"DATABASE":      sessionFunction("database", DefaultSchemaName),
+	"SCHEMA":        sessionFunction("database", DefaultSchemaName),
+	"CONNECTION_ID": sessionFunction("connection_id", int64(1)),
+	"USER":          sessionFunction("session_user", "root@localhost"),
+	"CURRENT_USER":  sessionFunction("current_user", "root@localhost"),
+	"SESSION_USER":  sessionFunction("session_user", "root@localhost"),
+	"SYSTEM_USER":   sessionFunction("session_user", "root@localhost"),
 	"DATEDIFF": func(args []interface{}) (interface{}, error) {
 		// DATEDIFF(end, start) -> whole days between (MySQL: arg1 - arg2).
 		if len(args) < 2 || args[0] == nil || args[1] == nil {

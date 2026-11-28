@@ -1080,6 +1080,10 @@ type StringLiteral struct {
 	// Introducer is the character set introducer written before the
 	// string (_utf8mb4), "" without one: MySQL's view text keeps it.
 	Introducer string
+	// Session is the session function (DATABASE, CONNECTION_ID, ...)
+	// whose value the parser substituted (ParseOptions.Variables), ""
+	// otherwise: the result keeps the function's type.
+	Session string
 }
 
 // HexNumber is the unsigned big-endian number of a hex literal's bytes:
@@ -1158,6 +1162,10 @@ type NumberLiteral struct {
 	// aggregate substituted into its select expression), so DecimalText
 	// gives MAX(price) its column's scale.
 	Source *FunctionCall
+	// Session is the session function (DATABASE, CONNECTION_ID, ...)
+	// whose value the parser substituted (ParseOptions.Variables), ""
+	// otherwise: the result keeps the function's type.
+	Session string
 }
 
 func (e *NumberLiteral) nodeType() string { return "NumberLiteral" }
@@ -1442,7 +1450,12 @@ func leadingInterval(s string) int64 {
 }
 
 // NullLiteral represents NULL
-type NullLiteral struct{}
+type NullLiteral struct {
+	// Session is the session function (DATABASE, CONNECTION_ID, ...)
+	// whose value the parser substituted (ParseOptions.Variables), ""
+	// otherwise: the result keeps the function's type.
+	Session string
+}
 
 func (e *NullLiteral) nodeType() string                        { return "NullLiteral" }
 func (e *NullLiteral) expressionNode()                         {}

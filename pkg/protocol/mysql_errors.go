@@ -112,6 +112,7 @@ var mysqlSQLStates = map[uint16]string{
 	1356: "HY000", // ER_VIEW_INVALID
 	1792: "25006", // ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION
 	1350: "HY000", // ER_VIEW_SELECT_CLAUSE
+	1351: "HY000", // ER_VIEW_SELECT_VARIABLE
 	1352: "HY000", // ER_VIEW_SELECT_TMPTABLE
 	1353: "HY000", // ER_VIEW_WRONG_LIST
 	1065: "42000", // ER_EMPTY_QUERY
@@ -452,6 +453,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1060
 	case has("view's select contains a 'into' clause"):
 		return 1350
+	case has("view's select contains a variable or parameter"):
+		return 1351
 	case has("doesn't match value count at row"): // the parser's, before 1064
 		return 1136
 	case has("of the update is not updatable", "of the delete is not updatable"): // the parser's too

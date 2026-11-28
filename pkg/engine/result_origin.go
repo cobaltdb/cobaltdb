@@ -168,6 +168,9 @@ func exprNotNull(e query.Expression, lookup func(qualifier, column string) Colum
 		}
 		return true
 	}
+	if _, nullable, ok := sessionFunctionType(e); ok {
+		return !nullable // DATABASE() is NULL without a database
+	}
 	switch x := e.(type) {
 	case *query.NumberLiteral, *query.StringLiteral, *query.BooleanLiteral, *query.IsNullExpr:
 		return true
@@ -212,7 +215,7 @@ func exprNotNull(e query.Expression, lookup func(qualifier, column string) Colum
 			return true
 		case "NOW", "CURRENT_TIMESTAMP", "LOCALTIME", "LOCALTIMESTAMP", "SYSDATE", "UTC_TIMESTAMP",
 			"CURDATE", "CURRENT_DATE", "UTC_DATE", "CURTIME", "CURRENT_TIME", "UTC_TIME",
-			"CONNECTION_ID", "PI", "RAND":
+			"CONNECTION_ID", "PI", "RAND", "COERCIBILITY", "ICU_VERSION":
 			return true // never NULL: MySQL's CTAS makes them NOT NULL
 		case "UNIX_TIMESTAMP":
 			return len(x.Args) == 0

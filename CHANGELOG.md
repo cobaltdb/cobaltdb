@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A view keeps DATABASE()/SCHEMA(), CURRENT_USER(), USER() and
+  CONNECTION_ID() as calls, evaluated for the session reading it: they
+  were replaced by the creating session's values (SHOW CREATE VIEW printed
+  'shop' and 6, and every reader got them). A view whose SELECT names a
+  user or system variable (@x, @@sql_mode, @r := ...) or a placeholder is
+  refused with MySQL's 1351; it was stored with the variable's value. The
+  results of these functions and of LAST_INSERT_ID(), ROW_COUNT(),
+  FOUND_ROWS() and VERSION() have MySQL's types (DATABASE() VARCHAR(64)
+  and nullable, CURRENT_USER() VARCHAR(288), CONNECTION_ID() BIGINT
+  UNSIGNED) in CREATE TABLE ... AS SELECT and result metadata, and an
+  empty string literal is VARCHAR(0) there (it was text).
 - Result and CREATE TABLE ... AS SELECT types follow MySQL for CAST(x AS
   CHAR[(n)]) (VARCHAR of n or of x's display length; it was text), string
   functions of ENUM/SET columns (their longest member, or all members for

@@ -67,3 +67,15 @@ func boundSessionValue(name string) (interface{}, bool) {
 	}
 	return nil, false
 }
+
+// sessionFunction is the handler of a niladic session function (DATABASE(),
+// CURRENT_USER(), ...): the bound session's value of variable, else
+// fallback (no session, as through the embedded API).
+func sessionFunction(variable string, fallback interface{}) func([]interface{}) (interface{}, error) {
+	return func([]interface{}) (interface{}, error) {
+		if v, ok := boundSessionValue(variable); ok {
+			return v, nil
+		}
+		return fallback, nil
+	}
+}

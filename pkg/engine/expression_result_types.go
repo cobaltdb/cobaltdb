@@ -189,7 +189,8 @@ var doubleMathFunctions = map[string]bool{
 
 // stringLiteralType is VARCHAR(n) for a string literal of n characters,
 // and for CASE/IF/COALESCE/... whose results are such literals, n their
-// longest (MySQL's CTAS column of 'abc' is varchar(3)); a bare hex or bit
+// longest (MySQL's CTAS column of 'abc' is varchar(3), of the empty
+// string varchar(0)); a bare hex or bit
 // literal is VARBINARY(n) of its n bytes.
 func stringLiteralType(e query.Expression) (string, bool) {
 	if s, ok := e.(*query.StringLiteral); ok && s.Hex && len(s.Value) > 0 {
@@ -208,8 +209,8 @@ func stringLiteralType(e query.Expression) (string, bool) {
 		}
 		n = maxInt(n, utf8.RuneCountInString(s.Value))
 	}
-	if n == 0 {
+	if len(branches) == 0 {
 		return "", false
 	}
-	return "VARCHAR(" + strconv.Itoa(n) + ")", true
+	return "VARCHAR(" + strconv.Itoa(n) + ")", true // '' is VARCHAR(0)
 }

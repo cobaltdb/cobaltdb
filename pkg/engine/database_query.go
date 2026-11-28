@@ -227,6 +227,14 @@ func (db *DB) parseForSession(ctx context.Context, sql string, args []interface{
 			return nil, fmt.Errorf("parse error: statement has %d placeholder(s) but %d argument(s) were provided", n, len(args))
 		}
 		stmt, err = query.ParseWith(sql, opts)
+		if _, isView := stmt.(*query.CreateViewStmt); err == nil && isView && opts.Variables != nil {
+			// A view keeps DATABASE(), CURRENT_USER(), CONNECTION_ID()
+			// ... as calls, evaluated for the session reading it (they
+			// were stored as the creating session's values), and its
+			// @variables, which executeCreateView refuses (1351).
+			opts.Variables = nil
+			stmt, err = query.ParseWith(sql, opts)
+		}
 		if err == nil {
 			annotateDDLRawSQL(stmt, sql)
 		}

@@ -297,3 +297,55 @@ func ExprAssignsUserVariables(e Expression) bool {
 	walk(reflect.ValueOf(e))
 	return found
 }
+
+// ReadsVariables reports whether node (a statement or expression) names a
+// user or system variable (@v, @@v, @v := ...) or a placeholder, which a
+// view's SELECT may not hold (MySQL's 1351).
+func ReadsVariables(node interface{}) bool {
+	found := false
+	seen := map[uintptr]bool{}
+	var walk func(v reflect.Value)
+	walk = func(v reflect.Value) {
+		if found {
+			return
+		}
+		switch v.Kind() {
+		case reflect.Interface:
+			if !v.IsNil() {
+				walk(v.Elem())
+			}
+		case reflect.Pointer:
+			if v.IsNil() || seen[v.Pointer()] {
+				return
+			}
+			seen[v.Pointer()] = true
+			switch x := v.Interface().(type) {
+			case *UserVarAssign, *UserVariable, *PlaceholderExpr:
+				found = true
+				return
+			case *Identifier:
+				found = strings.HasPrefix(x.Name, "@")
+				return
+			case *DeferredUserVariables, *LocalUserVariables:
+				return
+			}
+			walk(v.Elem())
+		case reflect.Struct:
+			for i := 0; i < v.NumField(); i++ {
+				if v.Type().Field(i).IsExported() {
+					walk(v.Field(i))
+				}
+			}
+		case reflect.Slice:
+			for i := 0; i < v.Len(); i++ {
+				walk(v.Index(i))
+			}
+		case reflect.Map:
+			for _, k := range v.MapKeys() {
+				walk(v.MapIndex(k))
+			}
+		}
+	}
+	walk(reflect.ValueOf(node))
+	return found
+}
