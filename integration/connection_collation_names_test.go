@@ -40,3 +40,40 @@ func TestSetNamesConnectionCollation(t *testing.T) {
 		t.Errorf("SET collation_connection = utf8_bin: %s, want %s", got, want)
 	}
 }
+
+// MySQL gives its formatting and hashing functions (HEX, MD5, TO_BASE64,
+// DATE_FORMAT, MONTHNAME, ...), CAST AS CHAR and strings built from
+// numbers (CONCAT(n) of an INT column) the connection's collation, so
+// under a _ci connection HEX(b) = LOWER(HEX(b)) and MONTHNAME(d) =
+// 'JANUARY' hold even over a utf8mb4_bin column. They compared byte-wise
+// and COLLATION() reported utf8mb4_bin; system functions (UUID(),
+// DATABASE()) are utf8mb3 and temporal or binary results binary.
+func TestFunctionResultsTakeConnectionCollation(t *testing.T) {
+	db, err := engine.Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	ctx := engine.WithSession(context.Background(), engine.NewSession())
+	mustExec(t, db, ctx, "SET NAMES utf8mb4 COLLATE utf8mb4_general_ci")
+	mustExec(t, db, ctx, "CREATE TABLE fc (b VARCHAR(10) COLLATE utf8mb4_bin, n INT, d DATE)")
+	mustExec(t, db, ctx, "INSERT INTO fc VALUES ('Mw==', 3, '2024-01-01')")
+	const sel = "SELECT COLLATION(MD5(b)), COLLATION(HEX(b)), COLLATION(DATE_FORMAT(d, '%Y')), COLLATION(CONCAT(n)), " +
+		"COLLATION(LOWER(b)), COLLATION(CAST(b AS CHAR)), COERCIBILITY(HEX(b)), " +
+		"IF(HEX(b) = LOWER(HEX(b)), 1, 0), IF(MONTHNAME(d) = 'JANUARY', 1, 0), IF(TO_BASE64(n) = 'MW==', 1, 0), " +
+		"IF(CONCAT(n, 'A') = '3a', 1, 0), IF(CAST(b AS CHAR) = 'MW==', 1, 0), IF(b = 'mw==', 1, 0), " +
+		"GREATEST('abcabc', TO_BASE64(3)) FROM fc"
+	const want = "utf8mb4_general_ci|utf8mb4_general_ci|utf8mb4_general_ci|utf8mb4_general_ci|" +
+		"utf8mb4_bin|utf8mb4_general_ci|4|1|1|1|1|1|0|Mw=="
+	if got := rowsToStr(t, db, ctx, sel); got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+	const fixed = "SELECT COLLATION(UUID()), COLLATION(NOW()), COLLATION(COMPRESS('a')), COLLATION(CONCAT(NULL)), COERCIBILITY(SEC_TO_TIME(3))"
+	if got, want := rowsToStr(t, db, ctx, fixed), "utf8mb3_general_ci|binary|binary|binary|5"; got != want {
+		t.Errorf("fixed collations %s, want %s", got, want)
+	}
+	mustExec(t, db, ctx, "SET NAMES utf8mb4 COLLATE utf8mb4_bin")
+	if got, want := rowsToStr(t, db, ctx, "SELECT IF(HEX(b) = LOWER(HEX(b)), 1, 0), COLLATION(MD5(n)) FROM fc"), "0|utf8mb4_bin"; got != want {
+		t.Errorf("under utf8mb4_bin: %s, want %s", got, want)
+	}
+}

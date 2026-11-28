@@ -134,7 +134,7 @@ func (ctx *EvalContext) comparisonFoldKind(a, b query.Expression) foldKind {
 	case explicitB:
 		return foldB
 	}
-	if foldA == foldNone && foldB == foldNone && ctx.Catalog != nil && isLiteralOperand(a) && isLiteralOperand(b) {
+	if foldA == foldNone && foldB == foldNone && ctx.Catalog != nil && ctx.isLiteralOperand(a) && ctx.isLiteralOperand(b) {
 		// Two literals (or bound values) compare under the default
 		// collation, MySQL's connection collation: 'a' = 'A' is true
 		// under utf8mb4_0900_ai_ci.
@@ -199,13 +199,23 @@ func BindConnectionCollation(name string) func() {
 // bit literal), a placeholder, or a collation-keeping string function of
 // them (TRIM('ABC'), CONCAT('a', ?)): MySQL gives those the connection
 // collation too, so TRIM('ABC') = 'abc' holds under a _ci one.
-func isLiteralOperand(e query.Expression) bool {
+//
+// The formatting and hashing functions (HEX, MD5, DATE_FORMAT, ...,
+// `query.ConnectionCharsetFunction`) and CAST AS CHAR have the connection
+// collation whatever their arguments are, and a collation-keeping function
+// of numbers (CONCAT(3), LOWER(n) of an INT column) builds a string in it.
+func (ctx *EvalContext) isLiteralOperand(e query.Expression) bool {
 	switch x := e.(type) {
 	case *query.StringLiteral:
 		return !x.Hex
 	case *query.PlaceholderExpr:
 		return true
+	case *query.CastExpr:
+		return query.IsCharCast(x)
 	case *query.FunctionCall:
+		if query.ConnectionCharsetFunction(x) {
+			return true
+		}
 		name := strings.ToUpper(x.Name)
 		switch {
 		case literalStringFunctions[name]:
@@ -215,10 +225,18 @@ func isLiteralOperand(e query.Expression) bool {
 		text := literalStringFunctions[name] // SPACE(3): a string of the connection's collation
 		for _, a := range collationArgs(x) {
 			switch a.(type) {
-			case *query.NumberLiteral, *query.NullLiteral:
+			case *query.NumberLiteral:
+				text = true // CONCAT(3)
 				continue
+			case *query.NullLiteral:
+				continue
+			case *query.Identifier, *query.QualifiedIdentifier:
+				if ctx.nonStringColumn(a) {
+					text = true // CONCAT(n) of an INT or DATE column
+					continue
+				}
 			}
-			if !isLiteralOperand(a) {
+			if !ctx.isLiteralOperand(a) {
 				return false
 			}
 			text = true
@@ -226,6 +244,50 @@ func isLiteralOperand(e query.Expression) bool {
 		return text
 	}
 	return false
+}
+
+// nonStringColumn reports a column of a declared type that holds no
+// strings (numbers, temporal values): a string built from it has the
+// connection's collation.
+func (ctx *EvalContext) nonStringColumn(e query.Expression) bool {
+	var col *ColumnDef
+	switch x := e.(type) {
+	case *query.Identifier:
+		col = ctx.columnNamed("", x.Name)
+	case *query.QualifiedIdentifier:
+		col = ctx.columnNamed(x.Table, x.Column)
+	}
+	if col == nil || col.SQLType == "" {
+		return false
+	}
+	d, ok := mysqlDeclaredColumnType(col.SQLType)
+	if !ok {
+		return false
+	}
+	switch d.dataType {
+	case "tinyint", "smallint", "mediumint", "int", "integer", "bigint", "serial", "bool", "boolean",
+		"decimal", "numeric", "dec", "fixed", "float", "double", "real",
+		"date", "datetime", "timestamp", "time", "year", "bit":
+		return true
+	}
+	return false
+}
+
+// fixedResultCollations are the collations COLLATION() reports for
+// functions whose result's collation does not come from the connection
+// or an argument: MySQL's system functions are utf8mb3, binary strings
+// and temporal values binary.
+var fixedResultCollations = map[string]string{
+	"UUID": "utf8mb3_general_ci", "USER": "utf8mb3_general_ci", "CURRENT_USER": "utf8mb3_general_ci",
+	"SESSION_USER": "utf8mb3_general_ci", "SYSTEM_USER": "utf8mb3_general_ci", "DATABASE": "utf8mb3_general_ci",
+	"SCHEMA": "utf8mb3_general_ci", "VERSION": "utf8mb3_general_ci", "CHARSET": "utf8mb3_general_ci",
+	"COLLATION": "utf8mb3_general_ci",
+	"COMPRESS":  "binary", "UNCOMPRESS": "binary", "UUID_TO_BIN": "binary", "UNHEX": "binary",
+	"FROM_BASE64": "binary", "NOW": "binary", "CURRENT_TIMESTAMP": "binary", "SYSDATE": "binary",
+	"CURDATE": "binary", "CURRENT_DATE": "binary", "CURTIME": "binary", "CURRENT_TIME": "binary",
+	"UTC_DATE": "binary", "UTC_TIME": "binary", "UTC_TIMESTAMP": "binary", "LOCALTIME": "binary",
+	"LOCALTIMESTAMP": "binary", "SEC_TO_TIME": "binary", "MAKETIME": "binary", "MAKEDATE": "binary",
+	"FROM_DAYS": "binary", "LAST_DAY": "binary", "TIMEDIFF": "binary", "STR_TO_DATE": "binary",
 }
 
 // literalStringFunctions build a string in the connection's collation
@@ -934,6 +996,12 @@ func (ctx *EvalContext) ExprCollationName(e query.Expression) (string, bool) {
 		if name, ok := explicitCollation(x); ok {
 			return normalizeCollation(name), true
 		}
+		if query.ConnectionCharsetFunction(x) {
+			return ctx.Catalog.literalCollation(), true // HEX(col), MD5(n)
+		}
+		if name, ok := fixedResultCollations[strings.ToUpper(x.Name)]; ok {
+			return name, true
+		}
 		if collationKeepingFunctions[strings.ToUpper(x.Name)] {
 			// UPPER(col), LEFT(col, 2): the string argument's collation.
 			for _, arg := range collationArgs(x) {
@@ -941,8 +1009,28 @@ func (ctx *EvalContext) ExprCollationName(e query.Expression) (string, bool) {
 					return name, true
 				}
 			}
+			if ctx.isLiteralOperand(x) {
+				return ctx.Catalog.literalCollation(), true // CONCAT(3)
+			}
+			allNull := len(x.Args) > 0
+			for _, arg := range collationArgs(x) {
+				if _, null := arg.(*query.NullLiteral); !null {
+					allNull = false
+				}
+			}
+			if allNull {
+				return "binary", true // CONCAT(NULL)
+			}
+		}
+	case *query.CastExpr:
+		if query.IsCharCast(x) {
+			return ctx.Catalog.literalCollation(), true
 		}
 	case *query.StringLiteral:
+		if x.Session != "" {
+			// DATABASE(), USER(), VERSION(): MySQL's system constants.
+			return "utf8mb3_general_ci", true
+		}
 		if !x.Hex {
 			// COLLATION('x') is @@collation_connection (the handshake's,
 			// or SET NAMES ... COLLATE).

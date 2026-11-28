@@ -1385,7 +1385,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     (`declaredBinaryColumn` in `ComparisonFolds`, and `joinColumnsFold`). Two
     string literals or placeholders (or collation-keeping functions of
     them, TRIM('ABC'), and `literalStringFunctions` of literals such as
-    EXPORT_SET, `isLiteralOperand`) compare under the default
+    EXPORT_SET, `isLiteralOperand`; the formatting and hashing
+    functions HEX, MD5, DATE_FORMAT, ... whatever their arguments,
+    `query.ConnectionCharsetFunction`, CAST AS CHAR and strings built
+    from numbers or number columns, `nonStringColumn`; COLLATION()
+    reports them so, `fixedResultCollations` for system, binary and
+    temporal results) compare under the default
     collation (MySQL's connection collation; `Catalog.literalsFold`), so
     'a' = 'A' is true under a `_ci` default.
     `Options.DefaultCollation` (server `-default-collation`, `[storage]

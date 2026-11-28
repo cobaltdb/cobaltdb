@@ -2733,6 +2733,14 @@ func coercibility(e Expression, v interface{}) int64 {
 	switch x := e.(type) {
 	case *Identifier, *QualifiedIdentifier:
 		return 2
+	case *StringLiteral:
+		if x.Session != "" {
+			return 3 // DATABASE(), USER() substituted by the session
+		}
+	case *CastExpr:
+		if IsCharCast(x) {
+			return 2
+		}
 	case *FunctionCall:
 		switch strings.ToUpper(x.Name) {
 		case CollateFunction:
@@ -2740,8 +2748,12 @@ func coercibility(e Expression, v interface{}) int64 {
 		case "USER", "CURRENT_USER", "SESSION_USER", "SYSTEM_USER", "DATABASE", "SCHEMA", "VERSION":
 			return 3
 		case "NOW", "CURRENT_TIMESTAMP", "LOCALTIME", "LOCALTIMESTAMP", "SYSDATE", "CURDATE", "CURRENT_DATE",
-			"CURTIME", "CURRENT_TIME", "UTC_DATE", "UTC_TIME", "UTC_TIMESTAMP":
+			"CURTIME", "CURRENT_TIME", "UTC_DATE", "UTC_TIME", "UTC_TIMESTAMP",
+			"SEC_TO_TIME", "MAKETIME", "MAKEDATE", "FROM_DAYS", "LAST_DAY", "TIMEDIFF", "STR_TO_DATE":
 			return 5 // temporal values are numeric
+		}
+		if ConnectionCharsetFunction(x) {
+			break // HEX(col): the connection's collation, coercible
 		}
 		for _, a := range x.Args {
 			switch a.(type) {

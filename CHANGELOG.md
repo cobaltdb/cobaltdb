@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- The results of MySQL's formatting and hashing functions (HEX, MD5,
+  SHA1/SHA2, TO_BASE64, CONV, BIN, OCT, FORMAT, DATE_FORMAT, TIME_FORMAT,
+  MONTHNAME, DAYNAME, INET_NTOA, ...), CAST AS CHAR and strings built from
+  numbers (`CONCAT(n)` of an INT column) have the connection's collation,
+  as in MySQL: under a case-insensitive connection `HEX(b) =
+  LOWER(HEX(b))`, `MD5(x) = 'ABC...'` and `MONTHNAME(d) = 'JANUARY'` hold,
+  even over a utf8mb4_bin column (they compared byte-wise). COLLATION()
+  reports them so, and MySQL's system functions (UUID(), DATABASE(),
+  USER()) as utf8mb3_general_ci and binary and temporal results as
+  binary; COERCIBILITY() follows.
 - `CAST(text AS DECIMAL)` warns "Truncated incorrect DECIMAL value: ' x'"
   with the text as given, as MySQL does (it said DOUBLE and trimmed the
   text; the DOUBLE warning keeps the text as given too), which is the
