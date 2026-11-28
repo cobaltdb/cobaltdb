@@ -315,6 +315,23 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 				default:
 					out = append(out, "BLOB")
 				}
+			case "CHAR", "NCHAR", "VARCHAR":
+				// CAST(x AS CHAR[(n)]) is a VARCHAR of n characters, else of
+				// x's display length (CAST(int_col AS CHAR) is VARCHAR(11)).
+				n := e.Length
+				if n <= 0 {
+					if l, ok := operandLength(e.Expr, lookup, 0); ok {
+						n = l
+					}
+				}
+				switch {
+				case n > 0 && n <= maxVarcharChars:
+					out = append(out, fmt.Sprintf("VARCHAR(%d)", n))
+				case n > maxVarcharChars:
+					out = append(out, "LONGTEXT")
+				default:
+					out = append(out, "")
+				}
 			case "SIGNED", "UNSIGNED":
 				// CAST AS UNSIGNED is BIGINT UNSIGNED (drivers read uint64).
 				if strings.EqualFold(e.TypeName, "UNSIGNED") {

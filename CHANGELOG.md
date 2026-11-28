@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Result and CREATE TABLE ... AS SELECT types follow MySQL for CAST(x AS
+  CHAR[(n)]) (VARCHAR of n or of x's display length; it was text), string
+  functions of ENUM/SET columns (their longest member, or all members for
+  a SET), and IFNULL of integers (an integer literal makes it a BIGINT;
+  IFNULL(id, 5000000000) was an int). View expression columns take the
+  database's collation instead of utf8mb4_bin.
 - Temporal expressions have MySQL's DATE, DATETIME(fsp) or TIME(fsp) type
   where no values tell it: a view's columns in information_schema.COLUMNS
   (DESCRIBE), CREATE TABLE ... AS SELECT of no rows, and prepared

@@ -291,8 +291,51 @@ func declaredStringLength(sqlType string) (int, bool) {
 		if hintBase(upper) == "CHAR" {
 			return 1, true // CHAR is CHAR(1)
 		}
+	case "ENUM", "SET":
+		// An ENUM's longest member; a SET's members joined by commas.
+		members := quotedMembers(strings.TrimSpace(sqlType))
+		if len(members) == 0 {
+			return 0, false
+		}
+		n := 0
+		for _, m := range members {
+			l := utf8.RuneCountInString(m)
+			if hintBase(upper) == "SET" {
+				n += l
+			} else if l > n {
+				n = l
+			}
+		}
+		if hintBase(upper) == "SET" {
+			n += len(members) - 1
+		}
+		return n, true
 	}
 	return 0, false
+}
+
+// quotedMembers are the quoted members of an ENUM(...) or SET(...) type.
+func quotedMembers(sqlType string) []string {
+	var out []string
+	for i := 0; i < len(sqlType); i++ {
+		if sqlType[i] != '\'' {
+			continue
+		}
+		var b strings.Builder
+		for i++; i < len(sqlType); i++ {
+			if sqlType[i] == '\'' {
+				if i+1 < len(sqlType) && sqlType[i+1] == '\'' {
+					b.WriteByte('\'')
+					i++
+					continue
+				}
+				break
+			}
+			b.WriteByte(sqlType[i])
+		}
+		out = append(out, b.String())
+	}
+	return out
 }
 
 // declaredTextLength is the longest text a value of a column of sqlType

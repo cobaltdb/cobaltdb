@@ -72,6 +72,9 @@ func viewExprColumn(view *TableDef, item query.Expression, name, typ string, not
 		return columnInfoValues{}, nil, false
 	}
 	col := ColumnDef{Name: name, Type: storageClassOf(typ), SQLType: typ}
+	if view != nil && view.Collation != "" && columnTakesCollation(&col) {
+		col.Collation = view.Collation // the database's, not utf8mb4_bin
+	}
 	ci := columnInfo(view, &col)
 	ci.nullable = "YES"
 	var def interface{}

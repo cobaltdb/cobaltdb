@@ -64,6 +64,9 @@ func integerResultType(e query.Expression, lookup func(qualifier, column string)
 			return integerResultType(fc.Args[0], lookup)
 		}
 	}
+	if t, ok := ifnullIntegerType(e, lookup); ok {
+		return t, true
+	}
 	if t, ok := integerArithmeticType(e, lookup); ok {
 		return t, true
 	}
@@ -512,4 +515,66 @@ func unixTimestampIsInteger(fc *query.FunctionCall, lookup func(qualifier, colum
 		return true
 	}
 	return false
+}
+
+// integerColumnRank orders MySQL's integer column types by width.
+var integerColumnRank = map[string]int{"TINYINT": 1, "SMALLINT": 2, "MEDIUMINT": 3, "INT": 4, "INTEGER": 4, "BIGINT": 5}
+
+// ifnullIntegerType is IFNULL(a, b) of integers as MySQL types it, by
+// aggregating its arguments' field types: an integer literal is a BIGINT
+// (IFNULL(int_col, 0) and IFNULL(tinyint_col, 0) are bigint), two columns
+// give the wider (IFNULL(int_col, tinyint_col) is int, IFNULL(b, b) b's).
+func ifnullIntegerType(e query.Expression, lookup func(qualifier, column string) string) (string, bool) {
+	fc, ok := e.(*query.FunctionCall)
+	if !ok || !strings.EqualFold(fc.Name, "IFNULL") || len(fc.Args) != 2 {
+		return "", false
+	}
+	best, unsigned := 0, true
+	for _, a := range fc.Args {
+		var declared string
+		switch x := a.(type) {
+		case *query.NumberLiteral:
+			if strings.ContainsAny(x.Raw, ".eE") || x.Raw == "" {
+				return "", false
+			}
+			declared = "BIGINT"
+			unsigned = false
+		case *query.UnaryExpr:
+			if n, isNum := x.Expr.(*query.NumberLiteral); !isNum || x.Operator != query.TokenMinus || strings.ContainsAny(n.Raw, ".eE") {
+				return "", false
+			}
+			declared = "BIGINT"
+			unsigned = false
+		case *query.Identifier:
+			declared = lookup("", x.Name)
+		case *query.QualifiedIdentifier:
+			declared = lookup(x.Table, x.Column)
+		default:
+			return "", false
+		}
+		upper := strings.ToUpper(strings.TrimSpace(declared))
+		base := hintBase(upper)
+		if base == "YEAR" {
+			base = "BIGINT" // a YEAR next to an integer: MySQL's bigint
+		}
+		rank, isInt := integerColumnRank[base]
+		if !isInt || strings.HasPrefix(upper, "TINYINT(1)") {
+			return "", false
+		}
+		if !strings.Contains(upper, "UNSIGNED") {
+			unsigned = false
+		}
+		if rank > best {
+			best = rank
+		}
+	}
+	names := []string{"", "TINYINT", "SMALLINT", "MEDIUMINT", "INT", "BIGINT"}
+	t := names[best]
+	if t == "INT" {
+		t = intDecl
+	}
+	if unsigned {
+		t += " UNSIGNED"
+	}
+	return t, true
 }
