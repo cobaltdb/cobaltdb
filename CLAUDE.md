@@ -1230,7 +1230,19 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     every NOT NULL check: a new check site must call it). Division by zero
     is then NULL everywhere, and so is an invalid logarithm argument
     (`invalidLogarithm`, 3020: a warning in queries, the error in strict
-    data changes, bound like division by zero).
+    data changes, bound like division by zero). Conversions MySQL's
+    strict mode makes errors in data changes (1292 "Truncated incorrect
+    DOUBLE value" from `numericOperand`, CAST AS SIGNED/DOUBLE) go
+    through `noteConversion`: under a strict binding the first one is
+    kept on the statement (`ConversionError`, `StrictConversionError`)
+    and fails it before its writes (`applyUpdateEntries`,
+    `bufferUpdateEntries`, the DELETE equivalents, the end of
+    `insertLocked`) or, for other statements, in `DB.execute` before the
+    implicit commit (`withRowLocks` rolls an explicit transaction's
+    statement back to its mark); elsewhere it is a warning. A new
+    conversion warning site that MySQL's strict mode refuses should call
+    it. DECIMAL writes note rounded digits (`decimalRounded`, note 1265;
+    `lenientDecimalText` for '2.25abc').
   - **Collations** (`catalog_collation.go`). Strings compare byte-wise
     (`utf8mb4_bin`, `catalog.DefaultCollation`) unless a column has a
     case-insensitive collation (`*_ci`) from its COLLATE clause or its

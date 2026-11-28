@@ -136,8 +136,13 @@ func TestFunctionalIndexes(t *testing.T) {
 	if _, err := db.Exec(ctx, "INSERT INTO u (id, email) VALUES (3, 'a@X.COM')"); err != nil {
 		t.Errorf("after DROP INDEX: %v", err)
 	}
-	if _, err := db.Exec(ctx, "INSERT INTO v VALUES (1, '7'), (2, 'x')"); err != nil {
+	if _, err := db.Exec(ctx, "INSERT INTO v VALUES (1, '7')"); err != nil {
 		t.Fatal(err)
+	}
+	// 'x' + 0 is a conversion strict mode refuses (MySQL: 3751 for a
+	// functional index, 1292 for a generated column).
+	if _, err := db.Exec(ctx, "INSERT INTO v VALUES (2, 'x')"); err == nil || !strings.Contains(err.Error(), "Truncated incorrect DOUBLE value: 'x'") {
+		t.Errorf("INSERT of 'x' under UNIQUE ((name + 0)): %v", err)
 	}
 	if _, err := db.Exec(ctx, "INSERT INTO v VALUES (3, '07')"); err == nil {
 		t.Error("UNIQUE ((name + 0)) accepted a second 7")

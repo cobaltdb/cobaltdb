@@ -635,6 +635,9 @@ func (c *Catalog) deleteRowLocked(ctx context.Context, tableName string, pkValue
 // index cleanup, WAL logging, undo tracking, and AFTER DELETE triggers.
 // Returns the number of rows processed and any error encountered.
 func (c *Catalog) applyDeleteEntries(ctx context.Context, table *TableDef, stmt *query.DeleteStmt, entries []deleteEntry, ts *catalogTxnState, txnActive bool) (int64, error) {
+	if err := StrictConversionError(); err != nil {
+		return 0, err // its WHERE met a conversion strict mode refuses
+	}
 	// Foreign key enforcer for CASCADE/RESTRICT actions
 	fke := NewForeignKeyEnforcer(c)
 	undoStart := 0
@@ -923,6 +926,9 @@ func (c *Catalog) rollbackAppliedDeleteEntries(tableName string, entries []delet
 // bufferDeleteEntries buffers soft-deleted rows and their index mutations for
 // commit-time application in MVCC buffered mode.
 func (c *Catalog) bufferDeleteEntries(ctx context.Context, table *TableDef, stmt *query.DeleteStmt, entries []deleteEntry, ts *catalogTxnState) error {
+	if err := StrictConversionError(); err != nil {
+		return err // its WHERE met a conversion strict mode refuses
+	}
 	fke := NewForeignKeyEnforcer(c)
 	untrackReferenceRows := fke.trackDeletingReferenceRows(stmt.Table, entries)
 	defer untrackReferenceRows()

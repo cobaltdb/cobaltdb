@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- In strict mode (the default), a data change fails with MySQL's 1292 on
+  a string-to-number conversion that loses text: `DELETE FROM t WHERE s =
+  0` or `UPDATE t SET y = s + 1` over a row holding 'abc', IN/BETWEEN of
+  numbers against such a column, CAST('5z' AS SIGNED) or '3x' + 1 in
+  VALUES, and the SELECT of INSERT ... SELECT. These were warnings, so
+  the DELETE removed the 'abc' row ('abc' reads as 0) where MySQL refuses
+  the statement; the statement is now undone, inside a transaction too.
+  INSERT/UPDATE/DELETE IGNORE, sessions without STRICT_TRANS_TABLES and
+  queries keep the warning. DECIMAL columns note rounded values (note
+  1265, as MySQL), and a non-strict write of '2.25abc' to a DECIMAL
+  column gives MySQL's notes instead of warning 1366.
 - Table definitions keep DATABASE(), CURRENT_USER(), CONNECTION_ID(),
   LAST_INSERT_ID() and @variables as written: CREATE TABLE (without AS
   SELECT), ALTER TABLE and CREATE INDEX were parsed with the session's

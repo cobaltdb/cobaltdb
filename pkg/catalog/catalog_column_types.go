@@ -182,6 +182,11 @@ func enforceColumnTypes(table *TableDef, row []interface{}) error {
 			}
 			limits := declaredLimitsFor(col.SQLType)
 			v, err = limits.apply(v)
+			if err == nil && limits.isDecimal && decimalRounded(row[i], v) {
+				// 123.456 stored as 123.46: MySQL notes the lost digits,
+				// strict or not.
+				noteNote(fmt.Errorf("Data truncated for column '%s'", col.Name)) //nolint:staticcheck // MySQL's note (1265)
+			}
 			if err == nil && limits.temporal == temporalDate {
 				if text, dropped := dateTimeDropped(row[i]); dropped {
 					// A DATE keeps the date of a date-time: MySQL notes it.
@@ -200,7 +205,7 @@ func enforceColumnTypes(table *TableDef, row []interface{}) error {
 					if strings.Contains(err.Error(), "too long") && !declaredLimitsFor(col.SQLType).isBit {
 						// Cut in a non-strict write: MySQL's 1265.
 						noteWarning(fmt.Errorf("Data truncated for column '%s'", col.Name)) //nolint:staticcheck // MySQL's message
-					} else {
+					} else if !lenientDecimalText(&col, original, fixed) { // '2.25abc' into a DECIMAL: notes
 						noteWarning(lenientConversionWarning(&col, original, err))
 					}
 					continue

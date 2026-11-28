@@ -3107,7 +3107,7 @@ func applyCast(val interface{}, targetType string) (interface{}, error) {
 			// with, warning about the rest. CAST('1e3' AS SIGNED) is 1 and
 			// CAST('1.5' AS SIGNED) 1 (they were 1000 and, silently, 1).
 			if i, ok := leadingInteger(s); ok {
-				noteWarning(errTruncatedValue("INTEGER", written))
+				noteConversion(errTruncatedValue("INTEGER", written))
 				return i, nil
 			}
 			if f, err := query.ParseDouble(s); err == nil {
@@ -3115,7 +3115,7 @@ func applyCast(val interface{}, targetType string) (interface{}, error) {
 			}
 			// MySQL/SQLite parse the leading numeric run: CAST('12abc') = 12,
 			// CAST('abc') = 0 (no leading digits). MySQL warns (1292).
-			noteWarning(errTruncatedValue("INTEGER", s))
+			noteConversion(errTruncatedValue("INTEGER", s))
 			if prefix := leadingNumericPrefix(s); prefix != "" {
 				if f, err := query.ParseDouble(prefix); err == nil {
 					return int64(f), nil
@@ -3139,7 +3139,7 @@ func applyCast(val interface{}, targetType string) (interface{}, error) {
 				return f, nil
 			}
 			// Leading numeric run (MySQL/SQLite): CAST('1.5xyz' AS REAL) = 1.5.
-			noteWarning(errTruncatedValue("DOUBLE", s))
+			noteConversion(errTruncatedValue("DOUBLE", s))
 			if prefix := leadingNumericPrefix(s); prefix != "" {
 				if f, err := query.ParseDouble(prefix); err == nil {
 					return f, nil

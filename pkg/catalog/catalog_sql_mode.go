@@ -3,6 +3,7 @@ package catalog
 import (
 	"fmt"
 	"math"
+	"math/big"
 	"regexp"
 	"strconv"
 	"strings"
@@ -463,6 +464,39 @@ func lenientConversionWarning(col *ColumnDef, original interface{}, err error) e
 		}
 	}
 	return fmt.Errorf("column '%s': %w", col.Name, err)
+}
+
+// lenientDecimalText records MySQL's conditions for a non-strict write of
+// a number followed by other text into a DECIMAL column ('2.25abc', which
+// was warning 1366): note 1265 for the cut text, then warning 1264 when
+// the number is past the type's range, or note 1265 when stored lost
+// digits of it. It reports false (nothing recorded) for other values.
+func lenientDecimalText(col *ColumnDef, original, stored interface{}) bool {
+	s, isText := toString(original)
+	if !isText || col.SQLType == "" {
+		return false
+	}
+	limits := declaredLimitsFor(col.SQLType)
+	if !limits.isDecimal {
+		return false
+	}
+	trimmed := strings.TrimSpace(s)
+	prefix := numericPrefixRe.FindString(trimmed)
+	if prefix == "" || prefix == trimmed {
+		return false
+	}
+	noteNote(fmt.Errorf("Data truncated for column '%s'", col.Name)) //nolint:staticcheck // MySQL's note (1265)
+	if r, ok := exactRat(prefix); ok {
+		limit := new(big.Rat).SetInt(new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(limits.intDigits)), nil))
+		if new(big.Rat).Abs(query.RoundRat(r, limits.scale)).Cmp(limit) >= 0 {
+			noteWarning(fmt.Errorf("Out of range value for column '%s'", col.Name)) //nolint:staticcheck // MySQL's message (1264)
+			return true
+		}
+	}
+	if decimalRounded(prefix, stored) {
+		noteNote(fmt.Errorf("Data truncated for column '%s'", col.Name)) //nolint:staticcheck // MySQL's note (1265)
+	}
+	return true
 }
 
 // decimalLimit is the DECIMAL(p,s) type's largest value (its negative when

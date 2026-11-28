@@ -2295,6 +2295,11 @@ func (c *Catalog) insertLocked(ctx context.Context, stmt *query.InsertStmt, args
 		}
 	}
 
+	if insertErr == nil {
+		// A strict statement's conversion error ('5z' + 0 in VALUES or
+		// the SELECT of INSERT ... SELECT) fails it, rows undone.
+		insertErr = StrictConversionError()
+	}
 	// Statement-level atomicity: undo all inserts on error
 	if insertErr != nil {
 		return rollbackInsertErr(insertErr)

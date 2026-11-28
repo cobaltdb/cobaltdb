@@ -125,6 +125,13 @@ func (db *DB) withRowLocks(ctx context.Context, run func() error) error {
 		}
 		var wait *catalog.RowLockWait
 		if !errors.As(err, &wait) {
+			if conv := (*catalog.ConversionError)(nil); errors.As(err, &conv) {
+				// Failed after it ran (a strict conversion): its writes
+				// are undone here.
+				if rbErr := db.catalog.RollbackStatement(mark); rbErr != nil {
+					return errors.Join(err, rbErr)
+				}
+			}
 			db.catalog.FailedStatement()
 			return err
 		}

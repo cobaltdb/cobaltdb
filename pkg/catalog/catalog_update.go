@@ -1819,6 +1819,9 @@ func (c *Catalog) updateRowLocked(tableName string, pkValue interface{}, row map
 // PK changes, enforces FK constraints, logs to WAL, updates indexes, and records
 // undo log entries.
 func (c *Catalog) applyUpdateEntries(ctx context.Context, table *TableDef, stmt *query.UpdateStmt, entries []updateEntry, ts *catalogTxnState, txnActive bool, after func(*updateEntry) error) error {
+	if err := StrictConversionError(); err != nil {
+		return err // its WHERE or SET met a conversion strict mode refuses
+	}
 	pkColIdx := -1
 	if len(table.PrimaryKey) > 0 {
 		pkColIdx = table.GetColumnIndex(table.PrimaryKey[0])
@@ -2562,6 +2565,9 @@ func (c *Catalog) bufferUpdateEntry(table *TableDef, stmt *query.UpdateStmt, ent
 // row, as in MySQL, so a trigger reading the table sees the rows updated
 // so far).
 func (c *Catalog) bufferUpdateEntries(table *TableDef, stmt *query.UpdateStmt, entries []updateEntry, ts *catalogTxnState, after func(*updateEntry) error) error {
+	if err := StrictConversionError(); err != nil {
+		return err // its WHERE or SET met a conversion strict mode refuses
+	}
 	fke := NewForeignKeyEnforcer(c)
 	untrackReferenceRows := fke.trackUpdatingReferenceRows(stmt.Table, entries)
 	defer untrackReferenceRows()

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -158,15 +159,31 @@ func lendClock() func() func() {
 // INSERT ... SELECT, DDL computing values) unless IGNORE. The engine binds
 // the statement's kind (BindStrictDivision); unbound evaluation is strict.
 
-var strictDivisions sync.Map // goroutine id -> bool
+var strictDivisions sync.Map // goroutine id -> *strictStatement
+
+// strictStatement is a bound statement's strictness (BindStrictDivision)
+// and the first conversion its strictness makes an error
+// (noteConversion), shared with its parallel workers.
+type strictStatement struct {
+	strict bool
+	mu     sync.Mutex
+	err    error
+}
 
 // BindStrictDivision binds whether division by zero fails on the calling
 // goroutine; the returned function restores the outer binding.
 func BindStrictDivision(strict bool) func() {
 	gid := goroutineID()
 	prev, had := strictDivisions.Load(gid)
-	strictDivisions.Store(gid, strict)
+	st := &strictStatement{strict: strict}
+	strictDivisions.Store(gid, st)
 	return func() {
+		st.mu.Lock()
+		if st.err != nil {
+			st.err = nil
+			pendingConversions.Add(-1)
+		}
+		st.mu.Unlock()
 		if had {
 			strictDivisions.Store(gid, prev)
 			return
@@ -178,7 +195,7 @@ func BindStrictDivision(strict bool) func() {
 // divisionByZero is the result of a division by zero: NULL, or MySQL's
 // 1365 where the statement is strict.
 func divisionByZero() (interface{}, error) {
-	if v, ok := strictDivisions.Load(goroutineID()); ok && !v.(bool) {
+	if v, ok := strictDivisions.Load(goroutineID()); ok && !v.(*strictStatement).strict {
 		noteWarning(errDivisionByZero)
 		return nil, nil
 	}
@@ -190,11 +207,62 @@ func divisionByZero() (interface{}, error) {
 // error in a data change of a strict statement, which MySQL's strict
 // mode turns the warning into. Unbound evaluation warns.
 func invalidLogarithm() (interface{}, error) {
-	if v, ok := strictDivisions.Load(goroutineID()); ok && v.(bool) {
+	if v, ok := strictDivisions.Load(goroutineID()); ok && v.(*strictStatement).strict {
 		return nil, errInvalidLogarithm
 	}
 	noteWarning(errInvalidLogarithm)
 	return nil, nil
+}
+
+// noteConversion records cond, a conversion warning MySQL's strict mode
+// turns into an error in a data change ("Truncated incorrect DOUBLE value"
+// for 'abc' = 0 in a DELETE's WHERE, CAST('5z' AS SIGNED) in an INSERT):
+// in a strict data-change statement it becomes the statement's error
+// (StrictConversionError, the first one), elsewhere a warning. Callers
+// that cannot return an error use it: the engine fails the statement once
+// it ran, and its rollback undoes what it wrote.
+func noteConversion(cond error) {
+	if v, ok := strictDivisions.Load(goroutineID()); ok {
+		if st := v.(*strictStatement); st.strict {
+			st.mu.Lock()
+			if st.err == nil {
+				st.err = &ConversionError{err: cond}
+				pendingConversions.Add(1)
+			}
+			st.mu.Unlock()
+			return
+		}
+	}
+	noteWarning(cond)
+}
+
+// pendingConversions counts bound statements holding a conversion error,
+// so the writers' checks (pendingConversionError) cost an atomic load.
+var pendingConversions atomic.Int64
+
+// ConversionError is a conversion warning that failed a strict data-change
+// statement (noteConversion): MySQL's 1292 "Truncated incorrect DOUBLE
+// value: 'abc'" for a DELETE ... WHERE s = 0 over a row holding 'abc'.
+type ConversionError struct{ err error }
+
+func (e *ConversionError) Error() string { return e.err.Error() }
+func (e *ConversionError) Unwrap() error { return e.err }
+
+// StrictConversionError is the first conversion error noteConversion
+// recorded for the calling goroutine's statement, nil without one.
+func StrictConversionError() error {
+	if pendingConversions.Load() == 0 {
+		return nil
+	}
+	if v, ok := strictDivisions.Load(goroutineID()); ok {
+		st := v.(*strictStatement)
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		if st.err != nil {
+			return st.err
+		}
+	}
+	return nil
 }
 
 var errInvalidLogarithm = errors.New("Invalid argument for logarithm") //nolint:staticcheck // MySQL's message (3020)

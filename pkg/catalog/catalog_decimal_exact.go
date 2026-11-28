@@ -51,6 +51,17 @@ func exactRat(v interface{}) (*big.Rat, bool) {
 	return nil, false
 }
 
+// decimalRounded reports whether stored, the value a DECIMAL column keeps
+// of written, lost digits of it (both numbers that differ exactly).
+func decimalRounded(written, stored interface{}) bool {
+	a, ok := exactRat(written)
+	if !ok {
+		return false
+	}
+	b, ok := exactRat(stored)
+	return ok && a.Cmp(b) != 0
+}
+
 // exactDecimalColumnValue is v written to a DECIMAL(p,s) column: rounded
 // half away from zero to s decimals, at most p-s integer digits. The
 // result is a float64 when it holds the value exactly, else a Decimal.

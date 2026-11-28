@@ -634,6 +634,19 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 		}()
 	}
 
+	// A strict data change fails on the first conversion MySQL's strict
+	// mode makes an error ('abc' = 0 in its WHERE, CAST('5z' AS SIGNED));
+	// the catalog records it (catalog.StrictConversionError) where its
+	// callers cannot return it. Registered after the autocommit defer, so
+	// it runs first and the implicit transaction rolls back.
+	defer func() {
+		if err == nil {
+			if cerr := catalog.StrictConversionError(); cerr != nil {
+				err = cerr
+			}
+		}
+	}()
+
 	// SET c = DEFAULT and DEFAULT(col) in UPDATE / ON DUPLICATE KEY UPDATE
 	// (default_values.go).
 	if stmt, err = db.resolveDefaultValues(stmt); err != nil {
