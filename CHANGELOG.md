@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Date and time functions warn when they read a date-time string up to
+  junk, as MySQL does: `YEAR('2024-01-01x')` gives 1292 "Truncated incorrect
+  date value: '2024-01-01x'" ("datetime value" when the part read has a time,
+  "time value" for HOUR/MINUTE/TIME...), so a strict INSERT of
+  `DATE('2024-01-01x')` fails instead of storing 2024-01-01. A trailing time
+  zone offset (`+01:00`) is not junk. `DATE_ADD('2024-01-01x', INTERVAL 1
+  DAY)` is the DATE `2024-01-02` (was `2024-01-02 00:00:00`), and
+  `UNIX_TIMESTAMP('x')` warns "Incorrect datetime value".
 - TIME(), TIMEDIFF() and MAKETIME() show MySQL's fractional digits for
   number arguments: a DECIMAL's scale (TIME(d) of a DECIMAL(6,2) 3.5 is
   `00:00:03.50`, was `00:00:03.5`), six for a DOUBLE (`TIME(3.5e0)` is

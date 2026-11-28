@@ -92,8 +92,9 @@ The Catalog is the central execution engine. It manages tables, indexes, and exe
   with microseconds, none without, `untypedAddTimeResult`;
   TIME/TIMEDIFF/MAKETIME get DOUBLE and DECIMAL arguments as Decimals at
   their digits, `query.timeFractionArguments`, read by
-  `argFractionDigits`; a string time read up to junk warns 1292,
-  `noteTruncatedTimeArguments`), and
+  `argFractionDigits`; a string date or time read up to junk warns 1292,
+  date/datetime/time by what was read, `noteTruncatedTimeArguments` with
+  `datetimeJunk`, which also types DATE_ADD's result), and
   `integration/mysql_more_functions_test.go` holds MySQL 8.4's results.
   FORMAT of a DOUBLE argument is rounded half to even before the handler
   (`FunctionCall.Evaluate` through `roundApproximate`) and every FORMAT

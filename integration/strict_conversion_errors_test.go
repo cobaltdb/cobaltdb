@@ -264,3 +264,37 @@ func TestNullArgumentEndsEvaluation(t *testing.T) {
 		t.Errorf("rows = %s, want %s", got, want)
 	}
 }
+
+// A delimited date-time string with junk after it is read up to the junk
+// with MySQL's 1292 ("Truncated incorrect date value", datetime when the
+// part read has a time, time for TIME functions), the error of a strict
+// data change; DATE_ADD types its result by the part read. A time zone
+// offset is no junk, and UNIX_TIMESTAMP('x') is 0 with "Incorrect datetime
+// value". The functions were silent. Values are MySQL 8.4's.
+func TestTruncatedDateArgumentsWarn(t *testing.T) {
+	db, _ := p2db(t)
+	defer func() { _ = db.Close() }()
+	sess := engine.WithSession(context.Background(), engine.NewSession())
+	for sql, want := range map[string]string{
+		"SELECT YEAR('2024-01-01x'), DATE('2024-01-01 10:00x')": "2024|2024-01-01;" +
+			"Warning|1292|Truncated incorrect date value: '2024-01-01x';Warning|1292|Truncated incorrect datetime value: '2024-01-01 10:00x'",
+		"SELECT DATE_ADD('2024-01-01x', INTERVAL 1 DAY)":                                       "2024-01-02;Warning|1292|Truncated incorrect date value: '2024-01-01x'",
+		"SELECT DATE_ADD('2024-01-02 junk', INTERVAL 1 HOUR)":                                  "2024-01-02 01:00:00;Warning|1292|Truncated incorrect date value: '2024-01-02 junk'",
+		"SELECT MONTH('2024-01-01T10:00:00Z')":                                                 "1;Warning|1292|Truncated incorrect datetime value: '2024-01-01T10:00:00Z'",
+		"SELECT HOUR('2024-01-01 10:00x')":                                                     "10;Warning|1292|Truncated incorrect time value: '2024-01-01 10:00x'",
+		"SELECT UNIX_TIMESTAMP('x')":                                                           "0;Warning|1292|Incorrect datetime value: 'x'",
+		"SELECT YEAR('2024-01-01 10:00:00+01:00'), YEAR('2024-01-01 10'), DATE('2024-01-01 ')": "2024|2024|2024-01-01",
+	} {
+		got := rowsToStr(t, db, sess, sql)
+		if w := rowsToStr(t, db, sess, "SHOW WARNINGS"); w != "" {
+			got += ";" + w
+		}
+		if got != want {
+			t.Errorf("%s = %q, want %q", sql, got, want)
+		}
+	}
+	mustExec(t, db, sess, "CREATE TABLE dw (d DATE)")
+	if _, err := db.Exec(sess, "INSERT INTO dw VALUES (DATE('2024-01-01x'))"); err == nil || err.Error() != "Truncated incorrect date value: '2024-01-01x'" {
+		t.Errorf("strict INSERT of DATE('2024-01-01x'): %v", err)
+	}
+}

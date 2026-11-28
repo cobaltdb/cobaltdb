@@ -119,3 +119,23 @@ func unixTimestamp(v interface{}) interface{} {
 	f, _ := strconv.ParseFloat(out, 64)
 	return f
 }
+
+// datetimeJunk reports a delimited date-time text that is read up to junk
+// (what parseTruncatedDatetime takes: '2024-01-01x', '2024-01-01T10:00:00Z')
+// and whether the part read has a time: MySQL warns "Truncated incorrect
+// date value" or "... datetime value" for it, and types DATE_ADD's result
+// by that part.
+func datetimeJunk(s string) (truncated, hasTime bool) {
+	t := strings.TrimSpace(s)
+	m := truncatedDatetimeRe.FindStringSubmatchIndex(t)
+	if m == nil || m[1] >= len(t) || timeZoneOffsetRe.MatchString(t[m[1]:]) {
+		return false, false // a time zone offset is no junk (MySQL 8.0.19+)
+	}
+	if _, ok := parseTruncatedDatetime(t); !ok {
+		return false, false
+	}
+	return true, m[8] >= 0
+}
+
+// timeZoneOffsetRe is the offset a date-time literal may end with.
+var timeZoneOffsetRe = regexp.MustCompile(`^[+-]\d{2}:\d{2}$`)

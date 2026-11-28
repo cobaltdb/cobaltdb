@@ -248,7 +248,7 @@ func dateAddDays(sign int) functionHandler {
 		iv, isInterval := args[1].(query.IntervalValue)
 		// Preserve a date-only result when the input had no time component and
 		// the interval unit did not introduce one.
-		if len(s) <= 10 && !timeUnit {
+		if junk, hasTime := datetimeJunk(s); (len(s) <= 10 || junk && !hasTime) && !timeUnit {
 			return yearZeroDayResult(res.Format("2006-01-02"), iv, isInterval), nil
 		}
 		// Fractional seconds survive, as in MySQL: a DATETIME(6) value

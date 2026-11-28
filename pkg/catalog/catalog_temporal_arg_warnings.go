@@ -34,6 +34,7 @@ var temporalArgFunctions = map[string][]temporalArgKind{
 	"MINUTE": {timeArg}, "SECOND": {timeArg},
 	"MICROSECOND": {timeArg}, "TIME_TO_SEC": {timeArg}, "TIMEDIFF": {timeArg, timeArg},
 	"ADDTIME": {timeArg, timeArg}, "SUBTIME": {timeArg, timeArg},
+	"UNIX_TIMESTAMP": {datetimeArg},
 }
 
 // noteTemporalArgument records MySQL's condition for a date or time
@@ -103,22 +104,38 @@ func temporalArgText(v interface{}) (string, bool) {
 	return "", false
 }
 
-// noteTruncatedTimeArguments records MySQL's 1292 for each string time
-// argument read up to junk ('10:30x' is 10:30:00): HOUR('10:30x') warns
-// "Truncated incorrect time value: '10:30x'", the error of a strict data
-// change.
+// noteTruncatedTimeArguments records MySQL's 1292 for each string date
+// or time argument read up to junk ('10:30x' is 10:30:00): HOUR('10:30x')
+// warns "Truncated incorrect time value: '10:30x'", YEAR('2024-01-01x')
+// "Truncated incorrect date value: '2024-01-01x'" (datetime when the part
+// read has a time), the error of a strict data change.
 func noteTruncatedTimeArguments(funcName string, args []interface{}) {
 	kinds, ok := temporalArgFunctions[funcName]
 	if !ok {
 		return
 	}
 	for i, kind := range kinds {
-		if kind != timeArg || i >= len(args) || !arithmeticText(args[i]) {
+		if kind == 0 || i >= len(args) || !arithmeticText(args[i]) {
 			continue
 		}
 		full, _ := temporalArgText(args[i])
-		if _, read, ok := parseTimeArgText(args[i]); ok && read != strings.TrimSpace(full) {
+		junk, hasTime := datetimeJunk(full)
+		switch {
+		case kind == timeArg && junk:
 			noteConversion(fmt.Errorf("Truncated incorrect time value: '%s'", full)) //nolint:staticcheck // MySQL's message (1292)
+		case kind == timeArg:
+			if _, read, ok := parseTimeArgText(args[i]); ok && read != strings.TrimSpace(full) {
+				noteConversion(fmt.Errorf("Truncated incorrect time value: '%s'", full)) //nolint:staticcheck // MySQL's message (1292)
+			}
+		case junk && hasTime:
+			noteConversion(fmt.Errorf("Truncated incorrect datetime value: '%s'", full)) //nolint:staticcheck // MySQL's message (1292)
+		case junk:
+			noteConversion(fmt.Errorf("Truncated incorrect date value: '%s'", full)) //nolint:staticcheck // MySQL's message (1292)
+		case funcName == "UNIX_TIMESTAMP":
+			// UNIX_TIMESTAMP('x') is 0, not NULL, with MySQL's warning.
+			if _, ok := parseFlexibleTime(full); !ok {
+				noteConversion(fmt.Errorf("Incorrect datetime value: '%s'", full)) //nolint:staticcheck // MySQL's message (1292)
+			}
 		}
 	}
 }
