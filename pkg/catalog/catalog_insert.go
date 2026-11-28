@@ -2814,7 +2814,7 @@ func (c *Catalog) convertSelectToValueRows(stmt *query.InsertStmt, numCols int, 
 	// A JSON extraction selected into a text column is its JSON text, as
 	// in MySQL (j->'$.k' of "v" stores '"v"'; arrays and objects their
 	// JSON, not the Go form).
-	textFromJSON := c.insertSelectJSONTextColumns(stmt, len(selectCols))
+	textFromJSON, jsonTargets := c.insertSelectJSONTextColumns(stmt, len(selectCols))
 	doubles := c.insertSelectDoubleColumns(stmt, len(selectCols), args)
 	temporalTo, textTo, temporalCtx := c.insertSelectTemporalTargets(stmt, len(selectCols), args)
 	valueRows := make([][]query.Expression, len(selectRows))
@@ -2822,7 +2822,11 @@ func (c *Catalog) convertSelectToValueRows(stmt *query.InsertStmt, numCols int, 
 		exprRow := make([]query.Expression, len(row))
 		for j, val := range row {
 			if textFromJSON != nil && textFromJSON[j] != nil {
-				val = query.JSONExtractionText(textFromJSON[j], val)
+				if v, ok := jsonTemporalColumnValue(textFromJSON[j], jsonTargets[j], val, i+1); ok {
+					val = v // a JSON string's text into a DATE/TIME column
+				} else {
+					val = query.JSONExtractionText(textFromJSON[j], val)
+				}
 			}
 			if temporalTo != nil && temporalTo[j] != nil {
 				val = c.temporalToNumberColumn(stmt.Select.Columns[j], temporalTo[j], val, temporalCtx)
@@ -2956,23 +2960,24 @@ func (c *Catalog) insertSelectTemporalTargets(stmt *query.InsertStmt, n int, arg
 // insertSelectJSONTextColumns gives, per INSERT ... SELECT column, the
 // select item when it is written to a text column (nil otherwise); nil
 // when the select list cannot be matched to the columns (a *).
-func (c *Catalog) insertSelectJSONTextColumns(stmt *query.InsertStmt, n int) []query.Expression {
+func (c *Catalog) insertSelectJSONTextColumns(stmt *query.InsertStmt, n int) ([]query.Expression, []*ColumnDef) {
 	sel, ok := stmt.Select, stmt.Select != nil
 	if !ok || len(sel.Columns) != n {
-		return nil
+		return nil, nil
 	}
 	table, err := c.getTableLocked(stmt.Table)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	out := make([]query.Expression, n)
+	targets := make([]*ColumnDef, n)
 	found := false
 	for j, item := range sel.Columns {
 		if a, isAlias := item.(*query.AliasExpr); isAlias {
 			item = a.Expr
 		}
 		if _, star := item.(*query.StarExpr); star {
-			return nil
+			return nil, nil
 		}
 		var col *ColumnDef
 		if len(stmt.Columns) > 0 {
@@ -2984,15 +2989,15 @@ func (c *Catalog) insertSelectJSONTextColumns(stmt *query.InsertStmt, n int) []q
 		} else if j < len(table.Columns) {
 			col = &table.Columns[j]
 		}
-		if col != nil && col.Type == "TEXT" {
-			out[j] = item
+		if col != nil && (col.Type == "TEXT" || temporalColumn(col)) {
+			out[j], targets[j] = item, col
 			found = true
 		}
 	}
 	if !found {
-		return nil
+		return nil, nil
 	}
-	return out
+	return out, targets
 }
 
 // checkUniqueConstraints verifies UNIQUE constraints for a single row.

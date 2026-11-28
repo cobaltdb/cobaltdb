@@ -141,6 +141,7 @@ var mysqlSQLStates = map[uint16]string{
 	1317: "70100", // ER_QUERY_INTERRUPTED
 	1365: "22012", // ER_DIVISION_BY_ZERO
 	1366: "HY000", // ER_TRUNCATED_WRONG_VALUE_FOR_FIELD
+	3156: "22018", // ER_INVALID_JSON_VALUE_FOR_CAST
 	1396: "HY000", // ER_CANNOT_USER
 	1044: "42000", // ER_DBACCESS_DENIED_ERROR
 	1141: "42000", // ER_NONEXISTING_GRANT
@@ -598,6 +599,8 @@ func mysqlErrorCode(err error) uint16 {
 		return 1525 // ER_WRONG_VALUE: CAST('abc' AS YEAR)
 	case strings.HasPrefix(msg, "truncated incorrect "):
 		return 1292 // ER_TRUNCATED_WRONG_VALUE: a string read as a number
+	case strings.HasPrefix(msg, "invalid json value for cast to "):
+		return 3156 // ER_INVALID_JSON_VALUE_FOR_CAST
 	case has("invalid integer value", "invalid real value", "invalid decimal value", "incorrect integer value", "incorrect decimal value: '"):
 		return 1366
 	case has("incorrect string value: '") && has("' for column '"):

@@ -2726,6 +2726,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   walkers and stored text treat it as an ordinary call. JSON functions
   that read a document get extracted strings as JSON text
   (`jsonDocumentArguments`).
+  `->`/`->>` follow any column reference, qualified ones too
+  (`Parser.jsonPathAfter`). An extraction written to a DATE/DATETIME/
+  TIME column is its string's text, else 3156 (`jsonTemporalColumnValue`,
+  from `hexForColumn` and the INSERT ... SELECT conversion).
   JSON extractions (`->`, JSON_EXTRACT) are declared `jsonExtractDecl`:
   their Go string values are JSON strings, which the protocol quotes
   (`Rows.JSONStringColumns`, `formatJSONValues`); the canonical writer is

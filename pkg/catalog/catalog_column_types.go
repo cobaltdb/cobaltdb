@@ -945,6 +945,9 @@ func hexForColumn(expr query.Expression, col *ColumnDef, val interface{}) interf
 	if h, ok := query.IsHexLiteral(expr); ok && (col.Type == "INTEGER" || col.Type == "REAL" || col.Type == "BOOLEAN") {
 		return h.HexNumber()
 	}
+	if v, ok := jsonTemporalColumnValue(expr, col, val, 0); ok {
+		return v
+	}
 	if col.Type == "TEXT" {
 		// A JSON value written to a text column is its JSON text, as in
 		// MySQL: j->'$.k' of "v" stores '"v"', an array '[1, 2]' (the Go
@@ -952,6 +955,39 @@ func hexForColumn(expr query.Expression, col *ColumnDef, val interface{}) interf
 		return query.JSONExtractionText(expr, val)
 	}
 	return val
+}
+
+// jsonTemporalColumnValue is an extracted JSON value (j->'$.k',
+// JSON_EXTRACT) written to a DATE, DATETIME, TIMESTAMP or TIME column (row:
+// the INSERT ... SELECT row, 0 for the statement's current one), as
+// MySQL converts it: a JSON string is its text ("2024-01-02 10:00:00"
+// stores 2024-01-02 10:00:00; its quoted JSON text was refused with 1292),
+// and a number, boolean, null, array or object is 3156
+// "Invalid JSON value for CAST to DATE/TIME/DATETIME/TIMESTAMP" (the
+// error of a strict data change, else a warning and NULL).
+func jsonTemporalColumnValue(expr query.Expression, col *ColumnDef, val interface{}, row int) (interface{}, bool) {
+	if val == nil || !temporalColumn(col) || query.JSONOperandKind(expr) != 2 {
+		return nil, false
+	}
+	switch val.(type) {
+	case string, StringBox:
+		return val, true
+	}
+	if row == 0 {
+		row = warningRowNumber()
+	}
+	noteConversion(fmt.Errorf("Invalid JSON value for CAST to DATE/TIME/DATETIME/TIMESTAMP from column json_extract at row %d", row)) //nolint:staticcheck // MySQL's message (3156)
+	return nil, true
+}
+
+// temporalColumn reports a declared DATE, DATETIME, TIMESTAMP or TIME
+// column.
+func temporalColumn(col *ColumnDef) bool {
+	if col == nil || col.SQLType == "" {
+		return false
+	}
+	l := declaredLimitsFor(col.SQLType)
+	return l.temporal != temporalNone || l.isTime
 }
 
 // doubleToIntegerColumn rounds a DOUBLE value written to an integer

@@ -1001,11 +1001,14 @@ func (p *Parser) parsePrimary() (Expression, error) {
 					return nil, fmt.Errorf("expected column name after '.'")
 				}
 				p.advance()
-				return &QualifiedIdentifier{Table: tok.Literal, Column: col.Literal}, nil
+				return p.jsonPathAfter(&QualifiedIdentifier{Table: tok.Literal, Column: col.Literal})
 			}
 			// Check for function call
 			if p.current().Type == TokenLParen {
 				return p.parseFunctionCall(tok.Literal)
+			}
+			if p.current().Type == TokenArrow || p.current().Type == TokenArrow2 {
+				return p.jsonPathAfter(&Identifier{Name: tok.Literal}) // a keyword-named column: status->'$.k'
 			}
 			return p.userVariableExpr(tok.Literal)
 		}
@@ -1335,7 +1338,7 @@ func (p *Parser) parseIdentifierOrFunction() (Expression, error) {
 			return nil, fmt.Errorf("expected IDENTIFIER, got %s", col.Literal)
 		}
 		p.advance()
-		return &QualifiedIdentifier{Table: tok.Literal, Column: col.Literal}, nil
+		return p.jsonPathAfter(&QualifiedIdentifier{Table: tok.Literal, Column: col.Literal})
 	}
 
 	// Check for function call
@@ -1348,20 +1351,26 @@ func (p *Parser) parseIdentifierOrFunction() (Expression, error) {
 
 	// Check for JSON operators
 	if p.current().Type == TokenArrow || p.current().Type == TokenArrow2 {
-		asText := p.current().Type == TokenArrow2
-		p.advance()
-		path, err := p.expect(TokenString)
-		if err != nil {
-			return nil, err
-		}
-		return &JSONPathExpr{
-			Column: &Identifier{Name: tok.Literal},
-			Path:   path.Literal,
-			AsText: asText,
-		}, nil
+		return p.jsonPathAfter(&Identifier{Name: tok.Literal})
 	}
 
 	return p.userVariableExpr(tok.Literal)
+}
+
+// jsonPathAfter parses the -> or ->> path after a column reference, a
+// qualified one too (t.doc->'$.k', as MySQL allows), or returns col when
+// no JSON operator follows.
+func (p *Parser) jsonPathAfter(col Expression) (Expression, error) {
+	if p.current().Type != TokenArrow && p.current().Type != TokenArrow2 {
+		return col, nil
+	}
+	asText := p.current().Type == TokenArrow2
+	p.advance()
+	path, err := p.expect(TokenString)
+	if err != nil {
+		return nil, err
+	}
+	return &JSONPathExpr{Column: col, Path: path.Literal, AsText: asText}, nil
 }
 
 // extractFieldToFunc maps an EXTRACT() field name to the equivalent scalar

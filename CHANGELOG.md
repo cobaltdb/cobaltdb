@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A qualified column takes the JSON operators: `t.doc->'$.k'` and
+  `t.doc->>'$.k'` (also after a keyword-named or backquoted table) were a
+  syntax error (1064) in SELECT, WHERE, UPDATE ... SET and DELETE; only an
+  unqualified column worked.
+- An extracted JSON value written to a DATE, DATETIME, TIMESTAMP or TIME
+  column follows MySQL: a JSON string stores its text (`INSERT ... SELECT
+  doc->'$.created_at'` into a DATETIME was refused with 1292 because the
+  quoted JSON text was written), and a JSON number, boolean, null, array or
+  object is MySQL's 3156 "Invalid JSON value for CAST to
+  DATE/TIME/DATETIME/TIMESTAMP" (the error of a strict data change, a
+  warning and NULL otherwise); a JSON number into a DATE was stored as a date
+  number.
 - Integer literals from 9223372036854775808 to 18446744073709551615 are
   BIGINT UNSIGNED, as in MySQL (they were DECIMAL in result metadata and in
   CREATE TABLE ... AS SELECT); larger ones stay DECIMAL. Arithmetic over

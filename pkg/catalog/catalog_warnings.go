@@ -148,6 +148,22 @@ func SetWarningRowOffset(n int) {
 	}
 }
 
+// warningRowNumber is the row a statement is writing as its conditions
+// number it (1 outside a multi-row write).
+func warningRowNumber() int {
+	v, ok := warningSinks.Load(goroutineID())
+	if !ok {
+		return 1
+	}
+	sink := v.(*warningSink)
+	sink.mu.Lock()
+	defer sink.mu.Unlock()
+	if sink.row == 0 {
+		return sink.offset + 1
+	}
+	return sink.offset + sink.row
+}
+
 // rowSuffix is " at row n" for the row a multi-row INSERT is writing,
 // or "" outside one: a strict conversion error names its row too.
 func rowSuffix() string {
