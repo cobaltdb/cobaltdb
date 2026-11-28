@@ -1203,7 +1203,9 @@ func (db *DB) query(ctx context.Context, sqlText string, stmt query.Statement, a
 	args = numericStringParams(stmt, args) // '5' in ? + 1 is a BIGINT (numeric_string_params.go)
 	defer func() { err = db.nameMissingObject(stmt, err) }()
 	defer db.bindStatementClock(ctx)() // NOW() in the session's zone (time_zone.go)
-	defer catalog.BindStrictDivision(strictDivisionStatement(stmt))()
+	if ctx == nil || ctx.Value(dataChangeQueryKey{}) == nil {
+		defer catalog.BindStrictDivision(strictDivisionStatement(stmt))()
+	}
 	if sess := sessionFrom(ctx); sess != nil {
 		defer db.catalog.BindSchemaView(sess.Database(), sess.tableVisibility(), sess.processRows())()
 	}

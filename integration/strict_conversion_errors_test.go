@@ -70,6 +70,28 @@ func TestStrictConversionErrors(t *testing.T) {
 			t.Errorf("%s: SELECT ... WHERE s = 0 counted %s, want 2 (abc and q)", name, got)
 		}
 
+		// MySQL reads TEXT/BLOB columns as numbers without a warning
+		// (Field_blob::val_real), and misses a VARCHAR value whose length
+		// is its leading number's plus twice the length prefix ('ab',
+		// '5xy' in a VARCHAR(10): Field_varstring::val_real's check).
+		mustExec(t, db, ctx, "DROP TABLE IF EXISTS lt")
+		mustExec(t, db, ctx, "CREATE TABLE lt (id INT PRIMARY KEY, body TEXT, b BLOB, s VARCHAR(10), n INT)")
+		mustExec(t, db, ctx, "INSERT INTO lt VALUES (1, 'abc', 'abc', 'ab', 0), (2, '7', '7', '5xy', 0)")
+		mustExec(t, db, ctx, "UPDATE lt SET n = body + 1")
+		mustExec(t, db, ctx, "UPDATE lt SET n = n + 1 WHERE b = 0 OR body IN (0, 1) OR body BETWEEN 0 AND 0")
+		mustExec(t, db, ctx, "UPDATE lt SET n = n + 10 WHERE s = 5")
+		if got, want := rowsToStr(t, db, ctx, "SELECT id, n FROM lt ORDER BY id"), "1|2;2|18"; got != want {
+			t.Errorf("%s: quiet TEXT/VARCHAR conversions gave %s, want %s", name, got, want)
+		}
+		mustExec(t, db, ctx, "INSERT INTO lt VALUES (3, 'x', 'x', 'abc', 0)")
+		if _, err := db.Exec(ctx, "UPDATE lt SET n = 0 WHERE s = 5"); err == nil || err.Error() != "Truncated incorrect DOUBLE value: 'abc'" {
+			t.Errorf("%s: VARCHAR 'abc' = 5 in an UPDATE: %v", name, err)
+		}
+		mustExec(t, db, ctx, "DELETE FROM lt WHERE body = 0") // 'abc' and 'x' read as 0
+		if got, want := rowsToStr(t, db, ctx, "SELECT id FROM lt ORDER BY id"), "2"; got != want {
+			t.Errorf("%s: DELETE WHERE body = 0 left %s, want %s", name, got, want)
+		}
+
 		// In a transaction the failing statement is undone, the others kept.
 		reset()
 		mustExec(t, db, ctx, "BEGIN")

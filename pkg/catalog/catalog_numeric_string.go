@@ -58,11 +58,12 @@ func numericOperand(v interface{}, warn bool) interface{} {
 	default:
 		return v
 	}
+	written := s
 	s = strings.TrimLeft(s, " \t\n\r")
 	prefix := numericPrefixRe.FindString(s)
 	if _, isJSON := v.(query.JSONText); warn && !isJSON && len(strings.TrimRight(s[len(prefix):], " \t\n\r")) > 0 {
 		// MySQL's 1292 for a string that is not wholly a number.
-		noteConversion(errTruncatedValue("DOUBLE", s))
+		noteConversion(errTruncatedValue("DOUBLE", written))
 	}
 	if prefix == "" {
 		return int64(0)

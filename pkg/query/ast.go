@@ -1512,6 +1512,16 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 			right = t
 		}
 	}
+	switch {
+	case isArithmeticOperator(e.Operator) && !intervalOperand(left, right):
+		// A TEXT/BLOB column reads as a number quietly (lob_numbers.go);
+		// body + INTERVAL 1 DAY is date arithmetic.
+		left, right = lobNumber(ev, e.Left, left), lobNumber(ev, e.Right, right)
+	case isCollatedComparison(e.Operator) && isNumberValue(right):
+		left = lobNumber(ev, e.Left, left)
+	case isCollatedComparison(e.Operator) && isNumberValue(left):
+		right = lobNumber(ev, e.Right, right)
+	}
 	left, right = NumericHexOperands(e.Operator, e.Left, e.Right, left, right)
 	if ee, ok := ev.(EnumEvaluator); ok {
 		left, right = numericEnumOperands(ee, e.Operator, e.Left, e.Right, left, right)
@@ -2965,6 +2975,9 @@ func (e *InExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		}
 		return ev.EvalInSubquery(val, e.Subquery, e.Not)
 	}
+	if allNumberLiterals(e.List) {
+		val = lobNumber(ev, e.Expr, val) // body IN (0, 1) over a TEXT column: quietly
+	}
 	enumVal := val // the ENUM's text, kept for a list mixing numbers and strings
 	isEnum := false
 	if ee, ok := ev.(EnumEvaluator); ok && len(e.List) > 0 {
@@ -3103,6 +3116,9 @@ func (e *BetweenExpr) Evaluate(ev Evaluator) (interface{}, error) {
 		return nil, err
 	}
 	val, lower, upper = numericHexBetween(e, val, lower, upper)
+	if isNumberValue(lower) && isNumberValue(upper) {
+		val = lobNumber(ev, e.Expr, val) // a TEXT column BETWEEN numbers: quietly
+	}
 	if ee, ok := ev.(EnumEvaluator); ok && isGoNumber(lower) && isGoNumber(upper) {
 		// e BETWEEN 2 AND 3 compares the ENUM's position, as e = 2 does.
 		if v, ok := ee.EnumOrdinal(e.Expr, val); ok {

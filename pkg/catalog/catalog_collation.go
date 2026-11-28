@@ -836,6 +836,64 @@ func markHiddenOrderByFolds(c *Catalog, cols []selectColInfo, table *TableDef, o
 // a column's own (binary for non-text columns), an explicit COLLATE, or the
 // connection's for a string literal; ok is false otherwise, and the value
 // decides.
+// QuietNumber reports whether v, the value of the column e, reads as a
+// number without MySQL's warning (query.QuietNumberEvaluator): every
+// TEXT/BLOB value (Field_blob::val_real does not check), and an ASCII
+// VARCHAR/VARBINARY value whose byte length is the length of its leading
+// number plus twice the column's length prefix, which
+// Field_varstring::val_real's check (end - ptr + length_bytes) takes for
+// the whole value: 'ab' or '5xy' in a VARCHAR(10).
+func (ctx *EvalContext) QuietNumber(e query.Expression, v interface{}) bool {
+	var col *ColumnDef
+	switch x := e.(type) {
+	case *query.Identifier:
+		col = ctx.columnNamed("", x.Name)
+	case *query.QualifiedIdentifier:
+		col = ctx.columnNamed(x.Table, x.Column)
+	}
+	if col == nil || col.SQLType == "" {
+		return false
+	}
+	t := strings.ToUpper(col.SQLType)
+	if strings.Contains(t, "TEXT") || strings.Contains(t, "BLOB") {
+		return true
+	}
+	if !strings.HasPrefix(t, "VARCHAR") && !strings.HasPrefix(t, "VARBINARY") {
+		return false
+	}
+	s, ok := toString(v)
+	if !ok {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	limits := declaredLimitsFor(col.SQLType)
+	maxBytes := limits.maxBytes
+	if maxBytes == 0 {
+		perChar := 4
+		switch {
+		case strings.HasPrefix(t, "VARBINARY"):
+			perChar = 1
+		case strings.HasPrefix(col.Collation, "utf8mb3"):
+			perChar = 3
+		}
+		maxBytes = limits.maxChars * perChar
+	}
+	lengthBytes := 1
+	if maxBytes > 255 {
+		lengthBytes = 2
+	}
+	parsed := 0
+	rest := strings.TrimLeft(s, " \t")
+	if prefix := numericPrefixRe.FindString(rest); prefix != "" {
+		parsed = len(s) - len(rest) + len(prefix)
+	}
+	return len(s) == parsed+2*lengthBytes
+}
+
 func (ctx *EvalContext) ExprCollationName(e query.Expression) (string, bool) {
 	switch x := e.(type) {
 	case *query.Identifier, *query.QualifiedIdentifier:

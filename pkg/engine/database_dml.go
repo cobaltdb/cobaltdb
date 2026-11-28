@@ -984,6 +984,16 @@ func (db *DB) executeDeleteReturning(ctx context.Context, stmt *query.DeleteStmt
 	return &Rows{rows: returningRows, columns: returningCols}, nil
 }
 
+// dataChangeQueryKey marks a query a data change runs for itself (the rows
+// an UPDATE ... LIMIT picks, an INSERT's WITH query): it keeps the
+// statement's strictness (catalog.BindStrictDivision), so a conversion
+// strict mode refuses fails the statement there too.
+type dataChangeQueryKey struct{}
+
+func withinDataChange(ctx context.Context) context.Context {
+	return context.WithValue(ctx, dataChangeQueryKey{}, true)
+}
+
 // limitedDMLWhere implements MySQL's single-table UPDATE/DELETE ... ORDER BY
 // ... LIMIT n: it selects the primary keys of the rows the statement picks
 // and returns where narrowed to them. The original condition is kept, so a
@@ -1008,7 +1018,7 @@ func (db *DB) limitedDMLWhere(ctx context.Context, table, alias string, where qu
 	for i, c := range tdef.PrimaryKey {
 		cols[i] = &query.Identifier{Name: c}
 	}
-	rows, err := db.query(ctx, "", &query.SelectStmt{
+	rows, err := db.query(withinDataChange(ctx), "", &query.SelectStmt{
 		Columns: cols,
 		From:    &query.TableRef{Name: table, Alias: alias},
 		Where:   where,
@@ -1182,7 +1192,7 @@ func (db *DB) resolveInsertCTE(ctx context.Context, stmt *query.InsertStmt, args
 	if stmt.WithSelect == nil {
 		return stmt, nil
 	}
-	rows, err := db.query(ctx, "", stmt.WithSelect, args)
+	rows, err := db.query(withinDataChange(ctx), "", stmt.WithSelect, args)
 	if err != nil {
 		return nil, err
 	}

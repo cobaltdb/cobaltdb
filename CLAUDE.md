@@ -1248,7 +1248,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     (`BinaryExpr.Evaluate`, MySQL's Arg_comparator), so it raises
     nothing. The query package reports its conversions through
     `query.ConversionNoter` (the catalog's EvalContext): integer
-    parameters read from text (`noteIntegerTruncation`). DECIMAL writes note rounded digits (`decimalRounded`, note 1265;
+    parameters read from text (`noteIntegerTruncation`). MySQL reads
+    TEXT/BLOB columns as numbers quietly, and VARCHAR values its length
+    check misses (`EvalContext.QuietNumber`, through
+    `query.QuietNumberEvaluator`/`lobNumber` in comparisons with numbers,
+    arithmetic, IN lists of numbers and BETWEEN numbers). Queries a data
+    change runs for itself (`withinDataChange`: UPDATE/DELETE ... LIMIT's
+    row pick, INSERT's WITH query) keep its strict binding in `DB.query`. DECIMAL writes note rounded digits (`decimalRounded`, note 1265;
     `lenientDecimalText` for '2.25abc').
   - **Collations** (`catalog_collation.go`). Strings compare byte-wise
     (`utf8mb4_bin`, `catalog.DefaultCollation`) unless a column has a

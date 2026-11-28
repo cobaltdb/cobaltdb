@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Strict-mode conversion errors follow MySQL's exceptions: TEXT and BLOB
+  columns read as numbers without a warning (`DELETE FROM t WHERE body =
+  0` over a TEXT 'abc' deletes it, as in MySQL), as do VARCHAR values
+  MySQL's length check misses ('ab' or '5xy' in a VARCHAR(10)), and the
+  rows an UPDATE/DELETE ... ORDER BY ... LIMIT picks and the WITH query
+  of an INSERT are read under the statement's strictness. The 1292 text
+  keeps the value's leading spaces.
 - An integer parameter given text that is not an integer (LEFT('abc',
   '2x'), REPEAT('a', '1.5'), ROUND(x, '2z'), ELT('2x', ...)) warns with
   MySQL's 1292 "Truncated incorrect INTEGER value", and a strict data
