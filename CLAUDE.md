@@ -1241,7 +1241,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     implicit commit (`withRowLocks` rolls an explicit transaction's
     statement back to its mark); elsewhere it is a warning. A new
     conversion warning site that MySQL's strict mode refuses should call
-    it. DECIMAL writes note rounded digits (`decimalRounded`, note 1265;
+    it. Date and time functions returning NULL for an argument they
+    cannot read go through it too (`noteTemporalArgument`,
+    `temporalArgFunctions`, called after the scalar handlers), and a
+    comparison with a NULL left operand does not evaluate its right one
+    (`BinaryExpr.Evaluate`, MySQL's Arg_comparator), so it raises
+    nothing. DECIMAL writes note rounded digits (`decimalRounded`, note 1265;
     `lenientDecimalText` for '2.25abc').
   - **Collations** (`catalog_collation.go`). Strings compare byte-wise
     (`utf8mb4_bin`, `catalog.DefaultCollation`) unless a column has a

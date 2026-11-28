@@ -49,6 +49,8 @@ func TestMySQLErrorCodesForTypeErrors(t *testing.T) {
 		{"Cannot truncate a table referenced in a foreign key constraint (`tc`, CONSTRAINT `fk`)", 1701, "42000"},
 		{"View's SELECT contains a variable or parameter", 1351, "HY000"},
 		{"Expression of functional index 'k2' contains a disallowed function.", 3758, "HY000"},
+		{"Incorrect datetime value: 'x' for function str_to_date", 1411, "HY000"},
+		{"Truncated incorrect time value: 'x'", 1292, "22007"},
 	} {
 		code := mysqlErrorCode(errors.New(tc.msg))
 		if code != tc.code || mysqlSQLState(code) != tc.state {

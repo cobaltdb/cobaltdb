@@ -1800,6 +1800,8 @@ func (ctx *EvalContext) EvalFunctionCall(name string, args []interface{}, distin
 		v, err := handler(args)
 		if err != nil {
 			err = jsonDocumentArgumentError(funcName, args, err)
+		} else {
+			noteTemporalArgument(funcName, args, v) // YEAR('x'): 1292
 		}
 		return v, err
 	}
@@ -3863,7 +3865,11 @@ func evalFunctionCallValue(funcName string, evalArgs []interface{}) (interface{}
 		// Context-free scalar functions (CURRENT_TIMESTAMP, NOW, ...) work
 		// in value expressions such as column defaults too.
 		if h, ok := scalarFunctionHandlers[funcName]; ok {
-			return h(evalArgs)
+			v, err := h(evalArgs)
+			if err == nil {
+				noteTemporalArgument(funcName, evalArgs, v)
+			}
+			return v, err
 		}
 		// Everything else a query evaluates without a row: string and
 		// JSON functions, so DEFAULT (JSON_ARRAY()) and similar

@@ -93,3 +93,56 @@ func TestStrictConversionErrors(t *testing.T) {
 		}
 	}
 }
+
+// A date or time function that cannot read its argument returns NULL
+// with MySQL's warning (1292 "Incorrect datetime value", "Truncated
+// incorrect time value", 1411 for STR_TO_DATE), which a strict data change
+// makes its error: INSERT INTO t (d) VALUES (DATE('2024-13-01')) stored
+// NULL. A comparison with a NULL left operand reads no right operand, as
+// MySQL's comparators do, so `d = DATE('x')` over a NULL d is no error.
+func TestTemporalFunctionArgumentErrors(t *testing.T) {
+	db, ctx := p2db(t)
+	defer func() { _ = db.Close() }()
+	mustExec(t, db, ctx, "CREATE TABLE td (id INT PRIMARY KEY, d DATE, y INT, t TIME)")
+	mustExec(t, db, ctx, "INSERT INTO td (id) VALUES (100)")
+	for sql, want := range map[string]string{
+		"INSERT INTO td (id, d) VALUES (1, DATE('2024-13-01'))":            "Incorrect datetime value: '2024-13-01'",
+		"INSERT INTO td (id, d) VALUES (2, DATE_ADD('x', INTERVAL 1 DAY))": "Incorrect datetime value: 'x'",
+		"INSERT INTO td (id, y) VALUES (3, YEAR('abc'))":                   "Incorrect datetime value: 'abc'",
+		"UPDATE td SET d = LAST_DAY('x')":                                  "Incorrect datetime value: 'x'",
+		"INSERT INTO td (id, d) SELECT 4, DATE('x')":                       "Incorrect datetime value: 'x'",
+		"INSERT INTO td (id, t) VALUES (5, TIME('x'))":                     "Truncated incorrect time value: 'x'",
+		"INSERT INTO td (id, y) VALUES (6, HOUR('x'))":                     "Truncated incorrect time value: 'x'",
+		"INSERT INTO td (id, d) VALUES (7, STR_TO_DATE('x', '%Y'))":        "Incorrect datetime value: 'x' for function str_to_date",
+		"UPDATE td SET y = DATEDIFF('2024-02-30', '2024-01-01')":           "Incorrect datetime value: '2024-02-30'",
+	} {
+		_, err := db.Exec(ctx, sql)
+		if err == nil || err.Error() != want {
+			t.Errorf("%s: err = %v, want %q", sql, err, want)
+		}
+	}
+	mustExec(t, db, ctx, "INSERT IGNORE INTO td (id, d) VALUES (8, DATE('x'))")
+	mustExec(t, db, ctx, "DELETE FROM td WHERE d = DATE('x')") // d is NULL: DATE('x') is not read
+	mustExec(t, db, ctx, "INSERT INTO td (id, y) VALUES (9, HOUR('25:00:00'))")
+	if got, want := rowsToStr(t, db, ctx, "SELECT id, d, y FROM td ORDER BY id"), "8|NULL|NULL;9|NULL|25;100|NULL|NULL"; got != want {
+		t.Errorf("rows = %s, want %s", got, want)
+	}
+
+	sess := engine.WithSession(context.Background(), engine.NewSession())
+	for sql, want := range map[string]string{
+		"SELECT YEAR('abc')":                           "Warning|1292|Incorrect datetime value: 'abc'",
+		"SELECT MINUTE('x')":                           "Warning|1292|Truncated incorrect time value: 'x'",
+		"SELECT TIMESTAMPDIFF(DAY, 'x', '2024-01-01')": "Warning|1292|Incorrect datetime value: 'x'",
+		"SELECT DATE('2024-01-01')":                    "",
+	} {
+		rowsToStr(t, db, sess, sql)
+		got := rowsToStr(t, db, sess, "SHOW WARNINGS")
+		if strings.Contains(want, "|") {
+			if !strings.HasPrefix(got, "Warning|") || !strings.HasSuffix(got, want[strings.LastIndex(want, "|")+1:]) {
+				t.Errorf("%s: warnings %q, want %q", sql, got, want)
+			}
+		} else if got != want {
+			t.Errorf("%s: warnings %q, want none", sql, got)
+		}
+	}
+}

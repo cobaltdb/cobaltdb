@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Date and time functions that cannot read their argument (YEAR('abc'),
+  DATE('2024-13-01'), HOUR('x'), DATEDIFF('2024-02-30', ...),
+  STR_TO_DATE with a non-matching value) warn as MySQL does (1292
+  "Incorrect datetime value", "Truncated incorrect time value", 1411),
+  and a strict data change fails with that error instead of storing NULL.
+  A comparison whose left operand is NULL no longer evaluates its right
+  operand, as MySQL's comparators do (so `d = DATE('x')` over a NULL d
+  raises nothing).
 - In strict mode (the default), a data change fails with MySQL's 1292 on
   a string-to-number conversion that loses text: `DELETE FROM t WHERE s =
   0` or `UPDATE t SET y = s + 1` over a row holding 'abc', IN/BETWEEN of

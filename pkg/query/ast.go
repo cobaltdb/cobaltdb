@@ -1489,6 +1489,12 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 			return v, nil
 		}
 	}
+	if left == nil && e.Operator != TokenNullSafeEq && isCollatedComparison(e.Operator) {
+		// MySQL's comparators read the right operand only when the left
+		// is not NULL: d = DATE('x') over a NULL d raises no warning, nor
+		// a strict data change's error.
+		return nil, nil
+	}
 	right, err := e.Right.Evaluate(ev)
 	if err != nil {
 		return nil, err

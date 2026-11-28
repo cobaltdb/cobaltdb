@@ -1,0 +1,103 @@
+package catalog
+
+import (
+	"fmt"
+	"strings"
+)
+
+// MySQL warns when a date or time function cannot read its argument
+// (1292 "Incorrect datetime value: 'x'" for YEAR('x'), "Truncated
+// incorrect time value: 'x'" for HOUR('x'), 1411 for STR_TO_DATE), and
+// its strict mode makes that warning the error of a data change: INSERT
+// INTO t (d) VALUES (DATE('2024-13-01')) fails instead of storing NULL.
+// The handlers returned NULL silently.
+
+type temporalArgKind int
+
+const (
+	datetimeArg temporalArgKind = iota + 1
+	timeArg
+)
+
+// temporalArgFunctions lists, per function, the kind of each argument it
+// reads as a date-time or time (0: another argument).
+var temporalArgFunctions = map[string][]temporalArgKind{
+	"DATE": {datetimeArg}, "YEAR": {datetimeArg}, "MONTH": {datetimeArg}, "DAY": {datetimeArg},
+	"DAYOFMONTH": {datetimeArg}, "DAYOFWEEK": {datetimeArg}, "DAYOFYEAR": {datetimeArg},
+	"WEEKDAY": {datetimeArg}, "WEEK": {datetimeArg}, "WEEKOFYEAR": {datetimeArg},
+	"YEARWEEK": {datetimeArg}, "QUARTER": {datetimeArg}, "MONTHNAME": {datetimeArg},
+	"DAYNAME": {datetimeArg}, "LAST_DAY": {datetimeArg}, "TO_DAYS": {datetimeArg},
+	"TO_SECONDS": {datetimeArg}, "DATE_FORMAT": {datetimeArg}, "TIMESTAMP": {datetimeArg, timeArg},
+	"DATE_ADD": {datetimeArg}, "DATE_SUB": {datetimeArg}, "ADDDATE": {datetimeArg},
+	"SUBDATE": {datetimeArg}, "CONVERT_TZ": {datetimeArg}, "DATEDIFF": {datetimeArg, datetimeArg},
+	"TIMESTAMPDIFF": {0, datetimeArg, datetimeArg}, "TIME": {timeArg}, "HOUR": {timeArg},
+	"MINUTE": {timeArg}, "SECOND": {timeArg},
+	"MICROSECOND": {timeArg}, "TIME_TO_SEC": {timeArg}, "TIMEDIFF": {timeArg, timeArg},
+	"ADDTIME": {timeArg, timeArg}, "SUBTIME": {timeArg, timeArg},
+}
+
+// noteTemporalArgument records MySQL's condition for a date or time
+// function that returned NULL because it could not read an argument
+// (noteConversion: the error of a strict data change, else a warning).
+// result is what the function returned; nothing is recorded for other
+// results or functions, or when an argument was NULL.
+func noteTemporalArgument(funcName string, args []interface{}, result interface{}) {
+	if result != nil {
+		return
+	}
+	if funcName == "STR_TO_DATE" {
+		if len(args) == 2 && args[0] != nil && args[1] != nil {
+			noteConversion(fmt.Errorf("Incorrect datetime value: '%s' for function str_to_date", ValueToStringKey(args[0]))) //nolint:staticcheck // MySQL's message (1411)
+		}
+		return
+	}
+	kinds, ok := temporalArgFunctions[funcName]
+	if !ok {
+		return
+	}
+	for _, a := range args {
+		if a == nil {
+			return // NULL in, NULL out
+		}
+	}
+	for i, kind := range kinds {
+		if kind == 0 || i >= len(args) {
+			continue
+		}
+		text, readable := temporalArgText(args[i])
+		if !readable {
+			continue // not a string or number (a temporal value, a bool, ...)
+		}
+		switch kind {
+		case datetimeArg:
+			if _, ok := parseFlexibleTime(text); !ok {
+				noteConversion(fmt.Errorf("Incorrect datetime value: '%s'", text)) //nolint:staticcheck // MySQL's message (1292)
+				return
+			}
+		case timeArg:
+			if _, ok := parseTimeArg(args[i]); ok {
+				continue
+			}
+			if _, ok := parseFlexibleTime(text); !ok {
+				noteConversion(fmt.Errorf("Truncated incorrect time value: '%s'", text)) //nolint:staticcheck // MySQL's message (1292)
+				return
+			}
+		}
+	}
+}
+
+// temporalArgText is the text of a string or number argument a date or
+// time function reads.
+func temporalArgText(v interface{}) (string, bool) {
+	switch x := v.(type) {
+	case string:
+		return x, true
+	case StringBox:
+		return x.String(), true
+	case []byte:
+		return string(x), true
+	case int64, float64:
+		return strings.TrimSpace(ValueToStringKey(x)), true
+	}
+	return "", false
+}
