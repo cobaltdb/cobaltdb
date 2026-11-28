@@ -46,3 +46,37 @@ func TestJSONValuesIntoTemporalColumns(t *testing.T) {
 		}
 	}
 }
+
+// A JSON value written to an integer, DOUBLE or DECIMAL column: numbers as
+// they are, true/false 1/0, a string by its number when it is exactly one,
+// anything else MySQL's 3156 naming the JSON expression (CAST('false' AS
+// JSON) failed with 1366, arrays with an error naming Go types). JSON text
+// expressions (CAST AS JSON, JSON_OBJECT) follow the same rules into DATE
+// columns. Values are MySQL 8.4's.
+func TestJSONValuesIntoNumericColumns(t *testing.T) {
+	db, _ := p2db(t)
+	defer func() { _ = db.Close() }()
+	sess := engine.WithSession(context.Background(), engine.NewSession())
+	mustExec(t, db, sess, "CREATE TABLE jn (id INT PRIMARY KEY, i INT, f DOUBLE, dc DECIMAL(6,2), d DATE)")
+	mustExec(t, db, sess, `INSERT INTO jn VALUES (1, JSON_EXTRACT('[true]', '$[0]'), JSON_EXTRACT('["1.5"]', '$[0]'), CAST('1.255' AS JSON), CAST('"2024-01-02"' AS JSON))`)
+	mustExec(t, db, sess, `INSERT INTO jn (id, i) VALUES (2, CAST('false' AS JSON)), (3, CAST('12' AS JSON))`)
+	mustExec(t, db, sess, `INSERT INTO jn (id, i) SELECT 4, JSON_EXTRACT('{"a": 7}', '$.a')`)
+	for sql, want := range map[string]string{
+		`INSERT INTO jn (id, i) VALUES (5, JSON_EXTRACT('["7x"]', '$[0]'))`:               "Invalid JSON value for CAST to INTEGER from column json_extract at row 1",
+		`INSERT INTO jn (id, i) VALUES (5, JSON_EXTRACT('[" 7 "]', '$[0]'))`:              "Invalid JSON value for CAST to INTEGER from column json_extract at row 1",
+		`INSERT INTO jn (id, i) VALUES (5, JSON_ARRAY(1))`:                                "Invalid JSON value for CAST to INTEGER from column json_array at row 1",
+		`INSERT INTO jn (id, f) VALUES (5, JSON_EXTRACT('["x"]', '$[0]'))`:                "Invalid JSON value for CAST to DOUBLE from column json_extract at row 1",
+		`INSERT INTO jn (id, dc) VALUES (5, JSON_EXTRACT('[{}]', '$[0]'))`:                "Invalid JSON value for CAST to DECIMAL from column json_extract at row 1",
+		`INSERT INTO jn (id, i) SELECT 5, JSON_EXTRACT('[null]', '$[0]')`:                 "Invalid JSON value for CAST to INTEGER from column json_extract at row 1",
+		`INSERT INTO jn (id, d) VALUES (5, JSON_OBJECT('a', 1))`:                          "Invalid JSON value for CAST to DATE/TIME/DATETIME/TIMESTAMP from column json_object at row 1",
+		`INSERT INTO jn (id, i) VALUES (5, JSON_UNQUOTE(JSON_EXTRACT('["7x"]', '$[0]')))`: "Data truncated for column 'i'",
+	} {
+		if _, err := db.Exec(sess, sql); err == nil || err.Error() != want {
+			t.Errorf("%s: %v, want %q", sql, err, want)
+		}
+	}
+	if got, want := rowsToStr(t, db, sess, "SELECT id, i, f, dc, d FROM jn ORDER BY id"),
+		"1|1|1.5|1.26|2024-01-02;2|0|NULL|NULL|NULL;3|12|NULL|NULL|NULL;4|7|NULL|NULL|NULL"; got != want {
+		t.Errorf("rows = %s, want %s", got, want)
+	}
+}

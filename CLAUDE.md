@@ -2729,7 +2729,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `->`/`->>` follow any column reference, qualified ones too
   (`Parser.jsonPathAfter`). An extraction written to a DATE/DATETIME/
   TIME column is its string's text, else 3156 (`jsonTemporalColumnValue`,
-  from `hexForColumn` and the INSERT ... SELECT conversion).
+  from `hexForColumn` and the INSERT ... SELECT conversion); one written to
+  a numeric column is its number, true/false 1/0, else 3156
+  (`jsonNumericColumnValue`; JSON text decoded by `decodedJSONValue`).
   JSON extractions (`->`, JSON_EXTRACT) are declared `jsonExtractDecl`:
   their Go string values are JSON strings, which the protocol quotes
   (`Rows.JSONStringColumns`, `formatJSONValues`); the canonical writer is

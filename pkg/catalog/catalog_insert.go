@@ -2824,7 +2824,9 @@ func (c *Catalog) convertSelectToValueRows(stmt *query.InsertStmt, numCols int, 
 			if textFromJSON != nil && textFromJSON[j] != nil {
 				if v, ok := jsonTemporalColumnValue(textFromJSON[j], jsonTargets[j], val, i+1); ok {
 					val = v // a JSON string's text into a DATE/TIME column
-				} else {
+				} else if v, ok := jsonNumericColumnValue(textFromJSON[j], jsonTargets[j], val, i+1); ok {
+					val = v
+				} else if jsonTargets[j].Type == "TEXT" {
 					val = query.JSONExtractionText(textFromJSON[j], val)
 				}
 			}
@@ -2989,7 +2991,7 @@ func (c *Catalog) insertSelectJSONTextColumns(stmt *query.InsertStmt, n int) ([]
 		} else if j < len(table.Columns) {
 			col = &table.Columns[j]
 		}
-		if col != nil && (col.Type == "TEXT" || temporalColumn(col)) {
+		if col != nil && (col.Type == "TEXT" || temporalColumn(col) || numericTargetColumn(col) && query.JSONOperandKind(item) != 0) {
 			out[j], targets[j] = item, col
 			found = true
 		}

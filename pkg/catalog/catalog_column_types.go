@@ -948,6 +948,9 @@ func hexForColumn(expr query.Expression, col *ColumnDef, val interface{}) interf
 	if v, ok := jsonTemporalColumnValue(expr, col, val, 0); ok {
 		return v
 	}
+	if v, ok := jsonNumericColumnValue(expr, col, val, 0); ok {
+		return v
+	}
 	if col.Type == "TEXT" {
 		// A JSON value written to a text column is its JSON text, as in
 		// MySQL: j->'$.k' of "v" stores '"v"', an array '[1, 2]' (the Go
@@ -966,18 +969,111 @@ func hexForColumn(expr query.Expression, col *ColumnDef, val interface{}) interf
 // "Invalid JSON value for CAST to DATE/TIME/DATETIME/TIMESTAMP" (the
 // error of a strict data change, else a warning and NULL).
 func jsonTemporalColumnValue(expr query.Expression, col *ColumnDef, val interface{}, row int) (interface{}, bool) {
-	if val == nil || !temporalColumn(col) || query.JSONOperandKind(expr) != 2 {
+	kind := query.JSONOperandKind(expr)
+	if val == nil || kind == 0 || !temporalColumn(col) {
 		return nil, false
 	}
-	switch val.(type) {
+	v, ok := decodedJSONValue(kind, val)
+	if !ok {
+		return nil, false
+	}
+	switch v.(type) {
 	case string, StringBox:
-		return val, true
+		return v, true
 	}
 	if row == 0 {
 		row = warningRowNumber()
 	}
-	noteConversion(fmt.Errorf("Invalid JSON value for CAST to DATE/TIME/DATETIME/TIMESTAMP from column json_extract at row %d", row)) //nolint:staticcheck // MySQL's message (3156)
+	noteConversion(fmt.Errorf("Invalid JSON value for CAST to DATE/TIME/DATETIME/TIMESTAMP from column %s at row %d", jsonSourceName(expr), row)) //nolint:staticcheck // MySQL's message (3156)
 	return nil, true
+}
+
+// jsonNumericColumnValue is a JSON value (an extraction, CAST AS JSON, a
+// JSON function) written to an integer, DOUBLE or DECIMAL column, as
+// MySQL converts it: numbers as they are, true/false 1/0, a string by its
+// number when it is one, and anything else (a string with other text,
+// null, an array or object) 3156 "Invalid JSON value for CAST to INTEGER"
+// (DOUBLE, DECIMAL; the error of a strict data change, else a warning and
+// NULL). CAST('false' AS JSON) into an INT failed with 1366, and arrays
+// with an error naming Go types.
+func jsonNumericColumnValue(expr query.Expression, col *ColumnDef, val interface{}, row int) (interface{}, bool) {
+	kind := query.JSONOperandKind(expr)
+	if val == nil || kind == 0 || !numericTargetColumn(col) {
+		return nil, false
+	}
+	v, ok := decodedJSONValue(kind, val)
+	if !ok {
+		return nil, false
+	}
+	switch x := v.(type) {
+	case bool:
+		return boolInt(x), true
+	case int64, int, uint64, query.Decimal:
+		return x, true
+	case float64:
+		if kind == 1 && col.Type == "INTEGER" && x == math.Trunc(x) && math.Abs(x) < 9e15 {
+			return int64(x), true
+		}
+		return x, true
+	case string:
+		if x != "" && numericPrefixRe.FindString(x) == x {
+			return x, true // " 7 " is no number here
+		}
+	case StringBox:
+		if t := x.String(); t != "" && numericPrefixRe.FindString(t) == t {
+			return x, true
+		}
+	}
+	target := "DOUBLE"
+	switch {
+	case declaredLimitsFor(col.SQLType).isDecimal:
+		target = "DECIMAL"
+	case col.Type == "INTEGER" || col.Type == "BOOLEAN":
+		target = "INTEGER"
+	}
+	if row == 0 {
+		row = warningRowNumber()
+	}
+	noteConversion(fmt.Errorf("Invalid JSON value for CAST to %s from column %s at row %d", target, jsonSourceName(expr), row)) //nolint:staticcheck // MySQL's message (3156)
+	return nil, true
+}
+
+// jsonSourceName is the name MySQL's 3156 gives a JSON expression: the
+// function's (json_extract for ->), cast_as_json for CAST AS JSON.
+func jsonSourceName(e query.Expression) string {
+	if a, ok := e.(*query.AliasExpr); ok {
+		e = a.Expr
+	}
+	switch x := e.(type) {
+	case *query.FunctionCall:
+		return strings.ToLower(x.Name)
+	case *query.CastExpr:
+		return "cast_as_json"
+	}
+	return "json_extract"
+}
+
+// decodedJSONValue is the JSON value v of a JSON expression of the given
+// kind (query.JSONOperandKind): an extraction's value as given, JSON text
+// (kind 1, or an extracted array, object or null) decoded, JSON null as
+// the JSONText "null".
+func decodedJSONValue(kind int, v interface{}) (interface{}, bool) {
+	b, isText := v.(query.JSONText)
+	if kind != 1 && !isText {
+		return v, true
+	}
+	text := ValueToStringKey(v)
+	if isText {
+		text = string(b)
+	}
+	var decoded interface{}
+	if err := json.Unmarshal([]byte(text), &decoded); err != nil {
+		return nil, false
+	}
+	if decoded == nil {
+		return query.JSONText("null"), true
+	}
+	return decoded, true
 }
 
 // temporalColumn reports a declared DATE, DATETIME, TIMESTAMP or TIME

@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- JSON values written to integer, DOUBLE and DECIMAL columns follow MySQL:
+  numbers as they are, true/false as 1/0, a JSON string by its number when it
+  is exactly one, and anything else (other text, null, arrays, objects)
+  MySQL's 3156 "Invalid JSON value for CAST to INTEGER" (DOUBLE, DECIMAL)
+  naming the JSON expression. `CAST('false' AS JSON)` into an INT stored
+  nothing (1366), and arrays failed with an error naming Go types. JSON text
+  expressions (CAST AS JSON, JSON_OBJECT, ...) written to DATE/TIME columns
+  follow the same rules as extractions.
 - A qualified column takes the JSON operators: `t.doc->'$.k'` and
   `t.doc->>'$.k'` (also after a keyword-named or backquoted table) were a
   syntax error (1064) in SELECT, WHERE, UPDATE ... SET and DELETE; only an
