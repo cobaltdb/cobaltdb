@@ -1246,7 +1246,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     `temporalArgFunctions`, called after the scalar handlers), and a
     comparison with a NULL left operand does not evaluate its right one
     (`BinaryExpr.Evaluate`, MySQL's Arg_comparator), so it raises
-    nothing. DECIMAL writes note rounded digits (`decimalRounded`, note 1265;
+    nothing. The query package reports its conversions through
+    `query.ConversionNoter` (the catalog's EvalContext): integer
+    parameters read from text (`noteIntegerTruncation`). DECIMAL writes note rounded digits (`decimalRounded`, note 1265;
     `lenientDecimalText` for '2.25abc').
   - **Collations** (`catalog_collation.go`). Strings compare byte-wise
     (`utf8mb4_bin`, `catalog.DefaultCollation`) unless a column has a

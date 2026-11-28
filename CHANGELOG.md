@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- An integer parameter given text that is not an integer (LEFT('abc',
+  '2x'), REPEAT('a', '1.5'), ROUND(x, '2z'), ELT('2x', ...)) warns with
+  MySQL's 1292 "Truncated incorrect INTEGER value", and a strict data
+  change fails with it.
 - Date and time functions that cannot read their argument (YEAR('abc'),
   DATE('2024-13-01'), HOUR('x'), DATEDIFF('2024-02-30', ...),
   STR_TO_DATE with a non-matching value) warn as MySQL does (1292

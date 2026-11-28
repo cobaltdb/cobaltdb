@@ -64,7 +64,38 @@ func integerArguments(fn string, exprs []Expression, args []interface{}, ev Eval
 				continue
 			}
 		}
+		if text {
+			noteIntegerTruncation(ev, args[i])
+		}
 		args[i] = integerArgument(args[i])
+	}
+}
+
+// ConversionNoter is implemented by evaluators that record MySQL's
+// conversion warnings, which its strict mode makes the error of a data
+// change (the catalog's EvalContext).
+type ConversionNoter interface {
+	NoteConversion(err error)
+}
+
+// noteIntegerTruncation records MySQL's 1292 for a text an integer
+// parameter reads only the start of (LEFT('abcd', '2x'), '1.5'); a text
+// that is an integer, spaces around it, is read whole.
+func noteIntegerTruncation(ev Evaluator, v interface{}) {
+	var s string
+	switch x := v.(type) {
+	case string:
+		s = x
+	case []byte:
+		s = string(x)
+	default:
+		return
+	}
+	if _, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64); err == nil {
+		return
+	}
+	if cn, ok := ev.(ConversionNoter); ok {
+		cn.NoteConversion(fmt.Errorf("Truncated incorrect INTEGER value: '%s'", s)) //nolint:staticcheck // MySQL's message (1292)
 	}
 }
 

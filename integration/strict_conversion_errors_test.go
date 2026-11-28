@@ -45,6 +45,8 @@ func TestStrictConversionErrors(t *testing.T) {
 			"INSERT INTO w SELECT id + 10, s, y FROM w WHERE s = 0": "Truncated incorrect DOUBLE value: 'abc'",
 			"INSERT INTO w VALUES (9, 'q', CAST('5z' AS SIGNED))":   "Truncated incorrect INTEGER value: '5z'",
 			"INSERT INTO w VALUES (9, 'q', '3x' + 1)":               "Truncated incorrect DOUBLE value: '3x'",
+			"INSERT INTO w VALUES (9, LEFT('abc', 'x'), 0)":         "Truncated incorrect INTEGER value: 'x'",
+			"UPDATE w SET s = REPEAT('a', '2z')":                    "Truncated incorrect INTEGER value: '2z'",
 		} {
 			reset()
 			_, err := db.Exec(ctx, sql)

@@ -236,6 +236,10 @@ func noteConversion(cond error) {
 	noteWarning(cond)
 }
 
+// NoteConversion is noteConversion for the query package's conversions
+// (query.ConversionNoter).
+func (ctx *EvalContext) NoteConversion(err error) { noteConversion(err) }
+
 // pendingConversions counts bound statements holding a conversion error,
 // so the writers' checks (pendingConversionError) cost an atomic load.
 var pendingConversions atomic.Int64
