@@ -170,3 +170,52 @@ func TestTemporalFunctionArgumentErrors(t *testing.T) {
 		}
 	}
 }
+
+// CAST(text AS DECIMAL) warned "Truncated incorrect DOUBLE value: 'x'"
+// (trimmed) where MySQL says DECIMAL and keeps the text as given, and CAST
+// of a column read every value like a literal: MySQL reads a TEXT/BLOB
+// column quietly as DECIMAL (1366 when it holds no number) and as DOUBLE
+// (with a VARCHAR value its length check misses), so `UPDATE ... WHERE
+// CAST(t AS DOUBLE) = 0` over a TEXT 'x' failed (1292) where MySQL
+// updates the row.
+func TestDecimalCastConversions(t *testing.T) {
+	db, _ := p2db(t)
+	defer func() { _ = db.Close() }()
+	sess := engine.WithSession(context.Background(), engine.NewSession())
+	for sql, want := range map[string]string{
+		"SELECT CAST(' x' AS DECIMAL(6,2))":  "Warning|1292|Truncated incorrect DECIMAL value: ' x'",
+		"SELECT CAST('1e2z' AS DECIMAL)":     "Warning|1292|Truncated incorrect DECIMAL value: '1e2z'",
+		"SELECT CAST(' x' AS DOUBLE)":        "Warning|1292|Truncated incorrect DOUBLE value: ' x'",
+		"SELECT CAST(' 2.5 ' AS DECIMAL(3))": "",
+	} {
+		rowsToStr(t, db, sess, sql)
+		if got := rowsToStr(t, db, sess, "SHOW WARNINGS"); got != want {
+			t.Errorf("%s: warnings %q, want %q", sql, got, want)
+		}
+	}
+	if _, err := db.Exec(sess, "CREATE TABLE cdt (id INT PRIMARY KEY, d DECIMAL(5,2))"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(sess, "INSERT INTO cdt VALUES (1, CAST('3x' AS DECIMAL(5,2)))"); err == nil || err.Error() != "Truncated incorrect DECIMAL value: '3x'" {
+		t.Errorf("strict INSERT of CAST('3x' AS DECIMAL): %v", err)
+	}
+
+	mustExec(t, db, sess, "CREATE TABLE cdc (id INT PRIMARY KEY, s VARCHAR(10), t TEXT, b BLOB)")
+	mustExec(t, db, sess, "INSERT INTO cdc VALUES (1, 'ab', '5z', '6q'), (2, '5xy', 'x', 'y')")
+	rowsToStr(t, db, sess, "SELECT CAST(t AS DECIMAL), CAST(b AS DECIMAL), CAST(s AS DECIMAL) FROM cdc WHERE id = 2")
+	const want = "Warning|1366|Incorrect DECIMAL value: '0' for column '' at row -1;" +
+		"Warning|1366|Incorrect DECIMAL value: '0' for column '' at row -1;" +
+		"Warning|1292|Truncated incorrect DECIMAL value: '5xy'"
+	if got := rowsToStr(t, db, sess, "SHOW WARNINGS"); got != want {
+		t.Errorf("column DECIMAL casts warned %q, want %q", got, want)
+	}
+	mustExec(t, db, sess, "UPDATE cdc SET id = id + 10 WHERE CAST(t AS DOUBLE) = 0")
+	mustExec(t, db, sess, "UPDATE cdc SET id = id + 20 WHERE CAST(s AS DOUBLE) = 0")
+	mustExec(t, db, sess, "UPDATE cdc SET id = id + 40 WHERE id = 21 AND CAST(b AS DECIMAL) = 6")
+	if _, err := db.Exec(sess, "UPDATE cdc SET id = 0 WHERE CAST(t AS DECIMAL) = 0"); err == nil || err.Error() != "Incorrect DECIMAL value: '0' for column '' at row -1" {
+		t.Errorf("strict UPDATE over a TEXT 'x' cast AS DECIMAL: %v", err)
+	}
+	if got, want := rowsToStr(t, db, sess, "SELECT id FROM cdc ORDER BY id"), "12;61"; got != want {
+		t.Errorf("ids = %s, want %s", got, want)
+	}
+}

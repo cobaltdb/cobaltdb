@@ -51,6 +51,7 @@ func TestMySQLErrorCodesForTypeErrors(t *testing.T) {
 		{"Expression of functional index 'k2' contains a disallowed function.", 3758, "HY000"},
 		{"Incorrect datetime value: 'x' for function str_to_date", 1411, "HY000"},
 		{"Truncated incorrect time value: 'x'", 1292, "22007"},
+		{"Incorrect DECIMAL value: '0' for column '' at row -1", 1366, "HY000"},
 	} {
 		code := mysqlErrorCode(errors.New(tc.msg))
 		if code != tc.code || mysqlSQLState(code) != tc.state {

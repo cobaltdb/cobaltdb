@@ -1252,7 +1252,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     TEXT/BLOB columns as numbers quietly, and VARCHAR values its length
     check misses (`EvalContext.QuietNumber`, through
     `query.QuietNumberEvaluator`/`lobNumber` in comparisons with numbers,
-    arithmetic, IN lists of numbers and BETWEEN numbers). Queries a data
+    arithmetic, IN lists of numbers and BETWEEN numbers, CAST AS DOUBLE;
+    CAST AS DECIMAL warns DECIMAL with the text as given and reads a
+    TEXT/BLOB column quietly, 1366 without a number, `decimalCastText`,
+    `query.LOBColumnEvaluator`). Queries a data
     change runs for itself (`withinDataChange`: UPDATE/DELETE ... LIMIT's
     row pick, INSERT's WITH query) keep its strict binding in `DB.query`. DECIMAL writes note rounded digits (`decimalRounded`, note 1265;
     `lenientDecimalText` for '2.25abc').

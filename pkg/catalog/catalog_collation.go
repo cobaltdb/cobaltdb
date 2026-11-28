@@ -894,6 +894,22 @@ func (ctx *EvalContext) QuietNumber(e query.Expression, v interface{}) bool {
 	return len(s) == parsed+2*lengthBytes
 }
 
+// LOBColumn reports a TEXT or BLOB column (query.LOBColumnEvaluator).
+func (ctx *EvalContext) LOBColumn(e query.Expression) bool {
+	var col *ColumnDef
+	switch x := e.(type) {
+	case *query.Identifier:
+		col = ctx.columnNamed("", x.Name)
+	case *query.QualifiedIdentifier:
+		col = ctx.columnNamed(x.Table, x.Column)
+	}
+	if col == nil {
+		return false
+	}
+	t := strings.ToUpper(col.SQLType)
+	return strings.Contains(t, "TEXT") || strings.Contains(t, "BLOB")
+}
+
 func (ctx *EvalContext) ExprCollationName(e query.Expression) (string, bool) {
 	switch x := e.(type) {
 	case *query.Identifier, *query.QualifiedIdentifier:

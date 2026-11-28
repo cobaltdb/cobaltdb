@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- `CAST(text AS DECIMAL)` warns "Truncated incorrect DECIMAL value: ' x'"
+  with the text as given, as MySQL does (it said DOUBLE and trimmed the
+  text; the DOUBLE warning keeps the text as given too), which is the
+  error of a strict data change. CAST of a column reads the value as
+  MySQL's column does: a TEXT/BLOB value cast AS DECIMAL with text after
+  its number is read quietly, one with no number is 1366 "Incorrect
+  DECIMAL value: '0' for column '' at row -1" (CHAR/VARCHAR add the
+  1292), and CAST AS DOUBLE of a TEXT/BLOB column, or of a VARCHAR value
+  MySQL's length check misses, is quiet: `UPDATE t ... WHERE CAST(body AS
+  DOUBLE) = 0` over a TEXT 'x' failed with 1292 where MySQL updates it.
 - Strict-mode conversion errors follow MySQL's exceptions: TEXT and BLOB
   columns read as numbers without a warning (`DELETE FROM t WHERE body =
   0` over a TEXT 'abc' deletes it, as in MySQL), as do VARCHAR values

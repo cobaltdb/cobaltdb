@@ -598,7 +598,7 @@ func mysqlErrorCode(err error) uint16 {
 		return 1525 // ER_WRONG_VALUE: CAST('abc' AS YEAR)
 	case strings.HasPrefix(msg, "truncated incorrect "):
 		return 1292 // ER_TRUNCATED_WRONG_VALUE: a string read as a number
-	case has("invalid integer value", "invalid real value", "invalid decimal value", "incorrect integer value"):
+	case has("invalid integer value", "invalid real value", "invalid decimal value", "incorrect integer value", "incorrect decimal value: '"):
 		return 1366
 	case has("incorrect string value: '") && has("' for column '"):
 		return 1366 // ER_TRUNCATED_WRONG_VALUE_FOR_FIELD: bytes that are no UTF-8

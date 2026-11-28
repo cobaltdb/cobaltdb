@@ -3135,13 +3135,14 @@ func applyCast(val interface{}, targetType string) (interface{}, error) {
 		if f, ok := toFloat64(val); ok {
 			return f, nil
 		}
-		if s, ok := toString(val); ok {
-			s = strings.TrimSpace(s)
+		if written, ok := toString(val); ok {
+			s := strings.TrimSpace(written)
 			if f, err := query.ParseDouble(s); err == nil {
 				return f, nil
 			}
-			// Leading numeric run (MySQL/SQLite): CAST('1.5xyz' AS REAL) = 1.5.
-			noteConversion(errTruncatedValue("DOUBLE", s))
+			// Leading numeric run (MySQL/SQLite): CAST('1.5xyz' AS REAL) =
+			// 1.5. MySQL's warning holds the text as given (' x').
+			noteConversion(errTruncatedValue("DOUBLE", written))
 			if prefix := leadingNumericPrefix(s); prefix != "" {
 				if f, err := query.ParseDouble(prefix); err == nil {
 					return f, nil
