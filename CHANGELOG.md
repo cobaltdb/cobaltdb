@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Functions and operators stop reading their arguments at a NULL one where
+  MySQL does: CONCAT, REPLACE, LPAD/RPAD, INSERT, SUBSTRING_INDEX, LEFT/RIGHT/
+  SUBSTRING, DATE_FORMAT, TIMEDIFF, TIMESTAMPDIFF, FIELD (0), NULLIF, the
+  bit operators, BETWEEN, LIKE, `d + INTERVAL n unit` and others return at
+  once, so a later argument raises no warning and no strict data-change error
+  (`UPDATE t SET s = CONCAT(nullable, CAST(x AS SIGNED))` no longer fails with
+  1292 on rows where the column is NULL, and `CONCAT(NULL, ~0 + 1)` is NULL,
+  not 1690). Functions that read every argument in MySQL (ROUND, REPEAT,
+  DATEDIFF, IN lists, DIV, + - * %) are unchanged.
 - The results of MySQL's formatting and hashing functions (HEX, MD5,
   SHA1/SHA2, TO_BASE64, CONV, BIN, OCT, FORMAT, DATE_FORMAT, TIME_FORMAT,
   MONTHNAME, DAYNAME, INET_NTOA, ...), CAST AS CHAR and strings built from

@@ -219,3 +219,48 @@ func TestDecimalCastConversions(t *testing.T) {
 		t.Errorf("ids = %s, want %s", got, want)
 	}
 }
+
+// MySQL's functions and operators read no argument after a NULL one that
+// ends their evaluation (CONCAT, LPAD, DATE_FORMAT, FIELD, BETWEEN, LIKE,
+// bit operators, ...), so a later argument raises no warning, nor a
+// strict data change's error; every argument was evaluated first. Others
+// (ROUND, REPEAT, IN lists, DIV, +) read them all.
+func TestNullArgumentEndsEvaluation(t *testing.T) {
+	db, _ := p2db(t)
+	defer func() { _ = db.Close() }()
+	sess := engine.WithSession(context.Background(), engine.NewSession())
+	mustExec(t, db, sess, "CREATE TABLE nz (id INT PRIMARY KEY, n INT, s VARCHAR(10), x VARCHAR(10))")
+	mustExec(t, db, sess, "INSERT INTO nz VALUES (1, NULL, NULL, '5z'), (2, 4, 'b', '7')")
+	c := "CAST(x AS SIGNED)"
+	for _, e := range []string{
+		"CONCAT(s, " + c + ")", "CONCAT('a', s, " + c + ")", "REPLACE('a', s, " + c + ")",
+		"LPAD(s, 2, " + c + ")", "SUBSTRING_INDEX(s, " + c + ", 1)", "LOCATE('a', s, " + c + ")",
+		"DATE_FORMAT(s, " + c + ")", "TIMESTAMPDIFF(DAY, s, " + c + ")", "LEFT(s, " + c + ")",
+		"FIELD(s, " + c + ")", "NULLIF(s, " + c + ")", "MAKETIME(1, n, " + c + ")",
+		"n BETWEEN " + c + " AND 9", "s LIKE " + c, "s LIKE 'a' ESCAPE " + c,
+		"n & " + c, "n << " + c, "n XOR " + c, "s + INTERVAL " + c + " DAY",
+	} {
+		rowsToStr(t, db, sess, "SELECT "+e+" FROM nz WHERE id = 1")
+		if got := rowsToStr(t, db, sess, "SHOW WARNINGS"); got != "" {
+			t.Errorf("%s over NULL warned %q", e, got)
+		}
+	}
+	for _, e := range []string{"ROUND(n, " + c + ")", "LOCATE(s, " + c + ")", "n IN (" + c + ", id)", "n DIV " + c, "n + " + c} {
+		rowsToStr(t, db, sess, "SELECT "+e+" FROM nz WHERE id = 1")
+		if got := rowsToStr(t, db, sess, "SHOW WARNINGS"); got != "Warning|1292|Truncated incorrect INTEGER value: '5z'" {
+			t.Errorf("%s over NULL warned %q, want the 1292", e, got)
+		}
+	}
+	if got, want := rowsToStr(t, db, sess, "SELECT FIELD(s, "+c+") FROM nz WHERE id = 1"), "0"; got != want {
+		t.Errorf("FIELD(NULL, ...) = %s, want %s", got, want)
+	}
+	mustExec(t, db, sess, "UPDATE nz SET s = CONCAT(s, "+c+") WHERE id = 1")
+	mustExec(t, db, sess, "UPDATE nz SET x = 'q' WHERE n BETWEEN "+c+" AND 9 OR s LIKE "+c)
+	mustExec(t, db, sess, "DELETE FROM nz WHERE (n & "+c+") = 1 OR LPAD(s, 3, "+c+") = 'zz'")
+	if _, err := db.Exec(sess, "UPDATE nz SET s = CONCAT('a', "+c+") WHERE id = 1"); err == nil || err.Error() != "Truncated incorrect INTEGER value: '5z'" {
+		t.Errorf("strict UPDATE of CONCAT('a', CAST('5z' AS SIGNED)): %v", err)
+	}
+	if got, want := rowsToStr(t, db, sess, "SELECT id, n, s, x FROM nz ORDER BY id"), "1|NULL|NULL|5z;2|4|b|7"; got != want {
+		t.Errorf("rows = %s, want %s", got, want)
+	}
+}

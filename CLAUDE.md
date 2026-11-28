@@ -1246,7 +1246,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     `temporalArgFunctions`, called after the scalar handlers), and a
     comparison with a NULL left operand does not evaluate its right one
     (`BinaryExpr.Evaluate`, MySQL's Arg_comparator), so it raises
-    nothing. The query package reports its conversions through
+    nothing; nor do bit operators, `d + INTERVAL`, BETWEEN and LIKE, and
+    functions MySQL ends at a NULL argument skip the rest
+    (`nullStopFunctions`, `pkg/query/null_argument_stop.go`, MySQL 8.4's
+    list function by function: ROUND, REPEAT, IN lists and DIV read
+    every argument). The query package reports its conversions through
     `query.ConversionNoter` (the catalog's EvalContext): integer
     parameters read from text (`noteIntegerTruncation`). MySQL reads
     TEXT/BLOB columns as numbers quietly, and VARCHAR values its length

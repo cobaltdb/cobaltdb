@@ -1489,10 +1489,11 @@ func (e *BinaryExpr) Evaluate(ev Evaluator) (interface{}, error) {
 			return v, nil
 		}
 	}
-	if left == nil && e.Operator != TokenNullSafeEq && isCollatedComparison(e.Operator) {
-		// MySQL's comparators read the right operand only when the left
-		// is not NULL: d = DATE('x') over a NULL d raises no warning, nor
-		// a strict data change's error.
+	if left == nil && (e.Operator != TokenNullSafeEq && isCollatedComparison(e.Operator) || isBitOperator(e.Operator) ||
+		(e.Operator == TokenPlus || e.Operator == TokenMinus) && isIntervalExpr(e.Right)) {
+		// MySQL's comparators, bit operators and date + INTERVAL read the
+		// right operand only when the left is not NULL: d = DATE('x') over
+		// a NULL d raises no warning, nor a strict data change's error.
 		return nil, nil
 	}
 	right, err := e.Right.Evaluate(ev)
@@ -2151,12 +2152,17 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 		}
 	}
 	args := make([]interface{}, len(e.Args))
+	stop := nullStopCount(e.Name, len(e.Args))
 	for i, arg := range e.Args {
 		v, err := arg.Evaluate(ev)
 		if err != nil {
 			return nil, err
 		}
 		args[i] = v
+		if v == nil && i < stop && i+1 < len(e.Args) {
+			// MySQL reads no argument after this NULL (null_argument_stop.go).
+			return nullStopResult(e.Name), nil
+		}
 	}
 	embedJSONArguments(e.Name, e.Args, args, ev)
 	jsonExtractionsAsText(e.Name, e.Args, args)
@@ -3119,6 +3125,9 @@ func (e *BetweenExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
+	if val == nil {
+		return nil, nil // MySQL reads no bound of a NULL value
+	}
 	lower, err := e.Lower.Evaluate(ev)
 	if err != nil {
 		return nil, err
@@ -3330,6 +3339,9 @@ func (e *LikeExpr) Evaluate(ev Evaluator) (interface{}, error) {
 	val, err := e.Expr.Evaluate(ev)
 	if err != nil {
 		return nil, err
+	}
+	if val == nil {
+		return nil, nil // MySQL reads no pattern for a NULL value
 	}
 	pattern, err := e.Pattern.Evaluate(ev)
 	if err != nil {
