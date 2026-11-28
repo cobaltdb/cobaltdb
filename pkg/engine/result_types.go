@@ -905,6 +905,9 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 		if strings.ContainsAny(raw, "eE") {
 			return 0, scaleUnknown
 		}
+		if unsignedLiteral(raw) {
+			return 0, scaleInteger // BIGINT UNSIGNED
+		}
 		if query.BigIntegerLiteral(raw) {
 			return 0, scaleDecimal // DECIMAL(n,0), as MySQL reads it
 		}
@@ -1810,6 +1813,10 @@ func decimalPrecision(expr query.Expression, lookup func(qualifier, column strin
 				return 14 + fsp, true
 			case "TIME":
 				return 7 + fsp, true
+			case "DATE":
+				return 8, true // d + 1.5 is DECIMAL(10,1)
+			case "YEAR":
+				return 4, true
 			}
 		}
 		hint := declaredHint(t)

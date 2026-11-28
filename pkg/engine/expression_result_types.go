@@ -138,6 +138,9 @@ func integerLiteralType(e query.Expression) (string, bool) {
 		e, neg = u.Expr, true
 	}
 	n, ok := e.(*query.NumberLiteral)
+	if ok && !neg && unsignedLiteral(n.Raw) {
+		return "BIGINT UNSIGNED", true
+	}
 	if !ok || n.Raw == "" || strings.ContainsAny(n.Raw, ".eExX") || query.BigIntegerLiteral(n.Raw) {
 		return "", false
 	}

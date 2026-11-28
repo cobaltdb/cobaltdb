@@ -175,8 +175,8 @@ func integerArithmeticLength(e query.Expression, lookup func(qualifier, column s
 	default:
 		return 0, false
 	}
-	l, lok := integerOperandLength(b.Left, lookup, depth+1)
-	r, rok := integerOperandLength(b.Right, lookup, depth+1)
+	l, lok := arithmeticOperandLength(b.Left, lookup, depth+1)
+	r, rok := arithmeticOperandLength(b.Right, lookup, depth+1)
 	if !lok || !rok {
 		return 0, false
 	}
@@ -184,6 +184,41 @@ func integerArithmeticLength(e query.Expression, lookup func(qualifier, column s
 		return l + r, true
 	}
 	return maxInt(l, r) + 1, true
+}
+
+// arithmeticOperandLength is integerOperandLength, or for a DATE,
+// DATETIME, TIMESTAMP or TIME column without fractional seconds and a
+// YEAR column the digits of the number arithmetic reads it as: d + 0 is
+// int, t + 0 bigint, as MySQL types them also with no rows to read (a
+// COM_STMT_PREPARE probe, CREATE TABLE ... AS SELECT over an empty table).
+func arithmeticOperandLength(e query.Expression, lookup func(qualifier, column string) string, depth int) (int, bool) {
+	if n, ok := integerOperandLength(e, lookup, depth); ok {
+		return n, true
+	}
+	var typ string
+	switch x := e.(type) {
+	case *query.Identifier:
+		typ = lookup("", x.Name)
+	case *query.QualifiedIdentifier:
+		typ = lookup(x.Table, x.Column)
+	default:
+		return 0, false
+	}
+	upper := strings.ToUpper(strings.TrimSpace(typ))
+	if i := strings.IndexByte(upper, '('); i >= 0 && !strings.HasPrefix(upper[i:], "(0)") {
+		return 0, false // fractional seconds: DECIMAL
+	}
+	switch hintBase(upper) {
+	case "DATE":
+		return 8, true
+	case "DATETIME", "TIMESTAMP":
+		return 14, true
+	case "TIME":
+		return 7, true
+	case "YEAR":
+		return 4, true
+	}
+	return 0, false
 }
 
 // integerOperandLength is the display length of a signed integer-valued
@@ -261,6 +296,9 @@ func integerArithmeticType(e query.Expression, lookup func(qualifier, column str
 	case *query.UnaryExpr:
 		if x.Operator == query.TokenMinus { // -i is INT's length
 			n, ok = integerOperandLength(x, lookup, 0)
+			if !ok && yearOperand(x.Expr, lookup) {
+				n, ok = 5, true // -y is int
+			}
 		}
 	}
 	if !ok {
@@ -328,6 +366,8 @@ func unsignedIntegerExpr(e query.Expression, lookup func(qualifier, column strin
 		return false
 	}
 	switch x := e.(type) {
+	case *query.NumberLiteral:
+		return unsignedLiteral(x.Raw) // 18446744073709551615 + 0 is BIGINT UNSIGNED
 	case *query.Identifier, *query.QualifiedIdentifier:
 		var typ string
 		if id, ok := x.(*query.Identifier); ok {
@@ -399,6 +439,15 @@ func integerDecimalPrecision(sqlType string) (int, bool) {
 // column, an argument bound to a float, an exponent literal or another
 // such expression), which MySQL types DOUBLE whatever the other operand.
 func doubleArithmetic(e query.Expression, lookup func(qualifier, column string) string, depth int) bool {
+	if u, isUnary := e.(*query.UnaryExpr); isUnary && u.Operator == query.TokenMinus && depth == 0 {
+		// -s of a text column and -d of a temporal one are DOUBLE.
+		if _, ok := arithmeticOperandLength(u.Expr, lookup, 1); ok && !yearOperand(u.Expr, lookup) {
+			if _, integer := integerOperandLength(u.Expr, lookup, 1); !integer {
+				return true
+			}
+		}
+		return doubleOperand(u.Expr, lookup, 1)
+	}
 	b, ok := e.(*query.BinaryExpr)
 	if !ok || depth > 32 {
 		return false
@@ -577,4 +626,29 @@ func ifnullIntegerType(e query.Expression, lookup func(qualifier, column string)
 		t += " UNSIGNED"
 	}
 	return t, true
+}
+
+// unsignedLiteral reports an integer literal past BIGINT that BIGINT
+// UNSIGNED holds (9223372036854775808 to 18446744073709551615): MySQL
+// types it BIGINT UNSIGNED, and only larger ones DECIMAL.
+func unsignedLiteral(raw string) bool {
+	if !query.BigIntegerLiteral(raw) || strings.HasPrefix(raw, "-") {
+		return false
+	}
+	_, err := strconv.ParseUint(raw, 10, 64)
+	return err == nil
+}
+
+// yearOperand reports a YEAR column.
+func yearOperand(e query.Expression, lookup func(qualifier, column string) string) bool {
+	var typ string
+	switch x := e.(type) {
+	case *query.Identifier:
+		typ = lookup("", x.Name)
+	case *query.QualifiedIdentifier:
+		typ = lookup(x.Table, x.Column)
+	default:
+		return false
+	}
+	return hintBase(strings.ToUpper(strings.TrimSpace(typ))) == "YEAR"
 }

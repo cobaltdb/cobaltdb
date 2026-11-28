@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Integer literals from 9223372036854775808 to 18446744073709551615 are
+  BIGINT UNSIGNED, as in MySQL (they were DECIMAL in result metadata and in
+  CREATE TABLE ... AS SELECT); larger ones stay DECIMAL. Arithmetic over
+  DATE/DATETIME/TIMESTAMP/TIME/YEAR columns has MySQL's types also when no
+  row is read (prepared statement metadata, CREATE TABLE ... AS SELECT over
+  an empty table): `d + 0` is int, `t + 0` bigint, `y + 0` int unsigned,
+  `d + 1.5` DECIMAL(10,1), and `-s` of a text column DOUBLE; they were TEXT.
 - Date and time functions warn when they read a date-time string up to
   junk, as MySQL does: `YEAR('2024-01-01x')` gives 1292 "Truncated incorrect
   date value: '2024-01-01x'" ("datetime value" when the part read has a time,
