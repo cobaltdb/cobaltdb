@@ -89,7 +89,11 @@ The Catalog is the central execution engine. It manages tables, indexes, and exe
   and TIMEDIFF keep the wider argument's fractional digits,
   `addTimeHandler`, `padTimeFraction`; ADDTIME/SUBTIME of a string or
   number first argument are MySQL's string result instead, six digits
-  with microseconds, none without, `untypedAddTimeResult`), and
+  with microseconds, none without, `untypedAddTimeResult`;
+  TIME/TIMEDIFF/MAKETIME get DOUBLE and DECIMAL arguments as Decimals at
+  their digits, `query.timeFractionArguments`, read by
+  `argFractionDigits`; a string time read up to junk warns 1292,
+  `noteTruncatedTimeArguments`), and
   `integration/mysql_more_functions_test.go` holds MySQL 8.4's results.
   FORMAT of a DOUBLE argument is rounded half to even before the handler
   (`FunctionCall.Evaluate` through `roundApproximate`) and every FORMAT

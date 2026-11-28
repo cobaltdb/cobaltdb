@@ -43,6 +43,7 @@ var temporalArgFunctions = map[string][]temporalArgKind{
 // results or functions, or when an argument was NULL.
 func noteTemporalArgument(funcName string, args []interface{}, result interface{}) {
 	if result != nil {
+		noteTruncatedTimeArguments(funcName, args)
 		return
 	}
 	if funcName == "STR_TO_DATE" {
@@ -100,4 +101,24 @@ func temporalArgText(v interface{}) (string, bool) {
 		return strings.TrimSpace(ValueToStringKey(x)), true
 	}
 	return "", false
+}
+
+// noteTruncatedTimeArguments records MySQL's 1292 for each string time
+// argument read up to junk ('10:30x' is 10:30:00): HOUR('10:30x') warns
+// "Truncated incorrect time value: '10:30x'", the error of a strict data
+// change.
+func noteTruncatedTimeArguments(funcName string, args []interface{}) {
+	kinds, ok := temporalArgFunctions[funcName]
+	if !ok {
+		return
+	}
+	for i, kind := range kinds {
+		if kind != timeArg || i >= len(args) || !arithmeticText(args[i]) {
+			continue
+		}
+		full, _ := temporalArgText(args[i])
+		if _, read, ok := parseTimeArgText(args[i]); ok && read != strings.TrimSpace(full) {
+			noteConversion(fmt.Errorf("Truncated incorrect time value: '%s'", full)) //nolint:staticcheck // MySQL's message (1292)
+		}
+	}
 }

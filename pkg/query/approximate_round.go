@@ -49,6 +49,8 @@ func approximateExpr(e Expression, ev Evaluator, depth int) bool {
 		return strings.ContainsAny(x.Raw, "eE") && !strings.ContainsAny(x.Raw, "xX")
 	case *AliasExpr:
 		return approximateExpr(x.Expr, ev, depth+1)
+	case *CastExpr:
+		return !x.Array && isDoubleCastType(x.TypeName) // CAST(2.5 AS DOUBLE)
 	case *UnaryExpr:
 		return approximateExpr(x.Expr, ev, depth+1)
 	case *BinaryExpr:

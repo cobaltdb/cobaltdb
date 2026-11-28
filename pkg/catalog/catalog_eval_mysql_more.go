@@ -190,7 +190,7 @@ func timeFunc(args []interface{}) (interface{}, error) {
 	if !ok {
 		return nil, nil
 	}
-	n := fractionDigits(text)
+	n := argFractionDigits(args[0], text)
 	if n == 0 {
 		return formatTimeValue(d), nil
 	}
@@ -730,7 +730,15 @@ var mysqlMoreHandlers = map[string]functionHandler{
 		if !ok1 || !ok2 || len(args) < 3 || args[2] == nil || m < 0 || m > 59 {
 			return nil, nil
 		}
-		s, ok := toFloat64(args[2])
+		text := arithmeticText(args[2])
+		if text {
+			// MySQL reads the seconds as a DECIMAL: '3.5x' is 3.5, warned.
+			raw := ValueToStringKey(args[2])
+			if t := strings.TrimSpace(raw); numericPrefixRe.FindString(t) != t {
+				noteConversion(fmt.Errorf("Truncated incorrect DECIMAL value: '%s'", raw)) //nolint:staticcheck // MySQL's message (1292)
+			}
+		}
+		s, ok := toFloat64(quietArithmeticOperand(args[2]))
 		if !ok || s < 0 || s >= 60 {
 			return nil, nil
 		}
@@ -738,7 +746,18 @@ var mysqlMoreHandlers = map[string]functionHandler{
 		if h < 0 {
 			sign, h = -1, -h
 		}
-		return formatTimeValue(sign * (time.Duration(h)*time.Hour + time.Duration(m)*time.Minute + time.Duration(s*float64(time.Second)))), nil
+		out := formatTimeValue(sign * (time.Duration(h)*time.Hour + time.Duration(m)*time.Minute + time.Duration(math.Round(s*1e6))*time.Microsecond))
+		if text {
+			out = padTimeFraction(out, 6) // a string second: six digits, as in MySQL
+		} else if d, isDec := args[2].(query.Decimal); isDec {
+			// A DECIMAL or DOUBLE second keeps its digits (FunctionCall.Evaluate
+			// passes them, timeFractionArguments): MAKETIME(1, 2, 3.50) is
+			// 01:02:03.50.
+			if _, frac, found := strings.Cut(string(d), "."); found {
+				out = padTimeFraction(out, min(len(frac), 6))
+			}
+		}
+		return out, nil
 	},
 	"SEC_TO_TIME": func(args []interface{}) (interface{}, error) {
 		if len(args) < 1 || args[0] == nil {
@@ -795,7 +814,7 @@ var mysqlMoreHandlers = map[string]functionHandler{
 		}
 		// The result has the wider argument's fractional digits:
 		// TIMEDIFF('10:00:00.50', '01:00:00') is '09:00:00.50'.
-		frac := max(fractionDigits(a), fractionDigits(b))
+		frac := max(argFractionDigits(args[0], a), argFractionDigits(args[1], b))
 		switch ka {
 		case 2:
 			ta, _ := parseFlexibleTime(a)
@@ -1246,6 +1265,28 @@ func timestampFunc(args []interface{}) (interface{}, error) {
 }
 
 // fractionDigits counts the fractional-second digits of a time text.
+// argFractionDigits is the fractional digits a TIME function's argument
+// gives its result: a DECIMAL's scale (a DOUBLE comes as a Decimal of six
+// digits, query.timeFractionArguments), else the time text's digits.
+func argFractionDigits(v interface{}, text string) int {
+	if d, ok := v.(query.Decimal); ok {
+		if _, frac, found := strings.Cut(string(d), "."); found {
+			return min(len(frac), 6)
+		}
+		return 0
+	}
+	if arithmeticText(v) {
+		// A string in number form keeps its digits too: TIME('1.50') is
+		// 00:00:01.50.
+		if m := numericPrefixRe.FindString(strings.TrimSpace(text)); m != "" && !strings.ContainsAny(m, "eE") {
+			if _, frac, found := strings.Cut(m, "."); found {
+				return min(len(frac), 6)
+			}
+		}
+	}
+	return fractionDigits(text)
+}
+
 func fractionDigits(s string) int {
 	i := strings.LastIndexByte(s, '.')
 	if i < 0 || !strings.Contains(s[:i], ":") {

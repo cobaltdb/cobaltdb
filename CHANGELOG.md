@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- TIME(), TIMEDIFF() and MAKETIME() show MySQL's fractional digits for
+  number arguments: a DECIMAL's scale (TIME(d) of a DECIMAL(6,2) 3.5 is
+  `00:00:03.50`, was `00:00:03.5`), six for a DOUBLE (`TIME(3.5e0)` is
+  `00:00:03.500000`) and for a string second of MAKETIME, and a string in
+  number form keeps its digits (`TIME('1.50')`). MAKETIME rounds its seconds
+  to microseconds instead of truncating. `CAST(x AS DOUBLE)` counts as a
+  DOUBLE: `ROUND(CAST(2.5 AS DOUBLE))` is 2 (half to even), and
+  `CAST(0.1 AS DOUBLE) + CAST(0.2 AS DOUBLE)` is 0.30000000000000004. A time
+  string read up to junk (`HOUR('10:30x')`) warns 1292 "Truncated incorrect
+  time value", which strict data changes turn into an error, as in MySQL.
 - Functions and operators stop reading their arguments at a NULL one where
   MySQL does: CONCAT, REPLACE, LPAD/RPAD, INSERT, SUBSTRING_INDEX, LEFT/RIGHT/
   SUBSTRING, DATE_FORMAT, TIMEDIFF, TIMESTAMPDIFF, FIELD (0), NULLIF, the

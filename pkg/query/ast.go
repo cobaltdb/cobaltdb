@@ -2281,6 +2281,7 @@ func (e *FunctionCall) Evaluate(ev Evaluator) (interface{}, error) {
 			args[0] = Decimal(FloatAtScale(f, s)) // its scale shows
 		}
 	}
+	timeFractionArguments(e.Name, e.Args, args, ev)
 	if positions, ok := timeAsDateArguments[strings.ToUpper(e.Name)]; ok && len(e.Args) == len(args) {
 		timeArgumentsAsDatetimes(positions, e.Args, args, ev)
 	}
