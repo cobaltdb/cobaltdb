@@ -2648,7 +2648,16 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `buildGroupByGroups`, `groupState` keeps the first row pruned to the
   columns read, `firstRowColumns`, detached from the scan's bytes,
   `detachValue`); `TestGroupStreamingMatchesFullPass` compares it with
-  the full pass. An append
+  the full pass. Join reads screen each base table by the conditions
+  over it alone (`joinTableFilters`, `catalog_join_pushdown.go`: WHERE
+  conjuncts over the main or an inner-joined table, ON conjuncts over the
+  join's own table; no RIGHT/FULL joins or AS OF), quietly
+  (`quietRowFilter`: a row raising an error, warning or conversion error is
+  kept; the WHERE and ON keep every conjunct), in the scan
+  (`loadMainTableRowsFiltered`, `resolveJoinTable` streaming
+  `streamTableValues`) and on the index paths (`joinMainRows`,
+  `joinTableRows`); `TestJoinPushdownMatchesUnscreenedJoin` compares it
+  with `SetJoinPushdown(false)`. An append
   to the rightmost leaf splits off only the new entry (`put`'s
   appending, and the matching internal split). A new database of paged trees keeps a tree registry (a
   paged tree named by the meta page's `RegistryID`, `btree/registry.go`:

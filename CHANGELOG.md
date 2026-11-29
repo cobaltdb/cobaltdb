@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Joins screen each table while reading it by the conditions over that
+  table alone (WHERE conjuncts over the main table or an inner-joined
+  table, ON conjuncts over a joined table), as MySQL attaches them to the
+  table, so rows they rule out are never held: an unindexed join of a 1M
+  row table with `WHERE t.k < 5000` went from 961 MB to 84 MB RSS, and a
+  nested-loop join that timed out after 30 s with 929 MB now takes 4 s and
+  132 MB. Joined tables are read in key order a batch at a time instead of
+  through a copy of every row. The screen is quiet: a row whose condition
+  raises an error or a warning is kept, and the WHERE and ON still run on
+  the joined rows, so results, row order and warnings are unchanged
+  (`catalog.SetJoinPushdown(false)` turns it off). Joins without such
+  conditions still hold their tables.
 - GROUP BY streams when every select item is a plain COUNT/SUM/AVG/MIN/MAX
   (no DISTINCT, FILTER or ORDER BY inside) or a value of the group's first
   row: the table is read in key order 8192 rows at a time, each batch
