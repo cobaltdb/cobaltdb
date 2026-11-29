@@ -1733,28 +1733,7 @@ func (c *Catalog) applyOrderBy(rows [][]interface{}, selectCols []selectColInfo,
 	if len(rows) == 0 || len(orderBy) == 0 {
 		return rows
 	}
-
-	// Resolve each ORDER BY expression to a column index ONCE, up front.
-	// Doing this inside the sort comparator repeated the (allocating)
-	// case-insensitive name resolution O(n log n) times.
-	colIdxs := make([]int, len(orderBy))
-	folds := make([]foldKind, len(orderBy))
-	enums := make([][]string, len(orderBy))
-	jsonKinds := make([]int, len(orderBy)) // JSON values sort in MySQL's JSON order
-	for obIdx, ob := range orderBy {
-		colIdxs[obIdx] = resolveOrderByColumnIndex(ob.Expr, obIdx, selectCols)
-		jsonKinds[obIdx] = query.JSONOperandKind(ob.Expr)
-		if colIdxs[obIdx] >= 0 && colIdxs[obIdx] < len(selectCols) {
-			folds[obIdx] = selectCols[colIdxs[obIdx]].folds
-			enums[obIdx] = selectCols[colIdxs[obIdx]].enum
-			if jsonKinds[obIdx] == 0 && selectCols[colIdxs[obIdx]].originalExpr != nil {
-				jsonKinds[obIdx] = query.JSONOperandKind(selectCols[colIdxs[obIdx]].originalExpr)
-			}
-			if jsonKinds[obIdx] == 0 {
-				jsonKinds[obIdx] = selectCols[colIdxs[obIdx]].jsonKind
-			}
-		}
-	}
+	order := newRowOrder(selectCols, orderBy)
 
 	// Each row's keys are read (and folded, or mapped to ENUM positions)
 	// once, and row indexes are sorted with the original position
@@ -1763,78 +1742,17 @@ func (c *Catalog) applyOrderBy(rows [][]interface{}, selectCols []selectColInfo,
 	// column over 100k rows took twice as long as an integer one).
 	// Stable: tied rows keep their order (key order, or reversed for a
 	// backward index walk, indexBackwardTies), as MySQL returns them.
-	type orderKey struct {
-		raw, cmp interface{}
-		missing  bool
-	}
-	keys := make([]orderKey, len(rows)*len(orderBy))
+	n := len(orderBy)
+	keys := make([]orderKey, len(rows)*n)
 	for r, row := range rows {
-		for obIdx := range orderBy {
-			k := &keys[r*len(orderBy)+obIdx]
-			colIdx := colIdxs[obIdx]
-			if colIdx < 0 || colIdx >= len(row) {
-				k.missing = true
-				continue
-			}
-			k.raw = row[colIdx]
-			k.cmp = k.raw
-			if k.raw != nil {
-				if enums[obIdx] != nil {
-					k.cmp = enumOrdinal(enums[obIdx], k.raw)
-				} else if folds[obIdx].on() {
-					k.cmp = folds[obIdx].fold(k.raw)
-				}
-			}
-		}
-	}
-	compareRows := func(i, j int) int {
-		for obIdx, ob := range orderBy {
-			ki, kj := &keys[i*len(orderBy)+obIdx], &keys[j*len(orderBy)+obIdx]
-			if ki.missing || kj.missing {
-				continue
-			}
-			ai, aj := ki.raw, kj.raw
-			if ai == nil || aj == nil {
-				if ai == nil && aj == nil {
-					continue // tie on this key; move to next
-				}
-				// Default NULL placement: first for ASC, last for DESC
-				// (MySQL); NULLS FIRST/LAST overrides when specified.
-				nullsFirst := !ob.Desc
-				if ob.NullsSpecified {
-					nullsFirst = ob.NullsFirst
-				}
-				if (ai == nil) == nullsFirst {
-					return -1
-				}
-				return 1
-			}
-			if jsonKinds[obIdx] != 0 {
-				if cmp, ok := query.CompareJSONOperands(ai, aj, jsonKinds[obIdx]); ok {
-					if cmp != 0 {
-						if ob.Desc {
-							return -cmp
-						}
-						return cmp
-					}
-					continue
-				}
-			}
-			if cmp := compareValues(ki.cmp, kj.cmp); cmp != 0 {
-				if ob.Desc {
-					return -cmp
-				}
-				return cmp
-			}
-		}
-		return 0
+		order.keysOf(row, keys[r*n:(r+1)*n])
 	}
 	idx := make([]int, len(rows))
 	for i := range idx {
 		idx[i] = i
 	}
 	slices.SortFunc(idx, func(a, b int) int {
-		if c := compareRows(a, b); c != 0 {
+		if c := order.compare(keys[a*n:(a+1)*n], keys[b*n:(b+1)*n]); c != 0 {
 			return c
 		}
 		return a - b
@@ -1845,6 +1763,117 @@ func (c *Catalog) applyOrderBy(rows [][]interface{}, selectCols []selectColInfo,
 	}
 
 	return sorted
+}
+
+// rowOrder orders result rows by an ORDER BY over their columns
+// (applyOrderBy; scanTopN). Each ORDER BY expression is resolved to a
+// column index once, up front: resolving it inside the comparator repeated
+// the (allocating) case-insensitive name resolution O(n log n) times.
+type rowOrder struct {
+	orderBy   []*query.OrderByExpr
+	colIdxs   []int
+	folds     []foldKind
+	enums     [][]string
+	jsonKinds []int // JSON values sort in MySQL's JSON order
+}
+
+// orderKey is one ORDER BY key of a row: its value and the value compared
+// (folded, or an ENUM position).
+type orderKey struct {
+	raw, cmp interface{}
+	missing  bool
+}
+
+func newRowOrder(selectCols []selectColInfo, orderBy []*query.OrderByExpr) *rowOrder {
+	o := &rowOrder{
+		orderBy:   orderBy,
+		colIdxs:   make([]int, len(orderBy)),
+		folds:     make([]foldKind, len(orderBy)),
+		enums:     make([][]string, len(orderBy)),
+		jsonKinds: make([]int, len(orderBy)),
+	}
+	for obIdx, ob := range orderBy {
+		o.colIdxs[obIdx] = resolveOrderByColumnIndex(ob.Expr, obIdx, selectCols)
+		o.jsonKinds[obIdx] = query.JSONOperandKind(ob.Expr)
+		if o.colIdxs[obIdx] >= 0 && o.colIdxs[obIdx] < len(selectCols) {
+			ci := selectCols[o.colIdxs[obIdx]]
+			o.folds[obIdx] = ci.folds
+			o.enums[obIdx] = ci.enum
+			if o.jsonKinds[obIdx] == 0 && ci.originalExpr != nil {
+				o.jsonKinds[obIdx] = query.JSONOperandKind(ci.originalExpr)
+			}
+			if o.jsonKinds[obIdx] == 0 {
+				o.jsonKinds[obIdx] = ci.jsonKind
+			}
+		}
+	}
+	return o
+}
+
+// keysOf fills dst (one key per ORDER BY item) with row's keys.
+func (o *rowOrder) keysOf(row []interface{}, dst []orderKey) {
+	for obIdx := range o.orderBy {
+		k := &dst[obIdx]
+		*k = orderKey{}
+		colIdx := o.colIdxs[obIdx]
+		if colIdx < 0 || colIdx >= len(row) {
+			k.missing = true
+			continue
+		}
+		k.raw = row[colIdx]
+		k.cmp = k.raw
+		if k.raw != nil {
+			if o.enums[obIdx] != nil {
+				k.cmp = enumOrdinal(o.enums[obIdx], k.raw)
+			} else if o.folds[obIdx].on() {
+				k.cmp = o.folds[obIdx].fold(k.raw)
+			}
+		}
+	}
+}
+
+// compare orders two rows' keys (0: tied).
+func (o *rowOrder) compare(a, b []orderKey) int {
+	for obIdx, ob := range o.orderBy {
+		ki, kj := &a[obIdx], &b[obIdx]
+		if ki.missing || kj.missing {
+			continue
+		}
+		ai, aj := ki.raw, kj.raw
+		if ai == nil || aj == nil {
+			if ai == nil && aj == nil {
+				continue // tie on this key; move to next
+			}
+			// Default NULL placement: first for ASC, last for DESC
+			// (MySQL); NULLS FIRST/LAST overrides when specified.
+			nullsFirst := !ob.Desc
+			if ob.NullsSpecified {
+				nullsFirst = ob.NullsFirst
+			}
+			if (ai == nil) == nullsFirst {
+				return -1
+			}
+			return 1
+		}
+		if o.jsonKinds[obIdx] != 0 {
+			if cmp, ok := query.CompareJSONOperands(ai, aj, o.jsonKinds[obIdx]); ok {
+				if cmp != 0 {
+					if ob.Desc {
+						return -cmp
+					}
+					return cmp
+				}
+				continue
+			}
+		}
+		if cmp := compareValues(ki.cmp, kj.cmp); cmp != 0 {
+			if ob.Desc {
+				return -cmp
+			}
+			return cmp
+		}
+	}
+	return 0
 }
 
 // resolveOrderByColumnIndex maps an ORDER BY expression to its column index in

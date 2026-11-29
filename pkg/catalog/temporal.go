@@ -692,7 +692,7 @@ func decodeVersionedRowFastEx(data []byte, numCols int, out []interface{}, strin
 						if err := json.Unmarshal(data[start-1:pos+1], &s); err != nil {
 							return VersionedRow{}, stringIdx, false
 						}
-						if stringBuf != nil {
+						if stringIdx < len(stringBuf) { // past it (rows appeared while scanning): a plain string
 							stringBuf[stringIdx] = s
 							rowData[colIdx] = StringBox{ptr: &stringBuf[stringIdx]}
 							stringIdx++
@@ -701,7 +701,7 @@ func decodeVersionedRowFastEx(data []byte, numCols int, out []interface{}, strin
 						}
 					} else {
 						// safe: data is stable for the lifetime of the iterator
-						if stringBuf != nil {
+						if stringIdx < len(stringBuf) { // past it (rows appeared while scanning): a plain string
 							stringBuf[stringIdx] = unsafe.String(&data[start], pos-start) // #nosec G103 - data is immutable during row decode and copied into the caller-owned string buffer.
 							rowData[colIdx] = StringBox{ptr: &stringBuf[stringIdx]}
 							stringIdx++

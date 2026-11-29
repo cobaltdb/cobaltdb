@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A single-table `SELECT ... ORDER BY ... LIMIT n [OFFSET m]` keeps only
+  the best n + m rows while scanning (a heap ordered like the final sort,
+  ties by scan position; `catalog_order_topn.go`) instead of holding and
+  sorting every row: `SELECT * FROM t ORDER BY c LIMIT 5` over 1M rows went
+  from 540 MB / 6.1 s to 81 MB / 1.2 s, and a DESC page served by a
+  backward index read from 569 MB to 85 MB. Rows and tie order are those of
+  the full sort; DISTINCT, window functions and RLS keep it. `LIMIT`
+  without ORDER BY sizes its scan buffers for the rows it returns instead
+  of the table, and the scan's string buffer no longer overflows when rows
+  appear while a paged table is scanned.
 - Grouped joins whose aggregates are plain COUNT/SUM/AVG/MIN/MAX fold
   each batch of joined rows into per-group accumulators instead of holding
   every joined row before grouping (`catalog_join_group_stream.go`): a

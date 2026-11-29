@@ -1888,7 +1888,7 @@ func (cat *Catalog) selectNeedsFullRowsForRLS(tableName string) bool {
 // capture all needed metadata while holding the lock, then release the lock
 // before scanning.
 func (cat *Catalog) scanTableRowsWithSnapshot(snap TableSnapshot, stmt *query.SelectStmt, args []interface{}, hasWindowFuncs bool, queryTime time.Time, trees []btree.TreeStore, mvRows [][]interface{}, isMV bool, parallelWorkers int, parallelThreshold int) ([][]interface{}, [][]interface{}, error) {
-	return cat.scanTableRows(snap.Def, stmt, args, snap.Columns, hasWindowFuncs, queryTime, trees, snap.IndexMatches, snap.UseIndex, mvRows, isMV, parallelWorkers, parallelThreshold)
+	return cat.scanTableRows(snap.Def, stmt, args, snap.Columns, hasWindowFuncs, queryTime, trees, snap.IndexMatches, snap.UseIndex, mvRows, isMV, parallelWorkers, parallelThreshold, snap.BackwardTies)
 }
 
 // limitIsZero reports a SELECT with LIMIT 0, which returns no rows
@@ -1907,10 +1907,19 @@ func (cat *Catalog) limitIsZero(stmt *query.SelectStmt, args []interface{}) bool
 }
 
 // scanTableRows reads rows from the table using index lookup, materialized view data, or full scan.
-func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args []interface{}, selectCols []selectColInfo, hasWindowFuncs bool, queryTime time.Time, trees []btree.TreeStore, indexMatches []string, useIndex bool, mvRows [][]interface{}, isMV bool, parallelWorkers int, parallelThreshold int) ([][]interface{}, [][]interface{}, error) {
+func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args []interface{}, selectCols []selectColInfo, hasWindowFuncs bool, queryTime time.Time, trees []btree.TreeStore, indexMatches []string, useIndex bool, mvRows [][]interface{}, isMV bool, parallelWorkers int, parallelThreshold int, backwardTies bool) ([][]interface{}, [][]interface{}, error) {
 	cc := cat.newCancelCheck()
 	var rows [][]interface{}
 	var windowFullRows [][]interface{}
+	// ORDER BY ... LIMIT keeps the page's rows only (catalog_order_topn.go).
+	top := cat.scanTopN(stmt, args, selectCols, hasWindowFuncs, backwardTies)
+	keep := func(row []interface{}) {
+		if top != nil {
+			top.offer(row)
+			return
+		}
+		rows = append(rows, row)
+	}
 
 	if len(trees) == 0 && !isMV {
 		return nil, nil, nil
@@ -1938,6 +1947,18 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 				}
 			}
 		}
+	}
+
+	// Buffers sized for the table are sized for the rows kept instead
+	// when LIMIT or top-N bounds them.
+	prealloc := func(n int) int {
+		switch {
+		case top != nil:
+			return 1
+		case earlyLimit > 0 && earlyLimit < n:
+			return earlyLimit
+		}
+		return n
 	}
 
 	if useIndex {
@@ -1972,7 +1993,7 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 			if !ok {
 				continue
 			}
-			rows = append(rows, selectedRow)
+			keep(selectedRow)
 			if hasWindowFuncs {
 				fullRowCopy := make([]interface{}, len(fullRow))
 				copy(fullRowCopy, fullRow)
@@ -2001,7 +2022,7 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 			if err != nil {
 				return nil, nil, err
 			}
-			rows = append(rows, selectedRow)
+			keep(selectedRow)
 			if hasWindowFuncs {
 				fullRowCopy := make([]interface{}, len(fullRow))
 				copy(fullRowCopy, fullRow)
@@ -2034,14 +2055,14 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 			if err != nil {
 				return nil, nil, fmt.Errorf("select: failed to scan table %s: %w", table.Name, err)
 			}
-			if cap(rows) == 0 {
-				rows = make([][]interface{}, 0, trees[0].Size())
+			if cap(rows) == 0 && top == nil {
+				rows = make([][]interface{}, 0, prealloc(int(trees[0].Size())))
 			}
 			if hasWindowFuncs && cap(windowFullRows) == 0 {
 				windowFullRows = make([][]interface{}, 0, trees[0].Size())
 			}
 			numCols := len(table.Columns)
-			flatCap := int(trees[0].Size()) * numCols
+			flatCap := prealloc(int(trees[0].Size())) * numCols
 			flatBuf := make([]interface{}, 0, flatCap)
 			stringBuf := make([]string, flatCap)
 			rowIdx := 0
@@ -2058,6 +2079,9 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 					return nil, nil, fmt.Errorf("select: failed to read table %s: %w", table.Name, err)
 				}
 
+				if top != nil {
+					stringIdx = 0 // top-N copies the rows it keeps
+				}
 				start := rowIdx * numCols
 				end := start + numCols
 				if end > cap(flatBuf) {
@@ -2098,7 +2122,7 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 					iter.Close()
 					return nil, nil, err
 				}
-				rows = append(rows, selectedRow)
+				keep(selectedRow)
 				if hasWindowFuncs {
 					fullRowCopy := make([]interface{}, len(fullRow))
 					copy(fullRowCopy, fullRow)
@@ -2107,7 +2131,9 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 				if earlyLimit > 0 && len(rows) >= earlyLimit {
 					break
 				}
-				rowIdx++
+				if top == nil {
+					rowIdx++ // the decoded row is kept; top-N copies what it keeps
+				}
 			}
 			iter.Close()
 		} else {
@@ -2214,7 +2240,7 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 					if !ok {
 						continue
 					}
-					rows = append(rows, selectedRow)
+					keep(selectedRow)
 					if hasWindowFuncs {
 						fullRowCopy := make([]interface{}, len(fullRow))
 						copy(fullRowCopy, fullRow)
@@ -2228,6 +2254,9 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 		}
 	}
 
+	if top != nil {
+		rows = top.rows()
+	}
 	return rows, windowFullRows, nil
 }
 
