@@ -88,6 +88,9 @@ type rowLockTable struct {
 	graphMu  sync.Mutex
 	waitsFor map[uint64]uint64
 
+	// spaces are the lock spaces held whole (catalog_row_lock_escalation.go).
+	spaces spaceLocks
+
 	// ownerSeq numbers transactions that take row locks. Catalog
 	// transaction IDs cannot identify owners: Tx uses the transaction
 	// manager's IDs and autocommit statements the engine's, and the two
@@ -204,6 +207,10 @@ func (c *Catalog) lockRowMode(ts *catalogTxnState, tree, key string, shared bool
 		ts.lockOwner = c.rowLocks.ownerSeq.Add(1)
 	}
 	me := ts.lockOwner
+	// A lock space another transaction holds whole is waited for.
+	if w := c.spaceWait(tree, me); w != nil {
+		return false, w
+	}
 	k := rowLockKey(tree, key)
 	if _, held := ts.rowLockSet[k]; held {
 		return false, nil // exclusive covers both
@@ -211,6 +218,9 @@ func (c *Catalog) lockRowMode(ts *catalogTxnState, tree, key string, shared bool
 	if _, held := ts.sharedLockSet[k]; held && shared {
 		return false, nil
 	}
+	// Held whole by this transaction: only another holder of the row
+	// (locked before the escalation) is waited for; no entry is made.
+	_, wholeSpace := ts.spaceLocks[tree]
 	sh := c.rowLocks.shard(k)
 	sh.mu.Lock()
 	l, locked := sh.locks[k]
@@ -234,6 +244,10 @@ func (c *Catalog) lockRowMode(ts *catalogTxnState, tree, key string, shared bool
 			sh.mu.Unlock()
 			return false, nil
 		}
+		if wholeSpace {
+			sh.mu.Unlock()
+			return true, nil
+		}
 		if shared {
 			l.shared = append(l.shared, me)
 		} else {
@@ -242,6 +256,10 @@ func (c *Catalog) lockRowMode(ts *catalogTxnState, tree, key string, shared bool
 		sh.locks[k] = l
 		sh.mu.Unlock()
 		ts.noteRowLock(k, shared)
+		return true, nil
+	}
+	if wholeSpace {
+		sh.mu.Unlock()
 		return true, nil
 	}
 	if sh.locks == nil {
@@ -257,6 +275,9 @@ func (c *Catalog) lockRowMode(ts *catalogTxnState, tree, key string, shared bool
 	}
 	sh.mu.Unlock()
 	ts.noteRowLock(k, shared)
+	if !shared {
+		c.noteExclusiveRowLock(ts, tree)
+	}
 	return true, nil
 }
 
@@ -375,6 +396,7 @@ func readInCurrentStatement(ts *catalogTxnState, wk txn.WriteKey) bool {
 // releaseRowLocks releases every row lock ts holds and wakes the waiters.
 func (c *Catalog) releaseRowLocks(ts *catalogTxnState) {
 	c.releaseSharedRowLocks(ts)
+	c.releaseSpaceLocks(ts)
 	if len(ts.rowLockSet) == 0 {
 		return
 	}

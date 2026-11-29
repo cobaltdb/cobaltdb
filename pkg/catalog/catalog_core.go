@@ -559,7 +559,11 @@ type catalogTxnState struct {
 	// (catalog_row_locks.go), released by putTxnState.
 	stmt       statementMark
 	rowLockSet map[string]struct{}
-	lockOwner  uint64 // row lock owner ID, assigned at the first lock
+	// spaceLockCounts counts the exclusive row locks taken per lock space,
+	// spaceLocks lists the spaces held whole (catalog_row_lock_escalation.go).
+	spaceLockCounts map[string]int
+	spaceLocks      map[string]struct{}
+	lockOwner       uint64 // row lock owner ID, assigned at the first lock
 	// sharedLockSet holds the keys of the shared row locks (SELECT ... FOR
 	// SHARE) the transaction holds; shareLocking is set while a FOR SHARE
 	// statement locks its rows.

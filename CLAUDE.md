@@ -346,6 +346,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `lockRowMode`, `catalogTxnState.sharedLockSet`/`shareLocking`): shared
   holders coexist, an exclusive lock waits for every other holder (the
   wait edge names one of them) and the only sharer upgrades in place.
+  A transaction holding `rowLockEscalation` (65,536) exclusive locks in
+  one lock space (a tree, or a unique index's or column's values) locks
+  the space whole (`catalog_row_lock_escalation.go`, `spaceWait`,
+  `noteExclusiveRowLock`): other transactions' row locks there wait for
+  it, its own later writes leave no entry but still wait for rows locked
+  before; released with the row locks (`releaseSpaceLocks`).
   The wait graph (`waitsFor`, one edge per waiting transaction) fails a wait
   that closes a cycle with `catalog.ErrDeadlock` (1213), and the engine then
   rolls the victim's whole transaction back as InnoDB does (a `Tx` whose

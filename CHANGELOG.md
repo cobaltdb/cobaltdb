@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Row lock escalation: a transaction that writes more than 65,536 rows of
+  one table (or values of one unique index) locks it whole and stops
+  keeping a lock per row, so lock memory no longer grows with the
+  transaction (a 500,000 row INSERT ... SELECT held 141 MB of row locks
+  until COMMIT; the transaction's heap went from 606 MB to 512 MB).
+  Behavior change: while such a transaction is open, other transactions'
+  writes and locking reads (FOR UPDATE / FOR SHARE) of any row of that
+  table wait for it, through the usual wait graph (deadlocks are 1213,
+  timeouts 1205). Plain reads are not affected. InnoDB keeps every row
+  lock; transactions under the threshold behave as before.
 - A transaction's buffered writes take less memory: the per-tree maps of
   each key's latest write hold its position in the write list instead of a
   copy of the write. A 500,000 row INSERT ... SELECT inside a transaction
