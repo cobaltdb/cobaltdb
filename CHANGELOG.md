@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Paged trees fill their pages when keys arrive in order (an append to the
+  rightmost leaf splits off only the new entry): a sequentially loaded
+  table took twice the disk of the in-memory format, now about the same
+  (1M rows: 373 MB vs 343 MB). An open no longer reads the tables: the
+  tombstone count autovacuum uses runs in the background, a batch at a
+  time and without the catalog lock (1M rows: open 0.24 s and 82 MB RSS
+  with paged trees, 2.2 s and 1.5 GB before). Storage faults are counted
+  per buffer pool, so one database's errors cannot fail another's
+  statements in the same process.
 - **Tables and indexes are stored as paged B+trees on disk by default**
   (docs/PAGED_STORAGE_PLAN.md, phase 4). Memory use is the buffer pool
   (`-cache`, default 128 MiB) plus per-statement working memory instead of

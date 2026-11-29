@@ -560,6 +560,11 @@ func (t *pagedTree) put(key, value []byte, rec histRecorder) error {
 	if err != nil {
 		return err
 	}
+	// An append to the rightmost leaf (keys arriving in order: AUTO_INCREMENT
+	// ids, timestamps) splits off just the new entry, leaving the old leaf
+	// full; a split in the middle left every page of a sequential load half
+	// empty, doubling the file.
+	appending := !found && i == nodeCount(d) && nodeRight(d) == 0
 	var fits bool
 	err = t.mutate(pg, func(d []byte) error {
 		if found {
@@ -588,7 +593,11 @@ func (t *pagedTree) put(key, value []byte, rec histRecorder) error {
 		cells = append(cells, nil)
 		copy(cells[i+1:], cells[i:])
 		cells[i] = cell
-		if err := t.splitLeaf(path, pg, cells); err != nil {
+		at := splitPoint(cells)
+		if appending {
+			at = len(cells) - 1
+		}
+		if err := t.splitLeaf(path, pg, cells, at); err != nil {
 			return t.fail(err)
 		}
 	}
@@ -612,9 +621,9 @@ func splitPoint(cells [][]byte) int {
 }
 
 // splitLeaf rewrites leaf pg (whose cells, the new one included, are
-// cells) as two leaves and links the new one into the parent.
-func (t *pagedTree) splitLeaf(path []pathFrame, pg *storage.CachedPage, cells [][]byte) error {
-	m := splitPoint(cells)
+// cells) as two leaves, cells[:m] and cells[m:], and links the new one
+// into the parent.
+func (t *pagedTree) splitLeaf(path []pathFrame, pg *storage.CachedPage, cells [][]byte, m int) error {
 	left, right := cells[:m], cells[m:]
 	if cellsSize(left) > pnUsable || cellsSize(right) > pnUsable {
 		return fmt.Errorf("btree: leaf split of %d cells does not fit", len(cells))
@@ -699,6 +708,11 @@ func (t *pagedTree) insertIntoParent(path []pathFrame, left uint32, sepCell []by
 	// The middle cell moves up; its child becomes the left half's
 	// rightmost child.
 	m := splitPoint(cells)
+	if f.idx == len(cells)-1 && len(cells) >= 3 {
+		// The new separator is the node's last: an append (see put), so
+		// the left half keeps every old cell but the one that moves up.
+		m = len(cells) - 2
+	}
 	if m == 0 {
 		m = 1
 	}

@@ -1101,8 +1101,15 @@ func (db *DB) loadExisting() error {
 		}
 	}
 	// Tombstone counts live in memory; recount them so autovacuum sees
-	// rows deleted before this open.
-	db.catalog.CountDeadTuples()
+	// rows deleted before this open. The count reads every table, so it runs
+	// in the background: an open reads no table data (autovacuum waits for
+	// it, waitDeadTupleCount).
+	counted := make(chan struct{})
+	db.deadTuplesCounted = counted
+	go func() {
+		defer close(counted)
+		db.catalog.CountDeadTuplesUntil(db.closed.Load)
+	}()
 	// Column-level UNIQUE is a unique index since this version; older
 	// databases get theirs on open.
 	if err := db.indexAllUniqueColumns(); err != nil {
@@ -1594,6 +1601,7 @@ func (db *DB) startScheduler() {
 // runAutoVacuumJob checks all tables and vacuums those exceeding the dead-tuple threshold.
 
 func (db *DB) runAutoVacuumJob(threshold float64) error {
+	db.waitDeadTupleCount()
 	tables := db.catalog.ListTablesNeedingVacuum(threshold)
 	for _, tableName := range tables {
 		if err := db.catalog.VacuumTable(tableName, db.options.Maintenance.AutoVacuumRetention); err != nil {

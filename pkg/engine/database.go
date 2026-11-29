@@ -72,9 +72,12 @@ type DB struct {
 	rootTree      *btree.BTree
 	registry      *btree.BTree // paged-tree registry (btree/registry.go), nil without one
 	metaFreeList  uint32       // meta page's FreeListID at open
-	mu            sync.RWMutex
-	closed        atomic.Bool
-	options       *Options
+	// deadTuplesCounted closes when the background tombstone count of an
+	// open finishes (nil: none runs).
+	deadTuplesCounted chan struct{}
+	mu                sync.RWMutex
+	closed            atomic.Bool
+	options           *Options
 	// Security components
 	auditLogger *audit.Logger     // Audit logger
 	rlsManager  *security.Manager // Row-level security manager
@@ -396,7 +399,7 @@ var replCapturePanicHook func()
 var commitWindowPanicHook func()
 
 func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement, args []interface{}) (result Result, err error) {
-	defer failOnStorageFault(btree.FaultCount(), &err)
+	defer db.failOnStorageFault(db.pool.FaultCount(), &err)
 	args = numericStringParams(stmt, args) // '5' in ? + 1 is a BIGINT (numeric_string_params.go)
 	if mt, ok := db.catalog.ManagerTransaction().(*txn.Transaction); ok && mt != nil && mt.ReadOnly && !readOnlyTxnAllows(stmt) && !db.writesTemporaryOnly(stmt) {
 		// A transaction started READ ONLY (SQL or Tx) refuses writes and DDL
@@ -1201,10 +1204,10 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 
 func (db *DB) query(ctx context.Context, sqlText string, stmt query.Statement, args []interface{}) (rows *Rows, err error) {
 	defer func(n int64) {
-		if failOnStorageFault(n, &err); err != nil {
+		if db.failOnStorageFault(n, &err); err != nil {
 			rows = nil
 		}
-	}(btree.FaultCount())
+	}(db.pool.FaultCount())
 	args = numericStringParams(stmt, args) // '5' in ? + 1 is a BIGINT (numeric_string_params.go)
 	defer func() { err = db.nameMissingObject(stmt, err) }()
 	defer db.bindStatementClock(ctx)() // NOW() in the session's zone (time_zone.go)
@@ -2736,9 +2739,16 @@ func (db *DB) missingAlterTable(s *query.AlterTableStmt) string {
 
 // failOnStorageFault fails a statement during which a paged tree could not
 // read or write its pages (a damaged page, an I/O error): its result could
-// silently lack the rows it failed to read (btree.FaultSince).
-func failOnStorageFault(before int64, err *error) {
+// silently lack the rows it failed to read (storage.BufferPool.FaultSince).
+func (db *DB) failOnStorageFault(before int64, err *error) {
 	if *err == nil {
-		*err = btree.FaultSince(before)
+		*err = db.pool.FaultSince(before)
+	}
+}
+
+// waitDeadTupleCount waits for the tombstone count an open started.
+func (db *DB) waitDeadTupleCount() {
+	if ch := db.deadTuplesCounted; ch != nil {
+		<-ch
 	}
 }

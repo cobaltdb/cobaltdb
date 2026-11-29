@@ -79,7 +79,7 @@ func (s *TreeSnapshot) pagedGet(key string) ([]byte, error) {
 		return append([]byte(nil), v...), nil
 	}
 	v, err := p.getLocked([]byte(key))
-	return v, noteFault(err)
+	return v, p.noteFault(err)
 }
 
 // pagedDeletedKeysLocked returns, sorted, the keys in [start, end] the
@@ -121,7 +121,7 @@ func (s *TreeSnapshot) pagedPairs(start, end []byte) ([]kvPair, error) {
 		return true
 	})
 	if err != nil {
-		return nil, noteFault(err)
+		return nil, p.noteFault(err)
 	}
 	deleted := s.pagedDeletedKeysLocked(start, end)
 	if len(deleted) == 0 {
@@ -236,7 +236,7 @@ func (it *pagedBatchIterator) fill() bool {
 		})
 		p.mu.RUnlock()
 		if err != nil {
-			it.err = noteFault(err)
+			it.err = p.noteFault(err)
 			return false
 		}
 		if len(it.pairs) < pagedBatchSize {

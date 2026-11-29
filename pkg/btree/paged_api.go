@@ -4,45 +4,17 @@ import (
 	"bytes"
 	"errors"
 	"sort"
-	"sync/atomic"
 
 	"github.com/cobaltdb/cobaltdb/pkg/storage"
 )
 
-// Storage faults. A paged tree reads its pages from the file when they are
-// used, so a damaged page or an I/O error surfaces in the middle of a
-// statement, where callers often treat any error of a key lookup as a
-// missing key. Every such error is counted here; the engine fails a
-// statement during which the count changed (FaultSince) rather than return
-// a result that silently lacks the unreadable rows.
-var (
-	faultCount atomic.Int64
-	lastFault  atomic.Pointer[error]
-)
-
-// noteFault counts err when it is a storage fault (anything but a missing
-// key) and returns it.
-func noteFault(err error) error {
+// noteFault reports err to the pool when it is a storage fault (anything
+// but a missing key) and returns it (storage/pool_faults.go).
+func (t *pagedTree) noteFault(err error) error {
 	if err != nil && !errors.Is(err, ErrKeyNotFound) {
-		lastFault.Store(&err)
-		faultCount.Add(1)
+		t.pool.NoteFault(err)
 	}
 	return err
-}
-
-// FaultCount is the number of storage faults paged trees met so far.
-func FaultCount() int64 { return faultCount.Load() }
-
-// FaultSince returns the latest storage fault when one happened after
-// FaultCount returned n, else nil.
-func FaultSince(n int64) error {
-	if faultCount.Load() == n {
-		return nil
-	}
-	if e := lastFault.Load(); e != nil {
-		return *e
-	}
-	return errors.New("btree: storage fault")
 }
 
 // Locked entry points of pagedTree. Writes hold the page write gate shared
@@ -60,7 +32,7 @@ func (t *pagedTree) writeLocked(fn func() error) error {
 	if herr := t.writeHeader(); err == nil {
 		err = t.fail(herr)
 	}
-	return noteFault(err)
+	return t.noteFault(err)
 }
 
 // Put inserts or replaces key's value.
@@ -135,7 +107,7 @@ func (t *pagedTree) Get(key []byte) ([]byte, error) { return t.getChecked(key) }
 
 func (t *pagedTree) getChecked(key []byte) ([]byte, error) {
 	v, err := t.get(key)
-	return v, noteFault(err)
+	return v, t.noteFault(err)
 }
 
 // Pairs copies the entries with start <= key <= end (nil: open) in order.
@@ -151,7 +123,7 @@ func (t *pagedTree) Pairs(start, end []byte) ([]kvPair, error) {
 		out = append(out, kvPair{key: string(k), value: arena.clone(v)})
 		return true
 	})
-	return out, noteFault(err)
+	return out, t.noteFault(err)
 }
 
 // ForEach calls fn with every entry in order, passing page views (fn must
@@ -162,7 +134,7 @@ func (t *pagedTree) ForEach(fn func(key string, value []byte) bool) error {
 	if t.failed != nil {
 		return t.failed
 	}
-	return noteFault(t.ascend(nil, nil, func(k, v []byte) bool { return fn(string(k), v) }))
+	return t.noteFault(t.ascend(nil, nil, func(k, v []byte) bool { return fn(string(k), v) }))
 }
 
 // KeysInRange returns the keys with start <= key <= end in order, or ok
@@ -174,7 +146,7 @@ func (t *pagedTree) KeysInRange(start, end []byte, limit int) ([]string, bool, e
 		return nil, false, t.failed
 	}
 	keys, ok, err := t.keysInRangeLocked(start, end, limit)
-	return keys, ok, noteFault(err)
+	return keys, ok, t.noteFault(err)
 }
 
 func (t *pagedTree) keysInRangeLocked(start, end []byte, limit int) ([]string, bool, error) {
@@ -203,7 +175,7 @@ func (t *pagedTree) KeysPage(from string, n int, desc bool) ([]string, error) {
 		return nil, t.failed
 	}
 	keys, err := t.keysPageLocked(from, n, desc)
-	return keys, noteFault(err)
+	return keys, t.noteFault(err)
 }
 
 func (t *pagedTree) keysPageLocked(from string, n int, desc bool) ([]string, error) {

@@ -151,11 +151,11 @@ func TestPagedBTreeStorageFault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	before := FaultCount()
+	before := pool2.FaultCount()
 	if _, err := reopened.Get([]byte("k00007")); err == nil || err == ErrKeyNotFound {
 		t.Fatalf("Get of a damaged page: %v", err)
 	}
-	if FaultSince(before) == nil {
+	if pool2.FaultSince(before) == nil {
 		t.Fatal("no storage fault recorded")
 	}
 }

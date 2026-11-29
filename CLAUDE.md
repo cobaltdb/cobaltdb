@@ -2627,10 +2627,15 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   trailer, `page_checksum.go`). Writes hold `storage.HoldPageWrites`;
   `flushConsistentImage` (WAL checkpoints, WAL-less DDL) holds
   `PausePageWrites` around FlushDirty + CommitJournal. Every read or write
-  error but ErrKeyNotFound is counted (`btree.FaultCount`), and
+  error but ErrKeyNotFound is counted on the pool
+  (`storage.BufferPool.NoteFault`, `pool_faults.go`), and
   `DB.execute`/`DB.query` fail a statement during which the count changed
   (`failOnStorageFault`): catalog code often reads any Get error as a
-  missing key. A new database of paged trees keeps a tree registry (a
+  missing key. Code run at open must not read table data (an open of a
+  large database would read all of it): the tombstone count runs in the
+  background (`CountDeadTuplesUntil`, `waitDeadTupleCount`). An append
+  to the rightmost leaf splits off only the new entry (`put`'s
+  appending, and the matching internal split). A new database of paged trees keeps a tree registry (a
   paged tree named by the meta page's `RegistryID`, `btree/registry.go`:
   `NewBTree` registers each paged tree of its pool) and a persistent free
   list (`storage/free_list.go`: written into the image by

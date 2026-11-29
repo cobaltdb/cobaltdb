@@ -43,6 +43,7 @@ func TestAutoVacuumSeesCommittedDeletes(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	db.waitDeadTupleCount() // counted in the background after an open
 	if r := db.catalog.GetDeadTupleRatio("av"); r < 0.5 || r > 0.7 {
 		t.Fatalf("dead tuple ratio after reopen = %v, want 0.6", r)
 	}

@@ -288,3 +288,28 @@ func (r *testRecorder) want() bool { return true }
 func (r *testRecorder) record(k, old []byte, present bool) {
 	r.seen = append(r.seen, fmt.Sprintf("%s=%s/%v", k, old, present))
 }
+
+// Keys inserted in order fill their leaves: the rightmost leaf splits off
+// only the new entry.
+func TestPagedTreeSequentialFill(t *testing.T) {
+	pool := storage.NewBufferPool(256, storage.NewMemory())
+	tr, err := newPagedTree(pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := bytes.Repeat([]byte("v"), 100)
+	const n = 20000
+	for i := 0; i < n; i++ {
+		if err := tr.Put([]byte(fmt.Sprintf("%010d", i)), v, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tr.Check(); err != nil {
+		t.Fatal(err)
+	}
+	perEntry := 2 + 3 + 10 + 100 // slot, flags and lengths, key, value
+	minimal := n * perEntry / pnUsable
+	if pages := int(tr.pages.Load()); pages > minimal*11/10+5 {
+		t.Fatalf("%d pages for %d sequential entries (%d when full)", pages, n, minimal)
+	}
+}

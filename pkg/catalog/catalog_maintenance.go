@@ -1450,17 +1450,40 @@ func (c *Catalog) noteCommittedTombstones(ts *catalogTxnState) {
 // CountDeadTuples sets each table tree's dead-tuple count from its
 // soft-deleted rows. The counts are kept in memory only, so after an open
 // autovacuum saw no dead rows until new deletes passed its threshold.
-func (c *Catalog) CountDeadTuples() {
+func (c *Catalog) CountDeadTuples() { c.CountDeadTuplesUntil(nil) }
+
+// CountDeadTuplesUntil is CountDeadTuples stopping early once stop reports
+// true (the database is closing).
+func (c *Catalog) CountDeadTuplesUntil(stop func() bool) {
+	// The trees are read without the catalog lock (a long read lock froze
+	// every statement behind a queued DDL) and a batch at a time
+	// (ScanUnordered: a full Scan copied each table into memory).
 	c.mu.RLock()
-	defer c.mu.RUnlock()
-	counts := make(map[string]int64, len(c.tableTrees))
+	trees := make(map[string]btree.TreeStore, len(c.tableTrees))
 	for name, tree := range c.tableTrees {
-		iter, err := tree.Scan(nil, nil)
+		trees[name] = tree
+	}
+	c.mu.RUnlock()
+	counts := make(map[string]int64, len(trees))
+	for name, tree := range trees {
+		var iter btree.TreeIterator
+		var err error
+		if u, ok := tree.(interface {
+			ScanUnordered() (btree.TreeIterator, error)
+		}); ok {
+			iter, err = u.ScanUnordered()
+		} else {
+			iter, err = tree.Scan(nil, nil)
+		}
 		if err != nil {
 			continue
 		}
 		var n int64
 		for iter.HasNext() {
+			if stop != nil && n%1024 == 0 && stop() {
+				iter.Close()
+				return
+			}
 			key, value, err := iter.Next()
 			if err != nil || key == nil {
 				break
@@ -1472,10 +1495,14 @@ func (c *Catalog) CountDeadTuples() {
 		iter.Close()
 		counts[name] = n
 	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 	c.ensureVacuumMaps()
 	c.vacuumMu.Lock()
 	for name, n := range counts {
-		c.deadTuples[name] = n
+		if _, live := c.tableTrees[name]; live {
+			c.deadTuples[name] += n // tombstones counted meanwhile add up: a heuristic
+		}
 	}
 	c.vacuumMu.Unlock()
 }

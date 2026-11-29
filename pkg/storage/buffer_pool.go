@@ -149,9 +149,11 @@ type BufferPool struct {
 	// pages and the meta page (free_list.go).
 	persistFree bool
 	freeChain   []uint32
-	stats       *bufferPoolStatsCollector
-	initErr     error
-	closed      bool
+	// faults counts its users' storage faults (pool_faults.go).
+	faults  poolFaults
+	stats   *bufferPoolStatsCollector
+	initErr error
+	closed  bool
 
 	// Public page writes hold a read lock; disposal holds the write lock.
 	// When both locks are needed, acquire mu before flushLifecycleMu.
