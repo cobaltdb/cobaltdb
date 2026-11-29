@@ -2648,7 +2648,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `buildGroupByGroups`, `groupState` keeps the first row pruned to the
   columns read, `firstRowColumns`, detached from the scan's bytes,
   `detachValue`); `TestGroupStreamingMatchesFullPass` compares it with
-  the full pass. Join reads screen each base table by the conditions
+  the full pass. DISTINCT aggregates keep a set of value keys per group
+  (`groupAcc.seen`, first value met counts) and GROUP_CONCAT without
+  DISTINCT/ORDER BY its parts, none after the one passing the bound
+  group_concat_max_len (`groupAcc.cut`). Join reads screen each base table by the conditions
   over it alone (`joinTableFilters`, `catalog_join_pushdown.go`: WHERE
   conjuncts over the main or an inner-joined table, ON conjuncts over the
   join's own table; no RIGHT/FULL joins or AS OF), quietly

@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Streaming GROUP BY (single tables and joins) also folds DISTINCT
+  aggregates (COUNT/SUM/AVG(DISTINCT ...), keeping each group's set of
+  values met) and GROUP_CONCAT without DISTINCT or ORDER BY (keeping its
+  strings, and none past the part that passes group_concat_max_len):
+  `SELECT COUNT(DISTINCT k) FROM t` over 1M rows went from 905 MB / 3.0 s
+  to 167 MB / 1.4 s and a grouped GROUP_CONCAT from 836 MB to 94 MB, with
+  the full pass's results and 1260 warnings.
 - A single-table `SELECT ... ORDER BY ... LIMIT n [OFFSET m]` keeps only
   the best n + m rows while scanning (a heap ordered like the final sort,
   ties by scan position; `catalog_order_topn.go`) instead of holding and

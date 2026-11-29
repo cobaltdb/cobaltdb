@@ -74,6 +74,8 @@ func TestJoinPushdownMatchesUnscreenedJoin(t *testing.T) {
 		"SELECT COUNT(*), SUM(c.w), MAX(a.h) FROM jp_a a JOIN jp_c c ON c.aid = a.id WHERE c.w > 5",
 		"SELECT a.*, COUNT(*), MAX(b.id) FROM jp_a a JOIN jp_b b ON b.av = a.v WHERE a.id < 300 GROUP BY a.id",
 		"SELECT UPPER(b.bh) AS u, COUNT(*) AS n FROM jp_a a, jp_b b WHERE b.av = a.v AND a.g > 4 GROUP BY u ORDER BY n DESC, u",
+		"SELECT a.g, GROUP_CONCAT(b.id), COUNT(DISTINCT b.s), SUM(DISTINCT b.n) FROM jp_a a JOIN jp_b b ON b.av = a.v WHERE a.id < 2000 GROUP BY a.g",
+		"SELECT COUNT(DISTINCT a.h), COUNT(DISTINCT b.bh), GROUP_CONCAT(c.w SEPARATOR '') FROM jp_a a JOIN jp_c c ON c.aid = a.id JOIN jp_b b ON b.av = a.v WHERE a.id < 3000",
 	}
 	run := func() []string {
 		var out []string

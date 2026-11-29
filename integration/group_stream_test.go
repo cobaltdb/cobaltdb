@@ -35,6 +35,8 @@ func TestGroupStreamingMatchesFullPass(t *testing.T) {
 		fmt.Fprintf(&sb, "(%d,%d,%s,%d.%03d,%g,%s,%s)", i, i%13, hs[i%len(hs)], i%97, i%1000, float64(i%41)*0.1, ss[i%len(ss)], n)
 	}
 	mustExec(t, db, sess, sb.String())
+	// GROUP_CONCAT results are cut with warning 1260 per group.
+	mustExec(t, db, sess, "SET SESSION group_concat_max_len = 300")
 	queries := []string{
 		"SELECT g, COUNT(*), COUNT(n), SUM(n), AVG(n), MIN(n), MAX(n) FROM gs GROUP BY g",
 		"SELECT h, COUNT(*), MIN(h), MAX(s), SUM(d), AVG(d), SUM(f), AVG(f) FROM gs GROUP BY h ORDER BY h",
@@ -42,6 +44,13 @@ func TestGroupStreamingMatchesFullPass(t *testing.T) {
 		"SELECT s, COUNT(*), SUM(s), AVG(s) FROM gs WHERE n > 3 GROUP BY s",
 		"SELECT g, id, COUNT(*) FROM gs WHERE id < 2000 AND s = 5 GROUP BY g ORDER BY g",
 		"SELECT LEFT(h, 1), MAX(f), MIN(d) FROM gs GROUP BY LEFT(h, 1)",
+		"SELECT g, COUNT(DISTINCT n), SUM(DISTINCT n), AVG(DISTINCT d), COUNT(DISTINCT h), COUNT(DISTINCT g, n), MAX(DISTINCT s) FROM gs GROUP BY g",
+		"SELECT COUNT(DISTINCT h), SUM(DISTINCT f), AVG(DISTINCT f), MIN(DISTINCT h) FROM gs",
+		"SELECT g, GROUP_CONCAT(id), GROUP_CONCAT(h SEPARATOR '|'), GROUP_CONCAT(d) FROM gs WHERE id < 3000 GROUP BY g",
+		"SELECT h, GROUP_CONCAT(n, '-', s), COUNT(DISTINCT s) FROM gs WHERE id < 600 GROUP BY h",
+		"SELECT GROUP_CONCAT(id), COUNT(DISTINCT id) FROM gs WHERE id > 11990",
+		"SELECT g, LENGTH(GROUP_CONCAT(id)) FROM gs GROUP BY g HAVING COUNT(DISTINCT n) > 5",
+		"SELECT COUNT(DISTINCT n), GROUP_CONCAT(n) FROM gs WHERE id < 0",
 	}
 	run := func() []string {
 		var out []string

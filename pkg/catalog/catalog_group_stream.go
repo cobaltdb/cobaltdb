@@ -14,13 +14,15 @@ import (
 // Streaming GROUP BY. A grouped aggregate kept every row of every group in
 // memory (and, before grouping, every raw row of the table): a GROUP BY
 // over a large table needed memory for all of it. When each select item is
-// a plain COUNT/SUM/AVG/MIN/MAX (no DISTINCT, FILTER or ORDER BY) or a
-// non-aggregate expression read from the group's first row, the table is
+// a COUNT/SUM/AVG/MIN/MAX (DISTINCT ones keep the set of values seen) or a
+// GROUP_CONCAT without DISTINCT or ORDER BY (its strings), none with
+// FILTER, or a non-aggregate expression read from the group's first row,
+// the table is
 // read in key order a batch at a time, each batch grouped as before
 // (buildGroupByGroups: decoding, RLS, WHERE and group keys, in parallel)
 // and folded into one accumulator per group and aggregate, in the same row
 // order, so results (float sums included) are those of the full pass.
-// Memory is per group, not per row.
+// Memory is per group (and distinct value), not per row.
 
 const groupStreamBatch = 8192
 
@@ -56,15 +58,21 @@ func streamableAggregates(selectCols []selectColInfo) bool {
 		if !ci.isAggregate {
 			continue
 		}
-		if ci.isDistinct || ci.aggregateFilter != nil || len(ci.aggregateOrderBy) > 0 {
+		if ci.aggregateFilter != nil || len(ci.aggregateOrderBy) > 0 {
 			return false
 		}
 		switch ci.aggregateType {
 		case "COUNT":
-			if len(ci.aggregateArgs) > 1 {
+			if len(ci.aggregateArgs) > 1 && !ci.isDistinct {
 				return false
 			}
 		case "SUM", "AVG", "MIN", "MAX":
+		case "GROUP_CONCAT":
+			// A separator read from the rows is evaluated per group by
+			// the full pass.
+			if ci.isDistinct || (ci.aggregateSepExpr != nil && !ci.aggregateSepOK) {
+				return false
+			}
 		default:
 			return false
 		}
@@ -77,7 +85,11 @@ func streamableAggregates(selectCols []selectColInfo) bool {
 type groupAcc struct {
 	count int64
 	sum   sumAccumulator
-	ext   interface{} // MIN/MAX
+	ext   interface{}         // MIN/MAX
+	seen  map[string]struct{} // DISTINCT: the values met (keys detached)
+	parts []string            // GROUP_CONCAT (detached)
+	plen  int                 // GROUP_CONCAT: length of the parts joined
+	cut   bool                // GROUP_CONCAT: past group_concat_max_len, later parts dropped
 }
 
 // groupState is one group: its first row (non-aggregate items, HAVING,
@@ -213,10 +225,14 @@ type groupFolder struct {
 	nAgg       int
 	keep       []bool // columns a group's first row keeps (nil: all)
 	input      func(i int, ci selectColInfo, row []interface{}) (interface{}, bool, error)
+	concatMax  int // the bound group_concat_max_len, -1 for none
 }
 
 func newGroupFolder(c *Catalog, selectCols []selectColInfo, columns []ColumnDef, keep []bool, input func(int, selectColInfo, []interface{}) (interface{}, bool, error)) *groupFolder {
-	g := &groupFolder{selectCols: selectCols, folded: make([]selectColInfo, len(selectCols)), aggIdx: make([]int, len(selectCols)), keep: keep, input: input}
+	g := &groupFolder{selectCols: selectCols, folded: make([]selectColInfo, len(selectCols)), aggIdx: make([]int, len(selectCols)), keep: keep, input: input, concatMax: -1}
+	if v, ok := groupConcatMaxLens.Load(goroutineID()); ok {
+		g.concatMax = v.(int)
+	}
 	for i, ci := range selectCols {
 		g.aggIdx[i] = -1
 		if ci.isAggregate {
@@ -252,7 +268,7 @@ func (g *groupFolder) feed(st *groupState, row []interface{}) error {
 			continue
 		}
 		acc := &st.accs[g.aggIdx[i]]
-		if ci.aggregateType == "COUNT" && ci.aggregateCol == "*" {
+		if ci.aggregateType == "COUNT" && ci.aggregateCol == "*" && !ci.isDistinct {
 			acc.count++
 			continue
 		}
@@ -262,6 +278,21 @@ func (g *groupFolder) feed(st *groupState, row []interface{}) error {
 		}
 		if !ok {
 			continue
+		}
+		if ci.isDistinct && ci.aggregateType != "MIN" && ci.aggregateType != "MAX" {
+			// The first of equal values counts (distinctAggregateValues),
+			// keyed as computeAggregateValue keys them.
+			if v == nil {
+				continue
+			}
+			k := ValueToStringKey(v)
+			if _, dup := acc.seen[k]; dup {
+				continue
+			}
+			if acc.seen == nil {
+				acc.seen = make(map[string]struct{})
+			}
+			acc.seen[strings.Clone(k)] = struct{}{}
 		}
 		switch ci.aggregateType {
 		case "COUNT":
@@ -285,6 +316,18 @@ func (g *groupFolder) feed(st *groupState, row []interface{}) error {
 			if v != nil && (acc.ext == nil || minMaxCompare(g.folded[i].folds, v, acc.ext) > 0) {
 				acc.ext = detachValue(v)
 			}
+		case "GROUP_CONCAT":
+			// Parts past the one that passes group_concat_max_len are cut
+			// from the result (capGroupConcat): they are not kept.
+			if v != nil && !acc.cut {
+				part := strings.Clone(ValueToStringKey(v))
+				if len(acc.parts) > 0 {
+					acc.plen += len(groupConcatSeparatorFromInfo(ci))
+				}
+				acc.plen += len(part)
+				acc.parts = append(acc.parts, part)
+				acc.cut = g.concatMax >= 0 && acc.plen > g.concatMax
+			}
 		}
 	}
 	return nil
@@ -300,6 +343,11 @@ func (st *groupState) aggregateResult(i int, ci selectColInfo) interface{} {
 		return acc.sum.result()
 	case "AVG":
 		return acc.sum.average(acc.count)
+	case "GROUP_CONCAT":
+		if len(acc.parts) == 0 {
+			return nil
+		}
+		return capGroupConcat(acc.parts, groupConcatSeparatorFromInfo(ci))
 	}
 	return acc.ext // MIN, MAX
 }
@@ -446,6 +494,9 @@ func (c *Catalog) groupStateResultRows(states map[string]*groupState, order []st
 		for i, ci := range selectCols {
 			if ci.isAggregate {
 				resultRow[i] = st.aggregateResult(i, ci)
+				if joined, ok := resultRow[i].(string); ok && ci.aggregateType == "GROUP_CONCAT" && len(joined) > maxStringResultLen {
+					resultRow[i] = joined[:maxStringResultLen]
+				}
 				continue
 			}
 			if ci.index >= 0 && ci.index < len(st.first) {
