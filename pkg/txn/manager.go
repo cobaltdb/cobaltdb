@@ -558,6 +558,10 @@ const numActiveShards = 64
 type versionShard struct {
 	mu       sync.Mutex
 	versions map[WriteKey]uint64
+	// peak is the most entries versions held since it was made: a map
+	// keeps its buckets when entries are deleted, so pruneVersions makes a
+	// new one once few of them are left.
+	peak int
 }
 
 type activeShard struct {
@@ -1373,8 +1377,20 @@ func (m *Manager) commitWithConflictDetection(txn *Transaction) (func() error, e
 	// of GetAtSnapshot / GetCurrent / GetLatestVersion outside tests), so we
 	// skip the per-commit allocation entirely.
 	seq := atomic.AddUint64(&m.commitSeq, 1)
-	for wk := range txn.WriteSet {
-		m.versionShards[versionShardIdx(wk.TreeName, wk.Key)].versions[wk] = seq
+	// The versions are read only by transactions active now (a later one
+	// reads them as they are, pruneVersions' watermark): with no other
+	// active transaction a large commit's versions would be pruned unused,
+	// and a 1M row commit left ~120 MB of them behind. A transaction
+	// beginning during this check and reading a key before the catalog
+	// applies it is still caught by the catalog's value validation.
+	if len(txn.WriteSet) < walStreamMinWrites || m.othersActive(txn.ID) {
+		for wk := range txn.WriteSet {
+			vs := &m.versionShards[versionShardIdx(wk.TreeName, wk.Key)]
+			vs.versions[wk] = seq
+			if n := len(vs.versions); n > vs.peak {
+				vs.peak = n
+			}
+		}
 	}
 
 	for i := len(sorted) - 1; i >= 0; i-- {
@@ -1578,6 +1594,13 @@ func (m *Manager) pruneVersions() {
 				delete(s.versions, wk)
 			}
 		}
+		if s.peak > 4096 && len(s.versions) < s.peak/4 {
+			kept := make(map[WriteKey]uint64, len(s.versions)*2)
+			for wk, v := range s.versions {
+				kept[wk] = v
+			}
+			s.versions, s.peak = kept, len(kept)
+		}
 		s.mu.Unlock()
 	}
 
@@ -1588,6 +1611,21 @@ func (m *Manager) pruneVersions() {
 	if m.versionStore != nil {
 		m.versionStore.Prune(minActiveStartTS)
 	}
+}
+
+// othersActive reports whether a transaction other than id is active.
+func (m *Manager) othersActive(id uint64) bool {
+	for i := range m.activeShards {
+		sh := &m.activeShards[i]
+		sh.RLock()
+		n := len(sh.m)
+		_, self := sh.m[id]
+		sh.RUnlock()
+		if n > 1 || (n == 1 && !self) {
+			return true
+		}
+	}
+	return false
 }
 
 // removeActive removes a transaction from the active set

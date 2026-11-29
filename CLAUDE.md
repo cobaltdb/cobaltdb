@@ -2038,7 +2038,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   row or statement on hot paths. Row locks make their wake-up channel on
   the first wait (`rowLock.done`), and `putTxnState` drops slices and maps
   past `maxReusedTxnEntries` instead of pooling them
-  (`TestLargeTransactionMemoryPerRow`). `pendingWriteMap` holds, per tree,
+  (`TestLargeTransactionMemoryPerRow`). A commit of `walStreamMinWrites`
+  or more writes publishes no versions into the manager's version shards
+  unless another transaction is active (`othersActive`; the catalog's
+  value validation covers a reader that begins meanwhile), and
+  `pruneVersions` remakes a shard's map once it holds under a quarter of
+  its peak. `pendingWriteMap` holds, per tree,
   each key's position in `pendingWrites` (`pendingTreeWrites`,
   `catalog_pending_writes.go`; read it with get/has/all): every
   truncation of `pendingWrites` must call `rebuildPendingWriteMap`, and

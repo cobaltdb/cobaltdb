@@ -603,7 +603,7 @@ func (t *rowLockTable) storeOrDrop(sh *rowLockShard, k string, l rowLock) {
 	}
 	if l.owner == 0 && len(l.shared) == 0 {
 		delete(sh.locks, k)
-		if len(sh.locks) == 0 && sh.peak > 1024 {
+		if len(sh.locks) == 0 && sh.peak > 256 {
 			sh.locks, sh.peak = nil, 0
 		}
 		return

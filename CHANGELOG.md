@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Memory left behind by a large transaction is given back: the
+  transaction manager no longer publishes the conflict versions of a
+  commit of 4,096 or more writes while no other transaction is active
+  (they could only be pruned unread), its version maps are made anew once
+  pruning leaves few entries, and emptied row lock shards drop their maps
+  sooner. After a 1M row INSERT ... SELECT the idle heap was 157 MB, now
+  39 MB; the statement peaked at 3.2 GB before this series of changes,
+  now 2.1 GB.
 - A buffered INSERT notes that its key was absent on its pending write
   instead of adding a read record (and a transaction-manager read
   version) per row; COMMIT validates those keys as before. A 500,000 row

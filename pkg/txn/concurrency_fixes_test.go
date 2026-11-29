@@ -497,3 +497,33 @@ func TestManagerConcurrentLifecycleStress(t *testing.T) {
 		t.Fatalf("lock table not drained after stress: %d entries", remaining)
 	}
 }
+
+// A large commit publishes no versions when no other transaction is
+// active (they could only be pruned unread), and publishes them when one
+// is, so that transaction's conflicts are still found.
+func TestLargeCommitVersionsOnlyForActiveReaders(t *testing.T) {
+	mgr := NewManager(nil)
+	commitBig := func(prefix string) {
+		txn := mgr.Begin(nil)
+		for i := 0; i < walStreamMinWrites+10; i++ {
+			txn.SetWrite("t", fmt.Sprintf("%s-%d", prefix, i), []byte("v"))
+		}
+		if err := txn.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	commitBig("alone")
+	if got := countVersionEntries(mgr); got != 0 {
+		t.Fatalf("%d version entries after a large commit with no other transaction, want 0", got)
+	}
+	reader := mgr.Begin(nil)
+	reader.SetReadVersion("t", "busy-7", mgr.GetCurrentVersion("t", "busy-7"))
+	reader.SetWrite("t", "other", []byte("x"))
+	commitBig("busy")
+	if got := countVersionEntries(mgr); got != walStreamMinWrites+10 {
+		t.Fatalf("%d version entries with an active transaction, want %d", got, walStreamMinWrites+10)
+	}
+	if err := reader.Commit(); !errors.Is(err, ErrConflict) {
+		t.Fatalf("reader of a key the large commit wrote: %v, want ErrConflict", err)
+	}
+}
