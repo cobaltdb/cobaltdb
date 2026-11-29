@@ -2037,6 +2037,19 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`Catalog.BindTransactionToCurrentGoroutine`), so a `Tx` may be handed
   between goroutines (not used concurrently). A read-only `Tx` refuses
   mutating statements when issued.
+- **Streamed results** — the MySQL text protocol passes a RowStreamer
+  (`engine.WithRowStreamer`, `textRowStreamer`/`textResultWriter` in
+  `pkg/protocol/mysql.go`); `DB.query` claims it once for the top-level
+  SELECT (`claimRowStreamer`, `pkg/engine/row_stream.go`): a probe read
+  collects up to `streamFirstRows` (4096) rows through a catalog sink
+  (`catalog.BindRowSink`, `catalog_row_stream.go`, matched to the
+  statement before `selectLockedInternal`'s rewrites, used only by the
+  outermost call's plain scan: no ORDER BY/DISTINCT/windows/hidden
+  columns/subqueries/RLS, OFFSET/LIMIT applied by `rowStream`); past them
+  it reruns on a read snapshot and streams (`streamSink`). Rows reach the
+  client while the statement runs, so the scan must not hold c.mu, and a
+  statement that already sent rows is never rerun. `Rows.Streamed`
+  results carry only a count (`rowCount`: FOUND_ROWS, audit).
 - **WASM streaming** — Streaming results are only supported for SELECT queries.
 - **RLS locks the catalog exclusively** — Row-level security policies filter rows by the
   per-query user (the query context is propagated to the catalog via

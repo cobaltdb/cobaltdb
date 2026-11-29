@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Large SELECT results are sent to MySQL clients while they are read
+  instead of being held whole: `SELECT * FROM t` over 1M rows peaked at
+  881 MB, now 83 MB, and `mysqldump --single-transaction` of the table at
+  835 MB, now 83 MB (identical dump). A single-table SELECT over the text
+  protocol whose rows need nothing after the scan but OFFSET and LIMIT (no
+  ORDER BY, DISTINCT, grouping, windows, subqueries, RLS, SQL_CALC_FOUND_ROWS
+  or sql_select_limit) first runs as before while its rows are collected;
+  past 4096 rows it runs again on a read snapshot of its tables (or the
+  transaction's snapshot) and its rows go to the client as they are read,
+  the column metadata worked out from the first 4096 rows. Results of up to
+  4096 rows are unchanged. An error after rows were sent ends the result
+  set with the error packet, as MySQL does. Prepared statements (binary
+  protocol) and the embedded API still return whole results.
 - Reads through a tree snapshot no longer copy a paged table: a
   transaction started WITH CONSISTENT SNAPSHOT (mysqldump
   --single-transaction) and reads rerun on a snapshot after a concurrent

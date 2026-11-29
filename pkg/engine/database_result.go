@@ -77,6 +77,23 @@ type Rows struct {
 	// procedure's later SELECTs (NextResultSet).
 	call bool
 	more []*Rows
+	// streamed: the rows went to a RowStreamer as they were read
+	// (row_stream.go); count is how many.
+	streamed bool
+	count    int64
+}
+
+// Streamed reports whether the result's rows were sent to the query's
+// RowStreamer (WithRowStreamer) instead of being held: such a Rows has no
+// rows to read.
+func (r *Rows) Streamed() bool { return r != nil && r.streamed }
+
+// rowCount is the number of rows the result returned.
+func (r *Rows) rowCount() int64 {
+	if r.streamed {
+		return r.count
+	}
+	return int64(len(r.rows))
 }
 
 // FromCall reports whether r is the result of a CALL statement, which

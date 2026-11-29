@@ -1,0 +1,118 @@
+package catalog
+
+import (
+	"sync"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
+)
+
+// Streamed results. A SELECT returned every result row at once, so a
+// server sending a large table to a client (mysqldump, an export) held
+// all of it in memory first: SELECT * of a 1M row table peaked at 881 MB.
+// A caller that can send rows as they are read (the engine, for the MySQL
+// protocol) binds a RowSink for its statement: a single-table SELECT whose
+// rows need no further processing but OFFSET and LIMIT (no ORDER BY,
+// DISTINCT, grouping, windows, subqueries or RLS) then passes its rows to
+// the sink a batch at a time while it scans and returns none. Only the
+// statement the sink was bound for streams, from the outermost Select:
+// derived tables and subqueries it runs keep returning their rows.
+
+// RowSink receives a SELECT's result rows a batch at a time, with the
+// result's column names. The rows and their values are valid only during
+// the call.
+type RowSink func(columns []string, rows [][]interface{}) error
+
+type rowSinkBinding struct {
+	stmt *query.SelectStmt
+	sink RowSink
+}
+
+var rowSinks sync.Map // goroutine id -> *rowSinkBinding
+
+// BindRowSink makes the calling goroutine's Select of stmt pass its rows
+// to sink as it reads them when the statement's shape allows, returning no
+// rows itself. It returns the function that unbinds the sink.
+func BindRowSink(stmt *query.SelectStmt, sink RowSink) func() {
+	gid := goroutineID()
+	rowSinks.Store(gid, &rowSinkBinding{stmt: stmt, sink: sink})
+	return func() { rowSinks.Delete(gid) }
+}
+
+// rowStreamBatch is how many rows a streamed scan passes per sink call.
+const rowStreamBatch = 1024
+
+// boundRowSink returns the sink bound for stmt on this goroutine, or nil.
+// Cached results need the rows, so a catalog with a query cache streams
+// nothing.
+func (cat *Catalog) boundRowSink(stmt *query.SelectStmt) RowSink {
+	v, ok := rowSinks.Load(goroutineID())
+	if !ok {
+		return nil
+	}
+	b := v.(*rowSinkBinding)
+	if b.stmt != stmt || cat.queryCache.Load() != nil {
+		return nil
+	}
+	return b.sink
+}
+
+// rowStream passes a scan's result rows to a sink in batches, applying
+// OFFSET and LIMIT as applySelectPostProcess does.
+type rowStream struct {
+	sink    RowSink
+	columns []string
+	skip    int // OFFSET rows still to skip
+	left    int // LIMIT rows still to pass, -1 for no LIMIT
+	batch   [][]interface{}
+}
+
+func (cat *Catalog) newRowStream(sink RowSink, columns []string, stmt *query.SelectStmt, args []interface{}) *rowStream {
+	rs := &rowStream{sink: sink, columns: columns, left: -1}
+	if stmt.Offset != nil {
+		if v, err := evaluateExpression(cat, nil, nil, stmt.Offset, args); err == nil {
+			if n, ok := toInt(v); ok && n > 0 {
+				rs.skip = int(n)
+			}
+		}
+	}
+	if stmt.Limit != nil {
+		if v, err := evaluateExpression(cat, nil, nil, stmt.Limit, args); err == nil {
+			if n, ok := toInt(v); ok && n >= 0 {
+				rs.left = int(n)
+			}
+		}
+	}
+	return rs
+}
+
+// add takes the next result row; it reports true when the scan can stop
+// (LIMIT reached, or the sink failed).
+func (rs *rowStream) add(row []interface{}) (bool, error) {
+	if rs.skip > 0 {
+		rs.skip--
+		return false, nil
+	}
+	if rs.left == 0 {
+		return true, nil
+	}
+	rs.batch = append(rs.batch, row)
+	if rs.left > 0 {
+		rs.left--
+	}
+	if len(rs.batch) >= rowStreamBatch {
+		if err := rs.flush(); err != nil {
+			return true, err
+		}
+	}
+	return rs.left == 0, nil
+}
+
+// flush passes the rows batched so far.
+func (rs *rowStream) flush() error {
+	if len(rs.batch) == 0 {
+		return nil
+	}
+	err := rs.sink(rs.columns, rs.batch)
+	rs.batch = rs.batch[:0]
+	return err
+}

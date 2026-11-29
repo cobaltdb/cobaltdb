@@ -704,7 +704,7 @@ func (db *DB) Query(ctx context.Context, sql string, args ...interface{}) (rows 
 // the number it would return without them (the query runs again without
 // them, as MySQL counts them).
 func (db *DB) recordFoundRows(ctx context.Context, sess *Session, stmt query.Statement, args []interface{}, rows *Rows) error {
-	n := int64(len(rows.rows))
+	n := rows.rowCount()
 	if sel, ok := stmt.(*query.SelectStmt); ok && sel.CalcFoundRows && (sel.Limit != nil || sel.Offset != nil) {
 		all := *sel
 		all.Limit, all.Offset = nil, nil

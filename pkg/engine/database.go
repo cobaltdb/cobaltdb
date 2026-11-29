@@ -1266,13 +1266,15 @@ func (db *DB) query(ctx context.Context, sqlText string, stmt query.Statement, a
 				rows, err = db.executeSelect(ctx, s, args)
 				return err
 			})
+		} else if streamer := db.claimRowStreamer(ctx, s); streamer != nil {
+			rows, err = db.executeSelectStreamed(ctx, s, args, streamer) // row_stream.go
 		} else {
 			rows, err = db.executeSelect(ctx, s, args)
 		}
 		if db.auditLogger != nil {
 			var rowCount int64
 			if rows != nil {
-				rowCount = int64(len(rows.rows))
+				rowCount = rows.rowCount()
 			}
 			db.auditLogger.LogQuery(auditUser(ctx), "SELECT", time.Since(start), rowCount, err)
 		}
@@ -1583,6 +1585,11 @@ func (db *DB) executeSelectOnce(ctx context.Context, stmt *query.SelectStmt, arg
 	if err := queryContextErr(ctx); err != nil {
 		return nil, err
 	}
+	return db.selectResult(stmt, columns, rows, args), nil
+}
+
+// selectResult is the Rows of a SELECT's catalog result.
+func (db *DB) selectResult(stmt *query.SelectStmt, columns []string, rows [][]interface{}, args []interface{}) *Rows {
 	declTypes := db.declaredResultTypesForArgs(stmt, columns, args)
 	// A column typed DATETIME by a set operation over DATE and DATETIME
 	// (FROM (SELECT d UNION SELECT dt) x) widens its DATE values; stored
@@ -1594,7 +1601,7 @@ func (db *DB) executeSelectOnce(ctx context.Context, stmt *query.SelectStmt, arg
 		originsFn: func() []ColumnOrigin { return db.resultColumnOrigins(stmt, columns) },
 		rows:      rows,
 		pos:       0,
-	}, nil
+	}
 }
 
 // resultColumnNames names each unaliased expression column after its text

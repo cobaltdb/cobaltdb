@@ -1625,8 +1625,20 @@ func (c *MySQLClient) handleQuery(sql string) error {
 	ctx, cancel := c.queryContext()
 	defer cancel()
 
-	// Try to execute as query first (SELECT, SHOW, DESCRIBE)
-	rows, err := c.engineDB().Query(ctx, sql)
+	// Try to execute as query first (SELECT, SHOW, DESCRIBE). A large
+	// SELECT result is sent while it is read (textRowStreamer).
+	streamer := &textRowStreamer{c: c}
+	rows, err := c.engineDB().Query(engine.WithRowStreamer(ctx, streamer), sql)
+	if streamer.w != nil {
+		if err != nil {
+			if errors.Is(err, errResultValueTooLarge) {
+				return c.sendErrorPacket(0, "result value too large")
+			}
+			return c.sendEngineError(err) // after the rows sent
+		}
+		defer rows.Close()
+		return streamer.w.finish()
+	}
 	if err == nil {
 		defer rows.Close()
 		if rows.FromCall() && len(rows.Columns()) > 0 && c.capabilities&mysqlClientMultiResults != 0 {
@@ -1741,42 +1753,10 @@ func (c *MySQLClient) sendResultSetFromRows(rows *engine.Rows) error {
 		// the rows it wrote).
 		return c.sendOKPacket(uint64(rows.AffectedRows()), 0)
 	}
-	// Continue the command's packet sequence (a multi-statement query
-	// sends several results) and keep c.sequence current, so an error
-	// packet after some rows still follows the last packet sent.
-	seq := c.sequence + 1
-
-	// 1. Send column count packet
-	countPkt := appendLenEncInt(nil, uint64(len(columns)))
-	if err := c.writePacket(countPkt, seq); err != nil {
+	w, err := c.beginTextResult(rows, c.warningCount())
+	if err != nil {
 		return err
 	}
-	c.sequence = seq
-	seq++
-
-	// 2. Send column definition packets
-	defs := c.buildColumnDefinitionsForRows(columns, rows)
-	scales := textFloatScales(decimalScales(defs), defs)
-	jsonCols := jsonColumns(defs)
-	jsonStringCols := rows.JSONStringColumns()
-	latin1Cols := c.latin1Columns(defs)
-	yearCols := yearColumns(defs)
-	zerofillCols := zerofillColumns(defs)
-	for _, def := range defs {
-		pkt := c.buildColumnDefPacketWithDefinition(def)
-		if err := c.writePacket(pkt, seq); err != nil {
-			return err
-		}
-		c.sequence = seq
-		seq++
-	}
-
-	// 3. Send EOF packet (end of column definitions)
-	if err := c.sendEOFPacket(seq); err != nil {
-		return err
-	}
-	c.sequence = seq
-	seq++
 
 	// 4. Send row data packets
 	for rows.Next() {
@@ -1792,26 +1772,125 @@ func (c *MySQLClient) sendResultSetFromRows(rows *engine.Rows) error {
 			// than exist. Matches sendBinaryResultSetFromRows.
 			return c.sendEngineError(err)
 		}
-		if mysqlRowValueTooLarge(row) {
-			return c.sendErrorPacket(0, "result value too large")
-		}
-
-		formatDecimals(row, scales)
-		formatJSONValues(row, jsonCols, jsonStringCols)
-		latin1Row(row, latin1Cols)
-		formatYears(row, yearCols)
-		formatZerofill(row, zerofillCols)
-		pkt := c.buildRowPacket(row)
-		if err := c.writePacket(pkt, seq); err != nil {
+		if err := w.writeRow(row); err != nil {
+			if errors.Is(err, errResultValueTooLarge) {
+				return c.sendErrorPacket(0, "result value too large")
+			}
 			return err
+		}
+	}
+	return w.finish()
+}
+
+// textResultWriter sends a text result set: beginTextResult sends its
+// column count, definitions and EOF, writeRow each row, finish the final
+// EOF. A streamed result (textRowStreamer) writes its rows while the
+// statement runs.
+type textResultWriter struct {
+	c                                    *MySQLClient
+	seq                                  byte
+	scales                               []int
+	jsonCols, jsonStringCols, latin1Cols []bool
+	yearCols                             []bool
+	zerofillCols                         []int
+}
+
+var errResultValueTooLarge = errors.New("result value too large")
+
+// beginTextResult sends a result set's header for rows (whose values type
+// the columns); warnings is the count its EOF carries.
+func (c *MySQLClient) beginTextResult(rows *engine.Rows, warnings uint16) (*textResultWriter, error) {
+	columns := rows.Columns()
+	// Continue the command's packet sequence (a multi-statement query
+	// sends several results) and keep c.sequence current, so an error
+	// packet after some rows still follows the last packet sent.
+	seq := c.sequence + 1
+
+	// 1. Send column count packet
+	countPkt := appendLenEncInt(nil, uint64(len(columns)))
+	if err := c.writePacket(countPkt, seq); err != nil {
+		return nil, err
+	}
+	c.sequence = seq
+	seq++
+
+	// 2. Send column definition packets
+	defs := c.buildColumnDefinitionsForRows(columns, rows)
+	w := &textResultWriter{
+		c:              c,
+		scales:         textFloatScales(decimalScales(defs), defs),
+		jsonCols:       jsonColumns(defs),
+		jsonStringCols: rows.JSONStringColumns(),
+		latin1Cols:     c.latin1Columns(defs),
+		yearCols:       yearColumns(defs),
+		zerofillCols:   zerofillColumns(defs),
+	}
+	for _, def := range defs {
+		pkt := c.buildColumnDefPacketWithDefinition(def)
+		if err := c.writePacket(pkt, seq); err != nil {
+			return nil, err
 		}
 		c.sequence = seq
 		seq++
 	}
 
-	// 5. Send EOF packet (end of rows)
+	// 3. Send EOF packet (end of column definitions)
+	pkt := []byte{0xfe}
+	pkt = appendUint16LE(pkt, warnings)
+	pkt = appendUint16LE(pkt, c.statusFlags())
+	if err := c.writePacket(pkt, seq); err != nil {
+		return nil, err
+	}
 	c.sequence = seq
-	return c.sendEOFPacket(seq)
+	w.seq = seq + 1
+	return w, nil
+}
+
+// writeRow formats and sends one row (formatting rewrites its values).
+func (w *textResultWriter) writeRow(row []interface{}) error {
+	if mysqlRowValueTooLarge(row) {
+		return errResultValueTooLarge
+	}
+	formatDecimals(row, w.scales)
+	formatJSONValues(row, w.jsonCols, w.jsonStringCols)
+	latin1Row(row, w.latin1Cols)
+	formatYears(row, w.yearCols)
+	formatZerofill(row, w.zerofillCols)
+	pkt := w.c.buildRowPacket(row)
+	if err := w.c.writePacket(pkt, w.seq); err != nil {
+		return err
+	}
+	w.c.sequence = w.seq
+	w.seq++
+	return nil
+}
+
+// finish sends the EOF that ends the rows.
+func (w *textResultWriter) finish() error {
+	w.c.sequence = w.seq
+	return w.c.sendEOFPacket(w.seq)
+}
+
+// textRowStreamer sends a large SELECT result while it is read
+// (engine.WithRowStreamer). The header's EOF carries no warnings: the
+// statement is still running, and the final EOF carries its count.
+type textRowStreamer struct {
+	c *MySQLClient
+	w *textResultWriter
+}
+
+func (s *textRowStreamer) StartRows(first *engine.Rows) error {
+	w, err := s.c.beginTextResult(first, 0)
+	if err != nil {
+		return err
+	}
+	s.w = w
+	return nil
+}
+
+func (s *textRowStreamer) SendRow(row []interface{}) error {
+	// The engine's row views the scan's values: format a copy.
+	return s.w.writeRow(append([]interface{}(nil), row...))
 }
 
 // buildColumnDefPacket builds a column definition packet
