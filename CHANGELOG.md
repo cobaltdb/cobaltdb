@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Scans of paged trees stream: `Scan` reads a range a batch at a time
+  instead of copying it, and single-table SELECTs no longer copy their
+  table for statement consistency (the read is version-checked and rerun on
+  a snapshot when a commit interferes). A grouped aggregate whose WHERE has
+  no subquery, variable assignment or side-effecting function filters rows
+  while it reads the table instead of first holding all of them. Measured
+  on 1M rows with a 16 MiB pool: an unindexed `WHERE c LIKE 'abc%'` scan
+  went from 738 MB to 82 MB RSS, a selective GROUP BY from 952 MB to
+  118 MB. (A GROUP BY over most of a table still holds its rows; joins
+  still read their tables whole.)
 - Paged trees fill their pages when keys arrive in order (an append to the
   rightmost leaf splits off only the new entry): a sequentially loaded
   table took twice the disk of the in-memory format, now about the same

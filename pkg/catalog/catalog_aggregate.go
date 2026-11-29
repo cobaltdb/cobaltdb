@@ -163,9 +163,18 @@ func (c *Catalog) computeAggregatesWithGroupBy(table *TableDef, stmt *query.Sele
 		} else {
 			effectiveData, indexed, err = c.effectiveTableDataForWhere(table, stmt, args)
 		}
+		groupStmt := stmt
 		if err == nil && !indexed {
 			c.selectScans.Add(1)
-			effectiveData, err = c.getEffectiveTableData(table)
+			if stmt.Where != nil && table.Type != "foreign" && c.wherePrefilterSafe(stmt.Where) {
+				// Filter while reading (catalog_where_prefilter.go).
+				effectiveData, err = c.effectiveTableDataWhere(table, stmt.Where, args)
+				noWhere := *stmt
+				noWhere.Where = nil
+				groupStmt = &noWhere
+			} else {
+				effectiveData, err = c.getEffectiveTableData(table)
+			}
 		}
 		if err != nil {
 			return returnColumns, nil, err
@@ -178,7 +187,7 @@ func (c *Catalog) computeAggregatesWithGroupBy(table *TableDef, stmt *query.Sele
 		for _, k := range effectiveKeys {
 			allValues = append(allValues, effectiveData[k])
 		}
-		groups, groupOrder, err = c.buildGroupByGroups(table, stmt, args, groupBySpecs, allValues)
+		groups, groupOrder, err = c.buildGroupByGroups(table, groupStmt, args, groupBySpecs, allValues)
 		if err != nil {
 			return returnColumns, nil, err
 		}

@@ -195,18 +195,20 @@ func (t *BTree) releasePagedHistory() {
 	t.paged.mu.Unlock()
 }
 
-// pagedBatchIterator reads a paged tree in key order a batch at a time,
-// each batch under the read latch, re-seeking after the last key read, so
-// a full scan holds one batch in memory and writers proceed between
-// batches (ScanUnordered's contract: each entry seen once, not a copy of
-// one instant).
+// pagedBatchIterator reads a paged tree's entries with start <= key <= end
+// (nil: open) in key order a batch at a time, each batch under the read
+// latch, re-seeking after the last key read, so a scan holds one batch in
+// memory and writers proceed between batches: each entry is seen once, but
+// the scan is not a copy of one instant (the catalog version-checks such
+// reads, atomicScanTree).
 type pagedBatchIterator struct {
-	tree  *pagedTree
-	pairs []kvPair
-	idx   int
-	last  []byte
-	done  bool
-	err   error
+	tree       *pagedTree
+	start, end []byte
+	pairs      []kvPair
+	idx        int
+	last       []byte
+	done       bool
+	err        error
 }
 
 const pagedBatchSize = 512
@@ -226,11 +228,11 @@ func (it *pagedBatchIterator) fill() bool {
 		var arena valueArena
 		it.pairs = it.pairs[:0]
 		it.idx = 0
-		var start []byte
+		start := it.start
 		if it.last != nil {
 			start = append(append([]byte(nil), it.last...), 0) // the smallest key after last
 		}
-		err := p.ascend(start, nil, func(k, v []byte) bool {
+		err := p.ascend(start, it.end, func(k, v []byte) bool {
 			it.pairs = append(it.pairs, kvPair{string(k), arena.clone(v)})
 			return len(it.pairs) < pagedBatchSize
 		})

@@ -151,7 +151,9 @@ func (t *atomicScanTree) copied(scan func() (btree.TreeIterator, error)) (btree.
 // iterators may read lazily, which is not a copy.
 func (t *atomicScanTree) Scan(startKey, endKey []byte) (btree.TreeIterator, error) {
 	bt, ok := t.TreeStore.(*btree.BTree)
-	if !ok {
+	if !ok || bt.IsPaged() {
+		// A paged tree is read a batch at a time, not copied (a copy held
+		// the whole table in memory): the read is version-checked.
 		t.st.markRaw()
 		return t.TreeStore.Scan(startKey, endKey)
 	}
@@ -171,6 +173,10 @@ func (t *atomicScanTree) ScanUnordered() (btree.TreeIterator, error) {
 	bt, ok := t.TreeStore.(*btree.BTree)
 	if !ok {
 		return t.Scan(nil, nil)
+	}
+	if bt.IsPaged() {
+		t.st.markRaw()
+		return bt.ScanUnordered()
 	}
 	return t.copied(bt.CopyUnordered)
 }

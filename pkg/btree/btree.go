@@ -1890,11 +1890,16 @@ func (t *BTree) Scan(startKey, endKey []byte) (TreeIterator, error) {
 		return s.scan(startKey, endKey)
 	}
 	if t.paged != nil {
-		pairs, err := t.paged.Pairs(startKey, endKey)
-		if err != nil {
-			return nil, err
+		// Read a batch at a time: a copy of the range held a whole table in
+		// memory for every scan of it.
+		var start, end []byte
+		if startKey != nil {
+			start = append([]byte(nil), startKey...)
 		}
-		return &Iterator{tree: t, pairs: pairs, endKey: string(endKey), hasEndKey: endKey != nil}, nil
+		if endKey != nil {
+			end = append([]byte(nil), endKey...)
+		}
+		return &pagedBatchIterator{tree: t.paged, start: start, end: end}, nil
 	}
 	// A range covering a small part of the tree (an index lookup: one
 	// value's entries) reads just its keys from sortedKeys; a scan of most

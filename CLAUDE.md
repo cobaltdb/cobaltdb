@@ -2633,7 +2633,14 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`failOnStorageFault`): catalog code often reads any Get error as a
   missing key. Code run at open must not read table data (an open of a
   large database would read all of it): the tombstone count runs in the
-  background (`CountDeadTuplesUntil`, `waitDeadTupleCount`). An append
+  background (`CountDeadTuplesUntil`, `waitDeadTupleCount`). A paged
+  tree's `Scan` is a batch iterator (`pagedBatchIterator`, re-seeking
+  after the last key: no copy, so `atomicScanTree` marks such reads raw);
+  a value kept from it must be copied (values share 16 KiB arena blocks).
+  Grouped aggregates prefilter by a WHERE that is safe to evaluate twice
+  (`wherePrefilterSafe`, `effectiveTableDataWhere`,
+  `catalog_where_prefilter.go`) and build groups from a copy of the
+  statement without it. An append
   to the rightmost leaf splits off only the new entry (`put`'s
   appending, and the matching internal split). A new database of paged trees keeps a tree registry (a
   paged tree named by the meta page's `RegistryID`, `btree/registry.go`:

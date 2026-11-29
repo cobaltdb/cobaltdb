@@ -159,3 +159,47 @@ func TestPagedBTreeStorageFault(t *testing.T) {
 		t.Fatal("no storage fault recorded")
 	}
 }
+
+// A paged tree's Scan reads in batches: bounds hold across batches, First
+// restarts, and writes between batches neither break nor repeat entries.
+func TestPagedBTreeStreamingScan(t *testing.T) {
+	pool := storage.NewBufferPool(64, storage.NewMemory())
+	tr := newPagedBTree(t, pool)
+	for i := 0; i < 2000; i++ {
+		_ = tr.PutString(fmt.Sprintf("k%05d", i), []byte("v"))
+	}
+	it, err := tr.Scan([]byte("k00100"), []byte("k01699"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keys []string
+	for it.HasNext() {
+		k, _, err := it.NextString()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(keys) == 700 {
+			// Writes between batches: behind the cursor, ahead of it, past the end.
+			_ = tr.Delete([]byte("k00050"))
+			_ = tr.PutString("k01500x", []byte("new"))
+			_ = tr.PutString("k01800", []byte("changed"))
+		}
+		keys = append(keys, k)
+	}
+	if len(keys) != 1601 || keys[0] != "k00100" || keys[len(keys)-1] != "k01699" {
+		t.Fatalf("scan returned %d keys (%s .. %s)", len(keys), keys[0], keys[len(keys)-1])
+	}
+	seen := map[string]bool{}
+	for _, k := range keys {
+		if seen[k] {
+			t.Fatalf("key %s returned twice", k)
+		}
+		seen[k] = true
+	}
+	if !it.First() {
+		t.Fatal("First found no entry")
+	}
+	if k, _, _ := it.NextString(); k != "k00100" {
+		t.Fatalf("after First: %s", k)
+	}
+}
