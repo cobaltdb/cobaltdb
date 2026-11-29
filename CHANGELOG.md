@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Transactions are no longer limited by memory: once the writes a
+  transaction buffers pass 64 MiB, they spill into private paged trees of
+  the database file (logged per position, indexed per key, with their own
+  index overlay), and COMMIT applies them tree by tree a chunk at a time.
+  A LOAD DATA, INSERT ... SELECT, UPDATE or DELETE of any size now runs as
+  one transaction, as in MySQL; `MaxTransactionWriteBytes` (512 MiB by
+  default) bounds the writes held in memory, which only a transaction
+  that cannot spill (keys near the 64 KiB key limit, or in-memory trees)
+  still reaches. A crash leaves the spilled trees to be freed on the next
+  open. Statement and savepoint rollbacks reach into spilled writes.
+- Freeing a page no longer fails when a flush happens to be writing it
+  (the flush pins it for the write): `FreePage` waits for the pin, up to
+  about two seconds. A paged tree's merge or a dropped scratch tree could
+  fail a statement with "free page N is pinned".
 - The transaction manager no longer keeps its own map of the versions a
   transaction read: they are kept with the catalog's read signatures and
   validated at COMMIT from there. A 500,000 row UPDATE inside a

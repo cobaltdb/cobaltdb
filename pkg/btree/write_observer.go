@@ -21,6 +21,9 @@ func SetWriteObserver(fn WriteObserver) {
 }
 
 func (t *BTree) observeWrite(key string, value []byte, deleted bool) {
+	if t.private {
+		return
+	}
 	if fn := writeObserver.Load(); fn != nil {
 		(*fn)(t, key, value, deleted)
 	}

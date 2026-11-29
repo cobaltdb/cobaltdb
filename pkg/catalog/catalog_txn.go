@@ -640,12 +640,18 @@ func (c *Catalog) commitTransaction(durable *func() error) error {
 			// (buffered vector-table writes refresh HNSW at commit; option A
 			// per refactor.md §1.16) BEFORE acquiring commit shards: the
 			// snapshot takes Catalog.mu; the apply path must not.
-			vecSnap := c.snapshotVectorIndexesForCommit(ts.pendingFrom(0))
+			vecSnap := c.snapshotVectorIndexesForCommit(ts.writtenTreeNames())
 			uniqSnap := c.snapshotUniqueChecksForCommit(ts)
 			// Fast path: single-row transaction with no index updates and no
 			// UNIQUE constraint to re-validate.
 			// Bypass all batch-map allocations for the common case.
-			if ts.pendingLen() == 1 && len(ts.pendingAt(0).IndexUpdates) == 0 && uniqSnap == nil && c.readsInWriteShard(ts) {
+			if ts.spill != nil {
+				// Spilled writes (catalog_pending_spill.go): applied a
+				// chunk at a time.
+				if err := c.commitSpilled(ts, mt, durable, vecSnap, uniqSnap); err != nil {
+					return err
+				}
+			} else if ts.pendingLen() == 1 && len(ts.pendingAt(0).IndexUpdates) == 0 && uniqSnap == nil && c.readsInWriteShard(ts) {
 				pw := ts.pendingAt(0)
 				shard := c.commitLockIdx(pw.TreeName, pw.Key)
 				c.commitMu[shard].Lock()
@@ -1046,7 +1052,7 @@ func logicalTreeName(treeName string) string {
 // all (the common case: one RLock/RUnlock, no allocation). Otherwise it
 // captures, per pending-write table, the vector index definitions whose
 // HNSW graphs must be refreshed at commit.
-func (c *Catalog) snapshotVectorIndexesForCommit(writes iter.Seq2[int, PendingWrite]) *vectorCommitSnapshot {
+func (c *Catalog) snapshotVectorIndexesForCommit(trees []string) *vectorCommitSnapshot {
 	c.mu.RLock()
 	if len(c.vectorIndexes) == 0 {
 		c.mu.RUnlock()
@@ -1054,8 +1060,8 @@ func (c *Catalog) snapshotVectorIndexesForCommit(writes iter.Seq2[int, PendingWr
 	}
 	checked := make(map[string]bool, 4) // by logical table
 	var snap *vectorCommitSnapshot
-	for _, w := range writes {
-		logical := logicalTreeName(w.TreeName)
+	for _, tree := range trees {
+		logical := logicalTreeName(tree)
 		if checked[logical] {
 			continue
 		}
@@ -2614,8 +2620,14 @@ func (c *Catalog) appendPendingWriteTs(ts *catalogTxnState, pw PendingWrite) err
 		return err
 	}
 	size := pendingWriteSize(pw)
-	if limit := atomic.LoadInt64(&c.maxPendingWriteBytes); limit > 0 && ts.pendingBytes+size > limit {
-		return fmt.Errorf("%w (%d bytes; limit %d)", ErrTransactionTooLarge, ts.pendingBytes+size, limit)
+	// The limit bounds the writes held in memory: a transaction that
+	// spills (catalog_pending_spill.go) keeps them under pendingSpillBytes,
+	// so only one that cannot spill reaches it.
+	if limit := atomic.LoadInt64(&c.maxPendingWriteBytes); limit > 0 && ts.memPendingBytes()+size > limit {
+		return fmt.Errorf("%w (%d bytes; limit %d)", ErrTransactionTooLarge, ts.memPendingBytes()+size, limit)
+	}
+	if ts.spill != nil && ts.spill.failed != nil {
+		return ts.spill.failed
 	}
 	ts.pendingBytes += size
 	if !ts.hasWriteSchemaSeq {
@@ -2634,7 +2646,7 @@ func (c *Catalog) appendPendingWriteTs(ts *catalogTxnState, pw PendingWrite) err
 			ts.treeCache[k] = c.indexTrees[idx.IndexName]
 		}
 	}
-	return nil
+	return c.maybeSpillPending(ts)
 }
 
 // keyInPendingWrites reports whether the given table/key already exists in the

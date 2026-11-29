@@ -2024,9 +2024,21 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (16 MiB, less the AEAD overhead when encrypted). Records past 64 KiB use
   the flagged long-length header (`walLongRecordFlag`, `pkg/storage/wal.go`).
 - **Transaction size limit** — a transaction's buffered writes live in memory
-  until COMMIT; `ConnectionPool.MaxTransactionWriteBytes` (default 512 MiB,
-  negative = unlimited) caps them, and a write past the cap fails with
-  `catalog.ErrTransactionTooLarge` (`appendPendingWriteTs`). INSERT
+  until they pass `pendingSpillBytes` (64 MiB; `COBALTDB_SPILL_BYTES`,
+  `catalog.SetPendingSpillBytes`), then spill into private paged trees
+  (`catalog_pending_spill.go`: `btree.NewPrivateBTree`, registered and
+  unobserved by replication, freed by `btree.DiscardTree`; a log by
+  position with each key's previous position, an index by tree and key,
+  and an index overlay; positions stay global, so marks, savepoints and
+  `truncatePending` reach into them, `truncateSpill`); COMMIT of a spilled
+  transaction is `commitSpilled` (every commit lock, the batch path's
+  validation, writes applied per tree in key order in chunks of
+  `spilledApplyChunk`). Test spilling with `COBALTDB_SPILL_BYTES=1`, which
+  spills at every write. `ConnectionPool.MaxTransactionWriteBytes`
+  (default 512 MiB, negative = unlimited) caps the writes held in memory
+  (`memPendingBytes`), and a write past the cap fails with
+  `catalog.ErrTransactionTooLarge` (`appendPendingWriteTs`); only a
+  transaction that cannot spill (`spillOff`) reaches it. INSERT
   encodes buffered rows into 64 KiB arena blocks
   (`catalogTxnState.encodeRowInArena`): a full block is replaced, never
   copied and grown, since buffered rows keep slices of it (growing it by

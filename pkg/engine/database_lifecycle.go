@@ -1233,6 +1233,17 @@ func (db *DB) reclaimWithRegistry() error {
 		if err != nil {
 			return fmt.Errorf("failed to read the free list: %w", err)
 		}
+		// A page allocated and freed before any flush wrote it (a large
+		// transaction's spill trees, dropped at its end) is on the list
+		// but past the end of the file: it is not allocated space, and
+		// growing the file hands it out again.
+		inFile := free[:0]
+		for _, id := range free {
+			if id < db.pool.AllocatedPageCount() {
+				inFile = append(inFile, id)
+			}
+		}
+		free = inFile
 		if err := db.pool.SetFreePages(free); err != nil {
 			return fmt.Errorf("failed to set free pages: %w", err)
 		}

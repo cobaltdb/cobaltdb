@@ -9,15 +9,23 @@ import (
 )
 
 // pendingTreeWrites is one tree's latest buffered write per key, held as
-// positions in the transaction's pendingWrites: the map used to hold a
-// copy of each PendingWrite, ~200 bytes a row of a large transaction
-// (a 500,000 row INSERT ... SELECT kept 97 MB in it). A position is valid
-// while pendingWrites is only appended to; every truncation rebuilds the
-// maps (rebuildPendingWriteMap). All methods accept a nil receiver (no
-// writes to the tree).
+// positions among the transaction's buffered writes: the map used to hold
+// a copy of each PendingWrite, ~200 bytes a row of a large transaction
+// (a 500,000 row INSERT ... SELECT kept 97 MB in it). pos lists the
+// writes held in memory; a spilled transaction's other keys are read from
+// its spill index (catalog_pending_spill.go). A position is valid while
+// the writes are only appended to; every truncation rebuilds the maps
+// (rebuildPendingWriteMap). All methods accept a nil receiver (no writes
+// to the tree).
 type pendingTreeWrites struct {
-	ts  *catalogTxnState
-	pos map[string]int
+	ts   *catalogTxnState
+	tree string
+	pos  map[string]int
+}
+
+// spilled reports whether the tree has spilled writes.
+func (p *pendingTreeWrites) spilled() bool {
+	return p.ts.spill != nil && p.ts.spill.trees[p.tree]
 }
 
 // get returns the latest write of key.
@@ -25,18 +33,21 @@ func (p *pendingTreeWrites) get(key string) (PendingWrite, bool) {
 	if p == nil {
 		return PendingWrite{}, false
 	}
-	i, ok := p.pos[key]
-	if !ok || !p.valid(i, key) {
-		return PendingWrite{}, false
+	if i, ok := p.pos[key]; ok && p.valid(i, key) {
+		return p.ts.pendingMem[i-p.ts.spilledN()], true
 	}
-	return p.ts.pendingMem[i], true
+	if p.spilled() {
+		return p.ts.spill.spilledWrite(p.tree, key)
+	}
+	return PendingWrite{}, false
 }
 
-// valid reports whether position i still holds a write of key: a map taken
-// before a truncation (statement or savepoint rollback, which rebuilds the
-// maps) must not read another key's write in its place.
+// valid reports whether position i still holds a write of key in memory:
+// a map taken before a truncation (statement or savepoint rollback, which
+// rebuilds the maps) must not read another key's write in its place.
 func (p *pendingTreeWrites) valid(i int, key string) bool {
-	return i < len(p.ts.pendingMem) && p.ts.pendingMem[i].Key == key
+	j := i - p.ts.spilledN()
+	return j >= 0 && j < len(p.ts.pendingMem) && p.ts.pendingMem[j].Key == key
 }
 
 // at returns the latest write of key, the zero PendingWrite without one.
@@ -50,40 +61,85 @@ func (p *pendingTreeWrites) has(key string) bool {
 	if p == nil {
 		return false
 	}
-	_, ok := p.pos[key]
-	return ok
+	if _, ok := p.pos[key]; ok {
+		return true
+	}
+	if p.spilled() {
+		return p.ts.spill.hasSpilled(p.tree, key)
+	}
+	return false
 }
 
-// size is the number of keys written.
+// size is the number of keys written; for a spilled tree an upper bound
+// (a key written both before and after the spill counts twice). Callers
+// use it for emptiness and sizing only.
 func (p *pendingTreeWrites) size() int {
 	if p == nil {
 		return 0
 	}
-	return len(p.pos)
+	n := len(p.pos)
+	if p.spilled() {
+		n += p.ts.spill.keys[p.tree]
+	}
+	return n
 }
 
-// all yields each key with its latest write (in no particular order).
+// all yields each key with its latest write: the spilled keys in key
+// order (those not written again since), then the ones in memory in no
+// particular order.
 func (p *pendingTreeWrites) all() iter.Seq2[string, PendingWrite] {
 	return func(yield func(string, PendingWrite) bool) {
 		if p == nil {
 			return
 		}
+		if p.spilled() {
+			stopped := false
+			p.ts.spill.eachSpilledKey(p.tree, true, func(k string, pw PendingWrite) bool {
+				if _, mem := p.pos[k]; mem {
+					return true
+				}
+				if !yield(k, pw) {
+					stopped = true
+					return false
+				}
+				return true
+			})
+			if stopped {
+				return
+			}
+		}
 		for k, i := range p.pos {
 			if !p.valid(i, k) {
 				continue
 			}
-			if !yield(k, p.ts.pendingMem[i]) {
+			if !yield(k, p.ts.pendingMem[i-p.ts.spilledN()]) {
 				return
 			}
 		}
 	}
 }
 
-// keys yields each key written (in no particular order).
+// keys yields each key written (spilled keys first, in key order).
 func (p *pendingTreeWrites) keys() iter.Seq[string] {
 	return func(yield func(string) bool) {
 		if p == nil {
 			return
+		}
+		if p.spilled() {
+			stopped := false
+			p.ts.spill.eachSpilledKey(p.tree, false, func(k string, _ PendingWrite) bool {
+				if _, mem := p.pos[k]; mem {
+					return true
+				}
+				if !yield(k) {
+					stopped = true
+					return false
+				}
+				return true
+			})
+			if stopped {
+				return
+			}
 		}
 		for k := range p.pos {
 			if !yield(k) {
@@ -93,15 +149,21 @@ func (p *pendingTreeWrites) keys() iter.Seq[string] {
 	}
 }
 
-// notePendingWrite records pendingWrites[i] in the maps.
-func (ts *catalogTxnState) notePendingWrite(i int) {
-	pw := &ts.pendingMem[i]
-	p := ts.pendingWriteMap[pw.TreeName]
+// treeWrites returns the map of tree, making an empty one.
+func (ts *catalogTxnState) treeWrites(tree string) *pendingTreeWrites {
+	p := ts.pendingWriteMap[tree]
 	if p == nil {
-		p = &pendingTreeWrites{ts: ts, pos: make(map[string]int)}
-		ts.pendingWriteMap[pw.TreeName] = p
+		p = &pendingTreeWrites{ts: ts, tree: tree, pos: make(map[string]int)}
+		ts.pendingWriteMap[tree] = p
 	}
-	p.pos[pw.Key] = i
+	return p
+}
+
+// notePendingWrite records the write at position i (held in memory) in
+// the maps.
+func (ts *catalogTxnState) notePendingWrite(i int) {
+	pw := &ts.pendingMem[i-ts.spilledN()]
+	ts.treeWrites(pw.TreeName).pos[pw.Key] = i
 }
 
 // absentReadOnWrite reports whether an INSERT's read of key, which it found
@@ -186,19 +248,30 @@ func (ts *catalogTxnState) EachWrite(fn func(treeName, key string, value []byte)
 
 // pendingLen is the number of buffered writes.
 func (ts *catalogTxnState) pendingLen() int {
-	return len(ts.pendingMem)
+	return ts.spilledN() + len(ts.pendingMem)
 }
 
 // pendingAt returns the write at position i.
 func (ts *catalogTxnState) pendingAt(i int) PendingWrite {
-	return ts.pendingMem[i]
+	if n := ts.spilledN(); i < n {
+		return ts.spilledAt(i)
+	} else {
+		return ts.pendingMem[i-n]
+	}
 }
 
 // pendingFrom yields the writes at positions from on, in order.
 func (ts *catalogTxnState) pendingFrom(from int) iter.Seq2[int, PendingWrite] {
 	return func(yield func(int, PendingWrite) bool) {
-		for i := from; i < len(ts.pendingMem); i++ {
-			if !yield(i, ts.pendingMem[i]) {
+		n := ts.spilledN()
+		if from < n {
+			if !ts.eachSpilled(from, yield) {
+				return
+			}
+			from = n
+		}
+		for i := from - n; i < len(ts.pendingMem); i++ {
+			if !yield(n+i, ts.pendingMem[i]) {
 				return
 			}
 		}
@@ -208,10 +281,15 @@ func (ts *catalogTxnState) pendingFrom(from int) iter.Seq2[int, PendingWrite] {
 // truncatePending drops the writes at positions n and later, and
 // rebuilds the maps and the index overlay.
 func (ts *catalogTxnState) truncatePending(n int) {
-	if n < 0 || n > len(ts.pendingMem) {
+	if n < 0 || n > ts.pendingLen() {
 		return
 	}
-	ts.pendingMem = ts.pendingMem[:n]
+	if s := ts.spilledN(); n >= s {
+		ts.pendingMem = ts.pendingMem[:n-s]
+	} else {
+		ts.pendingMem = ts.pendingMem[:0]
+		ts.truncateSpill(n)
+	}
 	rebuildPendingWriteMap(ts)
 }
 
@@ -220,17 +298,19 @@ func (ts *catalogTxnState) clearPending() {
 	ts.pendingMem = reuseTxnSlice(ts.pendingMem)
 	ts.pendingWriteMap = nil
 	ts.resetPendingIndexOverlay()
+	ts.dropSpill()
+	ts.spillOff = false
 }
 
 // appendPending adds pw at position pendingLen() and records it in the
 // maps (built lazily: a one-write transaction makes none).
 func (ts *catalogTxnState) appendPending(pw PendingWrite) {
 	ts.pendingMem = append(ts.pendingMem, pw)
-	if len(ts.pendingMem) > 1 {
+	if ts.pendingLen() > 1 {
 		if ts.pendingWriteMap == nil {
 			rebuildPendingWriteMap(ts)
 		} else {
-			ts.notePendingWrite(len(ts.pendingMem) - 1)
+			ts.notePendingWrite(ts.pendingLen() - 1)
 		}
 	}
 }
@@ -240,16 +320,48 @@ func (ts *catalogTxnState) appendPending(pw PendingWrite) {
 func rebuildPendingWriteMap(ts *catalogTxnState) {
 	ts.resetPendingIndexOverlay()
 	ts.pendingBytes = 0
-	for _, pw := range ts.pendingFrom(0) {
+	if ts.spill != nil {
+		ts.pendingBytes = ts.spill.bytes
+	}
+	for _, pw := range ts.pendingMem {
 		ts.pendingBytes += pendingWriteSize(pw)
 	}
 	if ts.pendingLen() == 0 {
 		ts.pendingWriteMap = nil
-		ts.resetPendingIndexOverlay()
 		return
 	}
 	ts.pendingWriteMap = make(map[string]*pendingTreeWrites, 4) // keyed by tree
+	n := ts.spilledN()
 	for i := range ts.pendingMem {
-		ts.notePendingWrite(i)
+		ts.notePendingWrite(n + i)
+	}
+	if ts.spill != nil {
+		for tree := range ts.spill.trees {
+			if ts.spill.keys[tree] > 0 {
+				ts.treeWrites(tree)
+			}
+		}
+	}
+}
+
+// writtenTreeNames lists the trees the buffered writes write.
+func (ts *catalogTxnState) writtenTreeNames() []string {
+	m := ts.getPendingWriteMap()
+	out := make([]string, 0, len(m))
+	for tree := range m {
+		out = append(out, tree)
+	}
+	return out
+}
+
+// eachLatestWrite calls fn with every written key's last write, tree by
+// tree, until fn returns false.
+func (ts *catalogTxnState) eachLatestWrite(fn func(pw PendingWrite) bool) {
+	for _, p := range ts.getPendingWriteMap() {
+		for _, pw := range p.all() {
+			if !fn(pw) {
+				return
+			}
+		}
 	}
 }

@@ -34,7 +34,13 @@ type pendingIndexOverlay struct {
 // pendingIndexRows returns the row keys the transaction's buffered writes
 // put under valueKey in index idxName.
 func (ts *catalogTxnState) pendingIndexRows(idxName, valueKey string) []string {
-	return ts.syncPendingIndexOverlay().rows[idxName][valueKey]
+	rows := ts.syncPendingIndexOverlay().rows[idxName][valueKey]
+	if ts.spill != nil {
+		if spilled := ts.spill.spilledIndexRows(idxName, valueKey); len(spilled) > 0 {
+			rows = append(spilled, rows...)
+		}
+	}
+	return rows
 }
 
 // pendingIndexRangeRows returns the row keys the transaction's buffered
@@ -44,11 +50,19 @@ func (ts *catalogTxnState) pendingIndexRows(idxName, valueKey string) []string {
 // range lookup per INSERT cost O(rows written) per lookup.
 func (ts *catalogTxnState) pendingIndexRangeRows(idxName string, start, end []byte) []string {
 	o := ts.syncPendingIndexOverlay()
+	var out []string
+	if ts.spill != nil {
+		ts.spill.eachSpilledIndexOp(idxName, start, end, func(_ string, put bool, rowKey []byte) bool {
+			if put {
+				out = append(out, string(rowKey))
+			}
+			return true
+		})
+	}
 	set := o.keys[idxName]
 	if set == nil {
-		return nil
+		return out
 	}
-	var out []string
 	set.forRange(start, end, func(k string) {
 		out = append(out, o.rows[idxName][k]...)
 	})
@@ -59,10 +73,16 @@ func (ts *catalogTxnState) pendingIndexRangeRows(idxName string, start, end []by
 // open) the transaction's buffered writes wrote to tree.
 func (ts *catalogTxnState) pendingTreeRangeKeys(tree string, start, end []byte) []string {
 	set := ts.syncPendingIndexOverlay().trees[tree]
-	if set == nil {
-		return nil
-	}
 	var out []string
+	if ts.spill != nil && ts.spill.trees[tree] {
+		ts.spill.eachSpilledKeyRange(tree, start, end, func(k string) bool {
+			out = append(out, k)
+			return true
+		})
+	}
+	if set == nil {
+		return out
+	}
 	set.forRange(start, end, func(k string) { out = append(out, k) })
 	return out
 }
@@ -72,7 +92,11 @@ func (ts *catalogTxnState) pendingTreeRangeKeys(tree string, start, end []byte) 
 // replaced a scan of every buffered write per call, which made each
 // INSERT into a table with a unique index cost O(rows written).
 func (ts *catalogTxnState) pendingIndexKeyState(idxName, key string) int {
-	return int(ts.syncPendingIndexOverlay().state[idxName][key])
+	if st := ts.syncPendingIndexOverlay().state[idxName][key]; st != 0 || ts.spill == nil {
+		return int(st)
+	}
+	st, _ := ts.spill.spilledIndexState(idxName, key)
+	return st
 }
 
 // syncPendingIndexOverlay brings the overlay up to date with
@@ -81,6 +105,9 @@ func (ts *catalogTxnState) syncPendingIndexOverlay() *pendingIndexOverlay {
 	o := &ts.pendingIdx
 	if o.upTo > ts.pendingLen() {
 		*o = pendingIndexOverlay{} // truncated without a reset
+	}
+	if n := ts.spilledN(); o.upTo < n {
+		o.upTo = n // the spilled writes have their own overlay (catalog_pending_spill.go)
 	}
 	for ; o.upTo < ts.pendingLen(); o.upTo++ {
 		pw := ts.pendingAt(o.upTo)

@@ -100,3 +100,36 @@ func FreeTree(pool *storage.BufferPool, header uint32) error {
 	}
 	return nil
 }
+
+// NewPrivateBTree creates a paged tree in pool for one transaction's
+// scratch data (a large transaction's spilled writes): registered, so a
+// crash leaves it to be freed on open, and unseen by the write observer.
+// DiscardTree frees it. It fails when trees are not paged.
+func NewPrivateBTree(pool *storage.BufferPool) (*BTree, error) {
+	if !pagedTrees.Load() || pool == nil {
+		return nil, fmt.Errorf("btree: private trees need paged trees")
+	}
+	t, err := NewBTree(pool)
+	if err != nil {
+		return nil, err
+	}
+	t.private = true
+	return t, nil
+}
+
+// DiscardTree frees every page of a private tree and removes it from the
+// registry; t must not be used afterwards.
+func DiscardTree(t *BTree) error {
+	if t == nil || t.paged == nil {
+		return nil
+	}
+	if v, ok := registries.Load(t.pool); ok {
+		if err := v.(*BTree).UnregisterTree(t.rootPageID); err != nil {
+			return err
+		}
+	}
+	return FreeTree(t.pool, t.rootPageID)
+}
+
+// Pool returns the buffer pool the tree's pages live in.
+func (t *BTree) Pool() *storage.BufferPool { return t.pool }

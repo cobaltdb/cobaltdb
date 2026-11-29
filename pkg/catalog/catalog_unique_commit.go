@@ -123,6 +123,20 @@ func (c *Catalog) snapshotUniqueChecksForCommit(ts *catalogTxnState) *uniqueComm
 // validateUniqueAtCommit runs while the caller holds every commit-lock shard
 // for the transaction's writes, its unique index keys, and snap.lockKeys.
 func (c *Catalog) validateUniqueAtCommit(ts *catalogTxnState, snap *uniqueCommitSnapshot, idxPuts map[string][][]byte, idxPutVals map[string][][]byte, indexTrees map[string]btree.TreeStore) error {
+	return c.validateUniqueAtCommitPuts(ts, snap, func(idxName string, fn func(key, val []byte) error) error {
+		vals := idxPutVals[idxName]
+		for i, key := range idxPuts[idxName] {
+			if err := fn(key, vals[i]); err != nil {
+				return err
+			}
+		}
+		return nil
+	}, indexTrees)
+}
+
+// validateUniqueAtCommitPuts is validateUniqueAtCommit with the index puts
+// given by eachPut (a spilled transaction streams them, commitSpilled).
+func (c *Catalog) validateUniqueAtCommitPuts(ts *catalogTxnState, snap *uniqueCommitSnapshot, eachPut func(idxName string, fn func(key, val []byte) error) error, indexTrees map[string]btree.TreeStore) error {
 	if snap == nil {
 		return nil
 	}
@@ -132,26 +146,22 @@ func (c *Catalog) validateUniqueAtCommit(ts *catalogTxnState, snap *uniqueCommit
 	// different row, which this transaction does not itself rewrite, is a
 	// duplicate committed by a concurrent transaction.
 	for idxName, table := range snap.uniqueIndexes {
-		keys := idxPuts[idxName]
-		if len(keys) == 0 {
-			continue
-		}
 		tree := indexTrees[idxName]
 		if tree == nil {
 			continue
 		}
-		for i, key := range keys {
+		err := eachPut(idxName, func(key, val []byte) error {
 			existing, err := tree.Get(key)
 			if err != nil {
-				continue // not present (or unreadable): no committed duplicate
+				return nil // not present (or unreadable): no committed duplicate
 			}
-			if bytes.Equal(existing, idxPutVals[idxName][i]) {
-				continue
-			}
-			if rowRewrittenByTxn(pending, table, string(existing)) {
-				continue
+			if bytes.Equal(existing, val) || rowRewrittenByTxn(pending, table, string(existing)) {
+				return nil
 			}
 			return fmt.Errorf("%w: %w", txn.ErrConflict, duplicateIndexError(table, nil, idxName, string(key)))
+		})
+		if err != nil {
+			return err
 		}
 	}
 

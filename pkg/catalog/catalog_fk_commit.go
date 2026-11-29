@@ -35,8 +35,8 @@ type fkChildScan struct {
 // noteCommittedTables counts a commit of each table ts wrote.
 func (c *Catalog) noteCommittedTables(ts *catalogTxnState) {
 	seen := map[string]bool{}
-	for _, pw := range ts.pendingFrom(0) {
-		name := strings.ToLower(logicalTreeName(pw.TreeName))
+	for _, tree := range ts.writtenTreeNames() {
+		name := strings.ToLower(logicalTreeName(tree))
 		if !seen[name] {
 			seen[name] = true
 			c.applyGuardFor(name).commits.Add(1)

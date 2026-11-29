@@ -804,6 +804,10 @@ func (bp *BufferPool) SetFreePages(ids []uint32) error {
 	return nil
 }
 
+// freePinWait bounds how long FreePage waits for a flush to unpin a page
+// (doubling sleeps up to it, ~2 s in all).
+const freePinWait = time.Second
+
 // FreePage returns a page that its tree no longer references to the free
 // list. Its cached copy, dirty or not, is discarded.
 func (bp *BufferPool) FreePage(id uint32) error {
@@ -815,8 +819,24 @@ func (bp *BufferPool) FreePage(id uint32) error {
 	if _, dup := bp.freeSet[id]; dup {
 		return nil
 	}
-	if cached, ok := bp.pages[id]; ok && cached.IsPinned() {
-		return fmt.Errorf("free page %d is pinned", id)
+	// A flush (FlushAll, the background flusher) pins the dirty pages it
+	// writes for the length of the write: wait it out rather than fail
+	// the write that freed the page (a paged tree's merge, a dropped
+	// scratch tree).
+	for wait := time.Microsecond * 20; ; wait *= 2 {
+		cached, ok := bp.pages[id]
+		if !ok || !cached.IsPinned() {
+			break
+		}
+		if wait > freePinWait {
+			return fmt.Errorf("free page %d is pinned", id)
+		}
+		bp.mu.Unlock()
+		time.Sleep(wait)
+		bp.mu.Lock()
+		if _, dup := bp.freeSet[id]; dup {
+			return nil
+		}
 	}
 	bp.dropCachedLocked(id)
 	if bp.freeSet == nil {

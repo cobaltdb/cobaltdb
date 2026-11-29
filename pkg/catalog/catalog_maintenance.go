@@ -1417,27 +1417,24 @@ func (c *Catalog) vacuumDeleteIfUnchanged(tree btree.TreeStore, treeName string,
 // found a table to vacuum and deleted rows piled up in memory and on disk.
 // Only a key's last write counts (a DELETE then INSERT of it is live).
 func (c *Catalog) noteCommittedTombstones(ts *catalogTxnState) {
-	type treeKey struct{ tree, key string }
-	var last map[treeKey]int
-	if ts.pendingLen() > 1 {
-		last = make(map[treeKey]int, ts.pendingLen())
-		for i, pw := range ts.pendingFrom(0) {
-			last[treeKey{pw.TreeName, pw.Key}] = i
-		}
-	}
+	// Each key's last write only (a map of every write's position took
+	// O(writes) memory at COMMIT).
 	var dead map[string]int64
-	for i, pw := range ts.pendingFrom(0) {
-		if last != nil && last[treeKey{pw.TreeName, pw.Key}] != i {
-			continue
-		}
+	ts.eachLatestWrite(func(pw PendingWrite) bool {
 		if bytesContainDeletedAt(pw.Value) {
 			if dead == nil {
 				dead = make(map[string]int64)
 			}
 			dead[pw.TreeName]++
 		}
-	}
-	if dead == nil {
+		return true
+	})
+	c.addDeadTuples(dead)
+}
+
+// addDeadTuples adds committed tombstones per table tree.
+func (c *Catalog) addDeadTuples(dead map[string]int64) {
+	if len(dead) == 0 {
 		return
 	}
 	c.vacuumMu.Lock()

@@ -157,6 +157,9 @@ var crc64Table = crc64.MakeTable(crc64.ISO)
 var flushTestPanicHook func()
 
 type BTree struct {
+	// private: a transaction's own scratch tree (NewPrivateBTree), whose
+	// writes the write observer (replication) never sees.
+	private        bool
 	flushMu        sync.Mutex // serializes flushInternal and eviction flush
 	rootPageID     uint32
 	pool           *storage.BufferPool

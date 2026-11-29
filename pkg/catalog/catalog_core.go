@@ -529,6 +529,8 @@ type catalogTxnState struct {
 	savepoints      []savepointEntry
 	managerTxn      interface{}                   // *txn.Transaction when txnManager bridge is active
 	pendingMem      []PendingWrite                // buffered DML for commit-time application; read through pendingLen/pendingAt/pendingFrom
+	spill           *pendingSpill                 // writes at positions below spill.n, on disk (catalog_pending_spill.go)
+	spillOff        bool                          // keys too long to spill: this transaction stays in memory
 	pendingWriteMap map[string]*pendingTreeWrites // tree -> key -> latest write (catalog_pending_writes.go)
 	readValues      map[txn.WriteKey]readSig      // key -> value at time of read (for MVCC validation)
 	rowBuf          [8]interface{}                // reused per-transaction scratch buffer for INSERT
