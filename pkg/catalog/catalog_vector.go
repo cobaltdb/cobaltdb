@@ -67,14 +67,14 @@ func (c *Catalog) CreateVectorIndex(name, tableName, columnName string) error {
 			if rowKey == "" || len(value) == 0 {
 				break
 			}
-			if _, shadowed := pendingWrites[rowKey]; shadowed {
+			if shadowed := pendingWrites.has(rowKey); shadowed {
 				continue
 			}
 			if err := c.addRowToVectorIndexLocked(vectorIndex, table, value, rowKey, colIdx); err != nil {
 				return fmt.Errorf("failed to add row %s to vector index %s: %w", rowKey, name, err)
 			}
 		}
-		for rowKey, pw := range pendingWrites {
+		for rowKey, pw := range pendingWrites.all() {
 			if pw.Value == nil {
 				continue
 			}
@@ -221,7 +221,7 @@ func (c *Catalog) pendingVectorFilterCount(vi *VectorIndexDef) int {
 	}
 	n := 0
 	for _, m := range ts.pendingWriteMapsFor(table) {
-		n += len(m)
+		n += m.size()
 	}
 	return n
 }
@@ -266,7 +266,7 @@ func (c *Catalog) overlayPendingVectorResults(vi *VectorIndexDef, keys []string,
 
 	pending := make(map[string]PendingWrite)
 	for _, m := range maps {
-		for key, w := range m {
+		for key, w := range m.all() {
 			pending[key] = w
 		}
 	}
@@ -370,7 +370,7 @@ func (c *Catalog) overlayPendingVectorResultsRange(vi *VectorIndexDef, keys []st
 
 	pending := make(map[string]PendingWrite)
 	for _, m := range maps {
-		for key, w := range m {
+		for key, w := range m.all() {
 			pending[key] = w
 		}
 	}

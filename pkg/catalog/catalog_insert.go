@@ -198,11 +198,11 @@ func (c *Catalog) checkUniqueConstraintsSnapshot(tree btree.TreeStore, table *Ta
 			// tree. The pending value is checked here (skipping soft-deletes), and
 			// the committed scan below skips any key overridden by a pending write —
 			// so a row deleted earlier in this txn frees its unique value for reuse.
-			var pendingMap map[string]PendingWrite
+			var pendingMap *pendingTreeWrites
 			if ts != nil {
 				pendingMap = ts.getPendingWriteMap()[stmt.Table]
 			}
-			for _, pw := range pendingMap {
+			for _, pw := range pendingMap.all() {
 				existingRow, live, err := decodeLiveRow(pw.Value, len(table.Columns))
 				if err != nil {
 					return false, fmt.Errorf("failed to decode pending row for UNIQUE check on table %s: %w", stmt.Table, err)
@@ -228,7 +228,7 @@ func (c *Catalog) checkUniqueConstraintsSnapshot(tree btree.TreeStore, table *Ta
 					iter.Close()
 					return false, fmt.Errorf("failed to read row during UNIQUE check on table %s: %w", stmt.Table, err)
 				}
-				if _, overridden := pendingMap[string(k)]; overridden {
+				if overridden := pendingMap.has(string(k)); overridden {
 					continue // pending value supersedes committed (handled above)
 				}
 				existingRow, live, err := decodeLiveRow(existingData, len(table.Columns))
@@ -443,7 +443,7 @@ func rowMatchesReferencedValues(refTable *TableDef, row []interface{}, refColumn
 // miss is not conclusive (a key written in an older format, a value of
 // another type): callers fall back to the scan, which only runs for
 // statements that are about to fail.
-func referencedRowFoundByPK(refTable *TableDef, refTree btree.TreeStore, pending map[string]PendingWrite, refColumns []string, values []interface{}) bool {
+func referencedRowFoundByPK(refTable *TableDef, refTree btree.TreeStore, pending *pendingTreeWrites, refColumns []string, values []interface{}) bool {
 	if refTable.Partition != nil || len(refColumns) != len(refTable.PrimaryKey) {
 		return false
 	}
@@ -467,7 +467,7 @@ func referencedRowFoundByPK(refTable *TableDef, refTree btree.TreeStore, pending
 		return false
 	}
 	var data []byte
-	if pw, isPending := pending[key]; isPending {
+	if pw, isPending := pending.get(key); isPending {
 		data = pw.Value
 	} else {
 		var err error
@@ -479,7 +479,7 @@ func referencedRowFoundByPK(refTable *TableDef, refTree btree.TreeStore, pending
 	return err == nil && live && rowMatchesReferencedValues(refTable, row, refColumns, values)
 }
 
-func referencedRowExistsSnapshot(refTable *TableDef, refTree btree.TreeStore, pendingParents map[string]PendingWrite, refColumns []string, values []interface{}) (bool, error) {
+func referencedRowExistsSnapshot(refTable *TableDef, refTree btree.TreeStore, pendingParents *pendingTreeWrites, refColumns []string, values []interface{}) (bool, error) {
 	if refTable == nil || refTree == nil {
 		return false, nil
 	}
@@ -492,7 +492,7 @@ func referencedRowExistsSnapshot(refTable *TableDef, refTree btree.TreeStore, pe
 	if referencedRowFoundByPK(refTable, refTree, pendingParents, refColumns, values) {
 		return true, nil
 	}
-	for _, pw := range pendingParents {
+	for _, pw := range pendingParents.all() {
 		refRow, live, err := decodeLiveRow(pw.Value, len(refTable.Columns))
 		if err != nil {
 			return false, err
@@ -514,7 +514,7 @@ func referencedRowExistsSnapshot(refTable *TableDef, refTree btree.TreeStore, pe
 		if err != nil {
 			return false, err
 		}
-		if _, overridden := pendingParents[string(refKey)]; overridden {
+		if overridden := pendingParents.has(string(refKey)); overridden {
 			continue
 		}
 		refRow, live, err := decodeLiveRow(refData, len(refTable.Columns))
@@ -547,7 +547,7 @@ func (c *Catalog) checkForeignKeyConstraintsSnapshot(table *TableDef, rowValues 
 			// MySQL's 1452 for the constraint, as for a missing parent row.
 			return childForeignKeyError(table, fk, "FOREIGN KEY constraint failed: referenced table not found")
 		}
-		var pendingParents map[string]PendingWrite
+		var pendingParents *pendingTreeWrites
 		if ts != nil {
 			pendingParents = ts.getPendingWriteMap()[fk.ReferencedTable]
 		}
@@ -1407,7 +1407,7 @@ func (c *Catalog) resolvePKConflict(tree btree.TreeStore, table *TableDef, stmt 
 		if ts := c.getCurrentTxn(); ts != nil && len(ts.pendingWrites) > 0 {
 			pending := ts.getPendingWriteMap()
 			for _, treeName := range table.getPartitionTreeNames() {
-				pw, exists := pending[treeName][key]
+				pw, exists := pending[treeName].get(key)
 				if !exists {
 					continue
 				}
@@ -1428,7 +1428,7 @@ func (c *Catalog) resolvePKConflict(tree btree.TreeStore, table *TableDef, stmt 
 	// even though the committed tree still holds the (not-yet-applied) live row.
 	if ts := c.getCurrentTxn(); ts != nil && len(ts.pendingWrites) > 0 {
 		if m, ok := ts.getPendingWriteMap()[stmt.Table]; ok {
-			if pw, exists := m[key]; exists {
+			if pw, exists := m.get(key); exists {
 				if vrow, decErr := decodeVersionedRow(pw.Value, len(table.Columns)); decErr == nil && vrow.Version.DeletedAt > 0 {
 					return false, nil // pending-deleted in this txn -> PK is free
 				}
@@ -3255,7 +3255,7 @@ func (c *Catalog) checkUniqueConstraints(tree btree.TreeStore, table *TableDef, 
 			// Check pending writes first (buffered mode)
 			if ts != nil {
 				if m, ok := ts.getPendingWriteMap()[stmt.Table]; ok {
-					for _, pw := range m {
+					for _, pw := range m.all() {
 						existingRow, live, err := decodeLiveRow(pw.Value, len(table.Columns))
 						if err != nil {
 							return false, fmt.Errorf("failed to decode pending row for UNIQUE check on table %s: %w", stmt.Table, err)

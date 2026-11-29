@@ -376,7 +376,7 @@ func (c *Catalog) joinRowsByIndex(join *query.JoinClause, left [][]interface{}, 
 		}
 		// The index trees learn a transaction's writes at COMMIT.
 		if ts := c.getCurrentTxn(); ts != nil && len(ts.pendingWrites) > 0 {
-			for k := range ts.getPendingWriteMap()[table.Name] {
+			for k := range ts.getPendingWriteMap()[table.Name].keys() {
 				keys = append(keys, k)
 			}
 		}
@@ -458,7 +458,7 @@ func (c *Catalog) joinRowsByCompositeIndex(join *query.JoinClause, table *TableD
 	}
 	// The index trees learn a transaction's writes at COMMIT.
 	if ts := c.getCurrentTxn(); ts != nil && len(ts.pendingWrites) > 0 {
-		for k := range ts.getPendingWriteMap()[table.Name] {
+		for k := range ts.getPendingWriteMap()[table.Name].keys() {
 			keys = append(keys, k)
 		}
 	}
@@ -473,7 +473,7 @@ func (c *Catalog) joinRowsByCompositeIndex(join *query.JoinClause, table *TableD
 // transaction's pending writes and applies RLS.
 func (c *Catalog) liveRowsByKeys(table *TableDef, keys []string) ([][]interface{}, error) {
 	tree := c.tableTrees[table.Name]
-	var pending map[string]PendingWrite
+	var pending *pendingTreeWrites
 	if ts := c.getCurrentTxn(); ts != nil && len(ts.pendingWrites) > 0 {
 		pending = ts.getPendingWriteMap()[table.Name]
 	}
@@ -483,7 +483,7 @@ func (c *Catalog) liveRowsByKeys(table *TableDef, keys []string) ([][]interface{
 	rows := make([][]interface{}, 0, len(keys))
 	for _, k := range keys {
 		value, err := tree.Get([]byte(k))
-		if pw, ok := pending[k]; ok {
+		if pw, ok := pending.get(k); ok {
 			value, err = pw.Value, nil
 		}
 		if err != nil || value == nil {

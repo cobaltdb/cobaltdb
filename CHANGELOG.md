@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A transaction's buffered writes take less memory: the per-tree maps of
+  each key's latest write hold its position in the write list instead of a
+  copy of the write. A 500,000 row INSERT ... SELECT inside a transaction
+  held 687 MB before COMMIT, now 606 MB.
 - A single-table `SELECT DISTINCT` without ORDER BY or window functions
   drops repeated rows while the table is read instead of after collecting
   every row; LIMIT/OFFSET stop the read once they have their distinct

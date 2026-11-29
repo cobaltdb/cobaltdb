@@ -357,7 +357,7 @@ func (c *Catalog) processUpdateRowDataSnapshot(ctx context.Context, table *Table
 // or one transaction — which a committed-tree-only scan misses, silently
 // breaking the UNIQUE invariant.
 func (c *Catalog) hasUpdateUniqueConflict(tree btree.TreeStore, table *TableDef, colIdx int,
-	newVal interface{}, selfKey string, pendingKeys map[string]PendingWrite, collected []updateEntry) (bool, error) {
+	newVal interface{}, selfKey string, pendingKeys *pendingTreeWrites, collected []updateEntry) (bool, error) {
 
 	numCols := len(table.Columns)
 	overridden := make(map[string]struct{}, len(collected))
@@ -372,7 +372,7 @@ func (c *Catalog) hasUpdateUniqueConflict(tree btree.TreeStore, table *TableDef,
 			return true, nil
 		}
 	}
-	for k, pw := range pendingKeys {
+	for k, pw := range pendingKeys.all() {
 		if k == selfKey {
 			continue
 		}
@@ -407,7 +407,7 @@ func (c *Catalog) hasUpdateUniqueConflict(tree btree.TreeStore, table *TableDef,
 		if _, ok := overridden[ks]; ok {
 			continue
 		}
-		if _, ok := pendingKeys[ks]; ok {
+		if ok := pendingKeys.has(ks); ok {
 			continue
 		}
 		vrow, live, err := decodeLiveRow(existingData, numCols)
@@ -434,7 +434,7 @@ func (c *Catalog) checkConstraintsForUpdate(table *TableDef, tree btree.TreeStor
 	}
 
 	// Check UNIQUE constraints on table columns
-	var pendingKeys map[string]PendingWrite
+	var pendingKeys *pendingTreeWrites
 	if ts != nil {
 		pendingKeys = ts.getPendingWriteMap()[treeName]
 	}
@@ -507,7 +507,7 @@ func (c *Catalog) checkConstraintsForUpdate(table *TableDef, tree btree.TreeStor
 			// MySQL's 1452 for the constraint, as for a missing parent row.
 			return childForeignKeyError(table, fk, "FOREIGN KEY constraint failed: referenced table not found")
 		}
-		var pendingParents map[string]PendingWrite
+		var pendingParents *pendingTreeWrites
 		if ts != nil {
 			pendingParents = ts.getPendingWriteMap()[fk.ReferencedTable]
 		}
@@ -577,7 +577,7 @@ func (c *Catalog) scanUpdateEntries(ctx context.Context, stmt *query.UpdateStmt,
 	for treeIdx, tree := range trees {
 		treeName := treeNames[treeIdx]
 
-		var pendingKeys map[string]PendingWrite
+		var pendingKeys *pendingTreeWrites
 		if ts != nil {
 			pendingKeys = ts.getPendingWriteMap()[treeName]
 		}
@@ -587,7 +587,7 @@ func (c *Catalog) scanUpdateEntries(ctx context.Context, stmt *query.UpdateStmt,
 				key := []byte(pkStr)
 				valueData, err := tree.Get(key)
 				found := err == nil && valueData != nil
-				if pwValue, ok := pendingKeys[pkStr]; ok {
+				if pwValue, ok := pendingKeys.get(pkStr); ok {
 					valueData = pwValue.Value
 					found = true
 				} else if found && useBuffer && c.storedRowMatches(table, valueData, stmt.Where, args) {
@@ -617,7 +617,7 @@ func (c *Catalog) scanUpdateEntries(ctx context.Context, stmt *query.UpdateStmt,
 			}
 			k := string(key)
 			fromPending := false
-			if pwValue, ok := pendingKeys[k]; ok {
+			if pwValue, ok := pendingKeys.get(k); ok {
 				valueData = pwValue.Value
 				seenPending[k] = true
 				fromPending = true
@@ -653,7 +653,7 @@ func (c *Catalog) scanUpdateEntries(ctx context.Context, stmt *query.UpdateStmt,
 		iter.Close()
 
 		var pendingKeyList []string
-		for k := range pendingKeys {
+		for k := range pendingKeys.keys() {
 			if !seenPending[k] {
 				pendingKeyList = append(pendingKeyList, k)
 			}
@@ -662,7 +662,7 @@ func (c *Catalog) scanUpdateEntries(ctx context.Context, stmt *query.UpdateStmt,
 		if pendingKeys != nil {
 			for _, k := range pendingKeyList {
 				key := []byte(k)
-				valueData := pendingKeys[k].Value
+				valueData := pendingKeys.at(k).Value
 				row, live, err := decodeLiveRow(valueData, len(table.Columns))
 				if err != nil {
 					return entries, rowsAffected, fmt.Errorf("update: failed to decode pending row in table %s: %w", table.Name, err)
@@ -864,7 +864,7 @@ func (c *Catalog) resolveUpdateTargetRows(
 		treeName := treeNames[treeIdx]
 
 		// Collect pending writes for this tree to overlay in scan.
-		var pendingKeys map[string]PendingWrite
+		var pendingKeys *pendingTreeWrites
 		if ts != nil {
 			pendingKeys = ts.getPendingWriteMap()[treeName]
 		}
@@ -876,7 +876,7 @@ func (c *Catalog) resolveUpdateTargetRows(
 				valueData, err := tree.Get(key)
 				found := err == nil && valueData != nil
 				// Overlay pending write
-				if pwValue, ok := pendingKeys[pkStr]; ok {
+				if pwValue, ok := pendingKeys.get(pkStr); ok {
 					valueData = pwValue.Value
 					found = true
 				} else if found && useBuffer && c.storedRowMatches(table, valueData, stmt.Where, args) {
@@ -907,7 +907,7 @@ func (c *Catalog) resolveUpdateTargetRows(
 			}
 			k := string(key)
 			fromPending := false
-			if pwValue, ok := pendingKeys[k]; ok {
+			if pwValue, ok := pendingKeys.get(k); ok {
 				valueData = pwValue.Value
 				seenPending[k] = true
 				fromPending = true
@@ -947,7 +947,7 @@ func (c *Catalog) resolveUpdateTargetRows(
 
 		// Process pending inserts/updates not present in B-tree
 		var pendingKeyList []string
-		for k := range pendingKeys {
+		for k := range pendingKeys.keys() {
 			if !seenPending[k] {
 				pendingKeyList = append(pendingKeyList, k)
 			}
@@ -956,7 +956,7 @@ func (c *Catalog) resolveUpdateTargetRows(
 		if pendingKeys != nil {
 			for _, k := range pendingKeyList {
 				key := []byte(k)
-				valueData := pendingKeys[k].Value
+				valueData := pendingKeys.at(k).Value
 				row, live, err := decodeLiveRow(valueData, len(table.Columns))
 				if err != nil {
 					return nil, rowsAffected, fmt.Errorf("update: failed to decode pending row in table %s: %w", table.Name, err)
@@ -2581,7 +2581,7 @@ func (c *Catalog) bufferUpdateEntries(table *TableDef, stmt *query.UpdateStmt, e
 		// entries are stale and the new value counts as its own duplicate
 		// (applyUpdateEntries does the same on the direct path).
 		if len(ts.pendingWrites) > written {
-			if pw, ok := ts.getPendingWriteMap()[entry.treeName][string(entry.key)]; ok {
+			if pw, ok := ts.getPendingWriteMap()[entry.treeName].get(string(entry.key)); ok {
 				if row, live, err := decodeLiveRow(pw.Value, len(table.Columns)); err == nil && live {
 					entry.oldRow = row
 				}
@@ -2684,12 +2684,12 @@ func (c *Catalog) storedRowMatches(table *TableDef, valueData []byte, where quer
 // this row is written, so the scan leaves the duplicate check to the
 // write, which runs in the statement's row order. A row the WHERE does
 // not match keeps its value, and the scan reports the duplicate at once.
-func (c *Catalog) uniqueHolderUpdated(table *TableDef, tree btree.TreeStore, holder []byte, pendingKeys map[string]PendingWrite, where query.Expression, args []interface{}) bool {
+func (c *Catalog) uniqueHolderUpdated(table *TableDef, tree btree.TreeStore, holder []byte, pendingKeys *pendingTreeWrites, where query.Expression, args []interface{}) bool {
 	if len(holder) == 0 {
 		return false
 	}
 	var data []byte
-	if pw, ok := pendingKeys[string(holder)]; ok {
+	if pw, ok := pendingKeys.get(string(holder)); ok {
 		data = pw.Value
 	} else if tree != nil {
 		v, err := tree.Get(holder)

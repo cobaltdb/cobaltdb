@@ -416,7 +416,7 @@ func (c *Catalog) streamTableValues(table *TableDef, fn func([][]byte) error) er
 	pending := map[string][]byte{}
 	if ts := c.getCurrentTxn(); ts != nil {
 		for _, m := range ts.pendingWriteMapsFor(table) {
-			for _, pw := range m {
+			for _, pw := range m.all() {
 				pending[pw.Key] = pw.Value
 			}
 		}

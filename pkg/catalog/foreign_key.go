@@ -628,11 +628,11 @@ func (fke *ForeignKeyEnforcer) findReferencingRows(tableName string, fk ForeignK
 	// state (read-your-writes): a child inserted earlier in this txn must be seen
 	// (else deleting/updating the parent would leave a dangling FK at commit), and
 	// a committed child soft-deleted in this txn must not be counted.
-	var pending map[string]PendingWrite
+	var pending *pendingTreeWrites
 	if ts := fke.catalog.getCurrentTxn(); ts != nil {
 		pending = ts.getPendingWriteMap()[tableName]
 	}
-	for k, pw := range pending {
+	for k, pw := range pending.all() {
 		pendingRow, live, decErr := decodeLiveRow(pw.Value, len(table.Columns))
 		if decErr != nil {
 			return nil, decErr
@@ -664,7 +664,7 @@ func (fke *ForeignKeyEnforcer) findReferencingRows(tableName string, fk ForeignK
 	// read the whole child table, index or not).
 	if keys, ok := fke.referencingKeysFromIndex(table, fk, pkValues); ok {
 		for _, key := range keys {
-			if _, overridden := pending[key]; overridden {
+			if overridden := pending.has(key); overridden {
 				continue
 			}
 			value, err := tree.Get([]byte(key))
@@ -699,7 +699,7 @@ func (fke *ForeignKeyEnforcer) findReferencingRows(tableName string, fk ForeignK
 		if err != nil {
 			return nil, err
 		}
-		if _, overridden := pending[string(key)]; overridden {
+		if overridden := pending.has(string(key)); overridden {
 			continue
 		}
 
@@ -976,14 +976,14 @@ func (fke *ForeignKeyEnforcer) referencedRowExists(tableName string, columns []s
 		return true
 	}
 
-	var pending map[string]PendingWrite
+	var pending *pendingTreeWrites
 	if ts := fke.catalog.getCurrentTxn(); ts != nil {
 		pending = ts.getPendingWriteMap()[tableName]
 	}
 	if referencedRowFoundByPK(table, tree, pending, columns, values) {
 		return true, nil
 	}
-	for _, pw := range pending {
+	for _, pw := range pending.all() {
 		pendingRow, live, decErr := decodeLiveRow(pw.Value, len(table.Columns))
 		if decErr != nil {
 			return false, decErr
@@ -1006,7 +1006,7 @@ func (fke *ForeignKeyEnforcer) referencedRowExists(tableName string, columns []s
 		if err != nil {
 			return false, err
 		}
-		if _, overridden := pending[string(key)]; overridden {
+		if overridden := pending.has(string(key)); overridden {
 			continue
 		}
 		vrow, decErr := decodeVersionedRow(value, len(table.Columns))
@@ -1137,7 +1137,7 @@ func (fke *ForeignKeyEnforcer) validateActionRow(tableName, selfKey string, tabl
 }
 
 func (fke *ForeignKeyEnforcer) validateActionUniqueConstraints(tableName, selfKey string, table *TableDef, row []interface{}) error {
-	pending := map[string]PendingWrite(nil)
+	pending := (*pendingTreeWrites)(nil)
 	if ts := fke.catalog.getCurrentTxn(); ts != nil {
 		pending = ts.getPendingWriteMap()[tableName]
 	}
@@ -1180,8 +1180,8 @@ func (fke *ForeignKeyEnforcer) validateActionUniqueConstraints(tableName, selfKe
 	return nil
 }
 
-func (fke *ForeignKeyEnforcer) actionRowConflicts(tableName, selfKey string, table *TableDef, pending map[string]PendingWrite, matches func([]interface{}) bool) (bool, error) {
-	for key, pw := range pending {
+func (fke *ForeignKeyEnforcer) actionRowConflicts(tableName, selfKey string, table *TableDef, pending *pendingTreeWrites, matches func([]interface{}) bool) (bool, error) {
+	for key, pw := range pending.all() {
 		if key == selfKey {
 			continue
 		}
@@ -1212,7 +1212,7 @@ func (fke *ForeignKeyEnforcer) actionRowConflicts(tableName, selfKey string, tab
 		if keyStr == selfKey {
 			continue
 		}
-		if _, overridden := pending[keyStr]; overridden {
+		if overridden := pending.has(keyStr); overridden {
 			continue
 		}
 		row, deleted, err := decodeActionConstraintRow(value, len(table.Columns))

@@ -2654,11 +2654,9 @@ func (c *Catalog) appendPendingWriteTs(ts *catalogTxnState, pw PendingWrite) err
 	if len(ts.pendingWrites) > 1 {
 		if ts.pendingWriteMap == nil {
 			rebuildPendingWriteMap(ts)
+		} else {
+			ts.notePendingWrite(len(ts.pendingWrites) - 1)
 		}
-		if ts.pendingWriteMap[pw.TreeName] == nil {
-			ts.pendingWriteMap[pw.TreeName] = make(map[string]PendingWrite)
-		}
-		ts.pendingWriteMap[pw.TreeName][pw.Key] = pw
 	}
 	if ts.treeCache == nil {
 		ts.treeCache = make(map[string]btree.TreeStore, 4)
@@ -2687,12 +2685,9 @@ func rebuildPendingWriteMap(ts *catalogTxnState) {
 		ts.resetPendingIndexOverlay()
 		return
 	}
-	ts.pendingWriteMap = make(map[string]map[string]PendingWrite, 4) // keyed by tree
-	for _, pw := range ts.pendingWrites {
-		if ts.pendingWriteMap[pw.TreeName] == nil {
-			ts.pendingWriteMap[pw.TreeName] = make(map[string]PendingWrite)
-		}
-		ts.pendingWriteMap[pw.TreeName][pw.Key] = pw
+	ts.pendingWriteMap = make(map[string]*pendingTreeWrites, 4) // keyed by tree
+	for i := range ts.pendingWrites {
+		ts.notePendingWrite(i)
 	}
 }
 
@@ -2718,7 +2713,7 @@ func (c *Catalog) pendingKeyState(tableName string, key string, numCols int) (ex
 		return err == nil && vrow.Version.DeletedAt > 0
 	}
 	if m, ok := ts.getPendingWriteMap()[tableName]; ok {
-		pw, exists := m[key]
+		pw, exists := m.get(key)
 		if !exists {
 			return false, false
 		}

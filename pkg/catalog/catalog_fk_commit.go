@@ -80,7 +80,7 @@ func (c *Catalog) fkChildrenAppeared(ts *catalogTxnState) bool {
 				found = true
 				break
 			}
-			if _, mine := own[string(key)]; mine {
+			if mine := own.has(string(key)); mine {
 				continue
 			}
 			row, live, err := decodeLiveRow(data, len(scan.table.Columns))
@@ -109,7 +109,7 @@ func (c *Catalog) fkChildrenAppeared(ts *catalogTxnState) bool {
 
 // referencedRowLocated is referencedRowFoundByPK returning the parent's key
 // and committed value (data nil when the row is a pending write of ts).
-func referencedRowLocated(refTable *TableDef, refTree btree.TreeStore, pending map[string]PendingWrite, refColumns []string, values []interface{}) (string, []byte, bool) {
+func referencedRowLocated(refTable *TableDef, refTree btree.TreeStore, pending *pendingTreeWrites, refColumns []string, values []interface{}) (string, []byte, bool) {
 	if refTable.Partition != nil || len(refColumns) != len(refTable.PrimaryKey) {
 		return "", nil, false
 	}
@@ -132,7 +132,7 @@ func referencedRowLocated(refTable *TableDef, refTree btree.TreeStore, pending m
 	if !ok {
 		return "", nil, false
 	}
-	if _, isPending := pending[key]; isPending {
+	if isPending := pending.has(key); isPending {
 		return key, nil, true
 	}
 	data, err := refTree.Get([]byte(key))
@@ -145,7 +145,7 @@ func referencedRowLocated(refTable *TableDef, refTree btree.TreeStore, pending m
 // lockParentRead adds the parent row a buffered child write references to
 // ts's read set (child side, above). Parents referenced by other columns
 // than their primary key, or written by ts itself, are not added.
-func (c *Catalog) lockParentRead(ts *catalogTxnState, refTable *TableDef, refTree btree.TreeStore, pending map[string]PendingWrite, refColumns []string, values []interface{}) {
+func (c *Catalog) lockParentRead(ts *catalogTxnState, refTable *TableDef, refTree btree.TreeStore, pending *pendingTreeWrites, refColumns []string, values []interface{}) {
 	if ts == nil || !ts.txnActive || !c.isBufferedMode() {
 		return
 	}

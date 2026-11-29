@@ -223,7 +223,7 @@ func (c *Catalog) scanDeleteEntries(ctx context.Context, stmt *query.DeleteStmt,
 	for i, tree := range trees {
 		treeName := treeNames[i]
 
-		var pendingKeys map[string]PendingWrite
+		var pendingKeys *pendingTreeWrites
 		if ts != nil {
 			pendingKeys = ts.getPendingWriteMap()[treeName]
 		}
@@ -233,7 +233,7 @@ func (c *Catalog) scanDeleteEntries(ctx context.Context, stmt *query.DeleteStmt,
 				key := []byte(pkStr)
 				valueData, err := tree.Get(key)
 				found := err == nil && valueData != nil
-				if pwValue, ok := pendingKeys[pkStr]; ok {
+				if pwValue, ok := pendingKeys.get(pkStr); ok {
 					valueData = pwValue.Value
 					found = true
 				} else if useBuffer && (!found || c.storedRowMatches(table, valueData, stmt.Where, args)) {
@@ -265,7 +265,7 @@ func (c *Catalog) scanDeleteEntries(ctx context.Context, stmt *query.DeleteStmt,
 				return entries, rowsAffected, fmt.Errorf("failed to read table for DELETE: %w", err)
 			}
 			fromPending := false
-			if pwValue, ok := pendingKeys[k]; ok {
+			if pwValue, ok := pendingKeys.get(k); ok {
 				valueData = pwValue.Value
 				seenPending[k] = true
 				fromPending = true
@@ -310,7 +310,7 @@ func (c *Catalog) scanDeleteEntries(ctx context.Context, stmt *query.DeleteStmt,
 		iter.Close()
 
 		var pendingKeyList []string
-		for k := range pendingKeys {
+		for k := range pendingKeys.keys() {
 			if !seenPending[k] {
 				pendingKeyList = append(pendingKeyList, k)
 			}
@@ -319,7 +319,7 @@ func (c *Catalog) scanDeleteEntries(ctx context.Context, stmt *query.DeleteStmt,
 		if pendingKeys != nil {
 			for _, k := range pendingKeyList {
 				key := []byte(k)
-				valueData := pendingKeys[k].Value
+				valueData := pendingKeys.at(k).Value
 				row, version, live, err := decodeLiveRowFull(valueData, len(table.Columns))
 				if err != nil {
 					return entries, rowsAffected, fmt.Errorf("delete: failed to decode pending row in table %s: %w", table.Name, err)

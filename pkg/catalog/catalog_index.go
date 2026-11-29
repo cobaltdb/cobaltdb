@@ -142,7 +142,7 @@ func (c *Catalog) CreateIndex(stmt *query.CreateIndexStmt) (err error) {
 	return nil
 }
 
-func (c *Catalog) pendingWritesForTable(tableName string) map[string]PendingWrite {
+func (c *Catalog) pendingWritesForTable(tableName string) *pendingTreeWrites {
 	ts := c.getCurrentTxn()
 	if ts == nil || len(ts.pendingWrites) == 0 {
 		return nil
@@ -150,7 +150,7 @@ func (c *Catalog) pendingWritesForTable(tableName string) map[string]PendingWrit
 	return ts.getPendingWriteMap()[tableName]
 }
 
-func (c *Catalog) populateIndexVisibleRowsLocked(indexTree btree.TreeStore, indexDef *IndexDef, table *TableDef, tree btree.TreeStore, pendingWrites map[string]PendingWrite) error {
+func (c *Catalog) populateIndexVisibleRowsLocked(indexTree btree.TreeStore, indexDef *IndexDef, table *TableDef, tree btree.TreeStore, pendingWrites *pendingTreeWrites) error {
 	iter, err := tree.Scan(nil, nil)
 	if err != nil {
 		return err
@@ -161,14 +161,14 @@ func (c *Catalog) populateIndexVisibleRowsLocked(indexTree btree.TreeStore, inde
 		if iterErr != nil {
 			return iterErr
 		}
-		if _, shadowed := pendingWrites[string(key)]; shadowed {
+		if shadowed := pendingWrites.has(string(key)); shadowed {
 			continue
 		}
 		if err := c.addIndexRowLocked(indexTree, indexDef, table, key, valueData); err != nil {
 			return err
 		}
 	}
-	for key, pw := range pendingWrites {
+	for key, pw := range pendingWrites.all() {
 		if pw.Value == nil {
 			continue
 		}
@@ -439,9 +439,9 @@ func (c *Catalog) useIndexForQueryWithArgs(tableName string, where query.Express
 	// it. Without this, any statement after a transaction's first write to
 	// a table scanned the whole table (sysbench oltp_read_write ran at 21
 	// transactions per second on 100,000 rows).
-	merged := make([]string, 0, len(keys)+len(pending))
+	merged := make([]string, 0, len(keys)+pending.size())
 	merged = append(merged, keys...) // keys may be shared: copy
-	for k := range pending {
+	for k := range pending.keys() {
 		merged = append(merged, k)
 	}
 	return sortedUniqueKeys(merged), true, nil

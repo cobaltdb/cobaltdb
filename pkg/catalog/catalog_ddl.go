@@ -741,8 +741,8 @@ func (c *Catalog) validateCheckConstraintsLocked(table *TableDef) error {
 		}
 	}
 	if ts := c.getCurrentTxn(); ts != nil {
-		if pending := ts.getPendingWriteMap()[table.Name]; len(pending) > 0 {
-			for _, pw := range pending {
+		if pending := ts.getPendingWriteMap()[table.Name]; pending.size() > 0 {
+			for _, pw := range pending.all() {
 				pendingRow, live, err := decodeLiveRow(pw.Value, len(table.Columns))
 				if err != nil {
 					return err

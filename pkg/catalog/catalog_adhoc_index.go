@@ -206,10 +206,10 @@ func (c *Catalog) buildAdhocIndex(table *TableDef, tree interface {
 		idx.txnID, idx.undo = ts.txnID, len(ts.undoLog)
 	}
 	numCols := len(table.Columns)
-	var pending map[string]PendingWrite
+	var pending *pendingTreeWrites
 	if ts != nil {
 		pending = ts.getPendingWriteMap()[table.Name]
-		for k, pw := range pending {
+		for k, pw := range pending.all() {
 			if err := idx.add(k, pw.Value, numCols); err != nil {
 				return nil, err
 			}
@@ -226,7 +226,7 @@ func (c *Catalog) buildAdhocIndex(table *TableDef, tree interface {
 		if err != nil {
 			return nil, err
 		}
-		if _, overridden := pending[k]; overridden {
+		if overridden := pending.has(k); overridden {
 			continue
 		}
 		if err := idx.add(strings.Clone(k), value, numCols); err != nil {

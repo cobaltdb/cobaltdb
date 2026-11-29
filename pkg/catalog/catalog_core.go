@@ -527,15 +527,15 @@ type catalogTxnState struct {
 	txnActive       bool
 	undoLog         []undoEntry
 	savepoints      []savepointEntry
-	managerTxn      interface{}                        // *txn.Transaction when txnManager bridge is active
-	pendingWrites   []PendingWrite                     // buffered DML for commit-time application
-	pendingWriteMap map[string]map[string]PendingWrite // table -> key -> latest write (O(1) lookup)
-	readValues      map[txn.WriteKey][]byte            // key -> value at time of read (for MVCC validation)
-	rowBuf          [8]interface{}                     // reused per-transaction scratch buffer for INSERT
-	valueDataBuf    []byte                             // reused per-transaction buffer for encoded row values
-	pendingIdx      pendingIndexOverlay                // index entries of pendingWrites (catalog_pending_index.go)
-	treeCache       map[string]btree.TreeStore         // cached tree references to avoid c.mu in commit
-	pendingBytes    int64                              // approximate size of pendingWrites (see appendPendingWriteTs)
+	managerTxn      interface{}                   // *txn.Transaction when txnManager bridge is active
+	pendingWrites   []PendingWrite                // buffered DML for commit-time application
+	pendingWriteMap map[string]*pendingTreeWrites // tree -> key -> latest write (catalog_pending_writes.go)
+	readValues      map[txn.WriteKey][]byte       // key -> value at time of read (for MVCC validation)
+	rowBuf          [8]interface{}                // reused per-transaction scratch buffer for INSERT
+	valueDataBuf    []byte                        // reused per-transaction buffer for encoded row values
+	pendingIdx      pendingIndexOverlay           // index entries of pendingWrites (catalog_pending_index.go)
+	treeCache       map[string]btree.TreeStore    // cached tree references to avoid c.mu in commit
+	pendingBytes    int64                         // approximate size of pendingWrites (see appendPendingWriteTs)
 	// writeSchemaSeq is Catalog.schemaSeq at the first buffered write (valid
 	// when hasWriteSchemaSeq); see schemaChangedSince.
 	writeSchemaSeq    uint64
@@ -571,7 +571,7 @@ type catalogTxnState struct {
 // the slice if it hasn't been materialised yet. This lets us skip map
 // allocations for single-row autocommit transactions while still supporting
 // read-your-writes.
-func (ts *catalogTxnState) getPendingWriteMap() map[string]map[string]PendingWrite {
+func (ts *catalogTxnState) getPendingWriteMap() map[string]*pendingTreeWrites {
 	if ts.pendingWriteMap == nil && len(ts.pendingWrites) > 0 {
 		rebuildPendingWriteMap(ts)
 	}
@@ -582,15 +582,15 @@ func (ts *catalogTxnState) getPendingWriteMap() map[string]map[string]PendingWri
 // of the table: the table's own tree for plain tables, plus each partition
 // tree for partitioned tables (buffered partitioned writes are keyed by
 // their partition tree name — refactor.md §1.16 Phase 3).
-func (ts *catalogTxnState) pendingWriteMapsFor(table *TableDef) []map[string]PendingWrite {
+func (ts *catalogTxnState) pendingWriteMapsFor(table *TableDef) []*pendingTreeWrites {
 	m := ts.getPendingWriteMap()
 	if table.Partition == nil {
 		if pm, ok := m[table.Name]; ok {
-			return []map[string]PendingWrite{pm}
+			return []*pendingTreeWrites{pm}
 		}
 		return nil
 	}
-	var maps []map[string]PendingWrite
+	var maps []*pendingTreeWrites
 	for _, tn := range table.getPartitionTreeNames() {
 		if pm, ok := m[tn]; ok {
 			maps = append(maps, pm)
@@ -2017,7 +2017,7 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 			// Read-your-writes: pending writes override committed data.
 			if ts := cat.getCurrentTxn(); ts != nil {
 				for _, m := range ts.pendingWriteMapsFor(table) {
-					if pw, ok2 := m[pk]; ok2 {
+					if pw, ok2 := m.get(pk); ok2 {
 						valueData = pw.Value
 						found = true
 						break
@@ -2222,7 +2222,7 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 			if hasPending {
 				added := false
 				for _, m := range ts.pendingWriteMapsFor(table) {
-					for _, pw := range m {
+					for _, pw := range m.all() {
 						k := string(pw.Key)
 						if idx, ok := seen[k]; ok {
 							pairs[idx].value = pw.Value
@@ -2374,14 +2374,14 @@ func (c *Catalog) effectiveTableDataForWhere(table *TableDef, stmt *query.Select
 	if err != nil || !useIndex {
 		return nil, false, err
 	}
-	var pending map[string]PendingWrite
+	var pending *pendingTreeWrites
 	if ts := c.getCurrentTxn(); ts != nil && len(ts.pendingWrites) > 0 {
 		pending = ts.getPendingWriteMap()[table.Name]
 	}
 	result := make(map[string][]byte, len(keys))
 	for _, k := range keys {
 		value, err := tree.Get([]byte(k))
-		if pw, ok := pending[k]; ok {
+		if pw, ok := pending.get(k); ok {
 			value, err = pw.Value, nil
 		}
 		if err != nil || value == nil {
@@ -2452,7 +2452,7 @@ func (c *Catalog) getEffectiveTableData(table *TableDef) (map[string][]byte, err
 		// from the second write on), so reading the raw field here silently
 		// skipped read-your-writes for aggregates and joins.
 		for _, m := range ts.pendingWriteMapsFor(table) {
-			for _, pw := range m {
+			for _, pw := range m.all() {
 				k := string(pw.Key)
 				vrow, err := decodeVersionedRow(pw.Value, len(table.Columns))
 				if err != nil {

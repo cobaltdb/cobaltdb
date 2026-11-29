@@ -2032,7 +2032,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   row or statement on hot paths. Row locks make their wake-up channel on
   the first wait (`rowLock.done`), and `putTxnState` drops slices and maps
   past `maxReusedTxnEntries` instead of pooling them
-  (`TestLargeTransactionMemoryPerRow`).
+  (`TestLargeTransactionMemoryPerRow`). `pendingWriteMap` holds, per tree,
+  each key's position in `pendingWrites` (`pendingTreeWrites`,
+  `catalog_pending_writes.go`; read it with get/has/all): every
+  truncation of `pendingWrites` must call `rebuildPendingWriteMap`, and
+  entries are never rewritten in place.
 - **Transaction handles and goroutines** — catalog transaction state is keyed
   by goroutine; every `Tx` method rebinds it to the calling goroutine
   (`Catalog.BindTransactionToCurrentGoroutine`), so a `Tx` may be handed

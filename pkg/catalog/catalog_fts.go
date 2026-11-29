@@ -69,14 +69,14 @@ func (c *Catalog) CreateFTSIndexAs(name, keyName, tableName string, columns []st
 			if key == nil || len(value) == 0 {
 				break
 			}
-			if _, shadowed := pendingWrites[string(key)]; shadowed {
+			if shadowed := pendingWrites.has(string(key)); shadowed {
 				continue
 			}
 			if err := c.addRowToFTSIndexLocked(ftsIndex, table, key, value); err != nil {
 				return fmt.Errorf("failed to decode row for FTS index %s: %w", name, err)
 			}
 		}
-		for key, pw := range pendingWrites {
+		for key, pw := range pendingWrites.all() {
 			if pw.Value == nil {
 				continue
 			}

@@ -116,7 +116,7 @@ func (c *Catalog) effectiveTableDataWhere(table *TableDef, where query.Expressio
 	pending := map[string]bool{}
 	if ts := c.getCurrentTxn(); ts != nil {
 		for _, m := range ts.pendingWriteMapsFor(table) {
-			for k := range m {
+			for k := range m.keys() {
 				pending[k] = true
 			}
 		}
@@ -155,7 +155,7 @@ func (c *Catalog) effectiveTableDataWhere(table *TableDef, where query.Expressio
 	}
 	if ts := c.getCurrentTxn(); ts != nil {
 		for _, m := range ts.pendingWriteMapsFor(table) {
-			for _, pw := range m {
+			for _, pw := range m.all() {
 				k := string(pw.Key)
 				ok, err := match(pw.Value)
 				if err != nil {

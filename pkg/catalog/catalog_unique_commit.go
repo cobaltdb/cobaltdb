@@ -98,7 +98,7 @@ func (c *Catalog) snapshotUniqueChecksForCommit(ts *catalogTxnState) *uniqueComm
 				colName:  col.Name,
 				values:   make(map[string]interface{}),
 			}
-			for _, pw := range writes {
+			for _, pw := range writes.all() {
 				row, live, err := decodeLiveRow(pw.Value, len(table.Columns))
 				if err != nil || !live || len(row) <= colIdx || row[colIdx] == nil {
 					continue
@@ -173,7 +173,7 @@ func (c *Catalog) validateUniqueAtCommit(ts *catalogTxnState, snap *uniqueCommit
 				iter.Close()
 				return fmt.Errorf("failed to read %s during UNIQUE validation: %w", check.treeName, err)
 			}
-			if _, rewritten := ours[string(k)]; rewritten {
+			if rewritten := ours.has(string(k)); rewritten {
 				continue
 			}
 			row, live, err := decodeLiveRow(data, check.numCols)
@@ -196,12 +196,12 @@ func (c *Catalog) validateUniqueAtCommit(ts *catalogTxnState, snap *uniqueCommit
 
 // rowRewrittenByTxn reports whether the transaction has a pending write for
 // the given row key in any tree of the logical table (partitions included).
-func rowRewrittenByTxn(pending map[string]map[string]PendingWrite, table, rowKey string) bool {
+func rowRewrittenByTxn(pending map[string]*pendingTreeWrites, table, rowKey string) bool {
 	for treeName, writes := range pending {
 		if logicalTreeName(treeName) != table {
 			continue
 		}
-		if _, ok := writes[rowKey]; ok {
+		if ok := writes.has(rowKey); ok {
 			return true
 		}
 	}

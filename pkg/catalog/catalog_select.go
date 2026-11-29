@@ -335,7 +335,7 @@ func (c *Catalog) scanMainTableRows(from *query.TableRef, scanOptions fdw.ScanOp
 	keep := bothFilters(c.rlsRowCheck(mainTable), filter)
 	// Read-your-writes: the transaction's version of a row replaces the
 	// table's in place; rows it inserted follow the table's, in key order.
-	var pending map[string]PendingWrite
+	var pending *pendingTreeWrites
 	if ts := c.getCurrentTxn(); ts != nil {
 		pending = ts.getPendingWriteMap()[mainTable.Name]
 	}
@@ -387,7 +387,7 @@ func (c *Catalog) scanMainTableRows(from *query.TableRef, scanOptions fdw.ScanOp
 				mainIter.Close()
 				return mainTable.Columns, fmt.Errorf("select: failed to read table %s: %w", mainTable.Name, err)
 			}
-			if pw, own := pending[key]; own {
+			if pw, own := pending.get(key); own {
 				handled[key] = true
 				if err := takePending(pw); err != nil {
 					mainIter.Close()
@@ -410,16 +410,16 @@ func (c *Catalog) scanMainTableRows(from *query.TableRef, scanOptions fdw.ScanOp
 		}
 		mainIter.Close()
 	}
-	if len(pending) > len(handled) {
-		pendingKeys := make([]string, 0, len(pending)-len(handled))
-		for k := range pending {
+	if pending.size() > len(handled) {
+		pendingKeys := make([]string, 0, pending.size()-len(handled))
+		for k := range pending.keys() {
 			if !handled[k] {
 				pendingKeys = append(pendingKeys, k)
 			}
 		}
 		sort.Strings(pendingKeys)
 		for _, k := range pendingKeys {
-			if err := takePending(pending[k]); err != nil {
+			if err := takePending(pending.at(k)); err != nil {
 				return mainTable.Columns, err
 			}
 		}
