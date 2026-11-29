@@ -11,8 +11,9 @@ import (
 )
 
 // Join reads screen each table by the conditions over it alone
-// (catalog_join_pushdown.go) instead of holding every row; results, row
-// order and warnings must be those of the unscreened join.
+// (catalog_join_pushdown.go) and read the main table in batches
+// (catalog_join_batch.go) instead of holding every row; results, row
+// order and warnings must be those of the single unscreened pass.
 func TestJoinPushdownMatchesUnscreenedJoin(t *testing.T) {
 	db, _ := p2db(t)
 	defer func() { _ = db.Close() }()
@@ -33,7 +34,7 @@ func TestJoinPushdownMatchesUnscreenedJoin(t *testing.T) {
 	}
 	hs := []string{"'a'", "'A'", "'b'", "NULL", "'ab'"}
 	ss := []string{"'5'", "'abc'", "'7x'", "NULL", "'1.5'", "'2'"}
-	insert("jp_a", 3000, func(i int) string {
+	insert("jp_a", 9000, func(i int) string {
 		return fmt.Sprintf("(%d,%d,%d,%s)", i, i%400, i%11, hs[i%len(hs)])
 	})
 	insert("jp_b", 2000, func(i int) string {
@@ -58,6 +59,11 @@ func TestJoinPushdownMatchesUnscreenedJoin(t *testing.T) {
 		"SELECT a.id, c.w FROM jp_a a LEFT JOIN jp_c c ON c.aid = a.id AND c.w < 2 WHERE a.v BETWEEN 10 AND 20",
 		"SELECT b.id, a.id FROM jp_a a RIGHT JOIN jp_b b ON b.av = a.v AND a.g = 1 WHERE b.id < 300",
 		"SELECT a.id, b.id FROM jp_a a JOIN jp_b b ON LEFT(b.s, 1) = LEFT(a.h, 1) WHERE b.n = 1 AND a.id < 200 AND CAST(b.s AS SIGNED) > 0",
+		"SELECT a.id, b.id, b.s FROM jp_a a JOIN jp_b b ON b.av = a.v WHERE b.s > 1 LIMIT 7 OFFSET 4000",
+		"SELECT a.id, c.id FROM jp_a a LEFT JOIN jp_c c ON c.aid = a.id LIMIT 5000",
+		"SELECT a.id, c.id FROM jp_a a JOIN jp_c c ON c.id = a.v + 1 JOIN jp_b b ON b.id = c.aid WHERE a.id > 4000",
+		"SELECT COUNT(*) FROM jp_a a CROSS JOIN jp_c c WHERE c.id < 3 AND a.id < 900",
+		"SELECT a.h, COUNT(*), SUM(c.w) FROM jp_a a JOIN jp_c c ON c.aid = a.id GROUP BY a.h ORDER BY a.h",
 	}
 	run := func() []string {
 		var out []string
@@ -68,7 +74,7 @@ func TestJoinPushdownMatchesUnscreenedJoin(t *testing.T) {
 		mustExec(t, db, sess, "UPDATE jp_a SET g = 3, v = 7 WHERE id % 50 = 0")
 		mustExec(t, db, sess, "DELETE FROM jp_b WHERE id % 13 = 0")
 		mustExec(t, db, sess, "UPDATE jp_b SET flag = 0, av = 7 WHERE id % 10 = 1")
-		mustExec(t, db, sess, "INSERT INTO jp_a VALUES (5000, 7, 3, 'a'), (0, 7, 3, 'b')")
+		mustExec(t, db, sess, "INSERT INTO jp_a VALUES (95000, 7, 3, 'a'), (0, 7, 3, 'b')")
 		mustExec(t, db, sess, "INSERT INTO jp_b VALUES (9000, 7, '1', 1, 0, 'a'), (-1, 7, 'z', NULL, 0, 'b')")
 		for _, q := range queries[:6] {
 			out = append(out, rowsToStr(t, db, sess, q))
@@ -78,11 +84,17 @@ func TestJoinPushdownMatchesUnscreenedJoin(t *testing.T) {
 	}
 	screened := run()
 	restore := catalog.SetJoinPushdown(false)
+	unscreened := run()
+	restoreBatching := catalog.SetJoinBatching(false)
 	full := run()
+	restoreBatching()
 	restore()
 	for i := range screened {
 		if screened[i] != full[i] {
 			t.Errorf("result %d differs:\nscreened %s\nfull     %s", i, screened[i], full[i])
+		}
+		if unscreened[i] != full[i] {
+			t.Errorf("result %d differs:\nbatched  %s\nfull     %s", i, unscreened[i], full[i])
 		}
 	}
 }

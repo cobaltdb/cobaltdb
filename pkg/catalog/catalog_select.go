@@ -303,18 +303,32 @@ func (c *Catalog) loadMainTableRowsFiltered(from *query.TableRef, scanOptions fd
 		copy(intermediateRows, cteRes.rows)
 		return mainTableCols, intermediateRows, nil
 	}
+	var rows [][]interface{}
+	cols, err := c.scanMainTableRows(from, scanOptions, cond, args, 0, func(batch [][]interface{}) error {
+		rows = batch
+		return nil
+	})
+	return cols, rows, err
+}
+
+// scanMainTableRows passes the main FROM table's live rows (RLS applied,
+// screened by cond) to emit batch rows at a time (batch 0: all at once),
+// in key order with the transaction's version of a row in its place and
+// the rows it inserted last. Rows are copied out of the scan's blocks when
+// cond drops some of them.
+func (c *Catalog) scanMainTableRows(from *query.TableRef, scanOptions fdw.ScanOptions, cond query.Expression, args []interface{}, batch int, emit func([][]interface{}) error) ([]ColumnDef, error) {
 
 	// Get the main table
 	mainTable, err := c.getTableLocked(from.Name)
 	if err != nil {
-		return nil, nil, fmt.Errorf("table '%s' not found: %w", from.Name, err)
+		return nil, fmt.Errorf("table '%s' not found: %w", from.Name, err)
 	}
 	c.selectScans.Add(1)
 
 	// Get all trees for scanning (handles partitioned tables)
 	trees, err := c.getTableTreesForScanWithOptions(mainTable, scanOptions)
 	if err != nil {
-		return mainTable.Columns, nil, fmt.Errorf("select: failed to get scan trees for table %s: %w", mainTable.Name, err)
+		return mainTable.Columns, fmt.Errorf("select: failed to get scan trees for table %s: %w", mainTable.Name, err)
 	}
 
 	filter := c.tableRowFilter(mainTable.Columns, refAlias(from), cond, args)
@@ -341,6 +355,11 @@ func (c *Catalog) loadMainTableRowsFiltered(from *query.TableRef, scanOptions fd
 			row = detachRow(row, nil)
 		}
 		rows = append(rows, row)
+		if batch > 0 && len(rows) >= batch {
+			err := emit(rows)
+			rows = nil
+			return err
+		}
 		return nil
 	}
 	takePending := func(pw PendingWrite) error {
@@ -356,37 +375,37 @@ func (c *Catalog) loadMainTableRowsFiltered(from *query.TableRef, scanOptions fd
 	for _, tree := range trees {
 		mainIter, err := tree.Scan(nil, nil)
 		if err != nil {
-			return mainTable.Columns, nil, fmt.Errorf("select: failed to scan table %s: %w", mainTable.Name, err)
+			return mainTable.Columns, fmt.Errorf("select: failed to scan table %s: %w", mainTable.Name, err)
 		}
 		for mainIter.HasNext() {
 			if cc.canceled() {
 				mainIter.Close()
-				return mainTable.Columns, nil, cc.err()
+				return mainTable.Columns, cc.err()
 			}
 			key, data, err := mainIter.NextString()
 			if err != nil {
 				mainIter.Close()
-				return mainTable.Columns, nil, fmt.Errorf("select: failed to read table %s: %w", mainTable.Name, err)
+				return mainTable.Columns, fmt.Errorf("select: failed to read table %s: %w", mainTable.Name, err)
 			}
 			if pw, own := pending[key]; own {
 				handled[key] = true
 				if err := takePending(pw); err != nil {
 					mainIter.Close()
-					return mainTable.Columns, nil, err
+					return mainTable.Columns, err
 				}
 				continue
 			}
 			row, live, err := decodeLiveRow(data, len(mainTable.Columns))
 			if err != nil {
 				mainIter.Close()
-				return mainTable.Columns, nil, fmt.Errorf("select: failed to decode row in table %s: %w", mainTable.Name, err)
+				return mainTable.Columns, fmt.Errorf("select: failed to decode row in table %s: %w", mainTable.Name, err)
 			}
 			if !live {
 				continue
 			}
 			if err := take(row, filter != nil); err != nil {
 				mainIter.Close()
-				return mainTable.Columns, nil, err
+				return mainTable.Columns, err
 			}
 		}
 		mainIter.Close()
@@ -401,33 +420,27 @@ func (c *Catalog) loadMainTableRowsFiltered(from *query.TableRef, scanOptions fd
 		sort.Strings(pendingKeys)
 		for _, k := range pendingKeys {
 			if err := takePending(pending[k]); err != nil {
-				return mainTable.Columns, nil, err
+				return mainTable.Columns, err
 			}
 		}
 	}
-	return mainTable.Columns, rows, nil
+	if len(rows) > 0 || batch == 0 {
+		if err := emit(rows); err != nil {
+			return mainTable.Columns, err
+		}
+	}
+	return mainTable.Columns, nil
 }
 
-func (c *Catalog) executeSelectWithJoin(stmt *query.SelectStmt, args []interface{}, selectCols []selectColInfo) ([]string, [][]interface{}, error) {
-	var mainTableCols []ColumnDef
-	var intermediateRows [][]interface{}
-
-	// Conditions over one table screen that table's read
-	// (joinTableFilters); the WHERE and ON still run on the joined rows.
-	pushed := c.joinTableFilters(stmt)
-	mainTableCols, intermediateRows, err := c.joinMainRows(stmt, pushed, args)
-	if err != nil {
-		return nil, nil, err
-	}
-
+// joinChainRows joins the main table's rows (all of them, or a batch)
+// through stmt's joins, returning the joined rows, their columns and each
+// table's place in them.
+func (c *Catalog) joinChainRows(stmt *query.SelectStmt, pushed joinFilters, mainTableCols []ColumnDef, intermediateRows [][]interface{}, args []interface{}, cache *joinRightCache) ([][]interface{}, []ColumnDef, []tableOffset, error) {
 	// Track combined columns and table offsets for projection
 	combinedColumns := make([]ColumnDef, len(mainTableCols))
 	copy(combinedColumns, mainTableCols)
 	// Set source table name for column disambiguation in JOINs
-	mainAlias := stmt.From.Name
-	if stmt.From.Alias != "" {
-		mainAlias = stmt.From.Alias
-	}
+	mainAlias := refAlias(stmt.From)
 	for i := range combinedColumns {
 		combinedColumns[i].sourceTbl = mainAlias
 	}
@@ -440,9 +453,9 @@ func (c *Catalog) executeSelectWithJoin(stmt *query.SelectStmt, args []interface
 
 	// Chain through each JOIN
 	for ji, join := range stmt.Joins {
-		joinTableCols, joinRows, err := c.joinTableRows(join, pushed.join(ji), intermediateRows, combinedColumns, args)
+		joinTableCols, joinRows, err := c.joinTableRows(join, pushed.join(ji), intermediateRows, combinedColumns, args, cache, ji)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 
 		isLeftJoin := join.Type == query.TokenLeft || join.Type == query.TokenFull
@@ -503,7 +516,7 @@ func (c *Catalog) executeSelectWithJoin(stmt *query.SelectStmt, args []interface
 		var joinErr error
 		newIntermediate, joinErr = c.executeJoinPass(intermediateRows, rightRows, joinTableCols, combinedColumns, newCombinedColumns, joinCondition, args, isLeftJoin, isRightJoin, isCrossJoin, joinAlias)
 		if joinErr != nil {
-			return nil, nil, joinErr
+			return nil, nil, nil, joinErr
 		}
 
 		intermediateRows = newIntermediate
@@ -515,20 +528,38 @@ func (c *Catalog) executeSelectWithJoin(stmt *query.SelectStmt, args []interface
 		})
 	}
 
-	// Apply WHERE clause to joined rows
-	if stmt.Where != nil {
-		var filteredRows [][]interface{}
-		for _, row := range intermediateRows {
-			matched, err := evaluateWhere(c, row, combinedColumns, stmt.Where, args)
-			if err != nil {
-				return nil, nil, err
-			}
-			if !matched {
-				continue
-			}
-			filteredRows = append(filteredRows, row)
+	return intermediateRows, combinedColumns, tableOffsets, nil
+}
+
+// filterJoinedRows keeps the joined rows the WHERE holds for.
+func (c *Catalog) filterJoinedRows(rows [][]interface{}, cols []ColumnDef, where query.Expression, args []interface{}) ([][]interface{}, error) {
+	if where == nil {
+		return rows, nil
+	}
+	var kept [][]interface{}
+	for _, row := range rows {
+		matched, err := evaluateWhere(c, row, cols, where, args)
+		if err != nil {
+			return nil, err
 		}
-		intermediateRows = filteredRows
+		if matched {
+			kept = append(kept, row)
+		}
+	}
+	return kept, nil
+}
+
+func (c *Catalog) executeSelectWithJoin(stmt *query.SelectStmt, args []interface{}, selectCols []selectColInfo) ([]string, [][]interface{}, error) {
+	// Conditions over one table screen that table's read
+	// (joinTableFilters); the WHERE and ON still run on the joined rows.
+	pushed := c.joinTableFilters(stmt)
+	mainAlias := refAlias(stmt.From)
+	chain := func(mainCols []ColumnDef, rows [][]interface{}, cache *joinRightCache) ([][]interface{}, []ColumnDef, []tableOffset, error) {
+		return c.joinChainRows(stmt, pushed, mainCols, rows, args, cache)
+	}
+	mainTableCols, intermediateRows, combinedColumns, tableOffsets, err := c.joinedRows(stmt, pushed, args, c.joinRowsWanted(stmt, selectCols, args), chain)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	selectCols, hiddenOrderByCols := c.resolveHiddenJoinOrderByCols(stmt, selectCols, mainTableCols, mainAlias, combinedColumns, tableOffsets)
@@ -911,28 +942,20 @@ func selectItemExpr(stmt *query.SelectStmt, ci selectColInfo, i int) query.Expre
 }
 
 func (c *Catalog) executeSelectWithJoinAndGroupBy(stmt *query.SelectStmt, args []interface{}, selectCols []selectColInfo, returnColumns []string) ([]string, [][]interface{}, error) {
-	var mainTableCols []ColumnDef
-	var intermediateRows [][]interface{}
-
 	pushed := c.joinTableFilters(stmt)
-	mainTableCols, intermediateRows, err := c.joinMainRows(stmt, pushed, args)
-	if err != nil {
-		return nil, nil, err
+	chain := func(mainCols []ColumnDef, rows [][]interface{}, cache *joinRightCache) ([][]interface{}, []ColumnDef, []tableOffset, error) {
+		// Track combined columns from all tables, named by their tables
+		allColumns := make([]ColumnDef, len(mainCols))
+		copy(allColumns, mainCols)
+		mainAlias := refAlias(stmt.From)
+		for i := range allColumns {
+			allColumns[i].sourceTbl = mainAlias
+		}
+		rows, allColumns, err := c.executeJoinChainForGroupBy(stmt, pushed, args, rows, allColumns, mainCols, cache)
+		return rows, allColumns, nil, err
 	}
-
-	// Track combined columns from all tables
-	allColumns := make([]ColumnDef, len(mainTableCols))
-	copy(allColumns, mainTableCols)
-	// Set source table name for column disambiguation in JOINs
-	mainAlias := stmt.From.Name
-	if stmt.From.Alias != "" {
-		mainAlias = stmt.From.Alias
-	}
-	for i := range allColumns {
-		allColumns[i].sourceTbl = mainAlias
-	}
-
-	intermediateRows, allColumns, err = c.executeJoinChainForGroupBy(stmt, pushed, args, intermediateRows, allColumns, mainTableCols)
+	// The joined rows the WHERE holds for (before GROUP BY).
+	mainTableCols, intermediateRows, allColumns, _, err := c.joinedRows(stmt, pushed, args, -1, chain)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -940,22 +963,6 @@ func (c *Catalog) executeSelectWithJoinAndGroupBy(stmt *query.SelectStmt, args [
 	// single-table path (selectCols is the caller's slice, which sorts the
 	// groups): GROUP BY a.name ORDER BY a.name put 'Zoë' before 'Çiğdem'.
 	c.markGroupOrderByFolds(stmt, selectCols, allColumns)
-
-	// Apply WHERE clause to joined rows before GROUP BY
-	if stmt.Where != nil {
-		var filteredRows [][]interface{}
-		for _, row := range intermediateRows {
-			matched, err := evaluateWhere(c, row, allColumns, stmt.Where, args)
-			if err != nil {
-				return nil, nil, err
-			}
-			if !matched {
-				continue
-			}
-			filteredRows = append(filteredRows, row)
-		}
-		intermediateRows = filteredRows
-	}
 
 	// joinedRows now contains properly filtered and chained results
 	joinedRows := intermediateRows
@@ -1637,10 +1644,10 @@ func padJoinRows(rows [][]interface{}, n int) [][]interface{} {
 }
 
 // executeJoinChainForGroupBy chains through JOINs for GROUP BY queries.
-func (c *Catalog) executeJoinChainForGroupBy(stmt *query.SelectStmt, pushed joinFilters, args []interface{}, intermediateRows [][]interface{}, allColumns []ColumnDef, mainTableCols []ColumnDef) ([][]interface{}, []ColumnDef, error) {
+func (c *Catalog) executeJoinChainForGroupBy(stmt *query.SelectStmt, pushed joinFilters, args []interface{}, intermediateRows [][]interface{}, allColumns []ColumnDef, mainTableCols []ColumnDef, cache *joinRightCache) ([][]interface{}, []ColumnDef, error) {
 	cc := c.newCancelCheck()
 	for ji, join := range stmt.Joins {
-		joinTableCols, rightRows, err := c.joinTableRows(join, pushed.join(ji), intermediateRows, allColumns, args)
+		joinTableCols, rightRows, err := c.joinTableRows(join, pushed.join(ji), intermediateRows, allColumns, args, cache, ji)
 		if err != nil {
 			return nil, nil, err
 		}

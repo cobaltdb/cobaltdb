@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Joins read a plain main table 4096 rows at a time and run each batch
+  through the joins and the WHERE, keeping only the joined rows that pass,
+  so the main table is no longer held: an unindexed join of a 1M row table
+  with a 1000 row table went from 703 MB to 86 MB RSS and from 1.9 s to
+  1.3 s. A joined table no index serves is read once for all batches; an
+  index lookup runs per batch, so indexed joins also serve main tables of
+  more than 20,000 rows. Without ORDER BY, DISTINCT, windows or grouping
+  the read stops once LIMIT + OFFSET rows joined. Row order is that of the
+  single pass (`catalog.SetJoinBatching(false)` turns it off). RIGHT and
+  FULL joins, AS OF and main tables that are derived, views, CTEs,
+  partitioned or foreign keep the single pass, and a GROUP BY over a join
+  still holds the joined rows.
 - Joins screen each table while reading it by the conditions over that
   table alone (WHERE conjuncts over the main table or an inner-joined
   table, ON conjuncts over a joined table), as MySQL attaches them to the

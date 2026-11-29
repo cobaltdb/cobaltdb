@@ -2655,9 +2655,15 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`quietRowFilter`: a row raising an error, warning or conversion error is
   kept; the WHERE and ON keep every conjunct), in the scan
   (`loadMainTableRowsFiltered`, `resolveJoinTable` streaming
-  `streamTableValues`) and on the index paths (`joinMainRows`,
-  `joinTableRows`); `TestJoinPushdownMatchesUnscreenedJoin` compares it
-  with `SetJoinPushdown(false)`. An append
+  `streamTableValues`) and on the index paths (`joinedRows`,
+  `joinTableRows`). A plain main table is read in batches of 4096 rows
+  (`joinedRows`, `catalog_join_batch.go`: each batch through the join
+  chain, `joinChainRows` / `executeJoinChainForGroupBy`, and the WHERE;
+  tables read whole are kept in `joinRightCache`; LIMIT + OFFSET stops it,
+  `joinRowsWanted`; no RIGHT/FULL joins or AS OF): every join pass must
+  emit rows left row by left row, or batching changes row order.
+  `TestJoinPushdownMatchesUnscreenedJoin` compares both with
+  `SetJoinPushdown(false)` and `SetJoinBatching(false)`. An append
   to the rightmost leaf splits off only the new entry (`put`'s
   appending, and the matching internal split). A new database of paged trees keeps a tree registry (a
   paged tree named by the meta page's `RegistryID`, `btree/registry.go`:

@@ -330,32 +330,25 @@ func bothFilters(a, b rowFilter) rowFilter {
 	}
 }
 
-// joinMainRows returns the main table's rows for a join statement: from
-// its indexes when the (whole) WHERE allows, else from a scan, each kept
-// only when its pushed condition holds.
-func (c *Catalog) joinMainRows(stmt *query.SelectStmt, pushed joinFilters, args []interface{}) ([]ColumnDef, [][]interface{}, error) {
-	cols, rows, indexed, err := c.joinMainRowsByIndex(stmt, args)
-	if err != nil {
-		return nil, nil, err
-	}
-	if !indexed {
-		return c.loadMainTableRowsFiltered(stmt.From, c.buildFDWScanOptions(stmt, args), pushed.main, args)
-	}
-	rows, err = filterRowsBy(rows, c.tableRowFilter(cols, refAlias(stmt.From), pushed.main, args))
-	return cols, rows, err
-}
-
 // joinTableRows returns a joined table's rows for the left rows: through
-// an index when the (original) ON allows, else from a read of the table,
-// each kept only when its pushed condition holds. The transaction's
-// pending writes are included either way.
-func (c *Catalog) joinTableRows(join *query.JoinClause, cond query.Expression, left [][]interface{}, leftCols []ColumnDef, args []interface{}) ([]ColumnDef, [][]interface{}, error) {
+// an index when the (original) ON allows, else from a read of the table
+// (kept in cache for the next batch of left rows, joinedRows), each kept
+// only when its pushed condition holds. The transaction's pending writes
+// are included either way.
+func (c *Catalog) joinTableRows(join *query.JoinClause, cond query.Expression, left [][]interface{}, leftCols []ColumnDef, args []interface{}, cache *joinRightCache, ji int) ([]ColumnDef, [][]interface{}, error) {
 	cols, rows, indexed, err := c.joinRowsByIndex(join, left, leftCols, args)
 	if err != nil {
 		return nil, nil, err
 	}
 	if !indexed {
-		return c.resolveJoinTable(join, args, cond)
+		if r, ok := cache.get(ji); ok {
+			return r.cols, r.rows, nil
+		}
+		cols, rows, err = c.resolveJoinTable(join, args, cond)
+		if err == nil {
+			cache.put(ji, cols, rows)
+		}
+		return cols, rows, err
 	}
 	rows, err = filterRowsBy(rows, c.tableRowFilter(cols, refAlias(join.Table), cond, args))
 	return cols, rows, err
