@@ -71,7 +71,7 @@ func main() {
 		mysqlAutoTLS      = flag.Bool("mysql-auto-tls", true, "without -tls, offer optional TLS on the MySQL protocol with a self-signed certificate kept in the data directory (MySQL's auto_generate_certs; clients that require TLS, such as MariaDB 11.4+ tools, need it)")
 		mysqlAuthPlugin   = flag.String("mysql-auth-plugin", "mysql_native_password", "authentication plugin the MySQL handshake announces: mysql_native_password or caching_sha2_password (clients may answer with either)")
 		inMemory          = flag.Bool("memory", false, "use in-memory storage")
-		cacheSize         = flag.Int("cache", 1024, "cache size in pages")
+		cacheSize         = flag.Int("cache", 32768, "buffer pool size in 4 KiB pages (32768 = 128 MiB)")
 		maxConnections    = flag.Int("max-connections", 0, "maximum concurrent connections (0 = default)")
 		connectionTimeout = flag.Duration("connection-timeout", 0, "connection acquisition/read timeout (0 = default)")
 		queryTimeout      = flag.Duration("query-timeout", 0, "query/write timeout (0 = default)")

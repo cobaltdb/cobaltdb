@@ -87,9 +87,11 @@ func TestDataFileStopsGrowingWhenPagesAreFreed(t *testing.T) {
 			}
 			sizes = append(sizes, fileSize(t, path))
 		}
-		// The catalog tree may take a page or two once; the data pages are
-		// reused from then on.
-		if sizes[4] > sizes[2] {
+		// The catalog tree may take a page or two, and with paged trees a
+		// dropped tree's pages come back at the next open, so a cycle's peak
+		// can take a few pages past the free list until it settles; each
+		// cycle writes hundreds of pages, which a leak would add every time.
+		if grown := sizes[4] - sizes[1]; grown > 32*storage.PageSize {
 			t.Fatalf("file kept growing across identical cycles: %v", sizes)
 		}
 	})

@@ -1685,6 +1685,9 @@ func (w *WAL) CheckpointLSN() uint64 {
 // crash in between rolls back to nothing older than what the WAL covers.
 func flushConsistentImage(bp *BufferPool) error {
 	defer PausePageWrites()()
+	if err := bp.persistFreeList(); err != nil {
+		return fmt.Errorf("failed to write the free list: %w", err)
+	}
 	if err := bp.FlushDirty(); err != nil {
 		return fmt.Errorf("failed to flush dirty pages: %w", err)
 	}

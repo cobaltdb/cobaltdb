@@ -257,6 +257,7 @@ func (db *DB) applyReplicationSnapshot(data []byte, lsn uint64) error {
 	// bytes. DiscardAll also stops the flusher goroutine (which previously
 	// leaked on every snapshot apply).
 	if db.pool != nil {
+		btree.SetTreeRegistry(db.pool, nil)
 		db.pool.DiscardAll()
 	}
 
@@ -363,6 +364,7 @@ func (db *DB) reloadSnapshotStateLocked() error {
 	// already did it): stops its background flusher so it can never write
 	// stale pre-snapshot pages over the new database file.
 	if db.pool != nil {
+		btree.SetTreeRegistry(db.pool, nil)
 		db.pool.DiscardAll()
 	}
 
@@ -383,6 +385,15 @@ func (db *DB) reloadSnapshotStateLocked() error {
 		return fmt.Errorf("failed to open snapshot root B+Tree: %w", err)
 	}
 	db.rootTree = rootTree
+	db.registry, db.metaFreeList = nil, meta.FreeListID
+	if meta.RegistryID != 0 {
+		reg, err := btree.OpenBTreeStrict(db.pool, meta.RegistryID)
+		if err != nil {
+			return fmt.Errorf("failed to open snapshot tree registry: %w", err)
+		}
+		db.registry = reg
+		btree.SetTreeRegistry(db.pool, reg)
+	}
 
 	// Shut down the old catalog's query cache before discarding the catalog;
 	// otherwise its cleanup goroutine leaks on every snapshot apply.
@@ -411,6 +422,9 @@ func (db *DB) reloadSnapshotStateLocked() error {
 	}
 	if err := db.catalog.Load(); err != nil {
 		return fmt.Errorf("failed to load snapshot catalog: %w", err)
+	}
+	if err := db.reclaimUnreferencedPages(); err != nil {
+		return err
 	}
 
 	// Recreate the transaction manager and wire it into the catalog exactly

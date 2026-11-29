@@ -70,6 +70,8 @@ type DB struct {
 	catalog       *catalog.Catalog
 	txnMgr        *txn.Manager
 	rootTree      *btree.BTree
+	registry      *btree.BTree // paged-tree registry (btree/registry.go), nil without one
+	metaFreeList  uint32       // meta page's FreeListID at open
 	mu            sync.RWMutex
 	closed        atomic.Bool
 	options       *Options

@@ -386,6 +386,9 @@ func NewBTreeWithLimit(pool *storage.BufferPool, limit int64) (*BTree, error) {
 		if err != nil {
 			return nil, err
 		}
+		if err := registerTree(pool, p.header); err != nil {
+			return nil, fmt.Errorf("failed to register tree %d: %w", p.header, err)
+		}
 		return &BTree{rootPageID: p.header, pool: pool, paged: p}, nil
 	}
 	rootPage, err := pool.NewPage(storage.PageTypeLeaf)
@@ -411,6 +414,19 @@ func NewBTreeWithLimit(pool *storage.BufferPool, limit int64) (*BTree, error) {
 		t.shards[i].lruMap = make(map[string]*lruEntry)
 	}
 	return t, nil
+}
+
+// NewTransientBTree creates an in-memory tree that is never written to the
+// file and takes no page (a foreign table materialized for one scan), even
+// when new trees are paged.
+func NewTransientBTree(pool *storage.BufferPool) *BTree {
+	t := &BTree{pool: pool, order: 100, flushBuf: new(bytes.Buffer)}
+	for i := range t.shards {
+		t.shards[i].data = make(map[string][]byte)
+		t.shards[i].evicted = make(map[string]bool)
+		t.shards[i].lruMap = make(map[string]*lruEntry)
+	}
+	return t
 }
 
 // OpenBTree opens an existing B+Tree with the given root page ID

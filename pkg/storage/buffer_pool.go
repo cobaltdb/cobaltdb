@@ -145,9 +145,13 @@ type BufferPool struct {
 	// reuses them before growing the file (see SetFreePages, FreePage).
 	free    []uint32
 	freeSet map[uint32]struct{}
-	stats   *bufferPoolStatsCollector
-	initErr error
-	closed  bool
+	// persistFree makes checkpoints write the free list into freeChain's
+	// pages and the meta page (free_list.go).
+	persistFree bool
+	freeChain   []uint32
+	stats       *bufferPoolStatsCollector
+	initErr     error
+	closed      bool
 
 	// Public page writes hold a read lock; disposal holds the write lock.
 	// When both locks are needed, acquire mu before flushLifecycleMu.

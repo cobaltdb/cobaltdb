@@ -2625,8 +2625,17 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   error but ErrKeyNotFound is counted (`btree.FaultCount`), and
   `DB.execute`/`DB.query` fail a statement during which the count changed
   (`failOnStorageFault`): catalog code often reads any Get error as a
-  missing key. Open still walks every tree for free pages
-  (`reclaimUnreferencedPages`) until the free list lands.
+  missing key. A new database of paged trees keeps a tree registry (a
+  paged tree named by the meta page's `RegistryID`, `btree/registry.go`:
+  `NewBTree` registers each paged tree of its pool) and a persistent free
+  list (`storage/free_list.go`: written into the image by
+  `flushConsistentImage`, or `PersistFreeList` when a WAL-less database
+  closes; any code that ends a journal epoch must write it too). Open
+  (`reclaimWithRegistry`) reads the list and frees registered trees the
+  catalog does not reference (`Catalog.ReferencedRoots`: a new kind of
+  persistent tree must be listed there and in `ReferencedPages`, or it is
+  freed as dropped); databases with legacy trees still walk every tree.
+  Transient trees (`btree.NewTransientBTree`, FDW scans) take no page.
 - **Table size (~4 GiB serialized per table/index tree, RAM-bound)** — each
   tree is persisted as one blob. Small trees list their data pages in the root
   page (format v1c, up to ~4 MiB); larger trees switch to root format v2, where

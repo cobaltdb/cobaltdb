@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- The buffer pool defaults to 32768 pages (128 MiB, InnoDB's default; was
+  1024 pages = 4 MiB): `-cache` / `[storage] cache_size` / `CacheSize`. With
+  in-memory trees the pool fills only as far as flushes use it.
+- Paged storage engine, phase 3 (with `COBALTDB_PAGED_TREES=1`): a new
+  database keeps a registry of its paged trees (meta page `RegistryID`) and
+  every checkpoint writes the free page list into the image (meta page
+  `FreeListID`, a chain of free-list pages), so an open reads the list and
+  frees only the trees the catalog no longer references (dropped tables and
+  indexes, temporary tables, failed DDL) instead of walking every tree. A
+  database without a WAL writes the list when it closes. Foreign-table scans
+  materialize into a transient in-memory tree that takes no page.
 - Paged storage engine, phase 1-2 (opt-in, `COBALTDB_PAGED_TREES=1`;
   docs/PAGED_STORAGE_PLAN.md): tables and indexes can be kept as B+trees of
   4 KiB pages in the buffer pool instead of fully in memory. Opening such a

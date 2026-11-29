@@ -1697,6 +1697,47 @@ func (c *Catalog) ReferencedPages() ([]uint32, error) {
 	return pages, nil
 }
 
+// ReferencedRoots returns the root (header) page of every tree the catalog
+// uses: its own tree and every table and index tree.
+func (c *Catalog) ReferencedRoots() []uint32 {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	roots := make([]uint32, 0, 1+len(c.tableTrees)+len(c.indexTrees))
+	roots = append(roots, c.tree.RootPageID())
+	for _, tree := range c.tableTrees {
+		roots = append(roots, tree.RootPageID())
+	}
+	for _, tree := range c.indexTrees {
+		roots = append(roots, tree.RootPageID())
+	}
+	return roots
+}
+
+// AllTreesPaged reports whether every tree the catalog uses is a paged
+// B+tree (docs/PAGED_STORAGE_PLAN.md).
+func (c *Catalog) AllTreesPaged() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	paged := func(t btree.TreeStore) bool {
+		bt, ok := t.(*btree.BTree)
+		return ok && bt.IsPaged()
+	}
+	if !paged(c.tree) {
+		return false
+	}
+	for _, t := range c.tableTrees {
+		if !paged(t) {
+			return false
+		}
+	}
+	for _, t := range c.indexTrees {
+		if !paged(t) {
+			return false
+		}
+	}
+	return true
+}
+
 // parseStoredExpression parses a stored DEFAULT, ON UPDATE or CHECK text.
 // Texts written before identifiers were quoted (exprToSQL) can name a
 // column after a keyword without backticks (`order >= 0`, the check of an

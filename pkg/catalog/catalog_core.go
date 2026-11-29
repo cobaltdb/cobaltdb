@@ -3481,10 +3481,8 @@ func (c *Catalog) getTableTreesForScanWithOptions(table *TableDef, scanOptions f
 		}
 		var materializedBytes int64
 
-		tmpTree, err := btree.NewBTree(c.pool)
-		if err != nil {
-			return nil, err
-		}
+		// One scan's rows: kept in memory, never in the file.
+		tmpTree := btree.NewTransientBTree(c.pool)
 
 		// Stop materializing a canceled query: the engine turns the cancellation
 		// into an error, but the wrapper would otherwise keep reading rows.

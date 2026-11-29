@@ -199,6 +199,9 @@ type MetaPage struct {
 	RootPageID uint32  // root page of system catalog B+Tree
 	TxnCounter uint64  // monotonic transaction counter
 	Checksum   uint32  // CRC32 of this page
+	// RegistryID is the header page of the paged-tree registry (0: none),
+	// which lists every paged tree so dropped ones are found on open.
+	RegistryID uint32
 }
 
 const (
@@ -229,6 +232,7 @@ func (m *MetaPage) Serialize(data []byte) {
 	binary.LittleEndian.PutUint32(data[16:20], m.FreeListID)
 	binary.LittleEndian.PutUint32(data[20:24], m.RootPageID)
 	binary.LittleEndian.PutUint64(data[24:32], m.TxnCounter)
+	binary.LittleEndian.PutUint32(data[36:40], m.RegistryID)
 	m.Checksum = metaPageChecksum(data)
 	binary.LittleEndian.PutUint32(data[32:36], m.Checksum)
 }
@@ -246,6 +250,9 @@ func (m *MetaPage) Deserialize(data []byte) error {
 	m.RootPageID = binary.LittleEndian.Uint32(data[20:24])
 	m.TxnCounter = binary.LittleEndian.Uint64(data[24:32])
 	m.Checksum = binary.LittleEndian.Uint32(data[32:36])
+	if len(data) >= 40 {
+		m.RegistryID = binary.LittleEndian.Uint32(data[36:40])
+	}
 
 	// Verify magic
 	if string(m.Magic[:]) != MagicString {
@@ -279,6 +286,9 @@ func (m *MetaPage) Validate() error {
 	}
 	if m.FreeListID >= m.PageCount {
 		return fmt.Errorf("%w: free list page ID %d exceeds page count %d", ErrPageCorrupted, m.FreeListID, m.PageCount)
+	}
+	if m.RegistryID >= m.PageCount {
+		return fmt.Errorf("%w: registry page ID %d exceeds page count %d", ErrPageCorrupted, m.RegistryID, m.PageCount)
 	}
 	return nil
 }

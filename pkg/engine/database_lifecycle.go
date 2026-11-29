@@ -30,8 +30,11 @@ import (
 func DefaultOptions() *Options {
 	return &Options{
 		CoreStorage: CoreStorage{
-			PageSize:   storage.PageSize,
-			CacheSize:  1024, // 4MB cache
+			PageSize: storage.PageSize,
+			// The buffer pool: 4 KiB pages (128 MiB, InnoDB's default). Paged
+			// trees keep only these pages in memory; in-memory trees use the
+			// pool for flushes only, and it fills only as far as it is used.
+			CacheSize:  32768,
 			InMemory:   false,
 			WALEnabled: BoolPtr(true),
 			SyncMode:   SyncNormal,
@@ -741,6 +744,20 @@ func (db *DB) createNew() error {
 		return fmt.Errorf("failed to write meta page: %w", err)
 	}
 
+	// A database of paged trees keeps a registry of them and a persistent
+	// free list (free_list.go, btree registry.go): opens then read the free
+	// list and free only dropped trees instead of walking every tree.
+	if btree.PagedTreesEnabled() && db.path != ":memory:" && !db.options.CoreStorage.InMemory {
+		reg, err := btree.NewBTree(db.pool)
+		if err != nil {
+			return fmt.Errorf("failed to create tree registry: %w", err)
+		}
+		db.registry = reg
+		btree.SetTreeRegistry(db.pool, reg)
+		meta.RegistryID = reg.RootPageID()
+		db.pool.SetFreeListPersistence(true, nil)
+	}
+
 	// Create root B+Tree for system catalog
 	tree, err := btree.NewBTree(db.pool)
 	if err != nil {
@@ -1038,6 +1055,15 @@ func (db *DB) loadExisting() error {
 		return fmt.Errorf("failed to open root B+Tree: %w", err)
 	}
 	db.rootTree = rootTree
+	if meta.RegistryID != 0 {
+		reg, err := btree.OpenBTreeStrict(db.pool, meta.RegistryID)
+		if err != nil {
+			return fmt.Errorf("failed to open tree registry: %w", err)
+		}
+		db.registry = reg
+		btree.SetTreeRegistry(db.pool, reg)
+	}
+	db.metaFreeList = meta.FreeListID
 
 	// Load catalog - schema and data are now stored in the B+Tree pages
 	db.catalog = catalog.New(db.rootTree, db.pool, db.wal)
@@ -1103,6 +1129,14 @@ func (db *DB) reclaimUnreferencedPages() error {
 	if db.path == ":memory:" || db.options.CoreStorage.InMemory || db.catalog == nil || db.pool == nil {
 		return nil
 	}
+	if db.registry != nil && db.catalog.AllTreesPaged() {
+		return db.reclaimWithRegistry()
+	}
+	return db.reclaimByWalking()
+}
+
+// reclaimByWalking frees every page no tree references, walking all trees.
+func (db *DB) reclaimByWalking() error {
 	referenced, err := db.catalog.ReferencedPages()
 	if err != nil {
 		// Every tree the catalog loads is a *btree.BTree; anything else means
@@ -1126,6 +1160,51 @@ func (db *DB) reclaimUnreferencedPages() error {
 	if err := db.pool.SetFreePages(free); err != nil {
 		return fmt.Errorf("failed to set free pages: %w", err)
 	}
+	return nil
+}
+
+// reclaimWithRegistry sets up the free pages of a database whose trees are
+// all paged: the free list of the last checkpoint image (or, the first
+// time, a walk of every tree), plus the pages of registered trees the
+// catalog no longer references (dropped tables and indexes, temporary
+// tables, DDL that failed). Checkpoints write the free list from then on.
+func (db *DB) reclaimWithRegistry() error {
+	referenced := map[uint32]bool{db.registry.RootPageID(): true}
+	for _, id := range db.catalog.ReferencedRoots() {
+		referenced[id] = true
+	}
+	registered, err := db.registry.RegisteredTrees()
+	if err != nil {
+		return fmt.Errorf("failed to read the tree registry: %w", err)
+	}
+	var chain []uint32
+	if db.metaFreeList != 0 {
+		var free []uint32
+		free, chain, err = storage.ReadFreeList(db.backend, db.metaFreeList)
+		if err != nil {
+			return fmt.Errorf("failed to read the free list: %w", err)
+		}
+		if err := db.pool.SetFreePages(free); err != nil {
+			return fmt.Errorf("failed to set free pages: %w", err)
+		}
+		for _, id := range registered {
+			if !referenced[id] {
+				if err := btree.FreeTree(db.pool, id); err != nil {
+					return fmt.Errorf("failed to free dropped tree %d: %w", id, err)
+				}
+			}
+		}
+	} else if err := db.reclaimByWalking(); err != nil {
+		return err
+	}
+	for _, id := range registered {
+		if !referenced[id] {
+			if err := db.registry.UnregisterTree(id); err != nil {
+				return err
+			}
+		}
+	}
+	db.pool.SetFreeListPersistence(true, chain)
 	return nil
 }
 
@@ -1294,7 +1373,16 @@ func (db *DB) Close() error {
 		}
 	}
 
+	// Without a WAL the close itself makes the next image: it must list the
+	// free pages of the trees it writes.
+	if db.wal == nil && consistent {
+		if err := storage.PersistFreeList(db.pool); err != nil {
+			consistent = false
+			errs = append(errs, fmt.Errorf("write free list: %w", err))
+		}
+	}
 	// Flush buffer pool (after checkpoint)
+	btree.SetTreeRegistry(db.pool, nil)
 	if err := db.pool.Close(); err != nil {
 		consistent = false
 		errs = append(errs, fmt.Errorf("close buffer pool: %w", err))
