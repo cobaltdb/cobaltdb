@@ -1129,10 +1129,37 @@ func (db *DB) reclaimUnreferencedPages() error {
 	if db.path == ":memory:" || db.options.CoreStorage.InMemory || db.catalog == nil || db.pool == nil {
 		return nil
 	}
+	if err := db.ensureRegistry(); err != nil {
+		return err
+	}
 	if db.registry != nil && db.catalog.AllTreesPaged() {
 		return db.reclaimWithRegistry()
 	}
 	return db.reclaimByWalking()
+}
+
+// ensureRegistry creates the tree registry of a database whose trees just
+// became paged (legacy trees converted on open, btree convertLegacyTree):
+// it lists every tree the catalog uses, and the meta page names it.
+func (db *DB) ensureRegistry() error {
+	if db.registry != nil || !btree.PagedTreesEnabled() || !db.catalog.AllTreesPaged() {
+		return nil
+	}
+	reg, err := btree.NewBTree(db.pool)
+	if err != nil {
+		return fmt.Errorf("failed to create tree registry: %w", err)
+	}
+	for _, id := range db.catalog.ReferencedRoots() {
+		if err := reg.RegisterHeader(id); err != nil {
+			return fmt.Errorf("failed to register tree %d: %w", id, err)
+		}
+	}
+	if err := storage.SetRegistryPage(db.backend, reg.RootPageID()); err != nil {
+		return fmt.Errorf("failed to record the tree registry: %w", err)
+	}
+	db.registry = reg
+	btree.SetTreeRegistry(db.pool, reg)
+	return nil
 }
 
 // reclaimByWalking frees every page no tree references, walking all trees.
@@ -1145,6 +1172,21 @@ func (db *DB) reclaimByWalking() error {
 			l.Warnf("not reusing free pages: %v", err)
 		}
 		return nil
+	}
+	if db.registry != nil {
+		referenced = append(referenced, db.registry.PageIDs()...)
+	}
+	if db.metaFreeList != 0 {
+		// A free list written while every tree was paged is stale once a
+		// legacy tree exists (checkpoints stop writing it): keep its pages,
+		// and drop it from the meta page so no open trusts it.
+		if _, chain, err := storage.ReadFreeList(db.backend, db.metaFreeList); err == nil {
+			referenced = append(referenced, chain...)
+		}
+		if err := storage.SetFreeListPage(db.backend, 0); err != nil {
+			return fmt.Errorf("failed to drop the stale free list: %w", err)
+		}
+		db.metaFreeList = 0
 	}
 	used := make(map[uint32]struct{}, len(referenced)+1)
 	used[0] = struct{}{} // meta page

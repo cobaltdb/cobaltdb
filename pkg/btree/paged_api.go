@@ -3,6 +3,7 @@ package btree
 import (
 	"bytes"
 	"errors"
+	"sort"
 	"sync/atomic"
 
 	"github.com/cobaltdb/cobaltdb/pkg/storage"
@@ -104,6 +105,29 @@ func (t *pagedTree) DeleteBatch(keys [][]byte, rec histRecorder) ([]bool, error)
 		return nil
 	})
 	return existed, err
+}
+
+// bulkInsert puts entries in key order (a converted legacy tree).
+func (t *pagedTree) bulkInsert(entries map[string][]byte) error {
+	keys := make([]string, 0, len(entries))
+	for k := range entries {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	const batch = 1024
+	for len(keys) > 0 {
+		n := min(batch, len(keys))
+		ks := make([][]byte, n)
+		vs := make([][]byte, n)
+		for i, k := range keys[:n] {
+			ks[i], vs[i] = []byte(k), entries[k]
+		}
+		if err := t.PutBatch(ks, vs, nil); err != nil {
+			return err
+		}
+		keys = keys[n:]
+	}
+	return nil
 }
 
 // Get returns a copy of key's value.

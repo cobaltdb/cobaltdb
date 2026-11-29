@@ -199,3 +199,8 @@ func PersistFreeList(bp *BufferPool) error {
 	defer PausePageWrites()()
 	return bp.persistFreeList()
 }
+
+// SetFreeListPage records head as the meta page's free list (0: none).
+func SetFreeListPage(backend Backend, head uint32) error {
+	return updateMetaPage(backend, func(m *MetaPage) { m.FreeListID = head })
+}

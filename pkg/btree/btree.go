@@ -459,6 +459,9 @@ func OpenBTreeWithLimitStrict(pool *storage.BufferPool, rootPageID uint32, limit
 			}
 			return &BTree{rootPageID: rootPageID, pool: pool, paged: p}, nil
 		}
+		if pagedTrees.Load() {
+			return convertLegacyTree(pool, rootPageID)
+		}
 	}
 	t := &BTree{
 		rootPageID: rootPageID,
@@ -481,6 +484,35 @@ func OpenBTreeWithLimitStrict(pool *storage.BufferPool, rootPageID uint32, limit
 		return t, fmt.Errorf("failed to load B+Tree pages for root %d: %w", rootPageID, err)
 	}
 	return t, nil
+}
+
+// convertLegacyTree opens a tree stored in a legacy format (v1, v1c, v2: a
+// serialization of all its entries) as a paged tree: the entries are read,
+// the root page becomes the paged header (its ID, which the catalog
+// records, stays the tree's), the old data and directory pages are freed
+// and the entries inserted in key order. The writes go through the buffer
+// pool and the rollback journal like any other: a crash before the next
+// checkpoint leaves the legacy image, which the next open converts again.
+func convertLegacyTree(pool *storage.BufferPool, rootPageID uint32) (*BTree, error) {
+	legacy := &BTree{rootPageID: rootPageID, pool: pool}
+	_, _, dataPages, dirPages, err := legacy.readSerialized()
+	if err == nil {
+		var entries map[string][]byte
+		if entries, err = legacy.readKVFromPages(); err == nil {
+			var p *pagedTree
+			if p, err = newPagedTreeAt(pool, rootPageID); err == nil {
+				for _, id := range append(dataPages, dirPages...) {
+					_ = pool.FreePage(id) // the entries are in memory now
+				}
+				err = p.bulkInsert(entries)
+				if err == nil {
+					return &BTree{rootPageID: rootPageID, pool: pool, paged: p}, nil
+				}
+			}
+		}
+	}
+	t := &BTree{rootPageID: rootPageID, pool: pool, loadErr: err}
+	return t, fmt.Errorf("failed to convert B+Tree %d to the paged format: %w", rootPageID, err)
 }
 
 // LoadError returns any error encountered while opening an existing tree.

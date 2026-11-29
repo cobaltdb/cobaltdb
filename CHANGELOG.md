@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- **Tables and indexes are stored as paged B+trees on disk by default**
+  (docs/PAGED_STORAGE_PLAN.md, phase 4). Memory use is the buffer pool
+  (`-cache`, default 128 MiB) plus per-statement working memory instead of
+  the whole database; opening a database reads no table data; a checkpoint
+  writes the changed pages instead of whole trees, and the ~4 GiB per-tree
+  limit is gone. Existing databases are converted in place when they open
+  (each tree keeps its root page ID; the conversion is undone by the
+  rollback journal if the process dies before the next checkpoint, and
+  redone by the next open), and get the tree registry and persistent free
+  list. `COBALTDB_PAGED_TREES=0` keeps the in-memory implementation for
+  now. A database whose free list went stale (legacy trees created with
+  paged trees off) drops it and walks its trees once.
 - The buffer pool defaults to 32768 pages (128 MiB, InnoDB's default; was
   1024 pages = 4 MiB): `-cache` / `[storage] cache_size` / `CacheSize`. With
   in-memory trees the pool fills only as far as flushes use it.

@@ -1,6 +1,8 @@
 # Paged storage engine plan
 
-Status: in progress (started 2026-11-29).
+Status: phases 1-4 done (2026-11-29): paged trees are the default and
+legacy databases convert on open; phase 5 (streaming scans, benchmarks,
+removing the in-memory implementation) is next.
 
 ## Problem
 

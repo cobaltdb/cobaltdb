@@ -66,6 +66,29 @@ func newPagedTree(pool *storage.BufferPool) (*pagedTree, error) {
 	return t, nil
 }
 
+// newPagedTreeAt creates an empty tree whose header is the existing page
+// header (a legacy tree's root page, converted in place so its ID, which
+// the catalog records, stays the tree's).
+func newPagedTreeAt(pool *storage.BufferPool, header uint32) (*pagedTree, error) {
+	hdr, err := pool.GetPage(header)
+	if err != nil {
+		return nil, err
+	}
+	defer pool.Unpin(hdr)
+	t := &pagedTree{pool: pool, header: header, height: 1}
+	rootPg, err := pool.NewPage(storage.PageTypeLeaf)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create tree root page: %w", err)
+	}
+	rootPg.WithDataWrite(func(d []byte) { initNode(d, rootPg.ID(), storage.PageTypeLeaf, 0) })
+	rootPg.SetDirty(true)
+	t.root = rootPg.ID()
+	pool.Unpin(rootPg)
+	t.pages.Store(1)
+	t.writeHeaderTo(hdr)
+	return t, nil
+}
+
 // openPagedTree opens the tree whose header page is header.
 func openPagedTree(pool *storage.BufferPool, header uint32) (*pagedTree, error) {
 	pg, err := pool.GetPage(header)

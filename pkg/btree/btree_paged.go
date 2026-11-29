@@ -8,16 +8,15 @@ import (
 
 // BTree on a paged tree (docs/PAGED_STORAGE_PLAN.md). A BTree whose paged
 // field is set keeps its entries in node pages instead of the in-memory
-// shards; every public method dispatches to it. New trees are paged when
-// SetPagedTrees(true) was called or COBALTDB_PAGED_TREES=1 is set; a tree
-// whose header page holds the paged format opens as one either way.
+// shards; every public method dispatches to it. New trees are paged unless
+// SetPagedTrees(false) was called or COBALTDB_PAGED_TREES=0 is set; a tree
+// whose header page holds the paged format opens as one either way, and
+// with paged trees on a legacy tree is converted when it opens.
 
 var pagedTrees atomic.Bool
 
 func init() {
-	if os.Getenv("COBALTDB_PAGED_TREES") == "1" {
-		pagedTrees.Store(true)
-	}
+	pagedTrees.Store(os.Getenv("COBALTDB_PAGED_TREES") != "0")
 }
 
 // SetPagedTrees makes NewBTree create paged trees (true) or in-memory ones.

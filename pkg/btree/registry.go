@@ -51,6 +51,11 @@ func (t *BTree) RegisterTree(tree *BTree) error {
 	return t.Put(registryKey(tree.rootPageID), []byte{1})
 }
 
+// RegisterHeader adds the paged tree whose header page is id.
+func (t *BTree) RegisterHeader(id uint32) error {
+	return t.Put(registryKey(id), []byte{1})
+}
+
 // RegisteredTrees returns the header pages the registry lists.
 func (t *BTree) RegisteredTrees() ([]uint32, error) {
 	keys, ok, err := t.KeysInRange(nil, nil, -1)

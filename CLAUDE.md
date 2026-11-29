@@ -2611,8 +2611,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`resetTupleCounts`). A new
   path that writes tombstones must count them, or they are never vacuumed. Never swap a table or index tree for a new one while
   transactions may hold it: their COMMIT applies to the tree they cached.
-- **Paged trees (opt-in, in progress)** — `COBALTDB_PAGED_TREES=1` (or
-  `btree.SetPagedTrees`) makes `NewBTree` create a B+tree of node pages
+- **Paged trees (the default)** — `NewBTree` creates a B+tree of node
+  pages unless `COBALTDB_PAGED_TREES=0` / `btree.SetPagedTrees(false)`; a
+  legacy tree opened with paged trees on is converted in place
+  (`convertLegacyTree`: entries read, root page rewritten as the paged
+  header, old pages freed, entries bulk-inserted) and `ensureRegistry`
+  then creates the registry (pkg/btree's TestMain keeps the in-memory
+  implementation for its own tests). Paged trees
   (`pkg/btree/paged_node.go`, `paged_tree.go`, `paged_api.go`;
   docs/PAGED_STORAGE_PLAN.md): every `BTree` method dispatches to it when
   `BTree.paged` is set (`btree_paged.go`, which also holds its snapshot
