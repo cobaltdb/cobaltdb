@@ -2662,6 +2662,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   tables read whole are kept in `joinRightCache`; LIMIT + OFFSET stops it,
   `joinRowsWanted`; no RIGHT/FULL joins or AS OF): every join pass must
   emit rows left row by left row, or batching changes row order.
+  Grouped joins with streamable aggregates fold each batch into their
+  groups (`streamJoinGroups`, `catalog_join_group_stream.go`, on
+  `eachJoinedBatch`; `groupFolder` is shared with single-table
+  streaming; each group keeps its first joined row, detached).
   `TestJoinPushdownMatchesUnscreenedJoin` compares both with
   `SetJoinPushdown(false)` and `SetJoinBatching(false)`. An append
   to the rightmost leaf splits off only the new entry (`put`'s

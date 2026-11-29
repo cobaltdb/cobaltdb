@@ -12,8 +12,10 @@ import (
 
 // Join reads screen each table by the conditions over it alone
 // (catalog_join_pushdown.go) and read the main table in batches
-// (catalog_join_batch.go) instead of holding every row; results, row
-// order and warnings must be those of the single unscreened pass.
+// (catalog_join_batch.go) instead of holding every row, and grouped joins
+// fold the batches into their groups (catalog_join_group_stream.go);
+// results, row order and warnings must be those of the single unscreened
+// pass.
 func TestJoinPushdownMatchesUnscreenedJoin(t *testing.T) {
 	db, _ := p2db(t)
 	defer func() { _ = db.Close() }()
@@ -64,6 +66,14 @@ func TestJoinPushdownMatchesUnscreenedJoin(t *testing.T) {
 		"SELECT a.id, c.id FROM jp_a a JOIN jp_c c ON c.id = a.v + 1 JOIN jp_b b ON b.id = c.aid WHERE a.id > 4000",
 		"SELECT COUNT(*) FROM jp_a a CROSS JOIN jp_c c WHERE c.id < 3 AND a.id < 900",
 		"SELECT a.h, COUNT(*), SUM(c.w) FROM jp_a a JOIN jp_c c ON c.aid = a.id GROUP BY a.h ORDER BY a.h",
+		"SELECT b.bh, MIN(a.h), MAX(a.h), COUNT(b.n), AVG(b.n), SUM(a.v / 3) FROM jp_a a JOIN jp_b b ON b.av = a.v GROUP BY b.bh HAVING COUNT(*) > 10 ORDER BY b.bh",
+		"SELECT a.g % 3 AS m, b.flag, COUNT(*), SUM(b.n * 1.5), MIN(b.s), AVG(a.v) FROM jp_a a LEFT JOIN jp_b b ON b.av = a.v GROUP BY m, b.flag",
+		"SELECT a.g, SUM(b.n / (a.g - 3)), COUNT(DISTINCT b.n) FROM jp_a a JOIN jp_b b ON b.av = a.v GROUP BY a.g",
+		"SELECT a.g, SUM(b.n / (a.g - 3)), MAX(b.n) FROM jp_a a JOIN jp_b b ON b.av = a.v GROUP BY a.g",
+		"SELECT a.h, COUNT(*) FROM jp_a a JOIN jp_c c ON c.aid = a.id WHERE c.w > 5 GROUP BY a.h",
+		"SELECT COUNT(*), SUM(c.w), MAX(a.h) FROM jp_a a JOIN jp_c c ON c.aid = a.id WHERE c.w > 5",
+		"SELECT a.*, COUNT(*), MAX(b.id) FROM jp_a a JOIN jp_b b ON b.av = a.v WHERE a.id < 300 GROUP BY a.id",
+		"SELECT UPPER(b.bh) AS u, COUNT(*) AS n FROM jp_a a, jp_b b WHERE b.av = a.v AND a.g > 4 GROUP BY u ORDER BY n DESC, u",
 	}
 	run := func() []string {
 		var out []string

@@ -941,38 +941,10 @@ func selectItemExpr(stmt *query.SelectStmt, ci selectColInfo, i int) query.Expre
 	return stmt.Columns[i]
 }
 
-func (c *Catalog) executeSelectWithJoinAndGroupBy(stmt *query.SelectStmt, args []interface{}, selectCols []selectColInfo, returnColumns []string) ([]string, [][]interface{}, error) {
-	pushed := c.joinTableFilters(stmt)
-	chain := func(mainCols []ColumnDef, rows [][]interface{}, cache *joinRightCache) ([][]interface{}, []ColumnDef, []tableOffset, error) {
-		// Track combined columns from all tables, named by their tables
-		allColumns := make([]ColumnDef, len(mainCols))
-		copy(allColumns, mainCols)
-		mainAlias := refAlias(stmt.From)
-		for i := range allColumns {
-			allColumns[i].sourceTbl = mainAlias
-		}
-		rows, allColumns, err := c.executeJoinChainForGroupBy(stmt, pushed, args, rows, allColumns, mainCols, cache)
-		return rows, allColumns, nil, err
-	}
-	// The joined rows the WHERE holds for (before GROUP BY).
-	mainTableCols, intermediateRows, allColumns, _, err := c.joinedRows(stmt, pushed, args, -1, chain)
-	if err != nil {
-		return nil, nil, err
-	}
-	// ORDER BY of a case-insensitive group column sorts folded, as on the
-	// single-table path (selectCols is the caller's slice, which sorts the
-	// groups): GROUP BY a.name ORDER BY a.name put 'Zoë' before 'Çiğdem'.
-	c.markGroupOrderByFolds(stmt, selectCols, allColumns)
-
-	// joinedRows now contains properly filtered and chained results
-	joinedRows := intermediateRows
-
-	// Parse GROUP BY column indices (relative to combined row) and expressions
-	type joinGroupBySpec struct {
-		index int              // >=0 for simple column, -1 for expression
-		expr  query.Expression // non-nil for expression GROUP BY
-	}
-	joinGroupBySpecs := make([]joinGroupBySpec, len(stmt.GroupBy))
+// joinGroupBySpecs resolves a grouped join's GROUP BY items against the
+// joined row's columns (an index, or -1 with the expression).
+func (c *Catalog) joinGroupBySpecs(stmt *query.SelectStmt, mainTableCols, allColumns []ColumnDef) []groupBySpec {
+	joinGroupBySpecs := make([]groupBySpec, len(stmt.GroupBy))
 	for i, gb := range stmt.GroupBy {
 		switch g := gb.(type) {
 		case *query.Identifier:
@@ -983,7 +955,7 @@ func (c *Catalog) executeSelectWithJoinAndGroupBy(stmt *query.SelectStmt, args [
 				colName := g.Name[dotIdx+1:]
 				for j, col := range allColumns {
 					if strings.EqualFold(col.Name, colName) && strings.EqualFold(col.sourceTbl, tblName) {
-						joinGroupBySpecs[i] = joinGroupBySpec{index: j}
+						joinGroupBySpecs[i] = groupBySpec{index: j}
 						found = true
 						break
 					}
@@ -993,7 +965,7 @@ func (c *Catalog) executeSelectWithJoinAndGroupBy(stmt *query.SelectStmt, args [
 			if !found {
 				for j, col := range allColumns {
 					if col.Name == g.Name {
-						joinGroupBySpecs[i] = joinGroupBySpec{index: j}
+						joinGroupBySpecs[i] = groupBySpec{index: j}
 						found = true
 						break
 					}
@@ -1007,7 +979,7 @@ func (c *Catalog) executeSelectWithJoinAndGroupBy(stmt *query.SelectStmt, args [
 						if innerIdent, ok := ae.Expr.(*query.Identifier); ok {
 							for j, col := range allColumns {
 								if col.Name == innerIdent.Name {
-									joinGroupBySpecs[i] = joinGroupBySpec{index: j}
+									joinGroupBySpecs[i] = groupBySpec{index: j}
 									found = true
 									break
 								}
@@ -1015,14 +987,14 @@ func (c *Catalog) executeSelectWithJoinAndGroupBy(stmt *query.SelectStmt, args [
 						} else if qi, ok := ae.Expr.(*query.QualifiedIdentifier); ok {
 							for j, col := range allColumns {
 								if col.Name == qi.Column {
-									joinGroupBySpecs[i] = joinGroupBySpec{index: j}
+									joinGroupBySpecs[i] = groupBySpec{index: j}
 									found = true
 									break
 								}
 							}
 						}
 						if !found {
-							joinGroupBySpecs[i] = joinGroupBySpec{index: -1, expr: ae.Expr}
+							joinGroupBySpecs[i] = groupBySpec{index: -1, expr: ae.Expr}
 							found = true
 						}
 						break
@@ -1030,7 +1002,7 @@ func (c *Catalog) executeSelectWithJoinAndGroupBy(stmt *query.SelectStmt, args [
 				}
 			}
 			if !found {
-				joinGroupBySpecs[i] = joinGroupBySpec{index: -1, expr: gb}
+				joinGroupBySpecs[i] = groupBySpec{index: -1, expr: gb}
 			}
 		case *query.QualifiedIdentifier:
 			targetTable := g.Table
@@ -1040,7 +1012,7 @@ func (c *Catalog) executeSelectWithJoinAndGroupBy(stmt *query.SelectStmt, args [
 			if qualifierNames(stmt, stmt.From, targetTable) {
 				for j, col := range mainTableCols {
 					if col.Name == colName {
-						joinGroupBySpecs[i] = joinGroupBySpec{index: j}
+						joinGroupBySpecs[i] = groupBySpec{index: j}
 						found = true
 						break
 					}
@@ -1057,7 +1029,7 @@ func (c *Catalog) executeSelectWithJoinAndGroupBy(stmt *query.SelectStmt, args [
 						if err == nil {
 							for j, col := range jt.Columns {
 								if col.Name == colName {
-									joinGroupBySpecs[i] = joinGroupBySpec{index: offset + j}
+									joinGroupBySpecs[i] = groupBySpec{index: offset + j}
 									found = true
 									break
 								}
@@ -1072,52 +1044,99 @@ func (c *Catalog) executeSelectWithJoinAndGroupBy(stmt *query.SelectStmt, args [
 				}
 			}
 			if !found {
-				joinGroupBySpecs[i] = joinGroupBySpec{index: -1, expr: gb}
+				joinGroupBySpecs[i] = groupBySpec{index: -1, expr: gb}
 			}
 		default:
 			// Expression GROUP BY (CASE, CAST, etc.)
-			joinGroupBySpecs[i] = joinGroupBySpec{index: -1, expr: gb}
+			joinGroupBySpecs[i] = groupBySpec{index: -1, expr: gb}
 		}
 	}
 
-	// Group the joined rows
-	groups := make(map[string][][]interface{})
-	groupOrder := []string{}
-	for _, row := range joinedRows {
-		var groupKey strings.Builder
-		groupKey.Grow(len(joinGroupBySpecs) * 16)
-		for _, spec := range joinGroupBySpecs {
-			var part string
-			if spec.index >= 0 && spec.index < len(row) {
-				part = ValueToStringKey(c.groupValue(groupBySpec(spec), allColumns, row[spec.index]))
-			} else if spec.expr != nil {
-				if val, err := evaluateExpression(c, row, allColumns, spec.expr, args); err == nil {
-					part = ValueToStringKey(c.groupValue(groupBySpec{index: -1, expr: spec.expr}, allColumns, val))
-				}
+	return joinGroupBySpecs
+}
+
+// joinGroupKey is a joined row's group key.
+func (c *Catalog) joinGroupKey(row []interface{}, specs []groupBySpec, allColumns []ColumnDef, args []interface{}) string {
+	var groupKey strings.Builder
+	groupKey.Grow(len(specs) * 16)
+	for _, spec := range specs {
+		var part string
+		if spec.index >= 0 && spec.index < len(row) {
+			part = ValueToStringKey(c.groupValue(spec, allColumns, row[spec.index]))
+		} else if spec.expr != nil {
+			if val, err := evaluateExpression(c, row, allColumns, spec.expr, args); err == nil {
+				part = ValueToStringKey(c.groupValue(groupBySpec{index: -1, expr: spec.expr}, allColumns, val))
 			}
-			// Length-prefix each component: raw "|" concatenation was
-			// ambiguous — ('x|y','z') and ('x','y|z') both keyed as
-			// "x|y|z" and merged into one group.
-			groupKey.WriteString(strconv.Itoa(len(part)))
-			groupKey.WriteString(":")
-			groupKey.WriteString(part)
 		}
-		key := groupKey.String()
-		existing := groups[key]
-		if len(existing) == 0 {
-			groupOrder = append(groupOrder, key)
-		}
-		groups[key] = append(existing, row)
+		// Length-prefix each component: raw "|" concatenation was
+		// ambiguous — ('x|y','z') and ('x','y|z') both keyed as
+		// "x|y|z" and merged into one group.
+		groupKey.WriteString(strconv.Itoa(len(part)))
+		groupKey.WriteString(":")
+		groupKey.WriteString(part)
 	}
+	return groupKey.String()
+}
 
-	sortSpecs := make([]groupBySpec, len(joinGroupBySpecs))
-	for i, spec := range joinGroupBySpecs {
-		sortSpecs[i] = groupBySpec(spec)
+func (c *Catalog) executeSelectWithJoinAndGroupBy(stmt *query.SelectStmt, args []interface{}, selectCols []selectColInfo, returnColumns []string) ([]string, [][]interface{}, error) {
+	pushed := c.joinTableFilters(stmt)
+	chain := func(mainCols []ColumnDef, rows [][]interface{}, cache *joinRightCache) ([][]interface{}, []ColumnDef, []tableOffset, error) {
+		// Track combined columns from all tables, named by their tables
+		allColumns := make([]ColumnDef, len(mainCols))
+		copy(allColumns, mainCols)
+		mainAlias := refAlias(stmt.From)
+		for i := range allColumns {
+			allColumns[i].sourceTbl = mainAlias
+		}
+		rows, allColumns, err := c.executeJoinChainForGroupBy(stmt, pushed, args, rows, allColumns, mainCols, cache)
+		return rows, allColumns, nil, err
 	}
-	groupOrder = c.sortedJoinGroupOrder(allColumns, stmt, args, sortSpecs, groups, groupOrder)
+	var (
+		mainTableCols, allColumns []ColumnDef
+		specs                     []groupBySpec
+		groups                    map[string][][]interface{}
+		groupOrder                []string
+		states                    map[string]*groupState
+		err                       error
+	)
+	if c.joinGroupStreamable(stmt, selectCols) {
+		// ORDER BY folds are marked once the columns are known (in the
+		// stream), before the aggregates read them.
+		mainTableCols, allColumns, specs, groups, groupOrder, states, err = c.streamJoinGroups(stmt, pushed, args, selectCols, chain)
+		if err != nil {
+			return nil, nil, err
+		}
+	} else {
+		// The joined rows the WHERE holds for (before GROUP BY).
+		var joinedRows [][]interface{}
+		mainTableCols, joinedRows, allColumns, _, err = c.joinedRows(stmt, pushed, args, -1, chain)
+		if err != nil {
+			return nil, nil, err
+		}
+		// ORDER BY of a case-insensitive group column sorts folded, as on the
+		// single-table path (selectCols is the caller's slice, which sorts the
+		// groups): GROUP BY a.name ORDER BY a.name put 'Zoë' before 'Çiğdem'.
+		c.markGroupOrderByFolds(stmt, selectCols, allColumns)
+		specs = c.joinGroupBySpecs(stmt, mainTableCols, allColumns)
+		groups = make(map[string][][]interface{})
+		for _, row := range joinedRows {
+			key := c.joinGroupKey(row, specs, allColumns, args)
+			existing := groups[key]
+			if len(existing) == 0 {
+				groupOrder = append(groupOrder, key)
+			}
+			groups[key] = append(existing, row)
+		}
+	}
+	groupOrder = c.sortedJoinGroupOrder(allColumns, stmt, args, specs, groups, groupOrder)
 
 	// Compute aggregates for each group
-	resultRows, err := c.computeJoinGroupAggregates(stmt, selectCols, mainTableCols, allColumns, groupOrder, groups, args)
+	var resultRows [][]interface{}
+	if states != nil {
+		resultRows, err = c.joinGroupStateRows(stmt, selectCols, allColumns, groupOrder, states, args)
+	} else {
+		resultRows, err = c.computeJoinGroupAggregates(stmt, selectCols, mainTableCols, allColumns, groupOrder, groups, args)
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -2244,13 +2263,7 @@ func emptyJoinAggregateRow(selectCols []selectColInfo) ([]interface{}, bool) {
 // JOIN+GROUP BY query. Returns one result row per group with aggregate and
 // non-aggregate column values.
 func (c *Catalog) computeJoinGroupAggregates(stmt *query.SelectStmt, selectCols []selectColInfo, mainTableCols []ColumnDef, allColumns []ColumnDef, groupOrder []string, groups map[string][][]interface{}, args []interface{}) ([][]interface{}, error) {
-	starSelected := false
-	for _, col := range stmt.Columns {
-		if _, ok := col.(*query.StarExpr); ok {
-			starSelected = true
-			break
-		}
-	}
+	starSelected := selectHasStar(stmt)
 	var resultRows [][]interface{}
 
 	for _, gk := range groupOrder {
@@ -2298,82 +2311,89 @@ func (c *Catalog) computeJoinGroupAggregates(stmt *query.SelectStmt, selectCols 
 					return nil, err
 				}
 			} else {
-				colIdx := -1
-				// An expression's name is its alias; looking it up as a
-				// column returned that column's value instead when the
-				// alias matched one (SELECT a.id + 10 AS id ... GROUP BY).
-				// The column's own expression: selectCols follow the
-				// expanded select list, so with * (or t.*) the i-th
-				// column is not stmt.Columns[i] - reading that one made
-				// the first column of SELECT t.* ... GROUP BY NULL (the
-				// star itself), and a column after t.* the expression
-				// that followed it (WordPress's category queries).
-				expr := ci.originalExpr
-				if expr == nil {
-					expr = ci.sourceExpr // e.g. an aliased column reference
+				v, err := c.joinGroupItem(stmt, ci, i, starSelected, allColumns, groupRows, args)
+				if err != nil {
+					return nil, err
 				}
-				if expr == nil && !starSelected && i < len(stmt.Columns) {
-					// Without a star the lists align.
-					expr = stmt.Columns[i]
-				}
-				if ae, ok := expr.(*query.AliasExpr); ok {
-					expr = ae.Expr
-				}
-				lookupByName := true
-				// The column an aliased reference names: `ps.ref AS
-				// supplier_reference` read p.supplier_reference when the
-				// alias matched another table's column (PrestaShop's cart).
-				lookupName, lookupTable := ci.name, ci.tableName
-				switch x := expr.(type) {
-				case nil, *query.ColumnRef:
-				case *query.Identifier:
-					if !strings.Contains(x.Name, ".") {
-						lookupName = x.Name
-					}
-				case *query.QualifiedIdentifier:
-					lookupName = x.Column
-					if lookupTable == "" {
-						lookupTable = x.Table
-					}
-				default:
-					lookupByName = false
-				}
-				if lookupTable != "" && lookupByName {
-					for j, col := range allColumns {
-						if strings.EqualFold(col.Name, lookupName) && strings.EqualFold(col.sourceTbl, lookupTable) {
-							colIdx = j
-							break
-						}
-					}
-				}
-				if colIdx < 0 && lookupByName {
-					for j, col := range allColumns {
-						if col.Name == lookupName {
-							colIdx = j
-							break
-						}
-					}
-				}
-				if ci.hasEmbeddedAgg && len(groupRows) > 0 {
-					val, err := c.evaluateExprWithGroupAggregatesJoin(ci.originalExpr, groupRows, allColumns, args)
-					if err != nil {
-						return nil, err
-					}
-					resultRow[i] = val
-				} else if colIdx >= 0 && len(groupRows) > 0 && colIdx < len(groupRows[0]) {
-					resultRow[i] = groupRows[0][colIdx]
-				} else if colIdx == -1 && len(groupRows) > 0 && expr != nil {
-					val, err := evaluateExpression(c, groupRows[0], allColumns, expr, args)
-					if err == nil {
-						resultRow[i] = val
-					}
-				}
+				resultRow[i] = v
 			}
 		}
 
 		resultRows = append(resultRows, resultRow)
 	}
 	return resultRows, nil
+}
+
+// joinGroupItem is the value of the non-aggregate select column i of a
+// grouped join for a group's rows (read from its first row).
+func (c *Catalog) joinGroupItem(stmt *query.SelectStmt, ci selectColInfo, i int, starSelected bool, allColumns []ColumnDef, groupRows [][]interface{}, args []interface{}) (interface{}, error) {
+	colIdx := -1
+	// An expression's name is its alias; looking it up as a
+	// column returned that column's value instead when the
+	// alias matched one (SELECT a.id + 10 AS id ... GROUP BY).
+	// The column's own expression: selectCols follow the
+	// expanded select list, so with * (or t.*) the i-th
+	// column is not stmt.Columns[i] - reading that one made
+	// the first column of SELECT t.* ... GROUP BY NULL (the
+	// star itself), and a column after t.* the expression
+	// that followed it (WordPress's category queries).
+	expr := ci.originalExpr
+	if expr == nil {
+		expr = ci.sourceExpr // e.g. an aliased column reference
+	}
+	if expr == nil && !starSelected && i < len(stmt.Columns) {
+		// Without a star the lists align.
+		expr = stmt.Columns[i]
+	}
+	if ae, ok := expr.(*query.AliasExpr); ok {
+		expr = ae.Expr
+	}
+	lookupByName := true
+	// The column an aliased reference names: `ps.ref AS
+	// supplier_reference` read p.supplier_reference when the
+	// alias matched another table's column (PrestaShop's cart).
+	lookupName, lookupTable := ci.name, ci.tableName
+	switch x := expr.(type) {
+	case nil, *query.ColumnRef:
+	case *query.Identifier:
+		if !strings.Contains(x.Name, ".") {
+			lookupName = x.Name
+		}
+	case *query.QualifiedIdentifier:
+		lookupName = x.Column
+		if lookupTable == "" {
+			lookupTable = x.Table
+		}
+	default:
+		lookupByName = false
+	}
+	if lookupTable != "" && lookupByName {
+		for j, col := range allColumns {
+			if strings.EqualFold(col.Name, lookupName) && strings.EqualFold(col.sourceTbl, lookupTable) {
+				colIdx = j
+				break
+			}
+		}
+	}
+	if colIdx < 0 && lookupByName {
+		for j, col := range allColumns {
+			if col.Name == lookupName {
+				colIdx = j
+				break
+			}
+		}
+	}
+	if ci.hasEmbeddedAgg && len(groupRows) > 0 {
+		return c.evaluateExprWithGroupAggregatesJoin(ci.originalExpr, groupRows, allColumns, args)
+	} else if colIdx >= 0 && len(groupRows) > 0 && colIdx < len(groupRows[0]) {
+		return groupRows[0][colIdx], nil
+	} else if colIdx == -1 && len(groupRows) > 0 && expr != nil {
+		val, err := evaluateExpression(c, groupRows[0], allColumns, expr, args)
+		if err == nil {
+			return val, nil
+		}
+	}
+	return nil, nil
 }
 
 // resolveJoinAggregateColumn finds the column index for an aggregate's column

@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Grouped joins whose aggregates are plain COUNT/SUM/AVG/MIN/MAX fold
+  each batch of joined rows into per-group accumulators instead of holding
+  every joined row before grouping (`catalog_join_group_stream.go`): a
+  GROUP BY over a 1M-row join peaked at 791 MB and now at 89 MB (and runs
+  faster). Results, group order and float sums are those of the full pass;
+  DISTINCT, FILTER, ORDER BY inside aggregates, GROUP_CONCAT, windows and
+  RIGHT/FULL joins keep the full pass.
 - Joins read a plain main table 4096 rows at a time and run each batch
   through the joins and the WHERE, keeping only the joined rows that pass,
   so the main table is no longer held: an unindexed join of a 1M row table

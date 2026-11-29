@@ -116,14 +116,27 @@ func (c *Catalog) joinRowsWanted(stmt *query.SelectStmt, selectCols []selectColI
 	return int(limit + offset)
 }
 
-// joinedRows returns the main table's columns and the joined rows the
-// WHERE holds for, with their columns and table offsets; want >= 0 allows
-// stopping after that many rows.
-func (c *Catalog) joinedRows(stmt *query.SelectStmt, pushed joinFilters, args []interface{}, want int, chain joinChainFunc) ([]ColumnDef, [][]interface{}, []ColumnDef, []tableOffset, error) {
+// joinedBatch is a batch of joined rows the WHERE holds for, with their
+// columns and table offsets. batched: the main table is read in batches,
+// so the rows' main-table values may be views of the scan's blocks
+// (detach what is kept) and nothing counted them yet.
+type joinedBatch struct {
+	main    int // the main table's columns, first in each row
+	cols    []ColumnDef
+	offsets []tableOffset
+	rows    [][]interface{}
+	batched bool
+}
+
+// eachJoinedBatch passes the joined rows the WHERE holds for to sink, in
+// order, a batch at a time (once, possibly with no rows, when the main
+// table is not read in batches), and returns the main table's columns. A
+// sink returning errJoinRowsEnough ends the read without an error.
+func (c *Catalog) eachJoinedBatch(stmt *query.SelectStmt, pushed joinFilters, args []interface{}, chain joinChainFunc, sink func(joinedBatch) error) ([]ColumnDef, error) {
 	cache := &joinRightCache{}
 	mainCols, rows, indexed, err := c.joinMainRowsByIndex(stmt, args)
 	if err != nil {
-		return nil, nil, nil, nil, err
+		return nil, err
 	}
 	if indexed || !c.joinBatchable(stmt) {
 		if !indexed {
@@ -132,20 +145,23 @@ func (c *Catalog) joinedRows(stmt *query.SelectStmt, pushed joinFilters, args []
 			rows, err = filterRowsBy(rows, c.tableRowFilter(mainCols, refAlias(stmt.From), pushed.main, args))
 		}
 		if err != nil {
-			return nil, nil, nil, nil, err
+			return nil, err
 		}
 		joined, cols, offsets, err := chain(mainCols, rows, cache)
 		if err != nil {
-			return nil, nil, nil, nil, err
+			return nil, err
 		}
 		joined, err = c.filterJoinedRows(joined, cols, stmt.Where, args)
-		return mainCols, joined, cols, offsets, err
+		if err != nil {
+			return nil, err
+		}
+		if err := sink(joinedBatch{cols: cols, offsets: offsets, rows: joined, main: len(mainCols)}); err != nil && !errors.Is(err, errJoinRowsEnough) {
+			return nil, err
+		}
+		return mainCols, nil
 	}
 
-	cc := c.newCancelCheck() // the kept rows count against the intermediate-row limit
-	var out [][]interface{}
-	var cols []ColumnDef
-	var offsets []tableOffset
+	cc := c.newCancelCheck()
 	ran := false
 	mainCols = c.joinBaseTable(stmt.From).Columns
 	_, err = c.scanMainTableRows(stmt.From, c.buildFDWScanOptions(stmt, args), pushed.main, args, joinBatchRows, func(batch [][]interface{}) error {
@@ -156,12 +172,43 @@ func (c *Catalog) joinedRows(stmt *query.SelectStmt, pushed joinFilters, args []
 		if err := cc.err(); err != nil {
 			return err
 		}
-		cols, offsets, ran = jcols, joffsets, true
+		ran = true
 		joined, err = c.filterJoinedRows(joined, jcols, stmt.Where, args)
 		if err != nil {
 			return err
 		}
-		for _, r := range joined {
+		return sink(joinedBatch{cols: jcols, offsets: joffsets, rows: joined, batched: true, main: len(mainCols)})
+	})
+	if err != nil && !errors.Is(err, errJoinRowsEnough) {
+		return nil, err
+	}
+	if !ran { // no main rows: the joins still give the columns
+		joined, cols, offsets, err := chain(mainCols, nil, cache)
+		if err != nil {
+			return nil, err
+		}
+		if err := sink(joinedBatch{cols: cols, offsets: offsets, rows: joined, main: len(mainCols)}); err != nil && !errors.Is(err, errJoinRowsEnough) {
+			return nil, err
+		}
+	}
+	return mainCols, nil
+}
+
+// joinedRows returns the main table's columns and the joined rows the
+// WHERE holds for, with their columns and table offsets; want >= 0 allows
+// stopping after that many rows.
+func (c *Catalog) joinedRows(stmt *query.SelectStmt, pushed joinFilters, args []interface{}, want int, chain joinChainFunc) ([]ColumnDef, [][]interface{}, []ColumnDef, []tableOffset, error) {
+	cc := c.newCancelCheck() // kept rows of batches count against the intermediate-row limit
+	var out [][]interface{}
+	var cols []ColumnDef
+	var offsets []tableOffset
+	mainCols, err := c.eachJoinedBatch(stmt, pushed, args, chain, func(b joinedBatch) error {
+		cols, offsets = b.cols, b.offsets
+		if !b.batched {
+			out = append(out, b.rows...)
+			return nil
+		}
+		for _, r := range b.rows {
 			if err := cc.addRow(); err != nil {
 				return err
 			}
@@ -169,7 +216,7 @@ func (c *Catalog) joinedRows(stmt *query.SelectStmt, pushed joinFilters, args []
 				// The main table's values are views of the scan's 16 KiB
 				// blocks (screened rows were copied, scanMainTableRows):
 				// a kept row must not pin a block of rows that did not join.
-				for i := 0; i < len(mainCols) && i < len(r); i++ {
+				for i := 0; i < b.main && i < len(r); i++ {
 					r[i] = detachValue(r[i])
 				}
 			}
@@ -180,16 +227,8 @@ func (c *Catalog) joinedRows(stmt *query.SelectStmt, pushed joinFilters, args []
 		}
 		return nil
 	})
-	if err != nil && !errors.Is(err, errJoinRowsEnough) {
+	if err != nil {
 		return nil, nil, nil, nil, err
-	}
-	if !ran { // no main rows: the joins still give the columns
-		var joined [][]interface{}
-		joined, cols, offsets, err = chain(mainCols, nil, cache)
-		if err != nil {
-			return nil, nil, nil, nil, err
-		}
-		out = joined
 	}
 	return mainCols, out, cols, offsets, nil
 }
