@@ -72,7 +72,7 @@ func (cat *Catalog) applySelectPostProcess(p applySelectPostProcessParams) ([]st
 		rows = cat.applyOrderBy(rows, p.selectCols, p.stmt.OrderBy)
 	}
 
-	if p.stmt.Distinct {
+	if p.stmt.Distinct && !cat.distinctInScan(p.stmt, p.hasWindowFuncs) { // else done by the scan
 		visibleCols := len(p.selectCols)
 		if p.hiddenOrderByCols > 0 {
 			visibleCols = len(p.selectCols) - p.hiddenOrderByCols

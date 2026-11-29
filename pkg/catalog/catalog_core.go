@@ -1870,7 +1870,7 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	// A statement whose rows need only OFFSET and LIMIT after the scan
 	// may pass them to a bound sink (catalog_row_stream.go). The scan runs
 	// without the catalog lock, since the sink may wait for a client.
-	if canUnlock && len(stmt.OrderBy) == 0 && !stmt.Distinct && !hasWindowFuncs && hiddenOrderByCols == 0 && !collectFullRows && !(cat.enableRLS && cat.rlsManager != nil) {
+	if canUnlock && len(stmt.OrderBy) == 0 && (!stmt.Distinct || cat.distinctInScan(stmt, hasWindowFuncs)) && !hasWindowFuncs && hiddenOrderByCols == 0 && !collectFullRows && !(cat.enableRLS && cat.rlsManager != nil) {
 		tableSnapshot.Sink = sink
 	}
 	if canUnlock {
@@ -1928,6 +1928,8 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 	var windowFullRows [][]interface{}
 	// ORDER BY ... LIMIT keeps the page's rows only (catalog_order_topn.go).
 	top := cat.scanTopN(stmt, args, selectCols, hasWindowFuncs, backwardTies)
+	// DISTINCT drops repeated rows as they are read (catalog_distinct_scan.go).
+	dist := cat.newDistinctScan(stmt, selectCols, hasWindowFuncs)
 	// A bound sink takes the rows as they are read (catalog_row_stream.go).
 	var stream *rowStream
 	if sink != nil && top == nil {
@@ -1936,6 +1938,15 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 	var streamErr error
 	// keep takes a result row; true stops the scan (a streamed LIMIT).
 	keep := func(row []interface{}) bool {
+		if dist != nil {
+			if !dist.first(row) {
+				return false
+			}
+			if stream == nil {
+				// Kept rows outlive the scan's buffers and blocks.
+				row = detachRow(row, nil)
+			}
+		}
 		switch {
 		case stream != nil:
 			stop, err := stream.add(row)
@@ -1964,7 +1975,7 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 
 	// Compute early termination limit for LIMIT/OFFSET without ORDER BY/DISTINCT/window.
 	earlyLimit := 0
-	if stmt.Limit != nil && len(stmt.OrderBy) == 0 && !stmt.Distinct && !hasWindowFuncs {
+	if stmt.Limit != nil && len(stmt.OrderBy) == 0 && (!stmt.Distinct || dist != nil) && !hasWindowFuncs {
 		if limitVal, err := evaluateExpression(cat, nil, nil, stmt.Limit, args); err == nil {
 			if limit, ok := toInt(limitVal); ok && limit > 0 {
 				earlyLimit = int(limit)
@@ -1983,7 +1994,7 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 	// when LIMIT or top-N bounds them.
 	prealloc := func(n int) int {
 		switch {
-		case top != nil, stream != nil:
+		case top != nil, stream != nil, dist != nil:
 			return 1
 		case earlyLimit > 0 && earlyLimit < n:
 			return earlyLimit
@@ -2112,8 +2123,8 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 					return nil, nil, fmt.Errorf("select: failed to read table %s: %w", table.Name, err)
 				}
 
-				if top != nil {
-					stringIdx = 0 // top-N copies the rows it keeps
+				if top != nil || dist != nil {
+					stringIdx = 0 // top-N and DISTINCT copy the rows they keep
 				}
 				var row []interface{}
 				if stream != nil {
@@ -2169,8 +2180,8 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 				if stop || (earlyLimit > 0 && len(rows) >= earlyLimit) {
 					break
 				}
-				if top == nil {
-					rowIdx++ // the decoded row is kept; top-N copies what it keeps
+				if top == nil && dist == nil {
+					rowIdx++ // the decoded row is kept; top-N and DISTINCT copy what they keep
 				}
 			}
 			iter.Close()

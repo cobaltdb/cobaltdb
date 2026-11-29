@@ -109,7 +109,9 @@ func TestQueryStreamsLargeResults(t *testing.T) {
 		{"SELECT id FROM big LIMIT 4096", false},
 		{"SELECT id FROM big WHERE id < 100", false},
 		{"SELECT id FROM big ORDER BY v, id DESC", false},
-		{"SELECT DISTINCT id FROM big", false},
+		{"SELECT DISTINCT id FROM big", true}, // DISTINCT in the scan
+		{"SELECT DISTINCT v FROM big", false}, // few values: a small result
+		{"SELECT DISTINCT id FROM big ORDER BY id DESC", false},
 		{"SELECT id FROM big WHERE id IN (SELECT id FROM big WHERE v = 1)", false},
 		{"SELECT * FROM (SELECT id, s FROM big) d", false},
 		{"SELECT b.id FROM big b JOIN big c ON c.id = b.id", false},

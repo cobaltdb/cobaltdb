@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A single-table `SELECT DISTINCT` without ORDER BY or window functions
+  drops repeated rows while the table is read instead of after collecting
+  every row; LIMIT/OFFSET stop the read once they have their distinct
+  rows, and over the MySQL protocol the rows stream with only their keys
+  held. On 1M rows: `SELECT DISTINCT c FROM t LIMIT 10` 1 GB / 2.3 s ->
+  81 MB / 0.5 s, `SELECT DISTINCT k FROM t` (632,378 values) 667 MB ->
+  157 MB; results are unchanged (the first row of each value is kept,
+  case-insensitive columns folded as before). With row-level security the
+  pass after the scan stays.
 - Large results of prepared statements (COM_STMT_EXECUTE without a
   cursor) stream like text-protocol results: a 1M row
   `SELECT * FROM t WHERE id >= ?` peaked at 820 MB, now 83 MB, with
