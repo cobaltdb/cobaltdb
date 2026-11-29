@@ -1387,6 +1387,10 @@ func (m *Manager) commitWithConflictDetection(txn *Transaction) (func() error, e
 // writeWALForCommit writes WAL records for a committed transaction.
 // It is extracted so that both the single-shard fast path and the general
 // path can share the same WAL logic without a goto.
+// walStreamMinWrites is the write count past which a commit's WAL records
+// are streamed (AppendStreamDeferred) instead of built and formatted whole.
+const walStreamMinWrites = 4096
+
 func (m *Manager) writeWALForCommit(txn *Transaction) (func() error, error) {
 	if m.wal == nil {
 		return nil, nil
@@ -1446,6 +1450,45 @@ func (m *Manager) writeWALForCommit(txn *Transaction) (func() error, error) {
 		if walDataBuf != nil {
 			walDataPool.Put(walDataBuf)
 		}
+	} else if len(txn.WriteSet) > walStreamMinWrites {
+		// A large transaction's records are formatted and written as they
+		// are built (AppendStreamDeferred), its sizes checked first so no
+		// record fails once some are written.
+		for wk, value := range txn.WriteSet {
+			if _, err := txnWALRecordDataLen(len(wk.TreeName)+1+len(wk.Key), len(value)); err != nil {
+				return nil, err
+			}
+		}
+		var data []byte
+		w, err := wal.AppendStreamDeferred(func(emit func(*storage.WALRecord) error) error {
+			rec := storage.WALRecord{TxnID: txn.ID, Type: storage.WALUpdate}
+			for wk, value := range txn.WriteSet {
+				tnLen := len(wk.TreeName)
+				totalKeyLen := tnLen + 1 + len(wk.Key)
+				need, err := txnWALRecordDataLen(totalKeyLen, len(value))
+				if err != nil {
+					return err
+				}
+				if cap(data) < need {
+					data = make([]byte, need)
+				}
+				data = data[:need]
+				binary.LittleEndian.PutUint32(data[0:4], uint32(totalKeyLen)) // #nosec G115 -- txnWALRecordDataLen above bounds totalKeyLen to <= 65531.
+				copy(data[4:4+tnLen], wk.TreeName)
+				data[4+tnLen] = ':'
+				copy(data[4+tnLen+1:], wk.Key)
+				copy(data[4+totalKeyLen:], value)
+				rec.Data = data
+				if err := emit(&rec); err != nil {
+					return err
+				}
+			}
+			return emit(&storage.WALRecord{TxnID: txn.ID, Type: storage.WALCommit})
+		})
+		if err != nil {
+			return nil, fmt.Errorf("failed to append WAL records: %w", err)
+		}
+		wait = w
 	} else {
 		records := make([]*storage.WALRecord, 0, len(txn.WriteSet)+1)
 		for wk, value := range txn.WriteSet {

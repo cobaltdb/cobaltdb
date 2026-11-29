@@ -980,9 +980,6 @@ func (t *BTree) putBatchInternal(keys [][]byte, values [][]byte) error {
 		return t.loadErr
 	}
 
-	keyCopies := make([]string, len(keys))
-	valCopies := make([][]byte, len(keys))
-	lastIndex := make(map[string]int, len(keys))
 	for i, key := range keys {
 		if len(key) == 0 {
 			return ErrInvalidKey
@@ -993,13 +990,21 @@ func (t *BTree) putBatchInternal(keys [][]byte, values [][]byte) error {
 		if len(values[i]) == 0 {
 			return ErrInvalidValue
 		}
+	}
+	if t.paged != nil {
+		// Node pages copy what they store: the copies below (a batch's
+		// keys and values again, 300 MB for a 1M row commit) are the
+		// in-memory shards' own.
+		return t.paged.PutBatch(keys, values, t)
+	}
+	keyCopies := make([]string, len(keys))
+	valCopies := make([][]byte, len(keys))
+	lastIndex := make(map[string]int, len(keys))
+	for i, key := range keys {
 		keyCopies[i] = string(key)
 		lastIndex[keyCopies[i]] = i
 		valCopies[i] = getValueBuf(len(values[i]))
 		copy(valCopies[i], values[i])
-	}
-	if t.paged != nil {
-		return t.paged.PutBatch(keys, values, t)
 	}
 
 	// Group indices by shard.

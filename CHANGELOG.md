@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Large transactions need less memory at COMMIT and in INSERT ... SELECT:
+  the commit's batch maps keyed by tree name were sized for the number of
+  writes (~100 MB each per 1M rows), a paged tree's batch write copied every
+  key and value it then did not use, the WAL records of a commit past 4096
+  writes are now formatted and written in 1 MiB chunks under the WAL lock
+  (`WAL.AppendStreamDeferred`) instead of being built and formatted whole,
+  and INSERT ... SELECT converts the query's rows to value rows as it
+  inserts them, dropping each, instead of holding both forms. A 1M row
+  INSERT ... SELECT peaked at 4.2 GB, now 3.2 GB.
 - Streaming GROUP BY (single tables and joins) also folds DISTINCT
   aggregates (COUNT/SUM/AVG(DISTINCT ...), keeping each group's set of
   values met) and GROUP_CONCAT without DISTINCT or ORDER BY (keeping its

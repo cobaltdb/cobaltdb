@@ -683,10 +683,10 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 	// first AUTO_INCREMENT value a multi-row INSERT generated (clients
 	// such as GORM and Sequelize number the rows from it).
 	firstAutoInc := int64(0)
-	valueRows := stmt.Values
+	valueRows := insertValueSource{values: stmt.Values}
 	if stmt.Select != nil {
 		var err error
-		valueRows, err = c.convertSelectToValueRows(stmt, numInsertCols, args)
+		valueRows.sel, err = c.selectInsertRows(stmt, numInsertCols, args)
 		if err != nil {
 			return 0, 0, err
 		}
@@ -742,7 +742,8 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 			raise.undo() // the failing row was not stored
 		}
 	}()
-	for rowIdx, valueRow := range valueRows {
+	for rowIdx := 0; rowIdx < valueRows.len(); rowIdx++ {
+		valueRow := valueRows.row(rowIdx)
 		setWarningRow(rowIdx + 1)
 		raise.keep() // the previous row was stored
 		autoIncValue = 0
@@ -2095,10 +2096,10 @@ func (c *Catalog) insertLocked(ctx context.Context, stmt *query.InsertStmt, args
 	rowsAffected := int64(0)
 
 	// Handle INSERT...SELECT: execute SELECT and convert to value rows
-	valueRows := stmt.Values
+	valueRows := insertValueSource{values: stmt.Values}
 	if stmt.Select != nil {
 		var err error
-		valueRows, err = c.convertSelectToValueRows(stmt, numInsertCols, args)
+		valueRows.sel, err = c.selectInsertRows(stmt, numInsertCols, args)
 		if err != nil {
 			return 0, 0, err
 		}
@@ -2186,7 +2187,8 @@ func (c *Catalog) insertLocked(ctx context.Context, stmt *query.InsertStmt, args
 			raise.undo() // the failing row was not stored
 		}
 	}()
-	for rowIdx, valueRow := range valueRows {
+	for rowIdx := 0; rowIdx < valueRows.len(); rowIdx++ {
+		valueRow := valueRows.row(rowIdx)
 		setWarningRow(rowIdx + 1)
 		raise.keep() // the previous row was stored
 		rowValues, key, autoIncValue, skipRow, rowErr := c.prepareInsertRow(
@@ -2801,9 +2803,9 @@ func (c *Catalog) applyInsertRowDirect(
 	return rowCopy, si, false, nil
 }
 
-// convertSelectToValueRows executes the SELECT part of INSERT...SELECT and
-// converts the result rows into expression rows that the insert loop can process.
-func (c *Catalog) convertSelectToValueRows(stmt *query.InsertStmt, numCols int, args []interface{}) ([][]query.Expression, error) {
+// selectInsertRows executes the SELECT part of INSERT...SELECT; its rows
+// become the expression rows the insert loop processes (insertSelectRows).
+func (c *Catalog) selectInsertRows(stmt *query.InsertStmt, numCols int, args []interface{}) (*insertSelectRows, error) {
 	selectCols, selectRows, err := c.selectLocked(stmt.Select, args)
 	if err != nil {
 		return nil, fmt.Errorf("INSERT...SELECT failed: %w", err)
@@ -2814,70 +2816,127 @@ func (c *Catalog) convertSelectToValueRows(stmt *query.InsertStmt, numCols int, 
 	// A JSON extraction selected into a text column is its JSON text, as
 	// in MySQL (j->'$.k' of "v" stores '"v"'; arrays and objects their
 	// JSON, not the Go form).
-	textFromJSON, jsonTargets := c.insertSelectJSONTextColumns(stmt, len(selectCols))
-	doubles := c.insertSelectDoubleColumns(stmt, len(selectCols), args)
-	temporalTo, textTo, temporalCtx := c.insertSelectTemporalTargets(stmt, len(selectCols), args)
-	valueRows := make([][]query.Expression, len(selectRows))
-	for i, row := range selectRows {
-		exprRow := make([]query.Expression, len(row))
-		for j, val := range row {
-			if textFromJSON != nil && textFromJSON[j] != nil {
-				if v, ok := jsonTemporalColumnValue(textFromJSON[j], jsonTargets[j], val, i+1); ok {
-					val = v // a JSON string's text into a DATE/TIME column
-				} else if v, ok := jsonNumericColumnValue(textFromJSON[j], jsonTargets[j], val, i+1); ok {
-					val = v
-				} else if jsonTargets[j].Type == "TEXT" {
-					val = query.JSONExtractionText(textFromJSON[j], val)
-				}
-			}
-			if temporalTo != nil && temporalTo[j] != nil {
-				val = c.temporalToNumberColumn(stmt.Select.Columns[j], temporalTo[j], val, temporalCtx)
-			}
-			if textTo != nil && textTo[j] != nil {
-				val = c.decimalTextColumn(stmt.Select.Columns[j], textTo[j], val, temporalCtx)
-			}
-			switch val.(type) {
-			case []interface{}, map[string]interface{}:
-				if text, ok := query.MySQLJSONText(val); ok {
-					val = text
-				}
-			}
-			switch v := val.(type) {
-			case nil:
-				exprRow[j] = &query.NullLiteral{}
-			case string:
-				exprRow[j] = &query.StringLiteral{Value: v}
-			case float64:
-				exprRow[j] = &query.NumberLiteral{Value: v}
-				if doubles != nil && doubles[j] && v != math.Trunc(v) && !math.IsInf(v, 0) {
-					// A fractional DOUBLE (FLOAT/DOUBLE column) is written
-					// as an exponent literal, so an integer column rounds it
-					// half to even and a BIT column truncates it, as MySQL
-					// does (doubleToIntegerColumn).
-					exprRow[j] = &query.NumberLiteral{Value: v, Raw: strconv.FormatFloat(v, 'e', -1, 64)}
-				}
-			case int64:
-				exprRow[j] = &query.NumberLiteral{Value: float64(v), Raw: strconv.FormatInt(v, 10)}
-			case int:
-				exprRow[j] = &query.NumberLiteral{Value: float64(v), Raw: strconv.Itoa(v)}
-			case bool:
-				exprRow[j] = &query.BooleanLiteral{Value: v}
-			case query.Decimal:
-				// A number, exact through its text (a quotient's
-				// 715827882.333333333): as a string literal it took a
-				// string's conversions, so a TIME column read it as text
-				// (00:00:00) where MySQL clips the number to 838:59:59.
-				f, _ := toFloat64(v)
-				exprRow[j] = &query.NumberLiteral{Value: f, Raw: string(v)}
-			case uint64:
-				exprRow[j] = &query.NumberLiteral{Value: float64(v), Raw: strconv.FormatUint(v, 10)}
-			default:
-				exprRow[j] = &query.StringLiteral{Value: ValueToStringKey(v)}
-			}
-		}
-		valueRows[i] = exprRow
+	r := &insertSelectRows{c: c, stmt: stmt, rows: selectRows}
+	r.textFromJSON, r.jsonTargets = c.insertSelectJSONTextColumns(stmt, len(selectCols))
+	r.doubles = c.insertSelectDoubleColumns(stmt, len(selectCols), args)
+	r.temporalTo, r.textTo, r.temporalCtx = c.insertSelectTemporalTargets(stmt, len(selectCols), args)
+	return r, nil
+}
+
+// convertSelectToValueRows evaluates an INSERT ... SELECT's query and
+// returns its rows as literal value rows.
+func (c *Catalog) convertSelectToValueRows(stmt *query.InsertStmt, numCols int, args []interface{}) ([][]query.Expression, error) {
+	r, err := c.selectInsertRows(stmt, numCols, args)
+	if err != nil {
+		return nil, err
+	}
+	valueRows := make([][]query.Expression, r.len())
+	for i := range valueRows {
+		valueRows[i] = r.row(i)
 	}
 	return valueRows, nil
+}
+
+// insertSelectRows is an INSERT ... SELECT's evaluated query, its rows
+// converted to literal value rows one at a time as the INSERT reads them
+// (row): converting them all first held every row twice, and a row read
+// is dropped, so the query's rows shrink while the INSERT's writes grow.
+type insertSelectRows struct {
+	c            *Catalog
+	stmt         *query.InsertStmt
+	rows         [][]interface{}
+	textFromJSON []query.Expression
+	jsonTargets  []*ColumnDef
+	doubles      []bool
+	temporalTo   []*ColumnDef
+	textTo       []*ColumnDef
+	temporalCtx  *EvalContext
+}
+
+func (r *insertSelectRows) len() int { return len(r.rows) }
+
+// row converts row i (once: the query's row is dropped).
+func (r *insertSelectRows) row(i int) []query.Expression {
+	row := r.rows[i]
+	r.rows[i] = nil
+	exprRow := make([]query.Expression, len(row))
+	for j, val := range row {
+		if r.textFromJSON != nil && r.textFromJSON[j] != nil {
+			if v, ok := jsonTemporalColumnValue(r.textFromJSON[j], r.jsonTargets[j], val, i+1); ok {
+				val = v // a JSON string's text into a DATE/TIME column
+			} else if v, ok := jsonNumericColumnValue(r.textFromJSON[j], r.jsonTargets[j], val, i+1); ok {
+				val = v
+			} else if r.jsonTargets[j].Type == "TEXT" {
+				val = query.JSONExtractionText(r.textFromJSON[j], val)
+			}
+		}
+		if r.temporalTo != nil && r.temporalTo[j] != nil {
+			val = r.c.temporalToNumberColumn(r.stmt.Select.Columns[j], r.temporalTo[j], val, r.temporalCtx)
+		}
+		if r.textTo != nil && r.textTo[j] != nil {
+			val = r.c.decimalTextColumn(r.stmt.Select.Columns[j], r.textTo[j], val, r.temporalCtx)
+		}
+		switch val.(type) {
+		case []interface{}, map[string]interface{}:
+			if text, ok := query.MySQLJSONText(val); ok {
+				val = text
+			}
+		}
+		switch v := val.(type) {
+		case nil:
+			exprRow[j] = &query.NullLiteral{}
+		case string:
+			exprRow[j] = &query.StringLiteral{Value: v}
+		case float64:
+			exprRow[j] = &query.NumberLiteral{Value: v}
+			if r.doubles != nil && r.doubles[j] && v != math.Trunc(v) && !math.IsInf(v, 0) {
+				// A fractional DOUBLE (FLOAT/DOUBLE column) is written
+				// as an exponent literal, so an integer column rounds it
+				// half to even and a BIT column truncates it, as MySQL
+				// does (doubleToIntegerColumn).
+				exprRow[j] = &query.NumberLiteral{Value: v, Raw: strconv.FormatFloat(v, 'e', -1, 64)}
+			}
+		case int64:
+			exprRow[j] = &query.NumberLiteral{Value: float64(v), Raw: strconv.FormatInt(v, 10)}
+		case int:
+			exprRow[j] = &query.NumberLiteral{Value: float64(v), Raw: strconv.Itoa(v)}
+		case bool:
+			exprRow[j] = &query.BooleanLiteral{Value: v}
+		case query.Decimal:
+			// A number, exact through its text (a quotient's
+			// 715827882.333333333): as a string literal it took a
+			// string's conversions, so a TIME column read it as text
+			// (00:00:00) where MySQL clips the number to 838:59:59.
+			f, _ := toFloat64(v)
+			exprRow[j] = &query.NumberLiteral{Value: f, Raw: string(v)}
+		case uint64:
+			exprRow[j] = &query.NumberLiteral{Value: float64(v), Raw: strconv.FormatUint(v, 10)}
+		default:
+			exprRow[j] = &query.StringLiteral{Value: ValueToStringKey(v)}
+		}
+	}
+	return exprRow
+}
+
+// insertValueSource is an INSERT's value rows: its VALUES, or its
+// query's rows converted as they are read.
+type insertValueSource struct {
+	values [][]query.Expression
+	sel    *insertSelectRows
+}
+
+func (s insertValueSource) len() int {
+	if s.sel != nil {
+		return s.sel.len()
+	}
+	return len(s.values)
+}
+
+func (s insertValueSource) row(i int) []query.Expression {
+	if s.sel != nil {
+		return s.sel.row(i)
+	}
+	return s.values[i]
 }
 
 // insertSelectDoubleColumns reports, per INSERT ... SELECT column, a

@@ -726,6 +726,104 @@ func (w *WAL) AppendBatchDeferred(records []*WALRecord) (wait func() error, err 
 	return w.batchDurability(), nil
 }
 
+// walStreamChunk is how many formatted bytes AppendStreamDeferred holds
+// before writing them.
+const walStreamChunk = 1 << 20
+
+// AppendStreamDeferred appends the records produce emits, in order, as one
+// contiguous batch like AppendBatchDeferred, but formats and writes them a
+// chunk at a time under the WAL lock: a large transaction's records were
+// all built as WALRecords and then formatted into one buffer (700 MB for a
+// 1M row commit). emit copies the record before it returns, so produce may
+// reuse its data buffer. produce runs under the WAL lock and must not call
+// the WAL. An emitted record that fails validation before anything was
+// written fails the call alone; a failure after a chunk was written fails
+// the WAL (the batch is half written).
+func (w *WAL) AppendStreamDeferred(produce func(emit func(*WALRecord) error) error) (wait func() error, err error) {
+	w.mu.Lock()
+	if w.file == nil || w.failure != nil {
+		err := w.failure
+		if w.file == nil {
+			err = ErrWALClosed
+		}
+		w.mu.Unlock()
+		return nil, err
+	}
+	c := w.cipher
+	lsn := w.lsn
+	written := false
+	buf := make([]byte, 0, walStreamChunk+64*1024)
+	var offs []int
+	flush := func() error {
+		for _, off := range offs {
+			lsn++
+			binary.LittleEndian.PutUint64(buf[off:], lsn)
+			dataLen, _ := walRecordDataLen(buf[off : off+walHeaderSize])
+			crcOff := off + walHeaderSize + dataLen
+			crcHash := crc32.ChecksumIEEE(buf[off : off+walHeaderSize])
+			if dataLen > 0 {
+				crcHash = crc32.Update(crcHash, crc32.IEEETable, buf[off+walHeaderSize:crcOff])
+			}
+			binary.LittleEndian.PutUint32(buf[crcOff:], crcHash)
+		}
+		if len(buf) > 0 {
+			written = true
+			if err := writeWALFull(w.bufWriter, buf); err != nil {
+				return err
+			}
+		}
+		buf, offs = buf[:0], offs[:0]
+		return nil
+	}
+	emit := func(r *WALRecord) error {
+		if err := validateRecordSize(r); err != nil {
+			return err
+		}
+		data := r.Data
+		if c != nil {
+			// As formatBatch: the AAD is the on-disk header with LSN 0.
+			var headerAAD [walHeaderSize]byte
+			cipherLen, err := encryptedRecordDataLen(len(data), c)
+			if err != nil {
+				return err
+			}
+			_ = writeRecordHeader(headerAAD[:], r, cipherLen)
+			zeroWALHeaderLSN(headerAAD[:])
+			enc, err := encryptDataWithCipher(c, data, headerAAD[:])
+			if err != nil {
+				return err
+			}
+			data = enc
+		}
+		off := len(buf)
+		size := walHeaderSize + len(data) + 4
+		buf = append(buf, make([]byte, size)...)
+		_ = writeRecordHeader(buf[off:], &WALRecord{
+			LSN: 0, TxnID: r.TxnID, Type: r.Type, PageID: r.PageID, Offset: r.Offset,
+		}, len(data))
+		copy(buf[off+walHeaderSize:], data)
+		offs = append(offs, off)
+		if len(buf) >= walStreamChunk {
+			return flush()
+		}
+		return nil
+	}
+	err = produce(emit)
+	if err == nil {
+		err = flush()
+	}
+	if err != nil {
+		if written {
+			err = w.failLocked(err)
+		}
+		w.mu.Unlock()
+		return nil, err
+	}
+	w.lsn = lsn
+	w.mu.Unlock()
+	return w.batchDurability(), nil
+}
+
 // batchDurability returns the wait for AppendBatch's post-write durability.
 // It mirrors groupCommitAppend so the batch commit path (used by the txn
 // manager for WALCommit/WALUpdateCommit) is as durable as the single-record

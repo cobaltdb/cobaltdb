@@ -718,30 +718,46 @@ func (c *Catalog) commitTransaction(durable *func() error) error {
 				ts.resetPendingIndexOverlay()
 			} else {
 				// General batch path for multi-row or index-updating transactions.
+				// The maps are keyed by tree and index name: sized for the
+				// number of writes, they took ~100 MB each per 1M rows.
 				numPW := len(ts.pendingWrites)
-				tableKeys := make(map[string][][]byte, numPW)
-				tableVals := make(map[string][][]byte, numPW)
-				idxPuts := make(map[string][][]byte, numPW)
-				idxPutVals := make(map[string][][]byte, numPW)
-				idxDels := make(map[string][][]byte, numPW)
+				tableKeys := make(map[string][][]byte, 4)
+				tableVals := make(map[string][][]byte, 4)
+				idxPuts := make(map[string][][]byte, 4)
+				idxPutVals := make(map[string][][]byte, 4)
+				idxDels := make(map[string][][]byte, 4)
 				// Collapse repeated ops on the same index key to their net effect
 				// (last op in pendingWrites order wins), so a delete+re-insert of a
 				// unique key ends with the entry present and an insert+delete with it
 				// absent; the same key must not land in both idxPuts and idxDels.
-				idxNet := make(map[string]map[string]pendingIdxOp, numPW)
-				shardSet := make(map[int]struct{}, numPW*2)
+				idxNet := make(map[string]map[string]pendingIdxOp, 4)
+				shardSet := make(map[int]struct{}, min(numPW*2, len(c.commitMu)))
 				// Row writes collapse the same way: a DELETE then INSERT of
 				// one key is applied as its final row only. Applying the
 				// tombstone first let a concurrent statement see the row
 				// missing for an instant (a DELETE that removed nothing, then
 				// an INSERT failing with a duplicate key).
 				rowPos := make(map[string]map[string]int, 4)
+				// Writes per tree and index updates per index size the
+				// lists and maps below (growing them by doubling allocated
+				// each twice over).
+				perTree := make(map[string]int, 4)
+				perIndex := make(map[string]int, 4)
+				for _, pw := range ts.pendingWrites {
+					perTree[pw.TreeName]++
+					for _, idx := range pw.IndexUpdates {
+						perIndex[idx.IndexName]++
+					}
+				}
 				for _, pw := range ts.pendingWrites {
 					shardSet[c.commitLockIdx(pw.TreeName, pw.Key)] = struct{}{}
 					pos := rowPos[pw.TreeName]
 					if pos == nil {
-						pos = make(map[string]int)
+						n := perTree[pw.TreeName]
+						pos = make(map[string]int, n)
 						rowPos[pw.TreeName] = pos
+						tableKeys[pw.TreeName] = make([][]byte, 0, n)
+						tableVals[pw.TreeName] = make([][]byte, 0, n)
 					}
 					if i, seen := pos[pw.Key]; seen {
 						tableVals[pw.TreeName][i] = pw.Value
@@ -753,7 +769,7 @@ func (c *Catalog) commitTransaction(durable *func() error) error {
 					for _, idx := range pw.IndexUpdates {
 						m := idxNet[idx.IndexName]
 						if m == nil {
-							m = make(map[string]pendingIdxOp)
+							m = make(map[string]pendingIdxOp, perIndex[idx.IndexName])
 							idxNet[idx.IndexName] = m
 						}
 						m[idx.Key] = pendingIdxOp{isDelete: idx.IsDelete, value: idx.Value}
@@ -761,6 +777,16 @@ func (c *Catalog) commitTransaction(durable *func() error) error {
 					}
 				}
 				for idxName, m := range idxNet {
+					puts := 0
+					for _, op := range m {
+						if !op.isDelete {
+							puts++
+						}
+					}
+					if puts > 0 {
+						idxPuts[idxName] = make([][]byte, 0, puts)
+						idxPutVals[idxName] = make([][]byte, 0, puts)
+					}
 					for k, op := range m {
 						if op.isDelete {
 							idxDels[idxName] = append(idxDels[idxName], []byte(k))
@@ -2661,7 +2687,7 @@ func rebuildPendingWriteMap(ts *catalogTxnState) {
 		ts.resetPendingIndexOverlay()
 		return
 	}
-	ts.pendingWriteMap = make(map[string]map[string]PendingWrite, len(ts.pendingWrites))
+	ts.pendingWriteMap = make(map[string]map[string]PendingWrite, 4) // keyed by tree
 	for _, pw := range ts.pendingWrites {
 		if ts.pendingWriteMap[pw.TreeName] == nil {
 			ts.pendingWriteMap[pw.TreeName] = make(map[string]PendingWrite)

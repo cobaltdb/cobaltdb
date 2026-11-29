@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/cobaltdb/cobaltdb/pkg/engine"
@@ -61,5 +62,51 @@ func TestLargeTransactionMemoryPerRow(t *testing.T) {
 	rows.Close()
 	if count != n/500 {
 		t.Errorf("COUNT(*) for itemid 7 = %d, want %d", count, n/500)
+	}
+}
+
+// COMMIT of a large transaction allocated far more than its rows: the
+// batch path sized five maps keyed by tree name for the number of writes
+// (~100 MB each per 1M rows), a paged tree's PutBatch copied every key and
+// value before handing the originals to the node pages, and the WAL
+// records were all built and then formatted into one buffer. A 1M row
+// INSERT ... SELECT peaked at 4.2 GB, now 3.2; this commit allocated
+// ~3,400 bytes per row, now ~1,600.
+func TestLargeTransactionCommitAllocations(t *testing.T) {
+	db, err := engine.Open(filepath.Join(t.TempDir(), "c.db"), engine.DefaultOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	mustExec(t, db, ctx, "CREATE TABLE h (id BIGINT PRIMARY KEY, itemid BIGINT, value VARCHAR(255), KEY h1 (itemid))")
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const n = 50000
+	for i := 0; i < n; i += 500 {
+		var sb strings.Builder
+		sb.WriteString("INSERT INTO h VALUES ")
+		for j := i; j < i+500; j++ {
+			if j > i {
+				sb.WriteString(",")
+			}
+			fmt.Fprintf(&sb, "(%d, %d, 'value %d some text here')", j, j%500, j)
+		}
+		if _, err := tx.Exec(ctx, sb.String()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	runtime.ReadMemStats(&after)
+	perRow := int64(after.TotalAlloc-before.TotalAlloc) / n
+	t.Logf("COMMIT allocated %d bytes per row", perRow)
+	if perRow > 2200 {
+		t.Errorf("COMMIT allocated %d bytes per row, want under 2200", perRow)
 	}
 }
