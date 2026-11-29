@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- GROUP BY streams when every select item is a plain COUNT/SUM/AVG/MIN/MAX
+  (no DISTINCT, FILTER or ORDER BY inside) or a value of the group's first
+  row: the table is read in key order 8192 rows at a time, each batch
+  grouped as before and folded into one accumulator per group, so memory
+  follows the number of groups instead of the table (1M rows, 16 MiB pool:
+  `GROUP BY LEFT(c,1)` 950 MB -> 95 MB RSS; 632K groups 978 MB -> 541 MB).
+  Results, row order and float sums are those of the full pass
+  (`catalog.SetGroupStreaming(false)` turns it off). Aggregate argument
+  conversion warnings now come row by row, as MySQL evaluates them.
 - Scans of paged trees stream: `Scan` reads a range a batch at a time
   instead of copying it, and single-table SELECTs no longer copy their
   table for statement consistency (the read is version-checked and rerun on

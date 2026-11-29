@@ -2640,7 +2640,15 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   Grouped aggregates prefilter by a WHERE that is safe to evaluate twice
   (`wherePrefilterSafe`, `effectiveTableDataWhere`,
   `catalog_where_prefilter.go`) and build groups from a copy of the
-  statement without it. An append
+  statement without it. Streamable GROUP BYs (`groupByStreamable`:
+  plain COUNT/SUM/AVG/MIN/MAX and first-row values; not partitioned,
+  foreign, AS OF or read backward) accumulate instead
+  (`catalog_group_stream.go`: `streamTableValues` merges the
+  transaction's writes in key order, each batch goes through
+  `buildGroupByGroups`, `groupState` keeps the first row pruned to the
+  columns read, `firstRowColumns`, detached from the scan's bytes,
+  `detachValue`); `TestGroupStreamingMatchesFullPass` compares it with
+  the full pass. An append
   to the rightmost leaf splits off only the new entry (`put`'s
   appending, and the matching internal split). A new database of paged trees keeps a tree registry (a
   paged tree named by the meta page's `RegistryID`, `btree/registry.go`:

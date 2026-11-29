@@ -1,0 +1,454 @@
+package catalog
+
+import (
+	"bytes"
+	"fmt"
+	"reflect"
+	"sort"
+	"strings"
+	"sync/atomic"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
+)
+
+// Streaming GROUP BY. A grouped aggregate kept every row of every group in
+// memory (and, before grouping, every raw row of the table): a GROUP BY
+// over a large table needed memory for all of it. When each select item is
+// a plain COUNT/SUM/AVG/MIN/MAX (no DISTINCT, FILTER or ORDER BY) or a
+// non-aggregate expression read from the group's first row, the table is
+// read in key order a batch at a time, each batch grouped as before
+// (buildGroupByGroups: decoding, RLS, WHERE and group keys, in parallel)
+// and folded into one accumulator per group and aggregate, in the same row
+// order, so results (float sums included) are those of the full pass.
+// Memory is per group, not per row.
+
+const groupStreamBatch = 8192
+
+var groupStreamOff atomic.Bool
+
+// SetGroupStreaming turns streaming GROUP BY on (the default) or off, for
+// tests comparing it with the full pass and for diagnosis; it returns a
+// function restoring the previous setting.
+func SetGroupStreaming(on bool) (restore func()) {
+	prev := !groupStreamOff.Swap(!on)
+	return func() { groupStreamOff.Store(!prev) }
+}
+
+// groupByStreamable reports whether the query's groups can be accumulated.
+func (c *Catalog) groupByStreamable(table *TableDef, stmt *query.SelectStmt, selectCols []selectColInfo, specs []groupBySpec) bool {
+	if groupStreamOff.Load() || table.Partition != nil || table.Type == "foreign" || stmt.AsOf != nil {
+		return false
+	}
+	if c.groupsReadBackward(table, stmt, specs) {
+		return false
+	}
+	for _, ci := range selectCols {
+		if ci.isWindow || ci.hasEmbeddedAgg {
+			return false
+		}
+		if !ci.isAggregate {
+			continue
+		}
+		if ci.isDistinct || ci.aggregateFilter != nil || len(ci.aggregateOrderBy) > 0 {
+			return false
+		}
+		switch ci.aggregateType {
+		case "COUNT":
+			if len(ci.aggregateArgs) > 1 {
+				return false
+			}
+		case "SUM", "AVG", "MIN", "MAX":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// groupAcc accumulates one aggregate of one group, as computeAggregateValue
+// reduces the group's values.
+type groupAcc struct {
+	count int64
+	sum   sumAccumulator
+	ext   interface{} // MIN/MAX
+}
+
+// groupState is one group: its first row (non-aggregate items, HAVING,
+// ordering) and its accumulators, one per aggregate select column.
+type groupState struct {
+	first  []interface{}
+	accs   []groupAcc
+	aggIdx []int // shared: select column -> accs index (-1: not an aggregate)
+}
+
+// detachValue copies a value that may share its bytes with a scanned row
+// (decoded strings alias the row's bytes, which share large blocks).
+func detachValue(v interface{}) interface{} {
+	switch x := v.(type) {
+	case string:
+		return strings.Clone(x)
+	case StringBox:
+		if x.ptr == nil {
+			return x
+		}
+		s := strings.Clone(*x.ptr)
+		return StringBox{ptr: &s}
+	case []byte:
+		return bytes.Clone(x)
+	case query.Decimal:
+		return query.Decimal(strings.Clone(string(x)))
+	case query.JSONText:
+		return query.JSONText(strings.Clone(string(x)))
+	}
+	return v
+}
+
+// detachRow copies the columns keep marks (nil: every column) of row; the
+// others are left NULL.
+func detachRow(row []interface{}, keep []bool) []interface{} {
+	out := make([]interface{}, len(row))
+	for i, v := range row {
+		if keep == nil || (i < len(keep) && keep[i]) {
+			out[i] = detachValue(v)
+		}
+	}
+	return out
+}
+
+// firstRowColumns marks the columns a group's first row must keep: those
+// the non-aggregate items, HAVING and the GROUP BY read (aggregates read
+// each row as it streams by). nil keeps every column (a star, or a name it
+// cannot place: a non-aggregate item without an index or expression).
+// Names are collected anywhere in the expressions,
+// subqueries included, so extra columns may be kept but none is missed.
+func firstRowColumns(table *TableDef, stmt *query.SelectStmt, selectCols []selectColInfo, specs []groupBySpec) []bool {
+	keep := make([]bool, len(table.Columns))
+	all := false
+	mark := func(name string) {
+		if idx := table.GetColumnIndex(name); idx >= 0 {
+			keep[idx] = true
+		}
+	}
+	var visit func(v reflect.Value, depth int)
+	visit = func(v reflect.Value, depth int) {
+		if all || depth > 64 || !v.IsValid() {
+			return
+		}
+		switch v.Kind() {
+		case reflect.Pointer, reflect.Interface:
+			if v.IsNil() {
+				return
+			}
+			switch x := v.Interface().(type) {
+			case *query.Identifier:
+				mark(x.Name)
+				return
+			case *query.QualifiedIdentifier:
+				mark(x.Column)
+				return
+			case *query.StarExpr:
+				return // COUNT(*) reads no column; a SELECT * item has its own index
+			}
+			visit(v.Elem(), depth+1)
+		case reflect.Struct:
+			for i := 0; i < v.NumField(); i++ {
+				if v.Type().Field(i).IsExported() {
+					visit(v.Field(i), depth+1)
+				}
+			}
+		case reflect.Slice, reflect.Array:
+			for i := 0; i < v.Len(); i++ {
+				visit(v.Index(i), depth+1)
+			}
+		}
+	}
+	for i, ci := range selectCols {
+		if ci.isAggregate {
+			continue
+		}
+		if ci.index >= 0 && ci.index < len(keep) {
+			keep[ci.index] = true
+		}
+		expr := selectItemExpr(stmt, ci, i)
+		if expr != nil {
+			visit(reflect.ValueOf(expr), 0)
+		} else if ci.index < 0 && ci.originalExpr == nil {
+			all = true
+		}
+		if ci.originalExpr != nil {
+			visit(reflect.ValueOf(ci.originalExpr), 0)
+		}
+	}
+	if stmt.Having != nil {
+		visit(reflect.ValueOf(stmt.Having), 0)
+	}
+	for _, spec := range specs {
+		if spec.index >= 0 && spec.index < len(keep) {
+			keep[spec.index] = true
+		}
+		if spec.expr != nil {
+			visit(reflect.ValueOf(spec.expr), 0)
+		}
+	}
+	if all {
+		return nil
+	}
+	return keep
+}
+
+// streamGroups reads the table in batches and accumulates its groups. It
+// returns the groups' first rows (as one-row groups, for ordering and the
+// empty-result check), their order of first appearance and their states.
+func (c *Catalog) streamGroups(table *TableDef, stmt *query.SelectStmt, args []interface{}, specs []groupBySpec, selectCols []selectColInfo) (map[string][][]interface{}, []string, map[string]*groupState, error) {
+	folded := make([]selectColInfo, len(selectCols))
+	for i, ci := range selectCols {
+		if ci.isAggregate {
+			folded[i] = c.withMinMaxFold(ci, table.Columns)
+		}
+	}
+	firstRows := make(map[string][][]interface{})
+	states := make(map[string]*groupState)
+	var order []string
+	keep := firstRowColumns(table, stmt, selectCols, specs)
+	aggIdx := make([]int, len(selectCols)) // select column -> accumulator
+	nAgg := 0
+	for i, ci := range selectCols {
+		aggIdx[i] = -1
+		if ci.isAggregate {
+			aggIdx[i] = nAgg
+			nAgg++
+		}
+	}
+
+	feed := func(st *groupState, row []interface{}) error {
+		for i, ci := range selectCols {
+			if !ci.isAggregate {
+				continue
+			}
+			acc := &st.accs[aggIdx[i]]
+			if ci.aggregateType == "COUNT" && ci.aggregateCol == "*" {
+				acc.count++
+				continue
+			}
+			var evalErr error
+			v, ok := c.collectAggregateInput(ci, row, table.Columns, args, func() (interface{}, bool) {
+				if ci.aggregateExpr != nil {
+					v, err := evaluateExpression(c, row, table.Columns, ci.aggregateExpr, args)
+					if err != nil {
+						evalErr = fmt.Errorf("failed to evaluate aggregate expression in table %s: %w", table.Name, err)
+					}
+					return v, err == nil
+				}
+				if idx := table.GetColumnIndex(ci.aggregateCol); idx >= 0 && idx < len(row) {
+					return row[idx], true
+				}
+				return nil, false
+			})
+			if evalErr != nil {
+				return evalErr
+			}
+			if !ok {
+				continue
+			}
+			switch ci.aggregateType {
+			case "COUNT":
+				if v != nil {
+					acc.count++
+				}
+			case "SUM":
+				acc.sum.add(v)
+			case "AVG":
+				if v != nil {
+					if _, num := toFloat64(quietArithmeticOperand(v)); num {
+						acc.sum.add(v)
+						acc.count++
+					}
+				}
+			case "MIN":
+				if v != nil && (acc.ext == nil || minMaxCompare(folded[i].folds, v, acc.ext) < 0) {
+					acc.ext = detachValue(v)
+				}
+			case "MAX":
+				if v != nil && (acc.ext == nil || minMaxCompare(folded[i].folds, v, acc.ext) > 0) {
+					acc.ext = detachValue(v)
+				}
+			}
+		}
+		return nil
+	}
+	newState := func(row []interface{}) *groupState {
+		st := &groupState{first: detachRow(row, keep), accs: make([]groupAcc, nAgg)}
+		for i, ci := range folded {
+			if aggIdx[i] < 0 {
+				continue
+			}
+			switch ci.aggregateType {
+			case "SUM":
+				st.accs[aggIdx[i]].sum = sumAccumulator{approx: ci.approxArg}
+			case "AVG":
+				st.accs[aggIdx[i]].sum = sumAccumulator{approx: ci.approxArg, declScale: ci.argScale, hasDecl: ci.argScaleOK}
+			}
+		}
+		return st
+	}
+	process := func(batch [][]byte) error {
+		groups, batchOrder, err := c.buildGroupByGroups(table, stmt, args, specs, batch)
+		if err != nil {
+			return err
+		}
+		for _, key := range batchOrder {
+			rows := groups[key]
+			st := states[key]
+			if st == nil {
+				st = newState(rows[0])
+				states[key] = st
+				firstRows[key] = [][]interface{}{st.first}
+				order = append(order, key)
+			}
+			for _, row := range rows {
+				if err := feed(st, row); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	if err := c.streamTableValues(table, process); err != nil {
+		return nil, nil, nil, err
+	}
+	for _, st := range states {
+		st.aggIdx = aggIdx
+	}
+	return firstRows, order, states, nil
+}
+
+// streamTableValues passes the table's raw rows, the transaction's own
+// writes merged in, in key order to fn a batch at a time. The values are
+// valid only during the call.
+func (c *Catalog) streamTableValues(table *TableDef, fn func([][]byte) error) error {
+	cc := c.newCancelCheck()
+	trees, err := c.getTableTreesForScan(table)
+	if err != nil {
+		return err
+	}
+	pending := map[string][]byte{}
+	if ts := c.getCurrentTxn(); ts != nil {
+		for _, m := range ts.pendingWriteMapsFor(table) {
+			for _, pw := range m {
+				pending[pw.Key] = pw.Value
+			}
+		}
+	}
+	pkeys := make([]string, 0, len(pending))
+	for k := range pending {
+		pkeys = append(pkeys, k)
+	}
+	sort.Strings(pkeys)
+	batch := make([][]byte, 0, groupStreamBatch)
+	flush := func() error {
+		if len(batch) == 0 {
+			return nil
+		}
+		if cc.canceled() {
+			return cc.err()
+		}
+		err := fn(batch)
+		batch = batch[:0]
+		return err
+	}
+	emit := func(v []byte) error {
+		batch = append(batch, v)
+		if len(batch) == groupStreamBatch {
+			return flush()
+		}
+		return nil
+	}
+	pi := 0
+	for _, tree := range trees {
+		iter, err := tree.Scan(nil, nil)
+		if err != nil {
+			return fmt.Errorf("select: failed to scan table %s: %w", table.Name, err)
+		}
+		for iter.HasNext() {
+			k, v, err := iter.NextString()
+			if err != nil {
+				iter.Close()
+				return fmt.Errorf("select: failed to read table %s: %w", table.Name, err)
+			}
+			for pi < len(pkeys) && pkeys[pi] < k {
+				if err := emit(pending[pkeys[pi]]); err != nil {
+					iter.Close()
+					return err
+				}
+				pi++
+			}
+			if pv, own := pending[k]; own {
+				v = pv // the transaction's version of the row
+				if pi < len(pkeys) && pkeys[pi] == k {
+					pi++
+				}
+			}
+			if err := emit(v); err != nil {
+				iter.Close()
+				return err
+			}
+		}
+		iter.Close()
+	}
+	for ; pi < len(pkeys); pi++ {
+		if err := emit(pending[pkeys[pi]]); err != nil {
+			return err
+		}
+	}
+	return flush()
+}
+
+// groupStateResultRows is computeGroupResultRows over accumulated groups.
+func (c *Catalog) groupStateResultRows(states map[string]*groupState, order []string, stmt *query.SelectStmt, selectCols []selectColInfo, table *TableDef, args []interface{}) ([][]interface{}, error) {
+	var resultRows [][]interface{}
+	for _, gk := range order {
+		st := states[gk]
+		resultRow := make([]interface{}, len(selectCols))
+		for i, ci := range selectCols {
+			if ci.isAggregate {
+				acc := &st.accs[st.aggIdx[i]]
+				switch ci.aggregateType {
+				case "COUNT":
+					resultRow[i] = acc.count
+				case "SUM":
+					resultRow[i] = acc.sum.result()
+				case "AVG":
+					resultRow[i] = acc.sum.average(acc.count)
+				case "MIN", "MAX":
+					resultRow[i] = acc.ext
+				}
+				continue
+			}
+			if ci.index >= 0 && ci.index < len(st.first) {
+				resultRow[i] = st.first[ci.index]
+			} else if ci.index == -1 {
+				if expr := selectItemExpr(stmt, ci, i); expr != nil {
+					if ae, ok := expr.(*query.AliasExpr); ok {
+						expr = ae.Expr
+					}
+					val, err := evaluateExpression(c, st.first, table.Columns, expr, args)
+					if err != nil {
+						return nil, err
+					}
+					resultRow[i] = val
+				}
+			}
+		}
+		if stmt.Having != nil {
+			matched, err := evaluateHaving(c, resultRow, selectCols, table.Columns, st.first, stmt.Having, args)
+			if err != nil {
+				return nil, err
+			}
+			if !matched {
+				continue
+			}
+		}
+		resultRows = append(resultRows, resultRow)
+	}
+	return resultRows, nil
+}

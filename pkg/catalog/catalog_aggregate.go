@@ -143,6 +143,7 @@ func (c *Catalog) computeAggregatesWithGroupBy(table *TableDef, stmt *query.Sele
 
 	var groups map[string][][]interface{}
 	var groupOrder []string
+	var states map[string]*groupState // streamed groups (catalog_group_stream.go)
 	_, hasPhysicalTree := c.tableTrees[stmt.From.Name]
 	// Foreign tables have no entry in tableTrees — they materialize on demand via
 	// getEffectiveTableData/getTableTreesForScan. Without this, an aggregate over
@@ -164,7 +165,15 @@ func (c *Catalog) computeAggregatesWithGroupBy(table *TableDef, stmt *query.Sele
 			effectiveData, indexed, err = c.effectiveTableDataForWhere(table, stmt, args)
 		}
 		groupStmt := stmt
-		if err == nil && !indexed {
+		streamed := false
+		if err == nil && !indexed && c.groupByStreamable(table, stmt, selectCols, groupBySpecs) {
+			c.selectScans.Add(1)
+			groups, groupOrder, states, err = c.streamGroups(table, stmt, args, groupBySpecs, selectCols)
+			if err != nil {
+				return returnColumns, nil, err
+			}
+			streamed = true
+		} else if err == nil && !indexed {
 			c.selectScans.Add(1)
 			if stmt.Where != nil && table.Type != "foreign" && c.wherePrefilterSafe(stmt.Where) {
 				// Filter while reading (catalog_where_prefilter.go).
@@ -179,17 +188,19 @@ func (c *Catalog) computeAggregatesWithGroupBy(table *TableDef, stmt *query.Sele
 		if err != nil {
 			return returnColumns, nil, err
 		}
-		effectiveKeys := make([]string, 0, len(effectiveData))
-		for k := range effectiveData {
-			effectiveKeys = append(effectiveKeys, k)
-		}
-		sort.Strings(effectiveKeys)
-		for _, k := range effectiveKeys {
-			allValues = append(allValues, effectiveData[k])
-		}
-		groups, groupOrder, err = c.buildGroupByGroups(table, groupStmt, args, groupBySpecs, allValues)
-		if err != nil {
-			return returnColumns, nil, err
+		if !streamed {
+			effectiveKeys := make([]string, 0, len(effectiveData))
+			for k := range effectiveData {
+				effectiveKeys = append(effectiveKeys, k)
+			}
+			sort.Strings(effectiveKeys)
+			for _, k := range effectiveKeys {
+				allValues = append(allValues, effectiveData[k])
+			}
+			groups, groupOrder, err = c.buildGroupByGroups(table, groupStmt, args, groupBySpecs, allValues)
+			if err != nil {
+				return returnColumns, nil, err
+			}
 		}
 	} else if cteRes, ok := c.lookupCTEResult(stmt.From.Name); ok {
 		var groupErr error
@@ -219,7 +230,13 @@ func (c *Catalog) computeAggregatesWithGroupBy(table *TableDef, stmt *query.Sele
 	}
 
 	// Compute aggregate result for each group
-	groupResultRows, aggErr := c.computeGroupResultRows(groups, groupOrder, stmt, selectCols, table, args)
+	var groupResultRows [][]interface{}
+	var aggErr error
+	if states != nil {
+		groupResultRows, aggErr = c.groupStateResultRows(states, groupOrder, stmt, selectCols, table, args)
+	} else {
+		groupResultRows, aggErr = c.computeGroupResultRows(groups, groupOrder, stmt, selectCols, table, args)
+	}
 	if aggErr != nil {
 		return nil, nil, aggErr
 	}
