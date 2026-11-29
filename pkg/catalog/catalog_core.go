@@ -528,7 +528,7 @@ type catalogTxnState struct {
 	undoLog         []undoEntry
 	savepoints      []savepointEntry
 	managerTxn      interface{}                   // *txn.Transaction when txnManager bridge is active
-	pendingWrites   []PendingWrite                // buffered DML for commit-time application
+	pendingMem      []PendingWrite                // buffered DML for commit-time application; read through pendingLen/pendingAt/pendingFrom
 	pendingWriteMap map[string]*pendingTreeWrites // tree -> key -> latest write (catalog_pending_writes.go)
 	readValues      map[txn.WriteKey]readSig      // key -> value at time of read (for MVCC validation)
 	rowBuf          [8]interface{}                // reused per-transaction scratch buffer for INSERT
@@ -576,7 +576,7 @@ type catalogTxnState struct {
 // allocations for single-row autocommit transactions while still supporting
 // read-your-writes.
 func (ts *catalogTxnState) getPendingWriteMap() map[string]*pendingTreeWrites {
-	if ts.pendingWriteMap == nil && len(ts.pendingWrites) > 0 {
+	if ts.pendingWriteMap == nil && ts.pendingLen() > 0 {
 		rebuildPendingWriteMap(ts)
 	}
 	return ts.pendingWriteMap
@@ -2383,7 +2383,7 @@ func (c *Catalog) effectiveTableDataForWhere(table *TableDef, stmt *query.Select
 		return nil, false, err
 	}
 	var pending *pendingTreeWrites
-	if ts := c.getCurrentTxn(); ts != nil && len(ts.pendingWrites) > 0 {
+	if ts := c.getCurrentTxn(); ts != nil && ts.pendingLen() > 0 {
 		pending = ts.getPendingWriteMap()[table.Name]
 	}
 	result := make(map[string][]byte, len(keys))

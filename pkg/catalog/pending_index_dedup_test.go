@@ -11,7 +11,7 @@ import "testing"
 func TestPendingIndexOverlayListsEachRowOnce(t *testing.T) {
 	ts := &catalogTxnState{}
 	for i := 0; i < 50; i++ {
-		ts.pendingWrites = append(ts.pendingWrites, PendingWrite{
+		ts.appendPending(PendingWrite{
 			TreeName: "t",
 			Key:      "r1",
 			IndexUpdates: []PendingIndexUpdate{
@@ -20,7 +20,7 @@ func TestPendingIndexOverlayListsEachRowOnce(t *testing.T) {
 			},
 		})
 	}
-	ts.pendingWrites = append(ts.pendingWrites, PendingWrite{
+	ts.appendPending(PendingWrite{
 		TreeName:     "t",
 		Key:          "r2",
 		IndexUpdates: []PendingIndexUpdate{{IndexName: "t_g", Key: "I:3\x00r2", Value: []byte("r2")}},

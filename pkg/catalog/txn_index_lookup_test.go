@@ -48,7 +48,7 @@ func TestTransactionIndexLookupsSeeOwnRowsOnly(t *testing.T) {
 	exec("DELETE FROM t WHERE id = 2")
 	exec("UPDATE t SET s = 'gone' WHERE id = 3")
 	exec("UPDATE t SET s = 'new' WHERE id = 3") // two writes of one row
-	if n := len(cat.getCurrentTxn().pendingWrites); n < 190 {
+	if n := cat.getCurrentTxn().pendingLen(); n < 190 {
 		t.Fatalf("%d buffered writes: the transaction is not buffering", n)
 	}
 

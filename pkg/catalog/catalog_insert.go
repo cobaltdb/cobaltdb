@@ -704,12 +704,11 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 	var insertErr error
 	pendingWriteStartPos := 0
 	if ts != nil {
-		pendingWriteStartPos = len(ts.pendingWrites)
+		pendingWriteStartPos = ts.pendingLen()
 	}
 	rollbackInsertErr := func(err error) (int64, int64, error) {
 		if ts != nil {
-			ts.pendingWrites = ts.pendingWrites[:pendingWriteStartPos]
-			rebuildPendingWriteMap(ts)
+			ts.truncatePending(pendingWriteStartPos)
 		}
 		if rbErr := c.rollbackStatementInserts(tree, table, stmtInserts, savedAutoIncSeq); rbErr != nil {
 			err = fmt.Errorf("%w; rollback failed: %v", err, rbErr)
@@ -1405,7 +1404,7 @@ func (c *Catalog) resolvePKConflict(tree btree.TreeStore, table *TableDef, stmt 
 	// Pending writes are keyed by partition tree name, so check every partition
 	// rather than only the logical table name.
 	if table.Partition != nil {
-		if ts := c.getCurrentTxn(); ts != nil && len(ts.pendingWrites) > 0 {
+		if ts := c.getCurrentTxn(); ts != nil && ts.pendingLen() > 0 {
 			pending := ts.getPendingWriteMap()
 			for _, treeName := range table.getPartitionTreeNames() {
 				pw, exists := pending[treeName].get(key)
@@ -1427,7 +1426,7 @@ func (c *Catalog) resolvePKConflict(tree btree.TreeStore, table *TableDef, stmt 
 	// Read-your-writes: a pending write in this txn supersedes the committed tree.
 	// If the key was deleted earlier in this same txn, its PK is free for re-insert
 	// even though the committed tree still holds the (not-yet-applied) live row.
-	if ts := c.getCurrentTxn(); ts != nil && len(ts.pendingWrites) > 0 {
+	if ts := c.getCurrentTxn(); ts != nil && ts.pendingLen() > 0 {
 		if m, ok := ts.getPendingWriteMap()[stmt.Table]; ok {
 			if pw, exists := m.get(key); exists {
 				if vrow, decErr := decodeVersionedRow(pw.Value, len(table.Columns)); decErr == nil && vrow.Version.DeletedAt > 0 {
@@ -2125,14 +2124,13 @@ func (c *Catalog) insertLocked(ctx context.Context, stmt *query.InsertStmt, args
 	pendingWriteStartPos := 0
 	undoStartPos := 0
 	if ts != nil {
-		pendingWriteStartPos = len(ts.pendingWrites)
+		pendingWriteStartPos = ts.pendingLen()
 		undoStartPos = len(ts.undoLog)
 	}
 	rollbackInsertErr := func(err error) (int64, int64, error) {
 		// Discard buffered writes added by this statement.
 		if ts != nil {
-			ts.pendingWrites = ts.pendingWrites[:pendingWriteStartPos]
-			rebuildPendingWriteMap(ts)
+			ts.truncatePending(pendingWriteStartPos)
 		}
 		if rbErr := c.rollbackStatementInserts(tree, table, stmtInserts, savedAutoIncSeq); rbErr != nil {
 			err = fmt.Errorf("%w; rollback failed: %v", err, rbErr)

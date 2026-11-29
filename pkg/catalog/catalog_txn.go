@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"math"
 	"runtime"
 	"sort"
@@ -384,9 +385,7 @@ func (c *Catalog) putTxnState(ts *catalogTxnState) {
 	ts.undoLog = reuseTxnSlice(ts.undoLog)
 	ts.savepoints = ts.savepoints[:0]
 	ts.managerTxn = nil
-	ts.pendingWrites = reuseTxnSlice(ts.pendingWrites)
-	ts.pendingWriteMap = nil
-	ts.resetPendingIndexOverlay()
+	ts.clearPending()
 	ts.pendingBytes = 0
 	ts.directWAL = false
 	ts.writeSchemaSeq, ts.hasWriteSchemaSeq = 0, false
@@ -641,13 +640,13 @@ func (c *Catalog) commitTransaction(durable *func() error) error {
 			// (buffered vector-table writes refresh HNSW at commit; option A
 			// per refactor.md §1.16) BEFORE acquiring commit shards: the
 			// snapshot takes Catalog.mu; the apply path must not.
-			vecSnap := c.snapshotVectorIndexesForCommit(ts.pendingWrites)
+			vecSnap := c.snapshotVectorIndexesForCommit(ts.pendingFrom(0))
 			uniqSnap := c.snapshotUniqueChecksForCommit(ts)
 			// Fast path: single-row transaction with no index updates and no
 			// UNIQUE constraint to re-validate.
 			// Bypass all batch-map allocations for the common case.
-			if len(ts.pendingWrites) == 1 && len(ts.pendingWrites[0].IndexUpdates) == 0 && uniqSnap == nil && c.readsInWriteShard(ts) {
-				pw := ts.pendingWrites[0]
+			if ts.pendingLen() == 1 && len(ts.pendingAt(0).IndexUpdates) == 0 && uniqSnap == nil && c.readsInWriteShard(ts) {
+				pw := ts.pendingAt(0)
 				shard := c.commitLockIdx(pw.TreeName, pw.Key)
 				c.commitMu[shard].Lock()
 				if c.schemaChangedSince(ts) {
@@ -709,7 +708,7 @@ func (c *Catalog) commitTransaction(durable *func() error) error {
 					return fmt.Errorf("failed to apply buffered write to %s: %w", pw.TreeName, putErr)
 				}
 				if vecSnap != nil {
-					if vecErr := c.applyCommitVectorUpdates(vecSnap, ts.pendingWrites); vecErr != nil {
+					if vecErr := c.applyCommitVectorUpdates(vecSnap, ts.pendingFrom(0)); vecErr != nil {
 						c.commitMu[shard].Unlock()
 						return fmt.Errorf("failed to apply vector index update for %s: %w", pw.TreeName, vecErr)
 					}
@@ -717,15 +716,13 @@ func (c *Catalog) commitTransaction(durable *func() error) error {
 				c.noteCommittedTables(ts)
 				c.noteCommittedTombstones(ts)
 				c.commitMu[shard].Unlock()
-				ts.pendingWrites = ts.pendingWrites[:0]
+				ts.clearPending()
 				ts.writtenTrees.Store(nil)
-				ts.pendingWriteMap = nil
-				ts.resetPendingIndexOverlay()
 			} else {
 				// General batch path for multi-row or index-updating transactions.
 				// The maps are keyed by tree and index name: sized for the
 				// number of writes, they took ~100 MB each per 1M rows.
-				numPW := len(ts.pendingWrites)
+				numPW := ts.pendingLen()
 				tableKeys := make(map[string][][]byte, 4)
 				tableVals := make(map[string][][]byte, 4)
 				idxPuts := make(map[string][][]byte, 4)
@@ -748,13 +745,13 @@ func (c *Catalog) commitTransaction(durable *func() error) error {
 				// each twice over).
 				perTree := make(map[string]int, 4)
 				perIndex := make(map[string]int, 4)
-				for _, pw := range ts.pendingWrites {
+				for _, pw := range ts.pendingFrom(0) {
 					perTree[pw.TreeName]++
 					for _, idx := range pw.IndexUpdates {
 						perIndex[idx.IndexName]++
 					}
 				}
-				for _, pw := range ts.pendingWrites {
+				for _, pw := range ts.pendingFrom(0) {
 					shardSet[c.commitLockIdx(pw.TreeName, pw.Key)] = struct{}{}
 					pos := rowPos[pw.TreeName]
 					if pos == nil {
@@ -989,16 +986,14 @@ func (c *Catalog) applyCommittedBatchWrites(
 		}
 	}
 	if vecSnap != nil {
-		if vecErr := c.applyCommitVectorUpdates(vecSnap, ts.pendingWrites); vecErr != nil {
+		if vecErr := c.applyCommitVectorUpdates(vecSnap, ts.pendingFrom(0)); vecErr != nil {
 			return fmt.Errorf("failed to apply vector index updates: %w", vecErr)
 		}
 	}
 	c.noteCommittedTables(ts)
 	c.noteCommittedTombstones(ts)
-	ts.pendingWrites = ts.pendingWrites[:0]
+	ts.clearPending()
 	ts.writtenTrees.Store(nil)
-	ts.pendingWriteMap = nil
-	ts.resetPendingIndexOverlay()
 	return nil
 }
 
@@ -1051,13 +1046,13 @@ func logicalTreeName(treeName string) string {
 // all (the common case: one RLock/RUnlock, no allocation). Otherwise it
 // captures, per pending-write table, the vector index definitions whose
 // HNSW graphs must be refreshed at commit.
-func (c *Catalog) snapshotVectorIndexesForCommit(writes []PendingWrite) *vectorCommitSnapshot {
+func (c *Catalog) snapshotVectorIndexesForCommit(writes iter.Seq2[int, PendingWrite]) *vectorCommitSnapshot {
 	c.mu.RLock()
 	if len(c.vectorIndexes) == 0 {
 		c.mu.RUnlock()
 		return nil
 	}
-	checked := make(map[string]bool, len(writes))
+	checked := make(map[string]bool, 4) // by logical table
 	var snap *vectorCommitSnapshot
 	for _, w := range writes {
 		logical := logicalTreeName(w.TreeName)
@@ -1106,12 +1101,12 @@ func (c *Catalog) snapshotVectorIndexesForCommit(writes []PendingWrite) *vectorC
 // (refactor.md §1.16, option A). Tombstoned values keep the existing
 // search-time filtering behavior. Must be called AFTER the row writes have
 // been applied, inside the commit section; it must not take Catalog.mu.
-func (c *Catalog) applyCommitVectorUpdates(snap *vectorCommitSnapshot, writes []PendingWrite) error {
+func (c *Catalog) applyCommitVectorUpdates(snap *vectorCommitSnapshot, writes iter.Seq2[int, PendingWrite]) error {
 	if snap == nil || len(snap.tables) == 0 {
 		return nil
 	}
 	type tableKey struct{ table, key string }
-	final := make(map[tableKey]PendingWrite, len(writes))
+	final := make(map[tableKey]PendingWrite)
 	for _, w := range writes {
 		final[tableKey{logicalTreeName(w.TreeName), w.Key}] = w
 	}
@@ -1247,7 +1242,7 @@ func (c *Catalog) RollbackTransaction() error {
 	// invalidated once the rollback completes.
 	touchedTables := make(map[string]bool)
 	if ts != nil {
-		for _, pw := range ts.pendingWrites {
+		for _, pw := range ts.pendingFrom(0) {
 			if pw.TreeName != "" {
 				touchedTables[pw.TreeName] = true
 			}
@@ -1269,9 +1264,7 @@ func (c *Catalog) RollbackTransaction() error {
 			_ = mt.Rollback() // best-effort; continue with catalog rollback
 		}
 		// Discard buffered writes.
-		ts.pendingWrites = nil
-		ts.pendingWriteMap = nil
-		ts.resetPendingIndexOverlay()
+		ts.clearPending()
 		ts.writtenTrees.Store(nil)
 	}
 
@@ -2242,7 +2235,7 @@ func (c *Catalog) TransactionUntouched() (untouched, snapshot bool) {
 	if ts == nil || !c.isCurrentTxnActive() {
 		return false, false
 	}
-	if len(ts.pendingWrites) > 0 || len(ts.undoLog) > 0 || len(ts.savepoints) > 0 ||
+	if ts.pendingLen() > 0 || len(ts.undoLog) > 0 || len(ts.savepoints) > 0 ||
 		len(ts.readOrder) > 0 || len(ts.rowLockSet) > 0 || len(ts.sharedLockSet) > 0 || len(ts.fkChildScans) > 0 {
 		return false, false
 	}
@@ -2255,7 +2248,7 @@ func (c *Catalog) PendingWriteTables() []string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	ts := c.getCurrentTxn()
-	if ts == nil || len(ts.pendingWrites) == 0 {
+	if ts == nil || ts.pendingLen() == 0 {
 		return nil
 	}
 	seen := map[string]bool{}
@@ -2279,7 +2272,7 @@ func (c *Catalog) Savepoint(name string) error {
 	}
 	pwPos, readPos := 0, 0
 	if ts := c.getCurrentTxn(); ts != nil {
-		pwPos = len(ts.pendingWrites)
+		pwPos = ts.pendingLen()
 		readPos = len(ts.readOrder)
 	}
 	sps := append(c.getCurrentTxnSavepoints(), savepointEntry{
@@ -2372,11 +2365,14 @@ func (c *Catalog) rollbackToPositions(ts *catalogTxnState, undoPos, pwPos, readP
 			c.truncateUndoLog(undoPos)
 			if ts != nil {
 				var tail []PendingWrite
-				if pwPos >= 0 && pwPos <= len(ts.pendingWrites) {
-					tail = append(tail, ts.pendingWrites[pwPos:]...)
-					ts.pendingWrites = ts.pendingWrites[:pwPos]
+				if pwPos >= 0 && pwPos <= ts.pendingLen() {
+					for _, pw := range ts.pendingFrom(pwPos) {
+						tail = append(tail, pw)
+					}
+					ts.truncatePending(pwPos)
+				} else {
+					rebuildPendingWriteMap(ts)
 				}
-				rebuildPendingWriteMap(ts)
 				reconcileManagerWriteSetAfterSavepoint(ts, tail, readPos)
 			}
 			return rollbackErr
@@ -2390,11 +2386,14 @@ func (c *Catalog) rollbackToPositions(ts *catalogTxnState, undoPos, pwPos, readP
 	// WAL-logged / version-published at commit.
 	if ts != nil {
 		var tail []PendingWrite
-		if pwPos >= 0 && pwPos <= len(ts.pendingWrites) {
-			tail = append(tail, ts.pendingWrites[pwPos:]...)
-			ts.pendingWrites = ts.pendingWrites[:pwPos]
+		if pwPos >= 0 && pwPos <= ts.pendingLen() {
+			for _, pw := range ts.pendingFrom(pwPos) {
+				tail = append(tail, pw)
+			}
+			ts.truncatePending(pwPos)
+		} else {
+			rebuildPendingWriteMap(ts)
 		}
-		rebuildPendingWriteMap(ts)
 		reconcileManagerWriteSetAfterSavepoint(ts, tail, readPos)
 	}
 	return nil
@@ -2623,14 +2622,7 @@ func (c *Catalog) appendPendingWriteTs(ts *catalogTxnState, pw PendingWrite) err
 		ts.writeSchemaSeq, ts.hasWriteSchemaSeq = c.schemaSeq.Load(), true
 	}
 	ts.noteWrittenTree(pw.TreeName)
-	ts.pendingWrites = append(ts.pendingWrites, pw)
-	if len(ts.pendingWrites) > 1 {
-		if ts.pendingWriteMap == nil {
-			rebuildPendingWriteMap(ts)
-		} else {
-			ts.notePendingWrite(len(ts.pendingWrites) - 1)
-		}
-	}
+	ts.appendPending(pw)
 	if ts.treeCache == nil {
 		ts.treeCache = make(map[string]btree.TreeStore, 4)
 	}
@@ -2643,25 +2635,6 @@ func (c *Catalog) appendPendingWriteTs(ts *catalogTxnState, pw PendingWrite) err
 		}
 	}
 	return nil
-}
-
-// rebuildPendingWriteMap rebuilds the map index from the pendingWrites slice.
-// Call this after rolling back or truncating pending writes.
-func rebuildPendingWriteMap(ts *catalogTxnState) {
-	ts.resetPendingIndexOverlay()
-	ts.pendingBytes = 0
-	for _, pw := range ts.pendingWrites {
-		ts.pendingBytes += pendingWriteSize(pw)
-	}
-	if len(ts.pendingWrites) == 0 {
-		ts.pendingWriteMap = nil
-		ts.resetPendingIndexOverlay()
-		return
-	}
-	ts.pendingWriteMap = make(map[string]*pendingTreeWrites, 4) // keyed by tree
-	for i := range ts.pendingWrites {
-		ts.notePendingWrite(i)
-	}
 }
 
 // keyInPendingWrites reports whether the given table/key already exists in the
@@ -2678,7 +2651,7 @@ func (c *Catalog) keyInPendingWrites(tableName string, key string, numCols int) 
 // (a pending soft-delete frees the key for re-insert).
 func (c *Catalog) pendingKeyState(tableName string, key string, numCols int) (exists, live bool) {
 	ts := c.getCurrentTxn()
-	if ts == nil || len(ts.pendingWrites) == 0 {
+	if ts == nil || ts.pendingLen() == 0 {
 		return false, false
 	}
 	pendingDeleted := func(value []byte) bool {
@@ -2692,7 +2665,7 @@ func (c *Catalog) pendingKeyState(tableName string, key string, numCols int) (ex
 		}
 		return true, !pendingDeleted(pw.Value)
 	}
-	for _, pw := range ts.pendingWrites {
+	for _, pw := range ts.pendingFrom(0) {
 		if pw.TreeName == tableName && pw.Key == key {
 			return true, !pendingDeleted(pw.Value)
 		}
@@ -2707,7 +2680,7 @@ func (c *Catalog) pendingKeyState(tableName string, key string, numCols int) (ex
 // while one taken by a pending insert is still rejected (read-your-writes).
 func (c *Catalog) indexKeyPendingState(indexName string, key string) int {
 	ts := c.getCurrentTxn()
-	if ts == nil || len(ts.pendingWrites) == 0 {
+	if ts == nil || ts.pendingLen() == 0 {
 		return 0
 	}
 	return ts.pendingIndexKeyState(indexName, key)
@@ -2969,7 +2942,7 @@ func (c *Catalog) schemaChangedSince(ts *catalogTxnState) bool {
 	if !ts.hasWriteSchemaSeq || c.schemaSeq.Load() <= ts.writeSchemaSeq {
 		return false
 	}
-	for _, pw := range ts.pendingWrites {
+	for _, pw := range ts.pendingFrom(0) {
 		if v, ok := c.schemaChangedAt.Load(strings.ToLower(logicalTreeName(pw.TreeName))); ok && v.(uint64) > ts.writeSchemaSeq {
 			return true
 		}

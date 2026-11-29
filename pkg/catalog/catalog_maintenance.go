@@ -1419,14 +1419,14 @@ func (c *Catalog) vacuumDeleteIfUnchanged(tree btree.TreeStore, treeName string,
 func (c *Catalog) noteCommittedTombstones(ts *catalogTxnState) {
 	type treeKey struct{ tree, key string }
 	var last map[treeKey]int
-	if len(ts.pendingWrites) > 1 {
-		last = make(map[treeKey]int, len(ts.pendingWrites))
-		for i, pw := range ts.pendingWrites {
+	if ts.pendingLen() > 1 {
+		last = make(map[treeKey]int, ts.pendingLen())
+		for i, pw := range ts.pendingFrom(0) {
 			last[treeKey{pw.TreeName, pw.Key}] = i
 		}
 	}
 	var dead map[string]int64
-	for i, pw := range ts.pendingWrites {
+	for i, pw := range ts.pendingFrom(0) {
 		if last != nil && last[treeKey{pw.TreeName, pw.Key}] != i {
 			continue
 		}

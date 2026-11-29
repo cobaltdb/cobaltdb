@@ -149,7 +149,7 @@ func (c *Catalog) orderedLimitShape(table *TableDef, stmt *query.SelectStmt, arg
 	if want <= 0 || want > maxOrderedPKRows {
 		return nil, false, 0, false
 	}
-	if ts := c.getCurrentTxn(); ts != nil && len(ts.pendingWrites) > 0 {
+	if ts := c.getCurrentTxn(); ts != nil && ts.pendingLen() > 0 {
 		if _, has := ts.getPendingWriteMap()[table.Name]; has {
 			return nil, false, 0, false // its rows are not in the trees yet
 		}

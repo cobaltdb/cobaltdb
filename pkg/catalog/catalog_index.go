@@ -144,7 +144,7 @@ func (c *Catalog) CreateIndex(stmt *query.CreateIndexStmt) (err error) {
 
 func (c *Catalog) pendingWritesForTable(tableName string) *pendingTreeWrites {
 	ts := c.getCurrentTxn()
-	if ts == nil || len(ts.pendingWrites) == 0 {
+	if ts == nil || ts.pendingLen() == 0 {
 		return nil
 	}
 	return ts.getPendingWriteMap()[tableName]
@@ -420,7 +420,7 @@ func (c *Catalog) useIndexForQueryWithArgs(tableName string, where query.Express
 	// each statement of a transaction cost O(rows written): 20,000
 	// `UPDATE ... WHERE id = ?` in one transaction took 139 s.
 	ts := c.getCurrentTxn()
-	if ts == nil || len(ts.pendingWrites) == 0 {
+	if ts == nil || ts.pendingLen() == 0 {
 		return keys, true, nil
 	}
 	pending, has := ts.getPendingWriteMap()[tableName]
@@ -881,7 +881,7 @@ func (c *Catalog) pkRangeKeys(tableName, colName string, from, to int64) ([]stri
 	// at COMMIT. Negative keys sort before formatKey(0) ("000...-5"), so a
 	// range from 0 takes every pending key below its end; they cannot
 	// match from > 0.
-	if ts := c.getCurrentTxn(); ts != nil && len(ts.pendingWrites) > 0 {
+	if ts := c.getCurrentTxn(); ts != nil && ts.pendingLen() > 0 {
 		var start []byte
 		if from > 0 {
 			start = []byte(formatKey(from))
@@ -1123,7 +1123,7 @@ func (c *Catalog) useIndexForExactMatch(idxName string, searchVal interface{}) (
 	// The index tree learns the transaction's own rows only at COMMIT. The
 	// overlay may repeat a row or name one the tree also has, so the keys
 	// are deduplicated (a repeated key returned its row twice).
-	if ts := c.getCurrentTxn(); ts != nil && len(ts.pendingWrites) > 0 {
+	if ts := c.getCurrentTxn(); ts != nil && ts.pendingLen() > 0 {
 		if own := ts.pendingIndexRows(idxName, indexKey); len(own) > 0 {
 			result = append(result, own...)
 			defer func() { result = sortedUniqueKeys(result) }()

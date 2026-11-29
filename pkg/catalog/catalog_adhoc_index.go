@@ -66,7 +66,7 @@ func (idx *adhocIndex) current(ts *catalogTxnState) bool {
 	if ts != idx.ts {
 		return false
 	}
-	return ts == nil || (ts.txnID == idx.txnID && len(ts.undoLog) == idx.undo && len(ts.pendingWrites) >= idx.synced)
+	return ts == nil || (ts.txnID == idx.txnID && len(ts.undoLog) == idx.undo && ts.pendingLen() >= idx.synced)
 }
 
 // adhocIndexKeys returns the candidate row keys for where from a statement
@@ -140,8 +140,8 @@ func (c *Catalog) adhocIndexKeys(tableName string, where query.Expression, args 
 	}
 	idx := p.idx
 	if ts != nil {
-		for ; idx.synced < len(ts.pendingWrites); idx.synced++ {
-			if pw := ts.pendingWrites[idx.synced]; pw.TreeName == tableName {
+		for ; idx.synced < ts.pendingLen(); idx.synced++ {
+			if pw := ts.pendingAt(idx.synced); pw.TreeName == tableName {
 				if err := idx.add(pw.Key, pw.Value, len(table.Columns)); err != nil {
 					p.idx = nil // let the scan report it
 					return nil, false
@@ -214,7 +214,7 @@ func (c *Catalog) buildAdhocIndex(table *TableDef, tree interface {
 				return nil, err
 			}
 		}
-		idx.synced = len(ts.pendingWrites)
+		idx.synced = ts.pendingLen()
 	}
 	it, err := scanUnordered(c.tableTreeForRead(table.Name, c.tableTrees[table.Name]))
 	if err != nil {

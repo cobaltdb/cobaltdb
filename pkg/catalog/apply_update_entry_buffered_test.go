@@ -46,10 +46,10 @@ func TestBufferUpdateEntryBasic(t *testing.T) {
 	}
 
 	// ts.pendingWrites must have exactly one entry with the correct fields.
-	if len(ts.pendingWrites) != 1 {
-		t.Fatalf("pendingWrites len=%d, want 1", len(ts.pendingWrites))
+	if ts.pendingLen() != 1 {
+		t.Fatalf("pendingWrites len=%d, want 1", ts.pendingLen())
 	}
-	pw := ts.pendingWrites[0]
+	pw := ts.pendingAt(0)
 	if pw.TreeName != "buf_basic" {
 		t.Errorf("pw.TreeName=%q, want %q", pw.TreeName, "buf_basic")
 	}

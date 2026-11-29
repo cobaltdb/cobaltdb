@@ -375,7 +375,7 @@ func (c *Catalog) joinRowsByIndex(join *query.JoinClause, left [][]interface{}, 
 			continue
 		}
 		// The index trees learn a transaction's writes at COMMIT.
-		if ts := c.getCurrentTxn(); ts != nil && len(ts.pendingWrites) > 0 {
+		if ts := c.getCurrentTxn(); ts != nil && ts.pendingLen() > 0 {
 			for k := range ts.getPendingWriteMap()[table.Name].keys() {
 				keys = append(keys, k)
 			}
@@ -457,7 +457,7 @@ func (c *Catalog) joinRowsByCompositeIndex(join *query.JoinClause, table *TableD
 		keys = append(keys, found...)
 	}
 	// The index trees learn a transaction's writes at COMMIT.
-	if ts := c.getCurrentTxn(); ts != nil && len(ts.pendingWrites) > 0 {
+	if ts := c.getCurrentTxn(); ts != nil && ts.pendingLen() > 0 {
 		for k := range ts.getPendingWriteMap()[table.Name].keys() {
 			keys = append(keys, k)
 		}
@@ -474,7 +474,7 @@ func (c *Catalog) joinRowsByCompositeIndex(join *query.JoinClause, table *TableD
 func (c *Catalog) liveRowsByKeys(table *TableDef, keys []string) ([][]interface{}, error) {
 	tree := c.tableTrees[table.Name]
 	var pending *pendingTreeWrites
-	if ts := c.getCurrentTxn(); ts != nil && len(ts.pendingWrites) > 0 {
+	if ts := c.getCurrentTxn(); ts != nil && ts.pendingLen() > 0 {
 		pending = ts.getPendingWriteMap()[table.Name]
 	}
 	if !sort.StringsAreSorted(keys) {

@@ -56,7 +56,7 @@ func (cat *Catalog) tryCountStarFastPath(stmt *query.SelectStmt, args []interfac
 	// If there are pending buffered writes for this table, the fast path
 	// will miss uncommitted INSERT/UPDATE/DELETE. Fall back to normal scan
 	// so read-your-writes works correctly.
-	if ts := cat.getCurrentTxn(); ts != nil && len(ts.pendingWrites) > 0 {
+	if ts := cat.getCurrentTxn(); ts != nil && ts.pendingLen() > 0 {
 		if _, ok := ts.getPendingWriteMap()[stmt.From.Name]; ok {
 			return nil, nil, false, nil
 		}
@@ -279,7 +279,7 @@ func (cat *Catalog) trySimpleAggregateFastPath(stmt *query.SelectStmt, args []in
 	// If there are pending buffered writes for this table, the fast path
 	// will miss uncommitted INSERT/UPDATE/DELETE. Fall back to normal scan
 	// so read-your-writes works correctly.
-	if ts := cat.getCurrentTxn(); ts != nil && len(ts.pendingWrites) > 0 {
+	if ts := cat.getCurrentTxn(); ts != nil && ts.pendingLen() > 0 {
 		if _, ok := ts.getPendingWriteMap()[stmt.From.Name]; ok {
 			return nil, nil, false, nil
 		}

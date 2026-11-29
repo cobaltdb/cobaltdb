@@ -35,7 +35,7 @@ type fkChildScan struct {
 // noteCommittedTables counts a commit of each table ts wrote.
 func (c *Catalog) noteCommittedTables(ts *catalogTxnState) {
 	seen := map[string]bool{}
-	for _, pw := range ts.pendingWrites {
+	for _, pw := range ts.pendingFrom(0) {
 		name := strings.ToLower(logicalTreeName(pw.TreeName))
 		if !seen[name] {
 			seen[name] = true
@@ -165,7 +165,7 @@ func (c *Catalog) readsInWriteShard(ts *catalogTxnState) bool {
 	if len(ts.readValues) == 0 {
 		return true
 	}
-	pw := ts.pendingWrites[0]
+	pw := ts.pendingAt(0)
 	shard := c.commitLockIdx(pw.TreeName, pw.Key)
 	for wk := range ts.readValues {
 		if c.commitLockIdx(wk.TreeName, wk.Key) != shard {

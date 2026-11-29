@@ -47,7 +47,7 @@ func TestTransactionRangeLookupsSeeOwnRowsInRange(t *testing.T) {
 	exec("UPDATE t SET s = 'p1100' WHERE id = 1000")    // two rows share a value
 	exec("INSERT INTO t VALUES (1500, 'k0100a', 1500)") // pending row in the k range
 	exec("INSERT INTO t VALUES (-5, 'neg', -5)")        // negative key: sorts before 0
-	if n := len(cat.getCurrentTxn().pendingWrites); n < 300 {
+	if n := cat.getCurrentTxn().pendingLen(); n < 300 {
 		t.Fatalf("%d buffered writes: the transaction is not buffering", n)
 	}
 

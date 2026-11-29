@@ -173,7 +173,7 @@ func (c *Catalog) MarkStatement() StatementMark {
 	ts.stmt = statementMark{
 		active:  true,
 		undoPos: len(ts.undoLog),
-		pwPos:   len(ts.pendingWrites),
+		pwPos:   ts.pendingLen(),
 		readPos: len(ts.readOrder),
 	}
 	return StatementMark{statementMark: ts.stmt, ok: true}

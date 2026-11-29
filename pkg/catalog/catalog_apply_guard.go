@@ -73,7 +73,7 @@ func (c *Catalog) beginApply(trees []string) func() {
 // beginApplyPending marks the trees of ts's pending writes.
 func (c *Catalog) beginApplyPending(ts *catalogTxnState) func() {
 	trees := make([]string, 0, 2)
-	for _, pw := range ts.pendingWrites {
+	for _, pw := range ts.pendingFrom(0) {
 		trees = append(trees, pw.TreeName)
 	}
 	return c.beginApply(trees)

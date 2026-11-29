@@ -161,7 +161,7 @@ func (c *Catalog) Update(ctx context.Context, stmt *query.UpdateStmt, args []int
 
 	pendingWriteStartPos := 0
 	if ts != nil {
-		pendingWriteStartPos = len(ts.pendingWrites)
+		pendingWriteStartPos = ts.pendingLen()
 	}
 	for _, entry := range entries {
 		trigErr := c.runBeforeUpdateTriggers(table, entry.newRow, args, hasBeforeTrigger(snap.triggers), func() error {
@@ -169,8 +169,7 @@ func (c *Catalog) Update(ctx context.Context, stmt *query.UpdateStmt, args []int
 		})
 		if trigErr != nil {
 			if ts != nil {
-				ts.pendingWrites = ts.pendingWrites[:pendingWriteStartPos]
-				rebuildPendingWriteMap(ts)
+				ts.truncatePending(pendingWriteStartPos)
 			}
 			return 0, rowsAffected, fmt.Errorf("BEFORE UPDATE trigger failed: %w", trigErr)
 		}
@@ -183,8 +182,7 @@ func (c *Catalog) Update(ctx context.Context, stmt *query.UpdateStmt, args []int
 			returningRow, cols, err := c.evaluateReturning(stmt.Returning, entry.newRow, table, args)
 			if err != nil {
 				if ts != nil {
-					ts.pendingWrites = ts.pendingWrites[:pendingWriteStartPos]
-					rebuildPendingWriteMap(ts)
+					ts.truncatePending(pendingWriteStartPos)
 				}
 				return 0, rowsAffected, fmt.Errorf("RETURNING clause failed: %w", err)
 			}
@@ -206,8 +204,7 @@ func (c *Catalog) Update(ctx context.Context, stmt *query.UpdateStmt, args []int
 	}
 	if err := c.bufferUpdateEntries(table, stmt, entries, ts, afterRow); err != nil {
 		if ts != nil {
-			ts.pendingWrites = ts.pendingWrites[:pendingWriteStartPos]
-			rebuildPendingWriteMap(ts)
+			ts.truncatePending(pendingWriteStartPos)
 		}
 		return 0, rowsAffected, err
 	}
@@ -798,7 +795,7 @@ func (c *Catalog) updateLocked(ctx context.Context, stmt *query.UpdateStmt, args
 	// pending writes back to this marker.
 	pendingWriteStartPos := 0
 	if ts != nil {
-		pendingWriteStartPos = len(ts.pendingWrites)
+		pendingWriteStartPos = ts.pendingLen()
 	}
 
 	// Phase 2: validate constraints — execute BEFORE UPDATE triggers
@@ -1012,8 +1009,7 @@ func (c *Catalog) validateUpdateConstraints(
 		})
 		if trigErr != nil {
 			if ts != nil {
-				ts.pendingWrites = ts.pendingWrites[:pendingWriteStartPos]
-				rebuildPendingWriteMap(ts)
+				ts.truncatePending(pendingWriteStartPos)
 			}
 			return nil, nil, fmt.Errorf("BEFORE UPDATE trigger failed: %w", trigErr)
 		}
@@ -1026,8 +1022,7 @@ func (c *Catalog) validateUpdateConstraints(
 			returningRow, cols, err := c.evaluateReturning(stmt.Returning, entry.newRow, table, args)
 			if err != nil {
 				if ts != nil {
-					ts.pendingWrites = ts.pendingWrites[:pendingWriteStartPos]
-					rebuildPendingWriteMap(ts)
+					ts.truncatePending(pendingWriteStartPos)
 				}
 				return nil, nil, fmt.Errorf("RETURNING clause failed: %w", err)
 			}
@@ -1077,8 +1072,7 @@ func (c *Catalog) applyUpdateIndexes(
 	if useBuffer {
 		if err := c.bufferUpdateEntries(table, stmt, entries, ts, afterRow); err != nil {
 			if ts != nil {
-				ts.pendingWrites = ts.pendingWrites[:pendingWriteStartPos]
-				rebuildPendingWriteMap(ts)
+				ts.truncatePending(pendingWriteStartPos)
 			}
 			return err
 		}
@@ -2560,7 +2554,7 @@ func (c *Catalog) bufferUpdateEntries(table *TableDef, stmt *query.UpdateStmt, e
 	untrackReferenceRows := fke.trackUpdatingReferenceRows(stmt.Table, entries)
 	defer untrackReferenceRows()
 	for _, entry := range entries {
-		written := len(ts.pendingWrites)
+		written := ts.pendingLen()
 		if fkErr := fke.OnUpdateRow(context.Background(), stmt.Table, entry.oldRow, entry.newRow); fkErr != nil {
 			return fmt.Errorf("foreign key constraint: %w", fkErr)
 		}
@@ -2568,7 +2562,7 @@ func (c *Catalog) bufferUpdateEntries(table *TableDef, stmt *query.UpdateStmt, e
 		// it already: update the row as the cascade left it, or its index
 		// entries are stale and the new value counts as its own duplicate
 		// (applyUpdateEntries does the same on the direct path).
-		if len(ts.pendingWrites) > written {
+		if ts.pendingLen() > written {
 			if pw, ok := ts.getPendingWriteMap()[entry.treeName].get(string(entry.key)); ok {
 				if row, live, err := decodeLiveRow(pw.Value, len(table.Columns)); err == nil && live {
 					entry.oldRow = row

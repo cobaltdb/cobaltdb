@@ -53,10 +53,10 @@ func TestApplyDeleteEntryBufferedBasic(t *testing.T) {
 	}
 
 	// The pending-writes list must contain exactly one entry.
-	if len(ts.pendingWrites) != 1 {
-		t.Fatalf("ts.pendingWrites len=%d, want 1", len(ts.pendingWrites))
+	if ts.pendingLen() != 1 {
+		t.Fatalf("ts.pendingWrites len=%d, want 1", ts.pendingLen())
 	}
-	pw := ts.pendingWrites[0]
+	pw := ts.pendingAt(0)
 	if pw.TreeName != "delbuf_dir1" {
 		t.Fatalf("pw.TreeName=%q, want delbuf_dir1", pw.TreeName)
 	}
@@ -113,10 +113,10 @@ func TestApplyDeleteEntryBufferedIdxUpdatesForUniqueIndex(t *testing.T) {
 		t.Fatalf("applyDeleteEntryBuffered: %v", err)
 	}
 
-	if len(ts.pendingWrites) != 1 {
-		t.Fatalf("ts.pendingWrites len=%d, want 1", len(ts.pendingWrites))
+	if ts.pendingLen() != 1 {
+		t.Fatalf("ts.pendingWrites len=%d, want 1", ts.pendingLen())
 	}
-	pw := ts.pendingWrites[0]
+	pw := ts.pendingAt(0)
 	if len(pw.IndexUpdates) != 1 {
 		t.Fatalf("pw.IndexUpdates=%v, want 1 entry (one non-unique index)", pw.IndexUpdates)
 	}

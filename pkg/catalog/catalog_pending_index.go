@@ -79,11 +79,11 @@ func (ts *catalogTxnState) pendingIndexKeyState(idxName, key string) int {
 // ts.pendingWrites and returns it.
 func (ts *catalogTxnState) syncPendingIndexOverlay() *pendingIndexOverlay {
 	o := &ts.pendingIdx
-	if o.upTo > len(ts.pendingWrites) {
+	if o.upTo > ts.pendingLen() {
 		*o = pendingIndexOverlay{} // truncated without a reset
 	}
-	for ; o.upTo < len(ts.pendingWrites); o.upTo++ {
-		pw := ts.pendingWrites[o.upTo]
+	for ; o.upTo < ts.pendingLen(); o.upTo++ {
+		pw := ts.pendingAt(o.upTo)
 		if o.trees == nil {
 			o.trees = make(map[string]*pendingKeySet)
 		}

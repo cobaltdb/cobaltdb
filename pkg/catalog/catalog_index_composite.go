@@ -173,7 +173,7 @@ func (c *Catalog) compositeRangeKeys(tableName string, where query.Expression, a
 		end = prefix + "S:" + escapeNULs(b.hi) + "\xff"
 	}
 	var result []string
-	if ts := c.getCurrentTxn(); ts != nil && len(ts.pendingWrites) > 0 {
+	if ts := c.getCurrentTxn(); ts != nil && ts.pendingLen() > 0 {
 		result = append(result, ts.pendingIndexRangeRows(bestName, []byte(start), []byte(end))...)
 	}
 	iter, err := tree.Scan([]byte(start), []byte(end))
@@ -268,7 +268,7 @@ func (c *Catalog) compositePrefixLookup(tableName, bestName string, bestK int, e
 	}
 	prefix := strings.Join(parts, "\x00")
 	var result []string
-	if ts := c.getCurrentTxn(); ts != nil && len(ts.pendingWrites) > 0 {
+	if ts := c.getCurrentTxn(); ts != nil && ts.pendingLen() > 0 {
 		result = append(result, ts.pendingIndexRows(bestName, prefix)...)
 	}
 	if idx.Unique && bestK == len(idx.Columns) {
@@ -374,7 +374,7 @@ func (c *Catalog) compositePKKeys(tableName string, eqs map[string]compositeEqua
 	if err != nil || !complete {
 		return nil, false, err // a quarter of the table or more: scan
 	}
-	if ts := c.getCurrentTxn(); ts != nil && len(ts.pendingWrites) > 0 {
+	if ts := c.getCurrentTxn(); ts != nil && ts.pendingLen() > 0 {
 		if own := ts.pendingTreeRangeKeys(tableName, []byte(start), []byte(end)); len(own) > 0 {
 			keys = append(append([]string(nil), keys...), own...)
 		}

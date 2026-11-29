@@ -2906,7 +2906,7 @@ func (c *Catalog) executeTriggerBody(ctx context.Context, triggerName string, bo
 	}
 
 	undoStart := len(ts.undoLog)
-	pendingStart := len(ts.pendingWrites)
+	pendingStart := ts.pendingLen()
 	finish := func() {
 		if createdTxn {
 			ts.txnActive = false
@@ -2926,9 +2926,7 @@ func (c *Catalog) executeTriggerBody(ctx context.Context, triggerName string, bo
 
 	if createdTxn {
 		ts.undoLog = ts.undoLog[:0]
-		ts.pendingWrites = ts.pendingWrites[:0]
-		ts.pendingWriteMap = nil
-		ts.resetPendingIndexOverlay()
+		ts.clearPending()
 		ts.writtenTrees.Store(nil)
 	}
 	finish()
@@ -2945,8 +2943,7 @@ func (c *Catalog) rollbackTriggerBodyEffects(ts *catalogTxnState, undoStart int,
 		rollbackErr = c.reverseIndexChanges(entry, "trigger rollback", rollbackErr)
 	}
 	ts.undoLog = ts.undoLog[:undoStart]
-	ts.pendingWrites = ts.pendingWrites[:pendingStart]
-	rebuildPendingWriteMap(ts)
+	ts.truncatePending(pendingStart)
 	return rollbackErr
 }
 

@@ -2047,10 +2047,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   value validation covers a reader that begins meanwhile), and
   `pruneVersions` remakes a shard's map once it holds under a quarter of
   its peak. `pendingWriteMap` holds, per tree,
-  each key's position in `pendingWrites` (`pendingTreeWrites`,
-  `catalog_pending_writes.go`; read it with get/has/all): every
-  truncation of `pendingWrites` must call `rebuildPendingWriteMap`, and
-  entries are never rewritten in place. `readValues` holds a signature
+  each key's position among the buffered writes (`pendingTreeWrites`,
+  `catalog_pending_writes.go`; read it with get/has/all). The writes
+  themselves are read and changed only through `pendingLen`, `pendingAt`,
+  `pendingFrom`, `appendPending`, `truncatePending` and `clearPending`
+  (the slice `pendingMem` is private to that file), and entries are
+  never rewritten in place. `readValues` holds a signature
   of each value read (`readSig`, `sigOf`: 64-bit maphash, length,
   presence; `catalog_read_sig.go`), compared with `readSig.same` by
   COMMIT and `lockRowForWrite`, and the manager version read with it

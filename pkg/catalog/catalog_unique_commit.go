@@ -54,7 +54,7 @@ func uniqueColumnLockTree(table, column string) string {
 // constraints touched by the transaction's pending writes. It returns nil
 // when no pending write touches a table with a UNIQUE column or index.
 func (c *Catalog) snapshotUniqueChecksForCommit(ts *catalogTxnState) *uniqueCommitSnapshot {
-	if ts == nil || len(ts.pendingWrites) == 0 {
+	if ts == nil || ts.pendingLen() == 0 {
 		return nil
 	}
 	c.mu.RLock()

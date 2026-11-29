@@ -147,7 +147,7 @@ func (c *Catalog) Delete(ctx context.Context, stmt *query.DeleteStmt, args []int
 
 	pendingWriteStartPos := 0
 	if ts != nil {
-		pendingWriteStartPos = len(ts.pendingWrites)
+		pendingWriteStartPos = ts.pendingLen()
 	}
 
 	var returningRows [][]interface{}
@@ -157,8 +157,7 @@ func (c *Catalog) Delete(ctx context.Context, stmt *query.DeleteStmt, args []int
 			returningRow, cols, err := c.evaluateReturning(stmt.Returning, entry.row, table, args)
 			if err != nil {
 				if ts != nil {
-					ts.pendingWrites = ts.pendingWrites[:pendingWriteStartPos]
-					rebuildPendingWriteMap(ts)
+					ts.truncatePending(pendingWriteStartPos)
 				}
 				return 0, rowsAffected, fmt.Errorf("RETURNING clause failed: %w", err)
 			}
@@ -171,8 +170,7 @@ func (c *Catalog) Delete(ctx context.Context, stmt *query.DeleteStmt, args []int
 
 	if err := c.bufferDeleteEntries(ctx, table, stmt, entries, ts); err != nil {
 		if ts != nil {
-			ts.pendingWrites = ts.pendingWrites[:pendingWriteStartPos]
-			rebuildPendingWriteMap(ts)
+			ts.truncatePending(pendingWriteStartPos)
 		}
 		if vErr := c.restoreVectorIndexesForDelete(table, entries); vErr != nil {
 			return 0, rowsAffected, fmt.Errorf("%w; vector index restore failed: %v", err, vErr)
@@ -419,7 +417,7 @@ func (c *Catalog) deleteLocked(ctx context.Context, stmt *query.DeleteStmt, args
 	// Track pending-write start position for statement-level rollback in buffered mode.
 	pendingWriteStartPos := 0
 	if ts != nil {
-		pendingWriteStartPos = len(ts.pendingWrites)
+		pendingWriteStartPos = ts.pendingLen()
 	}
 
 	var returningRows [][]interface{}
@@ -429,8 +427,7 @@ func (c *Catalog) deleteLocked(ctx context.Context, stmt *query.DeleteStmt, args
 			returningRow, cols, err := c.evaluateReturning(stmt.Returning, entry.row, table, args)
 			if err != nil {
 				if ts != nil {
-					ts.pendingWrites = ts.pendingWrites[:pendingWriteStartPos]
-					rebuildPendingWriteMap(ts)
+					ts.truncatePending(pendingWriteStartPos)
 				}
 				return 0, rowsAffected, fmt.Errorf("RETURNING clause failed: %w", err)
 			}
@@ -445,8 +442,7 @@ func (c *Catalog) deleteLocked(ctx context.Context, stmt *query.DeleteStmt, args
 	if useBuffer {
 		if err := c.bufferDeleteEntries(ctx, table, stmt, entries, ts); err != nil {
 			if ts != nil {
-				ts.pendingWrites = ts.pendingWrites[:pendingWriteStartPos]
-				rebuildPendingWriteMap(ts)
+				ts.truncatePending(pendingWriteStartPos)
 			}
 			if vErr := c.restoreVectorIndexesForDelete(table, entries); vErr != nil {
 				return 0, rowsAffected, fmt.Errorf("%w; vector index restore failed: %v", err, vErr)

@@ -172,7 +172,7 @@ func (c *Catalog) textRangeKeys(tableName, colName string, lo, hi *textRangeBoun
 	// The index tree learns the transaction's own rows at COMMIT; the
 	// pending index overlay names those in the range, so the keys are
 	// complete (indexCandidateKeys reports them so).
-	if ts := c.getCurrentTxn(); ts != nil && len(ts.pendingWrites) > 0 {
+	if ts := c.getCurrentTxn(); ts != nil && ts.pendingLen() > 0 {
 		keys = append(keys, ts.pendingIndexRangeRows(idxName, nil, []byte("S:"))...)
 		keys = append(keys, ts.pendingIndexRangeRows(idxName, []byte(start), []byte(end))...)
 	}
