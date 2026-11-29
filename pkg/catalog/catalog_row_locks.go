@@ -343,7 +343,7 @@ func (c *Catalog) lockRowForWrite(ts *catalogTxnState, pw *PendingWrite) error {
 		return nil
 	}
 	current, err := readCommitValidationValue(tree, pw.TreeName, pw.Key)
-	if err != nil || read == sigOf(current) {
+	if err != nil || read.same(current) {
 		return nil
 	}
 	if !ownRead && !readInCurrentStatement(ts, wk) {
@@ -441,12 +441,8 @@ func (c *Catalog) RollbackStatement(m StatementMark) error {
 	// Reads first made by the statement: its re-run reads the rows again,
 	// and a stale value kept here (first read wins) would fail COMMIT.
 	if m.readPos < len(ts.readOrder) {
-		mt, _ := ts.managerTxn.(*txn.Transaction)
 		for _, wk := range ts.readOrder[m.readPos:] {
-			delete(ts.readValues, wk)
-			if mt != nil {
-				mt.DropRead(wk.TreeName, wk.Key)
-			}
+			delete(ts.readValues, wk) // the manager reads versions from here (EachRead)
 		}
 		ts.readOrder = ts.readOrder[:m.readPos]
 	}

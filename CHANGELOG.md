@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- The transaction manager no longer keeps its own map of the versions a
+  transaction read: they are kept with the catalog's read signatures and
+  validated at COMMIT from there. A 500,000 row UPDATE inside a
+  transaction held 539 MB before COMMIT, now 497 MB.
 - A transaction keeps a 64-bit signature of each row it read for COMMIT's
   validation instead of a copy of the row, and rows encoded on their own
   (UPDATE, DELETE tombstones) are sized for their values instead of up to

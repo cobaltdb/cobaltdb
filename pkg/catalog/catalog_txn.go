@@ -671,7 +671,7 @@ func (c *Catalog) commitTransaction(durable *func() error) error {
 							c.commitMu[shard].Unlock()
 							return err
 						}
-						if originalValue != sigOf(currentValue) {
+						if !originalValue.same(currentValue) {
 							c.commitMu[shard].Unlock()
 							return readConflictError(wk.TreeName)
 						}
@@ -683,6 +683,7 @@ func (c *Catalog) commitTransaction(durable *func() error) error {
 				}
 
 				mt.SetWriteSource(ts)
+				mt.SetReadSource(ts)
 				wait, err := mt.CommitDeferred()
 				if err != nil {
 					c.commitMu[shard].Unlock()
@@ -927,7 +928,7 @@ func (c *Catalog) applyCommittedBatchWrites(
 			if err != nil {
 				return err
 			}
-			if originalValue != sigOf(currentValue) {
+			if !originalValue.same(currentValue) {
 				return readConflictError(wk.TreeName)
 			}
 		}
@@ -957,6 +958,7 @@ func (c *Catalog) applyCommittedBatchWrites(
 	}
 
 	mt.SetWriteSource(ts)
+	mt.SetReadSource(ts)
 	wait, err := mt.CommitDeferred()
 	if err != nil {
 		return fmt.Errorf("txn manager commit: %w", err)
@@ -2511,7 +2513,15 @@ func (c *Catalog) recordManagerRead(treeName string, key string, valueData []byt
 		if _, seen := ts.readValues[wk2]; seen {
 			return
 		}
-		ts.readValues[wk2] = sigOf(valueData)
+		sig := sigOf(valueData)
+		if c.isBufferedMode() {
+			if mt, ok := c.getCurrentManagerTxn().(*txn.Transaction); ok && mt != nil {
+				if mgr, ok := c.txnManager.(*txn.Manager); ok && mgr != nil {
+					sig.ver, sig.managed = mgr.GetCurrentVersion(treeName, key), true
+				}
+			}
+		}
+		ts.readValues[wk2] = sig
 		ts.readOrder = append(ts.readOrder, wk2)
 		// Cache tree reference so CommitTransaction doesn't need c.mu.
 		if ts.treeCache == nil {
@@ -2521,21 +2531,6 @@ func (c *Catalog) recordManagerRead(treeName string, key string, valueData []byt
 			ts.treeCache[treeName] = tree
 		}
 	}
-
-	if !c.isBufferedMode() {
-		return
-	}
-
-	mt, ok := c.getCurrentManagerTxn().(*txn.Transaction)
-	if !ok || mt == nil {
-		return
-	}
-	mgr, ok := c.txnManager.(*txn.Manager)
-	if !ok || mgr == nil {
-		return
-	}
-	ver := mgr.GetCurrentVersion(treeName, key)
-	mt.SetReadVersion(treeName, key, ver)
 }
 
 // recordManagerReadTs is the ts-cached variant of recordManagerRead.
@@ -2555,7 +2550,15 @@ func (c *Catalog) recordManagerReadTs(ts *catalogTxnState, treeName string, key 
 	if _, seen := ts.readValues[wk2]; seen {
 		return
 	}
-	ts.readValues[wk2] = sigOf(valueData)
+	sig := sigOf(valueData)
+	if c.enableBufferedWrites && c.txnManager != nil && ts.managerTxn != nil && ts.txnActive {
+		if mt, ok := ts.managerTxn.(*txn.Transaction); ok && mt != nil {
+			if mgr, ok := c.txnManager.(*txn.Manager); ok && mgr != nil {
+				sig.ver, sig.managed = mgr.GetCurrentVersion(treeName, key), true
+			}
+		}
+	}
+	ts.readValues[wk2] = sig
 	ts.readOrder = append(ts.readOrder, wk2)
 	if ts.treeCache == nil {
 		ts.treeCache = make(map[string]btree.TreeStore, 4)
@@ -2563,20 +2566,6 @@ func (c *Catalog) recordManagerReadTs(ts *catalogTxnState, treeName string, key 
 	if ts.treeCache[treeName] == nil && tree != nil {
 		ts.treeCache[treeName] = tree // not c.tableTrees: see recordManagerRead
 	}
-
-	if !c.enableBufferedWrites || c.txnManager == nil || ts.managerTxn == nil || !ts.txnActive {
-		return
-	}
-	mt, ok := ts.managerTxn.(*txn.Transaction)
-	if !ok || mt == nil {
-		return
-	}
-	mgr, ok := c.txnManager.(*txn.Manager)
-	if !ok || mgr == nil {
-		return
-	}
-	ver := mgr.GetCurrentVersion(treeName, key)
-	mt.SetReadVersion(treeName, key, ver)
 }
 
 // isBufferedMode returns true when the current transaction should buffer

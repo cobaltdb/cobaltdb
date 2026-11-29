@@ -122,8 +122,10 @@ type Transaction struct {
 	ReadSet   map[WriteKey]uint64 // key → version read
 	WriteSet  map[WriteKey][]byte // key → new value (buffered writes)
 	// writeSource, when set, gives the writes COMMIT logs and publishes
-	// in place of WriteSet (SetWriteSource).
+	// in place of WriteSet (SetWriteSource); readSource the read versions
+	// it validates in place of ReadSet (SetReadSource).
 	writeSource WriteSource
+	readSource  ReadSource
 	mu          sync.Mutex
 	manager     *Manager
 
@@ -428,6 +430,7 @@ func (t *Transaction) rollbackLocked() error {
 	clear(t.WriteSet)
 	clear(t.ReadSet)
 	t.writeSource = nil
+	t.readSource = nil
 
 	// Release all locks under a single lockMu acquisition. releaseLockEntries
 	// acquires lockMu internally and never touches t.mu, so it is safe to call
@@ -567,6 +570,45 @@ func (t *Transaction) eachWrite(fn func(wk WriteKey, value []byte) bool) {
 		return
 	}
 	for wk, v := range t.WriteSet {
+		if !fn(wk, v) {
+			return
+		}
+	}
+}
+
+// ReadSource gives the versions a transaction read at COMMIT in place of
+// ReadSet (the catalog keeps them with its read signatures).
+type ReadSource interface {
+	ReadCount() int
+	EachRead(fn func(treeName, key string, version uint64) bool)
+}
+
+// SetReadSource makes src the transaction's read versions for COMMIT;
+// ReadSet is then not read.
+func (t *Transaction) SetReadSource(src ReadSource) {
+	t.mu.Lock()
+	t.readSource = src
+	t.mu.Unlock()
+}
+
+// readCount is the number of read versions COMMIT validates.
+func (t *Transaction) readCount() int {
+	if t.readSource != nil {
+		return t.readSource.ReadCount()
+	}
+	return len(t.ReadSet)
+}
+
+// eachRead calls fn with each key read and its version, until fn returns
+// false.
+func (t *Transaction) eachRead(fn func(wk WriteKey, version uint64) bool) {
+	if t.readSource != nil {
+		t.readSource.EachRead(func(treeName, key string, version uint64) bool {
+			return fn(WriteKey{TreeName: treeName, Key: key}, version)
+		})
+		return
+	}
+	for wk, v := range t.ReadSet {
 		if !fn(wk, v) {
 			return
 		}
@@ -1195,6 +1237,7 @@ func (m *Manager) RecycleTxn(txn *Transaction) {
 		clear(txn.WriteSet)
 	}
 	txn.writeSource = nil
+	txn.readSource = nil
 	txn.mu.Unlock()
 
 	if cancel != nil {
@@ -1308,8 +1351,9 @@ func (m *Manager) commitWithConflictDetection(txn *Transaction) (func() error, e
 			return false
 		})
 		shard := versionShardIdx(writeWk.TreeName, writeWk.Key)
+		nReads := txn.readCount()
 
-		if len(txn.ReadSet) == 0 {
+		if nReads == 0 {
 			m.versionShards[shard].mu.Lock()
 			wait, err := m.writeWALForCommit(txn)
 			if err != nil {
@@ -1322,13 +1366,13 @@ func (m *Manager) commitWithConflictDetection(txn *Transaction) (func() error, e
 			return wait, nil
 		}
 
-		if len(txn.ReadSet) == 1 {
+		if nReads == 1 {
 			var readWk WriteKey
 			var readVersion uint64
-			for wk, rv := range txn.ReadSet {
-				readWk = wk
-				readVersion = rv
-			}
+			txn.eachRead(func(wk WriteKey, rv uint64) bool {
+				readWk, readVersion = wk, rv
+				return false
+			})
 			if readWk == writeWk {
 				m.versionShards[shard].mu.Lock()
 				if txn.Isolation >= SnapshotIsolation {
@@ -1375,9 +1419,10 @@ func (m *Manager) commitWithConflictDetection(txn *Transaction) (func() error, e
 			shardExtra = append(shardExtra, s)
 		}
 	}
-	for wk := range txn.ReadSet {
+	txn.eachRead(func(wk WriteKey, _ uint64) bool {
 		addShard(versionShardIdx(wk.TreeName, wk.Key))
-	}
+		return true
+	})
 	txn.eachWrite(func(wk WriteKey, _ []byte) bool {
 		addShard(versionShardIdx(wk.TreeName, wk.Key))
 		return true
@@ -1399,17 +1444,17 @@ func (m *Manager) commitWithConflictDetection(txn *Transaction) (func() error, e
 
 	// 3. Conflict detection.
 	if txn.Isolation >= SnapshotIsolation {
-		for wk, readVersion := range txn.ReadSet {
+		conflict := false
+		txn.eachRead(func(wk WriteKey, readVersion uint64) bool {
 			currentVersion, exists := m.versionShards[versionShardIdx(wk.TreeName, wk.Key)].versions[wk]
-			if !exists {
-				continue
+			conflict = exists && currentVersion > readVersion
+			return !conflict
+		})
+		if conflict {
+			for i := len(sorted) - 1; i >= 0; i-- {
+				m.versionShards[sorted[i]].mu.Unlock()
 			}
-			if currentVersion > readVersion {
-				for i := len(sorted) - 1; i >= 0; i-- {
-					m.versionShards[sorted[i]].mu.Unlock()
-				}
-				return nil, ErrConflict
-			}
+			return nil, ErrConflict
 		}
 	}
 

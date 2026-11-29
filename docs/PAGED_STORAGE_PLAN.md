@@ -121,3 +121,28 @@ journal like any other write, so a crash during it leaves the old image.
 5. Streaming scans in the executor (full scans and joins no longer
    materialize whole tables); benchmarks (sysbench, bulk insert, 10M+
    rows with a small buffer pool).
+6. Bounded transaction memory. A transaction buffers its writes until
+   COMMIT, so a large LOAD DATA, INSERT ... SELECT, UPDATE or DELETE
+   held every row in memory several times over, and
+   `MaxTransactionWriteBytes` (512 MiB) refused it past ~1.4M rows.
+   Done: the pending-write maps hold positions (`pendingTreeWrites`),
+   row lock escalation past 65,536 locks per lock space, INSERTs note an
+   absent key on their write (`readAbsent`), the transaction manager
+   reads writes and read versions from the catalog at COMMIT
+   (`txn.WriteSource`, `txn.ReadSource`) instead of copies, reads are
+   kept as signatures (`readSig`), and large commits leave no conflict
+   versions behind. A 500,000 row INSERT ... SELECT held 687 MB before
+   COMMIT, now 321 MB; an UPDATE 1.17 GB, now 497 MB.
+
+   Next (6e), spilling: once a transaction's buffered writes pass a
+   threshold, they move into a private paged tree of the database's own
+   buffer pool (registered, so a crash leaves it to be freed on open),
+   keyed by tree and key, holding each key's last value, index updates
+   and flags; its index updates go into private index overlay trees. The
+   read seam is `pendingTreeWrites` (get/has/all/keys/size): memory
+   first, then the spilled tree. COMMIT applies the spilled writes in key
+   order in batches and logs them through `WriteSource`; validation reads
+   their flags from the tree. A statement rollback removes what the
+   statement spilled (spilled keys are logged per statement); savepoints
+   keep spilling off until released. Then `MaxTransactionWriteBytes`
+   bounds memory, not transaction size.

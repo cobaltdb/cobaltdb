@@ -13,6 +13,16 @@ type readSig struct {
 	sum     uint64
 	n       int32
 	present bool
+	// managed: ver is the key's conflict version in the transaction
+	// manager when it was read, which COMMIT also validates (EachRead).
+	managed bool
+	ver     uint64
+}
+
+// same reports whether v is the value r was taken of.
+func (r readSig) same(v []byte) bool {
+	s := sigOf(v)
+	return r.sum == s.sum && r.n == s.n && r.present == s.present
 }
 
 var readSigSeed = maphash.MakeSeed()
@@ -23,4 +33,27 @@ func sigOf(v []byte) readSig {
 		return readSig{}
 	}
 	return readSig{sum: maphash.Bytes(readSigSeed, v), n: int32(len(v)), present: true} // #nosec G115 -- values are bounded by the 16 MiB row limit
+}
+
+// ReadCount and EachRead give COMMIT the manager versions of the keys the
+// transaction read (txn.ReadSource, set before CommitDeferred): the
+// manager used to keep its own map of them.
+func (ts *catalogTxnState) ReadCount() int {
+	n := 0
+	for _, r := range ts.readValues {
+		if r.managed {
+			n++
+		}
+	}
+	return n
+}
+
+// EachRead calls fn with each key read and its manager version until it
+// returns false.
+func (ts *catalogTxnState) EachRead(fn func(treeName, key string, version uint64) bool) {
+	for wk, r := range ts.readValues {
+		if r.managed && !fn(wk.TreeName, wk.Key, r.ver) {
+			return
+		}
+	}
 }

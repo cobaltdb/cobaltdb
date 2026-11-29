@@ -2052,8 +2052,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   truncation of `pendingWrites` must call `rebuildPendingWriteMap`, and
   entries are never rewritten in place. `readValues` holds a signature
   of each value read (`readSig`, `sigOf`: 64-bit maphash, length,
-  presence; `catalog_read_sig.go`), compared with `sigOf(current)` by
-  COMMIT and `lockRowForWrite`. An INSERT that finds its key
+  presence; `catalog_read_sig.go`), compared with `readSig.same` by
+  COMMIT and `lockRowForWrite`, and the manager version read with it
+  (`readSig.ver`), which the manager validates at COMMIT through
+  `txn.ReadSource` (`ReadCount`/`EachRead`, `SetReadSource`) instead of
+  its own ReadSet. An INSERT that finds its key
   absent and unknown to the transaction sets `PendingWrite.readAbsent`
   (`absentReadOnWrite`) instead of recording a read; COMMIT checks those
   keys are still absent (`validateAbsentReads`, next to the readValues
