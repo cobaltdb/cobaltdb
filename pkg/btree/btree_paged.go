@@ -102,39 +102,6 @@ func (s *TreeSnapshot) pagedDeletedKeysLocked(start, end []byte) []string {
 	return out
 }
 
-// pagedPairs copies the snapshot's entries in [start, end] in key order.
-func (s *TreeSnapshot) pagedPairs(start, end []byte) ([]kvPair, error) {
-	p := s.tree.paged
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	var arena valueArena
-	var out []kvPair
-	err := p.ascend(start, end, func(k, v []byte) bool {
-		ks := string(k)
-		if old, present, ok := s.pagedOverride(ks); ok {
-			if present {
-				out = append(out, kvPair{ks, arena.clone(old)})
-			}
-			return true
-		}
-		out = append(out, kvPair{ks, arena.clone(v)})
-		return true
-	})
-	if err != nil {
-		return nil, p.noteFault(err)
-	}
-	deleted := s.pagedDeletedKeysLocked(start, end)
-	if len(deleted) == 0 {
-		return out, nil
-	}
-	for _, k := range deleted {
-		old, _, _ := s.pagedOverride(k)
-		out = append(out, kvPair{k, arena.clone(old)})
-	}
-	sortPairs(out)
-	return out, nil
-}
-
 func (s *TreeSnapshot) pagedKeysInRange(start, end []byte, limit int) ([]string, bool, error) {
 	p := s.tree.paged
 	p.mu.RLock()
@@ -281,6 +248,118 @@ func (it *pagedBatchIterator) First() bool {
 }
 
 func (it *pagedBatchIterator) Close() error {
+	it.done = true
+	it.pairs = nil
+	return nil
+}
+
+// pagedSnapshotIterator is pagedBatchIterator as of a snapshot: each batch
+// reads the live entries after the last key read under the read latch,
+// replaces a key a later write changed with the value the snapshot has
+// (dropping keys written after it) and adds the snapshot's keys the live
+// tree no longer has in the batch's range. A scan of a snapshot copied the
+// whole range (pagedPairs): a table, for every read of a transaction
+// started WITH CONSISTENT SNAPSHOT (mysqldump --single-transaction).
+type pagedSnapshotIterator struct {
+	snap       *TreeSnapshot
+	start, end []byte
+	pairs      []kvPair
+	idx        int
+	last       []byte // the last live key read
+	done       bool
+	err        error
+}
+
+func (it *pagedSnapshotIterator) fill() bool {
+	for it.idx >= len(it.pairs) {
+		if it.done || it.err != nil {
+			return false
+		}
+		s := it.snap
+		p := s.tree.paged
+		p.mu.RLock()
+		if p.failed != nil {
+			it.err = p.failed
+			p.mu.RUnlock()
+			return false
+		}
+		var arena valueArena
+		it.pairs = it.pairs[:0]
+		it.idx = 0
+		from := it.start
+		if it.last != nil {
+			from = append(append([]byte(nil), it.last...), 0) // the smallest key after last
+		}
+		read := 0
+		var lastLive []byte
+		err := p.ascend(from, it.end, func(k, v []byte) bool {
+			read++
+			lastLive = k
+			ks := string(k)
+			if old, present, ok := s.pagedOverride(ks); ok {
+				if present {
+					it.pairs = append(it.pairs, kvPair{ks, arena.clone(old)})
+				}
+			} else {
+				it.pairs = append(it.pairs, kvPair{ks, arena.clone(v)})
+			}
+			return read < pagedBatchSize
+		})
+		if err != nil {
+			p.mu.RUnlock()
+			it.err = p.noteFault(err)
+			return false
+		}
+		hi := it.end
+		if read < pagedBatchSize {
+			it.done = true
+		} else {
+			lastLive = append([]byte(nil), lastLive...)
+			hi = lastLive
+		}
+		deleted := s.pagedDeletedKeysLocked(from, hi)
+		for _, k := range deleted {
+			old, _, _ := s.pagedOverride(k)
+			it.pairs = append(it.pairs, kvPair{k, arena.clone(old)})
+		}
+		p.mu.RUnlock()
+		if len(deleted) > 0 {
+			sortPairs(it.pairs)
+		}
+		if !it.done {
+			it.last = lastLive
+		}
+	}
+	return true
+}
+
+func (it *pagedSnapshotIterator) HasNext() bool { return it.fill() }
+func (it *pagedSnapshotIterator) Valid() bool   { return it.fill() }
+
+func (it *pagedSnapshotIterator) Next() ([]byte, []byte, error) {
+	if !it.fill() {
+		return nil, nil, it.err
+	}
+	p := it.pairs[it.idx]
+	it.idx++
+	return []byte(p.key), p.value, nil
+}
+
+func (it *pagedSnapshotIterator) NextString() (string, []byte, error) {
+	if !it.fill() {
+		return "", nil, it.err
+	}
+	p := it.pairs[it.idx]
+	it.idx++
+	return p.key, p.value, nil
+}
+
+func (it *pagedSnapshotIterator) First() bool {
+	it.pairs, it.idx, it.last, it.done, it.err = nil, 0, nil, false, nil
+	return it.fill()
+}
+
+func (it *pagedSnapshotIterator) Close() error {
 	it.done = true
 	it.pairs = nil
 	return nil

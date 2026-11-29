@@ -246,9 +246,10 @@ func (s *TreeSnapshot) get(key string) ([]byte, error) {
 // each shard's read lock, until fn returns false.
 func (s *TreeSnapshot) visit(fn func(key string, value []byte) bool) {
 	if s.tree.paged != nil {
-		pairs, _ := s.pagedPairs(nil, nil)
-		for _, p := range pairs {
-			if !fn(p.key, p.value) {
+		it := s.pagedScan(nil, nil)
+		for it.HasNext() {
+			k, v, err := it.NextString()
+			if err != nil || !fn(k, v) {
 				return
 			}
 		}
@@ -280,8 +281,17 @@ func (s *TreeSnapshot) visit(fn func(key string, value []byte) bool) {
 // pairs copies the snapshot's entries in [start, end] (nil: open).
 func (s *TreeSnapshot) pairs(start, end []byte, sorted bool) []kvPair {
 	if s.tree.paged != nil {
-		pairs, _ := s.pagedPairs(start, end)
-		return pairs
+		var arena valueArena
+		var out []kvPair
+		it := s.pagedScan(start, end)
+		for it.HasNext() {
+			k, v, err := it.NextString()
+			if err != nil {
+				break
+			}
+			out = append(out, kvPair{k, arena.clone(v)})
+		}
+		return out
 	}
 	var arena valueArena
 	out := make([]kvPair, 0, s.tree.Size())
@@ -355,15 +365,24 @@ func mergeKeys(a, b []string, desc bool) []string {
 	return out
 }
 
+// pagedScan reads a paged tree's snapshot in [start, end] a batch at a
+// time, as the live tree's Scan reads it (pagedSnapshotIterator).
+func (s *TreeSnapshot) pagedScan(start, end []byte) TreeIterator {
+	it := &pagedSnapshotIterator{snap: s}
+	if start != nil {
+		it.start = append([]byte(nil), start...)
+	}
+	if end != nil {
+		it.end = append([]byte(nil), end...)
+	}
+	return it
+}
+
 // scan is Scan in the snapshot.
 func (s *TreeSnapshot) scan(start, end []byte) (TreeIterator, error) {
 	t := s.tree
 	if t.paged != nil {
-		pairs, err := s.pagedPairs(start, end)
-		if err != nil {
-			return nil, err
-		}
-		return &Iterator{tree: t, pairs: pairs, endKey: string(end), hasEndKey: end != nil}, nil
+		return s.pagedScan(start, end), nil
 	}
 	if (start != nil || end != nil) && t.sortedKeys.on.Load() {
 		if live, ok := t.sortedKeys.rangeKeys(start, end, t.Size()/4); ok {

@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Reads through a tree snapshot no longer copy a paged table: a
+  transaction started WITH CONSISTENT SNAPSHOT (mysqldump
+  --single-transaction) and reads rerun on a snapshot after a concurrent
+  commit copied every row of the scanned range first (a COUNT over 1M rows
+  peaked at 736 MB, now 93 MB). Snapshot scans of paged trees read a batch
+  at a time (`pagedSnapshotIterator`), replacing values written after the
+  snapshot and adding keys deleted since.
 - Large transactions need less memory at COMMIT and in INSERT ... SELECT:
   the commit's batch maps keyed by tree name were sized for the number of
   writes (~100 MB each per 1M rows), a paged tree's batch write copied every

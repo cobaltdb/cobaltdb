@@ -48,6 +48,9 @@ func (t *BTree) ScanUnordered() (TreeIterator, error) {
 		return nil, t.loadErr
 	}
 	if s := t.boundSnapshot(); s != nil {
+		if t.paged != nil {
+			return s.pagedScan(nil, nil), nil
+		}
 		return &Iterator{tree: t, pairs: s.pairs(nil, nil, false)}, nil
 	}
 	if t.paged != nil {
@@ -73,6 +76,9 @@ func (t *BTree) CopyUnordered() (TreeIterator, error) {
 		return nil, t.loadErr
 	}
 	if s := t.boundSnapshot(); s != nil {
+		if t.paged != nil {
+			return s.pagedScan(nil, nil), nil // a snapshot needs no copy
+		}
 		return &Iterator{tree: t, pairs: s.pairs(nil, nil, false)}, nil
 	}
 	if t.paged != nil {
