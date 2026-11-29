@@ -15,7 +15,6 @@ import (
 	"github.com/cobaltdb/cobaltdb/pkg/btree"
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 	"github.com/cobaltdb/cobaltdb/pkg/storage"
-	"github.com/cobaltdb/cobaltdb/pkg/txn"
 )
 
 // updateEntry tracks a row to be updated
@@ -2523,9 +2522,6 @@ func (c *Catalog) bufferUpdateEntry(table *TableDef, stmt *query.UpdateStmt, ent
 			}); err != nil {
 				return nil, nil, err
 			}
-			if mt, ok := ts.managerTxn.(*txn.Transaction); ok && mt != nil {
-				mt.SetWrite(entry.treeName, string(entry.key), deletedValueData)
-			}
 			if err := c.appendPendingWriteTs(ts, PendingWrite{
 				TreeName:     targetTree,
 				Key:          newKeyStr,
@@ -2533,9 +2529,6 @@ func (c *Catalog) bufferUpdateEntry(table *TableDef, stmt *query.UpdateStmt, ent
 				IndexUpdates: idxUpdates,
 			}); err != nil {
 				return nil, nil, err
-			}
-			if mt, ok := ts.managerTxn.(*txn.Transaction); ok && mt != nil {
-				mt.SetWrite(targetTree, newKeyStr, newValueData)
 			}
 			return newValueData, idxUpdates, nil
 		}
@@ -2548,11 +2541,6 @@ func (c *Catalog) bufferUpdateEntry(table *TableDef, stmt *query.UpdateStmt, ent
 		IndexUpdates: idxUpdates,
 	}); err != nil {
 		return nil, nil, err
-	}
-	if ts != nil {
-		if mt, ok := ts.managerTxn.(*txn.Transaction); ok && mt != nil {
-			mt.SetWrite(entry.treeName, string(entry.key), newValueData)
-		}
 	}
 
 	return newValueData, idxUpdates, nil

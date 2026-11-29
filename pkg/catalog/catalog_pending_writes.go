@@ -153,3 +153,27 @@ func validateAbsentReads(ts *catalogTxnState) error {
 	}
 	return nil
 }
+
+// WriteCount and EachWrite give COMMIT the transaction's writes, each
+// key's last value, as the transaction manager's write source
+// (txn.WriteSource, set before CommitDeferred): the manager used to keep
+// its own copy of every write.
+func (ts *catalogTxnState) WriteCount() int {
+	n := 0
+	for _, p := range ts.getPendingWriteMap() {
+		n += p.size()
+	}
+	return n
+}
+
+// EachWrite calls fn with each written key's last value until it returns
+// false.
+func (ts *catalogTxnState) EachWrite(fn func(treeName, key string, value []byte) bool) {
+	for tree, p := range ts.getPendingWriteMap() {
+		for k, pw := range p.all() {
+			if !fn(tree, k, pw.Value) {
+				return
+			}
+		}
+	}
+}

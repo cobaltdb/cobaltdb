@@ -2,14 +2,12 @@ package catalog
 
 import (
 	"testing"
-
-	"github.com/cobaltdb/cobaltdb/pkg/txn"
 )
 
 // TestSavepointRollbackClearsManagerWriteSet verifies that ROLLBACK TO SAVEPOINT
-// removes the rolled-back row from the manager transaction's WriteSet. Without
-// this, the row stays in the WriteSet and is WAL-logged / version-published at
-// COMMIT, resurrecting on crash recovery.
+// removes the rolled-back row from the writes COMMIT logs and publishes (the
+// manager reads them through the transaction state, txn.WriteSource). A row
+// left there would be WAL-logged at COMMIT and resurrect on crash recovery.
 func TestSavepointRollbackClearsManagerWriteSet(t *testing.T) {
 	c, _ := createCatalogWithTxnManager(t)
 	if _, err := c.ExecuteQuery("CREATE TABLE sp_t (id INTEGER PRIMARY KEY, val TEXT)"); err != nil {
@@ -29,19 +27,24 @@ func TestSavepointRollbackClearsManagerWriteSet(t *testing.T) {
 		t.Fatalf("INSERT rollback: %v", err)
 	}
 
-	mt := c.getCurrentTxn().managerTxn.(*txn.Transaction)
-	if len(mt.WriteSet) != 2 {
-		t.Fatalf("expected 2 writes before rollback, got %d", len(mt.WriteSet))
+	ts := c.getCurrentTxn()
+	if n := ts.WriteCount(); n != 2 {
+		t.Fatalf("expected 2 writes before rollback, got %d", n)
 	}
 
 	if err := c.RollbackToSavepoint("s1"); err != nil {
 		t.Fatalf("ROLLBACK TO SAVEPOINT: %v", err)
 	}
 
-	// The post-savepoint write must be gone from the manager WriteSet; the
+	// The post-savepoint write must be gone from COMMIT's writes; the
 	// pre-savepoint write must remain (so it is still durably committed).
-	if len(mt.WriteSet) != 1 {
-		t.Fatalf("manager WriteSet has %d entries after rollback, want 1 (rolled-back row leaked into WAL path)", len(mt.WriteSet))
+	var keys []string
+	ts.EachWrite(func(_, key string, _ []byte) bool {
+		keys = append(keys, key)
+		return true
+	})
+	if len(keys) != 1 || ts.WriteCount() != 1 {
+		t.Fatalf("COMMIT would log %d writes (%q) after rollback, want 1 (rolled-back row leaked into WAL path)", len(keys), keys)
 	}
 
 	// The rolled-back row must not be visible to the transaction either.

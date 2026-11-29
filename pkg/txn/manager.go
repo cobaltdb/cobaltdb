@@ -121,8 +121,11 @@ type Transaction struct {
 	StartTS   uint64
 	ReadSet   map[WriteKey]uint64 // key → version read
 	WriteSet  map[WriteKey][]byte // key → new value (buffered writes)
-	mu        sync.Mutex
-	manager   *Manager
+	// writeSource, when set, gives the writes COMMIT logs and publishes
+	// in place of WriteSet (SetWriteSource).
+	writeSource WriteSource
+	mu          sync.Mutex
+	manager     *Manager
 
 	// Deadlock detection and timeout fields
 	ctx        context.Context    // Transaction context for timeout/cancellation
@@ -424,6 +427,7 @@ func (t *Transaction) rollbackLocked() error {
 	// Clear maps so the backing storage can be reused by sync.Pool.
 	clear(t.WriteSet)
 	clear(t.ReadSet)
+	t.writeSource = nil
 
 	// Release all locks under a single lockMu acquisition. releaseLockEntries
 	// acquires lockMu internally and never touches t.mu, so it is safe to call
@@ -525,6 +529,48 @@ func (t *Transaction) SetWriteNoCopy(treeName, key string, value []byte) {
 		t.WriteSet = make(map[WriteKey][]byte)
 	}
 	t.WriteSet[WriteKey{TreeName: treeName, Key: key}] = value
+}
+
+// WriteSource gives a transaction's writes, each key's last value, at
+// COMMIT in place of WriteSet: a caller that keeps them itself (the
+// catalog's pending writes) need not copy every write into WriteSet, which
+// cost ~130 bytes a row of a large transaction (an UPDATE's values were
+// cloned as well).
+type WriteSource interface {
+	WriteCount() int
+	EachWrite(fn func(treeName, key string, value []byte) bool)
+}
+
+// SetWriteSource makes src the transaction's writes for COMMIT; WriteSet
+// is then not read.
+func (t *Transaction) SetWriteSource(src WriteSource) {
+	t.mu.Lock()
+	t.writeSource = src
+	t.mu.Unlock()
+}
+
+// writeCount is the number of keys COMMIT writes.
+func (t *Transaction) writeCount() int {
+	if t.writeSource != nil {
+		return t.writeSource.WriteCount()
+	}
+	return len(t.WriteSet)
+}
+
+// eachWrite calls fn with each key COMMIT writes and its value, until fn
+// returns false.
+func (t *Transaction) eachWrite(fn func(wk WriteKey, value []byte) bool) {
+	if t.writeSource != nil {
+		t.writeSource.EachWrite(func(treeName, key string, value []byte) bool {
+			return fn(WriteKey{TreeName: treeName, Key: key}, value)
+		})
+		return
+	}
+	for wk, v := range t.WriteSet {
+		if !fn(wk, v) {
+			return
+		}
+	}
 }
 
 // ReplaceWrites makes writes (key -> last value) the transaction's whole
@@ -1148,6 +1194,7 @@ func (m *Manager) RecycleTxn(txn *Transaction) {
 	if txn.WriteSet != nil {
 		clear(txn.WriteSet)
 	}
+	txn.writeSource = nil
 	txn.mu.Unlock()
 
 	if cancel != nil {
@@ -1246,18 +1293,20 @@ func (m *Manager) BeginWithContext(ctx context.Context, opts *Options) *Transact
 // shard locks. The returned wait (nil when there is no WAL) blocks until
 // the log records are durable; it is called after the locks are released.
 func (m *Manager) commitWithConflictDetection(txn *Transaction) (func() error, error) {
-	if txn.ReadOnly && len(txn.WriteSet) > 0 {
+	nWrites := txn.writeCount()
+	if txn.ReadOnly && nWrites > 0 {
 		return nil, ErrReadOnlyTxn
 	}
 
 	// Fast path: single-shard transaction (the common case for single-row
 	// INSERT, UPDATE, DELETE). Avoids shard-array collection, sorting,
 	// and multi-shard lock/unlock loops.
-	if len(txn.WriteSet) == 1 {
+	if nWrites == 1 {
 		var writeWk WriteKey
-		for wk := range txn.WriteSet {
+		txn.eachWrite(func(wk WriteKey, _ []byte) bool {
 			writeWk = wk
-		}
+			return false
+		})
 		shard := versionShardIdx(writeWk.TreeName, writeWk.Key)
 
 		if len(txn.ReadSet) == 0 {
@@ -1329,9 +1378,10 @@ func (m *Manager) commitWithConflictDetection(txn *Transaction) (func() error, e
 	for wk := range txn.ReadSet {
 		addShard(versionShardIdx(wk.TreeName, wk.Key))
 	}
-	for wk := range txn.WriteSet {
+	txn.eachWrite(func(wk WriteKey, _ []byte) bool {
 		addShard(versionShardIdx(wk.TreeName, wk.Key))
-	}
+		return true
+	})
 	var sorted []int
 	if len(shardExtra) == 0 {
 		sorted = shardArr[:shardCount]
@@ -1383,14 +1433,15 @@ func (m *Manager) commitWithConflictDetection(txn *Transaction) (func() error, e
 	// and a 1M row commit left ~120 MB of them behind. A transaction
 	// beginning during this check and reading a key before the catalog
 	// applies it is still caught by the catalog's value validation.
-	if len(txn.WriteSet) < walStreamMinWrites || m.othersActive(txn.ID) {
-		for wk := range txn.WriteSet {
+	if nWrites < walStreamMinWrites || m.othersActive(txn.ID) {
+		txn.eachWrite(func(wk WriteKey, _ []byte) bool {
 			vs := &m.versionShards[versionShardIdx(wk.TreeName, wk.Key)]
 			vs.versions[wk] = seq
 			if n := len(vs.versions); n > vs.peak {
 				vs.peak = n
 			}
-		}
+			return true
+		})
 	}
 
 	for i := len(sorted) - 1; i >= 0; i-- {
@@ -1416,19 +1467,22 @@ func (m *Manager) writeWALForCommit(txn *Transaction) (func() error, error) {
 		return nil, nil
 	}
 	var wait func() error
+	nWrites := txn.writeCount()
 	// Fast path: single-write transaction with stack-allocated records.
 	// This avoids two heap-allocated WALRecord structs for the common case.
-	if len(txn.WriteSet) == 1 {
+	if nWrites == 1 {
 		var recArr [2]storage.WALRecord
 		var records [2]*storage.WALRecord
 		var walDataBuf *[]byte
-		for wk, value := range txn.WriteSet {
+		var fail error
+		txn.eachWrite(func(wk WriteKey, value []byte) bool {
 			tnLen := len(wk.TreeName)
 			kLen := len(wk.Key)
 			totalKeyLen := tnLen + 1 + kLen
 			need, err := txnWALRecordDataLen(totalKeyLen, len(value))
 			if err != nil {
-				return nil, err
+				fail = err
+				return false
 			}
 			var data []byte
 			if need <= 256 {
@@ -1454,6 +1508,10 @@ func (m *Manager) writeWALForCommit(txn *Transaction) (func() error, error) {
 				Data:  data,
 			}
 			records[0] = &recArr[0]
+			return false
+		})
+		if fail != nil {
+			return nil, fail
 		}
 		w, err := wal.AppendBatchDeferred(records[:1])
 		if err != nil {
@@ -1466,24 +1524,29 @@ func (m *Manager) writeWALForCommit(txn *Transaction) (func() error, error) {
 		if walDataBuf != nil {
 			walDataPool.Put(walDataBuf)
 		}
-	} else if len(txn.WriteSet) > walStreamMinWrites {
+	} else if nWrites > walStreamMinWrites {
 		// A large transaction's records are formatted and written as they
 		// are built (AppendStreamDeferred), its sizes checked first so no
 		// record fails once some are written.
-		for wk, value := range txn.WriteSet {
-			if _, err := txnWALRecordDataLen(len(wk.TreeName)+1+len(wk.Key), len(value)); err != nil {
-				return nil, err
-			}
+		var fail error
+		txn.eachWrite(func(wk WriteKey, value []byte) bool {
+			_, fail = txnWALRecordDataLen(len(wk.TreeName)+1+len(wk.Key), len(value))
+			return fail == nil
+		})
+		if fail != nil {
+			return nil, fail
 		}
 		var data []byte
 		w, err := wal.AppendStreamDeferred(func(emit func(*storage.WALRecord) error) error {
 			rec := storage.WALRecord{TxnID: txn.ID, Type: storage.WALUpdate}
-			for wk, value := range txn.WriteSet {
+			var fail error
+			txn.eachWrite(func(wk WriteKey, value []byte) bool {
 				tnLen := len(wk.TreeName)
 				totalKeyLen := tnLen + 1 + len(wk.Key)
 				need, err := txnWALRecordDataLen(totalKeyLen, len(value))
 				if err != nil {
-					return err
+					fail = err
+					return false
 				}
 				if cap(data) < need {
 					data = make([]byte, need)
@@ -1495,9 +1558,11 @@ func (m *Manager) writeWALForCommit(txn *Transaction) (func() error, error) {
 				copy(data[4+tnLen+1:], wk.Key)
 				copy(data[4+totalKeyLen:], value)
 				rec.Data = data
-				if err := emit(&rec); err != nil {
-					return err
-				}
+				fail = emit(&rec)
+				return fail == nil
+			})
+			if fail != nil {
+				return fail
 			}
 			return emit(&storage.WALRecord{TxnID: txn.ID, Type: storage.WALCommit})
 		})
@@ -1506,14 +1571,16 @@ func (m *Manager) writeWALForCommit(txn *Transaction) (func() error, error) {
 		}
 		wait = w
 	} else {
-		records := make([]*storage.WALRecord, 0, len(txn.WriteSet)+1)
-		for wk, value := range txn.WriteSet {
+		records := make([]*storage.WALRecord, 0, nWrites+1)
+		var fail error
+		txn.eachWrite(func(wk WriteKey, value []byte) bool {
 			tnLen := len(wk.TreeName)
 			kLen := len(wk.Key)
 			totalKeyLen := tnLen + 1 + kLen
 			need, err := txnWALRecordDataLen(totalKeyLen, len(value))
 			if err != nil {
-				return nil, err
+				fail = err
+				return false
 			}
 			data := make([]byte, need)
 			binary.LittleEndian.PutUint32(data[0:4], uint32(totalKeyLen)) // #nosec G115 -- txnWALRecordDataLen above bounds totalKeyLen to <= 65531.
@@ -1527,6 +1594,10 @@ func (m *Manager) writeWALForCommit(txn *Transaction) (func() error, error) {
 				Type:  storage.WALUpdate,
 				Data:  data,
 			})
+			return true
+		})
+		if fail != nil {
+			return nil, fail
 		}
 		records = append(records, &storage.WALRecord{
 			TxnID: txn.ID,

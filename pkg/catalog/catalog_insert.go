@@ -973,11 +973,6 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 			insertErr = bufErr
 			break
 		}
-		if mt, ok := ts.managerTxn.(*txn.Transaction); ok && mt != nil {
-			// valueData is shared with the PendingWrite: rows encoded
-			// for a transaction are never rewritten.
-			mt.SetWriteNoCopy(rowTreeName, key, valueData)
-		}
 
 		var rowCopy []interface{}
 		if needsInsertedRows {
@@ -2658,11 +2653,6 @@ func (c *Catalog) applyInsertRowBuffered(
 		readAbsent:   readAbsent,
 	}); err != nil {
 		return nil, false, err
-	}
-
-	// Also buffer in the Manager transaction's WriteSet for conflict detection.
-	if mt, ok := ts.managerTxn.(*txn.Transaction); ok && mt != nil {
-		mt.SetWriteNoCopy(treeName, key, valueData) // shared with the PendingWrite
 	}
 
 	if needsInsertedRows {

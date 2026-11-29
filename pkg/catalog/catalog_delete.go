@@ -11,7 +11,6 @@ import (
 	"github.com/cobaltdb/cobaltdb/pkg/btree"
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 	"github.com/cobaltdb/cobaltdb/pkg/storage"
-	"github.com/cobaltdb/cobaltdb/pkg/txn"
 )
 
 // deleteEntry tracks a row to be deleted
@@ -1041,10 +1040,6 @@ func (c *Catalog) applyDeleteEntryBuffered(
 		IndexUpdates: idxUpdates,
 	}); err != nil {
 		return err
-	}
-	// Also buffer in the Manager transaction's WriteSet for conflict detection.
-	if mt, ok := ts.managerTxn.(*txn.Transaction); ok && mt != nil {
-		mt.SetWrite(entry.treeName, string(key), deletedValueData)
 	}
 
 	// Execute AFTER DELETE trigger per-row.

@@ -683,6 +683,7 @@ func (c *Catalog) commitTransaction(durable *func() error) error {
 					return err
 				}
 
+				mt.SetWriteSource(ts)
 				wait, err := mt.CommitDeferred()
 				if err != nil {
 					c.commitMu[shard].Unlock()
@@ -956,6 +957,7 @@ func (c *Catalog) applyCommittedBatchWrites(
 		return err
 	}
 
+	mt.SetWriteSource(ts)
 	wait, err := mt.CommitDeferred()
 	if err != nil {
 		return fmt.Errorf("txn manager commit: %w", err)
@@ -2397,12 +2399,10 @@ func (c *Catalog) rollbackToPositions(ts *catalogTxnState, undoPos, pwPos, readP
 	return nil
 }
 
-// reconcileManagerWriteSetAfterSavepoint reconciles the manager transaction's
-// WriteSet with the pendingWrites that survive a savepoint rollback. For each
-// key written in the rolled-back tail it restores the last surviving value, or
-// removes the key entirely if it was only written after the savepoint. Without
-// this, a savepoint-rolled-back row stays in the manager WriteSet and is
-// WAL-logged / version-published at COMMIT, so it resurrects on crash recovery.
+// reconcileManagerWriteSetAfterSavepoint drops the reads of rows a savepoint
+// rollback undid. (The writes need nothing: COMMIT logs and publishes the
+// surviving pendingWrites, read through the manager's WriteSource, so a
+// rolled-back row is never WAL-logged.)
 func reconcileManagerWriteSetAfterSavepoint(ts *catalogTxnState, tail []PendingWrite, readPos int) {
 	if ts == nil || len(tail) == 0 {
 		return
@@ -2438,28 +2438,6 @@ func reconcileManagerWriteSetAfterSavepoint(ts *catalogTxnState, tail []PendingW
 			}
 		}
 		ts.readOrder = kept
-	}
-	mt, ok := ts.managerTxn.(*txn.Transaction)
-	if !ok || mt == nil {
-		return
-	}
-	surviving := make(map[txn.WriteKey][]byte, len(ts.pendingWrites))
-	for i := range ts.pendingWrites {
-		pw := &ts.pendingWrites[i]
-		surviving[txn.WriteKey{TreeName: pw.TreeName, Key: pw.Key}] = pw.Value
-	}
-	handled := make(map[txn.WriteKey]bool, len(tail))
-	for i := range tail {
-		wk := txn.WriteKey{TreeName: tail[i].TreeName, Key: tail[i].Key}
-		if handled[wk] {
-			continue
-		}
-		handled[wk] = true
-		if v, ok := surviving[wk]; ok {
-			mt.SetWrite(wk.TreeName, wk.Key, v)
-		} else {
-			mt.RemoveWrite(wk.TreeName, wk.Key)
-		}
 	}
 }
 

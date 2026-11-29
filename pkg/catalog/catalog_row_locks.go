@@ -451,37 +451,17 @@ func (c *Catalog) RollbackStatement(m StatementMark) error {
 		}
 		ts.readOrder = ts.readOrder[:m.readPos]
 	}
-	syncManagerWrites(ts)
 	ts.stmt = m.statementMark
 	return nil
 }
 
 // FailedStatement is called by the engine when a statement it marked
 // failed inside a transaction. The statement paths drop their own
-// buffered writes on error (truncating pendingWrites) but not the copies
-// in the manager transaction's WriteSet, which COMMIT logs to the WAL: a
-// row of the failed statement was replayed after a crash. This rebuilds
-// the WriteSet from the writes that remain.
-func (c *Catalog) FailedStatement() {
-	if ts := c.getCurrentTxn(); ts != nil && ts.txnActive {
-		syncManagerWrites(ts)
-	}
-}
-
-// syncManagerWrites makes the manager transaction's WriteSet the last
-// value of every buffered write (SetWrite mirrors appendPendingWriteTs).
-func syncManagerWrites(ts *catalogTxnState) {
-	mt, ok := ts.managerTxn.(*txn.Transaction)
-	if !ok || mt == nil {
-		return
-	}
-	writes := make(map[txn.WriteKey][]byte, len(ts.pendingWrites))
-	for i := range ts.pendingWrites {
-		pw := &ts.pendingWrites[i]
-		writes[txn.WriteKey{TreeName: pw.TreeName, Key: pw.Key}] = pw.Value
-	}
-	mt.ReplaceWrites(writes)
-}
+// buffered writes on error (truncating pendingWrites); COMMIT logs the
+// writes that remain (the manager reads them through WriteSource), so a
+// row of the failed statement is never replayed after a crash and there
+// is nothing more to undo here.
+func (c *Catalog) FailedStatement() {}
 
 // WaitRowLock waits until the lock w reported is released, the statement's
 // context ends, the wait would deadlock (ErrDeadlock) or it times out

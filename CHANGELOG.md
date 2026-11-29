@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- The transaction manager no longer keeps its own copy of a transaction's
+  writes: COMMIT logs and publishes the catalog's pending writes directly
+  (UPDATE and DELETE copied every row value into it). Before COMMIT, a
+  500,000 row INSERT ... SELECT inside a transaction held 388 MB, now
+  321 MB; a 500,000 row UPDATE 1.17 GB before this series, now 788 MB.
 - Memory left behind by a large transaction is given back: the
   transaction manager no longer publishes the conflict versions of a
   commit of 4,096 or more writes while no other transaction is active

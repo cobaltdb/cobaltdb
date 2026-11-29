@@ -13,7 +13,6 @@ import (
 
 	"github.com/cobaltdb/cobaltdb/pkg/btree"
 	"github.com/cobaltdb/cobaltdb/pkg/storage"
-	"github.com/cobaltdb/cobaltdb/pkg/txn"
 )
 
 var (
@@ -934,9 +933,6 @@ func (fke *ForeignKeyEnforcer) appendPendingActionWrite(ts *catalogTxnState, tab
 		IndexUpdates: idxUpdates,
 	}); err != nil {
 		return err
-	}
-	if mt, ok := ts.managerTxn.(*txn.Transaction); ok && mt != nil {
-		mt.SetWrite(tableName, key, value)
 	}
 	return nil
 }
