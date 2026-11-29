@@ -678,6 +678,10 @@ func (c *Catalog) commitTransaction(durable *func() error) error {
 						}
 					}
 				}
+				if err := validateAbsentReads(ts); err != nil {
+					c.commitMu[shard].Unlock()
+					return err
+				}
 
 				wait, err := mt.CommitDeferred()
 				if err != nil {
@@ -927,6 +931,9 @@ func (c *Catalog) applyCommittedBatchWrites(
 				return readConflictError(wk.TreeName)
 			}
 		}
+	}
+	if err := validateAbsentReads(ts); err != nil {
+		return err
 	}
 
 	for name := range tableKeys {

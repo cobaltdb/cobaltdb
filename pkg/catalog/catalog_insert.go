@@ -927,6 +927,7 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 			break
 		}
 
+		readAbsent := false
 		if table.Partition != nil {
 			for _, partitionTree := range snap.pkTrees {
 				var existingValue []byte
@@ -944,7 +945,11 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 			} else {
 				existingValue, _ = rowTree.Get([]byte(key))
 			}
-			c.recordManagerReadTs(ts, rowTreeName, key, existingValue, rowTree)
+			if existingValue == nil && ts.absentReadOnWrite(rowTreeName, key, rowTree) {
+				readAbsent = true
+			} else {
+				c.recordManagerReadTs(ts, rowTreeName, key, existingValue, rowTree)
+			}
 		}
 
 		idxUpdates, skipRow, idxErr := c.buildBufferedInsertIndexesSnapshot(table, stmt, key, rowValues, ts, snap.indexes)
@@ -963,6 +968,7 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 			Key:          key,
 			Value:        valueData,
 			IndexUpdates: idxUpdates,
+			readAbsent:   readAbsent,
 		}); bufErr != nil {
 			insertErr = bufErr
 			break
@@ -2629,7 +2635,10 @@ func (c *Catalog) applyInsertRowBuffered(
 	} else {
 		existingValue, _ = tree.Get([]byte(key))
 	}
-	c.recordManagerReadTs(ts, treeName, key, existingValue, tree)
+	readAbsent := existingValue == nil && ts.absentReadOnWrite(treeName, key, tree)
+	if !readAbsent {
+		c.recordManagerReadTs(ts, treeName, key, existingValue, tree)
+	}
 
 	// Build index updates for commit-time application.
 	idxUpdates, skipRow, idxErr := c.buildBufferedInsertIndexes(table, stmt, key, rowValues, ts)
@@ -2646,6 +2655,7 @@ func (c *Catalog) applyInsertRowBuffered(
 		Key:          key,
 		Value:        valueData,
 		IndexUpdates: idxUpdates,
+		readAbsent:   readAbsent,
 	}); err != nil {
 		return nil, false, err
 	}

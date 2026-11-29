@@ -610,6 +610,10 @@ type PendingWrite struct {
 	Key          string
 	Value        []byte
 	IndexUpdates []PendingIndexUpdate
+	// readAbsent: the write's INSERT read the key absent, a read COMMIT
+	// validates (validateAbsentReads) as it validates readValues; kept
+	// here, a read record cost ~250 bytes a row (absentReadOnWrite).
+	readAbsent bool
 }
 
 // PendingIndexUpdate buffers an index mutation for commit-time application.

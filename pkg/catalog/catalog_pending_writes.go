@@ -1,6 +1,12 @@
 package catalog
 
-import "iter"
+import (
+	"bytes"
+	"iter"
+
+	"github.com/cobaltdb/cobaltdb/pkg/btree"
+	"github.com/cobaltdb/cobaltdb/pkg/txn"
+)
 
 // pendingTreeWrites is one tree's latest buffered write per key, held as
 // positions in the transaction's pendingWrites: the map used to hold a
@@ -96,4 +102,54 @@ func (ts *catalogTxnState) notePendingWrite(i int) {
 		ts.pendingWriteMap[pw.TreeName] = p
 	}
 	p.pos[pw.Key] = i
+}
+
+// absentReadOnWrite reports whether an INSERT's read of key, which it found
+// absent in tree, can be noted on its pending write (readAbsent) instead
+// of being recorded as a read (recordManagerReadTs): the key has neither a
+// read nor a write of this transaction yet, so the write is the first
+// thing the transaction knows about it. The tree is cached for COMMIT's
+// validation, as recordManagerReadTs caches it.
+func (ts *catalogTxnState) absentReadOnWrite(treeName, key string, tree btree.TreeStore) bool {
+	if ts == nil || tree == nil {
+		return false
+	}
+	if _, seen := ts.readValues[txn.WriteKey{TreeName: treeName, Key: key}]; seen {
+		return false
+	}
+	if ts.getPendingWriteMap()[treeName].has(key) {
+		return false
+	}
+	if ts.treeCache == nil {
+		ts.treeCache = make(map[string]btree.TreeStore, 4)
+	}
+	if ts.treeCache[treeName] == nil {
+		ts.treeCache[treeName] = tree
+	}
+	return true
+}
+
+// validateAbsentReads fails COMMIT when a key one of the transaction's
+// INSERTs read absent (readAbsent) holds a row now: a writer that takes no
+// row lock inserted it meanwhile. Called with readValues' validation,
+// under the same commit locks (the keys are written keys).
+func validateAbsentReads(ts *catalogTxnState) error {
+	for i := range ts.pendingWrites {
+		pw := &ts.pendingWrites[i]
+		if !pw.readAbsent {
+			continue
+		}
+		tree := ts.treeCache[pw.TreeName]
+		if tree == nil {
+			continue
+		}
+		current, err := readCommitValidationValue(tree, pw.TreeName, pw.Key)
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(current, nil) {
+			return readConflictError(pw.TreeName)
+		}
+	}
+	return nil
 }

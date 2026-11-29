@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A buffered INSERT notes that its key was absent on its pending write
+  instead of adding a read record (and a transaction-manager read
+  version) per row; COMMIT validates those keys as before. A 500,000 row
+  INSERT ... SELECT inside a transaction held 512 MB before COMMIT, now
+  388 MB (one-row INSERTs: ~780 -> ~600 bytes per buffered row).
 - Row lock escalation: a transaction that writes more than 65,536 rows of
   one table (or values of one unique index) locks it whole and stops
   keeping a lock per row, so lock memory no longer grows with the

@@ -18,7 +18,9 @@ import (
 // second copy of every row; and each row lock made a wake-up channel that
 // is needed only when another transaction waits. One-row INSERTs held
 // ~1,900 bytes per row of this table, then ~850; the pending-write maps
-// now hold positions instead of copies of each write (~780).
+// now hold positions instead of copies of each write (~780), and an
+// INSERT notes the key it found absent on its write instead of in the
+// read set (~600).
 func TestLargeTransactionMemoryPerRow(t *testing.T) {
 	db, err := engine.Open(filepath.Join(t.TempDir(), "m.db"), engine.DefaultOptions())
 	if err != nil {
@@ -44,8 +46,8 @@ func TestLargeTransactionMemoryPerRow(t *testing.T) {
 	runtime.ReadMemStats(&after)
 	perRow := (int64(after.HeapAlloc) - int64(before.HeapAlloc)) / n
 	t.Logf("%d bytes per buffered row", perRow)
-	if perRow > 1000 {
-		t.Errorf("a buffered row holds %d bytes, want under 1000", perRow)
+	if perRow > 800 {
+		t.Errorf("a buffered row holds %d bytes, want under 800", perRow)
 	}
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)

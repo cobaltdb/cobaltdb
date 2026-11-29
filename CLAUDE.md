@@ -2042,7 +2042,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   each key's position in `pendingWrites` (`pendingTreeWrites`,
   `catalog_pending_writes.go`; read it with get/has/all): every
   truncation of `pendingWrites` must call `rebuildPendingWriteMap`, and
-  entries are never rewritten in place.
+  entries are never rewritten in place. An INSERT that finds its key
+  absent and unknown to the transaction sets `PendingWrite.readAbsent`
+  (`absentReadOnWrite`) instead of recording a read; COMMIT checks those
+  keys are still absent (`validateAbsentReads`, next to the readValues
+  validation), and `lockRowForWrite` treats the flag as the statement's
+  own read.
 - **Transaction handles and goroutines** — catalog transaction state is keyed
   by goroutine; every `Tx` method rebinds it to the calling goroutine
   (`Catalog.BindTransactionToCurrentGoroutine`), so a `Tx` may be handed

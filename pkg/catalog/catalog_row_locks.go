@@ -328,6 +328,11 @@ func (c *Catalog) lockRowForWrite(ts *catalogTxnState, pw *PendingWrite) error {
 	// committed a newer version (and released its lock)?
 	wk := txn.WriteKey{TreeName: pw.TreeName, Key: pw.Key}
 	read, wasRead := ts.readValues[wk]
+	ownRead := false
+	if !wasRead && pw.readAbsent {
+		// The write's own INSERT just read the key absent.
+		read, wasRead, ownRead = nil, true, true
+	}
 	if !wasRead {
 		return nil
 	}
@@ -342,7 +347,7 @@ func (c *Catalog) lockRowForWrite(ts *catalogTxnState, pw *PendingWrite) error {
 	if err != nil || bytes.Equal(read, current) {
 		return nil
 	}
-	if !readInCurrentStatement(ts, wk) {
+	if !ownRead && !readInCurrentStatement(ts, wk) {
 		return nil // an earlier statement's read: COMMIT reports the conflict
 	}
 	return &RowLockWait{done: closedDone, table: logicalTreeName(pw.TreeName)}
