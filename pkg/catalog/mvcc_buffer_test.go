@@ -149,7 +149,7 @@ func TestBufferedCommitReturnsReadValidationError(t *testing.T) {
 	getErr := errors.New("read validation failed")
 	ts := c.getCurrentTxn()
 	wk := txn.WriteKey{TreeName: "buf_read_err", Key: "read-key"}
-	ts.readValues = map[txn.WriteKey][]byte{wk: []byte("old")}
+	ts.readValues = map[txn.WriteKey]readSig{wk: sigOf([]byte("old"))}
 	ts.treeCache["buf_read_err"] = &failingBatchTreeStore{
 		TreeStore: ts.treeCache["buf_read_err"],
 		getErr:    getErr,

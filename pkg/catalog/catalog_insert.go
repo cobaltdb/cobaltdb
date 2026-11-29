@@ -1497,7 +1497,7 @@ func (c *Catalog) resolvePKConflict(tree btree.TreeStore, table *TableDef, stmt 
 	// that is a write conflict, retryable, as MySQL's gap locks make it a
 	// deadlock (1213) rather than a duplicate key (1062).
 	if ts := c.getCurrentTxn(); ts != nil && ts.txnActive {
-		if seen, recorded := ts.readValues[txn.WriteKey{TreeName: stmt.Table, Key: key}]; recorded && seen == nil {
+		if seen, recorded := ts.readValues[txn.WriteKey{TreeName: stmt.Table, Key: key}]; recorded && !seen.present {
 			return false, fmt.Errorf("%w: primary key %q was inserted by a concurrent transaction", txn.ErrConflict, key)
 		}
 	}

@@ -2050,7 +2050,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   each key's position in `pendingWrites` (`pendingTreeWrites`,
   `catalog_pending_writes.go`; read it with get/has/all): every
   truncation of `pendingWrites` must call `rebuildPendingWriteMap`, and
-  entries are never rewritten in place. An INSERT that finds its key
+  entries are never rewritten in place. `readValues` holds a signature
+  of each value read (`readSig`, `sigOf`: 64-bit maphash, length,
+  presence; `catalog_read_sig.go`), compared with `sigOf(current)` by
+  COMMIT and `lockRowForWrite`. An INSERT that finds its key
   absent and unknown to the transaction sets `PendingWrite.readAbsent`
   (`absentReadOnWrite`) instead of recording a read; COMMIT checks those
   keys are still absent (`validateAbsentReads`, next to the readValues

@@ -421,6 +421,22 @@ func normalizeBinaryRowJSONValue(v interface{}) interface{} {
 func encodeVersionedRowFast(rowValues []interface{}, createdAt int64, dst []byte) ([]byte, bool) {
 	// Pre-size buffer: ~8 bytes per value + fixed overhead.
 	need := 64 + len(rowValues)*16
+	if cap(dst) == 0 {
+		// A row of its own (UPDATE, DELETE tombstones) is kept until COMMIT:
+		// sized for its values, it is not left at up to twice its length by
+		// append's growth (a 500,000 row UPDATE held 240 MB of new rows).
+		need = 64
+		for _, v := range rowValues {
+			switch val := v.(type) {
+			case string:
+				need += len(val) + 3
+			case query.Decimal:
+				need += 48
+			default:
+				need += 24
+			}
+		}
+	}
 	var buf []byte
 	if cap(dst)-len(dst) >= need {
 		buf = dst

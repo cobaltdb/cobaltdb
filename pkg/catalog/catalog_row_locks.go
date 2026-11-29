@@ -1,7 +1,6 @@
 package catalog
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -331,7 +330,7 @@ func (c *Catalog) lockRowForWrite(ts *catalogTxnState, pw *PendingWrite) error {
 	ownRead := false
 	if !wasRead && pw.readAbsent {
 		// The write's own INSERT just read the key absent.
-		read, wasRead, ownRead = nil, true, true
+		read, wasRead, ownRead = readSig{}, true, true
 	}
 	if !wasRead {
 		return nil
@@ -344,7 +343,7 @@ func (c *Catalog) lockRowForWrite(ts *catalogTxnState, pw *PendingWrite) error {
 		return nil
 	}
 	current, err := readCommitValidationValue(tree, pw.TreeName, pw.Key)
-	if err != nil || bytes.Equal(read, current) {
+	if err != nil || read == sigOf(current) {
 		return nil
 	}
 	if !ownRead && !readInCurrentStatement(ts, wk) {

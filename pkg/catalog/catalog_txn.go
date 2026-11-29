@@ -1,7 +1,6 @@
 package catalog
 
 import (
-	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -672,7 +671,7 @@ func (c *Catalog) commitTransaction(durable *func() error) error {
 							c.commitMu[shard].Unlock()
 							return err
 						}
-						if !bytes.Equal(originalValue, currentValue) {
+						if originalValue != sigOf(currentValue) {
 							c.commitMu[shard].Unlock()
 							return readConflictError(wk.TreeName)
 						}
@@ -928,7 +927,7 @@ func (c *Catalog) applyCommittedBatchWrites(
 			if err != nil {
 				return err
 			}
-			if !bytes.Equal(originalValue, currentValue) {
+			if originalValue != sigOf(currentValue) {
 				return readConflictError(wk.TreeName)
 			}
 		}
@@ -2499,7 +2498,7 @@ func (c *Catalog) recordManagerRead(treeName string, key string, valueData []byt
 	// Snapshot the value we read for commit-time validation.
 	if ts := c.getCurrentTxn(); ts != nil {
 		if ts.readValues == nil {
-			ts.readValues = make(map[txn.WriteKey][]byte)
+			ts.readValues = make(map[txn.WriteKey]readSig)
 		}
 		var wk2 txn.WriteKey
 		wk2.TreeName = treeName
@@ -2512,7 +2511,7 @@ func (c *Catalog) recordManagerRead(treeName string, key string, valueData []byt
 		if _, seen := ts.readValues[wk2]; seen {
 			return
 		}
-		ts.readValues[wk2] = valueData
+		ts.readValues[wk2] = sigOf(valueData)
 		ts.readOrder = append(ts.readOrder, wk2)
 		// Cache tree reference so CommitTransaction doesn't need c.mu.
 		if ts.treeCache == nil {
@@ -2545,7 +2544,7 @@ func (c *Catalog) recordManagerReadTs(ts *catalogTxnState, treeName string, key 
 		return
 	}
 	if ts.readValues == nil {
-		ts.readValues = make(map[txn.WriteKey][]byte)
+		ts.readValues = make(map[txn.WriteKey]readSig)
 	}
 	var wk2 txn.WriteKey
 	wk2.TreeName = treeName
@@ -2556,7 +2555,7 @@ func (c *Catalog) recordManagerReadTs(ts *catalogTxnState, treeName string, key 
 	if _, seen := ts.readValues[wk2]; seen {
 		return
 	}
-	ts.readValues[wk2] = valueData
+	ts.readValues[wk2] = sigOf(valueData)
 	ts.readOrder = append(ts.readOrder, wk2)
 	if ts.treeCache == nil {
 		ts.treeCache = make(map[string]btree.TreeStore, 4)

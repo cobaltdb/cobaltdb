@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A transaction keeps a 64-bit signature of each row it read for COMMIT's
+  validation instead of a copy of the row, and rows encoded on their own
+  (UPDATE, DELETE tombstones) are sized for their values instead of up to
+  twice their length. A 500,000 row UPDATE inside a transaction held
+  788 MB before COMMIT, now 539 MB (1.17 GB before this series).
 - The transaction manager no longer keeps its own copy of a transaction's
   writes: COMMIT logs and publishes the catalog's pending writes directly
   (UPDATE and DELETE copied every row value into it). Before COMMIT, a

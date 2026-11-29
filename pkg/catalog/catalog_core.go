@@ -530,7 +530,7 @@ type catalogTxnState struct {
 	managerTxn      interface{}                   // *txn.Transaction when txnManager bridge is active
 	pendingWrites   []PendingWrite                // buffered DML for commit-time application
 	pendingWriteMap map[string]*pendingTreeWrites // tree -> key -> latest write (catalog_pending_writes.go)
-	readValues      map[txn.WriteKey][]byte       // key -> value at time of read (for MVCC validation)
+	readValues      map[txn.WriteKey]readSig      // key -> value at time of read (for MVCC validation)
 	rowBuf          [8]interface{}                // reused per-transaction scratch buffer for INSERT
 	valueDataBuf    []byte                        // reused per-transaction buffer for encoded row values
 	pendingIdx      pendingIndexOverlay           // index entries of pendingWrites (catalog_pending_index.go)
