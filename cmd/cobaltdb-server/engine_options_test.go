@@ -22,4 +22,9 @@ func TestServerEngineOptionsKeepMaintenanceOn(t *testing.T) {
 		opts.CoreStorage.WALEnabled == nil || !*opts.CoreStorage.WALEnabled {
 		t.Errorf("flags not applied: %+v", opts)
 	}
+	// Without -query-timeout statements are not cut, as in MySQL (the
+	// engine's 60 s default is for embedded callers).
+	if opts := serverEngineOptions(2048, false, 50, 5*time.Second, 0, nil); opts.ConnectionPool.QueryTimeout >= 0 {
+		t.Errorf("default statement timeout %v, want none (negative)", opts.ConnectionPool.QueryTimeout)
+	}
 }

@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- MySQL statements no longer have a fixed 30 s deadline: any longer
+  LOAD DATA, ALTER TABLE, CREATE INDEX, bulk UPDATE or dump failed with
+  error 3024. As in MySQL, statements run until they finish
+  (max_execution_time still bounds SELECTs; KILL QUERY cancels). The
+  server's statement timeout is now none by default (`-query-timeout`,
+  `[server] query_timeout` set one); the embedded engine keeps its 60 s
+  default for calls without a deadline, and `ConnectionPool.QueryTimeout`
+  accepts a negative value for none.
 - Transactions are no longer limited by memory: once the writes a
   transaction buffers pass 64 MiB, they spill into private paged trees of
   the database file (logged per position, indexed per key, with their own

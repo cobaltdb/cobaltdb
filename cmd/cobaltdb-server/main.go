@@ -74,7 +74,7 @@ func main() {
 		cacheSize         = flag.Int("cache", 32768, "buffer pool size in 4 KiB pages (32768 = 128 MiB)")
 		maxConnections    = flag.Int("max-connections", 0, "maximum concurrent connections (0 = default)")
 		connectionTimeout = flag.Duration("connection-timeout", 0, "connection acquisition/read timeout (0 = default)")
-		queryTimeout      = flag.Duration("query-timeout", 0, "query/write timeout (0 = default)")
+		queryTimeout      = flag.Duration("query-timeout", 0, "statement timeout (0 = none, as in MySQL)")
 		authEnabled       = flag.Bool("auth", true, "enable authentication")
 		adminUser         = flag.String("admin-user", "admin", "default admin username")
 		adminPass         = flag.String("admin-pass", "", "admin password (generated securely if not set)")
@@ -999,6 +999,12 @@ func serverEngineOptions(cacheSize int, inMemory bool, maxConnections int, conne
 	opts.ConnectionPool.MaxConnections = maxConnections
 	opts.ConnectionPool.ConnectionTimeout = connectionTimeout
 	opts.ConnectionPool.QueryTimeout = queryTimeout
+	if queryTimeout == 0 {
+		// Statements run until they finish, as in MySQL (max_execution_time
+		// still bounds SELECTs); the engine's 60 s default suits embedded
+		// callers, not a server's LOAD DATA or ALTER TABLE.
+		opts.ConnectionPool.QueryTimeout = -1
+	}
 	opts.Security.FDWAllowedDirs = fdwAllowedDirs
 	return opts
 }

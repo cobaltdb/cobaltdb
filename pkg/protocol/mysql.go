@@ -1524,7 +1524,11 @@ func (c *MySQLClient) queryContext() (context.Context, context.CancelFunc) {
 	if c.username != "" {
 		baseCtx = context.WithValue(baseCtx, security.RLSUserKey, c.username)
 	}
-	ctx, cancel := context.WithTimeout(baseCtx, 30*time.Second)
+	// No deadline: MySQL bounds no statement by default (max_execution_time
+	// limits SELECTs, applied by the engine). A fixed 30 s cut every longer
+	// LOAD DATA, ALTER TABLE, bulk UPDATE or dump with error 3024. KILL
+	// QUERY and a closed connection cancel it.
+	ctx, cancel := context.WithCancel(baseCtx)
 	c.activity.setCancel(cancel)
 	return ctx, func() {
 		c.activity.setCancel(nil)

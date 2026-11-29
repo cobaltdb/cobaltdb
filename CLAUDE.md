@@ -2008,6 +2008,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `errGeneratedColumnDefault`), and a VIRTUAL one no primary key part
   (3106, `virtualPrimaryKeyColumn`); a generated INTEGER key never takes
   an embedded row id (`rowidPrimaryKey`).
+- **Statement timeouts** — MySQL protocol statements have no deadline
+  (`queryContext` is cancellable only: KILL QUERY, a closed connection),
+  and the server's `ConnectionPool.QueryTimeout` is negative (none)
+  unless `-query-timeout` sets one (`serverEngineOptions`); the embedded
+  engine applies its 60 s default only to calls without a deadline
+  (`runStatement`). max_execution_time bounds SELECTs (`DB.Query`).
 - **Query cancellation** — the engine binds each SELECT's context to the
   executing goroutine (`Catalog.BindQueryContext`, `catalog_query_cancel.go`);
   table scans and both join implementations (`executeJoinPass`,

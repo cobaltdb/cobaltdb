@@ -543,9 +543,6 @@ func validateOptions(opts *Options) error {
 	if opts.ConnectionPool.ConnectionTimeout < 0 {
 		return fmt.Errorf("connection timeout must be non-negative: %s", opts.ConnectionPool.ConnectionTimeout)
 	}
-	if opts.ConnectionPool.QueryTimeout < 0 {
-		return fmt.Errorf("query timeout must be non-negative: %s", opts.ConnectionPool.QueryTimeout)
-	}
 	if opts.Security.MaxStmtCacheSize < 0 {
 		return fmt.Errorf("max statement cache size must be non-negative: %d", opts.Security.MaxStmtCacheSize)
 	}

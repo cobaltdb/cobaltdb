@@ -147,9 +147,7 @@ func TestQueryContextCarriesRLSUser(t *testing.T) {
 	if got, _ := ctx.Value(security.RLSUserKey).(string); got != "alice" {
 		t.Errorf("queryContext RLS user = %q, want %q", got, "alice")
 	}
-	if _, ok := ctx.Deadline(); !ok {
-		t.Error("queryContext should carry a deadline")
-	}
+	// No deadline (TestStatementContextHasNoDeadline): MySQL bounds no statement.
 
 	anon := &MySQLClient{}
 	ctx2, cancel2 := anon.queryContext()

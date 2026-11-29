@@ -22,7 +22,7 @@ type CoreStorage struct {
 type ConnectionPool struct {
 	MaxConnections    int           // Maximum concurrent connections (0 = unlimited)
 	ConnectionTimeout time.Duration // Timeout for acquiring a connection
-	QueryTimeout      time.Duration // Default query timeout (0 = no timeout)
+	QueryTimeout      time.Duration // Default statement timeout for calls without a deadline (0 = default, 60 s; negative = none)
 	// MaxTransactionWriteBytes bounds the writes one transaction may buffer
 	// before COMMIT (they are held in memory). 0 = default (512 MiB),
 	// negative = unlimited. Exceeding it fails the statement with

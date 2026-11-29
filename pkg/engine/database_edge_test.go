@@ -259,14 +259,6 @@ func TestOpenRejectsInvalidStorageOptions(t *testing.T) {
 			want: "connection timeout must be non-negative",
 		},
 		{
-			name: "negative query timeout",
-			opts: &Options{
-				CoreStorage:    CoreStorage{InMemory: true},
-				ConnectionPool: ConnectionPool{QueryTimeout: -time.Second},
-			},
-			want: "query timeout must be non-negative",
-		},
-		{
 			name: "negative statement cache",
 			opts: &Options{
 				CoreStorage: CoreStorage{InMemory: true},
