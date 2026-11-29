@@ -2050,6 +2050,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   client while the statement runs, so the scan must not hold c.mu, and a
   statement that already sent rows is never rerun. `Rows.Streamed`
   results carry only a count (`rowCount`: FOUND_ROWS, audit).
+  COM_STMT_EXECUTE without a cursor passes `binaryRowStreamer`, which
+  returns `engine.ErrStreamDeclined` from StartRows unless every
+  fixed-width binary column (`binaryFixedType`) is typed by its declared
+  type (`Rows.ColumnTypeHintsDeclared`); the sink then collects every row
+  instead (`streamSink.declined`). Streamed binary rows are checked
+  against their types (`binaryValueFits`; a misfit ends the result with
+  `errResultValueMisfit`).
 - **WASM streaming** — Streaming results are only supported for SELECT queries.
 - **RLS locks the catalog exclusively** — Row-level security policies filter rows by the
   per-query user (the query context is propagated to the catalog via

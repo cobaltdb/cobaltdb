@@ -3064,7 +3064,28 @@ func (c *MySQLClient) handleStmtExecute(data []byte) error {
 	ctx, cancel := c.queryContext()
 	defer cancel()
 
-	rows, err := c.engineDB().Query(ctx, stmt.sql, args...)
+	// A large SELECT result without a cursor is sent while it is read
+	// (binaryRowStreamer).
+	qctx := ctx
+	var streamer *binaryRowStreamer
+	if flags == 0 {
+		streamer = &binaryRowStreamer{c: c}
+		qctx = engine.WithRowStreamer(ctx, streamer)
+	}
+	rows, err := c.engineDB().Query(qctx, stmt.sql, args...)
+	if streamer != nil && streamer.w != nil {
+		if err != nil {
+			switch {
+			case errors.Is(err, errResultValueTooLarge):
+				return c.sendErrorPacket(0, "result value too large")
+			case errors.Is(err, errResultValueMisfit):
+				return c.sendErrorPacket(0, errResultValueMisfit.Error())
+			}
+			return c.sendEngineError(err) // after the rows sent
+		}
+		defer rows.Close()
+		return streamer.w.finish()
+	}
 	if err == nil {
 		if flags == 0x01 {
 			return c.openStmtCursor(stmt, rows)
@@ -3143,18 +3164,10 @@ func (c *MySQLClient) sendBinaryResultSetFromRows(rows *engine.Rows) error {
 		// clients. Mirror the text-protocol path and respond with an OK packet.
 		return c.sendOKPacket(uint64(rows.AffectedRows()), 0)
 	}
-	defs := c.buildBinaryColumnDefinitions(columns, rows.ColumnTypeHints())
-	c.applyColumnOrigins(defs, rows)
-	colTypes := columnDefTypes(defs)
-	scales := decimalScales(defs)
-	jsonCols := jsonColumns(defs)
-	jsonStringCols := rows.JSONStringColumns()
-	latin1Cols := c.latin1Columns(defs)
-	seq, err := c.sendBinaryResultSetMetadata(defs, c.statusFlags())
+	w, err := c.beginBinaryResult(rows, rows.ColumnTypeHints(), c.warningCount())
 	if err != nil {
 		return err
 	}
-
 	for rows.Next() {
 		row := make([]interface{}, len(columns))
 		dest := make([]interface{}, len(columns))
@@ -3167,21 +3180,180 @@ func (c *MySQLClient) sendBinaryResultSetFromRows(rows *engine.Rows) error {
 			// exist). Matches the cursor/FETCH path's error handling.
 			return c.sendEngineError(err)
 		}
-		if mysqlRowValueTooLarge(row) {
-			return c.sendErrorPacket(0, "result value too large")
-		}
-		formatDecimals(row, scales)
-		formatJSONValues(row, jsonCols, jsonStringCols)
-		latin1Row(row, latin1Cols)
-		if err := c.writePacket(c.buildBinaryRowPacket(row, colTypes), seq); err != nil {
+		if err := w.writeRow(row); err != nil {
+			if errors.Is(err, errResultValueTooLarge) {
+				return c.sendErrorPacket(0, "result value too large")
+			}
 			return err
 		}
-		c.sequence = seq
-		seq++
 	}
+	return w.finish()
+}
 
-	c.sequence = seq
-	return c.sendEOFPacketWithStatus(seq, c.statusFlags())
+// binaryResultWriter sends a binary-protocol result set: beginBinaryResult
+// its column count, definitions and EOF, writeRow each row, finish the
+// final EOF. A streamed result (binaryRowStreamer) writes its rows while
+// the statement runs and checks that each value fits its column's type.
+type binaryResultWriter struct {
+	c                                    *MySQLClient
+	seq                                  byte
+	defs                                 []mysqlColumnDefinition
+	colTypes                             []byte
+	scales                               []int
+	jsonCols, jsonStringCols, latin1Cols []bool
+	checkFit                             bool
+}
+
+// errResultValueMisfit ends a streamed binary result at a value its
+// column's binary type cannot carry (the type came from the first rows).
+var errResultValueMisfit = errors.New("result value does not fit its column's type")
+
+// beginBinaryResult sends a binary result set's header for rows typed by
+// hints; warnings is the count its EOF carries.
+func (c *MySQLClient) beginBinaryResult(rows *engine.Rows, hints []string, warnings uint16) (*binaryResultWriter, error) {
+	defs := c.buildBinaryColumnDefinitions(rows.Columns(), hints)
+	c.applyColumnOrigins(defs, rows)
+	w := &binaryResultWriter{
+		c:              c,
+		defs:           defs,
+		colTypes:       columnDefTypes(defs),
+		scales:         decimalScales(defs),
+		jsonCols:       jsonColumns(defs),
+		jsonStringCols: rows.JSONStringColumns(),
+		latin1Cols:     c.latin1Columns(defs),
+	}
+	seq, err := c.sendBinaryResultSetMetadataWarnings(defs, c.statusFlags(), warnings)
+	if err != nil {
+		return nil, err
+	}
+	w.seq = seq
+	return w, nil
+}
+
+// writeRow formats and sends one row (formatting rewrites its values).
+func (w *binaryResultWriter) writeRow(row []interface{}) error {
+	if mysqlRowValueTooLarge(row) {
+		return errResultValueTooLarge
+	}
+	if w.checkFit {
+		for i, v := range row {
+			if i < len(w.defs) && !binaryValueFits(v, w.defs[i]) {
+				return errResultValueMisfit
+			}
+		}
+	}
+	formatDecimals(row, w.scales)
+	formatJSONValues(row, w.jsonCols, w.jsonStringCols)
+	latin1Row(row, w.latin1Cols)
+	if err := w.c.writePacket(w.c.buildBinaryRowPacket(row, w.colTypes), w.seq); err != nil {
+		return err
+	}
+	w.c.sequence = w.seq
+	w.seq++
+	return nil
+}
+
+// finish sends the EOF that ends the rows.
+func (w *binaryResultWriter) finish() error {
+	w.c.sequence = w.seq
+	return w.c.sendEOFPacketWithStatus(w.seq, w.c.statusFlags())
+}
+
+// binaryRowStreamer sends a large prepared SELECT's result while it is
+// read (engine.WithRowStreamer). Its column types come from the first
+// rows, so it streams only when every fixed-width column (integers,
+// floats, temporal types) is typed by its declared type; other results
+// are declined and sent whole. A later value its type still cannot carry
+// (an INT column holding a value past 32 bits) ends the result with an
+// error rather than being sent wrong.
+type binaryRowStreamer struct {
+	c *MySQLClient
+	w *binaryResultWriter
+}
+
+func (s *binaryRowStreamer) StartRows(first *engine.Rows) error {
+	hints, declared := first.ColumnTypeHintsDeclared()
+	defs := s.c.buildBinaryColumnDefinitions(first.Columns(), hints)
+	for i, def := range defs {
+		if binaryFixedType(def.typ) && (i >= len(declared) || !declared[i]) {
+			return engine.ErrStreamDeclined
+		}
+	}
+	w, err := s.c.beginBinaryResult(first, hints, 0)
+	if err != nil {
+		return err
+	}
+	w.checkFit = true
+	s.w = w
+	return nil
+}
+
+func (s *binaryRowStreamer) SendRow(row []interface{}) error {
+	// The engine's row views the scan's values: format a copy.
+	return s.w.writeRow(append([]interface{}(nil), row...))
+}
+
+// binaryFixedType reports whether a binary row writes values of type typ
+// in a fixed form (anything else is written as text).
+func binaryFixedType(typ byte) bool {
+	switch typ {
+	case MySQLTypeTiny, MySQLTypeShort, MySQLTypeYear, MySQLTypeLong, MySQLTypeInt24, MySQLTypeLongLong,
+		MySQLTypeFloat, MySQLTypeDouble,
+		MySQLTypeDate, MySQLTypeNewDate, MySQLTypeDateTime, MySQLTypeTimestamp, MySQLTypeTime:
+		return true
+	}
+	return false
+}
+
+// binaryValueFits reports whether appendBinaryValue writes v exactly as a
+// value of def's type.
+func binaryValueFits(v interface{}, def mysqlColumnDefinition) bool {
+	if v == nil {
+		return true
+	}
+	bits := 0
+	switch def.typ {
+	case MySQLTypeTiny:
+		bits = 8
+	case MySQLTypeShort, MySQLTypeYear:
+		bits = 16
+	case MySQLTypeInt24, MySQLTypeLong:
+		bits = 32
+	case MySQLTypeLongLong:
+		switch x := v.(type) {
+		case float64:
+			return x == math.Trunc(x) && math.Abs(x) < 1<<63
+		case float32:
+			return float64(x) == math.Trunc(float64(x)) && math.Abs(float64(x)) < 1<<63
+		}
+		_, ok := binaryInt64(v)
+		return ok
+	case MySQLTypeFloat, MySQLTypeDouble:
+		_, ok := binaryFloat64(v)
+		return ok
+	default:
+		return true // temporal values that do not parse are the zero value, as before
+	}
+	var n int64
+	switch x := v.(type) {
+	case uint64:
+		if x > math.MaxInt64 {
+			return false
+		}
+		n = int64(x)
+	case float64:
+		if x != math.Trunc(x) || math.Abs(x) >= 1<<62 {
+			return false
+		}
+		n = int64(x)
+	default:
+		var ok bool
+		if n, ok = binaryInt64(v); !ok {
+			return false
+		}
+	}
+	// Signed or unsigned, the column's bytes hold -2^(bits-1) .. 2^bits-1.
+	return n >= -(int64(1)<<(bits-1)) && n <= int64(1)<<bits-1
 }
 
 func (c *MySQLClient) openStmtCursor(stmt *preparedStmt, rows *engine.Rows) error {
@@ -3203,6 +3375,12 @@ func (c *MySQLClient) sendBinaryResultSetMetadataOnly(defs []mysqlColumnDefiniti
 }
 
 func (c *MySQLClient) sendBinaryResultSetMetadata(defs []mysqlColumnDefinition, status uint16) (byte, error) {
+	return c.sendBinaryResultSetMetadataWarnings(defs, status, c.warningCount())
+}
+
+// sendBinaryResultSetMetadataWarnings sends a binary result's column count,
+// definitions and EOF (carrying warnings) and returns the next sequence.
+func (c *MySQLClient) sendBinaryResultSetMetadataWarnings(defs []mysqlColumnDefinition, status, warnings uint16) (byte, error) {
 	// Continue the command's packet sequence: a CALL sends several result
 	// sets in one response (it restarted at 1, "commands out of sync").
 	seq := c.sequence + 1
@@ -3220,9 +3398,14 @@ func (c *MySQLClient) sendBinaryResultSetMetadata(defs []mysqlColumnDefinition, 
 		seq++
 	}
 
-	if err := c.sendEOFPacketWithStatus(seq, status); err != nil {
+	pkt := []byte{0xfe}
+	pkt = appendUint16LE(pkt, warnings)
+	pkt = appendUint16LE(pkt, status)
+	if err := c.writePacket(pkt, seq); err != nil {
 		return 0, err
 	}
+	// Keep c.sequence current: an error after the header follows it.
+	c.sequence = seq
 	seq++
 	return seq, nil
 }

@@ -201,10 +201,20 @@ func (r *Rows) JSONStringColumns() []bool {
 }
 
 func (r *Rows) ColumnTypeHints() []string {
+	hints, _ := r.ColumnTypeHintsDeclared()
+	return hints
+}
+
+// ColumnTypeHintsDeclared is ColumnTypeHints with, per column, whether its
+// hint comes from the column's declared type, so that every value the
+// column can hold has it, rather than from the values at hand (a streamed
+// result is typed by its first rows; binary rows must fit their types).
+func (r *Rows) ColumnTypeHintsDeclared() ([]string, []bool) {
 	if r == nil || r.closed || len(r.columns) == 0 {
-		return nil
+		return nil, nil
 	}
 	hints := make([]string, len(r.columns))
+	declared := make([]bool, len(r.columns))
 	for _, row := range r.rows {
 		for i, val := range row {
 			if i >= len(hints) || hints[i] == "TEXT" {
@@ -221,9 +231,9 @@ func (r *Rows) ColumnTypeHints() []string {
 		}
 		if isTemporalDecl(r.declTypes[i]) {
 			if h := temporalHint(r.rows, i); h != "" {
-				hints[i] = h
+				hints[i], declared[i] = h, true
 			} else if s := temporalDeclStatic(r.declTypes[i]); s != "" && !columnHasValue(r.rows, i) {
-				hints[i] = s // no values (a prepare probe): MySQL's type for the expression
+				hints[i], declared[i] = s, true // no values (a prepare probe): MySQL's type for the expression
 			}
 			continue
 		}
@@ -239,10 +249,10 @@ func (r *Rows) ColumnTypeHints() []string {
 			}
 		}
 		if fits {
-			hints[i] = h
+			hints[i], declared[i] = h, true
 		}
 	}
-	return hints
+	return hints, declared
 }
 
 // unifyTypeHints returns a type hint that can carry values of both hints:

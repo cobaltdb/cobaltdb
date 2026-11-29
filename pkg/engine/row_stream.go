@@ -37,6 +37,12 @@ type RowStreamer interface {
 	SendRow(row []interface{}) error
 }
 
+// ErrStreamDeclined is returned by StartRows, before it sends anything, for
+// a result the streamer cannot send while it is read (binary rows whose
+// column types the first rows do not settle): the statement's rows are
+// then collected and Query returns them as usual.
+var ErrStreamDeclined = errors.New("streamed result declined")
+
 type rowStreamerKey struct{}
 
 type rowStreamerSlot struct {
@@ -89,6 +95,7 @@ type streamSink struct {
 	columns  []string
 	first    [][]interface{}
 	started  bool
+	declined bool
 	sent     int64
 }
 
@@ -106,7 +113,7 @@ func (s *streamSink) take(columns []string, rows [][]interface{}) error {
 			s.sent++
 			continue
 		}
-		if len(s.first) < streamFirstRows {
+		if len(s.first) < streamFirstRows || s.declined {
 			// Streamed rows are made for the sink (a scan's own slice;
 			// values view the scan's blocks, which they keep alive).
 			s.first = append(s.first, row)
@@ -116,6 +123,11 @@ func (s *streamSink) take(columns []string, rows [][]interface{}) error {
 			return errStreamLarge
 		}
 		if err := s.streamer.StartRows(s.db.selectResult(s.stmt, s.columns, s.first, s.args)); err != nil {
+			if errors.Is(err, ErrStreamDeclined) {
+				s.declined = true
+				s.first = append(s.first, row)
+				continue
+			}
 			return err
 		}
 		s.started = true

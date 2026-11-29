@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Large results of prepared statements (COM_STMT_EXECUTE without a
+  cursor) stream like text-protocol results: a 1M row
+  `SELECT * FROM t WHERE id >= ?` peaked at 820 MB, now 83 MB, with
+  identical rows and column types. Binary rows are written in their
+  columns' fixed forms, so such a result streams only when the first
+  4,096 rows type every integer, floating-point and temporal column by its
+  declared type; a result typed by its values is collected and sent whole
+  as before. A later value its column's binary type cannot carry (an INT
+  column holding a value past 32 bits, which MySQL cannot store) ends the
+  streamed result with an error instead of being sent truncated.
 - Large SELECT results are sent to MySQL clients while they are read
   instead of being held whole: `SELECT * FROM t` over 1M rows peaked at
   881 MB, now 83 MB, and `mysqldump --single-transaction` of the table at
