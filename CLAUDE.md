@@ -2039,7 +2039,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   registered and freed by `btree.DiscardTree`; never seen by replication; a log by
   position with each key's previous position, an index by tree and key,
   and an index overlay; positions stay global, so marks, savepoints and
-  `truncatePending` reach into them, `truncateSpill`); COMMIT of a spilled
+  `truncatePending` reach into them, `truncateSpill`; a Bloom filter of
+  the index's keys, `spillFilter`, one part per spill, answers lookups of
+  keys never spilled without a descent); COMMIT of a spilled
   transaction is `commitSpilled` (every commit lock, the batch path's
   validation, writes applied per tree in key order in chunks of
   `spilledApplyChunk`). Test spilling with `COBALTDB_SPILL_BYTES=1`, which

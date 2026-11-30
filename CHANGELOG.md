@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A transaction whose writes spilled to disk checks new keys against a
+  Bloom filter of its spilled keys before searching the spill index: a
+  1M-row INSERT ... SELECT takes ~18 s instead of ~19.5 s.
 - Index and primary-key candidate rows are read from a paged tree a chunk
   at a time through a leaf cursor (`BTree.GetMany`), one descent per leaf
   instead of one per key: sysbench oltp_read_only (4 x 250,000 rows,

@@ -90,6 +90,7 @@ type pendingSpill struct {
 	keys    map[string]int  // tree -> keys in index
 	indexes map[string]int  // index name -> spilled index updates
 	trees   map[string]bool // trees with spilled writes
+	filter  *spillFilter    // the index's keys (catalog_spill_filter.go)
 	failed  error           // a tree operation failed: the transaction cannot commit
 }
 
@@ -328,7 +329,7 @@ func (c *Catalog) spillPending(ts *catalogTxnState) error {
 	}
 	sp := ts.spill
 	if sp == nil {
-		sp = &pendingSpill{keys: map[string]int{}, indexes: map[string]int{}, trees: map[string]bool{}}
+		sp = &pendingSpill{keys: map[string]int{}, indexes: map[string]int{}, trees: map[string]bool{}, filter: newSpillFilter()}
 		pool := c.pool
 		var err error
 		if prefix := c.scratchPrefix.Load(); prefix != nil && *prefix != "" {
@@ -370,18 +371,22 @@ func (c *Catalog) spillPending(ts *catalogTxnState) error {
 		return order[a].pos < order[b].pos
 	})
 	prev := make([]int, len(ts.pendingMem))
+	var newKeys [][]byte
 	for i, o := range order {
 		if i > 0 && order[i-1].ik == o.ik {
 			prev[o.pos-sp.n] = order[i-1].pos
 			continue
 		}
 		prev[o.pos-sp.n] = -1
-		if v, err := sp.index.Get([]byte(o.ik)); err == nil {
-			prev[o.pos-sp.n] = spillPos(v)
-		} else {
-			pw := ts.pendingMem[o.pos-sp.n]
-			sp.keys[pw.TreeName]++
+		ik := []byte(o.ik)
+		if sp.filter.mayHold(ik) {
+			if v, err := sp.index.Get(ik); err == nil {
+				prev[o.pos-sp.n] = spillPos(v)
+				continue
+			}
 		}
+		newKeys = append(newKeys, ik)
+		sp.keys[ts.pendingMem[o.pos-sp.n].TreeName]++
 	}
 	// The log in position order (append-only).
 	enc := make([][]byte, len(ts.pendingMem))
@@ -412,6 +417,7 @@ func (c *Catalog) spillPending(ts *catalogTxnState) error {
 	if err := sp.putIndexOps(ts.pendingMem); err != nil {
 		return err
 	}
+	sp.filter.addPart(newKeys)
 	sp.n += len(ts.pendingMem)
 	spills.Add(1)
 	ts.pendingMem = nil
@@ -551,7 +557,11 @@ func (ts *catalogTxnState) eachSpilled(from int, yield func(int, PendingWrite) b
 
 // spilledWrite returns tree's key's last spilled write.
 func (sp *pendingSpill) spilledWrite(tree, key string) (PendingWrite, bool) {
-	v, err := sp.index.Get(spillIndexKey(tree, key))
+	ik := spillIndexKey(tree, key)
+	if !sp.filter.mayHold(ik) {
+		return PendingWrite{}, false
+	}
+	v, err := sp.index.Get(ik)
 	if err != nil || len(v) < 8 {
 		return PendingWrite{}, false
 	}
@@ -565,7 +575,11 @@ func (sp *pendingSpill) spilledWrite(tree, key string) (PendingWrite, bool) {
 
 // hasSpilled reports whether tree's key has a spilled write.
 func (sp *pendingSpill) hasSpilled(tree, key string) bool {
-	_, err := sp.index.Get(spillIndexKey(tree, key))
+	ik := spillIndexKey(tree, key)
+	if !sp.filter.mayHold(ik) {
+		return false
+	}
+	_, err := sp.index.Get(ik)
 	return err == nil
 }
 
