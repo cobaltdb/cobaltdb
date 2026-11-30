@@ -1877,6 +1877,25 @@ func (c *Catalog) AlterTableDropColumn(stmt *query.AlterTableStmt) (err error) {
 			}
 		}
 	}
+	// Rewrite the rows now, addColumnChunk at a time while the scan goes
+	// on (catalog_alter_drop_rows.go), keeping each row's dropped value
+	// for the undo entry. Until the table definition changes, a failure
+	// puts the values back.
+	tree, exists := c.tableTrees[stmt.Table]
+	dropped := &droppedColumnValues{col: colIdx, n: originalColCount}
+	rowsHandedOff := false
+	defer func() {
+		if err != nil && !rowsHandedOff && exists {
+			if rerr := dropped.restore(tree); rerr != nil {
+				err = fmt.Errorf("%w; restoring rows failed: %v", err, rerr)
+			}
+		}
+	}()
+	if exists {
+		if err := dropRowColumn(tree, dropped); err != nil {
+			return fmt.Errorf("table %s: %w", stmt.Table, err)
+		}
+	}
 	var undo *undoEntry
 	if c.isCurrentTxnActive() {
 		oldCols := make([]ColumnDef, len(table.Columns))
@@ -1885,27 +1904,9 @@ func (c *Catalog) AlterTableDropColumn(stmt *query.AlterTableStmt) (err error) {
 			action:          undoAlterDropColumn,
 			tableName:       stmt.Table,
 			oldColumns:      oldCols,
+			droppedValues:   dropped,
 			droppedIndexes:  make(map[string]*IndexDef),
 			droppedIdxTrees: make(map[string]btree.TreeStore),
-		}
-		// Save original row data before modification
-		if tree, treeExists := c.tableTrees[stmt.Table]; treeExists {
-			iter, err := tree.Scan(nil, nil)
-			if err != nil {
-				return fmt.Errorf("failed to scan table for ALTER TABLE DROP COLUMN: %w", err)
-			}
-			defer iter.Close()
-			for iter.HasNext() {
-				key, val, err := iter.Next()
-				if err != nil {
-					return fmt.Errorf("failed to read row while saving ALTER TABLE DROP COLUMN undo data: %w", err)
-				}
-				keyCopy := make([]byte, len(key))
-				copy(keyCopy, key)
-				valCopy := make([]byte, len(val))
-				copy(valCopy, val)
-				entry.oldRowData = append(entry.oldRowData, struct{ key, val []byte }{keyCopy, valCopy})
-			}
 		}
 		for idxName, idxDef := range dropIndexes {
 			entry.droppedIndexes[idxName] = idxDef
@@ -1914,51 +1915,6 @@ func (c *Catalog) AlterTableDropColumn(stmt *query.AlterTableStmt) (err error) {
 			entry.droppedIdxTrees[idxName] = idxTree
 		}
 		undo = &entry
-	}
-
-	// Prepare all row updates before mutating the table definition so corrupt
-	// row failures leave the in-memory schema unchanged.
-	tree, exists := c.tableTrees[stmt.Table]
-	var updates []struct {
-		key []byte
-		val []byte
-	}
-	if exists {
-		iter, err := tree.Scan(nil, nil)
-		if err != nil {
-			return fmt.Errorf("failed to scan table for ALTER TABLE DROP COLUMN backfill: %w", err)
-		}
-		defer iter.Close()
-		for iter.HasNext() {
-			key, valueData, err := iter.Next()
-			if err != nil {
-				return fmt.Errorf("failed to read row during ALTER TABLE DROP COLUMN backfill: %w", err)
-			}
-			// Decode through the versioned path and re-encode the VersionedRow
-			// (mirroring ADD COLUMN). Marshalling the bare data array instead
-			// discarded created_at/deleted_at: soft-deleted tombstones came back
-			// live (resurrected rows, index desync) and live rows lost their
-			// CreatedAt (broken AS OF temporal queries).
-			vrow, err := decodeVersionedRow(valueData, originalColCount)
-			if err != nil {
-				return fmt.Errorf("failed to decode row in table %s during ALTER TABLE DROP COLUMN: %w", stmt.Table, err)
-			}
-			row := vrow.Data
-			if colIdx < len(row) {
-				row = append(row[:colIdx], row[colIdx+1:]...)
-			}
-			vrow.Data = row
-			newData, err := encodeVersionedRowFull(vrow.Data, vrow.Version)
-			if err != nil {
-				return fmt.Errorf("failed to encode row during ALTER TABLE DROP COLUMN: %w", err)
-			}
-			keyCopy := make([]byte, len(key))
-			copy(keyCopy, key)
-			updates = append(updates, struct {
-				key []byte
-				val []byte
-			}{keyCopy, newData})
-		}
 	}
 
 	var deletedIndexNames []string
@@ -1982,6 +1938,9 @@ func (c *Catalog) AlterTableDropColumn(stmt *query.AlterTableStmt) (err error) {
 	if undo != nil {
 		c.appendUndoEntry(*undo)
 	}
+	// From here the undo entry (or, outside a transaction, the new
+	// definition) owns the rewritten rows.
+	rowsHandedOff = true
 	if len(droppedChecks) > 0 {
 		// CHECKs reading only the dropped column go with it (MySQL);
 		// the others keep the names they have now.
@@ -2006,15 +1965,6 @@ func (c *Catalog) AlterTableDropColumn(stmt *query.AlterTableStmt) (err error) {
 	remaining = append(remaining, table.Columns[:colIdx]...)
 	table.Columns = append(remaining, table.Columns[colIdx+1:]...)
 	table.buildColumnIndexCache()
-
-	// Update all existing rows - remove the dropped column's data
-	if exists {
-		for _, u := range updates {
-			if err := tree.Put(u.key, u.val); err != nil {
-				return restoreDroppedIndexMetadata(fmt.Errorf("failed to update row after column drop: %w", err))
-			}
-		}
-	}
 
 	// Drop any indexes on the dropped column
 	for idxName := range dropIndexes {

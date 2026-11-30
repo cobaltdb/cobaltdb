@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- ALTER TABLE DROP COLUMN, MODIFY/CHANGE (when values convert) and
+  FIRST/AFTER no longer hold the table in memory twice: they write their
+  rows 4,096 at a time while they scan, and their undo keeps only what
+  the rewrite loses (DROP COLUMN each row's key and dropped value, MODIFY
+  the old values of the column and the generated columns reading it; a
+  moved column's undo moves the values back and keeps nothing). A
+  failure during the scan puts the written rows back. 1M rows, peak RSS:
+  DROP COLUMN 1.46 GB -> 678 MB, MODIFY k VARCHAR(20) of an INT 1.59 GB
+  -> 638 MB, MODIFY ... FIRST 1.57 GB -> 137 MB.
 - ALTER TABLE ADD COLUMN on a large table no longer holds the table in
   memory twice: the backfill writes its rows 4,096 at a time while it
   scans, and its undo (ALTER TABLE runs in a transaction) strips the

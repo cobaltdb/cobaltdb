@@ -1021,6 +1021,16 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`stripRowColumns`, `undoEntry.stripColumns`; a failed backfill strips
   what it wrote), instead of holding every old and new row
   (`TestAddColumnBackfillInChunks`).
+  DROP COLUMN, MODIFY and FIRST/AFTER write their rows the same way;
+  their undo keeps DROP COLUMN's dropped values
+  (`droppedColumnValues`, `catalog_alter_drop_rows.go`, restoring only
+  rows with one value fewer, so it is idempotent), MODIFY's old values at
+  the changed positions (`savedColumnValues`) and, for a moved column,
+  only the inverse permutation (`undoEntry.columnOrder`,
+  `permuteRowColumns`, `catalog_alter_row_undo.go`); a failure before
+  the definition changes puts the written rows back
+  (`TestDropColumnRewritesInChunks`,
+  `TestModifyAndMoveColumnRewriteInChunks`).
   DROP COLUMN keeps a multi-column index over the other columns
   (`Catalog.IndexesNarrowedByDrop`, recreated by the engine after
   `AlterTableDropColumn` with the index's name, options and `Seq`,

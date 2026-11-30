@@ -1512,8 +1512,18 @@ func (c *Catalog) applyUndoEntry(entry undoEntry, errorPrefix string) error {
 						return fmt.Errorf("%s restoring row data for %s after modify column undo: %w", errorPrefix, entry.tableName, err)
 					}
 				}
+				if entry.savedValues != nil {
+					if err := entry.savedValues.restore(t); err != nil {
+						return fmt.Errorf("%s restoring row data for %s after modify column undo: %w", errorPrefix, entry.tableName, err)
+					}
+				}
+				if entry.columnOrder != nil {
+					if _, err := permuteRowColumns(t, entry.columnOrder, len(entry.columnOrder), -1); err != nil {
+						return fmt.Errorf("%s restoring row data for %s after move column undo: %w", errorPrefix, entry.tableName, err)
+					}
+				}
 			}
-			if len(entry.oldRowData) > 0 || entry.rebuildIndexes {
+			if len(entry.oldRowData) > 0 || entry.savedValues != nil || entry.rebuildIndexes {
 				if err := c.rebuildTableIndexesLocked(entry.tableName); err != nil {
 					return fmt.Errorf("%s rebuilding indexes of %s after modify column undo: %w", errorPrefix, entry.tableName, err)
 				}
@@ -1731,11 +1741,9 @@ func (c *Catalog) undoAlterDropColumnEntry(entry undoEntry, errorPrefix string) 
 	}
 	tbl.Columns = entry.oldColumns
 	tbl.buildColumnIndexCache()
-	if t, e := c.tableTrees[entry.tableName]; e {
-		for _, rd := range entry.oldRowData {
-			if err := t.Put(rd.key, rd.val); err != nil {
-				return fmt.Errorf("%s restoring row data for %s: %w", errorPrefix, entry.tableName, err)
-			}
+	if t, e := c.tableTrees[entry.tableName]; e && entry.droppedValues != nil {
+		if err := entry.droppedValues.restore(t); err != nil {
+			return fmt.Errorf("%s restoring row data for %s: %w", errorPrefix, entry.tableName, err)
 		}
 	}
 	for idxName, idxDef := range entry.droppedIndexes {

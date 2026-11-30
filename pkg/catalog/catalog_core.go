@@ -489,7 +489,10 @@ type undoEntry struct {
 	oldPrimaryKeyColumns []string                    // For undoAlterRenameColumn: original PK name
 	oldName              string                      // For undoAlterRename/undoAlterRenameColumn: original name
 	newName              string                      // For undoAlterRename/undoAlterRenameColumn: new name
-	oldRowData           []struct{ key, val []byte } // For undoAlterDropColumn: original row data
+	oldRowData           []struct{ key, val []byte } // For undoAlterModifyColumn and undoAlterPrimaryKey: original row data
+	droppedValues        *droppedColumnValues        // For undoAlterDropColumn: the rows' dropped values
+	savedValues          *savedColumnValues          // For undoAlterModifyColumn: the changed rows' old values
+	columnOrder          []int                       // For undoAlterModifyColumn of a moved column: the permutation putting the values back
 	stripColumns         int                         // For undoAlterAddColumn: the column count to strip the rows back to (stripRowColumns)
 	rebuildIndexes       bool                        // For undoAlterModifyColumn: rebuild the table's indexes (collations changed)
 	oldIndexSeqs         map[string]int64            // For undoIndexOrder: each index's Seq before the renumbering

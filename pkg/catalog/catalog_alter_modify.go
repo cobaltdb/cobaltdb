@@ -192,8 +192,21 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 		return err
 	}
 
-	type rowUpdate struct{ key, data, old []byte }
-	var updates []rowUpdate
+	// Changed rows are written addColumnChunk at a time while the scan
+	// goes on, and their old values at the positions MODIFY changes are
+	// kept for the undo (savedColumnValues); until the definition
+	// changes, a failure puts them back.
+	saved := &savedColumnValues{n: len(table.Columns)}
+	var keys, vals [][]byte
+	changedRows := 0
+	rowsHandedOff := false
+	defer func() {
+		if err != nil && !rowsHandedOff && len(saved.buf) > 0 {
+			if rerr := saved.restore(c.tableTrees[stmt.Table]); rerr != nil {
+				err = fmt.Errorf("%w; restoring rows failed: %v", err, rerr)
+			}
+		}
+	}()
 	// MODIFY making a column AUTO_INCREMENT numbers its NULL and 0 values
 	// in key order from the largest value so far, as MySQL's table copy
 	// does (NULL, 5, NULL, 0 become 1, 5, 6, 7); they were kept.
@@ -202,6 +215,7 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 	fromTemporal := temporalBaseType(old.SQLType)
 	toNumber := numericBaseTypes[hintBaseType(strings.ToUpper(strings.TrimSpace(newCol.SQLType)))]
 	dependents := generatedDependents(&newTable, idx)
+	saved.positions = append([]int{idx}, dependents...)
 	if tree, ok := c.tableTrees[stmt.Table]; ok && stmt.Action == "MODIFY" {
 		newlyUnique := newCol.Unique && !old.Unique
 		seen := map[string]bool{}
@@ -348,6 +362,10 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 					v = row[idx]
 				}
 			}
+			savedBefore := len(saved.buf)
+			if err := saved.add(key, values); err != nil {
+				return fmt.Errorf("failed to keep row values during ALTER TABLE MODIFY: %w", err)
+			}
 			changed := !valuesIdentical(v, values[idx])
 			values[idx] = v
 			// Generated columns reading the column are computed again over
@@ -379,47 +397,52 @@ func (c *Catalog) AlterTableModifyColumn(stmt *query.AlterTableStmt) (err error)
 					changed = true
 				}
 			}
-			if changed {
-				newData, err := encodeVersionedRowFull(values, vrow.Version)
-				if err != nil {
-					return fmt.Errorf("failed to encode row during ALTER TABLE MODIFY: %w", err)
-				}
-				updates = append(updates, rowUpdate{
-					key:  append([]byte(nil), key...),
-					data: newData,
-					old:  append([]byte(nil), data...),
-				})
+			if !changed {
+				saved.buf = saved.buf[:savedBefore]
+				continue
 			}
+			newData, err := encodeVersionedRowFull(values, vrow.Version)
+			if err != nil {
+				return fmt.Errorf("failed to encode row during ALTER TABLE MODIFY: %w", err)
+			}
+			keys = append(keys, append([]byte(nil), key...))
+			vals = append(vals, newData)
+			changedRows++
+			if len(keys) == addColumnChunk {
+				if err := putRows(tree, keys, vals); err != nil {
+					return fmt.Errorf("failed to update row during ALTER TABLE MODIFY: %w", err)
+				}
+				keys, vals = nil, nil
+			}
+		}
+		if err := putRows(tree, keys, vals); err != nil {
+			return fmt.Errorf("failed to update row during ALTER TABLE MODIFY: %w", err)
 		}
 	}
 
 	if c.isCurrentTxnActive() {
 		oldCols := make([]ColumnDef, len(table.Columns))
 		copy(oldCols, table.Columns)
-		var oldRows []struct{ key, val []byte }
-		for _, u := range updates {
-			oldRows = append(oldRows, struct{ key, val []byte }{u.key, u.old})
-		}
-		c.appendUndoEntry(undoEntry{
+		entry := undoEntry{
 			action:     undoAlterModifyColumn,
 			tableName:  stmt.Table,
 			oldColumns: oldCols,
-			oldRowData: oldRows,
-		})
+		}
+		if changedRows > 0 {
+			entry.savedValues = saved
+		}
+		c.appendUndoEntry(entry)
 	}
+	// From here the undo entry (or, outside a transaction, the new
+	// definition) owns the rewritten rows.
+	rowsHandedOff = true
 
 	table.Columns = newColumns
 	table.buildColumnIndexCache()
 	if numbering && autoMax > atomic.LoadInt64(&table.AutoIncSeq) {
 		atomic.StoreInt64(&table.AutoIncSeq, autoMax)
 	}
-	if len(updates) > 0 {
-		tree := c.tableTrees[stmt.Table]
-		for _, u := range updates {
-			if err := tree.Put(u.key, u.data); err != nil {
-				return fmt.Errorf("failed to update row during ALTER TABLE MODIFY: %w", err)
-			}
-		}
+	if changedRows > 0 {
 		if err := c.rebuildTableIndexesLocked(stmt.Table); err != nil {
 			return err
 		}
@@ -530,64 +553,32 @@ func (c *Catalog) MoveColumn(tableName, name string, first bool, after string) (
 	for i, old := range order {
 		newColumns[i] = table.Columns[old]
 	}
-	type rowUpdate struct{ key, data, old []byte }
-	var updates []rowUpdate
+	// Every row is rewritten, a chunk at a time while the scan goes on
+	// (catalog_alter_row_undo.go); the undo moves the values back.
 	if tree, ok := c.tableTrees[tableName]; ok {
-		iter, err := tree.Scan(nil, nil)
+		written, err := permuteRowColumns(tree, order, len(table.Columns), -1)
 		if err != nil {
-			return fmt.Errorf("failed to scan table to move column: %w", err)
-		}
-		defer iter.Close()
-		for iter.HasNext() {
-			key, data, err := iter.Next()
-			if err != nil {
-				return fmt.Errorf("failed to read row to move column: %w", err)
-			}
-			vrow, err := decodeVersionedRow(data, len(table.Columns))
-			if err != nil {
-				return fmt.Errorf("failed to decode row in table %s to move column: %w", tableName, err)
-			}
-			values := make([]interface{}, len(order))
-			for i, old := range order {
-				if old < len(vrow.Data) {
-					values[i] = vrow.Data[old]
+			if written > 0 {
+				if _, rerr := permuteRowColumns(tree, inverseOrder(order), len(order), written); rerr != nil {
+					return fmt.Errorf("table %s: %w; restoring rows failed: %v", tableName, err, rerr)
 				}
 			}
-			newData, err := encodeVersionedRowFull(values, vrow.Version)
-			if err != nil {
-				return fmt.Errorf("failed to encode row to move column: %w", err)
-			}
-			updates = append(updates, rowUpdate{
-				key:  append([]byte(nil), key...),
-				data: newData,
-				old:  append([]byte(nil), data...),
-			})
+			return fmt.Errorf("table %s: %w", tableName, err)
 		}
 	}
 
 	if c.isCurrentTxnActive() {
 		oldCols := make([]ColumnDef, len(table.Columns))
 		copy(oldCols, table.Columns)
-		var oldRows []struct{ key, val []byte }
-		for _, u := range updates {
-			oldRows = append(oldRows, struct{ key, val []byte }{u.key, u.old})
-		}
 		c.appendUndoEntry(undoEntry{
-			action:     undoAlterModifyColumn,
-			tableName:  tableName,
-			oldColumns: oldCols,
-			oldRowData: oldRows,
+			action:      undoAlterModifyColumn,
+			tableName:   tableName,
+			oldColumns:  oldCols,
+			columnOrder: inverseOrder(order),
 		})
 	}
 	table.Columns = newColumns
 	table.buildColumnIndexCache()
-	if tree, ok := c.tableTrees[tableName]; ok {
-		for _, u := range updates {
-			if err := tree.Put(u.key, u.data); err != nil {
-				return fmt.Errorf("failed to rewrite row to move column: %w", err)
-			}
-		}
-	}
 	return c.storeTableDef(table)
 }
 
