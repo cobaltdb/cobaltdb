@@ -1,0 +1,219 @@
+package catalog
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"sync/atomic"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
+	"github.com/cobaltdb/cobaltdb/pkg/storage"
+)
+
+// Streamed join results. A join's result was held whole before the engine
+// sent it: SELECT * FROM t LEFT JOIN t t2 ON t2.id = t.k + 1 over 1M rows
+// peaked at 1.56 GB, though the main table is read and joined a batch at a
+// time (eachJoinedBatch). When the statement's rows go to a bound sink
+// (catalog_row_stream.go) and need nothing after the join but projection,
+// OFFSET and LIMIT (no ORDER BY, DISTINCT, windows or RLS), streamJoin
+// projects each batch of joined rows as it comes. Joins run under the
+// catalog's read lock, and a sink may wait for a slow client, which would
+// hold the lock (and with it any DDL, and every reader behind the DDL): so
+// the rows go to a scratch file first (rowSpool, written with the sort
+// codec, appendSortRow), which Select passes to the sink once the lock is
+// released (replayRowSpool); only client sinks (BindClientRowSink) are
+// spooled. A probe read (BindRowSinkProbe), whose sink only collects rows,
+// and a nested statement the catalog binds a sink for itself take the
+// rows directly; a top-level statement with another sink (INSERT ...
+// SELECT's, which writes) joins as before.
+
+var joinStreamOff atomic.Bool
+
+// SetJoinStreaming turns streamed join results on (the default) or off,
+// for tests comparing them with held results; it returns a function
+// restoring the previous setting.
+func SetJoinStreaming(on bool) func() {
+	prev := !joinStreamOff.Swap(!on)
+	return func() { joinStreamOff.Store(!prev) }
+}
+
+// rowSpool holds a result's rows in a scratch file until the catalog lock
+// is released; rows the codec cannot write are kept in memory after the
+// ones written.
+type rowSpool struct {
+	columns []string
+	file    *storage.ScratchFile
+	w       *bufio.Writer
+	size    int64
+	mem     [][]interface{} // after the file's rows
+	enc     []byte
+}
+
+func (s *rowSpool) Write(p []byte) (int, error) {
+	n, err := storage.WriteFullAt(s.file, p, s.size)
+	s.size += int64(n)
+	if err != nil {
+		return n, fmt.Errorf("join spool: %w", err)
+	}
+	return n, nil
+}
+
+// add takes a batch of result rows.
+func (s *rowSpool) add(_ []string, rows [][]interface{}) error {
+	for _, row := range rows {
+		if s.mem == nil {
+			var err error
+			if s.enc, err = appendSortRow(s.enc[:0], row); err == nil {
+				if _, err := s.w.Write(s.enc); err != nil {
+					return err
+				}
+				continue
+			}
+			if !errors.Is(err, errSortValueType) {
+				return err
+			}
+		}
+		// A value the codec does not take: this row and the rest are held.
+		s.mem = append(s.mem, detachRow(row, nil))
+	}
+	return nil
+}
+
+func (s *rowSpool) close() {
+	if s.file != nil {
+		_ = s.file.Close()
+		s.file = nil
+	}
+}
+
+// replay passes the spooled rows to sink, rowStreamBatch at a time.
+func (s *rowSpool) replay(sink RowSink) error {
+	if err := s.w.Flush(); err != nil {
+		return err
+	}
+	r := bufio.NewReaderSize(io.NewSectionReader(s.file, 0, s.size), 64<<10)
+	batch := make([][]interface{}, 0, rowStreamBatch)
+	for {
+		row, err := readSortRow(r)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		batch = append(batch, row)
+		if len(batch) == rowStreamBatch {
+			if err := sink(s.columns, batch); err != nil {
+				return err
+			}
+			batch = batch[:0]
+		}
+	}
+	if len(batch) > 0 {
+		if err := sink(s.columns, batch); err != nil {
+			return err
+		}
+	}
+	for len(s.mem) > 0 {
+		n := min(len(s.mem), rowStreamBatch)
+		if err := sink(s.columns, s.mem[:n]); err != nil {
+			return err
+		}
+		s.mem = s.mem[n:]
+	}
+	return nil
+}
+
+// replayRowSpool passes the rows a join spooled for stmt to its sink;
+// Select calls it after releasing the catalog lock.
+func (cat *Catalog) replayRowSpool(stmt *query.SelectStmt, err error) error {
+	b := cat.boundRowSink(stmt)
+	if b == nil || b.spool == nil {
+		return err
+	}
+	sp := b.spool
+	b.spool = nil
+	defer sp.close()
+	if err != nil {
+		return err
+	}
+	return sp.replay(b.sink)
+}
+
+// streamJoin passes the result rows of a join statement to the bound sink
+// b as the join makes them, when the statement allows; handled is false
+// when it does not (the caller joins as before). direct: the sink may
+// be called with the catalog lock held.
+func (c *Catalog) streamJoin(stmt *query.SelectStmt, args []interface{}, selectCols []selectColInfo, b *rowSinkBinding, direct bool) (cols []string, handled bool, err error) {
+	if joinStreamOff.Load() || len(stmt.OrderBy) > 0 || stmt.Distinct || stmt.AsOf != nil || (c.enableRLS && c.rlsManager != nil) {
+		return nil, false, nil
+	}
+	for _, ci := range selectCols {
+		if ci.isWindow || len(ci.embeddedWindows) > 0 || ci.isAggregate || ci.hasEmbeddedAgg {
+			return nil, false, nil
+		}
+	}
+	cols = make([]string, len(selectCols))
+	for i, ci := range selectCols {
+		cols[i] = ci.name
+	}
+	sink := b.sink
+	var spool *rowSpool
+	if !direct && b.probeRows == 0 {
+		if !b.client {
+			return nil, false, nil
+		}
+		p := c.scratchPrefix.Load()
+		if p == nil || *p == "" {
+			return nil, false, nil // no scratch files: the rows are held
+		}
+		f, err := storage.CreateScratchFile(fmt.Sprintf("%s%d-j%d", *p, os.Getpid(), spillFiles.Add(1)))
+		if err != nil {
+			return nil, true, fmt.Errorf("join spool: %w", err)
+		}
+		spool = &rowSpool{columns: cols, file: f}
+		spool.w = bufio.NewWriterSize(spool, 1<<20)
+		sink = spool.add
+	}
+	defer func() {
+		if spool == nil {
+			return
+		}
+		if err != nil {
+			spool.close()
+			return
+		}
+		b.spool = spool // replayed by Select once the lock is released
+	}()
+
+	pushed := c.joinTableFilters(stmt)
+	chain := func(mainCols []ColumnDef, rows [][]interface{}, cache *joinRightCache) ([][]interface{}, []ColumnDef, []tableOffset, error) {
+		return c.joinChainRows(stmt, pushed, mainCols, rows, args, cache)
+	}
+	stream := c.newRowStream(sink, cols, stmt, args)
+	_, err = c.eachJoinedBatch(stmt, pushed, args, chain, func(jb joinedBatch) error {
+		projected, err := c.projectJoinSelectCols(stmt, jb.rows, selectCols, jb.cols, jb.offsets, args)
+		if err != nil {
+			return err
+		}
+		for _, row := range projected {
+			stop, err := stream.add(row)
+			if err != nil {
+				return err
+			}
+			if stop {
+				return errJoinRowsEnough
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, true, err
+	}
+	if err := stream.flush(); err != nil {
+		return nil, true, err
+	}
+	return cols, true, nil
+}

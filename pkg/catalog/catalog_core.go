@@ -1714,6 +1714,13 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 		if cols, rows, ok, err := cat.batchedOrderedJoin(stmt, args, selectCols); ok {
 			return cols, rows, err
 		}
+		if sink != nil {
+			// A bound sink takes the rows as they are joined
+			// (catalog_join_stream.go).
+			if cols, ok, err := cat.streamJoin(stmt, args, selectCols, sink, !canReleaseLock); ok {
+				return cols, nil, err
+			}
+		}
 		return cat.executeSelectWithJoin(stmt, args, selectCols)
 	}
 

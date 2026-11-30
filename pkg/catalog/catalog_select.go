@@ -24,6 +24,13 @@ type tableOffset struct {
 
 // Select executes a SELECT statement and returns column names and matching rows.
 func (cat *Catalog) Select(stmt *query.SelectStmt, args []interface{}) ([]string, [][]interface{}, error) {
+	cols, rows, err := cat.selectHoldingLock(stmt, args)
+	// Rows a join spooled for a bound sink go to it now, without the lock
+	// (catalog_join_stream.go).
+	return cols, rows, cat.replayRowSpool(stmt, err)
+}
+
+func (cat *Catalog) selectHoldingLock(stmt *query.SelectStmt, args []interface{}) ([]string, [][]interface{}, error) {
 	defer cat.bindSelectSubqueryCache(stmt)()
 	if isForUpdate(stmt) {
 		cat.forUpdateMu.Lock()

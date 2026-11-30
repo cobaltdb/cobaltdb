@@ -255,7 +255,7 @@ func (db *DB) executeUnionStreamed(ctx context.Context, stmt *query.UnionStmt, a
 			}
 			return nil
 		}
-		unbind := catalog.BindRowSink(b.stmt, take)
+		unbind := catalog.BindClientRowSink(b.stmt, take)
 		rows, err := db.executeSelectOnce(ctx, b.stmt, args)
 		unbind()
 		if errors.Is(err, errUnionStreamDone) {

@@ -2189,7 +2189,16 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `widenSetOpDates`), only when every node's sides are typed by declared
   types (`unionStreamMeta`); small ones are combined from the probes
   (`unionOf`, which `executeUnionOnce` shares; `SetUnionAllStreaming`,
-  `TestUnionAllStreamsLargeResults`). `Rows.Streamed`
+  `TestUnionAllStreamsLargeResults`). Joins stream too
+  (`streamJoin`, `catalog_join_stream.go`: no ORDER BY, DISTINCT,
+  aggregates, windows or RLS; each `eachJoinedBatch` batch projected):
+  a client sink (`BindClientRowSink`, the engine's) gets the rows through
+  a scratch-file spool replayed by `Catalog.Select` after the read lock
+  is released (`replayRowSpool`), a probe or a nested catalog sink
+  directly, and another top-level sink (INSERT ... SELECT's) not at all;
+  a join without WHERE or LIMIT skips the probe (`joinExport`)
+  (`TestJoinResultsStream`, `TestJoinStreamSendsWithoutCatalogLock`).
+  `Rows.Streamed`
   results carry only a count (`rowCount`: FOUND_ROWS, audit).
   COM_STMT_EXECUTE without a cursor passes `binaryRowStreamer`, which
   returns `engine.ErrStreamDeclined` from StartRows unless every

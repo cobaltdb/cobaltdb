@@ -152,7 +152,7 @@ func (s *streamSink) read(ctx context.Context) (*Rows, error) {
 		// A probe: a sorted scan past streamFirstRows rows stops at once.
 		defer catalog.BindRowSinkProbe(s.stmt, s.take, streamFirstRows, errStreamLarge)()
 	} else {
-		defer catalog.BindRowSink(s.stmt, s.take)()
+		defer catalog.BindClientRowSink(s.stmt, s.take)()
 	}
 	rows, err := s.db.executeSelectOnce(ctx, s.stmt, s.args)
 	switch {
@@ -172,17 +172,21 @@ func (db *DB) executeSelectStreamed(ctx context.Context, stmt *query.SelectStmt,
 	if stmt, err = db.resolveSelectDefaults(stmt); err != nil {
 		return nil, err
 	}
-	probe := &streamSink{db: db, stmt: stmt, args: args}
-	err = db.consistentRead(ctx, stmt, func(ctx context.Context) error {
-		probe.reset()
-		var e error
-		rows, e = probe.read(ctx)
-		return e
-	})
-	if !errors.Is(err, errStreamLarge) {
-		return rows, err
+	if !joinExport(stmt) {
+		probe := &streamSink{db: db, stmt: stmt, args: args}
+		err = db.consistentRead(ctx, stmt, func(ctx context.Context) error {
+			probe.reset()
+			var e error
+			rows, e = probe.read(ctx)
+			return e
+		})
+		if !errors.Is(err, errStreamLarge) {
+			return rows, err
+		}
 	}
 	// Large: read once more from a snapshot, sending rows as they come.
+	// (A result of up to streamFirstRows rows read this way is returned
+	// whole, streamSink.read.)
 	stream := &streamSink{db: db, stmt: stmt, args: args, streamer: streamer}
 	plain := ctx
 	ctx = context.WithValue(ctx, consistentReadKey{}, true)
@@ -202,4 +206,13 @@ func (db *DB) executeSelectStreamed(ctx context.Context, stmt *query.SelectStmt,
 	defer snap.Release()
 	defer snap.Bind()()
 	return stream.read(ctx)
+}
+
+// joinExport reports a join without WHERE or LIMIT, whose result is
+// likely large: it skips the probe and reads once, on a snapshot. Its
+// probe joined everything a first time (a hash join reads and hashes its
+// joined tables whole before the first row) only to stop after
+// streamFirstRows rows.
+func joinExport(stmt *query.SelectStmt) bool {
+	return len(stmt.Joins) > 0 && stmt.Where == nil && stmt.Limit == nil
 }

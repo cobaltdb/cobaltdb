@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A large join result (no ORDER BY, DISTINCT, grouping or windows) is
+  sent to MySQL clients while the join runs instead of being held whole:
+  each batch of joined rows is projected and written to a scratch file,
+  which goes to the client once the catalog lock is released (a slow
+  client never holds back DDL). A join without WHERE or LIMIT skips the
+  first-rows probe and reads once on a snapshot. 1M rows: `SELECT * FROM
+  t LEFT JOIN t t2 ON t2.id = t.k + 1` 1.56 GB -> 93 MB peak (17.1 ->
+  15.3 s); a hash join on an unindexed column 1.20 GB -> 680 MB (the
+  hashed table stays in memory). Output is unchanged.
 - A large top-level UNION ALL (no ORDER BY; LIMIT/OFFSET allowed) is
   sent to MySQL clients while it is read instead of being combined in
   memory first: each branch runs on one read snapshot of the tables, its

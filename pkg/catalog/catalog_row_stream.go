@@ -29,6 +29,12 @@ type rowSinkBinding struct {
 	// with probeFull once it holds more rows than that.
 	probeRows int
 	probeFull error
+	// client: the sink sends rows to a client and may wait for it, so it
+	// is never called with the catalog lock held (BindClientRowSink).
+	client bool
+	// spool: a join's rows, passed to sink once the lock is released
+	// (catalog_join_stream.go).
+	spool *rowSpool
 }
 
 var rowSinks sync.Map // goroutine id -> *rowSinkBinding
@@ -39,6 +45,15 @@ var rowSinks sync.Map // goroutine id -> *rowSinkBinding
 func BindRowSink(stmt *query.SelectStmt, sink RowSink) func() {
 	gid := goroutineID()
 	rowSinks.Store(gid, &rowSinkBinding{stmt: stmt, sink: sink})
+	return func() { rowSinks.Delete(gid) }
+}
+
+// BindClientRowSink is BindRowSink for a sink that sends the rows to a
+// client: a join statement's rows go to it through a scratch file once
+// the catalog lock is released (catalog_join_stream.go).
+func BindClientRowSink(stmt *query.SelectStmt, sink RowSink) func() {
+	gid := goroutineID()
+	rowSinks.Store(gid, &rowSinkBinding{stmt: stmt, sink: sink, client: true})
 	return func() { rowSinks.Delete(gid) }
 }
 
