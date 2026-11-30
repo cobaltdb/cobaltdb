@@ -2119,7 +2119,14 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   statement before `selectLockedInternal`'s rewrites, used only by the
   outermost call's plain scan: no ORDER BY/windows/hidden
   columns/subqueries/RLS, DISTINCT only when the scan applies it,
-  OFFSET/LIMIT applied by `rowStream`); past them
+  OFFSET/LIMIT applied by `rowStream`; with ORDER BY, no DISTINCT and a
+  page past `maxStreamTopNRows`, the rows go through `sortedScan`,
+  `catalog_order_spill.go`: up to `sortSpillBytes` (32 MiB,
+  `COBALTDB_SORT_SPILL_BYTES`) held, sorted by `rowOrder` with ties by
+  scan position, written as runs to a scratch file and merged (ties by
+  run), a value type its codec lacks keeping the sort in memory; the
+  probe binds `BindRowSinkProbe`, which stops such a sort past
+  `streamFirstRows`; `TestStreamedOrderBySortsExternally`); past them
   it reruns on a read snapshot and streams (`streamSink`). Rows reach the
   client while the statement runs, so the scan must not hold c.mu, and a
   statement that already sent rows is never rerun. `Rows.Streamed`

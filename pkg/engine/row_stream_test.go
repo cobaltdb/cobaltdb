@@ -108,7 +108,9 @@ func TestQueryStreamsLargeResults(t *testing.T) {
 		{"SELECT id FROM big LIMIT 6000 OFFSET 7", true},
 		{"SELECT id FROM big LIMIT 4096", false},
 		{"SELECT id FROM big WHERE id < 100", false},
-		{"SELECT id FROM big ORDER BY v, id DESC", false},
+		{"SELECT id FROM big ORDER BY v, id DESC", true},  // sorted on the way (catalog_order_spill.go)
+		{"SELECT id FROM big ORDER BY s LIMIT 10", false}, // top-N
+		{"SELECT id FROM big WHERE id < 5000 ORDER BY s", true},
 		{"SELECT DISTINCT id FROM big", true}, // DISTINCT in the scan
 		{"SELECT DISTINCT v FROM big", false}, // few values: a small result
 		{"SELECT DISTINCT id FROM big ORDER BY id DESC", false},

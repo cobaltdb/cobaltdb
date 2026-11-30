@@ -359,6 +359,10 @@ type TableSnapshot struct {
 	// Sink, when set, takes the scan's result rows as they are read
 	// (catalog_row_stream.go); the scan then returns none.
 	Sink RowSink
+	// sortSink: the rows go to Sink sorted by the ORDER BY, hiddenOrderBy
+	// trailing columns dropped (catalog_order_spill.go).
+	sortSink      *rowSinkBinding
+	hiddenOrderBy int
 }
 
 // MaterializedViewDef represents a materialized view definition
@@ -1400,7 +1404,7 @@ func (cat *Catalog) selectUnlocked(snap TableSnapshot, stmt *query.SelectStmt, a
 func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interface{}, canReleaseLock bool) ([]string, [][]interface{}, error) {
 	// The sink bound for this statement (catalog_row_stream.go), looked up
 	// before the rewrites below copy it.
-	var sink RowSink
+	var sink *rowSinkBinding
 	if canReleaseLock {
 		sink = cat.boundRowSink(stmt)
 	}
@@ -1881,8 +1885,15 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	// A statement whose rows need only OFFSET and LIMIT after the scan
 	// may pass them to a bound sink (catalog_row_stream.go). The scan runs
 	// without the catalog lock, since the sink may wait for a client.
-	if canUnlock && len(stmt.OrderBy) == 0 && (!stmt.Distinct || cat.distinctInScan(stmt, hasWindowFuncs)) && !hasWindowFuncs && hiddenOrderByCols == 0 && !collectFullRows && !(cat.enableRLS && cat.rlsManager != nil) {
-		tableSnapshot.Sink = sink
+	if sink != nil && canUnlock && len(stmt.OrderBy) == 0 && (!stmt.Distinct || cat.distinctInScan(stmt, hasWindowFuncs)) && !hasWindowFuncs && hiddenOrderByCols == 0 && !collectFullRows && !(cat.enableRLS && cat.rlsManager != nil) {
+		tableSnapshot.Sink = sink.sink
+	}
+	// One with an ORDER BY (and no DISTINCT) passes them sorted, through
+	// an external sort past sortSpillBytes (catalog_order_spill.go).
+	if sink != nil && canUnlock && len(stmt.OrderBy) > 0 && !stmt.Distinct && !hasWindowFuncs && !collectFullRows && !(cat.enableRLS && cat.rlsManager != nil) {
+		tableSnapshot.Sink = sink.sink
+		tableSnapshot.sortSink = sink
+		tableSnapshot.hiddenOrderBy = hiddenOrderByCols
 	}
 	if canUnlock {
 		cat.mu.RUnlock()
@@ -1914,7 +1925,7 @@ func (cat *Catalog) selectNeedsFullRowsForRLS(tableName string) bool {
 // capture all needed metadata while holding the lock, then release the lock
 // before scanning.
 func (cat *Catalog) scanTableRowsWithSnapshot(snap TableSnapshot, stmt *query.SelectStmt, args []interface{}, hasWindowFuncs bool, queryTime time.Time, trees []btree.TreeStore, mvRows [][]interface{}, isMV bool, parallelWorkers int, parallelThreshold int) ([][]interface{}, [][]interface{}, error) {
-	return cat.scanTableRows(snap.Def, stmt, args, snap.Columns, hasWindowFuncs, queryTime, trees, snap.IndexMatches, snap.UseIndex, mvRows, isMV, parallelWorkers, parallelThreshold, snap.BackwardTies, snap.Sink, snap.ReturnCols)
+	return cat.scanTableRows(snap.Def, stmt, args, snap.Columns, hasWindowFuncs, queryTime, trees, snap.IndexMatches, snap.UseIndex, mvRows, isMV, parallelWorkers, parallelThreshold, snap.BackwardTies, snap.Sink, snap.ReturnCols, snap.sortSink, snap.hiddenOrderBy)
 }
 
 // limitIsZero reports a SELECT with LIMIT 0, which returns no rows
@@ -1933,12 +1944,22 @@ func (cat *Catalog) limitIsZero(stmt *query.SelectStmt, args []interface{}) bool
 }
 
 // scanTableRows reads rows from the table using index lookup, materialized view data, or full scan.
-func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args []interface{}, selectCols []selectColInfo, hasWindowFuncs bool, queryTime time.Time, trees []btree.TreeStore, indexMatches []string, useIndex bool, mvRows [][]interface{}, isMV bool, parallelWorkers int, parallelThreshold int, backwardTies bool, sink RowSink, sinkColumns []string) ([][]interface{}, [][]interface{}, error) {
+func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args []interface{}, selectCols []selectColInfo, hasWindowFuncs bool, queryTime time.Time, trees []btree.TreeStore, indexMatches []string, useIndex bool, mvRows [][]interface{}, isMV bool, parallelWorkers int, parallelThreshold int, backwardTies bool, sink RowSink, sinkColumns []string, sortSink *rowSinkBinding, hiddenOrderBy int) ([][]interface{}, [][]interface{}, error) {
 	cc := cat.newCancelCheck()
 	var rows [][]interface{}
 	var windowFullRows [][]interface{}
 	// ORDER BY ... LIMIT keeps the page's rows only (catalog_order_topn.go).
 	top := cat.scanTopN(stmt, args, selectCols, hasWindowFuncs, backwardTies)
+	// A streamed ORDER BY whose page is too large for top-N sorts its
+	// rows on the way to the sink (catalog_order_spill.go).
+	var sorted *sortedScan
+	if sortSink != nil && (top == nil || top.k > maxStreamTopNRows) {
+		top = nil
+		sorted = cat.newSortedScan(sortSink, stmt, selectCols, hiddenOrderBy, backwardTies)
+		if sorted != nil {
+			defer sorted.close()
+		}
+	}
 	// DISTINCT drops repeated rows as they are read (catalog_distinct_scan.go).
 	dist := cat.newDistinctScan(stmt, selectCols, hasWindowFuncs)
 	// A bound sink takes the rows as they are read (catalog_row_stream.go).
@@ -1949,6 +1970,13 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 	var streamErr error
 	// keep takes a result row; true stops the scan (a streamed LIMIT).
 	keep := func(row []interface{}) bool {
+		if sorted != nil {
+			if err := sorted.add(row); err != nil {
+				streamErr = err
+				return true
+			}
+			return false
+		}
 		if dist != nil {
 			if !dist.first(row) {
 				return false
@@ -2340,6 +2368,14 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 		}
 	}
 
+	if sorted != nil && streamErr == nil {
+		streamErr = sorted.finish(func(row []interface{}) (bool, error) {
+			if cc.canceled() {
+				return true, cc.err()
+			}
+			return stream.add(row)
+		})
+	}
 	if stream != nil {
 		if streamErr == nil {
 			streamErr = stream.flush()

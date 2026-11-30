@@ -148,7 +148,12 @@ func (s *streamSink) take(columns []string, rows [][]interface{}) error {
 
 // read runs the statement once with the sink bound.
 func (s *streamSink) read(ctx context.Context) (*Rows, error) {
-	defer catalog.BindRowSink(s.stmt, s.take)()
+	if s.streamer == nil {
+		// A probe: a sorted scan past streamFirstRows rows stops at once.
+		defer catalog.BindRowSinkProbe(s.stmt, s.take, streamFirstRows, errStreamLarge)()
+	} else {
+		defer catalog.BindRowSink(s.stmt, s.take)()
+	}
 	rows, err := s.db.executeSelectOnce(ctx, s.stmt, s.args)
 	switch {
 	case err != nil:

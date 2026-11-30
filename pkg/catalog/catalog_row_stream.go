@@ -25,6 +25,10 @@ type RowSink func(columns []string, rows [][]interface{}) error
 type rowSinkBinding struct {
 	stmt *query.SelectStmt
 	sink RowSink
+	// probeRows > 0: a probe read, which a sorted scan (sortedScan) stops
+	// with probeFull once it holds more rows than that.
+	probeRows int
+	probeFull error
 }
 
 var rowSinks sync.Map // goroutine id -> *rowSinkBinding
@@ -38,13 +42,22 @@ func BindRowSink(stmt *query.SelectStmt, sink RowSink) func() {
 	return func() { rowSinks.Delete(gid) }
 }
 
+// BindRowSinkProbe is BindRowSink for a read that only wants results of
+// up to rows rows: a sorted scan holding more stops with full instead of
+// sorting them all (a larger result is read again, streamed).
+func BindRowSinkProbe(stmt *query.SelectStmt, sink RowSink, rows int, full error) func() {
+	gid := goroutineID()
+	rowSinks.Store(gid, &rowSinkBinding{stmt: stmt, sink: sink, probeRows: rows, probeFull: full})
+	return func() { rowSinks.Delete(gid) }
+}
+
 // rowStreamBatch is how many rows a streamed scan passes per sink call.
 const rowStreamBatch = 1024
 
 // boundRowSink returns the sink bound for stmt on this goroutine, or nil.
 // Cached results need the rows, so a catalog with a query cache streams
 // nothing.
-func (cat *Catalog) boundRowSink(stmt *query.SelectStmt) RowSink {
+func (cat *Catalog) boundRowSink(stmt *query.SelectStmt) *rowSinkBinding {
 	v, ok := rowSinks.Load(goroutineID())
 	if !ok {
 		return nil
@@ -53,7 +66,7 @@ func (cat *Catalog) boundRowSink(stmt *query.SelectStmt) RowSink {
 	if b.stmt != stmt || cat.queryCache.Load() != nil {
 		return nil
 	}
-	return b.sink
+	return b
 }
 
 // rowStream passes a scan's result rows to a sink in batches, applying

@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A single-table SELECT with ORDER BY whose result is streamed to a MySQL
+  client (more than 4,096 rows) sorts its rows on the way: up to 32 MiB
+  of rows are held, sorted and written as a run to a scratch file next to
+  the database file (`COBALTDB_SORT_SPILL_BYTES`), and the runs are
+  merged while rows are sent; a page of more than 65,536 rows (LIMIT +
+  OFFSET) takes the same path instead of the top-N heap. 1M rows:
+  `ORDER BY c` 755 -> 198 MB (4.4 -> 3.7 s), `ORDER BY k, id LIMIT 3
+  OFFSET 900000` 699 -> 191 MB. Results are unchanged (ties in scan
+  order).
 - Large transactions that spill to disk are faster: the Bloom filter of
   spilled keys keeps each part's key range (a load in key order never
   descends the spill index) and 16 bits a key (false positives under
