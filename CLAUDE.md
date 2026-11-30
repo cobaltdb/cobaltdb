@@ -2032,8 +2032,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
 - **Transaction size limit** — a transaction's buffered writes live in memory
   until they pass `pendingSpillBytes` (64 MiB; `COBALTDB_SPILL_BYTES`,
   `catalog.SetPendingSpillBytes`), then spill into private paged trees
-  (`catalog_pending_spill.go`: `btree.NewPrivateBTree`, registered and
-  unobserved by replication, freed by `btree.DiscardTree`; a log by
+  (`catalog_pending_spill.go`: `btree.NewPrivateBTree`, in a scratch
+  file next to a disk database's file, `storage.ScratchFile` with its own
+  pool, `Catalog.SetScratchPrefix` from `DB.setScratchPrefix`, which also
+  removes files a crash left; in-memory databases use their pool,
+  registered and freed by `btree.DiscardTree`; never seen by replication; a log by
   position with each key's previous position, an index by tree and key,
   and an index overlay; positions stay global, so marks, savepoints and
   `truncatePending` reach into them, `truncateSpill`); COMMIT of a spilled

@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -102,6 +103,15 @@ func TestTransactionSpillsBufferedWrites(t *testing.T) {
 	if catalog.SpillCount() == before {
 		t.Fatal("the transaction did not spill")
 	}
+	// The spilled writes live in a scratch file next to the database file,
+	// which does not grow; the file goes with the transaction.
+	scratch := func() int {
+		m, _ := filepath.Glob(path + ".spill-*")
+		return len(m)
+	}
+	if scratch() != 1 {
+		t.Fatalf("%d scratch files during the spilled transaction, want 1", scratch())
+	}
 	checks := []struct{ q, want string }{
 		{"SELECT COUNT(*) FROM sp", "3001"},
 		{"SELECT v FROM sp WHERE id = 17", strings.Repeat("x", 60)},
@@ -161,6 +171,9 @@ func TestTransactionSpillsBufferedWrites(t *testing.T) {
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
+	if scratch() != 0 {
+		t.Fatal("the scratch file outlived COMMIT")
+	}
 	if got := one("SELECT COUNT(*), SUM(g = 99), SUM(g = 7) FROM sp"); got != "2901 51 285" {
 		t.Fatalf("after COMMIT: %q", got)
 	}
@@ -189,10 +202,17 @@ func TestTransactionSpillsBufferedWrites(t *testing.T) {
 	if err := tx2.Rollback(); err != nil {
 		t.Fatal(err)
 	}
+	if scratch() != 0 {
+		t.Fatal("the scratch file outlived ROLLBACK")
+	}
 	if got := one("SELECT COUNT(*) FROM sp"); got != "2901" {
 		t.Fatalf("after a rolled-back spilled transaction: %q", got)
 	}
 	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// A scratch file a crash left behind is removed on open.
+	if err := os.WriteFile(path+".spill-999999-1", []byte("left"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	db, err = Open(path, DefaultOptions())
@@ -200,6 +220,9 @@ func TestTransactionSpillsBufferedWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	if scratch() != 0 {
+		t.Fatal("a scratch file left by a crash survived the open")
+	}
 	if got := one("SELECT COUNT(*), SUM(g = 99), MAX(id) FROM sp"); got != "2901 51 3000" {
 		t.Fatalf("after reopening: %q", got)
 	}

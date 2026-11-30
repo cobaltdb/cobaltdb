@@ -407,6 +407,9 @@ func (db *DB) reloadSnapshotStateLocked() error {
 	}
 
 	db.catalog = catalog.New(db.rootTree, db.pool, db.wal)
+	if prefix := db.path + ".spill-"; db.path != "" && db.path != ":memory:" {
+		db.catalog.SetScratchPrefix(prefix)
+	}
 	db.catalog.SetDefaultCollation(db.options.DefaultCollation)
 	db.catalog.SetParallelOptions(db.options.ParallelQuery.Workers, db.options.ParallelQuery.Threshold)
 	db.catalog.SetMaxTransactionWriteBytes(db.options.maxTransactionWriteBytes())

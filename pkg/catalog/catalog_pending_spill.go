@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 
 	"github.com/cobaltdb/cobaltdb/pkg/btree"
+	"github.com/cobaltdb/cobaltdb/pkg/storage"
 )
 
 // Spilling a large transaction's buffered writes (docs/PAGED_STORAGE_PLAN.md,
@@ -69,15 +70,27 @@ func SetPendingSpillBytes(n int64) func() {
 	return func() { pendingSpillBytes.Store(old) }
 }
 
+// spillPoolPages is the buffer pool size of a spill in a scratch file
+// (16 MiB).
+const spillPoolPages = 4096
+
+// spillFiles numbers the scratch files of this process.
+var spillFiles atomic.Int64
+
 // pendingSpill holds a transaction's buffered writes at positions below n.
 type pendingSpill struct {
 	log, index, ovl *btree.BTree
-	n               int             // positions 0..n-1 are spilled
-	bytes           int64           // pendingWriteSize of the spilled writes
-	keys            map[string]int  // tree -> keys in index
-	indexes         map[string]int  // index name -> spilled index updates
-	trees           map[string]bool // trees with spilled writes
-	failed          error           // a tree operation failed: the transaction cannot commit
+	// file and pool: the scratch file the trees live in (a disk
+	// database, SetScratchPrefix), dropped whole at the end; nil when they
+	// live in the database's own pool.
+	file    *storage.ScratchFile
+	pool    *storage.BufferPool
+	n       int             // positions 0..n-1 are spilled
+	bytes   int64           // pendingWriteSize of the spilled writes
+	keys    map[string]int  // tree -> keys in index
+	indexes map[string]int  // index name -> spilled index updates
+	trees   map[string]bool // trees with spilled writes
+	failed  error           // a tree operation failed: the transaction cannot commit
 }
 
 var errSpillKeyTooLong = errors.New("spilled key too long")
@@ -274,6 +287,13 @@ func (ts *catalogTxnState) memPendingBytes() int64 {
 	return ts.pendingBytes - ts.spill.bytes
 }
 
+// SetScratchPrefix makes spilled transactions write scratch files named
+// prefix<pid>-<n> (next to a disk database's file) instead of the
+// database's own pool; "" keeps them in the pool (in-memory databases).
+func (c *Catalog) SetScratchPrefix(prefix string) {
+	c.scratchPrefix.Store(&prefix)
+}
+
 // canSpill reports whether the catalog can spill transactions.
 func (c *Catalog) canSpill() bool {
 	return c.pool != nil && btree.PagedTreesEnabled()
@@ -309,10 +329,22 @@ func (c *Catalog) spillPending(ts *catalogTxnState) error {
 	sp := ts.spill
 	if sp == nil {
 		sp = &pendingSpill{keys: map[string]int{}, indexes: map[string]int{}, trees: map[string]bool{}}
+		pool := c.pool
 		var err error
-		if sp.log, err = btree.NewPrivateBTree(c.pool); err == nil {
-			if sp.index, err = btree.NewPrivateBTree(c.pool); err == nil {
-				sp.ovl, err = btree.NewPrivateBTree(c.pool)
+		if prefix := c.scratchPrefix.Load(); prefix != nil && *prefix != "" {
+			name := fmt.Sprintf("%s%d-%d", *prefix, os.Getpid(), spillFiles.Add(1))
+			if sp.file, err = storage.CreateScratchFile(name); err != nil {
+				return fmt.Errorf("spill transaction writes: %w", err)
+			}
+			if sp.pool, err = storage.NewBufferPoolWithError(spillPoolPages, sp.file); err != nil {
+				_ = sp.file.Close()
+				return fmt.Errorf("spill transaction writes: %w", err)
+			}
+			pool = sp.pool
+		}
+		if sp.log, err = btree.NewPrivateBTree(pool); err == nil {
+			if sp.index, err = btree.NewPrivateBTree(pool); err == nil {
+				sp.ovl, err = btree.NewPrivateBTree(pool)
 			}
 		}
 		if err != nil {
@@ -432,11 +464,20 @@ func (sp *pendingSpill) putIndexOps(writes []PendingWrite) error {
 	return nil
 }
 
-// discard frees the spill trees.
+// discard frees the spill trees: drops the scratch file, or frees their
+// pages in the database's pool.
 func (sp *pendingSpill) discard() {
-	for _, t := range []*btree.BTree{sp.log, sp.index, sp.ovl} {
-		if t != nil {
-			_ = btree.DiscardTree(t)
+	if sp.file != nil {
+		if sp.pool != nil {
+			sp.pool.DiscardAll()
+		}
+		_ = sp.file.Close()
+		sp.file, sp.pool = nil, nil
+	} else {
+		for _, t := range []*btree.BTree{sp.log, sp.index, sp.ovl} {
+			if t != nil {
+				_ = btree.DiscardTree(t)
+			}
 		}
 	}
 	sp.log, sp.index, sp.ovl = nil, nil, nil

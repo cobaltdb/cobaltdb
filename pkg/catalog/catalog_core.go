@@ -659,6 +659,7 @@ type Catalog struct {
 	serverCollation   atomic.Pointer[string]          // ServerCollation; read without c.mu
 	schemaCollation   string                          // the database's own default collation (SetSchemaCollation)
 	serverDefault     string                          // the server's table default (SetDefaultCollation)
+	scratchPrefix     atomic.Pointer[string]          // scratch files of spilled transactions (SetScratchPrefix)
 	mu                sync.RWMutex
 	tree              btree.TreeStore
 	tables            map[string]*TableDef

@@ -796,6 +796,7 @@ func (db *DB) createNew() error {
 
 	// Initialize catalog (shared init happens after this)
 	db.catalog = catalog.New(db.rootTree, db.pool, db.wal)
+	db.setScratchPrefix()
 	db.catalog.SetDefaultCollation(db.options.DefaultCollation)
 	// @@secure_file_priv names the directory, with MySQL's trailing slash
 	// (NULL without one).
@@ -1064,6 +1065,7 @@ func (db *DB) loadExisting() error {
 
 	// Load catalog - schema and data are now stored in the B+Tree pages
 	db.catalog = catalog.New(db.rootTree, db.pool, db.wal)
+	db.setScratchPrefix()
 	db.catalog.SetDefaultCollation(db.options.DefaultCollation)
 	// @@secure_file_priv names the directory, with MySQL's trailing slash
 	// (NULL without one).
@@ -1698,3 +1700,16 @@ func (db *DB) checkpointIfWALLarger(limit int64) error {
 // was not needed: the WAL makes the commit durable and checkpoints flush.
 // Tx.Commit dropped the same flush earlier (72211ae).
 var commitWindowHook func(db *DB) error
+
+// setScratchPrefix gives a disk database's large transactions scratch
+// files next to its file for their spilled writes, removing any a crash
+// left behind (a running process holds the database file's lock, so
+// they are not another process's).
+func (db *DB) setScratchPrefix() {
+	if db.path == "" || db.path == ":memory:" || db.options.CoreStorage.InMemory {
+		return
+	}
+	prefix := db.path + ".spill-"
+	storage.RemoveScratchFiles(prefix)
+	db.catalog.SetScratchPrefix(prefix)
+}

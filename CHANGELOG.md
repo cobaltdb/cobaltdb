@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A disk database's spilled transactions write a scratch file next to the
+  database file (`<db>.spill-<pid>-<n>`, with its own 16 MiB buffer pool),
+  removed when the transaction ends and, after a crash, on the next open,
+  instead of pages of the database file: a 3M row LOAD DATA left a 3.5 GB
+  database file for 1.1 GB of data, now 1.1 GB. In-memory databases spill
+  into their own pool as before.
 - INSERT ... SELECT inserts its query's rows as they are read when the
   query reads neither the target table nor views of it and the target has
   no triggers (and the INSERT no RETURNING): a 1M row copy peaked at
