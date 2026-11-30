@@ -527,3 +527,35 @@ func TestLargeCommitVersionsOnlyForActiveReaders(t *testing.T) {
 		t.Fatalf("reader of a key the large commit wrote: %v, want ErrConflict", err)
 	}
 }
+
+// Many small commits while another transaction is active publish a
+// version per key; pruning deletes them once it ends, and a shard's map is
+// made anew instead of keeping the buckets of its peak (sysbench's 1M row
+// prepare left 92 MB of empty maps: ~3,900 entries a shard, under the
+// 4,096 the shrink waited for).
+func TestPrunedVersionMapsShrink(t *testing.T) {
+	mgr := NewManager(nil)
+	holder := mgr.Begin(nil)
+	for c := 0; c < 900; c++ {
+		txn := mgr.Begin(nil)
+		for i := 0; i < 100; i++ {
+			txn.SetWrite("t", fmt.Sprintf("k%d-%d", c, i), []byte("v"))
+		}
+		if err := txn.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := countVersionEntries(mgr); got != 90000 {
+		t.Fatalf("%d version entries, want 90000", got)
+	}
+	if err := holder.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	mgr.pruneVersions()
+	for i := range mgr.versionShards {
+		s := &mgr.versionShards[i]
+		if len(s.versions) != 0 || s.peak > 256 {
+			t.Fatalf("shard %d: %d entries, peak %d: the map of its peak was kept", i, len(s.versions), s.peak)
+		}
+	}
+}

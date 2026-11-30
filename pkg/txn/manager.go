@@ -1710,7 +1710,7 @@ func (m *Manager) pruneVersions() {
 				delete(s.versions, wk)
 			}
 		}
-		if s.peak > 4096 && len(s.versions) < s.peak/4 {
+		if s.peak > 256 && len(s.versions) < s.peak/4 {
 			kept := make(map[WriteKey]uint64, len(s.versions)*2)
 			for wk, v := range s.versions {
 				kept[wk] = v

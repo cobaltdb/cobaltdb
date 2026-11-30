@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- The transaction manager's version maps are made anew once pruning leaves
+  them under a quarter of a peak of 256 entries per shard (it waited for
+  4,096, which a 1M row load spread over 256 shards never reached): after
+  sysbench's 1M row prepare and 2 minutes of oltp_read_write the server's
+  live heap was 256 MB, now 156 MB (RSS 575 -> 349 MB), most of it the
+  128 MiB buffer pool.
 - A disk database's spilled transactions write a scratch file next to the
   database file (`<db>.spill-<pid>-<n>`, with its own 16 MiB buffer pool),
   removed when the transaction ends and, after a crash, on the next open,
