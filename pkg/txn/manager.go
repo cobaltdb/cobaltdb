@@ -1397,7 +1397,13 @@ func (m *Manager) commitWithConflictDetection(txn *Transaction) (func() error, e
 
 	// 1. Collect all version shards touched by this transaction.
 	// Use a small stack array for the common case (1-2 shards) to avoid a
-	// map allocation per commit.
+	// map allocation per commit. A large transaction touches every shard
+	// (2,048 random keys miss one of 256 with probability ~0.1%), and
+	// collecting them read all its writes once more, decoded from the
+	// spill files: it locks them all instead.
+	if nWrites >= lockAllVersionShardsMin {
+		return m.commitLockingAllShards(txn, nWrites)
+	}
 	var shardArr [8]int
 	var shardExtra []int
 	shardCount := 0
@@ -1437,6 +1443,31 @@ func (m *Manager) commitWithConflictDetection(txn *Transaction) (func() error, e
 	}
 	sort.Ints(sorted)
 
+	return m.commitLockedShards(txn, nWrites, sorted)
+}
+
+// lockAllVersionShardsMin is the write count from which a commit locks
+// every version shard rather than the ones its keys fall in.
+const lockAllVersionShardsMin = 8 * numVersionShards
+
+// allVersionShards lists every version shard, in lock order.
+var allVersionShards = func() []int {
+	s := make([]int, numVersionShards)
+	for i := range s {
+		s[i] = i
+	}
+	return s
+}()
+
+// commitLockingAllShards is commitLockedShards over every version shard.
+func (m *Manager) commitLockingAllShards(txn *Transaction, nWrites int) (func() error, error) {
+	return m.commitLockedShards(txn, nWrites, allVersionShards)
+}
+
+// commitLockedShards locks the version shards sorted lists (in that
+// order, ascending), checks the transaction's reads, writes its WAL
+// records and publishes its versions.
+func (m *Manager) commitLockedShards(txn *Transaction, nWrites int, sorted []int) (func() error, error) {
 	// 2. Lock shards in order to avoid deadlocks.
 	for _, s := range sorted {
 		m.versionShards[s].mu.Lock()

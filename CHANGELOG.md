@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A commit of 2,048 or more writes locks every version shard of the
+  transaction manager instead of collecting the ones its keys fall in,
+  which read all its writes once more (from the spill files for a large
+  transaction).
 - An UPDATE no longer rewrites index entries that do not change: it
   used to delete and re-insert the row's entry in every index of the
   table, also when neither the indexed values nor the primary key
