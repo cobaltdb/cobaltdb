@@ -145,6 +145,34 @@ func detachValue(v interface{}) interface{} {
 	return v
 }
 
+// detachRowWithin is detachRow, except that a text value found in key
+// takes key's bytes instead of a copy (equal bytes are the same value).
+func detachRowWithin(row []interface{}, keep []bool, key string) []interface{} {
+	out := make([]interface{}, len(row))
+	for i, v := range row {
+		if keep != nil && (i >= len(keep) || !keep[i]) {
+			continue
+		}
+		switch x := v.(type) {
+		case string:
+			if j := strings.Index(key, x); j >= 0 {
+				out[i] = key[j : j+len(x)]
+				continue
+			}
+		case StringBox:
+			if x.ptr != nil {
+				if j := strings.Index(key, *x.ptr); j >= 0 {
+					sub := key[j : j+len(*x.ptr)]
+					out[i] = StringBox{ptr: &sub}
+					continue
+				}
+			}
+		}
+		out[i] = detachValue(v)
+	}
+	return out
+}
+
 // detachRow copies the columns keep marks (nil: every column) of row; the
 // others are left NULL.
 func detachRow(row []interface{}, keep []bool) []interface{} {
@@ -265,9 +293,11 @@ func newGroupFolder(c *Catalog, selectCols []selectColInfo, columns []ColumnDef,
 	return g
 }
 
-// newState starts a group at its first row (kept detached from the scan).
-func (g *groupFolder) newState(row []interface{}) *groupState {
-	st := &groupState{first: detachRow(row, g.keep)}
+// newState starts a group at its first row (kept detached from the scan):
+// a text value written whole in the group's key shares the key's bytes
+// (a GROUP BY of a text column held each group's value twice).
+func (g *groupFolder) newState(row []interface{}, key string) *groupState {
+	st := &groupState{first: detachRowWithin(row, g.keep, key)}
 	if g.nAgg == 1 {
 		st.accs = st.one1[:]
 	} else {
@@ -415,7 +445,7 @@ func (c *Catalog) streamGroups(table *TableDef, stmt *query.SelectStmt, args []i
 			rows := groups[key]
 			st := states[key]
 			if st == nil {
-				st = g.newState(rows[0])
+				st = g.newState(rows[0], key)
 				states[key] = st
 				order = append(order, key)
 			}

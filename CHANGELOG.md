@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A streamed GROUP BY keeps a group's text value once: the group's first
+  row takes the value's bytes from the group's key instead of a copy.
+  `SELECT c, COUNT(*) FROM t GROUP BY c` over 1M distinct CHAR(120)
+  values: 885 -> 757 MB peak.
 - A large DELETE writes its row deletions in chunks of 4,096 while it
   scans, under the conditions chunked UPDATEs have (no DELETE triggers,
   RETURNING, ORDER BY, partitioning, subqueries, stored functions or

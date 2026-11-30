@@ -2783,7 +2783,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   transaction's writes in key order, each batch goes through
   `buildGroupByGroups`, `groupState` keeps the first row pruned to the
   columns read, `firstRowColumns`, detached from the scan's bytes,
-  `detachValue`); `TestGroupStreamingMatchesFullPass` compares it with
+  `detachValue`; a text value the group's key holds takes the key's
+  bytes, `detachRowWithin`); `TestGroupStreamingMatchesFullPass` compares it with
   the full pass. DISTINCT aggregates keep a set of value keys per group
   (`groupAccMore.seen`, first value met counts) and GROUP_CONCAT without
   DISTINCT/ORDER BY its parts, none after the one passing the bound

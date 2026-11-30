@@ -73,7 +73,7 @@ func (c *Catalog) streamJoinGroups(stmt *query.SelectStmt, pushed joinFilters, a
 			key := c.joinGroupKey(row, specs, allColumns, args)
 			st := states[key]
 			if st == nil {
-				st = g.newState(row)
+				st = g.newState(row, key)
 				states[key] = st
 				firstRows[key] = [][]interface{}{st.first}
 				order = append(order, key)
