@@ -153,24 +153,28 @@ func detachRowWithin(row []interface{}, keep []bool, key string) []interface{} {
 		if keep != nil && (i >= len(keep) || !keep[i]) {
 			continue
 		}
-		switch x := v.(type) {
-		case string:
-			if j := strings.Index(key, x); j >= 0 {
-				out[i] = key[j : j+len(x)]
-				continue
-			}
-		case StringBox:
-			if x.ptr != nil {
-				if j := strings.Index(key, *x.ptr); j >= 0 {
-					sub := key[j : j+len(*x.ptr)]
-					out[i] = StringBox{ptr: &sub}
-					continue
-				}
-			}
-		}
-		out[i] = detachValue(v)
+		out[i] = detachValueWithin(v, key)
 	}
 	return out
+}
+
+// detachValueWithin is detachValue, except that a text value found in key
+// takes key's bytes.
+func detachValueWithin(v interface{}, key string) interface{} {
+	switch x := v.(type) {
+	case string:
+		if j := strings.Index(key, x); j >= 0 {
+			return key[j : j+len(x)]
+		}
+	case StringBox:
+		if x.ptr != nil {
+			if j := strings.Index(key, *x.ptr); j >= 0 {
+				sub := key[j : j+len(*x.ptr)]
+				return StringBox{ptr: &sub}
+			}
+		}
+	}
+	return detachValue(v)
 }
 
 // detachRow copies the columns keep marks (nil: every column) of row; the
@@ -275,12 +279,21 @@ type groupFolder struct {
 	aggIdx     []int // select column -> accumulator (-1: not an aggregate)
 	nAgg       int
 	keep       []bool // columns a group's first row keeps (nil: all)
+	kept       []int  // with keep, those columns: first rows hold only their values
 	input      func(i int, ci selectColInfo, row []interface{}) (interface{}, bool, error)
 	concatMax  int // the bound group_concat_max_len, -1 for none
 }
 
 func newGroupFolder(c *Catalog, selectCols []selectColInfo, columns []ColumnDef, keep []bool, input func(int, selectColInfo, []interface{}) (interface{}, bool, error)) *groupFolder {
 	g := &groupFolder{selectCols: selectCols, folded: make([]selectColInfo, len(selectCols)), aggIdx: aggregateIndexes(selectCols), keep: keep, input: input, concatMax: -1}
+	if keep != nil {
+		g.kept = []int{}
+		for i, k := range keep {
+			if k {
+				g.kept = append(g.kept, i)
+			}
+		}
+	}
 	if v, ok := groupConcatMaxLens.Load(goroutineID()); ok {
 		g.concatMax = v.(int)
 	}
@@ -295,9 +308,22 @@ func newGroupFolder(c *Catalog, selectCols []selectColInfo, columns []ColumnDef,
 
 // newState starts a group at its first row (kept detached from the scan):
 // a text value written whole in the group's key shares the key's bytes
-// (a GROUP BY of a text column held each group's value twice).
+// (a GROUP BY of a text column held each group's value twice). With keep,
+// only the kept columns' values are held, in column order (firstRow puts
+// them back in place): a row as wide as the table cost 16 bytes per
+// column per group, most of them NULL.
 func (g *groupFolder) newState(row []interface{}, key string) *groupState {
-	st := &groupState{first: detachRowWithin(row, g.keep, key)}
+	st := &groupState{}
+	if g.kept != nil {
+		st.first = make([]interface{}, len(g.kept))
+		for j, i := range g.kept {
+			if i < len(row) {
+				st.first[j] = detachValueWithin(row[i], key)
+			}
+		}
+	} else {
+		st.first = detachRowWithin(row, nil, key)
+	}
 	if g.nAgg == 1 {
 		st.accs = st.one1[:]
 	} else {
@@ -320,6 +346,19 @@ func (g *groupFolder) newState(row []interface{}, key string) *groupState {
 		}
 	}
 	return st
+}
+
+// firstRow is the group's first row as wide as the table, its columns not
+// kept NULL.
+func (g *groupFolder) firstRow(st *groupState) []interface{} {
+	if g.kept == nil {
+		return st.first
+	}
+	row := make([]interface{}, len(g.keep))
+	for j, i := range g.kept {
+		row[i] = st.first[j]
+	}
+	return row
 }
 
 // feed adds row to the group's accumulators.
@@ -415,8 +454,9 @@ func (st *groupState) aggregateResult(k int, ci selectColInfo) interface{} {
 }
 
 // streamGroups reads the table in batches and accumulates its groups. It
-// returns the groups' order of first appearance and their states.
-func (c *Catalog) streamGroups(table *TableDef, stmt *query.SelectStmt, args []interface{}, specs []groupBySpec, selectCols []selectColInfo) ([]string, map[string]*groupState, error) {
+// returns the groups' order of first appearance, their states and the
+// folder that made them (its firstRow gives a state's first row).
+func (c *Catalog) streamGroups(table *TableDef, stmt *query.SelectStmt, args []interface{}, specs []groupBySpec, selectCols []selectColInfo) ([]string, map[string]*groupState, *groupFolder, error) {
 	states := make(map[string]*groupState)
 	var order []string
 	g := newGroupFolder(c, selectCols, table.Columns, firstRowColumns(table, stmt, selectCols, specs), func(_ int, ci selectColInfo, row []interface{}) (interface{}, bool, error) {
@@ -458,17 +498,17 @@ func (c *Catalog) streamGroups(table *TableDef, stmt *query.SelectStmt, args []i
 		return nil
 	}
 	if err := c.streamTableValues(table, process); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return order, states, nil
+	return order, states, g, nil
 }
 
 // firstRowGroups gives streamed groups' first rows as one-row groups (for
 // groupOrderByKey).
-func firstRowGroups(states map[string]*groupState, order []string) map[string][][]interface{} {
+func firstRowGroups(g *groupFolder, states map[string]*groupState, order []string) map[string][][]interface{} {
 	groups := make(map[string][][]interface{}, len(order))
 	for _, k := range order {
-		groups[k] = [][]interface{}{states[k].first}
+		groups[k] = [][]interface{}{g.firstRow(states[k])}
 	}
 	return groups
 }
@@ -558,12 +598,13 @@ func (c *Catalog) streamTableValues(table *TableDef, fn func([][]byte) error) er
 //
 // Each group's state is dropped once its row is made, so the states and
 // the result rows are not all held at once.
-func (c *Catalog) groupStateResultRows(states map[string]*groupState, order []string, stmt *query.SelectStmt, selectCols []selectColInfo, table *TableDef, args []interface{}) ([][]interface{}, error) {
+func (c *Catalog) groupStateResultRows(g *groupFolder, states map[string]*groupState, order []string, stmt *query.SelectStmt, selectCols []selectColInfo, table *TableDef, args []interface{}) ([][]interface{}, error) {
 	aggIdx := aggregateIndexes(selectCols)
 	resultRows := make([][]interface{}, 0, len(order))
 	for _, gk := range order {
 		st := states[gk]
 		delete(states, gk)
+		first := g.firstRow(st)
 		resultRow := make([]interface{}, len(selectCols))
 		for i, ci := range selectCols {
 			if ci.isAggregate {
@@ -573,14 +614,14 @@ func (c *Catalog) groupStateResultRows(states map[string]*groupState, order []st
 				}
 				continue
 			}
-			if ci.index >= 0 && ci.index < len(st.first) {
-				resultRow[i] = st.first[ci.index]
+			if ci.index >= 0 && ci.index < len(first) {
+				resultRow[i] = first[ci.index]
 			} else if ci.index == -1 {
 				if expr := selectItemExpr(stmt, ci, i); expr != nil {
 					if ae, ok := expr.(*query.AliasExpr); ok {
 						expr = ae.Expr
 					}
-					val, err := evaluateExpression(c, st.first, table.Columns, expr, args)
+					val, err := evaluateExpression(c, first, table.Columns, expr, args)
 					if err != nil {
 						return nil, err
 					}
@@ -589,7 +630,7 @@ func (c *Catalog) groupStateResultRows(states map[string]*groupState, order []st
 			}
 		}
 		if stmt.Having != nil {
-			matched, err := evaluateHaving(c, resultRow, selectCols, table.Columns, st.first, stmt.Having, args)
+			matched, err := evaluateHaving(c, resultRow, selectCols, table.Columns, first, stmt.Having, args)
 			if err != nil {
 				return nil, err
 			}

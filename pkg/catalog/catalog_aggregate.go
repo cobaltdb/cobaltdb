@@ -2,7 +2,6 @@ package catalog
 
 import (
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math/big"
@@ -144,6 +143,7 @@ func (c *Catalog) computeAggregatesWithGroupBy(table *TableDef, stmt *query.Sele
 	var groups map[string][][]interface{}
 	var groupOrder []string
 	var states map[string]*groupState // streamed groups (catalog_group_stream.go)
+	var folder *groupFolder           // the folder that made them
 	_, hasPhysicalTree := c.tableTrees[stmt.From.Name]
 	// Foreign tables have no entry in tableTrees — they materialize on demand via
 	// getEffectiveTableData/getTableTreesForScan. Without this, an aggregate over
@@ -168,14 +168,14 @@ func (c *Catalog) computeAggregatesWithGroupBy(table *TableDef, stmt *query.Sele
 		streamed := false
 		if err == nil && !indexed && c.groupByStreamable(table, stmt, selectCols, groupBySpecs) {
 			c.selectScans.Add(1)
-			groupOrder, states, err = c.streamGroups(table, stmt, args, groupBySpecs, selectCols)
+			groupOrder, states, folder, err = c.streamGroups(table, stmt, args, groupBySpecs, selectCols)
 			if err != nil {
 				return returnColumns, nil, err
 			}
 			// Streamed groups have first rows as one-row groups only
 			// where something reads them (sorting groups by key).
 			if c.groupsSortedByKey(table, stmt, groupBySpecs, len(groupOrder)) {
-				groups = firstRowGroups(states, groupOrder)
+				groups = firstRowGroups(folder, states, groupOrder)
 			}
 			streamed = true
 		} else if err == nil && !indexed {
@@ -238,7 +238,7 @@ func (c *Catalog) computeAggregatesWithGroupBy(table *TableDef, stmt *query.Sele
 	var groupResultRows [][]interface{}
 	var aggErr error
 	if states != nil {
-		groupResultRows, aggErr = c.groupStateResultRows(states, groupOrder, stmt, selectCols, table, args)
+		groupResultRows, aggErr = c.groupStateResultRows(folder, states, groupOrder, stmt, selectCols, table, args)
 	} else {
 		groupResultRows, aggErr = c.computeGroupResultRows(groups, groupOrder, stmt, selectCols, table, args)
 	}
@@ -1803,49 +1803,6 @@ func stripHiddenCols(rows [][]interface{}, totalCols int, hiddenCount int) [][]i
 		}
 	}
 	return rows
-}
-
-func rowKeyForDedup(vals []interface{}) string {
-	var b strings.Builder
-	b.Grow(len(vals) * 16)
-	for i, val := range vals {
-		if i > 0 {
-			b.WriteByte(0) // null byte separator
-		}
-		if val == nil {
-			b.WriteString("\x01NULL\x01") // tagged NULL marker
-		} else {
-			b.WriteString("V:")
-			switch v := val.(type) {
-			case string:
-				b.WriteString(hex.EncodeToString([]byte(v)))
-			case *string:
-				if v != nil {
-					b.WriteString(hex.EncodeToString([]byte(*v)))
-				}
-			case StringBox:
-				b.WriteString(hex.EncodeToString([]byte(v.String())))
-			case []byte:
-				b.WriteString(hex.EncodeToString(v))
-			case int64:
-				b.WriteString(strconv.FormatInt(v, 10))
-			case int:
-				b.WriteString(strconv.Itoa(v))
-			case float64:
-				b.WriteString(strconv.FormatFloat(v, 'f', -1, 64))
-			case bool:
-				// TRUE is 1 (MySQL has no boolean type).
-				if v {
-					b.WriteString("1")
-				} else {
-					b.WriteString("0")
-				}
-			default:
-				b.WriteString(hex.EncodeToString([]byte(ValueToStringKey(v))))
-			}
-		}
-	}
-	return b.String()
 }
 
 // sameAggregateCall reports whether select column sc computes the aggregate

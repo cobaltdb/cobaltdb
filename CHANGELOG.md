@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- DISTINCT, set operations, window partitions and row matching key rows
+  by their values' bytes instead of their hex text, and a streamed GROUP
+  BY keeps of each group's first row only the columns something reads
+  instead of a row as wide as the table: SELECT DISTINCT c over 1M
+  distinct 120-byte values peaks at 340 MB instead of 549 MB, a GROUP BY
+  with 1M text groups at 655 MB instead of 769 MB, and on a 12-column
+  table a 400K-group GROUP BY at 268 MB instead of 359 MB (and 25%
+  faster). Text and numbers no longer share keys: DISTINCT kept one row
+  of the text '5' and the number 35 (the hex text of '5' is 35).
+  CHECKSUM TABLE values are unchanged.
 - The server returns the memory a large statement left in its heap to
   the operating system once it is idle: every 10 s, when no garbage
   collection ran since the last check and the heap grew well past its

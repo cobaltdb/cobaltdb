@@ -310,7 +310,7 @@ go test ./pkg/query/ -bench=. -benchmem
   folded exactly when the column folds; no pending writes, RLS or AS OF); without WHERE, counts in place under each shard's read lock (`BTree.ForEachLocked`, no copy, no sort) and reads liveness from the row bytes (`rowLiveFast`: the JSON row format ends with the version object; other shapes are decoded). ~150 ms per million rows.
 - **SUM/AVG** - `trySimpleAggregateFastPath()`: uses `extractColumnFloat64()` byte-level extraction when no WHERE clause. Falls back to full decode per-row on failure. Every MIN/MAX of an integer PK reads the sorted keys (`primaryKeyExtreme`).
 - **Unordered scans** - `Scan(nil, nil)` copies and sorts the whole tree (over half of a full scan's time). Results that do not depend on row order use `scanUnordered` (`BTree.ScanUnordered`, one shard copied at a time): COUNT, MIN/MAX and integer SUM/AVG. Float SUM/AVG keep table order so their last bits are reproducible.
-- **DISTINCT** - a single-table DISTINCT without ORDER BY, windows or RLS drops repeated rows in the scan (`distinctScan`, `catalog_distinct_scan.go`: first row of each folded value, kept rows detached; the post-processing pass then skips it, `distinctInScan`), so LIMIT stops early and the rows may stream; `TestDistinctScanMatchesPostPass` compares it with `SetDistinctScan(false)`.
+- **DISTINCT** - a single-table DISTINCT without ORDER BY, windows or RLS drops repeated rows in the scan (`distinctScan`, `catalog_distinct_scan.go`: first row of each folded value, kept rows detached; the post-processing pass then skips it, `distinctInScan`), so LIMIT stops early and the rows may stream; `TestDistinctScanMatchesPostPass` compares it with `SetDistinctScan(false)`. Rows are keyed by `rowKeyForDedup` (`catalog_dedup_key.go`: a tag byte per value, uvarint length, the text's own bytes or a number's decimal text; text and numbers never share a key) - also set operations, window partitions and row matching; CHECKSUM TABLE hashes the older hex form, `checksumRowText`, so checksums stay the same.
 - **LIMIT/OFFSET** - Early termination in iterate loop when no ORDER BY/window functions or DISTINCT outside the scan (full scans, index candidate lists and materialized views alike); with ORDER BY a single-table scan keeps LIMIT + OFFSET rows in a heap (`scanTopN`, `catalog_order_topn.go`, ordered by `rowOrder`, which `applyOrderBy` also uses; ties by scan position, the later first for `indexBackwardTies`; rows returned in scan order for the post-processing sort; not with DISTINCT, windows or RLS; `TestOrderLimitTopNMatchesFullSort`)
 - **Hash JOIN** - `hashJoinKey()` uses `strconv` instead of `fmt.Sprintf` for key generation; integral numbers (int64, whole doubles, integer texts) key as exact integers (`floatJoinKey`, `canonicalJoinString`); `executeJoinPass` hashes an ON equality of two columns, of the joined
   table's column and a left-side expression (`detectExprEqualityJoin`), or
@@ -2829,10 +2829,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   foreign, AS OF or read backward) accumulate instead
   (`catalog_group_stream.go`: `streamTableValues` merges the
   transaction's writes in key order, each batch goes through
-  `buildGroupByGroups`, `groupState` keeps the first row pruned to the
-  columns read, `firstRowColumns`, detached from the scan's bytes,
+  `buildGroupByGroups`, `groupState` keeps of the first row only the
+  columns read, `firstRowColumns`, packed in column order
+  (`groupFolder.kept`; read it through `groupFolder.firstRow`, which puts
+  them back in place), detached from the scan's bytes,
   `detachValue`; a text value the group's key holds takes the key's
-  bytes, `detachRowWithin`); `TestGroupStreamingMatchesFullPass` compares it with
+  bytes, `detachValueWithin`; `TestGroupFirstRowHoldsKeptColumns`); `TestGroupStreamingMatchesFullPass` compares it with
   the full pass. DISTINCT aggregates keep a set of value keys per group
   (`groupAccMore.seen`, first value met counts) and GROUP_CONCAT without
   DISTINCT/ORDER BY its parts, none after the one passing the bound

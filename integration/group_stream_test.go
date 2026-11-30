@@ -54,6 +54,8 @@ func TestGroupStreamingMatchesFullPass(t *testing.T) {
 		// Groups in key order (an index on g and a WHERE on it only).
 		"SELECT g, COUNT(*), SUM(n), COUNT(DISTINCT s), GROUP_CONCAT(h) FROM gs WHERE g > 2 GROUP BY g",
 		"SELECT COUNT(*), SUM(n), MIN(h) FROM gs WHERE id < 0",
+		// First rows keep only the columns read, out of table order here.
+		"SELECT s, n + 1, g FROM gs GROUP BY g, s HAVING f > 1 AND MAX(id) > 0 ORDER BY 3, 1",
 	}
 	run := func() []string {
 		var out []string

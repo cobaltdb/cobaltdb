@@ -2,9 +2,12 @@ package catalog
 
 import (
 	"bytes"
+	"encoding/hex"
 	"fmt"
 	"hash/crc32"
 	"sort"
+	"strconv"
+	"strings"
 )
 
 // CheckTable verifies a table for CHECK TABLE: every row decodes and every
@@ -147,8 +150,54 @@ func (c *Catalog) TableChecksum(tableName string) (int64, error) {
 	sort.Slice(rows, func(i, j int) bool { return rows[i].key < rows[j].key })
 	h := crc32.NewIEEE()
 	for _, r := range rows {
-		_, _ = h.Write([]byte(rowKeyForDedup(r.row)))
+		_, _ = h.Write([]byte(checksumRowText(r.row)))
 		_, _ = h.Write([]byte{'\n'})
 	}
 	return int64(h.Sum32()), nil
+}
+
+// checksumRowText is the text CHECKSUM TABLE hashes for a row: the
+// earlier dedup key (hex-encoded strings), kept so checksums stay the same
+// across versions.
+func checksumRowText(vals []interface{}) string {
+	var b strings.Builder
+	b.Grow(len(vals) * 16)
+	for i, val := range vals {
+		if i > 0 {
+			b.WriteByte(0) // null byte separator
+		}
+		if val == nil {
+			b.WriteString("\x01NULL\x01") // tagged NULL marker
+		} else {
+			b.WriteString("V:")
+			switch v := val.(type) {
+			case string:
+				b.WriteString(hex.EncodeToString([]byte(v)))
+			case *string:
+				if v != nil {
+					b.WriteString(hex.EncodeToString([]byte(*v)))
+				}
+			case StringBox:
+				b.WriteString(hex.EncodeToString([]byte(v.String())))
+			case []byte:
+				b.WriteString(hex.EncodeToString(v))
+			case int64:
+				b.WriteString(strconv.FormatInt(v, 10))
+			case int:
+				b.WriteString(strconv.Itoa(v))
+			case float64:
+				b.WriteString(strconv.FormatFloat(v, 'f', -1, 64))
+			case bool:
+				// TRUE is 1 (MySQL has no boolean type).
+				if v {
+					b.WriteString("1")
+				} else {
+					b.WriteString("0")
+				}
+			default:
+				b.WriteString(hex.EncodeToString([]byte(ValueToStringKey(v))))
+			}
+		}
+	}
+	return b.String()
 }
