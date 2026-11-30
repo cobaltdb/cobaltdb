@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- LOAD DATA streams its input instead of reading the file whole: LOCAL
+  INFILE content is piped to the parser as the client's packets arrive,
+  and server files are read as the rows are loaded, so a file is no longer
+  limited to 1 GiB nor held in memory. A 3M row (589 MB) LOAD DATA LOCAL
+  now peaks at 458 MB of RSS (1M rows took ~4 GB before the paged trees
+  and transaction spilling).
 - MySQL statements no longer have a fixed 30 s deadline: any longer
   LOAD DATA, ALTER TABLE, CREATE INDEX, bulk UPDATE or dump failed with
   error 3024. As in MySQL, statements run until they finish

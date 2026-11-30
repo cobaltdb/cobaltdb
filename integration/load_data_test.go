@@ -160,3 +160,85 @@ func TestLoadDataServerFile(t *testing.T) {
 		t.Error("a file outside the allowed directories was read")
 	}
 }
+
+// LOAD DATA LOCAL streams the client's packets to the engine (a pipe in
+// handleLoadDataLocal) instead of holding the file, which was capped at
+// 1 GiB: a file of many packets loads whole, and one failing midway loads
+// nothing while the rest of the transfer is drained, so the connection
+// stays usable.
+func TestLoadDataLocalStreams(t *testing.T) {
+	dir := t.TempDir()
+	good := filepath.Join(dir, "good.tsv")
+	bad := filepath.Join(dir, "bad.tsv")
+	var sb strings.Builder
+	for i := 0; i < 200000; i++ {
+		fmt.Fprintf(&sb, "%d\tname %d with some padding text\n", i, i)
+	}
+	if err := os.WriteFile(good, []byte(sb.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sb.Reset()
+	for i := 0; i < 50000; i++ {
+		fmt.Fprintf(&sb, "%d\tn%d\n", i, i)
+	}
+	if err := os.WriteFile(bad, []byte(sb.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mysql.RegisterLocalFile(good)
+	mysql.RegisterLocalFile(bad)
+	defer mysql.DeregisterLocalFile(good)
+	defer mysql.DeregisterLocalFile(bad)
+
+	edb, err := engine.Open(filepath.Join(dir, "ls.db"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer edb.Close()
+	srv := protocol.NewMySQLServer(edb, "8.0.36-CobaltDB")
+	if err := srv.Listen("127.0.0.1:0"); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	db, err := sql.Open("mysql", fmt.Sprintf("app@tcp(%s)/?timeout=3s", srv.Addr()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	c, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if _, err := c.ExecContext(ctx, "CREATE TABLE ls (id INT PRIMARY KEY, name VARCHAR(40))"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := c.ExecContext(ctx, "LOAD DATA LOCAL INFILE '"+good+"' INTO TABLE ls")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := res.RowsAffected(); n != 200000 {
+		t.Fatalf("loaded %d rows, want 200000", n)
+	}
+	// LOCAL ignores data errors, as MySQL does; a trigger's SIGNAL still
+	// stops the statement at row 30,000.
+	for _, q := range []string{
+		"CREATE TABLE lb (id INT PRIMARY KEY, name VARCHAR(40))",
+		"CREATE TRIGGER lb_stop BEFORE INSERT ON lb FOR EACH ROW BEGIN IF NEW.id = 30000 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'stop'; END IF; END",
+	} {
+		if _, err := c.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := c.ExecContext(ctx, "LOAD DATA LOCAL INFILE '"+bad+"' INTO TABLE lb"); err == nil || !strings.Contains(err.Error(), "stop") {
+		t.Fatalf("the load stopped by a trigger: %v", err)
+	}
+	var n, last int
+	if err := c.QueryRowContext(ctx, "SELECT COUNT(*) FROM lb").Scan(&n); err != nil || n != 0 {
+		t.Fatalf("after the failed load: %d rows, %v (want 0: one statement)", n, err)
+	}
+	if err := c.QueryRowContext(ctx, "SELECT COUNT(*), MAX(id) FROM ls").Scan(&n, &last); err != nil || n != 200000 || last != 199999 {
+		t.Fatalf("the connection after the failed load: %d rows, max %d, %v", n, last, err)
+	}
+}

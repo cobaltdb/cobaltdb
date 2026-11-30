@@ -2433,10 +2433,14 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `AffectedRows` the protocol's OK packet carries.
 - **LOAD DATA** (`pkg/engine/load_data.go`, parsed in
   `pkg/query/load_data.go`) — the content comes from the client for LOCAL
-  over the MySQL protocol (`handleLoadDataLocal`, 0xFB request,
-  `engine.WithLoadDataContent`), from the local file for LOCAL through the
-  embedded API, else from a file inside `Security.FDWAllowedDirs` (1290
-  otherwise); rows are parsed by `loadDataReader` and inserted in batches
+  over the MySQL protocol (`handleLoadDataLocal`, 0xFB request, its packets
+  piped to the engine by a reader goroutine that drains the rest if the
+  statement stops, `engine.WithLoadDataReader`), from the local file for
+  LOCAL through the embedded API, else from a file inside
+  `Security.FDWAllowedDirs` (1290 otherwise), always streamed: rows are
+  parsed by `loadDataReader` over a window refilled from the input
+  (`fill`; a row that reaches the window's end before the input's is
+  parsed again, `short`), and inserted in batches
   of `loadDataBatchRows` through `DB.execute` inside the statement's
   implicit transaction (atomic on a WAL database). Refused on a
   replication master. The SET clause parses with session variable

@@ -11,13 +11,10 @@ import (
 // mysqlClientLocalFiles: the client may send files for LOAD DATA LOCAL.
 const mysqlClientLocalFiles = 0x00000080
 
-// maxLoadDataLocalBytes bounds the file a client sends for LOAD DATA LOCAL.
-const maxLoadDataLocalBytes = 1 << 30
-
 // handleLoadDataLocal runs LOAD DATA LOCAL INFILE: the server asks the
-// client for the file (a 0xFB packet naming it), reads the content
-// packets up to an empty one and hands the content to the engine, which
-// loads it like any LOAD DATA (pkg/engine/load_data.go).
+// client for the file (a 0xFB packet naming it) and streams the content
+// packets, up to an empty one, to the engine, which loads them like any
+// LOAD DATA (pkg/engine/load_data.go).
 func (c *MySQLClient) handleLoadDataLocal(sql string, ld *query.LoadDataStmt) error {
 	if err := c.authorizeStatement(sql); err != nil {
 		return c.sendErrorPacket(mysqlErrAccessDenied, sanitizeMySQLError(err))
@@ -33,28 +30,40 @@ func (c *MySQLClient) handleLoadDataLocal(sql string, ld *query.LoadDataStmt) er
 	if err := c.flushOutput(); err != nil {
 		return err
 	}
-	var data []byte
-	tooLarge := false
-	for {
-		chunk, err := c.readInfilePacket()
-		if err != nil {
-			return err
+	// The file streams to the engine as its packets arrive (a pipe), so
+	// neither its size nor memory bounds it; a reader goroutine owns the
+	// connection until the terminating empty packet, draining the rest when
+	// the statement stops early.
+	pr, pw := io.Pipe()
+	transfer := make(chan error, 1)
+	go func() {
+		stopped := false
+		for {
+			chunk, err := c.readInfilePacket()
+			if err != nil {
+				pw.CloseWithError(err)
+				transfer <- err
+				return
+			}
+			if len(chunk) == 0 {
+				_ = pw.Close()
+				transfer <- nil
+				return
+			}
+			if !stopped {
+				if _, err := pw.Write(chunk); err != nil {
+					stopped = true // the statement stopped reading: drain
+				}
+			}
 		}
-		if len(chunk) == 0 {
-			break
-		}
-		if len(data)+len(chunk) > maxLoadDataLocalBytes {
-			tooLarge = true // keep draining to the terminating packet
-			continue
-		}
-		data = append(data, chunk...)
-	}
-	if tooLarge {
-		return c.sendErrorPacket(1153, fmt.Sprintf("LOAD DATA LOCAL file larger than %d bytes", maxLoadDataLocalBytes))
-	}
+	}()
 	ctx, cancel := c.queryContext()
 	defer cancel()
-	result, err := c.engineDB().Exec(engine.WithLoadDataContent(ctx, data), sql)
+	result, err := c.engineDB().Exec(engine.WithLoadDataReader(ctx, pr), sql)
+	_ = pr.Close() // a statement that stopped early: the reader drains
+	if terr := <-transfer; terr != nil {
+		return terr // the connection broke mid-transfer
+	}
 	if err != nil {
 		return c.sendEngineError(err)
 	}

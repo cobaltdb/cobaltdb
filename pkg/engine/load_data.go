@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,37 +29,45 @@ import (
 
 const loadDataBatchRows = 1000
 
-// maxLoadDataBytes bounds a LOAD DATA file held in memory.
-const maxLoadDataBytes = 1 << 30
+// loadDataReadChunk is how much input the parser reads at a time: the
+// content streams through a window of about this size (a file used to be
+// read whole, and capped at 1 GiB).
+var loadDataReadChunk = 1 << 20 // a variable for tests
 
 type loadDataContentKey struct{}
 
 // WithLoadDataContent attaches the content a client sent for LOAD DATA
 // LOCAL INFILE to ctx.
 func WithLoadDataContent(ctx context.Context, data []byte) context.Context {
-	return context.WithValue(ctx, loadDataContentKey{}, data)
+	return WithLoadDataReader(ctx, bytes.NewReader(data))
+}
+
+// WithLoadDataReader attaches the content of a LOAD DATA LOCAL INFILE as
+// it arrives from the client (the MySQL protocol pipes its packets).
+func WithLoadDataReader(ctx context.Context, r io.Reader) context.Context {
+	return context.WithValue(ctx, loadDataContentKey{}, r)
 }
 
 // errLoadDataFilePriv is MySQL's 1290 for a server file outside the
 // allowed directories.
 var errLoadDataFilePriv = fmt.Errorf("The MySQL server is running with the --secure-file-priv option so it cannot execute this statement") //nolint:staticcheck // MySQL's message (1290)
 
-func (db *DB) loadDataContent(ctx context.Context, s *query.LoadDataStmt) ([]byte, error) {
-	if data, ok := ctx.Value(loadDataContentKey{}).([]byte); ok {
-		return data, nil
+func (db *DB) loadDataContent(ctx context.Context, s *query.LoadDataStmt) (io.Reader, func(), error) {
+	if r, ok := ctx.Value(loadDataContentKey{}).(io.Reader); ok {
+		return r, func() {}, nil
 	}
 	if s.Local {
 		if sessionFrom(ctx) != nil {
 			// A protocol session reads LOCAL files from the client only.
-			return nil, fmt.Errorf("LOAD DATA LOCAL INFILE: the client did not send the file")
+			return nil, nil, fmt.Errorf("LOAD DATA LOCAL INFILE: the client did not send the file")
 		}
-		return readLimitedFile(s.File)
+		return openLoadDataFile(s.File)
 	}
 	path, err := db.allowedServerFile(s.File)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return readLimitedFile(path)
+	return openLoadDataFile(path)
 }
 
 // allowedServerFile is file's absolute path when it lies inside one of
@@ -99,15 +108,16 @@ func (db *DB) allowedServerFile(file string) (string, error) {
 	return "", errLoadDataFilePriv
 }
 
-func readLimitedFile(path string) ([]byte, error) {
-	info, err := os.Stat(path)
+func openLoadDataFile(path string) (io.Reader, func(), error) {
+	f, err := os.Open(path) //nolint:gosec // path checked against the allowed directories or chosen by the embedding process
 	if err != nil {
-		return nil, fmt.Errorf("File '%s' not found", path) //nolint:staticcheck // MySQL's message (29)
+		return nil, nil, fmt.Errorf("File '%s' not found", path) //nolint:staticcheck // MySQL's message (29)
 	}
-	if info.Size() > maxLoadDataBytes {
-		return nil, fmt.Errorf("LOAD DATA file larger than %d bytes", maxLoadDataBytes)
+	if info, err := f.Stat(); err != nil || info.IsDir() {
+		_ = f.Close()
+		return nil, nil, fmt.Errorf("File '%s' not found", path) //nolint:staticcheck // MySQL's message (29)
 	}
-	return os.ReadFile(path) //nolint:gosec // path checked against the allowed directories or chosen by the embedding process
+	return f, func() { _ = f.Close() }, nil
 }
 
 // executeLoadData runs LOAD DATA; RowsAffected counts the rows loaded.
@@ -119,10 +129,11 @@ func (db *DB) executeLoadData(ctx context.Context, s *query.LoadDataStmt) (Resul
 	if err != nil {
 		return Result{}, err
 	}
-	data, err := db.loadDataContent(ctx, s)
+	src, closeSrc, err := db.loadDataContent(ctx, s)
 	if err != nil {
 		return Result{}, err
 	}
+	defer closeSrc()
 	targets := s.Columns
 	if len(targets) == 0 {
 		for _, col := range table.Columns {
@@ -173,7 +184,7 @@ func (db *DB) executeLoadData(ctx context.Context, s *query.LoadDataStmt) (Resul
 	}
 	var total int64
 	var batch [][]query.Expression
-	reader := newLoadDataReader(data, s)
+	reader := newLoadDataReader(src, s)
 	for line := 0; ; line++ {
 		fields, ok, err := reader.next()
 		if err != nil {
@@ -236,8 +247,15 @@ func (db *DB) executeLoadData(ctx context.Context, s *query.LoadDataStmt) (Resul
 	return Result{RowsAffected: total + n}, nil
 }
 
-// loadDataReader splits LOAD DATA content into rows of fields.
+// loadDataReader splits LOAD DATA content into rows of fields. The input
+// streams through data, a window refilled from src: a row that runs into
+// the window's end before the input's (short) is parsed again once more
+// input is read, so a terminator or an escape split across reads is never
+// misread.
 type loadDataReader struct {
+	src                                io.Reader
+	eof                                bool
+	short                              bool
 	data                               []byte
 	pos                                int
 	fieldTerm, lineTerm, lineStart     []byte
@@ -245,8 +263,8 @@ type loadDataReader struct {
 	hasEnclose, hasEscape, optEnclosed bool
 }
 
-func newLoadDataReader(data []byte, s *query.LoadDataStmt) *loadDataReader {
-	r := &loadDataReader{data: data, fieldTerm: []byte(s.FieldsTerm), lineTerm: []byte(s.LinesTerm),
+func newLoadDataReader(src io.Reader, s *query.LoadDataStmt) *loadDataReader {
+	r := &loadDataReader{src: src, fieldTerm: []byte(s.FieldsTerm), lineTerm: []byte(s.LinesTerm),
 		lineStart: []byte(s.LinesStart), optEnclosed: s.OptEnclose}
 	if s.Enclosed != "" {
 		r.enclose, r.hasEnclose = s.Enclosed[0], true
@@ -259,16 +277,72 @@ func newLoadDataReader(data []byte, s *query.LoadDataStmt) *loadDataReader {
 
 // next returns the next row's fields: a string, or nil for NULL.
 func (r *loadDataReader) next() ([]interface{}, bool, error) {
+	for {
+		start := r.pos
+		r.short = false
+		fields, ok := r.row()
+		if !r.short {
+			return fields, ok, nil
+		}
+		r.pos = start
+		if err := r.fill(); err != nil {
+			return nil, false, err
+		}
+	}
+}
+
+// fill drops the parsed bytes and reads more input, growing the window
+// when one row fills it.
+func (r *loadDataReader) fill() error {
+	if r.pos > 0 {
+		r.data = append(r.data[:0], r.data[r.pos:]...)
+		r.pos = 0
+	}
+	if need := len(r.data) + loadDataReadChunk; cap(r.data) < need {
+		if grow := 2 * cap(r.data); grow > need {
+			need = grow
+		}
+		grown := make([]byte, len(r.data), need)
+		copy(grown, r.data)
+		r.data = grown
+	}
+	n, err := io.ReadFull(r.src, r.data[len(r.data):cap(r.data)])
+	r.data = r.data[:len(r.data)+n]
+	switch err {
+	case nil:
+		return nil
+	case io.EOF, io.ErrUnexpectedEOF:
+		r.eof = true
+		return nil
+	}
+	return err
+}
+
+// more reports whether input past the window's end may follow, marking
+// the row short.
+func (r *loadDataReader) more() bool {
+	if r.eof {
+		return false
+	}
+	r.short = true
+	return true
+}
+
+func (r *loadDataReader) row() ([]interface{}, bool) {
 	if r.pos >= len(r.data) {
-		return nil, false, nil
+		r.more()
+		return nil, false
 	}
 	if len(r.lineStart) > 0 {
 		// Skip to the prefix; a line without it is skipped whole.
 		for {
 			idx := bytes.Index(r.data[r.pos:], r.lineStart)
 			if idx < 0 {
+				if r.more() {
+					return nil, false
+				}
 				r.pos = len(r.data)
-				return nil, false, nil
+				return nil, false
 			}
 			lineEnd := bytes.Index(r.data[r.pos:], r.lineTerm)
 			if lineEnd >= 0 && lineEnd < idx {
@@ -282,12 +356,15 @@ func (r *loadDataReader) next() ([]interface{}, bool, error) {
 	var fields []interface{}
 	for {
 		v, end := r.field()
+		if r.short {
+			return nil, false
+		}
 		fields = append(fields, v)
 		switch end {
 		case endField:
 			continue
 		default: // endLine, endData
-			return fields, true, nil
+			return fields, true
 		}
 	}
 }
@@ -298,8 +375,20 @@ const (
 	endData
 )
 
+// at reports whether term starts at pos; a window ending inside a
+// possible term marks the row short.
 func (r *loadDataReader) at(term []byte) bool {
-	return len(term) > 0 && bytes.HasPrefix(r.data[r.pos:], term)
+	if len(term) == 0 {
+		return false
+	}
+	rest := r.data[r.pos:]
+	if len(rest) < len(term) {
+		if bytes.HasPrefix(term, rest) {
+			r.more()
+		}
+		return false
+	}
+	return bytes.HasPrefix(rest, term)
 }
 
 // field reads one field and the terminator that ended it.
@@ -315,6 +404,9 @@ func (r *loadDataReader) field() (interface{}, int) {
 		c := r.data[r.pos]
 		if enclosed {
 			if c == r.enclose {
+				if r.pos+1 >= len(r.data) && r.more() {
+					return nil, endData
+				}
 				if r.pos+1 < len(r.data) && r.data[r.pos+1] == r.enclose {
 					buf = append(buf, c) // doubled enclosure: one character
 					r.pos += 2
@@ -335,6 +427,12 @@ func (r *loadDataReader) field() (interface{}, int) {
 				r.pos += len(r.lineTerm)
 				return r.value(buf, raw), endLine
 			}
+			if r.short {
+				return nil, endData
+			}
+		}
+		if r.hasEscape && c == r.escape && r.pos+1 >= len(r.data) && r.more() {
+			return nil, endData
 		}
 		if r.hasEscape && c == r.escape && r.pos+1 < len(r.data) {
 			next := r.data[r.pos+1]
@@ -364,7 +462,13 @@ func (r *loadDataReader) field() (interface{}, int) {
 						r.pos += len(r.lineTerm)
 						return nil, endLine
 					}
+					if r.short {
+						return nil, endData
+					}
 					if r.pos >= len(r.data) {
+						if r.more() {
+							return nil, endData
+						}
 						return nil, endData
 					}
 				}
@@ -376,6 +480,9 @@ func (r *loadDataReader) field() (interface{}, int) {
 		}
 		buf = append(buf, c)
 		r.pos++
+	}
+	if r.more() {
+		return nil, endData
 	}
 	return r.value(buf, raw), endData
 }
