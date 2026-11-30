@@ -127,7 +127,9 @@ func TestReusedPagesSurviveCrashes(t *testing.T) {
 	writes := 0
 	storage.DataWriteTestHook = func(dataPath string) {
 		writes++
-		if dataPath != path || writes%40 != 0 {
+		// Every 10th write: evictions write runs of pages at once
+		// (storage's flushEvictionBatch), so there are few of them.
+		if dataPath != path || writes%10 != 0 {
 			return
 		}
 		img := filepath.Join(dir, fmt.Sprintf("crash%04d", writes))

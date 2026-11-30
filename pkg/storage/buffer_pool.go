@@ -154,6 +154,9 @@ type BufferPool struct {
 	stats   *bufferPoolStatsCollector
 	initErr error
 	closed  bool
+	// evictBuf is the write buffer of batched evictions (evict_batch.go),
+	// used under mu.
+	evictBuf []byte
 
 	// Public page writes hold a read lock; disposal holds the write lock.
 	// When both locks are needed, acquire mu before flushLifecycleMu.
@@ -562,7 +565,7 @@ func (bp *BufferPool) evict() error {
 					elem = elem.Prev()
 					continue
 				}
-				if err := bp.flushPage(page); err != nil {
+				if err := bp.flushEvictionBatch(page); err != nil {
 					return err
 				}
 			}

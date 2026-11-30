@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Large transactions that spill to disk are faster: the Bloom filter of
+  spilled keys keeps each part's key range (a load in key order never
+  descends the spill index) and 16 bits a key (false positives under
+  0.1% a part, from ~1%), and evicting a dirty page writes the dirty
+  pages of the LRU tail with it, pages of consecutive IDs in one write,
+  on scratch files and plain database files. A 1M-row INSERT ... SELECT:
+  ~19.7 -> ~17.7 s, peak RSS ~620 -> ~590 MB.
 - Joins with a table no index serves use less memory and time: the rows
   kept of such a table hold only the columns the statement reads, its
   hash table is built once for all batches of main rows (keyed by 64-bit

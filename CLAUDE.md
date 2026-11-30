@@ -330,7 +330,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
 - `MemoryBackend` caps geometric growth at 64MB increments (prevents 50GB→100GB doubling)
 - Default max size: 1GB. Use `NewMemoryWithLimit()` for benchmarks/tests
 - `BufferPool` uses `sync.Pool` for page buffer recycling (`pageDataPool`)
-- `BufferPool.evict()` recycles page data via `putPageData()`
+- `BufferPool.evict()` recycles page data via `putPageData()`; a dirty victim is
+  written with up to 63 other dirty unpinned tail pages, each run of
+  consecutive IDs in one write, when the backend takes multi-page writes
+  (`flushEvictionBatch`, `evict_batch.go`, `coalescingBackend`:
+  ScratchFile, DiskBackend; encrypting/compressing backends write page
+  by page)
 
 ### Deadlock Detection
 - **Row locks (active, `pkg/catalog/catalog_row_locks.go`):** a buffered
@@ -2045,8 +2050,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   position with each key's previous position, an index by tree and key,
   and an index overlay; positions stay global, so marks, savepoints and
   `truncatePending` reach into them, `truncateSpill`; a Bloom filter of
-  the index's keys, `spillFilter`, one part per spill, answers lookups of
-  keys never spilled without a descent); COMMIT of a spilled
+  the index's keys, `spillFilter`, one part per spill with its key
+  range, answers lookups of keys never spilled without a descent); COMMIT of a spilled
   transaction is `commitSpilled` (every commit lock, the batch path's
   validation, writes applied per tree in key order in chunks of
   `spilledApplyChunk`). Test spilling with `COBALTDB_SPILL_BYTES=1`, which
