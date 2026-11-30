@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Index and primary-key candidate rows are read from a paged tree a chunk
+  at a time through a leaf cursor (`BTree.GetMany`), one descent per leaf
+  instead of one per key: sysbench oltp_read_only (4 x 250,000 rows,
+  8 threads) 477-561 -> 642 tps.
 - Faster bulk loads: the buffer pool's eviction looks for a clean page in
   at most 128 pages of its LRU tail (a quarter of the pool, 1,024 pages
   of a 16 MiB pool, was scanned per eviction while a load left every page

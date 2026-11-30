@@ -2759,7 +2759,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `eachJoinedBatch`; `groupFolder` is shared with single-table
   streaming; each group keeps its first joined row, detached).
   `TestJoinPushdownMatchesUnscreenedJoin` compares both with
-  `SetJoinPushdown(false)` and `SetJoinBatching(false)`. `PutBatch` writes
+  `SetJoinPushdown(false)` and `SetJoinBatching(false)`. `BTree.GetMany` reads
+  keys the same way (`getMany`; scanTableRows' index candidates, a chunk
+  at a time through `multiGetter`). `PutBatch` writes
   through a leaf cursor (`putCursor`, `descendBounded`): a key at or past
   the one its leaf was found for and below the leaf's bound goes there
   without a descent; a split drops the cursor. An append

@@ -721,6 +721,38 @@ func (t *BTree) Get(key []byte) ([]byte, error) {
 	return t.GetString(string(key))
 }
 
+// GetMany returns the values of keys (nil for an absent key). A paged
+// tree reads keys in order through a leaf cursor, so a sorted list of
+// neighbors (an index's candidates, a primary-key range) costs one
+// descent per leaf instead of one per key; any order is correct.
+func (t *BTree) GetMany(keys []string) ([][]byte, error) {
+	if t.loadErr != nil {
+		return nil, t.loadErr
+	}
+	if t.paged != nil && t.boundSnapshot() == nil {
+		bk := make([][]byte, len(keys))
+		for i, k := range keys {
+			if len(k) == 0 {
+				return nil, ErrInvalidKey
+			}
+			bk[i] = []byte(k)
+		}
+		return t.paged.getMany(bk)
+	}
+	vals := make([][]byte, len(keys))
+	for i, k := range keys {
+		v, err := t.GetString(k)
+		switch {
+		case err == nil:
+			vals[i] = v
+		case errors.Is(err, ErrKeyNotFound):
+		default:
+			return nil, err
+		}
+	}
+	return vals, nil
+}
+
 // GetString is identical to Get but accepts a string key, avoiding an
 // allocation when the caller already holds the key as a string.
 func (t *BTree) GetString(keyStr string) ([]byte, error) {

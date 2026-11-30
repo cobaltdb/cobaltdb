@@ -370,3 +370,52 @@ func TestPagedTreePutBatchCursorAgainstModel(t *testing.T) {
 	}
 	pagedModelCheck(t, tr, model)
 }
+
+// getMany reads keys through a leaf cursor: sorted, unsorted, repeated and
+// absent keys, overflow values and leaves of many shapes must read as Get
+// reads them.
+func TestPagedTreeGetManyAgainstModel(t *testing.T) {
+	pool := storage.NewBufferPool(48, storage.NewMemory())
+	tr, err := newPagedTree(pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := map[string][]byte{}
+	r := rand.New(rand.NewSource(13))
+	for i := 0; i < 20000; i++ {
+		k := fmt.Sprintf("k%08d", r.Intn(60000))
+		v := randomValue(r)
+		if r.Intn(80) == 0 {
+			v = bytes.Repeat([]byte{byte(i)}, 7000)
+		}
+		if err := tr.Put([]byte(k), v, nil); err != nil {
+			t.Fatal(err)
+		}
+		model[k] = v
+	}
+	for round := 0; round < 200; round++ {
+		n := 1 + r.Intn(400)
+		keys := make([][]byte, n)
+		base := r.Intn(60000)
+		for i := range keys {
+			switch round % 3 {
+			case 0:
+				keys[i] = []byte(fmt.Sprintf("k%08d", base+i))
+			case 1:
+				keys[i] = []byte(fmt.Sprintf("k%08d", r.Intn(60000)))
+			default:
+				keys[i] = []byte(fmt.Sprintf("k%08d", base+i/3))
+			}
+		}
+		vals, err := tr.getMany(keys)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, k := range keys {
+			want, ok := model[string(k)]
+			if ok != (vals[i] != nil) || ok && !bytes.Equal(vals[i], want) {
+				t.Fatalf("round %d key %s: got %d bytes (present %v), want present %v", round, k, len(vals[i]), vals[i] != nil, ok)
+			}
+		}
+	}
+}

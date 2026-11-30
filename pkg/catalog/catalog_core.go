@@ -2014,15 +2014,41 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 	}
 
 	if useIndex {
-		for _, pk := range indexMatches {
+		// A single tree reads the candidates a chunk at a time (GetMany: a
+		// paged tree reads neighbors in one leaf without a descent each).
+		var many multiGetter
+		if len(trees) == 1 {
+			many, _ = trees[0].(multiGetter)
+		}
+		chunk := 512
+		if earlyLimit > 0 {
+			chunk = 64
+		}
+		var batch [][]byte
+		batchStart := 0
+		for mi, pk := range indexMatches {
 			var valueData []byte
 			var found bool
-			for _, tree := range trees {
-				data, err := tree.Get([]byte(pk))
-				if err == nil {
-					valueData = data
-					found = true
-					break
+			if many != nil && mi >= batchStart+len(batch) {
+				vals, err := many.GetMany(indexMatches[mi:min(len(indexMatches), mi+chunk)])
+				if err != nil {
+					many, batch = nil, nil // read key by key, as below
+				} else {
+					batch, batchStart = vals, mi
+				}
+			}
+			if many != nil {
+				if v := batch[mi-batchStart]; v != nil {
+					valueData, found = v, true
+				}
+			} else {
+				for _, tree := range trees {
+					data, err := tree.Get([]byte(pk))
+					if err == nil {
+						valueData = data
+						found = true
+						break
+					}
 				}
 			}
 			// Read-your-writes: pending writes override committed data.
@@ -2324,6 +2350,11 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 		rows = top.rows()
 	}
 	return rows, windowFullRows, nil
+}
+
+// multiGetter reads many keys of a tree at once (btree.BTree.GetMany).
+type multiGetter interface {
+	GetMany(keys []string) ([][]byte, error)
 }
 
 // filterAndProjectRow decodes a versioned row, checks visibility at queryTime,

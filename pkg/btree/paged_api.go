@@ -114,6 +114,62 @@ func (t *pagedTree) getChecked(key []byte) ([]byte, error) {
 	return v, t.noteFault(err)
 }
 
+// getMany reads keys through a leaf cursor (as PutBatch writes): runs of
+// keys in one leaf are read without descending from the root for each.
+// vals[i] is nil for an absent key.
+func (t *pagedTree) getMany(keys [][]byte) ([][]byte, error) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if t.failed != nil {
+		return nil, t.failed
+	}
+	vals := make([][]byte, len(keys))
+	var c leafCursor
+	var pg *storage.CachedPage
+	defer func() {
+		if pg != nil {
+			t.pool.Unpin(pg)
+		}
+	}()
+	for i, key := range keys {
+		if pg == nil || bytes.Compare(key, c.from) < 0 || (c.bound != nil && bytes.Compare(key, c.bound) >= 0) {
+			_, leaf, bound, err := t.descendBounded(key, true)
+			if err != nil {
+				return nil, t.noteFault(err)
+			}
+			if pg != nil {
+				t.pool.Unpin(pg)
+				pg = nil
+			}
+			if pg, err = t.node(leaf); err != nil {
+				return nil, t.noteFault(err)
+			}
+			c.from, c.bound = append(c.from[:0], key...), bound
+		}
+		d := pg.Data()
+		idx, found, err := t.search(d, key)
+		if err != nil {
+			return nil, t.noteFault(err)
+		}
+		if !found {
+			continue
+		}
+		cell, err := cellAt(d, idx)
+		if err != nil {
+			return nil, t.noteFault(err)
+		}
+		v, fresh, err := t.cellValue(cell)
+		if err != nil {
+			return nil, t.noteFault(err)
+		}
+		if !fresh {
+			v = append([]byte(nil), v...)
+		}
+		vals[i] = v
+	}
+	return vals, nil
+}
+
 // Pairs copies the entries with start <= key <= end (nil: open) in order.
 func (t *pagedTree) Pairs(start, end []byte) ([]kvPair, error) {
 	t.mu.RLock()

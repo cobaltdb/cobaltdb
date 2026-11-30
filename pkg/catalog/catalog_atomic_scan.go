@@ -206,6 +206,21 @@ func (t *atomicScanTree) Get(key []byte) ([]byte, error) {
 	return t.TreeStore.Get(key)
 }
 
+// GetMany is Get of many keys (scanTableRows' index candidates).
+func (t *atomicScanTree) GetMany(keys []string) ([][]byte, error) {
+	t.st.markRaw()
+	if m, ok := t.TreeStore.(multiGetter); ok {
+		return m.GetMany(keys)
+	}
+	vals := make([][]byte, len(keys))
+	for i, k := range keys {
+		if v, err := t.TreeStore.Get([]byte(k)); err == nil {
+			vals[i] = v
+		}
+	}
+	return vals, nil
+}
+
 func (t *atomicScanTree) Put(key, value []byte) error {
 	t.st.markRaw()
 	return t.TreeStore.Put(key, value)
