@@ -90,6 +90,7 @@ func (c *Catalog) streamJoinGroups(stmt *query.SelectStmt, pushed joinFilters, a
 // joinGroupStateRows is computeJoinGroupAggregates over accumulated groups.
 func (c *Catalog) joinGroupStateRows(stmt *query.SelectStmt, selectCols []selectColInfo, allColumns []ColumnDef, order []string, states map[string]*groupState, args []interface{}) ([][]interface{}, error) {
 	star := selectHasStar(stmt)
+	aggIdx := aggregateIndexes(selectCols)
 	resultRows := make([][]interface{}, 0, len(order))
 	for _, gk := range order {
 		st := states[gk]
@@ -97,7 +98,7 @@ func (c *Catalog) joinGroupStateRows(stmt *query.SelectStmt, selectCols []select
 		row := make([]interface{}, len(selectCols))
 		for i, ci := range selectCols {
 			if ci.isAggregate {
-				row[i] = st.aggregateResult(i, ci)
+				row[i] = st.aggregateResult(aggIdx[i], ci)
 				continue
 			}
 			v, err := c.joinGroupItem(stmt, ci, i, star, allColumns, first, args)

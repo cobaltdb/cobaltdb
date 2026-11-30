@@ -168,9 +168,14 @@ func (c *Catalog) computeAggregatesWithGroupBy(table *TableDef, stmt *query.Sele
 		streamed := false
 		if err == nil && !indexed && c.groupByStreamable(table, stmt, selectCols, groupBySpecs) {
 			c.selectScans.Add(1)
-			groups, groupOrder, states, err = c.streamGroups(table, stmt, args, groupBySpecs, selectCols)
+			groupOrder, states, err = c.streamGroups(table, stmt, args, groupBySpecs, selectCols)
 			if err != nil {
 				return returnColumns, nil, err
+			}
+			// Streamed groups have first rows as one-row groups only
+			// where something reads them (sorting groups by key).
+			if c.groupsSortedByKey(table, stmt, groupBySpecs, len(groupOrder)) {
+				groups = firstRowGroups(states, groupOrder)
 			}
 			streamed = true
 		} else if err == nil && !indexed {
@@ -208,13 +213,13 @@ func (c *Catalog) computeAggregatesWithGroupBy(table *TableDef, stmt *query.Sele
 			return returnColumns, nil, groupErr
 		}
 	}
-	if groups == nil {
+	if groups == nil && states == nil {
 		// Return empty result for GROUP BY on non-existent table
 		return returnColumns, [][]interface{}{}, nil
 	}
 
 	// Compute empty-group result (e.g., COUNT(*) = 0 on empty table)
-	resultRows, err := c.computeEmptyGroupResult(groups, stmt, selectCols, table, args)
+	resultRows, err := c.computeEmptyGroupResult(len(groups) == 0 && len(states) == 0, stmt, selectCols, table, args)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -288,8 +293,8 @@ func fillEmptyAggregateConstants(c *Catalog, stmt *query.SelectStmt, selectCols 
 }
 
 // computeEmptyGroupResult returns a single result row for aggregate queries on empty tables.
-func (c *Catalog) computeEmptyGroupResult(groups map[string][][]interface{}, stmt *query.SelectStmt, selectCols []selectColInfo, table *TableDef, args []interface{}) ([][]interface{}, error) {
-	if len(groups) > 0 || len(stmt.GroupBy) > 0 || len(selectCols) == 0 {
+func (c *Catalog) computeEmptyGroupResult(noGroups bool, stmt *query.SelectStmt, selectCols []selectColInfo, table *TableDef, args []interface{}) ([][]interface{}, error) {
+	if !noGroups || len(stmt.GroupBy) > 0 || len(selectCols) == 0 {
 		return nil, nil
 	}
 	resultRow := make([]interface{}, len(selectCols))

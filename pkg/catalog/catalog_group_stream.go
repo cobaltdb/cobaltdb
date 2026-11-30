@@ -82,10 +82,17 @@ func streamableAggregates(selectCols []selectColInfo) bool {
 
 // groupAcc accumulates one aggregate of one group, as computeAggregateValue
 // reduces the group's values.
+// Each group holds one per aggregate, so the rarely used parts are
+// behind pointers: with all of them inline a COUNT(*) group took 136
+// bytes of accumulator (1M groups of GROUP BY c peaked at 1.2 GB).
 type groupAcc struct {
 	count int64
-	sum   sumAccumulator
-	ext   interface{}         // MIN/MAX
+	sum   *sumAccumulator // SUM, AVG
+	ext   interface{}     // MIN/MAX
+	more  *groupAccMore   // DISTINCT, GROUP_CONCAT
+}
+
+type groupAccMore struct {
 	seen  map[string]struct{} // DISTINCT: the values met (keys detached)
 	parts []string            // GROUP_CONCAT (detached)
 	plen  int                 // GROUP_CONCAT: length of the parts joined
@@ -93,11 +100,27 @@ type groupAcc struct {
 }
 
 // groupState is one group: its first row (non-aggregate items, HAVING,
-// ordering) and its accumulators, one per aggregate select column.
+// ordering) and its accumulators, one per aggregate select column (in
+// one1 for a single aggregate, allocated with the state).
 type groupState struct {
-	first  []interface{}
-	accs   []groupAcc
-	aggIdx []int // shared: select column -> accs index (-1: not an aggregate)
+	first []interface{}
+	accs  []groupAcc
+	one1  [1]groupAcc
+}
+
+// aggregateIndexes maps each select column to its accumulator (-1: not
+// an aggregate), as newGroupFolder numbers them.
+func aggregateIndexes(selectCols []selectColInfo) []int {
+	idx := make([]int, len(selectCols))
+	n := 0
+	for i, ci := range selectCols {
+		idx[i] = -1
+		if ci.isAggregate {
+			idx[i] = n
+			n++
+		}
+	}
+	return idx
 }
 
 // detachValue copies a value that may share its bytes with a scanned row
@@ -229,15 +252,13 @@ type groupFolder struct {
 }
 
 func newGroupFolder(c *Catalog, selectCols []selectColInfo, columns []ColumnDef, keep []bool, input func(int, selectColInfo, []interface{}) (interface{}, bool, error)) *groupFolder {
-	g := &groupFolder{selectCols: selectCols, folded: make([]selectColInfo, len(selectCols)), aggIdx: make([]int, len(selectCols)), keep: keep, input: input, concatMax: -1}
+	g := &groupFolder{selectCols: selectCols, folded: make([]selectColInfo, len(selectCols)), aggIdx: aggregateIndexes(selectCols), keep: keep, input: input, concatMax: -1}
 	if v, ok := groupConcatMaxLens.Load(goroutineID()); ok {
 		g.concatMax = v.(int)
 	}
 	for i, ci := range selectCols {
-		g.aggIdx[i] = -1
 		if ci.isAggregate {
 			g.folded[i] = c.withMinMaxFold(ci, columns)
-			g.aggIdx[i] = g.nAgg
 			g.nAgg++
 		}
 	}
@@ -246,16 +267,26 @@ func newGroupFolder(c *Catalog, selectCols []selectColInfo, columns []ColumnDef,
 
 // newState starts a group at its first row (kept detached from the scan).
 func (g *groupFolder) newState(row []interface{}) *groupState {
-	st := &groupState{first: detachRow(row, g.keep), accs: make([]groupAcc, g.nAgg), aggIdx: g.aggIdx}
+	st := &groupState{first: detachRow(row, g.keep)}
+	if g.nAgg == 1 {
+		st.accs = st.one1[:]
+	} else {
+		st.accs = make([]groupAcc, g.nAgg)
+	}
 	for i, ci := range g.folded {
 		if g.aggIdx[i] < 0 {
 			continue
 		}
 		switch ci.aggregateType {
 		case "SUM":
-			st.accs[g.aggIdx[i]].sum = sumAccumulator{approx: ci.approxArg}
+			st.accs[g.aggIdx[i]].sum = &sumAccumulator{approx: ci.approxArg}
 		case "AVG":
-			st.accs[g.aggIdx[i]].sum = sumAccumulator{approx: ci.approxArg, declScale: ci.argScale, hasDecl: ci.argScaleOK}
+			st.accs[g.aggIdx[i]].sum = &sumAccumulator{approx: ci.approxArg, declScale: ci.argScale, hasDecl: ci.argScaleOK}
+		case "GROUP_CONCAT":
+			st.accs[g.aggIdx[i]].more = &groupAccMore{}
+		}
+		if ci.isDistinct && st.accs[g.aggIdx[i]].more == nil {
+			st.accs[g.aggIdx[i]].more = &groupAccMore{}
 		}
 	}
 	return st
@@ -286,13 +317,13 @@ func (g *groupFolder) feed(st *groupState, row []interface{}) error {
 				continue
 			}
 			k := ValueToStringKey(v)
-			if _, dup := acc.seen[k]; dup {
+			if _, dup := acc.more.seen[k]; dup {
 				continue
 			}
-			if acc.seen == nil {
-				acc.seen = make(map[string]struct{})
+			if acc.more.seen == nil {
+				acc.more.seen = make(map[string]struct{})
 			}
-			acc.seen[strings.Clone(k)] = struct{}{}
+			acc.more.seen[strings.Clone(k)] = struct{}{}
 		}
 		switch ci.aggregateType {
 		case "COUNT":
@@ -319,23 +350,24 @@ func (g *groupFolder) feed(st *groupState, row []interface{}) error {
 		case "GROUP_CONCAT":
 			// Parts past the one that passes group_concat_max_len are cut
 			// from the result (capGroupConcat): they are not kept.
-			if v != nil && !acc.cut {
+			if m := acc.more; v != nil && !m.cut {
 				part := strings.Clone(ValueToStringKey(v))
-				if len(acc.parts) > 0 {
-					acc.plen += len(groupConcatSeparatorFromInfo(ci))
+				if len(m.parts) > 0 {
+					m.plen += len(groupConcatSeparatorFromInfo(ci))
 				}
-				acc.plen += len(part)
-				acc.parts = append(acc.parts, part)
-				acc.cut = g.concatMax >= 0 && acc.plen > g.concatMax
+				m.plen += len(part)
+				m.parts = append(m.parts, part)
+				m.cut = g.concatMax >= 0 && m.plen > g.concatMax
 			}
 		}
 	}
 	return nil
 }
 
-// aggregateResult is the value of the aggregate select column i.
-func (st *groupState) aggregateResult(i int, ci selectColInfo) interface{} {
-	acc := &st.accs[st.aggIdx[i]]
+// aggregateResult is the value of the aggregate select column ci, whose
+// accumulator is k (aggregateIndexes).
+func (st *groupState) aggregateResult(k int, ci selectColInfo) interface{} {
+	acc := &st.accs[k]
 	switch ci.aggregateType {
 	case "COUNT":
 		return acc.count
@@ -344,19 +376,17 @@ func (st *groupState) aggregateResult(i int, ci selectColInfo) interface{} {
 	case "AVG":
 		return acc.sum.average(acc.count)
 	case "GROUP_CONCAT":
-		if len(acc.parts) == 0 {
+		if len(acc.more.parts) == 0 {
 			return nil
 		}
-		return capGroupConcat(acc.parts, groupConcatSeparatorFromInfo(ci))
+		return capGroupConcat(acc.more.parts, groupConcatSeparatorFromInfo(ci))
 	}
 	return acc.ext // MIN, MAX
 }
 
 // streamGroups reads the table in batches and accumulates its groups. It
-// returns the groups' first rows (as one-row groups, for ordering and the
-// empty-result check), their order of first appearance and their states.
-func (c *Catalog) streamGroups(table *TableDef, stmt *query.SelectStmt, args []interface{}, specs []groupBySpec, selectCols []selectColInfo) (map[string][][]interface{}, []string, map[string]*groupState, error) {
-	firstRows := make(map[string][][]interface{})
+// returns the groups' order of first appearance and their states.
+func (c *Catalog) streamGroups(table *TableDef, stmt *query.SelectStmt, args []interface{}, specs []groupBySpec, selectCols []selectColInfo) ([]string, map[string]*groupState, error) {
 	states := make(map[string]*groupState)
 	var order []string
 	g := newGroupFolder(c, selectCols, table.Columns, firstRowColumns(table, stmt, selectCols, specs), func(_ int, ci selectColInfo, row []interface{}) (interface{}, bool, error) {
@@ -387,7 +417,6 @@ func (c *Catalog) streamGroups(table *TableDef, stmt *query.SelectStmt, args []i
 			if st == nil {
 				st = g.newState(rows[0])
 				states[key] = st
-				firstRows[key] = [][]interface{}{st.first}
 				order = append(order, key)
 			}
 			for _, row := range rows {
@@ -399,9 +428,19 @@ func (c *Catalog) streamGroups(table *TableDef, stmt *query.SelectStmt, args []i
 		return nil
 	}
 	if err := c.streamTableValues(table, process); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
-	return firstRows, order, states, nil
+	return order, states, nil
+}
+
+// firstRowGroups gives streamed groups' first rows as one-row groups (for
+// groupOrderByKey).
+func firstRowGroups(states map[string]*groupState, order []string) map[string][][]interface{} {
+	groups := make(map[string][][]interface{}, len(order))
+	for _, k := range order {
+		groups[k] = [][]interface{}{states[k].first}
+	}
+	return groups
 }
 
 // streamTableValues passes the table's raw rows, the transaction's own
@@ -486,14 +525,19 @@ func (c *Catalog) streamTableValues(table *TableDef, fn func([][]byte) error) er
 }
 
 // groupStateResultRows is computeGroupResultRows over accumulated groups.
+//
+// Each group's state is dropped once its row is made, so the states and
+// the result rows are not all held at once.
 func (c *Catalog) groupStateResultRows(states map[string]*groupState, order []string, stmt *query.SelectStmt, selectCols []selectColInfo, table *TableDef, args []interface{}) ([][]interface{}, error) {
-	var resultRows [][]interface{}
+	aggIdx := aggregateIndexes(selectCols)
+	resultRows := make([][]interface{}, 0, len(order))
 	for _, gk := range order {
 		st := states[gk]
+		delete(states, gk)
 		resultRow := make([]interface{}, len(selectCols))
 		for i, ci := range selectCols {
 			if ci.isAggregate {
-				resultRow[i] = st.aggregateResult(i, ci)
+				resultRow[i] = st.aggregateResult(aggIdx[i], ci)
 				if joined, ok := resultRow[i].(string); ok && ci.aggregateType == "GROUP_CONCAT" && len(joined) > maxStringResultLen {
 					resultRow[i] = joined[:maxStringResultLen]
 				}

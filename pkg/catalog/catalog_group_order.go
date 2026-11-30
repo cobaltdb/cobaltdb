@@ -19,10 +19,15 @@ import (
 // sortedGroupOrder is groupOrder sorted by group key when MySQL's plan
 // for stmt sorts the groups (see above), else groupOrder itself.
 func (c *Catalog) sortedGroupOrder(table *TableDef, stmt *query.SelectStmt, args []interface{}, specs []groupBySpec, groups map[string][][]interface{}, groupOrder []string) []string {
-	if len(groupOrder) < 2 || len(stmt.OrderBy) > 0 || stmt.Rollup || !c.groupsComeSorted(table, stmt, specs) {
+	if !c.groupsSortedByKey(table, stmt, specs, len(groupOrder)) {
 		return groupOrder
 	}
 	return c.groupOrderByKey(table.Columns, args, specs, groups, groupOrder)
+}
+
+// groupsSortedByKey reports whether sortedGroupOrder sorts n groups.
+func (c *Catalog) groupsSortedByKey(table *TableDef, stmt *query.SelectStmt, specs []groupBySpec, n int) bool {
+	return n >= 2 && len(stmt.OrderBy) == 0 && !stmt.Rollup && c.groupsComeSorted(table, stmt, specs)
 }
 
 // sortedJoinGroupOrder is sortedGroupOrder for grouped joins, which MySQL

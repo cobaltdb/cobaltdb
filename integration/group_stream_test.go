@@ -19,7 +19,7 @@ func TestGroupStreamingMatchesFullPass(t *testing.T) {
 	db, _ := p2db(t)
 	defer func() { _ = db.Close() }()
 	sess := engine.WithSession(context.Background(), engine.NewSession())
-	mustExec(t, db, sess, "CREATE TABLE gs (id INT PRIMARY KEY, g INT, h VARCHAR(10) COLLATE utf8mb4_general_ci, d DECIMAL(8,3), f DOUBLE, s VARCHAR(10), n INT)")
+	mustExec(t, db, sess, "CREATE TABLE gs (id INT PRIMARY KEY, g INT, h VARCHAR(10) COLLATE utf8mb4_general_ci, d DECIMAL(8,3), f DOUBLE, s VARCHAR(10), n INT, KEY kg (g))")
 	var sb strings.Builder
 	sb.WriteString("INSERT INTO gs VALUES ")
 	hs := []string{"'a'", "'A'", "'b'", "'B '", "NULL", "'c'"}
@@ -51,6 +51,9 @@ func TestGroupStreamingMatchesFullPass(t *testing.T) {
 		"SELECT GROUP_CONCAT(id), COUNT(DISTINCT id) FROM gs WHERE id > 11990",
 		"SELECT g, LENGTH(GROUP_CONCAT(id)) FROM gs GROUP BY g HAVING COUNT(DISTINCT n) > 5",
 		"SELECT COUNT(DISTINCT n), GROUP_CONCAT(n) FROM gs WHERE id < 0",
+		// Groups in key order (an index on g and a WHERE on it only).
+		"SELECT g, COUNT(*), SUM(n), COUNT(DISTINCT s), GROUP_CONCAT(h) FROM gs WHERE g > 2 GROUP BY g",
+		"SELECT COUNT(*), SUM(n), MIN(h) FROM gs WHERE id < 0",
 	}
 	run := func() []string {
 		var out []string

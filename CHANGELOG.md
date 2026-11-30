@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- GROUP BY with many groups uses less memory: a group's accumulators keep
+  SUM/AVG, DISTINCT and GROUP_CONCAT state behind pointers (a COUNT(*)
+  group took 136 bytes of accumulator), a single accumulator is allocated
+  with its group, the groups' first rows are no longer also kept as
+  one-row groups unless groups are sorted by key, and each group's state
+  is released once its result row is made. 1M groups (`GROUP BY c`):
+  1.23 GB -> 905 MB, 3.8 -> 3.0 s.
 - `x IN (SELECT ...)` and `NOT IN` over a large subquery use less memory:
   an all-integer result is held as a set of integers (the keyed index of
   every value is built only when another type is looked up), and a scan
