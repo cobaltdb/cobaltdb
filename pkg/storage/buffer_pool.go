@@ -518,10 +518,16 @@ func (bp *BufferPool) touchLRUUnsafe(page *CachedPage) {
 // dirty, FlushPage performs synchronous I/O under the lock, which can block
 // concurrent GetPage/NewPage callers. To reduce this, we first scan the LRU
 // tail for a clean unpinned page and only flush a dirty page as a last resort.
+// evictScanMax bounds the first pass of evict.
+const evictScanMax = 128
+
 func (bp *BufferPool) evict() error {
 	// First pass: prefer clean pages to avoid synchronous I/O under the lock.
-	// Scan up to 25% of capacity (min 4) looking for a clean, unpinned victim.
-	maxScan := bp.capacity / 4
+	// Scan up to 25% of capacity (min 4, at most evictScanMax) looking for a
+	// clean, unpinned victim: during a bulk load nearly every page is dirty,
+	// and scanning a quarter of a 4096-page pool per eviction cost more
+	// than the writes.
+	maxScan := min(bp.capacity/4, evictScanMax)
 	if maxScan < 4 {
 		maxScan = 4
 	}

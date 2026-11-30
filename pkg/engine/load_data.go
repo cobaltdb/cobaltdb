@@ -261,6 +261,9 @@ type loadDataReader struct {
 	fieldTerm, lineTerm, lineStart     []byte
 	enclose, escape                    byte
 	hasEnclose, hasEscape, optEnclosed bool
+	// plainSpecial and enclosedSpecial are the bytes field stops at outside
+	// and inside an enclosure.
+	plainSpecial, enclosedSpecial string
 }
 
 func newLoadDataReader(src io.Reader, s *query.LoadDataStmt) *loadDataReader {
@@ -272,6 +275,20 @@ func newLoadDataReader(src io.Reader, s *query.LoadDataStmt) *loadDataReader {
 	if s.Escaped != "" {
 		r.escape, r.hasEscape = s.Escaped[0], true
 	}
+	var plain, encl []byte
+	for _, term := range [][]byte{r.fieldTerm, r.lineTerm} {
+		if len(term) > 0 {
+			plain = append(plain, term[0])
+		}
+	}
+	if r.hasEscape {
+		plain = append(plain, r.escape)
+		encl = append(encl, r.escape)
+	}
+	if r.hasEnclose {
+		encl = append(encl, r.enclose)
+	}
+	r.plainSpecial, r.enclosedSpecial = string(plain), string(encl)
 	return r
 }
 
@@ -401,6 +418,20 @@ func (r *loadDataReader) field() (interface{}, int) {
 	}
 	raw := true // only an unenclosed \N is NULL
 	for r.pos < len(r.data) {
+		// A run of bytes that start no terminator, escape or enclosure is
+		// copied at once.
+		special := r.plainSpecial
+		if enclosed {
+			special = r.enclosedSpecial
+		}
+		if j := bytes.IndexAny(r.data[r.pos:], special); j != 0 {
+			if j < 0 {
+				j = len(r.data) - r.pos
+			}
+			buf = append(buf, r.data[r.pos:r.pos+j]...)
+			r.pos += j
+			continue
+		}
 		c := r.data[r.pos]
 		if enclosed {
 			if c == r.enclose {

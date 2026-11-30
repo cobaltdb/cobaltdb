@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Faster bulk loads: the buffer pool's eviction looks for a clean page in
+  at most 128 pages of its LRU tail (a quarter of the pool, 1,024 pages
+  of a 16 MiB pool, was scanned per eviction while a load left every page
+  dirty), and LOAD DATA's parser copies runs of plain bytes at once.
+  1M row LOAD DATA 23.8 s -> 19.8 s, 1M row INSERT ... SELECT 21.7 s ->
+  20 s; sysbench oltp_read_write is unchanged.
 - A paged tree's PutBatch writes runs of keys that fall in one leaf
   without descending from the root for each (a leaf cursor bounded by the
   separator right of it), and a spill writes its sorted batches through
