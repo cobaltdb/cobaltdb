@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A large UPDATE writes its rows in chunks of 4,096 while it scans
+  instead of collecting every matched row first, when nothing it
+  evaluates per row can read what it writes: no triggers, RETURNING,
+  ORDER BY, partitioning, subqueries, stored functions or row-level
+  security, and no changed column (SET, generated or ON UPDATE) in a
+  primary key, unique key or foreign key. A failing row still undoes the
+  whole statement. 1M-row table: `UPDATE t SET k = k + 1 WHERE id <
+  500000` 1.37 GB -> 706 MB peak; `UPDATE t SET c = CONCAT('u', id)`
+  (every row) 2.66 GB -> 868 MB and 39 -> 26 s.
 - Large UPDATE and DELETE statements are faster and use less memory:
   COMMIT checks a large read set in key order, a chunk of keys per tree
   read at once, instead of one random lookup per row; the rows an UPDATE

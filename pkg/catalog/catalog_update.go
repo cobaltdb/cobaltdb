@@ -42,6 +42,9 @@ type updateSnapshot struct {
 	triggers    []*query.CreateTriggerStmt
 	// where is the statement's WHERE (uniqueHolderUpdated).
 	where query.Expression
+	// rowBase counts the rows a chunked scan wrote already (warnings
+	// name a row by its ordinal in the statement).
+	rowBase int
 }
 
 func (c *Catalog) Update(ctx context.Context, stmt *query.UpdateStmt, args []interface{}) (int64, int64, error) {
@@ -132,15 +135,32 @@ func (c *Catalog) Update(ctx context.Context, stmt *query.UpdateStmt, args []int
 		c.mu.RUnlock()
 		return 0, 0, err
 	}
-	c.mu.RUnlock()
-
 	scanStmt := stmt
 	ordered := orderedSetEvaluation(stmt)
 	if ordered {
 		scanStmt = setlessUpdate(stmt)
 	}
-	entries, rowsAffected, err := c.scanUpdateEntries(ctx, scanStmt, args, &snap, ts)
+	var flush func([]updateEntry) error
+	scanStart := 0
+	if ts != nil && !ordered && c.updateStreams(table, stmt, &snap) {
+		scanStart = ts.pendingLen()
+		flush = func(chunk []updateEntry) error {
+			c.mu.RLock()
+			defer c.mu.RUnlock()
+			if err := c.bufferUpdateEntries(table, stmt, chunk, ts, nil); err != nil {
+				return err
+			}
+			addChangedRows(ctx, chunk)
+			return nil
+		}
+	}
+	c.mu.RUnlock()
+
+	entries, rowsAffected, err := c.scanUpdateEntries(ctx, scanStmt, args, &snap, ts, flush)
 	if err != nil {
+		if flush != nil && ts.pendingLen() > scanStart {
+			ts.truncatePending(scanStart)
+		}
 		return 0, rowsAffected, err
 	}
 	if ordered {
@@ -163,6 +183,9 @@ func (c *Catalog) Update(ctx context.Context, stmt *query.UpdateStmt, args []int
 	pendingWriteStartPos := 0
 	if ts != nil {
 		pendingWriteStartPos = ts.pendingLen()
+		if flush != nil {
+			pendingWriteStartPos = scanStart // the chunks written already
+		}
 	}
 	for _, entry := range entries {
 		trigErr := c.runBeforeUpdateTriggers(table, entry.newRow, args, hasBeforeTrigger(snap.triggers), func() error {
@@ -322,7 +345,7 @@ func (c *Catalog) processUpdateRowDataSnapshot(ctx context.Context, table *Table
 	// Check all constraints before applying the update. *entries holds the rows
 	// already staged by this statement so within-statement unique collisions are caught.
 	// Conversion warnings and errors name the row, as MySQL's do.
-	setWarningRow(len(*entries) + 1)
+	setWarningRow(snap.rowBase + len(*entries) + 1)
 	err := c.checkConstraintsForUpdate(table, tree, key, row, updatedRow, snap, ts, args, treeName, *entries)
 	setWarningRow(0)
 	if err != nil {
@@ -548,7 +571,11 @@ func (c *Catalog) processUpdateRowSnapshot(ctx context.Context, table *TableDef,
 	return c.processUpdateRowDataSnapshot(ctx, table, tree, treeName, key, row, stmt, args, setColumnIndices, entries, rowsAffected, snap, ts)
 }
 
-func (c *Catalog) scanUpdateEntries(ctx context.Context, stmt *query.UpdateStmt, args []interface{}, snap *updateSnapshot, ts *catalogTxnState) ([]updateEntry, int64, error) {
+// scanUpdateEntries returns the matched rows' entries. With flush, it
+// hands them over every updateChunkRows rows (flush buffers them) and
+// returns the rest; it then reads the transaction's pending writes as
+// they were before its first chunk (updateStreams).
+func (c *Catalog) scanUpdateEntries(ctx context.Context, stmt *query.UpdateStmt, args []interface{}, snap *updateSnapshot, ts *catalogTxnState, flush func([]updateEntry) error) ([]updateEntry, int64, error) {
 	table := snap.table
 	trees := snap.trees
 	treeNames := snap.treeNames
@@ -570,6 +597,19 @@ func (c *Catalog) scanUpdateEntries(ctx context.Context, stmt *query.UpdateStmt,
 
 	var entries []updateEntry
 	rowsAffected := int64(0)
+	// chunk writes out the entries collected so far.
+	chunk := func() error {
+		if flush == nil || len(entries) < updateChunkRows {
+			return nil
+		}
+		if err := flush(entries); err != nil {
+			return err
+		}
+		updateChunks.Add(1)
+		snap.rowBase += len(entries)
+		entries = make([]updateEntry, 0, updateChunkRows)
+		return nil
+	}
 
 	for treeIdx, tree := range trees {
 		treeName := treeNames[treeIdx]
@@ -577,6 +617,15 @@ func (c *Catalog) scanUpdateEntries(ctx context.Context, stmt *query.UpdateStmt,
 		var pendingKeys *pendingTreeWrites
 		if ts != nil {
 			pendingKeys = ts.getPendingWriteMap()[treeName]
+		}
+		// The keys written before the statement, when its chunks will
+		// write more: they are the pending keys the scan may still meet
+		// after the table's keys.
+		var pendingBefore []string
+		if flush != nil && pendingKeys.size() > 0 {
+			for k := range pendingKeys.keys() {
+				pendingBefore = append(pendingBefore, k)
+			}
 		}
 
 		if useIndex {
@@ -594,6 +643,9 @@ func (c *Catalog) scanUpdateEntries(ctx context.Context, stmt *query.UpdateStmt,
 					continue
 				}
 				if err := c.processUpdateRowSnapshot(ctx, table, tree, treeName, key, valueData, stmt, args, setColumnIndices, &entries, &rowsAffected, snap, ts); err != nil {
+					return entries, rowsAffected, err
+				}
+				if err := chunk(); err != nil {
 					return entries, rowsAffected, err
 				}
 			}
@@ -650,15 +702,28 @@ func (c *Catalog) scanUpdateEntries(ctx context.Context, stmt *query.UpdateStmt,
 			}
 
 			if err := c.processUpdateRowDataSnapshot(ctx, table, tree, treeName, key, row, stmt, args, setColumnIndices, &entries, &rowsAffected, snap, ts); err != nil {
+				iter.Close()
+				return entries, rowsAffected, err
+			}
+			if err := chunk(); err != nil {
+				iter.Close()
 				return entries, rowsAffected, err
 			}
 		}
 		iter.Close()
 
 		var pendingKeyList []string
-		for k := range pendingKeys.keys() {
-			if !seenPending[k] {
-				pendingKeyList = append(pendingKeyList, k)
+		if flush != nil {
+			for _, k := range pendingBefore {
+				if !seenPending[k] {
+					pendingKeyList = append(pendingKeyList, k)
+				}
+			}
+		} else {
+			for k := range pendingKeys.keys() {
+				if !seenPending[k] {
+					pendingKeyList = append(pendingKeyList, k)
+				}
 			}
 		}
 		sort.Strings(pendingKeyList)
@@ -683,6 +748,9 @@ func (c *Catalog) scanUpdateEntries(ctx context.Context, stmt *query.UpdateStmt,
 					}
 				}
 				if err := c.processUpdateRowDataSnapshot(ctx, table, tree, treeName, key, row, stmt, args, setColumnIndices, &entries, &rowsAffected, snap, ts); err != nil {
+					return entries, rowsAffected, err
+				}
+				if err := chunk(); err != nil {
 					return entries, rowsAffected, err
 				}
 			}

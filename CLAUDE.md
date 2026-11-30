@@ -2112,6 +2112,16 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`insertSelectRows.base` numbers the rows); a query the sink does not
   serve returns its rows, inserted at the end. `SetInsertSelectStreaming`
   turns it off (`TestInsertSelectStreamingMatchesFullRead`).
+- **Chunked UPDATE** — a buffered single-table UPDATE hands its entries to
+  `bufferUpdateEntries` every `updateChunkRows` (4096) matched rows while
+  it scans (`scanUpdateEntries`' flush) when `updateStreams` allows it
+  (`catalog_update_stream.go`: no triggers, RETURNING, ORDER BY,
+  partitions, subqueries, stored functions or RLS; no changed column -
+  SET, generated, ON UPDATE - in a primary, unique or foreign key, as
+  their checks read the statement's other rows). The scan then reads the
+  transaction's pending keys as they were before its chunks
+  (`pendingBefore`), and a failure truncates the chunks written.
+  `SetUpdateStreaming` turns it off (`TestChunkedUpdateMatchesCollectedUpdate`).
 - **Streamed results** — the MySQL text protocol passes a RowStreamer
   (`engine.WithRowStreamer`, `textRowStreamer`/`textResultWriter` in
   `pkg/protocol/mysql.go`); `DB.query` claims it once for the top-level
