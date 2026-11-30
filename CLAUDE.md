@@ -2759,7 +2759,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `eachJoinedBatch`; `groupFolder` is shared with single-table
   streaming; each group keeps its first joined row, detached).
   `TestJoinPushdownMatchesUnscreenedJoin` compares both with
-  `SetJoinPushdown(false)` and `SetJoinBatching(false)`. An append
+  `SetJoinPushdown(false)` and `SetJoinBatching(false)`. `PutBatch` writes
+  through a leaf cursor (`putCursor`, `descendBounded`): a key at or past
+  the one its leaf was found for and below the leaf's bound goes there
+  without a descent; a split drops the cursor. An append
   to the rightmost leaf splits off only the new entry (`put`'s
   appending, and the matching internal split). A new database of paged trees keeps a tree registry (a
   paged tree named by the meta page's `RegistryID`, `btree/registry.go`:

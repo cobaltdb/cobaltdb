@@ -313,3 +313,60 @@ func TestPagedTreeSequentialFill(t *testing.T) {
 		t.Fatalf("%d pages for %d sequential entries (%d when full)", pages, n, minimal)
 	}
 }
+
+// PutBatch writes a run of keys through a leaf cursor (putCursor), reusing
+// the leaf the previous key went to while the next one is within its
+// bound. Sorted, unsorted, duplicate and overlapping batches, large values
+// that split leaves and overflow, and deletes between batches must leave
+// the tree its model.
+func TestPagedTreePutBatchCursorAgainstModel(t *testing.T) {
+	pool := storage.NewBufferPool(48, storage.NewMemory())
+	tr, err := newPagedTree(pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := map[string][]byte{}
+	r := rand.New(rand.NewSource(11))
+	for round := 0; round < 400; round++ {
+		n := 1 + r.Intn(300)
+		keys := make([][]byte, 0, n)
+		vals := make([][]byte, 0, n)
+		base := r.Intn(20000)
+		for i := 0; i < n; i++ {
+			var k string
+			switch round % 4 {
+			case 0: // ascending run
+				k = fmt.Sprintf("k%08d", base+i*(1+r.Intn(3)))
+			case 1: // random
+				k = randomKey(r)
+			case 2: // ascending with repeats
+				k = fmt.Sprintf("k%08d", base+i/2)
+			default: // descending
+				k = fmt.Sprintf("k%08d", base+n-i)
+			}
+			v := randomValue(r)
+			if r.Intn(50) == 0 {
+				v = bytes.Repeat([]byte{byte(i)}, 6000) // overflow
+			}
+			keys = append(keys, []byte(k))
+			vals = append(vals, v)
+		}
+		if err := tr.PutBatch(keys, vals, nil); err != nil {
+			t.Fatalf("round %d: %v", round, err)
+		}
+		for i := range keys {
+			model[string(keys[i])] = vals[i]
+		}
+		for i := 0; i < 20; i++ {
+			k := fmt.Sprintf("k%08d", r.Intn(20000))
+			if _, err := tr.Delete([]byte(k), nil); err != nil {
+				t.Fatal(err)
+			}
+			delete(model, k)
+		}
+		if round%100 == 99 {
+			pagedModelCheck(t, tr, model)
+		}
+	}
+	pagedModelCheck(t, tr, model)
+}

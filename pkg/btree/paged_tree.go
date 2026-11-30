@@ -438,17 +438,26 @@ type pathFrame struct {
 // descend walks from the root to the leaf that holds key, returning the
 // internal nodes passed and the leaf.
 func (t *pagedTree) descend(key []byte) ([]pathFrame, uint32, error) {
+	path, leaf, _, err := t.descendBounded(key, false)
+	return path, leaf, err
+}
+
+// descendBounded is descend that can also return the leaf's upper bound
+// (with bound set): the separator right of the deepest child taken, which
+// every key of the leaf is below (nil for the rightmost leaf).
+func (t *pagedTree) descendBounded(key []byte, bound bool) ([]pathFrame, uint32, []byte, error) {
+	var hi []byte
 	path := make([]pathFrame, 0, t.height)
 	id := t.root
 	for level := t.height; level > 1; level-- {
 		pg, err := t.node(id)
 		if err != nil {
-			return nil, 0, err
+			return nil, 0, nil, err
 		}
 		d := pg.Data()
 		if nodeIsLeaf(d) {
 			t.pool.Unpin(pg)
-			return nil, 0, fmt.Errorf("%w: leaf %d above the leaf level", errCorruptNode, id)
+			return nil, 0, nil, fmt.Errorf("%w: leaf %d above the leaf level", errCorruptNode, id)
 		}
 		i, found, err := t.search(d, key)
 		if err == nil && found {
@@ -458,14 +467,23 @@ func (t *pagedTree) descend(key []byte) ([]pathFrame, uint32, error) {
 		if err == nil {
 			child, err = childAt(d, i)
 		}
+		if err == nil && bound && i < nodeCount(d) {
+			var c cellRef
+			if c, err = cellAt(d, i); err == nil {
+				var k []byte
+				if k, err = t.cellKey(c); err == nil {
+					hi = append(hi[:0], k...)
+				}
+			}
+		}
 		t.pool.Unpin(pg)
 		if err != nil {
-			return nil, 0, err
+			return nil, 0, nil, err
 		}
 		path = append(path, pathFrame{id: id, idx: i})
 		id = child
 	}
-	return path, id, nil
+	return path, id, hi, nil
 }
 
 // ---- reads ----
@@ -528,27 +546,61 @@ func (t *pagedTree) put(key, value []byte, rec histRecorder) error {
 	if err != nil {
 		return err
 	}
+	_, err = t.putAt(path, leafID, key, value, rec)
+	return err
+}
+
+// leafCursor remembers the leaf a sorted batch of puts last wrote
+// (PutBatch): a key from the one the leaf was found for up to its bound
+// goes to it without descending from the root again.
+type leafCursor struct {
+	ok    bool
+	path  []pathFrame
+	leaf  uint32
+	from  []byte // the key the leaf was found for
+	bound []byte // nil: the rightmost leaf
+}
+
+// putCursor is put through c.
+func (t *pagedTree) putCursor(key, value []byte, rec histRecorder, c *leafCursor) error {
+	if !c.ok || bytes.Compare(key, c.from) < 0 || (c.bound != nil && bytes.Compare(key, c.bound) >= 0) {
+		path, leaf, bound, err := t.descendBounded(key, true)
+		if err != nil {
+			return err
+		}
+		*c = leafCursor{ok: true, path: path, leaf: leaf, from: append(c.from[:0], key...), bound: bound}
+	}
+	split, err := t.putAt(c.path, c.leaf, key, value, rec)
+	if err != nil || split {
+		c.ok = false // the leaf (and maybe its parents) changed shape
+	}
+	return err
+}
+
+// putAt writes key into leaf leafID, reached through path; split reports
+// that the leaf split.
+func (t *pagedTree) putAt(path []pathFrame, leafID uint32, key, value []byte, rec histRecorder) (split bool, err error) {
 	pg, err := t.node(leafID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer t.pool.Unpin(pg)
 	d := pg.Data()
 	i, found, err := t.search(d, key)
 	if err != nil {
-		return err
+		return false, err
 	}
 	var oldOverflow uint32
 	wantOld := rec != nil && rec.want()
 	if found {
 		c, err := cellAt(d, i)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if wantOld {
 			v, _, err := t.cellValue(c)
 			if err != nil {
-				return err
+				return false, err
 			}
 			rec.record(key, append([]byte(nil), v...), true)
 		}
@@ -558,7 +610,7 @@ func (t *pagedTree) put(key, value []byte, rec histRecorder) error {
 	}
 	cell, err := t.makeLeafCell(key, value)
 	if err != nil {
-		return err
+		return false, err
 	}
 	// An append to the rightmost leaf (keys arriving in order: AUTO_INCREMENT
 	// ids, timestamps) splits off just the new entry, leaving the old leaf
@@ -575,11 +627,11 @@ func (t *pagedTree) put(key, value []byte, rec histRecorder) error {
 		return err
 	})
 	if err != nil {
-		return t.fail(err)
+		return false, t.fail(err)
 	}
 	if oldOverflow != 0 {
 		if err := t.freeOverflow(oldOverflow); err != nil {
-			return t.fail(err)
+			return false, t.fail(err)
 		}
 	}
 	if !found {
@@ -588,7 +640,7 @@ func (t *pagedTree) put(key, value []byte, rec histRecorder) error {
 	if !fits {
 		cells, err := nodeCells(d)
 		if err != nil {
-			return t.fail(err)
+			return false, t.fail(err)
 		}
 		cells = append(cells, nil)
 		copy(cells[i+1:], cells[i:])
@@ -598,10 +650,11 @@ func (t *pagedTree) put(key, value []byte, rec histRecorder) error {
 			at = len(cells) - 1
 		}
 		if err := t.splitLeaf(path, pg, cells, at); err != nil {
-			return t.fail(err)
+			return true, t.fail(err)
 		}
+		return true, nil
 	}
-	return nil
+	return false, nil
 }
 
 // splitPoint returns the index at which cells split into two halves of

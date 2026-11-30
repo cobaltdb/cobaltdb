@@ -43,8 +43,12 @@ func (t *pagedTree) Put(key, value []byte, rec histRecorder) error {
 // PutBatch puts every pair under one latch acquisition.
 func (t *pagedTree) PutBatch(keys, values [][]byte, rec histRecorder) error {
 	return t.writeLocked(func() error {
+		// Keys in order (a commit's rows, a spill's sorted batch) mostly
+		// land in the leaf the previous one did: the cursor writes them
+		// there without descending from the root each time.
+		var c leafCursor
 		for i := range keys {
-			if err := t.put(keys[i], values[i], rec); err != nil {
+			if err := t.putCursor(keys[i], values[i], rec, &c); err != nil {
 				return err
 			}
 		}

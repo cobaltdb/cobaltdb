@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A paged tree's PutBatch writes runs of keys that fall in one leaf
+  without descending from the root for each (a leaf cursor bounded by the
+  separator right of it), and a spill writes its sorted batches through
+  it: 1M row LOAD DATA 27 s -> 23.8 s, 1M row INSERT ... SELECT 23.8 s ->
+  21.7 s.
 - The transaction manager's version maps are made anew once pruning leaves
   them under a quarter of a peak of 256 entries per shard (it waited for
   4,096, which a 1M row load spread over 256 shards never reached): after

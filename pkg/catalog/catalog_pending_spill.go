@@ -385,22 +385,29 @@ func (c *Catalog) spillPending(ts *catalogTxnState) error {
 	}
 	// The log in position order (append-only).
 	enc := make([][]byte, len(ts.pendingMem))
+	posKeys := make([][]byte, len(ts.pendingMem))
 	for i, pw := range ts.pendingMem {
 		enc[i] = encodeSpilledWrite(pw, prev[i])
-		if err := sp.log.Put(spillPosKey(sp.n+i), enc[i]); err != nil {
-			return sp.fail(err)
-		}
+		posKeys[i] = spillPosKey(sp.n + i)
 		sp.trees[pw.TreeName] = true
 		sp.bytes += pendingWriteSize(pw)
 	}
-	// The index in key order, each key's last write.
+	if err := sp.log.PutBatch(posKeys, enc); err != nil {
+		return sp.fail(err)
+	}
+	// The index in key order, each key's last write (a sorted batch: the
+	// paged tree's cursor writes runs of keys without descending).
+	ikeys := make([][]byte, 0, len(order))
+	ivals := make([][]byte, 0, len(order))
 	for i, o := range order {
 		if i+1 < len(order) && order[i+1].ik == o.ik {
 			continue
 		}
-		if err := sp.index.Put([]byte(o.ik), spillIndexValue(o.pos, enc[o.pos-sp.n])); err != nil {
-			return sp.fail(err)
-		}
+		ikeys = append(ikeys, []byte(o.ik))
+		ivals = append(ivals, spillIndexValue(o.pos, enc[o.pos-sp.n]))
+	}
+	if err := sp.index.PutBatch(ikeys, ivals); err != nil {
+		return sp.fail(err)
 	}
 	if err := sp.putIndexOps(ts.pendingMem); err != nil {
 		return err
@@ -453,13 +460,17 @@ func (sp *pendingSpill) putIndexOps(writes []PendingWrite) error {
 		}
 		return ops[a].seq < ops[b].seq
 	})
+	keys := make([][]byte, 0, len(ops))
+	vals := make([][]byte, 0, len(ops))
 	for i, o := range ops {
 		if i+1 < len(ops) && ops[i+1].key == o.key {
 			continue // a later op on the key wins
 		}
-		if err := sp.ovl.Put([]byte(o.key), o.state); err != nil {
-			return sp.fail(err)
-		}
+		keys = append(keys, []byte(o.key))
+		vals = append(vals, o.state)
+	}
+	if err := sp.ovl.PutBatch(keys, vals); err != nil {
+		return sp.fail(err)
 	}
 	return nil
 }
