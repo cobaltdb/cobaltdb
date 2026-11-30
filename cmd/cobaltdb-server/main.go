@@ -101,6 +101,7 @@ func main() {
 	)
 	checkpointInterval := flag.Duration("checkpoint-interval", 5*time.Minute, "time between checkpoints, which write committed changes to the data file and shorten the WAL (a checkpoint also runs whenever the WAL passes 256 MiB)")
 	pprofAddr := flag.String("pprof-addr", "", "loopback address serving Go runtime profiles at /debug/pprof/ (default: off)")
+	memoryLimit := flag.String("memory-limit", "", "soft limit of the server's memory, e.g. 2G or 512M: the garbage collector runs more often as memory use nears it, trading CPU for memory (default: none, or the GOMEMLIMIT environment variable)")
 	defaultTimeZone := flag.String("default-time-zone", "", "zone of a session's time_zone SYSTEM, read by NOW() and CURRENT_TIMESTAMP: UTC (default), an offset such as +03:00, or a zone name such as Europe/Istanbul")
 	defaultCollation := flag.String("default-collation", "", "collation of tables created without COLLATE/CHARSET, e.g. utf8mb4_0900_ai_ci for MySQL's case-insensitive comparisons (default: utf8mb4_bin, byte-wise)")
 	sqlMode := flag.String("sql-mode", "", "the server's sql_mode (@@GLOBAL.sql_mode), which MySQL sessions start with (default: MySQL 8.4's, ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION; e.g. STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION keeps zero dates)")
@@ -211,6 +212,15 @@ func main() {
 	}
 	if err := applyConfigEngineOptions(fileCfg, opts); err != nil {
 		log.Fatalf("Invalid configuration: %v", err)
+	}
+	if explicitFlags["memory-limit"] {
+		n, err := parseMemoryLimit(*memoryLimit)
+		if err != nil {
+			log.Fatalf("Invalid -memory-limit: %v", err)
+		}
+		applyMemoryLimit(n)
+	} else if fileCfg != nil {
+		applyMemoryLimit(fileCfg.MemoryLimit)
 	}
 	if explicitFlags["checkpoint-interval"] {
 		if *checkpointInterval <= 0 {

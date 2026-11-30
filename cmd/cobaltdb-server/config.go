@@ -37,8 +37,10 @@ type configFileValues struct {
 	// MultiDatabase is [mysql] multi_database.
 	MultiDatabase *bool
 	// SQLMode is [mysql] sql_mode, the server's sql_mode.
-	SQLMode      *string
-	MaxConns     int
+	SQLMode  *string
+	MaxConns int
+	// MemoryLimit is [server] memory_limit in bytes (memory_limit.go).
+	MemoryLimit  int64
 	ReadTimeout  int // seconds
 	WriteTimeout int // seconds
 	HealthAddr   string
@@ -67,7 +69,7 @@ type configFileValues struct {
 // or auditing while looking configured.
 var knownConfigKeys = map[string]map[string]bool{
 	"server": {"host": true, "port": true, "max_connections": true, "connection_timeout": true,
-		"query_timeout": true, "tls_enabled": true, "tls_cert_file": true, "tls_key_file": true},
+		"query_timeout": true, "tls_enabled": true, "tls_cert_file": true, "tls_key_file": true, "memory_limit": true},
 	"mysql":      {"mysql_enabled": true, "mysql_host": true, "mysql_port": true, "mysql_auth_plugin": true, "max_allowed_packet": true, "wait_timeout": true, "auto_tls": true, "multi_database": true, "sql_mode": true},
 	"storage":    {"data_dir": true, "cache_size": true, "sync_mode": true, "encryption_key_file": true, "default_collation": true, "default_time_zone": true, "checkpoint_interval": true},
 	"security":   {"auth_enabled": true, "rls_enabled": true, "audit_enabled": true, "audit_log_file": true, "audit_format": true},
@@ -200,6 +202,13 @@ func loadConfigFile(path string) (*configFileValues, error) {
 		cv.Replication.SyncTimeout = d
 	}
 	cv.MaxConns = parsePositiveInt("server", "max_connections")
+	if v, ok := vals[entry{"server", "memory_limit"}]; ok {
+		if n, err := parseMemoryLimit(v); err != nil {
+			badValue("server", "memory_limit", v, err)
+		} else {
+			cv.MemoryLimit = n
+		}
+	}
 	if d, ok := parseDuration("server", "connection_timeout"); ok {
 		cv.ReadTimeout = int(d.Seconds())
 	}

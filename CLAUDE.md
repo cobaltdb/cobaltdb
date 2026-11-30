@@ -2855,6 +2855,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   not shorten the default.
 - `-pprof-addr` (`cmd/cobaltdb-server/pprof.go`) serves runtime profiles
   on a loopback address only; use it for heap profiles under load.
+- `-memory-limit` / `[server] memory_limit` (`memory_limit.go`,
+  `parseMemoryLimit`: bytes or K/M/G/T, 1024-based, at least 64M) sets
+  `debug.SetMemoryLimit`; peak RSS of a large query is otherwise about
+  twice its live heap (GOGC 100). Compare memory work by live heap
+  (pprof inuse) as well as VmHWM.
 - Prepared statements (MySQL protocol): up to 65,535 placeholders each
   (1390 past it) and 16,382 per connection (`maxMySQLPreparedParams`,
   `maxMySQLPreparedStmts`; 1461).

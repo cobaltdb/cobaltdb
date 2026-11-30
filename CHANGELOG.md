@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- New server setting `-memory-limit` / `[server] memory_limit` (e.g.
+  `2G`, `512M`, at least 64M): the Go runtime's soft memory limit. The
+  server's heap grows to about twice its live data between collections;
+  near the limit the collector runs more often (trading CPU for memory)
+  and no query is failed by it. 1M rows, 512M: `GROUP BY c` 887 -> 593 MB
+  peak RSS (2.7 -> 4.2 s), `ROW_NUMBER() OVER (ORDER BY c)` 843 -> 560
+  MB. Default: none (GOMEMLIMIT still applies).
 - A single-table SELECT with window functions keeps, for each row, only
   the columns the statement names (copied out of the scan's buffers,
   which are reused) instead of the decoded row and a full copy of it:
