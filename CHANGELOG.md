@@ -14,7 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   result instead of held whole, and duplicates are found through 64-bit
   hashes of the rows' keys instead of a key string per row. 1M rows,
   `SELECT COUNT(*) FROM (SELECT * FROM t UNION SELECT * FROM t) u`:
-  2.9 GB -> 1.08 GB.
+  2.9 GB -> 1.08 GB. A top-level UNION finds duplicates through hashes
+  too and no longer copies both sides into one slice first: `SELECT *
+  FROM t UNION SELECT * FROM t` 2.37 -> 1.96 GB.
 - New server setting `-memory-limit` / `[server] memory_limit` (e.g.
   `2G`, `512M`, at least 64M): the Go runtime's soft memory limit. The
   server's heap grows to about twice its live data between collections;

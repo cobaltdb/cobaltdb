@@ -1685,23 +1685,12 @@ func (db *DB) executeUnionOnce(ctx context.Context, stmt *query.UnionStmt, args 
 
 	switch stmt.Op {
 	case query.SetOpUnion:
-		// Combine rows
-		combined = make([][]interface{}, 0, len(leftRows.rows)+len(rightRows.rows))
-		combined = append(combined, leftRows.rows...)
-		combined = append(combined, rightRows.rows...)
-
-		// If not UNION ALL, deduplicate
-		if !stmt.All {
-			seen := make(map[string]bool)
-			var unique [][]interface{}
-			for _, row := range combined {
-				key := normalizeRowKey(catalog.FoldRowForCompare(row, folds))
-				if !seen[key] {
-					seen[key] = true
-					unique = append(unique, row)
-				}
-			}
-			combined = unique
+		if stmt.All {
+			combined = make([][]interface{}, 0, len(leftRows.rows)+len(rightRows.rows))
+			combined = append(combined, leftRows.rows...)
+			combined = append(combined, rightRows.rows...)
+		} else {
+			combined = distinctSetOpRows(folds, leftRows.rows, rightRows.rows) // set_op_dedupe.go
 		}
 
 	case query.SetOpIntersect:

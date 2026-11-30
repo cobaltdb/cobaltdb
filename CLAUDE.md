@@ -1389,7 +1389,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     MySQL (`textSetOpColumns`, `pkg/engine/set_op_text_columns.go`, by
     declared types; derived ones `textSetOpSides`,
     `catalog_set_op_text.go`, by values). Set operations (UNION/INTERSECT/EXCEPT and their ORDER BY, top-level
-    `DB.executeUnion` and derived `executeCTEUnion`) compare and sort the
+    `DB.executeUnion`, whose UNION de-duplicates through
+    `distinctSetOpRows`, `set_op_dedupe.go`, and derived `executeCTEUnion`) compare and sort the
     columns that fold folded (`setOpFolds`, from the first branch's
     `resultCollations`; `FoldRowForCompare`), keeping the first row met.
     Window PARTITION BY keys, window ORDER BY (sort and peers) and window
