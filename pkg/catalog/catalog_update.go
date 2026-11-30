@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -640,6 +641,12 @@ func (c *Catalog) scanUpdateEntries(ctx context.Context, stmt *query.UpdateStmt,
 
 			if !fromPending && useBuffer {
 				c.recordManagerRead(treeName, string(key), valueData, tree)
+			}
+			if !fromPending {
+				// The entry keeps the row: decoded from a copy of its bytes,
+				// it does not keep the scan's value blocks (and every other
+				// row in them) alive until the statement ends.
+				row = ownedRow(row, bytes.Clone(valueData), len(table.Columns))
 			}
 
 			if err := c.processUpdateRowDataSnapshot(ctx, table, tree, treeName, key, row, stmt, args, setColumnIndices, &entries, &rowsAffected, snap, ts); err != nil {

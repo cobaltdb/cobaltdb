@@ -300,6 +300,12 @@ func (c *Catalog) scanDeleteEntries(ctx context.Context, stmt *query.DeleteStmt,
 			copy(keyCopy, []byte(k))
 			valueCopy := make([]byte, len(valueData))
 			copy(valueCopy, valueData)
+			if !fromPending {
+				// Decoded strings view the bytes they came from: the entry's
+				// row is read again from its own copy, so the scan's value
+				// blocks (and the other rows in them) are not kept alive.
+				row = ownedRow(row, valueCopy, len(table.Columns))
+			}
 
 			entries = append(entries, deleteEntry{key: keyCopy, value: valueCopy, row: row, version: version, treeName: treeName})
 			rowsAffected++
@@ -1062,4 +1068,15 @@ func (c *Catalog) rowDeletedLocked(table *TableDef, treeName string, key []byte)
 	}
 	_, live, err := decodeLiveRow(data, len(table.Columns))
 	return err == nil && !live
+}
+
+// ownedRow is row decoded again from data (bytes the caller owns), so its
+// strings view data rather than the buffer row was decoded from; row
+// itself if that fails.
+func ownedRow(row []interface{}, data []byte, numCols int) []interface{} {
+	own, _, live, err := decodeLiveRowFull(data, numCols)
+	if err != nil || !live || len(own) != len(row) {
+		return row
+	}
+	return own
 }

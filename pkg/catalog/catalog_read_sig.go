@@ -1,6 +1,12 @@
 package catalog
 
-import "hash/maphash"
+import (
+	"hash/maphash"
+	"slices"
+	"strings"
+
+	"github.com/cobaltdb/cobaltdb/pkg/txn"
+)
 
 // readSig stands for a value a transaction read, for COMMIT's validation
 // (and lockRowForWrite's stale-read check), which only asks whether the
@@ -56,4 +62,83 @@ func (ts *catalogTxnState) EachRead(fn func(treeName, key string, version uint64
 			return
 		}
 	}
+}
+
+// validateReadsSortedMin is the read count from which COMMIT validates
+// reads in key order (validateReadValues).
+const validateReadsSortedMin = 1024
+
+// validateReadValues checks that every value the transaction read is
+// still the one it read (readConflictError otherwise). A large read set is
+// checked in tree and key order, a chunk of keys per tree read at once
+// (GetMany): in map order a 500,000-row UPDATE's validation was a random
+// descent per row, mostly page reads, 2.8 s.
+func validateReadValues(ts *catalogTxnState) error {
+	if len(ts.readValues) < validateReadsSortedMin {
+		for wk, originalValue := range ts.readValues {
+			tree, exists := ts.treeCache[wk.TreeName]
+			if !exists || tree == nil {
+				continue
+			}
+			currentValue, err := readCommitValidationValue(tree, wk.TreeName, wk.Key)
+			if err != nil {
+				return err
+			}
+			if !originalValue.same(currentValue) {
+				return readConflictError(wk.TreeName)
+			}
+		}
+		return nil
+	}
+	keys := make([]txn.WriteKey, 0, len(ts.readValues))
+	for wk := range ts.readValues {
+		keys = append(keys, wk)
+	}
+	slices.SortFunc(keys, func(a, b txn.WriteKey) int {
+		if c := strings.Compare(a.TreeName, b.TreeName); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Key, b.Key)
+	})
+	const chunk = 512
+	batch := make([]string, 0, chunk)
+	for start := 0; start < len(keys); {
+		name := keys[start].TreeName
+		end := start
+		for end < len(keys) && end-start < chunk && keys[end].TreeName == name {
+			end++
+		}
+		tree, exists := ts.treeCache[name]
+		if !exists || tree == nil {
+			start = end
+			continue
+		}
+		var vals [][]byte
+		if many, ok := tree.(multiGetter); ok {
+			batch = batch[:0]
+			for _, wk := range keys[start:end] {
+				batch = append(batch, wk.Key)
+			}
+			var err error
+			if vals, err = many.GetMany(batch); err != nil {
+				vals = nil // read key by key, reporting the error as before
+			}
+		}
+		for i, wk := range keys[start:end] {
+			var currentValue []byte
+			if vals != nil && vals[i] != nil {
+				currentValue = vals[i]
+			} else { // GetMany gives nil for an absent key and may for an empty value
+				var err error
+				if currentValue, err = readCommitValidationValue(tree, wk.TreeName, wk.Key); err != nil {
+					return err
+				}
+			}
+			if !ts.readValues[wk].same(currentValue) {
+				return readConflictError(wk.TreeName)
+			}
+		}
+		start = end
+	}
+	return nil
 }

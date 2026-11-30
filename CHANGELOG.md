@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Large UPDATE and DELETE statements are faster and use less memory:
+  COMMIT checks a large read set in key order, a chunk of keys per tree
+  read at once, instead of one random lookup per row; the rows an UPDATE
+  or DELETE changes are copied for ON DELETE/UPDATE SET DEFAULT checks
+  only when such a foreign key references the table; and the rows they
+  keep are decoded from their own bytes, so the scan's value blocks
+  (and the rows around them) are not held. 1M-row table: `DELETE ...
+  WHERE id % 2 = 0` 21.2 -> 16.2 s, 1.93 -> 1.33 GB; `UPDATE t SET k =
+  k + 1 WHERE id < 500000` 1.53 -> 1.37 GB.
 - UNION (distinct) in a derived table or CTE uses less memory: the right
   side, when it is a single SELECT, is read a batch at a time into the
   result instead of held whole, and duplicates are found through 64-bit

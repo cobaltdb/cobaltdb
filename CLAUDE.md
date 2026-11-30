@@ -2090,7 +2090,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   of each value read (`readSig`, `sigOf`: 64-bit maphash, length,
   presence; `catalog_read_sig.go`), compared with `readSig.same` by
   COMMIT and `lockRowForWrite`, and the manager version read with it
-  (`readSig.ver`), which the manager validates at COMMIT through
+  (`readSig.ver`; COMMIT checks the values with `validateReadValues`,
+    in key order through GetMany past 1,024 reads), which the manager validates at COMMIT through
   `txn.ReadSource` (`ReadCount`/`EachRead`, `SetReadSource`) instead of
   its own ReadSet. An INSERT that finds its key
   absent and unknown to the transaction sets `PendingWrite.readAbsent`

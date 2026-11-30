@@ -665,22 +665,9 @@ func (c *Catalog) commitTransaction(durable *func() error) error {
 				}
 
 				// Validate reads using cached tree references (no c.mu needed).
-				if len(ts.readValues) > 0 {
-					for wk, originalValue := range ts.readValues {
-						tree, exists := ts.treeCache[wk.TreeName]
-						if !exists || tree == nil {
-							continue
-						}
-						currentValue, err := readCommitValidationValue(tree, wk.TreeName, wk.Key)
-						if err != nil {
-							c.commitMu[shard].Unlock()
-							return err
-						}
-						if !originalValue.same(currentValue) {
-							c.commitMu[shard].Unlock()
-							return readConflictError(wk.TreeName)
-						}
-					}
+				if err := validateReadValues(ts); err != nil {
+					c.commitMu[shard].Unlock()
+					return err
 				}
 				if err := validateAbsentReads(ts); err != nil {
 					c.commitMu[shard].Unlock()
@@ -921,20 +908,8 @@ func (c *Catalog) applyCommittedBatchWrites(
 	}
 
 	// Validate reads and commit through the Manager while holding locks.
-	if len(ts.readValues) > 0 {
-		for wk, originalValue := range ts.readValues {
-			tree, exists := ts.treeCache[wk.TreeName]
-			if !exists || tree == nil {
-				continue
-			}
-			currentValue, err := readCommitValidationValue(tree, wk.TreeName, wk.Key)
-			if err != nil {
-				return err
-			}
-			if !originalValue.same(currentValue) {
-				return readConflictError(wk.TreeName)
-			}
-		}
+	if err := validateReadValues(ts); err != nil {
+		return err
 	}
 	if err := validateAbsentReads(ts); err != nil {
 		return err

@@ -402,8 +402,25 @@ func (fke *ForeignKeyEnforcer) defaultReferencesChangingRow(fk ForeignKeyDef, de
 	return false, nil
 }
 
+// referencedWithSetDefault reports whether a foreign key with an ON
+// DELETE or ON UPDATE SET DEFAULT action references tableName: only those
+// read the rows a statement changes (defaultReferencesChangingRow), so
+// only then are they tracked (a 500,000-row UPDATE copied every old and
+// new row, 84 MB, for a table nothing referenced).
+func (fke *ForeignKeyEnforcer) referencedWithSetDefault(tableName string) bool {
+	for _, table := range fke.catalog.tables {
+		for _, fk := range table.ForeignKeys {
+			if strings.EqualFold(fk.ReferencedTable, tableName) &&
+				(strings.EqualFold(fk.OnDelete, "SET DEFAULT") || strings.EqualFold(fk.OnUpdate, "SET DEFAULT")) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (fke *ForeignKeyEnforcer) trackDeletingReferenceRows(tableName string, entries []deleteEntry) func() {
-	if len(entries) == 0 {
+	if len(entries) == 0 || !fke.referencedWithSetDefault(tableName) {
 		return func() {}
 	}
 	if fke.referenceChanges == nil {
@@ -433,7 +450,7 @@ func (fke *ForeignKeyEnforcer) trackDeletingReferenceRows(tableName string, entr
 }
 
 func (fke *ForeignKeyEnforcer) trackUpdatingReferenceRows(tableName string, entries []updateEntry) func() {
-	if len(entries) == 0 {
+	if len(entries) == 0 || !fke.referencedWithSetDefault(tableName) {
 		return func() {}
 	}
 	if fke.referenceChanges == nil {

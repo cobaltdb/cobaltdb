@@ -37,18 +37,8 @@ func (c *Catalog) commitSpilled(ts *catalogTxnState, mt *txn.Transaction, durabl
 	if c.fkChildrenAppeared(ts) {
 		return fmt.Errorf("%w: a row now references a row this transaction deletes or changes", txn.ErrConflict)
 	}
-	for wk, originalValue := range ts.readValues {
-		tree, exists := ts.treeCache[wk.TreeName]
-		if !exists || tree == nil {
-			continue
-		}
-		currentValue, err := readCommitValidationValue(tree, wk.TreeName, wk.Key)
-		if err != nil {
-			return err
-		}
-		if !originalValue.same(currentValue) {
-			return readConflictError(wk.TreeName)
-		}
+	if err := validateReadValues(ts); err != nil {
+		return err
 	}
 	if err := validateAbsentReads(ts); err != nil {
 		return err
