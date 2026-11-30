@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Rebuilding a table's indexes (REINDEX, REPAIR TABLE, MODIFY of an
+  indexed column, rollbacks of ALTER TABLE) merges the rebuilt entries,
+  sorted, with the index instead of deleting every key and writing the
+  entries one by one in row order: only keys that change are written, in
+  sorted batches. 1M rows: REINDEX 36 -> 6.6 s (429 -> 300 MB peak);
+  MODIFY k VARCHAR(20) of an indexed INT column 39 -> 17.7 s and 638 ->
+  443 MB, with the undo buffers of DROP COLUMN and MODIFY no longer
+  holding an empty version object per row (DROP COLUMN 678 -> 477 MB).
 - ALTER TABLE DROP COLUMN, MODIFY/CHANGE (when values convert) and
   FIRST/AFTER no longer hold the table in memory twice: they write their
   rows 4,096 at a time while they scan, and their undo keeps only what

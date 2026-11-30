@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -16,9 +17,61 @@ import (
 // MoveColumn nothing (the undo moves the values back, permuteRowColumns).
 // A failure during the scan puts the written rows back the same way.
 
+// Undo buffers keep values encoded as a row (the row codec keeps every
+// value's type), less the version object every such encoding ends with
+// when it holds no binary value: about 40 bytes a row.
+var zeroVersionSuffix = func() []byte {
+	enc, err := encodeVersionedRowFull([]interface{}{nil}, RowVersion{})
+	if err != nil {
+		panic(err)
+	}
+	return enc[bytes.IndexByte(enc, ']')+1:]
+}()
+
+// appendPackedValues appends vals, encoded as a row, to buf: a flag byte
+// (1: the zero version object was cut), uvarint length, the bytes.
+func appendPackedValues(buf []byte, vals []interface{}) ([]byte, error) {
+	enc, err := encodeVersionedRowFull(vals, RowVersion{})
+	if err != nil {
+		return buf, err
+	}
+	flag := byte(0)
+	if bytes.HasSuffix(enc, zeroVersionSuffix) {
+		flag, enc = 1, enc[:len(enc)-len(zeroVersionSuffix)]
+	}
+	buf = append(buf, flag)
+	buf = binary.AppendUvarint(buf, uint64(len(enc)))
+	return append(buf, enc...), nil
+}
+
+// readPackedValues reads n values appendPackedValues wrote at off,
+// returning them and the next offset.
+func readPackedValues(buf []byte, off, n int) ([]interface{}, int, error) {
+	if off >= len(buf) {
+		return nil, 0, errSavedValuesCorrupt
+	}
+	flag := buf[off]
+	off++
+	vl, w := binary.Uvarint(buf[off:])
+	if w <= 0 || off+w+int(vl) > len(buf) {
+		return nil, 0, errSavedValuesCorrupt
+	}
+	off += w
+	enc := buf[off : off+int(vl) : off+int(vl)]
+	off += int(vl)
+	if flag == 1 {
+		enc = append(enc, zeroVersionSuffix...) // a copy: enc has no spare capacity
+	}
+	vrow, err := decodeVersionedRow(enc, n)
+	if err != nil || len(vrow.Data) != n {
+		return nil, 0, errSavedValuesCorrupt
+	}
+	return vrow.Data, off, nil
+}
+
 // savedColumnValues holds the key and old values at positions of the rows
-// a MODIFY rewrote, in scan order: uvarint key length, key, uvarint
-// length, the values encoded as a row.
+// a MODIFY rewrote, in scan order: uvarint key length, key, the values
+// (appendPackedValues).
 type savedColumnValues struct {
 	positions []int  // the positions saved
 	n         int    // the table's column count
@@ -30,15 +83,11 @@ func (s *savedColumnValues) add(key []byte, row []interface{}) error {
 	for i, p := range s.positions {
 		vals[i] = row[p]
 	}
-	enc, err := encodeVersionedRowFull(vals, RowVersion{})
-	if err != nil {
-		return err
-	}
 	s.buf = binary.AppendUvarint(s.buf, uint64(len(key)))
 	s.buf = append(s.buf, key...)
-	s.buf = binary.AppendUvarint(s.buf, uint64(len(enc)))
-	s.buf = append(s.buf, enc...)
-	return nil
+	var err error
+	s.buf, err = appendPackedValues(s.buf, vals)
+	return err
 }
 
 var errSavedValuesCorrupt = errors.New("saved column values are corrupt")
@@ -56,17 +105,11 @@ func (s *savedColumnValues) restore(tree btree.TreeStore) error {
 		off += w
 		key := s.buf[off : off+int(kl)]
 		off += int(kl)
-		vl, w := binary.Uvarint(s.buf[off:])
-		if w <= 0 || off+w+int(vl) > len(s.buf) {
-			return errSavedValuesCorrupt
+		saved, end, err := readPackedValues(s.buf, off, len(s.positions))
+		if err != nil {
+			return err
 		}
-		off += w
-		enc := s.buf[off : off+int(vl)]
-		off += int(vl)
-		saved, err := decodeVersionedRow(enc, len(s.positions))
-		if err != nil || len(saved.Data) != len(s.positions) {
-			return errSavedValuesCorrupt
-		}
+		off = end
 		cur, err := tree.Get(key)
 		if err != nil {
 			if errors.Is(err, btree.ErrKeyNotFound) {
@@ -79,7 +122,7 @@ func (s *savedColumnValues) restore(tree btree.TreeStore) error {
 			return fmt.Errorf("failed to decode row to restore column values: %w", err)
 		}
 		for i, p := range s.positions {
-			vrow.Data[p] = saved.Data[i]
+			vrow.Data[p] = saved[i]
 		}
 		data, err := encodeVersionedRowFull(vrow.Data, vrow.Version)
 		if err != nil {

@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1485,13 +1486,47 @@ func (c *Catalog) replaceTreeContentsLocked(tree btree.TreeStore, entries [][2][
 			c.commitMu[i].Unlock()
 		}
 	}()
+	// The entries in key order, the last of equal keys kept (sequential
+	// Puts left it), merged with the tree's keys: only keys the entries
+	// lack are deleted and only missing or different entries written, in
+	// sorted batches applied while the scan goes on (both behind its
+	// position, which a paged tree's scan re-seeks past). Deleting every
+	// key and putting the unsorted entries one by one made a 1M-row
+	// MODIFY spend 11 s here.
+	sort.SliceStable(entries, func(i, j int) bool { return bytes.Compare(entries[i][0], entries[j][0]) < 0 })
+	uniq := entries[:0]
+	for i, e := range entries {
+		if i+1 < len(entries) && bytes.Equal(entries[i+1][0], e[0]) {
+			continue
+		}
+		uniq = append(uniq, e)
+	}
+	entries = uniq
+	var delKeys, putKeys, putVals [][]byte
+	flushDeletes := func() error {
+		if err := tree.DeleteBatch(delKeys); err != nil && !errors.Is(err, btree.ErrKeyNotFound) {
+			return err
+		}
+		delKeys = delKeys[:0]
+		return nil
+	}
+	put := func(e [2][]byte) error {
+		putKeys = append(putKeys, e[0])
+		putVals = append(putVals, e[1])
+		if len(putKeys) < addColumnChunk {
+			return nil
+		}
+		return flushPuts(tree, &putKeys, &putVals)
+	}
 	iter, err := tree.Scan(nil, nil)
 	if err != nil {
 		return err
 	}
-	var existing [][]byte
-	for iter.HasNext() {
-		key, _, err := iter.Next()
+	var prev []byte
+	sorted := true
+	j := 0
+	for sorted && iter.HasNext() {
+		key, val, err := iter.Next()
 		if err != nil {
 			iter.Close()
 			return err
@@ -1499,19 +1534,85 @@ func (c *Catalog) replaceTreeContentsLocked(tree btree.TreeStore, entries [][2][
 		if key == nil {
 			break
 		}
-		existing = append(existing, append([]byte(nil), key...))
+		if prev != nil && bytes.Compare(key, prev) <= 0 {
+			sorted = false // not in key order: replace everything below
+			break
+		}
+		prev = append(prev[:0], key...)
+		for ; j < len(entries) && bytes.Compare(entries[j][0], key) < 0; j++ {
+			if err := put(entries[j]); err != nil {
+				iter.Close()
+				return err
+			}
+		}
+		if j < len(entries) && bytes.Equal(entries[j][0], key) {
+			if !bytes.Equal(entries[j][1], val) {
+				if err := put(entries[j]); err != nil {
+					iter.Close()
+					return err
+				}
+			}
+			j++
+			continue
+		}
+		delKeys = append(delKeys, append([]byte(nil), key...))
+		if len(delKeys) == addColumnChunk {
+			if err := flushDeletes(); err != nil {
+				iter.Close()
+				return err
+			}
+		}
 	}
 	iter.Close()
-	for _, key := range existing {
-		if err := tree.Delete(key); err != nil && !errors.Is(err, btree.ErrKeyNotFound) {
+	if !sorted {
+		// Every key goes and every entry is written.
+		if err := flushDeletes(); err != nil {
+			return err
+		}
+		if err := flushPuts(tree, &putKeys, &putVals); err != nil {
+			return err
+		}
+		iter, err := tree.Scan(nil, nil)
+		if err != nil {
+			return err
+		}
+		for iter.HasNext() {
+			key, _, err := iter.Next()
+			if err != nil {
+				iter.Close()
+				return err
+			}
+			if key == nil {
+				break
+			}
+			delKeys = append(delKeys, append([]byte(nil), key...))
+		}
+		iter.Close()
+		if err := flushDeletes(); err != nil {
+			return err
+		}
+		j = 0
+	}
+	for ; j < len(entries); j++ {
+		if err := put(entries[j]); err != nil {
 			return err
 		}
 	}
-	for _, e := range entries {
-		if err := tree.Put(e[0], e[1]); err != nil {
-			return err
-		}
+	if err := flushDeletes(); err != nil {
+		return err
 	}
+	return flushPuts(tree, &putKeys, &putVals)
+}
+
+// flushPuts writes the batch and empties it.
+func flushPuts(tree btree.TreeStore, keys, vals *[][]byte) error {
+	if len(*keys) == 0 {
+		return nil
+	}
+	if err := tree.PutBatch(*keys, *vals); err != nil {
+		return err
+	}
+	*keys, *vals = (*keys)[:0], (*vals)[:0]
 	return nil
 }
 

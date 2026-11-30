@@ -1031,6 +1031,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   the definition changes puts the written rows back
   (`TestDropColumnRewritesInChunks`,
   `TestModifyAndMoveColumnRewriteInChunks`).
+  Undo buffers keep values as rows without the zero version object
+  (`appendPackedValues`). Index rebuilds (`replaceTreeContentsLocked`)
+  sort the entries and merge them with the index while scanning it,
+  deleting and writing only what differs in sorted batches
+  (`TestReplaceTreeContentsMerges`).
   DROP COLUMN keeps a multi-column index over the other columns
   (`Catalog.IndexesNarrowedByDrop`, recreated by the engine after
   `AlterTableDropColumn` with the index's name, options and `Seq`,

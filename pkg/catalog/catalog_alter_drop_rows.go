@@ -20,8 +20,8 @@ import (
 
 // droppedColumnValues holds the keys and dropped values of the rows a
 // DROP COLUMN rewrote, in scan order: uvarint count of the row's values
-// before the drop, uvarint key length, key, uvarint value length, value
-// encoded as a one-value row. The count tells a rewritten row (one value
+// before the drop, uvarint key length, key, the value
+// (appendPackedValues). The count tells a rewritten row (one value
 // fewer) from one the rewrite never wrote, so restoring is safe for any
 // prefix of the entries and idempotent.
 type droppedColumnValues struct {
@@ -31,23 +31,19 @@ type droppedColumnValues struct {
 }
 
 func (d *droppedColumnValues) add(key []byte, count int, v interface{}) error {
-	enc, err := encodeVersionedRowFull([]interface{}{v}, RowVersion{})
-	if err != nil {
-		return err
-	}
 	d.buf = binary.AppendUvarint(d.buf, uint64(count))
 	d.buf = binary.AppendUvarint(d.buf, uint64(len(key)))
 	d.buf = append(d.buf, key...)
-	d.buf = binary.AppendUvarint(d.buf, uint64(len(enc)))
-	d.buf = append(d.buf, enc...)
-	return nil
+	var err error
+	d.buf, err = appendPackedValues(d.buf, []interface{}{v})
+	return err
 }
 
 var errDroppedValuesCorrupt = errors.New("dropped column values are corrupt")
 
 // next reads the entry at off: the row's value count, its key, the
-// encoded value and the next offset.
-func (d *droppedColumnValues) next(off int) (count int, key, enc []byte, end int, err error) {
+// dropped value and the next offset.
+func (d *droppedColumnValues) next(off int) (count int, key []byte, v interface{}, end int, err error) {
 	cnt, w := binary.Uvarint(d.buf[off:])
 	if w <= 0 {
 		return 0, nil, nil, 0, errDroppedValuesCorrupt
@@ -60,12 +56,11 @@ func (d *droppedColumnValues) next(off int) (count int, key, enc []byte, end int
 	off += w
 	key = d.buf[off : off+int(kl)]
 	off += int(kl)
-	vl, w := binary.Uvarint(d.buf[off:])
-	if w <= 0 || off+w+int(vl) > len(d.buf) {
+	vals, end, err := readPackedValues(d.buf, off, 1)
+	if err != nil {
 		return 0, nil, nil, 0, errDroppedValuesCorrupt
 	}
-	off += w
-	return int(cnt), key, d.buf[off : off+int(vl)], off + int(vl), nil
+	return int(cnt), key, vals[0], end, nil
 }
 
 // restore puts the dropped value back into every row the rewrite wrote,
@@ -73,7 +68,7 @@ func (d *droppedColumnValues) next(off int) (count int, key, enc []byte, end int
 func (d *droppedColumnValues) restore(tree btree.TreeStore) error {
 	var keys, vals [][]byte
 	for off := 0; off < len(d.buf); {
-		count, key, enc, end, err := d.next(off)
+		count, key, v, end, err := d.next(off)
 		if err != nil {
 			return err
 		}
@@ -92,13 +87,9 @@ func (d *droppedColumnValues) restore(tree btree.TreeStore) error {
 		if len(vrow.Data) != count-1 {
 			continue // not rewritten (or restored already)
 		}
-		one, err := decodeVersionedRow(enc, 1)
-		if err != nil || len(one.Data) != 1 {
-			return errDroppedValuesCorrupt
-		}
 		row := make([]interface{}, 0, len(vrow.Data)+1)
 		row = append(row, vrow.Data[:d.col]...)
-		row = append(row, one.Data[0])
+		row = append(row, v)
 		row = append(row, vrow.Data[d.col:]...)
 		data, err := encodeVersionedRowFull(row, vrow.Version)
 		if err != nil {
