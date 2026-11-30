@@ -2168,7 +2168,16 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 				windowFullRows = make([][]interface{}, 0, trees[0].Size())
 			}
 			numCols := len(table.Columns)
+			// A projection that does not return the decoded row itself
+			// (SELECT id of a wide table) keeps only its own values,
+			// detached: the decoded row and its strings are reused for the
+			// next row instead of being held for every row (an IN
+			// subquery's 1M ids kept every row's columns, ~150 MB).
+			narrow := top == nil && dist == nil && stream == nil && !hasWindowFuncs && !isIdentityProjection(selectCols, numCols)
 			flatCap := prealloc(int(trees[0].Size())) * numCols
+			if narrow {
+				flatCap = numCols
+			}
 			flatBuf := make([]interface{}, 0, flatCap)
 			stringBuf := make([]string, flatCap)
 			if stream != nil {
@@ -2188,8 +2197,8 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 					return nil, nil, fmt.Errorf("select: failed to read table %s: %w", table.Name, err)
 				}
 
-				if top != nil || dist != nil {
-					stringIdx = 0 // top-N and DISTINCT copy the rows they keep
+				if top != nil || dist != nil || narrow {
+					stringIdx = 0 // top-N, DISTINCT and narrow projections copy what they keep
 				}
 				var row []interface{}
 				if stream != nil {
@@ -2236,6 +2245,11 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 					iter.Close()
 					return nil, nil, err
 				}
+				if narrow {
+					for i, v := range selectedRow {
+						selectedRow[i] = detachValue(v)
+					}
+				}
 				stop := keep(selectedRow)
 				if hasWindowFuncs {
 					fullRowCopy := make([]interface{}, len(fullRow))
@@ -2245,8 +2259,8 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 				if stop || (earlyLimit > 0 && len(rows) >= earlyLimit) {
 					break
 				}
-				if top == nil && dist == nil {
-					rowIdx++ // the decoded row is kept; top-N and DISTINCT copy what they keep
+				if top == nil && dist == nil && !narrow {
+					rowIdx++ // the decoded row is kept; top-N, DISTINCT and narrow projections copy what they keep
 				}
 			}
 			iter.Close()

@@ -175,9 +175,19 @@ func (c *Catalog) runSubqueryResult(q, resolved *query.SelectStmt, args []interf
 // row (7 s for 50,000 outer rows against 25,000 values). It only narrows
 // the candidates: each is confirmed with compareValues, so mixed types
 // ('5' and 5) compare as before.
+//
+// A result of integers only (ids: `id IN (SELECT user_id ...)`) is held as
+// a set of int64, which an int64 looked up reads directly (compareValues
+// compares two int64 exactly); the keyed index is built from the rows only
+// when another type is looked up. Keyed, a value took three key strings
+// and map entries: 1M ids held 210 MB.
 type inValueSet struct {
 	byKey   map[string][]interface{}
 	hasNull bool
+
+	ints  map[int64]struct{} // every non-NULL value, when all are int64
+	rows  [][]interface{}    // ints: the values, for byKey
+	keyed sync.Once
 }
 
 // minInValueSetRows is the result size from which IN builds a value set.
@@ -185,23 +195,69 @@ const minInValueSetRows = 32
 
 func (r *subqueryResult) valueSet() *inValueSet {
 	r.setOnce.Do(func() {
-		s := &inValueSet{byKey: make(map[string][]interface{}, len(r.rows))}
-		for _, row := range r.rows {
+		r.set = newSubqueryValueSet(r.rows)
+	})
+	return r.set
+}
+
+func newSubqueryValueSet(rows [][]interface{}) *inValueSet {
+	s := &inValueSet{}
+	allInts := true
+	for _, row := range rows {
+		if len(row) == 0 || row[0] == nil {
+			continue
+		}
+		if _, ok := row[0].(int64); !ok {
+			allInts = false
+			break
+		}
+	}
+	if allInts {
+		s.ints = make(map[int64]struct{}, len(rows))
+		for _, row := range rows {
 			if len(row) == 0 {
 				continue
 			}
-			v := row[0]
-			if v == nil {
+			if row[0] == nil {
 				s.hasNull = true
 				continue
 			}
-			for _, k := range inValueKeys(v) {
-				s.byKey[k] = append(s.byKey[k], v)
+			s.ints[row[0].(int64)] = struct{}{}
+		}
+		s.rows = rows
+		return s
+	}
+	s.byKey = make(map[string][]interface{}, len(rows))
+	for _, row := range rows {
+		if len(row) == 0 {
+			continue
+		}
+		v := row[0]
+		if v == nil {
+			s.hasNull = true
+			continue
+		}
+		for _, k := range inValueKeys(v) {
+			s.byKey[k] = append(s.byKey[k], v)
+		}
+	}
+	return s
+}
+
+// keyedIndex builds byKey from the rows of an integer set.
+func (s *inValueSet) keyedIndex() {
+	s.keyed.Do(func() {
+		byKey := make(map[string][]interface{}, len(s.rows))
+		for _, row := range s.rows {
+			if len(row) == 0 || row[0] == nil {
+				continue
+			}
+			for _, k := range inValueKeys(row[0]) {
+				byKey[k] = append(byKey[k], row[0])
 			}
 		}
-		r.set = s
+		s.byKey = byKey
 	})
-	return r.set
 }
 
 // foldedValueSet is valueSet over values folded by fold (the caller folds
@@ -237,6 +293,13 @@ func (r *subqueryResult) foldedValueSet(fold foldKind) *inValueSet {
 
 // contains reports whether some value equals v under compareValues.
 func (s *inValueSet) contains(v interface{}) bool {
+	if s.ints != nil {
+		if i, ok := v.(int64); ok {
+			_, hit := s.ints[i]
+			return hit
+		}
+		s.keyedIndex()
+	}
 	for _, k := range inValueKeys(v) {
 		for _, cand := range s.byKey[k] {
 			if predicateCompare(v, cand) == 0 {

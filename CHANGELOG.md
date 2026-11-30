@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- `x IN (SELECT ...)` and `NOT IN` over a large subquery use less memory:
+  an all-integer result is held as a set of integers (the keyed index of
+  every value is built only when another type is looked up), and a scan
+  whose result is not the whole row (`SELECT id` of a wide table, in
+  subqueries, derived tables and other materialized reads) keeps only its
+  own values instead of every decoded row. 1M rows: `IN (SELECT id ...)`
+  695 -> 270 MB, `NOT IN (SELECT k ...)` 597 -> 188 MB.
 - A single-table SELECT with ORDER BY whose result is streamed to a MySQL
   client (more than 4,096 rows) sorts its rows on the way: up to 32 MiB
   of rows are held, sorted and written as a run to a scratch file next to
