@@ -2373,7 +2373,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   the keys built on the first other lookup, `keyedIndex`; a table scan
   whose projection is not the identity keeps only the projected values,
   detached, reusing the decoded row and string slots: `narrow` in
-  `scanTableRows`' fast path). `pkLowerBoundKeys` also serves `id < n`/`<= n`
+  `scanTableRows`' fast path; with window functions and no RLS the rows
+  kept for them hold only the columns the statement names,
+  `joinReadColumns`, `windowKeep`, `TestWindowRowsKeepReadColumns`). `pkLowerBoundKeys` also serves `id < n`/`<= n`
   when the smallest key is not negative. Text columns (storage class TEXT:
   VARCHAR, DATETIME, ...) get index ranges from string bounds
   (`textRangeKeys`, `catalog_index_range.go`: "S:" keys sort like the

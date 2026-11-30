@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A single-table SELECT with window functions keeps, for each row, only
+  the columns the statement names (copied out of the scan's buffers,
+  which are reused) instead of the decoded row and a full copy of it:
+  `ROW_NUMBER() OVER (ORDER BY c)` over 1M rows 916 -> 863 MB peak RSS,
+  live heap ~330 MB.
 - GROUP BY with many groups uses less memory: a group's accumulators keep
   SUM/AVG, DISTINCT and GROUP_CONCAT state behind pointers (a COUNT(*)
   group took 136 bytes of accumulator), a single accumulator is allocated

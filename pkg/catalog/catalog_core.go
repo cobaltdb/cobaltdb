@@ -2174,6 +2174,15 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 			// next row instead of being held for every row (an IN
 			// subquery's 1M ids kept every row's columns, ~150 MB).
 			narrow := top == nil && dist == nil && stream == nil && !hasWindowFuncs && !isIdentityProjection(selectCols, numCols)
+			// Window functions read rows kept for every row too: those keep
+			// the columns the statement names only (joinReadColumns),
+			// detached, unless RLS checks them whole
+			// (ROW_NUMBER() OVER (ORDER BY c) kept two copies of each row).
+			var windowKeep []bool
+			if top == nil && dist == nil && stream == nil && hasWindowFuncs && !(cat.enableRLS && cat.rlsManager != nil) && stmt.From != nil {
+				narrow = true
+				windowKeep = joinReadColumns(stmt, refAlias(stmt.From), table.Columns)
+			}
 			flatCap := prealloc(int(trees[0].Size())) * numCols
 			if narrow {
 				flatCap = numCols
@@ -2252,9 +2261,13 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 				}
 				stop := keep(selectedRow)
 				if hasWindowFuncs {
-					fullRowCopy := make([]interface{}, len(fullRow))
-					copy(fullRowCopy, fullRow)
-					windowFullRows = append(windowFullRows, fullRowCopy)
+					if narrow {
+						windowFullRows = append(windowFullRows, detachRow(fullRow, windowKeep))
+					} else {
+						fullRowCopy := make([]interface{}, len(fullRow))
+						copy(fullRowCopy, fullRow)
+						windowFullRows = append(windowFullRows, fullRowCopy)
+					}
 				}
 				if stop || (earlyLimit > 0 && len(rows) >= earlyLimit) {
 					break
