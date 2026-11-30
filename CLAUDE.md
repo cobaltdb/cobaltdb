@@ -392,7 +392,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`PendingIndexUpdate.Unique`, set wherever index updates are built), so
   a second writer of the value waits and then fails at its statement
   (1062) or proceeds after a rollback; COMMIT validation stays as the
-  backstop.
+  backstop. An UPDATE builds no index update (so takes no such lock) for
+  an index whose key and row key it leaves unchanged (`bufferUpdateEntry`,
+  `applyUpdateEntryDirect`; `TestUpdateLeavesUnchangedIndexEntries`).
 - A wait-for-graph deadlock detector with DFS cycle detection and youngest-victim
   abort exists in `pkg/txn/manager.go` and runs every 100ms in the background.
 - **Not on the production write path (verified):** `Manager.AcquireLock`/

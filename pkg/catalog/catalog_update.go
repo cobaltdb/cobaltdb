@@ -2199,6 +2199,10 @@ func (c *Catalog) applyUpdateEntryDirect(
 			continue
 		}
 		oldIndexKey, oldOk := buildCompositeIndexKey(table, idxDef, entry.oldRow)
+		newIndexKey, newOk := buildCompositeIndexKey(table, idxDef, entry.newRow)
+		if oldOk == newOk && oldIndexKey == newIndexKey && bytes.Equal(newKey, entry.key) {
+			continue // the entry stays as it is (bufferUpdateEntry does the same)
+		}
 		if oldOk {
 			var idxStorageKey []byte
 			if idxDef.Unique {
@@ -2219,7 +2223,6 @@ func (c *Catalog) applyUpdateEntryDirect(
 				})
 			}
 		}
-		newIndexKey, newOk := buildCompositeIndexKey(table, idxDef, entry.newRow)
 		if newOk {
 			var idxStorageKey []byte
 			if idxDef.Unique {
@@ -2456,6 +2459,13 @@ func (c *Catalog) bufferUpdateEntry(table *TableDef, stmt *query.UpdateStmt, ent
 		}
 		oldIndexKey, oldOk := buildCompositeIndexKey(table, idxDef, entry.oldRow)
 		newIndexKey, newOk := buildCompositeIndexKey(table, idxDef, entry.newRow)
+		if oldOk == newOk && oldIndexKey == newIndexKey && newRowKey == string(entry.key) {
+			// The row's entry stays as it is: its delete and insert would
+			// cancel, and buffering them cost an UPDATE of an unindexed
+			// column two index writes per row per index (spilled, sorted
+			// and applied at COMMIT). InnoDB leaves such an index alone too.
+			continue
+		}
 
 		if oldOk && oldIndexKey != "" {
 			var oldIdxStorageKey []byte

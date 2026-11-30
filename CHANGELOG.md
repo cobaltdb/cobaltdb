@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- An UPDATE no longer rewrites index entries that do not change: it
+  used to delete and re-insert the row's entry in every index of the
+  table, also when neither the indexed values nor the primary key
+  changed (two buffered index writes per row and index, spilled, sorted
+  and applied at COMMIT; two undo entries per row and index on the direct
+  path). Like InnoDB, such an UPDATE no longer locks the row's unchanged
+  unique key values. 1M-row table with one secondary index: `UPDATE t SET
+  c = CONCAT('u', id)` 25.4 -> 19.3 s.
 - A streamed GROUP BY keeps a group's text value once: the group's first
   row takes the value's bytes from the group's key instead of a copy.
   `SELECT c, COUNT(*) FROM t GROUP BY c` over 1M distinct CHAR(120)
