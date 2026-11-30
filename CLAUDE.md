@@ -2758,7 +2758,14 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `joinTableRows`). A plain main table is read in batches of 4096 rows
   (`joinedRows`, `catalog_join_batch.go`: each batch through the join
   chain, `joinChainRows` / `executeJoinChainForGroupBy`, and the WHERE;
-  tables read whole are kept in `joinRightCache`; LIMIT + OFFSET stops it,
+  tables read whole are kept in `joinRightCache`, only the columns the
+  statement names anywhere (`joinReadColumns`, `catalog_join_columns.go`:
+  a star outside subqueries, NATURAL/USING or a PredicateFunc keeps all),
+  with their hash table, joined-side values and distinct counts
+  (`joinHashMemo`, keyed by `joinHashSpec`; buckets are 64-bit key hashes
+  chained per row, `joinHashTable`, every pair confirmed by value); a
+  batch is joined in parts of about `joinPartRows` joined rows
+  (`joinSplit`, by the rows per main row so far); LIMIT + OFFSET stops it,
   `joinRowsWanted`; no RIGHT/FULL joins or AS OF): every join pass must
   emit rows left row by left row, or batching changes row order.
   Grouped joins with streamable aggregates fold each batch into their

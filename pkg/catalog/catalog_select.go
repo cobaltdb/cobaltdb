@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"math"
 	"slices"
 	"sort"
@@ -453,7 +454,7 @@ func (c *Catalog) joinChainRows(stmt *query.SelectStmt, pushed joinFilters, main
 
 	// Chain through each JOIN
 	for ji, join := range stmt.Joins {
-		joinTableCols, joinRows, err := c.joinTableRows(join, pushed.join(ji), intermediateRows, combinedColumns, args, cache, ji)
+		joinTableCols, joinRows, memo, err := c.joinTableRows(join, pushed.join(ji), intermediateRows, combinedColumns, args, cache, ji)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -514,7 +515,7 @@ func (c *Catalog) joinChainRows(stmt *query.SelectStmt, pushed joinFilters, main
 		rightRows := joinRows
 
 		var joinErr error
-		newIntermediate, joinErr = c.executeJoinPass(intermediateRows, rightRows, joinTableCols, combinedColumns, newCombinedColumns, joinCondition, args, isLeftJoin, isRightJoin, isCrossJoin, joinAlias)
+		newIntermediate, joinErr = c.executeJoinPass(intermediateRows, rightRows, memo, joinTableCols, combinedColumns, newCombinedColumns, joinCondition, args, isLeftJoin, isRightJoin, isCrossJoin, joinAlias)
 		if joinErr != nil {
 			return nil, nil, nil, joinErr
 		}
@@ -1189,8 +1190,9 @@ func (c *Catalog) executeSelectWithJoinAndGroupBy(stmt *query.SelectStmt, args [
 //
 // A base table's rows are kept only when cond (joinTableFilters; nil keeps
 // all) does not rule them out: a plain table is read in key order one
-// batch at a time, so rows cond drops are never held.
-func (c *Catalog) resolveJoinTable(join *query.JoinClause, args []interface{}, cond query.Expression) ([]ColumnDef, [][]interface{}, error) {
+// batch at a time, so rows cond drops are never held, and of the rows it
+// keeps only the columns keep marks (nil: all; joinReadColumns).
+func (c *Catalog) resolveJoinTable(join *query.JoinClause, args []interface{}, cond query.Expression, keep []bool) ([]ColumnDef, [][]interface{}, error) {
 	var joinTableCols []ColumnDef
 	var joinRows [][]interface{}
 
@@ -1244,7 +1246,7 @@ func (c *Catalog) resolveJoinTable(join *query.JoinClause, args []interface{}, c
 		c.selectFullJoins.Add(1)
 		if c.joinBaseTable(join.Table) != nil {
 			filter := c.tableRowFilter(joinTable.Columns, refAlias(join.Table), cond, args)
-			keep := bothFilters(c.rlsRowCheck(joinTable), filter)
+			check := bothFilters(c.rlsRowCheck(joinTable), filter)
 			err := c.streamTableValues(joinTable, func(batch [][]byte) error {
 				for _, data := range batch {
 					row, live, err := decodeLiveRow(data, len(joinTable.Columns))
@@ -1254,8 +1256,8 @@ func (c *Catalog) resolveJoinTable(join *query.JoinClause, args []interface{}, c
 					if !live {
 						continue
 					}
-					if keep != nil {
-						ok, err := keep(row)
+					if check != nil {
+						ok, err := check(row)
 						if err != nil {
 							return err
 						}
@@ -1263,8 +1265,8 @@ func (c *Catalog) resolveJoinTable(join *query.JoinClause, args []interface{}, c
 							continue
 						}
 					}
-					if filter != nil {
-						row = detachRow(row, nil) // the scan's blocks stay unpinned
+					if filter != nil || keep != nil {
+						row = detachRow(row, keep) // the scan's blocks stay unpinned
 					}
 					joinRows = append(joinRows, row)
 				}
@@ -1348,7 +1350,9 @@ func materializedViewColumnNames(mv *MaterializedViewDef) []string {
 	return names
 }
 
-func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows [][]interface{}, joinTableCols []ColumnDef, combinedColumns []ColumnDef, newCombinedColumns []ColumnDef, joinCondition query.Expression, args []interface{}, isLeftJoin, isRightJoin, isCrossJoin bool, joinAlias string) ([][]interface{}, error) {
+// memo (nil: none) keeps the hash table and the joined side's values of
+// rightRows for the next call with the same rows (joinHashMemo).
+func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows [][]interface{}, memo *joinHashMemo, joinTableCols []ColumnDef, combinedColumns []ColumnDef, newCombinedColumns []ColumnDef, joinCondition query.Expression, args []interface{}, isLeftJoin, isRightJoin, isCrossJoin bool, joinAlias string) ([][]interface{}, error) {
 	// A canceled query stops joining; the engine turns the cancellation into
 	// an error, so the partial result is never returned.
 	cc := c.newCancelCheck()
@@ -1420,7 +1424,7 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 				if !ok {
 					continue
 				}
-				distinct := distinctColumnValues(rightRows, ri)
+				distinct := memo.distinctValues(rightRows, ri)
 				if distinct > bestDistinct {
 					leftColIdx, rightColIdx, canHashJoin, bestDistinct = li, ri, true, distinct
 					residual = joinCondition
@@ -1462,7 +1466,9 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 			// The joined side's values: its column, or its expression
 			// evaluated once per row (over a row whose left part is NULL).
 			var rightVals []interface{}
-			if rightExpr != nil {
+			if rightExpr != nil && memo != nil && memo.exprOf == rightExpr && len(memo.rightVals) == len(rightRows) {
+				rightVals = memo.rightVals
+			} else if rightExpr != nil {
 				rightVals = make([]interface{}, len(rightRows))
 				scratch := make([]interface{}, len(combinedColumns)+len(joinTableCols))
 				for ri, joinRow := range rightRows {
@@ -1475,6 +1481,9 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 						return nil, err
 					}
 					rightVals[ri] = v
+				}
+				if memo != nil {
+					memo.exprOf, memo.rightVals = rightExpr, rightVals
 				}
 			}
 			rightVal := func(ri int) interface{} {
@@ -1525,22 +1534,35 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 				}
 				numeric = (lk.text && rk.number) || (lk.number && rk.text)
 			}
-			keyOf := func(v interface{}) string {
+			// Rows are bucketed by a 64-bit hash of the key (a 1M-row
+			// table's text keys doubled its hash table); every pair is
+			// confirmed by its values below.
+			keyOf := func(v interface{}) uint64 {
 				v = fold.fold(v)
 				if numeric {
 					v = quietArithmeticOperand(v)
 				}
-				return hashJoinKey(v)
+				return maphash.String(joinHashSeed, hashJoinKey(v))
 			}
-			hashMap := make(map[string][]int)
-			for ri := range rightRows {
-				if cc.canceled() {
-					return nil, nil
+			spec := joinHashSpec{col: rightColIdx, expr: rightExpr, fold: fold, numeric: numeric}
+			var hashMap *joinHashTable
+			if memo != nil && memo.hash != nil && memo.spec == spec {
+				hashMap = memo.hash
+			} else {
+				hashMap = &joinHashTable{head: make(map[uint64]int), next: make([]int, len(rightRows))}
+				// Backwards, so each chain lists its rows in order.
+				for ri := len(rightRows) - 1; ri >= 0; ri-- {
+					if cc.canceled() {
+						return nil, nil
+					}
+					if v := rightVal(ri); v != nil {
+						key := keyOf(v)
+						hashMap.next[ri] = hashMap.head[key]
+						hashMap.head[key] = ri + 1
+					}
 				}
-				if v := rightVal(ri); v != nil {
-					key := keyOf(v)
-					existing := hashMap[key]
-					hashMap[key] = append(existing, ri)
+				if memo != nil {
+					memo.spec, memo.hash = spec, hashMap
 				}
 			}
 
@@ -1578,9 +1600,10 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 				}
 				if leftVal != nil {
 					key := keyOf(leftVal)
-					if indices, ok := hashMap[key]; ok {
+					if first := hashMap.head[key]; first != 0 {
 						combinedLen := len(leftRow) + rightLen
-						for _, ri := range indices {
+						for r := first; r != 0; r = hashMap.next[r-1] {
+							ri := r - 1
 							// Hash keys are canonical forms; confirm actual
 							// equality with compareValues semantics so
 							// canonical collisions between distinct values
@@ -1737,7 +1760,7 @@ func padJoinRows(rows [][]interface{}, n int) [][]interface{} {
 func (c *Catalog) executeJoinChainForGroupBy(stmt *query.SelectStmt, pushed joinFilters, args []interface{}, intermediateRows [][]interface{}, allColumns []ColumnDef, mainTableCols []ColumnDef, cache *joinRightCache) ([][]interface{}, []ColumnDef, error) {
 	cc := c.newCancelCheck()
 	for ji, join := range stmt.Joins {
-		joinTableCols, rightRows, err := c.joinTableRows(join, pushed.join(ji), intermediateRows, allColumns, args, cache, ji)
+		joinTableCols, rightRows, memo, err := c.joinTableRows(join, pushed.join(ji), intermediateRows, allColumns, args, cache, ji)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -1783,7 +1806,7 @@ func (c *Catalog) executeJoinChainForGroupBy(stmt *query.SelectStmt, pushed join
 			// copy, hashing INNER joins only, so the common anti-join
 			// `COUNT(*) ... LEFT JOIN o ON o.cid = c.id WHERE o.id IS NULL`
 			// evaluated the ON for every pair of rows (10 s at 25,000).
-			newIntermediate, err = c.executeJoinPass(intermediateRows, rightRows, joinTableCols, allColumns, newAllColumns,
+			newIntermediate, err = c.executeJoinPass(intermediateRows, rightRows, memo, joinTableCols, allColumns, newAllColumns,
 				join.Condition, args, isLeftJoin, isRightJoin, false, joinAlias)
 			if err != nil {
 				return nil, nil, err
@@ -3405,6 +3428,17 @@ func firstJoinValue(rows [][]interface{}, col int) interface{} {
 	}
 	return nil
 }
+
+// joinHashTable buckets a hash join's right rows by key hash: head holds
+// each hash's first row + 1, next each row's next row + 1 under the same
+// hash (0 ends a chain). A slice per key cost 32 bytes more per row.
+type joinHashTable struct {
+	head map[uint64]int
+	next []int
+}
+
+// joinHashSeed seeds the hash join's key hashes.
+var joinHashSeed = maphash.MakeSeed()
 
 // joinValueKinds records whether a join side's values include text and
 // numbers.

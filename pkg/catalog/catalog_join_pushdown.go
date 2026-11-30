@@ -335,21 +335,31 @@ func bothFilters(a, b rowFilter) rowFilter {
 // (kept in cache for the next batch of left rows, joinedRows), each kept
 // only when its pushed condition holds. The transaction's pending writes
 // are included either way.
-func (c *Catalog) joinTableRows(join *query.JoinClause, cond query.Expression, left [][]interface{}, leftCols []ColumnDef, args []interface{}, cache *joinRightCache, ji int) ([]ColumnDef, [][]interface{}, error) {
+//
+// memo is non-nil for rows read whole: the same rows serve every batch, so
+// what executeJoinPass derives from them alone is kept there.
+func (c *Catalog) joinTableRows(join *query.JoinClause, cond query.Expression, left [][]interface{}, leftCols []ColumnDef, args []interface{}, cache *joinRightCache, ji int) ([]ColumnDef, [][]interface{}, *joinHashMemo, error) {
 	cols, rows, indexed, err := c.joinRowsByIndex(join, left, leftCols, args)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if !indexed {
 		if r, ok := cache.get(ji); ok {
-			return r.cols, r.rows, nil
+			return r.cols, r.rows, &r.memo, nil
 		}
-		cols, rows, err = c.resolveJoinTable(join, args, cond)
-		if err == nil {
-			cache.put(ji, cols, rows)
+		var keep []bool
+		if cache != nil {
+			if table := c.joinBaseTable(join.Table); table != nil {
+				keep = joinReadColumns(cache.stmt, refAlias(join.Table), table.Columns)
+			}
 		}
-		return cols, rows, err
+		cols, rows, err = c.resolveJoinTable(join, args, cond, keep)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		r := cache.put(ji, cols, rows)
+		return cols, rows, &r.memo, nil
 	}
 	rows, err = filterRowsBy(rows, c.tableRowFilter(cols, refAlias(join.Table), cond, args))
-	return cols, rows, err
+	return cols, rows, nil, err
 }

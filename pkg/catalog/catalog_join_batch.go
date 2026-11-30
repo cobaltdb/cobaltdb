@@ -37,30 +37,57 @@ func SetJoinBatching(on bool) func() {
 
 // joinRightCache keeps the joined tables read whole, by join position.
 type joinRightCache struct {
-	m map[int]joinRight
+	m map[int]*joinRight
+	// stmt is the statement joining, whose reads decide the columns kept
+	// of a joined base table (joinReadColumns); nil keeps them all.
+	stmt *query.SelectStmt
 }
 
 type joinRight struct {
 	cols []ColumnDef
 	rows [][]interface{}
+	memo joinHashMemo
 }
 
-func (jc *joinRightCache) get(i int) (joinRight, bool) {
+func (jc *joinRightCache) get(i int) (*joinRight, bool) {
 	if jc == nil {
-		return joinRight{}, false
+		return nil, false
 	}
 	r, ok := jc.m[i]
 	return r, ok
 }
 
-func (jc *joinRightCache) put(i int, cols []ColumnDef, rows [][]interface{}) {
+func (jc *joinRightCache) put(i int, cols []ColumnDef, rows [][]interface{}) *joinRight {
+	r := &joinRight{cols: cols, rows: rows}
 	if jc == nil {
-		return
+		return r
 	}
 	if jc.m == nil {
-		jc.m = map[int]joinRight{}
+		jc.m = map[int]*joinRight{}
 	}
-	jc.m[i] = joinRight{cols, rows}
+	jc.m[i] = r
+	return r
+}
+
+// joinHashMemo keeps what executeJoinPass derives from a joined table's
+// rows alone, for the next batch of left rows over the same rows: a 1M
+// row table joined to a main table read in 245 batches built its hash
+// table 245 times (26.8 s; 2.7 s in one pass). One entry each: a statement
+// keeps one hashing choice per join.
+type joinHashMemo struct {
+	spec      joinHashSpec
+	hash      *joinHashTable
+	exprOf    query.Expression // rightVals are exprOf's values per row
+	rightVals []interface{}
+	distinct  map[int]int // column -> distinctColumnValues
+}
+
+// joinHashSpec is what a hash table of the joined rows depends on.
+type joinHashSpec struct {
+	col     int
+	expr    query.Expression
+	fold    foldKind
+	numeric bool
 }
 
 // joinChainFunc joins main rows through a statement's joins.
@@ -133,7 +160,7 @@ type joinedBatch struct {
 // table is not read in batches), and returns the main table's columns. A
 // sink returning errJoinRowsEnough ends the read without an error.
 func (c *Catalog) eachJoinedBatch(stmt *query.SelectStmt, pushed joinFilters, args []interface{}, chain joinChainFunc, sink func(joinedBatch) error) ([]ColumnDef, error) {
-	cache := &joinRightCache{}
+	cache := &joinRightCache{stmt: stmt}
 	mainCols, rows, indexed, err := c.joinMainRowsByIndex(stmt, args)
 	if err != nil {
 		return nil, err
@@ -164,20 +191,29 @@ func (c *Catalog) eachJoinedBatch(stmt *query.SelectStmt, pushed joinFilters, ar
 	cc := c.newCancelCheck()
 	ran := false
 	mainCols = c.joinBaseTable(stmt.From).Columns
+	var split joinSplit
 	_, err = c.scanMainTableRows(stmt.From, c.buildFDWScanOptions(stmt, args), pushed.main, args, joinBatchRows, func(batch [][]interface{}) error {
-		joined, jcols, joffsets, err := chain(mainCols, batch, cache)
-		if err != nil {
-			return err
+		for len(batch) > 0 {
+			part := batch[:split.next(len(batch))]
+			batch = batch[len(part):]
+			joined, jcols, joffsets, err := chain(mainCols, part, cache)
+			if err != nil {
+				return err
+			}
+			if err := cc.err(); err != nil {
+				return err
+			}
+			split.note(len(part), len(joined))
+			ran = true
+			joined, err = c.filterJoinedRows(joined, jcols, stmt.Where, args)
+			if err != nil {
+				return err
+			}
+			if err := sink(joinedBatch{cols: jcols, offsets: joffsets, rows: joined, batched: true, main: len(mainCols)}); err != nil {
+				return err
+			}
 		}
-		if err := cc.err(); err != nil {
-			return err
-		}
-		ran = true
-		joined, err = c.filterJoinedRows(joined, jcols, stmt.Where, args)
-		if err != nil {
-			return err
-		}
-		return sink(joinedBatch{cols: jcols, offsets: joffsets, rows: joined, batched: true, main: len(mainCols)})
+		return nil
 	})
 	if err != nil && !errors.Is(err, errJoinRowsEnough) {
 		return nil, err
@@ -231,4 +267,56 @@ func (c *Catalog) joinedRows(stmt *query.SelectStmt, pushed joinFilters, args []
 		return nil, nil, nil, nil, err
 	}
 	return mainCols, out, cols, offsets, nil
+}
+
+// distinctValues is distinctColumnValues(rows, col), kept in m.
+func (m *joinHashMemo) distinctValues(rows [][]interface{}, col int) int {
+	if m == nil {
+		return distinctColumnValues(rows, col)
+	}
+	if n, ok := m.distinct[col]; ok {
+		return n
+	}
+	n := distinctColumnValues(rows, col)
+	if m.distinct == nil {
+		m.distinct = map[int]int{}
+	}
+	m.distinct[col] = n
+	return n
+}
+
+// joinSplit sizes the parts of a batch of main rows joined at once by the
+// rows joining gave per main row so far, so a part joins to about
+// joinPartRows rows: a main row meeting 1,000 rows made a 4,096-row batch
+// 4M joined rows (1.8 GB) before the WHERE and the sink saw any.
+type joinSplit struct {
+	in, out int
+}
+
+const (
+	joinPartRows  = 65536
+	joinProbeRows = 256 // the first part, before any rate is known
+)
+
+func (s *joinSplit) next(n int) int {
+	want := joinProbeRows
+	if s.in > 0 {
+		rate := s.out / s.in
+		if rate < 1 {
+			rate = 1
+		}
+		want = joinPartRows / rate
+	}
+	if want < 1 {
+		want = 1
+	}
+	if want > n {
+		want = n
+	}
+	return want
+}
+
+func (s *joinSplit) note(in, out int) {
+	s.in += in
+	s.out += out
 }

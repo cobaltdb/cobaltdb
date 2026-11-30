@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Joins with a table no index serves use less memory and time: the rows
+  kept of such a table hold only the columns the statement reads, its
+  hash table is built once for all batches of main rows (keyed by 64-bit
+  hashes, chained per row) instead of once per batch, and a batch whose
+  rows meet many rows each is joined in parts of about 65,536 joined
+  rows. 1,000 x 1,000,000 rows on an expression: 890 -> 418 MB; a
+  1M-row table joined to 100,000 of its own rows: 26.8 -> 3.4 s; a join
+  giving 10M rows to COUNT(*): 1.8 GB -> 441 MB.
 - A join whose ON equality compares an expression of the joined table
   with one of the left tables (`t.id % 1000 = t2.id`) is a hash join
   instead of a nested loop: 598 s -> 2.6 s for 1,000 x 1,000,000 rows.
