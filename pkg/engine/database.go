@@ -1280,11 +1280,17 @@ func (db *DB) query(ctx context.Context, sqlText string, stmt query.Statement, a
 		}
 		return rows, err
 	case *query.UnionStmt:
-		rows, err := db.executeUnion(ctx, s, args)
+		var rows *Rows
+		var err error
+		if streamer := db.claimUnionStreamer(ctx, s); streamer != nil {
+			rows, err = db.executeUnionStreamed(ctx, s, args, streamer) // union_stream.go
+		} else {
+			rows, err = db.executeUnion(ctx, s, args)
+		}
 		if db.auditLogger != nil {
 			var rowCount int64
 			if rows != nil {
-				rowCount = int64(len(rows.rows))
+				rowCount = rows.rowCount()
 			}
 			db.auditLogger.LogQuery(auditUser(ctx), "SELECT", time.Since(start), rowCount, err)
 		}
@@ -1640,31 +1646,28 @@ func (db *DB) executeUnion(ctx context.Context, stmt *query.UnionStmt, args []in
 }
 
 func (db *DB) executeUnionOnce(ctx context.Context, stmt *query.UnionStmt, args []interface{}) (*Rows, error) {
-	// Execute left side
-	var leftRows *Rows
-	var err error
-	switch l := stmt.Left.(type) {
-	case *query.SelectStmt:
-		leftRows, err = db.executeSelect(ctx, l, args)
-	case *query.UnionStmt:
-		leftRows, err = db.executeUnion(ctx, l, args)
-	default:
-		return nil, fmt.Errorf("unsupported left side of set operation: %T", stmt.Left)
+	return db.unionOf(stmt, args, func(s *query.SelectStmt) (*Rows, error) {
+		return db.executeSelect(ctx, s, args)
+	})
+}
+
+// unionOf combines the results of a set operation's branches, which
+// branch gives.
+func (db *DB) unionOf(stmt *query.UnionStmt, args []interface{}, branch func(*query.SelectStmt) (*Rows, error)) (*Rows, error) {
+	side := func(s query.Statement, which string) (*Rows, error) {
+		switch x := s.(type) {
+		case *query.SelectStmt:
+			return branch(x)
+		case *query.UnionStmt:
+			return db.unionOf(x, args, branch)
+		}
+		return nil, fmt.Errorf("unsupported %s side of set operation: %T", which, s)
 	}
+	leftRows, err := side(stmt.Left, "left")
 	if err != nil {
 		return nil, err
 	}
-
-	// Execute right side
-	var rightRows *Rows
-	switch r := stmt.Right.(type) {
-	case *query.SelectStmt:
-		rightRows, err = db.executeSelect(ctx, r, args)
-	case *query.UnionStmt:
-		rightRows, err = db.executeUnion(ctx, r, args)
-	default:
-		return nil, fmt.Errorf("unsupported right side of set operation: %T", stmt.Right)
-	}
+	rightRows, err := side(stmt.Right, "right")
 	if err != nil {
 		return nil, err
 	}
@@ -1790,6 +1793,18 @@ func (db *DB) executeUnionOnce(ctx context.Context, stmt *query.UnionStmt, args 
 		}
 	}
 
+	declTypes := setOpDeclTypes(stmt, columns, leftRows, rightRows)
+	widenSetOpDates(combined, declTypes)
+	return &Rows{
+		columns:   columns,
+		declTypes: declTypes,
+		rows:      combined,
+		pos:       0,
+	}, nil
+}
+
+// setOpDeclTypes is a set operation's column types from its sides'.
+func setOpDeclTypes(stmt *query.UnionStmt, columns []string, leftRows, rightRows *Rows) []string {
 	// A column keeps the declared type both sides agree on (a JSON
 	// extraction stays one, so its strings are sent quoted).
 	// A side whose column is NULL in every branch takes the other's type,
@@ -1829,13 +1844,7 @@ func (db *DB) executeUnionOnce(ctx context.Context, stmt *query.UnionStmt, args 
 			declTypes[i] = t
 		}
 	}
-	widenSetOpDates(combined, declTypes)
-	return &Rows{
-		columns:   columns,
-		declTypes: declTypes,
-		rows:      combined,
-		pos:       0,
-	}, nil
+	return declTypes
 }
 
 // integerValues reports whether column i holds integers only (NULLs

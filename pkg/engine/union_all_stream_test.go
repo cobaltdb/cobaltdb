@@ -1,0 +1,104 @@
+package engine
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
+
+// A large top-level UNION ALL goes to the streamer branch by branch, each
+// row converted as the combined result converts it (a number side of a
+// text column becomes text, DATE values of a DATETIME column are
+// widened), with LIMIT/OFFSET across branches; small unions, unions whose
+// types depend on values and other set operations return their rows as
+// before. Each gives the rows and column types SetUnionAllStreaming(false)
+// gives.
+func TestUnionAllStreamsLargeResults(t *testing.T) {
+	db, ctx := streamTestDB(t)
+	must := func(q string) {
+		t.Helper()
+		if _, err := db.Exec(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	must("CREATE TABLE other (id INT PRIMARY KEY, d DATE, dt DATETIME, m DECIMAL(6,2), name VARCHAR(10))")
+	for i := 0; i < 6000; i += 1000 {
+		var sb strings.Builder
+		sb.WriteString("INSERT INTO other VALUES ")
+		for j := i; j < i+1000; j++ {
+			if j > i {
+				sb.WriteString(",")
+			}
+			fmt.Fprintf(&sb, "(%d, '2024-01-%02d', '2024-02-01 10:%02d:00', %d.5, 'n%d')", j, j%28+1, j%60, j%1000, j)
+		}
+		must(sb.String())
+	}
+	cases := []struct {
+		q      string
+		stream bool
+	}{
+		{"SELECT * FROM big UNION ALL SELECT * FROM big", true},
+		{"SELECT id, s FROM big UNION ALL SELECT id, s FROM big WHERE id < 5000 UNION ALL SELECT v, s FROM big WHERE id < 10", true},
+		{"SELECT id, s FROM big UNION ALL SELECT id, name FROM other UNION ALL SELECT v, s FROM big WHERE id < 10", false}, // VARCHAR(20) with (10): typed by values above
+		{"SELECT id, s FROM big UNION ALL SELECT id, name FROM other LIMIT 3000 OFFSET 9000", true},
+		{"SELECT id FROM big UNION ALL SELECT id FROM other LIMIT 5", true},
+		{"SELECT s FROM big UNION ALL SELECT m FROM other", true},     // DECIMAL side as text
+		{"SELECT id FROM big UNION ALL SELECT name FROM other", true}, // INT side as text
+		{"SELECT d FROM other UNION ALL SELECT dt FROM other UNION ALL SELECT d FROM other WHERE id < 7000", true},
+		{"SELECT id, NULL FROM big UNION ALL SELECT id, dt FROM other", true},
+		{"SELECT v, COUNT(*) FROM big GROUP BY v UNION ALL SELECT id, 1 FROM big", true}, // a branch the catalog does not stream
+		{"SELECT id FROM big WHERE id < 100 UNION ALL SELECT id FROM other WHERE id < 100", false},
+		{"SELECT ELT(1, s) FROM big UNION ALL SELECT m FROM other", false}, // an untyped side: typed by its values
+		{"SELECT id FROM big UNION SELECT id FROM other", false},
+		{"SELECT id FROM big UNION ALL SELECT id FROM other ORDER BY id DESC", false},
+	}
+	for _, c := range cases {
+		restore := SetUnionAllStreaming(false)
+		want := materialized(t, db, ctx, c.q)
+		wantRows, err := db.Query(ctx, c.q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantTypes := fmt.Sprint(wantRows.columns, wantRows.declTypes)
+		wantRows.Close()
+		restore()
+
+		f := &fakeStreamer{}
+		rows, err := db.Query(WithRowStreamer(ctx, f), c.q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.count = rows.rowCount()
+		gotTypes := fmt.Sprint(rows.columns, rows.declTypes)
+		got := f.rows
+		if !rows.Streamed() {
+			got = nil
+			for _, r := range rows.rows {
+				got = append(got, fmt.Sprintf("%v", r))
+			}
+		}
+		rows.Close()
+		if rows.Streamed() != c.stream {
+			t.Errorf("%s: streamed %v, want %v", c.q, rows.Streamed(), c.stream)
+		}
+		if gotTypes != wantTypes {
+			t.Errorf("%s: columns and types %s, want %s", c.q, gotTypes, wantTypes)
+		}
+		if strings.Join(got, "\n") != strings.Join(want, "\n") {
+			t.Errorf("%s: %d rows differ from the combined %d", c.q, len(got), len(want))
+			for i := range got {
+				if i >= len(want) || got[i] != want[i] {
+					w := "(none)"
+					if i < len(want) {
+						w = want[i]
+					}
+					t.Errorf("first difference at %d: %s, want %s", i, got[i], w)
+					break
+				}
+			}
+		}
+		if c.stream && (f.started != 1 || f.count != int64(len(want))) {
+			t.Errorf("%s: StartRows %d times, count %d of %d", c.q, f.started, f.count, len(want))
+		}
+	}
+}

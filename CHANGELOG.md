@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A large top-level UNION ALL (no ORDER BY; LIMIT/OFFSET allowed) is
+  sent to MySQL clients while it is read instead of being combined in
+  memory first: each branch runs on one read snapshot of the tables, its
+  rows converted as the combined result converts them. Results and
+  column metadata are unchanged; unions whose column types depend on
+  their values, and UNION DISTINCT/INTERSECT/EXCEPT, are combined as
+  before. 1M + 1M rows: 1.77 GB -> 90 MB peak.
 - Rebuilding a table's indexes (REINDEX, REPAIR TABLE, MODIFY of an
   indexed column, rollbacks of ALTER TABLE) merges the rebuilt entries,
   sorted, with the index instead of deleting every key and writing the

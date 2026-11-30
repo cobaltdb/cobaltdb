@@ -79,36 +79,61 @@ func setOpNumberText(v interface{}, scale int) interface{} {
 	return v
 }
 
-// textSetOpColumns converts the number side of each text/number column
-// of a set operation to text (copying the rows it changes).
-func textSetOpColumns(left, right *Rows) (*Rows, *Rows) {
+// setOpConv is a set operation column whose number side becomes text.
+type setOpConv struct {
+	col   int
+	scale int  // the number side's DECIMAL scale (-1: none)
+	right bool // the right side is the number side
+}
+
+// textSetOpConversions lists the text/number columns of a set operation.
+func textSetOpConversions(left, right *Rows) []setOpConv {
+	var out []setOpConv
 	for i := range left.columns {
 		lk, rk := setOpSideKind(left, i), setOpSideKind(right, i)
 		if !(lk == setOpText && rk == setOpNumber) && !(lk == setOpNumber && rk == setOpText) {
 			continue
 		}
+		cv := setOpConv{col: i, scale: -1, right: rk == setOpNumber}
 		side := left
-		if rk == setOpNumber {
+		if cv.right {
 			side = right
 		}
-		scale := -1
 		if i < len(side.declTypes) {
 			if s, ok := decimalTypeScale(side.declTypes[i]); ok {
-				scale = s
+				cv.scale = s
 			}
+		}
+		out = append(out, cv)
+	}
+	return out
+}
+
+// convertRow applies cv to row in place.
+func (cv setOpConv) convertRow(row []interface{}) {
+	if cv.col < len(row) && row[cv.col] != nil {
+		row[cv.col] = setOpNumberText(row[cv.col], cv.scale)
+	}
+}
+
+// textSetOpColumns converts the number side of each text/number column
+// of a set operation to text (copying the rows it changes).
+func textSetOpColumns(left, right *Rows) (*Rows, *Rows) {
+	for _, cv := range textSetOpConversions(left, right) {
+		side := left
+		if cv.right {
+			side = right
 		}
 		converted := &Rows{columns: side.columns, declTypes: side.declTypes, rows: make([][]interface{}, len(side.rows))}
 		for j, row := range side.rows {
 			copied := append([]interface{}(nil), row...)
-			if i < len(copied) && copied[i] != nil {
-				copied[i] = setOpNumberText(copied[i], scale)
-			}
+			cv.convertRow(copied)
 			converted.rows[j] = copied
 		}
-		if side == left {
-			left = converted
-		} else {
+		if cv.right {
 			right = converted
+		} else {
+			left = converted
 		}
 	}
 	return left, right

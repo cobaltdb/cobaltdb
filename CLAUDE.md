@@ -2181,7 +2181,15 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `streamFirstRows`; `TestStreamedOrderBySortsExternally`); past them
   it reruns on a read snapshot and streams (`streamSink`). Rows reach the
   client while the statement runs, so the scan must not hold c.mu, and a
-  statement that already sent rows is never rerun. `Rows.Streamed`
+  statement that already sent rows is never rerun. A top-level UNION
+  ALL chain (no ORDER BY below or at the top, no DISTINCT) streams the
+  same way (`executeUnionStreamed`, `union_stream.go`): branch probes,
+  then every branch on one snapshot, each row converted by its path's
+  nodes (`unionBranch.convert`: `setOpConv` text conversions and
+  `widenSetOpDates`), only when every node's sides are typed by declared
+  types (`unionStreamMeta`); small ones are combined from the probes
+  (`unionOf`, which `executeUnionOnce` shares; `SetUnionAllStreaming`,
+  `TestUnionAllStreamsLargeResults`). `Rows.Streamed`
   results carry only a count (`rowCount`: FOUND_ROWS, audit).
   COM_STMT_EXECUTE without a cursor passes `binaryRowStreamer`, which
   returns `engine.ErrStreamDeclined` from StartRows unless every
