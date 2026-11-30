@@ -134,10 +134,23 @@ func (c *Catalog) Delete(ctx context.Context, stmt *query.DeleteStmt, args []int
 		c.mu.RUnlock()
 		return 0, 0, err
 	}
+	var flush func([]deleteEntry) error
+	scanStart := 0
+	if ts != nil && c.deleteStreams(table, stmt) {
+		scanStart = ts.pendingLen()
+		flush = func(chunk []deleteEntry) error {
+			c.mu.RLock()
+			defer c.mu.RUnlock()
+			return c.bufferDeleteEntries(ctx, table, stmt, chunk, ts)
+		}
+	}
 	c.mu.RUnlock()
 
-	entries, rowsAffected, err := c.scanDeleteEntries(ctx, stmt, args, snap, ts)
+	entries, rowsAffected, err := c.scanDeleteEntries(ctx, stmt, args, snap, ts, flush)
 	if err != nil {
+		if flush != nil && ts.pendingLen() > scanStart {
+			ts.truncatePending(scanStart)
+		}
 		return 0, rowsAffected, err
 	}
 	c.orderDeleteEntries(table, stmt.OrderBy, entries, args)
@@ -148,6 +161,9 @@ func (c *Catalog) Delete(ctx context.Context, stmt *query.DeleteStmt, args []int
 	pendingWriteStartPos := 0
 	if ts != nil {
 		pendingWriteStartPos = ts.pendingLen()
+		if flush != nil {
+			pendingWriteStartPos = scanStart // the chunks written already
+		}
 	}
 
 	var returningRows [][]interface{}
@@ -206,7 +222,11 @@ func (c *Catalog) buildDeleteSnapshot(table *TableDef, stmt *query.DeleteStmt, a
 	return snap, nil
 }
 
-func (c *Catalog) scanDeleteEntries(ctx context.Context, stmt *query.DeleteStmt, args []interface{}, snap *deleteSnapshot, ts *catalogTxnState) ([]deleteEntry, int64, error) {
+// scanDeleteEntries returns the matched rows' entries. With flush, it
+// hands them over every updateChunkRows rows (flush buffers them) and
+// returns the rest; it then reads the transaction's pending writes as
+// they were before its first chunk (deleteStreams).
+func (c *Catalog) scanDeleteEntries(ctx context.Context, stmt *query.DeleteStmt, args []interface{}, snap *deleteSnapshot, ts *catalogTxnState, flush func([]deleteEntry) error) ([]deleteEntry, int64, error) {
 	table := snap.table
 	trees := snap.trees
 	treeNames := snap.treeNames
@@ -216,6 +236,18 @@ func (c *Catalog) scanDeleteEntries(ctx context.Context, stmt *query.DeleteStmt,
 
 	var entries []deleteEntry
 	rowsAffected := int64(0)
+	// chunk writes out the entries collected so far.
+	chunk := func() error {
+		if flush == nil || len(entries) < updateChunkRows {
+			return nil
+		}
+		if err := flush(entries); err != nil {
+			return err
+		}
+		deleteChunks.Add(1)
+		entries = make([]deleteEntry, 0, updateChunkRows)
+		return nil
+	}
 
 	for i, tree := range trees {
 		treeName := treeNames[i]
@@ -223,6 +255,15 @@ func (c *Catalog) scanDeleteEntries(ctx context.Context, stmt *query.DeleteStmt,
 		var pendingKeys *pendingTreeWrites
 		if ts != nil {
 			pendingKeys = ts.getPendingWriteMap()[treeName]
+		}
+		// The keys written before the statement, when its chunks will
+		// write more: they are the pending keys the scan may still meet
+		// after the table's keys.
+		var pendingBefore []string
+		if flush != nil && pendingKeys.size() > 0 {
+			for k := range pendingKeys.keys() {
+				pendingBefore = append(pendingBefore, k)
+			}
 		}
 
 		if useIndex {
@@ -244,6 +285,9 @@ func (c *Catalog) scanDeleteEntries(ctx context.Context, stmt *query.DeleteStmt,
 					continue
 				}
 				if err := c.processDeleteRow(ctx, table, tree, treeName, key, valueData, stmt, args, &entries, &rowsAffected); err != nil {
+					return entries, rowsAffected, err
+				}
+				if err := chunk(); err != nil {
 					return entries, rowsAffected, err
 				}
 			}
@@ -309,13 +353,25 @@ func (c *Catalog) scanDeleteEntries(ctx context.Context, stmt *query.DeleteStmt,
 
 			entries = append(entries, deleteEntry{key: keyCopy, value: valueCopy, row: row, version: version, treeName: treeName})
 			rowsAffected++
+			if err := chunk(); err != nil {
+				iter.Close()
+				return entries, rowsAffected, err
+			}
 		}
 		iter.Close()
 
 		var pendingKeyList []string
-		for k := range pendingKeys.keys() {
-			if !seenPending[k] {
-				pendingKeyList = append(pendingKeyList, k)
+		if flush != nil {
+			for _, k := range pendingBefore {
+				if !seenPending[k] {
+					pendingKeyList = append(pendingKeyList, k)
+				}
+			}
+		} else {
+			for k := range pendingKeys.keys() {
+				if !seenPending[k] {
+					pendingKeyList = append(pendingKeyList, k)
+				}
 			}
 		}
 		sort.Strings(pendingKeyList)
@@ -348,6 +404,9 @@ func (c *Catalog) scanDeleteEntries(ctx context.Context, stmt *query.DeleteStmt,
 				copy(valueCopy, valueData)
 				entries = append(entries, deleteEntry{key: keyCopy, value: valueCopy, row: row, version: version, treeName: treeName})
 				rowsAffected++
+				if err := chunk(); err != nil {
+					return entries, rowsAffected, err
+				}
 			}
 		}
 	}
@@ -414,7 +473,7 @@ func (c *Catalog) deleteLocked(ctx context.Context, stmt *query.DeleteStmt, args
 		}
 		snap.indexedRows, snap.useIndex = indexedRows, useIndex
 	}
-	entries, rowsAffected, err := c.scanDeleteEntries(ctx, stmt, args, snap, ts)
+	entries, rowsAffected, err := c.scanDeleteEntries(ctx, stmt, args, snap, ts, nil)
 	if err != nil {
 		return 0, rowsAffected, err
 	}

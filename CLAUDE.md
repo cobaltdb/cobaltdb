@@ -2122,6 +2122,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   transaction's pending keys as they were before its chunks
   (`pendingBefore`), and a failure truncates the chunks written.
   `SetUpdateStreaming` turns it off (`TestChunkedUpdateMatchesCollectedUpdate`).
+  DELETE does the same (`deleteStreams`, `catalog_delete_stream.go`:
+  no DELETE triggers, RETURNING, ORDER BY, partitions, subqueries,
+  stored functions or RLS, and no foreign key referencing the table;
+  `SetDeleteStreaming`, `TestChunkedDeleteMatchesCollectedDelete`).
 - **Streamed results** — the MySQL text protocol passes a RowStreamer
   (`engine.WithRowStreamer`, `textRowStreamer`/`textResultWriter` in
   `pkg/protocol/mysql.go`); `DB.query` claims it once for the top-level

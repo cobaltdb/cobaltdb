@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A large DELETE writes its row deletions in chunks of 4,096 while it
+  scans, under the conditions chunked UPDATEs have (no DELETE triggers,
+  RETURNING, ORDER BY, partitioning, subqueries, stored functions or
+  row-level security) and when no foreign key references the table. 1M-row
+  table: `DELETE FROM t WHERE id % 2 = 0` 1.41 GB -> 742 MB peak.
 - A large UPDATE writes its rows in chunks of 4,096 while it scans
   instead of collecting every matched row first, when nothing it
   evaluates per row can read what it writes: no triggers, RETURNING,
