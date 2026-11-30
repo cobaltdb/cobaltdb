@@ -312,7 +312,12 @@ go test ./pkg/query/ -bench=. -benchmem
 - **Unordered scans** - `Scan(nil, nil)` copies and sorts the whole tree (over half of a full scan's time). Results that do not depend on row order use `scanUnordered` (`BTree.ScanUnordered`, one shard copied at a time): COUNT, MIN/MAX and integer SUM/AVG. Float SUM/AVG keep table order so their last bits are reproducible.
 - **DISTINCT** - a single-table DISTINCT without ORDER BY, windows or RLS drops repeated rows in the scan (`distinctScan`, `catalog_distinct_scan.go`: first row of each folded value, kept rows detached; the post-processing pass then skips it, `distinctInScan`), so LIMIT stops early and the rows may stream; `TestDistinctScanMatchesPostPass` compares it with `SetDistinctScan(false)`.
 - **LIMIT/OFFSET** - Early termination in iterate loop when no ORDER BY/window functions or DISTINCT outside the scan (full scans, index candidate lists and materialized views alike); with ORDER BY a single-table scan keeps LIMIT + OFFSET rows in a heap (`scanTopN`, `catalog_order_topn.go`, ordered by `rowOrder`, which `applyOrderBy` also uses; ties by scan position, the later first for `indexBackwardTies`; rows returned in scan order for the post-processing sort; not with DISTINCT, windows or RLS; `TestOrderLimitTopNMatchesFullSort`)
-- **Hash JOIN** - `hashJoinKey()` uses `strconv` instead of `fmt.Sprintf` for key generation; integral numbers (int64, whole doubles, integer texts) key as exact integers (`floatJoinKey`, `canonicalJoinString`)
+- **Hash JOIN** - `hashJoinKey()` uses `strconv` instead of `fmt.Sprintf` for key generation; integral numbers (int64, whole doubles, integer texts) key as exact integers (`floatJoinKey`, `canonicalJoinString`); `executeJoinPass` hashes an ON equality of two columns, of the joined
+  table's column and a left-side expression (`detectExprEqualityJoin`), or
+  of two one-side expressions (`detectExprPairEqualityJoin`, the joined
+  side evaluated once per row); expression joins key both sides by
+  number when the values mix text and numbers (`joinValueKinds`) and
+  always confirm pairs with the whole ON
 - **JSONPath** - `getCachedJSONPath()` caches parsed paths in `sync.Map`
 
 ### Catalog.mu Lock Contention

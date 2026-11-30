@@ -532,20 +532,27 @@ func joinEquality(e query.Expression, alias string, table *TableDef) (string, qu
 // arithmetic, a CAST or a deterministic string function of those
 // (`o2.id = o.id + 1`, `u.email = LOWER(i.email)`).
 func leftSideOnly(e query.Expression, alias string) bool {
+	return oneSideOnly(e, func(table string) bool { return !strings.EqualFold(table, alias) })
+}
+
+// oneSideOnly reports whether e is a column of a table side accepts, a
+// literal or a placeholder, or arithmetic, a CAST or a deterministic
+// string function of those.
+func oneSideOnly(e query.Expression, side func(table string) bool) bool {
 	switch x := e.(type) {
 	case *query.QualifiedIdentifier:
-		return !strings.EqualFold(x.Table, alias)
+		return side(x.Table)
 	case *query.NumberLiteral, *query.StringLiteral, *query.PlaceholderExpr:
 		return true
 	case *query.BinaryExpr:
 		switch x.Operator {
 		case query.TokenPlus, query.TokenMinus, query.TokenStar, query.TokenSlash, query.TokenPercent, query.TokenConcat:
-			return leftSideOnly(x.Left, alias) && leftSideOnly(x.Right, alias)
+			return oneSideOnly(x.Left, side) && oneSideOnly(x.Right, side)
 		}
 	case *query.UnaryExpr:
-		return x.Operator == query.TokenMinus && leftSideOnly(x.Expr, alias)
+		return x.Operator == query.TokenMinus && oneSideOnly(x.Expr, side)
 	case *query.CastExpr:
-		return leftSideOnly(x.Expr, alias)
+		return oneSideOnly(x.Expr, side)
 	case *query.FunctionCall:
 		switch strings.ToUpper(x.Name) {
 		case "LOWER", "UPPER", "LCASE", "UCASE", "TRIM", "LTRIM", "RTRIM", "CONCAT", "COALESCE", "IFNULL", "ABS":
@@ -553,7 +560,7 @@ func leftSideOnly(e query.Expression, alias string) bool {
 				return false
 			}
 			for _, a := range x.Args {
-				if !leftSideOnly(a, alias) {
+				if !oneSideOnly(a, side) {
 					return false
 				}
 			}
@@ -561,6 +568,48 @@ func leftSideOnly(e query.Expression, alias string) bool {
 		}
 	}
 	return false
+}
+
+// rightColumnsOnly reports whether e reads the joined table (alias) and
+// only its columns in rightCols, in an expression shape oneSideOnly
+// accepts.
+func rightColumnsOnly(e query.Expression, alias string, rightCols []ColumnDef) bool {
+	reads := false
+	ok := oneSideOnly(e, func(table string) bool { return strings.EqualFold(table, alias) })
+	if !ok {
+		return false
+	}
+	var walk func(query.Expression) bool
+	walk = func(e query.Expression) bool {
+		switch x := e.(type) {
+		case *query.QualifiedIdentifier:
+			reads = true
+			return columnIndexByName(rightCols, x.Column) >= 0
+		case *query.BinaryExpr:
+			return walk(x.Left) && walk(x.Right)
+		case *query.UnaryExpr:
+			return walk(x.Expr)
+		case *query.CastExpr:
+			return walk(x.Expr)
+		case *query.FunctionCall:
+			for _, a := range x.Args {
+				if !walk(a) {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	return walk(e) && reads
+}
+
+func columnIndexByName(cols []ColumnDef, name string) int {
+	for i := range cols {
+		if strings.EqualFold(cols[i].Name, name) {
+			return i
+		}
+	}
+	return -1
 }
 
 // leftColumnsResolve reports whether every column e references is one of
@@ -616,6 +665,24 @@ func detectExprEqualityJoin(cond query.Expression, leftCols, rightCols []ColumnD
 		}
 	}
 	return nil, 0, false
+}
+
+// detectExprPairEqualityJoin recognizes `<expression of the joined
+// table> = <expression of the left tables>` (either way round, the joined
+// side not a plain column: detectExprEqualityJoin has those) for a hash
+// join keyed by the two values: `t.id % 1000 = t2.id` ran the nested loop,
+// 598 s for 1,000 x 1,000,000 rows.
+func detectExprPairEqualityJoin(cond query.Expression, leftCols, rightCols []ColumnDef, alias string) (left, right query.Expression, ok bool) {
+	b, isBin := cond.(*query.BinaryExpr)
+	if !isBin || b.Operator != query.TokenEq {
+		return nil, nil, false
+	}
+	for _, pair := range [2][2]query.Expression{{b.Left, b.Right}, {b.Right, b.Left}} {
+		if rightColumnsOnly(pair[0], alias, rightCols) && leftSideOnly(pair[1], alias) && leftColumnsResolve(pair[1], leftCols) {
+			return pair[1], pair[0], true
+		}
+	}
+	return nil, nil, false
 }
 
 // JoinMainAccess reports, for EXPLAIN, how a join's main table is read

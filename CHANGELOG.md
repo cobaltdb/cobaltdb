@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A join whose ON equality compares an expression of the joined table
+  with one of the left tables (`t.id % 1000 = t2.id`) is a hash join
+  instead of a nested loop: 598 s -> 2.6 s for 1,000 x 1,000,000 rows.
 - A transaction whose writes spilled to disk checks new keys against a
   Bloom filter of its spilled keys before searching the spill index: a
   1M-row INSERT ... SELECT takes ~18 s instead of ~19.5 s.

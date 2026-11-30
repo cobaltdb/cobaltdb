@@ -1439,17 +1439,92 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 				}
 			}
 		}
+		// <expression of alias> = <expression of the left tables>:
+		// hashed by each side's value per row.
+		var rightExpr query.Expression
+		if !canHashJoin {
+			for _, conj := range andConjuncts(joinCondition) {
+				if leftExpr, rightExpr, canHashJoin = detectExprPairEqualityJoin(conj, combinedColumns, joinTableCols, joinAlias); canHashJoin {
+					residual, leftColIdx, rightColIdx = joinCondition, -1, -1
+					break
+				}
+			}
+		}
 
 		if canHashJoin {
 			fold := joinColumnsFold(combinedColumns, leftColIdx, joinTableCols, rightColIdx)
 			if leftExpr != nil {
 				fold = fold.orFold(c.exprFolds(leftExpr, combinedColumns))
 			}
+			if rightExpr != nil {
+				fold = fold.orFold(c.exprFolds(rightExpr, newCombinedColumns))
+			}
+			// The joined side's values: its column, or its expression
+			// evaluated once per row (over a row whose left part is NULL).
+			var rightVals []interface{}
+			if rightExpr != nil {
+				rightVals = make([]interface{}, len(rightRows))
+				scratch := make([]interface{}, len(combinedColumns)+len(joinTableCols))
+				for ri, joinRow := range rightRows {
+					if cc.canceled() {
+						return nil, nil
+					}
+					copy(scratch[len(combinedColumns):], joinRow)
+					v, err := evaluateExpression(c, scratch, newCombinedColumns, rightExpr, args)
+					if err != nil {
+						return nil, err
+					}
+					rightVals[ri] = v
+				}
+			}
+			rightVal := func(ri int) interface{} {
+				if rightVals != nil {
+					return rightVals[ri]
+				}
+				if rightColIdx < len(rightRows[ri]) {
+					return rightRows[ri][rightColIdx]
+				}
+				return nil
+			}
+			// The left side's values, for an expression evaluated up front.
+			var leftVals []interface{}
+			if leftExpr != nil {
+				leftVals = make([]interface{}, len(intermediateRows))
+				for li, leftRow := range intermediateRows {
+					if cc.canceled() {
+						return nil, nil
+					}
+					v, err := evaluateExpression(c, leftRow, combinedColumns, leftExpr, args)
+					if err != nil {
+						return nil, err
+					}
+					leftVals[li] = v
+				}
+			}
 			// A text column joined with a number compares as numbers
 			// (' 1' and '1abc' equal 1): such a join keys and confirms
-			// the text side by its leading number.
-			numeric := leftExpr == nil && numberAgainstText(
-				firstJoinValue(intermediateRows, leftColIdx), firstJoinValue(rightRows, rightColIdx))
+			// the text side by its leading number. Expressions may give
+			// either per row, so any mix keys both sides by number (the
+			// residual, the whole condition, rejects the extra pairs).
+			var numeric bool
+			if leftExpr == nil && rightExpr == nil {
+				numeric = numberAgainstText(firstJoinValue(intermediateRows, leftColIdx), firstJoinValue(rightRows, rightColIdx))
+			} else {
+				var lk, rk joinValueKinds
+				if leftVals != nil {
+					lk.addAll(leftVals)
+				} else {
+					for _, r := range intermediateRows {
+						if leftColIdx < len(r) {
+							lk.add(r[leftColIdx])
+						}
+					}
+				}
+				for ri := range rightRows {
+					rk.add(rightVal(ri))
+				}
+				numeric = (lk.text && rk.number) || (lk.number && rk.text)
+			}
 			keyOf := func(v interface{}) string {
 				v = fold.fold(v)
 				if numeric {
@@ -1458,12 +1533,12 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 				return hashJoinKey(v)
 			}
 			hashMap := make(map[string][]int)
-			for ri, joinRow := range rightRows {
+			for ri := range rightRows {
 				if cc.canceled() {
 					return nil, nil
 				}
-				if rightColIdx < len(joinRow) && joinRow[rightColIdx] != nil {
-					key := keyOf(joinRow[rightColIdx])
+				if v := rightVal(ri); v != nil {
+					key := keyOf(v)
 					existing := hashMap[key]
 					hashMap[key] = append(existing, ri)
 				}
@@ -1490,18 +1565,14 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 			if isRightJoin {
 				rightMatched = make([]bool, len(rightRows))
 			}
-			for _, leftRow := range intermediateRows {
+			for li, leftRow := range intermediateRows {
 				if cc.canceled() {
 					return nil, nil
 				}
 				matched := false
 				var leftVal interface{}
-				if leftExpr != nil {
-					v, err := evaluateExpression(c, leftRow, combinedColumns, leftExpr, args)
-					if err != nil {
-						return nil, err
-					}
-					leftVal = v
+				if leftVals != nil {
+					leftVal = leftVals[li]
 				} else if leftColIdx < len(leftRow) {
 					leftVal = leftRow[leftColIdx]
 				}
@@ -1514,7 +1585,7 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 							// equality with compareValues semantics so
 							// canonical collisions between distinct values
 							// (e.g. '0123' vs '123' as TEXT) do not join.
-							l, r := fold.fold(leftVal), fold.fold(rightRows[ri][rightColIdx])
+							l, r := fold.fold(leftVal), fold.fold(rightVal(ri))
 							if numeric {
 								l, r = quietArithmeticOperand(l), quietArithmeticOperand(r)
 							}
@@ -3333,6 +3404,28 @@ func firstJoinValue(rows [][]interface{}, col int) interface{} {
 		}
 	}
 	return nil
+}
+
+// joinValueKinds records whether a join side's values include text and
+// numbers.
+type joinValueKinds struct{ text, number bool }
+
+func (k *joinValueKinds) add(v interface{}) {
+	switch v.(type) {
+	case string, StringBox, []byte:
+		k.text = true
+	case int64, int, int32, uint64, float64, query.Decimal, bool:
+		k.number = true
+	}
+}
+
+func (k *joinValueKinds) addAll(vs []interface{}) {
+	for _, v := range vs {
+		k.add(v)
+		if k.text && k.number {
+			return
+		}
+	}
 }
 
 // numberAgainstText reports a join of a number with text, which MySQL
