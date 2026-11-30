@@ -684,9 +684,14 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 	// such as GORM and Sequelize number the rows from it).
 	firstAutoInc := int64(0)
 	valueRows := insertValueSource{values: stmt.Values}
-	if stmt.Select != nil {
+	streamed := stmt.Select != nil && c.insertSelectStreams(stmt, table, snap)
+	if stmt.Select != nil && !streamed {
+		// This path runs without c.mu; the query reads the catalog's maps
+		// (a DDL writes them), as every SELECT does, under it.
 		var err error
+		c.mu.RLock()
 		valueRows.sel, err = c.selectInsertRows(stmt, numInsertCols, args)
+		c.mu.RUnlock()
 		if err != nil {
 			return 0, 0, err
 		}
@@ -741,259 +746,272 @@ func (c *Catalog) insertBufferedLocked(ctx context.Context, stmt *query.InsertSt
 			raise.undo() // the failing row was not stored
 		}
 	}()
-	for rowIdx := 0; rowIdx < valueRows.len(); rowIdx++ {
-		valueRow := valueRows.row(rowIdx)
-		setWarningRow(rowIdx + 1)
-		raise.keep() // the previous row was stored
-		autoIncValue = 0
-		valueRow = c.pinPrimaryKeyValue(table, insertColIndices, numInsertCols, valueRow, args)
-		if len(valueRow) != numInsertCols {
-			// Only `INSERT ... DEFAULT VALUES` may omit values. A short value
-			// list without an explicit column list is rejected (as MySQL does):
-			// the previous AUTO_INCREMENT relaxation positionally misaligned the
-			// row — e.g. `INSERT INTO t VALUES ('alice')` on t(id AUTO_INCREMENT,
-			// name) stored 'alice' in id and NULLed name (silent corruption).
-			defaultValuesRow := len(valueRow) == 0 && len(stmt.Columns) == 0
-			if !defaultValuesRow {
-				insertErr = fmt.Errorf("INSERT has %d columns but %d values", numInsertCols, len(valueRow))
-				break
+	// runRows inserts value rows; base counts the rows before them (a
+	// streamed INSERT ... SELECT runs it per batch, warnings name the row).
+	runRows := func(valueRows insertValueSource, base int) {
+		for rowIdx := 0; rowIdx < valueRows.len(); rowIdx++ {
+			valueRow := valueRows.row(rowIdx)
+			setWarningRow(base + rowIdx + 1)
+			raise.keep() // the previous row was stored
+			autoIncValue = 0
+			valueRow = c.pinPrimaryKeyValue(table, insertColIndices, numInsertCols, valueRow, args)
+			if len(valueRow) != numInsertCols {
+				// Only `INSERT ... DEFAULT VALUES` may omit values. A short value
+				// list without an explicit column list is rejected (as MySQL does):
+				// the previous AUTO_INCREMENT relaxation positionally misaligned the
+				// row — e.g. `INSERT INTO t VALUES ('alice')` on t(id AUTO_INCREMENT,
+				// name) stored 'alice' in id and NULLed name (silent corruption).
+				defaultValuesRow := len(valueRow) == 0 && len(stmt.Columns) == 0
+				if !defaultValuesRow {
+					insertErr = fmt.Errorf("INSERT has %d columns but %d values", numInsertCols, len(valueRow))
+					break
+				}
 			}
-		}
 
-		var key string
-		hasPrimaryKey := false
-		if !compositePK {
-			for _, pkColName := range table.PrimaryKey {
-				valueIdx := -1
-				if insertColIndices != nil {
-					for i, tci := range insertColIndices {
-						if tci >= 0 && strings.EqualFold(table.Columns[tci].Name, pkColName) {
-							valueIdx = i
-							break
+			var key string
+			hasPrimaryKey := false
+			if !compositePK {
+				for _, pkColName := range table.PrimaryKey {
+					valueIdx := -1
+					if insertColIndices != nil {
+						for i, tci := range insertColIndices {
+							if tci >= 0 && strings.EqualFold(table.Columns[tci].Name, pkColName) {
+								valueIdx = i
+								break
+							}
+						}
+					} else {
+						for i := 0; i < numInsertCols && i < len(table.Columns); i++ {
+							if strings.EqualFold(table.Columns[i].Name, pkColName) {
+								valueIdx = i
+								break
+							}
 						}
 					}
-				} else {
-					for i := 0; i < numInsertCols && i < len(table.Columns); i++ {
-						if strings.EqualFold(table.Columns[i].Name, pkColName) {
-							valueIdx = i
-							break
+					if valueIdx < 0 || valueIdx >= len(valueRow) {
+						continue
+					}
+					hasPrimaryKey = true
+					if c.generatesAutoIncrement(table, pkColName, valueRow[valueIdx], args) {
+						continue // 0 or NULL: the next AUTO_INCREMENT value
+					}
+					if k, ok := c.textPrimaryKey(table, pkColName, valueRow[valueIdx], args); ok {
+						key = k
+					} else if numLit, ok := valueRow[valueIdx].(*query.NumberLiteral); ok {
+						k, iv, whole := numberLiteralPKKey(numLit)
+						key = k
+						if whole && !nonKeyAutoIncrement(table) {
+							raise.raise(table, iv)
 						}
-					}
-				}
-				if valueIdx < 0 || valueIdx >= len(valueRow) {
-					continue
-				}
-				hasPrimaryKey = true
-				if c.generatesAutoIncrement(table, pkColName, valueRow[valueIdx], args) {
-					continue // 0 or NULL: the next AUTO_INCREMENT value
-				}
-				if k, ok := c.textPrimaryKey(table, pkColName, valueRow[valueIdx], args); ok {
-					key = k
-				} else if numLit, ok := valueRow[valueIdx].(*query.NumberLiteral); ok {
-					k, iv, whole := numberLiteralPKKey(numLit)
-					key = k
-					if whole && !nonKeyAutoIncrement(table) {
-						raise.raise(table, iv)
-					}
-				} else {
-					val, err := evaluateExpression(c, nil, nil, valueRow[valueIdx], args)
-					if ci := table.GetColumnIndex(pkColName); ci >= 0 {
-						val = hexForColumn(valueRow[valueIdx], &table.Columns[ci], val)
-						val = numericPrimaryKeyValue(&table.Columns[ci], val)
-					}
-					if err == nil && val != nil {
-						if strVal, ok := toString(val); ok {
-							key = "S:" + strVal
-						} else if k, iv, whole, ok := numericPKKey(val); ok {
-							key = k
-							if whole && !nonKeyAutoIncrement(table) {
-								raise.raise(table, iv)
+					} else {
+						val, err := evaluateExpression(c, nil, nil, valueRow[valueIdx], args)
+						if ci := table.GetColumnIndex(pkColName); ci >= 0 {
+							val = hexForColumn(valueRow[valueIdx], &table.Columns[ci], val)
+							val = numericPrimaryKeyValue(&table.Columns[ci], val)
+						}
+						if err == nil && val != nil {
+							if strVal, ok := toString(val); ok {
+								key = "S:" + strVal
+							} else if k, iv, whole, ok := numericPKKey(val); ok {
+								key = k
+								if whole && !nonKeyAutoIncrement(table) {
+									raise.raise(table, iv)
+								}
 							}
 						}
 					}
 				}
+			} else {
+				hasPrimaryKey = true
 			}
-		} else {
-			hasPrimaryKey = true
-		}
 
-		if !compositePK && (!hasPrimaryKey || key == "") {
-			next, nextErr := nextAutoIncrement(table)
-			if nextErr != nil {
-				insertErr = nextErr
-				break
+			if !compositePK && (!hasPrimaryKey || key == "") {
+				next, nextErr := nextAutoIncrement(table)
+				if nextErr != nil {
+					insertErr = nextErr
+					break
+				}
+				autoIncValue = cappedAutoIncrement(table, next)
+				ignored.generated(autoIncValue)
+				key = formatKey(autoIncValue)
+			} else if compositePK || nonKeyAutoIncrement(table) {
+				autoIncValue = c.compositeAutoIncrement(table, insertColIndices, valueRow, args)
 			}
-			autoIncValue = cappedAutoIncrement(table, next)
-			ignored.generated(autoIncValue)
-			key = formatKey(autoIncValue)
-		} else if compositePK || nonKeyAutoIncrement(table) {
-			autoIncValue = c.compositeAutoIncrement(table, insertColIndices, valueRow, args)
-		}
 
-		var rowValues []interface{}
-		if n := len(table.Columns); n <= 8 && ts != nil {
-			rowValues = ts.rowBuf[:n]
-		} else {
-			rowValues = make([]interface{}, n)
-		}
-		if buildErr := c.buildInsertRow(table, insertColIndices, insertColumns, valueRow, args, autoIncValue, rowValues, len(snap.triggers) == 0); buildErr != nil {
-			c.releaseAutoIncrement(table, autoIncValue)
-			insertErr = buildErr
-			break
-		}
-		// BEFORE INSERT triggers run before the row is checked and encoded,
-		// as in MySQL, so SET NEW.col changes what is validated and stored.
-		if len(snap.triggers) > 0 {
-			// A trigger body's own INSERT reuses ts.rowBuf.
-			rowValues = append([]interface{}(nil), rowValues...)
-			if trigErr := c.executeTriggersListLocking(ctx, snap.triggers, "INSERT", "BEFORE", rowValues, nil, table.Columns); trigErr != nil {
-				// The row was never written: InnoDB has not used its value.
+			var rowValues []interface{}
+			if n := len(table.Columns); n <= 8 && ts != nil {
+				rowValues = ts.rowBuf[:n]
+			} else {
+				rowValues = make([]interface{}, n)
+			}
+			if buildErr := c.buildInsertRow(table, insertColIndices, insertColumns, valueRow, args, autoIncValue, rowValues, len(snap.triggers) == 0); buildErr != nil {
 				c.releaseAutoIncrement(table, autoIncValue)
-				insertErr = fmt.Errorf("BEFORE INSERT trigger failed: %w", trigErr)
+				insertErr = buildErr
 				break
 			}
-			if repErr := replaceConflictsAfterTriggers(ctx, table.Name, rowValues); repErr != nil {
-				insertErr = repErr
+			// BEFORE INSERT triggers run before the row is checked and encoded,
+			// as in MySQL, so SET NEW.col changes what is validated and stored.
+			if len(snap.triggers) > 0 {
+				// A trigger body's own INSERT reuses ts.rowBuf.
+				rowValues = append([]interface{}(nil), rowValues...)
+				if trigErr := c.executeTriggersListLocking(ctx, snap.triggers, "INSERT", "BEFORE", rowValues, nil, table.Columns); trigErr != nil {
+					// The row was never written: InnoDB has not used its value.
+					c.releaseAutoIncrement(table, autoIncValue)
+					insertErr = fmt.Errorf("BEFORE INSERT trigger failed: %w", trigErr)
+					break
+				}
+				if repErr := replaceConflictsAfterTriggers(ctx, table.Name, rowValues); repErr != nil {
+					insertErr = repErr
+					break
+				}
+			}
+
+			if allowed, rlsErr := c.checkRowCheckLocked(ctx, stmt.Table, table.Columns, rowValues, security.PolicyInsert); rlsErr != nil {
+				insertErr = fmt.Errorf("RLS policy check failed for INSERT: %w", rlsErr)
+				break
+			} else if !allowed {
+				insertErr = fmt.Errorf("RLS policy denied INSERT on table '%s'", stmt.Table)
 				break
 			}
-		}
 
-		if allowed, rlsErr := c.checkRowCheckLocked(ctx, stmt.Table, table.Columns, rowValues, security.PolicyInsert); rlsErr != nil {
-			insertErr = fmt.Errorf("RLS policy check failed for INSERT: %w", rlsErr)
-			break
-		} else if !allowed {
-			insertErr = fmt.Errorf("RLS policy denied INSERT on table '%s'", stmt.Table)
-			break
-		}
-
-		var skipRow bool
-		// Each row goes to its own partition: routing every row of a
-		// multi-row INSERT by the first row's value put rows into the
-		// wrong partition trees.
-		rowTree, rowTreeName := tree, snap.treeName
-		if table.Partition != nil {
-			var routeErr error
-			if rowTree, rowTreeName, routeErr = c.partitionTreeForRow(table, rowValues); routeErr != nil {
-				return rollbackInsertErr(routeErr)
+			var skipRow bool
+			// Each row goes to its own partition: routing every row of a
+			// multi-row INSERT by the first row's value put rows into the
+			// wrong partition trees.
+			rowTree, rowTreeName := tree, snap.treeName
+			if table.Partition != nil {
+				var routeErr error
+				if rowTree, rowTreeName, routeErr = c.partitionTreeForRow(table, rowValues); routeErr != nil {
+					insertErr = routeErr
+					break
+				}
+				if routeErr = checkInsertPartitions(table, stmt, rowTreeName); routeErr != nil {
+					insertErr = routeErr
+					break
+				}
 			}
-			if routeErr = checkInsertPartitions(table, stmt, rowTreeName); routeErr != nil {
-				return rollbackInsertErr(routeErr)
-			}
-		}
-		key, skipRow, insertErr = c.validateInsertRowSnapshot(table, rowTree, stmt, rowValues, args, compositePK, key, ts, snap.indexes, snap.fkRefs)
-		if insertErr != nil {
-			c.releaseAutoIncrementOnCheck(table, autoIncValue, insertErr)
-			break
-		}
-		if k, ok := c.defaultPrimaryKeyKey(table, rowValues, hasPrimaryKey, compositePK, autoIncValue); ok {
-			key, autoIncValue = k, 0
-		}
-		if skipRow {
-			ignored.skip(c, autoIncValue) // as on the direct path
-			raise.undo()
-			continue
-		}
-
-		var valueData []byte
-		if ts != nil {
-			var err error
-			valueData, err = ts.encodeRowInArena(rowValues, time.Now().Unix())
-			if err != nil {
-				insertErr = err
+			key, skipRow, insertErr = c.validateInsertRowSnapshot(table, rowTree, stmt, rowValues, args, compositePK, key, ts, snap.indexes, snap.fkRefs)
+			if insertErr != nil {
+				c.releaseAutoIncrementOnCheck(table, autoIncValue, insertErr)
 				break
 			}
-		} else {
-			var err error
-			valueData, err = encodeVersionedRow(rowValues, nil)
-			if err != nil {
-				insertErr = err
-				break
+			if k, ok := c.defaultPrimaryKeyKey(table, rowValues, hasPrimaryKey, compositePK, autoIncValue); ok {
+				key, autoIncValue = k, 0
 			}
-		}
-
-		if skip, err := c.resolvePKConflictSnapshot(rowTree, table, stmt, key, snap.pkTrees...); err != nil {
-			insertErr = err
-			break
-		} else if skip {
-			continue
-		}
-		if c.keyInPendingWrites(rowTreeName, key, len(table.Columns)) {
-			if stmt.ConflictAction == query.ConflictIgnore {
-				noteWarning(duplicatePrimaryKeyError(table.Name, key))
+			if skipRow {
+				ignored.skip(c, autoIncValue) // as on the direct path
+				raise.undo()
 				continue
 			}
-			insertErr = duplicatePrimaryKeyError(table.Name, key)
-			break
-		}
 
-		readAbsent := false
-		if table.Partition != nil {
-			for _, partitionTree := range snap.pkTrees {
-				var existingValue []byte
-				if bt, ok := partitionTree.tree.(*btree.BTree); ok {
-					existingValue, _ = bt.GetString(key)
-				} else {
-					existingValue, _ = partitionTree.tree.Get([]byte(key))
+			var valueData []byte
+			if ts != nil {
+				var err error
+				valueData, err = ts.encodeRowInArena(rowValues, time.Now().Unix())
+				if err != nil {
+					insertErr = err
+					break
 				}
-				c.recordManagerReadTs(ts, partitionTree.name, key, existingValue, partitionTree.tree)
-			}
-		} else {
-			var existingValue []byte
-			if bt, ok := rowTree.(*btree.BTree); ok {
-				existingValue, _ = bt.GetString(key)
 			} else {
-				existingValue, _ = rowTree.Get([]byte(key))
+				var err error
+				valueData, err = encodeVersionedRow(rowValues, nil)
+				if err != nil {
+					insertErr = err
+					break
+				}
 			}
-			if existingValue == nil && ts.absentReadOnWrite(rowTreeName, key, rowTree) {
-				readAbsent = true
-			} else {
-				c.recordManagerReadTs(ts, rowTreeName, key, existingValue, rowTree)
+
+			if skip, err := c.resolvePKConflictSnapshot(rowTree, table, stmt, key, snap.pkTrees...); err != nil {
+				insertErr = err
+				break
+			} else if skip {
+				continue
 			}
-		}
-
-		idxUpdates, skipRow, idxErr := c.buildBufferedInsertIndexesSnapshot(table, stmt, key, rowValues, ts, snap.indexes)
-		if idxErr != nil {
-			insertErr = idxErr
-			break
-		}
-		if skipRow {
-			ignored.skip(c, autoIncValue) // an ignored row
-			raise.undo()
-			continue
-		}
-
-		if bufErr := c.appendPendingWriteTs(ts, PendingWrite{
-			TreeName:     rowTreeName,
-			Key:          key,
-			Value:        valueData,
-			IndexUpdates: idxUpdates,
-			readAbsent:   readAbsent,
-		}); bufErr != nil {
-			insertErr = bufErr
-			break
-		}
-
-		var rowCopy []interface{}
-		if needsInsertedRows {
-			rowCopy = make([]interface{}, len(rowValues))
-			copy(rowCopy, rowValues)
-			insertedRows = append(insertedRows, rowCopy)
-		}
-		if firstAutoInc == 0 {
-			firstAutoInc = autoIncValue
-		}
-		noteExplicitInsertID(ctx, table, rowValues, autoIncValue)
-		raiseUnsignedAutoIncrement(table, rowValues)
-		rowsAffected++
-		// AFTER INSERT triggers fire for each row once it is inserted, as
-		// in MySQL, so a trigger reading the table sees the rows inserted
-		// so far, not the whole statement's.
-		if len(snap.triggers) > 0 {
-			if trigErr := c.executeTriggersListLocking(ctx, snap.triggers, "INSERT", "AFTER", rowCopy, nil, table.Columns); trigErr != nil {
-				insertErr = fmt.Errorf("AFTER INSERT trigger failed: %w", trigErr)
+			if c.keyInPendingWrites(rowTreeName, key, len(table.Columns)) {
+				if stmt.ConflictAction == query.ConflictIgnore {
+					noteWarning(duplicatePrimaryKeyError(table.Name, key))
+					continue
+				}
+				insertErr = duplicatePrimaryKeyError(table.Name, key)
 				break
 			}
+
+			readAbsent := false
+			if table.Partition != nil {
+				for _, partitionTree := range snap.pkTrees {
+					var existingValue []byte
+					if bt, ok := partitionTree.tree.(*btree.BTree); ok {
+						existingValue, _ = bt.GetString(key)
+					} else {
+						existingValue, _ = partitionTree.tree.Get([]byte(key))
+					}
+					c.recordManagerReadTs(ts, partitionTree.name, key, existingValue, partitionTree.tree)
+				}
+			} else {
+				var existingValue []byte
+				if bt, ok := rowTree.(*btree.BTree); ok {
+					existingValue, _ = bt.GetString(key)
+				} else {
+					existingValue, _ = rowTree.Get([]byte(key))
+				}
+				if existingValue == nil && ts.absentReadOnWrite(rowTreeName, key, rowTree) {
+					readAbsent = true
+				} else {
+					c.recordManagerReadTs(ts, rowTreeName, key, existingValue, rowTree)
+				}
+			}
+
+			idxUpdates, skipRow, idxErr := c.buildBufferedInsertIndexesSnapshot(table, stmt, key, rowValues, ts, snap.indexes)
+			if idxErr != nil {
+				insertErr = idxErr
+				break
+			}
+			if skipRow {
+				ignored.skip(c, autoIncValue) // an ignored row
+				raise.undo()
+				continue
+			}
+
+			if bufErr := c.appendPendingWriteTs(ts, PendingWrite{
+				TreeName:     rowTreeName,
+				Key:          key,
+				Value:        valueData,
+				IndexUpdates: idxUpdates,
+				readAbsent:   readAbsent,
+			}); bufErr != nil {
+				insertErr = bufErr
+				break
+			}
+
+			var rowCopy []interface{}
+			if needsInsertedRows {
+				rowCopy = make([]interface{}, len(rowValues))
+				copy(rowCopy, rowValues)
+				insertedRows = append(insertedRows, rowCopy)
+			}
+			if firstAutoInc == 0 {
+				firstAutoInc = autoIncValue
+			}
+			noteExplicitInsertID(ctx, table, rowValues, autoIncValue)
+			raiseUnsignedAutoIncrement(table, rowValues)
+			rowsAffected++
+			// AFTER INSERT triggers fire for each row once it is inserted, as
+			// in MySQL, so a trigger reading the table sees the rows inserted
+			// so far, not the whole statement's.
+			if len(snap.triggers) > 0 {
+				if trigErr := c.executeTriggersListLocking(ctx, snap.triggers, "INSERT", "AFTER", rowCopy, nil, table.Columns); trigErr != nil {
+					insertErr = fmt.Errorf("AFTER INSERT trigger failed: %w", trigErr)
+					break
+				}
+			}
 		}
+	}
+	if streamed {
+		if err := c.streamInsertSelect(stmt, numInsertCols, args, &insertErr, runRows); err != nil && insertErr == nil {
+			insertErr = err
+		}
+	} else {
+		runRows(valueRows, 0)
 	}
 
 	if insertErr != nil {
@@ -2809,16 +2827,28 @@ func (c *Catalog) selectInsertRows(stmt *query.InsertStmt, numCols int, args []i
 		return nil, fmt.Errorf("INSERT...SELECT failed: %w", err)
 	}
 	if len(selectCols) != numCols {
-		return nil, fmt.Errorf("INSERT...SELECT column count mismatch: INSERT has %d columns, SELECT returns %d columns", numCols, len(selectCols))
+		return nil, insertSelectColumnCount(numCols, len(selectCols))
 	}
+	r := c.newInsertSelectRows(stmt, numCols, args)
+	r.rows = selectRows
+	return r, nil
+}
+
+func insertSelectColumnCount(insertCols, selectCols int) error {
+	return fmt.Errorf("INSERT...SELECT column count mismatch: INSERT has %d columns, SELECT returns %d columns", insertCols, selectCols)
+}
+
+// newInsertSelectRows returns the conversions of an INSERT ... SELECT's
+// rows to its target columns, without rows.
+func (c *Catalog) newInsertSelectRows(stmt *query.InsertStmt, numCols int, args []interface{}) *insertSelectRows {
 	// A JSON extraction selected into a text column is its JSON text, as
 	// in MySQL (j->'$.k' of "v" stores '"v"'; arrays and objects their
 	// JSON, not the Go form).
-	r := &insertSelectRows{c: c, stmt: stmt, rows: selectRows}
-	r.textFromJSON, r.jsonTargets = c.insertSelectJSONTextColumns(stmt, len(selectCols))
-	r.doubles = c.insertSelectDoubleColumns(stmt, len(selectCols), args)
-	r.temporalTo, r.textTo, r.temporalCtx = c.insertSelectTemporalTargets(stmt, len(selectCols), args)
-	return r, nil
+	r := &insertSelectRows{c: c, stmt: stmt}
+	r.textFromJSON, r.jsonTargets = c.insertSelectJSONTextColumns(stmt, numCols)
+	r.doubles = c.insertSelectDoubleColumns(stmt, numCols, args)
+	r.temporalTo, r.textTo, r.temporalCtx = c.insertSelectTemporalTargets(stmt, numCols, args)
+	return r
 }
 
 // convertSelectToValueRows evaluates an INSERT ... SELECT's query and
@@ -2843,6 +2873,7 @@ type insertSelectRows struct {
 	c            *Catalog
 	stmt         *query.InsertStmt
 	rows         [][]interface{}
+	base         int // rows of the query before rows (a streamed batch)
 	textFromJSON []query.Expression
 	jsonTargets  []*ColumnDef
 	doubles      []bool
@@ -2860,9 +2891,9 @@ func (r *insertSelectRows) row(i int) []query.Expression {
 	exprRow := make([]query.Expression, len(row))
 	for j, val := range row {
 		if r.textFromJSON != nil && r.textFromJSON[j] != nil {
-			if v, ok := jsonTemporalColumnValue(r.textFromJSON[j], r.jsonTargets[j], val, i+1); ok {
+			if v, ok := jsonTemporalColumnValue(r.textFromJSON[j], r.jsonTargets[j], val, r.base+i+1); ok {
 				val = v // a JSON string's text into a DATE/TIME column
-			} else if v, ok := jsonNumericColumnValue(r.textFromJSON[j], r.jsonTargets[j], val, i+1); ok {
+			} else if v, ok := jsonNumericColumnValue(r.textFromJSON[j], r.jsonTargets[j], val, r.base+i+1); ok {
 				val = v
 			} else if r.jsonTargets[j].Type == "TEXT" {
 				val = query.JSONExtractionText(r.textFromJSON[j], val)

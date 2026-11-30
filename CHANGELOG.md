@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- INSERT ... SELECT inserts its query's rows as they are read when the
+  query reads neither the target table nor views of it and the target has
+  no triggers (and the INSERT no RETURNING): a 1M row copy peaked at
+  1.35 GB, now 515 MB. Queries whose shape needs their whole result
+  (ORDER BY, DISTINCT, grouping, joins, subqueries) and copies from the
+  target itself read to the end first, as before (MySQL reads a source
+  that is the target into a temporary table first). The full read now
+  holds the catalog lock for reading, as other SELECTs do.
 - LOAD DATA streams its input instead of reading the file whole: LOCAL
   INFILE content is piped to the parser as the client's packets arrive,
   and server files are read as the rows are loaded, so a file is no longer

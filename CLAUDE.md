@@ -2087,6 +2087,14 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`Catalog.BindTransactionToCurrentGoroutine`), so a `Tx` may be handed
   between goroutines (not used concurrently). A read-only `Tx` refuses
   mutating statements when issued.
+- **Streamed INSERT ... SELECT** — `insertBufferedLocked`'s row loop is
+  a closure (`runRows`, called per batch); when the query reads no table
+  the INSERT writes (`ReadTables`, views expanded) and the target has no
+  triggers or RETURNING (`insertSelectStreams`), `streamInsertSelect`
+  binds a row sink to the query and inserts each batch as it is read
+  (`insertSelectRows.base` numbers the rows); a query the sink does not
+  serve returns its rows, inserted at the end. `SetInsertSelectStreaming`
+  turns it off (`TestInsertSelectStreamingMatchesFullRead`).
 - **Streamed results** — the MySQL text protocol passes a RowStreamer
   (`engine.WithRowStreamer`, `textRowStreamer`/`textResultWriter` in
   `pkg/protocol/mysql.go`); `DB.query` claims it once for the top-level
