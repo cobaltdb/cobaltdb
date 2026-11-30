@@ -2117,7 +2117,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   collects up to `streamFirstRows` (4096) rows through a catalog sink
   (`catalog.BindRowSink`, `catalog_row_stream.go`, matched to the
   statement before `selectLockedInternal`'s rewrites, used only by the
-  outermost call's plain scan: no ORDER BY/windows/hidden
+  outermost call's plain scan (or a nested statement the catalog binds
+  a sink for itself, scanned with the lock held: a derived UNION's
+  right side, `unionDistinct`, `catalog_union_stream.go`, which keeps a
+  hashed row set, `rowDedupe`, and holds right rows only until each
+  text/number column's right kind is known; `SetUnionStreaming`,
+  `TestDerivedUnionStreamsRightSide`): no ORDER BY/windows/hidden
   columns/subqueries/RLS, DISTINCT only when the scan applies it,
   OFFSET/LIMIT applied by `rowStream`; with ORDER BY, no DISTINCT and a
   page past `maxStreamTopNRows`, the rows go through `sortedScan`,

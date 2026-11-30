@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- UNION (distinct) in a derived table or CTE uses less memory: the right
+  side, when it is a single SELECT, is read a batch at a time into the
+  result instead of held whole, and duplicates are found through 64-bit
+  hashes of the rows' keys instead of a key string per row. 1M rows,
+  `SELECT COUNT(*) FROM (SELECT * FROM t UNION SELECT * FROM t) u`:
+  2.9 GB -> 1.08 GB.
 - New server setting `-memory-limit` / `[server] memory_limit` (e.g.
   `2G`, `512M`, at least 64M): the Go runtime's soft memory limit. The
   server's heap grows to about twice its live data between collections;

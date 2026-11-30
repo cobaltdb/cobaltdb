@@ -1404,10 +1404,10 @@ func (cat *Catalog) selectUnlocked(snap TableSnapshot, stmt *query.SelectStmt, a
 func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interface{}, canReleaseLock bool) ([]string, [][]interface{}, error) {
 	// The sink bound for this statement (catalog_row_stream.go), looked up
 	// before the rewrites below copy it.
-	var sink *rowSinkBinding
-	if canReleaseLock {
-		sink = cat.boundRowSink(stmt)
-	}
+	// A nested statement (canReleaseLock false) finds a sink bound for it
+	// too: the catalog's own consumers (a derived UNION's right side,
+	// catalog_union_stream.go), which scan with the lock held.
+	sink := cat.boundRowSink(stmt)
 	if stmt.Rollup && len(stmt.GroupBy) > 0 {
 		return cat.selectRollup(stmt, args)
 	}
@@ -1885,12 +1885,13 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	// A statement whose rows need only OFFSET and LIMIT after the scan
 	// may pass them to a bound sink (catalog_row_stream.go). The scan runs
 	// without the catalog lock, since the sink may wait for a client.
-	if sink != nil && canUnlock && len(stmt.OrderBy) == 0 && (!stmt.Distinct || cat.distinctInScan(stmt, hasWindowFuncs)) && !hasWindowFuncs && hiddenOrderByCols == 0 && !collectFullRows && !(cat.enableRLS && cat.rlsManager != nil) {
+	sinkOK := sink != nil && (canUnlock || !canReleaseLock)
+	if sinkOK && len(stmt.OrderBy) == 0 && (!stmt.Distinct || cat.distinctInScan(stmt, hasWindowFuncs)) && !hasWindowFuncs && hiddenOrderByCols == 0 && !collectFullRows && !(cat.enableRLS && cat.rlsManager != nil) {
 		tableSnapshot.Sink = sink.sink
 	}
 	// One with an ORDER BY (and no DISTINCT) passes them sorted, through
 	// an external sort past sortSpillBytes (catalog_order_spill.go).
-	if sink != nil && canUnlock && len(stmt.OrderBy) > 0 && !stmt.Distinct && !hasWindowFuncs && !collectFullRows && !(cat.enableRLS && cat.rlsManager != nil) {
+	if sinkOK && len(stmt.OrderBy) > 0 && !stmt.Distinct && !hasWindowFuncs && !collectFullRows && !(cat.enableRLS && cat.rlsManager != nil) {
 		tableSnapshot.Sink = sink.sink
 		tableSnapshot.sortSink = sink
 		tableSnapshot.hiddenOrderBy = hiddenOrderByCols

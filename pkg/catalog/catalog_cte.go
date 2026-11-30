@@ -341,6 +341,23 @@ func (c *Catalog) executeCTEUnion(stmt *query.UnionStmt, args []interface{}) ([]
 	if err != nil {
 		return nil, nil, err
 	}
+	// UNION (distinct) streams its right side into a hashed row set
+	// (catalog_union_stream.go).
+	if stmt.Op != query.SetOpIntersect && stmt.Op != query.SetOpExcept && !stmt.All && !unionStreamOff.Load() {
+		folds := c.setOpFolds(stmt)
+		rightCols, rows, err := c.unionDistinct(stmt, leftCols, leftRows, args, folds)
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(leftCols) != len(rightCols) {
+			return nil, nil, ErrSetOpColumnCount
+		}
+		rows, err = applySetOpOrderLimit(rows, leftCols, stmt, args, folds)
+		if err != nil {
+			return nil, nil, err
+		}
+		return leftCols, rows, nil
+	}
 
 	// Execute right side
 	var rightCols []string
