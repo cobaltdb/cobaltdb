@@ -1016,6 +1016,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   lead a key, 1075, `createTableAutoKeyError`/`alterTableAutoKeyError`,
   and is NOT NULL; MODIFY to AUTO_INCREMENT numbers NULL/0 values); a DEFAULT
   goes through `enforceColumnTypes` first (DEFAULT '0' on TINYINT is 0).
+  The backfill writes its rows `addColumnChunk` at a time while it scans,
+  and its undo strips the column from the rows again
+  (`stripRowColumns`, `undoEntry.stripColumns`; a failed backfill strips
+  what it wrote), instead of holding every old and new row
+  (`TestAddColumnBackfillInChunks`).
   DROP COLUMN keeps a multi-column index over the other columns
   (`Catalog.IndexesNarrowedByDrop`, recreated by the engine after
   `AlterTableDropColumn` with the index's name, options and `Seq`,

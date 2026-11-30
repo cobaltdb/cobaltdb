@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- ALTER TABLE ADD COLUMN on a large table no longer holds the table in
+  memory twice: the backfill writes its rows 4,096 at a time while it
+  scans, and its undo (ALTER TABLE runs in a transaction) strips the
+  column from the rows instead of keeping a copy of every old row. 1M
+  rows: 1.54 GB -> 404 MB peak, 15.3 -> 13.4 s.
 - A transaction spilling its buffered writes to disk encodes and writes
   them 4,096 at a time instead of all at once, which held two more copies
   of the 64 MiB being spilled. 1M rows, peak RSS: `UPDATE t SET c =

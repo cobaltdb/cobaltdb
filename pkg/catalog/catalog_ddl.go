@@ -1635,16 +1635,19 @@ func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) (err error) {
 
 	// Backfill existing rows with the default value for the new column
 	tree, treeExists := c.tableTrees[stmt.Table]
-	type rowUpdate struct {
-		key  []byte
-		data []byte
-	}
-	var updates []rowUpdate
-	// Pre-backfill row bytes, captured for transactional rollback: the backfill
-	// writes directly to the tree, so undoing only table.Columns would leave the
-	// stale trailing default in storage and corrupt a subsequent re-add of the
-	// column. Mirrors how undoAlterDropColumn restores oldRowData.
-	var oldRowData []struct{ key, val []byte }
+	// Rewritten rows, written addColumnChunk at a time while the scan goes
+	// on (catalog_alter_add_rows.go). The backfill writes directly to the
+	// tree, so undoing only table.Columns would leave the stale trailing
+	// value in storage and corrupt a later re-add of the column: a failed
+	// backfill strips what it wrote, and the undo entry strips every row.
+	var keys, vals [][]byte
+	wrote := false
+	oldColCount := len(table.Columns)
+	defer func() {
+		if err != nil && wrote {
+			_ = stripRowColumns(tree, oldColCount)
+		}
+	}()
 	var autoNumber int64 // values given to existing rows of a new AUTO_INCREMENT column
 	txnActiveForUndo := c.isCurrentTxnActive()
 	if treeExists {
@@ -1654,8 +1657,6 @@ func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) (err error) {
 		var defaultVal interface{}
 		defaultEvaluated := false
 
-		// Remember the old column count before adding the new column
-		oldColCount := len(table.Columns)
 		newColCount := oldColCount + 1
 
 		// Scan all rows and append the default value
@@ -1752,15 +1753,20 @@ func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) (err error) {
 				if err != nil {
 					return fmt.Errorf("failed to encode row during ALTER TABLE ADD COLUMN: %w", err)
 				}
-				keyCopy := make([]byte, len(key))
-				copy(keyCopy, key)
-				updates = append(updates, rowUpdate{key: keyCopy, data: newData})
-				if txnActiveForUndo {
-					valCopy := make([]byte, len(valueData))
-					copy(valCopy, valueData)
-					oldRowData = append(oldRowData, struct{ key, val []byte }{keyCopy, valCopy})
+				keys = append(keys, append([]byte(nil), key...))
+				vals = append(vals, newData)
+				if len(keys) == addColumnChunk {
+					wrote = true
+					if err := putRows(tree, keys, vals); err != nil {
+						return fmt.Errorf("failed to update row during ALTER TABLE backfill: %w", err)
+					}
+					keys, vals = nil, nil
 				}
 			}
+		}
+		wrote = wrote || len(keys) > 0
+		if err := putRows(tree, keys, vals); err != nil {
+			return fmt.Errorf("failed to update row during ALTER TABLE backfill: %w", err)
 		}
 	}
 
@@ -1769,10 +1775,10 @@ func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) (err error) {
 		oldCols := make([]ColumnDef, len(table.Columns))
 		copy(oldCols, table.Columns)
 		c.appendUndoEntry(undoEntry{
-			action:     undoAlterAddColumn,
-			tableName:  stmt.Table,
-			oldColumns: oldCols,
-			oldRowData: oldRowData,
+			action:       undoAlterAddColumn,
+			tableName:    stmt.Table,
+			oldColumns:   oldCols,
+			stripColumns: oldColCount,
 		})
 	}
 
@@ -1780,15 +1786,6 @@ func (c *Catalog) AlterTableAddColumn(stmt *query.AlterTableStmt) (err error) {
 	table.buildColumnIndexCache()
 	if newCol.AutoIncrement && autoNumber > atomic.LoadInt64(&table.AutoIncSeq) {
 		atomic.StoreInt64(&table.AutoIncSeq, autoNumber)
-	}
-
-	if treeExists {
-		// Apply updates
-		for _, u := range updates {
-			if err := tree.Put(u.key, u.data); err != nil {
-				return fmt.Errorf("failed to update row during ALTER TABLE backfill: %w", err)
-			}
-		}
 	}
 
 	// Store updated table definition

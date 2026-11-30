@@ -1492,6 +1492,11 @@ func (c *Catalog) applyUndoEntry(entry undoEntry, errorPrefix string) error {
 						return fmt.Errorf("%s restoring row data for %s after add column undo: %w", errorPrefix, entry.tableName, err)
 					}
 				}
+				if entry.stripColumns > 0 {
+					if err := stripRowColumns(t, entry.stripColumns); err != nil {
+						return fmt.Errorf("%s restoring row data for %s after add column undo: %w", errorPrefix, entry.tableName, err)
+					}
+				}
 			}
 			if err := c.storeTableDef(tbl); err != nil {
 				return fmt.Errorf("%s storing table def %s after add column undo: %w", errorPrefix, entry.tableName, err)
