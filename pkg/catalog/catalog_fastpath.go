@@ -724,11 +724,34 @@ type keyListIterator struct {
 	pos       int
 	nextKey   []byte
 	nextValue []byte
+	// batch holds the values of keys[batchStart:] read at once (a tree
+	// with GetMany reads neighbors without a descent each).
+	batch      [][]byte
+	batchStart int
+	noBatch    bool
 }
+
+// keyListBatch is how many keys a keyListIterator reads at once.
+const keyListBatch = 256
 
 func (it *keyListIterator) HasNext() bool {
 	for it.nextKey == nil && it.pos < len(it.keys) {
 		key := []byte(it.keys[it.pos])
+		if m, ok := it.tree.(multiGetter); ok && !it.noBatch {
+			if it.pos >= it.batchStart+len(it.batch) {
+				vals, err := m.GetMany(it.keys[it.pos:min(len(it.keys), it.pos+keyListBatch)])
+				if err != nil {
+					it.noBatch = true
+					continue
+				}
+				it.batch, it.batchStart = vals, it.pos
+			}
+			if v := it.batch[it.pos-it.batchStart]; v != nil {
+				it.nextKey, it.nextValue = key, v
+			}
+			it.pos++
+			continue
+		}
 		it.pos++
 		if value, err := it.tree.Get(key); err == nil {
 			it.nextKey, it.nextValue = key, value
