@@ -2097,10 +2097,17 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `txn.ReadSource` (`ReadCount`/`EachRead`, `SetReadSource`) instead of
   its own ReadSet. An INSERT that finds its key
   absent and unknown to the transaction sets `PendingWrite.readAbsent`
-  (`absentReadOnWrite`) instead of recording a read; COMMIT checks those
-  keys are still absent (`validateAbsentReads`, next to the readValues
-  validation), and `lockRowForWrite` treats the flag as the statement's
-  own read.
+  (`absentReadOnWrite`) instead of recording a read, and a buffered
+  UPDATE or DELETE gives the row it read to the row's write
+  (`PendingWrite.read`/`hasRead`, `readOnWrite`; entries carry it from
+  the scan, a skipped row records the read as before, and the ordered
+  SET path records reads) unless the transaction read the key before, so
+  the read spills with the write; COMMIT checks both
+  (`validateWriteReads`, every write in position order, row reads a
+  batch at a time in key order, next to the readValues validation), and
+  `lockRowForWrite` treats them as the statement's own read. Such reads
+  carry no manager version (not in `EachRead`): the value check covers
+  them (`TestUpdateDeleteReadsRideOnWrites`).
 - **Transaction handles and goroutines** — catalog transaction state is keyed
   by goroutine; every `Tx` method rebinds it to the calling goroutine
   (`Catalog.BindTransactionToCurrentGoroutine`), so a `Tx` may be handed

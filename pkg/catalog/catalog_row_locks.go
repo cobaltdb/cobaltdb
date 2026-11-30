@@ -326,8 +326,14 @@ func (c *Catalog) lockRowForWrite(ts *catalogTxnState, pw *PendingWrite) error {
 	// Was the row read by this statement before another transaction
 	// committed a newer version (and released its lock)?
 	wk := txn.WriteKey{TreeName: pw.TreeName, Key: pw.Key}
-	read, wasRead := ts.readValues[wk]
-	ownRead := false
+	var read readSig
+	var wasRead, ownRead bool
+	if pw.hasRead {
+		// The statement writing the row read it just before (readOnWrite).
+		read, wasRead, ownRead = pw.read, true, true
+	} else {
+		read, wasRead = ts.readValues[wk]
+	}
 	if !wasRead && pw.readAbsent {
 		// The write's own INSERT just read the key absent.
 		read, wasRead, ownRead = readSig{}, true, true

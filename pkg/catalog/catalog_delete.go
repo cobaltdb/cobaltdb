@@ -15,8 +15,12 @@ import (
 
 // deleteEntry tracks a row to be deleted
 type deleteEntry struct {
-	key      []byte
-	value    []byte
+	key   []byte
+	value []byte
+	// read (hasRead): the row's signature as the scan read it, for the
+	// write to carry (readOnWrite).
+	read     readSig
+	hasRead  bool
 	row      []interface{} // decoded row for RETURNING clause
 	version  RowVersion    // decoded version for soft-delete re-encode (avoids double-decode)
 	treeName string        // which partition tree this entry came from
@@ -271,21 +275,33 @@ func (c *Catalog) scanDeleteEntries(ctx context.Context, stmt *query.DeleteStmt,
 				key := []byte(pkStr)
 				valueData, err := tree.Get(key)
 				found := err == nil && valueData != nil
+				var rd readSig
+				hasRd := false
 				if pwValue, ok := pendingKeys.get(pkStr); ok {
 					valueData = pwValue.Value
 					found = true
-				} else if useBuffer && (!found || c.storedRowMatches(table, valueData, stmt.Where, args)) {
+				} else if useBuffer && !found {
 					// A missing row is recorded too (as nil): if a concurrent
 					// transaction inserts it, COMMIT fails with a conflict
 					// rather than this transaction acting on a stale absence.
-					// A row the WHERE rejects is not read (storedRowMatches).
 					c.recordManagerReadTs(ts, treeName, pkStr, valueData, tree)
+				} else if useBuffer && c.storedRowMatches(table, valueData, stmt.Where, args) {
+					// A row the WHERE rejects is not read.
+					rd, hasRd = readOnWrite(ts, treeName, pkStr, valueData, tree)
 				}
 				if !found {
 					continue
 				}
+				n := len(entries)
 				if err := c.processDeleteRow(ctx, table, tree, treeName, key, valueData, stmt, args, &entries, &rowsAffected); err != nil {
 					return entries, rowsAffected, err
+				}
+				if hasRd {
+					if len(entries) > n {
+						entries[len(entries)-1].read, entries[len(entries)-1].hasRead = rd, true
+					} else {
+						c.recordManagerReadTs(ts, treeName, pkStr, valueData, tree)
+					}
 				}
 				if err := chunk(); err != nil {
 					return entries, rowsAffected, err
@@ -336,8 +352,10 @@ func (c *Catalog) scanDeleteEntries(ctx context.Context, stmt *query.DeleteStmt,
 				continue
 			}
 
+			var rd readSig
+			hasRd := false
 			if !fromPending && useBuffer {
-				c.recordManagerReadTs(ts, treeName, k, valueData, tree)
+				rd, hasRd = readOnWrite(ts, treeName, k, valueData, tree)
 			}
 
 			keyCopy := make([]byte, len(k))
@@ -351,7 +369,7 @@ func (c *Catalog) scanDeleteEntries(ctx context.Context, stmt *query.DeleteStmt,
 				row = ownedRow(row, valueCopy, len(table.Columns))
 			}
 
-			entries = append(entries, deleteEntry{key: keyCopy, value: valueCopy, row: row, version: version, treeName: treeName})
+			entries = append(entries, deleteEntry{key: keyCopy, value: valueCopy, row: row, version: version, treeName: treeName, read: rd, hasRead: hasRd})
 			rowsAffected++
 			if err := chunk(); err != nil {
 				iter.Close()
@@ -1099,6 +1117,8 @@ func (c *Catalog) applyDeleteEntryBuffered(
 		Key:          string(key),
 		Value:        deletedValueData,
 		IndexUpdates: idxUpdates,
+		read:         entry.read,
+		hasRead:      entry.hasRead,
 	}); err != nil {
 		return err
 	}

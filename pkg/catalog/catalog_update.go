@@ -27,6 +27,10 @@ type updateEntry struct {
 	// targetTree is the partition tree the direct path moved the row to
 	// (its new values route there); "" when it stayed in treeName.
 	targetTree string
+	// read (hasRead): the row's signature as the scan read it, for the
+	// write to carry (readOnWrite).
+	read    readSig
+	hasRead bool
 }
 
 // updateSnapshot holds all Catalog metadata needed for the buffered UPDATE scan.
@@ -45,6 +49,10 @@ type updateSnapshot struct {
 	// rowBase counts the rows a chunked scan wrote already (warnings
 	// name a row by its ordinal in the statement).
 	rowBase int
+	// readsOnEntries: the scan gives its entries the reads of their rows
+	// (readOnWrite) rather than recording them; not when the entries are
+	// rebuilt after the scan (orderedSetEvaluation).
+	readsOnEntries bool
 }
 
 func (c *Catalog) Update(ctx context.Context, stmt *query.UpdateStmt, args []interface{}) (int64, int64, error) {
@@ -140,6 +148,7 @@ func (c *Catalog) Update(ctx context.Context, stmt *query.UpdateStmt, args []int
 	if ordered {
 		scanStmt = setlessUpdate(stmt)
 	}
+	snap.readsOnEntries = !ordered
 	var flush func([]updateEntry) error
 	scanStart := 0
 	if ts != nil && !ordered && c.updateStreams(table, stmt, &snap) {
@@ -633,17 +642,27 @@ func (c *Catalog) scanUpdateEntries(ctx context.Context, stmt *query.UpdateStmt,
 				key := []byte(pkStr)
 				valueData, err := tree.Get(key)
 				found := err == nil && valueData != nil
+				var rd readSig
+				hasRd := false
 				if pwValue, ok := pendingKeys.get(pkStr); ok {
 					valueData = pwValue.Value
 					found = true
 				} else if found && useBuffer && c.storedRowMatches(table, valueData, stmt.Where, args) {
-					c.recordManagerRead(treeName, pkStr, valueData, tree)
+					if snap.readsOnEntries {
+						rd, hasRd = readOnWrite(ts, treeName, pkStr, valueData, tree)
+					} else {
+						c.recordManagerRead(treeName, pkStr, valueData, tree)
+					}
 				}
 				if !found {
 					continue
 				}
+				n := len(entries)
 				if err := c.processUpdateRowSnapshot(ctx, table, tree, treeName, key, valueData, stmt, args, setColumnIndices, &entries, &rowsAffected, snap, ts); err != nil {
 					return entries, rowsAffected, err
+				}
+				if hasRd {
+					c.attachUpdateRead(entries, n, rd, treeName, pkStr, valueData, tree)
 				}
 				if err := chunk(); err != nil {
 					return entries, rowsAffected, err
@@ -691,8 +710,14 @@ func (c *Catalog) scanUpdateEntries(ctx context.Context, stmt *query.UpdateStmt,
 				}
 			}
 
+			var rd readSig
+			hasRd := false
 			if !fromPending && useBuffer {
-				c.recordManagerRead(treeName, string(key), valueData, tree)
+				if snap.readsOnEntries {
+					rd, hasRd = readOnWrite(ts, treeName, k, valueData, tree)
+				} else {
+					c.recordManagerRead(treeName, k, valueData, tree)
+				}
 			}
 			if !fromPending {
 				// The entry keeps the row: decoded from a copy of its bytes,
@@ -701,9 +726,13 @@ func (c *Catalog) scanUpdateEntries(ctx context.Context, stmt *query.UpdateStmt,
 				row = ownedRow(row, bytes.Clone(valueData), len(table.Columns))
 			}
 
+			n := len(entries)
 			if err := c.processUpdateRowDataSnapshot(ctx, table, tree, treeName, key, row, stmt, args, setColumnIndices, &entries, &rowsAffected, snap, ts); err != nil {
 				iter.Close()
 				return entries, rowsAffected, err
+			}
+			if hasRd {
+				c.attachUpdateRead(entries, n, rd, treeName, k, valueData, tree)
 			}
 			if err := chunk(); err != nil {
 				iter.Close()
@@ -2598,6 +2627,8 @@ func (c *Catalog) bufferUpdateEntry(table *TableDef, stmt *query.UpdateStmt, ent
 				TreeName: entry.treeName,
 				Key:      string(entry.key),
 				Value:    deletedValueData,
+				read:     entry.read,
+				hasRead:  entry.hasRead,
 			}); err != nil {
 				return nil, nil, err
 			}
@@ -2618,11 +2649,24 @@ func (c *Catalog) bufferUpdateEntry(table *TableDef, stmt *query.UpdateStmt, ent
 		Key:          string(entry.key),
 		Value:        newValueData,
 		IndexUpdates: idxUpdates,
+		read:         entry.read,
+		hasRead:      entry.hasRead,
 	}); err != nil {
 		return nil, nil, err
 	}
 
 	return newValueData, idxUpdates, nil
+}
+
+// attachUpdateRead gives the entry processUpdateRow* appended past n the
+// read the scan made of its row (readOnWrite); a row it skipped records
+// the read as before.
+func (c *Catalog) attachUpdateRead(entries []updateEntry, n int, rd readSig, treeName, key string, value []byte, tree btree.TreeStore) {
+	if len(entries) > n {
+		entries[len(entries)-1].read, entries[len(entries)-1].hasRead = rd, true
+		return
+	}
+	c.recordManagerRead(treeName, key, value, tree)
 }
 
 // bufferUpdateEntries buffers updated rows and their index mutations for

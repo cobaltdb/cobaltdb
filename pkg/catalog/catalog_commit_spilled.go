@@ -40,7 +40,7 @@ func (c *Catalog) commitSpilled(ts *catalogTxnState, mt *txn.Transaction, durabl
 	if err := validateReadValues(ts); err != nil {
 		return err
 	}
-	if err := validateAbsentReads(ts); err != nil {
+	if err := validateWriteReads(ts); err != nil {
 		return err
 	}
 

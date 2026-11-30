@@ -3,6 +3,8 @@ package catalog
 import (
 	"bytes"
 	"iter"
+	"slices"
+	"strings"
 
 	"github.com/cobaltdb/cobaltdb/pkg/btree"
 	"github.com/cobaltdb/cobaltdb/pkg/txn"
@@ -191,12 +193,43 @@ func (ts *catalogTxnState) absentReadOnWrite(treeName, key string, tree btree.Tr
 	return true
 }
 
-// validateAbsentReads fails COMMIT when a key one of the transaction's
-// INSERTs read absent (readAbsent) holds a row now: a writer that takes no
-// row lock inserted it meanwhile. Called with readValues' validation,
-// under the same commit locks (the keys are written keys).
-func validateAbsentReads(ts *catalogTxnState) error {
+// validateWriteReads fails COMMIT when a read one of the transaction's
+// writes carries no longer holds: a key its INSERT read absent
+// (readAbsent) holds a row now, or the row its UPDATE or DELETE read
+// (read) changed; a writer that takes no row lock wrote it meanwhile.
+// Called with readValues' validation, under the same commit locks (the
+// keys are written keys). Every write is read, superseded ones too (a
+// later write of a key carries no read); row reads are checked a batch
+// at a time in key order (validateSortedReads).
+func validateWriteReads(ts *catalogTxnState) error {
+	const batchSize = 4096
+	var batch []keyedRead
+	flush := func() error {
+		if len(batch) == 0 {
+			return nil
+		}
+		slices.SortFunc(batch, func(a, b keyedRead) int {
+			if c := strings.Compare(a.wk.TreeName, b.wk.TreeName); c != 0 {
+				return c
+			}
+			return strings.Compare(a.wk.Key, b.wk.Key)
+		})
+		err := validateSortedReads(ts, batch)
+		batch = batch[:0]
+		return err
+	}
 	for _, pw := range ts.pendingFrom(0) {
+		if pw.hasRead {
+			if batch == nil {
+				batch = make([]keyedRead, 0, batchSize)
+			}
+			batch = append(batch, keyedRead{txn.WriteKey{TreeName: pw.TreeName, Key: pw.Key}, pw.read})
+			if len(batch) == batchSize {
+				if err := flush(); err != nil {
+					return err
+				}
+			}
+		}
 		if !pw.readAbsent {
 			continue
 		}
@@ -212,7 +245,7 @@ func validateAbsentReads(ts *catalogTxnState) error {
 			return readConflictError(pw.TreeName)
 		}
 	}
-	return nil
+	return flush()
 }
 
 // WriteCount and EachWrite give COMMIT the transaction's writes, each

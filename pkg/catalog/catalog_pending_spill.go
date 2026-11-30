@@ -160,7 +160,14 @@ func encodeSpilledWrite(pw PendingWrite, prev int) []byte {
 	if pw.readAbsent {
 		flags |= 1
 	}
+	if pw.hasRead {
+		flags |= 2
+	}
 	b = append(b, flags)
+	if pw.hasRead {
+		b = binary.LittleEndian.AppendUint64(b, pw.read.sum)
+		b = binary.AppendUvarint(b, uint64(pw.read.n)) // #nosec G115 -- a length
+	}
 	b = binary.AppendVarint(b, int64(prev))
 	b = binary.AppendUvarint(b, uint64(len(pw.IndexUpdates)))
 	for _, u := range pw.IndexUpdates {
@@ -220,6 +227,16 @@ func (r *spillReader) byte1() byte {
 	return c
 }
 
+func (r *spillReader) uint64LE() uint64 {
+	if r.err != nil || len(r.b) < 8 {
+		r.err = errors.New("corrupt spilled write")
+		return 0
+	}
+	v := binary.LittleEndian.Uint64(r.b)
+	r.b = r.b[8:]
+	return v
+}
+
 func (r *spillReader) str() string {
 	n := r.uvarint()
 	if r.err != nil || uint64(len(r.b)) < n {
@@ -255,7 +272,12 @@ func decodeSpilledWrite(b []byte) (PendingWrite, int, error) {
 	pw.TreeName = r.str()
 	pw.Key = r.str()
 	pw.Value = r.bytes()
-	pw.readAbsent = r.byte1()&1 != 0
+	flags := r.byte1()
+	pw.readAbsent = flags&1 != 0
+	if flags&2 != 0 {
+		pw.hasRead = true
+		pw.read = readSig{sum: r.uint64LE(), n: int32(r.uvarint()), present: true} // #nosec G115 -- a length
+	}
 	prev := int(r.varint())
 	if n := r.uvarint(); n > 0 && r.err == nil {
 		pw.IndexUpdates = make([]PendingIndexUpdate, 0, n)

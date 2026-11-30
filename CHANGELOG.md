@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A large UPDATE or DELETE no longer keeps a read record per row in
+  memory until COMMIT: the row's read (a signature COMMIT checks) rides
+  on the row's buffered write and spills to disk with it. 1M-row table:
+  `UPDATE t SET c = CONCAT('u', id)` 833 -> 689 MB peak and 22 -> 18 s;
+  `DELETE FROM t WHERE id % 2 = 0` 754 -> 605 MB. The live heap of such
+  statements is now bounded by the transaction's in-memory write budget
+  instead of growing with the rows changed.
 - A commit of 2,048 or more writes locks every version shard of the
   transaction manager instead of collecting the ones its keys fall in,
   which read all its writes once more (from the spill files for a large

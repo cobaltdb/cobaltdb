@@ -669,7 +669,7 @@ func (c *Catalog) commitTransaction(durable *func() error) error {
 					c.commitMu[shard].Unlock()
 					return err
 				}
-				if err := validateAbsentReads(ts); err != nil {
+				if err := validateWriteReads(ts); err != nil {
 					c.commitMu[shard].Unlock()
 					return err
 				}
@@ -911,7 +911,7 @@ func (c *Catalog) applyCommittedBatchWrites(
 	if err := validateReadValues(ts); err != nil {
 		return err
 	}
-	if err := validateAbsentReads(ts); err != nil {
+	if err := validateWriteReads(ts); err != nil {
 		return err
 	}
 

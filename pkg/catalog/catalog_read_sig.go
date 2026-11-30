@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/cobaltdb/cobaltdb/pkg/btree"
 	"github.com/cobaltdb/cobaltdb/pkg/txn"
 )
 
@@ -90,22 +91,34 @@ func validateReadValues(ts *catalogTxnState) error {
 		}
 		return nil
 	}
-	keys := make([]txn.WriteKey, 0, len(ts.readValues))
-	for wk := range ts.readValues {
-		keys = append(keys, wk)
+	reads := make([]keyedRead, 0, len(ts.readValues))
+	for wk, r := range ts.readValues {
+		reads = append(reads, keyedRead{wk, r})
 	}
-	slices.SortFunc(keys, func(a, b txn.WriteKey) int {
-		if c := strings.Compare(a.TreeName, b.TreeName); c != 0 {
+	slices.SortFunc(reads, func(a, b keyedRead) int {
+		if c := strings.Compare(a.wk.TreeName, b.wk.TreeName); c != 0 {
 			return c
 		}
-		return strings.Compare(a.Key, b.Key)
+		return strings.Compare(a.wk.Key, b.wk.Key)
 	})
+	return validateSortedReads(ts, reads)
+}
+
+// keyedRead is a read to validate: the key and the signature read.
+type keyedRead struct {
+	wk  txn.WriteKey
+	sig readSig
+}
+
+// validateSortedReads checks reads, sorted by tree and key, a chunk of
+// keys per tree read at once (GetMany).
+func validateSortedReads(ts *catalogTxnState, reads []keyedRead) error {
 	const chunk = 512
 	batch := make([]string, 0, chunk)
-	for start := 0; start < len(keys); {
-		name := keys[start].TreeName
+	for start := 0; start < len(reads); {
+		name := reads[start].wk.TreeName
 		end := start
-		for end < len(keys) && end-start < chunk && keys[end].TreeName == name {
+		for end < len(reads) && end-start < chunk && reads[end].wk.TreeName == name {
 			end++
 		}
 		tree, exists := ts.treeCache[name]
@@ -116,29 +129,54 @@ func validateReadValues(ts *catalogTxnState) error {
 		var vals [][]byte
 		if many, ok := tree.(multiGetter); ok {
 			batch = batch[:0]
-			for _, wk := range keys[start:end] {
-				batch = append(batch, wk.Key)
+			for _, r := range reads[start:end] {
+				batch = append(batch, r.wk.Key)
 			}
 			var err error
 			if vals, err = many.GetMany(batch); err != nil {
 				vals = nil // read key by key, reporting the error as before
 			}
 		}
-		for i, wk := range keys[start:end] {
+		for i, r := range reads[start:end] {
 			var currentValue []byte
 			if vals != nil && vals[i] != nil {
 				currentValue = vals[i]
 			} else { // GetMany gives nil for an absent key and may for an empty value
 				var err error
-				if currentValue, err = readCommitValidationValue(tree, wk.TreeName, wk.Key); err != nil {
+				if currentValue, err = readCommitValidationValue(tree, r.wk.TreeName, r.wk.Key); err != nil {
 					return err
 				}
 			}
-			if !ts.readValues[wk].same(currentValue) {
-				return readConflictError(wk.TreeName)
+			if !r.sig.same(currentValue) {
+				return readConflictError(r.wk.TreeName)
 			}
 		}
 		start = end
 	}
 	return nil
+}
+
+// readOnWrite returns the signature of value, the row an UPDATE or DELETE
+// scan read at key and will write, for its pending write to carry
+// (PendingWrite.read), unless the transaction read the key before (the
+// first read wins, kept in readValues). It caches tree for COMMIT's
+// validation, as recordManagerRead does. When no write follows after all
+// (the row was skipped), the caller records the read with
+// recordManagerRead instead.
+func readOnWrite(ts *catalogTxnState, treeName, key string, value []byte, tree btree.TreeStore) (readSig, bool) {
+	if ts == nil {
+		return readSig{}, false
+	}
+	if len(ts.readValues) > 0 {
+		if _, seen := ts.readValues[txn.WriteKey{TreeName: treeName, Key: key}]; seen {
+			return readSig{}, false
+		}
+	}
+	if ts.treeCache == nil {
+		ts.treeCache = make(map[string]btree.TreeStore, 4)
+	}
+	if ts.treeCache[treeName] == nil && tree != nil {
+		ts.treeCache[treeName] = tree
+	}
+	return sigOf(value), true
 }
