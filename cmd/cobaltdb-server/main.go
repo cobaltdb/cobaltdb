@@ -101,6 +101,7 @@ func main() {
 	)
 	checkpointInterval := flag.Duration("checkpoint-interval", 5*time.Minute, "time between checkpoints, which write committed changes to the data file and shorten the WAL (a checkpoint also runs whenever the WAL passes 256 MiB)")
 	pprofAddr := flag.String("pprof-addr", "", "loopback address serving Go runtime profiles at /debug/pprof/ (default: off)")
+	memoryReturn := flag.Bool("memory-return", true, "return the memory a large statement left in the heap to the operating system once the server is idle (checked every 10 s)")
 	memoryLimit := flag.String("memory-limit", "", "soft limit of the server's memory, e.g. 2G or 512M: the garbage collector runs more often as memory use nears it, trading CPU for memory (default: none, or the GOMEMLIMIT environment variable)")
 	defaultTimeZone := flag.String("default-time-zone", "", "zone of a session's time_zone SYSTEM, read by NOW() and CURRENT_TIMESTAMP: UTC (default), an offset such as +03:00, or a zone name such as Europe/Istanbul")
 	defaultCollation := flag.String("default-collation", "", "collation of tables created without COLLATE/CHARSET, e.g. utf8mb4_0900_ai_ci for MySQL's case-insensitive comparisons (default: utf8mb4_bin, byte-wise)")
@@ -221,6 +222,14 @@ func main() {
 		applyMemoryLimit(n)
 	} else if fileCfg != nil {
 		applyMemoryLimit(fileCfg.MemoryLimit)
+	}
+	if !explicitFlags["memory-return"] && fileCfg != nil && fileCfg.MemoryReturn != nil {
+		*memoryReturn = *fileCfg.MemoryReturn
+	}
+	if *memoryReturn {
+		stopReturn := make(chan struct{})
+		defer close(stopReturn)
+		go newMemoryReturner().run(memoryReturnInterval, stopReturn) // memory_return.go
 	}
 	if explicitFlags["checkpoint-interval"] {
 		if *checkpointInterval <= 0 {

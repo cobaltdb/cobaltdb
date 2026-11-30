@@ -2930,6 +2930,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `debug.SetMemoryLimit`; peak RSS of a large query is otherwise about
   twice its live heap (GOGC 100). Compare memory work by live heap
   (pprof inuse) as well as VmHWM.
+- `-memory-return` / `[server] memory_return` (`memory_return.go`, on by
+  default): every 10 s, when no GC ran since the last check and the heap
+  grew past 1.5x its size after the last return plus 64 MiB, the server
+  calls `debug.FreeOSMemory`, so an idle server gives back what a large
+  statement left (without it RSS stayed up until the runtime's
+  two-minute forced GC).
 - Prepared statements (MySQL protocol): up to 65,535 placeholders each
   (1390 past it) and 16,382 per connection (`maxMySQLPreparedParams`,
   `maxMySQLPreparedStmts`; 1461).

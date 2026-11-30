@@ -40,7 +40,9 @@ type configFileValues struct {
 	SQLMode  *string
 	MaxConns int
 	// MemoryLimit is [server] memory_limit in bytes (memory_limit.go).
-	MemoryLimit  int64
+	MemoryLimit int64
+	// MemoryReturn is [server] memory_return (memory_return.go); nil: unset.
+	MemoryReturn *bool
 	ReadTimeout  int // seconds
 	WriteTimeout int // seconds
 	HealthAddr   string
@@ -69,7 +71,7 @@ type configFileValues struct {
 // or auditing while looking configured.
 var knownConfigKeys = map[string]map[string]bool{
 	"server": {"host": true, "port": true, "max_connections": true, "connection_timeout": true,
-		"query_timeout": true, "tls_enabled": true, "tls_cert_file": true, "tls_key_file": true, "memory_limit": true},
+		"query_timeout": true, "tls_enabled": true, "tls_cert_file": true, "tls_key_file": true, "memory_limit": true, "memory_return": true},
 	"mysql":      {"mysql_enabled": true, "mysql_host": true, "mysql_port": true, "mysql_auth_plugin": true, "max_allowed_packet": true, "wait_timeout": true, "auto_tls": true, "multi_database": true, "sql_mode": true},
 	"storage":    {"data_dir": true, "cache_size": true, "sync_mode": true, "encryption_key_file": true, "default_collation": true, "default_time_zone": true, "checkpoint_interval": true},
 	"security":   {"auth_enabled": true, "rls_enabled": true, "audit_enabled": true, "audit_log_file": true, "audit_format": true},
@@ -216,6 +218,7 @@ func loadConfigFile(path string) (*configFileValues, error) {
 		cv.WriteTimeout = int(d.Seconds())
 	}
 	cv.TLSEnabled = parseBool("server", "tls_enabled")
+	cv.MemoryReturn = parseBool("server", "memory_return")
 	cv.TLSCertFile = vals[entry{"server", "tls_cert_file"}]
 	cv.TLSKeyFile = vals[entry{"server", "tls_key_file"}]
 	cv.MySQLEnabled = parseBool("mysql", "mysql_enabled")

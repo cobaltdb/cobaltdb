@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- The server returns the memory a large statement left in its heap to
+  the operating system once it is idle: every 10 s, when no garbage
+  collection ran since the last check and the heap grew well past its
+  size after the last return, it collects and frees (`-memory-return`,
+  `[server] memory_return`, on by default; a busy server, which collects
+  often, is left alone). After a 1M-group GROUP BY the RSS falls from
+  907 MB to 194 MB within 20 s (it stayed at 937 MB until the runtime's
+  two-minute collection, then 301 MB); an idle server opened on a 1M-row
+  database settles at 172 MB instead of 311 MB.
 - A large join result (no ORDER BY, DISTINCT, grouping or windows) is
   sent to MySQL clients while the join runs instead of being held whole:
   each batch of joined rows is projected and written to a scratch file,
