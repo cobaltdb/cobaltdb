@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A transaction spilling its buffered writes to disk encodes and writes
+  them 4,096 at a time instead of all at once, which held two more copies
+  of the 64 MiB being spilled. 1M rows, peak RSS: `UPDATE t SET c =
+  CONCAT('u', id)` 719 -> 482 MB, `DELETE FROM t WHERE id % 2 = 0` 600 ->
+  456 MB, `INSERT INTO t3 SELECT * FROM t` 584 -> 429 MB.
 - A large UPDATE or DELETE no longer keeps a read record per row in
   memory until COMMIT: the row's read (a signature COMMIT checks) rides
   on the row's buffered write and spills to disk with it. 1M-row table:
