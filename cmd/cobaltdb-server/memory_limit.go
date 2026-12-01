@@ -15,7 +15,8 @@ import (
 // does): the collector runs more often as the heap nears it, and above it
 // spends at most about half the CPU, so the limit trades CPU for memory and
 // never fails a query. Without it the GOMEMLIMIT environment variable, if
-// any, applies.
+// any, applies, else a share of the cgroup's memory limit
+// (cgroup_memory_limit.go).
 
 // parseMemoryLimit reads a size in bytes: a number, optionally followed by
 // K, M, G or T (KiB, MiB, GiB, TiB also; powers of 1024, as MySQL sizes

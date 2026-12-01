@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- In a cgroup with a memory limit (a container started with --memory, a
+  Kubernetes limit, a systemd MemoryMax) the server sets its soft memory
+  limit to 90% of the smallest limit of its cgroup and those above it
+  (cgroup v2 memory.max, v1 memory.limit_in_bytes) unless -memory-limit,
+  [server] memory_limit or GOMEMLIMIT sets one, and logs it; memory_limit
+  = 0 (or -memory-limit 0) turns it off. The Go heap grows to about twice
+  its live data between collections, so a 1M-group GROUP BY in a 550 MiB
+  container was killed by the kernel; it now completes at 518 MB, and in
+  a 700 MiB one SELECT DISTINCT over 1M values takes 5.0 s instead of
+  11.4 s near the limit.
 - DISTINCT, set operations, window partitions and row matching key rows
   by their values' bytes instead of their hex text, and a streamed GROUP
   BY keeps of each group's first row only the columns something reads

@@ -39,8 +39,10 @@ type configFileValues struct {
 	// SQLMode is [mysql] sql_mode, the server's sql_mode.
 	SQLMode  *string
 	MaxConns int
-	// MemoryLimit is [server] memory_limit in bytes (memory_limit.go).
-	MemoryLimit int64
+	// MemoryLimit is [server] memory_limit in bytes (memory_limit.go);
+	// MemoryLimitSet tells a given 0 (no limit) from an absent key.
+	MemoryLimit    int64
+	MemoryLimitSet bool
 	// MemoryReturn is [server] memory_return (memory_return.go); nil: unset.
 	MemoryReturn *bool
 	ReadTimeout  int // seconds
@@ -208,7 +210,7 @@ func loadConfigFile(path string) (*configFileValues, error) {
 		if n, err := parseMemoryLimit(v); err != nil {
 			badValue("server", "memory_limit", v, err)
 		} else {
-			cv.MemoryLimit = n
+			cv.MemoryLimit, cv.MemoryLimitSet = n, true
 		}
 	}
 	if d, ok := parseDuration("server", "connection_timeout"); ok {

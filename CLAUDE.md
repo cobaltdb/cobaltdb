@@ -2931,7 +2931,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `parseMemoryLimit`: bytes or K/M/G/T, 1024-based, at least 64M) sets
   `debug.SetMemoryLimit`; peak RSS of a large query is otherwise about
   twice its live heap (GOGC 100). Compare memory work by live heap
-  (pprof inuse) as well as VmHWM.
+  (pprof inuse) as well as VmHWM. Without either (or GOMEMLIMIT) a
+  server in a cgroup with a memory limit takes 90% of the smallest limit
+  of its cgroup and its ancestors (`cgroup_memory_limit.go`,
+  `cgroupMemoryLimit`; `configFileValues.MemoryLimitSet` tells
+  memory_limit = 0, which turns it off, from an absent key).
 - `-memory-return` / `[server] memory_return` (`memory_return.go`, on by
   default): every 10 s, when no GC ran since the last check and the heap
   grew past 1.5x its size after the last return plus 64 MiB, the server
