@@ -19,7 +19,8 @@ import (
 // the first non-NULL value of each side, so the right side's rows are
 // held until each column that may need it has one (usually the first
 // row); then the left rows are converted if needed and entered, and the
-// right rows follow.
+// right rows follow (unionMerge). A derived UNION read a batch at a time
+// passes its rows on instead of holding them (catalog_union_spill.go).
 
 var unionHashSeed = maphash.MakeSeed()
 
@@ -65,124 +66,168 @@ func (d *rowDedupe) add(row []interface{}) {
 	d.head[h] = int32(len(d.rows)) // #nosec G115 -- bounded by maxRecursiveCTERows-scale results
 }
 
-// unionDistinct is UNION (not ALL) of leftRows and stmt's right side. It
-// returns the right side's columns (for the column count check).
-func (c *Catalog) unionDistinct(stmt *query.UnionStmt, leftCols []string, leftRows [][]interface{}, args []interface{}, folds RowFolds) ([]string, [][]interface{}, error) {
-	n := len(leftCols)
-	leftKind := make([]int, n)
-	rightKind := make([]int, n)
-	unknown := 0 // columns whose right kind still decides a conversion
-	for i := range leftKind {
-		leftKind[i] = setOpValueKind(leftRows, i)
-		rightKind[i] = -1
-		if leftKind[i] == setOpSideText || leftKind[i] == setOpSideNumber {
-			unknown++
-		} else {
-			rightKind[i] = setOpSideOther
-		}
-	}
-	d := newRowDedupe(folds, len(leftRows))
-	var pending [][]interface{}
-	started := false
-	var convertRight []int // columns whose right values become text
-	rightScale := map[int]int{}
-	start := func() {
-		started = true
-		for i := 0; i < n; i++ {
-			lk, rk := leftKind[i], rightKind[i]
-			if !(lk == setOpSideText && rk == setOpSideNumber) && !(lk == setOpSideNumber && rk == setOpSideText) {
-				continue
-			}
-			side := stmt.Left
-			if rk == setOpSideNumber {
-				side = stmt.Right
-			}
-			scale := literalDecimalScale(side, i)
-			if colls := c.resultCollations(side); i < len(colls) && len(colls[i]) > len(decimalMarker) && colls[i][:len(decimalMarker)] == decimalMarker {
-				_, s := decimalPrecisionScaleOf(colls[i][len(decimalMarker):])
-				scale = s
-			}
-			if rk == setOpSideNumber {
-				convertRight = append(convertRight, i)
-				rightScale[i] = scale
-				continue
-			}
-			converted := make([][]interface{}, len(leftRows))
-			for j, row := range leftRows {
-				copied := append([]interface{}(nil), row...)
-				if i < len(copied) && copied[i] != nil {
-					copied[i] = setOpNumberToText(copied[i], scale)
-				}
-				converted[j] = copied
-			}
-			leftRows = converted
-		}
-		for _, row := range leftRows {
-			d.add(row)
-		}
-		leftRows = nil
-	}
-	enter := func(row []interface{}) {
-		if len(convertRight) > 0 {
-			row = append([]interface{}(nil), row...)
-		}
-		for _, i := range convertRight {
-			if i < len(row) && row[i] != nil {
-				row[i] = setOpNumberToText(row[i], rightScale[i])
-			}
-		}
-		d.add(row)
-	}
-	take := func(row []interface{}) {
-		if started {
-			enter(row)
-			return
-		}
-		for i := 0; i < n && unknown > 0; i++ {
-			if rightKind[i] >= 0 || i >= len(row) || row[i] == nil {
-				continue
-			}
-			rightKind[i] = setOpValueKind([][]interface{}{row}, i)
-			unknown--
-		}
-		pending = append(pending, row)
-		if unknown == 0 {
-			start()
-			for _, r := range pending {
-				enter(r)
-			}
-			pending = nil
-		}
-	}
-	finish := func() {
-		if !started {
-			for i := range rightKind {
-				if rightKind[i] < 0 {
-					rightKind[i] = setOpSideOther
-				}
-			}
-			start()
-			for _, r := range pending {
-				enter(r)
-			}
-			pending = nil
-		}
-	}
+// unionMerge combines a UNION's two sides in order. textSetOpSides
+// converts the number side of a text/number column from the first
+// non-NULL value of each side, so the left side's rows are held (hold)
+// and the right side's first rows too (pending) until each column that
+// may need it has a right value; then the left rows go out converted if
+// needed, followed by the right rows. put takes each row of the result in
+// order (UNION's callers drop repeats there).
+type unionMerge struct {
+	c            *Catalog
+	stmt         *query.UnionStmt
+	n            int
+	leftKind     []int // -1 until a non-NULL value
+	rightKind    []int
+	unknown      int // columns whose right kind still decides a conversion
+	hold         *unionHold
+	pending      [][]interface{}
+	started      bool
+	convertLeft  []int // columns whose left values become text
+	convertRight []int // columns whose right values become text
+	scale        map[int]int
+	put          func(row []interface{}) error
+}
 
+func newUnionMerge(c *Catalog, stmt *query.UnionStmt, n int, hold *unionHold, put func([]interface{}) error) *unionMerge {
+	m := &unionMerge{c: c, stmt: stmt, n: n, leftKind: make([]int, n), rightKind: make([]int, n), hold: hold, scale: map[int]int{}, put: put}
+	for i := range m.leftKind {
+		m.leftKind[i] = -1
+	}
+	return m
+}
+
+// left takes the next left row.
+func (m *unionMerge) left(row []interface{}) error {
+	for i := 0; i < m.n; i++ {
+		if m.leftKind[i] < 0 && i < len(row) && row[i] != nil {
+			m.leftKind[i] = setOpValueKind([][]interface{}{row}, i)
+		}
+	}
+	return m.hold.add(row)
+}
+
+// endLeft follows the last left row.
+func (m *unionMerge) endLeft() {
+	for i := range m.leftKind {
+		if m.leftKind[i] < 0 {
+			m.leftKind[i] = setOpSideOther
+		}
+		m.rightKind[i] = -1
+		if m.leftKind[i] == setOpSideText || m.leftKind[i] == setOpSideNumber {
+			m.unknown++
+		} else {
+			m.rightKind[i] = setOpSideOther
+		}
+	}
+}
+
+// right takes the next right row.
+func (m *unionMerge) right(row []interface{}) error {
+	if m.started {
+		return m.enter(row)
+	}
+	for i := 0; i < m.n && m.unknown > 0; i++ {
+		if m.rightKind[i] >= 0 || i >= len(row) || row[i] == nil {
+			continue
+		}
+		m.rightKind[i] = setOpValueKind([][]interface{}{row}, i)
+		m.unknown--
+	}
+	m.pending = append(m.pending, row)
+	if m.unknown == 0 {
+		return m.start()
+	}
+	return nil
+}
+
+// finish follows the last right row.
+func (m *unionMerge) finish() error {
+	if m.started {
+		return nil
+	}
+	for i := range m.rightKind {
+		if m.rightKind[i] < 0 {
+			m.rightKind[i] = setOpSideOther
+		}
+	}
+	return m.start()
+}
+
+func (m *unionMerge) start() error {
+	m.started = true
+	for i := 0; i < m.n; i++ {
+		lk, rk := m.leftKind[i], m.rightKind[i]
+		if !(lk == setOpSideText && rk == setOpSideNumber) && !(lk == setOpSideNumber && rk == setOpSideText) {
+			continue
+		}
+		side := m.stmt.Left
+		if rk == setOpSideNumber {
+			side = m.stmt.Right
+		}
+		scale := literalDecimalScale(side, i)
+		if colls := m.c.resultCollations(side); i < len(colls) && len(colls[i]) > len(decimalMarker) && colls[i][:len(decimalMarker)] == decimalMarker {
+			_, s := decimalPrecisionScaleOf(colls[i][len(decimalMarker):])
+			scale = s
+		}
+		m.scale[i] = scale
+		if rk == setOpSideNumber {
+			m.convertRight = append(m.convertRight, i)
+		} else {
+			m.convertLeft = append(m.convertLeft, i)
+		}
+	}
+	if err := m.hold.each(func(row []interface{}) error {
+		return m.put(m.convert(row, m.convertLeft))
+	}); err != nil {
+		return err
+	}
+	m.hold.close()
+	for _, r := range m.pending {
+		if err := m.enter(r); err != nil {
+			return err
+		}
+	}
+	m.pending = nil
+	return nil
+}
+
+func (m *unionMerge) enter(row []interface{}) error {
+	return m.put(m.convert(row, m.convertRight))
+}
+
+// convert returns row with the values of cols as text (a copy).
+func (m *unionMerge) convert(row []interface{}, cols []int) []interface{} {
+	if len(cols) == 0 {
+		return row
+	}
+	row = append([]interface{}(nil), row...)
+	for _, i := range cols {
+		if i < len(row) && row[i] != nil {
+			row[i] = setOpNumberToText(row[i], m.scale[i])
+		}
+	}
+	return row
+}
+
+// rightSide passes stmt's right side to take a row at a time (a single
+// SELECT through a row sink, its rows detached), returning its columns.
+func (c *Catalog) rightSide(stmt *query.UnionStmt, n int, args []interface{}, take func([]interface{}) error) ([]string, error) {
 	right, single := stmt.Right.(*query.SelectStmt)
 	if !single {
 		rightCols, rightRows, err := c.executeCTEUnion(stmt.Right.(*query.UnionStmt), args)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		if len(rightCols) != n {
-			return nil, nil, ErrSetOpColumnCount
+			return nil, ErrSetOpColumnCount
 		}
 		for _, row := range rightRows {
-			take(row)
+			if err := take(row); err != nil {
+				return nil, err
+			}
 		}
-		finish()
-		return rightCols, d.rows, nil
+		return rightCols, nil
 	}
 	var sinkCols []string
 	called := false
@@ -192,7 +237,9 @@ func (c *Catalog) unionDistinct(stmt *query.UnionStmt, leftCols []string, leftRo
 			return ErrSetOpColumnCount
 		}
 		for _, row := range rows {
-			take(detachRow(row, nil))
+			if err := take(detachRow(row, nil)); err != nil {
+				return err
+			}
 		}
 		return nil
 	}
@@ -200,18 +247,43 @@ func (c *Catalog) unionDistinct(stmt *query.UnionStmt, leftCols []string, leftRo
 	rightCols, rightRows, err := c.selectLocked(right, args)
 	unbind()
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if called {
-		rightCols = sinkCols
-	} else {
-		if len(rightCols) != n {
-			return nil, nil, ErrSetOpColumnCount
-		}
-		for _, row := range rightRows {
-			take(row)
+		return sinkCols, nil
+	}
+	if len(rightCols) != n {
+		return nil, ErrSetOpColumnCount
+	}
+	for _, row := range rightRows {
+		if err := take(row); err != nil {
+			return nil, err
 		}
 	}
-	finish()
+	return rightCols, nil
+}
+
+// unionDistinct is UNION (not ALL) of leftRows and stmt's right side. It
+// returns the right side's columns (for the column count check).
+func (c *Catalog) unionDistinct(stmt *query.UnionStmt, leftCols []string, leftRows [][]interface{}, args []interface{}, folds RowFolds) ([]string, [][]interface{}, error) {
+	n := len(leftCols)
+	d := newRowDedupe(folds, len(leftRows))
+	m := newUnionMerge(c, stmt, n, &unionHold{}, func(row []interface{}) error {
+		d.add(row)
+		return nil
+	})
+	for _, row := range leftRows {
+		if err := m.left(row); err != nil {
+			return nil, nil, err
+		}
+	}
+	m.endLeft()
+	rightCols, err := c.rightSide(stmt, n, args, m.right)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := m.finish(); err != nil {
+		return nil, nil, err
+	}
 	return rightCols, d.rows, nil
 }

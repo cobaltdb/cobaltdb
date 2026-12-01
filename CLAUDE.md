@@ -2874,7 +2874,17 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`sinkTarget`, shared with `streamJoin`: direct, or a client's spool).
   Sink bindings put back the binding they replaced (`bindRowSink`), or a
   nested binding lost the outer one's spool; `TestDerivedResultsStream`
-  (`SetDerivedStreaming`, `DerivedStreamedBatches`). Join reads screen each base table by the conditions
+  (`SetDerivedStreaming`, `DerivedStreamedBatches`). A derived UNION
+  [ALL] without its own ORDER BY/LIMIT/OFFSET (`unionStreamable`) is read
+  so too (`eachUnionBatch`, `catalog_union_spill.go`): `unionMerge`
+  (`catalog_union_stream.go`, shared with the held `unionDistinct`)
+  holds the left rows (`unionHold`: memory, then a scratch-file
+  `rowSpool` past `unionSpillBytes`, 32 MiB, `COBALTDB_UNION_SPILL_BYTES`)
+  until the right side's first rows settle `textSetOpSides`'
+  conversions, and UNION drops repeats by key (`keyDedupe`: a hash per
+  key in memory, the keys in a log moved to a scratch file past the
+  budget, read back to confirm); `TestDerivedUnionStreams`
+  (`SetUnionSpillBytes`, `UnionSpillCount`). Join reads screen each base table by the conditions
   over it alone (`joinTableFilters`, `catalog_join_pushdown.go`: WHERE
   conjuncts over the main or an inner-joined table, ON conjuncts over the
   join's own table; no RIGHT/FULL joins or AS OF), quietly

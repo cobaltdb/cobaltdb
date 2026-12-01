@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A derived UNION or UNION ALL without its own ORDER BY, LIMIT or OFFSET,
+  read by an outer query a batch at a time (see below), passes its rows
+  on as they are made: the left side's rows wait (in memory up to 32 MiB,
+  then in a scratch file; `COBALTDB_UNION_SPILL_BYTES`) only until the
+  right side's first rows settle text/number conversions, and UNION
+  remembers the rows it passed by their keys, in memory up to the same
+  budget and then in a scratch file, with a 64-bit hash per row in
+  memory. Over 1M rows, SELECT COUNT(*) FROM (SELECT * FROM t UNION
+  SELECT * FROM t) u peaks at 210 MB instead of 900 MB, the UNION ALL
+  form at 158 MB instead of 937 MB, and a 1M-row UNION sent to a client
+  at 218 MB instead of 688 MB (10.0 s instead of 8.9 s).
 - A query over a derived table, or over a view evaluated as one, reads
   the derived rows a batch at a time instead of holding them when the
   outer query takes them row by row: only COUNT aggregates (the

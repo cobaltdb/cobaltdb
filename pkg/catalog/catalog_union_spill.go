@@ -1,0 +1,359 @@
+package catalog
+
+import (
+	"bufio"
+	"fmt"
+	"hash/maphash"
+	"os"
+	"strconv"
+	"sync/atomic"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
+	"github.com/cobaltdb/cobaltdb/pkg/storage"
+)
+
+// Streamed derived UNIONs. A derived UNION (executeCTEUnion) returned its
+// whole result, and UNION held every distinct row to find repeats: SELECT
+// COUNT(*) FROM (SELECT * FROM t UNION SELECT * FROM t) u over 1M rows
+// peaked at 900 MB. When the derived table is read a batch at a time
+// (catalog_derived_stream.go) and the UNION has no ORDER BY, LIMIT or
+// OFFSET of its own, eachUnionBatch passes its rows on as they are made
+// instead:
+//
+//   - the left side's rows are held until the right side's first rows
+//     settle the text/number conversions (unionMerge), in memory up to
+//     unionSpillBytes and then in a scratch file (unionHold);
+//   - UNION remembers the rows it passed by their dedupe keys, not the
+//     rows (keyDedupe): a 64-bit hash of each key in memory, the keys
+//     themselves in memory up to unionSpillBytes and then in a scratch
+//     file, read back to confirm a repeat.
+//
+// Rows go out in the order the held result has them.
+
+// unionSpillBytes is what a streamed UNION holds in memory, of left rows
+// and of row keys each, before using a scratch file.
+var unionSpillBytes atomic.Int64
+
+func init() {
+	unionSpillBytes.Store(32 << 20)
+	if v := os.Getenv("COBALTDB_UNION_SPILL_BYTES"); v != "" {
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil {
+			unionSpillBytes.Store(n)
+		}
+	}
+}
+
+// SetUnionSpillBytes sets unionSpillBytes and returns a function restoring
+// it (tests).
+func SetUnionSpillBytes(n int64) func() {
+	old := unionSpillBytes.Swap(n)
+	return func() { unionSpillBytes.Store(old) }
+}
+
+// unionSpills counts the scratch files streamed UNIONs made
+// (UnionSpillCount).
+var unionSpills atomic.Int64
+
+// UnionSpillCount is the number of scratch files streamed UNIONs made.
+func UnionSpillCount() int64 { return unionSpills.Load() }
+
+// newRowSpool makes a spool of rows in a new scratch file; ok is false
+// when the database has no scratch files.
+func (c *Catalog) newRowSpool(cols []string, kind string) (*rowSpool, bool, error) {
+	p := c.scratchPrefix.Load()
+	if p == nil || *p == "" {
+		return nil, false, nil
+	}
+	f, err := storage.CreateScratchFile(fmt.Sprintf("%s%d-%s%d", *p, os.Getpid(), kind, spillFiles.Add(1)))
+	if err != nil {
+		return nil, true, fmt.Errorf("row spool: %w", err)
+	}
+	spool := &rowSpool{columns: cols, file: f}
+	spool.w = bufio.NewWriterSize(spool, 1<<20)
+	return spool, true, nil
+}
+
+// unionHold holds a UNION's left rows until they go out. spill: past
+// unionSpillBytes they move to a scratch file; detach: rows kept in
+// memory are copied (a sink's rows are valid only during its call).
+type unionHold struct {
+	c      *Catalog
+	spill  bool
+	detach bool
+	rows   [][]interface{}
+	bytes  int64
+	spool  *rowSpool
+	one    [][]interface{}
+}
+
+func (h *unionHold) add(row []interface{}) error {
+	if h.spool != nil {
+		h.one = append(h.one[:0], row)
+		return h.spool.add(nil, h.one)
+	}
+	if h.detach {
+		row = detachRow(row, nil)
+	}
+	h.rows = append(h.rows, row)
+	if !h.spill {
+		return nil
+	}
+	h.bytes += heldRowBytes(row)
+	if h.bytes <= unionSpillBytes.Load() {
+		return nil
+	}
+	spool, ok, err := h.c.newRowSpool(nil, "u")
+	if err != nil || !ok {
+		h.spill = ok
+		return err
+	}
+	unionSpills.Add(1)
+	h.spool = spool
+	err = spool.add(nil, h.rows)
+	h.rows, h.bytes = nil, 0
+	return err
+}
+
+// each passes the held rows in order.
+func (h *unionHold) each(fn func([]interface{}) error) error {
+	if h.spool == nil {
+		for _, row := range h.rows {
+			if err := fn(row); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return h.spool.replay(func(_ []string, rows [][]interface{}) error {
+		for _, row := range rows {
+			if err := fn(row); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// close drops the held rows.
+func (h *unionHold) close() {
+	h.rows = nil
+	if h.spool != nil {
+		h.spool.close()
+		h.spool = nil
+	}
+}
+
+// heldRowBytes estimates the memory row takes.
+func heldRowBytes(row []interface{}) int64 {
+	n := int64(24 + 16*len(row))
+	for _, v := range row {
+		switch x := v.(type) {
+		case string:
+			n += int64(len(x))
+		case StringBox:
+			if x.ptr != nil {
+				n += 16 + int64(len(*x.ptr))
+			}
+		case []byte:
+			n += int64(len(x))
+		case query.Decimal:
+			n += int64(len(x))
+		case query.JSONText:
+			n += int64(len(x))
+		}
+	}
+	return n
+}
+
+// keyDedupe tells rows met before (equal keys:
+// rowKeyForDedup(FoldRowForCompare(row, folds))) from new ones, keeping
+// the keys of the new ones: a log of them, held in memory (tail) until it
+// passes unionSpillBytes, then written to a scratch file a MiB at a time.
+type keyDedupe struct {
+	c      *Catalog
+	folds  RowFolds
+	head   map[uint64]int32 // key hash -> index+1 of the last key with it
+	next   []int32          // per key: index+1 of the previous key with its hash
+	off    []int64          // per key: its offset in the log
+	size   []uint32         // per key: its length
+	tail   []byte           // the log from tailAt on, not written
+	tailAt int64
+	file   *storage.ScratchFile
+	noFile bool // no scratch files: the log stays in memory
+	buf    []byte
+}
+
+func newKeyDedupe(c *Catalog, folds RowFolds) *keyDedupe {
+	return &keyDedupe{c: c, folds: folds, head: map[uint64]int32{}}
+}
+
+// add reports whether row is new, remembering it if so.
+func (d *keyDedupe) add(row []interface{}) (bool, error) {
+	k := rowKeyForDedup(FoldRowForCompare(row, d.folds))
+	h := maphash.String(unionHashSeed, k)
+	first := d.head[h]
+	for i := first; i != 0; i = d.next[i-1] {
+		kept, err := d.keyAt(int(i - 1))
+		if err != nil {
+			return false, err
+		}
+		if string(kept) == k {
+			return false, nil
+		}
+	}
+	d.off = append(d.off, d.tailAt+int64(len(d.tail)))
+	d.size = append(d.size, uint32(len(k))) // #nosec G115 -- a row key is far below 4 GiB
+	d.tail = append(d.tail, k...)
+	d.next = append(d.next, first)
+	d.head[h] = int32(len(d.off)) // #nosec G115 -- bounded like rowDedupe's
+	return true, d.write()
+}
+
+// keyAt returns key i (valid until the next call).
+func (d *keyDedupe) keyAt(i int) ([]byte, error) {
+	off, n := d.off[i], int64(d.size[i])
+	if off >= d.tailAt {
+		return d.tail[off-d.tailAt : off-d.tailAt+n], nil
+	}
+	if int64(cap(d.buf)) < n {
+		d.buf = make([]byte, n)
+	}
+	b := d.buf[:n]
+	if _, err := storage.ReadFullAt(d.file, b, off); err != nil {
+		return nil, fmt.Errorf("union keys: %w", err)
+	}
+	return b, nil
+}
+
+// write moves the log's tail to the scratch file once the log has passed
+// unionSpillBytes, a MiB or more at a time.
+func (d *keyDedupe) write() error {
+	if d.file == nil {
+		if d.noFile || d.tailAt+int64(len(d.tail)) <= unionSpillBytes.Load() {
+			return nil
+		}
+		p := d.c.scratchPrefix.Load()
+		if p == nil || *p == "" {
+			d.noFile = true
+			return nil
+		}
+		f, err := storage.CreateScratchFile(fmt.Sprintf("%s%d-k%d", *p, os.Getpid(), spillFiles.Add(1)))
+		if err != nil {
+			return fmt.Errorf("union keys: %w", err)
+		}
+		unionSpills.Add(1)
+		d.file = f
+	} else if len(d.tail) < 1<<20 {
+		return nil
+	}
+	if _, err := storage.WriteFullAt(d.file, d.tail, d.tailAt); err != nil {
+		return fmt.Errorf("union keys: %w", err)
+	}
+	d.tailAt += int64(len(d.tail))
+	if cap(d.tail) > 2<<20 {
+		d.tail = nil // the first write's whole log
+	} else {
+		d.tail = d.tail[:0]
+	}
+	return nil
+}
+
+func (d *keyDedupe) close() {
+	if d.file != nil {
+		_ = d.file.Close()
+		d.file = nil
+	}
+	d.head, d.next, d.off, d.size, d.tail = nil, nil, nil, nil, nil
+}
+
+// unionStreamable reports whether eachUnionBatch passes stmt's rows on as
+// they are made: a UNION [ALL] without ORDER BY, LIMIT or OFFSET of its
+// own.
+func unionStreamable(stmt *query.UnionStmt) bool {
+	return !unionStreamOff.Load() && stmt.Op == query.SetOpUnion && len(stmt.OrderBy) == 0 &&
+		stmt.Limit == nil && stmt.Offset == nil
+}
+
+// eachUnionBatch passes the rows of stmt (unionStreamable) to fn a batch
+// at a time, in the held result's order, with the left side's columns;
+// fn is called at least once.
+func (c *Catalog) eachUnionBatch(stmt *query.UnionStmt, args []interface{}, fn batchFunc) (err error) {
+	var cols []string
+	var batch [][]interface{}
+	called := false
+	flush := func() error {
+		if len(batch) == 0 {
+			return nil
+		}
+		called = true
+		err := fn(cols, batch)
+		batch = batch[:0]
+		return err
+	}
+	var d *keyDedupe
+	if !stmt.All {
+		d = newKeyDedupe(c, c.setOpFolds(stmt))
+		defer d.close()
+	}
+	put := func(row []interface{}) error {
+		if d != nil {
+			if fresh, err := d.add(row); err != nil || !fresh {
+				return err
+			}
+		}
+		batch = append(batch, row)
+		if len(batch) >= rowStreamBatch {
+			return flush()
+		}
+		return nil
+	}
+	hold := &unionHold{c: c, spill: true}
+	defer hold.close()
+	var m *unionMerge
+	left := func(leftCols []string, rows [][]interface{}) error {
+		if m == nil {
+			cols = leftCols
+			m = newUnionMerge(c, stmt, len(cols), hold, put)
+		}
+		for _, row := range rows {
+			if err := m.left(row); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	switch l := stmt.Left.(type) {
+	case *query.SelectStmt:
+		hold.detach = true // a sink's rows
+		err = c.eachSelectBatch(l, args, left)
+	case *query.UnionStmt:
+		if unionStreamable(l) {
+			err = c.eachUnionBatch(l, args, left)
+		} else {
+			var leftCols []string
+			var rows [][]interface{}
+			if leftCols, rows, err = c.executeCTEUnion(l, args); err == nil {
+				err = left(leftCols, rows)
+			}
+		}
+	default:
+		return fmt.Errorf("unsupported left side of UNION in CTE: %T", stmt.Left)
+	}
+	if err != nil {
+		return err
+	}
+	m.endLeft()
+	if _, err := c.rightSide(stmt, m.n, args, m.right); err != nil {
+		return err
+	}
+	if err := m.finish(); err != nil {
+		return err
+	}
+	if err := flush(); err != nil {
+		return err
+	}
+	if !called {
+		return fn(cols, nil)
+	}
+	return nil
+}

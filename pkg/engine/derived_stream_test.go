@@ -65,7 +65,7 @@ func TestDerivedResultsStream(t *testing.T) {
 		{"SELECT COUNT(*) FROM (SELECT DISTINCT a FROM d) x", 1, 1},
 		{"SELECT COUNT(*) FROM (SELECT DISTINCT b FROM d) x WHERE b LIKE 'b1%'", 1, 1},
 		{"SELECT COUNT(*) FROM (SELECT a FROM d GROUP BY a) x", 0, 0},
-		{"SELECT COUNT(*) FROM (SELECT a FROM d UNION SELECT id FROM d) x", 0, 0},
+		{"SELECT COUNT(*) FROM (SELECT a FROM d UNION SELECT id FROM d) x", 2, -1}, // catalog_union_spill.go
 		{"SELECT COUNT(*) FROM (SELECT * FROM d LIMIT 3000 OFFSET 100) x", 2, -1},
 		{"SELECT COUNT(*) FROM (SELECT d.id FROM d JOIN d e ON e.id = d.a + 1) x", 2, -1},
 		{"SELECT COUNT(*) FROM (SELECT * FROM d WHERE id < 0) x", 0, 0},

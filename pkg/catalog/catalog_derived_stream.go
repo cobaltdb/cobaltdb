@@ -133,6 +133,11 @@ func (c *Catalog) eachDerivedBatch(ref *query.TableRef, args []interface{}, fn b
 		named = ref.SubqueryStmt
 		sel, _ = ref.SubqueryStmt.(*query.SelectStmt)
 	}
+	if u, ok := ref.SubqueryStmt.(*query.UnionStmt); ok && unionStreamable(u) {
+		return c.eachUnionBatch(u, args, func(cols []string, rows [][]interface{}) error {
+			return fn(derivedColumnNames(named, cols), rows)
+		})
+	}
 	if sel == nil {
 		cols, rows, err := c.executeDerivedTable(ref, args)
 		if err != nil {
