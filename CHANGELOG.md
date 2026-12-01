@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A single-table SELECT whose window functions are ROW_NUMBER, RANK and
+  DENSE_RANK over one window of plain columns, without ORDER BY, DISTINCT
+  or row-level security, sends its rows to MySQL clients as the window's
+  sort passes them on: the rows and their window keys go through the
+  external sort of streamed ORDER BY results (spilled to a scratch file
+  past 32 MiB) and the ranks are counted on the way, instead of every row
+  being held twice and sorted in memory. Over 1M rows, SELECT id,
+  ROW_NUMBER() OVER (ORDER BY c) peaks at 199 MB instead of 831 MB (6.5 s
+  instead of 8.8 s), and RANK() OVER (PARTITION BY k ORDER BY c) at 174 MB
+  instead of 911 MB. Rows come in the window's order, as before;
+  partitions whose keys compare equal without being equal (a date and its
+  midnight date-time in one text column) now come in key order.
 - In a cgroup with a memory limit (a container started with --memory, a
   Kubernetes limit, a systemd MemoryMax) the server sets its soft memory
   limit to 90% of the smallest limit of its cgroup and those above it

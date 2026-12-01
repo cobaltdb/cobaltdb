@@ -363,6 +363,9 @@ type TableSnapshot struct {
 	// trailing columns dropped (catalog_order_spill.go).
 	sortSink      *rowSinkBinding
 	hiddenOrderBy int
+	// windowSort: the rows go to Sink in their ranking window's order,
+	// its values counted on the way (catalog_window_stream.go).
+	windowSort *windowStream
 }
 
 // MaterializedViewDef represents a materialized view definition
@@ -1914,6 +1917,15 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 		tableSnapshot.sortSink = sink
 		tableSnapshot.hiddenOrderBy = hiddenOrderByCols
 	}
+	// Ranking windows pass them in the window's order, through the same
+	// sort (catalog_window_stream.go).
+	if sinkOK && hasWindowFuncs && hiddenOrderByCols == 0 && !rlsNeedsBaseRows && !(cat.enableRLS && cat.rlsManager != nil) && len(selectCols) == len(returnColumns) {
+		if ws := cat.windowStreamFor(stmt, selectCols, table); ws != nil {
+			tableSnapshot.Sink = sink.sink
+			tableSnapshot.sortSink = sink
+			tableSnapshot.windowSort = ws
+		}
+	}
 	if canUnlock {
 		cat.mu.RUnlock()
 	}
@@ -1944,7 +1956,7 @@ func (cat *Catalog) selectNeedsFullRowsForRLS(tableName string) bool {
 // capture all needed metadata while holding the lock, then release the lock
 // before scanning.
 func (cat *Catalog) scanTableRowsWithSnapshot(snap TableSnapshot, stmt *query.SelectStmt, args []interface{}, hasWindowFuncs bool, queryTime time.Time, trees []btree.TreeStore, mvRows [][]interface{}, isMV bool, parallelWorkers int, parallelThreshold int) ([][]interface{}, [][]interface{}, error) {
-	return cat.scanTableRows(snap.Def, stmt, args, snap.Columns, hasWindowFuncs, queryTime, trees, snap.IndexMatches, snap.UseIndex, mvRows, isMV, parallelWorkers, parallelThreshold, snap.BackwardTies, snap.Sink, snap.ReturnCols, snap.sortSink, snap.hiddenOrderBy)
+	return cat.scanTableRows(snap.Def, stmt, args, snap.Columns, hasWindowFuncs, queryTime, trees, snap.IndexMatches, snap.UseIndex, mvRows, isMV, parallelWorkers, parallelThreshold, snap.BackwardTies, snap.Sink, snap.ReturnCols, snap.sortSink, snap.hiddenOrderBy, snap.windowSort)
 }
 
 // limitIsZero reports a SELECT with LIMIT 0, which returns no rows
@@ -1963,7 +1975,7 @@ func (cat *Catalog) limitIsZero(stmt *query.SelectStmt, args []interface{}) bool
 }
 
 // scanTableRows reads rows from the table using index lookup, materialized view data, or full scan.
-func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args []interface{}, selectCols []selectColInfo, hasWindowFuncs bool, queryTime time.Time, trees []btree.TreeStore, indexMatches []string, useIndex bool, mvRows [][]interface{}, isMV bool, parallelWorkers int, parallelThreshold int, backwardTies bool, sink RowSink, sinkColumns []string, sortSink *rowSinkBinding, hiddenOrderBy int) ([][]interface{}, [][]interface{}, error) {
+func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args []interface{}, selectCols []selectColInfo, hasWindowFuncs bool, queryTime time.Time, trees []btree.TreeStore, indexMatches []string, useIndex bool, mvRows [][]interface{}, isMV bool, parallelWorkers int, parallelThreshold int, backwardTies bool, sink RowSink, sinkColumns []string, sortSink *rowSinkBinding, hiddenOrderBy int, windowSort *windowStream) ([][]interface{}, [][]interface{}, error) {
 	cc := cat.newCancelCheck()
 	var rows [][]interface{}
 	var windowFullRows [][]interface{}
@@ -1972,7 +1984,13 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 	// A streamed ORDER BY whose page is too large for top-N sorts its
 	// rows on the way to the sink (catalog_order_spill.go).
 	var sorted *sortedScan
-	if sortSink != nil && (top == nil || top.k > maxStreamTopNRows) {
+	if sortSink != nil && windowSort != nil {
+		// Ranking windows: the rows sorted by their window keys
+		// (catalog_window_stream.go).
+		top = nil
+		sorted = cat.newWindowSortedScan(sortSink, windowSort)
+		defer sorted.close()
+	} else if sortSink != nil && (top == nil || top.k > maxStreamTopNRows) {
 		top = nil
 		sorted = cat.newSortedScan(sortSink, stmt, selectCols, hiddenOrderBy, backwardTies)
 		if sorted != nil {
@@ -1987,9 +2005,13 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 		stream = cat.newRowStream(sink, sinkColumns, stmt, args)
 	}
 	var streamErr error
-	// keep takes a result row; true stops the scan (a streamed LIMIT).
-	keep := func(row []interface{}) bool {
+	// keep takes a result row (and the table row it was made from); true
+	// stops the scan (a streamed LIMIT).
+	keep := func(row, full []interface{}) bool {
 		if sorted != nil {
+			if sorted.win != nil {
+				row = sorted.win.extend(cat, row, full, selectCols, table, args)
+			}
 			if err := sorted.add(row); err != nil {
 				streamErr = err
 				return true
@@ -2118,8 +2140,8 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 			if !ok {
 				continue
 			}
-			stop := keep(selectedRow)
-			if hasWindowFuncs {
+			stop := keep(selectedRow, fullRow)
+			if hasWindowFuncs && sorted == nil {
 				fullRowCopy := make([]interface{}, len(fullRow))
 				copy(fullRowCopy, fullRow)
 				windowFullRows = append(windowFullRows, fullRowCopy)
@@ -2147,8 +2169,8 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 			if err != nil {
 				return nil, nil, err
 			}
-			stop := keep(selectedRow)
-			if hasWindowFuncs {
+			stop := keep(selectedRow, fullRow)
+			if hasWindowFuncs && sorted == nil {
 				fullRowCopy := make([]interface{}, len(fullRow))
 				copy(fullRowCopy, fullRow)
 				windowFullRows = append(windowFullRows, fullRowCopy)
@@ -2183,7 +2205,7 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 			if cap(rows) == 0 && top == nil {
 				rows = make([][]interface{}, 0, prealloc(int(trees[0].Size())))
 			}
-			if hasWindowFuncs && cap(windowFullRows) == 0 {
+			if hasWindowFuncs && sorted == nil && cap(windowFullRows) == 0 {
 				windowFullRows = make([][]interface{}, 0, trees[0].Size())
 			}
 			numCols := len(table.Columns)
@@ -2278,8 +2300,8 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 						selectedRow[i] = detachValue(v)
 					}
 				}
-				stop := keep(selectedRow)
-				if hasWindowFuncs {
+				stop := keep(selectedRow, fullRow)
+				if hasWindowFuncs && sorted == nil {
 					if narrow {
 						windowFullRows = append(windowFullRows, detachRow(fullRow, windowKeep))
 					} else {
@@ -2389,7 +2411,7 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 				if cap(rows) == 0 {
 					rows = make([][]interface{}, 0, len(pairs))
 				}
-				if hasWindowFuncs && cap(windowFullRows) == 0 {
+				if hasWindowFuncs && sorted == nil && cap(windowFullRows) == 0 {
 					windowFullRows = make([][]interface{}, 0, len(pairs))
 				}
 				for _, p := range pairs {
@@ -2400,8 +2422,8 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 					if !ok {
 						continue
 					}
-					stop := keep(selectedRow)
-					if hasWindowFuncs {
+					stop := keep(selectedRow, fullRow)
+					if hasWindowFuncs && sorted == nil {
 						fullRowCopy := make([]interface{}, len(fullRow))
 						copy(fullRowCopy, fullRow)
 						windowFullRows = append(windowFullRows, fullRowCopy)

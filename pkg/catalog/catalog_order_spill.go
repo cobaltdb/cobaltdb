@@ -94,6 +94,7 @@ type sortedScan struct {
 	backward bool // ties: the later row first
 	visible  int  // columns passed on (hidden ORDER BY columns dropped)
 	prefix   string
+	win      *windowStream // ranking windows counted as rows are passed on
 
 	mem      []sortedEntry
 	memBytes int64
@@ -123,12 +124,34 @@ func (cat *Catalog) newSortedScan(b *rowSinkBinding, stmt *query.SelectStmt, sel
 		probeRows: b.probeRows,
 		probeFull: b.probeFull,
 	}
+	cat.setSortScratch(s)
+	return s
+}
+
+// newWindowSortedScan returns the sort of a streamed ranking window's
+// rows by their window keys (catalog_window_stream.go).
+func (cat *Catalog) newWindowSortedScan(b *rowSinkBinding, ws *windowStream) *sortedScan {
+	o := ws.order()
+	s := &sortedScan{
+		order:     o,
+		nkeys:     len(o.orderBy),
+		visible:   ws.width,
+		probeRows: b.probeRows,
+		probeFull: b.probeFull,
+		win:       ws,
+	}
+	cat.setSortScratch(s)
+	return s
+}
+
+// setSortScratch names s's scratch files, or keeps it in memory when the
+// database has none.
+func (cat *Catalog) setSortScratch(s *sortedScan) {
 	if p := cat.scratchPrefix.Load(); p != nil && *p != "" {
 		s.prefix = *p
 	} else {
 		s.inMemory = true // no scratch files (an in-memory database)
 	}
-	return s
 }
 
 // add takes the next scanned row (it may view the scan's buffers).
@@ -232,6 +255,9 @@ func (s *sortedScan) close() {
 // finish passes every row in order to emit (true stops: LIMIT reached).
 func (s *sortedScan) finish(emit func(row []interface{}) (bool, error)) error {
 	defer s.close()
+	if s.win != nil {
+		s.win.reset()
+	}
 	s.sortMem()
 	if len(s.runs) == 0 {
 		for i := range s.mem {
@@ -265,7 +291,12 @@ func (s *sortedScan) finish(emit func(row []interface{}) (bool, error)) error {
 	}
 }
 
+// visibleRow is a sorted row as passed on: ranking window values set,
+// keys and hidden columns dropped.
 func (s *sortedScan) visibleRow(row []interface{}) []interface{} {
+	if s.win != nil {
+		s.win.fill(row)
+	}
 	if s.visible >= 0 && s.visible < len(row) {
 		return row[:s.visible]
 	}

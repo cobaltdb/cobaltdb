@@ -2198,6 +2198,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   directly, and another top-level sink (INSERT ... SELECT's) not at all;
   a join without WHERE or LIMIT skips the probe (`joinExport`)
   (`TestJoinResultsStream`, `TestJoinStreamSendsWithoutCatalogLock`).
+  Ranking windows stream too (`windowStream`,
+  `catalog_window_stream.go`: ROW_NUMBER/RANK/DENSE_RANK over one window
+  of plain columns, no ORDER BY, DISTINCT or RLS): each row is extended
+  with its window keys (folded as `evaluateWindowFunctions` folds them,
+  plus the partition's `rowKeyForDedup` key), sorted by `sortedScan`
+  (`newWindowSortedScan`; `visibleRow` counts the ranks, `fill`, and
+  drops the keys); `SetWindowStreaming`, `TestRankingWindowsStream`.
   `Rows.Streamed`
   results carry only a count (`rowCount`: FOUND_ROWS, audit).
   COM_STMT_EXECUTE without a cursor passes `binaryRowStreamer`, which
