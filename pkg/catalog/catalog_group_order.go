@@ -49,25 +49,9 @@ func (c *Catalog) groupOrderByKey(columns []ColumnDef, args []interface{}, specs
 		if len(rows) == 0 {
 			continue
 		}
-		vals := make([]interface{}, len(specs))
-		for i, spec := range specs {
-			var v interface{}
-			if spec.index >= 0 && spec.index < len(rows[0]) {
-				v = rows[0][spec.index]
-			} else if spec.expr != nil {
-				ev, err := evaluateExpression(c, rows[0], columns, spec.expr, args)
-				if err != nil {
-					return groupOrder
-				}
-				v = ev
-			}
-			// An ENUM sorts by position, a SET by bit mask, as MySQL's
-			// sort and index order them.
-			if ov := groupColumnOrderValues(spec, columns); ov != nil && v != nil {
-				vals[i] = enumOrdinal(ov, v)
-				continue
-			}
-			vals[i] = c.groupValue(spec, columns, v)
+		vals, err := c.groupKeyValues(columns, args, specs, rows[0])
+		if err != nil {
+			return groupOrder
 		}
 		keys[gk] = vals
 	}
@@ -82,6 +66,32 @@ func (c *Catalog) groupOrderByKey(columns []ColumnDef, args []interface{}, specs
 		return false
 	})
 	return out
+}
+
+// groupKeyValues is a group's GROUP BY values as groups are sorted by
+// them, read from its first row.
+func (c *Catalog) groupKeyValues(columns []ColumnDef, args []interface{}, specs []groupBySpec, first []interface{}) ([]interface{}, error) {
+	vals := make([]interface{}, len(specs))
+	for i, spec := range specs {
+		var v interface{}
+		if spec.index >= 0 && spec.index < len(first) {
+			v = first[spec.index]
+		} else if spec.expr != nil {
+			ev, err := evaluateExpression(c, first, columns, spec.expr, args)
+			if err != nil {
+				return nil, err
+			}
+			v = ev
+		}
+		// An ENUM sorts by position, a SET by bit mask, as MySQL's
+		// sort and index order them.
+		if ov := groupColumnOrderValues(spec, columns); ov != nil && v != nil {
+			vals[i] = enumOrdinal(ov, v)
+			continue
+		}
+		vals[i] = c.groupValue(spec, columns, v)
+	}
+	return vals, nil
 }
 
 // groupsComeSorted reports whether MySQL's plan sorts stmt's groups: a

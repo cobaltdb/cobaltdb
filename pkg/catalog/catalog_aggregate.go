@@ -172,9 +172,11 @@ func (c *Catalog) computeAggregatesWithGroupBy(table *TableDef, stmt *query.Sele
 			if err != nil {
 				return returnColumns, nil, err
 			}
+			defer folder.spill.close()
 			// Streamed groups have first rows as one-row groups only
-			// where something reads them (sorting groups by key).
-			if c.groupsSortedByKey(table, stmt, groupBySpecs, len(groupOrder)) {
+			// where something reads them (sorting groups by key; spilled
+			// groups are put in order with their result rows).
+			if !folder.spilled() && c.groupsSortedByKey(table, stmt, groupBySpecs, len(groupOrder)) {
 				groups = firstRowGroups(folder, states, groupOrder)
 			}
 			streamed = true
@@ -219,7 +221,7 @@ func (c *Catalog) computeAggregatesWithGroupBy(table *TableDef, stmt *query.Sele
 	}
 
 	// Compute empty-group result (e.g., COUNT(*) = 0 on empty table)
-	resultRows, err := c.computeEmptyGroupResult(len(groups) == 0 && len(states) == 0, stmt, selectCols, table, args)
+	resultRows, err := c.computeEmptyGroupResult(len(groups) == 0 && len(states) == 0 && (folder == nil || !folder.spilled()), stmt, selectCols, table, args)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -237,7 +239,9 @@ func (c *Catalog) computeAggregatesWithGroupBy(table *TableDef, stmt *query.Sele
 	// Compute aggregate result for each group
 	var groupResultRows [][]interface{}
 	var aggErr error
-	if states != nil {
+	if states != nil && folder.spilled() {
+		groupResultRows, aggErr = c.spilledGroupResultRows(folder, states, stmt, selectCols, table, args, groupBySpecs)
+	} else if states != nil {
 		groupResultRows, aggErr = c.groupStateResultRows(folder, states, groupOrder, stmt, selectCols, table, args)
 	} else {
 		groupResultRows, aggErr = c.computeGroupResultRows(groups, groupOrder, stmt, selectCols, table, args)

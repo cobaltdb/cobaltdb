@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A GROUP BY over a single table whose aggregates are COUNT, MIN, MAX,
+  GROUP_CONCAT (without DISTINCT or ORDER BY) and SUM/AVG of an integer
+  or DECIMAL column no longer holds every group in memory: past 32 MiB of
+  group state (COBALTDB_GROUP_SPILL_BYTES) the groups are written, sorted
+  by key, to a scratch file next to the database and merged at the end,
+  so only the result rows are held. Over 1M rows with 1M distinct values,
+  SELECT c, COUNT(*) FROM t GROUP BY c HAVING COUNT(*) > 1 peaks at
+  131 MB instead of 731 MB, and queries returning every group about 30%
+  lower (525 MB instead of 721 MB); such statements take longer (about
+  4 s instead of 2.6 s for the same 1M groups). Results, value types and
+  group order are those of the in-memory pass. In-memory databases, and
+  aggregates whose partial states do not add up exactly (SUM/AVG of
+  DOUBLE values or expressions, COUNT(DISTINCT ...)), keep the groups in
+  memory as before.
+
 - A single-table SELECT whose window functions are ROW_NUMBER, RANK and
   DENSE_RANK over one window of plain columns, without ORDER BY, DISTINCT
   or row-level security, sends its rows to MySQL clients as the window's

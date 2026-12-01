@@ -1,0 +1,138 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/cobaltdb/cobaltdb/pkg/catalog"
+)
+
+// A streamed GROUP BY writes the groups it holds past its budget as runs
+// to a scratch file and merges them at the end (catalog_group_spill.go).
+// Whatever the budget and merge fan, it returns the rows, value types and
+// order of the full pass: groups across runs (COUNT, SUM/AVG of
+// integers, BIGINTs past BIGINT and DECIMALs past a float64's digits,
+// MIN/MAX of case-insensitive text with ties, GROUP_CONCAT cut at
+// group_concat_max_len), first rows of case-insensitive groups, groups in
+// first-appearance order or sorted by an index's key, HAVING, ORDER
+// BY/LIMIT, ROLLUP and an aggregate without GROUP BY. Aggregates whose state does not merge exactly (DOUBLE sums,
+// DISTINCT, expressions) keep their groups in memory. The scratch file
+// goes with the statement.
+func TestGroupBySpillsToScratch(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "g.db")
+	db, err := Open(path, DefaultOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	ctx := WithSession(context.Background(), NewSession())
+	exec := func(q string) {
+		t.Helper()
+		if _, err := db.Exec(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	exec(`CREATE TABLE g (id INT PRIMARY KEY, a INT, b VARCHAR(12) COLLATE utf8mb4_general_ci,
+		d DECIMAL(14, 2), big BIGINT, f DOUBLE, e ENUM('z', 'y', 'x'), dd DECIMAL(20, 2), KEY ka (a))`)
+	const n = 20000 // three scan batches
+	for i := 0; i < n; i += 1000 {
+		var sb strings.Builder
+		sb.WriteString("INSERT INTO g VALUES ")
+		for k := i; k < i+1000; k++ {
+			if k > i {
+				sb.WriteString(",")
+			}
+			a := fmt.Sprint(k % 997)
+			if k%101 == 0 {
+				a = "NULL"
+			}
+			fmt.Fprintf(&sb, "(%d, %s, '%s%d', %d.%02d, %d, %d.1e0, '%s', 4%012d.%02d)",
+				k, a, []string{"Ab", "aB", "ab"}[k%3], k%700, k%500, k%100,
+				4000000000000000000+int64(k), k%50, []string{"z", "y", "x"}[k%3], k%1000, k%100)
+		}
+		exec(sb.String())
+	}
+	exec("SET SESSION group_concat_max_len = 60")
+	spillable := []string{
+		"SELECT a, COUNT(*), SUM(d), AVG(d), MIN(b), MAX(b), SUM(big) FROM g GROUP BY a",
+		"SELECT b, COUNT(a), MIN(d), MAX(id), GROUP_CONCAT(id), AVG(a) FROM g GROUP BY b",
+		"SELECT id DIV 3 AS q, COUNT(*), SUM(id) FROM g GROUP BY q HAVING COUNT(*) > 2 OR SUM(id) % 5 = 0",
+		"SELECT b, e, COUNT(*) FROM g WHERE id % 4 <> 1 GROUP BY b, e ORDER BY 3 DESC, 1 LIMIT 50",
+		"SELECT COUNT(*), SUM(d), MIN(e), MAX(b) FROM g",
+		"SELECT a % 50 AS m, GROUP_CONCAT(b SEPARATOR '|'), COUNT(*) FROM g GROUP BY m",
+		"SELECT e, MIN(DISTINCT b), SUM(big), COUNT(*), AVG(big) FROM g GROUP BY e",
+		"SELECT a % 3, COUNT(*), SUM(d) FROM g GROUP BY a % 3 WITH ROLLUP",
+		"SELECT a % 50, MIN(b), MAX(b), b FROM g GROUP BY a % 50",
+		// One row per group and scan batch: the sums pass BIGINT and a
+		// float64's digits only once the runs are merged.
+		"SELECT id % 9000, SUM(big), SUM(dd), AVG(dd), COUNT(*) FROM g GROUP BY id % 9000",
+	}
+	inMemory := []string{
+		"SELECT a, SUM(f) FROM g GROUP BY a",
+		"SELECT a, COUNT(DISTINCT b) FROM g GROUP BY a",
+		"SELECT b, SUM(d + 1) FROM g GROUP BY b",
+		"SELECT b, AVG(DISTINCT a) FROM g GROUP BY b",
+	}
+	typed := func(q string) string {
+		t.Helper()
+		rows, err := db.Query(ctx, q)
+		if err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+		defer rows.Close()
+		var sb strings.Builder
+		for _, r := range rows.rows {
+			for _, v := range r {
+				fmt.Fprintf(&sb, "%T:%v,", v, v)
+			}
+			sb.WriteString(";")
+		}
+		return sb.String()
+	}
+	all := append(append([]string(nil), spillable...), inMemory...)
+	want := map[string]string{}
+	restoreStreaming := catalog.SetGroupStreaming(false)
+	for _, q := range all {
+		want[q] = typed(q)
+	}
+	restoreStreaming()
+	for _, c := range []struct {
+		budget int64
+		fan    int
+	}{{32 << 20, 64}, {400 << 10, 64}, {1, 64}, {1, 2}} {
+		restoreBudget := catalog.SetGroupSpillBytes(c.budget)
+		restoreFan := catalog.SetGroupMergeFan(c.fan)
+		for _, q := range all {
+			before := catalog.GroupSpillRunCount()
+			if got := typed(q); got != want[q] {
+				t.Errorf("budget %d fan %d: %s: rows differ from the full pass\n got %.300s\nwant %.300s", c.budget, c.fan, q, got, want[q])
+			}
+			runs := catalog.GroupSpillRunCount() - before
+			switch {
+			case c.budget == 32<<20 && runs != 0:
+				t.Errorf("budget %d: %s: %d runs written", c.budget, q, runs)
+			case c.budget == 1 && runs == 0 && !listHas(inMemory, q) && strings.Contains(q, "GROUP BY"):
+				t.Errorf("budget %d: %s: no run written", c.budget, q)
+			case listHas(inMemory, q) && runs != 0:
+				t.Errorf("%s: %d runs written for groups that do not merge", q, runs)
+			}
+		}
+		restoreFan()
+		restoreBudget()
+		if m, _ := filepath.Glob(path + ".spill-*"); len(m) != 0 {
+			t.Fatalf("budget %d: scratch files left: %v", c.budget, m)
+		}
+	}
+}
+
+func listHas(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}

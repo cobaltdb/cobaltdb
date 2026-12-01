@@ -2849,7 +2849,17 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `groupAcc.sum`, both behind pointers, and accumulators are found by
   `aggregateIndexes`); single-table streamed groups get first-row groups
   only for `groupsSortedByKey` (`firstRowGroups`), and
-  `groupStateResultRows` drops each state as it makes its row. Join reads screen each base table by the conditions
+  `groupStateResultRows` drops each state as it makes its row. When
+  every aggregate merges exactly (COUNT, MIN/MAX, GROUP_CONCAT, SUM/AVG
+  of an integer or DECIMAL scale <= 15 column, `exactSumColumn`; no
+  other DISTINCT) the groups held past `groupSpillBytes` (32 MiB,
+  `COBALTDB_GROUP_SPILL_BYTES`) go to a scratch file as a run sorted by
+  key (`groupSpill`, `catalog_group_spill.go`), merged at the end
+  (`spilledGroupResultRows`: the earliest run's state keeps the first
+  row and MIN/MAX ties, later ones merge in run order,
+  `groupFolder.mergeState`, `sumAccumulator.merge`; result rows put back
+  in first-appearance order, `groupState.seq`, or by key for
+  `groupsSortedByKey`); `TestGroupBySpillsToScratch`. Join reads screen each base table by the conditions
   over it alone (`joinTableFilters`, `catalog_join_pushdown.go`: WHERE
   conjuncts over the main or an inner-joined table, ON conjuncts over the
   join's own table; no RIGHT/FULL joins or AS OF), quietly
