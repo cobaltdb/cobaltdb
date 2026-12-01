@@ -2862,7 +2862,19 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `groupsSortedByKey`; with LIMIT and no DISTINCT only the first LIMIT +
   OFFSET rows by ORDER BY, ties by group order, are kept, `groupTopN`,
   ordered by `groupRowOrder`, which `applyGroupByOrderBy` uses too);
-  `TestGroupBySpillsToScratch`. Join reads screen each base table by the conditions
+  `TestGroupBySpillsToScratch`. An outer query over a derived table or
+  a view evaluated as one (no joins) reads the derived rows a batch at a
+  time when it takes them row by row (`streamOuterQuery`,
+  `catalog_derived_stream.go`, `outerStreamShape`: only COUNT items, or
+  no aggregates, GROUP BY, HAVING, DISTINCT, ORDER BY or windows): the
+  derived SELECT runs with a row sink (`eachSelectBatch`), COUNT items
+  count the rows passing the WHERE, a projection runs `applyOuterQuery`
+  per batch with OFFSET/LIMIT across batches (`errDerivedEnough` stops the
+  derived statement) and forwards to the outer statement's sink
+  (`sinkTarget`, shared with `streamJoin`: direct, or a client's spool).
+  Sink bindings put back the binding they replaced (`bindRowSink`), or a
+  nested binding lost the outer one's spool; `TestDerivedResultsStream`
+  (`SetDerivedStreaming`, `DerivedStreamedBatches`). Join reads screen each base table by the conditions
   over it alone (`joinTableFilters`, `catalog_join_pushdown.go`: WHERE
   conjuncts over the main or an inner-joined table, ON conjuncts over the
   join's own table; no RIGHT/FULL joins or AS OF), quietly

@@ -142,6 +142,32 @@ func (cat *Catalog) replayRowSpool(stmt *query.SelectStmt, err error) error {
 	return sp.replay(b.sink)
 }
 
+// sinkTarget returns where a statement's streamed rows go for the bound
+// sink b: to the sink itself when it may be called with the catalog lock
+// held (direct, a nested statement's; or a probe), or to a scratch-file
+// spool for a client sink, replayed by Select. ok is false for any other
+// sink (INSERT ... SELECT's, which writes) or when there are no scratch
+// files.
+func (c *Catalog) sinkTarget(b *rowSinkBinding, direct bool, cols []string) (RowSink, *rowSpool, bool, error) {
+	if direct || b.probeRows > 0 {
+		return b.sink, nil, true, nil
+	}
+	if !b.client {
+		return nil, nil, false, nil
+	}
+	p := c.scratchPrefix.Load()
+	if p == nil || *p == "" {
+		return nil, nil, false, nil // no scratch files: the rows are held
+	}
+	f, err := storage.CreateScratchFile(fmt.Sprintf("%s%d-j%d", *p, os.Getpid(), spillFiles.Add(1)))
+	if err != nil {
+		return nil, nil, true, fmt.Errorf("row spool: %w", err)
+	}
+	spool := &rowSpool{columns: cols, file: f}
+	spool.w = bufio.NewWriterSize(spool, 1<<20)
+	return spool.add, spool, true, nil
+}
+
 // streamJoin passes the result rows of a join statement to the bound sink
 // b as the join makes them, when the statement allows; handled is false
 // when it does not (the caller joins as before). direct: the sink may
@@ -159,23 +185,9 @@ func (c *Catalog) streamJoin(stmt *query.SelectStmt, args []interface{}, selectC
 	for i, ci := range selectCols {
 		cols[i] = ci.name
 	}
-	sink := b.sink
-	var spool *rowSpool
-	if !direct && b.probeRows == 0 {
-		if !b.client {
-			return nil, false, nil
-		}
-		p := c.scratchPrefix.Load()
-		if p == nil || *p == "" {
-			return nil, false, nil // no scratch files: the rows are held
-		}
-		f, err := storage.CreateScratchFile(fmt.Sprintf("%s%d-j%d", *p, os.Getpid(), spillFiles.Add(1)))
-		if err != nil {
-			return nil, true, fmt.Errorf("join spool: %w", err)
-		}
-		spool = &rowSpool{columns: cols, file: f}
-		spool.w = bufio.NewWriterSize(spool, 1<<20)
-		sink = spool.add
+	sink, spool, ok, err := c.sinkTarget(b, direct, cols)
+	if !ok || err != nil {
+		return nil, ok, err
 	}
 	defer func() {
 		if spool == nil {

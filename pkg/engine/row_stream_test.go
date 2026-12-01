@@ -115,7 +115,9 @@ func TestQueryStreamsLargeResults(t *testing.T) {
 		{"SELECT DISTINCT v FROM big", false}, // few values: a small result
 		{"SELECT DISTINCT id FROM big ORDER BY id DESC", false},
 		{"SELECT id FROM big WHERE id IN (SELECT id FROM big WHERE v = 1)", false},
-		{"SELECT * FROM (SELECT id, s FROM big) d", false},
+		{"SELECT * FROM (SELECT id, s FROM big) d", true}, // read a batch at a time (catalog_derived_stream.go)
+		{"SELECT * FROM (SELECT id, s FROM big ORDER BY s DESC) d", true},
+		{"SELECT * FROM (SELECT id, s FROM big) d ORDER BY s", false},
 		{"SELECT b.id FROM big b JOIN big c ON c.id = b.id", true}, // through a spool (catalog_join_stream.go)
 	}
 	for _, tc := range cases {

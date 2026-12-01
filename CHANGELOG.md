@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A query over a derived table, or over a view evaluated as one, reads
+  the derived rows a batch at a time instead of holding them when the
+  outer query takes them row by row: only COUNT aggregates (the
+  pagination count ORMs send, SELECT COUNT(*) FROM (SELECT ...) d), or no
+  aggregates, GROUP BY, HAVING, DISTINCT, ORDER BY, windows or joins. A
+  LIMIT stops the derived statement once met, and a large result goes to
+  the client as it is made (through a scratch file, as join results do).
+  Over 1M rows, SELECT COUNT(*) FROM (SELECT * FROM t WHERE k > 10) d
+  peaks at 84 MB instead of 513 MB, SELECT COUNT(*) FROM (SELECT * FROM t
+  ORDER BY c) d at 202 MB instead of 547 MB, and SELECT * FROM (SELECT
+  id, c FROM t) d sent to a client at 86 MB instead of 584 MB. Rows past
+  the LIMIT are no longer evaluated, so an error only they would raise
+  is not raised. Derived set operations and grouped derived statements
+  are still held.
 - A GROUP BY whose groups spill to a scratch file (see below) with LIMIT
   and without DISTINCT keeps only the first LIMIT + OFFSET result rows
   (by ORDER BY, ties in group order) while its groups are merged, instead

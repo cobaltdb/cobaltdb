@@ -2738,27 +2738,9 @@ func (cat *Catalog) projectSelectedRow(fullRow []interface{}, selectCols []selec
 }
 
 func (cat *Catalog) applyOuterQuery(stmt *query.SelectStmt, viewCols []string, viewRows [][]interface{}, args []interface{}, collations []string) ([]string, [][]interface{}, error) {
-	if stmt.From != nil && len(stmt.Joins) == 0 {
-		// Unknown names are 1054 naming their clause, before ORDER BY
-		// positions, as MySQL reports them (they failed per row as
-		// 'field list', or not at all without rows).
-		names := make(map[string]bool, len(viewCols))
-		for _, c := range viewCols {
-			names[strings.ToLower(c)] = true
-		}
-		if err := checkSourceColumnRefs(stmt, stmt.From, names); err != nil {
-			return nil, nil, err
-		}
-	}
-	if err := checkOrdinalRefsOver(stmt, len(viewCols)); err != nil {
+	columns, err := outerQueryColumns(stmt, viewCols, collations)
+	if err != nil {
 		return nil, nil, err
-	}
-	// Build column definitions from view result columns
-	columns := columnsWithCollations(viewCols, collations)
-	for i := range columns {
-		if columns[i].Type == "TEXT" {
-			columns[i].Type = "" // only JSON columns are typed here
-		}
 	}
 
 	// Check if outer query has aggregates, also inside expressions
@@ -2807,6 +2789,35 @@ func (cat *Catalog) applyOuterQuery(stmt *query.SelectStmt, viewCols []string, v
 		return cat.applyOuterQueryAggregates(stmt, filteredRows, columns, args)
 	}
 	return cat.applyOuterQueryProjection(stmt, filteredRows, viewCols, columns, args)
+}
+
+// outerQueryColumns checks an outer query's names and ORDER BY positions
+// against a derived result's columns and returns the column definitions
+// its expressions are evaluated with.
+func outerQueryColumns(stmt *query.SelectStmt, viewCols []string, collations []string) ([]ColumnDef, error) {
+	if stmt.From != nil && len(stmt.Joins) == 0 {
+		// Unknown names are 1054 naming their clause, before ORDER BY
+		// positions, as MySQL reports them (they failed per row as
+		// 'field list', or not at all without rows).
+		names := make(map[string]bool, len(viewCols))
+		for _, c := range viewCols {
+			names[strings.ToLower(c)] = true
+		}
+		if err := checkSourceColumnRefs(stmt, stmt.From, names); err != nil {
+			return nil, err
+		}
+	}
+	if err := checkOrdinalRefsOver(stmt, len(viewCols)); err != nil {
+		return nil, err
+	}
+	// Build column definitions from view result columns
+	columns := columnsWithCollations(viewCols, collations)
+	for i := range columns {
+		if columns[i].Type == "TEXT" {
+			columns[i].Type = "" // only JSON columns are typed here
+		}
+	}
+	return columns, nil
 }
 
 // applyOuterQueryAggregates handles the aggregate/GROUP BY path of applyOuterQuery.

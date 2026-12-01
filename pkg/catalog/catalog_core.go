@@ -1014,6 +1014,18 @@ func (cat *Catalog) tryViewSelect(stmt *query.SelectStmt, args []interface{}) (b
 	}
 
 	if viewIsComplex {
+		if len(stmt.Joins) == 0 {
+			viewColls := cat.resultCollations(view)
+			cols, rows, handled, innerErr, err := cat.streamOuterQuery(stmt, args, viewColls, nil, false, func(fn batchFunc) error {
+				return cat.eachSelectBatch(view, args, fn)
+			})
+			if innerErr != nil {
+				return true, nil, nil, nil, innerErr
+			}
+			if handled {
+				return true, cols, rows, nil, err
+			}
+		}
 		viewCols, viewRows, err := cat.selectLocked(view, args)
 		if err != nil {
 			return true, nil, nil, nil, err
@@ -1530,6 +1542,20 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 
 	// Handle derived tables: FROM (SELECT ...) AS alias or FROM (SELECT ... UNION ...) AS alias
 	if stmt.From.Subquery != nil || stmt.From.SubqueryStmt != nil {
+		if len(stmt.Joins) == 0 {
+			// The outer query reads the derived rows as they come when it
+			// can (catalog_derived_stream.go).
+			from := stmt.From
+			cols, rows, handled, innerErr, err := cat.streamOuterQuery(stmt, args, cat.refCollations(from), sink, !canReleaseLock, func(fn batchFunc) error {
+				return cat.eachDerivedBatch(from, args, fn)
+			})
+			if innerErr != nil {
+				return nil, nil, fmt.Errorf("error in derived table '%s': %w", from.Alias, innerErr)
+			}
+			if handled {
+				return cols, rows, err
+			}
+		}
 		subCols, subRows, err := cat.executeDerivedTable(stmt.From, args)
 		if err != nil {
 			return nil, nil, fmt.Errorf("error in derived table '%s': %w", stmt.From.Alias, err)

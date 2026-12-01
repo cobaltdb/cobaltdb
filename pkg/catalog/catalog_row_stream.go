@@ -14,8 +14,10 @@ import (
 // rows need no further processing but OFFSET and LIMIT (no ORDER BY,
 // DISTINCT, grouping, windows, subqueries or RLS) then passes its rows to
 // the sink a batch at a time while it scans and returns none. Only the
-// statement the sink was bound for streams, from the outermost Select:
-// derived tables and subqueries it runs keep returning their rows.
+// statement the sink was bound for streams; the catalog binds sinks for
+// nested statements it can read a batch at a time itself (a derived
+// UNION's right side, catalog_union_stream.go; a derived table under an
+// outer query that reads row by row, catalog_derived_stream.go).
 
 // RowSink receives a SELECT's result rows a batch at a time, with the
 // result's column names. The rows and their values are valid only during
@@ -43,27 +45,38 @@ var rowSinks sync.Map // goroutine id -> *rowSinkBinding
 // to sink as it reads them when the statement's shape allows, returning no
 // rows itself. It returns the function that unbinds the sink.
 func BindRowSink(stmt *query.SelectStmt, sink RowSink) func() {
-	gid := goroutineID()
-	rowSinks.Store(gid, &rowSinkBinding{stmt: stmt, sink: sink})
-	return func() { rowSinks.Delete(gid) }
+	return bindRowSink(&rowSinkBinding{stmt: stmt, sink: sink})
 }
 
 // BindClientRowSink is BindRowSink for a sink that sends the rows to a
 // client: a join statement's rows go to it through a scratch file once
 // the catalog lock is released (catalog_join_stream.go).
 func BindClientRowSink(stmt *query.SelectStmt, sink RowSink) func() {
-	gid := goroutineID()
-	rowSinks.Store(gid, &rowSinkBinding{stmt: stmt, sink: sink, client: true})
-	return func() { rowSinks.Delete(gid) }
+	return bindRowSink(&rowSinkBinding{stmt: stmt, sink: sink, client: true})
 }
 
 // BindRowSinkProbe is BindRowSink for a read that only wants results of
 // up to rows rows: a sorted scan holding more stops with full instead of
 // sorting them all (a larger result is read again, streamed).
 func BindRowSinkProbe(stmt *query.SelectStmt, sink RowSink, rows int, full error) func() {
+	return bindRowSink(&rowSinkBinding{stmt: stmt, sink: sink, probeRows: rows, probeFull: full})
+}
+
+// bindRowSink binds b to the calling goroutine; the function it returns
+// puts back the binding it replaced (a nested statement's sink, bound
+// while the outer statement runs, must not unbind the outer one: Select
+// replays the outer binding's spool after the statement).
+func bindRowSink(b *rowSinkBinding) func() {
 	gid := goroutineID()
-	rowSinks.Store(gid, &rowSinkBinding{stmt: stmt, sink: sink, probeRows: rows, probeFull: full})
-	return func() { rowSinks.Delete(gid) }
+	prev, had := rowSinks.Load(gid)
+	rowSinks.Store(gid, b)
+	return func() {
+		if had {
+			rowSinks.Store(gid, prev)
+		} else {
+			rowSinks.Delete(gid)
+		}
+	}
 }
 
 // rowStreamBatch is how many rows a streamed scan passes per sink call.
