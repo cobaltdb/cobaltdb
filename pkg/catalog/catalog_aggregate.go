@@ -1424,84 +1424,25 @@ func (c *Catalog) applyGroupByOrderBy(rows [][]interface{}, selectCols []selectC
 	if len(rows) == 0 || len(orderBy) == 0 {
 		return rows
 	}
-
-	nameToIndex := groupByResultNameIndex(selectCols)
+	o := newGroupRowOrder(selectCols, orderBy)
+	n := len(orderBy)
 	sorted := make([][]interface{}, len(rows))
 	copy(sorted, rows)
 
-	// Resolve each ORDER BY expression to a column index ONCE before sorting.
-	// Building the aggregate signature string and scanning selectCols inside
-	// the comparator repeated that work O(n log n) times.
-	resolvedIdx := make([]int, len(orderBy))
-	for k, ob := range orderBy {
-		resolvedIdx[k] = groupByOrderIndex(selectCols, nameToIndex, ob, k)
-	}
-
 	// Keys are read (ENUM positions, folded _ci values) once per row and
 	// row indexes sorted, ties by position (see applyOrderBy).
-	keys := make([]interface{}, len(rows)*len(orderBy))
-	missing := make([]bool, len(rows)*len(orderBy))
-	// A JSON sort column orders in MySQL's JSON order (numbers before
-	// strings), as applyOrderBy does for ungrouped results.
-	jsonKinds := make([]int, len(orderBy))
-	for k, ob := range orderBy {
-		jsonKinds[k] = query.JSONOperandKind(ob.Expr)
-		if idx := resolvedIdx[k]; jsonKinds[k] == 0 && idx >= 0 && idx < len(selectCols) {
-			if selectCols[idx].originalExpr != nil {
-				jsonKinds[k] = query.JSONOperandKind(selectCols[idx].originalExpr)
-			}
-			if jsonKinds[k] == 0 {
-				jsonKinds[k] = selectCols[idx].jsonKind
-			}
-		}
-	}
+	keys := make([]interface{}, len(rows)*n)
+	missing := make([]bool, len(rows)*n)
 	for r, row := range sorted {
-		for k := range orderBy {
-			idx := resolvedIdx[k]
-			at := r*len(orderBy) + k
-			if idx < 0 || idx >= len(row) {
-				missing[at] = true
-				continue
-			}
-			v := row[idx]
-			if jsonKinds[k] != 0 {
-				keys[at] = v // compared in JSON order
-				continue
-			}
-			if idx < len(selectCols) {
-				if e := selectCols[idx].enum; e != nil && v != nil {
-					v = enumOrdinal(e, v)
-				} else if selectCols[idx].folds.on() {
-					v = selectCols[idx].folds.fold(v) // a case-insensitive column (markOrderByFolds)
-				}
-			}
-			keys[at] = v
-		}
+		o.keysOf(row, keys[r*n:(r+1)*n], missing[r*n:(r+1)*n])
 	}
 	order := make([]int, len(sorted))
 	for i := range order {
 		order[i] = i
 	}
 	slices.SortFunc(order, func(a, b int) int {
-		for k, ob := range orderBy {
-			ka, kb := a*len(orderBy)+k, b*len(orderBy)+k
-			if missing[ka] || missing[kb] {
-				continue
-			}
-			if jsonKinds[k] != 0 && keys[ka] != nil && keys[kb] != nil {
-				if cmp, ok := query.CompareJSONOperands(keys[ka], keys[kb], jsonKinds[k]); ok {
-					if cmp != 0 {
-						if ob.Desc {
-							return -cmp
-						}
-						return cmp
-					}
-					continue
-				}
-			}
-			if cmp := compareOrderByValues(keys[ka], keys[kb], ob); cmp != 0 {
-				return cmp
-			}
+		if cmp := o.compare(keys[a*n:(a+1)*n], missing[a*n:(a+1)*n], keys[b*n:(b+1)*n], missing[b*n:(b+1)*n]); cmp != 0 {
+			return cmp
 		}
 		return a - b // ties keep their order
 	})
@@ -1510,6 +1451,87 @@ func (c *Catalog) applyGroupByOrderBy(rows [][]interface{}, selectCols []selectC
 	}
 
 	return sorted
+}
+
+// groupRowOrder is the order applyGroupByOrderBy sorts grouped result
+// rows in (ties aside).
+type groupRowOrder struct {
+	orderBy    []*query.OrderByExpr
+	selectCols []selectColInfo
+	idx        []int // each item's result column (-1: none, the item is skipped)
+	jsonKinds  []int // items compared in MySQL's JSON order
+}
+
+func newGroupRowOrder(selectCols []selectColInfo, orderBy []*query.OrderByExpr) *groupRowOrder {
+	nameToIndex := groupByResultNameIndex(selectCols)
+	// Resolve each ORDER BY expression to a column index ONCE before sorting.
+	// Building the aggregate signature string and scanning selectCols inside
+	// the comparator repeated that work O(n log n) times.
+	o := &groupRowOrder{orderBy: orderBy, selectCols: selectCols, idx: make([]int, len(orderBy)), jsonKinds: make([]int, len(orderBy))}
+	for k, ob := range orderBy {
+		o.idx[k] = groupByOrderIndex(selectCols, nameToIndex, ob, k)
+		// A JSON sort column orders in MySQL's JSON order (numbers before
+		// strings), as applyOrderBy does for ungrouped results.
+		o.jsonKinds[k] = query.JSONOperandKind(ob.Expr)
+		if idx := o.idx[k]; o.jsonKinds[k] == 0 && idx >= 0 && idx < len(selectCols) {
+			if selectCols[idx].originalExpr != nil {
+				o.jsonKinds[k] = query.JSONOperandKind(selectCols[idx].originalExpr)
+			}
+			if o.jsonKinds[k] == 0 {
+				o.jsonKinds[k] = selectCols[idx].jsonKind
+			}
+		}
+	}
+	return o
+}
+
+// keysOf reads row's sort keys into keys (missing marks items without a
+// column).
+func (o *groupRowOrder) keysOf(row []interface{}, keys []interface{}, missing []bool) {
+	for k, idx := range o.idx {
+		if idx < 0 || idx >= len(row) {
+			missing[k] = true
+			continue
+		}
+		missing[k] = false
+		v := row[idx]
+		if o.jsonKinds[k] != 0 {
+			keys[k] = v // compared in JSON order
+			continue
+		}
+		if idx < len(o.selectCols) {
+			if e := o.selectCols[idx].enum; e != nil && v != nil {
+				v = enumOrdinal(e, v)
+			} else if o.selectCols[idx].folds.on() {
+				v = o.selectCols[idx].folds.fold(v) // a case-insensitive column (markOrderByFolds)
+			}
+		}
+		keys[k] = v
+	}
+}
+
+// compare orders two rows by their keys.
+func (o *groupRowOrder) compare(ka []interface{}, ma []bool, kb []interface{}, mb []bool) int {
+	for k, ob := range o.orderBy {
+		if ma[k] || mb[k] {
+			continue
+		}
+		if o.jsonKinds[k] != 0 && ka[k] != nil && kb[k] != nil {
+			if cmp, ok := query.CompareJSONOperands(ka[k], kb[k], o.jsonKinds[k]); ok {
+				if cmp != 0 {
+					if ob.Desc {
+						return -cmp
+					}
+					return cmp
+				}
+				continue
+			}
+		}
+		if cmp := compareOrderByValues(ka[k], kb[k], ob); cmp != 0 {
+			return cmp
+		}
+	}
+	return 0
 }
 
 // markGroupOrderByFolds is markOrderByFolds for a grouped result: the

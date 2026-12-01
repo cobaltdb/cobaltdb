@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- A GROUP BY whose groups spill to a scratch file (see below) with LIMIT
+  and without DISTINCT keeps only the first LIMIT + OFFSET result rows
+  (by ORDER BY, ties in group order) while its groups are merged, instead
+  of every group's row. Over 1M rows, SELECT c, COUNT(*) FROM t GROUP BY
+  c ORDER BY 2 DESC LIMIT 3 peaks at 129 MB instead of 510 MB (659 MB
+  before groups spilled), and SELECT k, GROUP_CONCAT(id) FROM t GROUP BY
+  k LIMIT 3 at 155 MB instead of 519 MB.
+
 - A GROUP BY over a single table whose aggregates are COUNT, MIN, MAX,
   GROUP_CONCAT (without DISTINCT or ORDER BY) and SUM/AVG of an integer
   or DECIMAL column no longer holds every group in memory: past 32 MiB of

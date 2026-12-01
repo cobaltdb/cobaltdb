@@ -34,7 +34,11 @@ import (
 // group's result row (HAVING applied) is then put where the group would
 // have been: in order of first appearance (groupState.seq), or by its
 // GROUP BY values when MySQL's plan sorts the groups (groupsSortedByKey).
-// Only the result rows are held at once, not the groups' states.
+// Only the result rows are held at once, not the groups' states; with
+// LIMIT (no DISTINCT) only the LIMIT + OFFSET rows that come first in
+// ORDER BY order, ties (or every row, without ORDER BY) in group order
+// (groupTopN), as the grouped ORDER BY then sorts them
+// (applyGroupByPostProcessing).
 
 // groupSpillBytes is the estimated size of the group states a streamed
 // GROUP BY holds before it writes a run; COBALTDB_GROUP_SPILL_BYTES sets
@@ -575,11 +579,36 @@ func (c *Catalog) spilledGroupResultRows(g *groupFolder, states map[string]*grou
 	}
 	byKey := c.groupsSortedByKey(table, stmt, specs, 2)
 	type placed struct {
-		seq  int64
-		keys []interface{}
-		row  []interface{}
+		seq   int64
+		keys  []interface{}
+		row   []interface{}
+		okeys []interface{} // ORDER BY keys (top)
+		miss  []bool
+	}
+	place := func(a, b *placed) int {
+		if byKey {
+			for i := 0; i < len(a.keys) && i < len(b.keys); i++ {
+				if cmp := compareValues(a.keys[i], b.keys[i]); cmp != 0 {
+					return cmp
+				}
+			}
+		}
+		switch {
+		case a.seq < b.seq:
+			return -1
+		case a.seq > b.seq:
+			return 1
+		}
+		return 0
 	}
 	var out []placed
+	top, topN := c.groupTopN(stmt, selectCols, table, args)
+	byTop := func(a, b placed) int {
+		if cmp := top.compare(a.okeys, a.miss, b.okeys, b.miss); cmp != 0 {
+			return cmp
+		}
+		return place(&a, &b)
+	}
 	aggIdx := aggregateIndexes(selectCols)
 	for {
 		_, st, ok, err := m.next()
@@ -602,27 +631,64 @@ func (c *Catalog) spilledGroupResultRows(g *groupFolder, states map[string]*grou
 				byKey = false // as groupOrderByKey: first appearance
 			}
 		}
+		if top != nil {
+			p.okeys, p.miss = make([]interface{}, len(stmt.OrderBy)), make([]bool, len(stmt.OrderBy))
+			top.keysOf(row, p.okeys, p.miss)
+		}
 		out = append(out, p)
+		if top != nil && len(out) >= 2*topN+1024 {
+			slices.SortFunc(out, byTop)
+			clear(out[topN:])
+			out = out[:topN]
+		}
 	}
-	slices.SortFunc(out, func(a, b placed) int {
-		if byKey {
-			for i := 0; i < len(a.keys) && i < len(b.keys); i++ {
-				if cmp := compareValues(a.keys[i], b.keys[i]); cmp != 0 {
-					return cmp
-				}
-			}
+	if top != nil {
+		// Placement keys are complete only now (byKey may have been
+		// turned off): sort by them again before cutting.
+		slices.SortFunc(out, byTop)
+		if len(out) > topN {
+			clear(out[topN:])
+			out = out[:topN]
 		}
-		switch {
-		case a.seq < b.seq:
-			return -1
-		case a.seq > b.seq:
-			return 1
-		}
-		return 0
-	})
+	}
+	slices.SortFunc(out, func(a, b placed) int { return place(&a, &b) })
 	rows := make([][]interface{}, len(out))
 	for i := range out {
 		rows[i] = out[i].row
 	}
 	return rows, nil
+}
+
+// groupTopN returns the order of a grouped statement's ORDER BY (none:
+// every row ties) and its LIMIT + OFFSET when only that many of its rows
+// are returned (no DISTINCT, a LIMIT of at most maxStreamTopNRows rows),
+// else nil. The order is read with the marks the grouped ORDER BY gets
+// (ENUM positions, folded columns), on a copy of the select columns.
+func (c *Catalog) groupTopN(stmt *query.SelectStmt, selectCols []selectColInfo, table *TableDef, args []interface{}) (*groupRowOrder, int) {
+	if stmt.Limit == nil || stmt.Distinct {
+		return nil, 0
+	}
+	v, err := evaluateExpression(c, nil, nil, stmt.Limit, args)
+	if err != nil {
+		return nil, 0
+	}
+	limit, ok := toInt(v)
+	if !ok || limit < 0 {
+		return nil, 0
+	}
+	n := int64(limit)
+	if stmt.Offset != nil {
+		if v, err := evaluateExpression(c, nil, nil, stmt.Offset, args); err == nil {
+			if off, ok := toInt(v); ok && off > 0 {
+				n += int64(off)
+			}
+		}
+	}
+	if n > maxStreamTopNRows {
+		return nil, 0
+	}
+	cols := slices.Clone(selectCols)
+	markEnumSelectCols(cols, table)
+	c.markGroupOrderByFolds(stmt, cols, table.Columns)
+	return newGroupRowOrder(cols, stmt.OrderBy), int(n)
 }

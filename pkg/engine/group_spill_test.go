@@ -18,7 +18,9 @@ import (
 // MIN/MAX of case-insensitive text with ties, GROUP_CONCAT cut at
 // group_concat_max_len), first rows of case-insensitive groups, groups in
 // first-appearance order or sorted by an index's key, HAVING, ORDER
-// BY/LIMIT, ROLLUP and an aggregate without GROUP BY. Aggregates whose state does not merge exactly (DOUBLE sums,
+// BY/LIMIT/OFFSET with ties (ENUM and case-insensitive keys; pages kept
+// as the top rows, or too large for that), ROLLUP and an aggregate
+// without GROUP BY. Aggregates whose state does not merge exactly (DOUBLE sums,
 // DISTINCT, expressions) keep their groups in memory. The scratch file
 // goes with the statement.
 func TestGroupBySpillsToScratch(t *testing.T) {
@@ -66,6 +68,12 @@ func TestGroupBySpillsToScratch(t *testing.T) {
 		"SELECT e, MIN(DISTINCT b), SUM(big), COUNT(*), AVG(big) FROM g GROUP BY e",
 		"SELECT a % 3, COUNT(*), SUM(d) FROM g GROUP BY a % 3 WITH ROLLUP",
 		"SELECT a % 50, MIN(b), MAX(b), b FROM g GROUP BY a % 50",
+		"SELECT a, COUNT(*), SUM(d) FROM g GROUP BY a ORDER BY 2 DESC LIMIT 7 OFFSET 3",
+		"SELECT e, b, COUNT(*) FROM g GROUP BY e, b ORDER BY e, b DESC LIMIT 25",
+		"SELECT id DIV 3 AS q, MAX(a) AS m FROM g GROUP BY q ORDER BY m, q DESC LIMIT 3000",
+		"SELECT id DIV 3 AS q, COUNT(*) FROM g GROUP BY q ORDER BY 2 LIMIT 70000",
+		"SELECT b, COUNT(*) FROM g GROUP BY b LIMIT 5 OFFSET 2",
+		"SELECT a, MIN(b) FROM g GROUP BY a LIMIT 10",
 		// One row per group and scan batch: the sums pass BIGINT and a
 		// float64's digits only once the runs are merged.
 		"SELECT id % 9000, SUM(big), SUM(dd), AVG(dd), COUNT(*) FROM g GROUP BY id % 9000",

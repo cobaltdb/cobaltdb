@@ -2859,7 +2859,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   row and MIN/MAX ties, later ones merge in run order,
   `groupFolder.mergeState`, `sumAccumulator.merge`; result rows put back
   in first-appearance order, `groupState.seq`, or by key for
-  `groupsSortedByKey`); `TestGroupBySpillsToScratch`. Join reads screen each base table by the conditions
+  `groupsSortedByKey`; with LIMIT and no DISTINCT only the first LIMIT +
+  OFFSET rows by ORDER BY, ties by group order, are kept, `groupTopN`,
+  ordered by `groupRowOrder`, which `applyGroupByOrderBy` uses too);
+  `TestGroupBySpillsToScratch`. Join reads screen each base table by the conditions
   over it alone (`joinTableFilters`, `catalog_join_pushdown.go`: WHERE
   conjuncts over the main or an inner-joined table, ON conjuncts over the
   join's own table; no RIGHT/FULL joins or AS OF), quietly
