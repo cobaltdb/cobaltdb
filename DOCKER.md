@@ -242,7 +242,7 @@ docker compose -f docker-compose.prod.yml up -d --build
 | COBALTDB_TLS_KEY_FILE | - | TLS private key path |
 | COBALTDB_TLS_GEN_CERT | false | Generate a self-signed TLS certificate |
 | COBALTDB_ALLOW_CLEARTEXT_AUTH | false | Explicitly allow authenticated non-loopback listeners without encrypted transport |
-| COBALTDB_CACHE_SIZE | 1024 (set by the image's `-cache 1024`; the server's own default is 32768) | Buffer pool size in 4 KiB pages, not bytes. Tables and indexes are disk-paged, so this bounds the memory their pages take; raise it for real workloads (32768 = 128 MiB) |
+| COBALTDB_CACHE_SIZE | 32768 (128 MiB) | Buffer pool size in 4 KiB pages, not bytes. Tables and indexes are disk-paged, so this bounds the memory their pages take |
 | COBALTDB_REMOTE_METRICS_ENABLED | false | Allow Prometheus metrics scraping from non-loopback clients |
 
 ### Grafana

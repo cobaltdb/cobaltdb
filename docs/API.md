@@ -35,8 +35,8 @@ type Options struct {
 ```
 
 The flat fields of the same names (`Options.CacheSize`, `Options.StrictSQLParsing`,
-...) are deprecated; they are copied into the nested ones only while those are
-unset, so set the nested fields on `DefaultOptions()`.
+...) are deprecated; they are copied into the nested ones while those are
+unset or hold their `DefaultOptions()` value. Prefer the nested fields.
 
 Tables and indexes are disk-paged B+trees, so `CacheSize` bounds the memory
 their pages take. Large transactions, sorts, groups and derived UNIONs spill

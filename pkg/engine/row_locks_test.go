@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/cobaltdb/cobaltdb/pkg/catalog"
+	"github.com/cobaltdb/cobaltdb/pkg/metrics"
 	"github.com/cobaltdb/cobaltdb/pkg/txn"
 )
 
@@ -204,6 +205,7 @@ func (w *txWorker) run(f func() error) <-chan error {
 // so the other gets the lock at once instead of waiting for the timeout.
 func TestRowLockDeadlockRollsBackVictim(t *testing.T) {
 	db := openRowLockDB(t)
+	deadlocksBefore := metrics.GetTransactionMetrics().GetStats().DeadlocksDetected
 	ctx := context.Background()
 	w1, w2 := newTxWorker(t), newTxWorker(t)
 	var tx1, tx2 *Tx
@@ -270,6 +272,10 @@ func TestRowLockDeadlockRollsBackVictim(t *testing.T) {
 		t.Errorf("Innodb_deadlocks=%d Innodb_row_lock_waits=%d Innodb_row_lock_current_waits=%d, want 1, >=1, 0",
 			vars["Innodb_deadlocks"], vars["Innodb_row_lock_waits"], vars["Innodb_row_lock_current_waits"])
 	}
+	// So do /transaction-metrics and Prometheus (cobaltdb_deadlocks_detected_total).
+	if got := metrics.GetTransactionMetrics().GetStats().DeadlocksDetected - deadlocksBefore; got < 1 {
+		t.Errorf("transaction metrics counted %d deadlocks, want at least 1", got)
+	}
 }
 
 // Innodb_rows_inserted/updated/deleted count the rows DML statements
@@ -301,6 +307,7 @@ func TestInnodbRowCounters(t *testing.T) {
 func TestRowLockWaitTimeout(t *testing.T) {
 	db := openRowLockDB(t)
 	db.catalog.SetRowLockWaitTimeout(200 * time.Millisecond)
+	timeoutsBefore := metrics.GetTransactionMetrics().GetStats().LockTimeouts
 	ctx := context.Background()
 	w1 := newTxWorker(t)
 	var tx1 *Tx
@@ -318,6 +325,9 @@ func TestRowLockWaitTimeout(t *testing.T) {
 	_, err := db.Exec(ctx, "UPDATE acct SET v = 9 WHERE id = 1")
 	if !errors.Is(err, catalog.ErrLockWaitTimeout) {
 		t.Fatalf("update of a locked row: %v, want ErrLockWaitTimeout", err)
+	}
+	if got := metrics.GetTransactionMetrics().GetStats().LockTimeouts - timeoutsBefore; got < 1 {
+		t.Errorf("transaction metrics counted %d lock timeouts, want at least 1", got)
 	}
 }
 

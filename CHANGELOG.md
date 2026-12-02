@@ -9,6 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (behavior; may require application or configuration updates)
 
+- Programs opened through the Go SDK (`sdk/go` `Open`) and the CLI now
+  start from `engine.DefaultOptions()`: both built `engine.Options` from
+  scratch, which left the job scheduler, automatic checkpoints and
+  autovacuum off, so a disk database's WAL was checkpointed only by DDL
+  and at close. The SDK's default `CacheSize` is the engine's 32768 pages
+  (128 MiB) instead of 1024 (4 MiB).
+- The Docker image no longer passes `-cache 1024` (a 4 MiB buffer pool for
+  disk-paged tables); it uses the server's default of 32768 pages, and
+  `COBALTDB_CACHE_SIZE` now takes effect.
+- A deprecated flat `engine.Options` field (`CacheSize`, `PageSize`,
+  `WALEnabled`, `MaxConnections`, `ConnectionTimeout`, `QueryTimeout`,
+  `MaxStmtCacheSize`) set on `DefaultOptions()` takes effect: it was
+  copied only into a nested field holding zero, and `DefaultOptions()`
+  fills them all.
+- `/transaction-metrics` and the Prometheus counters
+  `cobaltdb_deadlocks_detected_total` / `cobaltdb_lock_timeouts_total`
+  count row lock deadlocks and lock wait timeouts; they read the unused
+  transaction manager's lock counters and stayed at 0.
+
 - A derived UNION or UNION ALL without its own ORDER BY, LIMIT or OFFSET,
   read by an outer query a batch at a time (see below), passes its rows
   on as they are made: the left side's rows wait (in memory up to 32 MiB,

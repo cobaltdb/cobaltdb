@@ -74,4 +74,4 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=5 \
 
 # Default command
 ENTRYPOINT ["cobaltdb-server"]
-CMD ["-addr", ":4200", "-mysql-addr", ":3307", "-health-addr", ":8420", "-data", "/data/cobaltdb", "-cache", "1024"]
+CMD ["-addr", ":4200", "-mysql-addr", ":3307", "-health-addr", ":8420", "-data", "/data/cobaltdb"]

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/cobaltdb/cobaltdb/pkg/engine"
 )
 
 func boolPtr(b bool) *bool { return &b }
@@ -284,8 +286,8 @@ func TestDefaultConfig(t *testing.T) {
 	if cfg.Port != 4200 {
 		t.Errorf("Expected Port=4200, got %d", cfg.Port)
 	}
-	if cfg.CacheSize != 1024 {
-		t.Errorf("Expected CacheSize=1024, got %d", cfg.CacheSize)
+	if want := engine.DefaultOptions().CoreStorage.CacheSize; cfg.CacheSize != want {
+		t.Errorf("Expected CacheSize=%d, got %d", want, cfg.CacheSize)
 	}
 }
 

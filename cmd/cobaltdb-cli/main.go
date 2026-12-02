@@ -163,12 +163,11 @@ Interactive Commands:
 }
 
 func openDB(path string, inMemory bool) *engine.DB {
-	opts := &engine.Options{
-		CoreStorage: engine.CoreStorage{
-			InMemory:   inMemory,
-			WALEnabled: engine.BoolPtr(!inMemory),
-		},
-	}
+	// Start from the engine's defaults: an Options built from scratch has
+	// the scheduler, automatic checkpoints and autovacuum off.
+	opts := engine.DefaultOptions()
+	opts.CoreStorage.InMemory = inMemory
+	opts.CoreStorage.WALEnabled = engine.BoolPtr(!inMemory)
 	db, err := engine.Open(path, opts)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error opening database: %v\n", err)

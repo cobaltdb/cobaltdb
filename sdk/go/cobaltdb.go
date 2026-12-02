@@ -101,7 +101,7 @@ type Config struct {
 	MaxLifetime     time.Duration
 	ApplicationName string
 	// Engine-specific options
-	CacheSize  int
+	CacheSize  int   // buffer pool pages of 4 KiB (default 32768 = 128 MiB)
 	WALEnabled *bool // nil = use default (true)
 	SyncMode   string
 }
@@ -120,7 +120,7 @@ func DefaultConfig() *Config {
 		MaxConnections: 10,
 		MaxIdleTime:    30 * time.Minute,
 		MaxLifetime:    1 * time.Hour,
-		CacheSize:      1024,
+		CacheSize:      32768, // engine.DefaultOptions()'s buffer pool
 		WALEnabled:     engine.BoolPtr(true),
 		SyncMode:       "normal",
 	}
@@ -420,18 +420,15 @@ func Open(cfg *Config) (*DB, error) {
 		return nil, err
 	}
 
-	opts := &engine.Options{
-		CoreStorage: engine.CoreStorage{
-			CacheSize:  cfg.CacheSize,
-			WALEnabled: cfg.WALEnabled,
-			InMemory:   cfg.Database == ":memory:",
-		},
-		ConnectionPool: engine.ConnectionPool{
-			MaxConnections:    cfg.MaxConnections,
-			ConnectionTimeout: cfg.ConnectTimeout,
-			QueryTimeout:      cfg.QueryTimeout,
-		},
-	}
+	// Start from the engine's defaults: an Options built from scratch has
+	// the scheduler, automatic checkpoints and autovacuum off.
+	opts := engine.DefaultOptions()
+	opts.CoreStorage.CacheSize = cfg.CacheSize
+	opts.CoreStorage.WALEnabled = cfg.WALEnabled
+	opts.CoreStorage.InMemory = cfg.Database == ":memory:"
+	opts.ConnectionPool.MaxConnections = cfg.MaxConnections
+	opts.ConnectionPool.ConnectionTimeout = cfg.ConnectTimeout
+	opts.ConnectionPool.QueryTimeout = cfg.QueryTimeout
 
 	// Set sync mode
 	switch cfg.SyncMode {

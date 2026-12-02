@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cobaltdb/cobaltdb/pkg/metrics"
 	"github.com/cobaltdb/cobaltdb/pkg/txn"
 )
 
@@ -488,6 +489,9 @@ func (c *Catalog) WaitRowLock(ctx context.Context, w *RowLockWait) error {
 			if next == w.waiter {
 				t.graphMu.Unlock()
 				t.deadlocks.Add(1)
+				// The server's /transaction-metrics and Prometheus counters
+				// read these; the txn lock manager that fed them is unused.
+				metrics.GetTransactionMetrics().RecordDeadlock()
 				return ErrDeadlock
 			}
 			cur = next
@@ -529,6 +533,7 @@ func (c *Catalog) WaitRowLock(ctx context.Context, w *RowLockWait) error {
 	case <-w.done:
 		return nil
 	case <-timer.C:
+		metrics.GetTransactionMetrics().RecordLockTimeout()
 		return fmt.Errorf("%w (%s)", ErrLockWaitTimeout, w.table)
 	case <-ctx.Done():
 		return ctx.Err()

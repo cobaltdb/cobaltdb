@@ -77,13 +77,16 @@ func normalizeOptions(opts *Options) *Options {
 	if normalized.InMemory {
 		normalized.CoreStorage.InMemory = true
 	}
-	if normalized.PageSize > 0 && normalized.CoreStorage.PageSize == 0 {
+	// A deprecated flat field set over DefaultOptions() meets the nested
+	// field's default value, not zero: it counts as set there too
+	// (opts := DefaultOptions(); opts.CacheSize = n used to be ignored).
+	if normalized.PageSize > 0 && (normalized.CoreStorage.PageSize == 0 || normalized.CoreStorage.PageSize == defaults.CoreStorage.PageSize) {
 		normalized.CoreStorage.PageSize = normalized.PageSize
 	}
-	if normalized.CacheSize > 0 && normalized.CoreStorage.CacheSize == 0 {
+	if normalized.CacheSize > 0 && (normalized.CoreStorage.CacheSize == 0 || normalized.CoreStorage.CacheSize == defaults.CoreStorage.CacheSize) {
 		normalized.CoreStorage.CacheSize = normalized.CacheSize
 	}
-	if normalized.WALEnabled != nil && normalized.CoreStorage.WALEnabled == nil {
+	if normalized.WALEnabled != nil && (normalized.CoreStorage.WALEnabled == nil || *normalized.CoreStorage.WALEnabled == *defaults.CoreStorage.WALEnabled) {
 		normalized.CoreStorage.WALEnabled = cloneBoolPtr(normalized.WALEnabled)
 	}
 	if normalized.SyncMode != 0 && normalized.CoreStorage.SyncMode == 0 {
@@ -92,13 +95,13 @@ func normalizeOptions(opts *Options) *Options {
 	if normalized.Logger != nil && normalized.CoreStorage.Logger == nil {
 		normalized.CoreStorage.Logger = normalized.Logger
 	}
-	if normalized.MaxConnections > 0 && normalized.ConnectionPool.MaxConnections == 0 {
+	if normalized.MaxConnections > 0 && (normalized.ConnectionPool.MaxConnections == 0 || normalized.ConnectionPool.MaxConnections == defaults.ConnectionPool.MaxConnections) {
 		normalized.ConnectionPool.MaxConnections = normalized.MaxConnections
 	}
-	if normalized.ConnectionTimeout > 0 && normalized.ConnectionPool.ConnectionTimeout == 0 {
+	if normalized.ConnectionTimeout > 0 && (normalized.ConnectionPool.ConnectionTimeout == 0 || normalized.ConnectionPool.ConnectionTimeout == defaults.ConnectionPool.ConnectionTimeout) {
 		normalized.ConnectionPool.ConnectionTimeout = normalized.ConnectionTimeout
 	}
-	if normalized.QueryTimeout > 0 && normalized.ConnectionPool.QueryTimeout == 0 {
+	if normalized.QueryTimeout > 0 && (normalized.ConnectionPool.QueryTimeout == 0 || normalized.ConnectionPool.QueryTimeout == defaults.ConnectionPool.QueryTimeout) {
 		normalized.ConnectionPool.QueryTimeout = normalized.QueryTimeout
 	}
 	if len(normalized.EncryptionKey) > 0 && len(normalized.Security.EncryptionKey) == 0 {
@@ -113,7 +116,7 @@ func normalizeOptions(opts *Options) *Options {
 	if normalized.AuditConfig != nil && normalized.Security.AuditConfig == nil {
 		normalized.Security.AuditConfig = normalized.AuditConfig
 	}
-	if normalized.MaxStmtCacheSize > 0 && normalized.Security.MaxStmtCacheSize == 0 {
+	if normalized.MaxStmtCacheSize > 0 && (normalized.Security.MaxStmtCacheSize == 0 || normalized.Security.MaxStmtCacheSize == defaults.Security.MaxStmtCacheSize) {
 		normalized.Security.MaxStmtCacheSize = normalized.MaxStmtCacheSize
 	}
 	if normalized.StrictSQLParsing {

@@ -405,7 +405,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   which is what actually prevents lost updates. The detector is effectively dead
   code until the lock manager is wired into the execution path — treat the
   "automatic deadlock detection" guarantee as aspirational, not active.
-- Metrics tracked at `/transaction-metrics` endpoint
+- Metrics tracked at `/transaction-metrics` endpoint (and Prometheus'
+  `cobaltdb_deadlocks_detected_total`/`cobaltdb_lock_timeouts_total`): the
+  row lock waits record deadlocks and lock wait timeouts there
+  (`WaitRowLock`), since the txn lock manager that was to feed them is unused
 - Lock wait timeout: 5s default (configurable via `Options.LockWaitTimeout`)
 - Transaction timeout: Optional (configurable via `Options.Timeout`)
 
@@ -2250,7 +2253,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `engine.Options` by hand must start from `engine.DefaultOptions()`:
   the bool switches (scheduler, auto-checkpoint, auto-vacuum) are false
   otherwise, which is how `cobaltdb-server` ran without checkpoints
-  (`serverEngineOptions`).
+  (`serverEngineOptions`); the Go SDK's `Open` and the CLI did
+  the same until they started from it. A deprecated flat field (`Options.CacheSize`)
+  set on `DefaultOptions()` overrides a nested field still at its default
+  (`normalizeOptions`).
 - **Crash recovery** — Committed writes to a disk database survive an unclean shutdown and
   are replayed from the WAL on reopen (verified end-to-end, including brand-new databases).
   The catalog schema is flushed to disk after each DDL (`DB.persistSchema`, called from
