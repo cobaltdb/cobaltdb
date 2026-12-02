@@ -1,8 +1,15 @@
 # HA And Failover Status
 
-CobaltDB replication is a master-slave transport. It is useful for shipping WAL
-entries and maintaining read-oriented replicas, but it is not an automated HA
-cluster manager.
+CobaltDB replication is master-slave. A master with a WAL (any disk database)
+ships the rows and index entries each transaction committed, plus DDL as
+statement text; an in-memory master ships statements. Slaves apply the entries
+through the engine, log them to their own WAL and refuse writes from their own
+clients (MySQL error 1290, `@@read_only` = 1). This maintains read-oriented
+replicas, but it is not an automated HA cluster manager. `cobaltdb-server`
+exposes it through `-replication-role`, `-replication-listen`,
+`-replication-master`, `-replication-mode`, `-replication-token-file` (or
+`COBALTDB_REPLICATION_TOKEN`, 16+ characters, required) and the
+`-replication-tls-*` flags, or the `[replication]` config section.
 
 ## Current Guarantees
 
@@ -11,7 +18,8 @@ cluster manager.
 | Master accepts slave connections | Implemented |
 | Slave resume from last applied LSN | Implemented with optional state file |
 | WAL retention bounds | Implemented by entry count and retained bytes |
-| Snapshot fallback for stale slaves | Implemented when a snapshot callback is configured |
+| Slave apply | Implemented; row payloads applied through the catalog and made durable before they are acknowledged |
+| Snapshot fallback for stale slaves | Implemented; the engine provides the snapshot. The master's replication log is in memory, so a master restart sends slaves to a snapshot |
 | Disconnect detection | Implemented; slave status clears `Connected` after master disconnect |
 | Async replication | Implemented |
 | Sync/full-sync wait semantics | Implemented for connected slaves |

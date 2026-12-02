@@ -1,30 +1,49 @@
 # MySQL Protocol Compatibility
 
-This matrix documents the MySQL wire-protocol surface that is currently covered
-by automated tests. Treat unlisted behavior as unsupported until it has an
-explicit test and operational owner.
+The server reports itself as MySQL `8.4.6-CobaltDB` (`catalog.MySQLServerVersion`)
+and follows MySQL 8.4's SQL semantics; CLAUDE.md documents each rule and the
+code that implements it. This page lists the protocol surface covered by
+automated tests (`pkg/protocol`, `integration/mysql_*_test.go`) and the
+known differences. Treat unlisted behavior as unsupported until it has a
+test.
+
+Beyond the in-repo tests, development compares the server side by side with
+MySQL 8.4: SQL batches run on both and diffed, the `mysql` 8.4 client and
+`mysqldump`, ORM suites (go-sql-driver, mysql2 + Sequelize, Prisma,
+TypeORM, Django, SQLAlchemy, Laravel, Rails ActiveRecord, Doctrine,
+Hibernate, Connector/J, EF Core with Pomelo), sysbench OLTP, and installs
+of real applications (WordPress, Drupal, Joomla, MediaWiki, Nextcloud,
+Gitea, Mattermost, Redmine, Moodle, Matomo, PrestaShop, Keycloak, Grafana,
+Zabbix and others) whose tables and data are compared with the same install
+on MySQL.
 
 ## Verified
 
 | Area | Status | Coverage |
 |---|---|---|
 | Handshake | Supported | Protocol version, server version, connection ID |
-| Authentication | Supported | Optional `mysql_native_password` verification |
-| `COM_QUERY` | Supported | DDL, INSERT, UPDATE, DELETE, SELECT, SHOW, SET, USE |
-| Result sets | Supported | Text result rows, value-derived column type hints, EOF packets |
-| Errors | Supported | Error packets and post-error connection reuse |
+| Authentication | Supported | `mysql_native_password` and `caching_sha2_password` (fast path, full authentication over TLS or RSA); other client plugins get an AuthSwitchRequest (`-mysql-auth-plugin`) |
+| TLS | Supported | `CLIENT_SSL` upgrade with `-tls`, or optional TLS with an auto-generated certificate (`-mysql-auto-tls`) |
+| `COM_CHANGE_USER` / `COM_SET_OPTION` | Supported | Re-authentication with a session reset; multi-statement toggle |
+| Multi-statements | Supported | `CLIENT_MULTI_STATEMENTS` splits a `COM_QUERY`; `CALL` returns each SELECT as a result set (`CLIENT_MULTI_RESULTS`) |
+| `LOAD DATA LOCAL INFILE` | Supported | Content streamed from the client's packets |
+| `KILL [QUERY]`, `SHOW PROCESSLIST` | Supported | Answered from the server's connections; non-admins see their own |
+| Streaming results | Supported | Large text and binary results are sent while the statement runs, not collected first |
+| `COM_QUERY` | Supported | Every statement kind, including stored programs, XA, `LOCK TABLES`, `LOAD DATA` |
+| Result sets | Supported | Text result rows, column types from declared types (DECIMAL scales, temporal, JSON, BIT, YEAR, UNSIGNED), origin table/column and key flags |
+| Errors | Supported | MySQL error codes, SQLSTATEs and messages (1062, 1452, 1213, 1205, 1064 "near ..." text, ...), warnings counted in OK/EOF packets |
 | `COM_PING` / `COM_QUIT` | Supported | Liveness and connection shutdown |
 | `COM_FIELD_LIST` | Supported | Table column descriptions with SQL type, key, nullability, BLOB, and auto-increment metadata |
 | `COM_STATISTICS` / `COM_PROCESS_INFO` | Supported | Basic operational responses |
 | `COM_RESET_CONNECTION` | Supported | Clears per-client prepared statement state |
-| `COM_STMT_PREPARE` | Supported | Statement IDs, parameter count, basic column count |
+| `COM_STMT_PREPARE` | Supported | Statement IDs, parameter count, result columns typed by declared types (cached per connection) |
 | `COM_STMT_EXECUTE` | Supported | Bound scalar parameters for query and exec statements |
 | `COM_STMT_EXECUTE` cursor flags | Supported baseline | Read-only cursor flag opens a per-statement cursor for SELECT result sets |
 | `COM_STMT_FETCH` | Supported baseline | Fetches binary result rows from the open prepared-statement cursor and closes it after the final row |
-| Prepared result rows | Supported | Binary row packets for `COM_STMT_EXECUTE` result sets; metadata remains string-like for driver compatibility |
+| Prepared result rows | Supported | Binary row packets typed by the result's column types |
 | `COM_STMT_CLOSE` / `COM_STMT_RESET` | Supported | Statement lifecycle |
 | `COM_STMT_SEND_LONG_DATA` | Supported | Chunked prepared TEXT/BLOB parameters |
-| Go `database/sql` driver | Supported baseline | `github.com/go-sql-driver/mysql` ping, text query, prepared insert, prepared select |
+| Go `database/sql` driver | Supported | `github.com/go-sql-driver/mysql` queries, prepared statements, transactions |
 
 ## Prepared Statement Parameters
 
@@ -69,8 +88,8 @@ These MySQL SQL forms are covered by parser and engine regression tests:
 | `INSERT OR ROLLBACK/ABORT/FAIL INTO t ...` | Supported baseline | `ABORT` and `FAIL` use normal constraint-error abort behavior; `ROLLBACK` rolls back the active transaction when an insert conflict/error occurs |
 | `INSERT LOW_PRIORITY/HIGH_PRIORITY/DELAYED ...`, `REPLACE LOW_PRIORITY/DELAYED ...` | Supported | MySQL scheduling modifiers are accepted and ignored for embedded execution |
 | `SHOW COLUMNS IN t`, `SHOW INDEXES IN t`, `SHOW KEYS IN t` | Supported | `IN` is accepted as a MySQL synonym for `FROM` in metadata SHOW statements |
-| `MATCH(cols) AGAINST('term' IN BOOLEAN MODE)`, `MATCH(cols) AGAINST('term' IN NATURAL LANGUAGE MODE)` | Supported baseline | MySQL full-text search mode syntax is accepted and stored in the AST; current execution uses CobaltDB's existing AND-style token matching for both modes |
-| `CREATE TEMP/TEMPORARY TABLE ...` | Supported baseline | Temporary tables use the normal table execution path for the current database handle and are excluded from catalog/index persistence across reopen |
+| `MATCH(cols) AGAINST('term' IN BOOLEAN MODE)`, `MATCH(cols) AGAINST('term' IN NATURAL LANGUAGE MODE)` | Supported | InnoDB's matching rules (natural language mode matches any word; boolean operators `+ - ~ < > * "phrase" ()`) and InnoDB's relevance when a FULLTEXT index covers the columns; every row is read, the index does not speed matching |
+| `CREATE TEMPORARY TABLE ...` | Supported | Session-scoped: other sessions do not see them, they shadow a base table of the same name, and they are dropped when the connection ends |
 | `CREATE COLLECTION c`, `DROP COLLECTION [IF EXISTS] c` | Supported baseline | Collection DDL is persisted in the catalog and participates in normal duplicate/missing-object checks |
 | `CALL proc(arg_name => expr, ...)` | Supported baseline | Procedure arguments bind by parameter name, including out-of-order named arguments and validation for duplicate or unknown names |
 | `CREATE TABLE t (col TEXT COLLATE name)` | Supported baseline | Column collation modifiers are accepted, stored in table metadata, and emitted by schema dumps |
@@ -83,31 +102,35 @@ These MySQL SQL forms are covered by parser and engine regression tests:
 | `ALTER TABLE t ADD/DROP CONSTRAINT name CHECK (expr)` | Supported baseline | Added CHECK constraints validate existing rows, enforce future INSERT/UPDATE, and roll back with transaction undo |
 | `ALTER TABLE t ADD/DROP CONSTRAINT name UNIQUE (cols...)` | Supported baseline | Named UNIQUE constraints are implemented through unique indexes and reject duplicate existing or future rows |
 | `ALTER TABLE t ADD/DROP CONSTRAINT name FOREIGN KEY (...) REFERENCES ...` | Supported baseline | Named foreign keys are stored in table metadata, validate existing rows on add, enforce future DML, and preserve ON DELETE/UPDATE actions |
-| `CREATE INDEX idx ON t (col ASC/DESC [COLLATE name])` | Supported baseline | Column ordering and collation modifiers are accepted for MySQL DDL compatibility; current B-tree index storage records the column names only |
+| `CREATE INDEX idx ON t (col(10) DESC, (expr))` | Supported | Prefix lengths and DESC are kept for `SHOW CREATE TABLE` (values are indexed whole and ascending); functional key parts index a hidden generated column |
 | `a MOD b` | Supported | MySQL/SQL modulo operator parses to the same arithmetic operation as `%`; `MOD(a,b)` remains supported as a scalar function |
 | `~expr` | Supported | Unary bitwise NOT is accepted and evaluated on integer-compatible operands |
 | `expr [NOT] GLOB pattern` | Supported | SQLite-style infix GLOB predicates map to the existing `GLOB(pattern, expr)` evaluator |
-| `SELECT ... FOR UPDATE/FOR SHARE [OF table] [NOWAIT/SKIP LOCKED/WAIT n]` | Supported baseline | Locking clauses are parsed and accepted for client compatibility; embedded execution currently treats them as read-only no-ops |
+| `SELECT ... FOR UPDATE/FOR SHARE [OF table] [NOWAIT/SKIP LOCKED]` | Supported | In a transaction, locks the rows returned (joins and aggregates: the base tables' rows behind the result); `NOWAIT` fails with 3572, `SKIP LOCKED` skips rows other transactions hold |
 | `UPDATE LOW_PRIORITY t SET ...` | Supported | MySQL scheduling modifier is accepted and ignored for embedded execution |
 | `UPDATE t SET (a, b) = (expr1, expr2)` | Supported baseline | Tuple assignment expands to ordinary SET clauses and validates column/value arity |
 | `UPDATE target AS alias SET alias.col = ...` | Supported | Target aliases resolve in `SET` and `WHERE` expressions |
-| `UPDATE target JOIN source ... SET ...` | Supported baseline | Single-target MySQL joined update maps to the existing join update execution path |
-| `UPDATE target, source SET ... WHERE ...` | Supported baseline | Single-target MySQL comma-source update maps to the existing join update execution path |
+| `UPDATE a JOIN b ... SET a.x = ..., b.y = ...` | Supported | Multi-table UPDATE: every SET target table is updated from one join result, each through the single-table path (triggers, constraints, RLS) |
+| `UPDATE a, b SET ... WHERE ...` | Supported | Comma joins, as above |
 | `DELETE LOW_PRIORITY/QUICK FROM t ...` | Supported | MySQL scheduling/storage modifiers are accepted and ignored for embedded execution |
 | `DELETE FROM target AS alias WHERE alias.col ...` | Supported | Target aliases resolve in `WHERE` expressions |
-| `DELETE target FROM target JOIN ...` | Supported baseline | Single-target MySQL joined delete maps to the existing `DELETE ... USING` execution path |
+| `DELETE a, b FROM a JOIN b ...` | Supported | Multi-table DELETE: every named target, from one join result |
 | `DELETE FROM target USING source JOIN guard ON ... WHERE ...` | Supported baseline | JOIN `ON` predicates are combined with `WHERE` for target-row selection |
 | `INSERT ... ON DUPLICATE KEY UPDATE ...` | Supported | Primary key, column-level `UNIQUE`, and unique-index conflicts |
 | `VALUES(col)` in `ON DUPLICATE KEY UPDATE` | Supported | Reuses the incoming insert value in update expressions |
 
-## Not Yet Certified
+## Known Differences
 
-| Area | Current behavior |
+| Area | Behavior |
 |---|---|
-| Server-side cursor fetch lifecycle | Basic read-only cursor fetch is covered and avoids a protocol-layer result copy; richer MySQL cursor behavior and engine-level streaming need additional certification |
-| Rich column metadata | Result-set metadata is inferred from materialized values; empty result sets and complex expressions still fall back to string-like metadata |
-| Session variables | Common initialization queries are handled, broad MySQL semantics are not complete |
-| External client matrix | Go `database/sql` + `go-sql-driver/mysql` is covered; each additional production driver/ORM still needs validation |
+| Isolation | Read committed with lost-update prevention; `WITH CONSISTENT SNAPSHOT` transactions read one snapshot; no repeatable read otherwise; `SERIALIZABLE` is refused |
+| `INTEGER` | 64-bit (SQLite's meaning); `INT` and the other declared integer types keep MySQL's ranges |
+| Full-text | Matching and relevance follow InnoDB, but the FULLTEXT index is not maintained on writes, so `MATCH` reads every row |
+| `ONLY_FULL_GROUP_BY` | Reported in `sql_mode`, not enforced |
+| Replication | CobaltDB's own protocol; no binlog, GTIDs or `CHANGE REPLICATION SOURCE` |
+| Spatial | MySQL's internal format, relations and measurements; buffers and set operations of lines and polygons are not implemented |
+| Character sets | Storage is UTF-8; latin1 connections are converted, other character sets are not |
+| Window functions | `FROM LAST`, `IGNORE NULLS` and `GROUPS` frames are 1235, as in MySQL |
 
 ## Release Checks
 

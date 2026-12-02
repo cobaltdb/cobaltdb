@@ -2,7 +2,7 @@
 
 > **Verified:** 2026-07-06
 > **Test Coverage:** 78.9% total over `pkg/...` | **Test Functions:** 6,500+ | **Package Status:** all Go packages passing (31/31)
-> **Readiness:** Production-oriented for controlled single-node deployments. All 22 tracked production correctness issues fixed in v0.6.0. Crash-recovery, WAL durability, FOR UPDATE, UTF-8, FDW, NaN/Inf guards, compression collision protection, and TLS PKCS#8 paths were hardened. 20+ new audit test files added (700+ new test cases). Single-writer model remains the primary concurrency bottleneck.
+> **Readiness:** Production-oriented for controlled single-node deployments. All 22 tracked production correctness issues fixed in v0.6.0. Crash-recovery, WAL durability, FOR UPDATE, UTF-8, FDW, NaN/Inf guards, compression collision protection, and TLS PKCS#8 paths were hardened. 20+ new audit test files added (700+ new test cases). Explicit transactions take InnoDB-style row locks, so writers to different rows run concurrently; isolation is read committed.
 
 ---
 
@@ -11,7 +11,7 @@
 | Category | Status | Coverage | Description |
 |----------|--------|----------|-------------|
 | **Core SQL** | ✅ Production-Oriented | 95%+ | SELECT, INSERT, UPDATE, DELETE broadly supported |
-| **Transactions** | ✅ Production-Oriented | 87.8% pkg/txn | ACID, MVCC, SAVEPOINT support with single-node scope |
+| **Transactions** | ✅ Production-Oriented | 87.8% pkg/txn | ACID, read committed isolation, row locks with deadlock detection, SAVEPOINT, XA; single-node scope |
 | **Indexes** | ⚠️ Needs Coverage Hardening | 78.2% pkg/btree | B+Tree, UNIQUE, multi-column, FULLTEXT supported; lower storage coverage remains |
 | **Constraints** | ⚠️ Needs Hardening | 84.8% pkg/catalog | PK, FK, UNIQUE, CHECK, NOT NULL; composite edge cases need certification |
 | **Joins** | ✅ Production-Oriented | 84.8% pkg/catalog | INNER, LEFT, RIGHT, CROSS, NATURAL, FULL OUTER |
@@ -23,16 +23,16 @@
 | **Triggers** | ✅ Production-Oriented | 84.8% pkg/catalog | BEFORE/AFTER/INSTEAD OF, INSERT/UPDATE/DELETE |
 | **Stored Procedures** | ⚠️ Needs Certification | 80.8% pkg/engine | CREATE PROCEDURE/CALL paths exist; behavior needs stronger conformance tests |
 | **Materialized Views** | ✅ Production-Oriented | 84.8% pkg/catalog | CREATE, DROP, REFRESH, QUERY |
-| **Full-Text Search** | ✅ Production-Oriented | 84.8% pkg/catalog | CREATE FULLTEXT INDEX, MATCH/AGAINST |
-| **Table Partitioning** | ✅ Production-Oriented | 84.8% pkg/catalog | RANGE, HASH partitioning |
+| **Full-Text Search** | ✅ Production-Oriented | 84.8% pkg/catalog | CREATE FULLTEXT INDEX, MATCH/AGAINST with InnoDB's matching rules (evaluated by scanning live rows) |
+| **Table Partitioning** | ✅ Production-Oriented | 84.8% pkg/catalog | RANGE, LIST, HASH, KEY and RANGE/LIST COLUMNS partitioning |
 | **Security** | ✅ Production-Oriented | scans clean | RLS, audit, TLS, encryption; audit logs are encrypted, hash-chained, and offline-verifiable; external signing/key rotation remain roadmap |
-| **Server** | ✅ Controlled Production Candidate | 90.6% pkg/server | TCP server, MySQL protocol, auth; MySQL listener should stay private or disabled |
+| **Server** | ✅ Controlled Production Candidate | 90.6% pkg/server | Native TCP server and MySQL 8.4 wire protocol (TLS, caching_sha2_password/mysql_native_password, multi-statements, prepared statements) |
 | **Query Cache** | ✅ Production-Oriented | 90.9% pkg/cache | LRU cache with TTL and invalidation |
 | **Query Optimizer** | ✅ Production-Oriented | 93.8% pkg/optimizer | Cost-based optimization, join reordering |
 | **Hot Backup** | ⚠️ Functional | 88.2% pkg/backup | Full and delta backup/restore paths exist; long-running restore drills remain needed |
-| **Replication** | ⚠️ Experimental | 88.3% pkg/replication | Master-slave stream transport exists; automatic full engine apply/failover is not production-grade yet |
+| **Replication** | ⚠️ Functional | 88.3% pkg/replication | Master-slave replication: row-based from a WAL master, applied by slaves through the engine; no automatic failover |
 | **Connection Pool** | ✅ Production-Oriented | 97.5% pkg/pool | Health checks, dynamic sizing |
-| **WASM Compilation** | ⚠️ Experimental | 84.4% pkg/wasm | SQL to WebAssembly bytecode for selected paths; some compiler paths still use simplified placeholders |
+| **WASM Compilation** | ⚠️ Experimental | 84.4% pkg/wasm | Research prototype behind the `wasm_experimental` build tag; not in the default build and not used by the engine |
 | **Query Plan Cache** | ✅ Production-Oriented | 80.8% pkg/engine | LRU cache with statistics; engine package coverage needs hardening |
 
 ---
@@ -78,7 +78,7 @@
 |---------|--------|---------------|-------|
 | `CREATE TABLE` | ✅ 100% | 94% | Table creation |
 | `CREATE TABLE ... (cols)` | ✅ 100% | 95% | Column definitions |
-| `CREATE TABLE ... PARTITION BY` | ✅ 100% | 85% | RANGE, HASH partitioning |
+| `CREATE TABLE ... PARTITION BY` | ✅ 100% | 85% | RANGE, LIST, HASH, KEY and COLUMNS partitioning |
 | `DROP TABLE` | ✅ 100% | 88% | Table deletion |
 | `DROP TABLE IF EXISTS` | ✅ 100% | 85% | Safe deletion |
 | `ALTER TABLE` | ✅ 100% | 82% | Table modification |
@@ -209,7 +209,7 @@
 | `REPLACE()` | ✅ 100% | 85% | String replacement |
 | `INSTR()` / `POSITION()` | ✅ 100% | 80% | Position find |
 | `LIKE` pattern | ✅ 100% | 87% | % and _ wildcard |
-| `||` concatenation | ✅ 100% | 85% | Operator concatenation |
+| `||` concatenation | ✅ 100% | 85% | Concatenation in the embedded API; in MySQL protocol sessions `||` is OR unless sql_mode has PIPES_AS_CONCAT |
 
 ### 10. Numeric Functions
 
@@ -248,7 +248,9 @@
 | `ROLLBACK TO SAVEPOINT` | ✅ 100% | 82% | Rollback to savepoint |
 | Nested transactions | ✅ 100% | 75% | Nested transactions |
 | ACID compliance | ✅ 100% | 90% | Atomic, Consistent, Isolated, Durable |
-| MVCC | ⚠️ Partial | 85% | Write-conflict validation only; reads see the latest committed data (read committed), not a snapshot |
+| MVCC | ⚠️ Partial | 85% | Reads see the latest committed data (read committed), except in transactions started `WITH CONSISTENT SNAPSHOT` |
+| Row locks | ✅ 100% | 85% | Writes in explicit transactions lock rows; `SELECT ... FOR UPDATE` / `FOR SHARE`, `SKIP LOCKED`, `NOWAIT` |
+| XA transactions | ✅ 100% | 80% | XA START/END/PREPARE/COMMIT/ROLLBACK/RECOVER; prepared branches are not durable across a restart |
 
 ### 13. Common Table Expressions (CTEs)
 
@@ -292,7 +294,10 @@
 | `DROP PROCEDURE IF EXISTS` | ✅ 100% | 85% | Conditional deletion |
 | `CALL` | ✅ 100% | 85% | Execute procedure |
 | Multiple statements | ✅ 100% | 80% | Multi-statement procedures |
-| Parameters (IN) | ✅ 100% | 80% | Input parameters |
+| Parameters (IN/OUT/INOUT) | ✅ 100% | 80% | OUT/INOUT write to the caller's `@var` |
+| Compound statements | ✅ 100% | 80% | DECLARE, cursors, handlers, IF/CASE/WHILE/REPEAT/LOOP |
+| Stored functions | ✅ 100% | 80% | `CREATE FUNCTION ... RETURNS` |
+| Multiple result sets | ✅ 100% | 80% | Each SELECT a procedure runs is a result set of the CALL |
 
 ### 17. Table Partitioning
 
@@ -300,9 +305,10 @@
 |---------|--------|---------------|-------|
 | `PARTITION BY RANGE` | ✅ 100% | 85% | Range partitioning |
 | `PARTITION BY HASH` | ✅ 100% | 85% | Hash partitioning |
+| `PARTITION BY LIST` / `KEY` / `RANGE COLUMNS` | ✅ 100% | 80% | MySQL's other partitioning forms |
 | `VALUES LESS THAN` | ✅ 100% | 85% | Range boundary definition |
 | `PARTITIONS n` | ✅ 100% | 85% | Auto-generated partitions |
-| Partition pruning (INSERT) | ✅ 100% | 85% | Route to correct partition |
+| Partition routing (INSERT) | ✅ 100% | 85% | Each row routed to its partition |
 | Full table scan (SELECT) | ✅ 100% | 85% | Scan all partitions |
 | Partitioned UPDATE | ✅ 100% | 85% | Update across partitions |
 | Partitioned DELETE | ✅ 100% | 85% | Delete across partitions |
@@ -312,8 +318,8 @@
 | Feature | Status | Test Coverage | Notes |
 |---------|--------|---------------|-------|
 | `CREATE FULLTEXT INDEX` | ✅ 100% | 90% | Full-text index creation |
-| `MATCH ... AGAINST` | ✅ 100% | 90% | Full-text query syntax |
-| Inverted index | ✅ 100% | 90% | Token-based indexing |
+| `MATCH ... AGAINST` | ✅ 100% | 90% | InnoDB's rules: natural language mode matches any word, BOOLEAN MODE operators (+ - ~ < > * "phrase"); relevance when a FULLTEXT index covers the columns |
+| Inverted index | ⚠️ Partial | 90% | Built by CREATE FULLTEXT INDEX but not maintained on writes, so it does not accelerate MATCH (each query reads the live rows) |
 | Multi-column search | ✅ 100% | 85% | Search across columns |
 
 ### 19. Security Features
@@ -325,7 +331,7 @@
 | **Audit Logging** | ✅ 100% | 90% | JSON/Text format |
 | **Row-Level Security** | ✅ 100% | 85% | RLS policies with CREATE/DROP POLICY |
 | **Authentication** | ✅ 100% | 97% | User/permissions |
-| **Password Hashing** | ✅ 100% | 95% | bcrypt/argon2 |
+| **Password Hashing** | ✅ 100% | 95% | Argon2id |
 | SQL Injection Protection | ✅ 100% | 85% | Pattern detection |
 
 ### 20. Production Features
@@ -346,9 +352,9 @@
 | **Query Result Cache** | ✅ 100% | 90% | LRU cache with TTL and table dependency invalidation |
 | **Query Optimizer** | ✅ 100% | 90% | Cost-based index selection and join reordering |
 | **Hot Backup** | ⚠️ Functional | 92% | Full-file online backup without stopping the database |
-| **Master-Slave Replication** | ⚠️ Experimental | 92% | WAL stream transport; automatic full apply/failover hardening remains roadmap |
+| **Master-Slave Replication** | ⚠️ Functional | 92% | Row-based replication applied by slaves (async, sync, full_sync); automatic failover is not implemented |
 | **Connection Pooling** | ✅ 100% | 88% | Advanced pooling with health checks and dynamic sizing |
-| **WASM Compilation** | ⚠️ Experimental | 91% | Compile selected SQL paths to WebAssembly bytecode |
+| **WASM Compilation** | ⚠️ Experimental | 91% | Research prototype behind the `wasm_experimental` build tag |
 | **Query Plan Cache** | ✅ 100% | 90% | LRU cache for parsed query plans with hit/miss stats |
 
 ### 22. WASM Compilation Support
@@ -396,9 +402,8 @@
 
 | Feature | Status | Test Coverage | Notes |
 |---------|--------|---------------|-------|
-| Deadlock Detection | ⚠️ Library only | 90% | Wait-for graph with DFS cycle detection exists but is not wired into the execution path |
-| Automatic Victim Selection | ✅ 100% | 85% | Aborts youngest transaction in cycle |
-| Lock Wait Timeout | ✅ 100% | 88% | Configurable timeout (default 5s) |
+| Deadlock Detection | ✅ 100% | 90% | Row lock waits that close a cycle fail with MySQL error 1213 and the transaction is rolled back, as in InnoDB (`pkg/catalog/catalog_row_locks.go`); the separate wait-for graph in `pkg/txn` is not wired in |
+| Lock Wait Timeout | ✅ 100% | 88% | Row lock waits end after 50 s (error 1205), or the session's `innodb_lock_wait_timeout` |
 | Transaction Timeout | ✅ 100% | 85% | Per-transaction timeout enforcement |
 | Transaction Metrics | ✅ 100% | 85% | Real-time monitoring via HTTP endpoint |
 | Savepoints | ✅ 100% | 82% | Partial rollback within transactions |
@@ -470,11 +475,11 @@
 11. **Triggers** - BEFORE/AFTER/INSTEAD OF on INSERT/UPDATE/DELETE
 12. **Stored Procedures** - CREATE PROCEDURE and CALL paths exist; use with conformance tests for your workload
 13. **Materialized Views** - CREATE, DROP, REFRESH, QUERY
-14. **Full-Text Search** - MATCH/AGAINST with inverted indexes
-15. **Table Partitioning** - RANGE, HASH partitioning
+14. **Full-Text Search** - MATCH/AGAINST with InnoDB's matching rules (full scan, not index-accelerated)
+15. **Table Partitioning** - RANGE, LIST, HASH, KEY partitioning
 16. **Security** - Encryption, TLS, Auth, RLS, Audit Logging
 17. **Production-Oriented Features** - Circuit Breaker, Retry, Rate Limiter, Health Checks
-18. **WASM Compilation** - Experimental SQL-to-WebAssembly execution for selected paths
+18. **WASM Compilation** - Experimental research prototype, built only with the `wasm_experimental` tag
 19. **Query Plan Cache** - LRU cache for parsed query plans with statistics
 20. **Vector Search** - HNSW indexes for high-dimensional similarity search
 21. **Temporal Queries** - Time travel with AS OF SYSTEM TIME

@@ -1,6 +1,6 @@
 # CobaltDB — Comprehensive Documentation
 
-> **Version:** 0.6.0 | **Go:** 1.25+ (toolchain 1.26.1) | **License:** MIT
+> **Version:** 0.6.0 (and unreleased changes on main) | **Go:** 1.26+ (toolchain 1.26.10) | **License:** MIT
 > **Embedded + Server SQL Database Engine | MySQL Wire-Protocol Compatible**
 
 ---
@@ -25,9 +25,9 @@
    - 4.5 [Query Plan Cache](#45-query-plan-cache)
    - 4.6 [EXPLAIN](#46-explain)
 5. [Transaction System](#5-transaction-system)
-   - 5.1 [MVCC & Snapshot Isolation](#51-mvcc--snapshot-isolation)
+   - 5.1 [Isolation and Read Consistency](#51-isolation-and-read-consistency)
    - 5.2 [Transaction Manager](#52-transaction-manager)
-   - 5.3 [Lock Manager & Deadlock Detection](#53-lock-manager--deadlock-detection)
+   - 5.3 [Row Locks & Deadlock Detection](#53-row-locks--deadlock-detection)
    - 5.4 [Version Store](#54-version-store)
 6. [Network & Protocol Layer](#6-network--protocol-layer)
    - 6.1 [MySQL Wire Protocol](#61-mysql-wire-protocol)
@@ -50,7 +50,7 @@
    - 8.6 [Slow Query Logging](#86-slow-query-logging)
    - 8.7 [Alerting](#87-alerting)
 9. [Replication & High Availability](#9-replication--high-availability)
-   - 9.1 [Statement-Based Replication](#91-statement-based-replication)
+   - 9.1 [Row-Based Replication](#91-row-based-replication)
    - 9.2 [Replication Manager](#92-replication-manager)
    - 9.3 [Snapshot Transfer](#93-snapshot-transfer)
 10. [Advanced Features](#10-advanced-features)
@@ -124,7 +124,7 @@ CobaltDB is a **modern SQL database engine** written entirely in **pure Go** (ze
 - **Zero CGO, Zero Dependencies** — Cross-compile to any OS/arch from a single Go toolchain
 - **Dual Mode** — Embedded library + MySQL-compatible server in one binary
 - **Security-First Design** — AES-256-GCM encryption (data + WAL + audit logs), TLS 1.2+, Argon2id password hashing
-- **ACID + MVCC** — Snapshot isolation, lock-free reads, WAL durability, deadlock detection
+- **ACID transactions** — Read committed isolation with row locks (InnoDB-style waits, deadlock detection, lock wait timeout), `START TRANSACTION WITH CONSISTENT SNAPSHOT`, statement-level read consistency, WAL durability
 - **Advanced SQL** — Window functions, CTEs (recursive), JSON path queries, vector search (HNSW), temporal queries (AS OF), full-text search, triggers, stored procedures
 - **Production-Oriented** — Circuit breaker, rate limiter, retry logic, health checks, Prometheus metrics, Grafana dashboards, 7,100+ test functions
 
@@ -186,11 +186,11 @@ CobaltDB is a **modern SQL database engine** written entirely in **pure Go** (ze
 | **Network** | `pkg/protocol`, `pkg/server`, `webui` | MySQL wire protocol, HTTP server, admin WebUI |
 | **Engine** | `pkg/engine` | DB instance, lifecycle, query dispatch, circuit breaker, retry |
 | **SQL** | `pkg/query`, `pkg/catalog`, `pkg/optimizer` | Lexer, parser, AST, optimizer, catalog execution |
-| **Transaction** | `pkg/txn` | MVCC, lock manager, deadlock detection, version store |
+| **Transaction** | `pkg/txn`, `pkg/catalog` | Transaction manager, commit validation, version store; row locks and deadlock detection live in `pkg/catalog` (`catalog_row_locks.go`) |
 | **Storage** | `pkg/btree`, `pkg/storage` | B+Tree, buffer pool, WAL, page management, encryption, compression |
 | **I/O** | `pkg/storage` (backend) | Disk and memory backends, encrypted backend wrapper |
 | **Security** | `pkg/auth`, `pkg/audit`, `pkg/security` | Authentication, audit logging, RLS |
-| **Replication** | `pkg/replication` | Master-slave statement-based replication |
+| **Replication** | `pkg/replication` | Master-slave replication (row-based for disk masters, statement-based for `:memory:` masters) |
 | **Monitoring** | `pkg/metrics`, `monitoring/` | Prometheus metrics, Grafana dashboards, slow query logging |
 | **Maintenance** | `pkg/scheduler`, `pkg/advisor` | Background jobs, auto-vacuum, index advisor |
 
@@ -226,37 +226,37 @@ type Backend interface {
 
 ### 3.2 B+Tree
 
-**Package:** `pkg/btree` — `btree.go`
+**Package:** `pkg/btree` — `btree.go`, `btree_paged.go`, `paged_tree.go`, `paged_node.go`, `paged_api.go`
 
-The B+Tree is the core data structure for row storage and primary keys. It provides ordered key-value storage with range query support.
+The B+Tree is the core data structure for row storage, primary keys and secondary indexes. It provides ordered key-value storage with range query support.
 
 **Key features:**
-- **Ordered storage** — Keys stored in sorted order for efficient range scans
-- **Configurable order** — B+Tree branching factor configurable at creation
-- **Concurrent access** — Read-write lock with sharded in-memory storage (256 shards)
-- **LRU eviction** — Intrusive doubly-linked list with per-entry memory tracking
-- **Overflow pages** — Values larger than one page spill to overflow pages
-- **CRC64 integrity** — Every node carries a CRC64 checksum
+- **Disk-paged by default** — Every table and index is a B+tree of 4 KiB node pages read and written through the buffer pool, so table data is not held in RAM; only the buffer pool's pages are (see `docs/PAGED_STORAGE_PLAN.md`)
+- **Legacy trees** — Trees written by older versions (whole-tree blobs held in memory) are converted to paged trees in place when the database is opened; `COBALTDB_PAGED_TREES=0` (or `btree.SetPagedTrees(false)`) keeps the older in-memory implementation
+- **Overflow pages** — Payloads too large for a cell keep their first bytes inline and the rest in an overflow page chain
+- **Page checksums** — Node pages carry a CRC-32C trailer that the buffer pool seals on write and verifies on read
+- **Tree registry and free list** — New databases record their paged trees in a registry tree and keep a persistent free list, so pages of dropped trees are reused
+- **Snapshots** — Read snapshots (`snapshot.go`) let statement retries and `WITH CONSISTENT SNAPSHOT` transactions read a tree as of an earlier point without copying it
 
 **Core operations:**
 - `Put(key, value)` / `PutStringNoCopy(key, value)` — Insert or update
-- `Get(key)` — Point lookup
+- `Get(key)` / `GetMany(keys)` — Point lookups
 - `Delete(key)` — Remove key
-- `Seek(key)` — Find first key >= given key (cursor)
-- `Scan(startKey, endKey)` — Range scan
-- `Ascend(fn)` / `Descend(fn)` — Ordered traversal
+- `Scan(startKey, endKey)` — Ordered range scan (a batch iterator on paged trees)
+- `ScanUnordered(...)` — Scan without ordering, for order-independent work such as COUNT
+- `KeysInRange` / `KeysPage` — Key-only range reads used by primary key range and ordered LIMIT queries
 
 **Batch operations:**
-- `PutBatch(entries)` — Atomic batch insert (used by transaction commit)
+- `PutBatch(entries)` / `DeleteBatch(keys)` — Batch writes (used by transaction commit)
 
-**Implemented in:** `pkg/btree/btree.go` (~1,500 lines)  
+**Implemented in:** `pkg/btree/` (`btree.go` holds the legacy in-memory tree and the dispatch, the `paged_*.go` files the paged B+tree)  
 **Interfaces defined in:** `pkg/btree/interfaces.go`
 
 ### 3.3 Buffer Pool
 
 **Package:** `pkg/storage` — `buffer_pool.go`
 
-The buffer pool caches disk pages in memory, providing an LRU-evicted page cache.
+The buffer pool caches disk pages in memory, providing an LRU-evicted page cache. With paged trees it bounds the memory table and index data take. Its size is `Options.CacheSize` in 4 KiB pages (default 32768 = 128 MiB; server flag `-cache`, config key `[storage] cache_size`).
 
 **Key structures:**
 - `CachedPage` — Wraps a page with its ID, pin count, dirty flag, and LRU list element
@@ -266,6 +266,8 @@ The buffer pool caches disk pages in memory, providing an LRU-evicted page cache
 - LRU eviction with probabilistic touch tracking (throttled to every Nth access to reduce lock contention)
 - Page pinning for sequential access patterns
 - Background flusher goroutine that writes dirty pages at configurable intervals
+- A dirty eviction victim is written together with up to 63 other dirty unpinned pages, consecutive page IDs in one write, on backends that take multi-page writes (`evict_batch.go`)
+- Free list: pages released by trees are reused before the file grows (persisted in new databases, `free_list.go`)
 - Stats tracking (hits, misses, evictions, flushes)
 - `PauseBackgroundFlusher()` / `ResumeBackgroundFlusher()` for hot backup consistency
 
@@ -298,11 +300,13 @@ The WAL provides durability and crash recovery. Every mutation is appended to th
 
 **Key features:**
 - **LSN-based sequencing** — Monotonically increasing log sequence numbers
-- **Group commit** — Batches small writes into 1MB buffer flushes
+- **Group commit** — With `SyncNormal` (the default) a commit that finds no fsync running starts one and commits arriving meanwhile share the next; commits wait for the fsync after releasing their locks. `SyncFull` fsyncs every append
 - **WAL Encryption** — Optional AEAD encryption for WAL records
 - **Crash recovery** — On restart, replays committed records and discards uncommitted ones
-- **Recovery limits** — Cap on pending records (100K) and bytes (256MB) to prevent OOM from corrupt WAL
-- **Checkpoint integration** — After checkpoint, WAL is truncated; checkpoint blocks concurrent commits to ensure consistency
+- **Recovery buffering** — Each transaction's records are buffered until its commit record, with a byte budget of the WAL file's size (at least 256 MiB) and no record count limit; a torn final record is truncated on open
+- **Record size** — A record's payload may be up to 16 MiB (`WALMaxRecordDataSize`); records past 64 KiB use a long-length header
+- **Checkpoint integration** — Checkpoints are fuzzy: commits pause only while the checkpoint marks the log, the trees flush while commits continue, and the log keeps the records written after the mark. They run every 5 minutes and when the WAL passes 256 MiB
+- **Torn page protection** — `DiskBackend` keeps a rollback journal (`<db>-journal`, `journal.go`) of the original bytes of pages rewritten since the last consistent image; it is rolled back on open before WAL replay
 
 ### 3.5 Paging System
 
@@ -452,7 +456,7 @@ The query optimizer transforms parsed SQL into efficient execution plans.
 
 ### 4.4 Catalog (SQL Execution)
 
-**Package:** `pkg/catalog` (~8,500 lines of Go code)
+**Package:** `pkg/catalog` (~190 files, ~98,000 lines of Go code)
 
 The catalog is the SQL execution engine — it takes parsed AST statements and executes them against the B+Tree storage.
 
@@ -477,11 +481,12 @@ The catalog is the SQL execution engine — it takes parsed AST statements and e
 - **JOIN types:** INNER, LEFT, RIGHT, FULL OUTER, CROSS, NATURAL
 - **Join algorithms:** Hash join (primary), nested loop join (fallback)
 - **Set operations:** UNION, UNION ALL, INTERSECT, EXCEPT
+- **Large statements spill to scratch files** next to the database: transactions past 64 MiB of buffered writes, ORDER BY sorts, streamed GROUP BY groups and derived UNIONs past 32 MiB each; joins and derived tables are read a batch at a time where the outer query allows it
 - **Subqueries** — Correlated and uncorrelated, IN, EXISTS, scalar
 - **CTE** (`catalog_cte.go`) — WITH clause, recursive CTE support
 - **Views** (`catalog_view.go`) — CREATE VIEW, DROP VIEW, materialized views
 - **Window functions** (`catalog_window.go`) — ROW_NUMBER, RANK, DENSE_RANK, LAG, LEAD, FIRST_VALUE, LAST_VALUE, NTILE, PERCENT_RANK, CUME_DIST, STDDEV, VARIANCE
-- **Full-Text Search** (`catalog_fts.go`) — MATCH ... AGAINST
+- **Full-Text Search** (`catalog_fts.go`, `catalog_fulltext_match.go`) — MATCH ... AGAINST with InnoDB's rules (natural language mode matches any word; BOOLEAN MODE operators)
 - **Vector search** (`catalog_vector.go`) — HNSW index for similarity queries
 - **Temporal queries** (`temporal.go`) — AS OF SYSTEM TIME
 
@@ -514,8 +519,9 @@ The catalog is the SQL execution engine — it takes parsed AST statements and e
 #### Transaction Integration (`catalog_txn.go`)
 - BEGIN/COMMIT/ROLLBACK support
 - SAVEPOINT and nested savepoints
-- MVCC row versioning hooks
-- Atomic batch writes on commit
+- Buffered writes applied at COMMIT; transactions past 64 MiB of writes spill to a scratch file (`catalog_pending_spill.go`)
+- Row locks, FOR UPDATE / FOR SHARE (`catalog_row_locks.go`)
+- XA transactions (`XA START/END/PREPARE/COMMIT/ROLLBACK/RECOVER`, run by `pkg/engine/xa.go`; prepared branches are not durable across a restart)
 
 #### FDW Integration (`catalog_fdw.go`)
 - Foreign Data Wrapper execution
@@ -595,15 +601,17 @@ type PlanNode struct {
 
 ## 5. Transaction System
 
-### 5.1 MVCC & Snapshot Isolation
+### 5.1 Isolation and Read Consistency
 
-**Package:** `pkg/txn`
+**Packages:** `pkg/catalog`, `pkg/txn`
 
-CobaltDB uses **Multi-Version Concurrency Control (MVCC)** with **Snapshot Isolation**:
+CobaltDB's effective isolation level is **read committed**, with lost-update prevention:
 
-- **Lock-free reads** — Readers see a consistent snapshot without blocking writers
-- **Writers don't block readers** — Readers proceed concurrently with ongoing writes
-- **First-committer-wins** — On conflict, second committer detects and aborts
+- **No dirty reads** — A transaction's writes are buffered and become visible to others only at COMMIT
+- **Statement-level consistency** — Each SELECT sees every commit whole: a read disturbed by a commit applying to its tables is rerun, on a read snapshot of its tables if needed
+- **Non-repeatable reads are possible** — A plain SELECT reads the latest committed data, not a per-transaction snapshot, except in transactions started with `START TRANSACTION WITH CONSISTENT SNAPSHOT`, whose plain SELECTs read the database as of their start (DML and locking reads still read current rows, as in InnoDB)
+- **No lost updates** — Writes in explicit transactions take row locks; what row locks do not cover is checked against the transaction's read set at COMMIT, and a conflicting writer fails with a conflict error (MySQL 1213, SQLSTATE 40001) that the application retries
+- `BeginWith` refuses `txn.Serializable` with `ErrIsolationNotSupported`
 
 ### 5.2 Transaction Manager
 
@@ -623,9 +631,9 @@ type Manager struct {
 
 **Key features:**
 - Auto-incrementing transaction IDs (`nextTxnID`)
-- Per-transaction version for MVCC snapshot isolation
-- Timeout support — configurable per-transaction and lock wait timeouts
-- Integration with WAL for durable commits
+- Commit-time validation of the transaction's reads and writes (version shards)
+- Timeout support — configurable per-transaction timeout (`txn.Options.Timeout`, passed to `DB.BeginWith`)
+- Integration with WAL for durable commits (group commit; the fsync wait happens after commit locks are released)
 
 **Interfaces** (`txn/interfaces.go`):
 ```go
@@ -644,28 +652,25 @@ type TransactionManager interface {
 }
 ```
 
-### 5.3 Lock Manager & Deadlock Detection
+### 5.3 Row Locks & Deadlock Detection
 
-**Package:** `pkg/txn` — `manager.go`, `deadlock_test.go`
+**Package:** `pkg/catalog` — `catalog_row_locks.go`, `catalog_row_lock_escalation.go`, `catalog_for_update_skip.go`, `catalog_for_update_join.go`
 
-- **Lock modes:** Shared (multiple readers) and Exclusive (single writer)
-- **Lock granularity:** Row-level locking via key hashing
-- **Deadlock detection:** Wait-for graph with automatic cycle detection
-- **Lock timeout:** Configurable via `LockWaitTimeout` option
+- **Row locks** — INSERT/UPDATE/DELETE inside an explicit transaction (and the implicit transaction of an autocommit statement on a disk database) take an exclusive lock on each row written, held until COMMIT or ROLLBACK. A second writer of the row waits for the first transaction, then reads its committed row, as in InnoDB
+- **Locking reads** — `SELECT ... FOR UPDATE` locks the rows it returns (single-table queries, and the base tables behind joins, aggregates and subqueries); `FOR SHARE` takes shared locks; `SKIP LOCKED` skips rows other transactions hold and `NOWAIT` fails with error 3572
+- **UNIQUE values** — A written UNIQUE value is locked too, so a second writer of the value waits and then fails with 1062 or proceeds after a rollback
+- **Deadlock detection** — A wait-for graph fails a wait that closes a cycle with `ErrDeadlock` (MySQL 1213); the engine then rolls the victim's whole transaction back
+- **Lock wait timeout** — Waits end after 50 s (`ErrLockWaitTimeout`, MySQL 1205), or after the session's `innodb_lock_wait_timeout`
+- **Escalation** — A transaction holding 65,536 exclusive locks in one table or unique key locks it whole
 - **Automatic release:** All locks released on transaction commit/rollback
 
-**Wait cycle testing** (`wait_cycle_test.go`):
-- Stress tests for concurrent lock acquisition
-- Verifies that deadlocks are detected and resolved
+**Library code in `pkg/txn`:** `manager.go` also contains a lock manager with its own wait-for-graph deadlock detector (`AcquireLock`/`AcquireLockMode`, background cycle check). It has no callers in the execution path, so it does not lock rows or detect deadlocks at runtime.
 
 ### 5.4 Version Store
 
 **Package:** `pkg/txn` — `version_store.go`
 
-The version store maintains the multi-version history for MVCC:
-- Stores previous row versions for active transactions
-- Cleans up versions that are no longer visible to any active transaction
-- Used for snapshot isolation (readers see consistent version from their snapshot time)
+The version store keeps per-key version chains (`Commit`, `GetAtSnapshot`, `Prune`). In production it is written at commit and used for write-conflict detection; reads do not go through it (`GetAtSnapshot` has no non-test callers). Read snapshots, where used, are tree-level snapshots (`pkg/btree/snapshot.go`).
 
 ---
 
@@ -673,12 +678,12 @@ The version store maintains the multi-version history for MVCC:
 
 ### 6.1 MySQL Wire Protocol
 
-**Package:** `pkg/protocol` — `mysql.go` (~2,634 lines)
+**Package:** `pkg/protocol` — `mysql.go` (~4,000 lines) and the `mysql_*.go` files
 
 Full implementation of the MySQL wire protocol (`COM_QUERY`, `COM_STMT_PREPARE`, `COM_STMT_EXECUTE`, `COM_STMT_CLOSE`, `COM_PING`, `COM_QUIT`, etc.)
 
 **Handshake sequence:**
-1. Server sends initial handshake packet (protocol version, server version, connection ID, auth plugin data, capability flags)
+1. Server sends initial handshake packet (protocol version, server version `8.4.6-CobaltDB` from `catalog.MySQLServerVersion`, connection ID, auth plugin data, capability flags)
 2. Client responds with handshake response (username, auth response, database, capability flags)
 3. Server authenticates and sends OK or ERR packet
 
@@ -695,18 +700,32 @@ Full implementation of the MySQL wire protocol (`COM_QUERY`, `COM_STMT_PREPARE`,
 | `COM_QUIT` | Connection close |
 | `COM_INIT_DB` | Select database |
 | `COM_FIELD_LIST` | List table columns |
+| `COM_STMT_FETCH` | Fetch rows from a cursor |
+| `COM_CHANGE_USER` | Re-authenticate and reset the session |
+| `COM_RESET_CONNECTION` | Reset session state |
+| `COM_SET_OPTION` | Toggle multi-statements |
+| `COM_PROCESS_KILL` | Kill a connection |
+| `COM_STATISTICS`, `COM_PROCESS_INFO`, `COM_REFRESH` | Status, process list, flush |
+
+**Other protocol features:**
+- `CLIENT_MULTI_STATEMENTS` (statements split per COM_QUERY) and multiple result sets from `CALL`
+- `LOAD DATA [LOCAL] INFILE`, streamed from the client for LOCAL
+- Large results stream to the client while the statement runs instead of being held
+- `KILL [QUERY | CONNECTION]` and `SHOW [FULL] PROCESSLIST` from the server's connections
+- `-multi-database` mode: CREATE DATABASE / USE / DROP DATABASE keep each database as its own engine database under `<data>/databases/<name>`; without it every database name refers to the one database
+- information_schema, SHOW CREATE TABLE/VIEW in MySQL 8 form, and a mysqldump round trip
 
 **Authentication:**
 - MySQL `mysql_native_password` protocol (SHA1-based challenge-response)
 - `caching_sha2_password` support (full and fast authentication)
-- Cleartext password (optional, for development)
+- The handshake announces `mysql_native_password` by default (`-mysql-auth-plugin` / `[mysql] mysql_auth_plugin` selects `caching_sha2_password`); clients may answer with either, other plugins get an AuthSwitchRequest
+- caching_sha2's full authentication uses cleartext over TLS, else RSA-OAEP with a per-process key
 
 **Security hardening:**
-- Payload size limits enforced (16MB max, 1MB for command payloads)
-- Parameter count limit (1024)
-- Prepared statement count limit (1024)
+- Statement size bounded by `max_allowed_packet` (default 64 MiB; `-mysql-max-allowed-packet`, `[mysql] max_allowed_packet`), error 1153 past it; other commands 1 MiB
+- Placeholder limit 65,535 per statement (1390), prepared statements 16,382 per connection (1461)
 - Long data aggregate limit (256MB per connection)
-- Timeout enforcement (10s handshake, 5min command, 30s write)
+- Timeouts: 10s handshake, 30s write, idle connections closed after `wait_timeout` (default 8 hours, `-mysql-wait-timeout`)
 
 **Coverage:** Test files include `mysql_test.go`, `mysql_more_test.go`, `mysql_stmt_test.go`, `mysql_extended_test.go`, `mysql_metadata_test.go`, `mysql_integration_test.go`, `mysql_coverage_test.go`, `mysql_deep_coverage_test.go`, `mysql_hardening_test.go`, `mysql_security_fixes_test.go`.
 
@@ -823,6 +842,7 @@ type User struct {
 **Password hashing:**
 - **Argon2id** — Modern memory-hard hash (recommended, default)
 - **MySQL native** — SHA1(SHA1(password)) for MySQL protocol compatibility
+- **caching_sha2_password** — The fast path checks a SHA256(SHA256(password)) digest kept in memory only, filled by a full authentication verified against the Argon2id hash (`caching_sha2.go`)
 - **Brute-force protection** — Account lockout after repeated failed attempts
 
 **Session management:**
@@ -907,6 +927,7 @@ type TLSConfig struct {
 
 - TLS 1.2+ minimum version
 - Self-signed certificate generation for development
+- MySQL protocol TLS (`CLIENT_SSL` upgrade): with `-tls`, MySQL clients must upgrade unless `-allow-cleartext-auth` is set; without `-tls` the MySQL protocol offers optional TLS with a self-signed certificate kept in the data directory (`-mysql-auto-tls`, `[mysql] auto_tls`, on by default), like MySQL's auto_generate_certs
 - Client certificate authentication support
 - Proper cipher suite selection
 
@@ -1100,27 +1121,27 @@ type Collector struct {
 
 ## 9. Replication & High Availability
 
-### 9.1 Statement-Based Replication
+### 9.1 Row-Based Replication
 
-**Package:** `pkg/replication` — `replication.go` (~2,406 lines)
+**Package:** `pkg/replication` — `replication.go`, `rows_payload.go`; engine side `pkg/engine/replication_master.go`
 
-Master-slave replication using statement-based logical replication:
+Master-slave replication. A master with a WAL (a disk database) is row-based: every tree write a transaction commits (rows and index entries) is shipped as a binary row payload with the written tables' AUTO_INCREMENT counters, so session state (user variables, time_zone, sql_mode, LAST_INSERT_ID) and NOW()/UUID()/RAND() do not diverge on the slave. DDL and TRUNCATE ship as statement text, temporary tables are never shipped, and a `:memory:` master ships statement payloads. The server exposes it with `-replication-role master|slave`, `-replication-listen`, `-replication-master`, `-replication-mode`, `-replication-token-file` (or `COBALTDB_REPLICATION_TOKEN`, required, 16+ characters) and `-replication-tls-*` (config section `[replication]`); disk databases only.
 
 **Replication modes:**
 | Mode | Description |
 |------|-------------|
 | **Async** | Best performance, some replication lag |
-| **Sync** | Wait for at least one slave acknowledgment |
-| **FullSync** | Wait for all slaves (slowest, safest) |
+| **Sync** | Wait for a slave acknowledgment up to the sync timeout (default 5s), then continue asynchronously with a warning (unless `SyncStrict`) |
+| **FullSync** | Fail the write when no acknowledgment arrives within the sync timeout |
 
 **Node roles:**
 | Role | Description |
 |------|-------------|
 | **Standalone** | No replication (default) |
-| **Master** | Accepts writes and ships SQL to slaves |
-| **Slave** | Receives and replays changes from master |
+| **Master** | Accepts writes and ships committed rows (and DDL text) to slaves |
+| **Slave** | Applies the master's changes, logging them to its WAL; refuses its own clients' writes (error 1290, `@@read_only` = 1; temporary tables allowed) and runs no events |
 
-**Payload** (`replication/payload.go`): StatementPayload with versioned SQL, args, timestamps.
+**Payloads:** `RowsPayload` (`replication/rows_payload.go`, binary rows in chunks of 8 MiB; a larger transaction travels as several entries the slave applies with the last one) and `StatementPayload` (`replication/payload.go`, SQL, args, timestamp; `:memory:` masters).
 
 ### 9.2 Replication Manager
 
@@ -1129,7 +1150,7 @@ Master-slave replication using statement-based logical replication:
 - Manages slave connections
 - LSN (Log Sequence Number) tracking for ordering
 - In-memory replication log buffer
-- Automatic reconnection on failure
+- Automatic reconnection with capped, jittered exponential backoff, resuming from the slave's last applied LSN (kept in a state file)
 - Auth negotiation between master and slave
 
 ### 9.3 Snapshot Transfer
@@ -1181,11 +1202,11 @@ SELECT * FROM articles WHERE MATCH(title, body) AGAINST('search query');
 ```
 
 **Features:**
-- Inverted index for text search
-- MATCH ... AGAINST syntax
-- Multiple columns per index
-- Tokenization with configurable delimiters
-- Ranked search results
+- MATCH ... AGAINST syntax, evaluated against each row's current column text (`catalog_fulltext_match.go`) with InnoDB's rules: whole words of letters, digits and '_', minimum token size 3, default stopwords
+- Natural language mode matches rows containing any of the words; BOOLEAN MODE supports `+ - ~ < > *`, `"phrase"` and `(group)`
+- Multiple columns per index; `WITH PARSER ngram` tokenizes into two-character n-grams
+- MATCH returns InnoDB's relevance when a FULLTEXT index covers its columns, else true/false
+- The inverted index built by `CREATE FULLTEXT INDEX` is not maintained on writes and is not used to filter rows, so MATCH is always correct against current data but runs as a full scan
 
 ### 10.3 Temporal Queries
 
@@ -1399,16 +1420,16 @@ type Scheduler struct {
 
 ### 11.2 Auto-Vacuum
 
-Automatic storage compaction that runs at configurable intervals:
-- Reclaims space from deleted rows
+Automatic dead-tuple cleanup that runs at configurable intervals:
+- Removes expired tombstones of deleted rows from the existing trees in place (writers keep running); freed pages are reused, the file never shrinks
 - Configurable threshold (fraction of dead tuples)
 - Configurable interval (default: 1 minute)
 
 ### 11.3 Auto-Checkpoint
 
 Periodic WAL checkpoint to flush dirty pages and truncate the WAL:
-- Configurable interval (default: 5 minutes)
-- Serialized against concurrent commits for consistency
+- Configurable interval (default: 5 minutes; server `-checkpoint-interval`, `[storage] checkpoint_interval`), plus a checkpoint whenever the WAL passes 256 MiB
+- Fuzzy: commits pause only while the log is marked, and continue while the trees flush
 - Skipped during hot backup
 
 ### 11.4 Index Advisor
@@ -1432,7 +1453,7 @@ err = db.EndHotBackup()
 ```
 
 - Atomic point-in-time snapshot
-- Blocks checkpoints and WAL truncation during backup
+- Blocks checkpoints and WAL truncation during backup; schema DDL fails with `ErrHotBackupInProgress` while a backup runs
 - Consistent file copy of data + WAL
 
 ---
@@ -1448,7 +1469,8 @@ The primary way to use CobaltDB as an embedded database in Go applications:
 ```go
 import "github.com/cobaltdb/cobaltdb/pkg/engine"
 
-db, err := engine.Open("mydb.cb", &engine.Options{...})
+opts := engine.DefaultOptions() // start from the defaults: a literal Options{} leaves checkpoints and vacuum off
+db, err := engine.Open("mydb.cb", opts)
 defer db.Close()
 
 // Execute SQL
@@ -1529,13 +1551,22 @@ ResultSet rs = conn.createStatement().executeQuery("SELECT * FROM users");
 **Flags:**
 | Flag | Default | Description |
 |------|---------|-------------|
-| `-mysql-addr` | `:3307` | MySQL protocol listen address |
-| `-http-addr` | `:4200` | HTTP admin/health listen address |
+| `-mysql-addr` | `127.0.0.1:3307` | MySQL protocol listen address |
+| `-addr` | `127.0.0.1:4200` | Native wire protocol listen address |
+| `-health-addr` | `127.0.0.1:8420` | HTTP health/metrics listen address |
 | `-data` | `./data` | Data directory |
-| `-admin-pass` | (random) | Admin password (random if not set) |
-| `-tls-cert` | "" | TLS certificate file |
-| `-tls-key` | "" | TLS key file |
-| `-allow-cleartext` | false | Allow non-TLS cleartext auth |
+| `-cache` | `32768` | Buffer pool size in 4 KiB pages (128 MiB) |
+| `-admin-pass` | (random) | Admin password (random if not set; or `COBALTDB_ADMIN_PASSWORD`) |
+| `-tls`, `-tls-cert`, `-tls-key` | off | TLS for both protocols |
+| `-mysql-auto-tls` | true | Without `-tls`, offer optional MySQL TLS with a self-signed certificate |
+| `-mysql-auth-plugin` | `mysql_native_password` | Plugin the MySQL handshake announces (or `caching_sha2_password`) |
+| `-multi-database` | false | Keep each MySQL database (CREATE DATABASE, USE) as its own engine database under `<data>/databases/<name>` |
+| `-memory-limit` | (cgroup) | Soft memory limit, e.g. `2G`; without it (or GOMEMLIMIT) 90% of the cgroup's memory limit, if any |
+| `-checkpoint-interval` | `5m` | Time between checkpoints |
+| `-allow-cleartext-auth` | false | Allow authenticated non-loopback listeners without TLS |
+| `-config` | "" | Configuration file |
+
+Run `cobaltdb-server -h` for the full list (timeouts, backups, replication, `-sql-mode`, `-default-collation`, `-default-time-zone`, `-pprof-addr`, `-fdw-allowed-dir`, ...).
 
 ### 13.2 cobaltdb-cli
 
@@ -1603,7 +1634,7 @@ go build -o cobaltdb-server ./cmd/cobaltdb-server
 
 ### 14.2 Docker
 
-**Dockerfile:** Multi-stage build producing a minimal image (scratch-based):
+**Dockerfile:** Multi-stage build producing a minimal Alpine-based image:
 
 ```bash
 docker build -t cobaltdb .
@@ -1639,9 +1670,12 @@ docker compose up -d
 **File:** `config/cobaltdb.conf`, loaded with `cobaltdb-server -config <path>`.
 
 The file is INI-style. Only the settings it lists are supported: server and
-MySQL addresses, connection limits and timeouts, TLS, data directory, cache
-size, sync mode, encryption key file, authentication, RLS, audit log, slow
-query log, health port and log format. An unknown key, a value that does not
+MySQL addresses, connection limits and timeouts, memory limit, TLS, MySQL
+options (auth plugin, max_allowed_packet, wait_timeout, auto TLS,
+multi-database mode, sql_mode), data directory, cache size, default
+collation and time zone, checkpoint interval, sync mode, encryption key file,
+authentication, RLS, audit log, slow query log, health port, log format and
+replication. An unknown key, a value that does not
 parse, or a missing file stops startup. Command-line flags override the file
 and `COBALTDB_*` environment variables override both.
 
@@ -1758,6 +1792,8 @@ Chaos engineering stress tests that verify:
 
 ### 17.1 B-Tree Benchmarks
 
+These figures were measured on the in-memory tree implementation; disk-paged trees (the default) read through the buffer pool and are not covered by them.
+
 | Operation | Latency | Throughput |
 |-----------|---------|------------|
 | PUT | ~641 ns | 1.56M ops/sec |
@@ -1871,6 +1907,9 @@ SELECT [DISTINCT] columns FROM table [JOIN ...] [WHERE ...]
 **DCL / TCL:**
 ```sql
 BEGIN [TRANSACTION] | COMMIT | ROLLBACK [TO SAVEPOINT]
+START TRANSACTION [READ ONLY | READ WRITE | WITH CONSISTENT SNAPSHOT]
+SELECT ... FOR UPDATE | FOR SHARE [SKIP LOCKED | NOWAIT]
+XA START | END | PREPARE | COMMIT | ROLLBACK | RECOVER
 SAVEPOINT name
 RELEASE SAVEPOINT name
 SET [SESSION] variable = value
@@ -1905,7 +1944,7 @@ SELECT ... FROM table FOR SYSTEM_TIME AS OF 'timestamp'
 ## 19. Limitations & Known Issues
 
 ### Replication
-- Statement-based replication may diverge on non-deterministic SQL (e.g., `RANDOM()`)
+- Disk masters replicate rows, so non-deterministic SQL does not diverge; `:memory:` masters still replicate statements, which may diverge on non-deterministic SQL (e.g., `RAND()`)
 - Replication log is in-memory on master; a full snapshot is needed after master restart
 - Not suitable for automatic HA/failover without external orchestration
 
@@ -1915,8 +1954,9 @@ SELECT ... FROM table FOR SYSTEM_TIME AS OF 'timestamp'
 
 ### MySQL Compatibility
 - Subset of MySQL wire protocol; not all features are implemented
+- XA branches left prepared (XA PREPARE) are not durable across a server restart
 - Validate specific ORMs/drivers against `docs/MYSQL_COMPATIBILITY.md`
-- Stored procedure language is CobaltDB-specific, not MySQL PL/SQL
+- Stored programs follow MySQL's compound-statement syntax (DECLARE, cursors, handlers, loops, SIGNAL, GET DIAGNOSTICS); remaining gaps are listed in `docs/MYSQL_COMPATIBILITY.md`
 
 ### Production Readiness
 - CobaltDB is a **production-oriented single-node database candidate**
@@ -1934,7 +1974,7 @@ SELECT ... FROM table FOR SYSTEM_TIME AS OF 'timestamp'
 ## 20. Appendix: Package Reference
 
 ### `pkg/engine` — Database Engine
-**Main file:** `database.go` (~4,671 lines)
+**Main file:** `database.go` (~2,800 lines; the engine spans many `database_*.go` and feature files)
 **Key types:** `DB`, `Options`, `PanicRecovery`, `DBStats`
 **Files:**
 | File | Purpose |
@@ -1955,7 +1995,11 @@ SELECT ... FROM table FOR SYSTEM_TIME AS OF 'timestamp'
 **Files:**
 | File | Purpose |
 |------|---------|
-| `btree.go` | Core B+Tree implementation |
+| `btree.go` | BTree type, dispatch, legacy in-memory tree |
+| `btree_paged.go` | Paged-tree dispatch and snapshot history |
+| `paged_tree.go`, `paged_node.go`, `paged_api.go` | Disk-paged B+tree (default) |
+| `registry.go` | Tree registry of a database |
+| `snapshot.go` | Tree read snapshots |
 | `interfaces.go` | Tree interface definitions |
 
 ### `pkg/storage` — Storage Layer
@@ -1971,6 +2015,11 @@ SELECT ... FROM table FOR SYSTEM_TIME AS OF 'timestamp'
 | `buffer_pool.go` | LRU page cache |
 | `buffer_pool_stats.go` | Buffer pool statistics |
 | `wal.go` | Write-ahead log |
+| `journal.go` | Rollback journal against torn page writes |
+| `free_list.go` | Persistent free page list |
+| `page_checksum.go` | Page CRC-32C trailers |
+| `evict_batch.go` | Batched dirty-page eviction writes |
+| `scratch_file.go` | Scratch files for spilled transactions, sorts, groups and unions |
 | `page.go` | Page size constants and pool |
 | `compression.go` | Page-level compression |
 | `conversions.go` | Byte conversion utilities |
@@ -1994,7 +2043,7 @@ SELECT ... FROM table FOR SYSTEM_TIME AS OF 'timestamp'
 | `query_utils.go` | Statement analysis utilities |
 
 ### `pkg/catalog` — SQL Execution Engine
-**Files:** ~115 files (~8,500 lines of Go code, ~20,000+ lines of tests)
+**Files:** ~190 non-test files (~98,000 lines of Go code)
 **Key types:** `Catalog`, `TableDef`, `ColumnDef`, `ForeignKeyDef`, `CheckDef`, `PartitionInfo`
 **Core files:**
 | File | Purpose |
@@ -2009,6 +2058,8 @@ SELECT ... FROM table FOR SYSTEM_TIME AS OF 'timestamp'
 | `catalog_window.go` | Window function execution |
 | `catalog_cte.go` | CTE execution (recursive and non-recursive) |
 | `catalog_txn.go` | Transaction integration |
+| `catalog_row_locks.go` | Row locks, lock waits, deadlock detection |
+| `catalog_pending_spill.go` | Spilling large transactions to scratch files |
 | `catalog_eval.go` | Expression evaluation |
 | `catalog_eval_string.go` | String function evaluation |
 | `catalog_eval_json.go` | JSON function evaluation |
@@ -2040,14 +2091,14 @@ SELECT ... FROM table FOR SYSTEM_TIME AS OF 'timestamp'
 
 ### `pkg/txn` — Transaction Manager
 **Files:** `manager.go`, `interfaces.go`, `version_store.go`
-**Key types:** `Manager`, `Transaction`, `LockManager`, `VersionStore`
+**Key types:** `Manager`, `Transaction`, `LockManager`, `VersionStore` (the `LockManager` and its deadlock detector are not called by the execution path; row locks are in `pkg/catalog/catalog_row_locks.go`)
 
 ### `pkg/server` — Network Server
 **Files:** `server.go`, `lifecycle.go`, `production.go`, `tls.go`, `sql_protection.go`, `rate_limiter.go`
 **Key types:** `Server`, `Config`, `ProductionServer`, `ProductionConfig`, `TLSConfig`, `SQLProtector`, `RateLimiter`
 
 ### `pkg/protocol` — MySQL Wire Protocol
-**Main file:** `mysql.go` (~2,634 lines)
+**Main file:** `mysql.go` (~4,000 lines)
 **Key types:** `MySQLHandler`, protocol constants
 
 ### `pkg/wire` — Wire Format Helpers
@@ -2066,7 +2117,7 @@ SELECT ... FROM table FOR SYSTEM_TIME AS OF 'timestamp'
 **Key types:** `Manager`, `Policy`
 
 ### `pkg/replication` — Master-Slave Replication
-**Main file:** `replication.go` (~2,406 lines), `payload.go`
+**Main file:** `replication.go`, `payload.go`, `rows_payload.go`
 **Key types:** `Manager`, `Config`
 
 ### `pkg/metrics` — Metrics & Monitoring

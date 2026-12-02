@@ -411,7 +411,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
 
 ## Known Limitations
 
-- **Single-writer model** — Only one write transaction at a time; long-running SELECTs block writes.
+- **Commits serialize per lock shard** — transactions write concurrently
+  (row locks, see Deadlock Detection), but COMMIT validates and applies
+  under commit-lock shards, and a running replication master serializes
+  replicated writes (`replOrderMu`). A SELECT does not hold writes back
+  for its whole run; commits wait only while it registers a copy or a
+  snapshot of a table (see the statement-level consistency note below).
 - **Effective isolation is Read Committed (plus lost-update prevention), not
   Snapshot Isolation.** This is a valid, ACID-compliant isolation level — Read
   Committed is the *default* in PostgreSQL and Oracle, so this does NOT disqualify
@@ -2928,7 +2933,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   persistent tree must be listed there and in `ReferencedPages`, or it is
   freed as dropped); databases with legacy trees still walk every tree.
   Transient trees (`btree.NewTransientBTree`, FDW scans) take no page.
-- **Table size (~4 GiB serialized per table/index tree, RAM-bound)** — each
+- **Legacy in-memory trees (`COBALTDB_PAGED_TREES=0`, pkg/btree's own
+  tests)** — the notes below describe only this implementation; paged
+  trees (the default, above) have no such limits. Each
   tree is persisted as one blob. Small trees list their data pages in the root
   page (format v1c, up to ~4 MiB); larger trees switch to root format v2, where
   the root lists directory pages that list the data pages (`writeV2Locked`,

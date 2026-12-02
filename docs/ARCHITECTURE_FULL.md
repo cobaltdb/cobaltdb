@@ -40,13 +40,13 @@ CobaltDB is a lightweight, embeddable SQL database engine written in pure Go. It
 │  - Buffer Pool (page caching)                              │
 │  - Page Management                                         │
 │  - Disk I/O                                                │
-│  - WAL (Write-Ahead Log) - planned                         │
+│  - WAL (Write-Ahead Log) and rollback journal              │
 └─────────────────────────────┬───────────────────────────────┘
                               │
 ┌─────────────────────────────▼───────────────────────────────┐
 │                    BTree (pkg/btree)                         │
 │  - B+Tree implementation                                    │
-│  - In-memory index                                         │
+│  - Disk-paged trees of 4 KiB pages                         │
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -88,9 +88,10 @@ The storage layer handles data persistence:
 
 ### BTree
 
-B+Tree implementation for indexing:
+B+Tree implementation for tables and indexes:
 
-- In-memory index structure
+- Disk-paged B+trees of 4 KiB node pages (the default); only the pages
+  in the buffer pool are held in memory
 - Ordered key-value storage
 - Efficient range queries
 
@@ -122,23 +123,25 @@ CobaltDB supports ACID transactions:
 
 - **Atomicity**: All operations in a transaction succeed or fail together
 - **Consistency**: Database constraints are maintained
-- **Isolation**: Concurrent transactions are isolated
+- **Isolation**: Read committed with no lost updates; explicit transactions take row locks (see Concurrency Model)
 - **Durability**: Committed data is persisted (for disk databases)
 
 ## Persistence Model
 
 ### In-Memory Mode
 
-- All data stored in memory
+- All data stored in memory (`:memory:`)
 - Fast but ephemeral
 - Lost on restart
 
 ### Disk Mode
 
-- Data persisted to disk
-- Schema: `database.cb.data/schema.json`
-- Data: `database.cb.data/table_name.json`
-- Survives restart
+- One data file of 4 KiB pages holding the catalog tree and every
+  table and index tree, plus a WAL (`<db>.wal`) and a rollback journal
+  (`<db>-journal`)
+- Committed writes are durable through the WAL; checkpoints write the
+  changed pages to the data file
+- Survives restart and crashes (WAL replay on open)
 
 ## Performance Characteristics
 
@@ -157,7 +160,7 @@ See [BENCHMARKS.md](BENCHMARKS.md) for detailed results.
 
 ## Overview
 
-CobaltDB is a layered database architecture implementing ACID transactions, MVCC, and SQL query processing in pure Go.
+CobaltDB is a layered database architecture implementing ACID transactions (read committed with row locks), WAL durability, and SQL query processing in pure Go.
 
 ## Layer Architecture
 
@@ -199,8 +202,8 @@ CobaltDB is a layered database architecture implementing ACID transactions, MVCC
                               │
 ┌─────────────────────────────────────────────────────────────────┐
 │ Layer 2: Transaction & Concurrency                               │
-│ - Transaction manager (MVCC)                                    │
-│ - Lock manager (RWMutex-based)                                  │
+│ - Transaction manager (write-conflict validation)               │
+│ - Row locks, deadlock detection, lock wait timeouts             │
 │ - WAL (Write-Ahead Log)                                         │
 │ - Checkpointing                                                 │
 └─────────────────────────────────────────────────────────────────┘
@@ -250,25 +253,25 @@ type WAL struct {
 }
 ```
 
-- **Record Format**: `[Type:1][TxnID:8][DataLen:4][Data...]`
-- **Durability**: Sync on commit (configurable)
-- **Recovery**: Replays uncommitted transactions
+- **Record Format**: `[LSN:8][TxnID:8][Type:1][PageID:4][Offset:2][Length:2][Data:N][CRC:4]` (records past 64 KiB use a long-length header)
+- **Durability**: Sync on commit (configurable: full, normal = group commit, off)
+- **Recovery**: Replays committed transactions; uncommitted ones are discarded
 
 ### 2. B+Tree (pkg/btree)
 
-#### In-Memory BTree
-- **Hybrid Storage**: In-memory map + disk serialization
-- **Memory Limit**: Configurable (default 64MB)
-- **LRU Eviction**: Evicts least recently used entries
-
-#### Disk BTree (DiskBTree)
-- **Page Format**: `[Type:1][Flags:1][Count:2][Free:2][RightPtr:4][Entries...]`
-- **Entry Format**: `[KeyLen:2][ValLen:2][Key...][Value...]`
-- **Split Strategy**: When page > 50% full, split into two
+#### Paged BTree (default)
+- **Storage**: Tables and indexes are B+trees of 4 KiB node pages on disk
+  (`pkg/btree/paged_*.go`); memory use is bounded by the buffer pool
+- **Header page**: one per tree, naming the current root node
+- **Node pages**: leaf and internal pages with a CRC-32C trailer; large
+  values go to overflow pages
+- **Legacy trees**: older in-memory trees (a hash-sharded map serialized
+  on flush) are converted in place on open; `COBALTDB_PAGED_TREES=0`
+  opts out of paged trees
 
 ### 3. Transaction Manager (pkg/txn)
 
-#### MVCC Implementation
+#### Transaction State
 ```go
 type Transaction struct {
     ID        uint64
@@ -280,8 +283,12 @@ type Transaction struct {
 }
 ```
 
-- **Snapshot Isolation**: Default isolation level
-- **Conflict Detection**: Write-write conflict detection
+- **Isolation**: Read committed (reads see the latest committed data);
+  `START TRANSACTION WITH CONSISTENT SNAPSHOT` gives a transaction's
+  plain SELECTs one snapshot. The `SnapshotIsolation` option name
+  overclaims the read side
+- **Conflict Detection**: Row locks for explicit transactions plus
+  commit-time read-set validation (no lost updates)
 - **Versioning**: Monotonic transaction IDs
 
 #### Lock Hierarchy
@@ -412,17 +419,18 @@ func (db *DB) Exec(...) (result Result, err error) {
    ↓
 3. catalog.Insert()
    ↓
-4. Acquire Catalog.mu.Lock()
+4. Acquire Catalog.mu.RLock() (plus row locks in an explicit transaction)
    ↓
 5. Validate constraints (NOT NULL, UNIQUE, CHECK)
    ↓
 6. Check foreign key constraints
    ↓
-7. Write to table BTree
+7. Buffer the row and its index updates in the transaction
+   (a disk database runs autocommit statements as implicit transactions)
    ↓
-8. Update index BTrees
+8. At COMMIT: validate, write WAL records, apply to table and index BTrees
    ↓
-9. Add to undoLog
+9. Release row locks
    ↓
 10. Release lock
    ↓
@@ -464,23 +472,21 @@ func (db *DB) Exec(...) (result Result, err error) {
 ```
 1. BEGIN
    - catalog.BeginTransaction(txnID)
-   - txnActive = true
-   - undoLog = []
+   - transaction state bound to the session
 
 2. INSERT/UPDATE/DELETE
-   - Add undoEntry to undoLog
-   - Modify data
+   - Take row locks (wait, or fail with 1213 deadlock / 1205 timeout)
+   - Buffer writes (spilled to a scratch file past 64 MiB); DDL records
+     undo entries
 
 3. COMMIT
-   - Write WAL records
-   - Clear undoLog
-   - txnActive = false
+   - Validate reads and UNIQUE values under commit locks
+   - Write WAL records, apply buffered writes to the trees
+   - Release row locks
 
 4. ROLLBACK
-   - Replay undoLog in reverse
-   - Restore original values
-   - Clear undoLog
-   - txnActive = false
+   - Drop buffered writes, replay DDL undo entries in reverse
+   - Release row locks
 ```
 
 ## Performance Characteristics
@@ -508,20 +514,28 @@ func (db *DB) Exec(...) (result Result, err error) {
 | Row storage | ~20 bytes + JSON encoding |
 | B+Tree index | ~8 bytes per entry |
 | WAL | Append-only, truncated on checkpoint |
-| Buffer pool | Configurable (default: 4MB) |
+| Buffer pool | Configurable (default: 32768 pages = 128 MiB) |
 
 ## Concurrency Model
 
 ### Locking Strategy
 ```
-Reads:  Catalog.mu.RLock()
-Writes: Catalog.mu.Lock()
+Reads:  Catalog.mu.RLock(), released during the table scan
+DML:    Catalog.mu.RLock() plus row locks and commit-lock shards
+DDL:    Catalog.mu.Lock()
 ```
 
-### Single Writer Design
-- Only one write transaction at a time
-- Multiple read transactions can proceed concurrently
-- Long-running SELECTs block writes (known limitation)
+### Concurrent Writers
+- Several write transactions run at once; writes of an explicit
+  transaction take row locks (InnoDB-style waits) held until COMMIT or
+  ROLLBACK
+- A wait that closes a cycle fails with a deadlock error (MySQL 1213) and
+  the victim's transaction is rolled back; waits end after 50 s by
+  default (1205, or the session's innodb_lock_wait_timeout)
+- `SELECT ... FOR UPDATE` / `FOR SHARE` (with `SKIP LOCKED` / `NOWAIT`)
+  take row locks
+- Readers do not block writers; each SELECT sees every commit whole
+- DDL takes the catalog lock exclusively and blocks DML
 
 ### Thread Safety
 All components are thread-safe:

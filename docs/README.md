@@ -2,25 +2,25 @@
 
 ## Overview
 
-CobaltDB is a lightweight, embeddable database engine written in Go with SQL and JSON query support, persistent storage, in-memory mode, and transaction support.
+CobaltDB is a pure-Go SQL database engine with SQL and JSON query support, persistent storage, in-memory mode, and transaction support. It runs embedded in a Go program or as a standalone server that speaks the MySQL 8.4 wire protocol.
 
 ## Features
 
 - **SQL Support**: Full SQL parser with SELECT, INSERT, UPDATE, DELETE, DDL, CTEs, window functions, and JOINs
 - **JSON & Full-Text Search**: Native JSON columns and text search capabilities
 - **Vector Search**: HNSW-based vector similarity search
-- **Persistent Storage**: Disk-based storage with WAL durability and page-level compression (zlib, LZ4, zstd)
+- **Persistent Storage**: Disk-paged B+trees (4 KiB pages behind a buffer pool, so tables need not fit in RAM) with WAL durability, a rollback journal against torn writes, and optional page-level compression (zlib, LZ4, zstd)
 - **In-Memory Mode**: RAM-only databases for testing and caching
-- **Transactions**: ACID transactions with MVCC, deadlock detection, and savepoints
+- **Transactions**: ACID transactions at read committed isolation, InnoDB-style row locks with deadlock detection, `SELECT ... FOR UPDATE` / `FOR SHARE`, savepoints, XA, and `WITH CONSISTENT SNAPSHOT`
 - **Placeholder Support**: Prepared statement placeholders (?)
 - **Encryption at Rest**: AES-256-GCM transparent page encryption
 - **Row-Level Security**: Policy-based access control
-- **Replication**: Master-slave replication (async, sync, full_sync modes) with authenticated TLS/mTLS for non-loopback deployments
+- **Replication**: Master-slave row-based replication (async, sync, full_sync modes) with authenticated TLS/mTLS for non-loopback deployments; no automatic failover
 - **Backup & Restore**: Full, incremental, and differential backups
 - **Query Optimization**: Cost-based optimizer with join reordering and index recommendations
 - **Parallel Execution**: Multi-core parallel query processing
 - **Foreign Data Wrappers**: Query external data sources via SQL
-- **WebAssembly Runtime**: Compile and execute SQL via WASM
+- **WebAssembly Runtime**: Experimental SQL-to-WASM prototype, built only with the `wasm_experimental` tag
 - **Zero CGO**: Pure Go implementation
 
 ## Operations
@@ -58,11 +58,8 @@ import (
 )
 
 func main() {
-    // Open database (in-memory or disk)
-    db, err := engine.Open(":memory:", &engine.Options{
-        InMemory:  true,
-        CacheSize: 1024,
-    })
+    // Open database (":memory:" or a file path; nil = engine.DefaultOptions())
+    db, err := engine.Open(":memory:", nil)
     if err != nil {
         log.Fatal(err)
     }
@@ -106,39 +103,39 @@ go install github.com/cobaltdb/cobaltdb/cmd/cobaltdb-cli@latest
 
 ```bash
 # In-memory database
-cobaltdb -memory "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)"
+cobaltdb-cli -memory "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)"
 
 # Disk database
-cobaltdb -path ./mydb.db "SELECT * FROM users"
+cobaltdb-cli -path ./mydb.db "SELECT * FROM users"
 
 # Interactive mode (default when no SQL given)
-cobaltdb -memory
+cobaltdb-cli -memory
 ```
 
 ### Subcommands
 
 ```bash
 # Backups
-cobaltdb -path ./mydb.db backup create [full|incremental|differential]
-cobaltdb -path ./mydb.db backup list
-cobaltdb -path ./mydb.db backup restore <id>
-cobaltdb -path ./mydb.db backup delete <id>
+cobaltdb-cli -path ./mydb.db backup create [full|incremental|differential]
+cobaltdb-cli -path ./mydb.db backup list
+cobaltdb-cli -path ./mydb.db backup restore <id>
+cobaltdb-cli -path ./mydb.db backup delete <id>
 
 # Maintenance
-cobaltdb -path ./mydb.db vacuum
-cobaltdb -path ./mydb.db analyze
+cobaltdb-cli -path ./mydb.db vacuum
+cobaltdb-cli -path ./mydb.db analyze
 
 # Import / Export
-cobaltdb -path ./mydb.db import <file.csv> <table>
-cobaltdb -path ./mydb.db export <table> <file.csv> [--format csv|json]
+cobaltdb-cli -path ./mydb.db import <file.csv> <table>
+cobaltdb-cli -path ./mydb.db export <table> <file.csv> [--format csv|json]
 
 # Dump / Restore
-cobaltdb -path ./mydb.db dump [file.sql]
-cobaltdb -path ./mydb.db restore <file.sql>
+cobaltdb-cli -path ./mydb.db dump [file.sql]
+cobaltdb-cli -path ./mydb.db restore <file.sql>
 
 # Observability
-cobaltdb -path ./mydb.db metrics
-cobaltdb -path ./mydb.db status
+cobaltdb-cli -path ./mydb.db metrics
+cobaltdb-cli -path ./mydb.db status
 ```
 
 ### Interactive Mode
@@ -146,7 +143,7 @@ cobaltdb -path ./mydb.db status
 Launch without SQL arguments to enter the interactive shell:
 
 ```bash
-cobaltdb -path ./mydb.db
+cobaltdb-cli -path ./mydb.db
 ```
 
 **Interactive features:**
@@ -209,8 +206,8 @@ cobaltdb -path ./mydb.db
                │
 ┌──────────────▼──────────────────────┐
 │        BTree (pkg/btree)            │
-│  - B+Tree implementation            │
-│  - In-memory index                  │
+│  - Paged B+Tree (4 KiB node pages)  │
+│  - Tables and indexes               │
 └─────────────────────────────────────┘
 ```
 
@@ -219,8 +216,9 @@ cobaltdb -path ./mydb.db
 - **INTEGER**: 64-bit signed integer
 - **TEXT**: UTF-8 string
 - **REAL**: 64-bit floating point
-- **BOOLEAN**: Boolean (true/false)
+- **BOOLEAN**: MySQL's TINYINT(1); TRUE and FALSE are stored as 1 and 0
 - **JSON**: JSON text
+- MySQL's types (VARCHAR, DECIMAL, DATETIME, ENUM, ...) are accepted too; see [SQL.md](SQL.md)
 
 ## License
 

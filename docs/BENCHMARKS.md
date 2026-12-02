@@ -16,7 +16,8 @@ go test ./test/ -run=^$ -bench=BenchmarkFullSuite -benchtime=500ms -benchmem
 go test ./test/ -run=^$ -bench="BenchmarkFullSuite/Select" -benchtime=500ms -benchmem
 go test ./test/ -run=^$ -bench="BenchmarkFullSuite/Join" -benchtime=500ms -benchmem
 
-# Run BTree benchmarks
+# Run BTree benchmarks (pkg/btree's tests use the in-memory tree unless
+# COBALTDB_PAGED_TREES=1; the engine uses paged trees by default)
 go test ./pkg/btree/ -bench=. -benchtime=1s -benchmem
 
 # Run storage benchmarks
@@ -62,9 +63,12 @@ Gate policy:
   catalog locking or transaction scheduling changes.
 - Do not compare runs across different machines, CPU governors, Go versions, or
   `GOMAXPROCS` values.
-- Keep `CacheSize` values as page counts. `1024` means 1024 pages, not bytes.
+- Keep `CacheSize` values as page counts. `1024` means 1024 pages, not bytes
+  (the engine's default is 32768 pages, 128 MiB).
 
 ## Results
+
+> **Historical (March-April 2026).** These figures were measured before tables and indexes became disk-paged B+trees, before row locks and before WAL group commit; the B-tree rows are for the in-memory tree implementation. Re-run `scripts/benchmark-gate.sh` for current numbers.
 
 ### B-Tree Core Operations
 
@@ -168,4 +172,4 @@ Gate policy:
 - Disk persistence adds ~20-40% overhead
 - Index lookup is used automatically for WHERE clause optimizations
 - Hash join is used for equality JOIN conditions
-- CacheSize is in **pages** (not bytes): 1024 = 4MB, 2048 = 8MB
+- CacheSize is in **pages** (not bytes): 1024 = 4MB, 2048 = 8MB; the default 32768 = 128 MiB

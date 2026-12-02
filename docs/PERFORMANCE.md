@@ -1,5 +1,7 @@
 # CobaltDB Optimization Summary
 
+> **Historical (v0.2.20 - v0.3.1, March 2026).** Written when tables lived in in-memory trees and the buffer pool default was 1024 pages; tables and indexes are now disk-paged B+trees, the buffer pool defaults to 32768 pages (128 MiB), large statements spill to scratch files, and `Options` should be built from `engine.DefaultOptions()` (the configuration examples below predate all of this).
+
 **Date:** 2026-03-08
 **Version:** v0.2.20+optimizations
 **Status:** ✅ All Optimizations Complete

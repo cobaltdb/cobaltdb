@@ -33,9 +33,15 @@ CREATE TABLE users (
 - `DATETIME` - Date and time value
 - `VECTOR(n)` - Vector of n dimensions (for embeddings/AI)
 
+MySQL's type names are accepted and enforced on write as well: `TINYINT` ...
+`BIGINT` (with `UNSIGNED`), `DECIMAL(p,s)`, `FLOAT`/`DOUBLE`, `CHAR(n)`/`VARCHAR(n)`,
+`TINYTEXT` ... `LONGTEXT`, `BINARY`/`VARBINARY`/`BLOB` types, `TIME`, `YEAR`, `BIT(n)`,
+`ENUM`, `SET` and the spatial types. `INT` and `INTEGER` are 64-bit.
+
 **Constraints:**
-- `PRIMARY KEY` - Primary key (auto-increment if not specified)
+- `PRIMARY KEY` - Primary key. An `AUTO_INCREMENT` key left out or given NULL takes the next value; a plain `INTEGER` key does so only through the embedded API (MySQL protocol sessions refuse it as MySQL does)
 - `NOT NULL` - Column cannot be NULL
+- `UNIQUE`, `DEFAULT`, `CHECK`, `FOREIGN KEY ... REFERENCES` (with `ON DELETE` / `ON UPDATE` actions), `AUTO_INCREMENT`, generated columns (`AS (expr) [VIRTUAL | STORED]`)
 
 ### CREATE INDEX
 
@@ -107,7 +113,7 @@ SELECT * FROM users ORDER BY name;
 
 **Supported Operators:**
 - `=` - Equal
-- `!=` - Not equal
+- `!=` / `<>` - Not equal
 - `<` - Less than
 - `>` - Greater than
 - `<=` - Less than or equal
@@ -116,6 +122,7 @@ SELECT * FROM users ORDER BY name;
 - `IS NOT NULL` - Is not NULL
 - `AND` - Logical AND
 - `OR` - Logical OR
+- `IN`, `BETWEEN`, `LIKE`, `REGEXP`, `<=>`, `XOR`, `NOT`
 
 ### UPDATE
 
@@ -168,6 +175,15 @@ INSERT INTO users (name) VALUES ('Alice');
 ROLLBACK;
 ```
 
+`START TRANSACTION`, `SAVEPOINT`, `ROLLBACK TO SAVEPOINT` and `RELEASE SAVEPOINT`
+are supported. Isolation is read committed: a re-read can see rows other
+transactions committed meanwhile, except in a transaction started with
+`START TRANSACTION WITH CONSISTENT SNAPSHOT`. Writes in an explicit transaction
+lock their rows; `SELECT ... FOR UPDATE` and `FOR SHARE` (with `SKIP LOCKED` or
+`NOWAIT`) lock the rows they read. A lock wait that closes a cycle fails with a
+deadlock error (MySQL 1213) and a wait past the lock wait timeout (50 s by
+default) with error 1205.
+
 ## Placeholders
 
 Use `?` for parameterized queries:
@@ -194,8 +210,9 @@ INSERT INTO products (name, attributes) VALUES (
 );
 ```
 
-Query JSON data using LIKE:
+Query JSON data with MySQL's JSON functions and operators:
 
 ```sql
-SELECT * FROM products WHERE attributes LIKE '%"color"%';
+SELECT name, attributes->>'$.color' FROM products;
+SELECT * FROM products WHERE JSON_EXTRACT(attributes, '$.ram') = '16GB';
 ```

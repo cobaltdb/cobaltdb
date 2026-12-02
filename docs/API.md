@@ -7,29 +7,40 @@
 ```go
 import "github.com/cobaltdb/cobaltdb/pkg/engine"
 
-// In-memory database
-db, err := engine.Open(":memory:", &engine.Options{
-    InMemory:  true,
-    CacheSize: 1024, // Buffer pool size in pages (1024 pages = 4MB)
-})
+// In-memory database (nil options = engine.DefaultOptions())
+db, err := engine.Open(":memory:", nil)
 
-// Disk database
-db, err := engine.Open("./mydb.db", &engine.Options{
-    InMemory:         false,
-    CacheSize:        1024, // 4MB buffer pool
-    StrictSQLParsing: true, // Reject trailing tokens after parsed SQL
-})
+// Disk database: start from the defaults and change what you need
+opts := engine.DefaultOptions()
+opts.CoreStorage.CacheSize = 65536    // Buffer pool size in 4 KiB pages (65536 = 256 MiB)
+opts.Security.StrictSQLParsing = true // Reject trailing tokens after parsed SQL
+db, err := engine.Open("./mydb.db", opts)
 ```
+
+Build `Options` from `engine.DefaultOptions()` rather than a struct literal:
+the boolean switches (job scheduler, auto-checkpoint, auto-vacuum) are only on
+in the defaults, so a literal `&engine.Options{...}` runs without automatic
+checkpoints.
 
 ### Options
 
 ```go
 type Options struct {
-    InMemory         bool // Use in-memory mode (default: false)
-    CacheSize        int  // Buffer pool size in pages (default: 1024 pages = 4MB)
-    StrictSQLParsing bool // Reject trailing tokens after parsed SQL (default: false)
+    CoreStorage    // InMemory, CacheSize (4 KiB pages; 0 = default 32768 = 128 MiB), WALEnabled, SyncMode
+    ConnectionPool // MaxConnections, QueryTimeout, MaxTransactionWriteBytes, MaxIntermediateRows
+    Security       // EncryptionKey, AuditConfig, EnableRLS, StrictSQLParsing (default: false), FDWAllowedDirs
+    // ... plus replication, backup, maintenance, scheduler and parallel query
+    // settings; see pkg/engine/database_config.go
 }
 ```
+
+The flat fields of the same names (`Options.CacheSize`, `Options.StrictSQLParsing`,
+...) are deprecated; they are copied into the nested ones only while those are
+unset, so set the nested fields on `DefaultOptions()`.
+
+Tables and indexes are disk-paged B+trees, so `CacheSize` bounds the memory
+their pages take. Large transactions, sorts, groups and derived UNIONs spill
+to scratch files next to the database.
 
 `StrictSQLParsing` is recommended for production deployments that do not depend
 on legacy permissive parser behavior. It preserves compatibility by remaining
@@ -105,15 +116,15 @@ import (
 )
 
 // Open database
-db, _ := engine.Open(":memory:", &engine.Options{InMemory: true})
+db, _ := engine.Open(":memory:", nil)
 
 // Create server
-srv, _ := server.New(db, &server.Config{
-    Address: ":4200",
-})
+ps := server.NewProductionServer(db, server.DefaultProductionConfig())
+cfg := server.DefaultConfig() // Address 127.0.0.1:4200, auth on, random admin password
+srv, _ := server.New(ps, cfg)
 
-// Start listening
-err := srv.Listen(":4200")
+// Start listening (nil = no TLS)
+err := srv.Listen(cfg.Address, nil)
 ```
 
 ### Connecting via Wire Protocol
@@ -167,7 +178,7 @@ import (
 
 backend := storage.NewMemory()
 pool := storage.NewBufferPool(1024, backend)
-cat := catalog.New(nil, pool)
+cat := catalog.New(nil, pool, nil) // catalog tree, buffer pool, WAL
 ```
 
 ### Creating a Table
@@ -207,8 +218,8 @@ value, err := catalog.EvalExpression(expr, []interface{}{args...})
 ### Buffer Pool
 
 ```go
-backend := storage.NewDisk("./data")
-pool := storage.NewBufferPool(1024, backend) // 1024 pages = 4MB
+backend, err := storage.OpenDisk("./data/cobalt.cb") // takes an exclusive file lock
+pool := storage.NewBufferPool(32768, backend)        // 32768 pages = 128 MiB
 ```
 
 ### Memory Backend

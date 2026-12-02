@@ -53,7 +53,11 @@ Release blockers:
 ## Startup
 
 1. Start with WAL enabled for disk databases.
-2. Use a page-count `CacheSize`; `1024` means 1024 pages, not bytes.
+2. Use a page-count `CacheSize` (`-cache`); `1024` means 1024 pages of 4 KiB, not
+   bytes. The default is 32768 pages (128 MiB). Tables and indexes are
+   disk-paged B+trees, so the buffer pool bounds the memory their pages take.
+   Set `-memory-limit` (or rely on the cgroup-derived limit) on memory-bound
+   hosts.
 3. Enable `StrictSQLParsing` unless the workload depends on legacy permissive
    parser behavior.
 4. Set explicit `BackupDir`, `MaxBackups`, and `BackupRetention` values.
@@ -76,7 +80,9 @@ curl -fsS http://127.0.0.1:8420/metrics/prometheus
 
 ## Backups
 
-Create and list backups:
+Create and list backups (the CLI opens the data file itself, and a data file
+is locked by the process that has it open, so stop the server first or use the
+server's scheduled hot backups, `-backup-dir`):
 
 ```bash
 cobaltdb-cli -path ./data/cobalt.cb backup create full
@@ -140,8 +146,11 @@ Minimum signals:
 - `/health` status for liveness.
 - `/metrics/prometheus` for query, storage, transaction, slow query, and runtime
   metrics.
-- `/transaction-metrics` for deadlock aborts, lock wait timeouts, transaction
-  timeouts, and long-running transactions.
+- `/transaction-metrics` for transaction counts, timeouts, and long-running
+  transactions. Its deadlock and lock timeout counters come from the
+  `pkg/txn` lock manager, which the execution path does not use; row lock
+  waits and deadlocks are reported by `SHOW GLOBAL STATUS LIKE 'Innodb_row_lock%'`
+  and `Innodb_deadlocks`.
 - Slow query log entries above the configured threshold.
 
 Alert thresholds should be tuned per workload, but start with:
@@ -170,14 +179,18 @@ Alert thresholds should be tuned per workload, but start with:
 1. Check `/healthz` and process logs.
 2. Confirm disk space and file permissions for the database, WAL, backup, and
    slow query paths.
-3. Check transaction metrics for lock waits or deadlocks.
+3. Check `Innodb_row_lock_current_waits` and `Innodb_deadlocks` (SHOW GLOBAL
+   STATUS) and `SHOW FULL PROCESSLIST` for lock waits or deadlocks.
 4. Drain traffic and restart only after preserving logs and WAL files.
 
 ### High Write Latency
 
 1. Check slow query log and `/transaction-metrics`.
-2. Verify no long-running transaction is blocking the single-writer path.
-3. Run `CHECKPOINT` during a low-traffic window if WAL growth is high.
+2. Verify no long-running transaction holds row locks other writers wait for
+   (`Innodb_row_lock_current_waits`, `SHOW FULL PROCESSLIST`, `KILL`).
+3. If WAL growth is high, check that checkpoints run: they run every
+   `-checkpoint-interval` (default 5m) and whenever the WAL passes 256 MiB;
+   embedded code can call `db.Checkpoint()`.
 4. Compare current benchmark gate output against the last release baseline.
 
 ### Suspected Data Corruption
@@ -190,8 +203,11 @@ Alert thresholds should be tuned per workload, but start with:
 
 ## Known Operational Constraints
 
-- Single-writer behavior still limits sustained write scalability.
+- Isolation is read committed (InnoDB-style row locks for writes in explicit
+  transactions); there is no repeatable read except `START TRANSACTION WITH
+  CONSISTENT SNAPSHOT`.
 - Catalog-level locking means DDL can block DML.
-- Replication is master-slave transport, not automated failover consensus.
+- Replication is master-slave (row-based from a master with a WAL), not
+  automated failover consensus.
 - Parser compatibility is broad but not strict SQL-standard validation; keep the
   SQL compatibility corpus updated when adding syntax.

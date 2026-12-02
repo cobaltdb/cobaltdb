@@ -59,7 +59,7 @@ mkdir -p ./data
 cobaltdb-server -data ./data -admin-pass "StrongPass123!"
 ```
 
-The wire protocol starts on port `4200`; the MySQL-compatible protocol starts on port `3307` by default.
+The wire protocol starts on port `4200`; the MySQL-compatible protocol starts on port `3307` by default. Both listen on 127.0.0.1 unless `-addr` / `-mysql-addr` say otherwise. The MySQL listener announces version `8.4.6-CobaltDB`, accepts `mysql_native_password` and `caching_sha2_password`, and offers TLS with a self-signed certificate unless `-tls` configures one.
 
 ### 2. Connect to the Server
 
@@ -154,12 +154,11 @@ import (
 )
 
 func main() {
-    // Open connection
-    cfg := &cobaltdb.Config{
-        Host:     "localhost",
-        Port:     4200,
-        Database: "myapp",
-    }
+    // Open the database in-process: Database names the data file.
+    // Host, port and credentials are refused (ErrRemoteNotSupported);
+    // use a MySQL driver to talk to a running server.
+    cfg := cobaltdb.DefaultConfig()
+    cfg.Database = "./data/myapp.cb"
 
     db, err := cobaltdb.Open(cfg)
     if err != nil {
@@ -295,7 +294,7 @@ export COBALTDB_ADMIN_PASSWORD='change-this-before-production'
 export COBALTDB_ALLOW_CLEARTEXT_AUTH=true
 ```
 
-Most local options are also available as server flags, for example `-data`, `-addr`, `-mysql-addr`, `-health-addr`, `-cache`, `-auth`, `-allow-cleartext-auth`, and TLS flags. The sample `config/cobaltdb.conf` lists every supported config-file setting; load it with `-config config/cobaltdb.conf`. Unknown or invalid settings stop startup.
+Most local options are also available as server flags, for example `-data`, `-addr`, `-mysql-addr`, `-health-addr`, `-cache` (buffer pool in 4 KiB pages, default 32768 = 128 MiB), `-memory-limit`, `-multi-database`, `-auth`, `-allow-cleartext-auth`, and TLS flags. The sample `config/cobaltdb.conf` lists every supported config-file setting; load it with `-config config/cobaltdb.conf`. Unknown or invalid settings stop startup.
 
 Replication note: loopback replication can still run without TLS for local development, but any non-loopback replication `listen_addr` or `master_addr` now fails closed unless TLS is configured. When the slave certificate name differs from `master_addr`, set `SSLServerName`/`ssl_server_name` to the expected certificate identity.
 
@@ -306,7 +305,6 @@ Replication note: loopback replication can still run without TLS for local devel
 ### Metrics Endpoints
 
 - **Prometheus**: `http://localhost:8420/metrics/prometheus`
-- **JSON**: `http://localhost:8420/metrics/json`
 - **Health**: `http://localhost:8420/health`
 - **Ready**: `http://localhost:8420/ready`
 
@@ -314,11 +312,11 @@ Replication note: loopback replication can still run without TLS for local devel
 
 | Metric | Description |
 |--------|-------------|
-| `cobaltdb_queries_total` | Total queries executed |
-| `cobaltdb_query_duration_seconds` | Query latency histogram |
-| `cobaltdb_connections_active` | Active connections |
-| `cobaltdb_cache_hits_total` | Cache hit count |
-| `cobaltdb_transactions_total` | Transaction count |
+| `cobaltdb_transactions_committed_total` | Committed transactions |
+| `cobaltdb_transactions_aborted_total` | Aborted transactions |
+| `cobaltdb_slow_queries_total` | Slow queries logged |
+| `cobaltdb_storage_cache_hits_total` | Buffer pool hits |
+| `cobaltdb_storage_cache_misses_total` | Buffer pool misses |
 
 ### Grafana Dashboard
 
@@ -375,18 +373,19 @@ Point-in-time recovery is handled by the storage/backup APIs. The current CLI ex
 
 ### Learn More
 
-- [API Reference](docs/API_REFERENCE.md)
-- [SDK Guides](docs/SDK_GUIDES.md)
-- [Performance Tuning](docs/PERFORMANCE_TUNING.md)
-- [Security Guide](docs/SECURITY.md)
-- [Operations Guide](docs/OPERATIONS.md)
+- [API Reference](API.md)
+- [SQL Reference](SQL.md)
+- [MySQL Compatibility](MYSQL_COMPATIBILITY.md)
+- [Production Guide](PRODUCTION.md)
+- [Operations Runbook](OPERATIONS_RUNBOOK.md)
 
 ### Examples
 
-- [Basic CRUD](examples/basic_crud)
-- [Transactions](examples/transactions)
-- [Connection Pooling](examples/connection_pool)
-- [Monitoring](examples/monitoring)
+- [CLI](../examples/cli)
+- [MySQL server](../examples/mysql-server)
+- [REST API](../examples/rest-api)
+- [Web app](../examples/webapp)
+- [Worker](../examples/worker)
 
 ### Support
 

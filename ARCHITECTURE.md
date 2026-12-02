@@ -4,7 +4,7 @@
 
 CobaltDB: pure-Go SQL database. It runs in two modes: embedded library and standalone server. Clients can use CLI, Web UI, custom wire protocol, MySQL protocol, or direct Go API. All paths converge on pkg/engine.
 
-Module: github.com/cobaltdb/cobaltdb. Go target: 1.25. Toolchain: go1.26.5. Runtime goal: CGO-free database core.
+Module: github.com/cobaltdb/cobaltdb. Go target: 1.26. Toolchain: go1.26.10. Runtime goal: CGO-free database core.
 
 ## Runtime Layers
 
@@ -30,7 +30,7 @@ pkg/query + pkg/optimizer
         |
         v
 pkg/txn + pkg/storage + pkg/btree
-  MVCC, WAL, pages, disk/memory backend, buffer pool, indexes
+  transactions, WAL, paged B+trees, disk/memory backend, buffer pool, scratch files
 ```
 
 Key boundary: transport packages translate requests. Engine, catalog, transaction, and storage packages own database semantics.
@@ -53,9 +53,9 @@ Key boundary: transport packages translate requests. Engine, catalog, transactio
 | pkg/catalog | Metadata and SQL execution. Handles table definitions, indexes, constraints, CRUD, schema persistence, RLS, JSON, full-text, vector, FDW, and parallel execution hooks. |
 | pkg/query | SQL lexer, parser, AST, statements, expressions, joins, CTEs, windows, procedures, triggers, and related syntax. |
 | pkg/optimizer | Cost-based optimization, index selection, join reordering, filter pushdown, projection pruning, and statistics. |
-| pkg/storage | Storage abstraction, disk and memory backends, pages, WAL, buffer pool, compression, encryption, and binary conversions. |
-| pkg/txn | Transaction manager, MVCC version store, savepoints, deadlock and timeout handling, and WAL-backed transaction records. |
-| pkg/btree | B-tree index implementation. |
+| pkg/storage | Storage abstraction, disk and memory backends, pages, WAL, buffer pool, rollback journal, free list, scratch files, compression, encryption, and binary conversions. |
+| pkg/txn | Transaction manager, version store, savepoints, timeout handling, and WAL-backed transaction records. Row locks and their deadlock detection live in pkg/catalog. |
+| pkg/btree | Disk-paged B+trees of 4 KiB node pages holding every table and index (the default; legacy in-memory trees convert on open), plus tree snapshots. |
 | pkg/server | Network server, client lifecycle, production hardening, health server, circuit breaker, rate limiter, retry integration, and SQL protection. |
 | pkg/protocol | MySQL-compatible protocol: handshake, auth, commands, prepared statements, and result encoding. |
 | pkg/wire | CobaltDB custom MessagePack protocol structures. |
@@ -68,13 +68,13 @@ Key boundary: transport packages translate requests. Engine, catalog, transactio
 | pkg/security | Row-level security policies and policy expression evaluation. |
 | pkg/audit | Audit event logging and verification helpers. |
 | pkg/backup | Hot backup, delta payloads, checksums, and restore validation helpers. |
-| pkg/replication | Master/slave replication, WAL streaming, snapshots, resume handshakes, checksums, and frame limits. |
+| pkg/replication | Master/slave replication: row payload and statement transport, snapshots, resume handshakes, checksums, and frame limits. |
 | pkg/metrics | Runtime counters, alerts, health measurements, and visibility primitives. |
 | pkg/logger | Logging abstraction used by server and production components. |
 | pkg/cache | Query result cache. |
 | pkg/parallel | Parallel query execution helpers. |
 | pkg/fdw | Foreign Data Wrapper registry and CSV/external scan support. |
-| pkg/wasm | WebAssembly execution support. |
+| pkg/wasm | Experimental WebAssembly compiler and runtime, built only with the `wasm_experimental` tag; no engine path uses it. |
 | pkg/advisor | Index and query advisory helpers. |
 | pkg/pool, pkg/scheduler | Concurrency and resource-management support. |
 | webui | Browser HTTP interface backed by engine and admin/auth primitives. |
@@ -116,9 +116,9 @@ Storage should stay SQL-agnostic. It must not contain parser, optimizer, or cata
 
 ## Transaction and MVCC Layer
 
-pkg/txn owns transaction state, MVCC version storage, savepoints, deadlock detection, timeouts, conflict handling, read-only enforcement, and transaction WAL records.
+pkg/txn owns transaction state, version storage, savepoints, timeouts, read-only enforcement, and transaction WAL records.
 
-Writes are tied to transaction state and commit timestamps. Versioned values preserve older states for snapshot visibility. Deletes are represented as tombstones in version history.
+pkg/catalog buffers a transaction's writes until COMMIT and takes InnoDB-style row locks for writes in explicit transactions and for `SELECT ... FOR UPDATE` / `FOR SHARE`; a wait that closes a cycle fails with a deadlock error (MySQL 1213), and waits time out (1205). COMMIT validates the rows the transaction read and applies its writes. Reads see the latest committed rows (read committed); each statement sees every commit whole, and transactions started `WITH CONSISTENT SNAPSHOT` read a tree snapshot (`pkg/btree/snapshot.go`). Deletes are tombstones that VACUUM removes. The wait-for-graph deadlock detector in pkg/txn is not wired into this path.
 
 ## Protocol and Server Runtime
 
@@ -147,7 +147,7 @@ Lower database layers should receive identity and policy context, not raw transp
 
 ## Replication and Backup
 
-pkg/replication implements WAL streaming, snapshots, resume handshakes, checksums, frame limits, and replication authentication timeouts.
+pkg/replication implements the master/slave transport: entries with a replication LSN, snapshots, resume handshakes, checksums, frame limits, and replication authentication timeouts. A master with a WAL ships the rows and index entries each transaction committed (DDL by its text), and slaves apply them through the catalog.
 
 pkg/backup implements hot-backup-oriented payload handling, full and delta data, gzip/checksum framing, chunk metadata, and restore validation helpers.
 
@@ -177,7 +177,7 @@ go test ./pkg/storage ./pkg/txn ./pkg/engine
 2. Engine composes subsystems but stays transport-neutral.
 3. Catalog owns schema and SQL semantics.
 4. Storage stays SQL-agnostic.
-5. Transaction visibility and conflict rules stay in pkg/txn.
+5. Transaction lifecycle stays in pkg/txn; row locks and commit-time conflict validation stay in pkg/catalog.
 6. Authentication is enforced at boundaries and converted into execution context for lower layers.
 7. Health, metrics, audit, backup, and replication integrate with engine state without bypassing consistency rules.
 

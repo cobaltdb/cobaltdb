@@ -2,7 +2,7 @@
 
 ## Overview
 
-CobaltDB v0.5.0 includes production-oriented features for resilience and observability. Core embedded/server SQL paths are broadly tested; incremental and differential backup chains have restore drills, while replication/failover automation, point-in-time recovery, and selected WASM compiler paths still require additional hardening before they should be treated as fully production-grade infrastructure.
+CobaltDB includes production-oriented features for resilience and observability. Core embedded/server SQL paths are broadly tested; incremental and differential backup chains have restore drills, while replication/failover automation, point-in-time recovery, and selected WASM compiler paths still require additional hardening before they should be treated as fully production-grade infrastructure.
 
 ## Table of Contents
 
@@ -122,8 +122,6 @@ cb := manager.GetOrCreate("service1", config)
 - **Exponential Backoff**: Configurable multiplier and jitter
 - **Context Cancellation**: Respects context cancellation
 - **Retryable Errors**: Whitelist/blacklist specific errors
-- **Multiple Policies**: Fast, Standard, Aggressive, Background
-- **Result Types**: Generic support for typed results
 
 ### Configuration
 
@@ -144,56 +142,48 @@ config := &engine.RetryConfig{
 ```go
 // Basic retry
 err := engine.Retry(ctx, config, func() error {
-    return db.Query("SELECT * FROM users")
+    _, err := db.Exec(ctx, "UPDATE counters SET n = n + 1 WHERE id = 1")
+    return err
 })
 
-// Retry with result
-result, err := engine.RetryWithResult(ctx, config, func() (string, error) {
-    return fetchData()
-})
-
-// Predefined policies
-config := engine.GetRetryConfig(engine.RetryPolicyAggressive)
+// Defaults: 3 attempts, 100ms initial delay, 30s max delay, x2 backoff
+config := engine.DefaultRetryConfig()
 ```
-
-### Retry Policies
-
-| Policy | Max Attempts | Initial Delay | Use Case |
-|--------|-------------|---------------|----------|
-| Fast | 2 | 50ms | Low latency operations |
-| Standard | 3 | 100ms | Balanced |
-| Aggressive | 5 | 100ms | Critical operations |
-| Background | 10 | 1s | Non-urgent operations |
 
 ---
 
 ## Health Checks
 
-**File:** `pkg/server/lifecycle.go` (Health methods)
+**File:** `pkg/server/production.go` (health HTTP handlers)
 
 ### Features
 
 - **Liveness Probe**: `/health` - Kubernetes liveness check
 - **Readiness Probe**: `/ready` - Kubernetes readiness check
-- **Detailed Health**: `/healthz` - Full health status
-- **Circuit Breaker Stats**: `/circuit-breakers` - Breaker status
-- **Graceful Shutdown**: `/shutdown` - Trigger graceful shutdown
+- **Detailed Health**: `/healthz` - Lifecycle state and health
+- **Admin Endpoints**: `/stats`, `/circuit-breakers`, `/rate-limits`, `/transaction-metrics` - loopback clients with the `-admin-token` bearer token only
+- **Prometheus**: `/metrics/prometheus` - loopback clients only unless `-remote-metrics` is set
 
 ### Endpoints
 
 ```
-GET  /health          - Liveness probe (200 = alive, 503 = stopped)
-GET  /ready           - Readiness probe (200 = running, 503 = not ready)
-GET  /healthz         - Detailed health status (JSON)
-GET  /circuit-breakers - Circuit breaker statistics
-POST /shutdown        - Trigger graceful shutdown
+GET  /health              - Liveness probe (200 while the HTTP server runs)
+GET  /ready               - Readiness probe (200 = running, 503 = not ready)
+GET  /healthz             - Lifecycle state and health (JSON)
+GET  /stats               - Server statistics (admin token)
+GET  /circuit-breakers    - Circuit breaker statistics (admin token)
+GET  /rate-limits         - Rate limiter statistics (admin token)
+GET  /transaction-metrics - Transaction metrics (admin token)
+GET  /metrics/prometheus  - Prometheus metrics
 ```
+
+Shutdown is triggered by SIGTERM or SIGINT; there is no HTTP shutdown endpoint.
 
 ### Response Examples
 
 **Liveness:**
 ```json
-{"alive":true}
+{"status":"healthy"}
 ```
 
 **Readiness:**
@@ -203,14 +193,7 @@ POST /shutdown        - Trigger graceful shutdown
 
 **Detailed Health:**
 ```json
-{
-  "state": "running",
-  "healthy": true,
-  "components": {
-    "database": {"healthy": true, "message": "database healthy"},
-    "wire-server": {"healthy": true, "message": "wire server running"}
-  }
-}
+{"state":"running","healthy":true}
 ```
 
 ---
@@ -269,6 +252,10 @@ The `cobaltdb-server` supports these production flags:
 --retry                     Enable retry logic (default true)
 --shutdown-timeout duration Graceful shutdown timeout (default 30s)
 --drain-timeout duration    Connection drain timeout (default 10s)
+--admin-token string        Bearer token for the admin endpoints (/stats, /circuit-breakers, ...)
+--remote-metrics            Serve /metrics/prometheus to non-loopback clients (default false)
+--memory-limit string       Soft memory limit, e.g. 2G (default: 90% of the cgroup's limit, if any)
+--pprof-addr string         Loopback address serving Go runtime profiles (default off)
 ```
 
 ---
@@ -338,11 +325,11 @@ curl http://localhost:8420/ready
 # Get detailed health
 curl http://localhost:8420/healthz
 
-# View circuit breaker stats
-curl http://localhost:8420/circuit-breakers
+# View circuit breaker stats (admin token required)
+curl -H "Authorization: Bearer $ADMIN_TOKEN" http://localhost:8420/circuit-breakers
 
-# Trigger graceful shutdown
-curl -X POST http://localhost:8420/shutdown
+# Trigger graceful shutdown (SIGTERM; the server drains connections first)
+kill -TERM <server-pid>
 ```
 
 ---
@@ -373,13 +360,15 @@ readinessProbe:
 
 ### Graceful Shutdown
 
+The kubelet sends SIGTERM, which starts a graceful shutdown (connections
+drain for up to `-drain-timeout`). Give the pod enough time:
+
 ```yaml
-lifecycle:
-  preStop:
-    exec:
-      command: ["/bin/sh", "-c", "curl -X POST localhost:8420/shutdown"]
 terminationGracePeriodSeconds: 60
 ```
+
+Note: the health server binds 127.0.0.1:8420 by default; set
+`-health-addr` to an address the kubelet can reach for HTTP probes.
 
 ---
 
@@ -391,13 +380,15 @@ CobaltDB's production features provide:
 - **Reliability**: Retry logic handles transient failures
 - **Traffic Control**: Rate limiting prevents overload
 - **Security**: SQL injection detection and prevention
-- **Observability**: Distributed tracing and health checks
-- **Operations**: Alerting system for proactive monitoring
+- **Observability**: Health checks, Prometheus metrics and slow query logging
+- **Operations**: Alerting rules (`pkg/metrics/alerting.go`) for proactive monitoring
 - **Graceful Operations**: Lifecycle management ensures clean startup/shutdown
 - **Enterprise Ready**: Kubernetes-compatible probes and graceful shutdown
 
 These features make CobaltDB suitable for production-oriented deployments; high-availability automation still needs the replication and failover hardening called out above.
 # CobaltDB Advanced Production Features - Final
+
+> Historical report (v0.5.0, 2026-04-30): several files it lists (`pkg/server/tracing.go`, `alert.go`, `connection_manager.go`, `metrics_aggregator.go`, `pkg/txn/deadlock.go`, `pkg/storage/pitr.go`, ...) do not exist, `/shutdown`, `/sql-protection` and `/active-requests` are not served, and admin endpoints need `-admin-token`; see the first part of this file and CLAUDE.md for current behavior.
 
 ## Production Feature Status
 
@@ -686,6 +677,8 @@ docs/PRODUCTION_FEATURES_ADVANCED.md
 **Version:** v0.5.0
 **Date:** 2026-04-30
 # CobaltDB Advanced Production Features
+
+> Historical report (v0.5.0): `pkg/server/tracing.go` and `pkg/server/alert.go` do not exist (alerting lives in `pkg/metrics/alerting.go`), and the `/shutdown`, `/sql-protection` and `/active-requests` endpoints are not served.
 
 ## Advanced Production Features
 

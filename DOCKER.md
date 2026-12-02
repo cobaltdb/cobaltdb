@@ -200,7 +200,7 @@ docker compose -f docker-compose.prod.yml up -d --build
      - ./certs:/etc/cobaltdb/certs
    ```
 
-   The default compose file sets `COBALTDB_ALLOW_CLEARTEXT_AUTH=true` for local development because it exposes both wire and MySQL ports without TLS; it publishes those ports on the host's loopback interface only. Do not use that development override for production. With TLS enabled the MySQL listener uses the same certificate and requires TLS from every MySQL client (`--ssl-mode=REQUIRED` / `tls=true` in drivers); a plaintext client is refused unless `COBALTDB_ALLOW_CLEARTEXT_AUTH=true`. To expose MySQL in production, set `COBALTDB_MYSQL_ENABLED=true` with TLS enabled and publish port 3307.
+   The default compose file sets `COBALTDB_ALLOW_CLEARTEXT_AUTH=true` for local development because it exposes both wire and MySQL ports without TLS; it publishes those ports on the host's loopback interface only. Do not use that development override for production. With TLS enabled the MySQL listener uses the same certificate and requires TLS from every MySQL client (`--ssl-mode=REQUIRED` / `tls=true` in drivers); a plaintext client is refused unless `COBALTDB_ALLOW_CLEARTEXT_AUTH=true`. To expose MySQL in production, set `COBALTDB_MYSQL_ENABLED=true` with TLS enabled and publish port 3307. Without TLS enabled the MySQL listener still offers optional TLS with a self-signed certificate kept in the data directory (`-mysql-auto-tls`, on by default).
 
 3. **Use external volumes**:
    ```yaml
@@ -222,6 +222,8 @@ docker compose -f docker-compose.prod.yml up -d --build
          memory: 4G
    ```
 
+   Under a cgroup memory limit the server sets its Go soft memory limit to 90% of that limit unless `-memory-limit` (or `[server] memory_limit`, or `GOMEMLIMIT`) sets one.
+
 ## Environment Variables
 
 ### CobaltDB
@@ -235,12 +237,12 @@ docker compose -f docker-compose.prod.yml up -d --build
 | COBALTDB_ADMIN_USER | admin | Initial admin username |
 | COBALTDB_ADMIN_PASSWORD | required by compose | Initial admin password |
 | COBALTDB_AUTH_ENABLED | true | Enable wire and MySQL authentication |
-| COBALTDB_TLS_ENABLED | false | Enable TLS on the wire protocol |
+| COBALTDB_TLS_ENABLED | false | Enable TLS on the wire and MySQL protocols |
 | COBALTDB_TLS_CERT_FILE | - | TLS certificate path |
 | COBALTDB_TLS_KEY_FILE | - | TLS private key path |
 | COBALTDB_TLS_GEN_CERT | false | Generate a self-signed TLS certificate |
 | COBALTDB_ALLOW_CLEARTEXT_AUTH | false | Explicitly allow authenticated non-loopback listeners without encrypted transport |
-| COBALTDB_CACHE_SIZE | 1024 | Cache size in pages, not bytes |
+| COBALTDB_CACHE_SIZE | 1024 (set by the image's `-cache 1024`; the server's own default is 32768) | Buffer pool size in 4 KiB pages, not bytes. Tables and indexes are disk-paged, so this bounds the memory their pages take; raise it for real workloads (32768 = 128 MiB) |
 | COBALTDB_REMOTE_METRICS_ENABLED | false | Allow Prometheus metrics scraping from non-loopback clients |
 
 ### Grafana

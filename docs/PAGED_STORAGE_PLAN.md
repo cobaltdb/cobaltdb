@@ -1,8 +1,19 @@
 # Paged storage engine plan
 
-Status: phases 1-4 done (2026-11-29): paged trees are the default and
-legacy databases convert on open; phase 5 (streaming scans, benchmarks,
-removing the in-memory implementation) is next.
+Status (2026-12-02): phases 1-4 are done (paged trees are the default
+and legacy databases convert on open), and so are phase 6 and most of
+phase 5. Scans read paged trees a batch at a time; joins, GROUP BY,
+DISTINCT, ORDER BY ... LIMIT, ranking windows, derived tables and derived
+UNIONs work on batches; ORDER BY sorts, GROUP BY groups, derived UNIONs
+and large transactions spill to scratch files; SELECT results stream to
+MySQL clients; LOAD DATA and INSERT ... SELECT stream their input; the
+details are in CHANGELOG.md's Unreleased section. Still to do: hash join
+build sides and GROUP BY results returning every group are held in
+memory, top-level UNION DISTINCT, INTERSECT and EXCEPT hold their
+sides (UNION ALL streams), UPDATE and DELETE collect their rows when
+they cannot write in chunks (triggers, changed key columns, foreign keys
+to the table, ...), and the in-memory implementation is still in the
+tree (pkg/btree's own tests use it).
 
 ## Problem
 
