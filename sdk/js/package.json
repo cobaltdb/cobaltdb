@@ -1,6 +1,6 @@
 {
   "name": "cobaltdb-sdk",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "description": "CobaltDB Node.js SDK - Connect to CobaltDB server via MySQL protocol",
   "main": "index.js",
   "scripts": {

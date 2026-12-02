@@ -7,7 +7,7 @@ DISTINCT, ORDER BY ... LIMIT, ranking windows, derived tables and derived
 UNIONs work on batches; ORDER BY sorts, GROUP BY groups, derived UNIONs
 and large transactions spill to scratch files; SELECT results stream to
 MySQL clients; LOAD DATA and INSERT ... SELECT stream their input; the
-details are in CHANGELOG.md's Unreleased section. Still to do: hash join
+details are in CHANGELOG.md's v0.7.0 section. Still to do: hash join
 build sides and GROUP BY results returning every group are held in
 memory, top-level UNION DISTINCT, INTERSECT and EXCEPT hold their
 sides (UNION ALL streams), UPDATE and DELETE collect their rows when

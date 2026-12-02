@@ -1,6 +1,6 @@
 # CobaltDB — Comprehensive Documentation
 
-> **Version:** 0.6.0 (and unreleased changes on main) | **Go:** 1.26+ (toolchain 1.26.10) | **License:** MIT
+> **Version:** 0.7.0 | **Go:** 1.26+ (toolchain 1.26.10) | **License:** MIT
 > **Embedded + Server SQL Database Engine | MySQL Wire-Protocol Compatible**
 
 ---
@@ -2183,6 +2183,6 @@ SELECT ... FROM table FOR SYSTEM_TIME AS OF 'timestamp'
 
 > **© 2026 CobaltDB. MIT License.**
 >
-> This documentation covers CobaltDB v0.6.0. For the latest version, check [the repository](https://github.com/cobaltdb/cobaltdb).
+> This documentation covers CobaltDB v0.7.0. For the latest version, check [the repository](https://github.com/cobaltdb/cobaltdb).
 >
 > **Built with ❤️ by Ersin KOÇ**

@@ -7,6 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.7.0] - 2026-12-02
+
+This release covers every change since v0.6.0 (the v0.6.1 tag carried no
+notes of its own). It is a large one: the server now follows MySQL 8.4's
+SQL and protocol, and tables live on disk in paged B+trees instead of in
+memory. Databases written by earlier versions are converted when opened;
+keep a backup of the file first, since a converted database cannot be
+opened by an older version.
+
+### Highlights
+
+- **MySQL 8.4 compatibility.** `sql_mode`, collations, exact DECIMAL, JSON
+  in MySQL's canonical form, temporal types, warnings, MySQL error codes and
+  messages, `information_schema`, `SHOW CREATE` in MySQL 8's form, stored
+  procedures and functions, triggers, events, partitioning, generated
+  columns, functional and invisible indexes, XA, `LOCK TABLES`, named
+  locks, multi-database mode. Tested with the `mysql` client, mysqldump,
+  a dozen ORMs and drivers, sysbench and some twenty applications compared
+  table by table with MySQL 8.4.
+- **Disk-paged storage.** Tables and indexes are B+trees of 4 KiB pages
+  with checksums, a bounded buffer pool (`-cache`, now 32768 pages =
+  128 MiB by default), a persistent free list, a rollback journal against
+  torn writes and fuzzy checkpoints. Opening a database reads no table
+  data.
+- **Bounded memory.** Results stream to clients; large transactions,
+  sorts, GROUP BY groups and derived UNIONs spill to scratch files; joins,
+  GROUP BY, DISTINCT, derived tables and LOAD DATA read in batches;
+  `-memory-limit` and cgroup limits are honored.
+- **Row locks.** InnoDB-style lock waits, deadlock detection (1213), lock
+  wait timeouts (1205), `FOR UPDATE` / `FOR SHARE` / `NOWAIT` / `SKIP
+  LOCKED`, lock escalation and `START TRANSACTION WITH CONSISTENT SNAPSHOT`.
+- **Protocol.** `caching_sha2_password`, automatic TLS, multi-statements,
+  CALL result sets, `LOAD DATA LOCAL`, `COM_CHANGE_USER`, `KILL`, `SHOW
+  PROCESSLIST`, cursors.
+- **Replication** is row-based on disk databases.
+
+The sections below list every change; read "Changed" before upgrading.
+
 ### Changed (behavior; may require application or configuration updates)
 
 - Programs opened through the Go SDK (`sdk/go` `Open`) and the CLI now
