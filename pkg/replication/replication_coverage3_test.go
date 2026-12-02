@@ -841,7 +841,13 @@ func TestStartSlaveUsesDialTimeoutAndHandshakeDeadlines(t *testing.T) {
 	conn := &authDeadlineConn{readData: []byte("AUTH_OK\n")}
 	var gotNetwork, gotAddress string
 	var gotTimeout time.Duration
+	var dials atomic.Int32
 	replicationDial = func(network, address string, timeout time.Duration) (net.Conn, error) {
+		if dials.Add(1) > 1 {
+			// A reconnect by the streaming loop (the test connection reads
+			// EOF) would add another handshake's calls to conn.
+			return nil, errors.New("test: one connection only")
+		}
 		gotNetwork = network
 		gotAddress = address
 		gotTimeout = timeout
@@ -867,8 +873,11 @@ func TestStartSlaveUsesDialTimeoutAndHandshakeDeadlines(t *testing.T) {
 	if gotTimeout != replicationAuthTimeout {
 		t.Fatalf("dial timeout = %v, want %v", gotTimeout, replicationAuthTimeout)
 	}
-	if len(conn.deadlines) != 2 {
-		t.Fatalf("expected slave auth deadline set and cleared, got %d calls", len(conn.deadlines))
+	// The handshake sets and clears a deadline; the streaming loop, when it
+	// reads before Stop, adds its own pair (setReplicationReadDeadline), so
+	// only the first two calls are the handshake's.
+	if len(conn.deadlines) != 2 && len(conn.deadlines) != 4 {
+		t.Fatalf("expected slave auth deadline set and cleared (plus one streaming read's pair at most), got %d calls", len(conn.deadlines))
 	}
 	if conn.deadlines[0].IsZero() {
 		t.Fatal("expected non-zero slave auth read deadline")

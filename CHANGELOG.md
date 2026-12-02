@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pages.
 - `make race` gives the test run 30 minutes: the engine package under the
   race detector passed Go's 10-minute default on CI runners.
+- `TestStartSlaveUsesDialTimeoutAndHandshakeDeadlines` no longer fails when
+  the slave's streaming loop reads before the test stops it.
 
 ## [v0.7.0] - 2026-12-02
 
