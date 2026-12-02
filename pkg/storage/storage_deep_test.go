@@ -396,13 +396,14 @@ func TestBufferPool_EvictionUnderPressure(t *testing.T) {
 	}
 }
 
-// TestBufferPool_EvictionAllPinned tests that eviction returns ErrBufferFull
-// when all pages are pinned.
+// TestBufferPool_EvictionAllPinned: with every page pinned the pool takes a
+// page past its capacity (it used to fail with ErrBufferFull, which failed
+// a COMMIT applying writes its WAL already held), and evicts back under the
+// capacity once the pages are unpinned.
 func TestBufferPool_EvictionAllPinned(t *testing.T) {
 	backend := NewMemory()
 	pool := NewBufferPool(3, backend)
 
-	// Create 3 pages and keep them pinned
 	pinned := make([]*CachedPage, 3)
 	for i := 0; i < 3; i++ {
 		p, err := pool.NewPage(PageTypeLeaf)
@@ -410,20 +411,31 @@ func TestBufferPool_EvictionAllPinned(t *testing.T) {
 			t.Fatal(err)
 		}
 		pinned[i] = p
-		// Don't unpin
 	}
 
-	// 4th page should fail with ErrBufferFull
-	_, err := pool.NewPage(PageTypeLeaf)
-	if err == nil {
-		t.Error("Expected ErrBufferFull when all pages are pinned")
+	extra, err := pool.NewPage(PageTypeLeaf)
+	if err != nil {
+		t.Fatalf("new page with every page pinned: %v", err)
+	}
+	if n := pool.PageCount(); n != 4 {
+		t.Fatalf("pages = %d, want 4 (one past the capacity)", n)
+	}
+	if st := pool.Stats(); st.OverflowCount != 1 || st.FreeCount != 0 {
+		t.Fatalf("OverflowCount = %d, FreeCount = %d; want 1, 0", st.OverflowCount, st.FreeCount)
 	}
 
-	// Cleanup
+	extra.Unpin()
 	for _, p := range pinned {
 		pool.Unpin(p)
 	}
-	pool.Close()
+	p, err := pool.NewPage(PageTypeLeaf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Unpin()
+	if n := pool.PageCount(); n > 3 {
+		t.Fatalf("pages = %d after unpinning, want at most the capacity 3", n)
+	}
 }
 
 // TestBufferPool_GetPage_DoubleCheck exercises the double-check path in

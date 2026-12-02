@@ -330,6 +330,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
 - `MemoryBackend` caps geometric growth at 64MB increments (prevents 50GB→100GB doubling)
 - Default max size: 1GB. Use `NewMemoryWithLimit()` for benchmarks/tests
 - `BufferPool` uses `sync.Pool` for page buffer recycling (`pageDataPool`)
+- When every cached page is pinned, `BufferPool.makeRoom` takes the page
+  past the capacity (`Stats().OverflowCount`) and later calls evict back
+  under it; `ErrBufferFull` failed a COMMIT applying writes its WAL held
+  (`TestBufferPool_EvictionAllPinned`). Every capacity check goes through
+  `makeRoom`.
 - `BufferPool.evict()` recycles page data via `putPageData()`; a dirty victim is
   written with up to 63 other dirty unpinned tail pages, each run of
   consecutive IDs in one write, when the backend takes multi-page writes

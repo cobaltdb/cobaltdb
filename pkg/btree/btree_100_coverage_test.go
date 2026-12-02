@@ -230,12 +230,14 @@ func TestCoverageNewTreeStorageFailure(t *testing.T) {
 	backend := &errorBackend{inner: storage.NewMemory(), writeErr: io.ErrClosedPipe}
 	pool := storage.NewBufferPool(1, backend)
 	defer pool.Close()
-	// Exhaust the only frame with a pinned page; NewBTree then cannot allocate.
+	// The only frame holds a dirty page the backend cannot write, so
+	// NewBTree cannot allocate (a pinned page no longer stops it: the pool
+	// then grows past its capacity).
 	page, err := pool.NewPage(storage.PageTypeLeaf)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pool.Unpin(page)
+	pool.Unpin(page)
 	if _, err := NewBTree(pool); err == nil {
 		t.Fatal("NewBTree succeeded with no evictable buffer frame")
 	}
@@ -440,20 +442,19 @@ func TestCoverageEvictionFlushFailures(t *testing.T) {
 
 func TestCoverageFlushAllocationAndPageLookupFailures(t *testing.T) {
 	t.Run("overflow allocation", func(t *testing.T) {
-		pool := storage.NewBufferPool(1, storage.NewMemory())
+		// The overflow page needs the only frame, whose dirty root page the
+		// backend can no longer write.
+		backend := &errorBackend{inner: storage.NewMemory()}
+		pool := storage.NewBufferPool(1, backend)
 		defer pool.Close()
 		tree, err := NewBTree(pool)
 		if err != nil {
 			t.Fatal(err)
 		}
-		root, err := pool.GetPage(tree.rootPageID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer pool.Unpin(root)
 		if err := tree.Put([]byte("k"), make([]byte, usablePageSize)); err != nil {
 			t.Fatal(err)
 		}
+		backend.writeErr = io.ErrClosedPipe
 		if err := tree.Flush(); err == nil || !strings.Contains(err.Error(), "allocate overflow") {
 			t.Fatalf("overflow allocation error = %v", err)
 		}

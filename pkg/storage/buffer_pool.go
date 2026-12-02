@@ -174,8 +174,8 @@ type BufferPool struct {
 	// from the background flusher AND from eviction. It is set for the
 	// duration of a hot backup so the database file is not mutated while it
 	// is being copied (point-in-time consistency). While suspended, evict()
-	// may still recycle CLEAN pages; if only dirty pages remain, eviction
-	// fails with ErrBufferFull rather than writing to the file.
+	// may still recycle CLEAN pages; if only dirty pages remain, the cache
+	// grows past its capacity rather than writing to the file.
 	flushSuspended atomic.Bool
 }
 
@@ -290,11 +290,9 @@ func (bp *BufferPool) GetPage(pageID uint32) (*CachedPage, error) {
 	}
 
 	// Evict if at capacity
-	if len(bp.pages) >= bp.capacity {
-		if err := bp.evict(); err != nil {
-			bp.mu.Unlock()
-			return nil, err
-		}
+	if err := bp.makeRoom(); err != nil {
+		bp.mu.Unlock()
+		return nil, err
 	}
 
 	// Read page from disk. ReadFullAt fully overwrites the buffer (or errors,
@@ -351,10 +349,8 @@ func (bp *BufferPool) NewPage(pageType PageType) (*CachedPage, error) {
 	}
 
 	// Evict if at capacity
-	if len(bp.pages) >= bp.capacity {
-		if err := bp.evict(); err != nil {
-			return nil, err
-		}
+	if err := bp.makeRoom(); err != nil {
+		return nil, err
 	}
 
 	// Reuse a free page before growing the file.
@@ -523,6 +519,32 @@ func (bp *BufferPool) touchLRUUnsafe(page *CachedPage) {
 // tail for a clean unpinned page and only flush a dirty page as a last resort.
 // evictScanMax bounds the first pass of evict.
 const evictScanMax = 128
+
+// makeRoom evicts pages until the pool is under its capacity or no page
+// can go. Pinned pages cannot be evicted: when every page is pinned the
+// pool grows past its capacity until they are unpinned, and later calls
+// evict it back under. Returning ErrBufferFull instead failed whatever
+// needed one more page, a COMMIT applying writes its WAL already held among
+// them (a 48-page pool hit it under a concurrent scan). Pins are held only
+// while a page is read or written, so the overflow is bounded by the
+// pages in use at once. Callers hold bp.mu.
+func (bp *BufferPool) makeRoom() error {
+	for len(bp.pages) >= bp.capacity {
+		before := len(bp.pages)
+		err := bp.evict()
+		if errors.Is(err, ErrBufferFull) {
+			bp.stats.recordOverflow()
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if len(bp.pages) == before {
+			return nil // dirty writes suspended: nothing could go
+		}
+	}
+	return nil
+}
 
 func (bp *BufferPool) evict() error {
 	// First pass: prefer clean pages to avoid synchronous I/O under the lock.

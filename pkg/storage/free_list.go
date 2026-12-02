@@ -60,11 +60,9 @@ func (bp *BufferPool) installPageLocked(id uint32, data []byte) error {
 		cached.SetDirty(true)
 		return nil
 	}
-	if len(bp.pages) >= bp.capacity {
-		if err := bp.evict(); err != nil {
-			putPageData(data)
-			return err
-		}
+	if err := bp.makeRoom(); err != nil {
+		putPageData(data)
+		return err
 	}
 	page := &CachedPage{id: id, data: data, dirty: 1}
 	bp.pages[id] = page

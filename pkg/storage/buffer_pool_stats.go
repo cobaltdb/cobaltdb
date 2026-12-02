@@ -25,6 +25,9 @@ type BufferPoolStats struct {
 	WriteCount      uint64 `json:"write_count"`
 	EvictionCount   uint64 `json:"eviction_count"`
 	FlushErrorCount uint64 `json:"flush_error_count"`
+	// OverflowCount counts pages taken past the capacity while every
+	// cached page was pinned.
+	OverflowCount uint64 `json:"overflow_count"`
 
 	// Performance
 	AvgReadTime  float64 `json:"avg_read_time_ms"`
@@ -42,6 +45,7 @@ type bufferPoolStatsCollector struct {
 	writeCount      uint64
 	evictionCount   uint64
 	flushErrorCount uint64          // total flush errors in background flusher
+	overflowCount   uint64          // pages taken past capacity, every page pinned
 	readTimes       []time.Duration // Circular buffer for recent read times
 	writeTimes      []time.Duration // Circular buffer for recent write times
 	readTimeIndex   int
@@ -85,6 +89,12 @@ func (sc *bufferPoolStatsCollector) recordWrite(duration time.Duration) {
 // recordEviction records a page eviction
 func (sc *bufferPoolStatsCollector) recordEviction() {
 	atomic.AddUint64(&sc.evictionCount, 1)
+}
+
+// recordOverflow records a page taken past the capacity because every
+// cached page was pinned.
+func (sc *bufferPoolStatsCollector) recordOverflow() {
+	atomic.AddUint64(&sc.overflowCount, 1)
 }
 
 // recordFlushError records a flush error in the background flusher
@@ -183,7 +193,7 @@ func (bp *BufferPool) Stats() BufferPoolStats {
 		PageCount:       len(bp.pages),
 		DirtyCount:      int(dirtyCount),
 		PinnedCount:     pinnedCount,
-		FreeCount:       bp.capacity - len(bp.pages),
+		FreeCount:       max(bp.capacity-len(bp.pages), 0),
 		HitCount:        atomic.LoadUint64(&bp.stats.hitCount),
 		MissCount:       atomic.LoadUint64(&bp.stats.missCount),
 		HitRatio:        bp.stats.getHitRatio(),
@@ -191,6 +201,7 @@ func (bp *BufferPool) Stats() BufferPoolStats {
 		WriteCount:      atomic.LoadUint64(&bp.stats.writeCount),
 		EvictionCount:   atomic.LoadUint64(&bp.stats.evictionCount),
 		FlushErrorCount: atomic.LoadUint64(&bp.stats.flushErrorCount),
+		OverflowCount:   atomic.LoadUint64(&bp.stats.overflowCount),
 		AvgReadTime:     bp.stats.getAvgReadTime(),
 		AvgWriteTime:    bp.stats.getAvgWriteTime(),
 		CollectedAt:     time.Now(),

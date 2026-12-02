@@ -140,9 +140,6 @@ func TestCoverage100BufferPoolEdges(t *testing.T) {
 	t.Run("full pool and dirty eviction failures", func(t *testing.T) {
 		bp := NewBufferPool(1, NewMemory())
 		p, _ := bp.NewPage(PageTypeLeaf)
-		if _, err := bp.NewPage(PageTypeLeaf); !errors.Is(err, ErrBufferFull) {
-			t.Fatalf("pinned eviction: %v", err)
-		}
 		p.Unpin()
 		bp.PauseBackgroundFlusher()
 		// While a hot backup suspends dirty writes the cache grows past its
@@ -1066,12 +1063,18 @@ func TestCoverage100CheckpointFailures(t *testing.T) {
 
 func TestCoverage100RemainingCoreStates(t *testing.T) {
 	t.Run("buffer miss eviction", func(t *testing.T) {
+		// A miss while every cached page is pinned reads the page past the
+		// capacity instead of failing.
 		bp := NewBufferPool(1, NewMemory())
-		p, _ := bp.NewPage(PageTypeLeaf)
-		if _, err := bp.GetPage(99); !errors.Is(err, ErrBufferFull) {
-			t.Fatalf("got %v", err)
+		a, _ := bp.NewPage(PageTypeLeaf)
+		a.Unpin()
+		b, _ := bp.NewPage(PageTypeLeaf) // evicts a, writing it
+		got, err := bp.GetPage(a.ID())
+		if err != nil || bp.PageCount() != 2 {
+			t.Fatalf("miss with every page pinned: %v (%d pages)", err, bp.PageCount())
 		}
-		p.Unpin()
+		got.Unpin()
+		b.Unpin()
 	})
 	t.Run("memory capped growth", func(t *testing.T) {
 		m := NewMemoryWithLimit(maxGrowthIncrement * 3)

@@ -39,7 +39,7 @@ flaky-repeat:
 
 race:
 	@echo "Running race detector (requires CGO toolchain)..."
-	@CGO_ENABLED=1 go test -race -skip TestReturningStatementAffinityUnderConcurrency ./...
+	@CGO_ENABLED=1 go test -race -timeout 30m -skip TestReturningStatementAffinityUnderConcurrency ./...
 
 vuln:
 	@echo "Running govulncheck..."

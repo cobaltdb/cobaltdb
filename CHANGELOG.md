@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- When every page in the buffer pool is pinned, the pool takes the page it
+  needs past its capacity and evicts back under it once pages are
+  unpinned. It failed with "buffer pool is full" instead, which could fail
+  a COMMIT while applying writes its WAL already held; a 48-page pool hit
+  it under a concurrent scan. `BufferPoolStats.OverflowCount` counts such
+  pages.
+- `make race` gives the test run 30 minutes: the engine package under the
+  race detector passed Go's 10-minute default on CI runners.
+
 ## [v0.7.0] - 2026-12-02
 
 This release covers every change since v0.6.0 (the v0.6.1 tag carried no
