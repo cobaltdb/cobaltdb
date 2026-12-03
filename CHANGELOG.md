@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A ROLLBACK no longer waits for a WAL fsync. Every rollback logged a
+  record and waited for the next sync, and an autocommit statement that
+  finds a row locked rolls back before it waits for the lock, so it also
+  queued behind other sessions' commit fsyncs. The record is now logged
+  only for transactions that wrote to the log before COMMIT, without a
+  sync wait. This was the cause of the intermittent
+  `TestCommitDoesNotHoldLocksThroughFsync` failure on CI.
+
 ## [v0.7.1] - 2026-12-02
 
 ### Fixed

@@ -1240,8 +1240,10 @@ func (c *Catalog) RollbackTransaction() error {
 		}
 	}()
 
+	managerHandled := false
 	if ts != nil {
 		if mt, ok := ts.managerTxn.(*txn.Transaction); ok && mt != nil {
+			managerHandled = true
 			_ = mt.Rollback() // best-effort; continue with catalog rollback
 		}
 		// Discard buffered writes.
@@ -1254,13 +1256,17 @@ func (c *Catalog) RollbackTransaction() error {
 	// rollback: returning early left the transaction open on the
 	// goroutine, and every later BEGIN on the connection failed with
 	// "transaction already in progress" (a failed WAL refuses appends).
+	// It is logged only when the commit would have logged a record under
+	// this ID (writes applied before COMMIT, or no manager transaction),
+	// and it waits for no fsync: a rollback before a row lock wait queued
+	// behind another commit's fsync (TestCommitDoesNotHoldLocksThroughFsync).
 	var walErr error
-	if c.wal != nil && ts != nil && ts.txnActive {
+	if c.wal != nil && ts != nil && ts.txnActive && (!managerHandled || ts.directWAL) {
 		record := &storage.WALRecord{
 			TxnID: ts.txnID,
 			Type:  storage.WALRollback,
 		}
-		walErr = c.wal.Append(record)
+		walErr = c.wal.AppendWithoutSync(record)
 	}
 
 	undoLog := c.getCurrentTxnUndoLog()

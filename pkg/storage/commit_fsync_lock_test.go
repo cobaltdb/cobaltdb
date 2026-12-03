@@ -132,6 +132,83 @@ func TestCommitDoesNotHoldLocksThroughFsync(t *testing.T) {
 	}
 }
 
+// A rollback logged a WAL record and waited for an fsync. An autocommit
+// statement that finds a row locked rolls back before it waits for the
+// lock, so it queued behind any commit's fsync: the flake of the test
+// above (a second UPDATE of the row stayed unapplied while the first
+// commit's fsync was held). A rollback logs no record for a transaction
+// whose writes reach the log only with its commit, and waits for no sync.
+func TestRollbackDoesNotWaitForFsync(t *testing.T) {
+	gate := &syncGate{entered: make(chan struct{}), release: make(chan struct{})}
+	restore := storage.SetWALOpenFileForTest(func(path string, flag int, perm os.FileMode) (storage.WALFile, error) {
+		f, err := os.OpenFile(path, flag, perm) // #nosec G304 -- test temp dir
+		if err != nil {
+			return nil, err
+		}
+		return &gatedWALFile{File: f, gate: gate}, nil
+	})
+	defer restore()
+
+	db, err := engine.Open(filepath.Join(t.TempDir(), "rollback_fsync.db"), engine.DefaultOptions())
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	released := false
+	defer func() {
+		if !released {
+			close(gate.release)
+		}
+		_ = db.Close()
+	}()
+	ctx := context.Background()
+	for _, q := range []string{
+		"CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)",
+		"INSERT INTO t VALUES (1, 0), (2, 0)",
+	} {
+		if _, err := db.Exec(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+
+	gate.armed.Store(true)
+	committed := make(chan error, 1)
+	go func() {
+		_, err := db.Exec(ctx, "UPDATE t SET v = 1 WHERE id = 1")
+		committed <- err
+	}()
+	select {
+	case <-gate.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the commit never reached its fsync")
+	}
+
+	rolledBack := make(chan error, 1)
+	go func() {
+		for _, q := range []string{"BEGIN", "UPDATE t SET v = 5 WHERE id = 2", "ROLLBACK"} {
+			if _, err := db.Exec(ctx, q); err != nil {
+				rolledBack <- err
+				return
+			}
+		}
+		rolledBack <- nil
+	}()
+	select {
+	case err := <-rolledBack:
+		if err != nil {
+			t.Fatalf("transaction: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ROLLBACK waited for another commit's fsync")
+	}
+
+	gate.armed.Store(false)
+	close(gate.release)
+	released = true
+	if err := <-committed; err != nil {
+		t.Fatalf("update: %v", err)
+	}
+}
+
 type failingSyncWALFile struct {
 	*os.File
 	fail *atomic.Bool
