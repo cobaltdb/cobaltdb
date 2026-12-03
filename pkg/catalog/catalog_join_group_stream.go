@@ -18,7 +18,11 @@ import (
 
 // joinGroupStreamable reports whether a grouped join may stream.
 func (c *Catalog) joinGroupStreamable(stmt *query.SelectStmt, selectCols []selectColInfo) bool {
-	return !groupStreamOff.Load() && c.joinBatchable(stmt) && streamableAggregates(selectCols)
+	if groupStreamOff.Load() || !c.joinBatchable(stmt) {
+		return false
+	}
+	cols, _, ok := withEmbeddedAggregates(stmt, selectCols)
+	return ok && streamableAggregates(cols)
 }
 
 // streamJoinGroups reads the joined rows a batch at a time and accumulates
@@ -40,15 +44,16 @@ func (c *Catalog) streamJoinGroups(stmt *query.SelectStmt, pushed joinFilters, a
 				main = len(allColumns)
 			}
 			specs = c.joinGroupBySpecs(stmt, allColumns[:main], allColumns)
-			argCols := make([]int, len(selectCols))
-			for i, ci := range selectCols {
+			folderCols, embedded, _ := withEmbeddedAggregates(stmt, selectCols)
+			argCols := make([]int, len(folderCols))
+			for i, ci := range folderCols {
 				argCols[i] = -1
 				if ci.isAggregate {
 					argCols[i] = resolveJoinAggregateColumn(ci, allColumns)
 				}
 			}
 			cols := allColumns
-			g = newGroupFolder(c, selectCols, cols, nil, func(i int, ci selectColInfo, row []interface{}) (interface{}, bool, error) {
+			g = newGroupFolder(c, folderCols, cols, nil, func(i int, ci selectColInfo, row []interface{}) (interface{}, bool, error) {
 				var evalErr error
 				v, ok := c.collectAggregateInput(ci, row, cols, args, func() (interface{}, bool) {
 					// Hidden COUNT(*) may retain a StarExpr argument.
@@ -68,6 +73,7 @@ func (c *Catalog) streamJoinGroups(stmt *query.SelectStmt, pushed joinFilters, a
 				})
 				return v, ok, evalErr
 			})
+			g.embedded = embedded
 		}
 		for _, row := range b.rows {
 			key := c.joinGroupKey(row, specs, allColumns, args)
@@ -91,6 +97,9 @@ func (c *Catalog) streamJoinGroups(stmt *query.SelectStmt, pushed joinFilters, a
 func (c *Catalog) joinGroupStateRows(stmt *query.SelectStmt, selectCols []selectColInfo, allColumns []ColumnDef, order []string, states map[string]*groupState, args []interface{}) ([][]interface{}, error) {
 	star := selectHasStar(stmt)
 	aggIdx := aggregateIndexes(selectCols)
+	// The folder's columns and items' calls, as streamJoinGroups made them.
+	cols, embedded, _ := withEmbeddedAggregates(stmt, selectCols)
+	g := &groupFolder{selectCols: cols, aggIdx: aggregateIndexes(cols), embedded: embedded}
 	resultRows := make([][]interface{}, 0, len(order))
 	for _, gk := range order {
 		st := states[gk]
@@ -99,6 +108,14 @@ func (c *Catalog) joinGroupStateRows(stmt *query.SelectStmt, selectCols []select
 		for i, ci := range selectCols {
 			if ci.isAggregate {
 				row[i] = st.aggregateResult(aggIdx[i], ci)
+				continue
+			}
+			if ci.hasEmbeddedAgg {
+				v, err := c.embeddedAggregateValue(g, st, i, ci, st.first, allColumns, args)
+				if err != nil {
+					return nil, err
+				}
+				row[i] = v
 				continue
 			}
 			v, err := c.joinGroupItem(stmt, ci, i, star, allColumns, first, args)

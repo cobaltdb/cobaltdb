@@ -2848,7 +2848,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`wherePrefilterSafe`, `effectiveTableDataWhere`,
   `catalog_where_prefilter.go`) and build groups from a copy of the
   statement without it. Streamable GROUP BYs (`groupByStreamable`:
-  plain COUNT/SUM/AVG/MIN/MAX and first-row values; not partitioned,
+  plain COUNT/SUM/AVG/MIN/MAX and first-row values, also inside select
+  item expressions: each call is a folder column of its own after the
+  select columns, `withEmbeddedAggregates`, `catalog_group_embedded.go`,
+  replaced by its result and evaluated over the first row,
+  `embeddedAggregateValue`, on the table and join paths; not partitioned,
   foreign, AS OF or read backward) accumulate instead
   (`catalog_group_stream.go`: `streamTableValues` merges the
   transaction's writes in key order, each batch goes through

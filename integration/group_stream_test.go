@@ -56,6 +56,12 @@ func TestGroupStreamingMatchesFullPass(t *testing.T) {
 		"SELECT COUNT(*), SUM(n), MIN(h) FROM gs WHERE id < 0",
 		// First rows keep only the columns read, out of table order here.
 		"SELECT s, n + 1, g FROM gs GROUP BY g, s HAVING f > 1 AND MAX(id) > 0 ORDER BY 3, 1",
+		// Aggregates inside expressions (catalog_group_embedded.go).
+		"SELECT g, SUM(n) / COUNT(*), ROUND(AVG(d), 1), COUNT(*) + MAX(n), CONCAT(h, ':', COUNT(*)), IFNULL(MIN(n), -1) FROM gs GROUP BY g, h ORDER BY SUM(n) / COUNT(*) DESC, g, h",
+		"SELECT h, SUM(f) / COUNT(f), MAX(h) = MIN(h), COUNT(DISTINCT s) * 2, SUM(n) / 0 FROM gs GROUP BY h",
+		"SELECT g, CASE WHEN COUNT(*) > 400 THEN 'big' ELSE GROUP_CONCAT(id) END, MAX(n) - MIN(n) AS r FROM gs WHERE id < 5000 GROUP BY g HAVING r > 3",
+		"SELECT a.g, SUM(b.n) / COUNT(*), MAX(a.id) - MIN(b.id), COUNT(DISTINCT b.h) + 1 FROM gs a JOIN gs b ON b.id = a.id + 1 WHERE a.id < 4000 GROUP BY a.g",
+		"SELECT a.h, LENGTH(GROUP_CONCAT(b.id)), AVG(b.d) * 2 FROM gs a LEFT JOIN gs b ON b.id = a.n WHERE a.id < 3000 GROUP BY a.h ORDER BY 2 DESC",
 	}
 	run := func() []string {
 		var out []string

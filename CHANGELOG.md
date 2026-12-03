@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A GROUP BY whose select list puts aggregates inside expressions
+  (`SUM(a) / COUNT(*)`, `ROUND(AVG(x), 1)`, `LENGTH(GROUP_CONCAT(c))`,
+  `CASE WHEN COUNT(*) > n ...`) is now computed while the table is read,
+  like one with plain aggregates, instead of holding every row of every
+  group until the end. Each aggregate call gets its own running total, and
+  the expression is evaluated once per group. Measured on a 1M-row table:
+  `LENGTH(GROUP_CONCAT(c)) ... GROUP BY k` went from 1.27 GB to 179 MB peak
+  (9.6 s to 5.2 s), `SUM(id) / COUNT(*), MAX(id) - MIN(id) ... GROUP BY k`
+  from 1.16 GB to 155 MB, and a grouped join with `ROUND(AVG(t.id), 1)`
+  from 799 MB to 89 MB. Results are unchanged. When every aggregate's
+  partial results combine exactly (COUNT, MIN/MAX, GROUP_CONCAT, SUM/AVG
+  of integer or DECIMAL columns), groups past the GROUP BY memory budget
+  spill to a scratch file for these queries too.
+
 - A joined table that no index serves and that the join reads whole is
   written to a scratch file once it passes 64 MiB
   (`COBALTDB_JOIN_SPILL_BYTES`, 0 turns it off), instead of being held in

@@ -1162,64 +1162,70 @@ func (cat *Catalog) resolveStarColumns(
 	return selectCols
 }
 
+// aggregateCallColumn is the select column of the aggregate call c (a
+// select item, or a call inside one, catalog_group_embedded.go).
+func aggregateCallColumn(c *query.FunctionCall, stmt *query.SelectStmt, mainTableRef string) selectColInfo {
+	colName := "*"
+	aggTableName := mainTableRef
+	var aggExpr query.Expression
+	if len(c.Args) > 0 {
+		switch arg := c.Args[0].(type) {
+		case *query.Identifier:
+			colName = arg.Name
+		case *query.QualifiedIdentifier:
+			colName = arg.Column
+			if qualifierNames(stmt, stmt.From, arg.Table) {
+				aggTableName = mainTableRef
+			} else {
+				for _, join := range stmt.Joins {
+					joinAlias := join.Table.Name
+					if join.Table.Alias != "" {
+						joinAlias = join.Table.Alias
+					}
+					if qualifierNames(stmt, join.Table, arg.Table) {
+						aggTableName = joinAlias
+						break
+					}
+				}
+			}
+		case *query.StarExpr:
+			colName = "*"
+		default:
+			colName = fmt.Sprintf("%v", arg)
+			aggExpr = c.Args[0]
+		}
+	}
+	sep, sepOK := groupConcatSeparatorFromCall(c)
+	sepExpr := groupConcatSeparatorExpr(c)
+	displayName := c.Name + "(" + colName + ")"
+	if c.Distinct {
+		displayName = c.Name + "(DISTINCT " + colName + ")"
+	}
+	return selectColInfo{
+		name:             displayName,
+		tableName:        aggTableName,
+		index:            -1,
+		isAggregate:      true,
+		aggregateType:    c.Name,
+		aggregateCol:     colName,
+		aggregateExpr:    aggExpr,
+		aggregateArgs:    c.Args,
+		aggregateSep:     sep,
+		aggregateSepOK:   sepOK,
+		aggregateSepExpr: sepExpr,
+		aggregateOrderBy: c.OrderBy,
+		aggregateFilter:  c.Filter,
+		isDistinct:       c.Distinct,
+	}
+}
+
 func (cat *Catalog) resolveFunctionColumn(
 	c *query.FunctionCall, aliasName string, actualCol query.Expression,
 	stmt *query.SelectStmt, table *TableDef, mainTableRef string,
 	selectCols []selectColInfo,
 ) ([]selectColInfo, bool) {
 	if isAggregateCall(c) {
-		colName := "*"
-		aggTableName := mainTableRef
-		var aggExpr query.Expression
-		if len(c.Args) > 0 {
-			switch arg := c.Args[0].(type) {
-			case *query.Identifier:
-				colName = arg.Name
-			case *query.QualifiedIdentifier:
-				colName = arg.Column
-				if qualifierNames(stmt, stmt.From, arg.Table) {
-					aggTableName = mainTableRef
-				} else {
-					for _, join := range stmt.Joins {
-						joinAlias := join.Table.Name
-						if join.Table.Alias != "" {
-							joinAlias = join.Table.Alias
-						}
-						if qualifierNames(stmt, join.Table, arg.Table) {
-							aggTableName = joinAlias
-							break
-						}
-					}
-				}
-			case *query.StarExpr:
-				colName = "*"
-			default:
-				colName = fmt.Sprintf("%v", arg)
-				aggExpr = c.Args[0]
-			}
-		}
-		sep, sepOK := groupConcatSeparatorFromCall(c)
-		sepExpr := groupConcatSeparatorExpr(c)
-		displayName := c.Name + "(" + colName + ")"
-		if c.Distinct {
-			displayName = c.Name + "(DISTINCT " + colName + ")"
-		}
-		return append(selectCols, selectColInfo{
-			name:             displayName,
-			tableName:        aggTableName,
-			index:            -1,
-			isAggregate:      true,
-			aggregateType:    c.Name,
-			aggregateCol:     colName,
-			aggregateExpr:    aggExpr,
-			aggregateArgs:    c.Args,
-			aggregateSep:     sep,
-			aggregateSepOK:   sepOK,
-			aggregateSepExpr: sepExpr,
-			aggregateOrderBy: c.OrderBy,
-			aggregateFilter:  c.Filter,
-			isDistinct:       c.Distinct,
-		}), true
+		return append(selectCols, aggregateCallColumn(c, stmt, mainTableRef)), true
 	}
 
 	var embeddedAggs []*query.FunctionCall

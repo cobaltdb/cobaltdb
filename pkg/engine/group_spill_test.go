@@ -77,6 +77,10 @@ func TestGroupBySpillsToScratch(t *testing.T) {
 		// One row per group and scan batch: the sums pass BIGINT and a
 		// float64's digits only once the runs are merged.
 		"SELECT id % 9000, SUM(big), SUM(dd), AVG(dd), COUNT(*) FROM g GROUP BY id % 9000",
+		// Aggregates inside expressions get accumulators of their own.
+		"SELECT a, SUM(d) / COUNT(*), MAX(id) - MIN(id), CONCAT(MIN(b), '-', COUNT(*)) FROM g GROUP BY a",
+		"SELECT a % 50 AS m, LENGTH(GROUP_CONCAT(b)), SUM(big) - SUM(big) FROM g GROUP BY m",
+		"SELECT b, ROUND(AVG(d), 1) AS r FROM g GROUP BY b ORDER BY r DESC, b LIMIT 9",
 	}
 	inMemory := []string{
 		"SELECT a, SUM(f) FROM g GROUP BY a",

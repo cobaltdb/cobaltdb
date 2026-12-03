@@ -44,15 +44,17 @@ func (c *Catalog) groupByStreamable(table *TableDef, stmt *query.SelectStmt, sel
 	if c.groupsReadBackward(table, stmt, specs) {
 		return false
 	}
-	return streamableAggregates(selectCols)
+	cols, _, ok := withEmbeddedAggregates(stmt, selectCols)
+	return ok && streamableAggregates(cols)
 }
 
-// streamableAggregates reports whether every aggregate select column folds
-// into an accumulator (plain COUNT/SUM/AVG/MIN/MAX) and the others read the
-// group's first row.
+// streamableAggregates reports whether every aggregate column folds into
+// an accumulator (plain COUNT/SUM/AVG/MIN/MAX) and the others read the
+// group's first row. selectCols are a folder's columns
+// (withEmbeddedAggregates): items with embedded aggregates read theirs.
 func streamableAggregates(selectCols []selectColInfo) bool {
 	for _, ci := range selectCols {
-		if ci.isWindow || ci.hasEmbeddedAgg {
+		if ci.isWindow {
 			return false
 		}
 		if !ci.isAggregate {
@@ -284,10 +286,11 @@ type groupFolder struct {
 	input      func(i int, ci selectColInfo, row []interface{}) (interface{}, bool, error)
 	concatMax  int // the bound group_concat_max_len, -1 for none
 
-	accCols []int       // accumulator -> select column
-	spill   *groupSpill // groups written to runs past groupSpillBytes (catalog_group_spill.go)
-	bytes   int64       // estimated size of the groups held
-	nextSeq int64
+	accCols  []int                       // accumulator -> select column
+	embedded map[int][]embeddedAggregate // select items' aggregate calls (catalog_group_embedded.go)
+	spill    *groupSpill                 // groups written to runs past groupSpillBytes (catalog_group_spill.go)
+	bytes    int64                       // estimated size of the groups held
+	nextSeq  int64
 }
 
 func newGroupFolder(c *Catalog, selectCols []selectColInfo, columns []ColumnDef, keep []bool, input func(int, selectColInfo, []interface{}) (interface{}, bool, error)) *groupFolder {
@@ -474,7 +477,8 @@ func (st *groupState) aggregateResult(k int, ci selectColInfo) interface{} {
 func (c *Catalog) streamGroups(table *TableDef, stmt *query.SelectStmt, args []interface{}, specs []groupBySpec, selectCols []selectColInfo) ([]string, map[string]*groupState, *groupFolder, error) {
 	states := make(map[string]*groupState)
 	var order []string
-	g := newGroupFolder(c, selectCols, table.Columns, firstRowColumns(table, stmt, selectCols, specs), func(_ int, ci selectColInfo, row []interface{}) (interface{}, bool, error) {
+	cols, embedded, _ := withEmbeddedAggregates(stmt, selectCols)
+	g := newGroupFolder(c, cols, table.Columns, firstRowColumns(table, stmt, selectCols, specs), func(_ int, ci selectColInfo, row []interface{}) (interface{}, bool, error) {
 		var evalErr error
 		v, ok := c.collectAggregateInput(ci, row, table.Columns, args, func() (interface{}, bool) {
 			if ci.aggregateExpr != nil {
@@ -491,7 +495,8 @@ func (c *Catalog) streamGroups(table *TableDef, stmt *query.SelectStmt, args []i
 		})
 		return v, ok, evalErr
 	})
-	g.spill = c.newGroupSpill(table, selectCols)
+	g.embedded = embedded
+	g.spill = c.newGroupSpill(table, cols)
 	process := func(batch [][]byte) error {
 		groups, batchOrder, err := c.buildGroupByGroups(table, stmt, args, specs, batch)
 		if err != nil {
@@ -664,6 +669,14 @@ func (c *Catalog) groupStateRow(g *groupFolder, st *groupState, aggIdx []int, st
 			if joined, ok := resultRow[i].(string); ok && ci.aggregateType == "GROUP_CONCAT" && len(joined) > maxStringResultLen {
 				resultRow[i] = joined[:maxStringResultLen]
 			}
+			continue
+		}
+		if ci.hasEmbeddedAgg {
+			val, err := c.embeddedAggregateValue(g, st, i, ci, first, table.Columns, args)
+			if err != nil {
+				return nil, false, err
+			}
+			resultRow[i] = val
 			continue
 		}
 		if ci.index >= 0 && ci.index < len(first) {
