@@ -345,6 +345,9 @@ func (c *Catalog) joinTableRows(join *query.JoinClause, cond query.Expression, l
 	}
 	if !indexed {
 		if r, ok := cache.get(ji); ok {
+			if r.hold != nil && r.hold.spool != nil {
+				return r.cols, nil, nil, nil // spilled: cache.spoolAt(ji)
+			}
 			return r.cols, r.rows, &r.memo, nil
 		}
 		var keep []bool
@@ -353,11 +356,20 @@ func (c *Catalog) joinTableRows(join *query.JoinClause, cond query.Expression, l
 				keep = joinReadColumns(cache.stmt, refAlias(join.Table), table.Columns)
 			}
 		}
-		cols, rows, err = c.resolveJoinTable(join, args, cond, keep)
+		var hold *joinHold
+		if c.joinSpillable(join, cache) {
+			hold = &joinHold{c: c}
+		}
+		cols, rows, err = c.resolveJoinTable(join, args, cond, keep, hold)
 		if err != nil {
+			hold.close()
 			return nil, nil, nil, err
 		}
 		r := cache.put(ji, cols, rows)
+		if hold != nil && hold.spool != nil {
+			r.hold = hold
+			return cols, nil, nil, nil
+		}
 		return cols, rows, &r.memo, nil
 	}
 	rows, err = filterRowsBy(rows, c.tableRowFilter(cols, refAlias(join.Table), cond, args))

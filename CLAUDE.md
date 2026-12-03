@@ -2919,7 +2919,20 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   chained per row, `joinHashTable`, every pair confirmed by value); a
   batch is joined in parts of about `joinPartRows` joined rows
   (`joinSplit`, by the rows per main row so far); LIMIT + OFFSET stops it,
-  `joinRowsWanted`; no RIGHT/FULL joins or AS OF): every join pass must
+  `joinRowsWanted`; no RIGHT/FULL joins or AS OF); a table read whole
+  past `joinSpillBytes` (64 MiB, `COBALTDB_JOIN_SPILL_BYTES`, 0 = never)
+  goes to a scratch file (`catalog_join_spill.go`: `joinHold`, base
+  tables of INNER/LEFT/CROSS joins only), and each pass joins the left
+  rows to it a part at a time as INNER joins recording each row's left
+  row (`executeJoinPassTracked`), merged in left row order with LEFT
+  padding (`executeSpilledJoinPass`); the main table is then joined in
+  blocks of its read columns sized by bytes, joined rows included
+  (`outPerMain`; at least a `joinSplit` part, and parts hold at least
+  `joinSpillMinPart` rows: one-row blocks or parts made it quadratic),
+  so the file is read once per block: a join of two tables both past the
+  budget reads it several times (1M x 1M: 438 -> 367 MB, 5.9 -> 8.3 s;
+  `TestJoinSpillMatchesHeldJoin`, `SetJoinSpillBytes`, `JoinSpillCount`;
+  `COBALTDB_JOIN_SPILL_BYTES=1` spills every such join): every join pass must
   emit rows left row by left row, or batching changes row order.
   Grouped joins with streamable aggregates fold each batch into their
   groups (`streamJoinGroups`, `catalog_join_group_stream.go`, on

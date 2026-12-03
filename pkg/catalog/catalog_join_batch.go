@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"errors"
+	"math"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
@@ -47,6 +48,41 @@ type joinRight struct {
 	cols []ColumnDef
 	rows [][]interface{}
 	memo joinHashMemo
+	// hold is set when the rows went to a scratch file (rows is then
+	// nil; catalog_join_spill.go).
+	hold *joinHold
+}
+
+// spoolAt returns the scratch file holding the rows of join i, or nil
+// when they are in memory or not read whole.
+func (jc *joinRightCache) spoolAt(i int) *rowSpool {
+	if r, ok := jc.get(i); ok && r.hold != nil {
+		return r.hold.spool
+	}
+	return nil
+}
+
+// spilled reports whether a joined table went to a scratch file.
+func (jc *joinRightCache) spilled() bool {
+	if jc == nil {
+		return false
+	}
+	for _, r := range jc.m {
+		if r.hold != nil && r.hold.spool != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// close drops the scratch files of spilled tables.
+func (jc *joinRightCache) close() {
+	if jc == nil {
+		return
+	}
+	for _, r := range jc.m {
+		r.hold.close()
+	}
 }
 
 func (jc *joinRightCache) get(i int) (*joinRight, bool) {
@@ -161,6 +197,7 @@ type joinedBatch struct {
 // sink returning errJoinRowsEnough ends the read without an error.
 func (c *Catalog) eachJoinedBatch(stmt *query.SelectStmt, pushed joinFilters, args []interface{}, chain joinChainFunc, sink func(joinedBatch) error) ([]ColumnDef, error) {
 	cache := &joinRightCache{stmt: stmt}
+	defer cache.close()
 	mainCols, rows, indexed, err := c.joinMainRowsByIndex(stmt, args)
 	if err != nil {
 		return nil, err
@@ -192,29 +229,78 @@ func (c *Catalog) eachJoinedBatch(stmt *query.SelectStmt, pushed joinFilters, ar
 	ran := false
 	mainCols = c.joinBaseTable(stmt.From).Columns
 	var split joinSplit
+	// outPerMain: bytes of joined rows per main row, measured once a
+	// joined table is spilled, to size the blocks below.
+	var outPerMain int64
+	run := func(part [][]interface{}) error {
+		joined, jcols, joffsets, err := chain(mainCols, part, cache)
+		if err != nil {
+			return err
+		}
+		if err := cc.err(); err != nil {
+			return err
+		}
+		split.note(len(part), len(joined))
+		if len(part) > 0 && cache.spilled() {
+			var n int64
+			for _, r := range joined {
+				n += heldRowBytes(r)
+			}
+			outPerMain = n / int64(len(part))
+		}
+		ran = true
+		joined, err = c.filterJoinedRows(joined, jcols, stmt.Where, args)
+		if err != nil {
+			return err
+		}
+		return sink(joinedBatch{cols: jcols, offsets: joffsets, rows: joined, batched: true, main: len(mainCols)})
+	}
+	// Once a joined table is spilled, main rows are joined in blocks
+	// (each join pass reads the scratch file once per block) that, with
+	// the rows they join to, hold about joinSpillBytes, and at least as
+	// many rows as a part of an unspilled join; a block keeps only the
+	// columns the statement reads.
+	var block [][]interface{}
+	var blockBytes int64
+	var mainKeep []bool
+	keepSet := false
+	flush := func() error {
+		if len(block) == 0 {
+			return nil
+		}
+		b := block
+		block, blockBytes = nil, 0
+		return run(b)
+	}
 	_, err = c.scanMainTableRows(stmt.From, c.buildFDWScanOptions(stmt, args), pushed.main, args, joinBatchRows, func(batch [][]interface{}) error {
 		for len(batch) > 0 {
+			if cache.spilled() {
+				if !keepSet {
+					mainKeep, keepSet = joinReadColumns(stmt, refAlias(stmt.From), mainCols), true
+				}
+				for _, row := range batch {
+					row = detachRow(row, mainKeep) // kept past the scan's batch
+					block = append(block, row)
+					blockBytes += heldRowBytes(row)
+				}
+				// At least the part an unspilled join takes at once
+				// (joinSplit): one-row blocks read the file per row.
+				if blockBytes+int64(len(block))*outPerMain >= joinSpillBlock() && len(block) >= split.next(math.MaxInt32) {
+					return flush()
+				}
+				return nil
+			}
 			part := batch[:split.next(len(batch))]
 			batch = batch[len(part):]
-			joined, jcols, joffsets, err := chain(mainCols, part, cache)
-			if err != nil {
-				return err
-			}
-			if err := cc.err(); err != nil {
-				return err
-			}
-			split.note(len(part), len(joined))
-			ran = true
-			joined, err = c.filterJoinedRows(joined, jcols, stmt.Where, args)
-			if err != nil {
-				return err
-			}
-			if err := sink(joinedBatch{cols: jcols, offsets: joffsets, rows: joined, batched: true, main: len(mainCols)}); err != nil {
+			if err := run(part); err != nil {
 				return err
 			}
 		}
 		return nil
 	})
+	if err == nil {
+		err = flush()
+	}
 	if err != nil && !errors.Is(err, errJoinRowsEnough) {
 		return nil, err
 	}

@@ -52,9 +52,11 @@ func TestJoinResultsStream(t *testing.T) {
 		{"SELECT b.v, COUNT(*) FROM big b JOIN side s ON s.big_id = b.id GROUP BY b.v", false},
 	}
 	for _, c := range cases {
-		restore := catalog.SetJoinStreaming(false)
-		want := materialized(t, db, ctx, c.q)
-		restore()
+		var want []string
+		func() {
+			defer catalog.SetJoinStreaming(false)() // restored when materialized fails too
+			want = materialized(t, db, ctx, c.q)
+		}()
 		f := &fakeStreamer{}
 		rows, err := db.Query(WithRowStreamer(ctx, f), c.q)
 		if err != nil {

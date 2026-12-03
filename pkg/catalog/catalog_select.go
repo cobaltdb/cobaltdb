@@ -522,7 +522,11 @@ func (c *Catalog) joinChainRows(stmt *query.SelectStmt, pushed joinFilters, main
 		rightRows := joinRows
 
 		var joinErr error
-		newIntermediate, joinErr = c.executeJoinPass(intermediateRows, rightRows, memo, joinTableCols, combinedColumns, newCombinedColumns, joinCondition, args, isLeftJoin, isRightJoin, isCrossJoin, joinAlias)
+		if spool := cache.spoolAt(ji); spool != nil {
+			newIntermediate, joinErr = c.executeSpilledJoinPass(intermediateRows, spool, joinTableCols, combinedColumns, newCombinedColumns, joinCondition, args, isLeftJoin, isCrossJoin, joinAlias)
+		} else {
+			newIntermediate, joinErr = c.executeJoinPass(intermediateRows, rightRows, memo, joinTableCols, combinedColumns, newCombinedColumns, joinCondition, args, isLeftJoin, isRightJoin, isCrossJoin, joinAlias)
+		}
 		if joinErr != nil {
 			return nil, nil, nil, joinErr
 		}
@@ -1199,7 +1203,10 @@ func (c *Catalog) executeSelectWithJoinAndGroupBy(stmt *query.SelectStmt, args [
 // all) does not rule them out: a plain table is read in key order one
 // batch at a time, so rows cond drops are never held, and of the rows it
 // keeps only the columns keep marks (nil: all; joinReadColumns).
-func (c *Catalog) resolveJoinTable(join *query.JoinClause, args []interface{}, cond query.Expression, keep []bool) ([]ColumnDef, [][]interface{}, error) {
+//
+// hold (nil: none) collects a base table's rows, which it may move to a
+// scratch file (catalog_join_spill.go); the rows returned are then nil.
+func (c *Catalog) resolveJoinTable(join *query.JoinClause, args []interface{}, cond query.Expression, keep []bool, hold *joinHold) ([]ColumnDef, [][]interface{}, error) {
 	var joinTableCols []ColumnDef
 	var joinRows [][]interface{}
 
@@ -1275,12 +1282,21 @@ func (c *Catalog) resolveJoinTable(join *query.JoinClause, args []interface{}, c
 					if filter != nil || keep != nil {
 						row = detachRow(row, keep) // the scan's blocks stay unpinned
 					}
+					if hold != nil {
+						if err := hold.add(row); err != nil {
+							return err
+						}
+						continue
+					}
 					joinRows = append(joinRows, row)
 				}
 				return nil
 			})
 			if err != nil {
 				return nil, nil, err
+			}
+			if hold != nil {
+				joinRows = hold.rows
 			}
 			return joinTableCols, joinRows, nil
 		}
@@ -1360,6 +1376,19 @@ func materializedViewColumnNames(mv *MaterializedViewDef) []string {
 // memo (nil: none) keeps the hash table and the joined side's values of
 // rightRows for the next call with the same rows (joinHashMemo).
 func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows [][]interface{}, memo *joinHashMemo, joinTableCols []ColumnDef, combinedColumns []ColumnDef, newCombinedColumns []ColumnDef, joinCondition query.Expression, args []interface{}, isLeftJoin, isRightJoin, isCrossJoin bool, joinAlias string) ([][]interface{}, error) {
+	return c.executeJoinPassTracked(intermediateRows, rightRows, memo, joinTableCols, combinedColumns, newCombinedColumns, joinCondition, args, isLeftJoin, isRightJoin, isCrossJoin, joinAlias, nil)
+}
+
+// executeJoinPassTracked is executeJoinPass also recording, when leftOf
+// is non-nil, the left row of each row it returns (-1 for a RIGHT join's
+// unmatched right rows): a spilled join (catalog_join_spill.go) merges the
+// passes over each part of the joined rows by it.
+func (c *Catalog) executeJoinPassTracked(intermediateRows [][]interface{}, rightRows [][]interface{}, memo *joinHashMemo, joinTableCols []ColumnDef, combinedColumns []ColumnDef, newCombinedColumns []ColumnDef, joinCondition query.Expression, args []interface{}, isLeftJoin, isRightJoin, isCrossJoin bool, joinAlias string, leftOf *[]int) ([][]interface{}, error) {
+	note := func(li int) {
+		if leftOf != nil {
+			*leftOf = append(*leftOf, li)
+		}
+	}
 	// A canceled query stops joining; the engine turns the cancellation into
 	// an error, so the partial result is never returned.
 	cc := c.newCancelCheck()
@@ -1375,7 +1404,7 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 		if totalEst > 0 && totalEst <= 1<<20 {
 			newIntermediate = make([][]interface{}, 0, totalEst)
 		}
-		for _, leftRow := range intermediateRows {
+		for li, leftRow := range intermediateRows {
 			if cc.canceled() {
 				return nil, nil
 			}
@@ -1402,6 +1431,7 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 					return nil, err
 				}
 				newIntermediate = append(newIntermediate, combined)
+				note(li)
 			}
 		}
 	} else {
@@ -1576,7 +1606,7 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 			// Handle empty rightRows - skip join entirely
 			if len(rightRows) == 0 {
 				if isLeftJoin {
-					return padJoinRows(intermediateRows, len(joinTableCols)), nil
+					return padJoinRowsTracked(intermediateRows, len(joinTableCols), leftOf), nil
 				}
 				return nil, nil
 			}
@@ -1638,6 +1668,7 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 								return nil, err
 							}
 							newIntermediate = append(newIntermediate, combined)
+							note(li)
 							matched = true
 							if rightMatched != nil {
 								rightMatched[ri] = true
@@ -1653,6 +1684,7 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 						return nil, err
 					}
 					newIntermediate = append(newIntermediate, combined)
+					note(li)
 				}
 			}
 			for ri, joinRow := range rightRows {
@@ -1669,13 +1701,14 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 						return nil, err
 					}
 					newIntermediate = append(newIntermediate, combined)
+					note(-1)
 				}
 			}
 		} else {
 			// Handle empty rightRows in nested loop join
 			if len(rightRows) == 0 {
 				if isLeftJoin {
-					return padJoinRows(intermediateRows, len(joinTableCols)), nil
+					return padJoinRowsTracked(intermediateRows, len(joinTableCols), leftOf), nil
 				}
 				return nil, nil
 			}
@@ -1688,7 +1721,7 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 			}
 			rightMatched := make([]bool, len(rightRows))
 
-			for _, leftRow := range intermediateRows {
+			for li, leftRow := range intermediateRows {
 				if cc.canceled() {
 					return nil, nil
 				}
@@ -1717,6 +1750,7 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 						return nil, err
 					}
 					newIntermediate = append(newIntermediate, combined)
+					note(li)
 				}
 
 				if isLeftJoin && !matched {
@@ -1726,6 +1760,7 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 						return nil, err
 					}
 					newIntermediate = append(newIntermediate, combined)
+					note(li)
 				}
 			}
 
@@ -1741,6 +1776,7 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 							return nil, err
 						}
 						newIntermediate = append(newIntermediate, combined)
+						note(-1)
 					}
 				}
 			}
@@ -1753,6 +1789,17 @@ func (c *Catalog) executeJoinPass(intermediateRows [][]interface{}, rightRows []
 // padJoinRows returns rows each extended by n NULLs: the left rows of an
 // outer join with no right rows, as wide as the joined columns (they were
 // returned unextended, relying on every reader's bounds checks).
+// padJoinRowsTracked is padJoinRows recording each row's left row in
+// leftOf (executeJoinPassTracked).
+func padJoinRowsTracked(rows [][]interface{}, n int, leftOf *[]int) [][]interface{} {
+	if leftOf != nil {
+		for li := range rows {
+			*leftOf = append(*leftOf, li)
+		}
+	}
+	return padJoinRows(rows, n)
+}
+
 func padJoinRows(rows [][]interface{}, n int) [][]interface{} {
 	out := make([][]interface{}, len(rows))
 	for i, r := range rows {
@@ -1789,7 +1836,16 @@ func (c *Catalog) executeJoinChainForGroupBy(stmt *query.SelectStmt, pushed join
 
 		var newIntermediate [][]interface{}
 
-		if isCrossJoin {
+		if spool := cache.spoolAt(ji); spool != nil {
+			cond := join.Condition
+			if isCrossJoin {
+				cond = nil // a grouped CROSS join pairs every row (below)
+			}
+			newIntermediate, err = c.executeSpilledJoinPass(intermediateRows, spool, joinTableCols, allColumns, newAllColumns, cond, args, isLeftJoin, isCrossJoin, joinAlias)
+			if err != nil {
+				return nil, nil, err
+			}
+		} else if isCrossJoin {
 			for _, leftRow := range intermediateRows {
 				if cc.canceled() {
 					return nil, nil, cc.err()

@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- A joined table that no index serves and that the join reads whole is
+  written to a scratch file once it passes 64 MiB
+  (`COBALTDB_JOIN_SPILL_BYTES`, 0 turns it off), instead of being held in
+  memory for the whole statement. The join reads it back a part at a time
+  and returns the rows in the same order as before. Measured on a
+  1M-row table: 500 MB to 228 MB peak for a 1,000 x 1M join, 438 MB to
+  367 MB for a 1M x 1M join. A join of two tables that are both past the
+  budget is slower (the file is read once per block of the main table:
+  5.9 s to 8.3 s at 1M x 1M). RIGHT and FULL joins and joined
+  derived tables, CTEs and views keep the table in memory.
+
 ### Fixed
 
 - A ROLLBACK no longer waits for a WAL fsync. Every rollback logged a
