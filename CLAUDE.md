@@ -2871,8 +2871,14 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   only for `groupsSortedByKey` (`firstRowGroups`), and
   `groupStateResultRows` drops each state as it makes its row. When
   every aggregate merges exactly (COUNT, MIN/MAX, GROUP_CONCAT, SUM/AVG
-  of an integer or DECIMAL scale <= 15 column, `exactSumColumn`; no
-  other DISTINCT) the groups held past `groupSpillBytes` (32 MiB,
+  of an integer or DECIMAL scale <= 15 column, `exactSumColumn`;
+  DISTINCT ones but GROUP_CONCAT too: their value sets go with each run
+  as a run of (group, accumulator, value key, value) sorted, the groups'
+  DISTINCT counts are dropped and counted again from the merged value
+  runs as the group merge reaches each group, `distinctSets`,
+  `foldDistinct`, `catalog_group_distinct_spill.go`; with a spill DISTINCT
+  SUM/AVG keep values by key, `groupAccMore.vals`) the groups held past
+  `groupSpillBytes` (32 MiB,
   `COBALTDB_GROUP_SPILL_BYTES`) go to a scratch file as a run sorted by
   key (`groupSpill`, `catalog_group_spill.go`), merged at the end
   (`spilledGroupResultRows`: the earliest run's state keeps the first

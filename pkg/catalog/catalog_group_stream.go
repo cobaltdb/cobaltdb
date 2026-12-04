@@ -95,10 +95,11 @@ type groupAcc struct {
 }
 
 type groupAccMore struct {
-	seen  map[string]struct{} // DISTINCT: the values met (keys detached)
-	parts []string            // GROUP_CONCAT (detached)
-	plen  int                 // GROUP_CONCAT: length of the parts joined
-	cut   bool                // GROUP_CONCAT: past group_concat_max_len, later parts dropped
+	seen  map[string]struct{}    // DISTINCT: the values met (keys detached)
+	vals  map[string]interface{} // DISTINCT SUM/AVG with a spill: the values met by key
+	parts []string               // GROUP_CONCAT (detached)
+	plen  int                    // GROUP_CONCAT: length of the parts joined
+	cut   bool                   // GROUP_CONCAT: past group_concat_max_len, later parts dropped
 }
 
 // groupState is one group: its first row (non-aggregate items, HAVING,
@@ -396,56 +397,82 @@ func (g *groupFolder) feed(st *groupState, row []interface{}) error {
 		if ci.isDistinct && ci.aggregateType != "MIN" && ci.aggregateType != "MAX" {
 			// The first of equal values counts (distinctAggregateValues),
 			// keyed as computeAggregateValue keys them.
-			if v == nil {
+			if v == nil || !g.noteDistinct(acc.more, ci, v) {
 				continue
 			}
-			k := ValueToStringKey(v)
-			if _, dup := acc.more.seen[k]; dup {
-				continue
-			}
-			if acc.more.seen == nil {
-				acc.more.seen = make(map[string]struct{})
-			}
-			acc.more.seen[strings.Clone(k)] = struct{}{}
 		}
-		switch ci.aggregateType {
-		case "COUNT":
-			if v != nil {
-				acc.count++
-			}
-		case "SUM":
-			acc.sum.add(v)
-		case "AVG":
-			if v != nil {
-				if _, num := toFloat64(quietArithmeticOperand(v)); num {
-					acc.sum.add(v)
-					acc.count++
-				}
-			}
-		case "MIN":
-			if v != nil && (acc.ext == nil || minMaxCompare(g.folded[i].folds, v, acc.ext) < 0) {
-				acc.ext = detachValue(v)
-			}
-		case "MAX":
-			if v != nil && (acc.ext == nil || minMaxCompare(g.folded[i].folds, v, acc.ext) > 0) {
-				acc.ext = detachValue(v)
-			}
-		case "GROUP_CONCAT":
-			// Parts past the one that passes group_concat_max_len are cut
-			// from the result (capGroupConcat): they are not kept.
-			if m := acc.more; v != nil && !m.cut {
-				part := strings.Clone(ValueToStringKey(v))
-				if len(m.parts) > 0 {
-					m.plen += len(groupConcatSeparatorFromInfo(ci))
-				}
-				m.plen += len(part)
-				m.parts = append(m.parts, part)
-				m.cut = g.concatMax >= 0 && m.plen > g.concatMax
-				g.bytes += int64(16 + len(part))
-			}
-		}
+		g.foldValue(acc, i, ci, v)
 	}
 	return nil
+}
+
+// noteDistinct records v among the values a DISTINCT aggregate met; false
+// when an equal value came first. With a spill, SUM/AVG keep the values
+// too: a group's values are counted again from the runs
+// (catalog_group_distinct_spill.go).
+func (g *groupFolder) noteDistinct(m *groupAccMore, ci selectColInfo, v interface{}) bool {
+	k := ValueToStringKey(v)
+	if g.spill != nil && ci.aggregateType != "COUNT" {
+		if _, dup := m.vals[k]; dup {
+			return false
+		}
+		if m.vals == nil {
+			m.vals = make(map[string]interface{})
+		}
+		m.vals[strings.Clone(k)] = detachValue(v)
+		g.bytes += int64(72 + len(k))
+		return true
+	}
+	if _, dup := m.seen[k]; dup {
+		return false
+	}
+	if m.seen == nil {
+		m.seen = make(map[string]struct{})
+	}
+	m.seen[strings.Clone(k)] = struct{}{}
+	g.bytes += int64(48 + len(k))
+	return true
+}
+
+// foldValue adds v, the argument of the aggregate select column i (ci),
+// to its accumulator.
+func (g *groupFolder) foldValue(acc *groupAcc, i int, ci selectColInfo, v interface{}) {
+	switch ci.aggregateType {
+	case "COUNT":
+		if v != nil {
+			acc.count++
+		}
+	case "SUM":
+		acc.sum.add(v)
+	case "AVG":
+		if v != nil {
+			if _, num := toFloat64(quietArithmeticOperand(v)); num {
+				acc.sum.add(v)
+				acc.count++
+			}
+		}
+	case "MIN":
+		if v != nil && (acc.ext == nil || minMaxCompare(g.folded[i].folds, v, acc.ext) < 0) {
+			acc.ext = detachValue(v)
+		}
+	case "MAX":
+		if v != nil && (acc.ext == nil || minMaxCompare(g.folded[i].folds, v, acc.ext) > 0) {
+			acc.ext = detachValue(v)
+		}
+	case "GROUP_CONCAT":
+		// Parts past the one that passes group_concat_max_len are cut
+		// from the result (capGroupConcat): they are not kept.
+		if m := acc.more; v != nil && !m.cut {
+			part := strings.Clone(ValueToStringKey(v))
+			if len(m.parts) > 0 {
+				m.plen += len(groupConcatSeparatorFromInfo(ci))
+			}
+			m.plen += len(part)
+			m.parts = append(m.parts, part)
+			m.cut = g.concatMax >= 0 && m.plen > g.concatMax
+			g.bytes += int64(16 + len(part))
+		}
+	}
 }
 
 // aggregateResult is the value of the aggregate select column ci, whose

@@ -22,7 +22,9 @@ import (
 // one state per group: SELECT c, COUNT(*) FROM t GROUP BY c over 1M
 // distinct values peaked at 660 MB. When every aggregate's state merges
 // exactly (COUNT, MIN/MAX, GROUP_CONCAT, and SUM/AVG of an integer column
-// or of a DECIMAL column of scale <= 15; DISTINCT only for MIN/MAX) and the
+// or of a DECIMAL column of scale <= 15; DISTINCT ones too but
+// GROUP_CONCAT, their values spilled with the groups,
+// catalog_group_distinct_spill.go) and the
 // database has scratch files, the groups held past groupSpillBytes are
 // written, sorted by group key, as a run to a scratch file and dropped
 // (groupSpill). At the end the runs and the groups still held are merged by
@@ -87,6 +89,7 @@ type groupSpill struct {
 	file   *storage.ScratchFile
 	size   int64
 	runs   []sortRun
+	druns  []sortRun     // the runs' DISTINCT values (catalog_group_distinct_spill.go)
 	off    bool          // a value the codec does not take: no more runs
 	rec    []interface{} // record being encoded
 }
@@ -110,13 +113,13 @@ func (c *Catalog) newGroupSpill(table *TableDef, selectCols []selectColInfo) *gr
 			continue
 		}
 		switch ci.aggregateType {
-		case "MIN", "MAX":
-		case "COUNT", "GROUP_CONCAT":
+		case "MIN", "MAX", "COUNT":
+		case "GROUP_CONCAT":
 			if ci.isDistinct {
 				return nil
 			}
 		case "SUM", "AVG":
-			if ci.isDistinct || ci.approxArg || ci.aggregateExpr != nil || !exactSumColumn(table, ci.aggregateCol) {
+			if ci.approxArg || ci.aggregateExpr != nil || !exactSumColumn(table, ci.aggregateCol) {
 				return nil
 			}
 		default:
@@ -188,7 +191,25 @@ func (g *groupFolder) spillGroups(states map[string]*groupState) (bool, error) {
 	if err := bw.Flush(); err != nil {
 		return false, err
 	}
-	s.runs = append(s.runs, sortRun{off: s.size, n: w.at - s.size})
+	run := sortRun{off: s.size, n: w.at - s.size}
+	var drun sortRun
+	if accs := g.distinctAccs(); len(accs) > 0 {
+		// The groups' DISTINCT values follow as a run of their own.
+		drun.off = w.at
+		if err := g.writeDistinctRun(bw, newDistinctSets(states, keys, accs, false)); err != nil {
+			if errors.Is(err, errSortValueType) {
+				s.off = true
+				return false, nil
+			}
+			return false, err
+		}
+		if err := bw.Flush(); err != nil {
+			return false, err
+		}
+		drun.n = w.at - drun.off
+		s.druns = append(s.druns, drun)
+	}
+	s.runs = append(s.runs, run)
 	s.size = w.at
 	groupSpillRuns.Add(1)
 	return true, nil
@@ -573,6 +594,10 @@ func (c *Catalog) spilledGroupResultRows(g *groupFolder, states map[string]*grou
 		}
 		g.spill.runs = append([]sortRun{merged}, g.spill.runs[fan:]...)
 	}
+	dm, daccs, err := g.distinctMergerFor(states)
+	if err != nil {
+		return nil, err
+	}
 	m, err := g.newGroupMerger(g.spill.runs, states)
 	if err != nil {
 		return nil, err
@@ -611,12 +636,18 @@ func (c *Catalog) spilledGroupResultRows(g *groupFolder, states map[string]*grou
 	}
 	aggIdx := aggregateIndexes(selectCols)
 	for {
-		_, st, ok, err := m.next()
+		key, st, ok, err := m.next()
 		if err != nil {
 			return nil, err
 		}
 		if !ok {
 			break
+		}
+		if dm != nil {
+			g.resetDistinct(st, daccs)
+			if err := g.foldDistinct(dm, key, st); err != nil {
+				return nil, err
+			}
 		}
 		row, keep, err := c.groupStateRow(g, st, aggIdx, stmt, selectCols, table, args)
 		if err != nil {

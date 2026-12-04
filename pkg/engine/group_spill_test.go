@@ -19,9 +19,11 @@ import (
 // group_concat_max_len), first rows of case-insensitive groups, groups in
 // first-appearance order or sorted by an index's key, HAVING, ORDER
 // BY/LIMIT/OFFSET with ties (ENUM and case-insensitive keys; pages kept
-// as the top rows, or too large for that), ROLLUP and an aggregate
-// without GROUP BY. Aggregates whose state does not merge exactly (DOUBLE sums,
-// DISTINCT, expressions) keep their groups in memory. The scratch file
+// as the top rows, or too large for that), ROLLUP, an aggregate
+// without GROUP BY and DISTINCT aggregates (their values spilled and
+// counted once across runs). Aggregates whose state does not merge exactly
+// (DOUBLE sums, GROUP_CONCAT DISTINCT, expressions) keep their groups in
+// memory. The scratch file
 // goes with the statement.
 func TestGroupBySpillsToScratch(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "g.db")
@@ -81,12 +83,22 @@ func TestGroupBySpillsToScratch(t *testing.T) {
 		"SELECT a, SUM(d) / COUNT(*), MAX(id) - MIN(id), CONCAT(MIN(b), '-', COUNT(*)) FROM g GROUP BY a",
 		"SELECT a % 50 AS m, LENGTH(GROUP_CONCAT(b)), SUM(big) - SUM(big) FROM g GROUP BY m",
 		"SELECT b, ROUND(AVG(d), 1) AS r FROM g GROUP BY b ORDER BY r DESC, b LIMIT 9",
+		// DISTINCT values go to runs of their own
+		// (catalog_group_distinct_spill.go): groups and values met in
+		// several runs, one group of them all, values of several
+		// columns, case-insensitive text, DECIMAL and BIGINT sums.
+		"SELECT a, COUNT(DISTINCT b) FROM g GROUP BY a",
+		"SELECT b, AVG(DISTINCT a) FROM g GROUP BY b",
+		"SELECT a % 7 AS m, COUNT(DISTINCT b), SUM(DISTINCT d), AVG(DISTINCT dd), COUNT(DISTINCT a, e), SUM(DISTINCT big), COUNT(*) FROM g GROUP BY m",
+		"SELECT COUNT(DISTINCT b), COUNT(DISTINCT id), SUM(DISTINCT a), AVG(DISTINCT d) FROM g",
+		"SELECT e, COUNT(DISTINCT id % 5000) + COUNT(*), MIN(DISTINCT b) FROM g WHERE a IS NOT NULL GROUP BY e HAVING COUNT(DISTINCT b) > 2 ORDER BY 2 DESC LIMIT 2",
+		"SELECT id DIV 4 AS q, COUNT(DISTINCT a), SUM(DISTINCT d) FROM g GROUP BY q ORDER BY 2 DESC, 3 LIMIT 11",
 	}
 	inMemory := []string{
 		"SELECT a, SUM(f) FROM g GROUP BY a",
-		"SELECT a, COUNT(DISTINCT b) FROM g GROUP BY a",
 		"SELECT b, SUM(d + 1) FROM g GROUP BY b",
-		"SELECT b, AVG(DISTINCT a) FROM g GROUP BY b",
+		"SELECT a, SUM(DISTINCT f), COUNT(DISTINCT b) FROM g GROUP BY a",
+		"SELECT a, GROUP_CONCAT(DISTINCT b) FROM g GROUP BY a",
 	}
 	typed := func(q string) string {
 		t.Helper()
@@ -126,7 +138,7 @@ func TestGroupBySpillsToScratch(t *testing.T) {
 			switch {
 			case c.budget == 32<<20 && runs != 0:
 				t.Errorf("budget %d: %s: %d runs written", c.budget, q, runs)
-			case c.budget == 1 && runs == 0 && !listHas(inMemory, q) && strings.Contains(q, "GROUP BY"):
+			case c.budget == 1 && runs == 0 && !listHas(inMemory, q) && (strings.Contains(q, "GROUP BY") || strings.Contains(q, "DISTINCT")):
 				t.Errorf("budget %d: %s: no run written", c.budget, q)
 			case listHas(inMemory, q) && runs != 0:
 				t.Errorf("%s: %d runs written for groups that do not merge", q, runs)

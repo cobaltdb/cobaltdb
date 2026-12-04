@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `COUNT(DISTINCT ...)`, and `SUM`/`AVG(DISTINCT ...)` of integer or
+  DECIMAL columns, no longer keep every distinct value in memory for the
+  whole statement. Once a GROUP BY (or an aggregate without GROUP BY)
+  passes its 32 MiB memory budget, the distinct values are written to the
+  same scratch file as the groups, sorted. At the end they are merged and
+  each value is counted once per group, so no group's full set is held at
+  once. Measured on a 1M-row table:
+  - `SELECT k, COUNT(DISTINCT c) ... GROUP BY k` went from about 890 MB
+    peak to 195 MB, and from 8–13 s to 6–11 s.
+  - `SELECT COUNT(DISTINCT c)` went from about 350 MB to 160 MB.
+  - `COUNT(DISTINCT k), SUM(DISTINCT k), AVG(DISTINCT id)` went from
+    310 MB to 163 MB. It runs up to about 1.3 times slower, because each
+    value is written out and read back.
+
+  Results are unchanged. `GROUP_CONCAT(DISTINCT ...)` and DISTINCT sums
+  of DOUBLE values still stay in memory.
+
 - A GROUP BY whose select list puts aggregates inside expressions
   (`SUM(a) / COUNT(*)`, `ROUND(AVG(x), 1)`, `LENGTH(GROUP_CONCAT(c))`,
   `CASE WHEN COUNT(*) > n ...`) is now computed while the table is read,
