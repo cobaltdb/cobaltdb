@@ -4,15 +4,18 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/cobaltdb/cobaltdb/pkg/catalog"
 )
 
 // A large top-level UNION ALL goes to the streamer branch by branch, each
 // row converted as the combined result converts it (a number side of a
 // text column becomes text, DATE values of a DATETIME column are
-// widened), with LIMIT/OFFSET across branches; small unions, unions whose
-// types depend on values and other set operations return their rows as
-// before. Each gives the rows and column types SetUnionAllStreaming(false)
-// gives.
+// widened), with LIMIT/OFFSET across branches; a UNION (distinct) in the
+// chain drops repeats of the rows below it through a key set, also once
+// its keys are in a scratch file; small unions, unions whose types depend
+// on values and other set operations return their rows as before. Each
+// gives the rows and column types SetUnionAllStreaming(false) gives.
 func TestUnionAllStreamsLargeResults(t *testing.T) {
 	db, ctx := streamTestDB(t)
 	must := func(q string) {
@@ -21,7 +24,7 @@ func TestUnionAllStreamsLargeResults(t *testing.T) {
 			t.Fatalf("%s: %v", q, err)
 		}
 	}
-	must("CREATE TABLE other (id INT PRIMARY KEY, d DATE, dt DATETIME, m DECIMAL(6,2), name VARCHAR(10))")
+	must("CREATE TABLE other (id INT PRIMARY KEY, d DATE, dt DATETIME, m DECIMAL(6,2), name VARCHAR(10), c VARCHAR(10) COLLATE utf8mb4_general_ci)")
 	for i := 0; i < 6000; i += 1000 {
 		var sb strings.Builder
 		sb.WriteString("INSERT INTO other VALUES ")
@@ -29,7 +32,7 @@ func TestUnionAllStreamsLargeResults(t *testing.T) {
 			if j > i {
 				sb.WriteString(",")
 			}
-			fmt.Fprintf(&sb, "(%d, '2024-01-%02d', '2024-02-01 10:%02d:00', %d.5, 'n%d')", j, j%28+1, j%60, j%1000, j)
+			fmt.Fprintf(&sb, "(%d, '2024-01-%02d', '2024-02-01 10:%02d:00', %d.5, 'n%d', 'N%d')", j, j%28+1, j%60, j%1000, j, j%7000)
 		}
 		must(sb.String())
 	}
@@ -49,10 +52,25 @@ func TestUnionAllStreamsLargeResults(t *testing.T) {
 		{"SELECT v, COUNT(*) FROM big GROUP BY v UNION ALL SELECT id, 1 FROM big", true}, // a branch the catalog does not stream
 		{"SELECT id FROM big WHERE id < 100 UNION ALL SELECT id FROM other WHERE id < 100", false},
 		{"SELECT ELT(1, s) FROM big UNION ALL SELECT m FROM other", false}, // an untyped side: typed by its values
-		{"SELECT id FROM big UNION SELECT id FROM other", false},
+		{"SELECT id FROM big UNION SELECT id FROM other", true},
+		{"SELECT v, s FROM big UNION SELECT v, s FROM big", true},
+		{"SELECT id FROM big UNION ALL SELECT id FROM other UNION SELECT id FROM big WHERE id < 50", true},
+		{"SELECT id FROM big UNION SELECT id FROM other UNION ALL SELECT id FROM other WHERE id < 20", true},
+		{"SELECT v FROM big UNION SELECT v FROM big LIMIT 3", true},
+		{"SELECT s FROM big UNION SELECT m FROM other LIMIT 100 OFFSET 9990", true},
+		// DATE and DATETIME values are told apart before the widening.
+		{"SELECT d FROM other UNION SELECT CAST(d AS DATETIME) FROM other", true},
+		// Case-insensitive columns compare folded.
+		{"SELECT c FROM other UNION SELECT name FROM other", true},
+		{"SELECT name FROM other UNION SELECT c FROM other", true},
+		{"SELECT id FROM big INTERSECT SELECT id FROM other", false},
 		{"SELECT id FROM big UNION ALL SELECT id FROM other ORDER BY id DESC", false},
 	}
-	for _, c := range cases {
+	spills := catalog.UnionSpillCount()
+	for n, c := range cases {
+		if n == len(cases)/2 { // the second half's keys go to scratch files
+			defer catalog.SetUnionSpillBytes(64)()
+		}
 		restore := SetUnionAllStreaming(false)
 		want := materialized(t, db, ctx, c.q)
 		wantRows, err := db.Query(ctx, c.q)
@@ -100,5 +118,8 @@ func TestUnionAllStreamsLargeResults(t *testing.T) {
 		if c.stream && (f.started != 1 || f.count != int64(len(want))) {
 			t.Errorf("%s: StartRows %d times, count %d of %d", c.q, f.started, f.count, len(want))
 		}
+	}
+	if catalog.UnionSpillCount() == spills {
+		t.Error("no UNION keys went to a scratch file")
 	}
 }

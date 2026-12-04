@@ -181,6 +181,7 @@ type keyDedupe struct {
 	file   *storage.ScratchFile
 	noFile bool // no scratch files: the log stays in memory
 	buf    []byte
+	key    func([]interface{}) string // the rows' key, when not the default
 }
 
 func newKeyDedupe(c *Catalog, folds RowFolds) *keyDedupe {
@@ -189,7 +190,12 @@ func newKeyDedupe(c *Catalog, folds RowFolds) *keyDedupe {
 
 // add reports whether row is new, remembering it if so.
 func (d *keyDedupe) add(row []interface{}) (bool, error) {
-	k := rowKeyForDedup(FoldRowForCompare(row, d.folds))
+	var k string
+	if d.key != nil {
+		k = d.key(row)
+	} else {
+		k = rowKeyForDedup(FoldRowForCompare(row, d.folds))
+	}
 	h := maphash.String(unionHashSeed, k)
 	first := d.head[h]
 	for i := first; i != 0; i = d.next[i-1] {
@@ -265,6 +271,25 @@ func (d *keyDedupe) close() {
 	}
 	d.head, d.next, d.off, d.size, d.tail = nil, nil, nil, nil, nil
 }
+
+// RowKeySet tells rows met before from new ones by a key of each row,
+// holding a 64-bit hash per key in memory and the keys themselves in
+// memory up to unionSpillBytes, then in a scratch file next to the
+// database (keyDedupe). The engine's streamed top-level UNION uses it.
+type RowKeySet struct{ d *keyDedupe }
+
+// NewRowKeySet makes a RowKeySet keying rows by key; Close it.
+func (c *Catalog) NewRowKeySet(key func([]interface{}) string) *RowKeySet {
+	d := newKeyDedupe(c, nil)
+	d.key = key
+	return &RowKeySet{d: d}
+}
+
+// Add reports whether row's key is new, remembering it if so.
+func (s *RowKeySet) Add(row []interface{}) (bool, error) { return s.d.add(row) }
+
+// Close drops the keys and the scratch file.
+func (s *RowKeySet) Close() { s.d.close() }
 
 // unionStreamable reports whether eachUnionBatch passes stmt's rows on as
 // they are made: a UNION [ALL] without ORDER BY, LIMIT or OFFSET of its

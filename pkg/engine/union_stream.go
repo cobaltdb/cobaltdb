@@ -25,6 +25,14 @@ import (
 //     (number sides of text columns to text, DATE values of DATETIME
 //     columns widened) and sent as it is read, LIMIT/OFFSET counted on
 //     the way. The probes' rows give the metadata (StartRows).
+//
+// A UNION (distinct) in the chain is streamed the same way: the rows of
+// the branches below it pass a key set (catalog.RowKeySet, the held
+// result's normalizeRowKey of the folded row, taken where the held
+// result de-duplicates: after the node's text conversions, before its
+// DATE widening), which keeps a hash per key in memory and the keys in a
+// scratch file past the union spill budget. SELECT id FROM t UNION SELECT
+// id FROM t LIMIT 3 over 1M rows held both sides (382 MB).
 
 var unionStreamOff atomic.Bool
 
@@ -36,11 +44,11 @@ func SetUnionAllStreaming(on bool) func() {
 	return func() { unionStreamOff.Store(!prev) }
 }
 
-// unionAllStreamable reports whether stmt is a UNION ALL chain of SELECTs
-// that can be sent as read: no ORDER BY, LIMIT or OFFSET below the top,
-// no locking or INTO branches.
-func unionAllStreamable(stmt *query.UnionStmt, top bool) bool {
-	if stmt.Op != query.SetOpUnion || !stmt.All || len(stmt.OrderBy) > 0 {
+// unionChainStreamable reports whether stmt is a UNION [ALL] chain of
+// SELECTs that can be sent as read: no ORDER BY, LIMIT or OFFSET below
+// the top, no locking or INTO branches.
+func unionChainStreamable(stmt *query.UnionStmt, top bool) bool {
+	if stmt.Op != query.SetOpUnion || len(stmt.OrderBy) > 0 {
 		return false
 	}
 	if !top && (stmt.Limit != nil || stmt.Offset != nil) {
@@ -53,7 +61,7 @@ func unionAllStreamable(stmt *query.UnionStmt, top bool) bool {
 				return false
 			}
 		case *query.UnionStmt:
-			if !unionAllStreamable(s, false) {
+			if !unionChainStreamable(s, false) {
 				return false
 			}
 		default:
@@ -73,7 +81,7 @@ func (db *DB) claimUnionStreamer(ctx context.Context, stmt *query.UnionStmt) Row
 		return nil
 	}
 	slot.claimed = true
-	if unionStreamOff.Load() || !unionAllStreamable(stmt, true) {
+	if unionStreamOff.Load() || !unionChainStreamable(stmt, true) {
 		return nil
 	}
 	if sess := sessionFrom(ctx); sess != nil {
@@ -88,6 +96,8 @@ func (db *DB) claimUnionStreamer(ctx context.Context, stmt *query.UnionStmt) Row
 type unionNode struct {
 	convs     []setOpConv
 	declTypes []string
+	stmt      *query.UnionStmt
+	set       *catalog.RowKeySet // UNION (distinct): the keys of the rows passed
 }
 
 // unionStep is a node on a branch's way to the top, and the side the
@@ -102,28 +112,35 @@ type unionBranch struct {
 	stmt      *query.SelectStmt
 	declTypes []string    // its own result types (selectResult's)
 	path      []unionStep // its nodes, bottom up
+	dedupeAt  int         // the path's topmost UNION (distinct), -1 for none
 }
 
 // convert converts one of the branch's rows in place as the combination
-// does.
-func (b *unionBranch) convert(row []interface{}) {
+// does; keep is false for a row a UNION (distinct) drops as a repeat.
+func (b *unionBranch) convert(row []interface{}) (keep bool, err error) {
 	if len(b.declTypes) > 0 {
 		widenSetOpDates([][]interface{}{row}, b.declTypes)
 	}
-	for _, step := range b.path {
+	for i, step := range b.path {
 		for _, cv := range step.node.convs {
 			if cv.right == step.right {
 				cv.convertRow(row)
 			}
 		}
+		if i == b.dedupeAt {
+			if fresh, err := step.node.set.Add(row); err != nil || !fresh {
+				return false, err
+			}
+		}
 		widenSetOpDates([][]interface{}{row}, step.node.declTypes)
 	}
+	return true, nil
 }
 
 var errUnionStreamDone = errors.New("union stream reached its limit")
 
-// executeUnionStreamed is executeUnion for a UNION ALL chain whose result
-// may go to a streamer.
+// executeUnionStreamed is executeUnion for a UNION [ALL] chain whose
+// result may go to a streamer.
 func (db *DB) executeUnionStreamed(ctx context.Context, stmt *query.UnionStmt, args []interface{}, streamer RowStreamer) (*Rows, error) {
 	// The branches, left to right, with DEFAULT(col) resolved.
 	var branches []*unionBranch
@@ -139,8 +156,8 @@ func (db *DB) executeUnionStreamed(ctx context.Context, stmt *query.UnionStmt, a
 			branches = append(branches, &unionBranch{stmt: resolved, path: append([]unionStep(nil), path...)})
 			return resolved, nil
 		case *query.UnionStmt:
-			node := &unionNode{}
 			cp := *x
+			node := &unionNode{stmt: &cp}
 			nodeOf[&cp] = node
 			var err error
 			if cp.Left, err = flatten(x.Left, append([]unionStep{{node: node}}, path...)); err != nil {
@@ -186,6 +203,12 @@ func (db *DB) executeUnionStreamed(ctx context.Context, stmt *query.UnionStmt, a
 	}
 	for _, b := range branches {
 		b.declTypes = samples[b.stmt].declTypes
+		b.dedupeAt = -1
+		for i, step := range b.path {
+			if !step.node.stmt.All {
+				b.dedupeAt = i
+			}
+		}
 	}
 	meta, ok, err := unionStreamMeta(stmt, samples, nodeOf)
 	if err != nil {
@@ -214,6 +237,19 @@ func (db *DB) executeUnionStreamed(ctx context.Context, stmt *query.UnionStmt, a
 		}
 		return nil, err
 	}
+	for _, b := range branches {
+		if b.dedupeAt < 0 {
+			continue
+		}
+		node := b.path[b.dedupeAt].node
+		if node.set == nil {
+			folds := db.catalog.SetOperationFolds(node.stmt)
+			node.set = db.catalog.NewRowKeySet(func(row []interface{}) string {
+				return normalizeRowKey(catalog.FoldRowForCompare(row, folds))
+			})
+			defer node.set.Close()
+		}
+	}
 	offset, limit := int64(0), int64(-1)
 	if stmt.Offset != nil {
 		if n, ok := evalSetOpNumeric(stmt.Offset, args); ok && n > 0 {
@@ -230,7 +266,9 @@ func (db *DB) executeUnionStreamed(ctx context.Context, stmt *query.UnionStmt, a
 		if limit >= 0 && sent >= limit {
 			return errUnionStreamDone
 		}
-		b.convert(row)
+		if keep, err := b.convert(row); err != nil || !keep {
+			return err
+		}
 		if skipped < offset {
 			skipped++
 			return nil

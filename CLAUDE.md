@@ -2195,11 +2195,15 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   it reruns on a read snapshot and streams (`streamSink`). Rows reach the
   client while the statement runs, so the scan must not hold c.mu, and a
   statement that already sent rows is never rerun. A top-level UNION
-  ALL chain (no ORDER BY below or at the top, no DISTINCT) streams the
-  same way (`executeUnionStreamed`, `union_stream.go`): branch probes,
-  then every branch on one snapshot, each row converted by its path's
-  nodes (`unionBranch.convert`: `setOpConv` text conversions and
-  `widenSetOpDates`), only when every node's sides are typed by declared
+  [ALL] chain (no ORDER BY below or at the top; no INTERSECT/EXCEPT)
+  streams the same way (`executeUnionStreamed`, `union_stream.go`):
+  branch probes, then every branch on one snapshot, each row converted
+  by its path's nodes (`unionBranch.convert`: `setOpConv` text
+  conversions and `widenSetOpDates`; a branch under a UNION (distinct)
+  passes the topmost one's key set, `catalog.RowKeySet` over
+  `keyDedupe` with `normalizeRowKey` of the folded row, after that node's
+  conversions and before its widening, where `unionOf` de-duplicates),
+  only when every node's sides are typed by declared
   types (`unionStreamMeta`); small ones are combined from the probes
   (`unionOf`, which `executeUnionOnce` shares; `SetUnionAllStreaming`,
   `TestUnionAllStreamsLargeResults`). Joins stream too

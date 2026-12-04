@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A top-level `UNION` (without `ALL`) now sends its rows to MySQL
+  clients as it reads them, as `UNION ALL` already did, instead of
+  holding both sides. Repeated rows are found through a set of row keys
+  that moves to a scratch file once it passes 32 MiB. Measured on a
+  1M-row table:
+  - `SELECT id FROM t UNION SELECT id FROM t LIMIT 3` went from 393 MB
+    peak and 2.8 s to 81 MB and 0.5 s.
+  - `SELECT id, c FROM t UNION SELECT id, c FROM t` went from 1065 MB to
+    253 MB. It runs about 1.5 times slower (3.7 s to 5.4 s), because
+    keys past the budget are read back from the scratch file to confirm
+    a repeat.
+  - `SELECT k FROM t UNION SELECT id FROM t` went from 364 MB to 193 MB.
+
+  Results are unchanged. A UNION with `ORDER BY`, `INTERSECT` and
+  `EXCEPT` still hold their rows.
+
 - `COUNT(DISTINCT ...)`, and `SUM`/`AVG(DISTINCT ...)` of integer or
   DECIMAL columns, no longer keep every distinct value in memory for the
   whole statement. Once a GROUP BY (or an aggregate without GROUP BY)
