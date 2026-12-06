@@ -180,7 +180,7 @@ func TestDiffBaselineFixtureVersionCases(t *testing.T) {
 		}
 		return false
 	}
-	for _, id := range []string{"P01-UNIQUE-PREFIX"} {
+	for _, id := range []string{"P01-UNIQUE-PREFIX", "P01-DEEP-CORRELATION"} {
 		c := byID[id]
 		if overridden(c) {
 			t.Errorf("%s: closed roadmap case has a per-version override", id)
@@ -191,8 +191,9 @@ func TestDiffBaselineFixtureVersionCases(t *testing.T) {
 			}
 		}
 	}
-	for _, id := range []string{"P01-AGG-1140", "P01-DEEP-CORRELATION", "P01-INTEGER-RANGE",
-		"P01-DEFAULT-COLLATION", "P01-SCHEMA-NAMESPACE", "P01-REPEATABLE-READ", "P01-PERFORMANCE-SCHEMA", "P01-ST-UNION"} {
+	for _, id := range []string{"P01-AGG-1140", "P01-INTEGER-RANGE",
+		"P01-DEFAULT-COLLATION", "P01-SCHEMA-NAMESPACE", "P01-REPEATABLE-READ", "P01-PERFORMANCE-SCHEMA", "P01-ST-UNION",
+		"P01-SUBQUERY-OUTER-TYPES"} {
 		c := byID[id]
 		if overridden(c) {
 			t.Errorf("%s: roadmap case has a per-version override", id)

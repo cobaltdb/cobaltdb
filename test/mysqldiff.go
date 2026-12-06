@@ -70,11 +70,14 @@ type DiffStep struct {
 
 // DiffExpect pins an observation. Absent rows and warnings mean none; an
 // error means the statement must fail with that code and SQLSTATE; a
-// successful exec step must pin its affected rows. Columns, when given,
-// must match the result's column names.
+// successful exec step must pin its affected rows. Columns and Types, when
+// given, must match the result's column names and DatabaseTypeName types
+// (shared steps compare both sides' types anyway; Types lets a per-side
+// step pin a metadata difference).
 type DiffExpect struct {
 	Error    *DiffError    `json:"error,omitempty"`
 	Columns  []string      `json:"columns,omitempty"`
+	Types    []string      `json:"types,omitempty"`
 	Rows     [][]*string   `json:"rows,omitempty"`
 	Affected *int64        `json:"affected,omitempty"`
 	Warnings []DiffWarning `json:"warnings,omitempty"`
@@ -307,6 +310,11 @@ func matchDiffExpect(e *DiffExpect, o *DiffObservation, order, kind string) stri
 	if e.Error == nil {
 		if e.Columns != nil {
 			if d := compareStrings("columns", e.Columns, o.Columns); d != "" {
+				return d
+			}
+		}
+		if e.Types != nil {
+			if d := compareStrings("column types", e.Types, o.Types); d != "" {
 				return d
 			}
 		}

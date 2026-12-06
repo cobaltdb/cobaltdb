@@ -2989,25 +2989,49 @@ func substituteAliasesIn(expr query.Expression, aliases map[string]query.Express
 // name that resolves to the outer row (see outerUnqualifiedNames).
 const outerUnqualifiedKey = "\x00outer:"
 
+// outerAmbiguousKey marks, in the innerTables map, an unqualified column
+// name that two or more outer columns have, at the first scope that has
+// it: outerAmbiguousKey + clause + "\x00" + name. outerAmbiguousKey + "*"
+// says the level has one.
+const outerAmbiguousKey = "\x00ambiguous:"
+
+// outerNestedKey carries, in the innerTables map, a key of the two kinds
+// above for a query nested in the one being resolved: outerNestedKey + the
+// nested query's identity (nestedQueryID) + "\x00" + key. The nested
+// query's resolution (resolveOuterRefsInNestedQuery) takes its own.
+const outerNestedKey = "\x00nested:"
+
+// outerResolutionClauses are the clauses outerUnqualifiedNames reads, in
+// the order MySQL resolves them (field list before WHERE, ...), named as
+// its 1052 message names them.
+var outerResolutionClauses = []string{"field list", "where clause", "on clause", "group statement", "having clause", "order clause"}
+
+func nestedQueryID(q *query.SelectStmt) string { return fmt.Sprintf("%p", q) }
+
+// outerLevelKey is the innerTables key of an unqualified name found at a
+// query's level: substituted from the outer row (clause ""), or ambiguous
+// in clause.
+func outerLevelKey(name, clause string) string {
+	if clause == "" {
+		return outerUnqualifiedKey + name
+	}
+	return outerAmbiguousKey + clause + "\x00" + name
+}
+
 // resolveOuterRefsForSubquery resolves a correlated subquery's references to
 // the outer row: qualified ones (outer.col), and unqualified names that no
-// table of the subquery has but exactly one outer column does, as MySQL does.
-// Unqualified outer names used to fail with "column not found". Callers hold
-// c.mu.
+// table of the subquery (or of a query between it and the name) has but
+// exactly one outer column does, as MySQL does. Unqualified outer names used
+// to fail with "column not found". Callers hold c.mu.
 func (c *Catalog) resolveOuterRefsForSubquery(subquery *query.SelectStmt, outerRow []interface{}, outerColumns []ColumnDef) *query.SelectStmt {
 	return resolveOuterRefsInQueryScoped(subquery, outerRow, outerColumns, c.outerUnqualifiedNames(subquery, outerColumns))
 }
 
-// outerUnqualifiedNames returns the unqualified column names of subquery
-// (outside its own nested subqueries) that belong to the outer query: no
-// FROM/JOIN source of the subquery has the column, it is not one of the
-// subquery's SELECT aliases, and exactly one outer column has the name. It
-// returns nil when a source's columns cannot be determined, so nothing is
-// guessed.
-func (c *Catalog) outerUnqualifiedNames(subquery *query.SelectStmt, outerColumns []ColumnDef) map[string]bool {
-	if subquery == nil || len(outerColumns) == 0 {
-		return nil
-	}
+// queryScopeColumns returns the lower-cased names a query's unqualified
+// column references can read without leaving it: its FROM/JOIN sources'
+// columns and its SELECT aliases. ok is false when a source's columns
+// cannot be determined.
+func (c *Catalog) queryScopeColumns(q *query.SelectStmt) (map[string]bool, bool) {
 	inner := map[string]bool{}
 	addSource := func(ref *query.TableRef) bool {
 		if ref == nil {
@@ -3036,52 +3060,189 @@ func (c *Catalog) outerUnqualifiedNames(subquery *query.SelectStmt, outerColumns
 	}
 	// A subquery without FROM (`SET id = (SELECT MAX(id) + 1)`, OpenEMR's
 	// phpGACL) reads only outer columns.
-	if subquery.From != nil && !addSource(subquery.From) {
-		return nil
+	if q.From != nil && !addSource(q.From) {
+		return nil, false
 	}
-	for _, j := range subquery.Joins {
+	for _, j := range q.Joins {
 		if j == nil || !addSource(j.Table) {
-			return nil
+			return nil, false
 		}
 	}
-	for _, col := range subquery.Columns {
+	for _, col := range q.Columns {
 		if ae, ok := col.(*query.AliasExpr); ok && ae.Alias != "" {
 			inner[toLowerFast(ae.Alias)] = true
 		}
+	}
+	return inner, true
+}
+
+// queryClauseExprs returns q's expressions per clause of
+// outerResolutionClauses.
+func queryClauseExprs(q *query.SelectStmt) [][]query.Expression {
+	exprs := make([][]query.Expression, len(outerResolutionClauses))
+	exprs[0] = q.Columns
+	exprs[1] = []query.Expression{q.Where}
+	for _, j := range q.Joins {
+		if j != nil {
+			exprs[2] = append(exprs[2], j.Condition)
+		}
+	}
+	exprs[3] = q.GroupBy
+	exprs[4] = []query.Expression{q.Having}
+	for _, ob := range q.OrderBy {
+		if ob != nil {
+			exprs[5] = append(exprs[5], ob.Expr)
+		}
+	}
+	return exprs
+}
+
+// outerUnqualifiedNames returns the unqualified column names of subquery
+// that belong to the outer query, in the nearest scope rule MySQL applies
+// (https://dev.mysql.com/doc/refman/8.4/en/correlated-subqueries.html): no
+// FROM/JOIN source of the subquery has the column and it is not one of the
+// subquery's SELECT aliases. A name exactly one outer column has maps to "";
+// a name two or more have maps to the clause it is in (1052, ambiguous).
+// Names of queries nested in the subquery (scalar, IN and EXISTS
+// subqueries, at any depth) are found the same way, skipping the names any
+// query between them and the outer one has, and keyed outerNestedKey +
+// nestedQueryID + "\x00" + name. It returns nil when a source's columns of
+// the subquery cannot be determined, so nothing is guessed (a nested
+// query's unknown source leaves that query and those inside it alone).
+func (c *Catalog) outerUnqualifiedNames(subquery *query.SelectStmt, outerColumns []ColumnDef) map[string]string {
+	if subquery == nil || len(outerColumns) == 0 {
+		return nil
 	}
 	outerCount := map[string]int{}
 	for _, col := range outerColumns {
 		outerCount[toLowerFast(col.Name)]++
 	}
-	var exprs []query.Expression
-	exprs = append(exprs, subquery.Columns...)
-	exprs = append(exprs, subquery.Where, subquery.Having)
-	exprs = append(exprs, subquery.GroupBy...)
-	for _, ob := range subquery.OrderBy {
-		if ob != nil {
-			exprs = append(exprs, ob.Expr)
+	var names map[string]string
+	var scan func(q *query.SelectStmt, prefix string, blocked map[string]bool) bool
+	scan = func(q *query.SelectStmt, prefix string, blocked map[string]bool) bool {
+		inner, ok := c.queryScopeColumns(q)
+		if !ok {
+			return false
 		}
-	}
-	for _, j := range subquery.Joins {
-		exprs = append(exprs, j.Condition)
-	}
-	var names map[string]bool
-	for _, e := range exprs {
-		for _, name := range unqualifiedColumnNames(e) {
-			lower := toLowerFast(name)
-			if inner[lower] || outerCount[lower] != 1 {
-				continue
+		clauses := queryClauseExprs(q)
+		for i, exprs := range clauses {
+			for _, e := range exprs {
+				for _, name := range unqualifiedColumnNames(e) {
+					lower := toLowerFast(name)
+					n := outerCount[lower]
+					if inner[lower] || blocked[lower] || n == 0 {
+						continue
+					}
+					if names == nil {
+						names = map[string]string{}
+					}
+					if _, seen := names[prefix+lower]; seen {
+						continue
+					}
+					if n == 1 {
+						names[prefix+lower] = ""
+					} else {
+						names[prefix+lower] = outerResolutionClauses[i]
+					}
+				}
 			}
-			if names == nil {
-				names = map[string]bool{}
-			}
-			names[lower] = true
 		}
+		childBlocked := make(map[string]bool, len(blocked)+len(inner))
+		for k := range blocked {
+			childBlocked[k] = true
+		}
+		for k := range inner {
+			childBlocked[k] = true
+		}
+		for _, exprs := range clauses {
+			for _, e := range exprs {
+				for _, nested := range nestedQueriesOf(e) {
+					scan(nested, outerNestedKey+nestedQueryID(nested)+"\x00", childBlocked)
+				}
+			}
+		}
+		return true
+	}
+	if !scan(subquery, "", nil) {
+		return nil
 	}
 	return names
 }
 
-func resolveOuterRefsInQueryScoped(subquery *query.SelectStmt, outerRow []interface{}, outerColumns []ColumnDef, outerUnqualified map[string]bool) *query.SelectStmt {
+// nestedQueriesOf lists the queries nested in expr that
+// resolveOuterRefsInExpr reaches (scalar, IN and EXISTS subqueries), not
+// those nested in them.
+func nestedQueriesOf(expr query.Expression) []*query.SelectStmt {
+	var out []*query.SelectStmt
+	var walk func(e query.Expression)
+	walk = func(e query.Expression) {
+		switch x := e.(type) {
+		case nil:
+		case *query.SubqueryExpr:
+			if x.Query != nil {
+				out = append(out, x.Query)
+			}
+		case *query.ExistsExpr:
+			if x.Subquery != nil {
+				out = append(out, x.Subquery)
+			}
+		case *query.InExpr:
+			walk(x.Expr)
+			for _, item := range x.List {
+				walk(item)
+			}
+			if x.Subquery != nil {
+				out = append(out, x.Subquery)
+			}
+		case *query.AliasExpr:
+			walk(x.Expr)
+		case *query.BinaryExpr:
+			walk(x.Left)
+			walk(x.Right)
+		case *query.UnaryExpr:
+			walk(x.Expr)
+		case *query.FunctionCall:
+			for _, a := range x.Args {
+				walk(a)
+			}
+			for _, ob := range x.OrderBy {
+				if ob != nil {
+					walk(ob.Expr)
+				}
+			}
+			walk(x.Filter)
+		case *query.RowExpr:
+			for _, item := range x.Items {
+				walk(item)
+			}
+		case *query.BetweenExpr:
+			walk(x.Expr)
+			walk(x.Lower)
+			walk(x.Upper)
+		case *query.LikeExpr:
+			walk(x.Expr)
+			walk(x.Pattern)
+			walk(x.Escape)
+		case *query.IsNullExpr:
+			walk(x.Expr)
+		case *query.CastExpr:
+			walk(x.Expr)
+		case *query.UserVarAssign:
+			walk(x.Value)
+		case *query.CaseExpr:
+			walk(x.Expr)
+			for _, w := range x.Whens {
+				walk(w.Condition)
+				walk(w.Result)
+			}
+			walk(x.Else)
+		}
+	}
+	walk(expr)
+	return out
+}
+
+func resolveOuterRefsInQueryScoped(subquery *query.SelectStmt, outerRow []interface{}, outerColumns []ColumnDef, outerUnqualified map[string]string) *query.SelectStmt {
 	if subquery == nil || outerRow == nil || len(outerColumns) == 0 {
 		return subquery
 	}
@@ -3106,8 +3267,19 @@ func resolveOuterRefsInQueryScoped(subquery *query.SelectStmt, outerRow []interf
 			}
 		}
 	}
-	for name := range outerUnqualified {
-		innerTables[outerUnqualifiedKey+name] = true
+	for name, clause := range outerUnqualified {
+		if strings.HasPrefix(name, outerNestedKey) {
+			i := strings.IndexByte(name[len(outerNestedKey):], 0) + len(outerNestedKey) + 1
+			innerTables[name[:i]+outerLevelKey(name[i:], clause)] = true
+			if clause != "" {
+				innerTables[name[:i]+outerAmbiguousKey+"*"] = true
+			}
+			continue
+		}
+		innerTables[outerLevelKey(name, clause)] = true
+		if clause != "" {
+			innerTables[outerAmbiguousKey+"*"] = true
+		}
 	}
 	return resolveOuterRefsInQueryWith(subquery, outerRow, outerColumns, innerTables)
 }
@@ -3115,16 +3287,24 @@ func resolveOuterRefsInQueryScoped(subquery *query.SelectStmt, outerRow []interf
 // resolveOuterRefsInNestedQuery resolves, inside a subquery nested in the
 // subquery being resolved, the qualified references to the outer row: a
 // table the nested query (or any query between it and the outer one)
-// declares shadows the outer one. Unqualified names are left to the nested
-// query's own resolution. Without this, an innermost subquery that named
-// the outermost table two levels up failed with "column not found".
+// declares shadows the outer one. Unqualified names resolve to the outer
+// row only as outerUnqualifiedNames found them for this nested query
+// (outerNestedKey entries: no query between has the name); the rest are
+// left to the nested query's own resolution. Without this, an innermost
+// subquery that named the outermost table two levels up failed with
+// "column not found".
 func resolveOuterRefsInNestedQuery(nested *query.SelectStmt, outerRow []interface{}, outerColumns []ColumnDef, innerTables map[string]bool) *query.SelectStmt {
 	if nested == nil {
 		return nil
 	}
+	own := outerNestedKey + nestedQueryID(nested) + "\x00"
 	scope := make(map[string]bool, len(innerTables)+1+len(nested.Joins))
 	for name := range innerTables {
-		if !strings.HasPrefix(name, outerUnqualifiedKey) {
+		switch {
+		case strings.HasPrefix(name, own):
+			scope[name[len(own):]] = true
+		case strings.HasPrefix(name, outerUnqualifiedKey), strings.HasPrefix(name, outerAmbiguousKey):
+		default:
 			scope[name] = true
 		}
 	}
@@ -3223,10 +3403,21 @@ func resolveOuterRefsInExpr(expr query.Expression, outerRow []interface{}, outer
 
 	switch e := expr.(type) {
 	case *query.Identifier:
-		if innerTables[outerUnqualifiedKey+toLowerFast(e.Name)] {
+		lower := toLowerFast(e.Name)
+		if innerTables[outerUnqualifiedKey+lower] {
 			for i, col := range outerColumns {
 				if strings.EqualFold(col.Name, e.Name) && i < len(outerRow) {
 					return outerValueExpr(&outerColumns[i], outerRow[i])
+				}
+			}
+		}
+		if innerTables[outerAmbiguousKey+"*"] {
+			for _, clause := range outerResolutionClauses {
+				if innerTables[outerLevelKey(lower, clause)] {
+					// Evaluated, not substituted: two outer columns have
+					// the name (MySQL's 1052, in the protocol's wording).
+					err := fmt.Errorf("ambiguous column name: %s in %s", e.Name, clause)
+					return &query.PredicateFunc{Fn: func(query.Evaluator) (interface{}, error) { return nil, err }}
 				}
 			}
 		}

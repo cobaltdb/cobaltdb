@@ -68,13 +68,39 @@
     {
       "id": "P01-DEEP-CORRELATION",
       "task": "#11",
-      "description": "Two nested scalar subqueries reading the outer id unqualified.",
+      "description": "Unqualified outer references in nested subqueries resolve in the nearest scope that has the column (shared since #11; the bare roadmap statement's INT/BIGINT column type is P01-SUBQUERY-OUTER-TYPES, #36): two and three levels up, through a FROM-bearing scope in IN and EXISTS, a nearer table's column shadowing the outer one, 1052 for a name two outer tables share and 1054 for a name no scope has.",
       "steps": [
         {"sql": "CREATE TABLE deep_probe (id INT PRIMARY KEY, label VARCHAR(20))", "expect": {"affected": 0}},
         {"sql": "INSERT INTO deep_probe VALUES (1,'one'), (2,'two')", "expect": {"affected": 2}},
-        {"sql": "SELECT (SELECT (SELECT id)) AS deep_id FROM deep_probe ORDER BY id", "order": "ordered",
-         "mysql": {"rows": [["1"], ["2"]]},
-         "cobaltdb": {"error": {"code": 1054, "sqlstate": "42S22"}, "warnings": [{"level": "Error", "code": 1054}]}}
+        {"sql": "CREATE TABLE deep_other (cid INT PRIMARY KEY, label VARCHAR(20))", "expect": {"affected": 0}},
+        {"sql": "INSERT INTO deep_other VALUES (1,'x'), (2,'y'), (3,'z')", "expect": {"affected": 3}},
+        {"sql": "SELECT (SELECT (SELECT id)) + 0 AS deep_id FROM deep_probe ORDER BY id", "order": "ordered", "expect": {"types": ["BIGINT"], "rows": [["1"], ["2"]]}},
+        {"sql": "SELECT (SELECT (SELECT (SELECT id))) + 0 AS deeper_id FROM deep_probe ORDER BY id", "order": "ordered", "expect": {"types": ["BIGINT"], "rows": [["1"], ["2"]]}},
+        {"sql": "SELECT id FROM deep_probe WHERE id IN (SELECT cid FROM deep_other WHERE cid IN (SELECT id)) ORDER BY id", "order": "ordered", "expect": {"rows": [["1"], ["2"]]}},
+        {"sql": "SELECT id FROM deep_probe WHERE EXISTS (SELECT 1 FROM deep_other WHERE cid = 3 AND EXISTS (SELECT 1 WHERE id = 2)) ORDER BY id", "order": "ordered", "expect": {"rows": [["2"]]}},
+        {"sql": "SELECT (SELECT (SELECT label) FROM deep_other WHERE cid = 3) FROM deep_probe ORDER BY id", "order": "ordered", "expect": {"rows": [["z"], ["z"]]}},
+        {"sql": "SELECT (SELECT (SELECT id)) FROM deep_probe p, deep_probe q WHERE p.id = q.id", "order": "ordered",
+         "expect": {"error": {"code": 1052, "sqlstate": "23000"}, "warnings": [{"level": "Error", "code": 1052}]}},
+        {"sql": "SELECT (SELECT (SELECT nosuch)) FROM deep_probe", "order": "ordered",
+         "expect": {"error": {"code": 1054, "sqlstate": "42S22"}, "warnings": [{"level": "Error", "code": 1054}]}}
+      ]
+    },
+    {
+      "id": "P01-SUBQUERY-OUTER-TYPES",
+      "task": "#36",
+      "description": "Result metadata of scalar subqueries that read outer columns: the same rows, but MySQL types them as the outer column (INT) and CobaltDB as BIGINT, at one level, qualified and unqualified two levels up (the roadmap statement of P01-DEEP-CORRELATION).",
+      "steps": [
+        {"sql": "CREATE TABLE outer_types (id INT PRIMARY KEY)", "expect": {"affected": 0}},
+        {"sql": "INSERT INTO outer_types VALUES (1), (2)", "expect": {"affected": 2}},
+        {"sql": "SELECT (SELECT (SELECT id)) AS deep_id FROM outer_types ORDER BY id", "order": "ordered",
+         "mysql": {"types": ["INT"], "rows": [["1"], ["2"]]},
+         "cobaltdb": {"types": ["BIGINT"], "rows": [["1"], ["2"]]}},
+        {"sql": "SELECT (SELECT id) AS one_id FROM outer_types ORDER BY id", "order": "ordered",
+         "mysql": {"types": ["INT"], "rows": [["1"], ["2"]]},
+         "cobaltdb": {"types": ["BIGINT"], "rows": [["1"], ["2"]]}},
+        {"sql": "SELECT (SELECT (SELECT outer_types.id)) AS q_id FROM outer_types ORDER BY id", "order": "ordered",
+         "mysql": {"types": ["INT"], "rows": [["1"], ["2"]]},
+         "cobaltdb": {"types": ["BIGINT"], "rows": [["1"], ["2"]]}}
       ]
     },
     {

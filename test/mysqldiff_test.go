@@ -115,6 +115,13 @@ func TestDiffCompareErrorsWarningsAffected(t *testing.T) {
 	if CompareDiffObservations(t1, t2, "ordered") == "" {
 		t.Fatal("a column type difference must be seen")
 	}
+	// A per-side expectation pins column types when it gives them.
+	if d := matchDiffExpect(&DiffExpect{Types: []string{"INT"}, Rows: [][]*string{{sp("1")}}}, t2, "ordered", "query"); d == "" {
+		t.Fatal("a pinned column type must be checked")
+	}
+	if d := matchDiffExpect(&DiffExpect{Types: []string{"BIGINT"}, Rows: [][]*string{{sp("1")}}}, t2, "ordered", "query"); d != "" {
+		t.Fatalf("a matching pinned column type: %s", d)
+	}
 	n2 := rowsObs([]*string{sp("1")})
 	n2.Columns = []string{"d"}
 	if CompareDiffObservations(t1, n2, "ordered") == "" {
@@ -296,14 +303,14 @@ func TestDiffBaselineFixtureCoversRoadmap(t *testing.T) {
 		t.Fatal(err)
 	}
 	known := map[string]string{
-		"P01-AGG-1140":           "#9",
-		"P01-DEEP-CORRELATION":   "#11",
-		"P01-INTEGER-RANGE":      "#12",
-		"P01-DEFAULT-COLLATION":  "#13",
-		"P01-SCHEMA-NAMESPACE":   "#14",
-		"P01-REPEATABLE-READ":    "#15-18",
-		"P01-PERFORMANCE-SCHEMA": "#22",
-		"P01-ST-UNION":           "#28",
+		"P01-AGG-1140":             "#9",
+		"P01-INTEGER-RANGE":        "#12",
+		"P01-DEFAULT-COLLATION":    "#13",
+		"P01-SCHEMA-NAMESPACE":     "#14",
+		"P01-REPEATABLE-READ":      "#15-18",
+		"P01-PERFORMANCE-SCHEMA":   "#22",
+		"P01-ST-UNION":             "#28",
+		"P01-SUBQUERY-OUTER-TYPES": "#36",
 	}
 	byID := map[string]DiffCase{}
 	for _, c := range f.Cases {
@@ -347,7 +354,8 @@ func TestDiffBaselineFixtureCoversRoadmap(t *testing.T) {
 			sawWarning, sawAffected, sawMultiset, sawTwoConns)
 	}
 	closed := map[string]string{
-		"P01-UNIQUE-PREFIX": "#10",
+		"P01-UNIQUE-PREFIX":    "#10",
+		"P01-DEEP-CORRELATION": "#11",
 	}
 	for id, task := range closed {
 		c, ok := byID[id]
