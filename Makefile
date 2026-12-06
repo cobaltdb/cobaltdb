@@ -1,5 +1,5 @@
 .PHONY: flaky-repeat
-.PHONY: build test clean install test-coverage coverage-gate coverage-gate-self-test bench lint staticcheck fmt fmt-check deps run-server run-cli docker-build docker-run race vuln gosec verify verify-security all
+.PHONY: build test clean install test-coverage coverage-gate coverage-gate-self-test bench lint staticcheck fmt fmt-check deps run-server run-cli docker-build docker-run race vuln gosec verify verify-security all mysql-diff-84
 
 BINARY_SERVER=cobaltdb-server
 BINARY_CLI=cobaltdb-cli
@@ -108,6 +108,13 @@ deps:
 	@go mod download
 	@go mod tidy
 	@echo "Dependencies updated!"
+
+# mysql-diff-84 runs the MySQL 8.4 differential baseline (test/testdata/mysqldiff/README.md):
+# a fresh MySQL container on a loopback port against a freshly built
+# cobaltdb-server. Needs Docker and the pinned image; not part of verify or CI.
+MYSQLDIFF_SCOPE ?= $(shell command -v systemd-run >/dev/null 2>&1 && echo systemd-run --user --scope -q -p MemoryMax=6G -p MemorySwapMax=0)
+mysql-diff-84:
+	@$(MYSQLDIFF_SCOPE) go test -tags mysqldiff -p 1 -count=1 -timeout 20m -run '^TestMySQLDifferential$$' -v ./test/
 
 verify:
 	@echo "Running core verification..."

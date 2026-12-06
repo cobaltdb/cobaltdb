@@ -1,0 +1,189 @@
+{
+  "comment": "MySQL 8.4 differential baseline (P01 task #7). Cases run in order on fresh connections to database parity_probe. Table names are unique per case because CobaltDB's standalone default shares one namespace across database names. Steps with expect must behave the same on both servers; steps with mysql/cobaltdb pin a known difference owned by the case's task.",
+  "cases": [
+    {
+      "id": "P01-POSITIVE-GROUP-BY-PK",
+      "task": "P01",
+      "description": "Positive control: grouping by the primary key returns the same ordered rows on both servers.",
+      "steps": [
+        {"sql": "CREATE TABLE pos_grouping (id INT PRIMARY KEY, label VARCHAR(20))", "expect": {"affected": 0}},
+        {"sql": "INSERT INTO pos_grouping VALUES (1,'one'), (2,'two')", "expect": {"affected": 2}},
+        {"sql": "SELECT label, COUNT(*) FROM pos_grouping GROUP BY id ORDER BY id", "order": "ordered",
+         "expect": {"columns": ["label", "COUNT(*)"], "rows": [["one", "1"], ["two", "1"]]}}
+      ]
+    },
+    {
+      "id": "P01-OBS-AFFECTED-WARNINGS",
+      "task": "P01",
+      "description": "Observation control: affected rows count changed rows (no CLIENT_FOUND_ROWS) and INSERT IGNORE of a duplicate key reports warning 1062.",
+      "steps": [
+        {"sql": "CREATE TABLE obs_rows (id INT PRIMARY KEY, v INT)", "expect": {"affected": 0}},
+        {"sql": "INSERT INTO obs_rows VALUES (1, 0), (2, 0), (3, 0)", "expect": {"affected": 3}},
+        {"sql": "UPDATE obs_rows SET v = 9 WHERE id <= 2", "expect": {"affected": 2}},
+        {"sql": "UPDATE obs_rows SET v = 9 WHERE id <= 2", "expect": {"affected": 0}},
+        {"sql": "INSERT IGNORE INTO obs_rows VALUES (1, 5)", "expect": {"affected": 0, "warnings": [{"level": "Warning", "code": 1062}]}},
+        {"sql": "SELECT id, v FROM obs_rows ORDER BY id", "order": "ordered",
+         "expect": {"rows": [["1", "9"], ["2", "9"], ["3", "0"]]}}
+      ]
+    },
+    {
+      "id": "P01-OBS-MULTISET-NULLS",
+      "task": "P01",
+      "description": "Observation control: an unordered result is a multiset that keeps duplicates and tells NULL from the empty string and the text NULL.",
+      "steps": [
+        {"sql": "CREATE TABLE obs_values (s VARCHAR(10))", "expect": {"affected": 0}},
+        {"sql": "INSERT INTO obs_values VALUES (NULL), (''), ('NULL'), ('x'), ('x')", "expect": {"affected": 5}},
+        {"sql": "SELECT s FROM obs_values", "order": "unordered",
+         "expect": {"rows": [[null], [""], ["NULL"], ["x"], ["x"]]}}
+      ]
+    },
+    {
+      "id": "P01-AGG-1140",
+      "task": "#9",
+      "description": "Ambiguous aggregate without GROUP BY under ONLY_FULL_GROUP_BY.",
+      "steps": [
+        {"sql": "CREATE TABLE agg_probe (id INT PRIMARY KEY, label VARCHAR(20))", "expect": {"affected": 0}},
+        {"sql": "INSERT INTO agg_probe VALUES (1,'one'), (2,'two')", "expect": {"affected": 2}},
+        {"sql": "SELECT label, COUNT(*) FROM agg_probe", "order": "ordered",
+         "mysql": {"error": {"code": 1140, "sqlstate": "42000"}, "warnings": [{"level": "Error", "code": 1140}]},
+         "cobaltdb": {"rows": [["one", "2"]]}}
+      ]
+    },
+    {
+      "id": "P01-UNIQUE-PREFIX",
+      "task": "#10",
+      "description": "UNIQUE KEY on a three-character prefix: a second value with the same prefix is a duplicate in MySQL.",
+      "steps": [
+        {"sql": "CREATE TABLE prefixes (s VARCHAR(20) COLLATE utf8mb4_bin, UNIQUE KEY u(s(3)))", "expect": {"affected": 0}},
+        {"sql": "INSERT INTO prefixes VALUES ('abc-one')", "expect": {"affected": 1}},
+        {"sql": "INSERT INTO prefixes VALUES ('abc-two')",
+         "mysql": {"error": {"code": 1062, "sqlstate": "23000"}, "warnings": [{"level": "Error", "code": 1062}]},
+         "cobaltdb": {"affected": 1}},
+        {"sql": "SELECT COUNT(*) FROM prefixes", "order": "ordered",
+         "mysql": {"rows": [["1"]]},
+         "cobaltdb": {"rows": [["2"]]}}
+      ]
+    },
+    {
+      "id": "P01-DEEP-CORRELATION",
+      "task": "#11",
+      "description": "Two nested scalar subqueries reading the outer id unqualified.",
+      "steps": [
+        {"sql": "CREATE TABLE deep_probe (id INT PRIMARY KEY, label VARCHAR(20))", "expect": {"affected": 0}},
+        {"sql": "INSERT INTO deep_probe VALUES (1,'one'), (2,'two')", "expect": {"affected": 2}},
+        {"sql": "SELECT (SELECT (SELECT id)) AS deep_id FROM deep_probe ORDER BY id", "order": "ordered",
+         "mysql": {"rows": [["1"], ["2"]]},
+         "cobaltdb": {"error": {"code": 1054, "sqlstate": "42S22"}, "warnings": [{"level": "Error", "code": 1054}]}}
+      ]
+    },
+    {
+      "id": "P01-INTEGER-RANGE",
+      "task": "#12",
+      "description": "INTEGER is MySQL's 32-bit INT: 2147483648 is out of range in strict mode.",
+      "steps": [
+        {"sql": "CREATE TABLE ints (i INTEGER)", "expect": {"affected": 0}},
+        {"sql": "INSERT INTO ints VALUES (2147483648)",
+         "mysql": {"error": {"code": 1264, "sqlstate": "22003"}, "warnings": [{"level": "Error", "code": 1264}]},
+         "cobaltdb": {"affected": 1}},
+        {"sql": "SELECT i FROM ints", "order": "unordered",
+         "mysql": {"rows": []},
+         "cobaltdb": {"rows": [["2147483648"]]}}
+      ]
+    },
+    {
+      "id": "P01-INTEGER-RANGE-NONSTRICT",
+      "task": "#12",
+      "description": "The INTEGER range difference under an empty sql_mode: MySQL clips to 2147483647 with warning 1264, CobaltDB stores the value without a warning (a live warning mismatch).",
+      "steps": [
+        {"sql": "CREATE TABLE ints_lenient (i INTEGER)", "expect": {"affected": 0}},
+        {"sql": "SET SESSION sql_mode = ''", "expect": {"affected": 0}},
+        {"sql": "INSERT INTO ints_lenient VALUES (2147483648)",
+         "mysql": {"affected": 1, "warnings": [{"level": "Warning", "code": 1264}]},
+         "cobaltdb": {"affected": 1}},
+        {"sql": "SELECT i FROM ints_lenient", "order": "unordered",
+         "mysql": {"rows": [["2147483647"]]},
+         "cobaltdb": {"rows": [["2147483648"]]}}
+      ]
+    },
+    {
+      "id": "P01-DEFAULT-COLLATION",
+      "task": "#13",
+      "description": "A column without COLLATE takes the default collation; MySQL's is utf8mb4_0900_ai_ci, so 'A' matches a stored 'a'.",
+      "steps": [
+        {"sql": "CREATE TABLE default_text (s VARCHAR(20))", "expect": {"affected": 0}},
+        {"sql": "INSERT INTO default_text VALUES ('a')", "expect": {"affected": 1}},
+        {"sql": "SELECT COLLATION_NAME FROM information_schema.COLUMNS WHERE TABLE_NAME = 'default_text' AND COLUMN_NAME = 's'", "order": "ordered",
+         "mysql": {"rows": [["utf8mb4_0900_ai_ci"]]},
+         "cobaltdb": {"rows": [["utf8mb4_bin"]]}},
+        {"sql": "SELECT COUNT(*) FROM default_text WHERE s = 'A'", "order": "ordered",
+         "mysql": {"rows": [["1"]]},
+         "cobaltdb": {"rows": [["0"]]}}
+      ]
+    },
+    {
+      "id": "P01-SCHEMA-NAMESPACE",
+      "task": "#14",
+      "description": "An unqualified table name read from a second schema: MySQL has no such table there; standalone CobaltDB shares one namespace. First observed by this runner: CREATE DATABASE reports 1 affected row in MySQL and 0 in standalone CobaltDB (pinned under #14).",
+      "steps": [
+        {"sql": "CREATE TABLE ns_probe (id INT PRIMARY KEY)", "expect": {"affected": 0}},
+        {"sql": "INSERT INTO ns_probe VALUES (1), (2)", "expect": {"affected": 2}},
+        {"sql": "CREATE DATABASE parity_second",
+         "mysql": {"affected": 1},
+         "cobaltdb": {"affected": 0}},
+        {"sql": "USE parity_second", "expect": {"affected": 0}},
+        {"sql": "SELECT COUNT(*) FROM ns_probe", "order": "ordered",
+         "mysql": {"error": {"code": 1146, "sqlstate": "42S02"}, "warnings": [{"level": "Error", "code": 1146}]},
+         "cobaltdb": {"rows": [["2"]]}}
+      ]
+    },
+    {
+      "id": "P01-REPEATABLE-READ",
+      "task": "#15-18",
+      "description": "Plain repeat reads in a transaction on connection a across connection b's committed update. Each step finishes before the next starts.",
+      "steps": [
+        {"sql": "CREATE TABLE rr_probe (id INT PRIMARY KEY, label VARCHAR(20))", "expect": {"affected": 0}},
+        {"sql": "INSERT INTO rr_probe VALUES (1,'one'), (2,'two')", "expect": {"affected": 2}},
+        {"conn": "a", "sql": "SELECT @@transaction_isolation", "order": "ordered",
+         "mysql": {"rows": [["REPEATABLE-READ"]]},
+         "cobaltdb": {"rows": [["READ-COMMITTED"]]}},
+        {"conn": "a", "sql": "START TRANSACTION", "timeout_ms": 10000, "expect": {"affected": 0}},
+        {"conn": "a", "sql": "SELECT label FROM rr_probe WHERE id = 1", "order": "ordered", "timeout_ms": 10000, "expect": {"rows": [["one"]]}},
+        {"conn": "b", "sql": "UPDATE rr_probe SET label = 'changed' WHERE id = 1", "timeout_ms": 10000, "expect": {"affected": 1}},
+        {"conn": "a", "sql": "SELECT label FROM rr_probe WHERE id = 1", "order": "ordered", "timeout_ms": 10000,
+         "mysql": {"rows": [["one"]]},
+         "cobaltdb": {"rows": [["changed"]]}},
+        {"conn": "a", "sql": "COMMIT", "timeout_ms": 10000, "expect": {"affected": 0}},
+        {"conn": "a", "sql": "SELECT label FROM rr_probe WHERE id = 1", "order": "ordered", "expect": {"rows": [["changed"]]}}
+      ]
+    },
+    {
+      "id": "P01-PERFORMANCE-SCHEMA",
+      "task": "#22",
+      "description": "performance_schema.threads exists in MySQL.",
+      "steps": [
+        {"sql": "SELECT COUNT(*) > 0 FROM performance_schema.threads", "order": "ordered",
+         "mysql": {"rows": [["1"]]},
+         "cobaltdb": {"error": {"code": 1146, "sqlstate": "42S02"}, "warnings": [{"level": "Error", "code": 1146}]}}
+      ]
+    },
+    {
+      "id": "P01-ST-UNION",
+      "task": "#28",
+      "description": "ST_Union of two adjacent Cartesian line strings.",
+      "steps": [
+        {"sql": "SELECT ST_AsText(ST_Union(ST_GeomFromText('LINESTRING(0 0,1 0)'), ST_GeomFromText('LINESTRING(1 0,2 0)')))", "order": "ordered",
+         "mysql": {"rows": [["MULTILINESTRING((0 0,1 0),(1 0,2 0))"]]},
+         "cobaltdb": {"error": {"code": 1305, "sqlstate": "42000"}, "warnings": [{"level": "Error", "code": 1305}]}}
+      ]
+    },
+    {
+      "id": "P01-OBS-FRESH-SESSION",
+      "task": "P01",
+      "description": "Runner control: a case starts on fresh connections, so session state set by earlier cases (sql_mode '' in P01-INTEGER-RANGE-NONSTRICT, USE parity_second in P01-SCHEMA-NAMESPACE) is not inherited.",
+      "steps": [
+        {"sql": "SELECT @@SESSION.sql_mode, DATABASE()", "order": "ordered",
+         "expect": {"rows": [["ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION", "parity_probe"]]}}
+      ]
+    }
+  ]
+}
