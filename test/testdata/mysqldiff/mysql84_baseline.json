@@ -177,6 +177,69 @@
       ]
     },
     {
+      "id": "P01-V84-AUTH-DEFAULTS",
+      "task": "#20",
+      "description": "Authentication defaults visible to clients. 8.4.0 removed default_authentication_plugin (1193) and disabled mysql_native_password; 8.0.46 still has the variable (caching_sha2_password, deprecation warning 1287) and the plugin ACTIVE. CobaltDB reports mysql_native_password, an ACTIVE native plugin and no authentication_policy.",
+      "steps": [
+        {"sql": "SELECT @@default_authentication_plugin", "order": "ordered", "mysql": {"error": {"code": 1193, "sqlstate": "HY000"}, "warnings": [{"level": "Error", "code": 1193}]}, "cobaltdb": {"rows": [["mysql_native_password"]]}, "mysql_versions": {"8.0": {"rows": [["caching_sha2_password"]], "warnings": [{"level": "Warning", "code": 1287}]}}},
+        {"sql": "SELECT @@authentication_policy", "order": "ordered", "mysql": {"rows": [["*,,"]]}, "cobaltdb": {"rows": [[null]]}},
+        {"sql": "SELECT PLUGIN_NAME, PLUGIN_STATUS FROM information_schema.PLUGINS WHERE PLUGIN_NAME = 'mysql_native_password'", "order": "ordered", "mysql": {"rows": [["mysql_native_password", "DISABLED"]]}, "cobaltdb": {"rows": [["mysql_native_password", "ACTIVE"]]}, "mysql_versions": {"8.0": {"rows": [["mysql_native_password", "ACTIVE"]]}}}
+      ]
+    },
+    {
+      "id": "P01-V84-REMOVED-VARIABLES",
+      "task": "#32",
+      "description": "System variables removed in 8.2.0/8.4.0 are unknown (1193) on 8.4 and deprecated (1287) on 8.0.46; restrict_fk_on_non_standard_key exists only on 8.4. CobaltDB answers unknown variables with NULL.",
+      "steps": [
+        {"sql": "SELECT @@expire_logs_days", "order": "ordered", "mysql": {"error": {"code": 1193, "sqlstate": "HY000"}, "warnings": [{"level": "Error", "code": 1193}]}, "cobaltdb": {"rows": [[null]]}, "mysql_versions": {"8.0": {"rows": [["0"]], "warnings": [{"level": "Warning", "code": 1287}]}}},
+        {"sql": "SELECT @@have_ssl", "order": "ordered", "mysql": {"error": {"code": 1193, "sqlstate": "HY000"}, "warnings": [{"level": "Error", "code": 1193}]}, "cobaltdb": {"rows": [["DISABLED"]]}, "mysql_versions": {"8.0": {"rows": [["YES"]], "warnings": [{"level": "Warning", "code": 1287}]}}},
+        {"sql": "SELECT @@binlog_transaction_dependency_tracking", "order": "ordered", "mysql": {"error": {"code": 1193, "sqlstate": "HY000"}, "warnings": [{"level": "Error", "code": 1193}]}, "cobaltdb": {"rows": [[null]]}, "mysql_versions": {"8.0": {"rows": [["COMMIT_ORDER"]], "warnings": [{"level": "Warning", "code": 1287}]}}},
+        {"sql": "SELECT @@restrict_fk_on_non_standard_key", "order": "ordered", "mysql": {"rows": [["1"]]}, "cobaltdb": {"rows": [[null]]}, "mysql_versions": {"8.0": {"error": {"code": 1193, "sqlstate": "HY000"}, "warnings": [{"level": "Error", "code": 1193}]}}}
+      ]
+    },
+    {
+      "id": "P01-V84-RESERVED-WORDS",
+      "task": "#32",
+      "description": "8.4.0 reserves QUALIFY and TABLESAMPLE and drops MASTER_BIND (reserved in 8.0); MANUAL is nonreserved since 8.4.11. CobaltDB accepts all four as column names.",
+      "steps": [
+        {"sql": "CREATE TABLE kw_qualify (qualify INT)", "mysql": {"error": {"code": 1064, "sqlstate": "42000"}, "warnings": [{"level": "Error", "code": 1064}]}, "cobaltdb": {"affected": 0}, "mysql_versions": {"8.0": {"affected": 0}}},
+        {"sql": "CREATE TABLE kw_tablesample (tablesample INT)", "mysql": {"error": {"code": 1064, "sqlstate": "42000"}, "warnings": [{"level": "Error", "code": 1064}]}, "cobaltdb": {"affected": 0}, "mysql_versions": {"8.0": {"affected": 0}}},
+        {"sql": "CREATE TABLE kw_master_bind (master_bind INT)", "expect": {"affected": 0}, "mysql_versions": {"8.0": {"error": {"code": 1064, "sqlstate": "42000"}, "warnings": [{"level": "Error", "code": 1064}]}}},
+        {"sql": "CREATE TABLE kw_manual (manual INT)", "expect": {"affected": 0}}
+      ]
+    },
+    {
+      "id": "P01-V84-SYNTAX-REMOVALS",
+      "task": "#32",
+      "description": "Syntax 8.4 refuses that 8.0.46 accepts with a deprecation warning (LOCK TABLES ... LOW_PRIORITY WRITE: 1287; $ starting an unquoted identifier: 1681), and a version comment without a space, which both references accept with warning 4164 and name by its expanded text. CobaltDB accepts all silently.",
+      "steps": [
+        {"sql": "CREATE TABLE lock_probe (id INT)", "expect": {"affected": 0}},
+        {"sql": "LOCK TABLES lock_probe LOW_PRIORITY WRITE", "mysql": {"error": {"code": 1064, "sqlstate": "42000"}, "warnings": [{"level": "Error", "code": 1064}]}, "cobaltdb": {"affected": 0}, "mysql_versions": {"8.0": {"affected": 0, "warnings": [{"level": "Warning", "code": 1287}]}}},
+        {"sql": "UNLOCK TABLES", "expect": {"affected": 0}},
+        {"sql": "SELECT 1 AS $a$", "order": "ordered", "mysql": {"error": {"code": 1064, "sqlstate": "42000"}, "warnings": [{"level": "Error", "code": 1064}]}, "cobaltdb": {"rows": [["1"]]}, "mysql_versions": {"8.0": {"rows": [["1"]], "warnings": [{"level": "Warning", "code": 1681}]}}},
+        {"sql": "SELECT 1 /*!80000+1*/", "order": "ordered", "mysql": {"columns": ["1 +1"], "rows": [["2"]], "warnings": [{"level": "Warning", "code": 4164}]}, "cobaltdb": {"columns": ["1 /*!80000+1"], "rows": [["2"]]}}
+      ]
+    },
+    {
+      "id": "P01-V84-DDL-RESTRICTIONS",
+      "task": "#32",
+      "description": "8.4.0 DDL restrictions: a foreign key to a non-unique key is 6125 (restrict_fk_on_non_standard_key=ON) and FLOAT AUTO_INCREMENT is 1063; 8.0.46 accepts both (the latter with warning 3856). CobaltDB accepts both without warnings.",
+      "steps": [
+        {"sql": "CREATE TABLE fk_parent (id INT PRIMARY KEY, k INT, KEY (k))", "expect": {"affected": 0}},
+        {"sql": "CREATE TABLE fk_child (k INT, CONSTRAINT fk_c FOREIGN KEY (k) REFERENCES fk_parent (k))", "mysql": {"error": {"code": 6125, "sqlstate": "HY000"}, "warnings": [{"level": "Error", "code": 6125}]}, "cobaltdb": {"affected": 0}, "mysql_versions": {"8.0": {"affected": 0}}},
+        {"sql": "CREATE TABLE ai_float (f FLOAT AUTO_INCREMENT PRIMARY KEY)", "mysql": {"error": {"code": 1063, "sqlstate": "42000"}, "warnings": [{"level": "Error", "code": 1063}]}, "cobaltdb": {"affected": 0}, "mysql_versions": {"8.0": {"affected": 0, "warnings": [{"level": "Warning", "code": 3856}]}}}
+      ]
+    },
+    {
+      "id": "P01-V8X-SAME-ON-BOTH",
+      "task": "#8",
+      "description": "Release-note changes of 8.1.0 (CURRENT_USER() as a VARCHAR default) and 8.2.0 (STR_TO_DATE range checks) that 8.0.46 shares with 8.4: the same on both references and CobaltDB.",
+      "steps": [
+        {"sql": "SELECT STR_TO_DATE('2021-11-31', '%Y-%m-%d')", "order": "ordered", "expect": {"rows": [[null]], "warnings": [{"level": "Warning", "code": 1411}]}},
+        {"sql": "CREATE TABLE def_user (id INT, u VARCHAR(288) DEFAULT (CURRENT_USER()))", "expect": {"affected": 0}}
+      ]
+    },
+    {
       "id": "P01-OBS-FRESH-SESSION",
       "task": "P01",
       "description": "Runner control: a case starts on fresh connections, so session state set by earlier cases (sql_mode '' in P01-INTEGER-RANGE-NONSTRICT, USE parity_second in P01-SCHEMA-NAMESPACE) is not inherited.",

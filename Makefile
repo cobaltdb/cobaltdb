@@ -1,5 +1,5 @@
 .PHONY: flaky-repeat
-.PHONY: build test clean install test-coverage coverage-gate coverage-gate-self-test bench lint staticcheck fmt fmt-check deps run-server run-cli docker-build docker-run race vuln gosec verify verify-security all mysql-diff-84
+.PHONY: build test clean install test-coverage coverage-gate coverage-gate-self-test bench lint staticcheck fmt fmt-check deps run-server run-cli docker-build docker-run race vuln gosec verify verify-security all mysql-diff-84 mysql-diff-80
 
 BINARY_SERVER=cobaltdb-server
 BINARY_CLI=cobaltdb-cli
@@ -115,6 +115,11 @@ deps:
 MYSQLDIFF_SCOPE ?= $(shell command -v systemd-run >/dev/null 2>&1 && echo systemd-run --user --scope -q -p MemoryMax=6G -p MemorySwapMax=0)
 mysql-diff-84:
 	@$(MYSQLDIFF_SCOPE) go test -tags mysqldiff -p 1 -count=1 -timeout 20m -run '^TestMySQLDifferential$$' -v ./test/
+
+# mysql-diff-80 runs the same fixture against MySQL 8.0.46 (the reference's
+# per-version expectations apply).
+mysql-diff-80:
+	@MYSQLDIFF_REFERENCE=8.0 $(MYSQLDIFF_SCOPE) go test -tags mysqldiff -p 1 -count=1 -timeout 20m -run '^TestMySQLDifferential$$' -v ./test/
 
 verify:
 	@echo "Running core verification..."

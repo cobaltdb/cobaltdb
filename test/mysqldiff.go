@@ -62,6 +62,10 @@ type DiffStep struct {
 	Expect    *DiffExpect `json:"expect,omitempty"`
 	MySQL     *DiffExpect `json:"mysql,omitempty"`
 	CobaltDB  *DiffExpect `json:"cobaltdb,omitempty"`
+	// MySQLVersions replaces the MySQL side for another reference than
+	// the default (8.4), keyed by reference name ("8.0"); see
+	// ResolveDiffStep.
+	MySQLVersions map[string]*DiffExpect `json:"mysql_versions,omitempty"`
 }
 
 // DiffExpect pins an observation. Absent rows and warnings mean none; an
@@ -201,8 +205,14 @@ func ValidateDiffFixture(f DiffFixture) error {
 			return fmt.Errorf("case %s: no steps", c.ID)
 		}
 		for i, s := range c.Steps {
-			if err := validateDiffStep(s); err != nil {
+			if err := validateDiffVersions(s); err != nil {
 				return fmt.Errorf("case %s step %d: %w", c.ID, i+1, err)
+			}
+			// Every reference must see a valid step.
+			for _, ref := range DiffReferenceNames() {
+				if err := validateDiffStep(ResolveDiffStep(s, ref)); err != nil {
+					return fmt.Errorf("case %s step %d (MySQL %s): %w", c.ID, i+1, ref, err)
+				}
 			}
 		}
 	}

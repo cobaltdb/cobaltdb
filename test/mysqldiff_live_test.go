@@ -39,10 +39,9 @@ import (
 )
 
 const (
-	// defaultDiffImage is the pullable OCI index of MySQL 8.4.13 (8.4.13.1
-	// by VERSION_WITH_UPDATE()). MYSQLDIFF_IMAGE overrides it, e.g. with a
-	// local image ID for offline runs.
-	defaultDiffImage   = "docker.io/library/mysql@sha256:dda33f32f0a2dce4cdbf3ffc3ea4db2a99d8f3fa4f22ad41986995f5b9fa46e5"
+	// The MySQL image comes from the reference (mysqldiff_reference.go);
+	// MYSQLDIFF_IMAGE overrides it, e.g. with a local image ID for offline
+	// runs.
 	defaultDiffFixture = "testdata/mysqldiff/mysql84_baseline.json"
 	diffDatabase       = "parity_probe"
 	diffStepTimeout    = 15 * time.Second
@@ -55,8 +54,9 @@ type diffSide struct {
 }
 
 type diffMeta struct {
-	Values map[string]*string `json:"values"`
-	Errors map[string]string  `json:"errors,omitempty"`
+	Values     map[string]*string    `json:"values"`
+	Errors     map[string]string     `json:"errors,omitempty"`
+	ErrorCodes map[string]*DiffError `json:"error_codes,omitempty"`
 }
 
 type diffCaseReport struct {
@@ -71,6 +71,8 @@ type diffCaseReport struct {
 }
 
 type diffReport struct {
+	Reference   string                 `json:"reference"`
+	Version     string                 `json:"mysql_exact_version"`
 	Started     string                 `json:"started"`
 	Image       string                 `json:"image"`
 	ImageID     string                 `json:"image_id"`
@@ -271,7 +273,20 @@ func diffOpenAndPing(t *testing.T, dsn string) *sql.DB {
 // read with its own query, so an unknown one is recorded as an error rather
 // than hiding the others.
 func diffMetadata(ctx context.Context, db *sql.DB) diffMeta {
-	m := diffMeta{Values: map[string]*string{}, Errors: map[string]string{}}
+	m := diffMeta{Values: map[string]*string{}, Errors: map[string]string{}, ErrorCodes: map[string]*DiffError{}}
+	// Read with the cases' database selected: without one, MySQL 8.0
+	// answers an unknown function with 1046 (no database selected) rather
+	// than 1305 (no such function).
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		m.Errors["connection"] = err.Error()
+		return m
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, "USE "+diffDatabase); err != nil {
+		m.Errors["USE "+diffDatabase] = err.Error()
+		return m
+	}
 	for _, expr := range []string{
 		"VERSION()", "VERSION_WITH_UPDATE()", "@@version_comment", "@@sql_mode",
 		"@@character_set_server", "@@collation_server", "@@character_set_database",
@@ -281,8 +296,12 @@ func diffMetadata(ctx context.Context, db *sql.DB) diffMeta {
 		"@@default_storage_engine", "@@lower_case_table_names",
 	} {
 		var v sql.NullString
-		if err := db.QueryRowContext(ctx, "SELECT "+expr).Scan(&v); err != nil {
+		if err := conn.QueryRowContext(ctx, "SELECT "+expr).Scan(&v); err != nil {
 			m.Errors[expr] = err.Error()
+			var me *mysql.MySQLError
+			if errors.As(err, &me) {
+				m.ErrorCodes[expr] = &DiffError{Code: me.Number, SQLState: string(me.SQLState[:]), Message: me.Message}
+			}
 			continue
 		}
 		if v.Valid {
@@ -485,17 +504,17 @@ func runDiffCase(t *testing.T, side *diffSide, c DiffCase) []*DiffObservation {
 }
 
 func TestMySQLDifferential(t *testing.T) {
+	ref, err := DiffReferenceByName(os.Getenv("MYSQLDIFF_REFERENCE"))
+	if err != nil {
+		t.Fatalf("FIXTURE: %v", err)
+	}
 	image := os.Getenv("MYSQLDIFF_IMAGE")
 	if image == "" {
-		image = defaultDiffImage
+		image = ref.Image
 	}
 	fixturePath := os.Getenv("MYSQLDIFF_FIXTURE")
 	if fixturePath == "" {
 		fixturePath = defaultDiffFixture
-	}
-	versionPrefix := os.Getenv("MYSQLDIFF_VERSION_PREFIX")
-	if versionPrefix == "" {
-		versionPrefix = "8.4."
 	}
 	fixture, err := LoadDiffFixture(fixturePath)
 	if err != nil {
@@ -506,6 +525,7 @@ func TestMySQLDifferential(t *testing.T) {
 	}
 
 	report := diffReport{
+		Reference: ref.Name,
 		Started:   time.Now().UTC().Format(time.RFC3339),
 		Image:     image,
 		Fixture:   fixturePath,
@@ -538,15 +558,17 @@ func TestMySQLDifferential(t *testing.T) {
 		}
 		report.Meta[side.name] = diffMetadata(ctx, side.db)
 	}
-	// The reference must be the version under test, with the update
-	// component visible (MySQL 8.4.13+: VERSION_WITH_UPDATE()).
+	// The server must be the reference's release, reporting the update
+	// component where the release has it (8.4.13+: VERSION_WITH_UPDATE())
+	// and refusing the function (1305) where it does not (8.0).
 	myMeta := report.Meta["mysql"]
-	if v := myMeta.Values["VERSION()"]; v == nil || !strings.HasPrefix(*v, versionPrefix) {
-		t.Fatalf("INFRA: MySQL VERSION() is %s, want prefix %s", diffMetaText(v), versionPrefix)
+	exact, err := ref.CheckIdentity(myMeta.Values["VERSION()"], myMeta.Values["VERSION_WITH_UPDATE()"],
+		myMeta.ErrorCodes["VERSION_WITH_UPDATE()"])
+	if err != nil {
+		t.Fatalf("INFRA: MySQL %s reference: %v", ref.Name, err)
 	}
-	if v := myMeta.Values["VERSION_WITH_UPDATE()"]; v == nil {
-		t.Fatalf("INFRA: MySQL VERSION_WITH_UPDATE() not recorded: %v", myMeta.Errors["VERSION_WITH_UPDATE()"])
-	}
+	report.Version = exact
+	t.Logf("REFERENCE MySQL %s: server reports %s (image %s)", ref.Name, exact, image)
 	if v := report.Meta["cobaltdb"].Values["VERSION()"]; v == nil || !strings.Contains(*v, "CobaltDB") {
 		t.Fatalf("INFRA: CobaltDB VERSION() is %s", diffMetaText(v))
 	}
@@ -557,7 +579,8 @@ func TestMySQLDifferential(t *testing.T) {
 
 	var failed []string
 	known, passed := 0, 0
-	for _, c := range fixture.Cases {
+	for _, source := range fixture.Cases {
+		c := ResolveDiffCase(source, ref.Name)
 		myObs := runDiffCase(t, my, c)
 		cobObs := runDiffCase(t, cob, c)
 		findings := EvaluateDiffCase(c, myObs, cobObs)
@@ -573,7 +596,7 @@ func TestMySQLDifferential(t *testing.T) {
 			if cr.Known {
 				label = "known difference observed as pinned"
 			}
-			t.Logf("CASE %s (%s) PASS: %s", c.ID, c.Task, label)
+			t.Logf("CASE [MySQL %s] %s (%s) PASS: %s", ref.Name, c.ID, c.Task, label)
 			for i, s := range c.Steps {
 				if s.MySQL != nil {
 					t.Logf("  step %d %s\n    mysql:    %s\n    cobaltdb: %s", i+1, s.SQL, diffBrief(myObs[i]), diffBrief(cobObs[i]))
@@ -582,7 +605,7 @@ func TestMySQLDifferential(t *testing.T) {
 			continue
 		}
 		failed = append(failed, c.ID)
-		t.Errorf("CASE %s (%s) FAIL", c.ID, c.Task)
+		t.Errorf("CASE [MySQL %s] %s (%s) FAIL", ref.Name, c.ID, c.Task)
 		for _, f := range findings {
 			t.Errorf("  %s", f)
 		}
@@ -592,7 +615,7 @@ func TestMySQLDifferential(t *testing.T) {
 		}
 	}
 	report.Summary = map[string]interface{}{
-		"cases": len(fixture.Cases), "passed": passed, "known_differences": known, "failed_cases": failed,
+		"reference": ref.Name, "mysql_exact_version": exact, "cases": len(fixture.Cases), "passed": passed, "known_differences": known, "failed_cases": failed,
 	}
 	if path := os.Getenv("MYSQLDIFF_REPORT"); path != "" {
 		data, _ := json.MarshalIndent(report, "", "  ")
@@ -602,7 +625,7 @@ func TestMySQLDifferential(t *testing.T) {
 			t.Logf("report written to %s", path)
 		}
 	}
-	t.Logf("SUMMARY cases=%d passed=%d known_differences=%d failed=%v", len(fixture.Cases), passed, known, failed)
+	t.Logf("SUMMARY reference=%s mysql=%s cases=%d passed=%d known_differences=%d failed=%v", ref.Name, exact, len(fixture.Cases), passed, known, failed)
 }
 
 func diffMetaText(v *string) string {

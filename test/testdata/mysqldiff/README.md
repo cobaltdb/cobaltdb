@@ -1,20 +1,37 @@
-# MySQL 8.4 differential baseline
+# MySQL differential baseline
 
-The baseline (P01, task #7 of `docs/agents/mysql-8.x-compatibility-roadmap.md`)
-runs the cases in `mysql84_baseline.json` against a fresh MySQL 8.4 server and a
-freshly built `cobaltdb-server`, then compares what each one does.
+The baseline (P01, tasks #7 and #8 of
+`docs/agents/mysql-8.x-compatibility-roadmap.md`) runs the cases in
+`mysql84_baseline.json` against a fresh MySQL server of a pinned reference
+release and a freshly built `cobaltdb-server`, then compares what each one does.
+
+| Reference | Command | Image (Official Image index) | Server reports |
+| --- | --- | --- | --- |
+| 8.4 (default) | `make mysql-diff-84` | `docker.io/library/mysql@sha256:dda33f32f0a2dce4cdbf3ffc3ea4db2a99d8f3fa4f22ad41986995f5b9fa46e5` | `VERSION()` 8.4.13, `VERSION_WITH_UPDATE()` 8.4.13.1 |
+| 8.0 | `make mysql-diff-80` | `docker.io/library/mysql@sha256:7dcddc01f13bab2f15cde676d44d01f61fc9f99fe7785e86196dfc07d358ae2b` | `VERSION()` 8.0.46 (the final 8.0 release; no `VERSION_WITH_UPDATE()`) |
+
+The runner starts containers with `--pull=never`, so pull each image once first:
 
 ```bash
+docker pull docker.io/library/mysql@sha256:dda33f32f0a2dce4cdbf3ffc3ea4db2a99d8f3fa4f22ad41986995f5b9fa46e5
+docker pull docker.io/library/mysql@sha256:7dcddc01f13bab2f15cde676d44d01f61fc9f99fe7785e86196dfc07d358ae2b
 make mysql-diff-84
+make mysql-diff-80
 # keep the full JSON report (observations of both servers, metadata):
-MYSQLDIFF_REPORT=$PWD/mysqldiff-report.json make mysql-diff-84
+MYSQLDIFF_REPORT=$PWD/mysqldiff-report.json make mysql-diff-80
 ```
+
+Each run reports its reference and the exact server version in its log
+(`REFERENCE MySQL 8.0: server reports 8.0.46`), its `SUMMARY` line and the
+report's `reference` and `mysql_exact_version` fields, so the two references
+stay separate.
 
 The target runs `go test -tags mysqldiff -run '^TestMySQLDifferential$' -v ./test/`
 in a `systemd-run` scope (MemoryMax=6G, no swap) when one is available. Without the
 `mysqldiff` build tag the live test is not compiled. The default suite
-(`go test ./test/`) runs only the comparator's unit tests
-(`test/mysqldiff_test.go`), which need no Docker.
+(`go test ./test/`) runs only the comparator's and reference rules' unit tests
+(`test/mysqldiff_test.go`, `test/mysqldiff_reference_test.go`), which need no
+Docker.
 
 ## What a run does
 
@@ -36,8 +53,14 @@ in a `systemd-run` scope (MemoryMax=6G, no swap) when one is available. Without 
 4. It creates database `parity_probe` on both servers and records each server's
    metadata: `VERSION()`, `VERSION_WITH_UPDATE()`, `@@sql_mode`, character sets
    and collations, time zones, isolation, autocommit and more. A value a server
-   lacks is recorded as an error. MySQL must report a `VERSION()` starting with
-   `8.4.` and must report `VERSION_WITH_UPDATE()`.
+   lacks is recorded as an error, with its code. The server's identity must
+   match the reference (`DiffReference.CheckIdentity`). `VERSION()` must be of
+   the reference's series. On 8.4.13 and later, `VERSION_WITH_UPDATE()` must
+   return an update of that version, which is reported as the exact version.
+   On releases without the function (8.0, 8.4.0-8.4.12) it must fail with 1305,
+   and `VERSION()` is the exact version. The metadata is read with
+   `parity_probe` selected, because without a default database 8.0 answers the
+   unknown function with 1046.
 5. It runs every case on fresh connections (`USE parity_probe`), MySQL first and
    then CobaltDB, through `github.com/go-sql-driver/mysql` with the same DSN
    parameters on both: `collation=utf8mb4_0900_ai_ci&tls=false`, and no
@@ -70,6 +93,13 @@ optional `timeout_ms` (default 15 s), and exactly one of:
 - `mysql` + `cobaltdb`: a pinned difference. Each server must match its own
   expectation, and the two observations must differ.
 
+These hold MySQL 8.4's answer. A step whose answer differs on another reference
+adds `mysql_versions`, for example `{"8.0": {"affected": 0, "warnings": [...]}}`.
+That expectation replaces the MySQL side on that reference only. If it equals
+CobaltDB's expectation, the step becomes a shared expectation there; otherwise
+it is a pinned difference (`ResolveDiffStep`). Every step must be valid on every
+reference. Overrides name only known non-default references.
+
 An expectation lists `error` (`code`, `sqlstate`), `rows` (JSON `null` is SQL
 NULL), `affected`, `warnings` (`level`, `code`) and optionally `columns`. Absent
 rows or warnings mean none.
@@ -99,10 +129,92 @@ with a `FIXTURE:` message.
 
 | Variable | Default |
 | --- | --- |
-| `MYSQLDIFF_IMAGE` | `docker.io/library/mysql@sha256:dda33f32f0a2dce4cdbf3ffc3ea4db2a99d8f3fa4f22ad41986995f5b9fa46e5` (MySQL 8.4.13, `VERSION_WITH_UPDATE()` 8.4.13.1). It must be present locally: `docker pull` it first. For offline runs, give a local image ID, e.g. `sha256:a0225d1ea6631c8bc2385dc4c2faba17bbf1834ecf369e1659a9a382bd8d5dd7` (the 8.4.13.0 image of the roadmap's original observations). |
+| `MYSQLDIFF_REFERENCE` | `8.4`; `8.0` selects MySQL 8.0.46 (`make mysql-diff-80` sets it) |
+| `MYSQLDIFF_IMAGE` | the reference's image (table above). It must be present locally. For offline runs, give a local image ID of the same series, e.g. `sha256:a0225d1ea6631c8bc2385dc4c2faba17bbf1834ecf369e1659a9a382bd8d5dd7` (the 8.4.13.0 image of the roadmap's original observations). An image of another series fails the identity check. |
 | `MYSQLDIFF_FIXTURE` | `testdata/mysqldiff/mysql84_baseline.json` (relative to `test/`) |
-| `MYSQLDIFF_VERSION_PREFIX` | `8.4.` |
 | `MYSQLDIFF_REPORT` | unset; a path to write the JSON report to |
 | `MYSQLDIFF_KEEP` | unset; set it to keep the MySQL container and its data volume for inspection (remove them with `docker rm -f --volumes <name>`) |
 
-Task #8 adds MySQL 8.0 and intermediate versions.
+## MySQL version matrix (8.0.46 to 8.4)
+
+Live results come from `make mysql-diff-80` and `make mysql-diff-84` against the
+pins above, run on 2026-12-06 against cobaltdb-server built from this tree.
+They are pinned in the fixture cases named here, so a rerun shows any change.
+The 8.1.0-8.3.0 rows are source-reviewed only: no live reference runs for them.
+They name the release whose notes introduced the change; the 8.0.46 and 8.4
+pins show only where it ended up.
+
+Kinds:
+
+- **MySQL-version difference**: 8.0.46 and 8.4 answer differently.
+- **CobaltDB difference**: CobaltDB answers differently from the reference named.
+- **Documentation-only**: no CobaltDB-visible effect was tested, or the feature
+  is outside the Classic SQL surface.
+
+Evidence:
+
+- **live**: pinned in the fixture and checked on every run.
+- **live probe**: observed once on both pins but not pinned, because its rows
+  vary.
+- **source**: official release notes or manual only.
+
+### Pinned on both references
+
+| Change (introduced) | MySQL 8.0.46 | MySQL 8.4.13 | CobaltDB | Kind | Evidence | Case | Owner |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The nine roadmap differences | same as 8.4 | as in the roadmap | as in the roadmap | CobaltDB difference (both) | live | the nine roadmap cases | #9-#14, #15-18, #22, #28 |
+| `@@default_authentication_plugin` removed (8.4.0) | `caching_sha2_password`, warning 1287 | 1193 | `mysql_native_password` | both | live | P01-V84-AUTH-DEFAULTS | #20 |
+| `mysql_native_password` disabled by default (8.4.0; deprecated 8.1.0, optional 8.2.0) | PLUGINS: ACTIVE | PLUGINS: DISABLED | ACTIVE | both | live | P01-V84-AUTH-DEFAULTS | #20 |
+| `@@authentication_policy` | `*,,` | `*,,` | NULL | CobaltDB difference (both) | live | P01-V84-AUTH-DEFAULTS | #20 |
+| `expire_logs_days` removed (8.2.0) | `0`, warning 1287 | 1193 | NULL | both | live | P01-V84-REMOVED-VARIABLES | #32 |
+| `have_ssl` removed (8.4.0) | `YES`, warning 1287 | 1193 | `DISABLED` | both | live | P01-V84-REMOVED-VARIABLES | #32 |
+| `binlog_transaction_dependency_tracking` removed (8.4.0; deprecated 8.2.0) | `COMMIT_ORDER`, warning 1287 | 1193 | NULL | both | live | P01-V84-REMOVED-VARIABLES | #32 |
+| `restrict_fk_on_non_standard_key` added (8.4.0) | 1193 | `1` | NULL | both | live | P01-V84-REMOVED-VARIABLES | #32 |
+| QUALIFY, TABLESAMPLE reserved (8.4.0) | accepted as column names | 1064 | accepted | both | live | P01-V84-RESERVED-WORDS | #32 |
+| MASTER_BIND no longer a keyword (8.4.0) | 1064 | accepted | accepted | MySQL-version difference | live | P01-V84-RESERVED-WORDS | - |
+| MANUAL nonreserved (reserved in 8.4.0, nonreserved since 8.4.11) | accepted | accepted | accepted | none on these pins | live | P01-V84-RESERVED-WORDS | - |
+| `LOCK TABLES ... LOW_PRIORITY WRITE` a syntax error (8.4.0) | accepted, warning 1287 | 1064 | accepted | both | live | P01-V84-SYNTAX-REMOVALS | #32 |
+| `$` starting an unquoted identifier (8.1.0 notes: several `$` a syntax error) | `$a$` accepted, warning 1681 | `$a$` 1064 | accepted | both | live | P01-V84-SYNTAX-REMOVALS | #32 |
+| Version comment right after the version number deprecated (8.1.0) | warning 4164, column `1 +1` | warning 4164, column `1 +1` | no warning, column `1 /*!80000+1` | CobaltDB difference (both) | live | P01-V84-SYNTAX-REMOVALS | #32 |
+| Foreign key to a non-unique key refused (8.4.0) | accepted | 6125 | accepted | both | live | P01-V84-DDL-RESTRICTIONS | #32 |
+| FLOAT/DOUBLE AUTO_INCREMENT refused (8.4.0) | accepted, warning 3856 | 1063 | accepted | both | live | P01-V84-DDL-RESTRICTIONS | #32 |
+| STR_TO_DATE range checks (8.2.0 notes) | NULL, warning 1411 | NULL, warning 1411 | NULL, warning 1411 | none on these pins (8.0.46 has it too) | live | P01-V8X-SAME-ON-BOTH | - |
+| CURRENT_USER() as a VARCHAR default (8.1.0) | accepted | accepted | accepted | none on these pins (8.0.46 accepts it too) | live | P01-V8X-SAME-ON-BOTH | - |
+| `SHOW MASTER STATUS` removed, `SHOW BINARY LOG STATUS` added (8.2.0 added; 8.4.0 removed) | MASTER: binlog row; BINARY LOG: 1064 | MASTER: 1064; BINARY LOG: binlog row | both: empty result with MySQL's columns | both | live probe (binlog positions vary, not pinned) | - | #32 |
+
+### Source-reviewed only (8.1.0-8.3.0, 8.4.0)
+
+Sources: [8.1.0](https://dev.mysql.com/doc/relnotes/mysql/8.4/en/news-8-1-0.html),
+[8.2.0](https://dev.mysql.com/doc/relnotes/mysql/8.4/en/news-8-2-0.html),
+[8.3.0](https://dev.mysql.com/doc/relnotes/mysql/8.4/en/news-8-3-0.html),
+[8.4.0](https://dev.mysql.com/doc/relnotes/mysql/8.4/en/news-8-4-0.html),
+[What is new in 8.4](https://dev.mysql.com/doc/refman/8.4/en/mysql-nutshell.html),
+[8.4 keywords](https://dev.mysql.com/doc/refman/8.4/en/keywords.html),
+[8.0.46](https://dev.mysql.com/doc/relnotes/mysql/8.0/en/news-8-0-46.html)
+(2026-04-21; its notes list no changes in these categories).
+
+| Release | Change | Kind | Evidence | Owner |
+| --- | --- | --- | --- | --- |
+| 8.1.0 | `EXPLAIN FORMAT=JSON INTO @var` | documentation-only (EXPLAIN output not compared) | source | - |
+| 8.1.0 | `mysql` client comments on by default; `--tls-sni-servername`; automatic reconnect (`MYSQL_OPT_RECONNECT`) deprecated | documentation-only (client tools) | source | - |
+| 8.2.0 | Client library defaults to `mysql_native_password` when the server lacks pluggable authentication | documentation-only (client side) | source | #20 |
+| 8.2.0 | `WAIT_UNTIL_SQL_THREAD_AFTER_GTIDS()` removed | documentation-only (not tested) | source | - |
+| 8.2.0 | `Com_show_master_status` renamed `Com_show_binary_log_status`; `RESET MASTER`, `SHOW MASTER LOGS`, `PURGE MASTER LOGS` deprecated (removed in 8.4.0) | documentation-only (not tested) | source | #29/#30 |
+| 8.2.0 | `%`/`_` wildcards in database-level grants deprecated | documentation-only (not tested) | source | - |
+| 8.2.0 | `EXPLAIN ... FOR SCHEMA` | documentation-only (EXPLAIN output not compared) | source | - |
+| 8.2.0 | `INFORMATION_SCHEMA.PROCESSLIST` deprecated | documentation-only (not tested) | source | #22 |
+| 8.3.0 | `FLUSH HOSTS` removed | documentation-only (not tested) | source | - |
+| 8.3.0 | `explain_json_format_version` added; `binlog_transaction_dependency_tracking` default WRITESET | documentation-only (not tested) | source | - |
+| 8.3.0 | `COM_PROCESS_KILL`, `COM_PROCESS_INFO`, `COM_REFRESH`, `COM_SHUTDOWN` and their C API functions removed, then restored in 8.4.0 | documentation-only (not observable through go-sql-driver) | source | #31 |
+| 8.4.0 | Replication statements removed (`START SLAVE`, `SHOW SLAVE STATUS`, `CHANGE MASTER TO`, `RESET MASTER`, ...) | documentation-only (not tested) | source | #29/#30 |
+| 8.4.0 | `INFORMATION_SCHEMA.TABLESPACES` removed; `ENGINE` refused in `DROP/ALTER TABLESPACE` | documentation-only (not tested) | source | - |
+| 8.4.0 | Column prefixes in a partitioning key refused | documentation-only (not tested) | source | #26 |
+| 8.4.0 | `SET_USER_ID` in GRANT a syntax error | documentation-only (not tested) | source | - |
+| 8.4.0 | EXPLAIN no longer schema-qualifies aliased tables | documentation-only (EXPLAIN output not compared) | source | - |
+| 8.4.0 | InnoDB server defaults changed (adaptive hash index off, `innodb_io_capacity`, `innodb_log_buffer_size`, ...) | documentation-only (storage engine internals) | source | - |
+| 8.4.13 | `VERSION_WITH_UPDATE()` / `@@version_with_update` report the four-part version | MySQL-version difference (8.4.13: 8.4.13.1; 8.0.46: 1305; CobaltDB: 1305) | live (identity check of every run) | - |
+
+The authentication handshake plugin is not compared. The runner authenticates
+as MySQL's root account with go-sql-driver and does not record the plugin
+announced in the handshake. Authentication rows cover the server variables and
+`information_schema.PLUGINS` only. Packet-level evidence belongs to #20.
