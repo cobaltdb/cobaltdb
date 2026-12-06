@@ -1442,6 +1442,11 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	// too: the catalog's own consumers (a derived UNION's right side,
 	// catalog_union_stream.go), which scan with the lock held.
 	sink := cat.boundRowSink(stmt)
+	// Names nested subqueries read from an outer scope are resolved before
+	// any rewrite or shortcut reads rows (catalog_outer_ambiguity.go).
+	if err := cat.checkNestedOuterAmbiguity(stmt); err != nil {
+		return nil, nil, err
+	}
 	if stmt.Rollup && len(stmt.GroupBy) > 0 {
 		return cat.selectRollup(stmt, args)
 	}

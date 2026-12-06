@@ -958,12 +958,28 @@ func (cat *Catalog) derivedColumnNames(sel *query.SelectStmt) ([]string, bool) {
 }
 
 func (cat *Catalog) expandDerivedStars(sel *query.SelectStmt) ([]string, bool) {
+	return expandDerivedStarsWith(sel, func(r *query.TableRef) ([]string, bool) {
+		def, ok := cat.resolveJoinTableDef(r)
+		if !ok || def == nil {
+			return nil, false
+		}
+		names := make([]string, len(def.Columns))
+		for i, c := range def.Columns {
+			names[i] = c.Name
+		}
+		return names, true
+	})
+}
+
+// expandDerivedStarsWith is expandDerivedStars with the sources' column
+// names given by resolve.
+func expandDerivedStarsWith(sel *query.SelectStmt, resolve func(*query.TableRef) ([]string, bool)) ([]string, bool) {
 	if sel.From == nil {
 		return nil, false
 	}
 	type source struct {
 		ref  *query.TableRef
-		cols []ColumnDef
+		cols []string
 	}
 	var sources []source
 	refs := []*query.TableRef{sel.From}
@@ -974,11 +990,11 @@ func (cat *Catalog) expandDerivedStars(sel *query.SelectStmt) ([]string, bool) {
 		refs = append(refs, j.Table)
 	}
 	for _, r := range refs {
-		def, ok := cat.resolveJoinTableDef(r)
-		if !ok || def == nil {
+		cols, ok := resolve(r)
+		if !ok {
 			return nil, false
 		}
-		sources = append(sources, source{ref: r, cols: def.Columns})
+		sources = append(sources, source{ref: r, cols: cols})
 	}
 	var names []string
 	for _, col := range sel.Columns {
@@ -1002,9 +1018,7 @@ func (cat *Catalog) expandDerivedStars(sel *query.SelectStmt) ([]string, bool) {
 				continue
 			}
 			matched = true
-			for _, c := range src.cols {
-				names = append(names, c.Name)
-			}
+			names = append(names, src.cols...)
 		}
 		if !matched {
 			return nil, false

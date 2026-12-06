@@ -164,7 +164,7 @@ Evidence:
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | The roadmap differences still open | same as 8.4 | as in the roadmap | as in the roadmap | CobaltDB difference (both) | live | the roadmap cases but P01-UNIQUE-PREFIX and P01-DEEP-CORRELATION | #9, #12-#14, #15-18, #22, #28 |
 | UNIQUE key on a column prefix (closed by #10) | 1062 for a shared prefix; REPLACE 2, ODKU 2 affected rows | same | same | none (shared expectation) | live | P01-UNIQUE-PREFIX | #10 |
-| Unqualified outer references in nested subqueries (closed by #11) | nearest scope: 1, 2 two and three levels up; IN/EXISTS through a FROM-bearing scope; 1052 for a name two outer tables share, 1054 for none | same | same | none (shared expectation) | live | P01-DEEP-CORRELATION | #11 |
+| Unqualified outer references in nested subqueries (closed by #11) | nearest scope: 1, 2 two and three levels up; IN/EXISTS through a FROM-bearing scope; 1052 for a name two outer tables share, also with no row read (WHERE 1=0) unless a nearer scope has it, 1054 for none | same | same | none (shared expectation) | live | P01-DEEP-CORRELATION | #11 |
 | Column type of a scalar subquery reading an outer column | INT (the outer column's type) | INT | BIGINT, same rows | CobaltDB difference (both) | live | P01-SUBQUERY-OUTER-TYPES | #36 |
 | `@@default_authentication_plugin` removed (8.4.0) | `caching_sha2_password`, warning 1287 | 1193 | `mysql_native_password` | both | live | P01-V84-AUTH-DEFAULTS | #20 |
 | `mysql_native_password` disabled by default (8.4.0; deprecated 8.1.0, optional 8.2.0) | PLUGINS: ACTIVE | PLUGINS: DISABLED | ACTIVE | both | live | P01-V84-AUTH-DEFAULTS | #20 |

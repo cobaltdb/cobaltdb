@@ -68,7 +68,7 @@
     {
       "id": "P01-DEEP-CORRELATION",
       "task": "#11",
-      "description": "Unqualified outer references in nested subqueries resolve in the nearest scope that has the column (shared since #11; the bare roadmap statement's INT/BIGINT column type is P01-SUBQUERY-OUTER-TYPES, #36): two and three levels up, through a FROM-bearing scope in IN and EXISTS, a nearer table's column shadowing the outer one, 1052 for a name two outer tables share and 1054 for a name no scope has.",
+      "description": "Unqualified outer references in nested subqueries resolve in the nearest scope that has the column (shared since #11; the bare roadmap statement's INT/BIGINT column type is P01-SUBQUERY-OUTER-TYPES, #36): two and three levels up, through a FROM-bearing scope in IN and EXISTS, a nearer table's column shadowing the outer one, 1052 for a name two outer tables share (also when no row is read: WHERE 1=0, #11 audit) unless a nearer scope has it, and 1054 for a name no scope has.",
       "steps": [
         {"sql": "CREATE TABLE deep_probe (id INT PRIMARY KEY, label VARCHAR(20))", "expect": {"affected": 0}},
         {"sql": "INSERT INTO deep_probe VALUES (1,'one'), (2,'two')", "expect": {"affected": 2}},
@@ -81,6 +81,11 @@
         {"sql": "SELECT (SELECT (SELECT label) FROM deep_other WHERE cid = 3) FROM deep_probe ORDER BY id", "order": "ordered", "expect": {"rows": [["z"], ["z"]]}},
         {"sql": "SELECT (SELECT (SELECT id)) FROM deep_probe p, deep_probe q WHERE p.id = q.id", "order": "ordered",
          "expect": {"error": {"code": 1052, "sqlstate": "23000"}, "warnings": [{"level": "Error", "code": 1052}]}},
+        {"sql": "SELECT (SELECT (SELECT id)) AS v FROM deep_probe p, deep_probe q WHERE 1=0", "order": "ordered",
+         "expect": {"error": {"code": 1052, "sqlstate": "23000"}, "warnings": [{"level": "Error", "code": 1052}]}},
+        {"sql": "SELECT (SELECT id) AS v FROM deep_probe p, deep_probe q WHERE 1=0", "order": "ordered",
+         "expect": {"error": {"code": 1052, "sqlstate": "23000"}, "warnings": [{"level": "Error", "code": 1052}]}},
+        {"sql": "SELECT (SELECT (SELECT label) FROM deep_other WHERE cid = 3) AS v FROM deep_probe p, deep_probe q WHERE 1=0", "order": "ordered", "expect": {"rows": []}},
         {"sql": "SELECT (SELECT (SELECT nosuch)) FROM deep_probe", "order": "ordered",
          "expect": {"error": {"code": 1054, "sqlstate": "42S22"}, "warnings": [{"level": "Error", "code": 1054}]}}
       ]
