@@ -58,7 +58,9 @@ func uniquePrefixModes(t *testing.T, f func(t *testing.T, db *engine.DB, ctx con
 func runUniquePrefixSteps(t *testing.T, db *engine.DB, ctx context.Context, steps []uniquePrefixStep) {
 	t.Helper()
 	for _, s := range steps {
-		if strings.HasPrefix(s.sql, "SELECT") || strings.HasPrefix(s.sql, "SHOW") {
+		// CHECK TABLE returns its status as rows: compared like a query's
+		// (run through Exec, its rows were never looked at).
+		if strings.HasPrefix(s.sql, "SELECT") || strings.HasPrefix(s.sql, "SHOW") || strings.HasPrefix(s.sql, "CHECK") {
 			if got := rowsToStr(t, db, ctx, s.sql); got != s.rows {
 				t.Errorf("%s:\n got %q\nwant %q", s.sql, got, s.rows)
 			}
@@ -193,6 +195,30 @@ func TestUniquePrefixFailedBatchRetrySameTable(t *testing.T) {
 			{sql: "INSERT INTO t VALUES (8, 'qrs-2', 5)", affected: 1},
 			{sql: "SELECT id, s, n FROM t ORDER BY id", rows: "3|abc-three|1;7|xyz-3|4;8|qrs-2|5"},
 			{sql: "SELECT id FROM t WHERE s = 'qrs-2'", rows: "8"},
+			{sql: "CHECK TABLE t", rows: "cobaltdb.t|check|status|OK"},
+		})
+	})
+}
+
+// The same with an ordinary whole-value UNIQUE key and no prefix key
+// (#33): the direct path's undo restored the rows but left the earlier
+// rows' unique entries, so an empty table refused the value for good.
+func TestUniqueFailedBatchRetrySameTable(t *testing.T) {
+	uniquePrefixModes(t, func(t *testing.T, db *engine.DB, ctx context.Context) {
+		runUniquePrefixSteps(t, db, ctx, []uniquePrefixStep{
+			{sql: "CREATE TABLE t (id INT PRIMARY KEY, s VARCHAR(20), UNIQUE KEY u (s))", affected: -1},
+			{sql: "INSERT INTO t VALUES (1, 'x'), (2, 'x')", dup: "Duplicate entry 'x' for key 't.u'"},
+			{sql: "SELECT COUNT(*) FROM t", rows: "0"},
+			{sql: "CHECK TABLE t", rows: "cobaltdb.t|check|status|OK"},
+			{sql: "INSERT INTO t VALUES (3, 'x')", affected: 1},
+			{sql: "INSERT INTO t VALUES (4, 'y'), (5, 'z'), (6, 'y')", dup: "Duplicate entry 'y' for key 't.u'"},
+			{sql: "SELECT COUNT(*) FROM t", rows: "1"},
+			{sql: "INSERT INTO t VALUES (7, 'y')", affected: 1},
+			{sql: "INSERT INTO t VALUES (8, 'z')", affected: 1},
+			{sql: "SELECT id, s FROM t ORDER BY id", rows: "3|x;7|y;8|z"},
+			{sql: "SELECT id FROM t WHERE s = 'z'", rows: "8"},
+			{sql: "SELECT id FROM t WHERE s = 'x'", rows: "3"},
+			{sql: "INSERT INTO t VALUES (9, 'z')", dup: "Duplicate entry 'z' for key 't.u'"},
 			{sql: "CHECK TABLE t", rows: "cobaltdb.t|check|status|OK"},
 		})
 	})
