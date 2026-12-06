@@ -105,10 +105,12 @@ func innerSourceLacksColumn(innerTables map[string]bool, table, column string) b
 
 // outerQualifiedValue is the outer row's value of table.column matched by
 // the column's source table, or nil when no outer column is that one. A
-// single table's row carries no source names (sourceTbl is set for joined
-// rows only); its column is then matched by name, as the substitution of a
-// qualifier no inner source has always matched it.
-func outerQualifiedValue(e *query.QualifiedIdentifier, outerRow []interface{}, outerColumns []ColumnDef) query.Expression {
+// single source's row carries no source names (sourceTbl is set for joined
+// rows only): its column is matched by name only when table is the name
+// that source is visible by in the query whose row it is (its alias, else
+// its name: pushOuterSource), as `qz.x` over `FROM qa p` or `qa.x` over
+// `FROM qa p` name no outer source and stay unknown (MySQL's 1054).
+func outerQualifiedValue(e *query.QualifiedIdentifier, outerRow []interface{}, outerColumns []ColumnDef, innerTables map[string]bool) query.Expression {
 	named := false
 	for i, col := range outerColumns {
 		if col.sourceTbl != "" {
@@ -118,7 +120,7 @@ func outerQualifiedValue(e *query.QualifiedIdentifier, outerRow []interface{}, o
 			return outerValueExpr(&outerColumns[i], outerRow[i])
 		}
 	}
-	if named {
+	if named || !innerTables[outerSourceKey+"visible\x00"+toLowerFast(e.Table)] {
 		return nil
 	}
 	for i, col := range outerColumns {
@@ -127,4 +129,60 @@ func outerQualifiedValue(e *query.QualifiedIdentifier, outerRow []interface{}, o
 		}
 	}
 	return nil
+}
+
+// qualifiedOuterKeys is qualifiedSourceKeys plus, when the outer row is a
+// single source's, outerSourceKey + "visible\x00" + the name it is visible
+// by. Nested queries' resolutions keep it (resolveOuterRefsInNestedQuery
+// copies unprefixed keys): their outer row is the same one.
+func (c *Catalog) qualifiedOuterKeys(subquery *query.SelectStmt) map[string]bool {
+	keys := c.qualifiedSourceKeys(subquery)
+	if keys == nil {
+		return nil
+	}
+	if name := c.currentOuterSource(); name != "" {
+		keys[outerSourceKey+"visible\x00"+name] = true
+	}
+	return keys
+}
+
+// pushOuterSource records, for the calling goroutine until the returned
+// function runs, the name stmt's single FROM source is visible by (its
+// alias, else its name), or "" for a statement of several sources or none.
+// A SELECT evaluates its rows - and substitutes them into its subqueries -
+// inside its own selectLockedInternal call, so the innermost entry names
+// the source of the row being substituted.
+func (c *Catalog) pushOuterSource(stmt *query.SelectStmt) func() {
+	name := ""
+	if stmt != nil && stmt.From != nil && len(stmt.Joins) == 0 {
+		name = stmt.From.Alias
+		if name == "" {
+			name = stmt.From.Name
+		}
+		name = toLowerFast(name)
+	}
+	gid := goroutineID()
+	v, _ := c.outerSources.LoadOrStore(gid, new([]string))
+	stack := v.(*[]string)
+	*stack = append(*stack, name)
+	return func() {
+		*stack = (*stack)[:len(*stack)-1]
+		if len(*stack) == 0 {
+			c.outerSources.Delete(gid)
+		}
+	}
+}
+
+// currentOuterSource is the innermost pushOuterSource name of the calling
+// goroutine ("" when none).
+func (c *Catalog) currentOuterSource() string {
+	v, ok := c.outerSources.Load(goroutineID())
+	if !ok {
+		return ""
+	}
+	stack := *v.(*[]string)
+	if len(stack) == 0 {
+		return ""
+	}
+	return stack[len(stack)-1]
 }

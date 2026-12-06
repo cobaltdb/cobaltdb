@@ -50,6 +50,14 @@ var qualifiedFallbackAccepted = []struct{ sql, want string }{
 	{`SELECT x FROM qa WHERE 2 IN (SELECT qa.id FROM (SELECT 5 AS k) qa) ORDER BY x`, "20"},
 	{`SELECT (SELECT (SELECT qa.id) FROM (SELECT 5 AS k) qa) FROM qa, qb ORDER BY 1`, "1;1;1;2;2;2;3;3;3"},
 	{`SELECT (SELECT (SELECT qa.id) FROM (SELECT 5 AS k) qa) AS v FROM qa GROUP BY qa.id ORDER BY 1`, "1;2;3"},
+	// A single outer source is read by the name it is visible by: its
+	// alias, else its table name (derived and grouped outer queries too).
+	{`SELECT (SELECT (SELECT p.x) FROM (SELECT 5 AS k) p) FROM qa p ORDER BY 1`, "10;20;30"},
+	{`SELECT x FROM qa p WHERE EXISTS (SELECT 1 FROM (SELECT 5 AS k) p WHERE p.x = 10)`, "10"},
+	{`SELECT (SELECT p.x FROM (SELECT 5 AS k) p) FROM (SELECT * FROM qa) p ORDER BY 1`, "10;20;30"},
+	{`SELECT (SELECT p.x FROM (SELECT 5 AS k) p) AS v FROM qa p GROUP BY p.id, p.x ORDER BY 1`, "10;20;30"},
+	{`SELECT (SELECT qa.x FROM (SELECT 5 AS k) qa) FROM qa ORDER BY 1`, "10;20;30"},
+	{`SELECT (SELECT (SELECT qa.x) FROM (SELECT 5 AS k) qa) FROM qa ORDER BY 1`, "10;20;30"},
 	// Another inner source with the column does not catch the reference.
 	{`SELECT (SELECT (SELECT qa.id) FROM (SELECT 5 AS k) qa, (SELECT 6 AS id) q2) FROM qa ORDER BY 1`, "1;2;3"},
 	{`SELECT (SELECT (SELECT qa.id) FROM (SELECT 5 AS k) qa JOIN (SELECT 6 AS id) c ON TRUE) FROM qa ORDER BY 1`, "1;2;3"},
@@ -70,6 +78,15 @@ var qualifiedFallbackErrors = []struct{ sql, column string }{
 	{`SELECT (SELECT (SELECT qa.zz) FROM (SELECT 5 AS k) qa) FROM qa JOIN qb USING (id) ORDER BY 1`, "zz"},
 	{`SELECT (SELECT (SELECT qa.y) FROM (SELECT 5 AS k) qa) FROM qa JOIN qb USING (id) ORDER BY 1`, "y"},
 	{`SELECT qa.id FROM (SELECT 5 AS k) qa`, "id"},
+	// The qualifier names no outer source: not the outer alias p, nor the
+	// table name p hides (#47 audit: these returned the outer x).
+	{`SELECT (SELECT qz.x FROM (SELECT 5 AS k) qz) AS v FROM qa p`, "qz.x"},
+	{`SELECT (SELECT qa.x FROM (SELECT 5 AS k) qa) AS v FROM qa p`, "qa.x"},
+	{`SELECT (SELECT (SELECT qz.x) FROM (SELECT 5 AS k) qz) AS v FROM qa p`, "x"},
+	{`SELECT x FROM qa p WHERE EXISTS (SELECT 1 FROM (SELECT 5 AS k) qz WHERE qz.x = 10)`, "qz.x"},
+	{`SELECT x FROM qa p WHERE 10 IN (SELECT qz.x FROM (SELECT 5 AS k) qz)`, "qz.x"},
+	{`SELECT (SELECT qz.x FROM (SELECT 5 AS k) qz) AS v FROM (SELECT * FROM qa) p`, "qz.x"},
+	{`SELECT (SELECT qz.x FROM (SELECT 5 AS k) qz) AS v FROM qa p GROUP BY p.id, p.x`, "qz.x"},
 }
 
 func TestQualifiedOuterReferencePastSourceWithoutColumn(t *testing.T) {
@@ -185,8 +202,9 @@ func TestQualifiedOuterReferencePastSourceWithoutColumnOverProtocol(t *testing.T
 		if err == nil {
 			var got string
 			got, err = collect(rows)
-			if err == nil {
-				t.Errorf("query %s: returned %q, want 1054", tc.sql, got)
+			if err == nil || got != "" {
+				// No row may reach the client before the error.
+				t.Errorf("query %s: returned %q (%v), want 1054 and no rows", tc.sql, got, err)
 				continue
 			}
 		}
@@ -204,8 +222,8 @@ func TestQualifiedOuterReferencePastSourceWithoutColumnOverProtocol(t *testing.T
 		if err == nil {
 			var got string
 			got, err = collect(rows)
-			if err == nil {
-				t.Errorf("execute %s: returned %q, want 1054", tc.sql, got)
+			if err == nil || got != "" {
+				t.Errorf("execute %s: returned %q (%v), want 1054 and no rows", tc.sql, got, err)
 			}
 		}
 		if err != nil {

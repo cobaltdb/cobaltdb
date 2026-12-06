@@ -241,7 +241,7 @@
     {
       "id": "P02-QUALIFIED-OUTER-FALLBACK",
       "task": "#47",
-      "description": "A correlated subquery's qualified reference t.c reads the outer t.c when every source named t between them lacks c (derived table, base table, aliased outer table; ON, EXISTS and IN too, comma and outer joins with NULLs, several levels), also with no row read; a nearer source t that has c wins, another inner source with a column c does not catch it, and a column no source t has stays 1054 (shared since #47; values read through + 0 so the #36 column type difference, P01-SUBQUERY-OUTER-TYPES, stays separate).",
+      "description": "A correlated subquery's qualified reference t.c reads the outer t.c when every source named t between them lacks c (derived table, base table, aliased outer table; ON, EXISTS and IN too, comma and outer joins with NULLs, several levels), also with no row read; a nearer source t that has c wins, another inner source with a column c does not catch it, and a column no source t has stays 1054, and a single outer source is read only by the name it is visible by (its alias, else its table name: t.x over FROM t p and qz.x over FROM t p are 1054) (shared since #47; values read through + 0 so the #36 column type difference, P01-SUBQUERY-OUTER-TYPES, stays separate).",
       "steps": [
         {"sql": "CREATE TABLE qof_a (id INT PRIMARY KEY, x INT)", "expect": {"affected": 0}},
         {"sql": "CREATE TABLE qof_b (id INT PRIMARY KEY, y INT)", "expect": {"affected": 0}},
@@ -268,7 +268,17 @@
         {"sql": "SELECT (SELECT (SELECT id) FROM (SELECT 5 AS k) qof_a) + 0 AS v FROM qof_a JOIN qof_b USING (id) ORDER BY 1", "order": "ordered", "expect": {"types": ["BIGINT"], "rows": [["1"], ["2"]]}},
         {"sql": "SELECT (SELECT (SELECT qof_a.zz) FROM (SELECT 5 AS k) qof_a) FROM qof_a JOIN qof_b USING (id) ORDER BY 1", "order": "ordered", "expect": {"error": {"code": 1054, "sqlstate": "42S22"}, "warnings": [{"level": "Error", "code": 1054}]}},
         {"sql": "SELECT (SELECT (SELECT qof_a.y) FROM (SELECT 5 AS k) qof_a) FROM qof_a JOIN qof_b USING (id) ORDER BY 1", "order": "ordered", "expect": {"error": {"code": 1054, "sqlstate": "42S22"}, "warnings": [{"level": "Error", "code": 1054}]}},
-        {"sql": "SELECT qof_a.id FROM (SELECT 5 AS k) qof_a", "order": "ordered", "expect": {"error": {"code": 1054, "sqlstate": "42S22"}, "warnings": [{"level": "Error", "code": 1054}]}}
+        {"sql": "SELECT qof_a.id FROM (SELECT 5 AS k) qof_a", "order": "ordered", "expect": {"error": {"code": 1054, "sqlstate": "42S22"}, "warnings": [{"level": "Error", "code": 1054}]}},
+        {"sql": "SELECT (SELECT (SELECT p.x) FROM (SELECT 5 AS k) p) + 0 AS v FROM qof_a p ORDER BY 1", "order": "ordered", "expect": {"types": ["BIGINT"], "rows": [["10"], ["20"], ["30"]]}},
+        {"sql": "SELECT x FROM qof_a p WHERE EXISTS (SELECT 1 FROM (SELECT 5 AS k) p WHERE p.x = 10) ORDER BY x", "order": "ordered", "expect": {"rows": [["10"]]}},
+        {"sql": "SELECT (SELECT p.x FROM (SELECT 5 AS k) p) + 0 AS v FROM (SELECT * FROM qof_a) p ORDER BY 1", "order": "ordered", "expect": {"types": ["BIGINT"], "rows": [["10"], ["20"], ["30"]]}},
+        {"sql": "SELECT (SELECT qof_a.x FROM (SELECT 5 AS k) qof_a) + 0 AS v FROM qof_a ORDER BY 1", "order": "ordered", "expect": {"types": ["BIGINT"], "rows": [["10"], ["20"], ["30"]]}},
+        {"sql": "SELECT (SELECT qz.x FROM (SELECT 5 AS k) qz) AS v FROM qof_a p", "order": "ordered", "expect": {"error": {"code": 1054, "sqlstate": "42S22"}, "warnings": [{"level": "Error", "code": 1054}]}},
+        {"sql": "SELECT (SELECT qof_a.x FROM (SELECT 5 AS k) qof_a) AS v FROM qof_a p", "order": "ordered", "expect": {"error": {"code": 1054, "sqlstate": "42S22"}, "warnings": [{"level": "Error", "code": 1054}]}},
+        {"sql": "SELECT (SELECT (SELECT qz.x) FROM (SELECT 5 AS k) qz) AS v FROM qof_a p", "order": "ordered", "expect": {"error": {"code": 1054, "sqlstate": "42S22"}, "warnings": [{"level": "Error", "code": 1054}]}},
+        {"sql": "SELECT x FROM qof_a p WHERE EXISTS (SELECT 1 FROM (SELECT 5 AS k) qz WHERE qz.x = 10)", "order": "ordered", "expect": {"error": {"code": 1054, "sqlstate": "42S22"}, "warnings": [{"level": "Error", "code": 1054}]}},
+        {"sql": "SELECT x FROM qof_a p WHERE 10 IN (SELECT qz.x FROM (SELECT 5 AS k) qz)", "order": "ordered", "expect": {"error": {"code": 1054, "sqlstate": "42S22"}, "warnings": [{"level": "Error", "code": 1054}]}},
+        {"sql": "SELECT (SELECT qz.x FROM (SELECT 5 AS k) qz) AS v FROM (SELECT * FROM qof_a) p", "order": "ordered", "expect": {"error": {"code": 1054, "sqlstate": "42S22"}, "warnings": [{"level": "Error", "code": 1054}]}}
       ]
     },
     {

@@ -728,6 +728,7 @@ type Catalog struct {
 	inListSetsBuilt      atomic.Int64                                          // IN list value sets built (EvalInList)
 	adhocIndexesBuilt    atomic.Int64                                          // statement indexes built (adhocIndexKeys)
 	subqueryCaches       sync.Map                                              // goroutine ID -> *subqueryCache (catalog_subquery_cache.go)
+	outerSources         sync.Map                                              // goroutine ID -> *[]string, running SELECTs' visible sources (catalog_qualified_outer.go)
 	queryCtx             queryCtxStore                                         // Per-query (per-goroutine) cancellation context; see catalog_query_cancel.go
 	fkChecksOff          fkChecksOffStore                                      // Goroutines with FOREIGN_KEY_CHECKS=0; see DisableForeignKeyChecks
 	replaceEvictions     sync.Map                                              // goroutine ID -> *int64 rows a running REPLACE removed; see countReplaceEvictions
@@ -1442,6 +1443,9 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	// too: the catalog's own consumers (a derived UNION's right side,
 	// catalog_union_stream.go), which scan with the lock held.
 	sink := cat.boundRowSink(stmt)
+	// The source a qualified reference of a nested query may name to read
+	// this statement's row (catalog_qualified_outer.go).
+	defer cat.pushOuterSource(stmt)()
 	// Names nested subqueries read from an outer scope are resolved before
 	// any rewrite or shortcut reads rows (catalog_outer_ambiguity.go).
 	if err := cat.checkNestedOuterAmbiguity(stmt); err != nil {
@@ -3036,7 +3040,7 @@ func outerLevelKey(name, clause string) string {
 // exactly one outer column does, as MySQL does. Unqualified outer names used
 // to fail with "column not found". Callers hold c.mu.
 func (c *Catalog) resolveOuterRefsForSubquery(subquery *query.SelectStmt, outerRow []interface{}, outerColumns []ColumnDef) *query.SelectStmt {
-	return resolveOuterRefsInQueryScopedWith(subquery, outerRow, outerColumns, c.outerUnqualifiedNames(subquery, outerColumns), c.qualifiedSourceKeys)
+	return resolveOuterRefsInQueryScopedWith(subquery, outerRow, outerColumns, c.outerUnqualifiedNames(subquery, outerColumns), c.qualifiedOuterKeys)
 }
 
 // queryScopeColumns returns the lower-cased names a query's unqualified
@@ -3454,7 +3458,7 @@ func resolveOuterRefsInExpr(expr query.Expression, outerRow []interface{}, outer
 			// (catalog_qualified_outer.go); then only the outer t.c itself
 			// is read, never another outer column of the name.
 			if innerSourceLacksColumn(innerTables, tableName, e.Column) {
-				if v := outerQualifiedValue(e, outerRow, outerColumns); v != nil {
+				if v := outerQualifiedValue(e, outerRow, outerColumns, innerTables); v != nil {
 					return v
 				}
 			}
