@@ -132,6 +132,32 @@
       ]
     },
     {
+      "id": "P02-FORWARD-ALIAS-1247",
+      "task": "#38",
+      "description": "A subquery in a SELECT item (scalar, IN, EXISTS; any depth, also a nested query's own alias and a derived table's items) reading a SELECT alias of the same or a later item, which no nearer scope or source column has, is 1247 / 42S22 'Reference ... not supported (forward reference in item list)', also with no row read (WHERE 1=0, LIMIT 0); a source or nearer column of the name binds instead, an unknown name stays 1054 and two sources 1052 (shared since #38; values read through + 0 so the #36 column type difference stays separate).",
+      "steps": [
+        {"sql": "CREATE TABLE fwd_a (id INT PRIMARY KEY, label VARCHAR(10))", "expect": {"affected": 0}},
+        {"sql": "CREATE TABLE fwd_b (id INT PRIMARY KEY, w INT)", "expect": {"affected": 0}},
+        {"sql": "INSERT INTO fwd_a VALUES (1,'a'),(2,'b')", "expect": {"affected": 2}},
+        {"sql": "INSERT INTO fwd_b VALUES (7,70)", "expect": {"affected": 1}},
+        {"sql": "SELECT (SELECT w) AS v, 1 AS w FROM fwd_a", "order": "ordered", "expect": {"error": {"code": 1247, "sqlstate": "42S22"}, "warnings": [{"level": "Error", "code": 1247}]}},
+        {"sql": "SELECT (SELECT w) AS v, 1 AS w FROM fwd_a WHERE 1=0", "order": "ordered", "expect": {"error": {"code": 1247, "sqlstate": "42S22"}, "warnings": [{"level": "Error", "code": 1247}]}},
+        {"sql": "SELECT (SELECT w) AS v, 1 AS w FROM fwd_a LIMIT 0", "order": "ordered", "expect": {"error": {"code": 1247, "sqlstate": "42S22"}, "warnings": [{"level": "Error", "code": 1247}]}},
+        {"sql": "SELECT (SELECT (SELECT w)) AS v, 1 AS w FROM fwd_a", "order": "ordered", "expect": {"error": {"code": 1247, "sqlstate": "42S22"}, "warnings": [{"level": "Error", "code": 1247}]}},
+        {"sql": "SELECT (SELECT v) AS v FROM fwd_a", "order": "ordered", "expect": {"error": {"code": 1247, "sqlstate": "42S22"}, "warnings": [{"level": "Error", "code": 1247}]}},
+        {"sql": "SELECT (SELECT (SELECT id) AS id) + 0 AS result_id FROM fwd_a ORDER BY id", "order": "ordered", "expect": {"error": {"code": 1247, "sqlstate": "42S22"}, "warnings": [{"level": "Error", "code": 1247}]}},
+        {"sql": "SELECT EXISTS (SELECT 1 WHERE w = 1) AS v, 1 AS w FROM fwd_a", "order": "ordered", "expect": {"error": {"code": 1247, "sqlstate": "42S22"}, "warnings": [{"level": "Error", "code": 1247}]}},
+        {"sql": "SELECT 1 IN (SELECT w) AS v, 1 AS w FROM fwd_a", "order": "ordered", "expect": {"error": {"code": 1247, "sqlstate": "42S22"}, "warnings": [{"level": "Error", "code": 1247}]}},
+        {"sql": "SELECT (SELECT c) AS v, COUNT(*) AS c FROM fwd_a", "order": "ordered", "expect": {"error": {"code": 1247, "sqlstate": "42S22"}, "warnings": [{"level": "Error", "code": 1247}]}},
+        {"sql": "SELECT * FROM (SELECT (SELECT w) AS v, 1 AS w FROM fwd_a) d", "order": "ordered", "expect": {"error": {"code": 1247, "sqlstate": "42S22"}, "warnings": [{"level": "Error", "code": 1247}]}},
+        {"sql": "SELECT (SELECT id) + 0 AS id FROM fwd_a ORDER BY 1", "order": "ordered", "expect": {"types": ["BIGINT"], "rows": [["1"], ["2"]]}},
+        {"sql": "SELECT (SELECT w FROM fwd_b) + 0 AS v, 1 AS w FROM fwd_a", "order": "ordered", "expect": {"types": ["BIGINT", "BIGINT"], "rows": [["70", "1"], ["70", "1"]]}},
+        {"sql": "SELECT (SELECT id) + 0 AS v, 1 AS id FROM fwd_a ORDER BY v", "order": "ordered", "expect": {"types": ["BIGINT", "BIGINT"], "rows": [["1", "1"], ["2", "1"]]}},
+        {"sql": "SELECT (SELECT nosuch) AS v, 1 AS w FROM fwd_a", "order": "ordered", "expect": {"error": {"code": 1054, "sqlstate": "42S22"}, "warnings": [{"level": "Error", "code": 1054}]}},
+        {"sql": "SELECT (SELECT id) AS v, 1 AS id FROM fwd_a p, fwd_a q", "order": "ordered", "expect": {"error": {"code": 1052, "sqlstate": "23000"}, "warnings": [{"level": "Error", "code": 1052}]}}
+      ]
+    },
+    {
       "id": "P01-DEEP-CORRELATION",
       "task": "#11",
       "description": "Unqualified outer references in nested subqueries resolve in the nearest scope that has the column (shared since #11; the bare roadmap statement's INT/BIGINT column type is P01-SUBQUERY-OUTER-TYPES, #36): two and three levels up, through a FROM-bearing scope in IN and EXISTS, a nearer table's column shadowing the outer one, 1052 for a name two outer tables share (also when no row is read: WHERE 1=0, #11 audit) unless a nearer scope has it, and 1054 for a name no scope has.",

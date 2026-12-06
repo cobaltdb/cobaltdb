@@ -54,6 +54,7 @@ var mysqlSQLStates = map[uint16]string{
 	1050: "42S01", // ER_TABLE_EXISTS_ERROR
 	1051: "42S02", // ER_BAD_TABLE_ERROR
 	1054: "42S22", // ER_BAD_FIELD_ERROR
+	1247: "42S22", // ER_ILLEGAL_REFERENCE
 	1067: "42000", // ER_INVALID_DEFAULT
 	1582: "42000", // ER_WRONG_PARAMCOUNT_TO_NATIVE_FCT
 	1583: "42000", // ER_WRONG_PARAMETERS_TO_NATIVE_FCT
@@ -239,6 +240,10 @@ func mysqlErrorCode(err error) uint16 {
 	var missing *engine.MissingRoutineError
 	if errors.As(err, &missing) {
 		return 1305 // ER_SP_DOES_NOT_EXIST
+	}
+	var forward *catalog.ForwardReferenceError
+	if errors.As(err, &forward) {
+		return 1247 // ER_ILLEGAL_REFERENCE (catalog_forward_alias.go)
 	}
 	// INSERT ... SELECT wraps its SELECT's errors; the message sent drops
 	// the prefix (sanitizeMySQLError), so the code is the error's own.
@@ -723,6 +728,12 @@ func mysqlErrorText(err error, database string) (uint16, string) {
 		}
 	case 1048:
 		msg = mysqlNotNullMessage(msg)
+	case 1247:
+		// MySQL's text, without the engine's derived-table wrapper.
+		var forward *catalog.ForwardReferenceError
+		if errors.As(err, &forward) {
+			msg = forward.Error()
+		}
 	case 1305:
 		var missing *engine.MissingRoutineError
 		if errors.As(err, &missing) {

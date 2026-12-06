@@ -26,6 +26,9 @@ func (c *Catalog) checkNestedOuterAmbiguity(stmt *query.SelectStmt) error {
 	if stmt == nil || !hasNestedQueries(stmt) {
 		return nil
 	}
+	if err := c.checkForwardAliasRefs(stmt); err != nil { // MySQL's 1247 (catalog_forward_alias.go)
+		return err
+	}
 	return c.checkOuterAmbiguityAt(stmt)
 }
 
