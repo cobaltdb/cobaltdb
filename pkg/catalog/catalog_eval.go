@@ -1875,6 +1875,9 @@ func (ctx *EvalContext) callStoredFunction(fn *query.CreateProcedureStmt, args [
 		}
 	}
 	sub := &EvalContext{Catalog: ctx.Catalog, Row: row, Columns: cols, routineDepth: ctx.routineDepth + 1, Args: ctx.Args}
+	// The body groups under the function's creation sql_mode; its
+	// arguments were evaluated under the caller's.
+	defer bindRoutineGroupMode(fn.SQLMode)()
 	var v interface{}
 	var err error
 	if fn.Return == nil && len(fn.Body) > 0 {

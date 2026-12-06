@@ -597,7 +597,7 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 			comment, security := routineCommentSecurity(r.sql)
 			add(r.name, informationSchemaCatalog, schema, r.name, r.kind, dataType, charLen, octetLen, precision, scale,
 				dtPrecision, charset, collation, dtd, "SQL", r.body, nil, "SQL", "SQL", deterministic, access, nil,
-				security, created, created, DefaultSQLMode, comment, "root@localhost", collationCharset(dbColl), dbColl, dbColl)
+				security, created, created, r.sqlMode, comment, "root@localhost", collationCharset(dbColl), dbColl, dbColl)
 		}
 	case "triggers":
 		rs.columns = []string{"TRIGGER_CATALOG", "TRIGGER_SCHEMA", "TRIGGER_NAME", "EVENT_MANIPULATION",
@@ -623,7 +623,7 @@ func (c *Catalog) informationSchemaResult(table, schema string, only map[string]
 				created = time.Unix(0, tr.created).UTC().Format("2006-01-02 15:04:05.00")
 			}
 			add(informationSchemaCatalog, schema, tr.name, tr.event, informationSchemaCatalog, schema, tr.table,
-				order[key], nil, tr.body, "ROW", tr.timing, created, DefaultSQLMode, "root@localhost",
+				order[key], nil, tr.body, "ROW", tr.timing, created, tr.sqlMode, "root@localhost",
 				collationCharset(dbColl), dbColl, dbColl)
 		}
 	case "innodb_trx":

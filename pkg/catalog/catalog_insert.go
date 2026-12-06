@@ -135,7 +135,7 @@ func (c *Catalog) executeTriggersList(ctx context.Context, triggers []*query.Cre
 				continue
 			}
 		}
-		if err := c.executeTriggerBody(ctx, trigger.Name, trigger.Body, newRow, oldRow, columns); err != nil {
+		if err := c.executeTriggerBody(ctx, trigger.Name, trigger.SQLMode, trigger.Body, newRow, oldRow, columns); err != nil {
 			return fmt.Errorf("trigger %s execution failed: %w", trigger.Name, err)
 		}
 	}

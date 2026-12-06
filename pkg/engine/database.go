@@ -2358,7 +2358,7 @@ func (db *DB) executeShowCreateTableQuery(ctx context.Context, stmt *query.ShowC
 		return &Rows{
 			columns: []string{"Trigger", "sql_mode", "SQL Original Statement", "character_set_client",
 				"collation_connection", "Database Collation", "Created"},
-			rows: [][]interface{}{{stmt.Table, catalog.DefaultSQLMode, sql, charset, collation, collation, createdValue}},
+			rows: [][]interface{}{{stmt.Table, db.catalog.TriggerSQLMode(stmt.Table), sql, charset, collation, collation, createdValue}},
 		}, nil
 	case "FUNCTION":
 		sql, ok := db.catalog.ProcedureCreateSQL(catalog.RoutineKey(stmt.Table, true))
@@ -2368,7 +2368,7 @@ func (db *DB) executeShowCreateTableQuery(ctx context.Context, stmt *query.ShowC
 		return &Rows{
 			columns: []string{"Function", "sql_mode", "Create Function", "character_set_client",
 				"collation_connection", "Database Collation"},
-			rows: [][]interface{}{{stmt.Table, catalog.DefaultSQLMode, sql, charset, collation, collation}},
+			rows: [][]interface{}{{stmt.Table, db.catalog.RoutineSQLMode(catalog.RoutineKey(stmt.Table, true)), sql, charset, collation, collation}},
 		}, nil
 	case "EVENT":
 		return db.showCreateEvent(stmt.Table)
@@ -2380,7 +2380,7 @@ func (db *DB) executeShowCreateTableQuery(ctx context.Context, stmt *query.ShowC
 		return &Rows{
 			columns: []string{"Procedure", "sql_mode", "Create Procedure", "character_set_client",
 				"collation_connection", "Database Collation"},
-			rows: [][]interface{}{{stmt.Table, catalog.DefaultSQLMode, sql, charset, collation, collation}},
+			rows: [][]interface{}{{stmt.Table, db.catalog.RoutineSQLMode(stmt.Table), sql, charset, collation, collation}},
 		}, nil
 	}
 	// A view, also for SHOW CREATE TABLE (as MySQL does; mysqldump relies on it).

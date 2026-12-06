@@ -1260,6 +1260,14 @@ func (db *DB) executeDropView(ctx context.Context, stmt *query.DropViewStmt) (Re
 
 // executeCreateTrigger executes CREATE TRIGGER
 func (db *DB) executeCreateTrigger(ctx context.Context, stmt *query.CreateTriggerStmt) (Result, error) {
+	if sess := sessionFrom(ctx); sess != nil {
+		// The trigger keeps the session's sql_mode (a copy: stmt may be a
+		// cached AST).
+		mode := sess.effectiveSQLMode()
+		cp := *stmt
+		cp.SQLMode = &mode
+		stmt = &cp
+	}
 	if err := db.catalog.CreateTriggerSQL(stmt, stmt.RawSQL); err != nil {
 		return Result{}, err
 	}
@@ -1280,6 +1288,14 @@ func (db *DB) executeDropTrigger(ctx context.Context, stmt *query.DropTriggerStm
 
 // executeCreateProcedure executes CREATE PROCEDURE
 func (db *DB) executeCreateProcedure(ctx context.Context, stmt *query.CreateProcedureStmt) (Result, error) {
+	if sess := sessionFrom(ctx); sess != nil {
+		// The routine keeps the session's sql_mode (a copy: stmt may be a
+		// cached AST).
+		mode := sess.effectiveSQLMode()
+		cp := *stmt
+		cp.SQLMode = &mode
+		stmt = &cp
+	}
 	if err := db.catalog.CreateProcedureSQL(stmt, stmt.RawSQL); err != nil {
 		if stmt.IfNotExists {
 			return Result{}, nil // Silently succeed

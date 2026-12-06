@@ -71,8 +71,11 @@ func (db *DB) runCallProcedure(ctx context.Context, stmt *query.CallProcedureStm
 	}
 	// A SET sql_mode in the body is the routine's own: MySQL gives the
 	// caller its sql_mode back when the routine returns.
+	// The body runs under the procedure's creation sql_mode, as in MySQL;
+	// its arguments were evaluated under the caller's above.
 	if sess := sessionFrom(ctx); sess != nil {
 		defer sess.saveSQLMode()()
+		sess.enterRoutineSQLMode(proc.SQLMode)
 	}
 
 	// The body runs in a routine executor (routine_exec.go) whose outer

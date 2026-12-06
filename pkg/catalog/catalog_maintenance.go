@@ -170,6 +170,9 @@ type persistedSQLDef struct {
 	// Created is a routine's creation time (Unix seconds; a trigger's in
 	// nanoseconds): ROUTINES' CREATED/LAST_ALTERED, TRIGGERS' CREATED.
 	Created int64 `json:"created,omitempty"`
+	// SQLMode is the sql_mode the definition was created under (present
+	// even when empty); absent for definitions that kept none.
+	SQLMode *string `json:"sql_mode,omitempty"`
 }
 
 type persistedMaterializedViewDef struct {
@@ -185,7 +188,11 @@ func (c *Catalog) storeViewDef(name string, sql string) error {
 }
 
 func (c *Catalog) storeTriggerDef(name string, sql string) error {
-	data, err := json.Marshal(persistedSQLDef{Name: name, SQL: strings.TrimSpace(sql), Created: c.triggerCreated[name]})
+	def := persistedSQLDef{Name: name, SQL: strings.TrimSpace(sql), Created: c.triggerCreated[name]}
+	if t := c.triggers[name]; t != nil {
+		def.SQLMode = t.SQLMode
+	}
+	data, err := json.Marshal(def)
 	if err != nil {
 		return err
 	}
@@ -196,7 +203,11 @@ func (c *Catalog) storeTriggerDef(name string, sql string) error {
 }
 
 func (c *Catalog) storeProcedureDef(name string, sql string) error {
-	data, err := json.Marshal(persistedSQLDef{Name: name, SQL: strings.TrimSpace(sql), Created: c.routineCreated[name]})
+	def := persistedSQLDef{Name: name, SQL: strings.TrimSpace(sql), Created: c.routineCreated[name]}
+	if p := c.procedures[name]; p != nil {
+		def.SQLMode = p.SQLMode
+	}
+	data, err := json.Marshal(def)
 	if err != nil {
 		return err
 	}
@@ -681,6 +692,7 @@ func (c *Catalog) Load() error {
 			name = def.Name
 		}
 		triggerStmt.RawSQL = strings.TrimSpace(def.SQL)
+		triggerStmt.SQLMode = def.SQLMode
 		c.triggers[name] = triggerStmt
 		c.triggerSQL[name] = triggerStmt.RawSQL
 		if def.Created > 0 {
@@ -732,6 +744,7 @@ func (c *Catalog) Load() error {
 			name = def.Name
 		}
 		procedureStmt.RawSQL = strings.TrimSpace(def.SQL)
+		procedureStmt.SQLMode = def.SQLMode
 		c.procedures[name] = procedureStmt
 		c.procedureSQL[name] = procedureStmt.RawSQL
 		if def.Created > 0 {

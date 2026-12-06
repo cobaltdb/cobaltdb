@@ -760,6 +760,12 @@ func (c *Catalog) ServerCollation() string {
 	return DefaultCollation
 }
 
+// SessionSQLModeReader is a bound user variable store (the engine's
+// session) that also reports the session's sql_mode.
+type SessionSQLModeReader interface {
+	SessionSQLMode() string
+}
+
 // systemVariable is systemVariableValue with the variables that depend on
 // the catalog's configuration.
 func (c *Catalog) systemVariable(name string) interface{} {
@@ -770,8 +776,17 @@ func (c *Catalog) systemVariable(name string) interface{} {
 		}
 	}
 	n := strings.ToLower(strings.TrimLeft(name, "@"))
+	global := strings.HasPrefix(n, "global.")
 	for _, scope := range []string{"session.", "global.", "local."} {
 		n = strings.TrimPrefix(n, scope)
+	}
+	if n == "sql_mode" && !global {
+		// A stored program body (parsed at CREATE, without the session's
+		// variables) reads the session's sql_mode, which a procedure sets
+		// to its creation mode while it runs.
+		if store, ok := boundUserVariables().(SessionSQLModeReader); ok {
+			return store.SessionSQLMode()
+		}
 	}
 	switch n {
 	case "read_only", "super_read_only":

@@ -753,6 +753,10 @@ type CreateTriggerStmt struct {
 	Condition   Expression // WHEN condition (optional)
 	Body        []Statement
 	RawSQL      string
+	// SQLMode is the session's sql_mode when the trigger was created,
+	// under which its body runs (MySQL stores it with the trigger); nil
+	// for definitions created without a session or before it was kept.
+	SQLMode *string
 }
 
 func (s *CreateTriggerStmt) nodeType() string { return "CreateTriggerStmt" }
@@ -780,6 +784,10 @@ type CreateProcedureStmt struct {
 	IsFunction bool
 	ReturnType string
 	Return     Expression
+	// SQLMode is the session's sql_mode when the routine was created,
+	// under which its body runs (MySQL stores it with the routine); nil
+	// for definitions created without a session or before it was kept.
+	SQLMode *string
 }
 
 func (s *CreateProcedureStmt) nodeType() string { return "CreateProcedureStmt" }

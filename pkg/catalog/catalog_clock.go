@@ -313,6 +313,10 @@ type SQLModeFlags struct {
 	// catalog_group_check.go). Bound only for sessions that enforce it
 	// (engine.Session.SetOnlyFullGroupByChecks: the MySQL protocol's).
 	OnlyFullGroupBy bool
+	// GroupByChecks: the session enforces ONLY_FULL_GROUP_BY when its
+	// sql_mode has it, so a stored function or trigger body is checked
+	// under the mode it was created with (bindRoutineGroupMode).
+	GroupByChecks bool
 }
 
 var sqlModeFlagSet sync.Map // goroutine id -> SQLModeFlags

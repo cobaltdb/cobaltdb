@@ -49,10 +49,15 @@ type Session struct {
 	// groupByChecks: the session enforces ONLY_FULL_GROUP_BY when its
 	// sql_mode has it (SetOnlyFullGroupByChecks).
 	groupByChecks bool
-	systemVars    map[string]interface{}
-	prepared      map[string]string // PREPARE name -> statement text
-	tableFilter   func(table string) bool
-	processList   func() [][]interface{} // information_schema.PROCESSLIST rows (SetProcessList)
+	// legacyRoutineGrouping: a procedure created without a stored
+	// sql_mode is running, so its statements are not checked for
+	// ONLY_FULL_GROUP_BY (enterRoutineSQLMode; saved and restored with
+	// the sql_mode by saveSQLMode).
+	legacyRoutineGrouping bool
+	systemVars            map[string]interface{}
+	prepared              map[string]string // PREPARE name -> statement text
+	tableFilter           func(table string) bool
+	processList           func() [][]interface{} // information_schema.PROCESSLIST rows (SetProcessList)
 	// changedRows: ROW_COUNT() reports an UPDATE's changed rows, not its
 	// matched rows (a MySQL client without CLIENT_FOUND_ROWS).
 	changedRows bool
@@ -843,6 +848,7 @@ func (s *Session) saveSQLMode() func() {
 	mode, had := s.systemVars["SQL_MODE"]
 	ansiQuotes, pipesAsConcat, noAutoValueOnZero := s.ansiQuotes, s.pipesAsConcat, s.noAutoValueOnZero
 	noBackslashEscapes, modeFlags, nonStrict := s.noBackslashEscapes, s.modeFlags, s.nonStrict
+	legacyGrouping := s.legacyRoutineGrouping
 	return func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -856,7 +862,40 @@ func (s *Session) saveSQLMode() func() {
 		}
 		s.ansiQuotes, s.pipesAsConcat, s.noAutoValueOnZero = ansiQuotes, pipesAsConcat, noAutoValueOnZero
 		s.noBackslashEscapes, s.modeFlags, s.nonStrict = noBackslashEscapes, modeFlags, nonStrict
+		s.legacyRoutineGrouping = legacyGrouping
 	}
+}
+
+// effectiveSQLMode is the session's sql_mode as stored with a routine or
+// trigger created in it: the session's, else MySQL 8.4's default
+// (NewSession stores the server's when it differs).
+func (s *Session) effectiveSQLMode() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if mode, ok := s.systemVars["SQL_MODE"].(string); ok {
+		return mode
+	}
+	return catalog.DefaultSQLMode
+}
+
+// SessionSQLMode implements catalog.SessionSQLModeReader: @@sql_mode read
+// in a stored program body.
+func (s *Session) SessionSQLMode() string { return s.effectiveSQLMode() }
+
+// enterRoutineSQLMode makes mode, a procedure's creation sql_mode, the
+// session's while the procedure runs (callers restore the caller's with
+// saveSQLMode). A procedure without a stored mode keeps the caller's
+// sql_mode but runs without ONLY_FULL_GROUP_BY checks, as such
+// procedures always did.
+func (s *Session) enterRoutineSQLMode(mode *string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if mode == nil {
+		s.legacyRoutineGrouping = true
+		return
+	}
+	s.legacyRoutineGrouping = false
+	s.setSwitchLocked("SQL_MODE", *mode)
 }
 
 // sqlModeFlags is the session's sql_mode switches the evaluator reads.
@@ -864,7 +903,8 @@ func (s *Session) sqlModeFlags() catalog.SQLModeFlags {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	f := s.modeFlags
-	if s.groupByChecks {
+	f.GroupByChecks = s.groupByChecks
+	if s.groupByChecks && !s.legacyRoutineGrouping {
 		// The effective sql_mode: the session's, else MySQL 8.4's default
 		// (NewSession stores the server's when it differs). Stored modes
 		// are normalized, so ANSI is spelled out.

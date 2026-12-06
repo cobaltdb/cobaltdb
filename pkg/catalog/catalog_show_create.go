@@ -459,7 +459,8 @@ const catalogEpoch = "1970-01-01 00:00:01"
 
 type triggerDefinition struct {
 	name, table, event, timing, body, sql string
-	created                               int64 // Unix nanoseconds, 0 when unknown
+	created                               int64  // Unix nanoseconds, 0 when unknown
+	sqlMode                               string // creation sql_mode (storedSQLMode)
 }
 
 // triggerBodyPattern finds the action of a CREATE TRIGGER statement.
@@ -487,7 +488,7 @@ func (c *Catalog) triggerDefinitions() []triggerDefinition {
 			timing = "BEFORE"
 		}
 		out = append(out, triggerDefinition{name: name, table: tr.Table, event: strings.ToUpper(tr.Event),
-			timing: timing, body: body, sql: sql, created: c.triggerCreated[name]})
+			timing: timing, body: body, sql: sql, created: c.triggerCreated[name], sqlMode: storedSQLMode(tr.SQLMode)})
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].table != out[j].table {
@@ -500,7 +501,45 @@ func (c *Catalog) triggerDefinitions() []triggerDefinition {
 
 type routineDefinition struct {
 	name, body, sql, kind, returns string
-	created                        int64 // Unix seconds, 0 when unknown
+	created                        int64  // Unix seconds, 0 when unknown
+	sqlMode                        string // creation sql_mode (storedSQLMode)
+}
+
+// storedSQLMode is the sql_mode a routine or trigger reports: the one it
+// was created with, else (no stored mode: created without a session or
+// before modes were kept) MySQL 8.4's default, as such definitions always
+// reported.
+func storedSQLMode(mode *string) string {
+	if mode != nil {
+		return *mode
+	}
+	return DefaultSQLMode
+}
+
+// TriggerSQLMode is the sql_mode SHOW CREATE TRIGGER reports for the
+// trigger named name (any case).
+func (c *Catalog) TriggerSQLMode(name string) string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	for n, tr := range c.triggers {
+		if tr != nil && strings.EqualFold(n, name) {
+			return storedSQLMode(tr.SQLMode)
+		}
+	}
+	return DefaultSQLMode
+}
+
+// RoutineSQLMode is the sql_mode SHOW CREATE PROCEDURE/FUNCTION reports
+// for the routine of key (RoutineKey; any case).
+func (c *Catalog) RoutineSQLMode(key string) string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	for n, stmt := range c.procedures {
+		if stmt != nil && strings.EqualFold(n, key) {
+			return storedSQLMode(stmt.SQLMode)
+		}
+	}
+	return DefaultSQLMode
 }
 
 // functionReturnBody finds a single-statement function's RETURN
@@ -578,13 +617,17 @@ func (c *Catalog) routineDefinitions() []routineDefinition {
 				}
 			}
 			out = append(out, routineDefinition{name: stmt.Name, body: fbody, sql: sql,
-				kind: "FUNCTION", returns: strings.ToLower(stmt.ReturnType), created: c.routineCreated[name]})
+				kind: "FUNCTION", returns: strings.ToLower(stmt.ReturnType), created: c.routineCreated[name], sqlMode: storedSQLMode(stmt.SQLMode)})
 			continue
 		}
 		if b, ok := procedureBody(sql); ok {
 			body = b
 		}
-		out = append(out, routineDefinition{name: name, body: body, sql: sql, kind: "PROCEDURE", created: c.routineCreated[name]})
+		mode := DefaultSQLMode
+		if stmt != nil {
+			mode = storedSQLMode(stmt.SQLMode)
+		}
+		out = append(out, routineDefinition{name: name, body: body, sql: sql, kind: "PROCEDURE", created: c.routineCreated[name], sqlMode: mode})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].name < out[j].name })
 	return out

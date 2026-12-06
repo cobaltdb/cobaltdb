@@ -2824,14 +2824,16 @@ func (c *Catalog) executeTriggers(ctx context.Context, tableName string, event s
 			}
 		}
 
-		if err := c.executeTriggerBody(ctx, trigger.Name, trigger.Body, newRow, oldRow, columns); err != nil {
+		if err := c.executeTriggerBody(ctx, trigger.Name, trigger.SQLMode, trigger.Body, newRow, oldRow, columns); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (c *Catalog) executeTriggerBody(ctx context.Context, triggerName string, body []query.Statement, newRow []interface{}, oldRow []interface{}, columns []ColumnDef) error {
+func (c *Catalog) executeTriggerBody(ctx context.Context, triggerName string, sqlMode *string, body []query.Statement, newRow []interface{}, oldRow []interface{}, columns []ColumnDef) error {
+	// The body groups under the trigger's creation sql_mode.
+	defer bindRoutineGroupMode(sqlMode)()
 	// Bound recursion: a trigger body re-enters insert/update/deleteLocked,
 	// which fire triggers again. Without this, a self-referential or
 	// mutually-recursive trigger overflows the stack (fatal crash). The depth
@@ -3362,7 +3364,7 @@ func (c *Catalog) executeInsteadOfTrigger(ctx context.Context, trigger *query.Cr
 			newRow[i] = val
 		}
 
-		if err := c.executeTriggerBody(ctx, trigger.Name, trigger.Body, newRow, nil, columns); err != nil {
+		if err := c.executeTriggerBody(ctx, trigger.Name, trigger.SQLMode, trigger.Body, newRow, nil, columns); err != nil {
 			return 0, 0, fmt.Errorf("INSTEAD OF INSERT trigger failed: %w", err)
 		}
 		rowsAffected++
@@ -3443,7 +3445,7 @@ func (c *Catalog) executeInsteadOfUpdateTrigger(ctx context.Context, trigger *qu
 			}
 		}
 
-		if err := c.executeTriggerBody(ctx, trigger.Name, trigger.Body, newRow, row, columns); err != nil {
+		if err := c.executeTriggerBody(ctx, trigger.Name, trigger.SQLMode, trigger.Body, newRow, row, columns); err != nil {
 			return 0, 0, fmt.Errorf("INSTEAD OF UPDATE trigger failed: %w", err)
 		}
 		rowsAffected++
@@ -3505,7 +3507,7 @@ func (c *Catalog) executeInsteadOfDeleteTrigger(ctx context.Context, trigger *qu
 			}
 		}
 
-		if err := c.executeTriggerBody(ctx, trigger.Name, trigger.Body, nil, row, columns); err != nil {
+		if err := c.executeTriggerBody(ctx, trigger.Name, trigger.SQLMode, trigger.Body, nil, row, columns); err != nil {
 			return 0, 0, fmt.Errorf("INSTEAD OF DELETE trigger failed: %w", err)
 		}
 		rowsAffected++

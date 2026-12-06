@@ -85,6 +85,33 @@ func (c *Catalog) checkOnlyFullGroupBy(stmt *query.SelectStmt) (func(), error) {
 	return BindSQLModeFlags(f), nil
 }
 
+// bindRoutineGroupMode binds ONLY_FULL_GROUP_BY for a stored function's
+// or trigger's body by mode, the sql_mode it was created with (MySQL runs
+// a routine under its creation mode, whatever the caller's): on when the
+// mode has it, off when it does not or when the definition stored no mode
+// (created before modes were kept, or without a session: the grouping
+// such bodies always had). Only sessions that enforce the check
+// (GroupByChecks) are affected. The returned function restores the
+// caller's binding.
+func bindRoutineGroupMode(mode *string) func() {
+	f := boundSQLModeFlags()
+	if !f.GroupByChecks {
+		return func() {}
+	}
+	f.OnlyFullGroupBy = mode != nil && sqlModeHas(*mode, "ONLY_FULL_GROUP_BY")
+	return BindSQLModeFlags(f)
+}
+
+// sqlModeHas reports whether the sql_mode text names the mode.
+func sqlModeHas(mode, name string) bool {
+	for _, m := range strings.Split(mode, ",") {
+		if strings.EqualFold(strings.TrimSpace(m), name) {
+			return true
+		}
+	}
+	return false
+}
+
 // gcCol is a column of a query block's source.
 type gcCol struct {
 	src int
