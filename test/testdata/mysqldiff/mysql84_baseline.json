@@ -210,6 +210,35 @@
       ]
     },
     {
+      "id": "P02-USING-MERGED-ALIAS-CAPTURE",
+      "task": "#44",
+      "description": "A correlated subquery's unqualified USING/NATURAL-merged name reads the outer merged column (the preserved side's value for unmatched LEFT/RIGHT rows) even when a source between them reuses a merged table's alias without a column of the name (derived table, base table, aliased outer table; EXISTS and IN too), also with no row read; a nearer column of the name wins, two nearer ones stay 1052, a third outer source stays 1052, and qualified references keep their own scope (shared since #44; values read through + 0 so the #36 column type difference, P01-SUBQUERY-OUTER-TYPES, stays separate).",
+      "steps": [
+        {"sql": "CREATE TABLE uac_a (id INT PRIMARY KEY, x INT)", "expect": {"affected": 0}},
+        {"sql": "CREATE TABLE uac_b (id INT PRIMARY KEY, y INT)", "expect": {"affected": 0}},
+        {"sql": "CREATE TABLE uac_d (k INT)", "expect": {"affected": 0}},
+        {"sql": "INSERT INTO uac_a VALUES (1,10),(2,20),(3,30)", "expect": {"affected": 3}},
+        {"sql": "INSERT INTO uac_b VALUES (1,100),(2,200),(4,400)", "expect": {"affected": 3}},
+        {"sql": "INSERT INTO uac_d VALUES (9)", "expect": {"affected": 1}},
+        {"sql": "SELECT (SELECT (SELECT id) FROM (SELECT 5 AS k) uac_a) + 0 AS v FROM uac_a JOIN uac_b USING (id) ORDER BY 1", "order": "ordered", "expect": {"types": ["BIGINT"], "rows": [["1"], ["2"]]}},
+        {"sql": "SELECT COUNT(*) FROM (SELECT (SELECT (SELECT id) FROM (SELECT 5 AS k) uac_a) + 0 AS v FROM uac_a JOIN uac_b USING (id) WHERE 1=0) d", "order": "ordered", "expect": {"types": ["BIGINT"], "rows": [["0"]]}},
+        {"sql": "SELECT (SELECT (SELECT (SELECT id)) FROM (SELECT 5 AS k) uac_a) + 0 AS v FROM uac_a JOIN uac_b USING (id) ORDER BY 1", "order": "ordered", "expect": {"types": ["BIGINT"], "rows": [["1"], ["2"]]}},
+        {"sql": "SELECT (SELECT id + k FROM (SELECT 5 AS k) uac_a) + 0 AS v FROM uac_a JOIN uac_b USING (id) ORDER BY 1", "order": "ordered", "expect": {"types": ["BIGINT"], "rows": [["6"], ["7"]]}},
+        {"sql": "SELECT (SELECT (SELECT id) FROM uac_d p WHERE p.k = 9) + 0 AS v FROM uac_a p JOIN uac_b USING (id) ORDER BY 1", "order": "ordered", "expect": {"types": ["BIGINT"], "rows": [["1"], ["2"]]}},
+        {"sql": "SELECT uac_a.id + 0, uac_b.id + 0, (SELECT (SELECT id) FROM (SELECT 5 AS k) uac_a) + 0 FROM uac_a LEFT JOIN uac_b USING (id) ORDER BY uac_a.id", "order": "ordered", "expect": {"types": ["BIGINT", "BIGINT", "BIGINT"], "rows": [["1", "1", "1"], ["2", "2", "2"], ["3", null, "3"]]}},
+        {"sql": "SELECT uac_a.id + 0, uac_b.id + 0, (SELECT (SELECT id) FROM (SELECT 5 AS k) uac_b) + 0 FROM uac_a RIGHT JOIN uac_b USING (id) ORDER BY uac_b.id", "order": "ordered", "expect": {"types": ["BIGINT", "BIGINT", "BIGINT"], "rows": [["1", "1", "1"], ["2", "2", "2"], [null, "4", "4"]]}},
+        {"sql": "SELECT uac_a.id + 0, uac_b.id + 0, (SELECT (SELECT id) FROM (SELECT 5 AS k) uac_a) + 0 FROM uac_a NATURAL LEFT JOIN uac_b ORDER BY uac_a.id", "order": "ordered", "expect": {"types": ["BIGINT", "BIGINT", "BIGINT"], "rows": [["1", "1", "1"], ["2", "2", "2"], ["3", null, "3"]]}},
+        {"sql": "SELECT uac_a.id + 0, uac_b.id + 0, (SELECT (SELECT id) FROM (SELECT 5 AS k) uac_b) + 0 FROM uac_a NATURAL RIGHT JOIN uac_b ORDER BY uac_b.id", "order": "ordered", "expect": {"types": ["BIGINT", "BIGINT", "BIGINT"], "rows": [["1", "1", "1"], ["2", "2", "2"], [null, "4", "4"]]}},
+        {"sql": "SELECT x FROM uac_a JOIN uac_b USING (id) WHERE EXISTS (SELECT 1 FROM (SELECT 5 AS k) uac_a WHERE id = 2) ORDER BY x", "order": "ordered", "expect": {"rows": [["20"]]}},
+        {"sql": "SELECT x FROM uac_a LEFT JOIN uac_b USING (id) WHERE id IN (SELECT id FROM uac_d uac_a) ORDER BY x", "order": "ordered", "expect": {"rows": [["10"], ["20"], ["30"]]}},
+        {"sql": "SELECT (SELECT (SELECT id) FROM (SELECT 5 AS id) uac_a) + 0 AS v FROM uac_a JOIN uac_b USING (id) ORDER BY 1", "order": "ordered", "expect": {"types": ["BIGINT"], "rows": [["5"], ["5"]]}},
+        {"sql": "SELECT (SELECT (SELECT uac_a.k) FROM (SELECT 5 AS k) uac_a) + 0 AS v FROM uac_a JOIN uac_b USING (id) ORDER BY 1", "order": "ordered", "expect": {"types": ["BIGINT"], "rows": [["5"], ["5"]]}},
+        {"sql": "SELECT (SELECT (SELECT uac_b.id) FROM (SELECT 5 AS k) uac_a) + 0 AS v FROM uac_a JOIN uac_b USING (id) ORDER BY 1", "order": "ordered", "expect": {"types": ["BIGINT"], "rows": [["1"], ["2"]]}},
+        {"sql": "SELECT (SELECT (SELECT id) FROM (SELECT 5 AS id) uac_a, (SELECT 6 AS id) c) FROM uac_a JOIN uac_b USING (id) ORDER BY 1", "order": "ordered", "expect": {"error": {"code": 1052, "sqlstate": "23000"}, "warnings": [{"level": "Error", "code": 1052}]}},
+        {"sql": "SELECT (SELECT (SELECT id) FROM (SELECT 5 AS k) uac_a) FROM uac_a JOIN uac_b USING (id), uac_a c ORDER BY 1", "order": "ordered", "expect": {"error": {"code": 1052, "sqlstate": "23000"}, "warnings": [{"level": "Error", "code": 1052}]}}
+      ]
+    },
+    {
       "id": "P01-DEEP-CORRELATION",
       "task": "#11",
       "description": "Unqualified outer references in nested subqueries resolve in the nearest scope that has the column (shared since #11; the bare roadmap statement's INT/BIGINT column type is P01-SUBQUERY-OUTER-TYPES, #36): two and three levels up, through a FROM-bearing scope in IN and EXISTS, a nearer table's column shadowing the outer one, 1052 for a name two outer tables share (also when no row is read: WHERE 1=0, #11 audit) unless a nearer scope has it, and 1054 for a name no scope has.",

@@ -3556,6 +3556,8 @@ func resolveOuterRefsInExpr(expr query.Expression, outerRow []interface{}, outer
 		}
 		elseExpr := resolveOuterRefsInExpr(e.Else, outerRow, outerColumns, innerTables)
 		return &query.CaseExpr{Expr: caseExpr, Whens: newWhens, Else: elseExpr}
+	case *query.OuterRef:
+		return resolveOuterRef(e, outerRow, outerColumns) // catalog_using_nested.go
 	case *query.AliasExpr:
 		inner := resolveOuterRefsInExpr(e.Expr, outerRow, outerColumns, innerTables)
 		if inner != e.Expr {

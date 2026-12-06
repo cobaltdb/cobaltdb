@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"reflect"
+	"strings"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
@@ -70,7 +71,7 @@ func (c *Catalog) rewriteMergedNamesInSubqueries(stmt *query.SelectStmt, names m
 		cp := query.CloneExpression(e)
 		changed := false
 		for _, nested := range nestedQueriesOf(cp) {
-			if c.rewriteMergedNamesIn(nested, names, qualifiers, nil) {
+			if c.rewriteMergedNamesIn(nested, names, qualifiers, nil, nil) {
 				changed = true
 			}
 		}
@@ -105,14 +106,20 @@ func (c *Catalog) rewriteMergedNamesInSubqueries(stmt *query.SelectStmt, names m
 
 // rewriteMergedNamesIn rewrites, in place, q (a copy owned by the caller)
 // and the queries nested in it. blocked holds the names the queries between
-// q and the statement have. It reports whether anything changed.
-func (c *Catalog) rewriteMergedNamesIn(q *query.SelectStmt, names map[string]query.Expression, qualifiers, blocked map[string]bool) bool {
+// q and the statement have, shadowed the merged expressions' tables that
+// one of them (or q) declares as a source. It reports whether anything
+// changed.
+func (c *Catalog) rewriteMergedNamesIn(q *query.SelectStmt, names map[string]query.Expression, qualifiers, blocked, shadowed map[string]bool) bool {
 	scope, known := c.staticScopeColumns(q)
 	if !known {
 		return false
 	}
 	// A source of q named like a merged expression's table would capture
-	// the qualified reference: leave q and the queries in it alone.
+	// the qualified reference in q and the queries in it (MySQL binds the
+	// unqualified name to the outer merged column all the same, #44): such
+	// a reference is bound to the statement's row instead (query.OuterRef,
+	// resolved by resolveOuterRefsInExpr against the statement's columns,
+	// never through q's names).
 	refs := []*query.TableRef{q.From}
 	for _, j := range q.Joins {
 		if j != nil {
@@ -127,8 +134,13 @@ func (c *Catalog) rewriteMergedNamesIn(q *query.SelectStmt, names map[string]que
 		if name == "" {
 			name = ref.Name
 		}
-		if qualifiers[toLowerFast(name)] {
-			return false
+		if lower := toLowerFast(name); qualifiers[lower] && !shadowed[lower] {
+			next := make(map[string]bool, len(shadowed)+1)
+			for k := range shadowed {
+				next[k] = true
+			}
+			next[lower] = true
+			shadowed = next
 		}
 	}
 	inner := make(map[string]bool, len(blocked)+len(scope))
@@ -141,7 +153,7 @@ func (c *Catalog) rewriteMergedNamesIn(q *query.SelectStmt, names map[string]que
 	visible := map[string]query.Expression{}
 	for name, expr := range names {
 		if !inner[name] {
-			visible[name] = expr
+			visible[name] = boundMergedExpr(name, expr, shadowed)
 		}
 	}
 	changed := false
@@ -166,13 +178,28 @@ func (c *Catalog) rewriteMergedNamesIn(q *query.SelectStmt, names map[string]que
 	for _, exprs := range queryClauseExprs(q) {
 		for _, e := range exprs {
 			for _, nested := range nestedQueriesOf(e) {
-				if c.rewriteMergedNamesIn(nested, names, qualifiers, inner) {
+				if c.rewriteMergedNamesIn(nested, names, qualifiers, inner, shadowed) {
 					changed = true
 				}
 			}
 		}
 	}
 	return changed
+}
+
+// boundMergedExpr is the expression a reference to the merged name reads
+// in a query where shadowed tables are declared: expr itself, or, when
+// expr reads a shadowed table, expr bound to the statement's row.
+func boundMergedExpr(name string, expr query.Expression, shadowed map[string]bool) query.Expression {
+	if len(shadowed) == 0 {
+		return expr
+	}
+	for _, ref := range qualifiedColumnRefs(expr) {
+		if shadowed[toLowerFast(ref.Table)] {
+			return &query.OuterRef{Expr: expr, Name: name}
+		}
+	}
+	return expr
 }
 
 // rewriteMergedIdentifiers replaces, in place, the unqualified identifiers
@@ -217,4 +244,27 @@ func rewriteMergedIdentifiers(v reflect.Value, names map[string]query.Expression
 		}
 	}
 	return changed
+}
+
+// resolveOuterRef substitutes r from the row of the query it is bound to:
+// when every column its expression reads is a column of outerColumns from
+// that table (matched by source table, never through the inner query's
+// names), the expression with those values; otherwise r is left for the
+// enclosing level whose row it reads. Only the statement that bound r has
+// those columns: a query between them with a column of the name would have
+// had the name in its scope, and r would not exist.
+func resolveOuterRef(r *query.OuterRef, outerRow []interface{}, outerColumns []ColumnDef) query.Expression {
+	for _, ref := range qualifiedColumnRefs(r.Expr) {
+		found := false
+		for i, col := range outerColumns {
+			if i < len(outerRow) && strings.EqualFold(col.sourceTbl, ref.Table) && strings.EqualFold(col.Name, ref.Column) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return r
+		}
+	}
+	return resolveOuterRefsInExpr(r.Expr, outerRow, outerColumns, map[string]bool{})
 }
