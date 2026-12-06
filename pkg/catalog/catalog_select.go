@@ -2878,35 +2878,7 @@ func outerQueryColumns(stmt *query.SelectStmt, viewCols []string, collations []s
 
 // applyOuterQueryAggregates handles the aggregate/GROUP BY path of applyOuterQuery.
 func (cat *Catalog) applyOuterQueryAggregates(stmt *query.SelectStmt, filteredRows [][]interface{}, columns []ColumnDef, args []interface{}) ([]string, [][]interface{}, error) {
-	// Build return column names
-	returnCols := make([]string, len(stmt.Columns))
-	for i, col := range stmt.Columns {
-		aliasName := ""
-		actual := col
-		if ae, ok := col.(*query.AliasExpr); ok {
-			aliasName = ae.Alias
-			actual = ae.Expr
-		}
-		if aliasName != "" {
-			returnCols[i] = aliasName
-		} else if fc, ok := actual.(*query.FunctionCall); ok {
-			fn := toUpperFast(fc.Name)
-			_, star := firstArg(fc).(*query.StarExpr)
-			if len(fc.Args) > 0 && !star {
-				returnCols[i] = fn + "()"
-			} else {
-				returnCols[i] = fn + "(*)"
-			}
-		} else if id, ok := actual.(*query.Identifier); ok {
-			returnCols[i] = id.Name
-		} else if qi, ok := actual.(*query.QualifiedIdentifier); ok {
-			// p.id_product is named id_product, as MySQL names it
-			// (PrestaShop read the rows by that name).
-			returnCols[i] = qi.Column
-		} else {
-			returnCols[i] = "col" + strconv.Itoa(i)
-		}
-	}
+	returnCols := outerAggregateColumnNames(stmt)
 
 	// Group rows if GROUP BY is present
 	type rowGroup struct {
@@ -2918,20 +2890,7 @@ func (cat *Catalog) applyOuterQueryAggregates(stmt *query.SelectStmt, filteredRo
 	if len(stmt.GroupBy) > 0 {
 		groupMap := make(map[string]int)
 		for _, row := range filteredRows {
-			var key strings.Builder
-			for _, gb := range stmt.GroupBy {
-				part := "<nil>"
-				if val, err := evaluateExpression(cat, row, columns, gb, args); err == nil {
-					part = ValueToStringKey(cat.groupValue(groupBySpec{index: -1, expr: gb}, columns, val))
-				}
-				// Length-prefix each component: raw "|" concatenation was
-				// ambiguous — ('x|y','z') and ('x','y|z') both keyed as
-				// "x|y|z" and merged into one group.
-				key.WriteString(strconv.Itoa(len(part)))
-				key.WriteString(":")
-				key.WriteString(part)
-			}
-			groupKey := key.String()
+			groupKey := cat.outerGroupKey(stmt, row, columns, args)
 			if idx, exists := groupMap[groupKey]; exists {
 				groups[idx].rows = append(groups[idx].rows, row)
 			} else {
@@ -3073,31 +3032,7 @@ func (cat *Catalog) applyOuterQueryAggregates(stmt *query.SelectStmt, filteredRo
 		resultRows = cat.applyDistinct(resultRows)
 	}
 
-	// Apply LIMIT/OFFSET
-	if stmt.Offset != nil {
-		offsetVal, err := EvalExpression(stmt.Offset, args)
-		if err == nil {
-			if f, ok := toFloat64(offsetVal); ok {
-				offset := int(f)
-				if offset >= len(resultRows) {
-					resultRows = nil
-				} else if offset > 0 {
-					resultRows = resultRows[offset:]
-				}
-			}
-		}
-	}
-	if stmt.Limit != nil {
-		limitVal, err := EvalExpression(stmt.Limit, args)
-		if err == nil {
-			if f, ok := toFloat64(limitVal); ok {
-				limit := int(f)
-				if limit >= 0 && limit <= len(resultRows) {
-					resultRows = resultRows[:limit]
-				}
-			}
-		}
-	}
+	resultRows = outerLimitOffset(stmt, resultRows, args)
 
 	return returnCols, resultRows, nil
 

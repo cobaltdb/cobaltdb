@@ -81,10 +81,29 @@ func TestDerivedResultsStream(t *testing.T) {
 		{"SELECT * FROM (SELECT id + 1, 'lit', b FROM d) t WHERE b = 'B9'", 2, -1},
 		{"SELECT * FROM vw WHERE a1 > 3", 2, -1},
 		{"SELECT b, a1 * 2 FROM vw LIMIT 4500 OFFSET 7", 2, 5},
+		// aggregates folded row by row (catalog_derived_aggregate.go):
+		// sums of DECIMAL, integer, text and DOUBLE values, MIN/MAX of a
+		// case-insensitive column (the first of equal values), groups in
+		// first-appearance order with their first rows, no rows, LIMIT
+		{"SELECT a, COUNT(*) FROM (SELECT * FROM d) t GROUP BY a", 2, -1},
+		{"SELECT SUM(x), COUNT(*) FROM (SELECT * FROM d) t", 2, -1},
+		{"SELECT COUNT(*) FROM (SELECT * FROM d) t LIMIT 1", 2, -1},
+		{"SELECT SUM(x), AVG(x), MIN(b), MAX(b), MIN(n), MAX(id), AVG(n), SUM(n), COUNT(n) FROM (SELECT * FROM d) t", 2, -1},
+		{"SELECT SUM(b), AVG(b), MAX(x) FROM (SELECT * FROM d WHERE a < 9) t WHERE n IS NOT NULL", 2, -1},
+		{"SELECT SUM(z), AVG(z), MIN(z) AS lo FROM (SELECT x * 1.5e0 + 0.1e0 AS z FROM d) t", 2, -1},
+		{"SELECT b, COUNT(*), SUM(x), MAX(n), MIN(id) FROM (SELECT * FROM d) t GROUP BY b", 2, -1},
+		{"SELECT LOWER(b) AS l, b, 'k', id, AVG(x) FROM (SELECT * FROM d) t GROUP BY LOWER(b), n", 2, -1},
+		{"SELECT a1 % 5, COUNT(*), MIN(b) FROM vw WHERE id > 10 GROUP BY a1 % 5 LIMIT 3 OFFSET 1", 2, -1},
+		{"SELECT a % 4 FROM (SELECT * FROM d) t GROUP BY a % 4", 2, -1},
+		{"SELECT SUM(x), COUNT(*), MAX(b), 'c', id FROM (SELECT * FROM d WHERE id < 0) t", 0, 0},
+		{"SELECT a, SUM(x) FROM (SELECT * FROM d WHERE id < 0) t GROUP BY a", 0, 0},
+		{"SELECT SUM(c), MAX(a), AVG(c), COUNT(*) FROM (SELECT a, COUNT(*) AS c FROM d GROUP BY a) t", 0, 0},
+		{"SELECT SUM(n) FROM (SELECT n FROM d UNION ALL SELECT a FROM d) t", 2, -1},
 		// held
-		{"SELECT a, COUNT(*) FROM (SELECT * FROM d) t GROUP BY a", 0, 0},
-		{"SELECT SUM(x), COUNT(*) FROM (SELECT * FROM d) t", 0, 0},
-		{"SELECT COUNT(*) FROM (SELECT * FROM d) t LIMIT 1", 0, 0},
+		{"SELECT a, SUM(x) FROM (SELECT * FROM d) t GROUP BY a HAVING SUM(x) > 3", 0, 0},
+		{"SELECT a, COUNT(*) FROM (SELECT * FROM d) t GROUP BY a ORDER BY 2, 1", 0, 0},
+		{"SELECT COALESCE(SUM(n), 0), MAX(x) * 2 FROM (SELECT * FROM d) t", 0, 0},
+		{"SELECT GROUP_CONCAT(b), COUNT(*) FROM (SELECT * FROM d WHERE id < 50) t", 0, 0},
 		{"SELECT DISTINCT b FROM (SELECT * FROM d) t", 0, 0},
 		{"SELECT COUNT(*) FROM (SELECT * FROM d) t HAVING COUNT(*) > 10000", 0, 0},
 		{"SELECT COUNT(DISTINCT a), COUNT(*) FROM (SELECT * FROM d) t", 0, 0},

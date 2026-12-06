@@ -72,7 +72,8 @@ func TestDerivedUnionStreams(t *testing.T) {
 		{"SELECT DISTINCT * FROM (SELECT id, b FROM d UNION SELECT b, id FROM d WHERE id < 300) u", false},
 		{"SELECT DISTINCT * FROM (SELECT b, x FROM d UNION SELECT id, b FROM d WHERE id < 300) u", false},
 		{"SELECT * FROM (SELECT a FROM d INTERSECT SELECT n FROM d) u", false},
-		{"SELECT a, COUNT(*) FROM (SELECT a FROM d UNION ALL SELECT n FROM d) u GROUP BY a", false},
+		{"SELECT a, COUNT(*) FROM (SELECT a FROM d UNION ALL SELECT n FROM d) u GROUP BY a", true},
+		{"SELECT a, COUNT(*) FROM (SELECT a FROM d UNION ALL SELECT n FROM d) u GROUP BY a HAVING COUNT(*) > 1", false},
 	}
 	show := func(cols []string, rows [][]interface{}) string {
 		var sb strings.Builder

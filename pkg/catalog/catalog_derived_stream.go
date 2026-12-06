@@ -11,13 +11,14 @@ import (
 // evaluated as one) held the derived table's whole result before the
 // outer query read it: the pagination count ORMs send, SELECT COUNT(*)
 // FROM (SELECT ...) d, over 1M rows held all of them. When the outer
-// query reads each derived row on its own (no GROUP BY, HAVING, DISTINCT,
-// ORDER BY, windows or joins), the derived statement runs with a row
-// sink bound (catalog_row_stream.go) and each batch goes through the
-// outer query as it comes:
+// query reads each derived row on its own (no HAVING, DISTINCT, ORDER BY,
+// windows or joins), the derived statement runs with a row sink bound
+// (catalog_row_stream.go) and each batch goes through the outer query as
+// it comes:
 //
-//   - an outer query whose items are all COUNT aggregates counts the
-//     batch's rows passing its WHERE;
+//   - an outer query with plain COUNT/SUM/AVG/MIN/MAX items, grouped or
+//     not, folds the batch's rows passing its WHERE into its groups
+//     (catalog_derived_aggregate.go);
 //   - an outer query without aggregates projects the batch
 //     (applyOuterQuery on it), and its rows go to the outer statement's
 //     own sink when one is bound (a client's through a scratch-file spool,
@@ -48,9 +49,9 @@ func SetDerivedStreaming(on bool) func() {
 type outerStreamKind int
 
 const (
-	outerHeld    outerStreamKind = iota // the derived rows are held
-	outerProject                        // rows projected one by one
-	outerCount                          // COUNT aggregates only
+	outerHeld      outerStreamKind = iota // the derived rows are held
+	outerProject                          // rows projected one by one
+	outerAggregate                        // aggregates folded row by row (catalog_derived_aggregate.go)
 )
 
 // errDerivedEnough stops a derived statement once the outer LIMIT is met.
@@ -59,7 +60,7 @@ var errDerivedEnough = errors.New("outer LIMIT reached")
 // outerStreamShape tells how stmt, an outer query over one derived
 // result, can read that result.
 func outerStreamShape(stmt *query.SelectStmt) outerStreamKind {
-	if derivedStreamOff.Load() || len(stmt.Joins) > 0 || len(stmt.GroupBy) > 0 || stmt.Having != nil ||
+	if derivedStreamOff.Load() || len(stmt.Joins) > 0 || stmt.Having != nil ||
 		stmt.Distinct || len(stmt.OrderBy) > 0 || stmt.Rollup || len(stmt.Columns) == 0 {
 		return outerHeld
 	}
@@ -69,37 +70,25 @@ func outerStreamShape(stmt *query.SelectStmt) outerStreamKind {
 			return outerHeld
 		}
 		if exprHasAggregate(col) {
+			if outerFoldCall(col) == nil {
+				return outerHeld
+			}
 			aggregates = true
+		} else if _, star := col.(*query.StarExpr); star {
+			if aggregates || len(stmt.GroupBy) > 0 {
+				return outerHeld
+			}
 		}
 	}
-	if !aggregates {
+	if !aggregates && len(stmt.GroupBy) == 0 {
 		return outerProject
 	}
-	if stmt.Limit != nil || stmt.Offset != nil {
-		return outerHeld
-	}
 	for _, col := range stmt.Columns {
-		if countCall(col) == nil {
+		if _, star := col.(*query.StarExpr); star {
 			return outerHeld
 		}
 	}
-	return outerCount
-}
-
-// countCall returns col's COUNT call when col is one (aliased or not),
-// without DISTINCT or FILTER and over an argument free of aggregates.
-func countCall(col query.Expression) *query.FunctionCall {
-	if ae, ok := col.(*query.AliasExpr); ok {
-		col = ae.Expr
-	}
-	fc, ok := col.(*query.FunctionCall)
-	if !ok || !isAggregateCall(fc) || toUpperFast(fc.Name) != "COUNT" || fc.Distinct || fc.Filter != nil || len(fc.Args) > 1 {
-		return nil
-	}
-	if len(fc.Args) == 1 && exprHasAggregate(fc.Args[0]) {
-		return nil
-	}
-	return fc
+	return outerAggregate
 }
 
 // batchFunc takes a derived result's rows a batch at a time, with its
@@ -163,25 +152,19 @@ func (cat *Catalog) streamOuterQuery(stmt *query.SelectStmt, args []interface{},
 	var outerErr error
 	var fn batchFunc
 	var finish func() error
-	if kind == outerCount {
-		var columns []ColumnDef
-		ready := false
-		counts := make([]int64, len(stmt.Columns))
-		calls := make([]*query.FunctionCall, len(stmt.Columns))
-		for i, col := range stmt.Columns {
-			calls[i] = countCall(col)
-		}
+	if kind == outerAggregate {
+		var folder *outerFolder
 		fn = func(viewCols []string, batch [][]interface{}) error {
-			if !ready {
-				var err error
-				if columns, err = outerQueryColumns(stmt, viewCols, collations); err != nil {
+			if folder == nil {
+				columns, err := outerQueryColumns(stmt, viewCols, collations)
+				if err != nil {
 					return err
 				}
-				ready = true
+				folder = cat.newOuterFolder(stmt, columns, args)
 			}
 			for _, row := range batch {
 				if stmt.Where != nil {
-					matched, err := evaluateWhere(cat, row, columns, stmt.Where, args)
+					matched, err := evaluateWhere(cat, row, folder.columns, stmt.Where, args)
 					if err != nil {
 						return err
 					}
@@ -189,35 +172,15 @@ func (cat *Catalog) streamOuterQuery(stmt *query.SelectStmt, args []interface{},
 						continue
 					}
 				}
-				for i, fc := range calls {
-					// As computeViewAggregateValue counts.
-					if len(fc.Args) > 0 {
-						if _, star := fc.Args[0].(*query.StarExpr); !star {
-							if v, err := evaluateExpression(cat, row, columns, fc.Args[0], args); err != nil || v == nil {
-								continue
-							}
-						}
-					}
-					counts[i]++
-				}
+				folder.add(row)
 			}
 			return nil
 		}
 		finish = func() error {
-			cols = make([]string, len(stmt.Columns))
-			row := make([]interface{}, len(stmt.Columns))
-			for i, col := range stmt.Columns {
-				// As applyOuterQueryAggregates names them.
-				if ae, ok := col.(*query.AliasExpr); ok && ae.Alias != "" {
-					cols[i] = ae.Alias
-				} else if _, star := firstArg(calls[i]).(*query.StarExpr); len(calls[i].Args) > 0 && !star {
-					cols[i] = "COUNT()"
-				} else {
-					cols[i] = "COUNT(*)"
-				}
-				row[i] = counts[i]
+			cols = outerAggregateColumnNames(stmt)
+			if folder != nil {
+				rows = folder.rows()
 			}
-			rows = [][]interface{}{row}
 			return nil
 		}
 	} else {

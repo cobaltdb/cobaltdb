@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- An aggregate over a derived table or a view evaluated as one
+  (`SELECT SUM(x), MAX(y) FROM (SELECT ...) d`, also with GROUP BY) now
+  folds the derived rows as they are read, instead of holding all of
+  them first. This covers plain `COUNT`, `SUM`, `AVG`, `MIN` and `MAX`
+  items, with or without GROUP BY, when the outer query has no
+  `HAVING`, `ORDER BY` or `DISTINCT`. Before, only `COUNT` did this.
+  Measured on a 1M-row table (peak memory):
+  - `SELECT SUM(k), AVG(id), MIN(c) FROM (SELECT * FROM t) x`: 757 MB to
+    82 MB.
+  - `SELECT k % 10, COUNT(*), SUM(id) FROM (SELECT k, id FROM t) x GROUP BY k % 10`:
+    278 MB to 82 MB.
+  - `SELECT MAX(x.k) FROM (SELECT k FROM t) x`: 200 MB to 83 MB.
+
+  Results are unchanged. A derived table that is itself grouped still
+  returns its rows all at once.
+
 - A top-level `UNION` (without `ALL`) now sends its rows to MySQL
   clients as it reads them, as `UNION ALL` already did, instead of
   holding both sides. Repeated rows are found through a set of row keys

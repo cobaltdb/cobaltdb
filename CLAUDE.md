@@ -2895,10 +2895,14 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `TestGroupBySpillsToScratch`. An outer query over a derived table or
   a view evaluated as one (no joins) reads the derived rows a batch at a
   time when it takes them row by row (`streamOuterQuery`,
-  `catalog_derived_stream.go`, `outerStreamShape`: only COUNT items, or
-  no aggregates, GROUP BY, HAVING, DISTINCT, ORDER BY or windows): the
-  derived SELECT runs with a row sink (`eachSelectBatch`), COUNT items
-  count the rows passing the WHERE, a projection runs `applyOuterQuery`
+  `catalog_derived_stream.go`, `outerStreamShape`: no HAVING, DISTINCT,
+  ORDER BY or windows, and aggregates only as plain COUNT/SUM/AVG/MIN/MAX
+  items without DISTINCT/FILTER): the derived SELECT runs with a row sink
+  (`eachSelectBatch`), aggregates (grouped or not) fold the rows passing
+  the WHERE into their groups by `computeViewAggregateValue`'s rules
+  (`outerFolder`, `catalog_derived_aggregate.go`: a first row per group
+  for the other items, groups in first-appearance order, keys by
+  `outerGroupKey`, shared with `applyOuterQueryAggregates`), a projection runs `applyOuterQuery`
   per batch with OFFSET/LIMIT across batches (`errDerivedEnough` stops the
   derived statement) and forwards to the outer statement's sink
   (`sinkTarget`, shared with `streamJoin`: direct, or a client's spool).
