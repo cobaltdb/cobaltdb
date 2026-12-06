@@ -76,6 +76,43 @@ var forwardAliasOther = []struct{ sql, want string }{
 	{`SELECT w, 1 AS w FROM fa`, "column not found: w"},
 }
 
+// forwardAliasMixed hold both a 1052 and a 1247 reference: MySQL reports
+// the first in its binding order (SELECT items in order, each item's
+// subqueries left to right and depth first, then WHERE and ORDER BY), with
+// or without rows (MySQL 8.4.13 and 8.0.46). code is 1052 or 1247; name and
+// clause are the reported reference's.
+type mixedBindCase struct {
+	sql          string
+	code         int
+	name, clause string
+}
+
+var forwardAliasMixed = []mixedBindCase{
+	{`SELECT (SELECT id) AS v, (SELECT w) AS v2, 1 AS w FROM fa p, fa q`, 1052, "id", "field list"},
+	{`SELECT (SELECT w) AS v2, (SELECT id) AS v, 1 AS w FROM fa p, fa q`, 1247, "w", ""},
+	{`SELECT (SELECT id) AS v, (SELECT w) AS v2, 1 AS w FROM fa0 p, fa0 q`, 1052, "id", "field list"},
+	{`SELECT (SELECT w) AS v2, (SELECT id) AS v, 1 AS w FROM fa0 p, fa0 q`, 1247, "w", ""},
+	{`SELECT (SELECT id) AS v, (SELECT w) AS v2, 1 AS w FROM fa p, fa q WHERE 1=0`, 1052, "id", "field list"},
+	{`SELECT (SELECT w) AS v2, (SELECT id) AS v, 1 AS w FROM fa p, fa q LIMIT 0`, 1247, "w", ""},
+	{`SELECT (SELECT w) AS v2, 1 AS w FROM fa p, fa q WHERE (SELECT id) = 1`, 1247, "w", ""},
+	{`SELECT (SELECT w) AS v2, 1 AS w FROM fa p, fa q ORDER BY (SELECT id)`, 1247, "w", ""},
+	{`SELECT (SELECT (SELECT id) + (SELECT w)) AS v2, 1 AS w FROM fa p, fa q`, 1052, "id", "field list"},
+	{`SELECT (SELECT (SELECT w) + (SELECT id)) AS v2, 1 AS w FROM fa p, fa q`, 1247, "w", ""},
+	{`SELECT (SELECT w + id) AS v2, 1 AS w FROM fa p, fa q`, 1247, "w", ""},
+	{`SELECT (SELECT id + w) AS v2, 1 AS w FROM fa p, fa q`, 1052, "id", "field list"},
+	{`SELECT 1 FROM fa p, fa q WHERE EXISTS (SELECT 1 WHERE id = 1) AND (SELECT (SELECT w) AS z, 1 AS w) = 1`, 1052, "id", "where clause"},
+}
+
+// engineText and wireText are the engine's and MySQL's texts of a mixed
+// case's error.
+func (tc mixedBindCase) texts() (engineText, wireText string, state string) {
+	if tc.code == 1247 {
+		return forwardAliasMessage(tc.name), forwardAliasMessage(tc.name), "42S22"
+	}
+	return fmt.Sprintf("ambiguous column name: %s in %s", tc.name, tc.clause),
+		fmt.Sprintf("Column '%s' in %s is ambiguous", tc.name, tc.clause), "23000"
+}
+
 func forwardAliasMessage(name string) string {
 	return fmt.Sprintf("Reference '%s' not supported (forward reference in item list)", name)
 }
@@ -91,6 +128,12 @@ func TestForwardAliasReferenceInSubquery(t *testing.T) {
 		// MySQL's text alone (TestForwardAliasReferenceOverProtocol).
 		if got := strings.Replace(rowsToStr(t, db, ctx, tc.sql), "error in derived table 'd': ", "", 1); got != "ERR:"+forwardAliasMessage(tc.name) {
 			t.Errorf("%s = %q, want the 1247 text", tc.sql, got)
+		}
+	}
+	for _, tc := range forwardAliasMixed {
+		want, _, _ := tc.texts()
+		if got := rowsToStr(t, db, ctx, tc.sql); got != "ERR:"+want {
+			t.Errorf("%s = %q, want %q", tc.sql, got, "ERR:"+want)
 		}
 	}
 	for _, tc := range forwardAliasAccepted {
@@ -159,6 +202,36 @@ func TestForwardAliasReferenceOverProtocol(t *testing.T) {
 			_ = rows.Close()
 		}
 		if msg := is1247(err, tc.name); msg != "" {
+			t.Errorf("query %s: %s", tc.sql, msg)
+		}
+	}
+	isCode := func(err error, tc mixedBindCase) string {
+		_, text, state := tc.texts()
+		var me *mysql.MySQLError
+		if !errors.As(err, &me) {
+			return fmt.Sprintf("error %v, want MySQL error %d", err, tc.code)
+		}
+		if int(me.Number) != tc.code || string(me.SQLState[:]) != state || me.Message != text {
+			return fmt.Sprintf("got %d %s %q, want %d %s %q", me.Number, me.SQLState[:], me.Message, tc.code, state, text)
+		}
+		return ""
+	}
+	for _, tc := range forwardAliasMixed {
+		stmt, err := db.PrepareContext(ctx, tc.sql)
+		if err == nil {
+			_ = stmt.Close()
+			t.Errorf("prepare %s: succeeded, want %d from COM_STMT_PREPARE", tc.sql, tc.code)
+		} else if msg := isCode(err, tc); msg != "" {
+			t.Errorf("prepare %s: %s", tc.sql, msg)
+		}
+		rows, err := db.QueryContext(ctx, tc.sql)
+		if err == nil {
+			for rows.Next() {
+			}
+			err = rows.Err()
+			_ = rows.Close()
+		}
+		if msg := isCode(err, tc); msg != "" {
 			t.Errorf("query %s: %s", tc.sql, msg)
 		}
 	}

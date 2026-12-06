@@ -26,6 +26,22 @@ func TestForwardAliasReferenceStreamed(t *testing.T) {
 			t.Errorf("%s: %v, started %d, rows %d", q, err, f.started, len(f.rows))
 		}
 	}
+	// With both kinds the reference bound first decides, streamed too.
+	for q, want := range map[string]string{
+		"SELECT (SELECT id) AS x, (SELECT w) AS y, 1 AS w FROM big a, big b WHERE a.id < 0": "ambiguous column name: id in field list",
+		"SELECT (SELECT w) AS y, (SELECT id) AS x, 1 AS w FROM big a, big b WHERE a.id < 0": "Reference 'w' not supported (forward reference in item list)",
+	} {
+		f := &fakeStreamer{}
+		rows, err := db.Query(WithRowStreamer(ctx, f), q)
+		if err == nil {
+			_ = rows.Close()
+			t.Errorf("%s: no error", q)
+			continue
+		}
+		if err.Error() != want || f.started != 0 || len(f.rows) != 0 {
+			t.Errorf("%s: %v (want %q), started %d, rows %d", q, err, want, f.started, len(f.rows))
+		}
+	}
 	q := "SELECT id, (SELECT s) AS v, 1 AS s FROM big"
 	want := materialized(t, db, ctx, q)
 	f := &fakeStreamer{}

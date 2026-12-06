@@ -134,7 +134,7 @@
     {
       "id": "P02-FORWARD-ALIAS-1247",
       "task": "#38",
-      "description": "A subquery in a SELECT item (scalar, IN, EXISTS; any depth, also a nested query's own alias and a derived table's items) reading a SELECT alias of the same or a later item, which no nearer scope or source column has, is 1247 / 42S22 'Reference ... not supported (forward reference in item list)', also with no row read (WHERE 1=0, LIMIT 0); a source or nearer column of the name binds instead, an unknown name stays 1054 and two sources 1052 (shared since #38; values read through + 0 so the #36 column type difference stays separate).",
+      "description": "A subquery in a SELECT item (scalar, IN, EXISTS; any depth, also a nested query's own alias and a derived table's items) reading a SELECT alias of the same or a later item, which no nearer scope or source column has, is 1247 / 42S22 'Reference ... not supported (forward reference in item list)', also with no row read (WHERE 1=0, LIMIT 0); a source or nearer column of the name binds instead, an unknown name stays 1054 and two sources 1052; with both a 1052 and a 1247 reference the one bound first is reported (SELECT items in order, the SELECT list before WHERE), with or without rows (#38 audit) (shared since #38; values read through + 0 so the #36 column type difference stays separate).",
       "steps": [
         {"sql": "CREATE TABLE fwd_a (id INT PRIMARY KEY, label VARCHAR(10))", "expect": {"affected": 0}},
         {"sql": "CREATE TABLE fwd_b (id INT PRIMARY KEY, w INT)", "expect": {"affected": 0}},
@@ -154,7 +154,15 @@
         {"sql": "SELECT (SELECT w FROM fwd_b) + 0 AS v, 1 AS w FROM fwd_a", "order": "ordered", "expect": {"types": ["BIGINT", "BIGINT"], "rows": [["70", "1"], ["70", "1"]]}},
         {"sql": "SELECT (SELECT id) + 0 AS v, 1 AS id FROM fwd_a ORDER BY v", "order": "ordered", "expect": {"types": ["BIGINT", "BIGINT"], "rows": [["1", "1"], ["2", "1"]]}},
         {"sql": "SELECT (SELECT nosuch) AS v, 1 AS w FROM fwd_a", "order": "ordered", "expect": {"error": {"code": 1054, "sqlstate": "42S22"}, "warnings": [{"level": "Error", "code": 1054}]}},
-        {"sql": "SELECT (SELECT id) AS v, 1 AS id FROM fwd_a p, fwd_a q", "order": "ordered", "expect": {"error": {"code": 1052, "sqlstate": "23000"}, "warnings": [{"level": "Error", "code": 1052}]}}
+        {"sql": "SELECT (SELECT id) AS v, 1 AS id FROM fwd_a p, fwd_a q", "order": "ordered", "expect": {"error": {"code": 1052, "sqlstate": "23000"}, "warnings": [{"level": "Error", "code": 1052}]}},
+        {"sql": "CREATE TABLE fwd_e (id INT PRIMARY KEY)", "expect": {"affected": 0}},
+        {"sql": "SELECT (SELECT id) AS v, (SELECT w) AS v2, 1 AS w FROM fwd_a p, fwd_a q", "order": "ordered", "expect": {"error": {"code": 1052, "sqlstate": "23000"}, "warnings": [{"level": "Error", "code": 1052}]}},
+        {"sql": "SELECT (SELECT w) AS v2, (SELECT id) AS v, 1 AS w FROM fwd_a p, fwd_a q", "order": "ordered", "expect": {"error": {"code": 1247, "sqlstate": "42S22"}, "warnings": [{"level": "Error", "code": 1247}]}},
+        {"sql": "SELECT (SELECT id) AS v, (SELECT w) AS v2, 1 AS w FROM fwd_e p, fwd_e q", "order": "ordered", "expect": {"error": {"code": 1052, "sqlstate": "23000"}, "warnings": [{"level": "Error", "code": 1052}]}},
+        {"sql": "SELECT (SELECT w) AS v2, (SELECT id) AS v, 1 AS w FROM fwd_e p, fwd_e q", "order": "ordered", "expect": {"error": {"code": 1247, "sqlstate": "42S22"}, "warnings": [{"level": "Error", "code": 1247}]}},
+        {"sql": "SELECT (SELECT id) AS v, (SELECT w) AS v2, 1 AS w FROM fwd_a p, fwd_a q WHERE 1=0", "order": "ordered", "expect": {"error": {"code": 1052, "sqlstate": "23000"}, "warnings": [{"level": "Error", "code": 1052}]}},
+        {"sql": "SELECT (SELECT w) AS v2, (SELECT id) AS v, 1 AS w FROM fwd_a p, fwd_a q LIMIT 0", "order": "ordered", "expect": {"error": {"code": 1247, "sqlstate": "42S22"}, "warnings": [{"level": "Error", "code": 1247}]}},
+        {"sql": "SELECT (SELECT w) AS v2, 1 AS w FROM fwd_a p, fwd_a q WHERE (SELECT id) = 1", "order": "ordered", "expect": {"error": {"code": 1247, "sqlstate": "42S22"}, "warnings": [{"level": "Error", "code": 1247}]}}
       ]
     },
     {

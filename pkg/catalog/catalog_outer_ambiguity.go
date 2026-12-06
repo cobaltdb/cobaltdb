@@ -26,10 +26,13 @@ func (c *Catalog) checkNestedOuterAmbiguity(stmt *query.SelectStmt) error {
 	if stmt == nil || !hasNestedQueries(stmt) {
 		return nil
 	}
-	if err := c.checkForwardAliasRefs(stmt); err != nil { // MySQL's 1247 (catalog_forward_alias.go)
-		return err
-	}
-	return c.checkOuterAmbiguityAt(stmt)
+	// Both checks note every offending reference; the one MySQL binds
+	// first is reported (catalog_bind_order.go): a 1052 of an earlier
+	// SELECT item wins over a 1247 of a later one, and the other way round.
+	b := newBindErrors(stmt)
+	c.checkForwardAliasRefs(stmt, b) // MySQL's 1247 (catalog_forward_alias.go)
+	c.checkOuterAmbiguityAt(stmt, b)
+	return b.err
 }
 
 func hasNestedQueries(q *query.SelectStmt) bool {
@@ -43,9 +46,10 @@ func hasNestedQueries(q *query.SelectStmt) bool {
 	return false
 }
 
-// checkOuterAmbiguityAt checks the names nested queries read from level,
-// then each nested query as a level of its own.
-func (c *Catalog) checkOuterAmbiguityAt(level *query.SelectStmt) error {
+// checkOuterAmbiguityAt notes in b the names nested queries read from
+// level that two of its sources have, then checks each nested query as a
+// level of its own.
+func (c *Catalog) checkOuterAmbiguityAt(level *query.SelectStmt, b *bindErrors) {
 	counts, merged, ok := c.staticSourceCounts(level)
 	if ok {
 		for _, col := range level.Columns {
@@ -53,21 +57,21 @@ func (c *Catalog) checkOuterAmbiguityAt(level *query.SelectStmt) error {
 				merged[toLowerFast(ae.Alias)] = true
 			}
 		}
-		var visit func(n *query.SelectStmt, blocked map[string]bool) error
-		visit = func(n *query.SelectStmt, blocked map[string]bool) error {
+		var visit func(n *query.SelectStmt, blocked map[string]bool)
+		visit = func(n *query.SelectStmt, blocked map[string]bool) {
 			scope, known := c.staticScopeColumns(n)
 			if !known {
-				return nil
+				return
 			}
 			clauses := queryClauseExprs(n)
 			for i, exprs := range clauses {
 				for _, e := range exprs {
-					for _, name := range unqualifiedColumnNames(e) {
-						lower := toLowerFast(name)
+					for _, id := range unqualifiedColumnIdents(e) {
+						lower := toLowerFast(id.Name)
 						if scope[lower] || blocked[lower] || merged[lower] || counts[lower] < 2 {
 							continue
 						}
-						return fmt.Errorf("ambiguous column name: %s in %s", name, outerResolutionClauses[i])
+						b.note(id, fmt.Errorf("ambiguous column name: %s in %s", id.Name, outerResolutionClauses[i]))
 					}
 				}
 			}
@@ -81,20 +85,15 @@ func (c *Catalog) checkOuterAmbiguityAt(level *query.SelectStmt) error {
 			for _, exprs := range clauses {
 				for _, e := range exprs {
 					for _, nested := range nestedQueriesOf(e) {
-						if err := visit(nested, inner); err != nil {
-							return err
-						}
+						visit(nested, inner)
 					}
 				}
 			}
-			return nil
 		}
 		for _, exprs := range queryClauseExprs(level) {
 			for _, e := range exprs {
 				for _, nested := range nestedQueriesOf(e) {
-					if err := visit(nested, nil); err != nil {
-						return err
-					}
+					visit(nested, nil)
 				}
 			}
 		}
@@ -102,13 +101,10 @@ func (c *Catalog) checkOuterAmbiguityAt(level *query.SelectStmt) error {
 	for _, exprs := range queryClauseExprs(level) {
 		for _, e := range exprs {
 			for _, nested := range nestedQueriesOf(e) {
-				if err := c.checkOuterAmbiguityAt(nested); err != nil {
-					return err
-				}
+				c.checkOuterAmbiguityAt(nested, b)
 			}
 		}
 	}
-	return nil
 }
 
 // staticSourceCounts counts, per lower-cased column name, the FROM/JOIN

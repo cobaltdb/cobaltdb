@@ -30,12 +30,13 @@ func (e *ForwardReferenceError) Error() string {
 //   - the first SELECT alias with that name is item k or a later one (an
 //     earlier alias is legal).
 //
-// Every nested query is checked as a level of its own, so in
+// Offending references are noted in b, which keeps the one MySQL binds
+// first. Every nested query is checked as a level of its own, so in
 // (SELECT (SELECT id) AS id) the inner id meets the middle query's own
 // alias. It reads definitions only (staticSourceColumns, staticScopeColumns)
 // and changes nothing. A level or scope whose sources it cannot resolve is
 // skipped, leaving the reference to the runtime.
-func (c *Catalog) checkForwardAliasRefs(level *query.SelectStmt) error {
+func (c *Catalog) checkForwardAliasRefs(level *query.SelectStmt, b *bindErrors) {
 	first := map[string]int{}
 	for i, col := range level.Columns {
 		if ae, ok := col.(*query.AliasExpr); ok && ae.Alias != "" {
@@ -49,9 +50,7 @@ func (c *Catalog) checkForwardAliasRefs(level *query.SelectStmt) error {
 		if sources, known := c.staticLevelSources(level); known {
 			for k, col := range level.Columns {
 				for _, nested := range nestedQueriesOf(col) {
-					if err := c.forwardRefsIn(nested, k, first, sources, nil); err != nil {
-						return err
-					}
+					c.forwardRefsIn(nested, k, first, sources, nil, b)
 				}
 			}
 		}
@@ -59,33 +58,30 @@ func (c *Catalog) checkForwardAliasRefs(level *query.SelectStmt) error {
 	for _, exprs := range queryClauseExprs(level) {
 		for _, e := range exprs {
 			for _, nested := range nestedQueriesOf(e) {
-				if err := c.checkForwardAliasRefs(nested); err != nil {
-					return err
-				}
+				c.checkForwardAliasRefs(nested, b)
 			}
 		}
 	}
-	return nil
 }
 
-// forwardRefsIn checks the names q (nested in item k of a level) and the
-// queries inside it read from that level; blocked holds the names of the
-// queries between q and the level.
-func (c *Catalog) forwardRefsIn(q *query.SelectStmt, k int, first map[string]int, sources, blocked map[string]bool) error {
+// forwardRefsIn notes in b the forward references q (nested in item k of a
+// level) and the queries inside it make to that level; blocked holds the
+// names of the queries between q and the level.
+func (c *Catalog) forwardRefsIn(q *query.SelectStmt, k int, first map[string]int, sources, blocked map[string]bool, b *bindErrors) {
 	scope, known := c.staticScopeColumns(q)
 	if !known {
-		return nil
+		return
 	}
 	clauses := queryClauseExprs(q)
 	for _, exprs := range clauses {
 		for _, e := range exprs {
-			for _, name := range unqualifiedColumnNames(e) {
-				lower := toLowerFast(name)
+			for _, id := range unqualifiedColumnIdents(e) {
+				lower := toLowerFast(id.Name)
 				if scope[lower] || blocked[lower] || sources[lower] {
 					continue
 				}
 				if i, ok := first[lower]; ok && i >= k {
-					return &ForwardReferenceError{Name: name}
+					b.note(id, &ForwardReferenceError{Name: id.Name})
 				}
 			}
 		}
@@ -100,13 +96,10 @@ func (c *Catalog) forwardRefsIn(q *query.SelectStmt, k int, first map[string]int
 	for _, exprs := range clauses {
 		for _, e := range exprs {
 			for _, nested := range nestedQueriesOf(e) {
-				if err := c.forwardRefsIn(nested, k, first, sources, inner); err != nil {
-					return err
-				}
+				c.forwardRefsIn(nested, k, first, sources, inner, b)
 			}
 		}
 	}
-	return nil
 }
 
 // staticLevelSources is the set of column names q's FROM/JOIN sources have
