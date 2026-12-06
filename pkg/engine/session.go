@@ -46,10 +46,13 @@ type Session struct {
 	userVarScales  map[string]int
 	userVarDoubles map[string]bool // user variables holding a DOUBLE (SET @f = 1e3)
 	mysqlExplain   bool            // EXPLAIN in MySQL's traditional format (SetMySQLExplain)
-	systemVars     map[string]interface{}
-	prepared       map[string]string // PREPARE name -> statement text
-	tableFilter    func(table string) bool
-	processList    func() [][]interface{} // information_schema.PROCESSLIST rows (SetProcessList)
+	// groupByChecks: the session enforces ONLY_FULL_GROUP_BY when its
+	// sql_mode has it (SetOnlyFullGroupByChecks).
+	groupByChecks bool
+	systemVars    map[string]interface{}
+	prepared      map[string]string // PREPARE name -> statement text
+	tableFilter   func(table string) bool
+	processList   func() [][]interface{} // information_schema.PROCESSLIST rows (SetProcessList)
 	// changedRows: ROW_COUNT() reports an UPDATE's changed rows, not its
 	// matched rows (a MySQL client without CLIENT_FOUND_ROWS).
 	changedRows bool
@@ -174,6 +177,17 @@ func (s *Session) SetMySQLExplain(on bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.mysqlExplain = on
+}
+
+// SetOnlyFullGroupByChecks makes the session enforce ONLY_FULL_GROUP_BY
+// while its sql_mode has it (MySQL 8.4's default does): grouped queries
+// naming a column neither grouped nor functionally dependent on the grouped
+// columns fail with MySQL's 1055/1140 (catalog_group_check.go). The MySQL
+// protocol server turns it on; the engine API keeps relaxed grouping.
+func (s *Session) SetOnlyFullGroupByChecks(on bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.groupByChecks = on
 }
 
 func (s *Session) explainIsMySQL() bool {
@@ -821,9 +835,48 @@ func (db *DB) lockWaitContext(ctx context.Context) context.Context {
 	return ctx
 }
 
+// saveSQLMode returns a function that puts the session's sql_mode (and the
+// switches derived from it) back as they are now.
+func (s *Session) saveSQLMode() func() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	mode, had := s.systemVars["SQL_MODE"]
+	ansiQuotes, pipesAsConcat, noAutoValueOnZero := s.ansiQuotes, s.pipesAsConcat, s.noAutoValueOnZero
+	noBackslashEscapes, modeFlags, nonStrict := s.noBackslashEscapes, s.modeFlags, s.nonStrict
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if had {
+			if s.systemVars == nil {
+				s.systemVars = make(map[string]interface{})
+			}
+			s.systemVars["SQL_MODE"] = mode
+		} else {
+			delete(s.systemVars, "SQL_MODE")
+		}
+		s.ansiQuotes, s.pipesAsConcat, s.noAutoValueOnZero = ansiQuotes, pipesAsConcat, noAutoValueOnZero
+		s.noBackslashEscapes, s.modeFlags, s.nonStrict = noBackslashEscapes, modeFlags, nonStrict
+	}
+}
+
 // sqlModeFlags is the session's sql_mode switches the evaluator reads.
 func (s *Session) sqlModeFlags() catalog.SQLModeFlags {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.modeFlags
+	f := s.modeFlags
+	if s.groupByChecks {
+		// The effective sql_mode: the session's, else MySQL 8.4's default
+		// (NewSession stores the server's when it differs). Stored modes
+		// are normalized, so ANSI is spelled out.
+		mode, ok := s.systemVars["SQL_MODE"].(string)
+		if !ok {
+			mode = catalog.DefaultSQLMode
+		}
+		for _, m := range strings.Split(mode, ",") {
+			if strings.EqualFold(strings.TrimSpace(m), "ONLY_FULL_GROUP_BY") {
+				f.OnlyFullGroupBy = true
+			}
+		}
+	}
+	return f
 }

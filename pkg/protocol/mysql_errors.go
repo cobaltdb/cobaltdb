@@ -28,6 +28,8 @@ var mysqlSQLStates = map[uint16]string{
 	1400: "XAE09", // ER_XAER_OUTSIDE
 	1440: "XAE08", // ER_XAER_DUPID
 	1461: "42000", // ER_MAX_PREPARED_STMT_COUNT_REACHED
+	1055: "42000", // ER_WRONG_FIELD_WITH_GROUP
+	1140: "42000", // ER_MIX_OF_GROUP_FUNC_AND_FIELDS
 	3020: "2201E", // ER_INVALID_ARGUMENT_FOR_LOGARITHM
 	1040: "08004", // ER_CON_COUNT_ERROR
 	1045: "28000", // ER_ACCESS_DENIED_ERROR
@@ -253,6 +255,12 @@ func mysqlErrorCode(err error) uint16 {
 		return code
 	}
 	switch {
+	case strings.HasSuffix(msg, "this is incompatible with sql_mode=only_full_group_by") &&
+		strings.Contains(msg, "which is not functionally dependent on columns in group by clause"):
+		return 1055 // ER_WRONG_FIELD_WITH_GROUP (catalog_group_check.go)
+	case strings.Contains(msg, "in aggregated query without group by, expression #") &&
+		strings.HasSuffix(msg, "this is incompatible with sql_mode=only_full_group_by"):
+		return 1140 // ER_MIX_OF_GROUP_FUNC_AND_FIELDS
 	case strings.Contains(msg, "can contain neither aggregation nor window functions in recursive query block"):
 		return 3575 // ER_CTE_RECURSIVE_FORBIDS_AGGREGATION
 	case strings.Contains(msg, "should have one or more non-recursive query blocks followed by one or more recursive ones"):

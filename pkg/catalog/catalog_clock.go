@@ -308,6 +308,11 @@ type SQLModeFlags struct {
 	// TimeTruncateFractional: fractional seconds written to a TIME,
 	// DATETIME or TIMESTAMP column are cut, not rounded.
 	TimeTruncateFractional bool
+	// OnlyFullGroupBy: grouped queries name only grouped or functionally
+	// dependent columns outside aggregates (1055/1140,
+	// catalog_group_check.go). Bound only for sessions that enforce it
+	// (engine.Session.SetOnlyFullGroupByChecks: the MySQL protocol's).
+	OnlyFullGroupBy bool
 }
 
 var sqlModeFlagSet sync.Map // goroutine id -> SQLModeFlags

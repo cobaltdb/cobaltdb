@@ -86,9 +86,11 @@ func TestMySQLDeclaredColumnTypes(t *testing.T) {
 		q := "SELECT qty, MAX(at), MIN(day), CAST('2024-02-03' AS DATE), CAST(label AS DATETIME), MAX(label) FROM ev"
 		var rows *sql.Rows
 		if proto == "binary" {
-			rows, err = db.QueryContext(ctx, q+" WHERE id = ?", 1)
+			rows, err = db.QueryContext(ctx, q+" WHERE id = ? GROUP BY id", 1)
 		} else {
-			rows, err = db.QueryContext(ctx, q)
+			// qty is grouped through the primary key, as ONLY_FULL_GROUP_BY
+			// (on in MySQL sessions) requires.
+			rows, err = db.QueryContext(ctx, q+" GROUP BY id")
 		}
 		if err != nil {
 			t.Fatal(err)

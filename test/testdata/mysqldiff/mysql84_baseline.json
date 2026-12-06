@@ -40,13 +40,28 @@
     {
       "id": "P01-AGG-1140",
       "task": "#9",
-      "description": "Ambiguous aggregate without GROUP BY under ONLY_FULL_GROUP_BY.",
+      "description": "ONLY_FULL_GROUP_BY (shared since #9): 1140 for a nonaggregated column of an aggregated query without GROUP BY, also with no row read (WHERE 1=0, LIMIT 0) and for an OR that fixes no single value; 1055 for SELECT and ORDER BY columns the grouping does not determine, through a nullable UNIQUE key and across the null-supplying side of a LEFT JOIN; a UNIQUE NOT NULL key, the preserved side's join equality, ANY_VALUE and an AND-bound single value are accepted; relaxed sql_mode runs the loose query and DEFAULT restores the check.",
       "steps": [
-        {"sql": "CREATE TABLE agg_probe (id INT PRIMARY KEY, label VARCHAR(20))", "expect": {"affected": 0}},
-        {"sql": "INSERT INTO agg_probe VALUES (1,'one'), (2,'two')", "expect": {"affected": 2}},
-        {"sql": "SELECT label, COUNT(*) FROM agg_probe", "order": "ordered",
-         "mysql": {"error": {"code": 1140, "sqlstate": "42000"}, "warnings": [{"level": "Error", "code": 1140}]},
-         "cobaltdb": {"rows": [["one", "2"]]}}
+        {"sql": "CREATE TABLE agg_probe (id INT PRIMARY KEY, label VARCHAR(20), n INT, u INT NOT NULL, nu INT, UNIQUE KEY uk(u), UNIQUE KEY unu(nu))", "expect": {"affected": 0}},
+        {"sql": "INSERT INTO agg_probe VALUES (1,'one',10,100,1000), (2,'two',20,200,NULL)", "expect": {"affected": 2}},
+        {"sql": "CREATE TABLE agg_child (cid INT PRIMARY KEY, gid INT, v INT)", "expect": {"affected": 0}},
+        {"sql": "INSERT INTO agg_child VALUES (1,1,5), (2,1,6)", "expect": {"affected": 2}},
+        {"sql": "SELECT label, COUNT(*) FROM agg_probe", "order": "ordered", "expect": {"error": {"code": 1140, "sqlstate": "42000"}, "warnings": [{"level": "Error", "code": 1140}]}},
+        {"sql": "SELECT label, COUNT(*) FROM agg_probe WHERE 1=0", "order": "ordered", "expect": {"error": {"code": 1140, "sqlstate": "42000"}, "warnings": [{"level": "Error", "code": 1140}]}},
+        {"sql": "SELECT label, COUNT(*) FROM agg_probe LIMIT 0", "order": "ordered", "expect": {"error": {"code": 1140, "sqlstate": "42000"}, "warnings": [{"level": "Error", "code": 1140}]}},
+        {"sql": "SELECT label, n FROM agg_probe GROUP BY label", "order": "ordered", "expect": {"error": {"code": 1055, "sqlstate": "42000"}, "warnings": [{"level": "Error", "code": 1055}]}},
+        {"sql": "SELECT label, COUNT(*) FROM agg_probe GROUP BY label ORDER BY n", "order": "ordered", "expect": {"error": {"code": 1055, "sqlstate": "42000"}, "warnings": [{"level": "Error", "code": 1055}]}},
+        {"sql": "SELECT nu, label FROM agg_probe GROUP BY nu", "order": "ordered", "expect": {"error": {"code": 1055, "sqlstate": "42000"}, "warnings": [{"level": "Error", "code": 1055}]}},
+        {"sql": "SELECT u, label FROM agg_probe GROUP BY u ORDER BY u", "order": "ordered", "expect": {"rows": [["100", "one"], ["200", "two"]]}},
+        {"sql": "SELECT agg_probe.label FROM agg_child LEFT JOIN agg_probe ON agg_probe.id = agg_child.gid GROUP BY agg_child.gid", "order": "ordered", "expect": {"rows": [["one"]]}},
+        {"sql": "SELECT agg_probe.label FROM agg_probe LEFT JOIN agg_child ON agg_child.gid = agg_probe.id GROUP BY agg_child.cid", "order": "ordered", "expect": {"error": {"code": 1055, "sqlstate": "42000"}, "warnings": [{"level": "Error", "code": 1055}]}},
+        {"sql": "SELECT ANY_VALUE(label) IS NOT NULL, COUNT(*) FROM agg_probe", "order": "ordered", "expect": {"rows": [["1", "2"]]}},
+        {"sql": "SELECT label, n, COUNT(*) FROM agg_probe WHERE label = 'one' AND n = 10", "order": "ordered", "expect": {"rows": [["one", "10", "1"]]}},
+        {"sql": "SELECT label, COUNT(*) FROM agg_probe WHERE label = 'one' OR label = 'two'", "order": "ordered", "expect": {"error": {"code": 1140, "sqlstate": "42000"}, "warnings": [{"level": "Error", "code": 1140}]}},
+        {"sql": "SET SESSION sql_mode = 'STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION'", "expect": {"affected": 0}},
+        {"sql": "SELECT label, n FROM agg_probe GROUP BY label ORDER BY label", "order": "ordered", "expect": {"rows": [["one", "10"], ["two", "20"]]}},
+        {"sql": "SET SESSION sql_mode = DEFAULT", "expect": {"affected": 0}},
+        {"sql": "SELECT label, n FROM agg_probe GROUP BY label ORDER BY label", "order": "ordered", "expect": {"error": {"code": 1055, "sqlstate": "42000"}, "warnings": [{"level": "Error", "code": 1055}]}}
       ]
     },
     {

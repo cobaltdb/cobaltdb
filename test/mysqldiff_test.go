@@ -303,7 +303,6 @@ func TestDiffBaselineFixtureCoversRoadmap(t *testing.T) {
 		t.Fatal(err)
 	}
 	known := map[string]string{
-		"P01-AGG-1140":             "#9",
 		"P01-INTEGER-RANGE":        "#12",
 		"P01-DEFAULT-COLLATION":    "#13",
 		"P01-SCHEMA-NAMESPACE":     "#14",
@@ -354,6 +353,7 @@ func TestDiffBaselineFixtureCoversRoadmap(t *testing.T) {
 			sawWarning, sawAffected, sawMultiset, sawTwoConns)
 	}
 	closed := map[string]string{
+		"P01-AGG-1140":         "#9",
 		"P01-UNIQUE-PREFIX":    "#10",
 		"P01-DEEP-CORRELATION": "#11",
 	}

@@ -1447,6 +1447,13 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	if err := cat.checkNestedOuterAmbiguity(stmt); err != nil {
 		return nil, nil, err
 	}
+	// ONLY_FULL_GROUP_BY, before rollup, fast paths, LIMIT 0 and streams
+	// (catalog_group_check.go); off for the statement's nested selects.
+	restoreGroupCheck, err := cat.checkOnlyFullGroupBy(stmt)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer restoreGroupCheck()
 	if stmt.Rollup && len(stmt.GroupBy) > 0 {
 		return cat.selectRollup(stmt, args)
 	}

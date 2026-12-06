@@ -50,7 +50,7 @@ func TestTextColumnsRefuseInvalidUTF8(t *testing.T) {
 		t.Fatal(err)
 	}
 	var c, b, f string
-	if err := db.QueryRowContext(ctx, "SELECT HEX(c), HEX(b), GROUP_CONCAT(f ORDER BY id) FROM us WHERE id IN (3, 4) GROUP BY id = 3 ORDER BY id = 3 DESC LIMIT 1").Scan(&c, &b, &f); err != nil {
+	if err := db.QueryRowContext(ctx, "SELECT HEX(c), HEX(b), GROUP_CONCAT(f ORDER BY id) FROM us WHERE id IN (3, 4) GROUP BY id ORDER BY id = 3 DESC LIMIT 1").Scan(&c, &b, &f); err != nil {
 		t.Fatal(err)
 	}
 	if c != "6F6B20C3A7" || b != "FFFE" || f != "2" {

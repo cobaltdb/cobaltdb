@@ -162,7 +162,8 @@ Evidence:
 
 | Change (introduced) | MySQL 8.0.46 | MySQL 8.4.13 | CobaltDB | Kind | Evidence | Case | Owner |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| The roadmap differences still open | same as 8.4 | as in the roadmap | as in the roadmap | CobaltDB difference (both) | live | the roadmap cases but P01-UNIQUE-PREFIX and P01-DEEP-CORRELATION | #9, #12-#14, #15-18, #22, #28 |
+| The roadmap differences still open | same as 8.4 | as in the roadmap | as in the roadmap | CobaltDB difference (both) | live | the roadmap cases but P01-AGG-1140, P01-UNIQUE-PREFIX and P01-DEEP-CORRELATION | #12-#14, #15-18, #22, #28 |
+| ONLY_FULL_GROUP_BY (closed by #9) | 1140 for a column beside an aggregate without GROUP BY (also WHERE 1=0, LIMIT 0); 1055 for a column no GROUP BY column, PRIMARY KEY or UNIQUE NOT NULL key determines (nullable UNIQUE and an outer join's null side prove nothing); ANY_VALUE and an AND of single values accepted; relaxed once sql_mode drops the mode | same | same | none (shared expectation) | live | P01-AGG-1140 | #9 |
 | UNIQUE key on a column prefix (closed by #10) | 1062 for a shared prefix; REPLACE 2, ODKU 2 affected rows | same | same | none (shared expectation) | live | P01-UNIQUE-PREFIX | #10 |
 | Unqualified outer references in nested subqueries (closed by #11) | nearest scope: 1, 2 two and three levels up; IN/EXISTS through a FROM-bearing scope; 1052 for a name two outer tables share, also with no row read (WHERE 1=0) unless a nearer scope has it, 1054 for none | same | same | none (shared expectation) | live | P01-DEEP-CORRELATION | #11 |
 | Column type of a scalar subquery reading an outer column | INT (the outer column's type) | INT | BIGINT, same rows | CobaltDB difference (both) | live | P01-SUBQUERY-OUTER-TYPES | #36 |

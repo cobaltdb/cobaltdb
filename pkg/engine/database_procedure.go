@@ -69,6 +69,11 @@ func (db *DB) runCallProcedure(ctx context.Context, stmt *query.CallProcedureStm
 	if err := db.evaluateProcedureCallArgs(ctx, stmt, proc, args, paramMap); err != nil {
 		return Result{}, nil, nil, nil, err
 	}
+	// A SET sql_mode in the body is the routine's own: MySQL gives the
+	// caller its sql_mode back when the routine returns.
+	if sess := sessionFrom(ctx); sess != nil {
+		defer sess.saveSQLMode()()
+	}
 
 	// The body runs in a routine executor (routine_exec.go) whose outer
 	// scope holds the parameters.

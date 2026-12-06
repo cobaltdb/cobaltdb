@@ -3924,6 +3924,8 @@ func (c *MySQLClient) resetSession() {
 	// MySQL assigns a single-table UPDATE's SET items left to right.
 	c.session.SetSequentialUpdateSet(true)
 	c.session.SetMySQLExplain(true)
+	// MySQL refuses loosely grouped queries under ONLY_FULL_GROUP_BY.
+	c.session.SetOnlyFullGroupByChecks(true)
 	c.session.SetTableFilter(c.tableVisible)
 	c.session.SetProcessList(c.processRows)
 	if c.baseCtx == nil {
