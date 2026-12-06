@@ -109,14 +109,21 @@ func (c *Catalog) checkOuterAmbiguityAt(level *query.SelectStmt) error {
 }
 
 // staticSourceCounts counts, per lower-cased column name, the FROM/JOIN
-// sources of q that have it; merged holds USING columns. ok is false for a
-// NATURAL join or a source staticSourceColumns cannot resolve.
+// sources of q that have it, a USING or NATURAL join's joined columns
+// counting once with the left side they merge into (the tables of the
+// current comma operand: a comma binds less tightly than JOIN). So a name
+// merged by USING but also held by a table outside the merge (an ON join, a
+// comma) counts twice and stays ambiguous, as in MySQL. merged is returned
+// empty for the caller's own additions. ok is false for a source
+// staticSourceColumns cannot resolve.
 func (c *Catalog) staticSourceCounts(q *query.SelectStmt) (counts map[string]int, merged map[string]bool, ok bool) {
 	if q.From == nil {
 		return nil, nil, false
 	}
 	counts, merged = map[string]int{}, map[string]bool{}
-	add := func(ref *query.TableRef) bool {
+	// segment holds the column names of the current comma operand so far.
+	segment := map[string]bool{}
+	add := func(ref *query.TableRef, joined func(lower string) bool) bool {
 		names, ok := c.staticSourceColumns(ref)
 		if !ok {
 			return false
@@ -124,22 +131,44 @@ func (c *Catalog) staticSourceCounts(q *query.SelectStmt) (counts map[string]int
 		seen := make(map[string]bool, len(names))
 		for _, n := range names {
 			lower := toLowerFast(n)
-			if !seen[lower] {
-				seen[lower] = true
+			if seen[lower] {
+				continue
+			}
+			seen[lower] = true
+			if !(segment[lower] && joined(lower)) {
 				counts[lower]++
 			}
 		}
+		for lower := range seen {
+			segment[lower] = true
+		}
 		return true
 	}
-	if !add(q.From) {
+	if !add(q.From, func(string) bool { return false }) {
 		return nil, nil, false
 	}
 	for _, j := range q.Joins {
-		if j == nil || j.Natural || !add(j.Table) {
+		if j == nil {
 			return nil, nil, false
 		}
-		for _, u := range j.Using {
-			merged[toLowerFast(u)] = true
+		if j.Comma {
+			segment = map[string]bool{}
+		}
+		var joined func(string) bool
+		switch {
+		case len(j.Using) > 0:
+			using := make(map[string]bool, len(j.Using))
+			for _, u := range j.Using {
+				using[toLowerFast(u)] = true
+			}
+			joined = func(lower string) bool { return using[lower] }
+		case j.Natural && j.Condition == nil:
+			joined = func(string) bool { return true } // every common name
+		default:
+			joined = func(string) bool { return false }
+		}
+		if !add(j.Table, joined) {
+			return nil, nil, false
 		}
 	}
 	return counts, merged, true

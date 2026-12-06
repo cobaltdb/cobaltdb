@@ -5246,7 +5246,9 @@ func (cat *Catalog) normalizeUsingJoins(stmt *query.SelectStmt) *query.SelectStm
 			cp.OrderBy[i] = &o
 		}
 	}
-	return &cp
+	// Nested queries read an unqualified merged name as the merged column
+	// too (catalog_using_nested.go).
+	return cat.rewriteMergedNamesInSubqueries(&cp, cat.mergedNamesForSubqueries(stmt, merged))
 }
 
 // replaceBareStar replaces the first unqualified * of columns by expanded.
