@@ -970,7 +970,10 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 	case *query.FlushStmt:
 		return Result{}, nil
 	case *query.ReindexStmt:
-		if err := db.catalog.Reindex(s.Name); err != nil {
+		// A statement also moves unique indexes declared with column
+		// prefixes but built with whole-value keys to prefix keys, after
+		// checking no rows share a prefix (Catalog.ReindexAndAdopt).
+		if err := db.catalog.ReindexAndAdopt(s.Name); err != nil {
 			return Result{}, err
 		}
 		if db.auditLogger != nil {

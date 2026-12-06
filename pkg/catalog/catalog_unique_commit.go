@@ -82,7 +82,7 @@ func (c *Catalog) snapshotUniqueChecksForCommit(ts *catalogTxnState) *uniqueComm
 				continue
 			}
 			ensure().uniqueIndexes[name] = logical
-			if len(def.Columns) == 1 {
+			if len(def.Columns) == 1 && !def.prefixKeyed() {
 				coveredCols[strings.ToLower(def.Columns[0])] = true
 			}
 		}

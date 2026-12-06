@@ -81,8 +81,9 @@ func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []
 	// one target; MySQL-style ON DUPLICATE KEY UPDATE has no target, so try the
 	// primary key followed by known UNIQUE constraints/indexes.
 	conflictTargets := [][]string{stmt.OnConflict.Columns}
+	var targetIndexes []string // per target: a prefix-keyed unique index, else ""
 	if len(stmt.OnConflict.Columns) == 0 {
-		conflictTargets = db.upsertConflictTargets(stmt.Table, table)
+		conflictTargets, targetIndexes = db.upsertConflictTargets(stmt.Table, table)
 	}
 	if len(conflictTargets) == 0 {
 		if stmt.OnConflict.DuplicateKey {
@@ -176,12 +177,21 @@ func (db *DB) executeUpsert(ctx context.Context, stmt *query.InsertStmt, args []
 			colPos, row, upsertRowAlias = db.upsertTriggeredRow(stmt, table, triggeredValues)
 		}
 		updated := false
-		for _, conflictCols := range conflictTargets {
+		for ti, conflictCols := range conflictTargets {
 			// Build WHERE matching the conflict target to this row's values,
 			// reusing the row's own value expressions directly.
 			var where query.Expression
 			missingTarget := ""
-			for _, cc := range conflictCols {
+			plainCols := conflictCols
+			if ti < len(targetIndexes) && targetIndexes[ti] != "" {
+				// A unique index keyed by column prefixes: the row holding
+				// the new row's key, not its values.
+				if where = db.upsertPrefixConflict(ctx, table, targetIndexes[ti], conflictCols, colPos, row, args); where == nil {
+					continue
+				}
+				plainCols = nil
+			}
+			for _, cc := range plainCols {
 				var value query.Expression
 				if pos, ok := colPos[strings.ToLower(cc)]; ok && pos < len(row) {
 					value = row[pos]
@@ -402,10 +412,15 @@ func (db *DB) rowExists(ctx context.Context, table string, where query.Expressio
 	return rows.Next(), nil
 }
 
-func (db *DB) upsertConflictTargets(tableName string, table *catalog.TableDef) [][]string {
+// upsertConflictTargets lists the keys an ON DUPLICATE KEY UPDATE row can
+// conflict on, with, per key, the name of a unique index whose keys hold
+// column prefixes ("" for keys compared by whole values), whose holder is
+// found by key (upsertPrefixConflict).
+func (db *DB) upsertConflictTargets(tableName string, table *catalog.TableDef) ([][]string, []string) {
 	var targets [][]string
+	var indexes []string
 	seen := make(map[string]bool)
-	add := func(cols []string) {
+	add := func(cols []string, index string) {
 		if len(cols) == 0 {
 			return
 		}
@@ -413,26 +428,63 @@ func (db *DB) upsertConflictTargets(tableName string, table *catalog.TableDef) [
 		for i, col := range cols {
 			keyParts[i] = strings.ToLower(col)
 		}
-		key := strings.Join(keyParts, "\x00")
+		key := strings.Join(keyParts, "\x00") + "\x00" + index
 		if seen[key] {
 			return
 		}
 		seen[key] = true
 		targets = append(targets, append([]string(nil), cols...))
+		indexes = append(indexes, index)
 	}
 
-	add(table.PrimaryKey)
+	add(table.PrimaryKey, "")
 	for _, col := range table.Columns {
 		if col.Unique {
-			add([]string{col.Name})
+			add([]string{col.Name}, "")
 		}
+	}
+	prefixed := map[string]bool{}
+	for _, name := range db.catalog.PrefixKeyedUniqueIndexes(tableName) {
+		prefixed[name] = true
 	}
 	for _, idx := range db.catalog.GetTableIndexes(tableName) {
 		if idx.Unique {
-			add(idx.Columns)
+			index := ""
+			if prefixed[idx.Name] {
+				index = idx.Name
+			}
+			add(idx.Columns, index)
 		}
 	}
-	return targets
+	return targets, indexes
+}
+
+// upsertPrefixConflict matches the row holding the key an upsert row takes
+// in the prefix-keyed unique index named index: its values evaluated and
+// converted as the INSERT stores them. nil when a key column is not given,
+// is NULL or cannot be evaluated alone.
+func (db *DB) upsertPrefixConflict(ctx context.Context, table *catalog.TableDef, index string, cols []string, colPos map[string]int, row []query.Expression, args []interface{}) query.Expression {
+	values := make(map[string]interface{}, len(cols))
+	for _, name := range cols {
+		pos, ok := colPos[strings.ToLower(name)]
+		ci := table.GetColumnIndex(name)
+		if !ok || pos >= len(row) || ci < 0 {
+			return nil
+		}
+		v, err := db.evaluateStandalone(ctx, row[pos], args)
+		if err != nil || v == nil {
+			return nil
+		}
+		if v, err = catalog.ColumnStoredValue(&table.Columns[ci], v); err != nil || v == nil {
+			return nil
+		}
+		values[strings.ToLower(name)] = v
+	}
+	where, ok := db.catalog.UniqueIndexKeyMatch(table.Name, index, values)
+	if !ok {
+		return nil
+	}
+	return where
 }
 
 func substituteUpsertValuesInSetClauses(set []*query.SetClause, colPos map[string]int, row []query.Expression, alias upsertAlias) ([]*query.SetClause, error) {

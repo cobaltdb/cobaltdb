@@ -283,10 +283,18 @@ type IndexDef struct {
 	// takes its place (DB.dropImplicitIndexes).
 	Implicit bool `json:"implicit,omitempty"`
 	// ColumnOptions are the key part options per column as written
-	// ("(10)", " DESC"; nil when none). The whole value is indexed in
-	// ascending order; they are kept for SHOW CREATE TABLE, SHOW INDEX
-	// and dumps (a TEXT key part needs its length in MySQL).
+	// ("(10)", " DESC"; nil when none). Values are indexed in ascending
+	// order, and whole except by unique indexes (PrefixLengths); they are
+	// kept for SHOW CREATE TABLE, SHOW INDEX and dumps (a TEXT key part
+	// needs its length in MySQL).
 	ColumnOptions []string `json:"column_options,omitempty"`
+	// PrefixLengths: a UNIQUE index whose keys hold the declared column
+	// prefixes, per column (0: the whole value; characters for text
+	// types, bytes for binary ones), so values are unique within their
+	// prefixes as in MySQL (catalog_unique_prefix.go). nil for every other
+	// index, and for unique prefix indexes built before prefixes were
+	// enforced: their keys hold whole values until REINDEX.
+	PrefixLengths []int `json:"prefix_lengths,omitempty"`
 	// Seq orders a table's indexes by creation, as MySQL lists them
 	// (0 for indexes created before it was recorded: sorted by name).
 	Seq int64 `json:"seq,omitempty"`

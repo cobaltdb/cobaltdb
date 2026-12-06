@@ -100,6 +100,9 @@ func (c *Catalog) CreateIndex(stmt *query.CreateIndexStmt) (err error) {
 	if len(columnOptions) == len(stmt.Columns) {
 		indexDef.ColumnOptions = cloneStringSlice(columnOptions)
 	}
+	if stmt.Unique && !stmt.Hidden && !stmt.Spatial {
+		indexDef.PrefixLengths = uniquePrefixLengths(table, keyColumns, columnOptions)
+	}
 
 	c.indexes[stmt.Index] = indexDef
 	c.indexTrees[stmt.Index] = indexTree

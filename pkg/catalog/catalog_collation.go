@@ -424,6 +424,12 @@ func indexFolds(t *TableDef, cols []string) bool {
 
 // indexColumnKey is the key part of one column's value in idx.
 func indexColumnKey(idx *IndexDef, col *ColumnDef, v interface{}) string {
+	if idx.prefixKeyed() && col != nil && columnTakesPrefix(col) {
+		// The prefix first: the fold may change the number of characters.
+		if n := idx.prefixLength(col.Name); n > 0 {
+			v = keyPrefixValue(col, n, v)
+		}
+	}
 	if idx != nil && idx.Folded {
 		v = columnFoldKind(col).fold(v)
 	}
@@ -432,8 +438,12 @@ func indexColumnKey(idx *IndexDef, col *ColumnDef, v interface{}) string {
 
 // indexServesColumn reports whether idx can look up values of column
 // colName: not when the column folds and the index is not folded (it
-// would miss the case variants the comparison matches).
+// would miss the case variants the comparison matches), nor through an
+// index whose keys hold value prefixes.
 func indexServesColumn(t *TableDef, idx *IndexDef, colName string) bool {
+	if idx.prefixKeyed() {
+		return false // keys hold value prefixes (catalog_unique_prefix.go)
+	}
 	return idx.Folded || t == nil || !columnFolds(columnByName(t, colName))
 }
 

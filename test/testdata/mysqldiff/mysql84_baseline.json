@@ -52,16 +52,17 @@
     {
       "id": "P01-UNIQUE-PREFIX",
       "task": "#10",
-      "description": "UNIQUE KEY on a three-character prefix: a second value with the same prefix is a duplicate in MySQL.",
+      "description": "UNIQUE KEY on a three-character prefix: a second value with the same prefix is a duplicate, and REPLACE and ON DUPLICATE KEY UPDATE find the row holding the prefix (shared since #10).",
       "steps": [
         {"sql": "CREATE TABLE prefixes (s VARCHAR(20) COLLATE utf8mb4_bin, UNIQUE KEY u(s(3)))", "expect": {"affected": 0}},
         {"sql": "INSERT INTO prefixes VALUES ('abc-one')", "expect": {"affected": 1}},
         {"sql": "INSERT INTO prefixes VALUES ('abc-two')",
-         "mysql": {"error": {"code": 1062, "sqlstate": "23000"}, "warnings": [{"level": "Error", "code": 1062}]},
-         "cobaltdb": {"affected": 1}},
-        {"sql": "SELECT COUNT(*) FROM prefixes", "order": "ordered",
-         "mysql": {"rows": [["1"]]},
-         "cobaltdb": {"rows": [["2"]]}}
+         "expect": {"error": {"code": 1062, "sqlstate": "23000"}, "warnings": [{"level": "Error", "code": 1062}]}},
+        {"sql": "SELECT COUNT(*) FROM prefixes", "order": "ordered", "expect": {"rows": [["1"]]}},
+        {"sql": "INSERT IGNORE INTO prefixes VALUES ('abc-ignored')", "expect": {"affected": 0, "warnings": [{"level": "Warning", "code": 1062}]}},
+        {"sql": "REPLACE INTO prefixes VALUES ('abc-three')", "expect": {"affected": 2}},
+        {"sql": "INSERT INTO prefixes VALUES ('abc-four') ON DUPLICATE KEY UPDATE s = 'abc-upd'", "expect": {"affected": 2}},
+        {"sql": "SELECT s FROM prefixes WHERE s = 'abc-upd'", "order": "ordered", "expect": {"rows": [["abc-upd"]]}}
       ]
     },
     {

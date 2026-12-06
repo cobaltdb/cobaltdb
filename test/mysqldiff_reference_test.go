@@ -160,8 +160,9 @@ func TestDiffValidateVersionedSteps(t *testing.T) {
 }
 
 // The baseline fixture runs on both references: the roadmap's nine cases
-// behave alike on 8.0.46 and 8.4 (no overrides), and the version cases pin
-// a per-version MySQL answer where the releases differ.
+// behave alike on 8.0.46 and 8.4 (no overrides), stay pinned until their
+// task closes them and then expect one behavior on both, and the version
+// cases pin a per-version MySQL answer where the releases differ.
 func TestDiffBaselineFixtureVersionCases(t *testing.T) {
 	f, err := LoadDiffFixture("testdata/mysqldiff/mysql84_baseline.json")
 	if err != nil {
@@ -179,7 +180,18 @@ func TestDiffBaselineFixtureVersionCases(t *testing.T) {
 		}
 		return false
 	}
-	for _, id := range []string{"P01-AGG-1140", "P01-UNIQUE-PREFIX", "P01-DEEP-CORRELATION", "P01-INTEGER-RANGE",
+	for _, id := range []string{"P01-UNIQUE-PREFIX"} {
+		c := byID[id]
+		if overridden(c) {
+			t.Errorf("%s: closed roadmap case has a per-version override", id)
+		}
+		for _, ref := range DiffReferenceNames() {
+			if ResolveDiffCase(c, ref).KnownDifference() {
+				t.Errorf("%s: closed case still pinned on MySQL %s", id, ref)
+			}
+		}
+	}
+	for _, id := range []string{"P01-AGG-1140", "P01-DEEP-CORRELATION", "P01-INTEGER-RANGE",
 		"P01-DEFAULT-COLLATION", "P01-SCHEMA-NAMESPACE", "P01-REPEATABLE-READ", "P01-PERFORMANCE-SCHEMA", "P01-ST-UNION"} {
 		c := byID[id]
 		if overridden(c) {

@@ -86,6 +86,9 @@ func cloneIndexDef(index *IndexDef) *IndexDef {
 	}
 	cloned := *index
 	cloned.Columns = cloneStringSlice(index.Columns)
+	if index.PrefixLengths != nil {
+		cloned.PrefixLengths = append([]int(nil), index.PrefixLengths...)
+	}
 	return &cloned
 }
 

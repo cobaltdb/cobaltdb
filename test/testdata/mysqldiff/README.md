@@ -162,7 +162,8 @@ Evidence:
 
 | Change (introduced) | MySQL 8.0.46 | MySQL 8.4.13 | CobaltDB | Kind | Evidence | Case | Owner |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| The nine roadmap differences | same as 8.4 | as in the roadmap | as in the roadmap | CobaltDB difference (both) | live | the nine roadmap cases | #9-#14, #15-18, #22, #28 |
+| The roadmap differences still open | same as 8.4 | as in the roadmap | as in the roadmap | CobaltDB difference (both) | live | the roadmap cases but P01-UNIQUE-PREFIX | #9, #11-#14, #15-18, #22, #28 |
+| UNIQUE key on a column prefix (closed by #10) | 1062 for a shared prefix; REPLACE 2, ODKU 2 affected rows | same | same | none (shared expectation) | live | P01-UNIQUE-PREFIX | #10 |
 | `@@default_authentication_plugin` removed (8.4.0) | `caching_sha2_password`, warning 1287 | 1193 | `mysql_native_password` | both | live | P01-V84-AUTH-DEFAULTS | #20 |
 | `mysql_native_password` disabled by default (8.4.0; deprecated 8.1.0, optional 8.2.0) | PLUGINS: ACTIVE | PLUGINS: DISABLED | ACTIVE | both | live | P01-V84-AUTH-DEFAULTS | #20 |
 | `@@authentication_policy` | `*,,` | `*,,` | NULL | CobaltDB difference (both) | live | P01-V84-AUTH-DEFAULTS | #20 |

@@ -68,27 +68,32 @@ func duplicateIndexError(table string, index *IndexDef, indexName, indexKey stri
 // a case-insensitive (folded) index keeps lower-cased values, so the value
 // MySQL reports - the one written, 'A', not the key 'a' - is taken from
 // the row, as is a DECIMAL value, which MySQL writes at its column's scale
-// ('0.0' for DECIMAL(4,1), not the key's '0').
+// ('0.0' for DECIMAL(4,1), not the key's '0'), and the prefix of the value
+// written for a prefix-keyed index ('ABC' for 'ABC2', not the key 'abc').
 func duplicateIndexRowError(table *TableDef, index *IndexDef, indexName, indexKey string, row []interface{}) error {
 	err := duplicateIndexError(table.Name, index, indexName, indexKey)
 	if index == nil || row == nil {
 		return err
 	}
-	rewrite := index.Folded
+	rewrite := index.Folded || index.prefixKeyed()
 	parts := make([]string, 0, len(index.Columns))
 	for _, col := range index.Columns {
 		i := table.GetColumnIndex(col)
 		if i < 0 || i >= len(row) || i >= len(table.Columns) {
 			return err
 		}
-		switch text, scaled := decimalKeyText(&table.Columns[i], row[i]); {
+		v := row[i]
+		if index.prefixKeyed() {
+			v = prefixKeyText(index, &table.Columns[i], v) // MySQL names the prefix
+		}
+		switch text, scaled := decimalKeyText(&table.Columns[i], v); {
 		case row[i] == nil:
 			parts = append(parts, "NULL")
 		case scaled:
 			parts = append(parts, text)
 			rewrite = true
 		default:
-			parts = append(parts, ValueToStringKey(row[i]))
+			parts = append(parts, ValueToStringKey(v))
 		}
 	}
 	if rewrite {

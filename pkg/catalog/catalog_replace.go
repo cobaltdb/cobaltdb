@@ -19,12 +19,20 @@ import (
 // exactly that: a DELETE and a plain INSERT per row, both of which go
 // through the pending-write buffer and stay invisible until COMMIT.
 
-// replaceKeySets returns the column sets a REPLACE row can conflict on: the
+// replaceKeySet is a key a REPLACE row can conflict on: its columns, and
+// for a unique index whose keys hold column prefixes the index, whose
+// holder is the row with the same key, not the same values.
+type replaceKeySet struct {
+	cols []string
+	idx  *IndexDef
+}
+
+// replaceKeySets returns the keys a REPLACE row can conflict on: the
 // primary key, each UNIQUE column, and each unique index. Callers hold c.mu.
-func (c *Catalog) replaceKeySetsLocked(table *TableDef) [][]string {
-	var sets [][]string
+func (c *Catalog) replaceKeySetsLocked(table *TableDef) []replaceKeySet {
+	var sets []replaceKeySet
 	if len(table.PrimaryKey) > 0 {
-		sets = append(sets, table.PrimaryKey)
+		sets = append(sets, replaceKeySet{cols: table.PrimaryKey})
 	}
 	for _, col := range table.Columns {
 		// Each column of a composite primary key is flagged PrimaryKey
@@ -33,7 +41,7 @@ func (c *Catalog) replaceKeySetsLocked(table *TableDef) [][]string {
 		// removed (1, 1) and (1, 2); PrestaShop's ps_access lost most of
 		// its rows).
 		if col.Unique || (col.PrimaryKey && len(table.PrimaryKey) <= 1) {
-			sets = append(sets, []string{col.Name})
+			sets = append(sets, replaceKeySet{cols: []string{col.Name}})
 		}
 	}
 	var unique []*IndexDef
@@ -46,7 +54,11 @@ func (c *Catalog) replaceKeySetsLocked(table *TableDef) [][]string {
 	// deletes each holder in that order (its DELETE triggers fire so).
 	sortTableIndexes(table, unique)
 	for _, idx := range unique {
-		sets = append(sets, idx.Columns)
+		set := replaceKeySet{cols: idx.Columns}
+		if idx.prefixKeyed() {
+			set.idx = cloneIndexDef(idx)
+		}
+		sets = append(sets, set)
 	}
 	return sets
 }
@@ -71,7 +83,7 @@ func canBufferReplace(stmt *query.InsertStmt) bool {
 // of the row its triggers leave, as MySQL's REPLACE fires them before it
 // tries the insert: the holders are deleted from the INSERT once its
 // triggers ran (withReplaceConflicts), not before from the written values.
-func (c *Catalog) insertReplaceBuffered(ctx context.Context, stmt *query.InsertStmt, args []interface{}, table *TableDef, keySets [][]string, reservation *ignoredAutoIncrements, afterTriggers bool) (_, _ int64, retErr error) {
+func (c *Catalog) insertReplaceBuffered(ctx context.Context, stmt *query.InsertStmt, args []interface{}, table *TableDef, keySets []replaceKeySet, reservation *ignoredAutoIncrements, afterTriggers bool) (_, _ int64, retErr error) {
 	defer func() { reservation.finish(retErr) }()
 	columns := stmt.Columns
 	if len(columns) == 0 {
@@ -98,7 +110,12 @@ func (c *Catalog) insertReplaceBuffered(ctx context.Context, stmt *query.InsertS
 			// REPLACE meets them (one DELETE of all of them went in row
 			// order, so DELETE triggers fired in another order).
 			for _, set := range keySets {
-				where := replaceConflictPredicate([][]string{set}, pos, row)
+				var where query.Expression
+				if set.idx != nil {
+					where = c.replacePrefixConflict(table, set.idx, pos, row, args)
+				} else {
+					where = replaceConflictPredicate([][]string{set.cols}, pos, row)
+				}
 				if where == nil {
 					continue
 				}
@@ -150,6 +167,34 @@ func (c *Catalog) insertReplaceBuffered(ctx context.Context, stmt *query.InsertS
 		c.storeReturning(ctx, returningRows, returningCols)
 	}
 	return lastID, inserted, nil
+}
+
+// replacePrefixConflict matches the row holding the key a REPLACE row
+// takes in a prefix-keyed unique index (uniqueKeyMatch): the row's values
+// as the INSERT stores them. nil when a key column is not given, is NULL
+// or cannot be evaluated alone (the INSERT then reports it).
+func (c *Catalog) replacePrefixConflict(table *TableDef, idx *IndexDef, pos map[string]int, row []query.Expression, args []interface{}) query.Expression {
+	values := make(map[string]interface{}, len(idx.Columns))
+	for _, name := range idx.Columns {
+		i, ok := pos[strings.ToLower(name)]
+		ci := table.GetColumnIndex(name)
+		if !ok || i >= len(row) || ci < 0 {
+			return nil
+		}
+		v, err := evaluateExpression(c, nil, nil, row[i], args)
+		if err != nil || v == nil {
+			return nil
+		}
+		if v, err = ColumnStoredValue(&table.Columns[ci], v); err != nil || v == nil {
+			return nil
+		}
+		values[strings.ToLower(name)] = v
+	}
+	where, ok := uniqueKeyMatch(table, idx, values)
+	if !ok {
+		return nil
+	}
+	return where
 }
 
 // replaceConflictPredicate builds (k1 = v1 AND k2 = v2) OR ... over every key

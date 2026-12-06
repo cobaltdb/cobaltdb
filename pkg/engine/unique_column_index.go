@@ -3,6 +3,7 @@ package engine
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/cobaltdb/cobaltdb/pkg/catalog"
 	"github.com/cobaltdb/cobaltdb/pkg/query"
@@ -93,6 +94,15 @@ func (db *DB) indexAllUniqueColumns() error {
 			continue
 		}
 		changed = true
+	}
+	// Unique indexes declared with column prefixes but built before
+	// prefixes were enforced keep enforcing whole values: they are left as
+	// they are (rows sharing a prefix may exist) and named, with the
+	// statement that moves them to prefix keys.
+	if legacy := db.catalog.LegacyUniquePrefixIndexes(); len(legacy) > 0 {
+		if l := db.options.CoreStorage.Logger; l != nil {
+			l.Warnf("unique indexes %s were built before key prefixes were enforced and still compare whole values; REINDEX their tables to enforce the prefixes", strings.Join(legacy, ", "))
+		}
 	}
 	if !changed {
 		return nil

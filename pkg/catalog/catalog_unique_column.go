@@ -19,7 +19,7 @@ func (c *Catalog) UniqueColumnsWithoutIndex(table string) []string {
 	}
 	covered := map[string]bool{}
 	for _, idx := range c.indexes {
-		if idx.Unique && len(idx.Columns) == 1 && strings.EqualFold(idx.TableName, t.Name) {
+		if idx.Unique && !idx.prefixKeyed() && len(idx.Columns) == 1 && strings.EqualFold(idx.TableName, t.Name) {
 			covered[strings.ToLower(idx.Columns[0])] = true
 		}
 	}

@@ -283,9 +283,10 @@ func TestDiffStepKind(t *testing.T) {
 }
 
 // The baseline fixture is the roadmap's live comparison: every one of its
-// nine differences must be pinned with per-side expectations, alongside
-// positive cases whose expectations show the comparator reads warnings and
-// affected rows.
+// nine differences is pinned with per-side expectations until its task
+// closes it, after which the case expects the same behavior from both
+// servers; positive cases show the comparator reads warnings and affected
+// rows.
 func TestDiffBaselineFixtureCoversRoadmap(t *testing.T) {
 	f, err := LoadDiffFixture("testdata/mysqldiff/mysql84_baseline.json")
 	if err != nil {
@@ -296,7 +297,6 @@ func TestDiffBaselineFixtureCoversRoadmap(t *testing.T) {
 	}
 	known := map[string]string{
 		"P01-AGG-1140":           "#9",
-		"P01-UNIQUE-PREFIX":      "#10",
 		"P01-DEEP-CORRELATION":   "#11",
 		"P01-INTEGER-RANGE":      "#12",
 		"P01-DEFAULT-COLLATION":  "#13",
@@ -345,6 +345,15 @@ func TestDiffBaselineFixtureCoversRoadmap(t *testing.T) {
 	if !sawWarning || !sawAffected || !sawMultiset || !sawTwoConns {
 		t.Fatalf("baseline lacks observation cases: warning=%v affected=%v multiset=%v twoConns=%v",
 			sawWarning, sawAffected, sawMultiset, sawTwoConns)
+	}
+	closed := map[string]string{
+		"P01-UNIQUE-PREFIX": "#10",
+	}
+	for id, task := range closed {
+		c, ok := byID[id]
+		if !ok || c.Task != task || c.KnownDifference() {
+			t.Errorf("closed roadmap case %s: present %v, task %s (want %s), still pinned %v", id, ok, c.Task, task, c.KnownDifference())
+		}
 	}
 	if byID["P01-POSITIVE-GROUP-BY-PK"].KnownDifference() {
 		t.Fatal("the positive case must expect identical results")

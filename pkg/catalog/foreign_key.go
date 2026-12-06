@@ -750,7 +750,7 @@ func (fke *ForeignKeyEnforcer) referencingKeysFromIndex(table *TableDef, fk Fore
 	}
 	var idxDef *IndexDef
 	for _, idx := range fke.catalog.indexes {
-		if idx != nil && idx.Status == IndexActive && strings.EqualFold(idx.TableName, table.Name) &&
+		if idx != nil && idx.Status == IndexActive && !idx.prefixKeyed() && strings.EqualFold(idx.TableName, table.Name) &&
 			len(idx.Columns) == len(fk.Columns) && equalFoldAll(idx.Columns, fk.Columns) {
 			idxDef = idx
 			break

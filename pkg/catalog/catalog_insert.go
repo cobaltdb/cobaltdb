@@ -181,7 +181,7 @@ func (c *Catalog) checkUniqueConstraintsSnapshot(tree btree.TreeStore, table *Ta
 		colLower := strings.ToLower(col.Name)
 		found := false
 		for _, idx := range idxSnap {
-			if !idx.def.Unique || len(idx.def.Columns) != 1 || strings.ToLower(idx.def.Columns[0]) != colLower {
+			if !idx.def.Unique || idx.def.prefixKeyed() || len(idx.def.Columns) != 1 || strings.ToLower(idx.def.Columns[0]) != colLower {
 				continue
 			}
 			if idx.tree != nil {
@@ -3105,7 +3105,6 @@ func (c *Catalog) insertRowIndexes(tree btree.TreeStore, table *TableDef, stmt *
 	// refused for good (direct path: in-memory databases).
 	var added []indexUndoEntry
 	skipRow := false
-	txnActive := ts != nil && ts.txnActive
 	for idxName, idxTree := range c.indexTrees {
 		idxDef := c.indexes[idxName]
 		if idxDef.TableName != stmt.Table || len(idxDef.Columns) == 0 {
@@ -3119,6 +3118,9 @@ func (c *Catalog) insertRowIndexes(tree btree.TreeStore, table *TableDef, stmt *
 		if idxDef.Unique {
 			if oldPKData, err := idxTree.Get([]byte(indexKey)); err == nil {
 				if stmt.ConflictAction == query.ConflictIgnore {
+					// The skipped row is a 1062 warning, as on the buffered
+					// path (buildBufferedInsertIndexes).
+					noteWarning(duplicateIndexRowError(table, idxDef, idxName, indexKey, rowValues))
 					// Delete the already-stored row from the main table
 					if err := deleteRowKey(tree, []byte(key)); err != nil {
 						return added, skipRow, fmt.Errorf("failed to delete ignored row: %w", err)
@@ -3201,9 +3203,12 @@ func (c *Catalog) insertRowIndexes(tree btree.TreeStore, table *TableDef, stmt *
 			wasAdded:  true,
 		})
 	}
-	if !txnActive {
-		return nil, skipRow, nil // no undo log to record them in
-	}
+	// Returned in and out of a transaction: the caller's statement tracker
+	// (stmtInsertEntry.idxKeys) takes them out again when a later row of
+	// the statement fails. Returning none outside a transaction left an
+	// earlier row's unique entries behind on the direct path, refusing
+	// their values (a shared prefix: any value with it) on an empty table.
+	// The caller records an undo entry only inside a transaction.
 	return added, skipRow, nil
 }
 
@@ -3267,7 +3272,7 @@ func (c *Catalog) checkUniqueConstraints(tree btree.TreeStore, table *TableDef, 
 		colLower := strings.ToLower(col.Name)
 		found := false
 		for idxName, idxDef := range c.indexes {
-			if idxDef.TableName == stmt.Table && idxDef.Unique && len(idxDef.Columns) == 1 && strings.ToLower(idxDef.Columns[0]) == colLower {
+			if idxDef.TableName == stmt.Table && idxDef.Unique && !idxDef.prefixKeyed() && len(idxDef.Columns) == 1 && strings.ToLower(idxDef.Columns[0]) == colLower {
 				if idxTree, ok := c.indexTrees[idxName]; ok {
 					idxKey := indexColumnKey(idxDef, &table.Columns[i], rowValues[i])
 					if pkData, err := idxTree.Get([]byte(idxKey)); err == nil {
