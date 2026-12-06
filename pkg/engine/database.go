@@ -458,6 +458,15 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if db.adoptsPrefixKeys(stmt) {
+		// Moving legacy unique prefix indexes to prefix keys publishes its
+		// own image under every storage lock (prefix_adoption.go), so it
+		// runs on its own, never in a transaction or a stored program.
+		if _, nested := ctx.Value(schemaChangeKey{}).(*bool); nested || explicitTxn {
+			return Result{}, errAdoptionInTransaction
+		}
+		return db.reindexAdoptingPrefixKeys(ctx, stmt.(*query.ReindexStmt))
+	}
 	if changed, nested := ctx.Value(schemaChangeKey{}).(*bool); nested {
 		if isSchemaDDL(stmt) {
 			defer func() {
@@ -970,10 +979,10 @@ func (db *DB) execute(ctx context.Context, sqlText string, stmt query.Statement,
 	case *query.FlushStmt:
 		return Result{}, nil
 	case *query.ReindexStmt:
-		// A statement also moves unique indexes declared with column
-		// prefixes but built with whole-value keys to prefix keys, after
-		// checking no rows share a prefix (Catalog.ReindexAndAdopt).
-		if err := db.catalog.ReindexAndAdopt(s.Name); err != nil {
+		// Rebuilds indexes in their current key format. An explicit REINDEX
+		// of tables with legacy unique prefix indexes never gets here: it is
+		// run by reindexAdoptingPrefixKeys (prefix_adoption.go).
+		if err := db.catalog.Reindex(s.Name); err != nil {
 			return Result{}, err
 		}
 		if db.auditLogger != nil {

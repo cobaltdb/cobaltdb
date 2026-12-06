@@ -209,6 +209,29 @@ func (w *WAL) failLocked(err error) error {
 	return w.failure
 }
 
+// ErrImageCommitted wraps a checkpoint failure that came after the data
+// file's image was made durable (the journal epoch ended): what the image
+// holds is published, only the log was not cut.
+var ErrImageCommitted = errors.New("checkpoint image committed")
+
+// Fail fails the log as a failed flush or sync does: every later append
+// and checkpoint returns the failure until the database is reopened.
+func (w *WAL) Fail(err error) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.failLocked(err)
+}
+
+// imageFailure is the error of a checkpoint whose journal commit failed:
+// a commit whose outcome is unknown fails the log as well, so nothing is
+// acknowledged against an image a reopen may not find. Callers hold w.mu.
+func (w *WAL) imageFailure(err error) error {
+	if errors.Is(err, ErrJournalCommitUnknown) {
+		return w.failLocked(err)
+	}
+	return err
+}
+
 // Failure returns the error that failed the log, or nil.
 func (w *WAL) Failure() error {
 	w.mu.Lock()
@@ -1400,22 +1423,27 @@ func (w *WAL) Checkpoint(bp *BufferPool) error {
 	// the page effects of every record made durable in step 1 are persisted in
 	// the main DB file, so those WAL records are no longer needed for recovery.
 	if err := flushConsistentImage(bp); err != nil {
-		return err
+		return w.imageFailure(err)
 	}
+	// The image is durable from here: a failure below is ErrImageCommitted.
+	committed := func(err error) error { return fmt.Errorf("%w: %w", ErrImageCommitted, err) }
 
 	// 3. Truncate the WAL file and start clean with a fresh bufWriter at
 	// position 0. New writes after this point are blocked by w.mu and will go
 	// into the new bufWriter.
+	if err := checkpointTestStep(w.path, "wal-truncate"); err != nil {
+		return committed(err)
+	}
 	if err := w.file.Truncate(0); err != nil {
-		return err
+		return committed(err)
 	}
 	if _, err := w.file.Seek(0, 0); err != nil {
 		// Truncate does not move the cursor. Restore EOF so a later append
 		// cannot leave a hole at the old log position after this seek fails.
 		if _, restoreErr := w.file.Seek(0, io.SeekEnd); restoreErr != nil {
-			return errors.Join(err, fmt.Errorf("failed to restore WAL append position: %w", restoreErr))
+			return committed(errors.Join(err, fmt.Errorf("failed to restore WAL append position: %w", restoreErr)))
 		}
-		return err
+		return committed(err)
 	}
 	w.bufWriter = bufio.NewWriter(w.file)
 
@@ -1423,7 +1451,7 @@ func (w *WAL) Checkpoint(bp *BufferPool) error {
 	// control records receive the same AEAD authentication as data records.
 	checkpointRecord := &WALRecord{Type: WALCheckpoint}
 	if err := w.appendInternal(checkpointRecord, true); err != nil {
-		return err
+		return committed(err)
 	}
 	w.checkpoint = checkpointRecord.LSN
 	w.truncations++
@@ -1493,7 +1521,7 @@ func (w *WAL) CheckpointBefore(bp *BufferPool, mark WALMark) error {
 		return w.failLocked(fmt.Errorf("WAL pre-checkpoint sync: %w", err))
 	}
 	if err := flushConsistentImage(bp); err != nil {
-		return err
+		return w.imageFailure(err)
 	}
 	if mark.truncations != w.truncations || mark.Offset <= 0 {
 		return nil

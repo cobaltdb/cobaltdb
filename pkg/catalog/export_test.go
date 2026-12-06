@@ -36,3 +36,18 @@ func SetAdoptPrefixKeysHookForTest(f func(index string) error) func() {
 	adoptPrefixKeysHook = f
 	return func() { adoptPrefixKeysHook = prev }
 }
+
+// FailIndexScanForTest makes every scan of the index named index fail with
+// err (scanFailTree, catalog_vector_error_test.go), so rebuilding it fails;
+// the returned function puts the tree back.
+func FailIndexScanForTest(c *Catalog, index string, err error) (restore func()) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	tree := c.indexTrees[index]
+	c.indexTrees[index] = &scanFailTree{TreeStore: tree, err: err}
+	return func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.indexTrees[index] = tree
+	}
+}

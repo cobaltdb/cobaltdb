@@ -251,119 +251,242 @@ func (e *PrefixKeyCollisionError) Error() string {
 // index's tree is rewritten; an error aborts the adoption there.
 var adoptPrefixKeysHook func(index string) error
 
-// ReindexAndAdopt is Reindex for a REINDEX or REPAIR TABLE statement: the
-// unique indexes of the tables it rebuilds that were declared with column
-// prefixes but built with whole-value keys move to prefix keys. Every such
-// index is checked first; if two rows of a table share a prefix, nothing
-// is changed and a PrefixKeyCollisionError names them. A failure while the
-// indexes are rewritten puts the whole-value indexes back.
-func (c *Catalog) ReindexAndAdopt(name string) error {
-	// Exclusive against commits validating and applying, as CREATE INDEX:
-	// buffered writes carry index keys built for the index's generation.
-	c.forUpdateMu.Lock()
-	c.mu.Lock()
-	unlock := func() {
-		c.mu.Unlock()
-		c.forUpdateMu.Unlock()
-	}
+// HasLegacyPrefixIndexes reports whether a REINDEX of name (a table, an
+// index's table, or every table for "") would move unique indexes from
+// whole-value keys to prefix keys (BeginPrefixAdoption).
+func (c *Catalog) HasLegacyPrefixIndexes(name string) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 	tables, err := c.reindexTablesLocked(name)
 	if err != nil {
-		unlock()
-		return err
+		return false
 	}
-	type adoption struct {
-		table  *TableDef
-		idx    *IndexDef
-		before [][2][]byte // the whole-value entries, to put back
-		after  [][2][]byte
-		prefix []int
-	}
-	var adopt []adoption
 	for _, tname := range tables {
 		table := c.tables[tname]
 		if table == nil {
 			continue
 		}
-		trees := c.tableDataTreesLocked(table)
+		for _, idx := range c.indexes {
+			if strings.EqualFold(idx.TableName, tname) && legacyPrefixIndex(table, idx) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// PrefixAdoption is an explicit REINDEX moving the unique indexes declared
+// with column prefixes but built with whole-value keys (databases written
+// before prefixes were enforced) to prefix keys. BeginPrefixAdoption makes
+// the change in memory and returns holding forUpdateMu and c.mu
+// exclusively, with the apply guard of every table open: no statement,
+// commit or read sees the new indexes, or writes against them, until the
+// caller has persisted them (Save, FlushTrees, then its journal commit) and
+// called Keep, or called Revert after a persistence that did not happen.
+type PrefixAdoption struct {
+	c        *Catalog
+	adopted  []prefixAdoptionStep
+	endApply func()
+	done     bool
+}
+
+type prefixAdoptionStep struct {
+	table  *TableDef
+	idx    *IndexDef
+	before [][2][]byte // the whole-value entries, to put back
+	after  [][2][]byte
+	prefix []int
+}
+
+// BeginPrefixAdoption checks, rebuilds and moves the indexes REINDEX name
+// covers: (1) with no index changed, it refuses a table with uncommitted
+// writes in another transaction (their index updates carry whole-value
+// keys) and rows sharing a prefix (PrefixKeyCollisionError); (2) it runs
+// the ordinary rebuild of REINDEX (Reindex) on the current definitions;
+// (3) it moves each legacy index, putting back every index already moved
+// if one fails. A failure in any step returns with no index moved and the
+// locks released. On success the caller must call Keep or Revert.
+func (c *Catalog) BeginPrefixAdoption(name string) (*PrefixAdoption, error) {
+	// Exclusive against commits validating and applying, as CREATE INDEX:
+	// buffered writes carry index keys built for the index's generation.
+	c.forUpdateMu.Lock()
+	c.mu.Lock()
+	release := func() {
+		c.mu.Unlock()
+		c.forUpdateMu.Unlock()
+	}
+	tables, err := c.reindexTablesLocked(name)
+	if err != nil {
+		release()
+		return nil, err
+	}
+	legacy := make(map[string][]*IndexDef)
+	for _, tname := range tables {
+		table := c.tables[tname]
+		if table == nil {
+			continue
+		}
 		var defs []*IndexDef
 		for _, idx := range c.indexes {
 			if strings.EqualFold(idx.TableName, tname) && legacyPrefixIndex(table, idx) {
 				defs = append(defs, idx)
 			}
 		}
-		sortTableIndexes(table, defs)
-		if len(defs) > 0 && c.pendingWritesToTableLocked(table.Name) {
-			// Their index updates hold whole-value keys.
-			unlock()
-			return fmt.Errorf("REINDEX: unique index %s.%s cannot move to prefix keys while a transaction has uncommitted writes to the table; commit or roll them back and run REINDEX %s again", table.Name, defs[0].DisplayName(), table.Name)
+		if len(defs) == 0 {
+			continue
 		}
+		sortTableIndexes(table, defs)
+		if c.pendingWritesToTableLocked(table.Name) {
+			release()
+			return nil, fmt.Errorf("REINDEX: unique index %s.%s cannot move to prefix keys while a transaction has uncommitted writes to the table; commit or roll them back and run REINDEX %s again", table.Name, defs[0].DisplayName(), table.Name)
+		}
+		trees := c.tableDataTreesLocked(table)
 		for _, idx := range defs {
+			trial := cloneIndexDef(idx)
+			trial.PrefixLengths = uniquePrefixLengths(table, idx.Columns, idx.ColumnOptions)
+			entries, err := expectedIndexEntries(table, trial, trees)
+			if err == nil {
+				err = prefixCollision(table, trial, entries, trees)
+			}
+			if err != nil {
+				release()
+				return nil, err
+			}
+		}
+		legacy[tname] = defs
+	}
+
+	// Readers looking rows up through the indexes meanwhile retry
+	// (catalog_apply_guard.go); the guard stays open until Keep or Revert.
+	endApply := c.beginApply([]string{""})
+	fail := func(err error) (*PrefixAdoption, error) {
+		endApply()
+		release()
+		return nil, err
+	}
+	// The ordinary rebuild first, on the definitions as they are: what it
+	// changes is no move, and a failure here leaves every index legacy.
+	for _, tname := range tables {
+		if err := c.rebuildTableIndexesLocked(tname); err != nil {
+			return fail(fmt.Errorf("%w; no index was changed", err))
+		}
+	}
+	a := &PrefixAdoption{c: c, endApply: endApply}
+	for _, tname := range tables {
+		table := c.tables[tname]
+		trees := c.tableDataTreesLocked(table)
+		for _, idx := range legacy[tname] {
 			trial := cloneIndexDef(idx)
 			trial.PrefixLengths = uniquePrefixLengths(table, idx.Columns, idx.ColumnOptions)
 			after, err := expectedIndexEntries(table, trial, trees)
 			if err != nil {
-				unlock()
-				return err
-			}
-			if err := prefixCollision(table, trial, after, trees); err != nil {
-				unlock()
-				return err
+				return fail(fmt.Errorf("REINDEX: %w; no index was changed", err))
 			}
 			before, err := expectedIndexEntries(table, idx, trees)
 			if err != nil {
-				unlock()
-				return err
+				return fail(fmt.Errorf("REINDEX: %w; no index was changed", err))
 			}
-			adopt = append(adopt, adoption{table: table, idx: idx, before: before, after: after, prefix: trial.PrefixLengths})
+			a.adopted = append(a.adopted, prefixAdoptionStep{table: table, idx: idx, before: before, after: after, prefix: trial.PrefixLengths})
 		}
 	}
-	err = func() error {
-		defer c.beginApply([]string{""})()
-		done := 0
-		var failure error
-		for _, a := range adopt {
+	for i, st := range a.adopted {
+		failure := func() error {
 			if adoptPrefixKeysHook != nil {
-				if failure = adoptPrefixKeysHook(a.idx.Name); failure != nil {
-					break
+				if err := adoptPrefixKeysHook(st.idx.Name); err != nil {
+					return err
 				}
 			}
-			a.idx.PrefixLengths = a.prefix
-			if failure = c.storeIndexDef(a.idx); failure != nil {
-				a.idx.PrefixLengths = nil
-				break
+			st.idx.PrefixLengths = st.prefix
+			if err := c.storeIndexDef(st.idx); err != nil {
+				return err
 			}
-			done++
-			if failure = c.replaceTreeContentsLocked(c.indexTrees[a.idx.Name], a.after); failure != nil {
-				break
-			}
-		}
+			return c.replaceTreeContentsLocked(c.indexTrees[st.idx.Name], st.after)
+		}()
 		if failure == nil {
-			for _, a := range adopt {
-				c.noteSchemaChange(a.table.Name)
-			}
-			if len(adopt) > 0 {
-				c.invalidateSchemaCache()
-			}
-			return nil
+			continue
 		}
-		for i := done - 1; i >= 0; i-- {
-			a := adopt[i]
-			a.idx.PrefixLengths = nil
-			restoreErr := c.storeIndexDef(a.idx)
-			if restoreErr == nil {
-				restoreErr = c.replaceTreeContentsLocked(c.indexTrees[a.idx.Name], a.before)
-			}
-			if restoreErr != nil {
-				return fmt.Errorf("REINDEX: moving unique index %s to prefix keys failed: %w; restoring it failed: %v", a.idx.Name, failure, restoreErr)
-			}
+		// This step may have changed its index too: put back all of them.
+		if rerr := a.restoreLocked(i + 1); rerr != nil {
+			return fail(fmt.Errorf("REINDEX: moving unique indexes to prefix keys failed: %w; putting them back failed: %v", failure, rerr))
 		}
-		return fmt.Errorf("REINDEX: moving unique indexes to prefix keys failed, no index was changed: %w", failure)
-	}()
-	unlock()
-	if err != nil {
+		return fail(fmt.Errorf("REINDEX: moving unique indexes to prefix keys failed, no index was changed: %w", failure))
+	}
+	return a, nil
+}
+
+// restoreLocked puts the first n adopted indexes back to whole-value keys,
+// in reverse order.
+func (a *PrefixAdoption) restoreLocked(n int) error {
+	var first error
+	for i := n - 1; i >= 0; i-- {
+		st := a.adopted[i]
+		st.idx.PrefixLengths = nil
+		err := a.c.storeIndexDef(st.idx)
+		if err == nil {
+			err = a.c.replaceTreeContentsLocked(a.c.indexTrees[st.idx.Name], st.before)
+		}
+		if err != nil && first == nil {
+			first = fmt.Errorf("unique index %s: %w", st.idx.Name, err)
+		}
+	}
+	return first
+}
+
+// Adopted names the indexes moved, as "table.index".
+func (a *PrefixAdoption) Adopted() []string {
+	names := make([]string, len(a.adopted))
+	for i, st := range a.adopted {
+		names[i] = st.table.Name + "." + st.idx.DisplayName()
+	}
+	return names
+}
+
+// Save writes the catalog, the adopted definitions included, as Save does,
+// under the locks the adoption holds.
+func (a *PrefixAdoption) Save() error { return a.c.saveLocked() }
+
+// FlushTrees flushes every table and index tree, as FlushTableAndIndexTrees
+// does, under the locks the adoption holds.
+func (a *PrefixAdoption) FlushTrees() error {
+	if err := a.c.flushTableTreesLocked(); err != nil {
 		return err
 	}
-	return c.Reindex(name)
+	return a.c.flushIndexTreesLocked()
+}
+
+// Keep publishes the moved indexes: statements and commits see them once
+// the locks are released. Call it once the change is durable, or when its
+// durability cannot be known (the storage then refuses writes).
+func (a *PrefixAdoption) Keep() {
+	if a.done {
+		return
+	}
+	a.done = true
+	for _, st := range a.adopted {
+		a.c.noteSchemaChange(st.table.Name)
+	}
+	if len(a.adopted) > 0 {
+		a.c.invalidateSchemaCache()
+	}
+	a.endApply()
+	a.c.mu.Unlock()
+	a.c.forUpdateMu.Unlock()
+}
+
+// Revert puts every moved index back to whole-value keys and releases the
+// locks; nobody saw the moved ones. Call it when persisting them failed
+// before anything became durable. An error means some index could not be
+// put back (the caller must then stop writes).
+func (a *PrefixAdoption) Revert() error {
+	if a.done {
+		return nil
+	}
+	a.done = true
+	err := a.restoreLocked(len(a.adopted))
+	a.endApply()
+	a.c.mu.Unlock()
+	a.c.forUpdateMu.Unlock()
+	return err
 }
 
 // reindexTablesLocked lists the tables Reindex(name) rebuilds.

@@ -28,6 +28,11 @@ func (c *Catalog) ListTables() []string {
 func (c *Catalog) Save() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.saveLocked()
+}
+
+// saveLocked is Save with c.mu held exclusively (PrefixAdoption.Save).
+func (c *Catalog) saveLocked() error {
 	// Save table definitions to catalog tree
 	for _, tableDef := range c.tables {
 		if tableDef.Temporary {

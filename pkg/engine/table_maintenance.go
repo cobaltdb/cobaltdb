@@ -64,8 +64,9 @@ func (db *DB) executeTableMaintenance(ctx context.Context, stmt *query.TableMain
 			problems, err = db.catalog.CheckTable(t)
 		case "REPAIR":
 			// Through execute, like REINDEX, so the rebuilt index trees are
-			// persisted and a hot backup is respected.
-			_, err = db.execute(ctx, "REINDEX "+t, &query.ReindexStmt{Name: t}, nil)
+			// persisted and a hot backup is respected; the key format is
+			// kept (only an explicit REINDEX moves to prefix keys).
+			_, err = db.execute(ctx, "REINDEX "+t, &query.ReindexStmt{Name: t, KeepKeyFormat: true}, nil)
 		}
 		if err != nil {
 			add(t, "Error", err.Error())

@@ -138,6 +138,34 @@ If recovery fails:
 4. Compare row counts and checksums against the most recent verified backup.
 5. Restore from backup if committed data cannot be recovered safely.
 
+### Moving Unique Prefix Indexes To Prefix Keys
+
+Databases written before unique key prefixes were enforced (for example
+`UNIQUE KEY u (s(3))`) keep such indexes with whole-value keys: they open
+and work as before, enforce whole values, and the server logs a warning
+naming them at startup. They move to prefix keys only through an explicit
+`REINDEX <table>` (or `REINDEX` for every table), run outside a
+transaction:
+
+1. Take a backup first. After the move the file holds prefix-keyed indexes,
+   which older binaries do not read as such, so there is no downgrade.
+2. Run `REINDEX <table>`. If rows already share a prefix, it fails with
+   the index, the prefix and the rows' keys, and changes nothing: make the
+   values differ within the prefix, then run it again.
+3. The move holds every write, commit and checkpoint while it rebuilds and
+   saves the database image. Its outcome is one of:
+   - success: the indexes use prefix keys, durably;
+   - an error saying the indexes "keep whole-value keys": nothing moved,
+     in memory or on disk;
+   - an error saying the indexes "were saved" with prefix keys but the log
+     could not be cut: the move is durable; investigate the log's storage;
+   - an error saying "the outcome is unknown": the storage failed while
+     ending the saved image's journal. Writes are refused; reopen the
+     database, which finds either the old or the new indexes whole, and
+     check with `SHOW CREATE TABLE` / `CHECK TABLE`.
+
+`REPAIR TABLE` and `CHECK TABLE` never change an index's key format.
+
 ## Monitoring
 
 Minimum signals:

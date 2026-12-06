@@ -17,6 +17,9 @@ type DiskBackend struct {
 	mu       sync.RWMutex
 	// journal keeps the rollback journal (see journal.go); nil for test fakes.
 	journal *rollbackJournal
+	// failure, once set, refuses every later write: the journal's state
+	// on disk is unknown (failWritesLocked, journal.go).
+	failure error
 }
 
 type diskFile interface {
@@ -197,6 +200,9 @@ func (d *DiskBackend) WriteAt(buf []byte, offset int64) (int, error) {
 	if d.file == nil {
 		return 0, ErrBackendClosed
 	}
+	if d.failure != nil {
+		return 0, d.failure
+	}
 
 	if j := d.journal; j != nil {
 		if err := d.journalRange(offset, len(buf)); err != nil {
@@ -256,6 +262,9 @@ func (d *DiskBackend) Sync() error {
 	if d.file == nil {
 		return ErrBackendClosed
 	}
+	if d.failure != nil {
+		return d.failure
+	}
 	if err := d.flushPendingLocked(); err != nil {
 		return err
 	}
@@ -281,6 +290,9 @@ func (d *DiskBackend) Truncate(size int64) error {
 
 	if d.file == nil {
 		return ErrBackendClosed
+	}
+	if d.failure != nil {
+		return d.failure
 	}
 	if j := d.journal; j != nil && size < j.epochSize {
 		if err := d.journalRange(size, int(j.epochSize-size)); err != nil {

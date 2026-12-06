@@ -669,3 +669,6 @@ func syncDir(dir string) error {
 
 // CommitJournal implements JournalCommitter for the wrapped backend.
 func (eb *EncryptedBackend) CommitJournal() error { return CommitJournal(eb.backend) }
+
+// FailWrites implements WriteFailer.
+func (eb *EncryptedBackend) FailWrites(err error) { FailWrites(eb.backend, err) }

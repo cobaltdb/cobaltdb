@@ -4030,6 +4030,10 @@ func (s *LockTablesStmt) statementNode()   {}
 // from the table rows (all tables when Name is empty).
 type ReindexStmt struct {
 	Name string
+	// KeepKeyFormat rebuilds indexes in their current key format only: set
+	// by REPAIR TABLE, never by the parser, so only an explicit REINDEX
+	// moves legacy unique prefix indexes to prefix keys.
+	KeepKeyFormat bool
 }
 
 func (s *ReindexStmt) nodeType() string { return "ReindexStmt" }

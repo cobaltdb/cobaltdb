@@ -609,3 +609,6 @@ func (cb *CompressedBackend) putReadBuf(b *[]byte) {
 
 // CommitJournal implements JournalCommitter for the wrapped backend.
 func (cb *CompressedBackend) CommitJournal() error { return CommitJournal(cb.backend) }
+
+// FailWrites implements WriteFailer.
+func (cb *CompressedBackend) FailWrites(err error) { FailWrites(cb.backend, err) }

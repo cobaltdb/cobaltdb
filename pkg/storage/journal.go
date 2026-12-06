@@ -53,6 +53,64 @@ var journalCRC = crc32.MakeTable(crc32.Castagnoli)
 // files as a crash at that instant would leave them. Never set in production.
 var DataWriteTestHook func(dataPath string)
 
+// CheckpointTestHook, when non-nil, runs at the steps that end a journal
+// epoch and checkpoint the WAL: "data-sync" (before the data file is
+// synced), "journal-truncate" (before the journal is emptied),
+// "journal-sync" (after it was emptied, before that is synced) with the
+// data file's path, and "wal-truncate" (after the epoch ended, before the
+// log is cut) with the log's path. An error it returns stands for that
+// step's I/O failing. Crash tests copy the files there. Never set in
+// production.
+var CheckpointTestHook func(path, step string) error
+
+func checkpointTestStep(path, step string) error {
+	if CheckpointTestHook == nil {
+		return nil
+	}
+	return CheckpointTestHook(path, step)
+}
+
+// ErrJournalCommitUnknown wraps a failure while emptying the rollback
+// journal at the end of an epoch (its truncation, or the sync after it):
+// the data file holds the new image, but whether the journal that would
+// roll it back is gone is unknown, so the next open finds either the
+// epoch's start image or the new one, each consistent. The backend then
+// refuses every write (its record of what the journal covers may no
+// longer match the disk), and a WAL checkpoint fails the log, until the
+// database is reopened.
+var ErrJournalCommitUnknown = errors.New("rollback journal commit outcome unknown")
+
+// ErrStorageFailed wraps the failure that made a backend refuse writes
+// until the database is reopened (FailWrites, ErrJournalCommitUnknown).
+var ErrStorageFailed = errors.New("storage refuses writes; reopen the database")
+
+// WriteFailer is implemented by backends that can be made to refuse every
+// later write (and by wrappers around them).
+type WriteFailer interface {
+	FailWrites(err error)
+}
+
+// FailWrites makes backend refuse every later write, sync and journal
+// commit with err until the database is reopened, if it can.
+func FailWrites(backend Backend, err error) {
+	if f, ok := backend.(WriteFailer); ok {
+		f.FailWrites(err)
+	}
+}
+
+// FailWrites implements WriteFailer.
+func (d *DiskBackend) FailWrites(err error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.failWritesLocked(err)
+}
+
+func (d *DiskBackend) failWritesLocked(err error) {
+	if d.failure == nil {
+		d.failure = fmt.Errorf("%w: %w", ErrStorageFailed, err)
+	}
+}
+
 // ErrJournalCorrupt reports a rollback journal that cannot be applied.
 var ErrJournalCorrupt = errors.New("rollback journal is corrupt")
 
@@ -219,7 +277,13 @@ func (d *DiskBackend) CommitJournal() error {
 	if d.file == nil {
 		return ErrBackendClosed
 	}
+	if d.failure != nil {
+		return d.failure
+	}
 	if err := d.flushPendingLocked(); err != nil {
+		return err
+	}
+	if err := checkpointTestStep(d.filePath, "data-sync"); err != nil {
 		return err
 	}
 	if err := d.file.Sync(); err != nil {
@@ -230,14 +294,27 @@ func (d *DiskBackend) CommitJournal() error {
 		return nil
 	}
 	if j.started {
+		// From here a failure leaves the journal's state on disk unknown
+		// (ErrJournalCommitUnknown): writes stop until a reopen decides it.
+		unknown := func(op string, err error) error {
+			err = fmt.Errorf("%w: journal: %s: %w", ErrJournalCommitUnknown, op, err)
+			d.failWritesLocked(err)
+			return err
+		}
+		if err := checkpointTestStep(d.filePath, "journal-truncate"); err != nil {
+			return unknown("truncate", err)
+		}
 		if err := j.file.Truncate(0); err != nil {
-			return fmt.Errorf("journal: truncate: %w", err)
+			return unknown("truncate", err)
 		}
 		if _, err := j.file.Seek(0, io.SeekStart); err != nil {
-			return fmt.Errorf("journal: seek: %w", err)
+			return unknown("seek", err)
+		}
+		if err := checkpointTestStep(d.filePath, "journal-sync"); err != nil {
+			return unknown("sync", err)
 		}
 		if err := j.file.Sync(); err != nil {
-			return fmt.Errorf("journal: sync: %w", err)
+			return unknown("sync", err)
 		}
 		j.started = false
 	}
