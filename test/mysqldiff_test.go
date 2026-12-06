@@ -359,6 +359,7 @@ func TestDiffBaselineFixtureCoversRoadmap(t *testing.T) {
 		"P02-INSERT-IGNORE-DUP-WARNING": "#34",
 		"P02-USING-MERGED-CORRELATION":  "#37",
 		"P02-FORWARD-ALIAS-1247":        "#38",
+		"P02-USING-THIRD-SOURCE-1052":   "#42",
 	}
 	for id, task := range closed {
 		c, ok := byID[id]

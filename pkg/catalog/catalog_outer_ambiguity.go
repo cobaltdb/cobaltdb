@@ -23,15 +23,24 @@ import (
 // JSON_TABLE, parenthesized join groups, NATURAL joins) is left to the
 // runtime check. Callers hold c.mu.
 func (c *Catalog) checkNestedOuterAmbiguity(stmt *query.SelectStmt) error {
-	if stmt == nil || !hasNestedQueries(stmt) {
+	if stmt == nil {
 		return nil
 	}
-	// Both checks note every offending reference; the one MySQL binds
+	nested, merges := hasNestedQueries(stmt), hasMergingJoin(stmt)
+	if !nested && !merges {
+		return nil
+	}
+	// The checks note every offending reference; the one MySQL binds
 	// first is reported (catalog_bind_order.go): a 1052 of an earlier
 	// SELECT item wins over a 1247 of a later one, and the other way round.
 	b := newBindErrors(stmt)
-	c.checkForwardAliasRefs(stmt, b) // MySQL's 1247 (catalog_forward_alias.go)
-	c.checkOuterAmbiguityAt(stmt, b)
+	if merges {
+		c.checkMergedNameAmbiguity(stmt, b) // catalog_using_ambiguity.go
+	}
+	if nested {
+		c.checkForwardAliasRefs(stmt, b) // MySQL's 1247 (catalog_forward_alias.go)
+		c.checkOuterAmbiguityAt(stmt, b)
+	}
 	return b.err
 }
 
@@ -116,10 +125,20 @@ func (c *Catalog) checkOuterAmbiguityAt(level *query.SelectStmt, b *bindErrors) 
 // empty for the caller's own additions. ok is false for a source
 // staticSourceColumns cannot resolve.
 func (c *Catalog) staticSourceCounts(q *query.SelectStmt) (counts map[string]int, merged map[string]bool, ok bool) {
+	counts, _, ok = c.staticSourceMerges(q)
+	if !ok {
+		return nil, nil, false
+	}
+	return counts, map[string]bool{}, true
+}
+
+// staticSourceMerges is staticSourceCounts with the names a USING or
+// NATURAL join merged (lower-cased).
+func (c *Catalog) staticSourceMerges(q *query.SelectStmt) (counts map[string]int, joinedNames map[string]bool, ok bool) {
 	if q.From == nil {
 		return nil, nil, false
 	}
-	counts, merged = map[string]int{}, map[string]bool{}
+	counts, joinedNames = map[string]int{}, map[string]bool{}
 	// segment holds the column names of the current comma operand so far.
 	segment := map[string]bool{}
 	add := func(ref *query.TableRef, joined func(lower string) bool) bool {
@@ -134,7 +153,9 @@ func (c *Catalog) staticSourceCounts(q *query.SelectStmt) (counts map[string]int
 				continue
 			}
 			seen[lower] = true
-			if !(segment[lower] && joined(lower)) {
+			if segment[lower] && joined(lower) {
+				joinedNames[lower] = true
+			} else {
 				counts[lower]++
 			}
 		}
@@ -170,7 +191,7 @@ func (c *Catalog) staticSourceCounts(q *query.SelectStmt) (counts map[string]int
 			return nil, nil, false
 		}
 	}
-	return counts, merged, true
+	return counts, joinedNames, true
 }
 
 // staticScopeColumns is queryScopeColumns over staticSourceColumns: the
