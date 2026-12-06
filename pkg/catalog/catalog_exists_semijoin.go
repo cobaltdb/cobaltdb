@@ -190,7 +190,7 @@ func (c *Catalog) planExistsSemiJoin(q *query.SelectStmt, outerColumns []ColumnD
 	// The rest must not read the outer row: resolving it against any row
 	// changes nothing (nested subqueries count as changed).
 	probe := make([]interface{}, len(outerColumns))
-	if subqueryChanged(inner, resolveOuterRefsInQueryScoped(inner, probe, outerColumns, c.outerUnqualifiedNames(inner, outerColumns))) {
+	if subqueryChanged(inner, c.resolveOuterRefsForSubquery(inner, probe, outerColumns)) {
 		return nil
 	}
 	plan := &existsPlan{inner: inner, outerIdx: outerIdx, columns: outerColumns, innerC: innerCol}

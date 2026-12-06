@@ -3036,7 +3036,7 @@ func outerLevelKey(name, clause string) string {
 // exactly one outer column does, as MySQL does. Unqualified outer names used
 // to fail with "column not found". Callers hold c.mu.
 func (c *Catalog) resolveOuterRefsForSubquery(subquery *query.SelectStmt, outerRow []interface{}, outerColumns []ColumnDef) *query.SelectStmt {
-	return resolveOuterRefsInQueryScoped(subquery, outerRow, outerColumns, c.outerUnqualifiedNames(subquery, outerColumns))
+	return resolveOuterRefsInQueryScopedWith(subquery, outerRow, outerColumns, c.outerUnqualifiedNames(subquery, outerColumns), c.qualifiedSourceKeys)
 }
 
 // queryScopeColumns returns the lower-cased names a query's unqualified
@@ -3255,6 +3255,13 @@ func nestedQueriesOf(expr query.Expression) []*query.SelectStmt {
 }
 
 func resolveOuterRefsInQueryScoped(subquery *query.SelectStmt, outerRow []interface{}, outerColumns []ColumnDef, outerUnqualified map[string]string) *query.SelectStmt {
+	return resolveOuterRefsInQueryScopedWith(subquery, outerRow, outerColumns, outerUnqualified, nil)
+}
+
+// resolveOuterRefsInQueryScopedWith is resolveOuterRefsInQueryScoped with
+// the qualified references' source keys (qualifiedSourceKeys, computed
+// only when there is an outer row to resolve against).
+func resolveOuterRefsInQueryScopedWith(subquery *query.SelectStmt, outerRow []interface{}, outerColumns []ColumnDef, outerUnqualified map[string]string, sourceKeys func(*query.SelectStmt) map[string]bool) *query.SelectStmt {
 	if subquery == nil || outerRow == nil || len(outerColumns) == 0 {
 		return subquery
 	}
@@ -3291,6 +3298,11 @@ func resolveOuterRefsInQueryScoped(subquery *query.SelectStmt, outerRow []interf
 		innerTables[outerLevelKey(name, clause)] = true
 		if clause != "" {
 			innerTables[outerAmbiguousKey+"*"] = true
+		}
+	}
+	if sourceKeys != nil {
+		for k := range sourceKeys(subquery) { // catalog_qualified_outer.go
+			innerTables[k] = true
 		}
 	}
 	return resolveOuterRefsInQueryWith(subquery, outerRow, outerColumns, innerTables)
@@ -3436,8 +3448,20 @@ func resolveOuterRefsInExpr(expr query.Expression, outerRow []interface{}, outer
 		return e
 	case *query.QualifiedIdentifier:
 		tableName := toLowerFast(e.Table)
+		if innerTables[tableName] {
+			// An inner source of that name catches the reference unless
+			// every one between it and the outer row lacks the column
+			// (catalog_qualified_outer.go); then only the outer t.c itself
+			// is read, never another outer column of the name.
+			if innerSourceLacksColumn(innerTables, tableName, e.Column) {
+				if v := outerQualifiedValue(e, outerRow, outerColumns); v != nil {
+					return v
+				}
+			}
+			return e
+		}
 		// If this table is NOT in the inner query's tables, it's an outer reference
-		if !innerTables[tableName] {
+		{
 			// Find the column in outer columns by matching sourceTbl and column name
 			for i, col := range outerColumns {
 				if strings.EqualFold(col.sourceTbl, e.Table) &&

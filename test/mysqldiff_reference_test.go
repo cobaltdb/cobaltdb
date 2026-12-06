@@ -180,7 +180,7 @@ func TestDiffBaselineFixtureVersionCases(t *testing.T) {
 		}
 		return false
 	}
-	for _, id := range []string{"P01-AGG-1140", "P01-UNIQUE-PREFIX", "P01-DEEP-CORRELATION", "P02-INSERT-IGNORE-DUP-WARNING", "P02-USING-MERGED-CORRELATION", "P02-FORWARD-ALIAS-1247", "P02-USING-THIRD-SOURCE-1052", "P02-USING-MERGED-ALIAS-CAPTURE"} {
+	for _, id := range []string{"P01-AGG-1140", "P01-UNIQUE-PREFIX", "P01-DEEP-CORRELATION", "P02-INSERT-IGNORE-DUP-WARNING", "P02-USING-MERGED-CORRELATION", "P02-FORWARD-ALIAS-1247", "P02-USING-THIRD-SOURCE-1052", "P02-USING-MERGED-ALIAS-CAPTURE", "P02-QUALIFIED-OUTER-FALLBACK"} {
 		c := byID[id]
 		if overridden(c) {
 			t.Errorf("%s: closed roadmap case has a per-version override", id)
