@@ -26,8 +26,10 @@ in a `systemd-run` scope (MemoryMax=6G, no swap) when one is available. Without 
    `cobaltdb.mysqldiff=1`, 1.5 GiB memory, 2 CPUs, port published on 127.0.0.1
    only, `TZ=UTC`, `--pull=never`). It waits for the final server, which logs
    `ready for connections` with `port: 3306`; the entrypoint's initialization
-   server logs `port: 0`. It then pings the server. The container is removed at
-   the end, unless `MYSQLDIFF_KEEP` is set.
+   server logs `port: 0`. It then pings the server. At the end the container
+   is removed with its anonymous `/var/lib/mysql` volume (`docker rm -f
+   --volumes`), and the run fails if that volume survives. Set
+   `MYSQLDIFF_KEEP` to keep both.
 3. It builds `cmd/cobaltdb-server` from the working tree into a temporary
    directory. The server runs with default SQL settings on loopback ports, with a
    fresh data directory and `-memory-limit 1G`.
@@ -101,6 +103,6 @@ with a `FIXTURE:` message.
 | `MYSQLDIFF_FIXTURE` | `testdata/mysqldiff/mysql84_baseline.json` (relative to `test/`) |
 | `MYSQLDIFF_VERSION_PREFIX` | `8.4.` |
 | `MYSQLDIFF_REPORT` | unset; a path to write the JSON report to |
-| `MYSQLDIFF_KEEP` | unset; set it to keep the MySQL container for inspection |
+| `MYSQLDIFF_KEEP` | unset; set it to keep the MySQL container and its data volume for inspection (remove them with `docker rm -f --volumes <name>`) |
 
 Task #8 adds MySQL 8.0 and intermediate versions.

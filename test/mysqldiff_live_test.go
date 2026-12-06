@@ -139,14 +139,27 @@ func startDiffMySQL(t *testing.T, image string) (*diffSide, string) {
 	if out, err := diffRun(ctx, "docker", args...); err != nil {
 		t.Fatalf("INFRA: docker run: %v\n%s", err, out)
 	}
+	// The image declares /var/lib/mysql a volume, so the container gets an
+	// anonymous volume of its own; record it to prove it is removed too.
+	mounts, _ := diffRun(ctx, "docker", "inspect", "--format",
+		`{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{end}}{{end}}`, name)
+	volumes := strings.Fields(mounts)
+	t.Logf("mysql container %s volumes %v", name, volumes)
 	t.Cleanup(func() {
 		if os.Getenv("MYSQLDIFF_KEEP") != "" {
-			t.Logf("keeping container %s", name)
+			t.Logf("keeping container %s and its volumes %v", name, volumes)
 			return
 		}
-		out, err := diffRun(context.Background(), "docker", "rm", "-f", name)
+		// --volumes removes the container's anonymous volumes with it.
+		out, err := diffRun(context.Background(), "docker", "rm", "-f", "--volumes", name)
 		if err != nil {
 			t.Errorf("INFRA: removing container %s: %v\n%s", name, err, out)
+			return
+		}
+		for _, v := range volumes {
+			if _, err := diffRun(context.Background(), "docker", "volume", "inspect", v); err == nil {
+				t.Errorf("INFRA: volume %s of container %s survived its removal", v, name)
+			}
 		}
 	})
 	t.Logf("mysql container %s image %s (%s)", name, image, strings.TrimSpace(imageID))
