@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"errors"
 	"sync/atomic"
 
 	"github.com/cobaltdb/cobaltdb/pkg/catalog"
@@ -31,7 +32,8 @@ var conditionFormatter atomic.Pointer[func(error, string) (int, string)]
 // SetConditionFormatter registers the mapping of a recorded condition to
 // its MySQL code and message (database names the session's database);
 // the MySQL protocol package registers it. Without it the code is 0 and
-// the message the error's text.
+// the message the error's text, except for duplicate keys (1062, MySQL's
+// message: catalog.DuplicateKeyError).
 func SetConditionFormatter(f func(err error, database string) (int, string)) {
 	conditionFormatter.Store(&f)
 }
@@ -61,6 +63,11 @@ func (s *Session) recordConditions(conds []catalog.Condition, total int) {
 			}
 			if format != nil {
 				d.Code, d.Message = (*format)(c.Err, db)
+			} else if dup := (*catalog.DuplicateKeyError)(nil); errors.As(c.Err, &dup) {
+				// Without the protocol's formatter (an embedded program
+				// not linking pkg/protocol) a duplicate key skipped by
+				// INSERT IGNORE still reads as MySQL's Warning 1062.
+				d.Code, d.Message = 1062, dup.MySQLMessage()
 			}
 			diag[i] = d
 		}

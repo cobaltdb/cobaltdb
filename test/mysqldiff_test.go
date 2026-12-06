@@ -353,9 +353,10 @@ func TestDiffBaselineFixtureCoversRoadmap(t *testing.T) {
 			sawWarning, sawAffected, sawMultiset, sawTwoConns)
 	}
 	closed := map[string]string{
-		"P01-AGG-1140":         "#9",
-		"P01-UNIQUE-PREFIX":    "#10",
-		"P01-DEEP-CORRELATION": "#11",
+		"P01-AGG-1140":                  "#9",
+		"P01-UNIQUE-PREFIX":             "#10",
+		"P01-DEEP-CORRELATION":          "#11",
+		"P02-INSERT-IGNORE-DUP-WARNING": "#34",
 	}
 	for id, task := range closed {
 		c, ok := byID[id]

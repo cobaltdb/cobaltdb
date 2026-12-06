@@ -81,6 +81,27 @@
       ]
     },
     {
+      "id": "P02-INSERT-IGNORE-DUP-WARNING",
+      "task": "#34",
+      "description": "INSERT IGNORE of a row duplicating a UNIQUE column, the primary key or a composite UNIQUE key affects no row and leaves Warning 1062 with MySQL's Duplicate entry text (read with GET DIAGNOSTICS: SHOW WARNINGS' Code column type differs); the next clean statement clears it and a plain duplicate INSERT still fails (shared since #34).",
+      "steps": [
+        {"sql": "CREATE TABLE dupw (id INT PRIMARY KEY, u VARCHAR(10) UNIQUE, a INT, b INT, UNIQUE KEY ab (a, b))", "expect": {"affected": 0}},
+        {"sql": "INSERT INTO dupw VALUES (1, 'v', 1, 2)", "expect": {"affected": 1}},
+        {"sql": "INSERT IGNORE INTO dupw VALUES (2, 'v', 5, 6)", "expect": {"affected": 0, "warnings": [{"level": "Warning", "code": 1062}]}},
+        {"sql": "GET DIAGNOSTICS CONDITION 1 @dup_code = MYSQL_ERRNO, @dup_text = MESSAGE_TEXT", "expect": {"affected": 0, "warnings": [{"level": "Warning", "code": 1062}]}},
+        {"sql": "SELECT @dup_code = 1062 AS code_ok, @dup_text = 'Duplicate entry ''v'' for key ''dupw.u''' AS text_ok", "order": "ordered", "expect": {"rows": [["1", "1"]]}},
+        {"sql": "INSERT IGNORE INTO dupw VALUES (1, 'w', 7, 8)", "expect": {"affected": 0, "warnings": [{"level": "Warning", "code": 1062}]}},
+        {"sql": "GET DIAGNOSTICS CONDITION 1 @dup_code = MYSQL_ERRNO, @dup_text = MESSAGE_TEXT", "expect": {"affected": 0, "warnings": [{"level": "Warning", "code": 1062}]}},
+        {"sql": "SELECT @dup_code = 1062 AS code_ok, @dup_text = 'Duplicate entry ''1'' for key ''dupw.PRIMARY''' AS text_ok", "order": "ordered", "expect": {"rows": [["1", "1"]]}},
+        {"sql": "INSERT IGNORE INTO dupw VALUES (3, 'x', 1, 2)", "expect": {"affected": 0, "warnings": [{"level": "Warning", "code": 1062}]}},
+        {"sql": "GET DIAGNOSTICS CONDITION 1 @dup_code = MYSQL_ERRNO, @dup_text = MESSAGE_TEXT", "expect": {"affected": 0, "warnings": [{"level": "Warning", "code": 1062}]}},
+        {"sql": "SELECT @dup_code = 1062 AS code_ok, @dup_text = 'Duplicate entry ''1-2'' for key ''dupw.ab''' AS text_ok", "order": "ordered", "expect": {"rows": [["1", "1"]]}},
+        {"sql": "INSERT INTO dupw VALUES (4, 'y', 3, 4)", "expect": {"affected": 1}},
+        {"sql": "INSERT INTO dupw VALUES (5, 'v', 9, 9)", "expect": {"error": {"code": 1062, "sqlstate": "23000"}, "warnings": [{"level": "Error", "code": 1062}]}},
+        {"sql": "SELECT COUNT(*) FROM dupw", "order": "ordered", "expect": {"rows": [["2"]]}}
+      ]
+    },
+    {
       "id": "P01-DEEP-CORRELATION",
       "task": "#11",
       "description": "Unqualified outer references in nested subqueries resolve in the nearest scope that has the column (shared since #11; the bare roadmap statement's INT/BIGINT column type is P01-SUBQUERY-OUTER-TYPES, #36): two and three levels up, through a FROM-bearing scope in IN and EXISTS, a nearer table's column shadowing the outer one, 1052 for a name two outer tables share (also when no row is read: WHERE 1=0, #11 audit) unless a nearer scope has it, and 1054 for a name no scope has.",
