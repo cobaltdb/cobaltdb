@@ -2053,6 +2053,21 @@ func (o *rowOrder) compare(a, b []orderKey) int {
 // "__orderby_N" column used for expression ORDER BY.
 func resolveOrderByColumnIndex(expr query.Expression, obIdx int, selectCols []selectColInfo) int {
 	colIdx := -1
+	// A position resolvePositionalRefs rewrote to its select item's
+	// expression is that item: the expression is the item's own node
+	// (selectColInfo.sourceExpr). Looked up by name, SELECT v AS w, w AS v
+	// ... ORDER BY 1 found the alias v of w (#65).
+	if idx := selectItemOfNode(expr, selectCols); idx >= 0 {
+		return idx
+	}
+	// A qualified name is a column reference, never a select alias: an
+	// item aliasing another expression under the column's name is passed
+	// over when the name has its own per-row ORDER BY column
+	// (addHiddenOrderByCols), as SELECT w AS v ... ORDER BY t.v sorts by
+	// t.v in MySQL (#65).
+	qualifiedSkips := func(ci selectColInfo, col string) bool {
+		return ci.aliasesOther(col) && hiddenOrderByColumn(obIdx, selectCols) >= 0
+	}
 	switch e := expr.(type) {
 	case *query.Identifier:
 		// Check for dotted identifier like "table.column"
@@ -2060,12 +2075,12 @@ func resolveOrderByColumnIndex(expr query.Expression, obIdx int, selectCols []se
 			tblLower := toLowerFast(e.Name[:dotIdx])
 			colNameLower := toLowerFast(e.Name[dotIdx+1:])
 			for idx, ci := range selectCols {
-				if toLowerFast(ci.name) == colNameLower && toLowerFast(ci.tableName) == tblLower {
+				if toLowerFast(ci.name) == colNameLower && toLowerFast(ci.tableName) == tblLower && !qualifiedSkips(ci, colNameLower) {
 					return idx
 				}
 			}
 			for idx, ci := range selectCols {
-				if toLowerFast(ci.name) == colNameLower {
+				if toLowerFast(ci.name) == colNameLower && !qualifiedSkips(ci, colNameLower) {
 					return idx
 				}
 			}
@@ -2082,13 +2097,13 @@ func resolveOrderByColumnIndex(expr query.Expression, obIdx int, selectCols []se
 		tblLower := toLowerFast(e.Table)
 		// First try exact match with table name
 		for idx, ci := range selectCols {
-			if toLowerFast(ci.name) == colLower && toLowerFast(ci.tableName) == tblLower {
+			if toLowerFast(ci.name) == colLower && toLowerFast(ci.tableName) == tblLower && !qualifiedSkips(ci, colLower) {
 				return idx
 			}
 		}
 		// Fallback to column-name-only match
 		for idx, ci := range selectCols {
-			if toLowerFast(ci.name) == colLower {
+			if toLowerFast(ci.name) == colLower && !qualifiedSkips(ci, colLower) {
 				return idx
 			}
 		}
@@ -2104,13 +2119,38 @@ func resolveOrderByColumnIndex(expr query.Expression, obIdx int, selectCols []se
 	// the hidden ORDER BY column by index. A qualified column used to stop
 	// at the name lookup above, so ORDER BY t.s with s not selected was
 	// silently ignored.
+	if idx := hiddenOrderByColumn(obIdx, selectCols); idx >= 0 {
+		return idx
+	}
+	return colIdx
+}
+
+// hiddenOrderByColumn returns the hidden column addHiddenOrderByCols made
+// for ORDER BY item obIdx, or -1.
+func hiddenOrderByColumn(obIdx int, selectCols []selectColInfo) int {
 	targetName := "__orderby_" + strconv.Itoa(obIdx)
 	for idx, ci := range selectCols {
 		if ci.name == targetName {
 			return idx
 		}
 	}
-	return colIdx
+	return -1
+}
+
+// selectItemOfNode returns the select column whose item expression is the
+// column reference node expr itself, or -1 (#65).
+func selectItemOfNode(expr query.Expression, selectCols []selectColInfo) int {
+	switch expr.(type) {
+	case *query.Identifier, *query.QualifiedIdentifier:
+	default:
+		return -1
+	}
+	for idx, ci := range selectCols {
+		if ci.sourceExpr == expr {
+			return idx
+		}
+	}
+	return -1
 }
 
 // buildUsingCondition creates a join condition from USING clause columns
