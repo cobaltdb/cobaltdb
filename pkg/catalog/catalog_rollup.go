@@ -196,7 +196,9 @@ func rollupGroupExprs(stmt *query.SelectStmt) []query.Expression {
 		out[i] = g
 		switch e := g.(type) {
 		case *query.NumberLiteral:
-			if p := int(e.Value); float64(p) == e.Value && p >= 1 && p <= len(stmt.Columns) {
+			// Only a position names a select item; 1.0 or 1e0 is a
+			// constant key (query.OrdinalPosition).
+			if p, ok := query.OrdinalPosition(e); ok && p >= 1 && p <= len(stmt.Columns) {
 				out[i] = unaliased(stmt.Columns[p-1])
 			}
 		case *query.Identifier:

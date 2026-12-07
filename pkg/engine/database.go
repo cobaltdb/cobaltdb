@@ -2009,7 +2009,7 @@ func (db *DB) applyUnionOrderBy(rows [][]interface{}, columns []string, orderBy 
 			}
 			colIdx = pos - 1
 			if colIdx < 0 || colIdx >= len(columns) {
-				return fmt.Errorf("Unknown column '%d' in 'order clause'", pos) //nolint:staticcheck // MySQL's message (1054)
+				return fmt.Errorf("Unknown column '%s' in 'order clause'", query.OrdinalName(expr)) //nolint:staticcheck // MySQL's message (1054)
 			}
 		default:
 			return fmt.Errorf("ORDER BY of a set operation must name a result column or position")

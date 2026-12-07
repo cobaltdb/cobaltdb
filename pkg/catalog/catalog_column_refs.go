@@ -319,7 +319,7 @@ func checkOrdinalRefsOver(stmt *query.SelectStmt, sourceWidth int) error {
 	ordinal := query.OrdinalPosition
 	for _, g := range stmt.GroupBy {
 		if k, ok := ordinal(g); ok && (k < 1 || k > n) {
-			return fmt.Errorf("Unknown column '%d' in 'group statement'", k) //nolint:staticcheck // MySQL's message (1054)
+			return fmt.Errorf("Unknown column '%s' in 'group statement'", query.OrdinalName(g)) //nolint:staticcheck // MySQL's message (1054)
 		}
 	}
 	for _, ob := range stmt.OrderBy {
@@ -327,7 +327,7 @@ func checkOrdinalRefsOver(stmt *query.SelectStmt, sourceWidth int) error {
 			continue
 		}
 		if k, ok := ordinal(ob.Expr); ok && (k < 1 || k > n) {
-			return fmt.Errorf("Unknown column '%d' in 'order clause'", k) //nolint:staticcheck // MySQL's message (1054)
+			return fmt.Errorf("Unknown column '%s' in 'order clause'", query.OrdinalName(ob.Expr)) //nolint:staticcheck // MySQL's message (1054)
 		}
 	}
 	return nil

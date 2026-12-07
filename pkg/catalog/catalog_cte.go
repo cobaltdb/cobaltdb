@@ -664,7 +664,7 @@ func applySetOpOrderLimit(rows [][]interface{}, columns []string, stmt *query.Un
 				}
 				col = pos - 1
 				if col < 0 || col >= len(columns) {
-					return nil, fmt.Errorf("Unknown column '%d' in 'order clause'", pos) //nolint:staticcheck // MySQL's message (1054)
+					return nil, fmt.Errorf("Unknown column '%s' in 'order clause'", query.OrdinalName(e)) //nolint:staticcheck // MySQL's message (1054)
 				}
 			default:
 				return nil, fmt.Errorf("ORDER BY of a set operation must name a result column or position")

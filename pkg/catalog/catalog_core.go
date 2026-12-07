@@ -1452,7 +1452,11 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 		return nil, nil, err
 	}
 	// GROUP BY 1.0 / ORDER BY 1e0 are constants, not positions
-	// (catalog_number_constants.go).
+	// (catalog_number_constants.go). WITH ROLLUP gets the items as written:
+	// its levels compare each group expression with the select list and
+	// GROUPING() arguments by text, and wrap the constants again when they
+	// run (#408).
+	written := stmt
 	stmt = numberConstantsNotOrdinals(stmt)
 	// ONLY_FULL_GROUP_BY, before rollup, fast paths, LIMIT 0 and streams
 	// (catalog_group_check.go); off for the statement's nested selects.
@@ -1462,7 +1466,7 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	}
 	defer restoreGroupCheck()
 	if stmt.Rollup && len(stmt.GroupBy) > 0 {
-		return cat.selectRollup(stmt, args)
+		return cat.selectRollup(written, args)
 	}
 	if hasJSONTables(stmt) {
 		expanded, cleanup, err := cat.expandJSONTables(stmt, args)

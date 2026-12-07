@@ -22,6 +22,12 @@ import (
 // the next key decides the order and GROUP BY makes one group. CobaltDB
 // read any number with an integral value as a position. The wanted
 // results are MySQL 8.4.13's and 8.0.46's (identical on both).
+//
+// MySQL reads a GROUP BY / ORDER BY item as a position only when it is an
+// integer literal (sql/sql_resolver.cc find_order_in_list, 8.4: INT_ITEM,
+// `uint count = (uint)order_item->val_int()`): up to 18446744073709551615,
+// named as written in 1054. MySQL's position is the value's low 32 bits
+// (4294967297 is column 1); CobaltDB reports 1054 past 2147483647.
 
 var numericOrdinalSetup = []string{
 	`CREATE TABLE qd (k INT, g INT)`,
@@ -80,6 +86,42 @@ var numericOrdinalCases = []struct{ sql, want string }{
 	// #48: an outer value in a subquery's ORDER BY / GROUP BY is a constant.
 	{`SELECT qa.id, (SELECT qd.k FROM qd ORDER BY qa.id DESC LIMIT 1) FROM qa ORDER BY 1`, "1|3;2|3;3|3"},
 	{`SELECT qa.id, (SELECT COUNT(*) FROM qd GROUP BY qa.id) FROM qa ORDER BY 1`, "1|3;2|3;3|3"},
+	// #408: WITH ROLLUP over a constant key keeps the key's identity: the
+	// selected constant reads NULL and GROUPING(...) 1 on its subtotal rows.
+	{`SELECT 5.5, GROUPING(5.5), COUNT(*) FROM qd GROUP BY 5.5 WITH ROLLUP`, "5.5|0|3;NULL|1|3"},
+	{`SELECT 1e0, GROUPING(1e0), COUNT(*) FROM qd GROUP BY 1e0 WITH ROLLUP`, "1|0|3;NULL|1|3"},
+	{`SELECT -1, GROUPING(-1), COUNT(*) FROM qd GROUP BY -1 WITH ROLLUP`, "-1|0|3;NULL|1|3"},
+	{`SELECT COUNT(*) FROM qd GROUP BY 1.0 WITH ROLLUP`, "3;3"},
+	{`SELECT g, 5.5, GROUPING(5.5), GROUPING(g), COUNT(*) FROM qd GROUP BY g, 5.5 WITH ROLLUP`, "1|5.5|0|0|2;1|NULL|1|0|2;2|5.5|0|0|1;2|NULL|1|0|1;NULL|NULL|1|1|3"},
+	{`SELECT g, 1e0, GROUPING(1e0), GROUPING(g), COUNT(*) FROM qd GROUP BY g, 1e0 WITH ROLLUP`, "1|1|0|0|2;1|NULL|1|0|2;2|1|0|0|1;2|NULL|1|0|1;NULL|NULL|1|1|3"},
+	{`SELECT 5.5, g, GROUPING(5.5), GROUPING(g), COUNT(*) FROM qd GROUP BY 5.5, g WITH ROLLUP`, "5.5|1|0|0|2;5.5|2|0|0|1;5.5|NULL|0|1|3;NULL|NULL|1|1|3"},
+	{`SELECT g, COUNT(*) FROM qd GROUP BY g, 1.0 WITH ROLLUP`, "1|2;1|2;2|1;2|1;NULL|3"},
+	// ORDER BY a constant the select list repeats sorts by that column
+	// (NULL first); one it does not is a constant key.
+	{`SELECT 5.5, GROUPING(5.5), COUNT(*) FROM qd GROUP BY 5.5 WITH ROLLUP ORDER BY 5.5`, "NULL|1|3;5.5|0|3"},
+	{`SELECT 5.5 AS c, COUNT(*) FROM qd GROUP BY 5.5 WITH ROLLUP ORDER BY 1`, "NULL|3;5.5|3"},
+	{`SELECT g, 5.5, COUNT(*) FROM qd GROUP BY g, 5.5 WITH ROLLUP ORDER BY 5.5, g`, "NULL|NULL|3;1|NULL|2;2|NULL|1;1|5.5|2;2|5.5|1"},
+	{`SELECT g, COUNT(*) FROM qd GROUP BY g WITH ROLLUP ORDER BY 1.0, g`, "NULL|3;1|2;2|1"},
+	{`SELECT g, COUNT(*) FROM qd GROUP BY 1 WITH ROLLUP`, "1|2;2|1;NULL|3"},
+	{`SELECT g, GROUPING(g), COUNT(*) FROM qd GROUP BY 1 WITH ROLLUP`, "1|0|2;2|0|1;NULL|1|3"},
+	// #408: an integer literal past 18446744073709551615 is a DECIMAL, a
+	// constant (sql_resolver.cc find_order_in_list: only an INT_ITEM is a
+	// position), whatever its leading zeros.
+	{`SELECT g, k FROM qd ORDER BY 18446744073709551616, k`, "2|3;1|5;1|9"},
+	{`SELECT g, k FROM qd ORDER BY 18446744073709551617 DESC, k`, "2|3;1|5;1|9"},
+	{`SELECT g, k FROM qd ORDER BY 99999999999999999999, k`, "2|3;1|5;1|9"},
+	{`SELECT g, k FROM qd ORDER BY 0018446744073709551616, k`, "2|3;1|5;1|9"},
+	{`SELECT COUNT(*) FROM qd GROUP BY 99999999999999999999`, "3"},
+	{`SELECT 99999999999999999999, COUNT(*) FROM qd GROUP BY 99999999999999999999 WITH ROLLUP`, "99999999999999999999|3;NULL|3"},
+	{`SELECT g, k FROM qd UNION ALL SELECT 0, 4 ORDER BY 18446744073709551616, k`, "2|3;0|4;1|5;1|9"},
+	{`SELECT * FROM (SELECT g, k FROM qd) d ORDER BY 18446744073709551616, k`, "2|3;1|5;1|9"},
+}
+
+// numericOrdinalWireCases select a DECIMAL constant, which only the MySQL
+// protocol writes at its scale (1.0; the embedded API returns 1).
+var numericOrdinalWireCases = []struct{ sql, want string }{
+	{`SELECT 1.0, GROUPING(1.0), COUNT(*) FROM qd GROUP BY 1.0 WITH ROLLUP`, "1.0|0|3;NULL|1|3"},
+	{`SELECT g, 1.0, GROUPING(1.0), GROUPING(g), COUNT(*) FROM qd GROUP BY g, 1.0 WITH ROLLUP`, "1|1.0|0|0|2;1|NULL|1|0|2;2|1.0|0|0|1;2|NULL|1|0|1;NULL|NULL|1|1|3"},
 }
 
 var numericOrdinalErrors = []struct {
@@ -90,6 +132,19 @@ var numericOrdinalErrors = []struct {
 	{`SELECT g, k FROM qd ORDER BY 3`, 1054, "Unknown column '3' in 'order clause'"},
 	{`SELECT g, k FROM qd ORDER BY 0`, 1054, "Unknown column '0' in 'order clause'"},
 	{`SELECT k FROM qd GROUP BY 2`, 1054, "Unknown column '2' in 'group statement'"},
+	// Invalid positions are named as written.
+	{`SELECT g, k FROM qd ORDER BY 00, k`, 1054, "Unknown column '00' in 'order clause'"},
+	{`SELECT g, k FROM qd ORDER BY 03, k`, 1054, "Unknown column '03' in 'order clause'"},
+	{`SELECT g, k FROM qd ORDER BY 4294967296, k`, 1054, "Unknown column '4294967296' in 'order clause'"},
+	{`SELECT g, k FROM qd ORDER BY 2147483648, k`, 1054, "Unknown column '2147483648' in 'order clause'"},
+	{`SELECT g, k FROM qd ORDER BY 9223372036854775807, k`, 1054, "Unknown column '9223372036854775807' in 'order clause'"},
+	{`SELECT g, k FROM qd ORDER BY 9223372036854775808, k`, 1054, "Unknown column '9223372036854775808' in 'order clause'"},
+	{`SELECT g, k FROM qd ORDER BY 18446744073709551615 DESC, k`, 1054, "Unknown column '18446744073709551615' in 'order clause'"},
+	{`SELECT g, k FROM qd ORDER BY 018446744073709551615, k`, 1054, "Unknown column '018446744073709551615' in 'order clause'"},
+	{`SELECT COUNT(*) FROM qd GROUP BY 18446744073709551615`, 1054, "Unknown column '18446744073709551615' in 'group statement'"},
+	{`SELECT g, COUNT(*) FROM qd GROUP BY 9223372036854775808`, 1054, "Unknown column '9223372036854775808' in 'group statement'"},
+	{`SELECT 18446744073709551615, COUNT(*) FROM qd GROUP BY 18446744073709551615 WITH ROLLUP`, 1054, "Unknown column '18446744073709551615' in 'group statement'"},
+	{`SELECT g, k FROM qd UNION ALL SELECT 0, 4 ORDER BY 18446744073709551615, k`, 1054, "Unknown column '18446744073709551615' in 'order clause'"},
 }
 
 // numericOrdinalSessionErrors need a session's ONLY_FULL_GROUP_BY (the
@@ -102,6 +157,8 @@ var numericOrdinalSessionErrors = []struct {
 }{
 	{`SELECT g, COUNT(*) FROM qd GROUP BY 1.0`, 1055, "Expression #1 of SELECT list is not in GROUP BY clause and contains nonaggregated column"},
 	{`SELECT g, COUNT(*) FROM qd GROUP BY 1e0`, 1055, "Expression #1 of SELECT list is not in GROUP BY clause and contains nonaggregated column"},
+	{`SELECT g, COUNT(*) FROM qd GROUP BY 18446744073709551616`, 1055, "Expression #1 of SELECT list is not in GROUP BY clause and contains nonaggregated column"},
+	{`SELECT g, COUNT(*) FROM qd GROUP BY 99999999999999999999`, 1055, "Expression #1 of SELECT list is not in GROUP BY clause and contains nonaggregated column"},
 }
 
 func TestNumericLiteralIsNoOrdinal(t *testing.T) {
@@ -174,7 +231,7 @@ func TestNumericLiteralIsNoOrdinalOverProtocol(t *testing.T) {
 		}
 		return strings.Join(out, ";"), rows.Err()
 	}
-	for _, tc := range numericOrdinalCases {
+	for _, tc := range append(numericOrdinalCases, numericOrdinalWireCases...) {
 		rows, err := db.QueryContext(ctx, tc.sql)
 		if err != nil {
 			t.Errorf("query %s: %v", tc.sql, err)
