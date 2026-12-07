@@ -981,6 +981,9 @@ func scaleOf(expr query.Expression, lookup func(qualifier, column string) string
 	case *query.PlaceholderExpr:
 		return declaredScale(lookup(paramQualifier, strconv.Itoa(e.Index)))
 	case *query.WindowExpr:
+		if s, k, ok := groupedAggregateWindowScale(e, lookup, depth); ok {
+			return s, k
+		}
 		return scaleOf(&query.FunctionCall{Name: e.Function, Args: e.Args}, lookup, depth+1)
 	case *query.CastExpr:
 		if strings.EqualFold(e.TypeName, "DECIMAL") || strings.EqualFold(e.TypeName, "NUMERIC") {
@@ -1205,6 +1208,34 @@ func sameScaleBranches(expr query.Expression, lookup func(qualifier, column stri
 		scale, found = sc, true
 	}
 	return scale, found
+}
+
+// groupedAggregateWindowScale is the scale of SUM/AVG OVER (...) of a
+// grouped MIN/MAX of an integer: a DECIMAL, as SUM/AVG of the integer
+// itself (SUM(MAX(w)) OVER () of an INT is DECIMAL(32,0) and AVG(MAX(w))
+// OVER () DECIMAL(14,4) in MySQL 8.4 and 8.0, rows or none). scaleOf
+// leaves MIN/MAX of an integer unknown, so the window was typed from its
+// values: BIGINT/DOUBLE, or VARCHAR without rows (#66). Other arguments
+// are left to scaleOf.
+func groupedAggregateWindowScale(e *query.WindowExpr, lookup func(qualifier, column string) string, depth int) (int, scaleKind, bool) {
+	fn := strings.ToUpper(e.Function)
+	if (fn != "SUM" && fn != "AVG") || len(e.Args) != 1 {
+		return 0, scaleUnknown, false
+	}
+	inner, ok := e.Args[0].(*query.FunctionCall)
+	if !ok || len(inner.Args) != 1 {
+		return 0, scaleUnknown, false
+	}
+	if name := strings.ToUpper(inner.Name); name != "MIN" && name != "MAX" {
+		return 0, scaleUnknown, false
+	}
+	if _, k := scaleOf(inner.Args[0], lookup, depth+1); k != scaleInteger {
+		return 0, scaleUnknown, false
+	}
+	if fn == "AVG" {
+		return 4, scaleDecimal, true
+	}
+	return 0, scaleDecimal, true
 }
 
 // aggregateArgScale is scaleOf for an aggregate's argument, where a CASE

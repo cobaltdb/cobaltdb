@@ -1001,7 +1001,8 @@
         {"sql": "SELECT d.w AS v, ROW_NUMBER() OVER (ORDER BY v) AS r FROM (SELECT id, v, w FROM was_a) d JOIN was_b b ON b.id = d.id ORDER BY d.w", "order": "ordered", "expect": {"types": ["INT", "UNSIGNED BIGINT"], "rows": [["1", "1"], ["2", "2"], ["3", "3"], ["4", "4"], ["5", "5"]]}},
         {"sql": "SELECT id AS v, SUM(SUM(v)) OVER () AS tot FROM was_a GROUP BY id ORDER BY id", "order": "ordered", "expect": {"types": ["INT", "DECIMAL"], "rows": [["1", "50"], ["2", "50"], ["3", "50"]]}},
         {"sql": "SELECT id AS w, RANK() OVER (ORDER BY SUM(v)) AS r FROM was_a GROUP BY id ORDER BY id", "order": "ordered", "expect": {"types": ["INT", "UNSIGNED BIGINT"], "rows": [["1", "1"], ["2", "3"], ["3", "2"]]}},
-        {"sql": "SELECT w AS v, SUM(SUM(v)) OVER () AS s FROM was_a GROUP BY w ORDER BY w", "order": "ordered", "expect": {"types": ["INT", "DECIMAL"], "rows": [["1", "50"], ["2", "50"], ["3", "50"], ["4", "50"], ["5", "50"]]}}
+        {"sql": "SELECT w AS v, SUM(SUM(v)) OVER () AS s FROM was_a GROUP BY w ORDER BY w", "order": "ordered", "expect": {"types": ["INT", "DECIMAL"], "rows": [["1", "50"], ["2", "50"], ["3", "50"], ["4", "50"], ["5", "50"]]}},
+        {"sql": "SELECT id AS w, SUM(MAX(v)) OVER () AS m, AVG(MIN(w)) OVER (ORDER BY id) AS a FROM was_a GROUP BY id ORDER BY id", "order": "ordered", "expect": {"columns": ["w", "m", "a"], "types": ["INT", "DECIMAL", "DECIMAL"], "rows": [["1", "45", "3.0000"], ["2", "45", "2.0000"], ["3", "45", "2.6667"]]}}
       ]
     },
     {
@@ -1240,6 +1241,35 @@
         {"sql": "SELECT id, COUNT(NULL) OVER () AS n FROM cwt_a ORDER BY w", "order": "ordered", "expect": {"columns": ["id", "n"], "types": ["INT", "BIGINT"], "rows": [["2", "0"], ["2", "0"], ["1", "0"], ["3", "0"], ["3", "0"]]}},
         {"sql": "SELECT id, ROW_NUMBER() OVER () AS r, SUM(v) OVER () AS s, COUNT(*) OVER () AS c FROM cwt_e", "order": "ordered", "expect": {"columns": ["id", "r", "s", "c"], "types": ["INT", "UNSIGNED BIGINT", "DECIMAL", "BIGINT"], "rows": []}},
         {"sql": "SELECT id, COUNT(*) AS c FROM cwt_e GROUP BY id", "order": "ordered", "expect": {"columns": ["id", "c"], "types": ["INT", "BIGINT"], "rows": []}}
+      ]
+    },
+    {
+      "id": "P02-GROUPED-AGGREGATE-WINDOW-TYPE",
+      "task": "#66",
+      "description": "SUM and AVG OVER (...) of a grouped MIN/MAX of an integer column (INT, BIGINT, SMALLINT) are DECIMAL like SUM/AVG of the integer itself (SUM(MAX(w)) OVER () of an INT is DECIMAL(32,0), AVG(MAX(w)) OVER () DECIMAL(14,4) on both pins), over base tables with WHERE/HAVING/PARTITION BY, a derived table and an evaluated view, populated and empty; DOUBLE and DECIMAL inputs, plain SUM/AVG windows, the grouped MAX and COUNT windows are controls (before #66 they were typed from their values: BIGINT or DOUBLE, VARCHAR with no rows).",
+      "steps": [
+        {"sql": "CREATE TABLE gaw_a (id INT, w INT, b BIGINT, s SMALLINT, d DOUBLE, x DECIMAL(5,2))", "expect": {"affected": 0}},
+        {"sql": "CREATE TABLE gaw_e (id INT, w INT, b BIGINT, s SMALLINT, d DOUBLE, x DECIMAL(5,2))", "expect": {"affected": 0}},
+        {"sql": "INSERT INTO gaw_a VALUES (1,3,30,2,1.5,1.25),(1,4,40,5,2.5,2.50),(2,7,70,1,0.5,3.75),(3,NULL,NULL,NULL,NULL,NULL)", "expect": {"affected": 4}},
+        {"sql": "CREATE VIEW gaw_v AS SELECT id, w + 0 AS w FROM gaw_a", "expect": {"affected": 0}},
+        {"sql": "SELECT id, SUM(MAX(w)) OVER (ORDER BY id) AS r FROM gaw_a GROUP BY id ORDER BY id", "order": "ordered", "expect": {"columns": ["id", "r"], "types": ["INT", "DECIMAL"], "rows": [["1", "4"], ["2", "11"], ["3", "11"]]}},
+        {"sql": "SELECT id, SUM(MAX(w)) OVER (ORDER BY id) AS r FROM gaw_e GROUP BY id", "order": "ordered", "expect": {"columns": ["id", "r"], "types": ["INT", "DECIMAL"], "rows": []}},
+        {"sql": "SELECT id, AVG(MAX(w)) OVER (ORDER BY id) AS r FROM gaw_a GROUP BY id ORDER BY id", "order": "ordered", "expect": {"columns": ["id", "r"], "types": ["INT", "DECIMAL"], "rows": [["1", "4.0000"], ["2", "5.5000"], ["3", "5.5000"]]}},
+        {"sql": "SELECT id, AVG(MAX(w)) OVER (ORDER BY id) AS r FROM gaw_e GROUP BY id", "order": "ordered", "expect": {"columns": ["id", "r"], "types": ["INT", "DECIMAL"], "rows": []}},
+        {"sql": "SELECT id, SUM(MIN(w)) OVER () AS r, AVG(MIN(w)) OVER () AS a FROM gaw_a GROUP BY id ORDER BY id", "order": "ordered", "expect": {"columns": ["id", "r", "a"], "types": ["INT", "DECIMAL", "DECIMAL"], "rows": [["1", "10", "5.0000"], ["2", "10", "5.0000"], ["3", "10", "5.0000"]]}},
+        {"sql": "SELECT id, SUM(MIN(w)) OVER () AS r, AVG(MIN(w)) OVER () AS a FROM gaw_e GROUP BY id", "order": "ordered", "expect": {"columns": ["id", "r", "a"], "types": ["INT", "DECIMAL", "DECIMAL"], "rows": []}},
+        {"sql": "SELECT id, SUM(MAX(b)) OVER () AS r, AVG(MAX(b)) OVER () AS a, SUM(MAX(s)) OVER () AS q FROM gaw_a GROUP BY id ORDER BY id", "order": "ordered", "expect": {"columns": ["id", "r", "a", "q"], "types": ["INT", "DECIMAL", "DECIMAL", "DECIMAL"], "rows": [["1", "110", "55.0000", "6"], ["2", "110", "55.0000", "6"], ["3", "110", "55.0000", "6"]]}},
+        {"sql": "SELECT id, SUM(MAX(b)) OVER () AS r, AVG(MAX(b)) OVER () AS a, SUM(MAX(s)) OVER () AS q FROM gaw_e GROUP BY id", "order": "ordered", "expect": {"columns": ["id", "r", "a", "q"], "types": ["INT", "DECIMAL", "DECIMAL", "DECIMAL"], "rows": []}},
+        {"sql": "SELECT id, SUM(MAX(w)) OVER (PARTITION BY id > 1) AS r FROM gaw_a WHERE w IS NOT NULL GROUP BY id HAVING MAX(w) > 3 ORDER BY id", "order": "ordered", "expect": {"columns": ["id", "r"], "types": ["INT", "DECIMAL"], "rows": [["1", "4"], ["2", "7"]]}},
+        {"sql": "SELECT d.id, SUM(MAX(d.w)) OVER () AS r, AVG(MAX(d.w)) OVER () AS a FROM (SELECT id, w FROM gaw_a) d GROUP BY d.id ORDER BY d.id", "order": "ordered", "expect": {"columns": ["id", "r", "a"], "types": ["INT", "DECIMAL", "DECIMAL"], "rows": [["1", "11", "5.5000"], ["2", "11", "5.5000"], ["3", "11", "5.5000"]]}},
+        {"sql": "SELECT d.id, SUM(MAX(d.w)) OVER () AS r FROM (SELECT id, w FROM gaw_e) d GROUP BY d.id", "order": "ordered", "expect": {"columns": ["id", "r"], "types": ["INT", "DECIMAL"], "rows": []}},
+        {"sql": "SELECT id, SUM(MAX(w)) OVER () AS r, AVG(MIN(w)) OVER () AS a FROM gaw_v GROUP BY id ORDER BY id", "order": "ordered", "expect": {"columns": ["id", "r", "a"], "types": ["INT", "DECIMAL", "DECIMAL"], "rows": [["1", "11", "5.0000"], ["2", "11", "5.0000"], ["3", "11", "5.0000"]]}},
+        {"sql": "SELECT id, SUM(MAX(d)) OVER () AS r, AVG(MAX(d)) OVER () AS a FROM gaw_a GROUP BY id ORDER BY id", "order": "ordered", "expect": {"columns": ["id", "r", "a"], "types": ["INT", "DOUBLE", "DOUBLE"], "rows": [["1", "3", "1.5"], ["2", "3", "1.5"], ["3", "3", "1.5"]]}},
+        {"sql": "SELECT id, SUM(MAX(x)) OVER () AS r, AVG(MAX(x)) OVER () AS a FROM gaw_a GROUP BY id ORDER BY id", "order": "ordered", "expect": {"columns": ["id", "r", "a"], "types": ["INT", "DECIMAL", "DECIMAL"], "rows": [["1", "6.25", "3.125000"], ["2", "6.25", "3.125000"], ["3", "6.25", "3.125000"]]}},
+        {"sql": "SELECT id, SUM(MAX(x)) OVER () AS r, AVG(MAX(x)) OVER () AS a FROM gaw_e GROUP BY id", "order": "ordered", "expect": {"columns": ["id", "r", "a"], "types": ["INT", "DECIMAL", "DECIMAL"], "rows": []}},
+        {"sql": "SELECT id, MAX(w) AS m, SUM(w) OVER () AS s FROM gaw_a GROUP BY id, w ORDER BY id, w", "order": "ordered", "expect": {"columns": ["id", "m", "s"], "types": ["INT", "INT", "DECIMAL"], "rows": [["1", "3", "14"], ["1", "4", "14"], ["2", "7", "14"], ["3", null, "14"]]}},
+        {"sql": "SELECT id, SUM(w) OVER () AS s, AVG(w) OVER () AS a FROM gaw_e", "order": "ordered", "expect": {"columns": ["id", "s", "a"], "types": ["INT", "DECIMAL", "DECIMAL"], "rows": []}},
+        {"sql": "SELECT id, MAX(w) AS m, COUNT(*) OVER () AS c FROM gaw_e GROUP BY id", "order": "ordered", "expect": {"columns": ["id", "m", "c"], "types": ["INT", "INT", "BIGINT"], "rows": []}}
       ]
     },
     {
