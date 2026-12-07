@@ -1834,8 +1834,9 @@ func addHiddenOrderByCols(orderBy []*query.OrderByExpr, selectCols []selectColIn
 			// Use obIdx so applyOrderBy can match by ORDER BY position
 			exprName := "__orderby_" + strconv.Itoa(obIdx)
 			hidden := selectColInfo{
-				name:  exprName,
-				index: -1, // Will be evaluated per row
+				name:       exprName,
+				index:      -1, // Will be evaluated per row
+				orderByKey: obIdx + 1,
 			}
 			// A window function in ORDER BY is computed with the SELECT
 			// list's window columns; evaluated per row it was NULL and the

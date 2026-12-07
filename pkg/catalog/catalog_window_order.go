@@ -43,11 +43,11 @@ func orderByWindowCols(stmt *query.SelectStmt, selectCols []selectColInfo) ([]se
 		}
 		name := "__orderby_" + strconv.Itoa(k)
 		if we, ok := ob.Expr.(*query.WindowExpr); ok {
-			selectCols = append(selectCols, selectColInfo{name: name, isWindow: true, windowExpr: we})
+			selectCols = append(selectCols, selectColInfo{name: name, isWindow: true, windowExpr: we, orderByKey: k + 1})
 		} else {
 			var ews []*query.WindowExpr
 			query.CollectWindowExprs(ob.Expr, &ews)
-			selectCols = append(selectCols, selectColInfo{name: name, index: -1, originalExpr: ob.Expr, embeddedWindows: ews})
+			selectCols = append(selectCols, selectColInfo{name: name, index: -1, originalExpr: ob.Expr, embeddedWindows: ews, orderByKey: k + 1})
 		}
 		cols[k] = len(selectCols) - 1
 	}
@@ -106,7 +106,7 @@ func (cat *Catalog) sortWindowResult(stmt *query.SelectStmt, args []interface{},
 	folding := cat.foldingCollations.Load()
 	for k, ob := range stmt.OrderBy {
 		name := "__orderby_" + strconv.Itoa(k)
-		sortCols[k] = selectColInfo{name: name, index: k}
+		sortCols[k] = selectColInfo{name: name, index: k, orderByKey: k + 1}
 		item := *ob
 		item.Expr = &query.Identifier{Name: name}
 		orderBy[k] = &item

@@ -681,7 +681,7 @@ func (c *Catalog) resolveHiddenJoinOrderByCols(stmt *query.SelectStmt, selectCol
 				// expression) gets a hidden column evaluated on the joined
 				// row; without one applyOrderBy found no column and the
 				// ORDER BY item was silently ignored.
-				hidden := selectColInfo{name: "__orderby_" + strconv.Itoa(obIdx), index: -1, originalExpr: expr}
+				hidden := selectColInfo{name: "__orderby_" + strconv.Itoa(obIdx), index: -1, originalExpr: expr, orderByKey: obIdx + 1}
 				if we, ok := expr.(*query.WindowExpr); ok {
 					hidden.isWindow = true
 					hidden.windowExpr = we
@@ -878,7 +878,7 @@ func (c *Catalog) projectJoinSelectCols(stmt *query.SelectStmt, intermediateRows
 		projected := make([]interface{}, 0, len(selectCols))
 		for i, ci := range selectCols {
 			if ci.index == -1 && !ci.isAggregate {
-				if expr := selectItemExpr(stmt, ci, i); expr != nil && !strings.HasPrefix(ci.name, "__orderby_") {
+				if expr := selectItemExpr(stmt, ci, i); expr != nil && ci.orderByKey == 0 {
 					val, err := evaluateExpression(c, row, combinedColumns, expr, args)
 					if err != nil {
 						// Window columns (and expressions embedding them) are
@@ -2126,11 +2126,13 @@ func resolveOrderByColumnIndex(expr query.Expression, obIdx int, selectCols []se
 }
 
 // hiddenOrderByColumn returns the hidden column addHiddenOrderByCols made
-// for ORDER BY item obIdx, or -1.
+// for ORDER BY item obIdx, or -1. It is found by its identity
+// (selectColInfo.orderByKey): a select item aliased __orderby_N is a
+// visible column, and finding the key by that label sorted by the alias
+// (audit #546 of #65).
 func hiddenOrderByColumn(obIdx int, selectCols []selectColInfo) int {
-	targetName := "__orderby_" + strconv.Itoa(obIdx)
 	for idx, ci := range selectCols {
-		if ci.name == targetName {
+		if ci.orderByKey == obIdx+1 {
 			return idx
 		}
 	}
@@ -2824,9 +2826,8 @@ func (cat *Catalog) projectSelectedRow(fullRow []interface{}, selectCols []selec
 					return nil, err
 				}
 				selectedRow[i] = val
-			case len(ci.name) > 10 && ci.name[:10] == "__orderby_":
-				var obIdx int
-				if _, err := fmt.Sscanf(ci.name, "__orderby_%d", &obIdx); err == nil && obIdx < len(stmt.OrderBy) {
+			case ci.orderByKey > 0:
+				if obIdx := ci.orderByKey - 1; obIdx < len(stmt.OrderBy) {
 					val, err := evaluateExpression(cat, fullRow, table.Columns, stmt.OrderBy[obIdx].Expr, args)
 					if err != nil {
 						return nil, err
@@ -3247,7 +3248,7 @@ func (cat *Catalog) applyOuterQueryProjection(stmt *query.SelectStmt, filteredRo
 				continue
 			}
 		}
-		selectCols = append(selectCols, selectColInfo{name: "__orderby_" + strconv.Itoa(obIdx), index: len(mappings) + hiddenViewOrderByCols})
+		selectCols = append(selectCols, selectColInfo{name: "__orderby_" + strconv.Itoa(obIdx), index: len(mappings) + hiddenViewOrderByCols, orderByKey: obIdx + 1})
 		for k := range resultRows {
 			val, err := evaluateExpression(cat, filteredRows[k], columns, ob.Expr, args)
 			if err != nil {

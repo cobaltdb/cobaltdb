@@ -1,7 +1,6 @@
 package catalog
 
 import (
-	"strconv"
 	"strings"
 	"sync"
 	"unicode"
@@ -907,11 +906,11 @@ func markHiddenOrderByFolds(c *Catalog, cols []selectColInfo, table *TableDef, o
 	}
 	for i := range cols {
 		ci := &cols[i]
-		if ci.index >= 0 || ci.isWindow || !strings.HasPrefix(ci.name, "__orderby_") {
+		if ci.index >= 0 || ci.isWindow || ci.orderByKey == 0 {
 			continue
 		}
-		n, err := strconv.Atoi(ci.name[len("__orderby_"):])
-		if err != nil || n < 0 || n >= len(orderBy) || orderBy[n] == nil {
+		n := ci.orderByKey - 1
+		if n >= len(orderBy) || orderBy[n] == nil {
 			continue
 		}
 		_, ci.folds = (&EvalContext{Catalog: c, Columns: table.Columns}).operandCollation(orderBy[n].Expr)

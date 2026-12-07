@@ -320,7 +320,12 @@ func (idx *IndexDef) DisplayName() string {
 type selectColInfo struct {
 	// sourceExpr is the select item (alias removed) this column came
 	// from; nil for columns a * expanded into and hidden columns.
-	sourceExpr       query.Expression
+	sourceExpr query.Expression
+	// orderByKey is ORDER BY item + 1 for a column generated to hold that
+	// item's per-row sort key (labelled __orderby_N), 0 for every other
+	// column. Generated keys are found by it, never by their label, which
+	// a select alias can spell (audit #546 of #65).
+	orderByKey       int
 	name             string
 	tableName        string // table name for JOINs
 	index            int
