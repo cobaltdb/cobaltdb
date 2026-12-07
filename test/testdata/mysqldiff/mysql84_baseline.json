@@ -1219,6 +1219,30 @@
       ]
     },
     {
+      "id": "P02-COUNT-WINDOW-TYPE",
+      "task": "#70",
+      "description": "COUNT(*) and COUNT(expr) OVER (...) are BIGINT NOT NULL whatever the rows: empty base tables, derived tables and evaluated views (also next to GROUP BY and aggregates), populated inputs with a NULL value and a NULL argument; ROW_NUMBER, SUM windows and the aggregate COUNT are controls; columns, types and rows pinned",
+      "steps": [
+        {"sql": "CREATE TABLE cwt_e (id INT, v INT, w INT)", "expect": {"affected": 0}},
+        {"sql": "CREATE TABLE cwt_a (id INT, v INT, w INT)", "expect": {"affected": 0}},
+        {"sql": "INSERT INTO cwt_a VALUES (1,10,3),(2,20,1),(2,5,2),(3,15,4),(3,NULL,5)", "expect": {"affected": 5}},
+        {"sql": "CREATE VIEW cwt_ev AS SELECT id, v + 0 AS v, w FROM cwt_e", "expect": {"affected": 0}},
+        {"sql": "CREATE VIEW cwt_av AS SELECT id, v + 0 AS v, w FROM cwt_a", "expect": {"affected": 0}},
+        {"sql": "SELECT id, SUM(v) AS t, COUNT(*) OVER () AS n FROM cwt_e GROUP BY id", "order": "ordered", "expect": {"columns": ["id", "t", "n"], "types": ["INT", "DECIMAL", "BIGINT"], "rows": []}},
+        {"sql": "SELECT d.id, COUNT(*) OVER () AS n FROM (SELECT id, v, w FROM cwt_e) d", "order": "ordered", "expect": {"columns": ["id", "n"], "types": ["INT", "BIGINT"], "rows": []}},
+        {"sql": "SELECT id, COUNT(v) OVER () AS n FROM cwt_e", "order": "ordered", "expect": {"columns": ["id", "n"], "types": ["INT", "BIGINT"], "rows": []}},
+        {"sql": "SELECT id, COUNT(v) OVER () AS n FROM cwt_ev", "order": "ordered", "expect": {"columns": ["id", "n"], "types": ["INT", "BIGINT"], "rows": []}},
+        {"sql": "SELECT COUNT(*) OVER () FROM cwt_e", "order": "ordered", "expect": {"columns": ["COUNT(*) OVER ()"], "types": ["BIGINT"], "rows": []}},
+        {"sql": "SELECT id, COUNT(DISTINCT v) AS n, COUNT(*) OVER () AS c FROM cwt_e GROUP BY id", "order": "ordered", "expect": {"columns": ["id", "n", "c"], "types": ["INT", "BIGINT", "BIGINT"], "rows": []}},
+        {"sql": "SELECT id, COUNT(*) OVER (PARTITION BY id) AS n, COUNT(v) OVER (ORDER BY w) AS c FROM cwt_a ORDER BY w", "order": "ordered", "expect": {"columns": ["id", "n", "c"], "types": ["INT", "BIGINT", "BIGINT"], "rows": [["2", "2", "1"], ["2", "2", "2"], ["1", "1", "3"], ["3", "2", "4"], ["3", "2", "4"]]}},
+        {"sql": "SELECT d.id, COUNT(d.v) OVER (PARTITION BY d.id) AS n FROM (SELECT id, v, w FROM cwt_a) d ORDER BY d.w", "order": "ordered", "expect": {"columns": ["id", "n"], "types": ["INT", "BIGINT"], "rows": [["2", "2"], ["2", "2"], ["1", "1"], ["3", "1"], ["3", "1"]]}},
+        {"sql": "SELECT id, COUNT(v) OVER (ORDER BY w) AS n FROM cwt_av ORDER BY w", "order": "ordered", "expect": {"columns": ["id", "n"], "types": ["INT", "BIGINT"], "rows": [["2", "1"], ["2", "2"], ["1", "3"], ["3", "4"], ["3", "4"]]}},
+        {"sql": "SELECT id, COUNT(NULL) OVER () AS n FROM cwt_a ORDER BY w", "order": "ordered", "expect": {"columns": ["id", "n"], "types": ["INT", "BIGINT"], "rows": [["2", "0"], ["2", "0"], ["1", "0"], ["3", "0"], ["3", "0"]]}},
+        {"sql": "SELECT id, ROW_NUMBER() OVER () AS r, SUM(v) OVER () AS s, COUNT(*) OVER () AS c FROM cwt_e", "order": "ordered", "expect": {"columns": ["id", "r", "s", "c"], "types": ["INT", "UNSIGNED BIGINT", "DECIMAL", "BIGINT"], "rows": []}},
+        {"sql": "SELECT id, COUNT(*) AS c FROM cwt_e GROUP BY id", "order": "ordered", "expect": {"columns": ["id", "c"], "types": ["INT", "BIGINT"], "rows": []}}
+      ]
+    },
+    {
       "id": "P01-OBS-FRESH-SESSION",
       "task": "P01",
       "description": "Runner control: a case starts on fresh connections, so session state set by earlier cases (sql_mode '' in P01-INTEGER-RANGE-NONSTRICT, USE parity_second in P01-SCHEMA-NAMESPACE) is not inherited.",

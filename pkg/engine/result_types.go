@@ -387,6 +387,13 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 				// MySQL's ranking functions are BIGINT UNSIGNED.
 				out = append(out, "BIGINT UNSIGNED")
 				continue
+			case "COUNT":
+				// COUNT(...) OVER (...) is BIGINT like the aggregate
+				// (integerFunctionTypes), also with no rows to infer it
+				// from: an empty result and every COM_STMT_PREPARE probe
+				// typed it VARCHAR (#70).
+				out = append(out, integerFunctionTypes["COUNT"])
+				continue
 			}
 			if scale, ok := decimalScale(expr, lookup); ok {
 				out = append(out, decimalType(expr, lookup, scale))
