@@ -71,7 +71,16 @@ func orderByReadsSourceFirst(stmt *query.SelectStmt) bool {
 // select items without a name) contributes no name, so its aliases are
 // substituted as before. Returns nil when no name is known.
 func (c *Catalog) sourceColumnNames(stmt *query.SelectStmt) func(string) bool {
-	if stmt == nil || stmt.From == nil || len(stmt.OrderBy) == 0 {
+	if stmt == nil || len(stmt.OrderBy) == 0 {
+		return nil
+	}
+	return c.staticSourceColumnNames(stmt)
+}
+
+// staticSourceColumnNames is sourceColumnNames for any statement, with or
+// without ORDER BY (grouped window inputs, #64).
+func (c *Catalog) staticSourceColumnNames(stmt *query.SelectStmt) func(string) bool {
+	if stmt == nil || stmt.From == nil {
 		return nil
 	}
 	names := make(map[string]bool)

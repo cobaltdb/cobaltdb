@@ -1691,8 +1691,12 @@ func addHiddenGroupOrderByExprs(orderBy []*query.OrderByExpr, selectCols []selec
 // reads (PARTITION BY / ORDER BY / argument) that the SELECT list leaves
 // out as hidden group columns named after the column, which is how the
 // window evaluation finds them (evalWindowExprOnRow scans selectCols by
-// name).
-func addHiddenWindowGroupColumns(refs []*query.OrderByExpr, selectCols []selectColInfo) ([]selectColInfo, int) {
+// name). A select alias of another expression does not provide the
+// column when a source has it (sourceHas): SELECT w AS v, SUM(v) OVER ()
+// ... GROUP BY w, v sums the groups' v in MySQL, so v is computed per group
+// under windowSourceColumnName (#64), which other name lookups (ORDER BY v,
+// HAVING) never match.
+func addHiddenWindowGroupColumns(refs []*query.OrderByExpr, selectCols []selectColInfo, sourceHas func(string) bool) ([]selectColInfo, int) {
 	added := 0
 	for _, ref := range refs {
 		if ref == nil {
@@ -1738,14 +1742,38 @@ func addHiddenWindowGroupColumns(refs []*query.OrderByExpr, selectCols []selectC
 			added++
 			continue
 		}
-		found := false
+		found, aliased := false, false
 		for _, ci := range selectCols {
 			if strings.EqualFold(ci.name, name) {
+				if ci.aliasesOther(name) && sourceHas != nil && sourceHas(name) {
+					aliased = true
+					continue
+				}
 				found = true
 				break
 			}
 		}
 		if found {
+			continue
+		}
+		if aliased {
+			hidden := windowSourceColumnName(ref.Expr)
+			dup := false
+			for _, ci := range selectCols {
+				if ci.name == hidden {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				selectCols = append(selectCols, selectColInfo{
+					name:           hidden,
+					index:          -1,
+					hasEmbeddedAgg: true,
+					originalExpr:   ref.Expr,
+				})
+				added++
+			}
 			continue
 		}
 		selectCols = append(selectCols, selectColInfo{
@@ -1757,6 +1785,20 @@ func addHiddenWindowGroupColumns(refs []*query.OrderByExpr, selectCols []selectC
 		added++
 	}
 	return selectCols, added
+}
+
+// windowSourceColumnName names the hidden group column holding a source
+// column a window reads under a select alias of another expression
+// (addHiddenWindowGroupColumns): the bare name, or table.column for a
+// qualified one.
+func windowSourceColumnName(ref query.Expression) string {
+	switch e := ref.(type) {
+	case *query.Identifier:
+		return "\x00window:" + strings.ToLower(e.Name)
+	case *query.QualifiedIdentifier:
+		return "\x00window:" + strings.ToLower(e.Table) + "." + strings.ToLower(e.Column)
+	}
+	return ""
 }
 
 func addHiddenOrderByCols(orderBy []*query.OrderByExpr, selectCols []selectColInfo, table *TableDef) ([]selectColInfo, int) {

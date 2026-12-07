@@ -1719,7 +1719,7 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 				// out, as on the single-table path: OVER (ORDER BY sex) ...
 				// GROUP BY sex without sex selected read sex as NULL, so the
 				// window kept the groups' order.
-				augSelectCols, hiddenWindowExprCount = addHiddenWindowGroupColumns(windowAggregateRefs(augSelectCols), augSelectCols)
+				augSelectCols, hiddenWindowExprCount = addHiddenWindowGroupColumns(windowAggregateRefs(augSelectCols), augSelectCols, cat.staticSourceColumnNames(stmt))
 			}
 			hiddenCount := hiddenHavingCount + hiddenOrderByCount + hiddenWindowCount + hiddenOrderExprCount + hiddenWindowExprCount
 			cols, rows, err := cat.executeSelectWithJoinAndGroupBy(stmt, args, augSelectCols, returnColumns)
@@ -1806,7 +1806,7 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 			// (SUM(h) OVER (ORDER BY id) ... GROUP BY t, h, id) are hidden
 			// group columns too; the window read them as NULL, so every row
 			// was a peer and got the partition total.
-			augSelectCols, hiddenWindowExprCount = addHiddenWindowGroupColumns(windowAggregateRefs(augSelectCols), augSelectCols)
+			augSelectCols, hiddenWindowExprCount = addHiddenWindowGroupColumns(windowAggregateRefs(augSelectCols), augSelectCols, cat.staticSourceColumnNames(stmt))
 		}
 		hiddenCount := hiddenHavingCount + hiddenOrderByCount + hiddenWindowCount + hiddenOrderExprCount + hiddenWindowExprCount
 		groupedWindows := false

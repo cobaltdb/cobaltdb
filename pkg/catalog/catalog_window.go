@@ -264,6 +264,24 @@ func (ci selectColInfo) aliasesOther(name string) bool {
 	return true
 }
 
+// windowSourceColumn returns the hidden group column holding the source
+// column ref names under an alias (windowSourceColumnName; a qualified
+// reference also takes the bare name's), or -1.
+func windowSourceColumn(selectCols []selectColInfo, ref query.Expression, width int) int {
+	names := []string{windowSourceColumnName(ref)}
+	if q, ok := ref.(*query.QualifiedIdentifier); ok {
+		names = append(names, windowSourceColumnName(&query.Identifier{Name: q.Column}))
+	}
+	for _, name := range names {
+		for i, ci := range selectCols {
+			if i < width && ci.name == name {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
 func (c *Catalog) evalWindowExprOnRow(expr query.Expression, row []interface{}, selectCols []selectColInfo, table *TableDef, args []interface{}, fullRowOpt ...[]interface{}) interface{} {
 	// First try to match against projected columns by name
 	switch e := expr.(type) {
@@ -292,8 +310,14 @@ func (c *Catalog) evalWindowExprOnRow(expr query.Expression, row []interface{}, 
 				}
 			}
 		}
-		// No source column: the alias (grouped rows, and names no source
-		// column has).
+		// Grouped rows: the group's value of the source column, computed
+		// under the alias (addHiddenWindowGroupColumns, #64).
+		if alias >= 0 {
+			if i := windowSourceColumn(selectCols, e, len(row)); i >= 0 {
+				return row[i]
+			}
+		}
+		// No source column: the alias (names no source column has).
 		if alias >= 0 {
 			return row[alias]
 		}
@@ -338,6 +362,9 @@ func (c *Catalog) evalWindowExprOnRow(expr query.Expression, row []interface{}, 
 			}
 		}
 		if alias >= 0 {
+			if i := windowSourceColumn(selectCols, e, len(row)); i >= 0 {
+				return row[i]
+			}
 			return row[alias]
 		}
 	case *query.NumberLiteral:
