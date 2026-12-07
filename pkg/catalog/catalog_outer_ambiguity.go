@@ -32,7 +32,8 @@ func (c *Catalog) checkNestedOuterAmbiguity(stmt *query.SelectStmt) error {
 		return err
 	}
 	nested, merges := hasNestedQueries(stmt), hasMergingJoin(stmt)
-	if !nested && !merges {
+	orderConflicts := c.orderByAliasConflicts(stmt) // catalog_order_expr_ambiguity.go
+	if !nested && !merges && len(orderConflicts) == 0 {
 		return nil
 	}
 	// The checks note every offending reference; the one MySQL binds
@@ -42,16 +43,17 @@ func (c *Catalog) checkNestedOuterAmbiguity(stmt *query.SelectStmt) error {
 	if merges {
 		c.checkMergedNameAmbiguity(stmt, b) // catalog_using_ambiguity.go
 	}
+	noteOrderByAliasConflicts(orderConflicts, b)
 	if nested {
 		c.noteNestedFromAmbiguity(stmt, b) // catalog_using_operands.go
 		c.checkForwardAliasRefs(stmt, b)   // MySQL's 1247 (catalog_forward_alias.go)
 		c.checkOuterAmbiguityAt(stmt, b)
 		c.noteNestedWindowQueries(stmt, b) // #58
 	}
-	if b.fromQuery != nil || b.window || b.nested {
+	if b.fromQuery != nil || b.window || b.nested || len(orderConflicts) > 0 {
 		// A column reference MySQL binds before the nested query's FROM
-		// clause or the window specification and that certainly names no
-		// column is its 1054.
+		// clause, the window specification or an ORDER BY alias conflict
+		// and that certainly names no column is its 1054.
 		if err := c.unknownColumnBefore(stmt, b); err != nil {
 			return err
 		}
