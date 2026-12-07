@@ -995,6 +995,12 @@ func mysqlStandardMessage(code uint16, msg, db string) string {
 			}
 			return "Column '" + col + "' in " + clause + " is ambiguous"
 		}
+		// MySQL's own wording (a join's FROM clause, catalog_join_group.go
+		// and catalog_using_operands.go) behind a statement's prefix, such
+		// as "failed to execute UPDATE join: ".
+		if i := strings.Index(msg, "Column '"); i > 0 && strings.HasSuffix(msg, " is ambiguous") {
+			return msg[i:]
+		}
 	case 1366:
 		if m := invalidNumberValue.FindStringSubmatch(msg); m != nil {
 			kind := "integer"

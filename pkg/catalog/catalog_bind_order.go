@@ -18,16 +18,23 @@ import (
 //	SELECT (SELECT id) AS v, (SELECT w) AS v2, 1 AS w FROM m p, m q
 //
 // is 1052 for id, and the same items in the other order are 1247 for w.
+//
+// A nested query's own FROM clause is bound before its clauses
+// (noteQuery): its place is just before its first identifier.
 type bindErrors struct {
 	order map[*query.Identifier]int
+	start map[*query.SelectStmt]int
 	seq   int
 	err   error
+	// fromQuery is, when err is a nested query's FROM error, the query of
+	// the statement's own clauses enclosing it (noteNestedFromAmbiguity).
+	fromQuery *query.SelectStmt
 }
 
 // newBindErrors numbers stmt's identifiers in that order. It only reads the
 // statement.
 func newBindErrors(stmt *query.SelectStmt) *bindErrors {
-	b := &bindErrors{order: map[*query.Identifier]int{}}
+	b := &bindErrors{order: map[*query.Identifier]int{}, start: map[*query.SelectStmt]int{}}
 	b.numberQuery(stmt)
 	return b
 }
@@ -35,18 +42,38 @@ func newBindErrors(stmt *query.SelectStmt) *bindErrors {
 // note records err for the reference id unless an earlier one has an error.
 // A reference outside the numbering comes last.
 func (b *bindErrors) note(id *query.Identifier, err error) {
-	seq, ok := b.order[id]
-	if !ok {
-		seq = math.MaxInt
+	seq := math.MaxInt
+	if n, ok := b.order[id]; ok {
+		seq = 2*n + 1
 	}
+	b.keep(seq, err)
+}
+
+// noteQuery records err for the FROM clause of the nested query q, bound
+// before q's own references.
+// It reports whether err is now the one kept.
+func (b *bindErrors) noteQuery(q *query.SelectStmt, err error) bool {
+	seq := math.MaxInt
+	if n, ok := b.start[q]; ok {
+		seq = 2 * n
+	}
+	return b.keep(seq, err)
+}
+
+func (b *bindErrors) keep(seq int, err error) bool {
 	if b.err == nil || seq < b.seq {
-		b.err, b.seq = err, seq
+		b.err, b.seq, b.fromQuery = err, seq, nil
+		return true
 	}
+	return false
 }
 
 func (b *bindErrors) numberQuery(q *query.SelectStmt) {
 	if q == nil {
 		return
+	}
+	if _, seen := b.start[q]; !seen {
+		b.start[q] = len(b.order)
 	}
 	for _, exprs := range queryClauseExprs(q) {
 		for _, e := range exprs {

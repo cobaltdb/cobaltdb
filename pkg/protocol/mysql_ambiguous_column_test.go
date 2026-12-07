@@ -14,6 +14,9 @@ func TestAmbiguousColumnMessageNamesClause(t *testing.T) {
 		"ambiguous column name: b in order clause":     "Column 'b' in order clause is ambiguous",
 		"ambiguous column name: id in group statement": "Column 'id' in group statement is ambiguous",
 		"ambiguous column name: b":                     "Column 'b' in field list is ambiguous",
+		// MySQL's wording behind a statement's prefix (#46).
+		"failed to execute UPDATE join: Column 'id' in from clause is ambiguous": "Column 'id' in from clause is ambiguous",
+		"Column 'id' in from clause is ambiguous":                                "Column 'id' in from clause is ambiguous",
 	} {
 		code, got := mysqlErrorText(errors.New(msg), "d")
 		if code != 1052 || got != want {

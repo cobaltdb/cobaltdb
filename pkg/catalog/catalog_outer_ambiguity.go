@@ -26,6 +26,11 @@ func (c *Catalog) checkNestedOuterAmbiguity(stmt *query.SelectStmt) error {
 	if stmt == nil {
 		return nil
 	}
+	// The FROM clause is bound first: a USING or NATURAL join meeting an
+	// operand with a joined name twice (catalog_using_operands.go).
+	if err := c.fromOperandAmbiguity(stmt); err != nil {
+		return err
+	}
 	nested, merges := hasNestedQueries(stmt), hasMergingJoin(stmt)
 	if !nested && !merges {
 		return nil
@@ -38,8 +43,12 @@ func (c *Catalog) checkNestedOuterAmbiguity(stmt *query.SelectStmt) error {
 		c.checkMergedNameAmbiguity(stmt, b) // catalog_using_ambiguity.go
 	}
 	if nested {
-		c.checkForwardAliasRefs(stmt, b) // MySQL's 1247 (catalog_forward_alias.go)
+		c.noteNestedFromAmbiguity(stmt, b) // catalog_using_operands.go
+		c.checkForwardAliasRefs(stmt, b)   // MySQL's 1247 (catalog_forward_alias.go)
 		c.checkOuterAmbiguityAt(stmt, b)
+	}
+	if b.fromQuery != nil && c.unknownColumnBefore(stmt, b.fromQuery) {
+		return nil // the select item's 1054, reported by checkSingleTableColumnRefs
 	}
 	return b.err
 }

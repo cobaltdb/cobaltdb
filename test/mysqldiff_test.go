@@ -363,6 +363,7 @@ func TestDiffBaselineFixtureCoversRoadmap(t *testing.T) {
 		"P02-USING-MERGED-ALIAS-CAPTURE": "#44",
 		"P02-QUALIFIED-OUTER-FALLBACK":   "#47",
 		"P02-ROUTINE-SQL-MODE":           "#9",
+		"P02-USING-OPERAND-1052":         "#46",
 	}
 	for id, task := range closed {
 		c, ok := byID[id]
