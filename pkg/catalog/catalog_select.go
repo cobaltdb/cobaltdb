@@ -701,13 +701,29 @@ func (c *Catalog) resolveHiddenJoinOrderByCols(stmt *query.SelectStmt, selectCol
 			found := false
 			colLower := toLowerFast(colName)
 			tblLower := toLowerFast(tblName)
+			aliased := false
 			for _, ci := range selectCols {
 				if toLowerFast(ci.name) == colLower {
 					if tblName == "" || toLowerFast(ci.tableName) == tblLower {
+						if tblName != "" && ci.aliasesOther(colName) {
+							// A qualified key names a column, never a
+							// select alias: SELECT a.v AS w, a.w AS v ...
+							// ORDER BY a.w sorts by a.w in MySQL (#80).
+							aliased = true
+							continue
+						}
 						found = true
 						break
 					}
 				}
+			}
+			if !found && aliased {
+				// The key gets its own per-row column, found by its ORDER
+				// BY position (orderByKey), so resolveOrderByColumnIndex
+				// passes the same-named alias over (#65's identity).
+				selectCols = append(selectCols, selectColInfo{name: "__orderby_" + strconv.Itoa(obIdx), index: -1, originalExpr: ob.Expr, orderByKey: obIdx + 1})
+				hiddenOrderByCols++
+				continue
 			}
 			if !found {
 				if tblName != "" {
