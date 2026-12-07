@@ -383,6 +383,24 @@ var usingOperandOrderShapes = []struct{ sql, want string }{
 	{"SELECT (SELECT p.nosuch FROM (SELECT 5 AS k) p) AS a, {B} AS b FROM {T} p", "1054 p.nosuch field list"},
 	{"SELECT (SELECT p.nosuch FROM td p) AS a, {B} AS b FROM {T} p", "1054 p.nosuch field list"},
 	{"SELECT 1 FROM {T} p WHERE (SELECT p.nosuch FROM (SELECT 5 AS k) p) = 1 AND EXISTS {B}", "1054 p.nosuch field list"},
+	// #54: a table with an alias is named by the alias only, so its base
+	// name is unknown in an enclosing query's references, and the earlier
+	// 1054 wins. Without an alias, through another reference without one,
+	// or by an alias equal to the name, the base name stays visible.
+	{"SELECT (SELECT {T}.x FROM td p) AS a, {B} AS b FROM {T} p", "1054 {T}.x field list"},
+	{"SELECT (SELECT {T}.x) AS a, {B} AS b FROM {T} p", "1054 {T}.x field list"},
+	{"SELECT (SELECT {T}.x FROM td {T}) AS a, {B} AS b FROM {T} p", "1054 {T}.x field list"},
+	{"SELECT (SELECT {T}.x FROM {T} p2) AS a, {B} AS b FROM {T} p", "1054 {T}.x field list"},
+	{"SELECT (SELECT td.w FROM td p) AS a, {B} AS b FROM {T}", "1054 td.w field list"},
+	{"SELECT (SELECT {T}.x FROM td p) AS a, {B} AS b FROM {T} AS p JOIN tb ON tb.id = p.id", "1054 {T}.x field list"},
+	{"SELECT (SELECT (SELECT {T}.x FROM td q) FROM td r) AS a, {B} AS b FROM {T} p", "1054 {T}.x field list"},
+	{"SELECT 1 FROM {T} p WHERE (SELECT {T}.x) = 1 AND EXISTS {B}", "1054 {T}.x field list"},
+	{"SELECT 1 FROM {T} p WHERE {T}.x = 1 AND EXISTS {B}", "1054 {T}.x where clause"},
+	{"SELECT {B} AS b, (SELECT {T}.x FROM td p) AS a FROM {T} p", "1052"},
+	{"SELECT (SELECT {T}.x FROM td) AS a, {B} AS b FROM {T}", "1052"},
+	{"SELECT (SELECT {T}.x FROM td p) AS a, {B} AS b FROM {T} p, {T}", "1052"},
+	{"SELECT (SELECT {T}.x FROM td p) AS a, {B} AS b FROM {T} {T}", "1052"},
+	{"SELECT (SELECT p.x FROM td) AS a, {B} AS b FROM {T} p", "1052"},
 }
 
 var usingOperandOrderSetup = []string{

@@ -287,12 +287,13 @@ func (c *Catalog) staticBindScope(q *query.SelectStmt) bindScope {
 			cols[toLowerFast(n)] = true
 			sc.columns[toLowerFast(n)] = true
 		}
-		// A table is named by its alias in MySQL; its name is accepted too
-		// here, so that no reference is called unknown by mistake.
-		for _, qual := range []string{ref.Alias, ref.Name} {
-			if qual == "" {
-				continue
-			}
+		// A table with an alias is named by its alias only, as in MySQL
+		// (`ta.x` over `FROM ta p` is unknown, #54); without one, by its name.
+		qual := ref.Alias
+		if qual == "" {
+			qual = ref.Name
+		}
+		if qual != "" {
 			qual = toLowerFast(qual)
 			if prev, dup := sc.qualifiers[qual]; dup {
 				for k := range prev {
