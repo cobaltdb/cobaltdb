@@ -2892,7 +2892,15 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `groupsSortedByKey`; with LIMIT and no DISTINCT only the first LIMIT +
   OFFSET rows by ORDER BY, ties by group order, are kept, `groupTopN`,
   ordered by `groupRowOrder`, which `applyGroupByOrderBy` uses too);
-  `TestGroupBySpillsToScratch`. An outer query over a derived table or
+  `TestGroupBySpillsToScratch`. A nested statement's bound sink (an
+  outer query reading a derived table row by row) takes streamed groups'
+  result rows a batch at a time when nothing processes them afterwards
+  (no ORDER BY, DISTINCT, LIMIT/OFFSET, windows or hidden columns;
+  `emit` in selectLockedInternal, `computeAggregatesWithGroupByTo`,
+  `catalog_group_emit.go`): spilled groups are put in their order by an
+  external sort of each row plus its placement keys (`placementSort`;
+  not for groups sorted by expression key values, whose error falls back
+  to first appearance); `TestDerivedGroupedRowsStream`. An outer query over a derived table or
   a view evaluated as one (no joins) reads the derived rows a batch at a
   time when it takes them row by row (`streamOuterQuery`,
   `catalog_derived_stream.go`, `outerStreamShape`: no HAVING, DISTINCT,

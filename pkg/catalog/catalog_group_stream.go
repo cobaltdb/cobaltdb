@@ -667,8 +667,9 @@ func (c *Catalog) streamTableValues(table *TableDef, fn func([][]byte) error) er
 // groupStateResultRows is computeGroupResultRows over accumulated groups.
 //
 // Each group's state is dropped once its row is made, so the states and
-// the result rows are not all held at once.
-func (c *Catalog) groupStateResultRows(g *groupFolder, states map[string]*groupState, order []string, stmt *query.SelectStmt, selectCols []selectColInfo, table *TableDef, args []interface{}) ([][]interface{}, error) {
+// the result rows are not all held at once; with em the rows go to it
+// and none are returned.
+func (c *Catalog) groupStateResultRows(g *groupFolder, states map[string]*groupState, order []string, stmt *query.SelectStmt, selectCols []selectColInfo, table *TableDef, args []interface{}, em *groupRowEmitter) ([][]interface{}, error) {
 	aggIdx := aggregateIndexes(selectCols)
 	resultRows := make([][]interface{}, 0, len(order))
 	for _, gk := range order {
@@ -678,7 +679,13 @@ func (c *Catalog) groupStateResultRows(g *groupFolder, states map[string]*groupS
 		if err != nil {
 			return nil, err
 		}
-		if keep {
+		switch {
+		case !keep:
+		case em != nil:
+			if err := em.add(resultRow); err != nil {
+				return nil, err
+			}
+		default:
 			resultRows = append(resultRows, resultRow)
 		}
 	}

@@ -7757,7 +7757,7 @@ func TestComputeAggregatesWithGroupBy(t *testing.T) {
 		t.Fatalf("GetTable failed: %v", err)
 	}
 
-	cols, rows, err := catalog.computeAggregatesWithGroupBy(table, selectStmt, nil, selectCols, returnColumns)
+	cols, rows, err := catalog.computeAggregatesWithGroupByTo(table, selectStmt, nil, selectCols, returnColumns, nil)
 	if err != nil {
 		t.Fatalf("computeAggregatesWithGroupBy failed: %v", err)
 	}
@@ -7845,7 +7845,7 @@ func TestComputeAggregatesWithGroupBy_EmptyTable(t *testing.T) {
 		t.Fatalf("GetTable failed: %v", err)
 	}
 
-	cols, rows, err := catalog.computeAggregatesWithGroupBy(table, selectStmt, nil, selectCols, returnColumns)
+	cols, rows, err := catalog.computeAggregatesWithGroupByTo(table, selectStmt, nil, selectCols, returnColumns, nil)
 	if err != nil {
 		t.Fatalf("computeAggregatesWithGroupBy failed: %v", err)
 	}
@@ -7930,7 +7930,7 @@ func TestComputeAggregatesWithGroupBy_WithHaving(t *testing.T) {
 		t.Fatalf("GetTable failed: %v", err)
 	}
 
-	_, rows, err := catalog.computeAggregatesWithGroupBy(table, selectStmt, nil, selectCols, returnColumns)
+	_, rows, err := catalog.computeAggregatesWithGroupByTo(table, selectStmt, nil, selectCols, returnColumns, nil)
 	if err != nil {
 		t.Fatalf("computeAggregatesWithGroupBy with HAVING failed: %v", err)
 	}
@@ -7975,7 +7975,7 @@ func TestComputeAggregatesWithGroupBy_NonExistentTable(t *testing.T) {
 		},
 	}
 
-	cols, rows, err := catalog.computeAggregatesWithGroupBy(table, selectStmt, nil, selectCols, returnColumns)
+	cols, rows, err := catalog.computeAggregatesWithGroupByTo(table, selectStmt, nil, selectCols, returnColumns, nil)
 	if err != nil {
 		t.Fatalf("computeAggregatesWithGroupBy failed: %v", err)
 	}
@@ -8056,7 +8056,7 @@ func TestComputeAggregatesWithGroupBy_MultipleColumns(t *testing.T) {
 		t.Fatalf("GetTable failed: %v", err)
 	}
 
-	cols, rows, err := catalog.computeAggregatesWithGroupBy(table, selectStmt, nil, selectCols, returnColumns)
+	cols, rows, err := catalog.computeAggregatesWithGroupByTo(table, selectStmt, nil, selectCols, returnColumns, nil)
 	if err != nil {
 		t.Fatalf("computeAggregatesWithGroupBy failed: %v", err)
 	}
@@ -8138,7 +8138,7 @@ func TestComputeAggregatesWithGroupBy_WithWhere(t *testing.T) {
 		t.Fatalf("GetTable failed: %v", err)
 	}
 
-	cols, rows, err := catalog.computeAggregatesWithGroupBy(table, selectStmt, nil, selectCols, returnColumns)
+	cols, rows, err := catalog.computeAggregatesWithGroupByTo(table, selectStmt, nil, selectCols, returnColumns, nil)
 	if err != nil {
 		t.Fatalf("computeAggregatesWithGroupBy failed: %v", err)
 	}
@@ -8212,7 +8212,7 @@ func TestComputeAggregatesWithGroupBy_Distinct(t *testing.T) {
 		t.Fatalf("GetTable failed: %v", err)
 	}
 
-	cols, rows, err := catalog.computeAggregatesWithGroupBy(table, selectStmt, nil, selectCols, returnColumns)
+	cols, rows, err := catalog.computeAggregatesWithGroupByTo(table, selectStmt, nil, selectCols, returnColumns, nil)
 	if err != nil {
 		t.Fatalf("computeAggregatesWithGroupBy failed: %v", err)
 	}
@@ -8298,7 +8298,7 @@ func TestComputeAggregatesWithGroupBy_Expression(t *testing.T) {
 		t.Fatalf("GetTable failed: %v", err)
 	}
 
-	_, _, err = catalog.computeAggregatesWithGroupBy(table, selectStmt, nil, selectCols, returnColumns)
+	_, _, err = catalog.computeAggregatesWithGroupByTo(table, selectStmt, nil, selectCols, returnColumns, nil)
 	if err != nil {
 		t.Fatalf("computeAggregatesWithGroupBy failed: %v", err)
 	}

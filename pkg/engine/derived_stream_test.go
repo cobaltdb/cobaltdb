@@ -64,7 +64,7 @@ func TestDerivedResultsStream(t *testing.T) {
 		{"SELECT COUNT(n), COUNT(*), COUNT(1), COUNT(n + a) AS c4 FROM (SELECT * FROM d ORDER BY b DESC, id) x", 2, -1},
 		{"SELECT COUNT(*) FROM (SELECT DISTINCT a FROM d) x", 1, 1},
 		{"SELECT COUNT(*) FROM (SELECT DISTINCT b FROM d) x WHERE b LIKE 'b1%'", 1, 1},
-		{"SELECT COUNT(*) FROM (SELECT a FROM d GROUP BY a) x", 0, 0},
+		{"SELECT COUNT(*) FROM (SELECT a FROM d GROUP BY a) x", 1, 1},              // catalog_group_emit.go
 		{"SELECT COUNT(*) FROM (SELECT a FROM d UNION SELECT id FROM d) x", 2, -1}, // catalog_union_spill.go
 		{"SELECT COUNT(*) FROM (SELECT * FROM d LIMIT 3000 OFFSET 100) x", 2, -1},
 		{"SELECT COUNT(*) FROM (SELECT d.id FROM d JOIN d e ON e.id = d.a + 1) x", 2, -1},
@@ -97,7 +97,7 @@ func TestDerivedResultsStream(t *testing.T) {
 		{"SELECT a % 4 FROM (SELECT * FROM d) t GROUP BY a % 4", 2, -1},
 		{"SELECT SUM(x), COUNT(*), MAX(b), 'c', id FROM (SELECT * FROM d WHERE id < 0) t", 0, 0},
 		{"SELECT a, SUM(x) FROM (SELECT * FROM d WHERE id < 0) t GROUP BY a", 0, 0},
-		{"SELECT SUM(c), MAX(a), AVG(c), COUNT(*) FROM (SELECT a, COUNT(*) AS c FROM d GROUP BY a) t", 0, 0},
+		{"SELECT SUM(c), MAX(a), AVG(c), COUNT(*) FROM (SELECT a, COUNT(*) AS c FROM d GROUP BY a) t", 1, 1},
 		{"SELECT SUM(n) FROM (SELECT n FROM d UNION ALL SELECT a FROM d) t", 2, -1},
 		// held
 		{"SELECT a, SUM(x) FROM (SELECT * FROM d) t GROUP BY a HAVING SUM(x) > 3", 0, 0},

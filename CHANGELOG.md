@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A derived table that groups its rows (`SELECT COUNT(*) FROM (SELECT
+  k, COUNT(*) FROM t GROUP BY k) d`, the count ORMs send to paginate
+  grouped queries) now passes its groups to the outer query in batches
+  as it finishes them, when the outer query reads the rows one by one
+  and the derived query has no `ORDER BY`, `DISTINCT` or `LIMIT`.
+  Before, it held every group's row first. Groups that went to a
+  scratch file are put back in their usual order by an external sort.
+  Measured with 632K groups of a 1M-row table, peak memory went from
+  264 MB to 177 MB for `COUNT(*)` and from 297 MB to about 170 MB for
+  `SUM(x.n)`. The time is about the same. Results are unchanged.
+
 - An aggregate over a derived table or a view evaluated as one
   (`SELECT SUM(x), MAX(y) FROM (SELECT ...) d`, also with GROUP BY) now
   folds the derived rows as they are read, instead of holding all of
@@ -22,8 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     278 MB to 82 MB.
   - `SELECT MAX(x.k) FROM (SELECT k FROM t) x`: 200 MB to 83 MB.
 
-  Results are unchanged. A derived table that is itself grouped still
-  returns its rows all at once.
+  Results are unchanged.
 
 - A top-level `UNION` (without `ALL`) now sends its rows to MySQL
   clients as it reads them, as `UNION ALL` already did, instead of

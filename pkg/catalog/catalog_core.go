@@ -1831,7 +1831,15 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 			cp.OrderBy, cp.Distinct, cp.Offset, cp.Limit = nil, false, nil, nil
 			groupStmt = &cp
 		}
-		cols, rows, err := cat.computeAggregatesWithGroupBy(table, groupStmt, args, augSelectCols, returnColumns)
+		// A nested statement's sink (an outer query reading a derived
+		// table row by row) takes the groups' rows as they are made when
+		// nothing processes them afterwards (catalog_group_emit.go).
+		var emit RowSink
+		if sink != nil && !canReleaseLock && !sink.client && sink.probeRows == 0 && hiddenCount == 0 && !groupedWindows &&
+			len(stmt.OrderBy) == 0 && !stmt.Distinct && stmt.Limit == nil && stmt.Offset == nil {
+			emit = sink.sink
+		}
+		cols, rows, err := cat.computeAggregatesWithGroupByTo(table, groupStmt, args, augSelectCols, returnColumns, emit)
 		if err != nil {
 			return nil, nil, err
 		}

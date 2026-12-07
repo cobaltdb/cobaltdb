@@ -83,7 +83,11 @@ type groupBySpec struct {
 	expr  query.Expression // non-nil for expression GROUP BY
 }
 
-func (c *Catalog) computeAggregatesWithGroupBy(table *TableDef, stmt *query.SelectStmt, args []interface{}, selectCols []selectColInfo, returnColumns []string) ([]string, [][]interface{}, error) {
+// computeAggregatesWithGroupByTo computes a grouped statement's result
+// rows; with emit set (a nested statement's bound sink, for a statement whose result
+// rows need no further processing) streamed groups pass their result rows
+// to it a batch at a time and return none (catalog_group_emit.go).
+func (c *Catalog) computeAggregatesWithGroupByTo(table *TableDef, stmt *query.SelectStmt, args []interface{}, selectCols []selectColInfo, returnColumns []string, emit RowSink) ([]string, [][]interface{}, error) {
 	// Check if table exists
 	// Parse GROUP BY column indices (for simple column refs) and expressions
 	groupBySpecs := make([]groupBySpec, len(stmt.GroupBy))
@@ -236,13 +240,17 @@ func (c *Catalog) computeAggregatesWithGroupBy(table *TableDef, stmt *query.Sele
 		}
 	}
 
+	if em := c.groupRowEmitterFor(emit, states, folder, table, stmt, groupBySpecs, returnColumns); em != nil {
+		return c.emitGroupRows(em, resultRows, folder, states, groupOrder, stmt, selectCols, table, args, groupBySpecs)
+	}
+
 	// Compute aggregate result for each group
 	var groupResultRows [][]interface{}
 	var aggErr error
 	if states != nil && folder.spilled() {
-		groupResultRows, aggErr = c.spilledGroupResultRows(folder, states, stmt, selectCols, table, args, groupBySpecs)
+		groupResultRows, aggErr = c.spilledGroupResultRows(folder, states, stmt, selectCols, table, args, groupBySpecs, nil)
 	} else if states != nil {
-		groupResultRows, aggErr = c.groupStateResultRows(folder, states, groupOrder, stmt, selectCols, table, args)
+		groupResultRows, aggErr = c.groupStateResultRows(folder, states, groupOrder, stmt, selectCols, table, args, nil)
 	} else {
 		groupResultRows, aggErr = c.computeGroupResultRows(groups, groupOrder, stmt, selectCols, table, args)
 	}

@@ -584,8 +584,10 @@ func (g *groupFolder) mergeGroupRuns(runs []sortRun) (sortRun, error) {
 
 // spilledGroupResultRows is groupStateResultRows for groups that went to
 // runs: the runs and the groups still held (states) are merged, and the
-// result rows put in the groups' order.
-func (c *Catalog) spilledGroupResultRows(g *groupFolder, states map[string]*groupState, stmt *query.SelectStmt, selectCols []selectColInfo, table *TableDef, args []interface{}, specs []groupBySpec) ([][]interface{}, error) {
+// result rows put in the groups' order. With em the rows are put in that
+// order by an external sort (placementSort) and go to em; none are
+// returned.
+func (c *Catalog) spilledGroupResultRows(g *groupFolder, states map[string]*groupState, stmt *query.SelectStmt, selectCols []selectColInfo, table *TableDef, args []interface{}, specs []groupBySpec, em *groupRowEmitter) ([][]interface{}, error) {
 	defer g.spill.close()
 	for fan := int(groupMergeFan.Load()); len(g.spill.runs)+1 > fan; {
 		merged, err := g.mergeGroupRuns(g.spill.runs[:fan])
@@ -627,6 +629,11 @@ func (c *Catalog) spilledGroupResultRows(g *groupFolder, states map[string]*grou
 		return 0
 	}
 	var out []placed
+	var ps *sortedScan
+	if em != nil {
+		ps = c.placementSort(len(selectCols), len(specs), byKey)
+		defer ps.close()
+	}
 	top, topN := c.groupTopN(stmt, selectCols, table, args)
 	byTop := func(a, b placed) int {
 		if cmp := top.compare(a.okeys, a.miss, b.okeys, b.miss); cmp != 0 {
@@ -656,6 +663,22 @@ func (c *Catalog) spilledGroupResultRows(g *groupFolder, states map[string]*grou
 		if !keep {
 			continue
 		}
+		if ps != nil {
+			// groupRowEmitterFor took byKey only for GROUP BY columns,
+			// whose key values cannot fail.
+			var keys []interface{}
+			if byKey {
+				if keys, err = c.groupKeyValues(table.Columns, args, specs, g.firstRow(st)); err != nil {
+					return nil, err
+				}
+			}
+			ext := make([]interface{}, 0, len(row)+len(keys)+1)
+			ext = append(append(append(ext, row...), keys...), st.seq)
+			if err := ps.add(ext); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		p := placed{seq: st.seq, row: row}
 		if byKey {
 			if p.keys, err = c.groupKeyValues(table.Columns, args, specs, g.firstRow(st)); err != nil {
@@ -672,6 +695,11 @@ func (c *Catalog) spilledGroupResultRows(g *groupFolder, states map[string]*grou
 			clear(out[topN:])
 			out = out[:topN]
 		}
+	}
+	if ps != nil {
+		return nil, ps.finish(func(row []interface{}) (bool, error) {
+			return false, em.add(row)
+		})
 	}
 	if top != nil {
 		// Placement keys are complete only now (byKey may have been
