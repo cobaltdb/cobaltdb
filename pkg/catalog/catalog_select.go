@@ -2928,6 +2928,11 @@ func (cat *Catalog) applyOuterQueryAggregates(stmt *query.SelectStmt, filteredRo
 			if ae, ok := col.(*query.AliasExpr); ok {
 				actual = ae.Expr
 			}
+			if query.ExprContainsWindow(actual) {
+				// Window items are computed over the groups after HAVING
+				// (derivedGroupWindows, catalog_derived_group_window.go).
+				continue
+			}
 			if fc, ok := actual.(*query.FunctionCall); ok && isAggregateCall(fc) {
 				fn := toUpperFast(fc.Name)
 				val, err := cat.computeViewAggregate(fn, fc, group.rows, columns, args)
@@ -2998,6 +3003,13 @@ func (cat *Catalog) applyOuterQueryAggregates(stmt *query.SelectStmt, filteredRo
 			}
 		}
 		resultRows, resultGroups = havingRows, havingGroups
+	}
+
+	// Window functions over the groups HAVING kept, before ORDER BY,
+	// DISTINCT and LIMIT (#67).
+	resultRows, resultGroups, err := cat.derivedGroupWindows(stmt, resultRows, resultGroups, columns, args)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	// Apply ORDER BY (a case-insensitive derived column sorts folded)
