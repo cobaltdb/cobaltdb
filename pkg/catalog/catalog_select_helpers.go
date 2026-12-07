@@ -3,7 +3,6 @@ package catalog
 import (
 	"context"
 	"fmt"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -264,6 +263,8 @@ func (cat *Catalog) executeCTEWindowQuery(stmt *query.SelectStmt, args []interfa
 		}
 	}
 
+	selectCols, orderWindowCols := orderByWindowCols(stmt, selectCols)
+
 	var filteredRows [][]interface{}
 	for _, row := range cteRes.rows {
 		if stmt.Where != nil {
@@ -310,54 +311,19 @@ func (cat *Catalog) executeCTEWindowQuery(stmt *query.SelectStmt, args []interfa
 
 	projectedRows = cat.evaluateWindowFunctions(projectedRows, selectCols, syntheticTable, stmt, args, filteredRows)
 
-	if len(stmt.OrderBy) > 0 && len(projectedRows) > 1 {
-		// Decorate-sort-undecorate: evaluate each ORDER BY expression once per
-		// row instead of twice per comparison inside the sort callback.
-		fallbackIdx := make([]int, len(stmt.OrderBy))
-		for k, ob := range stmt.OrderBy {
-			fallbackIdx[k] = -1
-			if id, ok := ob.Expr.(*query.Identifier); ok {
-				for j, ci := range selectCols {
-					if strings.EqualFold(ci.name, id.Name) {
-						fallbackIdx[k] = j
-						break
-					}
-				}
+	// ORDER BY before OFFSET/LIMIT, over every row the windows saw
+	// (catalog_window_order.go); the hidden window columns of ORDER BY
+	// items are dropped afterwards.
+	projectedRows, err := cat.sortWindowResult(stmt, args, projectedRows, filteredRows, syntheticCols, returnColumns, orderWindowCols)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(selectCols) > len(returnColumns) {
+		for i, row := range projectedRows {
+			if len(row) > len(returnColumns) {
+				projectedRows[i] = row[:len(returnColumns)]
 			}
 		}
-		keys := make([][]interface{}, len(projectedRows))
-		order := make([]int, len(projectedRows))
-		for r := range projectedRows {
-			order[r] = r
-			rowKeys := make([]interface{}, len(stmt.OrderBy))
-			for k, ob := range stmt.OrderBy {
-				v, _ := evaluateExpression(cat, projectedRows[r], syntheticCols, ob.Expr, args)
-				if v == nil && fallbackIdx[k] >= 0 && fallbackIdx[k] < len(projectedRows[r]) {
-					v = projectedRows[r][fallbackIdx[k]]
-				}
-				rowKeys[k] = v
-			}
-			keys[r] = rowKeys
-		}
-		sort.SliceStable(order, func(a, b int) bool {
-			ka, kb := keys[order[a]], keys[order[b]]
-			for k, ob := range stmt.OrderBy {
-				cmp := compareValues(ka[k], kb[k])
-				if cmp == 0 {
-					continue
-				}
-				if ob.Desc {
-					return cmp > 0
-				}
-				return cmp < 0
-			}
-			return false
-		})
-		sortedRows := make([][]interface{}, len(projectedRows))
-		for i, r := range order {
-			sortedRows[i] = projectedRows[r]
-		}
-		projectedRows = sortedRows
 	}
 
 	if stmt.Offset != nil {

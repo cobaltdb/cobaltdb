@@ -194,6 +194,7 @@ Evidence:
 | FLOAT/DOUBLE AUTO_INCREMENT refused (8.4.0) | accepted, warning 3856 | 1063 | accepted | both | live | P01-V84-DDL-RESTRICTIONS | #32 |
 | STR_TO_DATE range checks (8.2.0 notes) | NULL, warning 1411 | NULL, warning 1411 | NULL, warning 1411 | none on these pins (8.0.46 has it too) | live | P01-V8X-SAME-ON-BOTH | - |
 | CURRENT_USER() as a VARCHAR default (8.1.0) | accepted | accepted | accepted | none on these pins (8.0.46 accepts it too) | live | P01-V8X-SAME-ON-BOTH | - |
+| Outer ORDER BY of a window query over a derived table, view or CTE (closed by #60) | the outer query sorts by its ORDER BY before LIMIT/OFFSET, the windows computed over every row the WHERE keeps: a bare name is a select item (an alias first), a qualified name the source's column, a position the select item, a window function or its alias a key; views evaluated as derived tables and materialized CTEs alike, rows and column types pinned | same | same (before #60: rows in source order and LIMIT keeping the wrong ones, since the sort read the projected row by source column positions) | none (shared expectation) | live | P02-DERIVED-WINDOW-ORDER | #60 |
 | `SHOW MASTER STATUS` removed, `SHOW BINARY LOG STATUS` added (8.2.0 added; 8.4.0 removed) | MASTER: binlog row; BINARY LOG: 1064 | MASTER: 1064; BINARY LOG: binlog row | both: empty result with MySQL's columns | both | live probe (binlog positions vary, not pinned) | - | #32 |
 
 ### Source-reviewed only (8.1.0-8.3.0, 8.4.0)
