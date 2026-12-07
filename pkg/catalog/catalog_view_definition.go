@@ -351,8 +351,10 @@ func (w *viewWriter) selectText(sel *query.SelectStmt, outer *viewScope, named b
 			}
 			expr := o.Expr
 			if n, ok := expr.(*query.NumberLiteral); ok && n.Raw != "" && !strings.ContainsAny(n.Raw, ".eE") {
-				// ORDER BY 2 is the second item's expression.
-				k := int(n.Value)
+				// ORDER BY 2 is the second item's expression; a position
+				// past 2147483647 is its low 32 bits (query.OrdinalPosition:
+				// 4294967298 is the second item).
+				k, _ := query.OrdinalPosition(n)
 				if k < 1 || k > len(sel.Columns) {
 					return "", false
 				}

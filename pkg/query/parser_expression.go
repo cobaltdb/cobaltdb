@@ -1789,9 +1789,22 @@ func (p *Parser) parseGroupConcatCall(name string, distinct bool) (Expression, e
 			// ORDER BY n names the n-th argument, as in MySQL
 			// (GROUP_CONCAT(c ORDER BY 1) sorts by c; it sorted by the
 			// constant 1).
+			// A position written past 2147483647 is its low 32 bits
+			// (OrdinalPosition): GROUP_CONCAT(k ORDER BY 4294967297) sorts
+			// by k.
 			for _, ob := range parsedOrderBy {
-				if n, isNum := ob.Expr.(*NumberLiteral); isNum && n.Value == float64(int(n.Value)) && int(n.Value) >= 1 && int(n.Value) <= len(args) && !strings.ContainsAny(n.Raw, ".eE") {
-					ob.Expr = args[int(n.Value)-1]
+				n, isNum := ob.Expr.(*NumberLiteral)
+				if !isNum {
+					continue
+				}
+				k := 0
+				if pos, ok := OrdinalPosition(n); ok {
+					k = pos
+				} else if n.Raw == "" && n.Value == float64(int(n.Value)) {
+					k = int(n.Value)
+				}
+				if k >= 1 && k <= len(args) {
+					ob.Expr = args[k-1]
 				}
 			}
 			orderBy = parsedOrderBy

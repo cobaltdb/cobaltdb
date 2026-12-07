@@ -26,8 +26,8 @@ import (
 // MySQL reads a GROUP BY / ORDER BY item as a position only when it is an
 // integer literal (sql/sql_resolver.cc find_order_in_list, 8.4: INT_ITEM,
 // `uint count = (uint)order_item->val_int()`): up to 18446744073709551615,
-// named as written in 1054. MySQL's position is the value's low 32 bits
-// (4294967297 is column 1); CobaltDB reports 1054 past 2147483647.
+// named as written in 1054. The position is the value's low 32 bits
+// (4294967297 is column 1; large_ordinal_position_test.go, #56).
 
 var numericOrdinalSetup = []string{
 	`CREATE TABLE qd (k INT, g INT)`,

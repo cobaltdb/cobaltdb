@@ -11,11 +11,15 @@ func TestOrdinalPosition(t *testing.T) {
 		ok   bool
 	}{
 		{"1", 1, true}, {"01", 1, true}, {"+1", 1, true}, {"(1)", 1, true}, {"3", 3, true}, {"0", 0, true},
-		// Up to 18446744073709551615 a position (past 2147483647 none, 0);
-		// past it a DECIMAL constant (#408).
-		{"2147483647", 2147483647, true}, {"2147483648", 0, true}, {"4294967297", 0, true},
-		{"9223372036854775808", 0, true},
-		{"18446744073709551615", 0, true}, {"018446744073709551615", 0, true},
+		// Up to 18446744073709551615 a position, MySQL's low 32 bits of the
+		// value (#56: 4294967297 is 1; a low half past 2147483647 or zero
+		// names no column, 0); past it a DECIMAL constant (#408).
+		{"2147483647", 2147483647, true}, {"2147483648", 0, true}, {"4294967296", 0, true},
+		{"4294967297", 1, true}, {"4294967298", 2, true}, {"04294967298", 2, true},
+		{"6442450945", 0, true}, {"8589934593", 1, true},
+		{"9223372036854775807", 0, true}, {"9223372036854775808", 0, true}, {"9223372036854775809", 1, true},
+		{"18446744069414584322", 2, true},
+		{"18446744073709551614", 0, true}, {"18446744073709551615", 0, true}, {"018446744073709551615", 0, true},
 		{"18446744073709551616", 0, false}, {"0018446744073709551616", 0, false},
 		{"99999999999999999999", 0, false},
 		{"1.0", 0, false}, {"1.", 0, false}, {"1.5", 0, false}, {"1e0", 0, false}, {"1E0", 0, false},
@@ -37,7 +41,7 @@ func TestOrdinalPosition(t *testing.T) {
 		}
 	}
 	// A position is named as written (sql_resolver.cc: full_name()).
-	for item, want := range map[string]string{"03": "03", "00": "00", "+3": "3", "(3)": "3", "4294967296": "4294967296"} {
+	for item, want := range map[string]string{"03": "03", "00": "00", "+3": "3", "(3)": "3", "4294967296": "4294967296", "4294967298": "4294967298"} {
 		st, err := Parse("SELECT g FROM t ORDER BY " + item)
 		if err != nil {
 			t.Fatalf("%s: %v", item, err)
