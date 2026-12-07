@@ -3383,7 +3383,7 @@ func resolveOuterRefsInQueryWith(subquery *query.SelectStmt, outerRow []interfac
 		newOrderBy := make([]*query.OrderByExpr, len(result.OrderBy))
 		for i, ob := range result.OrderBy {
 			newOB := *ob
-			newOB.Expr = resolveOuterRefsInExpr(newOB.Expr, outerRow, outerColumns, innerTables)
+			newOB.Expr = outerValueNotOrdinal(ob.Expr, resolveOuterRefsInExpr(newOB.Expr, outerRow, outerColumns, innerTables))
 			newOrderBy[i] = &newOB
 		}
 		result.OrderBy = newOrderBy
@@ -3393,7 +3393,7 @@ func resolveOuterRefsInQueryWith(subquery *query.SelectStmt, outerRow []interfac
 	if len(result.GroupBy) > 0 {
 		newGroupBy := make([]query.Expression, len(result.GroupBy))
 		for i, gb := range result.GroupBy {
-			newGroupBy[i] = resolveOuterRefsInExpr(gb, outerRow, outerColumns, innerTables)
+			newGroupBy[i] = outerValueNotOrdinal(gb, resolveOuterRefsInExpr(gb, outerRow, outerColumns, innerTables))
 		}
 		result.GroupBy = newGroupBy
 	}
