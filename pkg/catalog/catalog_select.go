@@ -769,7 +769,9 @@ func (c *Catalog) resolveHiddenWindowCols(stmt *query.SelectStmt, selectCols *[]
 			continue
 		}
 		// Collect column names/table names from PARTITION BY and ORDER BY expressions.
-		addColumnRef := func(expr query.Expression) {
+		// key is true for PARTITION BY / ORDER BY items, false for the
+		// window's arguments.
+		addColumnRef := func(expr query.Expression, key bool) {
 			var colName, tblName string
 			switch e := expr.(type) {
 			case *query.QualifiedIdentifier:
@@ -783,11 +785,18 @@ func (c *Catalog) resolveHiddenWindowCols(stmt *query.SelectStmt, selectCols *[]
 			if colName == "" {
 				return
 			}
-			// Skip if already in selectCols.
+			// Skip if already in selectCols: not for a select alias of
+			// something else (a.w AS v), as window references read the
+			// source column (#62, selectColInfo.aliasesOther).
 			colLower := toLowerFast(colName)
 			tblLower := toLowerFast(tblName)
+			aliased := false
 			for _, s := range *selectCols {
 				if toLowerFast(s.name) == colLower && (tblName == "" || toLowerFast(s.tableName) == tblLower) {
+					if s.aliasesOther(colName) {
+						aliased = true
+						continue
+					}
 					return
 				}
 			}
@@ -824,6 +833,12 @@ func (c *Catalog) resolveHiddenWindowCols(stmt *query.SelectStmt, selectCols *[]
 				// Unqualified — check combined columns.
 				for ci, col := range combinedColumns {
 					if toLowerFast(col.Name) == colLower {
+						// A bare key over a derived table, view or CTE
+						// reads the select alias, as MySQL resolves it
+						// (catalog_window_alias_keys.go).
+						if aliased && key && !c.baseTableRef(stmt, col.sourceTbl) {
+							return
+						}
 						*selectCols = append(*selectCols, selectColInfo{name: colName, tableName: mainAlias, index: ci})
 						hiddenCols++
 						return
@@ -843,13 +858,13 @@ func (c *Catalog) resolveHiddenWindowCols(stmt *query.SelectStmt, selectCols *[]
 		// listed in the SELECT list. Collect the value-expression columns too.
 		for _, we := range windowExprs {
 			for _, a := range we.Args {
-				addColumnRef(a)
+				addColumnRef(a, false)
 			}
 			for _, p := range we.PartitionBy {
-				addColumnRef(p)
+				addColumnRef(p, true)
 			}
 			for _, ob := range we.OrderBy {
-				addColumnRef(ob.Expr)
+				addColumnRef(ob.Expr, true)
 			}
 		}
 	}

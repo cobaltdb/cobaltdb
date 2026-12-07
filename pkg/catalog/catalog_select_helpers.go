@@ -215,6 +215,11 @@ func (cat *Catalog) executeCTEWindowQuery(stmt *query.SelectStmt, args []interfa
 		Columns: syntheticCols,
 	}
 	stmt = expandResultStars(stmt, cteRes.columns)
+	// A bare window key naming a select alias and a source column reads
+	// the alias over a derived source (catalog_window_alias_keys.go).
+	stmt = windowKeysReadAliases(stmt, func(name string) bool {
+		return syntheticTable.GetColumnIndex(name) >= 0
+	})
 
 	selectCols := make([]selectColInfo, len(stmt.Columns))
 	returnColumns := make([]string, len(stmt.Columns))
@@ -228,6 +233,7 @@ func (cat *Catalog) executeCTEWindowQuery(stmt *query.SelectStmt, args []interfa
 		switch c := actual.(type) {
 		case *query.WindowExpr:
 			selectCols[i] = selectColInfo{
+				sourceExpr: c,
 				name:       aliasName,
 				isWindow:   true,
 				windowExpr: c,
@@ -238,7 +244,7 @@ func (cat *Catalog) executeCTEWindowQuery(stmt *query.SelectStmt, args []interfa
 				returnColumns[i] = c.Function
 			}
 		case *query.Identifier:
-			selectCols[i] = selectColInfo{name: c.Name}
+			selectCols[i] = selectColInfo{sourceExpr: c, name: c.Name}
 			if aliasName != "" {
 				returnColumns[i] = aliasName
 			} else {
@@ -248,6 +254,7 @@ func (cat *Catalog) executeCTEWindowQuery(stmt *query.SelectStmt, args []interfa
 			var ews []*query.WindowExpr
 			query.CollectWindowExprs(actual, &ews)
 			selectCols[i] = selectColInfo{
+				sourceExpr:      actual,
 				name:            aliasName,
 				index:           -1,
 				originalExpr:    actual,

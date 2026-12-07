@@ -1052,6 +1052,13 @@ func (cat *Catalog) tryViewSelect(stmt *query.SelectStmt, args []interface{}) (b
 		return false, nil, nil, cleanup, nil
 	}
 
+	// The outer query reads a view (or a CTE) whose columns are the
+	// inlined table's: a bare window key naming a select alias and a view
+	// column reads the alias, as over a derived table
+	// (catalog_window_alias_keys.go). Done before the merge, which reads
+	// the view's table as a base table.
+	stmt = windowKeysReadAliases(stmt, cat.viewColumnNamed(view))
+
 	var mergedJoins []*query.JoinClause
 	mergedJoins = append(mergedJoins, view.Joins...)
 	mergedJoins = append(mergedJoins, stmt.Joins...)

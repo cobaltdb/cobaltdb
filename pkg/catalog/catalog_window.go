@@ -244,13 +244,42 @@ func (c *Catalog) computeWindowExprColumn(we *query.WindowExpr, rows, fullRows [
 	return out, order
 }
 
+// aliasesOther reports whether the select column ci stands for something
+// other than the column name: an alias of another column or of an
+// expression (SELECT w AS v, SELECT w + 0 AS v), or a window or expression
+// item. A window function's arguments and keys read source columns, never
+// such an alias, as MySQL 8.4 and 8.0 resolve them (#62); bare keys over
+// a derived table, view or CTE read the alias, which windowKeysReadAliases
+// writes into them first. A column a star expanded or a hidden column
+// (no sourceExpr) is the column itself.
+func (ci selectColInfo) aliasesOther(name string) bool {
+	switch e := ci.sourceExpr.(type) {
+	case nil:
+		return false
+	case *query.Identifier:
+		return !strings.EqualFold(e.Name, name)
+	case *query.QualifiedIdentifier:
+		return !strings.EqualFold(e.Column, name)
+	}
+	return true
+}
+
 func (c *Catalog) evalWindowExprOnRow(expr query.Expression, row []interface{}, selectCols []selectColInfo, table *TableDef, args []interface{}, fullRowOpt ...[]interface{}) interface{} {
 	// First try to match against projected columns by name
 	switch e := expr.(type) {
 	case *query.Identifier:
-		// Look in selectCols first
+		// A select column of the name, unless it is an alias of something
+		// else (SELECT w AS v, SUM(v) OVER () sums the source v, #62:
+		// selectColInfo.aliasesOther).
+		alias := -1
 		for i, ci := range selectCols {
 			if strings.EqualFold(ci.name, e.Name) && i < len(row) {
+				if ci.aliasesOther(e.Name) {
+					if alias < 0 {
+						alias = i
+					}
+					continue
+				}
 				return row[i]
 			}
 		}
@@ -262,21 +291,43 @@ func (c *Catalog) evalWindowExprOnRow(expr query.Expression, row []interface{}, 
 					return fullRowOpt[0][idx]
 				}
 			}
+		}
+		// No source column: the alias (grouped rows, and names no source
+		// column has).
+		if alias >= 0 {
+			return row[alias]
+		}
+		if table != nil {
 			// Fallback to projected row
 			if idx := table.GetColumnIndex(e.Name); idx >= 0 && idx < len(row) {
 				return row[idx]
 			}
 		}
 	case *query.QualifiedIdentifier:
+		// A qualified name never names an alias: select columns that alias
+		// something else are passed over while a source column remains.
+		alias := -1
 		// First try exact match with table name
 		for i, ci := range selectCols {
 			if strings.EqualFold(ci.name, e.Column) && strings.EqualFold(ci.tableName, e.Table) && i < len(row) {
+				if ci.aliasesOther(e.Column) {
+					if alias < 0 {
+						alias = i
+					}
+					continue
+				}
 				return row[i]
 			}
 		}
 		// Fallback to column-name-only match
 		for i, ci := range selectCols {
 			if strings.EqualFold(ci.name, e.Column) && i < len(row) {
+				if ci.aliasesOther(e.Column) {
+					if alias < 0 {
+						alias = i
+					}
+					continue
+				}
 				return row[i]
 			}
 		}
@@ -285,6 +336,9 @@ func (c *Catalog) evalWindowExprOnRow(expr query.Expression, row []interface{}, 
 			if idx := table.GetColumnIndex(e.Column); idx >= 0 && idx < len(fullRowOpt[0]) {
 				return fullRowOpt[0][idx]
 			}
+		}
+		if alias >= 0 {
+			return row[alias]
 		}
 	case *query.NumberLiteral:
 		// Evaluate keeps integers and long decimals exact (Value is a
