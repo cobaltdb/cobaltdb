@@ -445,7 +445,7 @@ func mysqlErrorCode(err error) uint16 {
 		return 1792
 	case has("in multi delete"): // a DELETE target missing from FROM
 		return 1109
-	case strings.HasPrefix(msg, "unknown table '"):
+	case strings.HasPrefix(msg, "unknown table '"), isUnknownStarTable(err):
 		return 1051
 	case errors.Is(err, catalog.ErrTableNotFound), has("table not found"),
 		strings.HasPrefix(msg, "table '") && strings.HasSuffix(msg, "' not found"):
@@ -734,6 +734,19 @@ func mysqlErrorText(err error, database string) (uint16, string) {
 		if errors.As(err, &forward) {
 			msg = forward.Error()
 		}
+	case 1051:
+		// A qualified star naming no source: the table as written, no
+		// schema (#74); DROP TABLE's 1051 names the schema.
+		var star *catalog.UnknownStarTableError
+		if errors.As(err, &star) {
+			msg = star.Error()
+			break
+		}
+		db := database
+		if db == "" {
+			db = catalog.DefaultSchemaName
+		}
+		msg = mysqlStandardMessage(code, msg, db)
 	case 1305:
 		var missing *engine.MissingRoutineError
 		if errors.As(err, &missing) {
@@ -1130,6 +1143,13 @@ func errorRow(msg string) string {
 		}
 	}
 	return "1"
+}
+
+// isUnknownStarTable reports a qualified star naming no source (#74),
+// also when a statement wraps it.
+func isUnknownStarTable(err error) bool {
+	var star *catalog.UnknownStarTableError
+	return errors.As(err, &star)
 }
 
 // unknownTableBare is the engine's 1051 text without a schema.

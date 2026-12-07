@@ -1,7 +1,6 @@
 package catalog
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
@@ -133,7 +132,7 @@ func groupedResultStars(stmt *query.SelectStmt, columns []ColumnDef) (*query.Sel
 		}
 		star = true
 		if s.Table != "" && stmt.From != nil && !strings.EqualFold(s.Table, stmt.From.Alias) && !strings.EqualFold(s.Table, stmt.From.Name) {
-			return nil, fmt.Errorf("Unknown table '%s'", s.Table) //nolint:staticcheck // MySQL's 1051 text
+			return nil, &UnknownStarTableError{Table: s.Table}
 		}
 	}
 	if !star {

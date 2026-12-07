@@ -1241,6 +1241,15 @@ func (db *DB) query(ctx context.Context, sqlText string, stmt query.Statement, a
 		}
 	}
 
+	switch stmt.(type) {
+	case *query.SelectStmt, *query.UnionStmt, *query.SelectStmtWithCTE:
+		// y.* naming no table of its FROM clause: 1051 before anything
+		// is read or resolved (star_qualifiers.go, #74).
+		if err := db.checkStarQualifiers(stmt); err != nil {
+			return nil, err
+		}
+	}
+
 	switch s := stmt.(type) {
 	case *query.SelectStmt:
 		if err := checkWhereAggregates(s.Where); err != nil {
