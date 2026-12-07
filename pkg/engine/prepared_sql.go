@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/cobaltdb/cobaltdb/pkg/catalog"
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
@@ -69,6 +70,19 @@ func (db *DB) executePrepare(ctx context.Context, s *query.PrepareStmt) error {
 		text = str
 	}
 	text = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(text), ";"))
+	if err := db.prepareCheck(ctx, text); err != nil {
+		// A PREPARE that fails leaves no statement of that name, also when
+		// one existed (MySQL: "if the new statement contains an error and
+		// cannot be prepared, an error is returned and no statement with
+		// the given name exists"); EXECUTE is then 1243.
+		sess.deallocate(s.Name)
+		return err
+	}
+	return sess.setPrepared(s.Name, text)
+}
+
+// prepareCheck parses and binds a statement for PREPARE without running it.
+func (db *DB) prepareCheck(ctx context.Context, text string) error {
 	// Parse now so a bad statement fails at PREPARE, as in MySQL.
 	placeholders := query.CountPlaceholders(text)
 	stmt, err := db.parseForSession(ctx, text, make([]interface{}, placeholders))
@@ -80,8 +94,80 @@ func (db *DB) executePrepare(ctx context.Context, s *query.PrepareStmt) error {
 		// one naming a missing table was kept and failed at EXECUTE.
 		return fmt.Errorf("table '%s' not found", missing)
 	}
-	return sess.setPrepared(s.Name, text)
+	return db.preparedSelectNames(ctx, stmt, placeholders)
 }
+
+// preparedSelectNames binds a prepared SELECT's names as MySQL does at
+// PREPARE (#61): an unknown column is 1054 and a name two sources share
+// 1052, before EXECUTE and with empty tables. The catalog's schema-only
+// checks run first (merged USING names, window partitions, windows of
+// nested queries); a SELECT over base tables only is then probed with
+// LIMIT 0 and NULL parameters, as COM_STMT_PREPARE's probe
+// (PrepareColumns) is, which reads no row. Statements whose probe could
+// materialize rows (views, derived tables, CTEs, nested queries) get the
+// schema-only checks alone.
+func (db *DB) preparedSelectNames(ctx context.Context, stmt query.Statement, placeholders int) error {
+	sel, ok := stmt.(*query.SelectStmt)
+	if !ok {
+		return nil
+	}
+	bound, err := db.bindTemporaryTables(ctx, sel)
+	if err != nil {
+		return nil // left to EXECUTE, as before
+	}
+	if sel, ok = bound.(*query.SelectStmt); !ok {
+		return nil
+	}
+	// CheckPreparedSelect releases the catalog lock before the probe takes
+	// it, so a DDL may meanwhile replace a base table by a view: the probe
+	// is bound (BindPrepareProbe) and the catalog refuses it, before
+	// resolving any source, unless it is still a LIMIT 0 SELECT over base
+	// tables only; it is then classified again.
+	for attempt := 0; attempt < 3; attempt++ {
+		probeSafe, err := db.catalog.CheckPreparedSelect(sel)
+		if err != nil || !probeSafe {
+			return err
+		}
+		if prepareProbeHook != nil {
+			prepareProbeHook()
+		}
+		err = db.prepareProbe(ctx, sel, placeholders)
+		if !errors.Is(err, catalog.ErrPrepareProbeSourceChanged) {
+			return err
+		}
+	}
+	return nil // left to EXECUTE, as before #61
+}
+
+// prepareProbe runs sel with LIMIT 0 and NULL parameters (zeros when NULL
+// fails, as PrepareColumns retries), straight through executeSelect: no
+// row streamer, audit entry or named lock function is involved, and
+// scanTableRows answers LIMIT 0 without reading.
+func (db *DB) prepareProbe(ctx context.Context, sel *query.SelectStmt, placeholders int) error {
+	probe := *sel
+	probe.Limit = &query.NumberLiteral{Value: 0, Raw: "0"}
+	probe.Offset = nil
+	ctx = context.WithValue(ctx, prepareProbeKey{}, true)
+	defer db.catalog.BindPrepareProbe()()
+	rows, err := db.executeSelect(ctx, &probe, make([]interface{}, placeholders))
+	if err != nil && placeholders > 0 && !errors.Is(err, catalog.ErrPrepareProbeSourceChanged) {
+		zeros := make([]interface{}, placeholders)
+		for i := range zeros {
+			zeros[i] = int64(0)
+		}
+		if retry, retryErr := db.executeSelect(ctx, &probe, zeros); retryErr == nil || errors.Is(retryErr, catalog.ErrPrepareProbeSourceChanged) {
+			rows, err = retry, retryErr
+		}
+	}
+	if err != nil {
+		return db.nameMissingObject(&probe, err)
+	}
+	return rows.Close()
+}
+
+// prepareProbeHook, when set by a test, runs between PREPARE's
+// classification and its probe.
+var prepareProbeHook func()
 
 // preparedMissingTable is a table a prepared SELECT/INSERT/UPDATE/DELETE
 // names that does not exist (session temporary tables count), or "".
@@ -150,6 +236,12 @@ func (db *DB) preparedExecution(ctx context.Context, s *query.ExecutePreparedStm
 	}
 	stmt, err := db.parseForSession(ctx, text, args)
 	if err != nil {
+		return "", nil, nil, err
+	}
+	// The session's temporary tables are read by their own names, as
+	// runStatement binds them for statements sent directly (#61: EXECUTE
+	// of a SELECT from a temporary table was 1146).
+	if stmt, err = db.bindTemporaryTables(ctx, stmt); err != nil {
 		return "", nil, nil, err
 	}
 	if _, nested := stmt.(*query.ExecutePreparedStmt); nested {

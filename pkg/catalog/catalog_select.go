@@ -38,6 +38,9 @@ func (cat *Catalog) selectHoldingLock(stmt *query.SelectStmt, args []interface{}
 	}
 	cat.mu.RLock()
 	defer cat.mu.RUnlock()
+	if cat.prepareProbeRefused(stmt) { // catalog_prepare_bind.go
+		return nil, nil, ErrPrepareProbeSourceChanged
+	}
 
 	// Check if this query can be cached. Load the pointer atomically: Close()
 	// may disable the cache while this query is in flight (the proven data
@@ -134,6 +137,9 @@ func (cat *Catalog) SelectWithContext(ctx context.Context, stmt *query.SelectStm
 	}
 	cat.mu.Lock()
 	defer cat.mu.Unlock()
+	if cat.prepareProbeRefused(stmt) { // catalog_prepare_bind.go
+		return nil, nil, ErrPrepareProbeSourceChanged
+	}
 	prev := cat.rlsCtx
 	cat.rlsCtx = ctx
 	defer func() { cat.rlsCtx = prev }()
