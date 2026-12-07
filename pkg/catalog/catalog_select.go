@@ -3219,10 +3219,25 @@ func (cat *Catalog) applyOuterQueryProjection(stmt *query.SelectStmt, filteredRo
 		resultRows = append(resultRows, resultRow)
 	}
 
-	// Build selectColInfo for ORDER BY
+	// Build selectColInfo for ORDER BY. Each column keeps the select item
+	// it came from (sourceExpr; none for a star's columns), so a position
+	// resolvePositionalRefs rewrote to its item's node finds that slot and
+	// a qualified key passes over an item aliasing another expression
+	// under its column's name (#72): SELECT v AS w, w AS v FROM (...) d
+	// ORDER BY 1 sorts by v and ORDER BY d.w by the source's w, as both
+	// pins do.
 	selectCols := make([]selectColInfo, len(mappings))
 	for i, m := range mappings {
 		selectCols[i] = selectColInfo{name: m.name, index: i}
+		if m.srcCol >= 0 && m.srcCol < len(stmt.Columns) {
+			item := stmt.Columns[m.srcCol]
+			if ae, ok := item.(*query.AliasExpr); ok {
+				item = ae.Expr
+			}
+			if _, isStar := item.(*query.StarExpr); !isStar {
+				selectCols[i].sourceExpr = item
+			}
+		}
 	}
 
 	// Add hidden ORDER BY columns for items that are not result columns:
@@ -3232,7 +3247,7 @@ func (cat *Catalog) applyOuterQueryProjection(stmt *query.SelectStmt, filteredRo
 	// information_schema (Prisma's introspection) returned unsorted rows.
 	hiddenViewOrderByCols := 0
 	for obIdx, ob := range stmt.OrderBy {
-		if resolveOrderByColumnIndex(ob.Expr, obIdx, selectCols) >= 0 {
+		if idx := resolveOrderByColumnIndex(ob.Expr, obIdx, selectCols); idx >= 0 && !qualifiedKeyAliased(ob.Expr, selectCols[idx]) {
 			continue
 		}
 		if ident, ok := ob.Expr.(*query.Identifier); ok {
@@ -3313,6 +3328,16 @@ func (cat *Catalog) applyOuterQueryProjection(stmt *query.SelectStmt, filteredRo
 	}
 
 	return returnCols, resultRows, nil
+}
+
+// qualifiedKeyAliased reports whether the ORDER BY key expr is a
+// qualified column reference that resolved to a result column standing
+// for another expression under the column's name (`v AS w` for d.w): the
+// key is the source column, evaluated per row as a hidden key (#72), which
+// resolveOrderByColumnIndex then prefers to the alias.
+func qualifiedKeyAliased(expr query.Expression, ci selectColInfo) bool {
+	q, ok := expr.(*query.QualifiedIdentifier)
+	return ok && ci.aliasesOther(q.Column)
 }
 
 func (cat *Catalog) computeViewAggregate(fn string, fc *query.FunctionCall, rows [][]interface{}, columns []ColumnDef, args []interface{}) (interface{}, error) {
