@@ -46,8 +46,9 @@ func (c *Catalog) checkNestedOuterAmbiguity(stmt *query.SelectStmt) error {
 		c.noteNestedFromAmbiguity(stmt, b) // catalog_using_operands.go
 		c.checkForwardAliasRefs(stmt, b)   // MySQL's 1247 (catalog_forward_alias.go)
 		c.checkOuterAmbiguityAt(stmt, b)
+		c.noteNestedWindowQueries(stmt, b) // #58
 	}
-	if b.fromQuery != nil || b.window {
+	if b.fromQuery != nil || b.window || b.nested {
 		// A column reference MySQL binds before the nested query's FROM
 		// clause or the window specification and that certainly names no
 		// column is its 1054.
@@ -56,6 +57,45 @@ func (c *Catalog) checkNestedOuterAmbiguity(stmt *query.SelectStmt) error {
 		}
 	}
 	return b.err
+}
+
+// noteNestedWindowQueries notes in b the merged-name errors of the queries
+// nested in stmt's clauses (at any depth) when one of them has window
+// functions of its own and an error: the 1052/1054 checkMergedNameAmbiguity
+// gives the query's window specifications (#51), with those of its other
+// clauses, which MySQL binds before them. MySQL binds a nested query where it
+// stands, so these errors are raised at prepare and with empty inputs; the
+// nested query only reported them when it ran, which an empty outer table or
+// COM_STMT_PREPARE's probe never did (#58). The errors of nested queries
+// without windows are noted too, so that one bound earlier keeps precedence
+// (SELECT (SELECT id ...), (SELECT SUM(v) OVER (PARTITION BY id) ...) is the
+// first item's 1052); when no query with windows noted an error, they are
+// dropped and left to the runtime, as before.
+func (c *Catalog) noteNestedWindowQueries(stmt *query.SelectStmt, b *bindErrors) {
+	saved := *b
+	var visit func(level *query.SelectStmt)
+	visit = func(level *query.SelectStmt) {
+		for _, exprs := range queryClauseExprs(level) {
+			for _, e := range exprs {
+				for _, nested := range nestedQueriesOf(e) {
+					if hasMergingJoin(nested) {
+						b.noting = notingQuery
+						if len(queryWindows(nested)) > 0 {
+							b.noting = notingWindowQuery
+						}
+						c.checkMergedNameAmbiguity(nested, b)
+						b.noting = notingNone
+					}
+					visit(nested)
+				}
+			}
+		}
+	}
+	visit(stmt)
+	if !b.windowQueryNoted {
+		b.err, b.seq, b.fromQuery, b.window, b.nested = saved.err, saved.seq, saved.fromQuery, saved.window, saved.nested
+	}
+	b.windowQueryNoted = false
 }
 
 func hasNestedQueries(q *query.SelectStmt) bool {

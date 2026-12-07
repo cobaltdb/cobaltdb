@@ -3896,11 +3896,7 @@ func CollectWindowExprs(expr Expression, out *[]*WindowExpr) {
 		CollectWindowExprs(e.Else, out)
 	case *InExpr:
 		CollectWindowExprs(e.Expr, out)
-		if e.Subquery != nil {
-			for _, col := range e.Subquery.Columns {
-				CollectWindowExprs(col, out)
-			}
-		} else {
+		if e.Subquery == nil {
 			for _, item := range e.List {
 				CollectWindowExprs(item, out)
 			}
@@ -3917,18 +3913,11 @@ func CollectWindowExprs(expr Expression, out *[]*WindowExpr) {
 		}
 	case *IsNullExpr:
 		CollectWindowExprs(e.Expr, out)
-	case *SubqueryExpr:
-		if e.Query != nil {
-			for _, col := range e.Query.Columns {
-				CollectWindowExprs(col, out)
-			}
-		}
-	case *ExistsExpr:
-		if e.Subquery != nil {
-			for _, col := range e.Subquery.Columns {
-				CollectWindowExprs(col, out)
-			}
-		}
+	case *SubqueryExpr, *ExistsExpr:
+		// A subquery's window functions are its own: they run over its
+		// rows when it is evaluated, not over the enclosing query's (#58).
+		// Collected here, the enclosing query computed them over its own
+		// rows and dropped the subquery's errors.
 	case *JSONPathExpr:
 		CollectWindowExprs(e.Column, out)
 	case *JSONContainsExpr:

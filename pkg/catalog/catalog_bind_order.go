@@ -40,6 +40,15 @@ type bindErrors struct {
 	fromQuery *query.SelectStmt
 	// window reports that err is a window specification's (noteWindow).
 	window bool
+	// nested reports that err was noted while noting nested queries' own
+	// merged-name errors (noteNestedWindowQueries): an earlier unknown
+	// column's 1054 precedes it, as it does a window's. noting is set
+	// during that pass (notingWindowQuery for a nested query with windows
+	// of its own), and windowQueryNoted records that such a query noted an
+	// error.
+	nested           bool
+	noting           int
+	windowQueryNoted bool
 	// windows collects, while a query is numbered, its window expressions
 	// whose specifications are numbered after its clauses.
 	windows []*query.WindowExpr
@@ -95,9 +104,19 @@ func (b *bindErrors) noteWindow(id *query.Identifier, err error) {
 	}
 }
 
+// noting values (bindErrors.noting).
+const (
+	notingNone = iota
+	notingQuery
+	notingWindowQuery
+)
+
 func (b *bindErrors) keep(seq int, err error) bool {
+	if b.noting == notingWindowQuery {
+		b.windowQueryNoted = true
+	}
 	if b.err == nil || seq < b.seq {
-		b.err, b.seq, b.fromQuery, b.window = err, seq, nil, false
+		b.err, b.seq, b.fromQuery, b.window, b.nested = err, seq, nil, false, b.noting != notingNone
 		return true
 	}
 	return false

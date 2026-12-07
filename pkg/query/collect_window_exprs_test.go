@@ -12,7 +12,8 @@ package query
 //
 // The traversal previously descended only through Binary/Unary/FunctionCall/
 // Cast/Case/Alias/WindowExpr — missing InExpr, BetweenExpr, IsNullExpr,
-// LikeExpr, and subquery projections.
+// LikeExpr. Subquery projections are not entered: their windows are the
+// subquery's (#58).
 
 import "testing"
 
@@ -67,19 +68,37 @@ func TestCollectWindowExprsFindsWindowNestedInBetween(t *testing.T) {
 	}
 }
 
-func TestCollectWindowExprsFindsWindowNestedInSubqueryProjection(t *testing.T) {
-	stmt, err := ParseStrict("SELECT (SELECT COUNT(*) OVER () FROM t2) FROM t1")
-	if err != nil {
-		t.Fatalf("parse: %v", err)
+// A subquery's window functions are its own, computed over its rows when it
+// runs: the enclosing query must not collect them (#58). Collected, they
+// were computed over the enclosing query's rows, the subquery's errors
+// (1052/1054 inside it) were dropped and it read NULL.
+func TestCollectWindowExprsLeavesSubqueryWindows(t *testing.T) {
+	for _, q := range []string{
+		"SELECT (SELECT COUNT(*) OVER () FROM t2) FROM t1",
+		"SELECT EXISTS (SELECT COUNT(*) OVER () FROM t2) FROM t1",
+		"SELECT x IN (SELECT COUNT(*) OVER () FROM t2) FROM t1",
+		"SELECT (SELECT COUNT(*) OVER () FROM t2) + 1 FROM t1",
+	} {
+		stmt, err := ParseStrict(q)
+		if err != nil {
+			t.Fatalf("parse %s: %v", q, err)
+		}
+		sel := stmt.(*SelectStmt)
+		var ws []*WindowExpr
+		CollectWindowExprs(sel.Columns[0], &ws)
+		if len(ws) != 0 || ExprContainsWindow(sel.Columns[0]) {
+			t.Errorf("%s: CollectWindowExprs found %d window exprs of a subquery, want 0", q, len(ws))
+		}
 	}
-	sel, ok := stmt.(*SelectStmt)
-	if !ok {
-		t.Fatalf("parsed %T, want *SelectStmt", stmt)
+	// The enclosing query's own window next to a subquery is still found.
+	stmt, err := ParseStrict("SELECT SUM(v) OVER () + (SELECT COUNT(*) OVER () FROM t2) FROM t1")
+	if err != nil {
+		t.Fatal(err)
 	}
 	var ws []*WindowExpr
-	CollectWindowExprs(sel.Columns[0], &ws)
+	CollectWindowExprs(stmt.(*SelectStmt).Columns[0], &ws)
 	if len(ws) != 1 {
-		t.Fatalf("CollectWindowExprs found %d window exprs nested in a scalar subquery projection, want 1", len(ws))
+		t.Errorf("found %d window exprs, want the enclosing query's 1", len(ws))
 	}
 }
 
