@@ -20,7 +20,14 @@ import (
 // is 1052 for id, and the same items in the other order are 1247 for w.
 //
 // A nested query's own FROM clause is bound before its clauses
-// (noteQuery): its place is just before its first identifier.
+// (noteQuery): its place is just before its first identifier. Its window
+// specifications are bound after all its clauses (MySQL's setup_windows
+// runs after ORDER BY): windows in order of appearance, each PARTITION BY
+// before its ORDER BY, so
+//
+//	SELECT SUM(x) OVER (PARTITION BY id) AS s, nosuch FROM ...
+//
+// is 1054 for nosuch in the field list before any error of id.
 type bindErrors struct {
 	// order numbers column references (*query.Identifier and
 	// *query.QualifiedIdentifier nodes).
@@ -31,6 +38,11 @@ type bindErrors struct {
 	// fromQuery is, when err is a nested query's FROM error, the query of
 	// the statement's own clauses enclosing it (noteNestedFromAmbiguity).
 	fromQuery *query.SelectStmt
+	// window reports that err is a window specification's (noteWindow).
+	window bool
+	// windows collects, while a query is numbered, its window expressions
+	// whose specifications are numbered after its clauses.
+	windows []*query.WindowExpr
 }
 
 // newBindErrors numbers stmt's identifiers in that order. It only reads the
@@ -71,9 +83,21 @@ func (b *bindErrors) refSeq(ref query.Expression) int {
 	return math.MaxInt
 }
 
+// noteWindow is note for a reference in a window specification, whose
+// error an earlier unknown column's 1054 precedes (unknownColumnBefore).
+func (b *bindErrors) noteWindow(id *query.Identifier, err error) {
+	seq := math.MaxInt
+	if n, ok := b.order[id]; ok {
+		seq = 2*n + 1
+	}
+	if b.keep(seq, err) {
+		b.window = true
+	}
+}
+
 func (b *bindErrors) keep(seq int, err error) bool {
 	if b.err == nil || seq < b.seq {
-		b.err, b.seq, b.fromQuery = err, seq, nil
+		b.err, b.seq, b.fromQuery, b.window = err, seq, nil, false
 		return true
 	}
 	return false
@@ -86,6 +110,8 @@ func (b *bindErrors) numberQuery(q *query.SelectStmt) {
 	if _, seen := b.start[q]; !seen {
 		b.start[q] = len(b.order)
 	}
+	outer := b.windows
+	b.windows = nil
 	for _, exprs := range queryClauseExprs(q) {
 		for _, e := range exprs {
 			if e != nil {
@@ -93,6 +119,29 @@ func (b *bindErrors) numberQuery(q *query.SelectStmt) {
 			}
 		}
 	}
+	for _, w := range windowSpecOrder(b.windows) {
+		b.number(reflect.ValueOf(w))
+	}
+	b.windows = outer
+}
+
+// windowSpecOrder lists the specification expressions of windows in the
+// order MySQL binds them: window by window, PARTITION BY then ORDER BY.
+func windowSpecOrder(windows []*query.WindowExpr) []query.Expression {
+	var out []query.Expression
+	for _, w := range windows {
+		for _, p := range w.PartitionBy {
+			if p != nil {
+				out = append(out, p)
+			}
+		}
+		for _, ob := range w.OrderBy {
+			if ob != nil && ob.Expr != nil {
+				out = append(out, ob.Expr)
+			}
+		}
+	}
+	return out
 }
 
 var queryPackagePath = reflect.TypeOf(query.SelectStmt{}).PkgPath()
@@ -122,6 +171,13 @@ func (b *bindErrors) number(v reflect.Value) {
 			b.numberQuery(n)
 			return
 		case *query.TableRef:
+			return
+		case *query.WindowExpr:
+			// The specification waits for the end of the query's clauses
+			// (numberQuery).
+			b.number(reflect.ValueOf(n.Args))
+			b.number(reflect.ValueOf(n.Filter))
+			b.windows = append(b.windows, n)
 			return
 		}
 		if v.Elem().Kind() == reflect.Struct && v.Elem().Type().PkgPath() != queryPackagePath {

@@ -67,13 +67,28 @@ var usingThirdAccepted = []struct{ sql, want string }{
 	{`SELECT COUNT(*) FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id GROUP BY ta.id HAVING id > 0`, "1;1"},
 	// A nearer scope's column is not the outer name.
 	{`SELECT x FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id WHERE EXISTS (SELECT 1 FROM tc c2 WHERE c2.id = id) ORDER BY x`, "10;20"},
+
+	// Window specifications (#51): a bare name naming a select item that
+	// reads the merged column is that item.
+	{`SELECT ta.id AS id, SUM(x) OVER (PARTITION BY id) AS s FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id ORDER BY 1`, "1|10;2|20"},
+	{`SELECT tc.id, SUM(x) OVER (PARTITION BY id) AS s FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id ORDER BY 1`, "1|10;2|20"},
+	{`SELECT ta.id, ROW_NUMBER() OVER (PARTITION BY id ORDER BY id) AS r FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id ORDER BY 1`, "1|1;2|1"},
+	{`SELECT ta.id AS ID, SUM(x) OVER (ORDER BY id) AS s FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id ORDER BY 1`, "1|10;2|30"},
+	{`SELECT SUM(x) OVER (PARTITION BY ta.id ORDER BY tc.id) AS s FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id ORDER BY 1`, "10;20"},
+	{`SELECT SUM(x) OVER (PARTITION BY z ORDER BY x) AS s FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id ORDER BY 1`, "10;20"},
+	{`SELECT SUM(x) OVER (ORDER BY id) AS s FROM ta JOIN tb USING (id) ORDER BY 1`, "10;30"},
+	{`SELECT SUM(x) OVER (PARTITION BY id) AS s FROM ta NATURAL JOIN tb ORDER BY 1`, "10;20"},
+	{`SELECT id, SUM(x) OVER (ORDER BY id DESC) AS s FROM ta JOIN tb USING (id) JOIN tc USING (id) ORDER BY 1`, "1|30;2|20"},
+	{`SELECT ta.*, SUM(x) OVER (PARTITION BY id) AS s FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id ORDER BY 1`, "1|10|10;2|20|20"},
+	{`SELECT tb.*, SUM(x) OVER (PARTITION BY id) AS s FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id ORDER BY 1`, "1|100|10;2|200|20"},
+	{`SELECT ta.id, ta.id, SUM(x) OVER (PARTITION BY id) AS s FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id ORDER BY 1`, "1|1|10;2|2|20"},
 }
 
-// usingThirdErrors fail with 1052 naming clause, or with 1247 for forward,
-// whether or not a row is read.
+// usingThirdErrors fail with 1052 naming clause, with 1247 for forward or
+// with 1054 for unknown, whether or not a row is read.
 var usingThirdErrors = []struct {
 	sql, name, clause string
-	forward           bool
+	forward, unknown  bool
 }{
 	{sql: `SELECT id FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id`, clause: "field list"},
 	{sql: `SELECT id FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id WHERE 1=0`, clause: "field list"},
@@ -115,11 +130,60 @@ var usingThirdErrors = []struct {
 	{sql: `SELECT x FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id GROUP BY id ORDER BY id`, clause: "group statement"},
 	{sql: `SELECT id, (SELECT w) AS q, 1 AS w FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id`, clause: "field list"},
 	{sql: `SELECT (SELECT w) AS q, id, 1 AS w FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id`, name: "w", forward: true},
+	// Window specifications (#51) are bound after every other clause:
+	// windows in order, each PARTITION BY before its ORDER BY. A bare name
+	// naming a select item that is not the merged column is MySQL's 1054.
+	{sql: `SELECT SUM(x) OVER (PARTITION BY id) AS s FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id`, clause: "window partition by"},
+	{sql: `SELECT SUM(x) OVER (PARTITION BY id) AS s FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id WHERE 1=0`, clause: "window partition by"},
+	{sql: `SELECT SUM(x) OVER (PARTITION BY id) AS s FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id LIMIT 0`, clause: "window partition by"},
+	{sql: `SELECT COUNT(*) OVER (PARTITION BY id) AS s FROM te1 JOIN te2 USING (id) JOIN te3 ON te3.id = te1.id`, clause: "window partition by"},
+	{sql: `SELECT SUM(x) OVER (ORDER BY id) AS s FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id`, clause: "window order by"},
+	{sql: `SELECT COUNT(*) OVER (ORDER BY id) AS s FROM te1 JOIN te2 USING (id) JOIN te3 ON te3.id = te1.id`, clause: "window order by"},
+	{sql: `SELECT ROW_NUMBER() OVER (PARTITION BY x ORDER BY id DESC) AS r FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id`, clause: "window order by"},
+	{sql: `SELECT ROW_NUMBER() OVER (ORDER BY ABS(id)) AS r FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id`, clause: "window order by"},
+	{sql: `SELECT ta.id AS id, SUM(x) OVER (PARTITION BY id + 0) AS s FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id`, clause: "window partition by"},
+	{sql: `SELECT SUM(x) OVER (PARTITION BY x) AS s1, SUM(x) OVER (PARTITION BY ID) AS s2 FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id`, name: "ID", clause: "window partition by"},
+	{sql: `SELECT SUM(x) OVER (PARTITION BY id) AS s FROM ta NATURAL JOIN tb JOIN tc ON tc.id = ta.id`, clause: "window partition by"},
+	{sql: `SELECT SUM(x) OVER (PARTITION BY id) AS s FROM ta JOIN tb USING (id), tc`, clause: "window partition by"},
+	{sql: `SELECT SUM(x) OVER (PARTITION BY id) AS s FROM tc, ta JOIN tb USING (id)`, clause: "window partition by"},
+	{sql: `SELECT x FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id ORDER BY SUM(x) OVER (PARTITION BY id)`, clause: "window partition by"},
+	{sql: `SELECT SUM(SUM(x)) OVER (PARTITION BY id) AS s FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id GROUP BY x`, clause: "window partition by"},
+	{sql: `SELECT (SELECT 1) AS q, SUM(x) OVER (PARTITION BY id) AS s FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id`, clause: "window partition by"},
+	{sql: `SELECT ROW_NUMBER() OVER (PARTITION BY id ORDER BY id) AS r FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id`, clause: "window partition by"},
+	{sql: `SELECT SUM(x) OVER (ORDER BY id) AS s1, SUM(x) OVER (PARTITION BY id) AS s2 FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id`, clause: "window order by"},
+	{sql: `SELECT id, SUM(x) OVER (PARTITION BY id) AS s FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id`, clause: "field list"},
+	{sql: `SELECT SUM(x) OVER (PARTITION BY id) AS s FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id WHERE id = 1`, clause: "where clause"},
+	{sql: `SELECT COUNT(*) OVER (PARTITION BY id) AS s FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id GROUP BY id`, clause: "group statement"},
+	{sql: `SELECT COUNT(*) OVER (PARTITION BY x) AS s FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id GROUP BY x HAVING MAX(id) > 0`, clause: "having clause"},
+	{sql: `SELECT SUM(x) OVER (PARTITION BY id) AS s FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id ORDER BY id`, clause: "order clause"},
+	{sql: `SELECT SUM(x) OVER (PARTITION BY id, ta.nosuch) AS s FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id`, clause: "window partition by"},
+	{sql: `SELECT SUM(x) OVER (PARTITION BY id ORDER BY nosuch) AS s FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id`, clause: "window partition by"},
+	{sql: `SELECT SUM(x) OVER (PARTITION BY id) AS s, nosuch FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id`, name: "nosuch", clause: "field list", unknown: true},
+	{sql: `SELECT SUM(x) OVER (PARTITION BY id) AS s FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id WHERE nosuch = 1`, name: "nosuch", clause: "where clause", unknown: true},
+	{sql: `SELECT SUM(x) OVER (PARTITION BY id) AS s FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id ORDER BY nosuch`, name: "nosuch", clause: "order clause", unknown: true},
+	{sql: `SELECT SUM(x) OVER (PARTITION BY ta.nosuch, id) AS s FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id`, name: "ta.nosuch", clause: "window partition by", unknown: true},
+	{sql: `SELECT SUM(x) OVER (PARTITION BY nosuch ORDER BY id) AS s FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id`, name: "nosuch", clause: "window partition by", unknown: true},
+	{sql: `SELECT SUM(x) OVER (PARTITION BY x ORDER BY nosuch) AS s1, SUM(x) OVER (PARTITION BY id) AS s2 FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id`, name: "nosuch", clause: "window order by", unknown: true},
+	{sql: `SELECT ta.x AS id, SUM(x) OVER (PARTITION BY id) AS s FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id`, clause: "window partition by", unknown: true},
+	{sql: `SELECT 1 AS id, SUM(x) OVER (ORDER BY id) AS s FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id`, clause: "window order by", unknown: true},
+	{sql: `SELECT SUM(x) OVER (PARTITION BY id) AS id FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id`, clause: "window partition by", unknown: true},
+	{sql: `SELECT ta.x AS id, ta.x AS id, SUM(x) OVER (PARTITION BY id) AS s FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id`, clause: "window partition by", unknown: true},
+	// Select items reading two columns of the name, or a column and another
+	// item, leave a bare window name ambiguous.
+	{sql: `SELECT ta.id, tc.id, SUM(x) OVER (PARTITION BY id) AS s FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id`, clause: "window partition by"},
+	{sql: `SELECT ta.*, tc.id, SUM(x) OVER (PARTITION BY id) AS s FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id`, clause: "window partition by"},
+	{sql: `SELECT ta.*, x AS id, SUM(x) OVER (PARTITION BY id) AS s FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id`, clause: "window partition by"},
+	{sql: `SELECT *, SUM(x) OVER (PARTITION BY id) AS s FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id`, clause: "window partition by"},
+	{sql: `SELECT x AS id, ta.id, SUM(x) OVER (ORDER BY id) AS s FROM ta JOIN tb USING (id) JOIN tc ON tc.id = ta.id`, clause: "window order by"},
 }
 
-func usingThirdTexts(sql, name, clause string, forward bool) (engineText, wireText string, code uint16, state string) {
+func usingThirdTexts(sql, name, clause string, forward, unknown bool) (engineText, wireText string, code uint16, state string) {
 	if name == "" {
 		name = "id"
+	}
+	if unknown {
+		msg := fmt.Sprintf("Unknown column '%s' in '%s'", name, clause)
+		return msg, msg, 1054, "42S22"
 	}
 	if forward {
 		msg := fmt.Sprintf("Reference '%s' not supported (forward reference in item list)", name)
@@ -141,7 +205,7 @@ func TestUsingMergedNameAgainstThirdSource(t *testing.T) {
 		}
 	}
 	for _, tc := range usingThirdErrors {
-		want, _, _, _ := usingThirdTexts(tc.sql, tc.name, tc.clause, tc.forward)
+		want, _, _, _ := usingThirdTexts(tc.sql, tc.name, tc.clause, tc.forward, tc.unknown)
 		if got := rowsToStr(t, db, ctx, tc.sql); !strings.HasPrefix(got, "ERR:") || !strings.HasSuffix(got, want) {
 			t.Errorf("%s = %q, want an error ending in %q", tc.sql, got, want)
 		}
@@ -223,7 +287,7 @@ func TestUsingMergedNameAgainstThirdSourceOverProtocol(t *testing.T) {
 		}
 	}
 	for _, tc := range usingThirdErrors {
-		_, wantText, wantCode, wantState := usingThirdTexts(tc.sql, tc.name, tc.clause, tc.forward)
+		_, wantText, wantCode, wantState := usingThirdTexts(tc.sql, tc.name, tc.clause, tc.forward, tc.unknown)
 		check := func(err error) string {
 			var me *mysql.MySQLError
 			if !errors.As(err, &me) {

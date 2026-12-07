@@ -364,8 +364,8 @@ func unknownReference(ref query.Expression, scope []bindScope) (string, bool) {
 // unknownColumnBefore returns MySQL's 1054 for the first column reference
 // of stmt (nested queries included, each read in the scope of the levels
 // around it) that certainly names no column and that MySQL binds before
-// b's error, a nested query's FROM ambiguity: the reference's error is
-// raised first.
+// b's error, a nested query's FROM ambiguity or a window specification's
+// error: the reference's error is raised first.
 func (c *Catalog) unknownColumnBefore(stmt *query.SelectStmt, b *bindErrors) error {
 	best, bestSeq := error(nil), b.seq
 	var visit func(q *query.SelectStmt, scope []bindScope)
@@ -374,6 +374,7 @@ func (c *Catalog) unknownColumnBefore(stmt *query.SelectStmt, b *bindErrors) err
 			return
 		}
 		scope = append(scope[:len(scope):len(scope)], c.staticBindScope(q))
+		windowClauses := windowSpecClauses(q)
 		for i, exprs := range queryClauseExprs(q) {
 			for _, e := range exprs {
 				walkColumnRefs(e, func(ref query.Expression) {
@@ -382,7 +383,11 @@ func (c *Catalog) unknownColumnBefore(stmt *query.SelectStmt, b *bindErrors) err
 						return
 					}
 					if text, unknown := unknownReference(ref, scope); unknown {
-						best, bestSeq = fmt.Errorf("Unknown column '%s' in '%s'", text, outerResolutionClauses[i]), seq //nolint:staticcheck // MySQL's message (1054)
+						clause := outerResolutionClauses[i]
+						if wc, ok := windowClauses[ref]; ok {
+							clause = wc
+						}
+						best, bestSeq = fmt.Errorf("Unknown column '%s' in '%s'", text, clause), seq //nolint:staticcheck // MySQL's message (1054)
 					}
 				})
 				for _, nested := range nestedQueriesOf(e) {
