@@ -369,6 +369,20 @@ var usingOperandOrderShapes = []struct{ sql, want string }{
 	{"SELECT 1 FROM {T} HAVING nosuch = 1 AND EXISTS {B}", "1054 nosuch having clause"},
 	{"SELECT 1 FROM {T} ORDER BY nosuch, {B}", "1054 nosuch order clause"},
 	{"SELECT 1 FROM {T} WHERE EXISTS {B} ORDER BY nosuch", "1052"},
+	// A qualified name passes a nearer source of its qualifier that lacks
+	// the column and reads the outer one (#47), so it is no unknown column
+	// and the later FROM ambiguity is reported; a name no source of the
+	// qualifier has stays 1054.
+	{"SELECT (SELECT p.x FROM (SELECT 5 AS k) p) + 0 AS a, {B} AS b FROM {T} p", "1052"},
+	{"SELECT (SELECT p.x) AS a, {B} AS b FROM {T} p", "1052"},
+	{"SELECT (SELECT p.k FROM (SELECT 5 AS k) p) AS a, {B} AS b FROM {T} p", "1052"},
+	{"SELECT (SELECT p.x FROM td p) AS a, {B} AS b FROM {T} p", "1052"},
+	{"SELECT (SELECT p.x FROM td p WHERE p.w = 5) AS a, {B} AS b FROM {T} p", "1052"},
+	{"SELECT (SELECT (SELECT p.x FROM td p) FROM td q) AS a, {B} AS b FROM {T} p", "1052"},
+	{"SELECT 1 FROM {T} p WHERE (SELECT p.x FROM (SELECT 5 AS k) p) = 1 AND EXISTS {B}", "1052"},
+	{"SELECT (SELECT p.nosuch FROM (SELECT 5 AS k) p) AS a, {B} AS b FROM {T} p", "1054 p.nosuch field list"},
+	{"SELECT (SELECT p.nosuch FROM td p) AS a, {B} AS b FROM {T} p", "1054 p.nosuch field list"},
+	{"SELECT 1 FROM {T} p WHERE (SELECT p.nosuch FROM (SELECT 5 AS k) p) = 1 AND EXISTS {B}", "1054 p.nosuch field list"},
 }
 
 var usingOperandOrderSetup = []string{

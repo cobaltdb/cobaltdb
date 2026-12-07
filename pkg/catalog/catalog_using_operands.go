@@ -348,13 +348,13 @@ func unknownReference(ref query.Expression, scope []bindScope) (string, bool) {
 		}
 		return text, true
 	}
+	// A qualified name passes a nearer source of its qualifier that lacks
+	// the column and reads an enclosing one's (#47): it is unknown only
+	// when no source of the qualifier in scope has the column.
 	lqual := toLowerFast(qual)
 	for i := len(scope) - 1; i >= 0; i-- {
-		if cols, ok := scope[i].qualifiers[lqual]; ok {
-			if cols[lname] {
-				return "", false
-			}
-			return text, true
+		if cols, ok := scope[i].qualifiers[lqual]; ok && cols[lname] {
+			return "", false
 		}
 	}
 	return text, true
