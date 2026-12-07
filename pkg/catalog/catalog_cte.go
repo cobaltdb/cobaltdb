@@ -655,9 +655,16 @@ func applySetOpOrderLimit(rows [][]interface{}, columns []string, stmt *query.Un
 					return nil, fmt.Errorf("column not found in ORDER BY of set operation: %s", e.Name)
 				}
 			case *query.NumberLiteral:
-				col = int(e.Value) - 1
+				// A number that is no position (1.0, 1e0, -1) is a
+				// constant: it ties every row (query.OrdinalPosition).
+				pos, ordinal := query.OrdinalPosition(e)
+				if !ordinal {
+					idx[n] = -1
+					continue
+				}
+				col = pos - 1
 				if col < 0 || col >= len(columns) {
-					return nil, fmt.Errorf("Unknown column '%v' in 'order clause'", e.Value) //nolint:staticcheck // MySQL's message (1054)
+					return nil, fmt.Errorf("Unknown column '%d' in 'order clause'", pos) //nolint:staticcheck // MySQL's message (1054)
 				}
 			default:
 				return nil, fmt.Errorf("ORDER BY of a set operation must name a result column or position")
@@ -669,6 +676,9 @@ func applySetOpOrderLimit(rows [][]interface{}, columns []string, stmt *query.Un
 		keys := make([]interface{}, len(rows)*no)
 		for r, row := range rows {
 			for n := range stmt.OrderBy {
+				if idx[n] < 0 {
+					continue
+				}
 				if v := row[idx[n]]; v != nil {
 					keys[r*no+n] = FoldValueForCompare(v, idx[n], folds)
 				}

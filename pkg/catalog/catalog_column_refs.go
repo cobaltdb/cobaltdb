@@ -316,13 +316,7 @@ func checkOrdinalRefsOver(stmt *query.SelectStmt, sourceWidth int) error {
 		}
 		n += sourceWidth
 	}
-	ordinal := func(e query.Expression) (int, bool) {
-		nl, ok := e.(*query.NumberLiteral)
-		if !ok || nl.Raw == "" || strings.Trim(nl.Raw, "0123456789") != "" {
-			return 0, false
-		}
-		return ordinalLiteral(e)
-	}
+	ordinal := query.OrdinalPosition
 	for _, g := range stmt.GroupBy {
 		if k, ok := ordinal(g); ok && (k < 1 || k > n) {
 			return fmt.Errorf("Unknown column '%d' in 'group statement'", k) //nolint:staticcheck // MySQL's message (1054)

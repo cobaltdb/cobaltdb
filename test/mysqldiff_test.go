@@ -353,18 +353,19 @@ func TestDiffBaselineFixtureCoversRoadmap(t *testing.T) {
 			sawWarning, sawAffected, sawMultiset, sawTwoConns)
 	}
 	closed := map[string]string{
-		"P01-AGG-1140":                   "#9",
-		"P01-UNIQUE-PREFIX":              "#10",
-		"P01-DEEP-CORRELATION":           "#11",
-		"P02-INSERT-IGNORE-DUP-WARNING":  "#34",
-		"P02-USING-MERGED-CORRELATION":   "#37",
-		"P02-FORWARD-ALIAS-1247":         "#38",
-		"P02-USING-THIRD-SOURCE-1052":    "#42",
-		"P02-USING-MERGED-ALIAS-CAPTURE": "#44",
-		"P02-QUALIFIED-OUTER-FALLBACK":   "#47",
-		"P02-ROUTINE-SQL-MODE":           "#9",
-		"P02-USING-OPERAND-1052":         "#46",
-		"P02-OUTER-REF-NOT-ORDINAL":      "#48",
+		"P01-AGG-1140":                    "#9",
+		"P01-UNIQUE-PREFIX":               "#10",
+		"P01-DEEP-CORRELATION":            "#11",
+		"P02-INSERT-IGNORE-DUP-WARNING":   "#34",
+		"P02-USING-MERGED-CORRELATION":    "#37",
+		"P02-FORWARD-ALIAS-1247":          "#38",
+		"P02-USING-THIRD-SOURCE-1052":     "#42",
+		"P02-USING-MERGED-ALIAS-CAPTURE":  "#44",
+		"P02-QUALIFIED-OUTER-FALLBACK":    "#47",
+		"P02-ROUTINE-SQL-MODE":            "#9",
+		"P02-USING-OPERAND-1052":          "#46",
+		"P02-OUTER-REF-NOT-ORDINAL":       "#48",
+		"P02-NUMERIC-LITERAL-NOT-ORDINAL": "#52",
 	}
 	for id, task := range closed {
 		c, ok := byID[id]

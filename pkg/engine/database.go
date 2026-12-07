@@ -2000,9 +2000,16 @@ func (db *DB) applyUnionOrderBy(rows [][]interface{}, columns []string, orderBy 
 				return fmt.Errorf("column not found in ORDER BY of set operation: %s", expr.Name)
 			}
 		case *query.NumberLiteral:
-			colIdx = int(expr.Value) - 1
+			// A number that is no position (1.0, 1e0, -1) is a constant:
+			// it ties every row (query.OrdinalPosition).
+			pos, ordinal := query.OrdinalPosition(expr)
+			if !ordinal {
+				idx[n] = -1
+				continue
+			}
+			colIdx = pos - 1
 			if colIdx < 0 || colIdx >= len(columns) {
-				return fmt.Errorf("Unknown column '%v' in 'order clause'", expr.Value) //nolint:staticcheck // MySQL's message (1054)
+				return fmt.Errorf("Unknown column '%d' in 'order clause'", pos) //nolint:staticcheck // MySQL's message (1054)
 			}
 		default:
 			return fmt.Errorf("ORDER BY of a set operation must name a result column or position")
@@ -2018,7 +2025,7 @@ func (db *DB) applyUnionOrderBy(rows [][]interface{}, columns []string, orderBy 
 	for r, row := range rows {
 		for n := range orderBy {
 			colIdx := idx[n]
-			if colIdx >= len(row) {
+			if colIdx < 0 || colIdx >= len(row) {
 				missing[r*no+n] = true
 				continue
 			}

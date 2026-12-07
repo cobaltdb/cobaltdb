@@ -1451,6 +1451,9 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	if err := cat.checkNestedOuterAmbiguity(stmt); err != nil {
 		return nil, nil, err
 	}
+	// GROUP BY 1.0 / ORDER BY 1e0 are constants, not positions
+	// (catalog_number_constants.go).
+	stmt = numberConstantsNotOrdinals(stmt)
 	// ONLY_FULL_GROUP_BY, before rollup, fast paths, LIMIT 0 and streams
 	// (catalog_group_check.go); off for the statement's nested selects.
 	restoreGroupCheck, err := cat.checkOnlyFullGroupBy(stmt)

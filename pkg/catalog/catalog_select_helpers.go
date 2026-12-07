@@ -748,13 +748,9 @@ func walkColumnRefs(expr query.Expression, fn func(query.Expression)) {
 }
 
 // ordinalLiteral returns n for an integer literal used as a positional
-// ORDER BY / GROUP BY reference.
+// ORDER BY / GROUP BY reference (query.OrdinalPosition).
 func ordinalLiteral(expr query.Expression) (int, bool) {
-	nl, ok := expr.(*query.NumberLiteral)
-	if !ok || nl.Value != float64(int(nl.Value)) {
-		return 0, false
-	}
-	return int(nl.Value), true
+	return query.OrdinalPosition(expr)
 }
 
 // checkAggregateArity rejects single-argument aggregates called with more
