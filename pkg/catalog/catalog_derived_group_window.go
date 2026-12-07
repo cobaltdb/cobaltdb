@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
@@ -25,8 +26,8 @@ import (
 // source rows over columns) and returns the rows and groups in the order
 // the windows leave them (the last sorted window's, as MySQL returns rows
 // without ORDER BY). Statements without window items, and select lists
-// the select column analysis does not take item for item (a star), are
-// returned unchanged.
+// the select column analysis does not take item for item, are returned
+// unchanged (stars are expanded first, groupedResultStars).
 func (cat *Catalog) derivedGroupWindows(stmt *query.SelectStmt, rows [][]interface{}, groups [][][]interface{}, columns []ColumnDef, args []interface{}) ([][]interface{}, [][][]interface{}, error) {
 	hasWindow := false
 	for _, col := range stmt.Columns {
@@ -115,4 +116,32 @@ func (cat *Catalog) derivedGroupWindows(stmt *query.SelectStmt, rows [][]interfa
 		}
 	}
 	return outRows, outGroups, nil
+}
+
+// groupedResultStars returns stmt with its `*` and `alias.*` items
+// replaced by the derived result's columns, in place (audit #534 of
+// #67): the grouped path evaluated a star as one expression, a single
+// NULL column, and the group rows and their windows (derivedGroupWindows)
+// must see the columns MySQL expands it to. A qualified star naming no
+// table of the FROM clause is MySQL's 1051 "Unknown table".
+func groupedResultStars(stmt *query.SelectStmt, columns []ColumnDef) (*query.SelectStmt, error) {
+	star := false
+	for _, col := range stmt.Columns {
+		s, ok := col.(*query.StarExpr)
+		if !ok {
+			continue
+		}
+		star = true
+		if s.Table != "" && stmt.From != nil && !strings.EqualFold(s.Table, stmt.From.Alias) && !strings.EqualFold(s.Table, stmt.From.Name) {
+			return nil, fmt.Errorf("Unknown table '%s'", s.Table) //nolint:staticcheck // MySQL's 1051 text
+		}
+	}
+	if !star {
+		return stmt, nil
+	}
+	names := make([]string, len(columns))
+	for i, c := range columns {
+		names[i] = c.Name
+	}
+	return expandResultStars(stmt, names), nil
 }

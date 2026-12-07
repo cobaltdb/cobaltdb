@@ -2933,6 +2933,10 @@ func outerQueryColumns(stmt *query.SelectStmt, viewCols []string, collations []s
 
 // applyOuterQueryAggregates handles the aggregate/GROUP BY path of applyOuterQuery.
 func (cat *Catalog) applyOuterQueryAggregates(stmt *query.SelectStmt, filteredRows [][]interface{}, columns []ColumnDef, args []interface{}) ([]string, [][]interface{}, error) {
+	stmt, err := groupedResultStars(stmt, columns)
+	if err != nil {
+		return nil, nil, err
+	}
 	returnCols := outerAggregateColumnNames(stmt)
 
 	// Group rows if GROUP BY is present
@@ -3047,7 +3051,7 @@ func (cat *Catalog) applyOuterQueryAggregates(stmt *query.SelectStmt, filteredRo
 
 	// Window functions over the groups HAVING kept, before ORDER BY,
 	// DISTINCT and LIMIT (#67).
-	resultRows, resultGroups, err := cat.derivedGroupWindows(stmt, resultRows, resultGroups, columns, args)
+	resultRows, resultGroups, err = cat.derivedGroupWindows(stmt, resultRows, resultGroups, columns, args)
 	if err != nil {
 		return nil, nil, err
 	}
