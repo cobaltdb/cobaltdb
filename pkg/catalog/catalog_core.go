@@ -1520,7 +1520,7 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 
 	// Resolve positional references in GROUP BY and ORDER BY (e.g., GROUP BY 1, ORDER BY 2)
 	stmt = cat.groupByJoinAliases(stmt)
-	stmt = resolvePositionalRefs(stmt, cat.starColumnLookup(stmt))
+	stmt = resolvePositionalRefs(stmt, cat.starColumnLookup(stmt), cat.sourceColumnNames(stmt))
 	stmt = cat.normalizeUsingJoins(stmt)
 	cat.prepareFullTextStats(stmt, args) // MATCH relevance (catalog_fulltext_match.go)
 	infoCleanup, err := cat.registerInformationSchemaTables(stmt)
@@ -2690,7 +2690,11 @@ func notAnOrdinal(e query.Expression) query.Expression {
 	return e
 }
 
-func resolvePositionalRefs(stmt *query.SelectStmt, starHas starColumnFunc) *query.SelectStmt {
+// resolvePositionalRefs resolves GROUP BY / ORDER BY positions and the
+// select aliases inside ORDER BY expressions. sourceHas reports the names
+// known to be source columns, which ORDER BY expressions read before an
+// alias of that name (orderByExprAliases, #63); nil: none are known.
+func resolvePositionalRefs(stmt *query.SelectStmt, starHas starColumnFunc, sourceHas func(string) bool) *query.SelectStmt {
 	if stmt == nil {
 		return stmt
 	}
@@ -2762,7 +2766,7 @@ func resolvePositionalRefs(stmt *query.SelectStmt, starHas starColumnFunc) *quer
 					}
 				}
 			}
-			if expr, changed := substituteSelectAliases(ob.Expr, selectAliases(stmt)); changed {
+			if expr, changed := substituteSelectAliases(ob.Expr, orderByExprAliases(stmt, sourceHas)); changed {
 				newOrderBy[i] = &query.OrderByExpr{Expr: expr, Desc: ob.Desc, NullsFirst: ob.NullsFirst, NullsSpecified: ob.NullsSpecified}
 				modified = true
 				continue

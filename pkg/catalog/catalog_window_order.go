@@ -24,8 +24,9 @@ import (
 //   - anything else (a qualified name, an expression) is evaluated over
 //     the source row followed by the result row, so a name is the source's
 //     column before a result column (resolvePositionalRefs has already put
-//     the aliased expressions in place of aliases inside expressions, which
-//     MySQL does only for names no source column has: #62);
+//     the aliased expressions in place of aliases inside expressions, but
+//     only of aliases no source column has, as MySQL resolves them:
+//     orderByExprAliases, #63);
 //   - an item with a window function is computed with the select items'
 //     windows as a hidden column (orderByWindowCols).
 
