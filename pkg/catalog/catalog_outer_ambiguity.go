@@ -47,8 +47,12 @@ func (c *Catalog) checkNestedOuterAmbiguity(stmt *query.SelectStmt) error {
 		c.checkForwardAliasRefs(stmt, b)   // MySQL's 1247 (catalog_forward_alias.go)
 		c.checkOuterAmbiguityAt(stmt, b)
 	}
-	if b.fromQuery != nil && c.unknownColumnBefore(stmt, b.fromQuery) {
-		return nil // the select item's 1054, reported by checkSingleTableColumnRefs
+	if b.fromQuery != nil {
+		// A column reference MySQL binds before the nested query's FROM
+		// clause and that certainly names no column is its 1054.
+		if err := c.unknownColumnBefore(stmt, b); err != nil {
+			return err
+		}
 	}
 	return b.err
 }

@@ -22,7 +22,9 @@ import (
 // A nested query's own FROM clause is bound before its clauses
 // (noteQuery): its place is just before its first identifier.
 type bindErrors struct {
-	order map[*query.Identifier]int
+	// order numbers column references (*query.Identifier and
+	// *query.QualifiedIdentifier nodes).
+	order map[query.Expression]int
 	start map[*query.SelectStmt]int
 	seq   int
 	err   error
@@ -34,7 +36,7 @@ type bindErrors struct {
 // newBindErrors numbers stmt's identifiers in that order. It only reads the
 // statement.
 func newBindErrors(stmt *query.SelectStmt) *bindErrors {
-	b := &bindErrors{order: map[*query.Identifier]int{}, start: map[*query.SelectStmt]int{}}
+	b := &bindErrors{order: map[query.Expression]int{}, start: map[*query.SelectStmt]int{}}
 	b.numberQuery(stmt)
 	return b
 }
@@ -58,6 +60,15 @@ func (b *bindErrors) noteQuery(q *query.SelectStmt, err error) bool {
 		seq = 2 * n
 	}
 	return b.keep(seq, err)
+}
+
+// refSeq is the place of the column reference ref (MaxInt outside the
+// numbering).
+func (b *bindErrors) refSeq(ref query.Expression) int {
+	if n, ok := b.order[ref]; ok {
+		return 2*n + 1
+	}
+	return math.MaxInt
 }
 
 func (b *bindErrors) keep(seq int, err error) bool {
@@ -101,9 +112,10 @@ func (b *bindErrors) number(v reflect.Value) {
 			return
 		}
 		switch n := v.Interface().(type) {
-		case *query.Identifier:
-			if _, seen := b.order[n]; !seen {
-				b.order[n] = len(b.order)
+		case *query.Identifier, *query.QualifiedIdentifier:
+			ref := n.(query.Expression)
+			if _, seen := b.order[ref]; !seen {
+				b.order[ref] = len(b.order)
 			}
 			return
 		case *query.SelectStmt:

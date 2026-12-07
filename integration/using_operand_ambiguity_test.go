@@ -327,3 +327,154 @@ func TestUsingOperandAmbiguityOverProtocol(t *testing.T) {
 		t.Errorf("tables after the refused statements = %q (%v), want 2|30|0", got, err)
 	}
 }
+
+// usingOperandOrderShapes are statements with a nested query whose FROM
+// clause is ambiguous ({B}, over {T}'s rows) next to another reference:
+// MySQL binds the field list item by item, then WHERE, ON, GROUP BY,
+// HAVING and ORDER BY, a nested query where it stands with its FROM before
+// its own clauses, and reports the first error. want is "1052" or
+// "1054 <name> <clause>"; the results are MySQL 8.4.13's and 8.0.46's
+// (identical), with rows and with empty tables, at COM_STMT_PREPARE and on
+// the text query.
+var usingOperandOrderShapes = []struct{ sql, want string }{
+	{"SELECT (SELECT nosuch) AS a, {B} AS b FROM {T}", "1054 nosuch field list"},
+	{"SELECT {B} AS b, (SELECT nosuch) AS a FROM {T}", "1052"},
+	{"SELECT 1 FROM {T} WHERE nosuch = 1 AND EXISTS {B}", "1054 nosuch where clause"},
+	{"SELECT 1 FROM {T} WHERE EXISTS {B} AND nosuch = 1", "1052"},
+	{"SELECT 1 FROM {T} WHERE EXISTS {B}", "1052"},
+	{"SELECT (SELECT x) AS a, {B} AS b FROM {T}", "1052"},
+	{"SELECT x + 1 AS a, {B} AS b FROM {T}", "1052"},
+	{"SELECT (SELECT w FROM td WHERE w = x) AS a, {B} AS b FROM {T}", "1052"},
+	{"SELECT @v AS a, {B} AS b FROM {T}", "1052"},
+	{"SELECT 1 AS q, (SELECT q) AS a, {B} AS b FROM {T}", "1052"},
+	{"SELECT {B} AS b, (SELECT q) AS a, 1 AS q FROM {T}", "1052"},
+	{"SELECT nosuch AS a, {B} AS b FROM {T}", "1054 nosuch field list"},
+	{"SELECT {B} AS b, nosuch AS a FROM {T}", "1052"},
+	{"SELECT COUNT(nosuch) AS a, {B} AS b FROM {T}", "1054 nosuch field list"},
+	{"SELECT (SELECT {T}.nosuch) AS a, {B} AS b FROM {T}", "1054 {T}.nosuch field list"},
+	{"SELECT (SELECT zz.x) AS a, {B} AS b FROM {T}", "1054 zz.x field list"},
+	{"SELECT (SELECT (SELECT nosuch)) AS a, {B} AS b FROM {T}", "1054 nosuch field list"},
+	{"SELECT (SELECT nosuch FROM td) AS a, {B} AS b FROM {T}", "1054 nosuch field list"},
+	{"SELECT (SELECT w FROM td WHERE nosuch = 1) AS a, {B} AS b FROM {T}", "1054 nosuch where clause"},
+	{"SELECT (SELECT nosuch) + 1 AS a, {B} AS b FROM {T}", "1054 nosuch field list"},
+	{"SELECT (SELECT nosuch) AS a, {B} AS b FROM {T} JOIN tb t2 ON t2.id = {T}.id", "1054 nosuch field list"},
+	{"SELECT {B} AS b FROM {T} WHERE nosuch = 1", "1052"},
+	{"SELECT 1 FROM {T} WHERE x IN (SELECT nosuch) AND EXISTS {B}", "1054 nosuch field list"},
+	{"SELECT 1 FROM {T} WHERE (SELECT nosuch) = 1 AND EXISTS {B}", "1054 nosuch field list"},
+	{"SELECT 1 FROM {T} WHERE x = 1 AND EXISTS {B}", "1052"},
+	{"SELECT 1 FROM {T} WHERE nosuch = 1 GROUP BY {B}", "1054 nosuch where clause"},
+	{"SELECT 1 FROM {T} WHERE EXISTS {B} GROUP BY nosuch", "1052"},
+	{"SELECT 1 FROM {T} JOIN td ON nosuch = 1 WHERE EXISTS {B}", "1052"},
+	{"SELECT 1 FROM {T} JOIN td ON EXISTS {B} WHERE nosuch = 1", "1054 nosuch where clause"},
+	{"SELECT 1 FROM {T} HAVING nosuch = 1 AND EXISTS {B}", "1054 nosuch having clause"},
+	{"SELECT 1 FROM {T} ORDER BY nosuch, {B}", "1054 nosuch order clause"},
+	{"SELECT 1 FROM {T} WHERE EXISTS {B} ORDER BY nosuch", "1052"},
+}
+
+var usingOperandOrderSetup = []string{
+	`CREATE TABLE ta (id INT, x INT)`, `CREATE TABLE tb (id INT, y INT)`, `CREATE TABLE tc (id INT, z INT)`,
+	`CREATE TABLE td (w INT)`,
+	`CREATE TABLE ea (id INT, x INT)`, `CREATE TABLE eb (id INT, y INT)`, `CREATE TABLE ec (id INT, z INT)`,
+	`INSERT INTO ta VALUES (1,10),(2,20)`, `INSERT INTO tb VALUES (1,100),(2,200)`,
+	`INSERT INTO tc VALUES (1,7)`, `INSERT INTO td VALUES (5)`,
+}
+
+type usingOrderCase struct {
+	sql, engineText, wireText string
+	code                      uint16
+	state                     string
+}
+
+// usingOperandOrderCases expands the shapes over the populated tables (ta,
+// tb, tc) and the empty ones (ea, eb, ec).
+func usingOperandOrderCases() []usingOrderCase {
+	var out []usingOrderCase
+	for _, src := range [][4]string{{"ta", "tb", "tc"}, {"ea", "eb", "ec"}} {
+		t, u, v := src[0], src[1], src[2]
+		bad := fmt.Sprintf("(SELECT 1 FROM %s JOIN %s ON %s.id = %s.id JOIN %s USING (id))", t, u, t, u, v)
+		for _, sh := range usingOperandOrderShapes {
+			q := strings.ReplaceAll(strings.ReplaceAll(sh.sql, "{B}", bad), "{T}", t)
+			want := strings.ReplaceAll(sh.want, "{T}", t)
+			if want == "1052" {
+				out = append(out, usingOrderCase{q, usingOperandEngineText, "Column 'id' in from clause is ambiguous", 1052, "23000"})
+				continue
+			}
+			parts := strings.SplitN(want, " ", 3)
+			msg := fmt.Sprintf("Unknown column '%s' in '%s'", parts[1], parts[2])
+			out = append(out, usingOrderCase{q, msg, msg, 1054, "42S22"})
+		}
+	}
+	return out
+}
+
+func TestUsingOperandAmbiguityBindOrder(t *testing.T) {
+	db, ctx := p2db(t)
+	t.Cleanup(func() { _ = db.Close() })
+	for _, q := range usingOperandOrderSetup {
+		mustExec(t, db, ctx, q)
+	}
+	for _, tc := range usingOperandOrderCases() {
+		if got := rowsToStr(t, db, ctx, tc.sql); !strings.HasPrefix(got, "ERR:") || !strings.HasSuffix(got, tc.engineText) {
+			t.Errorf("%s = %q, want an error ending in %q", tc.sql, got, tc.engineText)
+		}
+	}
+}
+
+func TestUsingOperandAmbiguityBindOrderOverProtocol(t *testing.T) {
+	edb, err := engine.Open(":memory:", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer edb.Close()
+	srv := protocol.NewMySQLServer(edb, "8.4.0-CobaltDB")
+	if err := srv.Listen("127.0.0.1:0"); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	db, err := sql.Open("mysql", fmt.Sprintf("app@tcp(%s)/?timeout=3s&readTimeout=30s", srv.Addr()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	for _, q := range usingOperandOrderSetup {
+		if _, err := db.ExecContext(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	for _, tc := range usingOperandOrderCases() {
+		check := func(err error) string {
+			var me *mysql.MySQLError
+			if !errors.As(err, &me) {
+				return fmt.Sprintf("error %v, want MySQL error %d", err, tc.code)
+			}
+			if me.Number != tc.code || string(me.SQLState[:]) != tc.state || me.Message != tc.wireText {
+				return fmt.Sprintf("got %d %s %q, want %d %s %q", me.Number, me.SQLState[:], me.Message, tc.code, tc.state, tc.wireText)
+			}
+			return ""
+		}
+		stmt, err := db.PrepareContext(ctx, tc.sql)
+		if err == nil {
+			_ = stmt.Close()
+			t.Errorf("prepare %s: succeeded, want %d from COM_STMT_PREPARE", tc.sql, tc.code)
+		} else if msg := check(err); msg != "" {
+			t.Errorf("prepare %s: %s", tc.sql, msg)
+		}
+		rows, err := db.QueryContext(ctx, tc.sql)
+		if err == nil {
+			for rows.Next() {
+			}
+			err = rows.Err()
+			_ = rows.Close()
+			if err == nil {
+				t.Errorf("query %s: succeeded, want %d", tc.sql, tc.code)
+				continue
+			}
+		}
+		if msg := check(err); msg != "" {
+			t.Errorf("query %s: %s", tc.sql, msg)
+		}
+	}
+}

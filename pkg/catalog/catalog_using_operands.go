@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
@@ -255,22 +256,140 @@ func (c *Catalog) noteNestedFromAmbiguityUnder(q, top *query.SelectStmt, b *bind
 	}
 }
 
-// unknownColumnBefore reports whether a select item of stmt bound before
-// the nested query top names an unknown column (checkSingleTableColumnRefs,
-// MySQL's 1054), which MySQL reports before top's FROM clause. top outside
-// the field list follows every select item.
-func (c *Catalog) unknownColumnBefore(stmt, top *query.SelectStmt) bool {
-	items := stmt.Columns
-	for i, col := range stmt.Columns {
-		for _, n := range nestedQueriesOf(col) {
-			if n == top {
-				items = stmt.Columns[:i]
+// bindScope is what one query level offers its column references, from
+// definitions alone: its sources' columns, its sources by qualifier and its
+// SELECT aliases. known is false when a source could not be resolved that
+// way, so no reference that could reach the level is called unknown.
+type bindScope struct {
+	known      bool
+	columns    map[string]bool
+	qualifiers map[string]map[string]bool
+	aliases    map[string]bool
+}
+
+func (c *Catalog) staticBindScope(q *query.SelectStmt) bindScope {
+	sc := bindScope{known: true, columns: map[string]bool{}, qualifiers: map[string]map[string]bool{}, aliases: map[string]bool{}}
+	for _, col := range q.Columns {
+		if ae, ok := col.(*query.AliasExpr); ok && ae.Alias != "" {
+			sc.aliases[toLowerFast(ae.Alias)] = true
+		}
+	}
+	if q.From == nil {
+		return sc
+	}
+	for _, ref := range fromRefs(q) {
+		names, ok := c.staticSourceColumns(ref)
+		if !ok {
+			return bindScope{}
+		}
+		cols := make(map[string]bool, len(names))
+		for _, n := range names {
+			cols[toLowerFast(n)] = true
+			sc.columns[toLowerFast(n)] = true
+		}
+		// A table is named by its alias in MySQL; its name is accepted too
+		// here, so that no reference is called unknown by mistake.
+		for _, qual := range []string{ref.Alias, ref.Name} {
+			if qual == "" {
+				continue
+			}
+			qual = toLowerFast(qual)
+			if prev, dup := sc.qualifiers[qual]; dup {
+				for k := range prev {
+					cols[k] = true
+				}
+			}
+			sc.qualifiers[qual] = cols
+		}
+	}
+	return sc
+}
+
+// unknownReference reports whether the column reference ref certainly names
+// no column of the levels in scope (innermost last), and its text.
+func unknownReference(ref query.Expression, scope []bindScope) (string, bool) {
+	for _, sc := range scope {
+		if !sc.known {
+			return "", false
+		}
+	}
+	var qual, name, text string
+	switch x := ref.(type) {
+	case *query.Identifier:
+		text = x.Name
+		if strings.HasPrefix(x.Name, "@") || x.Name == "*" || strings.HasSuffix(x.Name, ".*") {
+			return "", false
+		}
+		if strings.Count(x.Name, ".") > 1 {
+			return "", false
+		}
+		if i := strings.IndexByte(x.Name, '.'); i >= 0 {
+			qual, name = x.Name[:i], x.Name[i+1:]
+		} else {
+			name = x.Name
+		}
+	case *query.QualifiedIdentifier:
+		if x.Column == "*" || strings.Contains(x.Table, ".") {
+			return "", false
+		}
+		qual, name, text = x.Table, x.Column, x.Table+"."+x.Column
+	default:
+		return "", false
+	}
+	if name == "" {
+		return "", false
+	}
+	lname := toLowerFast(name)
+	if qual == "" {
+		for _, sc := range scope {
+			if sc.columns[lname] || sc.aliases[lname] {
+				return "", false
+			}
+		}
+		return text, true
+	}
+	lqual := toLowerFast(qual)
+	for i := len(scope) - 1; i >= 0; i-- {
+		if cols, ok := scope[i].qualifiers[lqual]; ok {
+			if cols[lname] {
+				return "", false
+			}
+			return text, true
+		}
+	}
+	return text, true
+}
+
+// unknownColumnBefore returns MySQL's 1054 for the first column reference
+// of stmt (nested queries included, each read in the scope of the levels
+// around it) that certainly names no column and that MySQL binds before
+// b's error, a nested query's FROM ambiguity: the reference's error is
+// raised first.
+func (c *Catalog) unknownColumnBefore(stmt *query.SelectStmt, b *bindErrors) error {
+	best, bestSeq := error(nil), b.seq
+	var visit func(q *query.SelectStmt, scope []bindScope)
+	visit = func(q *query.SelectStmt, scope []bindScope) {
+		if len(scope) > 16 {
+			return
+		}
+		scope = append(scope[:len(scope):len(scope)], c.staticBindScope(q))
+		for i, exprs := range queryClauseExprs(q) {
+			for _, e := range exprs {
+				walkColumnRefs(e, func(ref query.Expression) {
+					seq := b.refSeq(ref)
+					if seq >= bestSeq {
+						return
+					}
+					if text, unknown := unknownReference(ref, scope); unknown {
+						best, bestSeq = fmt.Errorf("Unknown column '%s' in '%s'", text, outerResolutionClauses[i]), seq //nolint:staticcheck // MySQL's message (1054)
+					}
+				})
+				for _, nested := range nestedQueriesOf(e) {
+					visit(nested, scope)
+				}
 			}
 		}
 	}
-	if len(items) == 0 {
-		return false
-	}
-	head := &query.SelectStmt{Columns: items, From: stmt.From, Joins: stmt.Joins}
-	return c.checkSingleTableColumnRefs(head) != nil
+	visit(stmt, nil)
+	return best
 }
