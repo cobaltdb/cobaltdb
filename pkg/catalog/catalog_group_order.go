@@ -124,8 +124,11 @@ func (c *Catalog) groupsReadBackward(table *TableDef, stmt *query.SelectStmt, sp
 			return false
 		}
 		expr := o.Expr
-		if id, ok := expr.(*query.Identifier); ok {
+		if id, ok := expr.(*query.Identifier); ok && !isSelectItemNode(stmt, expr) {
 			// A select alias of the column: ORDER BY r for region AS r.
+			// A position is its item's own node (resolvePositionalRefs),
+			// never an alias: SELECT k AS x, GROUP_CONCAT(s) AS k ...
+			// ORDER BY 1 DESC reads k backward (#81).
 			for _, item := range stmt.Columns {
 				if a, ok := item.(*query.AliasExpr); ok && strings.EqualFold(a.Alias, id.Name) {
 					expr = a.Expr
@@ -286,4 +289,19 @@ func groupColumnOrderValues(spec groupBySpec, columns []ColumnDef) []string {
 		return nil
 	}
 	return orderValues(columns[idx].SQLType)
+}
+
+// isSelectItemNode reports whether expr is the node of one of stmt's select
+// items (alias removed), as resolvePositionalRefs leaves an ORDER BY or
+// GROUP BY position (#65, #81).
+func isSelectItemNode(stmt *query.SelectStmt, expr query.Expression) bool {
+	for _, col := range stmt.Columns {
+		if a, ok := col.(*query.AliasExpr); ok {
+			col = a.Expr
+		}
+		if col == expr {
+			return true
+		}
+	}
+	return false
 }

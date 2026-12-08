@@ -3082,15 +3082,19 @@ func (cat *Catalog) applyOuterQueryAggregates(stmt *query.SelectStmt, filteredRo
 	// Apply ORDER BY (a case-insensitive derived column sorts folded)
 	if len(stmt.OrderBy) > 0 && len(resultRows) > 1 {
 		folds := make([]foldKind, len(stmt.OrderBy))
+		slots := make([]int, len(stmt.OrderBy))
 		for k, ob := range stmt.OrderBy {
 			folds[k] = cat.exprFolds(ob.Expr, columns)
+			slots[k] = outerItemSlot(stmt, ob.Expr, len(returnCols))
 		}
 		keys := make([][]interface{}, len(resultRows))
 		for i := range resultRows {
 			keys[i] = make([]interface{}, len(stmt.OrderBy))
 			for k, ob := range stmt.OrderBy {
-				v, err := groupExpr(ob.Expr, i)
-				if err != nil {
+				var v interface{}
+				if j := slots[k]; j >= 0 && j < len(resultRows[i]) {
+					v = resultRows[i][j] // a position's own select item (#81)
+				} else if v, err = groupExpr(ob.Expr, i); err != nil {
 					return nil, nil, err
 				}
 				keys[i][k] = folds[k].fold(v)
@@ -3130,6 +3134,38 @@ func (cat *Catalog) applyOuterQueryAggregates(stmt *query.SelectStmt, filteredRo
 
 	return returnCols, resultRows, nil
 
+}
+
+// outerItemSlot returns the result column of the select item whose column
+// reference node is expr, or -1. resolvePositionalRefs rewrites ORDER BY n
+// to the n-th item's own node (#65), and evaluated by name over a grouped
+// derived result, SELECT v AS w, w AS v FROM (...) d GROUP BY d.v, d.w
+// ORDER BY 1 read the alias v (#81). Without stars the items are the
+// result columns in order; with one the slots are not known here.
+func outerItemSlot(stmt *query.SelectStmt, expr query.Expression, width int) int {
+	switch expr.(type) {
+	case *query.Identifier, *query.QualifiedIdentifier:
+	default:
+		return -1
+	}
+	if len(stmt.Columns) != width {
+		return -1
+	}
+	for i, col := range stmt.Columns {
+		switch c := col.(type) {
+		case *query.StarExpr:
+			return -1
+		case *query.AliasExpr:
+			if c.Expr == expr {
+				return i
+			}
+		default:
+			if col == expr {
+				return i
+			}
+		}
+	}
+	return -1
 }
 
 // applyOuterQueryProjection handles the non-aggregate projection path of applyOuterQuery.

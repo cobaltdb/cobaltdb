@@ -1598,6 +1598,13 @@ func hiddenGroupOrderByName(k int) string {
 // groupByOrderIndex resolves the k-th ORDER BY item of a grouped query to
 // the result column holding its value, or -1 when no column does.
 func groupByOrderIndex(selectCols []selectColInfo, nameToIndex map[string]int, ob *query.OrderByExpr, k int) int {
+	// A position resolvePositionalRefs rewrote to its select item's node is
+	// that item (#65): looked up by name, SELECT v AS w, w AS v ... GROUP BY
+	// v, w ORDER BY 1 found the alias v of w (#81). A bare name is its own
+	// node and keeps the name lookup below (aliases first).
+	if idx := selectItemOfNode(ob.Expr, selectCols); idx >= 0 {
+		return idx
+	}
 	// Get the column name from the ORDER BY expression
 	var colName string
 	var exprArgMatch query.Expression // for expression-arg aggregates
