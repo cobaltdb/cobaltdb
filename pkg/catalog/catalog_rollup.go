@@ -28,8 +28,9 @@ func (c *Catalog) selectRollup(stmt *query.SelectStmt, args []interface{}) ([]st
 	}
 	var all []keyedRow
 	var names []string
+	keys := c.rollupKeyer(stmt)
 	for k := n; k >= 0; k-- {
-		level := c.rollupLevel(stmt, groups, k)
+		level := c.rollupLevel(stmt, groups, k, keys)
 		cols, rows, err := c.selectLockedInternal(level, args, false)
 		if err != nil {
 			return nil, nil, err
@@ -37,7 +38,10 @@ func (c *Catalog) selectRollup(stmt *query.SelectStmt, args []interface{}) ([]st
 		visible := len(cols) - k
 		if k == n {
 			names = cols[:visible]
-			if len(rows) == 0 {
+			// No groups means no input rows, so no rollup rows either;
+			// a HAVING may instead have rejected every group while
+			// keeping a subtotal (HAVING GROUPING(id) = 1).
+			if len(rows) == 0 && stmt.Having == nil {
 				return names, nil, nil
 			}
 		}
@@ -221,7 +225,7 @@ func unaliased(e query.Expression) query.Expression {
 
 // rollupLevel is stmt grouped by the first k group expressions, the others
 // rolled up, with the k group values appended as key columns.
-func (c *Catalog) rollupLevel(stmt *query.SelectStmt, groups []query.Expression, k int) *query.SelectStmt {
+func (c *Catalog) rollupLevel(stmt *query.SelectStmt, groups []query.Expression, k int, keys *rollupKeyer) *query.SelectStmt {
 	level, _ := query.CloneStatement(stmt).(*query.SelectStmt)
 	level.Rollup = false
 	level.OrderBy, level.Limit, level.Offset = nil, nil, nil
@@ -235,13 +239,13 @@ func (c *Catalog) rollupLevel(stmt *query.SelectStmt, groups []query.Expression,
 	}
 	rolled := map[string]bool{}
 	for _, g := range groups[k:] {
-		rolled[strings.ToLower(exprToSQL(g))] = true
+		rolled[keys.key(g, nil)] = true
 	}
 	all := map[string]bool{}
 	for _, g := range groups {
-		all[strings.ToLower(exprToSQL(g))] = true
+		all[keys.key(g, nil)] = true
 	}
-	sub := func(e query.Expression) query.Expression { return rollupSubstitute(e, rolled, all) }
+	sub := func(e query.Expression) query.Expression { return rollupSubstitute(e, rolled, all, keys, nil) }
 	for i, col := range level.Columns {
 		if ae, ok := col.(*query.AliasExpr); ok {
 			level.Columns[i] = &query.AliasExpr{Expr: sub(ae.Expr), Alias: ae.Alias}
@@ -271,7 +275,8 @@ func (c *Catalog) rollupLevel(stmt *query.SelectStmt, groups []query.Expression,
 		level.ColumnText = append([]string(nil), stmt.ColumnText...)
 	}
 	if level.Having != nil {
-		level.Having = sub(level.Having)
+		// HAVING may name select aliases, which are not columns.
+		level.Having = rollupSubstitute(level.Having, rolled, all, keys, selectAliases(stmt))
 	}
 	for i := 0; i < k; i++ {
 		level.Columns = append(level.Columns, &query.AliasExpr{Expr: groups[i], Alias: fmt.Sprintf("%s%d", rollupKeyPrefix, i)})
@@ -283,15 +288,17 @@ func (c *Catalog) rollupLevel(stmt *query.SelectStmt, groups []query.Expression,
 }
 
 // rollupSubstitute replaces rolled-up group expressions outside aggregate
-// calls with NULL, and GROUPING(e) with 1 or 0.
-func rollupSubstitute(e query.Expression, rolled, groups map[string]bool) query.Expression {
+// calls with NULL, and GROUPING(e) with 1 or 0. Expressions are matched by
+// keys.key, so id and t.id name the same group key.
+func rollupSubstitute(e query.Expression, rolled, groups map[string]bool, keys *rollupKeyer, aliases map[string]query.Expression) query.Expression {
 	if e == nil {
 		return nil
 	}
+	rec := func(x query.Expression) query.Expression { return rollupSubstitute(x, rolled, groups, keys, aliases) }
 	if fc, ok := e.(*query.FunctionCall); ok {
 		if strings.EqualFold(fc.Name, "GROUPING") && len(fc.Args) == 1 {
 			v := 0.0
-			if rolled[strings.ToLower(exprToSQL(fc.Args[0]))] {
+			if rolled[keys.key(fc.Args[0], aliases)] {
 				v = 1
 			}
 			return &query.NumberLiteral{Value: v, Raw: fmt.Sprint(v)}
@@ -300,37 +307,141 @@ func rollupSubstitute(e query.Expression, rolled, groups map[string]bool) query.
 			return e
 		}
 	}
-	if groups[strings.ToLower(exprToSQL(e))] {
-		if rolled[strings.ToLower(exprToSQL(e))] {
+	if key := keys.key(e, aliases); groups[key] {
+		if rolled[key] {
 			return &query.NullLiteral{}
 		}
 		return e
 	}
 	switch x := e.(type) {
 	case *query.BinaryExpr:
-		return &query.BinaryExpr{Left: rollupSubstitute(x.Left, rolled, groups), Operator: x.Operator, Right: rollupSubstitute(x.Right, rolled, groups)}
+		return &query.BinaryExpr{Left: rec(x.Left), Operator: x.Operator, Right: rec(x.Right)}
 	case *query.UnaryExpr:
-		return &query.UnaryExpr{Operator: x.Operator, Expr: rollupSubstitute(x.Expr, rolled, groups)}
+		return &query.UnaryExpr{Operator: x.Operator, Expr: rec(x.Expr)}
 	case *query.FunctionCall:
 		cp := *x
 		cp.Args = make([]query.Expression, len(x.Args))
 		for i, a := range x.Args {
-			cp.Args[i] = rollupSubstitute(a, rolled, groups)
+			cp.Args[i] = rec(a)
 		}
 		return &cp
 	case *query.CaseExpr:
-		cp := &query.CaseExpr{Expr: rollupSubstitute(x.Expr, rolled, groups), Else: rollupSubstitute(x.Else, rolled, groups)}
+		cp := &query.CaseExpr{Expr: rec(x.Expr), Else: rec(x.Else)}
 		for _, w := range x.Whens {
-			cp.Whens = append(cp.Whens, &query.WhenClause{Condition: rollupSubstitute(w.Condition, rolled, groups), Result: rollupSubstitute(w.Result, rolled, groups)})
+			cp.Whens = append(cp.Whens, &query.WhenClause{Condition: rec(w.Condition), Result: rec(w.Result)})
 		}
 		return cp
 	case *query.IsNullExpr:
 		cp := *x
-		cp.Expr = rollupSubstitute(x.Expr, rolled, groups)
+		cp.Expr = rec(x.Expr)
 		return &cp
 	case *query.CastExpr:
 		cp := *x
-		cp.Expr = rollupSubstitute(x.Expr, rolled, groups)
+		cp.Expr = rec(x.Expr)
+		return &cp
+	}
+	return e
+}
+
+// rollupKeyer gives group expressions a key that names each column by
+// the FROM source it binds to: id and t.id (t the only source with an id)
+// get the same key, while a.id and b.id stay apart. A name it cannot bind
+// to one source keeps its text.
+type rollupKeyer struct {
+	quals  []string            // lower-case source qualifiers (alias, else name)
+	cols   map[string][]string // lower-case column -> qualifiers holding it
+	closed bool                // every source's columns are known
+}
+
+func (c *Catalog) rollupKeyer(stmt *query.SelectStmt) *rollupKeyer {
+	r := &rollupKeyer{cols: map[string][]string{}, closed: true}
+	add := func(ref *query.TableRef) {
+		if ref == nil {
+			return
+		}
+		qual := ref.Alias
+		if qual == "" {
+			qual = ref.Name
+		}
+		qual = strings.ToLower(qual)
+		if qual == "" {
+			r.closed = false
+			return
+		}
+		r.quals = append(r.quals, qual)
+		cols, ok := c.staticSourceColumns(ref)
+		if !ok {
+			r.closed = false
+			return
+		}
+		seen := map[string]bool{}
+		for _, col := range cols {
+			lc := strings.ToLower(col)
+			if !seen[lc] {
+				seen[lc] = true
+				r.cols[lc] = append(r.cols[lc], qual)
+			}
+		}
+	}
+	add(stmt.From)
+	for _, j := range stmt.Joins {
+		add(j.Table)
+	}
+	return r
+}
+
+// key is e's group key; unqualified names in aliases (select aliases a
+// HAVING may read) keep their text.
+func (r *rollupKeyer) key(e query.Expression, aliases map[string]query.Expression) string {
+	return strings.ToLower(exprToSQL(r.bind(e, aliases)))
+}
+
+func (r *rollupKeyer) bind(e query.Expression, aliases map[string]query.Expression) query.Expression {
+	rec := func(x query.Expression) query.Expression { return r.bind(x, aliases) }
+	switch x := e.(type) {
+	case *query.Identifier:
+		lc := strings.ToLower(x.Name)
+		if _, alias := aliases[lc]; alias || !r.closed {
+			return e
+		}
+		if quals := r.cols[lc]; len(quals) == 1 {
+			return &query.QualifiedIdentifier{Table: quals[0], Column: lc}
+		}
+	case *query.QualifiedIdentifier:
+		lq := strings.ToLower(x.Table)
+		n := 0
+		for _, q := range r.quals {
+			if q == lq {
+				n++
+			}
+		}
+		if n == 1 {
+			return &query.QualifiedIdentifier{Table: lq, Column: strings.ToLower(x.Column)}
+		}
+	case *query.BinaryExpr:
+		return &query.BinaryExpr{Left: rec(x.Left), Operator: x.Operator, Right: rec(x.Right)}
+	case *query.UnaryExpr:
+		return &query.UnaryExpr{Operator: x.Operator, Expr: rec(x.Expr)}
+	case *query.FunctionCall:
+		cp := *x
+		cp.Args = make([]query.Expression, len(x.Args))
+		for i, a := range x.Args {
+			cp.Args[i] = rec(a)
+		}
+		return &cp
+	case *query.CaseExpr:
+		cp := &query.CaseExpr{Expr: rec(x.Expr), Else: rec(x.Else)}
+		for _, w := range x.Whens {
+			cp.Whens = append(cp.Whens, &query.WhenClause{Condition: rec(w.Condition), Result: rec(w.Result)})
+		}
+		return cp
+	case *query.IsNullExpr:
+		cp := *x
+		cp.Expr = rec(x.Expr)
+		return &cp
+	case *query.CastExpr:
+		cp := *x
+		cp.Expr = rec(x.Expr)
 		return &cp
 	}
 	return e
