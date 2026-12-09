@@ -1617,15 +1617,15 @@ func (db *DB) executeSelectOnce(ctx context.Context, stmt *query.SelectStmt, arg
 
 // selectResult is the Rows of a SELECT's catalog result.
 func (db *DB) selectResult(stmt *query.SelectStmt, columns []string, rows [][]interface{}, args []interface{}) *Rows {
-	declTypes, nullItems := db.declaredResultTypesForArgs(stmt, columns, args)
+	decl := db.declaredResultTypesForArgs(stmt, columns, args)
 	// A column typed DATETIME by a set operation over DATE and DATETIME
 	// (FROM (SELECT d UNION SELECT dt) x) widens its DATE values; stored
 	// DATETIME values are full date-times already.
-	widenSetOpDates(rows, declTypes)
+	widenSetOpDates(rows, decl.types)
 	return &Rows{
-		columns:   resultColumnNames(stmt, columns),
-		declTypes: declTypes,
-		nullItems: nullItems,
+		columns:   resultColumnNames(stmt, columns, decl.slots),
+		declTypes: decl.types,
+		nullItems: decl.nulls,
 		originsFn: func() []ColumnOrigin { return db.resultColumnOrigins(stmt, columns) },
 		rows:      rows,
 		pos:       0,
@@ -1635,10 +1635,38 @@ func (db *DB) selectResult(stmt *query.SelectStmt, columns []string, rows [][]in
 // resultColumnNames names each unaliased expression column after its text
 // in the query, as MySQL and SQLite do (COUNT(id), a + 1, 1); the catalog
 // names them "expr" or after the function ("HEX()"), so clients reading
-// row["COUNT(id)"] found nothing.
-func resultColumnNames(stmt *query.SelectStmt, columns []string) []string {
-	if len(stmt.ColumnText) != len(stmt.Columns) || len(columns) != len(stmt.Columns) {
+// row["COUNT(id)"] found nothing. slots is the result column each select
+// item starts at (declaredResult.slots): a star makes the result wider
+// than the select list, and the items' texts are then put at their slots
+// (#93), so SELECT t.*, NULL, v + 1 FROM t names its last columns NULL and
+// v + 1, as MySQL does. Without slots a wider result keeps the catalog's
+// names.
+func resultColumnNames(stmt *query.SelectStmt, columns []string, slots []int) []string {
+	if len(stmt.ColumnText) != len(stmt.Columns) {
 		return columns
+	}
+	if len(columns) != len(stmt.Columns) {
+		if len(slots) != len(stmt.Columns) {
+			return columns
+		}
+		var out []string
+		for i, text := range stmt.ColumnText {
+			at := slots[i]
+			if text == "" || at >= len(columns) || text == columns[at] {
+				continue
+			}
+			if _, star := stmt.Columns[i].(*query.StarExpr); star {
+				continue
+			}
+			if out == nil {
+				out = append([]string(nil), columns...)
+			}
+			out[at] = text
+		}
+		if out == nil {
+			return columns
+		}
+		return out
 	}
 	var out []string
 	for i, text := range stmt.ColumnText {
@@ -2320,12 +2348,13 @@ func (db *DB) executeSelectWithCTEOnce(ctx context.Context, stmt *query.SelectSt
 	var declTypes []string
 	var nullItems []bool
 	if stmt.Select != nil {
-		declTypes, nullItems = db.declaredResultTypesAndNulls(stmt.Select, columns, db.cteResultSources(stmt))
+		decl := db.declaredResultInfo(stmt.Select, columns, db.cteResultSources(stmt))
+		declTypes, nullItems = decl.types, decl.nulls
 		widenSetOpDates(rows, declTypes)
 		// WITH c AS (...) SELECT a * 3, MAX(a) FROM c names its columns
 		// after their text, as a plain SELECT does (they were "expr",
 		// "MAX()" and "col0").
-		columns = resultColumnNames(stmt.Select, columns)
+		columns = resultColumnNames(stmt.Select, columns, decl.slots)
 	}
 	return &Rows{
 		columns:   columns,

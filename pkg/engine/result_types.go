@@ -44,17 +44,28 @@ type resultSource struct {
 // CTEs whose body is a plain SELECT are typed by their own result columns,
 // so SUM(price) read through them keeps its DECIMAL scale.
 func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, ctes map[string]resultSource) []string {
-	types, _ := db.declaredResultTypesAndNulls(stmt, columns, ctes)
-	return types
+	return db.declaredResultInfo(stmt, columns, ctes).types
 }
 
-// declaredResultTypesAndNulls is declaredResultTypesWith that also marks
-// the result columns of bare NULL select items (aliased or not), which
-// MySQL sends with its NULL column type (#89). The mark is kept apart from
-// the declared types, which derived tables, set operations and CREATE
-// TABLE ... AS SELECT read, where MySQL types such a column otherwise
-// (VARBINARY(0), the other branch's type).
-func (db *DB) declaredResultTypesAndNulls(stmt *query.SelectStmt, columns []string, ctes map[string]resultSource) ([]string, []bool) {
+// declaredResult is what declaredResultInfo learns of a SELECT's result
+// columns.
+type declaredResult struct {
+	types []string // declaredResultTypesWith's types
+	// nulls marks the result columns of bare NULL select items (aliased or
+	// not), which MySQL sends with its NULL column type (#89). The mark is
+	// kept apart from the declared types, which derived tables, set
+	// operations and CREATE TABLE ... AS SELECT read, where MySQL types
+	// such a column otherwise (VARBINARY(0), the other branch's type).
+	nulls []bool
+	// slots is the result column each written select item starts at,
+	// stars expanded as the types expand them (#93): resultColumnNames
+	// names the items after their text there.
+	slots []int
+}
+
+// declaredResultInfo is declaredResultTypesWith with the columns of bare
+// NULL items and each item's result column.
+func (db *DB) declaredResultInfo(stmt *query.SelectStmt, columns []string, ctes map[string]resultSource) declaredResult {
 	type source = resultSource
 	var sources []source
 	// unknown is set when a source's columns are not known (a derived
@@ -141,7 +152,7 @@ func (db *DB) declaredResultTypesAndNulls(stmt *query.SelectStmt, columns []stri
 		addTable(j.Table)
 	}
 	if len(sources) == 0 && !unknown && (stmt.From != nil || len(stmt.Joins) > 0) {
-		return nil, nil
+		return declaredResult{}
 	}
 	// With only sources of unknown columns, column references stay
 	// untyped (lookup), while expressions that do not depend on them
@@ -190,7 +201,9 @@ func (db *DB) declaredResultTypesAndNulls(stmt *query.SelectStmt, columns []stri
 
 	var out []string
 	var nullAt []int
+	slots := make([]int, 0, len(stmt.Columns))
 	for _, expr := range stmt.Columns {
+		slots = append(slots, len(out))
 		if a, ok := expr.(*query.AliasExpr); ok {
 			expr = a.Expr
 		}
@@ -233,7 +246,7 @@ func (db *DB) declaredResultTypesAndNulls(stmt *query.SelectStmt, columns []stri
 			out = append(out, lookup(e.Table, e.Column))
 		case *query.ColumnRef:
 			if e.Column == "*" {
-				return nil, nil
+				return declaredResult{}
 			}
 			out = append(out, lookup(e.Table, e.Column))
 		case *query.SubqueryExpr:
@@ -438,7 +451,7 @@ func (db *DB) declaredResultTypesAndNulls(stmt *query.SelectStmt, columns []stri
 		}
 	}
 	if len(out) != len(columns) {
-		return nil, nil
+		return declaredResult{}
 	}
 	var nulls []bool
 	for _, i := range nullAt {
@@ -447,7 +460,7 @@ func (db *DB) declaredResultTypesAndNulls(stmt *query.SelectStmt, columns []stri
 		}
 		nulls[i] = true
 	}
-	return out, nulls
+	return declaredResult{types: out, nulls: nulls, slots: slots}
 }
 
 // branchColumnType is the type of IF/IFNULL/COALESCE/NULLIF/CASE whose
@@ -2333,7 +2346,7 @@ const (
 
 // declaredResultTypesForArgs is declaredResultTypes with the statement's
 // bound arguments: integer arguments type their placeholders.
-func (db *DB) declaredResultTypesForArgs(stmt *query.SelectStmt, columns []string, args []interface{}) ([]string, []bool) {
+func (db *DB) declaredResultTypesForArgs(stmt *query.SelectStmt, columns []string, args []interface{}) declaredResult {
 	var ctes map[string]resultSource
 	for i, a := range args {
 		switch a.(type) {
@@ -2354,7 +2367,7 @@ func (db *DB) declaredResultTypesForArgs(stmt *query.SelectStmt, columns []strin
 			ctes[paramTypesKey].types[i] = "DECIMAL(65,30)" // a decimal string in arithmetic
 		}
 	}
-	return db.declaredResultTypesAndNulls(stmt, columns, ctes)
+	return db.declaredResultInfo(stmt, columns, ctes)
 }
 
 // temporalFSP is the fractional-second precision of a DATETIME(n),
