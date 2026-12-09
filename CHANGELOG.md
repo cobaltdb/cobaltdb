@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A grouped join with many groups (`SELECT a.k, COUNT(*) FROM t a JOIN t
+  b ON ... GROUP BY a.k`) now keeps, for each group's first row, only the
+  columns the query reads from it, instead of the whole joined row of
+  both tables. Measured with 470K-600K groups of a 1M-row join of a table
+  with two long `CHAR` columns, peak memory went from 790 MB to 445 MB,
+  from 961 MB to 592 MB grouping by the joined table's column, and from
+  1047 MB to 719 MB with `SUM`/`MAX` and `ORDER BY`. The queries are
+  slightly faster. Results are unchanged.
+
 - A derived table that groups its rows (`SELECT COUNT(*) FROM (SELECT
   k, COUNT(*) FROM t GROUP BY k) d`, the count ORMs send to paginate
   grouped queries) now passes its groups to the outer query in batches

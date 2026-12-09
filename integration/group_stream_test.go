@@ -62,6 +62,16 @@ func TestGroupStreamingMatchesFullPass(t *testing.T) {
 		"SELECT g, CASE WHEN COUNT(*) > 400 THEN 'big' ELSE GROUP_CONCAT(id) END, MAX(n) - MIN(n) AS r FROM gs WHERE id < 5000 GROUP BY g HAVING r > 3",
 		"SELECT a.g, SUM(b.n) / COUNT(*), MAX(a.id) - MIN(b.id), COUNT(DISTINCT b.h) + 1 FROM gs a JOIN gs b ON b.id = a.id + 1 WHERE a.id < 4000 GROUP BY a.g",
 		"SELECT a.h, LENGTH(GROUP_CONCAT(b.id)), AVG(b.d) * 2 FROM gs a LEFT JOIN gs b ON b.id = a.n WHERE a.id < 3000 GROUP BY a.h ORDER BY 2 DESC",
+		// Joined first rows keep only the columns read
+		// (joinFirstRowColumns): HAVING and ORDER BY of columns the select
+		// list leaves out, names in another case, unqualified names of one
+		// table, select aliases, a correlated subquery, USING.
+		"SELECT a.g, B.S, COUNT(*) FROM gs a JOIN gs b ON b.id = a.id + 1 GROUP BY a.g, b.s HAVING MAX(a.id) > 10 AND b.f > 0.5 ORDER BY a.g, b.s",
+		"SELECT a.g * 10 + 1 AS k, CONCAT(b.h, '/', a.s) AS t, SUM(b.n) FROM gs a JOIN gs b ON b.id = a.n * 7 GROUP BY a.g, b.h, a.s HAVING t <> 'a/5' ORDER BY b.d DESC, k, t",
+		"SELECT n, a.g, MIN(b.h) AS m FROM gs a JOIN gs b ON b.g = a.g AND b.id = a.id + 13 WHERE a.id < 2500 GROUP BY a.g, n HAVING m IS NOT NULL ORDER BY a.g, 1",
+		"SELECT a.g, (SELECT COUNT(*) FROM gs c WHERE c.g = a.g AND c.id < 50), COUNT(*) FROM gs a JOIN gs b ON b.id = a.id + 1 WHERE a.id < 1000 GROUP BY a.g",
+		"SELECT a.g, a.id * 2 + b.n, COALESCE(b.s, a.h), COUNT(*) FROM gs a JOIN gs b ON b.id = a.id + 3 GROUP BY a.g ORDER BY a.g",
+		"SELECT g, MAX(b.d), COUNT(*) FROM gs a JOIN gs b USING (g, h) WHERE a.id < 300 AND b.id < 300 GROUP BY g ORDER BY g",
 	}
 	run := func() []string {
 		var out []string
@@ -89,6 +99,22 @@ func TestGroupStreamingMatchesFullPass(t *testing.T) {
 		out = append(out, rowsToStr(t, db, sess, queries[0]), rowsToStr(t, db, sess, queries[1]))
 		mustExec(t, db, sess, "ROLLBACK")
 		return out
+	}
+	// Joined first rows keep only the columns read unless a name cannot
+	// be placed (here a star).
+	for _, c := range []struct {
+		q      string
+		pruned bool
+	}{
+		{"SELECT a.g, SUM(b.n) / COUNT(*), MAX(a.id) - MIN(b.id), COUNT(DISTINCT b.h) + 1 FROM gs a JOIN gs b ON b.id = a.id + 1 WHERE a.id < 4000 GROUP BY a.g", true},
+		{"SELECT a.g, B.S, COUNT(*) AS c FROM gs a JOIN gs b ON b.id = a.id + 1 GROUP BY a.g, b.s HAVING c > 1 AND b.f > 0.5", true},
+		{"SELECT a.*, COUNT(*) FROM gs a JOIN gs b ON b.id = a.id + 1 GROUP BY a.id", false},
+	} {
+		before := catalog.JoinGroupsPruned()
+		rowsToStr(t, db, sess, c.q)
+		if got := catalog.JoinGroupsPruned() > before; got != c.pruned {
+			t.Errorf("%s: first rows pruned %v, want %v", c.q, got, c.pruned)
+		}
 	}
 	streamed := run()
 	restore := catalog.SetGroupStreaming(false)

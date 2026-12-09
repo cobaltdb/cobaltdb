@@ -2,6 +2,9 @@ package catalog
 
 import (
 	"fmt"
+	"reflect"
+	"strings"
+	"sync/atomic"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
@@ -14,7 +17,99 @@ import (
 // into its groups row by row and dropped: memory follows the groups, each
 // keeping its first joined row (non-aggregate items, HAVING, the group
 // order) and its accumulators. Rows reach each group in the order of the
-// full pass, so results, float sums included, are the same.
+// full pass, so results, float sums included, are the same. A first row
+// keeps only the joined columns something reads from it
+// (joinFirstRowColumns), the others NULL: whole joined rows of two wide
+// tables cost ~800 MB for 470K groups.
+
+// joinGroupsPruned counts streamed grouped joins whose first rows kept
+// only some columns.
+var joinGroupsPruned atomic.Int64
+
+// JoinGroupsPruned returns how many streamed grouped joins kept only the
+// columns read of their groups' first rows so far.
+func JoinGroupsPruned() int64 { return joinGroupsPruned.Load() }
+
+// joinFirstRowColumns marks the joined columns a group's first row must
+// keep: every column whose name the non-aggregate items, HAVING or GROUP
+// BY mention (a grouped ORDER BY reads hidden select items) (by name alone, whatever the qualifier, so extra
+// columns may be kept but none is missed; joined lookups match names
+// case-insensitively). nil keeps every column: a star, NATURAL or USING
+// joins (coalesced columns), an item without an expression, or a name that
+// is neither a joined column nor a select alias.
+func joinFirstRowColumns(stmt *query.SelectStmt, selectCols []selectColInfo, specs []groupBySpec, allColumns []ColumnDef) []bool {
+	if selectHasStar(stmt) {
+		return nil
+	}
+	for _, j := range stmt.Joins {
+		if j.Natural || len(j.Using) > 0 {
+			return nil
+		}
+	}
+	byName := make(map[string][]int, len(allColumns))
+	for i, col := range allColumns {
+		n := strings.ToLower(col.Name)
+		byName[n] = append(byName[n], i)
+	}
+	aliases := make(map[string]bool)
+	for _, col := range stmt.Columns {
+		if ae, ok := col.(*query.AliasExpr); ok {
+			aliases[strings.ToLower(ae.Alias)] = true
+		}
+	}
+	keep := make([]bool, len(allColumns))
+	all := false
+	mark := func(name string) {
+		n := strings.ToLower(name)
+		idxs, ok := byName[n]
+		if !ok {
+			if dot := strings.LastIndexByte(n, '.'); dot >= 0 {
+				idxs, ok = byName[n[dot+1:]]
+			}
+		}
+		if !ok && !aliases[n] {
+			all = true
+		}
+		for _, i := range idxs {
+			keep[i] = true
+		}
+	}
+	visit := func(e query.Expression) {
+		if e != nil {
+			visitColumnNames(reflect.ValueOf(e), 0, mark)
+		}
+	}
+	for i, ci := range selectCols {
+		if ci.isAggregate {
+			continue
+		}
+		if idxs, ok := byName[strings.ToLower(ci.name)]; ok {
+			for _, j := range idxs {
+				keep[j] = true
+			}
+		}
+		expr := selectItemExpr(stmt, ci, i)
+		if expr == nil && ci.sourceExpr == nil {
+			return nil
+		}
+		visit(expr)
+		visit(ci.sourceExpr)
+	}
+	visit(stmt.Having)
+	for _, spec := range specs {
+		if spec.index >= 0 && spec.index < len(keep) {
+			keep[spec.index] = true
+		}
+		visit(spec.expr)
+	}
+	for _, gb := range stmt.GroupBy {
+		visit(gb)
+	}
+	if all {
+		return nil
+	}
+	return keep
+}
 
 // joinGroupStreamable reports whether a grouped join may stream.
 func (c *Catalog) joinGroupStreamable(stmt *query.SelectStmt, selectCols []selectColInfo) bool {
@@ -33,6 +128,8 @@ func (c *Catalog) streamJoinGroups(stmt *query.SelectStmt, pushed joinFilters, a
 	firstRows = make(map[string][][]interface{})
 	states = make(map[string]*groupState)
 	var g *groupFolder
+	var keep []bool
+	var masked []interface{} // a new group's row, the columns not kept NULL
 	mainCols, err = c.eachJoinedBatch(stmt, pushed, args, chain, func(b joinedBatch) error {
 		if g == nil {
 			allColumns = b.cols
@@ -44,6 +141,10 @@ func (c *Catalog) streamJoinGroups(stmt *query.SelectStmt, pushed joinFilters, a
 				main = len(allColumns)
 			}
 			specs = c.joinGroupBySpecs(stmt, allColumns[:main], allColumns)
+			keep = joinFirstRowColumns(stmt, selectCols, specs, allColumns)
+			if keep != nil {
+				joinGroupsPruned.Add(1)
+			}
 			folderCols, embedded, _ := withEmbeddedAggregates(stmt, selectCols)
 			argCols := make([]int, len(folderCols))
 			for i, ci := range folderCols {
@@ -79,7 +180,17 @@ func (c *Catalog) streamJoinGroups(stmt *query.SelectStmt, pushed joinFilters, a
 			key := c.joinGroupKey(row, specs, allColumns, args)
 			st := states[key]
 			if st == nil {
-				st = g.newState(row, key)
+				first := row
+				if keep != nil {
+					masked = append(masked[:0], row...)
+					for i := range masked {
+						if i >= len(keep) || !keep[i] {
+							masked[i] = nil
+						}
+					}
+					first = masked
+				}
+				st = g.newState(first, key)
 				states[key] = st
 				firstRows[key] = [][]interface{}{st.first}
 				order = append(order, key)

@@ -202,43 +202,12 @@ func detachRow(row []interface{}, keep []bool) []interface{} {
 func firstRowColumns(table *TableDef, stmt *query.SelectStmt, selectCols []selectColInfo, specs []groupBySpec) []bool {
 	keep := make([]bool, len(table.Columns))
 	all := false
-	mark := func(name string) {
-		if idx := table.GetColumnIndex(name); idx >= 0 {
-			keep[idx] = true
-		}
-	}
-	var visit func(v reflect.Value, depth int)
-	visit = func(v reflect.Value, depth int) {
-		if all || depth > 64 || !v.IsValid() {
-			return
-		}
-		switch v.Kind() {
-		case reflect.Pointer, reflect.Interface:
-			if v.IsNil() {
-				return
+	visit := func(v reflect.Value, depth int) {
+		visitColumnNames(v, depth, func(name string) {
+			if idx := table.GetColumnIndex(name); idx >= 0 {
+				keep[idx] = true
 			}
-			switch x := v.Interface().(type) {
-			case *query.Identifier:
-				mark(x.Name)
-				return
-			case *query.QualifiedIdentifier:
-				mark(x.Column)
-				return
-			case *query.StarExpr:
-				return // COUNT(*) reads no column; a SELECT * item has its own index
-			}
-			visit(v.Elem(), depth+1)
-		case reflect.Struct:
-			for i := 0; i < v.NumField(); i++ {
-				if v.Type().Field(i).IsExported() {
-					visit(v.Field(i), depth+1)
-				}
-			}
-		case reflect.Slice, reflect.Array:
-			for i := 0; i < v.Len(); i++ {
-				visit(v.Index(i), depth+1)
-			}
-		}
+		})
 	}
 	for i, ci := range selectCols {
 		if ci.isAggregate {
@@ -272,6 +241,42 @@ func firstRowColumns(table *TableDef, stmt *query.SelectStmt, selectCols []selec
 		return nil
 	}
 	return keep
+}
+
+// visitColumnNames calls mark with every column name an expression names
+// (an identifier's name, a qualified identifier's column), subqueries
+// included. COUNT(*)'s star names none.
+func visitColumnNames(v reflect.Value, depth int, mark func(string)) {
+	if depth > 64 || !v.IsValid() {
+		return
+	}
+	switch v.Kind() {
+	case reflect.Pointer, reflect.Interface:
+		if v.IsNil() {
+			return
+		}
+		switch x := v.Interface().(type) {
+		case *query.Identifier:
+			mark(x.Name)
+			return
+		case *query.QualifiedIdentifier:
+			mark(x.Column)
+			return
+		case *query.StarExpr:
+			return // COUNT(*) reads no column; a SELECT * item has its own index
+		}
+		visitColumnNames(v.Elem(), depth+1, mark)
+	case reflect.Struct:
+		for i := 0; i < v.NumField(); i++ {
+			if v.Type().Field(i).IsExported() {
+				visitColumnNames(v.Field(i), depth+1, mark)
+			}
+		}
+	case reflect.Slice, reflect.Array:
+		for i := 0; i < v.Len(); i++ {
+			visitColumnNames(v.Index(i), depth+1, mark)
+		}
+	}
 }
 
 // groupFolder folds rows into their groups' accumulators, in row order, as

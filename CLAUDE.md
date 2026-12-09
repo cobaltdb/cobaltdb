@@ -2963,7 +2963,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   Grouped joins with streamable aggregates fold each batch into their
   groups (`streamJoinGroups`, `catalog_join_group_stream.go`, on
   `eachJoinedBatch`; `groupFolder` is shared with single-table
-  streaming; each group keeps its first joined row, detached).
+  streaming; each group keeps its first joined row, detached, with only
+  the columns whose names the non-aggregate items, HAVING or GROUP BY
+  mention, the others NULL: `joinFirstRowColumns`, which keeps all for a
+  star, NATURAL/USING or a name it cannot place; `JoinGroupsPruned`,
+  `TestGroupStreamingMatchesFullPass`; join groups do not spill yet).
   `TestJoinPushdownMatchesUnscreenedJoin` compares both with
   `SetJoinPushdown(false)` and `SetJoinBatching(false)`. `BTree.GetMany` reads
   keys the same way (`getMany`; scanTableRows' index candidates, a chunk
