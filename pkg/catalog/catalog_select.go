@@ -3153,6 +3153,49 @@ func (cat *Catalog) applyOuterQueryAggregates(stmt *query.SelectStmt, filteredRo
 
 }
 
+// expandedOrderPositions gives back the positions of ORDER BY keys that
+// resolvePositionalRefs turned into a select item's own node, when a star
+// precedes items in the select list (#92). The position n named written
+// item n, but MySQL counts positions over the expanded columns: SELECT
+// x.*, 'a' FROM (SELECT v, w ...) x ORDER BY 2 sorts by the star's w, not
+// by 'a'. A key that is item i's node (or the n + 0 wrapper of a number
+// item, starredItemSlot) becomes the number i + 1 again, which the
+// projection's positional ORDER BY resolves over the expanded columns.
+// Other keys, aliases and expressions included, are new nodes and stay.
+func expandedOrderPositions(stmt *query.SelectStmt) *query.SelectStmt {
+	if len(stmt.OrderBy) == 0 {
+		return stmt
+	}
+	starAt := -1
+	for i, col := range stmt.Columns {
+		if _, ok := unaliased(col).(*query.StarExpr); ok {
+			starAt = i
+			break
+		}
+	}
+	if starAt < 0 {
+		return stmt
+	}
+	var orderBy []*query.OrderByExpr
+	for k, ob := range stmt.OrderBy {
+		i := starredItemSlot(stmt, ob.Expr, len(stmt.Columns))
+		if _, ordinal := query.OrdinalPosition(ob.Expr); ordinal || i <= starAt {
+			continue // a kept number, a star, or an item before the stars
+		}
+		if orderBy == nil {
+			orderBy = append([]*query.OrderByExpr(nil), stmt.OrderBy...)
+		}
+		pos := &query.NumberLiteral{Value: float64(i + 1), Raw: strconv.Itoa(i + 1)}
+		orderBy[k] = &query.OrderByExpr{Expr: pos, Desc: ob.Desc, NullsFirst: ob.NullsFirst, NullsSpecified: ob.NullsSpecified}
+	}
+	if orderBy == nil {
+		return stmt
+	}
+	cp := *stmt
+	cp.OrderBy = orderBy
+	return &cp
+}
+
 // starredItemSlot is outerItemSlot for a select list with stars, given
 // before they were expanded (#86). resolvePositionalRefs resolves ORDER BY
 // n over that list: a position naming a star or past the list's end stays
@@ -3220,6 +3263,7 @@ func outerItemSlot(stmt *query.SelectStmt, expr query.Expression, width int) int
 
 // applyOuterQueryProjection handles the non-aggregate projection path of applyOuterQuery.
 func (cat *Catalog) applyOuterQueryProjection(stmt *query.SelectStmt, filteredRows [][]interface{}, viewCols []string, columns []ColumnDef, args []interface{}) ([]string, [][]interface{}, error) {
+	stmt = expandedOrderPositions(stmt)
 	// Project columns
 	var returnCols []string
 	var resultRows [][]interface{}
