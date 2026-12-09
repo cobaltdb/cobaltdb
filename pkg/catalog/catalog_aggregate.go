@@ -1632,12 +1632,29 @@ func groupByOrderIndex(selectCols []selectColInfo, nameToIndex map[string]int, o
 			colName += "*)"
 		}
 	case *query.QualifiedIdentifier:
+		// A qualified name is the table's column, never a select alias
+		// (#85): SELECT v AS w, w AS v ... GROUP BY t.v, t.w ORDER BY t.w
+		// sorts by the groups' w. A select item reading that column
+		// provides it under any name.
+		for i, ci := range selectCols {
+			if !ci.isAggregate && ci.sourceExpr != nil && readsQualifiedColumn(ci.sourceExpr, e) {
+				return i
+			}
+		}
 		// Same-named columns of different tables (t1.s, t2.s) share one
 		// name in nameToIndex; match the table first.
 		for i, ci := range selectCols {
-			if !ci.isAggregate && strings.EqualFold(ci.name, e.Column) && strings.EqualFold(ci.tableName, e.Table) {
+			if !ci.isAggregate && strings.EqualFold(ci.name, e.Column) && strings.EqualFold(ci.tableName, e.Table) && ci.sourceExpr == nil {
 				return i
 			}
+		}
+		// A column named like the key but read from another expression
+		// is an alias: the key reads the hidden column computed per group.
+		if idx, ok := nameToIndex[toUpperFast(e.Column)]; ok && selectCols[idx].sourceExpr != nil && !readsQualifiedColumn(selectCols[idx].sourceExpr, e) {
+			if idx, ok := nameToIndex[toUpperFast(hiddenGroupOrderByName(k))]; ok {
+				return idx
+			}
+			return -1
 		}
 		colName = e.Column
 	case *query.NumberLiteral:
@@ -1668,6 +1685,19 @@ func groupByOrderIndex(selectCols []selectColInfo, nameToIndex map[string]int, o
 		}
 	}
 	return idx
+}
+
+// readsQualifiedColumn reports whether a select item (alias removed) is a
+// reference to the column key names: the same column, qualified by the
+// same table or not qualified.
+func readsQualifiedColumn(item query.Expression, key *query.QualifiedIdentifier) bool {
+	switch src := item.(type) {
+	case *query.Identifier:
+		return strings.EqualFold(src.Name, key.Column)
+	case *query.QualifiedIdentifier:
+		return strings.EqualFold(src.Column, key.Column) && strings.EqualFold(src.Table, key.Table)
+	}
+	return false
 }
 
 // addHiddenGroupOrderByExprs adds a hidden result column for every ORDER BY
