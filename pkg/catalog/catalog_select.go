@@ -2958,6 +2958,7 @@ func outerQueryColumns(stmt *query.SelectStmt, viewCols []string, collations []s
 
 // applyOuterQueryAggregates handles the aggregate/GROUP BY path of applyOuterQuery.
 func (cat *Catalog) applyOuterQueryAggregates(stmt *query.SelectStmt, filteredRows [][]interface{}, columns []ColumnDef, args []interface{}) ([]string, [][]interface{}, error) {
+	written := stmt // ORDER BY positions count over this list (starredItemSlot)
 	stmt, err := groupedResultStars(stmt, columns)
 	if err != nil {
 		return nil, nil, err
@@ -3087,7 +3088,11 @@ func (cat *Catalog) applyOuterQueryAggregates(stmt *query.SelectStmt, filteredRo
 		slots := make([]int, len(stmt.OrderBy))
 		for k, ob := range stmt.OrderBy {
 			folds[k] = cat.exprFolds(ob.Expr, columns)
-			slots[k] = outerItemSlot(stmt, ob.Expr, len(returnCols))
+			if written != stmt {
+				slots[k] = starredItemSlot(written, ob.Expr, len(returnCols))
+			} else {
+				slots[k] = outerItemSlot(stmt, ob.Expr, len(returnCols))
+			}
 		}
 		keys := make([][]interface{}, len(resultRows))
 		for i := range resultRows {
@@ -3136,6 +3141,39 @@ func (cat *Catalog) applyOuterQueryAggregates(stmt *query.SelectStmt, filteredRo
 
 	return returnCols, resultRows, nil
 
+}
+
+// starredItemSlot is outerItemSlot for a select list with stars, given
+// before they were expanded (#86). resolvePositionalRefs resolves ORDER BY
+// n over that list: a position naming a star or past the list's end stays
+// the number n, and one naming item n is that item's own node. MySQL
+// counts positions over the expanded columns, so both name result column
+// n - 1: SELECT x.*, x.v FROM (SELECT v, w ...) x ... ORDER BY 2 sorts by
+// the star's w, not by x.v. Positions past the expanded width were
+// refused before (checkOrdinalRefsOver).
+func starredItemSlot(written *query.SelectStmt, expr query.Expression, width int) int {
+	if n, ok := query.OrdinalPosition(expr); ok {
+		if n >= 1 && n <= width {
+			return n - 1
+		}
+		return -1
+	}
+	// A number item comes back wrapped as n + 0 (notAnOrdinal) around
+	// its own literal.
+	inner := expr
+	if be, ok := expr.(*query.BinaryExpr); ok && be.Operator == query.TokenPlus {
+		if z, ok := be.Right.(*query.NumberLiteral); ok && z.Raw == "0" {
+			if _, ok := be.Left.(*query.NumberLiteral); ok {
+				inner = be.Left
+			}
+		}
+	}
+	for i, col := range written.Columns {
+		if i < width && (unaliased(col) == expr || unaliased(col) == inner) {
+			return i
+		}
+	}
+	return -1
 }
 
 // outerItemSlot returns the result column of the select item whose column
