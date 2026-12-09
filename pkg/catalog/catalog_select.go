@@ -2964,6 +2964,16 @@ func (cat *Catalog) applyOuterQueryAggregates(stmt *query.SelectStmt, filteredRo
 		return nil, nil, err
 	}
 	returnCols := outerAggregateColumnNames(stmt)
+	if written != stmt {
+		// The engine names unaliased items after their text only when the
+		// result is as wide as the written select list (resultColumnNames),
+		// which a star widened: name them here (#88).
+		for i, text := range stmt.ColumnText {
+			if text != "" && i < len(returnCols) {
+				returnCols[i] = text
+			}
+		}
+	}
 
 	// Group rows if GROUP BY is present
 	type rowGroup struct {

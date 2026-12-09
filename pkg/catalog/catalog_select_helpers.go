@@ -177,27 +177,44 @@ func (cat *Catalog) handleCTEResult(stmt *query.SelectStmt, args []interface{}, 
 // replaced by the result's columns (a copy when one is replaced): the
 // window path over a derived result or CTE evaluates items one by one,
 // and a star failed with "invalid use of star expression".
+//
+// The item texts (ColumnText) are expanded with them, a star's columns
+// taking no text, so an unaliased item after a star keeps its name (#88).
 func expandResultStars(stmt *query.SelectStmt, cols []string) *query.SelectStmt {
 	var out []query.Expression
+	var texts []string
+	hasText := len(stmt.ColumnText) == len(stmt.Columns)
+	keep := func(i int) {
+		out = append(out, stmt.Columns[i])
+		if hasText {
+			texts = append(texts, stmt.ColumnText[i])
+		}
+	}
 	for i, col := range stmt.Columns {
 		star, ok := col.(*query.StarExpr)
 		if !ok {
 			if out != nil {
-				out = append(out, col)
+				keep(i)
 			}
 			continue
 		}
 		if star.Table != "" && stmt.From != nil && !strings.EqualFold(star.Table, stmt.From.Alias) && !strings.EqualFold(star.Table, stmt.From.Name) {
 			if out != nil {
-				out = append(out, col)
+				keep(i)
 			}
 			continue
 		}
 		if out == nil {
 			out = append(make([]query.Expression, 0, len(stmt.Columns)+len(cols)), stmt.Columns[:i]...)
+			if hasText {
+				texts = append(make([]string, 0, len(stmt.Columns)+len(cols)), stmt.ColumnText[:i]...)
+			}
 		}
 		for _, name := range cols {
 			out = append(out, &query.Identifier{Name: name})
+			if hasText {
+				texts = append(texts, "")
+			}
 		}
 	}
 	if out == nil {
@@ -205,6 +222,7 @@ func expandResultStars(stmt *query.SelectStmt, cols []string) *query.SelectStmt 
 	}
 	cp := *stmt
 	cp.Columns = out
+	cp.ColumnText = texts
 	return &cp
 }
 
