@@ -2470,10 +2470,18 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   set built once per call (`EvalInList` through `query.InListEvaluator`,
   keyed by the InExpr and the args slice), and `col IN (SELECT ...)` is served by col's index
   (`inSubqueryIndexKeys`); otherwise a cached result of 32+ rows is
-  probed through `inValueSet` (keys "s:"/"n:"/"v:" cover every way
-  `compareValues` can find two values equal; candidates are confirmed;
-  an all-int64 result is `inValueSet.ints`, an int64 looked up directly,
-  the keys built on the first other lookup, `keyedIndex`; a table scan
+  probed through `inValueSet` (values kept under `inValueKeys` and
+  looked up by `inLookupKeys`, which share a key for every way
+  `predicateCompare`/`compareValues` can find two values equal: "s:",
+  "n:", "v:", "w:" for dates against date-times and TIME texts,
+  `stringEqualityKey`, and "t:" for a non-numeric string's leading
+  number, looked up by numbers only, since strings starting with a
+  letter all lead with 0; `TestInValueKeysFindEveryEqualValue`;
+  candidates are confirmed; an all-int64 result is `inValueSet.ints`,
+  sorted, searched for an int64, the keys built on the first other
+  lookup, `keyedIndex`; an IN subquery's result is read through a row
+  sink and keeps only its first column's values, `runInSubquery`,
+  `catalog_in_subquery.go`, `TestInSubqueryValuesStream`; a table scan
   whose projection is not the identity keeps only the projected values,
   detached, reusing the decoded row and string slots: `narrow` in
   `scanTableRows`' fast path; with window functions and no RLS the rows

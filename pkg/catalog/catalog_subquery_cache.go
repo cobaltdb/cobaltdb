@@ -1,7 +1,9 @@
 package catalog
 
 import (
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/cobaltdb/cobaltdb/pkg/query"
@@ -26,9 +28,6 @@ type subqueryResult struct {
 	setOnce sync.Once
 	set     *inValueSet
 
-	foldedMu sync.Mutex
-	folded   map[foldKind]*inValueSet // sets of folded values, for case-insensitive IN
-
 	rowIdxOnce sync.Once
 	rowIdx     *rowInIndex
 }
@@ -36,6 +35,7 @@ type subqueryResult struct {
 type subqueryCache struct {
 	mu      sync.Mutex
 	results map[*query.SelectStmt]*subqueryResult
+	in      map[*query.SelectStmt]*inSubqueryResult // IN subqueries (catalog_in_subquery.go)
 	inLists map[*query.InExpr]*inListSet
 	adhoc   map[string]*adhocProbe            // statement indexes (catalog_adhoc_index.go)
 	exists  map[*query.SelectStmt]*existsPlan // EXISTS semi-joins (catalog_exists_semijoin.go)
@@ -177,17 +177,18 @@ func (c *Catalog) runSubqueryResult(q, resolved *query.SelectStmt, args []interf
 // ('5' and 5) compare as before.
 //
 // A result of integers only (ids: `id IN (SELECT user_id ...)`) is held as
-// a set of int64, which an int64 looked up reads directly (compareValues
-// compares two int64 exactly); the keyed index is built from the rows only
-// when another type is looked up. Keyed, a value took three key strings
-// and map entries: 1M ids held 210 MB.
+// a sorted slice of int64, which an int64 looked up searches directly
+// (compareValues compares two int64 exactly); the keyed index is built
+// from it only when another type is looked up. Keyed, a value took three
+// key strings and map entries: 1M ids held 210 MB (a map of int64, 34 MB;
+// the slice, 8 MB).
 type inValueSet struct {
 	byKey   map[string][]interface{}
 	hasNull bool
 
-	ints  map[int64]struct{} // every non-NULL value, when all are int64
-	rows  [][]interface{}    // ints: the values, for byKey
-	keyed sync.Once
+	intsOnly bool    // every non-NULL value is an int64
+	ints     []int64 // intsOnly: the values, sorted, without repeats
+	keyed    sync.Once
 }
 
 // minInValueSetRows is the result size from which IN builds a value set.
@@ -201,106 +202,38 @@ func (r *subqueryResult) valueSet() *inValueSet {
 }
 
 func newSubqueryValueSet(rows [][]interface{}) *inValueSet {
-	s := &inValueSet{}
-	allInts := true
+	b := newInValues()
 	for _, row := range rows {
-		if len(row) == 0 || row[0] == nil {
-			continue
-		}
-		if _, ok := row[0].(int64); !ok {
-			allInts = false
-			break
-		}
+		b.addRow(row, false)
 	}
-	if allInts {
-		s.ints = make(map[int64]struct{}, len(rows))
-		for _, row := range rows {
-			if len(row) == 0 {
-				continue
-			}
-			if row[0] == nil {
-				s.hasNull = true
-				continue
-			}
-			s.ints[row[0].(int64)] = struct{}{}
-		}
-		s.rows = rows
-		return s
-	}
-	s.byKey = make(map[string][]interface{}, len(rows))
-	for _, row := range rows {
-		if len(row) == 0 {
-			continue
-		}
-		v := row[0]
-		if v == nil {
-			s.hasNull = true
-			continue
-		}
-		for _, k := range inValueKeys(v) {
-			s.byKey[k] = append(s.byKey[k], v)
-		}
-	}
-	return s
+	b.done()
+	return b.valueSet(foldNone)
 }
 
-// keyedIndex builds byKey from the rows of an integer set.
+// keyedIndex builds byKey from the values of an integer set.
 func (s *inValueSet) keyedIndex() {
 	s.keyed.Do(func() {
-		byKey := make(map[string][]interface{}, len(s.rows))
-		for _, row := range s.rows {
-			if len(row) == 0 || row[0] == nil {
-				continue
-			}
-			for _, k := range inValueKeys(row[0]) {
-				byKey[k] = append(byKey[k], row[0])
+		byKey := make(map[string][]interface{}, len(s.ints))
+		for _, i := range s.ints {
+			v := interface{}(i)
+			for _, k := range inValueKeys(v) {
+				byKey[k] = append(byKey[k], v)
 			}
 		}
 		s.byKey = byKey
 	})
 }
 
-// foldedValueSet is valueSet over values folded by fold (the caller folds
-// the value it looks up).
-func (r *subqueryResult) foldedValueSet(fold foldKind) *inValueSet {
-	r.foldedMu.Lock()
-	defer r.foldedMu.Unlock()
-	if s := r.folded[fold]; s != nil {
-		return s
-	}
-	{
-		s := &inValueSet{byKey: make(map[string][]interface{}, len(r.rows))}
-		for _, row := range r.rows {
-			if len(row) == 0 {
-				continue
-			}
-			if row[0] == nil {
-				s.hasNull = true
-				continue
-			}
-			v := fold.fold(row[0])
-			for _, k := range inValueKeys(v) {
-				s.byKey[k] = append(s.byKey[k], v)
-			}
-		}
-		if r.folded == nil {
-			r.folded = map[foldKind]*inValueSet{}
-		}
-		r.folded[fold] = s
-		return s
-	}
-}
-
 // contains reports whether some value equals v under compareValues.
 func (s *inValueSet) contains(v interface{}) bool {
-	if s.ints != nil {
+	if s.intsOnly {
 		if i, ok := v.(int64); ok {
-			_, hit := s.ints[i]
+			_, hit := slices.BinarySearch(s.ints, i)
 			return hit
 		}
 		s.keyedIndex()
 	}
-	for _, k := range inValueKeys(v) {
+	for _, k := range inLookupKeys(v) {
 		for _, cand := range s.byKey[k] {
 			if predicateCompare(v, cand) == 0 {
 				return true
@@ -310,37 +243,99 @@ func (s *inValueSet) contains(v interface{}) bool {
 	return false
 }
 
-// inValueKeys lists the keys under which compareValues can find v equal
-// to another value: as a string (two strings), as a number (two numbers,
-// including numeric strings) and as its text (the fallback comparison).
-func inValueKeys(v interface{}) []string {
+// inValueKeys lists the keys under which a value is kept so that every
+// value compareValues/predicateCompare can find equal to it looks it up
+// by one of its own keys (inLookupKeys): as a string (two strings), as a
+// number (two numbers, including numeric strings), as its text (the
+// fallback comparison: "v:" for other values, a string's "s:"), and, for
+// strings that compare equal without being the same text, by what they
+// share (stringEqualityKey).
+//
+// A non-numeric string equals a number as its leading number
+// (predicateCompare: 'abc' is found by 0). It is kept under "t:" + that
+// number, which only numbers look up: under the numbers' "n:" key, every
+// string starting with a letter shared "n:0", and a string looked up and
+// not found was compared with each of them (c IN (SELECT c ...) of 500K
+// strings ran for over ten minutes).
+func inValueKeys(v interface{}) []string { return valueKeys(v, false) }
+
+// inLookupKeys lists the keys to look v up by among values kept under
+// their inValueKeys.
+func inLookupKeys(v interface{}) []string { return valueKeys(v, true) }
+
+func valueKeys(v interface{}, lookup bool) []string {
 	if b, ok := v.(bool); ok {
 		v = int64(0)
 		if b {
 			v = int64(1)
 		}
 	}
-	keys := make([]string, 0, 4)
-	if s, ok := toString(v); ok {
+	keys := make([]string, 0, 5)
+	s, isStr := toString(v)
+	if isStr {
 		keys = append(keys, "s:"+s)
-		// A non-numeric string equals a number as its leading number
-		// (predicateCompare): 'abc' is found by 0.
 		if _, isNum := toFloat64(v); !isNum {
 			if n, ok := toFloat64(quietArithmeticOperand(v)); ok {
 				if n == 0 {
 					n = 0 // -0
 				}
-				keys = append(keys, "n:"+strconv.FormatFloat(n, 'g', -1, 64))
+				prefix := "t:" // found by numbers
+				if lookup {
+					prefix = "n:" // finds numbers
+				}
+				keys = append(keys, prefix+strconv.FormatFloat(n, 'g', -1, 64))
 			}
 		}
+		if k := stringEqualityKey(s); k != "" {
+			keys = append(keys, k)
+		}
 	}
-	if f, ok := toFloat64(v); ok {
+	f, isNum := toFloat64(v)
+	if b, isBytes := v.([]byte); isBytes && !isNum {
+		// compareExact reads bytes as a number next to a DECIMAL.
+		if x, err := strconv.ParseFloat(strings.TrimSpace(string(b)), 64); err == nil {
+			f, isNum = x, true
+		}
+	}
+	if isNum {
 		if f == 0 {
 			f = 0 // -0
 		}
-		keys = append(keys, "n:"+strconv.FormatFloat(f, 'g', -1, 64))
+		n := strconv.FormatFloat(f, 'g', -1, 64)
+		keys = append(keys, "n:"+n)
+		if lookup && !isStr {
+			keys = append(keys, "t:"+n) // non-numeric strings of this leading number
+		}
 	}
-	return append(keys, "v:"+valueToString(v))
+	// The text fallback: a string's text is its "s:" key, so a string is
+	// kept under that one only (a second copy of every string held the
+	// keys of c IN (SELECT c ...) twice), and other values look strings
+	// up there too.
+	if isStr && !lookup {
+		return keys
+	}
+	t := valueToString(v)
+	if !isStr && lookup {
+		keys = append(keys, "s:"+t)
+	}
+	return append(keys, "v:"+t)
+}
+
+// stringEqualityKey is a key shared by the strings compareValues finds
+// equal to s although their text differs: a date and a date-time at its
+// midnight share the date (padDateAgainstDatetime), TIME texts their
+// seconds (compareLongTimes). It is "" for other strings.
+func stringEqualityKey(s string) string {
+	if len(s) >= 10 && isDateText(s) && (len(s) == 10 || isDatetimeText(s)) {
+		return "w:d" + s[:10]
+	}
+	if x, ok := timeTextSeconds(s); ok {
+		if x == 0 {
+			x = 0 // -0
+		}
+		return "w:t" + strconv.FormatFloat(x, 'g', -1, 64)
+	}
+	return ""
 }
 
 // subqueryChanged reports whether resolveOuterRefsInQueryWith substituted
@@ -395,16 +390,15 @@ func (c *Catalog) inSubqueryIndexKeys(tableName, colName string, q *query.Select
 	if subqueryChanged(q, c.resolveOuterRefsForSubquery(q, probe, table.Columns)) {
 		return nil, false, nil // correlated
 	}
-	cols, rows, err := c.runSubquery(q, q, args)
-	if err != nil || len(cols) != 1 || len(rows) > maxIndexedInSubqueryValues {
+	res, _, err := c.runInSubquery(q, q, args)
+	if err != nil || res.cols != 1 || res.vals.n > maxIndexedInSubqueryValues {
 		return nil, false, nil // the row evaluation reports errors
 	}
-	vals := make([]interface{}, 0, len(rows))
-	for _, r := range rows {
-		if len(r) > 0 && r[0] != nil {
-			vals = append(vals, r[0])
-		}
-	}
+	vals := make([]interface{}, 0, res.vals.n)
+	res.vals.each(func(v interface{}) bool {
+		vals = append(vals, v)
+		return true
+	})
 	return c.indexLookupValues(tableName, colName, vals)
 }
 
@@ -451,7 +445,7 @@ func (r *subqueryResult) rowIndex() *rowInIndex {
 // (a row can be listed more than once).
 func (idx *rowInIndex) candidates(v interface{}) [][]interface{} {
 	out := idx.nullHead
-	for _, k := range inValueKeys(v) {
+	for _, k := range inLookupKeys(v) {
 		out = append(out[:len(out):len(out)], idx.byKey[k]...)
 	}
 	return out

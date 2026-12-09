@@ -1480,30 +1480,26 @@ func (ctx *EvalContext) EvalInSubqueryFolded(val interface{}, q *query.SelectStm
 
 func (ctx *EvalContext) evalInSubquery(val interface{}, q *query.SelectStmt, not bool, fold foldKind) (interface{}, error) {
 	subq := ctx.Catalog.resolveOuterRefsForSubquery(q, ctx.Row, ctx.Columns)
-	res, cached, err := ctx.Catalog.runSubqueryResult(q, subq, ctx.Args)
+	res, cached, err := ctx.Catalog.runInSubquery(q, subq, ctx.Args)
 	if err != nil {
 		return false, err
 	}
-	cols, rows := res.cols, res.rows
 	// Only the first column would be compared; silently ignoring the rest
 	// returns rows the query does not ask for.
-	if len(cols) > 1 {
+	if res.cols > 1 {
 		return false, fmt.Errorf("Operand should contain 1 column(s)") //nolint:staticcheck // MySQL's message (1241)
 	}
 	// The subquery runs before the NULL check: x IN (empty set) is FALSE and
 	// x NOT IN (empty set) is TRUE even when x is NULL.
-	if len(rows) == 0 {
+	if res.vals.n == 0 {
 		return not, nil
 	}
 	if val == nil {
 		return nil, nil
 	}
 	val = fold.fold(val)
-	if cached && len(rows) >= minInValueSetRows {
-		set := res.valueSet()
-		if fold.on() {
-			set = res.foldedValueSet(fold)
-		}
+	if cached && res.vals.n >= minInValueSetRows {
+		set := res.valueSet(fold)
 		switch {
 		case set.contains(val):
 			return !not, nil
@@ -1512,22 +1508,15 @@ func (ctx *EvalContext) evalInSubquery(val interface{}, q *query.SelectStmt, not
 		}
 		return not, nil
 	}
-	hasNull := false
-	for _, row := range rows {
-		if len(row) == 0 {
-			continue
-		}
-		if row[0] == nil {
-			hasNull = true
-			continue
-		}
-		item := row[0]
-		item = fold.fold(item)
-		if predicateCompare(val, item) == 0 {
-			return !not, nil
-		}
-	}
-	if hasNull {
+	found := false
+	res.vals.each(func(item interface{}) bool {
+		found = predicateCompare(val, fold.fold(item)) == 0
+		return !found
+	})
+	switch {
+	case found:
+		return !not, nil
+	case res.vals.hasNull:
 		return nil, nil
 	}
 	return not, nil

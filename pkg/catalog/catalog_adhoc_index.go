@@ -154,7 +154,7 @@ func (c *Catalog) adhocIndexKeys(tableName string, where query.Expression, args 
 	}
 	val = idx.fold.fold(val)
 	var keys []string
-	for _, k := range inValueKeys(val) {
+	for _, k := range inLookupKeys(val) {
 		keys = append(keys, idx.keys[k]...)
 	}
 	return sortedUniqueKeys(keys), true

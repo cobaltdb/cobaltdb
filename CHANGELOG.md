@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `x IN (SELECT ...)` and `NOT IN` hold less memory and no longer slow to
+  a crawl over large text results. The subquery's rows are read a batch
+  at a time and only the values IN compares are kept, integers as a
+  sorted array instead of a hash map. Text values that start with a
+  letter were all filed under the same number key, so a text value that
+  was not in the set was compared with every one of them: on a 1M-row
+  table, `c IN (SELECT c FROM t WHERE id % 2 = 0)` over 500K strings ran
+  for more than ten minutes and now takes 6.4 s (peak memory 712 MB ->
+  512 MB), and `c NOT IN (SELECT ...)` of 1,000 strings went from 16.9 s
+  to 4.0 s. `id IN (SELECT id FROM t WHERE k > 100)` went from 272 MB to
+  104 MB.
 - `INTERSECT` and `EXCEPT` (with or without `ALL`) in derived tables,
   views and CTEs no longer hold both sides' rows in memory. The right
   side keeps only a key per distinct row with a count, and the left
