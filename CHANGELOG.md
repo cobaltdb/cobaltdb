@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A top-level `INTERSECT` or `EXCEPT` [ALL] no longer holds both sides'
+  rows: the right side is kept as one key per distinct row with a count,
+  and the left rows go to the client as they are read (the ALL forms hold
+  each distinct left row once). On a 1M-row table, peak memory of
+  `SELECT k FROM t INTERSECT SELECT id FROM t` went from 440 MB to
+  230 MB, `EXCEPT` from 344 MB to 209 MB, `INTERSECT ALL` from 499 MB to
+  363 MB, and an `EXCEPT ALL` of 120-character strings from 757 MB to
+  365 MB.
 - A derived table that groups a join, such as
   `SELECT COUNT(*) FROM (SELECT a.id, COUNT(*) ... FROM t a JOIN t b ...
   GROUP BY a.id) d`, now passes its groups to the outer query a batch at

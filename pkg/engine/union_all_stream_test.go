@@ -63,7 +63,7 @@ func TestUnionAllStreamsLargeResults(t *testing.T) {
 		// Case-insensitive columns compare folded.
 		{"SELECT c FROM other UNION SELECT name FROM other", true},
 		{"SELECT name FROM other UNION SELECT c FROM other", true},
-		{"SELECT id FROM big INTERSECT SELECT id FROM other", false},
+		{"SELECT id FROM big INTERSECT SELECT id FROM other", true},
 		{"SELECT id FROM big UNION ALL SELECT id FROM other ORDER BY id DESC", false},
 	}
 	spills := catalog.UnionSpillCount()

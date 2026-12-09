@@ -2195,8 +2195,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   it reruns on a read snapshot and streams (`streamSink`). Rows reach the
   client while the statement runs, so the scan must not hold c.mu, and a
   statement that already sent rows is never rerun. A top-level UNION
-  [ALL] chain (no ORDER BY below or at the top; no INTERSECT/EXCEPT)
-  streams the same way (`executeUnionStreamed`, `union_stream.go`):
+  [ALL] chain (no ORDER BY below or at the top), or an INTERSECT/EXCEPT
+  [ALL] of such chains at the top, streams the same way (`executeUnionStreamed`, `union_stream.go`):
   branch probes, then every branch on one snapshot, each row converted
   by its path's nodes (`unionBranch.convert`: `setOpConv` text
   conversions and `widenSetOpDates`; a branch under a UNION (distinct)
@@ -2206,7 +2206,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   only when every node's sides are typed by declared
   types (`unionStreamMeta`); small ones are combined from the probes
   (`unionOf`, which `executeUnionOnce` shares; `SetUnionAllStreaming`,
-  `TestUnionAllStreamsLargeResults`). Joins stream too
+  `TestUnionAllStreamsLargeResults`). At a top INTERSECT/EXCEPT
+  (`setOpStream`) `convert` stops after that node's conversions: the
+  right side's branches run first and leave a `RowKeySet` with a count
+  per key (`Index`/`Find`), and the left rows are looked up as read and
+  sent, or for the ALL forms held once per distinct row
+  (`catalog.RowHold`) and sent at the end in MySQL's order
+  (`TestTopLevelSetOpsStream`). Joins stream too
   (`streamJoin`, `catalog_join_stream.go`: no ORDER BY, DISTINCT,
   aggregates, windows or RLS; each `eachJoinedBatch` batch projected):
   a client sink (`BindClientRowSink`, the engine's) gets the rows through

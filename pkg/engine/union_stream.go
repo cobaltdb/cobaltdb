@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync/atomic"
 
 	"github.com/cobaltdb/cobaltdb/pkg/catalog"
@@ -33,6 +34,15 @@ import (
 // DATE widening), which keeps a hash per key in memory and the keys in a
 // scratch file past the union spill budget. SELECT id FROM t UNION SELECT
 // id FROM t LIMIT 3 over 1M rows held both sides (382 MB).
+//
+// An INTERSECT or EXCEPT [ALL] at the top of the chain (its sides SELECTs
+// or UNION [ALL] chains) is streamed too (streamSetOp): the right side's
+// branches run first and leave only a key set with a count per key
+// (RowKeySet), then the left side's rows are looked up as they are read.
+// INTERSECT and EXCEPT send a row as it passes; the ALL forms hold each
+// distinct left row once (RowHold) with its count and send them at the
+// end in MySQL's order (allSetOpRows). SELECT k FROM t INTERSECT SELECT
+// id FROM t over 1M rows held both sides (442 MB).
 
 var unionStreamOff atomic.Bool
 
@@ -45,10 +55,11 @@ func SetUnionAllStreaming(on bool) func() {
 }
 
 // unionChainStreamable reports whether stmt is a UNION [ALL] chain of
-// SELECTs that can be sent as read: no ORDER BY, LIMIT or OFFSET below
-// the top, no locking or INTO branches.
+// SELECTs, or an INTERSECT or EXCEPT [ALL] of such chains, that can be
+// sent as read: no ORDER BY, LIMIT or OFFSET below the top, no locking or
+// INTO branches.
 func unionChainStreamable(stmt *query.UnionStmt, top bool) bool {
-	if stmt.Op != query.SetOpUnion || len(stmt.OrderBy) > 0 {
+	if (stmt.Op != query.SetOpUnion && !top) || len(stmt.OrderBy) > 0 {
 		return false
 	}
 	if !top && (stmt.Limit != nil || stmt.Offset != nil) {
@@ -116,7 +127,10 @@ type unionBranch struct {
 }
 
 // convert converts one of the branch's rows in place as the combination
-// does; keep is false for a row a UNION (distinct) drops as a repeat.
+// does; keep is false for a row a UNION (distinct) drops as a repeat. At
+// an INTERSECT or EXCEPT (the top of the chain) it stops after the node's
+// text conversions, where the held result keys its rows: streamSetOp
+// looks the row up and widens its dates.
 func (b *unionBranch) convert(row []interface{}) (keep bool, err error) {
 	if len(b.declTypes) > 0 {
 		widenSetOpDates([][]interface{}{row}, b.declTypes)
@@ -126,6 +140,9 @@ func (b *unionBranch) convert(row []interface{}) (keep bool, err error) {
 			if cv.right == step.right {
 				cv.convertRow(row)
 			}
+		}
+		if step.node.stmt.Op != query.SetOpUnion {
+			return true, nil
 		}
 		if i == b.dedupeAt {
 			if fresh, err := step.node.set.Add(row); err != nil || !fresh {
@@ -205,7 +222,7 @@ func (db *DB) executeUnionStreamed(ctx context.Context, stmt *query.UnionStmt, a
 		b.declTypes = samples[b.stmt].declTypes
 		b.dedupeAt = -1
 		for i, step := range b.path {
-			if !step.node.stmt.All {
+			if step.node.stmt.Op == query.SetOpUnion && !step.node.stmt.All {
 				b.dedupeAt = i
 			}
 		}
@@ -262,12 +279,9 @@ func (db *DB) executeUnionStreamed(ctx context.Context, stmt *query.UnionStmt, a
 		}
 	}
 	var skipped, sent int64
-	send := func(b *unionBranch, row []interface{}) error {
+	out := func(row []interface{}) error {
 		if limit >= 0 && sent >= limit {
 			return errUnionStreamDone
-		}
-		if keep, err := b.convert(row); err != nil || !keep {
-			return err
 		}
 		if skipped < offset {
 			skipped++
@@ -278,6 +292,25 @@ func (db *DB) executeUnionStreamed(ctx context.Context, stmt *query.UnionStmt, a
 		}
 		sent++
 		return nil
+	}
+	send := func(b *unionBranch, row []interface{}) error {
+		if limit >= 0 && sent >= limit {
+			return errUnionStreamDone
+		}
+		if keep, err := b.convert(row); err != nil || !keep {
+			return err
+		}
+		return out(row)
+	}
+	var setOp *setOpStream
+	if stmt.Op != query.SetOpUnion {
+		setOp = db.newSetOpStream(nodeOf[stmt], out)
+		defer setOp.close()
+		send = setOp.take
+		// The right side's keys first: the left rows are looked up in them.
+		slices.SortStableFunc(branches, func(a, b *unionBranch) int {
+			return boolOrder(!a.path[len(a.path)-1].right, !b.path[len(b.path)-1].right)
+		})
 	}
 	for _, b := range branches {
 		if limit >= 0 && sent >= limit {
@@ -313,7 +346,157 @@ func (db *DB) executeUnionStreamed(ctx context.Context, stmt *query.UnionStmt, a
 			}
 		}
 	}
+	if setOp != nil {
+		if err := setOp.finish(); err != nil && !errors.Is(err, errUnionStreamDone) {
+			return nil, err
+		}
+	}
 	return &Rows{columns: meta.columns, declTypes: meta.declTypes, streamed: true, count: sent}, nil
+}
+
+// boolOrder orders false before true.
+func boolOrder(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case !a:
+		return -1
+	}
+	return 1
+}
+
+// setOpStream is the INTERSECT or EXCEPT [ALL] at the top of a streamed
+// chain (see the comment at the top of the file).
+type setOpStream struct {
+	node   *unionNode
+	all    bool
+	inter  bool
+	out    func([]interface{}) error
+	right  *catalog.RowKeySet
+	counts []int64 // per right key: its right copies (distinct forms: 1, or 0 once used)
+
+	// The ALL forms: per distinct left row, its count and its right key
+	// (-1 none, -2 an INTERSECT row not held), the rows held in order.
+	left      *catalog.RowKeySet
+	leftCount []int64
+	rightAt   []int
+	held      *catalog.RowHold
+}
+
+func (db *DB) newSetOpStream(node *unionNode, out func([]interface{}) error) *setOpStream {
+	folds := db.catalog.SetOperationFolds(node.stmt)
+	key := func(row []interface{}) string { return normalizeRowKey(catalog.FoldRowForCompare(row, folds)) }
+	s := &setOpStream{
+		node:  node,
+		all:   node.stmt.All,
+		inter: node.stmt.Op == query.SetOpIntersect,
+		out:   out,
+		right: db.catalog.NewRowKeySet(key),
+	}
+	if s.all {
+		s.left = db.catalog.NewRowKeySet(key)
+		s.held = db.catalog.NewRowHold()
+	}
+	return s
+}
+
+// take is a branch's row: a right one's key is counted, a left one is
+// looked up and sent or held.
+func (s *setOpStream) take(b *unionBranch, row []interface{}) error {
+	if keep, err := b.convert(row); err != nil || !keep {
+		return err
+	}
+	if b.path[len(b.path)-1].right {
+		i, fresh, err := s.right.Index(row)
+		switch {
+		case err != nil:
+			return err
+		case fresh:
+			s.counts = append(s.counts, 1)
+		case s.all:
+			s.counts[i]++
+		}
+		return nil
+	}
+	widen := func() { widenSetOpDates([][]interface{}{row}, s.node.declTypes) }
+	switch {
+	case s.all:
+		i, fresh, err := s.left.Index(row)
+		if err != nil || !fresh {
+			if err == nil {
+				s.leftCount[i]++
+			}
+			return err
+		}
+		r, err := s.right.Find(row)
+		if err != nil {
+			return err
+		}
+		if s.inter && r < 0 {
+			r = -2
+		}
+		s.leftCount = append(s.leftCount, 1)
+		s.rightAt = append(s.rightAt, r)
+		if r == -2 {
+			return nil
+		}
+		widen()
+		return s.held.Add(row)
+	case s.inter:
+		i, err := s.right.Find(row)
+		if err != nil || i < 0 || s.counts[i] == 0 {
+			return err
+		}
+		s.counts[i] = 0
+	default:
+		_, fresh, err := s.right.Index(row)
+		if err != nil || !fresh {
+			return err
+		}
+		s.counts = append(s.counts, 0)
+	}
+	widen()
+	return s.out(row)
+}
+
+// finish sends the ALL forms' rows: each distinct left row, in the order
+// the rows first appeared, min(left, right) or left - right times.
+func (s *setOpStream) finish() error {
+	if !s.all {
+		return nil
+	}
+	i := 0
+	return s.held.Each(func(row []interface{}) error {
+		for s.rightAt[i] == -2 {
+			i++
+		}
+		n := s.leftCount[i]
+		if r := s.rightAt[i]; r >= 0 {
+			if s.inter {
+				n = min(n, s.counts[r])
+			} else {
+				n -= s.counts[r]
+			}
+		}
+		i++
+		for j := int64(0); j < n; j++ {
+			if j > 0 {
+				row = slices.Clone(row)
+			}
+			if err := s.out(row); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (s *setOpStream) close() {
+	s.right.Close()
+	if s.all {
+		s.left.Close()
+		s.held.Close()
+	}
 }
 
 // unionStreamMeta combines the branches' sample rows into the result's

@@ -307,8 +307,46 @@ func (c *Catalog) NewRowKeySet(key func([]interface{}) string) *RowKeySet {
 // Add reports whether row's key is new, remembering it if so.
 func (s *RowKeySet) Add(row []interface{}) (bool, error) { return s.d.add(row) }
 
+// Find returns the index of row's key (keys are numbered from 0 as they
+// are added), or -1.
+func (s *RowKeySet) Find(row []interface{}) (int, error) {
+	k, h := s.d.rowKey(row)
+	return s.d.find(k, h)
+}
+
+// Index returns the index of row's key, adding the key when it is new
+// (fresh).
+func (s *RowKeySet) Index(row []interface{}) (i int, fresh bool, err error) {
+	k, h := s.d.rowKey(row)
+	if i, err = s.d.find(k, h); err != nil || i >= 0 {
+		return i, false, err
+	}
+	i, err = s.d.insert(k, h)
+	return i, true, err
+}
+
 // Close drops the keys and the scratch file.
 func (s *RowKeySet) Close() { s.d.close() }
+
+// RowHold holds rows in order, detached from the scan's bytes: in memory
+// up to unionSpillBytes, then in a scratch file next to the database
+// (unionHold). The engine's streamed top-level INTERSECT ALL and EXCEPT
+// ALL hold each distinct left row in one.
+type RowHold struct{ h *unionHold }
+
+// NewRowHold makes an empty RowHold; Close it.
+func (c *Catalog) NewRowHold() *RowHold {
+	return &RowHold{h: &unionHold{c: c, spill: true, detach: true}}
+}
+
+// Add holds row.
+func (r *RowHold) Add(row []interface{}) error { return r.h.add(row) }
+
+// Each passes the held rows in the order they were added.
+func (r *RowHold) Each(fn func([]interface{}) error) error { return r.h.each(fn) }
+
+// Close drops the rows and the scratch file.
+func (r *RowHold) Close() { r.h.close() }
 
 // unionStreamable reports whether eachUnionBatch passes stmt's rows on as
 // they are made: a set operation without ORDER BY, LIMIT or OFFSET of its
