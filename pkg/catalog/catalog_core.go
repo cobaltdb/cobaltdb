@@ -2003,12 +2003,14 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 		tableSnapshot.hiddenOrderBy = hiddenOrderByCols
 	}
 	// Ranking windows pass them in the window's order, through the same
-	// sort (catalog_window_stream.go).
-	if sinkOK && hasWindowFuncs && hiddenOrderByCols == 0 && !rlsNeedsBaseRows && !(cat.enableRLS && cat.rlsManager != nil) && len(selectCols) == len(returnColumns) {
+	// sort (catalog_window_stream.go), and then through a second one by
+	// the statement's ORDER BY.
+	if sinkOK && hasWindowFuncs && !rlsNeedsBaseRows && !(cat.enableRLS && cat.rlsManager != nil) && len(selectCols) == len(returnColumns)+hiddenOrderByCols {
 		if ws := cat.windowStreamFor(stmt, selectCols, table); ws != nil {
 			tableSnapshot.Sink = sink.sink
 			tableSnapshot.sortSink = sink
 			tableSnapshot.windowSort = ws
+			tableSnapshot.hiddenOrderBy = hiddenOrderByCols
 		}
 	}
 	if canUnlock {
@@ -2068,13 +2070,18 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 	top := cat.scanTopN(stmt, args, selectCols, hasWindowFuncs, backwardTies)
 	// A streamed ORDER BY whose page is too large for top-N sorts its
 	// rows on the way to the sink (catalog_order_spill.go).
-	var sorted *sortedScan
+	var sorted, windowOrdered *sortedScan
 	if sortSink != nil && windowSort != nil {
 		// Ranking windows: the rows sorted by their window keys
-		// (catalog_window_stream.go).
+		// (catalog_window_stream.go), then by the ORDER BY (ties in the
+		// window's order, as applyOrderBy's stable sort leaves them).
 		top = nil
 		sorted = cat.newWindowSortedScan(sortSink, windowSort)
 		defer sorted.close()
+		if len(stmt.OrderBy) > 0 {
+			windowOrdered = cat.newSortedScan(sortSink, stmt, selectCols, hiddenOrderBy, false)
+			defer windowOrdered.close()
+		}
 	} else if sortSink != nil && (top == nil || top.k > maxStreamTopNRows) {
 		top = nil
 		sorted = cat.newSortedScan(sortSink, stmt, selectCols, hiddenOrderBy, backwardTies)
@@ -2521,6 +2528,15 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 		}
 	}
 
+	if sorted != nil && windowOrdered != nil && streamErr == nil {
+		streamErr = sorted.finish(func(row []interface{}) (bool, error) {
+			if cc.canceled() {
+				return true, cc.err()
+			}
+			return false, windowOrdered.add(row)
+		})
+		sorted = windowOrdered
+	}
 	if sorted != nil && streamErr == nil {
 		streamErr = sorted.finish(func(row []interface{}) (bool, error) {
 			if cc.canceled() {

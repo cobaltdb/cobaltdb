@@ -137,7 +137,9 @@ func (c *Catalog) evaluateWindowFunctions(rows [][]interface{}, selectCols []sel
 			}
 		}
 	}
-	if order != nil && stmt != nil && len(stmt.OrderBy) == 0 {
+	// With an ORDER BY too: its stable sort leaves tied rows in this
+	// order, as MySQL's filesort of the windowed rows does.
+	if order != nil && stmt != nil {
 		permuteRows(rows, order)
 		if len(fullRows) == len(rows) {
 			permuteRows(fullRows, order)

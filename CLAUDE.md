@@ -723,12 +723,14 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   64-bit, empty input: all ones / 0). STD/VARIANCE results are DOUBLE
   (`doubleFunctions`; window functions through the `*WindowExpr` case of
   `approximateExpr`), so ROUND of them rounds half to even.
-- **Window result order** — without ORDER BY, `evaluateWindowFunctions`
-  leaves the rows in the last sorted window's order (each window
-  partitions the rows in the previous window's order; partitions by key,
-  `windowRowOrder`, `permuteRows`, which also permutes fullRows in place
-  so callers stay aligned), as MySQL returns them; windows with an empty
-  OVER () do not reorder.
+- **Window result order** — `evaluateWindowFunctions` leaves the rows in
+  the last sorted window's order (each window partitions the rows in the
+  previous window's order; partitions by key, `windowRowOrder`,
+  `permuteRows`, which also permutes fullRows in place so callers stay
+  aligned), as MySQL returns them without ORDER BY; an ORDER BY's stable
+  sort then leaves tied rows in that order, as MySQL's
+  (`TestWindowOrderByTiesKeepWindowOrder`); windows with an empty OVER ()
+  do not reorder.
 - **Group order** — without ORDER BY, single-table GROUP BY groups come
   in first-appearance order (the parallel path too,
   `parallel.ParallelGroupByOrdered`), or sorted by key when MySQL's plan
@@ -2234,11 +2236,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `catalog_window_stream.go`: ROW_NUMBER/RANK/DENSE_RANK and frame-less
   COUNT/SUM/AVG/MIN/MAX over one window whose keys and arguments are
   columns or deterministic expressions naming no window result,
-  `streamableWindowExpr`; no ORDER BY, DISTINCT or RLS): each row is
+  `streamableWindowExpr`; no DISTINCT or RLS): each row is
   extended with its window keys (folded as `evaluateWindowFunctions`
   folds them, plus the partition's `rowKeyForDedup` key, compared
   bytewise, `rowOrder.keyStrings`) and its aggregates' arguments, sorted
-  by `sortedScan` (`newWindowSortedScan`); `windowStream.push` counts
+  by `sortedScan` (`newWindowSortedScan`; an ORDER BY sorts the windowed
+  rows again in a second `sortedScan`, hidden ORDER BY columns dropped
+  there, `windowOrdered` in `scanTableRows`); `windowStream.push` counts
   the ranks and holds each peer group (the partition without ORDER BY)
   until it ends, in a scratch-file `rowSpool` past `sortSpillBytes`
   (`WindowGroupSpillCount`), giving its rows the aggregates' values as

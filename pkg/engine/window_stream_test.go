@@ -81,6 +81,16 @@ func TestRankingWindowsStream(t *testing.T) {
 		"SELECT id, SUM(d) OVER (PARTITION BY LEFT(s, 2) ORDER BY dt, id) FROM w WHERE id % 5 <> 0",
 		"SELECT id, AVG(s) OVER (PARTITION BY p), MAX(dt) OVER (PARTITION BY p) FROM w",
 		"SELECT id, COUNT(*) OVER (PARTITION BY p ORDER BY v), DENSE_RANK() OVER (PARTITION BY p ORDER BY v) FROM w",
+		// A statement ORDER BY sorts the windowed rows again, ties in the
+		// window's order; hidden ORDER BY columns are dropped.
+		"SELECT id, ROW_NUMBER() OVER (ORDER BY v) AS rn FROM w ORDER BY id DESC",
+		"SELECT id, RANK() OVER (PARTITION BY p ORDER BY v) AS r FROM w ORDER BY r, p",
+		"SELECT id, SUM(v) OVER (PARTITION BY p ORDER BY id) AS t FROM w ORDER BY s",
+		"SELECT id, ROW_NUMBER() OVER (ORDER BY v DESC, id) FROM w ORDER BY v % 5 DESC, LEFT(s, 1)",
+		"SELECT id, DENSE_RANK() OVER (PARTITION BY s ORDER BY e) AS dr FROM w ORDER BY dr DESC LIMIT 100 OFFSET 20",
+		"SELECT id, ROW_NUMBER() OVER (ORDER BY v) FROM w ORDER BY 2 DESC LIMIT 4500",
+		"SELECT id, p FROM w ORDER BY ROW_NUMBER() OVER (PARTITION BY p ORDER BY id DESC), id",
+		"SELECT id, COUNT(*) OVER (PARTITION BY e) AS c FROM w WHERE id % 3 <> 1 ORDER BY dt DESC, c",
 	}
 	inMemory := []string{
 		"SELECT id, LAG(v) OVER (ORDER BY v) FROM w",
@@ -88,7 +98,6 @@ func TestRankingWindowsStream(t *testing.T) {
 		"SELECT id, SUM(v) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM w",
 		"SELECT id, SUM(v) OVER (PARTITION BY RAND() > 2) FROM w",
 		"SELECT id, SUM(v) OVER (PARTITION BY p), SUM(v) OVER (PARTITION BY s) FROM w",
-		"SELECT id, ROW_NUMBER() OVER (ORDER BY v) AS rn FROM w ORDER BY id DESC",
 		"SELECT v AS q, id, RANK() OVER (ORDER BY q) FROM w",
 	}
 	want := map[string]string{}

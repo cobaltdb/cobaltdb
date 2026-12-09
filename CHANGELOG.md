@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A single-table query with window functions and an ORDER BY no longer
+  holds every row in memory: the windowed rows go through a second
+  external sort by the ORDER BY on their way to the client, as rows
+  without an ORDER BY already did. On 1M rows, `SELECT c, RANK() OVER
+  (ORDER BY c) FROM t ORDER BY id DESC LIMIT 2` peaked at 1132 MB and now
+  256 MB (6.4 -> 5.2 s); with `PARTITION BY k ... ORDER BY rn DESC, id`
+  681 -> 183 MB.
+
 - A top-level `INTERSECT` or `EXCEPT` [ALL] no longer holds both sides'
   rows: the right side is kept as one key per distinct row with a count,
   and the left rows go to the client as they are read (the ALL forms hold
@@ -162,6 +170,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   derived tables, CTEs and views keep the table in memory.
 
 ### Fixed
+
+- Rows of a query with window functions that its ORDER BY finds equal
+  come in the window's order, as in MySQL: `SELECT id, g, ROW_NUMBER()
+  OVER (ORDER BY v) FROM t ORDER BY g` lists each `g`'s rows by `v`. They
+  came in table order.
 
 - A set operation over a `DATE` column and a `DATETIME` expression
   (`d + INTERVAL 0 SECOND`, `TIMESTAMP(d)`) compares the dates as

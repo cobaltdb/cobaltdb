@@ -15,7 +15,7 @@ import (
 // kept every row twice (its result row and the columns its windows read)
 // and sorted them in memory: SELECT id, ROW_NUMBER() OVER (ORDER BY c)
 // over 1M rows peaked at 886 MB. When the statement's rows go to a bound
-// sink (catalog_row_stream.go), have no ORDER BY, DISTINCT or RLS, and
+// sink (catalog_row_stream.go), have no DISTINCT or RLS, and
 // every window function is ROW_NUMBER, RANK or DENSE_RANK over one
 // window whose PARTITION BY and ORDER BY items are plain columns,
 // windowStream extends each result row with its window keys (partition
@@ -24,7 +24,10 @@ import (
 // ORDER BY (sortedScan, catalog_order_spill.go) orders the rows by them,
 // ties in scan order; the ranks are counted as the sorted rows are
 // passed on, and the keys dropped. Rows come in the window's order, as
-// evaluateWindowFunctions leaves them without ORDER BY. Partitions whose
+// evaluateWindowFunctions leaves them without ORDER BY; with an ORDER BY
+// they go through a second sortedScan by it (hidden ORDER BY columns
+// dropped there), ties in the window's order as applyOrderBy's stable
+// sort leaves them. Partitions whose
 // keys compare equal but differ (a date and its midnight date-time in a
 // text column) come in key order rather than first-appearance order.
 //
@@ -134,7 +137,7 @@ func (a *windowStreamAgg) value() interface{} {
 // windowStreamFor returns the streamed evaluation of stmt's windows, or
 // nil when they are evaluated in memory.
 func (c *Catalog) windowStreamFor(stmt *query.SelectStmt, selectCols []selectColInfo, table *TableDef) *windowStream {
-	if windowStreamOff.Load() || table == nil || stmt.Distinct || len(stmt.OrderBy) > 0 || len(stmt.GroupBy) > 0 || stmt.Having != nil {
+	if windowStreamOff.Load() || table == nil || stmt.Distinct || len(stmt.GroupBy) > 0 || stmt.Having != nil {
 		return nil
 	}
 	ws := &windowStream{cat: c, width: len(selectCols)}
