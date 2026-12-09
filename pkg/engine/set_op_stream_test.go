@@ -56,7 +56,7 @@ func TestTopLevelSetOpsStream(t *testing.T) {
 		{"SELECT v FROM dup EXCEPT ALL SELECT s FROM big", true},
 		{"SELECT d FROM dup INTERSECT ALL SELECT d FROM dup WHERE id % 3 = 0", true},
 		{"SELECT dt FROM dup EXCEPT SELECT d FROM dup", true},
-		{"SELECT d FROM dup EXCEPT SELECT dt FROM dup", true},
+		{"SELECT d FROM dup EXCEPT SELECT dt FROM dup WHERE id < 10", true},
 		{"SELECT d FROM dup EXCEPT ALL SELECT dt FROM dup WHERE id < 10", true},
 		// UNION chains below (EXCEPT associates left).
 		{"SELECT id FROM big WHERE id < 5000 UNION ALL SELECT v FROM dup EXCEPT ALL SELECT v FROM dup WHERE id % 4 = 0", true},

@@ -86,12 +86,13 @@ type unionMerge struct {
 	convertLeft  []int // columns whose left values become text
 	convertRight []int // columns whose right values become text
 	scale        map[int]int
+	widen        []int // DATE columns read as DATETIME (setOpDateWidening)
 	put          func(row []interface{}) error
 	putRight     func(row []interface{}) error // set: right rows go here, left rows wait for eachLeft
 }
 
 func newUnionMerge(c *Catalog, stmt *query.UnionStmt, n int, hold *unionHold, put func([]interface{}) error) *unionMerge {
-	m := &unionMerge{c: c, stmt: stmt, n: n, leftKind: make([]int, n), rightKind: make([]int, n), hold: hold, scale: map[int]int{}, put: put}
+	m := &unionMerge{c: c, stmt: stmt, n: n, leftKind: make([]int, n), rightKind: make([]int, n), hold: hold, scale: map[int]int{}, put: put, widen: c.setOpDateWidening(stmt)}
 	for i := range m.leftKind {
 		m.leftKind[i] = -1
 	}
@@ -208,8 +209,10 @@ func (m *unionMerge) eachLeft(fn func([]interface{}) error) error {
 	return err
 }
 
-// convert returns row with the values of cols as text (a copy).
+// convert returns row with the values of cols as text and its DATE
+// values widened (a copy when one changes).
 func (m *unionMerge) convert(row []interface{}, cols []int) []interface{} {
+	row = widenDates(row, m.widen)
 	if len(cols) == 0 {
 		return row
 	}

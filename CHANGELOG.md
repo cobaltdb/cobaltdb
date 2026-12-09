@@ -163,6 +163,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A set operation over a `DATE` and a `DATETIME` or `TIMESTAMP` column
+  compares the dates as midnight date-times, as MySQL does: the column
+  is a `DATETIME`. `SELECT d FROM t UNION SELECT dt FROM t` returned
+  `2024-01-05 00:00:00` twice when `d` held '2024-01-05' and `dt`
+  '2024-01-05 00:00:00', and `INTERSECT` did not match them; top-level,
+  derived-table and CTE forms were affected.
+
 - `INTERSECT ALL` and `EXCEPT ALL` return their rows in MySQL 8.4's
   order. MySQL gives each distinct left row once, in the order the rows
   first appear, repeated as many times as the result keeps it: left

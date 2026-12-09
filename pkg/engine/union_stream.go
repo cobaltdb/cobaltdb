@@ -30,8 +30,8 @@ import (
 // A UNION (distinct) in the chain is streamed the same way: the rows of
 // the branches below it pass a key set (catalog.RowKeySet, the held
 // result's normalizeRowKey of the folded row, taken where the held
-// result de-duplicates: after the node's text conversions, before its
-// DATE widening), which keeps a hash per key in memory and the keys in a
+// result de-duplicates: after the node's text conversions and DATE
+// widening), which keeps a hash per key in memory and the keys in a
 // scratch file past the union spill budget. SELECT id FROM t UNION SELECT
 // id FROM t LIMIT 3 over 1M rows held both sides (382 MB).
 //
@@ -127,10 +127,10 @@ type unionBranch struct {
 }
 
 // convert converts one of the branch's rows in place as the combination
-// does; keep is false for a row a UNION (distinct) drops as a repeat. At
-// an INTERSECT or EXCEPT (the top of the chain) it stops after the node's
-// text conversions, where the held result keys its rows: streamSetOp
-// looks the row up and widens its dates.
+// does; keep is false for a row a UNION (distinct) drops as a repeat,
+// keyed after the node's conversions and DATE widening, as unionOf keys
+// it. At an INTERSECT or EXCEPT (the top of the chain) it stops there:
+// setOpStream looks the row up.
 func (b *unionBranch) convert(row []interface{}) (keep bool, err error) {
 	if len(b.declTypes) > 0 {
 		widenSetOpDates([][]interface{}{row}, b.declTypes)
@@ -141,6 +141,7 @@ func (b *unionBranch) convert(row []interface{}) (keep bool, err error) {
 				cv.convertRow(row)
 			}
 		}
+		widenSetOpDates([][]interface{}{row}, step.node.declTypes)
 		if step.node.stmt.Op != query.SetOpUnion {
 			return true, nil
 		}
@@ -149,7 +150,6 @@ func (b *unionBranch) convert(row []interface{}) (keep bool, err error) {
 				return false, err
 			}
 		}
-		widenSetOpDates([][]interface{}{row}, step.node.declTypes)
 	}
 	return true, nil
 }
@@ -418,7 +418,6 @@ func (s *setOpStream) take(b *unionBranch, row []interface{}) error {
 		}
 		return nil
 	}
-	widen := func() { widenSetOpDates([][]interface{}{row}, s.node.declTypes) }
 	switch {
 	case s.all:
 		i, fresh, err := s.left.Index(row)
@@ -440,7 +439,6 @@ func (s *setOpStream) take(b *unionBranch, row []interface{}) error {
 		if r == -2 {
 			return nil
 		}
-		widen()
 		return s.held.Add(row)
 	case s.inter:
 		i, err := s.right.Find(row)
@@ -455,7 +453,6 @@ func (s *setOpStream) take(b *unionBranch, row []interface{}) error {
 		}
 		s.counts = append(s.counts, 0)
 	}
-	widen()
 	return s.out(row)
 }
 

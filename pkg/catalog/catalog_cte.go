@@ -395,6 +395,14 @@ func (c *Catalog) executeCTEUnion(stmt *query.UnionStmt, args []interface{}) ([]
 		return nil, nil, ErrSetOpColumnCount
 	}
 	leftRows, rightRows = c.textSetOpSides(stmt, len(leftCols), leftRows, rightRows)
+	if widen := c.setOpDateWidening(stmt); widen != nil {
+		// DATE values of a DATETIME column (catalog_set_op_dates.go).
+		for _, side := range [][][]interface{}{leftRows, rightRows} {
+			for i, row := range side {
+				side[i] = widenDates(row, widen)
+			}
+		}
+	}
 
 	// Combine results based on set operation type, comparing rows under
 	// their columns' collations.

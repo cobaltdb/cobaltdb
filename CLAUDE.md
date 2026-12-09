@@ -1423,7 +1423,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     one side and numbers on the other compares and returns text, as in
     MySQL (`textSetOpColumns`, `pkg/engine/set_op_text_columns.go`, by
     declared types; derived ones `textSetOpSides`,
-    `catalog_set_op_text.go`, by values). Set operations (UNION/INTERSECT/EXCEPT and their ORDER BY, top-level
+    `catalog_set_op_text.go`, by values). A column with a DATE on one
+    side and a DATETIME/TIMESTAMP on the other is a DATETIME whose DATE
+    values read with a midnight time before rows are compared
+    (`widenSetOpDates` before keying in `unionOf` and the streamed
+    chain; derived ones by `setOpDateWidening`,
+    `catalog_set_op_dates.go`, which types columns from the statement:
+    column references, CAST, NULL; `TestSetOpDatesCompareAsDatetime`). Set operations (UNION/INTERSECT/EXCEPT and their ORDER BY, top-level
     `DB.executeUnion`, whose UNION de-duplicates through
     `distinctSetOpRows`, `set_op_dedupe.go`, and derived `executeCTEUnion`) compare and sort the
     columns that fold folded (`setOpFolds`, from the first branch's

@@ -1730,6 +1730,12 @@ func (db *DB) unionOf(stmt *query.UnionStmt, args []interface{}, branch func(*qu
 		return nil, catalog.ErrSetOpColumnCount
 	}
 	leftRows, rightRows = textSetOpColumns(leftRows, rightRows)
+	// A DATE value of a column typed DATETIME reads with a midnight time
+	// before rows are compared, as in MySQL: '2024-01-05' and
+	// '2024-01-05 00:00:00' are one row of a UNION.
+	declTypes := setOpDeclTypes(stmt, columns, leftRows, rightRows)
+	widenSetOpDates(leftRows.rows, declTypes)
+	widenSetOpDates(rightRows.rows, declTypes)
 
 	// Rows compare under their columns' collations (case-insensitive
 	// columns de-duplicate and sort folded, as in MySQL).
@@ -1816,8 +1822,6 @@ func (db *DB) unionOf(stmt *query.UnionStmt, args []interface{}, branch func(*qu
 		}
 	}
 
-	declTypes := setOpDeclTypes(stmt, columns, leftRows, rightRows)
-	widenSetOpDates(combined, declTypes)
 	return &Rows{
 		columns:   columns,
 		declTypes: declTypes,
