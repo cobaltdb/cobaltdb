@@ -1940,6 +1940,9 @@ type rowOrder struct {
 	folds     []foldKind
 	enums     [][]string
 	jsonKinds []int // JSON values sort in MySQL's JSON order
+	// keyStrings marks keys that are Go strings compared bytewise
+	// (a streamed window's partition key, windowStream.order).
+	keyStrings []bool
 }
 
 // orderKey is one ORDER BY key of a row: its value and the value compared
@@ -2004,6 +2007,14 @@ func (o *rowOrder) compare(a, b []orderKey) int {
 		if ki.missing || kj.missing {
 			continue
 		}
+		if o.keyStrings != nil && o.keyStrings[obIdx] {
+			x, _ := ki.raw.(string)
+			y, _ := kj.raw.(string)
+			if cmp := strings.Compare(x, y); cmp != 0 {
+				return cmp
+			}
+			continue
+		}
 		ai, aj := ki.raw, kj.raw
 		if ai == nil || aj == nil {
 			if ai == nil && aj == nil {
@@ -2031,12 +2042,32 @@ func (o *rowOrder) compare(a, b []orderKey) int {
 				continue
 			}
 		}
-		if cmp := compareValues(ki.cmp, kj.cmp); cmp != 0 {
+		var cmp int
+		if x, ok := ki.cmp.(int64); ok {
+			if y, ok := kj.cmp.(int64); ok {
+				cmp = cmpInt64(x, y) // compareValues' result, without its type checks
+			} else {
+				cmp = compareValues(ki.cmp, kj.cmp)
+			}
+		} else {
+			cmp = compareValues(ki.cmp, kj.cmp)
+		}
+		if cmp != 0 {
 			if ob.Desc {
 				return -cmp
 			}
 			return cmp
 		}
+	}
+	return 0
+}
+
+func cmpInt64(x, y int64) int {
+	switch {
+	case x < y:
+		return -1
+	case x > y:
+		return 1
 	}
 	return 0
 }

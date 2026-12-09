@@ -1,6 +1,10 @@
 package catalog
 
 import (
+	"bufio"
+	"errors"
+	"io"
+	"reflect"
 	"strings"
 	"sync/atomic"
 
@@ -23,6 +27,17 @@ import (
 // evaluateWindowFunctions leaves them without ORDER BY. Partitions whose
 // keys compare equal but differ (a date and its midnight date-time in a
 // text column) come in key order rather than first-appearance order.
+//
+// COUNT, SUM, AVG, MIN and MAX over the window (no frame: up to the last
+// peer with ORDER BY, else the partition) stream too: each row also
+// carries its arguments' values after the keys, the rows of a peer group
+// (the partition, without ORDER BY) are held until the group ends -
+// past sortSpillBytes in a scratch-file spool - and get the values the
+// accumulators hold then, as evalWindowAggFunc computes them. PARTITION
+// BY, ORDER BY and argument expressions may be any deterministic
+// expressions without subqueries or variables (storedExprViolation)
+// that name no window result: evalWindowExprOnRow evaluates them on the
+// table row, as the in-memory pass does.
 
 var windowStreamOff atomic.Bool
 
@@ -34,13 +49,15 @@ func SetWindowStreaming(on bool) func() {
 	return func() { windowStreamOff.Store(!prev) }
 }
 
-// windowStream computes a statement's ranking window functions over its
-// rows sorted by their window keys.
+// windowStream computes a statement's ranking and aggregate window
+// functions over its rows sorted by their window keys.
 type windowStream struct {
+	cat    *Catalog
 	we     *query.WindowExpr // the window every function uses
-	cols   []int             // select positions of the window functions
+	cols   []int             // select positions of the ranking functions
 	funcs  []string          // ROW_NUMBER, RANK or DENSE_RANK
-	width  int               // select columns; the keys follow them
+	aggs   []*windowStreamAgg
+	width  int // select columns; the keys follow them, then the arguments
 	pFolds []foldKind
 	oFolds []foldKind
 
@@ -49,6 +66,69 @@ type windowStream struct {
 	part           string
 	prev           []interface{}
 	n, rank, dense int64
+	held           [][]interface{} // the peer group's rows (aggregates)
+	heldBytes      int64
+	spool          *rowSpool // the peer group's rows past sortSpillBytes
+	spilling       bool      // the group's rows are in the spool
+	noSpool        bool      // no scratch files
+	one            [][]interface{}
+}
+
+// windowStreamAgg is one aggregate window function of a streamed window.
+type windowStreamAgg struct {
+	col   int    // select position
+	fn    string // COUNT, SUM, AVG, MIN or MAX
+	arg   query.Expression
+	star  bool // COUNT(*)
+	fold  foldKind
+	proto sumAccumulator
+	acc   sumAccumulator
+	count int64
+	ext   interface{} // MIN/MAX so far
+}
+
+func (a *windowStreamAgg) reset() {
+	a.acc, a.count, a.ext = a.proto, 0, nil
+}
+
+// add folds one row's argument value in, as evalWindowAggFunc does.
+func (a *windowStreamAgg) add(v interface{}) {
+	switch a.fn {
+	case "COUNT":
+		if a.star || v != nil {
+			a.count++
+		}
+	case "SUM":
+		a.acc.add(v)
+	case "AVG":
+		if v != nil {
+			if _, ok := toFloat64(arithmeticOperand(v)); ok {
+				a.acc.add(v)
+				a.count++
+			}
+		}
+	case "MIN":
+		if v != nil && (a.ext == nil || minMaxCompare(a.fold, v, a.ext) < 0) {
+			a.ext = v
+		}
+	case "MAX":
+		if v != nil && (a.ext == nil || minMaxCompare(a.fold, v, a.ext) > 0) {
+			a.ext = v
+		}
+	}
+}
+
+// value is the function's value for the rows added so far.
+func (a *windowStreamAgg) value() interface{} {
+	switch a.fn {
+	case "COUNT":
+		return a.count
+	case "SUM":
+		return a.acc.result()
+	case "AVG":
+		return a.acc.average(a.count)
+	}
+	return a.ext
 }
 
 // windowStreamFor returns the streamed evaluation of stmt's windows, or
@@ -57,7 +137,7 @@ func (c *Catalog) windowStreamFor(stmt *query.SelectStmt, selectCols []selectCol
 	if windowStreamOff.Load() || table == nil || stmt.Distinct || len(stmt.OrderBy) > 0 || len(stmt.GroupBy) > 0 || stmt.Having != nil {
 		return nil
 	}
-	ws := &windowStream{width: len(selectCols)}
+	ws := &windowStream{cat: c, width: len(selectCols)}
 	windowNames := map[string]bool{}
 	for i, ci := range selectCols {
 		if len(ci.embeddedWindows) > 0 || ci.isAggregate || ci.hasEmbeddedAgg {
@@ -72,30 +152,57 @@ func (c *Catalog) windowStreamFor(stmt *query.SelectStmt, selectCols []selectCol
 		}
 		switch we.Function {
 		case "ROW_NUMBER", "RANK", "DENSE_RANK":
+			ws.cols = append(ws.cols, i)
+			ws.funcs = append(ws.funcs, we.Function)
+		case "COUNT", "SUM", "AVG", "MIN", "MAX":
+			a := &windowStreamAgg{col: i, fn: we.Function}
+			if we.Frame != nil || len(we.Args) > 1 || (len(we.Args) == 0 && a.fn != "COUNT") {
+				return nil
+			}
+			if len(we.Args) == 0 {
+				a.star = true
+			} else if _, ok := we.Args[0].(*query.StarExpr); ok {
+				if a.fn != "COUNT" {
+					return nil
+				}
+				a.star = true
+			} else {
+				a.arg = we.Args[0]
+			}
+			ws.aggs = append(ws.aggs, a)
 		default:
 			return nil
 		}
 		if ws.we == nil {
 			ws.we = we
-		} else if !sameWindowKeys(ws.we, we) {
+		} else if !sameWindowKeys(ws.we, we) || (len(ws.aggs) > 0 && we.Frame != nil) {
 			return nil
 		}
-		ws.cols = append(ws.cols, i)
-		ws.funcs = append(ws.funcs, we.Function)
 		windowNames[strings.ToLower(ci.name)] = true
 	}
 	if ws.we == nil {
 		return nil
 	}
 	for _, e := range ws.we.PartitionBy {
-		if !plainWindowColumn(e, table, windowNames) {
+		if !c.streamableWindowExpr(e, table, windowNames) {
 			return nil
 		}
 	}
 	for _, ob := range ws.we.OrderBy {
-		if ob == nil || !plainWindowColumn(ob.Expr, table, windowNames) {
+		if ob == nil || !c.streamableWindowExpr(ob.Expr, table, windowNames) {
 			return nil
 		}
+	}
+	for _, a := range ws.aggs {
+		if a.arg != nil && !c.streamableWindowExpr(a.arg, table, windowNames) {
+			return nil
+		}
+		we := selectCols[a.col].windowExpr
+		a.proto = c.windowAccumulator(we, table)
+		if a.arg != nil {
+			a.fold = c.windowExprFolds(a.arg, selectCols, table)
+		}
+		a.reset()
 	}
 	for _, k := range windowOrderJSONKinds(ws.we, selectCols, table) {
 		if k != 0 {
@@ -143,11 +250,71 @@ func plainWindowColumn(e query.Expression, table *TableDef, windowNames map[stri
 	return table.GetColumnIndex(name) >= 0 && !windowNames[strings.ToLower(name)]
 }
 
-// extend returns the result row followed by its window keys, as
-// evaluateWindowFunctions computes them.
+// streamableWindowExpr reports a window key or argument the stream
+// evaluates as the in-memory pass does: a column of table naming no
+// window result, or a deterministic expression without subqueries or
+// variables whose names are no window results (an expression is
+// evaluated on the table row).
+func (c *Catalog) streamableWindowExpr(e query.Expression, table *TableDef, windowNames map[string]bool) bool {
+	switch e.(type) {
+	case *query.Identifier, *query.QualifiedIdentifier:
+		return plainWindowColumn(e, table, windowNames)
+	case nil:
+		return false
+	}
+	if kind, _ := c.storedExprViolation(e); kind != "" {
+		return false
+	}
+	ok := true
+	var walk func(v reflect.Value, depth int)
+	walk = func(v reflect.Value, depth int) {
+		if !ok {
+			return
+		}
+		if depth > 64 {
+			ok = false
+			return
+		}
+		switch v.Kind() {
+		case reflect.Interface, reflect.Pointer:
+			if v.IsNil() {
+				return
+			}
+			switch x := v.Interface().(type) {
+			case *query.Identifier:
+				ok = !windowNames[strings.ToLower(x.Name)]
+				return
+			case *query.QualifiedIdentifier:
+				ok = !windowNames[strings.ToLower(x.Column)]
+				return
+			case query.PredicateFunc:
+				ok = false
+				return
+			}
+			walk(v.Elem(), depth+1)
+		case reflect.Struct:
+			for i := 0; i < v.NumField(); i++ {
+				if v.Type().Field(i).IsExported() {
+					walk(v.Field(i), depth+1)
+				}
+			}
+		case reflect.Slice:
+			for i := 0; i < v.Len(); i++ {
+				walk(v.Index(i), depth+1)
+			}
+		case reflect.Func:
+			ok = false
+		}
+	}
+	walk(reflect.ValueOf(e), 0)
+	return ok
+}
+
+// extend returns the result row followed by its window keys and its
+// aggregates' arguments, as evaluateWindowFunctions computes them.
 func (ws *windowStream) extend(c *Catalog, row, fullRow []interface{}, selectCols []selectColInfo, table *TableDef, args []interface{}) []interface{} {
 	np, no := len(ws.we.PartitionBy), len(ws.we.OrderBy)
-	out := make([]interface{}, ws.width, ws.width+np+1+no)
+	out := make([]interface{}, ws.width, ws.width+np+1+no+len(ws.aggs))
 	copy(out, row)
 	if np > 0 {
 		vals := make([]interface{}, np)
@@ -159,6 +326,13 @@ func (ws *windowStream) extend(c *Catalog, row, fullRow []interface{}, selectCol
 	}
 	for i, ob := range ws.we.OrderBy {
 		out = append(out, foldAt(ws.oFolds, i, c.evalWindowExprOnRow(ob.Expr, row, selectCols, table, args, fullRow)))
+	}
+	for _, a := range ws.aggs {
+		var v interface{}
+		if a.arg != nil {
+			v = c.evalWindowExprOnRow(a.arg, row, selectCols, table, args, fullRow)
+		}
+		out = append(out, v)
 	}
 	return out
 }
@@ -183,6 +357,8 @@ func (ws *windowStream) order() *rowOrder {
 		for i := 0; i <= np; i++ {
 			o.orderBy = append(o.orderBy, &query.OrderByExpr{})
 		}
+		o.keyStrings = make([]bool, n)
+		o.keyStrings[np] = true // the partition's key
 	}
 	o.orderBy = append(o.orderBy, ws.we.OrderBy...)
 	for i := range o.colIdxs {
@@ -194,10 +370,22 @@ func (ws *windowStream) order() *rowOrder {
 // reset starts a pass over the sorted rows.
 func (ws *windowStream) reset() {
 	ws.started, ws.part, ws.prev = false, "", nil
+	ws.held, ws.heldBytes, ws.spilling = nil, 0, false
+	ws.dropSpool()
 }
 
-// fill sets the window functions' values of the next sorted row.
-func (ws *windowStream) fill(row []interface{}) {
+// dropSpool removes the peer group spool's scratch file.
+func (ws *windowStream) dropSpool() {
+	if ws.spool != nil {
+		ws.spool.close()
+		ws.spool = nil
+	}
+}
+
+// push takes the next sorted row: its ranking values are set, and it is
+// passed to out at once, or, with aggregates, when its peer group ends
+// (push of a row of the next group, or flush). true from out stops.
+func (ws *windowStream) push(row []interface{}, out func([]interface{}) (bool, error)) (bool, error) {
 	np, no := len(ws.we.PartitionBy), len(ws.we.OrderBy)
 	at := ws.width
 	part := ""
@@ -206,17 +394,30 @@ func (ws *windowStream) fill(row []interface{}) {
 		at += np + 1
 	}
 	ord := row[at : at+no]
-	if !ws.started || part != ws.part {
-		ws.started, ws.part = true, part
-		ws.n, ws.rank, ws.dense = 0, 1, 1
-	} else {
+	newPart := !ws.started || part != ws.part
+	newPeer := newPart
+	if !newPart {
 		for j := range ord {
 			if compareValues(ws.prev[j], ord[j]) != 0 {
-				ws.rank = ws.n + 1
-				ws.dense++
+				newPeer = true
 				break
 			}
 		}
+	}
+	if newPeer && len(ws.aggs) > 0 {
+		if stop, err := ws.flush(out); stop || err != nil {
+			return stop, err
+		}
+	}
+	if newPart {
+		ws.started, ws.part = true, part
+		ws.n, ws.rank, ws.dense = 0, 1, 1
+		for _, a := range ws.aggs {
+			a.reset()
+		}
+	} else if newPeer {
+		ws.rank = ws.n + 1
+		ws.dense++
 	}
 	ws.n++
 	ws.prev = ord
@@ -230,4 +431,115 @@ func (ws *windowStream) fill(row []interface{}) {
 			row[col] = ws.dense
 		}
 	}
+	if len(ws.aggs) == 0 {
+		return out(row)
+	}
+	vals := row[at+no:]
+	for i, a := range ws.aggs {
+		a.add(vals[i])
+	}
+	return false, ws.hold(row)
+}
+
+// hold keeps a row of the current peer group, in the spool once the
+// group's rows pass sortSpillBytes.
+func (ws *windowStream) hold(row []interface{}) error {
+	if ws.spilling {
+		ws.one = append(ws.one[:0], row)
+		return ws.spool.add(nil, ws.one)
+	}
+	ws.held = append(ws.held, row)
+	ws.heldBytes += heldRowBytes(row)
+	if limit := sortSpillBytes.Load(); limit <= 0 || ws.heldBytes < limit || ws.noSpool {
+		return nil
+	}
+	if ws.spool == nil {
+		sp, ok, err := ws.cat.newRowSpool(nil, "win")
+		if err != nil {
+			return err
+		}
+		if !ok {
+			ws.noSpool = true // no scratch files: held in memory
+			return nil
+		}
+		ws.spool = sp
+	}
+	windowGroupSpills.Add(1)
+	if err := ws.spool.add(nil, ws.held); err != nil {
+		return err
+	}
+	ws.held, ws.heldBytes, ws.spilling = nil, 0, true
+	return nil
+}
+
+// flush passes the held peer group's rows to out with the aggregates'
+// values.
+func (ws *windowStream) flush(out func([]interface{}) (bool, error)) (bool, error) {
+	if len(ws.aggs) == 0 {
+		return false, nil
+	}
+	vals := make([]interface{}, len(ws.aggs))
+	for i, a := range ws.aggs {
+		vals[i] = a.value()
+	}
+	set := func(row []interface{}) (bool, error) {
+		for i, a := range ws.aggs {
+			row[a.col] = vals[i]
+		}
+		return out(row)
+	}
+	spilled := ws.spilling
+	held := ws.held
+	ws.held, ws.heldBytes, ws.spilling = nil, 0, false
+	if spilled {
+		stop, err := ws.spool.each(set)
+		if stop || err != nil {
+			return stop, err
+		}
+		ws.spool.truncate()
+	}
+	for _, row := range held {
+		if stop, err := set(row); stop || err != nil {
+			return stop, err
+		}
+	}
+	return false, nil
+}
+
+var windowGroupSpills atomic.Int64
+
+// WindowGroupSpillCount is the number of peer groups of streamed window
+// aggregates that went to a scratch file.
+func WindowGroupSpillCount() int64 { return windowGroupSpills.Load() }
+
+// each passes the spooled rows to fn in order (true stops).
+func (s *rowSpool) each(fn func([]interface{}) (bool, error)) (bool, error) {
+	if err := s.w.Flush(); err != nil {
+		return false, err
+	}
+	r := bufio.NewReaderSize(io.NewSectionReader(s.file, 0, s.size), 64<<10)
+	for {
+		row, err := readSortRow(r)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return false, err
+		}
+		if stop, err := fn(row); stop || err != nil {
+			return stop, err
+		}
+	}
+	for _, row := range s.mem {
+		if stop, err := fn(row); stop || err != nil {
+			return stop, err
+		}
+	}
+	return false, nil
+}
+
+// truncate empties the spool for reuse.
+func (s *rowSpool) truncate() {
+	s.size, s.mem = 0, nil
+	s.w.Reset(s)
 }

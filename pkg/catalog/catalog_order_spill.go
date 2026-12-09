@@ -244,28 +244,37 @@ func (s *sortedScan) spill() error {
 	return nil
 }
 
-// close drops the scratch file.
+// close drops the scratch files.
 func (s *sortedScan) close() {
 	if s.file != nil {
 		_ = s.file.Close()
 		s.file = nil
+	}
+	if s.win != nil {
+		s.win.dropSpool()
 	}
 }
 
 // finish passes every row in order to emit (true stops: LIMIT reached).
 func (s *sortedScan) finish(emit func(row []interface{}) (bool, error)) error {
 	defer s.close()
+	visible := func(row []interface{}) (bool, error) { return emit(s.visibleRow(row)) }
+	pass := visible
 	if s.win != nil {
-		s.win.reset()
+		// Window values are set as the rows go out; aggregates hold
+		// each peer group until it ends.
+		w := s.win
+		w.reset()
+		pass = func(row []interface{}) (bool, error) { return w.push(row, visible) }
 	}
 	s.sortMem()
 	if len(s.runs) == 0 {
 		for i := range s.mem {
-			if stop, err := emit(s.visibleRow(s.mem[i].row)); stop || err != nil {
+			if stop, err := pass(s.mem[i].row); stop || err != nil {
 				return err
 			}
 		}
-		return nil
+		return s.flushWindow(visible)
 	}
 	// Merge runs into longer ones until the rest merge at once (the rows
 	// in memory are one more source).
@@ -282,21 +291,30 @@ func (s *sortedScan) finish(emit func(row []interface{}) (bool, error)) error {
 	}
 	for {
 		row, ok, err := m.next()
-		if err != nil || !ok {
+		if err != nil {
 			return err
 		}
-		if stop, err := emit(s.visibleRow(row)); stop || err != nil {
+		if !ok {
+			return s.flushWindow(visible)
+		}
+		if stop, err := pass(row); stop || err != nil {
 			return err
 		}
 	}
 }
 
-// visibleRow is a sorted row as passed on: ranking window values set,
-// keys and hidden columns dropped.
-func (s *sortedScan) visibleRow(row []interface{}) []interface{} {
-	if s.win != nil {
-		s.win.fill(row)
+// flushWindow passes a streamed window's last peer group on.
+func (s *sortedScan) flushWindow(out func([]interface{}) (bool, error)) error {
+	if s.win == nil {
+		return nil
 	}
+	_, err := s.win.flush(out)
+	return err
+}
+
+// visibleRow is a sorted row as passed on: keys and hidden columns
+// dropped (window values are set by windowStream.push).
+func (s *sortedScan) visibleRow(row []interface{}) []interface{} {
 	if s.visible >= 0 && s.visible < len(row) {
 		return row[:s.visible]
 	}

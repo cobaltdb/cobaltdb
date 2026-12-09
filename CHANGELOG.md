@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `COUNT`, `SUM`, `AVG`, `MIN` and `MAX` used as window functions without
+  a frame clause are now computed as the rows stream out, as `ROW_NUMBER`
+  and `RANK` already were. Window keys and arguments may now be
+  expressions such as `PARTITION BY k % 100`, not only plain columns. The
+  rows are sorted with the external sort, and each group of rows sharing
+  the window's keys is held only until it ends, moving to a scratch file
+  if it grows large. Measured on a 1M-row table, peak memory went from
+  552 MB to 155 MB for `SUM(k) OVER (PARTITION BY k % 100 ORDER BY id)`,
+  from 844 MB to 184 MB for `AVG`/`MAX` over `PARTITION BY k % 7`, and
+  from 612 MB to 212 MB for `SUM(k) OVER ()`. These queries take about
+  20% longer. Sorts by integer keys also compare faster. Results are
+  unchanged.
+
 - Grouped joins now write their groups to a scratch file when they pass
   the group memory budget, as single-table `GROUP BY` already did, and
   merge them at the end. A grouped query (join or not) ordered by an

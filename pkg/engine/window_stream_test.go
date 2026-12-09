@@ -71,12 +71,23 @@ func TestRankingWindowsStream(t *testing.T) {
 		"SELECT id, s, ROW_NUMBER() OVER (ORDER BY s) FROM w WHERE id % 3 = 0",
 		"SELECT id, ROW_NUMBER() OVER (ORDER BY v) FROM w LIMIT 100000 OFFSET 7",
 		"SELECT id, ROW_NUMBER() OVER (ORDER BY v) FROM w LIMIT 100 OFFSET 4000",
+		"SELECT id, ROW_NUMBER() OVER (ORDER BY v + 1) FROM w",
+		// Aggregates: running up to the last peer, or over the partition.
+		"SELECT id, SUM(v) OVER (PARTITION BY p ORDER BY id) FROM w",
+		"SELECT id, SUM(d) OVER x, AVG(d) OVER x, COUNT(v) OVER x, MIN(f) OVER x FROM w WINDOW x AS (PARTITION BY p % 3 ORDER BY v)",
+		"SELECT id, MIN(s) OVER x, MAX(s) OVER x, COUNT(*) OVER x, AVG(f) OVER x, SUM(f) OVER x FROM w WINDOW x AS (PARTITION BY e)",
+		"SELECT id, SUM(v) OVER (), COUNT(*) OVER (), MAX(dt) OVER () FROM w",
+		"SELECT id, RANK() OVER (ORDER BY v DESC), SUM(v * 2) OVER (ORDER BY v DESC) AS s2 FROM w LIMIT 50 OFFSET 3000",
+		"SELECT id, SUM(d) OVER (PARTITION BY LEFT(s, 2) ORDER BY dt, id) FROM w WHERE id % 5 <> 0",
+		"SELECT id, AVG(s) OVER (PARTITION BY p), MAX(dt) OVER (PARTITION BY p) FROM w",
+		"SELECT id, COUNT(*) OVER (PARTITION BY p ORDER BY v), DENSE_RANK() OVER (PARTITION BY p ORDER BY v) FROM w",
 	}
 	inMemory := []string{
 		"SELECT id, LAG(v) OVER (ORDER BY v) FROM w",
-		"SELECT id, SUM(v) OVER (PARTITION BY p ORDER BY id) FROM w",
 		"SELECT id, ROW_NUMBER() OVER (ORDER BY v), RANK() OVER (ORDER BY s) FROM w",
-		"SELECT id, ROW_NUMBER() OVER (ORDER BY v + 1) FROM w",
+		"SELECT id, SUM(v) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM w",
+		"SELECT id, SUM(v) OVER (PARTITION BY RAND() > 2) FROM w",
+		"SELECT id, SUM(v) OVER (PARTITION BY p), SUM(v) OVER (PARTITION BY s) FROM w",
 		"SELECT id, ROW_NUMBER() OVER (ORDER BY v) AS rn FROM w ORDER BY id DESC",
 		"SELECT v AS q, id, RANK() OVER (ORDER BY q) FROM w",
 	}
@@ -93,6 +104,7 @@ func TestRankingWindowsStream(t *testing.T) {
 	for _, budget := range []int64{32 << 20, 64 << 10, 1} {
 		restore := catalog.SetSortSpillBytes(budget)
 		before := catalog.SortRunCount()
+		groupsBefore := catalog.WindowGroupSpillCount()
 		for _, q := range append(append([]string(nil), streamable...), inMemory...) {
 			rows, got := streamed(t, db, ctx, q, &fakeStreamer{})
 			if rows.Streamed() != large[q] {
@@ -108,6 +120,14 @@ func TestRankingWindowsStream(t *testing.T) {
 		}
 		if budget < 32<<20 && runs == 0 {
 			t.Errorf("budget %d: no run written", budget)
+		}
+		// Peer groups past the budget go to a scratch file.
+		groups := catalog.WindowGroupSpillCount() - groupsBefore
+		if budget == 32<<20 && groups != 0 {
+			t.Errorf("budget %d: %d peer groups spilled", budget, groups)
+		}
+		if budget == 1 && groups == 0 {
+			t.Errorf("budget %d: no peer group spilled", budget)
 		}
 		restore()
 		if m, _ := filepath.Glob(path + ".spill-*"); len(m) != 0 {
