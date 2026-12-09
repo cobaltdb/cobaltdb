@@ -1755,26 +1755,7 @@ func (db *DB) unionOf(stmt *query.UnionStmt, args []interface{}, branch func(*qu
 		}
 
 		if stmt.All {
-			// INTERSECT ALL: preserve duplicates up to min count
-			leftCount := make(map[string]int)
-			leftByKey := make(map[string][][]interface{})
-			for _, row := range leftRows.rows {
-				key := normalizeRowKey(catalog.FoldRowForCompare(row, folds))
-				leftCount[key]++
-				leftByKey[key] = append(leftByKey[key], row)
-			}
-			for key, lc := range leftCount {
-				rc := rightSet[key]
-				if rc > 0 {
-					count := lc
-					if rc < count {
-						count = rc
-					}
-					for i := 0; i < count && i < len(leftByKey[key]); i++ {
-						combined = append(combined, leftByKey[key][i])
-					}
-				}
-			}
+			combined = allSetOpRows(leftRows.rows, rightSet, folds, true) // set_op_dedupe.go
 		} else {
 			// INTERSECT: deduplicated intersection
 			seen := make(map[string]bool)
@@ -1796,15 +1777,7 @@ func (db *DB) unionOf(stmt *query.UnionStmt, args []interface{}, branch func(*qu
 		}
 
 		if stmt.All {
-			// EXCEPT ALL: subtract right counts from left
-			for _, row := range leftRows.rows {
-				key := normalizeRowKey(catalog.FoldRowForCompare(row, folds))
-				if rightSet[key] > 0 {
-					rightSet[key]--
-				} else {
-					combined = append(combined, row)
-				}
-			}
+			combined = allSetOpRows(leftRows.rows, rightSet, folds, false) // set_op_dedupe.go
 		} else {
 			// EXCEPT: deduplicated difference
 			seen := make(map[string]bool)

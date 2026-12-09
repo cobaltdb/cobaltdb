@@ -401,10 +401,43 @@ func (c *Catalog) executeCTEUnion(stmt *query.UnionStmt, args []interface{}) ([]
 	folds := c.setOpFolds(stmt)
 	var allRows [][]interface{}
 
-	switch stmt.Op {
-	case query.SetOpIntersect:
-		// INTERSECT keeps the rows found on both sides; INTERSECT ALL keeps
-		// a row as often as the side with fewer copies has it.
+	switch {
+	case stmt.All && stmt.Op != query.SetOpUnion:
+		// INTERSECT ALL and EXCEPT ALL: each distinct left key's first row,
+		// in first-appearance order, min(left, right) or left - right
+		// times (catalog_set_op_stream.go).
+		rightCount := make(map[string]int64)
+		for _, row := range rightRows {
+			rightCount[rowKeyForDedup(FoldRowForCompare(row, folds))]++
+		}
+		var keys []string
+		leftCount := make(map[string]int64)
+		firstRow := make(map[string][]interface{})
+		for _, row := range leftRows {
+			key := rowKeyForDedup(FoldRowForCompare(row, folds))
+			if leftCount[key] == 0 {
+				keys = append(keys, key)
+				firstRow[key] = row
+			}
+			leftCount[key]++
+		}
+		for _, key := range keys {
+			n := leftCount[key]
+			if stmt.Op == query.SetOpIntersect {
+				n = minInt64(n, rightCount[key])
+			} else {
+				n -= rightCount[key]
+			}
+			for j := int64(0); j < n; j++ {
+				row := firstRow[key]
+				if j > 0 {
+					row = append([]interface{}(nil), row...)
+				}
+				allRows = append(allRows, row)
+			}
+		}
+	case stmt.Op == query.SetOpIntersect:
+		// INTERSECT keeps the rows found on both sides.
 		rightCount := make(map[string]int)
 		for _, row := range rightRows {
 			rightCount[rowKeyForDedup(FoldRowForCompare(row, folds))]++
@@ -412,20 +445,13 @@ func (c *Catalog) executeCTEUnion(stmt *query.UnionStmt, args []interface{}) ([]
 		seen := make(map[string]bool)
 		for _, row := range leftRows {
 			key := rowKeyForDedup(FoldRowForCompare(row, folds))
-			if rightCount[key] == 0 {
-				continue
-			}
-			if stmt.All {
-				rightCount[key]--
-				allRows = append(allRows, row)
-			} else if !seen[key] {
+			if rightCount[key] > 0 && !seen[key] {
 				seen[key] = true
 				allRows = append(allRows, row)
 			}
 		}
-	case query.SetOpExcept:
-		// EXCEPT keeps the left rows absent on the right; EXCEPT ALL
-		// removes one left copy per right copy.
+	case stmt.Op == query.SetOpExcept:
+		// EXCEPT keeps the left rows absent on the right.
 		rightCount := make(map[string]int)
 		for _, row := range rightRows {
 			rightCount[rowKeyForDedup(FoldRowForCompare(row, folds))]++
@@ -433,13 +459,7 @@ func (c *Catalog) executeCTEUnion(stmt *query.UnionStmt, args []interface{}) ([]
 		seen := make(map[string]bool)
 		for _, row := range leftRows {
 			key := rowKeyForDedup(FoldRowForCompare(row, folds))
-			if stmt.All {
-				if rightCount[key] > 0 {
-					rightCount[key]--
-				} else {
-					allRows = append(allRows, row)
-				}
-			} else if rightCount[key] == 0 && !seen[key] {
+			if rightCount[key] == 0 && !seen[key] {
 				seen[key] = true
 				allRows = append(allRows, row)
 			}

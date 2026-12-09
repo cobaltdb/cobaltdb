@@ -2947,7 +2947,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   (`catalog_set_op_stream.go`): the left rows are held the same way, the
   right rows only as `keyDedupe` keys with a count each, and the left
   rows then go out in their order, looked up by key (a passed EXCEPT
-  row's key enters the set; `TestDerivedSetOpsStream`). Join reads screen each base table by the conditions
+  row's key enters the set; `TestDerivedSetOpsStream`). The ALL forms
+  follow MySQL 8.4's order instead: each distinct left key's first row,
+  in first-appearance order, min(left, right) or left - right times
+  (`allCounts`; held derived ones in `executeCTEUnion`, top-level ones
+  `allSetOpRows`, `pkg/engine/set_op_dedupe.go`;
+  `TestSetOpAllOrderMatchesMySQL`). Join reads screen each base table by the conditions
   over it alone (`joinTableFilters`, `catalog_join_pushdown.go`: WHERE
   conjuncts over the main or an inner-joined table, ON conjuncts over the
   join's own table; no RIGHT/FULL joins or AS OF), quietly

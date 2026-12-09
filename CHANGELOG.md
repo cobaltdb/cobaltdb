@@ -155,6 +155,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `INTERSECT ALL` and `EXCEPT ALL` return their rows in MySQL 8.4's
+  order. MySQL gives each distinct left row once, in the order the rows
+  first appear, repeated as many times as the result keeps it: left
+  5, 3, 5, 7 `INTERSECT ALL` right 5, 5, 3 is 5, 5, 3. Top-level
+  `INTERSECT ALL` came out in Go map order, which changed from run to run;
+  `EXCEPT ALL` and derived results came in the left rows' order (5, 3, 5).
+  Under a case-insensitive collation every copy is now spelled like the
+  first row, as in MySQL ('b', 'b' rather than 'b', 'B').
+
 - A ROLLBACK no longer waits for a WAL fsync. Every rollback logged a
   record and waited for the next sync, and an autocommit statement that
   finds a row locked rolls back before it waits for the lock, so it also

@@ -2,6 +2,7 @@ package engine
 
 import (
 	"hash/maphash"
+	"slices"
 
 	"github.com/cobaltdb/cobaltdb/pkg/catalog"
 )
@@ -48,6 +49,48 @@ func distinctSetOpRows(folds catalog.RowFolds, sides ...[][]interface{}) [][]int
 	}
 	if len(out) == 0 {
 		return nil
+	}
+	return out
+}
+
+// allSetOpRows is INTERSECT ALL (intersect) or EXCEPT ALL of left and the
+// right side's key counts, as MySQL 8.4 gives it: one entry per distinct
+// left key, in the order the keys first appear, its first row repeated
+// min(left, right) or left - right times. Left 5, 3, 5, 7 INTERSECT ALL
+// right 5, 5, 3 is 5, 5, 3; under a case-insensitive collation every copy
+// is spelled like the key's first row.
+func allSetOpRows(left [][]interface{}, right map[string]int, folds catalog.RowFolds, intersect bool) [][]interface{} {
+	type entry struct {
+		row []interface{}
+		n   int
+	}
+	var keys []string
+	at := map[string]*entry{}
+	for _, row := range left {
+		key := normalizeRowKey(catalog.FoldRowForCompare(row, folds))
+		if e := at[key]; e != nil {
+			e.n++
+			continue
+		}
+		at[key] = &entry{row: row, n: 1}
+		keys = append(keys, key)
+	}
+	var out [][]interface{}
+	for _, key := range keys {
+		e := at[key]
+		n := e.n
+		if intersect {
+			n = min(n, right[key])
+		} else {
+			n -= right[key]
+		}
+		for j := 0; j < n; j++ {
+			if j == 0 {
+				out = append(out, e.row)
+			} else {
+				out = append(out, slices.Clone(e.row))
+			}
+		}
 	}
 	return out
 }
