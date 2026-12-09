@@ -2912,7 +2912,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   result rows a batch at a time when nothing processes them afterwards
   (no ORDER BY, DISTINCT, LIMIT/OFFSET, windows or hidden columns;
   `emit` in selectLockedInternal, `computeAggregatesWithGroupByTo`,
-  `catalog_group_emit.go`): spilled groups are put in their order by an
+  `catalog_group_emit.go`; grouped joins too, through
+  `executeSelectWithJoinAndGroupBy`'s emit into `streamedJoinGroupResult`): spilled groups are put in their order by an
   external sort of each row plus its placement keys (`placementSort`;
   not for groups sorted by expression key values, whose error falls back
   to first appearance); `TestDerivedGroupedRowsStream`. An outer query over a derived table or

@@ -65,6 +65,16 @@ func TestDerivedGroupedRowsStream(t *testing.T) {
 		{"SELECT q, c FROM (SELECT id % 5000 AS q, COUNT(*) AS c FROM g GROUP BY q HAVING SUM(id) % 3 = 0) t", false},
 		{"SELECT * FROM (SELECT id % 9000 AS q, COUNT(*) AS c FROM g GROUP BY q ORDER BY c DESC, q LIMIT 4000) t", false},
 		{"SELECT COUNT(*) FROM (SELECT DISTINCT a % 9, COUNT(*) FROM g GROUP BY a) t", false},
+		// joins
+		{"SELECT COUNT(*), SUM(c) FROM (SELECT p.id % 9000 AS q, COUNT(*) AS c FROM g p JOIN g r ON r.id = p.id GROUP BY q) t", true},
+		{"SELECT * FROM (SELECT p.a, COUNT(*), MIN(r.b), SUM(r.x), SUM(r.f) FROM g p LEFT JOIN g r ON r.id = p.id + 1 GROUP BY p.a) t", true},
+		{"SELECT q, c FROM (SELECT p.id % 5000 AS q, COUNT(*) AS c, MAX(r.id) AS m FROM g p JOIN g r ON r.id = p.id GROUP BY q HAVING m % 3 = 0) t", true},
+		{"SELECT * FROM (SELECT p.a, COUNT(DISTINCT r.b), MAX(r.a) FROM g p JOIN g r ON r.id = p.id GROUP BY p.a) t", true},
+		{"SELECT * FROM (SELECT p.id % 3000 AS q, COUNT(DISTINCT r.a) FROM g p JOIN g r ON r.id = p.id GROUP BY q) t", false},
+		{"SELECT COUNT(*), MAX(c) FROM (SELECT COUNT(*) AS c FROM g p JOIN g r ON r.id = p.id WHERE p.id < 0) t", false},
+		{"SELECT COUNT(*), MAX(c) FROM (SELECT COUNT(*) AS c FROM g p JOIN g r ON r.id = p.id WHERE p.id < 0 HAVING c > 0) t", false},
+		{"SELECT * FROM (SELECT p.a, COUNT(*) FROM g p JOIN g r ON r.id = p.id WHERE p.id < 0 GROUP BY p.a) t", false},
+		{"SELECT * FROM (SELECT p.id % 9000 AS q, COUNT(*) AS c FROM g p JOIN g r ON r.id = p.id GROUP BY q ORDER BY c DESC, q LIMIT 4000) t", false},
 	}
 	show := func(q string) string {
 		t.Helper()

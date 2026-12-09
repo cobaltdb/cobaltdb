@@ -1727,7 +1727,15 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 				augSelectCols, hiddenWindowExprCount = addHiddenWindowGroupColumns(windowAggregateRefs(augSelectCols), augSelectCols, cat.staticSourceColumnNames(stmt))
 			}
 			hiddenCount := hiddenHavingCount + hiddenOrderByCount + hiddenWindowCount + hiddenOrderExprCount + hiddenWindowExprCount
-			cols, rows, err := cat.executeSelectWithJoinAndGroupBy(stmt, args, augSelectCols, returnColumns)
+			// A nested statement's sink takes the groups' rows as they
+			// are made when nothing processes them afterwards, as on the
+			// single-table path (catalog_group_emit.go).
+			var emit RowSink
+			if sink != nil && !canReleaseLock && !sink.client && sink.probeRows == 0 && hiddenCount == 0 && !hasGroupWindows(augSelectCols) &&
+				len(stmt.OrderBy) == 0 && !stmt.Distinct && stmt.Limit == nil && stmt.Offset == nil {
+				emit = sink.sink
+			}
+			cols, rows, err := cat.executeSelectWithJoinAndGroupBy(stmt, args, augSelectCols, returnColumns, emit)
 			if err != nil {
 				return nil, nil, err
 			}

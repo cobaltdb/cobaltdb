@@ -244,7 +244,7 @@ func (c *Catalog) streamJoinGroups(stmt *query.SelectStmt, pushed joinFilters, a
 // sortedJoinGroupOrder), the empty-input row, HAVING. Groups that went to
 // runs are merged (mergeSpilledGroups) and, with ORDER BY ... LIMIT and no
 // windows over the groups, only the rows the page can hold are kept.
-func (c *Catalog) streamedJoinGroupResult(stmt *query.SelectStmt, pushed joinFilters, args []interface{}, selectCols []selectColInfo, returnColumns []string, chain joinChainFunc) ([]string, [][]interface{}, error) {
+func (c *Catalog) streamedJoinGroupResult(stmt *query.SelectStmt, pushed joinFilters, args []interface{}, selectCols []selectColInfo, returnColumns []string, chain joinChainFunc, emit RowSink) ([]string, [][]interface{}, error) {
 	jg, err := c.streamJoinGroups(stmt, pushed, args, selectCols, chain)
 	if err != nil {
 		return nil, nil, err
@@ -261,21 +261,35 @@ func (c *Catalog) streamedJoinGroupResult(stmt *query.SelectStmt, pushed joinFil
 		matched, err := evaluateHaving(c, row, selectCols, jg.allColumns, first, stmt.Having, args)
 		return row, matched && err == nil, err
 	}
+	byKey := len(stmt.OrderBy) == 0 && !stmt.Rollup && sortBasedAggregates(stmt)
+	// A bound sink takes the rows as they are made (emitGroupRows' way),
+	// unless spilled groups go in the order of key values an expression
+	// gives (its error puts them in first-appearance order, known only
+	// once every group is placed).
+	var em *groupRowEmitter
+	if emit != nil && !(g != nil && g.spilled() && byKey && !specsAreColumns(jg.specs)) {
+		em = &groupRowEmitter{sink: emit, cols: returnColumns}
+	}
 	if g != nil && g.spilled() {
 		var top *groupRowOrder
 		topN := 0
 		if !hasGroupWindows(selectCols) {
 			top, topN = c.groupTopN(stmt, selectCols, jg.allColumns, nil, args)
 		}
-		byKey := len(stmt.OrderBy) == 0 && !stmt.Rollup && sortBasedAggregates(stmt)
-		rows, err := c.mergeSpilledGroups(g, jg.states, stmt, len(selectCols), jg.allColumns, args, jg.specs, byKey, top, topN, rowOf, nil)
+		rows, err := c.mergeSpilledGroups(g, jg.states, stmt, len(selectCols), jg.allColumns, args, jg.specs, byKey, top, topN, rowOf, em)
+		if err == nil && em != nil {
+			err = em.flush()
+		}
 		return returnColumns, rows, err
 	}
 	order := jg.order
-	if g != nil && len(order) > 1 && len(stmt.OrderBy) == 0 && !stmt.Rollup && sortBasedAggregates(stmt) {
+	if g != nil && len(order) > 1 && byKey {
 		order = c.sortedJoinGroupOrder(jg.allColumns, stmt, args, jg.specs, firstRowGroups(g, jg.states, order), order)
 	}
-	resultRows := make([][]interface{}, 0, len(order))
+	var resultRows [][]interface{}
+	if em == nil {
+		resultRows = make([][]interface{}, 0, len(order))
+	}
 	for _, key := range order {
 		st := jg.states[key]
 		delete(jg.states, key)
@@ -283,22 +297,50 @@ func (c *Catalog) streamedJoinGroupResult(stmt *query.SelectStmt, pushed joinFil
 		if err != nil {
 			return nil, nil, err
 		}
-		if keep {
+		switch {
+		case !keep:
+		case em != nil:
+			if err := em.add(row); err != nil {
+				return nil, nil, err
+			}
+		default:
 			resultRows = append(resultRows, row)
 		}
 	}
 	if len(order) == 0 && len(stmt.GroupBy) == 0 {
 		rows, err := c.joinEmptyAggregateRows(stmt, selectCols, jg.allColumns, args)
-		if err != nil || len(rows) == 0 || stmt.Having == nil {
+		if err == nil && len(rows) > 0 && stmt.Having != nil {
+			var matched bool
+			matched, err = evaluateHaving(c, rows[0], selectCols, jg.allColumns, make([]interface{}, len(jg.allColumns)), stmt.Having, args)
+			if !matched {
+				rows = nil
+			}
+		}
+		if err != nil || em == nil {
 			return returnColumns, rows, err
 		}
-		matched, err := evaluateHaving(c, rows[0], selectCols, jg.allColumns, make([]interface{}, len(jg.allColumns)), stmt.Having, args)
-		if err != nil || !matched {
-			return returnColumns, nil, err
-		}
-		return returnColumns, rows, nil
+		resultRows = rows
 	}
-	return returnColumns, resultRows, nil
+	if em == nil {
+		return returnColumns, resultRows, nil
+	}
+	for _, row := range resultRows {
+		if err := em.add(row); err != nil {
+			return nil, nil, err
+		}
+	}
+	return returnColumns, nil, em.flush()
+}
+
+// specsAreColumns reports whether every GROUP BY item is a column of the
+// joined row (whose key values cannot fail).
+func specsAreColumns(specs []groupBySpec) bool {
+	for _, s := range specs {
+		if s.index < 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // hasGroupWindows reports window functions over the groups, which read

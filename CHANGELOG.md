@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A derived table that groups a join, such as
+  `SELECT COUNT(*) FROM (SELECT a.id, COUNT(*) ... FROM t a JOIN t b ...
+  GROUP BY a.id) d`, now passes its groups to the outer query a batch at
+  a time, as single-table groups already did. Before, it returned every
+  group at once. On a 1M-row table, peak memory went from 639 MB to
+  219 MB for one group per row, and from 272 MB to 183 MB for 469K
+  groups.
 - `x IN (SELECT ...)` and `NOT IN` hold less memory and no longer slow to
   a crawl over large text results. The subquery's rows are read a batch
   at a time and only the values IN compares are kept, integers as a

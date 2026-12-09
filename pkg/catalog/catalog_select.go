@@ -1127,7 +1127,9 @@ func (c *Catalog) joinGroupKey(row []interface{}, specs []groupBySpec, allColumn
 	return groupKey.String()
 }
 
-func (c *Catalog) executeSelectWithJoinAndGroupBy(stmt *query.SelectStmt, args []interface{}, selectCols []selectColInfo, returnColumns []string) ([]string, [][]interface{}, error) {
+// emit, when not nil, takes streamed groups' result rows instead of the
+// returned rows (streamedJoinGroupResult); other paths return them.
+func (c *Catalog) executeSelectWithJoinAndGroupBy(stmt *query.SelectStmt, args []interface{}, selectCols []selectColInfo, returnColumns []string, emit RowSink) ([]string, [][]interface{}, error) {
 	pushed := c.joinTableFilters(stmt)
 	chain := func(mainCols []ColumnDef, rows [][]interface{}, cache *joinRightCache) ([][]interface{}, []ColumnDef, []tableOffset, error) {
 		// Track combined columns from all tables, named by their tables
@@ -1143,7 +1145,7 @@ func (c *Catalog) executeSelectWithJoinAndGroupBy(stmt *query.SelectStmt, args [
 	if c.joinGroupStreamable(stmt, selectCols) {
 		// Groups folded as the joined rows come (catalog_join_group_stream.go;
 		// ORDER BY folds are marked once the columns are known).
-		return c.streamedJoinGroupResult(stmt, pushed, args, selectCols, returnColumns, chain)
+		return c.streamedJoinGroupResult(stmt, pushed, args, selectCols, returnColumns, chain, emit)
 	}
 	// The joined rows the WHERE holds for (before GROUP BY).
 	mainTableCols, joinedRows, allColumns, _, err := c.joinedRows(stmt, pushed, args, -1, chain)
