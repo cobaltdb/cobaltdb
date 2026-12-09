@@ -2703,6 +2703,24 @@ func notAnOrdinal(e query.Expression) query.Expression {
 	return e
 }
 
+// starBefore reports whether a star comes before item i of a select list.
+// MySQL counts ORDER BY positions over the columns after star expansion,
+// so a position past a star names no written item: SELECT *, 1 FROM t
+// ORDER BY 2 sorts by t's second column, not by the constant 1 (#95). Such
+// a position stays the number n, which the sort paths resolve over the
+// result columns, as they do for a position naming a star.
+func starBefore(cols []query.Expression, i int) bool {
+	for _, col := range cols[:i] {
+		if ae, ok := col.(*query.AliasExpr); ok {
+			col = ae.Expr
+		}
+		if _, ok := col.(*query.StarExpr); ok {
+			return true
+		}
+	}
+	return false
+}
+
 // resolvePositionalRefs resolves GROUP BY / ORDER BY positions and the
 // select aliases inside ORDER BY expressions. sourceHas reports the names
 // known to be source columns, which ORDER BY expressions read before an
@@ -2757,7 +2775,7 @@ func resolvePositionalRefs(stmt *query.SelectStmt, starHas starColumnFunc, sourc
 		for i, ob := range stmt.OrderBy {
 			if nl, ok := ob.Expr.(*query.NumberLiteral); ok {
 				pos := int(nl.Value)
-				if pos >= 1 && pos <= len(stmt.Columns) {
+				if pos >= 1 && pos <= len(stmt.Columns) && !starBefore(stmt.Columns, pos-1) {
 					col := stmt.Columns[pos-1]
 					var expr query.Expression
 					if ae, ok := col.(*query.AliasExpr); ok {
