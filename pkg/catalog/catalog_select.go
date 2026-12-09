@@ -1140,70 +1140,41 @@ func (c *Catalog) executeSelectWithJoinAndGroupBy(stmt *query.SelectStmt, args [
 		rows, allColumns, err := c.executeJoinChainForGroupBy(stmt, pushed, args, rows, allColumns, mainCols, cache)
 		return rows, allColumns, nil, err
 	}
-	var (
-		mainTableCols, allColumns []ColumnDef
-		specs                     []groupBySpec
-		groups                    map[string][][]interface{}
-		groupOrder                []string
-		states                    map[string]*groupState
-		err                       error
-	)
 	if c.joinGroupStreamable(stmt, selectCols) {
-		// ORDER BY folds are marked once the columns are known (in the
-		// stream), before the aggregates read them.
-		mainTableCols, allColumns, specs, groups, groupOrder, states, err = c.streamJoinGroups(stmt, pushed, args, selectCols, chain)
-		if err != nil {
-			return nil, nil, err
+		// Groups folded as the joined rows come (catalog_join_group_stream.go;
+		// ORDER BY folds are marked once the columns are known).
+		return c.streamedJoinGroupResult(stmt, pushed, args, selectCols, returnColumns, chain)
+	}
+	// The joined rows the WHERE holds for (before GROUP BY).
+	mainTableCols, joinedRows, allColumns, _, err := c.joinedRows(stmt, pushed, args, -1, chain)
+	if err != nil {
+		return nil, nil, err
+	}
+	// ORDER BY of a case-insensitive group column sorts folded, as on the
+	// single-table path (selectCols is the caller's slice, which sorts the
+	// groups): GROUP BY a.name ORDER BY a.name put 'Zoë' before 'Çiğdem'.
+	c.markGroupOrderByFolds(stmt, selectCols, allColumns)
+	specs := c.joinGroupBySpecs(stmt, mainTableCols, allColumns)
+	groups := make(map[string][][]interface{})
+	var groupOrder []string
+	for _, row := range joinedRows {
+		key := c.joinGroupKey(row, specs, allColumns, args)
+		existing := groups[key]
+		if len(existing) == 0 {
+			groupOrder = append(groupOrder, key)
 		}
-	} else {
-		// The joined rows the WHERE holds for (before GROUP BY).
-		var joinedRows [][]interface{}
-		mainTableCols, joinedRows, allColumns, _, err = c.joinedRows(stmt, pushed, args, -1, chain)
-		if err != nil {
-			return nil, nil, err
-		}
-		// ORDER BY of a case-insensitive group column sorts folded, as on the
-		// single-table path (selectCols is the caller's slice, which sorts the
-		// groups): GROUP BY a.name ORDER BY a.name put 'Zoë' before 'Çiğdem'.
-		c.markGroupOrderByFolds(stmt, selectCols, allColumns)
-		specs = c.joinGroupBySpecs(stmt, mainTableCols, allColumns)
-		groups = make(map[string][][]interface{})
-		for _, row := range joinedRows {
-			key := c.joinGroupKey(row, specs, allColumns, args)
-			existing := groups[key]
-			if len(existing) == 0 {
-				groupOrder = append(groupOrder, key)
-			}
-			groups[key] = append(existing, row)
-		}
+		groups[key] = append(existing, row)
 	}
 	groupOrder = c.sortedJoinGroupOrder(allColumns, stmt, args, specs, groups, groupOrder)
 
 	// Compute aggregates for each group
-	var resultRows [][]interface{}
-	if states != nil {
-		resultRows, err = c.joinGroupStateRows(stmt, selectCols, allColumns, groupOrder, states, args)
-	} else {
-		resultRows, err = c.computeJoinGroupAggregates(stmt, selectCols, mainTableCols, allColumns, groupOrder, groups, args)
-	}
+	resultRows, err := c.computeJoinGroupAggregates(stmt, selectCols, mainTableCols, allColumns, groupOrder, groups, args)
 	if err != nil {
 		return nil, nil, err
 	}
 	if len(resultRows) == 0 && len(stmt.GroupBy) == 0 {
-		emptyRow, hasAggregate := emptyJoinAggregateRow(selectCols)
-		for i, ci := range selectCols {
-			if ci.hasEmbeddedAgg {
-				val, err := c.evaluateExprWithGroupAggregatesJoin(ci.originalExpr, nil, allColumns, args)
-				if err != nil {
-					return nil, nil, err
-				}
-				emptyRow[i] = val
-				hasAggregate = true
-			}
-		}
-		if hasAggregate {
-			fillEmptyAggregateConstants(c, stmt, selectCols, emptyRow, allColumns, args)
-			resultRows = [][]interface{}{emptyRow}
+		if resultRows, err = c.joinEmptyAggregateRows(stmt, selectCols, allColumns, args); err != nil {
+			return nil, nil, err
 		}
 	}
 

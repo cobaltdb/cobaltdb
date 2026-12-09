@@ -104,6 +104,15 @@ func (s *groupSpill) close() {
 // newGroupSpill returns the spill of a streamed GROUP BY whose aggregates
 // all merge exactly, or nil (the groups are held as before).
 func (c *Catalog) newGroupSpill(table *TableDef, selectCols []selectColInfo) *groupSpill {
+	return c.newGroupSpillFor(selectCols, func(name string) bool {
+		idx := table.GetColumnIndex(name)
+		return idx >= 0 && exactSumColumnDef(table.Columns[idx])
+	})
+}
+
+// newGroupSpillFor is newGroupSpill with exactSum telling the columns
+// whose SUM/AVG merge exactly.
+func (c *Catalog) newGroupSpillFor(selectCols []selectColInfo, exactSum func(name string) bool) *groupSpill {
 	p := c.scratchPrefix.Load()
 	if p == nil || *p == "" {
 		return nil
@@ -119,7 +128,7 @@ func (c *Catalog) newGroupSpill(table *TableDef, selectCols []selectColInfo) *gr
 				return nil
 			}
 		case "SUM", "AVG":
-			if ci.approxArg || ci.aggregateExpr != nil || !exactSumColumn(table, ci.aggregateCol) {
+			if ci.approxArg || ci.aggregateExpr != nil || !exactSum(ci.aggregateCol) {
 				return nil
 			}
 		default:
@@ -129,15 +138,10 @@ func (c *Catalog) newGroupSpill(table *TableDef, selectCols []selectColInfo) *gr
 	return &groupSpill{prefix: *p}
 }
 
-// exactSumColumn reports an integer column, or a DECIMAL one whose values
-// a sum keeps exact (scale up to maxExactDecimals): partial sums of its
-// values add up to the full pass's sum.
-func exactSumColumn(table *TableDef, name string) bool {
-	idx := table.GetColumnIndex(name)
-	if idx < 0 {
-		return false
-	}
-	col := table.Columns[idx]
+// exactSumColumnDef reports an integer column, or a DECIMAL one whose
+// values a sum keeps exact (scale up to maxExactDecimals): partial sums of
+// its values add up to the full pass's sum.
+func exactSumColumnDef(col ColumnDef) bool {
 	if col.Type == "INTEGER" {
 		return true
 	}
@@ -381,7 +385,7 @@ func (g *groupFolder) mergeState(dst, src *groupState) {
 }
 
 // merge adds b, the sum of later values of the same integer or DECIMAL
-// argument (exactSumColumn), to a. Integer sums add exactly (past BIGINT
+// argument (exactSumColumnDef), to a. Integer sums add exactly (past BIGINT
 // as exact numbers, as add does), and DECIMAL float sums, rounded to their
 // scale by result, give the same decimal however they are split; a sum
 // that would pass the digits a float64 carries at its scale continues
@@ -588,6 +592,19 @@ func (g *groupFolder) mergeGroupRuns(runs []sortRun) (sortRun, error) {
 // order by an external sort (placementSort) and go to em; none are
 // returned.
 func (c *Catalog) spilledGroupResultRows(g *groupFolder, states map[string]*groupState, stmt *query.SelectStmt, selectCols []selectColInfo, table *TableDef, args []interface{}, specs []groupBySpec, em *groupRowEmitter) ([][]interface{}, error) {
+	aggIdx := aggregateIndexes(selectCols)
+	top, topN := c.groupTopN(stmt, selectCols, table.Columns, table, args)
+	return c.mergeSpilledGroups(g, states, stmt, len(selectCols), table.Columns, args, specs, c.groupsSortedByKey(table, stmt, specs, 2), top, topN, func(st *groupState) ([]interface{}, bool, error) {
+		return c.groupStateRow(g, st, aggIdx, stmt, selectCols, table, args)
+	}, em)
+}
+
+// mergeSpilledGroups merges the runs and the groups held, makes each
+// group's result row with rowOf (keep false: HAVING drops it) and returns
+// the rows in the groups' order: by their GROUP BY values (columns' specs
+// over the first row) when byKey, then first appearance; with top only
+// the first topN by its order. With em the rows go to it instead.
+func (c *Catalog) mergeSpilledGroups(g *groupFolder, states map[string]*groupState, stmt *query.SelectStmt, width int, columns []ColumnDef, args []interface{}, specs []groupBySpec, byKey bool, top *groupRowOrder, topN int, rowOf func(*groupState) ([]interface{}, bool, error), em *groupRowEmitter) ([][]interface{}, error) {
 	defer g.spill.close()
 	for fan := int(groupMergeFan.Load()); len(g.spill.runs)+1 > fan; {
 		merged, err := g.mergeGroupRuns(g.spill.runs[:fan])
@@ -604,7 +621,6 @@ func (c *Catalog) spilledGroupResultRows(g *groupFolder, states map[string]*grou
 	if err != nil {
 		return nil, err
 	}
-	byKey := c.groupsSortedByKey(table, stmt, specs, 2)
 	type placed struct {
 		seq   int64
 		keys  []interface{}
@@ -631,17 +647,15 @@ func (c *Catalog) spilledGroupResultRows(g *groupFolder, states map[string]*grou
 	var out []placed
 	var ps *sortedScan
 	if em != nil {
-		ps = c.placementSort(len(selectCols), len(specs), byKey)
+		ps = c.placementSort(width, len(specs), byKey)
 		defer ps.close()
 	}
-	top, topN := c.groupTopN(stmt, selectCols, table, args)
 	byTop := func(a, b placed) int {
 		if cmp := top.compare(a.okeys, a.miss, b.okeys, b.miss); cmp != 0 {
 			return cmp
 		}
 		return place(&a, &b)
 	}
-	aggIdx := aggregateIndexes(selectCols)
 	for {
 		key, st, ok, err := m.next()
 		if err != nil {
@@ -656,7 +670,7 @@ func (c *Catalog) spilledGroupResultRows(g *groupFolder, states map[string]*grou
 				return nil, err
 			}
 		}
-		row, keep, err := c.groupStateRow(g, st, aggIdx, stmt, selectCols, table, args)
+		row, keep, err := rowOf(st)
 		if err != nil {
 			return nil, err
 		}
@@ -668,7 +682,7 @@ func (c *Catalog) spilledGroupResultRows(g *groupFolder, states map[string]*grou
 			// whose key values cannot fail.
 			var keys []interface{}
 			if byKey {
-				if keys, err = c.groupKeyValues(table.Columns, args, specs, g.firstRow(st)); err != nil {
+				if keys, err = c.groupKeyValues(columns, args, specs, g.firstRow(st)); err != nil {
 					return nil, err
 				}
 			}
@@ -681,7 +695,7 @@ func (c *Catalog) spilledGroupResultRows(g *groupFolder, states map[string]*grou
 		}
 		p := placed{seq: st.seq, row: row}
 		if byKey {
-			if p.keys, err = c.groupKeyValues(table.Columns, args, specs, g.firstRow(st)); err != nil {
+			if p.keys, err = c.groupKeyValues(columns, args, specs, g.firstRow(st)); err != nil {
 				byKey = false // as groupOrderByKey: first appearance
 			}
 		}
@@ -723,7 +737,8 @@ func (c *Catalog) spilledGroupResultRows(g *groupFolder, states map[string]*grou
 // are returned (no DISTINCT, a LIMIT of at most maxStreamTopNRows rows),
 // else nil. The order is read with the marks the grouped ORDER BY gets
 // (ENUM positions, folded columns), on a copy of the select columns.
-func (c *Catalog) groupTopN(stmt *query.SelectStmt, selectCols []selectColInfo, table *TableDef, args []interface{}) (*groupRowOrder, int) {
+// table (nil for joins) marks ENUM columns.
+func (c *Catalog) groupTopN(stmt *query.SelectStmt, selectCols []selectColInfo, columns []ColumnDef, table *TableDef, args []interface{}) (*groupRowOrder, int) {
 	if stmt.Limit == nil || stmt.Distinct {
 		return nil, 0
 	}
@@ -747,7 +762,9 @@ func (c *Catalog) groupTopN(stmt *query.SelectStmt, selectCols []selectColInfo, 
 		return nil, 0
 	}
 	cols := slices.Clone(selectCols)
-	markEnumSelectCols(cols, table)
-	c.markGroupOrderByFolds(stmt, cols, table.Columns)
+	if table != nil {
+		markEnumSelectCols(cols, table)
+	}
+	c.markGroupOrderByFolds(stmt, cols, columns)
 	return newGroupRowOrder(cols, stmt.OrderBy), int(n)
 }

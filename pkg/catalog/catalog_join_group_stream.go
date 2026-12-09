@@ -120,19 +120,30 @@ func (c *Catalog) joinGroupStreamable(stmt *query.SelectStmt, selectCols []selec
 	return ok && streamableAggregates(cols)
 }
 
+// joinGroups is a streamed grouped join's groups: the main table's and
+// the joined row's columns, the GROUP BY specs, the folder (nil without
+// joined rows) and the groups held, with their order of first appearance
+// (nil once groups went to runs, folder.spilled).
+type joinGroups struct {
+	mainCols, allColumns []ColumnDef
+	specs                []groupBySpec
+	g                    *groupFolder
+	order                []string
+	states               map[string]*groupState
+}
+
 // streamJoinGroups reads the joined rows a batch at a time and accumulates
-// their groups. It returns the main table's and the joined row's columns,
-// the GROUP BY specs, the groups' first rows (as one-row groups), their
-// order of first appearance and their states.
-func (c *Catalog) streamJoinGroups(stmt *query.SelectStmt, pushed joinFilters, args []interface{}, selectCols []selectColInfo, chain joinChainFunc) (mainCols, allColumns []ColumnDef, specs []groupBySpec, firstRows map[string][][]interface{}, order []string, states map[string]*groupState, err error) {
-	firstRows = make(map[string][][]interface{})
-	states = make(map[string]*groupState)
-	var g *groupFolder
-	var keep []bool
-	var masked []interface{} // a new group's row, the columns not kept NULL
-	mainCols, err = c.eachJoinedBatch(stmt, pushed, args, chain, func(b joinedBatch) error {
+// their groups. Past groupSpillBytes the groups held go to a run, as on
+// the single-table path, when every aggregate merges exactly
+// (newGroupSpillFor; SUM/AVG of a joined integer or exact DECIMAL column).
+func (c *Catalog) streamJoinGroups(stmt *query.SelectStmt, pushed joinFilters, args []interface{}, selectCols []selectColInfo, chain joinChainFunc) (*joinGroups, error) {
+	jg := &joinGroups{states: make(map[string]*groupState)}
+	var err error
+	jg.mainCols, err = c.eachJoinedBatch(stmt, pushed, args, chain, func(b joinedBatch) error {
+		g := jg.g
 		if g == nil {
-			allColumns = b.cols
+			allColumns := b.cols
+			jg.allColumns = allColumns
 			// ORDER BY of a case-insensitive group column sorts folded
 			// (see executeSelectWithJoinAndGroupBy).
 			c.markGroupOrderByFolds(stmt, selectCols, allColumns)
@@ -140,8 +151,8 @@ func (c *Catalog) streamJoinGroups(stmt *query.SelectStmt, pushed joinFilters, a
 			if main > len(allColumns) {
 				main = len(allColumns)
 			}
-			specs = c.joinGroupBySpecs(stmt, allColumns[:main], allColumns)
-			keep = joinFirstRowColumns(stmt, selectCols, specs, allColumns)
+			jg.specs = c.joinGroupBySpecs(stmt, allColumns[:main], allColumns)
+			keep := joinFirstRowColumns(stmt, selectCols, jg.specs, allColumns)
 			if keep != nil {
 				joinGroupsPruned.Add(1)
 			}
@@ -153,15 +164,14 @@ func (c *Catalog) streamJoinGroups(stmt *query.SelectStmt, pushed joinFilters, a
 					argCols[i] = resolveJoinAggregateColumn(ci, allColumns)
 				}
 			}
-			cols := allColumns
-			g = newGroupFolder(c, folderCols, cols, nil, func(i int, ci selectColInfo, row []interface{}) (interface{}, bool, error) {
+			g = newGroupFolder(c, folderCols, allColumns, keep, func(i int, ci selectColInfo, row []interface{}) (interface{}, bool, error) {
 				var evalErr error
-				v, ok := c.collectAggregateInput(ci, row, cols, args, func() (interface{}, bool) {
+				v, ok := c.collectAggregateInput(ci, row, allColumns, args, func() (interface{}, bool) {
 					// Hidden COUNT(*) may retain a StarExpr argument.
 					if ci.aggregateCol == "*" && (ci.aggregateType == "COUNT" || ci.aggregateExpr == nil) {
 						return int64(1), true
 					} else if ci.aggregateExpr != nil {
-						v, err := evaluateExpression(c, row, cols, ci.aggregateExpr, args)
+						v, err := evaluateExpression(c, row, allColumns, ci.aggregateExpr, args)
 						if err != nil {
 							evalErr = fmt.Errorf("failed to evaluate %s argument: %w", ci.aggregateType, err)
 						}
@@ -175,69 +185,181 @@ func (c *Catalog) streamJoinGroups(stmt *query.SelectStmt, pushed joinFilters, a
 				return v, ok, evalErr
 			})
 			g.embedded = embedded
+			g.spill = c.newGroupSpillFor(folderCols, func(name string) bool {
+				// The column a joined aggregate reads (resolveJoinAggregateColumn).
+				for i, ci := range folderCols {
+					if ci.isAggregate && ci.aggregateCol == name && argCols[i] >= 0 {
+						return exactSumColumnDef(allColumns[argCols[i]])
+					}
+				}
+				return false
+			})
+			jg.g = g
 		}
 		for _, row := range b.rows {
-			key := c.joinGroupKey(row, specs, allColumns, args)
-			st := states[key]
+			key := c.joinGroupKey(row, jg.specs, jg.allColumns, args)
+			st := jg.states[key]
 			if st == nil {
-				first := row
-				if keep != nil {
-					masked = append(masked[:0], row...)
-					for i := range masked {
-						if i >= len(keep) || !keep[i] {
-							masked[i] = nil
-						}
-					}
-					first = masked
+				st = g.newState(row, key)
+				jg.states[key] = st
+				if !g.spilled() {
+					jg.order = append(jg.order, key)
 				}
-				st = g.newState(first, key)
-				states[key] = st
-				firstRows[key] = [][]interface{}{st.first}
-				order = append(order, key)
 			}
 			if err := g.feed(st, row); err != nil {
 				return err
 			}
 		}
+		if s := g.spill; s != nil && !s.off {
+			if limit := groupSpillBytes.Load(); limit > 0 && g.bytes >= limit {
+				written, err := g.spillGroups(jg.states)
+				if err != nil {
+					return err
+				}
+				if written {
+					jg.states = make(map[string]*groupState)
+					jg.order = nil
+					g.bytes = 0
+				}
+			}
+		}
 		return nil
 	})
-	return mainCols, allColumns, specs, firstRows, order, states, err
+	if g := jg.g; g != nil && !g.spilled() {
+		g.spill.close()
+		g.spill = nil
+	}
+	if err != nil {
+		if jg.g != nil {
+			jg.g.spill.close()
+		}
+		return nil, err
+	}
+	return jg, nil
 }
 
-// joinGroupStateRows is computeJoinGroupAggregates over accumulated groups.
-func (c *Catalog) joinGroupStateRows(stmt *query.SelectStmt, selectCols []selectColInfo, allColumns []ColumnDef, order []string, states map[string]*groupState, args []interface{}) ([][]interface{}, error) {
-	star := selectHasStar(stmt)
+// streamedJoinGroupResult is executeSelectWithJoinAndGroupBy for a grouped
+// join whose groups stream (joinGroupStreamable): the groups' result rows
+// in their order (first appearance, or by key for sort-based aggregates,
+// sortedJoinGroupOrder), the empty-input row, HAVING. Groups that went to
+// runs are merged (mergeSpilledGroups) and, with ORDER BY ... LIMIT and no
+// windows over the groups, only the rows the page can hold are kept.
+func (c *Catalog) streamedJoinGroupResult(stmt *query.SelectStmt, pushed joinFilters, args []interface{}, selectCols []selectColInfo, returnColumns []string, chain joinChainFunc) ([]string, [][]interface{}, error) {
+	jg, err := c.streamJoinGroups(stmt, pushed, args, selectCols, chain)
+	if err != nil {
+		return nil, nil, err
+	}
+	g := jg.g
 	aggIdx := aggregateIndexes(selectCols)
-	// The folder's columns and items' calls, as streamJoinGroups made them.
-	cols, embedded, _ := withEmbeddedAggregates(stmt, selectCols)
-	g := &groupFolder{selectCols: cols, aggIdx: aggregateIndexes(cols), embedded: embedded}
+	star := selectHasStar(stmt)
+	rowOf := func(st *groupState) ([]interface{}, bool, error) {
+		first := g.firstRow(st)
+		row, err := c.joinGroupStateRow(g, st, first, aggIdx, stmt, selectCols, star, jg.allColumns, args)
+		if err != nil || row == nil || stmt.Having == nil {
+			return row, err == nil, err
+		}
+		matched, err := evaluateHaving(c, row, selectCols, jg.allColumns, first, stmt.Having, args)
+		return row, matched && err == nil, err
+	}
+	if g != nil && g.spilled() {
+		var top *groupRowOrder
+		topN := 0
+		if !hasGroupWindows(selectCols) {
+			top, topN = c.groupTopN(stmt, selectCols, jg.allColumns, nil, args)
+		}
+		byKey := len(stmt.OrderBy) == 0 && !stmt.Rollup && sortBasedAggregates(stmt)
+		rows, err := c.mergeSpilledGroups(g, jg.states, stmt, len(selectCols), jg.allColumns, args, jg.specs, byKey, top, topN, rowOf, nil)
+		return returnColumns, rows, err
+	}
+	order := jg.order
+	if g != nil && len(order) > 1 && len(stmt.OrderBy) == 0 && !stmt.Rollup && sortBasedAggregates(stmt) {
+		order = c.sortedJoinGroupOrder(jg.allColumns, stmt, args, jg.specs, firstRowGroups(g, jg.states, order), order)
+	}
 	resultRows := make([][]interface{}, 0, len(order))
-	for _, gk := range order {
-		st := states[gk]
-		first := [][]interface{}{st.first}
-		row := make([]interface{}, len(selectCols))
-		for i, ci := range selectCols {
-			if ci.isAggregate {
-				row[i] = st.aggregateResult(aggIdx[i], ci)
-				continue
+	for _, key := range order {
+		st := jg.states[key]
+		delete(jg.states, key)
+		row, keep, err := rowOf(st)
+		if err != nil {
+			return nil, nil, err
+		}
+		if keep {
+			resultRows = append(resultRows, row)
+		}
+	}
+	if len(order) == 0 && len(stmt.GroupBy) == 0 {
+		rows, err := c.joinEmptyAggregateRows(stmt, selectCols, jg.allColumns, args)
+		if err != nil || len(rows) == 0 || stmt.Having == nil {
+			return returnColumns, rows, err
+		}
+		matched, err := evaluateHaving(c, rows[0], selectCols, jg.allColumns, make([]interface{}, len(jg.allColumns)), stmt.Having, args)
+		if err != nil || !matched {
+			return returnColumns, nil, err
+		}
+		return returnColumns, rows, nil
+	}
+	return returnColumns, resultRows, nil
+}
+
+// hasGroupWindows reports window functions over the groups, which read
+// every group before ORDER BY and LIMIT.
+func hasGroupWindows(selectCols []selectColInfo) bool {
+	for _, ci := range selectCols {
+		if ci.isWindow || len(ci.embeddedWindows) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// joinEmptyAggregateRows is the result of an aggregating join without
+// GROUP BY over no rows, before HAVING: one row (aggregates over nothing,
+// constants evaluated on an all-NULL row), or none when the select list
+// has no aggregate.
+func (c *Catalog) joinEmptyAggregateRows(stmt *query.SelectStmt, selectCols []selectColInfo, allColumns []ColumnDef, args []interface{}) ([][]interface{}, error) {
+	emptyRow, hasAggregate := emptyJoinAggregateRow(selectCols)
+	for i, ci := range selectCols {
+		if ci.hasEmbeddedAgg {
+			val, err := c.evaluateExprWithGroupAggregatesJoin(ci.originalExpr, nil, allColumns, args)
+			if err != nil {
+				return nil, err
 			}
-			if ci.hasEmbeddedAgg {
-				v, err := c.embeddedAggregateValue(g, st, i, ci, st.first, allColumns, args)
-				if err != nil {
-					return nil, err
-				}
-				row[i] = v
-				continue
-			}
-			v, err := c.joinGroupItem(stmt, ci, i, star, allColumns, first, args)
+			emptyRow[i] = val
+			hasAggregate = true
+		}
+	}
+	if !hasAggregate {
+		return nil, nil
+	}
+	fillEmptyAggregateConstants(c, stmt, selectCols, emptyRow, allColumns, args)
+	return [][]interface{}{emptyRow}, nil
+}
+
+// joinGroupStateRow is a streamed group's result row
+// (computeJoinGroupAggregates over its state and first row).
+func (c *Catalog) joinGroupStateRow(g *groupFolder, st *groupState, first []interface{}, aggIdx []int, stmt *query.SelectStmt, selectCols []selectColInfo, star bool, allColumns []ColumnDef, args []interface{}) ([]interface{}, error) {
+	firstRows := [][]interface{}{first}
+	row := make([]interface{}, len(selectCols))
+	for i, ci := range selectCols {
+		if ci.isAggregate {
+			row[i] = st.aggregateResult(aggIdx[i], ci)
+			continue
+		}
+		if ci.hasEmbeddedAgg {
+			v, err := c.embeddedAggregateValue(g, st, i, ci, first, allColumns, args)
 			if err != nil {
 				return nil, err
 			}
 			row[i] = v
+			continue
 		}
-		resultRows = append(resultRows, row)
+		v, err := c.joinGroupItem(stmt, ci, i, star, allColumns, firstRows, args)
+		if err != nil {
+			return nil, err
+		}
+		row[i] = v
 	}
-	return resultRows, nil
+	return row, nil
 }
 
 // selectHasStar reports whether the select list has a bare star.

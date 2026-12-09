@@ -21,9 +21,10 @@ import (
 // BY/LIMIT/OFFSET with ties (ENUM and case-insensitive keys; pages kept
 // as the top rows, or too large for that), ROLLUP, an aggregate
 // without GROUP BY and DISTINCT aggregates (their values spilled and
-// counted once across runs). Aggregates whose state does not merge exactly
-// (DOUBLE sums, GROUP_CONCAT DISTINCT, expressions) keep their groups in
-// memory. The scratch file
+// counted once across runs), grouped joins and ORDER BY expressions.
+// Aggregates whose state does not merge exactly (DOUBLE sums,
+// GROUP_CONCAT DISTINCT, expressions) keep their groups in memory, as do
+// shapes that do not stream (window items) or have no groups. The scratch file
 // goes with the statement.
 func TestGroupBySpillsToScratch(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "g.db")
@@ -93,12 +94,32 @@ func TestGroupBySpillsToScratch(t *testing.T) {
 		"SELECT COUNT(DISTINCT b), COUNT(DISTINCT id), SUM(DISTINCT a), AVG(DISTINCT d) FROM g",
 		"SELECT e, COUNT(DISTINCT id % 5000) + COUNT(*), MIN(DISTINCT b) FROM g WHERE a IS NOT NULL GROUP BY e HAVING COUNT(DISTINCT b) > 2 ORDER BY 2 DESC LIMIT 2",
 		"SELECT id DIV 4 AS q, COUNT(DISTINCT a), SUM(DISTINCT d) FROM g GROUP BY q ORDER BY 2 DESC, 3 LIMIT 11",
+		// Grouped joins (catalog_join_group_stream.go): first rows keep
+		// the joined columns read, HAVING of columns left out, pages,
+		// windows over the groups, groups sorted by key (sort-based
+		// aggregates), no rows at all.
+		"SELECT x.a, COUNT(*), SUM(y.d), AVG(y.big), MIN(y.b), MAX(x.b) FROM g x JOIN g y ON y.id = x.id + 1 GROUP BY x.a",
+		"SELECT y.b, x.e, COUNT(*) FROM g x JOIN g y ON y.id = x.id + 7 GROUP BY y.b, x.e HAVING COUNT(*) > 3 ORDER BY 3 DESC, 1, 2 LIMIT 40",
+		"SELECT x.id DIV 3 AS q, COUNT(*), SUM(y.id), MIN(y.b), y.e FROM g x LEFT JOIN g y ON y.id = x.a GROUP BY q ORDER BY q DESC LIMIT 20 OFFSET 5",
+		"SELECT x.a % 40, COUNT(DISTINCT y.b), GROUP_CONCAT(y.id) FROM g x JOIN g y ON y.id = x.id + 2 GROUP BY x.a % 40",
+		"SELECT x.a, SUM(y.big) FROM g x JOIN g y ON y.id = x.id + 1 GROUP BY x.a HAVING MAX(y.b) > 'aB5' AND x.a % 2 = 0",
+		"SELECT x.a, COUNT(*), x.a * 0 + ROW_NUMBER() OVER (ORDER BY x.a DESC) AS r FROM g x JOIN g y ON y.id = x.id + 1 GROUP BY x.a ORDER BY r LIMIT 15",
+		"SELECT x.id % 9000, y.b, SUM(y.dd), COUNT(*) FROM g x JOIN g y ON y.id = x.id + 1 GROUP BY x.id % 9000 ORDER BY 3 DESC, 1 LIMIT 30",
+		"SELECT COUNT(*), SUM(y.d), MAX(x.b) FROM g x JOIN g y ON y.id = x.id + 1 WHERE x.id < 0",
+		// Grouped ORDER BY expressions (hidden items) read first rows.
+		"SELECT x.id % 9000, SUM(y.dd) FROM g x JOIN g y ON y.id = x.id + 1 GROUP BY x.id % 9000 ORDER BY 2 DESC, 1 LIMIT 3",
+		"SELECT id % 9000, SUM(dd), COUNT(*) FROM g GROUP BY id % 9000 ORDER BY 1 DESC LIMIT 40",
+		"SELECT a, COUNT(*) FROM g GROUP BY a ORDER BY CONCAT(MIN(b), a) DESC, a % 7, LENGTH(MAX(b)) LIMIT 30",
 	}
 	inMemory := []string{
 		"SELECT a, SUM(f) FROM g GROUP BY a",
 		"SELECT b, SUM(d + 1) FROM g GROUP BY b",
 		"SELECT a, SUM(DISTINCT f), COUNT(DISTINCT b) FROM g GROUP BY a",
 		"SELECT a, GROUP_CONCAT(DISTINCT b) FROM g GROUP BY a",
+		"SELECT x.a, SUM(y.f) FROM g x JOIN g y ON y.id = x.id + 1 GROUP BY x.a",
+		// Window items do not stream; no groups at all.
+		"SELECT x.a, COUNT(*), RANK() OVER (ORDER BY COUNT(*) DESC, x.a) AS r FROM g x JOIN g y ON y.id = x.id + 1 GROUP BY x.a ORDER BY r LIMIT 15",
+		"SELECT x.a, COUNT(*) FROM g x JOIN g y ON y.id = x.id + 1 WHERE x.id < 0 GROUP BY x.a",
 	}
 	typed := func(q string) string {
 		t.Helper()

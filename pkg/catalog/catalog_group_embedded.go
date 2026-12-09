@@ -1,6 +1,10 @@
 package catalog
 
-import "github.com/cobaltdb/cobaltdb/pkg/query"
+import (
+	"reflect"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
+)
 
 // Aggregates inside select items. An item such as SUM(a) / COUNT(*),
 // ROUND(AVG(x), 2) or LENGTH(GROUP_CONCAT(c)) (selectColInfo.hasEmbeddedAgg)
@@ -37,6 +41,12 @@ func withEmbeddedAggregates(stmt *query.SelectStmt, selectCols []selectColInfo) 
 		var calls []*query.FunctionCall
 		collectAggregatesFromExpr(ci.originalExpr, &calls)
 		if len(calls) == 0 {
+			// Hidden ORDER BY expressions of grouped queries are flagged
+			// whether or not they aggregate (addHiddenGroupOrderByExprs):
+			// one with nothing to accumulate reads the first row.
+			if plainGroupItem(ci.originalExpr) {
+				continue
+			}
 			return nil, nil, false
 		}
 		if embedded == nil {
@@ -59,6 +69,55 @@ func withEmbeddedAggregates(stmt *query.SelectStmt, selectCols []selectColInfo) 
 		}
 	}
 	return cols, embedded, true
+}
+
+// plainGroupItem reports an expression with no aggregate call, window,
+// subquery or variable assignment anywhere in it (collectAggregatesFromExpr
+// does not walk every node): its value over a group is its value over the
+// group's first row.
+func plainGroupItem(e query.Expression) bool {
+	plain := true
+	var visit func(v reflect.Value, depth int)
+	visit = func(v reflect.Value, depth int) {
+		if !plain || !v.IsValid() {
+			return
+		}
+		if depth > 64 {
+			plain = false
+			return
+		}
+		switch v.Kind() {
+		case reflect.Pointer, reflect.Interface:
+			if v.IsNil() {
+				return
+			}
+			switch x := v.Interface().(type) {
+			case *query.FunctionCall:
+				if isAggregateCall(x) {
+					plain = false
+					return
+				}
+			case *query.WindowExpr, *query.SubqueryExpr, *query.ExistsExpr, *query.SelectStmt, *query.UserVarAssign, query.PredicateFunc:
+				plain = false
+				return
+			}
+			visit(v.Elem(), depth+1)
+		case reflect.Struct:
+			for i := 0; i < v.NumField(); i++ {
+				if v.Type().Field(i).IsExported() {
+					visit(v.Field(i), depth+1)
+				}
+			}
+		case reflect.Slice, reflect.Array:
+			for i := 0; i < v.Len(); i++ {
+				visit(v.Index(i), depth+1)
+			}
+		case reflect.Func:
+			plain = false
+		}
+	}
+	visit(reflect.ValueOf(e), 0)
+	return plain
 }
 
 // embeddedAggregateValue is the value of the select item i, which has

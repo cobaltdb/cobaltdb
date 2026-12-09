@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Grouped joins now write their groups to a scratch file when they pass
+  the group memory budget, as single-table `GROUP BY` already did, and
+  merge them at the end. A grouped query (join or not) ordered by an
+  expression that is not in its select list, such as `GROUP BY id % 9
+  ORDER BY 1`, now accumulates its groups as rows come instead of holding
+  every row. Measured on a 1M-row table, peak memory went from 459 MB to
+  146 MB for a join with 600K groups, from 702 MB to 199 MB with `SUM`,
+  `MAX` and `ORDER BY ... LIMIT`, and from 1119 MB to 161 MB for `GROUP BY
+  id % 500000 ORDER BY 1 DESC LIMIT 3`. The time is about the same.
+  Results are unchanged.
+
 - A grouped join with many groups (`SELECT a.k, COUNT(*) FROM t a JOIN t
   b ON ... GROUP BY a.k`) now keeps, for each group's first row, only the
   columns the query reads from it, instead of the whole joined row of

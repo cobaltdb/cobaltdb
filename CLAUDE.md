@@ -2967,7 +2967,16 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   the columns whose names the non-aggregate items, HAVING or GROUP BY
   mention, the others NULL: `joinFirstRowColumns`, which keeps all for a
   star, NATURAL/USING or a name it cannot place; `JoinGroupsPruned`,
-  `TestGroupStreamingMatchesFullPass`; join groups do not spill yet).
+  `TestGroupStreamingMatchesFullPass`). The streamed branch of
+  `executeSelectWithJoinAndGroupBy` is `streamedJoinGroupResult` (group
+  order, HAVING, the empty-input row, `joinEmptyAggregateRows`), and its
+  groups spill like single-table ones (`newGroupSpillFor`, exact sums of
+  the joined column; merged by `mergeSpilledGroups`, shared with
+  `spilledGroupResultRows`; no top-N cut with windows over the groups,
+  `hasGroupWindows`). Hidden ORDER BY expressions of grouped queries are
+  flagged `hasEmbeddedAgg` aggregate or not; one without aggregates,
+  windows, subqueries or assignments (`plainGroupItem`) streams, read
+  from the first row (`withEmbeddedAggregates`).
   `TestJoinPushdownMatchesUnscreenedJoin` compares both with
   `SetJoinPushdown(false)` and `SetJoinBatching(false)`. `BTree.GetMany` reads
   keys the same way (`getMany`; scanTableRows' index candidates, a chunk
