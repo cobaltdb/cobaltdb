@@ -2090,11 +2090,22 @@ func maxInt(a, b int) int {
 // (INT UNION DECIMAL(5,1) prints 12 as 12.0). Other pairs are "" (typed
 // from the values).
 func commonSetOpType(a, b string) string {
+	// A temporal expression counts with its static type: DATE UNION
+	// DATE_ADD(d, INTERVAL 1 SECOND) is DATETIME, and its DATE values are
+	// widened (widenSetOpDates).
+	if st := temporalDeclStatic(a); st != "" {
+		a = st
+	}
+	if st := temporalDeclStatic(b); st != "" {
+		b = st
+	}
 	ka, pa, sa := setOpTypeParts(a)
 	kb, pb, sb := setOpTypeParts(b)
 	switch {
 	case ka == "" || kb == "":
 		return ""
+	case ka == "DATE" && kb == "DATE":
+		return "DATE"
 	case (ka == "DATE" || ka == "DATETIME") && (kb == "DATE" || kb == "DATETIME"):
 		if fsp := maxInt(sa, sb); fsp > 0 {
 			return fmt.Sprintf("DATETIME(%d)", fsp)

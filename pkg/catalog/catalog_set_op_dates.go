@@ -14,10 +14,21 @@ import (
 // of a UNION and meet in an INTERSECT. Derived set operations compared
 // the texts and returned both. The engine types top-level set operations
 // by their declared types (widenSetOpDates); here a column's type is
-// worked out from the statement (setOpTemporalTypes: column references,
-// CAST AS DATE/DATETIME and NULL, through derived tables, views and
-// nested set operations), and a column whose type is unknown on a side is
-// left alone.
+// worked out from the statement (selectTemporalTypes: column references,
+// CAST AS DATE/DATETIME, NULL and the temporal expressions the engine's
+// typer knows, through derived tables, views and nested set operations),
+// and a column whose type is unknown on a side is left alone.
+
+// temporalExprTyper gives the DATE, DATETIME(fsp) or TIME(fsp) type of a
+// temporal expression ("" when unknown); lookup gives a column's type.
+// The engine sets it (SetTemporalExprTyper) to its static typing.
+var temporalExprTyper func(e query.Expression, lookup func(qualifier, column string) string) string
+
+// SetTemporalExprTyper sets the typing of temporal expressions that
+// derived set operations use to find DATETIME columns.
+func SetTemporalExprTyper(fn func(e query.Expression, lookup func(qualifier, column string) string) string) {
+	temporalExprTyper = fn
+}
 
 // temporalType is a result column's DATE or DATETIME type, or "NULL"
 // (a NULL literal, which takes the other side's type), or "" (another or
@@ -203,7 +214,23 @@ func (c *Catalog) selectTemporalTypes(s *query.SelectStmt, depth int) []temporal
 		case *query.CastExpr:
 			out = append(out, castTemporal(e))
 		default:
-			out = append(out, temporalType{})
+			t := temporalType{}
+			if temporalExprTyper != nil {
+				t = declaredTemporal(temporalExprTyper(e, func(q, name string) string {
+					c := column(q, name)
+					switch c.kind {
+					case "DATE":
+						return "DATE"
+					case "DATETIME":
+						if c.fsp > 0 {
+							return "DATETIME(" + strconv.Itoa(c.fsp) + ")"
+						}
+						return "DATETIME"
+					}
+					return ""
+				}))
+			}
+			out = append(out, t)
 		}
 	}
 	return out

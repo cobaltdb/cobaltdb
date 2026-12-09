@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/cobaltdb/cobaltdb/pkg/catalog"
 	"github.com/cobaltdb/cobaltdb/pkg/query"
 )
 
@@ -17,6 +18,13 @@ import (
 // units and makes it a DATETIME for time units, DATETIME keeps its
 // fractional digits, DATE()/LAST_DAY() are DATEs, ADDTIME/SUBTIME/TIMEDIFF
 // take their first argument's kind with the larger precision, and so on.
+
+func init() {
+	// Derived set operations type their DATE/DATETIME columns with it.
+	catalog.SetTemporalExprTyper(func(e query.Expression, lookup func(qualifier, column string) string) string {
+		return staticTemporalType(e, lookup, 0)
+	})
+}
 
 // temporalDeclFor is temporalDecl with expr's static type, when known.
 func temporalDeclFor(expr query.Expression, lookup func(qualifier, column string) string) string {

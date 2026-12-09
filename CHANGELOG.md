@@ -163,6 +163,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A set operation over a `DATE` column and a `DATETIME` expression
+  (`d + INTERVAL 0 SECOND`, `TIMESTAMP(d)`) compares the dates as
+  midnight date-times too: `SELECT d FROM t UNION SELECT d + INTERVAL 0
+  SECOND FROM t` returned every date twice, once in each form. A `DATE`
+  expression (`d + INTERVAL 1 DAY`, `DATE(dt)`) keeps the column a `DATE`.
+
 - A set operation over a `DATE` and a `DATETIME` or `TIMESTAMP` column
   compares the dates as midnight date-times, as MySQL does: the column
   is a `DATETIME`. `SELECT d FROM t UNION SELECT dt FROM t` returned

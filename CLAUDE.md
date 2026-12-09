@@ -1429,7 +1429,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
     (`widenSetOpDates` before keying in `unionOf` and the streamed
     chain; derived ones by `setOpDateWidening`,
     `catalog_set_op_dates.go`, which types columns from the statement:
-    column references, CAST, NULL; `TestSetOpDatesCompareAsDatetime`). Set operations (UNION/INTERSECT/EXCEPT and their ORDER BY, top-level
+    column references, CAST, NULL, and temporal expressions through the
+    engine's `staticTemporalType`, `catalog.SetTemporalExprTyper`; at the
+    top level `commonSetOpType` reads a `temporalDecl`'s static type;
+    `TestSetOpDatesCompareAsDatetime`). Set operations (UNION/INTERSECT/EXCEPT and their ORDER BY, top-level
     `DB.executeUnion`, whose UNION de-duplicates through
     `distinctSetOpRows`, `set_op_dedupe.go`, and derived `executeCTEUnion`) compare and sort the
     columns that fold folded (`setOpFolds`, from the first branch's
