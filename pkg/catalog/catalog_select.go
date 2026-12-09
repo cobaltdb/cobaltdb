@@ -3293,6 +3293,24 @@ func (cat *Catalog) applyOuterQueryProjection(stmt *query.SelectStmt, filteredRo
 	for i, m := range mappings {
 		returnCols[i] = m.name
 	}
+	if len(mappings) != len(stmt.Columns) {
+		// The engine names unaliased items after their text only when the
+		// result is as wide as the written select list (resultColumnNames),
+		// which a star widened: name them here, as the grouped path does
+		// (#88, #90). Only the returned names change; ORDER BY keeps
+		// resolving names over the mappings.
+		for i, m := range mappings {
+			if m.viewIdx >= 0 || m.srcCol >= len(stmt.ColumnText) {
+				continue
+			}
+			if _, aliased := stmt.Columns[m.srcCol].(*query.AliasExpr); aliased {
+				continue
+			}
+			if text := stmt.ColumnText[m.srcCol]; text != "" {
+				returnCols[i] = text
+			}
+		}
+	}
 
 	for _, row := range filteredRows {
 		resultRow := make([]interface{}, len(mappings))

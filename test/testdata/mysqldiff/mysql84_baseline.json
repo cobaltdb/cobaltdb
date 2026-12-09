@@ -1538,6 +1538,33 @@
       ]
     },
     {
+      "id": "P02-DERIVED-STAR-EXPR-LABEL",
+      "task": "#90",
+      "description": "An unaliased expression beside a star in an ungrouped SELECT over a derived table is named after its text (NULL, v + 1, v * w, 'a' as a, 1, CONCAT(v, 'x'), w - 1), with and without rows, with qualified and unqualified stars, a union derived table, WHERE, LIMIT and positional ORDER BY over the expanded list; aliases and duplicate names kept; columns, types and rows pinned (before #90 such columns were named expr: the engine names items after their text only when the result is as wide as the written select list, which the star widened).",
+      "steps": [
+        {"sql": "CREATE TABLE dsef (id INT, v INT, w INT)", "expect": {"affected": 0}},
+        {"sql": "INSERT INTO dsef VALUES (1,10,3),(2,20,1),(2,5,2),(3,15,4),(3,NULL,5)", "expect": {"affected": 5}},
+        {"sql": "SELECT x.*, NULL FROM (SELECT v, w FROM dsef) x", "order": "unordered", "expect": {"columns": ["v", "w", "NULL"], "types": ["INT", "INT", "NULL"], "rows": [["10", "3", null], ["20", "1", null], ["5", "2", null], ["15", "4", null], [null, "5", null]]}},
+        {"sql": "SELECT x.*, NULL FROM (SELECT v, w FROM dsef WHERE v > 99) x", "order": "ordered", "expect": {"columns": ["v", "w", "NULL"], "types": ["INT", "INT", "NULL"], "rows": []}},
+        {"sql": "SELECT *, NULL FROM (SELECT v, w FROM dsef) x", "order": "unordered", "expect": {"columns": ["v", "w", "NULL"], "types": ["INT", "INT", "NULL"], "rows": [["10", "3", null], ["20", "1", null], ["5", "2", null], ["15", "4", null], [null, "5", null]]}},
+        {"sql": "SELECT x.*, v + 1 FROM (SELECT v, w FROM dsef) x", "order": "unordered", "expect": {"columns": ["v", "w", "v + 1"], "types": ["INT", "INT", "BIGINT"], "rows": [["10", "3", "11"], ["20", "1", "21"], ["5", "2", "6"], ["15", "4", "16"], [null, "5", null]]}},
+        {"sql": "SELECT x.*, v + 1 FROM (SELECT v, w FROM dsef WHERE v > 99) x", "order": "ordered", "expect": {"columns": ["v", "w", "v + 1"], "types": ["INT", "INT", "BIGINT"], "rows": []}},
+        {"sql": "SELECT *, v * w FROM (SELECT v, w FROM dsef) x", "order": "unordered", "expect": {"columns": ["v", "w", "v * w"], "types": ["INT", "INT", "BIGINT"], "rows": [["10", "3", "30"], ["20", "1", "20"], ["5", "2", "10"], ["15", "4", "60"], [null, "5", null]]}},
+        {"sql": "SELECT x.*, v + 1 AS p FROM (SELECT v, w FROM dsef) x", "order": "unordered", "expect": {"columns": ["v", "w", "p"], "types": ["INT", "INT", "BIGINT"], "rows": [["10", "3", "11"], ["20", "1", "21"], ["5", "2", "6"], ["15", "4", "16"], [null, "5", null]]}},
+        {"sql": "SELECT x.*, NULL AS n FROM (SELECT v, w FROM dsef) x", "order": "unordered", "expect": {"columns": ["v", "w", "n"], "types": ["INT", "INT", "NULL"], "rows": [["10", "3", null], ["20", "1", null], ["5", "2", null], ["15", "4", null], [null, "5", null]]}},
+        {"sql": "SELECT x.v, NULL, x.*, w - 1 FROM (SELECT v, w FROM dsef) x ORDER BY 4, 1", "order": "ordered", "expect": {"columns": ["v", "NULL", "v", "w", "w - 1"], "types": ["INT", "NULL", "INT", "INT", "BIGINT"], "rows": [["20", null, "20", "1", "0"], ["5", null, "5", "2", "1"], ["10", null, "10", "3", "2"], ["15", null, "15", "4", "3"], [null, null, null, "5", "4"]]}},
+        {"sql": "SELECT x.*, v FROM (SELECT v, w FROM dsef) x ORDER BY 3", "order": "ordered", "expect": {"columns": ["v", "w", "v"], "types": ["INT", "INT", "INT"], "rows": [[null, "5", null], ["5", "2", "5"], ["10", "3", "10"], ["15", "4", "15"], ["20", "1", "20"]]}},
+        {"sql": "SELECT x.*, NULL FROM (SELECT v, w FROM dsef) x ORDER BY 1 LIMIT 2", "order": "ordered", "expect": {"columns": ["v", "w", "NULL"], "types": ["INT", "INT", "NULL"], "rows": [[null, "5", null], ["5", "2", null]]}},
+        {"sql": "SELECT x.*, NULL FROM (SELECT v, w FROM dsef) x WHERE x.v > 5", "order": "unordered", "expect": {"columns": ["v", "w", "NULL"], "types": ["INT", "INT", "NULL"], "rows": [["10", "3", null], ["20", "1", null], ["15", "4", null]]}},
+        {"sql": "SELECT v, NULL FROM (SELECT v, w FROM dsef) x ORDER BY 1", "order": "ordered", "expect": {"columns": ["v", "NULL"], "types": ["INT", "NULL"], "rows": [[null, null], ["5", null], ["10", null], ["15", null], ["20", null]]}},
+        {"sql": "SELECT x.*, NULL, v + 1 FROM (SELECT v FROM dsef WHERE id = 1) x", "order": "ordered", "expect": {"columns": ["v", "NULL", "v + 1"], "types": ["INT", "NULL", "BIGINT"], "rows": [["10", null, "11"]]}},
+        {"sql": "SELECT x.*, y.*, v + 1 FROM (SELECT v FROM dsef WHERE id = 1) x, (SELECT w FROM dsef WHERE id = 1) y", "order": "ordered", "expect": {"columns": ["v", "w", "v + 1"], "types": ["INT", "INT", "BIGINT"], "rows": [["10", "3", "11"]]}},
+        {"sql": "SELECT x.*, NULL FROM (SELECT v, w FROM dsef UNION ALL SELECT 1, 2) x WHERE v = 1", "order": "ordered", "expect": {"columns": ["v", "w", "NULL"], "types": ["BIGINT", "BIGINT", "NULL"], "rows": [["1", "2", null]]}},
+        {"sql": "SELECT x.*, 'a', 1, CONCAT(v, 'x') FROM (SELECT v, w FROM dsef) x ORDER BY 5 DESC", "order": "ordered", "expect": {"columns": ["v", "w", "a", "1", "CONCAT(v, 'x')"], "types": ["INT", "INT", "VARCHAR", "BIGINT", "VARCHAR"], "rows": [["5", "2", "a", "1", "5x"], ["20", "1", "a", "1", "20x"], ["15", "4", "a", "1", "15x"], ["10", "3", "a", "1", "10x"], [null, "5", "a", "1", null]]}},
+        {"sql": "SELECT x.*, w * 2 AS d, NULL FROM (SELECT v, w FROM dsef) x ORDER BY 4 DESC", "order": "ordered", "expect": {"columns": ["v", "w", "d", "NULL"], "types": ["INT", "INT", "BIGINT", "NULL"], "rows": [["10", "3", "6", null], ["20", "1", "2", null], ["5", "2", "4", null], ["15", "4", "8", null], [null, "5", "10", null]]}}
+      ]
+    },
+    {
       "id": "P02-COUNT-WINDOW-TYPE",
       "task": "#70",
       "description": "COUNT(*) and COUNT(expr) OVER (...) are BIGINT NOT NULL whatever the rows: empty base tables, derived tables and evaluated views (also next to GROUP BY and aggregates), populated inputs with a NULL value and a NULL argument; ROW_NUMBER, SUM windows and the aggregate COUNT are controls; columns, types and rows pinned",
