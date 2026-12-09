@@ -2933,7 +2933,12 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   conversions, and UNION drops repeats by key (`keyDedupe`: a hash per
   key in memory, the keys in a log moved to a scratch file past the
   budget, read back to confirm); `TestDerivedUnionStreams`
-  (`SetUnionSpillBytes`, `UnionSpillCount`). Join reads screen each base table by the conditions
+  (`SetUnionSpillBytes`, `UnionSpillCount`). INTERSECT and EXCEPT [ALL]
+  (derived, held or read a batch at a time) go through `eachSetOpBatch`
+  (`catalog_set_op_stream.go`): the left rows are held the same way, the
+  right rows only as `keyDedupe` keys with a count each, and the left
+  rows then go out in their order, looked up by key (a passed EXCEPT
+  row's key enters the set; `TestDerivedSetOpsStream`). Join reads screen each base table by the conditions
   over it alone (`joinTableFilters`, `catalog_join_pushdown.go`: WHERE
   conjuncts over the main or an inner-joined table, ON conjuncts over the
   join's own table; no RIGHT/FULL joins or AS OF), quietly

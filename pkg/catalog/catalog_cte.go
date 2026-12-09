@@ -326,6 +326,24 @@ func (c *Catalog) executeDerivedTableRows(ref *query.TableRef, args []interface{
 }
 
 func (c *Catalog) executeCTEUnion(stmt *query.UnionStmt, args []interface{}) ([]string, [][]interface{}, error) {
+	// INTERSECT and EXCEPT hold the right side's keys, not its rows
+	// (catalog_set_op_stream.go).
+	if (stmt.Op == query.SetOpIntersect || stmt.Op == query.SetOpExcept) && !unionStreamOff.Load() {
+		var cols []string
+		var rows [][]interface{}
+		if err := c.eachSetOpBatch(stmt, args, func(bc []string, batch [][]interface{}) error {
+			cols = bc
+			rows = append(rows, batch...)
+			return nil
+		}); err != nil {
+			return nil, nil, err
+		}
+		rows, err := applySetOpOrderLimit(rows, cols, stmt, args, c.setOpFolds(stmt))
+		if err != nil {
+			return nil, nil, err
+		}
+		return cols, rows, nil
+	}
 	// Execute left side
 	var leftCols []string
 	var leftRows [][]interface{}

@@ -190,29 +190,48 @@ func newKeyDedupe(c *Catalog, folds RowFolds) *keyDedupe {
 
 // add reports whether row is new, remembering it if so.
 func (d *keyDedupe) add(row []interface{}) (bool, error) {
+	k, h := d.rowKey(row)
+	i, err := d.find(k, h)
+	if err != nil || i >= 0 {
+		return false, err
+	}
+	_, err = d.insert(k, h)
+	return true, err
+}
+
+// rowKey returns row's key and its hash.
+func (d *keyDedupe) rowKey(row []interface{}) (string, uint64) {
 	var k string
 	if d.key != nil {
 		k = d.key(row)
 	} else {
 		k = rowKeyForDedup(FoldRowForCompare(row, d.folds))
 	}
-	h := maphash.String(unionHashSeed, k)
-	first := d.head[h]
-	for i := first; i != 0; i = d.next[i-1] {
+	return k, maphash.String(unionHashSeed, k)
+}
+
+// find returns the index of key k (hash h), or -1.
+func (d *keyDedupe) find(k string, h uint64) (int, error) {
+	for i := d.head[h]; i != 0; i = d.next[i-1] {
 		kept, err := d.keyAt(int(i - 1))
 		if err != nil {
-			return false, err
+			return -1, err
 		}
 		if string(kept) == k {
-			return false, nil
+			return int(i - 1), nil
 		}
 	}
+	return -1, nil
+}
+
+// insert remembers key k (hash h, not found), returning its index.
+func (d *keyDedupe) insert(k string, h uint64) (int, error) {
 	d.off = append(d.off, d.tailAt+int64(len(d.tail)))
 	d.size = append(d.size, uint32(len(k))) // #nosec G115 -- a row key is far below 4 GiB
 	d.tail = append(d.tail, k...)
-	d.next = append(d.next, first)
+	d.next = append(d.next, d.head[h])
 	d.head[h] = int32(len(d.off)) // #nosec G115 -- bounded like rowDedupe's
-	return true, d.write()
+	return len(d.off) - 1, d.write()
 }
 
 // keyAt returns key i (valid until the next call).
@@ -292,17 +311,19 @@ func (s *RowKeySet) Add(row []interface{}) (bool, error) { return s.d.add(row) }
 func (s *RowKeySet) Close() { s.d.close() }
 
 // unionStreamable reports whether eachUnionBatch passes stmt's rows on as
-// they are made: a UNION [ALL] without ORDER BY, LIMIT or OFFSET of its
-// own.
+// they are made: a set operation without ORDER BY, LIMIT or OFFSET of its
+// own (INTERSECT and EXCEPT through eachSetOpBatch).
 func unionStreamable(stmt *query.UnionStmt) bool {
-	return !unionStreamOff.Load() && stmt.Op == query.SetOpUnion && len(stmt.OrderBy) == 0 &&
-		stmt.Limit == nil && stmt.Offset == nil
+	return !unionStreamOff.Load() && len(stmt.OrderBy) == 0 && stmt.Limit == nil && stmt.Offset == nil
 }
 
 // eachUnionBatch passes the rows of stmt (unionStreamable) to fn a batch
 // at a time, in the held result's order, with the left side's columns;
 // fn is called at least once.
 func (c *Catalog) eachUnionBatch(stmt *query.UnionStmt, args []interface{}, fn batchFunc) (err error) {
+	if stmt.Op != query.SetOpUnion {
+		return c.eachSetOpBatch(stmt, args, fn)
+	}
 	var cols []string
 	var batch [][]interface{}
 	called := false
@@ -334,11 +355,31 @@ func (c *Catalog) eachUnionBatch(stmt *query.UnionStmt, args []interface{}, fn b
 	}
 	hold := &unionHold{c: c, spill: true}
 	defer hold.close()
+	if _, err := c.mergeSides(stmt, args, &cols, hold, put, nil); err != nil {
+		return err
+	}
+	if err := flush(); err != nil {
+		return err
+	}
+	if !called {
+		return fn(cols, nil)
+	}
+	return nil
+}
+
+// mergeSides runs stmt's left side into a unionMerge holding its rows in
+// hold, then its right side, returning the merge after its finish; *cols
+// is set to the left side's columns with its first batch. put
+// takes the result's rows (UNION); with putRight set the right rows go
+// there and the left ones wait for the merge's eachLeft (INTERSECT,
+// EXCEPT).
+func (c *Catalog) mergeSides(stmt *query.UnionStmt, args []interface{}, cols *[]string, hold *unionHold, put, putRight func([]interface{}) error) (*unionMerge, error) {
 	var m *unionMerge
 	left := func(leftCols []string, rows [][]interface{}) error {
 		if m == nil {
-			cols = leftCols
-			m = newUnionMerge(c, stmt, len(cols), hold, put)
+			*cols = leftCols
+			m = newUnionMerge(c, stmt, len(leftCols), hold, put)
+			m.putRight = putRight
 		}
 		for _, row := range rows {
 			if err := m.left(row); err != nil {
@@ -347,6 +388,7 @@ func (c *Catalog) eachUnionBatch(stmt *query.UnionStmt, args []interface{}, fn b
 		}
 		return nil
 	}
+	var err error
 	switch l := stmt.Left.(type) {
 	case *query.SelectStmt:
 		hold.detach = true // a sink's rows
@@ -362,23 +404,14 @@ func (c *Catalog) eachUnionBatch(stmt *query.UnionStmt, args []interface{}, fn b
 			}
 		}
 	default:
-		return fmt.Errorf("unsupported left side of UNION in CTE: %T", stmt.Left)
+		return nil, fmt.Errorf("unsupported left side of UNION in CTE: %T", stmt.Left)
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	m.endLeft()
 	if _, err := c.rightSide(stmt, m.n, args, m.right); err != nil {
-		return err
+		return nil, err
 	}
-	if err := m.finish(); err != nil {
-		return err
-	}
-	if err := flush(); err != nil {
-		return err
-	}
-	if !called {
-		return fn(cols, nil)
-	}
-	return nil
+	return m, m.finish()
 }

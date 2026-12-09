@@ -87,6 +87,7 @@ type unionMerge struct {
 	convertRight []int // columns whose right values become text
 	scale        map[int]int
 	put          func(row []interface{}) error
+	putRight     func(row []interface{}) error // set: right rows go here, left rows wait for eachLeft
 }
 
 func newUnionMerge(c *Catalog, stmt *query.UnionStmt, n int, hold *unionHold, put func([]interface{}) error) *unionMerge {
@@ -177,12 +178,11 @@ func (m *unionMerge) start() error {
 			m.convertLeft = append(m.convertLeft, i)
 		}
 	}
-	if err := m.hold.each(func(row []interface{}) error {
-		return m.put(m.convert(row, m.convertLeft))
-	}); err != nil {
-		return err
+	if m.putRight == nil {
+		if err := m.eachLeft(m.put); err != nil {
+			return err
+		}
 	}
-	m.hold.close()
 	for _, r := range m.pending {
 		if err := m.enter(r); err != nil {
 			return err
@@ -193,7 +193,19 @@ func (m *unionMerge) start() error {
 }
 
 func (m *unionMerge) enter(row []interface{}) error {
+	if m.putRight != nil {
+		return m.putRight(m.convert(row, m.convertRight))
+	}
 	return m.put(m.convert(row, m.convertRight))
+}
+
+// eachLeft passes the held left rows, converted, to fn and drops them.
+func (m *unionMerge) eachLeft(fn func([]interface{}) error) error {
+	err := m.hold.each(func(row []interface{}) error {
+		return fn(m.convert(row, m.convertLeft))
+	})
+	m.hold.close()
+	return err
 }
 
 // convert returns row with the values of cols as text (a copy).

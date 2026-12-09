@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `INTERSECT` and `EXCEPT` (with or without `ALL`) in derived tables,
+  views and CTEs no longer hold both sides' rows in memory. The right
+  side keeps only a key per distinct row with a count, and the left
+  side's rows are held until the right side ends. Past 32 MiB, the keys
+  and the left rows each move to a scratch file. Results and row order
+  are unchanged. Measured on a 1M-row table, peak memory went from
+  364 MB to 199 MB for `SELECT COUNT(*) FROM (SELECT k FROM t INTERSECT
+  SELECT id FROM t) x`, and from 688 MB to 256 MB for an `INTERSECT` of
+  a 120-character text column.
 - `COUNT`, `SUM`, `AVG`, `MIN` and `MAX` used as window functions without
   a frame clause are now computed as the rows stream out, as `ROW_NUMBER`
   and `RANK` already were. Window keys and arguments may now be
