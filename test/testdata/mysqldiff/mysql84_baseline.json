@@ -1511,6 +1511,33 @@
       ]
     },
     {
+      "id": "P02-NULL-LITERAL-TYPE",
+      "task": "#89",
+      "description": "A bare NULL select item, aliased or not, has MySQL's NULL column type (MYSQL_TYPE_NULL, binary, length 0, BINARY flag), with and without rows: SELECT NULL, NULL AS n, a grouped query, an outer query over a derived table (also after a star, and grouped), a CTE, next to typed columns and COUNT(*); NULL values kept; controls keep their types: NULL UNION 1 and 1 UNION NULL BIGINT, CAST(NULL AS SIGNED) BIGINT, CAST(NULL AS CHAR) VARCHAR, COALESCE(NULL, 1) BIGINT, a nullable INT column INT; columns, types and rows pinned (before #89 such columns were VARCHAR: no declared type and no value).",
+      "steps": [
+        {"sql": "CREATE TABLE nltf (id INT, v INT, w INT)", "expect": {"affected": 0}},
+        {"sql": "INSERT INTO nltf VALUES (1,10,3),(2,20,1),(2,5,2),(3,15,4),(3,NULL,5)", "expect": {"affected": 5}},
+        {"sql": "SELECT NULL", "order": "ordered", "expect": {"columns": ["NULL"], "types": ["NULL"], "rows": [[null]]}},
+        {"sql": "SELECT NULL AS n", "order": "ordered", "expect": {"columns": ["n"], "types": ["NULL"], "rows": [[null]]}},
+        {"sql": "SELECT NULL FROM nltf GROUP BY nltf.v ORDER BY nltf.v", "order": "ordered", "expect": {"columns": ["NULL"], "types": ["NULL"], "rows": [[null], [null], [null], [null], [null]]}},
+        {"sql": "SELECT NULL FROM nltf WHERE id > 99", "order": "ordered", "expect": {"columns": ["NULL"], "types": ["NULL"], "rows": []}},
+        {"sql": "SELECT NULL AS n FROM nltf WHERE id > 99", "order": "ordered", "expect": {"columns": ["n"], "types": ["NULL"], "rows": []}},
+        {"sql": "SELECT x.*, NULL FROM (SELECT v, w FROM nltf) x GROUP BY x.v, x.w ORDER BY 1", "order": "ordered", "expect": {"columns": ["v", "w", "NULL"], "types": ["INT", "INT", "NULL"], "rows": [[null, "5", null], ["5", "2", null], ["10", "3", null], ["15", "4", null], ["20", "1", null]]}},
+        {"sql": "SELECT x.*, NULL AS n FROM (SELECT v, w FROM nltf WHERE v > 99) x GROUP BY x.v, x.w", "order": "ordered", "expect": {"columns": ["v", "w", "n"], "types": ["INT", "INT", "NULL"], "rows": []}},
+        {"sql": "SELECT id, NULL AS n, v FROM nltf ORDER BY id, v", "order": "ordered", "expect": {"columns": ["id", "n", "v"], "types": ["INT", "NULL", "INT"], "rows": [["1", null, "10"], ["2", null, "5"], ["2", null, "20"], ["3", null, null], ["3", null, "15"]]}},
+        {"sql": "SELECT NULL, COUNT(*) FROM nltf", "order": "ordered", "expect": {"columns": ["NULL", "COUNT(*)"], "types": ["NULL", "BIGINT"], "rows": [[null, "5"]]}},
+        {"sql": "SELECT x.v, NULL FROM (SELECT v, w FROM nltf) x GROUP BY x.v ORDER BY 1", "order": "ordered", "expect": {"columns": ["v", "NULL"], "types": ["INT", "NULL"], "rows": [[null, null], ["5", null], ["10", null], ["15", null], ["20", null]]}},
+        {"sql": "SELECT x.v, NULL AS n FROM (SELECT v, w FROM nltf) x ORDER BY 1 LIMIT 2", "order": "ordered", "expect": {"columns": ["v", "n"], "types": ["INT", "NULL"], "rows": [[null, null], ["5", null]]}},
+        {"sql": "WITH c AS (SELECT v FROM nltf) SELECT c.v, NULL FROM c ORDER BY 1 LIMIT 2", "order": "ordered", "expect": {"columns": ["v", "NULL"], "types": ["INT", "NULL"], "rows": [[null, null], ["5", null]]}},
+        {"sql": "SELECT NULL UNION SELECT 1", "order": "unordered", "expect": {"columns": ["NULL"], "types": ["BIGINT"], "rows": [[null], ["1"]]}},
+        {"sql": "SELECT 1 UNION SELECT NULL", "order": "unordered", "expect": {"columns": ["1"], "types": ["BIGINT"], "rows": [["1"], [null]]}},
+        {"sql": "SELECT CAST(NULL AS SIGNED)", "order": "ordered", "expect": {"columns": ["CAST(NULL AS SIGNED)"], "types": ["BIGINT"], "rows": [[null]]}},
+        {"sql": "SELECT CAST(NULL AS CHAR)", "order": "ordered", "expect": {"columns": ["CAST(NULL AS CHAR)"], "types": ["VARCHAR"], "rows": [[null]]}},
+        {"sql": "SELECT COALESCE(NULL, 1)", "order": "ordered", "expect": {"columns": ["COALESCE(NULL, 1)"], "types": ["BIGINT"], "rows": [["1"]]}},
+        {"sql": "SELECT v FROM nltf WHERE v IS NULL", "order": "ordered", "expect": {"columns": ["v"], "types": ["INT"], "rows": [[null]]}}
+      ]
+    },
+    {
       "id": "P02-COUNT-WINDOW-TYPE",
       "task": "#70",
       "description": "COUNT(*) and COUNT(expr) OVER (...) are BIGINT NOT NULL whatever the rows: empty base tables, derived tables and evaluated views (also next to GROUP BY and aggregates), populated inputs with a NULL value and a NULL argument; ROW_NUMBER, SUM windows and the aggregate COUNT are controls; columns, types and rows pinned",

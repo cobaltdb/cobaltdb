@@ -65,6 +65,7 @@ type Rows struct {
 	affected  int64
 	columns   []string
 	declTypes []string       // declared types of the result columns, when known
+	nullItems []bool         // columns of bare NULL select items: MySQL's NULL type (#89)
 	origins   []ColumnOrigin // base-table columns the result columns read (resultColumnOrigins)
 	// originsFn computes origins on the first ColumnOrigins call: only the
 	// MySQL protocol and CREATE TABLE ... SELECT read them, and working
@@ -250,6 +251,13 @@ func (r *Rows) ColumnTypeHintsDeclared() ([]string, []bool) {
 		}
 		if fits {
 			hints[i], declared[i] = h, true
+		}
+	}
+	// A bare NULL select item is MySQL's NULL column type, with or
+	// without rows (it was VARCHAR: no declared type, no value).
+	for i, isNull := range r.nullItems {
+		if isNull && i < len(hints) && !columnHasValue(r.rows, i) {
+			hints[i], declared[i] = "NULL", true
 		}
 	}
 	return hints, declared

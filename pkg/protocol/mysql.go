@@ -2041,6 +2041,12 @@ func mysqlColumnTypeForSQL(sqlType string) (byte, uint16, uint32, byte, uint16) 
 		unsigned = mysqlColumnFlagUnsigned
 	}
 	switch normalized {
+	case "NULL":
+		// A bare NULL select item (#89): MySQL's NULL type, binary,
+		// length 0 (`mysql --column-type-info`: "Type: NULL Collation:
+		// binary (63) Length: 0 ... Flags: BINARY NUM", NUM set by the
+		// client library).
+		return MySQLTypeNull, mysqlCharsetBinary, 0, 0, mysqlColumnFlagBinary
 	case "YEAR":
 		return MySQLTypeYear, mysqlCharsetBinary, 4, 0, mysqlColumnFlagUnsigned | mysqlColumnFlagZerofill
 	case "BOOL", "BOOLEAN":

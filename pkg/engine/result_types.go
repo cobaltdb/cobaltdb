@@ -44,6 +44,17 @@ type resultSource struct {
 // CTEs whose body is a plain SELECT are typed by their own result columns,
 // so SUM(price) read through them keeps its DECIMAL scale.
 func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, ctes map[string]resultSource) []string {
+	types, _ := db.declaredResultTypesAndNulls(stmt, columns, ctes)
+	return types
+}
+
+// declaredResultTypesAndNulls is declaredResultTypesWith that also marks
+// the result columns of bare NULL select items (aliased or not), which
+// MySQL sends with its NULL column type (#89). The mark is kept apart from
+// the declared types, which derived tables, set operations and CREATE
+// TABLE ... AS SELECT read, where MySQL types such a column otherwise
+// (VARBINARY(0), the other branch's type).
+func (db *DB) declaredResultTypesAndNulls(stmt *query.SelectStmt, columns []string, ctes map[string]resultSource) ([]string, []bool) {
 	type source = resultSource
 	var sources []source
 	// unknown is set when a source's columns are not known (a derived
@@ -130,7 +141,7 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 		addTable(j.Table)
 	}
 	if len(sources) == 0 && !unknown && (stmt.From != nil || len(stmt.Joins) > 0) {
-		return nil
+		return nil, nil
 	}
 	// With only sources of unknown columns, column references stay
 	// untyped (lookup), while expressions that do not depend on them
@@ -178,9 +189,13 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 	}
 
 	var out []string
+	var nullAt []int
 	for _, expr := range stmt.Columns {
 		if a, ok := expr.(*query.AliasExpr); ok {
 			expr = a.Expr
+		}
+		if _, isNull := expr.(*query.NullLiteral); isNull {
+			nullAt = append(nullAt, len(out))
 		}
 		if cast := query.JSONValueReturning(expr); cast != nil {
 			expr = cast // JSON_VALUE(... RETURNING t) has type t
@@ -218,7 +233,7 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 			out = append(out, lookup(e.Table, e.Column))
 		case *query.ColumnRef:
 			if e.Column == "*" {
-				return nil
+				return nil, nil
 			}
 			out = append(out, lookup(e.Table, e.Column))
 		case *query.SubqueryExpr:
@@ -423,9 +438,16 @@ func (db *DB) declaredResultTypesWith(stmt *query.SelectStmt, columns []string, 
 		}
 	}
 	if len(out) != len(columns) {
-		return nil
+		return nil, nil
 	}
-	return out
+	var nulls []bool
+	for _, i := range nullAt {
+		if nulls == nil {
+			nulls = make([]bool, len(out))
+		}
+		nulls[i] = true
+	}
+	return out, nulls
 }
 
 // branchColumnType is the type of IF/IFNULL/COALESCE/NULLIF/CASE whose
@@ -2311,7 +2333,7 @@ const (
 
 // declaredResultTypesForArgs is declaredResultTypes with the statement's
 // bound arguments: integer arguments type their placeholders.
-func (db *DB) declaredResultTypesForArgs(stmt *query.SelectStmt, columns []string, args []interface{}) []string {
+func (db *DB) declaredResultTypesForArgs(stmt *query.SelectStmt, columns []string, args []interface{}) ([]string, []bool) {
 	var ctes map[string]resultSource
 	for i, a := range args {
 		switch a.(type) {
@@ -2332,7 +2354,7 @@ func (db *DB) declaredResultTypesForArgs(stmt *query.SelectStmt, columns []strin
 			ctes[paramTypesKey].types[i] = "DECIMAL(65,30)" // a decimal string in arithmetic
 		}
 	}
-	return db.declaredResultTypesWith(stmt, columns, ctes)
+	return db.declaredResultTypesAndNulls(stmt, columns, ctes)
 }
 
 // temporalFSP is the fractional-second precision of a DATETIME(n),

@@ -1617,7 +1617,7 @@ func (db *DB) executeSelectOnce(ctx context.Context, stmt *query.SelectStmt, arg
 
 // selectResult is the Rows of a SELECT's catalog result.
 func (db *DB) selectResult(stmt *query.SelectStmt, columns []string, rows [][]interface{}, args []interface{}) *Rows {
-	declTypes := db.declaredResultTypesForArgs(stmt, columns, args)
+	declTypes, nullItems := db.declaredResultTypesForArgs(stmt, columns, args)
 	// A column typed DATETIME by a set operation over DATE and DATETIME
 	// (FROM (SELECT d UNION SELECT dt) x) widens its DATE values; stored
 	// DATETIME values are full date-times already.
@@ -1625,6 +1625,7 @@ func (db *DB) selectResult(stmt *query.SelectStmt, columns []string, rows [][]in
 	return &Rows{
 		columns:   resultColumnNames(stmt, columns),
 		declTypes: declTypes,
+		nullItems: nullItems,
 		originsFn: func() []ColumnOrigin { return db.resultColumnOrigins(stmt, columns) },
 		rows:      rows,
 		pos:       0,
@@ -2317,8 +2318,9 @@ func (db *DB) executeSelectWithCTEOnce(ctx context.Context, stmt *query.SelectSt
 		return nil, err
 	}
 	var declTypes []string
+	var nullItems []bool
 	if stmt.Select != nil {
-		declTypes = db.declaredResultTypesWith(stmt.Select, columns, db.cteResultSources(stmt))
+		declTypes, nullItems = db.declaredResultTypesAndNulls(stmt.Select, columns, db.cteResultSources(stmt))
 		widenSetOpDates(rows, declTypes)
 		// WITH c AS (...) SELECT a * 3, MAX(a) FROM c names its columns
 		// after their text, as a plain SELECT does (they were "expr",
@@ -2328,6 +2330,7 @@ func (db *DB) executeSelectWithCTEOnce(ctx context.Context, stmt *query.SelectSt
 	return &Rows{
 		columns:   columns,
 		declTypes: declTypes,
+		nullItems: nullItems,
 		rows:      rows,
 		pos:       0,
 	}, nil
