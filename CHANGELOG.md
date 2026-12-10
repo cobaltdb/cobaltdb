@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A `GROUP BY` whose groups MySQL reads backward through an index
+  (`GROUP BY k ORDER BY k DESC` with an index on `k`) streams like other
+  groupings when its aggregates do not depend on row order (COUNT,
+  MIN/MAX, integer and DECIMAL SUM/AVG, GROUP_CONCAT with ORDER BY or
+  DISTINCT): the table is read forward and each group takes its last
+  row as the first one. It held every row of the table before. On 1M
+  rows, `SELECT k, MIN(id) FROM t GROUP BY k ORDER BY k DESC LIMIT 3`
+  went from 952 MB to 138 MB. Floating sums and GROUP_CONCAT without
+  ORDER BY keep the full pass, as their results depend on the order.
+
 - A top-level `UNION`, `INTERSECT` or `EXCEPT` with `ORDER BY ... LIMIT`
   streams its sides and keeps only the page's rows, instead of holding
   both sides whole and sorting them. On 1M rows, `SELECT id, c FROM t

@@ -30,7 +30,8 @@ import (
 // (groupSpill). At the end the runs and the groups still held are merged by
 // key (at most groupMergeFan sources at once, runs merged into longer ones
 // first when there are more): a group met in several runs keeps the state
-// of the earliest, its first row and its MIN/MAX ties, and the later ones
+// of the earliest, its first row and its MIN/MAX ties (the latest's when
+// the groups are read backward, groupFolder.backward), and the later ones
 // are merged into it in run order (counts and sums added, GROUP_CONCAT
 // parts appended up to group_concat_max_len, sumAccumulator.merge). Each
 // group's result row (HAVING applied) is then put where the group would
@@ -348,6 +349,9 @@ func (g *groupFolder) decodeGroupRecord(rec []interface{}) (string, *groupState,
 // mergeState folds src, a later stretch of the rows of dst's group, into
 // dst.
 func (g *groupFolder) mergeState(dst, src *groupState) {
+	if g.backward {
+		dst.first = src.first // the later rows' last one is the first of a backward read
+	}
 	for k := range dst.accs {
 		ci := g.folded[g.accCols[k]]
 		d, s := &dst.accs[k], &src.accs[k]
@@ -360,11 +364,11 @@ func (g *groupFolder) mergeState(dst, src *groupState) {
 			d.sum.merge(s.sum)
 			d.count += s.count
 		case "MIN":
-			if s.ext != nil && (d.ext == nil || minMaxCompare(ci.folds, s.ext, d.ext) < 0) {
+			if s.ext != nil && (d.ext == nil || g.replaces(minMaxCompare(ci.folds, s.ext, d.ext), -1)) {
 				d.ext = s.ext
 			}
 		case "MAX":
-			if s.ext != nil && (d.ext == nil || minMaxCompare(ci.folds, s.ext, d.ext) > 0) {
+			if s.ext != nil && (d.ext == nil || g.replaces(minMaxCompare(ci.folds, s.ext, d.ext), 1)) {
 				d.ext = s.ext
 			}
 		case "GROUP_CONCAT":

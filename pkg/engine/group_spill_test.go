@@ -110,6 +110,16 @@ func TestGroupBySpillsToScratch(t *testing.T) {
 		"SELECT x.id % 9000, SUM(y.dd) FROM g x JOIN g y ON y.id = x.id + 1 GROUP BY x.id % 9000 ORDER BY 2 DESC, 1 LIMIT 3",
 		"SELECT id % 9000, SUM(dd), COUNT(*) FROM g GROUP BY id % 9000 ORDER BY 1 DESC LIMIT 40",
 		"SELECT a, COUNT(*) FROM g GROUP BY a ORDER BY CONCAT(MIN(b), a) DESC, a % 7, LENGTH(MAX(b)) LIMIT 30",
+		// Groups MySQL reads backward through the index on a
+		// (groupsReadBackward), folded forward: the first row is each
+		// group's last, a later case-insensitive MIN/MAX tie wins, in
+		// memory and across runs (groupFolder.backward).
+		"SELECT a, COUNT(*), MIN(b), MAX(b), b, id, SUM(d), MAX(id), AVG(dd) FROM g GROUP BY a ORDER BY a DESC",
+		"SELECT a AS x, MIN(b), COUNT(DISTINCT b), e FROM g WHERE e <> 'x' GROUP BY a ORDER BY x DESC LIMIT 40",
+		"SELECT a, MAX(DISTINCT b), SUM(big) FROM g WHERE a > 100 GROUP BY a HAVING b > 'aB2' ORDER BY 1 DESC LIMIT 25 OFFSET 3",
+		// Three rows per group, the third alone in the second scan batch;
+		// LEFT(b, 2) is 'Ab', 'aB' or 'ab', all equal.
+		"SELECT a, b, id, MIN(LEFT(b, 2)), MAX(LEFT(b, 2)), COUNT(*) FROM g WHERE big % 7000 < 997 GROUP BY a ORDER BY a DESC LIMIT 50",
 	}
 	inMemory := []string{
 		"SELECT a, SUM(f) FROM g GROUP BY a",
@@ -120,6 +130,11 @@ func TestGroupBySpillsToScratch(t *testing.T) {
 		// Window items do not stream; no groups at all.
 		"SELECT x.a, COUNT(*), RANK() OVER (ORDER BY COUNT(*) DESC, x.a) AS r FROM g x JOIN g y ON y.id = x.id + 1 GROUP BY x.a ORDER BY r LIMIT 15",
 		"SELECT x.a, COUNT(*) FROM g x JOIN g y ON y.id = x.id + 1 WHERE x.id < 0 GROUP BY x.a",
+		// Read backward: held GROUP_CONCATs stream (their rows reversed);
+		// an order-dependent aggregate keeps the full pass.
+		"SELECT a, GROUP_CONCAT(b ORDER BY e), GROUP_CONCAT(DISTINCT b), b, MIN(b) FROM g GROUP BY a ORDER BY a DESC LIMIT 30",
+		"SELECT a, GROUP_CONCAT(id) FROM g GROUP BY a ORDER BY a DESC LIMIT 30",
+		"SELECT a, SUM(f) FROM g GROUP BY a ORDER BY a DESC LIMIT 30",
 	}
 	typed := func(q string) string {
 		t.Helper()
@@ -136,6 +151,11 @@ func TestGroupBySpillsToScratch(t *testing.T) {
 			sb.WriteString(";")
 		}
 		return sb.String()
+	}
+	held := catalog.HeldGroupValues()
+	typed(inMemory[len(inMemory)-3])
+	if catalog.HeldGroupValues() == held {
+		t.Error("groups read backward with a held GROUP_CONCAT did not stream")
 	}
 	all := append(append([]string(nil), spillable...), inMemory...)
 	want := map[string]string{}

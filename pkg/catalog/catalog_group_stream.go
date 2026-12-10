@@ -41,11 +41,43 @@ func (c *Catalog) groupByStreamable(table *TableDef, stmt *query.SelectStmt, sel
 	if groupStreamOff.Load() || table.Partition != nil || table.Type == "foreign" || stmt.AsOf != nil {
 		return false
 	}
-	if c.groupsReadBackward(table, stmt, specs) {
+	cols, _, ok := withEmbeddedAggregates(stmt, selectCols)
+	if !ok || !streamableAggregates(cols, len(selectCols)) {
 		return false
 	}
-	cols, _, ok := withEmbeddedAggregates(stmt, selectCols)
-	return ok && streamableAggregates(cols, len(selectCols))
+	return !c.groupsReadBackward(table, stmt, specs) || backwardFoldable(table, cols)
+}
+
+// backwardFoldable reports whether groups read backward (groupsReadBackward:
+// each group's rows in descending key order) can be folded from the
+// table's rows read forward, as the folder in backward mode folds them
+// (groupFolder.backward: the last row met is the first row, a later equal
+// MIN/MAX value wins, held rows are reversed): every aggregate's value must
+// not depend on the order of its values otherwise. Floating sums and a
+// GROUP_CONCAT without ORDER BY or DISTINCT do. Before, such a query held
+// every row of the table: SELECT k, MIN(id) FROM t GROUP BY k ORDER BY k
+// DESC LIMIT 3 over an index on k peaked at 964 MB for 1M rows.
+func backwardFoldable(table *TableDef, cols []selectColInfo) bool {
+	for _, ci := range cols {
+		if !ci.isAggregate {
+			continue
+		}
+		switch ci.aggregateType {
+		case "COUNT", "MIN", "MAX":
+		case "GROUP_CONCAT":
+			if !heldAggregate(ci) {
+				return false
+			}
+		case "SUM", "AVG":
+			idx := table.GetColumnIndex(ci.aggregateCol)
+			if ci.approxArg || ci.aggregateExpr != nil || idx < 0 || !exactSumColumnDef(table.Columns[idx]) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // streamableAggregates reports whether every aggregate column folds into
@@ -322,6 +354,7 @@ type groupFolder struct {
 	held     func(ci selectColInfo, rows [][]interface{}) (interface{}, error)
 	bytes    int64 // estimated size of the groups held
 	nextSeq  int64
+	backward bool // groups read backward (backwardFoldable): rows are fed forward, the last one is first
 }
 
 func newGroupFolder(c *Catalog, selectCols []selectColInfo, columns []ColumnDef, keep []bool, input func(int, selectColInfo, []interface{}) (interface{}, bool, error)) *groupFolder {
@@ -391,6 +424,28 @@ func (g *groupFolder) newState(row []interface{}, key string) *groupState {
 		g.noteStateBytes(key, st)
 	}
 	return st
+}
+
+// setFirst makes row, met after the group's first row, its first row
+// (backward mode: the last row met is the first of a backward read).
+func (g *groupFolder) setFirst(st *groupState, row []interface{}, key string) {
+	if g.kept == nil {
+		st.first = detachRowWithin(row, nil, key)
+		return
+	}
+	for j, i := range g.kept {
+		st.first[j] = nil
+		if i < len(row) {
+			st.first[j] = detachValueWithin(row[i], key)
+		}
+	}
+}
+
+// replaces reports whether a MIN/MAX value comparing cmp with the one
+// held replaces it (want: -1 for MIN, 1 for MAX): the first of equal
+// values found stays (minMaxCompare), the last one in backward mode.
+func (g *groupFolder) replaces(cmp, want int) bool {
+	return cmp == want || (g.backward && cmp == 0)
 }
 
 // firstRow is the group's first row as wide as the table, its columns not
@@ -487,6 +542,11 @@ func (g *groupFolder) finishHeld(st *groupState) error {
 			}
 			rows[r] = row
 		}
+		if g.backward {
+			for a, b := 0, len(rows)-1; a < b; a, b = a+1, b-1 {
+				rows[a], rows[b] = rows[b], rows[a]
+			}
+		}
 		v, err := g.held(ci, rows)
 		if err != nil {
 			return err
@@ -543,11 +603,11 @@ func (g *groupFolder) foldValue(acc *groupAcc, i int, ci selectColInfo, v interf
 			}
 		}
 	case "MIN":
-		if v != nil && (acc.ext == nil || minMaxCompare(g.folded[i].folds, v, acc.ext) < 0) {
+		if v != nil && (acc.ext == nil || g.replaces(minMaxCompare(g.folded[i].folds, v, acc.ext), -1)) {
 			acc.ext = detachValue(v)
 		}
 	case "MAX":
-		if v != nil && (acc.ext == nil || minMaxCompare(g.folded[i].folds, v, acc.ext) > 0) {
+		if v != nil && (acc.ext == nil || g.replaces(minMaxCompare(g.folded[i].folds, v, acc.ext), 1)) {
 			acc.ext = detachValue(v)
 		}
 	case "GROUP_CONCAT":
@@ -617,6 +677,7 @@ func (c *Catalog) streamGroups(table *TableDef, stmt *query.SelectStmt, args []i
 		return v, ok, evalErr
 	})
 	g.embedded = embedded
+	g.backward = c.groupsReadBackward(table, stmt, specs)
 	g.holdColumns(c, table, cols, args)
 	g.spill = c.newGroupSpill(table, cols)
 	process := func(batch [][]byte) error {
@@ -627,7 +688,8 @@ func (c *Catalog) streamGroups(table *TableDef, stmt *query.SelectStmt, args []i
 		for _, key := range batchOrder {
 			rows := groups[key]
 			st := states[key]
-			if st == nil {
+			fresh := st == nil
+			if fresh {
 				st = g.newState(rows[0], key)
 				states[key] = st
 				if !g.spilled() {
@@ -638,6 +700,9 @@ func (c *Catalog) streamGroups(table *TableDef, stmt *query.SelectStmt, args []i
 				if err := g.feed(st, row); err != nil {
 					return err
 				}
+			}
+			if g.backward && (len(rows) > 1 || !fresh) {
+				g.setFirst(st, rows[len(rows)-1], key)
 			}
 		}
 		if s := g.spill; s != nil && !s.off {

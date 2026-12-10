@@ -2896,7 +2896,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   select columns, `withEmbeddedAggregates`, `catalog_group_embedded.go`,
   replaced by its result and evaluated over the first row,
   `embeddedAggregateValue`, on the table and join paths; not partitioned,
-  foreign, AS OF or read backward) accumulate instead
+  foreign or AS OF; read backward, `groupsReadBackward`, only when
+  `backwardFoldable`: the rows are fed forward, the last one met is the
+  first row, a later equal MIN/MAX value wins, in memory and in
+  `mergeState`, and held rows are reversed, `groupFolder.backward`)
+  accumulate instead
   (`catalog_group_stream.go`: `streamTableValues` merges the
   transaction's writes in key order, each batch goes through
   `buildGroupByGroups`, `groupState` keeps of the first row only the
