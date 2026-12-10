@@ -65,6 +65,18 @@ func TestUnionAllStreamsLargeResults(t *testing.T) {
 		{"SELECT name FROM other UNION SELECT c FROM other", true},
 		{"SELECT id FROM big INTERSECT SELECT id FROM other", true},
 		{"SELECT id FROM big UNION ALL SELECT id FROM other ORDER BY id DESC", false},
+		{"SELECT id FROM big UNION ALL SELECT id FROM other ORDER BY id DESC LIMIT 70000", false}, // a page past maxUnionTopNRows
+		{"SELECT id FROM big UNION ALL SELECT id FROM other ORDER BY id LIMIT 5 OFFSET 65535", false},
+		// ORDER BY ... LIMIT keeps the page's rows only, ties in arrival order.
+		{"SELECT v, s FROM big UNION ALL SELECT id, name FROM other ORDER BY v LIMIT 40 OFFSET 3", true},
+		{"SELECT s FROM big UNION SELECT name FROM other ORDER BY 1 DESC LIMIT 50", true},
+		{"SELECT v FROM big UNION SELECT id FROM other ORDER BY 1 LIMIT 7", true},
+		{"SELECT id, NULL FROM big UNION ALL SELECT id, dt FROM other ORDER BY 2 DESC, 1 LIMIT 10 OFFSET 9995", true},
+		{"SELECT id, NULL FROM big UNION ALL SELECT id, dt FROM other ORDER BY 2 NULLS LAST, id DESC LIMIT 10", true},
+		{"SELECT c FROM other UNION SELECT name FROM other ORDER BY c DESC LIMIT 5", true},
+		{"SELECT id FROM big INTERSECT SELECT id FROM other ORDER BY id DESC LIMIT 4", true},
+		{"SELECT id, s FROM big UNION ALL SELECT id, name FROM other ORDER BY 1.0 LIMIT 5 OFFSET 2", true},
+		{"SELECT id FROM big UNION ALL SELECT id FROM other ORDER BY id LIMIT 0", true},
 	}
 	spills := catalog.UnionSpillCount()
 	for n, c := range cases {
@@ -121,5 +133,18 @@ func TestUnionAllStreamsLargeResults(t *testing.T) {
 	}
 	if catalog.UnionSpillCount() == spills {
 		t.Error("no UNION keys went to a scratch file")
+	}
+	// An ORDER BY naming no result column fails as the combined result's.
+	for _, q := range []string{
+		"SELECT id FROM big UNION ALL SELECT id FROM other ORDER BY nosuch LIMIT 3",
+		"SELECT id FROM big UNION SELECT id FROM other ORDER BY 2 LIMIT 3",
+	} {
+		restore := SetUnionAllStreaming(false)
+		_, want := db.Query(ctx, q)
+		restore()
+		_, got := db.Query(WithRowStreamer(ctx, &fakeStreamer{}), q)
+		if want == nil || got == nil || got.Error() != want.Error() {
+			t.Errorf("%s: error %v, want %v", q, got, want)
+		}
 	}
 }

@@ -1303,7 +1303,7 @@ func (db *DB) query(ctx context.Context, sqlText string, stmt query.Statement, a
 	case *query.UnionStmt:
 		var rows *Rows
 		var err error
-		if streamer := db.claimUnionStreamer(ctx, s); streamer != nil {
+		if streamer := db.claimUnionStreamer(ctx, s, args); streamer != nil {
 			rows, err = db.executeUnionStreamed(ctx, s, args, streamer) // union_stream.go
 		} else {
 			rows, err = db.executeUnion(ctx, s, args)
@@ -2000,6 +2000,46 @@ func normalizeRowKey(row []interface{}) string {
 // term that names no result column, or a position outside the result, is an
 // error instead of being skipped.
 func (db *DB) applyUnionOrderBy(rows [][]interface{}, columns []string, orderBy []*query.OrderByExpr, folds catalog.RowFolds) error {
+	o, err := db.newUnionOrder(columns, orderBy, folds)
+	if err != nil {
+		return err
+	}
+	// Keys folded once per row; row indexes sorted with the position
+	// breaking ties (stable), instead of folding in every comparison.
+	no := len(orderBy)
+	keys := make([]interface{}, len(rows)*no)
+	missing := make([]bool, len(rows)*no)
+	for r, row := range rows {
+		o.keys(row, keys[r*no:(r+1)*no], missing[r*no:(r+1)*no])
+	}
+	order := make([]int, len(rows))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortFunc(order, func(i, j int) int {
+		if c := o.compare(keys[i*no:(i+1)*no], missing[i*no:(i+1)*no], keys[j*no:(j+1)*no], missing[j*no:(j+1)*no]); c != 0 {
+			return c
+		}
+		return i - j
+	})
+	sorted := make([][]interface{}, len(rows))
+	for i, j := range order {
+		sorted[i] = rows[j]
+	}
+	copy(rows, sorted)
+	return nil
+}
+
+// unionOrder is a set operation's ORDER BY over its result columns.
+type unionOrder struct {
+	db      *DB
+	orderBy []*query.OrderByExpr
+	idx     []int // each item's column, -1 for a constant
+	folds   catalog.RowFolds
+}
+
+// newUnionOrder resolves orderBy over columns.
+func (db *DB) newUnionOrder(columns []string, orderBy []*query.OrderByExpr, folds catalog.RowFolds) (*unionOrder, error) {
 	idx := make([]int, len(orderBy))
 	for n, ob := range orderBy {
 		colIdx := -1
@@ -2012,7 +2052,7 @@ func (db *DB) applyUnionOrderBy(rows [][]interface{}, columns []string, orderBy 
 				}
 			}
 			if colIdx < 0 {
-				return fmt.Errorf("column not found in ORDER BY of set operation: %s", expr.Name)
+				return nil, fmt.Errorf("column not found in ORDER BY of set operation: %s", expr.Name)
 			}
 		case *query.NumberLiteral:
 			// A number that is no position (1.0, 1e0, -1) is a constant:
@@ -2024,69 +2064,58 @@ func (db *DB) applyUnionOrderBy(rows [][]interface{}, columns []string, orderBy 
 			}
 			colIdx = pos - 1
 			if colIdx < 0 || colIdx >= len(columns) {
-				return fmt.Errorf("Unknown column '%s' in 'order clause'", query.OrdinalName(expr)) //nolint:staticcheck // MySQL's message (1054)
+				return nil, fmt.Errorf("Unknown column '%s' in 'order clause'", query.OrdinalName(expr)) //nolint:staticcheck // MySQL's message (1054)
 			}
 		default:
-			return fmt.Errorf("ORDER BY of a set operation must name a result column or position")
+			return nil, fmt.Errorf("ORDER BY of a set operation must name a result column or position")
 		}
 		idx[n] = colIdx
 	}
+	return &unionOrder{db: db, orderBy: orderBy, idx: idx, folds: folds}, nil
+}
 
-	// Keys folded once per row; row indexes sorted with the position
-	// breaking ties (stable), instead of folding in every comparison.
-	no := len(orderBy)
-	keys := make([]interface{}, len(rows)*no)
-	missing := make([]bool, len(rows)*no)
-	for r, row := range rows {
-		for n := range orderBy {
-			colIdx := idx[n]
-			if colIdx < 0 || colIdx >= len(row) {
-				missing[r*no+n] = true
-				continue
-			}
-			if v := row[colIdx]; v != nil {
-				keys[r*no+n] = catalog.FoldValueForCompare(v, colIdx, folds)
-			}
+// keys fills a row's sort keys (folded) and which items it lacks.
+func (o *unionOrder) keys(row []interface{}, keys []interface{}, missing []bool) {
+	for n, colIdx := range o.idx {
+		keys[n], missing[n] = nil, false
+		if colIdx < 0 || colIdx >= len(row) {
+			missing[n] = true
+			continue
+		}
+		if v := row[colIdx]; v != nil {
+			keys[n] = catalog.FoldValueForCompare(v, colIdx, o.folds)
 		}
 	}
-	order := make([]int, len(rows))
-	for i := range order {
-		order[i] = i
-	}
-	slices.SortFunc(order, func(i, j int) int {
-		for n, ob := range orderBy {
-			if missing[i*no+n] || missing[j*no+n] {
+}
+
+// compare orders two rows by their keys; 0 for a tie.
+func (o *unionOrder) compare(ka []interface{}, ma []bool, kb []interface{}, mb []bool) int {
+	for n, ob := range o.orderBy {
+		if ma[n] || mb[n] {
+			continue
+		}
+		a, b := ka[n], kb[n]
+		if a == nil || b == nil {
+			if a == nil && b == nil {
 				continue
 			}
-			a, b := keys[i*no+n], keys[j*no+n]
-			if a == nil || b == nil {
-				if a == nil && b == nil {
-					continue
-				}
-				nullsFirst := !ob.Desc // MySQL: NULLs first ASC, last DESC
-				if ob.NullsSpecified {
-					nullsFirst = ob.NullsFirst
-				}
-				if (a == nil) == nullsFirst {
-					return -1
-				}
-				return 1
+			nullsFirst := !ob.Desc // MySQL: NULLs first ASC, last DESC
+			if ob.NullsSpecified {
+				nullsFirst = ob.NullsFirst
 			}
-			if cmp := db.compareUnionValues(a, b); cmp != 0 {
-				if ob.Desc {
-					return -cmp
-				}
-				return cmp
+			if (a == nil) == nullsFirst {
+				return -1
 			}
+			return 1
 		}
-		return i - j
-	})
-	sorted := make([][]interface{}, len(rows))
-	for i, j := range order {
-		sorted[i] = rows[j]
+		if cmp := o.db.compareUnionValues(a, b); cmp != 0 {
+			if ob.Desc {
+				return -cmp
+			}
+			return cmp
+		}
 	}
-	copy(rows, sorted)
-	return nil
+	return 0
 }
 
 // compareUnionValues compares two values for sorting

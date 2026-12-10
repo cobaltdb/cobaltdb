@@ -199,6 +199,10 @@ func detachValueWithin(v interface{}, key string) interface{} {
 	return detachValue(v)
 }
 
+// DetachRow copies row, its values detached from the scan's buffers, so it
+// may be kept after a row sink returns.
+func DetachRow(row []interface{}) []interface{} { return detachRow(row, nil) }
+
 // detachRow copies the columns keep marks (nil: every column) of row; the
 // others are left NULL.
 func detachRow(row []interface{}, keep []bool) []interface{} {

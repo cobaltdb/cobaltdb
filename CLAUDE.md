@@ -2206,7 +2206,10 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   it reruns on a read snapshot and streams (`streamSink`). Rows reach the
   client while the statement runs, so the scan must not hold c.mu, and a
   statement that already sent rows is never rerun. A top-level UNION
-  [ALL] chain (no ORDER BY below or at the top), or an INTERSECT/EXCEPT
+  [ALL] chain (no ORDER BY below; at the top only with a LIMIT, whose
+  LIMIT + OFFSET rows, up to `maxUnionTopNRows`, a heap keeps and sends
+  sorted at the end, `unionTopN`, `union_topn.go`, sharing
+  `unionOrder` with `applyUnionOrderBy`), or an INTERSECT/EXCEPT
   [ALL] of such chains at the top, streams the same way (`executeUnionStreamed`, `union_stream.go`):
   branch probes, then every branch on one snapshot, each row converted
   by its path's nodes (`unionBranch.convert`: `setOpConv` text

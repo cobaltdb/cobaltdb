@@ -57,12 +57,12 @@ func SetUnionAllStreaming(on bool) func() {
 // unionChainStreamable reports whether stmt is a UNION [ALL] chain of
 // SELECTs, or an INTERSECT or EXCEPT [ALL] of such chains, that can be
 // sent as read: no ORDER BY, LIMIT or OFFSET below the top, no locking or
-// INTO branches.
+// INTO branches. An ORDER BY at the top needs a LIMIT (unionTopNPage).
 func unionChainStreamable(stmt *query.UnionStmt, top bool) bool {
-	if (stmt.Op != query.SetOpUnion && !top) || len(stmt.OrderBy) > 0 {
+	if stmt.Op != query.SetOpUnion && !top {
 		return false
 	}
-	if !top && (stmt.Limit != nil || stmt.Offset != nil) {
+	if !top && (stmt.Limit != nil || stmt.Offset != nil || len(stmt.OrderBy) > 0) {
 		return false
 	}
 	for _, side := range []query.Statement{stmt.Left, stmt.Right} {
@@ -83,7 +83,7 @@ func unionChainStreamable(stmt *query.UnionStmt, top bool) bool {
 }
 
 // claimUnionStreamer is claimRowStreamer for a set operation.
-func (db *DB) claimUnionStreamer(ctx context.Context, stmt *query.UnionStmt) RowStreamer {
+func (db *DB) claimUnionStreamer(ctx context.Context, stmt *query.UnionStmt, args []interface{}) RowStreamer {
 	if ctx == nil {
 		return nil
 	}
@@ -94,6 +94,11 @@ func (db *DB) claimUnionStreamer(ctx context.Context, stmt *query.UnionStmt) Row
 	slot.claimed = true
 	if unionStreamOff.Load() || !unionChainStreamable(stmt, true) {
 		return nil
+	}
+	if len(stmt.OrderBy) > 0 {
+		if _, ok := unionTopNPage(stmt, args); !ok {
+			return nil
+		}
 	}
 	if sess := sessionFrom(ctx); sess != nil {
 		if _, limited := sess.sqlSelectLimit(); limited && stmt.Limit == nil {
@@ -234,6 +239,15 @@ func (db *DB) executeUnionStreamed(ctx context.Context, stmt *query.UnionStmt, a
 	if !ok {
 		return db.executeUnion(ctx, stmt, args) // typed by values: held
 	}
+	var top *unionTopN
+	if len(stmt.OrderBy) > 0 {
+		order, err := db.newUnionOrder(meta.columns, stmt.OrderBy, db.catalog.SetOperationFolds(stmt))
+		if err != nil {
+			return nil, err
+		}
+		page, _ := unionTopNPage(stmt, args)
+		top = newUnionTopN(order, page)
+	}
 
 	// Stream every branch from one snapshot of the tables.
 	plain := ctx
@@ -282,6 +296,10 @@ func (db *DB) executeUnionStreamed(ctx context.Context, stmt *query.UnionStmt, a
 	out := func(row []interface{}) error {
 		if limit >= 0 && sent >= limit {
 			return errUnionStreamDone
+		}
+		if top != nil {
+			top.offer(row)
+			return nil
 		}
 		if skipped < offset {
 			skipped++
@@ -349,6 +367,15 @@ func (db *DB) executeUnionStreamed(ctx context.Context, stmt *query.UnionStmt, a
 	if setOp != nil {
 		if err := setOp.finish(); err != nil && !errors.Is(err, errUnionStreamDone) {
 			return nil, err
+		}
+	}
+	if top != nil {
+		kept := top.rows()
+		for k := int(offset); k < len(kept) && (limit < 0 || sent < limit); k++ {
+			if err := streamer.SendRow(kept[k]); err != nil {
+				return nil, err
+			}
+			sent++
 		}
 	}
 	return &Rows{columns: meta.columns, declTypes: meta.declTypes, streamed: true, count: sent}, nil

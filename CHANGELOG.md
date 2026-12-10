@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A top-level `UNION`, `INTERSECT` or `EXCEPT` with `ORDER BY ... LIMIT`
+  streams its sides and keeps only the page's rows, instead of holding
+  both sides whole and sorting them. On 1M rows, `SELECT id, c FROM t
+  UNION ALL SELECT k, c FROM t ORDER BY c DESC LIMIT 5 OFFSET 10` went
+  from 803 MB and 10.4 s to 88 MB and 3.1 s, and `SELECT k FROM t UNION
+  SELECT id FROM t ORDER BY 1 LIMIT 3` from 399 MB to 194 MB.
+
 - `x IN (SELECT ...)` over a text column and long `IN (...)` lists hold
   their values once: the lookup index keeps a hash and a position per
   key instead of a copy of each value's text in a hash map. On 1M rows,
