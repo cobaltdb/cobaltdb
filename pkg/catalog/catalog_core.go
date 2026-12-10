@@ -1992,6 +1992,7 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	// may pass them to a bound sink (catalog_row_stream.go). The scan runs
 	// without the catalog lock, since the sink may wait for a client.
 	sinkOK := sink != nil && (canUnlock || !canReleaseLock)
+	tableSnapshot.hiddenOrderBy = hiddenOrderByCols
 	if sinkOK && len(stmt.OrderBy) == 0 && (!stmt.Distinct || cat.distinctInScan(stmt, hasWindowFuncs)) && !hasWindowFuncs && hiddenOrderByCols == 0 && !collectFullRows && !(cat.enableRLS && cat.rlsManager != nil) {
 		tableSnapshot.Sink = sink.sink
 	}
@@ -2067,7 +2068,7 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 	var rows [][]interface{}
 	var windowFullRows [][]interface{}
 	// ORDER BY ... LIMIT keeps the page's rows only (catalog_order_topn.go).
-	top := cat.scanTopN(stmt, args, selectCols, hasWindowFuncs, backwardTies)
+	top := cat.scanTopN(stmt, args, selectCols, hasWindowFuncs, backwardTies, hiddenOrderBy)
 	// A streamed ORDER BY whose page is too large for top-N sorts its
 	// rows on the way to the sink (catalog_order_spill.go).
 	var sorted, windowOrdered *sortedScan

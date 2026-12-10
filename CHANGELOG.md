@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `SELECT DISTINCT ... ORDER BY ... LIMIT` on one table keeps only the
+  page's values while it reads the table, one row per value, instead of
+  every row: on 1M rows `SELECT DISTINCT c FROM t ORDER BY c LIMIT 3`
+  went from 580 MB and 5.0 s to 83 MB and 1.1 s. The row kept for each
+  value is still the first of its rows in sorted order.
+
 - A single-table `GROUP BY` with a `GROUP_CONCAT(... ORDER BY ...)` or
   `GROUP_CONCAT(DISTINCT ...)` streams like other grouped queries: each
   group keeps only the columns the `GROUP_CONCAT` reads, not its whole

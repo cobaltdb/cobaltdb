@@ -19,8 +19,19 @@ import (
 // scan's blocks. With a backward index walk's reversed ties
 // (indexBackwardTies) the later of two tied rows sorts first. The rows are
 // returned in scan order, as the post-processing (which reverses them for
-// such ties) expects. DISTINCT, windows and RLS (filtered after the scan)
-// keep the full sort.
+// such ties) expects. Windows and RLS (filtered after the scan) keep the
+// full sort.
+//
+// With DISTINCT the post-processing sorts the rows and keeps the first of
+// each value (its visible columns, folded) in that order, then pages
+// them: SELECT DISTINCT c FROM t ORDER BY c LIMIT 3 held every row. The
+// heap then holds one row per value (topNRows.pos), the best of the
+// value's rows seen so far by (rowOrder, scan position): a better row of
+// a value kept replaces it, and a value pushed out is one whose best row
+// is worse than LIMIT + OFFSET other values' best, which later rows only
+// improve, so its rows that come later cannot be better than the rows
+// kept. The rows kept are thus the first rows of their values in sorted
+// order, and the values are the first LIMIT + OFFSET.
 
 // maxTopNRows bounds the heap; larger pages sort every row.
 const maxTopNRows = 1 << 20
@@ -39,6 +50,7 @@ type topNEntry struct {
 	keys []orderKey
 	seq  int
 	row  []interface{}
+	dkey string // DISTINCT: the row's value key
 }
 
 // topNRows keeps the k smallest rows by (rowOrder, scan position).
@@ -49,12 +61,17 @@ type topNRows struct {
 	heap     []topNEntry // max-heap: heap[0] is the worst row kept
 	seq      int
 	scratch  []orderKey
+	// DISTINCT: the result columns (the first visible of them form a
+	// row's value) and each kept value's heap position.
+	distinct []selectColInfo
+	visible  int
+	pos      map[string]int
 }
 
 // scanTopN returns the top-N collector of a single-table scan, or nil
 // when the scan must keep every row.
-func (c *Catalog) scanTopN(stmt *query.SelectStmt, args []interface{}, selectCols []selectColInfo, hasWindowFuncs, backwardTies bool) *topNRows {
-	if topNOff.Load() || len(stmt.OrderBy) == 0 || stmt.Limit == nil || stmt.Distinct || hasWindowFuncs {
+func (c *Catalog) scanTopN(stmt *query.SelectStmt, args []interface{}, selectCols []selectColInfo, hasWindowFuncs, backwardTies bool, hidden int) *topNRows {
+	if topNOff.Load() || len(stmt.OrderBy) == 0 || stmt.Limit == nil || hasWindowFuncs {
 		return nil
 	}
 	if c.enableRLS && c.rlsManager != nil {
@@ -82,7 +99,23 @@ func (c *Catalog) scanTopN(stmt *query.SelectStmt, args []interface{}, selectCol
 		return nil
 	}
 	order := newRowOrder(selectCols, stmt.OrderBy)
-	return &topNRows{order: order, k: int(k), backward: backwardTies, scratch: make([]orderKey, len(stmt.OrderBy))}
+	t := &topNRows{order: order, k: int(k), backward: backwardTies, scratch: make([]orderKey, len(stmt.OrderBy))}
+	if stmt.Distinct {
+		if hidden < 0 || hidden > len(selectCols) {
+			return nil
+		}
+		t.distinct, t.visible, t.pos = selectCols, len(selectCols)-hidden, make(map[string]int)
+	}
+	return t
+}
+
+// distinctKey is row's DISTINCT value key, as the post-processing keys it.
+func (t *topNRows) distinctKey(row []interface{}) string {
+	visible := row
+	if t.visible < len(visible) {
+		visible = visible[:t.visible]
+	}
+	return rowKeyForDedup(foldSelectedRow(visible, t.distinct))
 }
 
 // worse reports whether entry a sorts after entry b.
@@ -108,16 +141,57 @@ func (t *topNRows) offer(row []interface{}) {
 			return
 		}
 	}
-	row = detachRow(row, nil)
-	e := topNEntry{keys: make([]orderKey, len(t.scratch)), seq: seq, row: row}
-	t.order.keysOf(row, e.keys)
+	var dkey string
+	if t.pos != nil {
+		dkey = t.distinctKey(row)
+		if i, ok := t.pos[dkey]; ok {
+			// The value is kept: the better of its two rows stays.
+			if len(t.heap) < t.k {
+				t.order.keysOf(row, t.scratch)
+			}
+			if !t.worse(&t.heap[i], &topNEntry{keys: t.scratch, seq: seq}) {
+				return
+			}
+			t.heap[i] = t.entry(row, seq, dkey)
+			t.down(i) // better: away from the worst row at the root
+			return
+		}
+	}
+	e := t.entry(row, seq, dkey)
 	if len(t.heap) < t.k {
 		t.heap = append(t.heap, e)
+		t.place(len(t.heap) - 1)
 		t.up(len(t.heap) - 1)
 		return
 	}
+	if t.pos != nil {
+		delete(t.pos, t.heap[0].dkey)
+	}
 	t.heap[0] = e
+	t.place(0)
 	t.down(0)
+}
+
+// entry is the heap entry of a row kept (detached from the scan's blocks).
+func (t *topNRows) entry(row []interface{}, seq int, dkey string) topNEntry {
+	row = detachRow(row, nil)
+	e := topNEntry{keys: make([]orderKey, len(t.scratch)), seq: seq, row: row, dkey: dkey}
+	t.order.keysOf(row, e.keys)
+	return e
+}
+
+// place records heap[i]'s position (DISTINCT).
+func (t *topNRows) place(i int) {
+	if t.pos != nil {
+		t.pos[t.heap[i].dkey] = i
+	}
+}
+
+// swap exchanges two heap entries.
+func (t *topNRows) swap(i, j int) {
+	t.heap[i], t.heap[j] = t.heap[j], t.heap[i]
+	t.place(i)
+	t.place(j)
 }
 
 func (t *topNRows) up(i int) {
@@ -126,7 +200,7 @@ func (t *topNRows) up(i int) {
 		if !t.worse(&t.heap[i], &t.heap[p]) {
 			return
 		}
-		t.heap[i], t.heap[p] = t.heap[p], t.heap[i]
+		t.swap(i, p)
 		i = p
 	}
 }
@@ -144,7 +218,7 @@ func (t *topNRows) down(i int) {
 		if w == i {
 			return
 		}
-		t.heap[i], t.heap[w] = t.heap[w], t.heap[i]
+		t.swap(i, w)
 		i = w
 	}
 }
