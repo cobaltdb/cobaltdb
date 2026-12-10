@@ -52,7 +52,7 @@ func (g *groupFolder) distinctAccs() []int {
 	var out []int
 	for k, i := range g.accCols {
 		ci := g.selectCols[i]
-		if ci.isDistinct && ci.aggregateType != "MIN" && ci.aggregateType != "MAX" {
+		if ci.isDistinct && ci.aggregateType != "MIN" && ci.aggregateType != "MAX" && !heldAggregate(ci) {
 			out = append(out, k)
 		}
 	}

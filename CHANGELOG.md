@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `GROUP_CONCAT` with `ORDER BY` or `DISTINCT` in a streamed `GROUP BY`
+  no longer keeps every group in memory: its groups go to scratch-file
+  runs with the columns they hold, as other groupings' do, and the runs'
+  rows are put back together in their order. On 1M rows, `SELECT k,
+  GROUP_CONCAT(id ORDER BY c) FROM t GROUP BY k ORDER BY k LIMIT 3` went
+  from 1.14 GB to 172 MB and `SELECT k, GROUP_CONCAT(DISTINCT c) FROM t
+  GROUP BY k` from 789 MB to 536 MB.
+
 - A `GROUP BY` whose groups MySQL reads backward through an index
   (`GROUP BY k ORDER BY k DESC` with an index on `k`) streams like other
   groupings when its aggregates do not depend on row order (COUNT,

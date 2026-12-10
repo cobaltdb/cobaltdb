@@ -24,7 +24,8 @@ import (
 // exactly (COUNT, MIN/MAX, GROUP_CONCAT, and SUM/AVG of an integer column
 // or of a DECIMAL column of scale <= 15; DISTINCT ones too but
 // GROUP_CONCAT, their values spilled with the groups,
-// catalog_group_distinct_spill.go) and the
+// catalog_group_distinct_spill.go; a GROUP_CONCAT with ORDER BY or
+// DISTINCT spills its held columns, heldAggregate) and the
 // database has scratch files, the groups held past groupSpillBytes are
 // written, sorted by group key, as a run to a scratch file and dropped
 // (groupSpill). At the end the runs and the groups still held are merged by
@@ -125,9 +126,9 @@ func (c *Catalog) newGroupSpillFor(selectCols []selectColInfo, exactSum func(nam
 		switch ci.aggregateType {
 		case "MIN", "MAX", "COUNT":
 		case "GROUP_CONCAT":
-			if heldAggregate(ci) {
-				return nil // its rows are held, not merged
-			}
+			// One held (heldAggregate) spills its held rows' columns
+			// with the group, and the runs' rows are put together in
+			// run order (mergeState).
 		case "SUM", "AVG":
 			if ci.approxArg || ci.aggregateExpr != nil || !exactSum(ci.aggregateCol) {
 				return nil
@@ -257,6 +258,8 @@ func (g *groupFolder) appendGroupRecord(b []byte, key string, st *groupState) ([
 			for _, p := range m.parts {
 				rec = append(rec, p)
 			}
+			rec = append(rec, int64(len(m.held)))
+			rec = append(rec, m.held...)
 		} else {
 			rec = append(rec, false)
 		}
@@ -337,6 +340,14 @@ func (g *groupFolder) decodeGroupRecord(rec []interface{}) (string, *groupState,
 				m.parts[i], ok = next().(string)
 				bad = bad || !ok
 			}
+			n = asInt()
+			if n < 0 || int(n) > len(rec)-pos {
+				return "", nil, errCorruptSortRun
+			}
+			if n > 0 {
+				m.held = append([]interface{}(nil), rec[pos:pos+int(n)]...)
+				pos += int(n)
+			}
 			a.more = m
 		}
 	}
@@ -373,6 +384,10 @@ func (g *groupFolder) mergeState(dst, src *groupState) {
 			}
 		case "GROUP_CONCAT":
 			m := d.more
+			if heldAggregate(ci) {
+				m.held = append(m.held, s.more.held...)
+				continue
+			}
 			for _, part := range s.more.parts {
 				if m.cut {
 					break

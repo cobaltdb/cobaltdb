@@ -2919,8 +2919,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   columns its argument, ORDER BY and separator read
   (`groupFolder.heldCols`, `appendHeld`), and its value is computed from
   them by the full pass's code (`finishHeld`, `groupAggregateValue`) when
-  the group's row is made (such groups do not spill;
-  `HeldGroupValues`); single-table streamed groups get first-row groups
+  the group's row is made (`HeldGroupValues`; spilled with their group
+  and appended in run order by `mergeState`, not DISTINCT-spilled,
+  `distinctAccs`); single-table streamed groups get first-row groups
   only for `groupsSortedByKey` (`firstRowGroups`), and
   `groupStateResultRows` drops each state as it makes its row. When
   every aggregate merges exactly (COUNT, MIN/MAX, GROUP_CONCAT, SUM/AVG

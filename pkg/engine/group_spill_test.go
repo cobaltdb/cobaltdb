@@ -23,7 +23,7 @@ import (
 // without GROUP BY and DISTINCT aggregates (their values spilled and
 // counted once across runs), grouped joins and ORDER BY expressions.
 // Aggregates whose state does not merge exactly (DOUBLE sums,
-// GROUP_CONCAT DISTINCT, expressions) keep their groups in memory, as do
+// expressions) keep their groups in memory, as do
 // shapes that do not stream (window items) or have no groups. The scratch file
 // goes with the statement.
 func TestGroupBySpillsToScratch(t *testing.T) {
@@ -120,19 +120,25 @@ func TestGroupBySpillsToScratch(t *testing.T) {
 		// Three rows per group, the third alone in the second scan batch;
 		// LEFT(b, 2) is 'Ab', 'aB' or 'ab', all equal.
 		"SELECT a, b, id, MIN(LEFT(b, 2)), MAX(LEFT(b, 2)), COUNT(*) FROM g WHERE big % 7000 < 997 GROUP BY a ORDER BY a DESC LIMIT 50",
+		// GROUP_CONCAT with ORDER BY or DISTINCT spills its held
+		// columns: ties kept in row order across runs, values cut at
+		// group_concat_max_len, other DISTINCT aggregates beside it,
+		// groups read backward (held rows reversed), groups met once.
+		"SELECT a, GROUP_CONCAT(DISTINCT b) FROM g GROUP BY a",
+		"SELECT a % 40 AS m, GROUP_CONCAT(b ORDER BY e SEPARATOR ''), COUNT(DISTINCT b), SUM(DISTINCT d), GROUP_CONCAT(id) FROM g GROUP BY m",
+		"SELECT e, GROUP_CONCAT(DISTINCT b ORDER BY b DESC), GROUP_CONCAT(DISTINCT a % 9 ORDER BY id DESC) FROM g GROUP BY e",
+		"SELECT a, GROUP_CONCAT(b ORDER BY e), GROUP_CONCAT(DISTINCT b), b, MIN(b) FROM g GROUP BY a ORDER BY a DESC LIMIT 30",
+		"SELECT id, GROUP_CONCAT(DISTINCT b ORDER BY d), COUNT(*) FROM g GROUP BY id ORDER BY 2 DESC, 1 LIMIT 20",
 	}
 	inMemory := []string{
 		"SELECT a, SUM(f) FROM g GROUP BY a",
 		"SELECT b, SUM(d + 1) FROM g GROUP BY b",
 		"SELECT a, SUM(DISTINCT f), COUNT(DISTINCT b) FROM g GROUP BY a",
-		"SELECT a, GROUP_CONCAT(DISTINCT b) FROM g GROUP BY a",
 		"SELECT x.a, SUM(y.f) FROM g x JOIN g y ON y.id = x.id + 1 GROUP BY x.a",
 		// Window items do not stream; no groups at all.
 		"SELECT x.a, COUNT(*), RANK() OVER (ORDER BY COUNT(*) DESC, x.a) AS r FROM g x JOIN g y ON y.id = x.id + 1 GROUP BY x.a ORDER BY r LIMIT 15",
 		"SELECT x.a, COUNT(*) FROM g x JOIN g y ON y.id = x.id + 1 WHERE x.id < 0 GROUP BY x.a",
-		// Read backward: held GROUP_CONCATs stream (their rows reversed);
-		// an order-dependent aggregate keeps the full pass.
-		"SELECT a, GROUP_CONCAT(b ORDER BY e), GROUP_CONCAT(DISTINCT b), b, MIN(b) FROM g GROUP BY a ORDER BY a DESC LIMIT 30",
+		// Read backward: an order-dependent aggregate keeps the full pass.
 		"SELECT a, GROUP_CONCAT(id) FROM g GROUP BY a ORDER BY a DESC LIMIT 30",
 		"SELECT a, SUM(f) FROM g GROUP BY a ORDER BY a DESC LIMIT 30",
 	}
@@ -153,7 +159,7 @@ func TestGroupBySpillsToScratch(t *testing.T) {
 		return sb.String()
 	}
 	held := catalog.HeldGroupValues()
-	typed(inMemory[len(inMemory)-3])
+	typed("SELECT a, GROUP_CONCAT(b ORDER BY e), GROUP_CONCAT(DISTINCT b), b, MIN(b) FROM g GROUP BY a ORDER BY a DESC LIMIT 30")
 	if catalog.HeldGroupValues() == held {
 		t.Error("groups read backward with a held GROUP_CONCAT did not stream")
 	}
