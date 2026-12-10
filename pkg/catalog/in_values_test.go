@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"fmt"
+	"hash/maphash"
 	"testing"
 	"time"
 
@@ -87,10 +88,7 @@ func TestInValueKeysFindEveryEqualValue(t *testing.T) {
 	b.done()
 	s := b.valueSet(foldNone)
 	for _, v := range []interface{}{"zzz", "x5000", "0x1"} {
-		n := 0
-		for _, k := range inLookupKeys(v) {
-			n += len(s.byKey[k])
-		}
+		n := s.candidates(v)
 		if n != 0 || s.contains(v) {
 			t.Errorf("%v: %d candidates", v, n)
 		}
@@ -98,4 +96,37 @@ func TestInValueKeysFindEveryEqualValue(t *testing.T) {
 	if !s.contains("x42") || !s.contains(int64(0)) || s.contains(int64(1)) {
 		t.Error("x42 or 0 not found, or 1 found")
 	}
+}
+
+// TestInValueSetConfirmsEveryValueOfAKey checks that a lookup compares
+// every value filed under its key's hash, not only the first: the dates
+// and date-times of one day share a key, and the date found equal to the
+// midnight date-time is filed second.
+func TestInValueSetConfirmsEveryValueOfAKey(t *testing.T) {
+	b := newInValues()
+	for _, v := range []interface{}{"2024-01-01 10:00:00", "2024-01-01", "2024-01-01 11:00:00", "2024-01-01 12:00:00", "2024-01-01 13:00:00"} {
+		b.addRow([]interface{}{v}, false)
+	}
+	b.done()
+	s := b.valueSet(foldNone)
+	if !s.contains("2024-01-01 00:00:00") || s.contains("2024-01-01 09:00:00") || !s.contains("2024-01-01 13:00:00") {
+		t.Fatal("the midnight date-time is not found, or another time of the day is")
+	}
+	if n := s.candidates("2024-01-01 09:00:00"); n != 5 {
+		t.Fatalf("a time of the day meets %d values, want the 5 of its date key", n)
+	}
+}
+
+// candidates counts the values a lookup of v compares with (tests).
+func (s *inValueSet) candidates(v interface{}) int {
+	n := 0
+	for _, k := range inLookupKeys(v) {
+		h := maphash.String(inKeySeed, k)
+		for _, e := range s.idx {
+			if e.h == h {
+				n++
+			}
+		}
+	}
+	return n
 }

@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `x IN (SELECT ...)` over a text column and long `IN (...)` lists hold
+  their values once: the lookup index keeps a hash and a position per
+  key instead of a copy of each value's text in a hash map. On 1M rows,
+  `c IN (SELECT c FROM t WHERE id % 2 = 0)` over 500K CHAR(120) values
+  peaked at 516 MB and now 281 MB, at the same speed.
+
 - `SELECT DISTINCT ... ORDER BY ... LIMIT` on one table keeps only the
   page's values while it reads the table, one row per value, instead of
   every row: on 1M rows `SELECT DISTINCT c FROM t ORDER BY c LIMIT 3`

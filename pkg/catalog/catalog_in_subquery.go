@@ -112,20 +112,18 @@ func (b *inValues) each(fn func(interface{}) bool) {
 // valueSet indexes the values, folded by fold (the caller folds the value
 // it looks up).
 func (b *inValues) valueSet(fold foldKind) *inValueSet {
-	s := &inValueSet{hasNull: b.hasNull}
 	if b.intsOnly && !fold.on() {
-		s.intsOnly, s.ints = true, b.ints
-		return s
+		return &inValueSet{hasNull: b.hasNull, intsOnly: true, ints: b.ints}
 	}
-	s.byKey = make(map[string][]interface{}, len(b.vals)+len(b.ints))
-	b.each(func(v interface{}) bool {
-		v = fold.fold(v)
-		for _, k := range inValueKeys(v) {
-			s.byKey[k] = append(s.byKey[k], v)
-		}
-		return true
-	})
-	return s
+	vals := b.vals
+	if b.intsOnly || fold.on() {
+		vals = make([]interface{}, 0, len(b.vals)+len(b.ints))
+		b.each(func(v interface{}) bool {
+			vals = append(vals, fold.fold(v))
+			return true
+		})
+	}
+	return newKeyedValueSet(vals, b.hasNull)
 }
 
 // inSubqueryResult is an IN subquery's result: its column count and the

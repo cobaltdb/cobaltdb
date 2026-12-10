@@ -2498,7 +2498,9 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   letter all lead with 0; `TestInValueKeysFindEveryEqualValue`;
   candidates are confirmed; an all-int64 result is `inValueSet.ints`,
   sorted, searched for an int64, the keys built on the first other
-  lookup, `keyedIndex`; an IN subquery's result is read through a row
+  lookup, `keyedIndex`; the keys are not held: each is hashed into a
+  (hash, position) entry, sorted by hash, `inValueSet.idx`, and every
+  value under a looked-up key's hash is confirmed; an IN subquery's result is read through a row
   sink and keeps only its first column's values, `runInSubquery`,
   `catalog_in_subquery.go`, `TestInSubqueryValuesStream`; a table scan
   whose projection is not the identity keeps only the projected values,

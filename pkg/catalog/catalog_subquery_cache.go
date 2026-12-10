@@ -1,6 +1,8 @@
 package catalog
 
 import (
+	"cmp"
+	"hash/maphash"
 	"slices"
 	"strconv"
 	"strings"
@@ -182,13 +184,67 @@ func (c *Catalog) runSubqueryResult(q, resolved *query.SelectStmt, args []interf
 // from it only when another type is looked up. Keyed, a value took three
 // key strings and map entries: 1M ids held 210 MB (a map of int64, 34 MB;
 // the slice, 8 MB).
+//
+// The keyed index holds no key: a value's keys (inValueKeys) are hashed
+// into entries of (hash, value position) sorted by hash, and a lookup
+// confirms every value whose entry has the hash of one of its own keys,
+// so a hash shared by unequal keys only adds a comparison. A map of the
+// key strings held each text twice more ("s:" + the text, and the map's
+// slice of values): c IN (SELECT c ...) of 500K CHAR(120) values kept
+// 136 MB of keys and map for 73 MB of values.
 type inValueSet struct {
-	byKey   map[string][]interface{}
 	hasNull bool
 
 	intsOnly bool    // every non-NULL value is an int64
 	ints     []int64 // intsOnly: the values, sorted, without repeats
 	keyed    sync.Once
+
+	vals []interface{} // !intsOnly: the values, folded
+	idx  []inKeyEntry  // the keyed index, by hash; positions in vals (ints)
+}
+
+// inKeyEntry files the value at pos under a key's hash.
+type inKeyEntry struct {
+	h   uint64
+	pos uint32
+}
+
+// inKeySeed hashes value keys.
+var inKeySeed = maphash.MakeSeed()
+
+// newKeyedValueSet indexes vals (folded, non-NULL) by their keys.
+func newKeyedValueSet(vals []interface{}, hasNull bool) *inValueSet {
+	s := &inValueSet{vals: vals, hasNull: hasNull}
+	s.index(len(vals), func(i int) interface{} { return vals[i] })
+	return s
+}
+
+// index builds idx over n values, the i-th read by at.
+func (s *inValueSet) index(n int, at func(int) interface{}) {
+	idx := make([]inKeyEntry, 0, 2*n)
+	for i := 0; i < n; i++ {
+		for _, k := range inValueKeys(at(i)) {
+			idx = append(idx, inKeyEntry{h: maphash.String(inKeySeed, k), pos: uint32(i)}) // #nosec G115 -- results past 4G rows are refused long before
+		}
+	}
+	slices.SortFunc(idx, func(a, b inKeyEntry) int {
+		if a.h != b.h {
+			return cmp.Compare(a.h, b.h)
+		}
+		return cmp.Compare(a.pos, b.pos)
+	})
+	if cap(idx) > len(idx)+len(idx)/4+64 {
+		idx = slices.Clip(slices.Clone(idx))
+	}
+	s.idx = idx
+}
+
+// at is the value at pos.
+func (s *inValueSet) at(pos uint32) interface{} {
+	if s.intsOnly {
+		return s.ints[pos]
+	}
+	return s.vals[pos]
 }
 
 // minInValueSetRows is the result size from which IN builds a value set.
@@ -210,17 +266,10 @@ func newSubqueryValueSet(rows [][]interface{}) *inValueSet {
 	return b.valueSet(foldNone)
 }
 
-// keyedIndex builds byKey from the values of an integer set.
+// keyedIndex builds the keyed index of an integer set.
 func (s *inValueSet) keyedIndex() {
 	s.keyed.Do(func() {
-		byKey := make(map[string][]interface{}, len(s.ints))
-		for _, i := range s.ints {
-			v := interface{}(i)
-			for _, k := range inValueKeys(v) {
-				byKey[k] = append(byKey[k], v)
-			}
-		}
-		s.byKey = byKey
+		s.index(len(s.ints), func(i int) interface{} { return s.ints[i] })
 	})
 }
 
@@ -234,8 +283,10 @@ func (s *inValueSet) contains(v interface{}) bool {
 		s.keyedIndex()
 	}
 	for _, k := range inLookupKeys(v) {
-		for _, cand := range s.byKey[k] {
-			if predicateCompare(v, cand) == 0 {
+		h := maphash.String(inKeySeed, k)
+		i, _ := slices.BinarySearchFunc(s.idx, h, func(e inKeyEntry, h uint64) int { return cmp.Compare(e.h, h) })
+		for ; i < len(s.idx) && s.idx[i].h == h; i++ {
+			if predicateCompare(v, s.at(s.idx[i].pos)) == 0 {
 				return true
 			}
 		}
@@ -511,21 +562,20 @@ func (ctx *EvalContext) buildInListSet(e *query.InExpr) *inListSet {
 			fold = ctx.comparisonFoldKind(e.Expr, item)
 		}
 	}
-	set := &inValueSet{byKey: make(map[string][]interface{}, len(e.List))}
+	vals := make([]interface{}, 0, len(e.List))
+	hasNull := false
 	for _, item := range e.List {
 		v, err := item.Evaluate(ctx)
 		if err != nil {
 			return nil // the item-by-item path reports it
 		}
 		if v == nil {
-			set.hasNull = true
+			hasNull = true
 			continue
 		}
-		v = fold.fold(v)
-		for _, k := range inValueKeys(v) {
-			set.byKey[k] = append(set.byKey[k], v)
-		}
+		vals = append(vals, fold.fold(v))
 	}
+	set := newKeyedValueSet(vals, hasNull)
 	ctx.Catalog.inListSetsBuilt.Add(1)
 	return &inListSet{args: ctx.Args, fold: fold, set: set}
 }
