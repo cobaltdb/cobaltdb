@@ -2112,6 +2112,13 @@ func resolveOrderByColumnIndex(expr query.Expression, obIdx int, selectCols []se
 			}
 		} else {
 			nameLower := toLowerFast(e.Name)
+			if !fieldsOfTablesNamed(selectCols, nameLower) {
+				for idx, ci := range selectCols {
+					if toLowerFast(ci.name) == nameLower && ci.aliasesExpression() {
+						return idx
+					}
+				}
+			}
 			for idx, ci := range selectCols {
 				if toLowerFast(ci.name) == nameLower {
 					return idx
@@ -2149,6 +2156,28 @@ func resolveOrderByColumnIndex(expr query.Expression, obIdx int, selectCols []se
 		return idx
 	}
 	return colIdx
+}
+
+// fieldsOfTablesNamed reports whether columns of two different tables,
+// none of them an aliased expression, are named nameLower
+// (SELECT *, -a.w AS id FROM a JOIN b ... ORDER BY id). MySQL refuses
+// such an ORDER BY name with 1052 before it reaches the alias; the alias
+// precedence of #96 leaves it to the first column, as before.
+func fieldsOfTablesNamed(selectCols []selectColInfo, nameLower string) bool {
+	first := ""
+	seen := false
+	for _, ci := range selectCols {
+		if toLowerFast(ci.name) != nameLower || ci.aliasesExpression() || ci.orderByKey != 0 {
+			continue
+		}
+		tbl := toLowerFast(ci.tableName)
+		if !seen {
+			first, seen = tbl, true
+		} else if tbl != first {
+			return true
+		}
+	}
+	return false
 }
 
 // hiddenOrderByColumn returns the hidden column addHiddenOrderByCols made

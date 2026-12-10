@@ -266,6 +266,19 @@ func (ci selectColInfo) aliasesOther(name string) bool {
 	return true
 }
 
+// aliasesExpression reports whether ci is a select item naming an
+// expression other than a column reference (SELECT *, -w AS v). MySQL
+// binds a bare ORDER BY name to such an item before any column of that
+// name, a star's included (find_item_in_list stops at the first
+// non-field item whose name matches, #96).
+func (ci selectColInfo) aliasesExpression() bool {
+	switch ci.sourceExpr.(type) {
+	case nil, *query.Identifier, *query.QualifiedIdentifier:
+		return false
+	}
+	return true
+}
+
 // windowSourceColumn returns the hidden group column holding the source
 // column ref names under an alias (windowSourceColumnName; a qualified
 // reference also takes the bare name's), or -1.

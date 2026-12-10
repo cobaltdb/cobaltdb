@@ -124,6 +124,9 @@ func (c *Catalog) orderedLimitShape(table *TableDef, stmt *query.SelectStmt, arg
 	switch e := ob.Expr.(type) {
 	case *query.Identifier:
 		name = e.Name
+		if selectItemAliases(stmt, name) {
+			return nil, false, 0, false // the sort key is the select item (#96)
+		}
 	case *query.QualifiedIdentifier:
 		if !strings.EqualFold(e.Table, table.Name) && !strings.EqualFold(e.Table, stmt.From.Alias) {
 			return nil, false, 0, false
@@ -277,4 +280,29 @@ func (c *Catalog) unorderedLimitCandidates(table *TableDef, stmt *query.SelectSt
 		limit = half
 	}
 	return c.walkTableKeys(table, stmt, args, tree, false, want, limit)
+}
+
+// selectItemAliases reports whether a select item of stmt other than a
+// reference to the column name itself is named name: a bare ORDER BY name
+// then sorts by that item (SELECT -id AS v ... ORDER BY v), never by the
+// table's column v (#96).
+func selectItemAliases(stmt *query.SelectStmt, name string) bool {
+	for _, col := range stmt.Columns {
+		ae, ok := col.(*query.AliasExpr)
+		if !ok || !strings.EqualFold(ae.Alias, name) {
+			continue
+		}
+		switch e := ae.Expr.(type) {
+		case *query.Identifier:
+			if strings.EqualFold(e.Name, name) {
+				continue
+			}
+		case *query.QualifiedIdentifier:
+			if strings.EqualFold(e.Column, name) {
+				continue
+			}
+		}
+		return true
+	}
+	return false
 }

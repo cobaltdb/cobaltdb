@@ -2830,7 +2830,9 @@ func resolvePositionalRefs(stmt *query.SelectStmt, starHas starColumnFunc, sourc
 			// `SELECT a.name ... FROM t a LEFT JOIN t b ... ORDER BY name`
 			// sorts by a.name, though b has a name too (Matomo's action
 			// reports failed with "Column 'name' is ambiguous").
-			if len(stmt.Joins) > 0 {
+			// An expression aliased by the name comes first (#96): the sort
+			// paths find it by name (aliasesExpression).
+			if len(stmt.Joins) > 0 && !aliasesExpressionNamed(stmt, ob.Expr) {
 				if col := selectColumnNamed(stmt, ob.Expr, starHas); col != nil {
 					newOrderBy[i] = &query.OrderByExpr{Expr: col, Desc: ob.Desc, NullsFirst: ob.NullsFirst, NullsSpecified: ob.NullsSpecified}
 					modified = true
@@ -2907,6 +2909,29 @@ func selectColumnNamed(stmt *query.SelectStmt, gb query.Expression, starHas star
 		return nil
 	}
 	return found
+}
+
+// aliasesExpressionNamed reports whether e is a bare name a select item
+// of stmt aliasing an expression other than a column reference has
+// (SELECT a.*, -a.w AS v ... ORDER BY v): MySQL binds a bare ORDER BY
+// name to that item before any column of the name (#96).
+func aliasesExpressionNamed(stmt *query.SelectStmt, e query.Expression) bool {
+	id, ok := e.(*query.Identifier)
+	if !ok || strings.Contains(id.Name, ".") {
+		return false
+	}
+	for _, col := range stmt.Columns {
+		ae, ok := col.(*query.AliasExpr)
+		if !ok || !strings.EqualFold(ae.Alias, id.Name) {
+			continue
+		}
+		switch ae.Expr.(type) {
+		case *query.Identifier, *query.QualifiedIdentifier:
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 // starColumnFunc reports whether the table a qualified star names has a
