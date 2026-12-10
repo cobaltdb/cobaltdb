@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A single-table `GROUP BY` with a `GROUP_CONCAT(... ORDER BY ...)` or
+  `GROUP_CONCAT(DISTINCT ...)` streams like other grouped queries: each
+  group keeps only the columns the `GROUP_CONCAT` reads, not its whole
+  rows, and its value is computed from them as before. On 1M rows,
+  `SELECT k % 100, GROUP_CONCAT(id ORDER BY id DESC) FROM t GROUP BY 1`
+  peaked at 966 MB and now 162 MB (4.5 -> 1.8 s); `GROUP_CONCAT(DISTINCT
+  c ORDER BY c) ... GROUP BY k` over 632K groups 1145 -> 777 MB.
+
 - A single-table query with window functions and an ORDER BY no longer
   holds every row in memory: the windowed rows go through a second
   external sort by the ORDER BY on their way to the client, as rows

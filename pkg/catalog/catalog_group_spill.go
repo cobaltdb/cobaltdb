@@ -124,8 +124,8 @@ func (c *Catalog) newGroupSpillFor(selectCols []selectColInfo, exactSum func(nam
 		switch ci.aggregateType {
 		case "MIN", "MAX", "COUNT":
 		case "GROUP_CONCAT":
-			if ci.isDistinct {
-				return nil
+			if heldAggregate(ci) {
+				return nil // its rows are held, not merged
 			}
 		case "SUM", "AVG":
 			if ci.approxArg || ci.aggregateExpr != nil || !exactSum(ci.aggregateCol) {

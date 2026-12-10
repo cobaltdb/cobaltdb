@@ -72,6 +72,18 @@ func TestGroupStreamingMatchesFullPass(t *testing.T) {
 		"SELECT a.g, (SELECT COUNT(*) FROM gs c WHERE c.g = a.g AND c.id < 50), COUNT(*) FROM gs a JOIN gs b ON b.id = a.id + 1 WHERE a.id < 1000 GROUP BY a.g",
 		"SELECT a.g, a.id * 2 + b.n, COALESCE(b.s, a.h), COUNT(*) FROM gs a JOIN gs b ON b.id = a.id + 3 GROUP BY a.g ORDER BY a.g",
 		"SELECT g, MAX(b.d), COUNT(*) FROM gs a JOIN gs b USING (g, h) WHERE a.id < 300 AND b.id < 300 GROUP BY g ORDER BY g",
+		// GROUP_CONCAT with ORDER BY or DISTINCT holds the columns it
+		// reads (heldAggregate): ties, NULL keys, case-insensitive values,
+		// cuts at group_concat_max_len, other aggregates beside it.
+		"SELECT g, GROUP_CONCAT(DISTINCT h ORDER BY h), GROUP_CONCAT(n ORDER BY n DESC SEPARATOR '/'), COUNT(*) FROM gs GROUP BY g",
+		"SELECT h, GROUP_CONCAT(id ORDER BY n, s DESC), SUM(n), GROUP_CONCAT(DISTINCT s) FROM gs WHERE id < 4000 GROUP BY h ORDER BY h",
+		"SELECT g % 3 AS b, GROUP_CONCAT(DISTINCT n ORDER BY f DESC, id), MAX(h) FROM gs GROUP BY b HAVING COUNT(*) > 10",
+		"SELECT s, GROUP_CONCAT(DISTINCT LOWER(h) ORDER BY LOWER(h) DESC), GROUP_CONCAT(d ORDER BY d) FROM gs WHERE id % 7 = 0 GROUP BY s",
+		"SELECT GROUP_CONCAT(DISTINCT g ORDER BY g), GROUP_CONCAT(h ORDER BY id DESC) FROM gs WHERE id > 11900",
+		"SELECT g, GROUP_CONCAT(DISTINCT h) FROM gs WHERE g > 2 GROUP BY g",
+		"SELECT GROUP_CONCAT(DISTINCT n ORDER BY n) FROM gs WHERE id < 0",
+		"SELECT g, LENGTH(GROUP_CONCAT(DISTINCT id ORDER BY id)) FROM gs GROUP BY g",
+		"SELECT g, GROUP_CONCAT('x' ORDER BY 1), GROUP_CONCAT(DISTINCT 'y') FROM gs WHERE id < 200 GROUP BY g",
 	}
 	run := func() []string {
 		var out []string
@@ -116,7 +128,13 @@ func TestGroupStreamingMatchesFullPass(t *testing.T) {
 			t.Errorf("%s: first rows pruned %v, want %v", c.q, got, c.pruned)
 		}
 	}
+	// The GROUP_CONCATs with ORDER BY or DISTINCT are computed from their
+	// held columns when streamed.
+	heldBefore := catalog.HeldGroupValues()
 	streamed := run()
+	if catalog.HeldGroupValues() == heldBefore {
+		t.Error("no GROUP_CONCAT value computed from held columns")
+	}
 	restore := catalog.SetGroupStreaming(false)
 	full := run()
 	restore()

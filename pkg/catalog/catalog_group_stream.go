@@ -45,19 +45,24 @@ func (c *Catalog) groupByStreamable(table *TableDef, stmt *query.SelectStmt, sel
 		return false
 	}
 	cols, _, ok := withEmbeddedAggregates(stmt, selectCols)
-	return ok && streamableAggregates(cols)
+	return ok && streamableAggregates(cols, len(selectCols))
 }
 
 // streamableAggregates reports whether every aggregate column folds into
 // an accumulator (plain COUNT/SUM/AVG/MIN/MAX) and the others read the
 // group's first row. selectCols are a folder's columns
 // (withEmbeddedAggregates): items with embedded aggregates read theirs.
-func streamableAggregates(selectCols []selectColInfo) bool {
-	for _, ci := range selectCols {
+// The first heldUpTo columns may also be a GROUP_CONCAT with ORDER BY or
+// DISTINCT, which holds its rows' columns (heldAggregate).
+func streamableAggregates(selectCols []selectColInfo, heldUpTo int) bool {
+	for i, ci := range selectCols {
 		if ci.isWindow {
 			return false
 		}
 		if !ci.isAggregate {
+			continue
+		}
+		if heldAggregate(ci) && i < heldUpTo && ci.aggregateFilter == nil && (ci.aggregateSepExpr == nil || ci.aggregateSepOK) {
 			continue
 		}
 		if ci.aggregateFilter != nil || len(ci.aggregateOrderBy) > 0 {
@@ -100,6 +105,19 @@ type groupAccMore struct {
 	parts []string               // GROUP_CONCAT (detached)
 	plen  int                    // GROUP_CONCAT: length of the parts joined
 	cut   bool                   // GROUP_CONCAT: past group_concat_max_len, later parts dropped
+	held  []interface{}          // heldAggregate: each row's held columns (groupFolder.heldCols) in turn, detached
+	done  bool                   // heldAggregate: the value is computed (groupAcc.ext)
+}
+
+// heldAggregate reports a GROUP_CONCAT whose value depends on the order
+// or repeats of all its group's rows (ORDER BY, DISTINCT): a streamed
+// group holds the columns its argument, ORDER BY and separator read for
+// each row, and its value is computed from them as the full pass computes
+// it (groupFolder.finishHeld, groupAggregateValue), not from the whole
+// rows: SELECT k, GROUP_CONCAT(DISTINCT c ORDER BY c) ... GROUP BY k held
+// every row of the table.
+func heldAggregate(ci selectColInfo) bool {
+	return ci.aggregateType == "GROUP_CONCAT" && (len(ci.aggregateOrderBy) > 0 || ci.isDistinct)
 }
 
 // groupState is one group: its first row (non-aggregate items, HAVING,
@@ -295,7 +313,10 @@ type groupFolder struct {
 	accCols  []int                       // accumulator -> select column
 	embedded map[int][]embeddedAggregate // select items' aggregate calls (catalog_group_embedded.go)
 	spill    *groupSpill                 // groups written to runs past groupSpillBytes (catalog_group_spill.go)
-	bytes    int64                       // estimated size of the groups held
+	heldCols []int                       // columns heldAggregate rows keep (nil: none held)
+	width    int                         // a row's width (heldCols put back in place)
+	held     func(ci selectColInfo, rows [][]interface{}) (interface{}, error)
+	bytes    int64 // estimated size of the groups held
 	nextSeq  int64
 }
 
@@ -392,6 +413,10 @@ func (g *groupFolder) feed(st *groupState, row []interface{}) error {
 			acc.count++
 			continue
 		}
+		if heldAggregate(ci) {
+			acc.more.held = g.appendHeld(acc.more.held, row)
+			continue
+		}
 		v, ok, err := g.input(i, ci, row)
 		if err != nil {
 			return err
@@ -407,6 +432,63 @@ func (g *groupFolder) feed(st *groupState, row []interface{}) error {
 			}
 		}
 		g.foldValue(acc, i, ci, v)
+	}
+	return nil
+}
+
+var heldGroupValues atomic.Int64
+
+// HeldGroupValues returns how many heldAggregate values streamed groups
+// computed from their held columns so far.
+func HeldGroupValues() int64 { return heldGroupValues.Load() }
+
+// appendHeld appends row's held columns, detached, in heldCols order: one
+// slice per group, not one per row.
+func (g *groupFolder) appendHeld(held, row []interface{}) []interface{} {
+	start := len(held)
+	for _, i := range g.heldCols {
+		var v interface{}
+		if i < len(row) {
+			v = detachValue(row[i])
+		}
+		held = append(held, v)
+	}
+	g.bytes += sortRowSize(held[start:], 0) - 64
+	return held
+}
+
+// finishHeld computes the group's heldAggregate values from their rows
+// (each put back as wide as the table) and drops the rows.
+func (g *groupFolder) finishHeld(st *groupState) error {
+	if g.held == nil {
+		return nil
+	}
+	for i, ci := range g.selectCols {
+		if !ci.isAggregate || !heldAggregate(ci) {
+			continue
+		}
+		acc := &st.accs[g.aggIdx[i]]
+		if acc.more.done {
+			continue
+		}
+		n := len(g.heldCols)
+		var rows [][]interface{}
+		if n > 0 {
+			rows = make([][]interface{}, len(acc.more.held)/n)
+		}
+		for r := range rows {
+			row := make([]interface{}, g.width)
+			for j, c := range g.heldCols {
+				row[c] = acc.more.held[r*n+j]
+			}
+			rows[r] = row
+		}
+		v, err := g.held(ci, rows)
+		if err != nil {
+			return err
+		}
+		acc.ext, acc.more.held, acc.more.done = v, nil, true
+		heldGroupValues.Add(1)
 	}
 	return nil
 }
@@ -492,6 +574,9 @@ func (st *groupState) aggregateResult(k int, ci selectColInfo) interface{} {
 	case "AVG":
 		return acc.sum.average(acc.count)
 	case "GROUP_CONCAT":
+		if acc.more.done {
+			return acc.ext // heldAggregate (finishHeld)
+		}
 		if len(acc.more.parts) == 0 {
 			return nil
 		}
@@ -528,6 +613,7 @@ func (c *Catalog) streamGroups(table *TableDef, stmt *query.SelectStmt, args []i
 		return v, ok, evalErr
 	})
 	g.embedded = embedded
+	g.holdColumns(c, table, cols, args)
 	g.spill = c.newGroupSpill(table, cols)
 	process := func(batch [][]byte) error {
 		groups, batchOrder, err := c.buildGroupByGroups(table, stmt, args, specs, batch)
@@ -700,6 +786,9 @@ func (c *Catalog) groupStateResultRows(g *groupFolder, states map[string]*groupS
 // groupStateRow is a group's result row; keep is false when HAVING drops
 // it.
 func (c *Catalog) groupStateRow(g *groupFolder, st *groupState, aggIdx []int, stmt *query.SelectStmt, selectCols []selectColInfo, table *TableDef, args []interface{}) ([]interface{}, bool, error) {
+	if err := g.finishHeld(st); err != nil {
+		return nil, false, err
+	}
 	first := g.firstRow(st)
 	resultRow := make([]interface{}, len(selectCols))
 	for i, ci := range selectCols {
@@ -743,4 +832,66 @@ func (c *Catalog) groupStateRow(g *groupFolder, st *groupState, aggIdx []int, st
 		}
 	}
 	return resultRow, true, nil
+}
+
+// holdColumns sets up the folder's heldAggregate columns: the table
+// columns their arguments, ORDER BY items and separators name (all of
+// them for a name it cannot place), and the computation of their values.
+func (g *groupFolder) holdColumns(c *Catalog, table *TableDef, cols []selectColInfo, args []interface{}) {
+	keep := make([]bool, len(table.Columns))
+	any, all := false, false
+	visit := func(e interface{}) {
+		visitColumnNames(reflect.ValueOf(e), 0, func(name string) {
+			if idx := table.GetColumnIndex(name); idx >= 0 {
+				keep[idx] = true
+			} else {
+				all = true
+			}
+		})
+	}
+	for _, ci := range cols {
+		if !ci.isAggregate || !heldAggregate(ci) {
+			continue
+		}
+		any = true
+		if ci.aggregateCol != "" && ci.aggregateCol != "*" {
+			if idx := table.GetColumnIndex(ci.aggregateCol); idx >= 0 {
+				keep[idx] = true
+			} else if ci.aggregateExpr == nil {
+				all = true
+			}
+		}
+		if ci.aggregateExpr != nil {
+			visit(ci.aggregateExpr)
+		}
+		for _, a := range ci.aggregateArgs {
+			visit(a)
+		}
+		for _, ob := range ci.aggregateOrderBy {
+			if ob != nil {
+				visit(ob.Expr)
+			}
+		}
+		if ci.aggregateSepExpr != nil {
+			visit(ci.aggregateSepExpr)
+		}
+	}
+	if !any {
+		return
+	}
+	g.width = len(table.Columns)
+	g.heldCols = []int{}
+	for i, k := range keep {
+		if k || all {
+			g.heldCols = append(g.heldCols, i)
+		}
+	}
+	if len(g.heldCols) == 0 && g.width > 0 {
+		// GROUP_CONCAT('x' ORDER BY 1) reads no column, but repeats per
+		// row: hold one column to count them.
+		g.heldCols = []int{0}
+	}
+	g.held = func(ci selectColInfo, rows [][]interface{}) (interface{}, error) {
+		return c.groupAggregateValue(ci, rows, table, args)
+	}
 }

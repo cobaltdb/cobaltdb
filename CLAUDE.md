@@ -2905,7 +2905,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   DISTINCT/ORDER BY its parts, none after the one passing the bound
   group_concat_max_len (`groupAccMore.cut`; SUM/AVG state is
   `groupAcc.sum`, both behind pointers, and accumulators are found by
-  `aggregateIndexes`); single-table streamed groups get first-row groups
+  `aggregateIndexes`); a single-table GROUP_CONCAT with ORDER BY or
+  DISTINCT (`heldAggregate`) holds per group, in one flat slice, only the
+  columns its argument, ORDER BY and separator read
+  (`groupFolder.heldCols`, `appendHeld`), and its value is computed from
+  them by the full pass's code (`finishHeld`, `groupAggregateValue`) when
+  the group's row is made (such groups do not spill;
+  `HeldGroupValues`); single-table streamed groups get first-row groups
   only for `groupsSortedByKey` (`firstRowGroups`), and
   `groupStateResultRows` drops each state as it makes its row. When
   every aggregate merges exactly (COUNT, MIN/MAX, GROUP_CONCAT, SUM/AVG

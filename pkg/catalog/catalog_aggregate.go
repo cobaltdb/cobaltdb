@@ -347,6 +347,55 @@ func (c *Catalog) computeEmptyGroupResult(noGroups bool, stmt *query.SelectStmt,
 	return [][]interface{}{resultRow}, nil
 }
 
+// groupAggregateValue is the value of the aggregate select column ci over
+// a group's rows (table rows), as the full pass computes it; streamed
+// groups use it for the aggregates that hold their rows (GROUP_CONCAT
+// with ORDER BY or DISTINCT, groupFolder.held).
+func (c *Catalog) groupAggregateValue(ci selectColInfo, groupRows [][]interface{}, table *TableDef, args []interface{}) (interface{}, error) {
+	var values []interface{}
+	var firstAggErr error
+	aggregateRows, err := c.aggregateRowsForInfo(ci, groupRows, table.Columns, args)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range aggregateRows {
+		v, ok := c.collectAggregateInput(ci, row, table.Columns, args, func() (interface{}, bool) {
+			// COUNT(*) counts rows regardless of how the parser shaped
+			// the select-col info (aggregateCol="*" may coexist with a
+			// StarExpr aggregateExpr), matching computeAggregatesForExpr's
+			// isCountStar handling for ORDER BY aggregates.
+			if ci.aggregateType == "COUNT" && ci.aggregateCol == "*" {
+				return int64(1), true
+			} else if ci.aggregateExpr != nil {
+				v, err := evaluateExpression(c, row, table.Columns, ci.aggregateExpr, args)
+				// Surface the first evaluation error instead of silently
+				// degrading the aggregate to NULL/empty (the same contract
+				// as the grouped WHERE evaluation fixes).
+				if err != nil && firstAggErr == nil {
+					firstAggErr = fmt.Errorf("failed to evaluate aggregate expression in table %s: %w", table.Name, err)
+				}
+				return v, err == nil
+			}
+			colIdx := table.GetColumnIndex(ci.aggregateCol)
+			if colIdx >= 0 && colIdx < len(row) {
+				return row[colIdx], true
+			}
+			return nil, false
+		})
+		if ok {
+			values = append(values, v)
+		}
+	}
+	if firstAggErr != nil {
+		return nil, firstAggErr
+	}
+	v := computeAggregateValue(c.withMinMaxFold(c.selectColInfoWithGroupConcatSeparator(ci, aggregateRows, table.Columns, args), table.Columns), values, aggregateRows)
+	if err := aggregateFailureErr(v); err != nil {
+		return nil, err
+	}
+	return v, nil
+}
+
 // computeGroupResultRows computes aggregate result rows for each group.
 func (c *Catalog) computeGroupResultRows(groups map[string][][]interface{}, groupOrder []string, stmt *query.SelectStmt, selectCols []selectColInfo, table *TableDef, args []interface{}) ([][]interface{}, error) {
 	var resultRows [][]interface{}
@@ -355,47 +404,11 @@ func (c *Catalog) computeGroupResultRows(groups map[string][][]interface{}, grou
 		resultRow := make([]interface{}, len(selectCols))
 		for i, ci := range selectCols {
 			if ci.isAggregate {
-				var values []interface{}
-				var firstAggErr error
-				aggregateRows, err := c.aggregateRowsForInfo(ci, groupRows, table.Columns, args)
+				v, err := c.groupAggregateValue(ci, groupRows, table, args)
 				if err != nil {
 					return nil, err
 				}
-				for _, row := range aggregateRows {
-					v, ok := c.collectAggregateInput(ci, row, table.Columns, args, func() (interface{}, bool) {
-						// COUNT(*) counts rows regardless of how the parser shaped
-						// the select-col info (aggregateCol="*" may coexist with a
-						// StarExpr aggregateExpr), matching computeAggregatesForExpr's
-						// isCountStar handling for ORDER BY aggregates.
-						if ci.aggregateType == "COUNT" && ci.aggregateCol == "*" {
-							return int64(1), true
-						} else if ci.aggregateExpr != nil {
-							v, err := evaluateExpression(c, row, table.Columns, ci.aggregateExpr, args)
-							// Surface the first evaluation error instead of silently
-							// degrading the aggregate to NULL/empty (the same contract
-							// as the grouped WHERE evaluation fixes).
-							if err != nil && firstAggErr == nil {
-								firstAggErr = fmt.Errorf("failed to evaluate aggregate expression in table %s: %w", table.Name, err)
-							}
-							return v, err == nil
-						}
-						colIdx := table.GetColumnIndex(ci.aggregateCol)
-						if colIdx >= 0 && colIdx < len(row) {
-							return row[colIdx], true
-						}
-						return nil, false
-					})
-					if ok {
-						values = append(values, v)
-					}
-				}
-				if firstAggErr != nil {
-					return nil, firstAggErr
-				}
-				resultRow[i] = computeAggregateValue(c.withMinMaxFold(c.selectColInfoWithGroupConcatSeparator(ci, aggregateRows, table.Columns, args), table.Columns), values, aggregateRows)
-				if err := aggregateFailureErr(resultRow[i]); err != nil {
-					return nil, err
-				}
+				resultRow[i] = v
 				if ci.aggregateType == "GROUP_CONCAT" && resultRow[i] != nil {
 					if joined, ok := resultRow[i].(string); ok && len(joined) > maxStringResultLen {
 						resultRow[i] = joined[:maxStringResultLen]
