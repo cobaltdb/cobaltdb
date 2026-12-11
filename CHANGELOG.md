@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A `GROUP BY` without `WHERE`, `ORDER BY`, `DISTINCT` or `LIMIT` sent to a
+  MySQL client no longer holds its whole result before the first row goes
+  out: its groups' rows go to a scratch file as they are made and are sent
+  from it once the catalog lock is released, as a join's rows are, and the
+  statement is read once, on a snapshot, instead of being read first as a
+  probe. On 1M rows with 632K groups, `SELECT k, GROUP_CONCAT(DISTINCT c)
+  FROM t GROUP BY k` went from 549 MB to 255 MB and `SELECT k, COUNT(*),
+  MIN(c) FROM t GROUP BY k` from 470 MB to 253 MB, for about 5% more CPU.
+  The scratch file of a streamed join or grouping is now made only for a
+  result past 4096 rows.
+
 - `SELECT DISTINCT` over one table no longer keeps every value it has met
   in memory: it keeps a 64-bit hash of each, and the values themselves go
   to a scratch file past 32 MiB, as `UNION` does. On 1M distinct

@@ -2952,7 +2952,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `executeSelectWithJoinAndGroupBy`'s emit into `streamedJoinGroupResult`): spilled groups are put in their order by an
   external sort of each row plus its placement keys (`placementSort`;
   not for groups sorted by expression key values, whose error falls back
-  to first appearance); `TestDerivedGroupedRowsStream`. An outer query over a derived table or
+  to first appearance); `TestDerivedGroupedRowsStream`. A top-level
+  statement's client sink takes them the same way through a `rowSpool`
+  replayed after the lock is released (`groupEmitTarget`,
+  `keepGroupSpool`; `SetGroupResultStreaming`), and the engine reads such
+  a statement without WHERE once on a snapshot, no probe (`groupExport`,
+  like `joinExport`); `TestGroupedResultsStream`. A `rowSpool` holds its
+  first `spoolMemRows` rows in memory and makes its file only past them. An outer query over a derived table or
   a view evaluated as one (no joins) reads the derived rows a batch at a
   time when it takes them row by row (`streamOuterQuery`,
   `catalog_derived_stream.go`, `outerStreamShape`: no HAVING, DISTINCT,

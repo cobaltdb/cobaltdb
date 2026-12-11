@@ -1727,15 +1727,20 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 				augSelectCols, hiddenWindowExprCount = addHiddenWindowGroupColumns(windowAggregateRefs(augSelectCols), augSelectCols, cat.staticSourceColumnNames(stmt))
 			}
 			hiddenCount := hiddenHavingCount + hiddenOrderByCount + hiddenWindowCount + hiddenOrderExprCount + hiddenWindowExprCount
-			// A nested statement's sink takes the groups' rows as they
-			// are made when nothing processes them afterwards, as on the
-			// single-table path (catalog_group_emit.go).
+			// A nested statement's sink, or a top-level statement's client
+			// sink, takes the groups' rows as they are made when nothing
+			// processes them afterwards, as on the single-table path
+			// (catalog_group_emit.go).
 			var emit RowSink
-			if sink != nil && !canReleaseLock && !sink.client && sink.probeRows == 0 && hiddenCount == 0 && !hasGroupWindows(augSelectCols) &&
+			var spool *rowSpool
+			if hiddenCount == 0 && !hasGroupWindows(augSelectCols) &&
 				len(stmt.OrderBy) == 0 && !stmt.Distinct && stmt.Limit == nil && stmt.Offset == nil {
-				emit = sink.sink
+				if emit, spool, err = cat.groupEmitTarget(sink, !canReleaseLock); err != nil {
+					return nil, nil, err
+				}
 			}
 			cols, rows, err := cat.executeSelectWithJoinAndGroupBy(stmt, args, augSelectCols, returnColumns, emit)
+			keepGroupSpool(sink, spool, err)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -1840,14 +1845,19 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 			groupStmt = &cp
 		}
 		// A nested statement's sink (an outer query reading a derived
-		// table row by row) takes the groups' rows as they are made when
-		// nothing processes them afterwards (catalog_group_emit.go).
+		// table row by row), or a top-level statement's client sink, takes
+		// the groups' rows as they are made when nothing processes them
+		// afterwards (catalog_group_emit.go).
 		var emit RowSink
-		if sink != nil && !canReleaseLock && !sink.client && sink.probeRows == 0 && hiddenCount == 0 && !groupedWindows &&
+		var spool *rowSpool
+		if hiddenCount == 0 && !groupedWindows &&
 			len(stmt.OrderBy) == 0 && !stmt.Distinct && stmt.Limit == nil && stmt.Offset == nil {
-			emit = sink.sink
+			if emit, spool, err = cat.groupEmitTarget(sink, !canReleaseLock); err != nil {
+				return nil, nil, err
+			}
 		}
 		cols, rows, err := cat.computeAggregatesWithGroupByTo(table, groupStmt, args, augSelectCols, returnColumns, emit)
+		keepGroupSpool(sink, spool, err)
 		if err != nil {
 			return nil, nil, err
 		}

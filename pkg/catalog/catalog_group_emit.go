@@ -1,6 +1,10 @@
 package catalog
 
-import "github.com/cobaltdb/cobaltdb/pkg/query"
+import (
+	"sync/atomic"
+
+	"github.com/cobaltdb/cobaltdb/pkg/query"
+)
 
 // Grouped rows to a nested sink. A derived table that groups (SELECT
 // COUNT(*) FROM (SELECT k, COUNT(*) ... GROUP BY k) d, the pagination
@@ -16,6 +20,63 @@ import "github.com/cobaltdb/cobaltdb/pkg/query"
 // put back in the groups' order (first appearance, or the key values for
 // groupsSortedByKey) by an external sort (placementSort, the sort of
 // catalog_order_spill.go over the row plus its placement keys).
+
+//
+// A top-level statement's client sink (the engine streaming a result to a
+// MySQL client, catalog_row_stream.go) takes them too: SELECT k,
+// GROUP_CONCAT(DISTINCT c) FROM t GROUP BY k over 1M rows held its 632K
+// result rows (534 MB peak) before the first was sent. Grouping runs under
+// the catalog's read lock and a client may be slow, so those rows go to a
+// rowSpool, passed to the client by Select once the lock is released
+// (replayRowSpool), as a join's are (catalog_join_stream.go). A probe read
+// (BindRowSinkProbe) gets the rows returned: the engine reads a grouped
+// statement that may be large once, on a snapshot (groupExport).
+
+var groupResultStreamOff atomic.Bool
+
+// SetGroupResultStreaming turns streamed grouped rows for a top-level
+// statement's client sink on (the default) or off, for tests comparing
+// them with returned rows; it returns a function restoring the previous
+// setting.
+func SetGroupResultStreaming(on bool) func() {
+	prev := !groupResultStreamOff.Swap(!on)
+	return func() { groupResultStreamOff.Store(!prev) }
+}
+
+// groupEmitTarget returns the sink a grouped statement's result rows go
+// to as they are made, when its bound sink b takes them: a nested
+// statement's sink the catalog bound (directly), or a top-level
+// statement's client sink (through a spool, set on b by keepGroupSpool).
+// nil: the rows are returned. The caller has checked that nothing
+// processes the rows afterwards.
+func (c *Catalog) groupEmitTarget(b *rowSinkBinding, nested bool) (RowSink, *rowSpool, error) {
+	switch {
+	case b == nil || b.probeRows > 0:
+		return nil, nil, nil
+	case nested && !b.client:
+		return b.sink, nil, nil
+	case nested || !b.client || groupResultStreamOff.Load():
+		return nil, nil, nil
+	}
+	sink, spool, ok, err := c.sinkTarget(b, false, nil)
+	if !ok || err != nil {
+		return nil, nil, err
+	}
+	return sink, spool, nil
+}
+
+// keepGroupSpool hands a spool groupEmitTarget made to b for Select to
+// replay, or drops it when the statement failed.
+func keepGroupSpool(b *rowSinkBinding, spool *rowSpool, err error) {
+	if spool == nil {
+		return
+	}
+	if err != nil {
+		spool.close()
+		return
+	}
+	b.spool = spool
+}
 
 // groupRowEmitter passes a grouped statement's result rows to a sink a
 // batch at a time.

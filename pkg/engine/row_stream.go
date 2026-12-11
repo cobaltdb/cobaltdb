@@ -172,7 +172,7 @@ func (db *DB) executeSelectStreamed(ctx context.Context, stmt *query.SelectStmt,
 	if stmt, err = db.resolveSelectDefaults(stmt); err != nil {
 		return nil, err
 	}
-	if !joinExport(stmt) {
+	if !joinExport(stmt) && !groupExport(stmt) {
 		probe := &streamSink{db: db, stmt: stmt, args: args}
 		err = db.consistentRead(ctx, stmt, func(ctx context.Context) error {
 			probe.reset()
@@ -215,4 +215,14 @@ func (db *DB) executeSelectStreamed(ctx context.Context, stmt *query.SelectStmt,
 // streamFirstRows rows.
 func joinExport(stmt *query.SelectStmt) bool {
 	return len(stmt.Joins) > 0 && stmt.Where == nil && stmt.Limit == nil
+}
+
+// groupExport reports a GROUP BY without WHERE whose groups the catalog
+// passes to the client as they are made (no ORDER BY, DISTINCT, LIMIT or
+// OFFSET; catalog_group_emit.go): it reads once, on a snapshot, as a
+// joinExport does. A probe gets the grouped rows returned whole, and a
+// large result would group every row a second time when read again.
+func groupExport(stmt *query.SelectStmt) bool {
+	return len(stmt.GroupBy) > 0 && stmt.Where == nil && len(stmt.OrderBy) == 0 &&
+		!stmt.Distinct && stmt.Limit == nil && stmt.Offset == nil && !stmt.Rollup
 }

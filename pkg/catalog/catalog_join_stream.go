@@ -41,15 +41,22 @@ func SetJoinStreaming(on bool) func() {
 
 // rowSpool holds a result's rows in a scratch file until the catalog lock
 // is released; rows the codec cannot write are kept in memory after the
-// ones written.
+// ones written. The first spoolMemRows rows are held in memory, and the
+// file is made only for a result past them (open), so a small result
+// makes no file.
 type rowSpool struct {
 	columns []string
+	open    func() (*storage.ScratchFile, error)
 	file    *storage.ScratchFile
 	w       *bufio.Writer
 	size    int64
-	mem     [][]interface{} // after the file's rows
+	mem     [][]interface{} // before the file is made, or after its rows
+	held    bool            // a row the codec does not take: the rest are held
 	enc     []byte
 }
+
+// spoolMemRows is how many rows a rowSpool holds before it makes its file.
+const spoolMemRows = 4096
 
 func (s *rowSpool) Write(p []byte) (int, error) {
 	n, err := storage.WriteFullAt(s.file, p, s.size)
@@ -61,22 +68,61 @@ func (s *rowSpool) Write(p []byte) (int, error) {
 }
 
 // add takes a batch of result rows.
-func (s *rowSpool) add(_ []string, rows [][]interface{}) error {
+func (s *rowSpool) add(cols []string, rows [][]interface{}) error {
+	if s.columns == nil {
+		s.columns = cols
+	}
 	for _, row := range rows {
-		if s.mem == nil {
-			var err error
-			if s.enc, err = appendSortRow(s.enc[:0], row); err == nil {
-				if _, err := s.w.Write(s.enc); err != nil {
-					return err
-				}
-				continue
+		if s.file != nil && !s.held {
+			if err := s.write(row); err != nil {
+				return err
 			}
-			if !errors.Is(err, errSortValueType) {
+			continue
+		}
+		s.mem = append(s.mem, detachRow(row, nil))
+		if s.file == nil && len(s.mem) >= spoolMemRows {
+			if err := s.toFile(); err != nil {
 				return err
 			}
 		}
-		// A value the codec does not take: this row and the rest are held.
-		s.mem = append(s.mem, detachRow(row, nil))
+	}
+	return nil
+}
+
+// write writes row to the file, or holds it (and the rows after it) when
+// the codec does not take one of its values.
+func (s *rowSpool) write(row []interface{}) error {
+	var err error
+	if s.enc, err = appendSortRow(s.enc[:0], row); err == nil {
+		_, err = s.w.Write(s.enc)
+		return err
+	}
+	if !errors.Is(err, errSortValueType) {
+		return err
+	}
+	s.held = true
+	s.mem = append(s.mem, detachRow(row, nil))
+	return nil
+}
+
+// toFile makes the spool's file and moves the rows held so far into it.
+func (s *rowSpool) toFile() error {
+	f, err := s.open()
+	if err != nil {
+		return fmt.Errorf("row spool: %w", err)
+	}
+	s.file = f
+	s.w = bufio.NewWriterSize(s, 1<<20)
+	held := s.mem
+	s.mem = nil
+	for i, row := range held {
+		if err := s.write(row); err != nil {
+			return err
+		}
+		if s.held {
+			s.mem = append(s.mem, held[i+1:]...)
+			break
+		}
 	}
 	return nil
 }
@@ -90,6 +136,23 @@ func (s *rowSpool) close() {
 
 // replay passes the spooled rows to sink, rowStreamBatch at a time.
 func (s *rowSpool) replay(sink RowSink) error {
+	if s.file != nil {
+		if err := s.replayFile(sink); err != nil {
+			return err
+		}
+	}
+	for len(s.mem) > 0 {
+		n := min(len(s.mem), rowStreamBatch)
+		if err := sink(s.columns, s.mem[:n]); err != nil {
+			return err
+		}
+		s.mem = s.mem[n:]
+	}
+	return nil
+}
+
+// replayFile passes the rows written to the file to sink.
+func (s *rowSpool) replayFile(sink RowSink) error {
 	if err := s.w.Flush(); err != nil {
 		return err
 	}
@@ -112,16 +175,7 @@ func (s *rowSpool) replay(sink RowSink) error {
 		}
 	}
 	if len(batch) > 0 {
-		if err := sink(s.columns, batch); err != nil {
-			return err
-		}
-	}
-	for len(s.mem) > 0 {
-		n := min(len(s.mem), rowStreamBatch)
-		if err := sink(s.columns, s.mem[:n]); err != nil {
-			return err
-		}
-		s.mem = s.mem[n:]
+		return sink(s.columns, batch)
 	}
 	return nil
 }
@@ -159,12 +213,10 @@ func (c *Catalog) sinkTarget(b *rowSinkBinding, direct bool, cols []string) (Row
 	if p == nil || *p == "" {
 		return nil, nil, false, nil // no scratch files: the rows are held
 	}
-	f, err := storage.CreateScratchFile(fmt.Sprintf("%s%d-j%d", *p, os.Getpid(), spillFiles.Add(1)))
-	if err != nil {
-		return nil, nil, true, fmt.Errorf("row spool: %w", err)
-	}
-	spool := &rowSpool{columns: cols, file: f}
-	spool.w = bufio.NewWriterSize(spool, 1<<20)
+	prefix := *p
+	spool := &rowSpool{columns: cols, open: func() (*storage.ScratchFile, error) {
+		return storage.CreateScratchFile(fmt.Sprintf("%s%d-j%d", prefix, os.Getpid(), spillFiles.Add(1)))
+	}}
 	return spool.add, spool, true, nil
 }
 
