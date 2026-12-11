@@ -27,9 +27,6 @@ type subqueryResult struct {
 	cols []string
 	rows [][]interface{}
 
-	setOnce sync.Once
-	set     *inValueSet
-
 	rowIdxOnce sync.Once
 	rowIdx     *rowInIndex
 }
@@ -249,22 +246,6 @@ func (s *inValueSet) at(pos uint32) interface{} {
 
 // minInValueSetRows is the result size from which IN builds a value set.
 const minInValueSetRows = 32
-
-func (r *subqueryResult) valueSet() *inValueSet {
-	r.setOnce.Do(func() {
-		r.set = newSubqueryValueSet(r.rows)
-	})
-	return r.set
-}
-
-func newSubqueryValueSet(rows [][]interface{}) *inValueSet {
-	b := newInValues()
-	for _, row := range rows {
-		b.addRow(row, false)
-	}
-	b.done()
-	return b.valueSet(foldNone)
-}
 
 // keyedIndex builds the keyed index of an integer set.
 func (s *inValueSet) keyedIndex() {

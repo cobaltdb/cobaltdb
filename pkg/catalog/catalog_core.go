@@ -2002,14 +2002,29 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	// may pass them to a bound sink (catalog_row_stream.go). The scan runs
 	// without the catalog lock, since the sink may wait for a client.
 	sinkOK := sink != nil && (canUnlock || !canReleaseLock)
+	var sinkFn RowSink
+	if sinkOK {
+		sinkFn = sink.sink
+	}
+	// A top-level statement with subqueries scans holding the lock: a
+	// client sink takes its rows through a spool, replayed by Select
+	// (catalog_subquery_stream.go).
+	var spool *rowSpool
+	if sink != nil && !sinkOK {
+		fn, sp, ok, err := cat.lockedScanSink(sink, returnColumns)
+		if err != nil {
+			return nil, nil, err
+		}
+		sinkOK, sinkFn, spool = ok, fn, sp
+	}
 	tableSnapshot.hiddenOrderBy = hiddenOrderByCols
 	if sinkOK && len(stmt.OrderBy) == 0 && (!stmt.Distinct || cat.distinctInScan(stmt, hasWindowFuncs)) && !hasWindowFuncs && hiddenOrderByCols == 0 && !collectFullRows && !(cat.enableRLS && cat.rlsManager != nil) {
-		tableSnapshot.Sink = sink.sink
+		tableSnapshot.Sink = sinkFn
 	}
 	// One with an ORDER BY (and no DISTINCT) passes them sorted, through
 	// an external sort past sortSpillBytes (catalog_order_spill.go).
 	if sinkOK && len(stmt.OrderBy) > 0 && !stmt.Distinct && !hasWindowFuncs && !collectFullRows && !(cat.enableRLS && cat.rlsManager != nil) {
-		tableSnapshot.Sink = sink.sink
+		tableSnapshot.Sink = sinkFn
 		tableSnapshot.sortSink = sink
 		tableSnapshot.hiddenOrderBy = hiddenOrderByCols
 	}
@@ -2018,16 +2033,22 @@ func (cat *Catalog) selectLockedInternal(stmt *query.SelectStmt, args []interfac
 	// the statement's ORDER BY.
 	if sinkOK && hasWindowFuncs && !rlsNeedsBaseRows && !(cat.enableRLS && cat.rlsManager != nil) && len(selectCols) == len(returnColumns)+hiddenOrderByCols {
 		if ws := cat.windowStreamFor(stmt, selectCols, table); ws != nil {
-			tableSnapshot.Sink = sink.sink
+			tableSnapshot.Sink = sinkFn
 			tableSnapshot.sortSink = sink
 			tableSnapshot.windowSort = ws
 			tableSnapshot.hiddenOrderBy = hiddenOrderByCols
 		}
 	}
+	if spool != nil && tableSnapshot.Sink == nil {
+		spool.close() // the statement's shape holds its rows
+		spool = nil
+	}
 	if canUnlock {
 		cat.mu.RUnlock()
 	}
-	return cat.selectUnlocked(tableSnapshot, stmt, args, collectFullRows, queryTime, trees, mvRows, isMV, cat.parallelWorkers, cat.parallelThreshold, returnColumns, hiddenOrderByCols, hasWindowFuncs, canUnlock)
+	cols, rows, err := cat.selectUnlocked(tableSnapshot, stmt, args, collectFullRows, queryTime, trees, mvRows, isMV, cat.parallelWorkers, cat.parallelThreshold, returnColumns, hiddenOrderByCols, hasWindowFuncs, canUnlock)
+	keepGroupSpool(sink, spool, err)
+	return cols, rows, err
 }
 
 func (cat *Catalog) canApplySelectPostProcessUnlocked() bool {

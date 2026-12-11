@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A single-table `SELECT` with a subquery (`EXISTS`, `IN (SELECT ...)`, a
+  scalar subquery) sent to a MySQL client no longer holds its whole
+  result before the first row goes out: it reads holding the catalog
+  lock, so its rows go to a scratch file and are sent from it once the
+  lock is released, as a join's rows are. A correlated `EXISTS` run as a
+  semi-join keeps only the inner query's values, as `IN` does, not its
+  rows. On 1M rows, `SELECT id FROM t WHERE EXISTS (SELECT 1 FROM t t2
+  WHERE t2.id = t.k)` went from 294 MB to 107 MB, the same with `ORDER BY
+  c` from 542 MB to 215 MB, `SELECT COUNT(*) ... WHERE NOT EXISTS (...)`
+  from 215 MB to 103 MB, and `SELECT id, (SELECT MAX(id) FROM t t2) FROM
+  t WHERE k IN (SELECT id FROM t t3 WHERE id < 500000)` from 175 MB to
+  105 MB.
+
 - A `GROUP BY` without `WHERE`, `ORDER BY`, `DISTINCT` or `LIMIT` sent to a
   MySQL client no longer holds its whole result before the first row goes
   out: its groups' rows go to a scratch file as they are made and are sent

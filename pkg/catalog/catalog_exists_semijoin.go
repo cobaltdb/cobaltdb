@@ -15,8 +15,9 @@ import (
 // correlation is one equality between an outer column and an inner column
 // and the rest of the subquery reads no outer value, the statement runs
 // the rest once, `SELECT s.id FROM s WHERE s.flag = 1` (an uncorrelated
-// subquery, cached like any other), and each outer row looks its value up
-// in that result: EXISTS is true exactly when some row equals it.
+// subquery, cached for the statement; only its values are kept, read as an
+// IN subquery's are, runInSubquery), and each outer row looks its value
+// up in them: EXISTS is true exactly when some row equals it.
 //
 // Only SELECT calls use it (a read-only subquery cache: no write of the
 // statement can change the inner result), and only numeric columns on
@@ -82,7 +83,7 @@ func (ctx *EvalContext) existsSemiJoin(q *query.SelectStmt) (exists, ok bool, er
 	}
 	if plan.indexed && plan.probed.Load() < plan.maxProbes {
 		cache.mu.Lock()
-		_, built := cache.results[plan.inner]
+		_, built := cache.in[plan.inner]
 		built = built || !cache.limited // a statement reading every row builds the result at once
 		cache.mu.Unlock()
 		if !built {
@@ -91,22 +92,24 @@ func (ctx *EvalContext) existsSemiJoin(q *query.SelectStmt) (exists, ok bool, er
 			return found, true, err
 		}
 	}
-	res, cached, err := c.runSubqueryResult(plan.inner, plan.inner, ctx.Args)
+	// The inner result is read as an IN subquery's: its values only,
+	// through a row sink (catalog_in_subquery.go), not its rows.
+	res, cached, err := c.runInSubquery(plan.inner, plan.inner, ctx.Args)
 	if err != nil {
 		return false, true, err
 	}
-	if val == nil || len(res.rows) == 0 {
-		return false, true, nil // NULL = y is never true
+	if res.vals.n == 0 {
+		return false, true, nil
 	}
-	if cached && len(res.rows) >= minInValueSetRows {
-		return res.valueSet().contains(val), true, nil
+	if cached && res.vals.n >= minInValueSetRows {
+		return res.valueSet(foldNone).contains(val), true, nil
 	}
-	for _, row := range res.rows {
-		if len(row) > 0 && row[0] != nil && predicateCompare(val, row[0]) == 0 {
-			return true, true, nil
-		}
-	}
-	return false, true, nil
+	found := false
+	res.vals.each(func(v interface{}) bool {
+		found = predicateCompare(val, v) == 0
+		return !found
+	})
+	return found, true, nil
 }
 
 // sameColumnLayout reports whether a and b are the same column slice.

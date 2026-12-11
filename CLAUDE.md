@@ -2204,7 +2204,11 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   probe binds `BindRowSinkProbe`, which stops such a sort past
   `streamFirstRows`; `TestStreamedOrderBySortsExternally`); past them
   it reruns on a read snapshot and streams (`streamSink`). Rows reach the
-  client while the statement runs, so the scan must not hold c.mu, and a
+  client while the statement runs, so the scan must not hold c.mu (one
+  with subqueries scans holding it: a client sink takes its rows through
+  a `rowSpool` replayed by Select, `lockedScanSink`,
+  `catalog_subquery_stream.go`; `SetSubqueryStreaming`,
+  `TestSubqueryResultsStream`), and a
   statement that already sent rows is never rerun. A top-level UNION
   [ALL] chain (no ORDER BY below; at the top only with a LIMIT, whose
   LIMIT + OFFSET rows, up to `maxUnionTopNRows`, a heap keeps and sends
@@ -2487,7 +2491,8 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   `subqueryChanged`; parallel workers borrow the cache,
   `lendSubqueryCache`; a correlated EXISTS of one numeric equality
   `inner.col = outer.col` plus outer-free conditions runs as a semi-join
-  in SELECT calls, `catalog_exists_semijoin.go`: the rest once, then a
+  in SELECT calls, `catalog_exists_semijoin.go`: the rest once, keeping
+  its values only as an IN subquery does, `runInSubquery`, then a
   value-set lookup per row), an IN list of 32+ literals/placeholders is a value
   set built once per call (`EvalInList` through `query.InListEvaluator`,
   keyed by the InExpr and the args slice), and `col IN (SELECT ...)` is served by col's index
