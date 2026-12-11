@@ -117,7 +117,7 @@ func (c *Catalog) joinGroupStreamable(stmt *query.SelectStmt, selectCols []selec
 		return false
 	}
 	cols, _, ok := withEmbeddedAggregates(stmt, selectCols)
-	return ok && streamableAggregates(cols, 0)
+	return ok && streamableAggregates(cols, false)
 }
 
 // joinGroups is a streamed grouped join's groups: the main table's and

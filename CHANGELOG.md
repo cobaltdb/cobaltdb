@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A `GROUP_CONCAT` with `ORDER BY` or `DISTINCT` inside an expression
+  (`MD5(GROUP_CONCAT(DISTINCT c ORDER BY c))`, `LENGTH(GROUP_CONCAT(id
+  ORDER BY c))`) no longer makes a single-table `GROUP BY` hold every row
+  of the table: it streams and spills like the same aggregate in the
+  select list. On 1M rows, `SELECT k % 1000, MD5(GROUP_CONCAT(DISTINCT c
+  ORDER BY c)) FROM t GROUP BY 1` went from 929 MB to 162 MB and `SELECT
+  k, LENGTH(GROUP_CONCAT(id ORDER BY c)) FROM t GROUP BY k` from 1.24 GB
+  to 193 MB.
+
 - `GROUP_CONCAT` with `ORDER BY` or `DISTINCT` in a streamed `GROUP BY`
   no longer keeps every group in memory: its groups go to scratch-file
   runs with the columns they hold, as other groupings' do, and the runs'

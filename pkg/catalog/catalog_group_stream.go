@@ -42,7 +42,7 @@ func (c *Catalog) groupByStreamable(table *TableDef, stmt *query.SelectStmt, sel
 		return false
 	}
 	cols, _, ok := withEmbeddedAggregates(stmt, selectCols)
-	if !ok || !streamableAggregates(cols, len(selectCols)) {
+	if !ok || !streamableAggregates(cols, true) {
 		return false
 	}
 	return !c.groupsReadBackward(table, stmt, specs) || backwardFoldable(table, cols)
@@ -84,17 +84,18 @@ func backwardFoldable(table *TableDef, cols []selectColInfo) bool {
 // an accumulator (plain COUNT/SUM/AVG/MIN/MAX) and the others read the
 // group's first row. selectCols are a folder's columns
 // (withEmbeddedAggregates): items with embedded aggregates read theirs.
-// The first heldUpTo columns may also be a GROUP_CONCAT with ORDER BY or
-// DISTINCT, which holds its rows' columns (heldAggregate).
-func streamableAggregates(selectCols []selectColInfo, heldUpTo int) bool {
-	for i, ci := range selectCols {
+// With held, a GROUP_CONCAT with ORDER BY or DISTINCT may be one too, in
+// the select list or inside an item, which holds its rows' columns
+// (heldAggregate; single-table groups only).
+func streamableAggregates(selectCols []selectColInfo, held bool) bool {
+	for _, ci := range selectCols {
 		if ci.isWindow {
 			return false
 		}
 		if !ci.isAggregate {
 			continue
 		}
-		if heldAggregate(ci) && i < heldUpTo && ci.aggregateFilter == nil && (ci.aggregateSepExpr == nil || ci.aggregateSepOK) {
+		if heldAggregate(ci) && held && ci.aggregateFilter == nil && (ci.aggregateSepExpr == nil || ci.aggregateSepOK) {
 			continue
 		}
 		if ci.aggregateFilter != nil || len(ci.aggregateOrderBy) > 0 {

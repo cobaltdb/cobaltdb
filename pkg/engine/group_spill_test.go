@@ -129,6 +129,9 @@ func TestGroupBySpillsToScratch(t *testing.T) {
 		"SELECT e, GROUP_CONCAT(DISTINCT b ORDER BY b DESC), GROUP_CONCAT(DISTINCT a % 9 ORDER BY id DESC) FROM g GROUP BY e",
 		"SELECT a, GROUP_CONCAT(b ORDER BY e), GROUP_CONCAT(DISTINCT b), b, MIN(b) FROM g GROUP BY a ORDER BY a DESC LIMIT 30",
 		"SELECT id, GROUP_CONCAT(DISTINCT b ORDER BY d), COUNT(*) FROM g GROUP BY id ORDER BY 2 DESC, 1 LIMIT 20",
+		// Held inside expressions, cut before they are measured.
+		"SELECT a % 50 AS m, MD5(GROUP_CONCAT(DISTINCT b ORDER BY b)), LENGTH(GROUP_CONCAT(id ORDER BY e DESC, id)), CHAR_LENGTH(GROUP_CONCAT(DISTINCT e)) FROM g GROUP BY m",
+		"SELECT a, CONCAT(MIN(b), '/', GROUP_CONCAT(DISTINCT LEFT(b, 1) ORDER BY id)) FROM g GROUP BY a ORDER BY a DESC LIMIT 30",
 	}
 	inMemory := []string{
 		"SELECT a, SUM(f) FROM g GROUP BY a",
@@ -162,6 +165,11 @@ func TestGroupBySpillsToScratch(t *testing.T) {
 	typed("SELECT a, GROUP_CONCAT(b ORDER BY e), GROUP_CONCAT(DISTINCT b), b, MIN(b) FROM g GROUP BY a ORDER BY a DESC LIMIT 30")
 	if catalog.HeldGroupValues() == held {
 		t.Error("groups read backward with a held GROUP_CONCAT did not stream")
+	}
+	held = catalog.HeldGroupValues()
+	typed("SELECT a % 50 AS m, MD5(GROUP_CONCAT(DISTINCT b ORDER BY b)) FROM g GROUP BY m")
+	if catalog.HeldGroupValues() == held {
+		t.Error("a held GROUP_CONCAT inside an expression did not stream")
 	}
 	all := append(append([]string(nil), spillable...), inMemory...)
 	want := map[string]string{}

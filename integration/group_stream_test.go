@@ -84,6 +84,12 @@ func TestGroupStreamingMatchesFullPass(t *testing.T) {
 		"SELECT GROUP_CONCAT(DISTINCT n ORDER BY n) FROM gs WHERE id < 0",
 		"SELECT g, LENGTH(GROUP_CONCAT(DISTINCT id ORDER BY id)) FROM gs GROUP BY g",
 		"SELECT g, GROUP_CONCAT('x' ORDER BY 1), GROUP_CONCAT(DISTINCT 'y') FROM gs WHERE id < 200 GROUP BY g",
+		// Inside expressions too (cut first, then measured), next to the
+		// same aggregate in the select list and in HAVING and ORDER BY.
+		"SELECT g, MD5(GROUP_CONCAT(DISTINCT h ORDER BY h)), CONCAT(COUNT(*), ':', GROUP_CONCAT(n ORDER BY n DESC, id SEPARATOR '')) FROM gs GROUP BY g",
+		"SELECT h, LENGTH(GROUP_CONCAT(DISTINCT s ORDER BY s DESC)) AS l, GROUP_CONCAT(DISTINCT s ORDER BY s DESC) FROM gs WHERE id < 5000 GROUP BY h HAVING LENGTH(GROUP_CONCAT(id ORDER BY id)) > 100 ORDER BY l, h",
+		"SELECT g % 5 AS b, IFNULL(GROUP_CONCAT(DISTINCT n ORDER BY f, id), '-'), SUM(n) / COUNT(*) FROM gs WHERE id % 11 = 0 GROUP BY b ORDER BY LENGTH(GROUP_CONCAT(DISTINCT d ORDER BY d)) DESC, b",
+		"SELECT LENGTH(GROUP_CONCAT(DISTINCT n ORDER BY n)) FROM gs WHERE id < 0",
 	}
 	run := func() []string {
 		var out []string
