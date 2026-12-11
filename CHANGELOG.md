@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `SELECT DISTINCT` over one table no longer keeps every value it has met
+  in memory: it keeps a 64-bit hash of each, and the values themselves go
+  to a scratch file past 32 MiB, as `UNION` does. On 1M distinct
+  `CHAR(120)` values, `SELECT COUNT(*) FROM (SELECT DISTINCT c FROM t) x`
+  went from 332 MB to 210 MB and `SELECT COUNT(*) FROM (SELECT DISTINCT
+  k, c FROM t) x` from 366 MB to 191 MB.
+
 - A `GROUP_CONCAT` with `ORDER BY` or `DISTINCT` inside an expression
   (`MD5(GROUP_CONCAT(DISTINCT c ORDER BY c))`, `LENGTH(GROUP_CONCAT(id
   ORDER BY c))`) no longer makes a single-table `GROUP BY` hold every row

@@ -30,32 +30,40 @@ func (cat *Catalog) distinctInScan(stmt *query.SelectStmt, hasWindowFuncs bool) 
 		!(cat.enableRLS && cat.rlsManager != nil)
 }
 
-// distinctScan remembers the values of the rows kept so far.
+// distinctScan remembers the values of the rows kept so far: a hash of
+// each in memory and the values themselves in a keyDedupe log, written to
+// a scratch file past unionSpillBytes. A map of the keys held them all:
+// SELECT COUNT(*) FROM (SELECT DISTINCT c FROM t) over 1M distinct
+// CHAR(120) values peaked at 332 MB.
 type distinctScan struct {
 	cols []selectColInfo
-	seen map[string]struct{}
+	keys *keyDedupe
 }
 
 // newDistinctScan returns the in-scan DISTINCT of stmt, nil when it has
-// none.
+// none; close it.
 func (cat *Catalog) newDistinctScan(stmt *query.SelectStmt, selectCols []selectColInfo, hasWindowFuncs bool) *distinctScan {
 	if !cat.distinctInScan(stmt, hasWindowFuncs) {
 		return nil
 	}
-	return &distinctScan{cols: selectCols, seen: make(map[string]struct{})}
+	d := &distinctScan{cols: selectCols, keys: newKeyDedupe(cat, nil)}
+	d.keys.key = d.key
+	return d
 }
 
-// first reports whether row is the first row of its value (its result
-// columns, folded where they compare case-insensitively).
-func (d *distinctScan) first(row []interface{}) bool {
+// key is row's value: its result columns, folded where they compare
+// case-insensitively.
+func (d *distinctScan) key(row []interface{}) string {
 	visible := row
 	if len(d.cols) < len(visible) {
 		visible = visible[:len(d.cols)]
 	}
-	k := rowKeyForDedup(foldSelectedRow(visible, d.cols))
-	if _, ok := d.seen[k]; ok {
-		return false
-	}
-	d.seen[k] = struct{}{}
-	return true
+	return rowKeyForDedup(foldSelectedRow(visible, d.cols))
 }
+
+// first reports whether row is the first row of its value.
+func (d *distinctScan) first(row []interface{}) (bool, error) {
+	return d.keys.add(row)
+}
+
+func (d *distinctScan) close() { d.keys.close() }

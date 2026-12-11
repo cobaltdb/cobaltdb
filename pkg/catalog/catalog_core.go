@@ -2092,6 +2092,9 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 	}
 	// DISTINCT drops repeated rows as they are read (catalog_distinct_scan.go).
 	dist := cat.newDistinctScan(stmt, selectCols, hasWindowFuncs)
+	if dist != nil {
+		defer dist.close()
+	}
 	// A bound sink takes the rows as they are read (catalog_row_stream.go).
 	var stream *rowStream
 	if sink != nil && top == nil {
@@ -2112,8 +2115,11 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 			return false
 		}
 		if dist != nil {
-			if !dist.first(row) {
-				return false
+			if fresh, err := dist.first(row); err != nil || !fresh {
+				if err != nil {
+					streamErr = err
+				}
+				return err != nil
 			}
 			if stream == nil {
 				// Kept rows outlive the scan's buffers and blocks.
@@ -2550,6 +2556,9 @@ func (cat *Catalog) scanTableRows(table *TableDef, stmt *query.SelectStmt, args 
 		if streamErr == nil {
 			streamErr = stream.flush()
 		}
+		return nil, nil, streamErr
+	}
+	if streamErr != nil {
 		return nil, nil, streamErr
 	}
 	if top != nil {

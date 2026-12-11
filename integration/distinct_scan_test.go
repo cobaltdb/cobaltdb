@@ -79,12 +79,23 @@ func TestDistinctScanMatchesPostPass(t *testing.T) {
 		return out
 	}
 	scanned := run()
+	// The values met go to a scratch file past the budget (keyDedupe).
+	restoreSpill := catalog.SetUnionSpillBytes(1)
+	spillsBefore := catalog.UnionSpillCount()
+	spilled := run()
+	if catalog.UnionSpillCount() == spillsBefore {
+		t.Error("no DISTINCT values written to a scratch file")
+	}
+	restoreSpill()
 	restore := catalog.SetDistinctScan(false)
 	post := run()
 	restore()
 	for i := range post {
 		if scanned[i] != post[i] {
 			t.Errorf("result %d differs:\nin scan:   %.300s\npost pass: %.300s", i, scanned[i], post[i])
+		}
+		if spilled[i] != post[i] {
+			t.Errorf("result %d differs:\nspilled:   %.300s\npost pass: %.300s", i, spilled[i], post[i])
 		}
 	}
 
