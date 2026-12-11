@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 
 	"github.com/cobaltdb/cobaltdb/pkg/catalog"
 	"github.com/cobaltdb/cobaltdb/pkg/query"
@@ -97,10 +98,24 @@ type streamSink struct {
 	started  bool
 	declined bool
 	sent     int64
+	// keep: a top-level statement's probe, which takes a whole result the
+	// catalog spooled (a grouped statement's) as kept, sent by sendKept
+	// instead of a second read; other probes (a UNION's branches) get the
+	// rows returned.
+	keep bool
+	kept *catalog.KeptRows
 }
 
 func (s *streamSink) reset() {
 	s.called, s.columns, s.first = false, nil, nil
+	s.dropKept()
+}
+
+func (s *streamSink) dropKept() {
+	if s.kept != nil {
+		s.kept.Close()
+		s.kept = nil
+	}
 }
 
 func (s *streamSink) take(columns []string, rows [][]interface{}) error {
@@ -148,15 +163,23 @@ func (s *streamSink) take(columns []string, rows [][]interface{}) error {
 
 // read runs the statement once with the sink bound.
 func (s *streamSink) read(ctx context.Context) (*Rows, error) {
-	if s.streamer == nil {
-		// A probe: a sorted scan past streamFirstRows rows stops at once.
+	switch {
+	case s.streamer == nil && s.keep:
+		// A probe: a sorted scan past streamFirstRows rows stops at once,
+		// and a grouped result made whole is kept (sendKept).
+		defer catalog.BindRowSinkProbeKeeping(s.stmt, s.take, streamFirstRows, errStreamLarge, func(k *catalog.KeptRows) {
+			s.dropKept()
+			s.kept = k
+		})()
+	case s.streamer == nil:
 		defer catalog.BindRowSinkProbe(s.stmt, s.take, streamFirstRows, errStreamLarge)()
-	} else {
+	default:
 		defer catalog.BindClientRowSink(s.stmt, s.take)()
 	}
 	rows, err := s.db.executeSelectOnce(ctx, s.stmt, s.args)
 	switch {
 	case err != nil:
+		s.dropKept()
 		return nil, err
 	case s.started:
 		return &Rows{columns: s.columns, streamed: true, count: s.sent}, nil
@@ -173,13 +196,17 @@ func (db *DB) executeSelectStreamed(ctx context.Context, stmt *query.SelectStmt,
 		return nil, err
 	}
 	if !joinExport(stmt) && !groupExport(stmt) {
-		probe := &streamSink{db: db, stmt: stmt, args: args}
+		probe := &streamSink{db: db, stmt: stmt, args: args, keep: true}
 		err = db.consistentRead(ctx, stmt, func(ctx context.Context) error {
 			probe.reset()
 			var e error
 			rows, e = probe.read(ctx)
 			return e
 		})
+		if err == nil && probe.kept != nil {
+			return probe.sendKept(rows, streamer)
+		}
+		probe.dropKept()
 		if !errors.Is(err, errStreamLarge) {
 			return rows, err
 		}
@@ -208,6 +235,31 @@ func (db *DB) executeSelectStreamed(ctx context.Context, stmt *query.SelectStmt,
 	return stream.read(ctx)
 }
 
+// keptProbeResults counts results sent from a probe's kept rows (tests).
+var keptProbeResults atomic.Int64
+
+// sendKept sends the result a probe kept (a grouped statement's, made
+// whole by the probe, which consistentRead accepted) to streamer, as a
+// streamed read would: past streamFirstRows rows streamed, else returned.
+// rows is the probe's result, without the kept rows.
+func (s *streamSink) sendKept(rows *Rows, streamer RowStreamer) (*Rows, error) {
+	keptProbeResults.Add(1)
+	kept := s.kept
+	s.kept = nil
+	defer kept.Close()
+	stream := &streamSink{db: s.db, stmt: s.stmt, args: s.args, streamer: streamer}
+	if err := kept.Replay(stream.take); err != nil {
+		return nil, err
+	}
+	switch {
+	case stream.started:
+		return &Rows{columns: stream.columns, streamed: true, count: stream.sent}, nil
+	case stream.called:
+		return s.db.selectResult(s.stmt, stream.columns, stream.first, s.args), nil
+	}
+	return rows, nil // no rows
+}
+
 // joinExport reports a join without WHERE or LIMIT, whose result is
 // likely large: it skips the probe and reads once, on a snapshot. Its
 // probe joined everything a first time (a hash join reads and hashes its
@@ -220,8 +272,9 @@ func joinExport(stmt *query.SelectStmt) bool {
 // groupExport reports a GROUP BY without WHERE whose groups the catalog
 // passes to the client as they are made (no ORDER BY, DISTINCT, LIMIT or
 // OFFSET; catalog_group_emit.go): it reads once, on a snapshot, as a
-// joinExport does. A probe gets the grouped rows returned whole, and a
-// large result would group every row a second time when read again.
+// joinExport does. With a WHERE the probe runs and keeps the grouped rows
+// in a spool (sendKept), so its result is never grouped a second time; a
+// snapshot read is not disturbed by commits during a long grouping.
 func groupExport(stmt *query.SelectStmt) bool {
 	return len(stmt.GroupBy) > 0 && stmt.Where == nil && len(stmt.OrderBy) == 0 &&
 		!stmt.Distinct && stmt.Limit == nil && stmt.Offset == nil && !stmt.Rollup

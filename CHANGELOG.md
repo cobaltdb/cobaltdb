@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A grouped `SELECT` with a `WHERE` sent to a MySQL client (no `ORDER
+  BY`, `DISTINCT` or `LIMIT`) no longer holds every group's row before
+  the first goes out: the first read, which decides whether a result is
+  large enough to stream, keeps the rows it grouped in a scratch file
+  (its first 4,096 rows in memory) and sends them from it, instead of
+  returning them all at once or grouping a second time. On 1M rows with
+  632K groups, `SELECT k, COUNT(*) FROM t WHERE id > 0 GROUP BY k` went
+  from 280 MB to 188 MB and the same with `MAX(c)` from 448 MB to 266 MB
+  (about 0.3 s slower, for writing and reading the file). A grouped
+  `SELECT` with an `IN (SELECT ...)` in its `WHERE` streams the same way.
+
 - A single-table `SELECT` with a subquery (`EXISTS`, `IN (SELECT ...)`, a
   scalar subquery) sent to a MySQL client no longer holds its whole
   result before the first row goes out: it reads holding the catalog

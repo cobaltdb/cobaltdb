@@ -29,8 +29,13 @@ import (
 // the catalog's read lock and a client may be slow, so those rows go to a
 // rowSpool, passed to the client by Select once the lock is released
 // (replayRowSpool), as a join's are (catalog_join_stream.go). A probe read
-// (BindRowSinkProbe) gets the rows returned: the engine reads a grouped
-// statement that may be large once, on a snapshot (groupExport).
+// that keeps such results (BindRowSinkProbeKeeping) gets the spool itself
+// (KeptRows): grouping makes every row before the first, so the engine
+// sends the probe's result from the spool rather than reading the
+// statement again (SELECT k, COUNT(*) FROM t WHERE id > 0 GROUP BY k over
+// 1M rows held its 632K rows, 271 MB peak). Another probe gets the rows
+// returned. The engine reads a grouped statement without WHERE once, on
+// a snapshot (groupExport).
 
 var groupResultStreamOff atomic.Bool
 
@@ -51,7 +56,15 @@ func SetGroupResultStreaming(on bool) func() {
 // processes the rows afterwards.
 func (c *Catalog) groupEmitTarget(b *rowSinkBinding, nested bool) (RowSink, *rowSpool, error) {
 	switch {
-	case b == nil || b.probeRows > 0:
+	case b == nil:
+		return nil, nil, nil
+	case b.probeRows > 0:
+		if nested || b.keep == nil || groupResultStreamOff.Load() {
+			return nil, nil, nil
+		}
+		if spool := c.newResultSpool(nil); spool != nil {
+			return spool.add, spool, nil
+		}
 		return nil, nil, nil
 	case nested && !b.client:
 		return b.sink, nil, nil
@@ -76,6 +89,23 @@ func keepGroupSpool(b *rowSinkBinding, spool *rowSpool, err error) {
 		return
 	}
 	b.spool = spool
+}
+
+// KeptRows is a probe read's result held in a spool (its first rows in
+// memory, the rest in a scratch file), from BindRowSinkProbeKeeping.
+type KeptRows struct {
+	spool *rowSpool
+}
+
+// Replay passes the rows to sink a batch at a time; rows are valid only
+// during the call.
+func (k *KeptRows) Replay(sink RowSink) error {
+	return k.spool.replay(sink)
+}
+
+// Close drops the rows and their scratch file.
+func (k *KeptRows) Close() {
+	k.spool.close()
 }
 
 // groupRowEmitter passes a grouped statement's result rows to a sink a

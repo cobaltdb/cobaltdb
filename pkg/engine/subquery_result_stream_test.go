@@ -28,7 +28,7 @@ func TestSubqueryResultsStream(t *testing.T) {
 		{"SELECT id FROM g WHERE id IN (SELECT a FROM g h) LIMIT 5000 OFFSET 10", true},
 		{"SELECT id, ROW_NUMBER() OVER (PARTITION BY b ORDER BY id DESC) FROM g WHERE a IN (SELECT id FROM g h)", true},
 		{"SELECT id FROM g WHERE a IN (SELECT id FROM g h WHERE h.id < 10)", false}, // small
-		{"SELECT a, COUNT(*) FROM g WHERE a IN (SELECT id FROM g h) GROUP BY a", false},
+		{"SELECT a, COUNT(*) FROM g WHERE a IN (SELECT id FROM g h) GROUP BY a ORDER BY a DESC", false},
 	}
 	for _, c := range cases {
 		var want []string

@@ -37,6 +37,9 @@ type rowSinkBinding struct {
 	// spool: a join's rows, passed to sink once the lock is released
 	// (catalog_join_stream.go).
 	spool *rowSpool
+	// keep: a probe taking a grouped statement's whole result as a spool
+	// instead of its rows (BindRowSinkProbeKeeping).
+	keep func(*KeptRows)
 }
 
 var rowSinks sync.Map // goroutine id -> *rowSinkBinding
@@ -60,6 +63,14 @@ func BindClientRowSink(stmt *query.SelectStmt, sink RowSink) func() {
 // sorting them all (a larger result is read again, streamed).
 func BindRowSinkProbe(stmt *query.SelectStmt, sink RowSink, rows int, full error) func() {
 	return bindRowSink(&rowSinkBinding{stmt: stmt, sink: sink, probeRows: rows, probeFull: full})
+}
+
+// BindRowSinkProbeKeeping is BindRowSinkProbe for a caller that takes a
+// result the catalog makes whole before its first row (a grouped
+// statement's, catalog_group_emit.go) as a spool: Select passes it to
+// keep instead of returning the rows, and the caller sends or drops it.
+func BindRowSinkProbeKeeping(stmt *query.SelectStmt, sink RowSink, rows int, full error, keep func(*KeptRows)) func() {
+	return bindRowSink(&rowSinkBinding{stmt: stmt, sink: sink, probeRows: rows, probeFull: full, keep: keep})
 }
 
 // bindRowSink binds b to the calling goroutine; the function it returns

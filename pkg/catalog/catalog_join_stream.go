@@ -189,6 +189,10 @@ func (cat *Catalog) replayRowSpool(stmt *query.SelectStmt, err error) error {
 	}
 	sp := b.spool
 	b.spool = nil
+	if err == nil && b.keep != nil {
+		b.keep(&KeptRows{spool: sp})
+		return nil
+	}
 	defer sp.close()
 	if err != nil {
 		return err
@@ -209,15 +213,25 @@ func (c *Catalog) sinkTarget(b *rowSinkBinding, direct bool, cols []string) (Row
 	if !b.client {
 		return nil, nil, false, nil
 	}
-	p := c.scratchPrefix.Load()
-	if p == nil || *p == "" {
+	spool := c.newResultSpool(cols)
+	if spool == nil {
 		return nil, nil, false, nil // no scratch files: the rows are held
 	}
+	return spool.add, spool, true, nil
+}
+
+// newResultSpool returns a spool for result rows, making its scratch
+// file once it holds spoolMemRows rows, or nil when the database has no
+// scratch files.
+func (c *Catalog) newResultSpool(cols []string) *rowSpool {
+	p := c.scratchPrefix.Load()
+	if p == nil || *p == "" {
+		return nil
+	}
 	prefix := *p
-	spool := &rowSpool{columns: cols, open: func() (*storage.ScratchFile, error) {
+	return &rowSpool{columns: cols, open: func() (*storage.ScratchFile, error) {
 		return storage.CreateScratchFile(fmt.Sprintf("%s%d-j%d", prefix, os.Getpid(), spillFiles.Add(1)))
 	}}
-	return spool.add, spool, true, nil
 }
 
 // streamJoin passes the result rows of a join statement to the bound sink

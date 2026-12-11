@@ -2962,7 +2962,13 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   replayed after the lock is released (`groupEmitTarget`,
   `keepGroupSpool`; `SetGroupResultStreaming`), and the engine reads such
   a statement without WHERE once on a snapshot, no probe (`groupExport`,
-  like `joinExport`); `TestGroupedResultsStream`. A `rowSpool` holds its
+  like `joinExport`); with a WHERE the probe keeps the grouped rows in
+  a spool (`BindRowSinkProbeKeeping`, `catalog.KeptRows`, handed over by
+  `replayRowSpool` instead of replayed) and the engine sends them once
+  `consistentRead` accepts the probe (`streamSink.sendKept`; a rerun
+  drops them; only the top-level probe keeps, `streamSink.keep`, not a
+  UNION's branch probes); `TestGroupedResultsStream`,
+  `TestGroupProbeKeptRows`. A `rowSpool` holds its
   first `spoolMemRows` rows in memory and makes its file only past them. An outer query over a derived table or
   a view evaluated as one (no joins) reads the derived rows a batch at a
   time when it takes them row by row (`streamOuterQuery`,
