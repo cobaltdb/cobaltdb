@@ -169,6 +169,13 @@ type Backup struct {
 	// Without it a restored encrypted database cannot be opened with the
 	// original key. The salt is not secret; the key is never stored.
 	EncryptionSalt []byte `json:",omitempty"`
+	// Encrypted is true when the backup artifact and its copied WAL files are
+	// encrypted with AES-256-GCM using Config.KeyFile.
+	Encrypted bool `json:",omitempty"`
+	// StartLSN and EndLSN capture the database WAL LSN at the start and end of
+	// the hot-backup snapshot window (foundation for point-in-time recovery).
+	StartLSN uint64 `json:",omitempty"`
+	EndLSN   uint64 `json:",omitempty"`
 }
 
 // Metadata stores backup metadata
@@ -305,8 +312,13 @@ func (m *Manager) CreateBackup(ctx context.Context, backupType Type) (backup *Ba
 	default:
 		return nil, fmt.Errorf("invalid backup type: %v", backupType)
 	}
+	var encKey []byte
 	if m.config.Encrypt {
-		return nil, fmt.Errorf("backup encryption is not implemented; refusing to create a plaintext backup")
+		encKey, err = loadBackupKey(m.config.KeyFile)
+		if err != nil {
+			return nil, fmt.Errorf("backup encryption setup failed: %w", err)
+		}
+		defer clear(encKey)
 	}
 
 	m.mu.Lock()
@@ -336,10 +348,35 @@ func (m *Manager) CreateBackup(ctx context.Context, backupType Type) (backup *Ba
 		StartedAt:   time.Now(),
 		Source:      m.db.GetDatabasePath(),
 		Incremental: backupType != TypeFull,
+		Encrypted:   m.config.Encrypt,
 	}
 	callbackBackup = backup
 	if backup.Incremental {
 		backup.ParentID = m.findParentBackupID(backupType)
+	}
+
+	// For incremental/differential backups, materialize the parent backup chain
+	// to a temporary file BEFORE calling BeginHotBackup so we do not hold the
+	// hot-backup lock or pause buffer-pool dirty flushing during parent replay.
+	var materializedParentPath string
+	if backup.Incremental && backup.ParentID != "" {
+		parent := m.GetBackup(backup.ParentID)
+		if parent == nil {
+			return nil, fmt.Errorf("parent backup not found: %s", backup.ParentID)
+		}
+		tmpParent, terr := os.CreateTemp(m.config.BackupDir, "parent-*.db")
+		if terr != nil {
+			return nil, fmt.Errorf("failed to create parent restore file: %w", terr)
+		}
+		materializedParentPath = tmpParent.Name()
+		if cerr := tmpParent.Close(); cerr != nil {
+			_ = os.Remove(materializedParentPath)
+			return nil, fmt.Errorf("failed to close parent restore file: %w", cerr)
+		}
+		defer os.Remove(materializedParentPath)
+		if merr := m.materializeBackup(ctx, parent, materializedParentPath); merr != nil {
+			return nil, fmt.Errorf("failed to materialize parent backup: %w", merr)
+		}
 	}
 
 	// Perform a checkpoint BEFORE starting the hot backup to minimize WAL.
@@ -356,8 +393,17 @@ func (m *Manager) CreateBackup(ctx context.Context, backupType Type) (backup *Ba
 	if err := m.db.BeginHotBackup(); err != nil {
 		return nil, fmt.Errorf("failed to begin hot backup: %w", err)
 	}
+	backup.StartLSN = m.db.GetCurrentLSN()
+	hotBackupEnded := false
+	endHotBackup := func() error {
+		if hotBackupEnded {
+			return nil
+		}
+		hotBackupEnded = true
+		return m.db.EndHotBackup()
+	}
 	defer func() {
-		if endErr := m.db.EndHotBackup(); endErr != nil && err == nil {
+		if endErr := endHotBackup(); endErr != nil && err == nil {
 			err = fmt.Errorf("failed to end hot backup: %w", endErr)
 		}
 	}()
@@ -367,16 +413,19 @@ func (m *Manager) CreateBackup(ctx context.Context, backupType Type) (backup *Ba
 	if m.config.CompressionLevel > 0 {
 		backupFile += ".gz"
 	}
+	if m.config.Encrypt {
+		backupFile += ".enc"
+	}
 	backup.Destination = backupFile
 
 	// Copy database file
-	if err := m.copyDatabase(ctx, backup); err != nil {
+	if err := m.copyDatabaseWithParent(ctx, backup, materializedParentPath, encKey); err != nil {
 		return nil, fmt.Errorf("failed to copy database: %w", err)
 	}
 
 	// Copy WAL files if needed
 	if m.config.IncludeWAL {
-		if err := m.copyWALFiles(ctx, backup); err != nil {
+		if err := m.copyWALFilesWithKey(ctx, backup, encKey); err != nil {
 			return nil, fmt.Errorf("failed to copy WAL files: %w", err)
 		}
 	}
@@ -387,6 +436,13 @@ func (m *Manager) CreateBackup(ctx context.Context, backupType Type) (backup *Ba
 		return nil, fmt.Errorf("failed to read encryption salt: %w", err)
 	}
 	backup.EncryptionSalt = salt
+	backup.EndLSN = m.db.GetCurrentLSN()
+
+	// Release the hot-backup freeze before verification, metadata persistence,
+	// and old-backup cleanup so normal buffer-pool flushing resumes ASAP.
+	if err := endHotBackup(); err != nil {
+		return nil, fmt.Errorf("failed to end hot backup: %w", err)
+	}
 
 	backup.CompletedAt = time.Now()
 
@@ -419,10 +475,11 @@ func (m *Manager) CreateBackup(ctx context.Context, backupType Type) (backup *Ba
 	return backup, nil
 }
 
-// copyDatabase copies the database file to backup location
-func (m *Manager) copyDatabase(ctx context.Context, backup *Backup) error {
+// copyDatabaseWithParent copies the database file to the backup location
+// (a delta against the materialized parent for incremental backups).
+func (m *Manager) copyDatabaseWithParent(ctx context.Context, backup *Backup, materializedParentPath string, encKey []byte) error {
 	if backup.Incremental && backup.ParentID != "" {
-		return m.copyDatabaseDelta(ctx, backup)
+		return m.copyDatabaseDeltaWithParent(ctx, backup, materializedParentPath, encKey)
 	}
 
 	srcPath := m.db.GetDatabasePath()
@@ -460,11 +517,19 @@ func (m *Manager) copyDatabase(ctx context.Context, backup *Backup) error {
 	}()
 
 	var writer io.Writer = dstFile
+	var encWriter *encryptedBackupWriter
 	var compressor *gzip.Writer
 
-	// Add compression if enabled
+	// Compress-then-encrypt pipeline: plaintext -> [gzip] -> [AES-256-GCM] -> dstFile.
+	if len(encKey) > 0 {
+		encWriter, err = newEncryptedBackupWriter(writer, encKey)
+		if err != nil {
+			return fmt.Errorf("failed to create backup encryptor: %w", err)
+		}
+		writer = encWriter
+	}
 	if m.config.CompressionLevel > 0 {
-		compressor, err = gzip.NewWriterLevel(dstFile, m.config.CompressionLevel)
+		compressor, err = gzip.NewWriterLevel(writer, m.config.CompressionLevel)
 		if err != nil {
 			return fmt.Errorf("failed to create compressor: %w", err)
 		}
@@ -506,10 +571,15 @@ func (m *Manager) copyDatabase(ctx context.Context, backup *Backup) error {
 		}
 	}
 
-	// Close compressor
+	// Close compressor before finalizing authenticated encryption chunk.
 	if compressor != nil {
 		if err := compressor.Close(); err != nil {
 			return fmt.Errorf("failed to finalize compression: %w", err)
+		}
+	}
+	if encWriter != nil {
+		if err := encWriter.Close(); err != nil {
+			return fmt.Errorf("failed to finalize backup encryption: %w", err)
 		}
 	}
 	if err := dstFile.Sync(); err != nil {
@@ -530,25 +600,27 @@ func (m *Manager) copyDatabase(ctx context.Context, backup *Backup) error {
 	return nil
 }
 
-func (m *Manager) copyDatabaseDelta(ctx context.Context, backup *Backup) error {
-	parent := m.GetBackup(backup.ParentID)
-	if parent == nil {
-		return fmt.Errorf("parent backup not found: %s", backup.ParentID)
-	}
+func (m *Manager) copyDatabaseDeltaWithParent(ctx context.Context, backup *Backup, parentPath string, encKey []byte) error {
+	if parentPath == "" {
+		parent := m.GetBackup(backup.ParentID)
+		if parent == nil {
+			return fmt.Errorf("parent backup not found: %s", backup.ParentID)
+		}
 
-	tmpParent, err := os.CreateTemp(m.config.BackupDir, "parent-*.db")
-	if err != nil {
-		return fmt.Errorf("failed to create parent restore file: %w", err)
-	}
-	parentPath := tmpParent.Name()
-	if err := tmpParent.Close(); err != nil {
-		_ = os.Remove(parentPath)
-		return fmt.Errorf("failed to close parent restore file: %w", err)
-	}
-	defer os.Remove(parentPath)
+		tmpParent, err := os.CreateTemp(m.config.BackupDir, "parent-*.db")
+		if err != nil {
+			return fmt.Errorf("failed to create parent restore file: %w", err)
+		}
+		parentPath = tmpParent.Name()
+		if err := tmpParent.Close(); err != nil {
+			_ = os.Remove(parentPath)
+			return fmt.Errorf("failed to close parent restore file: %w", err)
+		}
+		defer os.Remove(parentPath)
 
-	if err := m.materializeBackup(ctx, parent, parentPath); err != nil {
-		return fmt.Errorf("failed to materialize parent backup: %w", err)
+		if err := m.materializeBackup(ctx, parent, parentPath); err != nil {
+			return fmt.Errorf("failed to materialize parent backup: %w", err)
+		}
 	}
 
 	srcPath, err := cleanBackupFilePath(m.db.GetDatabasePath())
@@ -591,9 +663,17 @@ func (m *Manager) copyDatabaseDelta(ctx context.Context, backup *Backup) error {
 	}()
 
 	var writer io.Writer = dstFile
+	var encWriter *encryptedBackupWriter
 	var compressor *gzip.Writer
+	if len(encKey) > 0 {
+		encWriter, err = newEncryptedBackupWriter(writer, encKey)
+		if err != nil {
+			return fmt.Errorf("failed to create backup encryptor: %w", err)
+		}
+		writer = encWriter
+	}
 	if m.config.CompressionLevel > 0 {
-		compressor, err = gzip.NewWriterLevel(dstFile, m.config.CompressionLevel)
+		compressor, err = gzip.NewWriterLevel(writer, m.config.CompressionLevel)
 		if err != nil {
 			return fmt.Errorf("failed to create compressor: %w", err)
 		}
@@ -658,6 +738,11 @@ func (m *Manager) copyDatabaseDelta(ctx context.Context, backup *Backup) error {
 			return fmt.Errorf("failed to finalize compression: %w", err)
 		}
 	}
+	if encWriter != nil {
+		if err := encWriter.Close(); err != nil {
+			return fmt.Errorf("failed to finalize backup encryption: %w", err)
+		}
+	}
 	if err := dstFile.Sync(); err != nil {
 		return fmt.Errorf("failed to sync backup file: %w", err)
 	}
@@ -693,8 +778,9 @@ func writeDeltaRecord(writer io.Writer, offset uint64, data []byte) error {
 	return nil
 }
 
-// copyWALFiles copies WAL files to backup
-func (m *Manager) copyWALFiles(ctx context.Context, backup *Backup) error {
+// copyWALFilesWithKey copies WAL files to the backup, encrypted with encKey
+// when it is set.
+func (m *Manager) copyWALFilesWithKey(ctx context.Context, backup *Backup, encKey []byte) error {
 	walPath := m.db.GetWALPath()
 	if walPath == "" {
 		return nil
@@ -716,9 +802,16 @@ func (m *Manager) copyWALFiles(ctx context.Context, backup *Backup) error {
 		return fmt.Errorf("failed to create WAL backup directory: %w", err)
 	}
 
+	copyWAL := func(src, dst string) error {
+		if len(encKey) > 0 {
+			return copyFileEncrypted(src, dst, encKey)
+		}
+		return copyFile(src, dst)
+	}
+
 	if !walInfo.IsDir() {
 		const walFileName = "wal"
-		if err := copyFile(walPath, filepath.Join(walBackupDir, walFileName)); err != nil {
+		if err := copyWAL(walPath, filepath.Join(walBackupDir, walFileName)); err != nil {
 			return fmt.Errorf("failed to copy WAL file: %w", err)
 		}
 		backup.WALFiles = append(backup.WALFiles, walFileName)
@@ -739,7 +832,7 @@ func (m *Manager) copyWALFiles(ctx context.Context, backup *Backup) error {
 		srcPath := filepath.Join(walPath, entry.Name())
 		dstPath := filepath.Join(walBackupDir, entry.Name())
 
-		if err := copyFile(srcPath, dstPath); err != nil {
+		if err := copyWAL(srcPath, dstPath); err != nil {
 			return fmt.Errorf("failed to copy WAL file %s: %w", entry.Name(), err)
 		}
 
@@ -751,27 +844,11 @@ func (m *Manager) copyWALFiles(ctx context.Context, backup *Backup) error {
 
 // verifyBackup verifies the integrity of a backup
 func (m *Manager) verifyBackup(backup *Backup) error {
-	path, err := m.managedBackupFilePath(backup.Destination)
+	reader, err := m.openBackupReader(backup)
 	if err != nil {
-		return fmt.Errorf("invalid backup file: %w", err)
+		return err
 	}
-	file, err := os.Open(path) // #nosec G304 - backup path is validated under BackupDir before opening.
-	if err != nil {
-		return fmt.Errorf("failed to open backup file: %w", err)
-	}
-	defer file.Close()
-
-	var reader io.Reader = file
-
-	// Handle compressed backups
-	if filepath.Ext(path) == ".gz" {
-		gzReader, err := gzip.NewReader(file)
-		if err != nil {
-			return fmt.Errorf("failed to create gzip reader: %w", err)
-		}
-		defer gzReader.Close()
-		reader = gzReader
-	}
+	defer reader.Close()
 
 	// Calculate checksum
 	if backup.Size < 0 || backup.Size == math.MaxInt64 {
@@ -892,6 +969,35 @@ func (m *Manager) Restore(ctx context.Context, backupID string, targetPath strin
 	return nil
 }
 
+// RestoreWithWAL restores backupID to targetPath and installs walOverridePath
+// as the restored database's WAL file (<targetPath>.wal). Opening the restored
+// database with engine.CoreStorage.RecoverMaxLSN set replays only committed
+// WAL records up to the desired LSN (point-in-time recovery).
+func (m *Manager) RestoreWithWAL(ctx context.Context, backupID, targetPath, walOverridePath string) error {
+	if err := m.Restore(ctx, backupID, targetPath); err != nil {
+		return err
+	}
+	if strings.TrimSpace(walOverridePath) == "" {
+		return nil
+	}
+	cleanTarget, err := cleanBackupFilePath(targetPath)
+	if err != nil {
+		return fmt.Errorf("invalid restore target path: %w", err)
+	}
+	cleanWAL, err := cleanBackupFilePath(walOverridePath)
+	if err != nil {
+		return fmt.Errorf("invalid WAL override path: %w", err)
+	}
+	targetWAL := cleanTarget + ".wal"
+	if err := validateRestoreWALFileTarget(targetWAL); err != nil {
+		return err
+	}
+	if err := copyFile(cleanWAL, targetWAL); err != nil {
+		return fmt.Errorf("failed to install override WAL file: %w", err)
+	}
+	return nil
+}
+
 func validateRestoreTargetPath(path string) error {
 	path, err := cleanBackupFilePath(path)
 	if err != nil {
@@ -968,6 +1074,21 @@ func (m *Manager) stageRestoreWAL(backup *Backup, targetPath string) (*stagedRes
 	}
 	targetWALPath := targetPath + ".wal"
 
+	var encKey []byte
+	if backup.Encrypted {
+		encKey, err = loadBackupKey(m.config.KeyFile)
+		if err != nil {
+			return nil, fmt.Errorf("failed to load backup key for WAL restore: %w", err)
+		}
+		defer clear(encKey)
+	}
+	restoreWALFile := func(src, dst string) error {
+		if len(encKey) > 0 {
+			return copyFileDecrypted(src, dst, encKey)
+		}
+		return copyFile(src, dst)
+	}
+
 	if backup.WALPathIsFile {
 		if err := validateRestoreWALFileTarget(targetWALPath); err != nil {
 			return nil, err
@@ -990,7 +1111,7 @@ func (m *Manager) stageRestoreWAL(backup *Backup, targetPath string) (*stagedRes
 			staged.cleanup()
 			return nil, fmt.Errorf("invalid WAL file name: %w", err)
 		}
-		if err := copyFile(srcPath, tmpWALPath); err != nil {
+		if err := restoreWALFile(srcPath, tmpWALPath); err != nil {
 			staged.cleanup()
 			return nil, fmt.Errorf("failed to restore WAL file: %w", err)
 		}
@@ -1013,7 +1134,7 @@ func (m *Manager) stageRestoreWAL(backup *Backup, targetPath string) (*stagedRes
 		}
 		dstPath := filepath.Join(tmpWALPath, walFile)
 
-		if err := copyFile(srcPath, dstPath); err != nil {
+		if err := restoreWALFile(srcPath, dstPath); err != nil {
 			staged.cleanup()
 			return nil, fmt.Errorf("failed to restore WAL file %s: %w", walFile, err)
 		}
@@ -1165,16 +1286,39 @@ func (m *Manager) openBackupReader(backup *Backup) (io.ReadCloser, error) {
 		return nil, fmt.Errorf("failed to open backup file: %w", err)
 	}
 
-	if filepath.Ext(path) != ".gz" {
-		return file, nil
+	var reader io.Reader = file
+	closers := []io.Closer{file}
+
+	if backup.Encrypted || filepath.Ext(path) == ".enc" {
+		encKey, err := loadBackupKey(m.config.KeyFile)
+		if err != nil {
+			_ = file.Close()
+			return nil, fmt.Errorf("failed to load backup key: %w", err)
+		}
+		encReader, err := newEncryptedBackupReader(reader, encKey)
+		clear(encKey)
+		if err != nil {
+			_ = file.Close()
+			return nil, err
+		}
+		reader = encReader
+		closers = append([]io.Closer{encReader}, closers...)
 	}
 
-	gzReader, err := gzip.NewReader(file)
-	if err != nil {
-		_ = file.Close()
-		return nil, fmt.Errorf("failed to create gzip reader: %w", err)
+	if isCompressedBackupPath(path) {
+		gzReader, err := gzip.NewReader(reader)
+		if err != nil {
+			_ = (&compoundReadCloser{closers: closers}).Close()
+			return nil, fmt.Errorf("failed to create gzip reader: %w", err)
+		}
+		reader = gzReader
+		closers = append([]io.Closer{gzReader}, closers...)
 	}
-	return &compoundReadCloser{Reader: gzReader, closers: []io.Closer{gzReader, file}}, nil
+
+	if len(closers) == 1 {
+		return file, nil
+	}
+	return &compoundReadCloser{Reader: reader, closers: closers}, nil
 }
 
 type compoundReadCloser struct {

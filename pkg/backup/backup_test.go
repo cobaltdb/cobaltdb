@@ -156,18 +156,18 @@ func TestCreateBackupRejectsUnsupportedEncryptionBeforeWriting(t *testing.T) {
 	config := DefaultConfig()
 	config.BackupDir = filepath.Join(tempDir, "backups")
 	config.Encrypt = true
-	config.KeyFile = filepath.Join(tempDir, "backup.key")
+	config.KeyFile = filepath.Join(tempDir, "missing-backup.key")
 
 	mgr := NewManager(config, &MockDatabase{dbPath: filepath.Join(tempDir, "database.db")})
 	backup, err := mgr.CreateBackup(t.Context(), TypeFull)
-	if err == nil || !strings.Contains(err.Error(), "encryption is not implemented") {
-		t.Fatalf("CreateBackup error = %v, want unsupported encryption error", err)
+	if err == nil || !strings.Contains(err.Error(), "backup encryption setup failed") {
+		t.Fatalf("CreateBackup error = %v, want encryption key error", err)
 	}
 	if backup != nil {
-		t.Fatalf("CreateBackup returned backup %+v for unsupported encryption", backup)
+		t.Fatalf("CreateBackup returned backup %+v for missing encryption key", backup)
 	}
 	if _, statErr := os.Stat(config.BackupDir); !os.IsNotExist(statErr) {
-		t.Fatalf("backup directory was created before rejecting encryption: %v", statErr)
+		t.Fatalf("backup directory was created before rejecting invalid encryption key: %v", statErr)
 	}
 }
 
