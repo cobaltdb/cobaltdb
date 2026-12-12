@@ -37,7 +37,9 @@ func (c *MySQLClient) handleChangeUser(data []byte) error {
 		return c.sendErrorPacket(1047, "Malformed COM_CHANGE_USER")
 	}
 	plugin := ""
-	if len(rest) >= 2 { // character set
+	var charsetID byte
+	if len(rest) >= 2 { // character set (2-byte little-endian collation ID)
+		charsetID = rest[0]
 		rest = rest[2:]
 		if c.capabilities&mysqlClientPluginAuth != 0 {
 			if name, _, ok := cutNul(rest); ok && len(name) <= 64 {
@@ -70,9 +72,15 @@ func (c *MySQLClient) handleChangeUser(data []byte) error {
 			return io.EOF
 		}
 	}
+	if charsetID != 0 {
+		c.handshakeCharset = charsetForCollationID(charsetID)
+		c.handshakeCollation = collationNameForID(charsetID)
+	}
 	c.database = ""
 	c.resetSession()
-	c.useDatabase(string(database))
+	if err := c.selectDatabase(string(database)); err != nil {
+		return c.sendEngineError(err)
+	}
 	c.setSessionUser()
 	c.activity.register(c.username, c.conn.RemoteAddr().String())
 	return c.sendOKPacket(0, 0)

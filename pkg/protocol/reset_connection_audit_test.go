@@ -61,7 +61,7 @@ func TestAuditResetConnectionReleasesStatementState(t *testing.T) {
 			if (err != nil) != tc.failWrite {
 				t.Fatalf("reset error=%v wantWriteFailure=%t", err, tc.failWrite)
 			}
-			if c.longDataTotal != 0 || c.database != "" || c.nextStmtID != 0 || len(c.stmts) != 0 {
+			if c.longDataTotal != 0 || c.database != "test" || c.nextStmtID != 0 || len(c.stmts) != 0 {
 				t.Fatalf("reset state: longData=%d database=%q stmtID=%d stmts=%d", c.longDataTotal, c.database, c.nextStmtID, len(c.stmts))
 			}
 			for _, stmt := range old {

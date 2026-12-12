@@ -556,6 +556,22 @@ func TestValidateAuthTransport(t *testing.T) {
 			mysql:     true,
 		},
 		{
+			// -addr "" starts no wire listener: only the MySQL address counts.
+			name:      "EmptyWireAddrMySQLOnly",
+			wireAddr:  "",
+			mysqlAddr: "127.0.0.1:3307",
+			auth:      true,
+			mysql:     true,
+		},
+		{
+			name:      "EmptyWireAddrNonLoopbackMySQLRejected",
+			wireAddr:  "",
+			mysqlAddr: "0.0.0.0:3307",
+			auth:      true,
+			mysql:     true,
+			wantError: "MySQL authentication",
+		},
+		{
 			name:      "IPv6AnyRejected",
 			wireAddr:  "[::]:4200",
 			mysqlAddr: "127.0.0.1:3307",
@@ -1033,5 +1049,27 @@ func TestApplyBackupOptions(t *testing.T) {
 	}
 	if dir != "/env-backups" || interval != 2*time.Hour || keep != 4 {
 		t.Fatalf("env not applied: %q %v %d", dir, interval, keep)
+	}
+
+	// Verify backup encryption options and environment variable parsing.
+	if err := applyBackupEncryptionOptions(true, "", &engine.Options{}); err == nil {
+		t.Fatal("expected -backup-encrypt without -backup-key-file to fail")
+	}
+	encOpts := &engine.Options{}
+	if err := applyBackupEncryptionOptions(true, "/etc/cobaltdb/backup.key", encOpts); err != nil {
+		t.Fatalf("applyBackupEncryptionOptions: %v", err)
+	}
+	if !encOpts.Backup.Encrypt || encOpts.Backup.KeyFile != "/etc/cobaltdb/backup.key" {
+		t.Fatalf("unexpected backup encryption options: %+v", encOpts.Backup)
+	}
+	t.Setenv("COBALTDB_BACKUP_ENCRYPT", "true")
+	t.Setenv("COBALTDB_BACKUP_KEY_FILE", "/env/backup.key")
+	var envEnc bool
+	var envKey string
+	if err := applyBackupEncryptionEnv(&envEnc, &envKey); err != nil {
+		t.Fatalf("applyBackupEncryptionEnv: %v", err)
+	}
+	if !envEnc || envKey != "/env/backup.key" {
+		t.Fatalf("backup encryption env not applied: %v %q", envEnc, envKey)
 	}
 }

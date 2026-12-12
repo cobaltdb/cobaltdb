@@ -237,6 +237,9 @@ var unknownPartition = regexp.MustCompile(`(?:^|: )Unknown partition '[^']*' in 
 var triggerNotFound = regexp.MustCompile(`(?:^|: )trigger \S+ not found$`)
 
 func mysqlErrorCode(err error) uint16 {
+	if errors.Is(err, engine.ErrCircuitOpen) {
+		return 1040 // ER_CON_COUNT_ERROR / overloaded (SQLSTATE 08004)
+	}
 	var missing *engine.MissingRoutineError
 	if errors.As(err, &missing) {
 		return 1305 // ER_SP_DOES_NOT_EXIST

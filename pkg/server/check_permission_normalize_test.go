@@ -77,9 +77,24 @@ func TestCheckPermissionNormalizesStatementFamilies(t *testing.T) {
 		}
 	}
 
+	// Authenticated users may run transaction control statements; individual
+	// DML/DDL inside the transaction still undergoes per-table authorization.
+	for _, sql := range []string{
+		"BEGIN",
+		"START TRANSACTION",
+		"COMMIT",
+		"ROLLBACK",
+		"SAVEPOINT sp1",
+		"RELEASE SAVEPOINT sp1",
+	} {
+		if !alice.checkPermission(sql) {
+			t.Errorf("checkPermission(%q) = false, want true (transaction control)", sql)
+		}
+	}
+
 	// Unauthenticated connections are still denied regardless of SQL.
 	anon := &ClientConn{Server: srv}
-	if anon.checkPermission("SELECT 1") {
+	if anon.checkPermission("SELECT 1") || anon.checkPermission("BEGIN") {
 		t.Error("unauthenticated checkPermission = true, want false")
 	}
 }

@@ -97,6 +97,8 @@ func main() {
 		backupDir            = flag.String("backup-dir", "", "directory for scheduled hot backups (default: no scheduled backups)")
 		backupInterval       = flag.Duration("backup-interval", 24*time.Hour, "interval between scheduled backups (with -backup-dir)")
 		backupKeep           = flag.Int("backup-keep", 7, "scheduled backups to keep (with -backup-dir)")
+		backupEncrypt        = flag.Bool("backup-encrypt", false, "encrypt backup artifacts and copied WAL files with AES-256-GCM (requires -backup-key-file)")
+		backupKeyFile        = flag.String("backup-key-file", "", "path to 256-bit backup encryption key file (raw 32 bytes, 64 hex chars, or base64)")
 		fdwAllowedDirs       stringListFlag
 	)
 	checkpointInterval := flag.Duration("checkpoint-interval", 5*time.Minute, "time between checkpoints, which write committed changes to the data file and shorten the WAL (a checkpoint also runs whenever the WAL passes 256 MiB)")
@@ -172,6 +174,9 @@ func main() {
 	if err := applyBackupEnv(backupDir, backupInterval, backupKeep); err != nil {
 		log.Fatalf("Invalid environment configuration: %v", err)
 	}
+	if err := applyBackupEncryptionEnv(backupEncrypt, backupKeyFile); err != nil {
+		log.Fatalf("Invalid environment configuration: %v", err)
+	}
 
 	// Override admin credentials from environment variables if set.
 	if envUser := os.Getenv("COBALTDB_ADMIN_USER"); envUser != "" {
@@ -210,6 +215,9 @@ func main() {
 	opts.CoreStorage.Logger = serverLogger.WithComponent("engine")
 	if err := applyBackupOptions(*backupDir, *backupInterval, *backupKeep, *inMemory, opts); err != nil {
 		log.Fatalf("Invalid backup configuration: %v", err)
+	}
+	if err := applyBackupEncryptionOptions(*backupEncrypt, *backupKeyFile, opts); err != nil {
+		log.Fatalf("Invalid backup encryption configuration: %v", err)
 	}
 	if err := applyConfigEngineOptions(fileCfg, opts); err != nil {
 		log.Fatalf("Invalid configuration: %v", err)
@@ -319,6 +327,7 @@ func main() {
 		Retry:                engine.DefaultRetryConfig(),
 		HealthAddr:           *healthAddr,
 		EnableCircuitBreaker: *enableCircuitBreaker,
+		EnableLoadShedding:   *enableCircuitBreaker,
 		EnableRetry:          *enableRetry,
 		EnableHealthServer:   *enableHealthServer,
 		AllowRemoteMetrics:   *allowRemoteMetrics,
@@ -360,13 +369,18 @@ func main() {
 		db.LogAuthEvent(e.Username, e.Source, e.Method, e.Success, e.Err)
 	})
 
-	// Register wire server as a lifecycle component
-	wireComponent := &WireServerComponent{
-		server: srv,
-		addr:   *address,
-		tls:    tlsConfig,
+	// Register custom wire server only when -addr is non-empty; setting
+	// -addr="" runs a clean MySQL-only deployment without exposing port 4200.
+	if strings.TrimSpace(*address) != "" {
+		wireComponent := &WireServerComponent{
+			server: srv,
+			addr:   *address,
+			tls:    tlsConfig,
+		}
+		prodServer.Lifecycle.RegisterComponent(wireComponent)
+	} else {
+		defer func() { _ = srv.Close() }()
 	}
-	prodServer.Lifecycle.RegisterComponent(wireComponent)
 
 	// Start MySQL protocol server if enabled
 	var mysqlComponent *MySQLServerComponent
@@ -749,7 +763,8 @@ func validateAuthTransport(wireAddr, mysqlAddr string, authEnabled, tlsEnabled, 
 	if !authEnabled || allowCleartextAuth {
 		return nil
 	}
-	if !tlsEnabled && !isLoopbackListenAddress(wireAddr) {
+	// An empty -addr starts no wire listener (MySQL-only deployment).
+	if !tlsEnabled && strings.TrimSpace(wireAddr) != "" && !isLoopbackListenAddress(wireAddr) {
 		return fmt.Errorf("authentication without TLS is not allowed on non-loopback wire address %q; enable TLS, bind to loopback, or set -allow-cleartext-auth for development", wireAddr)
 	}
 	// With TLS enabled the MySQL listener requires it (see MySQLServerComponent).
@@ -819,6 +834,26 @@ func applyBackupOptions(dir string, interval time.Duration, keep int, inMemory b
 	opts.Backup.Dir = dir
 	opts.Backup.Interval = interval
 	opts.Backup.MaxBackups = keep
+	return nil
+}
+
+func applyBackupEncryptionEnv(encrypt *bool, keyFile *string) error {
+	if err := envBool("COBALTDB_BACKUP_ENCRYPT", encrypt); err != nil {
+		return err
+	}
+	envString("COBALTDB_BACKUP_KEY_FILE", keyFile)
+	return nil
+}
+
+func applyBackupEncryptionOptions(encrypt bool, keyFile string, opts *engine.Options) error {
+	if !encrypt {
+		return nil
+	}
+	if strings.TrimSpace(keyFile) == "" {
+		return fmt.Errorf("-backup-encrypt requires -backup-key-file")
+	}
+	opts.Backup.Encrypt = true
+	opts.Backup.KeyFile = keyFile
 	return nil
 }
 

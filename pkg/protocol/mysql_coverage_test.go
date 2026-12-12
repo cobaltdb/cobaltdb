@@ -371,9 +371,9 @@ func TestMySQLHandleResetConnection(t *testing.T) {
 		t.Fatalf("handleResetConnection failed: %v", err)
 	}
 
-	// Verify state is cleared
-	if client.database != "" {
-		t.Errorf("expected database to be cleared, got %q", client.database)
+	// Verify session statement state is cleared while selected database is preserved (MySQL 8.x spec)
+	if client.database != "testdb" {
+		t.Errorf("expected database to be preserved, got %q", client.database)
 	}
 	if len(client.stmts) != 0 {
 		t.Errorf("expected stmts to be cleared, got %d entries", len(client.stmts))

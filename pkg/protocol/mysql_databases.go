@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/cobaltdb/cobaltdb/pkg/auth"
 	"github.com/cobaltdb/cobaltdb/pkg/catalog"
 	"github.com/cobaltdb/cobaltdb/pkg/engine"
 	"github.com/cobaltdb/cobaltdb/pkg/query"
@@ -137,11 +138,15 @@ func (d *Databases) Create(name string) error {
 	if d.existsLocked(lower) {
 		return errDatabaseExists
 	}
-	if err := os.MkdirAll(filepath.Join(d.dir, lower), 0o750); err != nil {
+	dbDir := filepath.Join(d.dir, lower)
+	if err := os.MkdirAll(dbDir, 0o750); err != nil {
 		return err
 	}
-	_, err := d.openLocked(lower)
-	return err
+	if _, err := d.openLocked(lower); err != nil {
+		_ = os.RemoveAll(dbDir)
+		return err
+	}
+	return nil
 }
 
 // Drop closes a separate database and deletes its files. handled is false
@@ -160,10 +165,10 @@ func (d *Databases) Drop(name string) (handled, existed bool, err error) {
 		return true, false, nil
 	}
 	if db, ok := d.dbs[lower]; ok {
-		delete(d.dbs, lower)
 		if err := db.Close(); err != nil {
 			return true, true, err
 		}
+		delete(d.dbs, lower)
 	}
 	return true, true, os.RemoveAll(filepath.Join(d.dir, lower))
 }
@@ -335,6 +340,10 @@ func (c *MySQLClient) handleDatabaseStatement(ctx context.Context, sql string) (
 	if err != nil {
 		return false, nil
 	}
+	clientIP := ""
+	if c.conn != nil {
+		clientIP = auth.SourceFromAddr(c.conn.RemoteAddr())
+	}
 	switch s := stmt.(type) {
 	case *query.UseStmt:
 		if err := c.selectDatabase(s.Database); err != nil {
@@ -342,7 +351,8 @@ func (c *MySQLClient) handleDatabaseStatement(ctx context.Context, sql string) (
 		}
 		return true, c.sendOKPacket(0, 0)
 	case *query.CreateDatabaseStmt:
-		if err := c.requireDatabasePrivilege("CREATE"); err != nil {
+		if ok, err := c.requireDatabasePrivilege("CREATE"); !ok {
+			c.server.db.LogAdminEvent(c.username, sql, clientIP, errors.New("access denied"))
 			return true, err
 		}
 		if err := dbs.Create(s.Name); err != nil {
@@ -352,19 +362,31 @@ func (c *MySQLClient) handleDatabaseStatement(ctx context.Context, sql string) (
 				}
 				return true, c.sendErrorPacket(1007, fmt.Sprintf("Can't create database '%s'; database exists", s.Name))
 			}
+			c.server.db.LogAdminEvent(c.username, sql, clientIP, err)
 			return true, c.sendEngineError(err)
 		}
 		if s.Collation != "" {
 			// The new database's default collation.
 			if err := alterDatabaseCollation(ctx, dbs, s.Name, s.Collation); err != nil {
+				c.server.db.LogAdminEvent(c.username, sql, clientIP, err)
 				return true, c.sendEngineError(err)
 			}
 		}
+		c.server.db.LogAdminEvent(c.username, sql, clientIP, nil)
 		return true, c.sendOKPacket(1, 0)
 	case *query.AlterDatabaseStmt:
 		// ALTER DATABASE naming another database changes that one.
 		if s.Name == "" || s.Collation == "" {
 			return false, nil
+		}
+		if strings.EqualFold(s.Name, c.database) {
+			return false, nil
+		}
+		// Authorize BEFORE looking up/opening another database so unauthorized
+		// users cannot probe database existence or mount databases on disk.
+		if ok, err := c.requireDatabasePrivilege("ALTER"); !ok {
+			c.server.db.LogAdminEvent(c.username, sql, clientIP, errors.New("access denied"))
+			return true, err
 		}
 		target, ok, err := dbs.Lookup(s.Name)
 		if err != nil {
@@ -376,15 +398,15 @@ func (c *MySQLClient) handleDatabaseStatement(ctx context.Context, sql string) (
 		if target == c.engineDB() {
 			return false, nil
 		}
-		if err := c.requireDatabasePrivilege("ALTER"); err != nil {
-			return true, err
-		}
 		if err := alterDatabaseCollation(ctx, dbs, s.Name, s.Collation); err != nil {
+			c.server.db.LogAdminEvent(c.username, sql, clientIP, err)
 			return true, c.sendEngineError(err)
 		}
+		c.server.db.LogAdminEvent(c.username, sql, clientIP, nil)
 		return true, c.sendOKPacket(1, 0)
 	case *query.DropDatabaseStmt:
-		if err := c.requireDatabasePrivilege("DROP"); err != nil {
+		if ok, err := c.requireDatabasePrivilege("DROP"); !ok {
+			c.server.db.LogAdminEvent(c.username, sql, clientIP, errors.New("access denied"))
 			return true, err
 		}
 		handled, existed, err := dbs.Drop(s.Name)
@@ -392,11 +414,14 @@ func (c *MySQLClient) handleDatabaseStatement(ctx context.Context, sql string) (
 			// A name of the default database: the engine drops its objects.
 			result, err := c.server.db.Exec(ctx, sql)
 			if err != nil {
+				c.server.db.LogAdminEvent(c.username, sql, clientIP, err)
 				return true, c.sendEngineError(err)
 			}
+			c.server.db.LogAdminEvent(c.username, sql, clientIP, nil)
 			return true, c.sendOKPacket(uint64(result.RowsAffected), 0)
 		}
 		if err != nil {
+			c.server.db.LogAdminEvent(c.username, sql, clientIP, err)
 			return true, c.sendEngineError(err)
 		}
 		if !existed {
@@ -409,6 +434,7 @@ func (c *MySQLClient) handleDatabaseStatement(ctx context.Context, sql string) (
 			c.db = nil
 			c.useDatabase("")
 		}
+		c.server.db.LogAdminEvent(c.username, sql, clientIP, nil)
 		return true, c.sendOKPacket(0, 0)
 	}
 	return false, nil
@@ -417,15 +443,15 @@ func (c *MySQLClient) handleDatabaseStatement(ctx context.Context, sql string) (
 // requireDatabasePrivilege refuses CREATE/ALTER/DROP DATABASE when
 // authentication is on and the user lacks the global action privilege
 // (MySQL's rule; administrators hold every privilege).
-func (c *MySQLClient) requireDatabasePrivilege(action string) error {
+func (c *MySQLClient) requireDatabasePrivilege(action string) (bool, error) {
 	authenticator, enabled := c.server.authSnapshot()
 	if !enabled || authenticator == nil {
-		return nil
+		return true, nil
 	}
 	if authenticator.HasPermission(c.username, "", "", action) {
-		return nil
+		return true, nil
 	}
-	return c.sendErrorPacket(mysqlErrAccessDenied, fmt.Sprintf("Access denied for user '%s' to create or drop databases", c.username))
+	return false, c.sendErrorPacket(mysqlErrAccessDenied, fmt.Sprintf("Access denied for user '%s' to create or drop databases", c.username))
 }
 
 // alterDatabaseCollation sets the default collation of the database name

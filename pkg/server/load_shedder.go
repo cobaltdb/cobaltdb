@@ -34,6 +34,12 @@ func NewLoadShedder(db *engine.DB, primary *engine.CircuitBreaker, breakers *eng
 	if baseline < 1 {
 		baseline = 1
 	}
+	// Avoid tripping on normal connection concurrency when startup baseline is
+	// small (e.g. ~10-15 goroutines): enforce a sensible floor of 512.
+	goroutineLimit := baseline * 4
+	if goroutineLimit < 512 {
+		goroutineLimit = 512
+	}
 	queueDepth := func() int { return 0 }
 	if db != nil {
 		queueDepth = db.ConnectionQueueDepth
@@ -42,7 +48,7 @@ func NewLoadShedder(db *engine.DB, primary *engine.CircuitBreaker, breakers *eng
 		primaryBreaker: primary,
 		breakers:       breakers,
 		queueThreshold: queueThreshold,
-		goroutineLimit: baseline * 2,
+		goroutineLimit: goroutineLimit,
 		queueDepth:     queueDepth,
 		numGoroutine:   runtime.NumGoroutine,
 	}

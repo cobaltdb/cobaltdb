@@ -114,7 +114,9 @@ func (c *mysqlTestClient) sendHandshakeResponse(username, database string) error
 	var pkt []byte
 
 	// Capability flags (4 bytes)
-	pkt = append(pkt, 0x85, 0xa6, 0xff, 0x01) // CLIENT_PROTOCOL_41 | CLIENT_CONNECT_WITH_DB etc
+	// CLIENT_PROTOCOL_41 | CLIENT_CONNECT_WITH_DB etc., without
+	// CLIENT_DEPRECATE_EOF (0x01000000): this client reads EOF packets.
+	pkt = append(pkt, 0x85, 0xa6, 0xff, 0x00)
 
 	// Max packet size (4 bytes)
 	pkt = append(pkt, 0x00, 0x00, 0x00, 0x01) // 16MB

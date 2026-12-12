@@ -63,7 +63,7 @@ func commandPacket(cmd byte, data []byte) []byte {
 }
 
 func TestProtocolRemainingScalarBranches(t *testing.T) {
-	if _, err := quoteMySQLIdentifier("has_wildcard"); err == nil {
+	if _, err := quoteMySQLIdentifier("has%wildcard"); err == nil {
 		t.Fatal("wildcard accepted")
 	}
 	if _, err := mysqlUint16(-1, "x"); err == nil {

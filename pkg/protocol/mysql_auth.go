@@ -145,6 +145,7 @@ func (c *MySQLClient) authenticateCachingSHA2(a *auth.Authenticator, source stri
 		}
 		password = plain
 	}
+	defer clear(password)
 	if n := len(password); n > 0 && password[n-1] == 0 {
 		password = password[:n-1]
 	}

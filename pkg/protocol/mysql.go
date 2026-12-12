@@ -96,9 +96,9 @@ func quoteMySQLIdentifier(identifier string) (string, error) {
 	if len(identifier) > maxMySQLIdentifierBytes {
 		return "", fmt.Errorf("identifier too large")
 	}
-	// Reject SQL LIKE wildcard characters to prevent schema enumeration
-	// attacks via DESCRIBE table% or DESCRIBE table_
-	if strings.ContainsAny(identifier, "%_") {
+	// Reject SQL LIKE percent wildcard characters in table identifiers.
+	// Underscore '_' is a standard SQL identifier character (e.g. user_profiles).
+	if strings.ContainsRune(identifier, '%') {
 		return "", fmt.Errorf("identifier cannot contain wildcard characters")
 	}
 	return `"` + strings.ReplaceAll(identifier, `"`, `""`) + `"`, nil
@@ -230,6 +230,12 @@ type AdmissionController interface {
 	Admit(critical bool) error
 }
 
+// StatementGuard optionally wraps SQL execution with resilience controls such
+// as circuit breakers (implemented by server.ProductionServer).
+type StatementGuard interface {
+	GuardStatement(sql string, fn func() error) error
+}
+
 type mysqlColumnTypeHintProvider interface {
 	ColumnTypeHints() []string
 }
@@ -259,6 +265,7 @@ type MySQLServer struct {
 	// (SetAuthPlugin); "" means mysql_native_password.
 	authPlugin string
 	admission  AdmissionController
+	guard      StatementGuard
 	wg         sync.WaitGroup
 	stopChan   chan struct{}
 	closed     bool
@@ -387,10 +394,39 @@ func (s *MySQLServer) SetAuthenticator(a *auth.Authenticator) {
 }
 
 // SetAdmissionController configures shared production overload admission.
+// If controller also implements StatementGuard (e.g. server.ProductionServer),
+// it is automatically wired as the statement circuit-breaker guard too.
 func (s *MySQLServer) SetAdmissionController(controller AdmissionController) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.admission = controller
+	if g, ok := controller.(StatementGuard); ok {
+		s.guard = g
+	}
+}
+
+// SetStatementGuard configures an explicit statement guard (e.g. circuit breaker).
+func (s *MySQLServer) SetStatementGuard(guard StatementGuard) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.guard = guard
+}
+
+func (c *MySQLClient) statementGuard() StatementGuard {
+	if c.server == nil {
+		return nil
+	}
+	c.server.mu.Lock()
+	g := c.server.guard
+	c.server.mu.Unlock()
+	return g
+}
+
+func (c *MySQLClient) execWithGuard(sql string, fn func() error) error {
+	if g := c.statementGuard(); g != nil {
+		return g.GuardStatement(sql, fn)
+	}
+	return fn()
 }
 
 // SetAllowCleartextAuth allows authenticated MySQL listeners on non-loopback
@@ -453,6 +489,18 @@ func (s *MySQLServer) tlsSnapshot() (*tls.Config, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.tlsConfig, s.requireTLS
+}
+
+func (s *MySQLServer) listenerAddr() net.Addr {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.listener == nil {
+		return nil
+	}
+	return s.listener.Addr()
 }
 
 // LastPanicRecovery returns the latest recovered client-handler panic, if any.
@@ -840,6 +888,7 @@ type MySQLClient struct {
 	username     string
 	database     string
 	session      *engine.Session
+	sessionAtom  atomic.Pointer[engine.Session] // race-free view of session for SHOW PROCESSLIST
 	// handshakeCharset is the character set the client connected with
 	// (mysql_charset.go); COM_RESET_CONNECTION returns to it.
 	handshakeCharset string
@@ -905,22 +954,26 @@ func (c *MySQLClient) sendHandshake() error {
 	// Filler
 	pkt = append(pkt, 0x00)
 
-	// Capability flags lower. CLIENT_SSL (0x0800) only when TLS is set up.
+	// Capability flags lower (little-endian): advertise only implemented
+	// capabilities (exclude CLIENT_COMPRESS 0x0020; CLIENT_SSL 0x0800 only
+	// when TLS is configured).
 	if tlsConf, _ := c.server.tlsSnapshot(); tlsConf != nil {
-		pkt = append(pkt, 0xff, 0xff)
+		pkt = append(pkt, 0xdf, 0xff)
 	} else {
-		pkt = append(pkt, 0xff, 0xf7)
+		pkt = append(pkt, 0xdf, 0xf7)
 	}
 
-	// Character set (utf8mb4)
-	pkt = append(pkt, 0x21)
+	// Character set (utf8mb4_general_ci = 45 = 0x2d)
+	pkt = append(pkt, 0x2d)
 
 	// Status flags
 	pkt = append(pkt, 0x02, 0x00)
 
-	// Capability flags upper. Do not advertise CLIENT_DEPRECATE_EOF because
-	// this server still terminates metadata/result sets with EOF packets.
-	pkt = append(pkt, 0xff, 0x80)
+	// Capability flags upper (little-endian): advertise only implemented
+	// flags (MULTI_STATEMENTS | MULTI_RESULTS | PS_MULTI_RESULTS |
+	// PLUGIN_AUTH | PLUGIN_AUTH_LENENC_CLIENT_DATA | CLIENT_DEPRECATE_EOF = 0x012f).
+	// Do not advertise CLIENT_CONNECT_ATTRS or CLIENT_SESSION_TRACK.
+	pkt = append(pkt, 0x2f, 0x01)
 
 	// Auth plugin data length
 	pkt = append(pkt, 0x15)
@@ -954,7 +1007,14 @@ const (
 	// mysqlClientMultiResults: the client reads several result sets of one
 	// statement (a CALL whose procedure runs several SELECTs).
 	mysqlClientMultiResults = 0x00020000
+	// mysqlClientDeprecateEOF: omit intermediate EOF packets and replace
+	// terminating EOF packets with 0xfe OK packets (MySQL 5.7.5+ / 8.x).
+	mysqlClientDeprecateEOF = 0x01000000
 )
+
+func (c *MySQLClient) deprecatesEOF() bool {
+	return c.capabilities&mysqlClientDeprecateEOF != 0
+}
 
 // errMySQLInsecureTransport is returned when TLS is required and the client
 // did not upgrade.
@@ -1446,7 +1506,7 @@ func (c *MySQLClient) authorizeStatement(sql string) error {
 		return nil
 	}
 	globalCheck := func() error {
-		if action == "" || !authenticator.HasPermission(c.username, "", "", action) {
+		if action == "" || !authenticator.HasPermission(c.username, c.database, "", action) {
 			return fmt.Errorf("access denied for user '%s' (missing %s permission)", c.username, actionOrStatement(action))
 		}
 		return nil
@@ -1460,7 +1520,7 @@ func (c *MySQLClient) authorizeStatement(sql string) error {
 	if adminOnly {
 		// Stored programs: also a user holding every privilege on every
 		// table, when the body needs no administrator (query.RoutineAccess).
-		if routine, bodyAdmin := query.RoutineAccess(stmt); routine && !bodyAdmin && authenticator.HasPermission(c.username, "", "", "*") {
+		if routine, bodyAdmin := query.RoutineAccess(stmt); routine && !bodyAdmin && authenticator.HasPermission(c.username, c.database, "", "*") {
 			return nil
 		}
 		return fmt.Errorf("access denied for user '%s' (statement requires an administrator)", c.username)
@@ -1477,7 +1537,7 @@ func (c *MySQLClient) authorizeStatement(sql string) error {
 		return globalCheck()
 	}
 	for _, chk := range checks {
-		if !authenticator.HasPermission(c.username, "", chk.Table, chk.Action) {
+		if !authenticator.HasPermission(c.username, c.database, chk.Table, chk.Action) {
 			return fmt.Errorf("access denied for user '%s' (missing %s permission on table '%s')", c.username, chk.Action, chk.Table)
 		}
 	}
@@ -1487,20 +1547,43 @@ func (c *MySQLClient) authorizeStatement(sql string) error {
 // handleUserStatement runs an admin-only user-management statement against
 // the shared authenticator (and its persistent store).
 func (c *MySQLClient) handleUserStatement(sql string) error {
+	var clientIP string
+	if c.conn != nil {
+		clientIP = auth.SourceFromAddr(c.conn.RemoteAddr())
+	}
 	authenticator, enabled := c.server.authSnapshot()
 	if !enabled {
 		return c.sendErrorPacket(1227, "user management requires authentication to be enabled")
 	}
 	user, err := authenticator.GetUser(c.username)
 	if err != nil || !user.IsAdmin {
-		return c.sendErrorPacket(1227, fmt.Sprintf("access denied for user '%s' (user management requires an administrator)", c.username))
+		denyErr := fmt.Errorf("access denied for user '%s' (user management requires an administrator)", c.username)
+		if db := c.engineDB(); db != nil {
+			db.LogAdminEvent(c.username, "USER_MANAGEMENT_DENIED", clientIP, denyErr)
+		}
+		return c.sendErrorPacket(1227, denyErr.Error())
 	}
 	st, err := auth.ParseUserStatement(sql)
 	if err != nil {
 		return c.sendErrorPacket(1064, err.Error())
 	}
-	if err := authenticator.ExecUserStatement(st); err != nil {
-		return c.sendErrorPacket(1396, err.Error())
+	auditAction := fmt.Sprintf("%s %s", st.Kind, st.Username)
+	if st.Kind == "GRANT" || st.Kind == "REVOKE" {
+		target := st.Table
+		if target == "" {
+			target = "*"
+		}
+		if st.Database != "" {
+			target = st.Database + "." + target
+		}
+		auditAction = fmt.Sprintf("%s %s ON %s (%s)", st.Kind, strings.Join(st.Actions, ","), target, st.Username)
+	}
+	execErr := authenticator.ExecUserStatement(st)
+	if db := c.engineDB(); db != nil {
+		db.LogAdminEvent(c.username, auditAction, clientIP, execErr)
+	}
+	if execErr != nil {
+		return c.sendErrorPacket(1396, execErr.Error())
 	}
 	return c.sendOKPacket(0, 0)
 }
@@ -1523,6 +1606,17 @@ func (c *MySQLClient) queryContext() (context.Context, context.CancelFunc) {
 	}
 	if c.username != "" {
 		baseCtx = context.WithValue(baseCtx, security.RLSUserKey, c.username)
+		if authenticator, enabled := c.server.authSnapshot(); enabled {
+			if user, err := authenticator.GetUser(c.username); err == nil && user != nil && user.IsAdmin {
+				baseCtx = context.WithValue(baseCtx, security.RLSRolesKey, []string{"admin"})
+				baseCtx = context.WithValue(baseCtx, security.RLSRoleKey, "admin")
+			}
+		}
+	}
+	if c.conn != nil {
+		if ip := auth.SourceFromAddr(c.conn.RemoteAddr()); ip != "" {
+			baseCtx = engine.WithAuditClientIP(baseCtx, ip)
+		}
 	}
 	// No deadline: MySQL bounds no statement by default (max_execution_time
 	// limits SELECTs, applied by the engine). A fixed 30 s cut every longer
@@ -1629,37 +1723,52 @@ func (c *MySQLClient) handleQuery(sql string) error {
 	ctx, cancel := c.queryContext()
 	defer cancel()
 
-	// Try to execute as query first (SELECT, SHOW, DESCRIBE). A large
-	// SELECT result is sent while it is read (textRowStreamer).
-	streamer := &textRowStreamer{c: c}
-	rows, err := c.engineDB().Query(engine.WithRowStreamer(ctx, streamer), sql)
-	if streamer.w != nil {
-		if err != nil {
-			if errors.Is(err, errResultValueTooLarge) {
-				return c.sendErrorPacket(0, "result value too large")
+	// Fast-path write/DDL/control statements directly to Exec without a wasted
+	// Query() probe (which previously acquired a slot, parsed, failed with
+	// errNotAQuery, and re-executed through Exec).
+	if !isExecOnlyStatement(sql) {
+		// Try to execute as query first (SELECT, SHOW, DESCRIBE, CALL, RETURNING, etc.).
+		// A large SELECT result is sent while it is read (textRowStreamer).
+		streamer := &textRowStreamer{c: c}
+		var rows *engine.Rows
+		err := c.execWithGuard(sql, func() error {
+			var qerr error
+			rows, qerr = c.engineDB().Query(engine.WithRowStreamer(ctx, streamer), sql)
+			return qerr
+		})
+		if streamer.w != nil {
+			if err != nil {
+				if errors.Is(err, errResultValueTooLarge) {
+					return c.sendErrorPacket(0, "result value too large")
+				}
+				return c.sendEngineError(err) // after the rows sent
 			}
-			return c.sendEngineError(err) // after the rows sent
+			defer rows.Close()
+			return streamer.w.finish()
 		}
-		defer rows.Close()
-		return streamer.w.finish()
-	}
-	if err == nil {
-		defer rows.Close()
-		if rows.FromCall() && len(rows.Columns()) > 0 && c.capabilities&mysqlClientMultiResults != 0 {
-			return c.sendCallResults(rows, c.sendResultSetFromRows)
+		if err == nil {
+			defer rows.Close()
+			if rows.FromCall() && len(rows.Columns()) > 0 && c.capabilities&mysqlClientMultiResults != 0 {
+				return c.sendCallResults(rows, c.sendResultSetFromRows)
+			}
+			return c.sendResultSetFromRows(rows)
 		}
-		return c.sendResultSetFromRows(rows)
+
+		// A read statement that failed as a query should surface its real error
+		// (e.g. "table not found") instead of falling through to the Exec path,
+		// which would mask it with "unsupported statement type".
+		if isReadStatement(sql) {
+			return c.sendEngineError(err)
+		}
 	}
 
-	// A read statement that failed as a query should surface its real error
-	// (e.g. "table not found") instead of falling through to the Exec path,
-	// which would mask it with "unsupported statement type".
-	if isReadStatement(sql) {
-		return c.sendEngineError(err)
-	}
-
-	// Try to execute as exec (INSERT, UPDATE, DELETE, SET, USE, CREATE, etc.)
-	result, err := c.engineDB().Exec(ctx, sql)
+	// Execute as exec (INSERT, UPDATE, DELETE, SET, USE, CREATE, etc.)
+	var result engine.Result
+	err := c.execWithGuard(sql, func() error {
+		var eerr error
+		result, eerr = c.engineDB().Exec(ctx, sql)
+		return eerr
+	})
 	if err != nil {
 		return c.sendEngineError(err)
 	}
@@ -1722,6 +1831,71 @@ func isReadStatement(sql string) bool {
 		hasPrefixIgnoreCase(sql, "SHOW") || hasPrefixIgnoreCase(sql, "DESCRIBE") ||
 		hasPrefixIgnoreCase(sql, "DESC ") || hasPrefixIgnoreCase(sql, "EXPLAIN") ||
 		hasPrefixIgnoreCase(sql, "TABLE ") || hasPrefixIgnoreCase(sql, "VALUES")
+}
+
+// isExecOnlyStatement conservatively identifies SQL statements that never
+// produce a result set so handleQuery and handleStmtExecute can route them
+// directly to engine.DB.Exec without a wasted Query() probe. Any ambiguous
+// form (comments before the verb, INSERT/UPDATE/DELETE with RETURNING, CALL,
+// EXECUTE, XA RECOVER, etc.) returns false and keeps the Query->Exec path.
+func isExecOnlyStatement(sql string) bool {
+	s := strings.TrimSpace(sql)
+	if s == "" {
+		return false
+	}
+	// Leading comments or parentheses might wrap a query.
+	if s[0] == '(' || s[0] == '/' || s[0] == '-' || s[0] == '#' {
+		return false
+	}
+	end := 0
+	for end < len(s) {
+		ch := s[end]
+		if !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_') {
+			break
+		}
+		end++
+	}
+	if end == 0 {
+		return false
+	}
+	verb := strings.ToUpper(s[:end])
+	switch verb {
+	case "INSERT", "REPLACE", "UPDATE", "DELETE":
+		// DML with RETURNING produces a result set.
+		return !containsKeywordFold(s[end:], "RETURNING")
+	case "SET", "USE", "BEGIN", "START", "COMMIT", "ROLLBACK",
+		"SAVEPOINT", "RELEASE", "CREATE", "ALTER", "DROP", "TRUNCATE",
+		"LOCK", "UNLOCK", "PREPARE", "DEALLOCATE", "DO", "FLUSH",
+		"VACUUM", "REINDEX", "RENAME", "LOAD":
+		return true
+	}
+	return false
+}
+
+// containsKeywordFold reports whether s contains ascii keyword kw (uppercase)
+// case-insensitively. Conservative: returns true even inside string literals,
+// which simply falls back to the Query->Exec path without ever misrouting.
+func containsKeywordFold(s, kw string) bool {
+	if len(s) < len(kw) {
+		return false
+	}
+	for i := 0; i <= len(s)-len(kw); i++ {
+		match := true
+		for j := 0; j < len(kw); j++ {
+			c := s[i+j]
+			if c >= 'a' && c <= 'z' {
+				c -= 'a' - 'A'
+			}
+			if c != kw[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
 }
 
 // sendCallResults sends the result sets of a CALL as MySQL does: every
@@ -1838,15 +2012,19 @@ func (c *MySQLClient) beginTextResult(rows *engine.Rows, warnings uint16) (*text
 		seq++
 	}
 
-	// 3. Send EOF packet (end of column definitions)
-	pkt := []byte{0xfe}
-	pkt = appendUint16LE(pkt, warnings)
-	pkt = appendUint16LE(pkt, c.statusFlags())
-	if err := c.writePacket(pkt, seq); err != nil {
-		return nil, err
+	// 3. Send intermediate EOF packet (end of column definitions) unless
+	// CLIENT_DEPRECATE_EOF was negotiated.
+	if !c.deprecatesEOF() {
+		pkt := []byte{0xfe}
+		pkt = appendUint16LE(pkt, warnings)
+		pkt = appendUint16LE(pkt, c.statusFlags())
+		if err := c.writePacket(pkt, seq); err != nil {
+			return nil, err
+		}
+		c.sequence = seq
+		seq++
 	}
-	c.sequence = seq
-	w.seq = seq + 1
+	w.seq = seq
 	return w, nil
 }
 
@@ -2335,6 +2513,14 @@ func (c *MySQLClient) statusFlags() uint16 {
 }
 
 func (c *MySQLClient) sendEOFPacketWithStatus(seq byte, status uint16) error {
+	if c.deprecatesEOF() {
+		// Under CLIENT_DEPRECATE_EOF, terminating EOF packets become 0xfe OK
+		// packets: header(0xfe), affected_rows(0), last_insert_id(0), status(2), warnings(2).
+		pkt := []byte{0xfe, 0x00, 0x00}
+		pkt = appendUint16LE(pkt, status)
+		pkt = appendUint16LE(pkt, c.warningCount())
+		return c.writePacket(pkt, seq)
+	}
 	pkt := []byte{0xfe} // EOF marker
 	pkt = appendUint16LE(pkt, c.warningCount())
 	pkt = appendUint16LE(pkt, status)
@@ -2690,9 +2876,12 @@ func (c *MySQLClient) handleStmtPrepare(sql string) error {
 		return c.sendErrorPacket(1153, "query too large: it exceeds max_allowed_packet")
 	}
 	sql = strings.TrimSpace(sql)
+	ctx, cancel := c.queryContext()
+	defer cancel()
+
 	cached := c.prepCacheLookup(sql)
 	if cached == nil {
-		if _, err := query.ParseStrict(sql); err != nil {
+		if err := c.engineDB().ValidateSQLForSession(ctx, sql); err != nil {
 			return c.sendEngineError(err)
 		}
 	}
@@ -2709,9 +2898,6 @@ func (c *MySQLClient) handleStmtPrepare(sql string) error {
 	if err := c.authorizeStatement(sql); err != nil {
 		return c.sendErrorPacket(mysqlErrAccessDenied, sanitizeMySQLError(err))
 	}
-
-	ctx, cancel := c.queryContext()
-	defer cancel()
 
 	var numColumns int
 	var columnDefs []mysqlColumnDefinition
@@ -2772,7 +2958,7 @@ func (c *MySQLClient) handleStmtPrepare(sql string) error {
 		}
 		seq++
 	}
-	if numParams > 0 {
+	if numParams > 0 && !c.deprecatesEOF() {
 		if err := c.sendEOFPacket(seq); err != nil {
 			return err
 		}
@@ -2791,9 +2977,8 @@ func (c *MySQLClient) handleStmtPrepare(sql string) error {
 		}
 		seq++
 	}
-	if numColumns > 0 {
-		eof := []byte{0xfe, 0x00, 0x00, 0x00, 0x00}
-		if err := c.writePacket(eof, seq); err != nil {
+	if numColumns > 0 && !c.deprecatesEOF() {
+		if err := c.sendEOFPacket(seq); err != nil {
 			return err
 		}
 	}
@@ -2802,11 +2987,25 @@ func (c *MySQLClient) handleStmtPrepare(sql string) error {
 }
 
 func (s *preparedStmt) parseExecuteArgs(data []byte) ([]interface{}, error) {
+	offset := 9 // statement id + flags + iteration count
+
+	// MySQL 8.0+ clients may set PARAMETER_COUNT_AVAILABLE (0x08) in flags
+	// and prefix the parameter section with a length-encoded parameter count.
+	if len(data) > offset && data[4]&0x08 != 0 {
+		paramCount, n := readLenEncInt(data[offset:])
+		if n == 0 {
+			return nil, errors.New("malformed COM_STMT_EXECUTE parameter count")
+		}
+		if int(paramCount) != s.numParams {
+			return nil, fmt.Errorf("COM_STMT_EXECUTE parameter count mismatch: got %d, expected %d", paramCount, s.numParams)
+		}
+		offset += n
+	}
+
 	if s.numParams == 0 {
 		return nil, nil
 	}
 
-	offset := 9 // statement id + flags + iteration count
 	nullBitmapLen := (s.numParams + 7) / 8
 	if len(data) < offset+nullBitmapLen+1 {
 		return nil, errors.New("malformed COM_STMT_EXECUTE parameters")
@@ -2921,7 +3120,7 @@ func readStmtExecuteValue(data []byte, offset int, typ byte, unsigned bool) (int
 		}
 		raw := binary.LittleEndian.Uint64(data[offset:])
 		return math.Float64frombits(raw), offset + 8, nil
-	case MySQLTypeDecimal, MySQLTypeNewDecimal, MySQLTypeVarchar, MySQLTypeVarString,
+	case MySQLTypeDecimal, MySQLTypeNewDecimal, MySQLTypeBit, MySQLTypeVarchar, MySQLTypeVarString,
 		MySQLTypeString, MySQLTypeTinyBlob, MySQLTypeMediumBlob, MySQLTypeLongBlob, MySQLTypeBlob,
 		MySQLTypeJSON:
 		value, n, err := readStmtExecuteString(data[offset:])
@@ -3042,24 +3241,28 @@ func readStmtExecuteTime(data []byte) (string, int, error) {
 
 func (c *MySQLClient) handleStmtExecute(data []byte) error {
 	if len(data) < 9 {
-		return c.sendErrorPacket(0, "malformed COM_STMT_EXECUTE")
+		return c.sendErrorPacket(1210, "malformed COM_STMT_EXECUTE")
 	}
 
 	flags := data[4]
-	if flags != 0 && flags != 0x01 {
-		return c.sendErrorPacket(0, "prepared statement cursor flags are not supported")
+	cursorFlags := flags & 0x07
+	// Allow CURSOR_TYPE_NO_CURSOR (0x00), CURSOR_TYPE_READ_ONLY (0x01), and
+	// MySQL 8.0+ PARAMETER_COUNT_AVAILABLE (0x08). Reject unsupported cursor
+	// flags (FOR_UPDATE 0x02, SCROLLABLE 0x04) and unknown bits.
+	if flags&^byte(0x01|0x08) != 0 {
+		return c.sendErrorPacket(1210, "prepared statement cursor flags are not supported")
 	}
 
 	stmtID := uint32(data[0]) | uint32(data[1])<<8 | uint32(data[2])<<16 | uint32(data[3])<<24
 	stmt, ok := c.getStmtMap()[stmtID]
 	if !ok {
-		return c.sendErrorPacket(0, "unknown prepared statement")
+		return c.sendErrorPacket(1243, fmt.Sprintf("Unknown prepared statement handler (%d) given to mysqld_stmt_execute", stmtID))
 	}
 	stmt.closeCursor()
 
 	args, err := stmt.parseExecuteArgs(data)
 	if err != nil {
-		return c.sendErrorPacket(0, err.Error())
+		return c.sendErrorPacket(1210, err.Error())
 	}
 	c.longDataTotal -= stmt.clearLongData()
 	c.clientParams(args, stmt.paramTypes)
@@ -3074,46 +3277,58 @@ func (c *MySQLClient) handleStmtExecute(data []byte) error {
 	ctx, cancel := c.queryContext()
 	defer cancel()
 
-	// A large SELECT result without a cursor is sent while it is read
-	// (binaryRowStreamer).
-	qctx := ctx
-	var streamer *binaryRowStreamer
-	if flags == 0 {
-		streamer = &binaryRowStreamer{c: c}
-		qctx = engine.WithRowStreamer(ctx, streamer)
-	}
-	rows, err := c.engineDB().Query(qctx, stmt.sql, args...)
-	if streamer != nil && streamer.w != nil {
-		if err != nil {
-			switch {
-			case errors.Is(err, errResultValueTooLarge):
-				return c.sendErrorPacket(0, "result value too large")
-			case errors.Is(err, errResultValueMisfit):
-				return c.sendErrorPacket(0, errResultValueMisfit.Error())
+	if !isExecOnlyStatement(stmt.sql) {
+		// A large SELECT result without a cursor is sent while it is read
+		// (binaryRowStreamer).
+		qctx := ctx
+		var streamer *binaryRowStreamer
+		if cursorFlags == 0 {
+			streamer = &binaryRowStreamer{c: c}
+			qctx = engine.WithRowStreamer(ctx, streamer)
+		}
+		var rows *engine.Rows
+		err := c.execWithGuard(stmt.sql, func() error {
+			var qerr error
+			rows, qerr = c.engineDB().Query(qctx, stmt.sql, args...)
+			return qerr
+		})
+		if streamer != nil && streamer.w != nil {
+			if err != nil {
+				switch {
+				case errors.Is(err, errResultValueTooLarge):
+					return c.sendErrorPacket(0, "result value too large")
+				case errors.Is(err, errResultValueMisfit):
+					return c.sendErrorPacket(0, errResultValueMisfit.Error())
+				}
+				return c.sendEngineError(err) // after the rows sent
 			}
-			return c.sendEngineError(err) // after the rows sent
+			defer rows.Close()
+			return streamer.w.finish()
 		}
-		defer rows.Close()
-		return streamer.w.finish()
-	}
-	if err == nil {
-		if flags == 0x01 {
-			return c.openStmtCursor(stmt, rows)
+		if err == nil {
+			if cursorFlags == 0x01 {
+				return c.openStmtCursor(stmt, rows)
+			}
+			defer rows.Close()
+			if rows.FromCall() && len(rows.Columns()) > 0 && c.capabilities&mysqlClientMultiResults != 0 {
+				return c.sendCallResults(rows, c.sendBinaryResultSetFromRows)
+			}
+			return c.sendBinaryResultSetFromRows(rows)
 		}
-		defer rows.Close()
-		if rows.FromCall() && len(rows.Columns()) > 0 && c.capabilities&mysqlClientMultiResults != 0 {
-			return c.sendCallResults(rows, c.sendBinaryResultSetFromRows)
+		// A read that failed reports its own error, as on the text path: the
+		// Exec fallback masked it with "unsupported statement type" (Atlas's
+		// information_schema query lacking a column).
+		if isReadStatement(stmt.sql) {
+			return c.sendEngineError(err)
 		}
-		return c.sendBinaryResultSetFromRows(rows)
-	}
-	// A read that failed reports its own error, as on the text path: the
-	// Exec fallback masked it with "unsupported statement type" (Atlas's
-	// information_schema query lacking a column).
-	if isReadStatement(stmt.sql) {
-		return c.sendEngineError(err)
 	}
 
-	result, err := c.engineDB().Exec(ctx, stmt.sql, args...)
+	var result engine.Result
+	err = c.execWithGuard(stmt.sql, func() error {
+		var eerr error
+		result, eerr = c.engineDB().Exec(ctx, stmt.sql, args...)
+		return eerr
+	})
 	if err != nil {
 		return c.sendEngineError(err)
 	}
@@ -3132,24 +3347,24 @@ func (c *MySQLClient) handleStmtExecute(data []byte) error {
 
 func (c *MySQLClient) handleStmtSendLongData(data []byte) error {
 	if len(data) < 6 {
-		return c.sendErrorPacket(0, "malformed COM_STMT_SEND_LONG_DATA")
+		return c.sendErrorPacket(1210, "malformed COM_STMT_SEND_LONG_DATA")
 	}
 
 	stmtID := binary.LittleEndian.Uint32(data[:4])
 	paramID := int(binary.LittleEndian.Uint16(data[4:6]))
 	stmt, ok := c.getStmtMap()[stmtID]
 	if !ok {
-		return c.sendErrorPacket(0, "unknown prepared statement")
+		return c.sendErrorPacket(1243, fmt.Sprintf("Unknown prepared statement handler (%d) given to mysqld_stmt_send_long_data", stmtID))
 	}
 	if paramID < 0 || paramID >= stmt.numParams {
-		return c.sendErrorPacket(0, "prepared statement long data parameter index out of range")
+		return c.sendErrorPacket(1210, "prepared statement long data parameter index out of range")
 	}
 	if stmt.longData == nil {
 		stmt.longData = make(map[int][]byte)
 	}
 	chunk := data[6:]
 	if len(chunk) > maxMySQLLongDataBytes-len(stmt.longData[paramID]) {
-		return c.sendErrorPacket(0, "prepared statement long data too large")
+		return c.sendErrorPacket(1153, "prepared statement long data too large")
 	}
 	if len(chunk) > maxConnLongDataBytes-c.longDataTotal {
 		return c.sendErrorPacket(0, "prepared statement long data exceeds connection limit")
@@ -3408,15 +3623,30 @@ func (c *MySQLClient) sendBinaryResultSetMetadataWarnings(defs []mysqlColumnDefi
 		seq++
 	}
 
-	pkt := []byte{0xfe}
-	pkt = appendUint16LE(pkt, warnings)
-	pkt = appendUint16LE(pkt, status)
-	if err := c.writePacket(pkt, seq); err != nil {
-		return 0, err
+	if !c.deprecatesEOF() {
+		pkt := []byte{0xfe}
+		pkt = appendUint16LE(pkt, warnings)
+		pkt = appendUint16LE(pkt, status)
+		if err := c.writePacket(pkt, seq); err != nil {
+			return 0, err
+		}
+		// Keep c.sequence current: an error after the header follows it.
+		c.sequence = seq
+		seq++
+	} else if status&MySQLServerStatusCursorExists != 0 {
+		// Server-side cursor open ends after metadata without rows: send a 0xfe
+		// OK packet carrying SERVER_STATUS_CURSOR_EXISTS.
+		pkt := []byte{0xfe, 0x00, 0x00}
+		pkt = appendUint16LE(pkt, status)
+		pkt = appendUint16LE(pkt, warnings)
+		if err := c.writePacket(pkt, seq); err != nil {
+			return 0, err
+		}
+		c.sequence = seq
+		seq++
+	} else {
+		c.sequence = seq - 1
 	}
-	// Keep c.sequence current: an error after the header follows it.
-	c.sequence = seq
-	seq++
 	return seq, nil
 }
 
@@ -3663,12 +3893,12 @@ func (c *MySQLClient) handleStmtClose(data []byte) error {
 
 func (c *MySQLClient) handleStmtReset(data []byte) error {
 	if len(data) < 4 {
-		return c.sendErrorPacket(0, "malformed COM_STMT_RESET")
+		return c.sendErrorPacket(1210, "malformed COM_STMT_RESET")
 	}
 	stmtID := uint32(data[0]) | uint32(data[1])<<8 | uint32(data[2])<<16 | uint32(data[3])<<24
 	stmt, ok := c.getStmtMap()[stmtID]
 	if !ok {
-		return c.sendErrorPacket(0, "unknown prepared statement")
+		return c.sendErrorPacket(1243, fmt.Sprintf("Unknown prepared statement handler (%d) given to mysqld_stmt_reset", stmtID))
 	}
 	c.longDataTotal -= stmt.clearLongData()
 	stmt.closeCursor()
@@ -3677,16 +3907,16 @@ func (c *MySQLClient) handleStmtReset(data []byte) error {
 
 func (c *MySQLClient) handleStmtFetch(data []byte) error {
 	if len(data) < 8 {
-		return c.sendErrorPacket(0, "malformed COM_STMT_FETCH")
+		return c.sendErrorPacket(1210, "malformed COM_STMT_FETCH")
 	}
 	stmtID := binary.LittleEndian.Uint32(data[:4])
 	rowCount := binary.LittleEndian.Uint32(data[4:8])
 	stmt, ok := c.getStmtMap()[stmtID]
 	if !ok {
-		return c.sendErrorPacket(0, "unknown prepared statement")
+		return c.sendErrorPacket(1243, fmt.Sprintf("Unknown prepared statement handler (%d) given to mysqld_stmt_fetch", stmtID))
 	}
 	if stmt.cursor == nil || stmt.cursor.rows == nil {
-		return c.sendErrorPacket(0, "prepared statement cursor is not open")
+		return c.sendErrorPacket(1324, "Cursor is not open")
 	}
 	if rowCount == 0 {
 		rowCount = 1
@@ -3695,7 +3925,7 @@ func (c *MySQLClient) handleStmtFetch(data []byte) error {
 		rowCount = maxMySQLStmtFetchRows
 	}
 
-	seq := byte(1)
+	seq := c.sequence + 1
 	limit := int(rowCount)
 	sent := 0
 	exhausted := false
@@ -3826,10 +4056,13 @@ func (c *MySQLClient) handleStatistics() error {
 // handleFieldList handles COM_FIELD_LIST by describing table columns.
 // Payload: table_name\0[wildcard]
 func (c *MySQLClient) handleFieldList(data []byte) error {
-	// Extract null-terminated table name
+	// Extract null-terminated table name and optional SQL LIKE wildcard filter
 	nullIdx := bytes.IndexByte(data, 0)
+	var wildcard string
 	if nullIdx < 0 {
 		nullIdx = len(data)
+	} else if nullIdx+1 < len(data) {
+		wildcard = strings.TrimRight(string(data[nullIdx+1:]), "\x00")
 	}
 	tableName := string(data[:nullIdx])
 	quotedTableName, err := quoteMySQLIdentifier(tableName)
@@ -3852,7 +4085,7 @@ func (c *MySQLClient) handleFieldList(data []byte) error {
 	}
 	defer rows.Close()
 
-	seq := byte(1)
+	seq := c.sequence + 1
 	for rows.Next() {
 		row := make([]interface{}, 6)
 		dest := make([]interface{}, len(row))
@@ -3862,6 +4095,12 @@ func (c *MySQLClient) handleFieldList(data []byte) error {
 		if err := rows.Scan(dest...); err != nil {
 			return c.sendEngineError(err)
 		}
+		if wildcard != "" {
+			colName, _ := row[0].(string)
+			if !matchFieldListWildcard(colName, wildcard) {
+				continue
+			}
+		}
 		colPkt := c.buildColumnDefPacketWithDefinition(mysqlColumnDefinitionFromDescribe(tableName, row))
 		if err := c.writePacket(colPkt, seq); err != nil {
 			return err
@@ -3870,6 +4109,36 @@ func (c *MySQLClient) handleFieldList(data []byte) error {
 	}
 
 	return c.sendEOFPacket(seq)
+}
+
+func matchFieldListWildcard(name, pattern string) bool {
+	if pattern == "" || pattern == "%" {
+		return true
+	}
+	n := []rune(strings.ToLower(name))
+	p := []rune(strings.ToLower(pattern))
+	ni, pi := 0, 0
+	starIdx, matchIdx := -1, 0
+	for ni < len(n) {
+		if pi < len(p) && (p[pi] == '_' || p[pi] == n[ni]) {
+			ni++
+			pi++
+		} else if pi < len(p) && p[pi] == '%' {
+			starIdx = pi
+			matchIdx = ni
+			pi++
+		} else if starIdx != -1 {
+			pi = starIdx + 1
+			matchIdx++
+			ni = matchIdx
+		} else {
+			return false
+		}
+	}
+	for pi < len(p) && p[pi] == '%' {
+		pi++
+	}
+	return pi == len(p)
 }
 
 // handleResetConnection handles COM_RESET_CONNECTION by clearing session state.
@@ -3889,8 +4158,12 @@ func (c *MySQLClient) handleResetConnection() error {
 		stmt.clearLongData()
 	}
 	c.longDataTotal = 0
-	c.database = ""
+	// MySQL 8.x COM_RESET_CONNECTION preserves the currently selected schema.
+	prevDB := c.database
 	c.resetSession()
+	if prevDB != "" {
+		c.useDatabase(prevDB)
+	}
 	c.setSessionUser()
 	c.stmts = make(map[uint32]*preparedStmt)
 	c.nextStmtID = 0
@@ -3901,7 +4174,9 @@ func (c *MySQLClient) handleResetConnection() error {
 // variables, LAST_INSERT_ID), as on connect and COM_RESET_CONNECTION.
 func (c *MySQLClient) resetSession() {
 	c.prepCache = nil
-	c.session = engine.NewSession()
+	sess := engine.NewSession()
+	c.session = sess
+	c.sessionAtom.Store(sess)
 	c.session.SetReportChangedRows(c.capabilities&mysqlClientFoundRows == 0)
 	if c.handshakeCharset != "" {
 		c.session.SetConnectionCharset(c.handshakeCharset) // COM_RESET_CONNECTION keeps it
@@ -3915,15 +4190,17 @@ func (c *MySQLClient) resetSession() {
 	waitSecs := int64(c.server.idleTimeout() / time.Second)
 	c.session.SetSystemVariable("wait_timeout", waitSecs)
 	c.session.SetSystemVariable("interactive_timeout", waitSecs)
-	if c.server.listener != nil {
-		if _, port, err := net.SplitHostPort(c.server.listener.Addr().String()); err == nil {
+	if addr := c.server.listenerAddr(); addr != nil {
+		if _, port, err := net.SplitHostPort(addr.String()); err == nil {
 			if n, err := strconv.ParseInt(port, 10, 64); err == nil {
 				c.session.SetSystemVariable("port", n)
 			}
 		}
 	}
-	if c.server.tlsConfig != nil {
-		c.session.SetSystemVariable("have_ssl", "YES")
+	if c.server != nil {
+		if tlsConf, _ := c.server.tlsSnapshot(); tlsConf != nil {
+			c.session.SetSystemVariable("have_ssl", "YES")
+		}
 	}
 	// MySQL reads "text" as a string unless sql_mode has ANSI_QUOTES.
 	c.session.SetDoubleQuotedStrings(true)
@@ -3951,7 +4228,7 @@ func (c *MySQLClient) tableVisible(table string) bool {
 	if !enabled {
 		return true
 	}
-	return authenticator.HasAnyPrivilegeOnTable(c.username, table)
+	return authenticator.HasAnyPrivilegeOnTableInDatabase(c.username, c.database, table)
 }
 
 // useDatabase records the database the client selected (handshake or

@@ -653,6 +653,17 @@ func (c *ClientConn) handleMessage(msgType wire.MsgType, payload []byte) interfa
 	// any CREATE POLICY. Applies to query, prepare, and execute below.
 	if c.authed && c.username != "" {
 		ctx = context.WithValue(ctx, security.RLSUserKey, c.username)
+		if c.Server.auth != nil && c.Server.auth.IsEnabled() {
+			if user, err := c.Server.auth.GetUser(c.username); err == nil && user != nil && user.IsAdmin {
+				ctx = context.WithValue(ctx, security.RLSRolesKey, []string{"admin"})
+				ctx = context.WithValue(ctx, security.RLSRoleKey, "admin")
+			}
+		}
+	}
+	if c.Conn != nil {
+		if ip := auth.SourceFromAddr(c.Conn.RemoteAddr()); ip != "" {
+			ctx = engine.WithAuditClientIP(ctx, ip)
+		}
 	}
 
 	switch msgType {
@@ -727,19 +738,41 @@ func (c *ClientConn) handleAuth(authMsg *wire.AuthMessage) interface{} {
 // handleUserStatement runs an admin-only user-management statement against
 // the server's authenticator (and its persistent store).
 func (c *ClientConn) handleUserStatement(sql string) interface{} {
+	var clientIP string
+	if c.Conn != nil {
+		clientIP = auth.SourceFromAddr(c.Conn.RemoteAddr())
+	}
 	if !c.Server.auth.IsEnabled() {
 		return wire.NewErrorMessage(8, "user management requires authentication to be enabled")
 	}
 	user, err := c.Server.auth.GetUser(c.username)
 	if !c.authed || err != nil || !user.IsAdmin {
+		if c.Server.prodServer != nil && c.Server.prodServer.db != nil {
+			c.Server.prodServer.db.LogAdminEvent(c.username, "USER_MANAGEMENT_DENIED", clientIP, fmt.Errorf("permission denied"))
+		}
 		return wire.NewErrorMessage(8, "permission denied: user management requires an administrator")
 	}
 	st, err := auth.ParseUserStatement(sql)
 	if err != nil {
 		return wire.NewErrorMessage(10, err.Error())
 	}
-	if err := c.Server.auth.ExecUserStatement(st); err != nil {
-		return wire.NewErrorMessage(4, err.Error())
+	auditAction := fmt.Sprintf("%s %s", st.Kind, st.Username)
+	if st.Kind == "GRANT" || st.Kind == "REVOKE" {
+		target := st.Table
+		if target == "" {
+			target = "*"
+		}
+		if st.Database != "" {
+			target = st.Database + "." + target
+		}
+		auditAction = fmt.Sprintf("%s %s ON %s (%s)", st.Kind, strings.Join(st.Actions, ","), target, st.Username)
+	}
+	execErr := c.Server.auth.ExecUserStatement(st)
+	if c.Server.prodServer != nil && c.Server.prodServer.db != nil {
+		c.Server.prodServer.db.LogAdminEvent(c.username, auditAction, clientIP, execErr)
+	}
+	if execErr != nil {
+		return wire.NewErrorMessage(4, execErr.Error())
 	}
 	return wire.NewOKMessage(0, 0)
 }
@@ -799,6 +832,21 @@ func (c *ClientConn) checkPermission(sql string) bool {
 	switch action {
 	case "SELECT", "INSERT", "UPDATE", "DELETE", "CREATE", "DROP", "ALTER":
 		// valid action
+	case "BEGIN", "START", "COMMIT", "ROLLBACK", "SAVEPOINT", "RELEASE":
+		// Transaction control statements do not access tables on their own;
+		// allow authenticated users only when the SQL parses cleanly as a
+		// transaction control statement (individual DML/DDL inside the txn
+		// still goes through per-table authorization).
+		stmt, err := query.Parse(sql)
+		if err != nil {
+			return false
+		}
+		switch stmt.(type) {
+		case *query.BeginStmt, *query.CommitStmt, *query.RollbackStmt, *query.SavepointStmt, *query.ReleaseSavepointStmt:
+			return true
+		default:
+			return false
+		}
 	default:
 		return false // Unknown operations denied by default for safety
 	}

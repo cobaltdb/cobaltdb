@@ -190,8 +190,8 @@ func (c *MySQLClient) processRowsFor(targets []*MySQLClient, full bool) [][]inte
 			command, state, infoVal = "Query", "executing", info
 		}
 		var db interface{}
-		if t.session != nil {
-			if name := t.session.Database(); name != "" {
+		if sess := t.sessionAtom.Load(); sess != nil {
+			if name := sess.Database(); name != "" {
 				db = name
 			}
 		}

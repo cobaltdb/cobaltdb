@@ -670,6 +670,16 @@ func (e *transientWriteError) Is(target error) bool {
 	return target == errTransientWriteNotApplied
 }
 
+// GuardStatement runs fn under the production circuit breaker for sql.
+// Shared with pkg/protocol so -circuit-breaker protects MySQL protocol traffic
+// (including multi-database deployments) identically to the wire path.
+func (ps *ProductionServer) GuardStatement(sql string, fn func() error) error {
+	if ps == nil {
+		return fn()
+	}
+	return ps.executeWithClassifiedBreaker(ps.circuitBreakerKey(sql), fn)
+}
+
 // Exec executes a SQL statement with circuit breaker protection.
 //
 // Exec statements are non-idempotent, so they are NOT blanket-retried: a
@@ -816,7 +826,13 @@ func (ps *ProductionServer) statsHandler() http.HandlerFunc {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		if _, err := w.Write([]byte(`{"stats":{}}`)); err != nil {
+		resp := map[string]interface{}{"stats": map[string]interface{}{}}
+		if ps.db != nil {
+			if st, err := ps.db.Stats(); err == nil && st != nil {
+				resp["stats"] = st
+			}
+		}
+		if err := json.NewEncoder(w).Encode(resp); err != nil {
 			ps.logErrorf("failed to write stats response: %v", err)
 		}
 	}
@@ -834,6 +850,8 @@ func (ps *ProductionServer) circuitBreakerHandler() http.HandlerFunc {
 		}
 		stats := map[string]interface{}{
 			"enabled": true,
+			"state":   ps.CircuitBreaker.State().String(),
+			"primary": ps.CircuitBreaker.Stats(),
 		}
 		w.Header().Set("Content-Type", "application/json")
 		if err := json.NewEncoder(w).Encode(stats); err != nil {

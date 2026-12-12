@@ -59,7 +59,12 @@ func (c *MySQLClient) handleLoadDataLocal(sql string, ld *query.LoadDataStmt) er
 	}()
 	ctx, cancel := c.queryContext()
 	defer cancel()
-	result, err := c.engineDB().Exec(engine.WithLoadDataReader(ctx, pr), sql)
+	var result engine.Result
+	err := c.execWithGuard(sql, func() error {
+		var eerr error
+		result, eerr = c.engineDB().Exec(engine.WithLoadDataReader(ctx, pr), sql)
+		return eerr
+	})
 	_ = pr.Close() // a statement that stopped early: the reader drains
 	if terr := <-transfer; terr != nil {
 		return terr // the connection broke mid-transfer
@@ -85,6 +90,9 @@ func (c *MySQLClient) readInfilePacket() ([]byte, error) {
 	c.sequence = header[3]
 	if length == 0 {
 		return nil, nil
+	}
+	if maxPkt := c.server.maxPacket(); maxPkt > 0 && length > maxPkt {
+		return nil, fmt.Errorf("LOCAL INFILE packet size %d exceeds max_allowed_packet (%d)", length, maxPkt)
 	}
 	payload := make([]byte, length)
 	if _, err := io.ReadFull(c.reader, payload); err != nil {
