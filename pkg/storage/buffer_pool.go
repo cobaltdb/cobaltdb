@@ -132,10 +132,15 @@ func (p *CachedPage) IsPinned() bool {
 	return atomic.LoadInt32(&p.pinned) > 0
 }
 
+type pageLoad struct {
+	done chan struct{}
+}
+
 // BufferPool manages cached pages in memory
 type BufferPool struct {
 	capacity   int                    // max pages in cache
 	pages      map[uint32]*CachedPage // pageID -> cached page
+	loading    map[uint32]*pageLoad   // pageID -> in-flight disk load (under mu)
 	lru        *list.List             // LRU eviction list
 	mu         sync.RWMutex
 	backend    Backend
@@ -161,6 +166,11 @@ type BufferPool struct {
 	// Public page writes hold a read lock; disposal holds the write lock.
 	// When both locks are needed, acquire mu before flushLifecycleMu.
 	flushLifecycleMu sync.RWMutex
+
+	// pageWriteGate synchronizes multi-page tree updates (shared lock) with
+	// consistent-image flushes/checkpoints (exclusive lock) per BufferPool so
+	// checkpoints on one database do not stall writers on another database.
+	pageWriteGate sync.RWMutex
 
 	// Background flusher
 	flushInterval time.Duration
@@ -250,86 +260,129 @@ func (bp *BufferPool) GetPage(pageID uint32) (*CachedPage, error) {
 	}
 
 	// Note: pageID 0 is valid (it's the meta page)
-
-	// Fast path: check if page is in cache
-	bp.mu.RLock()
-	if bp.closed {
-		bp.mu.RUnlock()
-		return nil, ErrBufferPoolClosed
-	}
-	if p, ok := bp.pages[pageID]; ok {
-		// Pin while still holding the read lock. evict() runs under the write
-		// lock, so a pin taken here is always visible to it. Pinning after
-		// releasing the lock would open a window where a concurrent evict()
-		// sees the page unpinned, removes it, and recycles its data buffer via
-		// putPageData — leaving two live pages aliasing one buffer.
-		p.Pin()
-		bp.mu.RUnlock()
-		bp.touchLRU(p)
-		bp.stats.recordHit()
-		return p, nil
-	}
-	bp.mu.RUnlock()
-
-	// Slow path: load from disk
-	bp.stats.recordMiss()
-	bufferPoolSlowPathHook()
-	bp.mu.Lock()
-	if bp.closed {
-		bp.mu.Unlock()
-		return nil, ErrBufferPoolClosed
-	}
-
-	// Double-check after acquiring write lock
-	if p, ok := bp.pages[pageID]; ok {
-		bp.touchLRUUnsafe(p)
-		p.Pin()
-		bp.mu.Unlock()
-		bp.stats.recordHit()
-		return p, nil
-	}
-
-	// Evict if at capacity
-	if err := bp.makeRoom(); err != nil {
-		bp.mu.Unlock()
-		return nil, err
-	}
-
-	// Read page from disk. ReadFullAt fully overwrites the buffer (or errors,
-	// in which case the buffer is returned to the pool), so skip the zeroing.
-	data := getPageDataNoZero()
-	offset := int64(pageID) * int64(PageSize)
-	start := time.Now()
-	_, err := ReadFullAt(bp.backend, data, offset)
-	readTime := time.Since(start)
-	if err != nil {
-		putPageData(data)
-		bp.mu.Unlock()
-		return nil, fmt.Errorf("failed to read page %d: %w", pageID, err)
-	}
-	if pageID != 0 {
-		err := validatePageHeader(data, pageID)
-		if err == nil {
-			err = verifyPageChecksum(data, pageID)
+	for {
+		// Fast path: check if page is in cache
+		bp.mu.RLock()
+		if bp.closed {
+			bp.mu.RUnlock()
+			return nil, ErrBufferPoolClosed
 		}
-		if err != nil {
+		if p, ok := bp.pages[pageID]; ok {
+			// Pin while still holding the read lock. evict() runs under the write
+			// lock, so a pin taken here is always visible to it. Pinning after
+			// releasing the lock would open a window where a concurrent evict()
+			// sees the page unpinned, removes it, and recycles its data buffer via
+			// putPageData — leaving two live pages aliasing one buffer.
+			p.Pin()
+			bp.mu.RUnlock()
+			bp.touchLRU(p)
+			bp.stats.recordHit()
+			return p, nil
+		}
+		bp.mu.RUnlock()
+
+		// Slow path: coordinate per-page single-flight load so disk I/O and
+		// checksum verification run outside bp.mu, allowing concurrent cache
+		// hits and parallel misses on other pages.
+		bp.stats.recordMiss()
+		bufferPoolSlowPathHook()
+
+		bp.mu.Lock()
+		if bp.closed {
+			bp.mu.Unlock()
+			return nil, ErrBufferPoolClosed
+		}
+
+		// Double-check after acquiring write lock
+		if p, ok := bp.pages[pageID]; ok {
+			bp.touchLRUUnsafe(p)
+			p.Pin()
+			bp.mu.Unlock()
+			bp.stats.recordHit()
+			return p, nil
+		}
+
+		// If another goroutine is already reading this page from disk, wait for
+		// it to finish and retry (prevents duplicate I/O and stale-read races).
+		if existingLoad, ok := bp.loading[pageID]; ok {
+			bp.mu.Unlock()
+			<-existingLoad.done
+			continue
+		}
+
+		if bp.loading == nil {
+			bp.loading = make(map[uint32]*pageLoad)
+		}
+		load := &pageLoad{done: make(chan struct{})}
+		bp.loading[pageID] = load
+
+		// Acquire flushLifecycleMu.RLock while still holding bp.mu to respect
+		// the global lock order (mu -> flushLifecycleMu) and prevent Close/
+		// DiscardAll from tearing down bp.backend while ReadFullAt runs.
+		bp.flushLifecycleMu.RLock()
+		bp.mu.Unlock()
+
+		// Read page from disk outside bp.mu. ReadFullAt fully overwrites the
+		// buffer (or errors, in which case the buffer is returned to the pool).
+		data := getPageDataNoZero()
+		offset := int64(pageID) * int64(PageSize)
+		start := time.Now()
+		_, readErr := ReadFullAt(bp.backend, data, offset)
+		readTime := time.Since(start)
+		// Release flushLifecycleMu BEFORE re-acquiring bp.mu so we never invert
+		// lock order with Close()/DiscardAll().
+		bp.flushLifecycleMu.RUnlock()
+
+		var loadErr error
+		if readErr != nil {
+			loadErr = fmt.Errorf("failed to read page %d: %w", pageID, readErr)
+		} else if pageID != 0 {
+			loadErr = validatePageHeader(data, pageID)
+			if loadErr == nil {
+				loadErr = verifyPageChecksum(data, pageID)
+			}
+		}
+
+		bp.mu.Lock()
+		delete(bp.loading, pageID)
+		close(load.done)
+
+		if loadErr != nil {
+			putPageData(data)
+			bp.mu.Unlock()
+			return nil, loadErr
+		}
+		if bp.closed {
+			putPageData(data)
+			bp.mu.Unlock()
+			return nil, ErrBufferPoolClosed
+		}
+		if p, ok := bp.pages[pageID]; ok {
+			putPageData(data)
+			bp.touchLRUUnsafe(p)
+			p.Pin()
+			bp.mu.Unlock()
+			bp.stats.recordHit()
+			return p, nil
+		}
+		if err := bp.makeRoom(); err != nil {
 			putPageData(data)
 			bp.mu.Unlock()
 			return nil, err
 		}
-	}
-	bp.stats.recordRead(readTime)
 
-	page := &CachedPage{
-		id:     pageID,
-		data:   data,
-		dirty:  0, // atomic: 0 = clean
-		pinned: 1,
+		bp.stats.recordRead(readTime)
+		page := &CachedPage{
+			id:     pageID,
+			data:   data,
+			dirty:  0, // atomic: 0 = clean
+			pinned: 1,
+		}
+		bp.pages[pageID] = page
+		page.lruElem = bp.lru.PushFront(page)
+		bp.mu.Unlock()
+		return page, nil
 	}
-	bp.pages[pageID] = page
-	page.lruElem = bp.lru.PushFront(page)
-	bp.mu.Unlock()
-	return page, nil
 }
 
 // NewPage allocates a new page

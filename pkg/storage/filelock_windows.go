@@ -20,3 +20,14 @@ func lockFileExclusive(fd uintptr) error {
 	}
 	return err
 }
+
+func lockFileShared(fd uintptr) error {
+	ol := new(windows.Overlapped)
+	err := windows.LockFileEx(windows.Handle(fd),
+		windows.LOCKFILE_FAIL_IMMEDIATELY,
+		0, 1, 0, ol)
+	if errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
+		return errFileLocked
+	}
+	return err
+}

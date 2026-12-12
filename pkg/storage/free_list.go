@@ -194,7 +194,7 @@ func SetRegistryPage(backend Backend, id uint32) error {
 // writes paused; for code that ends a journal epoch without
 // flushConsistentImage (closing a database without a WAL).
 func PersistFreeList(bp *BufferPool) error {
-	defer PausePageWrites()()
+	defer bp.PausePageWrites()()
 	return bp.persistFreeList()
 }
 

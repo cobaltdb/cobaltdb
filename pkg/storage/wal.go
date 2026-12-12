@@ -371,6 +371,64 @@ func OpenWAL(path string) (*WAL, error) {
 	return wal, nil
 }
 
+// WALHasUncheckpointedRecords inspects path strictly read-only (os.O_RDONLY)
+// and reports whether the WAL contains records after its latest checkpoint
+// marker (or a torn/corrupted tail that requires read-write recovery).
+// Absent, empty, or cleanly checkpointed WAL files return (false, nil).
+func WALHasUncheckpointedRecords(path string, c cipher.AEAD) (bool, error) {
+	cleanPath := filepath.Clean(path)
+	if err := rejectStoragePathSymlinkComponents(filepath.Dir(cleanPath), "WAL directory"); err != nil {
+		return false, err
+	}
+	info, statErr := storageFSOps.lstat(cleanPath)
+	if statErr != nil {
+		if os.IsNotExist(statErr) {
+			return false, nil
+		}
+		return false, fmt.Errorf("failed to stat WAL file: %w", statErr)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return false, fmt.Errorf("WAL file must not be a symlink: %s", cleanPath)
+	}
+	if !info.Mode().IsRegular() {
+		return false, fmt.Errorf("WAL file must be a regular file: %s", cleanPath)
+	}
+	if info.Size() == 0 {
+		return false, nil
+	}
+
+	// #nosec G304 -- Path is validated above.
+	file, err := walOpenFile(cleanPath, os.O_RDONLY, 0)
+	if err != nil {
+		return false, fmt.Errorf("failed to open WAL read-only: %w", err)
+	}
+	defer file.Close()
+
+	w := &WAL{
+		file:   file,
+		path:   cleanPath,
+		cipher: c,
+	}
+	reader := bufio.NewReader(file)
+	var headerBuf [walHeaderSize]byte
+	var lastLSN, lastCheckpoint uint64
+	for {
+		record, _, err := w.readRecord(reader, headerBuf[:])
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			// Torn tail or corrupted record requires read-write recovery.
+			return true, nil
+		}
+		lastLSN = record.LSN
+		if record.Type == WALCheckpoint {
+			lastCheckpoint = record.LSN
+		}
+	}
+	return lastLSN > lastCheckpoint, nil
+}
+
 // readLSN scans the WAL file to find the last LSN
 func (w *WAL) readLSN() error {
 	if w.file == nil {
@@ -1445,7 +1503,7 @@ func (w *WAL) Checkpoint(bp *BufferPool) error {
 		}
 		return committed(err)
 	}
-	w.bufWriter = bufio.NewWriter(w.file)
+	w.bufWriter = bufio.NewWriterSize(w.file, 1024*1024)
 
 	// 4. Write the checkpoint through the normal append path so encrypted
 	// control records receive the same AEAD authentication as data records.
@@ -1577,11 +1635,11 @@ func (w *WAL) CheckpointBefore(bp *BufferPool, mark WALMark) error {
 	// #nosec G304 -- the validated WAL path.
 	f, err := walOpenFile(w.path, os.O_RDWR, 0600)
 	if err != nil {
-		return errors.Join(renameErr, fmt.Errorf("reopen WAL: %w", err))
+		return errors.Join(renameErr, w.failLocked(fmt.Errorf("reopen WAL: %w", err)))
 	}
 	if _, err := f.Seek(0, io.SeekEnd); err != nil {
 		_ = f.Close()
-		return errors.Join(renameErr, fmt.Errorf("reopen WAL: %w", err))
+		return errors.Join(renameErr, w.failLocked(fmt.Errorf("reopen WAL: %w", err)))
 	}
 	w.file = f
 	w.bufWriter = bufio.NewWriterSize(f, 1024*1024)
@@ -1592,9 +1650,18 @@ func (w *WAL) CheckpointBefore(bp *BufferPool, mark WALMark) error {
 }
 
 // Recover replays WAL records after a crash.  Physical records (PageID > 0)
-// are applied directly to the buffer pool; logical records (PageID == 0) are
-// buffered in w.replayOps for catalog-level replay after catalog init.
-func (w *WAL) Recover(bp *BufferPool) (recoveryErr error) {
+// Recover replays all committed transactions from the WAL into bp.
+// Physical records (PageID != 0) are applied directly to the buffer pool;
+// logical records (PageID == 0) are buffered in w.replayOps for catalog-level
+// replay after catalog init.
+func (w *WAL) Recover(bp *BufferPool) error {
+	return w.RecoverUpTo(bp, 0)
+}
+
+// RecoverUpTo replays committed transactions from the WAL whose commit LSN is
+// at most maxLSN (when maxLSN == 0, all committed transactions are replayed).
+// This enables LSN-targeted point-in-time recovery (PITR).
+func (w *WAL) RecoverUpTo(bp *BufferPool, maxLSN uint64) (recoveryErr error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
@@ -1626,7 +1693,7 @@ func (w *WAL) Recover(bp *BufferPool) (recoveryErr error) {
 	}
 	var headerBuf [walHeaderSize]byte // reusable header buffer across readRecord calls
 
-	// Read all records
+	// Read all records up to maxLSN (if set)
 	var lastCheckpointLSN uint64
 	for {
 		record, _, err := w.readRecord(reader, headerBuf[:])
@@ -1638,6 +1705,12 @@ func (w *WAL) Recover(bp *BufferPool) (recoveryErr error) {
 				return ErrWALCorrupted
 			}
 			return fmt.Errorf("failed to read WAL record: %w", err)
+		}
+
+		// Stop at the requested PITR LSN ceiling; transactions committed after
+		// maxLSN remain unapplied in pendingTxns.
+		if maxLSN > 0 && record.LSN > maxLSN {
+			break
 		}
 
 		// Track the latest checkpoint
@@ -1810,7 +1883,7 @@ func (w *WAL) CheckpointLSN() uint64 {
 // file holds a consistent image. It runs before the WAL is truncated, so a
 // crash in between rolls back to nothing older than what the WAL covers.
 func flushConsistentImage(bp *BufferPool) error {
-	defer PausePageWrites()()
+	defer bp.PausePageWrites()()
 	if err := bp.persistFreeList(); err != nil {
 		return fmt.Errorf("failed to write the free list: %w", err)
 	}

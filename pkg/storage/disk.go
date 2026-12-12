@@ -19,8 +19,13 @@ type DiskBackend struct {
 	journal *rollbackJournal
 	// failure, once set, refuses every later write: the journal's state
 	// on disk is unknown (failWritesLocked, journal.go).
-	failure error
+	failure  error
+	readOnly bool
 }
+
+// ErrReadOnlyBackend is returned when WriteAt or Truncate is called on a
+// backend opened with OpenDiskReadOnly.
+var ErrReadOnlyBackend = errors.New("storage backend is read-only")
 
 type diskFile interface {
 	diskAtWriter
@@ -134,6 +139,68 @@ func OpenDisk(path string) (*DiskBackend, error) {
 	}, nil
 }
 
+// OpenDiskReadOnly opens an existing database file with os.O_RDONLY and a
+// shared advisory lock so multiple read-only readers can access chmod 0444
+// files or read-only mounts concurrently without mutating disk state.
+func OpenDiskReadOnly(path string) (*DiskBackend, error) {
+	cleanPath := filepath.Clean(path)
+	if err := rejectStoragePathSymlinkComponents(filepath.Dir(cleanPath), "database directory"); err != nil {
+		return nil, err
+	}
+	info, statErr := storageFSOps.lstat(cleanPath)
+	if statErr != nil {
+		return nil, fmt.Errorf("failed to stat file: %w", statErr)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("database file must not be a symlink: %s", cleanPath)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("database file must be a regular file: %s", cleanPath)
+	}
+
+	// #nosec G304 -- Path is validated above.
+	file, err := diskOpenFile(cleanPath, os.O_RDONLY, 0)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open file read-only: %w", err)
+	}
+
+	stat, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		return nil, fmt.Errorf("failed to stat file: %w", err)
+	}
+	if !stat.Mode().IsRegular() {
+		_ = file.Close()
+		return nil, fmt.Errorf("database file must be a regular file: %s", cleanPath)
+	}
+	if !storageFSOps.sameFile(info, stat) {
+		_ = file.Close()
+		return nil, fmt.Errorf("database file changed while opening: %s", cleanPath)
+	}
+	if fdFile, ok := file.(interface{ Fd() uintptr }); ok {
+		if err := lockFileShared(fdFile.Fd()); err != nil {
+			_ = file.Close()
+			if errors.Is(err, errFileLocked) {
+				return nil, fmt.Errorf("%w: %s", errFileLocked, cleanPath)
+			}
+			return nil, fmt.Errorf("failed to lock database file: %w", err)
+		}
+	}
+	// Refuse opening read-only if an unrecovered rollback journal exists:
+	// rolling back interrupted writes requires read-write recovery first.
+	if jInfo, jErr := os.Stat(JournalPath(cleanPath)); jErr == nil && jInfo.Size() > 0 {
+		_ = file.Close()
+		return nil, fmt.Errorf("cannot open read-only: database %s has an unrecovered rollback journal; open read-write first to recover", cleanPath)
+	}
+
+	return &DiskBackend{
+		file:     file,
+		filePath: cleanPath,
+		fileSize: stat.Size(),
+		readOnly: true,
+	}, nil
+}
+
 func syncDiskParentDir(path string) error {
 	// filepath.Dir of a cleaned path never returns "" for a non-empty input.
 	dir := filepath.Dir(path)
@@ -200,6 +267,9 @@ func (d *DiskBackend) WriteAt(buf []byte, offset int64) (int, error) {
 	if d.file == nil {
 		return 0, ErrBackendClosed
 	}
+	if d.readOnly {
+		return 0, ErrReadOnlyBackend
+	}
 	if d.failure != nil {
 		return 0, d.failure
 	}
@@ -262,6 +332,9 @@ func (d *DiskBackend) Sync() error {
 	if d.file == nil {
 		return ErrBackendClosed
 	}
+	if d.readOnly {
+		return nil
+	}
 	if d.failure != nil {
 		return d.failure
 	}
@@ -291,6 +364,9 @@ func (d *DiskBackend) Truncate(size int64) error {
 	if d.file == nil {
 		return ErrBackendClosed
 	}
+	if d.readOnly {
+		return ErrReadOnlyBackend
+	}
 	if d.failure != nil {
 		return d.failure
 	}
@@ -318,6 +394,12 @@ func (d *DiskBackend) Close() error {
 
 	if d.file == nil {
 		return nil
+	}
+
+	if d.readOnly {
+		closeErr := d.file.Close()
+		d.file = nil
+		return closeErr
 	}
 
 	pendErr := d.flushPendingLocked()

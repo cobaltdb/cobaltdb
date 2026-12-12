@@ -437,11 +437,22 @@ func PersistSalt(dbPath string, salt []byte) error {
 // LoadSalt reads a previously persisted salt from the sidecar file.
 // Returns nil without error if the file does not exist.
 func LoadSalt(dbPath string) ([]byte, error) {
+	return loadSalt(dbPath, false)
+}
+
+// LoadSaltReadOnly reads a previously persisted salt from the sidecar file
+// without calling Chmod, so encrypted databases on read-only mounts or
+// chmod 0444 files can be opened strictly read-only.
+func LoadSaltReadOnly(dbPath string) ([]byte, error) {
+	return loadSalt(dbPath, true)
+}
+
+func loadSalt(dbPath string, readOnly bool) ([]byte, error) {
 	saltPath, err := saltSidecarPath(dbPath)
 	if err != nil {
 		return nil, err
 	}
-	data, err := readSaltFile(saltPath)
+	data, err := readSaltFileMode(saltPath, readOnly)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
@@ -460,11 +471,11 @@ func LoadSalt(dbPath string) ([]byte, error) {
 	if len(salt) == 0 {
 		return nil, ErrInvalidSalt
 	}
-	// readSaltFile caps the payload at maxEncryptionSaltBytes.
+	// readSaltFileMode caps the payload at maxEncryptionSaltBytes.
 	return salt, nil
 }
 
-func readSaltFile(path string) ([]byte, error) {
+func readSaltFileMode(path string, readOnly bool) ([]byte, error) {
 	path = filepath.Clean(path)
 	info, err := storageFSOps.lstat(path)
 	if err != nil {
@@ -499,8 +510,10 @@ func readSaltFile(path string) ([]byte, error) {
 	if !storageFSOps.sameFile(info, openedInfo) {
 		return nil, fmt.Errorf("salt file changed while opening: %s", path)
 	}
-	if err := file.Chmod(0600); err != nil {
-		return nil, err
+	if !readOnly {
+		if err := file.Chmod(0600); err != nil {
+			return nil, err
+		}
 	}
 	data, err := io.ReadAll(io.LimitReader(file, maxSaltFileBytes+1))
 	if err != nil {

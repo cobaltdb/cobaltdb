@@ -17,3 +17,14 @@ func lockFileExclusive(fd uintptr) error {
 	}
 	return err
 }
+
+// lockFileShared takes a non-blocking shared advisory lock on fd so multiple
+// read-only openers can coexist while still refusing concurrent read-write
+// ownership.
+func lockFileShared(fd uintptr) error {
+	err := syscall.Flock(int(fd), syscall.LOCK_SH|syscall.LOCK_NB)
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		return errFileLocked
+	}
+	return err
+}
