@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A single-table `SELECT` with `LAG`, `LEAD`, `FIRST_VALUE`, `LAST_VALUE`
+  or `NTH_VALUE` window functions sent to a MySQL client no longer holds
+  every row in memory: like ranking and aggregate windows, the rows are
+  sorted by their window keys through the external sort and the values
+  are set as they go out (`LEAD` holds the next n rows, n at most 4096;
+  `FIRST_VALUE`, `LAST_VALUE` and `NTH_VALUE` without a frame, offsets and
+  row numbers as integer literals). On 1M rows, `SELECT id, LAG(c) OVER
+  (ORDER BY k) FROM t` went from 837 MB to 188 MB and from 4.0 s to
+  2.4 s, and a `FIRST_VALUE`/`LAST_VALUE` pair over 1,000 partitions from
+  939 MB to 174 MB.
+
 - `UNION`, `INTERSECT`, `EXCEPT` and `SELECT DISTINCT` over large results
   use less memory to remember the rows they have met. Each row's key is
   found through a compact hash table (about 15 bytes a key, where a Go

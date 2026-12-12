@@ -17,9 +17,10 @@ import (
 // evaluation gives, in its order: partitions with NULLs, several
 // partition columns, case-insensitive and DATETIME partitions, ENUM,
 // DECIMAL and DOUBLE keys, DESC, ties in scan order, OVER (), named
-// windows, WHERE, LIMIT and OFFSET; shapes it does not take (other
-// functions, two windows, expression keys, ORDER BY) are evaluated in
-// memory as before. The scratch file goes with the statement.
+// windows, WHERE, LIMIT and OFFSET; aggregates, LAG, LEAD, FIRST_VALUE,
+// LAST_VALUE and NTH_VALUE too; shapes it does not take (NTILE, frames
+// of value functions, offsets past maxWindowStreamShift, two windows)
+// are evaluated in memory as before. The scratch file goes with the statement.
 func TestRankingWindowsStream(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "w.db")
 	db, err := Open(path, DefaultOptions())
@@ -91,9 +92,26 @@ func TestRankingWindowsStream(t *testing.T) {
 		"SELECT id, ROW_NUMBER() OVER (ORDER BY v) FROM w ORDER BY 2 DESC LIMIT 4500",
 		"SELECT id, p FROM w ORDER BY ROW_NUMBER() OVER (PARTITION BY p ORDER BY id DESC), id",
 		"SELECT id, COUNT(*) OVER (PARTITION BY e) AS c FROM w WHERE id % 3 <> 1 ORDER BY dt DESC, c",
+		// LAG and LEAD (defaults evaluated on the row itself, offsets up
+		// to maxWindowStreamShift, frames ignored), FIRST_VALUE,
+		// LAST_VALUE and NTH_VALUE, alone and with aggregates.
+		"SELECT id, LAG(v) OVER (ORDER BY v) FROM w",
+		"SELECT id, p, LAG(v, 3, -1) OVER (PARTITION BY p ORDER BY id), LEAD(v, 2, id * 10) OVER (PARTITION BY p ORDER BY id) FROM w",
+		"SELECT id, LEAD(s) OVER x, LEAD(v, 0) OVER x, LAG(e, 0) OVER x FROM w WINDOW x AS (PARTITION BY e ORDER BY dt DESC, id)",
+		"SELECT id, LEAD(d, 7) OVER x, LAG(d, 5) OVER x, SUM(v) OVER x, RANK() OVER x FROM w WINDOW x AS (PARTITION BY p % 3 ORDER BY v)",
+		"SELECT id, FIRST_VALUE(s) OVER x, LAST_VALUE(s) OVER x, NTH_VALUE(id, 3) OVER x FROM w WINDOW x AS (PARTITION BY p ORDER BY v)",
+		"SELECT id, LAST_VALUE(id) OVER (PARTITION BY e), NTH_VALUE(dt, 1500) OVER (PARTITION BY e), FIRST_VALUE(f) OVER (PARTITION BY e) FROM w",
+		"SELECT id, LEAD(id, 4096) OVER (ORDER BY id), LAG(id, 4096, 0) OVER (ORDER BY id) FROM w",
+		"SELECT id, LAG(v) OVER (ORDER BY v ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM w",
+		"SELECT id, LEAD(v, 3) OVER (ORDER BY v DESC) FROM w LIMIT 50 OFFSET 2000",
+		"SELECT id, LAG(id) OVER (PARTITION BY p ORDER BY v) AS l FROM w ORDER BY l DESC, id",
+		"SELECT id, LAST_VALUE(v) OVER (PARTITION BY p ORDER BY v DESC), NTH_VALUE(v, 40) OVER (PARTITION BY p ORDER BY v DESC) FROM w",
+		"SELECT id, LEAD(v + 1, 1, NULL) OVER (PARTITION BY s), LAST_VALUE(v) OVER (PARTITION BY s) FROM w WHERE id % 4 = 1",
 	}
 	inMemory := []string{
-		"SELECT id, LAG(v) OVER (ORDER BY v) FROM w",
+		"SELECT id, LEAD(v, 5000) OVER (ORDER BY id) FROM w",
+		"SELECT id, FIRST_VALUE(v) OVER (ORDER BY id ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) FROM w",
+		"SELECT id, NTILE(4) OVER (ORDER BY id) FROM w",
 		"SELECT id, ROW_NUMBER() OVER (ORDER BY v), RANK() OVER (ORDER BY s) FROM w",
 		"SELECT id, SUM(v) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM w",
 		"SELECT id, SUM(v) OVER (PARTITION BY RAND() > 2) FROM w",

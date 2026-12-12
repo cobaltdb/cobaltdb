@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync/atomic"
 
@@ -41,6 +42,17 @@ import (
 // expressions without subqueries or variables (storedExprViolation)
 // that name no window result: evalWindowExprOnRow evaluates them on the
 // table row, as the in-memory pass does.
+//
+// LAG, LEAD (an offset literal of at most maxWindowStreamShift, any
+// frame), FIRST_VALUE, LAST_VALUE and NTH_VALUE (a literal row number;
+// no frame) stream as well: each row also carries the function's
+// argument (and LAG/LEAD's default, evaluated on the row itself, as
+// evalWindowOffsetFunc does). FIRST_VALUE and LAG read the partition's
+// first value and the last n values as the rows pass (windowStreamShift);
+// LAST_VALUE and NTH_VALUE are held with the peer group like the
+// aggregates; LEAD rows wait in a queue of n rows for the row n ahead,
+// and the queue's rows take the default when their partition ends. SELECT
+// id, LAG(c) OVER (ORDER BY k) over 1M rows peaked at 826 MB.
 
 var windowStreamOff atomic.Bool
 
@@ -60,6 +72,7 @@ type windowStream struct {
 	cols   []int             // select positions of the ranking functions
 	funcs  []string          // ROW_NUMBER, RANK or DENSE_RANK
 	aggs   []*windowStreamAgg
+	shifts []*windowStreamShift
 	width  int // select columns; the keys follow them, then the arguments
 	pFolds []foldKind
 	oFolds []foldKind
@@ -75,6 +88,28 @@ type windowStream struct {
 	spilling       bool      // the group's rows are in the spool
 	noSpool        bool      // no scratch files
 	one            [][]interface{}
+	leadQ          [][]interface{} // rows waiting for their LEAD values
+	leadPart       string          // the partition of leadQ's rows
+	maxLead        int             // the largest LEAD offset
+	lead           bool            // a LEAD function (maxLead may be 0)
+}
+
+// maxWindowStreamShift bounds a streamed LAG/LEAD offset: LEAD holds that
+// many rows, LAG that many values.
+const maxWindowStreamShift = 4096
+
+// windowStreamShift is a LAG, LEAD or FIRST_VALUE function of a streamed
+// window: its argument and default are the extended row's values at
+// at and at+1.
+type windowStreamShift struct {
+	col   int    // select position
+	fn    string // LAG, LEAD or FIRST_VALUE
+	n     int    // the offset
+	arg   query.Expression
+	def   query.Expression // LAG/LEAD's default, or nil
+	at    int
+	ring  []interface{} // LAG: the partition's last n+1 values
+	first interface{}   // FIRST_VALUE: the partition's first value
 }
 
 // windowStreamAgg is one aggregate window function of a streamed window.
@@ -87,7 +122,8 @@ type windowStreamAgg struct {
 	proto sumAccumulator
 	acc   sumAccumulator
 	count int64
-	ext   interface{} // MIN/MAX so far
+	ext   interface{} // MIN/MAX so far; LAST_VALUE's, NTH_VALUE's value
+	nth   int64       // NTH_VALUE's row number
 }
 
 func (a *windowStreamAgg) reset() {
@@ -118,6 +154,12 @@ func (a *windowStreamAgg) add(v interface{}) {
 		if v != nil && (a.ext == nil || minMaxCompare(a.fold, v, a.ext) > 0) {
 			a.ext = v
 		}
+	case "LAST_VALUE":
+		a.ext = v
+	case "NTH_VALUE":
+		if a.count++; a.count == a.nth {
+			a.ext = v
+		}
 	}
 }
 
@@ -131,7 +173,23 @@ func (a *windowStreamAgg) value() interface{} {
 	case "AVG":
 		return a.acc.average(a.count)
 	}
-	return a.ext
+	return a.ext // NTH_VALUE: NULL until the frame reaches the nth row
+}
+
+// windowLiteralInt returns the value of an integer literal (a window
+// function's offset or row number), or false.
+func windowLiteralInt(e query.Expression) (int64, bool) {
+	lit, ok := e.(*query.NumberLiteral)
+	if !ok || lit.Raw == "" {
+		return 0, false
+	}
+	for i := 0; i < len(lit.Raw); i++ {
+		if lit.Raw[i] < '0' || lit.Raw[i] > '9' {
+			return 0, false
+		}
+	}
+	n, err := strconv.ParseInt(lit.Raw, 10, 64)
+	return n, err == nil
 }
 
 // windowStreamFor returns the streamed evaluation of stmt's windows, or
@@ -173,12 +231,46 @@ func (c *Catalog) windowStreamFor(stmt *query.SelectStmt, selectCols []selectCol
 				a.arg = we.Args[0]
 			}
 			ws.aggs = append(ws.aggs, a)
+		case "LAST_VALUE", "NTH_VALUE":
+			a := &windowStreamAgg{col: i, fn: we.Function}
+			if we.Frame != nil || len(we.Args) != map[string]int{"LAST_VALUE": 1, "NTH_VALUE": 2}[we.Function] {
+				return nil
+			}
+			if a.fn == "NTH_VALUE" {
+				n, ok := windowLiteralInt(we.Args[1])
+				if !ok || n < 1 {
+					return nil
+				}
+				a.nth = n
+			}
+			a.arg = we.Args[0]
+			ws.aggs = append(ws.aggs, a)
+		case "LAG", "LEAD", "FIRST_VALUE":
+			sh := &windowStreamShift{col: i, fn: we.Function, n: 1}
+			if len(we.Args) == 0 || len(we.Args) > 3 || (sh.fn == "FIRST_VALUE" && (len(we.Args) != 1 || we.Frame != nil)) {
+				return nil
+			}
+			sh.arg = we.Args[0]
+			if len(we.Args) >= 2 {
+				n, ok := windowLiteralInt(we.Args[1])
+				if !ok || n > maxWindowStreamShift {
+					return nil
+				}
+				sh.n = int(n)
+			}
+			if len(we.Args) == 3 {
+				sh.def = we.Args[2]
+			}
+			if sh.fn == "LEAD" {
+				ws.lead, ws.maxLead = true, max(ws.maxLead, sh.n)
+			}
+			ws.shifts = append(ws.shifts, sh)
 		default:
 			return nil
 		}
 		if ws.we == nil {
 			ws.we = we
-		} else if !sameWindowKeys(ws.we, we) || (len(ws.aggs) > 0 && we.Frame != nil) {
+		} else if !sameWindowKeys(ws.we, we) || (len(ws.aggs) > 0 && we.Frame != nil && we.Function != "LAG" && we.Function != "LEAD") {
 			return nil
 		}
 		windowNames[strings.ToLower(ci.name)] = true
@@ -206,6 +298,11 @@ func (c *Catalog) windowStreamFor(stmt *query.SelectStmt, selectCols []selectCol
 			a.fold = c.windowExprFolds(a.arg, selectCols, table)
 		}
 		a.reset()
+	}
+	for _, sh := range ws.shifts {
+		if !c.streamableWindowExpr(sh.arg, table, windowNames) || (sh.def != nil && !c.streamableWindowExpr(sh.def, table, windowNames)) {
+			return nil
+		}
 	}
 	for _, k := range windowOrderJSONKinds(ws.we, selectCols, table) {
 		if k != 0 {
@@ -313,11 +410,12 @@ func (c *Catalog) streamableWindowExpr(e query.Expression, table *TableDef, wind
 	return ok
 }
 
-// extend returns the result row followed by its window keys and its
-// aggregates' arguments, as evaluateWindowFunctions computes them.
+// extend returns the result row followed by its window keys, its
+// aggregates' arguments and its shifts' arguments and defaults, as
+// evaluateWindowFunctions computes them.
 func (ws *windowStream) extend(c *Catalog, row, fullRow []interface{}, selectCols []selectColInfo, table *TableDef, args []interface{}) []interface{} {
 	np, no := len(ws.we.PartitionBy), len(ws.we.OrderBy)
-	out := make([]interface{}, ws.width, ws.width+np+1+no+len(ws.aggs))
+	out := make([]interface{}, ws.width, ws.width+np+1+no+len(ws.aggs)+2*len(ws.shifts))
 	copy(out, row)
 	if np > 0 {
 		vals := make([]interface{}, np)
@@ -336,6 +434,14 @@ func (ws *windowStream) extend(c *Catalog, row, fullRow []interface{}, selectCol
 			v = c.evalWindowExprOnRow(a.arg, row, selectCols, table, args, fullRow)
 		}
 		out = append(out, v)
+	}
+	for _, sh := range ws.shifts {
+		sh.at = len(out)
+		var d interface{}
+		if sh.def != nil {
+			d = c.evalWindowExprOnRow(sh.def, row, selectCols, table, args, fullRow)
+		}
+		out = append(out, c.evalWindowExprOnRow(sh.arg, row, selectCols, table, args, fullRow), d)
 	}
 	return out
 }
@@ -374,6 +480,7 @@ func (ws *windowStream) order() *rowOrder {
 func (ws *windowStream) reset() {
 	ws.started, ws.part, ws.prev = false, "", nil
 	ws.held, ws.heldBytes, ws.spilling = nil, 0, false
+	ws.leadQ, ws.leadPart = nil, ""
 	ws.dropSpool()
 }
 
@@ -408,7 +515,7 @@ func (ws *windowStream) push(row []interface{}, out func([]interface{}) (bool, e
 		}
 	}
 	if newPeer && len(ws.aggs) > 0 {
-		if stop, err := ws.flush(out); stop || err != nil {
+		if stop, err := ws.flushGroup(out); stop || err != nil {
 			return stop, err
 		}
 	}
@@ -434,8 +541,29 @@ func (ws *windowStream) push(row []interface{}, out func([]interface{}) (bool, e
 			row[col] = ws.dense
 		}
 	}
+	for _, sh := range ws.shifts {
+		v := row[sh.at]
+		switch sh.fn {
+		case "FIRST_VALUE":
+			if ws.n == 1 {
+				sh.first = v
+			}
+			row[sh.col] = sh.first
+		case "LAG":
+			if sh.ring == nil {
+				sh.ring = make([]interface{}, sh.n+1)
+			}
+			pos := int(ws.n - 1)
+			sh.ring[pos%len(sh.ring)] = v
+			if pos >= sh.n {
+				row[sh.col] = sh.ring[(pos-sh.n)%len(sh.ring)]
+			} else {
+				row[sh.col] = row[sh.at+1]
+			}
+		}
+	}
 	if len(ws.aggs) == 0 {
-		return out(row)
+		return ws.emit(row, out)
 	}
 	vals := row[at+no:]
 	for i, a := range ws.aggs {
@@ -475,9 +603,68 @@ func (ws *windowStream) hold(row []interface{}) error {
 	return nil
 }
 
-// flush passes the held peer group's rows to out with the aggregates'
-// values.
+// emit passes a row on: at once, or, with LEAD functions, once the row
+// its largest offset reaches has come (or its partition ended).
+func (ws *windowStream) emit(row []interface{}, out func([]interface{}) (bool, error)) (bool, error) {
+	if !ws.lead {
+		return out(row)
+	}
+	part := ""
+	if np := len(ws.we.PartitionBy); np > 0 {
+		part, _ = row[ws.width+np].(string)
+	}
+	if len(ws.leadQ) > 0 && part != ws.leadPart {
+		if stop, err := ws.drainLead(out); stop || err != nil {
+			return stop, err
+		}
+	}
+	ws.leadPart = part
+	ws.leadQ = append(ws.leadQ, row)
+	pos := len(ws.leadQ) - 1
+	for _, sh := range ws.shifts {
+		if sh.fn == "LEAD" && pos >= sh.n {
+			ws.leadQ[pos-sh.n][sh.col] = row[sh.at]
+		}
+	}
+	if len(ws.leadQ) <= ws.maxLead {
+		return false, nil
+	}
+	front := ws.leadQ[0]
+	ws.leadQ[0] = nil
+	ws.leadQ = ws.leadQ[1:]
+	return out(front)
+}
+
+// drainLead passes the queued rows on, those whose LEAD row is past the
+// partition's end with their defaults.
+func (ws *windowStream) drainLead(out func([]interface{}) (bool, error)) (bool, error) {
+	q := ws.leadQ
+	ws.leadQ = nil
+	for i, row := range q {
+		for _, sh := range ws.shifts {
+			if sh.fn == "LEAD" && i+sh.n >= len(q) {
+				row[sh.col] = row[sh.at+1]
+			}
+		}
+		if stop, err := out(row); stop || err != nil {
+			return stop, err
+		}
+	}
+	return false, nil
+}
+
+// flush passes every row still held on: the peer group's, then those
+// waiting for LEAD values (the end of the rows).
 func (ws *windowStream) flush(out func([]interface{}) (bool, error)) (bool, error) {
+	if stop, err := ws.flushGroup(out); stop || err != nil {
+		return stop, err
+	}
+	return ws.drainLead(out)
+}
+
+// flushGroup passes the held peer group's rows on with the aggregates'
+// values.
+func (ws *windowStream) flushGroup(out func([]interface{}) (bool, error)) (bool, error) {
 	if len(ws.aggs) == 0 {
 		return false, nil
 	}
@@ -489,7 +676,7 @@ func (ws *windowStream) flush(out func([]interface{}) (bool, error)) (bool, erro
 		for i, a := range ws.aggs {
 			row[a.col] = vals[i]
 		}
-		return out(row)
+		return ws.emit(row, out)
 	}
 	spilled := ws.spilling
 	held := ws.held

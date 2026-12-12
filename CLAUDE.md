@@ -2253,7 +2253,16 @@ The main mutex can become a bottleneck under high concurrency. Consider:
   the ranks and holds each peer group (the partition without ORDER BY)
   until it ends, in a scratch-file `rowSpool` past `sortSpillBytes`
   (`WindowGroupSpillCount`), giving its rows the aggregates' values as
-  `evalWindowAggFunc` computes them; `SetWindowStreaming`,
+  `evalWindowAggFunc` computes them. LAG/LEAD (offset an integer literal
+  up to `maxWindowStreamShift`, any frame) and frame-less
+  FIRST_VALUE/LAST_VALUE/NTH_VALUE (literal row number) stream too: the
+  row also carries each one's argument and LAG/LEAD's default, evaluated
+  on the row itself (`windowStreamShift.at`); FIRST_VALUE and LAG
+  (a ring of n+1 values) are set in `push`, LAST_VALUE and NTH_VALUE
+  ride the peer group hold as aggregates, and LEAD rows wait in
+  `windowStream.leadQ` (`emit`, n rows) for the row n ahead, taking the
+  default when their partition ends (`drainLead`; `flush` at the end of
+  the rows, `flushGroup` per peer group); `SetWindowStreaming`,
   `TestRankingWindowsStream`.
   `Rows.Streamed`
   results carry only a count (`rowCount`: FOUND_ROWS, audit).
