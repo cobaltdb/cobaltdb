@@ -18,15 +18,8 @@ type VersionedValue struct {
 	Prev    *VersionedValue
 }
 
-// versionValuePool recycles VersionedValue structs to eliminate one heap
-// allocation per MVCC commit.
+// versionValuePool recycles VersionedValue structs when VersionStore is used.
 var versionValuePool = sync.Pool{New: func() interface{} { return &VersionedValue{} }}
-
-func init() {
-	for i := 0; i < 1024; i++ {
-		versionValuePool.Put(&VersionedValue{})
-	}
-}
 
 // VersionStore maintains version chains per key for MVCC snapshot reads.
 type VersionStore struct {

@@ -165,14 +165,14 @@ type BTree struct {
 	pool           *storage.BufferPool
 	order          int
 	loadErr        error
-	shards         [numShards]btreeShard
-	dirty          int32         // atomic: 0 or 1
-	overflowPages  []uint32      // IDs of overflow (data) pages used by this tree
-	dirPages       []uint32      // v2 format: directory pages listing overflowPages
-	lastPageHashes []uint64      // hashes of page content from last flush
-	flushBuf       *bytes.Buffer // reusable serialization buffer (protected by flushMu)
-	lastFlushLen   int           // size of the last serialization (protected by flushMu)
-	flushedBytes   atomic.Int64  // lastFlushLen for readers without flushMu (SerializedBytes)
+	shards         *[numShards]btreeShard // nil for paged trees (~20 KiB saved per tree)
+	dirty          int32                  // atomic: 0 or 1
+	overflowPages  []uint32               // IDs of overflow (data) pages used by this tree
+	dirPages       []uint32               // v2 format: directory pages listing overflowPages
+	lastPageHashes []uint64               // hashes of page content from last flush
+	flushBuf       *bytes.Buffer          // reusable serialization buffer (protected by flushMu)
+	lastFlushLen   int                    // size of the last serialization (protected by flushMu)
+	flushedBytes   atomic.Int64           // lastFlushLen for readers without flushMu (SerializedBytes)
 
 	// Memory management
 	memoryLimit int64 // atomic
@@ -191,7 +191,8 @@ type BTree struct {
 	// (btree_paged.go); phist is its snapshot history, guarded by its latch.
 	paged       *pagedTree
 	phist       map[string][]histEntry
-	lastFlushTS int64 // atomic: lruTimestamp horizon covered by the last successful flush
+	phistGen    uint64 // bumped under paged.mu whenever phist changes; lets pagedSnapshotIterator cache sorted override keys
+	lastFlushTS int64  // atomic: lruTimestamp horizon covered by the last successful flush
 }
 
 // usablePageSize is the space available for data in each page (after header)
@@ -404,6 +405,7 @@ func NewBTreeWithLimit(pool *storage.BufferPool, limit int64) (*BTree, error) {
 		rootPageID: rootPage.ID(),
 		pool:       pool,
 		order:      100,
+		shards:     new([numShards]btreeShard),
 		flushBuf:   new(bytes.Buffer),
 	}
 	atomic.StoreInt64(&t.memoryLimit, limit)
@@ -423,7 +425,7 @@ func NewBTreeWithLimit(pool *storage.BufferPool, limit int64) (*BTree, error) {
 // file and takes no page (a foreign table materialized for one scan), even
 // when new trees are paged.
 func NewTransientBTree(pool *storage.BufferPool) *BTree {
-	t := &BTree{pool: pool, order: 100, flushBuf: new(bytes.Buffer)}
+	t := &BTree{pool: pool, order: 100, shards: new([numShards]btreeShard), flushBuf: new(bytes.Buffer)}
 	for i := range t.shards {
 		t.shards[i].data = make(map[string][]byte)
 		t.shards[i].evicted = make(map[string]bool)
@@ -470,6 +472,7 @@ func OpenBTreeWithLimitStrict(pool *storage.BufferPool, rootPageID uint32, limit
 		rootPageID: rootPageID,
 		pool:       pool,
 		order:      100,
+		shards:     new([numShards]btreeShard),
 		flushBuf:   new(bytes.Buffer),
 	}
 	atomic.StoreInt64(&t.memoryLimit, limit)
@@ -1924,7 +1927,7 @@ func (t *BTree) Scan(startKey, endKey []byte) (TreeIterator, error) {
 		return nil, t.loadErr
 	}
 	if s := t.boundSnapshot(); s != nil {
-		if len(startKey) > 0 && !t.sortedKeys.on.Load() {
+		if t.paged == nil && len(startKey) > 0 && !t.sortedKeys.on.Load() {
 			t.enableSortedKeys()
 		}
 		return s.scan(startKey, endKey)

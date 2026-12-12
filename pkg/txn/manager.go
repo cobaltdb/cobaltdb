@@ -70,6 +70,7 @@ const (
 	ReadCommitted     IsolationLevel = 0x01
 	SnapshotIsolation IsolationLevel = 0x02 // Default: read committed + lost-update prevention
 	Serializable      IsolationLevel = 0x03
+	RepeatableRead    IsolationLevel = 0x04 // Consistent MVCC read snapshot across SELECTs in transaction
 )
 
 // TxnState represents transaction states
@@ -1751,11 +1752,10 @@ func (m *Manager) pruneVersions() {
 		s.mu.Unlock()
 	}
 
-	// Prune old MVCC version-chain entries. NOTE: VersionStore versions are
-	// commit timestamps supplied by its callers, which in this codebase are
-	// transaction IDs (Manager.counter clock) — so the minimum active StartTS
-	// is the matching watermark. Do not pass commitSeq-clock values here.
-	if m.versionStore != nil {
+	// Skip pruning when versionStore is empty (the production commit path
+	// does not populate VersionStore, avoiding wasted mutex acquisition every
+	// 1,000 commits).
+	if m.versionStore != nil && m.versionStore.Len() > 0 {
 		m.versionStore.Prune(minActiveStartTS)
 	}
 }

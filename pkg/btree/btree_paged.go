@@ -35,7 +35,10 @@ func (t *BTree) want() bool { return t.mvcc.active.Load() != 0 || t.phist != nil
 
 func (t *BTree) record(key []byte, old []byte, present bool) {
 	if t.mvcc.active.Load() == 0 {
-		t.phist = nil
+		if t.phist != nil {
+			t.phist = nil
+			t.phistGen++
+		}
 		return
 	}
 	stamp := t.mvcc.epoch.Load()
@@ -55,6 +58,7 @@ func (t *BTree) record(key []byte, old []byte, present bool) {
 		return
 	}
 	t.phist[k] = append(chain, histEntry{stamp: stamp, old: old, present: present})
+	t.phistGen++
 }
 
 // pagedOverride returns key's value as of the snapshot when a later write
@@ -268,6 +272,12 @@ type pagedSnapshotIterator struct {
 	last       []byte // the last live key read
 	done       bool
 	err        error
+	// Cached sorted snapshot-present override keys from t.phist so multi-batch
+	// scans do not re-scan t.phist or call p.getLocked on every 512-row batch.
+	histKeys   []string
+	histPos    int
+	histGen    uint64
+	histLoaded bool
 }
 
 func (it *pagedSnapshotIterator) fill() bool {
@@ -317,15 +327,80 @@ func (it *pagedSnapshotIterator) fill() bool {
 			lastLive = append([]byte(nil), lastLive...)
 			hi = lastLive
 		}
-		deleted := s.pagedDeletedKeysLocked(from, hi)
-		for _, k := range deleted {
-			old, _, _ := s.pagedOverride(k)
-			it.pairs = append(it.pairs, kvPair{k, arena.clone(old)})
+		// Refresh cached sorted override keys only on first batch or if concurrent
+		// writes modified t.phist since our previous batch.
+		if !it.histLoaded || it.histGen != s.tree.phistGen {
+			it.histKeys = it.histKeys[:0]
+			for k := range s.tree.phist {
+				if (from != nil && k < string(from)) || (it.end != nil && k > string(it.end)) {
+					continue
+				}
+				if _, present, ok := s.pagedOverride(k); ok && present {
+					it.histKeys = append(it.histKeys, k)
+				}
+			}
+			sort.Strings(it.histKeys)
+			it.histPos = 0
+			it.histGen = s.tree.phistGen
+			it.histLoaded = true
+		}
+		// Advance cursor past keys below this batch's lower bound.
+		if from != nil {
+			fromStr := string(from)
+			for it.histPos < len(it.histKeys) && it.histKeys[it.histPos] < fromStr {
+				it.histPos++
+			}
+		}
+		// Linear 2-pointer merge of sorted it.pairs (live) and sorted it.histKeys
+		// within [from, hi]: skips keys already emitted by p.ascend with O(1)
+		// comparisons and zero B+Tree getLocked descents.
+		endPos := it.histPos
+		if hi == nil {
+			endPos = len(it.histKeys)
+		} else {
+			hiStr := string(hi)
+			for endPos < len(it.histKeys) && it.histKeys[endPos] <= hiStr {
+				endPos++
+			}
+		}
+		if endPos > it.histPos {
+			merged := make([]kvPair, 0, len(it.pairs)+(endPos-it.histPos))
+			li, hiIdx := 0, it.histPos
+			for li < len(it.pairs) && hiIdx < endPos {
+				lk := it.pairs[li].key
+				hk := it.histKeys[hiIdx]
+				switch {
+				case lk < hk:
+					merged = append(merged, it.pairs[li])
+					li++
+				case lk == hk:
+					// Live key was already emitted with its snapshot value.
+					merged = append(merged, it.pairs[li])
+					li++
+					hiIdx++
+				default:
+					// Key was deleted from the live tree after snapshot; emit old value.
+					if old, present, ok := s.pagedOverride(hk); ok && present {
+						merged = append(merged, kvPair{hk, arena.clone(old)})
+					}
+					hiIdx++
+				}
+			}
+			for li < len(it.pairs) {
+				merged = append(merged, it.pairs[li])
+				li++
+			}
+			for hiIdx < endPos {
+				hk := it.histKeys[hiIdx]
+				if old, present, ok := s.pagedOverride(hk); ok && present {
+					merged = append(merged, kvPair{hk, arena.clone(old)})
+				}
+				hiIdx++
+			}
+			it.pairs = merged
+			it.histPos = endPos
 		}
 		p.mu.RUnlock()
-		if len(deleted) > 0 {
-			sortPairs(it.pairs)
-		}
 		if !it.done {
 			it.last = lastLive
 		}
@@ -356,11 +431,13 @@ func (it *pagedSnapshotIterator) NextString() (string, []byte, error) {
 
 func (it *pagedSnapshotIterator) First() bool {
 	it.pairs, it.idx, it.last, it.done, it.err = nil, 0, nil, false, nil
+	it.histKeys, it.histPos, it.histLoaded = nil, 0, false
 	return it.fill()
 }
 
 func (it *pagedSnapshotIterator) Close() error {
 	it.done = true
 	it.pairs = nil
+	it.histKeys = nil
 	return nil
 }

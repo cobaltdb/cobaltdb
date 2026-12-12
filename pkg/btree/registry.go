@@ -92,7 +92,7 @@ func FreeTree(pool *storage.BufferPool, header uint32) error {
 	if err != nil {
 		return err
 	}
-	defer storage.HoldPageWrites()()
+	defer pool.HoldPageWrites()()
 	for _, id := range ids {
 		if err := pool.FreePage(id); err != nil {
 			return err

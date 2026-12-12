@@ -17,12 +17,12 @@ func (t *pagedTree) noteFault(err error) error {
 	return err
 }
 
-// Locked entry points of pagedTree. Writes hold the page write gate shared
-// (storage.HoldPageWrites: a checkpoint waits for them) and the tree's
-// latch alone; reads hold the latch shared.
+// Locked entry points of pagedTree. Writes hold the pool's page write gate
+// shared (t.pool.HoldPageWrites: a checkpoint on this pool waits for them)
+// and the tree's latch alone; reads hold the latch shared.
 
 func (t *pagedTree) writeLocked(fn func() error) error {
-	defer storage.HoldPageWrites()()
+	defer t.pool.HoldPageWrites()()
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.failed != nil {
